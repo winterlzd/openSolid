@@ -25,6 +25,9 @@ func ExtrudeSketch(s *Sketch, opts ExtrudeOptions) (*Mesh, error) {
 	if opts.Depth <= 0 {
 		return nil, fmt.Errorf("拉伸深度必须大于 0")
 	}
+	if math.Abs(opts.Draft) >= 45 {
+		return nil, fmt.Errorf("拔模角需在 −45° 到 45° 之间")
+	}
 	depth := opts.Depth
 	var z0, z1 float64
 	switch {
@@ -42,29 +45,46 @@ func ExtrudeSketch(s *Sketch, opts ExtrudeOptions) (*Mesh, error) {
 	at := func(p Vec2, z float64) Vec3 {
 		return s.Plane.ToWorld(p).Add(n.Scale(z))
 	}
+	// Draft tapers the profile linearly with height, so each cap gets its
+	// own offset copy of the loops and the walls connect the two.
+	tanDraft := math.Tan(opts.Draft * math.Pi / 180)
+	loopsAt := func(loops [][]Vec2, z float64) [][]Vec2 {
+		if tanDraft == 0 {
+			return loops
+		}
+		out := make([][]Vec2, len(loops))
+		for i, loop := range loops {
+			out[i] = offsetLoop(loop, z*tanDraft)
+		}
+		return out
+	}
 
 	m := &Mesh{}
 	for _, reg := range regions {
 		loops := append([][]Vec2{reg.Outer}, reg.Holes...)
-		caps := triangulateLoops(loops)
-		if len(caps) == 0 {
+		loops0 := loopsAt(loops, z0)
+		loops1 := loopsAt(loops, z1)
+		caps0 := triangulateLoops(loops0)
+		caps1 := triangulateLoops(loops1)
+		if len(caps1) == 0 {
 			continue
 		}
-		for _, t := range caps {
+		for i := range caps1 {
 			b := len(m.Verts)
-			m.Verts = append(m.Verts, at(t[0], z1), at(t[1], z1), at(t[2], z1))
+			m.Verts = append(m.Verts, at(caps1[i][0], z1), at(caps1[i][1], z1), at(caps1[i][2], z1))
 			m.Tris = append(m.Tris, Tri{b, b + 1, b + 2})
 			b = len(m.Verts)
-			m.Verts = append(m.Verts, at(t[0], z0), at(t[2], z0), at(t[1], z0))
+			m.Verts = append(m.Verts, at(caps0[i][0], z0), at(caps0[i][2], z0), at(caps0[i][1], z0))
 			m.Tris = append(m.Tris, Tri{b, b + 1, b + 2})
 		}
-		for _, loop := range loops {
+		for li, loop := range loops {
 			for i := range loop {
 				j := (i + 1) % len(loop)
-				a, b := loop[i], loop[j]
+				a0, b0 := loops0[li][i], loops0[li][j]
+				a1, b1 := loops1[li][i], loops1[li][j]
 				base := len(m.Verts)
 				m.Verts = append(m.Verts,
-					at(a, z0), at(b, z0), at(b, z1), at(a, z1))
+					at(a0, z0), at(b0, z0), at(b1, z1), at(a1, z1))
 				m.Tris = append(m.Tris,
 					Tri{base, base + 1, base + 2},
 					Tri{base, base + 2, base + 3})
@@ -77,6 +97,41 @@ func ExtrudeSketch(s *Sketch, opts ExtrudeOptions) (*Mesh, error) {
 		return nil, fmt.Errorf("轮廓无法生成有效实体")
 	}
 	return out, nil
+}
+
+// offsetLoop moves a closed loop's vertices by d along their outward normal
+// (miter joints at corners). The outward normal of a loop, whatever its
+// winding, points away from the area it encloses, so a hole loop shrinks as
+// the outer loop grows: a positive draft distance thickens the part.
+func offsetLoop(loop []Vec2, d float64) []Vec2 {
+	if len(loop) < 3 {
+		return loop
+	}
+	eps := 1e-9
+	out := make([]Vec2, len(loop))
+	for i := range loop {
+		prev := loop[(i-1+len(loop))%len(loop)]
+		cur := loop[i]
+		next := loop[(i+1)%len(loop)]
+		e1 := cur.Sub(prev).Unit()
+		e2 := next.Sub(cur).Unit()
+		n1 := V2(e1.Y, -e1.X)
+		n2 := V2(e2.Y, -e2.X)
+		mid := n1.Add(n2)
+		if mid.Len() < eps {
+			mid = n1
+		} else {
+			mid = mid.Unit()
+		}
+		// Miter length: d / cos(half angle). Clamp to avoid a spike at a
+		// near-reversal instead of a runaway vertex.
+		cosHalf := mid.Dot(n1)
+		if cosHalf < 0.25 {
+			cosHalf = 0.25
+		}
+		out[i] = cur.Add(mid.Scale(d / cosHalf))
+	}
+	return out
 }
 
 // RevolveOptions are a revolved boss or cut's parameters.

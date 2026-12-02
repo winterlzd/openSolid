@@ -9,7 +9,7 @@ import (
 )
 
 // DocumentVersion is the format this build reads and writes.
-const DocumentVersion = 1
+const DocumentVersion = 2
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -23,6 +23,11 @@ const (
 	FeatChamfer  FeatureKind = "chamfer"
 	FeatFillet   FeatureKind = "fillet"
 	FeatCircular FeatureKind = "circularPattern"
+	FeatSweep    FeatureKind = "sweep"
+	FeatLoft     FeatureKind = "loft"
+	FeatMirror   FeatureKind = "mirror"
+	FeatScale    FeatureKind = "scale"
+	FeatShell    FeatureKind = "shell"
 )
 
 // Feature is one entry of the part's ordered history.
@@ -50,11 +55,22 @@ type Feature struct {
 	// Detail features: chamfer distance, fillet radius, and the edges the
 	// user picked, stored as endpoints because the kernel has no persistent
 	// topology ids yet.
-	Distance   float64   `json:"distance"`
-	Radius     float64   `json:"radius"`
-	Edges      []EdgeRef `json:"edges,omitempty"`
-	Suppressed bool      `json:"suppressed"`
-	Error      string    `json:"error,omitempty"`
+	Distance float64   `json:"distance"`
+	Radius   float64   `json:"radius"`
+	Edges    []EdgeRef `json:"edges,omitempty"`
+	// Advanced features: extrude draft, shell wall thickness and the faces
+	// it removes, sweep path, loft's second profile, mirror support plane,
+	// and uniform scale.
+	Draft          float64   `json:"draft,omitempty"`
+	Thickness      float64   `json:"thickness,omitempty"`
+	Faces          []FaceRef `json:"faces,omitempty"`
+	PathSketchID   string    `json:"pathSketchId,omitempty"`
+	SecondSketchID string    `json:"secondSketchId,omitempty"`
+	MirrorPlane    string    `json:"mirrorPlane,omitempty"`
+	Merge          bool      `json:"merge,omitempty"`
+	ScaleFactor    float64   `json:"scaleFactor,omitempty"`
+	Suppressed     bool      `json:"suppressed"`
+	Error          string    `json:"error,omitempty"`
 }
 
 // Document is a part: its sketches, its ordered feature history and nothing
@@ -167,10 +183,18 @@ func (d *Document) Rebuild() *BuildResult {
 		switch f.Kind {
 		case FeatPattern:
 			ops = res.Ops[f.SourceFeature]
-		case FeatChamfer, FeatFillet:
+		case FeatChamfer, FeatFillet, FeatShell:
 			// Detail features cut the bodies while they build; there is no
 			// separate cutter to apply here.
 			ops = "detail"
+		case FeatMirror:
+			if f.Merge {
+				ops = "merge"
+			} else {
+				ops = "boss"
+			}
+		case FeatScale:
+			ops = "replace"
 		}
 		res.Ops[f.ID] = ops
 		switch ops {
@@ -180,6 +204,36 @@ func (d *Document) Rebuild() *BuildResult {
 			}
 		case "detail":
 			// already applied
+		case "merge":
+			// Mirror with merge: the mirrored copies join the part as one
+			// solid. Bodies are unioned pairwise because the CSG kernel has
+			// no n-ary union. A pattern of a mirror keeps the copies as
+			// bodies instead of merging them a second time.
+			if f.Kind != FeatMirror {
+				res.Bodies = append(res.Bodies, mesh)
+				break
+			}
+			if len(res.Bodies) == 0 {
+				res.Bodies = append(res.Bodies, mesh)
+				break
+			}
+			merged := mesh
+			for _, b := range res.Bodies {
+				merged = Union(b, merged)
+			}
+			res.Bodies = []*Mesh{merged}
+		case "replace":
+			// Scale transforms the bodies built so far in place; the effect
+			// mesh is only the scaled picture the feature manager reports.
+			// A pattern of a scale cannot scale anything again, so its
+			// copies stay ordinary bodies.
+			if f.Kind != FeatScale {
+				res.Bodies = append(res.Bodies, mesh)
+				break
+			}
+			for i := range res.Bodies {
+				res.Bodies[i] = ScaleMesh(res.Bodies[i], f.ScaleFactor, res.Bodies[i].Center())
+			}
 		default:
 			res.Bodies = append(res.Bodies, mesh)
 		}
@@ -211,6 +265,7 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		if f.Kind == FeatExtrude {
 			return ExtrudeSketch(s, ExtrudeOptions{
 				Depth: f.Depth, Reverse: f.Reverse, Midplane: f.Midplane, Both: f.Both,
+				Draft: f.Draft,
 			})
 		}
 		return RevolveSketch(s, RevolveOptions{AngleDeg: f.Angle, Axis: f.Axis, Reverse: f.Reverse})
@@ -240,9 +295,6 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		if src == nil {
 			return nil, fmt.Errorf("圆周阵列的源特征没有生成实体")
 		}
-		if res.Ops[f.SourceFeature] != "boss" {
-			return nil, fmt.Errorf("圆周阵列只支持凸台类源特征")
-		}
 		count := f.Count
 		if count < 2 {
 			return nil, fmt.Errorf("圆周阵列数量至少为 2")
@@ -268,8 +320,71 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		return out, nil
 	case FeatChamfer, FeatFillet:
 		return d.detailMesh(f, res)
+	case FeatShell:
+		return d.shellFeature(f, res)
+	case FeatSweep:
+		return SweepSketch(d.Sketch(f.SketchID), d.Sketch(f.PathSketchID))
+	case FeatLoft:
+		return LoftSketches([]*Sketch{d.Sketch(f.SketchID), d.Sketch(f.SecondSketchID)})
+	case FeatMirror:
+		if len(res.Bodies) == 0 {
+			return nil, fmt.Errorf("镜像需要已有实体")
+		}
+		plane := mirrorSupport(f.MirrorPlane)
+		out := &Mesh{}
+		for _, b := range res.Bodies {
+			out.Append(MirrorMesh(b, plane))
+		}
+		return out, nil
+	case FeatScale:
+		if f.ScaleFactor <= 0 {
+			return nil, fmt.Errorf("缩放比例必须大于 0")
+		}
+		if len(res.Bodies) == 0 {
+			return nil, fmt.Errorf("缩放需要已有实体")
+		}
+		out := &Mesh{}
+		for _, b := range res.Bodies {
+			out.Append(ScaleMesh(b, f.ScaleFactor, b.Center()))
+		}
+		return out, nil
 	}
 	return nil, fmt.Errorf("未知特征类型")
+}
+
+// mirrorSupport maps the mirror feature's named plane to a sketch support.
+func mirrorSupport(name string) Plane {
+	switch name {
+	case "Top":
+		return PlaneXZ()
+	case "Right":
+		return PlaneYZ()
+	default:
+		return PlaneXY()
+	}
+}
+
+// shellFeature hollows every body built so far. It computes all shells
+// before replacing any body, so a body that cannot be shelled fails the
+// whole feature instead of leaving the part half-hollowed.
+func (d *Document) shellFeature(f *Feature, res *BuildResult) (*Mesh, error) {
+	if len(res.Bodies) == 0 {
+		return nil, fmt.Errorf("抽壳需要已有实体")
+	}
+	shells := make([]*Mesh, len(res.Bodies))
+	removed := &Mesh{}
+	for i, b := range res.Bodies {
+		shell, rem, err := ShellMesh(b, f.Thickness, f.Faces)
+		if err != nil {
+			return nil, err
+		}
+		shells[i] = shell
+		removed.Append(rem)
+	}
+	for i := range shells {
+		res.Bodies[i] = shells[i]
+	}
+	return removed, nil
 }
 
 // detailMesh applies a chamfer or fillet to the picked edges. It matches every

@@ -89,6 +89,18 @@ export interface EntityInput {
 /** EntityKind names a sketch entity's geometry. */
 export type EntityKind = "line" | "centerline" | "circle" | "arc" | "point" | "ellipse" | "spline";
 
+/**
+ * FaceRef names a planar model face the way SolidWorks' Shell feature names
+ * the faces it removes: a point on the face and its outward normal. The
+ * kernel has no persistent face ids yet, so a rebuild matches the face by
+ * plane instead of by index, and a face that no longer exists fails the
+ * feature instead of hollowing the wrong side.
+ */
+export interface FaceRef {
+  point: Vec3;
+  normal: Vec3;
+}
+
 /** FeatureInput describes a feature to add or to edit. */
 export interface FeatureInput {
   kind: string;
@@ -112,6 +124,20 @@ export interface FeatureInput {
   distance: number;
   radius: number;
   edges: EdgeRef[];
+  /**
+   * Advanced features, as SolidWorks' property managers expose them: an
+   * extrusion's draft angle, a shell's wall thickness and removed faces,
+   * a sweep's path, a loft's second profile, a mirror's plane and merge
+   * option, and a body scale's factor.
+   */
+  draft: number;
+  thickness: number;
+  faces: FaceRef[];
+  pathSketchId: string;
+  secondSketchId: string;
+  mirrorPlane: string;
+  merge: boolean;
+  scaleFactor: number;
 }
 
 /** FeatureSummary is what the feature manager shows for one entry. */

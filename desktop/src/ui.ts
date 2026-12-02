@@ -1,4 +1,4 @@
-import type { Snapshot, SketchView, Constraint, FeatureSummary, EdgeRef } from "./mygo";
+import type { Snapshot, SketchView, Constraint, FeatureSummary, EdgeRef, FaceRef } from "./mygo";
 import { entitiesOf, constraintsOf } from "./doc";
 
 export type Tab = "features" | "sketch" | "evaluate" | "view";
@@ -21,6 +21,10 @@ const ICONS: Record<string, string> = {
   fillet: "M4 20V10a6 6 0 0 1 6-6h10",
   chamfer: "M4 20V12l8-8h8",
   shell: "M5 5h14v14H5zM9 9h6v8H9z",
+  sweep: "M5 18a6 6 0 0 1 6-6v-4h4 M15 4l4 4-4 4 M19 8H9",
+  loft: "M4 18h6v6H4zM14 2h6v6h-6zM7 18l7-10",
+  mirror: "M12 3v18M4 8l6-4v16l-6-4zM20 8l-6-4v16l6-4z",
+  scale: "M5 19h4v-4M5 19l6-6M19 5h-4v4M19 5l-6 6",
   sketch: "M4 18 18 4l2 2-14 14H4v-2Z M13 6l5 5",
   line: "M4 20 20 4",
   centerline: "M4 20 20 4 M8 16l-1 1M16 8l1-1",
@@ -54,12 +58,16 @@ export const COMMANDS: Record<Tab, CommandSpec[]> = {
   features: [
     { id: "feature:extrude", label: "拉伸凸台/基体", icon: "extrude" },
     { id: "feature:revolve", label: "旋转凸台/基体", icon: "revolve" },
+    { id: "feature:sweep", label: "扫描凸台/基体", icon: "sweep" },
+    { id: "feature:loft", label: "放样凸台/基体", icon: "loft" },
     { id: "feature:hole", label: "异型孔向导", icon: "hole" },
     { id: "feature:pattern", label: "线性阵列", icon: "pattern" },
     { id: "feature:circular", label: "圆周阵列", icon: "revolve" },
+    { id: "feature:mirror", label: "镜像", icon: "mirror" },
     { id: "feature:fillet", label: "圆角", icon: "fillet" },
     { id: "feature:chamfer", label: "倒角", icon: "chamfer" },
-    { id: "feature:shell", label: "抽壳", icon: "shell", disabled: true, reason: "抽壳尚未实现" },
+    { id: "feature:shell", label: "抽壳", icon: "shell" },
+    { id: "feature:scale", label: "缩放", icon: "scale" },
     { id: "evaluate:mass", label: "质量属性", icon: "mass" },
   ],
   sketch: [
@@ -186,6 +194,12 @@ function featureIcon(kind: string): string {
   if (kind === "revolve") return "◎";
   if (kind === "hole") return "◉";
   if (kind === "pattern") return "▦";
+  if (kind === "circularPattern") return "◌";
+  if (kind === "sweep") return "➜";
+  if (kind === "loft") return "▱";
+  if (kind === "mirror") return "⇋";
+  if (kind === "shell") return "▢";
+  if (kind === "scale") return "⤢";
   return "◆";
 }
 
@@ -415,6 +429,14 @@ export interface FeatureDraft {
   distance: number;
   radius: number;
   edges: EdgeRef[];
+  draft: number;
+  thickness: number;
+  faces: FaceRef[];
+  pathSketchId: string;
+  secondSketchId: string;
+  mirrorPlane: "Front" | "Top" | "Right";
+  merge: boolean;
+  scaleFactor: number;
 }
 
 export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snapshot): FeatureDraft {
@@ -424,16 +446,26 @@ export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snap
     counterbore: 0, counterboreDepth: 0, countersink: 0, countersinkAngle: 82,
     sourceFeature: "", count: 3, spacing: { x: 30, y: 0, z: 0 },
     distance: 2, radius: 2, edges: [],
+    draft: 0, thickness: 2, faces: [], pathSketchId: "", secondSketchId: "",
+    mirrorPlane: "Front", merge: true, scaleFactor: 2,
   };
   if (them) return { ...base, ...them };
-  const unused = snap.sketches.find((s) => !snap.features.some((f) => f.sketchId === s.id));
-  base.sketchId = unused?.id ?? snap.sketches[0]?.id ?? "";
+  const unused = snap.sketches.filter((s) => !snap.features.some((f) => f.sketchId === s.id));
+  base.sketchId = unused[0]?.id ?? snap.sketches[0]?.id ?? "";
   base.sourceFeature = snap.features[0]?.id ?? "";
+  if (kind === "sweep") {
+    base.pathSketchId = unused[1]?.id ?? snap.sketches.find((s) => s.id !== base.sketchId)?.id ?? "";
+  }
+  if (kind === "loft") {
+    base.secondSketchId = unused[1]?.id ?? snap.sketches.find((s) => s.id !== base.sketchId)?.id ?? "";
+  }
   if (kind === "hole") {
     base.op = "cut";
     base.through = true;
   }
   if (kind === "extrude") base.depth = 20;
+  if (kind === "shell") base.thickness = 2;
+  if (kind === "scale") base.scaleFactor = 2;
   if (kind === "circularPattern") {
     base.count = 4;
     base.angle = 360;
@@ -453,9 +485,12 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   host.replaceChildren();
   const wrap = document.createElement("div");
   wrap.className = "property";
-  const kindLabel = ({ extrude: "拉伸", revolve: "旋转", hole: "异型孔向导", pattern: "线性阵列",
-    circularPattern: "圆周阵列", chamfer: "倒角", fillet: "圆角" } as Record<string, string>)[draft.kind] ?? draft.kind;
+  const kindLabel = ({ extrude: "拉伸", revolve: "旋转", sweep: "扫描", loft: "放样",
+    hole: "异型孔向导", pattern: "线性阵列", circularPattern: "圆周阵列",
+    mirror: "镜像", chamfer: "倒角", fillet: "圆角", shell: "抽壳", scale: "缩放" } as Record<string, string>)[draft.kind] ?? draft.kind;
   const sketchOptions = snap.sketches.map((s) => `<option value="${s.id}" ${s.id === draft.sketchId ? "selected" : ""}>${escapeHTML(s.name)}（${escapeHTML(s.support)}）</option>`).join("");
+  const pathOptions = snap.sketches.map((s) => `<option value="${s.id}" ${s.id === draft.pathSketchId ? "selected" : ""}>${escapeHTML(s.name)}</option>`).join("");
+  const secondOptions = snap.sketches.map((s) => `<option value="${s.id}" ${s.id === draft.secondSketchId ? "selected" : ""}>${escapeHTML(s.name)}</option>`).join("");
   const featureOptions = snap.features.map((f) => `<option value="${f.id}" ${f.id === draft.sourceFeature ? "selected" : ""}>${escapeHTML(f.name)}</option>`).join("");
 
   const opSeg = draft.kind === "extrude" || draft.kind === "revolve" ? `
@@ -473,7 +508,9 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       <div class="pm-row"><label>深度</label><input type="number" id="f-depth" value="${draft.depth}" step="1" min="0.01" /><span class="unit">mm</span></div>
       <div class="pm-check"><input type="checkbox" id="f-reverse" ${draft.reverse ? "checked" : ""}/>反向</div>
       <div class="pm-check"><input type="checkbox" id="f-mid" ${draft.midplane ? "checked" : ""}/>两侧对称（中面）</div>
-      <div class="pm-check"><input type="checkbox" id="f-both" ${draft.both ? "checked" : ""}/>双向</div>`;
+      <div class="pm-check"><input type="checkbox" id="f-both" ${draft.both ? "checked" : ""}/>双向</div>
+      <div class="pm-row"><label>拔模角</label><input type="number" id="f-draft" value="${draft.draft}" step="1" min="-44" max="44" /><span class="unit">°</span></div>
+      <div class="pm-note">拔模角正值为向外扩张、负值为向内收缩；0 为直壁。</div>`;
   } else if (draft.kind === "revolve") {
     body = `
       ${opSeg}
@@ -516,6 +553,35 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
         </div>
       </div>
       <div class="pm-note">绕原点坐标轴等间距复制源特征；数量包含源特征本身。</div>`;
+  } else if (draft.kind === "sweep") {
+    body = `
+      <div class="pm-row"><label>轮廓草图</label><select id="f-sketch">${sketchOptions || `<option value="">（无草图）</option>`}</select></div>
+      <div class="pm-row"><label>路径草图</label><select id="f-path">${pathOptions || `<option value="">（无草图）</option>`}</select></div>
+      <div class="pm-note">路径必须是单条连续曲线；轮廓截面沿路径保持形状。建议轮廓平面与路径起点垂直。</div>`;
+  } else if (draft.kind === "loft") {
+    body = `
+      <div class="pm-row"><label>轮廓 1</label><select id="f-sketch">${sketchOptions || `<option value="">（无草图）</option>`}</select></div>
+      <div class="pm-row"><label>轮廓 2</label><select id="f-second">${secondOptions || `<option value="">（无草图）</option>`}</select></div>
+      <div class="pm-note">两个闭合轮廓按选择的顺序放样；带孔的轮廓暂不支持。</div>`;
+  } else if (draft.kind === "mirror") {
+    body = `
+      <div class="pm-row"><label>镜像面</label>
+        <div class="pm-seg">
+          <button data-mirror="Front" class="${draft.mirrorPlane === "Front" ? "on" : ""}">前视</button>
+          <button data-mirror="Top" class="${draft.mirrorPlane === "Top" ? "on" : ""}">上视</button>
+          <button data-mirror="Right" class="${draft.mirrorPlane === "Right" ? "on" : ""}">右视</button>
+        </div>
+      </div>
+      <div class="pm-check"><input type="checkbox" id="f-merge" ${draft.merge ? "checked" : ""}/>合并实体</div>
+      <div class="pm-note">镜像当前已有的全部实体；合并后与原件连成一个实体。</div>`;
+  } else if (draft.kind === "shell") {
+    body = `
+      <div class="pm-row"><label>壁厚</label><input type="number" id="f-thick" value="${draft.thickness}" step="0.5" min="0.01" /><span class="unit">mm</span></div>
+      <div class="pm-note">要移除的面：已选 <b>${draft.faces.length}</b> 个。可先在视图中单击实体平面再启动抽壳，或在面板打开时改选。不选面生成封闭空心体；当前仅支持凸实体。</div>`;
+  } else if (draft.kind === "scale") {
+    body = `
+      <div class="pm-row"><label>比例</label><input type="number" id="f-scale" value="${draft.scaleFactor}" step="0.1" min="0.01" /><span class="unit">×</span></div>
+      <div class="pm-note">以各实体自身重心为中心等比缩放；体积按比例的三次方变化。</div>`;
   } else {
     body = `
       <div class="pm-row"><label>源特征</label><select id="f-src">${featureOptions || `<option value="">（无）</option>`}</select></div>
@@ -526,7 +592,8 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       <div class="pm-note">数量包含源特征本身，沿间距方向按序复制。</div>`;
   }
 
-  const sketchRow = draft.kind === "pattern" || draft.kind === "circularPattern" ? "" : `
+  const needsSketchRow = draft.kind === "extrude" || draft.kind === "revolve" || draft.kind === "hole";
+  const sketchRow = !needsSketchRow ? "" : `
       <div class="pm-row"><label>草图</label><select id="f-sketch">${sketchOptions || `<option value="">（无草图）</option>`}</select></div>`;
 
   wrap.innerHTML = `
@@ -556,6 +623,9 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   bindNumber("f-cs", "countersink");
   bindNumber("f-csa", "countersinkAngle");
   bindNumber("f-count", "count");
+  bindNumber("f-draft", "draft");
+  bindNumber("f-thick", "thickness");
+  bindNumber("f-scale", "scaleFactor");
   const dx = host.querySelector<HTMLInputElement>("#f-dx");
   const dy = host.querySelector<HTMLInputElement>("#f-dy");
   const dz = host.querySelector<HTMLInputElement>("#f-dz");
@@ -572,14 +642,20 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   checkbox("f-mid", "midplane");
   checkbox("f-both", "both");
   checkbox("f-through", "through");
+  checkbox("f-merge", "merge");
 
   host.querySelector<HTMLSelectElement>("#f-sketch")?.addEventListener("change", (e) => handlers.update({ sketchId: (e.target as HTMLSelectElement).value }));
   host.querySelector<HTMLSelectElement>("#f-src")?.addEventListener("change", (e) => handlers.update({ sourceFeature: (e.target as HTMLSelectElement).value }));
+  host.querySelector<HTMLSelectElement>("#f-path")?.addEventListener("change", (e) => handlers.update({ pathSketchId: (e.target as HTMLSelectElement).value }));
+  host.querySelector<HTMLSelectElement>("#f-second")?.addEventListener("change", (e) => handlers.update({ secondSketchId: (e.target as HTMLSelectElement).value }));
   for (const b of host.querySelectorAll<HTMLButtonElement>("[data-op]")) {
     b.addEventListener("click", () => handlers.update({ op: b.dataset.op as "boss" | "cut" }));
   }
   for (const b of host.querySelectorAll<HTMLButtonElement>("[data-axis]")) {
     b.addEventListener("click", () => handlers.update({ axis: b.dataset.axis as "x" | "y" }));
+  }
+  for (const b of host.querySelectorAll<HTMLButtonElement>("[data-mirror]")) {
+    b.addEventListener("click", () => handlers.update({ mirrorPlane: b.dataset.mirror as "Front" | "Top" | "Right" }));
   }
   host.querySelector("#pm-ok")!.addEventListener("click", () => handlers.ok());
   host.querySelector("#pm-cancel")!.addEventListener("click", () => handlers.cancel());

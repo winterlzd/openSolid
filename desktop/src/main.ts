@@ -65,6 +65,15 @@ const vp = new Viewport(canvas, overlay, {
     } else {
       vp.highlight.visible = false;
     }
+    if (hit && draft && draft.kind === "shell") {
+      // Shell's property manager takes faces straight from the viewport,
+      // as SolidWorks does; Shift/Ctrl adds a second removed face.
+      const ref = { point: hit.point, normal: hit.normal };
+      const dup = draft.faces.some((f) => sameFace(f, ref));
+      const faces = dup ? draft.faces : (ev.shift || ev.ctrl) ? [...draft.faces, ref] : [ref];
+      draft = { ...draft, faces };
+      renderProps();
+    }
   },
   onCanvasMove(ev: CanvasEvent) {
     if (snap.sketch) {
@@ -139,6 +148,14 @@ function sameEdge(a: EdgeRef, b: EdgeRef): boolean {
   const eq = (p: { x: number; y: number; z: number }, q: { x: number; y: number; z: number }) =>
     Math.abs(p.x - q.x) < 1e-3 && Math.abs(p.y - q.y) < 1e-3 && Math.abs(p.z - q.z) < 1e-3;
   return (eq(a.a, b.a) && eq(a.b, b.b)) || (eq(a.a, b.b) && eq(a.b, b.a));
+}
+
+function sameFace(a: { point: { x: number; y: number; z: number }; normal: { x: number; y: number; z: number } },
+  b: { point: { x: number; y: number; z: number }; normal: { x: number; y: number; z: number } }): boolean {
+  const dot = a.normal.x * b.normal.x + a.normal.y * b.normal.y + a.normal.z * b.normal.z;
+  if (dot < 0.999) return false;
+  const off = (b.point.x - a.point.x) * a.normal.x + (b.point.y - a.point.y) * a.normal.y + (b.point.z - a.point.z) * a.normal.z;
+  return Math.abs(off) < 0.5;
 }
 
 function apply(next: Snapshot) {
@@ -277,9 +294,12 @@ async function runCommand(id: string) {
       }
       case "feature:extrude":
       case "feature:revolve":
+      case "feature:sweep":
+      case "feature:loft":
       case "feature:hole":
       case "feature:pattern": {
-        if (id === "feature:extrude" && snap.sketch) {
+        const kind = id.split(":")[1]!;
+        if (kind === "extrude" && snap.sketch) {
           // SolidWorks exits the sketch and then asks the extrusion params.
           apply(await Solid.finishSketch());
         }
@@ -287,11 +307,31 @@ async function runCommand(id: string) {
           showToast("还没有草图，无法创建特征", true);
           return;
         }
-        if (id === "feature:pattern" && snap.features.length === 0) {
+        if ((kind === "sweep" || kind === "loft") && snap.sketches.length < 2) {
+          showToast(kind === "sweep" ? "扫描需要轮廓草图和一个路径草图" : "放样至少需要两个轮廓草图", true);
+          return;
+        }
+        if (kind === "pattern" && snap.features.length === 0) {
           showToast("还没有特征，无法阵列", true);
           return;
         }
-        draft = defaultDraft(id.split(":")[1]!, null, snap);
+        draft = defaultDraft(kind, null, snap);
+        managerPanel = "props";
+        render();
+        break;
+      }
+      case "feature:mirror":
+      case "feature:shell":
+      case "feature:scale": {
+        if (!snap.bodies.length) {
+          showToast("还没有实体，无法创建该特征", true);
+          return;
+        }
+        const kind = id.split(":")[1]!;
+        draft = defaultDraft(kind, null, snap);
+        if (kind === "shell" && selectedFace) {
+          draft.faces = [{ point: selectedFace.point, normal: selectedFace.normal }];
+        }
         managerPanel = "props";
         render();
         break;
@@ -590,6 +630,14 @@ async function createFeature() {
     distance: draft.distance,
     radius: draft.radius,
     edges: draft.edges,
+    draft: draft.draft,
+    thickness: draft.thickness,
+    faces: draft.faces,
+    pathSketchId: draft.pathSketchId,
+    secondSketchId: draft.secondSketchId,
+    mirrorPlane: draft.mirrorPlane,
+    merge: draft.merge,
+    scaleFactor: draft.scaleFactor,
   };
   try {
     const next = await Solid.addFeature(input);

@@ -80,11 +80,16 @@ func main() {
 			{Label: "插入", Submenu: []*mygo.MenuItem{
 				{Label: "凸台/基体拉伸", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:extrude") }},
 				{Label: "旋转凸台", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:revolve") }},
+				{Label: "扫描凸台", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:sweep") }},
+				{Label: "放样凸台", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:loft") }},
 				{Label: "异型孔向导", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:hole") }},
 				{Label: "线性阵列", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:pattern") }},
 				{Label: "圆周阵列", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:circular") }},
+				{Label: "镜像", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:mirror") }},
 				{Label: "圆角", Accelerator: "CmdOrCtrl+Alt+F", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:fillet") }},
 				{Label: "倒角", Accelerator: "CmdOrCtrl+Alt+C", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:chamfer") }},
+				{Label: "抽壳", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:shell") }},
+				{Label: "缩放", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:scale") }},
 			}},
 			{Role: mygo.RoleWindowMenu},
 			{Label: "帮助", Submenu: []*mygo.MenuItem{

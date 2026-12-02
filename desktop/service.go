@@ -74,6 +74,18 @@ type FeatureInput struct {
 	Distance         float64       `json:"distance"`
 	Radius           float64       `json:"radius"`
 	Edges            []cad.EdgeRef `json:"edges"`
+	// Advanced features, as SolidWorks' property managers expose them: an
+	// extrusion's draft angle, a shell's wall thickness and removed faces,
+	// a sweep's path, a loft's second profile, a mirror's plane and merge
+	// option, and a body scale's factor.
+	Draft          float64       `json:"draft"`
+	Thickness      float64       `json:"thickness"`
+	Faces          []cad.FaceRef `json:"faces"`
+	PathSketchID   string        `json:"pathSketchId"`
+	SecondSketchID string        `json:"secondSketchId"`
+	MirrorPlane    string        `json:"mirrorPlane"`
+	Merge          bool          `json:"merge"`
+	ScaleFactor    float64       `json:"scaleFactor"`
 }
 
 // BodyView is one solid, tessellated for the viewport.
@@ -839,6 +851,9 @@ func (s *Solid) AddFeature(in FeatureInput) (Snapshot, error) {
 		Countersink: in.Countersink, CountersinkAngle: in.CountersinkAngle,
 		SourceFeature: in.SourceFeature, Count: in.Count, Spacing: in.Spacing,
 		Distance: in.Distance, Radius: in.Radius, Edges: in.Edges,
+		Draft: in.Draft, Thickness: in.Thickness, Faces: in.Faces,
+		PathSketchID: in.PathSketchID, SecondSketchID: in.SecondSketchID,
+		MirrorPlane: in.MirrorPlane, Merge: in.Merge, ScaleFactor: in.ScaleFactor,
 	}
 	if f.Op == "" {
 		f.Op = "boss"
@@ -850,6 +865,9 @@ func (s *Solid) AddFeature(in FeatureInput) (Snapshot, error) {
 		}
 		if in.Depth <= 0 {
 			return s.snapshot(), fmt.Errorf("拉伸深度必须大于 0")
+		}
+		if math.Abs(in.Draft) >= 45 {
+			return s.snapshot(), fmt.Errorf("拔模角需在 −45° 到 45° 之间")
 		}
 	case cad.FeatRevolve:
 		if in.SketchID == "" {
@@ -899,6 +917,45 @@ func (s *Solid) AddFeature(in FeatureInput) (Snapshot, error) {
 			return s.snapshot(), fmt.Errorf("圆周阵列数量至少为 2")
 		}
 		f.Op = "boss"
+	case cad.FeatSweep:
+		if in.SketchID == "" || in.PathSketchID == "" {
+			return s.snapshot(), fmt.Errorf("扫描需要轮廓草图和路径草图")
+		}
+		if in.SketchID == in.PathSketchID {
+			return s.snapshot(), fmt.Errorf("扫描的轮廓和路径必须是两个不同的草图")
+		}
+	case cad.FeatLoft:
+		if in.SketchID == "" || in.SecondSketchID == "" {
+			return s.snapshot(), fmt.Errorf("放样需要两个轮廓草图")
+		}
+		if in.SketchID == in.SecondSketchID {
+			return s.snapshot(), fmt.Errorf("放样的两个轮廓必须是不同的草图")
+		}
+	case cad.FeatMirror:
+		if len(s.build.Bodies) == 0 {
+			return s.snapshot(), fmt.Errorf("还没有实体，无法镜像")
+		}
+		if f.MirrorPlane == "" {
+			f.MirrorPlane = "Front"
+		}
+		if f.MirrorPlane != "Front" && f.MirrorPlane != "Top" && f.MirrorPlane != "Right" {
+			return s.snapshot(), fmt.Errorf("镜像只支持前视、上视、右视基准面")
+		}
+	case cad.FeatScale:
+		if len(s.build.Bodies) == 0 {
+			return s.snapshot(), fmt.Errorf("还没有实体，无法缩放")
+		}
+		if f.ScaleFactor <= 0 {
+			return s.snapshot(), fmt.Errorf("缩放比例必须大于 0")
+		}
+	case cad.FeatShell:
+		if len(s.build.Bodies) == 0 {
+			return s.snapshot(), fmt.Errorf("还没有实体，无法抽壳")
+		}
+		if f.Thickness <= 0 {
+			return s.snapshot(), fmt.Errorf("壁厚必须大于 0")
+		}
+		f.Op = "detail"
 	default:
 		return s.snapshot(), fmt.Errorf("未知特征类型")
 	}
@@ -957,6 +1014,28 @@ func (s *Solid) UpdateFeature(id string, in FeatureInput) (Snapshot, error) {
 	if in.Spacing != (cad.Vec3{}) {
 		f.Spacing = in.Spacing
 	}
+	if in.Draft != 0 {
+		f.Draft = in.Draft
+	}
+	if in.Thickness > 0 {
+		f.Thickness = in.Thickness
+	}
+	if len(in.Faces) > 0 {
+		f.Faces = in.Faces
+	}
+	if in.PathSketchID != "" {
+		f.PathSketchID = in.PathSketchID
+	}
+	if in.SecondSketchID != "" {
+		f.SecondSketchID = in.SecondSketchID
+	}
+	if in.MirrorPlane != "" {
+		f.MirrorPlane = in.MirrorPlane
+	}
+	if in.ScaleFactor > 0 {
+		f.ScaleFactor = in.ScaleFactor
+	}
+	f.Merge = in.Merge
 	s.rebuildCheck(f)
 	s.dirty = true
 	s.last = "已修改" + f.Name
@@ -1079,6 +1158,22 @@ func (s *Solid) featureName(f *cad.Feature) string {
 		base = "圆角"
 	case cad.FeatCircular:
 		base = "圆周阵列"
+	case cad.FeatSweep:
+		base = "扫描"
+		if f.Op == "cut" {
+			base = "切除-扫描"
+		}
+	case cad.FeatLoft:
+		base = "放样"
+		if f.Op == "cut" {
+			base = "切除-放样"
+		}
+	case cad.FeatMirror:
+		base = "镜像"
+	case cad.FeatScale:
+		base = "缩放"
+	case cad.FeatShell:
+		base = "抽壳"
 	}
 	n := 1
 	for _, other := range s.doc.Features {
