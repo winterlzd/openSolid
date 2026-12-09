@@ -548,3 +548,68 @@ func TestS3ServiceDragAndRefLifecycle(t *testing.T) {
 		t.Fatalf("DeleteRefPlane did not remove plane: %+v", d2.RefPlanes)
 	}
 }
+
+func TestOriginAnchorAndPointFixedConstraints(t *testing.T) {
+	// 1. Corner rectangle snapped at (0,0) leaves 2 DOF (W,H), then 2 dims -> fully defined (0 DOF).
+	s := newSolid()
+	if _, err := s.BeginSketch("Front"); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.AddRectangle(cad.V2(0, 0), cad.V2(80, 55))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Sketch.Status != "under" || snap.Sketch.Dof != 2 {
+		t.Fatalf("expected origin-anchored corner rect dof=2 under, got status=%s dof=%d", snap.Sketch.Status, snap.Sketch.Dof)
+	}
+	topLine := snap.Sketch.Entities[0].ID
+	sideLine := snap.Sketch.Entities[1].ID
+	if _, err := s.AddDimension(DimensionInput{
+		Kind: "distance", A: cad.PointRef{Entity: topLine, Point: 0}, B: cad.PointRef{Entity: topLine, Point: 1},
+		Value: 80, Dir: "horizontal", Pos: cad.V2(40, -10),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	full, err := s.AddDimension(DimensionInput{
+		Kind: "distance", A: cad.PointRef{Entity: sideLine, Point: 0}, B: cad.PointRef{Entity: sideLine, Point: 1},
+		Value: 55, Dir: "vertical", Pos: cad.V2(90, 27),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.Sketch.Status != "fully" || full.Sketch.Dof != 0 {
+		t.Fatalf("expected fully defined rect (dof=0), got status=%s dof=%d (%s)", full.Sketch.Status, full.Sketch.Dof, full.Sketch.Message)
+	}
+
+	// 2. Center rectangle centered at (0,0) leaves 2 DOF and can become fully defined.
+	s2 := newSolid()
+	if _, err := s2.BeginSketch("Front"); err != nil {
+		t.Fatal(err)
+	}
+	csnap, err := s2.AddRectangleEx("center", []cad.Vec2{{X: 0, Y: 0}, {X: 25, Y: 15}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if csnap.Sketch.Status != "under" || csnap.Sketch.Dof != 2 {
+		t.Fatalf("expected origin center rect dof=2 under, got status=%s dof=%d", csnap.Sketch.Status, csnap.Sketch.Dof)
+	}
+
+	// 3. AddEntityEx with Fixed point relation (refs=["__new__"], a={__new__, 0}) pins ONLY point 0, leaving point 1 free.
+	s3 := newSolid()
+	if _, err := s3.BeginSketch("Front"); err != nil {
+		t.Fatal(err)
+	}
+	lsnap, err := s3.AddEntityEx(
+		EntityInput{Kind: "line", Pts: []cad.Vec2{{X: 0, Y: 0}, {X: 30, Y: 0}}},
+		[]RelationInput{
+			{Kind: "fixed", Refs: []string{"__new__"}, A: cad.PointRef{Entity: "__new__", Point: 0}, B: cad.PointRef{Entity: "__new__", Point: 0}},
+			{Kind: "horizontal", Refs: []string{"__new__"}},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lsnap.Sketch.Status != "under" || lsnap.Sketch.Dof != 1 {
+		t.Fatalf("expected anchored horizontal line dof=1 under, got status=%s dof=%d (%s)", lsnap.Sketch.Status, lsnap.Sketch.Dof, lsnap.Sketch.Message)
+	}
+}

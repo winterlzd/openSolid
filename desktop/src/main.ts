@@ -1080,6 +1080,12 @@ function apply(nextRaw: Snapshot) {
     tab = "sketch";
     evalPanel = null;
     draft = null;
+    vpSelection = [];
+    selectedFace = null;
+    selectedEdges = [];
+    selectedTreeKeys = [];
+    selectedTreePrimary = "";
+    hideContextToolbar();
     managerTab = "props";
   } else if (wasSketch && !next.sketch && tab === "sketch") {
     tab = "features";
@@ -1295,6 +1301,13 @@ function renderTreePanel() {
       syncTreeSelectionToViewport(id, kind);
       renderTreePanel();
       renderBreadcrumbBar();
+      if (!snap?.sketch && !draft && !evalPanel && !additive) {
+        const row = document.querySelector<HTMLElement>(`#tree .node[data-key="${CSS.escape(key)}"]`);
+        if (row) {
+          const r = row.getBoundingClientRect();
+          showTreeSelectionToolbar(id, kind, r.right + 8, r.top + 8);
+        }
+      }
     },
     activate(id, kind) {
       if (kind === "sketch") {
@@ -1390,7 +1403,50 @@ function syncTreeSelectionToViewport(id: string, kind: string) {
   } else if (kind === "body") {
     vpSelection = [{ kind: "body", id, bodyId: id, label: "实体" }];
     vp.setSelection(vpSelection);
+  } else {
+    vpSelection = [];
+    selectedFace = null;
+    selectedEdges = [];
+    vp.setSelection([]);
   }
+}
+
+function showTreeSelectionToolbar(id: string, kind: string, x: number, y: number) {
+  const actions: ContextAction[] = [];
+  if (kind === "plane" || kind === "refPlane") {
+    actions.push(
+      { id: `sketch:${id}`, label: "草图绘制", icon: "sketch" },
+      { id: "tree:normalTo", label: "正视于", icon: "normalTo" },
+    );
+  } else if (kind === "sketch") {
+    actions.push(
+      { id: "tree:edit", label: "编辑草图", icon: "sketch" },
+      { id: "feature:extrude", label: "拉伸", icon: "extrude" },
+      { id: "tree:delete", label: "删除", icon: "trash", danger: true },
+    );
+  } else if (kind === "feature") {
+    actions.push(
+      { id: "tree:edit", label: "编辑特征", icon: "extrude" },
+      { id: "tree:suppress", label: "压缩", icon: "cancel" },
+      { id: "tree:delete", label: "删除", icon: "trash", danger: true },
+    );
+  }
+  if (actions.length === 0) return;
+  showContextToolbar(actions, x, y, (act) => {
+    if (act === "tree:normalTo") {
+      const pl = resolvePlaneByKey(id);
+      if (pl) vp.normalTo(pl, true);
+    } else if (act === "tree:edit") {
+      if (kind === "sketch") void Solid.editSketch(id).then(apply).catch((err) => showToast(err, true));
+      else if (kind === "feature") void openEditFeature(id);
+    } else if (act === "tree:suppress") {
+      void Solid.toggleSuppress(id).then(apply).catch((err) => showToast(err, true));
+    } else if (act === "tree:delete") {
+      void deleteTreeNode(id, kind);
+    } else {
+      void runCommand(act);
+    }
+  });
 }
 
 function openTreeContextMenu(id: string, kind: string, clientX: number, clientY: number) {
@@ -1584,11 +1640,16 @@ function renderProps() {
         update(patch) {
           const pl = (patch.plane ?? sectionCfg.plane) as "Front" | "Top" | "Right";
           const normal = pl === "Top" ? { x: 0, y: 1, z: 0 } : pl === "Right" ? { x: 1, y: 0, z: 0 } : { x: 0, y: 0, z: 1 };
+          const nextOffset = patch.offset !== undefined
+            ? patch.offset
+            : pl !== sectionCfg.plane
+              ? computeDefaultSectionOffset(normal)
+              : sectionCfg.offset;
           sectionCfg = {
             enabled: true,
             plane: pl,
             normal,
-            offset: patch.offset ?? sectionCfg.offset,
+            offset: nextOffset,
             flipped: patch.flip ?? sectionCfg.flipped,
           };
           vp.setSectionView(sectionCfg);
@@ -1883,12 +1944,40 @@ function applyRelation(kind: string) {
     showToast("先在视图中选择草图实体或端点", true);
     return;
   }
+  let refs = selected;
+  let a = pts[0] ?? { entity: selected[0] ?? "", point: kind === "coincident" ? 1 : 0 };
+  let b = pts[1] ?? (selected[1] ? { entity: selected[1], point: 0 } : { entity: "", point: 0 });
+  let points = pts;
+  if (kind === "fixed") {
+    if (pts.length > 0) {
+      refs = [];
+      a = pts[0]!;
+      b = { entity: "", point: 0 };
+    } else if (selected.length > 0 && snap?.sketch) {
+      const ent = entitiesOf(snap.sketch).find((e) => e.id === selected[0]);
+      const hasConstr = ent && constraintsOf(snap.sketch).some((c) =>
+        c.refs?.includes(ent.id) &&
+        ["horizontal", "vertical", "parallel", "perpendicular", "collinear", "equal", "distance"].includes(c.kind),
+      );
+      if (ent && (ent.kind === "point" || hasConstr)) {
+        refs = [];
+        a = { entity: ent.id, point: 0 };
+        b = { entity: "", point: 0 };
+        points = [];
+      } else {
+        refs = selected;
+        a = { entity: "", point: 0 };
+        b = { entity: "", point: 0 };
+        points = [];
+      }
+    }
+  }
   const rel: RelationInput = {
     kind,
-    refs: selected,
-    a: pts[0] ?? { entity: selected[0] ?? "", point: kind === "coincident" ? 1 : 0 },
-    b: pts[1] ?? (selected[1] ? { entity: selected[1], point: 0 } : { entity: "", point: 0 }),
-    points: pts,
+    refs,
+    a,
+    b,
+    points,
   };
   Solid.addRelation(rel)
     .then((s) => {
@@ -2038,6 +2127,10 @@ export async function openEditFeature(featureId: string) {
     const params = await Solid.getFeature(featureId);
     editFeatureId = featureId;
     evalPanel = null;
+    vpSelection = [];
+    selectedTreeKeys = [];
+    selectedTreePrimary = "";
+    hideContextToolbar();
     draft = {
       ...defaultDraft(params.kind, null, snap),
       ...params,
@@ -2314,7 +2407,8 @@ async function runCommand(id: string) {
           vp.setSectionView(null);
           renderHeadsUp();
         } else {
-          sectionCfg = { ...sectionCfg, enabled: true };
+          const offset = sectionCfg.enabled ? sectionCfg.offset : computeDefaultSectionOffset(sectionCfg.normal);
+          sectionCfg = { ...sectionCfg, enabled: true, offset };
           vp.setSectionView(sectionCfg);
           evalPanel = "section";
           managerTab = "props";
@@ -2602,14 +2696,16 @@ async function runCommand(id: string) {
         break;
       }
 
-      case "evaluate:section":
-        sectionCfg = { ...sectionCfg, enabled: true };
+      case "evaluate:section": {
+        const offset = sectionCfg.enabled ? sectionCfg.offset : computeDefaultSectionOffset(sectionCfg.normal);
+        sectionCfg = { ...sectionCfg, enabled: true, offset };
         vp.setSectionView(sectionCfg);
         evalPanel = "section";
         draft = null;
         managerTab = "props";
         render();
         break;
+      }
 
       case "help:shortcuts":
         taskPaneTab = "help";
@@ -2645,6 +2741,44 @@ async function runCommand(id: string) {
   }
 }
 
+function computeDefaultSectionOffset(normal: { x: number; y: number; z: number }): number {
+  const box = new THREE.Box3();
+  let any = false;
+  for (const b of cachedBodies) {
+    for (let i = 0; i + 2 < b.positions.length; i += 3) {
+      box.expandByPoint(new THREE.Vector3(b.positions[i]!, b.positions[i + 1]!, b.positions[i + 2]!));
+      any = true;
+    }
+  }
+  if (!any || box.isEmpty()) return 0;
+  const center = box.getCenter(new THREE.Vector3());
+  const n = new THREE.Vector3(normal.x, normal.y, normal.z).normalize();
+  return Number(center.dot(n).toFixed(2));
+}
+
+function shouldReverseCutForSketch(sketchId: string): boolean {
+  const sk = snap?.sketches.find((s) => s.id === sketchId);
+  if (!sk) return false;
+  const box = new THREE.Box3();
+  let any = false;
+  for (const b of cachedBodies) {
+    for (let i = 0; i + 2 < b.positions.length; i += 3) {
+      box.expandByPoint(new THREE.Vector3(b.positions[i]!, b.positions[i + 1]!, b.positions[i + 2]!));
+      any = true;
+    }
+  }
+  if (any && !box.isEmpty()) {
+    const bodyCenter = box.getCenter(new THREE.Vector3());
+    const xb = new THREE.Vector3(sk.plane.xdir.x, sk.plane.xdir.y, sk.plane.xdir.z).normalize();
+    const yb = new THREE.Vector3(sk.plane.ydir.x, sk.plane.ydir.y, sk.plane.ydir.z).normalize();
+    const nb = new THREE.Vector3().crossVectors(xb, yb).normalize();
+    const orig = new THREE.Vector3(sk.plane.origin.x, sk.plane.origin.y, sk.plane.origin.z);
+    if (orig.sub(bodyCenter).dot(nb) > 1e-3) return true;
+    return false;
+  }
+  return sk.support === "实体平面";
+}
+
 async function openSketchBasedFeaturePM(rawKind: string) {
   const isCut = rawKind === "extrudeCut" || rawKind === "revolveCut";
   const kind = rawKind === "extrudeCut" ? "extrude" : rawKind === "revolveCut" ? "revolve" : rawKind;
@@ -2671,13 +2805,25 @@ async function openSketchBasedFeaturePM(rawKind: string) {
       holeStandardsCache = [];
     }
   }
+  const pickedSketchId = selectedTreePrimary.startsWith("sketch:") ? selectedTreePrimary.slice("sketch:".length) : "";
   editFeatureId = "";
   evalPanel = null;
+  vpSelection = [];
+  selectedTreeKeys = [];
+  selectedTreePrimary = "";
+  selectedFace = null;
+  selectedEdges = [];
+  hideContextToolbar();
   draft = defaultDraft(kind, null, snap);
-  if (selectedTreePrimary.startsWith("sketch:")) {
-    draft.sketchId = selectedTreePrimary.slice("sketch:".length);
+  if (pickedSketchId) {
+    draft.sketchId = pickedSketchId;
   }
-  if (isCut) draft.op = "cut";
+  if (isCut) {
+    draft.op = "cut";
+    if (kind === "extrude") {
+      draft.reverse = shouldReverseCutForSketch(draft.sketchId);
+    }
+  }
   if (kind === "hole" && holeStandardsCache?.length) {
     const std = holeStandardsCache[0]!;
     draft.holeStandard = std.standard;
@@ -2722,6 +2868,10 @@ function openBodyFeaturePM(rawKind: string) {
   if (kind === "combine") {
     draft.combineOp = "add";
   }
+  vpSelection = [];
+  selectedTreeKeys = [];
+  selectedTreePrimary = "";
+  hideContextToolbar();
   managerTab = "props";
   syncSelectionFilterToDraft(draft);
   render();
