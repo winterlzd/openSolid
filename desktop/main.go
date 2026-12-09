@@ -11,9 +11,19 @@ import (
 	"log"
 	"os"
 	"runtime"
+	"sync"
 
 	"github.com/egoist/mygo"
 )
+
+type windowRegistry struct {
+	mu      sync.Mutex
+	windows []*mygo.Window
+	menu    *mygo.Menu
+	svc     *Solid
+}
+
+var appReg windowRegistry
 
 func main() {
 	app := mygo.App
@@ -33,87 +43,38 @@ func main() {
 	}
 
 	svc := newSolid()
+	appReg.svc = svc
 	mygo.Bind(svc)
 
 	app.WhenReady(func() {
-		app.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
-			{Role: mygo.RoleAppMenu},
-			{Label: "文件", Submenu: []*mygo.MenuItem{
-				{Label: "新建", Accelerator: "CmdOrCtrl+N", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "new") }},
-				{Label: "打开…", Accelerator: "CmdOrCtrl+O", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "open") }},
-				{Label: "保存", Accelerator: "CmdOrCtrl+S", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "save") }},
-				{Label: "另存为…", Accelerator: "CmdOrCtrl+Shift+S", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "saveAs") }},
-				mygo.Separator(),
-				{Label: "导出 STL…", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "exportStl") }},
-				mygo.Separator(),
-				{Role: mygo.RoleClose},
-			}},
-			{Label: "编辑", Submenu: []*mygo.MenuItem{
-				{Label: "撤销", Accelerator: "CmdOrCtrl+Z", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "undo") }},
-				{Label: "重做", Accelerator: "CmdOrCtrl+Shift+Z", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "redo") }},
-				mygo.Separator(),
-				{Role: mygo.RoleCut},
-				{Role: mygo.RoleCopy},
-				{Role: mygo.RolePaste},
-			}},
-			{Label: "视图", Submenu: []*mygo.MenuItem{
-				{Label: "等轴测", Accelerator: "CmdOrCtrl+7", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:iso") }},
-				{Label: "前视", Accelerator: "CmdOrCtrl+1", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:front") }},
-				{Label: "上视", Accelerator: "CmdOrCtrl+5", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:top") }},
-				{Label: "右视", Accelerator: "CmdOrCtrl+3", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:right") }},
-				mygo.Separator(),
-				{Label: "适合窗口", Accelerator: "F", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:fit") }},
-				mygo.Separator(),
-				{Label: "带边线上色", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "style:shadedEdges") }},
-				{Label: "上色", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "style:shaded") }},
-				{Label: "消除隐藏线", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "style:hlv") }},
-				{Label: "隐藏线可见", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "style:hidden") }},
-				{Label: "线架图", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "style:wire") }},
-			}},
-			{Label: "草图", Submenu: []*mygo.MenuItem{
-				{Label: "新建草图（前视）", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "sketch:Front") }},
-				{Label: "新建草图（上视）", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "sketch:Top") }},
-				{Label: "新建草图（右视）", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "sketch:Right") }},
-				mygo.Separator(),
-				{Label: "完成草图", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "sketch:finish") }},
-			}},
-			{Label: "插入", Submenu: []*mygo.MenuItem{
-				{Label: "凸台/基体拉伸", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:extrude") }},
-				{Label: "旋转凸台", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:revolve") }},
-				{Label: "扫描凸台", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:sweep") }},
-				{Label: "放样凸台", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:loft") }},
-				{Label: "异型孔向导", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:hole") }},
-				{Label: "线性阵列", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:pattern") }},
-				{Label: "圆周阵列", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:circular") }},
-				{Label: "镜像", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:mirror") }},
-				{Label: "圆角", Accelerator: "CmdOrCtrl+Alt+F", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:fillet") }},
-				{Label: "倒角", Accelerator: "CmdOrCtrl+Alt+C", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:chamfer") }},
-				{Label: "抽壳", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:shell") }},
-				{Label: "缩放", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:scale") }},
-			}},
-			{Role: mygo.RoleWindowMenu},
-			{Label: "帮助", Submenu: []*mygo.MenuItem{
-				{Label: "关于 openSolid", Click: func(_ *mygo.MenuItem, w *mygo.Window) {
-					mygo.Dialog.Message(mygo.MessageOptions{
-						Parent:  w,
-						Type:    mygo.MessageInfo,
-						Title:   "关于 openSolid",
-						Message: "openSolid",
-						Detail:  "跨平台参数化 CAD 原型 · Go + mygo · 内核 openSolid/cad",
-					})
-				}},
-			}},
-		}))
-		openWindow(svc)
+		menu := buildAppMenu(svc)
+		appReg.mu.Lock()
+		appReg.menu = menu
+		appReg.mu.Unlock()
+		app.SetMenu(menu)
+
+		svc.enableGUI(func(snap Snapshot) {
+			syncUI(snap, true)
+		})
+		openWindow(svc, "")
 	})
 
 	app.OnOpenFile(func(path string) {
-		if _, err := svc.OpenPath(path); err != nil {
-			return
-		}
-		if w := mygo.FocusedWindow(); w != nil {
-			_ = Command.Emit(w, "refresh")
-		}
+		go func() {
+			w := activeWindow()
+			if !svc.confirmDiscardWithParent(w) {
+				return
+			}
+			snap, err := svc.OpenPath(path)
+			if err != nil {
+				return
+			}
+			if w == nil {
+				openWindow(svc, "")
+				return
+			}
+			syncUI(snap, true)
+		}()
 	})
 
 	// The macOS habit: the app stays alive with no windows, and clicking the
@@ -121,7 +82,7 @@ func main() {
 	app.OnWindowAllClosed(func() {})
 	app.OnActivate(func(hasVisibleWindows bool) {
 		if !hasVisibleWindows {
-			openWindow(svc)
+			openWindow(svc, "")
 		}
 	})
 
@@ -130,9 +91,110 @@ func main() {
 	}
 }
 
-func openWindow(svc *Solid) {
-	mygo.NewWindow(mygo.WindowOptions{
-		Title:           "openSolid — 零件1",
+func buildAppMenu(svc *Solid) *mygo.Menu {
+	return mygo.NewMenu([]*mygo.MenuItem{
+		{Role: mygo.RoleAppMenu},
+		{Label: "文件", Submenu: []*mygo.MenuItem{
+			{Label: "新建", Accelerator: "CmdOrCtrl+N", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "new") }},
+			{Label: "打开…", Accelerator: "CmdOrCtrl+O", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "open") }},
+			{Label: "保存", Accelerator: "CmdOrCtrl+S", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "save") }},
+			{Label: "另存为…", Accelerator: "CmdOrCtrl+Shift+S", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "saveAs") }},
+			mygo.Separator(),
+			{Label: "导出 STL…", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "exportStl") }},
+			{Label: "导出 OBJ…", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "exportObj") }},
+			mygo.Separator(),
+			{Role: mygo.RoleClose},
+		}},
+		{Label: "编辑", Submenu: []*mygo.MenuItem{
+			{ID: "edit.undo", Label: "撤销", Accelerator: "CmdOrCtrl+Z", Disabled: true, Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "undo") }},
+			{ID: "edit.redo", Label: "重做", Accelerator: "CmdOrCtrl+Shift+Z", Disabled: true, Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "redo") }},
+			mygo.Separator(),
+			{Label: "重建模型", Accelerator: "CmdOrCtrl+B", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "rebuild") }},
+			mygo.Separator(),
+			{Role: mygo.RoleCut},
+			{Role: mygo.RoleCopy},
+			{Role: mygo.RolePaste},
+		}},
+		{Label: "视图", Submenu: []*mygo.MenuItem{
+			{Label: "前视", Accelerator: "CmdOrCtrl+1", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:front") }},
+			{Label: "后视", Accelerator: "CmdOrCtrl+2", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:back") }},
+			{Label: "左视", Accelerator: "CmdOrCtrl+3", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:left") }},
+			{Label: "右视", Accelerator: "CmdOrCtrl+4", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:right") }},
+			{Label: "上视", Accelerator: "CmdOrCtrl+5", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:top") }},
+			{Label: "下视", Accelerator: "CmdOrCtrl+6", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:bottom") }},
+			{Label: "等轴测", Accelerator: "CmdOrCtrl+7", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:iso") }},
+			{Label: "正视于", Accelerator: "CmdOrCtrl+8", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:normalTo") }},
+			mygo.Separator(),
+			{Label: "适合窗口", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:fit") }},
+			{Label: "剖面视图", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:section") }},
+			mygo.Separator(),
+			{ID: "style.shadedEdges", Type: mygo.MenuItemRadio, Checked: true, Label: "带边线上色", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "style:shadedEdges") }},
+			{ID: "style.shaded", Type: mygo.MenuItemRadio, Label: "上色", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "style:shaded") }},
+			{ID: "style.hlv", Type: mygo.MenuItemRadio, Label: "消除隐藏线", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "style:hlv") }},
+			{ID: "style.hidden", Type: mygo.MenuItemRadio, Label: "隐藏线可见", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "style:hidden") }},
+			{ID: "style.wire", Type: mygo.MenuItemRadio, Label: "线架图", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "style:wire") }},
+		}},
+		{Label: "草图", Submenu: []*mygo.MenuItem{
+			{Label: "草图绘制", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "sketch:new") }},
+			{Label: "新建草图（前视）", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "sketch:Front") }},
+			{Label: "新建草图（上视）", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "sketch:Top") }},
+			{Label: "新建草图（右视）", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "sketch:Right") }},
+			mygo.Separator(),
+			{Label: "完成草图", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "sketch:finish") }},
+			{Label: "放弃草图修改", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "sketch:cancel") }},
+		}},
+		{Label: "插入", Submenu: []*mygo.MenuItem{
+			{Label: "凸台/基体", Submenu: []*mygo.MenuItem{
+				{Label: "拉伸凸台/基体", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:extrude") }},
+				{Label: "旋转凸台/基体", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:revolve") }},
+				{Label: "扫描凸台/基体", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:sweep") }},
+				{Label: "放样凸台/基体", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:loft") }},
+			}},
+			{Label: "切除", Submenu: []*mygo.MenuItem{
+				{Label: "拉伸切除", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:extrudeCut") }},
+				{Label: "旋转切除", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:revolveCut") }},
+				{Label: "异型孔向导", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:hole") }},
+			}},
+			{Label: "特征", Submenu: []*mygo.MenuItem{
+				{Label: "圆角", Accelerator: "CmdOrCtrl+Alt+F", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:fillet") }},
+				{Label: "倒角", Accelerator: "CmdOrCtrl+Alt+C", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:chamfer") }},
+				{Label: "抽壳", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:shell") }},
+				{Label: "缩放", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:scale") }},
+			}},
+			{Label: "阵列/镜像", Submenu: []*mygo.MenuItem{
+				{Label: "线性阵列", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:pattern") }},
+				{Label: "圆周阵列", Accelerator: "CmdOrCtrl+Alt+R", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:circular") }},
+				{Label: "镜像", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "feature:mirror") }},
+			}},
+			{Label: "参考几何体", Submenu: []*mygo.MenuItem{
+				{Label: "基准面", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "ref:plane") }},
+				{Label: "基准轴", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "ref:axis") }},
+			}},
+		}},
+		{Label: "工具", Submenu: []*mygo.MenuItem{
+			{Label: "测量", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "evaluate:measure") }},
+			{Label: "质量属性", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "evaluate:mass") }},
+		}},
+		{Role: mygo.RoleWindowMenu},
+		{Label: "帮助", Submenu: []*mygo.MenuItem{
+			{Label: "关于 openSolid", Click: func(_ *mygo.MenuItem, w *mygo.Window) {
+				mygo.Dialog.Message(mygo.MessageOptions{
+					Parent:  w,
+					Type:    mygo.MessageInfo,
+					Title:   "关于 openSolid",
+					Message: "openSolid",
+					Detail:  "跨平台参数化 CAD 原型 · Go + mygo · 内核 openSolid/cad",
+				})
+			}},
+		}},
+	})
+}
+
+func openWindow(svc *Solid, initialCommand string) *mygo.Window {
+	snap := svc.State()
+	title := windowTitle(snap)
+	w := mygo.NewWindow(mygo.WindowOptions{
+		Title:           title,
 		Width:           1440,
 		Height:          840,
 		MinWidth:        1020,
@@ -141,11 +203,115 @@ func openWindow(svc *Solid) {
 		URL:             "/",
 		StateKey:        "main",
 	})
+	w.SetDocumentEdited(snap.Dirty)
+	if snap.Path != "" {
+		w.SetRepresentedFile(snap.Path)
+	}
+
+	appReg.mu.Lock()
+	appReg.windows = append(appReg.windows, w)
+	appReg.mu.Unlock()
+
+	w.OnClose(func(e *mygo.CloseEvent) {
+		if !svc.IsDirty() {
+			return
+		}
+		e.PreventDefault()
+		go func() {
+			if svc.confirmDiscardWithParent(w) {
+				w.Destroy()
+			}
+		}()
+	})
+
+	w.OnClosed(func() {
+		appReg.mu.Lock()
+		defer appReg.mu.Unlock()
+		kept := appReg.windows[:0]
+		for _, item := range appReg.windows {
+			if item != w {
+				kept = append(kept, item)
+			}
+		}
+		appReg.windows = kept
+	})
+
+	if initialCommand != "" {
+		_ = Command.Emit(w, initialCommand)
+	}
+	return w
+}
+
+func activeWindow() *mygo.Window {
+	if w := mygo.FocusedWindow(); w != nil {
+		return w
+	}
+	appReg.mu.Lock()
+	defer appReg.mu.Unlock()
+	for _, w := range appReg.windows {
+		if w != nil && !w.IsDestroyed() {
+			return w
+		}
+	}
+	return nil
+}
+
+func windowTitle(snap Snapshot) string {
+	name := snap.Title
+	if name == "" {
+		name = "零件1"
+	}
+	return "openSolid — " + name
+}
+
+func syncUI(snap Snapshot, emitChanged bool) {
+	appReg.mu.Lock()
+	menu := appReg.menu
+	wins := append([]*mygo.Window(nil), appReg.windows...)
+	appReg.mu.Unlock()
+
+	if menu != nil {
+		if it := menu.ItemByID("edit.undo"); it != nil {
+			it.SetEnabled(snap.CanUndo)
+			if snap.UndoLabel != "" {
+				it.SetLabel("撤销 " + snap.UndoLabel)
+			} else {
+				it.SetLabel("撤销")
+			}
+		}
+		if it := menu.ItemByID("edit.redo"); it != nil {
+			it.SetEnabled(snap.CanRedo)
+			if snap.RedoLabel != "" {
+				it.SetLabel("重做 " + snap.RedoLabel)
+			} else {
+				it.SetLabel("重做")
+			}
+		}
+	}
+
+	title := windowTitle(snap)
+	for _, w := range wins {
+		if w == nil || w.IsDestroyed() {
+			continue
+		}
+		w.SetTitle(title)
+		w.SetDocumentEdited(snap.Dirty)
+		w.SetRepresentedFile(snap.Path)
+		if emitChanged {
+			_ = Changed.Emit(w, snap.Revision)
+		}
+	}
 }
 
 func run(w *mygo.Window, command string) {
 	if w == nil {
-		w = mygo.FocusedWindow()
+		w = activeWindow()
+	}
+	if w == nil {
+		if appReg.svc != nil {
+			openWindow(appReg.svc, command)
+		}
+		return
 	}
 	_ = Command.Emit(w, command)
 }

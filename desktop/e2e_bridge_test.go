@@ -1,0 +1,198 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+)
+
+type e2eBridge struct {
+	mu  sync.RWMutex
+	svc *Solid
+}
+
+func newE2EBridge() *e2eBridge {
+	return &e2eBridge{svc: newSolid()}
+}
+
+func (b *e2eBridge) reset() Snapshot {
+	b.mu.Lock()
+	b.svc = newSolid()
+	snap := b.svc.State()
+	b.mu.Unlock()
+	return snap
+}
+
+func (b *e2eBridge) current() *Solid {
+	b.mu.RLock()
+	svc := b.svc
+	b.mu.RUnlock()
+	return svc
+}
+
+func (b *e2eBridge) handler(distDir string) http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/__e2e/reset", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "POST required"})
+			return
+		}
+		snap := b.reset()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": snap})
+	})
+
+	mux.HandleFunc("/__e2e/state", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"result": b.current().State()})
+	})
+
+	mux.HandleFunc("/rpc/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "POST required"})
+			return
+		}
+		fullName := strings.TrimPrefix(r.URL.Path, "/rpc/")
+		methodName, ok := strings.CutPrefix(fullName, "Solid.")
+		if !ok || methodName == "" {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": fmt.Sprintf("unknown target: %s", fullName)})
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		res, code, err := invokeSolidRPC(b.current(), methodName, body)
+		if err != nil {
+			writeJSON(w, code, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"result": res})
+	})
+
+	fs := http.FileServer(http.Dir(distDir))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			target := filepath.Join(distDir, filepath.Clean(r.URL.Path))
+			if info, err := os.Stat(target); err == nil && !info.IsDir() {
+				fs.ServeHTTP(w, r)
+				return
+			}
+		}
+		http.ServeFile(w, r, filepath.Join(distDir, "index.html"))
+	})
+
+	return mux
+}
+
+func invokeSolidRPC(svc *Solid, methodName string, rawArgs []byte) (any, int, error) {
+	v := reflect.ValueOf(svc)
+	m := v.MethodByName(methodName)
+	if !m.IsValid() && len(methodName) > 0 {
+		capName := strings.ToUpper(methodName[:1]) + methodName[1:]
+		m = v.MethodByName(capName)
+	}
+	if !m.IsValid() {
+		return nil, http.StatusNotFound, fmt.Errorf("method Solid.%s not found", methodName)
+	}
+
+	mType := m.Type()
+	var argsRaw []json.RawMessage
+	trimmed := bytes.TrimSpace(rawArgs)
+	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		if err := json.Unmarshal(trimmed, &argsRaw); err != nil {
+			return nil, http.StatusBadRequest, fmt.Errorf("invalid args array: %w", err)
+		}
+	}
+	if len(argsRaw) != mType.NumIn() {
+		return nil, http.StatusBadRequest, fmt.Errorf("Solid.%s expects %d args, got %d", methodName, mType.NumIn(), len(argsRaw))
+	}
+
+	in := make([]reflect.Value, mType.NumIn())
+	for i := 0; i < mType.NumIn(); i++ {
+		argPtr := reflect.New(mType.In(i))
+		if err := json.Unmarshal(argsRaw[i], argPtr.Interface()); err != nil {
+			return nil, http.StatusBadRequest, fmt.Errorf("arg %d for Solid.%s: %w", i, methodName, err)
+		}
+		in[i] = argPtr.Elem()
+	}
+
+	out := m.Call(in)
+	errType := reflect.TypeFor[error]()
+	switch len(out) {
+	case 0:
+		return nil, http.StatusOK, nil
+	case 1:
+		if out[0].Type().Implements(errType) {
+			if !out[0].IsNil() {
+				return nil, http.StatusBadRequest, out[0].Interface().(error)
+			}
+			return nil, http.StatusOK, nil
+		}
+		return out[0].Interface(), http.StatusOK, nil
+	case 2:
+		if out[1].Type().Implements(errType) && !out[1].IsNil() {
+			return nil, http.StatusBadRequest, out[1].Interface().(error)
+		}
+		return out[0].Interface(), http.StatusOK, nil
+	default:
+		return nil, http.StatusInternalServerError, fmt.Errorf("unsupported signature for Solid.%s", methodName)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// TestE2EServe starts a live headless HTTP JSON-RPC + static dist/ server when
+// OPEN_SOLID_E2E_PORT is set, allowing Playwright WebGL E2E suites to drive
+// the real Solid service & Go CAD kernel without AppKit/WebView overhead.
+func TestE2EServe(t *testing.T) {
+	port := strings.TrimSpace(os.Getenv("OPEN_SOLID_E2E_PORT"))
+	if port == "" {
+		t.Skip("OPEN_SOLID_E2E_PORT not set")
+	}
+	distDir := os.Getenv("OPEN_SOLID_E2E_DIST")
+	if distDir == "" {
+		distDir = "dist"
+	}
+	if _, err := os.Stat(filepath.Join(distDir, "index.html")); err != nil {
+		t.Fatalf("missing frontend build at %s (run bun run build:web first): %v", distDir, err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
+	if err != nil {
+		t.Fatalf("listen 127.0.0.1:%s: %v", port, err)
+	}
+	defer ln.Close()
+
+	bridge := newE2EBridge()
+	srv := &http.Server{Handler: bridge.handler(distDir)}
+
+	fmt.Printf("E2E_LISTEN=http://%s\n", ln.Addr().String())
+	_ = os.Stdout.Sync()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		_ = srv.Close()
+	}()
+
+	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+		t.Fatalf("serve error: %v", err)
+	}
+}
