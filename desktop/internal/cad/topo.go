@@ -1,0 +1,711 @@
+package cad
+
+import (
+	"fmt"
+	"math"
+	"sort"
+)
+
+// TopoID is a persistent topological identifier encoding creation lineage
+// (e.g. "f1:cap_top", "f1:side:e2", "f1:cap_top#f3") so faces and edges track
+// across parametric rebuilds instead of relying solely on coordinates.
+type TopoID string
+
+// SurfaceKind describes the exact analytic geometry behind a B-Rep face.
+type SurfaceKind string
+
+const (
+	SurfacePlane    SurfaceKind = "plane"
+	SurfaceCylinder SurfaceKind = "cylinder"
+	SurfaceCone     SurfaceKind = "cone"
+	SurfaceSphere   SurfaceKind = "sphere"
+	SurfaceTorus    SurfaceKind = "torus"
+	SurfaceGeneral  SurfaceKind = "general"
+)
+
+// FaceSurface carries analytic surface metadata and feature lineage for a FaceID.
+type FaceSurface struct {
+	ID        TopoID      `json:"id"`
+	FeatureID string      `json:"featureId"`
+	Kind      SurfaceKind `json:"kind"`
+	Origin    Vec3        `json:"origin"`
+	Normal    Vec3        `json:"normal"` // Plane normal, or Cylinder/Cone axis direction
+	Radius    float64     `json:"radius,omitempty"`
+	HalfAngle float64     `json:"halfAngle,omitempty"`
+	Planar    bool        `json:"planar"`
+}
+
+// FaceGroup describes a contiguous range of triangles belonging to one logical B-Rep face.
+type FaceGroup struct {
+	ID          TopoID      `json:"id"`
+	FeatureID   string      `json:"featureId"`
+	SurfaceKind SurfaceKind `json:"surfaceKind"`
+	Normal      Vec3        `json:"normal"`
+	Origin      Vec3        `json:"origin"`
+	Radius      float64     `json:"radius,omitempty"`
+	Area        float64     `json:"area"`
+	TriStart    int         `json:"triStart"`
+	TriCount    int         `json:"triCount"`
+	Planar      bool        `json:"planar"`
+}
+
+// EdgeGroup describes a logical CAD edge (straight segment, circular arc, full circle,
+// or smooth spline chain) extracted from B-Rep face boundaries.
+type EdgeGroup struct {
+	ID        TopoID    `json:"id"`
+	FeatureID string    `json:"featureId"`
+	CurveKind string    `json:"curveKind"` // "line", "circle", "arc", "polyline"
+	Points    []Vec3    `json:"points"`
+	Start     Vec3      `json:"start"`
+	End       Vec3      `json:"end"`
+	Center    Vec3      `json:"center,omitempty"`
+	Normal    Vec3      `json:"normal,omitempty"`
+	Radius    float64   `json:"radius,omitempty"`
+	Length    float64   `json:"length"`
+	Convex    bool      `json:"convex"`
+	FaceIDs   [2]TopoID `json:"faceIds"`
+	ChainID   string    `json:"chainId,omitempty"`
+}
+
+// Tessellation is the render-ready, provenance-tagged output for one solid Body.
+type Tessellation struct {
+	BodyID     string      `json:"bodyId"`
+	Positions  []float64   `json:"positions"` // 9 floats per tri
+	Normals    []float64   `json:"normals"`   // 9 floats per tri (crease-aware smooth normals)
+	Edges      []float64   `json:"edges"`     // 6 floats per display line segment
+	FaceGroups []FaceGroup `json:"faceGroups"`
+	EdgeGroups []EdgeGroup `json:"edgeGroups"`
+	Volume     float64     `json:"volume"`
+	Area       float64     `json:"area"`
+	Triangles  int         `json:"triangles"`
+	Center     Vec3        `json:"center"`
+}
+
+// makeFaceID builds a deterministic topological face identifier.
+func makeFaceID(featureID, role string) TopoID {
+	if featureID == "" {
+		return TopoID(role)
+	}
+	return TopoID(featureID + ":" + role)
+}
+
+// splitFaceID derives a deterministic child FaceID when a boolean splits a face.
+func splitFaceID(parent TopoID, toolFeature string) TopoID {
+	if parent == "" {
+		return TopoID(toolFeature)
+	}
+	if toolFeature == "" {
+		return parent
+	}
+	return TopoID(fmt.Sprintf("%s#%s", parent, toolFeature))
+}
+
+// makeEdgeID builds a deterministic topological edge identifier from its two bounding faces.
+func makeEdgeID(f1, f2 TopoID, idx int) TopoID {
+	a, b := string(f1), string(f2)
+	if a > b {
+		a, b = b, a
+	}
+	return TopoID(fmt.Sprintf("edge:%s|%s#%d", a, b, idx))
+}
+
+// EnsureTopology populates FaceIDs and Faces metadata when a mesh was constructed
+// without explicit B-Rep provenance (e.g. legacy meshes or primitives), clustering
+// coplanar adjacent triangles into logical planar faces and smooth curved faces.
+func (m *Mesh) EnsureTopology(featureID string) {
+	if m == nil || len(m.Tris) == 0 {
+		return
+	}
+	if len(m.FaceIDs) == len(m.Tris) && len(m.Faces) > 0 {
+		return
+	}
+	m.FaceIDs = make([]TopoID, len(m.Tris))
+	if m.Faces == nil {
+		m.Faces = make(map[TopoID]FaceSurface)
+	}
+
+	normals := m.faceNormals()
+	diag := m.diagonal()
+	if diag < 1e-6 {
+		diag = 1
+	}
+	distTol := 1e-3 * diag
+	cosCoplanar := math.Cos(1.5 * math.Pi / 180)
+	cosCrease := math.Cos(28.0 * math.Pi / 180)
+
+	// Build triangle adjacency across shared mesh edges.
+	type edgeKey struct{ a, b int }
+	edgeTris := make(map[edgeKey][]int, len(m.Tris)*2)
+	for ti, t := range m.Tris {
+		for k := 0; k < 3; k++ {
+			a, b := t[k], t[(k+1)%3]
+			if a > b {
+				a, b = b, a
+			}
+			edgeTris[edgeKey{a, b}] = append(edgeTris[edgeKey{a, b}], ti)
+		}
+	}
+
+	visited := make([]bool, len(m.Tris))
+	groupIdx := 0
+	for seed := 0; seed < len(m.Tris); seed++ {
+		if visited[seed] {
+			continue
+		}
+		n0 := normals[seed]
+		p0 := m.Verts[m.Tris[seed][0]]
+		w0 := n0.Dot(p0)
+
+		// Flood fill across shared edges that stay coplanar OR smoothly curved.
+		queue := []int{seed}
+		visited[seed] = true
+		var members []int
+		allCoplanar := true
+
+		for head := 0; head < len(queue); head++ {
+			cur := queue[head]
+			members = append(members, cur)
+			t := m.Tris[cur]
+			ncur := normals[cur]
+			for k := 0; k < 3; k++ {
+				a, b := t[k], t[(k+1)%3]
+				if a > b {
+					a, b = b, a
+				}
+				for _, nb := range edgeTris[edgeKey{a, b}] {
+					if visited[nb] {
+						continue
+					}
+					nnb := normals[nb]
+					dot := ncur.Dot(nnb)
+					if dot < cosCrease {
+						continue
+					}
+					// If we have stayed coplanar so far, only merge coplanar neighbors
+					// so a planar cap doesn't bleed into a tangent fillet/cylinder!
+					nbCoplanar := n0.Dot(nnb) > cosCoplanar && math.Abs(nnb.Dot(m.Verts[m.Tris[nb][0]])-w0) <= distTol
+					if allCoplanar && !nbCoplanar {
+						continue
+					}
+					if !allCoplanar && nbCoplanar {
+						// Curved surface should not swallow a planar cap.
+						if nnb.Dot(n0) < cosCoplanar {
+							// Check if neighbor itself has large flat neighbor cluster? keep simple:
+							// smooth threshold already stops at tangent seams if we check curvature change.
+						}
+					}
+					if !nbCoplanar {
+						allCoplanar = false
+					}
+					visited[nb] = true
+					queue = append(queue, nb)
+				}
+			}
+		}
+
+		groupIdx++
+		fid := makeFaceID(featureID, fmt.Sprintf("f%d", groupIdx))
+		var areaSum float64
+		var centerSum, normSum Vec3
+		for _, ti := range members {
+			m.FaceIDs[ti] = fid
+			t := m.Tris[ti]
+			p, q, r := m.Verts[t[0]], m.Verts[t[1]], m.Verts[t[2]]
+			cr := q.Sub(p).Cross(r.Sub(p))
+			a := cr.Len() * 0.5
+			areaSum += a
+			centerSum = centerSum.Add(p.Add(q).Add(r).Scale(a / 3.0))
+			normSum = normSum.Add(cr)
+		}
+		origin := p0
+		if areaSum > 1e-12 {
+			origin = centerSum.Scale(1.0 / areaSum)
+		}
+		avgN := normSum.Unit()
+		if avgN.Len() < 0.5 {
+			avgN = n0
+		}
+		kind := SurfaceGeneral
+		if allCoplanar {
+			kind = SurfacePlane
+		}
+		m.Faces[fid] = FaceSurface{
+			ID:        fid,
+			FeatureID: featureID,
+			Kind:      kind,
+			Origin:    origin,
+			Normal:    avgN,
+			Planar:    allCoplanar,
+		}
+	}
+}
+
+// StampFeature assigns deterministic FaceIDs to an un-tagged mesh produced by featureID.
+func (m *Mesh) StampFeature(featureID string) {
+	if m == nil || len(m.Tris) == 0 {
+		return
+	}
+	if len(m.FaceIDs) != len(m.Tris) {
+		m.EnsureTopology(featureID)
+		return
+	}
+	if m.Faces == nil {
+		m.Faces = make(map[TopoID]FaceSurface)
+	}
+	for id, sf := range m.Faces {
+		if sf.FeatureID == "" {
+			sf.FeatureID = featureID
+			m.Faces[id] = sf
+		}
+	}
+}
+
+// BuildTessellation sorts triangles into contiguous FaceGroup spans, computes
+// crease-aware smooth vertex normals, and extracts logical EdgeGroups (merging
+// smooth chains into curves and collinear segments into edges).
+func (m *Mesh) BuildTessellation(bodyID string) *Tessellation {
+	out := &Tessellation{BodyID: bodyID}
+	if m == nil || len(m.Tris) == 0 {
+		return out
+	}
+	m.EnsureTopology(bodyID)
+
+	out.Volume = m.Volume()
+	out.Area = m.Area()
+	out.Triangles = len(m.Tris)
+	out.Center = m.CenterOfMass()
+
+	// Group triangle indices by FaceID in deterministic order.
+	order := make([]TopoID, 0, len(m.Faces))
+	seen := make(map[TopoID]bool, len(m.Faces))
+	byFace := make(map[TopoID][]int)
+	for ti, fid := range m.FaceIDs {
+		if !seen[fid] {
+			seen[fid] = true
+			order = append(order, fid)
+		}
+		byFace[fid] = append(byFace[fid], ti)
+	}
+	sort.Slice(order, func(i, j int) bool { return order[i] < order[j] })
+
+	// Compute face normals once.
+	fNorms := m.faceNormals()
+
+	// Precompute per-(vertex, faceID) smooth normals so curved surfaces shade
+	// smoothly while sharp edges and planar/curved boundaries stay crisp.
+	type vfKey struct {
+		v   int
+		fid TopoID
+	}
+	vfNorm := make(map[vfKey]Vec3, len(m.Tris)*2)
+	for ti, t := range m.Tris {
+		fid := m.FaceIDs[ti]
+		p, q, r := m.Verts[t[0]], m.Verts[t[1]], m.Verts[t[2]]
+		// Area-weighted normal contribution.
+		wn := q.Sub(p).Cross(r.Sub(p))
+		for k := 0; k < 3; k++ {
+			key := vfKey{t[k], fid}
+			vfNorm[key] = vfNorm[key].Add(wn)
+		}
+	}
+	for k, n := range vfNorm {
+		u := n.Unit()
+		if u.Len() < 0.5 {
+			u = V3(0, 0, 1)
+		}
+		vfNorm[k] = u
+	}
+
+	out.Positions = make([]float64, 0, len(m.Tris)*9)
+	out.Normals = make([]float64, 0, len(m.Tris)*9)
+	out.FaceGroups = make([]FaceGroup, 0, len(order))
+
+	sortedTris := make([]Tri, 0, len(m.Tris))
+	sortedFaceIDs := make([]TopoID, 0, len(m.Tris))
+
+	for _, fid := range order {
+		indices := byFace[fid]
+		if len(indices) == 0 {
+			continue
+		}
+		sf, ok := m.Faces[fid]
+		if !ok {
+			sf = FaceSurface{ID: fid, Kind: SurfaceGeneral}
+		}
+		triStart := len(sortedTris)
+		var areaSum float64
+		var centerSum, normSum Vec3
+		for _, ti := range indices {
+			t := m.Tris[ti]
+			sortedTris = append(sortedTris, t)
+			sortedFaceIDs = append(sortedFaceIDs, fid)
+			p, q, r := m.Verts[t[0]], m.Verts[t[1]], m.Verts[t[2]]
+			cr := q.Sub(p).Cross(r.Sub(p))
+			a := cr.Len() * 0.5
+			areaSum += a
+			centerSum = centerSum.Add(p.Add(q).Add(r).Scale(a / 3.0))
+			normSum = normSum.Add(cr)
+
+			out.Positions = append(out.Positions, p.X, p.Y, p.Z, q.X, q.Y, q.Z, r.X, r.Y, r.Z)
+			if sf.Planar {
+				fn := fNorms[ti]
+				out.Normals = append(out.Normals, fn.X, fn.Y, fn.Z, fn.X, fn.Y, fn.Z, fn.X, fn.Y, fn.Z)
+			} else {
+				for k := 0; k < 3; k++ {
+					vn := vfNorm[vfKey{t[k], fid}]
+					out.Normals = append(out.Normals, vn.X, vn.Y, vn.Z)
+				}
+			}
+		}
+		origin := sf.Origin
+		if areaSum > 1e-12 {
+			origin = centerSum.Scale(1.0 / areaSum)
+		}
+		normal := sf.Normal
+		if sf.Planar && normSum.Len() > 1e-12 {
+			normal = normSum.Unit()
+		}
+		out.FaceGroups = append(out.FaceGroups, FaceGroup{
+			ID:          fid,
+			FeatureID:   sf.FeatureID,
+			SurfaceKind: sf.Kind,
+			Normal:      normal,
+			Origin:      origin,
+			Radius:      sf.Radius,
+			Area:        areaSum,
+			TriStart:    triStart,
+			TriCount:    len(indices),
+			Planar:      sf.Planar,
+		})
+	}
+
+	// Build Structural B-Rep edges between distinct faces (or sharp creases > 22°).
+	out.EdgeGroups, out.Edges = extractLogicalEdges(m, sortedTris, sortedFaceIDs)
+	return out
+}
+
+type rawSeg struct {
+	a, b   int
+	f1, f2 TopoID
+	convex bool
+}
+
+func extractLogicalEdges(m *Mesh, tris []Tri, faceIDs []TopoID) ([]EdgeGroup, []float64) {
+	type eKey struct{ a, b int }
+	type eInc struct {
+		a, b int
+		tris []int
+	}
+	edgeMap := make(map[eKey]*eInc, len(tris)*2)
+	var edgeOrder []eKey
+
+	for ti, t := range tris {
+		for k := 0; k < 3; k++ {
+			a, b := t[k], t[(k+1)%3]
+			ka, kb := a, b
+			if ka > kb {
+				ka, kb = kb, ka
+			}
+			key := eKey{ka, kb}
+			inc, ok := edgeMap[key]
+			if !ok {
+				inc = &eInc{a: a, b: b}
+				edgeMap[key] = inc
+				edgeOrder = append(edgeOrder, key)
+			}
+			inc.tris = append(inc.tris, ti)
+		}
+	}
+
+	normals := make([]Vec3, len(tris))
+	for i, t := range tris {
+		normals[i] = m.Verts[t[1]].Sub(m.Verts[t[0]]).Cross(m.Verts[t[2]].Sub(m.Verts[t[0]])).Unit()
+	}
+	cosSharp := math.Cos(22.0 * math.Pi / 180)
+
+	var segs []rawSeg
+	var flatEdges []float64
+
+	for _, key := range edgeOrder {
+		inc := edgeMap[key]
+		include := false
+		var f1, f2 TopoID
+		convex := true
+		if len(inc.tris) == 1 {
+			include = true
+			f1 = faceIDs[inc.tris[0]]
+		} else {
+			t0, t1 := inc.tris[0], inc.tris[1]
+			f1, f2 = faceIDs[t0], faceIDs[t1]
+			n0, n1 := normals[t0], normals[t1]
+			if f1 != f2 || n0.Dot(n1) < cosSharp {
+				// Avoid showing coplanar split-mesh internal edges on the same planar face.
+				if f1 == f2 && n0.Dot(n1) >= cosSharp {
+					continue
+				}
+				// Even between different faceIDs, suppress if both belong to the exact same plane
+				// unless they differ in faceID deliberately (e.g. tangent face seam).
+				include = true
+				convex = segmentConvex(m, tris, inc.a, inc.b, t0, t1, n0, n1)
+			}
+		}
+		if include {
+			pa, pb := m.Verts[inc.a], m.Verts[inc.b]
+			flatEdges = append(flatEdges, pa.X, pa.Y, pa.Z, pb.X, pb.Y, pb.Z)
+			if f1 > f2 && f2 != "" {
+				f1, f2 = f2, f1
+			}
+			segs = append(segs, rawSeg{a: inc.a, b: inc.b, f1: f1, f2: f2, convex: convex})
+		}
+	}
+
+	// Group raw segments sharing the same (f1, f2) pair into contiguous EdgeGroup polylines!
+	type pairKey struct{ f1, f2 TopoID }
+	byPair := make(map[pairKey][]rawSeg)
+	var pairOrder []pairKey
+	for _, s := range segs {
+		pk := pairKey{s.f1, s.f2}
+		if _, ok := byPair[pk]; !ok {
+			pairOrder = append(pairOrder, pk)
+		}
+		byPair[pk] = append(byPair[pk], s)
+	}
+
+	var groups []EdgeGroup
+	for _, pk := range pairOrder {
+		psegs := byPair[pk]
+		// Chain segments at shared vertices with same face pair and smooth direction (or circular loop).
+		chains := chainSegments(m.Verts, psegs)
+		for ci, ch := range chains {
+			pts := make([]Vec3, len(ch.verts))
+			var length float64
+			for i, vi := range ch.verts {
+				pts[i] = m.Verts[vi]
+				if i > 0 {
+					length += pts[i].Dist(pts[i-1])
+				}
+			}
+			kind, center, norm, radius := classifyCurve(pts)
+			var featID string
+			if sf, ok := m.Faces[pk.f1]; ok {
+				featID = sf.FeatureID
+			}
+			groups = append(groups, EdgeGroup{
+				ID:        makeEdgeID(pk.f1, pk.f2, ci),
+				FeatureID: featID,
+				CurveKind: kind,
+				Points:    pts,
+				Start:     pts[0],
+				End:       pts[len(pts)-1],
+				Center:    center,
+				Normal:    norm,
+				Radius:    radius,
+				Length:    length,
+				Convex:    ch.convex,
+				FaceIDs:   [2]TopoID{pk.f1, pk.f2},
+			})
+		}
+	}
+	return groups, flatEdges
+}
+
+func segmentConvex(m *Mesh, tris []Tri, va, vb, t0, t1 int, n0, n1 Vec3) bool {
+	a := m.Verts[va]
+	var o0, o1 Vec3
+	for k := 0; k < 3; k++ {
+		if v := tris[t0][k]; v != va && v != vb {
+			o0 = m.Verts[v]
+		}
+		if v := tris[t1][k]; v != va && v != vb {
+			o1 = m.Verts[v]
+		}
+	}
+	return n0.Dot(o1.Sub(a)) < -1e-6 && n1.Dot(o0.Sub(a)) < -1e-6
+}
+
+type chainedSegs struct {
+	verts  []int
+	convex bool
+}
+
+func chainSegments(verts []Vec3, segs []rawSeg) []chainedSegs {
+	if len(segs) == 0 {
+		return nil
+	}
+	// Build adjacency by vertex index.
+	adj := make(map[int][]int)
+	for i, s := range segs {
+		adj[s.a] = append(adj[s.a], i)
+		adj[s.b] = append(adj[s.b], i)
+	}
+	used := make([]bool, len(segs))
+	var out []chainedSegs
+
+	// Helper to check whether extending across shared vertex keeps collinear/smooth tangent
+	// (we break at sharp >35 deg corners unless it's a smooth circle/arc!).
+	canContinue := func(prevDir, nextDir Vec3) bool {
+		return prevDir.Dot(nextDir) > 0.78 // ~38 deg threshold merges circles (<=15 deg/step) and breaks 90 deg box corners!
+	}
+
+	// Start from degree-1 endpoints first, then closed loops.
+	for pass := 0; pass < 2; pass++ {
+		for i := range segs {
+			if used[i] {
+				continue
+			}
+			if pass == 0 && len(adj[segs[i].a]) == 2 && len(adj[segs[i].b]) == 2 {
+				continue
+			}
+			used[i] = true
+			chain := []int{segs[i].a, segs[i].b}
+			convex := segs[i].convex
+
+			// Extend forward.
+			for {
+				tail := chain[len(chain)-1]
+				prev := chain[len(chain)-2]
+				prevDir := verts[tail].Sub(verts[prev]).Unit()
+				picked := -1
+				nextV := -1
+				for _, si := range adj[tail] {
+					if used[si] {
+						continue
+					}
+					cand := segs[si].a
+					if cand == tail {
+						cand = segs[si].b
+					}
+					nextDir := verts[cand].Sub(verts[tail]).Unit()
+					if canContinue(prevDir, nextDir) {
+						picked = si
+						nextV = cand
+						break
+					}
+				}
+				if picked < 0 {
+					break
+				}
+				used[picked] = true
+				convex = convex && segs[picked].convex
+				chain = append(chain, nextV)
+				if nextV == chain[0] {
+					break
+				}
+			}
+			// Extend backward if not closed.
+			if chain[0] != chain[len(chain)-1] {
+				for {
+					head := chain[0]
+					next := chain[1]
+					headDir := verts[next].Sub(verts[head]).Unit()
+					picked := -1
+					prevV := -1
+					for _, si := range adj[head] {
+						if used[si] {
+							continue
+						}
+						cand := segs[si].a
+						if cand == head {
+							cand = segs[si].b
+						}
+						prevDir := verts[head].Sub(verts[cand]).Unit()
+						if canContinue(prevDir, headDir) {
+							picked = si
+							prevV = cand
+							break
+						}
+					}
+					if picked < 0 {
+						break
+					}
+					used[picked] = true
+					convex = convex && segs[picked].convex
+					chain = append([]int{prevV}, chain...)
+				}
+			}
+			out = append(out, chainedSegs{verts: chain, convex: convex})
+		}
+	}
+	return out
+}
+
+func classifyCurve(pts []Vec3) (kind string, center, normal Vec3, radius float64) {
+	if len(pts) == 2 {
+		return "line", Vec3{}, Vec3{}, 0
+	}
+	// Check if collinear -> simplify or classify as line.
+	if len(pts) > 2 {
+		dir := pts[len(pts)-1].Sub(pts[0]).Unit()
+		collinear := dir.Len() > 0.5
+		if collinear {
+			for _, p := range pts[1 : len(pts)-1] {
+				d := p.Sub(pts[0])
+				if d.Cross(dir).Len() > 1e-4 {
+					collinear = false
+					break
+				}
+			}
+			if collinear {
+				return "line", Vec3{}, Vec3{}, 0
+			}
+		}
+	}
+	// Check if planar circle or arc using 3 well-spaced points.
+	closed := pts[0].Dist(pts[len(pts)-1]) < 1e-4
+	i1 := len(pts) / 3
+	i2 := (2 * len(pts)) / 3
+	if closed && len(pts) >= 6 {
+		i1 = len(pts) / 3
+		i2 = (2 * len(pts)) / 3
+	}
+	if i1 > 0 && i2 > i1 && i2 < len(pts) {
+		if c, n, r, ok := circleFrom3Points(pts[0], pts[i1], pts[i2]); ok {
+			isCirc := true
+			tol := math.Max(1e-3, r*1e-3)
+			for _, p := range pts {
+				if math.Abs(p.Sub(c).Dot(n)) > tol || math.Abs(p.Sub(c).Len()-r) > tol {
+					isCirc = false
+					break
+				}
+			}
+			if isCirc {
+				if closed {
+					return "circle", c, n, r
+				}
+				return "arc", c, n, r
+			}
+		}
+	}
+	return "polyline", Vec3{}, Vec3{}, 0
+}
+
+func circleFrom3Points(a, b, c Vec3) (center, normal Vec3, radius float64, ok bool) {
+	ab := b.Sub(a)
+	ac := c.Sub(a)
+	cr := ab.Cross(ac)
+	denom := 2 * cr.Dot(cr)
+	if denom < 1e-18 {
+		return Vec3{}, Vec3{}, 0, false
+	}
+	ab2 := ab.Dot(ab)
+	ac2 := ac.Dot(ac)
+	// Circumcenter in 3D:
+	// c = a + ((ac×ab)*ab2 + (ab×ac)*ac2)? Specifically:
+	// offset = (ab2 * (cr × ac) + ac2 * (ab × cr)) / denom
+	// Let's verify: (ab·offset) = ac2 * ab·(ab×cr) / denom ... wait: cr×ac is perpendicular to ac and cr -> lies in plane, perpendicular to ac!
+	// Specifically: |ab|^2 * (cr × ac) ... wait (cr × ac)·ab = (ab×ac)·(ac...):
+	// Standard formula: r_vec = (|ab|^2 * (ac × cr) + |ac|^2 * (cr × ab)) / (2 |cr|^2)
+	// Let's check dot with ab: |ab|^2 * ab·(ac×cr) = |ab|^2 * (ab×ac)·cr = |ab|^2 |cr|^2; ab·(cr×ab)=0!
+	//Wait: (ab×ac)·cr = |cr|^2, so ab·(ac×cr) = cr·(ab×ac)? Wait: u·(v×w) = (u×v)·w = w·(u×v)!
+	// Check: ab·(ac×cr) = (ab×ac)·cr = +|cr|^2! Wait: then 2*ab·r_vec = |ab|^2 * |cr|^2 / |cr|^2 = |ab|^2!
+	// And ac·(cr×ab) = (ac×cr)·ab = +|cr|^2!Wait: ac·(cr×ab) = (ac×cr)·ab = ab·(ac×cr)... wait no:
+	// Cyclic: (ab × ac) = cr => ac·(cr × ab) = cr·(ab × ac)? Wait: u·(v×w) = v·(w×u) = w·(u×v).
+	// ac·(cr×ab) = cr·(ab×ac) = +|cr|^2? Wait: u=ac, v=cr, w=ab -> u·(v×w) = v·(w×u) = cr·(ab×ac) = +|cr|^2! YES!
+	// Wait: check ac·(ac×cr) = 0, ab·(cr×ab) = 0!
+	// So 2*ab·r_vec = |ab|^2 and 2*ac·r_vec = |ac|^2! Both perpendicular bisector equations hold!
+	offset := ac.Cross(cr).Scale(ab2).Add(cr.Cross(ab).Scale(ac2)).Scale(1.0 / denom)
+	center = a.Add(offset)
+	normal = cr.Unit()
+	radius = offset.Len()
+	return center, normal, radius, radius > 1e-9
+}

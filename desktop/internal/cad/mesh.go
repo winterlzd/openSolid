@@ -12,33 +12,92 @@ import (
 // Tri is a triangle of a mesh, indexing Mesh.Verts.
 type Tri [3]int
 
-// Mesh is a triangle mesh: the display form of a body.
+// Mesh is a triangle mesh: the display form of a body, optionally carrying
+// B-Rep face provenance (FaceIDs parallel to Tris and analytic FaceSurface metadata).
 type Mesh struct {
-	Verts []Vec3
-	Tris  []Tri
+	Verts   []Vec3
+	Tris    []Tri
+	FaceIDs []TopoID
+	Faces   map[TopoID]FaceSurface
 }
 
 func NewMesh() *Mesh { return &Mesh{} }
 
-// Append adds another mesh, offsetting its indices.
+// Clone returns a deep copy of the mesh and its topology metadata.
+func (m *Mesh) Clone() *Mesh {
+	if m == nil {
+		return nil
+	}
+	o := &Mesh{
+		Verts: append([]Vec3{}, m.Verts...),
+		Tris:  append([]Tri{}, m.Tris...),
+	}
+	if len(m.FaceIDs) > 0 {
+		o.FaceIDs = append([]TopoID{}, m.FaceIDs...)
+	}
+	if len(m.Faces) > 0 {
+		o.Faces = make(map[TopoID]FaceSurface, len(m.Faces))
+		for k, v := range m.Faces {
+			o.Faces[k] = v
+		}
+	}
+	return o
+}
+
+// Append adds another mesh, offsetting its indices and preserving FaceIDs.
 func (m *Mesh) Append(o *Mesh) {
 	if o == nil || len(o.Tris) == 0 {
 		return
 	}
+	hadFaces := len(m.FaceIDs) > 0 || len(o.FaceIDs) > 0
+	if hadFaces && len(m.FaceIDs) < len(m.Tris) {
+		for len(m.FaceIDs) < len(m.Tris) {
+			m.FaceIDs = append(m.FaceIDs, "")
+		}
+	}
 	off := len(m.Verts)
 	m.Verts = append(m.Verts, o.Verts...)
-	for _, t := range o.Tris {
+	for i, t := range o.Tris {
 		m.Tris = append(m.Tris, Tri{t[0] + off, t[1] + off, t[2] + off})
+		if hadFaces {
+			var fid TopoID
+			if i < len(o.FaceIDs) {
+				fid = o.FaceIDs[i]
+			}
+			m.FaceIDs = append(m.FaceIDs, fid)
+		}
+	}
+	if len(o.Faces) > 0 {
+		if m.Faces == nil {
+			m.Faces = make(map[TopoID]FaceSurface, len(o.Faces))
+		}
+		for k, v := range o.Faces {
+			if _, exists := m.Faces[k]; !exists {
+				m.Faces[k] = v
+			}
+		}
 	}
 }
 
-// Transform returns a copy of the mesh with every vertex transformed.
+// Transform returns a copy of the mesh with every vertex and face surface transformed.
 func (m *Mesh) Transform(mat Mat4) *Mesh {
-	o := &Mesh{Verts: make([]Vec3, len(m.Verts)), Tris: make([]Tri, len(m.Tris))}
+	o := &Mesh{
+		Verts:   make([]Vec3, len(m.Verts)),
+		Tris:    make([]Tri, len(m.Tris)),
+		FaceIDs: append([]TopoID{}, m.FaceIDs...),
+	}
 	for i, v := range m.Verts {
 		o.Verts[i] = mat.Transform(v)
 	}
 	copy(o.Tris, m.Tris)
+	if len(m.Faces) > 0 {
+		o.Faces = make(map[TopoID]FaceSurface, len(m.Faces))
+		for k, sf := range m.Faces {
+			sf.Origin = mat.Transform(sf.Origin)
+			sf.Normal = mat.TransformDir(sf.Normal).Unit()
+			o.Faces[k] = sf
+		}
+	}
 	return o
 }
 
@@ -81,17 +140,49 @@ func (m *Mesh) Area() float64 {
 	return a
 }
 
-// Center returns the average of the vertices, as the centre of mass of a
-// uniform surface (good enough for centring views).
-func (m *Mesh) Center() Vec3 {
+// CenterOfMass returns the volume-weighted centroid of a closed solid mesh
+// via exact tetrahedral decomposition, falling back to area-weighted centroid
+// or vertex average when volume is near zero.
+func (m *Mesh) CenterOfMass() Vec3 {
 	if len(m.Verts) == 0 {
 		return Vec3{}
+	}
+	if len(m.Tris) == 0 {
+		var c Vec3
+		for _, v := range m.Verts {
+			c = c.Add(v)
+		}
+		return c.Scale(1 / float64(len(m.Verts)))
+	}
+	var vol6 float64
+	var weighted Vec3
+	var areaSum float64
+	var areaWeighted Vec3
+	for _, t := range m.Tris {
+		a, b, c := m.Verts[t[0]], m.Verts[t[1]], m.Verts[t[2]]
+		v6 := a.Dot(b.Cross(c))
+		vol6 += v6
+		weighted = weighted.Add(a.Add(b).Add(c).Scale(v6 * 0.25))
+		ar := b.Sub(a).Cross(c.Sub(a)).Len() * 0.5
+		areaSum += ar
+		areaWeighted = areaWeighted.Add(a.Add(b).Add(c).Scale(ar / 3.0))
+	}
+	if math.Abs(vol6) > 1e-9 {
+		return weighted.Scale(1.0 / vol6)
+	}
+	if areaSum > 1e-9 {
+		return areaWeighted.Scale(1.0 / areaSum)
 	}
 	var c Vec3
 	for _, v := range m.Verts {
 		c = c.Add(v)
 	}
 	return c.Scale(1 / float64(len(m.Verts)))
+}
+
+// Center returns the solid's volume-weighted center of mass.
+func (m *Mesh) Center() Vec3 {
+	return m.CenterOfMass()
 }
 
 // Bounds returns the axis-aligned box of the mesh.
@@ -198,12 +289,12 @@ func (m *Mesh) faceNormals() []Vec3 {
 	return out
 }
 
-// SmoothNormals returns per-vertex normals for indexed rendering.
+// SmoothNormals returns area-weighted per-vertex normals for indexed rendering.
 func (m *Mesh) SmoothNormals() []Vec3 {
 	out := make([]Vec3, len(m.Verts))
 	for _, t := range m.Tris {
 		p, q, r := m.Verts[t[0]], m.Verts[t[1]], m.Verts[t[2]]
-		n := q.Sub(p).Cross(r.Sub(p)).Unit()
+		n := q.Sub(p).Cross(r.Sub(p))
 		out[t[0]] = out[t[0]].Add(n)
 		out[t[1]] = out[t[1]].Add(n)
 		out[t[2]] = out[t[2]].Add(n)
@@ -214,32 +305,97 @@ func (m *Mesh) SmoothNormals() []Vec3 {
 	return out
 }
 
-// Weld merges vertices that lie within tolerance, so that booleans and
-// unions produce a shared surface.
+// Weld merges vertices within tolerance using 27-neighbor spatial hashing so
+// grid boundaries never leave cracks, removes degenerate and duplicate triangles,
+// and preserves FaceIDs and FaceSurface metadata.
 func (m *Mesh) Weld(tol float64) *Mesh {
-	inv := 1 / tol
-	key := func(v Vec3) [3]int64 {
-		return [3]int64{int64(math.Round(v.X * inv)), int64(math.Round(v.Y * inv)), int64(math.Round(v.Z * inv))}
+	if m == nil {
+		return &Mesh{}
 	}
-	idx := map[[3]int64]int{}
-	out := &Mesh{}
-	for _, t := range m.Tris {
-		var nt Tri
-		for i := 0; i < 3; i++ {
-			v := m.Verts[t[i]]
-			k := key(v)
-			if id, ok := idx[k]; ok {
-				nt[i] = id
-				continue
-			}
-			idx[k] = len(out.Verts)
-			nt[i] = len(out.Verts)
-			out.Verts = append(out.Verts, v)
+	if tol <= 0 {
+		tol = 1e-6
+	}
+	cellSize := tol * 2.0
+	inv := 1.0 / cellSize
+	cellOf := func(v Vec3) [3]int64 {
+		return [3]int64{
+			int64(math.Floor(v.X * inv)),
+			int64(math.Floor(v.Y * inv)),
+			int64(math.Floor(v.Z * inv)),
 		}
+	}
+	buckets := make(map[[3]int64][]int, len(m.Verts))
+	out := &Mesh{}
+	if len(m.Faces) > 0 {
+		out.Faces = make(map[TopoID]FaceSurface, len(m.Faces))
+		for k, v := range m.Faces {
+			out.Faces[k] = v
+		}
+	}
+	hasFaces := len(m.FaceIDs) == len(m.Tris) && len(m.Tris) > 0
+	tol2 := tol * tol
+
+	mapVert := func(v Vec3) int {
+		c := cellOf(v)
+		bestID := -1
+		bestD2 := tol2
+		for dx := int64(-1); dx <= 1; dx++ {
+			for dy := int64(-1); dy <= 1; dy++ {
+				for dz := int64(-1); dz <= 1; dz++ {
+					nc := [3]int64{c[0] + dx, c[1] + dy, c[2] + dz}
+					for _, id := range buckets[nc] {
+						d := out.Verts[id].Sub(v)
+						d2 := d.Dot(d)
+						if d2 <= bestD2 {
+							bestD2 = d2
+							bestID = id
+						}
+					}
+				}
+			}
+		}
+		if bestID >= 0 {
+			return bestID
+		}
+		id := len(out.Verts)
+		out.Verts = append(out.Verts, v)
+		buckets[c] = append(buckets[c], id)
+		return id
+	}
+
+	type triKey [3]int
+	seenTris := make(map[triKey]bool, len(m.Tris))
+	canonTri := func(t Tri) triKey {
+		a, b, c := t[0], t[1], t[2]
+		// Canonicalize cyclic order (not orientation, so opposing coincident tris are distinct if needed).
+		if b < a && b < c {
+			return triKey{b, c, a}
+		}
+		if c < a && c < b {
+			return triKey{c, a, b}
+		}
+		return triKey{a, b, c}
+	}
+
+	for ti, t := range m.Tris {
+		nt := Tri{mapVert(m.Verts[t[0]]), mapVert(m.Verts[t[1]]), mapVert(m.Verts[t[2]])}
 		if nt[0] == nt[1] || nt[1] == nt[2] || nt[0] == nt[2] {
 			continue
 		}
+		// Reject zero-area degenerate slivers.
+		p, q, r := out.Verts[nt[0]], out.Verts[nt[1]], out.Verts[nt[2]]
+		if q.Sub(p).Cross(r.Sub(p)).Len() < 1e-14 {
+			continue
+		}
+		ck := canonTri(nt)
+		if seenTris[ck] {
+			continue
+		}
+		seenTris[ck] = true
 		out.Tris = append(out.Tris, nt)
+		if hasFaces {
+			out.FaceIDs = append(out.FaceIDs, m.FaceIDs[ti])
+		}
 	}
 	return out
 }

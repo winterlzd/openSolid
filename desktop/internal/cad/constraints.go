@@ -11,9 +11,18 @@ type Sketch struct {
 	ID          string        `json:"id"`
 	Name        string        `json:"name"`
 	Support     string        `json:"support"`
+	SupportRef  *SupportRef   `json:"supportRef,omitempty"`
 	Plane       Plane         `json:"plane"`
 	Entities    []*Entity     `json:"entities"`
 	Constraints []*Constraint `json:"constraints"`
+	Hidden      bool          `json:"hidden,omitempty"`
+}
+
+// SupportRef records persistent parametric support lineage for a sketch.
+type SupportRef struct {
+	Kind string   `json:"kind"` // "standard" | "refPlane" | "face"
+	ID   string   `json:"id"`   // "Front"|"Top"|"Right" or RefPlane.ID
+	Face *FaceRef `json:"face,omitempty"`
 }
 
 // Entity returns an entity by id.
@@ -24,6 +33,33 @@ func (s *Sketch) Entity(id string) *Entity {
 		}
 	}
 	return nil
+}
+
+// Clone returns a deep copy of the sketch.
+func (s *Sketch) Clone() *Sketch {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	if s.SupportRef != nil {
+		sr := *s.SupportRef
+		if s.SupportRef.Face != nil {
+			fr := *s.SupportRef.Face
+			sr.Face = &fr
+		}
+		cp.SupportRef = &sr
+	}
+	cp.Entities = make([]*Entity, len(s.Entities))
+	for i, e := range s.Entities {
+		cp.Entities[i] = e.Clone()
+	}
+	cp.Constraints = make([]*Constraint, len(s.Constraints))
+	for i, c := range s.Constraints {
+		cc := *c
+		cc.Refs = append([]string{}, c.Refs...)
+		cp.Constraints[i] = &cc
+	}
+	return &cp
 }
 
 // RemoveEntity deletes an entity and every constraint that references it.
@@ -70,6 +106,7 @@ const (
 	Perpendicular ConstraintKind = "perpendicular"
 	Tangent       ConstraintKind = "tangent"
 	Concentric    ConstraintKind = "concentric"
+	Coradial      ConstraintKind = "coradial"
 	Equal         ConstraintKind = "equal"
 	Midpoint      ConstraintKind = "midpoint"
 	PointOnLine   ConstraintKind = "pointOnLine"
@@ -80,8 +117,10 @@ const (
 	Radius        ConstraintKind = "radius"
 	Diameter      ConstraintKind = "diameter"
 	AngleRel      ConstraintKind = "angle"
+	ArcLength     ConstraintKind = "arcLength"
 	EqualRadius   ConstraintKind = "equalRadius"
 	Colinear      ConstraintKind = "collinear"
+	Pierce        ConstraintKind = "pierce"
 )
 
 // PointRef names a point of an entity: 0 start (or centre), 1 end, 2 arc end.
@@ -106,121 +145,103 @@ type Constraint struct {
 
 // SolveOptions tunes the constraint solver.
 type SolveOptions struct {
-	// Drag moves one point to Target before solving, and holds it there.
+	// Drag pulls one point softly toward Target along feasible constraints.
 	Drag   *PointRef
 	Target Vec2
-	// MaxIter caps the Levenberg–Marquardt iterations (default 60).
+	// MaxIter caps the Levenberg–Marquardt iterations (default 80).
 	MaxIter int
 	// Tolerance is the residual norm the solve aims at (default 1e-8).
 	Tolerance float64
+	// SkipDiagnostics avoids QR/IIS analysis during intermediate drag ticks.
+	SkipDiagnostics bool
 }
 
-// SolveResult reports how a solve ended.
+// SolveResult reports how a solve ended, including SolidWorks-style constraint states.
 type SolveResult struct {
-	Solved      bool     `json:"solved"`
-	Degrees     int      `json:"degrees"`
-	DOF         int      `json:"dof"`
-	Residual    float64  `json:"residual"`
-	Iterations  int      `json:"iterations"`
-	Message     string   `json:"message"`
-	Conflicting []string `json:"conflicting,omitempty"`
+	Solved       bool              `json:"solved"`
+	Status       string            `json:"status"` // "under" | "fully" | "over" | "conflict"
+	Degrees      int               `json:"degrees"`
+	DOF          int               `json:"dof"`
+	Residual     float64           `json:"residual"`
+	Iterations   int               `json:"iterations"`
+	Message      string            `json:"message"`
+	Conflicting  []string          `json:"conflicting,omitempty"`
+	Redundant    []string          `json:"redundant,omitempty"`
+	EntityStates map[string]string `json:"entityStates,omitempty"`
 }
 
 type varKey struct {
 	entity string
-	point  int // -1 means radius
+	point  int // >=0 point index, -1 circle radius, -2 ellipse Rx, -3 ellipse Ry, -4 ellipse Rotation
 }
 
 type solver struct {
 	s      *Sketch
 	keys   []varKey
-	index  map[varKey]int // base variable index of each key
-	n      int            // number of scalar variables
+	index  map[varKey]int
+	n      int
 	frozen map[varKey]bool
+	signs  map[string]float64 // initial signed branch choices to prevent flips
+	drag   *PointRef
+	target Vec2
+	wDrag  float64
 }
 
 func newSolver(s *Sketch) *solver {
-	sol := &solver{s: s, index: map[varKey]int{}, frozen: map[varKey]bool{}}
+	sol := &solver{
+		s:      s,
+		index:  make(map[varKey]int),
+		frozen: make(map[varKey]bool),
+		signs:  make(map[string]float64),
+	}
 	n := 0
+	addKey := func(k varKey, dim int) {
+		if _, ok := sol.index[k]; !ok {
+			sol.index[k] = n
+			n += dim
+			sol.keys = append(sol.keys, k)
+		}
+	}
 	for _, e := range s.Entities {
-		if e.Kind == EntityEllipse {
-			continue // fixed parameters, no solver variables
-		}
 		for i := range e.Pts {
-			k := varKey{e.ID, i}
-			if _, ok := sol.index[k]; !ok {
-				sol.index[k] = n
-				n += 2
-				sol.keys = append(sol.keys, k)
-			}
+			addKey(varKey{e.ID, i}, 2)
 		}
-		if e.Kind == EntityCircle {
-			k := varKey{e.ID, -1}
-			if _, ok := sol.index[k]; !ok {
-				sol.index[k] = n
-				n++
-				sol.keys = append(sol.keys, k)
-			}
+		switch e.Kind {
+		case EntityCircle:
+			addKey(varKey{e.ID, -1}, 1)
+		case EntityEllipse:
+			addKey(varKey{e.ID, -2}, 1)
+			addKey(varKey{e.ID, -3}, 1)
+			addKey(varKey{e.ID, -4}, 1)
 		}
 	}
 	sol.n = n
 	return sol
 }
 
-// value reads a variable, writing point coordinates and radii.
-func (sol *solver) get(k varKey, comp int) float64 {
-	e := sol.s.Entity(k.entity)
-	if e == nil || k.point < 0 || k.point >= len(e.Pts) {
-		return 0
-	}
-	return []float64{e.Pts[k.point].X, e.Pts[k.point].Y}[comp]
-}
-
-func (sol *solver) set(k varKey, comp int, v float64) {
-	e := sol.s.Entity(k.entity)
-	if e == nil {
-		return
-	}
-	if k.point < 0 {
-		e.Radius = v
-		return
-	}
-	if k.point >= len(e.Pts) {
-		return
-	}
-	if comp == 0 {
-		e.Pts[k.point].X = v
-	} else {
-		e.Pts[k.point].Y = v
-	}
-}
-
-func (sol *solver) nvars() int {
-	return sol.n
-}
-
-// flatIndex maps a key/component to a variable index.
-func (sol *solver) flatIndex(k varKey, comp int) int {
-	i, ok := sol.index[k]
-	if !ok {
-		return -1
-	}
-	if k.point < 0 {
-		return i
-	}
-	return i + comp
-}
+func (sol *solver) nvars() int { return sol.n }
 
 func (sol *solver) readAll() []float64 {
 	x := make([]float64, sol.nvars())
 	for _, k := range sol.keys {
 		i := sol.index[k]
-		if k.point < 0 {
-			x[i] = sol.s.Entity(k.entity).Radius
+		e := sol.s.Entity(k.entity)
+		if e == nil {
 			continue
 		}
-		x[i] = sol.s.Entity(k.entity).Pts[k.point].X
-		x[i+1] = sol.s.Entity(k.entity).Pts[k.point].Y
+		switch k.point {
+		case -1:
+			x[i] = e.Radius
+		case -2:
+			x[i] = e.Rx
+		case -3:
+			x[i] = e.Ry
+		case -4:
+			x[i] = e.Rotation
+		default:
+			x[i] = e.Pts[k.point].X
+			x[i+1] = e.Pts[k.point].Y
+		}
 	}
 	return x
 }
@@ -228,13 +249,23 @@ func (sol *solver) readAll() []float64 {
 func (sol *solver) writeAll(x []float64) {
 	for _, k := range sol.keys {
 		i := sol.index[k]
-		if k.point < 0 {
-			sol.s.Entity(k.entity).Radius = x[i]
+		e := sol.s.Entity(k.entity)
+		if e == nil {
 			continue
 		}
-		e := sol.s.Entity(k.entity)
-		e.Pts[k.point].X = x[i]
-		e.Pts[k.point].Y = x[i+1]
+		switch k.point {
+		case -1:
+			e.Radius = math.Max(1e-4, x[i])
+		case -2:
+			e.Rx = math.Max(1e-4, x[i])
+		case -3:
+			e.Ry = math.Max(1e-4, x[i])
+		case -4:
+			e.Rotation = x[i]
+		default:
+			e.Pts[k.point].X = x[i]
+			e.Pts[k.point].Y = x[i+1]
+		}
 	}
 }
 
@@ -261,71 +292,239 @@ func (sol *solver) center(id string) Vec2 {
 	return Vec2{}
 }
 
-// dirOf returns an entity's direction, from its first to its last point.
 func (sol *solver) dirOf(id string) Vec2 {
 	e := sol.s.Entity(id)
 	if e == nil || len(e.Pts) < 2 {
 		return Vec2{}
 	}
 	if e.Kind == EntityArc {
-		return e.Pts[2].Sub(e.Pts[0])
+		if len(e.Pts) >= 3 {
+			return e.Pts[2].Sub(e.Pts[1])
+		}
+		return e.Pts[1].Sub(e.Pts[0])
 	}
 	return e.Pts[len(e.Pts)-1].Sub(e.Pts[0])
 }
 
-// residuals evaluates every constraint. Driving dimensions become equations
-// with their value; driven dimensions produce none.
-func (sol *solver) residuals() []float64 {
+func (sol *solver) captureBranches() {
+	for _, c := range sol.s.Constraints {
+		switch c.Kind {
+		case Tangent:
+			if len(c.Refs) < 2 {
+				continue
+			}
+			e0, e1 := sol.s.Entity(c.Refs[0]), sol.s.Entity(c.Refs[1])
+			if e0 == nil || e1 == nil {
+				continue
+			}
+			if isCurveCircle(e0) && isCurveCircle(e1) {
+				d := e0.Pts[0].Dist(e1.Pts[0])
+				rSum := e0.RadiusAt() + e1.RadiusAt()
+				rDiff := math.Abs(e0.RadiusAt() - e1.RadiusAt())
+				if math.Abs(d-rDiff) < math.Abs(d-rSum) {
+					sol.signs[c.ID+":tan"] = -1 // internal tangency
+				} else {
+					sol.signs[c.ID+":tan"] = 1 // external tangency
+				}
+			} else {
+				lineE, circE := e0, e1
+				if isCurveCircle(e0) && !isCurveCircle(e1) {
+					lineE, circE = e1, e0
+				}
+				if len(lineE.Pts) >= 2 && len(circE.Pts) >= 1 {
+					dir := lineE.Pts[1].Sub(lineE.Pts[0]).Unit()
+					sd := dir.Cross(circE.Pts[0].Sub(lineE.Pts[0]))
+					if sd < 0 {
+						sol.signs[c.ID+":tan"] = -1
+					} else {
+						sol.signs[c.ID+":tan"] = 1
+					}
+				}
+			}
+		case Distance:
+			if c.A.Entity != "" && c.B.Entity != "" {
+				a, b := sol.point(c.A), sol.point(c.B)
+				switch c.Dir {
+				case "horizontal":
+					if a.X-b.X < 0 {
+						sol.signs[c.ID] = -1
+					} else {
+						sol.signs[c.ID] = 1
+					}
+				case "vertical":
+					if a.Y-b.Y < 0 {
+						sol.signs[c.ID] = -1
+					} else {
+						sol.signs[c.ID] = 1
+					}
+				}
+			} else if c.A.Entity != "" && len(c.Refs) >= 1 {
+				if le := sol.s.Entity(c.Refs[0]); le != nil && len(le.Pts) >= 2 {
+					dir := le.Pts[1].Sub(le.Pts[0]).Unit()
+					sd := dir.Cross(sol.point(c.A).Sub(le.Pts[0]))
+					if sd < 0 {
+						sol.signs[c.ID] = -1
+					} else {
+						sol.signs[c.ID] = 1
+					}
+				}
+			} else if len(c.Refs) >= 2 {
+				l1, l2 := sol.s.Entity(c.Refs[0]), sol.s.Entity(c.Refs[1])
+				if l1 != nil && l2 != nil && len(l1.Pts) >= 2 && len(l2.Pts) >= 1 {
+					dir := l1.Pts[1].Sub(l1.Pts[0]).Unit()
+					sd := dir.Cross(l2.Pts[0].Sub(l1.Pts[0]))
+					if sd < 0 {
+						sol.signs[c.ID] = -1
+					} else {
+						sol.signs[c.ID] = 1
+					}
+				}
+			}
+		case AngleRel:
+			if len(c.Refs) >= 2 {
+				d1, d2 := sol.dirOf(c.Refs[0]).Unit(), sol.dirOf(c.Refs[1]).Unit()
+				ang := math.Atan2(d1.Cross(d2), d1.Dot(d2))
+				if ang < 0 {
+					sol.signs[c.ID] = -1
+				} else {
+					sol.signs[c.ID] = 1
+				}
+			}
+		}
+	}
+}
+
+func isCurveCircle(e *Entity) bool {
+	return e != nil && (e.Kind == EntityCircle || e.Kind == EntityArc)
+}
+
+type residualSpan struct {
+	id    string
+	start int
+	count int
+}
+
+// residuals evaluates every constraint and intrinsic arc equation, returning the
+// residual vector plus per-constraint spans (and optional soft drag residuals).
+func (sol *solver) residuals(includeDrag bool) ([]float64, []residualSpan) {
 	var out []float64
-	add := func(v ...float64) { out = append(out, v...) }
+	var spans []residualSpan
+	emit := func(id string, vals ...float64) {
+		start := len(out)
+		out = append(out, vals...)
+		if id != "" {
+			spans = append(spans, residualSpan{id: id, start: start, count: len(vals)})
+		}
+	}
+
+	// Intrinsic arc radius invariant: |P1-C| == |P2-C|.
+	for _, e := range sol.s.Entities {
+		if e.Kind == EntityArc && len(e.Pts) >= 3 {
+			r1 := e.Pts[1].Dist(e.Pts[0])
+			r2 := e.Pts[2].Dist(e.Pts[0])
+			emit("", r1-r2)
+		}
+	}
+
 	for _, c := range sol.s.Constraints {
 		switch c.Kind {
 		case Coincident:
 			a, b := sol.point(c.A), sol.point(c.B)
-			add(a.X-b.X, a.Y-b.Y)
+			emit(c.ID, a.X-b.X, a.Y-b.Y)
 		case Horizontal:
-			p, q := sol.linePoints(c)
-			add(p.Y - q.Y)
-		case Vertical:
-			p, q := sol.linePoints(c)
-			add(p.X - q.X)
-		case Parallel:
-			d1, d2 := sol.dirOf(c.Refs[0]), sol.dirOf(c.Refs[1])
-			add(d1.Unit().Cross(d2.Unit()))
-		case Perpendicular:
-			d1, d2 := sol.dirOf(c.Refs[0]), sol.dirOf(c.Refs[1])
-			add(d1.Unit().Dot(d2.Unit()))
-		case Colinear:
-			d1, d2 := sol.dirOf(c.Refs[0]), sol.dirOf(c.Refs[1])
-			add(d1.Unit().Cross(d2.Unit()))
-			p := sol.point(PointRef{c.Refs[1], 0})
-			q := sol.point(PointRef{c.Refs[0], 0})
-			add(d1.Unit().Cross(p.Sub(q)))
-		case Tangent:
-			lineID, circID := c.Refs[0], c.Refs[1]
-			if le0 := sol.s.Entity(lineID); le0 != nil && le0.Kind == EntityCircle {
-				lineID, circID = circID, lineID
+			if len(c.Refs) > 0 {
+				if e := sol.s.Entity(c.Refs[0]); e != nil && e.Kind == EntityEllipse {
+					emit(c.ID, math.Sin(e.Rotation))
+					continue
+				}
 			}
-			le := sol.s.Entity(lineID)
-			if le == nil || len(le.Pts) < 2 {
+			p, q := sol.linePoints(c)
+			emit(c.ID, p.Y-q.Y)
+		case Vertical:
+			if len(c.Refs) > 0 {
+				if e := sol.s.Entity(c.Refs[0]); e != nil && e.Kind == EntityEllipse {
+					emit(c.ID, math.Cos(e.Rotation))
+					continue
+				}
+			}
+			p, q := sol.linePoints(c)
+			emit(c.ID, p.X-q.X)
+		case Parallel:
+			if len(c.Refs) < 2 {
 				continue
 			}
-			a, b := le.Pts[0], le.Pts[1]
+			d1, d2 := sol.dirOf(c.Refs[0]), sol.dirOf(c.Refs[1])
+			emit(c.ID, d1.Unit().Cross(d2.Unit()))
+		case Perpendicular:
+			if len(c.Refs) < 2 {
+				continue
+			}
+			d1, d2 := sol.dirOf(c.Refs[0]), sol.dirOf(c.Refs[1])
+			emit(c.ID, d1.Unit().Dot(d2.Unit()))
+		case Colinear:
+			if len(c.Refs) < 2 {
+				continue
+			}
+			d1, d2 := sol.dirOf(c.Refs[0]), sol.dirOf(c.Refs[1])
+			p := sol.point(PointRef{c.Refs[1], 0})
+			q := sol.point(PointRef{c.Refs[0], 0})
+			emit(c.ID, d1.Unit().Cross(d2.Unit()), d1.Unit().Cross(p.Sub(q)))
+		case Tangent:
+			if len(c.Refs) < 2 {
+				continue
+			}
+			e0, e1 := sol.s.Entity(c.Refs[0]), sol.s.Entity(c.Refs[1])
+			if e0 == nil || e1 == nil {
+				continue
+			}
+			if isCurveCircle(e0) && isCurveCircle(e1) {
+				d := e0.Pts[0].Dist(e1.Pts[0])
+				if sol.signs[c.ID+":tan"] < 0 {
+					emit(c.ID, d-math.Abs(e0.RadiusAt()-e1.RadiusAt()))
+				} else {
+					emit(c.ID, d-(e0.RadiusAt()+e1.RadiusAt()))
+				}
+				continue
+			}
+			lineE, circE := e0, e1
+			if isCurveCircle(e0) && !isCurveCircle(e1) {
+				lineE, circE = e1, e0
+			}
+			if len(lineE.Pts) < 2 || len(circE.Pts) < 1 {
+				continue
+			}
+			a, b := lineE.Pts[0], lineE.Pts[1]
 			dir := b.Sub(a).Unit()
-			dist := math.Abs(dir.Cross(sol.center(circID).Sub(a)))
-			add(dist - sol.radiusOf(circID))
+			sgn := sol.signs[c.ID+":tan"]
+			if sgn == 0 {
+				sgn = 1
+			}
+			sd := dir.Cross(circE.Pts[0].Sub(a))
+			emit(c.ID, sgn*sd-circE.RadiusAt())
 		case Concentric:
+			if len(c.Refs) < 2 {
+				continue
+			}
 			a, b := sol.center(c.Refs[0]), sol.center(c.Refs[1])
-			add(a.X-b.X, a.Y-b.Y)
+			emit(c.ID, a.X-b.X, a.Y-b.Y)
+		case Coradial:
+			if len(c.Refs) < 2 {
+				continue
+			}
+			a, b := sol.center(c.Refs[0]), sol.center(c.Refs[1])
+			emit(c.ID, a.X-b.X, a.Y-b.Y, sol.radiusOf(c.Refs[0])-sol.radiusOf(c.Refs[1]))
 		case Equal, EqualRadius:
+			if len(c.Refs) < 2 {
+				continue
+			}
 			e1, e2 := sol.s.Entity(c.Refs[0]), sol.s.Entity(c.Refs[1])
 			if e1 == nil || e2 == nil {
 				continue
 			}
-			if e1.Kind == EntityCircle || e1.Kind == EntityArc {
-				add(e1.RadiusAt() - e2.RadiusAt())
-			} else {
-				add(sol.length(e1) - sol.length(e2))
+			if isCurveCircle(e1) && isCurveCircle(e2) {
+				emit(c.ID, e1.RadiusAt()-e2.RadiusAt())
+			} else if !isCurveCircle(e1) && !isCurveCircle(e2) {
+				emit(c.ID, sol.length(e1)-sol.length(e2))
 			}
 		case Midpoint:
 			m := sol.point(c.A)
@@ -333,8 +532,15 @@ func (sol *solver) residuals() []float64 {
 			if e == nil || len(e.Pts) < 2 {
 				continue
 			}
-			mid := e.Pts[0].Add(e.Pts[len(e.Pts)-1]).Scale(0.5)
-			add(m.X-mid.X, m.Y-mid.Y)
+			var mid Vec2
+			if e.Kind == EntityArc {
+				if am, ok := e.ArcMidpoint(); ok {
+					mid = am
+				}
+			} else {
+				mid = e.Pts[0].Add(e.Pts[len(e.Pts)-1]).Scale(0.5)
+			}
+			emit(c.ID, m.X-mid.X, m.Y-mid.Y)
 		case PointOnLine:
 			p := sol.point(c.A)
 			e := sol.s.Entity(first(c.Refs))
@@ -342,11 +548,35 @@ func (sol *solver) residuals() []float64 {
 				continue
 			}
 			dir := e.Pts[1].Sub(e.Pts[0]).Unit()
-			add(dir.Cross(p.Sub(e.Pts[0])))
+			emit(c.ID, dir.Cross(p.Sub(e.Pts[0])))
 		case PointOnCircle:
 			p := sol.point(c.A)
-			add(p.Dist(sol.center(first(c.Refs))) - sol.radiusOf(first(c.Refs)))
+			cid := first(c.Refs)
+			emit(c.ID, p.Dist(sol.center(cid))-sol.radiusOf(cid))
 		case Symmetric:
+			if len(c.Refs) >= 3 && c.A.Entity == "" {
+				// Two-entity symmetry: Refs = [e1, e2, axis].
+				e1, e2, ax := sol.s.Entity(c.Refs[0]), sol.s.Entity(c.Refs[1]), sol.s.Entity(c.Refs[2])
+				if e1 == nil || e2 == nil || ax == nil || len(ax.Pts) < 2 {
+					continue
+				}
+				axis := ax.Pts[1].Sub(ax.Pts[0]).Unit()
+				var res []float64
+				count := len(e1.Pts)
+				if len(e2.Pts) < count {
+					count = len(e2.Pts)
+				}
+				for k := 0; k < count; k++ {
+					a, b := e1.Pts[k], e2.Pts[k]
+					mid := a.Add(b).Scale(0.5)
+					res = append(res, axis.Cross(mid.Sub(ax.Pts[0])), axis.Dot(b.Sub(a)))
+				}
+				if isCurveCircle(e1) && isCurveCircle(e2) {
+					res = append(res, e1.RadiusAt()-e2.RadiusAt())
+				}
+				emit(c.ID, res...)
+				continue
+			}
 			a, b := sol.point(c.A), sol.point(c.B)
 			e := sol.s.Entity(first(c.Refs))
 			if e == nil || len(e.Pts) < 2 {
@@ -354,37 +584,104 @@ func (sol *solver) residuals() []float64 {
 			}
 			axis := e.Pts[1].Sub(e.Pts[0]).Unit()
 			mid := a.Add(b).Scale(0.5)
-			add(axis.Cross(mid.Sub(e.Pts[0])), axis.Dot(b.Sub(a)))
+			emit(c.ID, axis.Cross(mid.Sub(e.Pts[0])), axis.Dot(b.Sub(a)))
 		case Distance:
 			if !c.Driving {
 				continue
 			}
-			a, b := sol.point(c.A), sol.point(c.B)
-			switch c.Dir {
-			case "horizontal":
-				add(math.Abs(a.X-b.X) - c.Value)
-			case "vertical":
-				add(math.Abs(a.Y-b.Y) - c.Value)
-			default:
-				add(a.Dist(b) - c.Value)
+			if c.A.Entity != "" && c.B.Entity != "" {
+				a, b := sol.point(c.A), sol.point(c.B)
+				sgn := sol.signs[c.ID]
+				if sgn == 0 {
+					sgn = 1
+				}
+				switch c.Dir {
+				case "horizontal":
+					emit(c.ID, sgn*(a.X-b.X)-c.Value)
+				case "vertical":
+					emit(c.ID, sgn*(a.Y-b.Y)-c.Value)
+				default:
+					emit(c.ID, a.Dist(b)-c.Value)
+				}
+			} else if c.A.Entity != "" && len(c.Refs) >= 1 {
+				if le := sol.s.Entity(c.Refs[0]); le != nil && len(le.Pts) >= 2 {
+					dir := le.Pts[1].Sub(le.Pts[0]).Unit()
+					sgn := sol.signs[c.ID]
+					if sgn == 0 {
+						sgn = 1
+					}
+					sd := dir.Cross(sol.point(c.A).Sub(le.Pts[0]))
+					emit(c.ID, sgn*sd-c.Value)
+				}
+			} else if len(c.Refs) >= 2 {
+				l1, l2 := sol.s.Entity(c.Refs[0]), sol.s.Entity(c.Refs[1])
+				if l1 != nil && l2 != nil && len(l1.Pts) >= 2 && len(l2.Pts) >= 1 {
+					dir := l1.Pts[1].Sub(l1.Pts[0]).Unit()
+					sgn := sol.signs[c.ID]
+					if sgn == 0 {
+						sgn = 1
+					}
+					sd := dir.Cross(l2.Pts[0].Sub(l1.Pts[0]))
+					emit(c.ID, sgn*sd-c.Value)
+				}
 			}
 		case Radius:
-			if c.Driving {
-				add(sol.radiusOf(first(c.Refs)) - c.Value)
+			if !c.Driving {
+				continue
+			}
+			id := first(c.Refs)
+			if e := sol.s.Entity(id); e != nil && e.Kind == EntityEllipse {
+				if c.Dir == "ry" {
+					emit(c.ID, e.Ry-c.Value)
+				} else {
+					emit(c.ID, e.Rx-c.Value)
+				}
+			} else {
+				emit(c.ID, sol.radiusOf(id)-c.Value)
 			}
 		case Diameter:
-			if c.Driving {
-				add(2*sol.radiusOf(first(c.Refs)) - c.Value)
+			if !c.Driving {
+				continue
+			}
+			id := first(c.Refs)
+			if e := sol.s.Entity(id); e != nil && e.Kind == EntityEllipse {
+				if c.Dir == "ry" {
+					emit(c.ID, 2*e.Ry-c.Value)
+				} else {
+					emit(c.ID, 2*e.Rx-c.Value)
+				}
+			} else {
+				emit(c.ID, 2*sol.radiusOf(id)-c.Value)
+			}
+		case ArcLength:
+			if !c.Driving {
+				continue
+			}
+			if e := sol.s.Entity(first(c.Refs)); e != nil && e.Kind == EntityArc {
+				s, en := e.ArcAngles()
+				emit(c.ID, e.RadiusAt()*math.Abs(en-s)-c.Value)
 			}
 		case AngleRel:
-			if c.Driving {
-				d1, d2 := sol.dirOf(c.Refs[0]), sol.dirOf(c.Refs[1])
-				ang := math.Atan2(d1.Cross(d2), d1.Dot(d2))
-				add(math.Remainder(ang-math.Abs(c.Value)*math.Pi/180, 2*math.Pi))
+			if !c.Driving || len(c.Refs) < 2 {
+				continue
 			}
+			d1, d2 := sol.dirOf(c.Refs[0]).Unit(), sol.dirOf(c.Refs[1]).Unit()
+			sgn := sol.signs[c.ID]
+			if sgn == 0 {
+				sgn = 1
+			}
+			targetRad := sgn * math.Abs(c.Value) * math.Pi / 180.0
+			rotD1 := d1.Rotate(targetRad)
+			errAng := math.Atan2(rotD1.Cross(d2), rotD1.Dot(d2))
+			emit(c.ID, errAng)
 		}
 	}
-	return out
+
+	if includeDrag && sol.drag != nil && sol.wDrag > 0 {
+		p := sol.point(*sol.drag)
+		emit("", sol.wDrag*(p.X-sol.target.X), sol.wDrag*(p.Y-sol.target.Y))
+	}
+	return out, spans
 }
 
 func first(list []string) string {
@@ -401,8 +698,6 @@ func (sol *solver) length(e *Entity) float64 {
 	return e.Pts[0].Dist(e.Pts[len(e.Pts)-1])
 }
 
-// linePoints returns the two points a horizontal/vertical constraint applies
-// to: explicit refs, or the endpoints of the entity named in Refs.
 func (sol *solver) linePoints(c *Constraint) (Vec2, Vec2) {
 	if c.A.Entity != "" || c.B.Entity != "" {
 		return sol.point(c.A), sol.point(c.B)
@@ -414,11 +709,9 @@ func (sol *solver) linePoints(c *Constraint) (Vec2, Vec2) {
 	return e.Pts[0], e.Pts[len(e.Pts)-1]
 }
 
-// fixedVars lists the variables a solve must leave alone: Fixed constraints,
-// and the point being dragged.
-func (sol *solver) fixedVars(opts SolveOptions) {
+func (sol *solver) fixedVars() {
 	for _, c := range sol.s.Constraints {
-		if c.Kind != Fixed {
+		if c.Kind != Fixed && c.Kind != Pierce {
 			continue
 		}
 		if c.A.Entity != "" {
@@ -436,84 +729,57 @@ func (sol *solver) fixedVars(opts SolveOptions) {
 				for i := range e.Pts {
 					sol.frozen[varKey{e.ID, i}] = true
 				}
+				if e.Kind == EntityCircle {
+					sol.frozen[varKey{e.ID, -1}] = true
+				}
+				if e.Kind == EntityEllipse {
+					sol.frozen[varKey{e.ID, -2}] = true
+					sol.frozen[varKey{e.ID, -3}] = true
+					sol.frozen[varKey{e.ID, -4}] = true
+				}
 			}
 		}
 		if c.B.Entity != "" {
 			sol.frozen[varKey{c.B.Entity, c.B.Point}] = true
 		}
 	}
-	if opts.Drag != nil {
-		sol.frozen[varKey{opts.Drag.Entity, opts.Drag.Point}] = true
-	}
 }
 
-// Solve moves the sketch's points until every driving constraint holds, by
-// damped least squares (Levenberg–Marquardt) with a numerical Jacobian.
-func Solve(s *Sketch, opts SolveOptions) SolveResult {
-	if opts.MaxIter == 0 {
-		opts.MaxIter = 60
-	}
-	if opts.Tolerance == 0 {
-		opts.Tolerance = 1e-8
-	}
-	sol := newSolver(s)
-	sol.fixedVars(opts)
-	if opts.Drag != nil {
-		if e := s.Entity(opts.Drag.Entity); e != nil && opts.Drag.Point < len(e.Pts) {
-			e.Pts[opts.Drag.Point] = opts.Target
-		}
-	}
-
-	// Free variables exclude the frozen ones.
+func (sol *solver) activeIndices() []int {
 	active := make([]int, 0, sol.nvars())
 	for _, k := range sol.keys {
 		i := sol.index[k]
-		if k.point < 0 {
-			if !sol.frozen[k] {
-				active = append(active, i)
-			}
-			continue
-		}
 		if sol.frozen[k] {
 			continue
 		}
-		active = append(active, i, i+1)
+		if k.point < 0 {
+			active = append(active, i)
+		} else {
+			active = append(active, i, i+1)
+		}
 	}
-	if len(active) == 0 {
-		r := sol.residuals()
-		return SolveResult{Solved: norm(r) < 1e-6, Residual: norm(r), Message: "没有可移动的几何"}
-	}
+	return active
+}
 
-	res := SolveResult{}
-	r := sol.residuals()
-	lambda := 1e-3
-	for iter := 0; iter < opts.MaxIter; iter++ {
-		res.Iterations = iter + 1
+func (sol *solver) runLM(active []int, includeDrag bool, maxIter int, tol float64) (int, float64) {
+	if len(active) == 0 {
+		r, _ := sol.residuals(false)
+		return 0, norm(r)
+	}
+	r, _ := sol.residuals(includeDrag)
+	if len(r) == 0 {
+		return 0, 0
+	}
+	lambda := 1e-5
+	iters := 0
+	for iter := 0; iter < maxIter; iter++ {
+		iters = iter + 1
 		cur := norm(r)
-		res.Residual = cur
-		if cur <= opts.Tolerance || len(r) == 0 {
-			break
+		if cur <= tol {
+			return iters, cur
 		}
 		x := sol.readAll()
-		jac := make([][]float64, len(r))
-		for i := range jac {
-			jac[i] = make([]float64, len(active))
-		}
-		const h = 1e-7
-		for ai, vi := range active {
-			old := x[vi]
-			x[vi] = old + h
-			sol.writeAll(x)
-			rp := sol.residuals()
-			x[vi] = old
-			sol.writeAll(x)
-			for ri := range r {
-				if ri < len(rp) {
-					jac[ri][ai] = (rp[ri] - r[ri]) / h
-				}
-			}
-		}
-		// Normal equations: (JᵀJ + λ diag) dx = -Jᵀr
+		jac := sol.jacobian(active, r, includeDrag)
 		n := len(active)
 		ata := make([][]float64, n)
 		atb := make([]float64, n)
@@ -531,48 +797,444 @@ func Solve(s *Sketch, opts SolveOptions) SolveResult {
 				}
 				ata[i][j], ata[j][i] = sum, sum
 			}
-			ata[i][i] += lambda * math.Max(ata[i][i], 1e-9)
+			// Levenberg-Marquardt Tikhonov regularization prevents singular J^T J stall.
+			ata[i][i] += lambda*math.Max(ata[i][i], 1.0) + 1e-12
 		}
 		dx, ok := solveDense(ata, atb)
 		if !ok {
-			break
+			lambda *= 10
+			if lambda > 1e10 {
+				break
+			}
+			continue
 		}
-		x = sol.readAll()
+		// Step-size trust guard to prevent wild branch jumps.
+		stepNorm := norm(dx)
+		if stepNorm > 50.0 {
+			scale := 50.0 / stepNorm
+			for i := range dx {
+				dx[i] *= scale
+			}
+		}
 		prev := append([]float64{}, x...)
 		for ai, vi := range active {
 			x[vi] += dx[ai]
 		}
 		sol.writeAll(x)
-		r2 := sol.residuals()
+		r2, _ := sol.residuals(includeDrag)
 		if norm(r2) < cur {
 			r = r2
-			lambda = math.Max(lambda*0.5, 1e-9)
+			lambda = math.Max(lambda*0.3, 1e-10)
 		} else {
 			sol.writeAll(prev)
-			lambda *= 4
+			lambda *= 5
 		}
-		if lambda > 1e9 {
+		if lambda > 1e10 {
 			break
 		}
 	}
-	res.Residual = norm(r)
-	res.Solved = res.Residual < 1e-5
-	res.DOF = dof(s)
+	rFinal, _ := sol.residuals(includeDrag)
+	return iters, norm(rFinal)
+}
+
+func (sol *solver) jacobian(active []int, rBase []float64, includeDrag bool) [][]float64 {
+	jac := make([][]float64, len(rBase))
+	for i := range jac {
+		jac[i] = make([]float64, len(active))
+	}
+	x := sol.readAll()
+	const h = 1e-6
+	for ai, vi := range active {
+		old := x[vi]
+		x[vi] = old + h
+		sol.writeAll(x)
+		rp, _ := sol.residuals(includeDrag)
+		x[vi] = old - h
+		sol.writeAll(x)
+		rm, _ := sol.residuals(includeDrag)
+		x[vi] = old
+		sol.writeAll(x)
+		for ri := range rBase {
+			if ri < len(rp) && ri < len(rm) {
+				jac[ri][ai] = (rp[ri] - rm[ri]) / (2 * h)
+			}
+		}
+	}
+	return jac
+}
+
+// Solve moves the sketch's points until every driving constraint holds, using
+// damped Levenberg–Marquardt, soft manifold dragging, QR DOF/nullspace status,
+// and minimal conflicting constraint isolation.
+func Solve(s *Sketch, opts SolveOptions) SolveResult {
+	if opts.MaxIter == 0 {
+		opts.MaxIter = 80
+	}
+	if opts.Tolerance == 0 {
+		opts.Tolerance = 1e-8
+	}
+	sol := newSolver(s)
+	sol.fixedVars()
+	sol.captureBranches()
+	active := sol.activeIndices()
+
+	if len(active) == 0 {
+		r, _ := sol.residuals(false)
+		resNorm := norm(r)
+		solved := resNorm < 1e-5
+		status := "fully"
+		msg := "完全定义"
+		if !solved {
+			status = "conflict"
+			msg = "约束无法同时满足"
+		}
+		return SolveResult{
+			Solved:   solved,
+			Status:   status,
+			Residual: resNorm,
+			Message:  msg,
+		}
+	}
+
+	var iters int
+	if opts.Drag != nil {
+		// Stage 1: soft pull toward Target along feasible constraints.
+		sol.drag = opts.Drag
+		sol.target = opts.Target
+		sol.wDrag = 0.1
+		it1, _ := sol.runLM(active, true, opts.MaxIter, opts.Tolerance)
+		// Stage 2: polish hard constraints strictly to zero residual.
+		sol.drag = nil
+		sol.wDrag = 0
+		it2, _ := sol.runLM(active, false, 20, opts.Tolerance)
+		iters = it1 + it2
+	} else {
+		iters, _ = sol.runLM(active, false, opts.MaxIter, opts.Tolerance)
+	}
+
+	rHard, spans := sol.residuals(false)
+	hardNorm := norm(rHard)
+	solved := hardNorm < 1e-5
+
+	// Update driven (reference) dimensions to reflect current geometry.
+	updateDrivenDimensions(s, sol)
+
+	res := SolveResult{
+		Solved:     solved,
+		Residual:   hardNorm,
+		Iterations: iters,
+	}
+
+	if opts.SkipDiagnostics {
+		if solved {
+			res.Status = "under"
+			res.Message = "已求解"
+		} else {
+			res.Status = "conflict"
+			res.Message = "约束无法同时满足"
+		}
+		return res
+	}
+
+	sol.analyzeDOFAndStates(active, rHard, spans, &res)
+	return res
+}
+
+func updateDrivenDimensions(s *Sketch, sol *solver) {
+	for _, c := range s.Constraints {
+		if c.Driving {
+			continue
+		}
+		switch c.Kind {
+		case Distance:
+			if c.A.Entity != "" && c.B.Entity != "" {
+				a, b := sol.point(c.A), sol.point(c.B)
+				switch c.Dir {
+				case "horizontal":
+					c.Value = math.Abs(a.X - b.X)
+				case "vertical":
+					c.Value = math.Abs(a.Y - b.Y)
+				default:
+					c.Value = a.Dist(b)
+				}
+			} else if c.A.Entity != "" && len(c.Refs) >= 1 {
+				if le := s.Entity(c.Refs[0]); le != nil && len(le.Pts) >= 2 {
+					dir := le.Pts[1].Sub(le.Pts[0]).Unit()
+					c.Value = math.Abs(dir.Cross(sol.point(c.A).Sub(le.Pts[0])))
+				}
+			}
+		case Radius:
+			c.Value = sol.radiusOf(first(c.Refs))
+		case Diameter:
+			c.Value = 2 * sol.radiusOf(first(c.Refs))
+		case ArcLength:
+			if e := s.Entity(first(c.Refs)); e != nil && e.Kind == EntityArc {
+				st, en := e.ArcAngles()
+				c.Value = e.RadiusAt() * math.Abs(en-st)
+			}
+		case AngleRel:
+			if len(c.Refs) >= 2 {
+				d1, d2 := sol.dirOf(c.Refs[0]).Unit(), sol.dirOf(c.Refs[1]).Unit()
+				c.Value = math.Abs(math.Atan2(d1.Cross(d2), d1.Dot(d2))) * 180 / math.Pi
+			}
+		}
+	}
+}
+
+func (sol *solver) analyzeDOFAndStates(active []int, rHard []float64, spans []residualSpan, res *SolveResult) {
+	nActive := len(active)
+	if len(rHard) == 0 {
+		res.DOF = nActive
+		res.Degrees = nActive
+		res.Status = "under"
+		if nActive == 0 {
+			res.Status = "fully"
+			res.Message = "完全定义"
+		} else {
+			res.Message = fmt.Sprintf("欠定义（%d 个自由度）", nActive)
+		}
+		res.EntityStates = make(map[string]string, len(sol.s.Entities))
+		for _, e := range sol.s.Entities {
+			if nActive == 0 {
+				res.EntityStates[e.ID] = "fully"
+			} else {
+				res.EntityStates[e.ID] = "under"
+			}
+		}
+		return
+	}
+
+	jac := sol.jacobian(active, rHard, false)
+	// Row space QR: transpose jac (m x nActive) -> jt (nActive x m) to get
+	// orthonormal basis Q(:, 0:rank) of rowspace(J) and redundant rows!
+	rank, rowOrder, qCols := pivotedQRRowSpace(jac, 1e-6)
+	res.DOF = nActive - rank
+	if res.DOF < 0 {
+		res.DOF = 0
+	}
 	res.Degrees = res.DOF
+
+	// Determine redundant constraints (when solved and len(rHard) > rank).
+	redundantSet := make(map[string]bool)
+	if res.Solved && len(rHard) > rank {
+		keptRows := make([]bool, len(rHard))
+		for i := 0; i < rank; i++ {
+			keptRows[rowOrder[i]] = true
+		}
+		for _, sp := range spans {
+			for r := sp.start; r < sp.start+sp.count; r++ {
+				if !keptRows[r] {
+					redundantSet[sp.id] = true
+				}
+			}
+		}
+		for id := range redundantSet {
+			res.Redundant = append(res.Redundant, id)
+		}
+	}
+
+	// Isolate minimal conflicting constraints when !Solved.
+	conflictSet := make(map[string]bool)
+	if !res.Solved {
+		res.Conflicting = isolateConflicts(sol.s, rHard, spans)
+		for _, id := range res.Conflicting {
+			conflictSet[id] = true
+		}
+	}
+
 	switch {
 	case !res.Solved:
+		res.Status = "conflict"
 		res.Message = "约束无法同时满足"
-		for _, c := range s.Constraints {
-			res.Conflicting = append(res.Conflicting, c.ID)
-		}
+	case len(res.Redundant) > 0:
+		res.Status = "over"
+		res.Message = "过定义（存在冗余约束）"
 	case res.DOF == 0:
+		res.Status = "fully"
 		res.Message = "完全定义"
-	case res.DOF > 0:
-		res.Message = fmt.Sprintf("欠定义（%d 个自由度）", res.DOF)
 	default:
-		res.Message = "过定义"
+		res.Status = "under"
+		res.Message = fmt.Sprintf("欠定义（%d 个自由度）", res.DOF)
 	}
-	return res
+
+	// Compute per-variable nullspace mobility: 1 - sum_j Q[var][j]^2.
+	activePos := make(map[int]int, len(active))
+	for ai, vi := range active {
+		activePos[vi] = ai
+	}
+	varFree := func(vi int) bool {
+		ai, ok := activePos[vi]
+		if !ok {
+			return false // frozen
+		}
+		var proj2 float64
+		for j := 0; j < rank; j++ {
+			v := qCols[ai][j]
+			proj2 += v * v
+		}
+		return (1.0 - proj2) > 1e-4
+	}
+
+	// Map conflicting / redundant constraints back to affected entities.
+	entityProblem := make(map[string]string)
+	markProblem := func(idSet map[string]bool, label string) {
+		for _, c := range sol.s.Constraints {
+			if !idSet[c.ID] {
+				continue
+			}
+			if c.A.Entity != "" {
+				entityProblem[c.A.Entity] = label
+			}
+			if c.B.Entity != "" {
+				entityProblem[c.B.Entity] = label
+			}
+			for _, eid := range c.Refs {
+				entityProblem[eid] = label
+			}
+		}
+	}
+	markProblem(redundantSet, "over")
+	markProblem(conflictSet, "conflict")
+
+	res.EntityStates = make(map[string]string, len(sol.s.Entities))
+	for _, e := range sol.s.Entities {
+		if st, bad := entityProblem[e.ID]; bad {
+			res.EntityStates[e.ID] = st
+			continue
+		}
+		free := false
+		for i := range e.Pts {
+			base := sol.index[varKey{e.ID, i}]
+			if varFree(base) || varFree(base+1) {
+				free = true
+				break
+			}
+		}
+		if !free && e.Kind == EntityCircle {
+			if varFree(sol.index[varKey{e.ID, -1}]) {
+				free = true
+			}
+		}
+		if !free && e.Kind == EntityEllipse {
+			for p := -4; p <= -2; p++ {
+				if varFree(sol.index[varKey{e.ID, p}]) {
+					free = true
+					break
+				}
+			}
+		}
+		if free {
+			res.EntityStates[e.ID] = "under"
+		} else {
+			res.EntityStates[e.ID] = "fully"
+		}
+	}
+}
+
+// isolateConflicts finds the minimal subset of constraints responsible for infeasibility.
+func isolateConflicts(s *Sketch, rHard []float64, spans []residualSpan) []string {
+	var nonzero []string
+	for _, sp := range spans {
+		var sq float64
+		for i := sp.start; i < sp.start+sp.count; i++ {
+			sq += rHard[i] * rHard[i]
+		}
+		if math.Sqrt(sq) > 1e-5 {
+			nonzero = append(nonzero, sp.id)
+		}
+	}
+	if len(nonzero) == 0 {
+		return nil
+	}
+	// Try dropping each candidate constraint one at a time on a clone to pinpoint root causes.
+	var essential []string
+	limit := len(nonzero)
+	if limit > 24 {
+		limit = 24
+	}
+	for _, cid := range nonzero[:limit] {
+		cp := s.Clone()
+		kept := make([]*Constraint, 0, len(cp.Constraints))
+		for _, c := range cp.Constraints {
+			if c.ID != cid {
+				kept = append(kept, c)
+			}
+		}
+		cp.Constraints = kept
+		r := Solve(cp, SolveOptions{MaxIter: 40, SkipDiagnostics: true})
+		if r.Solved {
+			essential = append(essential, cid)
+		}
+	}
+	if len(essential) > 0 {
+		return essential
+	}
+	return nonzero
+}
+
+// pivotedQRRowSpace orthonormalizes the rows of J (m x n) using modified Gram-Schmidt
+// with row pivoting, returning rank, pivoted row indices, and orthonormal basis vectors
+// qCols[col][0..rank-1] spanning rowspace(J).
+func pivotedQRRowSpace(jac [][]float64, tol float64) (int, []int, [][]float64) {
+	m := len(jac)
+	if m == 0 {
+		return 0, nil, nil
+	}
+	n := len(jac[0])
+	if n == 0 {
+		return 0, nil, nil
+	}
+	rows := make([][]float64, m)
+	order := make([]int, m)
+	for i := 0; i < m; i++ {
+		rows[i] = append([]float64{}, jac[i]...)
+		order[i] = i
+	}
+	qCols := make([][]float64, n)
+	for c := 0; c < n; c++ {
+		qCols[c] = make([]float64, m)
+	}
+
+	rank := 0
+	for rank < m && rank < n {
+		// Pick row with maximum remaining L2 norm (pivot).
+		piv := -1
+		bestNorm2 := tol * tol
+		for i := rank; i < m; i++ {
+			var n2 float64
+			for c := 0; c < n; c++ {
+				n2 += rows[i][c] * rows[i][c]
+			}
+			if n2 > bestNorm2 {
+				bestNorm2 = n2
+				piv = i
+			}
+		}
+		if piv < 0 {
+			break
+		}
+		rows[rank], rows[piv] = rows[piv], rows[rank]
+		order[rank], order[piv] = order[piv], order[rank]
+
+		rNorm := math.Sqrt(bestNorm2)
+		qVec := make([]float64, n)
+		for c := 0; c < n; c++ {
+			qVec[c] = rows[rank][c] / rNorm
+			qCols[c][rank] = qVec[c]
+		}
+		// Orthogonalize remaining rows against qVec.
+		for i := rank + 1; i < m; i++ {
+			var dot float64
+			for c := 0; c < n; c++ {
+				dot += rows[i][c] * qVec[c]
+			}
+			for c := 0; c < n; c++ {
+				rows[i][c] -= dot * qVec[c]
+			}
+		}
+		rank++
+	}
+	return rank, order, qCols
 }
 
 func norm(v []float64) float64 {
@@ -583,8 +1245,6 @@ func norm(v []float64) float64 {
 	return math.Sqrt(s)
 }
 
-// solveDense solves a small dense linear system by Gaussian elimination with
-// partial pivoting.
 func solveDense(a [][]float64, b []float64) ([]float64, bool) {
 	n := len(b)
 	m := make([][]float64, n)
@@ -624,93 +1284,4 @@ func solveDense(a [][]float64, b []float64) ([]float64, bool) {
 		out[i] = m[i][n]
 	}
 	return out, true
-}
-
-// dof counts the variables left free after the constraints, by the rank of
-// the Jacobian at the current solution.
-func dof(s *Sketch) int {
-	sol := newSolver(s)
-	sol.fixedVars(SolveOptions{})
-	active := make([]int, 0, sol.nvars())
-	for _, k := range sol.keys {
-		i := sol.index[k]
-		if k.point < 0 {
-			if !sol.frozen[k] {
-				active = append(active, i)
-			}
-			continue
-		}
-		if sol.frozen[k] {
-			continue
-		}
-		active = append(active, i, i+1)
-	}
-	r := sol.residuals()
-	if len(r) == 0 {
-		return len(active)
-	}
-	x := sol.readAll()
-	jac := make([][]float64, len(r))
-	for i := range jac {
-		jac[i] = make([]float64, len(active))
-	}
-	const h = 1e-6
-	for ai, vi := range active {
-		old := x[vi]
-		x[vi] = old + h
-		sol.writeAll(x)
-		rp := sol.residuals()
-		x[vi] = old
-		sol.writeAll(x)
-		for ri := range r {
-			if ri < len(rp) {
-				jac[ri][ai] = (rp[ri] - r[ri]) / h
-			}
-		}
-	}
-	rank := matrixRank(jac, 1e-6)
-	return len(active) - rank
-}
-
-func matrixRank(a [][]float64, tol float64) int {
-	if len(a) == 0 || len(a[0]) == 0 {
-		return 0
-	}
-	m := make([][]float64, len(a))
-	for i := range a {
-		m[i] = append([]float64{}, a[i]...)
-	}
-	rows, cols := len(m), len(m[0])
-	rank := 0
-	for col := 0; col < cols && rank < rows; col++ {
-		piv := -1
-		best := tol
-		for r := rank; r < rows; r++ {
-			if v := math.Abs(m[r][col]); v > best {
-				piv, best = r, v
-			}
-		}
-		if piv < 0 {
-			continue
-		}
-		m[rank], m[piv] = m[piv], m[rank]
-		p := m[rank][col]
-		for c := col; c < cols; c++ {
-			m[rank][c] /= p
-		}
-		for r := 0; r < rows; r++ {
-			if r == rank {
-				continue
-			}
-			f := m[r][col]
-			if math.Abs(f) < 1e-18 {
-				continue
-			}
-			for c := col; c < cols; c++ {
-				m[r][c] -= f * m[rank][c]
-			}
-		}
-		rank++
-	}
-	return rank
 }

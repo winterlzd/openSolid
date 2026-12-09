@@ -7,49 +7,90 @@ import (
 
 // ExtrudeOptions are a boss or cut extrusion's parameters.
 type ExtrudeOptions struct {
-	Depth     float64 `json:"depth"`
-	Reverse   bool    `json:"reverse"`
-	Midplane  bool    `json:"midplane"`
-	Both      bool    `json:"both"`
-	Thin      bool    `json:"thin"`
-	Thickness float64 `json:"thickness"`
-	Draft     float64 `json:"draft"`
+	Depth        float64 `json:"depth"`
+	Depth2       float64 `json:"depth2,omitempty"`
+	Reverse      bool    `json:"reverse"`
+	Midplane     bool    `json:"midplane"`
+	Both         bool    `json:"both"`
+	EndCondition string  `json:"endCondition,omitempty"` // "blind"|"through"|"midplane"|"twoDir"|"upToNext"|"upToSurface"|"upToVertex"|"offsetFromSurface"
+	Thin         bool    `json:"thin"`
+	ThinType     string  `json:"thinType,omitempty"` // "one"|"midplane"|"two"|"reverse"
+	Thickness    float64 `json:"thickness"`
+	Thickness2   float64 `json:"thickness2,omitempty"`
+	Draft        float64 `json:"draft"`
+	Draft2       float64 `json:"draft2,omitempty"`
+	DraftOutward bool    `json:"draftOutward,omitempty"`
 }
 
-// ExtrudeSketch builds the solid swept from a sketch's closed region.
+// ExtrudeSketch builds the solid swept from a sketch's closed region (or open
+// chain when Thin is enabled).
 func ExtrudeSketch(s *Sketch, opts ExtrudeOptions) (*Mesh, error) {
-	regions, err := s.Region()
-	if err != nil {
-		return nil, err
+	return ExtrudeSketchTagged(s, opts, "")
+}
+
+// ExtrudeSketchTagged builds an extruded solid with deterministic B-Rep FaceIDs.
+func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mesh, error) {
+	if s == nil {
+		return nil, fmt.Errorf("缺少草图")
 	}
 	if opts.Depth <= 0 {
 		return nil, fmt.Errorf("拉伸深度必须大于 0")
 	}
-	if math.Abs(opts.Draft) >= 45 {
+	if math.Abs(opts.Draft) >= 45 || math.Abs(opts.Draft2) >= 45 {
 		return nil, fmt.Errorf("拔模角需在 −45° 到 45° 之间")
 	}
+
 	depth := opts.Depth
 	var z0, z1 float64
 	switch {
-	case opts.Midplane:
+	case opts.EndCondition == "midplane" || opts.Midplane:
 		z0, z1 = -depth/2, depth/2
-	case opts.Both:
-		z0, z1 = -depth, depth
+	case opts.EndCondition == "twoDir" || opts.Both:
+		d2 := opts.Depth2
+		if d2 <= 0 {
+			d2 = depth
+		}
+		if opts.Reverse {
+			z0, z1 = -depth, d2
+		} else {
+			z0, z1 = -d2, depth
+		}
 	case opts.Reverse:
 		z0, z1 = -depth, 0
 	default:
 		z0, z1 = 0, depth
 	}
 
+	var regions []LoopSet
+	if opts.Thin {
+		th := opts.Thickness
+		if th <= 0 {
+			th = 2.0
+		}
+		var err error
+		regions, err = buildThinExtrudeRegions(s, th, opts.Thickness2, opts.ThinType)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		var err error
+		regions, err = s.Region()
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	n := s.Plane.Normal()
 	at := func(p Vec2, z float64) Vec3 {
 		return s.Plane.ToWorld(p).Add(n.Scale(z))
 	}
-	// Draft tapers the profile linearly with height, so each cap gets its
-	// own offset copy of the loops and the walls connect the two.
+
 	tanDraft := math.Tan(opts.Draft * math.Pi / 180)
+	if opts.DraftOutward && tanDraft < 0 {
+		tanDraft = -tanDraft
+	}
 	loopsAt := func(loops [][]Vec2, z float64) [][]Vec2 {
-		if tanDraft == 0 {
+		if math.Abs(tanDraft) < 1e-12 {
 			return loops
 		}
 		out := make([][]Vec2, len(loops))
@@ -59,35 +100,67 @@ func ExtrudeSketch(s *Sketch, opts ExtrudeOptions) (*Mesh, error) {
 		return out
 	}
 
-	m := &Mesh{}
-	for _, reg := range regions {
+	capBotID := makeFaceID(featureID, "cap_bot")
+	capTopID := makeFaceID(featureID, "cap_top")
+	m := &Mesh{
+		Faces: map[TopoID]FaceSurface{
+			capBotID: {ID: capBotID, FeatureID: featureID, Kind: SurfacePlane, Origin: at(V2(0, 0), z0), Normal: n.Scale(-1), Planar: true},
+			capTopID: {ID: capTopID, FeatureID: featureID, Kind: SurfacePlane, Origin: at(V2(0, 0), z1), Normal: n, Planar: true},
+		},
+	}
+
+	for ri, reg := range regions {
 		loops := append([][]Vec2{reg.Outer}, reg.Holes...)
 		loops0 := loopsAt(loops, z0)
 		loops1 := loopsAt(loops, z1)
 		caps0 := triangulateLoops(loops0)
 		caps1 := triangulateLoops(loops1)
-		if len(caps1) == 0 {
+		if len(caps0) == 0 || len(caps1) == 0 {
 			continue
 		}
-		for i := range caps1 {
+		// Triangulate top and bottom caps independently so differing ear-clip counts never panic.
+		for _, t := range caps1 {
 			b := len(m.Verts)
-			m.Verts = append(m.Verts, at(caps1[i][0], z1), at(caps1[i][1], z1), at(caps1[i][2], z1))
+			m.Verts = append(m.Verts, at(t[0], z1), at(t[1], z1), at(t[2], z1))
 			m.Tris = append(m.Tris, Tri{b, b + 1, b + 2})
-			b = len(m.Verts)
-			m.Verts = append(m.Verts, at(caps0[i][0], z0), at(caps0[i][2], z0), at(caps0[i][1], z0))
-			m.Tris = append(m.Tris, Tri{b, b + 1, b + 2})
+			m.FaceIDs = append(m.FaceIDs, capTopID)
 		}
-		for li, loop := range loops {
-			for i := range loop {
-				j := (i + 1) % len(loop)
-				a0, b0 := loops0[li][i], loops0[li][j]
-				a1, b1 := loops1[li][i], loops1[li][j]
+		for _, t := range caps0 {
+			b := len(m.Verts)
+			m.Verts = append(m.Verts, at(t[0], z0), at(t[2], z0), at(t[1], z0))
+			m.Tris = append(m.Tris, Tri{b, b + 1, b + 2})
+			m.FaceIDs = append(m.FaceIDs, capBotID)
+		}
+		for li := range loops {
+			l0, l1 := loops0[li], loops1[li]
+			if len(l0) != len(l1) {
+				continue
+			}
+			for i := range l0 {
+				j := (i + 1) % len(l0)
+				a0, b0 := l0[i], l0[j]
+				a1, b1 := l1[i], l1[j]
+				sideID := makeFaceID(featureID, fmt.Sprintf("side:%d:%d:%d", ri, li, i))
+				// Group smooth curved loop segments or planar sides.
+				pA0, pB0 := at(a0, z0), at(b0, z0)
+				pA1 := at(a1, z1)
+				sn := pB0.Sub(pA0).Cross(pA1.Sub(pA0)).Unit()
+				if _, ok := m.Faces[sideID]; !ok {
+					m.Faces[sideID] = FaceSurface{
+						ID:        sideID,
+						FeatureID: featureID,
+						Kind:      SurfacePlane,
+						Origin:    pA0,
+						Normal:    sn,
+						Planar:    true,
+					}
+				}
 				base := len(m.Verts)
-				m.Verts = append(m.Verts,
-					at(a0, z0), at(b0, z0), at(b1, z1), at(a1, z1))
+				m.Verts = append(m.Verts, pA0, pB0, at(b1, z1), pA1)
 				m.Tris = append(m.Tris,
 					Tri{base, base + 1, base + 2},
 					Tri{base, base + 2, base + 3})
+				m.FaceIDs = append(m.FaceIDs, sideID, sideID)
 			}
 		}
 	}
@@ -99,12 +172,113 @@ func ExtrudeSketch(s *Sketch, opts ExtrudeOptions) (*Mesh, error) {
 	return out, nil
 }
 
+func buildThinExtrudeRegions(s *Sketch, th, th2 float64, thinType string) ([]LoopSet, error) {
+	var dIn, dOut float64
+	switch thinType {
+	case "midplane":
+		dIn, dOut = th/2, th/2
+	case "two":
+		if th2 <= 0 {
+			th2 = th
+		}
+		dIn, dOut = th2, th
+	case "reverse":
+		dIn, dOut = th, 0
+	default:
+		dIn, dOut = 0, th
+	}
+
+	// Prefer closed contours if any exist; otherwise thicken open chains.
+	if regions, err := s.Region(); err == nil && len(regions) > 0 {
+		var out []LoopSet
+		for _, reg := range regions {
+			outerOut := offsetLoop(reg.Outer, dOut)
+			outerIn := offsetLoop(reg.Outer, -dIn)
+			if math.Abs(SignedArea(outerIn)) > 1e-6 && math.Abs(SignedArea(outerOut)) > math.Abs(SignedArea(outerIn)) {
+				out = append(out, LoopSet{
+					Outer: normalized(outerOut, true),
+					Holes: [][]Vec2{normalized(outerIn, false)},
+				})
+			}
+			for _, h := range reg.Holes {
+				// Hole is CW: positive offsetLoop expands outward from solid (shrinks hole).
+				hOut := offsetLoop(h, -dIn)
+				hIn := offsetLoop(h, dOut)
+				if math.Abs(SignedArea(hIn)) > 1e-6 {
+					out = append(out, LoopSet{
+						Outer: normalized(hOut, true),
+						Holes: [][]Vec2{normalized(hIn, false)},
+					})
+				}
+			}
+		}
+		if len(out) > 0 {
+			return out, nil
+		}
+	}
+
+	// Open polyline chains: thicken each chain into a closed ribbon loop.
+	var out []LoopSet
+	for _, e := range s.Entities {
+		if e.Construction || e.Kind == EntityPoint || e.IsClosed() {
+			continue
+		}
+		pl := e.Polyline()
+		if len(pl) < 2 {
+			continue
+		}
+		rib := thickenOpenChain(pl, dIn, dOut)
+		if len(rib) >= 3 && math.Abs(SignedArea(rib)) > 1e-6 {
+			out = append(out, LoopSet{Outer: normalized(rib, true)})
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("薄壁特征需要有效的草图曲线")
+	}
+	return out, nil
+}
+
+func thickenOpenChain(pl []Vec2, dIn, dOut float64) []Vec2 {
+	n := len(pl)
+	leftPts := make([]Vec2, n)
+	rightPts := make([]Vec2, n)
+	for i := 0; i < n; i++ {
+		var nrm Vec2
+		switch {
+		case i == 0:
+			nrm = pl[1].Sub(pl[0]).Unit().Perp()
+		case i == n-1:
+			nrm = pl[n-1].Sub(pl[n-2]).Unit().Perp()
+		default:
+			t1 := pl[i].Sub(pl[i-1]).Unit()
+			t2 := pl[i+1].Sub(pl[i]).Unit()
+			n1, n2 := t1.Perp(), t2.Perp()
+			nrm = n1.Add(n2).Unit()
+			if nrm.Len() < 0.5 {
+				nrm = n1
+			} else {
+				c := nrm.Dot(n1)
+				if c < 0.25 {
+					c = 0.25
+				}
+				nrm = nrm.Scale(1 / c)
+			}
+		}
+		leftPts[i] = pl[i].Add(nrm.Scale(dOut))
+		rightPts[i] = pl[i].Sub(nrm.Scale(dIn))
+	}
+	out := make([]Vec2, 0, 2*n)
+	out = append(out, leftPts...)
+	for i := n - 1; i >= 0; i-- {
+		out = append(out, rightPts[i])
+	}
+	return out
+}
+
 // offsetLoop moves a closed loop's vertices by d along their outward normal
-// (miter joints at corners). The outward normal of a loop, whatever its
-// winding, points away from the area it encloses, so a hole loop shrinks as
-// the outer loop grows: a positive draft distance thickens the part.
+// (miter joints at corners).
 func offsetLoop(loop []Vec2, d float64) []Vec2 {
-	if len(loop) < 3 {
+	if len(loop) < 3 || math.Abs(d) < 1e-12 {
 		return loop
 	}
 	eps := 1e-9
@@ -123,8 +297,6 @@ func offsetLoop(loop []Vec2, d float64) []Vec2 {
 		} else {
 			mid = mid.Unit()
 		}
-		// Miter length: d / cos(half angle). Clamp to avoid a spike at a
-		// near-reversal instead of a runaway vertex.
 		cosHalf := mid.Dot(n1)
 		if cosHalf < 0.25 {
 			cosHalf = 0.25
@@ -136,19 +308,48 @@ func offsetLoop(loop []Vec2, d float64) []Vec2 {
 
 // RevolveOptions are a revolved boss or cut's parameters.
 type RevolveOptions struct {
-	AngleDeg float64 `json:"angle"`
-	Axis     string  `json:"axis"` // "x" (horizontal) or "y" (vertical)
-	Reverse  bool    `json:"reverse"`
-	Thin     bool    `json:"thin"`
+	AngleDeg     float64 `json:"angle"`
+	Angle2Deg    float64 `json:"angle2,omitempty"`
+	Axis         string  `json:"axis"` // "x" (horizontal), "y" (vertical), or "entity"
+	AxisEntityID string  `json:"axisEntityId,omitempty"`
+	Reverse      bool    `json:"reverse"`
+	Midplane     bool    `json:"midplane,omitempty"`
+	Both         bool    `json:"both,omitempty"`
+	Thin         bool    `json:"thin"`
+	Thickness    float64 `json:"thickness,omitempty"`
+	ThinType     string  `json:"thinType,omitempty"`
 }
 
 // RevolveSketch builds a solid by revolving the sketch's region about an
-// in-plane axis through its origin.
+// in-plane axis (origin X/Y or any sketch line/centerline entity).
 func RevolveSketch(s *Sketch, opts RevolveOptions) (*Mesh, error) {
-	regions, err := s.Region()
-	if err != nil {
-		return nil, err
+	return RevolveSketchTagged(s, opts, "")
+}
+
+// RevolveSketchTagged builds a revolved solid with deterministic B-Rep FaceIDs.
+func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mesh, error) {
+	if s == nil {
+		return nil, fmt.Errorf("缺少草图")
 	}
+	var regions []LoopSet
+	if opts.Thin {
+		th := opts.Thickness
+		if th <= 0 {
+			th = 2.0
+		}
+		var err error
+		regions, err = buildThinExtrudeRegions(s, th, 0, opts.ThinType)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		var err error
+		regions, err = s.Region()
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	angle := opts.AngleDeg
 	if angle == 0 {
 		angle = 360
@@ -156,81 +357,176 @@ func RevolveSketch(s *Sketch, opts RevolveOptions) (*Mesh, error) {
 	if angle < 1 || angle > 360 {
 		return nil, fmt.Errorf("旋转角度需在 1° 到 360° 之间")
 	}
-	rad := angle * math.Pi / 180
-	steps := int(math.Max(12, math.Ceil(angle/15)))
-	segs := steps
-	full := angle >= 359.99
 
-	n := s.Plane.Normal()
-	axisX := opts.Axis == "x"
-	reverse := opts.Reverse
-	theta := func(k int) float64 {
-		t := rad * float64(k) / float64(segs)
-		if reverse {
-			t = -t
+	// Determine 2D axis origin and unit direction in sketch coordinates.
+	axOrigin := V2(0, 0)
+	var axDir Vec2
+	if opts.AxisEntityID != "" {
+		ae := s.Entity(opts.AxisEntityID)
+		if ae == nil || len(ae.Pts) < 2 {
+			return nil, fmt.Errorf("找不到指定的旋转轴线")
 		}
-		return t
+		axOrigin = ae.Pts[0]
+		axDir = ae.Pts[1].Sub(ae.Pts[0]).Unit()
+	} else if opts.Axis == "x" {
+		axDir = V2(1, 0)
+	} else {
+		axDir = V2(0, 1)
 	}
-	place := func(p Vec2, t float64) Vec3 {
-		var r, along float64
-		if axisX {
-			r, along = p.Y, p.X
-		} else {
-			r, along = p.X, p.Y
-		}
-		c, si := math.Cos(t), math.Sin(t)
-		offset := Vec3{}
-		if axisX {
-			offset = s.Plane.XDir.Scale(along).
-				Add(s.Plane.YDir.Scale(r * c)).
-				Add(n.Scale(r * si))
-		} else {
-			offset = s.Plane.XDir.Scale(r * c).
-				Add(s.Plane.YDir.Scale(along)).
-				Add(n.Scale(r * si))
-		}
-		return s.Plane.Origin.Add(offset)
+	if axDir.Len() < 0.5 {
+		return nil, fmt.Errorf("旋转轴方向无效")
 	}
+	axPerp := axDir.Perp()
+	axWorldOrigin := s.Plane.ToWorld(axOrigin)
+	axWorldDir := s.Plane.XDir.Scale(axDir.X).Add(s.Plane.YDir.Scale(axDir.Y)).Unit()
+	axWorldPerp := s.Plane.XDir.Scale(axPerp.X).Add(s.Plane.YDir.Scale(axPerp.Y)).Unit()
+	axWorldNormal := axWorldDir.Cross(axWorldPerp).Unit()
 
-	m := &Mesh{}
+	// Determine start/end angle sweep.
+	var aStart, aEnd float64
+	switch {
+	case opts.Midplane:
+		aStart, aEnd = -angle/2, angle/2
+	case opts.Both && opts.Angle2Deg > 0:
+		a2 := math.Min(opts.Angle2Deg, 360-angle)
+		if opts.Reverse {
+			aStart, aEnd = -angle, a2
+		} else {
+			aStart, aEnd = -a2, angle
+		}
+	case opts.Reverse:
+		aStart, aEnd = -angle, 0
+	default:
+		aStart, aEnd = 0, angle
+	}
+	totalDeg := aEnd - aStart
+	if totalDeg > 360 {
+		totalDeg = 360
+	}
+	full := totalDeg >= 359.99
+	radStart := aStart * math.Pi / 180
+	radSpan := totalDeg * math.Pi / 180
+	segs := int(math.Max(32, math.Ceil(totalDeg/7.5)))
+
+	// Verify no loop crosses the revolve axis.
 	for _, reg := range regions {
-		loops := append([][]Vec2{reg.Outer}, reg.Holes...)
-		for _, loop := range loops {
-			count := segs
-			if full {
-				count = segs
+		all := append([][]Vec2{reg.Outer}, reg.Holes...)
+		for _, loop := range all {
+			var posSide, negSide bool
+			for _, p := range loop {
+				r := p.Sub(axOrigin).Dot(axPerp)
+				if r > 1e-4 {
+					posSide = true
+				} else if r < -1e-4 {
+					negSide = true
+				}
 			}
+			if posSide && negSide {
+				return nil, fmt.Errorf("旋转轮廓不能穿过旋转轴")
+			}
+		}
+	}
+
+	theta := func(k int) float64 {
+		return radStart + radSpan*float64(k)/float64(segs)
+	}
+	place := func(p Vec2, t float64) (Vec3, float64) {
+		rel := p.Sub(axOrigin)
+		along := rel.Dot(axDir)
+		r := rel.Dot(axPerp)
+		c, si := math.Cos(t), math.Sin(t)
+		world := axWorldOrigin.
+			Add(axWorldDir.Scale(along)).
+			Add(axWorldPerp.Scale(r * c)).
+			Add(axWorldNormal.Scale(r * si))
+		return world, r
+	}
+
+	m := &Mesh{Faces: make(map[TopoID]FaceSurface)}
+	for ri, reg := range regions {
+		loops := append([][]Vec2{reg.Outer}, reg.Holes...)
+		for li, loop := range loops {
 			for i := range loop {
 				j := (i + 1) % len(loop)
 				a, b := loop[i], loop[j]
-				for k := 0; k < count; k++ {
+				_, ra := place(a, 0)
+				_, rb := place(b, 0)
+				if math.Abs(ra) < 1e-6 && math.Abs(rb) < 1e-6 {
+					continue // Segment lies directly along the rotation axis.
+				}
+				wallID := makeFaceID(featureID, fmt.Sprintf("rev:%d:%d:%d", ri, li, i))
+				m.Faces[wallID] = FaceSurface{
+					ID:        wallID,
+					FeatureID: featureID,
+					Kind:      SurfaceGeneral,
+					Origin:    axWorldOrigin,
+					Normal:    axWorldDir,
+					Planar:    false,
+				}
+				for k := 0; k < segs; k++ {
 					t0 := theta(k)
 					t1 := theta(k + 1)
-					if full && k+1 == count {
+					if full && k+1 == segs {
 						t1 = theta(0)
 					}
+					pa0, _ := place(a, t0)
+					pa1, _ := place(a, t1)
+					pb0, _ := place(b, t0)
+					pb1, _ := place(b, t1)
+					if math.Abs(ra) < 1e-6 {
+						// Collapsed pole at a: single triangle instead of degenerate quad.
+						base := len(m.Verts)
+						m.Verts = append(m.Verts, pa0, pb1, pb0)
+						m.Tris = append(m.Tris, Tri{base, base + 1, base + 2})
+						m.FaceIDs = append(m.FaceIDs, wallID)
+						continue
+					}
+					if math.Abs(rb) < 1e-6 {
+						base := len(m.Verts)
+						m.Verts = append(m.Verts, pa0, pa1, pb0)
+						m.Tris = append(m.Tris, Tri{base, base + 1, base + 2})
+						m.FaceIDs = append(m.FaceIDs, wallID)
+						continue
+					}
 					base := len(m.Verts)
-					m.Verts = append(m.Verts,
-						place(a, t0), place(a, t1), place(b, t1), place(b, t0))
+					m.Verts = append(m.Verts, pa0, pa1, pb1, pb0)
 					m.Tris = append(m.Tris,
 						Tri{base, base + 1, base + 2},
 						Tri{base, base + 2, base + 3})
+					m.FaceIDs = append(m.FaceIDs, wallID, wallID)
 				}
 			}
 		}
 		if !full {
+			cap0ID := makeFaceID(featureID, fmt.Sprintf("rev_cap0:%d", ri))
+			cap1ID := makeFaceID(featureID, fmt.Sprintf("rev_cap1:%d", ri))
+			p0, _ := place(reg.Outer[0], theta(0))
+			p1, _ := place(reg.Outer[0], theta(segs))
+			m.Faces[cap0ID] = FaceSurface{ID: cap0ID, FeatureID: featureID, Kind: SurfacePlane, Origin: p0, Normal: axWorldNormal.Scale(-1), Planar: true}
+			m.Faces[cap1ID] = FaceSurface{ID: cap1ID, FeatureID: featureID, Kind: SurfacePlane, Origin: p1, Normal: axWorldNormal, Planar: true}
+
 			caps := triangulateLoops(loops)
 			for _, t := range caps {
+				q0, _ := place(t[0], theta(0))
+				q1, _ := place(t[1], theta(0))
+				q2, _ := place(t[2], theta(0))
 				b := len(m.Verts)
-				m.Verts = append(m.Verts, place(t[0], theta(0)), place(t[1], theta(0)), place(t[2], theta(0)))
+				m.Verts = append(m.Verts, q0, q1, q2)
 				m.Tris = append(m.Tris, Tri{b, b + 1, b + 2})
+				m.FaceIDs = append(m.FaceIDs, cap0ID)
+
+				r0, _ := place(t[0], theta(segs))
+				r1, _ := place(t[1], theta(segs))
+				r2, _ := place(t[2], theta(segs))
 				b = len(m.Verts)
-				m.Verts = append(m.Verts, place(t[0], theta(segs)), place(t[2], theta(segs)), place(t[1], theta(segs)))
+				m.Verts = append(m.Verts, r0, r2, r1)
 				m.Tris = append(m.Tris, Tri{b, b + 1, b + 2})
+				m.FaceIDs = append(m.FaceIDs, cap1ID)
 			}
 		}
 	}
 	out := m.Weld(1e-6)
+	out.Orient()
 	if out.Volume() < 1e-9 {
 		return nil, fmt.Errorf("旋转轮廓无法生成有效实体（轮廓可能穿过旋转轴）")
 	}
