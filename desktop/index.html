@@ -7,84 +7,159 @@
     <link rel="stylesheet" href="./src/style.css" />
   </head>
   <body>
-    <div id="app">
+    <div id="app" data-mode="part">
+      <!-- Top Chrome: Brand, Menu Bar, Quick Access Toolbar, Document Title, Command Search -->
       <header class="titlebar" id="titlebar">
-        <div class="brand">
-          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 2 21 7v10L12 22 3 17V7Z" fill="none" stroke="currentColor" stroke-width="1.6" />
-            <path d="M12 7v8M3 7l9 5 9-5" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".7" />
-          </svg>
-          <span>openSolid</span>
+        <div class="tb-left">
+          <div class="brand" id="brand" title="openSolid 参数化 CAD">
+            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+              <polygon points="12,2 21,7 12,12 3,7" fill="#6ab5f7" stroke="#e8f3ff" stroke-width="1.2" stroke-linejoin="round" />
+              <polygon points="3,7 12,12 12,22 3,17" fill="#2c7ad6" stroke="#d4e7fb" stroke-width="1.2" stroke-linejoin="round" />
+              <polygon points="21,7 12,12 12,22 21,17" fill="#f0bf42" stroke="#fff3cf" stroke-width="1.2" stroke-linejoin="round" />
+            </svg>
+            <span class="brand-name">openSolid</span>
+          </div>
+          <nav class="menubar" id="menubar" aria-label="主菜单"></nav>
+          <div class="titlebar-sep"></div>
+          <div class="titlebar-tools" id="qat">
+            <button id="tb-new" class="tb" data-command="new" title="新建零件 (Ctrl+N)"></button>
+            <button id="tb-open" class="tb" data-command="open" title="打开文件… (Ctrl+O)"></button>
+            <button id="tb-save" class="tb" data-command="save" title="保存 (Ctrl+S)"></button>
+            <span class="qat-sep"></span>
+            <button id="tb-undo" class="tb" data-command="undo" title="撤销 (Ctrl+Z)"></button>
+            <button id="tb-redo" class="tb" data-command="redo" title="重做 (Ctrl+Shift+Z / Ctrl+Y)"></button>
+            <span class="qat-sep"></span>
+            <button id="tb-rebuild" class="tb tb-rebuild" data-command="rebuild" title="重建模型 (Ctrl+B)"></button>
+            <button id="tb-export" class="tb" data-command="exportStl" title="导出模型…"></button>
+          </div>
         </div>
-        <div class="doc-title"><span id="doc-name">零件1</span><span id="doc-dirty" class="dirty" hidden>*</span></div>
-        <div class="titlebar-tools">
-          <button id="tb-undo" class="tb" title="撤销 (Ctrl+Z)">↶</button>
-          <button id="tb-redo" class="tb" title="重做 (Ctrl+Shift+Z)">↷</button>
-          <button id="tb-save" class="tb" title="保存 (Ctrl+S)">💾</button>
+
+        <div class="doc-title" title="当前文档">
+          <span class="doc-mode-pill" id="doc-badge">零件</span>
+          <span id="doc-name">零件1</span><span id="doc-dirty" class="dirty" hidden>*</span>
+        </div>
+
+        <div class="tb-right">
+          <div class="cmd-search-wrap" id="cmd-search-wrap">
+            <span class="cmd-search-icon" aria-hidden="true">⌕</span>
+            <input id="cmd-search" type="search" placeholder="搜索命令 (W)…" autocomplete="off" spellcheck="false" />
+            <div class="cmd-search-results" id="cmd-search-results" hidden></div>
+          </div>
+          <button id="tb-help" class="tb" data-command="help:shortcuts" title="快捷键与帮助 (?)">?</button>
         </div>
       </header>
 
-      <nav class="commandbar">
-        <div class="tabs" id="tabs"></div>
+      <!-- SolidWorks CommandManager -->
+      <nav class="commandbar" id="commandbar">
+        <div class="tabs-row">
+          <div class="tabs" id="tabs"></div>
+          <div class="tabs-status" id="tabs-status" hidden></div>
+        </div>
         <div class="commands" id="commands"></div>
       </nav>
 
+      <!-- Main Workspace -->
       <main class="workspace" id="workspace">
+        <!-- Left Manager Pane -->
         <aside class="manager" id="manager">
-          <div class="manager-tabs">
-            <button class="mtab active" data-panel="tree">特征管理器</button>
-            <button class="mtab" data-panel="props">属性管理器</button>
+          <div class="manager-tabs-row">
+            <div class="manager-tabs" id="manager-tabs">
+              <button class="mtab active" data-panel="tree" title="FeatureManager 设计树"></button>
+              <button class="mtab" data-panel="props" title="PropertyManager 属性管理器"></button>
+              <button class="mtab" data-panel="config" title="ConfigurationManager 配置"></button>
+              <button class="mtab" data-panel="dimxpert" title="DimXpertManager 尺寸"></button>
+              <button class="mtab" data-panel="display" title="DisplayManager 显示"></button>
+            </div>
+            <button id="display-pane-toggle" class="dp-toggle" title="展开/折叠显示窗格 (隐藏/显示样式/外观/透明度)" aria-expanded="false">&gt;</button>
           </div>
-          <div class="manager-body">
+          <div class="manager-body" id="manager-body">
             <div class="panel" id="panel-tree">
               <div class="filterbar">
+                <span class="filter-ico" aria-hidden="true">⌕</span>
                 <input id="tree-filter" placeholder="过滤特征树…" autocomplete="off" />
+                <button id="tree-filter-clear" class="filter-clear" hidden title="清除过滤">✕</button>
+              </div>
+              <div class="dp-header" id="dp-header" hidden>
+                <span class="dp-title">FeatureManager</span>
+                <span class="dp-cols" title="隐藏/显示 · 显示样式 · 外观 · 透明度">
+                  <span>显</span><span>样</span><span>色</span><span>透</span>
+                </span>
               </div>
               <div class="tree" id="tree"></div>
             </div>
             <div class="panel" id="panel-props" hidden></div>
+            <div class="panel" id="panel-config" hidden></div>
+            <div class="panel" id="panel-dimxpert" hidden></div>
+            <div class="panel" id="panel-display" hidden></div>
           </div>
         </aside>
 
+        <!-- Full-height Pane Splitter + Collapse Toggle -->
+        <div class="resizer" id="manager-resizer" title="拖动调整面板宽度（双击重置）">
+          <button class="resizer-collapse" id="manager-collapse" type="button" title="折叠/展开左侧面板">◂</button>
+        </div>
+
+        <!-- Central 3D Viewport + SolidWorks Overlays -->
         <section class="viewport" id="viewport">
-          <canvas id="canvas"></canvas>
+          <canvas id="canvas" tabindex="0"></canvas>
           <div class="overlay" id="overlay"></div>
-          <div class="view-hud">
-            <div class="triad" id="triad"><canvas id="triad-canvas" width="64" height="64" style="width:64px;height:64px"></canvas></div>
-            <div class="view-name" id="view-name">等轴测</div>
+
+          <div class="ui-overlays" id="ui-overlays">
+            <div class="vp-top-bar">
+              <div class="vp-top-left"><div class="breadcrumb" id="breadcrumb" hidden></div></div>
+              <div class="vp-top-center"><div class="headsup-bar" id="headsup-bar"></div></div>
+              <div class="vp-top-right"><div class="confirm-corner" id="confirm-corner" hidden></div></div>
+            </div>
+            <div class="marquee" id="box-marquee" hidden></div>
+            <div class="gesture-wheel" id="gesture-wheel" hidden></div>
           </div>
+
+          <div class="view-hud">
+            <div class="triad" id="triad" title="单击坐标轴定向视图">
+              <canvas id="triad-canvas" width="76" height="76" style="width:76px;height:76px"></canvas>
+            </div>
+            <div class="view-name" id="view-name">*等轴测</div>
+          </div>
+
+          <!-- Hidden compatibility container for legacy controller hooks -->
           <div class="sketch-hud" id="sketch-hud" hidden>
             <div class="sketch-tools" id="sketch-tools"></div>
             <div class="cursor-readout" id="cursor-readout"></div>
           </div>
-          <div class="view-tools">
-            <button class="vtool" data-command="view:fit" title="适合窗口 (F)">⤢</button>
-            <button class="vtool" data-command="view:iso" title="等轴测 (Ctrl+7)">◈</button>
-            <button class="vtool" data-command="view:front" title="前视 (Ctrl+1)">▣</button>
-            <button class="vtool" data-command="view:top" title="上视 (Ctrl+5)">▤</button>
-            <button class="vtool" data-command="view:right" title="右视 (Ctrl+3)">▥</button>
-            <button class="vtool" data-command="style:shadedEdges" title="带边线上色">▧</button>
-          </div>
+
           <div class="toast" id="toast" hidden></div>
         </section>
 
-        <aside class="taskpane" id="taskpane">
-          <button class="tp" title="设计库">▤</button>
-          <button class="tp" title="外观">◐</button>
-          <button class="tp" title="工具箱">✦</button>
-          <button class="tp" title="帮助">?</button>
+        <!-- Right Collapsible Task Pane -->
+        <aside class="taskpane-wrap" id="taskpane-wrap">
+          <div class="taskpane-drawer" id="taskpane-drawer" hidden></div>
+          <div class="taskpane" id="taskpane">
+            <button class="tp" data-tp="library" title="设计库"></button>
+            <button class="tp" data-tp="explorer" title="文件资源管理器"></button>
+            <button class="tp" data-tp="views" title="视图调色板"></button>
+            <button class="tp" data-tp="appearances" title="外观、布景和贴图"></button>
+            <button class="tp" data-tp="properties" title="自定义属性"></button>
+            <button class="tp" data-tp="help" title="快捷键与参考"></button>
+          </div>
         </aside>
       </main>
 
-      <footer class="statusbar">
-        <span class="stat" id="stat-mode">零件</span>
+      <!-- Bottom Status Bar -->
+      <footer class="statusbar" id="statusbar">
+        <span class="stat stat-mode" id="stat-mode">正在编辑 零件</span>
         <span class="stat" id="stat-sketch">未编辑草图</span>
-        <span class="stat" id="stat-unit">单位：mm</span>
+        <button class="stat stat-btn" id="stat-rebuild" type="button" title="重建模型 (Ctrl+B)">✓ 已重建</button>
         <span class="stat grow" id="stat-message"></span>
-        <span class="stat" id="stat-volume"></span>
-        <span class="stat" id="stat-platform"></span>
+        <span class="stat tabular" id="stat-volume"></span>
+        <span class="stat tabular stat-coords" id="stat-coords">X: 0.00  Y: 0.00  Z: 0.00</span>
+        <div class="stat-unit-wrap">
+          <button class="stat stat-btn" id="stat-unit" type="button" title="更改文档单位">MMGS ▾</button>
+          <div class="unit-popup" id="unit-popup" hidden></div>
+        </div>
+        <span class="stat stat-plat" id="stat-platform"></span>
       </footer>
     </div>
+
     <script type="module" src="./src/main.ts"></script>
   </body>
 </html>
