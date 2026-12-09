@@ -293,3 +293,59 @@ func TestK2SectionMassPropertiesMeasureAndExporters(t *testing.T) {
 		t.Fatalf("WriteDXF failed: %v", err)
 	}
 }
+
+func TestK2FaceSupportedSketchPreservesInPlaneOriginOnRebuild(t *testing.T) {
+	doc := NewDocument()
+	sk1 := &Sketch{ID: "sk1", Name: "草图1", Plane: PlaneXY(), Entities: rect(80, 55)}
+	doc.Sketches = append(doc.Sketches, sk1)
+	f1 := &Feature{ID: "f1", Name: "拉伸1", Kind: FeatExtrude, SketchID: "sk1", Op: "boss", Depth: 50}
+	doc.Features = append(doc.Features, f1)
+
+	// Sketch on +Z face centered at (40, 27.5, 50) with circle at local (0, 0).
+	faceOrigin := V3(40, 27.5, 50)
+	sk2 := &Sketch{
+		ID:      "sk2",
+		Name:    "草图2",
+		Support: "实体平面",
+		SupportRef: &SupportRef{
+			Kind: "face",
+			Face: &FaceRef{TopoID: "f1:cap_top", Point: faceOrigin, Normal: V3(0, 0, 1)},
+		},
+		Plane: AxisAlignedPlane(faceOrigin, V3(0, 0, 1)),
+		Entities: []*Entity{
+			{ID: "c1", Kind: EntityCircle, Pts: []Vec2{V2(0, 0)}, Radius: 10},
+		},
+	}
+	doc.Sketches = append(doc.Sketches, sk2)
+	f2 := &Feature{ID: "f2", Name: "切除1", Kind: FeatExtrude, SketchID: "sk2", Op: "cut", Depth: 20, Reverse: true}
+	doc.Features = append(doc.Features, f2)
+
+	res := doc.Rebuild()
+	if len(res.Bodies) != 1 || f2.Error != "" {
+		t.Fatalf("rebuild failed: bodies=%d err=%s", len(res.Bodies), f2.Error)
+	}
+	if sk2.Plane.Origin.Dist(faceOrigin) > 1e-6 {
+		t.Fatalf("sk2.Plane.Origin teleported to %v, want %v", sk2.Plane.Origin, faceOrigin)
+	}
+	wantVol := 80.0*55*50 - math.Pi*100*20
+	if math.Abs(res.Volume-wantVol)/wantVol > 0.02 {
+		t.Fatalf("cut volume = %.2f, want ~%.2f", res.Volume, wantVol)
+	}
+	// Verify hole sits in the interior (around X=40, Y=27.5) and did not jump to (0,0) corner:
+	// the 4 outer corners of the top face at Z=50 must still belong to the body!
+	bMin, bMax := res.Bodies[0].Bounds()
+	if bMin.Dist(V3(0, 0, 0)) > 1e-4 || bMax.Dist(V3(80, 55, 50)) > 1e-4 {
+		t.Fatalf("outer block bounds altered by hole cut (hole jumped to corner?): min=%v max=%v", bMin, bMax)
+	}
+
+	// Edit upstream extrude depth 50 -> 80: sketch origin must track Z=80 while keeping X=40, Y=27.5!
+	f1.Depth = 80
+	res2 := doc.Rebuild()
+	if sk2.Plane.Origin.Dist(V3(40, 27.5, 80)) > 1e-6 {
+		t.Fatalf("after upstream depth change, sk2.Plane.Origin = %v, want (40,27.5,80)", sk2.Plane.Origin)
+	}
+	wantVol2 := 80.0*55*80 - math.Pi*100*20
+	if math.Abs(res2.Volume-wantVol2)/wantVol2 > 0.02 {
+		t.Fatalf("updated cut volume = %.2f, want ~%.2f", res2.Volume, wantVol2)
+	}
+}

@@ -252,6 +252,7 @@ func (d *Document) Rebuild() *BuildResult {
 
 	d.updateRefPlanes(res)
 
+	refreshedSketches := make(map[string]bool)
 	rolled := d.RollbackAfter == "__start__"
 	for _, f := range d.Features {
 		f.Error = ""
@@ -267,7 +268,7 @@ func (d *Document) Rebuild() *BuildResult {
 		}
 
 		d.updateRefPlanes(res)
-		d.refreshSketchSupportPlanes(res)
+		d.refreshSketchSupportPlanes(res, refreshedSketches, f)
 
 		mesh, err := d.featureMesh(f, res)
 		if err != nil {
@@ -347,6 +348,9 @@ func (d *Document) Rebuild() *BuildResult {
 			rolled = true
 		}
 	}
+
+	// Refresh any unconsumed sketches (e.g. a newly created sketch waiting on a body face).
+	d.refreshSketchSupportPlanes(res, refreshedSketches, nil)
 
 	// Drop bodies a cut removed entirely.
 	kept := res.Bodies[:0]
@@ -444,47 +448,101 @@ func (d *Document) updateRefPlanes(res *BuildResult) {
 	}
 }
 
-func (d *Document) refreshSketchSupportPlanes(res *BuildResult) {
-	if len(res.Bodies) == 0 {
-		return
+func (d *Document) refreshSketchSupportPlanes(res *BuildResult, refreshed map[string]bool, forFeature *Feature) {
+	// Determine which sketches to refresh right now:
+	// when forFeature != nil, refresh the sketch(es) consumed by forFeature (once);
+	// when forFeature == nil at the end of Rebuild, refresh any remaining unconsumed sketches.
+	shouldRefresh := func(id string) bool {
+		if refreshed[id] {
+			return false
+		}
+		if forFeature == nil {
+			return true
+		}
+		return forFeature.SketchID == id ||
+			forFeature.PathSketchID == id ||
+			forFeature.SecondSketchID == id ||
+			contains(forFeature.ProfileSketchIDs, id) ||
+			contains(forFeature.GuideSketchIDs, id)
 	}
+
 	for _, s := range d.Sketches {
-		if s.SupportRef == nil || s.SupportRef.Kind != "face" || s.SupportRef.Face == nil {
+		if !shouldRefresh(s.ID) {
 			continue
 		}
-		ref := s.SupportRef.Face
-		// Try exact TopoID match first across bodies.
-		matched := false
-		if ref.TopoID != "" {
-			for _, b := range res.Bodies {
-				if sf, ok := b.Faces[ref.TopoID]; ok && sf.Planar {
-					s.Plane = PlaneFromNormalHint(sf.Origin, sf.Normal, s.Plane.XDir)
-					matched = true
-					break
-				}
-			}
+		if s.SupportRef == nil {
+			continue
 		}
-		if !matched {
-			// Fallback: closest planar face matching normal.
-			n := ref.Normal.Unit()
-			bestDist := math.Inf(1)
-			var bestPF PlanarFace
-			for _, b := range res.Bodies {
-				for _, pf := range b.PlanarFaces() {
-					if pf.Normal.Dot(n) > 0.999 {
-						dist := math.Abs(pf.W - n.Dot(ref.Point))
-						if dist < bestDist {
-							bestDist = dist
-							bestPF = pf
-						}
+		switch s.SupportRef.Kind {
+		case "refPlane":
+			if rp := d.RefPlaneByID(s.SupportRef.ID); rp != nil {
+				s.Plane = projectSketchPlaneOnto(s.Plane, rp.Plane.Origin, rp.Plane.Normal())
+				refreshed[s.ID] = true
+			}
+		case "face":
+			if s.SupportRef.Face == nil || len(res.Bodies) == 0 {
+				continue
+			}
+			ref := s.SupportRef.Face
+			matched := false
+			var targetOrigin, targetNormal Vec3
+			if ref.TopoID != "" {
+				for _, b := range res.Bodies {
+					if sf, ok := b.Faces[ref.TopoID]; ok && sf.Planar {
+						targetOrigin, targetNormal = sf.Origin, sf.Normal
+						matched = true
+						break
 					}
 				}
 			}
-			if bestDist < 1e3 && !math.IsInf(bestDist, 1) {
-				s.Plane = PlaneFromNormalHint(bestPF.Center, bestPF.Normal, s.Plane.XDir)
+			if !matched {
+				n := ref.Normal.Unit()
+				bestDist := math.Inf(1)
+				var bestPF PlanarFace
+				for _, b := range res.Bodies {
+					for _, pf := range b.PlanarFaces() {
+						if pf.Normal.Dot(n) > 0.999 {
+							dist := math.Abs(pf.W - n.Dot(ref.Point))
+							if dist < bestDist {
+								bestDist = dist
+								bestPF = pf
+							}
+						}
+					}
+				}
+				if bestDist < 1e3 && !math.IsInf(bestDist, 1) {
+					targetOrigin, targetNormal = bestPF.Center, bestPF.Normal
+					matched = true
+				}
+			}
+			if matched {
+				s.Plane = projectSketchPlaneOnto(s.Plane, targetOrigin, targetNormal)
+				ref.Point = s.Plane.Origin
+				ref.Normal = s.Plane.Normal()
+				refreshed[s.ID] = true
 			}
 		}
 	}
+}
+
+// projectSketchPlaneOnto moves cur.Origin along targetNormal onto the plane
+// (targetOrigin, targetNormal), preserving in-plane X/Y offset and axes when
+// normals align (or minimally reorienting if the support face tilted).
+func projectSketchPlaneOnto(cur Plane, targetOrigin, targetNormal Vec3) Plane {
+	n := targetNormal.Unit()
+	if n.Len() < 0.5 {
+		return cur
+	}
+	curN := cur.Normal()
+	if curN.Len() < 0.5 {
+		return PlaneFromNormal(targetOrigin, n)
+	}
+	// Shift along targetNormal so cur.Origin stays centered where the user placed it.
+	projOrigin := cur.Origin.Add(n.Scale(targetOrigin.Sub(cur.Origin).Dot(n)))
+	if curN.Dot(n) > 0.9999 {
+		return Plane{Origin: projOrigin, XDir: cur.XDir, YDir: cur.YDir}
+	}
+	return PlaneFromNormalHint(projOrigin, n, cur.XDir)
 }
 
 func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
