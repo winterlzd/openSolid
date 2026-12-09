@@ -83,22 +83,13 @@ export interface ViewportPick {
 
 export interface FaceGroupView extends MygoFaceGroupView {
   id?: string;
-  featureId?: string;
-  surfaceKind?: string;
-  origin?: Vec3;
-  radius?: number;
-  planar?: boolean;
 }
 
 export interface EdgeGroupView extends MygoEdgeGroupView {
   id?: string;
-  featureId?: string;
-  curveKind?: string;
   points?: number[] | Vec3[];
   start?: Vec3;
   end?: Vec3;
-  center?: Vec3;
-  radius?: number;
   tangentChainId?: number;
   chainId?: string;
 }
