@@ -2447,7 +2447,7 @@ export interface FeatureDraft {
   draftOutward?: boolean;
   thin?: boolean;
   thinThickness?: number;
-  thinType?: "oneDir" | "midplane" | "twoDir";
+  thinType?: string;
   angle2?: number;
   revolveDir2?: boolean;
   dir2Count?: number;
@@ -2460,6 +2460,22 @@ export interface FeatureDraft {
   activeSlot?: string;
   previewVisible?: boolean;
   holeType?: string;
+  editId?: string;
+  axisEntityId?: string;
+  holeStandard?: string;
+  holeSize?: string;
+  count2?: number;
+  spacing2?: { x: number; y: number; z: number };
+  targetFaces?: FaceRef[];
+  profileSketchIds?: string[];
+  guideSketchIds?: string[];
+  twistDeg?: number;
+  mirrorPlaneFace?: FaceRef;
+  axisRef?: EdgeRef;
+  tangentProp?: boolean;
+  combineOp?: string;
+  refPlaneId?: string;
+  refAxisId?: string;
 }
 
 export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snapshot): FeatureDraft {
