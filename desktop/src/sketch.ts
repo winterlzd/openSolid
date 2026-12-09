@@ -1,41 +1,222 @@
 import * as THREE from "three";
-import type { SketchView, Entity, Vec2, Constraint } from "./mygo";
-import { entitiesOf } from "./doc";
-import { Viewport } from "./viewport";
+import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
+import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
+import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
+import type { SketchView, Entity, Vec2, Constraint, RelationInput, EdgeRef, FaceRef } from "./mygo";
+import { constraintsOf, entitiesOf } from "./doc";
+import {
+  Viewport,
+  type LabelSpec,
+  type RelationGlyphSpec,
+  type SelectionItem,
+  type SketchViewEx,
+} from "./viewport";
 
 export type Tool =
-  | "select" | "line" | "centerline" | "circle" | "arc" | "rect"
-  | "slot" | "polygon" | "ellipse" | "spline" | "point" | "dimension";
+  | "select"
+  | "line"
+  | "centerline"
+  | "midpointLine"
+  | "circle"
+  | "perimeterCircle"
+  | "arc"
+  | "tangentArc"
+  | "threePtArc"
+  | "rect"
+  | "centerRect"
+  | "threePtRect"
+  | "threePtCenterRect"
+  | "parallelogram"
+  | "slot"
+  | "centerSlot"
+  | "arcSlot"
+  | "polygon"
+  | "ellipse"
+  | "spline"
+  | "point"
+  | "dimension"
+  | "trim"
+  | "extend"
+  | "offset"
+  | "convert"
+  | "mirror"
+  | "fillet"
+  | "chamfer";
+
+export interface InferredConstraintSpec {
+  kind: string;
+  targetEntity?: string;
+  targetPoint?: number;
+  selfPoint?: number;
+  pointPos?: Vec2;
+}
+
+export interface AskDimensionRequest {
+  id: string | null;
+  kind: string;
+  label: string;
+  initial: number;
+  unit: string;
+  screenX: number;
+  screenY: number;
+  driving?: boolean;
+}
 
 export interface SketchHost {
-  addEntity(kind: string, pts: Vec2[], extra?: { radius?: number; rx?: number; ry?: number; rotation?: number; construction?: boolean }): Promise<void>;
+  addEntity(
+    kind: string,
+    pts: Vec2[],
+    extra?: { radius?: number; rx?: number; ry?: number; rotation?: number; construction?: boolean; ccw?: boolean; cw?: boolean },
+  ): Promise<void>;
   addRectangle(a: Vec2, b: Vec2): Promise<void>;
   addSlot(a: Vec2, b: Vec2, width: number): Promise<void>;
   addPolygon(center: Vec2, radius: number, sides: number, inscribed: boolean): Promise<void>;
-  addDimension(kind: string, refs: string[], a: { entity: string; point: number }, b: { entity: string; point: number }, value: number, dir: string, pos: Vec2): Promise<void>;
+  addDimension(
+    kind: string,
+    refs: string[],
+    a: { entity: string; point: number },
+    b: { entity: string; point: number },
+    value: number,
+    dir: string,
+    pos: Vec2,
+  ): Promise<void>;
   dragPoint(entity: string, point: number, pos: Vec2): Promise<void>;
   askNumber(title: string, label: string, initial: number): Promise<number | null>;
+
+  // Wave 2 optional rich callbacks (fallback gracefully when Wave 1 main.ts is used)
+  addEntityWithRelations?(
+    kind: string,
+    pts: Vec2[],
+    extra: { radius?: number; rx?: number; ry?: number; rotation?: number; construction?: boolean; ccw?: boolean; cw?: boolean },
+    inferred: InferredConstraintSpec[],
+  ): Promise<void>;
+  addRectangleMode?(mode: "corner" | "center" | "threePt" | "threePtCenter" | "parallelogram", pts: Vec2[], construction: boolean): Promise<void>;
+  addArcMode?(mode: "center" | "tangent" | "threePt", pts: Vec2[], ccw: boolean, construction: boolean): Promise<void>;
+  addSlotMode?(mode: "straight" | "center" | "arc", pts: Vec2[], width: number): Promise<void>;
+  addRelation?(rel: RelationInput): Promise<void>;
+  beginDrag?(): Promise<void> | void;
+  endDrag?(commit: boolean): Promise<void> | void;
+  dragEntity?(entity: string, delta: Vec2): Promise<void>;
+  dragCircleRadius?(entity: string, radius: number): Promise<void>;
+  trimSketch?(trail: Vec2[]): Promise<void>;
+  extendEntity?(entityId: string, endPoint: number): Promise<void>;
+  offsetEntities?(ids: string[], distance: number, bothSides: boolean, capEnds: boolean): Promise<void>;
+  convertEntities?(edges: EdgeRef[], faces: FaceRef[]): Promise<void>;
+  mirrorEntities?(ids: string[], axisId: string, copy: boolean): Promise<void>;
+  sketchFillet?(a: string, b: string, radius: number): Promise<void>;
+  sketchChamfer?(a: string, b: string, distance: number): Promise<void>;
+  toggleConstruction?(ids: string[]): Promise<void>;
+  updateDimension?(id: string, value: number, driving?: boolean): Promise<void>;
+  updateDimensionPos?(id: string, pos: Vec2): Promise<void>;
+  askDimensionValue?(req: AskDimensionRequest): Promise<{ value: number; driving?: boolean } | null>;
+  onSelectionChange?(items: SelectionItem[]): void;
+  onHoverChange?(entityId: string | null, pointRef: { entity: string; point: number } | null): void;
+  onCursorInfo?(info: { hint: string; symbol: string; pos: Vec2 | null; readout: string }): void;
+  onToolChange?(tool: Tool): void;
 }
 
-const GRID = 1;
+interface SnapGuideline {
+  a: Vec2;
+  b: Vec2;
+  color: string;
+}
+
+interface SnapResult {
+  p: Vec2;
+  hint: string;
+  symbol: string;
+  guidelines: SnapGuideline[];
+  inferred: InferredConstraintSpec[];
+}
+
+type DimTarget =
+  | { kind: "origin"; pt: Vec2 }
+  | { kind: "point"; entity: string; point: number; pt: Vec2 }
+  | { kind: "entity"; entity: string };
+
+interface DimSpec {
+  kind: "distance" | "diameter" | "radius" | "angle";
+  refs: string[];
+  a: { entity: string; point: number };
+  b: { entity: string; point: number };
+  dir: string;
+  value: number;
+  label: string;
+  witnessA?: Vec2;
+  witnessB?: Vec2;
+  lineA?: Vec2;
+  lineB?: Vec2;
+  arcCenter?: Vec2;
+}
+
+interface DragState {
+  mode: "point" | "circleRadius" | "entity";
+  entity: string;
+  point: number;
+  startSketch: Vec2;
+  lastSentSketch: Vec2;
+  circleCenter?: Vec2;
+  origPts?: Vec2[];
+  moved: boolean;
+}
 
 export class SketchController {
   tool: Tool = "select";
   selection: string[] = [];
   selectedPoints: { entity: string; point: number }[] = [];
+  selectedDimId: string | null = null;
+  selectedRelId: string | null = null;
+  hoverEntity: string | null = null;
+  hoverPoint: { entity: string; point: number } | null = null;
+
+  construction = false;
   sides = 6;
   inscribed = true;
   slotWidth = 10;
+  offsetDistance = 5;
+  offsetBothSides = false;
+  filletRadius = 5;
+  chamferDistance = 3;
 
   private vp: Viewport;
   private host: SketchHost;
+  private currentSketch: SketchViewEx | null = null;
   private pending: Vec2[] = [];
   private cursor: Vec2 | null = null;
+  private cursorScreen: { x: number; y: number } = { x: 0, y: 0 };
+  private lastSnap: SnapResult | null = null;
+
   private preview: THREE.Group;
-  private dragging: { entity: string; point: number } | null = null;
-  private dragTimer: number | null = null;
-  private dragPending: { entity: string; point: number; pos: Vec2 } | null = null;
+  private annotations: THREE.Group;
+  private resolution = new THREE.Vector2(1440, 900);
+
+  // Click-drag vs click-click & line->tangent arc state
+  private pressState: { screenX: number; screenY: number; p: Vec2; dragged: boolean } | null = null;
+  private startInferred: InferredConstraintSpec[] = [];
+  private lastSegmentDir: Vec2 | null = null;
+  private chainStart: Vec2 | null = null;
+  private tangentArcMode = false;
+  private backtrackArmed = false;
+
+  // Coalesced drag state (zero lost drag updates on mouse-up!)
+  private dragging: DragState | null = null;
+  private dragLatest: Vec2 | null = null;
+  private dragInFlight = false;
+  private dragWaitingFlush: (() => void) | null = null;
+
+  // Smart dimension state
+  private dimPending: DimTarget | null = null;
+  private dimSecond: DimTarget | null = null;
+  private dimDirLock: "auto" | "aligned" | "horizontal" | "vertical" = "auto";
+
+  // Power Trim trail & multi-tool state
+  private trimActive = false;
+  private trimTrail: Vec2[] = [];
+  private filletFirstEntity: string | null = null;
+  private mirrorSourceIds: string[] = [];
+
   private snapHint = "";
+  private snapSymbol = "";
   private lastClickAt = 0;
   private lastClick: Vec2 | null = null;
 
@@ -43,276 +224,1371 @@ export class SketchController {
     this.vp = vp;
     this.host = host;
     this.preview = new THREE.Group();
-    vp.scene.add(this.preview);
+    this.annotations = new THREE.Group();
+    vp.scene.add(this.annotations, this.preview);
+    vp.onSnapshot((snap) => {
+      this.setSketch(snap.sketch ?? null);
+    });
+  }
+
+  applyBoxSelection(items: SelectionItem[], _crossing: boolean, additive: boolean) {
+    const ids = items.filter((i) => i.kind === "sketchEntity" && i.entityId).map((i) => i.entityId!);
+    if (additive) {
+      const merged = new Set([...this.selection, ...ids]);
+      this.selection = [...merged];
+    } else {
+      this.selection = ids;
+    }
+    this.selectedPoints = [];
+    this.syncViewportSelection();
   }
 
   setTool(tool: Tool) {
     this.tool = tool;
     this.pending = [];
-    this.renderPreview();
+    this.pressState = null;
+    this.lastSegmentDir = null;
+    this.chainStart = null;
+    this.tangentArcMode = tool === "tangentArc";
+    this.backtrackArmed = false;
+    this.dimPending = null;
+    this.dimSecond = null;
+    this.dimDirLock = "auto";
+    this.trimActive = false;
+    this.trimTrail = [];
+    this.filletFirstEntity = null;
+    this.mirrorSourceIds = tool === "mirror" ? [...this.selection] : [];
+    this.renderPreview(this.currentSketch);
+    this.host.onToolChange?.(tool);
+  }
+
+  setConstruction(v: boolean) {
+    this.construction = v;
+  }
+
+  toggleTangentArc() {
+    if (this.tool === "line" && this.pending.length === 1 && this.lastSegmentDir) {
+      this.tangentArcMode = !this.tangentArcMode;
+      this.renderPreview(this.currentSketch);
+    }
+  }
+
+  /** Step-down Esc behavior: clear pending/dim -> revert tool to select -> clear selection. Never exits sketch. */
+  handleEscape(): boolean {
+    if (this.pending.length > 0 || this.dimPending || this.trimActive || this.filletFirstEntity) {
+      this.clearPending();
+      return true;
+    }
+    if (this.tool !== "select") {
+      this.setTool("select");
+      return true;
+    }
+    if (this.selection.length > 0 || this.selectedPoints.length > 0 || this.selectedDimId || this.selectedRelId) {
+      this.selection = [];
+      this.selectedPoints = [];
+      this.selectedDimId = null;
+      this.selectedRelId = null;
+      this.syncViewportSelection();
+      return true;
+    }
+    return false;
   }
 
   clearPending() {
     this.pending = [];
-    this.renderPreview();
+    this.pressState = null;
+    this.lastSegmentDir = null;
+    this.chainStart = null;
+    this.tangentArcMode = this.tool === "tangentArc";
+    this.backtrackArmed = false;
+    this.dimPending = null;
+    this.dimSecond = null;
+    this.dimDirLock = "auto";
+    this.trimActive = false;
+    this.trimTrail = [];
+    this.filletFirstEntity = null;
+    this.renderPreview(this.currentSketch);
   }
 
-  setSketch(_: SketchView | null) {
-    this.pending = [];
-    this.selection = [];
-    this.selectedPoints = [];
-    this.renderPreview();
+  setSketch(sk: SketchViewEx | null) {
+    const changedId = this.currentSketch?.id !== sk?.id;
+    this.currentSketch = sk;
+    if (!sk || changedId) {
+      this.clearPending();
+      this.selection = [];
+      this.selectedPoints = [];
+      this.selectedDimId = null;
+      this.selectedRelId = null;
+    }
+    this.syncAnnotations(sk);
+    this.renderPreview(sk);
   }
 
-  /** Snaps a pointer position to the grid, an existing point or a midpoint,
-   *  the way SolidWorks' sketch cursor does. */
-  private snap(sk: SketchView, p: Vec2): { p: Vec2; hint: string } {
-    const zoom = 12 / Math.max(1, this.vp.distance / 40);
-    const tol = Math.max(0.5, zoom);
-    let best: { p: Vec2; hint: string; d: number } | null = null;
+  setSelection(entityIds: string[], points: { entity: string; point: number }[] = []) {
+    this.selection = [...entityIds];
+    this.selectedPoints = [...points];
+    this.syncViewportSelection();
+  }
+
+  /** Updates both 3D dimension witness lines + clickable relation glyphs. */
+  syncAnnotations(sk: SketchViewEx | null) {
+    for (const c of [...this.annotations.children]) {
+      const o = c as THREE.LineSegments | LineSegments2;
+      o.geometry?.dispose();
+      const m = o.material;
+      if (Array.isArray(m)) m.forEach((x) => x.dispose());
+      else m?.dispose();
+    }
+    this.annotations.clear();
+
+    if (!sk) {
+      this.vp.setRelationGlyphs([]);
+      return;
+    }
+
+    // Build 3D dimension extension lines, dimension line & arrowheads
+    const segs: number[] = [];
+    const selSegs: number[] = [];
+    const conflictSegs: number[] = [];
+
+    for (const c of constraintsOf(sk)) {
+      if (!["distance", "diameter", "radius", "angle"].includes(c.kind)) continue;
+      const geom = computeConstraintDimGeometry(sk, c);
+      if (!geom) continue;
+      const target =
+        sk.conflictingIds?.includes(c.id) ? conflictSegs : this.selectedDimId === c.id ? selSegs : segs;
+      for (const s of geom) {
+        const w0 = this.vp.toWorld(sk, s.a);
+        const w1 = this.vp.toWorld(sk, s.b);
+        target.push(w0.x, w0.y, w0.z, w1.x, w1.y, w1.z);
+      }
+    }
+
+    const pushLines = (arr: number[], color: string, width: number) => {
+      if (arr.length < 6) return;
+      const g = new LineSegmentsGeometry();
+      g.setPositions(arr);
+      const m = new LineMaterial({
+        color, linewidth: width, transparent: true, opacity: 0.9, depthTest: false, resolution: this.resolution,
+      });
+      const l = new LineSegments2(g, m);
+      l.renderOrder = 9;
+      l.frustumCulled = false;
+      this.annotations.add(l);
+    };
+    pushLines(segs, "#2664a8", 1.25);
+    pushLines(selSegs, "#00a8e8", 2.0);
+    pushLines(conflictSegs, "#d93025", 1.8);
+
+    // Build green relation glyph badges
+    const glyphs: RelationGlyphSpec[] = [];
+    const pointOffsets = new Map<string, number>();
+    for (const c of constraintsOf(sk)) {
+      if (["distance", "diameter", "radius", "angle", "coincident"].includes(c.kind)) continue;
+      const meta = relationBadgeMeta(c);
+      if (!meta) continue;
+      const pos2 = relationAnchor(sk, c);
+      if (!pos2) continue;
+      const key = `${Math.round(pos2.x)},${Math.round(pos2.y)}`;
+      const slot = pointOffsets.get(key) ?? 0;
+      pointOffsets.set(key, slot + 1);
+      const pxStep = this.worldPerPixel(sk) * 16;
+      const offsetPos = { x: pos2.x + slot * pxStep, y: pos2.y + pxStep * 0.85 };
+      glyphs.push({
+        id: c.id,
+        symbol: meta.symbol,
+        title: meta.title,
+        pos: this.vp.toWorld(sk, offsetPos),
+        conflicting: sk.conflictingIds?.includes(c.id),
+        selected: this.selectedRelId === c.id,
+      });
+    }
+    this.vp.setRelationGlyphs(glyphs);
+    this.vp.invalidate();
+  }
+
+  /** Computes dimension overlay specs for DOM `.lbl.dim` rendering. */
+  buildDimensionLabels(sk: SketchViewEx | null): LabelSpec[] {
+    if (!sk) return [];
+    const out: LabelSpec[] = [];
+    for (const c of constraintsOf(sk)) {
+      if (!["distance", "diameter", "radius", "angle"].includes(c.kind)) continue;
+      const anchor = dimensionAnchor(sk, c);
+      if (!anchor) continue;
+      const pos2 = c.pos && (c.pos.x !== 0 || c.pos.y !== 0) ? c.pos : anchor;
+      out.push({
+        text: dimensionText(c),
+        pos: this.vp.toWorld(sk, pos2),
+        cls: "dim",
+        id: c.id,
+        selected: this.selectedDimId === c.id,
+        conflicting: sk.conflictingIds?.includes(c.id),
+        driven: c.driving === false,
+        editable: true,
+        draggable: true,
+      });
+    }
+    return out;
+  }
+
+  private worldPerPixel(sk: SketchView): number {
+    const o = this.vp.toWorld(sk, { x: 0, y: 0 });
+    const x1 = this.vp.toWorld(sk, { x: 10, y: 0 });
+    const p0 = this.vp.project(o);
+    const p1 = this.vp.project(x1);
+    const px = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+    return px > 0.01 ? 10 / px : Math.max(0.1, this.vp.distance / 700);
+  }
+
+  /** Zoom-adaptive SolidWorks inference & snapping engine. */
+  private snap(sk: SketchView, p: Vec2): SnapResult {
+    const wpp = this.worldPerPixel(sk);
+    const ptTol = wpp * 11;
+    const edgeTol = wpp * 8;
+    const alignTol = wpp * 7;
+    const anchor = this.pending.length > 0 ? this.pending[this.pending.length - 1]! : null;
+    const guidelines: SnapGuideline[] = [];
+    const inferred: InferredConstraintSpec[] = [];
+
+    // 1. Origin (0,0) highest priority
+    if (Math.hypot(p.x, p.y) < ptTol) {
+      return {
+        p: { x: 0, y: 0 },
+        hint: "原点",
+        symbol: "◎",
+        guidelines,
+        inferred: [{ kind: "fixed", pointPos: { x: 0, y: 0 } }],
+      };
+    }
+
+    // 2. Existing endpoints, points, circle centers, midpoints, quadrants
+    let bestPt: { p: Vec2; hint: string; symbol: string; d: number; rel: InferredConstraintSpec } | null = null;
+    const checkCandidate = (cand: Vec2, hint: string, symbol: string, rel: InferredConstraintSpec, priorityBias = 0) => {
+      const d = Math.hypot(cand.x - p.x, cand.y - p.y) + priorityBias;
+      if (d < ptTol && (!bestPt || d < bestPt.d)) {
+        bestPt = { p: cand, hint, symbol, d, rel };
+      }
+    };
+
     for (const e of entitiesOf(sk)) {
       for (let i = 0; i < e.pts.length; i++) {
-        const d = dist2(e.pts[i]!, p);
-        if (d < tol * tol && (!best || d < best.d)) best = { p: e.pts[i]!, hint: "端点", d };
+        const pt = e.pts[i]!;
+        const isCenter = (e.kind === "circle" || e.kind === "arc") && i === 0;
+        checkCandidate(
+          pt,
+          isCenter ? "圆心" : e.kind === "point" ? "点" : "端点",
+          isCenter ? "◎" : "●",
+          { kind: "coincident", targetEntity: e.id, targetPoint: i },
+        );
       }
       if ((e.kind === "line" || e.kind === "centerline") && e.pts.length >= 2) {
         const m = { x: (e.pts[0]!.x + e.pts[1]!.x) / 2, y: (e.pts[0]!.y + e.pts[1]!.y) / 2 };
-        const d = dist2(m, p);
-        if (d < tol * tol && (!best || d < best.d)) best = { p: m, hint: "中点", d };
+        checkCandidate(m, "中点", "┼", { kind: "midpoint", targetEntity: e.id }, wpp * 1.0);
+      }
+      if (e.kind === "circle" && e.pts[0] && (e.radius ?? 0) > 0) {
+        const c = e.pts[0], r = e.radius!;
+        const quads: Vec2[] = [
+          { x: c.x + r, y: c.y }, { x: c.x - r, y: c.y },
+          { x: c.x, y: c.y + r }, { x: c.x, y: c.y - r },
+        ];
+        for (const q of quads) {
+          checkCandidate(q, "象限点", "◆", { kind: "pointOnCircle", targetEntity: e.id }, wpp * 1.5);
+        }
       }
     }
-    if (best) return { p: best.p, hint: best.hint };
-    const g = { x: Math.round(p.x / GRID) * GRID, y: Math.round(p.y / GRID) * GRID };
-    const dg = dist2(g, p);
-    if (dg < 0.8 * 0.8) return { p: g, hint: "" };
-    return { p: { x: round2(p.x), y: round2(p.y) }, hint: "" };
+
+    if (bestPt) {
+      const found = bestPt as { p: Vec2; hint: string; symbol: string; rel: InferredConstraintSpec };
+      // Also detect H/V alignment relative to anchor if drawing a line!
+      if (anchor && (this.tool === "line" || this.tool === "centerline" || this.tool === "midpointLine")) {
+        if (Math.abs(found.p.y - anchor.y) < 1e-4) {
+          inferred.push({ kind: "horizontal" });
+          guidelines.push({ a: anchor, b: found.p, color: "#d4a615" });
+        } else if (Math.abs(found.p.x - anchor.x) < 1e-4) {
+          inferred.push({ kind: "vertical" });
+          guidelines.push({ a: anchor, b: found.p, color: "#d4a615" });
+        }
+      }
+      inferred.push(found.rel);
+      return { p: found.p, hint: found.hint, symbol: found.symbol, guidelines, inferred };
+    }
+
+    // 3. Entity-entity intersections (line-line)
+    const lines = entitiesOf(sk).filter((e) => (e.kind === "line" || e.kind === "centerline") && e.pts.length >= 2);
+    for (let i = 0; i < lines.length; i++) {
+      for (let j = i + 1; j < lines.length; j++) {
+        const ix = segmentIntersection2D(lines[i]!.pts[0]!, lines[i]!.pts[1]!, lines[j]!.pts[0]!, lines[j]!.pts[1]!);
+        if (ix && Math.hypot(ix.x - p.x, ix.y - p.y) < ptTol) {
+          return { p: ix, hint: "交点", symbol: "×", guidelines, inferred: [{ kind: "pointOnLine", targetEntity: lines[i]!.id }] };
+        }
+      }
+    }
+
+    let snapped = { x: p.x, y: p.y };
+    const hints: string[] = [];
+    const symbols: string[] = [];
+
+    // 4. H/V/Perpendicular/Parallel inference from active anchor
+    const isLineLike = this.tool === "line" || this.tool === "centerline" || this.tool === "midpointLine";
+    if (anchor && isLineLike && !this.tangentArcMode) {
+      const dx = snapped.x - anchor.x;
+      const dy = snapped.y - anchor.y;
+      const len = Math.hypot(dx, dy);
+      const angTol = Math.sin((3.5 * Math.PI) / 180);
+
+      if (len > wpp * 4) {
+        if (Math.abs(dy) < alignTol || Math.abs(dy) / len < angTol) {
+          snapped.y = anchor.y;
+          hints.push("水平");
+          symbols.push("H");
+          inferred.push({ kind: "horizontal" });
+          const span = Math.max(len * 1.4, wpp * 240);
+          guidelines.push({ a: { x: anchor.x - span * 0.25, y: anchor.y }, b: { x: anchor.x + Math.sign(dx || 1) * span, y: anchor.y }, color: "#d4a615" });
+        } else if (Math.abs(dx) < alignTol || Math.abs(dx) / len < angTol) {
+          snapped.x = anchor.x;
+          hints.push("竖直");
+          symbols.push("V");
+          inferred.push({ kind: "vertical" });
+          const span = Math.max(len * 1.4, wpp * 240);
+          guidelines.push({ a: { x: anchor.x, y: anchor.y - span * 0.25 }, b: { x: anchor.x, y: anchor.y + Math.sign(dy || 1) * span }, color: "#d4a615" });
+          } else {
+            // Parallel or Perpendicular to existing lines
+            const dir = { x: dx / len, y: dy / len };
+            let matched = false;
+            for (const line of lines) {
+              const ldx = line.pts[1]!.x - line.pts[0]!.x;
+              const ldy = line.pts[1]!.y - line.pts[0]!.y;
+              const ll = Math.hypot(ldx, ldy);
+              if (ll < 1e-6) continue;
+              const ux = ldx / ll, uy = ldy / ll;
+              if (Math.abs(dir.x * uy - dir.y * ux) < angTol) {
+                const proj = dx * ux + dy * uy;
+                snapped = { x: anchor.x + ux * proj, y: anchor.y + uy * proj };
+                hints.push("平行");
+                symbols.push("∥");
+                inferred.push({ kind: "parallel", targetEntity: line.id });
+                guidelines.push({ a: anchor, b: snapped, color: "#d4a615" });
+                matched = true;
+                break;
+              }
+              if (Math.abs(dir.x * ux + dir.y * uy) < angTol) {
+                const px = -uy, py = ux;
+                const proj = dx * px + dy * py;
+                snapped = { x: anchor.x + px * proj, y: anchor.y + py * proj };
+                hints.push("垂直");
+                symbols.push("⊥");
+                inferred.push({ kind: "perpendicular", targetEntity: line.id });
+                guidelines.push({ a: anchor, b: snapped, color: "#d4a615" });
+                matched = true;
+                break;
+              }
+            }
+            if (!matched && this.lastSegmentDir) {
+              const perp = { x: -this.lastSegmentDir.y, y: this.lastSegmentDir.x };
+              if (Math.abs(dir.x * this.lastSegmentDir.x + dir.y * this.lastSegmentDir.y) < angTol) {
+                const proj = dx * perp.x + dy * perp.y;
+                snapped = { x: anchor.x + perp.x * proj, y: anchor.y + perp.y * proj };
+                hints.push("垂直");
+                symbols.push("⊥");
+                inferred.push({ kind: "perpendicular" });
+                guidelines.push({ a: anchor, b: snapped, color: "#d4a615" });
+              }
+            }
+          }
+      }
+    }
+
+    // 5. Alignment guidelines from origin & nearby endpoints (H/V tracking rays)
+    if (hints.length === 0) {
+      const trackPts: Vec2[] = [{ x: 0, y: 0 }];
+      for (const e of entitiesOf(sk)) {
+        for (const pt of e.pts) trackPts.push(pt);
+      }
+      let bestX: { ref: Vec2; d: number } | null = null;
+      let bestY: { ref: Vec2; d: number } | null = null;
+      for (const tp of trackPts) {
+        if (anchor && Math.hypot(tp.x - anchor.x, tp.y - anchor.y) < 1e-4) continue;
+        const dx = Math.abs(snapped.x - tp.x);
+        const dy = Math.abs(snapped.y - tp.y);
+        if (dx < alignTol && (!bestX || dx < bestX.d)) bestX = { ref: tp, d: dx };
+        if (dy < alignTol && (!bestY || dy < bestY.d)) bestY = { ref: tp, d: dy };
+      }
+      if (bestX) {
+        snapped.x = bestX.ref.x;
+        guidelines.push({ a: bestX.ref, b: snapped, color: "#4f8dd4" });
+        if (!hints.includes("对齐")) { hints.push("竖直对齐"); symbols.push("┆"); }
+      }
+      if (bestY) {
+        snapped.y = bestY.ref.y;
+        guidelines.push({ a: bestY.ref, b: snapped, color: "#4f8dd4" });
+        if (!hints.includes("水平对齐")) { hints.push("水平对齐"); symbols.push("┄"); }
+      }
+    }
+
+    // 6. Point on Curve (line segment or circle circumference)
+    if (hints.length === 0) {
+      for (const e of entitiesOf(sk)) {
+        if ((e.kind === "line" || e.kind === "centerline") && e.pts.length >= 2) {
+          const proj = closestOnSegment2D(snapped, e.pts[0]!, e.pts[1]!);
+          if (proj.d < edgeTol) {
+            return {
+              p: proj.pt,
+              hint: "点在线上",
+              symbol: "⏀",
+              guidelines,
+              inferred: [{ kind: "pointOnLine", targetEntity: e.id }],
+            };
+          }
+        } else if (e.kind === "circle" && e.pts[0] && (e.radius ?? 0) > 0) {
+          const c = e.pts[0], r = e.radius!;
+          const distC = Math.hypot(snapped.x - c.x, snapped.y - c.y);
+          if (Math.abs(distC - r) < edgeTol && distC > 1e-6) {
+            const pt = { x: c.x + ((snapped.x - c.x) / distC) * r, y: c.y + ((snapped.y - c.y) / distC) * r };
+            return {
+              p: pt,
+              hint: "点在圆上",
+              symbol: "◔",
+              guidelines,
+              inferred: [{ kind: "pointOnCircle", targetEntity: e.id }],
+            };
+          }
+        }
+      }
+    }
+
+    // 7. Adaptive zoom grid (subtle snap only when very close to major/minor step)
+    if (hints.length === 0) {
+      const step = adaptiveGridStep(wpp);
+      const gx = Math.round(snapped.x / step) * step;
+      const gy = Math.round(snapped.y / step) * step;
+      if (Math.hypot(gx - snapped.x, gy - snapped.y) < wpp * 3.5) {
+        snapped = { x: round3(gx), y: round3(gy) };
+      } else {
+        snapped = { x: round2(snapped.x), y: round2(snapped.y) };
+      }
+    } else {
+      snapped = { x: round3(snapped.x), y: round3(snapped.y) };
+    }
+
+    return {
+      p: snapped,
+      hint: hints.join(" "),
+      symbol: symbols.join(""),
+      guidelines,
+      inferred,
+    };
   }
 
   setCursor(p: Vec2 | null, sk: SketchView | null) {
     this.cursor = p;
     if (p && sk) {
       const s = this.snap(sk, p);
+      this.lastSnap = s;
       this.cursor = s.p;
       this.snapHint = s.hint;
+      this.snapSymbol = s.symbol;
+      this.host.onCursorInfo?.({
+        hint: s.hint,
+        symbol: s.symbol,
+        pos: s.p,
+        readout: `${s.p.x.toFixed(2)}, ${s.p.y.toFixed(2)} mm`,
+      });
+      this.updateCursorBadge(sk);
     } else {
+      this.lastSnap = null;
       this.snapHint = "";
+      this.snapSymbol = "";
+      this.vp.setCursorBadge(null);
+      this.host.onCursorInfo?.({ hint: "", symbol: "", pos: null, readout: "" });
     }
     this.renderPreview(sk);
   }
 
-  onDown(ev: { sketch: Vec2 | null; shift: boolean; ctrl: boolean; x: number; y: number }, sk: SketchView | null, snap?: SketchView) {
-    if (!sk || !ev.sketch) return;
-    // Picking an existing point starts a drag, as SolidWorks lets you drag a
-    // sketch point or an entity.
-    const near = this.pickPoint(sk, ev.x, ev.y);
-    if (near && this.tool === "select") {
-      this.dragging = near;
+  private updateCursorBadge(sk: SketchView) {
+    if (!this.cursor || this.tool === "select") {
+      this.vp.setCursorBadge(null);
       return;
     }
-    if (this.tool === "select") {
-      const e = this.pickEntity(sk, ev.x, ev.y);
-      if (e) {
-        if (ev.shift || ev.ctrl) {
-          this.selection = this.selection.includes(e) ? this.selection.filter((id) => id !== e) : [...this.selection, e];
-        } else {
-          this.selection = [e];
-        }
-      } else if (!ev.shift && !ev.ctrl) {
-        this.selection = [];
+    let readout = "";
+    if (this.pending.length > 0) {
+      const a = this.pending[this.pending.length - 1]!;
+      const dist = Math.hypot(this.cursor.x - a.x, this.cursor.y - a.y);
+      if (this.tool === "circle" || this.tool === "perimeterCircle") {
+        readout = `R${dist.toFixed(2)}`;
+      } else if (this.tool === "rect" || this.tool === "centerRect") {
+        const w = Math.abs(this.cursor.x - a.x) * (this.tool === "centerRect" ? 2 : 1);
+        const h = Math.abs(this.cursor.y - a.y) * (this.tool === "centerRect" ? 2 : 1);
+        readout = `${w.toFixed(1)} × ${h.toFixed(1)}`;
+      } else if (dist > 0.05) {
+        const ang = ((Math.atan2(this.cursor.y - a.y, this.cursor.x - a.x) * 180) / Math.PI + 360) % 360;
+        readout = `L=${dist.toFixed(2)}  ${ang.toFixed(1)}°`;
       }
+    } else if (this.dimPending) {
+      const spec = this.computeSmartDimSpec(sk, this.dimPending, this.dimSecond, this.cursor);
+      if (spec) readout = spec.label;
+    }
+    if (!this.snapSymbol && !this.snapHint && !readout) {
+      this.vp.setCursorBadge(null);
       return;
     }
-    const snapped = this.snap(sk, ev.sketch);
-    this.click(sk, snapped.p, ev.shift);
+    this.vp.setCursorBadge({
+      symbol: this.snapSymbol,
+      hint: this.snapHint,
+      x: this.cursorScreen.x,
+      y: this.cursorScreen.y,
+      readout,
+    });
   }
 
-  onMove(ev: { sketch: Vec2 | null; x: number; y: number }, sk: SketchView | null) {
+  onDown(ev: { sketch: Vec2 | null; shift: boolean; ctrl: boolean; button?: number; x: number; y: number }, sk: SketchViewEx | null) {
+    this.currentSketch = sk;
+    this.cursorScreen = { x: ev.x, y: ev.y };
+    if (!sk || !ev.sketch) return;
+
+    // Right click during Smart Dimension cycles alignment orientation (Auto -> H -> V -> Aligned)
+    if (ev.button === 2 && this.tool === "dimension" && this.dimPending) {
+      const order: ("auto" | "horizontal" | "vertical" | "aligned")[] = ["auto", "horizontal", "vertical", "aligned"];
+      this.dimDirLock = order[(order.indexOf(this.dimDirLock) + 1) % order.length]!;
+      this.renderPreview(sk);
+      return;
+    }
+
+    if (this.tool === "select") {
+      // 1) Pick point (endpoints, arc centers, circle centers, spline points, sketch points)
+      const nearPt = this.pickPoint(sk, ev.x, ev.y);
+      if (nearPt) {
+        this.selectedPoints = ev.shift || ev.ctrl ? togglePoint(this.selectedPoints, nearPt) : [nearPt];
+        if (!ev.shift && !ev.ctrl) this.selection = [];
+        this.syncViewportSelection();
+        this.dragging = {
+          mode: "point",
+          entity: nearPt.entity,
+          point: nearPt.point,
+          startSketch: ev.sketch,
+          lastSentSketch: ev.sketch,
+          moved: false,
+        };
+        void this.host.beginDrag?.();
+        return;
+      }
+
+      // 2) Pick circle circumference for smooth radius drag, or pick any entity
+      const circleHit = this.pickCircleCircumference(sk, ev.x, ev.y);
+      if (circleHit && !ev.shift && !ev.ctrl) {
+        this.selection = [circleHit.id];
+        this.selectedPoints = [];
+        this.syncViewportSelection();
+        this.dragging = {
+          mode: "circleRadius",
+          entity: circleHit.id,
+          point: 0,
+          startSketch: ev.sketch,
+          lastSentSketch: ev.sketch,
+          circleCenter: circleHit.center,
+          moved: false,
+        };
+        void this.host.beginDrag?.();
+        return;
+      }
+
+      const entId = this.pickEntity(sk, ev.x, ev.y);
+      if (entId) {
+        if (ev.shift || ev.ctrl) {
+          this.selection = this.selection.includes(entId) ? this.selection.filter((id) => id !== entId) : [...this.selection, entId];
+        } else {
+          this.selection = [entId];
+          this.selectedPoints = [];
+          const e = entitiesOf(sk).find((x) => x.id === entId);
+          if (e) {
+            this.dragging = {
+              mode: "entity",
+              entity: entId,
+              point: 0,
+              startSketch: ev.sketch,
+              lastSentSketch: ev.sketch,
+              origPts: e.pts.map((pt) => ({ ...pt })),
+              moved: false,
+            };
+            void this.host.beginDrag?.();
+          }
+        }
+        this.syncViewportSelection();
+        return;
+      }
+
+      // 3) Empty canvas in Select mode -> start L->R Blue / R->L Green box selection marquee!
+      if (!ev.shift && !ev.ctrl) {
+        this.selection = [];
+        this.selectedPoints = [];
+        this.selectedDimId = null;
+        this.selectedRelId = null;
+        this.syncViewportSelection();
+      }
+      this.vp.beginBoxSelection(ev.x, ev.y, ev.shift || ev.ctrl);
+      return;
+    }
+
+    if (this.tool === "trim") {
+      this.trimActive = true;
+      this.trimTrail = [ev.sketch];
+      this.renderPreview(sk);
+      return;
+    }
+
+    if (this.tool === "dimension") {
+      void this.onDimensionClick(sk, ev.x, ev.y, ev.sketch);
+      return;
+    }
+
+    const snapped = this.snap(sk, ev.sketch);
+    this.lastSnap = snapped;
+    this.pressState = { screenX: ev.x, screenY: ev.y, p: snapped.p, dragged: false };
+    this.click(sk, snapped, ev.shift);
+  }
+
+  onMove(ev: { sketch: Vec2 | null; x: number; y: number }, sk: SketchViewEx | null) {
+    this.currentSketch = sk;
+    this.cursorScreen = { x: ev.x, y: ev.y };
     if (!sk) return;
+
+    if (this.trimActive && ev.sketch) {
+      const last = this.trimTrail[this.trimTrail.length - 1];
+      if (!last || Math.hypot(ev.sketch.x - last.x, ev.sketch.y - last.y) > this.worldPerPixel(sk) * 3) {
+        this.trimTrail.push(ev.sketch);
+      }
+      this.cursor = ev.sketch;
+      this.renderPreview(sk);
+      return;
+    }
+
     if (this.dragging && ev.sketch) {
       const snapped = this.snap(sk, ev.sketch);
-      this.dragPending = { ...this.dragging, pos: snapped.p };
-      if (this.dragTimer === null) {
-        this.dragTimer = window.setTimeout(() => this.flushDrag(), 30);
+      if (!this.dragging.moved && Math.hypot(ev.sketch.x - this.dragging.startSketch.x, ev.sketch.y - this.dragging.startSketch.y) > this.worldPerPixel(sk) * 2) {
+        this.dragging.moved = true;
+      }
+      if (this.dragging.moved) {
+        this.dragLatest = snapped.p;
+        this.pumpDrag();
       }
       return;
     }
+
+    // Track click-drag drawing threshold
+    if (this.pressState && this.pending.length === 1) {
+      if (Math.hypot(ev.x - this.pressState.screenX, ev.y - this.pressState.screenY) >= 6) {
+        this.pressState.dragged = true;
+      }
+    }
+
+    // Line -> Tangent Arc sweep-back detection
+    if (this.tool === "line" && this.pending.length === 1 && this.lastSegmentDir && ev.sketch) {
+      const anchor = this.pending[0]!;
+      const pAnchor = this.vp.project(this.vp.toWorld(sk, anchor));
+      const screenDist = Math.hypot(ev.x - pAnchor.x, ev.y - pAnchor.y);
+      if (screenDist < 9) {
+        this.backtrackArmed = true;
+      } else if (this.backtrackArmed && screenDist > 13) {
+        this.backtrackArmed = false;
+        this.tangentArcMode = !this.tangentArcMode;
+      }
+    }
+
+    // Hover highlight in Select / Dimension / Fillet / Offset / Mirror modes
+    if (this.tool === "select" || this.tool === "dimension" || this.tool === "fillet" || this.tool === "chamfer" || this.tool === "offset" || this.tool === "mirror" || this.tool === "extend") {
+      const hp = this.pickPoint(sk, ev.x, ev.y);
+      const he = hp ? null : this.pickEntity(sk, ev.x, ev.y);
+      if (he !== this.hoverEntity || hp?.entity !== this.hoverPoint?.entity || hp?.point !== this.hoverPoint?.point) {
+        this.hoverEntity = he;
+        this.hoverPoint = hp;
+        this.vp.setHighlightSketchEntities(this.selection, he);
+        this.host.onHoverChange?.(he, hp);
+      }
+    }
+
     this.setCursor(ev.sketch, sk);
   }
 
-  onUp() {
-    this.dragging = null;
-    if (this.dragTimer !== null) {
-      clearTimeout(this.dragTimer);
-      this.dragTimer = null;
+  async onUp(ev?: { sketch: Vec2 | null; x: number; y: number }) {
+    if (this.trimActive) {
+      this.trimActive = false;
+      const trail = [...this.trimTrail];
+      this.trimTrail = [];
+      this.renderPreview(this.currentSketch);
+      if (trail.length >= 2) {
+        await this.performPowerTrim(trail);
+      }
+      return;
     }
-    this.dragPending = null;
+
+    if (this.dragging) {
+      const drag = this.dragging;
+      this.dragging = null;
+      if (drag.moved && this.dragInFlight) {
+        await new Promise<void>((resolve) => {
+          this.dragWaitingFlush = resolve;
+        });
+      }
+      if (drag.moved && this.dragLatest) {
+        await this.dispatchDrag(drag, this.dragLatest);
+      }
+      this.dragLatest = null;
+      await this.host.endDrag?.(drag.moved);
+      return;
+    }
+
+    // Click-drag drawing release commits shape without chaining
+    const press = this.pressState;
+    this.pressState = null;
+    if (press?.dragged && this.currentSketch && this.pending.length >= 1) {
+      const skPos = ev?.sketch ?? this.cursor;
+      if (skPos) {
+        const snapped = this.snap(this.currentSketch, skPos);
+        const singleShotTools: Tool[] = [
+          "line", "centerline", "midpointLine", "circle", "rect", "centerRect",
+          "parallelogram", "polygon", "ellipse",
+        ];
+        if (singleShotTools.includes(this.tool)) {
+          this.click(this.currentSketch, snapped, false);
+          this.pending = [];
+          this.lastSegmentDir = null;
+          this.chainStart = null;
+          this.tangentArcMode = false;
+          this.renderPreview(this.currentSketch);
+        }
+      }
+    }
   }
 
-  private async flushDrag() {
-    this.dragTimer = null;
-    const p = this.dragPending;
-    if (!p) return;
-    await this.host.dragPoint(p.entity, p.point, p.pos);
+  private async pumpDrag() {
+    if (this.dragInFlight || !this.dragging || !this.dragLatest) return;
+    this.dragInFlight = true;
+    try {
+      while (this.dragging && this.dragLatest) {
+        const target = this.dragLatest;
+        this.dragLatest = null;
+        await this.dispatchDrag(this.dragging, target);
+      }
+    } finally {
+      this.dragInFlight = false;
+      const w = this.dragWaitingFlush;
+      this.dragWaitingFlush = null;
+      w?.();
+    }
   }
 
-  private click(sk: SketchView, p: Vec2, shift: boolean) {
+  private async dispatchDrag(drag: DragState, target: Vec2) {
+    if (drag.mode === "point") {
+      await this.host.dragPoint(drag.entity, drag.point, target);
+      drag.lastSentSketch = target;
+    } else if (drag.mode === "circleRadius" && drag.circleCenter) {
+      const r = Math.max(0.2, Math.hypot(target.x - drag.circleCenter.x, target.y - drag.circleCenter.y));
+      if (this.host.dragCircleRadius) {
+        await this.host.dragCircleRadius(drag.entity, round3(r));
+      } else {
+        await this.host.dragPoint(drag.entity, 0, drag.circleCenter);
+      }
+      drag.lastSentSketch = target;
+    } else if (drag.mode === "entity") {
+      const delta = { x: target.x - drag.lastSentSketch.x, y: target.y - drag.lastSentSketch.y };
+      if (Math.hypot(delta.x, delta.y) < 1e-4) return;
+      drag.lastSentSketch = target;
+      if (this.host.dragEntity) {
+        await this.host.dragEntity(drag.entity, delta);
+      } else if (drag.origPts && drag.origPts[0]) {
+        const totalDelta = { x: target.x - drag.startSketch.x, y: target.y - drag.startSketch.y };
+        await this.host.dragPoint(drag.entity, 0, {
+          x: drag.origPts[0].x + totalDelta.x,
+          y: drag.origPts[0].y + totalDelta.y,
+        });
+      }
+    }
+  }
+
+  // ---- Drawing State Machine ----
+
+  private click(sk: SketchViewEx, snapped: SnapResult, _shift: boolean) {
+    const p = snapped.p;
     const now = Date.now();
-    const dbl = now - this.lastClickAt < 320 && this.lastClick && dist2(this.lastClick, p) < 0.8;
+    const dbl = now - this.lastClickAt < 320 && this.lastClick !== null && dist2(this.lastClick, p) < Math.pow(this.worldPerPixel(sk) * 6, 2);
     this.lastClickAt = now;
     this.lastClick = p;
 
     switch (this.tool) {
       case "line":
-      case "centerline": {
+      case "centerline":
+      case "midpointLine": {
         if (this.pending.length === 0) {
           this.pending = [p];
+          this.chainStart = p;
+          this.startInferred = snapped.inferred.map((r) => ({ ...r, selfPoint: 0 }));
+          this.lastSegmentDir = null;
+          this.tangentArcMode = false;
+          this.backtrackArmed = false;
         } else {
           const a = this.pending[this.pending.length - 1]!;
-          if (dist2(a, p) > 0.01) {
-            const kind = this.tool === "line" ? "line" : "centerline";
-            void this.host.addEntity(kind, [a, p]);
-            this.pending = [p];
+          if (dbl) {
+            this.pending = [];
+            this.startInferred = [];
+            this.lastSegmentDir = null;
+            this.chainStart = null;
+            this.tangentArcMode = false;
+            break;
+          }
+          if (this.tangentArcMode && this.lastSegmentDir) {
+            const solved = solveTangentArc(a, this.lastSegmentDir, p);
+            if (solved) {
+              const rels: InferredConstraintSpec[] = [
+                ...this.startInferred.map((r) => ({ ...r, selfPoint: 1 })),
+                { kind: "tangent" },
+                ...snapped.inferred.map((r) => ({ ...r, selfPoint: 2 })),
+              ];
+              if (this.host.addArcMode) {
+                void this.host.addArcMode("tangent", [solved.center, a, p], solved.ccw, this.construction);
+              } else {
+                void this.commitEntity("arc", [solved.center, a, p], { construction: this.construction, ccw: solved.ccw, cw: !solved.ccw }, rels);
+              }
+              this.lastSegmentDir = tangentAtArcEnd(solved.center, p, solved.ccw);
+              this.tangentArcMode = false;
+              this.pending = [p];
+              this.startInferred = snapped.inferred.map((r) => ({ ...r, selfPoint: 0 }));
+              break;
+            }
+          }
+
+          if (dist2(a, p) > 1e-4) {
+            let p0 = a, p1 = p;
+            if (this.tool === "midpointLine") {
+              p0 = { x: 2 * a.x - p.x, y: 2 * a.y - p.y };
+              p1 = p;
+            }
+            const kind = this.tool === "centerline" ? "centerline" : "line";
+            const isConst = this.construction || this.tool === "centerline";
+            const rels = [
+              ...(this.tool === "midpointLine" ? [] : this.startInferred),
+              ...snapped.inferred.map((r) => ({ ...r, selfPoint: 1 })),
+            ];
+            void this.commitEntity(kind, [p0, p1], { construction: isConst }, rels);
+
+            if (this.tool === "midpointLine") {
+              this.pending = [];
+              this.startInferred = [];
+              this.chainStart = null;
+              this.lastSegmentDir = null;
+            } else {
+              const len = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+              this.lastSegmentDir = len > 1e-6 ? { x: (p1.x - p0.x) / len, y: (p1.y - p0.y) / len } : null;
+              const closedLoop = this.chainStart !== null && Math.hypot(p.x - this.chainStart.x, p.y - this.chainStart.y) < this.worldPerPixel(sk) * 5;
+              if (closedLoop) {
+                this.pending = [];
+                this.startInferred = [];
+                this.chainStart = null;
+                this.lastSegmentDir = null;
+              } else {
+                this.pending = [p];
+                this.startInferred = snapped.inferred.map((r) => ({ ...r, selfPoint: 0 }));
+              }
+            }
           }
         }
         break;
       }
+
       case "circle":
-        if (this.pending.length === 0) this.pending = [p];
-        else {
-          const r = Math.hypot(p.x - this.pending[0]!.x, p.y - this.pending[0]!.y);
-          if (r > 0.05) void this.host.addEntity("circle", [this.pending[0]!], { radius: r });
+        if (this.pending.length === 0) {
+          this.pending = [p];
+          this.startInferred = snapped.inferred.map((r) => ({ ...r, selfPoint: 0 }));
+        } else {
+          const c = this.pending[0]!;
+          const r = Math.hypot(p.x - c.x, p.y - c.y);
+          if (r > 0.05) {
+            void this.commitEntity("circle", [c], { radius: r, construction: this.construction }, this.startInferred);
+          }
+          this.pending = [];
+          this.startInferred = [];
+        }
+        break;
+
+      case "perimeterCircle":
+        this.pending.push(p);
+        if (this.pending.length === 3) {
+          const res = computeArcFrom3Pts(this.pending[0]!, this.pending[1]!, this.pending[2]!);
+          if (res && res.radius > 0.05) {
+            void this.commitEntity("circle", [res.center], { radius: res.radius, construction: this.construction }, []);
+          }
           this.pending = [];
         }
         break;
+
       case "arc":
         this.pending.push(p);
         if (this.pending.length === 3) {
           const [c, s, e] = this.pending as [Vec2, Vec2, Vec2];
-          void this.host.addEntity("arc", [c, s, e]);
+          if (this.host.addArcMode) {
+            void this.host.addArcMode("center", [c, s, e], true, this.construction);
+          } else {
+            void this.commitEntity("arc", [c, s, e], { construction: this.construction, ccw: true, cw: false }, []);
+          }
           this.pending = [];
         }
         break;
-      case "rect":
-        if (this.pending.length === 0) this.pending = [p];
-        else {
+
+      case "threePtArc":
+        this.pending.push(p);
+        if (this.pending.length === 3) {
+          const [p0, p1, mid] = this.pending as [Vec2, Vec2, Vec2];
+          const res = computeArcFrom3Pts(p0, mid, p1);
+          if (res) {
+            if (this.host.addArcMode) {
+              void this.host.addArcMode("threePt", [res.center, p0, p1], res.ccw, this.construction);
+            } else {
+              void this.commitEntity("arc", [res.center, p0, p1], { construction: this.construction, ccw: res.ccw, cw: !res.ccw }, []);
+            }
+          }
+          this.pending = [];
+        }
+        break;
+
+      case "tangentArc":
+        if (this.pending.length === 0) {
+          this.pending = [p];
+        } else {
           const a = this.pending[0]!;
-          if (Math.abs(a.x - p.x) > 0.05 && Math.abs(a.y - p.y) > 0.05) void this.host.addRectangle(a, p);
+          const dir = this.findTangentAtPoint(sk, a) ?? { x: 1, y: 0 };
+          const solved = solveTangentArc(a, dir, p);
+          if (solved) {
+            if (this.host.addArcMode) {
+              void this.host.addArcMode("tangent", [solved.center, a, p], solved.ccw, this.construction);
+            } else {
+              void this.commitEntity("arc", [solved.center, a, p], { construction: this.construction, ccw: solved.ccw, cw: !solved.ccw }, []);
+            }
+          }
           this.pending = [];
         }
         break;
+
+      case "rect":
+      case "centerRect":
+        if (this.pending.length === 0) {
+          this.pending = [p];
+        } else {
+          const a = this.pending[0]!;
+          if (this.tool === "centerRect") {
+            const p0 = { x: 2 * a.x - p.x, y: 2 * a.y - p.y };
+            if (Math.abs(p0.x - p.x) > 0.05 && Math.abs(p0.y - p.y) > 0.05) {
+              if (this.host.addRectangleMode) {
+                void this.host.addRectangleMode("center", [a, p], this.construction);
+              } else {
+                void this.host.addRectangle(p0, p);
+              }
+            }
+          } else if (Math.abs(a.x - p.x) > 0.05 && Math.abs(a.y - p.y) > 0.05) {
+            if (this.host.addRectangleMode) {
+              void this.host.addRectangleMode("corner", [a, p], this.construction);
+            } else {
+              void this.host.addRectangle(a, p);
+            }
+          }
+          this.pending = [];
+        }
+        break;
+
+      case "threePtRect":
+      case "threePtCenterRect":
+      case "parallelogram":
+        this.pending.push(p);
+        if (this.pending.length === 3) {
+          const [p0, p1, p2] = this.pending as [Vec2, Vec2, Vec2];
+          if (this.host.addRectangleMode) {
+            const mode = this.tool === "threePtRect" ? "threePt" : this.tool === "threePtCenterRect" ? "threePtCenter" : "parallelogram";
+            void this.host.addRectangleMode(mode, [p0, p1, p2], this.construction);
+          } else {
+            const corners = computeThreePtRectCorners(p0, p1, p2, this.tool === "threePtCenterRect", this.tool === "parallelogram");
+            for (let i = 0; i < 4; i++) {
+              void this.commitEntity("line", [corners[i]!, corners[(i + 1) % 4]!], { construction: this.construction }, []);
+            }
+          }
+          this.pending = [];
+        }
+        break;
+
       case "slot":
+      case "centerSlot":
         if (this.pending.length < 2) {
           this.pending.push(p);
         } else {
-          const [a, b] = this.pending as [Vec2, Vec2];
+          const [p0, p1] = this.pending as [Vec2, Vec2];
+          const a = this.tool === "centerSlot" ? { x: 2 * p0.x - p1.x, y: 2 * p0.y - p1.y } : p0;
+          const b = p1;
           const width = Math.max(0.5, 2 * segDist(p, a, b));
           this.slotWidth = round2(width);
-          void this.host.addSlot(a, b, this.slotWidth);
+          if (this.host.addSlotMode) {
+            void this.host.addSlotMode(this.tool === "centerSlot" ? "center" : "straight", [a, b], this.slotWidth);
+          } else {
+            void this.host.addSlot(a, b, this.slotWidth);
+          }
           this.pending = [];
         }
         break;
+
+      case "arcSlot":
+        this.pending.push(p);
+        if (this.pending.length === 4) {
+          const [p0, p1, p2, wPt] = this.pending as [Vec2, Vec2, Vec2, Vec2];
+          const arc = computeArcFrom3Pts(p0, p2, p1);
+          if (arc) {
+            const w = Math.max(0.5, 2 * Math.abs(Math.hypot(wPt.x - arc.center.x, wPt.y - arc.center.y) - arc.radius));
+            if (this.host.addSlotMode) {
+              void this.host.addSlotMode("arc", [arc.center, p0, p1], round2(w));
+            } else {
+              void this.host.addSlot(p0, p1, round2(w));
+            }
+          }
+          this.pending = [];
+        }
+        break;
+
       case "polygon":
-        if (this.pending.length === 0) this.pending = [p];
-        else {
+        if (this.pending.length === 0) {
+          this.pending = [p];
+        } else {
           const c = this.pending[0]!;
           const r = Math.hypot(p.x - c.x, p.y - c.y);
           if (r > 0.05) void this.host.addPolygon(c, r, this.sides, this.inscribed);
           this.pending = [];
         }
         break;
+
       case "ellipse":
-        if (this.pending.length === 0) this.pending = [p];
-        else {
-          const c = this.pending[0]!;
-          const rx = Math.abs(p.x - c.x);
-          const ry = Math.abs(p.y - c.y);
-          if (rx > 0.05 && ry > 0.05) void this.host.addEntity("ellipse", [c], { rx, ry, rotation: 0 });
+        this.pending.push(p);
+        if (this.pending.length === 3) {
+          const [c, majorPt, minorPt] = this.pending as [Vec2, Vec2, Vec2];
+          const rx = Math.hypot(majorPt.x - c.x, majorPt.y - c.y);
+          const rot = Math.atan2(majorPt.y - c.y, majorPt.x - c.x);
+          const perp = { x: -Math.sin(rot), y: Math.cos(rot) };
+          const ry = Math.abs((minorPt.x - c.x) * perp.x + (minorPt.y - c.y) * perp.y);
+          if (rx > 0.05 && ry > 0.05) {
+            void this.commitEntity("ellipse", [c], { rx, ry, rotation: rot, construction: this.construction }, []);
+          }
           this.pending = [];
         }
         break;
-      case "spline":
-        if (dbl && this.pending.length >= 2) {
-          void this.host.addEntity("spline", this.pending);
+
+      case "spline": {
+        const closedToStart = this.pending.length >= 3 && dist2(this.pending[0]!, p) < Math.pow(this.worldPerPixel(sk) * 7, 2);
+        if ((dbl && this.pending.length >= 2) || closedToStart) {
+          const pts = closedToStart ? [...this.pending, this.pending[0]!] : [...this.pending];
+          void this.commitEntity("spline", pts, { construction: this.construction }, []);
           this.pending = [];
           break;
         }
         this.pending.push(p);
         break;
+      }
+
       case "point":
-        void this.host.addEntity("point", [p]);
+        void this.commitEntity("point", [p], {}, snapped.inferred);
         break;
-      case "dimension":
-        void this.pickDimension(sk, p);
+
+      case "fillet":
+      case "chamfer": {
+        const hit = this.pickEntity(sk, this.cursorScreen.x, this.cursorScreen.y, 9);
+        if (!hit) break;
+        if (!this.filletFirstEntity) {
+          this.filletFirstEntity = hit;
+        } else if (this.filletFirstEntity !== hit) {
+          if (this.tool === "fillet") {
+            void this.host.sketchFillet?.(this.filletFirstEntity, hit, this.filletRadius);
+          } else {
+            void this.host.sketchChamfer?.(this.filletFirstEntity, hit, this.chamferDistance);
+          }
+          this.filletFirstEntity = null;
+        }
         break;
+      }
+
+      case "extend": {
+        const hit = this.pickEntity(sk, this.cursorScreen.x, this.cursorScreen.y, 9);
+        if (!hit) break;
+        const e = entitiesOf(sk).find((x) => x.id === hit);
+        if (!e || e.pts.length < 2) break;
+        const d0 = dist2(e.pts[0]!, p);
+        const d1 = dist2(e.pts[e.pts.length - 1]!, p);
+        void this.host.extendEntity?.(hit, d0 <= d1 ? 0 : 1);
+        break;
+      }
+
+      case "offset": {
+        const hit = this.pickEntity(sk, this.cursorScreen.x, this.cursorScreen.y, 9);
+        const ids = hit ? [hit] : this.selection;
+        if (ids.length > 0) {
+          void this.host.offsetEntities?.(ids, this.offsetDistance, this.offsetBothSides, false);
+        }
+        break;
+      }
+
+      case "mirror": {
+        const hit = this.pickEntity(sk, this.cursorScreen.x, this.cursorScreen.y, 9);
+        if (hit && this.mirrorSourceIds.length > 0 && !this.mirrorSourceIds.includes(hit)) {
+          void this.host.mirrorEntities?.(this.mirrorSourceIds, hit, true);
+          this.mirrorSourceIds = [];
+        }
+        break;
+      }
+
       default:
         break;
     }
     this.renderPreview(sk);
   }
 
-  private async pickDimension(sk: SketchView, p: Vec2) {
-    let entityId = this.selection.length === 1 ? this.selection[0]! : "";
-    if (!entityId) {
-      const hit = this.pickEntity(sk, this.vp.project(this.vp.toWorld(sk, p)).x, this.vp.project(this.vp.toWorld(sk, p)).y, 10);
-      if (hit) entityId = hit;
-    }
-    const entity = entitiesOf(sk).find((e) => e.id === entityId);
-    if (!entity) return;
-    if (this.selection.length === 2 && entity.kind === "line") {
-      const other = entitiesOf(sk).find((e) => e.id === this.selection.find((id) => id !== entity.id));
-      if (other && other.kind === "line") {
-        const a1 = this.angleOf(entity);
-        const a2 = this.angleOf(other);
-        const value = round2(Math.abs(((a1 - a2 + 540) % 360) - 180));
-        const v = await this.host.askNumber("角度尺寸", "两条直线的夹角（度）", value);
-        if (v !== null) {
-          await this.host.addDimension("angle", [entity.id, other.id], { entity: entity.id, point: 0 }, { entity: other.id, point: 0 }, v, "", p);
-        }
-        return;
-      }
-    }
-    if (entity.kind === "line") {
-      const len = Math.hypot(entity.pts[1]!.x - entity.pts[0]!.x, entity.pts[1]!.y - entity.pts[0]!.y);
-      const v = await this.host.askNumber("线性尺寸", "长度", round2(len));
-      if (v !== null) {
-        await this.host.addDimension("distance", [], { entity: entity.id, point: 0 }, { entity: entity.id, point: 1 }, v, "aligned", p);
-      }
+  private async commitEntity(
+    kind: string,
+    pts: Vec2[],
+    extra: { radius?: number; rx?: number; ry?: number; rotation?: number; construction?: boolean; ccw?: boolean; cw?: boolean },
+    inferred: InferredConstraintSpec[],
+  ) {
+    if (this.host.addEntityWithRelations) {
+      await this.host.addEntityWithRelations(kind, pts, extra, inferred);
       return;
     }
-    if (entity.kind === "circle" || entity.kind === "arc") {
-      const r = entity.kind === "circle" ? entity.radius ?? 0 : Math.hypot(entity.pts[1]!.x - entity.pts[0]!.x, entity.pts[1]!.y - entity.pts[0]!.y);
-      const dia = round2(r * 2);
-      const v = await this.host.askNumber("直径尺寸", "直径", dia);
-      if (v !== null) {
-        await this.host.addDimension(entity.kind === "circle" ? "diameter" : "radius", [entity.id], { entity: entity.id, point: 0 }, { entity: entity.id, point: 0 }, v, "", p);
-      }
+    await this.host.addEntity(kind, pts, extra);
+  }
+
+  private async performPowerTrim(trail: Vec2[]) {
+    if (this.host.trimSketch) {
+      await this.host.trimSketch(trail);
     }
   }
 
-  private angleOf(e: Entity): number {
-    return (Math.atan2(e.pts[1]!.y - e.pts[0]!.y, e.pts[1]!.x - e.pts[0]!.x) * 180) / Math.PI;
+  // ---- Smart Dimension Interactive Placement & Inline Modify Popover ----
+
+  private async onDimensionClick(sk: SketchViewEx, sx: number, sy: number, skPos: Vec2) {
+    const target = this.pickDimensionTarget(sk, sx, sy);
+
+    if (!this.dimPending) {
+      if (!target) return;
+      this.dimPending = target;
+      this.dimSecond = null;
+      this.dimDirLock = "auto";
+      this.renderPreview(sk);
+      return;
+    }
+
+    // If user clicked a SECOND entity/point while previewing entity 1 -> combine into 2-item distance/angle!
+    if (target && !sameDimTarget(this.dimPending, target) && !this.dimSecond) {
+      this.dimSecond = target;
+      this.renderPreview(sk);
+      return;
+    }
+
+    // Clicked empty space (or already have 2 targets) -> place dimension at skPos & open inline Modify box!
+    const spec = this.computeSmartDimSpec(sk, this.dimPending, this.dimSecond, skPos);
+    this.dimPending = null;
+    this.dimSecond = null;
+    this.dimDirLock = "auto";
+    this.renderPreview(sk);
+    if (!spec) return;
+
+    const sp = this.vp.project(this.vp.toWorld(sk, skPos));
+    let val: number | null = null;
+    if (this.host.askDimensionValue) {
+      const res = await this.host.askDimensionValue({
+        id: null,
+        kind: spec.kind,
+        label: spec.label,
+        initial: round2(spec.value),
+        unit: spec.kind === "angle" ? "°" : "mm",
+        screenX: sp.x,
+        screenY: sp.y,
+        driving: true,
+      });
+      val = res ? res.value : null;
+    } else {
+      val = await this.host.askNumber("智能尺寸", spec.label, round2(spec.value));
+    }
+    if (val !== null && val > 0) {
+      await this.host.addDimension(spec.kind, spec.refs, spec.a, spec.b, val, spec.dir, skPos);
+    }
   }
+
+  private pickDimensionTarget(sk: SketchView, x: number, y: number): DimTarget | null {
+    // 1) Origin (0,0)
+    const op = this.vp.project(this.vp.toWorld(sk, { x: 0, y: 0 }));
+    if (!op.behind && Math.hypot(op.x - x, op.y - y) < 10) {
+      return { kind: "origin", pt: { x: 0, y: 0 } };
+    }
+    // 2) Point
+    const pt = this.pickPoint(sk, x, y);
+    if (pt) {
+      const e = entitiesOf(sk).find((en) => en.id === pt.entity);
+      const pos = e?.pts[pt.point];
+      if (pos) return { kind: "point", entity: pt.entity, point: pt.point, pt: pos };
+    }
+    // 3) Entity
+    const eid = this.pickEntity(sk, x, y, 9);
+    if (eid) return { kind: "entity", entity: eid };
+    return null;
+  }
+
+  private computeSmartDimSpec(sk: SketchView, t1: DimTarget, t2: DimTarget | null, cursor: Vec2): DimSpec | null {
+    const getEntity = (id: string) => entitiesOf(sk).find((e) => e.id === id);
+
+    // 1-entity dimensions
+    if (!t2) {
+      if (t1.kind !== "entity") return null;
+      const e = getEntity(t1.entity);
+      if (!e) return null;
+
+      if ((e.kind === "line" || e.kind === "centerline") && e.pts.length >= 2) {
+        const p0 = e.pts[0]!, p1 = e.pts[1]!;
+        let dir = this.dimDirLock;
+        if (dir === "auto") {
+          const minX = Math.min(p0.x, p1.x), maxX = Math.max(p0.x, p1.x);
+          const minY = Math.min(p0.y, p1.y), maxY = Math.max(p0.y, p1.y);
+          if (cursor.x < minX - 1 || cursor.x > maxX + 1) dir = "vertical";
+          else if (cursor.y < minY - 1 || cursor.y > maxY + 1) dir = "horizontal";
+          else dir = "aligned";
+        }
+        const value =
+          dir === "horizontal" ? Math.abs(p1.x - p0.x)
+          : dir === "vertical" ? Math.abs(p1.y - p0.y)
+          : Math.hypot(p1.x - p0.x, p1.y - p0.y);
+        if (value < 1e-6) return null;
+        return {
+          kind: "distance",
+          refs: [],
+          a: { entity: e.id, point: 0 },
+          b: { entity: e.id, point: 1 },
+          dir,
+          value,
+          label: `${round2(value)}`,
+          witnessA: p0,
+          witnessB: p1,
+        };
+      }
+
+      if (e.kind === "circle" && e.pts[0]) {
+        const dia = (e.radius ?? 0) * 2;
+        return {
+          kind: "diameter",
+          refs: [e.id],
+          a: { entity: e.id, point: 0 },
+          b: { entity: e.id, point: 0 },
+          dir: "",
+          value: dia,
+          label: `⌀${round2(dia)}`,
+          arcCenter: e.pts[0],
+        };
+      }
+
+      if (e.kind === "arc" && e.pts.length >= 2) {
+        const r = Math.hypot(e.pts[1]!.x - e.pts[0]!.x, e.pts[1]!.y - e.pts[0]!.y);
+        return {
+          kind: "radius",
+          refs: [e.id],
+          a: { entity: e.id, point: 0 },
+          b: { entity: e.id, point: 0 },
+          dir: "",
+          value: r,
+          label: `R${round2(r)}`,
+          arcCenter: e.pts[0],
+        };
+      }
+      return null;
+    }
+
+    // 2-entity / 2-point dimensions
+    if (t1.kind === "entity" && t2.kind === "entity") {
+      const e1 = getEntity(t1.entity), e2 = getEntity(t2.entity);
+      if (!e1 || !e2) return null;
+      if ((e1.kind === "line" || e1.kind === "centerline") && (e2.kind === "line" || e2.kind === "centerline") && e1.pts.length >= 2 && e2.pts.length >= 2) {
+        const d1 = { x: e1.pts[1]!.x - e1.pts[0]!.x, y: e1.pts[1]!.y - e1.pts[0]!.y };
+        const d2 = { x: e2.pts[1]!.x - e2.pts[0]!.x, y: e2.pts[1]!.y - e2.pts[0]!.y };
+        const l1 = Math.hypot(d1.x, d1.y), l2 = Math.hypot(d2.x, d2.y);
+        if (l1 < 1e-6 || l2 < 1e-6) return null;
+        const cross = Math.abs((d1.x * d2.y - d1.y * d2.x) / (l1 * l2));
+        if (cross < 0.01) {
+          // Parallel lines -> perpendicular distance
+          const n = { x: -d1.y / l1, y: d1.x / l1 };
+          const dist = Math.abs((e2.pts[0]!.x - e1.pts[0]!.x) * n.x + (e2.pts[0]!.y - e1.pts[0]!.y) * n.y);
+          return {
+            kind: "distance",
+            refs: [e1.id, e2.id],
+            a: { entity: e1.id, point: 0 },
+            b: { entity: e2.id, point: 0 },
+            dir: "aligned",
+            value: dist,
+            label: `${round2(dist)}`,
+            witnessA: e1.pts[0],
+            witnessB: e2.pts[0],
+          };
+        }
+        const a1 = Math.atan2(d1.y, d1.x);
+        const a2 = Math.atan2(d2.y, d2.x);
+        const deg = Math.abs((((a1 - a2) * 180) / Math.PI + 540) % 360 - 180);
+        return {
+          kind: "angle",
+          refs: [e1.id, e2.id],
+          a: { entity: e1.id, point: 0 },
+          b: { entity: e2.id, point: 0 },
+          dir: "",
+          value: deg,
+          label: `${round2(deg)}°`,
+          witnessA: e1.pts[0],
+          witnessB: e2.pts[0],
+        };
+      }
+      if ((e1.kind === "circle" || e1.kind === "arc") && (e2.kind === "circle" || e2.kind === "arc")) {
+        const c1 = e1.pts[0]!, c2 = e2.pts[0]!;
+        return pointPairDimSpec({ entity: e1.id, point: 0, pt: c1 }, { entity: e2.id, point: 0, pt: c2 }, cursor, this.dimDirLock);
+      }
+    }
+
+    // Point-to-point (or origin-to-point)
+    const p1 = resolveTargetPoint(sk, t1);
+    const p2 = resolveTargetPoint(sk, t2);
+    if (p1 && p2) {
+      return pointPairDimSpec(p1, p2, cursor, this.dimDirLock);
+    }
+
+    return null;
+  }
+
+  // ---- Picking ----
 
   pickPoint(sk: SketchView, x: number, y: number): { entity: string; point: number } | null {
     let best: { entity: string; point: number; d: number } | null = null;
     for (const e of entitiesOf(sk)) {
-      if (e.kind === "circle") {
-        continue; // its centre is draggable through Select later
-      }
       for (let i = 0; i < e.pts.length; i++) {
         const pr = this.vp.project(this.vp.toWorld(sk, e.pts[i]!));
+        if (pr.behind) continue;
         const d = Math.hypot(pr.x - x, pr.y - y);
-        if (d < 7 && (!best || d < best.d)) best = { entity: e.id, point: i, d };
+        if (d < 8 && (!best || d < best.d)) best = { entity: e.id, point: i, d };
       }
     }
     return best ? { entity: best.entity, point: best.point } : null;
   }
 
-  pickEntity(sk: SketchView, x: number, y: number, tol = 6): string | null {
+  private pickCircleCircumference(sk: SketchView, x: number, y: number, tol = 7): { id: string; center: Vec2 } | null {
+    for (const e of entitiesOf(sk)) {
+      if (e.kind !== "circle" || !e.pts[0] || !(e.radius ?? 0)) continue;
+      const pts = sampleEntity(e);
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const a = this.vp.project(this.vp.toWorld(sk, pts[i]!));
+        const b = this.vp.project(this.vp.toWorld(sk, pts[i + 1]!));
+        if (a.behind && b.behind) continue;
+        if (pointSegDist({ x, y }, a, b) < tol) return { id: e.id, center: e.pts[0] };
+      }
+    }
+    return null;
+  }
+
+  pickEntity(sk: SketchView, x: number, y: number, tol = 7): string | null {
     let best: { id: string; d: number } | null = null;
     for (const e of entitiesOf(sk)) {
       if (e.kind === "point") {
         const pr = this.vp.project(this.vp.toWorld(sk, e.pts[0]!));
+        if (pr.behind) continue;
         const d = Math.hypot(pr.x - x, pr.y - y);
         if (d < tol + 2 && (!best || d < best.d)) best = { id: e.id, d };
         continue;
@@ -321,6 +1597,7 @@ export class SketchController {
       for (let i = 0; i + 1 < pts.length; i++) {
         const a = this.vp.project(this.vp.toWorld(sk, pts[i]!));
         const b = this.vp.project(this.vp.toWorld(sk, pts[i + 1]!));
+        if (a.behind && b.behind) continue;
         const d = pointSegDist({ x, y }, a, b);
         if (d < tol && (!best || d < best.d)) best = { id: e.id, d };
       }
@@ -328,66 +1605,280 @@ export class SketchController {
     return best?.id ?? null;
   }
 
-  private renderPreview(sk?: SketchView | null) {
+  // ---- Interactive Previews (Curves, Guidelines, Smart Dim, Power Trim) ----
+
+  private renderPreview(sk?: SketchViewEx | null) {
     for (const c of [...this.preview.children]) {
-      (c as THREE.Line).geometry?.dispose();
+      const o = c as THREE.Line | LineSegments2;
+      o.geometry?.dispose();
+      const m = o.material;
+      if (Array.isArray(m)) m.forEach((x) => x.dispose());
+      else m?.dispose();
     }
     this.preview.clear();
     if (!sk) return;
-    const addLine = (pts: Vec2[], color: string, dashed = false) => {
+
+    const addPolyline = (pts: Vec2[], color: string, dashed = false, width = 2) => {
       if (pts.length < 2) return;
-      const arr = pts.flatMap((p) => {
-        const w = this.vp.toWorld(sk, p);
-        return [w.x, w.y, w.z];
+      const segs: number[] = [];
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const w0 = this.vp.toWorld(sk, pts[i]!);
+        const w1 = this.vp.toWorld(sk, pts[i + 1]!);
+        segs.push(w0.x, w0.y, w0.z, w1.x, w1.y, w1.z);
+      }
+      if (segs.length < 6) return;
+      const g = new LineSegmentsGeometry();
+      g.setPositions(segs);
+      const m = new LineMaterial({
+        color, linewidth: width, dashed, dashSize: 2.5, gapSize: 2.0,
+        transparent: true, opacity: 0.94, depthTest: false, resolution: this.resolution,
       });
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute("position", new THREE.Float32BufferAttribute(arr, 3));
-      const mat = new THREE.LineDashedMaterial({ color, dashSize: 2, gapSize: 2, transparent: true, opacity: 0.9 });
-      if (!dashed) mat.dashSize = 1e9;
-      const line = new THREE.Line(geo, mat);
-      line.computeLineDistances();
-      this.preview.add(line);
+      const l = new LineSegments2(g, m);
+      if (dashed) l.computeLineDistances();
+      l.renderOrder = 18;
+      l.frustumCulled = false;
+      this.preview.add(l);
     };
-    if (this.cursor && this.pending.length > 0) {
-      const last = this.pending[this.pending.length - 1]!;
-      if (this.tool === "circle") {
-        addLine([this.pending[0]!, this.cursor], "#2b7cff", true);
-      } else if (this.tool === "rect") {
-        const a = this.pending[0]!;
-        addLine([a, { x: a.x, y: this.cursor.y }, this.cursor, { x: this.cursor.x, y: a.y }, a], "#2b7cff", true);
-      } else if (this.tool === "slot" && this.pending.length === 1) {
-        const a = this.pending[0]!;
-        addLine([a, this.cursor], "#2b7cff", true);
-      } else if (this.tool === "polygon") {
-        const c = this.pending[0]!;
-        const r = Math.hypot(this.cursor.x - c.x, this.cursor.y - c.y);
-        const pts: Vec2[] = [];
-        for (let i = 0; i <= this.sides; i++) {
-          const ang = (i / this.sides) * Math.PI * 2;
-          pts.push({ x: c.x + Math.cos(ang) * r, y: c.y + Math.sin(ang) * r });
-        }
-        addLine(pts, "#2b7cff", true);
-      } else if (this.tool === "ellipse") {
-        const c = this.pending[0]!;
-        const rx = Math.abs(this.cursor.x - c.x), ry = Math.abs(this.cursor.y - c.y);
-        const pts: Vec2[] = [];
-        for (let i = 0; i <= 72; i++) {
-          const a = (i / 72) * Math.PI * 2;
-          pts.push({ x: c.x + Math.cos(a) * rx, y: c.y + Math.sin(a) * ry });
-        }
-        addLine(pts, "#2b7cff", true);
-      } else {
-        addLine([last, this.cursor], "#2b7cff", true);
+
+    // 1) Inference guidelines (dotted yellow/blue)
+    if (this.lastSnap) {
+      for (const g of this.lastSnap.guidelines) {
+        addPolyline([g.a, g.b], g.color, true, 1.4);
       }
     }
+
+    // 2) Power Trim red trail
+    if (this.trimActive && this.trimTrail.length >= 2) {
+      addPolyline(this.trimTrail, "#e12d39", false, 3.0);
+    }
+
+    // 3) Smart Dimension live preview
+    if (this.tool === "dimension" && this.dimPending && this.cursor) {
+      const spec = this.computeSmartDimSpec(sk, this.dimPending, this.dimSecond, this.cursor);
+      if (spec) {
+        const tempConstraint: Constraint = {
+          id: "preview", kind: spec.kind, a: spec.a, b: spec.b,
+          refs: spec.refs, value: spec.value, dir: spec.dir, driving: true, pos: this.cursor,
+        };
+        const lines = computeConstraintDimGeometry(sk, tempConstraint) ?? (spec.witnessA && spec.witnessB ? [
+          { a: spec.witnessA, b: this.cursor }, { a: spec.witnessB, b: this.cursor },
+        ] : []);
+        for (const l of lines) addPolyline([l.a, l.b], "#1f74d1", true, 1.5);
+      }
+    }
+
+    // 4) Entity creation live previews
+    if (this.cursor && this.pending.length > 0) {
+      const p0 = this.pending[0]!;
+      const cur = this.cursor;
+      const color = this.construction || this.tool === "centerline" ? "#7a8694" : "#1f74d1";
+
+      switch (this.tool) {
+        case "line":
+        case "centerline": {
+          if (this.tangentArcMode && this.lastSegmentDir) {
+            const solved = solveTangentArc(p0, this.lastSegmentDir, cur);
+            if (solved) {
+              addPolyline(sampleArcPts(solved.center, p0, cur, solved.ccw), color, false, 2.2);
+              addPolyline([solved.center, cur], "#90a4b8", true, 1.1);
+            } else {
+              addPolyline([p0, cur], color, true, 2.0);
+            }
+          } else {
+            addPolyline([p0, cur], color, this.tool === "centerline", 2.2);
+          }
+          break;
+        }
+
+        case "midpointLine": {
+          const mirrorP = { x: 2 * p0.x - cur.x, y: 2 * p0.y - cur.y };
+          addPolyline([mirrorP, cur], color, this.construction, 2.2);
+          break;
+        }
+
+        case "circle": {
+          const r = Math.hypot(cur.x - p0.x, cur.y - p0.y);
+          addPolyline(sampleCirclePts(p0, r), color, this.construction, 2.2);
+          addPolyline([p0, cur], "#8a9bb0", true, 1.2);
+          break;
+        }
+
+        case "perimeterCircle": {
+          if (this.pending.length === 1) {
+            addPolyline([p0, cur], "#8a9bb0", true, 1.4);
+          } else if (this.pending.length === 2) {
+            const res = computeArcFrom3Pts(p0, this.pending[1]!, cur);
+            if (res) addPolyline(sampleCirclePts(res.center, res.radius), color, this.construction, 2.2);
+          }
+          break;
+        }
+
+        case "arc": {
+          if (this.pending.length === 1) {
+            addPolyline([p0, cur], "#8a9bb0", true, 1.4);
+          } else if (this.pending.length === 2) {
+            const start = this.pending[1]!;
+            const r = Math.hypot(start.x - p0.x, start.y - p0.y);
+            const angEnd = Math.atan2(cur.y - p0.y, cur.x - p0.x);
+            const projEnd = { x: p0.x + Math.cos(angEnd) * r, y: p0.y + Math.sin(angEnd) * r };
+            addPolyline(sampleArcPts(p0, start, projEnd, true), color, this.construction, 2.2);
+            addPolyline([p0, projEnd], "#8a9bb0", true, 1.2);
+          }
+          break;
+        }
+
+        case "threePtArc": {
+          if (this.pending.length === 1) {
+            addPolyline([p0, cur], color, true, 1.8);
+          } else if (this.pending.length === 2) {
+            const endPt = this.pending[1]!;
+            const res = computeArcFrom3Pts(p0, cur, endPt);
+            if (res) {
+              addPolyline(sampleArcPts(res.center, p0, endPt, res.ccw), color, this.construction, 2.2);
+            } else {
+              addPolyline([p0, endPt], color, true, 1.8);
+            }
+          }
+          break;
+        }
+
+        case "tangentArc": {
+          const dir = this.findTangentAtPoint(sk, p0) ?? { x: 1, y: 0 };
+          const solved = solveTangentArc(p0, dir, cur);
+          if (solved) addPolyline(sampleArcPts(solved.center, p0, cur, solved.ccw), color, this.construction, 2.2);
+          break;
+        }
+
+        case "rect":
+          addPolyline([p0, { x: p0.x, y: cur.y }, cur, { x: cur.x, y: p0.y }, p0], color, this.construction, 2.2);
+          break;
+
+        case "centerRect": {
+          const pMin = { x: 2 * p0.x - cur.x, y: 2 * p0.y - cur.y };
+          addPolyline([pMin, { x: pMin.x, y: cur.y }, cur, { x: cur.x, y: pMin.y }, pMin], color, this.construction, 2.2);
+          addPolyline([pMin, cur], "#8a9bb0", true, 1.1);
+          addPolyline([{ x: pMin.x, y: cur.y }, { x: cur.x, y: pMin.y }], "#8a9bb0", true, 1.1);
+          break;
+        }
+
+        case "threePtRect":
+        case "threePtCenterRect":
+        case "parallelogram": {
+          if (this.pending.length === 1) {
+            addPolyline([p0, cur], color, false, 2.0);
+          } else if (this.pending.length === 2) {
+            const corners = computeThreePtRectCorners(p0, this.pending[1]!, cur, this.tool === "threePtCenterRect", this.tool === "parallelogram");
+            addPolyline([...corners, corners[0]!], color, this.construction, 2.2);
+          }
+          break;
+        }
+
+        case "slot":
+        case "centerSlot": {
+          if (this.pending.length === 1) {
+            const a = this.tool === "centerSlot" ? { x: 2 * p0.x - cur.x, y: 2 * p0.y - cur.y } : p0;
+            addPolyline([a, cur], "#8a9bb0", true, 1.6);
+          } else if (this.pending.length === 2) {
+            const p1 = this.pending[1]!;
+            const a = this.tool === "centerSlot" ? { x: 2 * p0.x - p1.x, y: 2 * p0.y - p1.y } : p0;
+            const width = Math.max(0.5, 2 * segDist(cur, a, p1));
+            const outline = computeSlotOutline(a, p1, width);
+            addPolyline(outline, color, this.construction, 2.2);
+            addPolyline([a, p1], "#8a9bb0", true, 1.1);
+          }
+          break;
+        }
+
+        case "polygon": {
+          const r = Math.hypot(cur.x - p0.x, cur.y - p0.y);
+          const baseAng = Math.atan2(cur.y - p0.y, cur.x - p0.x);
+          const circumR = this.inscribed ? r : r / Math.cos(Math.PI / this.sides);
+          const pts: Vec2[] = [];
+          for (let i = 0; i <= this.sides; i++) {
+            const ang = baseAng + (i / this.sides) * Math.PI * 2;
+            pts.push({ x: p0.x + Math.cos(ang) * circumR, y: p0.y + Math.sin(ang) * circumR });
+          }
+          addPolyline(pts, color, this.construction, 2.2);
+          addPolyline(sampleCirclePts(p0, r), "#8a9bb0", true, 1.1);
+          break;
+        }
+
+        case "ellipse": {
+          if (this.pending.length === 1) {
+            addPolyline([p0, cur], "#8a9bb0", true, 1.5);
+          } else if (this.pending.length === 2) {
+            const major = this.pending[1]!;
+            const rx = Math.hypot(major.x - p0.x, major.y - p0.y);
+            const rot = Math.atan2(major.y - p0.y, major.x - p0.x);
+            const perp = { x: -Math.sin(rot), y: Math.cos(rot) };
+            const ry = Math.max(0.2, Math.abs((cur.x - p0.x) * perp.x + (cur.y - p0.y) * perp.y));
+            addPolyline(sampleEllipsePts(p0, rx, ry, rot), color, this.construction, 2.2);
+            addPolyline([p0, major], "#8a9bb0", true, 1.1);
+          }
+          break;
+        }
+
+        case "spline": {
+          const pts = [...this.pending, cur];
+          addPolyline(sampleSplinePts(pts), color, this.construction, 2.2);
+          addPolyline(pts, "#9cb0c4", true, 1.0);
+          break;
+        }
+
+        default:
+          addPolyline([this.pending[this.pending.length - 1]!, cur], color, true, 1.8);
+      }
+    }
+
+    // 5) Snap target crosshair / icon marker
     if (this.snapHint && this.cursor) {
-      // a small cross marks the snapped point
       const p = this.cursor;
-      const size = 2.2;
-      addLine([{ x: p.x - size, y: p.y }, { x: p.x + size, y: p.y }], "#ff8b1a");
-      addLine([{ x: p.x, y: p.y - size }, { x: p.x, y: p.y + size }], "#ff8b1a");
+      const size = this.worldPerPixel(sk) * 5.5;
+      addPolyline([{ x: p.x - size, y: p.y }, { x: p.x + size, y: p.y }], "#ff8b1a", false, 2.0);
+      addPolyline([{ x: p.x, y: p.y - size }, { x: p.x, y: p.y + size }], "#ff8b1a", false, 2.0);
     }
     this.vp.invalidate();
+  }
+
+  private findTangentAtPoint(sk: SketchView, pt: Vec2): Vec2 | null {
+    const tol = this.worldPerPixel(sk) * 8;
+    for (const e of entitiesOf(sk)) {
+      if ((e.kind === "line" || e.kind === "centerline") && e.pts.length >= 2) {
+        if (Math.hypot(e.pts[1]!.x - pt.x, e.pts[1]!.y - pt.y) < tol) {
+          const dx = e.pts[1]!.x - e.pts[0]!.x, dy = e.pts[1]!.y - e.pts[0]!.y;
+          const l = Math.hypot(dx, dy);
+          if (l > 1e-6) return { x: dx / l, y: dy / l };
+        }
+        if (Math.hypot(e.pts[0]!.x - pt.x, e.pts[0]!.y - pt.y) < tol) {
+          const dx = e.pts[0]!.x - e.pts[1]!.x, dy = e.pts[0]!.y - e.pts[1]!.y;
+          const l = Math.hypot(dx, dy);
+          if (l > 1e-6) return { x: dx / l, y: dy / l };
+        }
+      }
+    }
+    return null;
+  }
+
+  private syncViewportSelection() {
+    this.vp.setHighlightSketchEntities(this.selection, this.hoverEntity);
+    if (this.currentSketch) {
+      const items: SelectionItem[] = [
+        ...this.selection.map((id): SelectionItem => ({
+          kind: "sketchEntity",
+          id,
+          sketchId: this.currentSketch!.id,
+          entityId: id,
+        })),
+        ...this.selectedPoints.map((pt): SelectionItem => ({
+          kind: "sketchPoint",
+          id: `${pt.entity}:${pt.point}`,
+          sketchId: this.currentSketch!.id,
+          entityId: pt.entity,
+          pointIndex: pt.point,
+        })),
+      ];
+      this.host.onSelectionChange?.(items);
+    }
   }
 
   snapLabel(): string {
@@ -395,43 +1886,26 @@ export class SketchController {
   }
 }
 
+// ---- Geometry Sampling & Constraint Overlay Helpers ----
+
 export function sampleEntity(e: Entity): Vec2[] {
   const p = e.pts;
   switch (e.kind) {
     case "line":
     case "centerline":
       return p.length >= 2 ? [p[0]!, p[1]!] : [];
-    case "circle": {
-      const r = e.radius ?? 0;
-      const out: Vec2[] = [];
-      for (let i = 0; i <= 48; i++) {
-        const a = (i / 48) * Math.PI * 2;
-        out.push({ x: p[0]!.x + Math.cos(a) * r, y: p[0]!.y + Math.sin(a) * r });
-      }
-      return out;
-    }
+    case "circle":
+      return p[0] ? sampleCirclePts(p[0], e.radius ?? 0, 48) : [];
     case "arc": {
-      const c = p[0]!, r = Math.hypot(p[1]!.x - c.x, p[1]!.y - c.y);
-      let a0 = Math.atan2(p[1]!.y - c.y, p[1]!.x - c.x);
-      let a1 = Math.atan2(p[2]!.y - c.y, p[2]!.x - c.x);
-      while (a1 <= a0) a1 += Math.PI * 2;
-      const out: Vec2[] = [];
-      for (let i = 0; i <= 32; i++) {
-        const a = a0 + ((a1 - a0) * i) / 32;
-        out.push({ x: c.x + Math.cos(a) * r, y: c.y + Math.sin(a) * r });
-      }
-      return out;
+      if (p.length < 3) return [];
+      const ex = e as Entity & { cw?: boolean; ccw?: boolean };
+      const ccw = !(ex.cw === true || ex.ccw === false);
+      return sampleArcPts(p[0]!, p[1]!, p[2]!, ccw, 32);
     }
-    case "ellipse": {
-      const out: Vec2[] = [];
-      for (let i = 0; i <= 48; i++) {
-        const a = (i / 48) * Math.PI * 2;
-        out.push({ x: p[0]!.x + Math.cos(a) * (e.rx ?? 0), y: p[0]!.y + Math.sin(a) * (e.ry ?? 0) });
-      }
-      return out;
-    }
+    case "ellipse":
+      return p[0] ? sampleEllipsePts(p[0], e.rx ?? 0, e.ry ?? 0, e.rotation ?? 0, 48) : [];
     case "spline":
-      return p;
+      return sampleSplinePts(p);
     case "point":
       return p.length ? [p[0]!] : [];
     default:
@@ -439,19 +1913,311 @@ export function sampleEntity(e: Entity): Vec2[] {
   }
 }
 
+function sampleCirclePts(c: Vec2, r: number, n = 64): Vec2[] {
+  const out: Vec2[] = [];
+  for (let i = 0; i <= n; i++) {
+    const a = (i / n) * Math.PI * 2;
+    out.push({ x: c.x + Math.cos(a) * r, y: c.y + Math.sin(a) * r });
+  }
+  return out;
+}
+
+function sampleArcPts(c: Vec2, start: Vec2, end: Vec2, ccw = true, minSegs = 24): Vec2[] {
+  const r = Math.hypot(start.x - c.x, start.y - c.y);
+  let a0 = Math.atan2(start.y - c.y, start.x - c.x);
+  let a1 = Math.atan2(end.y - c.y, end.x - c.x);
+  if (ccw) {
+    while (a1 <= a0) a1 += Math.PI * 2;
+  } else {
+    while (a1 >= a0) a1 -= Math.PI * 2;
+  }
+  const n = Math.max(minSegs, Math.ceil((Math.abs(a1 - a0) * Math.max(r, 1)) / 2));
+  const out: Vec2[] = [];
+  for (let i = 0; i <= n; i++) {
+    const a = a0 + ((a1 - a0) * i) / n;
+    out.push({ x: c.x + Math.cos(a) * r, y: c.y + Math.sin(a) * r });
+  }
+  return out;
+}
+
+function sampleEllipsePts(c: Vec2, rx: number, ry: number, rot = 0, n = 64): Vec2[] {
+  const out: Vec2[] = [];
+  const cs = Math.cos(rot), sn = Math.sin(rot);
+  for (let i = 0; i <= n; i++) {
+    const a = (i / n) * Math.PI * 2;
+    const lx = Math.cos(a) * rx, ly = Math.sin(a) * ry;
+    out.push({ x: c.x + lx * cs - ly * sn, y: c.y + lx * sn + ly * cs });
+  }
+  return out;
+}
+
+function sampleSplinePts(p: Vec2[]): Vec2[] {
+  if (p.length < 2) return p;
+  if (p.length === 2) return [p[0]!, p[1]!];
+  const ext: Vec2[] = [
+    { x: 2 * p[0]!.x - p[1]!.x, y: 2 * p[0]!.y - p[1]!.y },
+    ...p,
+    { x: 2 * p[p.length - 1]!.x - p[p.length - 2]!.x, y: 2 * p[p.length - 1]!.y - p[p.length - 2]!.y },
+  ];
+  const out: Vec2[] = [];
+  for (let i = 0; i + 3 < ext.length; i++) {
+    const [p0, p1, p2, p3] = [ext[i]!, ext[i + 1]!, ext[i + 2]!, ext[i + 3]!];
+    for (let k = 0; k < 10; k++) {
+      const t = k / 10, tt = t * t, ttt = tt * t;
+      out.push({
+        x: 0.5 * (2 * p1.x + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * tt + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * ttt),
+        y: 0.5 * (2 * p1.y + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * tt + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * ttt),
+      });
+    }
+  }
+  out.push(p[p.length - 1]!);
+  return out;
+}
+
+function computeThreePtRectCorners(p0: Vec2, p1: Vec2, p2: Vec2, fromCenter: boolean, parallelogram: boolean): [Vec2, Vec2, Vec2, Vec2] {
+  if (parallelogram) {
+    const dx = p2.x - p1.x, dy = p2.y - p1.y;
+    return [p0, p1, p2, { x: p0.x + dx, y: p0.y + dy }];
+  }
+  const dir = { x: p1.x - p0.x, y: p1.y - p0.y };
+  const len = Math.hypot(dir.x, dir.y);
+  const u = len > 1e-6 ? { x: dir.x / len, y: dir.y / len } : { x: 1, y: 0 };
+  const n = { x: -u.y, y: u.x };
+  const h = (p2.x - p1.x) * n.x + (p2.y - p1.y) * n.y;
+  if (fromCenter) {
+    const c = p0;
+    const hw = len;
+    return [
+      { x: c.x - u.x * hw - n.x * h, y: c.y - u.y * hw - n.y * h },
+      { x: c.x + u.x * hw - n.x * h, y: c.y + u.y * hw - n.y * h },
+      { x: c.x + u.x * hw + n.x * h, y: c.y + u.y * hw + n.y * h },
+      { x: c.x - u.x * hw + n.x * h, y: c.y - u.y * hw + n.y * h },
+    ];
+  }
+  return [
+    p0,
+    p1,
+    { x: p1.x + n.x * h, y: p1.y + n.y * h },
+    { x: p0.x + n.x * h, y: p0.y + n.y * h },
+  ];
+}
+
+function computeSlotOutline(a: Vec2, b: Vec2, width: number): Vec2[] {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-6) return sampleCirclePts(a, width / 2);
+  const r = width / 2;
+  const ang = Math.atan2(dy, dx);
+  const out: Vec2[] = [];
+  for (let i = 0; i <= 16; i++) {
+    const th = ang - Math.PI / 2 + (i / 16) * Math.PI;
+    out.push({ x: b.x + Math.cos(th) * r, y: b.y + Math.sin(th) * r });
+  }
+  for (let i = 0; i <= 16; i++) {
+    const th = ang + Math.PI / 2 + (i / 16) * Math.PI;
+    out.push({ x: a.x + Math.cos(th) * r, y: a.y + Math.sin(th) * r });
+  }
+  out.push(out[0]!);
+  return out;
+}
+
+function solveTangentArc(start: Vec2, startDir: Vec2, end: Vec2): { center: Vec2; ccw: boolean } | null {
+  const dx = end.x - start.x, dy = end.y - start.y;
+  const chordSq = dx * dx + dy * dy;
+  if (chordSq < 1e-6) return null;
+  const t = normalize2D(startDir);
+  if (!t) return null;
+  // Center lies on perpendicular through start AND perpendicular bisector of (start, end):
+  // center = start + s * n, where (start + s*n - end)^2 = s^2 => s = |end-start|^2 / (2 * dot(end-start, n))
+  const n = { x: -t.y, y: t.x };
+  const denom = 2 * (dx * n.x + dy * n.y);
+  if (Math.abs(denom) < 1e-5) return null;
+  const s = chordSq / denom;
+  const center = { x: start.x + n.x * s, y: start.y + n.y * s };
+  // Determine CCW vs CW so start tangent matches +startDir
+  const rVec = { x: start.x - center.x, y: start.y - center.y };
+  const ccwTan = { x: -rVec.y, y: rVec.x };
+  const ccw = ccwTan.x * t.x + ccwTan.y * t.y >= 0;
+  return { center, ccw };
+}
+
+function tangentAtArcEnd(center: Vec2, end: Vec2, ccw: boolean): Vec2 | null {
+  const rx = end.x - center.x, ry = end.y - center.y;
+  const t = ccw ? { x: -ry, y: rx } : { x: ry, y: -rx };
+  return normalize2D(t);
+}
+
+function computeArcFrom3Pts(p0: Vec2, p1: Vec2, p2: Vec2): { center: Vec2; radius: number; ccw: boolean } | null {
+  const d = 2 * (p0.x * (p1.y - p2.y) + p1.x * (p2.y - p0.y) + p2.x * (p0.y - p1.y));
+  if (Math.abs(d) < 1e-6) return null;
+  const p0s = p0.x * p0.x + p0.y * p0.y;
+  const p1s = p1.x * p1.x + p1.y * p1.y;
+  const p2s = p2.x * p2.x + p2.y * p2.y;
+  const cx = (p0s * (p1.y - p2.y) + p1s * (p2.y - p0.y) + p2s * (p0.y - p1.y)) / d;
+  const cy = (p0s * (p2.x - p1.x) + p1s * (p0.x - p2.x) + p2s * (p1.x - p0.x)) / d;
+  const center = { x: cx, y: cy };
+  const radius = Math.hypot(p0.x - cx, p0.y - cy);
+  const ccw = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x) > 0;
+  return { center, radius, ccw };
+}
+
+function pointPairDimSpec(
+  a: { entity: string; point: number; pt: Vec2 },
+  b: { entity: string; point: number; pt: Vec2 },
+  cursor: Vec2,
+  lock: "auto" | "aligned" | "horizontal" | "vertical",
+): DimSpec | null {
+  let dir = lock;
+  if (dir === "auto") {
+    const minX = Math.min(a.pt.x, b.pt.x), maxX = Math.max(a.pt.x, b.pt.x);
+    const minY = Math.min(a.pt.y, b.pt.y), maxY = Math.max(a.pt.y, b.pt.y);
+    if (cursor.x < minX - 1 || cursor.x > maxX + 1) dir = "vertical";
+    else if (cursor.y < minY - 1 || cursor.y > maxY + 1) dir = "horizontal";
+    else dir = "aligned";
+  }
+  const value =
+    dir === "horizontal" ? Math.abs(b.pt.x - a.pt.x)
+    : dir === "vertical" ? Math.abs(b.pt.y - a.pt.y)
+    : Math.hypot(b.pt.x - a.pt.x, b.pt.y - a.pt.y);
+  if (value < 1e-6) return null;
+  return {
+    kind: "distance",
+    refs: [],
+    a: { entity: a.entity, point: a.point },
+    b: { entity: b.entity, point: b.point },
+    dir,
+    value,
+    label: `${round2(value)}`,
+    witnessA: a.pt,
+    witnessB: b.pt,
+  };
+}
+
+function resolveTargetPoint(sk: SketchView, t: DimTarget): { entity: string; point: number; pt: Vec2 } | null {
+  if (t.kind === "origin") return { entity: "", point: 0, pt: { x: 0, y: 0 } };
+  if (t.kind === "point") return { entity: t.entity, point: t.point, pt: t.pt };
+  const e = entitiesOf(sk).find((x) => x.id === t.entity);
+  if (!e || !e.pts[0]) return null;
+  if (e.kind === "point" || e.kind === "circle" || e.kind === "arc") {
+    return { entity: e.id, point: 0, pt: e.pts[0] };
+  }
+  return null;
+}
+
+function sameDimTarget(a: DimTarget, b: DimTarget): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "origin") return true;
+  if (a.kind === "point" && b.kind === "point") return a.entity === b.entity && a.point === b.point;
+  if (a.kind === "entity" && b.kind === "entity") return a.entity === b.entity;
+  return false;
+}
+
+function computeConstraintDimGeometry(sk: SketchView, c: Constraint): { a: Vec2; b: Vec2 }[] | null {
+  const ents = entitiesOf(sk);
+  const find = (id: string) => ents.find((x) => x.id === id);
+
+  if (c.kind === "diameter" || c.kind === "radius") {
+    const e = find(c.refs?.[0] ?? "");
+    if (!e || !e.pts[0]) return null;
+    const ctr = e.pts[0];
+    const r = e.radius ?? (e.pts[1] ? Math.hypot(e.pts[1].x - ctr.x, e.pts[1].y - ctr.y) : 0);
+    const labelPos = c.pos && (c.pos.x !== 0 || c.pos.y !== 0) ? c.pos : { x: ctr.x + r * 0.85, y: ctr.y + r * 0.85 };
+    const dir = normalize2D({ x: labelPos.x - ctr.x, y: labelPos.y - ctr.y }) ?? { x: 0.707, y: 0.707 };
+    const onRim = { x: ctr.x + dir.x * r, y: ctr.y + dir.y * r };
+    const out: { a: Vec2; b: Vec2 }[] = [{ a: onRim, b: labelPos }];
+    if (c.kind === "diameter") {
+      const oppRim = { x: ctr.x - dir.x * r, y: ctr.y - dir.y * r };
+      out.push({ a: oppRim, b: onRim });
+    } else {
+      out.push({ a: ctr, b: onRim });
+    }
+    return out;
+  }
+
+  if (c.kind === "distance") {
+    const ea = find(c.a.entity), eb = find(c.b.entity);
+    const pa = ea?.pts[c.a.point] ?? (c.a.entity === "" ? { x: 0, y: 0 } : null);
+    const pb = eb?.pts[c.b.point] ?? eb?.pts[0] ?? (c.b.entity === "" ? { x: 0, y: 0 } : null);
+    if (!pa || !pb) return null;
+    const mid = { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 };
+    const pos = c.pos && (c.pos.x !== 0 || c.pos.y !== 0) ? c.pos : { x: mid.x, y: mid.y + 8 };
+
+    if (c.dir === "horizontal") {
+      const da = { x: pa.x, y: pos.y };
+      const db = { x: pb.x, y: pos.y };
+      return [{ a: pa, b: da }, { a: pb, b: db }, { a: da, b: db }];
+    }
+    if (c.dir === "vertical") {
+      const da = { x: pos.x, y: pa.y };
+      const db = { x: pos.x, y: pb.y };
+      return [{ a: pa, b: da }, { a: pb, b: db }, { a: da, b: db }];
+    }
+    const dir = normalize2D({ x: pb.x - pa.x, y: pb.y - pa.y }) ?? { x: 1, y: 0 };
+    const perp = { x: -dir.y, y: dir.x };
+    const off = (pos.x - pa.x) * perp.x + (pos.y - pa.y) * perp.y;
+    const da = { x: pa.x + perp.x * off, y: pa.y + perp.y * off };
+    const db = { x: pb.x + perp.x * off, y: pb.y + perp.y * off };
+    return [{ a: pa, b: da }, { a: pb, b: db }, { a: da, b: db }];
+  }
+
+  if (c.kind === "angle") {
+    const e1 = find(c.refs?.[0] ?? ""), e2 = find(c.refs?.[1] ?? "");
+    if (!e1 || !e2 || e1.pts.length < 2 || e2.pts.length < 2) return null;
+    const pos = c.pos && (c.pos.x !== 0 || c.pos.y !== 0) ? c.pos : e1.pts[0]!;
+    return [{ a: e1.pts[0]!, b: pos }, { a: e2.pts[0]!, b: pos }];
+  }
+  return null;
+}
+
+function relationBadgeMeta(c: Constraint): { symbol: string; title: string } | null {
+  const map: Record<string, { symbol: string; title: string }> = {
+    horizontal: { symbol: "H", title: "水平" },
+    vertical: { symbol: "V", title: "竖直" },
+    parallel: { symbol: "∥", title: "平行" },
+    perpendicular: { symbol: "⊥", title: "垂直" },
+    tangent: { symbol: "◔", title: "相切" },
+    concentric: { symbol: "◎", title: "同心" },
+    equal: { symbol: "=", title: "相等" },
+    equalRadius: { symbol: "=", title: "等半径" },
+    midpoint: { symbol: "┼", title: "中点" },
+    pointOnLine: { symbol: "⏀", title: "点在线上" },
+    pointOnCircle: { symbol: "◔", title: "点在圆上" },
+    symmetric: { symbol: "↔", title: "对称" },
+    fixed: { symbol: "⚓", title: "固定" },
+    collinear: { symbol: "═", title: "共线" },
+  };
+  return map[c.kind] ?? null;
+}
+
+function relationAnchor(sk: SketchView, c: Constraint): Vec2 | null {
+  const ents = entitiesOf(sk);
+  const find = (id: string) => ents.find((x) => x.id === id);
+  if (c.a.entity) {
+    const ea = find(c.a.entity);
+    if (ea?.pts[c.a.point]) return ea.pts[c.a.point]!;
+  }
+  const ref = find(c.refs?.[0] ?? "");
+  if (!ref || ref.pts.length === 0) return null;
+  if (ref.pts.length >= 2) {
+    return { x: (ref.pts[0]!.x + ref.pts[1]!.x) / 2, y: (ref.pts[0]!.y + ref.pts[1]!.y) / 2 };
+  }
+  return ref.pts[0]!;
+}
+
 /** Anchor in sketch coordinates where a dimension's label is drawn. */
 export function dimensionAnchor(sk: SketchView, c: Constraint): Vec2 | null {
   const e = (id: string) => entitiesOf(sk).find((x) => x.id === id);
   if (c.kind === "diameter" || c.kind === "radius") {
     const target = e(c.refs?.[0] ?? "");
-    if (!target) return null;
-    const r = target.radius ?? (target.pts[1] ? Math.hypot(target.pts[1].x - target.pts[0]!.x, target.pts[1].y - target.pts[0]!.y) : 0);
-    return { x: target.pts[0]!.x + r * 0.72, y: target.pts[0]!.y + r * 0.72 };
+    if (!target || !target.pts[0]) return null;
+    const r = target.radius ?? (target.pts[1] ? Math.hypot(target.pts[1].x - target.pts[0].x, target.pts[1].y - target.pts[0].y) : 0);
+    return { x: target.pts[0].x + r * 0.85, y: target.pts[0].y + r * 0.85 };
   }
   if (c.kind === "distance") {
     const a = e(c.a.entity), b = e(c.b.entity);
-    if (!a || !b) return null;
-    const pa = a.pts[c.a.point]!, pb = b.pts[c.b.point] ?? b.pts[0]!;
+    const pa = a?.pts[c.a.point] ?? (c.a.entity === "" ? { x: 0, y: 0 } : null);
+    const pb = b?.pts[c.b.point] ?? b?.pts[0] ?? (c.b.entity === "" ? { x: 0, y: 0 } : null);
+    if (!pa || !pb) return null;
     return { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 };
   }
   if (c.kind === "angle") {
@@ -470,6 +2236,47 @@ export function dimensionText(c: Constraint): string {
   return `${round2(v)}`;
 }
 
+function togglePoint(list: { entity: string; point: number }[], p: { entity: string; point: number }) {
+  const exists = list.some((x) => x.entity === p.entity && x.point === p.point);
+  return exists ? list.filter((x) => !(x.entity === p.entity && x.point === p.point)) : [...list, p];
+}
+
+function normalize2D(v: Vec2): Vec2 | null {
+  const l = Math.hypot(v.x, v.y);
+  return l > 1e-9 ? { x: v.x / l, y: v.y / l } : null;
+}
+
+function adaptiveGridStep(worldPerPx: number): number {
+  const targetWorld = worldPerPx * 12;
+  const pow = Math.pow(10, Math.floor(Math.log10(Math.max(1e-4, targetWorld))));
+  if (targetWorld / pow < 2) return pow;
+  if (targetWorld / pow < 5) return pow * 2;
+  return pow * 5;
+}
+
+function closestOnSegment2D(p: Vec2, a: Vec2, b: Vec2): { pt: Vec2; d: number } {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const len = dx * dx + dy * dy;
+  if (len < 1e-9) return { pt: a, d: Math.hypot(p.x - a.x, p.y - a.y) };
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len));
+  const pt = { x: a.x + t * dx, y: a.y + t * dy };
+  return { pt, d: Math.hypot(p.x - pt.x, p.y - pt.y) };
+}
+
+function segmentIntersection2D(a0: Vec2, a1: Vec2, b0: Vec2, b1: Vec2): Vec2 | null {
+  const dax = a1.x - a0.x, day = a1.y - a0.y;
+  const dbx = b1.x - b0.x, dby = b1.y - b0.y;
+  const denom = dax * dby - day * dbx;
+  if (Math.abs(denom) < 1e-9) return null;
+  const dx = b0.x - a0.x, dy = b0.y - a0.y;
+  const t = (dx * dby - dy * dbx) / denom;
+  const u = (dx * day - dy * dax) / denom;
+  if (t > 1e-4 && t < 1 - 1e-4 && u > 1e-4 && u < 1 - 1e-4) {
+    return { x: a0.x + t * dax, y: a0.y + t * day };
+  }
+  return null;
+}
+
 function dist2(a: Vec2, b: Vec2) {
   return (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
 }
@@ -478,19 +2285,65 @@ function pointSegDist(p: { x: number; y: number }, a: { x: number; y: number }, 
   const dx = b.x - a.x, dy = b.y - a.y;
   const len = dx * dx + dy * dy;
   if (len < 1e-9) return Math.hypot(p.x - a.x, p.y - a.y);
-  let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len;
-  t = Math.max(0, Math.min(1, t));
-  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
-}
-
-export function segDist(p: Vec2, a: Vec2, b: Vec2) {
-  const dx = b.x - a.x, dy = b.y - a.y;
-  const len = dx * dx + dy * dy;
-  if (len < 1e-9) return Math.hypot(p.x - a.x, p.y - a.y);
   const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len));
   return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
 }
 
+export function segDist(p: Vec2, a: Vec2, b: Vec2) {
+  return pointSegDist(p, a, b);
+}
+
+export function toRelationInputs(inferred: InferredConstraintSpec[]): RelationInput[] {
+  const out: RelationInput[] = [];
+  for (const r of inferred) {
+    if (r.kind === "coincident" && r.targetEntity !== undefined) {
+      out.push({
+        kind: "coincident",
+        refs: ["__new__", r.targetEntity],
+        a: { entity: "__new__", point: r.selfPoint ?? 0 },
+        b: { entity: r.targetEntity, point: r.targetPoint ?? 0 },
+      });
+    } else if (r.kind === "horizontal" || r.kind === "vertical") {
+      out.push({
+        kind: r.kind,
+        refs: ["__new__"],
+        a: { entity: "__new__", point: 0 },
+        b: { entity: "__new__", point: 1 },
+      });
+    } else if (r.kind === "midpoint" || r.kind === "pointOnLine" || r.kind === "pointOnCircle") {
+      if (r.targetEntity) {
+        out.push({
+          kind: r.kind,
+          refs: [r.targetEntity],
+          a: { entity: "__new__", point: r.selfPoint ?? 0 },
+          b: { entity: r.targetEntity, point: 0 },
+        });
+      }
+    } else if (r.kind === "fixed") {
+      out.push({
+        kind: "fixed",
+        refs: ["__new__"],
+        a: { entity: "__new__", point: r.selfPoint ?? 0 },
+        b: { entity: "__new__", point: r.selfPoint ?? 0 },
+      });
+    } else if (r.kind === "perpendicular" || r.kind === "parallel" || r.kind === "tangent") {
+      if (r.targetEntity) {
+        out.push({
+          kind: r.kind,
+          refs: ["__new__", r.targetEntity],
+          a: { entity: "__new__", point: 0 },
+          b: { entity: r.targetEntity, point: 0 },
+        });
+      }
+    }
+  }
+  return out;
+}
+
 export function round2(v: number) {
   return Math.round(v * 100) / 100;
+}
+
+function round3(v: number) {
+  return Math.round(v * 1000) / 1000;
 }

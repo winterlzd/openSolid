@@ -1,14 +1,233 @@
 import * as THREE from "three";
-import type { Snapshot, SketchView, Entity, Vec2, Vec3, EdgeRef } from "./mygo";
+import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
+import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
+import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
+import type { Snapshot, SketchView, Entity, Vec2, Vec3, EdgeRef, FaceRef, Plane } from "./mygo";
 import { entitiesOf } from "./doc";
 
 export type DisplayStyle = "shadedEdges" | "shaded" | "hlv" | "hidden" | "wire";
+export type StandardView =
+  | "front" | "back" | "left" | "right" | "top" | "bottom"
+  | "iso" | "dimetric" | "trimetric";
+export type ScenePreset = "studio" | "plain" | "dark" | "blueprint" | "plainWhite" | "threePoint";
+export type SelectionFilter = "all" | "face" | "edge" | "vertex" | "body" | "plane" | "sketch";
+export type SelectionKind =
+  | "face" | "edge" | "vertex" | "body" | "plane" | "axis" | "origin"
+  | "sketchEntity" | "sketchPoint" | "dimension" | "relation";
+export type PickKind = SelectionKind | "none" | "handle";
 
 export interface PickResult {
   point: Vec3;
   normal: Vec3;
   bodyId: string;
   distance: number;
+  faceId?: number;
+  topoId?: string;
+}
+
+export interface SelectionItem {
+  kind: SelectionKind;
+  id: string;
+  bodyId?: string;
+  faceId?: number;
+  topoId?: string;
+  edgeRef?: EdgeRef;
+  faceRef?: FaceRef;
+  point?: Vec3;
+  normal?: Vec3;
+  planeKey?: string;
+  plane?: Plane;
+  sketchId?: string;
+  entityId?: string;
+  pointIndex?: number;
+  dimId?: string;
+  label?: string;
+}
+
+export interface ViewportPick {
+  kind: PickKind;
+  id: string;
+  point: Vec3;
+  normal: Vec3;
+  bodyId: string;
+  faceId?: number;
+  topoId?: string;
+  edgeRef?: EdgeRef;
+  faceRef?: FaceRef;
+  vertex?: Vec3;
+  planeKey?: string;
+  plane?: Plane;
+  sketchId?: string;
+  entityId?: string;
+  pointIndex?: number;
+  dimId?: string;
+  handleId?: string;
+  distance: number;
+  screenX: number;
+  screenY: number;
+}
+
+export interface FaceGroupView {
+  faceId?: number;
+  id?: string;
+  topoId?: string;
+  featureId?: string;
+  surfaceKind?: string;
+  normal: Vec3;
+  center?: Vec3;
+  origin?: Vec3;
+  radius?: number;
+  area?: number;
+  triStart: number;
+  triCount: number;
+  planar?: boolean;
+}
+
+export interface EdgeGroupView {
+  edgeId?: number;
+  id?: string;
+  topoId?: string;
+  featureId?: string;
+  curveKind?: string;
+  points?: number[] | Vec3[];
+  pts?: Vec3[];
+  start?: Vec3;
+  end?: Vec3;
+  a?: Vec3;
+  b?: Vec3;
+  center?: Vec3;
+  radius?: number;
+  tangentChainId?: number;
+  chainId?: string;
+  closed?: boolean;
+}
+
+export interface BodyViewEx {
+  id: string;
+  positions: number[];
+  normals: number[];
+  edges: number[];
+  volume: number;
+  area: number;
+  triangles: number;
+  faceGroups?: FaceGroupView[];
+  edgeGroups?: EdgeGroupView[];
+  smoothNormals?: number[];
+  hidden?: boolean;
+  appearance?: { color?: string; opacity?: number; metalness?: number; roughness?: number; visible?: boolean };
+}
+
+export interface SketchViewEx extends SketchView {
+  status?: string;
+  consumed?: boolean;
+  visible?: boolean;
+  conflictingIds?: string[];
+  entityStates?: Record<string, string>;
+  regionTris?: number[];
+  closedLoops?: Vec2[][];
+  hidden?: boolean;
+}
+
+export interface RefPlaneView {
+  id: string;
+  name: string;
+  plane?: Plane;
+  origin?: Vec3;
+  xdir?: Vec3;
+  ydir?: Vec3;
+  size?: number;
+  hidden?: boolean;
+}
+
+export interface RefAxisView {
+  id: string;
+  name: string;
+  origin: Vec3;
+  dir: Vec3;
+  hidden?: boolean;
+}
+
+export interface SnapshotEx extends Snapshot {
+  bodyRev?: number;
+  sketchRev?: number;
+  bodiesOmitted?: boolean;
+  bodiesUnchanged?: boolean;
+  units?: string;
+  rollbackAfterId?: string;
+  rollbackIndex?: number;
+  hiddenIds?: string[];
+  refPlanes?: RefPlaneView[];
+  refAxes?: RefAxisView[];
+  bodies: BodyViewEx[];
+  sketch: SketchViewEx | null;
+  sketches: SketchViewEx[];
+}
+
+export interface ViewportVisibility {
+  planes: boolean;
+  refPlanes: boolean;
+  axes: boolean;
+  origin: boolean;
+  sketches: boolean;
+  dimensions: boolean;
+  relations: boolean;
+  grid: boolean;
+  shadedContours: boolean;
+  hiddenIds: Set<string>;
+}
+
+export interface SectionViewConfig {
+  enabled: boolean;
+  plane: "Front" | "Top" | "Right" | "custom";
+  normal: Vec3;
+  offset: number;
+  flipped: boolean;
+}
+
+export interface FeaturePreviewSpec {
+  op: "boss" | "cut" | "detail";
+  bodies: { positions: number[]; normals?: number[]; edges?: number[] }[];
+  handle?: FeatureHandleSpec | null;
+}
+
+export interface FeatureHandleSpec {
+  id: string;
+  origin: Vec3;
+  dir: Vec3;
+  value: number;
+  unit?: string;
+  label?: string;
+  min?: number;
+  max?: number;
+}
+
+export interface RelationGlyphSpec {
+  id: string;
+  symbol: string;
+  title: string;
+  pos: THREE.Vector3;
+  conflicting?: boolean;
+  selected?: boolean;
+}
+
+export interface CursorBadgeSpec {
+  symbol: string;
+  hint: string;
+  x: number;
+  y: number;
+  readout?: string;
+}
+
+export interface LabelSpec {
+  text: string;
+  pos: THREE.Vector3;
+  cls: string;
+  id?: string;
+  selected?: boolean;
+  conflicting?: boolean;
+  driven?: boolean;
+  editable?: boolean;
+  draggable?: boolean;
 }
 
 export interface CanvasEvent {
@@ -28,18 +247,126 @@ export interface ViewportHost {
   onCanvasMove(ev: CanvasEvent): void;
   onCanvasUp(ev: CanvasEvent): void;
   onPick(hit: PickResult | null): void;
-  onCursor(p: Vec2 | null): void;
-  onLabelSelect?(text: string): void;
+  onCursor(p: Vec2 | null, world?: Vec3 | null, ev?: CanvasEvent): void;
+  onLabelSelect?(idOrText: string, clientX?: number, clientY?: number): void;
+  onLabelDrag?(id: string, sketchPos: Vec2, committed: boolean): void;
+  onRelationSelect?(id: string, clientX: number, clientY: number): void;
+  onSelectionChange?(items: SelectionItem[]): void;
+  onHoverChange?(hit: ViewportPick | null): void;
+  onBoxMarquee?(rect: { x: number; y: number; w: number; h: number; crossing: boolean } | null): void;
+  onBoxSelect?(items: SelectionItem[], crossing: boolean, additive: boolean): void;
+  onContextClick?(hit: ViewportPick | null, clientX: number, clientY: number): void;
+  onGestureDrag?(phase: "start" | "move" | "end" | "cancel", startX: number, startY: number, curX: number, curY: number): void;
+  onGestureDirection?(direction: "up" | "down" | "left" | "right"): void;
+  onFeatureHandleDrag?(handleId: string, value: number, committed: boolean): void;
+  onViewChange?(info: { name: string; canPrevious: boolean }): void;
+  onTriadClick?(axis: "x" | "y" | "z" | "-x" | "-y" | "-z" | "iso", viewName: string): void;
+  onZoomArea?(rect: { x: number; y: number; w: number; h: number } | null): void;
 }
 
-interface LabelSpec {
-  text: string;
-  pos: THREE.Vector3;
-  cls: string;
-  id?: string;
+interface BodyFaceGroup {
+  faceId: number;
+  topoId?: string;
+  normal: THREE.Vector3;
+  center: THREE.Vector3;
+  triIndices: number[];
+  positions: Float32Array;
 }
 
-const AXIS_COLORS = { x: "#c1442e", y: "#3f8f4a", z: "#3a63b0" };
+interface SmoothEdgeRecord {
+  ax: number; ay: number; az: number;
+  bx: number; by: number; bz: number;
+  n1x: number; n1y: number; n1z: number;
+  n2x: number; n2y: number; n2z: number;
+}
+
+interface BuiltBody {
+  id: string;
+  mesh: THREE.Mesh;
+  stencilBack?: THREE.Mesh;
+  stencilFront?: THREE.Mesh;
+  sharpEdges: LineSegments2 | null;
+  hiddenEdges: THREE.LineSegments | null;
+  silhouetteLines: THREE.LineSegments | null;
+  faceGroups: BodyFaceGroup[];
+  triToFace: Int32Array;
+  edgeSegments: { a: Vec3; b: Vec3; topoId?: string }[];
+  vertices: Vec3[];
+  smoothEdges: SmoothEdgeRecord[];
+  appearance?: BodyViewEx["appearance"];
+  hidden?: boolean;
+}
+
+interface CameraPose {
+  target: THREE.Vector3;
+  quat: THREE.Quaternion;
+  distance: number;
+  viewName: string;
+}
+
+interface CameraAnim {
+  fromTarget: THREE.Vector3;
+  toTarget: THREE.Vector3;
+  fromQuat: THREE.Quaternion;
+  toQuat: THREE.Quaternion;
+  fromDist: number;
+  toDist: number;
+  startMs: number;
+  durationMs: number;
+}
+
+interface PlaneEntry {
+  key: string;
+  name: string;
+  plane: Plane;
+  mesh: THREE.Mesh;
+  outline: THREE.LineSegments;
+  size: number;
+  isStandard: boolean;
+}
+
+interface AxisEntry {
+  id: string;
+  name: string;
+  origin: THREE.Vector3;
+  dir: THREE.Vector3;
+  line: THREE.Line;
+}
+
+const AXIS_COLORS = { x: "#d0432d", y: "#389448", z: "#2f68c4" };
+const COLOR_HOVER = "#ff8b1a";
+const COLOR_SELECT = "#2b7cff";
+const COLOR_SKETCH_UNDER = "#0d6ac2";
+const COLOR_SKETCH_FULLY = "#161b20";
+const COLOR_SKETCH_OVER = "#d93025";
+const COLOR_SKETCH_CONST = "#7a8694";
+const COLOR_SKETCH_INACTIVE = "#7d8a96";
+const COLOR_SKETCH_SELECT = "#00a8e8";
+
+const STANDARD_VIEW_NAMES: Record<StandardView, string> = {
+  front: "前视",
+  back: "后视",
+  left: "左视",
+  right: "右视",
+  top: "上视",
+  bottom: "下视",
+  iso: "等轴测",
+  dimetric: "二等轴测",
+  trimetric: "三等轴测",
+};
+
+const SCENE_THEMES: Record<"studio" | "plain" | "dark" | "blueprint", { top: string; bottom: string; bodyColor: string; hlvFill: string }> = {
+  studio: { top: "#eef3f8", bottom: "#c4d1de", bodyColor: "#c5cfd8", hlvFill: "#f4f7fa" },
+  plain: { top: "#ffffff", bottom: "#f4f6f8", bodyColor: "#c8d0d8", hlvFill: "#ffffff" },
+  blueprint: { top: "#dce9f7", bottom: "#b9d0ea", bodyColor: "#c6d6e6", hlvFill: "#eaf2fb" },
+  dark: { top: "#2b313a", bottom: "#1c2026", bodyColor: "#9fb0c0", hlvFill: "#2b313a" },
+};
+
+function resolveSceneThemeKey(preset: ScenePreset): "studio" | "plain" | "dark" | "blueprint" {
+  if (preset === "plainWhite") return "plain";
+  if (preset === "threePoint") return "studio";
+  return preset;
+}
 
 export class Viewport {
   scene = new THREE.Scene();
@@ -47,9 +374,12 @@ export class Viewport {
   renderer: THREE.WebGLRenderer;
   host: ViewportHost;
 
+  // Y-up SolidWorks camera pose
   target = new THREE.Vector3(0, 0, 0);
+  quat = new THREE.Quaternion();
   distance = 340;
-  az = -Math.PI / 4;
+  // Backward-compatible accessors kept synced for callers inspecting az/el
+  az = Math.PI / 4;
   el = Math.PI / 5.5;
 
   bodies = new THREE.Group();
@@ -57,99 +387,344 @@ export class Viewport {
   sketchGroup = new THREE.Group();
   helpers = new THREE.Group();
   overlayGroup = new THREE.Group();
+  previewGroup = new THREE.Group();
+  sectionGroup = new THREE.Group();
+  handleGroup = new THREE.Group();
+
+  // Kept public for Wave 1 main.ts compatibility (`vp.highlight.visible = false`)
   highlight: THREE.Mesh;
 
   planes: THREE.Mesh[] = [];
   planeLabels: { key: string; name: string; mesh: THREE.Mesh }[] = [];
-  selectedEdges: THREE.LineSegments;
-  hoverEdge: THREE.LineSegments;
+  selectedEdges: LineSegments2;
+  hoverEdge: LineSegments2;
 
   style: DisplayStyle = "shadedEdges";
-  snap: Snapshot | null = null;
+  scenePreset: ScenePreset = "studio";
+  snap: SnapshotEx | null = null;
   sketchPlane: THREE.Plane | null = null;
-  sketchBasis: { origin: THREE.Vector3; x: THREE.Vector3; y: THREE.Vector3 } | null = null;
+  sketchBasis: { origin: THREE.Vector3; x: THREE.Vector3; y: THREE.Vector3; n: THREE.Vector3 } | null = null;
   grid: THREE.Group;
 
+  visibility: ViewportVisibility = {
+    planes: true,
+    refPlanes: true,
+    axes: true,
+    origin: true,
+    sketches: true,
+    dimensions: true,
+    relations: true,
+    grid: true,
+    shadedContours: true,
+    hiddenIds: new Set(),
+  };
+
+  selectionFilter: SelectionFilter = "all";
+  boxSelectionEnabled = true;
+
   private raycaster = new THREE.Raycaster();
-  private pointer = new THREE.Vector2();
-  private labels: LabelSpec[] = [];
-  private labelEls: HTMLElement[] = [];
+  private resolution = new THREE.Vector2(1440, 900);
   private overlay: HTMLElement;
-  private orbit = false;
-  private pan = false;
+  private canvas: HTMLCanvasElement;
+
+  // Dedicated overlay sub-layers so plane, dimension, relation, marquee, badge DOM never collide
+  private planeLayer: HTMLDivElement;
+  private dimLayer: HTMLDivElement;
+  private relLayer: HTMLDivElement;
+  private marqueeEl: HTMLDivElement;
+  private cursorBadgeEl: HTMLDivElement;
+  private handleCalloutEl: HTMLDivElement;
+
+  private labels: LabelSpec[] = [];
+  private dimLabelEls: HTMLDivElement[] = [];
+  private planeLabelEls: Map<string, HTMLDivElement> = new Map();
+  private relGlyphs: RelationGlyphSpec[] = [];
+  private relGlyphEls: HTMLDivElement[] = [];
+  private bodyCache: BuiltBody[] = [];
+  private lastBodyRev: number | null = null;
+  private planeEntries: PlaneEntry[] = [];
+  private axisEntries: AxisEntry[] = [];
+  private originGroup = new THREE.Group();
+
+  // Selection & hover visual meshes
+  private hoverFaceMesh: THREE.Mesh;
+  private selectedFaceMesh: THREE.Mesh;
+  private selectedVertices: THREE.Points;
+  private hoverVertex: THREE.Points;
+  private orbitPivotMesh: THREE.Mesh;
+  private sketchSelectedLines: LineSegments2;
+  private sketchHoverLines: LineSegments2;
+  private sketchHoverPts: THREE.Points;
+  private sketchSelectPts: THREE.Points;
+
+  // Section view & stencil cap
+  private sectionCfg: SectionViewConfig | null = null;
+  private sectionClipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+  private sectionCapMesh: THREE.Mesh;
+  private sectionFrameLines: THREE.LineSegments;
+  private sectionStencilGroup = new THREE.Group();
+
+  // Feature ghost preview & Instant3D handle
+  private activeHandle: FeatureHandleSpec | null = null;
+  private handleHitMesh: THREE.Mesh | null = null;
+  private handleVisualMat: THREE.MeshBasicMaterial | null = null;
+  private draggingHandle: { spec: FeatureHandleSpec; startVal: number; startPointer: { x: number; y: number } } | null = null;
+
+  // Background gradient scene
+  private bgScene = new THREE.Scene();
+  private bgCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  private bgMat: THREE.ShaderMaterial;
+
+  // Triad
+  private triadCanvas: HTMLCanvasElement | null = null;
+  private triadHitZones: { axis: "x" | "y" | "z" | "iso"; x: number; y: number; r: number }[] = [];
+  private triadHover: string | null = null;
+
+  // Interaction state
+  private navMode: "none" | "orbit" | "pan" | "zoom" | "roll" = "none";
+  private orbitPivot = new THREE.Vector3();
+  private boxDrag: { startX: number; startY: number; curX: number; curY: number; active: boolean; additive: boolean; zoomMode: boolean } | null = null;
+  private rmbDrag: { startX: number; startY: number; curX: number; curY: number; active: boolean; hit: ViewportPick | null } | null = null;
+  private dimDrag: { id: string; startX: number; startY: number; moved: boolean } | null = null;
+  private zoomToAreaMode = false;
   private lastX = 0;
   private lastY = 0;
   private moved = 0;
-  private animating = false;
-  private triadCanvas: HTMLCanvasElement | null = null;
+  private lastMMBDownAt = 0;
+  private lastMMBPos = { x: 0, y: 0 };
+  private trackpadPanUntil = 0;
+  private lastPointer = { x: 0, y: 0, clientX: 0, clientY: 0, world: null as Vec3 | null, sketch: null as Vec2 | null };
+  private lastHoverPick: ViewportPick | null = null;
+
+  // Selection state mirrored in viewport
+  private selectedItems: SelectionItem[] = [];
+  private selectedSketchIds: string[] = [];
+  private hoverSketchId: string | null = null;
+  private selectedPlaneKeys = new Set<string>();
+  private hoverPlaneKey: string | null = null;
+  private bodyAppearances = new Map<string, { color?: string; opacity?: number; visible?: boolean }>();
+
+  // Camera animation & view history
+  private anim: CameraAnim | null = null;
+  private viewName = "等轴测";
+  private viewHistory: CameraPose[] = [];
+  private activeSketchId: string | null = null;
+  private snapshotHooks: ((snap: SnapshotEx) => void)[] = [];
   private needsRender = true;
+  private silhouetteDirty = true;
+  private disposed = false;
 
-  constructor(
-    canvas: HTMLCanvasElement,
-    overlay: HTMLElement,
-    host: ViewportHost,
-  ) {
-    this.host = host;
+  constructor(canvas: HTMLCanvasElement, overlay: HTMLElement, host: ViewportHost) {
+    this.canvas = canvas;
     this.overlay = overlay;
-    this.camera = new THREE.PerspectiveCamera(38, 1, 0.1, 20000);
-    this.camera.up.set(0, 0, 1);
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.shadowMap.enabled = false;
+    this.host = host;
 
-    this.scene.background = new THREE.Color("#dde4ea");
-    this.scene.add(this.bodies, this.edges, this.sketchGroup, this.helpers, this.overlayGroup);
+    this.camera = new THREE.PerspectiveCamera(36, 1, 0.2, 50000);
+    this.camera.up.set(0, 1, 0);
 
-    const hemi = new THREE.HemisphereLight("#ffffff", "#7b838c", 2.1);
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, stencil: true, powerPreference: "high-performance" });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.autoClear = false;
+    this.renderer.localClippingEnabled = false;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    // Background vertical studio gradient quad
+    this.bgMat = new THREE.ShaderMaterial({
+      depthTest: false,
+      depthWrite: false,
+      uniforms: {
+        uTop: { value: new THREE.Color(SCENE_THEMES.studio.top) },
+        uBottom: { value: new THREE.Color(SCENE_THEMES.studio.bottom) },
+      },
+      vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+      fragmentShader: `uniform vec3 uTop; uniform vec3 uBottom; varying vec2 vUv; void main() { gl_FragColor = vec4(mix(uBottom, uTop, smoothstep(0.0, 1.0, vUv.y)), 1.0); }`,
+    });
+    this.bgScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.bgMat));
+
+    this.scene.add(
+      this.bodies,
+      this.edges,
+      this.sectionStencilGroup,
+      this.sectionGroup,
+      this.sketchGroup,
+      this.helpers,
+      this.previewGroup,
+      this.handleGroup,
+      this.overlayGroup,
+    );
+
+    // 3-point CAD studio lighting
+    const hemi = new THREE.HemisphereLight("#ffffff", "#74818e", 1.85);
     this.scene.add(hemi);
-    const key = new THREE.DirectionalLight("#ffffff", 1.9);
-    key.position.set(-1, -1.3, 1.6).multiplyScalar(100);
+    const key = new THREE.DirectionalLight("#ffffff", 1.75);
+    key.position.set(1.1, 1.6, 1.4).multiplyScalar(150);
     this.scene.add(key);
-    const fill = new THREE.DirectionalLight("#dfe9f5", 0.9);
-    fill.position.set(1.2, 0.9, 0.4).multiplyScalar(100);
+    const fill = new THREE.DirectionalLight("#dbe8f8", 0.95);
+    fill.position.set(-1.3, 0.6, 0.9).multiplyScalar(150);
     this.scene.add(fill);
+    const rim = new THREE.DirectionalLight("#eef4ff", 0.55);
+    rim.position.set(0.2, -1.0, -1.2).multiplyScalar(150);
+    this.scene.add(rim);
+
+    // Overlay DOM layers
+    this.planeLayer = this.makeOverlayLayer("vp-planes");
+    this.dimLayer = this.makeOverlayLayer("vp-dims");
+    this.relLayer = this.makeOverlayLayer("vp-rels");
+    this.marqueeEl = document.createElement("div");
+    this.marqueeEl.style.cssText = "position:absolute;display:none;pointer-events:none;box-sizing:border-box;z-index:8";
+    this.cursorBadgeEl = document.createElement("div");
+    this.cursorBadgeEl.style.cssText =
+      "position:absolute;display:none;pointer-events:none;z-index:10;background:#fffbe6;border:1px solid #d4a615;color:#2b2b2b;" +
+      "border-radius:3px;padding:1px 5px;font-size:10.5px;font-weight:600;box-shadow:0 1px 4px rgba(0,0,0,.18);white-space:nowrap;transform:translate(14px, 14px)";
+    this.handleCalloutEl = document.createElement("div");
+    this.handleCalloutEl.style.cssText =
+      "position:absolute;display:none;pointer-events:none;z-index:10;background:#1f74d1;color:#fff;border-radius:3px;" +
+      "padding:2px 6px;font-size:11px;font-weight:600;box-shadow:0 2px 6px rgba(0,0,0,.22);white-space:nowrap;transform:translate(12px,-50%)";
+    this.overlay.append(this.planeLayer, this.dimLayer, this.relLayer, this.marqueeEl, this.cursorBadgeEl, this.handleCalloutEl);
 
     this.grid = this.buildGrid(400, 10);
     this.helpers.add(this.grid);
     this.grid.visible = false;
 
-    this.highlight = new THREE.Mesh(
+    // Face highlight meshes (orange hover vs blue selection; `highlight` kept as alias to hoverFaceMesh)
+    this.hoverFaceMesh = new THREE.Mesh(
       new THREE.BufferGeometry(),
-      new THREE.MeshBasicMaterial({ color: "#2b7cff", transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthTest: false }),
+      new THREE.MeshBasicMaterial({
+        color: COLOR_HOVER, transparent: true, opacity: 0.34, side: THREE.DoubleSide,
+        depthTest: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+      }),
     );
-    this.highlight.renderOrder = 5;
-    this.highlight.visible = false;
-    this.scene.add(this.highlight);
+    this.hoverFaceMesh.renderOrder = 6;
+    this.hoverFaceMesh.visible = false;
+    this.highlight = this.hoverFaceMesh;
+    this.scene.add(this.hoverFaceMesh);
 
-    // Edge selection and hover, drawn over the shaded body as SolidWorks
-    // shows picked edges.
-    const edgeGeo = new THREE.BufferGeometry();
-    this.selectedEdges = new THREE.LineSegments(
-      edgeGeo,
-      new THREE.LineBasicMaterial({ color: "#2b7cff", depthTest: false, transparent: true, opacity: 0.95 }),
+    this.selectedFaceMesh = new THREE.Mesh(
+      new THREE.BufferGeometry(),
+      new THREE.MeshBasicMaterial({
+        color: COLOR_SELECT, transparent: true, opacity: 0.38, side: THREE.DoubleSide,
+        depthTest: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+      }),
     );
-    this.selectedEdges.renderOrder = 8;
+    this.selectedFaceMesh.renderOrder = 5;
+    this.selectedFaceMesh.visible = false;
+    this.scene.add(this.selectedFaceMesh);
+
+    // Thick edge highlight overlays
+    this.selectedEdges = new LineSegments2(
+      new LineSegmentsGeometry(),
+      new LineMaterial({ color: COLOR_SELECT, linewidth: 3, depthTest: false, transparent: true, opacity: 0.96, resolution: this.resolution }),
+    );
+    this.selectedEdges.renderOrder = 10;
     this.selectedEdges.frustumCulled = false;
+    this.selectedEdges.visible = false;
     this.scene.add(this.selectedEdges);
-    const hoverGeo = new THREE.BufferGeometry();
-    this.hoverEdge = new THREE.LineSegments(
-      hoverGeo,
-      new THREE.LineBasicMaterial({ color: "#ff8b1a", depthTest: false }),
+
+    this.hoverEdge = new LineSegments2(
+      new LineSegmentsGeometry(),
+      new LineMaterial({ color: COLOR_HOVER, linewidth: 3.5, depthTest: false, transparent: true, opacity: 0.98, resolution: this.resolution }),
     );
-    this.hoverEdge.renderOrder = 9;
+    this.hoverEdge.renderOrder = 11;
     this.hoverEdge.frustumCulled = false;
+    this.hoverEdge.visible = false;
     this.scene.add(this.hoverEdge);
 
-    this.buildPlanes();
+    // Vertex overlays
+    this.selectedVertices = new THREE.Points(
+      new THREE.BufferGeometry(),
+      new THREE.PointsMaterial({ color: COLOR_SELECT, size: 9, sizeAttenuation: false, depthTest: false }),
+    );
+    this.selectedVertices.renderOrder = 12;
+    this.selectedVertices.visible = false;
+    this.scene.add(this.selectedVertices);
+
+    this.hoverVertex = new THREE.Points(
+      new THREE.BufferGeometry(),
+      new THREE.PointsMaterial({ color: COLOR_HOVER, size: 10, sizeAttenuation: false, depthTest: false }),
+    );
+    this.hoverVertex.renderOrder = 13;
+    this.hoverVertex.visible = false;
+    this.scene.add(this.hoverVertex);
+
+    // Sketch entity selection & hover overlays
+    this.sketchSelectedLines = new LineSegments2(
+      new LineSegmentsGeometry(),
+      new LineMaterial({ color: COLOR_SKETCH_SELECT, linewidth: 3.2, depthTest: false, transparent: true, opacity: 0.98, resolution: this.resolution }),
+    );
+    this.sketchSelectedLines.renderOrder = 14;
+    this.sketchSelectedLines.frustumCulled = false;
+    this.sketchSelectedLines.visible = false;
+    this.scene.add(this.sketchSelectedLines);
+
+    this.sketchHoverLines = new LineSegments2(
+      new LineSegmentsGeometry(),
+      new LineMaterial({ color: COLOR_HOVER, linewidth: 3.4, depthTest: false, transparent: true, opacity: 0.98, resolution: this.resolution }),
+    );
+    this.sketchHoverLines.renderOrder = 15;
+    this.sketchHoverLines.frustumCulled = false;
+    this.sketchHoverLines.visible = false;
+    this.scene.add(this.sketchHoverLines);
+
+    this.sketchSelectPts = new THREE.Points(
+      new THREE.BufferGeometry(),
+      new THREE.PointsMaterial({ color: COLOR_SKETCH_SELECT, size: 9, sizeAttenuation: false, depthTest: false }),
+    );
+    this.sketchSelectPts.renderOrder = 16;
+    this.sketchSelectPts.visible = false;
+    this.scene.add(this.sketchSelectPts);
+
+    this.sketchHoverPts = new THREE.Points(
+      new THREE.BufferGeometry(),
+      new THREE.PointsMaterial({ color: COLOR_HOVER, size: 10, sizeAttenuation: false, depthTest: false }),
+    );
+    this.sketchHoverPts.renderOrder = 17;
+    this.sketchHoverPts.visible = false;
+    this.scene.add(this.sketchHoverPts);
+
+    // Transient orbit pivot marker
+    this.orbitPivotMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(2.2, 14, 10),
+      new THREE.MeshBasicMaterial({ color: "#d6328a", depthTest: false, transparent: true, opacity: 0.85 }),
+    );
+    this.orbitPivotMesh.renderOrder = 20;
+    this.orbitPivotMesh.visible = false;
+    this.scene.add(this.orbitPivotMesh);
+
+    // Section stencil cap plane + visual frame
+    this.sectionCapMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(4000, 4000),
+      new THREE.MeshStandardMaterial({
+        color: "#cfa95b", roughness: 0.65, metalness: 0.1,
+        stencilWrite: true, stencilRef: 0, stencilFunc: THREE.NotEqualStencilFunc,
+        stencilFail: THREE.ReplaceStencilOp, stencilZFail: THREE.ReplaceStencilOp, stencilZPass: THREE.ReplaceStencilOp,
+        side: THREE.DoubleSide,
+      }),
+    );
+    this.sectionCapMesh.renderOrder = 4;
+    this.sectionCapMesh.visible = false;
+    this.sectionGroup.add(this.sectionCapMesh);
+
+    const frameGeo = new THREE.EdgesGeometry(new THREE.PlaneGeometry(180, 180));
+    this.sectionFrameLines = new THREE.LineSegments(
+      frameGeo,
+      new THREE.LineBasicMaterial({ color: "#2b7cff", transparent: true, opacity: 0.75 }),
+    );
+    this.sectionFrameLines.visible = false;
+    this.sectionGroup.add(this.sectionFrameLines);
+
+    this.buildStandardPlanes();
     this.buildOrigin();
+    this.setStandardView("iso", false);
     this.attach(canvas);
     this.resize();
-    this.frame();
+    this.fit("all", false);
+
     new ResizeObserver(() => this.resize()).observe(canvas.parentElement!);
-    const loop = () => {
+    const loop = (now: number) => {
+      if (this.disposed) return;
       requestAnimationFrame(loop);
-      if (this.animating) this.step();
-      if (this.animating || this.needsRender) {
+      if (this.anim) this.stepAnim(now);
+      if (this.anim || this.needsRender) {
         this.updateCamera();
         this.render();
         this.drawTriad();
@@ -159,13 +734,123 @@ export class Viewport {
     requestAnimationFrame(loop);
   }
 
-  setTriadCanvas(canvas: HTMLCanvasElement) {
-    this.triadCanvas = canvas;
+  private makeOverlayLayer(cls: string): HTMLDivElement {
+    const el = document.createElement("div");
+    el.className = cls;
+    el.style.cssText = "position:absolute;inset:0;pointer-events:none;overflow:hidden";
+    return el;
   }
 
-  /** Asks for one more frame, for callers that change the scene directly. */
+  setTriadCanvas(canvas: HTMLCanvasElement) {
+    this.triadCanvas = canvas;
+    canvas.style.pointerEvents = "auto";
+    canvas.style.cursor = "pointer";
+    canvas.addEventListener("pointermove", (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const hit = this.hitTestTriad(e.clientX - rect.left, e.clientY - rect.top);
+      const next = hit?.axis ?? null;
+      if (next !== this.triadHover) {
+        this.triadHover = next;
+        canvas.title = next === "iso" ? "等轴测 (Ctrl+7)" : next ? `正视 ${next.toUpperCase()} 轴 (Shift 反向)` : "";
+        this.drawTriad();
+      }
+    });
+    canvas.addEventListener("pointerleave", () => {
+      if (this.triadHover !== null) {
+        this.triadHover = null;
+        this.drawTriad();
+      }
+    });
+    canvas.addEventListener("pointerdown", (e) => {
+      e.stopPropagation();
+      if (e.button !== 0) return;
+      const rect = canvas.getBoundingClientRect();
+      const hit = this.hitTestTriad(e.clientX - rect.left, e.clientY - rect.top);
+      if (!hit) return;
+      if (hit.axis === "iso") {
+        this.setStandardView("iso");
+        this.host.onTriadClick?.("iso", this.viewName);
+        return;
+      }
+      const flip = e.shiftKey;
+      const viewMap: Record<"x" | "y" | "z", [StandardView, StandardView]> = {
+        x: ["right", "left"],
+        y: ["top", "bottom"],
+        z: ["front", "back"],
+      };
+      const targetView = flip ? viewMap[hit.axis][1] : viewMap[hit.axis][0];
+      this.setStandardView(targetView);
+      const axisArg = flip ? (`-${hit.axis}` as "-x" | "-y" | "-z") : hit.axis;
+      this.host.onTriadClick?.(axisArg, this.viewName);
+    });
+    this.drawTriad();
+  }
+
   invalidate() {
     this.needsRender = true;
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.renderer.dispose();
+  }
+
+  getViewName(): string {
+    return this.viewName;
+  }
+
+  canPreviousView(): boolean {
+    return this.viewHistory.length > 0;
+  }
+
+  getLastPointer() {
+    return { ...this.lastPointer };
+  }
+
+  setSelectionFilter(filter: SelectionFilter) {
+    this.selectionFilter = filter;
+  }
+
+  setBoxSelectionEnabled(enabled: boolean) {
+    this.boxSelectionEnabled = enabled;
+  }
+
+  setZoomToAreaMode(active: boolean) {
+    this.zoomToAreaMode = active;
+    this.canvas.style.cursor = active ? "zoom-in" : "";
+  }
+
+  setScenePreset(preset: ScenePreset) {
+    this.scenePreset = preset;
+    const theme = SCENE_THEMES[resolveSceneThemeKey(preset)];
+    this.bgMat.uniforms.uTop!.value.set(theme.top);
+    this.bgMat.uniforms.uBottom!.value.set(theme.bottom);
+    this.applyStyle();
+    this.invalidate();
+  }
+
+  setVisibility(patch: Partial<ViewportVisibility>) {
+    if (patch.hiddenIds !== undefined) {
+      this.visibility.hiddenIds = new Set(patch.hiddenIds);
+    }
+    Object.assign(this.visibility, patch, {
+      hiddenIds: this.visibility.hiddenIds,
+    });
+    this.grid.visible = !!this.snap?.sketch && this.visibility.grid;
+    this.originGroup.visible = this.visibility.origin;
+    this.syncPlaneAndAxisVisibility();
+    if (this.snap) {
+      this.rebuildSketch(this.snap);
+    }
+    this.applyStyle();
+    this.invalidate();
+  }
+
+  setBodyAppearance(bodyId: string, app: { color?: string; opacity?: number; visible?: boolean } | null) {
+    if (!app) this.bodyAppearances.delete(bodyId);
+    else this.bodyAppearances.set(bodyId, app);
+    this.applyStyle();
+    this.invalidate();
   }
 
   private buildGrid(size: number, step: number): THREE.Group {
@@ -183,123 +868,710 @@ export class Viewport {
       geo.setAttribute("position", new THREE.Float32BufferAttribute(arr, 3));
       return new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity }));
     };
-    g.add(mk(minor, "#9fb0bf", 0.35), mk(major, "#8aa0b3", 0.55));
-    g.position.z = 0;
+    g.add(mk(minor, "#9fb0bf", 0.35), mk(major, "#7e95aa", 0.58));
     return g;
   }
 
-  private buildPlanes() {
-    const defs = [
-      { key: "Front", name: "前视基准面", normal: new THREE.Vector3(0, 0, 1) },
-      { key: "Top", name: "上视基准面", normal: new THREE.Vector3(0, 1, 0) },
-      { key: "Right", name: "右视基准面", normal: new THREE.Vector3(1, 0, 0) },
+  private buildStandardPlanes() {
+    // SolidWorks Y-up convention matching desktop/internal/cad/vec.go:
+    // Front = XY (+Z normal), Top = XZ (+Y normal), Right = YZ (+X normal)
+    const defs: { key: string; name: string; plane: Plane }[] = [
+      { key: "Front", name: "前视基准面", plane: { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 1, y: 0, z: 0 }, ydir: { x: 0, y: 1, z: 0 } } },
+      { key: "Top", name: "上视基准面", plane: { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 0, y: 0, z: 1 }, ydir: { x: 1, y: 0, z: 0 } } },
+      { key: "Right", name: "右视基准面", plane: { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 0, y: 1, z: 0 }, ydir: { x: 0, y: 0, z: 1 } } },
     ];
     for (const d of defs) {
-      const geo = new THREE.PlaneGeometry(150, 150);
-      const mat = new THREE.MeshBasicMaterial({
-        color: "#7fa9d6", transparent: true, opacity: 0.075, side: THREE.DoubleSide, depthWrite: false,
-      });
-      const mesh = new THREE.Mesh(geo, mat);
-      // PlaneGeometry faces +Z: rotate so its normal is d.normal.
-      mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), d.normal);
-      mesh.userData = { plane: d.key };
-      this.scene.add(mesh);
-      this.planes.push(mesh);
-      // outline
-      const edges = new THREE.LineSegments(
-        new THREE.EdgesGeometry(geo),
-        new THREE.LineBasicMaterial({ color: "#7fa9d6", transparent: true, opacity: 0.5 }),
-      );
-      edges.quaternion.copy(mesh.quaternion);
-      this.scene.add(edges);
-      this.planeLabels.push({ key: d.key, name: d.name, mesh });
+      const entry = this.createPlaneEntry(d.key, d.name, d.plane, 140, true);
+      this.planeEntries.push(entry);
+      this.planes.push(entry.mesh);
+      this.planeLabels.push({ key: d.key, name: d.name, mesh: entry.mesh });
+    }
+  }
+
+  private createPlaneEntry(key: string, name: string, plane: Plane, size: number, isStandard: boolean): PlaneEntry {
+    const geo = new THREE.PlaneGeometry(1, 1);
+    const mat = new THREE.MeshBasicMaterial({
+      color: "#6b9ed2", transparent: true, opacity: 0.06, side: THREE.DoubleSide, depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    const edges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(geo),
+      new THREE.LineBasicMaterial({ color: "#6b9ed2", transparent: true, opacity: 0.55 }),
+    );
+    const entry: PlaneEntry = { key, name, plane, mesh, outline: edges, size, isStandard };
+    this.positionPlaneEntry(entry, size);
+    mesh.userData = { plane: key, name };
+    this.helpers.add(mesh, edges);
+    return entry;
+  }
+
+  private positionPlaneEntry(entry: PlaneEntry, size: number) {
+    entry.size = size;
+    const xb = new THREE.Vector3(entry.plane.xdir.x, entry.plane.xdir.y, entry.plane.xdir.z).normalize();
+    const yb = new THREE.Vector3(entry.plane.ydir.x, entry.plane.ydir.y, entry.plane.ydir.z).normalize();
+    const nb = new THREE.Vector3().crossVectors(xb, yb).normalize();
+    const basis = new THREE.Matrix4().makeBasis(xb, yb, nb);
+    const q = new THREE.Quaternion().setFromRotationMatrix(basis);
+    const o = new THREE.Vector3(entry.plane.origin.x, entry.plane.origin.y, entry.plane.origin.z);
+    entry.mesh.quaternion.copy(q);
+    entry.mesh.position.copy(o);
+    entry.mesh.scale.set(size, size, 1);
+    entry.outline.quaternion.copy(q);
+    entry.outline.position.copy(o);
+    entry.outline.scale.set(size, size, 1);
+  }
+
+  private syncPlaneAndAxisVisibility() {
+    for (const p of this.planeEntries) {
+      const hidden = this.visibility.hiddenIds.has(p.key) || this.visibility.hiddenIds.has(`plane:${p.key}`);
+      const vis = !hidden && (p.isStandard ? this.visibility.planes : this.visibility.refPlanes) && !this.snap?.sketch;
+      p.mesh.visible = vis;
+      p.outline.visible = vis;
+      const isSel = this.selectedPlaneKeys.has(p.key);
+      const isHover = this.hoverPlaneKey === p.key;
+      const meshMat = p.mesh.material as THREE.MeshBasicMaterial;
+      const lineMat = p.outline.material as THREE.LineBasicMaterial;
+      if (isSel) {
+        meshMat.color.set(COLOR_SELECT);
+        meshMat.opacity = 0.16;
+        lineMat.color.set(COLOR_SELECT);
+        lineMat.opacity = 0.92;
+      } else if (isHover) {
+        meshMat.color.set(COLOR_HOVER);
+        meshMat.opacity = 0.14;
+        lineMat.color.set(COLOR_HOVER);
+        lineMat.opacity = 0.92;
+      } else {
+        meshMat.color.set("#6b9ed2");
+        meshMat.opacity = 0.06;
+        lineMat.color.set("#6b9ed2");
+        lineMat.opacity = 0.55;
+      }
+    }
+    for (const a of this.axisEntries) {
+      a.line.visible = this.visibility.axes && !this.visibility.hiddenIds.has(a.id);
     }
   }
 
   private buildOrigin() {
-    const len = 26;
+    const len = 24;
     const axes: { dir: THREE.Vector3; color: string }[] = [
       { dir: new THREE.Vector3(1, 0, 0), color: AXIS_COLORS.x },
       { dir: new THREE.Vector3(0, 1, 0), color: AXIS_COLORS.y },
       { dir: new THREE.Vector3(0, 0, 1), color: AXIS_COLORS.z },
     ];
     for (const a of axes) {
-      const pos: number[] = [0, 0, 0, a.dir.x * len, a.dir.y * len, a.dir.z * len];
       const geo = new THREE.BufferGeometry();
-      geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: a.color, transparent: true, opacity: 0.85 }));
-      this.helpers.add(line);
+      geo.setAttribute("position", new THREE.Float32BufferAttribute([0, 0, 0, a.dir.x * len, a.dir.y * len, a.dir.z * len], 3));
+      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: a.color, transparent: true, opacity: 0.88 }));
+      this.originGroup.add(line);
     }
-    const origin = new THREE.Mesh(
-      new THREE.SphereGeometry(1.1, 12, 10),
-      new THREE.MeshBasicMaterial({ color: "#3a3f45" }),
+    const dot = new THREE.Mesh(
+      new THREE.SphereGeometry(1.15, 14, 10),
+      new THREE.MeshBasicMaterial({ color: "#2d333b" }),
     );
-    this.helpers.add(origin);
+    this.originGroup.add(dot);
+    this.helpers.add(this.originGroup);
   }
 
   private attach(canvas: HTMLCanvasElement) {
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
     canvas.addEventListener("pointerdown", (e) => {
       canvas.setPointerCapture(e.pointerId);
+      const rect = canvas.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
       this.lastX = e.clientX;
       this.lastY = e.clientY;
       this.moved = 0;
       const ev = this.canvasEvent(e);
-      if (e.button === 1 || (e.button === 0 && e.altKey)) {
-        this.orbit = !e.shiftKey;
-        this.pan = e.shiftKey;
-        this.animating = this.orbit || this.pan;
-        return;
-      }
-      this.host.onCanvasDown(ev);
-    });
-    canvas.addEventListener("pointermove", (e) => {
-      const ev = this.canvasEvent(e);
-      if (this.orbit || this.pan) {
-        const dx = e.clientX - this.lastX;
-        const dy = e.clientY - this.lastY;
-        this.lastX = e.clientX;
-        this.lastY = e.clientY;
-        this.moved += Math.abs(dx) + Math.abs(dy);
-        if (this.orbit) {
-          this.az -= dx * 0.008;
-          this.el = clamp(this.el + dy * 0.008, -Math.PI / 2 + 0.05, Math.PI / 2 - 0.05);
-        } else {
-          const scale = this.distance * 0.0022;
-          const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 0, 1), this.camera.position.clone().sub(this.target)).normalize();
-          const up = new THREE.Vector3().crossVectors(this.camera.position.clone().sub(this.target).normalize(), right).normalize();
-          this.target.addScaledVector(right, -dx * scale).addScaledVector(up, -dy * scale);
+
+      // Middle mouse button OR Alt+LMB navigation
+      if (e.button === 1 || (e.button === 0 && e.altKey && !this.snap?.sketch)) {
+        if (e.button === 1) {
+          const now = performance.now();
+          if (now - this.lastMMBDownAt < 340 && Math.hypot(x - this.lastMMBPos.x, y - this.lastMMBPos.y) < 6) {
+            this.lastMMBDownAt = 0;
+            this.navMode = "none";
+            this.fit("all", true);
+            return;
+          }
+          this.lastMMBDownAt = now;
+          this.lastMMBPos = { x, y };
         }
-        this.needsRender = true;
+        this.anim = null;
+        if (e.ctrlKey || e.metaKey) {
+          this.navMode = "pan";
+        } else if (e.shiftKey) {
+          this.navMode = "zoom";
+        } else if (e.altKey && e.button === 1) {
+          this.navMode = "roll";
+        } else {
+          this.navMode = "orbit";
+          const hit = this.pickOrbitAnchor(x, y);
+          this.orbitPivot.copy(hit);
+          this.orbitPivotMesh.position.copy(this.orbitPivot);
+          this.orbitPivotMesh.scale.setScalar(Math.max(0.4, this.distance / 320));
+          this.orbitPivotMesh.visible = true;
+        }
+        this.invalidate();
         return;
       }
+
+      // Right mouse button: Mouse Gesture Wheel vs Context Menu
+      if (e.button === 2) {
+        const hit = this.pickAt(x, y);
+        this.rmbDrag = { startX: x, startY: y, curX: x, curY: y, active: false, hit };
+        return;
+      }
+
+      // Left mouse button
+      if (e.button === 0) {
+        // 1) Zoom-to-Area mode
+        if (this.zoomToAreaMode) {
+          this.boxDrag = { startX: x, startY: y, curX: x, curY: y, active: false, additive: false, zoomMode: true };
+          return;
+        }
+        // 2) Instant3D / Feature Drag Handle
+        if (this.activeHandle && this.hitTestFeatureHandle(x, y)) {
+          this.draggingHandle = {
+            spec: this.activeHandle,
+            startVal: this.activeHandle.value,
+            startPointer: { x, y },
+          };
+          this.updateHandleCallout(x, y, this.activeHandle);
+          return;
+        }
+        // 3) Forward to host/sketch controller; if in part mode or sketch select mode on empty space, allow marquee
+        this.host.onCanvasDown(ev);
+        if (this.boxSelectionEnabled && !this.snap?.sketch) {
+          this.boxDrag = {
+            startX: x, startY: y, curX: x, curY: y, active: false,
+            additive: ev.shift || ev.ctrl, zoomMode: false,
+          };
+        }
+      }
+    });
+
+    canvas.addEventListener("pointermove", (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const dx = e.clientX - this.lastX;
+      const dy = e.clientY - this.lastY;
+      this.lastX = e.clientX;
+      this.lastY = e.clientY;
+      this.moved += Math.abs(dx) + Math.abs(dy);
+
+      const ev = this.canvasEvent(e);
+      const worldPt = this.computeCursorWorld(x, y);
+      this.lastPointer = { x, y, clientX: e.clientX, clientY: e.clientY, world: worldPt, sketch: ev.sketch };
+      this.host.onCursor(ev.sketch, worldPt, ev);
+
+      if (this.navMode !== "none") {
+        this.applyNavDrag(dx, dy, x, y);
+        return;
+      }
+
+      if (this.rmbDrag) {
+        this.rmbDrag.curX = x;
+        this.rmbDrag.curY = y;
+        const d = Math.hypot(x - this.rmbDrag.startX, y - this.rmbDrag.startY);
+        if (!this.rmbDrag.active && d >= 14) {
+          this.rmbDrag.active = true;
+          this.host.onGestureDrag?.("start", this.rmbDrag.startX, this.rmbDrag.startY, x, y);
+        } else if (this.rmbDrag.active) {
+          this.host.onGestureDrag?.("move", this.rmbDrag.startX, this.rmbDrag.startY, x, y);
+        }
+        return;
+      }
+
+      if (this.draggingHandle) {
+        const nextVal = this.computeHandleDragValue(this.draggingHandle, x, y);
+        this.activeHandle = { ...this.draggingHandle.spec, value: nextVal };
+        this.buildHandleVisual(this.activeHandle);
+        this.updateHandleCallout(x, y, this.activeHandle);
+        this.host.onFeatureHandleDrag?.(this.activeHandle.id, nextVal, false);
+        this.invalidate();
+        return;
+      }
+
+      if (this.boxDrag) {
+        this.boxDrag.curX = x;
+        this.boxDrag.curY = y;
+        if (!this.boxDrag.active && Math.hypot(x - this.boxDrag.startX, y - this.boxDrag.startY) >= 5) {
+          this.boxDrag.active = true;
+        }
+        if (this.boxDrag.active) {
+          this.drawMarqueeRect(this.boxDrag.startX, this.boxDrag.startY, x, y, this.boxDrag.zoomMode);
+          return;
+        }
+      }
+
+      this.updateHover(x, y, ev);
       this.host.onCanvasMove(ev);
     });
+
     canvas.addEventListener("pointerup", (e) => {
-      if (this.orbit || this.pan) {
-        this.orbit = false;
-        this.pan = false;
-        this.animating = false;
-        this.needsRender = true;
+      try {
+        if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore if not captured
+      }
+      const rect = canvas.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const ev = this.canvasEvent(e);
+
+      if (this.navMode !== "none") {
+        this.navMode = "none";
+        this.orbitPivotMesh.visible = false;
+        this.syncViewNameFromCamera();
+        this.invalidate();
         return;
       }
-      this.host.onCanvasUp(this.canvasEvent(e));
+
+      if (this.rmbDrag) {
+        const drag = this.rmbDrag;
+        this.rmbDrag = null;
+        if (drag.active) {
+          this.host.onGestureDrag?.("end", drag.startX, drag.startY, x, y);
+          const gdx = x - drag.startX;
+          const gdy = y - drag.startY;
+          const dir: "up" | "down" | "left" | "right" =
+            Math.abs(gdx) >= Math.abs(gdy) ? (gdx >= 0 ? "right" : "left") : (gdy >= 0 ? "down" : "up");
+          this.host.onGestureDirection?.(dir);
+        } else {
+          this.host.onContextClick?.(drag.hit, e.clientX, e.clientY);
+        }
+        return;
+      }
+
+      if (this.draggingHandle) {
+        const finalVal = this.computeHandleDragValue(this.draggingHandle, x, y);
+        const id = this.draggingHandle.spec.id;
+        this.activeHandle = { ...this.draggingHandle.spec, value: finalVal };
+        this.draggingHandle = null;
+        this.handleCalloutEl.style.display = "none";
+        this.buildHandleVisual(this.activeHandle);
+        this.host.onFeatureHandleDrag?.(id, finalVal, true);
+        this.invalidate();
+        return;
+      }
+
+      if (this.boxDrag) {
+        const box = this.boxDrag;
+        this.boxDrag = null;
+        this.hideMarquee();
+        if (box.active) {
+          if (box.zoomMode) {
+            this.zoomToArea(box.startX, box.startY, x, y);
+            this.setZoomToAreaMode(false);
+            this.host.onZoomArea?.(null);
+            return;
+          }
+          const crossing = x < box.startX;
+          const items = this.collectBoxSelection(box.startX, box.startY, x, y, crossing);
+          if (items.length > 0 || !box.additive) {
+            this.applySelectionUpdate(items, box.additive);
+          }
+          this.host.onBoxSelect?.(items, crossing, box.additive);
+          return;
+        }
+      }
+
+      this.host.onCanvasUp(ev);
     });
-    canvas.addEventListener("pointerleave", () => this.host.onCursor(null));
+
+    canvas.addEventListener("pointerleave", () => {
+      this.host.onCursor(null, null);
+    });
+
     canvas.addEventListener(
       "wheel",
       (e) => {
         e.preventDefault();
-        const amount = Math.exp(e.deltaY * 0.0012);
-        this.distance = clamp(this.distance * amount, 4, 8000);
-        this.needsRender = true;
+        this.anim = null;
+        const rect = canvas.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+
+        // Normalize wheel units across pixels / lines / pages
+        const mult = e.deltaMode === 1 ? 18 : e.deltaMode === 2 ? 280 : 1;
+        const dx = e.deltaX * mult;
+        const dy = e.deltaY * mult;
+
+        // macOS WKWebView trackpad pinch sends wheel with ctrlKey === true
+        if (e.ctrlKey) {
+          const factor = Math.exp(clamp(dy, -120, 120) * 0.0085);
+          this.zoomToCursor(x, y, factor);
+          return;
+        }
+
+        // Trackpad two-finger swipe (has deltaX or Shift held) -> smooth pixel pan with 150ms latch
+        const now = performance.now();
+        if (e.deltaMode === 0 && Math.abs(dx) >= 0.8) {
+          this.trackpadPanUntil = now + 150;
+        }
+        if (e.shiftKey || now < this.trackpadPanUntil || Math.abs(dx) > 0.5) {
+          this.panByPixels(-dx, -dy);
+          return;
+        }
+
+        // Default SolidWorks mouse wheel -> zoom toward cursor
+        const factor = Math.exp(clamp(dy, -180, 180) * 0.0014);
+        this.zoomToCursor(x, y, factor);
       },
       { passive: false },
     );
   }
 
+  private applyNavDrag(dx: number, dy: number, x: number, y: number) {
+    if (this.navMode === "orbit") {
+      const s = 0.0065;
+      const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(this.quat);
+      const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(this.quat);
+      const yawSign = camUp.y >= -0.05 ? 1 : -1;
+      const qYaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -dx * s * yawSign);
+      const qPitch = new THREE.Quaternion().setFromAxisAngle(camRight, -dy * s);
+      const qStep = qYaw.multiply(qPitch).normalize();
+
+      const offset = this.target.clone().sub(this.orbitPivot).applyQuaternion(qStep);
+      this.target.copy(this.orbitPivot).add(offset);
+      this.quat.premultiply(qStep).normalize();
+      this.orbitPivotMesh.position.copy(this.orbitPivot);
+      this.silhouetteDirty = true;
+      this.invalidate();
+      return;
+    }
+
+    if (this.navMode === "pan") {
+      this.panByPixels(dx, dy);
+      return;
+    }
+
+    if (this.navMode === "zoom") {
+      const factor = Math.exp(dy * 0.008);
+      this.zoomToCursor(x, y, factor);
+      return;
+    }
+
+    if (this.navMode === "roll") {
+      const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.quat);
+      const qRoll = new THREE.Quaternion().setFromAxisAngle(fwd, dx * 0.007);
+      this.quat.premultiply(qRoll).normalize();
+      this.silhouetteDirty = true;
+      this.invalidate();
+    }
+  }
+
+  panByPixels(dx: number, dy: number) {
+    const h = Math.max(1, this.canvas.clientHeight);
+    const fovRad = THREE.MathUtils.degToRad(this.camera.fov);
+    const worldPerPx = (2 * this.distance * Math.tan(fovRad / 2)) / h;
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.quat);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.quat);
+    this.target.addScaledVector(right, -dx * worldPerPx).addScaledVector(up, dy * worldPerPx);
+    this.silhouetteDirty = true;
+    this.invalidate();
+  }
+
+  private zoomToCursor(x: number, y: number, factor: number) {
+    const oldDist = this.distance;
+    const newDist = clamp(oldDist * factor, 2, 20000);
+    const actualFactor = newDist / oldDist;
+    if (Math.abs(actualFactor - 1) < 1e-6) return;
+
+    this.updateCamera();
+    const w = Math.max(1, this.canvas.clientWidth);
+    const h = Math.max(1, this.canvas.clientHeight);
+    const ndc = new THREE.Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1);
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const ray = this.raycaster.ray;
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.quat);
+
+    // Anchor depth on sketch plane if active, else body/plane hit, else focal plane at target
+    let anchorWorld: THREE.Vector3 | null = null;
+    let tHit = 0;
+    if (this.sketchPlane) {
+      const pt = new THREE.Vector3();
+      if (ray.intersectPlane(this.sketchPlane, pt)) {
+        anchorWorld = pt;
+        tHit = pt.distanceTo(this.camera.position);
+      }
+    }
+    if (!anchorWorld) {
+      const pick = this.raycastSolidOrPlane(x, y);
+      if (pick) {
+        anchorWorld = new THREE.Vector3(pick.point.x, pick.point.y, pick.point.z);
+        tHit = pick.distance;
+      }
+    }
+    if (!anchorWorld) {
+      const focalPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(fwd.clone().negate(), this.target);
+      const pt = new THREE.Vector3();
+      if (ray.intersectPlane(focalPlane, pt)) {
+        anchorWorld = pt;
+        tHit = pt.distanceTo(this.camera.position);
+      }
+    }
+
+    if (anchorWorld && tHit > 0.1) {
+      const newCamPos = anchorWorld.clone().addScaledVector(ray.direction, -tHit * actualFactor);
+      this.distance = newDist;
+      this.target.copy(newCamPos).addScaledVector(fwd, newDist);
+    } else {
+      this.distance = newDist;
+    }
+
+    this.silhouetteDirty = true;
+    this.invalidate();
+  }
+
+  zoomToArea(x0: number, y0: number, x1: number, y1: number) {
+    const rw = Math.abs(x1 - x0);
+    const rh = Math.abs(y1 - y0);
+    if (rw < 8 || rh < 8) return;
+    const w = Math.max(1, this.canvas.clientWidth);
+    const h = Math.max(1, this.canvas.clientHeight);
+    const cx = (x0 + x1) / 2;
+    const cy = (y0 + y1) / 2;
+    this.pushViewHistory();
+    const scale = Math.max(rw / w, rh / h);
+    const fovRad = THREE.MathUtils.degToRad(this.camera.fov);
+    const worldPerPx = (2 * this.distance * Math.tan(fovRad / 2)) / h;
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.quat);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.quat);
+    const toTarget = this.target
+      .clone()
+      .addScaledVector(right, (cx - w / 2) * worldPerPx)
+      .addScaledVector(up, -(cy - h / 2) * worldPerPx);
+    const toDist = clamp(this.distance * scale, 2, 20000);
+    this.animateTo(toTarget, this.quat.clone(), toDist, this.viewName, 220);
+  }
+
+  beginBoxSelection(x: number, y: number, additive: boolean) {
+    if (!this.boxSelectionEnabled) return;
+    this.boxDrag = {
+      startX: x,
+      startY: y,
+      curX: x,
+      curY: y,
+      active: false,
+      additive,
+      zoomMode: false,
+    };
+  }
+
+  private pickOrbitAnchor(x: number, y: number): THREE.Vector3 {
+    const hit = this.raycastSolidOrPlane(x, y);
+    if (hit) return new THREE.Vector3(hit.point.x, hit.point.y, hit.point.z);
+    if (this.sketchPlane) {
+      const p = this.sketchPoint(x, y);
+      if (p && this.sketchBasis) {
+        return this.sketchBasis.origin.clone().addScaledVector(this.sketchBasis.x, p.x).addScaledVector(this.sketchBasis.y, p.y);
+      }
+    }
+    return this.target.clone();
+  }
+
+  private raycastSolidOrPlane(x: number, y: number): PickResult | null {
+    const p = this.pick(x, y);
+    if (p) return p;
+    const visPlanes = this.planeEntries.filter((e) => e.mesh.visible).map((e) => e.mesh);
+    if (visPlanes.length === 0) return null;
+    const ndc = this.toNDC(x, y);
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const hits = this.raycaster.intersectObjects(visPlanes, false);
+    if (!hits[0]) return null;
+    const h = hits[0];
+    return {
+      point: { x: h.point.x, y: h.point.y, z: h.point.z },
+      normal: { x: 0, y: 1, z: 0 },
+      bodyId: "",
+      distance: h.distance,
+    };
+  }
+
+  // ---- Marquee Overlay (Window L->R solid blue, Crossing R->L dashed green) ----
+
+  showBoxMarquee(x0: number, y0: number, x1: number, y1: number) {
+    this.drawMarqueeRect(x0, y0, x1, y1, false);
+  }
+
+  hideBoxMarquee() {
+    this.hideMarquee();
+  }
+
+  private drawMarqueeRect(x0: number, y0: number, x1: number, y1: number, zoomMode: boolean) {
+    const left = Math.min(x0, x1);
+    const top = Math.min(y0, y1);
+    const w = Math.abs(x1 - x0);
+    const h = Math.abs(y1 - y0);
+    const crossing = !zoomMode && x1 < x0;
+    if (this.host.onBoxMarquee) {
+      this.marqueeEl.style.display = "none";
+      this.host.onBoxMarquee({ x: left, y: top, w, h, crossing });
+      return;
+    }
+    this.marqueeEl.style.display = "block";
+    this.marqueeEl.style.left = `${left}px`;
+    this.marqueeEl.style.top = `${top}px`;
+    this.marqueeEl.style.width = `${w}px`;
+    this.marqueeEl.style.height = `${h}px`;
+    if (zoomMode) {
+      this.marqueeEl.style.border = "1.5px dashed #3d4854";
+      this.marqueeEl.style.background = "rgba(90, 110, 130, 0.10)";
+    } else if (crossing) {
+      this.marqueeEl.style.border = "1.5px dashed #2e9e4b";
+      this.marqueeEl.style.background = "rgba(46, 158, 75, 0.11)";
+    } else {
+      this.marqueeEl.style.border = "1.5px solid #2b7cff";
+      this.marqueeEl.style.background = "rgba(43, 124, 255, 0.11)";
+    }
+  }
+
+  private hideMarquee() {
+    this.marqueeEl.style.display = "none";
+    this.host.onBoxMarquee?.(null);
+    this.host.onZoomArea?.(null);
+  }
+
+  collectBoxSelection(x0: number, y0: number, x1: number, y1: number, crossing: boolean): SelectionItem[] {
+    const rect = { minX: Math.min(x0, x1), minY: Math.min(y0, y1), maxX: Math.max(x0, x1), maxY: Math.max(y0, y1) };
+    const out: SelectionItem[] = [];
+    const allow = (k: SelectionKind) =>
+      this.selectionFilter === "all" ||
+      (this.selectionFilter === "edge" && k === "edge") ||
+      (this.selectionFilter === "face" && k === "face") ||
+      (this.selectionFilter === "vertex" && k === "vertex") ||
+      (this.selectionFilter === "body" && k === "body") ||
+      (this.selectionFilter === "plane" && k === "plane") ||
+      (this.selectionFilter === "sketch" && (k === "sketchEntity" || k === "sketchPoint"));
+
+    // Sketch mode box select
+    if (this.snap?.sketch && allow("sketchEntity")) {
+      const sk = this.snap.sketch;
+      for (const e of entitiesOf(sk)) {
+        const pts = this.entityPoints(sk, e);
+        const screenPts = (e.kind === "point" ? e.pts : pts).map((p) => this.project(this.toWorld(sk, p)));
+        if (screenPts.length === 0) continue;
+        let hit = false;
+        if (crossing) {
+          for (let i = 0; i < screenPts.length; i++) {
+            const p = screenPts[i]!;
+            if (!p.behind && pointInRect2D(p, rect)) { hit = true; break; }
+            if (i + 1 < screenPts.length) {
+              const q = screenPts[i + 1]!;
+              if (!p.behind && !q.behind && segmentIntersectsRect2D(p, q, rect)) { hit = true; break; }
+            }
+          }
+        } else {
+          hit = screenPts.every((p) => !p.behind && pointInRect2D(p, rect));
+        }
+        if (hit) {
+          out.push({ kind: "sketchEntity", id: e.id, sketchId: sk.id, entityId: e.id });
+        }
+      }
+      return out;
+    }
+
+    // Part mode box select (edges or faces or vertices based on filter; default = edges in box)
+    const opaque = this.isOpaqueStyle();
+    for (const b of this.bodyCache) {
+      if (b.hidden || this.visibility.hiddenIds.has(b.id) || !b.mesh.visible) continue;
+      if (allow("edge") && (this.selectionFilter === "edge" || this.selectionFilter === "all")) {
+        for (let ei = 0; ei < b.edgeSegments.length; ei++) {
+          const edge = b.edgeSegments[ei]!;
+          const pa = this.project(new THREE.Vector3(edge.a.x, edge.a.y, edge.a.z));
+          const pb = this.project(new THREE.Vector3(edge.b.x, edge.b.y, edge.b.z));
+          if (pa.behind || pb.behind) continue;
+          const hit = crossing ? segmentIntersectsRect2D(pa, pb, rect) : (pointInRect2D(pa, rect) && pointInRect2D(pb, rect));
+          if (!hit) continue;
+          if (opaque) {
+            const mx = (pa.x + pb.x) / 2;
+            const my = (pa.y + pb.y) / 2;
+            const mid = new THREE.Vector3((edge.a.x + edge.b.x) / 2, (edge.a.y + edge.b.y) / 2, (edge.a.z + edge.b.z) / 2);
+            if (!this.isPointVisible(mx, my, mid)) continue;
+          }
+          out.push({
+            kind: "edge",
+            id: edge.topoId || `${b.id}:e${ei}`,
+            bodyId: b.id,
+            topoId: edge.topoId,
+            edgeRef: { a: edge.a, b: edge.b },
+          });
+        }
+      }
+      if (this.selectionFilter === "face") {
+        for (const fg of b.faceGroups) {
+          const pos = fg.positions;
+          let hit = !crossing && pos.length > 0;
+          for (let i = 0; i + 8 < pos.length; i += 9) {
+            const p0 = this.project(new THREE.Vector3(pos[i]!, pos[i + 1]!, pos[i + 2]!));
+            const p1 = this.project(new THREE.Vector3(pos[i + 3]!, pos[i + 4]!, pos[i + 5]!));
+            const p2 = this.project(new THREE.Vector3(pos[i + 6]!, pos[i + 7]!, pos[i + 8]!));
+            if (p0.behind || p1.behind || p2.behind) { if (!crossing) { hit = false; break; } continue; }
+            if (crossing) {
+              if (triIntersectsRect2D(p0, p1, p2, rect)) { hit = true; break; }
+            } else {
+              if (!pointInRect2D(p0, rect) || !pointInRect2D(p1, rect) || !pointInRect2D(p2, rect)) { hit = false; break; }
+            }
+          }
+          if (hit) {
+            out.push({
+              kind: "face",
+              id: fg.topoId || `${b.id}:f${fg.faceId}`,
+              bodyId: b.id,
+              faceId: fg.faceId,
+              topoId: fg.topoId,
+              point: { x: fg.center.x, y: fg.center.y, z: fg.center.z },
+              normal: { x: fg.normal.x, y: fg.normal.y, z: fg.normal.z },
+              faceRef: {
+                point: { x: fg.center.x, y: fg.center.y, z: fg.center.z },
+                normal: { x: fg.normal.x, y: fg.normal.y, z: fg.normal.z },
+              },
+            });
+          }
+        }
+      }
+      if (this.selectionFilter === "vertex") {
+        for (let vi = 0; vi < b.vertices.length; vi++) {
+          const v = b.vertices[vi]!;
+          const pv = this.project(new THREE.Vector3(v.x, v.y, v.z));
+          if (pv.behind || !pointInRect2D(pv, rect)) continue;
+          if (opaque && !this.isPointVisible(pv.x, pv.y, new THREE.Vector3(v.x, v.y, v.z))) continue;
+          out.push({ kind: "vertex", id: `${b.id}:v${vi}`, bodyId: b.id, point: v });
+        }
+      }
+    }
+    return out;
+  }
+
+  private applySelectionUpdate(items: SelectionItem[], additive: boolean) {
+    if (additive) {
+      const merged = [...this.selectedItems];
+      for (const item of items) {
+        if (!merged.some((m) => m.id === item.id && m.kind === item.kind)) merged.push(item);
+      }
+      this.setSelection(merged);
+    } else {
+      this.setSelection(items);
+    }
+    this.host.onSelectionChange?.(this.selectedItems);
+  }
+
+  // ---- Coordinate & Picking Helpers ----
+
+  private toNDC(x: number, y: number): THREE.Vector2 {
+    const w = Math.max(1, this.canvas.clientWidth);
+    const h = Math.max(1, this.canvas.clientHeight);
+    return new THREE.Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1);
+  }
+
   private canvasEvent(e: PointerEvent): CanvasEvent {
-    const rect = this.renderer.domElement.getBoundingClientRect();
+    const rect = this.canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
     return {
@@ -314,183 +1586,1116 @@ export class Viewport {
     };
   }
 
-  /** Projects the pointer onto the active sketch plane, when it faces the
-   *  camera; otherwise the pointer is only useful in model space. */
+  private computeCursorWorld(x: number, y: number): Vec3 | null {
+    if (this.sketchBasis && this.sketchPlane) {
+      const p = this.sketchPoint(x, y);
+      if (p) {
+        const w = this.sketchBasis.origin.clone().addScaledVector(this.sketchBasis.x, p.x).addScaledVector(this.sketchBasis.y, p.y);
+        return { x: w.x, y: w.y, z: w.z };
+      }
+    }
+    const hit = this.pick(x, y);
+    if (hit) return hit.point;
+    const ndc = this.toNDC(x, y);
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(new THREE.Vector3(0, 0, -1).applyQuaternion(this.quat).negate(), this.target);
+    const out = new THREE.Vector3();
+    if (this.raycaster.ray.intersectPlane(plane, out)) return { x: out.x, y: out.y, z: out.z };
+    return null;
+  }
+
   sketchPoint(x: number, y: number): Vec2 | null {
     if (!this.sketchPlane || !this.sketchBasis) return null;
-    const ndc = new THREE.Vector2((x / this.renderer.domElement.clientWidth) * 2 - 1, -(y / this.renderer.domElement.clientHeight) * 2 + 1);
+    this.updateCamera();
+    const ndc = this.toNDC(x, y);
     this.raycaster.setFromCamera(ndc, this.camera);
     const hit = new THREE.Vector3();
     if (!this.raycaster.ray.intersectPlane(this.sketchPlane, hit)) return null;
-    const d = hit.clone().sub(this.sketchBasis.origin);
+    const d = hit.sub(this.sketchBasis.origin);
     return { x: d.dot(this.sketchBasis.x), y: d.dot(this.sketchBasis.y) };
   }
 
-  /** Picks a model edge in screen space: every rendered edge segment is
-   *  projected and the nearest one within tol pixels wins. Screen-space
-   *  picking keeps the hit area constant at any zoom. */
-  pickEdge(x: number, y: number, tol = 10): EdgeRef | null {
-    if (!this.snap) return null;
-    let best: { a: Vec3; b: Vec3; d: number } | null = null;
-    for (const body of this.snap.bodies) {
-      for (let i = 0; i + 5 < body.edges.length; i += 6) {
-        const a = { x: body.edges[i]!, y: body.edges[i + 1]!, z: body.edges[i + 2]! };
-        const b = { x: body.edges[i + 3]!, y: body.edges[i + 4]!, z: body.edges[i + 5]! };
-        const pa = this.project(new THREE.Vector3(a.x, a.y, a.z));
-        const pb = this.project(new THREE.Vector3(b.x, b.y, b.z));
+  private isOpaqueStyle(): boolean {
+    return this.style === "shadedEdges" || this.style === "shaded" || this.style === "hlv";
+  }
+
+  private isPointVisible(sx: number, sy: number, worldPos: THREE.Vector3): boolean {
+    const camDist = this.camera.position.distanceTo(worldPos);
+    const ndc = this.toNDC(sx, sy);
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const hits = this.raycaster.intersectObjects(this.bodies.children, false);
+    if (hits.length === 0) return true;
+    const first = hits[0]!;
+    const tol = Math.max(0.6, this.distance * 0.004);
+    return camDist <= first.distance + tol;
+  }
+
+  pickEdge(x: number, y: number, tol = 9): EdgeRef | null {
+    const hit = this.pickEdgeDetailed(x, y, tol);
+    return hit ? hit.edgeRef : null;
+  }
+
+  private pickEdgeDetailed(x: number, y: number, tol = 9): { edgeRef: EdgeRef; bodyId: string; id: string; topoId?: string; point: Vec3; distance: number } | null {
+    if (this.bodyCache.length === 0) return null;
+    const opaque = this.isOpaqueStyle();
+    let best: { edgeRef: EdgeRef; bodyId: string; id: string; topoId?: string; point: Vec3; distance: number; d: number } | null = null;
+    for (const b of this.bodyCache) {
+      if (b.hidden || this.visibility.hiddenIds.has(b.id) || !b.mesh.visible && this.style !== "wire") continue;
+      for (let i = 0; i < b.edgeSegments.length; i++) {
+        const seg = b.edgeSegments[i]!;
+        const va = new THREE.Vector3(seg.a.x, seg.a.y, seg.a.z);
+        const vb = new THREE.Vector3(seg.b.x, seg.b.y, seg.b.z);
+        const pa = this.project(va);
+        const pb = this.project(vb);
         if (pa.behind && pb.behind) continue;
-        const d = segDist2D({ x, y }, pa, pb);
-        if (d < tol && (!best || d < best.d)) best = { a, b, d };
-      }
-    }
-    return best ? { a: best.a, b: best.b } : null;
-  }
-
-  /** Draws the picked edges blue and the hovered one orange, over the body. */
-  setEdgeOverlay(selected: EdgeRef[], hover: EdgeRef | null) {
-    const build = (list: EdgeRef[]) => {
-      const arr: number[] = [];
-      for (const e of list) {
-        arr.push(e.a.x, e.a.y, e.a.z, e.b.x, e.b.y, e.b.z);
-      }
-      const g = new THREE.BufferGeometry();
-      g.setAttribute("position", new THREE.Float32BufferAttribute(arr, 3));
-      return g;
-    };
-    this.selectedEdges.geometry.dispose();
-    this.selectedEdges.geometry = build(selected);
-    this.selectedEdges.visible = selected.length > 0;
-    this.hoverEdge.geometry.dispose();
-    this.hoverEdge.geometry = build(hover ? [hover] : []);
-    this.hoverEdge.visible = !!hover;
-    this.invalidate();
-  }
-
-  /** Ray-casts the current pointer against the bodies. */
-  pick(x: number, y: number): PickResult | null {
-    const ndc = new THREE.Vector2((x / this.renderer.domElement.clientWidth) * 2 - 1, -(y / this.renderer.domElement.clientHeight) * 2 + 1);
-    this.raycaster.setFromCamera(ndc, this.camera);
-    const hits = this.raycaster.intersectObjects(this.bodies.children, false);
-    if (hits.length === 0) return null;
-    const h = hits[0];
-    if (!h || !h.face) return null;
-    const n = h.face.normal.clone();
-    n.transformDirection(h.object.matrixWorld);
-    return {
-      point: { x: h.point.x, y: h.point.y, z: h.point.z },
-      normal: { x: n.x, y: n.y, z: n.z },
-      bodyId: h.object.userData.bodyId ?? "",
-      distance: h.distance,
-    };
-  }
-
-  /** Highlights the triangle the pointer is over, as SolidWorks highlights a
-   *  face before selecting it. */
-  highlightFace(x: number, y: number) {
-    const ndc = new THREE.Vector2((x / this.renderer.domElement.clientWidth) * 2 - 1, -(y / this.renderer.domElement.clientHeight) * 2 + 1);
-    this.raycaster.setFromCamera(ndc, this.camera);
-    const hits = this.raycaster.intersectObjects(this.bodies.children, false);
-    if (hits.length === 0) {
-      this.highlight.visible = false;
-      this.needsRender = true;
-      return;
-    }
-    const h = hits[0];
-    if (!h) return;
-    const geo = (h.object as THREE.Mesh).geometry as THREE.BufferGeometry;
-    const pos = geo.getAttribute("position");
-    if (!h.face || !pos) return;
-    const idx = h.face;
-    const arr = [idx.a, idx.b, idx.c].map((i) => [pos.getX(i), pos.getY(i), pos.getZ(i)]).flat();
-    this.highlight.geometry.dispose();
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.Float32BufferAttribute(arr, 3));
-    this.highlight.geometry = g;
-    this.highlight.visible = true;
-    this.needsRender = true;
-  }
-
-  setSnapshot(snap: Snapshot) {
-    this.snap = snap;
-    this.rebuildBodies(snap);
-    this.rebuildSketch(snap);
-    this.needsRender = true;
-  }
-
-  private rebuildBodies(snap: Snapshot) {
-    for (const child of [...this.bodies.children, ...this.edges.children]) {
-      const m = child as THREE.Mesh;
-      m.geometry?.dispose();
-    }
-    this.bodies.clear();
-    this.edges.clear();
-    const mat = new THREE.MeshStandardMaterial({
-      color: "#c2cdd6", metalness: 0.28, roughness: 0.52, flatShading: true, side: THREE.DoubleSide,
-    });
-    for (const b of snap.bodies) {
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute("position", new THREE.Float32BufferAttribute(b.positions, 3));
-      geo.setAttribute("normal", new THREE.Float32BufferAttribute(b.normals, 3));
-      geo.computeBoundingSphere();
-      const mesh = new THREE.Mesh(geo, mat.clone());
-      mesh.userData.bodyId = b.id;
-      this.bodies.add(mesh);
-      if (b.edges.length > 0) {
-        const eg = new THREE.BufferGeometry();
-        eg.setAttribute("position", new THREE.Float32BufferAttribute(b.edges, 3));
-        const lines = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: "#3b444d", transparent: true, opacity: 0.9 }));
-        lines.renderOrder = 2;
-        this.edges.add(lines);
-      }
-    }
-    this.applyStyle();
-  }
-
-  private rebuildSketch(snap: Snapshot) {
-    for (const child of [...this.sketchGroup.children]) {
-      (child as THREE.Line).geometry?.dispose();
-    }
-    this.sketchGroup.clear();
-    const sketches: SketchView[] = [];
-    if (snap.sketch) sketches.push(snap.sketch);
-    // Other sketches stay visible as dim references, as SolidWorks shows
-    // unconsumed sketches.
-    for (const s of snap.sketches) {
-      if (!snap.sketch || s.id !== snap.sketch.id) sketches.push(s);
-    }
-    for (const s of sketches) {
-      const editing = snap.sketch?.id === s.id;
-      for (const e of entitiesOf(s)) {
-        const pts = this.entityPoints(s, e);
-        if (pts.length < 2) continue;
-        const arr = pts.flatMap((p) => {
-          const w = this.toWorld(s, p);
-          return [w.x, w.y, w.z];
-        });
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute("position", new THREE.Float32BufferAttribute(arr, 3));
-        const color = e.construction ? "#8b98a6" : editing ? "#1c2833" : "#7d8a96";
-        const line = new THREE.Line(
-          geo,
-          new THREE.LineBasicMaterial({ color, transparent: !editing, opacity: editing ? 1 : 0.55, linewidth: 2 }),
-        );
-        line.userData = { entityId: e.id, sketchId: s.id };
-        this.sketchGroup.add(line);
-        if (editing) {
-          const pg = new THREE.BufferGeometry();
-          const parr = e.pts.flatMap((p) => {
-            const w = this.toWorld(s, p);
-            return [w.x, w.y, w.z];
-          });
-          pg.setAttribute("position", new THREE.Float32BufferAttribute(parr, 3));
-          const points = new THREE.Points(pg, new THREE.PointsMaterial({ color: "#0d6ac2", size: 6, sizeAttenuation: false }));
-          this.sketchGroup.add(points);
+        const res = segClosest2D({ x, y }, pa, pb);
+        if (res.d >= tol) continue;
+        const pt3 = va.clone().lerp(vb, res.t);
+        if (opaque && !this.isPointVisible(res.cx, res.cy, pt3)) continue;
+        if (!best || res.d < best.d) {
+          best = {
+            edgeRef: { a: seg.a, b: seg.b },
+            bodyId: b.id,
+            id: seg.topoId || `${b.id}:e${i}`,
+            topoId: seg.topoId,
+            point: { x: pt3.x, y: pt3.y, z: pt3.z },
+            distance: this.camera.position.distanceTo(pt3),
+            d: res.d,
+          };
         }
       }
     }
+    return best;
   }
 
-  private entityPoints(s: SketchView, e: Entity): Vec2[] {
+  private pickVertexDetailed(x: number, y: number, tol = 9): { bodyId: string; id: string; point: Vec3; distance: number } | null {
+    const opaque = this.isOpaqueStyle();
+    let best: { bodyId: string; id: string; point: Vec3; distance: number; d: number } | null = null;
+    for (const b of this.bodyCache) {
+      if (b.hidden || this.visibility.hiddenIds.has(b.id)) continue;
+      for (let i = 0; i < b.vertices.length; i++) {
+        const v = b.vertices[i]!;
+        const w = new THREE.Vector3(v.x, v.y, v.z);
+        const p = this.project(w);
+        if (p.behind) continue;
+        const d = Math.hypot(p.x - x, p.y - y);
+        if (d >= tol) continue;
+        if (opaque && !this.isPointVisible(p.x, p.y, w)) continue;
+        if (!best || d < best.d) {
+          best = { bodyId: b.id, id: `${b.id}:v${i}`, point: v, distance: this.camera.position.distanceTo(w), d };
+        }
+      }
+    }
+    return best;
+  }
+
+  pick(x: number, y: number): PickResult | null {
+    const ndc = this.toNDC(x, y);
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const meshes = this.bodyCache.filter((b) => !b.hidden && !this.visibility.hiddenIds.has(b.id) && b.mesh.visible).map((b) => b.mesh);
+    if (meshes.length === 0) return null;
+    const hits = this.raycaster.intersectObjects(meshes, false);
+    const h = hits[0];
+    if (!h || !h.face) return null;
+    const body = this.bodyCache.find((b) => b.mesh === h.object);
+    const triIdx = h.faceIndex ?? -1;
+    const faceId = body && triIdx >= 0 ? body.triToFace[triIdx] : undefined;
+    const fg = body && faceId !== undefined ? body.faceGroups[faceId] : undefined;
+    const n = fg ? fg.normal.clone() : h.face.normal.clone().transformDirection(h.object.matrixWorld);
+    return {
+      point: { x: h.point.x, y: h.point.y, z: h.point.z },
+      normal: { x: n.x, y: n.y, z: n.z },
+      bodyId: body?.id ?? (h.object.userData.bodyId ?? ""),
+      distance: h.distance,
+      faceId,
+      topoId: fg?.topoId,
+    };
+  }
+
+  pickAt(x: number, y: number, filter: SelectionFilter = this.selectionFilter): ViewportPick | null {
+    const makeNone = (): ViewportPick | null => null;
+    const allow = (k: SelectionKind) =>
+      filter === "all" ||
+      (filter === "face" && k === "face") ||
+      (filter === "edge" && k === "edge") ||
+      (filter === "vertex" && k === "vertex") ||
+      (filter === "body" && k === "body") ||
+      (filter === "plane" && k === "plane");
+
+    if (allow("vertex")) {
+      const v = this.pickVertexDetailed(x, y, filter === "vertex" ? 11 : 7);
+      if (v) {
+        return {
+          kind: "vertex", id: v.id, point: v.point, normal: { x: 0, y: 1, z: 0 },
+          bodyId: v.bodyId, vertex: v.point, distance: v.distance, screenX: x, screenY: y,
+        };
+      }
+    }
+    if (allow("edge")) {
+      const e = this.pickEdgeDetailed(x, y, filter === "edge" ? 11 : 8);
+      if (e) {
+        return {
+          kind: "edge", id: e.id, point: e.point, normal: { x: 0, y: 1, z: 0 },
+          bodyId: e.bodyId, topoId: e.topoId, edgeRef: e.edgeRef, distance: e.distance, screenX: x, screenY: y,
+        };
+      }
+    }
+    if (allow("plane")) {
+      const borderHit = this.pickPlaneBorder(x, y, 8);
+      if (borderHit) return borderHit;
+    }
+    if (allow("face") || allow("body")) {
+      const f = this.pick(x, y);
+      if (f) {
+        return {
+          kind: filter === "body" ? "body" : "face",
+          id: f.topoId || (f.faceId !== undefined ? `${f.bodyId}:f${f.faceId}` : f.bodyId),
+          point: f.point,
+          normal: f.normal,
+          bodyId: f.bodyId,
+          faceId: f.faceId,
+          topoId: f.topoId,
+          faceRef: { point: f.point, normal: f.normal },
+          distance: f.distance,
+          screenX: x,
+          screenY: y,
+        };
+      }
+    }
+    if (allow("plane")) {
+      const visPlanes = this.planeEntries.filter((p) => p.mesh.visible).map((p) => p.mesh);
+      if (visPlanes.length > 0) {
+        const ndc = this.toNDC(x, y);
+        this.raycaster.setFromCamera(ndc, this.camera);
+        const hits = this.raycaster.intersectObjects(visPlanes, false);
+        if (hits[0]) {
+          const entry = this.planeEntries.find((p) => p.mesh === hits[0]!.object);
+          if (entry) {
+            const p = entry.plane;
+            const n = new THREE.Vector3(p.xdir.x, p.xdir.y, p.xdir.z).cross(new THREE.Vector3(p.ydir.x, p.ydir.y, p.ydir.z)).normalize();
+            return {
+              kind: "plane", id: entry.key, planeKey: entry.key, plane: entry.plane,
+              point: { x: hits[0]!.point.x, y: hits[0]!.point.y, z: hits[0]!.point.z },
+              normal: { x: n.x, y: n.y, z: n.z },
+              bodyId: "", distance: hits[0]!.distance, screenX: x, screenY: y,
+            };
+          }
+        }
+      }
+    }
+    return makeNone();
+  }
+
+  private pickPlaneBorder(x: number, y: number, tol = 8): ViewportPick | null {
+    for (const entry of this.planeEntries) {
+      if (!entry.mesh.visible) continue;
+      const half = entry.size * 0.5;
+      const corners = [
+        new THREE.Vector3(-half, -half, 0),
+        new THREE.Vector3(half, -half, 0),
+        new THREE.Vector3(half, half, 0),
+        new THREE.Vector3(-half, half, 0),
+      ].map((c) => c.applyQuaternion(entry.mesh.quaternion).add(entry.mesh.position));
+      for (let i = 0; i < 4; i++) {
+        const w0 = corners[i]!;
+        const w1 = corners[(i + 1) % 4]!;
+        const p0 = this.project(w0);
+        const p1 = this.project(w1);
+        if (p0.behind && p1.behind) continue;
+        const res = segClosest2D({ x, y }, p0, p1);
+        if (res.d < tol) {
+          const hit3 = w0.clone().lerp(w1, res.t);
+          const p = entry.plane;
+          const n = new THREE.Vector3(p.xdir.x, p.xdir.y, p.xdir.z).cross(new THREE.Vector3(p.ydir.x, p.ydir.y, p.ydir.z)).normalize();
+          return {
+            kind: "plane",
+            id: entry.key,
+            planeKey: entry.key,
+            plane: entry.plane,
+            point: { x: hit3.x, y: hit3.y, z: hit3.z },
+            normal: { x: n.x, y: n.y, z: n.z },
+            bodyId: "",
+            distance: this.camera.position.distanceTo(hit3),
+            screenX: x,
+            screenY: y,
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  private updateHover(x: number, y: number, _ev: CanvasEvent) {
+    if (this.snap?.sketch) {
+      if (this.hoverFaceMesh.visible) { this.hoverFaceMesh.visible = false; this.invalidate(); }
+      if (this.hoverEdge.visible) { this.hoverEdge.visible = false; this.invalidate(); }
+      if (this.hoverVertex.visible) { this.hoverVertex.visible = false; this.invalidate(); }
+      return;
+    }
+
+    // Handle hover cursor
+    if (this.activeHandle && this.hitTestFeatureHandle(x, y)) {
+      this.canvas.style.cursor = "ns-resize";
+      if (this.handleVisualMat) this.handleVisualMat.color.set("#ff9f2e");
+      return;
+    }
+    if (!this.zoomToAreaMode && this.canvas.style.cursor !== "") {
+      this.canvas.style.cursor = "";
+    }
+    if (this.handleVisualMat) this.handleVisualMat.color.set("#1f74d1");
+
+    const hit = this.pickAt(x, y);
+    this.lastHoverPick = hit;
+    this.host.onHoverChange?.(hit);
+
+    this.hoverFaceMesh.visible = false;
+    this.hoverEdge.visible = false;
+    this.hoverVertex.visible = false;
+    let nextHoverPlane: string | null = null;
+
+    if (hit) {
+      if (hit.kind === "vertex" && hit.vertex) {
+        this.hoverVertex.geometry.setAttribute("position", new THREE.Float32BufferAttribute([hit.vertex.x, hit.vertex.y, hit.vertex.z], 3));
+        this.hoverVertex.visible = true;
+      } else if (hit.kind === "edge" && hit.edgeRef) {
+        this.setLineOverlay(this.hoverEdge, [hit.edgeRef]);
+      } else if (hit.kind === "face" && hit.faceId !== undefined) {
+        const body = this.bodyCache.find((b) => b.id === hit.bodyId);
+        const fg = body?.faceGroups[hit.faceId];
+        if (fg) this.setFaceHighlight(this.hoverFaceMesh, fg.positions);
+      } else if (hit.kind === "plane" && hit.planeKey) {
+        nextHoverPlane = hit.planeKey;
+      }
+    }
+    if (nextHoverPlane !== this.hoverPlaneKey) {
+      this.hoverPlaneKey = nextHoverPlane;
+      this.syncPlaneAndAxisVisibility();
+    }
+    this.invalidate();
+  }
+
+  /** Backward-compatible single-call logical face hover highlight. */
+  highlightFace(x: number, y: number) {
+    const hit = this.pick(x, y);
+    if (!hit) {
+      this.hoverFaceMesh.visible = false;
+      this.invalidate();
+      return;
+    }
+    const body = this.bodyCache.find((b) => b.id === hit.bodyId);
+    const fg = body && hit.faceId !== undefined ? body.faceGroups[hit.faceId] : undefined;
+    if (fg) {
+      this.setFaceHighlight(this.hoverFaceMesh, fg.positions);
+    } else {
+      this.hoverFaceMesh.visible = false;
+    }
+    this.invalidate();
+  }
+
+  private setFaceHighlight(targetMesh: THREE.Mesh, positions: Float32Array) {
+    if (positions.length < 9) {
+      targetMesh.visible = false;
+      return;
+    }
+    targetMesh.geometry.dispose();
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    targetMesh.geometry = g;
+    targetMesh.visible = true;
+  }
+
+  private setLineOverlay(target: LineSegments2, edges: EdgeRef[]) {
+    if (edges.length === 0) {
+      target.visible = false;
+      return;
+    }
+    const arr: number[] = [];
+    for (const e of edges) arr.push(e.a.x, e.a.y, e.a.z, e.b.x, e.b.y, e.b.z);
+    target.geometry.dispose();
+    const g = new LineSegmentsGeometry();
+    g.setPositions(arr);
+    target.geometry = g;
+    target.visible = true;
+  }
+
+  setEdgeOverlay(selected: EdgeRef[], hover: EdgeRef | null) {
+    this.setLineOverlay(this.selectedEdges, selected);
+    this.setLineOverlay(this.hoverEdge, hover ? [hover] : []);
+    this.invalidate();
+  }
+
+  setSelection(items: SelectionItem[]) {
+    this.selectedItems = [...items];
+    const edges: EdgeRef[] = [];
+    const facePositions: number[] = [];
+    const verts: number[] = [];
+    const planeKeys = new Set<string>();
+    const sketchIds: string[] = [];
+
+    for (const item of items) {
+      if (item.kind === "edge" && item.edgeRef) edges.push(item.edgeRef);
+      else if (item.kind === "vertex" && item.point) verts.push(item.point.x, item.point.y, item.point.z);
+      else if (item.kind === "face") {
+        const body = this.bodyCache.find((b) => b.id === item.bodyId);
+        let fg = body && item.faceId !== undefined ? body.faceGroups[item.faceId] : undefined;
+        if (!fg && body && item.faceRef) {
+          fg = this.findMatchingFaceGroup(body, item.faceRef);
+        }
+        if (fg) {
+          for (let i = 0; i < fg.positions.length; i++) facePositions.push(fg.positions[i]!);
+        }
+      } else if (item.kind === "plane" && item.planeKey) {
+        planeKeys.add(item.planeKey);
+      } else if (item.kind === "sketchEntity" && item.entityId) {
+        sketchIds.push(item.entityId);
+      }
+    }
+
+    this.setLineOverlay(this.selectedEdges, edges);
+    if (facePositions.length >= 9) {
+      this.setFaceHighlight(this.selectedFaceMesh, new Float32Array(facePositions));
+    } else {
+      this.selectedFaceMesh.visible = false;
+    }
+    if (verts.length >= 3) {
+      this.selectedVertices.geometry.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3));
+      this.selectedVertices.visible = true;
+    } else {
+      this.selectedVertices.visible = false;
+    }
+    this.selectedPlaneKeys = planeKeys;
+    this.syncPlaneAndAxisVisibility();
+    this.setHighlightSketchEntities(sketchIds, this.hoverSketchId);
+    this.invalidate();
+  }
+
+  private findMatchingFaceGroup(body: BuiltBody, ref: FaceRef): BodyFaceGroup | undefined {
+    const rn = new THREE.Vector3(ref.normal.x, ref.normal.y, ref.normal.z).normalize();
+    const rp = new THREE.Vector3(ref.point.x, ref.point.y, ref.point.z);
+    let best: BodyFaceGroup | undefined;
+    let bestDist = Infinity;
+    for (const fg of body.faceGroups) {
+      if (fg.normal.dot(rn) < 0.995) continue;
+      const planeOff = Math.abs(fg.center.clone().sub(rp).dot(fg.normal));
+      if (planeOff > 1.0) continue;
+      const d = fg.center.distanceTo(rp);
+      if (d < bestDist) { bestDist = d; best = fg; }
+    }
+    return best;
+  }
+
+  setHighlightSketchEntities(selectedIds: string[], hoverId: string | null) {
+    this.selectedSketchIds = selectedIds;
+    this.hoverSketchId = hoverId;
+    const sk = this.snap?.sketch;
+    if (!sk) {
+      this.sketchSelectedLines.visible = false;
+      this.sketchHoverLines.visible = false;
+      this.sketchSelectPts.visible = false;
+      this.sketchHoverPts.visible = false;
+      this.invalidate();
+      return;
+    }
+    const buildFor = (ids: string[], lineObj: LineSegments2, ptsObj: THREE.Points) => {
+      const segs: number[] = [];
+      const ptArr: number[] = [];
+      for (const id of ids) {
+        const e = entitiesOf(sk).find((x) => x.id === id);
+        if (!e) continue;
+        if (e.kind === "point") {
+          for (const p of e.pts) {
+            const w = this.toWorld(sk, p);
+            ptArr.push(w.x, w.y, w.z);
+          }
+          continue;
+        }
+        const pts = this.entityPoints(sk, e);
+        for (let i = 0; i + 1 < pts.length; i++) {
+          const w0 = this.toWorld(sk, pts[i]!);
+          const w1 = this.toWorld(sk, pts[i + 1]!);
+          segs.push(w0.x, w0.y, w0.z, w1.x, w1.y, w1.z);
+        }
+      }
+      if (segs.length >= 6) {
+        lineObj.geometry.dispose();
+        const g = new LineSegmentsGeometry();
+        g.setPositions(segs);
+        lineObj.geometry = g;
+        lineObj.visible = true;
+      } else {
+        lineObj.visible = false;
+      }
+      if (ptArr.length >= 3) {
+        ptsObj.geometry.dispose();
+        const pg = new THREE.BufferGeometry();
+        pg.setAttribute("position", new THREE.Float32BufferAttribute(ptArr, 3));
+        ptsObj.geometry = pg;
+        ptsObj.visible = true;
+      } else {
+        ptsObj.visible = false;
+      }
+    };
+
+    buildFor(selectedIds, this.sketchSelectedLines, this.sketchSelectPts);
+    buildFor(hoverId ? [hoverId] : [], this.sketchHoverLines, this.sketchHoverPts);
+    this.invalidate();
+  }
+
+  // ---- Snapshot & Scene Rebuilding ----
+
+  onSnapshot(cb: (snap: SnapshotEx) => void) {
+    this.snapshotHooks.push(cb);
+  }
+
+  setSnapshot(snap: SnapshotEx) {
+    const prevBodies = this.snap?.bodies;
+    this.snap = snap;
+    if (snap.hiddenIds) {
+      this.visibility.hiddenIds = new Set(snap.hiddenIds);
+    }
+
+    const skipBodies =
+      ((snap.bodiesOmitted || snap.bodiesUnchanged) && prevBodies !== undefined) ||
+      (snap.bodyRev !== undefined && snap.bodyRev === this.lastBodyRev && prevBodies !== undefined);
+
+    if (!skipBodies) {
+      this.rebuildBodies(snap);
+      this.lastBodyRev = snap.bodyRev ?? null;
+    } else {
+      this.applyStyle();
+    }
+    this.rebuildRefGeometry(snap);
+    this.rebuildSketch(snap);
+    this.resizePlanesToScene();
+    this.syncPlaneAndAxisVisibility();
+    for (const cb of this.snapshotHooks) cb(snap);
+    this.invalidate();
+  }
+
+  private rebuildRefGeometry(snap: SnapshotEx) {
+    // Sync dynamic user Reference Planes
+    const custom = snap.refPlanes ?? [];
+    for (let i = this.planeEntries.length - 1; i >= 0; i--) {
+      const p = this.planeEntries[i]!;
+      if (p.isStandard) continue;
+      this.helpers.remove(p.mesh, p.outline);
+      p.mesh.geometry.dispose();
+      (p.mesh.material as THREE.Material).dispose();
+      p.outline.geometry.dispose();
+      (p.outline.material as THREE.Material).dispose();
+      this.planeEntries.splice(i, 1);
+    }
+    this.planes = this.planeEntries.map((p) => p.mesh);
+    this.planeLabels = this.planeEntries.map((p) => ({ key: p.key, name: p.name, mesh: p.mesh }));
+    for (const rp of custom) {
+      const plane: Plane = rp.plane ?? {
+        origin: rp.origin ?? { x: 0, y: 0, z: 0 },
+        xdir: rp.xdir ?? { x: 1, y: 0, z: 0 },
+        ydir: rp.ydir ?? { x: 0, y: 1, z: 0 },
+      };
+      const entry = this.createPlaneEntry(rp.id, rp.name, plane, rp.size ?? 140, false);
+      this.planeEntries.push(entry);
+      this.planes.push(entry.mesh);
+      this.planeLabels.push({ key: rp.id, name: rp.name, mesh: entry.mesh });
+    }
+
+    // Sync Reference Axes
+    for (const a of this.axisEntries) {
+      this.helpers.remove(a.line);
+      a.line.geometry.dispose();
+      (a.line.material as THREE.Material).dispose();
+    }
+    this.axisEntries = [];
+    for (const ax of snap.refAxes ?? []) {
+      const o = new THREE.Vector3(ax.origin.x, ax.origin.y, ax.origin.z);
+      const d = new THREE.Vector3(ax.dir.x, ax.dir.y, ax.dir.z).normalize();
+      const a = o.clone().addScaledVector(d, -120);
+      const b = o.clone().addScaledVector(d, 120);
+      const geo = new THREE.BufferGeometry().setFromPoints([a, b]);
+      const mat = new THREE.LineDashedMaterial({ color: "#b6821c", dashSize: 4, gapSize: 3, transparent: true, opacity: 0.85 });
+      const line = new THREE.Line(geo, mat);
+      line.computeLineDistances();
+      this.helpers.add(line);
+      this.axisEntries.push({ id: ax.id, name: ax.name, origin: o, dir: d, line });
+    }
+  }
+
+  private resizePlanesToScene() {
+    const box = new THREE.Box3();
+    let any = false;
+    for (const b of this.bodyCache) {
+      if (!b.mesh.geometry.boundingBox) b.mesh.geometry.computeBoundingBox();
+      if (b.mesh.geometry.boundingBox && !b.mesh.geometry.boundingBox.isEmpty()) {
+        box.union(b.mesh.geometry.boundingBox);
+        any = true;
+      }
+    }
+    let size = 140;
+    if (any) {
+      const sz = box.getSize(new THREE.Vector3());
+      size = clamp(Math.max(sz.x, sz.y, sz.z) * 1.45, 100, 1200);
+    }
+    for (const p of this.planeEntries) {
+      if (p.isStandard) this.positionPlaneEntry(p, size);
+    }
+  }
+
+  private rebuildBodies(snap: SnapshotEx) {
+    for (const b of this.bodyCache) {
+      b.mesh.geometry.dispose();
+      (b.mesh.material as THREE.Material).dispose();
+      if (b.stencilBack) { b.stencilBack.geometry.dispose(); (b.stencilBack.material as THREE.Material).dispose(); }
+      if (b.stencilFront) { b.stencilFront.geometry.dispose(); (b.stencilFront.material as THREE.Material).dispose(); }
+      if (b.sharpEdges) { b.sharpEdges.geometry.dispose(); b.sharpEdges.material.dispose(); }
+      if (b.hiddenEdges) { b.hiddenEdges.geometry.dispose(); (b.hiddenEdges.material as THREE.Material).dispose(); }
+      if (b.silhouetteLines) { b.silhouetteLines.geometry.dispose(); (b.silhouetteLines.material as THREE.Material).dispose(); }
+    }
+    this.bodyCache = [];
+    this.bodies.clear();
+    this.edges.clear();
+    this.sectionStencilGroup.clear();
+
+    for (const b of snap.bodies) {
+      const built = this.buildBodyObject(b);
+      this.bodyCache.push(built);
+      this.bodies.add(built.mesh);
+      if (built.stencilBack) this.sectionStencilGroup.add(built.stencilBack);
+      if (built.stencilFront) this.sectionStencilGroup.add(built.stencilFront);
+      if (built.sharpEdges) this.edges.add(built.sharpEdges);
+      if (built.hiddenEdges) this.edges.add(built.hiddenEdges);
+      if (built.silhouetteLines) this.edges.add(built.silhouetteLines);
+    }
+    this.silhouetteDirty = true;
+    this.applyStyle();
+  }
+
+  private buildBodyObject(b: BodyViewEx): BuiltBody {
+    const topo = buildBodyTopology(b);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(b.positions, 3));
+    geo.setAttribute("normal", new THREE.Float32BufferAttribute(topo.smoothNormals, 3));
+    geo.computeBoundingSphere();
+    geo.computeBoundingBox();
+
+    const mat = new THREE.MeshStandardMaterial({
+      color: b.appearance?.color ?? SCENE_THEMES[resolveSceneThemeKey(this.scenePreset)].bodyColor,
+      metalness: b.appearance?.metalness ?? 0.22,
+      roughness: b.appearance?.roughness ?? 0.42,
+      flatShading: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.userData.bodyId = b.id;
+
+    // Stencil meshes for real-time Section View solid caps (depthTest: false per Three.js clipping stencil)
+    const stencilBack = new THREE.Mesh(
+      geo,
+      new THREE.MeshBasicMaterial({
+        side: THREE.BackSide, colorWrite: false, depthWrite: false, depthTest: false,
+        stencilWrite: true, stencilRef: 0,
+        stencilFunc: THREE.AlwaysStencilFunc,
+        stencilZPass: THREE.IncrementWrapStencilOp,
+      }),
+    );
+    stencilBack.renderOrder = 1;
+    stencilBack.visible = false;
+
+    const stencilFront = new THREE.Mesh(
+      geo,
+      new THREE.MeshBasicMaterial({
+        side: THREE.FrontSide, colorWrite: false, depthWrite: false, depthTest: false,
+        stencilWrite: true, stencilRef: 0,
+        stencilFunc: THREE.AlwaysStencilFunc,
+        stencilZPass: THREE.DecrementWrapStencilOp,
+      }),
+    );
+    stencilFront.renderOrder = 1;
+    stencilFront.visible = false;
+
+    let sharpEdges: LineSegments2 | null = null;
+    let hiddenEdges: THREE.LineSegments | null = null;
+    if (topo.sharpPositions.length >= 6) {
+      const segGeo = new LineSegmentsGeometry();
+      segGeo.setPositions(topo.sharpPositions);
+      const segMat = new LineMaterial({
+        color: "#2c343d", linewidth: 1.5, transparent: true, opacity: 0.92, resolution: this.resolution,
+      });
+      sharpEdges = new LineSegments2(segGeo, segMat);
+      sharpEdges.renderOrder = 3;
+      sharpEdges.frustumCulled = false;
+
+      const hGeo = new THREE.BufferGeometry();
+      hGeo.setAttribute("position", new THREE.Float32BufferAttribute(topo.sharpPositions, 3));
+      const hMat = new THREE.LineDashedMaterial({
+        color: "#74808c", dashSize: 3.5, gapSize: 2.5, transparent: true, opacity: 0.65,
+        depthFunc: THREE.GreaterDepth, depthWrite: false,
+      });
+      hiddenEdges = new THREE.LineSegments(hGeo, hMat);
+      hiddenEdges.computeLineDistances();
+      hiddenEdges.renderOrder = 3;
+      hiddenEdges.visible = false;
+    }
+
+    let silhouetteLines: THREE.LineSegments | null = null;
+    if (topo.smoothEdges.length > 0) {
+      const sGeo = new THREE.BufferGeometry();
+      sGeo.setAttribute("position", new THREE.Float32BufferAttribute([], 3));
+      silhouetteLines = new THREE.LineSegments(
+        sGeo,
+        new THREE.LineBasicMaterial({ color: "#2c343d", transparent: true, opacity: 0.9 }),
+      );
+      silhouetteLines.renderOrder = 3;
+      silhouetteLines.frustumCulled = false;
+    }
+
+    return {
+      id: b.id,
+      mesh,
+      stencilBack,
+      stencilFront,
+      sharpEdges,
+      hiddenEdges,
+      silhouetteLines,
+      faceGroups: topo.faceGroups,
+      triToFace: topo.triToFace,
+      edgeSegments: topo.edgeSegments,
+      vertices: topo.vertices,
+      smoothEdges: topo.smoothEdges,
+      appearance: b.appearance,
+      hidden: b.hidden,
+    };
+  }
+
+  setDisplayStyle(style: DisplayStyle) {
+    this.style = style;
+    this.applyStyle();
+    this.invalidate();
+  }
+
+  private applyStyle() {
+    const theme = SCENE_THEMES[resolveSceneThemeKey(this.scenePreset)];
+    const clipPlanes = this.sectionCfg?.enabled ? [this.sectionClipPlane] : null;
+    this.renderer.localClippingEnabled = !!clipPlanes;
+
+    for (const b of this.bodyCache) {
+      const app = this.bodyAppearances.get(b.id) ?? b.appearance;
+      const isHidden = b.hidden || app?.visible === false || this.visibility.hiddenIds.has(b.id);
+      const mat = b.mesh.material as THREE.MeshStandardMaterial;
+
+      b.mesh.visible = !isHidden && this.style !== "wire";
+      if (b.stencilBack) {
+        b.stencilBack.visible = !isHidden && !!clipPlanes && this.style !== "wire";
+        (b.stencilBack.material as THREE.Material).clippingPlanes = clipPlanes;
+      }
+      if (b.stencilFront) {
+        b.stencilFront.visible = !isHidden && !!clipPlanes && this.style !== "wire";
+        (b.stencilFront.material as THREE.Material).clippingPlanes = clipPlanes;
+      }
+
+      if (this.style === "hlv" || this.style === "hidden") {
+        // Pure paper-white fill (no light shading) so HLV/Hidden look like crisp CAD drawings
+        mat.color.set(theme.hlvFill);
+        mat.emissive.set(theme.hlvFill);
+        mat.emissiveIntensity = 0.72;
+        mat.metalness = 0;
+        mat.roughness = 1;
+        mat.transparent = false;
+        mat.opacity = 1;
+      } else {
+        mat.color.set(app?.color ?? theme.bodyColor);
+        mat.emissive.set("#000000");
+        mat.emissiveIntensity = 0;
+        mat.metalness = b.appearance?.metalness ?? 0.22;
+        mat.roughness = b.appearance?.roughness ?? 0.42;
+        const opacity = app?.opacity ?? 1;
+        mat.transparent = opacity < 0.99;
+        mat.opacity = opacity;
+      }
+      mat.clippingPlanes = clipPlanes;
+      mat.needsUpdate = true;
+
+      if (b.sharpEdges) {
+        b.sharpEdges.visible = !isHidden && this.style !== "shaded";
+        b.sharpEdges.material.color.set(this.style === "wire" || this.style === "hlv" || this.style === "hidden" ? "#1e252c" : "#2f3842");
+        b.sharpEdges.material.linewidth = this.style === "wire" ? 1.35 : 1.55;
+        b.sharpEdges.material.clippingPlanes = clipPlanes;
+      }
+      if (b.hiddenEdges) {
+        b.hiddenEdges.visible = !isHidden && this.style === "hidden";
+        (b.hiddenEdges.material as THREE.LineDashedMaterial).clippingPlanes = clipPlanes;
+      }
+      if (b.silhouetteLines) {
+        b.silhouetteLines.visible = !isHidden && this.style !== "shaded";
+        const smat = b.silhouetteLines.material as THREE.LineBasicMaterial;
+        smat.color.set(this.style === "wire" || this.style === "hlv" || this.style === "hidden" ? "#1e252c" : "#2f3842");
+        smat.clippingPlanes = clipPlanes;
+      }
+    }
+
+    this.sectionCapMesh.visible = !!clipPlanes && this.style !== "wire";
+    this.sectionFrameLines.visible = !!clipPlanes;
+  }
+
+  private updateSilhouettes() {
+    if (!this.silhouetteDirty || this.style === "shaded") return;
+    this.silhouetteDirty = false;
+    const cam = this.camera.position;
+    for (const b of this.bodyCache) {
+      if (!b.silhouetteLines || b.smoothEdges.length === 0) continue;
+      const arr: number[] = [];
+      for (const e of b.smoothEdges) {
+        const vx = cam.x - e.ax, vy = cam.y - e.ay, vz = cam.z - e.az;
+        const d1 = e.n1x * vx + e.n1y * vy + e.n1z * vz;
+        const d2 = e.n2x * vx + e.n2y * vy + e.n2z * vz;
+        if ((d1 >= 0) !== (d2 >= 0)) {
+          arr.push(e.ax, e.ay, e.az, e.bx, e.by, e.bz);
+        }
+      }
+      const g = new THREE.BufferGeometry();
+      if (arr.length >= 6) {
+        g.setAttribute("position", new THREE.Float32BufferAttribute(arr, 3));
+        b.silhouetteLines.geometry.dispose();
+        b.silhouetteLines.geometry = g;
+      } else {
+        b.silhouetteLines.geometry.dispose();
+        b.silhouetteLines.geometry = g;
+      }
+    }
+  }
+
+  // ---- Section View ----
+
+  setSectionView(cfg: SectionViewConfig | null) {
+    this.sectionCfg = cfg && cfg.enabled ? { ...cfg } : null;
+    if (this.sectionCfg) {
+      const n = new THREE.Vector3(this.sectionCfg.normal.x, this.sectionCfg.normal.y, this.sectionCfg.normal.z).normalize();
+      if (n.lengthSq() < 0.1) n.set(0, 0, 1);
+      if (this.sectionCfg.flipped) n.negate();
+      // Three.js clippingPlane keeps points where normal·p + constant >= 0
+      // We want to clip away the +n side beyond offset: normal = -n, constant = offset (or +offset if flipped)
+      const clipN = n.clone().negate();
+      const signedOff = this.sectionCfg.flipped ? -this.sectionCfg.offset : this.sectionCfg.offset;
+      this.sectionClipPlane.set(clipN, signedOff);
+
+      const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
+      const center = n.clone().multiplyScalar(this.sectionCfg.flipped ? -this.sectionCfg.offset : this.sectionCfg.offset);
+      this.sectionCapMesh.quaternion.copy(q);
+      this.sectionCapMesh.position.copy(center);
+      this.sectionFrameLines.quaternion.copy(q);
+      this.sectionFrameLines.position.copy(center);
+    }
+    this.applyStyle();
+    this.invalidate();
+  }
+
+  // ---- Feature Translucent Ghost Preview & Instant3D Drag Handle ----
+
+  setGhostPreview(preview: FeaturePreviewSpec | null) {
+    for (const c of [...this.previewGroup.children]) {
+      const obj = c as THREE.Mesh | THREE.LineSegments;
+      obj.geometry?.dispose();
+      const m = obj.material;
+      if (Array.isArray(m)) m.forEach((x) => x.dispose());
+      else m?.dispose();
+    }
+    this.previewGroup.clear();
+    if (!preview) {
+      this.setFeatureHandle(null);
+      this.invalidate();
+      return;
+    }
+
+    const isCut = preview.op === "cut";
+    const fillColor = isCut ? "#e25d43" : "#f5bd1f";
+    const edgeColor = isCut ? "#a8331e" : "#b87f00";
+
+    for (const b of preview.bodies) {
+      if (b.positions.length >= 9) {
+        const g = new THREE.BufferGeometry();
+        g.setAttribute("position", new THREE.Float32BufferAttribute(b.positions, 3));
+        if (b.normals && b.normals.length === b.positions.length) {
+          g.setAttribute("normal", new THREE.Float32BufferAttribute(b.normals, 3));
+        } else {
+          g.computeVertexNormals();
+        }
+        const mat = new THREE.MeshStandardMaterial({
+          color: fillColor,
+          transparent: true,
+          opacity: 0.44,
+          roughness: 0.4,
+          metalness: 0.1,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const mesh = new THREE.Mesh(g, mat);
+        mesh.renderOrder = 7;
+        this.previewGroup.add(mesh);
+      }
+      if (b.edges && b.edges.length >= 6) {
+        const eg = new THREE.BufferGeometry();
+        eg.setAttribute("position", new THREE.Float32BufferAttribute(b.edges, 3));
+        const lines = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: edgeColor, transparent: true, opacity: 0.9 }));
+        lines.renderOrder = 8;
+        this.previewGroup.add(lines);
+      }
+    }
+    if (preview.handle !== undefined) {
+      this.setFeatureHandle(preview.handle);
+    }
+    this.invalidate();
+  }
+
+  clearGhostPreview() {
+    this.setGhostPreview(null);
+  }
+
+  setFeatureHandle(handle: FeatureHandleSpec | null) {
+    this.activeHandle = handle;
+    this.buildHandleVisual(handle);
+    this.invalidate();
+  }
+
+  private buildHandleVisual(handle: FeatureHandleSpec | null) {
+    for (const c of [...this.handleGroup.children]) {
+      const m = c as THREE.Mesh;
+      m.geometry?.dispose();
+    }
+    this.handleVisualMat?.dispose();
+    this.handleVisualMat = null;
+    this.handleHitMesh = null;
+    this.handleGroup.clear();
+
+    if (!handle) {
+      this.handleCalloutEl.style.display = "none";
+      return;
+    }
+
+    const origin = new THREE.Vector3(handle.origin.x, handle.origin.y, handle.origin.z);
+    const dir = new THREE.Vector3(handle.dir.x, handle.dir.y, handle.dir.z).normalize();
+    if (dir.lengthSq() < 0.1) dir.set(0, 0, 1);
+
+    const tip = origin.clone().addScaledVector(dir, handle.value);
+    const scale = clamp(this.distance * 0.045, 4, 24);
+    const mat = new THREE.MeshBasicMaterial({ color: "#1f74d1", depthTest: false, transparent: true, opacity: 0.95 });
+    this.handleVisualMat = mat;
+
+    // Arrow shaft
+    const shaftLen = Math.max(scale * 1.4, Math.abs(handle.value));
+    const shaftMid = origin.clone().addScaledVector(dir, Math.sign(handle.value || 1) * shaftLen * 0.5);
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(scale * 0.09, scale * 0.09, shaftLen, 10), mat);
+    shaft.quaternion.copy(q);
+    shaft.position.copy(shaftMid);
+    shaft.renderOrder = 22;
+
+    // Cone tip
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(scale * 0.34, scale * 0.9, 14), mat);
+    cone.quaternion.copy(q);
+    cone.position.copy(tip).addScaledVector(dir, scale * 0.45);
+    cone.renderOrder = 22;
+
+    // Invisible larger hit sphere around cone for easy grabbing
+    const hitSphere = new THREE.Mesh(
+      new THREE.SphereGeometry(scale * 0.9, 10, 8),
+      new THREE.MeshBasicMaterial({ visible: false }),
+    );
+    hitSphere.position.copy(cone.position);
+    this.handleHitMesh = hitSphere;
+
+    this.handleGroup.add(shaft, cone, hitSphere);
+  }
+
+  private hitTestFeatureHandle(x: number, y: number): boolean {
+    if (!this.handleHitMesh || !this.activeHandle) return false;
+    const ndc = this.toNDC(x, y);
+    this.raycaster.setFromCamera(ndc, this.camera);
+    return this.raycaster.intersectObject(this.handleHitMesh, false).length > 0;
+  }
+
+  private computeHandleDragValue(drag: { spec: FeatureHandleSpec; startVal: number; startPointer: { x: number; y: number } }, x: number, y: number): number {
+    const o = new THREE.Vector3(drag.spec.origin.x, drag.spec.origin.y, drag.spec.origin.z);
+    const d = new THREE.Vector3(drag.spec.dir.x, drag.spec.dir.y, drag.spec.dir.z).normalize();
+    const p0 = this.project(o);
+    const p1 = this.project(o.clone().addScaledVector(d, 20));
+    const axisScreen = new THREE.Vector2(p1.x - p0.x, p1.y - p0.y);
+    const pxPer20 = axisScreen.length();
+    if (pxPer20 < 1) return drag.startVal;
+    const dir2 = axisScreen.normalize();
+    const deltaPx = (x - drag.startPointer.x) * dir2.x + (y - drag.startPointer.y) * dir2.y;
+    const deltaWorld = (deltaPx / pxPer20) * 20;
+    const raw = Math.round((drag.startVal + deltaWorld) * 10) / 10;
+    const min = drag.spec.min ?? 0.5;
+    const max = drag.spec.max ?? 5000;
+    return clamp(raw, min, max);
+  }
+
+  private updateHandleCallout(x: number, y: number, spec: FeatureHandleSpec) {
+    this.handleCalloutEl.style.display = "block";
+    this.handleCalloutEl.style.left = `${x}px`;
+    this.handleCalloutEl.style.top = `${y}px`;
+    const prefix = spec.label ? `${spec.label} = ` : "";
+    this.handleCalloutEl.textContent = `${prefix}${spec.value.toFixed(1)} ${spec.unit ?? "mm"}`;
+  }
+
+  // ---- Sketch Rendering (Contoured regions, Status Colors, Dim Lines, Glyphs) ----
+
+  private rebuildSketch(snap: SnapshotEx) {
+    for (const child of [...this.sketchGroup.children]) {
+      const o = child as THREE.Mesh | LineSegments2 | THREE.Points | THREE.Line;
+      o.geometry?.dispose();
+      const m = o.material;
+      if (Array.isArray(m)) m.forEach((x) => x.dispose());
+      else m?.dispose();
+    }
+    this.sketchGroup.clear();
+    if (!this.visibility.sketches) return;
+
+    const sketches: SketchViewEx[] = [];
+    if (snap.sketch) sketches.push(snap.sketch);
+    for (const s of snap.sketches) {
+      if (!snap.sketch || s.id !== snap.sketch.id) sketches.push(s);
+    }
+
+    for (const s of sketches) {
+      const editing = snap.sketch?.id === s.id;
+      if (!editing && (s.visible === false || s.hidden || this.visibility.hiddenIds.has(s.id) || this.visibility.hiddenIds.has(`sketch:${s.id}`))) {
+        continue;
+      }
+
+      // 1) Shaded Sketch Contours (active sketch closed loops)
+      if (editing && this.visibility.shadedContours) {
+        const tris2D = s.regionTris && s.regionTris.length >= 6 ? s.regionTris : computeFallbackClosedLoopTris(s);
+        if (tris2D.length >= 6) {
+          const nrm = new THREE.Vector3(s.plane.xdir.x, s.plane.xdir.y, s.plane.xdir.z)
+            .cross(new THREE.Vector3(s.plane.ydir.x, s.plane.ydir.y, s.plane.ydir.z))
+            .normalize()
+            .multiplyScalar(0.03);
+          const pos: number[] = [];
+          for (let i = 0; i + 1 < tris2D.length; i += 2) {
+            const w = this.toWorld(s, { x: tris2D[i]!, y: tris2D[i + 1]! }).add(nrm);
+            pos.push(w.x, w.y, w.z);
+          }
+          const rg = new THREE.BufferGeometry();
+          rg.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+          const rm = new THREE.MeshBasicMaterial({
+            color: "#9ac6ee", transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false,
+          });
+          const rMesh = new THREE.Mesh(rg, rm);
+          rMesh.renderOrder = 3;
+          this.sketchGroup.add(rMesh);
+        }
+      }
+
+      // 2) Categorize curve segments by status color & dashed construction
+      const buckets: Record<"under" | "fully" | "over" | "construction" | "inactive", number[]> = {
+        under: [], fully: [], over: [], construction: [], inactive: [],
+      };
+      const editPtsUnder: number[] = [];
+      const editPtsFully: number[] = [];
+      const editPtsOver: number[] = [];
+      const pointCrosses: number[] = [];
+
+      for (const e of entitiesOf(s)) {
+        if (e.kind === "point") {
+          for (const p of e.pts) {
+            const w = this.toWorld(s, p);
+            const sz = editing ? 1.8 : 1.2;
+            const wx = new THREE.Vector3(s.plane.xdir.x, s.plane.xdir.y, s.plane.xdir.z).normalize().multiplyScalar(sz);
+            const wy = new THREE.Vector3(s.plane.ydir.x, s.plane.ydir.y, s.plane.ydir.z).normalize().multiplyScalar(sz);
+            pointCrosses.push(
+              w.x - wx.x, w.y - wx.y, w.z - wx.z, w.x + wx.x, w.y + wx.y, w.z + wx.z,
+              w.x - wy.x, w.y - wy.y, w.z - wy.z, w.x + wy.x, w.y + wy.y, w.z + wy.z,
+            );
+            if (editing) {
+              const st = resolveEntityStatus(s, e);
+              const targetPts = st === "fully" ? editPtsFully : st === "over" ? editPtsOver : editPtsUnder;
+              targetPts.push(w.x, w.y, w.z);
+            }
+          }
+          continue;
+        }
+
+        const pts = this.entityPoints(s, e);
+        if (pts.length < 2) continue;
+
+        let bucket: keyof typeof buckets = "inactive";
+        if (e.construction || e.kind === "centerline") {
+          bucket = "construction";
+        } else if (editing) {
+          bucket = resolveEntityStatus(s, e);
+        }
+
+        const arr = buckets[bucket];
+        for (let i = 0; i + 1 < pts.length; i++) {
+          const w0 = this.toWorld(s, pts[i]!);
+          const w1 = this.toWorld(s, pts[i + 1]!);
+          arr.push(w0.x, w0.y, w0.z, w1.x, w1.y, w1.z);
+        }
+
+        if (editing) {
+          const st = resolveEntityStatus(s, e);
+          const targetPts = st === "fully" ? editPtsFully : st === "over" ? editPtsOver : editPtsUnder;
+          for (const p of e.pts) {
+            const w = this.toWorld(s, p);
+            targetPts.push(w.x, w.y, w.z);
+          }
+        }
+      }
+
+      const emitSegs = (arr: number[], color: string, width: number, dashed: boolean, opacity: number) => {
+        if (arr.length < 6) return;
+        const g = new LineSegmentsGeometry();
+        g.setPositions(arr);
+        const m = new LineMaterial({
+          color, linewidth: width, dashed, dashSize: 3, gapSize: 2.2,
+          transparent: opacity < 1, opacity, depthTest: !editing, resolution: this.resolution,
+        });
+        const l = new LineSegments2(g, m);
+        if (dashed) l.computeLineDistances();
+        l.renderOrder = editing ? 8 : 4;
+        l.frustumCulled = false;
+        this.sketchGroup.add(l);
+      };
+
+      emitSegs(buckets.inactive, COLOR_SKETCH_INACTIVE, 1.5, false, 0.55);
+      emitSegs(buckets.construction, COLOR_SKETCH_CONST, 1.5, true, editing ? 0.9 : 0.45);
+      emitSegs(buckets.under, COLOR_SKETCH_UNDER, 2.2, false, 1);
+      emitSegs(buckets.fully, COLOR_SKETCH_FULLY, 2.2, false, 1);
+      emitSegs(buckets.over, COLOR_SKETCH_OVER, 2.4, false, 1);
+      emitSegs(pointCrosses, editing ? COLOR_SKETCH_UNDER : COLOR_SKETCH_INACTIVE, 1.6, false, editing ? 0.95 : 0.55);
+
+      if (editing) {
+        const emitPts = (arr: number[], color: string) => {
+          if (arr.length < 3) return;
+          const pg = new THREE.BufferGeometry();
+          pg.setAttribute("position", new THREE.Float32BufferAttribute(arr, 3));
+          const ptsMesh = new THREE.Points(pg, new THREE.PointsMaterial({ color, size: 6.5, sizeAttenuation: false, depthTest: false }));
+          ptsMesh.renderOrder = 9;
+          this.sketchGroup.add(ptsMesh);
+        };
+        emitPts(editPtsUnder, COLOR_SKETCH_UNDER);
+        emitPts(editPtsFully, COLOR_SKETCH_FULLY);
+        emitPts(editPtsOver, COLOR_SKETCH_OVER);
+
+        // Sketch origin diamond marker
+        const ow = this.toWorld(s, { x: 0, y: 0 });
+        const og = new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute([ow.x, ow.y, ow.z], 3));
+        const oPts = new THREE.Points(og, new THREE.PointsMaterial({ color: "#d0432d", size: 8, sizeAttenuation: false, depthTest: false }));
+        oPts.renderOrder = 9;
+        this.sketchGroup.add(oPts);
+      }
+    }
+
+    // Reapply highlight if any sketch entities are selected/hovered
+    if (this.selectedSketchIds.length > 0 || this.hoverSketchId) {
+      this.setHighlightSketchEntities(this.selectedSketchIds, this.hoverSketchId);
+    }
+  }
+
+  private entityPoints(_s: SketchView, e: Entity): Vec2[] {
     const p = e.pts;
     switch (e.kind) {
       case "line":
@@ -512,8 +2717,14 @@ export class Viewport {
         const r = Math.hypot(p[1]!.x - c.x, p[1]!.y - c.y);
         let a0 = Math.atan2(p[1]!.y - c.y, p[1]!.x - c.x);
         let a1 = Math.atan2(p[2]!.y - c.y, p[2]!.x - c.x);
-        while (a1 <= a0) a1 += Math.PI * 2;
-        const n = Math.max(10, Math.ceil((a1 - a0) * r / 1.5));
+        const ex = e as Entity & { cw?: boolean; ccw?: boolean };
+        const isCW = ex.cw === true || ex.ccw === false;
+        if (!isCW) {
+          while (a1 <= a0) a1 += Math.PI * 2;
+        } else {
+          while (a1 >= a0) a1 -= Math.PI * 2;
+        }
+        const n = Math.max(12, Math.ceil((Math.abs(a1 - a0) * Math.max(r, 1)) / 1.5));
         const out: Vec2[] = [];
         for (let i = 0; i <= n; i++) {
           const a = a0 + ((a1 - a0) * i) / n;
@@ -523,33 +2734,24 @@ export class Viewport {
       }
       case "ellipse": {
         const rx = e.rx ?? 0, ry = e.ry ?? 0, rot = e.rotation ?? 0;
+        const ex = e as Entity & { startAngle?: number; endAngle?: number };
+        const a0 = ex.startAngle ?? 0;
+        const a1 = ex.endAngle !== undefined && ex.endAngle !== a0 ? ex.endAngle : a0 + Math.PI * 2;
         const c = p[0]!;
         const out: Vec2[] = [];
         const n = 72;
         for (let i = 0; i <= n; i++) {
-          const a = (i / n) * Math.PI * 2;
+          const a = a0 + (i / n) * (a1 - a0);
           const lx = Math.cos(a) * rx, ly = Math.sin(a) * ry;
-          out.push({ x: c.x + lx * Math.cos(rot) - ly * Math.sin(rot), y: c.y + lx * Math.sin(rot) + ly * Math.cos(rot) });
+          out.push({
+            x: c.x + lx * Math.cos(rot) - ly * Math.sin(rot),
+            y: c.y + lx * Math.sin(rot) + ly * Math.cos(rot),
+          });
         }
         return out;
       }
-      case "spline": {
-        if (p.length < 2) return [];
-        if (p.length === 2) return [p[0]!, p[1]!];
-        const out: Vec2[] = [];
-        for (let i = 0; i + 3 < p.length; i++) {
-          const [p0, p1, p2, p3] = [p[i]!, p[i + 1]!, p[i + 2]!, p[i + 3]!];
-          for (let k = 0; k < 10; k++) {
-            const t = k / 10, tt = t * t, ttt = tt * t;
-            out.push({
-              x: 0.5 * (2 * p1.x + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * tt + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * ttt),
-              y: 0.5 * (2 * p1.y + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * tt + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * ttt),
-            });
-          }
-        }
-        out.push(p[p.length - 1]!);
-        return out;
-      }
+      case "spline":
+        return sampleCatmullRom(p);
       case "point":
         return [];
       default:
@@ -565,153 +2767,499 @@ export class Viewport {
     );
   }
 
-  project(p: THREE.Vector3): { x: number; y: number; behind: boolean } {
-    const v = p.clone().project(this.camera);
-    const w = this.renderer.domElement.clientWidth;
-    const h = this.renderer.domElement.clientHeight;
-    return { x: (v.x * 0.5 + 0.5) * w, y: (-v.y * 0.5 + 0.5) * h, behind: v.z > 1 };
+  toSketch(s: SketchView, w: THREE.Vector3): Vec2 {
+    const d = w.clone().sub(new THREE.Vector3(s.plane.origin.x, s.plane.origin.y, s.plane.origin.z));
+    return {
+      x: d.dot(new THREE.Vector3(s.plane.xdir.x, s.plane.xdir.y, s.plane.xdir.z)),
+      y: d.dot(new THREE.Vector3(s.plane.ydir.x, s.plane.ydir.y, s.plane.ydir.z)),
+    };
   }
 
-  setSketchMode(sketch: SketchView | null) {
+  project(p: THREE.Vector3): { x: number; y: number; behind: boolean; ndcZ: number } {
+    this.updateCamera();
+    const v = p.clone().project(this.camera);
+    const w = this.canvas.clientWidth;
+    const h = this.canvas.clientHeight;
+    return { x: (v.x * 0.5 + 0.5) * w, y: (-v.y * 0.5 + 0.5) * h, behind: v.z > 1, ndcZ: v.z };
+  }
+
+  // ---- Sketch Mode & Normal-To Alignment ----
+
+  setSketchMode(sketch: SketchViewEx | null, autoAlign = true) {
     if (!sketch) {
+      this.activeSketchId = null;
       this.sketchPlane = null;
       this.sketchBasis = null;
       this.grid.visible = false;
       this.grid.quaternion.identity();
       this.grid.position.set(0, 0, 0);
+      this.syncPlaneAndAxisVisibility();
+      this.invalidate();
       return;
     }
+    const isNewSketch = this.activeSketchId !== sketch.id;
+    this.activeSketchId = sketch.id;
     const o = sketch.plane.origin;
     const xb = sketch.plane.xdir;
     const yb = sketch.plane.ydir;
+    const xVec = new THREE.Vector3(xb.x, xb.y, xb.z).normalize();
+    const yVec = new THREE.Vector3(yb.x, yb.y, yb.z).normalize();
+    const nVec = new THREE.Vector3().crossVectors(xVec, yVec).normalize();
     this.sketchBasis = {
       origin: new THREE.Vector3(o.x, o.y, o.z),
-      x: new THREE.Vector3(xb.x, xb.y, xb.z).normalize(),
-      y: new THREE.Vector3(yb.x, yb.y, yb.z).normalize(),
+      x: xVec,
+      y: yVec,
+      n: nVec,
     };
-    const n = new THREE.Vector3().crossVectors(this.sketchBasis.x, this.sketchBasis.y).normalize();
-    this.sketchPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(n, this.sketchBasis.origin);
-    const basis = new THREE.Matrix4().makeBasis(this.sketchBasis.x, this.sketchBasis.y, n);
+    this.sketchPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(nVec, this.sketchBasis.origin);
+    const basis = new THREE.Matrix4().makeBasis(xVec, yVec, nVec);
     this.grid.quaternion.setFromRotationMatrix(basis);
     this.grid.position.copy(this.sketchBasis.origin);
-    this.grid.visible = true;
-    this.viewToPlane(n);
-    this.needsRender = true;
-  }
-
-  /** Turns the camera to look at the sketch plane, as SolidWorks does when a
-   *  sketch opens (正视于). The elevation stops just short of the pole:
-   *  a camera looking straight along +Z with up = +Z has no defined roll,
-   *  and its projection (and with it pointer-to-plane maths) breaks down. */
-  viewToPlane(normal: THREE.Vector3) {
-    const n = normal.clone().normalize();
-    const sign = n.dot(new THREE.Vector3().subVectors(this.camera.position, this.target)) > 0 ? 1 : -1;
-    const viewDir = n.clone().multiplyScalar(sign);
-    const pole = Math.PI / 2 - 0.07;
-    this.el = clamp(Math.asin(clamp(viewDir.z, -1, 1)), -pole, pole);
-    const planar = new THREE.Vector2(viewDir.x, viewDir.y);
-    this.az = planar.length() > 1e-6 ? Math.atan2(viewDir.y, viewDir.x) : this.az;
-    this.target.set(0, 0, 0);
-    this.needsRender = true;
-  }
-
-  setStandardView(name: "front" | "top" | "right" | "iso") {
-    switch (name) {
-      case "front":
-        this.az = -Math.PI / 2; this.el = 0;
-        break;
-      case "top":
-        this.az = -Math.PI / 2; this.el = Math.PI / 2 - 0.001;
-        break;
-      case "right":
-        this.az = 0; this.el = 0;
-        break;
-      default:
-        this.az = -Math.PI / 4; this.el = Math.PI / 5.5;
+    this.grid.visible = this.visibility.grid;
+    this.syncPlaneAndAxisVisibility();
+    if (autoAlign && isNewSketch) {
+      this.normalTo(sketch.plane, true);
     }
-    this.needsRender = true;
+    this.invalidate();
   }
 
-  fit() {
-    const box = new THREE.Box3();
-    let any = false;
-    for (const b of this.snap?.bodies ?? []) {
-      if (!b.positions.length) continue;
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute("position", new THREE.Float32BufferAttribute(b.positions, 3));
-      geo.computeBoundingBox();
-      box.union(geo.boundingBox!);
-      any = true;
+  setStandardViewEx(name: StandardView | "normalTo", animate = true) {
+    if (name === "normalTo") {
+      this.normalTo(undefined, animate);
+      return;
     }
-    if (!any) {
-      box.set(new THREE.Vector3(-60, -60, 0), new THREE.Vector3(60, 60, 30));
+    this.setStandardView(name, animate);
+  }
+
+  normalTo(plane?: Plane | null, animate = true) {
+    if (!plane && this.sketchBasis) {
+      this.viewToPlane(this.sketchBasis.n, this.sketchBasis.origin, this.sketchBasis.x, this.sketchBasis.y, animate);
+      return;
     }
-    const center = box.getCenter(new THREE.Vector3());
-    const size = box.getSize(new THREE.Vector3());
-    this.target.copy(center);
-    this.distance = clamp(Math.max(size.length() * 2.2, 40), 30, 6000);
-    this.needsRender = true;
-  }
-
-  setDisplayStyle(style: DisplayStyle) {
-    this.style = style;
-    this.applyStyle();
-    this.needsRender = true;
-  }
-
-  private applyStyle() {
-    for (const m of this.bodies.children) {
-      const mesh = m as THREE.Mesh;
-      const mat = mesh.material as THREE.MeshStandardMaterial;
-      mesh.visible = this.style !== "wire";
-      if (this.style === "hlv" || this.style === "hidden") {
-        mat.color.set("#f3f5f7");
-        mat.metalness = 0;
-        mat.roughness = 0.9;
+    if (!plane) {
+      // Pick selected plane/face if any, else align to nearest standard orthogonal view
+      const selPlane = this.selectedItems.find((i) => i.plane || i.planeKey || i.faceRef);
+      if (selPlane?.plane) {
+        plane = selPlane.plane;
+      } else if (selPlane?.faceRef) {
+        const n = new THREE.Vector3(selPlane.faceRef.normal.x, selPlane.faceRef.normal.y, selPlane.faceRef.normal.z).normalize();
+        const o = new THREE.Vector3(selPlane.faceRef.point.x, selPlane.faceRef.point.y, selPlane.faceRef.point.z);
+        this.viewToPlane(n, o, undefined, undefined, animate);
+        return;
       } else {
-        mat.color.set("#c2cdd6");
-        mat.metalness = 0.28;
-        mat.roughness = 0.52;
+        const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.quat);
+        const candidates: { v: StandardView; dir: THREE.Vector3 }[] = [
+          { v: "front", dir: new THREE.Vector3(0, 0, -1) },
+          { v: "back", dir: new THREE.Vector3(0, 0, 1) },
+          { v: "right", dir: new THREE.Vector3(-1, 0, 0) },
+          { v: "left", dir: new THREE.Vector3(1, 0, 0) },
+          { v: "top", dir: new THREE.Vector3(0, -1, 0) },
+          { v: "bottom", dir: new THREE.Vector3(0, 1, 0) },
+        ];
+        let best: StandardView = "front";
+        let bestDot = -Infinity;
+        for (const c of candidates) {
+          const d = fwd.dot(c.dir);
+          if (d > bestDot) { bestDot = d; best = c.v; }
+        }
+        this.setStandardView(best, animate);
+        return;
       }
     }
-    this.edges.visible = this.style !== "shaded";
-    for (const e of this.edges.children) {
-      const line = e as THREE.LineSegments;
-      const mat = line.material as THREE.LineBasicMaterial;
-      mat.color.set(this.style === "wire" ? "#1f262c" : "#3b444d");
-      mat.opacity = this.style === "hlv" || this.style === "hidden" ? 0.45 : 0.9;
+    const xb = new THREE.Vector3(plane.xdir.x, plane.xdir.y, plane.xdir.z).normalize();
+    const yb = new THREE.Vector3(plane.ydir.x, plane.ydir.y, plane.ydir.z).normalize();
+    const nb = new THREE.Vector3().crossVectors(xb, yb).normalize();
+    const orig = new THREE.Vector3(plane.origin.x, plane.origin.y, plane.origin.z);
+    this.viewToPlane(nb, orig, xb, yb, animate);
+  }
+
+  /** Aligns camera orthogonally to a plane with zero gimbal lock or pole skew. */
+  viewToPlane(normal: THREE.Vector3, origin?: THREE.Vector3, xdir?: THREE.Vector3, ydir?: THREE.Vector3, animate = true) {
+    const n = normal.clone().normalize();
+    if (n.lengthSq() < 0.1) return;
+
+    let right: THREE.Vector3;
+    let up: THREE.Vector3;
+    let back = n.clone();
+
+    if (xdir && ydir) {
+      right = xdir.clone().normalize();
+      up = ydir.clone().normalize();
+      back = new THREE.Vector3().crossVectors(right, up).normalize();
+    } else {
+      const refUp = Math.abs(n.y) > 0.95 ? new THREE.Vector3(0, 0, -Math.sign(n.y) || -1) : new THREE.Vector3(0, 1, 0);
+      right = new THREE.Vector3().crossVectors(refUp, back).normalize();
+      up = new THREE.Vector3().crossVectors(back, right).normalize();
+    }
+
+    // If camera is already aligned within 2° of +back, flip 180° (SolidWorks Normal To behavior) unless entering a sketch
+    const curBack = new THREE.Vector3(0, 0, 1).applyQuaternion(this.quat);
+    if (!this.snap?.sketch && curBack.dot(back) > 0.999) {
+      back.negate();
+      right.negate();
+    }
+
+    const mat = new THREE.Matrix4().makeBasis(right, up, back);
+    const toQuat = new THREE.Quaternion().setFromRotationMatrix(mat);
+    const toTarget = origin ? origin.clone() : this.target.clone();
+    this.pushViewHistory();
+
+    if (animate) {
+      this.animateTo(toTarget, toQuat, this.distance, "正视于", 260);
+    } else {
+      this.target.copy(toTarget);
+      this.quat.copy(toQuat);
+      this.setViewName("正视于");
+      this.invalidate();
     }
   }
 
-  /** Replaces the DOM labels drawn over the viewport (plane names, dimension
-   *  values) and positions them in this frame's projection. */
+  setStandardView(name: StandardView, animate = true) {
+    this.pushViewHistory();
+    let dir: THREE.Vector3;
+    let up = new THREE.Vector3(0, 1, 0);
+
+    switch (name) {
+      case "front":
+        dir = new THREE.Vector3(0, 0, 1);
+        break;
+      case "back":
+        dir = new THREE.Vector3(0, 0, -1);
+        break;
+      case "right":
+        dir = new THREE.Vector3(1, 0, 0);
+        break;
+      case "left":
+        dir = new THREE.Vector3(-1, 0, 0);
+        break;
+      case "top":
+        dir = new THREE.Vector3(0, 1, 0);
+        up = new THREE.Vector3(0, 0, -1);
+        break;
+      case "bottom":
+        dir = new THREE.Vector3(0, -1, 0);
+        up = new THREE.Vector3(0, 0, 1);
+        break;
+      case "dimetric":
+        dir = new THREE.Vector3(0.45, 0.45, 0.77).normalize();
+        break;
+      case "trimetric":
+        dir = new THREE.Vector3(0.56, 0.41, 0.72).normalize();
+        break;
+      case "iso":
+      default:
+        dir = new THREE.Vector3(1, 1, 1).normalize();
+        break;
+    }
+
+    const right = new THREE.Vector3().crossVectors(up, dir).normalize();
+    const trueUp = new THREE.Vector3().crossVectors(dir, right).normalize();
+    const toQuat = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, trueUp, dir));
+    const label = STANDARD_VIEW_NAMES[name];
+
+    if (animate) {
+      this.animateTo(this.target.clone(), toQuat, this.distance, label, 260);
+    } else {
+      this.quat.copy(toQuat);
+      this.setViewName(label);
+      this.invalidate();
+    }
+  }
+
+  previousView() {
+    const prev = this.viewHistory.pop();
+    if (!prev) return;
+    this.animateTo(prev.target, prev.quat, prev.distance, prev.viewName, 240);
+  }
+
+  private pushViewHistory() {
+    const last = this.viewHistory[this.viewHistory.length - 1];
+    if (
+      last &&
+      last.target.distanceTo(this.target) < 0.5 &&
+      last.quat.angleTo(this.quat) < 0.02 &&
+      Math.abs(last.distance - this.distance) < 1
+    ) {
+      return;
+    }
+    this.viewHistory.push({
+      target: this.target.clone(),
+      quat: this.quat.clone(),
+      distance: this.distance,
+      viewName: this.viewName,
+    });
+    if (this.viewHistory.length > 20) this.viewHistory.shift();
+  }
+
+  private animateTo(toTarget: THREE.Vector3, toQuat: THREE.Quaternion, toDist: number, viewName: string, durationMs = 260) {
+    this.anim = {
+      fromTarget: this.target.clone(),
+      toTarget: toTarget.clone(),
+      fromQuat: this.quat.clone(),
+      toQuat: toQuat.clone().normalize(),
+      fromDist: this.distance,
+      toDist,
+      startMs: performance.now(),
+      durationMs,
+    };
+    this.setViewName(viewName);
+    this.invalidate();
+  }
+
+  private stepAnim(now: number) {
+    if (!this.anim) return;
+    const raw = clamp((now - this.anim.startMs) / this.anim.durationMs, 0, 1);
+    const t = 1 - Math.pow(1 - raw, 3); // cubic ease-out
+    this.target.lerpVectors(this.anim.fromTarget, this.anim.toTarget, t);
+    this.quat.slerpQuaternions(this.anim.fromQuat, this.anim.toQuat, t).normalize();
+    this.distance = this.anim.fromDist + (this.anim.toDist - this.anim.fromDist) * t;
+    this.silhouetteDirty = true;
+    this.needsRender = true;
+    if (raw >= 1) {
+      this.anim = null;
+    }
+  }
+
+  private setViewName(name: string) {
+    this.viewName = name;
+    this.host.onViewChange?.({ name, canPrevious: this.viewHistory.length > 0 });
+  }
+
+  private syncViewNameFromCamera() {
+    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(this.quat);
+    const axes: [StandardView, THREE.Vector3][] = [
+      ["front", new THREE.Vector3(0, 0, 1)],
+      ["back", new THREE.Vector3(0, 0, -1)],
+      ["right", new THREE.Vector3(1, 0, 0)],
+      ["left", new THREE.Vector3(-1, 0, 0)],
+      ["top", new THREE.Vector3(0, 1, 0)],
+      ["bottom", new THREE.Vector3(0, -1, 0)],
+    ];
+    for (const [k, v] of axes) {
+      if (fwd.dot(v) > 0.995) {
+        this.setViewName(STANDARD_VIEW_NAMES[k]);
+        return;
+      }
+    }
+    this.setViewName("自定义");
+  }
+
+  fit(scope: "all" | "sketch" | "selection" = "all", animate = true) {
+    const box = new THREE.Box3();
+    let any = false;
+
+    const addPoint = (w: THREE.Vector3) => { box.expandByPoint(w); any = true; };
+
+    if (scope === "selection" && this.selectedItems.length > 0) {
+      for (const item of this.selectedItems) {
+        if (item.point) addPoint(new THREE.Vector3(item.point.x, item.point.y, item.point.z));
+        if (item.edgeRef) {
+          addPoint(new THREE.Vector3(item.edgeRef.a.x, item.edgeRef.a.y, item.edgeRef.a.z));
+          addPoint(new THREE.Vector3(item.edgeRef.b.x, item.edgeRef.b.y, item.edgeRef.b.z));
+        }
+      }
+    }
+
+    if (!any && (scope === "sketch" || (scope === "all" && this.snap?.sketch))) {
+      const sk = this.snap?.sketch;
+      if (sk) {
+        for (const e of entitiesOf(sk)) {
+          for (const p of e.pts) addPoint(this.toWorld(sk, p));
+          if (e.kind === "circle" && e.pts[0] && e.radius) {
+            const r = e.radius;
+            addPoint(this.toWorld(sk, { x: e.pts[0].x - r, y: e.pts[0].y - r }));
+            addPoint(this.toWorld(sk, { x: e.pts[0].x + r, y: e.pts[0].y + r }));
+          }
+        }
+      }
+    }
+
+    if (!any || scope === "all") {
+      for (const b of this.bodyCache) {
+        if (b.hidden || this.visibility.hiddenIds.has(b.id)) continue;
+        if (!b.mesh.geometry.boundingBox) b.mesh.geometry.computeBoundingBox();
+        if (b.mesh.geometry.boundingBox && !b.mesh.geometry.boundingBox.isEmpty()) {
+          box.union(b.mesh.geometry.boundingBox);
+          any = true;
+        }
+      }
+    }
+
+    if (!any) {
+      if (this.sketchBasis) {
+        const o = this.sketchBasis.origin;
+        box.set(o.clone().addScalar(-60), o.clone().addScalar(60));
+      } else {
+        box.set(new THREE.Vector3(-60, -60, -40), new THREE.Vector3(60, 60, 40));
+      }
+    }
+
+    const center = box.getCenter(new THREE.Vector3());
+    const min = box.min, max = box.max;
+    const corners = [
+      new THREE.Vector3(min.x, min.y, min.z), new THREE.Vector3(max.x, min.y, min.z),
+      new THREE.Vector3(min.x, max.y, min.z), new THREE.Vector3(max.x, max.y, min.z),
+      new THREE.Vector3(min.x, min.y, max.z), new THREE.Vector3(max.x, min.y, max.z),
+      new THREE.Vector3(min.x, max.y, max.z), new THREE.Vector3(max.x, max.y, max.z),
+    ];
+
+    const invQuat = this.quat.clone().invert();
+    let maxW = 1, maxH = 1, maxD = 1;
+    for (const c of corners) {
+      const local = c.sub(center).applyQuaternion(invQuat);
+      maxW = Math.max(maxW, Math.abs(local.x));
+      maxH = Math.max(maxH, Math.abs(local.y));
+      maxD = Math.max(maxD, Math.abs(local.z));
+    }
+
+    const fovV = THREE.MathUtils.degToRad(this.camera.fov);
+    const tanV = Math.tan(fovV / 2);
+    const tanH = tanV * Math.max(0.25, this.camera.aspect);
+    const dist = clamp(Math.max(maxH / tanV, maxW / tanH) * 1.28 + maxD, 35, 8000);
+
+    if (animate) {
+      this.pushViewHistory();
+      this.animateTo(center, this.quat.clone(), dist, this.viewName, 240);
+    } else {
+      this.target.copy(center);
+      this.distance = dist;
+      this.invalidate();
+    }
+  }
+
+  // ---- Labels & Relation Glyphs Overlay ----
+
   setLabels(labels: LabelSpec[]) {
     this.labels = labels;
-    while (this.labelEls.length < labels.length) {
+    while (this.dimLabelEls.length < labels.length) {
       const el = document.createElement("div");
       el.className = "lbl";
-      this.overlay.appendChild(el);
-      this.labelEls.push(el);
+      el.style.pointerEvents = "auto";
+      el.style.cursor = "pointer";
+      el.addEventListener("pointerdown", (e) => {
+        const idx = Number(el.dataset.idx);
+        const spec = this.labels[idx];
+        if (!spec || e.button !== 0) return;
+        e.stopPropagation();
+        if (spec.id && (spec.draggable ?? spec.cls.includes("dim"))) {
+          this.dimDrag = { id: spec.id, startX: e.clientX, startY: e.clientY, moved: false };
+          const onMove = (me: PointerEvent) => {
+            if (!this.dimDrag) return;
+            if (!this.dimDrag.moved && Math.hypot(me.clientX - this.dimDrag.startX, me.clientY - this.dimDrag.startY) > 4) {
+              this.dimDrag.moved = true;
+            }
+            if (this.dimDrag.moved) {
+              const rect = this.canvas.getBoundingClientRect();
+              const skPt = this.sketchPoint(me.clientX - rect.left, me.clientY - rect.top);
+              if (skPt) {
+                if (this.snap?.sketch) spec.pos.copy(this.toWorld(this.snap.sketch, skPt));
+                this.updateDimLabelPositions();
+                this.host.onLabelDrag?.(this.dimDrag.id, skPt, false);
+              }
+            }
+          };
+          const onUp = (ue: PointerEvent) => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            if (!this.dimDrag) return;
+            const d = this.dimDrag;
+            this.dimDrag = null;
+            if (d.moved) {
+              const rect = this.canvas.getBoundingClientRect();
+              const skPt = this.sketchPoint(ue.clientX - rect.left, ue.clientY - rect.top);
+              if (skPt) this.host.onLabelDrag?.(d.id, skPt, true);
+            } else {
+              this.host.onLabelSelect?.(spec.id ?? spec.text, ue.clientX, ue.clientY);
+            }
+          };
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+          return;
+        }
+        this.host.onLabelSelect?.(spec.id ?? spec.text, e.clientX, e.clientY);
+      });
+      this.dimLayer.appendChild(el);
+      this.dimLabelEls.push(el);
     }
-    for (let i = 0; i < this.labelEls.length; i++) {
-      const el = this.labelEls[i]!;
+
+    for (let i = 0; i < this.dimLabelEls.length; i++) {
+      const el = this.dimLabelEls[i]!;
       const spec = labels[i];
-      if (!spec) {
+      if (!spec || (!this.visibility.dimensions && spec.cls.includes("dim"))) {
         el.style.display = "none";
         continue;
       }
+      el.dataset.idx = String(i);
       el.textContent = spec.text;
-      el.className = `lbl ${spec.cls}`;
+      el.className = `lbl ${spec.cls}${spec.selected ? " sel" : ""}${spec.conflicting ? " conflict" : ""}`;
+      el.style.color = spec.conflicting ? "#b3261e" : spec.driven ? "#5e6a75" : "";
+      el.style.borderColor = spec.conflicting ? "#e28078" : "";
       el.style.display = "";
     }
-    this.needsRender = true;
+    this.updateDimLabelPositions();
+    this.invalidate();
   }
 
-  private updateLabelPositions() {
+  setRelationGlyphs(glyphs: RelationGlyphSpec[]) {
+    this.relGlyphs = glyphs;
+    while (this.relGlyphEls.length < glyphs.length) {
+      const el = document.createElement("div");
+      el.className = "rel-glyph";
+      el.style.cssText =
+        "position:absolute;transform:translate(-50%,-50%);width:15px;height:15px;border-radius:3px;" +
+        "display:flex;align-items:center;justify-content:center;font-size:9.5px;font-weight:700;" +
+        "border:1px solid #1e7a3d;background:#e5f7ea;color:#146830;cursor:pointer;pointer-events:auto;" +
+        "box-shadow:0 1px 2px rgba(0,0,0,.15);user-select:none;";
+      el.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        const idx = Number(el.dataset.idx);
+        const g = this.relGlyphs[idx];
+        if (g) this.host.onRelationSelect?.(g.id, e.clientX, e.clientY);
+      });
+      this.relLayer.appendChild(el);
+      this.relGlyphEls.push(el);
+    }
+    for (let i = 0; i < this.relGlyphEls.length; i++) {
+      const el = this.relGlyphEls[i]!;
+      const g = glyphs[i];
+      if (!g || !this.visibility.relations) {
+        el.style.display = "none";
+        continue;
+      }
+      el.dataset.idx = String(i);
+      el.textContent = g.symbol;
+      el.title = g.title;
+      el.style.background = g.conflicting ? "#fde8e8" : g.selected ? "#d7e7fb" : "#e5f7ea";
+      el.style.borderColor = g.conflicting ? "#d93025" : g.selected ? "#1f74d1" : "#2e9e4b";
+      el.style.color = g.conflicting ? "#a51b14" : g.selected ? "#144f94" : "#146830";
+      el.style.display = "flex";
+    }
+    this.updateRelGlyphPositions();
+    this.invalidate();
+  }
+
+  setCursorBadge(badge: CursorBadgeSpec | null) {
+    if (!badge || (!badge.symbol && !badge.hint && !badge.readout)) {
+      this.cursorBadgeEl.style.display = "none";
+      return;
+    }
+    this.cursorBadgeEl.style.display = "block";
+    this.cursorBadgeEl.style.left = `${badge.x}px`;
+    this.cursorBadgeEl.style.top = `${badge.y}px`;
+    const parts = [badge.symbol, badge.hint, badge.readout].filter(Boolean);
+    this.cursorBadgeEl.textContent = parts.join(" · ");
+  }
+
+  private updateDimLabelPositions() {
     for (let i = 0; i < this.labels.length; i++) {
-      const el = this.labelEls[i];
+      const el = this.dimLabelEls[i];
       const spec = this.labels[i];
       if (!el || !spec) continue;
+      if (!this.visibility.dimensions && spec.cls.includes("dim")) {
+        el.style.display = "none";
+        continue;
+      }
       const p = this.project(spec.pos);
       if (p.behind) {
         el.style.display = "none";
@@ -723,117 +3271,545 @@ export class Viewport {
     }
   }
 
-  private updateCamera() {
-    const cp = Math.cos(this.el) * this.distance;
-    this.camera.position.set(
-      this.target.x + Math.cos(this.az) * cp,
-      this.target.y + Math.sin(this.az) * cp,
-      this.target.z + Math.sin(this.el) * this.distance,
-    );
-    // Straight-down views need an up vector that is not the view direction.
-    if (Math.abs(this.el) > 1.45) {
-      this.camera.up.set(0, Math.sign(this.el) || 1, 0);
-    } else {
-      this.camera.up.set(0, 0, 1);
+  private updateRelGlyphPositions() {
+    for (let i = 0; i < this.relGlyphs.length; i++) {
+      const el = this.relGlyphEls[i];
+      const g = this.relGlyphs[i];
+      if (!el || !g) continue;
+      if (!this.visibility.relations) {
+        el.style.display = "none";
+        continue;
+      }
+      const p = this.project(g.pos);
+      if (p.behind) {
+        el.style.display = "none";
+        continue;
+      }
+      el.style.display = "flex";
+      el.style.left = `${p.x}px`;
+      el.style.top = `${p.y}px`;
     }
-    this.camera.lookAt(this.target);
   }
 
-  private step() {
-    this.needsRender = true;
+  private updatePlaneLabels() {
+    const activeKeys = new Set<string>();
+    for (const p of this.planeEntries) {
+      if (!p.mesh.visible) continue;
+      activeKeys.add(p.key);
+      let el = this.planeLabelEls.get(p.key);
+      if (!el) {
+        el = document.createElement("div");
+        el.className = "lbl plane";
+        el.style.pointerEvents = "auto";
+        el.style.cursor = "pointer";
+        el.addEventListener("pointerdown", (e) => {
+          if (e.button !== 0) return;
+          e.stopPropagation();
+          this.host.onLabelSelect?.(`plane:${p.key}`, e.clientX, e.clientY);
+          const item: SelectionItem = { kind: "plane", id: p.key, planeKey: p.key, plane: p.plane, label: p.name };
+          this.applySelectionUpdate([item], e.shiftKey || e.ctrlKey || e.metaKey);
+        });
+        this.planeLayer.appendChild(el);
+        this.planeLabelEls.set(p.key, el);
+      }
+      el.textContent = p.name;
+      el.className = `lbl plane${this.selectedPlaneKeys.has(p.key) ? " sel" : ""}`;
+      const half = p.size * 0.44;
+      const localTop = new THREE.Vector3(0, half, 0).applyQuaternion(p.mesh.quaternion).add(p.mesh.position);
+      const pr = this.project(localTop);
+      if (pr.behind) {
+        el.style.display = "none";
+      } else {
+        el.style.display = "";
+        el.style.left = `${pr.x}px`;
+        el.style.top = `${pr.y}px`;
+      }
+    }
+    for (const [k, el] of this.planeLabelEls) {
+      if (!activeKeys.has(k)) el.style.display = "none";
+    }
   }
 
-  private frame() {
-    this.needsRender = true;
-    this.fit();
+  // ---- Camera Matrix, Resize & Render ----
+
+  private updateCamera() {
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.quat);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.quat);
+    this.camera.quaternion.copy(this.quat);
+    this.camera.up.copy(up);
+    this.camera.position.copy(this.target).addScaledVector(fwd, -this.distance);
+    this.camera.near = Math.max(0.1, this.distance * 0.002);
+    this.camera.far = Math.max(20000, this.distance * 40);
+    this.camera.updateMatrixWorld();
+    this.camera.updateProjectionMatrix();
+
+    // Keep az/el approximately synced for legacy inspectors
+    const back = fwd.clone().negate();
+    this.el = Math.asin(clamp(back.y, -1, 1));
+    this.az = Math.atan2(back.x, back.z);
   }
 
   private resize() {
-    const parent = this.renderer.domElement.parentElement;
+    const parent = this.canvas.parentElement;
     if (!parent) return;
     const w = parent.clientWidth, h = parent.clientHeight;
     if (w === 0 || h === 0) return;
     this.renderer.setSize(w, h, false);
+    this.resolution.set(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.needsRender = true;
+    this.invalidate();
   }
 
   private render() {
-    this.drawPlaneLabels();
-    this.updateLabelPositions();
+    this.updateSilhouettes();
+    this.updateDimLabelPositions();
+    this.updateRelGlyphPositions();
+    this.updatePlaneLabels();
+
+    this.renderer.clear(true, true, true);
+    this.renderer.render(this.bgScene, this.bgCamera);
+    this.renderer.clearDepth();
     this.renderer.render(this.scene, this.camera);
   }
 
-  /** Plane names follow the plane's top edge in the viewport. */
-  private drawPlaneLabels() {
-    const extra: LabelSpec[] = [];
-    for (const p of this.planeLabels) {
-      const pos = new THREE.Vector3(0, 62, 0).applyQuaternion(p.mesh.quaternion);
-      extra.push({ text: p.name, pos, cls: "plane" });
-    }
-    if (extra.length) {
-      // Blend with the caller's labels without rebuilding DOM: the caller's
-      // labels come first, so append the plane labels after them.
-      const merged = this.labels.concat(extra);
-      this.ensureLabelCount(merged.length);
-      for (let i = this.labels.length; i < merged.length; i++) {
-        const el = this.labelEls[i]!;
-        const spec = merged[i]!;
-        el.textContent = spec.text;
-        el.className = `lbl ${spec.cls}`;
-        const pr = this.project(spec.pos);
-        el.style.display = pr.behind ? "none" : "";
-        el.style.left = `${pr.x}px`;
-        el.style.top = `${pr.y}px`;
-      }
-      for (let i = merged.length; i < this.labelEls.length; i++) this.labelEls[i]!.style.display = "none";
-    }
-  }
+  // ---- HiDPI Clickable Reference Triad ----
 
-  private ensureLabelCount(n: number) {
-    while (this.labelEls.length < n) {
-      const el = document.createElement("div");
-      el.className = "lbl";
-      this.overlay.appendChild(el);
-      this.labelEls.push(el);
+  private hitTestTriad(lx: number, ly: number) {
+    for (const z of this.triadHitZones) {
+      if (Math.hypot(lx - z.x, ly - z.y) <= z.r) return z;
     }
+    return null;
   }
 
   private drawTriad() {
     if (!this.triadCanvas) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cssW = this.triadCanvas.clientWidth || 72;
+    const cssH = this.triadCanvas.clientHeight || 72;
+    if (this.triadCanvas.width !== Math.round(cssW * dpr) || this.triadCanvas.height !== Math.round(cssH * dpr)) {
+      this.triadCanvas.width = Math.round(cssW * dpr);
+      this.triadCanvas.height = Math.round(cssH * dpr);
+    }
     const ctx = this.triadCanvas.getContext("2d");
     if (!ctx) return;
-    const w = this.triadCanvas.width, h = this.triadCanvas.height;
-    ctx.clearRect(0, 0, w, h);
-    const cx = w / 2, cy = h / 2, len = 22;
-    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
-    const upv = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
-    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(this.camera.quaternion);
-    const axes: [string, THREE.Vector3, string][] = [
-      ["X", right, AXIS_COLORS.x], ["Y", upv, AXIS_COLORS.y], ["Z", fwd, AXIS_COLORS.z],
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, cssW, cssH);
+
+    const cx = cssW * 0.44;
+    const cy = cssH * 0.56;
+    const len = Math.min(cssW, cssH) * 0.34;
+    const invQ = this.quat.clone().invert();
+
+    const axes: { key: "x" | "y" | "z"; label: string; v: THREE.Vector3; color: string }[] = [
+      { key: "x", label: "X", v: new THREE.Vector3(1, 0, 0).applyQuaternion(invQ), color: AXIS_COLORS.x },
+      { key: "y", label: "Y", v: new THREE.Vector3(0, 1, 0).applyQuaternion(invQ), color: AXIS_COLORS.y },
+      { key: "z", label: "Z", v: new THREE.Vector3(0, 0, 1).applyQuaternion(invQ), color: AXIS_COLORS.z },
     ];
-    for (const [name, v, color] of axes) {
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
+    // Sort back-to-front by Z so nearer axis overlaps cleanly
+    axes.sort((a, b) => a.v.z - b.v.z);
+
+    this.triadHitZones = [{ axis: "iso", x: cx, y: cy, r: 7 }];
+
+    for (const a of axes) {
+      const tx = cx + a.v.x * len;
+      const ty = cy - a.v.y * len;
+      const hovered = this.triadHover === a.key;
+      ctx.strokeStyle = hovered ? COLOR_HOVER : a.color;
+      ctx.lineWidth = hovered ? 2.6 : 1.9;
+      ctx.lineCap = "round";
       ctx.beginPath();
       ctx.moveTo(cx, cy);
-      ctx.lineTo(cx + v.x * len, cy - v.y * len);
+      ctx.lineTo(tx, ty);
       ctx.stroke();
-      ctx.fillStyle = color;
-      ctx.font = "9px Segoe UI, sans-serif";
-      ctx.fillText(name, cx + v.x * (len + 4) - 3, cy - v.y * (len + 4) + 3);
+
+      // Arrowhead if axis isn't pointing nearly straight toward/away from camera
+      const plen = Math.hypot(a.v.x, a.v.y);
+      if (plen > 0.25) {
+        const ux = a.v.x / plen, uy = -a.v.y / plen;
+        const px = -uy, py = ux;
+        ctx.fillStyle = hovered ? COLOR_HOVER : a.color;
+        ctx.beginPath();
+        ctx.moveTo(tx + ux * 4, ty + uy * 4);
+        ctx.lineTo(tx - ux * 3.5 + px * 2.5, ty - uy * 3.5 + py * 2.5);
+        ctx.lineTo(tx - ux * 3.5 - px * 2.5, ty - uy * 3.5 - py * 2.5);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      const lx = cx + a.v.x * (len + 9);
+      const ly = cy - a.v.y * (len + 9);
+      ctx.fillStyle = hovered ? COLOR_HOVER : a.color;
+      ctx.font = hovered ? "700 10.5px system-ui, sans-serif" : "600 10px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(a.label, lx, ly);
+
+      this.triadHitZones.push({ axis: a.key, x: lx, y: ly, r: 10 });
     }
+
+    // Center origin sphere
+    ctx.fillStyle = this.triadHover === "iso" ? COLOR_HOVER : "#4a535d";
+    ctx.beginPath();
+    ctx.arc(cx, cy, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 }
 
-function segDist2D(p: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }) {
+// ---- Topology, Normal Smoothing, Sampling & 2D Box Helpers ----
+
+function buildBodyTopology(b: BodyViewEx) {
+  const pos = b.positions;
+  const rawNormals = b.normals;
+  const triCount = Math.floor(pos.length / 9);
+  const triNormals: THREE.Vector3[] = new Array(triCount);
+  const faceNormalsFlat: number[] = new Array(pos.length);
+
+  for (let t = 0; t < triCount; t++) {
+    const i = t * 9;
+    const ax = pos[i]!, ay = pos[i + 1]!, az = pos[i + 2]!;
+    const bx = pos[i + 3]!, by = pos[i + 4]!, bz = pos[i + 5]!;
+    const cx = pos[i + 6]!, cy = pos[i + 7]!, cz = pos[i + 8]!;
+    const ux = bx - ax, uy = by - ay, uz = bz - az;
+    const vx = cx - ax, vy = cy - ay, vz = cz - az;
+    const n = new THREE.Vector3(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+    if (n.lengthSq() > 1e-18) n.normalize();
+    else if (rawNormals.length >= i + 3) n.set(rawNormals[i]!, rawNormals[i + 1]!, rawNormals[i + 2]!).normalize();
+    else n.set(0, 1, 0);
+    triNormals[t] = n;
+    for (let k = 0; k < 3; k++) {
+      faceNormalsFlat[i + k * 3] = n.x;
+      faceNormalsFlat[i + k * 3 + 1] = n.y;
+      faceNormalsFlat[i + k * 3 + 2] = n.z;
+    }
+  }
+
+  // Vertex welding map + edge adjacency
+  const vertKey = (x: number, y: number, z: number) => `${Math.round(x * 1e4)},${Math.round(y * 1e4)},${Math.round(z * 1e4)}`;
+  const vertMap = new Map<string, number>();
+  const uniqueVerts: Vec3[] = [];
+  const triVertIds = new Int32Array(triCount * 3);
+
+  for (let t = 0; t < triCount; t++) {
+    for (let k = 0; k < 3; k++) {
+      const idx = t * 9 + k * 3;
+      const x = pos[idx]!, y = pos[idx + 1]!, z = pos[idx + 2]!;
+      const key = vertKey(x, y, z);
+      let vid = vertMap.get(key);
+      if (vid === undefined) {
+        vid = uniqueVerts.length;
+        vertMap.set(key, vid);
+        uniqueVerts.push({ x, y, z });
+      }
+      triVertIds[t * 3 + k] = vid;
+    }
+  }
+
+  const edgeMap = new Map<string, { a: number; b: number; tris: number[] }>();
+  for (let t = 0; t < triCount; t++) {
+    for (let k = 0; k < 3; k++) {
+      const va = triVertIds[t * 3 + k]!;
+      const vb = triVertIds[t * 3 + ((k + 1) % 3)]!;
+      const lo = va < vb ? va : vb;
+      const hi = va < vb ? vb : va;
+      const ek = `${lo}:${hi}`;
+      let rec = edgeMap.get(ek);
+      if (!rec) { rec = { a: lo, b: hi, tris: [] }; edgeMap.set(ek, rec); }
+      rec.tris.push(t);
+    }
+  }
+
+  const triNeighbors: number[][] = Array.from({ length: triCount }, () => []);
+  const cosSmooth = Math.cos((22 * Math.PI) / 180);
+  const smoothEdges: SmoothEdgeRecord[] = [];
+  const sharpPositions: number[] = [];
+  const edgeSegments: { a: Vec3; b: Vec3; topoId?: string }[] = [];
+
+  for (const rec of edgeMap.values()) {
+    const va = uniqueVerts[rec.a]!, vb = uniqueVerts[rec.b]!;
+    if (rec.tris.length >= 2) {
+      const t0 = rec.tris[0]!, t1 = rec.tris[1]!;
+      const n0 = triNormals[t0]!, n1 = triNormals[t1]!;
+      if (n0.dot(n1) >= cosSmooth) {
+        triNeighbors[t0]!.push(t1);
+        triNeighbors[t1]!.push(t0);
+        smoothEdges.push({
+          ax: va.x, ay: va.y, az: va.z,
+          bx: vb.x, by: vb.y, bz: vb.z,
+          n1x: n0.x, n1y: n0.y, n1z: n0.z,
+          n2x: n1.x, n2y: n1.y, n2z: n1.z,
+        });
+      } else {
+        sharpPositions.push(va.x, va.y, va.z, vb.x, vb.y, vb.z);
+        edgeSegments.push({ a: va, b: vb });
+      }
+    } else {
+      sharpPositions.push(va.x, va.y, va.z, vb.x, vb.y, vb.z);
+      edgeSegments.push({ a: va, b: vb });
+    }
+  }
+
+  // Build FaceGroups (prefer kernel faceGroups when present, else dihedral-connected clusters)
+  const triToFace = new Int32Array(triCount).fill(-1);
+  const faceGroups: BodyFaceGroup[] = [];
+
+  if (b.faceGroups && b.faceGroups.length > 0) {
+    for (let fi = 0; fi < b.faceGroups.length; fi++) {
+      const kfg: FaceGroupView = b.faceGroups[fi]!;
+      const tris: number[] = [];
+      const fPos = new Float32Array(kfg.triCount * 9);
+      for (let k = 0; k < kfg.triCount; k++) {
+        const t = kfg.triStart + k;
+        if (t >= triCount) break;
+        triToFace[t] = fi;
+        tris.push(t);
+        const sIdx = t * 9;
+        for (let m = 0; m < 9; m++) fPos[k * 9 + m] = pos[sIdx + m]!;
+      }
+      const cPos = kfg.center ?? kfg.origin ?? { x: 0, y: 0, z: 0 };
+      faceGroups.push({
+        faceId: kfg.faceId ?? fi,
+        topoId: kfg.topoId ?? kfg.id,
+        normal: new THREE.Vector3(kfg.normal.x, kfg.normal.y, kfg.normal.z).normalize(),
+        center: new THREE.Vector3(cPos.x, cPos.y, cPos.z),
+        triIndices: tris,
+        positions: fPos,
+      });
+    }
+  } else {
+    for (let t = 0; t < triCount; t++) {
+      if (triToFace[t] !== -1) continue;
+      const fid = faceGroups.length;
+      const queue = [t];
+      triToFace[t] = fid;
+      const tris: number[] = [];
+      const sumN = new THREE.Vector3();
+      const sumC = new THREE.Vector3();
+      let totalArea = 0;
+
+      while (queue.length > 0) {
+        const cur = queue.pop()!;
+        tris.push(cur);
+        const i = cur * 9;
+        const ax = pos[i]!, ay = pos[i + 1]!, az = pos[i + 2]!;
+        const bx = pos[i + 3]!, by = pos[i + 4]!, bz = pos[i + 5]!;
+        const cx = pos[i + 6]!, cy = pos[i + 7]!, cz = pos[i + 8]!;
+        const cr = new THREE.Vector3(bx - ax, by - ay, bz - az).cross(new THREE.Vector3(cx - ax, cy - ay, cz - az));
+        const area = cr.length() * 0.5;
+        totalArea += area;
+        sumN.add(cr);
+        sumC.add(new THREE.Vector3((ax + bx + cx) / 3, (ay + by + cy) / 3, (az + bz + cz) / 3).multiplyScalar(area));
+
+        for (const nb of triNeighbors[cur]!) {
+          if (triToFace[nb] === -1) {
+            triToFace[nb] = fid;
+            queue.push(nb);
+          }
+        }
+      }
+
+      const fPos = new Float32Array(tris.length * 9);
+      for (let ti = 0; ti < tris.length; ti++) {
+        const sIdx = tris[ti]! * 9;
+        for (let m = 0; m < 9; m++) fPos[ti * 9 + m] = pos[sIdx + m]!;
+      }
+      const center = totalArea > 1e-12 ? sumC.divideScalar(totalArea) : new THREE.Vector3(pos[t * 9]!, pos[t * 9 + 1]!, pos[t * 9 + 2]!);
+      const normal = sumN.lengthSq() > 1e-18 ? sumN.normalize() : triNormals[t]!.clone();
+      faceGroups.push({ faceId: fid, normal, center, triIndices: tris, positions: fPos });
+    }
+  }
+
+  // Smooth normals within each FaceGroup (smooth curved surfaces, sharp across creases)
+  let smoothNormals: number[];
+  if (b.smoothNormals && b.smoothNormals.length === pos.length) {
+    smoothNormals = b.smoothNormals;
+  } else {
+    smoothNormals = new Array(pos.length);
+    const accum = new Map<string, THREE.Vector3>();
+    for (let t = 0; t < triCount; t++) {
+      const fid = triToFace[t]!;
+      const n = triNormals[t]!;
+      for (let k = 0; k < 3; k++) {
+        const gk = `${fid}:${triVertIds[t * 3 + k]}`;
+        let a = accum.get(gk);
+        if (!a) { a = new THREE.Vector3(); accum.set(gk, a); }
+        a.add(n);
+      }
+    }
+    for (let t = 0; t < triCount; t++) {
+      const fid = triToFace[t]!;
+      for (let k = 0; k < 3; k++) {
+        const gk = `${fid}:${triVertIds[t * 3 + k]}`;
+        const n = accum.get(gk)?.clone().normalize() ?? triNormals[t]!;
+        const idx = t * 9 + k * 3;
+        smoothNormals[idx] = n.x;
+        smoothNormals[idx + 1] = n.y;
+        smoothNormals[idx + 2] = n.z;
+      }
+    }
+  }
+
+  // Prefer kernel edgeGroups/edges if available for picking & sharp lines
+  if (b.edgeGroups && b.edgeGroups.length > 0) {
+    const kSharp: number[] = [];
+    const kSegs: { a: Vec3; b: Vec3; topoId?: string }[] = [];
+    for (const eg of b.edgeGroups) {
+      const tid = eg.topoId ?? eg.id;
+      const vecPts = eg.pts ?? (Array.isArray(eg.points) && typeof eg.points[0] === "object" ? (eg.points as Vec3[]) : null);
+      if (vecPts && vecPts.length >= 2) {
+        for (let i = 0; i + 1 < vecPts.length; i++) {
+          const a = vecPts[i]!;
+          const c = vecPts[i + 1]!;
+          kSharp.push(a.x, a.y, a.z, c.x, c.y, c.z);
+          kSegs.push({ a, b: c, topoId: tid });
+        }
+      } else if (Array.isArray(eg.points) && eg.points.length >= 6 && typeof eg.points[0] === "number") {
+        const numPts = eg.points as number[];
+        for (let i = 0; i + 5 < numPts.length; i += 3) {
+          const a = { x: numPts[i]!, y: numPts[i + 1]!, z: numPts[i + 2]! };
+          const c = { x: numPts[i + 3]!, y: numPts[i + 4]!, z: numPts[i + 5]! };
+          kSharp.push(a.x, a.y, a.z, c.x, c.y, c.z);
+          kSegs.push({ a, b: c, topoId: tid });
+        }
+      } else {
+        const ea = eg.a ?? eg.start;
+        const eb = eg.b ?? eg.end;
+        if (ea && eb) {
+          kSharp.push(ea.x, ea.y, ea.z, eb.x, eb.y, eb.z);
+          kSegs.push({ a: ea, b: eb, topoId: tid });
+        }
+      }
+    }
+    if (kSharp.length >= 6) {
+      return { faceGroups, triToFace, sharpPositions: kSharp, edgeSegments: kSegs, vertices: uniqueVerts, smoothEdges, smoothNormals };
+    }
+  }
+  if (b.edges && b.edges.length >= 6 && edgeSegments.length === 0) {
+    for (let i = 0; i + 5 < b.edges.length; i += 6) {
+      const a = { x: b.edges[i]!, y: b.edges[i + 1]!, z: b.edges[i + 2]! };
+      const c = { x: b.edges[i + 3]!, y: b.edges[i + 4]!, z: b.edges[i + 5]! };
+      sharpPositions.push(a.x, a.y, a.z, c.x, c.y, c.z);
+      edgeSegments.push({ a, b: c });
+    }
+  }
+
+  return { faceGroups, triToFace, sharpPositions, edgeSegments, vertices: uniqueVerts, smoothEdges, smoothNormals };
+}
+
+function resolveEntityStatus(s: SketchViewEx, e: Entity): "under" | "fully" | "over" {
+  const raw = s.entityStates?.[e.id];
+  if (raw === "fully" || raw === "fullydefined") return "fully";
+  if (raw === "over" || raw === "overdefined" || raw === "conflict" || raw === "conflicting") return "over";
+  if (raw === "under" || raw === "underdefined") return "under";
+  if (!s.solved) return "over";
+  if (s.dof === 0 && s.solved) return "fully";
+  return "under";
+}
+
+function computeFallbackClosedLoopTris(sk: SketchView): number[] {
+  const out: number[] = [];
+  for (const e of entitiesOf(sk)) {
+    if (e.construction) continue;
+    if (e.kind === "circle" && e.pts[0] && (e.radius ?? 0) > 0) {
+      const c = e.pts[0];
+      const r = e.radius!;
+      const n = 48;
+      for (let i = 0; i < n; i++) {
+        const a0 = (i / n) * Math.PI * 2;
+        const a1 = ((i + 1) / n) * Math.PI * 2;
+        out.push(c.x, c.y, c.x + Math.cos(a0) * r, c.y + Math.sin(a0) * r, c.x + Math.cos(a1) * r, c.y + Math.sin(a1) * r);
+      }
+    } else if (e.kind === "ellipse" && e.pts[0] && (e.rx ?? 0) > 0 && (e.ry ?? 0) > 0) {
+      const c = e.pts[0];
+      const rx = e.rx!, ry = e.ry!, rot = e.rotation ?? 0;
+      const n = 48;
+      const pt = (a: number) => {
+        const lx = Math.cos(a) * rx, ly = Math.sin(a) * ry;
+        return { x: c.x + lx * Math.cos(rot) - ly * Math.sin(rot), y: c.y + lx * Math.sin(rot) + ly * Math.cos(rot) };
+      };
+      for (let i = 0; i < n; i++) {
+        const p0 = pt((i / n) * Math.PI * 2);
+        const p1 = pt(((i + 1) / n) * Math.PI * 2);
+        out.push(c.x, c.y, p0.x, p0.y, p1.x, p1.y);
+      }
+    }
+  }
+  return out;
+}
+
+function sampleCatmullRom(p: Vec2[]): Vec2[] {
+  if (p.length < 2) return [];
+  if (p.length === 2) return [p[0]!, p[1]!];
+  // Phantom endpoints for 3+ point Catmull-Rom so ALL spans render smoothly
+  const ext: Vec2[] = [
+    { x: 2 * p[0]!.x - p[1]!.x, y: 2 * p[0]!.y - p[1]!.y },
+    ...p,
+    { x: 2 * p[p.length - 1]!.x - p[p.length - 2]!.x, y: 2 * p[p.length - 1]!.y - p[p.length - 2]!.y },
+  ];
+  const out: Vec2[] = [];
+  for (let i = 0; i + 3 < ext.length; i++) {
+    const [p0, p1, p2, p3] = [ext[i]!, ext[i + 1]!, ext[i + 2]!, ext[i + 3]!];
+    for (let k = 0; k < 12; k++) {
+      const t = k / 12, tt = t * t, ttt = tt * t;
+      out.push({
+        x: 0.5 * (2 * p1.x + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * tt + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * ttt),
+        y: 0.5 * (2 * p1.y + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * tt + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * ttt),
+      });
+    }
+  }
+  out.push(p[p.length - 1]!);
+  return out;
+}
+
+function segClosest2D(p: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }) {
   const dx = b.x - a.x, dy = b.y - a.y;
   const len = dx * dx + dy * dy;
-  if (len < 1e-9) return Math.hypot(p.x - a.x, p.y - a.y);
-  let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len;
-  t = Math.max(0, Math.min(1, t));
-  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+  if (len < 1e-9) return { d: Math.hypot(p.x - a.x, p.y - a.y), t: 0, cx: a.x, cy: a.y };
+  const t = clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len, 0, 1);
+  const cx = a.x + t * dx, cy = a.y + t * dy;
+  return { d: Math.hypot(p.x - cx, p.y - cy), t, cx, cy };
+}
+
+function pointInRect2D(p: { x: number; y: number }, r: { minX: number; minY: number; maxX: number; maxY: number }): boolean {
+  return p.x >= r.minX && p.x <= r.maxX && p.y >= r.minY && p.y <= r.maxY;
+}
+
+function segmentIntersectsRect2D(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  r: { minX: number; minY: number; maxX: number; maxY: number },
+): boolean {
+  if (pointInRect2D(a, r) || pointInRect2D(b, r)) return true;
+  const dx = b.x - a.x, dy = b.y - a.y;
+  let t0 = 0, t1 = 1;
+  const clip = (p: number, q: number) => {
+    if (Math.abs(p) < 1e-12) return q >= 0;
+    const t = q / p;
+    if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; }
+    else { if (t < t0) return false; if (t < t1) t1 = t; }
+    return true;
+  };
+  return (
+    clip(-dx, a.x - r.minX) &&
+    clip(dx, r.maxX - a.x) &&
+    clip(-dy, a.y - r.minY) &&
+    clip(dy, r.maxY - a.y)
+  );
+}
+
+function triIntersectsRect2D(
+  p0: { x: number; y: number },
+  p1: { x: number; y: number },
+  p2: { x: number; y: number },
+  r: { minX: number; minY: number; maxX: number; maxY: number },
+): boolean {
+  return (
+    segmentIntersectsRect2D(p0, p1, r) ||
+    segmentIntersectsRect2D(p1, p2, r) ||
+    segmentIntersectsRect2D(p2, p0, r)
+  );
 }
 
 export function clamp(v: number, lo: number, hi: number) {
