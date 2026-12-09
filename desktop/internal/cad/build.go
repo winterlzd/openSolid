@@ -136,31 +136,28 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 			if len(l0) != len(l1) {
 				continue
 			}
-			for i := range l0 {
-				j := (i + 1) % len(l0)
-				a0, b0 := l0[i], l0[j]
-				a1, b1 := l1[i], l1[j]
-				sideID := makeFaceID(featureID, fmt.Sprintf("side:%d:%d:%d", ri, li, i))
-				// Group smooth curved loop segments or planar sides.
-				pA0, pB0 := at(a0, z0), at(b0, z0)
-				pA1 := at(a1, z1)
-				sn := pB0.Sub(pA0).Cross(pA1.Sub(pA0)).Unit()
+			// Group contiguous smooth G1 edges (circles, arcs, splines) under a shared
+			// curved FaceID so cylinder walls shade smoothly with zero facet stripes!
+			segGroups := groupSmoothLoopSegments(l0)
+			for gi, segIdxs := range segGroups {
+				sideID := makeFaceID(featureID, fmt.Sprintf("side:%d:%d:%d", ri, li, gi))
+				// Classify the group as Plane, Cylinder, or General curved surface.
 				if _, ok := m.Faces[sideID]; !ok {
-					m.Faces[sideID] = FaceSurface{
-						ID:        sideID,
-						FeatureID: featureID,
-						Kind:      SurfacePlane,
-						Origin:    pA0,
-						Normal:    sn,
-						Planar:    true,
-					}
+					m.Faces[sideID] = classifySideGroup(l0, segIdxs, at, z0, z1, n, featureID, sideID)
 				}
-				base := len(m.Verts)
-				m.Verts = append(m.Verts, pA0, pB0, at(b1, z1), pA1)
-				m.Tris = append(m.Tris,
-					Tri{base, base + 1, base + 2},
-					Tri{base, base + 2, base + 3})
-				m.FaceIDs = append(m.FaceIDs, sideID, sideID)
+				for _, i := range segIdxs {
+					j := (i + 1) % len(l0)
+					a0, b0 := l0[i], l0[j]
+					a1, b1 := l1[i], l1[j]
+					pA0, pB0 := at(a0, z0), at(b0, z0)
+					pA1 := at(a1, z1)
+					base := len(m.Verts)
+					m.Verts = append(m.Verts, pA0, pB0, at(b1, z1), pA1)
+					m.Tris = append(m.Tris,
+						Tri{base, base + 1, base + 2},
+						Tri{base, base + 2, base + 3})
+					m.FaceIDs = append(m.FaceIDs, sideID, sideID)
+				}
 			}
 		}
 	}
@@ -170,6 +167,120 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 		return nil, fmt.Errorf("轮廓无法生成有效实体")
 	}
 	return out, nil
+}
+
+// groupSmoothLoopSegments partitions a closed 2D loop's edge indices into contiguous
+// smooth face groups: straight segments stay planar, while smooth curved runs
+// (circles, arcs, splines with vertex turn < 22°) share one FaceID.
+func groupSmoothLoopSegments(loop []Vec2) [][]int {
+	n := len(loop)
+	if n == 0 {
+		return nil
+	}
+	dirs := make([]Vec2, n)
+	lens := make([]float64, n)
+	for i := 0; i < n; i++ {
+		d := loop[(i+1)%n].Sub(loop[i])
+		lens[i] = d.Len()
+		dirs[i] = d.Unit()
+	}
+	cosSmooth := math.Cos(22.0 * math.Pi / 180.0)
+	// Edge i is "curved" if at least one of its vertices turns smoothly (<22° and >0.05°).
+	isCurved := make([]bool, n)
+	for i := 0; i < n; i++ {
+		prev := (i - 1 + n) % n
+		next := (i + 1) % n
+		dPrev := dirs[prev].Dot(dirs[i])
+		dNext := dirs[i].Dot(dirs[next])
+		if (dPrev > cosSmooth && dPrev < 1-1e-6) || (dNext > cosSmooth && dNext < 1-1e-6) {
+			isCurved[i] = true
+		}
+	}
+	// If a long flat segment sits next to a tiny curved arc chord (e.g. straight slot wall
+	// where edge length is > 3x the chord), keep the flat wall separate so tangent seams work cleanly!
+	for i := 0; i < n; i++ {
+		if !isCurved[i] {
+			continue
+		}
+		prev := (i - 1 + n) % n
+		next := (i + 1) % n
+		if (lens[i] > 3.5*lens[prev] && lens[prev] > 1e-6) || (lens[i] > 3.5*lens[next] && lens[next] > 1e-6) {
+			isCurved[i] = false
+		}
+	}
+
+	var groups [][]int
+	cur := []int{0}
+	for i := 1; i < n; i++ {
+		if isCurved[i-1] && isCurved[i] && dirs[i-1].Dot(dirs[i]) > cosSmooth {
+			cur = append(cur, i)
+		} else {
+			groups = append(groups, cur)
+			cur = []int{i}
+		}
+	}
+	groups = append(groups, cur)
+
+	// Merge wrap-around if first and last groups belong to the same closed circle/spline.
+	if len(groups) > 1 && isCurved[n-1] && isCurved[0] && dirs[n-1].Dot(dirs[0]) > cosSmooth {
+		groups[0] = append(groups[len(groups)-1], groups[0]...)
+		groups = groups[:len(groups)-1]
+	}
+	return groups
+}
+
+func classifySideGroup(loop []Vec2, segIdxs []int, at func(Vec2, float64) Vec3, z0, z1 float64, n Vec3, featureID string, sideID TopoID) FaceSurface {
+	i0 := segIdxs[0]
+	j0 := (i0 + 1) % len(loop)
+	pA0, pB0 := at(loop[i0], z0), at(loop[j0], z0)
+	pA1 := at(loop[i0], z1)
+	if len(segIdxs) == 1 {
+		sn := pB0.Sub(pA0).Cross(pA1.Sub(pA0)).Unit()
+		return FaceSurface{
+			ID:        sideID,
+			FeatureID: featureID,
+			Kind:      SurfacePlane,
+			Origin:    pA0,
+			Normal:    sn,
+			Planar:    true,
+		}
+	}
+	// Check if all vertices of the smooth group lie on a circle -> SurfaceCylinder!
+	if len(segIdxs) >= 4 {
+		iMid := segIdxs[len(segIdxs)/3]
+		iEnd := segIdxs[(2*len(segIdxs))/3]
+		a, b, c := loop[i0], loop[iMid], loop[(iEnd+1)%len(loop)]
+		if c3, _, rad, ok := circleFrom3Points(V3(a.X, a.Y, 0), V3(b.X, b.Y, 0), V3(c.X, c.Y, 0)); ok {
+			c2 := V2(c3.X, c3.Y)
+			tol := math.Max(1e-2, rad*1e-2)
+			isCirc := true
+			for _, idx := range segIdxs {
+				if math.Abs(loop[idx].Dist(c2)-rad) > tol {
+					isCirc = false
+					break
+				}
+			}
+			if isCirc {
+				return FaceSurface{
+					ID:        sideID,
+					FeatureID: featureID,
+					Kind:      SurfaceCylinder,
+					Origin:    at(c2, z0),
+					Normal:    n,
+					Radius:    rad,
+					Planar:    false,
+				}
+			}
+		}
+	}
+	return FaceSurface{
+		ID:        sideID,
+		FeatureID: featureID,
+		Kind:      SurfaceGeneral,
+		Origin:    pA0,
+		Normal:    n,
+		Planar:    false,
+	}
 }
 
 func buildThinExtrudeRegions(s *Sketch, th, th2 float64, thinType string) ([]LoopSet, error) {
