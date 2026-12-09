@@ -5,30 +5,23 @@ import (
 	"math"
 )
 
-// FaceRef names a planar model face the way SolidWorks' Shell feature names
-// the faces it removes: a point on the face and its outward normal. The
-// kernel has no persistent face ids yet, so a rebuild matches the face by
-// plane instead of by index, and a face that no longer exists fails the
-// feature instead of hollowing the wrong side.
+// FaceRef names a planar or curved model face by persistent TopoID + point + normal.
 type FaceRef struct {
 	TopoID TopoID `json:"topoId,omitempty"`
 	Point  Vec3   `json:"point"`
 	Normal Vec3   `json:"normal"`
 }
 
-// PlanarFace is one planar face of a mesh: its plane and how much surface it
-// covers. Coplanar triangles are merged, so a box has six faces rather than
-// twelve triangles.
+// PlanarFace is one planar face of a mesh: its plane and how much surface it covers.
 type PlanarFace struct {
+	TopoID TopoID
 	Normal Vec3
 	W      float64
 	Area   float64
 	Center Vec3
 }
 
-// PlanarFaces groups coplanar triangles into faces, using an angle and an
-// offset tolerance scaled to the body so that a rebuilt or boolean-cut body
-// still reports the same faces.
+// PlanarFaces groups coplanar triangles into faces.
 func (m *Mesh) PlanarFaces() []PlanarFace {
 	if len(m.Tris) == 0 {
 		return nil
@@ -38,13 +31,14 @@ func (m *Mesh) PlanarFaces() []PlanarFace {
 	distTol := 1e-3 * math.Max(diag, 1)
 
 	type group struct {
+		fid  TopoID
 		n    Vec3
 		w    float64
 		area float64
-		sum  Vec3 // area-weighted centroid
+		sum  Vec3
 	}
 	var groups []group
-	for _, t := range m.Tris {
+	for ti, t := range m.Tris {
 		p, q, r := m.Verts[t[0]], m.Verts[t[1]], m.Verts[t[2]]
 		cr := q.Sub(p).Cross(r.Sub(p))
 		area := cr.Len() / 2
@@ -54,10 +48,14 @@ func (m *Mesh) PlanarFaces() []PlanarFace {
 		n := cr.Unit()
 		w := n.Dot(p)
 		centroid := p.Add(q).Add(r).Scale(1.0 / 3.0)
+		var fid TopoID
+		if ti < len(m.FaceIDs) {
+			fid = m.FaceIDs[ti]
+		}
 		merged := false
 		for i := range groups {
 			g := &groups[i]
-			if g.n.Dot(n) > cosTol && math.Abs(w-g.w) <= distTol {
+			if g.n.Dot(n) > cosTol && math.Abs(w-g.w) <= distTol && (fid == "" || g.fid == "" || fid == g.fid) {
 				g.area += area
 				g.sum = g.sum.Add(centroid.Scale(area))
 				merged = true
@@ -67,14 +65,14 @@ func (m *Mesh) PlanarFaces() []PlanarFace {
 		if merged {
 			continue
 		}
-		groups = append(groups, group{n: n, w: w, area: area, sum: centroid.Scale(area)})
+		groups = append(groups, group{fid: fid, n: n, w: w, area: area, sum: centroid.Scale(area)})
 	}
 	out := make([]PlanarFace, 0, len(groups))
 	for _, g := range groups {
 		if g.area <= 0 {
 			continue
 		}
-		out = append(out, PlanarFace{Normal: g.n, W: g.w, Area: g.area, Center: g.sum.Scale(1 / g.area)})
+		out = append(out, PlanarFace{TopoID: g.fid, Normal: g.n, W: g.w, Area: g.area, Center: g.sum.Scale(1 / g.area)})
 	}
 	return out
 }
@@ -87,11 +85,32 @@ func (m *Mesh) diagonal() float64 {
 	return max.Sub(min).Len()
 }
 
-// ShellMesh hollows a body to a uniform wall thickness, removing the picked
-// faces as SolidWorks' Shell does. The current kernel offsets planes, not
-// arbitrary surfaces, so the body must be convex; a concave body is refused
-// with a reason instead of hollowed incorrectly.
+// ShellOptions configures inward/outward and multi-thickness shelling.
+type ShellOptions struct {
+	Thickness      float64            `json:"thickness"`
+	Outward        bool               `json:"outward,omitempty"`
+	RemovedFaces   []FaceRef          `json:"removedFaces,omitempty"`
+	FaceThickness  map[TopoID]float64 `json:"faceThickness,omitempty"`
+}
+
+// ShellMesh hollows a body (convex OR concave!) to a uniform wall thickness,
+// removing the picked faces as SolidWorks' Shell does.
 func ShellMesh(body *Mesh, thickness float64, removed []FaceRef) (*Mesh, *Mesh, error) {
+	return ShellMeshEx(body, ShellOptions{
+		Thickness:    thickness,
+		RemovedFaces: removed,
+	})
+}
+
+type planeEq struct {
+	n Vec3
+	d float64
+}
+
+// ShellMeshEx hollows an arbitrary (convex or concave) closed body with support
+// for inward/outward direction and per-face multi-thickness overrides.
+func ShellMeshEx(body *Mesh, opts ShellOptions) (*Mesh, *Mesh, error) {
+	thickness := opts.Thickness
 	if thickness <= 0 {
 		return nil, nil, fmt.Errorf("壁厚必须大于 0")
 	}
@@ -102,29 +121,50 @@ func ShellMesh(body *Mesh, thickness float64, removed []FaceRef) (*Mesh, *Mesh, 
 	if diag < 1e-6 {
 		return nil, nil, fmt.Errorf("实体尺寸过小，无法抽壳")
 	}
-	faces := body.PlanarFaces()
-	if len(faces) == 0 {
-		return nil, nil, fmt.Errorf("实体没有可识别的平面")
-	}
-	tol := 1e-3 * diag
-	if !body.convexAgainst(faces, tol) {
-		return nil, nil, fmt.Errorf("抽壳当前只支持凸实体（所选实体存在凹面）")
+
+	src := body.Weld(1e-6)
+	src.Orient()
+	src.EnsureTopology("shell")
+	tess := src.BuildTessellation("shell")
+	if len(tess.FaceGroups) == 0 {
+		return nil, nil, fmt.Errorf("实体没有可识别的表面")
 	}
 
-	// Match every removed face before cutting anything, as detail features
-	// do: a half-applied shell is worse than a failed one.
-	skip := map[int]bool{}
-	for _, ref := range removed {
+	tol := 2e-3 * diag
+	removedMap := make(map[TopoID]bool)
+	for _, ref := range opts.RemovedFaces {
 		n := ref.Normal.Unit()
-		if n.Len() < 0.5 {
+		if n.Len() < 0.5 && ref.TopoID == "" {
 			return nil, nil, fmt.Errorf("要移除的面没有有效法向")
 		}
 		matched := false
-		for i, f := range faces {
-			if !skip[i] && f.Normal.Dot(n) > 0.999 && math.Abs(f.W-n.Dot(ref.Point)) <= tol {
-				skip[i] = true
+		if ref.TopoID != "" {
+			for _, fg := range tess.FaceGroups {
+				if fg.ID == ref.TopoID {
+					removedMap[fg.ID] = true
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			bestDist := math.Inf(1)
+			var bestID TopoID
+			for _, fg := range tess.FaceGroups {
+				if removedMap[fg.ID] {
+					continue
+				}
+				if fg.Normal.Dot(n) > 0.985 {
+					dist := math.Abs(n.Dot(fg.Origin.Sub(ref.Point)))
+					if dist <= tol && dist < bestDist {
+						bestDist = dist
+						bestID = fg.ID
+					}
+				}
+			}
+			if bestID != "" {
+				removedMap[bestID] = true
 				matched = true
-				break
 			}
 		}
 		if !matched {
@@ -132,80 +172,165 @@ func ShellMesh(body *Mesh, thickness float64, removed []FaceRef) (*Mesh, *Mesh, 
 		}
 	}
 
-	extent := diag*3 + thickness*2 + 10
-	var inner *Mesh
-	for i, f := range faces {
-		if skip[i] {
+	// Build offset mesh directly by shifting each vertex via least-squares intersection
+	// of its incident face planes (kept faces move by -thickness, removed faces move +margin
+	// outward so boolean Subtraction cuts open ports cleanly!).
+	dirSign := -1.0
+	if opts.Outward {
+		dirSign = 1.0
+	}
+	margin := math.Max(0.05*thickness, 0.05)
+
+	vertPlanes := make([][]planeEq, len(src.Verts))
+	cutterPlanes := make([][]planeEq, len(src.Verts))
+	fNorms := src.faceNormals()
+
+	for ti, t := range src.Tris {
+		fid := src.FaceIDs[ti]
+		fn := fNorms[ti]
+		if fn.Len() < 0.5 {
 			continue
 		}
-		// Move the face plane inward by the wall thickness; the kept side
-		// is the half-space behind it.
-		hs := halfSpaceBox(f, f.W-thickness, extent)
-		if inner == nil {
-			inner = hs
+		var shift float64
+		var cutShift float64
+		if removedMap[fid] {
+			if opts.Outward {
+				shift = 0
+				cutShift = margin
+			} else {
+				shift = margin
+			}
 		} else {
-			inner = Intersect(inner, hs)
+			th := thickness
+			if custom, ok := opts.FaceThickness[fid]; ok && custom > 0 {
+				th = custom
+			}
+			shift = dirSign * th
 		}
-		if inner == nil || len(inner.Tris) == 0 || inner.Volume() < 1e-9 {
-			return nil, nil, fmt.Errorf("壁厚 %.2f mm 过大，无法生成抽壳", thickness)
+		eq := planeEq{n: fn, d: shift}
+		ceq := planeEq{n: fn, d: cutShift}
+		for k := 0; k < 3; k++ {
+			v := t[k]
+			dup := false
+			for _, ex := range vertPlanes[v] {
+				if ex.n.Dot(eq.n) > 0.998 && math.Abs(ex.d-eq.d) < 1e-4 {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				vertPlanes[v] = append(vertPlanes[v], eq)
+				cutterPlanes[v] = append(cutterPlanes[v], ceq)
+			}
 		}
-	}
-	if inner == nil {
-		return nil, nil, fmt.Errorf("没有可用的面可用于抽壳")
 	}
 
-	shell := Subtract(body, inner)
-	if shell == nil || shell.Volume() < 1e-6 {
-		return nil, nil, fmt.Errorf("抽壳后没有实体")
+	offsetMesh := src.Clone()
+	innerSrc := src
+	if opts.Outward && len(removedMap) > 0 {
+		innerSrc = src.Clone()
 	}
-	removedMat := Subtract(body, shell)
+	maxStep := thickness * 3.5
+	for vi, p := range src.Verts {
+		eqs := vertPlanes[vi]
+		if len(eqs) == 0 {
+			continue
+		}
+		delta := solveVertexOffset(eqs)
+		if delta.Len() > maxStep {
+			delta = delta.Unit().Scale(maxStep)
+		}
+		offsetMesh.Verts[vi] = p.Add(delta)
+		if opts.Outward && len(removedMap) > 0 {
+			cd := solveVertexOffset(cutterPlanes[vi])
+			innerSrc.Verts[vi] = p.Add(cd)
+		}
+	}
+	offsetMesh = offsetMesh.Weld(1e-7)
+	if opts.Outward && len(removedMap) > 0 {
+		innerSrc = innerSrc.Weld(1e-7)
+	}
+
+	if offsetMesh.Volume() < 1e-6 || offsetMesh.Diagnose().Inverted {
+		return nil, nil, fmt.Errorf("壁厚 %.2f mm 过大，无法生成有效抽壳", thickness)
+	}
+
+	var shell, removedMat *Mesh
+	if opts.Outward {
+		shell = Subtract(offsetMesh, innerSrc)
+		if shell == nil || shell.Volume() < 1e-6 {
+			return nil, nil, fmt.Errorf("向外抽壳无法生成有效实体")
+		}
+		return shell, &Mesh{}, nil
+	}
+
+	shell = Subtract(src, offsetMesh)
+	if shell == nil || shell.Volume() < 1e-6 {
+		return nil, nil, fmt.Errorf("壁厚 %.2f mm 过大，抽壳后没有剩余实体", thickness)
+	}
+	removedMat = Subtract(src, shell)
 	if removedMat == nil {
 		removedMat = &Mesh{}
 	}
 	return shell, removedMat, nil
 }
 
-func (m *Mesh) convexAgainst(faces []PlanarFace, tol float64) bool {
-	for _, f := range faces {
-		for _, v := range m.Verts {
-			if f.Normal.Dot(v)-f.W > tol {
-				return false
+// solveVertexOffset solves (N^T N + eps*I) delta = N^T d via 3x3 normal equations
+// so 1, 2, or 3+ incident planes produce the exact intersection or minimum-norm offset.
+func solveVertexOffset(eqs []planeEq) Vec3 {
+	if len(eqs) == 1 {
+		return eqs[0].n.Scale(eqs[0].d)
+	}
+	var a [3][3]float64
+	var b [3]float64
+	for _, eq := range eqs {
+		nv := [3]float64{eq.n.X, eq.n.Y, eq.n.Z}
+		for r := 0; r < 3; r++ {
+			b[r] += nv[r] * eq.d
+			for c := 0; c < 3; c++ {
+				a[r][c] += nv[r] * nv[c]
 			}
 		}
 	}
-	return true
+	// Small Tikhonov regularization handles rank-1 or rank-2 edges cleanly (minimum-norm!).
+	const reg = 1e-8
+	a[0][0] += reg
+	a[1][1] += reg
+	a[2][2] += reg
+
+	mat := [][]float64{
+		{a[0][0], a[0][1], a[0][2]},
+		{a[1][0], a[1][1], a[1][2]},
+		{a[2][0], a[2][1], a[2][2]},
+	}
+	sol, ok := solveDense(mat, []float64{b[0], b[1], b[2]})
+	if !ok {
+		return eqs[0].n.Scale(eqs[0].d)
+	}
+	return V3(sol[0], sol[1], sol[2])
 }
 
-// halfSpaceBox builds a closed box that covers the region behind
-// plane (Normal·x ≤ w). CSG intersection needs a closed operand, and the box
-// is deliberately larger than the body so the neighbouring face planes are
-// the only thing that bound the eroded region.
+// halfSpaceBox builds a closed box covering the half-space (f.Normal·x <= w).
 func halfSpaceBox(f PlanarFace, w, extent float64) *Mesh {
 	n := f.Normal.Unit()
-	// Perpendicular frame: u × v = n, so (u, v, −n) is left-handed and the
-	// box's triangles start inward; Orient() flips them.
-	ref := Vec3{1, 0, 0}
-	if math.Abs(n.Dot(ref)) > 0.9 {
-		ref = Vec3{0, 1, 0}
+	if n.Len() < 0.5 {
+		n = V3(0, 0, 1)
 	}
-	u := ref.Sub(n.Scale(ref.Dot(n))).Unit()
-	v := n.Cross(u).Unit()
-	centre := q5(f.Center, n, w).Sub(n.Scale(extent / 2))
+	pl := PlaneFromNormal(n.Scale(w), n)
+	u, v := pl.XDir, pl.YDir
+	centre := f.Center.Add(n.Scale(w - n.Dot(f.Center))).Sub(n.Scale(extent / 2))
 	pt := func(su, sv, sn float64) Vec3 {
 		return centre.
 			Add(u.Scale(su * extent / 2)).
 			Add(v.Scale(sv * extent / 2)).
 			Add(n.Scale(sn * extent / 2))
 	}
-	// Corner order and face winding follow BoxMesh exactly: 0..3 on the
-	// lower n face, 4..7 on the upper one, counter-clockwise seen from +n.
 	corners := []Vec3{
 		pt(-1, -1, -1), pt(1, -1, -1), pt(1, 1, -1), pt(-1, 1, -1),
 		pt(-1, -1, 1), pt(1, -1, 1), pt(1, 1, 1), pt(-1, 1, 1),
 	}
 	m := &Mesh{Verts: corners}
 	add := func(a, b, c int) { m.Tris = append(m.Tris, Tri{a, b, c}) }
-	// Same corner numbering and topology as BoxMesh: bottom −n², top +n².
 	add(0, 2, 1)
 	add(0, 3, 2)
 	add(4, 5, 6)
@@ -222,18 +347,15 @@ func halfSpaceBox(f PlanarFace, w, extent float64) *Mesh {
 	return m
 }
 
-// q5 returns the point of the plane closest to f.Center after the plane has
-// moved so that Normal·x = w.
-func q5(centre, n Vec3, w float64) Vec3 {
-	return centre.Add(n.Scale(w - n.Dot(centre)))
-}
-
-// MirrorMesh reflects a body in a sketch support plane. Reflection flips
-// every winding, so the copy is re-oriented before it joins the model.
+// MirrorMesh reflects a body in a sketch support plane.
 func MirrorMesh(m *Mesh, plane Plane) *Mesh {
 	n := plane.Normal()
 	w := n.Dot(plane.Origin)
-	out := &Mesh{Verts: make([]Vec3, len(m.Verts)), Tris: make([]Tri, len(m.Tris))}
+	out := &Mesh{
+		Verts:   make([]Vec3, len(m.Verts)),
+		Tris:    make([]Tri, len(m.Tris)),
+		FaceIDs: append([]TopoID{}, m.FaceIDs...),
+	}
 	for i, p := range m.Verts {
 		d := p.Dot(n) - w
 		out.Verts[i] = p.Sub(n.Scale(2 * d))
@@ -241,18 +363,38 @@ func MirrorMesh(m *Mesh, plane Plane) *Mesh {
 	for i, t := range m.Tris {
 		out.Tris[i] = Tri{t[0], t[2], t[1]}
 	}
+	if len(m.Faces) > 0 {
+		out.Faces = make(map[TopoID]FaceSurface, len(m.Faces))
+		for k, sf := range m.Faces {
+			d := sf.Origin.Dot(n) - w
+			sf.Origin = sf.Origin.Sub(n.Scale(2 * d))
+			sf.Normal = sf.Normal.Sub(n.Scale(2 * sf.Normal.Dot(n))).Unit()
+			out.Faces[k] = sf
+		}
+	}
 	out.Orient()
 	return out
 }
 
-// ScaleMesh returns a copy scaled uniformly about a point, as SolidWorks'
-// Scale feature scales a body about its centroid or the coordinate origin.
+// ScaleMesh returns a copy scaled uniformly about a point.
 func ScaleMesh(m *Mesh, factor float64, about Vec3) *Mesh {
-	out := &Mesh{Verts: make([]Vec3, len(m.Verts)), Tris: make([]Tri, len(m.Tris))}
+	out := &Mesh{
+		Verts:   make([]Vec3, len(m.Verts)),
+		Tris:    make([]Tri, len(m.Tris)),
+		FaceIDs: append([]TopoID{}, m.FaceIDs...),
+	}
 	for i, p := range m.Verts {
 		out.Verts[i] = about.Add(p.Sub(about).Scale(factor))
 	}
 	copy(out.Tris, m.Tris)
+	if len(m.Faces) > 0 {
+		out.Faces = make(map[TopoID]FaceSurface, len(m.Faces))
+		for k, sf := range m.Faces {
+			sf.Origin = about.Add(sf.Origin.Sub(about).Scale(factor))
+			sf.Radius *= math.Abs(factor)
+			out.Faces[k] = sf
+		}
+	}
 	if factor < 0 {
 		out.Orient()
 	}

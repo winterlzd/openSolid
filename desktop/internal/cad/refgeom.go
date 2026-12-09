@@ -1,0 +1,181 @@
+package cad
+
+import (
+	"fmt"
+	"math"
+)
+
+// BuildRefPlane evaluates and stores rp.Plane from its parametric definition.
+func BuildRefPlane(d *Document, res *BuildResult, rp *RefPlane) error {
+	if rp == nil {
+		return fmt.Errorf("参考基准面为空")
+	}
+	resolveBase := func() (Plane, error) {
+		if rp.BaseFace != nil && rp.BaseFace.Normal.Len() > 0.5 {
+			if res != nil && rp.BaseFace.TopoID != "" {
+				for _, b := range res.Bodies {
+					if sf, ok := b.Faces[rp.BaseFace.TopoID]; ok && sf.Planar {
+						return PlaneFromNormal(sf.Origin, sf.Normal), nil
+					}
+				}
+			}
+			return PlaneFromNormal(rp.BaseFace.Point, rp.BaseFace.Normal), nil
+		}
+		if rp.BaseRef != "" {
+			if bp := d.RefPlaneByID(rp.BaseRef); bp != nil && bp.ID != rp.ID {
+				return bp.Plane, nil
+			}
+			switch rp.BaseRef {
+			case "Front", "前视基准面":
+				return PlaneXY(), nil
+			case "Top", "上视基准面":
+				return PlaneXZ(), nil
+			case "Right", "右视基准面":
+				return PlaneYZ(), nil
+			}
+		}
+		return Plane{}, fmt.Errorf("找不到参考平面")
+	}
+
+	switch rp.Kind {
+	case "", "offset":
+		base, err := resolveBase()
+		if err != nil {
+			return err
+		}
+		off := rp.Offset
+		if rp.Flip {
+			off = -off
+		}
+		rp.Plane = Plane{
+			Origin: base.Origin.Add(base.Normal().Scale(off)),
+			XDir:   base.XDir,
+			YDir:   base.YDir,
+		}
+		return nil
+
+	case "angle":
+		base, err := resolveBase()
+		if err != nil {
+			return err
+		}
+		var axOrigin, axDir Vec3
+		if rp.AxisRef != nil && rp.AxisRef.Length() > 1e-6 {
+			axOrigin = rp.AxisRef.A
+			axDir = rp.AxisRef.Dir()
+		} else if rp.SecondID != "" {
+			for _, ax := range d.RefAxes {
+				if ax.ID == rp.SecondID {
+					axOrigin, axDir = ax.Origin, ax.Dir.Unit()
+					break
+				}
+			}
+		}
+		if axDir.Len() < 0.5 {
+			// Default: rotate around base plane XDir through its origin.
+			axOrigin, axDir = base.Origin, base.XDir
+		}
+		ang := rp.AngleDeg * math.Pi / 180.0
+		if rp.Flip {
+			ang = -ang
+		}
+		rot := RotateAxis4(axDir, ang)
+		relOrigin := base.Origin.Sub(axOrigin)
+		newOrigin := axOrigin.Add(rot.TransformDir(relOrigin))
+		newX := rot.TransformDir(base.XDir).Unit()
+		newY := rot.TransformDir(base.YDir).Unit()
+		rp.Plane = Plane{Origin: newOrigin, XDir: newX, YDir: newY}.Orthonormalize()
+		return nil
+
+	case "midplane":
+		p1, err := resolveBase()
+		if err != nil {
+			return err
+		}
+		var p2 Plane
+		if bp := d.RefPlaneByID(rp.SecondID); bp != nil {
+			p2 = bp.Plane
+		} else if rp.SecondID == "Front" || rp.SecondID == "Top" || rp.SecondID == "Right" {
+			p2 = mirrorSupport(rp.SecondID)
+		} else if len(rp.Points) >= 2 {
+			p2 = PlaneFromNormal(rp.Points[0], rp.Points[1])
+		} else {
+			return fmt.Errorf("对称基准面需要第二个参考面")
+		}
+		n1, n2 := p1.Normal(), p2.Normal()
+		if n1.Dot(n2) < 0 {
+			n2 = n2.Scale(-1)
+		}
+		midN := n1.Add(n2).Unit()
+		if midN.Len() < 0.5 {
+			midN = n1
+		}
+		midO := p1.Origin.Add(p2.Origin).Scale(0.5)
+		rp.Plane = PlaneFromNormalHint(midO, midN, p1.XDir)
+		return nil
+
+	case "threePoint":
+		if len(rp.Points) < 3 {
+			return fmt.Errorf("三点基准面需要三个点")
+		}
+		a, b, c := rp.Points[0], rp.Points[1], rp.Points[2]
+		ab := b.Sub(a)
+		ac := c.Sub(a)
+		n := ab.Cross(ac).Unit()
+		if n.Len() < 0.5 {
+			return fmt.Errorf("三点共线，无法定义基准面")
+		}
+		if rp.Flip {
+			n = n.Scale(-1)
+		}
+		rp.Plane = PlaneFromNormalHint(a, n, ab)
+		return nil
+
+	case "normal":
+		if len(rp.Points) < 2 {
+			return fmt.Errorf("点法向基准面需要原点与法向")
+		}
+		n := rp.Points[1].Unit()
+		if n.Len() < 0.5 {
+			return fmt.Errorf("法向向量无效")
+		}
+		if rp.Flip {
+			n = n.Scale(-1)
+		}
+		rp.Plane = PlaneFromNormal(rp.Points[0], n)
+		return nil
+	}
+	return fmt.Errorf("未知基准面类型: %s", rp.Kind)
+}
+
+// BuildRefAxis constructs a reference axis from two points, two planes' intersection,
+// or an edge/cylinder reference.
+func BuildRefAxis(kind string, p1, p2 Plane, a, b Vec3) (origin, dir Vec3, err error) {
+	switch kind {
+	case "twoPoint", "edge":
+		d := b.Sub(a)
+		if d.Len() < 1e-9 {
+			return Vec3{}, Vec3{}, fmt.Errorf("两点重合，无法构造基准轴")
+		}
+		return a, d.Unit(), nil
+	case "twoPlane":
+		n1, n2 := p1.Normal(), p2.Normal()
+		d := n1.Cross(n2)
+		if d.Len() < 1e-6 {
+			return Vec3{}, Vec3{}, fmt.Errorf("两平面平行，无法求交线")
+		}
+		d = d.Unit()
+		w1, w2 := n1.Dot(p1.Origin), n2.Dot(p2.Origin)
+		// Solve minimal-norm point on both planes: x = (w1*n2' + w2*n1') / ...
+		// Exact formula: ((w1 - w2*(n1·n2))*n1 + (w2 - w1*(n1·n2))*n2) / (1 - (n1·n2)^2)
+		dot := n1.Dot(n2)
+		den := 1 - dot*dot
+		pt := n1.Scale((w1 - w2*dot) / den).Add(n2.Scale((w2 - w1*dot) / den))
+		return pt, d, nil
+	default:
+		if b.Len() < 1e-9 {
+			return Vec3{}, Vec3{}, fmt.Errorf("无效基准轴方向")
+		}
+		return a, b.Unit(), nil
+	}
+}
