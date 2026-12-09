@@ -656,10 +656,10 @@ export class Viewport {
 
     // Section stencil cap plane + visual frame
     this.sectionCapMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(4000, 4000),
+      new THREE.PlaneGeometry(1, 1),
       new THREE.MeshStandardMaterial({
         color: "#cfa95b", roughness: 0.65, metalness: 0.1,
-        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+        polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -1,
         stencilWrite: true, stencilRef: 0, stencilFunc: THREE.NotEqualStencilFunc,
         stencilFail: THREE.ReplaceStencilOp, stencilZFail: THREE.ReplaceStencilOp, stencilZPass: THREE.ReplaceStencilOp,
         side: THREE.DoubleSide,
@@ -2313,21 +2313,37 @@ export class Viewport {
       mat.needsUpdate = true;
 
       if (b.sharpEdges) {
+        const wasClipped = !!b.sharpEdges.material.clippingPlanes;
         b.sharpEdges.visible = !isHidden && this.style !== "shaded";
         b.sharpEdges.material.color.set(this.style === "wire" || this.style === "hlv" || this.style === "hidden" ? "#1e252c" : "#2f3842");
         b.sharpEdges.material.linewidth = this.style === "wire" ? 1.35 : 1.55;
         b.sharpEdges.material.clippingPlanes = clipPlanes;
+        if (wasClipped !== !!clipPlanes) b.sharpEdges.material.needsUpdate = true;
       }
       if (b.hiddenEdges) {
+        const hmat = b.hiddenEdges.material as THREE.LineDashedMaterial;
+        const wasClipped = !!hmat.clippingPlanes;
         b.hiddenEdges.visible = !isHidden && this.style === "hidden";
-        (b.hiddenEdges.material as THREE.LineDashedMaterial).clippingPlanes = clipPlanes;
+        hmat.clippingPlanes = clipPlanes;
+        if (wasClipped !== !!clipPlanes) hmat.needsUpdate = true;
       }
       if (b.silhouetteLines) {
         b.silhouetteLines.visible = !isHidden && this.style !== "shaded";
         const smat = b.silhouetteLines.material as THREE.LineBasicMaterial;
+        const wasClipped = !!smat.clippingPlanes;
         smat.color.set(this.style === "wire" || this.style === "hlv" || this.style === "hidden" ? "#1e252c" : "#2f3842");
         smat.clippingPlanes = clipPlanes;
+        if (wasClipped !== !!clipPlanes) smat.needsUpdate = true;
       }
+    }
+
+    for (const child of this.sketchGroup.children) {
+      if (!child.userData?.clipInactiveSketch) continue;
+      const mat = (child as THREE.LineSegments | LineSegments2).material as THREE.Material | undefined;
+      if (!mat) continue;
+      const wasClipped = !!mat.clippingPlanes;
+      mat.clippingPlanes = clipPlanes;
+      if (wasClipped !== !!clipPlanes) mat.needsUpdate = true;
     }
 
     this.sectionCapMesh.visible = !!clipPlanes && this.style !== "wire";
@@ -2388,9 +2404,11 @@ export class Viewport {
     const frameSize = any ? clamp(boxSize.length() * 1.15, 40, 2000) : 120;
     const frameCenter = boxCenter.clone().addScaledVector(n, signedOff - n.dot(boxCenter));
 
+    const capSize = Math.max(frameSize * 2.5, 200);
     const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
     this.sectionCapMesh.quaternion.copy(q);
     this.sectionCapMesh.position.copy(frameCenter);
+    this.sectionCapMesh.scale.set(capSize, capSize, 1);
     this.sectionFrameLines.quaternion.copy(q);
     this.sectionFrameLines.position.copy(frameCenter);
     this.sectionFrameLines.scale.set(frameSize, frameSize, 1);
@@ -2661,6 +2679,7 @@ export class Viewport {
         }
       }
 
+      const sketchClip = !editing && this.sectionCfg ? [this.sectionClipPlane] : null;
       const emitSegs = (arr: number[], color: string, width: number, dashed: boolean, opacity: number) => {
         if (arr.length < 6) return;
         const g = new LineSegmentsGeometry();
@@ -2668,8 +2687,10 @@ export class Viewport {
         const m = new LineMaterial({
           color, linewidth: width, dashed, dashSize: 3, gapSize: 2.2,
           transparent: opacity < 1, opacity, depthTest: !editing, resolution: this.resolution,
+          clippingPlanes: sketchClip,
         });
         const l = new LineSegments2(g, m);
+        l.userData.clipInactiveSketch = !editing;
         if (dashed) l.computeLineDistances();
         l.renderOrder = editing ? 8 : 4;
         l.frustumCulled = false;
