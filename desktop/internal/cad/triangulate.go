@@ -1,6 +1,9 @@
 package cad
 
-import "math"
+import (
+	"math"
+	"sort"
+)
 
 // SignedArea returns twice the signed area of a loop; positive is
 // counter-clockwise in a right-handed plane.
@@ -25,6 +28,9 @@ func reverse(loop []Vec2) []Vec2 {
 // loops[0] is the outer boundary; the others are holes. Both windings are
 // accepted and fixed.
 func triangulateLoops(loops [][]Vec2) [][3]Vec2 {
+	if len(loops) == 0 || len(loops[0]) < 3 {
+		return nil
+	}
 	pts := bridgeHoles(
 		normalized(loops[0], true),
 		normalizedHoles(loops),
@@ -55,18 +61,37 @@ func normalizedHoles(loops [][]Vec2) [][]Vec2 {
 }
 
 // bridgeHoles joins each hole to the outer boundary with a two-way bridge,
-// so that one simple polygon remains for ear clipping.
+// processing rightmost holes first (Eberly's algorithm) so bridges never cross
+// unprocessed holes.
 func bridgeHoles(outer []Vec2, holes [][]Vec2) []Vec2 {
 	poly := append([]Vec2{}, outer...)
-	for _, hole := range holes {
-		if len(hole) < 3 {
+	if len(holes) == 0 {
+		return poly
+	}
+	type holeRef struct {
+		loop []Vec2
+		hi   int
+		maxX float64
+	}
+	refs := make([]holeRef, 0, len(holes))
+	for _, h := range holes {
+		if len(h) < 3 {
 			continue
 		}
-		hi := rightmost(hole)
-		pi := bridgeTarget(poly, hole[hi])
+		hi := rightmost(h)
+		refs = append(refs, holeRef{loop: h, hi: hi, maxX: h[hi].X})
+	}
+	sort.Slice(refs, func(i, j int) bool {
+		return refs[i].maxX > refs[j].maxX
+	})
+
+	for _, ref := range refs {
+		pi := bridgeTarget(poly, ref.loop[ref.hi])
 		if pi < 0 {
 			continue
 		}
+		hole := ref.loop
+		hi := ref.hi
 		merged := make([]Vec2, 0, len(poly)+len(hole)+2)
 		merged = append(merged, poly[:pi+1]...)
 		for k := 0; k <= len(hole); k++ {
@@ -89,27 +114,79 @@ func rightmost(loop []Vec2) int {
 	return best
 }
 
-// bridgeTarget finds a vertex of poly that a horizontal ray from p can reach
-// without crossing an edge.
+// bridgeTarget finds a mutually visible vertex of poly to connect hole vertex p
+// via Eberly's horizontal ray-cast method.
 func bridgeTarget(poly []Vec2, p Vec2) int {
-	best := -1
-	bestX := math.Inf(1)
-	for i, v := range poly {
-		if v.X >= p.X && v.Y == p.Y {
-			if v.X < bestX {
-				best, bestX = i, v.X
+	// 1. Cast horizontal ray p + t*(1, 0), t >= 0, against every edge of poly.
+	bestT := math.Inf(1)
+	bestEdge := -1
+	var hitPt Vec2
+	for i := range poly {
+		j := (i + 1) % len(poly)
+		a, b := poly[i], poly[j]
+		// Edge must straddle or touch p.Y horizontally to the right of p.X.
+		if (a.Y <= p.Y && b.Y > p.Y) || (b.Y <= p.Y && a.Y > p.Y) {
+			t := (p.Y - a.Y) / (b.Y - a.Y)
+			ix := a.X + t*(b.X-a.X)
+			dx := ix - p.X
+			if dx >= -1e-9 && dx < bestT {
+				bestT = dx
+				bestEdge = i
+				hitPt = V2(ix, p.Y)
+			}
+		} else if math.Abs(a.Y-p.Y) < 1e-9 && a.X >= p.X-1e-9 {
+			dx := a.X - p.X
+			if dx < bestT {
+				bestT = dx
+				bestEdge = i
+				hitPt = a
 			}
 		}
 	}
-	if best >= 0 {
-		return best
+	if bestEdge >= 0 {
+		a := poly[bestEdge]
+		b := poly[(bestEdge+1)%len(poly)]
+		// If hitPt coincides with a vertex of poly, return it directly if visible.
+		if hitPt.Dist(a) < 1e-8 && visible(poly, p, a) {
+			return bestEdge
+		}
+		if hitPt.Dist(b) < 1e-8 && visible(poly, p, b) {
+			return (bestEdge + 1) % len(poly)
+		}
+		// Pick the endpoint of the intersected edge with larger X.
+		candIdx := bestEdge
+		if b.X > a.X {
+			candIdx = (bestEdge + 1) % len(poly)
+		}
+		cand := poly[candIdx]
+		// Check if any reflex vertex inside triangle (p, hitPt, cand) blocks visibility.
+		bestIdx := candIdx
+		bestCos := -2.0
+		for k, v := range poly {
+			if k == candIdx || v.Dist(p) < 1e-9 {
+				continue
+			}
+			if v.X < p.X-1e-9 {
+				continue
+			}
+			if pointInTriangleStrict(v, p, hitPt, cand) {
+				dir := v.Sub(p).Unit()
+				cos := dir.X // dot with (1, 0)
+				if cos > bestCos && visible(poly, p, v) {
+					bestCos = cos
+					bestIdx = k
+				}
+			}
+		}
+		if visible(poly, p, poly[bestIdx]) {
+			return bestIdx
+		}
 	}
-	// Fall back to the visible vertex with the smallest distance.
+
+	// Fallback: nearest visible vertex in poly.
+	best := -1
 	bestD := math.Inf(1)
 	for i, v := range poly {
-		if v.X < p.X {
-			continue
-		}
 		if visible(poly, p, v) {
 			d := p.Dist(v)
 			if d < bestD {
@@ -121,12 +198,19 @@ func bridgeTarget(poly []Vec2, p Vec2) int {
 }
 
 func visible(poly []Vec2, a, b Vec2) bool {
+	if a.Dist(b) < 1e-12 {
+		return false
+	}
 	for i := range poly {
 		j := (i + 1) % len(poly)
-		if collinearOverlap(a, b, poly[i], poly[j]) {
+		c, d := poly[i], poly[j]
+		if c.Dist(a) < 1e-9 || c.Dist(b) < 1e-9 || d.Dist(a) < 1e-9 || d.Dist(b) < 1e-9 {
+			continue
+		}
+		if collinearOverlap(a, b, c, d) {
 			return false
 		}
-		if segmentsProperlyIntersect(a, b, poly[i], poly[j]) {
+		if segmentsProperlyIntersect(a, b, c, d) {
 			return false
 		}
 	}
@@ -134,15 +218,23 @@ func visible(poly []Vec2, a, b Vec2) bool {
 }
 
 func collinearOverlap(a, b, c, d Vec2) bool {
-	// Treat a shared endpoint as fine; an overlapping collinear span is not.
-	r := b.Sub(a).Cross(d.Sub(c))
-	if math.Abs(r) > 1e-9 {
+	ab := b.Sub(a)
+	l := ab.Len()
+	if l < 1e-12 {
 		return false
 	}
-	if math.Abs(b.Sub(a).Cross(c.Sub(a))) > 1e-9 {
+	u := ab.Scale(1 / l)
+	if math.Abs(u.Cross(d.Sub(c).Unit())) > 1e-7 {
 		return false
 	}
-	return true
+	if math.Abs(u.Cross(c.Sub(a))) > 1e-7 {
+		return false
+	}
+	// Check 1D projection overlap strictly inside (0, l).
+	tc := c.Sub(a).Dot(u)
+	td := d.Sub(a).Dot(u)
+	lo, hi := math.Min(tc, td), math.Max(tc, td)
+	return hi > 1e-7 && lo < l-1e-7
 }
 
 func segmentsProperlyIntersect(a, b, c, d Vec2) bool {
@@ -150,10 +242,8 @@ func segmentsProperlyIntersect(a, b, c, d Vec2) bool {
 	d2 := b.Sub(a).Cross(d.Sub(a))
 	d3 := d.Sub(c).Cross(a.Sub(c))
 	d4 := d.Sub(c).Cross(b.Sub(c))
-	if ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0)) {
-		return true
-	}
-	return false
+	return ((d1 > 1e-10 && d2 < -1e-10) || (d1 < -1e-10 && d2 > 1e-10)) &&
+		((d3 > 1e-10 && d4 < -1e-10) || (d3 < -1e-10 && d4 > 1e-10))
 }
 
 func earClip(poly []Vec2) []Tri {
@@ -161,13 +251,14 @@ func earClip(poly []Vec2) []Tri {
 	if n < 3 {
 		return nil
 	}
-	Tris := make([]Tri, 0, n-2)
-	var idx []int
+	tris := make([]Tri, 0, n-2)
+	idx := make([]int, n)
 	for i := 0; i < n; i++ {
-		idx = append(idx, i)
+		idx[i] = i
 	}
 	guard := 0
-	for len(idx) > 3 && guard < 10000 {
+	allowCollinear := false
+	for len(idx) > 3 && guard < 20000 {
 		guard++
 		clipped := false
 		for i := 0; i < len(idx); i++ {
@@ -175,35 +266,56 @@ func earClip(poly []Vec2) []Tri {
 			cur := idx[i]
 			next := idx[(i+1)%len(idx)]
 			a, b, c := poly[prev], poly[cur], poly[next]
-			if b.Sub(a).Cross(c.Sub(b)) <= 1e-12 {
-				continue // reflex or collinear
+			cr := b.Sub(a).Cross(c.Sub(b))
+			if !allowCollinear {
+				if cr <= 1e-12 {
+					continue // reflex or collinear
+				}
+			} else {
+				if cr < -1e-12 {
+					continue
+				}
 			}
 			if splitsPolygon(poly, idx, prev, cur, next) {
 				continue
 			}
-			Tris = append(Tris, Tri{prev, cur, next})
+			if cr > 1e-12 {
+				tris = append(tris, Tri{prev, cur, next})
+			}
 			idx = append(idx[:i], idx[i+1:]...)
 			clipped = true
+			allowCollinear = false
 			break
 		}
 		if !clipped {
+			if !allowCollinear {
+				allowCollinear = true
+				continue
+			}
 			break
 		}
 	}
 	if len(idx) == 3 {
-		Tris = append(Tris, Tri{idx[0], idx[1], idx[2]})
-	}
-	if len(Tris) == 0 && n >= 3 {
-		// Degenerate input: fan it so the caller still gets a surface.
-		for i := 1; i < n-1; i++ {
-			Tris = append(Tris, Tri{0, i, i + 1})
+		a, b, c := poly[idx[0]], poly[idx[1]], poly[idx[2]]
+		if math.Abs(b.Sub(a).Cross(c.Sub(b))) > 1e-12 {
+			tris = append(tris, Tri{idx[0], idx[1], idx[2]})
+		}
+	} else if len(idx) > 3 {
+		// Safety fan over the remaining unclipped ring so no surface hole ever remains.
+		for i := 1; i+1 < len(idx); i++ {
+			tris = append(tris, Tri{idx[0], idx[i], idx[i+1]})
 		}
 	}
-	return Tris
+	if len(tris) == 0 && n >= 3 {
+		for i := 1; i < n-1; i++ {
+			tris = append(tris, Tri{0, i, i + 1})
+		}
+	}
+	return tris
 }
 
 // splitsPolygon reports whether another polygon vertex lies inside the
-// candidate ear, or whether any diagonal would cross an edge.
+// candidate ear (ignoring duplicate bridge vertices unless diagonal crosses an edge).
 func splitsPolygon(poly []Vec2, idx []int, a, b, c int) bool {
 	pa, pb, pc := poly[a], poly[b], poly[c]
 	for _, k := range idx {
@@ -211,7 +323,21 @@ func splitsPolygon(poly []Vec2, idx []int, a, b, c int) bool {
 			continue
 		}
 		p := poly[k]
+		if p.Dist(pa) < 1e-10 || p.Dist(pb) < 1e-10 || p.Dist(pc) < 1e-10 {
+			continue
+		}
 		if pointInTriangle(p, pa, pb, pc) {
+			return true
+		}
+	}
+	// Verify the ear diagonal (pa -> pc) does not cross any boundary edge of the remaining ring.
+	for i := range idx {
+		u := idx[i]
+		v := idx[(i+1)%len(idx)]
+		if u == a || u == c || v == a || v == c {
+			continue
+		}
+		if segmentsProperlyIntersect(pa, pc, poly[u], poly[v]) {
 			return true
 		}
 	}
@@ -225,6 +351,13 @@ func pointInTriangle(p, a, b, c Vec2) bool {
 	hasNeg := d1 < -1e-9 || d2 < -1e-9 || d3 < -1e-9
 	hasPos := d1 > 1e-9 || d2 > 1e-9 || d3 > 1e-9
 	return !(hasNeg && hasPos)
+}
+
+func pointInTriangleStrict(p, a, b, c Vec2) bool {
+	d1 := b.Sub(a).Cross(p.Sub(a))
+	d2 := c.Sub(b).Cross(p.Sub(b))
+	d3 := a.Sub(c).Cross(p.Sub(c))
+	return (d1 > 1e-9 && d2 > 1e-9 && d3 > 1e-9) || (d1 < -1e-9 && d2 < -1e-9 && d3 < -1e-9)
 }
 
 // PointInLoop reports whether p is inside a closed loop, by winding number.

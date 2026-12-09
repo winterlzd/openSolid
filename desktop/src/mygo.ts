@@ -10,6 +10,8 @@ export interface BodyView {
   positions: number[];
   normals: number[];
   edges: number[];
+  faceGroups?: FaceGroupView[];
+  edgeGroups?: EdgeGroupView[];
   volume: number;
   area: number;
   triangles: number;
@@ -34,7 +36,7 @@ export interface Constraint {
 /** ConstraintKind names a geometric relation or a driving dimension. */
 export type ConstraintKind = "coincident" | "horizontal" | "vertical" | "parallel" | "perpendicular" | "tangent" | "concentric" | "equal" | "midpoint" | "pointOnLine" | "pointOnCircle" | "symmetric" | "fixed" | "distance" | "radius" | "diameter" | "angle" | "equalRadius" | "collinear";
 
-/** DimensionInput adds a driving dimension. */
+/** DimensionInput adds a driving or driven reference dimension. */
 export interface DimensionInput {
   kind: string;
   refs: string[];
@@ -43,6 +45,17 @@ export interface DimensionInput {
   value: number;
   dir: string;
   pos: Vec2;
+  reference?: boolean;
+}
+
+/** EdgeGroupView describes a logical edge chain on a tessellated body. */
+export interface EdgeGroupView {
+  edgeId: number;
+  topoId?: string;
+  a: Vec3;
+  b: Vec3;
+  pts?: Vec3[];
+  closed?: boolean;
 }
 
 /**
@@ -89,6 +102,17 @@ export interface EntityInput {
 /** EntityKind names a sketch entity's geometry. */
 export type EntityKind = "line" | "centerline" | "circle" | "arc" | "point" | "ellipse" | "spline";
 
+/** FaceGroupView describes a logical surface group on a tessellated body. */
+export interface FaceGroupView {
+  faceId: number;
+  topoId?: string;
+  normal: Vec3;
+  center: Vec3;
+  area?: number;
+  triStart: number;
+  triCount: number;
+}
+
 /**
  * FaceRef names a planar model face the way SolidWorks' Shell feature names
  * the faces it removes: a point on the face and its outward normal. The
@@ -101,16 +125,29 @@ export interface FaceRef {
   normal: Vec3;
 }
 
+/** FeatureDetail carries full editable parameters and lineage for a feature. */
+export interface FeatureDetail {
+  id: string;
+  params: FeatureInput;
+  parents?: string[];
+  children?: string[];
+}
+
 /** FeatureInput describes a feature to add or to edit. */
 export interface FeatureInput {
   kind: string;
   sketchId: string;
   op: string;
   depth: number;
+  depth2?: number;
   reverse: boolean;
   midplane: boolean;
   both: boolean;
   through: boolean;
+  endCondition?: string;
+  thin?: boolean;
+  thinThickness?: number;
+  draftOutward?: boolean;
   angle: number;
   axis: string;
   diameter: number;
@@ -118,18 +155,17 @@ export interface FeatureInput {
   counterboreDepth: number;
   countersink: number;
   countersinkAngle: number;
+  holeType?: string;
+  standard?: string;
   sourceFeature: string;
   count: number;
   spacing: Vec3;
+  dir2Count?: number;
+  dir2Spacing?: Vec3;
   distance: number;
   radius: number;
   edges: EdgeRef[];
-  /**
-   * Advanced features, as SolidWorks' property managers expose them: an
-   * extrusion's draft angle, a shell's wall thickness and removed faces,
-   * a sweep's path, a loft's second profile, a mirror's plane and merge
-   * option, and a body scale's factor.
-   */
+  /** Advanced features, as SolidWorks' property managers expose them. */
   draft: number;
   thickness: number;
   faces: FaceRef[];
@@ -138,6 +174,16 @@ export interface FeatureInput {
   mirrorPlane: string;
   merge: boolean;
   scaleFactor: number;
+  refPlaneId?: string;
+  refAxisId?: string;
+}
+
+/** FeaturePreview is the non-mutating live preview mesh for PropertyManager. */
+export interface FeaturePreview {
+  bodies: BodyView[];
+  op: string;
+  error?: string;
+  warnings?: string[];
 }
 
 /** FeatureSummary is what the feature manager shows for one entry. */
@@ -150,6 +196,42 @@ export interface FeatureSummary {
   suppressed: boolean;
   error?: string;
   volume: number;
+}
+
+/** MassResult summarizes solid mass properties across all bodies. */
+export interface MassResult {
+  volume: number;
+  area: number;
+  centerOfMass: Vec3;
+  boundsMin: Vec3;
+  boundsMax: Vec3;
+  density: number;
+  mass: number;
+}
+
+/** MeasureRef identifies a picked item for Evaluate -> Measure. */
+export interface MeasureRef {
+  kind: string;
+  id?: string;
+  point?: Vec3;
+  normal?: Vec3;
+  edge?: EdgeRef;
+  face?: FaceRef;
+}
+
+/** MeasureResult summarizes a measurement between 1 or 2 geometric entities. */
+export interface MeasureResult {
+  kind: string;
+  distance?: number;
+  dx?: number;
+  dy?: number;
+  dz?: number;
+  angle?: number;
+  area?: number;
+  length?: number;
+  radius?: number;
+  center?: Vec3;
+  label: string;
 }
 
 /**
@@ -168,12 +250,57 @@ export interface PointRef {
   point: number;
 }
 
+/** RefAxisInput creates a reference axis. */
+export interface RefAxisInput {
+  name: string;
+  origin: Vec3;
+  dir: Vec3;
+}
+
+/** RefAxisView describes a user-created reference axis. */
+export interface RefAxisView {
+  id: string;
+  name: string;
+  origin: Vec3;
+  dir: Vec3;
+}
+
+/** RefPlaneInput creates a reference plane. */
+export interface RefPlaneInput {
+  name: string;
+  /** "Front", "Top", "Right", or refPlaneId */
+  base: string;
+  offset: number;
+  angle: number;
+  origin: Vec3;
+  normal: Vec3;
+}
+
+/** RefPlaneView describes a user-created reference plane. */
+export interface RefPlaneView {
+  id: string;
+  name: string;
+  origin: Vec3;
+  xdir: Vec3;
+  ydir: Vec3;
+}
+
 /** RelationInput adds a geometric relation between sketch items. */
 export interface RelationInput {
   kind: string;
   refs: string[];
   a: PointRef;
   b: PointRef;
+  points?: PointRef[];
+}
+
+/** SketchSupportInput describes a plane or face support for starting a sketch. */
+export interface SketchSupportInput {
+  /** "standard" | "refPlane" | "face" */
+  kind: string;
+  id: string;
+  origin: Vec3;
+  normal: Vec3;
 }
 
 /** SketchView is a sketch as the page draws and edits it. */
@@ -186,14 +313,24 @@ export interface SketchView {
   constraints: (Constraint | null)[];
   solved: boolean;
   dof: number;
+  status: string;
+  consumed: boolean;
+  visible: boolean;
+  conflictingIds?: string[];
+  entityStates?: Record<string, string>;
+  regionTris?: number[];
   message: string;
 }
 
 /** Snapshot is everything the page needs to draw the whole window. */
 export interface Snapshot {
   revision: number;
+  bodyRev: number;
+  sketchRev: number;
+  bodiesOmitted?: boolean;
   title: string;
   path: string;
+  units: string;
   dirty: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -202,7 +339,12 @@ export interface Snapshot {
   sketch: SketchView | null;
   sketches: SketchView[];
   features: FeatureSummary[];
+  featureDetails?: FeatureDetail[];
   bodies: BodyView[];
+  refPlanes?: RefPlaneView[];
+  refAxes?: RefAxisView[];
+  hiddenIds?: string[];
+  rollbackIndex: number;
   volume: number;
   warnings: string[];
   message: string;
@@ -232,12 +374,11 @@ export interface Vec3 {
  * owner of the document.
  */
 export const Solid = {
-  /**
-   * AddComposite draws a closed polyline as individual lines with coincident
-   * relations, as the polygon tool does.
-   */
+  /** AddArcEx creates an arc in "center", "3pt", or "tangent" mode. */
+  addArcEx: bind<[string, Vec2[], boolean], Snapshot>("Solid.AddArcEx", (mode: string, pts: Vec2[], construction: boolean) => [mode, pts, construction]),
+  /** AddComposite draws a closed polyline as individual lines with coincident relations. */
   addComposite: bind<[Vec2[]], Snapshot>("Solid.AddComposite", (pts: Vec2[]) => [pts]),
-  /** AddDimension adds a driving dimension; Value is the measured or typed size. */
+  /** AddDimension adds a driving or driven reference dimension. */
   addDimension: bind<[DimensionInput], Snapshot>("Solid.AddDimension", (in_: DimensionInput) => [in_]),
   /**
    * AddEntity creates a line, circle, arc, point, ellipse or spline from the
@@ -245,38 +386,65 @@ export const Solid = {
    */
   addEntity: bind<[EntityInput], Snapshot>("Solid.AddEntity", (in_: EntityInput) => [in_]),
   /**
-   * AddFeature creates an extrude, revolve, hole or pattern from the page's
-   * property manager values.
+   * AddEntityEx creates a sketch entity and atomically attaches inferred relations
+   * ("__new__" or empty entity refs bind to the created entity ID).
    */
+  addEntityEx: bind<[EntityInput, RelationInput[]], Snapshot>("Solid.AddEntityEx", (in_: EntityInput, rels: RelationInput[]) => [in_, rels]),
+  /** AddFeature creates an extrude, revolve, hole, pattern, detail, or advanced feature. */
   addFeature: bind<[FeatureInput], Snapshot>("Solid.AddFeature", (in_: FeatureInput) => [in_]),
-  /** AddPolygon draws a regular polygon, inscribed or circumscribed. */
+  /**
+   * AddPolygon draws a regular polygon, inscribed or circumscribed, with a
+   * construction reference circle and equal edge constraints.
+   */
   addPolygon: bind<[Vec2, number, number, boolean], Snapshot>("Solid.AddPolygon", (center: Vec2, radius: number, sides: number, inscribed: boolean) => [center, radius, sides, inscribed]),
   /**
    * AddRectangle draws four lines with the horizontal, vertical and coincident
    * relations SolidWorks gives a corner rectangle.
    */
   addRectangle: bind<[Vec2, Vec2], Snapshot>("Solid.AddRectangle", (a: Vec2, b: Vec2) => [a, b]),
-  /** AddRelation adds a geometric relation between selected sketch items. */
+  /** AddRectangleEx draws a corner, center, 3-point, or parallelogram rectangle. */
+  addRectangleEx: bind<[string, Vec2[], boolean], Snapshot>("Solid.AddRectangleEx", (mode: string, pts: Vec2[], construction: boolean) => [mode, pts, construction]),
+  /** AddRefAxis creates a custom reference axis. */
+  addRefAxis: bind<[RefAxisInput], Snapshot>("Solid.AddRefAxis", (in_: RefAxisInput) => [in_]),
+  /** AddRefPlane creates a custom reference plane (offset or normal/origin). */
+  addRefPlane: bind<[RefPlaneInput], Snapshot>("Solid.AddRefPlane", (in_: RefPlaneInput) => [in_]),
+  /**
+   * AddRelation adds a geometric relation between selected sketch items.
+   * If the relation makes the sketch unsolvable, it rolls back cleanly instead
+   * of leaving a broken constraint in the sketch.
+   */
   addRelation: bind<[RelationInput], Snapshot>("Solid.AddRelation", (in_: RelationInput) => [in_]),
   /**
-   * AddSlot draws a straight slot: two lines and two semicircular arcs, with
-   * tangent relations between them.
+   * AddSlot draws a straight slot: two lines and two outward semicircular arcs,
+   * with tangent, equal, and coincident relations between them.
    */
   addSlot: bind<[Vec2, Vec2, number], Snapshot>("Solid.AddSlot", (a: Vec2, b: Vec2, width: number) => [a, b, width]),
+  /** AddSlotEx draws a straight or centerpoint straight slot. */
+  addSlotEx: bind<[string, Vec2[], number], Snapshot>("Solid.AddSlotEx", (mode: string, pts: Vec2[], width: number) => [mode, pts, width]),
   /**
    * BeginSketch starts a new sketch on one of the three standard planes
-   * ("Front", "Top", "Right").
+   * ("Front", "Top", "Right") or a created reference plane ID.
    */
   beginSketch: bind<[string], Snapshot>("Solid.BeginSketch", (plane: string) => [plane]),
+  /** BeginSketchDrag starts a single-undo drag transaction for smooth pointer dragging. */
+  beginSketchDrag: bind<[], void>("Solid.BeginSketchDrag", () => []),
   /**
    * BeginSketchOnFace starts a sketch on a planar face the page picked, given
-   * a point on it and its outward normal. Faces the kernel cannot express as
-   * an axis-aligned support are refused rather than attached to the wrong
-   * plane.
+   * a point on it and its outward normal.
    */
   beginSketchOnFace: bind<[Vec3, Vec3], Snapshot>("Solid.BeginSketchOnFace", (origin: Vec3, normal: Vec3) => [origin, normal]),
-  /** CancelSketch discards the sketch being edited when it was never used. */
+  /** BeginSketchOnPlane starts a new sketch on a standard plane, reference plane, or planar face. */
+  beginSketchOnPlane: bind<[SketchSupportInput], Snapshot>("Solid.BeginSketchOnPlane", (support: SketchSupportInput) => [support]),
+  /**
+   * CancelSketch discards a newly started uncommitted sketch or reverts edits
+   * made during the current EditSketch session.
+   */
   cancelSketch: bind<[], Snapshot>("Solid.CancelSketch", () => []),
+  /**
+   * ConfirmDiscard asks the user whether to save unsaved changes before
+   * replacing or closing the document. Returns true if it is safe to proceed.
+   */
+  confirmDiscard: bind<[], boolean>("Solid.ConfirmDiscard", () => []),
   /** DeleteConstraint removes a relation or dimension. */
   deleteConstraint: bind<[string], Snapshot>("Solid.DeleteConstraint", (id: string) => [id]),
   /** DeleteEntities removes the selected sketch entities. */
@@ -285,27 +453,53 @@ export const Solid = {
   deleteFeature: bind<[string], Snapshot>("Solid.DeleteFeature", (id: string) => [id]),
   /** DeleteSketch removes a sketch and the features that depend on it. */
   deleteSketch: bind<[string], Snapshot>("Solid.DeleteSketch", (id: string) => [id]),
-  /**
-   * DragPoint moves one sketch point and solves the rest of the sketch
-   * against it, which is how SolidWorks drags geometry.
-   */
+  /** DragPoint moves one sketch point and solves the rest of the sketch against it. */
   dragPoint: bind<[string, number, Vec2], Snapshot>("Solid.DragPoint", (entity: string, point: number, pos: Vec2) => [entity, point, pos]),
   /** EditSketch opens an existing sketch for editing. */
   editSketch: bind<[string], Snapshot>("Solid.EditSketch", (id: string) => [id]),
+  /** EndSketchDrag finishes a drag transaction, pushing one undo frame if committed. */
+  endSketchDrag: bind<[boolean], Snapshot>("Solid.EndSketchDrag", (commit: boolean) => [commit]),
+  /** ExportFile asks for a path and exports the solid in the requested format. */
+  exportFile: bind<[string], string>("Solid.ExportFile", (format: string) => [format]),
+  /** ExportPath writes all current bodies to path in the given format ("stl" or "obj"). */
+  exportPath: bind<[string, string], void>("Solid.ExportPath", (format: string, path: string) => [format, path]),
   /** ExportSTL asks for a path and writes the bodies as binary STL. */
   exportSTL: bind<[], string>("Solid.ExportSTL", () => []),
-  /** FinishSketch leaves sketch editing after solving it. */
+  /** ExportSTLPath writes all current bodies to path as binary STL. */
+  exportSTLPath: bind<[string], void>("Solid.ExportSTLPath", (path: string) => [path]),
+  /** FinishSketch leaves sketch editing after solving it and rebuilding dependent features. */
   finishSketch: bind<[], Snapshot>("Solid.FinishSketch", () => []),
+  /** GetFeature returns the current editable FeatureInput parameters for a feature. */
+  getFeature: bind<[string], FeatureInput>("Solid.GetFeature", (id: string) => [id]),
+  /** IsDirty reports whether the document has unsaved edits. */
+  isDirty: bind<[], boolean>("Solid.IsDirty", () => []),
+  /** MassProperties computes total volume, surface area, bounding box, and center of mass. */
+  massProperties: bind<[number], MassResult>("Solid.MassProperties", (density: number) => [density]),
+  /** Measure evaluates length, distance, delta XYZ, or angle for 1 or 2 picked items. */
+  measure: bind<[MeasureRef[]], MeasureResult>("Solid.Measure", (refs: MeasureRef[]) => [refs]),
   /** New replaces the document with an empty part. */
   new: bind<[], Snapshot>("Solid.New", () => []),
   /** Open asks for a file and loads it. */
   open: bind<[], Snapshot>("Solid.Open", () => []),
   /** OpenPath loads a saved part. */
   openPath: bind<[string], Snapshot>("Solid.OpenPath", (path: string) => [path]),
+  /** PreviewFeature builds a non-mutating live preview for PropertyManager. */
+  previewFeature: bind<[FeatureInput], FeaturePreview>("Solid.PreviewFeature", (in_: FeatureInput) => [in_]),
   /** RaiseMessage shows a one-line result in the status bar. */
   raiseMessage: bind<[string], Snapshot>("Solid.RaiseMessage", (text: string) => [text]),
+  /** RebuildAll forces a full kernel rebuild of the document history. */
+  rebuildAll: bind<[], Snapshot>("Solid.RebuildAll", () => []),
   /** Redo reapplies the change Undo reverted. */
   redo: bind<[], Snapshot>("Solid.Redo", () => []),
+  /** RenameItem renames a part, sketch, feature, or reference plane. */
+  renameItem: bind<[string, string, string], Snapshot>("Solid.RenameItem", (kind: string, id: string, name: string) => [kind, id, name]),
+  /** ReorderFeature moves feature id directly before beforeID (or to end when beforeID == ""). */
+  reorderFeature: bind<[string, string], Snapshot>("Solid.ReorderFeature", (id: string, beforeID: string) => [id, beforeID]),
+  /**
+   * RollbackTo moves the rollback bar to immediately after featureID
+   * ("" restores the end of the feature tree; "__start__" rolls before all features).
+   */
+  rollbackTo: bind<[string], Snapshot>("Solid.RollbackTo", (featureID: string) => [featureID]),
   /** Save writes the document, asking for a path when it has none. */
   save: bind<[], string>("Solid.Save", () => []),
   /** SaveAs asks for a path and writes the document there. */
@@ -313,18 +507,31 @@ export const Solid = {
   /** SavePath writes the document to path. */
   savePath: bind<[string], void>("Solid.SavePath", (path: string) => [path]),
   /**
-   * SetEntityPoints moves entity points directly, without solving; the page
-   * uses it for dragging and for parameter boxes.
+   * SetEntityPoints moves entity points directly, without solving; used for
+   * direct parameter boxes.
    */
   setEntityPoints: bind<[string, Vec2[], number], Snapshot>("Solid.SetEntityPoints", (id: string, pts: Vec2[], radius: number) => [id, pts, radius]),
+  /** SetUnits changes the document's display/working unit tag. */
+  setUnits: bind<[string], Snapshot>("Solid.SetUnits", (unit: string) => [unit]),
+  /** SetVisible toggles visibility for a plane, sketch, or body ("sketch:sk1", etc.). */
+  setVisible: bind<[string, string, boolean], Snapshot>("Solid.SetVisible", (kind: string, id: string, visible: boolean) => [kind, id, visible]),
   /** State returns the current snapshot. */
   state: bind<[], Snapshot>("Solid.State", () => []),
-  /** ToggleSuppress rolls a feature back or forward without deleting it. */
+  /**
+   * StateFor returns a snapshot, omitting unchanged 3D mesh arrays when
+   * knownBodyRev matches the service's current body revision.
+   */
+  stateFor: bind<[number], Snapshot>("Solid.StateFor", (knownBodyRev: number) => [knownBodyRev]),
+  /** ToggleConstruction flips construction mode on the given sketch entity IDs. */
+  toggleConstruction: bind<[string[]], Snapshot>("Solid.ToggleConstruction", (ids: string[]) => [ids]),
+  /** ToggleSuppress suppresses or unsuppresses a feature without deleting it. */
   toggleSuppress: bind<[string], Snapshot>("Solid.ToggleSuppress", (id: string) => [id]),
   /** Undo reverts the last document change. */
   undo: bind<[], Snapshot>("Solid.Undo", () => []),
   /** UpdateDimension sets a dimension's value and re-solves the sketch. */
   updateDimension: bind<[string, number], Snapshot>("Solid.UpdateDimension", (id: string, value: number) => [id, value]),
+  /** UpdateDimensionPos moves a dimension annotation's label position in sketch space. */
+  updateDimensionPos: bind<[string, Vec2], Snapshot>("Solid.UpdateDimensionPos", (id: string, pos: Vec2) => [id, pos]),
   /** UpdateFeature edits a feature's parameters and rebuilds the history. */
   updateFeature: bind<[string, FeatureInput], Snapshot>("Solid.UpdateFeature", (id: string, in_: FeatureInput) => [id, in_]),
 } as const;

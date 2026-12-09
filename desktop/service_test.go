@@ -1,7 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
@@ -106,5 +112,282 @@ func TestMirrorThroughService(t *testing.T) {
 	}
 	if len(snap.Bodies) != 1 {
 		t.Fatalf("merged mirror left %d bodies, want 1", len(snap.Bodies))
+	}
+}
+
+func TestUndoCapLabelsDirtyAndOpenReset(t *testing.T) {
+	s := newSolid()
+	if _, err := s.BeginSketch("Front"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 108; i++ {
+		if _, err := s.AddEntity(EntityInput{Kind: "point", Pts: []cad.Vec2{cad.V2(float64(i), 0)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap := s.State()
+	if len(snap.Sketch.Entities) != 108 {
+		t.Fatalf("entities = %d, want 108", len(snap.Sketch.Entities))
+	}
+	// Undo 50 steps; old bug truncated undo stack down to 1 step after step 100.
+	for i := 0; i < 50; i++ {
+		snap = s.Undo()
+	}
+	if len(snap.Sketch.Entities) != 58 {
+		t.Fatalf("after 50 undos entities = %d, want 58", len(snap.Sketch.Entities))
+	}
+	if !snap.CanUndo || !snap.CanRedo {
+		t.Fatalf("expected CanUndo and CanRedo after 50 undos")
+	}
+
+	// Undoing back to clean state clears Dirty.
+	s2 := newSolid()
+	if _, err := s2.BeginSketch("Front"); err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(t.TempDir(), "part.osd")
+	if err := s2.SavePath(tmp); err != nil {
+		t.Fatal(err)
+	}
+	if s2.IsDirty() {
+		t.Fatalf("expected clean state right after SavePath")
+	}
+	if _, err := s2.AddEntity(EntityInput{Kind: "point", Pts: []cad.Vec2{cad.V2(5, 5)}}); err != nil {
+		t.Fatal(err)
+	}
+	if !s2.IsDirty() {
+		t.Fatalf("expected dirty after AddEntity")
+	}
+	snap2 := s2.Undo()
+	if snap2.Dirty {
+		t.Fatalf("expected dirty=false after undoing back to saved state")
+	}
+
+	// OpenPath must clear undo stack so Ctrl+Z does not leak previous doc under new path.
+	snapOpen, err := s.OpenPath(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapOpen.CanUndo || snapOpen.CanRedo {
+		t.Fatalf("OpenPath should reset undo/redo stacks")
+	}
+}
+
+func TestAddSlotOutwardAndExtrude(t *testing.T) {
+	s := newSolid()
+	skSnap, err := s.BeginSketch("Front")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddSlot(cad.V2(0, 0), cad.V2(20, 0), 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinishSketch(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddFeature(FeatureInput{Kind: "extrude", SketchID: skSnap.Sketch.ID, Op: "boss", Depth: 10}); err != nil {
+		t.Fatal(err)
+	}
+	wantArea := 20*10 + math.Pi*25
+	wantVol := wantArea * 10
+	got := s.State().Volume
+	if math.Abs(got-wantVol)/wantVol > 0.03 {
+		t.Fatalf("slot extrude volume = %.3f, want ~%.3f (arcs may be inverted)", got, wantVol)
+	}
+}
+
+func TestCancelSketchReverts(t *testing.T) {
+	s := newSolid()
+	if _, err := s.BeginSketch("Front"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddRectangle(cad.V2(0, 0), cad.V2(10, 10)); err != nil {
+		t.Fatal(err)
+	}
+	snap := s.CancelSketch()
+	if snap.Sketch != nil || len(snap.Sketches) != 0 {
+		t.Fatalf("CancelSketch on new sketch should discard it, got %d sketches", len(snap.Sketches))
+	}
+
+	// Existing sketch edited then canceled should restore original entities.
+	skSnap, err := s.BeginSketch("Front")
+	if err != nil {
+		t.Fatal(err)
+	}
+	skID := skSnap.Sketch.ID
+	if _, err := s.AddEntity(EntityInput{Kind: "circle", Pts: []cad.Vec2{cad.V2(0, 0)}, Radius: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinishSketch(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.EditSketch(skID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddEntity(EntityInput{Kind: "line", Pts: []cad.Vec2{cad.V2(0, 0), cad.V2(10, 0)}}); err != nil {
+		t.Fatal(err)
+	}
+	snap = s.CancelSketch()
+	if snap.Sketch != nil {
+		t.Fatalf("expected edit mode exited after CancelSketch")
+	}
+	if len(snap.Sketches[0].Entities) != 1 {
+		t.Fatalf("expected CancelSketch to revert added line, got %d entities", len(snap.Sketches[0].Entities))
+	}
+}
+
+func TestSketchDragTransactionAndStateFor(t *testing.T) {
+	s := newSolid()
+	skSnap, err := s.BeginSketch("Front")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddRectangle(cad.V2(0, 0), cad.V2(20, 20)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinishSketch(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddFeature(FeatureInput{Kind: "extrude", SketchID: skSnap.Sketch.ID, Op: "boss", Depth: 10}); err != nil {
+		t.Fatal(err)
+	}
+	baseSnap := s.State()
+	baseBodyRev := baseSnap.BodyRev
+
+	if _, err := s.EditSketch(skSnap.Sketch.ID); err != nil {
+		t.Fatal(err)
+	}
+	lineID := s.State().Sketch.Entities[0].ID
+	s.BeginSketchDrag()
+	for i := 1; i <= 3; i++ {
+		if _, err := s.DragPoint(lineID, 1, cad.V2(20+float64(i)*2, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dragged := s.EndSketchDrag(true)
+	if dragged.BodyRev != baseBodyRev {
+		t.Fatalf("sketch drag should not trigger 3D body rebuild: bodyRev %d != %d", dragged.BodyRev, baseBodyRev)
+	}
+	fastSnap := s.StateFor(baseBodyRev)
+	if !fastSnap.BodiesOmitted || len(fastSnap.Bodies) != 0 {
+		t.Fatalf("StateFor(sameBodyRev) should omit Bodies")
+	}
+	// One Undo should revert the entire drag transaction back to X=20.
+	undone := s.Undo()
+	if math.Abs(undone.Sketch.Entities[0].Pts[1].X-20) > 1e-4 {
+		t.Fatalf("single Undo after drag gave X=%.3f, want 20", undone.Sketch.Entities[0].Pts[1].X)
+	}
+}
+
+func TestUpdateFeatureRollbackPreviewAndMeasure(t *testing.T) {
+	s := newSolid()
+	skSnap, err := s.BeginSketch("Front")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddRectangle(cad.V2(0, 0), cad.V2(20, 20)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinishSketch(); err != nil {
+		t.Fatal(err)
+	}
+	exSnap, err := s.AddFeature(FeatureInput{Kind: "extrude", SketchID: skSnap.Sketch.ID, Op: "boss", Depth: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fID := exSnap.Features[0].ID
+
+	// Non-mutating preview of a second feature.
+	prev, err := s.PreviewFeature(FeatureInput{
+		Kind:   "chamfer",
+		Radius: 0, Distance: 2,
+		Edges: []cad.EdgeRef{{A: cad.V3(0, 0, 10), B: cad.V3(20, 0, 10)}},
+	})
+	if err != nil || len(prev.Bodies) == 0 {
+		t.Fatalf("PreviewFeature failed: err=%v bodies=%d", err, len(prev.Bodies))
+	}
+	if len(s.State().Features) != 1 {
+		t.Fatalf("PreviewFeature mutated document features")
+	}
+
+	// UpdateFeature modifies depth from 10 -> 25.
+	upSnap, err := s.UpdateFeature(fID, FeatureInput{Kind: "extrude", SketchID: skSnap.Sketch.ID, Op: "boss", Depth: 25})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(upSnap.Volume-10000) > 2 {
+		t.Fatalf("updated extrude volume = %.3f, want 10000", upSnap.Volume)
+	}
+	gotInput, err := s.GetFeature(fID)
+	if err != nil || gotInput.Depth != 25 {
+		t.Fatalf("GetFeature returned depth=%v err=%v, want 25", gotInput.Depth, err)
+	}
+
+	// Rollback to before first feature clears volume without deleting feature.
+	rbSnap := s.RollbackTo("__start__")
+	if rbSnap.Volume != 0 || len(rbSnap.Features) != 1 {
+		t.Fatalf("RollbackTo(__start__) volume=%.3f features=%d", rbSnap.Volume, len(rbSnap.Features))
+	}
+	restored := s.RollbackTo("")
+	if math.Abs(restored.Volume-10000) > 2 {
+		t.Fatalf("RollbackTo(\"\") volume = %.3f, want 10000", restored.Volume)
+	}
+
+	// Mass & Measure & Export.
+	mass := s.MassProperties(0.002)
+	if math.Abs(mass.Volume-10000) > 2 || math.Abs(mass.Mass-20) > 0.01 {
+		t.Fatalf("unexpected mass properties: %+v", mass)
+	}
+	meas, err := s.Measure([]MeasureRef{
+		{Kind: "vertex", Point: cad.V3(0, 0, 0)},
+		{Kind: "vertex", Point: cad.V3(20, 0, 0)},
+	})
+	if err != nil || math.Abs(meas.Distance-20) > 1e-6 {
+		t.Fatalf("Measure failed: %+v err=%v", meas, err)
+	}
+	stlPath := filepath.Join(t.TempDir(), "part.stl")
+	if err := s.ExportSTLPath(stlPath); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(stlPath); err != nil || st.Size() <= 84 {
+		t.Fatalf("invalid STL output: %v", err)
+	}
+}
+
+func TestE2ERPCBridge(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html>ok</html>"), 0o644)
+	bridge := newE2EBridge()
+	srv := httptest.NewServer(bridge.handler(dir))
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/rpc/Solid.BeginSketch", "application/json", bytes.NewBufferString(`["Front"]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("RPC status = %d, want 200", resp.StatusCode)
+	}
+	var payload struct {
+		Result Snapshot `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Result.Mode != "sketch" || payload.Result.Sketch == nil {
+		t.Fatalf("expected sketch mode snapshot, got %+v", payload.Result.Mode)
+	}
+
+	resetResp, err := http.Post(srv.URL+"/__e2e/reset", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resetResp.Body.Close()
+	if resetResp.StatusCode != http.StatusOK {
+		t.Fatalf("reset status = %d, want 200", resetResp.StatusCode)
+	}
+	if st := bridge.current().State(); st.Mode != "part" || len(st.Sketches) != 0 {
+		t.Fatalf("reset did not restore clean document: mode=%s sketches=%d", st.Mode, len(st.Sketches))
 	}
 }
