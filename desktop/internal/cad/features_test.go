@@ -70,12 +70,19 @@ func TestShellOpenTop(t *testing.T) {
 	}
 }
 
-func TestShellRefusesConcaveBody(t *testing.T) {
+func TestShellConcaveLBracket(t *testing.T) {
 	outer := BoxMesh(V3(0, 0, 0), V3(20, 10, 10))
-	inner := BoxMesh(V3(0, 0, 0), V3(10, 5, 5))
+	inner := BoxMesh(V3(10, 5, 0), V3(20, 10, 10))
 	l := Subtract(outer, inner)
-	if _, _, err := ShellMesh(l, 1, nil); err == nil {
-		t.Fatalf("concave body should be refused, not hollowed")
+	shell, _, err := ShellMesh(l, 1, nil)
+	if err != nil {
+		t.Fatalf("concave L-bracket shell failed: %v", err)
+	}
+	if shell.Volume() <= 10 || shell.Volume() >= l.Volume() {
+		t.Fatalf("concave L-bracket shell volume = %.2f, orig = %.2f", shell.Volume(), l.Volume())
+	}
+	if d := shell.Diagnose(); d.OpenEdges != 0 || d.Inverted {
+		t.Fatalf("concave shell diagnose = %+v", d)
 	}
 }
 

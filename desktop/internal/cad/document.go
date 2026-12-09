@@ -266,6 +266,7 @@ func (d *Document) Rebuild() *BuildResult {
 			continue
 		}
 
+		d.updateRefPlanes(res)
 		d.refreshSketchSupportPlanes(res)
 
 		mesh, err := d.featureMesh(f, res)
@@ -290,15 +291,17 @@ func (d *Document) Rebuild() *BuildResult {
 			} else if srcOp != "" {
 				ops = srcOp
 			}
-		case FeatChamfer, FeatFillet, FeatShell, FeatDraft:
+		case FeatChamfer, FeatFillet, FeatShell, FeatDraft, FeatCombine:
 			ops = "detail"
 		case FeatMirror:
-			if f.Merge {
+			if f.SourceFeature != "" && res.Ops[f.SourceFeature] == "cut" {
+				ops = "cut"
+			} else if f.Merge {
 				ops = "merge"
 			} else {
 				ops = "boss"
 			}
-		case FeatScale, FeatCombine:
+		case FeatScale:
 			ops = "replace"
 		}
 		res.Ops[f.ID] = ops
@@ -436,23 +439,8 @@ func mergeBodyIntoList(bodies []*Mesh, add *Mesh) []*Mesh {
 }
 
 func (d *Document) updateRefPlanes(res *BuildResult) {
-	_ = res
 	for _, rp := range d.RefPlanes {
-		if rp.Kind == "offset" && rp.BaseRef != "" {
-			base := mirrorSupport(rp.BaseRef)
-			if bp := d.RefPlaneByID(rp.BaseRef); bp != nil {
-				base = bp.Plane
-			}
-			off := rp.Offset
-			if rp.Flip {
-				off = -off
-			}
-			rp.Plane = Plane{
-				Origin: base.Origin.Add(base.Normal().Scale(off)),
-				XDir:   base.XDir,
-				YDir:   base.YDir,
-			}
-		}
+		_ = BuildRefPlane(d, res, rp)
 	}
 }
 
@@ -507,6 +495,9 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			return nil, fmt.Errorf("缺少草图")
 		}
 		if f.Kind == FeatExtrude {
+			if f.EndCondition == "upToNext" || f.EndCondition == "upToSurface" || f.EndCondition == "upToVertex" || f.EndCondition == "offsetFromSurface" {
+				return ResolveExtrudeToSurface(s, f, res.Bodies)
+			}
 			depth := f.Depth
 			if f.EndCondition == "through" || f.Through {
 				depth = d.throughDepth(res)
@@ -533,14 +524,23 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		if src == nil {
 			return nil, fmt.Errorf("阵列源特征没有生成实体")
 		}
-		count := f.Count
-		if count < 2 {
+		count1 := f.Count
+		count2 := f.Count2
+		if count2 < 1 {
+			count2 = 1
+		}
+		if count1*count2 < 2 {
 			return nil, fmt.Errorf("阵列数量至少为 2")
 		}
 		out := &Mesh{}
-		for i := 1; i < count; i++ {
-			delta := f.Spacing.Scale(float64(i))
-			out.Append(src.Translate(delta))
+		for i := 0; i < count1; i++ {
+			for j := 0; j < count2; j++ {
+				if i == 0 && j == 0 {
+					continue
+				}
+				delta := f.Spacing.Scale(float64(i)).Add(f.Spacing2.Scale(float64(j)))
+				out.Append(src.Translate(delta))
+			}
 		}
 		return out, nil
 	case FeatCircular:
@@ -556,19 +556,36 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		if angle <= 0 || angle > 360 {
 			angle = 360
 		}
-		var axis Vec3
-		switch f.Axis {
-		case "x":
-			axis = V3(1, 0, 0)
-		case "y":
-			axis = V3(0, 1, 0)
-		default:
-			axis = V3(0, 0, 1)
+		var axOrig, axis Vec3
+		if f.AxisRef != nil && f.AxisRef.Length() > 1e-6 {
+			axOrig, axis = f.AxisRef.A, f.AxisRef.Dir()
+		} else {
+			foundAxis := false
+			for _, ra := range d.RefAxes {
+				if ra.ID == f.Axis {
+					axOrig, axis = ra.Origin, ra.Dir.Unit()
+					foundAxis = true
+					break
+				}
+			}
+			if !foundAxis {
+				switch f.Axis {
+				case "x":
+					axis = V3(1, 0, 0)
+				case "y":
+					axis = V3(0, 1, 0)
+				default:
+					axis = V3(0, 0, 1)
+				}
+			}
 		}
 		step := angle * math.Pi / 180 / float64(count)
+		if angle < 359.99 && count > 1 {
+			step = angle * math.Pi / 180 / float64(count-1)
+		}
 		out := &Mesh{}
 		for i := 1; i < count; i++ {
-			out.Append(RotateMesh(src, axis, step*float64(i)))
+			out.Append(RotateMeshAround(src, axOrig, axis, step*float64(i)))
 		}
 		return out, nil
 	case FeatChamfer, FeatFillet:
@@ -576,21 +593,47 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 	case FeatShell:
 		return d.shellFeature(f, res)
 	case FeatSweep:
-		return SweepSketch(d.Sketch(f.SketchID), d.Sketch(f.PathSketchID))
+		var guides []*Sketch
+		for _, gid := range f.GuideSketchIDs {
+			if gs := d.Sketch(gid); gs != nil {
+				guides = append(guides, gs)
+			}
+		}
+		return SweepSketchEx(d.Sketch(f.SketchID), d.Sketch(f.PathSketchID), SweepOptions{
+			TwistDeg:  f.TwistDeg,
+			Thin:      f.Thin,
+			Thickness: f.ThinThickness,
+			Guides:    guides,
+			FeatureID: f.ID,
+		})
 	case FeatLoft:
+		var profs []*Sketch
 		if len(f.ProfileSketchIDs) >= 2 {
-			profs := make([]*Sketch, 0, len(f.ProfileSketchIDs))
 			for _, pid := range f.ProfileSketchIDs {
 				profs = append(profs, d.Sketch(pid))
 			}
-			return LoftSketches(profs)
+		} else {
+			profs = []*Sketch{d.Sketch(f.SketchID), d.Sketch(f.SecondSketchID)}
 		}
-		return LoftSketches([]*Sketch{d.Sketch(f.SketchID), d.Sketch(f.SecondSketchID)})
+		var guides []*Sketch
+		for _, gid := range f.GuideSketchIDs {
+			if gs := d.Sketch(gid); gs != nil {
+				guides = append(guides, gs)
+			}
+		}
+		return LoftSketchesEx(profs, LoftOptions{Guides: guides, FeatureID: f.ID})
 	case FeatMirror:
+		plane := d.resolveMirrorPlane(f)
+		if f.SourceFeature != "" {
+			src := res.Effects[f.SourceFeature]
+			if src == nil {
+				return nil, fmt.Errorf("找不到要镜像的源特征")
+			}
+			return MirrorMesh(src, plane), nil
+		}
 		if len(res.Bodies) == 0 {
 			return nil, fmt.Errorf("镜像需要已有实体")
 		}
-		plane := d.resolveMirrorPlane(f)
 		out := &Mesh{}
 		for _, b := range res.Bodies {
 			out.Append(MirrorMesh(b, plane))
@@ -608,6 +651,26 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			out.Append(ScaleMesh(b, f.ScaleFactor, b.Center()))
 		}
 		return out, nil
+	case FeatRib:
+		th := f.Thickness
+		if th <= 0 {
+			th = f.ThinThickness
+		}
+		return BuildRib(d.Sketch(f.SketchID), res.Bodies, th, f.Reverse, false, f.ID)
+	case FeatDraft:
+		newBodies, changed, err := BuildDraft(res.Bodies, d.resolveMirrorPlane(f), f.TargetFaces, f.Draft)
+		if err != nil {
+			return nil, err
+		}
+		res.Bodies = newBodies
+		return changed, nil
+	case FeatCombine:
+		combined, err := BuildCombine(res.Bodies, f.CombineOp)
+		if err != nil {
+			return nil, err
+		}
+		res.Bodies = combined
+		return combined[0], nil
 	}
 	return nil, fmt.Errorf("未知特征类型")
 }
@@ -655,7 +718,8 @@ func (d *Document) shellFeature(f *Feature, res *BuildResult) (*Mesh, error) {
 	return removed, nil
 }
 
-// detailMesh applies a chamfer or fillet to the picked edges.
+// detailMesh applies a chamfer or fillet to straight OR curved edges (both
+// convex and concave), matching TopoID/EdgeGroup first and proximity second.
 func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 	if len(f.Edges) == 0 {
 		return nil, fmt.Errorf("未选择边线")
@@ -666,12 +730,49 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 	if f.Kind == FeatFillet && f.Radius <= 0 {
 		return nil, fmt.Errorf("圆角半径必须大于 0")
 	}
+
+	d2 := f.Distance2
+	if d2 <= 0 {
+		d2 = f.Distance
+	}
+
+	// Check for curved EdgeGroups first (circles/arcs/polylines matched by TopoID).
+	handledRef := make([]bool, len(f.Edges))
+	effect := &Mesh{}
+	for bi, body := range res.Bodies {
+		tess := body.BuildTessellation("det")
+		for ei, ref := range f.Edges {
+			if handledRef[ei] || ref.TopoID == "" {
+				continue
+			}
+			for _, eg := range tess.EdgeGroups {
+				if eg.ID == ref.TopoID && eg.CurveKind != "line" {
+					val := f.Distance
+					val2 := d2
+					if f.Kind == FeatFillet {
+						val, val2 = f.Radius, f.Radius
+					}
+					updated, tool, err := applyCurvedChainDetail(res.Bodies[bi], eg, f.Kind == FeatFillet, val, val2, f.ID)
+					if err == nil && tool != nil {
+						res.Bodies[bi] = updated
+						effect.Append(tool)
+						handledRef[ei] = true
+					}
+					break
+				}
+			}
+		}
+	}
+
 	type hit struct {
 		body int
 		edge StructuralEdge
 	}
 	var hits []hit
-	for _, ref := range f.Edges {
+	for ei, ref := range f.Edges {
+		if handledRef[ei] {
+			continue
+		}
 		matched := false
 		for bi, body := range res.Bodies {
 			min, max := body.Bounds()
@@ -689,79 +790,32 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			return nil, fmt.Errorf("找不到所选的边线，模型可能已改变")
 		}
 	}
-	removed := &Mesh{}
 	for _, h := range hits {
-		var cutter *Mesh
+		var tool *Mesh
 		if f.Kind == FeatChamfer {
-			cutter = ChamferCutter(h.edge, f.Distance)
+			tool = ChamferCutterAsym(h.edge, f.Distance, d2)
 		} else {
-			cutter = FilletCutter(h.edge, f.Radius)
+			tool = FilletCutter(h.edge, f.Radius)
 		}
-		if cutter == nil || cutter.Volume() < 1e-9 {
+		if tool == nil || tool.Volume() < 1e-9 {
 			continue
 		}
-		res.Bodies[h.body] = Subtract(res.Bodies[h.body], cutter)
-		removed.Append(cutter)
+		if h.edge.Convex {
+			res.Bodies[h.body] = Subtract(res.Bodies[h.body], tool)
+		} else {
+			res.Bodies[h.body] = Union(res.Bodies[h.body], tool)
+		}
+		effect.Append(tool)
 	}
-	if removed.Volume() < 1e-9 {
-		return nil, fmt.Errorf("所选边线无法生成圆角/倒角（可能不是凸边）")
+	if effect.Volume() < 1e-9 {
+		return nil, fmt.Errorf("所选边线无法生成圆角/倒角")
 	}
-	return removed, nil
+	return effect, nil
 }
 
-// holeMesh builds the cutter for a hole wizard feature: one cutter per point
-// or circle centre of the sketch.
+// holeMesh builds the cutter for a hole wizard feature via BuildHoleWizardCutter.
 func (d *Document) holeMesh(f *Feature, s *Sketch, res *BuildResult) (*Mesh, error) {
-	if f.HoleDiameter <= 0 {
-		return nil, fmt.Errorf("孔径必须大于 0")
-	}
-	depth := f.Depth
-	if f.Through || depth <= 0 {
-		depth = d.throughDepth(res)
-	}
-	start := -d.throughDepth(res) * 0.05
-	cutter := &Mesh{}
-	centres := []Vec2{}
-	for _, e := range s.Entities {
-		switch e.Kind {
-		case EntityPoint:
-			if len(e.Pts) > 0 {
-				centres = append(centres, e.Pts[0])
-			}
-		case EntityCircle:
-			if len(e.Pts) > 0 {
-				centres = append(centres, e.Pts[0])
-			}
-		}
-	}
-	if len(centres) == 0 {
-		return nil, fmt.Errorf("孔位草图中没有点或圆")
-	}
-	n := s.Plane.Normal()
-	dir := n.Scale(-1)
-	for _, c := range centres {
-		base := s.Plane.ToWorld(c).Add(n.Scale(start))
-		body := CylinderMesh(base, dir, f.HoleDiameter/2, depth, 32)
-		if f.Countersink > 0 {
-			angle := f.CountersinkAngle
-			if angle <= 0 || angle >= 180 {
-				angle = 82
-			}
-			coneDepth := (f.Countersink/2 - f.HoleDiameter/2) / math.Tan((angle/2)*math.Pi/180)
-			if coneDepth > 0 {
-				body.Append(ConeMesh(base, dir, f.Countersink/2, f.HoleDiameter/2, coneDepth, 32))
-			}
-		} else if f.Counterbore > 0 && f.CounterboreDepth > 0 {
-			body.Append(CylinderMesh(base, dir, f.Counterbore/2, f.CounterboreDepth, 32))
-		}
-		cutter.Append(body)
-	}
-	out := cutter.Weld(1e-6)
-	out.Orient()
-	if out.Volume() < 1e-6 {
-		return nil, fmt.Errorf("孔切割体无效")
-	}
-	return out, nil
+	return BuildHoleWizardCutter(f, s, d.throughDepth(res))
 }
 
 func (d *Document) throughDepth(res *BuildResult) float64 {
