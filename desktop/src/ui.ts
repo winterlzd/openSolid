@@ -637,34 +637,48 @@ export interface UIOptions {
 // ---- Floating Popup Lifecycle ---------------------------------------------
 
 let activeFloatingEls: HTMLElement[] = [];
+const activeFloatingCleanups = new Map<HTMLElement, () => void>();
 let globalDismissBound = false;
 
 export function hideAllPopups() {
-  for (const el of activeFloatingEls) el.remove();
+  const els = [...activeFloatingEls];
   activeFloatingEls = [];
+  for (const el of els) {
+    const cleanup = activeFloatingCleanups.get(el);
+    activeFloatingCleanups.delete(el);
+    if (cleanup) cleanup();
+    else el.remove();
+  }
   document.querySelectorAll(".menu-btn.open").forEach((b) => b.classList.remove("open"));
 }
 
 function ensureGlobalDismiss() {
   if (globalDismissBound) return;
   globalDismissBound = true;
-  document.addEventListener("pointerdown", (e) => {
-    const t = e.target as HTMLElement | null;
-    if (!t) return;
-    if (t.closest(".sw-popover, .menubar, .cmd-flyout-trigger, .htool, .cmd-search-wrap, .stat-unit-wrap")) return;
-    hideAllPopups();
-    const sr = document.querySelector<HTMLElement>("#cmd-search-results");
-    if (sr) sr.hidden = true;
-    const up = document.querySelector<HTMLElement>("#unit-popup");
-    if (up) up.hidden = true;
-  });
+  // Use capture phase so dismissal runs BEFORE target handlers (e.g. <canvas>
+  // pointerdown mounting .dim-popover), preventing same-click self-dismissal.
+  document.addEventListener(
+    "pointerdown",
+    (e) => {
+      const t = e.target as HTMLElement | null;
+      if (!t) return;
+      if (t.closest(".sw-popover, .menubar, .cmd-flyout-trigger, .htool, .cmd-search-wrap, .stat-unit-wrap")) return;
+      hideAllPopups();
+      const sr = document.querySelector<HTMLElement>("#cmd-search-results");
+      if (sr) sr.hidden = true;
+      const up = document.querySelector<HTMLElement>("#unit-popup");
+      if (up) up.hidden = true;
+    },
+    true,
+  );
 }
 
-function mountPopup(el: HTMLElement, x: number, y: number, margin = 8): HTMLElement {
+function mountPopup(el: HTMLElement, x: number, y: number, margin = 8, onDismiss?: () => void): HTMLElement {
   ensureGlobalDismiss();
   el.classList.add("sw-popover");
   document.body.appendChild(el);
   activeFloatingEls.push(el);
+  if (onDismiss) activeFloatingCleanups.set(el, onDismiss);
   const r = el.getBoundingClientRect();
   const clampedX = Math.max(margin, Math.min(window.innerWidth - r.width - margin, x));
   const clampedY = Math.max(margin, Math.min(window.innerHeight - r.height - margin, y));
@@ -3405,19 +3419,30 @@ export function showInlineDimensionInput(opts: InlineDimensionOpts): Promise<{ v
         ${opts.allowFlip ? `<button type="button" class="dim-mini-btn" id="dp-flip">⇄ 反向</button>` : ""}
       </div>`;
 
-    mountPopup(box, opts.x + 12, opts.y - 36);
-    const input = box.querySelector<HTMLInputElement>("#dp-val")!;
-    input.focus();
-    input.select();
-
     let settled = false;
     const finish = (res: { value: number; flip?: boolean } | null) => {
       if (settled) return;
       settled = true;
-      box.remove();
+      activeFloatingCleanups.delete(box);
       activeFloatingEls = activeFloatingEls.filter((x) => x !== box);
+      box.remove();
       resolve(res);
     };
+
+    mountPopup(box, opts.x + 12, opts.y - 36, 8, () => finish(null));
+    const input = box.querySelector<HTMLInputElement>("#dp-val")!;
+    const focusInput = () => {
+      if (settled || !box.isConnected) return;
+      if (document.activeElement !== input) {
+        input.focus();
+        input.select();
+      }
+    };
+    input.focus();
+    input.select();
+    // Re-assert focus after pointerdown/mousedown on <canvas tabindex="0"> settles.
+    requestAnimationFrame(focusInput);
+    window.setTimeout(focusInput, 24);
 
     const commit = () => {
       const v = Number(input.value);
