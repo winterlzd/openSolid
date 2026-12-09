@@ -659,16 +659,17 @@ export class Viewport {
       new THREE.PlaneGeometry(4000, 4000),
       new THREE.MeshStandardMaterial({
         color: "#cfa95b", roughness: 0.65, metalness: 0.1,
+        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
         stencilWrite: true, stencilRef: 0, stencilFunc: THREE.NotEqualStencilFunc,
         stencilFail: THREE.ReplaceStencilOp, stencilZFail: THREE.ReplaceStencilOp, stencilZPass: THREE.ReplaceStencilOp,
         side: THREE.DoubleSide,
       }),
     );
-    this.sectionCapMesh.renderOrder = 4;
+    this.sectionCapMesh.renderOrder = 2;
     this.sectionCapMesh.visible = false;
     this.sectionGroup.add(this.sectionCapMesh);
 
-    const frameGeo = new THREE.EdgesGeometry(new THREE.PlaneGeometry(180, 180));
+    const frameGeo = new THREE.EdgesGeometry(new THREE.PlaneGeometry(1, 1));
     this.sectionFrameLines = new THREE.LineSegments(
       frameGeo,
       new THREE.LineBasicMaterial({ color: "#2b7cff", transparent: true, opacity: 0.75 }),
@@ -1149,6 +1150,11 @@ export class Viewport {
     });
 
     canvas.addEventListener("pointerleave", () => {
+      if (this.navMode === "none" && !this.draggingHandle) {
+        this.clearHover();
+        this.host.onHoverChange?.(null);
+      }
+      this.setCursorBadge(null);
       this.host.onCursor(null, null);
     });
 
@@ -1789,11 +1795,29 @@ export class Viewport {
     return null;
   }
 
+  private clearHover() {
+    this.lastHoverPick = null;
+    this.hoverFaceMesh.visible = false;
+    this.hoverEdge.visible = false;
+    this.hoverVertex.visible = false;
+    this.hoverPlaneKey = null;
+    if (this.hoverSketchId !== null) {
+      this.setHighlightSketchEntities(this.selectedSketchIds, null);
+    }
+    this.syncPlaneAndAxisVisibility();
+    this.invalidate();
+  }
+
   private updateHover(x: number, y: number, _ev: CanvasEvent) {
     if (this.snap?.sketch) {
-      if (this.hoverFaceMesh.visible) { this.hoverFaceMesh.visible = false; this.invalidate(); }
-      if (this.hoverEdge.visible) { this.hoverEdge.visible = false; this.invalidate(); }
-      if (this.hoverVertex.visible) { this.hoverVertex.visible = false; this.invalidate(); }
+      if (this.hoverFaceMesh.visible || this.hoverEdge.visible || this.hoverVertex.visible || this.hoverPlaneKey !== null) {
+        this.hoverFaceMesh.visible = false;
+        this.hoverEdge.visible = false;
+        this.hoverVertex.visible = false;
+        this.hoverPlaneKey = null;
+        this.syncPlaneAndAxisVisibility();
+        this.invalidate();
+      }
       return;
     }
 
@@ -2025,6 +2049,7 @@ export class Viewport {
     if (!skipBodies) {
       this.rebuildBodies(snap);
       this.lastBodyRev = snap.bodyRev ?? null;
+      if (this.sectionCfg) this.updateSectionGeometry();
     } else {
       this.applyStyle();
     }
@@ -2251,12 +2276,18 @@ export class Viewport {
 
       b.mesh.visible = !isHidden && this.style !== "wire";
       if (b.stencilBack) {
+        const smat = b.stencilBack.material as THREE.Material;
+        const wasClipped = !!smat.clippingPlanes;
         b.stencilBack.visible = !isHidden && !!clipPlanes && this.style !== "wire";
-        (b.stencilBack.material as THREE.Material).clippingPlanes = clipPlanes;
+        smat.clippingPlanes = clipPlanes;
+        if (wasClipped !== !!clipPlanes) smat.needsUpdate = true;
       }
       if (b.stencilFront) {
+        const smat = b.stencilFront.material as THREE.Material;
+        const wasClipped = !!smat.clippingPlanes;
         b.stencilFront.visible = !isHidden && !!clipPlanes && this.style !== "wire";
-        (b.stencilFront.material as THREE.Material).clippingPlanes = clipPlanes;
+        smat.clippingPlanes = clipPlanes;
+        if (wasClipped !== !!clipPlanes) smat.needsUpdate = true;
       }
 
       if (this.style === "hlv" || this.style === "hidden") {
@@ -2332,24 +2363,43 @@ export class Viewport {
 
   // ---- Section View ----
 
+  private updateSectionGeometry() {
+    if (!this.sectionCfg) return;
+    const n = new THREE.Vector3(this.sectionCfg.normal.x, this.sectionCfg.normal.y, this.sectionCfg.normal.z).normalize();
+    if (n.lengthSq() < 0.1) n.set(0, 0, 1);
+    if (this.sectionCfg.flipped) n.negate();
+    // Three.js clippingPlane keeps points where normal·p + constant >= 0
+    // We want to clip away the +n side beyond offset: normal = -n, constant = offset (or +offset if flipped)
+    const clipN = n.clone().negate();
+    const signedOff = this.sectionCfg.flipped ? -this.sectionCfg.offset : this.sectionCfg.offset;
+    this.sectionClipPlane.set(clipN, signedOff);
+
+    const box = new THREE.Box3();
+    let any = false;
+    for (const b of this.bodyCache) {
+      if (!b.mesh.geometry.boundingBox) b.mesh.geometry.computeBoundingBox();
+      if (b.mesh.geometry.boundingBox && !b.mesh.geometry.boundingBox.isEmpty()) {
+        box.union(b.mesh.geometry.boundingBox);
+        any = true;
+      }
+    }
+    const boxCenter = any ? box.getCenter(new THREE.Vector3()) : new THREE.Vector3();
+    const boxSize = any ? box.getSize(new THREE.Vector3()) : new THREE.Vector3();
+    const frameSize = any ? clamp(boxSize.length() * 1.15, 40, 2000) : 120;
+    const frameCenter = boxCenter.clone().addScaledVector(n, signedOff - n.dot(boxCenter));
+
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
+    this.sectionCapMesh.quaternion.copy(q);
+    this.sectionCapMesh.position.copy(frameCenter);
+    this.sectionFrameLines.quaternion.copy(q);
+    this.sectionFrameLines.position.copy(frameCenter);
+    this.sectionFrameLines.scale.set(frameSize, frameSize, 1);
+  }
+
   setSectionView(cfg: SectionViewConfig | null) {
     this.sectionCfg = cfg && cfg.enabled ? { ...cfg } : null;
     if (this.sectionCfg) {
-      const n = new THREE.Vector3(this.sectionCfg.normal.x, this.sectionCfg.normal.y, this.sectionCfg.normal.z).normalize();
-      if (n.lengthSq() < 0.1) n.set(0, 0, 1);
-      if (this.sectionCfg.flipped) n.negate();
-      // Three.js clippingPlane keeps points where normal·p + constant >= 0
-      // We want to clip away the +n side beyond offset: normal = -n, constant = offset (or +offset if flipped)
-      const clipN = n.clone().negate();
-      const signedOff = this.sectionCfg.flipped ? -this.sectionCfg.offset : this.sectionCfg.offset;
-      this.sectionClipPlane.set(clipN, signedOff);
-
-      const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
-      const center = n.clone().multiplyScalar(this.sectionCfg.flipped ? -this.sectionCfg.offset : this.sectionCfg.offset);
-      this.sectionCapMesh.quaternion.copy(q);
-      this.sectionCapMesh.position.copy(center);
-      this.sectionFrameLines.quaternion.copy(q);
-      this.sectionFrameLines.position.copy(center);
+      this.updateSectionGeometry();
     }
     this.applyStyle();
     this.invalidate();
@@ -2371,6 +2421,8 @@ export class Viewport {
       this.invalidate();
       return;
     }
+    this.clearHover();
+    this.setCursorBadge(null);
 
     const isCut = preview.op === "cut";
     const fillColor = isCut ? "#e25d43" : "#f5bd1f";
@@ -2757,12 +2809,25 @@ export class Viewport {
       this.grid.visible = false;
       this.grid.quaternion.identity();
       this.grid.position.set(0, 0, 0);
-      this.syncPlaneAndAxisVisibility();
+      this.selectedPlaneKeys.clear();
+      this.selectedItems = this.selectedItems.filter((i) => i.kind !== "sketchEntity" && i.kind !== "plane");
+      this.clearHover();
+      this.setCursorBadge(null);
+      this.updatePlaneLabels();
       this.invalidate();
       return;
     }
     const isNewSketch = this.activeSketchId !== sketch.id;
     this.activeSketchId = sketch.id;
+    if (isNewSketch) {
+      this.selectedPlaneKeys.clear();
+      this.selectedItems = [];
+      this.selectedFaceMesh.visible = false;
+      this.selectedEdges.visible = false;
+      this.selectedVertices.visible = false;
+      this.clearHover();
+      this.updatePlaneLabels();
+    }
     const o = sketch.plane.origin;
     const xb = sketch.plane.xdir;
     const yb = sketch.plane.ydir;

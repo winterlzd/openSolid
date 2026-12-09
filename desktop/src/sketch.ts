@@ -193,6 +193,7 @@ export class SketchController {
   // Click-drag vs click-click & line->tangent arc state
   private pressState: { screenX: number; screenY: number; p: Vec2; dragged: boolean } | null = null;
   private startInferred: InferredConstraintSpec[] = [];
+  private pendingSnaps: InferredConstraintSpec[][] = [];
   private lastSegmentDir: Vec2 | null = null;
   private chainStart: Vec2 | null = null;
   private tangentArcMode = false;
@@ -246,6 +247,8 @@ export class SketchController {
   setTool(tool: Tool) {
     this.tool = tool;
     this.pending = [];
+    this.pendingSnaps = [];
+    this.startInferred = [];
     this.pressState = null;
     this.lastSegmentDir = null;
     this.chainStart = null;
@@ -258,6 +261,11 @@ export class SketchController {
     this.trimTrail = [];
     this.filletFirstEntity = null;
     this.mirrorSourceIds = tool === "mirror" ? [...this.selection] : [];
+    this.hoverEntity = null;
+    this.hoverPoint = null;
+    this.vp.setHighlightSketchEntities(this.selection, null);
+    this.host.onHoverChange?.(null, null);
+    this.clearCursorSnap();
     this.renderPreview(this.currentSketch);
     this.host.onToolChange?.(tool);
   }
@@ -296,6 +304,8 @@ export class SketchController {
 
   clearPending() {
     this.pending = [];
+    this.pendingSnaps = [];
+    this.startInferred = [];
     this.pressState = null;
     this.lastSegmentDir = null;
     this.chainStart = null;
@@ -307,6 +317,7 @@ export class SketchController {
     this.trimActive = false;
     this.trimTrail = [];
     this.filletFirstEntity = null;
+    this.clearCursorSnap();
     this.renderPreview(this.currentSketch);
   }
 
@@ -319,6 +330,15 @@ export class SketchController {
       this.selectedPoints = [];
       this.selectedDimId = null;
       this.selectedRelId = null;
+      this.cursor = null;
+      this.hoverEntity = null;
+      this.hoverPoint = null;
+      this.dragging = null;
+      this.dragLatest = null;
+    }
+    if (!sk) {
+      this.vp.setHighlightSketchEntities([], null);
+      this.host.onHoverChange?.(null, null);
     }
     this.syncAnnotations(sk);
     this.renderPreview(sk);
@@ -598,8 +618,9 @@ export class SketchController {
       }
     }
 
-    // 5. Alignment guidelines from origin & nearby endpoints (H/V tracking rays)
-    if (hints.length === 0) {
+    // 5. Alignment guidelines from origin & nearby endpoints (only for drawing tools)
+    const isDrawingTool = !["select", "dimension", "trim", "extend", "offset", "convert", "mirror", "fillet", "chamfer"].includes(this.tool);
+    if (hints.length === 0 && isDrawingTool) {
       const trackPts: Vec2[] = [{ x: 0, y: 0 }];
       for (const e of entitiesOf(sk)) {
         for (const pt of e.pts) trackPts.push(pt);
@@ -679,6 +700,14 @@ export class SketchController {
     };
   }
 
+  private clearCursorSnap() {
+    this.lastSnap = null;
+    this.snapHint = "";
+    this.snapSymbol = "";
+    this.vp.setCursorBadge(null);
+    this.host.onCursorInfo?.({ hint: "", symbol: "", pos: null, readout: "" });
+  }
+
   setCursor(p: Vec2 | null, sk: SketchView | null) {
     this.cursor = p;
     if (p && sk) {
@@ -695,17 +724,14 @@ export class SketchController {
       });
       this.updateCursorBadge(sk);
     } else {
-      this.lastSnap = null;
-      this.snapHint = "";
-      this.snapSymbol = "";
-      this.vp.setCursorBadge(null);
-      this.host.onCursorInfo?.({ hint: "", symbol: "", pos: null, readout: "" });
+      this.clearCursorSnap();
     }
     this.renderPreview(sk);
   }
 
   private updateCursorBadge(sk: SketchView) {
-    if (!this.cursor || this.tool === "select") {
+    const isDrawingTool = !["select", "dimension", "trim", "extend", "offset", "convert", "mirror", "fillet", "chamfer"].includes(this.tool);
+    if (!this.cursor || this.dragging || (!isDrawingTool && !this.dimPending)) {
       this.vp.setCursorBadge(null);
       return;
     }
@@ -727,13 +753,15 @@ export class SketchController {
       const spec = this.computeSmartDimSpec(sk, this.dimPending, this.dimSecond, this.cursor);
       if (spec) readout = spec.label;
     }
-    if (!this.snapSymbol && !this.snapHint && !readout) {
+    const sym = this.dimPending ? "" : this.snapSymbol;
+    const hint = this.dimPending ? "" : this.snapHint;
+    if (!sym && !hint && !readout) {
       this.vp.setCursorBadge(null);
       return;
     }
     this.vp.setCursorBadge({
-      symbol: this.snapSymbol,
-      hint: this.snapHint,
+      symbol: sym,
+      hint,
       x: this.cursorScreen.x,
       y: this.cursorScreen.y,
       readout,
@@ -754,6 +782,7 @@ export class SketchController {
     }
 
     if (this.tool === "select") {
+      this.clearCursorSnap();
       // 1) Pick point (endpoints, arc centers, circle centers, spline points, sketch points)
       const nearPt = this.pickPoint(sk, ev.x, ev.y);
       if (nearPt) {
@@ -849,7 +878,10 @@ export class SketchController {
   onMove(ev: { sketch: Vec2 | null; x: number; y: number }, sk: SketchViewEx | null) {
     this.currentSketch = sk;
     this.cursorScreen = { x: ev.x, y: ev.y };
-    if (!sk) return;
+    if (!sk) {
+      this.clearCursorSnap();
+      return;
+    }
 
     if (this.trimActive && ev.sketch) {
       const last = this.trimTrail[this.trimTrail.length - 1];
@@ -950,6 +982,8 @@ export class SketchController {
         if (singleShotTools.includes(this.tool)) {
           this.click(this.currentSketch, snapped, false);
           this.pending = [];
+          this.pendingSnaps = [];
+          this.startInferred = [];
           this.lastSegmentDir = null;
           this.chainStart = null;
           this.tangentArcMode = false;
@@ -1036,14 +1070,21 @@ export class SketchController {
           }
           if (this.tangentArcMode && this.lastSegmentDir) {
             const solved = solveTangentArc(a, this.lastSegmentDir, p);
+            const rels: InferredConstraintSpec[] = [
+              ...this.startInferred.map((r) => ({ ...r, selfPoint: 1 })),
+              { kind: "tangent" },
+              ...snapped.inferred.map((r) => ({ ...r, selfPoint: 2 })),
+            ];
             if (solved) {
-              const rels: InferredConstraintSpec[] = [
-                ...this.startInferred.map((r) => ({ ...r, selfPoint: 1 })),
-                { kind: "tangent" },
-                ...snapped.inferred.map((r) => ({ ...r, selfPoint: 2 })),
-              ];
               if (this.host.addArcMode) {
-                void this.host.addArcMode("tangent", [solved.center, a, p], solved.ccw, this.construction);
+                void this.commitWithPointAnchors(
+                  sk,
+                  [
+                    { pos: a, inferred: this.startInferred },
+                    { pos: p, inferred: snapped.inferred },
+                  ],
+                  () => this.host.addArcMode!("tangent", [solved.center, a, p], solved.ccw, this.construction),
+                );
               } else {
                 void this.commitEntity("arc", [solved.center, a, p], { construction: this.construction, ccw: solved.ccw, cw: !solved.ccw }, rels);
               }
@@ -1121,48 +1162,93 @@ export class SketchController {
 
       case "arc":
         this.pending.push(p);
+        this.pendingSnaps.push(snapped.inferred);
         if (this.pending.length === 3) {
           const [c, s, e] = this.pending as [Vec2, Vec2, Vec2];
-          if (this.host.addArcMode) {
-            void this.host.addArcMode("center", [c, s, e], true, this.construction);
-          } else {
-            void this.commitEntity("arc", [c, s, e], { construction: this.construction, ccw: true, cw: false }, []);
-          }
+          const [sc, ss, se] = this.pendingSnaps;
           this.pending = [];
+          this.pendingSnaps = [];
+          if (this.host.addArcMode) {
+            void this.commitWithPointAnchors(
+              sk,
+              [
+                { pos: c, inferred: sc ?? [] },
+                { pos: s, inferred: ss ?? [] },
+                { pos: e, inferred: se ?? [] },
+              ],
+              () => this.host.addArcMode!("center", [c, s, e], true, this.construction),
+            );
+          } else {
+            const rels: InferredConstraintSpec[] = [
+              ...(sc ?? []).map((r) => ({ ...r, selfPoint: 0 })),
+              ...(ss ?? []).map((r) => ({ ...r, selfPoint: 1 })),
+              ...(se ?? []).map((r) => ({ ...r, selfPoint: 2 })),
+            ];
+            void this.commitEntity("arc", [c, s, e], { construction: this.construction, ccw: true, cw: false }, rels);
+          }
         }
         break;
 
       case "threePtArc":
         this.pending.push(p);
+        this.pendingSnaps.push(snapped.inferred);
         if (this.pending.length === 3) {
           const [p0, p1, mid] = this.pending as [Vec2, Vec2, Vec2];
+          const [s0, s1] = this.pendingSnaps;
+          this.pending = [];
+          this.pendingSnaps = [];
           const res = computeArcFrom3Pts(p0, mid, p1);
           if (res) {
             if (this.host.addArcMode) {
-              void this.host.addArcMode("threePt", [res.center, p0, p1], res.ccw, this.construction);
+              void this.commitWithPointAnchors(
+                sk,
+                [
+                  { pos: p0, inferred: s0 ?? [] },
+                  { pos: p1, inferred: s1 ?? [] },
+                ],
+                () => this.host.addArcMode!("threePt", [res.center, p0, p1], res.ccw, this.construction),
+              );
             } else {
-              void this.commitEntity("arc", [res.center, p0, p1], { construction: this.construction, ccw: res.ccw, cw: !res.ccw }, []);
+              const rels: InferredConstraintSpec[] = [
+                ...(s0 ?? []).map((r) => ({ ...r, selfPoint: 1 })),
+                ...(s1 ?? []).map((r) => ({ ...r, selfPoint: 2 })),
+              ];
+              void this.commitEntity("arc", [res.center, p0, p1], { construction: this.construction, ccw: res.ccw, cw: !res.ccw }, rels);
             }
           }
-          this.pending = [];
         }
         break;
 
       case "tangentArc":
         if (this.pending.length === 0) {
           this.pending = [p];
+          this.pendingSnaps = [snapped.inferred];
         } else {
           const a = this.pending[0]!;
+          const s0 = this.pendingSnaps[0] ?? [];
+          const s1 = snapped.inferred;
+          this.pending = [];
+          this.pendingSnaps = [];
           const dir = this.findTangentAtPoint(sk, a) ?? { x: 1, y: 0 };
           const solved = solveTangentArc(a, dir, p);
           if (solved) {
             if (this.host.addArcMode) {
-              void this.host.addArcMode("tangent", [solved.center, a, p], solved.ccw, this.construction);
+              void this.commitWithPointAnchors(
+                sk,
+                [
+                  { pos: a, inferred: s0 },
+                  { pos: p, inferred: s1 },
+                ],
+                () => this.host.addArcMode!("tangent", [solved.center, a, p], solved.ccw, this.construction),
+              );
             } else {
-              void this.commitEntity("arc", [solved.center, a, p], { construction: this.construction, ccw: solved.ccw, cw: !solved.ccw }, []);
+              const rels: InferredConstraintSpec[] = [
+                ...s0.map((r) => ({ ...r, selfPoint: 1 })),
+                ...s1.map((r) => ({ ...r, selfPoint: 2 })),
+              ];
+              void this.commitEntity("arc", [solved.center, a, p], { construction: this.construction, ccw: solved.ccw, cw: !solved.ccw }, rels);
             }
           }
-          this.pending = [];
         }
         break;
 
@@ -1170,25 +1256,42 @@ export class SketchController {
       case "centerRect":
         if (this.pending.length === 0) {
           this.pending = [p];
+          this.pendingSnaps = [snapped.inferred];
         } else {
           const a = this.pending[0]!;
-          if (this.tool === "centerRect") {
+          const sa = this.pendingSnaps[0] ?? [];
+          const sb = snapped.inferred;
+          const isCenter = this.tool === "centerRect";
+          this.pending = [];
+          this.pendingSnaps = [];
+          if (isCenter) {
             const p0 = { x: 2 * a.x - p.x, y: 2 * a.y - p.y };
             if (Math.abs(p0.x - p.x) > 0.05 && Math.abs(p0.y - p.y) > 0.05) {
-              if (this.host.addRectangleMode) {
-                void this.host.addRectangleMode("center", [a, p], this.construction);
-              } else {
-                void this.host.addRectangle(p0, p);
-              }
+              void this.commitWithPointAnchors(
+                sk,
+                [
+                  { pos: a, inferred: sa, preferCenterMidpoint: true },
+                  { pos: p, inferred: sb },
+                ],
+                () =>
+                  this.host.addRectangleMode
+                    ? this.host.addRectangleMode("center", [a, p], this.construction)
+                    : this.host.addRectangle(p0, p),
+              );
             }
           } else if (Math.abs(a.x - p.x) > 0.05 && Math.abs(a.y - p.y) > 0.05) {
-            if (this.host.addRectangleMode) {
-              void this.host.addRectangleMode("corner", [a, p], this.construction);
-            } else {
-              void this.host.addRectangle(a, p);
-            }
+            void this.commitWithPointAnchors(
+              sk,
+              [
+                { pos: a, inferred: sa },
+                { pos: p, inferred: sb },
+              ],
+              () =>
+                this.host.addRectangleMode
+                  ? this.host.addRectangleMode("corner", [a, p], this.construction)
+                  : this.host.addRectangle(a, p),
+            );
           }
-          this.pending = [];
         }
         break;
 
@@ -1196,18 +1299,30 @@ export class SketchController {
       case "threePtCenterRect":
       case "parallelogram":
         this.pending.push(p);
+        this.pendingSnaps.push(snapped.inferred);
         if (this.pending.length === 3) {
           const [p0, p1, p2] = this.pending as [Vec2, Vec2, Vec2];
+          const [s0, s1, s2] = this.pendingSnaps;
+          const curTool = this.tool;
+          this.pending = [];
+          this.pendingSnaps = [];
           if (this.host.addRectangleMode) {
-            const mode = this.tool === "threePtRect" ? "threePt" : this.tool === "threePtCenterRect" ? "threePtCenter" : "parallelogram";
-            void this.host.addRectangleMode(mode, [p0, p1, p2], this.construction);
+            const mode = curTool === "threePtRect" ? "threePt" : curTool === "threePtCenterRect" ? "threePtCenter" : "parallelogram";
+            const targets =
+              curTool === "threePtCenterRect"
+                ? [{ pos: p2, inferred: s2 ?? [] }]
+                : [
+                    { pos: p0, inferred: s0 ?? [] },
+                    { pos: p1, inferred: s1 ?? [] },
+                    ...(curTool === "parallelogram" ? [{ pos: p2, inferred: s2 ?? [] }] : []),
+                  ];
+            void this.commitWithPointAnchors(sk, targets, () => this.host.addRectangleMode!(mode, [p0, p1, p2], this.construction));
           } else {
-            const corners = computeThreePtRectCorners(p0, p1, p2, this.tool === "threePtCenterRect", this.tool === "parallelogram");
+            const corners = computeThreePtRectCorners(p0, p1, p2, curTool === "threePtCenterRect", curTool === "parallelogram");
             for (let i = 0; i < 4; i++) {
               void this.commitEntity("line", [corners[i]!, corners[(i + 1) % 4]!], { construction: this.construction }, []);
             }
           }
-          this.pending = [];
         }
         break;
 
@@ -1215,61 +1330,91 @@ export class SketchController {
       case "centerSlot":
         if (this.pending.length < 2) {
           this.pending.push(p);
+          this.pendingSnaps.push(snapped.inferred);
         } else {
           const [p0, p1] = this.pending as [Vec2, Vec2];
-          const a = this.tool === "centerSlot" ? { x: 2 * p0.x - p1.x, y: 2 * p0.y - p1.y } : p0;
+          const [s0, s1] = this.pendingSnaps;
+          const isCenterSlot = this.tool === "centerSlot";
+          this.pending = [];
+          this.pendingSnaps = [];
+          const a = isCenterSlot ? { x: 2 * p0.x - p1.x, y: 2 * p0.y - p1.y } : p0;
           const b = p1;
           const width = Math.max(0.5, 2 * segDist(p, a, b));
           this.slotWidth = round2(width);
-          if (this.host.addSlotMode) {
-            void this.host.addSlotMode(this.tool === "centerSlot" ? "center" : "straight", [a, b], this.slotWidth);
-          } else {
-            void this.host.addSlot(a, b, this.slotWidth);
-          }
-          this.pending = [];
+          const targets = isCenterSlot
+            ? [
+                { pos: p0, inferred: s0 ?? [], preferCenterMidpoint: true },
+                { pos: p1, inferred: s1 ?? [] },
+              ]
+            : [
+                { pos: p0, inferred: s0 ?? [] },
+                { pos: p1, inferred: s1 ?? [] },
+              ];
+          void this.commitWithPointAnchors(sk, targets, () =>
+            this.host.addSlotMode
+              ? this.host.addSlotMode(isCenterSlot ? "center" : "straight", [a, b], this.slotWidth)
+              : this.host.addSlot(a, b, this.slotWidth),
+          );
         }
         break;
 
       case "arcSlot":
         this.pending.push(p);
+        this.pendingSnaps.push(snapped.inferred);
         if (this.pending.length === 4) {
           const [p0, p1, p2, wPt] = this.pending as [Vec2, Vec2, Vec2, Vec2];
+          const [s0, s1] = this.pendingSnaps;
+          this.pending = [];
+          this.pendingSnaps = [];
           const arc = computeArcFrom3Pts(p0, p2, p1);
           if (arc) {
             const w = Math.max(0.5, 2 * Math.abs(Math.hypot(wPt.x - arc.center.x, wPt.y - arc.center.y) - arc.radius));
-            if (this.host.addSlotMode) {
-              void this.host.addSlotMode("arc", [arc.center, p0, p1], round2(w));
-            } else {
-              void this.host.addSlot(p0, p1, round2(w));
-            }
+            void this.commitWithPointAnchors(
+              sk,
+              [
+                { pos: p0, inferred: s0 ?? [] },
+                { pos: p1, inferred: s1 ?? [] },
+              ],
+              () =>
+                this.host.addSlotMode
+                  ? this.host.addSlotMode("arc", [arc.center, p0, p1], round2(w))
+                  : this.host.addSlot(p0, p1, round2(w)),
+            );
           }
-          this.pending = [];
         }
         break;
 
       case "polygon":
         if (this.pending.length === 0) {
           this.pending = [p];
+          this.pendingSnaps = [snapped.inferred];
         } else {
           const c = this.pending[0]!;
-          const r = Math.hypot(p.x - c.x, p.y - c.y);
-          if (r > 0.05) void this.host.addPolygon(c, r, this.sides, this.inscribed);
+          const sc = this.pendingSnaps[0] ?? [];
           this.pending = [];
+          this.pendingSnaps = [];
+          const r = Math.hypot(p.x - c.x, p.y - c.y);
+          if (r > 0.05) {
+            void this.commitWithPointAnchors(sk, [{ pos: c, inferred: sc }], () => this.host.addPolygon(c, r, this.sides, this.inscribed));
+          }
         }
         break;
 
       case "ellipse":
         this.pending.push(p);
+        this.pendingSnaps.push(snapped.inferred);
         if (this.pending.length === 3) {
           const [c, majorPt, minorPt] = this.pending as [Vec2, Vec2, Vec2];
+          const sc = this.pendingSnaps[0] ?? [];
+          this.pending = [];
+          this.pendingSnaps = [];
           const rx = Math.hypot(majorPt.x - c.x, majorPt.y - c.y);
           const rot = Math.atan2(majorPt.y - c.y, majorPt.x - c.x);
           const perp = { x: -Math.sin(rot), y: Math.cos(rot) };
           const ry = Math.abs((minorPt.x - c.x) * perp.x + (minorPt.y - c.y) * perp.y);
           if (rx > 0.05 && ry > 0.05) {
-            void this.commitEntity("ellipse", [c], { rx, ry, rotation: rot, construction: this.construction }, []);
+            void this.commitEntity("ellipse", [c], { rx, ry, rotation: rot, construction: this.construction }, sc.map((r) => ({ ...r, selfPoint: 0 })));
           }
-          this.pending = [];
         }
         break;
 
@@ -1354,6 +1499,135 @@ export class SketchController {
     await this.host.addEntity(kind, pts, extra);
   }
 
+  /**
+   * Anchors snapped vertices (Origin fixed, coincident points, midpoints) on multi-entity
+   * shapes created via addRectangleMode / addSlotMode / addPolygon / addArcMode, checking
+   * existing constraints first to avoid duplicate or redundant relations.
+   */
+  private async commitWithPointAnchors(
+    sk: SketchViewEx,
+    targets: { pos: Vec2; inferred: InferredConstraintSpec[]; preferCenterMidpoint?: boolean }[],
+    createFn: () => Promise<void>,
+  ) {
+    const positionalKinds = new Set(["fixed", "coincident", "midpoint", "pointOnLine", "pointOnCircle"]);
+    const hasPositional = targets.some((t) => t.inferred.some((r) => positionalKinds.has(r.kind)));
+    const prevIds = new Set(entitiesOf(sk).map((e) => e.id));
+    await createFn();
+    if (!hasPositional || !this.host.addRelation) return;
+    const after = this.currentSketch;
+    if (!after) return;
+    const added = entitiesOf(after).filter((e) => !prevIds.has(e.id));
+    if (added.length === 0) return;
+    const addedIds = new Set(added.map((e) => e.id));
+
+    for (const target of targets) {
+      const rels = target.inferred.filter((r) => positionalKinds.has(r.kind));
+      if (rels.length === 0) continue;
+
+      let matchedPt: { entity: string; point: number } | null = null;
+      let bestScore = Infinity;
+      for (const e of added) {
+        for (let i = 0; i < e.pts.length; i++) {
+          const d = Math.hypot(e.pts[i]!.x - target.pos.x, e.pts[i]!.y - target.pos.y);
+          if (d < 1e-3) {
+            const score = d + (e.construction ? 0.01 : 0) + (i === 0 ? 0 : 0.001);
+            if (score < bestScore) {
+              bestScore = score;
+              matchedPt = { entity: e.id, point: i };
+            }
+          }
+        }
+      }
+
+      const centerLine =
+        !matchedPt || target.preferCenterMidpoint
+          ? added.find((e) => {
+              if (e.kind !== "centerline" || e.pts.length < 2) return false;
+              const mx = (e.pts[0]!.x + e.pts[1]!.x) * 0.5;
+              const my = (e.pts[0]!.y + e.pts[1]!.y) * 0.5;
+              return Math.hypot(mx - target.pos.x, my - target.pos.y) < 1e-3;
+            })
+          : undefined;
+
+      const curSketch = this.currentSketch ?? after;
+      const curEntities = entitiesOf(curSketch);
+      const isOrigin = Math.hypot(target.pos.x, target.pos.y) < 1e-3;
+      const hasOriginFixOnAdded = (consList: Constraint[]) =>
+        consList.some((c) => {
+          if (c.kind !== "fixed") return false;
+          if (c.refs?.some((id) => addedIds.has(id))) return true;
+          if (!addedIds.has(c.a.entity)) return false;
+          if (!isOrigin && matchedPt) return c.a.entity === matchedPt.entity && c.a.point === matchedPt.point;
+          const ent = added.find((e) => e.id === c.a.entity);
+          const pt = ent?.pts[c.a.point];
+          return !!pt && Math.hypot(pt.x - target.pos.x, pt.y - target.pos.y) < 1e-3;
+        });
+
+      for (const r of rels) {
+        const cons = constraintsOf(this.currentSketch ?? after);
+        if (centerLine && (r.kind === "fixed" || (r.kind === "coincident" && r.targetEntity))) {
+          const targetEntity = r.kind === "fixed" ? "" : r.targetEntity!;
+          const targetPoint = r.kind === "fixed" ? 0 : (r.targetPoint ?? 0);
+          const existsMid = cons.some((c) => {
+            if (c.kind !== "midpoint" || !c.refs?.includes(centerLine.id)) return false;
+            if (c.a.entity === targetEntity && c.a.point === targetPoint) return true;
+            if (r.kind === "fixed") {
+              const ent = curEntities.find((e) => e.id === c.a.entity);
+              const pt = ent?.pts[c.a.point];
+              return !!pt && Math.hypot(pt.x - target.pos.x, pt.y - target.pos.y) < 1e-3;
+            }
+            return false;
+          });
+          if (!existsMid && (r.kind !== "fixed" || !hasOriginFixOnAdded(cons))) {
+            await this.host.addRelation({
+              kind: "midpoint",
+              refs: [centerLine.id],
+              a: { entity: targetEntity, point: targetPoint },
+              b: { entity: centerLine.id, point: 0 },
+            });
+          }
+          continue;
+        }
+
+        if (!matchedPt) continue;
+
+        if (r.kind === "fixed") {
+          if (!hasOriginFixOnAdded(cons)) {
+            await this.host.addRelation({
+              kind: "fixed",
+              refs: [],
+              a: matchedPt,
+              b: { entity: "", point: 0 },
+            });
+          }
+        } else if (r.kind === "coincident" && r.targetEntity) {
+          const targetPoint = r.targetPoint ?? 0;
+          const exists = cons.some(
+            (c) =>
+              c.kind === "coincident" &&
+              ((c.a.entity === matchedPt.entity && c.a.point === matchedPt.point && c.b.entity === r.targetEntity && c.b.point === targetPoint) ||
+                (c.b.entity === matchedPt.entity && c.b.point === matchedPt.point && c.a.entity === r.targetEntity && c.a.point === targetPoint)),
+          );
+          if (!exists) {
+            await this.host.addRelation({
+              kind: "coincident",
+              refs: [matchedPt.entity, r.targetEntity],
+              a: matchedPt,
+              b: { entity: r.targetEntity, point: targetPoint },
+            });
+          }
+        } else if ((r.kind === "midpoint" || r.kind === "pointOnLine" || r.kind === "pointOnCircle") && r.targetEntity) {
+          await this.host.addRelation({
+            kind: r.kind,
+            refs: [r.targetEntity],
+            a: matchedPt,
+            b: { entity: r.targetEntity, point: 0 },
+          });
+        }
+      }
+    }
+  }
+
   private async performPowerTrim(trail: Vec2[]) {
     if (this.host.trimSketch) {
       await this.host.trimSketch(trail);
@@ -1386,8 +1660,13 @@ export class SketchController {
     this.dimPending = null;
     this.dimSecond = null;
     this.dimDirLock = "auto";
+    this.clearCursorSnap();
     this.renderPreview(sk);
     if (!spec) return;
+
+    // Defer mounting `.dim-popover` until the current canvas pointerdown finishes bubbling
+    // so document-level outside-click handlers do not immediately close it.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
     const sp = this.vp.project(this.vp.toWorld(sk, skPos));
     let val: number | null = null;
@@ -2322,9 +2601,9 @@ export function toRelationInputs(inferred: InferredConstraintSpec[]): RelationIn
     } else if (r.kind === "fixed") {
       out.push({
         kind: "fixed",
-        refs: ["__new__"],
+        refs: [],
         a: { entity: "__new__", point: r.selfPoint ?? 0 },
-        b: { entity: "__new__", point: r.selfPoint ?? 0 },
+        b: { entity: "", point: 0 },
       });
     } else if (r.kind === "perpendicular" || r.kind === "parallel" || r.kind === "tangent") {
       if (r.targetEntity) {
