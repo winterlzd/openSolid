@@ -1452,8 +1452,10 @@ export class Viewport {
     for (const b of this.bodyCache) {
       if (b.hidden || this.visibility.hiddenIds.has(b.id) || !b.mesh.visible) continue;
       if (allow("edge") && (this.selectionFilter === "edge" || this.selectionFilter === "all")) {
+        const seenBoxEdgeTopos = new Set<string>();
         for (let ei = 0; ei < b.edgeSegments.length; ei++) {
           const edge = b.edgeSegments[ei]!;
+          if (edge.topoId && seenBoxEdgeTopos.has(edge.topoId)) continue;
           const pa = this.project(new THREE.Vector3(edge.a.x, edge.a.y, edge.a.z));
           const pb = this.project(new THREE.Vector3(edge.b.x, edge.b.y, edge.b.z));
           if (pa.behind || pb.behind) continue;
@@ -1465,12 +1467,13 @@ export class Viewport {
             const mid = new THREE.Vector3((edge.a.x + edge.b.x) / 2, (edge.a.y + edge.b.y) / 2, (edge.a.z + edge.b.z) / 2);
             if (!this.isPointVisible(mx, my, mid)) continue;
           }
+          if (edge.topoId) seenBoxEdgeTopos.add(edge.topoId);
           out.push({
             kind: "edge",
             id: edge.topoId || `${b.id}:e${ei}`,
             bodyId: b.id,
             topoId: edge.topoId,
-            edgeRef: { a: edge.a, b: edge.b },
+            edgeRef: edge.topoId ? { a: edge.a, b: edge.b, topoId: edge.topoId } : { a: edge.a, b: edge.b },
           });
         }
       }
@@ -1498,10 +1501,16 @@ export class Viewport {
               topoId: fg.topoId,
               point: { x: fg.center.x, y: fg.center.y, z: fg.center.z },
               normal: { x: fg.normal.x, y: fg.normal.y, z: fg.normal.z },
-              faceRef: {
-                point: { x: fg.center.x, y: fg.center.y, z: fg.center.z },
-                normal: { x: fg.normal.x, y: fg.normal.y, z: fg.normal.z },
-              },
+              faceRef: fg.topoId
+                ? {
+                    topoId: fg.topoId,
+                    point: { x: fg.center.x, y: fg.center.y, z: fg.center.z },
+                    normal: { x: fg.normal.x, y: fg.normal.y, z: fg.normal.z },
+                  }
+                : {
+                    point: { x: fg.center.x, y: fg.center.y, z: fg.center.z },
+                    normal: { x: fg.normal.x, y: fg.normal.y, z: fg.normal.z },
+                  },
             });
           }
         }
@@ -1624,7 +1633,7 @@ export class Viewport {
         if (opaque && !this.isPointVisible(res.cx, res.cy, pt3)) continue;
         if (!best || res.d < best.d) {
           best = {
-            edgeRef: { a: seg.a, b: seg.b },
+            edgeRef: seg.topoId ? { a: seg.a, b: seg.b, topoId: seg.topoId } : { a: seg.a, b: seg.b },
             bodyId: b.id,
             id: seg.topoId || `${b.id}:e${i}`,
             topoId: seg.topoId,
@@ -1725,7 +1734,7 @@ export class Viewport {
           bodyId: f.bodyId,
           faceId: f.faceId,
           topoId: f.topoId,
-          faceRef: { point: f.point, normal: f.normal },
+          faceRef: f.topoId ? { topoId: f.topoId, point: f.point, normal: f.normal } : { point: f.point, normal: f.normal },
           distance: f.distance,
           screenX: x,
           screenY: y,
@@ -1846,7 +1855,7 @@ export class Viewport {
         this.hoverVertex.geometry.setAttribute("position", new THREE.Float32BufferAttribute([hit.vertex.x, hit.vertex.y, hit.vertex.z], 3));
         this.hoverVertex.visible = true;
       } else if (hit.kind === "edge" && hit.edgeRef) {
-        this.setLineOverlay(this.hoverEdge, [hit.edgeRef]);
+        this.setLineOverlay(this.hoverEdge, [{ edgeRef: hit.edgeRef, bodyId: hit.bodyId, topoId: hit.topoId }]);
       } else if (hit.kind === "face" && hit.faceId !== undefined) {
         const body = this.bodyCache.find((b) => b.id === hit.bodyId);
         const fg = body?.faceGroups[hit.faceId];
@@ -1892,13 +1901,56 @@ export class Viewport {
     targetMesh.visible = true;
   }
 
-  private setLineOverlay(target: LineSegments2, edges: EdgeRef[]) {
+  private setLineOverlay(
+    target: LineSegments2,
+    edges: (EdgeRef | { edgeRef: EdgeRef; bodyId?: string; topoId?: string })[],
+  ) {
     if (edges.length === 0) {
       target.visible = false;
       return;
     }
     const arr: number[] = [];
-    for (const e of edges) arr.push(e.a.x, e.a.y, e.a.z, e.b.x, e.b.y, e.b.z);
+    const seenTopoKeys = new Set<string>();
+
+    for (const raw of edges) {
+      const e = "edgeRef" in raw ? raw.edgeRef : raw;
+      const bodyId = "edgeRef" in raw ? raw.bodyId : undefined;
+      const tid = ("edgeRef" in raw ? raw.topoId : undefined) ?? e.topoId;
+      let expanded = false;
+
+      if (tid) {
+        const key = `${bodyId ?? "*"}:${tid}`;
+        if (seenTopoKeys.has(key)) continue;
+        seenTopoKeys.add(key);
+
+        const pushTopoFromBody = (b: BuiltBody) => {
+          for (const seg of b.edgeSegments) {
+            if (seg.topoId !== tid) continue;
+            arr.push(seg.a.x, seg.a.y, seg.a.z, seg.b.x, seg.b.y, seg.b.z);
+            expanded = true;
+          }
+        };
+        if (bodyId) {
+          const matchBody = this.bodyCache.find((b) => b.id === bodyId);
+          if (matchBody) pushTopoFromBody(matchBody);
+        }
+        if (!expanded) {
+          for (const b of this.bodyCache) {
+            if (b.hidden || this.visibility.hiddenIds.has(b.id)) continue;
+            pushTopoFromBody(b);
+          }
+        }
+      }
+
+      if (!expanded) {
+        arr.push(e.a.x, e.a.y, e.a.z, e.b.x, e.b.y, e.b.z);
+      }
+    }
+
+    if (arr.length < 6) {
+      target.visible = false;
+      return;
+    }
     target.geometry.dispose();
     const g = new LineSegmentsGeometry();
     g.setPositions(arr);
@@ -1914,15 +1966,16 @@ export class Viewport {
 
   setSelection(items: SelectionItem[]) {
     this.selectedItems = [...items];
-    const edges: EdgeRef[] = [];
+    const edges: { edgeRef: EdgeRef; bodyId?: string; topoId?: string }[] = [];
     const facePositions: number[] = [];
     const verts: number[] = [];
     const planeKeys = new Set<string>();
     const sketchIds: string[] = [];
 
     for (const item of items) {
-      if (item.kind === "edge" && item.edgeRef) edges.push(item.edgeRef);
-      else if (item.kind === "vertex" && item.point) verts.push(item.point.x, item.point.y, item.point.z);
+      if (item.kind === "edge" && item.edgeRef) {
+        edges.push({ edgeRef: item.edgeRef, bodyId: item.bodyId, topoId: item.topoId });
+      } else if (item.kind === "vertex" && item.point) verts.push(item.point.x, item.point.y, item.point.z);
       else if (item.kind === "face") {
         const body = this.bodyCache.find((b) => b.id === item.bodyId);
         let fg = body && item.faceId !== undefined ? body.faceGroups[item.faceId] : undefined;
