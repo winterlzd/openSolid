@@ -1,5 +1,10 @@
-import type { Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2 } from "./mygo";
+import type {
+  Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
+  RefPlaneView, RefAxisView, FeatureDetail,
+} from "./mygo";
 import { entitiesOf, constraintsOf } from "./doc";
+
+export type { RefPlaneView, RefAxisView };
 
 export type Tab = "features" | "sketch" | "evaluate" | "dimxpert" | "surfaces" | "view";
 export type ManagerTab = "tree" | "props" | "config" | "dimxpert" | "display";
@@ -17,18 +22,6 @@ export interface VisibilityFlags {
   axes: boolean;
 }
 
-export interface RefPlaneView {
-  id: string;
-  name: string;
-  hidden?: boolean;
-}
-
-export interface RefAxisView {
-  id: string;
-  name: string;
-  hidden?: boolean;
-}
-
 export interface FeatureSummaryEx extends FeatureSummary {
   parents?: string[];
   children?: string[];
@@ -36,33 +29,11 @@ export interface FeatureSummaryEx extends FeatureSummary {
   params?: Partial<FeatureDraft>;
 }
 
-export interface SketchViewEx extends SketchView {
-  status?: "under" | "fully" | "over" | "conflict";
-  consumed?: boolean;
-  visible?: boolean;
-  conflictingIds?: string[];
-  entityStates?: Record<string, string>;
-}
-
-export interface FeatureDetailEx {
-  id: string;
-  params?: Partial<FeatureDraft>;
-  parents?: string[];
-  children?: string[];
-  bodyIds?: string[];
-}
+export type SketchViewEx = SketchView;
+export type FeatureDetailEx = FeatureDetail;
 
 export interface SnapshotEx extends Snapshot {
-  units?: string;
   rollbackAfterId?: string;
-  rollbackIndex?: number;
-  hiddenIds?: string[];
-  refPlanes?: RefPlaneView[];
-  refAxes?: RefAxisView[];
-  featureDetails?: FeatureDetailEx[];
-  sketch: SketchViewEx | null;
-  sketches: SketchViewEx[];
-  features: FeatureSummaryEx[];
 }
 
 export interface BreadcrumbItem {
@@ -1386,10 +1357,11 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
   const featureChildSketchIds = new Map<string, string[]>();
   for (const f of snap.features) {
     const det = detailMap.get(f.id);
+    const fEx = f as FeatureSummaryEx;
     const ids = [
       f.sketchId,
-      f.params?.pathSketchId ?? det?.params?.pathSketchId,
-      f.params?.secondSketchId ?? det?.params?.secondSketchId,
+      fEx.params?.pathSketchId ?? det?.params?.pathSketchId,
+      fEx.params?.secondSketchId ?? det?.params?.secondSketchId,
     ].filter((id): id is string => !!id);
     const uniq = Array.from(new Set(ids));
     featureChildSketchIds.set(f.id, uniq);
@@ -2469,7 +2441,7 @@ export interface FeatureDraft {
   scaleFactor: number;
   // Extended SolidWorks Wave 2 parameters (all optional with safe defaults)
   editingFeatureId?: string;
-  endCondition?: "blind" | "through" | "upToNext" | "upToSurface" | "upToVertex" | "midplane";
+  endCondition?: string;
   depth2?: number;
   draft2?: number;
   draftOutward?: boolean;
@@ -2487,7 +2459,7 @@ export interface FeatureDraft {
   shellOutward?: boolean;
   activeSlot?: string;
   previewVisible?: boolean;
-  holeType?: "straight" | "counterbore" | "countersink";
+  holeType?: string;
 }
 
 export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snapshot): FeatureDraft {
