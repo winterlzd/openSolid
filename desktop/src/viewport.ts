@@ -2,7 +2,21 @@ import * as THREE from "three";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
-import type { Snapshot, SketchView, Entity, Vec2, Vec3, EdgeRef, FaceRef, Plane } from "./mygo";
+import type {
+  Snapshot,
+  SketchView,
+  BodyView,
+  FaceGroupView as MygoFaceGroupView,
+  EdgeGroupView as MygoEdgeGroupView,
+  RefPlaneView as MygoRefPlaneView,
+  RefAxisView as MygoRefAxisView,
+  Entity,
+  Vec2,
+  Vec3,
+  EdgeRef,
+  FaceRef,
+  Plane,
+} from "./mygo";
 import { entitiesOf } from "./doc";
 
 export type DisplayStyle = "shadedEdges" | "shaded" | "hlv" | "hidden" | "wire";
@@ -67,49 +81,29 @@ export interface ViewportPick {
   screenY: number;
 }
 
-export interface FaceGroupView {
-  faceId?: number;
+export interface FaceGroupView extends MygoFaceGroupView {
   id?: string;
-  topoId?: string;
   featureId?: string;
   surfaceKind?: string;
-  normal: Vec3;
-  center?: Vec3;
   origin?: Vec3;
   radius?: number;
-  area?: number;
-  triStart: number;
-  triCount: number;
   planar?: boolean;
 }
 
-export interface EdgeGroupView {
-  edgeId?: number;
+export interface EdgeGroupView extends MygoEdgeGroupView {
   id?: string;
-  topoId?: string;
   featureId?: string;
   curveKind?: string;
   points?: number[] | Vec3[];
-  pts?: Vec3[];
   start?: Vec3;
   end?: Vec3;
-  a?: Vec3;
-  b?: Vec3;
   center?: Vec3;
   radius?: number;
   tangentChainId?: number;
   chainId?: string;
-  closed?: boolean;
 }
 
-export interface BodyViewEx {
-  id: string;
-  positions: number[];
-  normals: number[];
-  edges: number[];
-  volume: number;
-  area: number;
-  triangles: number;
+export interface BodyViewEx extends BodyView {
   faceGroups?: FaceGroupView[];
   edgeGroups?: EdgeGroupView[];
   smoothNormals?: number[];
@@ -118,44 +112,23 @@ export interface BodyViewEx {
 }
 
 export interface SketchViewEx extends SketchView {
-  status?: string;
-  consumed?: boolean;
-  visible?: boolean;
-  conflictingIds?: string[];
-  entityStates?: Record<string, string>;
-  regionTris?: number[];
   closedLoops?: Vec2[][];
   hidden?: boolean;
 }
 
-export interface RefPlaneView {
-  id: string;
-  name: string;
+export interface RefPlaneView extends MygoRefPlaneView {
   plane?: Plane;
-  origin?: Vec3;
-  xdir?: Vec3;
-  ydir?: Vec3;
   size?: number;
   hidden?: boolean;
 }
 
-export interface RefAxisView {
-  id: string;
-  name: string;
-  origin: Vec3;
-  dir: Vec3;
+export interface RefAxisView extends MygoRefAxisView {
   hidden?: boolean;
 }
 
 export interface SnapshotEx extends Snapshot {
-  bodyRev?: number;
-  sketchRev?: number;
-  bodiesOmitted?: boolean;
   bodiesUnchanged?: boolean;
-  units?: string;
   rollbackAfterId?: string;
-  rollbackIndex?: number;
-  hiddenIds?: string[];
   refPlanes?: RefPlaneView[];
   refAxes?: RefAxisView[];
   bodies: BodyViewEx[];
