@@ -11,8 +11,9 @@ import (
 // plane instead of by index, and a face that no longer exists fails the
 // feature instead of hollowing the wrong side.
 type FaceRef struct {
-	Point  Vec3 `json:"point"`
-	Normal Vec3 `json:"normal"`
+	TopoID TopoID `json:"topoId,omitempty"`
+	Point  Vec3   `json:"point"`
+	Normal Vec3   `json:"normal"`
 }
 
 // PlanarFace is one planar face of a mesh: its plane and how much surface it
