@@ -1204,6 +1204,35 @@ func (s *Solid) AddRectangleEx(mode string, pts []cad.Vec2, construction bool) (
 		ents, cons = cad.BuildCornerRectangle(s.doc.NewID, pts[0], pts[1], construction)
 	}
 	s.pushUndoRaw(string(beforeRaw), "绘制矩形")
+	if isOrigin2D(pts[0]) {
+		switch mode {
+		case "center":
+			cp := &cad.Entity{ID: s.doc.NewID("e"), Kind: cad.EntityPoint, Pts: []cad.Vec2{pts[0]}, Construction: true}
+			ents = append(ents, cp)
+			if len(ents) >= 5 {
+				cons = append(cons, &cad.Constraint{
+					ID: s.doc.NewID("k"), Kind: cad.Midpoint,
+					A: cad.PointRef{Entity: cp.ID, Point: 0}, Refs: []string{ents[4].ID}, Driving: true,
+				})
+			}
+			cons = append(cons, &cad.Constraint{
+				ID: s.doc.NewID("k"), Kind: cad.Fixed,
+				A: cad.PointRef{Entity: cp.ID, Point: 0}, Driving: true,
+			})
+		default:
+			if len(ents) > 0 {
+				cons = append(cons, &cad.Constraint{
+					ID: s.doc.NewID("k"), Kind: cad.Fixed,
+					A: cad.PointRef{Entity: ents[0].ID, Point: 0}, Driving: true,
+				})
+			}
+		}
+	} else if mode != "center" && len(pts) > 1 && isOrigin2D(pts[1]) && len(ents) >= 3 {
+		cons = append(cons, &cad.Constraint{
+			ID: s.doc.NewID("k"), Kind: cad.Fixed,
+			A: cad.PointRef{Entity: ents[2].ID, Point: 0}, Driving: true,
+		})
+	}
 	sk.Entities = append(sk.Entities, ents...)
 	sk.Constraints = append(sk.Constraints, cons...)
 	s.solve = cad.Solve(sk, cad.SolveOptions{})
@@ -1285,6 +1314,13 @@ func (s *Solid) AddPolygon(center cad.Vec2, radius float64, sides int, inscribed
 	beforeRaw, _ := s.doc.Marshal()
 	ents, cons := cad.BuildPolygon(s.doc.NewID, center, radius, sides, inscribed, false)
 	s.pushUndoRaw(string(beforeRaw), "绘制多边形")
+	if isOrigin2D(center) && len(ents) > 0 {
+		circ := ents[len(ents)-1]
+		cons = append(cons, &cad.Constraint{
+			ID: s.doc.NewID("k"), Kind: cad.Fixed,
+			A: cad.PointRef{Entity: circ.ID, Point: 0}, Driving: true,
+		})
+	}
 	sk.Entities = append(sk.Entities, ents...)
 	sk.Constraints = append(sk.Constraints, cons...)
 	s.solve = cad.Solve(sk, cad.SolveOptions{})
@@ -1349,6 +1385,19 @@ func (s *Solid) AddSlotEx(mode string, pts []cad.Vec2, width float64) (Snapshot,
 		return snap, fmt.Errorf("无法构造槽口几何")
 	}
 	s.pushUndoRaw(string(beforeRaw), "绘制槽口")
+	if len(ents) >= 5 && ents[4].Kind == cad.EntityCenterline && len(ents[4].Pts) >= 2 {
+		if isOrigin2D(ents[4].Pts[0]) {
+			cons = append(cons, &cad.Constraint{
+				ID: s.doc.NewID("k"), Kind: cad.Fixed,
+				A: cad.PointRef{Entity: ents[4].ID, Point: 0}, Driving: true,
+			})
+		} else if isOrigin2D(ents[4].Pts[1]) {
+			cons = append(cons, &cad.Constraint{
+				ID: s.doc.NewID("k"), Kind: cad.Fixed,
+				A: cad.PointRef{Entity: ents[4].ID, Point: 1}, Driving: true,
+			})
+		}
+	}
 	sk.Entities = append(sk.Entities, ents...)
 	sk.Constraints = append(sk.Constraints, cons...)
 	s.solve = cad.Solve(sk, cad.SolveOptions{})
@@ -1716,6 +1765,14 @@ func buildRelationConstraint(d *cad.Document, newEntityID string, in RelationInp
 	}
 	a.Entity = resolveEnt(a.Entity)
 	b.Entity = resolveEnt(b.Entity)
+	// Fixed targeting a specific point must NOT keep the parent entity in Refs,
+	// or fixedVars() would freeze every endpoint/parameter of that entity.
+	if cad.ConstraintKind(in.Kind) == cad.Fixed && a.Entity != "" {
+		refs = nil
+		if b == a {
+			b = cad.PointRef{}
+		}
+	}
 	return &cad.Constraint{
 		ID:      d.NewID("k"),
 		Kind:    cad.ConstraintKind(in.Kind),
@@ -3472,6 +3529,10 @@ func nonNilStrings(in []string) []string {
 		return []string{}
 	}
 	return in
+}
+
+func isOrigin2D(p cad.Vec2) bool {
+	return math.Abs(p.X) < 1e-4 && math.Abs(p.Y) < 1e-4
 }
 
 func formatMM(v float64) string {

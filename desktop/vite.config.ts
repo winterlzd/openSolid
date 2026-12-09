@@ -1,6 +1,19 @@
 import { defineConfig } from "vite";
 
 export default defineConfig({
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: "three-core", test: /node_modules[\\/]three[\\/]build[\\/]three\.core/, priority: 30, minSize: 0 },
+            { name: "three-module", test: /node_modules[\\/]three[\\/]build/, priority: 20, minSize: 0 },
+            { name: "three-addons", test: /node_modules[\\/]three[\\/]examples/, priority: 10, minSize: 0 },
+          ],
+        },
+      },
+    },
+  },
   server: {
     // The app loads this address during `mygo dev` (devUrl in mygo.json).
     port: 5173,
