@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +17,13 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+)
+
+// Match mygo/ipc.go wire serialization (encoding/json/v2 encodes nil slices as []
+// rather than null, matching the runtime behavior in WKWebView/WebView2/WebKitGTK).
+var e2eJSONOpts = json.JoinOptions(
+	jsonv1.FormatDurationAsNano(true),
+	jsontext.EscapeForJS(true),
 )
 
 type e2eBridge struct {
@@ -108,10 +117,10 @@ func invokeSolidRPC(svc *Solid, methodName string, rawArgs []byte) (any, int, er
 	}
 
 	mType := m.Type()
-	var argsRaw []json.RawMessage
+	var argsRaw []jsontext.Value
 	trimmed := bytes.TrimSpace(rawArgs)
 	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
-		if err := json.Unmarshal(trimmed, &argsRaw); err != nil {
+		if err := json.Unmarshal(trimmed, &argsRaw, e2eJSONOpts); err != nil {
 			return nil, http.StatusBadRequest, fmt.Errorf("invalid args array: %w", err)
 		}
 	}
@@ -122,7 +131,7 @@ func invokeSolidRPC(svc *Solid, methodName string, rawArgs []byte) (any, int, er
 	in := make([]reflect.Value, mType.NumIn())
 	for i := 0; i < mType.NumIn(); i++ {
 		argPtr := reflect.New(mType.In(i))
-		if err := json.Unmarshal(argsRaw[i], argPtr.Interface()); err != nil {
+		if err := json.Unmarshal(argsRaw[i], argPtr.Interface(), e2eJSONOpts); err != nil {
 			return nil, http.StatusBadRequest, fmt.Errorf("arg %d for Solid.%s: %w", i, methodName, err)
 		}
 		in[i] = argPtr.Elem()
@@ -152,9 +161,14 @@ func invokeSolidRPC(svc *Solid, methodName string, rawArgs []byte) (any, int, er
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	data, err := json.Marshal(v, e2eJSONOpts)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(data)
 }
 
 // TestE2EServe starts a live headless HTTP JSON-RPC + static dist/ server when
