@@ -155,6 +155,8 @@ type corefineEngine struct {
 	ma, mb    *Mesh
 	trisA     []triData
 	trisB     []triData
+	internalA map[edgeKey]bool // edges shared by two coplanar same-normal triangles in A
+	internalB map[edgeKey]bool // edges shared by two coplanar same-normal triangles in B
 	edgePtsA  map[edgeKey][]int
 	edgePtsB  map[edgeKey][]int
 	seamEdges map[edgeKey]bool
@@ -162,12 +164,13 @@ type corefineEngine struct {
 
 func newCorefineEngine(ma, mb *Mesh) *corefineEngine {
 	pool := newVertPool(1e-7)
-	buildTris := func(m *Mesh) []triData {
+	buildTris := func(m *Mesh) ([]triData, map[edgeKey]bool) {
 		out := make([]triData, len(m.Tris))
 		vmap := make([]int, len(m.Verts))
 		for i, v := range m.Verts {
 			vmap[i] = pool.intern(v)
 		}
+		edgeFaces := make(map[edgeKey][]int, len(m.Tris)*2)
 		for i, t := range m.Tris {
 			va, vb, vc := vmap[t[0]], vmap[t[1]], vmap[t[2]]
 			pa, pb, pc := pool.verts[va], pool.verts[vb], pool.verts[vc]
@@ -190,15 +193,32 @@ func newCorefineEngine(ma, mb *Mesh) *corefineEngine {
 				v: [3]int{va, vb, vc}, normal: n, w: n.Dot(pa),
 				min: mn, max: mx, faceID: fid,
 			}
+			for k := 0; k < 3; k++ {
+				ek := makeEdgeKey(out[i].v[k], out[i].v[(k+1)%3])
+				edgeFaces[ek] = append(edgeFaces[ek], i)
+			}
 		}
-		return out
+		internal := make(map[edgeKey]bool)
+		for ek, fl := range edgeFaces {
+			if len(fl) == 2 {
+				n0, n1 := out[fl[0]].normal, out[fl[1]].normal
+				if n0.Len() > 0.5 && n1.Len() > 0.5 && n0.Dot(n1) > 1-1e-5 {
+					internal[ek] = true
+				}
+			}
+		}
+		return out, internal
 	}
+	ta, intA := buildTris(ma)
+	tb, intB := buildTris(mb)
 	return &corefineEngine{
 		pool:      pool,
 		ma:        ma,
 		mb:        mb,
-		trisA:     buildTris(ma),
-		trisB:     buildTris(mb),
+		trisA:     ta,
+		trisB:     tb,
+		internalA: intA,
+		internalB: intB,
 		edgePtsA:  make(map[edgeKey][]int),
 		edgePtsB:  make(map[edgeKey][]int),
 		seamEdges: make(map[edgeKey]bool),
@@ -494,8 +514,13 @@ func (e *corefineEngine) intersectCoplanar(ia, ib int) {
 
 	for k := 0; k < 3; k++ {
 		kn := (k + 1) % 3
-		clipEdgeAgainstTri(pb2[k], pb2[kn], tb.v[k], tb.v[kn], pa2, ta, e.edgePtsA, tb, e.edgePtsB)
-		clipEdgeAgainstTri(pa2[k], pa2[kn], ta.v[k], ta.v[kn], pb2, tb, e.edgePtsB, ta, e.edgePtsA)
+		// Only split against true coplanar boundary edges, skipping internal mesh diagonals.
+		if !e.internalB[makeEdgeKey(tb.v[k], tb.v[kn])] {
+			clipEdgeAgainstTri(pb2[k], pb2[kn], tb.v[k], tb.v[kn], pa2, ta, e.edgePtsA, tb, e.edgePtsB)
+		}
+		if !e.internalA[makeEdgeKey(ta.v[k], ta.v[kn])] {
+			clipEdgeAgainstTri(pa2[k], pa2[kn], ta.v[k], ta.v[kn], pb2, tb, e.edgePtsB, ta, e.edgePtsA)
+		}
 	}
 }
 
@@ -533,11 +558,11 @@ func (e *corefineEngine) retriangulate() ([]subTri, []subTri) {
 	return runMesh(e.trisA, e.edgePtsA), runMesh(e.trisB, e.edgePtsB)
 }
 
-// subdivideTri performs exact 2D splitting of a single triangle along its
-// shared edge split points, interior vertices, and constrained intersection segments.
+// subdivideTri performs exact 2D planar arrangement subdivision of a single triangle
+// along its shared boundary edge splits, interior vertices, and constrained segments.
 func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int) [][3]int {
 	pl := PlaneFromNormal(e.pool.verts[td.v[0]], td.normal)
-	pts2 := make(map[int]Vec2, 16)
+	pts2 := make(map[int]Vec2, 32)
 	p2 := func(id int) Vec2 {
 		if v, ok := pts2[id]; ok {
 			return v
@@ -547,110 +572,323 @@ func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int) []
 		return v
 	}
 
-	tris := [][3]int{td.v}
-	// Ensure initial 2D orientation is positive (CCW in pl).
-	p0, p1, p2v := p2(td.v[0]), p2(td.v[1]), p2(td.v[2])
-	flipped := false
-	if p1.Sub(p0).Cross(p2v.Sub(p0)) < 0 {
-		tris[0] = [3]int{td.v[0], td.v[2], td.v[1]}
-		flipped = true
+	vOrder := td.v
+	p0, p1, p2v := p2(vOrder[0]), p2(vOrder[1]), p2(vOrder[2])
+	triArea2 := p1.Sub(p0).Cross(p2v.Sub(p0))
+	if math.Abs(triArea2) < 1e-14 {
+		return nil
 	}
+	flipped := false
+	if triArea2 < 0 {
+		vOrder = [3]int{td.v[0], td.v[2], td.v[1]}
+		flipped = true
+		triArea2 = -triArea2
+	}
+	triArea := triArea2 * 0.5
 
-	// 1. Split boundary edges at every registered vertex in sorted order along each edge.
+	// 1. Build boundary edges (preserving shared edge split vertices in sorted order).
+	var boundarySegs []triSeg
+	boundSet := make(map[edgeKey]bool)
 	for k := 0; k < 3; k++ {
-		u, v := td.v[k], td.v[(k+1)%3]
+		u, v := vOrder[k], vOrder[(k+1)%3]
 		ek := makeEdgeKey(u, v)
 		splits := edgePts[ek]
-		if len(splits) == 0 {
-			continue
-		}
 		pu, pv := e.pool.verts[u], e.pool.verts[v]
 		uv := pv.Sub(pu)
 		l2 := uv.Dot(uv)
-		if l2 < 1e-16 {
+		chain := []int{u}
+		if len(splits) > 0 && l2 >= 1e-16 {
+			sorted := append([]int{}, splits...)
+			sort.Slice(sorted, func(i, j int) bool {
+				ti := e.pool.verts[sorted[i]].Sub(pu).Dot(uv) / l2
+				tj := e.pool.verts[sorted[j]].Sub(pu).Dot(uv) / l2
+				return ti < tj
+			})
+			for _, sv := range sorted {
+				if sv != u && sv != v {
+					_ = p2(sv)
+					chain = appendUniqueInt(chain, sv)
+				}
+			}
+		}
+		chain = append(chain, v)
+		for i := 0; i+1 < len(chain); i++ {
+			a, b := chain[i], chain[i+1]
+			if a != b {
+				boundarySegs = append(boundarySegs, triSeg{a, b})
+				boundSet[makeEdgeKey(a, b)] = true
+			}
+		}
+	}
+
+	// 2. Deduplicate interior segments and skip any that coincide with boundary edges.
+	rawInt := make([]triSeg, 0, len(td.segs))
+	seenSeg := make(map[edgeKey]bool, len(td.segs))
+	for _, s := range td.segs {
+		if s.a == s.b {
 			continue
 		}
-		sorted := append([]int{}, splits...)
-		sort.Slice(sorted, func(i, j int) bool {
-			ti := e.pool.verts[sorted[i]].Sub(pu).Dot(uv) / l2
-			tj := e.pool.verts[sorted[j]].Sub(pu).Dot(uv) / l2
-			return ti < tj
-		})
-		curU := u
-		for _, sv := range sorted {
-			if sv == curU || sv == v {
-				continue
-			}
-			_ = p2(sv)
-			tris = splitEdgeInTris(tris, curU, v, sv)
-			curU = sv
+		ek := makeEdgeKey(s.a, s.b)
+		if boundSet[ek] || seenSeg[ek] {
+			continue
 		}
+		seenSeg[ek] = true
+		_ = p2(s.a)
+		_ = p2(s.b)
+		rawInt = append(rawInt, s)
 	}
 
-	// 2. Collect and split any intersecting segments in 2D.
-	segs := make([]triSeg, 0, len(td.segs))
-	for _, s := range td.segs {
-		if s.a != s.b {
-			_ = p2(s.a)
-			_ = p2(s.b)
-			segs = append(segs, s)
+	// 3. Read-only pairwise intersection splitting of interior segments against each other
+	// AND against boundary edges/vertices (without mutating boundary segments!).
+	intSplits := make([][]float64, len(rawInt))
+	for i := 0; i < len(rawInt); i++ {
+		sa := rawInt[i]
+		a0, a1 := p2(sa.a), p2(sa.b)
+		da := a1.Sub(a0)
+		la2 := da.Dot(da)
+		if la2 < 1e-16 {
+			continue
 		}
-	}
-	var allInt []int
-	allInt = append(allInt, td.intPts...)
-	for _, s := range segs {
-		allInt = appendUniqueInt(allInt, s.a)
-		allInt = appendUniqueInt(allInt, s.b)
-	}
-
-	// Split crossing segments at 2D intersection points.
-	for i := 0; i < len(segs); i++ {
-		for j := i + 1; j < len(segs); j++ {
-			sa, sb := segs[i], segs[j]
+		for j := i + 1; j < len(rawInt); j++ {
+			sb := rawInt[j]
 			if sa.a == sb.a || sa.a == sb.b || sa.b == sb.a || sa.b == sb.b {
 				continue
 			}
-			a0, a1 := p2(sa.a), p2(sa.b)
 			b0, b1 := p2(sb.a), p2(sb.b)
-			if ix, ok := segmentIntersect2D(a0, a1, b0, b1); ok {
-				vid := e.pool.intern(pl.ToWorld(ix))
-				_ = p2(vid)
-				allInt = appendUniqueInt(allInt, vid)
-				if vid != sa.a && vid != sa.b {
-					segs[i] = triSeg{sa.a, vid}
-					segs = append(segs, triSeg{vid, sa.b})
+			db := b1.Sub(b0)
+			denom := da.Cross(db)
+			if math.Abs(denom) > 1e-12 {
+				ca := b0.Sub(a0)
+				t := ca.Cross(db) / denom
+				u := ca.Cross(da) / denom
+				if t >= -1e-6 && t <= 1+1e-6 && u >= -1e-6 && u <= 1+1e-6 {
+					ix := a0.Add(da.Scale(t))
+					vid := e.pool.intern(pl.ToWorld(ix))
+					_ = p2(vid)
+					if t > 1e-6 && t < 1-1e-6 && vid != sa.a && vid != sa.b {
+						intSplits[i] = append(intSplits[i], t)
+					}
+					if u > 1e-6 && u < 1-1e-6 && vid != sb.a && vid != sb.b {
+						intSplits[j] = append(intSplits[j], u)
+					}
 				}
-				if vid != sb.a && vid != sb.b {
-					segs[j] = triSeg{sb.a, vid}
-					segs = append(segs, triSeg{vid, sb.b})
-				}
+			}
+		}
+		// Check if any vertex lies collinearly in the middle of rawInt[i].
+		for vid, pv := range pts2 {
+			if vid == sa.a || vid == sa.b {
+				continue
+			}
+			t := pv.Sub(a0).Dot(da) / la2
+			if t > 1e-6 && t < 1-1e-6 && pv.Dist(a0.Add(da.Scale(t))) < 1e-6 {
+				intSplits[i] = append(intSplits[i], t)
 			}
 		}
 	}
 
-	// 3. Insert interior points into the 2D triangulation.
-	for _, vid := range allInt {
-		if hasVertex(tris, vid) {
-			continue
+	allEdgeMap := make(map[edgeKey]triSeg)
+	for _, bs := range boundarySegs {
+		allEdgeMap[makeEdgeKey(bs.a, bs.b)] = bs
+	}
+	for i, s := range rawInt {
+		a0, a1 := p2(s.a), p2(s.b)
+		da := a1.Sub(a0)
+		ts := []float64{0, 1}
+		ts = append(ts, intSplits[i]...)
+		ts = sortFloatsUnique(ts, 1e-6)
+		chain := make([]int, len(ts))
+		chain[0] = s.a
+		chain[len(ts)-1] = s.b
+		for k := 1; k+1 < len(ts); k++ {
+			vid := e.pool.intern(pl.ToWorld(a0.Add(da.Scale(ts[k]))))
+			_ = p2(vid)
+			chain[k] = vid
 		}
-		pv := p2(vid)
-		tris = insertPoint2D(tris, pts2, vid, pv)
+		for k := 0; k+1 < len(chain); k++ {
+			u, v := chain[k], chain[k+1]
+			if u == v {
+				continue
+			}
+			ek := makeEdgeKey(u, v)
+			if _, exists := allEdgeMap[ek]; !exists {
+				allEdgeMap[ek] = triSeg{u, v}
+			}
+		}
 	}
 
-	// 4. Enforce all constraint segments via cavity retriangulation.
-	for _, s := range segs {
-		if s.a == s.b || !hasVertex(tris, s.a) || !hasVertex(tris, s.b) {
+	// 4. Build 2D DCEL over all edges inside T and extract all minimal planar faces!
+	var edges []triSeg
+	for _, s := range allEdgeMap {
+		edges = append(edges, s)
+	}
+	// Deterministic ordering for reproducible meshes.
+	sort.Slice(edges, func(i, j int) bool {
+		if edges[i].a != edges[j].a {
+			return edges[i].a < edges[j].a
+		}
+		return edges[i].b < edges[j].b
+	})
+
+	type dcelHE struct {
+		from, to int
+		ang      float64
+		visited  bool
+	}
+	hes := make([]dcelHE, 0, len(edges)*2)
+	outHE := make(map[int][]int)
+	for _, seg := range edges {
+		pa, pb := p2(seg.a), p2(seg.b)
+		if pa.Dist(pb) < 1e-10 {
 			continue
 		}
-		tris = enforceSegment2D(tris, pts2, s.a, s.b)
+		h0 := len(hes)
+		hes = append(hes, dcelHE{from: seg.a, to: seg.b, ang: pb.Sub(pa).Angle()})
+		h1 := len(hes)
+		hes = append(hes, dcelHE{from: seg.b, to: seg.a, ang: pa.Sub(pb).Angle()})
+		outHE[seg.a] = append(outHE[seg.a], h0)
+		outHE[seg.b] = append(outHE[seg.b], h1)
+	}
+
+	posInOut := make([]int, len(hes))
+	for _, list := range outHE {
+		sort.Slice(list, func(i, j int) bool {
+			return hes[list[i]].ang < hes[list[j]].ang
+		})
+		for idx, hid := range list {
+			posInOut[hid] = idx
+		}
+	}
+	nextHE := func(h int) int {
+		twin := h ^ 1
+		v := hes[h].to
+		list := outHE[v]
+		idx := posInOut[twin]
+		prev := (idx - 1 + len(list)) % len(list)
+		return list[prev]
+	}
+
+	type dcelFace struct {
+		ids  []int
+		pts  []Vec2
+		area float64 // signed area
+	}
+	var posFaces []dcelFace
+	var holeFaces []dcelFace
+
+	for start := range hes {
+		if hes[start].visited {
+			continue
+		}
+		var ids []int
+		var pts []Vec2
+		cur := start
+		guard := 0
+		closed := false
+		for guard < len(hes)+2 {
+			guard++
+			if hes[cur].visited {
+				closed = cur == start
+				break
+			}
+			hes[cur].visited = true
+			ids = append(ids, hes[cur].from)
+			pts = append(pts, p2(hes[cur].from))
+			cur = nextHE(cur)
+		}
+		if !closed || len(ids) < 3 {
+			continue
+		}
+		sa := SignedArea(pts)
+		if math.Abs(sa) < 1e-10 {
+			continue // degenerate zero-area spike/whisker loop
+		}
+		if sa > 0 {
+			posFaces = append(posFaces, dcelFace{ids: ids, pts: pts, area: sa})
+		} else {
+			// Skip the unique outer infinite face (which encloses the entire triangle T,
+			// area ~= -triArea and shares all boundary edges of T); keep interior CW holes!
+			isInfiniteOuter := math.Abs(math.Abs(sa)-triArea) < 1e-4*math.Max(triArea, 1)
+			if !isInfiniteOuter {
+				holeFaces = append(holeFaces, dcelFace{ids: ids, pts: pts, area: sa})
+			}
+		}
+	}
+
+	// Nest any CW interior holes inside their smallest enclosing CCW face.
+	faceHoles := make([][]dcelFace, len(posFaces))
+	for _, hf := range holeFaces {
+		probe := loopInteriorProbe(hf.pts)
+		bestIdx := -1
+		bestArea := math.Inf(1)
+		for fi, pf := range posFaces {
+			if pf.area > math.Abs(hf.area)+1e-9 && pf.area < bestArea && PointInLoop(probe, pf.pts) {
+				bestArea = pf.area
+				bestIdx = fi
+			}
+		}
+		if bestIdx >= 0 {
+			faceHoles[bestIdx] = append(faceHoles[bestIdx], hf)
+		}
+	}
+
+	// Triangulate each (outer CCW face + its enclosed CW holes), mapping 2D coords back to global vertex IDs!
+	var out [][3]int
+	for fi, pf := range posFaces {
+		// Build exact coord -> global vertex ID lookup for this face's vertices.
+		idByCoord := make([]struct {
+			p  Vec2
+			id int
+		}, 0, len(pf.ids)+16)
+		for k, id := range pf.ids {
+			idByCoord = append(idByCoord, struct {
+				p  Vec2
+				id int
+			}{pf.pts[k], id})
+		}
+		loops := [][]Vec2{pf.pts}
+		for _, hf := range faceHoles[fi] {
+			loops = append(loops, hf.pts)
+			for k, id := range hf.ids {
+				idByCoord = append(idByCoord, struct {
+					p  Vec2
+					id int
+				}{hf.pts[k], id})
+			}
+		}
+		lookupID := func(q Vec2) int {
+			bestID := -1
+			bestD2 := math.Inf(1)
+			for _, item := range idByCoord {
+				d := item.p.Sub(q)
+				if d2 := d.Dot(d); d2 < bestD2 {
+					bestD2 = d2
+					bestID = item.id
+				}
+			}
+			return bestID
+		}
+		tris2 := triangulateLoops(loops)
+		for _, t2 := range tris2 {
+			i0, i1, i2 := lookupID(t2[0]), lookupID(t2[1]), lookupID(t2[2])
+			if i0 >= 0 && i1 >= 0 && i2 >= 0 && i0 != i1 && i1 != i2 && i0 != i2 {
+				out = append(out, [3]int{i0, i1, i2})
+			}
+		}
+	}
+
+	// Insert any isolated interior points that didn't belong to any segment.
+	for _, vid := range td.intPts {
+		if !hasVertex(out, vid) {
+			out = insertPoint2D(out, pts2, vid, p2(vid))
+		}
 	}
 
 	if flipped {
-		for i := range tris {
-			tris[i][1], tris[i][2] = tris[i][2], tris[i][1]
+		for i := range out {
+			out[i][1], out[i][2] = out[i][2], out[i][1]
 		}
 	}
-	return tris
+	return out
 }
 
 func splitEdgeInTris(tris [][3]int, u, v, mid int) [][3]int {
@@ -724,173 +962,6 @@ func insertPoint2D(tris [][3]int, pts2 map[int]Vec2, vid int, p Vec2) [][3]int {
 		}
 	}
 	return tris
-}
-
-func enforceSegment2D(tris [][3]int, pts2 map[int]Vec2, a, b int) [][3]int {
-	return enforceSegDepth(tris, pts2, a, b, 0)
-}
-
-func enforceSegDepth(tris [][3]int, pts2 map[int]Vec2, a, b, depth int) [][3]int {
-	if a == b || depth > 16 {
-		return tris
-	}
-	for _, t := range tris {
-		if (t[0] == a || t[1] == a || t[2] == a) && (t[0] == b || t[1] == b || t[2] == b) {
-			return tris // edge already present
-		}
-	}
-	pa, pb := pts2[a], pts2[b]
-	ab := pb.Sub(pa)
-	l2 := ab.Dot(ab)
-	if l2 < 1e-14 {
-		return tris
-	}
-	// Split at intermediate vertex lying directly on segment (a, b).
-	for vid, pv := range pts2 {
-		if vid == a || vid == b || !hasVertex(tris, vid) {
-			continue
-		}
-		t := pv.Sub(pa).Dot(ab) / l2
-		if t > 1e-6 && t < 1-1e-6 && pv.Dist(pa.Add(ab.Scale(t))) < 1e-6 {
-			tris = enforceSegDepth(tris, pts2, a, vid, depth+1)
-			return enforceSegDepth(tris, pts2, vid, b, depth+1)
-		}
-	}
-
-	// Collect all triangles strictly crossed by open segment (pa, pb).
-	var crossedIdx []int
-	var kept [][3]int
-	for i, t := range tris {
-		isCrossed := false
-		for k := 0; k < 3; k++ {
-			u, v := t[k], t[(k+1)%3]
-			if u == a || u == b || v == a || v == b {
-				continue
-			}
-			if segmentsProperlyIntersect(pa, pb, pts2[u], pts2[v]) {
-				isCrossed = true
-				break
-			}
-		}
-		if isCrossed {
-			crossedIdx = append(crossedIdx, i)
-		} else {
-			kept = append(kept, t)
-		}
-	}
-	if len(crossedIdx) == 0 {
-		return tris
-	}
-
-	// Boundary edges of the crossed cavity (edges appearing once among crossed tris).
-	type dirEdge struct{ u, v int }
-	edgeCount := make(map[edgeKey]int)
-	var cavityTris [][3]int
-	for _, ci := range crossedIdx {
-		t := tris[ci]
-		cavityTris = append(cavityTris, t)
-		for k := 0; k < 3; k++ {
-			edgeCount[makeEdgeKey(t[k], t[(k+1)%3])]++
-		}
-	}
-	var boundary []dirEdge
-	for _, t := range cavityTris {
-		for k := 0; k < 3; k++ {
-			u, v := t[k], t[(k+1)%3]
-			if edgeCount[makeEdgeKey(u, v)] == 1 {
-				boundary = append(boundary, dirEdge{u, v})
-			}
-		}
-	}
-	// Walk closed boundary loop from a -> ... -> b -> ... -> a.
-	nextMap := make(map[int]int, len(boundary))
-	for _, de := range boundary {
-		nextMap[de.u] = de.v
-	}
-	var upperChain, lowerChain []int
-	cur := a
-	guard := 0
-	for guard < len(boundary)+2 {
-		guard++
-		upperChain = append(upperChain, cur)
-		if cur == b {
-			break
-		}
-		nx, ok := nextMap[cur]
-		if !ok {
-			return tris
-		}
-		cur = nx
-	}
-	if len(upperChain) < 2 || upperChain[len(upperChain)-1] != b {
-		return tris
-	}
-	cur = b
-	guard = 0
-	for guard < len(boundary)+2 {
-		guard++
-		lowerChain = append(lowerChain, cur)
-		if cur == a {
-			break
-		}
-		nx, ok := nextMap[cur]
-		if !ok {
-			return tris
-		}
-		cur = nx
-	}
-	if len(lowerChain) < 2 || lowerChain[len(lowerChain)-1] != a {
-		return tris
-	}
-
-	triangulateChain := func(chain []int) [][3]int {
-		if len(chain) < 3 {
-			return nil
-		}
-		poly := make([]Vec2, len(chain))
-		for i, id := range chain {
-			poly[i] = pts2[id]
-		}
-		flipped := false
-		if SignedArea(poly) < 0 {
-			flipped = true
-			for i, j := 0, len(chain)-1; i < j; i, j = i+1, j-1 {
-				chain[i], chain[j] = chain[j], chain[i]
-				poly[i], poly[j] = poly[j], poly[i]
-			}
-		}
-		localTris := earClip(poly)
-		res := make([][3]int, 0, len(localTris))
-		for _, lt := range localTris {
-			if flipped {
-				res = append(res, [3]int{chain[lt[0]], chain[lt[2]], chain[lt[1]]})
-			} else {
-				res = append(res, [3]int{chain[lt[0]], chain[lt[1]], chain[lt[2]]})
-			}
-		}
-		return res
-	}
-
-	out := kept
-	out = append(out, triangulateChain(upperChain)...)
-	out = append(out, triangulateChain(lowerChain)...)
-	return out
-}
-
-func segmentIntersect2D(a, b, c, d Vec2) (Vec2, bool) {
-	r := b.Sub(a)
-	s := d.Sub(c)
-	denom := r.Cross(s)
-	if math.Abs(denom) < 1e-12 {
-		return Vec2{}, false
-	}
-	ca := c.Sub(a)
-	t := ca.Cross(s) / denom
-	u := ca.Cross(r) / denom
-	if t > 1e-6 && t < 1-1e-6 && u > 1e-6 && u < 1-1e-6 {
-		return a.Add(r.Scale(t)), true
-	}
-	return Vec2{}, false
 }
 
 // --- Classification and assembly ---
@@ -1123,16 +1194,16 @@ func (e *corefineEngine) classifySubTris(tris []subTri, other []subTri, otherBox
 }
 
 func pointInTri3D(p, a, b, c, n Vec3) bool {
-	if n.Dot(b.Sub(a).Cross(p.Sub(a))) < -1e-6 {
-		return false
+	checkEdge := func(u, v Vec3) bool {
+		e := v.Sub(u)
+		l := e.Len()
+		if l < 1e-12 {
+			return false
+		}
+		// True perpendicular distance from p to edge u->v inside plane:
+		return n.Dot(e.Cross(p.Sub(u))) >= -1e-7*l
 	}
-	if n.Dot(c.Sub(b).Cross(p.Sub(b))) < -1e-6 {
-		return false
-	}
-	if n.Dot(a.Sub(c).Cross(p.Sub(c))) < -1e-6 {
-		return false
-	}
-	return true
+	return checkEdge(a, b) && checkEdge(b, c) && checkEdge(c, a)
 }
 
 // windingNumber computes the exact solid-angle winding number of p wrt closed mesh tris.

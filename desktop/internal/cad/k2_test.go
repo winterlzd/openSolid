@@ -349,3 +349,67 @@ func TestK2FaceSupportedSketchPreservesInPlaneOriginOnRebuild(t *testing.T) {
 		t.Fatalf("updated cut volume = %.2f, want ~%.2f", res2.Volume, wantVol2)
 	}
 }
+
+func TestK2ThroughHoleCoplanarWatertightAndSmoothWall(t *testing.T) {
+	doc := NewDocument()
+	sk1 := &Sketch{ID: "sk1", Name: "草图1", Plane: PlaneXY(), Entities: rect(80, 55)}
+	doc.Sketches = append(doc.Sketches, sk1)
+	f1 := &Feature{ID: "f1", Name: "拉伸1", Kind: FeatExtrude, SketchID: "sk1", Op: "boss", Depth: 50}
+	doc.Features = append(doc.Features, f1)
+
+	faceOrigin := V3(40, 27.5, 50)
+	sk2 := &Sketch{
+		ID:      "sk2",
+		Name:    "草图2",
+		Support: "实体平面",
+		SupportRef: &SupportRef{
+			Kind: "face",
+			Face: &FaceRef{TopoID: "f1:cap_top", Point: faceOrigin, Normal: V3(0, 0, 1)},
+		},
+		Plane: AxisAlignedPlane(faceOrigin, V3(0, 0, 1)),
+		Entities: []*Entity{
+			{ID: "c1", Kind: EntityCircle, Pts: []Vec2{V2(0, 0)}, Radius: 15},
+		},
+	}
+	doc.Sketches = append(doc.Sketches, sk2)
+	// Exact coplanar through-cut: depth == 50 matches Z=0..50 exactly!
+	f2 := &Feature{ID: "f2", Name: "切除1", Kind: FeatExtrude, SketchID: "sk2", Op: "cut", Depth: 50, Reverse: true}
+	doc.Features = append(doc.Features, f2)
+
+	res := doc.Rebuild()
+	if len(res.Bodies) != 1 || f2.Error != "" {
+		t.Fatalf("rebuild failed: bodies=%d err=%s", len(res.Bodies), f2.Error)
+	}
+	d := res.Bodies[0].Diagnose()
+	wantVol := 80.0*55*50 - math.Pi*15*15*50
+	if d.OpenEdges != 0 || d.Inverted {
+		t.Fatalf("through-cut coplanar boolean not watertight: %+v", d)
+	}
+	if math.Abs(d.Volume-wantVol)/wantVol > 0.01 {
+		t.Fatalf("through-cut volume = %.2f, want ~%.2f", d.Volume, wantVol)
+	}
+	// Check tessellation edges: must NOT emit longitudinal wall stripes along the cylinder!
+	tess := res.BodyTess[0]
+	var vertCylinderStripes int
+	for i := 0; i+5 < len(tess.Edges); i += 6 {
+		x0, y0, z0 := float64(tess.Edges[i]), float64(tess.Edges[i+1]), float64(tess.Edges[i+2])
+		x1, y1, z1 := float64(tess.Edges[i+3]), float64(tess.Edges[i+4]), float64(tess.Edges[i+5])
+		d0 := math.Hypot(x0-40, y0-27.5)
+		d1 := math.Hypot(x1-40, y1-27.5)
+		if d0 < 15.5 && d1 < 15.5 && math.Abs(z0-z1) > 0.5 {
+			vertCylinderStripes++
+		}
+	}
+	if vertCylinderStripes != 0 {
+		t.Fatalf("expected smooth cylindrical hole wall without longitudinal edge stripes, got %d stripes", vertCylinderStripes)
+	}
+	var circleGroups int
+	for _, eg := range tess.EdgeGroups {
+		if eg.CurveKind == "circle" {
+			circleGroups++
+		}
+	}
+	if circleGroups != 2 {
+		t.Fatalf("expected 2 circular rim edge groups (top + bottom), got %d across %d total edge groups", circleGroups, len(tess.EdgeGroups))
+	}
+}
