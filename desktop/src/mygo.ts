@@ -543,8 +543,16 @@ export const Solid = {
   deleteEntities: bind<[string[]], Snapshot>("Solid.DeleteEntities", (ids: string[]) => [ids]),
   /** DeleteFeature removes a feature from the history. */
   deleteFeature: bind<[string], Snapshot>("Solid.DeleteFeature", (id: string) => [id]),
+  /** DeleteRefAxis deletes a custom reference axis. */
+  deleteRefAxis: bind<[string], Snapshot>("Solid.DeleteRefAxis", (id: string) => [id]),
+  /** DeleteRefPlane deletes a custom reference plane. */
+  deleteRefPlane: bind<[string], Snapshot>("Solid.DeleteRefPlane", (id: string) => [id]),
   /** DeleteSketch removes a sketch and the features that depend on it. */
   deleteSketch: bind<[string], Snapshot>("Solid.DeleteSketch", (id: string) => [id]),
+  /** DragCircleRadius resizes a circle during a sketch drag transaction without pushing per-tick undo frames. */
+  dragCircleRadius: bind<[string, number], Snapshot>("Solid.DragCircleRadius", (entity: string, radius: number) => [entity, radius]),
+  /** DragEntity translates all points of one sketch entity during a drag transaction and softly solves connected constraints. */
+  dragEntity: bind<[string, Vec2], Snapshot>("Solid.DragEntity", (entity: string, delta: Vec2) => [entity, delta]),
   /**
    * DragPoint moves one sketch point (or circle radius when point == -1) smoothly
    * using the K1 soft-objective solver without running 3D rebuilds mid-drag.

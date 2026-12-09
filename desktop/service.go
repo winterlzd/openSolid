@@ -1181,7 +1181,7 @@ func (s *Solid) AddRectangleEx(mode string, pts []cad.Vec2, construction bool) (
 			return snap, fmt.Errorf("中心矩形需要非零宽高的中心点与角点")
 		}
 		ents, cons = cad.BuildCenterRectangle(s.doc.NewID, pts[0], pts[1], construction)
-	case "3pt", "3ptCorner":
+	case "3pt", "3ptCorner", "threePt":
 		if len(pts) < 3 || pts[1].Dist(pts[0]) < 1e-6 {
 			snap := s.snapshot(true)
 			s.mu.Unlock()
@@ -1321,7 +1321,7 @@ func (s *Solid) AddSlotEx(mode string, pts []cad.Vec2, width float64) (Snapshot,
 	var ents []*cad.Entity
 	var cons []*cad.Constraint
 	switch mode {
-	case "3ptArc", "centerArc":
+	case "3ptArc", "centerArc", "arc":
 		if len(pts) < 3 {
 			snap := s.snapshot(true)
 			s.mu.Unlock()
@@ -1935,6 +1935,91 @@ func (s *Solid) EndSketchDrag(commit bool) Snapshot {
 	return s.unlockAndNotify(true)
 }
 
+// DragCircleRadius resizes a circle during a sketch drag transaction without pushing per-tick undo frames.
+func (s *Solid) DragCircleRadius(entity string, radius float64) (Snapshot, error) {
+	s.mu.Lock()
+	sk := s.doc.Sketch(s.editID)
+	if sk == nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("请先开始或编辑草图")
+	}
+	e := sk.Entity(entity)
+	if e == nil || e.Kind != cad.EntityCircle {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("草图圆不存在")
+	}
+	before, _ := json.Marshal(sk)
+	e.Radius = math.Max(0.2, radius)
+	res := cad.Solve(sk, cad.SolveOptions{SkipDiagnostics: true})
+	if !res.Solved {
+		_ = json.Unmarshal(before, sk)
+		s.solve = cad.Solve(sk, cad.SolveOptions{})
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("调整半径会使约束无法满足")
+	}
+	s.solve = res
+	if s.dragSession != nil && s.dragSession.sketchID == sk.ID {
+		s.dragSession.moved = true
+	}
+	s.syncDirtyLocked()
+	s.rev++
+	s.sketchRev++
+	snap := s.snapshot(true)
+	s.mu.Unlock()
+	return snap, nil
+}
+
+// DragEntity translates all points of one sketch entity during a drag transaction and softly solves connected constraints.
+func (s *Solid) DragEntity(entity string, delta cad.Vec2) (Snapshot, error) {
+	s.mu.Lock()
+	sk := s.doc.Sketch(s.editID)
+	if sk == nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("请先开始或编辑草图")
+	}
+	e := sk.Entity(entity)
+	if e == nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("草图实体不存在")
+	}
+	if len(e.Pts) == 0 {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, nil
+	}
+	before, _ := json.Marshal(sk)
+	for i := range e.Pts {
+		e.Pts[i] = cad.V2(e.Pts[i].X+delta.X, e.Pts[i].Y+delta.Y)
+	}
+	res := cad.Solve(sk, cad.SolveOptions{
+		Drag:            &cad.PointRef{Entity: entity, Point: 0},
+		Target:          e.Pts[0],
+		SkipDiagnostics: true,
+	})
+	if !res.Solved {
+		_ = json.Unmarshal(before, sk)
+		s.solve = cad.Solve(sk, cad.SolveOptions{})
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("拖动实体会使约束无法满足")
+	}
+	s.solve = res
+	if s.dragSession != nil && s.dragSession.sketchID == sk.ID {
+		s.dragSession.moved = true
+	}
+	s.syncDirtyLocked()
+	s.rev++
+	s.sketchRev++
+	snap := s.snapshot(true)
+	s.mu.Unlock()
+	return snap, nil
+}
+
 // AddFeature creates an extrude, revolve, hole, pattern, detail, or advanced feature.
 func (s *Solid) AddFeature(in FeatureInput) (Snapshot, error) {
 	s.mu.Lock()
@@ -2423,6 +2508,15 @@ func (s *Solid) RenameItem(kind, id, name string) (Snapshot, error) {
 		}
 		s.pushUndo("重命名基准面")
 		rp.Name = trimmed
+	case "refAxis":
+		ra := s.findRefAxis(id)
+		if ra == nil {
+			snap := s.snapshot(true)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("参考基准轴不存在")
+		}
+		s.pushUndo("重命名基准轴")
+		ra.Name = trimmed
 	default:
 		snap := s.snapshot(true)
 		s.mu.Unlock()
@@ -2449,6 +2543,10 @@ func (s *Solid) SetVisible(kind, id string, visible bool) Snapshot {
 	case "refPlane":
 		if rp := s.findRefPlane(id); rp != nil {
 			rp.Hidden = !visible
+		}
+	case "refAxis":
+		if ra := s.findRefAxis(id); ra != nil {
+			ra.Hidden = !visible
 		}
 	}
 	key := id
@@ -2564,6 +2662,56 @@ func (s *Solid) AddRefAxis(in RefAxisInput) (Snapshot, error) {
 	s.rev++
 	s.last = "已创建" + ra.Name
 	return s.unlockAndNotify(true), nil
+}
+
+// DeleteRefPlane deletes a custom reference plane.
+func (s *Solid) DeleteRefPlane(id string) Snapshot {
+	s.mu.Lock()
+	idx := -1
+	for i, rp := range s.doc.RefPlanes {
+		if rp.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap
+	}
+	s.pushUndo("删除参考基准面")
+	s.doc.RefPlanes = append(s.doc.RefPlanes[:idx], s.doc.RefPlanes[idx+1:]...)
+	delete(s.hiddenIDs, "refPlane:"+id)
+	s.syncDirtyLocked()
+	s.rebuild()
+	s.rev++
+	s.bodyRev++
+	s.last = "已删除参考基准面"
+	return s.unlockAndNotify(false)
+}
+
+// DeleteRefAxis deletes a custom reference axis.
+func (s *Solid) DeleteRefAxis(id string) Snapshot {
+	s.mu.Lock()
+	idx := -1
+	for i, ra := range s.doc.RefAxes {
+		if ra.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap
+	}
+	s.pushUndo("删除参考基准轴")
+	s.doc.RefAxes = append(s.doc.RefAxes[:idx], s.doc.RefAxes[idx+1:]...)
+	delete(s.hiddenIDs, "refAxis:"+id)
+	s.syncDirtyLocked()
+	s.rev++
+	s.last = "已删除参考基准轴"
+	return s.unlockAndNotify(true)
 }
 
 func (s *Solid) resolvePlaneNamed(name string) cad.Plane {
@@ -2784,6 +2932,15 @@ func (s *Solid) findRefPlane(id string) *cad.RefPlane {
 	for _, rp := range s.doc.RefPlanes {
 		if rp.ID == id || rp.Name == id {
 			return rp
+		}
+	}
+	return nil
+}
+
+func (s *Solid) findRefAxis(id string) *cad.RefAxis {
+	for _, ra := range s.doc.RefAxes {
+		if ra.ID == id || ra.Name == id {
+			return ra
 		}
 	}
 	return nil

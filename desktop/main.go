@@ -183,6 +183,7 @@ func buildAppMenu(svc *Solid) *mygo.Menu {
 		}},
 		{Role: mygo.RoleWindowMenu},
 		{Label: "帮助", Submenu: []*mygo.MenuItem{
+			{Label: "快捷键参考", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "help:shortcuts") }},
 			{Label: "关于 openSolid", Click: func(_ *mygo.MenuItem, w *mygo.Window) {
 				mygo.Dialog.Message(mygo.MessageOptions{
 					Parent:  w,

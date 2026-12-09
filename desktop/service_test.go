@@ -481,3 +481,70 @@ func TestK1K2ServiceIntegration(t *testing.T) {
 		t.Fatalf("ExportSketchDXFPath empty file: %v", err)
 	}
 }
+
+func TestS3ServiceDragAndRefLifecycle(t *testing.T) {
+	s := newSolid()
+	if _, err := s.BeginSketch("Front"); err != nil {
+		t.Fatal(err)
+	}
+	skSnap, err := s.AddEntity(EntityInput{
+		Kind:   "circle",
+		Pts:    []cad.Vec2{{X: 10, Y: 10}},
+		Radius: 5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cid := skSnap.Sketch.Entities[0].ID
+
+	s.BeginSketchDrag()
+	if _, err := s.DragCircleRadius(cid, 12.5); err != nil {
+		t.Fatalf("DragCircleRadius failed: %v", err)
+	}
+	if _, err := s.DragEntity(cid, cad.V2(5, -3)); err != nil {
+		t.Fatalf("DragEntity failed: %v", err)
+	}
+	afterDrag := s.EndSketchDrag(true)
+	got := afterDrag.Sketch.Entities[0]
+	if math.Abs(got.Radius-12.5) > 1e-4 {
+		t.Fatalf("expected radius 12.5 after EndSketchDrag, got %.4f", got.Radius)
+	}
+	if math.Abs(got.Pts[0].X-15) > 1e-4 || math.Abs(got.Pts[0].Y-7) > 1e-4 {
+		t.Fatalf("expected center (15,7) after DragEntity, got %+v", got.Pts[0])
+	}
+	undone := s.Undo()
+	if math.Abs(undone.Sketch.Entities[0].Radius-5) > 1e-4 {
+		t.Fatalf("expected single undo frame restoring radius 5, got %.4f", undone.Sketch.Entities[0].Radius)
+	}
+	if _, err := s.FinishSketch(); err != nil {
+		t.Fatal(err)
+	}
+
+	// RefPlane / RefAxis rename, hide/show, and delete
+	rpSnap, err := s.AddRefPlane(RefPlaneInput{Kind: "offset", Base: "Front", Offset: 15})
+	if err != nil || len(rpSnap.RefPlanes) != 1 {
+		t.Fatalf("AddRefPlane failed: %v", err)
+	}
+	rpID := rpSnap.RefPlanes[0].ID
+
+	raSnap, err := s.AddRefAxis(RefAxisInput{Kind: "twoPlane", Plane1: "Front", Plane2: "Top"})
+	if err != nil || len(raSnap.RefAxes) != 1 {
+		t.Fatalf("AddRefAxis failed: %v", err)
+	}
+	raID := raSnap.RefAxes[0].ID
+
+	renamed, err := s.RenameItem("refAxis", raID, "主基准轴")
+	if err != nil || renamed.RefAxes[0].Name != "主基准轴" {
+		t.Fatalf("RenameItem(refAxis) failed: %v %+v", err, renamed.RefAxes)
+	}
+	hidden := s.SetVisible("refAxis", raID, false)
+	if !hidden.RefAxes[0].Hidden {
+		t.Fatalf("expected refAxis Hidden=true after SetVisible(false)")
+	}
+	if d1 := s.DeleteRefAxis(raID); len(d1.RefAxes) != 0 {
+		t.Fatalf("DeleteRefAxis did not remove axis: %+v", d1.RefAxes)
+	}
+	if d2 := s.DeleteRefPlane(rpID); len(d2.RefPlanes) != 0 {
+		t.Fatalf("DeleteRefPlane did not remove plane: %+v", d2.RefPlanes)
+	}
+}
