@@ -108,19 +108,31 @@ export type InteractionMode =
 export interface FaceGroup {
   faceId: number;
   topoId?: string;
+  featureId?: string;
+  surfaceKind?: string;
   normal: Vec3;
   center: Vec3;
+  origin?: Vec3;
+  radius?: number;
   area?: number;
   triStart: number;
   triCount: number;
+  planar?: boolean;
 }
 
 export interface EdgeGroup {
   edgeId: number;
   topoId?: string;
+  featureId?: string;
+  curveKind?: string;
   a: Vec3;
   b: Vec3;
   pts?: Vec3[];
+  center?: Vec3;
+  normal?: Vec3;
+  radius?: number;
+  length?: number;
+  convex?: boolean;
   closed?: boolean;
 }
 
@@ -199,6 +211,15 @@ export interface MeasureResult {
   label: string;
 }
 
+export interface InertiaTensor {
+  ixx: number;
+  iyy: number;
+  izz: number;
+  ixy: number;
+  ixz: number;
+  iyz: number;
+}
+
 export interface MassResult {
   volume: number;
   area: number;
@@ -207,6 +228,15 @@ export interface MassResult {
   boundsMax: Vec3;
   density: number;
   mass: number;
+  inertiaCom?: InertiaTensor;
+  inertiaOrigin?: InertiaTensor;
+}
+
+export interface SectionViewResult {
+  bodies: BodyView[];
+  capPositions: number[];
+  capNormal: Vec3;
+  sectionArea: number;
 }
 
 export interface DimensionValueRequest {

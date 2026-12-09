@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
@@ -334,8 +336,8 @@ func TestUpdateFeatureRollbackPreviewAndMeasure(t *testing.T) {
 	}
 
 	// Mass & Measure & Export.
-	mass := s.MassProperties(0.002)
-	if math.Abs(mass.Volume-10000) > 2 || math.Abs(mass.Mass-20) > 0.01 {
+	mass := s.MassProperties(2000)
+	if math.Abs(mass.Volume-10000) > 2 || math.Abs(mass.Mass-0.02) > 0.001 {
 		t.Fatalf("unexpected mass properties: %+v", mass)
 	}
 	meas, err := s.Measure([]MeasureRef{
@@ -387,7 +389,95 @@ func TestE2ERPCBridge(t *testing.T) {
 	if resetResp.StatusCode != http.StatusOK {
 		t.Fatalf("reset status = %d, want 200", resetResp.StatusCode)
 	}
+	resetRaw, err := io.ReadAll(resetResp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(resetRaw), `"sketches":[]`) {
+		t.Fatalf("expected non-null empty arrays from v2 JSON bridge, got: %s", string(resetRaw))
+	}
 	if st := bridge.current().State(); st.Mode != "part" || len(st.Sketches) != 0 {
 		t.Fatalf("reset did not restore clean document: mode=%s sketches=%d", st.Mode, len(st.Sketches))
+	}
+}
+
+func TestK1K2ServiceIntegration(t *testing.T) {
+	s := newSolid()
+
+	// 1. Reference plane & angled planar face sketch.
+	rpSnap, err := s.AddRefPlane(RefPlaneInput{Name: "偏移面", Kind: "offset", Base: "Front", Offset: 15})
+	if err != nil || len(rpSnap.RefPlanes) != 1 || math.Abs(rpSnap.RefPlanes[0].Origin.Z-15) > 1e-6 {
+		t.Fatalf("AddRefPlane failed: err=%v planes=%+v", err, rpSnap.RefPlanes)
+	}
+	if _, err := s.BeginSketchOnPlane(SketchSupportInput{
+		Kind:   "face",
+		Origin: cad.V3(0, 0, 0),
+		Normal: cad.V3(1, 0, 1),
+	}); err != nil {
+		t.Fatalf("angled BeginSketchOnPlane failed: %v", err)
+	}
+	if _, err := s.AddRectangleEx("center", []cad.Vec2{cad.V2(0, 0), cad.V2(10, 10)}, false); err != nil {
+		t.Fatal(err)
+	}
+	skView := s.State().Sketch
+	if skView == nil || len(skView.RegionTris) == 0 || skView.Status != "under" || len(skView.EntityStates) == 0 {
+		t.Fatalf("expected RegionTris, status=under, and EntityStates on SketchView: %+v", skView)
+	}
+	if _, err := s.FinishSketch(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Thin extrude + BodyView FaceGroups/EdgeGroups + SectionView + Exporters + HoleStandards.
+	s2 := newSolid()
+	sk2, err := s2.BeginSketch("Front")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s2.AddRectangle(cad.V2(0, 0), cad.V2(20, 20)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s2.OffsetSketch([]string{s2.State().Sketch.Entities[0].ID}, 2, false, false, false); err != nil {
+		t.Fatalf("OffsetSketch failed: %v", err)
+	}
+	if _, err := s2.FinishSketch(); err != nil {
+		t.Fatal(err)
+	}
+	ex, err := s2.AddFeature(FeatureInput{Kind: "extrude", SketchID: sk2.Sketch.ID, Op: "boss", Depth: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ex.Bodies) != 1 || len(ex.Bodies[0].FaceGroups) < 6 || len(ex.Bodies[0].EdgeGroups) == 0 {
+		t.Fatalf("expected K1 FaceGroups and EdgeGroups on BodyView: %+v", ex.Bodies)
+	}
+	sec := s2.SectionView(cad.V3(10, 10, 5), cad.V3(0, 0, 1))
+	if len(sec.Bodies) != 1 || len(sec.CapPositions) == 0 || sec.SectionArea < 100 {
+		t.Fatalf("SectionView failed: bodies=%d caps=%d area=%.2f", len(sec.Bodies), len(sec.CapPositions), sec.SectionArea)
+	}
+	if len(s2.HoleStandards()) == 0 {
+		t.Fatalf("HoleStandards returned empty list")
+	}
+
+	tmpDir := t.TempDir()
+	for _, tc := range []struct {
+		fmt, file string
+	}{
+		{"step", "part.step"},
+		{"3mf", "part.3mf"},
+		{"obj", "part.obj"},
+	} {
+		out := filepath.Join(tmpDir, tc.file)
+		if err := s2.ExportPath(tc.fmt, out); err != nil {
+			t.Fatalf("ExportPath(%s) failed: %v", tc.fmt, err)
+		}
+		if st, err := os.Stat(out); err != nil || st.Size() == 0 {
+			t.Fatalf("ExportPath(%s) produced empty/missing file: %v", tc.fmt, err)
+		}
+	}
+	dxfOut := filepath.Join(tmpDir, "sk.dxf")
+	if err := s2.ExportSketchDXFPath(sk2.Sketch.ID, dxfOut); err != nil {
+		t.Fatalf("ExportSketchDXFPath failed: %v", err)
+	}
+	if st, err := os.Stat(dxfOut); err != nil || st.Size() == 0 {
+		t.Fatalf("ExportSketchDXFPath empty file: %v", err)
 	}
 }

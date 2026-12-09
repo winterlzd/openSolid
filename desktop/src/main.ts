@@ -437,8 +437,20 @@ async function runCommand(id: string) {
         await Solid.exportSTL();
         apply(await Solid.stateFor(lastBodyRev));
         break;
+      case "exportStep":
+        await Solid.exportFile("step");
+        apply(await Solid.stateFor(lastBodyRev));
+        break;
+      case "export3mf":
+        await Solid.exportFile("3mf");
+        apply(await Solid.stateFor(lastBodyRev));
+        break;
       case "exportObj":
         await Solid.exportFile("obj");
+        apply(await Solid.stateFor(lastBodyRev));
+        break;
+      case "exportDxf":
+        await Solid.exportSketchDXF(snap?.sketch?.id ?? selectedNode);
         apply(await Solid.stateFor(lastBodyRev));
         break;
       case "undo":
@@ -580,10 +592,10 @@ async function runCommand(id: string) {
           showToast("没有实体可测量", true);
           return;
         }
-        const mass = await Solid.massProperties(0.001);
+        const mass = await Solid.massProperties(7850);
         const tris = snap.bodies.reduce((a, b) => a + b.triangles, 0);
         showToast(
-          `体积 ${mass.volume.toFixed(2)} mm³ · 表面积 ${mass.area.toFixed(2)} mm² · 重心 (${mass.centerOfMass.x.toFixed(1)}, ${mass.centerOfMass.y.toFixed(1)}, ${mass.centerOfMass.z.toFixed(1)}) · ${tris} 面片`,
+          `体积 ${mass.volume.toFixed(2)} mm³ · 表面积 ${mass.area.toFixed(2)} mm² · 质量 ${mass.mass.toFixed(4)} kg · 重心 (${mass.centerOfMass.x.toFixed(1)}, ${mass.centerOfMass.y.toFixed(1)}, ${mass.centerOfMass.z.toFixed(1)}) · ${tris} 面片`,
           false,
         );
         break;
