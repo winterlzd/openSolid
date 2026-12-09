@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"sort"
 	"time"
 )
 
 // DocumentVersion is the format this build reads and writes.
-const DocumentVersion = 2
+// Versions 1 and 2 are read with full backward compatibility.
+const DocumentVersion = 3
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -28,7 +28,45 @@ const (
 	FeatMirror   FeatureKind = "mirror"
 	FeatScale    FeatureKind = "scale"
 	FeatShell    FeatureKind = "shell"
+	FeatRib      FeatureKind = "rib"
+	FeatDraft    FeatureKind = "draft"
+	FeatCombine  FeatureKind = "combine"
 )
+
+// RefPlane is a user-created reference plane (offset, angle, midplane, 3-pt, etc.).
+type RefPlane struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Kind     string   `json:"kind"` // "offset"|"angle"|"midplane"|"threePoint"|"normal"
+	BaseRef  string   `json:"baseRef,omitempty"`
+	BaseFace *FaceRef `json:"baseFace,omitempty"`
+	SecondID string   `json:"secondId,omitempty"`
+	AxisRef  *EdgeRef `json:"axisRef,omitempty"`
+	Offset   float64  `json:"offset,omitempty"`
+	AngleDeg float64  `json:"angle,omitempty"`
+	Flip     bool     `json:"flip,omitempty"`
+	Points   []Vec3   `json:"points,omitempty"`
+	Plane    Plane    `json:"plane"`
+	Hidden   bool     `json:"hidden,omitempty"`
+}
+
+// RefAxis is a reference axis in 3D model space.
+type RefAxis struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Kind   string `json:"kind"` // "twoPoint"|"twoPlane"|"cylinder"|"edge"
+	Origin Vec3   `json:"origin"`
+	Dir    Vec3   `json:"dir"`
+	Hidden bool   `json:"hidden,omitempty"`
+}
+
+// RefPoint is a reference point in 3D model space.
+type RefPoint struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Pos    Vec3   `json:"pos"`
+	Hidden bool   `json:"hidden,omitempty"`
+}
 
 // Feature is one entry of the part's ordered history.
 type Feature struct {
@@ -38,51 +76,73 @@ type Feature struct {
 	SketchID         string      `json:"sketchId"`
 	Op               string      `json:"op"` // "boss" or "cut"
 	Depth            float64     `json:"depth"`
+	Depth2           float64     `json:"depth2,omitempty"`
+	EndCondition     string      `json:"endCondition,omitempty"`
 	Reverse          bool        `json:"reverse"`
 	Midplane         bool        `json:"midplane"`
 	Both             bool        `json:"both"`
+	Thin             bool        `json:"thin,omitempty"`
+	ThinType         string      `json:"thinType,omitempty"`
+	ThinThickness    float64     `json:"thinThickness,omitempty"`
 	Angle            float64     `json:"angle"`
+	Angle2           float64     `json:"angle2,omitempty"`
 	Axis             string      `json:"axis"`
+	AxisEntityID     string      `json:"axisEntityId,omitempty"`
 	Through          bool        `json:"through"`
 	HoleDiameter     float64     `json:"holeDiameter"`
 	Counterbore      float64     `json:"counterbore"`
 	CounterboreDepth float64     `json:"counterboreDepth"`
 	Countersink      float64     `json:"countersink"`
 	CountersinkAngle float64     `json:"countersinkAngle"`
+	HoleStandard     string      `json:"holeStandard,omitempty"`
+	HoleSize         string      `json:"holeSize,omitempty"`
+	HoleType         string      `json:"holeType,omitempty"`
 	SourceFeature    string      `json:"sourceFeature"`
 	Count            int         `json:"count"`
+	Count2           int         `json:"count2,omitempty"`
 	Spacing          Vec3        `json:"spacing"`
-	// Detail features: chamfer distance, fillet radius, and the edges the
-	// user picked, stored as endpoints because the kernel has no persistent
-	// topology ids yet.
-	Distance float64   `json:"distance"`
-	Radius   float64   `json:"radius"`
-	Edges    []EdgeRef `json:"edges,omitempty"`
-	// Advanced features: extrude draft, shell wall thickness and the faces
-	// it removes, sweep path, loft's second profile, mirror support plane,
-	// and uniform scale.
-	Draft          float64   `json:"draft,omitempty"`
-	Thickness      float64   `json:"thickness,omitempty"`
-	Faces          []FaceRef `json:"faces,omitempty"`
-	PathSketchID   string    `json:"pathSketchId,omitempty"`
-	SecondSketchID string    `json:"secondSketchId,omitempty"`
-	MirrorPlane    string    `json:"mirrorPlane,omitempty"`
-	Merge          bool      `json:"merge,omitempty"`
-	ScaleFactor    float64   `json:"scaleFactor,omitempty"`
-	Suppressed     bool      `json:"suppressed"`
-	Error          string    `json:"error,omitempty"`
+	Spacing2         Vec3        `json:"spacing2,omitempty"`
+	Distance         float64     `json:"distance"`
+	Distance2        float64     `json:"distance2,omitempty"`
+	Radius           float64     `json:"radius"`
+	Edges            []EdgeRef   `json:"edges,omitempty"`
+	Draft            float64     `json:"draft,omitempty"`
+	Draft2           float64     `json:"draft2,omitempty"`
+	DraftOutward     bool        `json:"draftOutward,omitempty"`
+	Thickness        float64     `json:"thickness,omitempty"`
+	Faces            []FaceRef   `json:"faces,omitempty"`
+	TargetFaces      []FaceRef   `json:"targetFaces,omitempty"`
+	PathSketchID     string      `json:"pathSketchId,omitempty"`
+	SecondSketchID   string      `json:"secondSketchId,omitempty"`
+	ProfileSketchIDs []string    `json:"profileSketchIds,omitempty"`
+	GuideSketchIDs   []string    `json:"guideSketchIds,omitempty"`
+	TwistDeg         float64     `json:"twistDeg,omitempty"`
+	MirrorPlane      string      `json:"mirrorPlane,omitempty"`
+	MirrorPlaneFace  *FaceRef    `json:"mirrorPlaneFace,omitempty"`
+	Merge            bool        `json:"merge,omitempty"`
+	ScaleFactor      float64     `json:"scaleFactor,omitempty"`
+	AxisRef          *EdgeRef    `json:"axisRef,omitempty"`
+	TangentProp      bool        `json:"tangentProp,omitempty"`
+	CombineOp        string      `json:"combineOp,omitempty"`
+	Suppressed       bool        `json:"suppressed"`
+	Hidden           bool        `json:"hidden,omitempty"`
+	Error            string      `json:"error,omitempty"`
 }
 
-// Document is a part: its sketches, its ordered feature history and nothing
-// that belongs to a window (camera, selection).
+// Document is a part: its sketches, reference geometry, ordered feature history
+// and rollback state; nothing that belongs to a window (camera, selection).
 type Document struct {
-	Version  int        `json:"version"`
-	Title    string     `json:"title"`
-	Units    string     `json:"units"`
-	Sketches []*Sketch  `json:"sketches"`
-	Features []*Feature `json:"features"`
-	NextID   int        `json:"nextId"`
-	Created  time.Time  `json:"created"`
+	Version       int         `json:"version"`
+	Title         string      `json:"title"`
+	Units         string      `json:"units"`
+	Sketches      []*Sketch   `json:"sketches"`
+	Features      []*Feature  `json:"features"`
+	RefPlanes     []*RefPlane `json:"refPlanes,omitempty"`
+	RefAxes       []*RefAxis  `json:"refAxes,omitempty"`
+	RefPoints     []*RefPoint `json:"refPoints,omitempty"`
+	RollbackAfter string      `json:"rollbackAfter,omitempty"`
+	NextID        int         `json:"nextId"`
+	Created       time.Time   `json:"created"`
 }
 
 // NewDocument returns an empty part with a name.
@@ -122,7 +182,17 @@ func (d *Document) Feature(id string) *Feature {
 	return nil
 }
 
-// RemoveSketch deletes a sketch and the features that use it.
+// RefPlaneByID returns a reference plane by id.
+func (d *Document) RefPlaneByID(id string) *RefPlane {
+	for _, rp := range d.RefPlanes {
+		if rp.ID == id {
+			return rp
+		}
+	}
+	return nil
+}
+
+// RemoveSketch deletes a sketch and every feature that depends on it.
 func (d *Document) RemoveSketch(id string) {
 	out := d.Sketches[:0]
 	for _, s := range d.Sketches {
@@ -133,9 +203,10 @@ func (d *Document) RemoveSketch(id string) {
 	d.Sketches = out
 	kept := d.Features[:0]
 	for _, f := range d.Features {
-		if f.SketchID != id {
-			kept = append(kept, f)
+		if f.SketchID == id || f.PathSketchID == id || f.SecondSketchID == id || contains(f.ProfileSketchIDs, id) {
+			continue
 		}
+		kept = append(kept, f)
 	}
 	d.Features = kept
 }
@@ -150,42 +221,76 @@ func (d *Document) RemoveFeature(id string) {
 		out = append(out, f)
 	}
 	d.Features = out
+	if d.RollbackAfter == id {
+		d.RollbackAfter = ""
+	}
 }
 
 // BuildResult is the rebuilt geometry of a document.
 type BuildResult struct {
-	Bodies   []*Mesh
-	Effects  map[string]*Mesh
-	Ops      map[string]string
-	Warnings []string
-	Volume   float64
-	Error    string
+	Bodies      []*Mesh
+	BodyTess    []*Tessellation
+	Effects     map[string]*Mesh
+	Ops         map[string]string
+	RolledBack  map[string]bool
+	ParentChild map[string][]string
+	Warnings    []string
+	Volume      float64
+	Error       string
 }
 
-// Rebuild evaluates the history in order: every feature sees the bodies left
-// by the ones before it, and a failure marks the feature without discarding
-// the geometry built so far.
+// Rebuild evaluates the history in order up to RollbackAfter: every feature sees
+// the bodies left by the ones before it, and a failure marks the feature
+// without discarding the geometry built so far.
 func (d *Document) Rebuild() *BuildResult {
-	res := &BuildResult{Effects: map[string]*Mesh{}, Ops: map[string]string{}}
+	res := &BuildResult{
+		Effects:     map[string]*Mesh{},
+		Ops:         map[string]string{},
+		RolledBack:  map[string]bool{},
+		ParentChild: map[string][]string{},
+	}
+
+	d.updateRefPlanes(res)
+
+	rolled := d.RollbackAfter == "__start__"
 	for _, f := range d.Features {
 		f.Error = ""
-		if f.Suppressed {
+		if rolled {
+			res.RolledBack[f.ID] = true
 			continue
 		}
+		if f.Suppressed {
+			if d.RollbackAfter != "" && f.ID == d.RollbackAfter {
+				rolled = true
+			}
+			continue
+		}
+
+		d.refreshSketchSupportPlanes(res)
+
 		mesh, err := d.featureMesh(f, res)
 		if err != nil {
 			f.Error = err.Error()
 			res.Warnings = append(res.Warnings, fmt.Sprintf("%s：%s", f.Name, err))
+			if d.RollbackAfter != "" && f.ID == d.RollbackAfter {
+				rolled = true
+			}
 			continue
+		}
+		if mesh != nil {
+			mesh.StampFeature(f.ID)
 		}
 		res.Effects[f.ID] = mesh
 		ops := f.Op
 		switch f.Kind {
-		case FeatPattern:
-			ops = res.Ops[f.SourceFeature]
-		case FeatChamfer, FeatFillet, FeatShell:
-			// Detail features cut the bodies while they build; there is no
-			// separate cutter to apply here.
+		case FeatPattern, FeatCircular:
+			srcOp := res.Ops[f.SourceFeature]
+			if srcOp == "detail" {
+				ops = "cut"
+			} else if srcOp != "" {
+				ops = srcOp
+			}
+		case FeatChamfer, FeatFillet, FeatShell, FeatDraft:
 			ops = "detail"
 		case FeatMirror:
 			if f.Merge {
@@ -193,40 +298,33 @@ func (d *Document) Rebuild() *BuildResult {
 			} else {
 				ops = "boss"
 			}
-		case FeatScale:
+		case FeatScale, FeatCombine:
 			ops = "replace"
 		}
 		res.Ops[f.ID] = ops
+
 		switch ops {
 		case "cut":
 			for i := range res.Bodies {
 				res.Bodies[i] = Subtract(res.Bodies[i], mesh)
 			}
 		case "detail":
-			// already applied
+			// already applied in place
 		case "merge":
-			// Mirror with merge: the mirrored copies join the part as one
-			// solid. Bodies are unioned pairwise because the CSG kernel has
-			// no n-ary union. A pattern of a mirror keeps the copies as
-			// bodies instead of merging them a second time.
-			if f.Kind != FeatMirror {
-				res.Bodies = append(res.Bodies, mesh)
+			if f.Kind == FeatMirror {
+				if len(res.Bodies) == 0 {
+					res.Bodies = append(res.Bodies, mesh)
+					break
+				}
+				merged := mesh
+				for _, b := range res.Bodies {
+					merged = Union(b, merged)
+				}
+				res.Bodies = []*Mesh{merged}
 				break
 			}
-			if len(res.Bodies) == 0 {
-				res.Bodies = append(res.Bodies, mesh)
-				break
-			}
-			merged := mesh
-			for _, b := range res.Bodies {
-				merged = Union(b, merged)
-			}
-			res.Bodies = []*Mesh{merged}
+			res.Bodies = mergeBodyIntoList(res.Bodies, mesh)
 		case "replace":
-			// Scale transforms the bodies built so far in place; the effect
-			// mesh is only the scaled picture the feature manager reports.
-			// A pattern of a scale cannot scale anything again, so its
-			// copies stay ordinary bodies.
 			if f.Kind != FeatScale {
 				res.Bodies = append(res.Bodies, mesh)
 				break
@@ -235,9 +333,18 @@ func (d *Document) Rebuild() *BuildResult {
 				res.Bodies[i] = ScaleMesh(res.Bodies[i], f.ScaleFactor, res.Bodies[i].Center())
 			}
 		default:
-			res.Bodies = append(res.Bodies, mesh)
+			if f.Merge && len(res.Bodies) > 0 && (f.Kind == FeatExtrude || f.Kind == FeatRevolve || f.Kind == FeatSweep || f.Kind == FeatLoft || f.Kind == FeatRib) {
+				res.Bodies = mergeBodyIntoList(res.Bodies, mesh)
+			} else {
+				res.Bodies = append(res.Bodies, mesh)
+			}
+		}
+
+		if d.RollbackAfter != "" && f.ID == d.RollbackAfter {
+			rolled = true
 		}
 	}
+
 	// Drop bodies a cut removed entirely.
 	kept := res.Bodies[:0]
 	for _, b := range res.Bodies {
@@ -246,13 +353,150 @@ func (d *Document) Rebuild() *BuildResult {
 		}
 	}
 	res.Bodies = kept
-	for _, b := range res.Bodies {
+	res.BodyTess = make([]*Tessellation, len(res.Bodies))
+	for i, b := range res.Bodies {
 		res.Volume += b.Volume()
+		res.BodyTess[i] = b.BuildTessellation(fmt.Sprintf("body%d", i+1))
 	}
-	if len(res.Bodies) == 0 && len(d.Features) > 0 {
-		res.Error = "重建后没有实体"
+	if len(res.Bodies) == 0 && len(d.Features) > 0 && d.RollbackAfter == "" {
+		hasActive := false
+		for _, f := range d.Features {
+			if !f.Suppressed {
+				hasActive = true
+				break
+			}
+		}
+		if hasActive {
+			res.Error = "重建后没有实体"
+		}
 	}
 	return res
+}
+
+// PreviewFeature evaluates a candidate (new or modified) feature without mutating
+// the document, returning the preview BuildResult for viewport ghost rendering.
+func (d *Document) PreviewFeature(f *Feature) (*BuildResult, error) {
+	if f == nil {
+		return nil, fmt.Errorf("缺少预览特征")
+	}
+	data, err := d.Marshal()
+	if err != nil {
+		return nil, err
+	}
+	cp, err := UnmarshalDocument(data)
+	if err != nil {
+		return nil, err
+	}
+	fCopy := *f
+	fCopy.Edges = append([]EdgeRef{}, f.Edges...)
+	fCopy.Faces = append([]FaceRef{}, f.Faces...)
+	fCopy.TargetFaces = append([]FaceRef{}, f.TargetFaces...)
+	fCopy.ProfileSketchIDs = append([]string{}, f.ProfileSketchIDs...)
+	fCopy.GuideSketchIDs = append([]string{}, f.GuideSketchIDs...)
+	if fCopy.ID == "" {
+		fCopy.ID = "preview"
+	}
+	replaced := false
+	for i, existing := range cp.Features {
+		if existing.ID == fCopy.ID {
+			cp.Features[i] = &fCopy
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		cp.Features = append(cp.Features, &fCopy)
+	}
+	res := cp.Rebuild()
+	if fCopy.Error != "" {
+		return res, fmt.Errorf("%s", fCopy.Error)
+	}
+	return res, nil
+}
+
+func mergeBodyIntoList(bodies []*Mesh, add *Mesh) []*Mesh {
+	if add == nil || len(add.Tris) == 0 {
+		return bodies
+	}
+	if len(bodies) == 0 {
+		return []*Mesh{add}
+	}
+	addMin, addMax := add.Bounds()
+	merged := add
+	var untouched []*Mesh
+	for _, b := range bodies {
+		bMin, bMax := b.Bounds()
+		if aabbOverlap(bMin, bMax, addMin, addMax, 1e-4) {
+			merged = Union(b, merged)
+		} else {
+			untouched = append(untouched, b)
+		}
+	}
+	return append(untouched, merged)
+}
+
+func (d *Document) updateRefPlanes(res *BuildResult) {
+	_ = res
+	for _, rp := range d.RefPlanes {
+		if rp.Kind == "offset" && rp.BaseRef != "" {
+			base := mirrorSupport(rp.BaseRef)
+			if bp := d.RefPlaneByID(rp.BaseRef); bp != nil {
+				base = bp.Plane
+			}
+			off := rp.Offset
+			if rp.Flip {
+				off = -off
+			}
+			rp.Plane = Plane{
+				Origin: base.Origin.Add(base.Normal().Scale(off)),
+				XDir:   base.XDir,
+				YDir:   base.YDir,
+			}
+		}
+	}
+}
+
+func (d *Document) refreshSketchSupportPlanes(res *BuildResult) {
+	if len(res.Bodies) == 0 {
+		return
+	}
+	for _, s := range d.Sketches {
+		if s.SupportRef == nil || s.SupportRef.Kind != "face" || s.SupportRef.Face == nil {
+			continue
+		}
+		ref := s.SupportRef.Face
+		// Try exact TopoID match first across bodies.
+		matched := false
+		if ref.TopoID != "" {
+			for _, b := range res.Bodies {
+				if sf, ok := b.Faces[ref.TopoID]; ok && sf.Planar {
+					s.Plane = PlaneFromNormalHint(sf.Origin, sf.Normal, s.Plane.XDir)
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			// Fallback: closest planar face matching normal.
+			n := ref.Normal.Unit()
+			bestDist := math.Inf(1)
+			var bestPF PlanarFace
+			for _, b := range res.Bodies {
+				for _, pf := range b.PlanarFaces() {
+					if pf.Normal.Dot(n) > 0.999 {
+						dist := math.Abs(pf.W - n.Dot(ref.Point))
+						if dist < bestDist {
+							bestDist = dist
+							bestPF = pf
+						}
+					}
+				}
+			}
+			if bestDist < 1e3 && !math.IsInf(bestDist, 1) {
+				s.Plane = PlaneFromNormalHint(bestPF.Center, bestPF.Normal, s.Plane.XDir)
+			}
+		}
+	}
 }
 
 func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
@@ -263,12 +507,21 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			return nil, fmt.Errorf("缺少草图")
 		}
 		if f.Kind == FeatExtrude {
-			return ExtrudeSketch(s, ExtrudeOptions{
-				Depth: f.Depth, Reverse: f.Reverse, Midplane: f.Midplane, Both: f.Both,
-				Draft: f.Draft,
-			})
+			depth := f.Depth
+			if f.EndCondition == "through" || f.Through {
+				depth = d.throughDepth(res)
+			}
+			return ExtrudeSketchTagged(s, ExtrudeOptions{
+				Depth: depth, Depth2: f.Depth2, Reverse: f.Reverse, Midplane: f.Midplane, Both: f.Both,
+				EndCondition: f.EndCondition, Thin: f.Thin, ThinType: f.ThinType, Thickness: f.ThinThickness,
+				Draft: f.Draft, Draft2: f.Draft2, DraftOutward: f.DraftOutward,
+			}, f.ID)
 		}
-		return RevolveSketch(s, RevolveOptions{AngleDeg: f.Angle, Axis: f.Axis, Reverse: f.Reverse})
+		return RevolveSketchTagged(s, RevolveOptions{
+			AngleDeg: f.Angle, Angle2Deg: f.Angle2, Axis: f.Axis, AxisEntityID: f.AxisEntityID,
+			Reverse: f.Reverse, Midplane: f.Midplane, Both: f.Both, Thin: f.Thin, Thickness: f.ThinThickness,
+			ThinType: f.ThinType,
+		}, f.ID)
 	case FeatHole:
 		s := d.Sketch(f.SketchID)
 		if s == nil {
@@ -286,8 +539,8 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		}
 		out := &Mesh{}
 		for i := 1; i < count; i++ {
-			d := f.Spacing.Scale(float64(i))
-			out.Append(src.Translate(d))
+			delta := f.Spacing.Scale(float64(i))
+			out.Append(src.Translate(delta))
 		}
 		return out, nil
 	case FeatCircular:
@@ -325,12 +578,19 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 	case FeatSweep:
 		return SweepSketch(d.Sketch(f.SketchID), d.Sketch(f.PathSketchID))
 	case FeatLoft:
+		if len(f.ProfileSketchIDs) >= 2 {
+			profs := make([]*Sketch, 0, len(f.ProfileSketchIDs))
+			for _, pid := range f.ProfileSketchIDs {
+				profs = append(profs, d.Sketch(pid))
+			}
+			return LoftSketches(profs)
+		}
 		return LoftSketches([]*Sketch{d.Sketch(f.SketchID), d.Sketch(f.SecondSketchID)})
 	case FeatMirror:
 		if len(res.Bodies) == 0 {
 			return nil, fmt.Errorf("镜像需要已有实体")
 		}
-		plane := mirrorSupport(f.MirrorPlane)
+		plane := d.resolveMirrorPlane(f)
 		out := &Mesh{}
 		for _, b := range res.Bodies {
 			out.Append(MirrorMesh(b, plane))
@@ -352,6 +612,16 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 	return nil, fmt.Errorf("未知特征类型")
 }
 
+func (d *Document) resolveMirrorPlane(f *Feature) Plane {
+	if f.MirrorPlaneFace != nil && f.MirrorPlaneFace.Normal.Len() > 0.5 {
+		return PlaneFromNormal(f.MirrorPlaneFace.Point, f.MirrorPlaneFace.Normal)
+	}
+	if rp := d.RefPlaneByID(f.MirrorPlane); rp != nil {
+		return rp.Plane
+	}
+	return mirrorSupport(f.MirrorPlane)
+}
+
 // mirrorSupport maps the mirror feature's named plane to a sketch support.
 func mirrorSupport(name string) Plane {
 	switch name {
@@ -364,9 +634,7 @@ func mirrorSupport(name string) Plane {
 	}
 }
 
-// shellFeature hollows every body built so far. It computes all shells
-// before replacing any body, so a body that cannot be shelled fails the
-// whole feature instead of leaving the part half-hollowed.
+// shellFeature hollows every body built so far.
 func (d *Document) shellFeature(f *Feature, res *BuildResult) (*Mesh, error) {
 	if len(res.Bodies) == 0 {
 		return nil, fmt.Errorf("抽壳需要已有实体")
@@ -387,9 +655,7 @@ func (d *Document) shellFeature(f *Feature, res *BuildResult) (*Mesh, error) {
 	return removed, nil
 }
 
-// detailMesh applies a chamfer or fillet to the picked edges. It matches every
-// edge before cutting anything, so a model whose edges changed fails the whole
-// feature instead of rounding half of it.
+// detailMesh applies a chamfer or fillet to the picked edges.
 func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 	if len(f.Edges) == 0 {
 		return nil, fmt.Errorf("未选择边线")
@@ -449,7 +715,6 @@ func (d *Document) holeMesh(f *Feature, s *Sketch, res *BuildResult) (*Mesh, err
 	if f.HoleDiameter <= 0 {
 		return nil, fmt.Errorf("孔径必须大于 0")
 	}
-	// Depth: through all unless a blind depth is given.
 	depth := f.Depth
 	if f.Through || depth <= 0 {
 		depth = d.throughDepth(res)
@@ -464,7 +729,9 @@ func (d *Document) holeMesh(f *Feature, s *Sketch, res *BuildResult) (*Mesh, err
 				centres = append(centres, e.Pts[0])
 			}
 		case EntityCircle:
-			centres = append(centres, e.Pts[0])
+			if len(e.Pts) > 0 {
+				centres = append(centres, e.Pts[0])
+			}
 		}
 	}
 	if len(centres) == 0 {
@@ -472,10 +739,8 @@ func (d *Document) holeMesh(f *Feature, s *Sketch, res *BuildResult) (*Mesh, err
 	}
 	n := s.Plane.Normal()
 	dir := n.Scale(-1)
-	origin := s.Plane.ToWorld(V2(0, 0)).Add(n.Scale(start))
 	for _, c := range centres {
 		base := s.Plane.ToWorld(c).Add(n.Scale(start))
-		_ = origin
 		body := CylinderMesh(base, dir, f.HoleDiameter/2, depth, 32)
 		if f.Countersink > 0 {
 			angle := f.CountersinkAngle
@@ -520,10 +785,11 @@ func (d *Document) throughDepth(res *BuildResult) float64 {
 // Marshal renders the document as the JSON this build reads.
 func (d *Document) Marshal() ([]byte, error) {
 	cp := *d
+	cp.Version = DocumentVersion
 	return json.MarshalIndent(&cp, "", "  ")
 }
 
-// UnmarshalDocument reads a saved part, migrating older version numbers.
+// UnmarshalDocument reads a saved part, migrating older version numbers (v1, v2 -> v3).
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -541,6 +807,8 @@ func UnmarshalDocument(data []byte) (*Document, error) {
 	for _, s := range d.Sketches {
 		if s.Plane.Normal().Len() < 0.5 {
 			s.Plane = PlaneXY()
+		} else {
+			s.Plane = s.Plane.Orthonormalize()
 		}
 	}
 	return &d, nil
@@ -548,18 +816,43 @@ func UnmarshalDocument(data []byte) (*Document, error) {
 
 // FeatureSummary is what the feature manager shows for one entry.
 type FeatureSummary struct {
-	ID         string  `json:"id"`
-	Name       string  `json:"name"`
-	Kind       string  `json:"kind"`
-	Op         string  `json:"op"`
-	SketchID   string  `json:"sketchId"`
-	Suppressed bool    `json:"suppressed"`
-	Error      string  `json:"error,omitempty"`
-	Volume     float64 `json:"volume"`
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Kind       string   `json:"kind"`
+	Op         string   `json:"op"`
+	SketchID   string   `json:"sketchId"`
+	Suppressed bool     `json:"suppressed"`
+	RolledBack bool     `json:"rolledBack,omitempty"`
+	Hidden     bool     `json:"hidden,omitempty"`
+	Error      string   `json:"error,omitempty"`
+	Volume     float64  `json:"volume"`
+	Parents    []string `json:"parents,omitempty"`
+	Children   []string `json:"children,omitempty"`
 }
 
-// Summary lists features in history order.
+// Summary lists features in history order with parent/child lineage.
 func (d *Document) Summary(res *BuildResult) []FeatureSummary {
+	children := make(map[string][]string)
+	parents := make(map[string][]string)
+	for _, f := range d.Features {
+		var p []string
+		if f.SketchID != "" {
+			p = append(p, f.SketchID)
+		}
+		if f.PathSketchID != "" {
+			p = append(p, f.PathSketchID)
+		}
+		if f.SecondSketchID != "" {
+			p = append(p, f.SecondSketchID)
+		}
+		p = append(p, f.ProfileSketchIDs...)
+		if f.SourceFeature != "" {
+			p = append(p, f.SourceFeature)
+			children[f.SourceFeature] = append(children[f.SourceFeature], f.ID)
+		}
+		parents[f.ID] = p
+	}
+
 	out := make([]FeatureSummary, 0, len(d.Features))
 	for _, f := range d.Features {
 		v := 0.0
@@ -567,10 +860,19 @@ func (d *Document) Summary(res *BuildResult) []FeatureSummary {
 			v = m.Volume()
 		}
 		out = append(out, FeatureSummary{
-			ID: f.ID, Name: f.Name, Kind: string(f.Kind), Op: f.Op,
-			SketchID: f.SketchID, Suppressed: f.Suppressed, Error: f.Error, Volume: v,
+			ID:         f.ID,
+			Name:       f.Name,
+			Kind:       string(f.Kind),
+			Op:         f.Op,
+			SketchID:   f.SketchID,
+			Suppressed: f.Suppressed,
+			RolledBack: res.RolledBack[f.ID],
+			Hidden:     f.Hidden,
+			Error:      f.Error,
+			Volume:     v,
+			Parents:    parents[f.ID],
+			Children:   children[f.ID],
 		})
 	}
-	sort.SliceStable(out, func(i, j int) bool { return false })
 	return out
 }

@@ -72,11 +72,8 @@ func (p CSGPlane) splitPolygon(poly *CSGPoly, front, back, coplanarFront, coplan
 			if (ti | tj) == (FRONT | BACK) {
 				t := (p.W - p.Normal.Dot(vi.Pos)) / p.Normal.Dot(vj.Pos.Sub(vi.Pos))
 				v := CSGVertex{Pos: vi.Pos.Add(vj.Pos.Sub(vi.Pos).Scale(t))}
-				if ti == FRONT {
-					if len(poly.Verts) > 0 {
-						// Interpolate the normal proportionally.
-						v.Normal = vi.Normal.Add(vj.Normal.Sub(vi.Normal).Scale(t)).Unit()
-					}
+				if len(poly.Verts) > 0 {
+					v.Normal = vi.Normal.Add(vj.Normal.Sub(vi.Normal).Scale(t)).Unit()
 				}
 				f = append(f, v)
 				b = append(b, v)
@@ -306,43 +303,22 @@ func intersectTrees(a, b *CSGNode) *CSGNode {
 	return a
 }
 
-// Union returns the volume in either mesh.
+// Union returns the watertight volume in either mesh.
 func Union(a, b *Mesh) *Mesh {
-	if len(a.Tris) == 0 {
-		return b.Weld(1e-6)
-	}
-	if len(b.Tris) == 0 {
-		return a.Weld(1e-6)
-	}
-	ta := NewCSGNode(polysFromMesh(a, Identity4()))
-	tb := NewCSGNode(polysFromMesh(b, Identity4()))
-	return meshFromPolys(unionTrees(ta, tb).AllPolygons())
+	return booleanOp(a, b, boolUnion)
 }
 
-// Subtract returns a minus b.
+// Subtract returns a minus b as a watertight mesh.
 func Subtract(a, b *Mesh) *Mesh {
-	ta := NewCSGNode(polysFromMesh(a, Identity4()))
-	tb := NewCSGNode(polysFromMesh(b, Identity4()))
-	res := subtractTrees(ta, tb).AllPolygons()
-	out := meshFromPolys(res)
-	if out.Volume() < 1e-9 {
-		return &Mesh{}
-	}
-	return out
+	return booleanOp(a, b, boolSubtract)
 }
 
-// Intersect returns the volume common to both meshes.
+// Intersect returns the watertight volume common to both meshes.
 func Intersect(a, b *Mesh) *Mesh {
-	ta := NewCSGNode(polysFromMesh(a, Identity4()))
-	tb := NewCSGNode(polysFromMesh(b, Identity4()))
-	out := meshFromPolys(intersectTrees(ta, tb).AllPolygons())
-	if out.Volume() < 1e-9 {
-		return &Mesh{}
-	}
-	return out
+	return booleanOp(a, b, boolIntersect)
 }
 
-// BoxMesh builds an axis-aligned box from min to max.
+// BoxMesh builds a watertight axis-aligned box from min to max with B-Rep FaceIDs.
 func BoxMesh(min, max Vec3) *Mesh {
 	x0, y0, z0 := min.X, min.Y, min.Z
 	x1, y1, z1 := max.X, max.Y, max.Z
@@ -350,77 +326,97 @@ func BoxMesh(min, max Vec3) *Mesh {
 		{x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0},
 		{x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1},
 	}
-	m := &Mesh{Verts: p}
-	add := func(a, b, c int) { m.Tris = append(m.Tris, Tri{a, b, c}) }
-	// bottom (-Z), top (+Z), and the four sides, all outward-facing.
-	add(0, 2, 1)
-	add(0, 3, 2)
-	add(4, 5, 6)
-	add(4, 6, 7)
-	add(0, 1, 5)
-	add(0, 5, 4)
-	add(1, 2, 6)
-	add(1, 6, 5)
-	add(2, 3, 7)
-	add(2, 7, 6)
-	add(3, 0, 4)
-	add(3, 4, 7)
+	faces := map[TopoID]FaceSurface{
+		"box:bot":   {ID: "box:bot", Kind: SurfacePlane, Origin: V3((x0+x1)/2, (y0+y1)/2, z0), Normal: V3(0, 0, -1), Planar: true},
+		"box:top":   {ID: "box:top", Kind: SurfacePlane, Origin: V3((x0+x1)/2, (y0+y1)/2, z1), Normal: V3(0, 0, 1), Planar: true},
+		"box:front": {ID: "box:front", Kind: SurfacePlane, Origin: V3((x0+x1)/2, y0, (z0+z1)/2), Normal: V3(0, -1, 0), Planar: true},
+		"box:right": {ID: "box:right", Kind: SurfacePlane, Origin: V3(x1, (y0+y1)/2, (z0+z1)/2), Normal: V3(1, 0, 0), Planar: true},
+		"box:back":  {ID: "box:back", Kind: SurfacePlane, Origin: V3((x0+x1)/2, y1, (z0+z1)/2), Normal: V3(0, 1, 0), Planar: true},
+		"box:left":  {ID: "box:left", Kind: SurfacePlane, Origin: V3(x0, (y0+y1)/2, (z0+z1)/2), Normal: V3(-1, 0, 0), Planar: true},
+	}
+	m := &Mesh{Verts: p, Faces: faces}
+	add := func(a, b, c int, fid TopoID) {
+		m.Tris = append(m.Tris, Tri{a, b, c})
+		m.FaceIDs = append(m.FaceIDs, fid)
+	}
+	add(0, 2, 1, "box:bot")
+	add(0, 3, 2, "box:bot")
+	add(4, 5, 6, "box:top")
+	add(4, 6, 7, "box:top")
+	add(0, 1, 5, "box:front")
+	add(0, 5, 4, "box:front")
+	add(1, 2, 6, "box:right")
+	add(1, 6, 5, "box:right")
+	add(2, 3, 7, "box:back")
+	add(2, 7, 6, "box:back")
+	add(3, 0, 4, "box:left")
+	add(3, 4, 7, "box:left")
 	return m
 }
 
-// CylinderMesh builds a closed cylinder along axis from base to base+dir*len.
+// CylinderMesh builds a watertight closed cylinder along axis from base to base+dir*len.
 func CylinderMesh(base Vec3, dir Vec3, radius, length float64, segments int) *Mesh {
 	if segments < 8 {
 		segments = 24
 	}
 	dir = dir.Unit()
+	if dir.Len() < 0.5 || radius <= 0 || length <= 0 {
+		return &Mesh{}
+	}
 	up := Vec3{0, 1, 0}
 	if math.Abs(dir.Dot(up)) > 0.9 {
 		up = Vec3{1, 0, 0}
 	}
 	u := up.Cross(dir).Unit()
 	v := dir.Cross(u).Unit()
-	m := &Mesh{}
 	top := base.Add(dir.Scale(length))
-	for i := 0; i < segments; i++ {
-		a0 := float64(i) / float64(segments) * 2 * math.Pi
-		a1 := float64(i+1) / float64(segments) * 2 * math.Pi
-		p0 := base.Add(u.Scale(math.Cos(a0) * radius)).Add(v.Scale(math.Sin(a0) * radius))
-		p1 := base.Add(u.Scale(math.Cos(a1) * radius)).Add(v.Scale(math.Sin(a1) * radius))
-		q0 := top.Add(u.Scale(math.Cos(a0) * radius)).Add(v.Scale(math.Sin(a0) * radius))
-		q1 := top.Add(u.Scale(math.Cos(a1) * radius)).Add(v.Scale(math.Sin(a1) * radius))
-		b := len(m.Verts)
-		m.Verts = append(m.Verts, p0, p1, q1, q0)
-		m.Tris = append(m.Tris, Tri{b, b + 1, b + 2}, Tri{b, b + 2, b + 3})
+
+	// Shared vertices: 0..seg-1 bottom ring, seg..2*seg-1 top ring, 2*seg bottom center, 2*seg+1 top center.
+	m := &Mesh{
+		Verts: make([]Vec3, 2*segments+2),
+		Faces: map[TopoID]FaceSurface{
+			"cyl:bot":  {ID: "cyl:bot", Kind: SurfacePlane, Origin: base, Normal: dir.Scale(-1), Planar: true},
+			"cyl:top":  {ID: "cyl:top", Kind: SurfacePlane, Origin: top, Normal: dir, Planar: true},
+			"cyl:side": {ID: "cyl:side", Kind: SurfaceCylinder, Origin: base, Normal: dir, Radius: radius, Planar: false},
+		},
 	}
-	// Use fan caps with centre vertices for a closed surface.
-	cb := len(m.Verts)
-	m.Verts = append(m.Verts, base, top)
+	cb := 2 * segments
+	ct := cb + 1
+	m.Verts[cb] = base
+	m.Verts[ct] = top
+
 	for i := 0; i < segments; i++ {
-		a0 := float64(i) / float64(segments) * 2 * math.Pi
-		a1 := float64(i+1) / float64(segments) * 2 * math.Pi
-		p0 := base.Add(u.Scale(math.Cos(a0) * radius)).Add(v.Scale(math.Sin(a0) * radius))
-		p1 := base.Add(u.Scale(math.Cos(a1) * radius)).Add(v.Scale(math.Sin(a1) * radius))
-		q0 := top.Add(u.Scale(math.Cos(a0) * radius)).Add(v.Scale(math.Sin(a0) * radius))
-		q1 := top.Add(u.Scale(math.Cos(a1) * radius)).Add(v.Scale(math.Sin(a1) * radius))
-		i0, i1 := len(m.Verts), len(m.Verts)+1
-		i2, i3 := len(m.Verts)+2, len(m.Verts)+3
-		m.Verts = append(m.Verts, p0, p1, q0, q1)
+		a := float64(i) / float64(segments) * 2 * math.Pi
+		radial := u.Scale(math.Cos(a) * radius).Add(v.Scale(math.Sin(a) * radius))
+		m.Verts[i] = base.Add(radial)
+		m.Verts[segments+i] = top.Add(radial)
+	}
+	for i := 0; i < segments; i++ {
+		j := (i + 1) % segments
+		b0, b1 := i, j
+		t0, t1 := segments+i, segments+j
+		// Bottom cap (-dir), Top cap (+dir), Side wall (outward).
 		m.Tris = append(m.Tris,
-			Tri{cb, i1, i0},                  // bottom cap
-			Tri{cb + 1, i2, i3},              // top cap
-			Tri{i0, i1, i2}, Tri{i0, i2, i3}, // side
+			Tri{cb, b1, b0},
+			Tri{ct, t0, t1},
+			Tri{b0, b1, t1},
+			Tri{b0, t1, t0},
 		)
+		m.FaceIDs = append(m.FaceIDs, "cyl:bot", "cyl:top", "cyl:side", "cyl:side")
 	}
+	m.Orient()
 	return m
 }
 
-// ConeMesh builds a truncated cone, as a countersink needs.
+// ConeMesh builds a watertight truncated cone (or pointed cone when r0 or r1 is 0).
 func ConeMesh(base Vec3, dir Vec3, r0, r1, length float64, segments int) *Mesh {
 	if segments < 8 {
 		segments = 24
 	}
 	dir = dir.Unit()
+	if dir.Len() < 0.5 || length <= 0 || (r0 <= 0 && r1 <= 0) {
+		return &Mesh{}
+	}
 	up := Vec3{0, 1, 0}
 	if math.Abs(dir.Dot(up)) > 0.9 {
 		up = Vec3{1, 0, 0}
@@ -428,30 +424,70 @@ func ConeMesh(base Vec3, dir Vec3, r0, r1, length float64, segments int) *Mesh {
 	u := up.Cross(dir).Unit()
 	v := dir.Cross(u).Unit()
 	top := base.Add(dir.Scale(length))
-	m := &Mesh{}
-	for i := 0; i < segments; i++ {
-		a0 := float64(i) / float64(segments) * 2 * math.Pi
-		a1 := float64(i+1) / float64(segments) * 2 * math.Pi
-		p0 := base.Add(u.Scale(math.Cos(a0) * r0)).Add(v.Scale(math.Sin(a0) * r0))
-		p1 := base.Add(u.Scale(math.Cos(a1) * r0)).Add(v.Scale(math.Sin(a1) * r0))
-		q0 := top.Add(u.Scale(math.Cos(a0) * r1)).Add(v.Scale(math.Sin(a0) * r1))
-		q1 := top.Add(u.Scale(math.Cos(a1) * r1)).Add(v.Scale(math.Sin(a1) * r1))
-		b := len(m.Verts)
-		m.Verts = append(m.Verts, p0, p1, q0, q1)
-		m.Tris = append(m.Tris, Tri{b, b + 1, b + 3}, Tri{b, b + 3, b + 2})
+
+	m := &Mesh{
+		Faces: map[TopoID]FaceSurface{
+			"cone:side": {ID: "cone:side", Kind: SurfaceCone, Origin: base, Normal: dir, Radius: math.Max(r0, r1), Planar: false},
+		},
 	}
-	cBase, cTop := len(m.Verts), len(m.Verts)+1
-	m.Verts = append(m.Verts, base, top)
-	for i := 0; i < segments; i++ {
-		a0 := float64(i) / float64(segments) * 2 * math.Pi
-		a1 := float64(i+1) / float64(segments) * 2 * math.Pi
-		p0 := base.Add(u.Scale(math.Cos(a0) * r0)).Add(v.Scale(math.Sin(a0) * r0))
-		p1 := base.Add(u.Scale(math.Cos(a1) * r0)).Add(v.Scale(math.Sin(a1) * r0))
-		q0 := top.Add(u.Scale(math.Cos(a0) * r1)).Add(v.Scale(math.Sin(a0) * r1))
-		q1 := top.Add(u.Scale(math.Cos(a1) * r1)).Add(v.Scale(math.Sin(a1) * r1))
-		i0, i1, i2, i3 := len(m.Verts), len(m.Verts)+1, len(m.Verts)+2, len(m.Verts)+3
-		m.Verts = append(m.Verts, p0, p1, q0, q1)
-		m.Tris = append(m.Tris, Tri{cBase, i1, i0}, Tri{cTop, i2, i3})
+	if r0 > 1e-9 && r1 > 1e-9 {
+		m.Verts = make([]Vec3, 2*segments+2)
+		m.Faces["cone:bot"] = FaceSurface{ID: "cone:bot", Kind: SurfacePlane, Origin: base, Normal: dir.Scale(-1), Planar: true}
+		m.Faces["cone:top"] = FaceSurface{ID: "cone:top", Kind: SurfacePlane, Origin: top, Normal: dir, Planar: true}
+		cb, ct := 2*segments, 2*segments+1
+		m.Verts[cb], m.Verts[ct] = base, top
+		for i := 0; i < segments; i++ {
+			a := float64(i) / float64(segments) * 2 * math.Pi
+			c, s := math.Cos(a), math.Sin(a)
+			unit := u.Scale(c).Add(v.Scale(s))
+			m.Verts[i] = base.Add(unit.Scale(r0))
+			m.Verts[segments+i] = top.Add(unit.Scale(r1))
+		}
+		for i := 0; i < segments; i++ {
+			j := (i + 1) % segments
+			b0, b1 := i, j
+			t0, t1 := segments+i, segments+j
+			m.Tris = append(m.Tris,
+				Tri{cb, b1, b0},
+				Tri{ct, t0, t1},
+				Tri{b0, b1, t1},
+				Tri{b0, t1, t0},
+			)
+			m.FaceIDs = append(m.FaceIDs, "cone:bot", "cone:top", "cone:side", "cone:side")
+		}
+	} else {
+		// Pointed cone: one cap and one apex vertex.
+		apex := top
+		ringOrigin := base
+		ringR := r0
+		capID := TopoID("cone:bot")
+		capNorm := dir.Scale(-1)
+		if r0 <= 1e-9 {
+			apex = base
+			ringOrigin = top
+			ringR = r1
+			capID = "cone:top"
+			capNorm = dir
+		}
+		m.Faces[capID] = FaceSurface{ID: capID, Kind: SurfacePlane, Origin: ringOrigin, Normal: capNorm, Planar: true}
+		m.Verts = make([]Vec3, segments+2)
+		cRing, cApex := segments, segments+1
+		m.Verts[cRing], m.Verts[cApex] = ringOrigin, apex
+		for i := 0; i < segments; i++ {
+			a := float64(i) / float64(segments) * 2 * math.Pi
+			unit := u.Scale(math.Cos(a)).Add(v.Scale(math.Sin(a)))
+			m.Verts[i] = ringOrigin.Add(unit.Scale(ringR))
+		}
+		for i := 0; i < segments; i++ {
+			j := (i + 1) % segments
+			if r0 > 1e-9 {
+				m.Tris = append(m.Tris, Tri{cRing, j, i}, Tri{i, j, cApex})
+			} else {
+				m.Tris = append(m.Tris, Tri{cRing, i, j}, Tri{j, i, cApex})
+			}
+			m.FaceIDs = append(m.FaceIDs, capID, "cone:side")
+		}
 	}
+	m.Orient()
 	return m
 }

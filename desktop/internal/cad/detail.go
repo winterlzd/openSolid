@@ -8,8 +8,9 @@ import "math"
 // edge that no longer exists fails the feature instead of rounding the wrong
 // one.
 type EdgeRef struct {
-	A Vec3 `json:"a"`
-	B Vec3 `json:"b"`
+	TopoID TopoID `json:"topoId,omitempty"`
+	A      Vec3   `json:"a"`
+	B      Vec3   `json:"b"`
 }
 
 // Mid returns the edge's midpoint.
