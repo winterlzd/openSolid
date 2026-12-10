@@ -1,6 +1,6 @@
 import type {
   Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
-  RefPlaneView, RefAxisView, FeatureDetail,
+  RefPlaneView, RefAxisView, FeatureDetail, HoleStandardSpec,
 } from "./mygo";
 import { entitiesOf, constraintsOf } from "./doc";
 
@@ -481,7 +481,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       id: "eg-diag",
       label: "诊断",
       items: [
-        { id: "evaluate:check", label: "检查几何体", icon: "check", disabled: true, reason: "几何诊断面板尚未实现" },
+        { id: "evaluate:check", label: "检查几何体", icon: "check", keywords: "check geometry valid open edges" },
       ],
     },
   ],
@@ -2574,6 +2574,55 @@ export interface FeaturePanelHandlers {
   pickSource(slot?: string): void;
   togglePreview?(visible: boolean): void;
   units?: UnitSystem;
+  holeStandards?: HoleStandardSpec[];
+}
+
+const DEFAULT_HOLE_STANDARDS: HoleStandardSpec[] = (() => {
+  const out: HoleStandardSpec[] = [];
+  const iso: [string, number, number, number, number, number, number][] = [
+    ["M2", 0.4, 2.4, 1.6, 4.4, 2.0, 4.4],
+    ["M2.5", 0.45, 2.9, 2.05, 5.4, 2.5, 5.5],
+    ["M3", 0.5, 3.4, 2.5, 6.5, 3.0, 6.6],
+    ["M4", 0.7, 4.5, 3.3, 8.0, 4.0, 8.8],
+    ["M5", 0.8, 5.5, 4.2, 9.5, 5.0, 11.0],
+    ["M6", 1.0, 6.6, 5.0, 11.0, 6.0, 13.2],
+    ["M8", 1.25, 9.0, 6.8, 14.5, 8.0, 17.6],
+    ["M10", 1.5, 11.0, 8.5, 17.5, 10.0, 22.0],
+    ["M12", 1.75, 13.5, 10.2, 20.0, 12.0, 26.4],
+    ["M16", 2.0, 17.5, 14.0, 26.0, 16.0, 33.0],
+    ["M20", 2.5, 22.0, 17.5, 33.0, 20.0, 40.0],
+  ];
+  for (const [size, pitch, clear, tap, cbDia, cbDepth, csDia] of iso) {
+    out.push(
+      { standard: "ISO", size, holeType: "hole", diameter: clear },
+      { standard: "ISO", size, holeType: "counterbore", diameter: clear, counterbore: cbDia, counterboreDepth: cbDepth },
+      { standard: "ISO", size, holeType: "countersink", diameter: clear, countersink: csDia, countersinkAngle: 90 },
+      { standard: "ISO", size, holeType: "tap", diameter: tap, tapDrill: tap, pitch },
+    );
+  }
+  const ansi: [string, number, number, number, number, number][] = [
+    ["#6", 3.66, 2.72, 6.35, 3.5, 7.8],
+    ["#8", 4.50, 3.45, 7.54, 4.2, 9.2],
+    ["#10", 5.10, 3.80, 8.73, 4.8, 10.5],
+    ["1/4\"", 6.76, 5.10, 10.32, 6.4, 13.5],
+    ["5/16\"", 8.33, 6.50, 12.70, 7.9, 16.7],
+    ["3/8\"", 10.08, 7.95, 15.08, 9.5, 19.9],
+    ["1/2\"", 13.50, 10.72, 19.84, 12.7, 26.2],
+  ];
+  for (const [size, clear, tap, cbDia, cbDepth, csDia] of ansi) {
+    out.push(
+      { standard: "ANSI", size, holeType: "hole", diameter: clear },
+      { standard: "ANSI", size, holeType: "counterbore", diameter: clear, counterbore: cbDia, counterboreDepth: cbDepth },
+      { standard: "ANSI", size, holeType: "countersink", diameter: clear, countersink: csDia, countersinkAngle: 82 },
+      { standard: "ANSI", size, holeType: "tap", diameter: tap, tapDrill: tap },
+    );
+  }
+  return out;
+})();
+
+function normalizeHoleLookupType(holeType?: string): string {
+  if (!holeType || holeType === "straight") return "hole";
+  return holeType;
 }
 
 export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: FeatureDraft, handlers: FeaturePanelHandlers) {
@@ -2722,14 +2771,33 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     `));
   } else if (draft.kind === "hole") {
     const holeType = draft.holeType ?? (draft.counterbore > 0 ? "counterbore" : draft.countersink > 0 ? "countersink" : "straight");
+    const normHoleType = normalizeHoleLookupType(holeType);
+    const stdTable = handlers.holeStandards?.length ? handlers.holeStandards : DEFAULT_HOLE_STANDARDS;
+    const holeStd = draft.holeStandard ?? "";
+    const stdSizes = holeStd
+      ? Array.from(new Set(stdTable.filter((s) => s.standard === holeStd && s.holeType === normHoleType).map((s) => s.size)))
+      : [];
+    const holeSize = holeStd && stdSizes.includes(draft.holeSize ?? "") ? (draft.holeSize ?? "") : (stdSizes[0] ?? "");
+    const sizeOptions = stdSizes.map((sz) => `<option value="${escapeHTML(sz)}" ${sz === holeSize ? "selected" : ""}>${escapeHTML(sz)}</option>`).join("");
     body.appendChild(makeGroupBox("f-hole", "异型孔规格", `
       <div class="pm-row"><label>位置草图</label><select id="f-sketch">${sketchOptions || `<option value="">（无草图）</option>`}</select></div>
       <div class="pm-row"><label>孔类型</label>
         <div class="pm-seg">
-          <button type="button" data-hole="straight" class="${holeType === "straight" ? "on" : ""}">直孔</button>
-          <button type="button" data-hole="counterbore" class="${holeType === "counterbore" ? "on" : ""}">柱形沉头</button>
-          <button type="button" data-hole="countersink" class="${holeType === "countersink" ? "on" : ""}">锥形沉头</button>
+          <button type="button" data-hole="hole" class="${normHoleType === "hole" ? "on" : ""}">直孔</button>
+          <button type="button" data-hole="counterbore" class="${normHoleType === "counterbore" ? "on" : ""}">柱沉头</button>
+          <button type="button" data-hole="countersink" class="${normHoleType === "countersink" ? "on" : ""}">锥沉头</button>
+          <button type="button" data-hole="tap" class="${normHoleType === "tap" ? "on" : ""}">螺纹孔</button>
         </div>
+      </div>
+      <div class="pm-row"><label>标准</label>
+        <select id="f-hstd">
+          <option value="" ${holeStd === "" ? "selected" : ""}>自定义</option>
+          <option value="ISO" ${holeStd === "ISO" ? "selected" : ""}>ISO 公制</option>
+          <option value="ANSI" ${holeStd === "ANSI" ? "selected" : ""}>ANSI 英制</option>
+        </select>
+      </div>
+      <div class="pm-row"><label>规格尺寸</label>
+        <select id="f-hsize" ${!holeStd ? "disabled" : ""}>${sizeOptions || `<option value="">（自定义尺寸）</option>`}</select>
       </div>
       <div class="pm-row"><label>孔径</label><input type="number" id="f-dia" value="${toUserUnit(draft.diameter, units)}" step="0.5" min="0.1"/><span class="unit">${u}</span></div>
       <label class="pm-check"><input type="checkbox" id="f-through" ${draft.through ? "checked" : ""}/>完全贯穿</label>
@@ -2935,14 +3003,43 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   body.querySelectorAll<HTMLButtonElement>("[data-mirror]").forEach((b) => {
     b.addEventListener("click", () => handlers.update({ mirrorPlane: b.dataset.mirror as "Front" | "Top" | "Right" }));
   });
+  const applyHoleSpec = (standard: string, size: string, holeTypeRaw: string): Partial<FeatureDraft> => {
+    const ht = normalizeHoleLookupType(holeTypeRaw);
+    const stdTable = handlers.holeStandards?.length ? handlers.holeStandards : DEFAULT_HOLE_STANDARDS;
+    if (!standard) {
+      const patch: Partial<FeatureDraft> = { holeStandard: "", holeSize: "", holeType: ht };
+      if (ht === "hole" || ht === "tap") { patch.counterbore = 0; patch.counterboreDepth = 0; patch.countersink = 0; }
+      else if (ht === "counterbore") { patch.counterbore = Math.max(draft.counterbore, draft.diameter * 1.6); patch.counterboreDepth = Math.max(draft.counterboreDepth, 4); patch.countersink = 0; }
+      else if (ht === "countersink") { patch.countersink = Math.max(draft.countersink, draft.diameter * 1.8); patch.counterbore = 0; patch.counterboreDepth = 0; }
+      return patch;
+    }
+    const candidates = stdTable.filter((s) => s.standard === standard && s.holeType === ht);
+    const spec = candidates.find((s) => s.size === size) ?? candidates[0];
+    if (!spec) return { holeStandard: standard, holeSize: size, holeType: ht };
+    return {
+      holeStandard: spec.standard,
+      holeSize: spec.size,
+      holeType: spec.holeType,
+      diameter: spec.diameter,
+      counterbore: spec.counterbore ?? 0,
+      counterboreDepth: spec.counterboreDepth ?? 0,
+      countersink: spec.countersink ?? 0,
+      countersinkAngle: spec.countersinkAngle ?? draft.countersinkAngle,
+    };
+  };
+
+  body.querySelector<HTMLSelectElement>("#f-hstd")?.addEventListener("change", (e) => {
+    const std = (e.target as HTMLSelectElement).value;
+    handlers.update(applyHoleSpec(std, draft.holeSize ?? "", draft.holeType ?? "hole"));
+  });
+  body.querySelector<HTMLSelectElement>("#f-hsize")?.addEventListener("change", (e) => {
+    const sz = (e.target as HTMLSelectElement).value;
+    handlers.update(applyHoleSpec(draft.holeStandard ?? "ISO", sz, draft.holeType ?? "hole"));
+  });
   body.querySelectorAll<HTMLButtonElement>("[data-hole]").forEach((b) => {
     b.addEventListener("click", () => {
-      const ht = b.dataset.hole as FeatureDraft["holeType"];
-      const patch: Partial<FeatureDraft> = { holeType: ht };
-      if (ht === "straight") { patch.counterbore = 0; patch.countersink = 0; }
-      else if (ht === "counterbore") { patch.counterbore = Math.max(draft.counterbore, draft.diameter * 1.6); patch.counterboreDepth = Math.max(draft.counterboreDepth, 4); patch.countersink = 0; }
-      else if (ht === "countersink") { patch.countersink = Math.max(draft.countersink, draft.diameter * 1.8); patch.counterbore = 0; }
-      handlers.update(patch);
+      const ht = b.dataset.hole ?? "hole";
+      handlers.update(applyHoleSpec(draft.holeStandard ?? "", draft.holeSize ?? "", ht));
     });
   });
 }
@@ -3059,6 +3156,42 @@ export function renderMassPanel(host: HTMLElement, res: MassResultUI, units: Uni
         <span>体积</span><span>${res.volume.toFixed(2)} mm³</span>
         <span>表面积</span><span>${res.area.toFixed(2)} mm²</span>
         ${com ? `<span>重心 X</span><span>${toUserUnit(com.x, units)} ${u}</span><span>重心 Y</span><span>${toUserUnit(com.y, units)} ${u}</span><span>重心 Z</span><span>${toUserUnit(com.z, units)} ${u}</span>` : ""}
+      </div>
+    </div>`;
+  host.appendChild(wrap);
+  wrap.querySelector("#pm-cancel")!.addEventListener("click", onClose);
+}
+
+export interface CheckGeometryResultUI {
+  valid: boolean;
+  bodyCount: number;
+  triangleCount: number;
+  openEdges: number;
+  invertedBodies: number;
+  minVolume: number;
+  summary: string;
+}
+
+export function renderCheckGeometryPanel(host: HTMLElement, res: CheckGeometryResultUI, onClose: () => void) {
+  host.replaceChildren();
+  const wrap = document.createElement("div");
+  wrap.className = "property";
+  wrap.innerHTML = `
+    <div class="pm-head">
+      <div class="pm-title-row">
+        <strong>${icon("check")} 检查几何体</strong>
+        <div class="pm-actions"><button type="button" class="iconbtn cancel" id="pm-cancel" title="关闭 (Esc)">✕</button></div>
+      </div>
+    </div>
+    <div class="pm-body">
+      <div class="pm-msg-box ${res.valid ? "info" : ""}"><strong>${escapeHTML(res.summary || (res.valid ? "几何体完整无误" : "检测到拓扑问题"))}</strong></div>
+      <div class="pm-dims">
+        <span>检查结果</span><span style="color:${res.valid ? "var(--ok)" : "var(--warn)"};font-weight:600">${res.valid ? "通过 (有效闭合)" : "存在异常"}</span>
+        <span>实体数量</span><span>${res.bodyCount}</span>
+        <span>三角面片</span><span>${res.triangleCount}</span>
+        <span>开放边界边</span><span>${res.openEdges}</span>
+        <span>反转实体</span><span>${res.invertedBodies}</span>
+        <span>最小体积</span><span>${res.minVolume.toFixed(2)} mm³</span>
       </div>
     </div>`;
   host.appendChild(wrap);
