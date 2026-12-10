@@ -3,6 +3,7 @@ package cad
 import (
 	"archive/zip"
 	"bytes"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -411,5 +412,182 @@ func TestK2ThroughHoleCoplanarWatertightAndSmoothWall(t *testing.T) {
 	}
 	if circleGroups != 2 {
 		t.Fatalf("expected 2 circular rim edge groups (top + bottom), got %d across %d total edge groups", circleGroups, len(tess.EdgeGroups))
+	}
+}
+
+func TestK2SlotConstraintRankAndDragAndDimensions(t *testing.T) {
+	id := 0
+	gen := func(p string) string {
+		id++
+		return fmt.Sprintf("%s%d", p, id)
+	}
+	assertFullRankUnder := func(name string, ents []*Entity, cons []*Constraint, wantDOF int) {
+		t.Helper()
+		sk := &Sketch{ID: "sk_" + name, Plane: PlaneXY(), Entities: ents, Constraints: cons}
+		sol := newSolver(sk)
+		sol.fixedVars()
+		sol.captureBranches()
+		active := sol.activeIndices()
+		rHard, _ := sol.residuals(false)
+		jac := sol.jacobian(active, rHard, false)
+		rank, _, _ := pivotedQRRowSpace(jac, 1e-6)
+		if rank != len(rHard) {
+			t.Fatalf("%s: Jacobian rank=%d != eqCount=%d (has %d redundant rows)", name, rank, len(rHard), len(rHard)-rank)
+		}
+		res := Solve(sk, SolveOptions{})
+		if !res.Solved || res.Status != "under" || res.DOF != wantDOF || len(res.Redundant) != 0 || len(res.Conflicting) != 0 {
+			t.Fatalf("%s: unexpected solve result: %+v", name, res)
+		}
+		if regs, err := sk.Contours(); err != nil || len(regs) != 1 {
+			t.Fatalf("%s: expected 1 closed contour, got %d err=%v", name, len(regs), err)
+		}
+	}
+
+	// 1. StraightSlot, CenterSlot, and ArcSlot must all be full-rank and under-defined.
+	eS, cS := BuildStraightSlot(gen, V2(0, 0), V2(30, 0), 10, false)
+	assertFullRankUnder("StraightSlot", eS, cS, 5)
+
+	eC, cC := BuildCenterSlot(gen, V2(10, 5), V2(25, 5), 8, false)
+	assertFullRankUnder("CenterSlot", eC, cC, 5)
+
+	eA, cA := BuildArcSlot(gen, V2(0, 0), V2(20, 0), V2(0, 20), 6, false, false)
+	assertFullRankUnder("ArcSlot", eA, cA, 13)
+
+	// 2. Origin-anchored StraightSlot (matches service.go AddSlotEx) stays under-defined,
+	// drags cleanly without arc blowup, and reaches fully-defined with Length + Width + Horizontal.
+	eD, cD := BuildStraightSlot(gen, V2(0, 0), V2(30, 0), 10, false)
+	l1, arcB, l2, arcA, cl := eD[0], eD[1], eD[2], eD[3], eD[4]
+	cD = append(cD, &Constraint{ID: gen("k"), Kind: Fixed, A: PointRef{cl.ID, 0}, Driving: true})
+	sk := &Sketch{ID: "sk_drag", Plane: PlaneXY(), Entities: eD, Constraints: cD}
+	resInit := Solve(sk, SolveOptions{})
+	if !resInit.Solved || resInit.Status != "under" || resInit.DOF != 3 || len(resInit.Redundant) != 0 || len(resInit.Conflicting) != 0 {
+		t.Fatalf("origin-fixed straight slot: %+v", resInit)
+	}
+	dragRef := PointRef{Entity: cl.ID, Point: 1}
+	resDrag := Solve(sk, SolveOptions{Drag: &dragRef, Target: V2(42, 12)})
+	if !resDrag.Solved || resDrag.Status != "under" || len(resDrag.Redundant) != 0 || len(resDrag.Conflicting) != 0 {
+		t.Fatalf("dragged straight slot failed: %+v", resDrag)
+	}
+	if cl.Pts[1].Dist(V2(42, 12)) > 0.5 {
+		t.Fatalf("dragged centerline endpoint landed at %v, want ~(42,12)", cl.Pts[1])
+	}
+	if math.Abs(arcA.RadiusAt()-5.0) > 0.5 || math.Abs(arcB.RadiusAt()-5.0) > 0.5 {
+		t.Fatalf("slot arc radius blew up after drag: rA=%.3f rB=%.3f", arcA.RadiusAt(), arcB.RadiusAt())
+	}
+
+	// Add length, width, and horizontal constraints -> fully defined cleanly!
+	sk.Constraints = append(sk.Constraints,
+		&Constraint{ID: gen("d"), Kind: Distance, A: PointRef{cl.ID, 0}, B: PointRef{cl.ID, 1}, Value: 40, Driving: true},
+		&Constraint{ID: gen("d"), Kind: Distance, Refs: []string{l1.ID, l2.ID}, Value: 14, Driving: true},
+		&Constraint{ID: gen("k"), Kind: Horizontal, Refs: []string{cl.ID}, Driving: true},
+	)
+	resFull := Solve(sk, SolveOptions{})
+	if !resFull.Solved || resFull.Status != "fully" || resFull.DOF != 0 || len(resFull.Redundant) != 0 || len(resFull.Conflicting) != 0 {
+		t.Fatalf("dimensioned straight slot should be fully defined cleanly: %+v", resFull)
+	}
+	if gotL := cl.Pts[0].Dist(cl.Pts[1]); math.Abs(gotL-40) > 1e-4 {
+		t.Fatalf("slot centerline length = %.4f, want 40", gotL)
+	}
+	if math.Abs(arcA.RadiusAt()-7) > 1e-4 || math.Abs(arcB.RadiusAt()-7) > 1e-4 {
+		t.Fatalf("slot arc radii = %.4f, %.4f, want 7", arcA.RadiusAt(), arcB.RadiusAt())
+	}
+
+	// 3. Drag ArcSlot cap center cleanly.
+	skArc := &Sketch{ID: "sk_arc_drag", Plane: PlaneXY(), Entities: eA, Constraints: cA}
+	arcDragRef := PointRef{Entity: eA[1].ID, Point: 0} // capEnd center
+	resArcDrag := Solve(skArc, SolveOptions{Drag: &arcDragRef, Target: V2(14, 14)})
+	if !resArcDrag.Solved || len(resArcDrag.Conflicting) != 0 || len(resArcDrag.Redundant) != 0 {
+		t.Fatalf("arc slot drag failed: %+v", resArcDrag)
+	}
+	if regs, err := skArc.Contours(); err != nil || len(regs) != 1 {
+		t.Fatalf("arc slot post-drag contours = %d err=%v", len(regs), err)
+	}
+}
+
+func TestK2SweepAndLoftSmoothWallsAndCheckGeometry(t *testing.T) {
+	// 1. Straight cylindrical sweep (R=6 along Z=0..40) must be watertight and smooth (0 longitudinal facet edges).
+	prof := &Sketch{
+		ID: "p1", Plane: PlaneXY(),
+		Entities: []*Entity{{ID: "c1", Kind: EntityCircle, Pts: []Vec2{V2(0, 0)}, Radius: 6}},
+	}
+	path := &Sketch{
+		ID: "path1", Plane: PlaneXZ(),
+		Entities: []*Entity{{ID: "l1", Kind: EntityLine, Pts: []Vec2{V2(0, 0), V2(40, 0)}}},
+	}
+	sw, err := SweepSketchEx(prof, path, SweepOptions{FeatureID: "sw1"})
+	if err != nil {
+		t.Fatalf("SweepSketchEx failed: %v", err)
+	}
+	wantVol := math.Pi * 36 * 40
+	chk := CheckGeometry([]*Mesh{sw})
+	if !chk.Valid || chk.BodyCount != 1 || chk.OpenEdges != 0 || chk.InvertedBodies != 0 {
+		t.Fatalf("CheckGeometry(sweep) = %+v", chk)
+	}
+	if math.Abs(sw.Volume()-wantVol)/wantVol > 0.02 {
+		t.Fatalf("sweep volume = %.2f, want ~%.2f", sw.Volume(), wantVol)
+	}
+	tessSw := sw.BuildTessellation("sw1")
+	var vertStripes int
+	for i := 0; i+5 < len(tessSw.Edges); i += 6 {
+		x0, y0, z0 := float64(tessSw.Edges[i]), float64(tessSw.Edges[i+1]), float64(tessSw.Edges[i+2])
+		x1, y1, z1 := float64(tessSw.Edges[i+3]), float64(tessSw.Edges[i+4]), float64(tessSw.Edges[i+5])
+		if math.Hypot(x0, y0) < 6.5 && math.Hypot(x1, y1) < 6.5 && math.Abs(z0-z1) > 0.5 {
+			vertStripes++
+		}
+	}
+	if vertStripes != 0 {
+		t.Fatalf("sweep cylindrical barrel emitted %d longitudinal facet stripes, want 0", vertStripes)
+	}
+	var swCircles int
+	for _, eg := range tessSw.EdgeGroups {
+		if eg.CurveKind == "circle" {
+			swCircles++
+		}
+	}
+	if swCircles != 2 || len(tessSw.EdgeGroups) != 2 {
+		t.Fatalf("sweep circle edge groups = %d / total %d, want 2/2", swCircles, len(tessSw.EdgeGroups))
+	}
+
+	// 2. Smooth Loft (3 circular profiles R=12 -> R=16 -> R=8 at Z=0,15,30) must have 0 longitudinal facet seams!
+	l0 := &Sketch{ID: "l0", Plane: Plane{Origin: V3(0, 0, 0), XDir: V3(1, 0, 0), YDir: V3(0, 1, 0)}, Entities: []*Entity{{ID: "lc0", Kind: EntityCircle, Pts: []Vec2{V2(0, 0)}, Radius: 12}}}
+	l1 := &Sketch{ID: "l1", Plane: Plane{Origin: V3(0, 0, 15), XDir: V3(1, 0, 0), YDir: V3(0, 1, 0)}, Entities: []*Entity{{ID: "lc1", Kind: EntityCircle, Pts: []Vec2{V2(0, 0)}, Radius: 16}}}
+	l2 := &Sketch{ID: "l2", Plane: Plane{Origin: V3(0, 0, 30), XDir: V3(1, 0, 0), YDir: V3(0, 1, 0)}, Entities: []*Entity{{ID: "lc2", Kind: EntityCircle, Pts: []Vec2{V2(0, 0)}, Radius: 8}}}
+	lf, err := LoftSketchesEx([]*Sketch{l0, l1, l2}, LoftOptions{FeatureID: "lf1"})
+	if err != nil {
+		t.Fatalf("LoftSketchesEx failed: %v", err)
+	}
+	if chkLf := CheckGeometry([]*Mesh{lf}); !chkLf.Valid {
+		t.Fatalf("CheckGeometry(loft) = %+v", chkLf)
+	}
+	tessLf := lf.BuildTessellation("lf1")
+	if len(tessLf.EdgeGroups) != 2 {
+		t.Fatalf("3-circle loft should have only 2 rim edge groups (top + bottom), got %d (%d edge segs)", len(tessLf.EdgeGroups), len(tessLf.Edges)/6)
+	}
+
+	// 3. Revolve circle into smooth torus must have 0 sharp edge groups and pass CheckGeometry!
+	torusSk := &Sketch{
+		ID: "tor", Plane: PlaneXY(),
+		Entities: []*Entity{{ID: "tc", Kind: EntityCircle, Pts: []Vec2{V2(15, 0)}, Radius: 5}},
+	}
+	torus, err := RevolveSketchTagged(torusSk, RevolveOptions{Axis: "y", AngleDeg: 360}, "rev_torus")
+	if err != nil {
+		t.Fatalf("revolve torus failed: %v", err)
+	}
+	if chkTor := CheckGeometry([]*Mesh{torus}); !chkTor.Valid {
+		t.Fatalf("CheckGeometry(torus) = %+v", chkTor)
+	}
+	tessTor := torus.BuildTessellation("rev_torus")
+	if len(tessTor.EdgeGroups) != 0 {
+		t.Fatalf("smooth revolved torus should have 0 sharp edge groups, got %d", len(tessTor.EdgeGroups))
+	}
+
+	// 4. CheckGeometry handles empty and non-watertight meshes cleanly.
+	if emptyChk := CheckGeometry(nil); emptyChk.Valid || emptyChk.BodyCount != 0 {
+		t.Fatalf("CheckGeometry(nil) = %+v", emptyChk)
+	}
+	broken := BoxMesh(V3(0, 0, 0), V3(10, 10, 10))
+	broken.Tris = broken.Tris[:len(broken.Tris)-1]
+	if badChk := CheckGeometry([]*Mesh{broken}); badChk.Valid || badChk.OpenEdges == 0 {
+		t.Fatalf("CheckGeometry(open mesh) should fail with OpenEdges > 0: %+v", badChk)
 	}
 }

@@ -176,23 +176,41 @@ type varKey struct {
 }
 
 type solver struct {
-	s      *Sketch
-	keys   []varKey
-	index  map[varKey]int
-	n      int
-	frozen map[varKey]bool
-	signs  map[string]float64 // initial signed branch choices to prevent flips
-	drag   *PointRef
-	target Vec2
-	wDrag  float64
+	s            *Sketch
+	keys         []varKey
+	index        map[varKey]int
+	n            int
+	frozen       map[varKey]bool
+	signs        map[string]float64 // initial signed branch choices to prevent flips
+	lineArcJoint map[string]int     // "lineID|arcID" -> shared arc endpoint index (1 or 2)
+	drag         *PointRef
+	target       Vec2
+	wDrag        float64
 }
 
 func newSolver(s *Sketch) *solver {
 	sol := &solver{
-		s:      s,
-		index:  make(map[varKey]int),
-		frozen: make(map[varKey]bool),
-		signs:  make(map[string]float64),
+		s:            s,
+		index:        make(map[varKey]int),
+		frozen:       make(map[varKey]bool),
+		signs:        make(map[string]float64),
+		lineArcJoint: make(map[string]int),
+	}
+	// Cache endpoint-coincident line-arc joints so Tangent uses full-rank radial dot product
+	// instead of dist(center, line) - |center - pt|, whose derivative vanishes at tangency.
+	for _, c := range s.Constraints {
+		if c.Kind != Coincident || c.A.Entity == "" || c.B.Entity == "" {
+			continue
+		}
+		ea, eb := s.Entity(c.A.Entity), s.Entity(c.B.Entity)
+		if ea == nil || eb == nil {
+			continue
+		}
+		if !isCurveCircle(ea) && eb.Kind == EntityArc && (c.B.Point == 1 || c.B.Point == 2) {
+			sol.lineArcJoint[ea.ID+"|"+eb.ID] = c.B.Point
+		} else if !isCurveCircle(eb) && ea.Kind == EntityArc && (c.A.Point == 1 || c.A.Point == 2) {
+			sol.lineArcJoint[eb.ID+"|"+ea.ID] = c.A.Point
+		}
 	}
 	n := 0
 	addKey := func(k varKey, dim int) {
@@ -495,6 +513,13 @@ func (sol *solver) residuals(includeDrag bool) ([]float64, []residualSpan) {
 			}
 			a, b := lineE.Pts[0], lineE.Pts[1]
 			dir := b.Sub(a).Unit()
+			if circE.Kind == EntityArc && len(circE.Pts) >= 3 {
+				if ai := sol.lineArcJoint[lineE.ID+"|"+circE.ID]; ai == 1 || ai == 2 {
+					rad := circE.Pts[0].Sub(circE.Pts[ai]).Unit()
+					emit(c.ID, dir.Dot(rad))
+					continue
+				}
+			}
 			sgn := sol.signs[c.ID+":tan"]
 			if sgn == 0 {
 				sgn = 1

@@ -114,6 +114,8 @@ func BuildStraightSlot(newID func(string) string, a, b Vec2, width float64, cons
 	cl := &Entity{ID: newID("e"), Kind: EntityCenterline, Pts: []Vec2{a, b}, Construction: true}
 
 	ents := []*Entity{l1, arcB, l2, arcA, cl}
+	// Note: EqualRadius(arcA, arcB) is omitted because Parallel(l1, l2) + all 4 tangents
+	// already force both semicircular arcs to share the same radius (19 eqs on 24 vars = 5 DOF).
 	cons := []*Constraint{
 		{ID: newID("k"), Kind: Coincident, A: PointRef{l1.ID, 1}, B: PointRef{arcB.ID, 2}, Driving: true},
 		{ID: newID("k"), Kind: Coincident, A: PointRef{arcB.ID, 1}, B: PointRef{l2.ID, 0}, Driving: true},
@@ -126,7 +128,6 @@ func BuildStraightSlot(newID func(string) string, a, b Vec2, width float64, cons
 		{ID: newID("k"), Kind: Tangent, Refs: []string{l1.ID, arcA.ID}, Driving: true},
 		{ID: newID("k"), Kind: Tangent, Refs: []string{l2.ID, arcA.ID}, Driving: true},
 		{ID: newID("k"), Kind: Parallel, Refs: []string{l1.ID, l2.ID}, Driving: true},
-		{ID: newID("k"), Kind: EqualRadius, Refs: []string{arcA.ID, arcB.ID}, Driving: true},
 	}
 	return ents, cons
 }
@@ -160,10 +161,14 @@ func BuildArcSlot(newID func(string) string, center, startPt, endPt Vec2, width 
 	spine := &Entity{ID: newID("e"), Kind: EntityArc, Pts: []Vec2{center, startPt, endOnArc}, CW: cw, Construction: true}
 
 	ents := []*Entity{outerArc, capEnd, innerArc, capStart, spine}
+	// 4 corner coincidences + concentricity already fix each cap's radius to (R_out - R_in)/2 to first order.
 	cons := []*Constraint{
 		{ID: newID("k"), Kind: Concentric, Refs: []string{outerArc.ID, innerArc.ID}, Driving: true},
 		{ID: newID("k"), Kind: Concentric, Refs: []string{outerArc.ID, spine.ID}, Driving: true},
-		{ID: newID("k"), Kind: EqualRadius, Refs: []string{capStart.ID, capEnd.ID}, Driving: true},
+		{ID: newID("k"), Kind: Coincident, A: PointRef{outerArc.ID, 1}, B: PointRef{capStart.ID, 2}, Driving: true},
+		{ID: newID("k"), Kind: Coincident, A: PointRef{capStart.ID, 1}, B: PointRef{innerArc.ID, 2}, Driving: true},
+		{ID: newID("k"), Kind: Coincident, A: PointRef{innerArc.ID, 1}, B: PointRef{capEnd.ID, 2}, Driving: true},
+		{ID: newID("k"), Kind: Coincident, A: PointRef{capEnd.ID, 1}, B: PointRef{outerArc.ID, 2}, Driving: true},
 	}
 	return ents, cons
 }
