@@ -613,3 +613,54 @@ func TestOriginAnchorAndPointFixedConstraints(t *testing.T) {
 		t.Fatalf("expected anchored horizontal line dof=1 under, got status=%s dof=%d (%s)", lsnap.Sketch.Status, lsnap.Sketch.Dof, lsnap.Sketch.Message)
 	}
 }
+
+func TestCheckGeometryAndQuietPreviewFeatureAndTopoID(t *testing.T) {
+	s := newSolid()
+	sk, err := s.BeginSketch("Front")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddEntity(EntityInput{Kind: "circle", Pts: []cad.Vec2{{X: 0, Y: 0}}, Radius: 15}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinishSketch(); err != nil {
+		t.Fatal(err)
+	}
+	ex, err := s.AddFeature(FeatureInput{Kind: "extrude", SketchID: sk.Sketch.ID, Op: "boss", Depth: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chk := s.CheckGeometry()
+	if !chk.Valid || chk.BodyCount != 1 || chk.OpenEdges != 0 || chk.InvertedBodies != 0 || chk.MinVolume <= 0 {
+		t.Fatalf("expected valid CheckGeometryResult, got %+v", chk)
+	}
+
+	// Incomplete preview returns quiet HTTP-200 FeaturePreview (err == nil) with error text.
+	prev, err := s.PreviewFeature(FeatureInput{Kind: "fillet", Radius: 2})
+	if err != nil {
+		t.Fatalf("PreviewFeature should return nil error for incomplete selection, got %v", err)
+	}
+	if prev.Error == "" || len(prev.Bodies) != 0 {
+		t.Fatalf("expected empty preview with Error text, got %+v", prev)
+	}
+
+	// Curved EdgeGroup TopoID passes through to Fillet cleanly.
+	var rimEdge *cad.EdgeRef
+	for _, eg := range ex.Bodies[0].EdgeGroups {
+		if eg.TopoID != "" {
+			rimEdge = &cad.EdgeRef{TopoID: cad.TopoID(eg.TopoID), A: eg.A, B: eg.B}
+			break
+		}
+	}
+	if rimEdge == nil {
+		t.Fatalf("expected non-empty TopoID in EdgeGroups")
+	}
+	fil, err := s.AddFeature(FeatureInput{Kind: "fillet", Radius: 2, Edges: []cad.EdgeRef{*rimEdge}})
+	if err != nil || fil.Features[len(fil.Features)-1].Error != "" {
+		t.Fatalf("curved TopoID fillet failed: err=%v feat=%+v", err, fil.Features)
+	}
+	chk2 := s.CheckGeometry()
+	if !chk2.Valid || chk2.OpenEdges != 0 {
+		t.Fatalf("expected watertight body after curved rim fillet, got %+v", chk2)
+	}
+}

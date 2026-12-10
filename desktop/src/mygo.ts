@@ -17,6 +17,17 @@ export interface BodyView {
   triangles: number;
 }
 
+/** CheckGeometryResult reports solid B-Rep/mesh health across built bodies. */
+export interface CheckGeometryResult {
+  valid: boolean;
+  bodyCount: number;
+  triangleCount: number;
+  openEdges: number;
+  invertedBodies: number;
+  minVolume: number;
+  summary: string;
+}
+
 /**
  * Constraint relates points and entities. Driving constraints carry a value
  * that the solver must satisfy; driven ("reference") dimensions only measure.
@@ -528,6 +539,8 @@ export const Solid = {
    * made during the current EditSketch session.
    */
   cancelSketch: bind<[], Snapshot>("Solid.CancelSketch", () => []),
+  /** CheckGeometry validates watertightness, orientation, and volumes across built bodies. */
+  checkGeometry: bind<[], CheckGeometryResult>("Solid.CheckGeometry", () => []),
   /** CircularSketchPattern duplicates sketch entities around center. */
   circularSketchPattern: bind<[string[], Vec2, number, number], Snapshot>("Solid.CircularSketchPattern", (entityIDs: string[], center: Vec2, count: number, angleDeg: number) => [entityIDs, center, count, angleDeg]),
   /**

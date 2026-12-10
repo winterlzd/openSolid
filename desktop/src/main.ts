@@ -3,6 +3,7 @@ import {
   Solid,
   events,
   type BodyView,
+  type CheckGeometryResult,
   type DimensionInput,
   type EdgeRef,
   type FaceRef,
@@ -73,6 +74,7 @@ import {
   type ContextAction,
   type ContextMenuItem,
   type FeatureDraft,
+  type FeaturePanelHandlers,
   type ManagerTab,
   type MassResultUI,
   type MeasureResultUI,
@@ -132,7 +134,7 @@ let vpSelection: SelectionItem[] = [];
 let selectedFace: PickResult | null = null;
 let selectedEdges: EdgeRef[] = [];
 
-type EvalPanelMode = null | "pickPlane" | "measure" | "mass" | "section" | "refPlane";
+type EvalPanelMode = null | "pickPlane" | "measure" | "mass" | "section" | "refPlane" | "check";
 let evalPanel: EvalPanelMode = null;
 
 let draft: FeatureDraft | null = null;
@@ -151,6 +153,7 @@ let refPlaneDraft = { base: "Front", baseFace: undefined as FaceRef | undefined,
 let measureItems: { label: string; ref: MeasureRef }[] = [];
 let measureResult: MeasureResultUI | null = null;
 let massResult: MassResultUI | null = null;
+let checkResult: CheckGeometryResult | null = null;
 let holeStandardsCache: HoleStandardSpec[] | null = null;
 
 let cursorWorld: { x: number; y: number; z: number } | null = null;
@@ -173,6 +176,7 @@ const ENABLED_COMMANDS = new Set<string>([
   "sketch:chamfer",
   "sketch:construction",
   "evaluate:section",
+  "evaluate:check",
 ]);
 
 // Serialized sketch drag queue
@@ -748,7 +752,7 @@ async function handleViewportConvertPick(ev: CanvasEvent) {
   if (!hit || hit.kind === "none") return;
   const edges: EdgeRef[] = [];
   const faces: FaceRef[] = [];
-  if (hit.kind === "edge" && hit.edgeRef) edges.push(hit.edgeRef);
+  if (hit.kind === "edge" && hit.edgeRef) edges.push(edgeRefWithTopo(hit.edgeRef, hit.topoId));
   else if (hit.kind === "face" && hit.faceRef) faces.push({ ...hit.faceRef, topoId: hit.topoId });
   else return;
   try {
@@ -760,15 +764,20 @@ async function handleViewportConvertPick(ev: CanvasEvent) {
 
 // ---- Part Selection & PropertyManager Slot Routing ------------------------
 
+function edgeRefWithTopo(edge: EdgeRef, topoId?: string): EdgeRef {
+  return { ...edge, topoId: edge.topoId ?? topoId };
+}
+
 function pickToSelectionItem(hit: ViewportPick): SelectionItem | null {
   if (!hit || hit.kind === "none" || hit.kind === "handle") return null;
   if (hit.kind === "edge") {
+    const edgeRef = hit.edgeRef ? edgeRefWithTopo(hit.edgeRef, hit.topoId) : undefined;
     return {
       kind: "edge",
       id: hit.id,
       bodyId: hit.bodyId,
-      topoId: hit.topoId,
-      edgeRef: hit.edgeRef,
+      topoId: hit.topoId ?? edgeRef?.topoId,
+      edgeRef,
       label: "实体边线",
     };
   }
@@ -841,7 +850,9 @@ function applyViewportSelection(items: SelectionItem[], syncViewport: boolean) {
   if (syncViewport) {
     vp.setSelection(items);
   }
-  selectedEdges = items.filter((i) => i.kind === "edge" && i.edgeRef).map((i) => i.edgeRef!);
+  selectedEdges = items
+    .filter((i) => i.kind === "edge" && i.edgeRef)
+    .map((i) => edgeRefWithTopo(i.edgeRef!, i.topoId));
 
   const firstFace = items.find((i) => i.kind === "face");
   if (firstFace?.faceRef && firstFace.normal && firstFace.point) {
@@ -905,7 +916,9 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
 
   if (!draft) return;
   if (draft.kind === "fillet" || draft.kind === "chamfer") {
-    const edges = items.filter((i) => i.kind === "edge" && i.edgeRef).map((i) => i.edgeRef!);
+    const edges = items
+      .filter((i) => i.kind === "edge" && i.edgeRef)
+      .map((i) => edgeRefWithTopo(i.edgeRef!, i.topoId));
     if (edges.length > 0 || items.length === 0) {
       draft = { ...draft, edges };
       schedulePreview();
@@ -1629,6 +1642,40 @@ function renderProps() {
     return;
   }
 
+  if (evalPanel === "check" && checkResult) {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    const close = () => {
+      evalPanel = null;
+      managerTab = snap?.sketch ? "props" : "tree";
+      render();
+    };
+    panel.replaceChildren();
+    const wrap = document.createElement("div");
+    wrap.className = "property";
+    wrap.innerHTML = `
+      <div class="pm-head">
+        <div class="pm-title-row">
+          <strong>检查几何体</strong>
+          <div class="pm-actions"><button type="button" class="iconbtn cancel" id="pm-cancel" title="关闭">✕</button></div>
+        </div>
+      </div>
+      <div class="pm-body">
+        <div class="pm-msg-box ${checkResult.valid ? "info" : ""}"><strong>${escapeHTML(checkResult.summary)}</strong></div>
+        <div class="pm-dims">
+          <span>状态</span><span>${checkResult.valid ? "有效" : "异常"}</span>
+          <span>实体数</span><span>${checkResult.bodyCount}</span>
+          <span>三角面数</span><span>${checkResult.triangleCount}</span>
+          <span>开边数</span><span>${checkResult.openEdges}</span>
+          <span>反向实体</span><span>${checkResult.invertedBodies}</span>
+          <span>最小体积</span><span>${checkResult.minVolume.toFixed(2)} mm³</span>
+        </div>
+      </div>`;
+    panel.appendChild(wrap);
+    wrap.querySelector("#pm-cancel")!.addEventListener("click", close);
+    return;
+  }
+
   if (evalPanel === "section") {
     managerTab = "props";
     renderManagerTabsOnly();
@@ -1703,8 +1750,16 @@ function renderProps() {
   if (draft) {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderFeaturePanel(panel, snap, draft, {
+    if (draft.kind === "hole" && holeStandardsCache === null) {
+      holeStandardsCache = [];
+      void Solid.holeStandards().then((stds) => {
+        holeStandardsCache = stds;
+        if (draft?.kind === "hole") renderProps();
+      }).catch(() => {});
+    }
+    const handlers: FeaturePanelHandlers & { holeStandards?: HoleStandardSpec[] } = {
       units,
+      holeStandards: holeStandardsCache ?? [],
       update(patch) {
         draft = { ...draft!, ...patch };
         syncSelectionFilterToDraft(draft);
@@ -1727,7 +1782,8 @@ function renderProps() {
         if (!visible) vp.clearGhostPreview();
         else schedulePreview();
       },
-    });
+    };
+    renderFeaturePanel(panel, snap, draft, handlers);
     return;
   }
 
@@ -2105,12 +2161,16 @@ async function runLivePreview() {
   try {
     const prev = await Solid.previewFeature(draftToFeatureInput(current));
     if (seq !== previewReqSeq || !draft) return;
-    const op = prev.op === "cut" ? "cut" : prev.op === "detail" ? "detail" : "boss";
-    vp.setGhostPreview({
-      op,
-      bodies: prev.bodies.map((b) => ({ positions: b.positions, normals: b.normals, edges: b.edges })),
-      handle: buildHandleForDraft(current),
-    });
+    if (prev.bodies.length === 0 && prev.error) {
+      vp.clearGhostPreview();
+    } else {
+      const op = prev.op === "cut" ? "cut" : prev.op === "detail" ? "detail" : "boss";
+      vp.setGhostPreview({
+        op,
+        bodies: prev.bodies.map((b) => ({ positions: b.positions, normals: b.normals, edges: b.edges })),
+        handle: buildHandleForDraft(current),
+      });
+    }
     const pmHost = document.querySelector<HTMLElement>("#panel-props");
     if (pmHost) showError(pmHost, prev.error ?? "");
   } catch (err) {
@@ -2125,6 +2185,13 @@ export async function openEditFeature(featureId: string) {
   if (!snap) return;
   try {
     const params = await Solid.getFeature(featureId);
+    if (params.kind === "hole" && !holeStandardsCache) {
+      try {
+        holeStandardsCache = await Solid.holeStandards();
+      } catch {
+        holeStandardsCache = [];
+      }
+    }
     editFeatureId = featureId;
     evalPanel = null;
     vpSelection = [];
@@ -2226,12 +2293,13 @@ async function createRefAxisFromSelection() {
   const planes = vpSelection.filter((i) => i.kind === "plane" && i.planeKey);
   try {
     if (edge?.edgeRef) {
+      const er = edgeRefWithTopo(edge.edgeRef, edge.topoId);
       const d = {
-        x: edge.edgeRef.b.x - edge.edgeRef.a.x,
-        y: edge.edgeRef.b.y - edge.edgeRef.a.y,
-        z: edge.edgeRef.b.z - edge.edgeRef.a.z,
+        x: er.b.x - er.a.x,
+        y: er.b.y - er.a.y,
+        z: er.b.z - er.a.z,
       };
-      apply(await Solid.addRefAxis({ name: "", kind: "edge", origin: edge.edgeRef.a, dir: d, a: edge.edgeRef.a, b: edge.edgeRef.b }));
+      apply(await Solid.addRefAxis({ name: "", kind: "edge", origin: er.a, dir: d, a: er.a, b: er.b }));
       return;
     }
     if (verts.length >= 2) {
@@ -2259,7 +2327,7 @@ async function createRefAxisFromSelection() {
 // ---- Measure & Mass Evaluation --------------------------------------------
 
 function selectionItemToMeasureRef(it: SelectionItem): MeasureRef | null {
-  if (it.kind === "edge" && it.edgeRef) return { kind: "edge", id: it.id, edge: it.edgeRef };
+  if (it.kind === "edge" && it.edgeRef) return { kind: "edge", id: it.id, edge: edgeRefWithTopo(it.edgeRef, it.topoId) };
   if (it.kind === "face" && it.faceRef) return { kind: "face", id: it.id, face: { ...it.faceRef, topoId: it.topoId } };
   if (it.kind === "vertex" && it.point) return { kind: "point", id: it.id, point: it.point };
   if (it.kind === "plane" && it.normal && it.point) {
@@ -2606,7 +2674,9 @@ async function runCommand(id: string) {
           showToast("请先开始或编辑草图", true);
           return;
         }
-        const edges = vpSelection.filter((s) => s.kind === "edge" && s.edgeRef).map((s) => s.edgeRef!);
+        const edges = vpSelection
+          .filter((s) => s.kind === "edge" && s.edgeRef)
+          .map((s) => edgeRefWithTopo(s.edgeRef!, s.topoId));
         const faces = vpSelection.filter((s) => s.kind === "face" && s.faceRef).map((s) => ({ ...s.faceRef!, topoId: s.topoId }));
         if (edges.length > 0 || faces.length > 0) {
           apply(await Solid.convertEntities(edges, faces));
@@ -2704,6 +2774,16 @@ async function runCommand(id: string) {
         draft = null;
         managerTab = "props";
         render();
+        break;
+      }
+
+      case "evaluate:check": {
+        checkResult = await Solid.checkGeometry();
+        evalPanel = "check";
+        draft = null;
+        managerTab = "props";
+        render();
+        showToast(checkResult.summary, !checkResult.valid);
         break;
       }
 
@@ -2868,7 +2948,7 @@ function openBodyFeaturePM(rawKind: string) {
   if (kind === "combine") {
     draft.combineOp = "add";
   }
-  vpSelection = [];
+  vpSelection = vpSelection.filter((s) => s.kind === "edge" || s.kind === "face");
   selectedTreeKeys = [];
   selectedTreePrimary = "";
   hideContextToolbar();
