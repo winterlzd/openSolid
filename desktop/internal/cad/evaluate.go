@@ -343,3 +343,49 @@ func closestPointsSegments(p1, q1, p2, q2 Vec3) (Vec3, Vec3) {
 	}
 	return p1.Add(d1.Scale(s)), p2.Add(d2.Scale(t))
 }
+
+// CheckGeometryResult summarizes watertightness, orientation, and volume validity across bodies.
+type CheckGeometryResult struct {
+	Valid          bool    `json:"valid"`
+	BodyCount      int     `json:"bodyCount"`
+	TriangleCount  int     `json:"triangleCount"`
+	OpenEdges      int     `json:"openEdges"`
+	InvertedBodies int     `json:"invertedBodies"`
+	MinVolume      float64 `json:"minVolume"`
+	Summary        string  `json:"summary"`
+}
+
+// CheckGeometry audits every body for watertight closedness, outward orientation, and positive volume.
+func CheckGeometry(bodies []*Mesh) CheckGeometryResult {
+	var out CheckGeometryResult
+	hasBody := false
+	for _, b := range bodies {
+		if b == nil {
+			continue
+		}
+		out.BodyCount++
+		d := b.Diagnose()
+		out.TriangleCount += d.Triangles
+		out.OpenEdges += d.OpenEdges
+		if d.Inverted {
+			out.InvertedBodies++
+		}
+		if !hasBody || d.Volume < out.MinVolume {
+			out.MinVolume = d.Volume
+			hasBody = true
+		}
+	}
+	if out.BodyCount == 0 {
+		out.Summary = "没有可检查的实体"
+		return out
+	}
+	out.Valid = out.TriangleCount > 0 && out.OpenEdges == 0 && out.InvertedBodies == 0 && out.MinVolume > 1e-6
+	if out.Valid {
+		out.Summary = fmt.Sprintf("检查通过：%d 个实体，%d 个三角面，0 开放边，最小体积 %.3f mm³",
+			out.BodyCount, out.TriangleCount, out.MinVolume)
+	} else {
+		out.Summary = fmt.Sprintf("检查异常：%d 个实体，%d 开放边，%d 法线翻转，最小体积 %.3f mm³",
+			out.BodyCount, out.OpenEdges, out.InvertedBodies, out.MinVolume)
+	}
+	return out
+}

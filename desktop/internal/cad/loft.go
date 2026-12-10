@@ -277,24 +277,87 @@ func SweepSketchEx(profile, path *Sketch, opts SweepOptions) (*Mesh, error) {
 	if closed {
 		segCount = n
 	}
+	pathGroups := groupSmoothVec3Segments(segTan[:segCount], closed)
+	straightPath := func(pg []int) bool {
+		if len(pg) <= 1 {
+			return true
+		}
+		d0 := segTan[pg[0]]
+		for _, pi := range pg[1:] {
+			if d0.Dot(segTan[pi]) < 1-1e-6 {
+				return false
+			}
+		}
+		return true
+	}
 
 	for ri, reg := range regions {
 		loops := append([][]Vec2{reg.Outer}, reg.Holes...)
 		for li, loop := range loops {
-			for k := range loop {
-				kj := (k + 1) % len(loop)
-				wallID := makeFaceID(opts.FeatureID, fmt.Sprintf("sw:%d:%d:%d", ri, li, k))
-				m.Faces[wallID] = FaceSurface{ID: wallID, FeatureID: opts.FeatureID, Kind: SurfaceGeneral}
-				for i := 0; i < segCount; i++ {
-					inext := (i + 1) % n
-					p0 := sweepPoint(world[i], frames[i], loop[k].Scale(guideScale[i]))
-					p1 := sweepPoint(world[i], frames[i], loop[kj].Scale(guideScale[i]))
-					q1 := sweepPoint(world[inext], frames[inext], loop[kj].Scale(guideScale[inext]))
-					q0 := sweepPoint(world[inext], frames[inext], loop[k].Scale(guideScale[inext]))
-					base := len(m.Verts)
-					m.Verts = append(m.Verts, p0, p1, q1, q0)
-					m.Tris = append(m.Tris, Tri{base, base + 1, base + 2}, Tri{base, base + 2, base + 3})
-					m.FaceIDs = append(m.FaceIDs, wallID, wallID)
+			segGroups := groupSmoothLoopSegments(loop)
+			for gi, segIdxs := range segGroups {
+				for pi, pathIdxs := range pathGroups {
+					wallID := makeFaceID(opts.FeatureID, fmt.Sprintf("sw:%d:%d:%d:%d", ri, li, gi, pi))
+					isStraight := straightPath(pathIdxs) && math.Abs(opts.TwistDeg) < 1e-6
+					constScale := true
+					if len(pathIdxs) > 0 {
+						s0 := guideScale[pathIdxs[0]]
+						for _, idx := range pathIdxs {
+							nextIdx := (idx + 1) % n
+							if math.Abs(guideScale[idx]-s0) > 1e-6 || math.Abs(guideScale[nextIdx]-s0) > 1e-6 {
+								constScale = false
+								break
+							}
+						}
+					}
+					switch {
+					case len(segIdxs) == 1 && isStraight && constScale:
+						k0 := segIdxs[0]
+						kj0 := (k0 + 1) % len(loop)
+						pIdx := pathIdxs[0]
+						pNext := (pIdx + 1) % n
+						pA0 := sweepPoint(world[pIdx], frames[pIdx], loop[k0].Scale(guideScale[pIdx]))
+						pB0 := sweepPoint(world[pIdx], frames[pIdx], loop[kj0].Scale(guideScale[pIdx]))
+						pA1 := sweepPoint(world[pNext], frames[pNext], loop[k0].Scale(guideScale[pNext]))
+						sn := pB0.Sub(pA0).Cross(pA1.Sub(pA0)).Unit()
+						m.Faces[wallID] = FaceSurface{
+							ID: wallID, FeatureID: opts.FeatureID, Kind: SurfacePlane,
+							Origin: pA0, Normal: sn, Planar: true,
+						}
+					case len(segIdxs) >= 4 && isStraight && constScale:
+						fs := FaceSurface{ID: wallID, FeatureID: opts.FeatureID, Kind: SurfaceGeneral}
+						pIdx := pathIdxs[0]
+						if c2, rad, ok := fitCircularArcGroup(loop, segIdxs); ok {
+							s0 := guideScale[pIdx]
+							fs = FaceSurface{
+								ID:        wallID,
+								FeatureID: opts.FeatureID,
+								Kind:      SurfaceCylinder,
+								Origin:    sweepPoint(world[pIdx], frames[pIdx], c2.Scale(s0)),
+								Normal:    segTan[pIdx],
+								Radius:    rad * s0,
+								Planar:    false,
+							}
+						}
+						m.Faces[wallID] = fs
+					default:
+						m.Faces[wallID] = FaceSurface{ID: wallID, FeatureID: opts.FeatureID, Kind: SurfaceGeneral}
+					}
+
+					for _, i := range pathIdxs {
+						inext := (i + 1) % n
+						for _, k := range segIdxs {
+							kj := (k + 1) % len(loop)
+							p0 := sweepPoint(world[i], frames[i], loop[k].Scale(guideScale[i]))
+							p1 := sweepPoint(world[i], frames[i], loop[kj].Scale(guideScale[i]))
+							q1 := sweepPoint(world[inext], frames[inext], loop[kj].Scale(guideScale[inext]))
+							q0 := sweepPoint(world[inext], frames[inext], loop[k].Scale(guideScale[inext]))
+							base := len(m.Verts)
+							m.Verts = append(m.Verts, p0, p1, q1, q0)
+							m.Tris = append(m.Tris, Tri{base, base + 1, base + 2}, Tri{base, base + 2, base + 3})
+							m.FaceIDs = append(m.FaceIDs, wallID, wallID)
+						}
+					}
 				}
 			}
 		}
@@ -522,17 +585,86 @@ func LoftSketchesEx(profiles []*Sketch, opts LoftOptions) (*Mesh, error) {
 		if closed {
 			count = len(rings)
 		}
-		for i := 0; i < count; i++ {
-			r0 := rings[i]
-			r1 := rings[(i+1)%len(rings)]
-			for k := range r0 {
-				kj := (k + 1) % len(r0)
-				fid := makeFaceID(opts.FeatureID, fmt.Sprintf("%s:%d:%d", prefix, i, k))
+		if count <= 0 || len(rings[0]) < 3 {
+			return
+		}
+		mLen := len(rings[0])
+		cosSmooth := math.Cos(22.0 * math.Pi / 180.0)
+		// Group circumferential ring edges separated by sharp creases (>=22° in any ring).
+		sharpVert := make([]bool, mLen)
+		for _, r := range rings {
+			if len(r) != mLen {
+				continue
+			}
+			for v := 0; v < mLen; v++ {
+				vp := (v - 1 + mLen) % mLen
+				vn := (v + 1) % mLen
+				d0 := r[v].Sub(r[vp])
+				d1 := r[vn].Sub(r[v])
+				if d0.Len() > 1e-7 && d1.Len() > 1e-7 {
+					if d0.Unit().Dot(d1.Unit()) <= cosSmooth {
+						sharpVert[v] = true
+					}
+				}
+			}
+		}
+		var circGroups [][]int
+		curCirc := []int{0}
+		for k := 1; k < mLen; k++ {
+			if sharpVert[k] {
+				circGroups = append(circGroups, curCirc)
+				curCirc = []int{k}
+			} else {
+				curCirc = append(curCirc, k)
+			}
+		}
+		circGroups = append(circGroups, curCirc)
+		if len(circGroups) > 1 && !sharpVert[0] {
+			circGroups[0] = append(circGroups[len(circGroups)-1], circGroups[0]...)
+			circGroups = circGroups[:len(circGroups)-1]
+		}
+
+		// Group longitudinal ring bands unless adjacent bands crease >=22°.
+		var longGroups [][]int
+		curLong := []int{0}
+		for i := 1; i < count; i++ {
+			sharpBand := false
+			rp := rings[i-1]
+			rc := rings[i]
+			rn := rings[(i+1)%len(rings)]
+			for k := 0; k < mLen; k++ {
+				kj := (k + 1) % mLen
+				e0 := rp[kj].Sub(rp[k]).Cross(rc[k].Sub(rp[k]))
+				e1 := rc[kj].Sub(rc[k]).Cross(rn[k].Sub(rc[k]))
+				if e0.Len() > 1e-9 && e1.Len() > 1e-9 && e0.Unit().Dot(e1.Unit()) <= cosSmooth {
+					sharpBand = true
+					break
+				}
+			}
+			if sharpBand {
+				longGroups = append(longGroups, curLong)
+				curLong = []int{i}
+			} else {
+				curLong = append(curLong, i)
+			}
+		}
+		longGroups = append(longGroups, curLong)
+
+		for li, longIdxs := range longGroups {
+			for gi, circIdxs := range circGroups {
+				fid := makeFaceID(opts.FeatureID, fmt.Sprintf("%s:%d:%d", prefix, gi, li))
 				m.Faces[fid] = FaceSurface{ID: fid, FeatureID: opts.FeatureID, Kind: SurfaceGeneral}
-				base := len(m.Verts)
-				m.Verts = append(m.Verts, r0[k], r0[kj], r1[kj], r1[k])
-				m.Tris = append(m.Tris, Tri{base, base + 1, base + 2}, Tri{base, base + 2, base + 3})
-				m.FaceIDs = append(m.FaceIDs, fid, fid)
+				for _, i := range longIdxs {
+					r0 := rings[i]
+					r1 := rings[(i+1)%len(rings)]
+					for _, k := range circIdxs {
+						kj := (k + 1) % mLen
+						base := len(m.Verts)
+						m.Verts = append(m.Verts, r0[k], r0[kj], r1[kj], r1[k])
+						m.Tris = append(m.Tris, Tri{base, base + 1, base + 2}, Tri{base, base + 2, base + 3})
+						m.FaceIDs = append(m.FaceIDs, fid, fid)
+					}
+				}
 			}
 		}
 	}
@@ -694,4 +826,29 @@ func resampleLoop(loop []Vec2, count int) []Vec2 {
 		out[i] = a.Add(b.Sub(a).Scale(frac))
 	}
 	return out
+}
+
+// groupSmoothVec3Segments partitions sequential unit tangent vectors into contiguous smooth runs.
+func groupSmoothVec3Segments(dirs []Vec3, closed bool) [][]int {
+	n := len(dirs)
+	if n == 0 {
+		return nil
+	}
+	cosSmooth := math.Cos(22.0 * math.Pi / 180.0)
+	var groups [][]int
+	cur := []int{0}
+	for i := 1; i < n; i++ {
+		if dirs[i-1].Dot(dirs[i]) > cosSmooth {
+			cur = append(cur, i)
+		} else {
+			groups = append(groups, cur)
+			cur = []int{i}
+		}
+	}
+	groups = append(groups, cur)
+	if closed && len(groups) > 1 && dirs[n-1].Dot(dirs[0]) > cosSmooth {
+		groups[0] = append(groups[len(groups)-1], groups[0]...)
+		groups = groups[:len(groups)-1]
+	}
+	return groups
 }

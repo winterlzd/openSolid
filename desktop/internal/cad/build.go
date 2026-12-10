@@ -246,31 +246,15 @@ func classifySideGroup(loop []Vec2, segIdxs []int, at func(Vec2, float64) Vec3, 
 		}
 	}
 	// Check if all vertices of the smooth group lie on a circle -> SurfaceCylinder!
-	if len(segIdxs) >= 4 {
-		iMid := segIdxs[len(segIdxs)/3]
-		iEnd := segIdxs[(2*len(segIdxs))/3]
-		a, b, c := loop[i0], loop[iMid], loop[(iEnd+1)%len(loop)]
-		if c3, _, rad, ok := circleFrom3Points(V3(a.X, a.Y, 0), V3(b.X, b.Y, 0), V3(c.X, c.Y, 0)); ok {
-			c2 := V2(c3.X, c3.Y)
-			tol := math.Max(1e-2, rad*1e-2)
-			isCirc := true
-			for _, idx := range segIdxs {
-				if math.Abs(loop[idx].Dist(c2)-rad) > tol {
-					isCirc = false
-					break
-				}
-			}
-			if isCirc {
-				return FaceSurface{
-					ID:        sideID,
-					FeatureID: featureID,
-					Kind:      SurfaceCylinder,
-					Origin:    at(c2, z0),
-					Normal:    n,
-					Radius:    rad,
-					Planar:    false,
-				}
-			}
+	if c2, rad, ok := fitCircularArcGroup(loop, segIdxs); ok {
+		return FaceSurface{
+			ID:        sideID,
+			FeatureID: featureID,
+			Kind:      SurfaceCylinder,
+			Origin:    at(c2, z0),
+			Normal:    n,
+			Radius:    rad,
+			Planar:    false,
 		}
 	}
 	return FaceSurface{
@@ -281,6 +265,28 @@ func classifySideGroup(loop []Vec2, segIdxs []int, at func(Vec2, float64) Vec3, 
 		Normal:    n,
 		Planar:    false,
 	}
+}
+
+func fitCircularArcGroup(loop []Vec2, segIdxs []int) (Vec2, float64, bool) {
+	if len(segIdxs) < 4 || len(loop) < 4 {
+		return Vec2{}, 0, false
+	}
+	i0 := segIdxs[0]
+	iMid := segIdxs[len(segIdxs)/3]
+	iEnd := segIdxs[(2*len(segIdxs))/3]
+	a, b, c := loop[i0], loop[iMid], loop[(iEnd+1)%len(loop)]
+	c3, _, rad, ok := circleFrom3Points(V3(a.X, a.Y, 0), V3(b.X, b.Y, 0), V3(c.X, c.Y, 0))
+	if !ok {
+		return Vec2{}, 0, false
+	}
+	c2 := V2(c3.X, c3.Y)
+	tol := math.Max(1e-2, rad*1e-2)
+	for _, idx := range segIdxs {
+		if math.Abs(loop[idx].Dist(c2)-rad) > tol {
+			return Vec2{}, 0, false
+		}
+	}
+	return c2, rad, true
 }
 
 func buildThinExtrudeRegions(s *Sketch, th, th2 float64, thinType string) ([]LoopSet, error) {
@@ -557,16 +563,23 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 	for ri, reg := range regions {
 		loops := append([][]Vec2{reg.Outer}, reg.Holes...)
 		for li, loop := range loops {
-			for i := range loop {
-				j := (i + 1) % len(loop)
-				a, b := loop[i], loop[j]
-				_, ra := place(a, 0)
-				_, rb := place(b, 0)
-				if math.Abs(ra) < 1e-6 && math.Abs(rb) < 1e-6 {
-					continue // Segment lies directly along the rotation axis.
+			segGroups := groupSmoothLoopSegments(loop)
+			for gi, segIdxs := range segGroups {
+				// Filter out zero-radius axis segments cleanly.
+				var activeIdxs []int
+				for _, i := range segIdxs {
+					j := (i + 1) % len(loop)
+					_, ra := place(loop[i], 0)
+					_, rb := place(loop[j], 0)
+					if math.Abs(ra) >= 1e-6 || math.Abs(rb) >= 1e-6 {
+						activeIdxs = append(activeIdxs, i)
+					}
 				}
-				wallID := makeFaceID(featureID, fmt.Sprintf("rev:%d:%d:%d", ri, li, i))
-				m.Faces[wallID] = FaceSurface{
+				if len(activeIdxs) == 0 {
+					continue
+				}
+				wallID := makeFaceID(featureID, fmt.Sprintf("rev:%d:%d:%d", ri, li, gi))
+				fs := FaceSurface{
 					ID:        wallID,
 					FeatureID: featureID,
 					Kind:      SurfaceGeneral,
@@ -574,37 +587,65 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 					Normal:    axWorldDir,
 					Planar:    false,
 				}
-				for k := 0; k < segs; k++ {
-					t0 := theta(k)
-					t1 := theta(k + 1)
-					if full && k+1 == segs {
-						t1 = theta(0)
+				if len(activeIdxs) == 1 {
+					i := activeIdxs[0]
+					a, b := loop[i], loop[(i+1)%len(loop)]
+					alongA := a.Sub(axOrigin).Dot(axDir)
+					alongB := b.Sub(axOrigin).Dot(axDir)
+					ra := math.Abs(a.Sub(axOrigin).Dot(axPerp))
+					rb := math.Abs(b.Sub(axOrigin).Dot(axPerp))
+					switch {
+					case math.Abs(rb-ra) < 1e-6 && math.Abs(alongB-alongA) > 1e-6:
+						fs.Kind = SurfaceCylinder
+						fs.Origin = axWorldOrigin.Add(axWorldDir.Scale(alongA))
+						fs.Radius = ra
+					case math.Abs(alongB-alongA) < 1e-6 && math.Abs(rb-ra) > 1e-6:
+						fs.Kind = SurfacePlane
+						fs.Planar = true
+						pMid, _ := place(a.Add(b).Scale(0.5), 0)
+						fs.Origin = pMid
+					default:
+						fs.Kind = SurfaceCone
 					}
-					pa0, _ := place(a, t0)
-					pa1, _ := place(a, t1)
-					pb0, _ := place(b, t0)
-					pb1, _ := place(b, t1)
-					if math.Abs(ra) < 1e-6 {
-						// Collapsed pole at a: single triangle instead of degenerate quad.
+				}
+				m.Faces[wallID] = fs
+				for _, i := range activeIdxs {
+					j := (i + 1) % len(loop)
+					a, b := loop[i], loop[j]
+					_, ra := place(a, 0)
+					_, rb := place(b, 0)
+					for k := 0; k < segs; k++ {
+						t0 := theta(k)
+						t1 := theta(k + 1)
+						if full && k+1 == segs {
+							t1 = theta(0)
+						}
+						pa0, _ := place(a, t0)
+						pa1, _ := place(a, t1)
+						pb0, _ := place(b, t0)
+						pb1, _ := place(b, t1)
+						if math.Abs(ra) < 1e-6 {
+							// Collapsed pole at a: single triangle instead of degenerate quad.
+							base := len(m.Verts)
+							m.Verts = append(m.Verts, pa0, pb1, pb0)
+							m.Tris = append(m.Tris, Tri{base, base + 1, base + 2})
+							m.FaceIDs = append(m.FaceIDs, wallID)
+							continue
+						}
+						if math.Abs(rb) < 1e-6 {
+							base := len(m.Verts)
+							m.Verts = append(m.Verts, pa0, pa1, pb0)
+							m.Tris = append(m.Tris, Tri{base, base + 1, base + 2})
+							m.FaceIDs = append(m.FaceIDs, wallID)
+							continue
+						}
 						base := len(m.Verts)
-						m.Verts = append(m.Verts, pa0, pb1, pb0)
-						m.Tris = append(m.Tris, Tri{base, base + 1, base + 2})
-						m.FaceIDs = append(m.FaceIDs, wallID)
-						continue
+						m.Verts = append(m.Verts, pa0, pa1, pb1, pb0)
+						m.Tris = append(m.Tris,
+							Tri{base, base + 1, base + 2},
+							Tri{base, base + 2, base + 3})
+						m.FaceIDs = append(m.FaceIDs, wallID, wallID)
 					}
-					if math.Abs(rb) < 1e-6 {
-						base := len(m.Verts)
-						m.Verts = append(m.Verts, pa0, pa1, pb0)
-						m.Tris = append(m.Tris, Tri{base, base + 1, base + 2})
-						m.FaceIDs = append(m.FaceIDs, wallID)
-						continue
-					}
-					base := len(m.Verts)
-					m.Verts = append(m.Verts, pa0, pa1, pb1, pb0)
-					m.Tris = append(m.Tris,
-						Tri{base, base + 1, base + 2},
-						Tri{base, base + 2, base + 3})
-					m.FaceIDs = append(m.FaceIDs, wallID, wallID)
 				}
 			}
 		}
@@ -638,6 +679,25 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 	}
 	out := m.Weld(1e-6)
 	out.Orient()
+	// Sync oriented outward normals onto planar revolve walls.
+	seenNorm := make(map[TopoID]bool)
+	for ti, t := range out.Tris {
+		if ti >= len(out.FaceIDs) {
+			break
+		}
+		fid := out.FaceIDs[ti]
+		if seenNorm[fid] {
+			continue
+		}
+		if fs, ok := out.Faces[fid]; ok && fs.Planar {
+			n := out.Verts[t[1]].Sub(out.Verts[t[0]]).Cross(out.Verts[t[2]].Sub(out.Verts[t[0]])).Unit()
+			if n.Len() > 0.5 {
+				fs.Normal = n
+				out.Faces[fid] = fs
+				seenNorm[fid] = true
+			}
+		}
+	}
 	if out.Volume() < 1e-9 {
 		return nil, fmt.Errorf("旋转轮廓无法生成有效实体（轮廓可能穿过旋转轴）")
 	}
