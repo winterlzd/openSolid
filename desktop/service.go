@@ -267,6 +267,17 @@ type FeaturePreview struct {
 	Warnings []string   `json:"warnings,omitempty"`
 }
 
+// CheckGeometryResult reports solid B-Rep/mesh health across built bodies.
+type CheckGeometryResult struct {
+	Valid          bool    `json:"valid"`
+	BodyCount      int     `json:"bodyCount"`
+	TriangleCount  int     `json:"triangleCount"`
+	OpenEdges      int     `json:"openEdges"`
+	InvertedBodies int     `json:"invertedBodies"`
+	MinVolume      float64 `json:"minVolume"`
+	Summary        string  `json:"summary"`
+}
+
 // MeasureRef identifies a picked item for Evaluate -> Measure.
 type MeasureRef struct {
 	Kind   string      `json:"kind"`
@@ -2179,7 +2190,12 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 	f, err := s.featureFromInput(previewID, in)
 	if err != nil {
 		s.mu.Unlock()
-		return FeaturePreview{Error: err.Error()}, err
+		return FeaturePreview{
+			Bodies:   []BodyView{},
+			Op:       in.Op,
+			Error:    err.Error(),
+			Warnings: []string{},
+		}, nil
 	}
 	f.Name = "预览"
 	res, err := s.doc.PreviewFeature(f)
@@ -2189,7 +2205,12 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 		if res != nil {
 			warn = res.Warnings
 		}
-		return FeaturePreview{Op: f.Op, Error: err.Error(), Warnings: warn}, err
+		return FeaturePreview{
+			Bodies:   []BodyView{},
+			Op:       f.Op,
+			Error:    err.Error(),
+			Warnings: nonNilStrings(warn),
+		}, nil
 	}
 	var bodies []BodyView
 	switch f.Kind {
@@ -2202,11 +2223,14 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 	default:
 		bodies = tessellationsToBodyViews(res.BodyTess)
 	}
+	if bodies == nil {
+		bodies = []BodyView{}
+	}
 	return FeaturePreview{
 		Bodies:   bodies,
 		Op:       f.Op,
 		Error:    res.Error,
-		Warnings: res.Warnings,
+		Warnings: nonNilStrings(res.Warnings),
 	}, nil
 }
 
@@ -2788,6 +2812,46 @@ func (s *Solid) resolvePlaneNamed(name string) cad.Plane {
 // HoleStandards returns the kernel's ISO and ANSI Hole Wizard fastener tables.
 func (s *Solid) HoleStandards() []cad.HoleStandardSpec {
 	return cad.HoleStandards()
+}
+
+// CheckGeometry validates watertightness, orientation, and volumes across built bodies.
+func (s *Solid) CheckGeometry() CheckGeometryResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.build == nil || len(s.build.Bodies) == 0 {
+		return CheckGeometryResult{
+			Valid:   false,
+			Summary: "没有实体可检查",
+		}
+	}
+	res := CheckGeometryResult{
+		BodyCount: len(s.build.Bodies),
+	}
+	first := true
+	var totalVol float64
+	for _, b := range s.build.Bodies {
+		if b == nil {
+			continue
+		}
+		d := b.Diagnose()
+		res.TriangleCount += d.Triangles
+		res.OpenEdges += d.OpenEdges
+		if d.Inverted {
+			res.InvertedBodies++
+		}
+		totalVol += d.Volume
+		if first || d.Volume < res.MinVolume {
+			res.MinVolume = d.Volume
+			first = false
+		}
+	}
+	res.Valid = res.BodyCount > 0 && res.OpenEdges == 0 && res.InvertedBodies == 0 && res.MinVolume > 1e-6
+	if res.Valid {
+		res.Summary = fmt.Sprintf("检查通过：%d 个实体有效 · %d 个三角面 · 0 条开边 · 体积 %.2f mm³", res.BodyCount, res.TriangleCount, totalVol)
+	} else {
+		res.Summary = fmt.Sprintf("几何存在问题：%d 条开边 · %d 个反向实体 · 最小体积 %.2f mm³", res.OpenEdges, res.InvertedBodies, res.MinVolume)
+	}
+	return res
 }
 
 // SectionView slices all current bodies against the specified plane and returns
