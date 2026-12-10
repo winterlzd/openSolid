@@ -1,122 +1,128 @@
-# openSolid 跨平台桌面版（Go + mygo）
+# openSolid Desktop
 
-这是 openSolid 的跨平台实现：内核用纯 Go 重写，界面用 mygo 的 webview 承载，
-在 Windows（WebView2）、macOS（WKWebView）和 Linux（WebKitGTK）上运行同一份代码。
-原来的 SwiftUI + Metal + OCCT 版本仍保留在仓库根目录，作为 macOS 原生实现与交互基准。
+跨平台（macOS / Windows / Linux）原生桌面参数化 CAD 原型，使用 **Go + mygo (`v0.11.0`)** 作为原生窗口、菜单、文件对话框与 IPC 服务层，**TypeScript (`^7`) + Three.js (`^0.180.0`)** 构建工作区、草图交互与 3D 视口，并由自研 Go 混合几何内核 (`internal/cad`) 提供建模、约束求解、评估与多格式导出。
 
-```
+> 仓库根目录保留原有的 macOS SwiftUI + Metal + OCCT 7.9.3 原生应用；`desktop/` 为独立的 Go + TypeScript + Three.js 跨平台桌面客户端（当前版本 `0.6.0`）。
+
+## 目录结构
+
+```text
 desktop/
-├── main.go                应用入口、原生菜单、文件关联、窗口
-├── service.go             绑定给前端的服务层：文档、撤销栈、快照（IPCs）
-├── internal/cad/          建模内核（无 cgo，可交叉编译）
-│   ├── vec.go             向量、平面、矩阵
-│   ├── mesh.go            三角网格、体积/面积、边线提取、二进制 STL
-│   ├── triangulate.go     带孔轮廓的桥接 + 耳切三角化
-│   ├── csg.go             BSP 布尔（交/并/差）、圆柱与圆锥
-│   ├── sketch.go          草图实体、轮廓采样、闭合环装配、内外环嵌套
-│   ├── constraints.go     约束残差、Levenberg–Marquardt 求解器、自由度分析
-│   ├── build.go           拉伸（含拔模角）、旋转
-│   ├── shell.go           平面识别、抽壳（半空间求交）、镜像、缩放
-│   ├── loft.go            扫描与放样
-│   └── document.go        版本化文档、有序特征历史、重建、JSON
-├── src/                   前端（TypeScript + Three.js）
-│   ├── viewport.ts        3D 视口、相机、拾取、高亮、显示样式、标签
-│   ├── sketch.ts          草图工具状态机、吸附、拖动求解、尺寸测量
-│   ├── ui.ts              命令页签、特征树、属性管理器、状态栏、输入弹窗
-│   ├── main.ts            工作区控制器：命令分发、快捷键、刷新
-│   └── mygo.ts            `mygo generate` 生成的类型化 IPC 客户端
-└── mygo.config.ts         打包名称、版本、前端目录、输出目录
+├── main.go                  # mygo 窗口启动、原生菜单、Dirty 状态与快捷键绑定
+├── service.go               # Solid Go RPC 服务、撤销/重做栈、文件与对话框操作
+├── service_test.go          # Go 服务层单测
+├── e2e_bridge_test.go       # TestE2EServe HTTP/RPC 桥接（供无头浏览器端到端验证）
+├── go.mod / go.sum          # Go 模块依赖（含 mygo v0.11.0）
+├── package.json             # 前端依赖与脚本（vite ^8, three ^0.180.0, typescript ^7）
+├── mygo.config.ts           # mygo 构建与原生应用配置
+├── vite.config.ts           # Vite 构建配置
+├── tsconfig.json            # TypeScript 配置
+├── index.html               # 桌面端页面入口
+├── resources/               # 应用图标等资源
+├── internal/cad/            # Go 几何内核、特征、约束求解与导出
+│   ├── vec.go               # 向量与几何基础数学
+│   ├── mesh.go              # 网格数据结构与拓扑辅助
+│   ├── triangulate.go       # 多边形 / 带孔轮廓三角剖分
+│   ├── csg.go               # 基础 CSG 与网格布尔辅助
+│   ├── boolean.go           # 水密协同细化（co-refinement）布尔运算
+│   ├── topo.go              # TopoID 持久拓扑标识与面/边分组（FaceGroup / EdgeGroup）
+│   ├── refgeom.go           # 参考基准面（RefPlane）与参考轴（RefAxis）构建及 TopoID 解析
+│   ├── sketch.go            # 草图轮廓、实体解析与法向/支撑坐标
+│   ├── sketch_ops.go        # 草图修剪（PowerTrim）、延伸、等距、转换、镜像、阵列、圆角/倒角
+│   ├── text.go              # 草图文字（EntityText）闭合字形轮廓环（textGlyphLoops）
+│   ├── constraints.go       # 2D 约束与尺寸求解（QR 秩分析 + Levenberg-Marquardt + 软拖动）
+│   ├── build.go             # 特征重建管线（拉伸、旋转、扫描、线性/圆周/镜像阵列、回退）
+│   ├── shell.go             # 抽壳（支持内凹、外偏置、多面开放）
+│   ├── loft.go              # 放样特征与平滑侧壁生成
+│   ├── hole.go              # 异型孔向导（ISO / ANSI 标准、通孔/沉头/锥孔/螺纹底孔）
+│   ├── detail.go            # 实体圆角 / 倒角（TopoID EdgeRef 与 StructuralEdges）
+│   ├── features_ext.go      # 筋（Rib）、拔模（Draft）、组合（Combine）
+│   ├── evaluate.go          # 测量、质量属性、几何检查、剖面切片（SectionSlice）
+│   ├── export.go            # 导出 STL、STEP AP214、3MF、OBJ、DXF
+│   ├── document.go          # .osd JSON 文档序列化（DocumentVersion = 3，兼容读取 v1–v3）
+│   └── *_test.go            # 内核单测（constraints, detail, features, geometry, k1, k2）
+└── src/                     # 前端工作区、草图交互、3D 视口与 IPC 绑定
+    ├── main.ts              # 前端总控、命令调度、撤销/重做、快捷键与生命周期
+    ├── doc.ts               # 前端文档模型、视图状态与类型定义
+    ├── sketch.ts            # 2D 草图画法、吸附、选择、就地尺寸与拖动
+    ├── viewport.ts          # Three.js 视口、相机导航、框选、高亮、剖面与参考基准显示
+    ├── ui.ts                # CommandManager、5 标签管理器、Display Pane、任务窗格、弹出菜单
+    ├── mygo.ts              # mygo generate 生成的 TypeScript RPC 绑定
+    └── style.css            # SolidWorks 风格桌面工作区样式
 ```
 
-## 构建与运行
+## 快速开始与验证
 
-需要 Go 1.27.3+ 与 Bun（前端构建用，运行时不需要）。
+### 开发与构建命令
+
+在 `desktop/` 目录下执行：
 
 ```bash
-cd desktop
-bun install
-bun run generate      # 改了 Go 服务端结构/方法后重新生成 src/mygo.ts
-bun run dev           # Vite 热更新 + 开发版应用
-bun run build         # 打包：Windows exe/安装包、macOS .app/.dmg、Linux 包
-go test ./...         # 内核与求解器测试
+# 运行全部 Go 内核与服务测试
+go test ./...
+
+# TypeScript 类型检查 / 前端产物构建
+bun run typecheck
+bun run build:web        # 输出到 desktop/dist/
+
+# 完整构建与测试（见 package.json scripts: dev / build / generate / test）
+bun run generate         # 同步 Go RPC 到 src/mygo.ts（mygo generate）
+bun run dev              # mygo 原生桌面开发模式
+bun run build            # 打包桌面应用（mygo build）
 ```
 
-CI（`.github/workflows/desktop.yml`）在 `windows-latest`、`macos-latest`、
-`ubuntu-latest` 上分别安装 Go 与 Bun，做前端类型检查与构建、跑内核测试、
-用 `GOOS=windows/darwin/linux` 交叉编译验证三个平台，再各自打包并上传产物。
+### 无头浏览器 E2E 桥接服务（`TestE2EServe`）
 
-## 内核能力
+无需图形环境即可启动 HTTP + `POST /rpc/Solid.<Method>` 桥接，配合 Playwright 等浏览器测试已构建的前端产物：
 
-| 范围 | 已实现 | 说明 |
-|---|---|---|
-| 草图实体 | 直线、中心线、圆、三点圆弧、点、椭圆、样条（Catmull–Rom） | 矩形/多边形/直槽由服务层组合成带关系的多个实体 |
-| 几何关系 | 重合、水平、竖直、平行、垂直、共线、相切、同心、等长、等半径、中点、点在线上、点在圆上、对称、固定 | 残差形式统一进求解器 |
-| 尺寸 | 两点距离（对齐/水平/竖直）、半径、直径、两直线夹角 | 驱动尺寸参与求解，支持面板内改值后重解 |
-| 求解 | Levenberg–Marquardt + 数值雅可比 + 稠密消元 | 输出「完全定义 / 欠定义(n) / 冲突」与自由度 |
-| 轮廓 | 闭合链装配、内外环嵌套、绕向归一 | 内环自动作为孔 |
-| 特征 | 拉伸（凸台/切除、反向、中面、双向、拔模角）、旋转（部分/整周、水平/竖直轴）、异形孔（直孔/柱形沉头/锥形沉头/贯通）、线性阵列、圆周阵列、镜像、缩放、圆角、倒角、抽壳、扫描、放样 | 有序历史，逐条重建；圆角/倒角只作用于用户选中的凸边；抽壳只支持凸实体并可移除所选平面 |
-| 布尔 | BSP CSG 求差/并/交 | 用于切除、孔与多实体合并 |
-| 文档 | `.osd` JSON（版本 2，兼容读取版本 1）、撤销/重做、质量属性、二进制 STL 导出 | 只保存文档，不保存相机与选择 |
+```bash
+bun run build:web
+OPEN_SOLID_E2E_PORT=0 go test -v -run TestE2EServe
+```
 
-体积用闭合网格的有向四面体积分计算；拉伸、旋转的封闭性有测试断言，
-布尔后的 T 形接点（CSG 固有）以体积而非水密性作为验收标准。
+- 服务启动后会在标准输出打印 `E2E_LISTEN=http://127.0.0.1:<port>`。
+- 可选环境变量 `OPEN_SOLID_E2E_DIST` 指定静态资源目录（默认 `dist`），`OPEN_SOLID_E2E_PORT` 指定监听端口（`0` 表示自动分配空闲端口）。
 
-## 与 SolidWorks 的操作习惯
+## 已实现能力
 
-- 命令管理器分页（特征/草图/评估/视图），工具按 SolidWorks 排列；仍未实现的命令（剪裁、
-  剖面视图）保持禁用并给出原因，不给出可点击的空按钮。
-- 左侧特征管理器默认展开零件树（基准面 → 草图 → 特征），单击基准面即新建草图，
-  双击草图进入编辑；属性管理器在命令进行中接管同一区域，确认/取消在标题行。
-- 视口：中键拖动旋转、Shift+中键平移、滚轮缩放；F 适合窗口、Ctrl+1/3/5/7 标准视图；
-  五种显示样式（带边线上色/上色/消除隐藏线/隐藏线可见/线架图）。
-- 边线选择：普通视图中单击边线即选中（蓝色），Shift/Ctrl 多选；圆角与倒角使用所选边线，
-  快捷键 Ctrl+Alt+F 圆角、Ctrl+Alt+C 倒角、Ctrl+Alt+R 圆周阵列。
-- 扫描/放样：属性管理器分别选择轮廓草图与路径草图、两个轮廓草图；扫描路径必须是单条连续曲线。
-- 抽壳：先在视图中单击要移除的实体平面，再启动抽壳；面板打开后单击其他平面可改选，
-  Shift/Ctrl 累加。不选面则生成封闭空心体。
-- 镜像/缩放：镜像当前已有实体（可选合并为一个实体），缩放以各实体自身重心等比进行。
-- 草图：L 直线、C 圆、A 圆弧、R 矩形、S 智能尺寸；画矩形自动加水平/竖直/重合关系，
-  直槽自动加相切关系；点拖动经求解器带动其余几何；Esc 取消当前工具，Enter 完成草图。
-- 状态栏显示「零件/草图」、草图求解状态与自由度、体积与面片数。
+| 模块 | 当前已实现范围 |
+|---|---|
+| 文档与持久引用 | `.osd` JSON 文档版本 `3`（向后读取 v1–v3）；支持基准面、实体平面及参考基准面支撑；`TopoID` 跨重建面/边标识；特征树历史回退（`RollbackTo`）。 |
+| 2D 草图与约束 | 直线/中心线/中点线、多种矩形、圆/三点圆、圆心/三点/相切圆弧、槽口、正多边形、椭圆、样条、点、草图文字（闭合轮廓环）；智能尺寸、QR 秩分析 + LM + 软拖动约束求解；强力修剪（`PowerTrim`）、延伸、等距、转换实体、镜像、圆角/倒角、线性/圆周草图阵列。 |
+| 3D 特征建模 | 拉伸凸台/切除（单向/双向/中面/薄壁/指定终止条件/合并）、旋转凸台/切除（单向/双向/薄壁）；异型孔向导（ISO `M2..M20`、ANSI `#6..1/2"`，支持直孔/柱形沉头/锥形沉头/螺纹底孔）；圆角/倒角（支持凸/凹/曲边及 `TopoID` 引用）；抽壳（多面移除/向外/内凹）；扫描、放样（平滑侧壁）；筋（`Rib`）、拔模（`Draft`）、组合（`Combine`）；线性/圆周/镜像特征阵列；参考基准面与参考轴。 |
+| 评估与导出 | 测量（`MeasureItems`）、体积/表面积/质量/质心/惯性张量质量属性（`ComputeMassProperties`）、几何检查（`CheckGeometry`）、实时剖面切片（`SectionSlice`）；实体导出二进制 STL / 3MF / OBJ / STEP AP214（`ExportPath`），草图导出 2D ASCII DXF（`ExportSketchDXFPath`）。 |
+| 工作区与状态同步 | 前后端统一走 Go 服务撤销/重做栈；新建/打开/保存/另存为及未保存脏状态提示；Display Pane（显示/隐藏/线框/透明度）、Rollback Bar、5 个左侧管理器标签页、右侧任务窗格与右下角单位切换。 |
 
-## 与 solidcraft 的功能对照
+## SolidWorks 风格快捷键与视口交互
 
-solidcraft（纯 Rust、桌面/Web/MCP）作为功能参照，本实现覆盖其参数化零件主链路：
+### 视口导航与选择
 
-| 能力 | solidcraft | 本实现 |
-|---|---|---|
-| 参数化草图 + 约束求解 | 有 | 有（关系 + 驱动尺寸 + 自由度） |
-| 拉伸/旋转/孔/阵列 | 有 | 有（拉伸含拔模角） |
-| 扫描/放样 | 有 | 有（无扭曲/引导线；放样为两轮廓直纹过渡） |
-| 镜像/缩放/抽壳 | 有 | 有（抽壳仅凸实体） |
-| 布尔运算 | 有 | 有（网格 BSP，非 B-Rep） |
-| 特征历史与重建 | 有 | 有（抑制、删除、失败定位） |
-| 实体圆角/倒角 | 有 | 有（仅凸的直边） |
-| STEP/IGES 交换 | 有 | 仅 STL 导出 |
-| 装配/工程图 | 部分 | 未实现 |
-| 插件与 MCP 自动化 | 有 | 未实现 |
+- **鼠标/触控板**：中键（`MMB`，非草图模式下亦支持 `Alt + 左键`）旋转、`Ctrl/Cmd + MMB` 平移、`Shift + MMB` 缩放、`Alt + MMB` 滚转；双击中键执行整屏适应；滚轮以光标为中心缩放；支持触控板双指平移与捏合缩放。
+- **框选**：从左向右拖动为**窗选**（仅完全包含在框内的对象），从右向左拖动为**交叉选**（相交即选中）。
+- **右键交互**：鼠标笔势轮（Mouse Gesture Wheel）与上下文菜单（草图/特征/面右键操作）。
 
-## 已知限制（明确不假装已实现）
+### 常用键盘快捷键
 
-- 几何真值是三角网格，不是精确 B-Rep；曲面为离散面，剖切、精确测量与 STEP 需要真正的内核。
-- 布尔结果存在 T 形接点：可渲染、可导出 STL、体积正确，但不满足严格水密性检查。
-- 草图支撑只支持三个标准基准面，以及垂直于坐标轴的实体平面；没有稳定面引用，
-  无法在前序几何变化后自动追踪支撑面。
-- 圆角/倒角的边线以创建时的端点坐标记录，重建时按方向与位置匹配；模型改动后找不到对应边
-  会明确报错，不会把圆角应用到错误的边上。只支持凸的直边，不支持变半径与面圆角。
-- 抽壳用平面内偏（半空间求交）实现，只支持凸实体；带孔、凹面或已圆角/倒角的实体给出原因而
-  不生成错误壁厚。移除的面以点+法向匹配，模型改变后找不到面会失败。
-- 扫描沿路径做最小旋转标架，不支持扭曲、引导线或变截面；路径必须是单条连续且不闭合的曲线。
-  放样为两个闭合轮廓之间的直纹过渡，带孔轮廓暂不支持。
-- 镜像作用于当前已有的全部实体（可选合并为一体），不能只镜像某个特征；缩放围绕各实体重心，
-  不支持非等比缩放或指定坐标系。
-- 圆周阵列绕坐标原点轴（X/Y/Z）复制源特征，凸台与切除均可作为源，但不支持自选轴。
-- 椭圆/样条参与轮廓时按离散折线建模；文本轮廓、剪裁、等距尚未移植。
-- 装配、工程图、运动仿真、原生 SolidWorks 文件兼容不在本实现范围内。
+| 快捷键 | 功能 |
+|---|---|
+| `Space` | 打开视图定向（View Orientation）弹出面板 |
+| `S` | 在光标旁打开上下文快捷工具栏（Shortcut Bar） |
+| `W` | 打开命令搜索（Command Search） |
+| `D` | 将确认角（Confirmation Corner）移动到当前光标位置 |
+| `F` | 整屏显示全图（Zoom to Fit） |
+| `F2` | 重命名当前选中特征/草图节点 |
+| `Ctrl/Cmd + 1..8` | 标准视图切换（前/后/左/右/上/下/等轴测/正视于） |
+| `Ctrl/Cmd + B` | 强制重建（Rebuild） |
+| `Ctrl/Cmd + Alt + F / C / R` | 快速启动圆角 / 倒角 / 圆周阵列 |
+| `L / R / C / A / T` | 草图模式快速切换直线 / 矩形 / 圆 / 圆弧 / 剪裁实体；画直线时按 `A` 切换相切圆弧 |
+| `Esc / Enter / Delete` | 取消工具或退出预览 / 确认特征或参考基准面与弹窗 / 删除选中对象 |
+| `Ctrl/Cmd + N / O / S / Shift+S` | 新建 / 打开 / 保存 / 另存为 |
+| `Ctrl/Cmd + Z / Y / Shift+Z` | 撤销 / 重做（`Ctrl/Cmd + Y` 与 `Ctrl/Cmd + Shift+Z` 均支持重做） |
 
-## Windows 上的 WebGL
+## 已知边界与当前限制
 
-WebView2 在无可用 GPU 的环境（虚拟机、远程会话）里拿不到 WebGL 上下文，视口会空白。
-`main.go` 在 Windows 上默认设置 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 走 ANGLE/SwiftShader
-软件渲染；需要硬件加速时设 `OPEN_SOLID_GPU=1`，或自行设置该环境变量覆盖。
-macOS 与 Linux 不需要这段处理。
+1. **混合几何内核而非完整 NURBS B-Rep 内核**：`internal/cad` 基于三角网格 + 解析面/拓扑标签（`FaceSurface`、`TopoID`）实现布尔运算与细节特征，适合轻量级零件建模原型，不等同于工业级精确 NURBS 曲面内核。
+2. **STEP 导出范围**：`WriteSTEP` 输出 AP214 文件时，仅在识别到圆柱面（`SurfaceCylinder`）时写入 `CYLINDRICAL_SURFACE`，其余面以平面（`PLANE`）或三角网格面片（faceted `ADVANCED_FACE`）回退导出，不是通用 NURBS B-Rep STEP 交换。
+3. **草图曲线离散近似**：`internal/cad` 与草图轮廓中的椭圆、样条（`sampleSpline` 向心 Catmull-Rom 采样）在参与建模时采用离散折线逼近，而非精确 NURBS 曲线。
+4. **未实现 / 禁用命令**：CommandManager 中 **参考点**（`ref:point`）、**参考坐标系**（`ref:csys`）、**DimXpert**（`dimxpert:size`、`dimxpert:auto`）与 **曲面**（`surface:extrude`、`surface:loft`、`surface:trim`）当前处于禁用占位状态（`disabled: true`）。
+5. **单零件工作区范围**：当前仅支持单一零件（`.osd`）建模与评估，不包含装配体（Assembly）、工程图（Drawing）或运动仿真（Motion Simulation）。
