@@ -470,35 +470,371 @@ extension SketchConstruction {
     }
 }
 
+struct SketchFilletMetadata: Codable, Equatable {
+    var firstLineID: UUID
+    var secondLineID: UUID
+    var cornerPoint: CGPoint
+    var radius: Double
+}
+
+enum SketchCornerConflictReason: Equatable {
+    case fixedNeighbor(UUID)
+    case drivingSize(UUID)
+    case dimensionConstraint(UUID)
+    case tangentAttachmentDependency(UUID)
+    case conflictingLink(UUID, SketchLink.Kind)
+
+    var message: String {
+        switch self {
+        case .fixedNeighbor:
+            return "邻边包含固定约束，请先解除固定后再创建圆角／倒角。"
+        case .drivingSize:
+            return "邻边包含驱动尺寸约束，请先解除尺寸后再创建圆角／倒角。"
+        case .dimensionConstraint:
+            return "邻边关联了智能尺寸约束，请先删除相关尺寸后再创建圆角／倒角。"
+        case .tangentAttachmentDependency:
+            return "邻边存在相切圆弧依赖，无法直接裁剪创建圆角／倒角。"
+        case .conflictingLink(_, let kind):
+            return "邻边存在“\(kind.rawValue)”约束关系，请先解除后再创建圆角／倒角。"
+        }
+    }
+}
+
+struct SketchCornerConstraintValidation: Equatable {
+    var consumedLinkIDs: [UUID]
+    var conflict: SketchCornerConflictReason?
+    var isAllowed: Bool { conflict == nil }
+}
+
 /// A corner edit preserves line identifiers; callers check relationships before committing.
 enum SketchCornerGeometry {
-    static func create(first: SketchEntity, second: SketchEntity, corner: CGPoint, size: CGFloat, fillet: Bool) -> (SketchEntity,SketchEntity,SketchEntity)? {
-        guard size.isFinite, size > 0 else { return nil }
-        func unit(_ from:CGPoint,_ to:CGPoint)->CGPoint { let dx=to.x-from.x,dy=to.y-from.y,n=max(hypot(dx,dy),1e-12); return CGPoint(x:dx/n,y:dy/n) }
-        let a=unit(corner, hypot(corner.x-first.start.x,corner.y-first.start.y)<hypot(corner.x-first.end.x,corner.y-first.end.y) ? first.end:first.start)
-        let b=unit(corner, hypot(corner.x-second.start.x,corner.y-second.start.y)<hypot(corner.x-second.end.x,corner.y-second.start.y) ? second.end:second.start)
-        let dot=max(-0.999999,min(0.999999,a.x*b.x+a.y*b.y)), angle=acos(dot), length:CGFloat
-        if fillet { length=size/tan(angle/2) } else { length=size }
-        guard length>1e-6, length < min(max(hypot(corner.x-first.start.x,corner.y-first.start.y),hypot(corner.x-first.end.x,corner.y-first.end.y)),max(hypot(corner.x-second.start.x,corner.y-second.start.y),hypot(corner.x-second.end.x,corner.y-second.end.y)))-1e-6 else { return nil }
-        let p=CGPoint(x:corner.x+a.x*length,y:corner.y+a.y*length), q=CGPoint(x:corner.x+b.x*length,y:corner.y+b.y*length)
-        func trim(_ entity:SketchEntity,to tangent:CGPoint)->SketchEntity {
-            var result=entity
-            if hypot(corner.x-entity.start.x,corner.y-entity.start.y) < hypot(corner.x-entity.end.x,corner.y-entity.end.y) { result.start=tangent } else { result.end=tangent }
-            return result
+    static func create(first: SketchEntity, second: SketchEntity, corner: CGPoint, size: CGFloat, fillet: Bool) -> (SketchEntity, SketchEntity, SketchEntity)? {
+        create(first: first, second: second, corner: corner, size: size, fillet: fillet, firstHint: nil, secondHint: nil)
+    }
+
+    static func create(
+        first: SketchEntity,
+        second: SketchEntity,
+        corner: CGPoint,
+        size: CGFloat,
+        fillet: Bool,
+        firstHint: CGPoint?,
+        secondHint: CGPoint?
+    ) -> (SketchEntity, SketchEntity, SketchEntity)? {
+        guard size.isFinite, size > 0,
+              corner.x.isFinite, corner.y.isFinite,
+              first.tool == .line, first.isInfinite != true,
+              second.tool == .line, second.isInfinite != true,
+              let firstRay = chooseRay(for: first, from: corner, hint: firstHint),
+              let secondRay = chooseRay(for: second, from: corner, hint: secondHint) else {
+            return nil
         }
-        var connector:SketchEntity
-        if !fillet { connector=SketchEntity(tool:.line,start:p,end:q) }
-        else {
-            let bisector=CGPoint(x:a.x+b.x,y:a.y+b.y), bisectorLength=max(hypot(bisector.x,bisector.y),1e-9), sinHalf=max(sin(angle/2),1e-9), radius=length*tan(angle/2)
-            let centerDistance=radius/sinHalf
-            let centerPoint=CGPoint(x:corner.x+bisector.x/bisectorLength*centerDistance,y:corner.y+bisector.y/bisectorLength*centerDistance)
-            let startAngle=atan2(p.y-centerPoint.y,p.x-centerPoint.x), endAngle=atan2(q.y-centerPoint.y,q.x-centerPoint.x)
-            var sweep=endAngle-startAngle
-            let cross=(p.x-centerPoint.x)*(q.y-centerPoint.y)-(p.y-centerPoint.y)*(q.x-centerPoint.x)
-            if cross>0 && sweep<0 { sweep += 2 * .pi }; if cross<0 && sweep>0 { sweep -= 2 * .pi }
-            connector=SketchEntity(tool:.arc,start:centerPoint,end:p,arcSweepRadians:Double(sweep))
+        return buildCorner(
+            first: first,
+            firstRay: firstRay,
+            second: second,
+            secondRay: secondRay,
+            corner: corner,
+            size: size,
+            fillet: fillet
+        )
+    }
+
+    static func validateCornerConstraints(
+        first: SketchEntity,
+        second: SketchEntity,
+        corner: CGPoint,
+        firstHint: CGPoint? = nil,
+        secondHint: CGPoint? = nil,
+        entities: [SketchEntity],
+        links: [SketchLink],
+        dimensions: [SketchDimensionConstraint]
+    ) -> SketchCornerConstraintValidation {
+        if (first.relations ?? []).contains(.fixed) {
+            return SketchCornerConstraintValidation(consumedLinkIDs: [], conflict: .fixedNeighbor(first.id))
+        }
+        if (second.relations ?? []).contains(.fixed) {
+            return SketchCornerConstraintValidation(consumedLinkIDs: [], conflict: .fixedNeighbor(second.id))
+        }
+        if first.drivingSize != nil {
+            return SketchCornerConstraintValidation(consumedLinkIDs: [], conflict: .drivingSize(first.id))
+        }
+        if second.drivingSize != nil {
+            return SketchCornerConstraintValidation(consumedLinkIDs: [], conflict: .drivingSize(second.id))
+        }
+        if let dim = dimensions.first(where: { $0.references(first.id) || $0.references(second.id) }) {
+            return SketchCornerConstraintValidation(consumedLinkIDs: [], conflict: .dimensionConstraint(dim.id))
+        }
+        if let sourceID = first.tangentAttachment?.sourceEntityID ?? second.tangentAttachment?.sourceEntityID ??
+            entities.first(where: { $0.tangentAttachment?.sourceEntityID == first.id || $0.tangentAttachment?.sourceEntityID == second.id })?.tangentAttachment?.sourceEntityID {
+            return SketchCornerConstraintValidation(consumedLinkIDs: [], conflict: .tangentAttachmentDependency(sourceID))
         }
 
-        return (trim(first,to:p),trim(second,to:q),connector)
+        let firstTrimmedPos: SketchPointReference.Position
+        if let ray = chooseRay(for: first, from: corner, hint: firstHint) {
+            firstTrimmedPos = ray.keepEnd ? .start : .end
+        } else {
+            let dStart = hypot(corner.x - first.start.x, corner.y - first.start.y)
+            let dEnd = hypot(corner.x - first.end.x, corner.y - first.end.y)
+            firstTrimmedPos = dStart <= dEnd ? .start : .end
+        }
+
+        let secondTrimmedPos: SketchPointReference.Position
+        if let ray = chooseRay(for: second, from: corner, hint: secondHint) {
+            secondTrimmedPos = ray.keepEnd ? .start : .end
+        } else {
+            let dStart = hypot(corner.x - second.start.x, corner.y - second.start.y)
+            let dEnd = hypot(corner.x - second.end.x, corner.y - second.end.y)
+            secondTrimmedPos = dStart <= dEnd ? .start : .end
+        }
+
+        let firstTrimmedRef = SketchPointReference(entityID: first.id, position: firstTrimmedPos)
+        let secondTrimmedRef = SketchPointReference(entityID: second.id, position: secondTrimmedPos)
+        let firstTrimmedPoint = firstTrimmedPos == .start ? first.start : first.end
+        let secondTrimmedPoint = secondTrimmedPos == .start ? second.start : second.end
+
+        var consumedLinkIDs: [UUID] = []
+        for link in links {
+            let touchesFirst = link.first.entityID == first.id || link.second.entityID == first.id || link.axisEntityID == first.id
+            let touchesSecond = link.first.entityID == second.id || link.second.entityID == second.id || link.axisEntityID == second.id
+            guard touchesFirst || touchesSecond else { continue }
+
+            if link.kind == .coincident {
+                let joinsTrimmedEndpoints =
+                    (link.first == firstTrimmedRef && link.second == secondTrimmedRef) ||
+                    (link.first == secondTrimmedRef && link.second == firstTrimmedRef)
+                if joinsTrimmedEndpoints,
+                   hypot(firstTrimmedPoint.x - corner.x, firstTrimmedPoint.y - corner.y) < 1e-5,
+                   hypot(secondTrimmedPoint.x - corner.x, secondTrimmedPoint.y - corner.y) < 1e-5 {
+                    consumedLinkIDs.append(link.id)
+                    continue
+                }
+                if link.first == firstTrimmedRef || link.second == firstTrimmedRef ||
+                    link.first == secondTrimmedRef || link.second == secondTrimmedRef {
+                    return SketchCornerConstraintValidation(consumedLinkIDs: [], conflict: .conflictingLink(link.id, .coincident))
+                }
+                // Far-end coincident links are preserved safely when trimming at `corner`.
+                continue
+            }
+
+            return SketchCornerConstraintValidation(consumedLinkIDs: [], conflict: .conflictingLink(link.id, link.kind))
+        }
+
+        return SketchCornerConstraintValidation(consumedLinkIDs: consumedLinkIDs, conflict: nil)
+    }
+
+    static func updateFilletRadius(
+        arcID: UUID,
+        newRadius: Double,
+        filletInfo: SketchFilletMetadata,
+        in entities: [SketchEntity]
+    ) -> (entities: [SketchEntity], metadata: SketchFilletMetadata)? {
+        guard newRadius.isFinite, newRadius > 1e-6,
+              let arcIndex = entities.firstIndex(where: { $0.id == arcID && $0.tool == .arc }),
+              let firstIndex = entities.firstIndex(where: { $0.id == filletInfo.firstLineID && $0.tool == .line && $0.isInfinite != true }),
+              let secondIndex = entities.firstIndex(where: { $0.id == filletInfo.secondLineID && $0.tool == .line && $0.isInfinite != true }),
+              firstIndex != secondIndex else {
+            return nil
+        }
+
+        let arc = entities[arcIndex]
+        let first = entities[firstIndex]
+        let second = entities[secondIndex]
+        guard !(first.relations ?? []).contains(.fixed), !(second.relations ?? []).contains(.fixed) else {
+            return nil
+        }
+
+        // Recompute the current infinite-line intersection `C` of `first` and `second`.
+        let r = CGPoint(x: first.end.x - first.start.x, y: first.end.y - first.start.y)
+        let s = CGPoint(x: second.end.x - second.start.x, y: second.end.y - second.start.y)
+        let rLen = hypot(r.x, r.y)
+        let sLen = hypot(s.x, s.y)
+        guard rLen > 1e-8, sLen > 1e-8 else { return nil }
+        let den = r.x * s.y - r.y * s.x
+        guard abs(den) > 1e-6 * rLen * sLen else { return nil }
+        let q = CGPoint(x: second.start.x - first.start.x, y: second.start.y - first.start.y)
+        let t = (q.x * s.y - q.y * s.x) / den
+        let corner = CGPoint(x: first.start.x + t * r.x, y: first.start.y + t * r.y)
+        guard corner.x.isFinite, corner.y.isFinite else { return nil }
+
+        guard let firstRay = chooseRayForRadiusUpdate(line: first, corner: corner, arc: arc, oldCorner: filletInfo.cornerPoint),
+              let secondRay = chooseRayForRadiusUpdate(line: second, corner: corner, arc: arc, oldCorner: filletInfo.cornerPoint) else {
+            return nil
+        }
+
+        guard let (trimmedFirst, trimmedSecond, builtArc) = buildCorner(
+            first: first,
+            firstRay: firstRay,
+            second: second,
+            secondRay: secondRay,
+            corner: corner,
+            size: CGFloat(newRadius),
+            fillet: true
+        ) else {
+            return nil
+        }
+
+        var updated = entities
+        updated[firstIndex] = trimmedFirst
+        updated[secondIndex] = trimmedSecond
+        var updatedArc = arc
+        updatedArc.start = builtArc.start
+        updatedArc.end = builtArc.end
+        updatedArc.arcSweepRadians = builtArc.arcSweepRadians
+        updatedArc.drivingSize = newRadius
+        updated[arcIndex] = updatedArc
+
+        let updatedMetadata = SketchFilletMetadata(
+            firstLineID: filletInfo.firstLineID,
+            secondLineID: filletInfo.secondLineID,
+            cornerPoint: corner,
+            radius: newRadius
+        )
+        return (updated, updatedMetadata)
+    }
+
+    private struct RayChoice {
+        var direction: CGPoint
+        var length: CGFloat
+        var keepEnd: Bool
+    }
+
+    private static func unit(_ from: CGPoint, _ to: CGPoint) -> CGPoint {
+        let dx = to.x - from.x, dy = to.y - from.y
+        let n = max(hypot(dx, dy), 1e-12)
+        return CGPoint(x: dx / n, y: dy / n)
+    }
+
+    private static func chooseRay(for line: SketchEntity, from corner: CGPoint, hint: CGPoint?) -> RayChoice? {
+        let dx = line.end.x - line.start.x, dy = line.end.y - line.start.y
+        let lenSq = dx * dx + dy * dy
+        guard lenSq > 1e-16 else { return nil }
+        let dStart = hypot(corner.x - line.start.x, corner.y - line.start.y)
+        let dEnd = hypot(corner.x - line.end.x, corner.y - line.end.y)
+        let t = ((corner.x - line.start.x) * dx + (corner.y - line.start.y) * dy) / lenSq
+        let isInterior = t > 1e-6 && t < 1 - 1e-6 && dStart > 1e-6 && dEnd > 1e-6
+
+        let keepEnd: Bool
+        if isInterior {
+            let uEnd = unit(corner, line.end)
+            if let hint {
+                let hx = hint.x - corner.x, hy = hint.y - corner.y
+                let hLen = hypot(hx, hy)
+                let proj = hx * uEnd.x + hy * uEnd.y
+                if hLen > 1e-9, abs(proj) > 1e-9 * hLen {
+                    keepEnd = proj > 0
+                } else {
+                    keepEnd = dEnd >= dStart
+                }
+            } else {
+                keepEnd = dEnd >= dStart
+            }
+        } else {
+            keepEnd = dStart < dEnd
+        }
+
+        let target = keepEnd ? line.end : line.start
+        let rayLength = keepEnd ? dEnd : dStart
+        guard rayLength > 1e-6 else { return nil }
+        return RayChoice(direction: unit(corner, target), length: rayLength, keepEnd: keepEnd)
+    }
+
+    private static func chooseRayForRadiusUpdate(
+        line: SketchEntity,
+        corner: CGPoint,
+        arc: SketchEntity,
+        oldCorner: CGPoint
+    ) -> RayChoice? {
+        let arcP0 = arc.end
+        let arcP1 = arc.arcEndPoint
+        let startArcDist = min(hypot(line.start.x - arcP0.x, line.start.y - arcP0.y),
+                               hypot(line.start.x - arcP1.x, line.start.y - arcP1.y))
+        let endArcDist = min(hypot(line.end.x - arcP0.x, line.end.y - arcP0.y),
+                             hypot(line.end.x - arcP1.x, line.end.y - arcP1.y))
+
+        let trimIsStart: Bool
+        if min(startArcDist, endArcDist) < 1e-4 && abs(startArcDist - endArcDist) > 1e-4 {
+            trimIsStart = startArcDist < endArcDist
+        } else {
+            let dStartCorner = hypot(corner.x - line.start.x, corner.y - line.start.y)
+            let dEndCorner = hypot(corner.x - line.end.x, corner.y - line.end.y)
+            let segLen = hypot(line.end.x - line.start.x, line.end.y - line.start.y)
+            if dStartCorner + dEndCorner <= segLen + 1e-5 {
+                // Intersection lies inside the segment; use oldCorner to identify which end was trimmed.
+                let dStartOld = hypot(oldCorner.x - line.start.x, oldCorner.y - line.start.y)
+                let dEndOld = hypot(oldCorner.x - line.end.x, oldCorner.y - line.end.y)
+                trimIsStart = dStartOld <= dEndOld
+            } else {
+                trimIsStart = dStartCorner <= dEndCorner
+            }
+        }
+
+        let keepEnd = trimIsStart
+        let farEnd = keepEnd ? line.end : line.start
+        let trimEnd = keepEnd ? line.start : line.end
+        // Verify the intersection has not crossed beyond farEnd (which would invert the segment).
+        let toFarFromCorner = CGPoint(x: farEnd.x - corner.x, y: farEnd.y - corner.y)
+        let toFarFromTrim = CGPoint(x: farEnd.x - trimEnd.x, y: farEnd.y - trimEnd.y)
+        guard (toFarFromCorner.x * toFarFromTrim.x + toFarFromCorner.y * toFarFromTrim.y) > 1e-6 else {
+            return nil
+        }
+
+        let rayLength = hypot(toFarFromCorner.x, toFarFromCorner.y)
+        guard rayLength > 1e-6 else { return nil }
+        return RayChoice(direction: unit(corner, farEnd), length: rayLength, keepEnd: keepEnd)
+    }
+
+    private static func buildCorner(
+        first: SketchEntity,
+        firstRay: RayChoice,
+        second: SketchEntity,
+        secondRay: RayChoice,
+        corner: CGPoint,
+        size: CGFloat,
+        fillet: Bool
+    ) -> (SketchEntity, SketchEntity, SketchEntity)? {
+        let a = firstRay.direction
+        let b = secondRay.direction
+        let crossAB = a.x * b.y - a.y * b.x
+        guard abs(crossAB) > 1e-6 else { return nil }
+
+        let dot = max(-1.0, min(1.0, a.x * b.x + a.y * b.y))
+        let angle = atan2(abs(crossAB), dot)
+        let length = fillet ? size / tan(angle / 2) : size
+        guard length > 1e-6, length < min(firstRay.length, secondRay.length) - 1e-6 else { return nil }
+
+        let p = CGPoint(x: corner.x + a.x * length, y: corner.y + a.y * length)
+        let q = CGPoint(x: corner.x + b.x * length, y: corner.y + b.y * length)
+
+        func trim(_ entity: SketchEntity, keepEnd: Bool, to tangent: CGPoint) -> SketchEntity {
+            var result = entity
+            if keepEnd { result.start = tangent } else { result.end = tangent }
+            return result
+        }
+
+        let connector: SketchEntity
+        if !fillet {
+            connector = SketchEntity(tool: .line, start: p, end: q)
+        } else {
+            let bisector = CGPoint(x: a.x + b.x, y: a.y + b.y)
+            let bisectorLength = hypot(bisector.x, bisector.y)
+            guard bisectorLength > 1e-9 else { return nil }
+            let sinHalf = max(sin(angle / 2), 1e-9)
+            let radius = length * tan(angle / 2)
+            let centerDistance = radius / sinHalf
+            let centerPoint = CGPoint(
+                x: corner.x + bisector.x / bisectorLength * centerDistance,
+                y: corner.y + bisector.y / bisectorLength * centerDistance
+            )
+            let startAngle = atan2(p.y - centerPoint.y, p.x - centerPoint.x)
+            let endAngle = atan2(q.y - centerPoint.y, q.x - centerPoint.x)
+            var sweep = endAngle - startAngle
+            let cross = (p.x - centerPoint.x) * (q.y - centerPoint.y) - (p.y - centerPoint.y) * (q.x - centerPoint.x)
+            if cross > 0 && sweep < 0 { sweep += 2 * .pi }
+            if cross < 0 && sweep > 0 { sweep -= 2 * .pi }
+            connector = SketchEntity(tool: .arc, start: centerPoint, end: p, arcSweepRadians: Double(sweep))
+        }
+
+        return (trim(first, keepEnd: firstRay.keepEnd, to: p), trim(second, keepEnd: secondRay.keepEnd, to: q), connector)
     }
 }

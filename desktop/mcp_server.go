@@ -1,0 +1,735 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"math"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+	"github.com/winterlzd/openSolid/desktop/internal/mcp"
+)
+
+const (
+	mcpServerVersion = "0.2.0"
+
+	mcpResourceWorkspace = "opensolid://workspace"
+	mcpResourceActiveDoc = "opensolid://document/active"
+	mcpResourceTopology  = "opensolid://document/active/topology"
+)
+
+// mcpAdapter bridges openSolid's *Solid service to the MCP protocol server.
+type mcpAdapter struct {
+	svc *Solid
+	srv *mcp.Server
+}
+
+// newMCPServer constructs an MCP server wired to svc with all openSolid tools,
+// resources, and prompts registered.
+func newMCPServer(svc *Solid) *mcp.Server {
+	srv := mcp.NewServer(mcp.ServerInfo{
+		Name:    "openSolid",
+		Version: mcpServerVersion,
+	})
+	srv.SetInstructions("openSolid parametric 3D CAD MCP server (mm default). Prefer sketchless tools (build_part, create_primitive, create_feature) over manual 2D sketching. Inspect face/edge topoIds with inspect(what=faces|edges) and verify watertightness with inspect(what=check).")
+
+	a := &mcpAdapter{svc: svc, srv: srv}
+	a.registerTools()
+	a.registerResources()
+	a.registerPrompts()
+
+	svc.setChangeObserver(func(_ Snapshot) {
+		srv.NotifyResourceUpdated(mcpResourceActiveDoc)
+		srv.NotifyResourceUpdated(mcpResourceWorkspace)
+	})
+	return srv
+}
+
+// startMCPServer starts the local MCP server unless OPEN_SOLID_MCP_DISABLED is set.
+// It returns the server (or nil if disabled/failed to bind) and an idempotent stop function.
+func startMCPServer(svc *Solid) (*mcp.Server, func()) {
+	dis := strings.ToLower(strings.TrimSpace(os.Getenv("OPEN_SOLID_MCP_DISABLED")))
+	if dis == "1" || dis == "true" || dis == "yes" {
+		log.Printf("mcp: disabled via OPEN_SOLID_MCP_DISABLED=%s", dis)
+		return nil, func() {}
+	}
+	addr := strings.TrimSpace(os.Getenv("OPEN_SOLID_MCP_ADDR"))
+	if addr == "" {
+		addr = mcp.DefaultAddr
+	}
+	srv := newMCPServer(svc)
+	srv.SetLogger(func(format string, args ...any) {
+		log.Printf("mcp: "+format, args...)
+	})
+	if err := srv.Start(addr); err != nil {
+		log.Printf("mcp: disabled (%v)", err)
+		return nil, func() {}
+	}
+	log.Printf("mcp: listening on http://%s/mcp (health: http://%s/health)", srv.Addr(), srv.Addr())
+
+	stop := sync.OnceFunc(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(ctx); err != nil {
+			log.Printf("mcp: shutdown error: %v", err)
+		}
+	})
+	return srv, stop
+}
+
+func (a *mcpAdapter) registerTools() {
+	ro := &mcp.ToolAnnotations{ReadOnlyHint: mcp.BoolPtr(true), OpenWorldHint: mcp.BoolPtr(false)}
+	mut := &mcp.ToolAnnotations{ReadOnlyHint: mcp.BoolPtr(false), DestructiveHint: mcp.BoolPtr(false), OpenWorldHint: mcp.BoolPtr(false)}
+	dest := &mcp.ToolAnnotations{ReadOnlyHint: mcp.BoolPtr(false), DestructiveHint: mcp.BoolPtr(true), OpenWorldHint: mcp.BoolPtr(false)}
+
+	strT := map[string]any{"type": "string"}
+	numT := map[string]any{"type": "number"}
+	intT := map[string]any{"type": "integer"}
+	boolT := map[string]any{"type": "boolean"}
+	objT := map[string]any{"type": "object"}
+	vecT := map[string]any{"type": "array", "items": numT}
+	strArr := map[string]any{"type": "array", "items": strT}
+	objArr := map[string]any{"type": "array", "items": objT}
+	ptsArr := map[string]any{"type": "array", "items": vecT}
+
+	a.srv.AddTool(mcp.Tool{
+		Name:        "workspace",
+		Description: "Manage documents/tabs, open/save files, units, undo/redo, rebuild.",
+		Annotations: mut,
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"action"},
+			"properties": map[string]any{
+				"action":  map[string]any{"type": "string", "enum": []string{"status", "new", "open", "save", "switch", "close", "set_units", "undo", "redo", "rebuild"}},
+				"docKind": map[string]any{"type": "string", "enum": []string{"part", "assembly", "drawing"}},
+				"docId":   strT,
+				"path":    strT,
+				"units":   map[string]any{"type": "string", "enum": []string{"mm", "cm", "m", "in"}},
+				"replace": boolT,
+			},
+		},
+	}, a.handleWorkspace)
+
+	a.srv.AddTool(mcp.Tool{
+		Name:        "inspect",
+		Description: "Read-only query: summary, faces/edges topoIds, features, sketches, mass, check, measure, section, hole_standards.",
+		Annotations: ro,
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"what"},
+			"properties": map[string]any{
+				"what":       map[string]any{"type": "string", "enum": []string{"summary", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
+				"bodyIndex":  intT,
+				"planarOnly": boolT,
+				"normal":     vecT,
+				"origin":     vecT,
+				"featureId":  strT,
+				"density":    numT,
+				"refs":       objArr,
+				"standard":   strT,
+				"size":       strT,
+				"limit":      intT,
+			},
+		},
+	}, a.handleInspect)
+
+	a.srv.AddTool(mcp.Tool{
+		Name:        "create_primitive",
+		Description: "Sketchless 3D primitive (box|cylinder|cone|sphere|prism|tube) as parametric boss or cut on plane/faceTopoId. Also accepts diameter/diameter1/diameter2/outerDiameter/innerDiameter/inscribed/reverse/name.",
+		Annotations: mut,
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"kind"},
+			"properties": map[string]any{
+				"kind":        map[string]any{"type": "string", "enum": []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}},
+				"op":          map[string]any{"type": "string", "enum": []string{"boss", "cut"}},
+				"plane":       strT,
+				"faceTopoId":  strT,
+				"offset":      numT,
+				"center":      vecT,
+				"width":       numT,
+				"height":      numT,
+				"depth":       numT,
+				"radius":      numT,
+				"radius1":     numT,
+				"radius2":     numT,
+				"outerRadius": numT,
+				"innerRadius": numT,
+				"wall":        numT,
+				"sides":       intT,
+				"midplane":    boolT,
+				"merge":       boolT,
+			},
+		},
+	}, a.handleCreatePrimitive)
+
+	a.srv.AddTool(mcp.Tool{
+		Name:        "create_feature",
+		Description: "Sketchless or sketch-backed solid feature. Inline profile: {kind:rect|circle|polygon|slot|ellipse|polyline,...}. Face-mounted cuts default inward (reverse=true). Also accepts holes, profiles (loft), pathPlane/pathProfile (sweep), points/standard/size/holeType/diameter/counterbore/countersink, radius/distance/edgeTopoIds/edgeFilter, thickness/faceTopoIds/faceFilter/neutralPlane, sourceFeature/count/spacing/axis/mirrorPlane/scaleFactor/combineOp.",
+		Annotations: mut,
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"kind"},
+			"properties": map[string]any{
+				"kind":          map[string]any{"type": "string", "enum": []string{"extrude", "revolve", "sweep", "loft", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "mirror", "scale", "combine"}},
+				"op":            map[string]any{"type": "string", "enum": []string{"boss", "cut"}},
+				"sketchId":      strT,
+				"plane":         strT,
+				"faceTopoId":    strT,
+				"offset":        numT,
+				"profile":       objT,
+				"holes":         objArr,
+				"profiles":      objArr,
+				"pathPlane":     strT,
+				"pathProfile":   objT,
+				"depth":         numT,
+				"endCondition":  strT,
+				"through":       boolT,
+				"midplane":      boolT,
+				"reverse":       boolT,
+				"angle":         numT,
+				"axis":          strT,
+				"points":        ptsArr,
+				"standard":      strT,
+				"size":          strT,
+				"holeType":      strT,
+				"diameter":      numT,
+				"radius":        numT,
+				"distance":      numT,
+				"edgeTopoIds":   strArr,
+				"edgeFilter":    strT,
+				"faceTopoIds":   strArr,
+				"faceFilter":    strT,
+				"thickness":     numT,
+				"sourceFeature": strT,
+				"count":         intT,
+				"spacing":       vecT,
+				"mirrorPlane":   strT,
+				"merge":         boolT,
+				"scaleFactor":   numT,
+				"combineOp":     strT,
+			},
+		},
+	}, a.handleCreateFeature)
+
+	a.srv.AddTool(mcp.Tool{
+		Name:        "build_part",
+		Description: "Atomic multi-op sketchless part builder in 1 call (single undo frame, rollbackOnError default true). Ops: [{type: primitive|feature|ref_geom|manage_feature|sketch, params:{...}}].",
+		Annotations: mut,
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"ops"},
+			"properties": map[string]any{
+				"newPart":         boolT,
+				"title":           strT,
+				"units":           map[string]any{"type": "string", "enum": []string{"mm", "cm", "m", "in"}},
+				"rollbackOnError": boolT,
+				"ops":             objArr,
+			},
+		},
+	}, a.handleBuildPart)
+
+	a.srv.AddTool(mcp.Tool{
+		Name:        "manage_feature",
+		Description: "Get, update, delete, suppress, reorder, rollback, rename, or toggle visibility of a feature.",
+		Annotations: dest,
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"action"},
+			"properties": map[string]any{
+				"action":    map[string]any{"type": "string", "enum": []string{"get", "update", "delete", "suppress", "reorder", "rollback", "rename", "set_visible"}},
+				"featureId": strT,
+				"beforeId":  strT,
+				"name":      strT,
+				"visible":   boolT,
+				"kind":      strT,
+				"params":    objT,
+			},
+		},
+	}, a.handleManageFeature)
+
+	a.srv.AddTool(mcp.Tool{
+		Name:        "ref_geom",
+		Description: "Create or delete reference planes (offset|angle|midplane|threePoint|normal) and axes (twoPoint|twoPlane|edge).",
+		Annotations: mut,
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"action"},
+			"properties": map[string]any{
+				"action":     map[string]any{"type": "string", "enum": []string{"add_plane", "add_axis", "delete_plane", "delete_axis"}},
+				"id":         strT,
+				"name":       strT,
+				"kind":       strT,
+				"base":       strT,
+				"faceTopoId": strT,
+				"secondId":   strT,
+				"offset":     numT,
+				"angle":      numT,
+				"flip":       boolT,
+				"points":     ptsArr,
+				"origin":     vecT,
+				"normal":     vecT,
+				"dir":        vecT,
+				"plane1":     strT,
+				"plane2":     strT,
+				"a":          vecT,
+				"b":          vecT,
+			},
+		},
+	}, a.handleRefGeom)
+
+	a.srv.AddTool(mcp.Tool{
+		Name:        "sketch",
+		Description: "Explicit 2D parametric sketch editing when needed.",
+		Annotations: mut,
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"action"},
+			"properties": map[string]any{
+				"action":      map[string]any{"type": "string", "enum": []string{"begin", "edit", "finish", "cancel", "delete", "add_entities", "add_relation", "add_dimension", "update_dimension", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities"}},
+				"sketchId":    strT,
+				"plane":       strT,
+				"faceTopoId":  strT,
+				"entities":    objArr,
+				"entityIds":   strArr,
+				"relation":    objT,
+				"dimension":   objT,
+				"dimensionId": strT,
+				"value":       numT,
+				"idA":         strT,
+				"idB":         strT,
+				"radius":      numT,
+				"d1":          numT,
+				"d2":          numT,
+				"distance":    numT,
+				"axisId":      strT,
+				"trail":       ptsArr,
+			},
+		},
+	}, a.handleSketch)
+
+	a.srv.AddTool(mcp.Tool{
+		Name:        "export",
+		Description: "Export active part/assembly (step, stl, 3mf, obj), sketch (dxf), or drawing (svg, dxf) to path.",
+		Annotations: mut,
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"format", "path"},
+			"properties": map[string]any{
+				"format":   map[string]any{"type": "string", "enum": []string{"step", "stl", "3mf", "obj", "svg", "dxf"}},
+				"path":     strT,
+				"sketchId": strT,
+			},
+		},
+	}, a.handleExport)
+
+	a.srv.AddTool(mcp.Tool{
+		Name:        "assembly",
+		Description: "Manage assemblies, components, transforms, mates, explode views, interference, and mass.",
+		Annotations: mut,
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"action"},
+			"properties": map[string]any{
+				"action":        map[string]any{"type": "string", "enum": []string{"create_from_parts", "insert", "remove", "transform", "move", "rotate", "fix", "suppress", "mate", "delete_mate", "pattern", "explode", "interference", "mass", "inspect"}},
+				"partDocIds":    strArr,
+				"sourceDocId":   strT,
+				"sourcePath":    strT,
+				"presetKind":    strT,
+				"name":          strT,
+				"componentId":   strT,
+				"pos":           vecT,
+				"rotEulerDeg":   vecT,
+				"delta":         vecT,
+				"fixed":         boolT,
+				"mateId":        strT,
+				"mateKind":      strT,
+				"refA":          objT,
+				"refB":          objT,
+				"value":         numT,
+				"pattern":       objT,
+				"explodeViewId": strT,
+				"explodeFactor": numT,
+			},
+		},
+	}, a.handleAssembly)
+
+	a.srv.AddTool(mcp.Tool{
+		Name:        "drawing",
+		Description: "Manage 2D engineering drawings, sheets, views, dimensions, notes, BOM, balloons, and centermarks.",
+		Annotations: mut,
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"action"},
+			"properties": map[string]any{
+				"action":           map[string]any{"type": "string", "enum": []string{"create_from_doc", "add_sheet", "switch_sheet", "update_sheet", "standard_3views", "add_view", "move_view", "delete_view", "add_dimension", "add_note", "add_bom", "auto_balloon", "auto_centermarks", "inspect"}},
+				"sourceDocId":      strT,
+				"includeIso":       boolT,
+				"sheetId":          strT,
+				"name":             strT,
+				"paperSize":        strT,
+				"orientation":      strT,
+				"scale":            numT,
+				"projectionMethod": strT,
+				"viewId":           strT,
+				"viewKind":         strT,
+				"pos":              vecT,
+				"dimension":        objT,
+				"note":             objT,
+			},
+		},
+	}, a.handleDrawing)
+}
+
+func (a *mcpAdapter) registerResources() {
+	a.srv.AddResource(mcp.Resource{
+		URI:         mcpResourceWorkspace,
+		Name:        "workspace",
+		Description: "Open document tabs and active workspace state",
+		MimeType:    "application/json",
+	}, func(_ context.Context, uri string) (*mcp.ResourceContent, error) {
+		return mcp.JSONResourceContent(uri, a.compactWorkspace())
+	})
+
+	a.srv.AddResource(mcp.Resource{
+		URI:         mcpResourceActiveDoc,
+		Name:        "active_document",
+		Description: "Compact active document summary (zero raw mesh arrays)",
+		MimeType:    "application/json",
+	}, func(_ context.Context, uri string) (*mcp.ResourceContent, error) {
+		return mcp.JSONResourceContent(uri, a.compactActiveDoc())
+	})
+
+	a.srv.AddResource(mcp.Resource{
+		URI:         mcpResourceTopology,
+		Name:        "active_topology",
+		Description: "Compact face and edge topoId descriptors for active part",
+		MimeType:    "application/json",
+	}, func(_ context.Context, uri string) (*mcp.ResourceContent, error) {
+		return mcp.JSONResourceContent(uri, a.compactTopology(50))
+	})
+}
+
+func (a *mcpAdapter) registerPrompts() {
+	a.srv.AddPrompt(mcp.Prompt{
+		Name:        "model_part",
+		Description: "Sketchless parametric modeling guidance for openSolid MCP",
+		Arguments: []mcp.PromptArg{
+			{Name: "goal", Description: "Part description to model", Required: false},
+		},
+	}, func(_ context.Context, args map[string]string) (*mcp.PromptResult, error) {
+		goal := strings.TrimSpace(args["goal"])
+		text := "Model in openSolid (mm units, Front=XY/+Z, Top=XZ/+Y, Right=YZ/+X):\n" +
+			"1. Prefer build_part to construct multi-feature parts atomically in 1 call, or create_primitive / create_feature for incremental edits (no manual 2D sketching needed).\n" +
+			"2. Use inline profiles (rect, circle, polygon, slot, ellipse, polyline + holes) on plane=front|top|right, offset planes, or existing faceTopoId.\n" +
+			"3. Discover face/edge topoIds via inspect(what=\"faces\"|\"edges\") or use edgeFilter/faceFilter for fillet/chamfer/shell.\n" +
+			"4. Always verify finished geometry with inspect(what=\"check\") and inspect(what=\"mass\")."
+		if goal != "" {
+			text += "\nTarget part: " + goal
+		}
+		return &mcp.PromptResult{
+			Description: "openSolid sketchless modeling workflow",
+			Messages: []mcp.PromptMessage{{
+				Role:    "user",
+				Content: mcp.ContentBlock{Type: "text", Text: text},
+			}},
+		}, nil
+	})
+}
+
+// --- Compact, token-efficient summary types (ZERO raw vertex/normal/index dumps) ---
+
+type mcpBounds struct {
+	Min [3]float64 `json:"min"`
+	Max [3]float64 `json:"max"`
+}
+
+type mcpMutationSummary struct {
+	DocID        string     `json:"docId"`
+	DocType      string     `json:"docType"`
+	Title        string     `json:"title,omitempty"`
+	Units        string     `json:"units,omitempty"`
+	Revision     int        `json:"revision"`
+	CreatedID    string     `json:"createdId,omitempty"`
+	FeatureCount int        `json:"featureCount,omitempty"`
+	BodyCount    int        `json:"bodyCount"`
+	Volume       float64    `json:"volume"`
+	Bounds       *mcpBounds `json:"bounds,omitempty"`
+	Warnings     []string   `json:"warnings,omitempty"`
+	Message      string     `json:"message,omitempty"`
+}
+
+func round4(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	r := math.Round(v*10000) / 10000
+	if r == 0 {
+		return 0
+	}
+	return r
+}
+
+func vec3Arr(v cad.Vec3) [3]float64 {
+	return [3]float64{round4(v.X), round4(v.Y), round4(v.Z)}
+}
+
+func vec2Arr(v cad.Vec2) [2]float64 {
+	return [2]float64{round4(v.X), round4(v.Y)}
+}
+
+func parseVec3(arr []float64) cad.Vec3 {
+	var out cad.Vec3
+	if len(arr) > 0 {
+		out.X = arr[0]
+	}
+	if len(arr) > 1 {
+		out.Y = arr[1]
+	}
+	if len(arr) > 2 {
+		out.Z = arr[2]
+	}
+	return out
+}
+
+func parseVec2(arr []float64) cad.Vec2 {
+	var out cad.Vec2
+	if len(arr) > 0 {
+		out.X = arr[0]
+	}
+	if len(arr) > 1 {
+		out.Y = arr[1]
+	}
+	return out
+}
+
+func computeBodiesBounds(bodies []*cad.Mesh) *mcpBounds {
+	var mn, mx cad.Vec3
+	has := false
+	for _, b := range bodies {
+		if b == nil || len(b.Verts) == 0 {
+			continue
+		}
+		bMin, bMax := b.Bounds()
+		if !has {
+			mn, mx = bMin, bMax
+			has = true
+		} else {
+			if bMin.X < mn.X {
+				mn.X = bMin.X
+			}
+			if bMin.Y < mn.Y {
+				mn.Y = bMin.Y
+			}
+			if bMin.Z < mn.Z {
+				mn.Z = bMin.Z
+			}
+			if bMax.X > mx.X {
+				mx.X = bMax.X
+			}
+			if bMax.Y > mx.Y {
+				mx.Y = bMax.Y
+			}
+			if bMax.Z > mx.Z {
+				mx.Z = bMax.Z
+			}
+		}
+	}
+	if !has {
+		return nil
+	}
+	return &mcpBounds{Min: vec3Arr(mn), Max: vec3Arr(mx)}
+}
+
+func (a *mcpAdapter) mutationSummary(createdID string) mcpMutationSummary {
+	a.svc.mu.Lock()
+	defer a.svc.mu.Unlock()
+	return a.mutationSummaryLocked(createdID)
+}
+
+func (a *mcpAdapter) mutationSummaryLocked(createdID string) mcpMutationSummary {
+	t := a.svc.ws.activeTab()
+	if t == nil {
+		return mcpMutationSummary{}
+	}
+	if createdID == "" {
+		createdID = t.created
+	}
+	out := mcpMutationSummary{
+		DocID:     t.id,
+		DocType:   string(t.kind),
+		Title:     t.title(),
+		Units:     t.units(),
+		Revision:  t.rev,
+		CreatedID: createdID,
+		Message:   t.last,
+	}
+	switch t.kind {
+	case DocKindPart:
+		if t.partDoc != nil {
+			out.FeatureCount = len(t.partDoc.Features)
+		}
+		if t.partBuild != nil {
+			out.BodyCount = len(t.partBuild.Bodies)
+			out.Volume = round4(t.partBuild.Volume)
+			out.Bounds = computeBodiesBounds(t.partBuild.Bodies)
+			if len(t.partBuild.Warnings) > 0 {
+				out.Warnings = append([]string{}, t.partBuild.Warnings...)
+			}
+		}
+	case DocKindAssembly:
+		if t.asmBuild != nil {
+			out.BodyCount = len(t.asmBuild.Components)
+			out.Volume = round4(assemblyTotalVolume(t.asmBuild))
+			if len(t.asmBuild.Warnings) > 0 {
+				out.Warnings = append([]string{}, t.asmBuild.Warnings...)
+			}
+		}
+	case DocKindDrawing:
+		if t.drwDoc != nil {
+			if sh := t.drwDoc.Sheet(t.activeSheetID); sh != nil {
+				out.FeatureCount = len(sh.Views)
+			}
+		}
+	}
+	return out
+}
+
+func (a *mcpAdapter) compactWorkspace() map[string]any {
+	a.svc.mu.Lock()
+	defer a.svc.mu.Unlock()
+	t := a.svc.ws.activeTab()
+	return map[string]any{
+		"activeDocId": t.id,
+		"docType":     string(t.kind),
+		"title":       t.title(),
+		"units":       t.units(),
+		"revision":    t.rev,
+		"dirty":       t.dirty,
+		"canUndo":     len(t.undo) > 0,
+		"canRedo":     len(t.redo) > 0,
+		"tabs":        a.svc.ws.summaries(),
+	}
+}
+
+func (a *mcpAdapter) compactActiveDoc() map[string]any {
+	a.svc.mu.Lock()
+	defer a.svc.mu.Unlock()
+	return a.compactActiveDocLocked()
+}
+
+func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
+	t := a.svc.ws.activeTab()
+	out := map[string]any{
+		"docId":    t.id,
+		"docType":  string(t.kind),
+		"title":    t.title(),
+		"path":     t.path,
+		"units":    t.units(),
+		"revision": t.rev,
+		"dirty":    t.dirty,
+		"canUndo":  len(t.undo) > 0,
+		"canRedo":  len(t.redo) > 0,
+	}
+	switch t.kind {
+	case DocKindPart:
+		if t.partDoc != nil {
+			feats := make([]map[string]any, 0, len(t.partDoc.Features))
+			for _, f := range t.partDoc.Features {
+				item := map[string]any{
+					"id":   f.ID,
+					"name": f.Name,
+					"kind": string(f.Kind),
+					"op":   f.Op,
+				}
+				if f.Suppressed {
+					item["suppressed"] = true
+				}
+				if f.Error != "" {
+					item["error"] = f.Error
+				}
+				feats = append(feats, item)
+			}
+			sketches := make([]map[string]any, 0, len(t.partDoc.Sketches))
+			for _, sk := range t.partDoc.Sketches {
+				sketches = append(sketches, map[string]any{
+					"id":          sk.ID,
+					"name":        sk.Name,
+					"support":     sk.Support,
+					"entityCount": len(sk.Entities),
+				})
+			}
+			refPlanes := make([]map[string]any, 0, len(t.partDoc.RefPlanes))
+			for _, rp := range t.partDoc.RefPlanes {
+				refPlanes = append(refPlanes, map[string]any{
+					"id":     rp.ID,
+					"name":   rp.Name,
+					"kind":   rp.Kind,
+					"origin": vec3Arr(rp.Plane.Origin),
+					"normal": vec3Arr(rp.Plane.Normal()),
+				})
+			}
+			out["features"] = feats
+			out["sketches"] = sketches
+			if len(refPlanes) > 0 {
+				out["refPlanes"] = refPlanes
+			}
+			if t.editID != "" {
+				out["editingSketchId"] = t.editID
+			}
+		}
+		if t.partBuild != nil {
+			bodies := make([]map[string]any, 0, len(t.partBuild.Bodies))
+			for i, b := range t.partBuild.Bodies {
+				var faceCnt, edgeCnt int
+				if i < len(t.partBuild.BodyTess) && t.partBuild.BodyTess[i] != nil {
+					faceCnt = len(t.partBuild.BodyTess[i].FaceGroups)
+					edgeCnt = len(t.partBuild.BodyTess[i].EdgeGroups)
+				}
+				bMin, bMax := b.Bounds()
+				bodies = append(bodies, map[string]any{
+					"index":     i,
+					"id":        fmt.Sprintf("body%d", i+1),
+					"volume":    round4(b.Volume()),
+					"area":      round4(b.Area()),
+					"triangles": len(b.Tris),
+					"faces":     faceCnt,
+					"edges":     edgeCnt,
+					"bounds":    mcpBounds{Min: vec3Arr(bMin), Max: vec3Arr(bMax)},
+				})
+			}
+			out["bodyCount"] = len(bodies)
+			out["volume"] = round4(t.partBuild.Volume)
+			out["bodies"] = bodies
+			if b := computeBodiesBounds(t.partBuild.Bodies); b != nil {
+				out["bounds"] = b
+			}
+			if len(t.partBuild.Warnings) > 0 {
+				out["warnings"] = t.partBuild.Warnings
+			}
+		}
+	case DocKindAssembly:
+		out["assembly"] = a.compactAssemblyLocked(t)
+	case DocKindDrawing:
+		out["drawing"] = a.compactDrawingLocked(t)
+	}
+	return out
+}
+
+func (a *mcpAdapter) compactTopology(limit int) map[string]any {
+	a.svc.mu.Lock()
+	defer a.svc.mu.Unlock()
+	t, err := a.svc.requirePartTab()
+	if err != nil || t.partBuild == nil {
+		return map[string]any{"faces": []any{}, "edges": []any{}}
+	}
+	return map[string]any{
+		"docId": t.id,
+		"faces": collectCompactFaces(t.partBuild.BodyTess, -1, false, nil, limit),
+		"edges": collectCompactEdges(t.partBuild.BodyTess, -1, limit),
+	}
+}

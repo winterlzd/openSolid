@@ -15,6 +15,8 @@ import SwiftUI
 struct CADMenuActions {
     var newDocument: () -> Void
     var openDocument: () -> Void
+    var importModel: () -> Void
+    var exportModel: (CADExportFormat) -> Void
     var saveDocument: () -> Void
     var saveDocumentAs: () -> Void
     var undo: () -> Void
@@ -72,6 +74,14 @@ private struct CADCommands: Commands {
                 .keyboardShortcut("s", modifiers: .command)
             Button("另存为…") { actions?.saveDocumentAs() }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
+            Divider()
+            Button("导入…") { actions?.importModel() }
+                .keyboardShortcut("i", modifiers: .command)
+            Menu("导出") {
+                ForEach(CADExportFormat.allCases) { format in
+                    Button(format.menuTitle) { actions?.exportModel(format) }
+                }
+            }
         }
         CommandGroup(replacing: .undoRedo) {
             Button("撤销") { actions?.undo() }

@@ -389,6 +389,7 @@ type Solid struct {
 	ws       *WorkspaceManager
 	gui      bool
 	onNotify func(Snapshot)
+	onChange func(Snapshot)
 }
 
 func newSolid() *Solid {
@@ -416,12 +417,25 @@ func (s *Solid) enableGUI(onNotify func(Snapshot)) {
 	}
 }
 
+func (s *Solid) setChangeObserver(fn func(Snapshot)) {
+	s.mu.Lock()
+	s.onChange = fn
+	s.mu.Unlock()
+}
+
 func (s *Solid) unlockAndNotify(omitBodies bool) Snapshot {
+	if t := s.ws.activeTab(); t != nil {
+		t.rev = s.ws.bumpGlobalRev(t.rev)
+	}
 	snap := s.snapshot(omitBodies)
 	cb := s.onNotify
+	obs := s.onChange
 	s.mu.Unlock()
 	if cb != nil {
 		cb(snap)
+	}
+	if obs != nil {
+		obs(snap)
 	}
 	return snap
 }

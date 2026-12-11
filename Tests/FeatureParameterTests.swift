@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 @main
 struct FeatureParameterTests {
@@ -37,11 +38,38 @@ struct FeatureParameterTests {
         document.extrusion=ExtrusionFeature(sourceEntityID:id,depth:2,parameters:e)
         document.hole=hole
         let restored=try JSONDecoder().decode(CADDocument.self,from:JSONEncoder().encode(document))
-        precondition(restored == document && restored.formatVersion == 5)
+        precondition(restored == document && restored.formatVersion == 6)
         document.hole=nil
         document.linearPattern=LinearPatternFeature(instanceCount:3,spacing:5,axis:.x,parameters:pattern)
         let patterned=try JSONDecoder().decode(CADDocument.self,from:JSONEncoder().encode(document))
         precondition(patterned == document)
+
+        // Legacy v1–v5 JSON decoding remains backward compatible
+        for legacyVersion in 1...5 {
+            let legacyJSON = """
+            {
+              "formatVersion": \(legacyVersion),
+              "name": "旧版本\(legacyVersion)",
+              "sketchPlane": "前视基准面",
+              "entities": [
+                {
+                  "id": "\(id.uuidString)",
+                  "tool": "矩形",
+                  "start": [0, 0],
+                  "end": [4, 4]
+                }
+              ],
+              "extrusion": {
+                "sourceEntityID": "\(id.uuidString)",
+                "depth": 2
+              }
+            }
+            """
+            let decodedLegacy = try JSONDecoder().decode(CADDocument.self, from: Data(legacyJSON.utf8))
+            precondition(decodedLegacy.formatVersion == legacyVersion)
+            precondition(decodedLegacy.effectiveFeatures.count == 1)
+            precondition(decodedLegacy.effectiveFeatures[0].kind == .bossExtrude)
+        }
         print("Feature parameter validation, legacy migration and persistence tests passed")
     }
 }

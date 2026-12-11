@@ -10,8 +10,12 @@ package main
 import (
 	"log"
 	"os"
+	"os/signal"
 	"runtime"
 	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
 
 	"github.com/egoist/mygo"
 )
@@ -23,7 +27,10 @@ type windowRegistry struct {
 	svc     *Solid
 }
 
-var appReg windowRegistry
+var (
+	appReg    windowRegistry
+	forceQuit atomic.Bool
+)
 
 func main() {
 	app := mygo.App
@@ -45,6 +52,32 @@ func main() {
 	svc := newSolid()
 	appReg.svc = svc
 	mygo.Bind(svc)
+
+	// Start the local MCP server by default (127.0.0.1:1206) so external AI
+	// agents can model directly in openSolid. Always release port 1206 cleanly
+	// on app quit, return, or OS signals.
+	_, stopMCP := startMCPServer(svc)
+	defer stopMCP()
+
+	app.OnWillQuit(func(_ *mygo.QuitEvent) {
+		stopMCP()
+	})
+	app.OnQuit(func() {
+		stopMCP()
+	})
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		forceQuit.Store(true)
+		stopMCP()
+		app.Quit()
+		// Guarantee clean exit if the GUI event loop does not unwind promptly.
+		time.AfterFunc(1500*time.Millisecond, func() {
+			os.Exit(0)
+		})
+	}()
 
 	app.WhenReady(func() {
 		menu := buildAppMenu(svc)
@@ -225,7 +258,7 @@ func openWindow(svc *Solid, initialCommand string) *mygo.Window {
 	appReg.mu.Unlock()
 
 	w.OnClose(func(e *mygo.CloseEvent) {
-		if !svc.IsDirty() {
+		if forceQuit.Load() || !svc.IsDirty() {
 			return
 		}
 		e.PreventDefault()

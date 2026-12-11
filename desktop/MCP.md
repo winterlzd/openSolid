@@ -1,0 +1,220 @@
+# openSolid Desktop Local MCP Server
+
+openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** 服务，允许外部 AI Agent 直接连接正在运行的 openSolid 桌面应用进行**无草图（Sketchless）参数化 3D 建模**、装配体管理、工程图生成、几何检查与多格式导出，并实时同步刷新桌面端 3D 视口与特征树。
+
+## 1. 服务概览与生命周期
+
+- **默认监听地址**：`http://127.0.0.1:1206/mcp`（应用启动时默认自动开启）
+- **健康检查**：`GET http://127.0.0.1:1206/health`
+- **协议实现**：标准 MCP Streamable HTTP（`POST` / `GET` / `DELETE` / `OPTIONS /mcp`，JSON-RPC 2.0），并附带兼容旧客户端的 Legacy SSE 回退端点（`GET /sse` + `POST /message`）
+- **协议版本协商**：支持 `2025-06-18`（默认）、`2025-03-26`、`2024-11-05`，支持 `Mcp-Session-Id` 会话管理与 `MCP-Protocol-Version`
+- **服务标识**：`name: "openSolid"`，`version: "0.2.0"`
+- **实时 GUI 同步**：所有通过 MCP 执行的变更均写入参数化 `cad.Document`、进入标准撤销/重做栈，并经单调递增工作区修订号触发 `document:changed` 事件，打开的 openSolid 窗口会实时刷新 3D 模型与特征树，同时向已连接的 SSE 客户端推送 `notifications/resources/updated`。
+
+### 环境变量配置
+
+| 环境变量 | 默认值 | 说明 |
+|---|---|---|
+| `OPEN_SOLID_MCP_ADDR` | `127.0.0.1:1206` | 覆盖监听地址（强制仅允许回环地址 `127.0.0.1` / `localhost` / `[::1]`，拒绝非回环绑定） |
+| `OPEN_SOLID_MCP_DISABLED` | 未设置（默认启用） | 设为 `1`、`true` 或 `yes` 时禁用 MCP 服务启动 |
+
+### 端口占用、安全与退出释放
+
+- **安全边界**：仅绑定回环网卡；校验请求 `Host` 与 `Origin` 头，拒绝非本机浏览器来源（返回 `403 Forbidden`）以防 DNS Rebinding，同时允许无 `Origin` 头的 CLI / SDK 客户端接入。
+- **端口冲突降级**：若 `1206` 端口已被占用（例如启动第二个实例），应用记录日志 `mcp: disabled (...)` 后继续正常启动桌面窗口，不会崩溃。
+- **退出即时释放端口**：应用退出时通过幂等 `stopMCP`（挂接 `defer`、`app.OnWillQuit`、`app.OnQuit` 及 `SIGINT`/`SIGTERM` 信号处理）立即关闭所有活跃 SSE 连接与 TCP Listener 并释放 `1206` 端口。收到 `SIGINT`/`SIGTERM` 时即使当前文档存在未保存修改也不会阻塞在确认弹窗，确保干净退出并释放端口。
+
+---
+
+## 2. 客户端接入配置
+
+先启动 openSolid Desktop，确认 `http://127.0.0.1:1206/health` 返回 `{"status":"ok",...}`。
+
+### Antigravity / 通用 Streamable HTTP MCP 客户端
+
+```json
+{
+  "mcpServers": {
+    "openSolid": {
+      "url": "http://127.0.0.1:1206/mcp"
+    }
+  }
+}
+```
+
+### Cursor (`~/.cursor/mcp.json` 或 `.cursor/mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "openSolid": {
+      "url": "http://127.0.0.1:1206/mcp"
+    }
+  }
+}
+```
+
+### Claude Code / Claude Desktop
+
+使用 Claude Code CLI 直接添加远程（本地回环）HTTP MCP 服务：
+
+```bash
+claude mcp add --transport http openSolid http://127.0.0.1:1206/mcp
+```
+
+若使用仅支持 stdio 桥接的旧版 Claude Desktop，可通过 `mcp-remote` 转发到本地端点：
+
+```json
+{
+  "mcpServers": {
+    "openSolid": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "http://127.0.0.1:1206/mcp"]
+    }
+  }
+}
+```
+
+### `curl` 快速验证
+
+```bash
+# 1. 健康检查
+curl -s http://127.0.0.1:1206/health
+
+# 2. 初始化会话并获取 Mcp-Session-Id
+SESSION_ID=$(curl -si -X POST http://127.0.0.1:1206/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1.0"}}}' \
+  | awk -F': ' 'tolower($1)=="mcp-session-id"{gsub(/\r/,"",$2); print $2}')
+
+# 3. 发送 initialized 通知
+curl -s -X POST http://127.0.0.1:1206/mcp \
+  -H 'Content-Type: application/json' \
+  -H "Mcp-Session-Id: $SESSION_ID" \
+  -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+
+# 4. 列出工具
+curl -s -X POST http://127.0.0.1:1206/mcp \
+  -H 'Content-Type: application/json' \
+  -H "Mcp-Session-Id: $SESSION_ID" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+
+# 5. 无草图一次调用构建带孔法兰盘（build_part）
+curl -s -X POST http://127.0.0.1:1206/mcp \
+  -H 'Content-Type: application/json' \
+  -H "Mcp-Session-Id: $SESSION_ID" \
+  -d '{
+    "jsonrpc":"2.0","id":3,"method":"tools/call",
+    "params":{
+      "name":"build_part",
+      "arguments":{
+        "newPart":true,"title":"Flange",
+        "ops":[
+          {"type":"primitive","params":{"kind":"box","plane":"front","width":100,"height":80,"depth":12}},
+          {"type":"primitive","params":{"kind":"cylinder","plane":"front","offset":12,"diameter":44,"depth":24}},
+          {"type":"feature","params":{"kind":"hole","plane":"front","offset":12,"standard":"ISO","size":"M6","holeType":"counterbore","through":true,"points":[[-35,-25],[35,-25],[35,25],[-35,25]]}},
+          {"type":"feature","params":{"kind":"chamfer","distance":1.5,"edgeFilter":"top"}}
+        ]
+      }
+    }
+  }'
+
+# 6. 关闭会话
+curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
+```
+
+---
+
+## 3. 核心设计原则：无草图建模与 Token 效率
+
+1. **无草图直建（Sketchless-First）**：外部 Agent 无需按 GUI 方式逐步“新建草图 → 画边 → 添加约束 → 退出草图 → 拉伸”。使用 `build_part`、`create_primitive` 与 `create_feature` 可直接声明 3D 基本体或内联 2D 轮廓（`rect`、`circle`、`polygon`、`slot`、`ellipse`、`polyline` + 可选 `holes` 内孔），适配器自动在 `cad.Document` 中生成结构化隐藏草图与参数化特征，保持完整特征历史、可撤销、可保存为 `.osd` 并可导出 STEP/STL/3MF/OBJ。
+2. **原子批处理（`build_part`）**：可在单次工具调用中顺序执行多步建模操作，默认 `rollbackOnError: true`（失败时完整回滚文档或清理新建的空白标签页，不留残留），并仅产生 1 条撤销记录，显著降低 Agent 往返轮次。
+3. **精简工具集与零原始网格泄漏**：仅暴露 **11 个高杠杆工具**、**3 个只读资源**与 **1 个建模提示词**；所有工具和资源输出严格禁止返回 `positions`、`normals`、`edges`、`regionTris`、`capPositions` 等原始网格顶点/三角数组，只返回体积、表面积、包围盒、特征列表与按需过滤的 `topoId` 面/边摘要。
+
+### 坐标与基准面约定
+
+- 默认单位：`mm`
+- `front` / `Front`：XY 平面，法向 `+Z`
+- `top` / `Top`：XZ 平面，法向 `+Y`
+- `right` / `Right`：YZ 平面，法向 `+X`
+- 除标准基准面外，`plane` / `faceTopoId` 支持引用已有参考基准面 ID、已有实体平面 `topoId`（通过 `inspect(what="faces")` 查询），以及沿法向偏移 `offset`（mm）或自定义 `origin` + `normal`。
+
+---
+
+## 4. 工具、资源与提示词参考
+
+### 11 个 MCP 工具
+
+| 工具名 | 作用 | 核心参数 |
+|---|---|---|
+| `workspace` | 多文档标签、文件读写、单位、撤销/重做与重建 | `action`: `status` \| `new` \| `open` \| `save` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild`；可选 `docKind` (`part`\|`assembly`\|`drawing`)、`docId`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace` |
+| `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `faces` \| `edges` \| `features` \| `sketches` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`featureId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
+| `create_primitive` | 无草图 3D 基本体（凸台或切除） | `kind`: `box` \| `cylinder` \| `cone` \| `sphere` \| `prism` \| `tube`；`op`: `boss`(默认) \| `cut`；支撑 `plane` / `faceTopoId` / `offset` / `center`；尺寸 `width`/`height`/`depth`/`radius`/`diameter`/`radius1`/`radius2`/`outerRadius`/`innerRadius`/`wall`/`sides`/`inscribed`/`midplane`/`reverse`/`merge`/`name` |
+| `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `extrude` \| `revolve` \| `sweep` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles`(放样)、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`；细节特征 `radius`/`distance`/`thickness`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
+| `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops`: `[{type: "primitive"\|"feature"\|"ref_geom"\|"manage_feature"\|"sketch", params: {...}}]`；可选 `newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
+| `manage_feature` | 编辑、查询、删除或回退特征历史 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `rename` \| `set_visible`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
+| `ref_geom` | 创建或删除参考基准面与参考轴 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
+| `sketch` | 显式 2D 参数化草图与约束编辑（仅在需要时使用） | `action`: `begin` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities` \| `add_relation` \| `add_dimension` \| `update_dimension` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` |
+| `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `step` \| `stl` \| `3mf` \| `obj` \| `svg` \| `dxf`；`path`；导出草图 DXF 时可选 `sketchId` |
+| `assembly` | 3D 装配体创建、配合、阵列、爆炸、干涉与质量评估 | `action`: `create_from_parts` \| `insert` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mate` \| `delete_mate` \| `pattern` \| `explode` \| `interference` \| `mass` \| `inspect` |
+| `drawing` | 2D 工程图创建、图纸/视图管理、BOM、序号与标注 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view` \| `move_view` \| `delete_view` \| `add_dimension` \| `add_note` \| `add_bom` \| `auto_balloon` \| `auto_centermarks` \| `inspect` |
+
+#### 关键参数约定提示
+
+- **贴面切除默认向实体内部延伸**：在 `create_primitive` / `create_feature` 中，当 `op: "cut"` 作用在已有实体面（`faceTopoId` / `faceIndex` 或基于实体面的草图）且未显式指定 `reverse`（且非 `midplane`）时，默认 `reverse = true`（朝面法向反方向切入实体）。
+- **`through: true` 自动推导终止条件**：`create_feature(kind="extrude", through=true)` 无需重复传入 `endCondition: "through"` 或 `depth`。
+- **边/面选择器**：`edgeFilter` 支持 `all`、`top`、`bottom`、`vertical`、`convex`、`concave`；`faceFilter` 支持 `top`、`bottom`、`side`；亦可先用 `inspect(what="faces"|"edges")` 获取精确 `topoId` 传入 `faceTopoIds` / `edgeTopoIds`。
+- **工程图注释坐标格式**：`drawing(action="add_view"|"move_view"|"add_bom")` 的顶层 `pos` 使用数组 `[x, y]`；`drawing(action="add_note")` 中的 `note` 对象透传 `cad.DrawingNote`，其位置字段为 `{text, pos: {x, y}}`。
+
+### 3 个只读资源（Resources）
+
+| URI | MIME | 内容 |
+|---|---|---|
+| `opensolid://workspace` | `application/json` | 当前打开的全部文档标签、活动文档 ID/类型/标题/单位/修订号、脏状态与撤销/重做状态 |
+| `opensolid://document/active` | `application/json` | 活动文档紧凑摘要（特征、草图、参考几何、实体统计、体积与包围盒，无原始顶点数组） |
+| `opensolid://document/active/topology` | `application/json` | 活动零件的面组与边组紧凑 `topoId` 描述列表（默认最多 50 项） |
+
+### 1 个内置提示词（Prompt）
+
+- `model_part`（可选参数 `goal`）：向外部 Agent 提供 openSolid 坐标约定与无草图优先建模工作流指南。
+
+---
+
+## 5. 已验证结果与 Token 效率指标
+
+以下结果基于真实构建与测试运行记录（`desktop/`）：
+
+- **Go 竞态全量测试**：`go test -race -count=1 ./...` 全部通过（`desktop` 17.1s、`internal/cad` 3.9s、`internal/mcp` 1.4s）。
+- **前端与打包验证**：`bun run typecheck && bun run build` 通过（产物 `openSolid.app` 约 14.5 MB，`src/mygo.ts` 保持同步）。
+- **真实 1206 端口生命周期验证**（针对打包后的 `openSolid.app`）：
+  - 启动后约 `109–572ms` 内 `/health` 就绪；
+  - 协议版本 `2025-06-18` / `2025-03-26` / `2024-11-05` 协商、`Mcp-Session-Id` 会话创建与 `DELETE /mcp` 销毁后返回 `404` 全部通过；
+  - 非本机 `Origin` 与 `Host` 均返回 `403`；SSE 流实时收到 `notifications/resources/updated`；
+  - `OPEN_SOLID_MCP_DISABLED=1` 禁用与 1206 端口已占用降级启动均通过；
+  - 文档处于未保存脏状态且存在活跃 SSE 流时发送 `SIGTERM`，应用干净退出（退出码 `0`，约 `1.08s`）并立即释放 `1206` 端口。
+- **无草图端到端建模验证**：通过 HTTP MCP 对 `127.0.0.1:1206` 零草图构建机械法兰盘（底板 `box` + 圆柱凸台 `cylinder` + 贴面 `through` 通孔切除 + 4× ISO 沉头孔 `hole` + 顶边倒角 `chamfer`），几何检查 `watertight: true`、`openEdges: 0`、`volume: 118341.05 mm³`、包围盒 `[-50,-40,0]..[50,40,36]`；同步验证了 `build_part` 原子回滚（含 `newPart: true` 失败不残留空标签）、撤销/重做、`.osd`/STEP/STL 导出、装配体与工程图 SVG 导出。
+- **Token 效率实测（零原始网格泄漏）**：
+  - `tools/list`（全部 11 个工具）：`9963 bytes`（约 `2490 tokens`，HTTP 响应体 `9997 bytes`）
+  - `create_primitive` 响应：`216 bytes`（约 `54 tokens`）
+  - `inspect(check)` 响应：`256 bytes`（约 `64 tokens`）
+  - `inspect(mass)` 响应：`322 bytes`（约 `80 tokens`）
+  - `inspect(summary)` 响应：`993 bytes`（约 `248 tokens`）
+  - `build_part`（4 步操作）响应：`578 bytes`（约 `144 tokens`）
+
+---
+
+## 6. 持续维护规范（强制执行）
+
+**后续凡是对 openSolid Desktop 进行任何建模内核、服务接口或文档能力变更，都必须同步适配 MCP 层，避免桌面能力与 AI Agent 能力脱节：**
+
+1. **新增或修改 CAD 特征 / 参数 / 装配 / 工程图 / 导出能力时**：
+   - 同步更新 `desktop/mcp_server.go`（工具/资源 schema 与摘要结构）、`desktop/mcp_modeling.go`（无草图映射与 `build_part` 批处理支持）或 `desktop/mcp_tools.go`（对应工具处理逻辑）。
+   - 若修改了 `Solid` 的任何导出方法签名，同时执行 `bun run generate` 同步 `desktop/src/mygo.ts`。
+2. **保持无草图优先与 Token 效率红线**：
+   - 优先扩展现有 11 个高杠杆工具的 `action`/`kind` 枚举，不要无节制堆砌大量零散工具。
+   - **严禁**在任何 MCP 工具或资源响应中输出原始网格顶点、法线、索引或三角片数组。
+   - 所有新增建模特征都应尽量提供无草图（inline profile / primitive / 拓扑过滤）调用路径并接入 `build_part`。
+3. **测试与文档同步更新**：
+   - 在 `desktop/mcp_test.go`（以及协议变更时在 `desktop/internal/mcp/server_test.go`）补充对应自动化测试，确保 `go test -race ./...` 全部通过。
+   - 同步更新本文件（`desktop/MCP.md`）中的工具参考与能力说明。

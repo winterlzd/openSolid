@@ -346,6 +346,281 @@ struct FeaturePreviewValidation {
         precondition(abs(abs(movedLine.start.y)-1)<1e-7)
         print("Relation matrix, concentric offset recognition, point-line coincidence and bidirectional tangent drag passed")
 
+        // M4 R1: Sketch fillet corner click, two-line click, conflict rejection, radius edit -> solid rebuild, undo/redo, closed loop extrude
+        let filletModel = WorkspaceModel()
+        let lBottom = SketchEntity(tool: .line, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 2, y: 0))
+        let lRight = SketchEntity(tool: .line, start: CGPoint(x: 2, y: 0), end: CGPoint(x: 2, y: 2))
+        let lTop = SketchEntity(tool: .line, start: CGPoint(x: 2, y: 2), end: CGPoint(x: 0, y: 2))
+        let lLeft = SketchEntity(tool: .line, start: CGPoint(x: 0, y: 2), end: CGPoint(x: 0, y: 0))
+        filletModel.document.sketchPlane = .front
+        filletModel.document.entities = [lBottom, lRight, lTop, lLeft]
+        filletModel.document.sketchLinks = [
+            SketchLink(kind: .coincident, first: SketchPointReference(entityID: lBottom.id, position: .end), second: SketchPointReference(entityID: lRight.id, position: .start)),
+            SketchLink(kind: .coincident, first: SketchPointReference(entityID: lRight.id, position: .end), second: SketchPointReference(entityID: lTop.id, position: .start)),
+            SketchLink(kind: .coincident, first: SketchPointReference(entityID: lTop.id, position: .end), second: SketchPointReference(entityID: lLeft.id, position: .start)),
+            SketchLink(kind: .coincident, first: SketchPointReference(entityID: lLeft.id, position: .end), second: SketchPointReference(entityID: lBottom.id, position: .start))
+        ]
+        filletModel.enterSketchEditing()
+        filletModel.sketchCornerMode = "圆角"
+        filletModel.sketchCornerSize = 0.25
+        // Corner click near (2,0)
+        filletModel.applySketchCorner(at: CGPoint(x: 2, y: 0), scale: 120)
+        precondition(filletModel.cornerFirstEntityID == nil)
+        precondition(filletModel.sketchCornerMode == "圆角")
+        precondition(filletModel.document.entities.count == 5)
+        let firstArc = filletModel.document.entities.last!
+        precondition(firstArc.tool == .arc && firstArc.filletInfo != nil)
+        // Two-line sequential click near (2,2)
+        filletModel.applySketchCorner(at: CGPoint(x: 2, y: 1.0), scale: 120)
+        precondition(filletModel.cornerFirstEntityID == lRight.id)
+        precondition(filletModel.cornerFirstClickPoint != nil)
+        filletModel.applySketchCorner(at: CGPoint(x: 1.0, y: 2.0), scale: 120)
+        precondition(filletModel.cornerFirstEntityID == nil)
+        precondition(filletModel.document.entities.count == 6)
+        // Exit corner mode keeps sketch editing active
+        filletModel.exitSketchCornerMode()
+        precondition(filletModel.sketchCornerMode == nil && filletModel.isEditingSketch)
+        // Extrude closed filleted loop
+        filletModel.selectedEntityID = firstArc.id
+        precondition(filletModel.canExtrude)
+        filletModel.startExtrusion()
+        filletModel.extrusionDepth = 1.5
+        filletModel.finishExtrusion()
+        let initialFilletVol = try GeometryService.shared.buildExtrusion(document: filletModel.document)!.volume
+        precondition(initialFilletVol > 0)
+        // Edit fillet arc radius -> triggers re-trim + solid rebuild + undo/redo
+        filletModel.enterSketchEditing(selecting: firstArc.id)
+        filletModel.setSketchParameter(.radius, value: 0.4)
+        let updatedArc = filletModel.document.entities.first { $0.id == firstArc.id }!
+        precondition(abs(updatedArc.arcRadius - 0.4) < 1e-6)
+        let updatedFilletVol = try GeometryService.shared.buildExtrusion(document: filletModel.document)!.volume
+        precondition(updatedFilletVol < initialFilletVol)
+        filletModel.undo()
+        precondition(abs(filletModel.document.entities.first { $0.id == firstArc.id }!.arcRadius - 0.25) < 1e-6)
+        filletModel.redo()
+        precondition(abs(filletModel.document.entities.first { $0.id == firstArc.id }!.arcRadius - 0.4) < 1e-6)
+        // Conflict rejection on .fixed adjacent line (zero mutation)
+        let fixedConflictModel = WorkspaceModel()
+        let fA = SketchEntity(tool: .line, start: .zero, end: CGPoint(x: 2, y: 0), relations: [.fixed])
+        let fB = SketchEntity(tool: .line, start: CGPoint(x: 2, y: 0), end: CGPoint(x: 2, y: 2))
+        fixedConflictModel.document.sketchPlane = .front
+        fixedConflictModel.document.entities = [fA, fB]
+        fixedConflictModel.enterSketchEditing()
+        fixedConflictModel.sketchCornerMode = "圆角"
+        fixedConflictModel.sketchCornerSize = 0.2
+        fixedConflictModel.applySketchCorner(at: CGPoint(x: 2, y: 0), scale: 120)
+        precondition(fixedConflictModel.document.entities.count == 2)
+        precondition(fixedConflictModel.notice?.contains("固定") == true)
+        // Smart Dimension .angle
+        let angleModel = WorkspaceModel()
+        let angA = SketchEntity(tool: .line, start: .zero, end: CGPoint(x: 2, y: 0), relations: [.fixed])
+        let angB = SketchEntity(tool: .line, start: .zero, end: CGPoint(x: 1, y: 1))
+        angleModel.document.sketchPlane = .front
+        angleModel.document.entities = [angA, angB]
+        angleModel.enterSketchEditing()
+        angleModel.startDimensionEdit()
+        angleModel.handleDimensionClick(at: CGPoint(x: 1, y: 0), screenPoint: CGPoint(x: 80, y: 80), tolerance: 0.05)
+        angleModel.handleDimensionClick(at: CGPoint(x: 0.5, y: 0.5), screenPoint: CGPoint(x: 90, y: 90), tolerance: 0.05)
+        angleModel.updateDimensionPlacement(CGPoint(x: 1.5, y: 0.75))
+        precondition(angleModel.dimensionDraft?.kind == .angle)
+        angleModel.handleDimensionClick(at: CGPoint(x: 1.5, y: 0.75), screenPoint: CGPoint(x: 100, y: 100), tolerance: 0.05)
+        precondition(angleModel.dimensionEditorActive && angleModel.dimensionIsAngle)
+        angleModel.sketchDimensionValue = 60
+        angleModel.finishDimensionEdit()
+        precondition(angleModel.document.sketchDimensions?.first?.kind == .angle)
+        precondition(angleModel.sketchAnalysis.degreesOfFreedom >= 0)
+        print("M4 R1 sketch fillet, conflict rejection, radius edit rebuild, closed-loop extrusion and angular dimension passed")
+
+        // M4 R2: Unified ordered history (Boss -> Hole -> Boss -> Pattern -> Cut), suppress/reorder, PersistentFaceRef propagation & broken ref + v6 JSON roundtrip
+        let histModel = WorkspaceModel()
+        let baseRect = SketchEntity(tool: .rectangle, start: CGPoint(x: -1, y: -1), end: CGPoint(x: 1, y: 1))
+        histModel.document.sketchPlane = .top
+        histModel.document.entities = [baseRect]
+        histModel.enterSketchEditing(selecting: baseRect.id)
+        histModel.startExtrusion()
+        histModel.extrusionDepth = 2.0
+        histModel.finishExtrusion()
+        let baseFeatureID = histModel.document.effectiveFeatures[0].id
+        let histBaseMesh = histModel.extrusionMesh!
+        let topFaceID = histBaseMesh.triangles.first(where: { $0.a.z > 1.99 && $0.b.z > 1.99 && $0.c.z > 1.99 })!.faceID!
+        let topSupportRef = histModel.faceRef(for: topFaceID, in: histModel.document)!
+        let topFaceDesc = histModel.historyOutcome(for: histModel.document)!.faceDescriptors.first(where: { $0.faceID == topFaceID })!
+        let topSupport = SketchSupport(origin: topFaceDesc.origin, u: topFaceDesc.u, v: topFaceDesc.v, normal: topFaceDesc.normal)
+        // Hole on top face
+        histModel.startHoleWizard()
+        histModel.holeDraft = HoleFeature(support: topSupport, positions: [CGPoint(x: -0.4, y: -0.4)], type: .simple, diameter: 0.25, depth: 0.6, throughAll: false, supportRef: topSupportRef)
+        histModel.finishHoleWizard()
+        // Second Boss on top face
+        histModel.isChoosingPlane = true
+        histModel.select(.top, support: topSupport, supportRef: topSupportRef)
+        let boss2SketchID = histModel.document.activeSketchID!
+        let boss2Rect = SketchEntity(tool: .rectangle, start: CGPoint(x: 0.1, y: 0.1), end: CGPoint(x: 0.6, y: 0.6))
+        histModel.addSketchEntity(boss2Rect)
+        histModel.selectedEntityID = boss2Rect.id
+        histModel.startExtrusion()
+        histModel.extrusionDepth = 0.8
+        histModel.finishExtrusion()
+        // Linear Pattern + Cut Extrusion
+        histModel.startLinearPattern()
+        histModel.patternAxis = .x
+        histModel.patternInstanceCount = 2
+        histModel.patternSpacing = 2.5
+        histModel.finishLinearPattern()
+        let cutCircle = SketchEntity(tool: .circle, start: CGPoint(x: 0.35, y: 0.35), end: CGPoint(x: 0.45, y: 0.35))
+        histModel.activateSketch(boss2SketchID)
+        histModel.enterSketchEditing()
+        histModel.addSketchEntity(cutCircle)
+        histModel.selectedEntityID = cutCircle.id
+        histModel.startCutExtrusion()
+        histModel.cutExtrusionDepth = 0.5
+        histModel.finishCutExtrusion()
+        precondition(histModel.document.effectiveFeatures.map(\.kind) == [.bossExtrude, .holeWizard, .bossExtrude, .linearPattern, .cutExtrude])
+        let fullHistVol = histModel.extrusionMesh!.volume
+        precondition(fullHistVol > 0)
+        // Propagate supportRef when base Boss depth increases from 2.0 to 3.0
+        histModel.editFeatureStep(baseFeatureID)
+        histModel.extrusionDepth = 3.0
+        histModel.finishExtrusion()
+        let propagatedSupport = histModel.document.sketches.first(where: { $0.id == boss2SketchID })!.support!
+        precondition(abs(propagatedSupport.origin.z - 3.0) < 1e-4)
+        // Suppress & unsuppress step
+        let secondBossID = histModel.document.effectiveFeatures[2].id
+        histModel.setFeatureSuppressed(secondBossID, true)
+        precondition(histModel.document.effectiveFeatures[2].isSuppressed)
+        precondition(histModel.extrusionMesh!.volume < fullHistVol * 1.5)
+        histModel.setFeatureSuppressed(secondBossID, false)
+        // Reorder guard: cannot move hole/boss2 before baseFeatureID
+        histModel.moveFeatureStep(secondBossID, delta: -2)
+        precondition(histModel.document.effectiveFeatures[0].id == baseFeatureID)
+        precondition(histModel.notice?.contains("不能将特征移动") == true)
+        // Broken supportRef surfaces explicit status & survives v6 JSON roundtrip
+        histModel.setFeatureSuppressed(baseFeatureID, true)
+        precondition(histModel.supportStatus(for: boss2SketchID)?.isResolved == false)
+        histModel.setFeatureSuppressed(baseFeatureID, false)
+        // Visibility + undo/redo + v6 JSON roundtrip
+        histModel.setBodyVisible(false)
+        precondition(histModel.document.bodyVisible == false && histModel.visibleBodyMesh == nil)
+        histModel.undo()
+        precondition(histModel.document.bodyVisible != false && histModel.visibleBodyMesh != nil)
+        histModel.setBodyVisible(false)
+        var savedV6 = histModel.document
+        savedV6.formatVersion = 6
+        let v6Data = try JSONEncoder().encode(savedV6)
+        let decodedV6 = try JSONDecoder().decode(CADDocument.self, from: v6Data)
+        precondition(decodedV6.formatVersion == 6 && decodedV6.effectiveFeatures.count == 5 && decodedV6.bodyVisible == false)
+        print("M4 R2 unified history, PersistentFaceRef propagation, broken ref diagnostics, visibility undo/redo and v6 JSON passed")
+
+        // M4 R2 self-split supportRef regression: cutExtrude splitting its own face-supported sketch succeeds, while unused downstream broken supportRef fails explicitly
+        let splitModel = WorkspaceModel()
+        let splitBase = SketchEntity(tool: .rectangle, start: CGPoint(x: -1, y: -1), end: CGPoint(x: 1, y: 1))
+        splitModel.document.sketchPlane = .top
+        splitModel.document.entities = [splitBase]
+        splitModel.enterSketchEditing(selecting: splitBase.id)
+        splitModel.startExtrusion()
+        splitModel.extrusionDepth = 2.0
+        splitModel.finishExtrusion()
+        let splitBaseMesh = splitModel.extrusionMesh!
+        let splitTopFaceID = splitBaseMesh.triangles.first(where: { $0.a.z > 1.99 && $0.b.z > 1.99 && $0.c.z > 1.99 })!.faceID!
+        let splitTopRef = splitModel.faceRef(for: splitTopFaceID, in: splitModel.document)!
+        let splitTopDesc = splitModel.historyOutcome(for: splitModel.document)!.faceDescriptors.first(where: { $0.faceID == splitTopFaceID })!
+        let splitTopSupport = SketchSupport(origin: splitTopDesc.origin, u: splitTopDesc.u, v: splitTopDesc.v, normal: splitTopDesc.normal)
+        splitModel.isChoosingPlane = true
+        splitModel.select(.top, support: splitTopSupport, supportRef: splitTopRef)
+        let splitChannel = SketchEntity(tool: .rectangle, start: CGPoint(x: -0.25, y: -1.2), end: CGPoint(x: 0.25, y: 1.2))
+        splitModel.addSketchEntity(splitChannel)
+        splitModel.selectedEntityID = splitChannel.id
+        splitModel.startCutExtrusion()
+        splitModel.cutExtrusionDepth = 1.0
+        splitModel.finishCutExtrusion()
+        precondition(!splitModel.isEditingCutExtrusion, "Cut splitting its own support face should commit cleanly: \(splitModel.notice ?? "")")
+        precondition(splitModel.document.effectiveFeatures.count == 2)
+        precondition(splitModel.extrusionMesh!.volume < splitBaseMesh.volume)
+        // Now verify an unused downstream sketch on the already-split face blocks a subsequent feature commit explicitly
+        let unusedSketch = StoredSketch(
+            id: UUID(),
+            plane: .top,
+            entities: [SketchEntity(tool: .circle, start: CGPoint(x: 0.6, y: 0), end: CGPoint(x: 0.7, y: 0))],
+            support: splitTopSupport,
+            supportRef: splitTopRef
+        )
+        var brokenCandidate = splitModel.document
+        brokenCandidate.storedSketches = (brokenCandidate.storedSketches ?? []) + [unusedSketch]
+        var brokenThrown = false
+        do {
+            _ = try splitModel.validateFeatureCommit(brokenCandidate)
+        } catch {
+            brokenThrown = true
+        }
+        precondition(brokenThrown, "Unused downstream sketch with split supportRef must still fail validateFeatureCommit explicitly")
+        print("M4 R2 self-splitting cutExtrude commit and downstream broken supportRef guard passed")
+
+        // M4 R2.1: NormalSelectionCanvas wireframe occlusion bypass for .text, .point and .line + sketchHit
+        let wireModel = WorkspaceModel()
+        let wireBox = SketchEntity(tool: .rectangle, start: CGPoint(x: -1, y: -1), end: CGPoint(x: 1, y: 1))
+        wireModel.document.sketchPlane = .front
+        wireModel.document.entities = [wireBox]
+        wireModel.document.extrusion = ExtrusionFeature(sourceEntityID: wireBox.id, depth: 2.0)
+        var wireBackSupport = SketchSupport.reference(.front)
+        wireBackSupport.origin = CADPoint3D(x: 0, y: 0, z: 0)
+        let wirePoint = SketchEntity(tool: .point, start: CGPoint(x: 0.1, y: 0.1), end: CGPoint(x: 0.1, y: 0.1))
+        let wireText = SketchEntity(tool: .text, start: CGPoint(x: -0.2, y: -0.2), end: CGPoint(x: -0.2, y: -0.2), textContent: "背面文本", textSize: 0.25)
+        let wireBackSketch = StoredSketch(id: UUID(), plane: .front, entities: [wirePoint, wireText], support: wireBackSupport)
+        wireModel.document.storedSketches = [wireBackSketch]
+        wireModel.document.setSketchVisible(wireBackSketch.id, true)
+        let wireSize = CGSize(width: 800, height: 600)
+        wireModel.camera.fit(meshes: wireModel.allVisibleMeshes, in: wireSize)
+        let wireCanvas = NormalSelectionCanvas(model: wireModel)
+        let ptScreen = wireCanvas.screen(wirePoint.start, sketch: wireBackSketch, size: wireSize)
+        let txtScreen = wireCanvas.screen(wireText.start, sketch: wireBackSketch, size: wireSize)
+        wireModel.displayStyle = .shaded
+        precondition(!wireCanvas.visible(wireCanvas.world(wirePoint.start, sketch: wireBackSketch), at: ptScreen, size: wireSize))
+        precondition(!wireCanvas.visible(wireCanvas.world(wireText.start, sketch: wireBackSketch), at: txtScreen, size: wireSize))
+        wireModel.displayStyle = .wireframe
+        precondition(wireCanvas.visible(wireCanvas.world(wirePoint.start, sketch: wireBackSketch), at: ptScreen, size: wireSize))
+        precondition(wireCanvas.visible(wireCanvas.world(wireText.start, sketch: wireBackSketch), at: txtScreen, size: wireSize))
+        precondition(wireCanvas.sketchHit(ptScreen, size: wireSize)?.1 == wirePoint.id)
+        print("M4 R2.1 wireframe occlusion bypass for point, text and sketchHit passed")
+
+        // M4 R3: Multi-format CADExchangeService roundtrip + error handling
+        let exchangeDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("opensolid-exchange-validation-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: exchangeDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: exchangeDir) }
+        var exportDoc = CADDocument()
+        exportDoc.sketchPlane = .front
+        let boxSketch = SketchEntity(tool: .rectangle, start: CGPoint(x: -1, y: -1), end: CGPoint(x: 1, y: 1))
+        exportDoc.entities = [boxSketch]
+        exportDoc.extrusion = ExtrusionFeature(sourceEntityID: boxSketch.id, depth: 2.0)
+        for format in CADExportFormat.allCases {
+            let fileURL = exchangeDir.appendingPathComponent("part.\(format.fileExtension)")
+            try CADExchangeService.exportDocument(exportDoc, format: format, to: fileURL)
+            let imported = try CADExchangeService.importFile(at: fileURL)
+            precondition((imported.meshData?.triangleCount ?? 0) > 0)
+            if format == .step || format == .iges {
+                precondition(imported.brepData != nil)
+            }
+        }
+        // Mesh-only document rejects STEP export with clear error
+        var meshOnlyDoc = CADDocument()
+        meshOnlyDoc.importedBodies = [try CADExchangeService.importFile(at: exchangeDir.appendingPathComponent("part.stl"))]
+        var stepRejected = false
+        do {
+            try CADExchangeService.exportDocument(meshOnlyDoc, format: .step, to: exchangeDir.appendingPathComponent("fail.step"))
+        } catch {
+            stepRejected = true
+        }
+        precondition(stepRejected)
+        // Invalid .sldprt throws clear error
+        let badSW = exchangeDir.appendingPathComponent("broken.sldprt")
+        try Data("not-a-cfbf-file".utf8).write(to: badSW)
+        var swRejected = false
+        do {
+            _ = try CADExchangeService.importFile(at: badSW)
+        } catch {
+            swRejected = true
+        }
+        precondition(swRejected)
+        print("M4 R3 CADExchangeService STEP/IGES/STL/OBJ/3MF roundtrip and SolidWorks error handling passed")
+
         try FileManager.default.createDirectory(atPath:"/tmp/opensolid-feature-panels",withIntermediateDirectories:true)
         for mode in ["extrusion","revolution","hole-type","hole-positions","pattern"] {
             for width in [180,244,420] {

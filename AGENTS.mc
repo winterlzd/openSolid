@@ -1,6 +1,32 @@
 # openSolid 项目进展与缺陷记录
 
-更新日期：2026-09-28。开发、构建、缓存和平台约定继续以 [AGENTS.md](AGENTS.md) 为准；本文件记录当前能力、实际验证和剩余问题，不将规划视为已实现功能。
+更新日期：2026-12-11。开发、构建、缓存和平台约定继续以 [AGENTS.md](AGENTS.md) 为准；本文件记录当前能力、实际验证和剩余问题，不将规划视为已实现功能。
+
+## 2026-12-11 R1 草图圆角/约束、R2 拓扑历史与 R3 多格式数据交换
+
+### 已实现能力
+
+- **R1 草图圆角/倒角、智能尺寸角度与求解器诊断**：
+  - `SketchEditing.swift` 修复角点圆角/倒角局部方向与半径几何，支持 L/T/X 拐点 `firstHint`/`secondHint` 消歧、`validateCornerConstraints`（清理拐点内部重合、保留远端关系、拒绝固定/驱动尺寸/相切附着等冲突）及 `updateFilletRadius` 半径联动重裁剪。
+  - `ContentView.swift` 在 `SketchCanvas` 与 `PropertyManager` 中实现顺序选边提示（`cornerFirstClickPoint`）、`cornerFirstEntityID` 高亮与实时虚线预览、工具标题 `"草图圆角"`/`"草图倒角"`、数值 `TextField` + `Stepper`、仅退出圆角模式的红色 `✕` 按钮、参数编辑/智能尺寸修改圆角弧半径时同步重裁剪与候选实体重建校验（`validateSketchRebuild`），以及删除邻边时清理 `filletInfo`。
+  - `SketchRelations.swift` / `SketchNonlinearSolver.swift` / `ContentView.swift` 补齐两直线角度约束（`.angle`）、圆弧端点（`.arcStart`/`.arcEnd`）求解与 `SketchRelationSolver.analyze` DOF/冲突诊断，并在关系管理面板与状态栏展示冲突高亮和自由度计数。
+- **R2 普通视图选择与遮挡、持久面引用、有序特征历史及精确轮廓**：
+  - 普通视图 `NormalSelectionCanvas` 与 `ViewportCamera` 接入遮挡裁剪叠加绘制（`visibleOverlaySegments`，`.hiddenLinesVisible` 绘制虚线遮挡段、`.wireframe` 绕过遮挡）、CJK 文本边界盒命中（`SketchTextLayout.boundingRect`）、`nearestVisibleVertex` 顶点拾取、右键上下文菜单（`SketchInputView.rightMouseDown` 弹出 `NSMenu` 且保留 `Control + 左键` 多选）以及特征树右键操作（编辑、压缩/解除压缩、上移/下移、删除、可见性切换）。
+  - `FeatureHistory.swift` / `CADDocument.swift` / `GeometryService.swift` / `GeometryBridge.cpp` 实现 `PersistentFaceRef`、`FeatureStep` 有序特征历史（支持 `Boss -> Hole -> Boss -> Pattern -> Cut` 任意交错、抑制/解除抑制、依赖校验重排 `FeatureHistoryOrdering.canReorder`、上游尺寸变化传播草图/孔 `SketchSupport`，以及自裂面切除步骤继承前置有效支撑而下游/未用失效支撑显式报错），文档格式升级至 v6 并兼容读取 v1–v6。
+  - OCCT 轮廓构建扩展至闭合 `.line + .arc` 圆角轮廓（精确 `BRepBuilderAPI_MakeEdge` 圆弧边）、旋转矩形、精确圆弧槽口、椭圆及内孔。
+- **R3 多格式数据交换（STEP / IGES / STL / OBJ / 3MF / SolidWorks）**：
+  - 新增 `GeometryDataExchange.cpp`（OCCT STEP/IGES 读写与 B-Rep 离散化）、`STLCodec.swift`（二进制与 ASCII）、`OBJCodec.swift`、`ThreeMFCodec.swift`（内置纯 Swift Store/Deflate ZIP 与 XML 解析/生成）、`SolidWorksCFBFImporter.swift`（CFBF v3/v4 解析及非原生流的显式诊断提示）及 `CADExchangeService.swift`（统一导入/导出协调器、沙盒 `UTType` 与安全作用域访问）。
+  - `MyApp.swift` 与 `ContentView.swift` 新增 `导入…`（`⌘I`）、`导出` 子菜单（STEP、IGES、STL 二进制/ASCII、OBJ、3MF）、数据迁移功能区命令、导入实体列表树节点与渲染传递（`importedMeshes`）。
+
+### 本轮实际验证与未完成环境项
+
+- **已验证（CommandLineTools `MacOSX26.5.sdk` + `/tmp/opensolid-occt-7.9.3/DummyTest.app/Contents/Frameworks`）**：
+  - OCCT C++ 桥接回归 `GeometryBridgeTests` 通过（覆盖圆角闭环、自裂面状态、STEP/IGES 导入导出及持久面引用历史）。
+  - `Tests/run-feature-validation.sh`（通过 `OPEN_SOLID_TEST_FRAMEWORKS_DIR` 与 `OPEN_SOLID_TEST_SDK_PATH`）全量通过：既有命令回归、R1 草图圆角/冲突拒绝/半径重裁剪重建/角度尺寸、R2 有序特征历史（`Boss -> Hole -> Boss -> Pattern -> Cut`）/支撑面传播/自裂面切除与下游失效保护/可见性撤销/v6 JSON、R3 `CADExchangeService` STEP/IGES/STL/OBJ/3MF 往返及 SolidWorks 错误处理、属性管理器 180/244/420 pt 渲染预览。
+  - 11 项独立 Swift 领域与编解码单元测试全量通过：`SketchFilletTests`、`FeatureHistoryTests`、`FormatExchangeTests`、`SolidWorksImportTests`、`SketchRelationTests`、`SketchDocumentTests`、`FeatureParameterTests`、`ViewportProjectionTests`、`SketchArcTests`、`SketchEditingTests`、`SketchPickingTests`。
+  - `xcrun swiftc -typecheck`（含 `-default-isolation MainActor -enable-upcoming-feature MemberImportVisibility`）及 `Tests/ViewportRefreshValidation.swift` 编译检查通过；独立捆绑检查验证了 `.wireframe` 遮挡绕过与 `(0, 2.0, 0)` 右键菜单返回。
+- **受当前宿主机环境限制待完成的验证**：
+  - 当前宿主机仅安装 CommandLineTools（未安装完整 `Xcode.app` 且未挂载 `/Volumes/Software2`），缺少 `metal`/`metallib` 工具链，因此 `./build-dmg.sh --configuration Debug` 完整打包以及 `Tests/run-viewport-refresh-validation.sh` 的运行时 Metal `default.metallib` 渲染检查尚待在完整 Xcode 环境执行并确认。
 
 ## 2026-09-28 圆心按需显示、关系识别与拖动自动关系
 

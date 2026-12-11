@@ -1,0 +1,749 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/winterlzd/openSolid/desktop/internal/mcp"
+)
+
+type mcpTestClient struct {
+	t         *testing.T
+	baseURL   string
+	sessionID string
+	nextID    int
+}
+
+func newMCPTestClient(t *testing.T, addr string) *mcpTestClient {
+	t.Helper()
+	c := &mcpTestClient{
+		t:       t,
+		baseURL: "http://" + addr,
+		nextID:  1,
+	}
+	// Initialize MCP session
+	res := c.rpc("initialize", map[string]any{
+		"protocolVersion": mcp.ProtocolVersion20250618,
+		"clientInfo":      map[string]any{"name": "test-agent", "version": "1.0"},
+		"capabilities":    map[string]any{},
+	})
+	if res.Error != nil {
+		t.Fatalf("initialize failed: %+v", res.Error)
+	}
+	if c.sessionID == "" {
+		t.Fatalf("expected Mcp-Session-Id header from initialize")
+	}
+	c.notify("notifications/initialized", map[string]any{})
+	return c
+}
+
+type rpcResp struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  json.RawMessage `json:"result"`
+	Error   *mcp.RPCError   `json:"error"`
+}
+
+func (c *mcpTestClient) rpc(method string, params any) rpcResp {
+	c.t.Helper()
+	id := c.nextID
+	c.nextID++
+	body, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  method,
+		"params":  params,
+	})
+	if err != nil {
+		c.t.Fatalf("marshal rpc: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodPost, c.baseURL+"/mcp", bytes.NewReader(body))
+	if err != nil {
+		c.t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if c.sessionID != "" {
+		req.Header.Set("Mcp-Session-Id", c.sessionID)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatalf("http post %s: %v", method, err)
+	}
+	defer resp.Body.Close()
+	if sid := resp.Header.Get("Mcp-Session-Id"); sid != "" && c.sessionID == "" {
+		c.sessionID = sid
+	}
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		c.t.Fatalf("read body: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		c.t.Fatalf("%s returned status %d: %s", method, resp.StatusCode, string(raw))
+	}
+	var out rpcResp
+	if err := json.Unmarshal(raw, &out); err != nil {
+		c.t.Fatalf("unmarshal rpc response for %s: %v (raw=%s)", method, err, string(raw))
+	}
+	return out
+}
+
+func (c *mcpTestClient) notify(method string, params any) {
+	c.t.Helper()
+	body, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  method,
+		"params":  params,
+	})
+	req, _ := http.NewRequest(http.MethodPost, c.baseURL+"/mcp", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if c.sessionID != "" {
+		req.Header.Set("Mcp-Session-Id", c.sessionID)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatalf("notify %s: %v", method, err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		c.t.Fatalf("notify %s expected 202, got %d", method, resp.StatusCode)
+	}
+}
+
+func (c *mcpTestClient) callTool(name string, args map[string]any) (map[string]any, bool, string) {
+	c.t.Helper()
+	res := c.rpc("tools/call", map[string]any{
+		"name":      name,
+		"arguments": args,
+	})
+	if res.Error != nil {
+		c.t.Fatalf("tools/call %s protocol error: %+v", name, res.Error)
+	}
+	var tr struct {
+		Content           []mcp.ContentBlock `json:"content"`
+		StructuredContent map[string]any     `json:"structuredContent"`
+		IsError           bool               `json:"isError"`
+	}
+	if err := json.Unmarshal(res.Result, &tr); err != nil {
+		c.t.Fatalf("unmarshal tool result for %s: %v", name, err)
+	}
+	text := ""
+	if len(tr.Content) > 0 {
+		text = tr.Content[0].Text
+	}
+	// Token efficiency invariant: NEVER dump raw mesh vertex/normal/triangle arrays!
+	for _, forbidden := range []string{`"positions":`, `"normals":`, `"regionTris":`, `"capPositions":`} {
+		if strings.Contains(text, forbidden) {
+			c.t.Fatalf("tool %s leaked raw mesh array %s in output", name, forbidden)
+		}
+	}
+	var parsed map[string]any
+	if len(tr.StructuredContent) > 0 {
+		parsed = tr.StructuredContent
+	} else if text != "" {
+		_ = json.Unmarshal([]byte(text), &parsed)
+	}
+	return parsed, tr.IsError, text
+}
+
+func (c *mcpTestClient) mustTool(name string, args map[string]any) map[string]any {
+	c.t.Helper()
+	data, isErr, text := c.callTool(name, args)
+	if isErr {
+		c.t.Fatalf("tool %s returned isError=true: %s", name, text)
+	}
+	return data
+}
+
+func num(m map[string]any, key string) float64 {
+	v, _ := m[key].(float64)
+	return v
+}
+
+func str(m map[string]any, key string) string {
+	v, _ := m[key].(string)
+	return v
+}
+
+func TestMCPServerLifecycleAndPortRelease(t *testing.T) {
+	t.Setenv("OPEN_SOLID_MCP_DISABLED", "1")
+	svc := newSolid()
+	srv, stop := startMCPServer(svc)
+	if srv != nil {
+		stop()
+		t.Fatalf("expected nil server when OPEN_SOLID_MCP_DISABLED=1")
+	}
+
+	t.Setenv("OPEN_SOLID_MCP_DISABLED", "")
+	t.Setenv("OPEN_SOLID_MCP_ADDR", "127.0.0.1:0")
+	srv, stop = startMCPServer(svc)
+	if srv == nil {
+		t.Fatalf("expected MCP server to start")
+	}
+	addr := srv.Addr()
+	if addr == "" {
+		stop()
+		t.Fatalf("expected non-empty bound address")
+	}
+
+	// Verify /health responds
+	resp, err := http.Get("http://" + addr + "/health")
+	if err != nil {
+		stop()
+		t.Fatalf("GET /health: %v", err)
+	}
+	healthBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(healthBody), `"openSolid"`) {
+		stop()
+		t.Fatalf("unexpected /health: status=%d body=%s", resp.StatusCode, string(healthBody))
+	}
+
+	// Verify second server on same busy port fails cleanly without crashing
+	t.Setenv("OPEN_SOLID_MCP_ADDR", addr)
+	srv2, stop2 := startMCPServer(newSolid())
+	if srv2 != nil {
+		stop2()
+		stop()
+		t.Fatalf("expected second server on busy port %s to return nil", addr)
+	}
+
+	// Verify tools/list, resources/list, prompts/list & token budget
+	client := newMCPTestClient(t, addr)
+	toolsRes := client.rpc("tools/list", map[string]any{})
+	if toolsRes.Error != nil {
+		stop()
+		t.Fatalf("tools/list error: %+v", toolsRes.Error)
+	}
+	if len(toolsRes.Result) > 10*1024 {
+		t.Errorf("tools/list too large for token efficiency: %d bytes (target <= 10240)", len(toolsRes.Result))
+	}
+	t.Logf("tools/list compact size: %d bytes (~%d tokens)", len(toolsRes.Result), len(toolsRes.Result)/4)
+	var tl struct {
+		Tools []mcp.Tool `json:"tools"`
+	}
+	_ = json.Unmarshal(toolsRes.Result, &tl)
+	if len(tl.Tools) != 11 {
+		t.Fatalf("expected 11 MCP tools, got %d", len(tl.Tools))
+	}
+
+	resList := client.rpc("resources/list", map[string]any{})
+	if resList.Error != nil {
+		t.Fatalf("resources/list error: %+v", resList.Error)
+	}
+	readRes := client.rpc("resources/read", map[string]any{"uri": mcpResourceWorkspace})
+	if readRes.Error != nil {
+		t.Fatalf("resources/read workspace error: %+v", readRes.Error)
+	}
+
+	promptRes := client.rpc("prompts/get", map[string]any{"name": "model_part", "arguments": map[string]string{"goal": "bracket"}})
+	if promptRes.Error != nil {
+		t.Fatalf("prompts/get error: %+v", promptRes.Error)
+	}
+
+	// Delete session cleanly
+	delReq, _ := http.NewRequest(http.MethodDelete, "http://"+addr+"/mcp", nil)
+	delReq.Header.Set("Mcp-Session-Id", client.sessionID)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatalf("DELETE /mcp: %v", err)
+	}
+	delResp.Body.Close()
+
+	// Shutdown must immediately release the TCP port!
+	stop()
+	stop() // idempotent
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("port %s was NOT immediately released after stop(): %v", addr, err)
+	}
+	_ = ln.Close()
+}
+
+func TestMCPSketchlessPrimitives(t *testing.T) {
+	t.Setenv("OPEN_SOLID_MCP_ADDR", "127.0.0.1:0")
+	svc := newSolid()
+	srv, stop := startMCPServer(svc)
+	defer stop()
+	c := newMCPTestClient(t, srv.Addr())
+
+	cases := []struct {
+		name      string
+		args      map[string]any
+		expectVol float64
+		relTol    float64
+	}{
+		{
+			name:      "box",
+			args:      map[string]any{"kind": "box", "plane": "top", "width": 100, "height": 60, "depth": 20},
+			expectVol: 120000,
+			relTol:    0.01,
+		},
+		{
+			name:      "cylinder",
+			args:      map[string]any{"kind": "cylinder", "plane": "front", "radius": 20, "depth": 30},
+			expectVol: math.Pi * 400 * 30,
+			relTol:    0.03,
+		},
+		{
+			name:      "cone_pointed",
+			args:      map[string]any{"kind": "cone", "plane": "top", "radius1": 20, "radius2": 0, "height": 30},
+			expectVol: math.Pi * 400 * 30 / 3,
+			relTol:    0.04,
+		},
+		{
+			name:      "cone_frustum",
+			args:      map[string]any{"kind": "cone", "plane": "top", "radius1": 20, "radius2": 10, "height": 30},
+			expectVol: math.Pi * 30 * (400 + 200 + 100) / 3,
+			relTol:    0.04,
+		},
+		{
+			name:      "sphere",
+			args:      map[string]any{"kind": "sphere", "plane": "top", "radius": 15},
+			expectVol: 4.0 / 3.0 * math.Pi * 15 * 15 * 15,
+			relTol:    0.05,
+		},
+		{
+			name:      "prism",
+			args:      map[string]any{"kind": "prism", "plane": "top", "radius": 20, "sides": 6, "depth": 10, "inscribed": true},
+			expectVol: 1.5 * math.Sqrt(3) * 400 * 10,
+			relTol:    0.02,
+		},
+		{
+			name:      "tube",
+			args:      map[string]any{"kind": "tube", "plane": "top", "outerRadius": 20, "innerRadius": 12, "depth": 25},
+			expectVol: math.Pi * (400 - 144) * 25,
+			relTol:    0.03,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c.mustTool("workspace", map[string]any{"action": "new", "docKind": "part", "replace": true})
+			res := c.mustTool("create_primitive", tc.args)
+			vol := num(res, "volume")
+			if math.Abs(vol-tc.expectVol)/tc.expectVol > tc.relTol {
+				t.Fatalf("%s volume=%.2f, want ~%.2f (tol=%.0f%%)", tc.name, vol, tc.expectVol, tc.relTol*100)
+			}
+			chk := c.mustTool("inspect", map[string]any{"what": "check"})
+			if wt, _ := chk["watertight"].(bool); !wt {
+				t.Fatalf("%s not watertight: %+v", tc.name, chk)
+			}
+		})
+	}
+}
+
+func TestMCPBuildPartBatchUndoAndRollback(t *testing.T) {
+	t.Setenv("OPEN_SOLID_MCP_ADDR", "127.0.0.1:0")
+	svc := newSolid()
+	srv, stop := startMCPServer(svc)
+	defer stop()
+	c := newMCPTestClient(t, srv.Addr())
+
+	// Build a multi-feature mounting plate atomically in 1 tool call (no sketching!)
+	batchRes := c.mustTool("build_part", map[string]any{
+		"newPart": true,
+		"title":   "MountingFlange",
+		"ops": []map[string]any{
+			{
+				"type": "primitive",
+				"params": map[string]any{
+					"kind": "box", "plane": "top", "width": 100, "height": 80, "depth": 12,
+				},
+			},
+			{
+				"type": "primitive",
+				"params": map[string]any{
+					"kind": "cylinder", "plane": "top", "offset": 12, "radius": 22, "depth": 18, "merge": true,
+				},
+			},
+			{
+				"type": "primitive",
+				"params": map[string]any{
+					"kind": "cylinder", "op": "cut", "plane": "top", "offset": -1, "radius": 10, "depth": 35,
+				},
+			},
+			{
+				"type": "feature",
+				"params": map[string]any{
+					"kind": "hole", "plane": "top", "offset": 12,
+					"points":   [][]float64{{-35, -25}, {35, -25}, {-35, 25}, {35, 25}},
+					"standard": "ISO", "size": "M6", "holeType": "counterbore", "through": true,
+				},
+			},
+			{
+				"type": "feature",
+				"params": map[string]any{
+					"kind": "chamfer", "distance": 2, "edgeFilter": "vertical",
+				},
+			},
+		},
+	})
+	if ok, _ := batchRes["ok"].(bool); !ok {
+		t.Fatalf("build_part failed: %+v", batchRes)
+	}
+	if int(num(batchRes, "executed")) != 5 {
+		t.Fatalf("expected 5 executed ops, got %v", batchRes["executed"])
+	}
+	chk, _ := batchRes["check"].(map[string]any)
+	if wt, _ := chk["watertight"].(bool); !wt {
+		t.Fatalf("mounting flange not watertight: %+v", chk)
+	}
+	summary, _ := batchRes["summary"].(map[string]any)
+	flangeVol := num(summary, "volume")
+	if flangeVol < 80000 || flangeVol > 140000 {
+		t.Fatalf("unexpected flange volume: %.2f", flangeVol)
+	}
+
+	// Test rollbackOnError atomicity when adding a second batch that fails on op[1]
+	_, isErr, _ := c.callTool("build_part", map[string]any{
+		"rollbackOnError": true,
+		"ops": []map[string]any{
+			{"type": "primitive", "params": map[string]any{"kind": "box", "plane": "top", "width": 10, "height": 10, "depth": 50}},
+			{"type": "primitive", "params": map[string]any{"kind": "box", "width": -5}}, // invalid -> triggers rollback
+		},
+	})
+	if !isErr {
+		t.Fatalf("expected batch failure error")
+	}
+	afterFail := c.mustTool("inspect", map[string]any{"what": "summary"})
+	if math.Abs(num(afterFail, "volume")-flangeVol) > 1e-2 {
+		t.Fatalf("rollbackOnError failed: volume changed from %.2f to %.2f", flangeVol, num(afterFail, "volume"))
+	}
+
+	// Regression #3: build_part(newPart=true, rollbackOnError=true) must NOT leave an orphan empty tab on error!
+	wsBefore := c.mustTool("workspace", map[string]any{"action": "status"})
+	tabsBefore, _ := wsBefore["tabs"].([]any)
+	activeBefore := str(wsBefore, "activeDocId")
+	_, isErr, _ = c.callTool("build_part", map[string]any{
+		"newPart":         true,
+		"title":           "ShouldRollback",
+		"rollbackOnError": true,
+		"ops": []map[string]any{
+			{"type": "primitive", "params": map[string]any{"kind": "box", "plane": "top", "width": 20, "height": 20, "depth": 10}},
+			{"type": "primitive", "params": map[string]any{"kind": "box", "width": -1}},
+		},
+	})
+	if !isErr {
+		t.Fatalf("expected newPart batch failure error")
+	}
+	wsAfter := c.mustTool("workspace", map[string]any{"action": "status"})
+	tabsAfter, _ := wsAfter["tabs"].([]any)
+	if len(tabsAfter) != len(tabsBefore) {
+		t.Fatalf("build_part(newPart=true) left orphan tab on rollback: tabs before=%d after=%d", len(tabsBefore), len(tabsAfter))
+	}
+	if str(wsAfter, "activeDocId") != activeBefore {
+		t.Fatalf("build_part(newPart=true) did not restore activeDocId: got %q want %q", str(wsAfter, "activeDocId"), activeBefore)
+	}
+
+	// Test adding an extra feature and undoing/redoing it
+	c.mustTool("create_primitive", map[string]any{"kind": "box", "plane": "top", "offset": 30, "width": 10, "height": 10, "depth": 10})
+	withExtra := c.mustTool("inspect", map[string]any{"what": "summary"})
+	if num(withExtra, "volume") <= flangeVol {
+		t.Fatalf("expected volume to grow after boss box")
+	}
+	undone := c.mustTool("workspace", map[string]any{"action": "undo"})
+	if math.Abs(num(undone, "volume")-flangeVol) > 1e-2 {
+		t.Fatalf("undo did not restore flange volume: got %.2f, want %.2f", num(undone, "volume"), flangeVol)
+	}
+	redone := c.mustTool("workspace", map[string]any{"action": "redo"})
+	if num(redone, "volume") <= flangeVol {
+		t.Fatalf("redo did not restore boss box: got %.2f", num(redone, "volume"))
+	}
+}
+
+func TestMCPSketchlessFeaturesInspectExportAndPersistence(t *testing.T) {
+	t.Setenv("OPEN_SOLID_MCP_ADDR", "127.0.0.1:0")
+	svc := newSolid()
+	srv, stop := startMCPServer(svc)
+	defer stop()
+	c := newMCPTestClient(t, srv.Addr())
+
+	// 1. Extrude inline slot with hole
+	extRes := c.mustTool("create_feature", map[string]any{
+		"kind":  "extrude",
+		"plane": "top",
+		"depth": 15,
+		"profile": map[string]any{
+			"kind": "slot", "length": 80, "width": 30,
+		},
+		"holes": []map[string]any{
+			{"kind": "circle", "radius": 6, "center": []float64{-25, 0}},
+			{"kind": "circle", "radius": 6, "center": []float64{25, 0}},
+		},
+	})
+	if num(extRes, "volume") <= 0 {
+		t.Fatalf("expected positive volume for slotted link, got %v", extRes)
+	}
+
+	// 2. Discover top planar face via inspect(what="faces") and attach a boss directly to faceTopoId!
+	facesRes := c.mustTool("inspect", map[string]any{
+		"what":       "faces",
+		"planarOnly": true,
+		"normal":     []float64{0, 1, 0},
+	})
+	faces, _ := facesRes["faces"].([]any)
+	if len(faces) == 0 {
+		t.Fatalf("expected at least 1 upward planar face")
+	}
+	topFaceTopoID := str(faces[0].(map[string]any), "topoId")
+	bossRes := c.mustTool("create_primitive", map[string]any{
+		"kind":       "cylinder",
+		"faceTopoId": topFaceTopoID,
+		"radius":     10,
+		"depth":      10,
+		"merge":      true,
+	})
+	bossID := str(bossRes, "createdId")
+
+	// Regression #1 & #2: face-mounted extrude cut with through=true (no endCondition, no reverse)
+	// must succeed AND cut inward into the solid (reducing volume)!
+	facesAfterBoss := c.mustTool("inspect", map[string]any{
+		"what":       "faces",
+		"planarOnly": true,
+		"normal":     []float64{0, 1, 0},
+	})
+	bossTopFace := topFaceTopoID
+	maxY := -1e9
+	for _, rf := range facesAfterBoss["faces"].([]any) {
+		fm := rf.(map[string]any)
+		orig := fm["origin"].([]any)
+		if y := orig[1].(float64); y > maxY {
+			maxY = y
+			bossTopFace = str(fm, "topoId")
+		}
+	}
+	cutRes := c.mustTool("create_feature", map[string]any{
+		"kind":       "extrude",
+		"op":         "cut",
+		"faceTopoId": bossTopFace,
+		"profile":    map[string]any{"kind": "circle", "diameter": 10},
+		"through":    true,
+	})
+	if num(cutRes, "volume") >= num(bossRes, "volume")-500 {
+		t.Fatalf("face-mounted through cut did not cut inward: before=%.2f after=%.2f", num(bossRes, "volume"), num(cutRes, "volume"))
+	}
+	cutChk := c.mustTool("inspect", map[string]any{"what": "check"})
+	if wt, _ := cutChk["watertight"].(bool); !wt {
+		t.Fatalf("part not watertight after face-mounted through cut: %+v", cutChk)
+	}
+	// Undo the cut so subsequent boss suppress check compares cleanly
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+
+	// 3. Manage feature: get, suppress, unsuppress, update, rename
+	got := c.mustTool("manage_feature", map[string]any{"action": "get", "featureId": bossID})
+	if str(got, "featureId") != bossID {
+		t.Fatalf("manage_feature get failed: %+v", got)
+	}
+	c.mustTool("manage_feature", map[string]any{"action": "rename", "featureId": bossID, "name": "CenterBoss"})
+	supRes := c.mustTool("manage_feature", map[string]any{"action": "suppress", "featureId": bossID})
+	if num(supRes, "volume") >= num(bossRes, "volume") {
+		t.Fatalf("suppress should reduce volume")
+	}
+	c.mustTool("manage_feature", map[string]any{"action": "suppress", "featureId": bossID}) // unsuppress
+
+	// 4. Inspect mass, measure, section, hole_standards, edges, topology resource
+	massRes := c.mustTool("inspect", map[string]any{"what": "mass", "density": 2700})
+	if num(massRes, "mass") <= 0 || num(massRes, "area") <= 0 {
+		t.Fatalf("unexpected mass result: %+v", massRes)
+	}
+	c.mustTool("inspect", map[string]any{
+		"what": "measure",
+		"refs": []map[string]any{
+			{"kind": "point", "point": []float64{0, 0, 0}},
+			{"kind": "point", "point": []float64{30, 40, 0}},
+		},
+	})
+	c.mustTool("inspect", map[string]any{"what": "section", "origin": []float64{0, 5, 0}, "normal": []float64{0, 1, 0}})
+	hs := c.mustTool("inspect", map[string]any{"what": "hole_standards", "standard": "ISO", "size": "M6"})
+	if num(hs, "count") < 1 {
+		t.Fatalf("expected ISO M6 hole standards")
+	}
+
+	// 5. Save .osd, export STEP/STL/3MF/OBJ/DXF, and reopen .osd
+	dir := t.TempDir()
+	osdPath := filepath.Join(dir, "link.osd")
+	c.mustTool("workspace", map[string]any{"action": "save", "path": osdPath})
+	for _, fmtName := range []string{"step", "stl", "3mf", "obj", "dxf"} {
+		outPath := filepath.Join(dir, "link."+fmtName)
+		exp := c.mustTool("export", map[string]any{"format": fmtName, "path": outPath})
+		if num(exp, "bytes") <= 0 {
+			t.Fatalf("export %s wrote 0 bytes", fmtName)
+		}
+		if fi, err := os.Stat(outPath); err != nil || fi.Size() == 0 {
+			t.Fatalf("export file %s missing or empty", outPath)
+		}
+	}
+	c.mustTool("workspace", map[string]any{"action": "open", "path": osdPath})
+
+	// 6. Test loft, sweep, shell, ref_geom on fresh part
+	c.mustTool("workspace", map[string]any{"action": "new", "docKind": "part"})
+	loftRes := c.mustTool("create_feature", map[string]any{
+		"kind": "loft",
+		"profiles": []map[string]any{
+			{"plane": "top", "offset": 0, "profile": map[string]any{"kind": "rect", "width": 40, "height": 40}},
+			{"plane": "top", "offset": 30, "profile": map[string]any{"kind": "circle", "radius": 12}},
+		},
+	})
+	if num(loftRes, "volume") <= 0 {
+		t.Fatalf("loft failed: %+v", loftRes)
+	}
+
+	c.mustTool("workspace", map[string]any{"action": "new", "docKind": "part"})
+	c.mustTool("create_primitive", map[string]any{"kind": "box", "plane": "top", "width": 60, "height": 60, "depth": 30})
+	shellRes := c.mustTool("create_feature", map[string]any{"kind": "shell", "thickness": 4, "faceFilter": "top"})
+	if num(shellRes, "volume") <= 0 || num(shellRes, "volume") >= 60*60*30 {
+		t.Fatalf("shell unexpected volume: %+v", shellRes)
+	}
+	c.mustTool("ref_geom", map[string]any{"action": "add_plane", "kind": "offset", "base": "Top", "offset": 50})
+	c.mustTool("ref_geom", map[string]any{"action": "add_axis", "kind": "twoPoint", "a": []float64{0, 0, 0}, "b": []float64{0, 100, 0}})
+
+	// 7. Test revolve, sweep, fillet, pattern, mirror, scale, and explicit sketch workflow
+	c.mustTool("workspace", map[string]any{"action": "new", "docKind": "part"})
+	revRes := c.mustTool("create_feature", map[string]any{
+		"kind": "revolve", "plane": "front", "axis": "y", "angle": 360,
+		"profile": map[string]any{
+			"kind":   "polyline",
+			"points": [][]float64{{10, 0}, {25, 0}, {20, 30}, {10, 30}},
+		},
+	})
+	if num(revRes, "volume") <= 0 {
+		t.Fatalf("revolve failed: %+v", revRes)
+	}
+
+	c.mustTool("workspace", map[string]any{"action": "new", "docKind": "part"})
+	swpRes := c.mustTool("create_feature", map[string]any{
+		"kind":        "sweep",
+		"plane":       "top",
+		"profile":     map[string]any{"kind": "circle", "radius": 5},
+		"pathPlane":   "front",
+		"pathProfile": map[string]any{"kind": "polyline", "points": [][]float64{{0, 0}, {0, 30}, {25, 50}}, "closed": false},
+	})
+	if num(swpRes, "volume") <= 0 {
+		t.Fatalf("sweep failed: %+v", swpRes)
+	}
+
+	c.mustTool("workspace", map[string]any{"action": "new", "docKind": "part"})
+	base := c.mustTool("create_primitive", map[string]any{"kind": "box", "plane": "top", "width": 80, "height": 40, "depth": 10})
+	filRes := c.mustTool("create_feature", map[string]any{"kind": "fillet", "radius": 2, "edgeFilter": "vertical"})
+	if num(filRes, "volume") >= num(base, "volume") {
+		t.Fatalf("fillet did not reduce volume: %+v", filRes)
+	}
+	pin := c.mustTool("create_primitive", map[string]any{"kind": "cylinder", "plane": "top", "offset": 10, "center": []float64{-20, 0}, "radius": 4, "depth": 10, "merge": false})
+	c.mustTool("create_feature", map[string]any{"kind": "pattern", "sourceFeature": str(pin, "createdId"), "count": 3, "spacing": []float64{0, 0, 20}})
+	c.mustTool("create_feature", map[string]any{"kind": "mirror", "mirrorPlane": "front", "merge": false})
+	c.mustTool("create_feature", map[string]any{"kind": "scale", "scaleFactor": 1.1})
+
+	// Explicit sketch workflow when agent wants parametric sketch editing
+	c.mustTool("workspace", map[string]any{"action": "new", "docKind": "part"})
+	skBegin := c.mustTool("sketch", map[string]any{"action": "begin", "plane": "front"})
+	skID := str(skBegin, "createdId")
+	c.mustTool("sketch", map[string]any{
+		"action": "add_entities",
+		"entities": []map[string]any{
+			{"kind": "rect", "width": 30, "height": 20},
+		},
+	})
+	c.mustTool("sketch", map[string]any{"action": "finish"})
+	skExt := c.mustTool("create_feature", map[string]any{"kind": "extrude", "sketchId": skID, "depth": 12})
+	if math.Abs(num(skExt, "volume")-7200) > 10 {
+		t.Fatalf("explicit sketch extrude volume=%.2f, want ~7200", num(skExt, "volume"))
+	}
+}
+
+func TestMCPAssemblyDrawingAndLiveGUISync(t *testing.T) {
+	t.Setenv("OPEN_SOLID_MCP_ADDR", "127.0.0.1:0")
+	svc := newSolid()
+
+	// Hook mock GUI listener to verify live sync + strictly monotonic Revision across tab switches!
+	var mu sync.Mutex
+	var seenRevs []int
+	var seenBodyRevs = map[string]int{}
+	svc.enableGUI(func(snap Snapshot) {
+		mu.Lock()
+		seenRevs = append(seenRevs, snap.Revision)
+		seenBodyRevs[snap.DocID] = snap.BodyRev
+		mu.Unlock()
+	})
+
+	srv, stop := startMCPServer(svc)
+	defer stop()
+	c := newMCPTestClient(t, srv.Addr())
+
+	// Create Part 1
+	p1 := c.mustTool("create_primitive", map[string]any{"kind": "box", "plane": "top", "width": 50, "height": 50, "depth": 10})
+	p1DocID := str(p1, "docId")
+
+	// Create Assembly from Part 1 + insert a second preset component
+	asm := c.mustTool("assembly", map[string]any{"action": "create_from_parts", "partDocIds": []string{p1DocID}})
+	if str(asm, "docType") != "assembly" {
+		t.Fatalf("expected assembly docType, got %+v", asm)
+	}
+	ins := c.mustTool("assembly", map[string]any{"action": "insert", "presetKind": "shaft", "pos": []float64{80, 0, 0}})
+	comp2 := str(ins, "createdId")
+	c.mustTool("assembly", map[string]any{"action": "move", "componentId": comp2, "delta": []float64{10, 0, 0}})
+	c.mustTool("assembly", map[string]any{"action": "rotate", "componentId": comp2, "rotEulerDeg": []float64{0, 15, 0}})
+	c.mustTool("assembly", map[string]any{"action": "interference"})
+	asmMass := c.mustTool("assembly", map[string]any{"action": "mass"})
+	if num(asmMass, "volume") <= 0 {
+		t.Fatalf("expected positive assembly volume: %+v", asmMass)
+	}
+	asmInsp := c.mustTool("assembly", map[string]any{"action": "inspect"})
+	if comps, _ := asmInsp["components"].([]any); len(comps) != 2 {
+		t.Fatalf("expected 2 assembly components, got %d", len(comps))
+	}
+
+	// Create Drawing from Part 1 + standard 3 views + note + SVG export
+	drw := c.mustTool("drawing", map[string]any{"action": "create_from_doc", "sourceDocId": p1DocID, "paperSize": "A3"})
+	if str(drw, "docType") != "drawing" {
+		t.Fatalf("expected drawing docType, got %+v", drw)
+	}
+	c.mustTool("drawing", map[string]any{
+		"action": "add_note",
+		"note":   map[string]any{"text": "MCP GENERATED", "pos": map[string]any{"x": 40, "y": 40}},
+	})
+	drwInsp := c.mustTool("drawing", map[string]any{"action": "inspect"})
+	if views, _ := drwInsp["views"].([]any); len(views) < 3 {
+		t.Fatalf("expected >=3 drawing views, got %d", len(views))
+	}
+	svgPath := filepath.Join(t.TempDir(), "sheet.svg")
+	svgExp := c.mustTool("export", map[string]any{"format": "svg", "path": svgPath})
+	if num(svgExp, "bytes") <= 0 {
+		t.Fatalf("SVG export failed: %+v", svgExp)
+	}
+
+	// Switch back to Part 1 and verify GUI received strictly monotonic revisions & disjoint bodyRevs
+	c.mustTool("workspace", map[string]any{"action": "switch", "docId": p1DocID})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenRevs) < 8 {
+		t.Fatalf("expected GUI callback to fire on every MCP mutation, got %d callbacks", len(seenRevs))
+	}
+	// Skip index 0 (initial enableGUI snapshot) and verify every subsequent notification rev strictly increases.
+	for i := 2; i < len(seenRevs); i++ {
+		if seenRevs[i] <= seenRevs[i-1] {
+			t.Fatalf("non-monotonic GUI revision at %d: %v (frontend documentChanged would ignore stale rev!)", i, seenRevs)
+		}
+	}
+	// Verify distinct docTabs never collided on BodyRev.
+	seenVals := map[int]string{}
+	for docID, brev := range seenBodyRevs {
+		if prev, exists := seenVals[brev]; exists {
+			t.Fatalf("BodyRev collision %d between %s and %s", brev, prev, docID)
+		}
+		seenVals[brev] = docID
+	}
+	_ = fmt.Sprintf("verified %d monotonic GUI sync notifications", len(seenRevs))
+}

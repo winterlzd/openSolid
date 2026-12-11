@@ -1,0 +1,1626 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"strings"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+	"github.com/winterlzd/openSolid/desktop/internal/mcp"
+)
+
+// --- Shared sketchless plane & profile specs ---
+
+type mcpPlaneSpec struct {
+	Plane      string    `json:"plane,omitempty"`
+	FaceTopoID string    `json:"faceTopoId,omitempty"`
+	FaceIndex  *int      `json:"faceIndex,omitempty"`
+	BodyIndex  *int      `json:"bodyIndex,omitempty"`
+	Offset     float64   `json:"offset,omitempty"`
+	Origin     []float64 `json:"origin,omitempty"`
+	Normal     []float64 `json:"normal,omitempty"`
+}
+
+type mcpProfileSpec struct {
+	Kind      string           `json:"kind"` // rect|circle|polygon|slot|ellipse|polyline|arc|spline
+	Center    []float64        `json:"center,omitempty"`
+	Width     float64          `json:"width,omitempty"`
+	Height    float64          `json:"height,omitempty"`
+	Length    float64          `json:"length,omitempty"`
+	X1        *float64         `json:"x1,omitempty"`
+	Y1        *float64         `json:"y1,omitempty"`
+	X2        *float64         `json:"x2,omitempty"`
+	Y2        *float64         `json:"y2,omitempty"`
+	A         []float64        `json:"a,omitempty"`
+	B         []float64        `json:"b,omitempty"`
+	Radius    float64          `json:"radius,omitempty"`
+	Diameter  float64          `json:"diameter,omitempty"`
+	Rx        float64          `json:"rx,omitempty"`
+	Ry        float64          `json:"ry,omitempty"`
+	Rotation  float64          `json:"rotation,omitempty"`
+	AngleDeg  float64          `json:"angleDeg,omitempty"`
+	Sides     int              `json:"sides,omitempty"`
+	Inscribed bool             `json:"inscribed,omitempty"`
+	Points    [][]float64      `json:"points,omitempty"`
+	Start     []float64        `json:"start,omitempty"`
+	End       []float64        `json:"end,omitempty"`
+	CW        bool             `json:"cw,omitempty"`
+	Closed    *bool            `json:"closed,omitempty"`
+	Holes     []mcpProfileSpec `json:"holes,omitempty"`
+}
+
+type mcpLoftSectionSpec struct {
+	Plane      string         `json:"plane,omitempty"`
+	FaceTopoID string         `json:"faceTopoId,omitempty"`
+	FaceIndex  *int           `json:"faceIndex,omitempty"`
+	Offset     float64        `json:"offset,omitempty"`
+	Origin     []float64      `json:"origin,omitempty"`
+	Normal     []float64      `json:"normal,omitempty"`
+	Profile    mcpProfileSpec `json:"profile"`
+}
+
+type mcpPrimitiveArgs struct {
+	Kind          string    `json:"kind"`
+	Op            string    `json:"op,omitempty"`
+	Plane         string    `json:"plane,omitempty"`
+	FaceTopoID    string    `json:"faceTopoId,omitempty"`
+	FaceIndex     *int      `json:"faceIndex,omitempty"`
+	BodyIndex     *int      `json:"bodyIndex,omitempty"`
+	Offset        float64   `json:"offset,omitempty"`
+	Origin        []float64 `json:"origin,omitempty"`
+	Normal        []float64 `json:"normal,omitempty"`
+	Center        []float64 `json:"center,omitempty"`
+	Width         float64   `json:"width,omitempty"`
+	Height        float64   `json:"height,omitempty"`
+	Depth         float64   `json:"depth,omitempty"`
+	Size          float64   `json:"size,omitempty"`
+	Radius        float64   `json:"radius,omitempty"`
+	Diameter      float64   `json:"diameter,omitempty"`
+	Radius1       float64   `json:"radius1,omitempty"`
+	Diameter1     float64   `json:"diameter1,omitempty"`
+	Radius2       float64   `json:"radius2,omitempty"`
+	Diameter2     float64   `json:"diameter2,omitempty"`
+	OuterRadius   float64   `json:"outerRadius,omitempty"`
+	OuterDiameter float64   `json:"outerDiameter,omitempty"`
+	InnerRadius   float64   `json:"innerRadius,omitempty"`
+	InnerDiameter float64   `json:"innerDiameter,omitempty"`
+	Wall          float64   `json:"wall,omitempty"`
+	Sides         int       `json:"sides,omitempty"`
+	Inscribed     bool      `json:"inscribed,omitempty"`
+	Midplane      bool      `json:"midplane,omitempty"`
+	Reverse       *bool     `json:"reverse,omitempty"`
+	Merge         *bool     `json:"merge,omitempty"`
+	Name          string    `json:"name,omitempty"`
+}
+
+type mcpFeatureArgs struct {
+	Kind             string               `json:"kind"`
+	Op               string               `json:"op,omitempty"`
+	SketchID         string               `json:"sketchId,omitempty"`
+	Plane            string               `json:"plane,omitempty"`
+	FaceTopoID       string               `json:"faceTopoId,omitempty"`
+	FaceIndex        *int                 `json:"faceIndex,omitempty"`
+	BodyIndex        *int                 `json:"bodyIndex,omitempty"`
+	Offset           float64              `json:"offset,omitempty"`
+	Origin           []float64            `json:"origin,omitempty"`
+	Normal           []float64            `json:"normal,omitempty"`
+	Profile          *mcpProfileSpec      `json:"profile,omitempty"`
+	Holes            []mcpProfileSpec     `json:"holes,omitempty"`
+	Profiles         []mcpLoftSectionSpec `json:"profiles,omitempty"`
+	ProfileSketchIDs []string             `json:"profileSketchIds,omitempty"`
+	SecondSketchID   string               `json:"secondSketchId,omitempty"`
+	PathSketchID     string               `json:"pathSketchId,omitempty"`
+	PathPlane        string               `json:"pathPlane,omitempty"`
+	PathOffset       float64              `json:"pathOffset,omitempty"`
+	PathProfile      *mcpProfileSpec      `json:"pathProfile,omitempty"`
+	Depth            float64              `json:"depth,omitempty"`
+	Depth2           float64              `json:"depth2,omitempty"`
+	EndCondition     string               `json:"endCondition,omitempty"`
+	Reverse          *bool                `json:"reverse,omitempty"`
+	Midplane         bool                 `json:"midplane,omitempty"`
+	Both             bool                 `json:"both,omitempty"`
+	Through          bool                 `json:"through,omitempty"`
+	Thin             bool                 `json:"thin,omitempty"`
+	ThinType         string               `json:"thinType,omitempty"`
+	ThinThickness    float64              `json:"thinThickness,omitempty"`
+	Draft            float64              `json:"draft,omitempty"`
+	Draft2           float64              `json:"draft2,omitempty"`
+	DraftOutward     bool                 `json:"draftOutward,omitempty"`
+	Angle            float64              `json:"angle,omitempty"`
+	Angle2           float64              `json:"angle2,omitempty"`
+	Axis             string               `json:"axis,omitempty"`
+	AxisEntityID     string               `json:"axisEntityId,omitempty"`
+	AxisOrigin       []float64            `json:"axisOrigin,omitempty"`
+	AxisDir          []float64            `json:"axisDir,omitempty"`
+	Points           [][]float64          `json:"points,omitempty"`
+	Standard         string               `json:"standard,omitempty"`
+	Size             string               `json:"size,omitempty"`
+	HoleType         string               `json:"holeType,omitempty"`
+	Diameter         float64              `json:"diameter,omitempty"`
+	Counterbore      float64              `json:"counterbore,omitempty"`
+	CounterboreDepth float64              `json:"counterboreDepth,omitempty"`
+	Countersink      float64              `json:"countersink,omitempty"`
+	CountersinkAngle float64              `json:"countersinkAngle,omitempty"`
+	Radius           float64              `json:"radius,omitempty"`
+	Distance         float64              `json:"distance,omitempty"`
+	Distance2        float64              `json:"distance2,omitempty"`
+	EdgeTopoIDs      []string             `json:"edgeTopoIds,omitempty"`
+	EdgeFilter       string               `json:"edgeFilter,omitempty"`
+	FaceTopoIDs      []string             `json:"faceTopoIds,omitempty"`
+	FaceFilter       string               `json:"faceFilter,omitempty"`
+	Thickness        float64              `json:"thickness,omitempty"`
+	NeutralPlane     string               `json:"neutralPlane,omitempty"`
+	TwistDeg         float64              `json:"twistDeg,omitempty"`
+	SourceFeature    string               `json:"sourceFeature,omitempty"`
+	Count            int                  `json:"count,omitempty"`
+	Count2           int                  `json:"count2,omitempty"`
+	Spacing          []float64            `json:"spacing,omitempty"`
+	Spacing2         []float64            `json:"spacing2,omitempty"`
+	MirrorPlane      string               `json:"mirrorPlane,omitempty"`
+	Merge            *bool                `json:"merge,omitempty"`
+	ScaleFactor      float64              `json:"scaleFactor,omitempty"`
+	CombineOp        string               `json:"combineOp,omitempty"`
+	Name             string               `json:"name,omitempty"`
+}
+
+type mcpBatchOp struct {
+	Type   string          `json:"type"`
+	OpType string          `json:"opType,omitempty"`
+	Params json.RawMessage `json:"params,omitempty"`
+}
+
+type mcpBuildPartArgs struct {
+	NewPart         bool              `json:"newPart,omitempty"`
+	Title           string            `json:"title,omitempty"`
+	Units           string            `json:"units,omitempty"`
+	RollbackOnError *bool             `json:"rollbackOnError,omitempty"`
+	Ops             []json.RawMessage `json:"ops"`
+}
+
+// --- Tool Handlers ---
+
+func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
+	args, err := mcp.DecodeArgs[mcpPrimitiveArgs](raw)
+	if err != nil {
+		return nil, err
+	}
+	a.svc.mu.Lock()
+	t, err := a.svc.requirePartTab()
+	if err != nil {
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	beforeRaw, _ := t.partDoc.Marshal()
+	fid, err := a.execPrimitiveLocked(t, args)
+	if err != nil {
+		t.loadDocJSON(string(beforeRaw))
+		a.svc.rebuildTabLocked(t)
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	t.pushUndoRaw(string(beforeRaw), "创建"+args.Kind)
+	t.syncDirty()
+	t.created = fid
+	t.rev++
+	t.bodyRev++
+	t.sketchRev++
+	summary := a.mutationSummaryLocked(fid)
+	a.svc.unlockAndNotify(false)
+	summary.Revision = a.currentRev()
+	return mcp.JSONResult(summary), nil
+}
+
+func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
+	args, err := mcp.DecodeArgs[mcpFeatureArgs](raw)
+	if err != nil {
+		return nil, err
+	}
+	a.svc.mu.Lock()
+	t, err := a.svc.requirePartTab()
+	if err != nil {
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	beforeRaw, _ := t.partDoc.Marshal()
+	fid, err := a.execFeatureLocked(t, args)
+	if err != nil {
+		t.loadDocJSON(string(beforeRaw))
+		a.svc.rebuildTabLocked(t)
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	t.pushUndoRaw(string(beforeRaw), "添加"+args.Kind)
+	t.syncDirty()
+	t.created = fid
+	t.rev++
+	t.bodyRev++
+	t.sketchRev++
+	summary := a.mutationSummaryLocked(fid)
+	a.svc.unlockAndNotify(false)
+	summary.Revision = a.currentRev()
+	return mcp.JSONResult(summary), nil
+}
+
+func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
+	args, err := mcp.DecodeArgs[mcpBuildPartArgs](raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(args.Ops) == 0 {
+		return nil, mcp.InvalidParamsError("ops must contain at least one operation")
+	}
+	rollbackOnErr := true
+	if args.RollbackOnError != nil {
+		rollbackOnErr = *args.RollbackOnError
+	}
+
+	a.svc.mu.Lock()
+	prevActiveID := a.svc.ws.activeID
+	var t *docTab
+	if args.NewPart {
+		doc := cad.NewDocument()
+		if strings.TrimSpace(args.Title) != "" {
+			doc.Title = strings.TrimSpace(args.Title)
+		}
+		if u := strings.TrimSpace(args.Units); u != "" {
+			doc.Units = u
+		}
+		t = a.svc.ws.createPartTab(doc, "")
+		a.svc.ws.tabs = append(a.svc.ws.tabs, t)
+		a.svc.ws.activeID = t.id
+	} else {
+		var rerr error
+		t, rerr = a.svc.requirePartTab()
+		if rerr != nil {
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult(rerr.Error()), nil
+		}
+	}
+
+	beforeRaw, _ := t.partDoc.Marshal()
+	rollbackBatchLocked := func() {
+		if args.NewPart {
+			kept := a.svc.ws.tabs[:0]
+			for _, tab := range a.svc.ws.tabs {
+				if tab.id != t.id {
+					kept = append(kept, tab)
+				}
+			}
+			a.svc.ws.tabs = kept
+			if a.svc.ws.findTab(prevActiveID) != nil {
+				a.svc.ws.activeID = prevActiveID
+			} else if len(a.svc.ws.tabs) > 0 {
+				a.svc.ws.activeID = a.svc.ws.tabs[0].id
+			}
+			return
+		}
+		t.loadDocJSON(string(beforeRaw))
+		a.svc.rebuildTabLocked(t)
+	}
+	if !args.NewPart {
+		if strings.TrimSpace(args.Title) != "" {
+			t.partDoc.Title = strings.TrimSpace(args.Title)
+		}
+		if u := strings.TrimSpace(args.Units); u != "" {
+			t.partDoc.Units = u
+		}
+	}
+
+	createdIDs := make([]string, 0, len(args.Ops))
+	executed := 0
+	var opErrors []map[string]any
+
+	for idx, rawOp := range args.Ops {
+		var wrapper mcpBatchOp
+		if uerr := json.Unmarshal(rawOp, &wrapper); uerr != nil {
+			opErr := fmt.Errorf("op[%d]: invalid JSON: %w", idx, uerr)
+			if rollbackOnErr {
+				rollbackBatchLocked()
+				a.svc.mu.Unlock()
+				return mcp.JSONErrorResult("batch_failed", opErr.Error(), map[string]any{"opIndex": idx, "rolledBack": true}), nil
+			}
+			opErrors = append(opErrors, map[string]any{"index": idx, "error": opErr.Error()})
+			continue
+		}
+		opType := strings.ToLower(strings.TrimSpace(wrapper.Type))
+		if opType == "" {
+			opType = strings.ToLower(strings.TrimSpace(wrapper.OpType))
+		}
+		payload := wrapper.Params
+		if len(payload) == 0 || string(payload) == "null" {
+			payload = rawOp
+		}
+
+		id, oerr := a.execBatchOpLocked(t, opType, payload)
+		if oerr != nil {
+			if rollbackOnErr {
+				rollbackBatchLocked()
+				a.svc.mu.Unlock()
+				return mcp.JSONErrorResult("batch_failed", fmt.Sprintf("op[%d] (%s): %v", idx, opType, oerr), map[string]any{"opIndex": idx, "opType": opType, "rolledBack": true}), nil
+			}
+			opErrors = append(opErrors, map[string]any{"index": idx, "type": opType, "error": oerr.Error()})
+			continue
+		}
+		executed++
+		if id != "" {
+			createdIDs = append(createdIDs, id)
+		}
+	}
+
+	if !args.NewPart && executed > 0 {
+		t.pushUndoRaw(string(beforeRaw), fmt.Sprintf("批量建模 (%d 项)", executed))
+	}
+	if len(createdIDs) > 0 {
+		t.created = createdIDs[len(createdIDs)-1]
+	}
+	t.syncDirty()
+	t.rev++
+	t.bodyRev++
+	t.sketchRev++
+	t.last = fmt.Sprintf("已完成批量建模（%d 项操作）", executed)
+
+	summary := a.mutationSummaryLocked(t.created)
+	check := a.checkGeometryLocked(t)
+	a.svc.unlockAndNotify(false)
+	summary.Revision = a.currentRev()
+
+	resp := map[string]any{
+		"ok":         len(opErrors) == 0,
+		"executed":   executed,
+		"createdIds": createdIDs,
+		"summary":    summary,
+		"check":      check,
+	}
+	if len(opErrors) > 0 {
+		resp["errors"] = opErrors
+	}
+	return mcp.JSONResult(resp), nil
+}
+
+func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.RawMessage) (string, error) {
+	switch opType {
+	case "primitive":
+		var p mcpPrimitiveArgs
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return "", err
+		}
+		return a.execPrimitiveLocked(t, p)
+	case "feature":
+		var f mcpFeatureArgs
+		if err := json.Unmarshal(payload, &f); err != nil {
+			return "", err
+		}
+		return a.execFeatureLocked(t, f)
+	case "ref_geom":
+		var r mcpRefGeomArgs
+		if err := json.Unmarshal(payload, &r); err != nil {
+			return "", err
+		}
+		return a.execRefGeomLocked(t, r)
+	case "manage_feature":
+		var m mcpManageFeatureArgs
+		if err := json.Unmarshal(payload, &m); err != nil {
+			return "", err
+		}
+		return a.execManageFeatureLocked(t, m)
+	case "sketch":
+		var sk mcpSketchArgs
+		if err := json.Unmarshal(payload, &sk); err != nil {
+			return "", err
+		}
+		return a.execSketchLocked(t, sk)
+	default:
+		return "", fmt.Errorf("unknown batch op type %q (expected primitive|feature|ref_geom|manage_feature|sketch)", opType)
+	}
+}
+
+func (a *mcpAdapter) currentRev() int {
+	a.svc.mu.Lock()
+	defer a.svc.mu.Unlock()
+	if t := a.svc.ws.activeTab(); t != nil {
+		return t.rev
+	}
+	return 0
+}
+
+// --- Plane & Profile Builders (called with a.svc.mu held) ---
+
+func (a *mcpAdapter) resolvePlaneLocked(t *docTab, spec mcpPlaneSpec) (cad.Plane, string, *cad.SupportRef, error) {
+	bodyIdx := -1
+	if spec.BodyIndex != nil {
+		bodyIdx = *spec.BodyIndex
+	}
+
+	// 1. Explicit faceTopoId
+	if id := strings.TrimSpace(spec.FaceTopoID); id != "" {
+		fg, ok := findFaceByTopoID(t.partBuild, id, bodyIdx)
+		if !ok {
+			return cad.Plane{}, "", nil, fmt.Errorf("faceTopoId %q not found", id)
+		}
+		if !fg.Planar {
+			return cad.Plane{}, "", nil, fmt.Errorf("face %q is not planar (kind=%s)", id, fg.SurfaceKind)
+		}
+		pl := cad.AxisAlignedPlane(fg.Origin, fg.Normal)
+		sup := &cad.SupportRef{
+			Kind: "face",
+			ID:   string(fg.ID),
+			Face: &cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal},
+		}
+		return applyPlaneOverrides(pl, "实体平面", sup, spec), "实体平面", clearSupIfOffset(sup, spec), nil
+	}
+
+	// 2. Explicit faceIndex
+	if spec.FaceIndex != nil {
+		fg, ok := findFaceByIndex(t.partBuild, *spec.FaceIndex, bodyIdx)
+		if !ok {
+			return cad.Plane{}, "", nil, fmt.Errorf("faceIndex %d out of range", *spec.FaceIndex)
+		}
+		if !fg.Planar {
+			return cad.Plane{}, "", nil, fmt.Errorf("faceIndex %d is not planar", *spec.FaceIndex)
+		}
+		pl := cad.AxisAlignedPlane(fg.Origin, fg.Normal)
+		sup := &cad.SupportRef{
+			Kind: "face",
+			ID:   string(fg.ID),
+			Face: &cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal},
+		}
+		return applyPlaneOverrides(pl, "实体平面", sup, spec), "实体平面", clearSupIfOffset(sup, spec), nil
+	}
+
+	// 3. Explicit custom normal (+ optional origin)
+	if len(spec.Normal) == 3 {
+		n := parseVec3(spec.Normal).Unit()
+		if n.Len() < 0.5 {
+			return cad.Plane{}, "", nil, fmt.Errorf("invalid plane normal")
+		}
+		orig := parseVec3(spec.Origin)
+		pl := cad.AxisAlignedPlane(orig, n)
+		if spec.Offset != 0 {
+			pl.Origin = pl.Origin.Add(pl.Normal().Scale(spec.Offset))
+		}
+		return pl, "自定义平面", nil, nil
+	}
+
+	// 4. Named plane, refPlane, or faceTopoId passed in Plane field
+	pName := strings.TrimSpace(spec.Plane)
+	if pName == "" {
+		pName = "Top"
+	}
+
+	if rp := a.svc.findRefPlane(pName); rp != nil {
+		pl := rp.Plane
+		sup := &cad.SupportRef{Kind: "refPlane", ID: rp.ID}
+		return applyPlaneOverrides(pl, rp.Name, sup, spec), rp.Name, clearSupIfOffset(sup, spec), nil
+	}
+
+	if strings.Contains(pName, ":") {
+		if fg, ok := findFaceByTopoID(t.partBuild, pName, bodyIdx); ok && fg.Planar {
+			pl := cad.AxisAlignedPlane(fg.Origin, fg.Normal)
+			sup := &cad.SupportRef{
+				Kind: "face",
+				ID:   string(fg.ID),
+				Face: &cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal},
+			}
+			return applyPlaneOverrides(pl, "实体平面", sup, spec), "实体平面", clearSupIfOffset(sup, spec), nil
+		}
+	}
+
+	var pl cad.Plane
+	var stdID, label string
+	switch strings.ToLower(pName) {
+	case "front", "xy", "前视基准面":
+		pl, stdID, label = cad.PlaneXY(), "Front", "前视基准面"
+	case "top", "xz", "上视基准面":
+		pl, stdID, label = cad.PlaneXZ(), "Top", "上视基准面"
+	case "right", "yz", "右视基准面":
+		pl, stdID, label = cad.PlaneYZ(), "Right", "右视基准面"
+	default:
+		return cad.Plane{}, "", nil, fmt.Errorf("unknown plane %q (use front|top|right|<refPlaneId> or faceTopoId)", pName)
+	}
+	sup := &cad.SupportRef{Kind: "standard", ID: stdID}
+	pl = applyPlaneOverrides(pl, label, sup, spec)
+	sup = clearSupIfOffset(sup, spec)
+	if spec.Offset != 0 {
+		label = fmt.Sprintf("%s %+.2fmm", label, spec.Offset)
+	}
+	return pl, label, sup, nil
+}
+
+func applyPlaneOverrides(pl cad.Plane, _ string, _ *cad.SupportRef, spec mcpPlaneSpec) cad.Plane {
+	if len(spec.Origin) == 3 {
+		pl.Origin = parseVec3(spec.Origin)
+	}
+	if spec.Offset != 0 {
+		pl.Origin = pl.Origin.Add(pl.Normal().Scale(spec.Offset))
+	}
+	return pl
+}
+
+func clearSupIfOffset(sup *cad.SupportRef, spec mcpPlaneSpec) *cad.SupportRef {
+	if spec.Offset != 0 || len(spec.Origin) == 3 {
+		return nil
+	}
+	return sup
+}
+
+func createHiddenSketch(doc *cad.Document, name, support string, supRef *cad.SupportRef, pl cad.Plane) *cad.Sketch {
+	if strings.TrimSpace(name) == "" {
+		name = fmt.Sprintf("草图%d", len(doc.Sketches)+1)
+	}
+	sk := &cad.Sketch{
+		ID:         doc.NewID("sk"),
+		Name:       name,
+		Support:    support,
+		SupportRef: supRef,
+		Plane:      pl,
+		Hidden:     true,
+	}
+	doc.Sketches = append(doc.Sketches, sk)
+	return sk
+}
+
+func populateProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error {
+	kind := strings.ToLower(strings.TrimSpace(p.Kind))
+	center := parseVec2(p.Center)
+
+	switch kind {
+	case "rect", "rectangle":
+		var a, b cad.Vec2
+		if p.X1 != nil && p.Y1 != nil && p.X2 != nil && p.Y2 != nil {
+			a, b = cad.V2(*p.X1, *p.Y1), cad.V2(*p.X2, *p.Y2)
+		} else if len(p.A) == 2 && len(p.B) == 2 {
+			a, b = parseVec2(p.A), parseVec2(p.B)
+		} else {
+			if p.Width <= 0 || p.Height <= 0 {
+				return fmt.Errorf("rect profile requires width>0 and height>0 (or x1,y1,x2,y2)")
+			}
+			a = cad.V2(center.X-p.Width/2, center.Y-p.Height/2)
+			b = cad.V2(center.X+p.Width/2, center.Y+p.Height/2)
+		}
+		if math.Abs(b.X-a.X) < 1e-6 || math.Abs(b.Y-a.Y) < 1e-6 {
+			return fmt.Errorf("rect width and height must be non-zero")
+		}
+		ents, cons := cad.BuildCornerRectangle(doc.NewID, a, b, false)
+		sk.Entities = append(sk.Entities, ents...)
+		sk.Constraints = append(sk.Constraints, cons...)
+
+	case "circle":
+		r := p.Radius
+		if r <= 0 && p.Diameter > 0 {
+			r = p.Diameter / 2
+		}
+		if r <= 0 {
+			return fmt.Errorf("circle profile requires radius>0 or diameter>0")
+		}
+		sk.Entities = append(sk.Entities, &cad.Entity{
+			ID:     doc.NewID("e"),
+			Kind:   cad.EntityCircle,
+			Pts:    []cad.Vec2{center},
+			Radius: r,
+		})
+
+	case "polygon":
+		sides := p.Sides
+		if sides == 0 {
+			sides = 6
+		}
+		if sides < 3 || sides > 40 {
+			return fmt.Errorf("polygon sides must be between 3 and 40")
+		}
+		r := p.Radius
+		if r <= 0 && p.Diameter > 0 {
+			r = p.Diameter / 2
+		}
+		if r <= 0 {
+			return fmt.Errorf("polygon profile requires radius>0")
+		}
+		ents, cons := cad.BuildPolygon(doc.NewID, center, r, sides, p.Inscribed, false)
+		sk.Entities = append(sk.Entities, ents...)
+		sk.Constraints = append(sk.Constraints, cons...)
+
+	case "slot":
+		w := p.Width
+		if w <= 0 {
+			return fmt.Errorf("slot profile requires width>0")
+		}
+		var aPt, bPt cad.Vec2
+		if len(p.A) == 2 && len(p.B) == 2 {
+			aPt, bPt = parseVec2(p.A), parseVec2(p.B)
+		} else {
+			if p.Length <= 0 {
+				return fmt.Errorf("slot profile requires length>0 (or a and b)")
+			}
+			halfSpan := (p.Length - w) / 2
+			if halfSpan <= 1e-4 {
+				halfSpan = p.Length / 2
+			}
+			rad := p.AngleDeg * math.Pi / 180
+			dir := cad.V2(math.Cos(rad), math.Sin(rad)).Scale(halfSpan)
+			aPt = center.Sub(dir)
+			bPt = center.Add(dir)
+		}
+		if aPt.Dist(bPt) < 1e-6 {
+			return fmt.Errorf("slot endpoints must be distinct")
+		}
+		ents, cons := cad.BuildStraightSlot(doc.NewID, aPt, bPt, w, false)
+		sk.Entities = append(sk.Entities, ents...)
+		sk.Constraints = append(sk.Constraints, cons...)
+
+	case "ellipse":
+		rx, ry := p.Rx, p.Ry
+		if rx <= 0 && p.Width > 0 {
+			rx = p.Width / 2
+		}
+		if ry <= 0 && p.Height > 0 {
+			ry = p.Height / 2
+		}
+		if rx <= 0 || ry <= 0 {
+			return fmt.Errorf("ellipse profile requires rx>0 and ry>0")
+		}
+		rot := p.Rotation
+		if rot == 0 && p.AngleDeg != 0 {
+			rot = p.AngleDeg * math.Pi / 180
+		}
+		sk.Entities = append(sk.Entities, &cad.Entity{
+			ID:       doc.NewID("e"),
+			Kind:     cad.EntityEllipse,
+			Pts:      []cad.Vec2{center},
+			Rx:       rx,
+			Ry:       ry,
+			Rotation: rot,
+		})
+
+	case "polyline":
+		if len(p.Points) < 2 {
+			return fmt.Errorf("polyline profile requires at least 2 points")
+		}
+		pts := make([]cad.Vec2, len(p.Points))
+		for i, rawPt := range p.Points {
+			pts[i] = parseVec2(rawPt)
+		}
+		closed := len(pts) >= 3
+		if p.Closed != nil {
+			closed = *p.Closed
+		}
+		// Strip trailing duplicate point when closing automatically.
+		if closed && len(pts) > 2 && pts[0].Dist(pts[len(pts)-1]) < 1e-6 {
+			pts = pts[:len(pts)-1]
+		}
+		n := len(pts)
+		segs := n - 1
+		if closed {
+			segs = n
+		}
+		for i := 0; i < segs; i++ {
+			aPt := pts[i]
+			bPt := pts[(i+1)%n]
+			if aPt.Dist(bPt) < 1e-7 {
+				continue
+			}
+			sk.Entities = append(sk.Entities, &cad.Entity{
+				ID:   doc.NewID("e"),
+				Kind: cad.EntityLine,
+				Pts:  []cad.Vec2{aPt, bPt},
+			})
+		}
+
+	case "arc":
+		if len(p.Center) < 2 || len(p.Start) < 2 || len(p.End) < 2 {
+			return fmt.Errorf("arc profile requires center, start, and end")
+		}
+		sk.Entities = append(sk.Entities, &cad.Entity{
+			ID:   doc.NewID("e"),
+			Kind: cad.EntityArc,
+			Pts:  []cad.Vec2{parseVec2(p.Center), parseVec2(p.Start), parseVec2(p.End)},
+			CW:   p.CW,
+		})
+
+	case "spline":
+		if len(p.Points) < 2 {
+			return fmt.Errorf("spline profile requires at least 2 points")
+		}
+		pts := make([]cad.Vec2, len(p.Points))
+		for i, rawPt := range p.Points {
+			pts[i] = parseVec2(rawPt)
+		}
+		closed := false
+		if p.Closed != nil {
+			closed = *p.Closed
+		}
+		sk.Entities = append(sk.Entities, &cad.Entity{
+			ID:     doc.NewID("e"),
+			Kind:   cad.EntitySpline,
+			Pts:    pts,
+			Closed: closed,
+		})
+
+	default:
+		return fmt.Errorf("unsupported profile kind %q (expected rect|circle|polygon|slot|ellipse|polyline|arc|spline)", p.Kind)
+	}
+
+	for i, h := range p.Holes {
+		if err := populateProfile(doc, sk, h); err != nil {
+			return fmt.Errorf("hole[%d]: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// --- Sketchless Primitive Execution ---
+
+func (a *mcpAdapter) execPrimitiveLocked(t *docTab, args mcpPrimitiveArgs) (string, error) {
+	kind := strings.ToLower(strings.TrimSpace(args.Kind))
+	op := strings.ToLower(strings.TrimSpace(args.Op))
+	if op == "" {
+		op = "boss"
+	}
+	if op != "boss" && op != "cut" {
+		return "", fmt.Errorf("op must be boss or cut")
+	}
+	merge := op == "boss"
+	if args.Merge != nil {
+		merge = *args.Merge
+	}
+
+	planeSpec := mcpPlaneSpec{
+		Plane:      args.Plane,
+		FaceTopoID: args.FaceTopoID,
+		FaceIndex:  args.FaceIndex,
+		BodyIndex:  args.BodyIndex,
+		Offset:     args.Offset,
+		Origin:     args.Origin,
+		Normal:     args.Normal,
+	}
+	pl, supName, supRef, err := a.resolvePlaneLocked(t, planeSpec)
+	if err != nil {
+		return "", err
+	}
+	isFaceTarget := strings.TrimSpace(args.FaceTopoID) != "" || args.FaceIndex != nil || (supRef != nil && supRef.Kind == "face")
+	reverse := false
+	if args.Reverse != nil {
+		reverse = *args.Reverse
+	} else if op == "cut" && isFaceTarget && !args.Midplane {
+		// Face normals point outward; cuts mounted on a solid face default inward.
+		reverse = true
+	}
+	doc := t.partDoc
+	center := parseVec2(args.Center)
+
+	var feat *cad.Feature
+
+	switch kind {
+	case "box":
+		w, h, d := args.Width, args.Height, args.Depth
+		if args.Size > 0 {
+			if w <= 0 {
+				w = args.Size
+			}
+			if h <= 0 {
+				h = args.Size
+			}
+			if d <= 0 {
+				d = args.Size
+			}
+		}
+		if w <= 0 || h <= 0 || d <= 0 {
+			return "", fmt.Errorf("box requires width>0, height>0, depth>0")
+		}
+		sk := createHiddenSketch(doc, "", supName, supRef, pl)
+		if err := populateProfile(doc, sk, mcpProfileSpec{
+			Kind:   "rect",
+			Center: []float64{center.X, center.Y},
+			Width:  w,
+			Height: h,
+		}); err != nil {
+			return "", err
+		}
+		feat = &cad.Feature{
+			ID:       doc.NewID("f"),
+			Kind:     cad.FeatExtrude,
+			SketchID: sk.ID,
+			Op:       op,
+			Depth:    d,
+			Midplane: args.Midplane,
+			Reverse:  reverse,
+			Merge:    merge,
+		}
+
+	case "cylinder":
+		r := args.Radius
+		if r <= 0 && args.Diameter > 0 {
+			r = args.Diameter / 2
+		}
+		d := args.Depth
+		if d <= 0 {
+			d = args.Height
+		}
+		if r <= 0 || d <= 0 {
+			return "", fmt.Errorf("cylinder requires radius (or diameter) > 0 and depth (or height) > 0")
+		}
+		sk := createHiddenSketch(doc, "", supName, supRef, pl)
+		if err := populateProfile(doc, sk, mcpProfileSpec{
+			Kind:   "circle",
+			Center: []float64{center.X, center.Y},
+			Radius: r,
+		}); err != nil {
+			return "", err
+		}
+		feat = &cad.Feature{
+			ID:       doc.NewID("f"),
+			Kind:     cad.FeatExtrude,
+			SketchID: sk.ID,
+			Op:       op,
+			Depth:    d,
+			Midplane: args.Midplane,
+			Reverse:  reverse,
+			Merge:    merge,
+		}
+
+	case "prism":
+		r := args.Radius
+		if r <= 0 && args.Diameter > 0 {
+			r = args.Diameter / 2
+		}
+		d := args.Depth
+		if d <= 0 {
+			d = args.Height
+		}
+		sides := args.Sides
+		if sides == 0 {
+			sides = 6
+		}
+		if r <= 0 || d <= 0 {
+			return "", fmt.Errorf("prism requires radius>0 and depth>0")
+		}
+		sk := createHiddenSketch(doc, "", supName, supRef, pl)
+		if err := populateProfile(doc, sk, mcpProfileSpec{
+			Kind:      "polygon",
+			Center:    []float64{center.X, center.Y},
+			Radius:    r,
+			Sides:     sides,
+			Inscribed: args.Inscribed,
+		}); err != nil {
+			return "", err
+		}
+		feat = &cad.Feature{
+			ID:       doc.NewID("f"),
+			Kind:     cad.FeatExtrude,
+			SketchID: sk.ID,
+			Op:       op,
+			Depth:    d,
+			Midplane: args.Midplane,
+			Reverse:  reverse,
+			Merge:    merge,
+		}
+
+	case "tube":
+		rOut := args.OuterRadius
+		if rOut <= 0 && args.OuterDiameter > 0 {
+			rOut = args.OuterDiameter / 2
+		}
+		if rOut <= 0 {
+			rOut = args.Radius
+		}
+		if rOut <= 0 && args.Diameter > 0 {
+			rOut = args.Diameter / 2
+		}
+		rIn := args.InnerRadius
+		if rIn <= 0 && args.InnerDiameter > 0 {
+			rIn = args.InnerDiameter / 2
+		}
+		if rIn <= 0 && args.Wall > 0 && rOut > args.Wall {
+			rIn = rOut - args.Wall
+		}
+		d := args.Depth
+		if d <= 0 {
+			d = args.Height
+		}
+		if rOut <= 0 || rIn <= 0 || rIn >= rOut || d <= 0 {
+			return "", fmt.Errorf("tube requires outerRadius > innerRadius > 0 (or wall) and depth > 0")
+		}
+		sk := createHiddenSketch(doc, "", supName, supRef, pl)
+		if err := populateProfile(doc, sk, mcpProfileSpec{
+			Kind:   "circle",
+			Center: []float64{center.X, center.Y},
+			Radius: rOut,
+			Holes: []mcpProfileSpec{{
+				Kind:   "circle",
+				Center: []float64{center.X, center.Y},
+				Radius: rIn,
+			}},
+		}); err != nil {
+			return "", err
+		}
+		feat = &cad.Feature{
+			ID:       doc.NewID("f"),
+			Kind:     cad.FeatExtrude,
+			SketchID: sk.ID,
+			Op:       op,
+			Depth:    d,
+			Midplane: args.Midplane,
+			Reverse:  reverse,
+			Merge:    merge,
+		}
+
+	case "cone":
+		r1 := args.Radius1
+		if r1 <= 0 && args.Diameter1 > 0 {
+			r1 = args.Diameter1 / 2
+		}
+		if r1 <= 0 {
+			r1 = args.Radius
+		}
+		if r1 <= 0 && args.Diameter > 0 {
+			r1 = args.Diameter / 2
+		}
+		r2 := args.Radius2
+		if r2 <= 0 && args.Diameter2 > 0 {
+			r2 = args.Diameter2 / 2
+		}
+		h := args.Height
+		if h <= 0 {
+			h = args.Depth
+		}
+		if (r1 <= 0 && r2 <= 0) || h <= 0 || r1 < 0 || r2 < 0 {
+			return "", fmt.Errorf("cone requires positive height and at least one positive radius")
+		}
+		// Meridian plane whose local Y axis aligns with pl.Normal().
+		meridianOrigin := pl.ToWorld(center)
+		meridian := cad.Plane{Origin: meridianOrigin, XDir: pl.XDir.Unit(), YDir: pl.Normal().Unit()}
+		y0, y1 := 0.0, h
+		if args.Midplane {
+			y0, y1 = -h/2, h/2
+		} else if reverse {
+			y0, y1 = 0, -h
+		}
+		var pts [][]float64
+		if r1 > 1e-6 && r2 > 1e-6 {
+			pts = [][]float64{{0, y0}, {r1, y0}, {r2, y1}, {0, y1}}
+		} else if r1 > 1e-6 {
+			pts = [][]float64{{0, y0}, {r1, y0}, {0, y1}}
+		} else {
+			pts = [][]float64{{0, y0}, {r2, y1}, {0, y1}}
+		}
+		closedTrue := true
+		sk := createHiddenSketch(doc, "", supName+" (圆锥截面)", nil, meridian)
+		if err := populateProfile(doc, sk, mcpProfileSpec{Kind: "polyline", Points: pts, Closed: &closedTrue}); err != nil {
+			return "", err
+		}
+		feat = &cad.Feature{
+			ID:       doc.NewID("f"),
+			Kind:     cad.FeatRevolve,
+			SketchID: sk.ID,
+			Op:       op,
+			Angle:    360,
+			Axis:     "y",
+			Merge:    merge,
+		}
+
+	case "sphere":
+		r := args.Radius
+		if r <= 0 && args.Diameter > 0 {
+			r = args.Diameter / 2
+		}
+		if r <= 0 {
+			return "", fmt.Errorf("sphere requires radius>0 or diameter>0")
+		}
+		meridianOrigin := pl.ToWorld(center)
+		meridian := cad.Plane{Origin: meridianOrigin, XDir: pl.XDir.Unit(), YDir: pl.Normal().Unit()}
+		sk := createHiddenSketch(doc, "", supName+" (球截面)", nil, meridian)
+		// Semicircle in x >= 0 from (0,-r) CCW through (+r,0) to (0,+r), closed by diameter line.
+		sk.Entities = append(sk.Entities,
+			&cad.Entity{
+				ID:   doc.NewID("e"),
+				Kind: cad.EntityArc,
+				Pts:  []cad.Vec2{cad.V2(0, 0), cad.V2(0, -r), cad.V2(0, r)},
+				CW:   false,
+			},
+			&cad.Entity{
+				ID:   doc.NewID("e"),
+				Kind: cad.EntityLine,
+				Pts:  []cad.Vec2{cad.V2(0, r), cad.V2(0, -r)},
+			},
+		)
+		feat = &cad.Feature{
+			ID:       doc.NewID("f"),
+			Kind:     cad.FeatRevolve,
+			SketchID: sk.ID,
+			Op:       op,
+			Angle:    360,
+			Axis:     "y",
+			Merge:    merge,
+		}
+
+	default:
+		return "", fmt.Errorf("unknown primitive kind %q (expected box|cylinder|cone|sphere|prism|tube)", args.Kind)
+	}
+
+	if strings.TrimSpace(args.Name) != "" {
+		feat.Name = strings.TrimSpace(args.Name)
+	} else {
+		feat.Name = a.svc.featureName(t, feat)
+	}
+	return a.appendAndRebuildFeatureLocked(t, feat)
+}
+
+// --- Sketchless / Parametric Feature Execution ---
+
+func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, error) {
+	doc := t.partDoc
+	kind := cad.FeatureKind(strings.TrimSpace(args.Kind))
+	op := strings.ToLower(strings.TrimSpace(args.Op))
+	if op == "" {
+		switch kind {
+		case cad.FeatHole, cad.FeatFillet, cad.FeatChamfer:
+			op = "cut"
+		default:
+			op = "boss"
+		}
+	}
+	merge := op == "boss"
+	if args.Merge != nil {
+		merge = *args.Merge
+	}
+
+	planeSpec := mcpPlaneSpec{
+		Plane:      args.Plane,
+		FaceTopoID: args.FaceTopoID,
+		FaceIndex:  args.FaceIndex,
+		BodyIndex:  args.BodyIndex,
+		Offset:     args.Offset,
+		Origin:     args.Origin,
+		Normal:     args.Normal,
+	}
+
+	// Helper: build inline sketch when sketchId is omitted and profile is provided.
+	ensureSketch := func(prof *mcpProfileSpec, extraHoles []mcpProfileSpec, spec mcpPlaneSpec) (string, error) {
+		if args.SketchID != "" {
+			return args.SketchID, nil
+		}
+		if prof == nil {
+			return "", fmt.Errorf("%s requires sketchId or inline profile", kind)
+		}
+		pl, supName, supRef, err := a.resolvePlaneLocked(t, spec)
+		if err != nil {
+			return "", err
+		}
+		sk := createHiddenSketch(doc, "", supName, supRef, pl)
+		cp := *prof
+		if len(extraHoles) > 0 {
+			cp.Holes = append(append([]mcpProfileSpec{}, cp.Holes...), extraHoles...)
+		}
+		if err := populateProfile(doc, sk, cp); err != nil {
+			return "", err
+		}
+		return sk.ID, nil
+	}
+
+	isFaceTarget := strings.TrimSpace(args.FaceTopoID) != "" || args.FaceIndex != nil || strings.Contains(strings.TrimSpace(args.Plane), ":")
+	reverse := false
+	if args.Reverse != nil {
+		reverse = *args.Reverse
+	} else if op == "cut" && isFaceTarget && !args.Midplane {
+		// Face normals point outward; face-mounted cuts default inward into the solid.
+		reverse = true
+	}
+
+	in := FeatureInput{
+		Kind:             string(kind),
+		SketchID:         args.SketchID,
+		Op:               op,
+		Depth:            args.Depth,
+		Depth2:           args.Depth2,
+		EndCondition:     args.EndCondition,
+		Reverse:          reverse,
+		Midplane:         args.Midplane,
+		Both:             args.Both,
+		Through:          args.Through,
+		Thin:             args.Thin,
+		ThinType:         args.ThinType,
+		ThinThickness:    args.ThinThickness,
+		Draft:            args.Draft,
+		Draft2:           args.Draft2,
+		DraftOutward:     args.DraftOutward,
+		Angle:            args.Angle,
+		Angle2:           args.Angle2,
+		Axis:             args.Axis,
+		AxisEntityID:     args.AxisEntityID,
+		Diameter:         args.Diameter,
+		Counterbore:      args.Counterbore,
+		CounterboreDepth: args.CounterboreDepth,
+		Countersink:      args.Countersink,
+		CountersinkAngle: args.CountersinkAngle,
+		HoleStandard:     args.Standard,
+		HoleSize:         args.Size,
+		HoleType:         args.HoleType,
+		SourceFeature:    args.SourceFeature,
+		Count:            args.Count,
+		Count2:           args.Count2,
+		Spacing:          parseVec3(args.Spacing),
+		Spacing2:         parseVec3(args.Spacing2),
+		Distance:         args.Distance,
+		Distance2:        args.Distance2,
+		Radius:           args.Radius,
+		Thickness:        args.Thickness,
+		PathSketchID:     args.PathSketchID,
+		SecondSketchID:   args.SecondSketchID,
+		ProfileSketchIDs: append([]string{}, args.ProfileSketchIDs...),
+		TwistDeg:         args.TwistDeg,
+		MirrorPlane:      normalizePlaneArg(args.MirrorPlane),
+		Merge:            merge,
+		ScaleFactor:      args.ScaleFactor,
+		CombineOp:        args.CombineOp,
+	}
+
+	bodyIdx := -1
+	if args.BodyIndex != nil {
+		bodyIdx = *args.BodyIndex
+	}
+
+	switch kind {
+	case cad.FeatExtrude:
+		if in.EndCondition == "" {
+			if in.Through {
+				in.EndCondition = "through"
+			} else if in.Midplane {
+				in.EndCondition = "midplane"
+			} else if in.Both {
+				in.EndCondition = "both"
+			}
+		}
+		skID, err := ensureSketch(args.Profile, args.Holes, planeSpec)
+		if err != nil {
+			return "", err
+		}
+		in.SketchID = skID
+		// Also infer inward cut direction when using an existing sketch mounted on a solid face.
+		if args.Reverse == nil && op == "cut" && !in.Midplane && !in.Reverse {
+			if sk := doc.Sketch(skID); sk != nil && sk.SupportRef != nil && sk.SupportRef.Kind == "face" {
+				in.Reverse = true
+			}
+		}
+
+	case cad.FeatRevolve:
+		skID, err := ensureSketch(args.Profile, args.Holes, planeSpec)
+		if err != nil {
+			return "", err
+		}
+		in.SketchID = skID
+
+	case cad.FeatRib:
+		skID, err := ensureSketch(args.Profile, nil, planeSpec)
+		if err != nil {
+			return "", err
+		}
+		in.SketchID = skID
+
+	case cad.FeatSweep:
+		skID, err := ensureSketch(args.Profile, args.Holes, planeSpec)
+		if err != nil {
+			return "", err
+		}
+		in.SketchID = skID
+		if in.PathSketchID == "" {
+			if args.PathProfile == nil {
+				return "", fmt.Errorf("sweep requires pathSketchId or inline pathProfile")
+			}
+			pathPlaneName := args.PathPlane
+			if pathPlaneName == "" {
+				// Pick orthogonal plane to profile plane by default.
+				if strings.EqualFold(args.Plane, "front") {
+					pathPlaneName = "Right"
+				} else {
+					pathPlaneName = "Front"
+				}
+			}
+			ppl, psup, psupRef, err := a.resolvePlaneLocked(t, mcpPlaneSpec{
+				Plane:  pathPlaneName,
+				Offset: args.PathOffset,
+			})
+			if err != nil {
+				return "", err
+			}
+			psk := createHiddenSketch(doc, "", psup, psupRef, ppl)
+			pathProf := *args.PathProfile
+			if pathProf.Closed == nil && strings.EqualFold(pathProf.Kind, "polyline") {
+				f := false
+				pathProf.Closed = &f
+			}
+			if err := populateProfile(doc, psk, pathProf); err != nil {
+				return "", fmt.Errorf("pathProfile: %w", err)
+			}
+			in.PathSketchID = psk.ID
+		}
+
+	case cad.FeatLoft:
+		if len(in.ProfileSketchIDs) < 2 && (in.SketchID == "" || in.SecondSketchID == "") {
+			if len(args.Profiles) < 2 {
+				return "", fmt.Errorf("loft requires at least 2 profileSketchIds or inline profiles")
+			}
+			ids := make([]string, 0, len(args.Profiles))
+			for i, sec := range args.Profiles {
+				pl, sup, supRef, err := a.resolvePlaneLocked(t, mcpPlaneSpec{
+					Plane:      sec.Plane,
+					FaceTopoID: sec.FaceTopoID,
+					FaceIndex:  sec.FaceIndex,
+					Offset:     sec.Offset,
+					Origin:     sec.Origin,
+					Normal:     sec.Normal,
+				})
+				if err != nil {
+					return "", fmt.Errorf("loft profiles[%d]: %w", i, err)
+				}
+				sk := createHiddenSketch(doc, "", sup, supRef, pl)
+				if err := populateProfile(doc, sk, sec.Profile); err != nil {
+					return "", fmt.Errorf("loft profiles[%d]: %w", i, err)
+				}
+				ids = append(ids, sk.ID)
+			}
+			in.ProfileSketchIDs = ids
+			in.SketchID = ids[0]
+			in.SecondSketchID = ids[1]
+		}
+
+	case cad.FeatHole:
+		if in.SketchID == "" {
+			pl, sup, supRef, err := a.resolvePlaneLocked(t, planeSpec)
+			if err != nil {
+				return "", err
+			}
+			sk := createHiddenSketch(doc, "", sup, supRef, pl)
+			pts := args.Points
+			if len(pts) == 0 {
+				pts = [][]float64{{0, 0}}
+			}
+			for _, rawPt := range pts {
+				sk.Entities = append(sk.Entities, &cad.Entity{
+					ID:   doc.NewID("e"),
+					Kind: cad.EntityPoint,
+					Pts:  []cad.Vec2{parseVec2(rawPt)},
+				})
+			}
+			in.SketchID = sk.ID
+		}
+		if in.HoleType == "" {
+			if in.Counterbore > 0 {
+				in.HoleType = "counterbore"
+			} else if in.Countersink > 0 {
+				in.HoleType = "countersink"
+			} else {
+				in.HoleType = "hole"
+			}
+		}
+
+	case cad.FeatFillet, cad.FeatChamfer:
+		edges, err := resolveEdgesLocked(t.partBuild, args.EdgeTopoIDs, args.EdgeFilter, bodyIdx)
+		if err != nil {
+			return "", err
+		}
+		in.Edges = edges
+
+	case cad.FeatShell:
+		if len(args.FaceTopoIDs) > 0 || args.FaceFilter != "" {
+			faces, err := resolveFacesLocked(t.partBuild, args.FaceTopoIDs, args.FaceFilter, bodyIdx)
+			if err != nil {
+				return "", err
+			}
+			in.Faces = faces
+		}
+
+	case cad.FeatDraft:
+		faces, err := resolveFacesLocked(t.partBuild, args.FaceTopoIDs, args.FaceFilter, bodyIdx)
+		if err != nil {
+			return "", err
+		}
+		in.TargetFaces = faces
+		if args.NeutralPlane != "" {
+			in.MirrorPlane = normalizePlaneArg(args.NeutralPlane)
+		}
+		if in.Draft == 0 && in.Angle != 0 {
+			in.Draft = in.Angle
+		}
+
+	case cad.FeatCircular:
+		if len(args.AxisOrigin) == 3 && len(args.AxisDir) == 3 {
+			o := parseVec3(args.AxisOrigin)
+			d := parseVec3(args.AxisDir).Unit()
+			if d.Len() > 0.5 {
+				in.AxisRef = &cad.EdgeRef{A: o, B: o.Add(d.Scale(10))}
+			}
+		}
+
+	case cad.FeatMirror:
+		if args.FaceTopoID != "" {
+			fg, ok := findFaceByTopoID(t.partBuild, args.FaceTopoID, bodyIdx)
+			if !ok || !fg.Planar {
+				return "", fmt.Errorf("mirror faceTopoId %q not found or non-planar", args.FaceTopoID)
+			}
+			in.MirrorPlaneFace = &cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal}
+		}
+	}
+
+	feat, err := a.svc.featureFromInput(t, "", in)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(args.Name) != "" {
+		feat.Name = strings.TrimSpace(args.Name)
+	} else {
+		feat.Name = a.svc.featureName(t, feat)
+	}
+	return a.appendAndRebuildFeatureLocked(t, feat)
+}
+
+func (a *mcpAdapter) appendAndRebuildFeatureLocked(t *docTab, f *cad.Feature) (string, error) {
+	switch t.partDoc.RollbackAfter {
+	case "":
+		t.partDoc.Features = append(t.partDoc.Features, f)
+	case "__start__":
+		t.partDoc.Features = append([]*cad.Feature{f}, t.partDoc.Features...)
+		t.partDoc.RollbackAfter = f.ID
+	default:
+		inserted := false
+		for i, existing := range t.partDoc.Features {
+			if existing.ID == t.partDoc.RollbackAfter {
+				t.partDoc.Features = append(t.partDoc.Features, nil)
+				copy(t.partDoc.Features[i+2:], t.partDoc.Features[i+1:])
+				t.partDoc.Features[i+1] = f
+				t.partDoc.RollbackAfter = f.ID
+				inserted = true
+				break
+			}
+		}
+		if !inserted {
+			t.partDoc.Features = append(t.partDoc.Features, f)
+		}
+	}
+
+	if t.editID != "" {
+		t.editID = ""
+		t.sketchSession = nil
+		t.dragSession = nil
+	}
+	a.svc.rebuildCheck(t, f)
+	if f.Error != "" {
+		return "", fmt.Errorf("%s", f.Error)
+	}
+	return f.ID, nil
+}
+
+// --- Topology lookup & edge/face filter resolution ---
+
+func normalizePlaneArg(p string) string {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case "front", "xy", "前视基准面":
+		return "Front"
+	case "top", "xz", "上视基准面":
+		return "Top"
+	case "right", "yz", "右视基准面":
+		return "Right"
+	default:
+		return strings.TrimSpace(p)
+	}
+}
+
+func findFaceByTopoID(build *cad.BuildResult, topoID string, bodyIdx int) (cad.FaceGroup, bool) {
+	if build == nil {
+		return cad.FaceGroup{}, false
+	}
+	for bi, tess := range build.BodyTess {
+		if tess == nil || (bodyIdx >= 0 && bi != bodyIdx) {
+			continue
+		}
+		for _, fg := range tess.FaceGroups {
+			if string(fg.ID) == topoID {
+				return fg, true
+			}
+		}
+	}
+	return cad.FaceGroup{}, false
+}
+
+func findFaceByIndex(build *cad.BuildResult, faceIdx, bodyIdx int) (cad.FaceGroup, bool) {
+	if build == nil || faceIdx < 0 {
+		return cad.FaceGroup{}, false
+	}
+	if bodyIdx < 0 {
+		bodyIdx = 0
+	}
+	if bodyIdx >= len(build.BodyTess) || build.BodyTess[bodyIdx] == nil {
+		return cad.FaceGroup{}, false
+	}
+	fgs := build.BodyTess[bodyIdx].FaceGroups
+	if faceIdx >= len(fgs) {
+		return cad.FaceGroup{}, false
+	}
+	return fgs[faceIdx], true
+}
+
+func resolveFacesLocked(build *cad.BuildResult, topoIDs []string, filter string, bodyIdx int) ([]cad.FaceRef, error) {
+	if build == nil || len(build.BodyTess) == 0 {
+		return nil, fmt.Errorf("no solid bodies available for face selection")
+	}
+	var out []cad.FaceRef
+	seen := map[cad.TopoID]bool{}
+
+	for _, id := range topoIDs {
+		fg, ok := findFaceByTopoID(build, id, bodyIdx)
+		if !ok {
+			return nil, fmt.Errorf("faceTopoId %q not found", id)
+		}
+		if !seen[fg.ID] {
+			seen[fg.ID] = true
+			out = append(out, cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal})
+		}
+	}
+
+	if f := strings.ToLower(strings.TrimSpace(filter)); f != "" {
+		bMin, bMax := buildBoundsForIdx(build.Bodies, bodyIdx)
+		diag := bMax.Sub(bMin).Len()
+		tol := math.Max(1e-2, diag*1e-3)
+		for bi, tess := range build.BodyTess {
+			if tess == nil || (bodyIdx >= 0 && bi != bodyIdx) {
+				continue
+			}
+			for _, fg := range tess.FaceGroups {
+				if seen[fg.ID] || !fg.Planar {
+					continue
+				}
+				n := fg.Normal.Unit()
+				match := false
+				switch f {
+				case "top":
+					match = n.Y > 0.9 && math.Abs(fg.Origin.Y-bMax.Y) <= tol
+				case "bottom":
+					match = n.Y < -0.9 && math.Abs(fg.Origin.Y-bMin.Y) <= tol
+				case "front":
+					match = n.Z > 0.9 && math.Abs(fg.Origin.Z-bMax.Z) <= tol
+				case "back":
+					match = n.Z < -0.9 && math.Abs(fg.Origin.Z-bMin.Z) <= tol
+				case "right":
+					match = n.X > 0.9 && math.Abs(fg.Origin.X-bMax.X) <= tol
+				case "left":
+					match = n.X < -0.9 && math.Abs(fg.Origin.X-bMin.X) <= tol
+				case "side":
+					match = math.Abs(n.Y) < 0.2
+				default:
+					return nil, fmt.Errorf("unknown faceFilter %q", filter)
+				}
+				if match {
+					seen[fg.ID] = true
+					out = append(out, cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal})
+				}
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no faces matched selection")
+	}
+	return out, nil
+}
+
+func resolveEdgesLocked(build *cad.BuildResult, topoIDs []string, filter string, bodyIdx int) ([]cad.EdgeRef, error) {
+	if build == nil || len(build.BodyTess) == 0 {
+		return nil, fmt.Errorf("no solid bodies available for edge selection")
+	}
+	var out []cad.EdgeRef
+	seen := map[cad.TopoID]bool{}
+
+	for _, id := range topoIDs {
+		found := false
+		for bi, tess := range build.BodyTess {
+			if tess == nil || (bodyIdx >= 0 && bi != bodyIdx) {
+				continue
+			}
+			for _, eg := range tess.EdgeGroups {
+				if string(eg.ID) == id {
+					if !seen[eg.ID] {
+						seen[eg.ID] = true
+						out = append(out, cad.EdgeRef{TopoID: eg.ID, A: eg.Start, B: eg.End})
+					}
+					found = true
+					break
+				}
+			}
+			if found {
+				break
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("edgeTopoId %q not found", id)
+		}
+	}
+
+	if f := strings.ToLower(strings.TrimSpace(filter)); f != "" {
+		bMin, bMax := buildBoundsForIdx(build.Bodies, bodyIdx)
+		diag := bMax.Sub(bMin).Len()
+		tol := math.Max(1e-2, diag*2e-3)
+		for bi, tess := range build.BodyTess {
+			if tess == nil || (bodyIdx >= 0 && bi != bodyIdx) {
+				continue
+			}
+			for _, eg := range tess.EdgeGroups {
+				if seen[eg.ID] {
+					continue
+				}
+				if edgeMatchesFilter(eg, f, bMin, bMax, tol) {
+					seen[eg.ID] = true
+					out = append(out, cad.EdgeRef{TopoID: eg.ID, A: eg.Start, B: eg.End})
+				}
+			}
+		}
+	}
+
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no edges matched selection")
+	}
+	return out, nil
+}
+
+func edgeMatchesFilter(eg cad.EdgeGroup, filter string, bMin, bMax cad.Vec3, tol float64) bool {
+	pts := eg.Points
+	if len(pts) == 0 {
+		pts = []cad.Vec3{eg.Start, eg.End}
+	}
+	allNear := func(coord func(cad.Vec3) float64, target float64) bool {
+		for _, p := range pts {
+			if math.Abs(coord(p)-target) > tol {
+				return false
+			}
+		}
+		return true
+	}
+	switch filter {
+	case "all":
+		return true
+	case "convex":
+		return eg.Convex
+	case "concave":
+		return !eg.Convex
+	case "top":
+		return allNear(func(v cad.Vec3) float64 { return v.Y }, bMax.Y)
+	case "bottom":
+		return allNear(func(v cad.Vec3) float64 { return v.Y }, bMin.Y)
+	case "front":
+		return allNear(func(v cad.Vec3) float64 { return v.Z }, bMax.Z)
+	case "back":
+		return allNear(func(v cad.Vec3) float64 { return v.Z }, bMin.Z)
+	case "right":
+		return allNear(func(v cad.Vec3) float64 { return v.X }, bMax.X)
+	case "left":
+		return allNear(func(v cad.Vec3) float64 { return v.X }, bMin.X)
+	case "vertical":
+		if eg.CurveKind != "line" {
+			return false
+		}
+		d := eg.End.Sub(eg.Start).Unit()
+		return math.Abs(d.Y) > 0.95
+	default:
+		return false
+	}
+}
+
+func buildBoundsForIdx(bodies []*cad.Mesh, bodyIdx int) (cad.Vec3, cad.Vec3) {
+	var mn, mx cad.Vec3
+	has := false
+	for i, b := range bodies {
+		if b == nil || len(b.Verts) == 0 || (bodyIdx >= 0 && i != bodyIdx) {
+			continue
+		}
+		bMin, bMax := b.Bounds()
+		if !has {
+			mn, mx = bMin, bMax
+			has = true
+		} else {
+			mn.X = math.Min(mn.X, bMin.X)
+			mn.Y = math.Min(mn.Y, bMin.Y)
+			mn.Z = math.Min(mn.Z, bMin.Z)
+			mx.X = math.Max(mx.X, bMax.X)
+			mx.Y = math.Max(mx.Y, bMax.Y)
+			mx.Z = math.Max(mx.Z, bMax.Z)
+		}
+	}
+	return mn, mx
+}

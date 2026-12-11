@@ -96,6 +96,7 @@ type WorkspaceManager struct {
 	tabs          []*docTab
 	activeID      string
 	nextDocNum    int
+	maxRev        int
 	partSeq       int
 	asmSeq        int
 	drwSeq        int
@@ -106,6 +107,7 @@ type WorkspaceManager struct {
 func newWorkspaceManager() *WorkspaceManager {
 	wm := &WorkspaceManager{
 		tabs:          []*docTab{},
+		maxRev:        1,
 		diskPartCache: make(map[string]*cachedDiskPart),
 		diskAsmCache:  make(map[string]*cachedDiskAsm),
 	}
@@ -120,6 +122,21 @@ func (wm *WorkspaceManager) nextTabID() string {
 	return fmt.Sprintf("doc%d", wm.nextDocNum)
 }
 
+func (wm *WorkspaceManager) initBodyRev() int {
+	// Give every tab a disjoint bodyRev range so Solid.StateFor(lastBodyRev)
+	// never mistakes a newly switched tab's bodyRev for the previous tab's.
+	return (wm.nextDocNum-1)*1_000_000 + 1
+}
+
+func (wm *WorkspaceManager) bumpGlobalRev(cur int) int {
+	if cur <= wm.maxRev {
+		wm.maxRev++
+		return wm.maxRev
+	}
+	wm.maxRev = cur
+	return cur
+}
+
 func (wm *WorkspaceManager) createPartTab(doc *cad.Document, path string) *docTab {
 	if doc == nil {
 		doc = cad.NewDocument()
@@ -129,13 +146,14 @@ func (wm *WorkspaceManager) createPartTab(doc *cad.Document, path string) *docTa
 		doc.Title = fmt.Sprintf("零件%d", wm.partSeq)
 	}
 	raw, _ := doc.Marshal()
+	id := wm.nextTabID()
 	t := &docTab{
-		id:        wm.nextTabID(),
+		id:        id,
 		kind:      DocKindPart,
 		path:      path,
 		savedJSON: string(raw),
 		rev:       1,
-		bodyRev:   1,
+		bodyRev:   wm.initBodyRev(),
 		sketchRev: 1,
 		hiddenIDs: map[string]bool{},
 		partDoc:   doc,
@@ -152,13 +170,14 @@ func (wm *WorkspaceManager) createAssemblyTab(doc *cad.AssemblyDoc, path string)
 		doc.Title = fmt.Sprintf("装配体%d", wm.asmSeq)
 	}
 	raw, _ := doc.Marshal()
+	id := wm.nextTabID()
 	t := &docTab{
-		id:        wm.nextTabID(),
+		id:        id,
 		kind:      DocKindAssembly,
 		path:      path,
 		savedJSON: string(raw),
 		rev:       1,
-		bodyRev:   1,
+		bodyRev:   wm.initBodyRev(),
 		sketchRev: 1,
 		hiddenIDs: map[string]bool{},
 		asmDoc:    doc,
@@ -178,13 +197,14 @@ func (wm *WorkspaceManager) createDrawingTab(doc *cad.DrawingDoc, path string) *
 		doc.ActiveSheetID = doc.Sheets[0].ID
 	}
 	raw, _ := doc.Marshal()
+	id := wm.nextTabID()
 	t := &docTab{
-		id:            wm.nextTabID(),
+		id:            id,
 		kind:          DocKindDrawing,
 		path:          path,
 		savedJSON:     string(raw),
 		rev:           1,
-		bodyRev:       1,
+		bodyRev:       wm.initBodyRev(),
 		sketchRev:     1,
 		hiddenIDs:     map[string]bool{},
 		drwDoc:        doc,

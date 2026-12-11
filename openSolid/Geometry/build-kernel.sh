@@ -51,7 +51,7 @@ cmake -S "$OCCT_SOURCE" -B "$BUILD_DIR/occt" \
     -DBUILD_MODULE_ModelingAlgorithms=OFF \
     -DBUILD_MODULE_ModelingData=ON \
     -DBUILD_MODULE_Visualization=OFF \
-    '-DBUILD_ADDITIONAL_TOOLKITS=TKBO;TKPrim;TKTopAlgo;TKGeomAlgo;TKShHealing;TKMesh' \
+    '-DBUILD_ADDITIONAL_TOOLKITS=TKBO;TKPrim;TKTopAlgo;TKGeomAlgo;TKShHealing;TKMesh;TKDE;TKXSBase;TKDESTEP;TKDEIGES' \
     -DUSE_TCL=OFF -DUSE_TK=OFF -DUSE_FREETYPE=OFF -DUSE_OPENGL=OFF \
     -DINSTALL_TEST_CASES=OFF -DINSTALL_SAMPLES=OFF
 
@@ -74,7 +74,9 @@ if [[ -n "$APP_BUNDLE" ]]; then
     mkdir -p "$FRAMEWORKS" "$LICENSES"
     cp -L "$BUILD_DIR/bridge-install/lib/libOpenSolidGeometry.dylib" "$FRAMEWORKS/libOpenSolidGeometry.dylib"
     cp -L "$BUILD_DIR/bridge-install/lib/libOpenSolidGeometry.1.dylib" "$FRAMEWORKS/libOpenSolidGeometry.1.dylib"
-    for toolkit in TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim TKBO TKMesh TKShHealing; do
+    for toolkit in \
+        TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim TKBO TKBool TKShHealing TKMesh \
+        TKHLR TKService TKV3d TKCDF TKLCAF TKCAF TKVCAF TKXCAF TKDE TKXSBase TKDESTEP TKDEIGES; do
         cp -L "$OCCT_INSTALL/lib/lib${toolkit}.7.9.dylib" "$FRAMEWORKS/lib${toolkit}.7.9.dylib"
     done
     cp "$OCCT_SOURCE/LICENSE_LGPL_21.txt" "$OCCT_SOURCE/OCCT_LGPL_EXCEPTION.txt" "$LICENSES/"

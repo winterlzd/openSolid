@@ -70,7 +70,18 @@ private struct TreeRow: Identifiable {
     var isSketchRoot = false
     var sketchID: UUID? = nil
     var featureStepID: UUID? = nil
-    var id: String { title }
+    var importedBodyID: UUID? = nil
+    var isSuppressed = false
+    var isHidden = false
+    var errorMessage: String? = nil
+    var warningMessage: String? = nil
+    var id: String {
+        if let featureStepID { return "step-\(featureStepID.uuidString)" }
+        if let importedBodyID { return "import-\(importedBodyID.uuidString)" }
+        if let sketchID { return "sketch-\(sketchID.uuidString)" }
+        if let entityID { return "entity-\(entityID.uuidString)" }
+        return title
+    }
 }
 
 private enum WorkspaceSelectionItem: Hashable {
@@ -113,7 +124,7 @@ private struct SketchRelationOption: Identifiable {
 @Observable
 private final class WorkspaceModel {
     var commandTab: CommandTab = .features
-    var visibleCommandTabs: [CommandTab] = [.features, .sketch, .sketchInk, .surfaces, .markup, .evaluate, .mbd, .lifecycle, .addons]
+    var visibleCommandTabs: [CommandTab] = [.features, .sketch, .sketchInk, .surfaces, .markup, .evaluate, .mbd, .lifecycle, .dataMigration, .addons]
     var managerTab: ManagerTab = .featureTree
     var isChoosingPlane = false
     var selectedPlane: ReferencePlane?
@@ -133,6 +144,13 @@ private final class WorkspaceModel {
     var selectedNormalSketchID: UUID?
     var selectedSolidFace: SketchSupport?
     var selectedSolidFaceID:Int?
+    var selectedSolidSupportRef: PersistentFaceRef?
+    var editingFeatureStepID: UUID?
+    var isShowingExchangeAlert = false
+    var exchangeAlertTitle = ""
+    var exchangeAlertMessage = ""
+    @ObservationIgnored private var cachedEvalDocument: CADDocument?
+    @ObservationIgnored private var cachedEvalOutcome: HistoryEvaluationOutcome?
     var selectionItems: [WorkspaceSelectionItem] = []
     var isPickingRevolutionAxis = false
     var studyProgress = 0.0
@@ -143,7 +161,13 @@ private final class WorkspaceModel {
     var camera = ViewportCamera()
     var document = CADDocument()
     var sketchTool: SketchTool = .select {
-        didSet { if sketchTool != .select { sketchCornerMode=nil; cornerFirstEntityID=nil } }
+        didSet {
+            if sketchTool != .select {
+                sketchCornerMode = nil
+                cornerFirstEntityID = nil
+                cornerFirstClickPoint = nil
+            }
+        }
     }
     var sketchTextContent = "草图文本"
     var sketchTextSize = 0.25
@@ -178,6 +202,7 @@ private final class WorkspaceModel {
     var sketchCornerMode: String?
     var sketchCornerSize = 0.2
     var cornerFirstEntityID: UUID?
+    var cornerFirstClickPoint: CGPoint?
     var pendingSketchBeforeCreation: CADDocument?
     var pendingSketchUndoCount = 0
     var undoStack: [CADDocument] = []
@@ -227,96 +252,168 @@ private final class WorkspaceModel {
         sketchTool = .select
         sketchCornerMode = nil
         cornerFirstEntityID = nil
+        cornerFirstClickPoint = nil
         selectedEntityID = nil
         isChoosingPlane = true
         isEditingSketch = false
         selectedPlane = nil
         highlightedPlane = nil
-        if let face=selectedSolidFace,document.bodyVisible != false {
-            select(.front,support:face)
-            selectedSolidFace=nil
+        if let face = selectedSolidFace, document.bodyVisible != false {
+            let ref = selectedSolidSupportRef ?? faceRef(for: selectedSolidFaceID, in: document)
+            select(.front, support: face, supportRef: ref)
+            selectedSolidFace = nil
+            selectedSolidFaceID = nil
+            selectedSolidSupportRef = nil
         } else { camera.reset() }
     }
 
-    func startHoleWizard(editingExisting:Bool=false) {
+    func startHoleWizard(editingExisting: Bool = false) {
         guard editingExisting || canStartHoleWizard else { return }
-        guard let source=document.extrusion?.sourceEntityID ?? document.revolution?.sourceEntityID,
-              let sketch=document.sketch(containing:source) else { return }
-        cancelCurrentTool()
-        showFeaturePreview=true
-        if editingExisting, let hole=document.hole { holeDraft=hole }
-        else {
-            var support=sketch.support ?? SketchSupport.reference(sketch.plane)
-            if let extrusion=document.extrusion {
-                let parameters=extrusion.parameters ?? ExtrusionParameters()
-                let distance=parameters.startOffset+(parameters.reversed ? -1 : 1)*(parameters.endCondition == .midplane ? extrusion.depth/2 : extrusion.depth)
-                support.origin.x += support.normal.x*distance
-                support.origin.y += support.normal.y*distance
-                support.origin.z += support.normal.z*distance
-            }
-            holeDraft=HoleFeature(support:support,positions:[],reversed:!(document.extrusion?.parameters?.reversed ?? false))
+        if editingExisting, let holeStep = document.effectiveFeatures.last(where: { $0.kind == .holeWizard }) {
+            editFeatureStep(holeStep.id)
+            return
         }
-        isEditingHoleWizard=true
-        holePositionsTab=false
+        let existingSupport: SketchSupport = {
+            if let source = document.extrusion?.sourceEntityID ?? document.revolution?.sourceEntityID,
+               let sketch = document.sketch(containing: source) {
+                var s = sketch.support ?? SketchSupport.reference(sketch.plane)
+                if let extrusion = document.extrusion {
+                    let parameters = extrusion.parameters ?? ExtrusionParameters()
+                    let distance = parameters.startOffset + (parameters.reversed ? -1 : 1) * (parameters.endCondition == .midplane ? extrusion.depth / 2 : extrusion.depth)
+                    s.origin.x += s.normal.x * distance
+                    s.origin.y += s.normal.y * distance
+                    s.origin.z += s.normal.z * distance
+                }
+                return s
+            }
+            return .reference(.front)
+        }()
+        cancelCurrentTool()
+        showFeaturePreview = true
+        if editingExisting, let hole = document.hole {
+            holeDraft = hole
+        } else {
+            holeDraft = HoleFeature(support: existingSupport, positions: [], reversed: !(document.extrusion?.parameters?.reversed ?? false))
+        }
+        isEditingHoleWizard = true
+        holePositionsTab = false
         managerTab = .property
         commandTab = .features
-        notice="设置孔类型与尺寸，然后切换到位置，在实体平面上单击放置孔。"
+        notice = "设置孔类型与尺寸，然后切换到位置，在实体平面上单击放置孔。"
     }
 
-    func placeHole(at screen:CGPoint,in size:CGSize) {
-        guard isEditingHoleWizard,holePositionsTab,var hole=holeDraft,
-              let support=camera.face(at:screen,in:size,mesh:try? GeometryService.shared.buildExtrusion(document:document)) else { notice="请在实体平面上放置孔。"; return }
-        let transform=camera.sketchTransform(plane:.front,support:support,in:size)
-        guard abs(transform.a*transform.d-transform.b*transform.c)>1e-5 else { return }
-        let virtual=screen.applying(transform.inverted()),scale=max(min(size.width,size.height)*0.39*camera.zoom,1)
-        let point=CGPoint(x:(virtual.x-size.width/2-camera.pan.x)/scale,y:(size.height/2+camera.pan.y-virtual.y)/scale)
+    func placeHole(at screen: CGPoint, in size: CGSize) {
+        guard isEditingHoleWizard, holePositionsTab, var hole = holeDraft,
+              let baseMesh = baseSolidMeshForHolePreview(),
+              let support = camera.face(at: screen, in: size, mesh: baseMesh) else {
+            notice = "请在实体平面上放置孔。"
+            return
+        }
+        let pickedFaceID = camera.faceID(at: screen, in: size, mesh: baseMesh)
+        let transform = camera.sketchTransform(plane: .front, support: support, in: size)
+        guard abs(transform.a * transform.d - transform.b * transform.c) > 1e-5 else { return }
+        let virtual = screen.applying(transform.inverted())
+        let scale = max(min(size.width, size.height) * 0.39 * camera.zoom, 1)
+        let point = CGPoint(x: (virtual.x - size.width / 2 - camera.pan.x) / scale, y: (size.height / 2 + camera.pan.y - virtual.y) / scale)
         if !hole.positions.isEmpty {
-            let samePlane=abs(support.normal.x*hole.support.normal.x+support.normal.y*hole.support.normal.y+support.normal.z*hole.support.normal.z)>1-1e-6 &&
-                abs((support.origin.x-hole.support.origin.x)*hole.support.normal.x+(support.origin.y-hole.support.origin.y)*hole.support.normal.y+(support.origin.z-hole.support.origin.z)*hole.support.normal.z)<1e-5
-            guard samePlane else { notice="同一孔特征的孔位置需位于同一平面。"; return }
-            let world=CADPoint3D(x:support.origin.x+point.x*support.u.x+point.y*support.v.x,y:support.origin.y+point.x*support.u.y+point.y*support.v.y,z:support.origin.z+point.x*support.u.z+point.y*support.v.z)
-            let local=hole.support.local(world)
-            guard !hole.positions.contains(where: { hypot($0.x-local.x,$0.y-local.y)<1e-6 }) else { return }
+            let samePlane = abs(support.normal.x * hole.support.normal.x + support.normal.y * hole.support.normal.y + support.normal.z * hole.support.normal.z) > 1 - 1e-6 &&
+                abs((support.origin.x - hole.support.origin.x) * hole.support.normal.x + (support.origin.y - hole.support.origin.y) * hole.support.normal.y + (support.origin.z - hole.support.origin.z) * hole.support.normal.z) < 1e-5
+            guard samePlane else { notice = "同一孔特征的孔位置需位于同一平面。"; return }
+            let world = CADPoint3D(x: support.origin.x + point.x * support.u.x + point.y * support.v.x, y: support.origin.y + point.x * support.u.y + point.y * support.v.y, z: support.origin.z + point.x * support.u.z + point.y * support.v.z)
+            let local = hole.support.local(world)
+            guard !hole.positions.contains(where: { hypot($0.x - local.x, $0.y - local.y) < 1e-6 }) else { return }
             hole.positions.append(local)
         } else {
-            hole.support=support; hole.positions=[point]
-            if let mesh=try? GeometryService.shared.buildExtrusion(document:document), !mesh.triangles.isEmpty {
-                let points=mesh.triangles.flatMap { [$0.a,$0.b,$0.c] }
-                let center=CADPoint3D(x:((points.map(\.x).min() ?? 0)+(points.map(\.x).max() ?? 0))/2,y:((points.map(\.y).min() ?? 0)+(points.map(\.y).max() ?? 0))/2,z:((points.map(\.z).min() ?? 0)+(points.map(\.z).max() ?? 0))/2)
-                hole.reversed=(center.x-support.origin.x)*support.normal.x+(center.y-support.origin.y)*support.normal.y+(center.z-support.origin.z)*support.normal.z < 0
+            hole.support = support
+            hole.supportRef = faceRef(for: pickedFaceID, in: document)
+            hole.positions = [point]
+            if !baseMesh.triangles.isEmpty {
+                let points = baseMesh.triangles.flatMap { [$0.a, $0.b, $0.c] }
+                let center = CADPoint3D(x: ((points.map(\.x).min() ?? 0) + (points.map(\.x).max() ?? 0)) / 2, y: ((points.map(\.y).min() ?? 0) + (points.map(\.y).max() ?? 0)) / 2, z: ((points.map(\.z).min() ?? 0) + (points.map(\.z).max() ?? 0)) / 2)
+                hole.reversed = (center.x - support.origin.x) * support.normal.x + (center.y - support.origin.y) * support.normal.y + (center.z - support.origin.z) * support.normal.z < 0
             }
         }
-        holeDraft=hole
+        holeDraft = hole
     }
 
-    func holePositionValue(_ index:Int,x:Bool) -> Double {
-        guard let hole=holeDraft,hole.positions.indices.contains(index) else { return 0 }
+    private func baseSolidMeshForHolePreview() -> ExtrusionMesh? {
+        if let editingFeatureStepID, document.featureHistory != nil {
+            var docBeforeStep = document
+            if let idx = docBeforeStep.featureHistory?.firstIndex(where: { $0.id == editingFeatureStepID }) {
+                docBeforeStep.featureHistory = Array(docBeforeStep.featureHistory![..<idx])
+                return try? GeometryService.shared.evaluateHistory(for: docBeforeStep).mesh
+            }
+        }
+        return try? GeometryService.shared.buildExtrusion(document: document)
+    }
+
+    func holePositionValue(_ index: Int, x: Bool) -> Double {
+        guard let hole = holeDraft, hole.positions.indices.contains(index) else { return 0 }
         return Double(x ? hole.positions[index].x : hole.positions[index].y)
     }
 
-    func setHolePosition(_ index:Int,x:Bool,value:Double) {
+    func setHolePosition(_ index: Int, x: Bool, value: Double) {
         guard holeDraft?.positions.indices.contains(index) == true else { return }
-        if x { holeDraft?.positions[index].x=CGFloat(value) } else { holeDraft?.positions[index].y=CGFloat(value) }
+        if x { holeDraft?.positions[index].x = CGFloat(value) } else { holeDraft?.positions[index].y = CGFloat(value) }
     }
 
     func finishHoleWizard() {
-        guard isEditingHoleWizard,let hole=holeDraft,hole.isValid else { notice="请设置有效尺寸并至少放置一个孔。"; return }
-        var candidate=document; candidate.hole=hole
-        do { guard try GeometryService.shared.buildExtrusion(document:candidate) != nil else { throw GeometryServiceError.invalidProfile } }
-        catch { notice="孔向导未应用：\(error.localizedDescription)"; return }
-        if candidate != document { recordDocumentEdit(); document=candidate }
-        isEditingHoleWizard=false; holeDraft=nil; managerTab = .featureTree; selectedTreeItem="孔向导1"
-        notice="已创建 \(hole.positions.count) 个\(hole.type.rawValue)。"
+        guard isEditingHoleWizard, let hole = holeDraft, hole.isValid else {
+            notice = "请设置有效尺寸并至少放置一个孔。"
+            return
+        }
+        var candidate = document
+        if let stepID = editingFeatureStepID {
+            if candidate.featureHistory == nil {
+                candidate.featureHistory = candidate.effectiveFeatures
+            }
+            if let idx = candidate.featureHistory?.firstIndex(where: { $0.id == stepID }) {
+                candidate.featureHistory?[idx].hole = hole
+            } else {
+                candidate.featureHistory?.append(FeatureStep(id: stepID, kind: .holeWizard, hole: hole))
+            }
+            if candidate.hole != nil { candidate.hole = hole }
+        } else if candidate.featureHistory != nil ||
+                  candidate.hole != nil ||
+                  candidate.cutExtrusion != nil ||
+                  candidate.cutRevolution != nil ||
+                  candidate.linearPattern != nil ||
+                  (candidate.additionalFeatures?.isEmpty == false) {
+            if candidate.featureHistory == nil {
+                candidate.featureHistory = candidate.effectiveFeatures
+            }
+            candidate.featureHistory?.append(FeatureStep(kind: .holeWizard, hole: hole))
+            if candidate.hole == nil { candidate.hole = hole }
+        } else {
+            candidate.hole = hole
+        }
+        let validated: CADDocument
+        do {
+            validated = try validateFeatureCommit(candidate).0
+        } catch {
+            notice = "孔向导未应用：\(error.localizedDescription)"
+            return
+        }
+        if validated != document {
+            recordDocumentEdit()
+            document = validated
+        }
+        isEditingHoleWizard = false
+        holeDraft = nil
+        editingFeatureStepID = nil
+        managerTab = .featureTree
+        selectedTreeItem = "孔向导1"
+        notice = "已创建 \(hole.positions.count) 个\(hole.type.rawValue)。"
     }
 
-    func select(_ plane: ReferencePlane, support: SketchSupport? = nil) {
+    func select(_ plane: ReferencePlane, support: SketchSupport? = nil, supportRef: PersistentFaceRef? = nil) {
         guard isChoosingPlane else { return }
         selectedPlane = plane
         highlightedPlane = plane
         isChoosingPlane = false
         isEditingSketch = true
         recordDocumentEdit()
-        document.createSketch(on: plane, support: support)
+        document.createSketch(on: plane, support: support, supportRef: supportRef)
         sketchTool = .select
         selectedTreeItem = plane.rawValue
         if let support { camera.align(to: support) } else { camera.align(to: plane) }
@@ -328,77 +425,115 @@ private final class WorkspaceModel {
     var canEditDimension: Bool {
         isEditingSketch && !isEditingFeatureCommand
     }
-    var canMeasureSelection: Bool { selectedSketchEntity != nil || document.extrusion != nil || document.revolution != nil }
-    var canShowMassProperties: Bool { document.extrusion != nil || document.revolution != nil }
+    var hasSolidBody: Bool {
+        !document.effectiveFeatures.filter { !$0.isSuppressed }.isEmpty ||
+        (document.importedBodies ?? []).contains { $0.visible && $0.brepData != nil }
+    }
+    var canMeasureSelection: Bool { selectedSketchEntity != nil || hasSolidBody || !visibleImportedMeshBodies.isEmpty }
+    var canShowMassProperties: Bool { hasSolidBody || !visibleImportedMeshBodies.isEmpty }
     var canTrimSelectedSketchEntity: Bool {
         guard isEditingSketch else { return false }
         guard let entity = selectedSketchEntity, entity.tool == .line,
               entity.isInfinite != true, entity.drivingSize == nil, !(entity.relations ?? []).contains(.fixed) else { return false }
         return document.entities.contains { $0.id != entity.id && ($0.tool == .line || $0.tool == .rectangle) }
     }
-    var extrudableSketchEntity: SketchEntity? {
-        if let selectedEntityID,
-           let selected = document.entities.first(where: { $0.id == selectedEntityID }),
-           selected.isConstruction != true,
-           [.rectangle,.circle,.polygon,.slot].contains(selected.tool) { return selected }
-        return document.entities.last(where: { $0.isConstruction != true && [.rectangle,.circle,.polygon,.slot].contains($0.tool) })
-    }
-    var canExtrude: Bool {
-        guard let entity = extrudableSketchEntity, entity.rectangleCorners == nil else { return false }
+    func isProfileEntity(_ entity: SketchEntity, in entities: [SketchEntity]) -> Bool {
+        guard entity.isConstruction != true else { return false }
         switch entity.tool {
         case .rectangle:
-            return abs(entity.end.x - entity.start.x) > 0.005 && abs(entity.end.y - entity.start.y) > 0.005
-        case .circle, .arc:
+            let v = entity.rectangleVertices
+            guard v.count == 4 else { return false }
+            let e1 = hypot(v[1].x - v[0].x, v[1].y - v[0].y)
+            let e2 = hypot(v[3].x - v[0].x, v[3].y - v[0].y)
+            let cross = abs((v[1].x - v[0].x) * (v[3].y - v[0].y) - (v[1].y - v[0].y) * (v[3].x - v[0].x))
+            return e1 > 0.005 && e2 > 0.005 && cross > 1e-5
+        case .circle:
             return hypot(entity.end.x - entity.start.x, entity.end.y - entity.start.y) > 0.005
         case .ellipse:
-            return false
+            let major = hypot(entity.end.x - entity.start.x, entity.end.y - entity.start.y)
+            let minor = SketchEllipseGeometry.minorRadius(entity)
+            return major > 0.005 && minor > 0.005
         case .slot:
-            return (entity.slotWidth ?? 0) > 0.005 && hypot(entity.end.x-entity.start.x,entity.end.y-entity.start.y)>0.005
+            guard (entity.slotWidth ?? 0) > 0.005 else { return false }
+            if let center = entity.slotArcCenter, let sweep = entity.slotArcSweepRadians {
+                return abs(sweep) > 1e-4 && hypot(entity.start.x - center.x, entity.start.y - center.y) > (entity.slotWidth ?? 0) / 2
+            }
+            return hypot(entity.end.x - entity.start.x, entity.end.y - entity.start.y) > 0.005
         case .polygon:
-            if entity.polygonCircleMode != nil { return hypot(entity.end.x-entity.start.x,entity.end.y-entity.start.y) > 0.005 }
+            if entity.polygonCircleMode != nil { return hypot(entity.end.x - entity.start.x, entity.end.y - entity.start.y) > 0.005 }
             return abs(entity.end.x - entity.start.x) > 0.005 && abs(entity.end.y - entity.start.y) > 0.005
-        case .line, .point, .spline, .text, .select:
+        case .line, .arc:
+            guard entity.isInfinite != true else { return false }
+            if case .success = SketchLoopValidator.contour(seedEntityID: entity.id, in: entities) {
+                return true
+            }
+            return false
+        case .point, .spline, .text, .select:
             return false
         }
     }
+    var extrudableSketchEntity: SketchEntity? {
+        if let selectedEntityID,
+           let selected = document.entities.first(where: { $0.id == selectedEntityID }),
+           selected.isConstruction != true {
+            if [.rectangle, .circle, .polygon, .slot, .ellipse].contains(selected.tool) { return selected }
+            if (selected.tool == .line && selected.isInfinite != true) || selected.tool == .arc { return selected }
+        }
+        return document.entities.last(where: { isProfileEntity($0, in: document.entities) })
+    }
+    var canExtrude: Bool {
+        guard let entity = extrudableSketchEntity else { return false }
+        return isProfileEntity(entity, in: document.entities)
+    }
     var canRevolve: Bool {
-        guard let entity = extrudableSketchEntity, entity.rectangleCorners == nil else { return false }
+        guard let entity = extrudableSketchEntity, isProfileEntity(entity, in: document.entities) else { return false }
         return supportsRevolution(entity, around: .vertical) || supportsRevolution(entity, around: .horizontal)
     }
+    func excludedBaseProfileEntityIDs(forCut isCut: Bool = true) -> Set<UUID> {
+        guard isCut, let baseSourceID = document.extrusion?.sourceEntityID ?? document.revolution?.sourceEntityID else {
+            return []
+        }
+        if let sketch = document.sketch(containing: baseSourceID),
+           let entity = sketch.entities.first(where: { $0.id == baseSourceID }),
+           (entity.tool == .line || entity.tool == .arc),
+           case .success(let contour) = SketchLoopValidator.contour(seedEntityID: baseSourceID, in: sketch.entities) {
+            return contour.entityIDs
+        }
+        return [baseSourceID]
+    }
     var cuttableSketchEntity: SketchEntity? {
-        let baseSourceID = document.extrusion?.sourceEntityID ?? document.revolution?.sourceEntityID
+        let excluded = excludedBaseProfileEntityIDs()
         if let selectedEntityID,
-           selectedEntityID != baseSourceID,
+           !excluded.contains(selectedEntityID),
            let selected = document.entities.first(where: { $0.id == selectedEntityID }),
-           selected.isConstruction != true,
-           [.rectangle,.circle,.polygon,.slot].contains(selected.tool) { return selected }
-        return document.entities.last(where: { $0.id != baseSourceID && $0.isConstruction != true && [.rectangle,.circle,.polygon,.slot].contains($0.tool) })
+           selected.isConstruction != true {
+            if [.rectangle, .circle, .polygon, .slot, .ellipse].contains(selected.tool) { return selected }
+            if (selected.tool == .line && selected.isInfinite != true) || selected.tool == .arc { return selected }
+        }
+        return document.entities.last(where: { !excluded.contains($0.id) && isProfileEntity($0, in: document.entities) })
     }
     var activeSketchMatchesBase: Bool {
-        guard let source = document.extrusion?.sourceEntityID, let sketch=document.sketch(containing:source) else { return false }
+        guard let source = document.extrusion?.sourceEntityID, let sketch = document.sketch(containing: source) else { return false }
         return sketch.plane == document.sketchPlane && sketch.support == document.sketchSupport
     }
     var canCutExtrude: Bool {
-        guard (document.extrusion != nil || document.revolution != nil), cuttableSketchEntity != nil, cuttableSketchEntity?.rectangleCorners == nil else { return false }
-        return true
+        guard hasSolidBody, let entity = cuttableSketchEntity else { return false }
+        return isProfileEntity(entity, in: document.entities)
     }
     var canCutRevolve: Bool {
-        guard (document.extrusion != nil || document.revolution != nil),
-              let entity = cuttableSketchEntity, entity.rectangleCorners == nil else { return false }
+        guard hasSolidBody, let entity = cuttableSketchEntity, isProfileEntity(entity, in: document.entities) else { return false }
         return supportsRevolution(entity, around: .vertical) || supportsRevolution(entity, around: .horizontal)
     }
-    var canStartHoleWizard: Bool { (document.extrusion != nil || document.revolution != nil) && document.cutExtrusion == nil && document.cutRevolution == nil && document.hole == nil && document.linearPattern == nil }
-    var canLinearPattern: Bool {
-        document.extrusion != nil && document.cutExtrusion == nil && document.cutRevolution == nil && document.hole == nil && document.linearPattern == nil
-    }
+    var canStartHoleWizard: Bool { hasSolidBody }
+    var canLinearPattern: Bool { hasSolidBody }
     var canFinishLinearPattern: Bool {
-        patternInstanceCount >= 2 && patternInstanceCount <= 50 && patternSpacing.isFinite && patternSpacing > 0 && patternParameters.isValid(primaryAxis:patternAxis,primaryCount:patternInstanceCount)
+        patternInstanceCount >= 2 && patternInstanceCount <= 50 && patternSpacing.isFinite && patternSpacing > 0 && patternParameters.isValid(primaryAxis: patternAxis, primaryCount: patternInstanceCount)
     }
-    var featureParametersValid:Bool {
+    var featureParametersValid: Bool {
         if isEditingHoleWizard { return holeDraft?.isValid == true }
         if isEditingLinearPattern { return canFinishLinearPattern }
-        if isEditingExtrusion { return extrusionSourceID != nil && extrusionDepth.isFinite && extrusionDepth>0 && extrusionParameters.isValid }
-        if isEditingCutExtrusion { return cutExtrusionSourceID != nil && cutExtrusionDepth.isFinite && cutExtrusionDepth>0 && cutExtrusionParameters.isValid }
+        if isEditingExtrusion { return extrusionSourceID != nil && extrusionDepth.isFinite && extrusionDepth > 0 && extrusionParameters.isValid }
+        if isEditingCutExtrusion { return cutExtrusionSourceID != nil && cutExtrusionDepth.isFinite && cutExtrusionDepth > 0 && cutExtrusionParameters.isValid }
         if isEditingRevolution { return revolutionSourceID != nil && revolutionParameters.isValid }
         if isEditingCutRevolution { return cutRevolutionSourceID != nil && cutRevolutionParameters.isValid }
         return true
@@ -406,51 +541,220 @@ private final class WorkspaceModel {
     var isEditingFeatureCommand: Bool {
         isEditingExtrusion || isEditingRevolution || isEditingCutExtrusion || isEditingCutRevolution || isEditingLinearPattern || isEditingHoleWizard
     }
-    var visibleBodyMesh:ExtrusionMesh? { document.bodyVisible == false ? nil : extrusionMesh }
-    var shouldShowSketchInViewport: Bool {
-        isEditingSketch || (!isEditingFeatureCommand && document.extrusion == nil && document.revolution == nil && !document.entities.isEmpty)
+    var visibleImportedMeshBodies: [ExtrusionMesh] {
+        (document.importedBodies ?? [])
+            .filter { $0.visible && $0.brepData == nil }
+            .compactMap { $0.meshData?.toExtrusionMesh() }
     }
+    var visibleBRepMesh: ExtrusionMesh? {
+        if document.bodyVisible == false {
+            let hasVisibleBreps = (document.importedBodies ?? []).contains { $0.visible && $0.brepData != nil }
+            guard hasVisibleBreps else { return nil }
+            var brepOnly = document
+            brepOnly.featureHistory = []
+            brepOnly.extrusion = nil
+            brepOnly.revolution = nil
+            brepOnly.cutExtrusion = nil
+            brepOnly.cutRevolution = nil
+            brepOnly.hole = nil
+            brepOnly.linearPattern = nil
+            brepOnly.additionalFeatures = nil
+            return try? GeometryService.shared.evaluateHistory(for: brepOnly).mesh
+        }
+        return extrusionMesh
+    }
+    var visibleBodyMesh: ExtrusionMesh? { visibleBRepMesh }
+    var allVisibleMeshes: [ExtrusionMesh] {
+        var result: [ExtrusionMesh] = []
+        if let body = visibleBRepMesh { result.append(body) }
+        result.append(contentsOf: visibleImportedMeshBodies)
+        return result
+    }
+    var shouldShowSketchInViewport: Bool {
+        isEditingSketch || (!isEditingFeatureCommand && document.effectiveFeatures.isEmpty && !document.entities.isEmpty)
+    }
+
+    func historyOutcome(for doc: CADDocument) -> HistoryEvaluationOutcome? {
+        if let cachedEvalDocument, cachedEvalDocument == doc {
+            return cachedEvalOutcome
+        }
+        let outcome = try? GeometryService.shared.evaluateHistory(for: doc)
+        cachedEvalDocument = doc
+        cachedEvalOutcome = outcome
+        return outcome
+    }
+
+    func faceRef(for faceID: Int?, in doc: CADDocument) -> PersistentFaceRef? {
+        guard let faceID,
+              let outcome = historyOutcome(for: doc),
+              let descriptor = outcome.faceDescriptors.first(where: { Int($0.faceID) == faceID }),
+              descriptor.isPlanar,
+              descriptor.role != .unknown else { return nil }
+        return PersistentFaceRef(
+            featureID: descriptor.featureID,
+            role: descriptor.role,
+            subIndex: descriptor.subIndex,
+            expectedNormal: descriptor.normal,
+            expectedCentroid: descriptor.centroid,
+            expectedArea: descriptor.area
+        )
+    }
+
+    func supportStatus(for sketchID: UUID) -> SupportResolutionStatus? {
+        historyOutcome(for: document)?.supportStatuses[sketchID]
+    }
+
+    func diagnostic(for stepID: UUID) -> FeatureBuildDiagnostic? {
+        historyOutcome(for: document)?.diagnostics.first(where: { $0.featureID == stepID })
+    }
+
+    private func buildFeatureStepForPreview(kind: FeatureStep.Kind) -> FeatureStep? {
+        switch kind {
+        case .bossExtrude:
+            guard let id = extrusionSourceID else { return nil }
+            return FeatureStep(id: editingFeatureStepID ?? featurePreviewStepID, kind: .bossExtrude, extrusion: ExtrusionFeature(sourceEntityID: id, depth: extrusionDepth, parameters: extrusionParameters))
+        case .bossRevolve:
+            guard let id = revolutionSourceID else { return nil }
+            return FeatureStep(id: editingFeatureStepID ?? featurePreviewStepID, kind: .bossRevolve, revolution: RevolutionFeature(sourceEntityID: id, axis: revolutionAxis, parameters: revolutionParameters))
+        case .cutExtrude:
+            guard let id = cutExtrusionSourceID else { return nil }
+            return FeatureStep(id: editingFeatureStepID ?? featurePreviewStepID, kind: .cutExtrude, extrusion: ExtrusionFeature(sourceEntityID: id, depth: cutExtrusionDepth, parameters: cutExtrusionParameters))
+        case .cutRevolve:
+            guard let id = cutRevolutionSourceID else { return nil }
+            return FeatureStep(id: editingFeatureStepID ?? featurePreviewStepID, kind: .cutRevolve, revolution: RevolutionFeature(sourceEntityID: id, axis: cutRevolutionAxis, parameters: cutRevolutionParameters))
+        case .holeWizard:
+            guard let holeDraft, holeDraft.isValid else { return nil }
+            return FeatureStep(id: editingFeatureStepID ?? featurePreviewStepID, kind: .holeWizard, hole: holeDraft)
+        case .linearPattern:
+            return FeatureStep(id: editingFeatureStepID ?? featurePreviewStepID, kind: .linearPattern, linearPattern: LinearPatternFeature(instanceCount: patternInstanceCount, spacing: patternSpacing, axis: patternAxis, parameters: patternParameters))
+        }
+    }
+
+    private func applyPreviewStep(_ step: FeatureStep, to snapshot: inout CADDocument) {
+        if snapshot.featureHistory != nil || editingFeatureStepID != nil {
+            if snapshot.featureHistory == nil {
+                snapshot.featureHistory = snapshot.effectiveFeatures
+            }
+            if let editID = editingFeatureStepID,
+               let idx = snapshot.featureHistory?.firstIndex(where: { $0.id == editID }) {
+                var updated = step
+                updated.isSuppressed = snapshot.featureHistory![idx].isSuppressed
+                snapshot.featureHistory?[idx] = updated
+            } else {
+                snapshot.featureHistory?.append(step)
+            }
+        } else {
+            switch step.kind {
+            case .bossExtrude:
+                if let ext = step.extrusion {
+                    if snapshot.hole != nil || snapshot.linearPattern != nil {
+                        snapshot.featureHistory = snapshot.effectiveFeatures
+                        snapshot.featureHistory?.append(step)
+                    } else {
+                        snapshot.setProfileFeature(extrusion: ext, isCut: false, stepID: step.id)
+                    }
+                }
+            case .bossRevolve:
+                if let rev = step.revolution {
+                    if snapshot.hole != nil || snapshot.linearPattern != nil {
+                        snapshot.featureHistory = snapshot.effectiveFeatures
+                        snapshot.featureHistory?.append(step)
+                    } else {
+                        snapshot.setProfileFeature(revolution: rev, isCut: false, stepID: step.id)
+                    }
+                }
+            case .cutExtrude:
+                if let ext = step.extrusion {
+                    if snapshot.hole != nil || snapshot.linearPattern != nil {
+                        snapshot.featureHistory = snapshot.effectiveFeatures
+                        snapshot.featureHistory?.append(step)
+                    } else {
+                        snapshot.setProfileFeature(extrusion: ext, isCut: true, stepID: step.id)
+                    }
+                }
+            case .cutRevolve:
+                if let rev = step.revolution {
+                    if snapshot.hole != nil || snapshot.linearPattern != nil {
+                        snapshot.featureHistory = snapshot.effectiveFeatures
+                        snapshot.featureHistory?.append(step)
+                    } else {
+                        snapshot.setProfileFeature(revolution: rev, isCut: true, stepID: step.id)
+                    }
+                }
+            case .holeWizard:
+                if snapshot.hole != nil || snapshot.cutExtrusion != nil || snapshot.cutRevolution != nil || snapshot.linearPattern != nil || (snapshot.additionalFeatures?.isEmpty == false) {
+                    snapshot.featureHistory = snapshot.effectiveFeatures
+                    snapshot.featureHistory?.append(step)
+                } else {
+                    snapshot.hole = step.hole
+                }
+            case .linearPattern:
+                if snapshot.linearPattern != nil || snapshot.hole != nil || snapshot.cutExtrusion != nil || snapshot.cutRevolution != nil || (snapshot.additionalFeatures?.isEmpty == false) {
+                    snapshot.featureHistory = snapshot.effectiveFeatures
+                    snapshot.featureHistory?.append(step)
+                } else {
+                    snapshot.linearPattern = step.linearPattern
+                }
+            }
+        }
+    }
+
     var renderDocument: CADDocument {
         var snapshot = document
-        if isEditingExtrusion, let extrusionSourceID {
-            snapshot.setProfileFeature(extrusion:ExtrusionFeature(sourceEntityID: extrusionSourceID, depth: extrusionDepth, parameters:extrusionParameters),isCut:false,stepID:featurePreviewStepID)
+        if isEditingExtrusion, let step = buildFeatureStepForPreview(kind: .bossExtrude) {
+            applyPreviewStep(step, to: &snapshot)
         }
-        if isEditingRevolution, let revolutionSourceID {
-            snapshot.setProfileFeature(revolution:RevolutionFeature(sourceEntityID: revolutionSourceID, axis: revolutionAxis, parameters:revolutionParameters),isCut:false,stepID:featurePreviewStepID)
+        if isEditingRevolution, let step = buildFeatureStepForPreview(kind: .bossRevolve) {
+            applyPreviewStep(step, to: &snapshot)
         }
-        if isEditingCutExtrusion, let cutExtrusionSourceID {
-            snapshot.setProfileFeature(extrusion:ExtrusionFeature(sourceEntityID: cutExtrusionSourceID, depth: cutExtrusionDepth, parameters:cutExtrusionParameters),isCut:true,stepID:featurePreviewStepID)
+        if isEditingCutExtrusion, let step = buildFeatureStepForPreview(kind: .cutExtrude) {
+            applyPreviewStep(step, to: &snapshot)
         }
-        if isEditingCutRevolution, let cutRevolutionSourceID {
-            snapshot.setProfileFeature(revolution:RevolutionFeature(sourceEntityID: cutRevolutionSourceID, axis: cutRevolutionAxis, parameters:cutRevolutionParameters),isCut:true,stepID:featurePreviewStepID)
+        if isEditingCutRevolution, let step = buildFeatureStepForPreview(kind: .cutRevolve) {
+            applyPreviewStep(step, to: &snapshot)
         }
-        if isEditingLinearPattern {
-            snapshot.linearPattern = LinearPatternFeature(instanceCount: patternInstanceCount, spacing: patternSpacing, axis: patternAxis, parameters:patternParameters)
+        if isEditingLinearPattern, let step = buildFeatureStepForPreview(kind: .linearPattern) {
+            applyPreviewStep(step, to: &snapshot)
         }
-        if isEditingHoleWizard,let holeDraft,holeDraft.isValid { snapshot.hole=holeDraft }
+        if isEditingHoleWizard, let step = buildFeatureStepForPreview(kind: .holeWizard) {
+            applyPreviewStep(step, to: &snapshot)
+        }
         return showFeaturePreview ? snapshot : document
     }
     var extrusionMesh: ExtrusionMesh? {
-        do { return try GeometryService.shared.buildExtrusion(document: renderDocument) }
-        catch {
-            return try? GeometryService.shared.buildExtrusion(document:document)
+        do {
+            if let mesh = try GeometryService.shared.buildExtrusion(document: renderDocument) {
+                return mesh
+            }
+        } catch {
+            if let docMesh = try? GeometryService.shared.buildExtrusion(document: document) {
+                return docMesh
+            }
+            return historyOutcome(for: document)?.mesh
+        }
+        return historyOutcome(for: document)?.mesh
+    }
+
+    var featurePreviewError: String? {
+        guard isEditingFeatureCommand, showFeaturePreview else { return nil }
+        if isEditingHoleWizard && holeDraft?.positions.isEmpty == true { return nil }
+        guard featureParametersValid else { return "请选择轮廓／位置并输入有效参数。" }
+        do {
+            _ = try validateFeatureCommit(renderDocument)
+            return nil
+        } catch {
+            return error.localizedDescription
         }
     }
 
-    var featurePreviewError:String? {
-        guard isEditingFeatureCommand,showFeaturePreview else { return nil }
-        if isEditingHoleWizard && holeDraft?.positions.isEmpty == true { return nil }
-        guard featureParametersValid else { return "请选择轮廓／位置并输入有效参数。" }
-        do { _ = try GeometryService.shared.buildExtrusion(document:renderDocument); return nil }
-        catch { return error.localizedDescription }
-    }
-
     private func prepareFeatureSession() {
-        featurePreviewStepID=UUID()
-        isPickingRevolutionAxis=false
-        isEditingExtrusion=false; isEditingRevolution=false; isEditingCutExtrusion=false
-        isEditingCutRevolution=false; isEditingLinearPattern=false; isEditingHoleWizard=false
-        holeDraft=nil; pendingSketchBeforeCreation=nil; showFeaturePreview=true; sketchCornerMode=nil
+        featurePreviewStepID = UUID()
+        editingFeatureStepID = nil
+        isPickingRevolutionAxis = false
+        isEditingExtrusion = false; isEditingRevolution = false; isEditingCutExtrusion = false
+        isEditingCutRevolution = false; isEditingLinearPattern = false; isEditingHoleWizard = false
+        holeDraft = nil; pendingSketchBeforeCreation = nil; showFeaturePreview = true; sketchCornerMode = nil
+        cornerFirstEntityID = nil; cornerFirstClickPoint = nil
     }
 
     private var dragDocument: CADDocument?
@@ -1261,29 +1565,117 @@ private final class WorkspaceModel {
         guard solved != document.entities else { return true }
         var candidate = document
         candidate.entities = solved
-        guard validateSketchRebuild(candidate) else { return false }
+        guard let validated = validatedSketchRebuildDocument(candidate) else { return false }
         recordDocumentEdit()
-        document = candidate
+        document = validated
         return true
     }
 
     @discardableResult
-    private func validateSketchRebuild(_ candidate: CADDocument) -> Bool {
-        let hasFeatures = candidate.extrusion != nil || candidate.revolution != nil ||
-                          candidate.cutExtrusion != nil || candidate.cutRevolution != nil ||
-                          candidate.hole != nil || candidate.linearPattern != nil ||
-                          (candidate.additionalFeatures?.isEmpty == false)
-        guard hasFeatures else { return true }
-        do {
-            guard try GeometryService.shared.buildExtrusion(document: candidate) != nil else {
-                notice = "草图修改未应用：实体无法重建。请检查轮廓是否闭合或是否与其他特征冲突。"
-                return false
-            }
-            return true
-        } catch {
-            notice = "草图修改未应用：\(error.localizedDescription)"
+    private func updateFilletArcRadius(arcID: UUID, newRadius: Double) -> Bool {
+        guard let index = document.entities.firstIndex(where: { $0.id == arcID && $0.tool == .arc }),
+              let filletInfo = document.entities[index].filletInfo else { return false }
+        guard newRadius.isFinite, newRadius > 1e-6 else {
+            notice = "圆角半径必须大于零。"
             return false
         }
+        guard let (updatedEntities, updatedMeta) = SketchCornerGeometry.updateFilletRadius(
+            arcID: arcID,
+            newRadius: newRadius,
+            filletInfo: filletInfo,
+            in: document.entities
+        ) else {
+            notice = "圆角半径过大或与邻边约束冲突，无法修改。"
+            return false
+        }
+        var proposed = updatedEntities
+        if let arcIdx = proposed.firstIndex(where: { $0.id == arcID }) {
+            proposed[arcIdx].filletInfo = updatedMeta
+        }
+        guard let solved = SketchRelationSolver.solve(
+            original: proposed,
+            proposed: proposed,
+            links: document.sketchLinks ?? [],
+            dimensions: document.sketchDimensions ?? [],
+            drivingID: arcID
+        ) else {
+            notice = "圆角半径与已有关系冲突，未修改草图。"
+            return false
+        }
+        var candidate = document
+        candidate.entities = solved
+        guard let validated = validatedSketchRebuildDocument(candidate) else { return false }
+        recordDocumentEdit()
+        document = validated
+        return true
+    }
+
+    private func propagateUpdatedSupports(into doc: inout CADDocument, from outcome: HistoryEvaluationOutcome) {
+        if let activeID = doc.activeSketchID ?? (doc.sketchPlane != nil ? UUID(uuidString: "00000000-0000-0000-0000-000000000001") : nil),
+           let updated = outcome.updatedSupports[activeID] {
+            doc.sketchSupport = updated
+        }
+        if var stored = doc.storedSketches {
+            for idx in stored.indices {
+                if let updated = outcome.updatedSupports[stored[idx].id] {
+                    stored[idx].support = updated
+                }
+            }
+            doc.storedSketches = stored
+        }
+        if var h = doc.hole, let ref = h.supportRef,
+           case .success(let updatedHoleSupport) = resolveSketchSupport(ref: ref, originalSupport: h.support, descriptors: outcome.faceDescriptors) {
+            h.support = updatedHoleSupport
+            doc.hole = h
+        }
+        if var history = doc.featureHistory {
+            for idx in history.indices {
+                if var h = history[idx].hole, let ref = h.supportRef,
+                   case .success(let updatedHoleSupport) = resolveSketchSupport(ref: ref, originalSupport: h.support, descriptors: outcome.faceDescriptors) {
+                    h.support = updatedHoleSupport
+                    history[idx].hole = h
+                }
+            }
+            doc.featureHistory = history
+        }
+    }
+
+    func validateFeatureCommit(_ candidate: CADDocument) throws -> (CADDocument, HistoryEvaluationOutcome) {
+        let activeFeatures = candidate.effectiveFeatures.filter { !$0.isSuppressed }
+        let hasVisibleBreps = (candidate.importedBodies ?? []).contains { $0.visible && $0.brepData != nil }
+        let outcome = try GeometryService.shared.evaluateHistory(for: candidate)
+        if let failedIdx = outcome.failedFeatureIndex {
+            let msg = outcome.diagnostics.indices.contains(failedIdx) && !outcome.diagnostics[failedIdx].message.isEmpty
+                ? outcome.diagnostics[failedIdx].message
+                : "特征历史重建失败。"
+            throw GeometryServiceError.kernelFailure(msg)
+        }
+        for (_, status) in outcome.supportStatuses where !status.isResolved {
+            throw GeometryServiceError.kernelFailure(status.errorMessage ?? "草图支撑面在重建后已失效。")
+        }
+        if (!activeFeatures.isEmpty || hasVisibleBreps) && outcome.mesh == nil {
+            throw GeometryServiceError.invalidProfile
+        }
+        var resolved = candidate
+        propagateUpdatedSupports(into: &resolved, from: outcome)
+        return (resolved, outcome)
+    }
+
+    private func validatedSketchRebuildDocument(_ candidate: CADDocument) -> CADDocument? {
+        let hasFeatures = !candidate.effectiveFeatures.isEmpty ||
+                          (candidate.importedBodies ?? []).contains { $0.visible && $0.brepData != nil }
+        guard hasFeatures else { return candidate }
+        do {
+            return try validateFeatureCommit(candidate).0
+        } catch {
+            notice = "草图修改未应用：\(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    @discardableResult
+    private func validateSketchRebuild(_ candidate: CADDocument) -> Bool {
+        validatedSketchRebuildDocument(candidate) != nil
     }
 
     func setSketchRelation(_ relation: SketchRelationKind, enabled: Bool) {
@@ -1355,15 +1747,20 @@ private final class WorkspaceModel {
     }
 
     func setSketchParameter(_ parameter: SketchParameter, value: Double) {
-        guard let index = document.entities.firstIndex(where: { $0.id == selectedEntityID }),
-              var updated = parameter.applying(value, to: document.entities[index]),
-              updated != document.entities[index] else { return }
+        guard let index = document.entities.firstIndex(where: { $0.id == selectedEntityID }) else { return }
+        let existing = document.entities[index]
+        if existing.tool == .arc, parameter == .radius, existing.filletInfo != nil {
+            updateFilletArcRadius(arcID: existing.id, newRadius: value)
+            return
+        }
+        guard var updated = parameter.applying(value, to: existing),
+              updated != existing else { return }
         if updated.drivingSize != nil && ((updated.tool == .line && parameter == .length) || (updated.tool == .circle && parameter == .radius) || (updated.tool == .arc && parameter == .radius)) {
             updated.drivingSize = value
         }
         if updated.tool == .rectangle && parameter == .width && updated.drivingWidth != nil { updated.drivingWidth = value }
         if updated.tool == .rectangle && parameter == .height && updated.drivingHeight != nil { updated.drivingHeight = value }
-        commitSketchEntityEdit(at: index,entity: updated)
+        commitSketchEntityEdit(at: index, entity: updated)
     }
 
     func setSketchTextProperties(content: String? = nil, size: Double? = nil) {
@@ -1412,49 +1809,198 @@ private final class WorkspaceModel {
         selectedTreeItem = sketchEntityTreeTitle(entity.id) ?? "草图"
     }
 
-    func applySketchCorner(at point: CGPoint, scale: CGFloat) {
-        guard let mode=sketchCornerMode else { return }
-        let cursor=CGPoint(x:point.x,y:point.y)
+    func exitSketchCornerMode() {
+        sketchCornerMode = nil
+        cornerFirstEntityID = nil
+        cornerFirstClickPoint = nil
+        notice = "已退出圆角／倒角工具。"
+    }
+
+    private enum CornerLookupResult {
+        case ready(firstIndex: Int, secondIndex: Int, corner: CGPoint, firstHint: CGPoint?, secondHint: CGPoint?)
+        case selectFirst(UUID)
+        case missingSecond
+        case sameLine
+        case parallelOrCollinear
+        case nonIntersecting
+        case noHit
+    }
+
+    private func lookupSketchCorner(at cursor: CGPoint, scale: CGFloat) -> CornerLookupResult {
+        let tol = 14 / max(scale, 1)
         let lineEntities = document.entities.filter { $0.tool == .line && $0.isInfinite != true && $0.isConstruction != true }
-        let clickedID = SketchPicking.hit(cursor,entities:lineEntities,tolerance:14/max(scale,1))?.entityID
-        let selectedPair = cornerFirstEntityID.flatMap { first in clickedID.map { (first,$0) } }
-        var candidate: (Int,Int,CGPoint,CGFloat)?
+
+        if let firstID = cornerFirstEntityID,
+           let firstIndex = document.entities.firstIndex(where: { $0.id == firstID && $0.tool == .line && $0.isInfinite != true && $0.isConstruction != true }) {
+            guard let secondID = SketchPicking.hit(cursor, entities: lineEntities, tolerance: tol)?.entityID else {
+                return .missingSecond
+            }
+            if secondID == firstID {
+                return .sameLine
+            }
+            guard let secondIndex = document.entities.firstIndex(where: { $0.id == secondID && $0.tool == .line && $0.isInfinite != true && $0.isConstruction != true }) else {
+                return .missingSecond
+            }
+            let a = document.entities[firstIndex]
+            let b = document.entities[secondIndex]
+            let r = CGPoint(x: a.end.x - a.start.x, y: a.end.y - a.start.y)
+            let s = CGPoint(x: b.end.x - b.start.x, y: b.end.y - b.start.y)
+            let rLen = hypot(r.x, r.y)
+            let sLen = hypot(s.x, s.y)
+            guard rLen > 1e-8, sLen > 1e-8 else { return .nonIntersecting }
+            let den = r.x * s.y - r.y * s.x
+            guard abs(den) > 1e-6 * rLen * sLen else { return .parallelOrCollinear }
+            let q = CGPoint(x: b.start.x - a.start.x, y: b.start.y - a.start.y)
+            let t = (q.x * s.y - q.y * s.x) / den
+            let u = (q.x * r.y - q.y * r.x) / den
+            guard t >= -1e-7, t <= 1 + 1e-7, u >= -1e-7, u <= 1 + 1e-7 else {
+                return .nonIntersecting
+            }
+            let corner = CGPoint(x: a.start.x + t * r.x, y: a.start.y + t * r.y)
+            return .ready(firstIndex: firstIndex, secondIndex: secondIndex, corner: corner, firstHint: cornerFirstClickPoint, secondHint: cursor)
+        }
+
+        var nearestCorner: (Int, Int, CGPoint, CGFloat)?
         for i in document.entities.indices where document.entities[i].tool == .line && document.entities[i].isInfinite != true && document.entities[i].isConstruction != true {
-            let a=document.entities[i]
+            let a = document.entities[i]
+            let r = CGPoint(x: a.end.x - a.start.x, y: a.end.y - a.start.y)
+            let rLen = hypot(r.x, r.y)
+            guard rLen > 1e-8 else { continue }
             for j in document.entities.indices where j > i && document.entities[j].tool == .line && document.entities[j].isInfinite != true && document.entities[j].isConstruction != true {
-                let b=document.entities[j]
-                if let pair = selectedPair, pair.0 != pair.1,
-                   !([a.id,b.id].contains(pair.0) && [a.id,b.id].contains(pair.1)) { continue }
-                let r=CGPoint(x:a.end.x-a.start.x,y:a.end.y-a.start.y), s=CGPoint(x:b.end.x-b.start.x,y:b.end.y-b.start.y)
-                let den=r.x*s.y-r.y*s.x
-                guard abs(den)>1e-9 else { continue }
-                let q=CGPoint(x:b.start.x-a.start.x,y:b.start.y-a.start.y)
-                let t=(q.x*s.y-q.y*s.x)/den, u=(q.x*r.y-q.y*r.x)/den
-                guard t >= -1e-7, t <= 1+1e-7, u >= -1e-7, u <= 1+1e-7 else { continue }
-                let corner=CGPoint(x:a.start.x+t*r.x,y:a.start.y+t*r.y)
-                let distance=hypot(corner.x-cursor.x,corner.y-cursor.y)
-                if candidate == nil || distance < candidate!.3 { candidate=(i,j,corner,distance) }
+                let b = document.entities[j]
+                let s = CGPoint(x: b.end.x - b.start.x, y: b.end.y - b.start.y)
+                let sLen = hypot(s.x, s.y)
+                guard sLen > 1e-8 else { continue }
+                let den = r.x * s.y - r.y * s.x
+                guard abs(den) > 1e-6 * rLen * sLen else { continue }
+                let q = CGPoint(x: b.start.x - a.start.x, y: b.start.y - a.start.y)
+                let t = (q.x * s.y - q.y * s.x) / den
+                let u = (q.x * r.y - q.y * r.x) / den
+                guard t >= -1e-7, t <= 1 + 1e-7, u >= -1e-7, u <= 1 + 1e-7 else { continue }
+                let corner = CGPoint(x: a.start.x + t * r.x, y: a.start.y + t * r.y)
+                let dist = hypot(corner.x - cursor.x, corner.y - cursor.y)
+                if dist <= tol, nearestCorner == nil || dist < nearestCorner!.3 {
+                    nearestCorner = (i, j, corner, dist)
+                }
             }
         }
-        guard let (i,j,corner,distance)=candidate,
-              distance <= 14/max(scale,1) || (selectedPair != nil && selectedPair!.0 != selectedPair!.1) else {
-            if let clickedID { cornerFirstEntityID=clickedID; selectedEntityID=clickedID; notice="已选择第一条邻边，请选择第二条相交邻边。" }
-            else { notice="请单击实线拐点，或依次选择两条相交实线。" }
-            return
+        if let (i, j, corner, _) = nearestCorner {
+            return .ready(firstIndex: i, secondIndex: j, corner: corner, firstHint: nil, secondHint: nil)
         }
-        let first=document.entities[i], second=document.entities[j]
-        guard let result=SketchCornerGeometry.create(first:first,second:second,corner:corner,size:CGFloat(sketchCornerSize),fillet:mode == "圆角") else { notice="圆角／倒角尺寸过大或邻边退化。"; return }
-        var connector=result.2
-        guard !(first.relations ?? []).contains(.fixed), !(second.relations ?? []).contains(.fixed),
-              first.drivingSize == nil, second.drivingSize == nil,
-              !(document.sketchLinks ?? []).contains(where: { $0.first.entityID == first.id || $0.second.entityID == first.id || $0.first.entityID == second.id || $0.second.entityID == second.id }) else {
-            notice="邻边有固定、驱动尺寸或实体关系，请先解除后创建圆角／倒角。"; return
+        if let clickedID = SketchPicking.hit(cursor, entities: lineEntities, tolerance: tol)?.entityID {
+            return .selectFirst(clickedID)
         }
-        undoStack.append(document); redoStack.removeAll()
-        cornerFirstEntityID=nil
-        document.entities[i]=result.0; document.entities[j]=result.1
-        connector.isConstruction=sketchForConstruction; document.entities.append(connector); selectedEntityID=connector.id; sketchCornerMode=nil
-        notice="已创建草图\(mode)。"
+        return .noHit
+    }
+
+    func cornerPreview(at cursor: CGPoint, scale: CGFloat) -> (first: SketchEntity, second: SketchEntity, connector: SketchEntity)? {
+        guard let mode = sketchCornerMode else { return nil }
+        guard case .ready(let i, let j, let corner, let firstHint, let secondHint) = lookupSketchCorner(at: cursor, scale: scale) else {
+            return nil
+        }
+        let first = document.entities[i]
+        let second = document.entities[j]
+        let validation = SketchCornerGeometry.validateCornerConstraints(
+            first: first,
+            second: second,
+            corner: corner,
+            firstHint: firstHint,
+            secondHint: secondHint,
+            entities: document.entities,
+            links: document.sketchLinks ?? [],
+            dimensions: document.sketchDimensions ?? []
+        )
+        guard validation.isAllowed else { return nil }
+        return SketchCornerGeometry.create(
+            first: first,
+            second: second,
+            corner: corner,
+            size: CGFloat(sketchCornerSize),
+            fillet: mode == "圆角",
+            firstHint: firstHint,
+            secondHint: secondHint
+        )
+    }
+
+    func applySketchCorner(at point: CGPoint, scale: CGFloat) {
+        guard let mode = sketchCornerMode else { return }
+        switch lookupSketchCorner(at: point, scale: scale) {
+        case .selectFirst(let clickedID):
+            cornerFirstEntityID = clickedID
+            cornerFirstClickPoint = point
+            selectedEntityID = clickedID
+            notice = "已选择第一条邻边，请选择第二条相交邻边。"
+
+        case .missingSecond:
+            notice = "请点击第二条相交的有限实线。"
+
+        case .sameLine:
+            cornerFirstClickPoint = point
+            notice = "请选择与第一条不同的第二条相交实线。"
+
+        case .parallelOrCollinear:
+            notice = "所选两条直线平行或共线，无法创建\(mode)。"
+
+        case .nonIntersecting:
+            notice = "所选两条直线不相交，无法创建\(mode)。"
+
+        case .noHit:
+            notice = "请单击有限实线拐点，或依次选择两条相交有限实线。"
+
+        case .ready(let i, let j, let corner, let firstHint, let secondHint):
+            let first = document.entities[i]
+            let second = document.entities[j]
+            let validation = SketchCornerGeometry.validateCornerConstraints(
+                first: first,
+                second: second,
+                corner: corner,
+                firstHint: firstHint,
+                secondHint: secondHint,
+                entities: document.entities,
+                links: document.sketchLinks ?? [],
+                dimensions: document.sketchDimensions ?? []
+            )
+            if let conflict = validation.conflict {
+                notice = conflict.message
+                return
+            }
+            guard let result = SketchCornerGeometry.create(
+                first: first,
+                second: second,
+                corner: corner,
+                size: CGFloat(sketchCornerSize),
+                fillet: mode == "圆角",
+                firstHint: firstHint,
+                secondHint: secondHint
+            ) else {
+                notice = "圆角／倒角尺寸过大或邻边长度不足。"
+                return
+            }
+            var candidate = document
+            if !validation.consumedLinkIDs.isEmpty {
+                candidate.sketchLinks?.removeAll { validation.consumedLinkIDs.contains($0.id) }
+            }
+            candidate.entities[i] = result.0
+            candidate.entities[j] = result.1
+            var connector = result.2
+            connector.isConstruction = sketchForConstruction
+            if mode == "圆角" && connector.tool == .arc {
+                connector.filletInfo = SketchFilletMetadata(
+                    firstLineID: first.id,
+                    secondLineID: second.id,
+                    cornerPoint: corner,
+                    radius: sketchCornerSize
+                )
+            }
+            candidate.entities.append(connector)
+            guard let validated = validatedSketchRebuildDocument(candidate) else { return }
+            recordDocumentEdit()
+            document = validated
+            cornerFirstEntityID = nil
+            cornerFirstClickPoint = nil
+            selectedEntityID = connector.id
+            notice = "已创建草图\(mode)；可继续选择拐点，或点击属性面板 ✕ 退出。"
+        }
     }
 
     func selectSketchEntity(
@@ -1483,19 +2029,32 @@ private final class WorkspaceModel {
         guard let selectedEntityID, document.entities.contains(where: { $0.id == selectedEntityID }) else { return }
         undoStack.append(document)
         redoStack.removeAll()
-        for index in document.entities.indices where document.entities[index].tangentAttachment?.sourceEntityID == selectedEntityID { document.entities[index].tangentAttachment = nil }
+        for index in document.entities.indices {
+            if document.entities[index].tangentAttachment?.sourceEntityID == selectedEntityID {
+                document.entities[index].tangentAttachment = nil
+            }
+            if let fillet = document.entities[index].filletInfo,
+               fillet.firstLineID == selectedEntityID || fillet.secondLineID == selectedEntityID {
+                document.entities[index].filletInfo = nil
+            }
+        }
+        if cornerFirstEntityID == selectedEntityID {
+            cornerFirstEntityID = nil
+            cornerFirstClickPoint = nil
+        }
         document.entities.removeAll { $0.id == selectedEntityID }
         document.sketchLinks?.removeAll { $0.first.entityID == selectedEntityID || $0.second.entityID == selectedEntityID }
         document.sketchDimensions?.removeAll { $0.references(selectedEntityID) }
+        document.featureHistory?.removeAll { $0.sketchID == selectedEntityID }
         if document.extrusion?.sourceEntityID == selectedEntityID {
             document.extrusion = nil
-            document.hole=nil
-            document.linearPattern=nil
+            document.hole = nil
+            document.linearPattern = nil
             document.cutExtrusion = nil
             document.cutRevolution = nil
         } else if document.revolution?.sourceEntityID == selectedEntityID {
             document.revolution = nil
-            document.hole=nil
+            document.hole = nil
         } else if document.cutExtrusion?.sourceEntityID == selectedEntityID {
             document.cutExtrusion = nil
         } else if document.cutRevolution?.sourceEntityID == selectedEntityID {
@@ -1823,41 +2382,51 @@ private final class WorkspaceModel {
     }
 
     private func makeDimensionConstraint(
-        first:SketchDimensionReference,
-        second:SketchDimensionReference,
-        placement:CGPoint
-    )->SketchDimensionConstraint? {
-        if let a=dimensionPoint(first),let b=dimensionPoint(second) {
-            let kind=inferredPointDimensionKind(a,b,placement:placement)
-            let value:Double
+        first: SketchDimensionReference,
+        second: SketchDimensionReference,
+        placement: CGPoint
+    ) -> SketchDimensionConstraint? {
+        if let a = dimensionPoint(first), let b = dimensionPoint(second) {
+            let kind = inferredPointDimensionKind(a, b, placement: placement)
+            let value: Double
             switch kind {
-            case .distance: value=Double(hypot(b.x-a.x,b.y-a.y))
-            case .horizontal: value=Double(abs(b.x-a.x))
-            case .vertical: value=Double(abs(b.y-a.y))
+            case .distance: value = Double(hypot(b.x - a.x, b.y - a.y))
+            case .horizontal: value = Double(abs(b.x - a.x))
+            case .vertical: value = Double(abs(b.y - a.y))
+            case .angle: value = Double(atan2(b.y - a.y, b.x - a.x) * 180 / .pi)
             }
+            guard kind == .angle || value > 1e-8 else { return nil }
+            return SketchDimensionConstraint(first: first, second: second, kind: kind, value: value, labelPosition: placement)
+        }
+        if let point = dimensionPoint(first), let line = dimensionLine(second) {
+            let dx = line.end.x - line.start.x, dy = line.end.y - line.start.y, length = hypot(dx, dy)
+            guard length > 1e-8 else { return nil }
+            let value = Double(abs(dx * (point.y - line.start.y) - dy * (point.x - line.start.x)) / length)
             guard value > 1e-8 else { return nil }
-            return SketchDimensionConstraint(first:first,second:second,kind:kind,value:value,labelPosition:placement)
+            return SketchDimensionConstraint(first: first, second: second, kind: .distance, value: value, labelPosition: placement)
         }
-        if let point=dimensionPoint(first),let line=dimensionLine(second) {
-            let dx=line.end.x-line.start.x,dy=line.end.y-line.start.y,length=hypot(dx,dy)
-            guard length>1e-8 else { return nil }
-            let value=Double(abs(dx*(point.y-line.start.y)-dy*(point.x-line.start.x))/length)
-            guard value>1e-8 else { return nil }
-            return SketchDimensionConstraint(first:first,second:second,kind:.distance,value:value,labelPosition:placement)
-        }
-        if dimensionLine(first) != nil,dimensionPoint(second) != nil {
-            return makeDimensionConstraint(first:second,second:first,placement:placement).map {
-                SketchDimensionConstraint(first:first,second:second,kind:$0.kind,value:$0.value,labelPosition:placement)
+        if dimensionLine(first) != nil, dimensionPoint(second) != nil {
+            return makeDimensionConstraint(first: second, second: first, placement: placement).map {
+                SketchDimensionConstraint(first: first, second: second, kind: $0.kind, value: $0.value, labelPosition: placement)
             }
         }
-        if let a=dimensionLine(first),let b=dimensionLine(second) {
-            let adx=a.end.x-a.start.x,ady=a.end.y-a.start.y
-            let bdx=b.end.x-b.start.x,bdy=b.end.y-b.start.y
-            let al=hypot(adx,ady),bl=hypot(bdx,bdy)
-            guard al>1e-8,bl>1e-8,abs(adx*bdy-ady*bdx)/(al*bl)<0.015 else { return nil }
-            let value=Double(abs(bdx*(a.start.y-b.start.y)-bdy*(a.start.x-b.start.x))/bl)
-            guard value>1e-8 else { return nil }
-            return SketchDimensionConstraint(first:first,second:second,kind:.distance,value:value,labelPosition:placement)
+        if let a = dimensionLine(first), let b = dimensionLine(second) {
+            let adx = a.end.x - a.start.x, ady = a.end.y - a.start.y
+            let bdx = b.end.x - b.start.x, bdy = b.end.y - b.start.y
+            let al = hypot(adx, ady), bl = hypot(bdx, bdy)
+            guard al > 1e-8, bl > 1e-8 else { return nil }
+            if abs(adx * bdy - ady * bdx) / (al * bl) < 0.015 {
+                let value = Double(abs(bdx * (a.start.y - b.start.y) - bdy * (a.start.x - b.start.x)) / bl)
+                guard value > 1e-8 else { return nil }
+                return SketchDimensionConstraint(first: first, second: second, kind: .distance, value: value, labelPosition: placement)
+            } else {
+                let angleA = atan2(ady, adx)
+                let angleB = atan2(bdy, bdx)
+                var deg = Double((angleB - angleA) * 180 / .pi)
+                while deg > 180 { deg -= 360 }
+                while deg < -180 { deg += 360 }
+                return SketchDimensionConstraint(first: first, second: second, kind: .angle, value: deg, labelPosition: placement)
+            }
         }
         return nil
     }
@@ -1874,7 +2443,10 @@ private final class WorkspaceModel {
         } else if dimensionSelections.count == 2 {
             dimensionDraft=makeDimensionConstraint(first:dimensionSelections[0],second:dimensionSelections[1],placement:placement)
         }
-        if let dimensionDraft { sketchDimensionValue=dimensionDraft.value }
+        if let dimensionDraft {
+            sketchDimensionValue = dimensionDraft.value
+            dimensionIsAngle = dimensionDraft.kind == .angle
+        }
     }
 
     func handleDimensionClick(at placement:CGPoint,screenPoint:CGPoint,tolerance:CGFloat) {
@@ -1919,6 +2491,7 @@ private final class WorkspaceModel {
         updateDimensionPlacement(placement)
         if let draft=dimensionDraft {
             sketchDimensionValue=draft.value
+            dimensionIsAngle = draft.kind == .angle
             dimensionEditorPoint=screenPoint
             dimensionEditorActive=true
             notice="输入尺寸值，按回车或属性管理器确认。"
@@ -2005,41 +2578,48 @@ private final class WorkspaceModel {
             notice = "尺寸必须是有效数值。"
             return
         }
-        if var dimension=dimensionDraft {
-            guard sketchDimensionValue>1e-8 else {
-                notice="尺寸必须大于零。"
-                return
+        if var dimension = dimensionDraft {
+            if dimension.kind == .angle {
+                guard sketchDimensionValue.isFinite, abs(sketchDimensionValue) <= 360 else {
+                    notice = "角度必须在 -360° 到 360° 之间。"
+                    return
+                }
+            } else {
+                guard sketchDimensionValue > 1e-8 else {
+                    notice = "尺寸必须大于零。"
+                    return
+                }
             }
-            dimension.value=sketchDimensionValue
-            var dimensions=document.sketchDimensions ?? []
+            dimension.value = sketchDimensionValue
+            var dimensions = document.sketchDimensions ?? []
             dimensions.removeAll {
                 $0.kind == dimension.kind &&
                 (($0.first == dimension.first && $0.second == dimension.second) ||
                  ($0.first == dimension.second && $0.second == dimension.first))
             }
             dimensions.append(dimension)
-            guard let solved=SketchRelationSolver.solve(
-                original:document.entities,
-                proposed:document.entities,
-                links:document.sketchLinks ?? [],
-                dimensions:dimensions,
-                drivingID:dimension.second.entityID
+            guard let solved = SketchRelationSolver.solve(
+                original: document.entities,
+                proposed: document.entities,
+                links: document.sketchLinks ?? [],
+                dimensions: dimensions,
+                drivingID: dimension.second.entityID
             ) else {
-                notice="该尺寸与现有关系或驱动尺寸冲突。"
+                notice = "该尺寸与现有关系或驱动尺寸冲突。"
                 return
             }
-            var candidate=document
-            candidate.entities=solved
-            candidate.sketchDimensions=dimensions
-            guard validateSketchRebuild(candidate) else { return }
+            var candidate = document
+            candidate.entities = solved
+            candidate.sketchDimensions = dimensions
+            guard let validated = validatedSketchRebuildDocument(candidate) else { return }
             recordDocumentEdit()
-            document=candidate
-            let label=dimension.kind.rawValue
-            isEditingDimension=false
+            document = validated
+            let label = dimension.kind.rawValue
+            isEditingDimension = false
             dimensionSelections.removeAll()
-            dimensionDraft=nil
-            dimensionEditorActive=false
-            notice="已添加\(label)：\(String(format:"%.3f",sketchDimensionValue))。"
+            dimensionDraft = nil
+            dimensionEditorActive = false
+            notice = "已添加\(label)：\(String(format: "%.3f", sketchDimensionValue))。"
             return
         }
         guard let selectedEntityID,
@@ -2048,6 +2628,15 @@ private final class WorkspaceModel {
             return
         }
         var entity = document.entities[index]
+        if entity.tool == .arc && entity.filletInfo != nil {
+            guard updateFilletArcRadius(arcID: entity.id, newRadius: sketchDimensionValue) else { return }
+            isEditingDimension = false
+            dimensionSelections.removeAll()
+            dimensionDraft = nil
+            dimensionEditorActive = false
+            notice = "已更新圆角半径：\(String(format: "%.3f", sketchDimensionValue))。"
+            return
+        }
         let value = CGFloat(sketchDimensionValue)
         switch entity.tool {
         case .line:
@@ -2148,15 +2737,18 @@ private final class WorkspaceModel {
     }
 
     func showMassProperties() {
-        guard document.extrusion != nil || document.revolution != nil else {
+        guard hasSolidBody || !visibleImportedMeshBodies.isEmpty else {
             notice = "当前模型没有可计算质量属性的实体。"
             return
         }
         do {
-            guard let mesh = try GeometryService.shared.buildExtrusion(document: document) else {
-                throw GeometryServiceError.invalidProfile
+            if hasSolidBody, let mesh = try GeometryService.shared.buildExtrusion(document: document) {
+                let importedVol = visibleImportedMeshBodies.reduce(0.0) { $0 + $1.volume }
+                notice = "实体体积：\(String(format: "%.3f", mesh.volume + importedVol)) 模型单位³"
+            } else {
+                let importedVol = visibleImportedMeshBodies.reduce(0.0) { $0 + $1.volume }
+                notice = "网格体积：\(String(format: "%.3f", importedVol)) 模型单位³"
             }
-            notice = "实体体积：\(String(format: "%.3f", mesh.volume)) 模型单位³"
         } catch {
             notice = "质量属性计算失败：\(error.localizedDescription)"
         }
@@ -2169,6 +2761,14 @@ private final class WorkspaceModel {
         return "草图实体 · \(entity.tool.rawValue)\(ordinal)"
     }
 
+    var sketchAnalysis: SketchAnalysisResult {
+        SketchRelationSolver.analyze(
+            entities: document.entities,
+            links: document.sketchLinks ?? [],
+            dimensions: document.sketchDimensions ?? []
+        )
+    }
+
     private func supportsRevolution(_ entity: SketchEntity, around axis: RevolutionAxis) -> Bool {
         switch entity.tool {
         case .rectangle, .polygon:
@@ -2177,11 +2777,52 @@ private final class WorkspaceModel {
             let minimum = coordinates.min() ?? 0
             let maximum = coordinates.max() ?? 0
             return minimum > 0.005 || maximum < -0.005
-        case .circle, .arc:
+        case .circle:
             let radius = hypot(entity.end.x - entity.start.x, entity.end.y - entity.start.y)
             let axisDistance = abs(axis == .vertical ? entity.start.x : entity.start.y)
             return radius > 0.005 && axisDistance > radius + 0.005
-        case .line, .slot, .ellipse, .point, .spline, .text, .select:
+        case .ellipse:
+            let major = hypot(entity.end.x - entity.start.x, entity.end.y - entity.start.y)
+            let minor = SketchEllipseGeometry.minorRadius(entity)
+            let maxR = max(major, minor)
+            let axisDistance = abs(axis == .vertical ? entity.start.x : entity.start.y)
+            return major > 0.005 && minor > 0.005 && axisDistance > maxR + 0.005
+        case .slot:
+            let half = CGFloat((entity.slotWidth ?? 0) * 0.5)
+            guard half > 0.0025 else { return false }
+            if let center = entity.slotArcCenter, let sweep = entity.slotArcSweepRadians {
+                let pathR = hypot(entity.start.x - center.x, entity.start.y - center.y)
+                let centerCoord = axis == .vertical ? center.x : center.y
+                return abs(sweep) > 1e-4 && abs(centerCoord) > pathR + half + 0.005
+            }
+            let a = axis == .vertical ? entity.start.x : entity.start.y
+            let b = axis == .vertical ? entity.end.x : entity.end.y
+            let minVal = min(a, b) - half
+            let maxVal = max(a, b) + half
+            return minVal > 0.005 || maxVal < -0.005
+        case .line, .arc:
+            guard entity.isInfinite != true,
+                  case .success(let contour) = SketchLoopValidator.contour(seedEntityID: entity.id, in: document.entities) else {
+                return false
+            }
+            var minVal = CGFloat.infinity
+            var maxVal = -CGFloat.infinity
+            for seg in contour.outerLoop {
+                let c0 = axis == .vertical ? seg.startPoint.x : seg.startPoint.y
+                let c1 = axis == .vertical ? seg.endPoint.x : seg.endPoint.y
+                minVal = min(minVal, min(c0, c1))
+                maxVal = max(maxVal, max(c0, c1))
+                if case .arc(let center, let radius, let startAngle, let sweep) = seg {
+                    for k in 1..<8 {
+                        let th = startAngle + sweep * Double(k) / 8.0
+                        let coord = axis == .vertical ? center.x + CGFloat(radius * cos(th)) : center.y + CGFloat(radius * sin(th))
+                        minVal = min(minVal, coord)
+                        maxVal = max(maxVal, coord)
+                    }
+                }
+            }
+            return minVal > 0.005 || maxVal < -0.005
+        case .point, .spline, .text, .select:
             return false
         }
     }
@@ -2215,19 +2856,240 @@ private final class WorkspaceModel {
         if isEditingCutRevolution { cutRevolutionSourceID=cuttableSketchEntity?.id; if let source=cuttableSketchEntity { cutRevolutionAxis=defaultRevolutionAxis(for:source) } }
     }
 
-    func editProfileStep(_ id:UUID) {
-        guard let step=document.additionalFeatures?.first(where:{$0.id == id}),let sketch=document.sketch(containing:step.sourceEntityID) else { return }
-        document.activateSketch(sketch.id)
-        selectedNormalSketchID=sketch.id; selectedEntityID=step.sourceEntityID
-        beginProfileSelection(step.isCut ? (step.extrusion != nil ? 2:3) : (step.extrusion != nil ? 0:1))
-        selectNormalSketch(sketch.id,entityID:step.sourceEntityID)
-        if let e=step.extrusion {
-            if step.isCut { cutExtrusionDepth=e.depth; cutExtrusionParameters=e.parameters ?? ExtrusionParameters(reversed:true) }
-            else { extrusionDepth=e.depth; extrusionParameters=e.parameters ?? ExtrusionParameters() }
+    func editProfileStep(_ id: UUID) {
+        editFeatureStep(id)
+    }
+
+    func editFeatureStep(_ id: UUID) {
+        guard let step = document.effectiveFeatures.first(where: { $0.id == id }) else { return }
+        switch step.kind {
+        case .bossExtrude, .cutExtrude:
+            guard let sourceID = step.extrusion?.sourceEntityID,
+                  let sketch = document.sketch(containing: sourceID) else { return }
+            document.activateSketch(sketch.id)
+            selectedNormalSketchID = sketch.id
+            selectedEntityID = sourceID
+            beginProfileSelection(step.isCut ? 2 : 0)
+            editingFeatureStepID = step.id
+            selectNormalSketch(sketch.id, entityID: sourceID)
+            if let e = step.extrusion {
+                if step.isCut {
+                    cutExtrusionDepth = e.depth
+                    cutExtrusionParameters = e.parameters ?? ExtrusionParameters(reversed: true)
+                } else {
+                    extrusionDepth = e.depth
+                    extrusionParameters = e.parameters ?? ExtrusionParameters()
+                }
+            }
+        case .bossRevolve, .cutRevolve:
+            guard let sourceID = step.revolution?.sourceEntityID,
+                  let sketch = document.sketch(containing: sourceID) else { return }
+            document.activateSketch(sketch.id)
+            selectedNormalSketchID = sketch.id
+            selectedEntityID = sourceID
+            beginProfileSelection(step.isCut ? 3 : 1)
+            editingFeatureStepID = step.id
+            selectNormalSketch(sketch.id, entityID: sourceID)
+            if let r = step.revolution {
+                if step.isCut {
+                    cutRevolutionAxis = r.axis
+                    cutRevolutionParameters = r.parameters ?? RevolutionParameters()
+                } else {
+                    revolutionAxis = r.axis
+                    revolutionParameters = r.parameters ?? RevolutionParameters()
+                }
+            }
+        case .holeWizard:
+            guard let hole = step.hole else { return }
+            cancelCurrentTool()
+            showFeaturePreview = true
+            editingFeatureStepID = step.id
+            holeDraft = hole
+            isEditingHoleWizard = true
+            holePositionsTab = false
+            managerTab = .property
+            commandTab = .features
+            notice = "正在编辑 \(step.displayName)。"
+        case .linearPattern:
+            guard let pattern = step.linearPattern else { return }
+            cancelCurrentTool()
+            showFeaturePreview = true
+            editingFeatureStepID = step.id
+            patternInstanceCount = pattern.instanceCount
+            patternSpacing = pattern.spacing
+            patternAxis = pattern.axis
+            patternParameters = pattern.parameters ?? LinearPatternParameters()
+            isEditingLinearPattern = true
+            managerTab = .property
+            commandTab = .features
+            notice = "正在编辑 \(step.displayName)。"
         }
-        if let r=step.revolution {
-            if step.isCut { cutRevolutionAxis=r.axis; cutRevolutionParameters=r.parameters ?? RevolutionParameters() }
-            else { revolutionAxis=r.axis; revolutionParameters=r.parameters ?? RevolutionParameters() }
+    }
+
+    func setFeatureSuppressed(_ id: UUID, _ suppressed: Bool) {
+        var candidate = document
+        if candidate.featureHistory == nil {
+            candidate.featureHistory = candidate.effectiveFeatures
+        }
+        guard let idx = candidate.featureHistory?.firstIndex(where: { $0.id == id }) else { return }
+        candidate.featureHistory?[idx].isSuppressed = suppressed
+        recordDocumentEdit()
+        document = candidate
+        if let outcome = historyOutcome(for: document), let failedIdx = outcome.failedFeatureIndex {
+            let msg = outcome.diagnostics.indices.contains(failedIdx) ? outcome.diagnostics[failedIdx].message : "下游特征依赖的支撑面已失效。"
+            notice = "已\(suppressed ? "压缩" : "解除压缩")特征；警告：\(msg)"
+        } else {
+            notice = "已\(suppressed ? "压缩" : "解除压缩")特征。"
+        }
+    }
+
+    func deleteFeatureStep(_ id: UUID) {
+        var candidate = document
+        if candidate.featureHistory == nil {
+            candidate.featureHistory = candidate.effectiveFeatures
+        }
+        guard let idx = candidate.featureHistory?.firstIndex(where: { $0.id == id }) else { return }
+        let removed = candidate.featureHistory!.remove(at: idx)
+        // Clear matching legacy slot if present.
+        if candidate.extrusion?.sourceEntityID == removed.sketchID && !removed.isCut { candidate.extrusion = nil }
+        if candidate.revolution?.sourceEntityID == removed.sketchID && !removed.isCut { candidate.revolution = nil }
+        if candidate.cutExtrusion?.sourceEntityID == removed.sketchID && removed.isCut { candidate.cutExtrusion = nil }
+        if candidate.cutRevolution?.sourceEntityID == removed.sketchID && removed.isCut { candidate.cutRevolution = nil }
+        if removed.kind == .holeWizard { candidate.hole = candidate.featureHistory?.first(where: { $0.kind == .holeWizard })?.hole }
+        if removed.kind == .linearPattern { candidate.linearPattern = candidate.featureHistory?.first(where: { $0.kind == .linearPattern })?.linearPattern }
+        candidate.additionalFeatures?.removeAll { $0.id == id }
+        recordDocumentEdit()
+        document = candidate
+        if let outcome = historyOutcome(for: document), let failedIdx = outcome.failedFeatureIndex {
+            let msg = outcome.diagnostics.indices.contains(failedIdx) ? outcome.diagnostics[failedIdx].message : "下游特征依赖的支撑面已失效。"
+            notice = "已删除特征；警告：\(msg)"
+        } else {
+            notice = "已删除特征：\(removed.displayName)。"
+        }
+    }
+
+    func moveFeatureStep(_ id: UUID, delta: Int) {
+        let steps = document.effectiveFeatures
+        guard let sourceIndex = steps.firstIndex(where: { $0.id == id }) else { return }
+        let destIndex = sourceIndex + delta
+        switch FeatureHistoryOrdering.canReorder(steps, from: sourceIndex, to: destIndex, sketches: document.sketches) {
+        case .failure(let issue):
+            notice = issue.localizedDescription
+        case .success(let reordered):
+            var candidate = document
+            candidate.featureHistory = reordered
+            do {
+                let (validated, _) = try validateFeatureCommit(candidate)
+                recordDocumentEdit()
+                document = validated
+                notice = "已调整特征顺序。"
+            } catch {
+                notice = "无法调整顺序：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    func deleteSketch(_ id: UUID) {
+        guard let sketch = document.sketches.first(where: { $0.id == id }) else { return }
+        let sketchEntityIDs = Set(sketch.entities.map(\.id))
+        let usedByFeature = document.effectiveFeatures.contains { step in
+            guard let sourceID = step.sketchID else { return false }
+            return sketchEntityIDs.contains(sourceID)
+        }
+        guard !usedByFeature else {
+            notice = "该草图已被建模特征引用，请先删除对应特征后再删除草图。"
+            return
+        }
+        recordDocumentEdit()
+        if document.activeSketchID == id || (document.sketchPlane != nil && document.activeSketchID == nil && document.sketches.last?.id == id) {
+            document.sketchPlane = nil
+            document.sketchSupport = nil
+            document.sketchSupportRef = nil
+            document.entities = []
+            document.sketchLinks = nil
+            document.sketchDimensions = nil
+            document.activeSketchID = nil
+            if isEditingSketch { finishSketch() }
+        } else {
+            document.storedSketches?.removeAll { $0.id == id }
+        }
+        document.sketchVisibility?.removeValue(forKey: id.uuidString)
+        if selectedNormalSketchID == id { selectedNormalSketchID = nil }
+        notice = "已删除草图。"
+    }
+
+    func setImportedBodyVisible(_ id: UUID, _ visible: Bool) {
+        guard var bodies = document.importedBodies,
+              let idx = bodies.firstIndex(where: { $0.id == id }) else { return }
+        recordDocumentEdit()
+        bodies[idx].visible = visible
+        document.importedBodies = bodies
+        notice = visible ? "已显示导入实体：\(bodies[idx].name)" : "已隐藏导入实体：\(bodies[idx].name)"
+    }
+
+    func deleteImportedBody(_ id: UUID) {
+        guard var bodies = document.importedBodies,
+              let idx = bodies.firstIndex(where: { $0.id == id }) else { return }
+        let name = bodies[idx].name
+        recordDocumentEdit()
+        bodies.remove(at: idx)
+        document.importedBodies = bodies.isEmpty ? nil : bodies
+        notice = "已删除导入实体：\(name)"
+    }
+
+    func importModel() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = CADExchangeService.importableContentTypes
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        importModel(from: url)
+    }
+
+    func importModel(from url: URL) {
+        do {
+            let body = try CADExchangeService.importFile(at: url)
+            recordDocumentEdit()
+            var bodies = document.importedBodies ?? []
+            bodies.append(body)
+            document.importedBodies = bodies
+            selectedTreeItem = body.name
+            camera.fit(meshes: allVisibleMeshes, in: viewportSize)
+            if !body.warnings.isEmpty {
+                let warningText = body.warnings.joined(separator: "\n")
+                notice = "已导入 \(body.name)（\(body.sourceFormat.rawValue)），包含注意事项。"
+                exchangeAlertTitle = "导入提示（\(body.sourceFormat.rawValue)）"
+                exchangeAlertMessage = warningText
+                isShowingExchangeAlert = true
+            } else {
+                notice = "已导入：\(body.name)（\(body.sourceFormat.rawValue)）"
+            }
+        } catch {
+            notice = "导入失败：\(error.localizedDescription)"
+            exchangeAlertTitle = "导入失败"
+            exchangeAlertMessage = error.localizedDescription
+            isShowingExchangeAlert = true
+        }
+    }
+
+    func exportModel(_ format: CADExportFormat) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = CADExchangeService.contentTypes(for: format)
+        panel.nameFieldStringValue = format.suggestedFilename(baseName: document.name)
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        exportModel(format, to: url)
+    }
+
+    func exportModel(_ format: CADExportFormat, to url: URL) {
+        do {
+            try CADExchangeService.exportDocument(document, format: format, to: url)
+            notice = "已导出（\(format.menuTitle)）：\(url.lastPathComponent)"
+        } catch {
+            notice = "导出失败：\(error.localizedDescription)"
+            exchangeAlertTitle = "导出失败"
+            exchangeAlertMessage = error.localizedDescription
+            isShowingExchangeAlert = true
         }
     }
 
@@ -2381,7 +3243,12 @@ private final class WorkspaceModel {
 
     func startExtrusion(editingExisting: Bool = false) {
         if !editingExisting && !isEditingSketch && selectedNormalSketchID == nil { beginProfileSelection(0); return }
-        if editingExisting, let id=document.extrusion?.sourceEntityID, let sketch=document.sketch(containing:id) { document.activateSketch(sketch.id) }
+        if editingExisting, document.featureHistory != nil,
+           let step = document.featureHistory?.first(where: { $0.kind == .bossExtrude }) {
+            editFeatureStep(step.id)
+            return
+        }
+        if editingExisting, let id = document.extrusion?.sourceEntityID, let sketch = document.sketch(containing: id) { document.activateSketch(sketch.id) }
         let source: SketchEntity
         if editingExisting {
             guard let feature = document.extrusion,
@@ -2394,13 +3261,12 @@ private final class WorkspaceModel {
         prepareFeatureSession()
         extrusionSourceID = source.id
         extrusionDepth = document.extrusion?.depth ?? 1.0
-        extrusionParameters=document.extrusion?.parameters ?? ExtrusionParameters()
+        extrusionParameters = document.extrusion?.parameters ?? ExtrusionParameters()
         var preview = document
-        preview.setProfileFeature(extrusion:ExtrusionFeature(sourceEntityID: source.id, depth: extrusionDepth, parameters:extrusionParameters),isCut:false)
+        let previewStep = FeatureStep(id: featurePreviewStepID, kind: .bossExtrude, extrusion: ExtrusionFeature(sourceEntityID: source.id, depth: extrusionDepth, parameters: extrusionParameters))
+        applyPreviewStep(previewStep, to: &preview)
         do {
-            guard try GeometryService.shared.buildExtrusion(document: preview) != nil else {
-                throw GeometryServiceError.invalidProfile
-            }
+            _ = try validateFeatureCommit(preview)
         } catch {
             notice = "无法创建拉伸：\(error.localizedDescription)"
             extrusionSourceID = nil
@@ -2416,7 +3282,12 @@ private final class WorkspaceModel {
 
     func startRevolution(editingExisting: Bool = false) {
         if !editingExisting && !isEditingSketch && selectedNormalSketchID == nil { beginProfileSelection(1); return }
-        if editingExisting, let id=document.revolution?.sourceEntityID, let sketch=document.sketch(containing:id) { document.activateSketch(sketch.id) }
+        if editingExisting, document.featureHistory != nil,
+           let step = document.featureHistory?.first(where: { $0.kind == .bossRevolve }) {
+            editFeatureStep(step.id)
+            return
+        }
+        if editingExisting, let id = document.revolution?.sourceEntityID, let sketch = document.sketch(containing: id) { document.activateSketch(sketch.id) }
         let source: SketchEntity
         if editingExisting {
             guard let feature = document.revolution,
@@ -2429,7 +3300,7 @@ private final class WorkspaceModel {
             revolutionAxis = defaultRevolutionAxis(for: source)
         }
         prepareFeatureSession()
-        revolutionParameters=document.revolution?.parameters ?? RevolutionParameters()
+        revolutionParameters = document.revolution?.parameters ?? RevolutionParameters()
         revolutionSourceID = source.id
         isChoosingPlane = false
         isEditingSketch = false
@@ -2443,25 +3314,26 @@ private final class WorkspaceModel {
 
     func finishRevolution() {
         guard isEditingRevolution, let revolutionSourceID else { return }
-        let feature = RevolutionFeature(sourceEntityID: revolutionSourceID, axis: revolutionAxis, parameters:revolutionParameters)
+        let feature = RevolutionFeature(sourceEntityID: revolutionSourceID, axis: revolutionAxis, parameters: revolutionParameters)
+        let step = FeatureStep(id: editingFeatureStepID ?? featurePreviewStepID, kind: .bossRevolve, revolution: feature)
         var candidate = document
-        candidate.setProfileFeature(revolution:feature,isCut:false)
+        applyPreviewStep(step, to: &candidate)
+        let validated: CADDocument
         do {
-            guard try GeometryService.shared.buildExtrusion(document: candidate) != nil else {
-                throw GeometryServiceError.invalidProfile
-            }
+            validated = try validateFeatureCommit(candidate).0
         } catch {
             notice = "旋转凸台未应用：\(error.localizedDescription)"
             return
         }
-        if document != candidate {
+        if document != validated {
             undoStack.append(document)
             redoStack.removeAll()
-            document = candidate
+            document = validated
         }
         isEditingRevolution = false
         self.revolutionSourceID = nil
-        selectedNormalSketchID=nil; selectedEntityID=nil
+        editingFeatureStepID = nil
+        selectedNormalSketchID = nil; selectedEntityID = nil
         managerTab = .featureTree
         commandTab = .features
         selectedTreeItem = "旋转凸台1"
@@ -2469,8 +3341,13 @@ private final class WorkspaceModel {
 
     func startCutExtrusion(editingExisting: Bool = false) {
         if !editingExisting && !isEditingSketch && selectedNormalSketchID == nil { beginProfileSelection(2); return }
-        if editingExisting, let id=document.cutExtrusion?.sourceEntityID, let sketch=document.sketch(containing:id) { document.activateSketch(sketch.id) }
-        guard document.extrusion != nil || document.revolution != nil else { notice="请先创建实体。"; return }
+        if editingExisting, document.featureHistory != nil,
+           let step = document.featureHistory?.first(where: { $0.kind == .cutExtrude }) {
+            editFeatureStep(step.id)
+            return
+        }
+        if editingExisting, let id = document.cutExtrusion?.sourceEntityID, let sketch = document.sketch(containing: id) { document.activateSketch(sketch.id) }
+        guard hasSolidBody else { notice = "请先创建实体。"; return }
         let source: SketchEntity
         if editingExisting {
             guard let feature = document.cutExtrusion,
@@ -2483,8 +3360,8 @@ private final class WorkspaceModel {
             cutExtrusionDepth = min(document.extrusion?.depth ?? 1.0, 1.0)
         }
         prepareFeatureSession()
-        cutExtrusionParameters=document.cutExtrusion?.parameters ?? ExtrusionParameters(reversed:true,fromBaseEnd:activeSketchMatchesBase && document.sketchSupport == nil)
-        if document.cutExtrusion == nil && document.sketchSupport != nil { cutExtrusionParameters.reversed=true }
+        cutExtrusionParameters = document.cutExtrusion?.parameters ?? ExtrusionParameters(reversed: true, fromBaseEnd: activeSketchMatchesBase && document.sketchSupport == nil)
+        if document.cutExtrusion == nil && document.sketchSupport != nil { cutExtrusionParameters.reversed = true }
         cutExtrusionSourceID = source.id
         isEditingExtrusion = false
         isEditingRevolution = false
@@ -2499,8 +3376,13 @@ private final class WorkspaceModel {
 
     func startCutRevolution(editingExisting: Bool = false) {
         if !editingExisting && !isEditingSketch && selectedNormalSketchID == nil { beginProfileSelection(3); return }
-        if editingExisting, let id=document.cutRevolution?.sourceEntityID, let sketch=document.sketch(containing:id) { document.activateSketch(sketch.id) }
-        guard document.extrusion != nil || document.revolution != nil else { notice="请先创建实体。"; return }
+        if editingExisting, document.featureHistory != nil,
+           let step = document.featureHistory?.first(where: { $0.kind == .cutRevolve }) {
+            editFeatureStep(step.id)
+            return
+        }
+        if editingExisting, let id = document.cutRevolution?.sourceEntityID, let sketch = document.sketch(containing: id) { document.activateSketch(sketch.id) }
+        guard hasSolidBody else { notice = "请先创建实体。"; return }
         let source: SketchEntity
         if editingExisting {
             guard let feature = document.cutRevolution,
@@ -2513,7 +3395,7 @@ private final class WorkspaceModel {
             cutRevolutionAxis = defaultRevolutionAxis(for: source)
         }
         prepareFeatureSession()
-        cutRevolutionParameters=document.cutRevolution?.parameters ?? RevolutionParameters()
+        cutRevolutionParameters = document.cutRevolution?.parameters ?? RevolutionParameters()
         cutRevolutionSourceID = source.id
         isEditingExtrusion = false
         isEditingRevolution = false
@@ -2527,9 +3409,14 @@ private final class WorkspaceModel {
     }
 
     func startLinearPattern(editingExisting: Bool = false) {
-        guard document.extrusion != nil || document.revolution != nil else { notice="请先创建实体。"; return }
+        guard hasSolidBody else { notice = "请先创建实体。"; return }
+        if editingExisting, document.featureHistory != nil,
+           let step = document.featureHistory?.last(where: { $0.kind == .linearPattern }) {
+            editFeatureStep(step.id)
+            return
+        }
         prepareFeatureSession()
-        patternParameters=document.linearPattern?.parameters ?? LinearPatternParameters()
+        patternParameters = document.linearPattern?.parameters ?? LinearPatternParameters()
         if editingExisting {
             guard let pattern = document.linearPattern else { return }
             patternInstanceCount = pattern.instanceCount
@@ -2542,11 +3429,10 @@ private final class WorkspaceModel {
             patternAxis = .x
         }
         var preview = document
-        preview.linearPattern = LinearPatternFeature(instanceCount: patternInstanceCount, spacing: patternSpacing, axis: patternAxis, parameters:patternParameters)
+        let step = FeatureStep(id: featurePreviewStepID, kind: .linearPattern, linearPattern: LinearPatternFeature(instanceCount: patternInstanceCount, spacing: patternSpacing, axis: patternAxis, parameters: patternParameters))
+        applyPreviewStep(step, to: &preview)
         do {
-            guard try GeometryService.shared.buildExtrusion(document: preview) != nil else {
-                throw GeometryServiceError.invalidProfile
-            }
+            _ = try validateFeatureCommit(preview)
         } catch {
             notice = "无法创建线性阵列：\(error.localizedDescription)"
             return
@@ -2565,25 +3451,26 @@ private final class WorkspaceModel {
 
     func finishExtrusion() {
         guard isEditingExtrusion, let extrusionSourceID else { return }
-        let feature = ExtrusionFeature(sourceEntityID: extrusionSourceID, depth: extrusionDepth, parameters:extrusionParameters)
+        let feature = ExtrusionFeature(sourceEntityID: extrusionSourceID, depth: extrusionDepth, parameters: extrusionParameters)
+        let step = FeatureStep(id: editingFeatureStepID ?? featurePreviewStepID, kind: .bossExtrude, extrusion: feature)
         var candidate = document
-        candidate.setProfileFeature(extrusion:feature,isCut:false)
+        applyPreviewStep(step, to: &candidate)
+        let validated: CADDocument
         do {
-            guard try GeometryService.shared.buildExtrusion(document: candidate) != nil else {
-                throw GeometryServiceError.invalidProfile
-            }
+            validated = try validateFeatureCommit(candidate).0
         } catch {
             notice = "拉伸未应用：\(error.localizedDescription)"
             return
         }
-        if document != candidate {
+        if document != validated {
             undoStack.append(document)
             redoStack.removeAll()
-            document = candidate
+            document = validated
         }
         isEditingExtrusion = false
         self.extrusionSourceID = nil
-        selectedNormalSketchID=nil; selectedEntityID=nil
+        editingFeatureStepID = nil
+        selectedNormalSketchID = nil; selectedEntityID = nil
         managerTab = .featureTree
         commandTab = .features
         selectedTreeItem = "凸台-拉伸1"
@@ -2591,25 +3478,26 @@ private final class WorkspaceModel {
 
     func finishCutExtrusion() {
         guard isEditingCutExtrusion, let cutExtrusionSourceID else { return }
-        let feature = ExtrusionFeature(sourceEntityID: cutExtrusionSourceID, depth: cutExtrusionDepth, parameters:cutExtrusionParameters)
+        let feature = ExtrusionFeature(sourceEntityID: cutExtrusionSourceID, depth: cutExtrusionDepth, parameters: cutExtrusionParameters)
+        let step = FeatureStep(id: editingFeatureStepID ?? featurePreviewStepID, kind: .cutExtrude, extrusion: feature)
         var candidate = document
-        candidate.setProfileFeature(extrusion:feature,isCut:true)
+        applyPreviewStep(step, to: &candidate)
+        let validated: CADDocument
         do {
-            guard try GeometryService.shared.buildExtrusion(document: candidate) != nil else {
-                throw GeometryServiceError.invalidProfile
-            }
+            validated = try validateFeatureCommit(candidate).0
         } catch {
             notice = "拉伸切除未应用：\(error.localizedDescription)"
             return
         }
-        if document != candidate {
+        if document != validated {
             undoStack.append(document)
             redoStack.removeAll()
-            document = candidate
+            document = validated
         }
         isEditingCutExtrusion = false
         self.cutExtrusionSourceID = nil
-        selectedNormalSketchID=nil; selectedEntityID=nil
+        editingFeatureStepID = nil
+        selectedNormalSketchID = nil; selectedEntityID = nil
         managerTab = .featureTree
         commandTab = .features
         selectedTreeItem = "拉伸切除1"
@@ -2617,25 +3505,26 @@ private final class WorkspaceModel {
 
     func finishCutRevolution() {
         guard isEditingCutRevolution, let cutRevolutionSourceID else { return }
-        let feature = CutRevolutionFeature(sourceEntityID: cutRevolutionSourceID, axis: cutRevolutionAxis, parameters:cutRevolutionParameters)
+        let feature = CutRevolutionFeature(sourceEntityID: cutRevolutionSourceID, axis: cutRevolutionAxis, parameters: cutRevolutionParameters)
+        let step = FeatureStep(id: editingFeatureStepID ?? featurePreviewStepID, kind: .cutRevolve, revolution: RevolutionFeature(sourceEntityID: feature.sourceEntityID, axis: feature.axis, parameters: feature.parameters))
         var candidate = document
-        candidate.setProfileFeature(revolution:RevolutionFeature(sourceEntityID:feature.sourceEntityID,axis:feature.axis,parameters:feature.parameters),isCut:true)
+        applyPreviewStep(step, to: &candidate)
+        let validated: CADDocument
         do {
-            guard try GeometryService.shared.buildExtrusion(document: candidate) != nil else {
-                throw GeometryServiceError.invalidProfile
-            }
+            validated = try validateFeatureCommit(candidate).0
         } catch {
             notice = "旋转切除未应用：\(error.localizedDescription)"
             return
         }
-        if document != candidate {
+        if document != validated {
             undoStack.append(document)
             redoStack.removeAll()
-            document = candidate
+            document = validated
         }
         isEditingCutRevolution = false
         self.cutRevolutionSourceID = nil
-        selectedNormalSketchID=nil; selectedEntityID=nil
+        editingFeatureStepID = nil
+        selectedNormalSketchID = nil; selectedEntityID = nil
         managerTab = .featureTree
         commandTab = .features
         selectedTreeItem = "旋转切除1"
@@ -2647,51 +3536,54 @@ private final class WorkspaceModel {
             notice = "阵列间距必须是大于 0 的有限数值，实例数量需在 2 到 50 之间。"
             return
         }
-        let feature = LinearPatternFeature(instanceCount: patternInstanceCount, spacing: patternSpacing, axis: patternAxis, parameters:patternParameters)
+        let feature = LinearPatternFeature(instanceCount: patternInstanceCount, spacing: patternSpacing, axis: patternAxis, parameters: patternParameters)
+        let step = FeatureStep(id: editingFeatureStepID ?? featurePreviewStepID, kind: .linearPattern, linearPattern: feature)
         var candidate = document
-        candidate.linearPattern = feature
+        applyPreviewStep(step, to: &candidate)
+        let validated: CADDocument
         do {
-            guard try GeometryService.shared.buildExtrusion(document: candidate) != nil else {
-                throw GeometryServiceError.invalidProfile
-            }
+            validated = try validateFeatureCommit(candidate).0
         } catch {
             notice = "线性阵列未应用：\(error.localizedDescription)"
             return
         }
-        if document.linearPattern != feature {
+        if document != validated {
             undoStack.append(document)
             redoStack.removeAll()
-            document.linearPattern = feature
+            document = validated
         }
         isEditingLinearPattern = false
+        editingFeatureStepID = nil
         managerTab = .featureTree
         commandTab = .features
         selectedTreeItem = "线性阵列1"
     }
 
     func finishSketch() {
-        pendingSketchBeforeCreation=nil
-        sketchCornerMode=nil
-        cornerFirstEntityID=nil
+        pendingSketchBeforeCreation = nil
+        sketchCornerMode = nil
+        cornerFirstEntityID = nil
+        cornerFirstClickPoint = nil
         isCreatingHole = false
         isEditingDimension = false
         isManagingRelations = false
         isChoosingPlane = false
         isEditingSketch = false
         sketchTool = .select
-        selectedNormalSketchID=nil
+        selectedNormalSketchID = nil
         clearWorkspaceSelection()
-        dimensionSelections.removeAll(); dimensionDraft=nil; dimensionEditorActive=false
+        dimensionSelections.removeAll(); dimensionDraft = nil; dimensionEditorActive = false
         managerTab = .featureTree
         commandTab = .features
         camera.reset()
     }
 
     func newDocument() {
-        isEditingHoleWizard=false; holeDraft=nil
-        pendingSketchBeforeCreation=nil
+        isEditingHoleWizard = false; holeDraft = nil
+        editingFeatureStepID = nil
+        pendingSketchBeforeCreation = nil
         document = CADDocument()
-        selectedNormalSketchID=nil; selectedSolidFace=nil; selectedSolidFaceID=nil
+        selectedNormalSketchID = nil; selectedSolidFace = nil; selectedSolidFaceID = nil; selectedSolidSupportRef = nil
         documentURL = nil
         isCreatingHole = false
         undoStack.removeAll()
@@ -2732,7 +3624,7 @@ private final class WorkspaceModel {
 
     private func writeDocument(to url: URL) {
         do {
-            document.formatVersion = 5
+            document.formatVersion = 6
             document.name = url.deletingPathExtension().deletingPathExtension().lastPathComponent
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -2749,34 +3641,30 @@ private final class WorkspaceModel {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let loaded = try JSONDecoder().decode(CADDocument.self, from: Data(contentsOf: url))
-            guard (1...5).contains(loaded.formatVersion) else { throw DocumentError.unsupportedVersion }
+            guard (1...6).contains(loaded.formatVersion) else { throw DocumentError.unsupportedVersion }
             for sketch in loaded.sketches {
-            guard let solved = SketchRelationSolver.solve(
-                original:sketch.entities,
-                proposed:sketch.entities,
-                links:sketch.links ?? [],
-                dimensions:sketch.dimensions ?? [],
-                drivingID:nil
-            ),
-                  zip(solved,sketch.entities).allSatisfy({ hypot($0.start.x-$1.start.x,$0.start.y-$1.start.y) < 1e-8 && hypot($0.end.x-$1.end.x,$0.end.y-$1.end.y) < 1e-8 && ($0.tool != .arc || abs($0.arcSweep-$1.arcSweep) < 1e-8) }) else {
-                throw GeometryServiceError.invalidProfile
-            }
-            }
-            guard (loaded.cutExtrusion == nil && loaded.cutRevolution == nil) || loaded.extrusion != nil else {
-                throw GeometryServiceError.invalidProfile
-            }
-            guard !(loaded.cutExtrusion != nil && loaded.cutRevolution != nil) else { throw GeometryServiceError.invalidProfile }
-            guard loaded.linearPattern == nil || (loaded.extrusion != nil && loaded.cutExtrusion == nil && loaded.cutRevolution == nil) else {
-                throw GeometryServiceError.invalidProfile
-            }
-            guard !(loaded.extrusion != nil && loaded.revolution != nil) else { throw GeometryServiceError.invalidProfile }
-            if loaded.extrusion != nil || loaded.revolution != nil {
-                guard try GeometryService.shared.buildExtrusion(document: loaded) != nil else {
+                guard let solved = SketchRelationSolver.solve(
+                    original: sketch.entities,
+                    proposed: sketch.entities,
+                    links: sketch.links ?? [],
+                    dimensions: sketch.dimensions ?? [],
+                    drivingID: nil
+                ),
+                      zip(solved, sketch.entities).allSatisfy({ hypot($0.start.x - $1.start.x, $0.start.y - $1.start.y) < 1e-8 && hypot($0.end.x - $1.end.x, $0.end.y - $1.end.y) < 1e-8 && ($0.tool != .arc || abs($0.arcSweep - $1.arcSweep) < 1e-8) }) else {
                     throw GeometryServiceError.invalidProfile
                 }
             }
-            pendingSketchBeforeCreation=nil
-            isEditingHoleWizard=false; holeDraft=nil
+            var hasBrokenRefOrDiagnostic = false
+            if !loaded.effectiveFeatures.isEmpty || (loaded.importedBodies ?? []).contains(where: { $0.visible && $0.brepData != nil }) {
+                if let outcome = try? GeometryService.shared.evaluateHistory(for: loaded) {
+                    if outcome.failedFeatureIndex != nil || outcome.supportStatuses.values.contains(where: { !$0.isResolved }) {
+                        hasBrokenRefOrDiagnostic = true
+                    }
+                }
+            }
+            pendingSketchBeforeCreation = nil
+            editingFeatureStepID = nil
+            isEditingHoleWizard = false; holeDraft = nil
             document = loaded
             documentURL = url
             undoStack.removeAll()
@@ -2799,11 +3687,17 @@ private final class WorkspaceModel {
             highlightedPlane = nil
             commandTab = .features
             managerTab = .featureTree
-            selectedTreeItem = loaded.cutExtrusion != nil ? "拉伸切除1" : (loaded.cutRevolution != nil ? "旋转切除1" : (loaded.extrusion != nil ? "凸台-拉伸1" : (loaded.revolution != nil ? "旋转凸台1" : (loaded.entities.isEmpty ? "原点" : "草图"))))
-            if loaded.hole != nil { selectedTreeItem="孔向导1" }
-            if loaded.linearPattern != nil { selectedTreeItem = "线性阵列1" }
-            camera.reset()
-            notice = "已打开：\(url.lastPathComponent)"
+            if let lastStep = loaded.effectiveFeatures.last {
+                selectedTreeItem = lastStep.displayName
+            } else if let firstImport = loaded.importedBodies?.first {
+                selectedTreeItem = firstImport.name
+            } else {
+                selectedTreeItem = loaded.entities.isEmpty ? "原点" : "草图"
+            }
+            camera.fit(meshes: allVisibleMeshes, in: viewportSize)
+            notice = hasBrokenRefOrDiagnostic
+                ? "已打开（存在失效支撑面或特征错误，请检查特征树）：\(url.lastPathComponent)"
+                : "已打开：\(url.lastPathComponent)"
         } catch { notice = "打开失败：\(error.localizedDescription)" }
     }
 
@@ -2820,16 +3714,18 @@ private final class WorkspaceModel {
     }
 
     func cancelCurrentTool() {
-        isEditingHoleWizard=false; holeDraft=nil
-        isPickingRevolutionAxis=false
-        if let previous=pendingSketchBeforeCreation {
-            document=previous
+        isEditingHoleWizard = false; holeDraft = nil
+        editingFeatureStepID = nil
+        isPickingRevolutionAxis = false
+        if let previous = pendingSketchBeforeCreation {
+            document = previous
             if undoStack.count > pendingSketchUndoCount { undoStack.removeSubrange(pendingSketchUndoCount...) }
             redoStack.removeAll()
-            pendingSketchBeforeCreation=nil
+            pendingSketchBeforeCreation = nil
         }
-        sketchCornerMode=nil
-        cornerFirstEntityID=nil
+        sketchCornerMode = nil
+        cornerFirstEntityID = nil
+        cornerFirstClickPoint = nil
         isCreatingHole = false
         isEditingDimension = false
         isManagingRelations = false
@@ -2888,6 +3784,8 @@ struct ContentView: View {
         .focusedSceneValue(\.openSolidMenuActions, CADMenuActions(
             newDocument: { model.newDocument() },
             openDocument: { model.openDocument() },
+            importModel: { model.importModel() },
+            exportModel: { model.exportModel($0) },
             saveDocument: { model.saveDocument() },
             saveDocumentAs: { model.saveDocumentAs() },
             undo: { model.undo() },
@@ -2901,7 +3799,7 @@ struct ContentView: View {
             cutExtrude: { model.startCutExtrusion() },
             cutRevolve: { model.startCutRevolution() },
             linearPattern: { model.startLinearPattern() },
-            zoomToFit: { model.camera.fit(mesh: model.extrusionMesh, in: CGSize(width: 960, height: 720)) },
+            zoomToFit: { model.camera.fit(meshes: model.allVisibleMeshes, in: model.viewportSize) },
             resetView: { model.camera.reset() },
             toggleMotionStudy: { model.isMotionStudy.toggle() },
             toggleOrigin: { model.showOrigin.toggle() },
@@ -2918,6 +3816,11 @@ struct ContentView: View {
             canLinearPattern: model.canLinearPattern,
             isMotionStudyOpen: model.isMotionStudy
         ))
+        .alert(model.exchangeAlertTitle, isPresented: $model.isShowingExchangeAlert) {
+            Button("确定", role: .cancel) {}
+        } message: {
+            Text(model.exchangeAlertMessage)
+        }
     }
 }
 
@@ -3069,10 +3972,18 @@ private struct CommandRibbon: View {
                             }
                             RibbonGroup(title: "修改") {
                                 RibbonTool("圆角", icon: "point.3.connected.trianglepath.dotted", prominent: model.sketchCornerMode == "圆角", disabled: !model.isEditingSketch) {
-                                    model.cornerFirstEntityID=nil; model.sketchCornerMode="圆角"; model.sketchTool = .select; model.notice="单击实线拐点或依次选择两条邻边创建圆角（尺寸 \(model.sketchCornerSize)）。"
+                                    model.cornerFirstEntityID = nil
+                                    model.cornerFirstClickPoint = nil
+                                    model.sketchCornerMode = "圆角"
+                                    model.sketchTool = .select
+                                    model.notice = "单击实线拐点或依次选择两条邻边创建圆角（尺寸 \(model.sketchCornerSize)）。"
                                 }
                                 RibbonTool("倒角", icon: "cube.transparent", prominent: model.sketchCornerMode == "倒角", disabled: !model.isEditingSketch) {
-                                    model.cornerFirstEntityID=nil; model.sketchCornerMode="倒角"; model.sketchTool = .select; model.notice="单击实线拐点或依次选择两条邻边创建等距倒角（尺寸 \(model.sketchCornerSize)）。"
+                                    model.cornerFirstEntityID = nil
+                                    model.cornerFirstClickPoint = nil
+                                    model.sketchCornerMode = "倒角"
+                                    model.sketchTool = .select
+                                    model.notice = "单击实线拐点或依次选择两条邻边创建等距倒角（尺寸 \(model.sketchCornerSize)）。"
                                 }
                                 RibbonTool("修剪", icon: "scissors", disabled: !model.canTrimSelectedSketchEntity, disabledReason: "选择一条与其他直线或矩形边相交的直线") {
                                     model.trimSelectedSketchEntity()
@@ -3103,6 +4014,32 @@ private struct CommandRibbon: View {
                             RibbonGroup(title: "检查") {
                                 RibbonTool("几何分析", icon: "view.3d", disabled: true)
                                 RibbonTool("拔模分析", icon: "triangle", disabled: true)
+                            }
+                        case .dataMigration:
+                            RibbonGroup(title: "导入") {
+                                RibbonTool("导入模型", icon: "square.and.arrow.down.on.square", prominent: true) {
+                                    model.importModel()
+                                }
+                            }
+                            RibbonGroup(title: "导出标准格式") {
+                                RibbonTool("导出 STEP", icon: "square.and.arrow.up") {
+                                    model.exportModel(.step)
+                                }
+                                RibbonTool("导出 IGES", icon: "square.and.arrow.up") {
+                                    model.exportModel(.iges)
+                                }
+                                RibbonTool("导出 STL", icon: "cube") {
+                                    model.exportModel(.stlBinary)
+                                }
+                                RibbonTool("STL ASCII", icon: "doc.text") {
+                                    model.exportModel(.stlASCII)
+                                }
+                                RibbonTool("导出 OBJ", icon: "cube.transparent") {
+                                    model.exportModel(.obj)
+                                }
+                                RibbonTool("导出 3MF", icon: "shippingbox") {
+                                    model.exportModel(.threeMF)
+                                }
                             }
                         default:
                             RibbonGroup(title: model.commandTab.rawValue) {
@@ -3394,11 +4331,39 @@ private struct FeatureTree: View {
 
     private var visibleRows: [TreeRow] {
         var rows = treeRows
+        let evaluation = model.historyOutcome(for: model.document)
+        for body in model.document.importedBodies ?? [] {
+            rows.append(TreeRow(
+                title: "\(body.name) [\(body.sourceFormat.rawValue)]",
+                symbol: body.brepData != nil ? "cube.fill" : "skew",
+                importedBodyID: body.id,
+                isHidden: !body.visible,
+                warningMessage: body.warnings.isEmpty ? nil : body.warnings.joined(separator: "\n")
+            ))
+        }
         for sketch in model.document.storedSketches ?? [] {
-            rows.append(TreeRow(title:"草图 · \(sketch.support != nil ? "实体平面" : sketch.plane.rawValue) (\(sketch.entities.count) 个实体) · \(sketch.id.uuidString.prefix(4))",symbol:"pencil.and.outline",sketchID:sketch.id))
+            let status = evaluation?.supportStatuses[sketch.id]
+            let errMsg = (status?.isResolved == false) ? status?.errorMessage : nil
+            rows.append(TreeRow(
+                title: "草图 · \(sketch.support != nil ? "实体平面" : sketch.plane.rawValue) (\(sketch.entities.count) 个实体) · \(sketch.id.uuidString.prefix(4))",
+                symbol: "pencil.and.outline",
+                sketchID: sketch.id,
+                isHidden: !model.document.isSketchVisible(sketch.id),
+                errorMessage: errMsg
+            ))
         }
         if model.document.sketchPlane != nil {
-            rows.append(TreeRow(title: "草图 (\(model.document.entities.count) 个实体)", symbol: "pencil.and.outline", isSketchRoot: true))
+            let activeID = model.document.activeSketchID ?? UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+            let status = evaluation?.supportStatuses[activeID]
+            let errMsg = (status?.isResolved == false) ? status?.errorMessage : nil
+            rows.append(TreeRow(
+                title: "草图 (\(model.document.entities.count) 个实体)",
+                symbol: "pencil.and.outline",
+                isSketchRoot: true,
+                sketchID: activeID,
+                isHidden: !model.document.isSketchVisible(activeID),
+                errorMessage: errMsg
+            ))
             var ordinals: [String: Int] = [:]
             for entity in model.document.entities {
                 let ordinal = (ordinals[entity.tool.rawValue] ?? 0) + 1
@@ -3410,24 +4375,32 @@ private struct FeatureTree: View {
                 ))
             }
         }
-        if model.document.extrusion != nil {
-            rows.append(TreeRow(title: "凸台-拉伸1", symbol: "square.3.layers.3d"))
-        }
-        if model.document.revolution != nil {
-            rows.append(TreeRow(title: "旋转凸台1", symbol: "arrow.triangle.2.circlepath"))
-        }
-        if model.document.cutExtrusion != nil {
-            rows.append(TreeRow(title: "拉伸切除1", symbol: "square.dashed"))
-        }
-        if model.document.cutRevolution != nil {
-            rows.append(TreeRow(title: "旋转切除1", symbol: "rotate.3d"))
-        }
-        if model.document.hole != nil { rows.append(TreeRow(title:"孔向导1",symbol:"circle.dashed.inset.filled")) }
-        if model.document.linearPattern != nil {
-            rows.append(TreeRow(title: "线性阵列1", symbol: "square.grid.3x3"))
-        }
-        for (index,step) in (model.document.additionalFeatures ?? []).enumerated() {
-            rows.append(TreeRow(title:"追加\(step.isCut ? "切除" : "凸台")\(index+1) · \(step.extrusion != nil ? "拉伸" : "旋转")",symbol:step.isCut ? "square.dashed" : "square.3.layers.3d",featureStepID:step.id))
+        var kindCounts: [FeatureStep.Kind: Int] = [:]
+        for step in model.document.effectiveFeatures {
+            let ordinal = (kindCounts[step.kind] ?? 0) + 1
+            kindCounts[step.kind] = ordinal
+            let symbol: String = {
+                switch step.kind {
+                case .bossExtrude: return "square.3.layers.3d"
+                case .bossRevolve: return "arrow.triangle.2.circlepath"
+                case .cutExtrude: return "square.dashed"
+                case .cutRevolve: return "rotate.3d"
+                case .holeWizard: return "circle.dashed.inset.filled"
+                case .linearPattern: return "square.grid.3x3"
+                }
+            }()
+            let diag = evaluation?.diagnostics.first(where: { $0.featureID == step.id })
+            let errMsg = (diag != nil && diag!.statusCode != 0 && diag!.statusCode != 1)
+                ? (diag!.message.isEmpty ? "特征重建失败" : diag!.message)
+                : nil
+            let baseTitle = step.name ?? "\(step.kind.localizedTitle)\(ordinal)"
+            rows.append(TreeRow(
+                title: step.isSuppressed ? "\(baseTitle) [已压缩]" : baseTitle,
+                symbol: symbol,
+                featureStepID: step.id,
+                isSuppressed: step.isSuppressed,
+                errorMessage: errMsg
+            ))
         }
         return rows.filter { filter.isEmpty || $0.title.localizedCaseInsensitiveContains(filter) }
     }
@@ -3460,41 +4433,55 @@ private struct FeatureTree: View {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 5) {
                         Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
-                        Image(systemName: "shippingbox.fill").font(.system(size: 13)).foregroundStyle(Color.orange)
-                        Text("零件1 (默认) <默认>_显示状态")
+                        Image(systemName: "shippingbox.fill").font(.system(size: 13)).foregroundStyle(model.document.bodyVisible == false ? Color.gray : Color.orange)
+                        Text("零件1 (默认) <默认>_显示状态\(model.document.bodyVisible == false ? " [隐藏]" : "")")
                             .font(.system(size: 10.5, weight: .medium)).lineLimit(1)
                     }
                     .padding(.horizontal, 7).frame(height: 25)
                     .background(model.selectedTreeItem == "零件1" ? CADTheme.accent.opacity(0.16) : .clear)
                     .contentShape(Rectangle())
                     .onTapGesture { model.selectedTreeItem = "零件1" }
+                    .contextMenu {
+                        Button(model.document.bodyVisible == false ? "显示实体" : "隐藏实体") {
+                            model.setBodyVisible(model.document.bodyVisible == false)
+                        }
+                    }
 
                     ForEach(visibleRows) { row in
                         Button {
                             model.selectedTreeItem = row.title
                             if let plane = ReferencePlane(rawValue: row.title) { model.selectReferencePlaneFromTree(plane) }
-                            if let stepID=row.featureStepID { model.editProfileStep(stepID) }
-                            if let sketchID=row.sketchID { model.activateSketch(sketchID) }
-                            if row.isSketchRoot, let id=model.document.sketches.last?.id { model.selectNormalSketch(id) }
-                            if let entityID = row.entityID, let sketch=model.document.sketch(containing:entityID) { model.selectNormalSketch(sketch.id,entityID:entityID) }
-                            if row.title == "凸台-拉伸1" { model.startExtrusion(editingExisting: true) }
-                            if row.title == "旋转凸台1" { model.startRevolution(editingExisting: true) }
-                            if row.title == "拉伸切除1" { model.startCutExtrusion(editingExisting: true) }
-                            if row.title == "旋转切除1" { model.startCutRevolution(editingExisting: true) }
-                            if row.title == "孔向导1" { model.startHoleWizard(editingExisting:true) }
-                            if row.title == "线性阵列1" { model.startLinearPattern(editingExisting: true) }
+                            if let stepID = row.featureStepID { model.editFeatureStep(stepID) }
+                            if row.isSketchRoot, let id = row.sketchID { model.selectNormalSketch(id) }
+                            else if let sketchID = row.sketchID { model.activateSketch(sketchID) }
+                            if let entityID = row.entityID, let sketch = model.document.sketch(containing: entityID) { model.selectNormalSketch(sketch.id, entityID: entityID) }
                         } label: {
                             HStack(spacing: 6) {
                                 Color.clear.frame(width: row.entityID == nil ? 9 : 21, height: 1)
                                 Image(systemName: row.symbol)
                                     .font(.system(size: 12))
-                                    .foregroundStyle(row.title.contains("基准面") ? Color.gray : Color.secondary)
+                                    .foregroundStyle(row.errorMessage != nil ? Color.red : (row.isSuppressed || row.isHidden ? Color.gray.opacity(0.6) : (row.title.contains("基准面") ? Color.gray : Color.secondary)))
                                     .frame(width: 15)
                                 Text(row.title)
                                     .font(.system(size: 11))
-                                    .foregroundStyle(row.title == model.selectedTreeItem ? CADTheme.accent : CADTheme.treeText)
+                                    .strikethrough(row.isSuppressed)
+                                    .foregroundStyle(row.errorMessage != nil ? Color.red : (row.title == model.selectedTreeItem ? CADTheme.accent : (row.isSuppressed || row.isHidden ? Color.secondary : CADTheme.treeText)))
                                     .lineLimit(1)
-                                Spacer(minLength: 0)
+                                Spacer(minLength: 2)
+                                if row.isHidden {
+                                    Image(systemName: "eye.slash")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                }
+                                if row.errorMessage != nil {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.red)
+                                } else if row.warningMessage != nil {
+                                    Image(systemName: "exclamationmark.circle.fill")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.orange)
+                                }
                             }
                             .padding(.horizontal, 7)
                             .frame(height: 23)
@@ -3502,6 +4489,38 @@ private struct FeatureTree: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .help(row.errorMessage ?? row.warningMessage ?? row.title)
+                        .contextMenu {
+                            if let stepID = row.featureStepID {
+                                Button("编辑特征") { model.editFeatureStep(stepID) }
+                                Button(row.isSuppressed ? "解除压缩" : "压缩") {
+                                    model.setFeatureSuppressed(stepID, !row.isSuppressed)
+                                }
+                                Divider()
+                                Button("上移") { model.moveFeatureStep(stepID, delta: -1) }
+                                Button("下移") { model.moveFeatureStep(stepID, delta: 1) }
+                                Divider()
+                                Button("删除特征", role: .destructive) { model.deleteFeatureStep(stepID) }
+                            } else if let sketchID = row.sketchID {
+                                Button("编辑草图") {
+                                    model.activateSketch(sketchID)
+                                    model.enterSketchEditing()
+                                }
+                                Button(model.document.isSketchVisible(sketchID) ? "隐藏草图" : "显示草图") {
+                                    model.setSketchVisible(sketchID, !model.document.isSketchVisible(sketchID))
+                                }
+                                Button("删除草图", role: .destructive) {
+                                    model.deleteSketch(sketchID)
+                                }
+                            } else if let importedID = row.importedBodyID {
+                                Button(row.isHidden ? "显示导入实体" : "隐藏导入实体") {
+                                    model.setImportedBodyVisible(importedID, row.isHidden)
+                                }
+                                Button("删除导入实体", role: .destructive) {
+                                    model.deleteImportedBody(importedID)
+                                }
+                            }
+                        }
                     }
                 }
                 .padding(.top, 2)
@@ -3541,7 +4560,38 @@ private struct RelationManagementPanel: View {
     private var target: SketchEntity? { model.document.entities.first { $0.id == model.relationTargetID } }
 
     var body: some View {
+        let analysis = model.sketchAnalysis
+        let conflictingLinkIDs: Set<UUID> = {
+            if case let .overDefined(links, _, _) = analysis.status { return Set(links) }
+            return []
+        }()
+        let conflictingDimensionIDs: Set<UUID> = {
+            if case let .overDefined(_, dims, _) = analysis.status { return Set(dims) }
+            return []
+        }()
         VStack(alignment: .leading, spacing: 0) {
+            FeatureSection(title: "约束状态") {
+                VStack(alignment: .leading, spacing: 4) {
+                    switch analysis.status {
+                    case .fullyDefined:
+                        Label("草图状态：完全定义 (自由度 0)", systemImage: "checkmark.circle.fill")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.green)
+                    case .underDefined(let dof):
+                        Label("草图状态：欠定义（剩余自由度 \(dof)）", systemImage: "info.circle")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(CADTheme.accent)
+                    case .overDefined(_, _, let message):
+                        Label("草图状态：过约束／冲突", systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.red)
+                        Text(message)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
             FeatureSection(title: "所选实体") {
                 VStack(alignment: .leading, spacing: 6) {
                     if model.selectionItems.count > 1 {
@@ -3581,7 +4631,7 @@ private struct RelationManagementPanel: View {
                         }
                         if let size = entity.drivingSize {
                             HStack {
-                                Text("\(entity.tool == .circle ? "半径" : "长度") = \(size, specifier: "%.4f")")
+                                Text("\((entity.tool == .circle || entity.tool == .arc) ? "半径" : "长度") = \(size, specifier: "%.4f")")
                                 Spacer()
                                 Button {
                                     model.selectedEntityID = entity.id
@@ -3603,12 +4653,18 @@ private struct RelationManagementPanel: View {
                         }
                     }
                     ForEach(links) { link in
+                        let isConflicting = conflictingLinkIDs.contains(link.id)
                         HStack {
+                            if isConflicting {
+                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                            }
                             Text(
                                 link.kind == .pointOnLine || link.kind == .pointOnCircle
                                     ? "重合"
                                     : link.kind.rawValue
-                            ).lineLimit(1)
+                            )
+                            .foregroundStyle(isConflicting ? .red : .primary)
+                            .lineLimit(1)
                             Spacer()
                             Button { model.deleteSketchLink(link.id) } label: { Image(systemName: "xmark") }
                                 .buttonStyle(.plain).help("删除关系")
@@ -3623,9 +4679,18 @@ private struct RelationManagementPanel: View {
                     ForEach((model.document.sketchDimensions ?? []).filter {
                         selected == nil || $0.references(selected!.id)
                     }) { dimension in
+                        let isConflicting = conflictingDimensionIDs.contains(dimension.id)
                         HStack {
-                            Text("\(dimension.kind.rawValue) = \(dimension.value, specifier: "%.4f")")
-                                .lineLimit(1)
+                            if isConflicting {
+                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                            }
+                            Text(
+                                dimension.kind == .angle
+                                    ? "\(dimension.kind.rawValue) = \(dimension.value, specifier: "%.2f")°"
+                                    : "\(dimension.kind.rawValue) = \(dimension.value, specifier: "%.4f")"
+                            )
+                            .foregroundStyle(isConflicting ? .red : .primary)
+                            .lineLimit(1)
                             Spacer()
                             Button { model.deleteSketchDimension(dimension.id) } label: { Image(systemName:"xmark") }
                                 .buttonStyle(.plain).help("删除驱动尺寸")
@@ -3800,7 +4865,8 @@ private struct ExtrusionFeaturePanel:View {
             FeatureSection(title:"所选轮廓") {
                 Picker("轮廓",selection:source) {
                     Text("未选择").tag(Optional<UUID>.none)
-                    ForEach(model.document.entities.filter { $0.isConstruction != true && $0.rectangleCorners == nil && [.rectangle,.circle,.polygon,.slot].contains($0.tool) && (!isCut || $0.id != model.document.extrusion?.sourceEntityID) }) { entity in
+                    let excluded = model.excludedBaseProfileEntityIDs(forCut: isCut)
+                    ForEach(model.document.entities.filter { model.isProfileEntity($0, in: model.document.entities) && !excluded.contains($0.id) }) { entity in
                         Text(model.sketchEntityTreeTitle(entity.id) ?? entity.tool.rawValue).tag(Optional(entity.id))
                     }
                 }.labelsHidden().font(.system(size:10))
@@ -3850,7 +4916,8 @@ private struct RevolutionFeaturePanel:View {
             FeatureSection(title:"所选轮廓") {
                 Picker("轮廓",selection:source) {
                     Text("未选择").tag(Optional<UUID>.none)
-                    ForEach(model.document.entities.filter { $0.isConstruction != true && $0.rectangleCorners == nil && [.rectangle,.circle,.polygon].contains($0.tool) && (!isCut || $0.id != model.document.extrusion?.sourceEntityID) }) { entity in
+                    let excluded = model.excludedBaseProfileEntityIDs(forCut: isCut)
+                    ForEach(model.document.entities.filter { model.isProfileEntity($0, in: model.document.entities) && !excluded.contains($0.id) }) { entity in
                         Text(model.sketchEntityTreeTitle(entity.id) ?? entity.tool.rawValue).tag(Optional(entity.id))
                     }
                 }.labelsHidden()
@@ -3924,7 +4991,7 @@ private struct HolePositionCanvas:View {
             ZStack {
                 Canvas { context,size in
                     if model.holePositionsTab,let hover,
-                       let mesh=try? GeometryService.shared.buildExtrusion(document:model.document),
+                       let mesh=model.visibleBodyMesh,
                        let support=model.camera.face(at:hover,in:size,mesh:mesh) {
                         for triangle in mesh.triangles where model.camera.isCoplanar(triangle,with:support) {
                             let points=[triangle.a,triangle.b,triangle.c].map { model.camera.project(SIMD3(Float($0.x),Float($0.y),Float($0.z)),in:size) }
@@ -3949,7 +5016,7 @@ private struct HolePositionCanvas:View {
                 SketchInputSurface(onHover:{ hover=$0 },onPreview:{ _,_ in },resolvePoint:{ $0 },onScroll:{ event in
                     model.camera.zoom(by:exp(event.scrollingDeltaY*0.003))
                 },onMagnify:{ model.camera.zoom(by:1+$0) },onOrbitBegan:{ point,size in
-                    model.camera.beginOrbit(at:point,in:size,mesh:model.extrusionMesh)
+                    model.camera.beginOrbit(at:point,in:size,meshes:model.allVisibleMeshes)
                 },onOrbitDragged:{ delta,shift in
                     if shift { model.camera.pan(by:delta) } else { model.camera.orbit(by:delta) }
                 },onOrbitEnded:{ model.camera.endOrbit() }) { _,point,size,_,_ in
@@ -4056,6 +5123,52 @@ private struct SketchRectangleMethodButton: View {
     }
 }
 
+private struct PropertyManagerStatusBanner: View {
+    @Bindable var model: WorkspaceModel
+
+    private var brokenSketchMessage: String? {
+        for (index, sketch) in model.document.sketches.enumerated() {
+            if let status = model.supportStatus(for: sketch.id),
+               !status.isResolved,
+               let message = status.errorMessage {
+                return "草图\(index + 1)：\(message)"
+            }
+        }
+        return nil
+    }
+
+    var body: some View {
+        if let error = model.featurePreviewError {
+            Text(error)
+                .font(.system(size: 10))
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.red.opacity(0.07))
+        } else if let stepID = model.editingFeatureStepID,
+                  let diagnostic = model.diagnostic(for: stepID),
+                  diagnostic.statusCode != 0,
+                  !diagnostic.message.isEmpty {
+            Text(diagnostic.message)
+                .font(.system(size: 10))
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.red.opacity(0.07))
+        } else if let brokenMessage = brokenSketchMessage {
+            Text(brokenMessage)
+                .font(.system(size: 10))
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.10))
+        }
+    }
+}
+
 private struct PropertyManager: View {
     @Bindable var model: WorkspaceModel
 
@@ -4069,6 +5182,7 @@ private struct PropertyManager: View {
         if model.isEditingDimension { return "智能尺寸" }
         if model.isManagingRelations { return "管理关系" }
         if model.isChoosingPlane { return "创建草图" }
+        if let corner = model.sketchCornerMode { return corner == "圆角" ? "草图圆角" : "草图倒角" }
         return model.sketchTool == .select ? (model.selectedSketchEntity.map { "\($0.tool.rawValue)属性" } ?? "编辑草图") : "\(model.sketchTool.rawValue)属性"
     }
 
@@ -4093,6 +5207,7 @@ private struct PropertyManager: View {
                     else if model.isEditingLinearPattern { model.finishLinearPattern() }
                     else if model.isEditingDimension { model.finishDimensionEdit() }
                     else if model.isManagingRelations { model.isManagingRelations = false }
+                    else if model.sketchCornerMode != nil { model.exitSketchCornerMode() }
                     else if model.sketchTool != .select { model.sketchTool = .select }
                     else { model.finishSketch() }
                 } label: {
@@ -4103,6 +5218,7 @@ private struct PropertyManager: View {
                 Button {
                     if model.isEditingDimension { model.cancelDimensionEdit() }
                     else if model.isManagingRelations { model.isManagingRelations = false }
+                    else if model.sketchCornerMode != nil { model.exitSketchCornerMode() }
                     else if model.isEditingSketch && model.sketchTool != .select { model.sketchTool = .select }
                     else { model.cancelCurrentTool() }
                 } label: {
@@ -4133,11 +5249,7 @@ private struct PropertyManager: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, 8).frame(height: 25)
 
-            if let error=model.featurePreviewError {
-                Text(error).font(.system(size:10)).foregroundStyle(.red)
-                    .fixedSize(horizontal:false,vertical:true).padding(8)
-                    .frame(maxWidth:.infinity,alignment:.leading).background(Color.red.opacity(0.07))
-            }
+            PropertyManagerStatusBanner(model: model)
             if model.isChoosingPlane {
                 Text("选择基准面或实体的平面。曲面暂不支持建草图。")
                     .font(.system(size: 11))
@@ -4197,11 +5309,11 @@ private struct PropertyManager: View {
                     if let draft=model.dimensionDraft {
                         Text("两对象尺寸：\(draft.kind.rawValue)")
                             .font(.system(size:10,weight:.medium))
-                        Text("尺寸方向由鼠标放置位置自动判断；点—线和两条平行线使用最短直线距离。")
+                        Text("尺寸方向由鼠标放置位置自动判断；点—线、平行直线使用最短直线距离，相交直线标注角度。")
                             .font(.system(size:10)).foregroundStyle(.secondary)
                             .fixedSize(horizontal:false,vertical:true)
                         HStack {
-                            Text("尺寸").font(.system(size:10))
+                            Text(draft.kind == .angle ? "角度 (°)" : "尺寸").font(.system(size:10))
                             Spacer()
                             TextField("尺寸",value:$model.sketchDimensionValue,format:.number.precision(.fractionLength(3)))
                                 .textFieldStyle(.roundedBorder).frame(width:92)
@@ -4209,7 +5321,7 @@ private struct PropertyManager: View {
                         }
                         HStack {
                             Button("确认") { model.finishDimensionEdit() }
-                                .disabled(!model.sketchDimensionValue.isFinite || model.sketchDimensionValue <= 0)
+                                .disabled(!model.sketchDimensionValue.isFinite || (!model.dimensionIsAngle && model.sketchDimensionValue <= 0))
                             Button("取消") { model.cancelDimensionEdit() }
                         }
                         .font(.system(size:10))
@@ -4320,9 +5432,27 @@ private struct PropertyManager: View {
                               ((model.sketchTool == .rectangle && model.sketchRectangleMethod.requiresThreePoints) || (model.sketchTool == .circle && model.sketchCircleMethod == .perimeter) ? "依次单击指定三个点；使用叉取消未完成的绘制。" : "在视口中拖动鼠标绘制所选几何。"))))
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    if model.sketchCornerMode != nil {
-                        Stepper("尺寸：\(model.sketchCornerSize, specifier: "%.2f")", value: $model.sketchCornerSize, in: 0.01...5, step: 0.01)
-                            .font(.system(size: 10))
+                    if let cornerMode = model.sketchCornerMode {
+                        FeatureSection(title: cornerMode == "圆角" ? "圆角参数" : "倒角参数") {
+                            HStack(spacing: 4) {
+                                Text(cornerMode == "圆角" ? "半径" : "距离")
+                                    .font(.system(size: 10))
+                                TextField("", value: $model.sketchCornerSize, format: .number.precision(.fractionLength(0...4)))
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 10, design: .monospaced))
+                                Stepper("", value: $model.sketchCornerSize, in: 0.01...5, step: 0.01)
+                                    .labelsHidden()
+                            }
+                            if model.cornerFirstEntityID != nil {
+                                Text("已选第一条直线，请点击相交的第二条直线")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("点击拐点，或依次点击两条相交有限直线")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                     Label("当前工具：\(model.sketchTool.rawValue)", systemImage: model.sketchTool.symbol)
                         .font(.system(size: 10, weight: .medium)).foregroundStyle(CADTheme.accent)
@@ -4459,7 +5589,7 @@ private struct PropertyManager: View {
                             }
                             if let size = entity.drivingSize {
                                 HStack {
-                                    Text("\(entity.tool == .circle ? "半径" : "长度") = \(size, specifier: "%.4f")")
+                                    Text("\((entity.tool == .circle || entity.tool == .arc) ? "半径" : "长度") = \(size, specifier: "%.4f")")
                                     Spacer()
                                     Button { model.setDrivingSize(false) } label: { Image(systemName: "xmark") }
                                         .buttonStyle(.plain).help("删除驱动尺寸")
@@ -4491,8 +5621,19 @@ private struct PropertyManager: View {
                         .font(.system(size: 10))
                         .frame(maxWidth: .infinity, minHeight: 56, alignment: .topLeading)
                         .padding(6).background(Color.white.opacity(0.6))
-                        Label((entity.relations ?? []).contains(.fixed) ? "完全定义" : "欠定义", systemImage: "info.circle")
-                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                        let analysis = model.sketchAnalysis
+                        switch analysis.status {
+                        case .fullyDefined:
+                            Label("完全定义 (自由度 0)", systemImage: "checkmark.circle.fill")
+                                .font(.system(size: 10)).foregroundStyle(.green)
+                        case .underDefined(let dof):
+                            Label("欠定义 (自由度 \(dof))", systemImage: "info.circle")
+                                .font(.system(size: 10)).foregroundStyle(.secondary)
+                        case .overDefined(_, _, let message):
+                            Label("过约束：\(message)", systemImage: "exclamationmark.triangle.fill")
+                                .font(.system(size: 10)).foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         Divider()
                         Text("添加关系").font(.system(size: 11, weight: .semibold))
                         ForEach(SketchRelationKind.allCases) { relation in
@@ -4651,11 +5792,12 @@ private struct CADViewport: View {
             ZStack(alignment: .top) {
                 MetalViewportSurface(
                     camera: model.camera,
-                    choosingPlane: model.isChoosingPlane && model.visibleBodyMesh == nil,
+                    choosingPlane: model.isChoosingPlane && model.visibleBodyMesh == nil && model.visibleImportedMeshBodies.isEmpty,
                     sketchPlane: model.document.sketchSupport != nil ? nil : (model.isChoosingPlane ? model.highlightedPlane : (model.isEditingSketch ? model.selectedPlane : (model.shouldShowSketchInViewport ? model.document.sketchPlane : nil))),
                     showOrigin: model.showOrigin,
-                    extrusionMesh: model.document.bodyVisible == false ? nil : model.extrusionMesh,
-                    displayStyle: model.displayStyle
+                    extrusionMesh: model.visibleBodyMesh,
+                    displayStyle: model.displayStyle,
+                    importedMeshes: model.visibleImportedMeshBodies
                 )
                 .allowsHitTesting(false)
                 if model.isEditingHoleWizard {
@@ -4769,12 +5911,37 @@ private struct NormalSelectionCanvas: View {
         return hypot(point.x-a.x-t*x,point.y-a.y-t*y)
     }
     func visible(_ world:SIMD3<Float>,at point:CGPoint,size:CGSize)->Bool {
-        model.camera.isVisible(world,at:point,in:size,mesh:model.visibleBodyMesh)
+        if model.displayStyle == .wireframe { return true }
+        return model.camera.isVisible(world,at:point,in:size,meshes:model.allVisibleMeshes)
+    }
+    func textHitScreenRect(for entity: SketchEntity, sketch: StoredSketch, size: CGSize) -> CGRect? {
+        guard entity.tool == .text else { return nil }
+        let localRect = SketchTextLayout.boundingRect(for: entity)
+        let corners = [
+            CGPoint(x: localRect.minX, y: localRect.minY),
+            CGPoint(x: localRect.maxX, y: localRect.minY),
+            CGPoint(x: localRect.maxX, y: localRect.maxY),
+            CGPoint(x: localRect.minX, y: localRect.maxY)
+        ].map { screen($0, sketch: sketch, size: size) }
+        guard let minX = corners.map(\.x).min(),
+              let maxX = corners.map(\.x).max(),
+              let minY = corners.map(\.y).min(),
+              let maxY = corners.map(\.y).max() else { return nil }
+        return CGRect(x: minX, y: minY, width: max(10, maxX - minX), height: max(10, maxY - minY)).insetBy(dx: -4, dy: -4)
     }
     func sketchHit(_ point:CGPoint,size:CGSize)->(UUID,UUID)? {
         var nearest:(CGFloat,UUID,UUID)?
         for sketch in model.document.sketches where model.document.isSketchVisible(sketch.id) {
             for entity in sketch.entities {
+                if entity.tool == .text {
+                    let projected = screen(entity.start, sketch: sketch, size: size)
+                    guard visible(world(entity.start, sketch: sketch), at: projected, size: size),
+                          let hitRect = textHitScreenRect(for: entity, sketch: sketch, size: size),
+                          hitRect.contains(point) else { continue }
+                    let d = hypot(point.x - hitRect.midX, point.y - hitRect.midY)
+                    if nearest == nil || d < nearest!.0 { nearest = (d, sketch.id, entity.id) }
+                    continue
+                }
                 let geometry=boundary(entity)
                 let points=geometry.map { screen($0,sketch:sketch,size:size) }
                 guard !points.isEmpty else { continue }
@@ -4792,14 +5959,25 @@ private struct NormalSelectionCanvas: View {
         return nearest.map { ($0.1,$0.2) }
     }
     func solidHover(_ point:CGPoint,size:CGSize)->(points:[CGPoint],isPoint:Bool,item:WorkspaceSelectionItem)? {
-        guard model.document.bodyVisible != false,let mesh=model.extrusionMesh else { return nil }
+        guard model.document.bodyVisible != false,let mesh=model.visibleBodyMesh else { return nil }
         @MainActor func project(_ p:CADPoint3D)->CGPoint { model.camera.project(SIMD3(Float(p.x),Float(p.y),Float(p.z)),in:size) }
-        for (index,vertex) in (mesh.topologyVertices ?? []).enumerated() {
-            let p=project(vertex)
-            let world=SIMD3(Float(vertex.x),Float(vertex.y),Float(vertex.z))
-            if hypot(p.x-point.x,p.y-point.y)<5 && visible(world,at:p,size:size) {
-                return ([p],true,.solidVertex(index))
+        if model.displayStyle == .wireframe {
+            let vertices = mesh.topologyVertices ?? []
+            if let nearestVertex = vertices.enumerated().compactMap({ index, vertex -> (CGFloat, Int, CGPoint)? in
+                let p = project(vertex)
+                let d = hypot(p.x - point.x, p.y - point.y)
+                return d <= 5 ? (d, index, p) : nil
+            }).min(by: { abs($0.0 - $1.0) < 1e-9 ? $0.1 < $1.1 : $0.0 < $1.0 }) {
+                return ([nearestVertex.2], true, .solidVertex(nearestVertex.1))
             }
+        } else if let vertexHit = model.camera.nearestVisibleVertex(
+            at: point,
+            in: size,
+            mesh: mesh,
+            occludingMeshes: model.visibleImportedMeshBodies,
+            tolerance: 5
+        ) {
+            return ([vertexHit.screen], true, .solidVertex(vertexHit.index))
         }
         var nearest:(CGFloat,Int)?
         for (index,edge) in mesh.edges.enumerated() {
@@ -4816,6 +5994,44 @@ private struct NormalSelectionCanvas: View {
         let indices=mesh.edgeIDs.map { ids in ids.indices.filter { ids[$0] == ids[nearest.1] } } ?? [nearest.1]
         let edgeID=Int(mesh.edgeIDs?[nearest.1] ?? UInt32(nearest.1))
         return (indices.flatMap { [project(mesh.edges[$0].0),project(mesh.edges[$0].1)] },false,.solidEdge(edgeID))
+    }
+    func rightClickMenu(at point: CGPoint, size: CGSize) -> NSMenu? {
+        let menu = NSMenu(title: "上下文菜单")
+        if let hit = sketchHit(point, size: size) {
+            if !model.isSketchEntitySelected(hit.1) {
+                model.selectNormalSketch(hit.0, entityID: hit.1, additive: false)
+            }
+            menu.addItem(makeMenuItem(title: "编辑草图") {
+                model.enterSketchEditing(selecting: hit.1)
+            })
+            menu.addItem(makeMenuItem(title: "隐藏草图") {
+                model.setSketchVisible(hit.0, false)
+            })
+            return menu
+        }
+        if model.document.bodyVisible != false,
+           let mesh = model.visibleBodyMesh,
+           let faceID = model.camera.faceID(at: point, in: size, mesh: mesh),
+           let support = model.camera.face(at: point, in: size, mesh: mesh) {
+            model.selectedNormalSketchID = nil
+            model.applyWorkspaceSelection(.solidFace(faceID), additive: false)
+            model.selectedSolidFace = support
+            model.selectedSolidSupportRef = model.faceRef(for: faceID, in: model.document)
+            menu.addItem(makeMenuItem(title: "新建草图") {
+                model.startSketch()
+            })
+            menu.addItem(makeMenuItem(title: "隐藏实体") {
+                model.setBodyVisible(false)
+            })
+            return menu
+        }
+        if model.document.bodyVisible == false && model.hasSolidBody {
+            menu.addItem(makeMenuItem(title: "显示实体") {
+                model.setBodyVisible(true)
+            })
+            return menu
+        }
+        return nil
     }
     var body:some View {
         GeometryReader { proxy in
@@ -4851,20 +6067,52 @@ private struct NormalSelectionCanvas: View {
                         }
                     }
                     let hit=hover.flatMap { sketchHit($0,size:size) }
+                    let occluders: [ExtrusionMesh] = model.displayStyle == .wireframe ? [] : model.allVisibleMeshes
+                    let showOccluded = model.displayStyle == .hiddenLinesVisible
                     for sketch in model.document.sketches where model.document.isSketchVisible(sketch.id) {
                         for entity in sketch.entities {
-                            let points=boundary(entity).map { screen($0,sketch:sketch,size:size) }
+                            let localBoundary = boundary(entity)
                             let selected=model.isSketchEntitySelected(entity.id)
                             let color:Color=hit?.1 == entity.id ? .orange : (selected ? .blue : (model.selectedNormalSketchID == sketch.id ? Color.blue.opacity(0.7) : Color(red:0.15,green:0.25,blue:0.38)))
-                            if entity.tool == .text, let point=points.first {
-                                let text=entity.textContent?.isEmpty == false ? entity.textContent! : "草图文本"
-                                // Stored text height is in sketch coordinates.  Normal-view
-                                // labels remain readable at overview scale while retaining a
-                                // bounded visual distinction between different text heights.
-                                let fontSize=min(26,max(10,CGFloat(entity.textSize ?? 0.25)*42))
-                                context.draw(Text(text).font(.system(size:fontSize)).foregroundStyle(color),at:point,anchor:.bottomLeading)
-                            } else if points.count == 1 { context.fill(Path(ellipseIn:CGRect(x:points[0].x-3,y:points[0].y-3,width:6,height:6)),with:.color(color)) }
-                            else { var path=Path(); path.addLines(points); context.stroke(path,with:.color(color),style:StrokeStyle(lineWidth:selected ? 2.5 : (model.selectedNormalSketchID == sketch.id ? 2:1),dash:entity.isConstruction == true ? [5,4]:[])) }
+                            let lineWidth: CGFloat = selected ? 2.5 : (model.selectedNormalSketchID == sketch.id ? 2 : 1)
+                            if entity.tool == .text {
+                                let point = screen(entity.start, sketch: sketch, size: size)
+                                if visible(world(entity.start, sketch: sketch), at: point, size: size) || showOccluded {
+                                    let text=entity.textContent?.isEmpty == false ? entity.textContent! : "草图文本"
+                                    // Stored text height is in sketch coordinates.  Normal-view
+                                    // labels remain readable at overview scale while retaining a
+                                    // bounded visual distinction between different text heights.
+                                    let fontSize=min(26,max(10,CGFloat(entity.textSize ?? 0.25)*42))
+                                    context.draw(Text(text).font(.system(size:fontSize)).foregroundStyle(color),at:point,anchor:.bottomLeading)
+                                }
+                            } else if localBoundary.count <= 1, let first = localBoundary.first {
+                                let point = screen(first, sketch: sketch, size: size)
+                                if visible(world(first, sketch: sketch), at: point, size: size) {
+                                    context.fill(Path(ellipseIn:CGRect(x:point.x-3,y:point.y-3,width:6,height:6)),with:.color(color))
+                                } else if showOccluded {
+                                    context.stroke(Path(ellipseIn:CGRect(x:point.x-3,y:point.y-3,width:6,height:6)),with:.color(color.opacity(0.45)),lineWidth:1)
+                                }
+                            } else {
+                                let worldSegments = zip(localBoundary, localBoundary.dropFirst()).map {
+                                    (world($0, sketch: sketch), world($1, sketch: sketch))
+                                }
+                                let segmented = model.camera.visibleOverlaySegments(
+                                    worldSegments: worldSegments,
+                                    in: size,
+                                    meshes: occluders,
+                                    isHiddenLinesVisible: showOccluded
+                                )
+                                if !segmented.visible.isEmpty {
+                                    var path = Path()
+                                    for (a, b) in segmented.visible { path.move(to: a); path.addLine(to: b) }
+                                    context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: lineWidth, dash: entity.isConstruction == true ? [5,4] : []))
+                                }
+                                if !segmented.occluded.isEmpty {
+                                    var occludedPath = Path()
+                                    for (a, b) in segmented.occluded { occludedPath.move(to: a); occludedPath.addLine(to: b) }
+                                    context.stroke(occludedPath, with: .color(color.opacity(0.45)), style: StrokeStyle(lineWidth: lineWidth, dash: [4,4]))
+                                }
+                            }
                         }
                     }
                     if hit == nil,let hover,let edge=solidHover(hover,size:size) {
@@ -4875,9 +6123,11 @@ private struct NormalSelectionCanvas: View {
                 SketchInputSurface(onHover:{ hover=$0 },onPreview:{ _,_ in },resolvePoint:{ $0 },onScroll:{ event in
                     if event.hasPreciseScrollingDeltas { model.camera.pan(by:CGPoint(x:event.scrollingDeltaX,y:event.scrollingDeltaY)) }
                     else { model.camera.zoom(by:exp(event.scrollingDeltaY*0.003)) }
-                },onMagnify:{ model.camera.zoom(by:1+$0) },onOrbitBegan:{ point,size in model.camera.beginOrbit(at:point,in:size,mesh:model.document.bodyVisible == false ? nil : model.extrusionMesh) },onOrbitDragged:{ delta,shift in
+                },onMagnify:{ model.camera.zoom(by:1+$0) },onOrbitBegan:{ point,size in model.camera.beginOrbit(at:point,in:size,meshes:model.allVisibleMeshes) },onOrbitDragged:{ delta,shift in
                     if shift { model.camera.pan(by:delta) } else { model.camera.orbit(by:delta) }
-                },onOrbitEnded:{ model.camera.endOrbit() }) { start,point,size,count,controlHeld in
+                },onOrbitEnded:{ model.camera.endOrbit() },onRightClick:{ point,size in
+                    rightClickMenu(at: point, size: size)
+                }) { start,point,size,count,controlHeld in
                     guard hypot(point.x-start.x,point.y-start.y)<4 else { return }
                     if model.isPickingRevolutionAxis {
                         let candidates=revolutionAxisSegments(size:size).map { ($0.0,distance(point,$0.1,$0.2)) }
@@ -4896,16 +6146,18 @@ private struct NormalSelectionCanvas: View {
                         }
                     } else {
                         let solid=solidHover(point,size:size)
-                        let faceID=model.document.bodyVisible == false ? nil : model.camera.faceID(at:point,in:size,mesh:model.extrusionMesh)
-                        let face=model.document.bodyVisible == false ? nil : model.camera.face(at:point,in:size,mesh:model.extrusionMesh)
+                        let faceID=model.document.bodyVisible == false ? nil : model.camera.faceID(at:point,in:size,mesh:model.visibleBodyMesh)
+                        let face=model.document.bodyVisible == false ? nil : model.camera.face(at:point,in:size,mesh:model.visibleBodyMesh)
                         if let item=solid?.item {
                             model.selectedNormalSketchID=nil
                             model.selectedSolidFace=nil
+                            model.selectedSolidSupportRef=nil
                             model.applyWorkspaceSelection(item,additive:controlHeld)
                         } else if let faceID {
                             model.selectedNormalSketchID=nil
                             model.applyWorkspaceSelection(.solidFace(faceID),additive:controlHeld)
                             model.selectedSolidFace=model.isSolidFaceSelected(faceID) ? face : nil
+                            model.selectedSolidSupportRef=model.isSolidFaceSelected(faceID) ? model.faceRef(for: faceID, in: model.document) : nil
                         } else if !controlHeld {
                             model.clearNormalSelection()
                         }
@@ -4914,6 +6166,22 @@ private struct NormalSelectionCanvas: View {
             }
         }
     }
+}
+
+@MainActor
+private final class ContextMenuAction: NSObject {
+    private let action: @MainActor () -> Void
+    init(_ action: @escaping @MainActor () -> Void) { self.action = action }
+    @objc func perform(_ sender: Any?) { action() }
+}
+
+@MainActor
+private func makeMenuItem(title: String, action: @escaping @MainActor () -> Void) -> NSMenuItem {
+    let handler = ContextMenuAction(action)
+    let item = NSMenuItem(title: title, action: #selector(ContextMenuAction.perform(_:)), keyEquivalent: "")
+    item.target = handler
+    item.representedObject = handler
+    return item
 }
 
 private struct PlaneSelectionCanvas: View {
@@ -4944,12 +6212,14 @@ private struct PlaneSelectionCanvas: View {
                 SketchInputSurface(onHover:{ hover=$0 },onPreview:{ _,_ in },resolvePoint:{ $0 },onScroll:{ event in
                     model.camera.zoom(by:exp(event.scrollingDeltaY*0.003))
                 },onMagnify:{ model.camera.zoom(by:1+$0) },onOrbitBegan:{ point,size in
-                    model.camera.beginOrbit(at:point,in:size,mesh:model.visibleBodyMesh)
+                    model.camera.beginOrbit(at:point,in:size,meshes:model.allVisibleMeshes)
                 },onOrbitDragged:{ delta,shift in
                     if shift { model.camera.pan(by:delta) } else { model.camera.orbit(by:delta) }
                 },onOrbitEnded:{ model.camera.endOrbit() }) { _,point,size,_,_ in
                     if let support=model.camera.face(at:point,in:size,mesh:model.visibleBodyMesh) {
-                        model.select(.front,support:support)
+                        let faceID = model.camera.faceID(at: point, in: size, mesh: model.visibleBodyMesh)
+                        let supportRef = faceID.flatMap { model.faceRef(for: $0, in: model.document) }
+                        model.select(.front, support: support, supportRef: supportRef)
                     } else if model.visibleBodyMesh == nil {
                         let planes=ReferencePlane.allCases.filter { plane in
                             let points=model.camera.corners(of:plane,in:size)
@@ -5131,8 +6401,9 @@ private struct SketchCanvas: View {
                             )
                         }?.entityID == entity.id
                         let selected=model.isSketchEntitySelected(entity.id)
-                        let color: Color = selected ? .blue : (hovered ? .orange : .black)
-                    if entity.tool != .text { context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: selected ? 2.2 : 1.6, dash: entity.isConstruction == true ? [7, 4] : [])) }
+                        let isCornerFirst = model.sketchCornerMode != nil && model.cornerFirstEntityID == entity.id
+                        let color: Color = isCornerFirst ? .orange : (selected ? .blue : (hovered ? .orange : .black))
+                    if entity.tool != .text { context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: (selected || isCornerFirst) ? 2.4 : 1.6, dash: entity.isConstruction == true ? [7, 4] : [])) }
                     }
                     for dimension in model.document.sketchDimensions ?? [] {
                         guard let labelPosition=dimension.labelPosition else { continue }
@@ -5141,17 +6412,44 @@ private struct SketchCanvas: View {
                         case .distance: label="L"
                         case .horizontal: label="H"
                         case .vertical: label="V"
+                        case .angle: label="∠"
                         }
                         let screen=CGPoint(
                             x:center.x+labelPosition.x*size,
                             y:center.y-labelPosition.y*size
                         )
+                        let textValue = dimension.kind == .angle
+                            ? String(format: "%@ %.1f°", label, dimension.value)
+                            : String(format: "%@ %.3f", label, dimension.value)
                         context.draw(
-                            Text("\(label) \(dimension.value, specifier: "%.3f")")
+                            Text(textValue)
                                 .font(.system(size:10,weight:.medium))
                                 .foregroundStyle(.blue),
                             at:screen
                         )
+                    }
+                    if model.sketchCornerMode != nil,
+                       let hoverPoint,
+                       let preview = model.cornerPreview(
+                           at: CGPoint(x: (hoverPoint.x - center.x) / max(size, 1), y: (center.y - hoverPoint.y) / max(size, 1)),
+                           scale: max(size, 1)
+                       ) {
+                        var cornerPath = Path()
+                        for trimmed in [preview.0, preview.1] {
+                            cornerPath.move(to: CGPoint(x: center.x + trimmed.start.x * size, y: center.y - trimmed.start.y * size))
+                            cornerPath.addLine(to: CGPoint(x: center.x + trimmed.end.x * size, y: center.y - trimmed.end.y * size))
+                        }
+                        if preview.2.tool == .arc {
+                            let arcPoints = preview.2.arcPoints.map { CGPoint(x: center.x + $0.x * size, y: center.y - $0.y * size) }
+                            if let first = arcPoints.first {
+                                cornerPath.move(to: first)
+                                arcPoints.dropFirst().forEach { cornerPath.addLine(to: $0) }
+                            }
+                        } else {
+                            cornerPath.move(to: CGPoint(x: center.x + preview.2.start.x * size, y: center.y - preview.2.start.y * size))
+                            cornerPath.addLine(to: CGPoint(x: center.x + preview.2.end.x * size, y: center.y - preview.2.end.y * size))
+                        }
+                        context.stroke(cornerPath, with: .color(.orange), style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
                     }
                     if let start = previewStart, let end = previewEnd {
                         var preview = Path()
@@ -5391,7 +6689,7 @@ private struct SketchCanvas: View {
                 }, onMagnify: { amount in
                     model.camera.zoom(by: 1+amount)
                 }, onOrbitBegan: { point, canvasSize in
-                    model.camera.beginOrbit(at:point,in:canvasSize,mesh:model.extrusionMesh)
+                    model.camera.beginOrbit(at:point,in:canvasSize,meshes:model.allVisibleMeshes)
                 }, onOrbitDragged: { delta, shiftHeld in
                     if shiftHeld { model.camera.pan(by:delta) }
                     else { model.camera.orbit(by:delta) }
@@ -5643,6 +6941,7 @@ private struct SketchInputSurface: NSViewRepresentable {
     let onOrbitBegan: (CGPoint, CGSize) -> Void
     let onOrbitDragged: (CGPoint, Bool) -> Void
     let onOrbitEnded: () -> Void
+    var onRightClick: ((CGPoint, CGSize) -> NSMenu?)? = nil
     let onDrag: (CGPoint, CGPoint, CGSize, Int, Bool) -> Void
 
     func makeNSView(context: Context) -> SketchInputView {
@@ -5656,6 +6955,7 @@ private struct SketchInputSurface: NSViewRepresentable {
         view.onOrbitBegan = onOrbitBegan
         view.onOrbitDragged = onOrbitDragged
         view.onOrbitEnded = onOrbitEnded
+        view.onRightClick = onRightClick
         view.setAccessibilityIdentifier("sketchInputSurface")
         return view
     }
@@ -5670,6 +6970,7 @@ private struct SketchInputSurface: NSViewRepresentable {
         nsView.onOrbitBegan = onOrbitBegan
         nsView.onOrbitDragged = onOrbitDragged
         nsView.onOrbitEnded = onOrbitEnded
+        nsView.onRightClick = onRightClick
     }
 }
 
@@ -5683,6 +6984,7 @@ private final class SketchInputView: NSView {
     var onOrbitBegan: ((CGPoint, CGSize) -> Void)?
     var onOrbitDragged: ((CGPoint, Bool) -> Void)?
     var onOrbitEnded: (() -> Void)?
+    var onRightClick: ((CGPoint, CGSize) -> NSMenu?)?
     private var dragStart: CGPoint?
     private var middleDragPoint: CGPoint?
     private var tracking: NSTrackingArea?
@@ -5736,6 +7038,16 @@ private final class SketchInputView: NSView {
         dragStart = resolvePoint?(point) ?? point
     }
 
+    override func rightMouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        window?.makeFirstResponder(self)
+        if let menu = onRightClick?(point, bounds.size) {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+        } else {
+            super.rightMouseDown(with: event)
+        }
+    }
+
     override func mouseUp(with event: NSEvent) {
         defer {
             dragStart = nil
@@ -5773,7 +7085,7 @@ private struct ViewportToolbar: View {
             ForEach(tools.indices, id: \.self) { index in
                 Button {
                     switch index {
-                    case 0: model.camera.fit(mesh: model.extrusionMesh, in: viewportSize)
+                    case 0: model.camera.fit(meshes: model.allVisibleMeshes, in: viewportSize)
                     case 1: model.camera.zoom(by: 1.2)
                     case 2: model.camera.zoom(by: 1 / 1.2)
                     case 3: model.camera.reset()
@@ -5951,6 +7263,16 @@ private struct WorkspaceStatusBar: View {
         HStack(spacing: 8) {
             Text(model.notice ?? (model.isEditingSketch ? "正在编辑草图" : "就绪"))
             Spacer()
+            if model.isEditingSketch {
+                switch model.sketchAnalysis.status {
+                case .fullyDefined:
+                    Text("完全定义 (DOF 0)").foregroundStyle(.green)
+                case .underDefined(let dof):
+                    Text("欠定义 (DOF \(dof))")
+                case .overDefined:
+                    Text("过约束／冲突").foregroundStyle(.red)
+                }
+            }
             if model.isChoosingPlane { Text("选择基准面") }
             else if let plane = model.selectedPlane, model.isEditingSketch { Text(plane.rawValue) }
             else { Text("自定义") }

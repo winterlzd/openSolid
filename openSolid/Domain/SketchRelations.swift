@@ -5,6 +5,8 @@ struct SketchPointReference: Codable, Equatable, Hashable {
     enum Position: String, Codable, CaseIterable, Identifiable {
         case start = "起点／圆心"
         case end = "终点"
+        case arcStart = "圆弧起点"
+        case arcEnd = "圆弧终点"
         var id: String { rawValue }
     }
     var entityID: UUID
@@ -51,6 +53,7 @@ struct SketchDimensionConstraint: Codable, Equatable, Identifiable {
         case distance = "直线距离"
         case horizontal = "水平距离"
         case vertical = "竖直距离"
+        case angle = "角度"
         var id: String { rawValue }
     }
 
@@ -66,12 +69,34 @@ struct SketchDimensionConstraint: Codable, Equatable, Identifiable {
     }
 }
 
+enum SketchSolveStatus: Equatable {
+    case fullyDefined
+    case underDefined(dof: Int)
+    case overDefined(conflictingLinkIDs: [UUID], conflictingDimensionIDs: [UUID], message: String)
+}
+
+struct SketchAnalysisResult: Equatable {
+    var status: SketchSolveStatus
+    var freeVariablesCount: Int
+    var constraintRank: Int
+    var degreesOfFreedom: Int
+}
+
 /// Point relations are linear equalities. Coordinate groups solve them exactly,
 /// including chains and cycles, without iteration or accumulated drag error.
 enum SketchRelationSolver {
     static func supports(_ reference: SketchPointReference, in entities: [SketchEntity]) -> Bool {
         guard let entity = entities.first(where: { $0.id == reference.entityID }) else { return false }
-        return entity.tool == .line || ((entity.tool == .circle || entity.tool == .arc || entity.tool == .point || entity.polygonCircleMode != nil) && reference.position == .start)
+        switch entity.tool {
+        case .line:
+            return reference.position == .start || reference.position == .end
+        case .arc:
+            return reference.position == .start || reference.position == .arcStart || reference.position == .arcEnd
+        case .circle, .point:
+            return reference.position == .start
+        default:
+            return entity.polygonCircleMode != nil && reference.position == .start
+        }
     }
 
     static func solve(
@@ -126,7 +151,12 @@ enum SketchRelationSolver {
         func unite(_ a: Int, _ b: Int) { parents[root(b)] = root(a) }
         func slot(_ point: SketchPointReference) -> Int? {
             guard supports(point,in: original), let index = original.firstIndex(where: { $0.id == point.entityID }) else { return nil }
-            return index*4+(point.position == .start ? 0 : 2)
+            let offset: Int
+            switch point.position {
+            case .start: offset = 0
+            case .end, .arcStart, .arcEnd: offset = 2
+            }
+            return index*4+offset
         }
         for (index,entity) in proposed.enumerated() {
             if entity.tool == .line {
@@ -143,10 +173,13 @@ enum SketchRelationSolver {
         for link in links {
             guard let a = slot(link.first), let b = slot(link.second) else { return nil }
             if link.kind == .concentric {
-                guard let first = proposed.first(where: { $0.id == link.first.entityID }), let second = proposed.first(where: { $0.id == link.second.entityID }),
+                guard link.first.position == .start, link.second.position == .start,
+                      let first = proposed.first(where: { $0.id == link.first.entityID }), let second = proposed.first(where: { $0.id == link.second.entityID }),
                       SketchNonlinearSolver.supports(link.kind,first: first,second: second) else { return nil }
             }
-            guard link.kind.isPointRelation else { continue }
+            let usesArcEndpoint = link.first.position == .arcStart || link.first.position == .arcEnd ||
+                                  link.second.position == .arcStart || link.second.position == .arcEnd
+            guard link.kind.isPointRelation, !usesArcEndpoint else { continue }
             if link.kind != .horizontal { unite(a,b) }
             if link.kind != .vertical { unite(a+1,b+1) }
         }
@@ -200,7 +233,12 @@ enum SketchRelationSolver {
         for (before,after) in zip(original,result) where after.tool == .line {
             if hypot(before.end.x-before.start.x,before.end.y-before.start.y) > 1e-8 && hypot(after.end.x-after.start.x,after.end.y-after.start.y) <= 1e-8 { return nil }
         }
-        if links.contains(where: { !$0.kind.isPointRelation }) || !dimensions.isEmpty || result.contains(where: { $0.drivingSize != nil }) {
+        let needsNonlinear = links.contains {
+            !$0.kind.isPointRelation ||
+            $0.first.position == .arcStart || $0.first.position == .arcEnd ||
+            $0.second.position == .arcStart || $0.second.position == .arcEnd
+        }
+        if needsNonlinear || !dimensions.isEmpty || result.contains(where: { $0.drivingSize != nil }) {
             let orderedGroups = groups.values.sorted { ($0.min() ?? 0) < ($1.min() ?? 0) }
             guard let solved = SketchNonlinearSolver.solve(
                 entities: result,
@@ -212,5 +250,115 @@ enum SketchRelationSolver {
             return SketchArcGeometry.solveAttachments(original: original,proposed: solved,drivingID: drivingID)
         }
         return SketchArcGeometry.solveAttachments(original: original,proposed: result,drivingID: drivingID)
+    }
+
+    static func analyze(
+        entities: [SketchEntity],
+        links: [SketchLink],
+        dimensions: [SketchDimensionConstraint] = []
+    ) -> SketchAnalysisResult {
+        guard let solved = solve(
+            original: entities,
+            proposed: entities,
+            links: links,
+            dimensions: dimensions,
+            drivingID: nil
+        ) else {
+            let diagnosis = diagnoseConflict(entities: entities, links: links, dimensions: dimensions)
+            let fallbackMetrics = SketchNonlinearSolver.analyzeJacobian(
+                entities: entities,
+                links: [],
+                dimensions: [],
+                tolerance: 1e-7
+            )
+            return SketchAnalysisResult(
+                status: .overDefined(
+                    conflictingLinkIDs: diagnosis.conflictingLinkIDs,
+                    conflictingDimensionIDs: diagnosis.conflictingDimensionIDs,
+                    message: diagnosis.message
+                ),
+                freeVariablesCount: fallbackMetrics.freeVariablesCount,
+                constraintRank: fallbackMetrics.constraintRank,
+                degreesOfFreedom: 0
+            )
+        }
+
+        let metrics = SketchNonlinearSolver.analyzeJacobian(
+            entities: solved,
+            links: links,
+            dimensions: dimensions,
+            tolerance: 1e-7
+        )
+        let dof = max(0, metrics.freeVariablesCount - metrics.constraintRank)
+        let status: SketchSolveStatus = dof == 0 ? .fullyDefined : .underDefined(dof: dof)
+        return SketchAnalysisResult(
+            status: status,
+            freeVariablesCount: metrics.freeVariablesCount,
+            constraintRank: metrics.constraintRank,
+            degreesOfFreedom: dof
+        )
+    }
+
+    static func diagnoseConflict(
+        entities: [SketchEntity],
+        links: [SketchLink],
+        dimensions: [SketchDimensionConstraint] = []
+    ) -> (conflictingLinkIDs: [UUID], conflictingDimensionIDs: [UUID], message: String) {
+        var conflictingLinks: [UUID] = []
+        var conflictingDimensions: [UUID] = []
+
+        for index in links.indices {
+            var remaining = links
+            let removed = remaining.remove(at: index)
+            if solve(original: entities, proposed: entities, links: remaining, dimensions: dimensions, drivingID: nil) != nil {
+                conflictingLinks.append(removed.id)
+            }
+        }
+        for index in dimensions.indices {
+            var remaining = dimensions
+            let removed = remaining.remove(at: index)
+            if solve(original: entities, proposed: entities, links: links, dimensions: remaining, drivingID: nil) != nil {
+                conflictingDimensions.append(removed.id)
+            }
+        }
+
+        if conflictingLinks.isEmpty && conflictingDimensions.isEmpty && (!links.isEmpty || !dimensions.isEmpty) {
+            // Multi-constraint or redundant conflict: isolate a deterministic greedy conflict core.
+            var acceptedDims: [SketchDimensionConstraint] = []
+            for dim in dimensions {
+                let candidate = acceptedDims + [dim]
+                if solve(original: entities, proposed: entities, links: [], dimensions: candidate, drivingID: nil) != nil {
+                    acceptedDims = candidate
+                } else {
+                    conflictingDimensions.append(dim.id)
+                }
+            }
+            var acceptedLinks: [SketchLink] = []
+            for link in links {
+                let candidate = acceptedLinks + [link]
+                if solve(original: entities, proposed: entities, links: candidate, dimensions: acceptedDims, drivingID: nil) != nil {
+                    acceptedLinks = candidate
+                } else {
+                    conflictingLinks.append(link.id)
+                }
+            }
+        }
+
+        var parts: [String] = []
+        if !conflictingLinks.isEmpty {
+            let names = links.filter { conflictingLinks.contains($0.id) }.map(\.kind.rawValue)
+            let uniqueNames = Array(NSOrderedSet(array: names)) as? [String] ?? names
+            parts.append("几何关系冲突（\(uniqueNames.joined(separator: "、"))）")
+        }
+        if !conflictingDimensions.isEmpty {
+            let names = dimensions.filter { conflictingDimensions.contains($0.id) }.map(\.kind.rawValue)
+            let uniqueNames = Array(NSOrderedSet(array: names)) as? [String] ?? names
+            parts.append("尺寸约束冲突（\(uniqueNames.joined(separator: "、"))）")
+        }
+
+        let message = parts.isEmpty
+            ? "草图存在过约束或冲突的固定／尺寸条件，请检查约束后重试。"
+            : "草图过约束：\(parts.joined(separator: "，"))。"
+        return (conflictingLinks, conflictingDimensions, message)
     }
 }

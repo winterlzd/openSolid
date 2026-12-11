@@ -8,11 +8,16 @@
 
 ```text
 desktop/
-├── main.go                  # mygo 窗口启动、原生菜单、Dirty 状态与快捷键绑定
+├── main.go                  # mygo 窗口启动、原生菜单、Dirty 状态、快捷键绑定与默认本地 MCP 生命周期
 ├── service.go               # Solid Go RPC 服务（零件建模/评估/导出、文件与对话框操作）
 ├── service_workspace.go     # 多文档工作区管理（.osd/.osa/.osdrw 标签页、独立撤销栈、关联刷新）
 ├── service_assembly.go      # 装配体 RPC 服务（插件、配合预览/求解、软拖动、阵列、爆炸、干涉、质量、剖面、导出）
 ├── service_drawing.go       # 工程图 RPC 服务（多图纸、视图、BOM、序号、中心符号线、尺寸/注释、SVG/DXF 导出）
+├── mcp_server.go            # 本地 MCP Server 装配（默认 127.0.0.1:1206、11 个高杠杆工具、3 资源、1 提示词）
+├── mcp_modeling.go          # 无草图 3D 基本体、内联轮廓/拓扑过滤特征与 build_part 原子批处理执行器
+├── mcp_tools.go             # MCP 工作区、几何检查、特征管理、参考几何、草图、导出、装配体与工程图工具
+├── mcp_test.go              # MCP HTTP E2E、端口释放、无草图建模与零网格泄漏回归测试
+├── MCP.md                   # 本地 MCP 协议接入指南、客户端配置、工具参考与持续维护规范
 ├── service_test.go          # Go 零件服务层单测
 ├── service_multi_test.go    # 多文档工作区、装配体与工程图集成单测
 ├── e2e_bridge_test.go       # TestE2EServe HTTP/RPC 桥接（供无头浏览器端到端验证）
@@ -23,6 +28,12 @@ desktop/
 ├── tsconfig.json            # TypeScript 配置
 ├── index.html               # 桌面端页面入口
 ├── resources/               # 应用图标等资源
+├── internal/mcp/            # 纯 Go 标准库 MCP Streamable HTTP + JSON-RPC 2.0 传输层（无外部依赖）
+│   ├── types.go             # JSON-RPC 2.0 与 MCP 协议类型、结果构造器
+│   ├── security.go          # 回环地址强制校验与 Host/Origin DNS Rebinding 防护
+│   ├── session.go           # Mcp-Session-Id 会话管理与 SSE 通知广播
+│   ├── server.go            # /mcp、/health、Legacy /sse+/message 处理与优雅停机释放端口
+│   └── server_test.go       # MCP 协议、并发、安全与端口释放单测
 ├── internal/cad/            # Go 几何内核、特征、约束求解、装配体、工程图与导出
 │   ├── vec.go               # 向量与几何基础数学
 │   ├── mesh.go              # 网格数据结构与拓扑辅助
@@ -86,6 +97,13 @@ bun run dev              # mygo 原生桌面开发模式
 bun run build            # 打包桌面应用（mygo build）
 ```
 
+### 本地 MCP 服务（AI Agent 实时无草图建模）
+
+openSolid Desktop 启动时默认在 `http://127.0.0.1:1206/mcp` 开启标准 **MCP Streamable HTTP** 本地服务（健康检查 `http://127.0.0.1:1206/health`），退出应用时自动优雅关闭并立即释放 `1206` 端口。外部 AI Agent 可直接通过 **11 个精简高杠杆工具**进行**无草图（Sketchless）参数化 3D 建模**与原子批处理（`build_part`），变更实时刷新至当前打开的桌面视口。
+
+- 环境变量：`OPEN_SOLID_MCP_ADDR`（覆盖回环监听地址，默认 `127.0.0.1:1206`）、`OPEN_SOLID_MCP_DISABLED=1`（禁用 MCP 服务）。
+- 客户端接入配置（Antigravity / Cursor / Claude Code / `curl`）、完整工具/资源参考及维护规范详见 [MCP.md](MCP.md)。
+
 ### 无头浏览器 E2E 桥接服务（`TestE2EServe`）
 
 无需图形环境即可启动 HTTP + `POST /rpc/Solid.<Method>` 桥接，配合 Playwright 等浏览器测试已构建的前端产物：
@@ -109,6 +127,7 @@ OPEN_SOLID_E2E_PORT=0 go test -v -run TestE2EServe
 | 3D 装配体（`.osa`） | 零部件插入（已打开零件 / `.osd` 文件 / 内置参数预设件：带孔底板、圆柱轴、套筒、L 型支架、方块）；SE(3) 刚体配合求解器（10 类标准/高级配合：重合、同轴心含锁定旋转、平行、垂直、相切、距离、角度、锁定、宽度、对称，支持 `PreviewMate` 实时预览与 `Tab` 对齐翻转）；`Ctrl/Cmd+点击` 快捷配合浮动栏；QR 自由度分析（`(f)`/`(-)`/`(+)`/`(!)`）；配合约束下实时软拖动与移动/旋转零部件；线性/圆周零部件阵列；爆炸视图（多步骤 + 3D 三重轴拖动 + 滑块与动画展开/解除）；干涉检查（体交集高亮与同轴柱面弦差过滤）；装配体质量属性/剖面视图，以及多实体二进制 STL / 3MF / OBJ / STEP AP214 导出。 |
 | 2D 工程图 / 装配图（`.osdrw`） | 多图纸管理（A4–A0 横/纵向、GB/ISO 图框与分区、GB/T 10609 可编辑标题栏、第一视角/第三视角投影规则）；视图调色板（Task Pane）；标准三视图、模型视图、投影视图、剖面视图（自动交替角度剖面线）、局部视图与爆炸等轴测视图；纯 Go 2D HLR/HLV 消隐与轮廓线投影；自动材料明细表（BOM）；自动与手动零件序号（Balloon）；自动/手动中心符号线；2D 智能尺寸与注释，以及完整图纸 SVG / ASCII DXF 导出。 |
 | 评估与导出 | 零件测量（`MeasureItems`）、体积/表面积/质量/质心/惯性张量质量属性（`ComputeMassProperties`）、几何检查（`CheckGeometry`）、实时剖面切片（`SectionSlice`）；实体与装配体导出二进制 STL / 3MF / OBJ / STEP AP214（`ExportPath`），草图导出 2D ASCII DXF（`ExportSketchDXFPath`），工程图导出 SVG / ASCII DXF（`ExportDrawingPath`）。 |
+| 本地 MCP 服务 | 启动默认监听 `127.0.0.1:1206`（Streamable HTTP `POST`/`GET`/`DELETE /mcp` + `/health` + Legacy `/sse`），支持 `2025-06-18`/`2025-03-26`/`2024-11-05` 协商、`Mcp-Session-Id` 与本机 `Host`/`Origin` 防护；提供 11 个精简工具、3 个只读资源与 1 个提示词，支持无草图 3D 基本体、内联轮廓/贴面特征与单次调用原子批处理（`build_part`），实时同步 GUI 视口，退出应用即时释放 1206 端口，且严格禁止输出原始网格顶点数组。 |
 | 工作区与状态同步 | 前后端统一走 Go 服务按标签页隔离的撤销/重做栈；新建/打开/保存/另存为及关闭前脏状态确认；Display Pane（显示/隐藏/线框/透明度）、Rollback Bar、5 个左侧管理器标签页、右侧任务窗格（含工程图视图调色板）与右下角单位切换。 |
 
 ## SolidWorks 风格快捷键与视口交互
@@ -148,3 +167,7 @@ OPEN_SOLID_E2E_PORT=0 go test -v -run TestE2EServe
 4. **未实现 / 禁用命令**：CommandManager 中 **参考点**（`ref:point`）、**参考坐标系**（`ref:csys`）、**DimXpert**（`dimxpert:size`、`dimxpert:auto`）与 **曲面**（`surface:extrude`、`surface:loft`、`surface:trim`）当前处于禁用占位状态（`disabled: true`）。
 5. **装配体求解与功能边界**：网格混合内核下的配合约束仍以解析面/边组与网格几何为主，尚无子装配体柔性求解（Flexible Subassembly）、碰撞接触/运动仿真（Motion Simulation）、齿轮/凸轮等机械配合，亦不支持原生 SolidWorks `.sldprt` / `.sldasm` / `.slddrw` 二进制文件读写。
 6. **2D 工程图导出与标注边界**：工程图纸支持基于网格边线的 2D HLR/HLV 投影及完整图纸 SVG / ASCII DXF 导出，暂未内置矢量 PDF 导出，亦不包含完整形位公差（GD&T）、表面粗糙度或焊接符号编辑器。
+
+## MCP 适配维护约定
+
+后续对 `desktop/internal/cad/` 或 `desktop/service*.go` 新增或变更建模特征、装配、工程图、评估、导出或工作区能力时，**必须同步适配** `desktop/mcp_*.go`（保持无草图调用路径与零原始网格顶点输出的 Token 效率约定），补充 `desktop/mcp_test.go` 回归测试并更新 [MCP.md](MCP.md)，提交前确保 `go test -race ./...` 全部通过。

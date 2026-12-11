@@ -217,6 +217,56 @@ struct ViewportRefreshValidation {
         }
         metal.delegate=renderer; appearanceWindow.orderOut(nil)
         print("Five Metal display styles and continuous cylinder normals passed; PNG previews exported")
+
+        // Verify rightMouseDown context menu + Control+Left-Click preservation + occlusion overlay + CJK text hit + importedMeshBodies
+        let r2Model = WorkspaceModel()
+        let r2Box = SketchEntity(tool: .rectangle, start: CGPoint(x: -1, y: -1), end: CGPoint(x: 1, y: 1))
+        r2Model.document.sketchPlane = .front
+        r2Model.document.entities = [r2Box]
+        r2Model.document.extrusion = ExtrusionFeature(sourceEntityID: r2Box.id, depth: 2.0)
+        var backSupport = SketchSupport.reference(.front)
+        backSupport.origin = CADPoint3D(x: 0, y: 0, z: 0)
+        let lineBehind = SketchEntity(tool: .line, start: CGPoint(x: -2, y: 0), end: CGPoint(x: 2, y: 0))
+        let cjkText = SketchEntity(tool: .text, start: CGPoint(x: -1.8, y: 0.4), end: CGPoint(x: -1.8, y: 0.4), textContent: "测试汉字标签", textSize: 0.3)
+        let frontSketch = StoredSketch(id: UUID(), plane: .front, entities: [lineBehind, cjkText], support: backSupport)
+        r2Model.document.storedSketches = (r2Model.document.storedSketches ?? []) + [frontSketch]
+        r2Model.document.setSketchVisible(frontSketch.id, true)
+        r2Model.camera.fit(meshes: r2Model.allVisibleMeshes, in: size)
+        let r2Canvas = NormalSelectionCanvas(model: r2Model)
+        let textScreen = r2Canvas.screen(cjkText.start, sketch: frontSketch, size: size)
+        let textRect = r2Canvas.textHitScreenRect(for: cjkText, sketch: frontSketch, size: size)!
+        precondition(textRect.width > 12 && textRect.contains(textScreen))
+        let r2Root = NSHostingView(rootView: CADViewport(model: r2Model).frame(width: size.width, height: size.height))
+        let r2Window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        r2Window.contentView = r2Root; r2Window.orderFront(nil); settle(r2Window)
+        let r2Input = input(in: r2Root)!
+        precondition(r2Input.onRightClick != nil)
+        let solidCenter = r2Model.camera.project(SIMD3<Float>(0, 2.0, 0), in: size)
+        guard let faceMenu = r2Input.onRightClick?(solidCenter, size) else {
+            preconditionFailure("Expected right-click context menu on visible solid face")
+        }
+        precondition(faceMenu.items.contains { $0.title == "新建草图" })
+        precondition(faceMenu.items.contains { $0.title == "隐藏实体" })
+        r2Model.setBodyVisible(false)
+        guard let hiddenMenu = r2Input.onRightClick?(CGPoint(x: 10, y: 10), size) else {
+            preconditionFailure("Expected right-click context menu to show hidden body")
+        }
+        precondition(hiddenMenu.items.contains { $0.title == "显示实体" })
+        r2Model.setBodyVisible(true)
+        let ctrlLoc = r2Input.convert(solidCenter, to: nil)
+        r2Window.sendEvent(NSEvent.mouseEvent(with: .leftMouseDown, location: ctrlLoc, modifierFlags: .control, timestamp: 0, windowNumber: r2Window.windowNumber, context: nil, eventNumber: 21, clickCount: 1, pressure: 1)!)
+        r2Window.sendEvent(NSEvent.mouseEvent(with: .leftMouseUp, location: ctrlLoc, modifierFlags: .control, timestamp: 0, windowNumber: r2Window.windowNumber, context: nil, eventNumber: 22, clickCount: 1, pressure: 0)!)
+        settle(r2Window)
+        precondition(r2Model.selectionItems.contains { if case .solidFace = $0 { return true }; return false })
+        let r2Metal = metalView(in: r2Root)!
+        let r2Renderer = r2Metal.delegate as! MetalCADViewport.Renderer
+        let importedSTL = ImportedBody(name: "imp", sourceFormat: .stl, visible: true, brepData: nil, meshData: try ImportedMeshBuilder.fromExtrusionMesh(r2Model.extrusionMesh!), warnings: [])
+        r2Model.document.importedBodies = [importedSTL]
+        r2Root.rootView = CADViewport(model: r2Model).frame(width: size.width, height: size.height)
+        settle(r2Window)
+        precondition(r2Renderer.importedMeshes.count == 1)
+        r2Window.orderOut(nil)
+        print("Right-click context menu, Control+Left-Click preservation, CJK text hit and importedMeshes propagation passed")
         for mode in ["choosing-support","second-sketch","hole-positions"] {
             let model=WorkspaceModel()
             let profile=SketchEntity(tool:.rectangle,start:CGPoint(x:-0.6,y:-0.6),end:CGPoint(x:0.6,y:0.6))

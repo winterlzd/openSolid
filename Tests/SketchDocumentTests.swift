@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 @main
 struct SketchDocumentTests {
@@ -43,6 +44,37 @@ struct SketchDocumentTests {
             precondition(hypot(reversed.0.end.x-result.0.start.x,reversed.0.end.y-result.0.start.y)<1e-8)
         }
         precondition(SketchCornerGeometry.create(first:a,second:SketchEntity(tool:.line,start:.zero,end:CGPoint(x:0,y:3)),corner:.zero,size:4,fillet:true) == nil)
+
+        // Non-horizontal second line and hint disambiguation compatibility
+        let nonHoriz = SketchEntity(tool: .line, start: CGPoint(x: 0, y: 1), end: CGPoint(x: 3, y: 4))
+        let horizBase = SketchEntity(tool: .line, start: CGPoint(x: 0, y: 1), end: CGPoint(x: 5, y: 1))
+        let cornerNH = SketchCornerGeometry.create(first: horizBase, second: nonHoriz, corner: CGPoint(x: 0, y: 1), size: 0.3, fillet: true, firstHint: nil, secondHint: nil)!
+        precondition(hypot(cornerNH.0.start.x - cornerNH.2.end.x, cornerNH.0.start.y - cornerNH.2.end.y) < 1e-8)
+        precondition(hypot(cornerNH.1.start.x - cornerNH.2.arcEndPoint.x, cornerNH.1.start.y - cornerNH.2.arcEndPoint.y) < 1e-8)
+
+        // SketchFilletMetadata, SketchPointReference.Position (.arcStart/.arcEnd), and .angle Codable compatibility
+        let filletMeta = SketchFilletMetadata(firstLineID: horizBase.id, secondLineID: nonHoriz.id, cornerPoint: CGPoint(x: 0, y: 1), radius: 0.3)
+        let decodedFilletMeta = try JSONDecoder().decode(SketchFilletMetadata.self, from: JSONEncoder().encode(filletMeta))
+        precondition(decodedFilletMeta == filletMeta)
+
+        let arcLink = SketchLink(
+            kind: .coincident,
+            first: SketchPointReference(entityID: cornerNH.2.id, position: .arcStart),
+            second: SketchPointReference(entityID: nonHoriz.id, position: .end)
+        )
+        let angleDim = SketchDimensionConstraint(
+            first: SketchDimensionReference(entityID: horizBase.id),
+            second: SketchDimensionReference(entityID: nonHoriz.id),
+            kind: .angle,
+            value: 45
+        )
+        var docWithNew = CADDocument()
+        docWithNew.sketchPlane = .front
+        docWithNew.entities = [horizBase, nonHoriz, cornerNH.2]
+        docWithNew.sketchLinks = [arcLink]
+        docWithNew.sketchDimensions = [angleDim]
+        let decodedDocWithNew = try JSONDecoder().decode(CADDocument.self, from: JSONEncoder().encode(docWithNew))
+        precondition(decodedDocWithNew == docWithNew)
         print("Sketch document and corner geometry tests passed")
     }
 }

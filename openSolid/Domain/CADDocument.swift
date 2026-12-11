@@ -1,5 +1,7 @@
 import Foundation
 import CoreGraphics
+import CoreText
+import simd
 
 enum ReferencePlane: String, CaseIterable, Identifiable, Codable {
     case front = "前视基准面"
@@ -71,6 +73,7 @@ struct SketchEntity: Codable, Identifiable, Equatable {
     var splinePoints: [CGPoint]? = nil
     var textContent: String? = nil
     var textSize: Double? = nil
+    var filletInfo: SketchFilletMetadata? = nil
 
     var rectangleVertices: [CGPoint] {
         rectangleCorners ?? [start, CGPoint(x: end.x, y: start.y), end, CGPoint(x: start.x, y: end.y)]
@@ -106,6 +109,7 @@ struct StoredSketch: Codable, Equatable, Identifiable {
     var links: [SketchLink]?
     var dimensions: [SketchDimensionConstraint]? = nil
     var support: SketchSupport? = nil
+    var supportRef: PersistentFaceRef? = nil
 }
 
 /// A planar support in world coordinates. Mesh faces are temporary references until
@@ -129,6 +133,69 @@ struct SketchSupport: Codable, Equatable {
         let d = CADPoint3D(x:p.x-origin.x,y:p.y-origin.y,z:p.z-origin.z)
         return CGPoint(x:d.x*u.x+d.y*u.y+d.z*u.z,y:d.x*v.x+d.y*v.y+d.z*v.z)
     }
+
+    func sanitizedIfNeeded(tolerance: Double = 1e-6) -> SketchSupport {
+        let uVec = SIMD3<Double>(u.x, u.y, u.z)
+        let vVec = SIMD3<Double>(v.x, v.y, v.z)
+        let nVec = SIMD3<Double>(normal.x, normal.y, normal.z)
+        let allFinite = [origin.x, origin.y, origin.z, u.x, u.y, u.z, v.x, v.y, v.z, normal.x, normal.y, normal.z].allSatisfy(\.isFinite)
+        if allFinite {
+            let uLen = simd_length(uVec)
+            let vLen = simd_length(vVec)
+            let nLen = simd_length(nVec)
+            if abs(uLen - 1.0) <= tolerance,
+               abs(vLen - 1.0) <= tolerance,
+               abs(nLen - 1.0) <= tolerance,
+               abs(simd_dot(uVec, vVec)) <= tolerance,
+               abs(simd_dot(uVec, nVec)) <= tolerance,
+               abs(simd_dot(vVec, nVec)) <= tolerance {
+                return self
+            }
+        }
+
+        let safeOrigin = CADPoint3D(
+            x: origin.x.isFinite ? origin.x : 0,
+            y: origin.y.isFinite ? origin.y : 0,
+            z: origin.z.isFinite ? origin.z : 0
+        )
+        let rawN: SIMD3<Double>
+        if nVec.x.isFinite && nVec.y.isFinite && nVec.z.isFinite && simd_length(nVec) > 1e-12 {
+            rawN = simd_normalize(nVec)
+        } else if uVec.x.isFinite && uVec.y.isFinite && uVec.z.isFinite &&
+                  vVec.x.isFinite && vVec.y.isFinite && vVec.z.isFinite &&
+                  simd_length(simd_cross(uVec, vVec)) > 1e-12 {
+            rawN = simd_normalize(simd_cross(uVec, vVec))
+        } else {
+            rawN = SIMD3<Double>(0, 0, 1)
+        }
+
+        let finiteU = (uVec.x.isFinite && uVec.y.isFinite && uVec.z.isFinite) ? uVec : .zero
+        let uProj = finiteU - rawN * simd_dot(finiteU, rawN)
+        let newU: SIMD3<Double>
+        if simd_length(uProj) > 1e-9 {
+            newU = simd_normalize(uProj)
+        } else {
+            let angle = atan2(rawN.x, rawN.y)
+            let candidate = SIMD3<Double>(cos(angle), -sin(angle), 0)
+            let ortho = candidate - rawN * simd_dot(candidate, rawN)
+            if simd_length(ortho) > 1e-9 {
+                newU = simd_normalize(ortho)
+            } else {
+                let axis = abs(rawN.x) < 0.9 ? SIMD3<Double>(1, 0, 0) : SIMD3<Double>(0, 1, 0)
+                newU = simd_normalize(simd_cross(axis, rawN))
+            }
+        }
+
+        let finiteV = (vVec.x.isFinite && vVec.y.isFinite && vVec.z.isFinite) ? vVec : .zero
+        let origCross = simd_cross(finiteU, rawN)
+        let handedness: Double = (simd_length(finiteV) > 1e-12 && simd_length(origCross) > 1e-12 && simd_dot(origCross, finiteV) < 0) ? -1.0 : 1.0
+        let newV = simd_normalize(simd_cross(newU, rawN) * handedness)
+
+        func cad(_ vec: SIMD3<Double>) -> CADPoint3D {
+            CADPoint3D(x: vec.x, y: vec.y, z: vec.z)
+        }
+        return SketchSupport(origin: safeOrigin, u: cad(newU), v: cad(newV), normal: cad(rawN))
+    }
 }
 
 struct ProfileFeatureStep: Codable, Equatable, Identifiable {
@@ -140,7 +207,7 @@ struct ProfileFeatureStep: Codable, Equatable, Identifiable {
 }
 
 struct CADDocument: Codable, Equatable {
-    var formatVersion = 5
+    var formatVersion = 6
     var additionalFeatures:[ProfileFeatureStep]? = nil
     var sketchVisibility: [String:Bool]? = nil
     var bodyVisible: Bool? = nil
@@ -148,6 +215,7 @@ struct CADDocument: Codable, Equatable {
     var activeSketchID: UUID? = nil
     var storedSketches: [StoredSketch]? = nil
     var sketchSupport: SketchSupport? = nil
+    var sketchSupportRef: PersistentFaceRef? = nil
     var sketchPlane: ReferencePlane?
     var entities: [SketchEntity] = []
     var sketchLinks: [SketchLink]? = nil
@@ -158,11 +226,142 @@ struct CADDocument: Codable, Equatable {
     var cutRevolution: CutRevolutionFeature?
     var hole: HoleFeature? = nil
     var linearPattern: LinearPatternFeature?
+    var featureHistory: [FeatureStep]? = nil
+    var importedBodies: [ImportedBody]? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case formatVersion
+        case additionalFeatures
+        case sketchVisibility
+        case bodyVisible
+        case name
+        case activeSketchID
+        case storedSketches
+        case sketchSupport
+        case sketchSupportRef
+        case sketchPlane
+        case entities
+        case sketchLinks
+        case sketchDimensions
+        case extrusion
+        case revolution
+        case cutExtrusion
+        case cutRevolution
+        case hole
+        case linearPattern
+        case featureHistory
+        case importedBodies
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        formatVersion = try container.decodeIfPresent(Int.self, forKey: .formatVersion) ?? 1
+        additionalFeatures = try container.decodeIfPresent([ProfileFeatureStep].self, forKey: .additionalFeatures)
+        sketchVisibility = try container.decodeIfPresent([String: Bool].self, forKey: .sketchVisibility)
+        bodyVisible = try container.decodeIfPresent(Bool.self, forKey: .bodyVisible)
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? "零件1"
+        activeSketchID = try container.decodeIfPresent(UUID.self, forKey: .activeSketchID)
+        storedSketches = try container.decodeIfPresent([StoredSketch].self, forKey: .storedSketches)
+        sketchSupport = try container.decodeIfPresent(SketchSupport.self, forKey: .sketchSupport)
+        sketchSupportRef = try container.decodeIfPresent(PersistentFaceRef.self, forKey: .sketchSupportRef)
+        sketchPlane = try container.decodeIfPresent(ReferencePlane.self, forKey: .sketchPlane)
+        entities = try container.decodeIfPresent([SketchEntity].self, forKey: .entities) ?? []
+        sketchLinks = try container.decodeIfPresent([SketchLink].self, forKey: .sketchLinks)
+        sketchDimensions = try container.decodeIfPresent([SketchDimensionConstraint].self, forKey: .sketchDimensions)
+        extrusion = try container.decodeIfPresent(ExtrusionFeature.self, forKey: .extrusion)
+        revolution = try container.decodeIfPresent(RevolutionFeature.self, forKey: .revolution)
+        cutExtrusion = try container.decodeIfPresent(ExtrusionFeature.self, forKey: .cutExtrusion)
+        cutRevolution = try container.decodeIfPresent(CutRevolutionFeature.self, forKey: .cutRevolution)
+        hole = try container.decodeIfPresent(HoleFeature.self, forKey: .hole)
+        linearPattern = try container.decodeIfPresent(LinearPatternFeature.self, forKey: .linearPattern)
+        featureHistory = try container.decodeIfPresent([FeatureStep].self, forKey: .featureHistory)
+        importedBodies = try container.decodeIfPresent([ImportedBody].self, forKey: .importedBodies)
+        if formatVersion <= 5 {
+            sanitizeLegacySupports()
+        }
+    }
+
+    private enum LegacyStepID {
+        static let baseExtrusion = UUID(uuidString: "00000000-0000-4000-8000-000000000101")!
+        static let baseRevolution = UUID(uuidString: "00000000-0000-4000-8000-000000000102")!
+        static let cutExtrusion = UUID(uuidString: "00000000-0000-4000-8000-000000000103")!
+        static let cutRevolution = UUID(uuidString: "00000000-0000-4000-8000-000000000104")!
+        static let hole = UUID(uuidString: "00000000-0000-4000-8000-000000000105")!
+        static let linearPattern = UUID(uuidString: "00000000-0000-4000-8000-000000000106")!
+    }
+
+    var effectiveFeatures: [FeatureStep] {
+        if let featureHistory {
+            return featureHistory
+        }
+        var steps: [FeatureStep] = []
+        if let extrusion {
+            steps.append(FeatureStep(id: LegacyStepID.baseExtrusion, kind: .bossExtrude, extrusion: extrusion))
+        }
+        if let revolution {
+            steps.append(FeatureStep(id: LegacyStepID.baseRevolution, kind: .bossRevolve, revolution: revolution))
+        }
+        if let cutExtrusion {
+            steps.append(FeatureStep(id: LegacyStepID.cutExtrusion, kind: .cutExtrude, extrusion: cutExtrusion))
+        }
+        if let cutRevolution {
+            steps.append(
+                FeatureStep(
+                    id: LegacyStepID.cutRevolution,
+                    kind: .cutRevolve,
+                    revolution: RevolutionFeature(
+                        sourceEntityID: cutRevolution.sourceEntityID,
+                        axis: cutRevolution.axis,
+                        parameters: cutRevolution.parameters
+                    )
+                )
+            )
+        }
+        if let hole {
+            steps.append(FeatureStep(id: LegacyStepID.hole, kind: .holeWizard, hole: hole))
+        }
+        if let linearPattern {
+            steps.append(FeatureStep(id: LegacyStepID.linearPattern, kind: .linearPattern, linearPattern: linearPattern))
+        }
+        for step in additionalFeatures ?? [] {
+            if let ext = step.extrusion {
+                steps.append(FeatureStep(id: step.id, kind: step.isCut ? .cutExtrude : .bossExtrude, extrusion: ext))
+            } else if let rev = step.revolution {
+                steps.append(FeatureStep(id: step.id, kind: step.isCut ? .cutRevolve : .bossRevolve, revolution: rev))
+            }
+        }
+        return steps
+    }
+
+    mutating func sanitizeLegacySupports() {
+        sketchSupport = sketchSupport?.sanitizedIfNeeded()
+        if var sketches = storedSketches {
+            for index in sketches.indices {
+                sketches[index].support = sketches[index].support?.sanitizedIfNeeded()
+            }
+            storedSketches = sketches
+        }
+        if var h = hole {
+            h.support = h.support.sanitizedIfNeeded()
+            hole = h
+        }
+        if var history = featureHistory {
+            for index in history.indices {
+                if var stepHole = history[index].hole {
+                    stepHole.support = stepHole.support.sanitizedIfNeeded()
+                    history[index].hole = stepHole
+                }
+            }
+            featureHistory = history
+        }
+    }
 
     var sketches: [StoredSketch] {
         var result = storedSketches ?? []
         if let plane = sketchPlane {
-            result.append(StoredSketch(id:activeSketchID ?? UUID(uuidString:"00000000-0000-0000-0000-000000000001")!,plane:plane,entities:entities,links:sketchLinks,dimensions:sketchDimensions,support:sketchSupport))
+            result.append(StoredSketch(id:activeSketchID ?? UUID(uuidString:"00000000-0000-0000-0000-000000000001")!,plane:plane,entities:entities,links:sketchLinks,dimensions:sketchDimensions,support:sketchSupport,supportRef:sketchSupportRef))
         }
         return result
     }
@@ -173,7 +372,9 @@ struct CADDocument: Codable, Equatable {
 
     func isSketchVisible(_ id:UUID) -> Bool {
         if let value=sketchVisibility?[id.uuidString] { return value }
-        let sources=[extrusion?.sourceEntityID,revolution?.sourceEntityID,cutExtrusion?.sourceEntityID,cutRevolution?.sourceEntityID].compactMap { $0 } + (additionalFeatures ?? []).map(\.sourceEntityID)
+        let legacySources=[extrusion?.sourceEntityID,revolution?.sourceEntityID,cutExtrusion?.sourceEntityID,cutRevolution?.sourceEntityID].compactMap { $0 } + (additionalFeatures ?? []).map(\.sourceEntityID)
+        let historySources = (featureHistory ?? []).compactMap(\.sketchID)
+        let sources = Set(legacySources + historySources)
         return !(sketches.first { $0.id == id }?.entities.contains { sources.contains($0.id) } ?? false)
     }
 
@@ -198,13 +399,31 @@ struct CADDocument: Codable, Equatable {
             if additionalFeatures == nil { additionalFeatures=[] }
             additionalFeatures?.append(ProfileFeatureStep(id:stepID ?? UUID(),extrusion:newExtrusion,revolution:newRevolution,isCut:isCut))
         }
+        if featureHistory != nil {
+            let kind: FeatureStep.Kind = {
+                if newExtrusion != nil { return isCut ? .cutExtrude : .bossExtrude }
+                return isCut ? .cutRevolve : .bossRevolve
+            }()
+            if let stepID, let idx = featureHistory?.firstIndex(where: { $0.id == stepID }) {
+                featureHistory?[idx].kind = kind
+                featureHistory?[idx].extrusion = newExtrusion
+                featureHistory?[idx].revolution = newRevolution
+            } else if let idx = featureHistory?.firstIndex(where: { $0.sketchID == source && $0.isCut == isCut }) {
+                featureHistory?[idx].kind = kind
+                featureHistory?[idx].extrusion = newExtrusion
+                featureHistory?[idx].revolution = newRevolution
+            } else {
+                featureHistory?.append(FeatureStep(id: stepID ?? UUID(), kind: kind, extrusion: newExtrusion, revolution: newRevolution))
+            }
+        }
     }
 
-    mutating func createSketch(on plane: ReferencePlane, support: SketchSupport? = nil) {
+    mutating func createSketch(on plane: ReferencePlane, support: SketchSupport? = nil, supportRef: PersistentFaceRef? = nil) {
         storedSketches = sketches
         activeSketchID = UUID()
         sketchPlane = plane
         sketchSupport = support
+        sketchSupportRef = supportRef
         entities = []
         sketchLinks = nil
         sketchDimensions = nil
@@ -216,6 +435,7 @@ struct CADDocument: Codable, Equatable {
         activeSketchID = target.id
         sketchPlane = target.plane
         sketchSupport = target.support
+        sketchSupportRef = target.supportRef
         entities = target.entities
         sketchLinks = target.links
         sketchDimensions = target.dimensions
@@ -262,7 +482,7 @@ struct LinearPatternFeature: Codable, Equatable {
     var parameters: LinearPatternParameters? = nil
 }
 
-struct CADPoint3D: Codable, Equatable {
+struct CADPoint3D: Codable, Equatable, Hashable {
     var x: Double
     var y: Double
     var z: Double
@@ -282,6 +502,42 @@ struct ExtrusionMesh {
     var volume: Double
     var topologyVertices:[CADPoint3D]? = nil
     var edgeIDs:[UInt32]? = nil
+}
+
+enum SketchTextLayout {
+    static func boundingSize(content: String?, textSize: Double?) -> CGSize {
+        let displayText = (content?.isEmpty == false) ? content! : "草图文本"
+        let targetHeight = CGFloat(max(1e-4, textSize ?? 0.25))
+        let referenceFontSize: CGFloat = 100.0
+        let font = CTFontCreateUIFontForLanguage(.system, referenceFontSize, nil)
+            ?? CTFontCreateWithName("HelveticaNeue" as CFString, referenceFontSize, nil)
+        let attrs = [kCTFontAttributeName: font] as CFDictionary
+        let attrString = CFAttributedStringCreate(kCFAllocatorDefault, displayText as CFString, attrs)
+        let fallbackWidth = displayText.unicodeScalars.reduce(CGFloat(0)) { partial, scalar in
+            let isWide = scalar.value >= 0x1100
+            return partial + targetHeight * (isWide ? 1.0 : 0.6)
+        }
+        guard let attrString else {
+            return CGSize(width: max(targetHeight * 0.6, fallbackWidth), height: targetHeight)
+        }
+        let line = CTLineCreateWithAttributedString(attrString)
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let typographicWidth = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+        let glyphBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        let rawWidth = max(typographicWidth, glyphBounds.width)
+        let rawHeight = max(ascent + descent, glyphBounds.height, referenceFontSize)
+        let scale = targetHeight / referenceFontSize
+        let width = rawWidth > 1e-4 ? rawWidth * scale : max(targetHeight * 0.6, fallbackWidth)
+        let height = rawHeight > 1e-4 ? rawHeight * scale : targetHeight
+        return CGSize(width: width, height: height)
+    }
+
+    static func boundingRect(for entity: SketchEntity) -> CGRect {
+        let size = boundingSize(content: entity.textContent, textSize: entity.textSize)
+        return CGRect(x: entity.start.x, y: entity.start.y, width: size.width, height: size.height)
+    }
 }
 
 /// Sketch-space picking; tolerance is converted from logical screen points by the caller.
@@ -350,11 +606,10 @@ enum SketchPicking {
                 segments=sampled.indices.dropLast().map { (sampled[$0],sampled[$0+1]) }
             case .text:
                 vertices=[entity.start]
-                let content=entity.textContent ?? "草图文本"
-                let width=CGFloat(max(1,content.count))*CGFloat(entity.textSize ?? 0.25)*0.6
-                if cursor.x >= entity.start.x && cursor.x <= entity.start.x+width && cursor.y <= entity.start.y && cursor.y >= entity.start.y-CGFloat(entity.textSize ?? 0.25) {
-                    edges.append(Hit(point:entity.start,entityID:entity.id))
-                }
+                let rect = SketchTextLayout.boundingRect(for: entity)
+                let clampedX = min(max(cursor.x, rect.minX), rect.maxX)
+                let clampedY = min(max(cursor.y, rect.minY), rect.maxY)
+                edges.append(Hit(point: CGPoint(x: clampedX, y: clampedY), entityID: entity.id))
             case .select: continue
             }
             if entity.tool == .rectangle || entity.tool == .polygon {
@@ -471,6 +726,7 @@ struct HoleFeature: Codable, Equatable {
     var headDiameter = 0.8
     var headDepth = 0.2
     var countersinkAngle = 90.0
+    var supportRef: PersistentFaceRef? = nil
     var isValid: Bool {
         !positions.isEmpty && positions.allSatisfy { $0.x.isFinite && $0.y.isFinite } &&
         diameter.isFinite && diameter > 0 && depth.isFinite && depth > 0 &&

@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 @main
 struct SketchRelationTests {
@@ -267,7 +268,238 @@ struct SketchRelationTests {
         var document = CADDocument(); document.entities = solved; document.sketchLinks = [join,center]
         precondition(tryDecode(document) == document)
         precondition(SketchRelationSolver.solve(original: [],proposed: [],links: [],drivingID: nil) == [])
-        print("Sketch relation tests passed: point chains, fixed anchors, parallel/collinear/perpendicular, equal length/radius, tangency, midpoints, points on lines/circles, single and two-object driving dimensions, conflicts and persistence")
+
+        // Angle driving dimension: single-line horizontal angle (including 0 and negative) and two-line directed angle
+        do {
+            var baseLine = SketchEntity(tool: .line, start: .zero, end: CGPoint(x: 4, y: 2))
+            baseLine.drivingSize = 4
+            let zeroAngleDim = SketchDimensionConstraint(
+                first: dimensionRef(baseLine),
+                second: dimensionRef(baseLine),
+                kind: .angle,
+                value: 0
+            )
+            let anchorOrigin = SketchEntity(tool: .point, start: .zero, end: .zero, relations: [.fixed])
+            let pinOrigin = SketchLink(kind: .coincident, first: point(baseLine, .start), second: point(anchorOrigin, .start))
+            let solvedZero = SketchRelationSolver.solve(
+                original: [anchorOrigin, baseLine],
+                proposed: [anchorOrigin, baseLine],
+                links: [pinOrigin],
+                dimensions: [zeroAngleDim],
+                drivingID: baseLine.id
+            )!
+            near(solvedZero[1].end, CGPoint(x: 4, y: 0))
+
+            let negAngleDim = SketchDimensionConstraint(
+                first: dimensionRef(baseLine),
+                second: dimensionRef(baseLine),
+                kind: .angle,
+                value: -45
+            )
+            let solvedNeg = SketchRelationSolver.solve(
+                original: [anchorOrigin, baseLine],
+                proposed: [anchorOrigin, baseLine],
+                links: [pinOrigin],
+                dimensions: [negAngleDim],
+                drivingID: baseLine.id
+            )!
+            let negAngle = atan2(solvedNeg[1].end.y - solvedNeg[1].start.y, solvedNeg[1].end.x - solvedNeg[1].start.x) * 180 / .pi
+            precondition(abs(negAngle + 45) < 1e-7)
+
+            let fixedAxis = SketchEntity(tool: .line, start: .zero, end: CGPoint(x: 4, y: 0), relations: [.fixed])
+            var arm = SketchEntity(tool: .line, start: .zero, end: CGPoint(x: 3, y: 1))
+            arm.drivingSize = 3
+            let joinOrigin = SketchLink(kind: .coincident, first: point(fixedAxis, .start), second: point(arm, .start))
+            let twoLineAngleDim = SketchDimensionConstraint(
+                first: dimensionRef(fixedAxis),
+                second: dimensionRef(arm),
+                kind: .angle,
+                value: 60
+            )
+            let solvedTwoAngle = SketchRelationSolver.solve(
+                original: [fixedAxis, arm],
+                proposed: [fixedAxis, arm],
+                links: [joinOrigin],
+                dimensions: [twoLineAngleDim],
+                drivingID: arm.id
+            )!
+            let armAngle = atan2(solvedTwoAngle[1].end.y - solvedTwoAngle[1].start.y, solvedTwoAngle[1].end.x - solvedTwoAngle[1].start.x) * 180 / .pi
+            precondition(abs(armAngle - 60) < 1e-7)
+
+            // DOF analysis: fixedAxis (0 vars) + arm (4 vars) - coincident(2) - drivingSize(1) - angle(1) = 0 (fullyDefined)
+            let fullAnalysis = SketchRelationSolver.analyze(
+                entities: solvedTwoAngle,
+                links: [joinOrigin],
+                dimensions: [twoLineAngleDim]
+            )
+            precondition(fullAnalysis.status == .fullyDefined && fullAnalysis.degreesOfFreedom == 0)
+
+            // Without drivingSize -> 1 DOF (arm length is free)
+            var freeArm = solvedTwoAngle[1]
+            freeArm.drivingSize = nil
+            let underAnalysis = SketchRelationSolver.analyze(
+                entities: [fixedAxis, freeArm],
+                links: [joinOrigin],
+                dimensions: [twoLineAngleDim]
+            )
+            precondition(underAnalysis.status == .underDefined(dof: 1) && underAnalysis.degreesOfFreedom == 1)
+        }
+
+        // Arc endpoint references (.arcStart, .arcEnd) and arcSweep solver variable
+        do {
+            let pStart = SketchEntity(tool: .point, start: CGPoint(x: 2, y: 0), end: CGPoint(x: 2, y: 0), relations: [.fixed])
+            let pEnd = SketchEntity(tool: .point, start: CGPoint(x: 0, y: 2), end: CGPoint(x: 0, y: 2), relations: [.fixed])
+            let pCenter = SketchEntity(tool: .point, start: .zero, end: .zero, relations: [.fixed])
+            // Start with an arc that has wrong center/start/sweep
+            let arc = SketchEntity(tool: .arc, start: CGPoint(x: 0.2, y: -0.2), end: CGPoint(x: 1.8, y: 0.2), arcSweepRadians: 1.0)
+            let linkCenter = SketchLink(kind: .coincident, first: point(arc, .start), second: point(pCenter, .start))
+            let linkStart = SketchLink(kind: .coincident, first: point(arc, .arcStart), second: point(pStart, .start))
+            let linkEnd = SketchLink(kind: .coincident, first: point(arc, .arcEnd), second: point(pEnd, .start))
+            let arcSolved = SketchRelationSolver.solve(
+                original: [pCenter, pStart, pEnd, arc],
+                proposed: [pCenter, pStart, pEnd, arc],
+                links: [linkCenter, linkStart, linkEnd],
+                drivingID: arc.id
+            )!
+            near(arcSolved[3].start, .zero)
+            near(arcSolved[3].end, CGPoint(x: 2, y: 0))
+            near(arcSolved[3].arcEndPoint, CGPoint(x: 0, y: 2))
+            precondition(abs(arcSolved[3].arcSweep - .pi / 2) < 1e-7)
+
+            // Drag pEnd to (-2, 0) -> arcSweep must solve to pi (with center at origin, radius 2)
+            let pEndPi = SketchEntity(tool: .line, start: CGPoint(x: -2, y: 0), end: CGPoint(x: -1, y: 0), relations: [.fixed])
+            let arcOnLine = SketchEntity(tool: .arc, start: .zero, end: CGPoint(x: 2, y: 0), arcSweepRadians: .pi * 0.7)
+            let linkCenter2 = SketchLink(kind: .coincident, first: point(arcOnLine, .start), second: point(pCenter, .start))
+            let linkStart2 = SketchLink(kind: .coincident, first: point(arcOnLine, .arcStart), second: point(pStart, .start))
+            let linkArcLine = SketchLink(kind: .coincident, first: point(arcOnLine, .arcEnd), second: point(pEndPi, .start))
+            let sweptToPi = SketchRelationSolver.solve(
+                original: [pCenter, pStart, pEndPi, arcOnLine],
+                proposed: [pCenter, pStart, pEndPi, arcOnLine],
+                links: [linkCenter2, linkStart2, linkArcLine],
+                drivingID: arcOnLine.id
+            )!
+            near(sweptToPi[3].arcEndPoint, CGPoint(x: -2, y: 0))
+            precondition(abs(sweptToPi[3].arcRadius - 2) < 1e-7)
+            precondition(abs(abs(sweptToPi[3].arcSweep) - .pi) < 1e-7)
+
+            // Free center + driving radius + fixed endpoints: center and arcSweep adjust together
+            let pFarEnd = SketchEntity(tool: .point, start: CGPoint(x: -2, y: 0), end: CGPoint(x: -2, y: 0), relations: [.fixed])
+            var freeCenterArc = SketchEntity(tool: .arc, start: CGPoint(x: 0.2, y: -1.8), end: CGPoint(x: 2, y: 0), arcSweepRadians: 1.4)
+            freeCenterArc.drivingSize = 3.0
+            let linkFreeStart = SketchLink(kind: .coincident, first: point(freeCenterArc, .arcStart), second: point(pStart, .start))
+            let linkFreeEnd = SketchLink(kind: .coincident, first: point(freeCenterArc, .arcEnd), second: point(pFarEnd, .start))
+            let solvedFreeCenter = SketchRelationSolver.solve(
+                original: [pStart, pFarEnd, freeCenterArc],
+                proposed: [pStart, pFarEnd, freeCenterArc],
+                links: [linkFreeStart, linkFreeEnd],
+                drivingID: freeCenterArc.id
+            )!
+            near(solvedFreeCenter[2].end, CGPoint(x: 2, y: 0))
+            near(solvedFreeCenter[2].arcEndPoint, CGPoint(x: -2, y: 0))
+            precondition(abs(Double(solvedFreeCenter[2].arcRadius) - 3.0) < 1e-7)
+            near(solvedFreeCenter[2].start, CGPoint(x: 0, y: -sqrt(5.0)))
+        }
+
+        // Conflict diagnosis via leave-one-out
+        do {
+            let l1 = SketchEntity(tool: .line, start: .zero, end: CGPoint(x: 4, y: 0), relations: [.fixed])
+            let l2 = SketchEntity(tool: .line, start: CGPoint(x: 0, y: 2), end: CGPoint(x: 4, y: 3))
+            let unrelated = SketchEntity(tool: .line, start: CGPoint(x: 10, y: 10), end: CGPoint(x: 12, y: 10))
+            let par = SketchLink(kind: .parallel, first: point(l1, .start), second: point(l2, .start))
+            let perp = SketchLink(kind: .perpendicular, first: point(l1, .start), second: point(l2, .start))
+            let eqUnrelated = SketchLink(kind: .equal, first: point(l2, .start), second: point(unrelated, .start))
+
+            let diag = SketchRelationSolver.diagnoseConflict(
+                entities: [l1, l2, unrelated],
+                links: [par, perp, eqUnrelated],
+                dimensions: []
+            )
+            precondition(Set(diag.conflictingLinkIDs) == Set([par.id, perp.id]))
+            precondition(!diag.conflictingLinkIDs.contains(eqUnrelated.id))
+            precondition(!diag.message.isEmpty)
+
+            let analysis = SketchRelationSolver.analyze(
+                entities: [l1, l2, unrelated],
+                links: [par, perp, eqUnrelated],
+                dimensions: []
+            )
+            guard case .overDefined(let badLinks, let badDims, let msg) = analysis.status else {
+                fatalError("Expected .overDefined status")
+            }
+            precondition(Set(badLinks) == Set([par.id, perp.id]) && badDims.isEmpty && !msg.isEmpty)
+
+            // Conflicting .horizontal + .angle(45°) and two conflicting .angle dimensions
+            let hl = SketchEntity(tool: .line, start: .zero, end: CGPoint(x: 4, y: 0), relations: [.horizontal])
+            let ang45 = SketchDimensionConstraint(
+                first: SketchDimensionReference(entityID: hl.id),
+                second: SketchDimensionReference(entityID: hl.id),
+                kind: .angle, value: 45
+            )
+            let hAnalysis = SketchRelationSolver.analyze(entities: [hl], links: [], dimensions: [ang45])
+            guard case .overDefined(let hLinks, let hDims, _) = hAnalysis.status else {
+                fatalError("Expected .overDefined for horizontal + 45° angle")
+            }
+            precondition(hLinks.isEmpty && hDims == [ang45.id])
+
+            let ang30 = SketchDimensionConstraint(
+                first: SketchDimensionReference(entityID: l1.id),
+                second: SketchDimensionReference(entityID: l2.id),
+                kind: .angle, value: 30
+            )
+            let ang60 = SketchDimensionConstraint(
+                first: SketchDimensionReference(entityID: l1.id),
+                second: SketchDimensionReference(entityID: l2.id),
+                kind: .angle, value: 60
+            )
+            let twoAngAnalysis = SketchRelationSolver.analyze(entities: [l1, l2], links: [], dimensions: [ang30, ang60])
+            guard case .overDefined(_, let twoBadDims, _) = twoAngAnalysis.status else {
+                fatalError("Expected .overDefined for conflicting angle dimensions")
+            }
+            precondition(Set(twoBadDims) == Set([ang30.id, ang60.id]))
+        }
+
+        // Single-line and two-line .angle convergence across quadrants (0°, 90°, -45°, 135°, 180°)
+        do {
+            for targetDeg in [0.0, 90.0, -45.0, -90.0, 135.0, 180.0] {
+                let line = SketchEntity(tool: .line, start: .zero, end: CGPoint(x: 3, y: 2))
+                let dim = SketchDimensionConstraint(
+                    first: SketchDimensionReference(entityID: line.id),
+                    second: SketchDimensionReference(entityID: line.id),
+                    kind: .angle,
+                    value: targetDeg
+                )
+                let solved = SketchRelationSolver.solve(
+                    original: [line], proposed: [line], links: [], dimensions: [dim], drivingID: nil
+                )
+                precondition(solved != nil, "Single-line .angle \(targetDeg)° must solve")
+                let solvedAng = atan2(solved![0].end.y - solved![0].start.y, solved![0].end.x - solved![0].start.x) * 180.0 / .pi
+                let diff = atan2(sin((Double(solvedAng) - targetDeg) * .pi / 180.0), cos((Double(solvedAng) - targetDeg) * .pi / 180.0))
+                precondition(abs(diff) < 1e-5, "Single-line .angle \(targetDeg)° mismatch: \(solvedAng)")
+
+                let analysis = SketchRelationSolver.analyze(entities: [line], links: [], dimensions: [dim])
+                if case .overDefined = analysis.status {
+                    fatalError("Single unconstrained line with 1 angle \(targetDeg)° must not report .overDefined")
+                }
+            }
+
+            let base = SketchEntity(tool: .line, start: .zero, end: CGPoint(x: 5, y: 0), relations: [.fixed])
+            for targetDeg in [-135.0, -90.0, -45.0, 0.0, 90.0, 135.0, 180.0] {
+                let other = SketchEntity(tool: .line, start: .zero, end: CGPoint(x: 3, y: 2))
+                let coin = SketchLink(kind: .coincident, first: point(base, .start), second: point(other, .start))
+                let dim = SketchDimensionConstraint(
+                    first: SketchDimensionReference(entityID: base.id),
+                    second: SketchDimensionReference(entityID: other.id),
+                    kind: .angle,
+                    value: targetDeg
+                )
+                let solved = SketchRelationSolver.solve(
+                    original: [base, other], proposed: [base, other], links: [coin], dimensions: [dim], drivingID: nil
+                )
+                precondition(solved != nil, "Two-line .angle \(targetDeg)° must solve")
+            }
+        }
+
+        print("Sketch relation tests passed: point chains, fixed anchors, parallel/collinear/perpendicular, equal length/radius, tangency, midpoints, points on lines/circles, single and two-object driving dimensions, angles, arc endpoints, DOF analysis, conflicts and persistence")
     }
     static func tryDecode(_ document: CADDocument) -> CADDocument {
         try! JSONDecoder().decode(CADDocument.self,from: JSONEncoder().encode(document))

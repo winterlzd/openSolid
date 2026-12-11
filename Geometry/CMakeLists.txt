@@ -10,13 +10,13 @@ set(CMAKE_INSTALL_RPATH "@loader_path")
 
 find_package(OpenCASCADE 7.9.3 EXACT CONFIG REQUIRED)
 
-add_library(OpenSolidGeometry SHARED src/GeometryBridge.cpp)
+add_library(OpenSolidGeometry SHARED src/GeometryBridge.cpp src/GeometryDataExchange.cpp)
 target_include_directories(OpenSolidGeometry
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
     PRIVATE ${OpenCASCADE_INCLUDE_DIR}
 )
 set(OPEN_SOLID_OCCT_TOOLKITS
-    TKBO TKPrim TKMesh TKTopAlgo TKGeomAlgo TKShHealing TKBRep TKGeomBase TKG3d TKG2d TKMath TKernel
+    TKDESTEP TKDEIGES TKXSBase TKDE TKBool TKBO TKPrim TKMesh TKTopAlgo TKGeomAlgo TKShHealing TKBRep TKGeomBase TKG3d TKG2d TKMath TKernel
 )
 foreach(toolkit IN LISTS OPEN_SOLID_OCCT_TOOLKITS)
     target_link_libraries(OpenSolidGeometry PRIVATE "${OpenCASCADE_LIBRARY_DIR}/lib${toolkit}.dylib")
