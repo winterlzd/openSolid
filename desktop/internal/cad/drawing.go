@@ -735,10 +735,13 @@ func GenerateAutoBalloons(
 	const marginOff = 16.0
 
 	clampSheet := func(p Vec2) Vec2 {
-		return V2(
-			math.Max(32, math.Min(w-18, p.X)),
-			math.Max(18, math.Min(h-18, p.Y)),
-		)
+		x := math.Max(32, math.Min(w-18, p.X))
+		y := math.Max(20, math.Min(h-18, p.Y))
+		// Keep balloons & elbows strictly clear of the bottom-right GB/ISO Title Block (x >= w-195, y <= 75).
+		if x >= w-195 && y <= 75 {
+			y = math.Min(h-18, 78.0)
+		}
+		return V2(x, y)
 	}
 
 	created := make([]*DrawingBalloon, 0, len(items))
@@ -754,10 +757,17 @@ func GenerateAutoBalloons(
 			stepX = math.Max(minSpacing, span/float64(n-1))
 			startX = cx - 0.5*stepX*float64(n-1)
 		}
+		// Keep the whole top row inside [32, w-18] without bunching at edges.
+		if startX < 32 {
+			startX = 32
+		}
+		if n > 1 && startX+stepX*float64(n-1) > w-18 {
+			startX = math.Max(32, (w-18)-stepX*float64(n-1))
+		}
 		targetY := proj.BoundsMax.Y + marginOff
 		for i, it := range topItems {
 			textPos := clampSheet(V2(startX+float64(i)*stepX, targetY))
-			elbow := V2(textPos.X, math.Max(it.anchor.Y, textPos.Y-6.0))
+			elbow := clampSheet(V2(textPos.X, math.Max(it.anchor.Y, textPos.Y-6.0)))
 			b := &DrawingBalloon{
 				ID:          doc.NewID("bal"),
 				ViewID:      viewID,
@@ -786,9 +796,19 @@ func GenerateAutoBalloons(
 			startY = cy + 0.5*stepY*float64(n-1)
 		}
 		targetX := proj.BoundsMax.X + marginOff
+		minAllowedY := 20.0
+		if targetX >= w-195 {
+			minAllowedY = 78.0
+		}
+		if startY > h-18 {
+			startY = h - 18
+		}
+		if n > 1 && startY-stepY*float64(n-1) < minAllowedY {
+			startY = math.Min(h-18, minAllowedY+stepY*float64(n-1))
+		}
 		for i, it := range rightItems {
 			textPos := clampSheet(V2(targetX, startY-float64(i)*stepY))
-			elbow := V2(math.Min(textPos.X-6.0, math.Max(it.anchor.X, proj.BoundsMax.X+6.0)), textPos.Y)
+			elbow := clampSheet(V2(math.Min(textPos.X-6.0, math.Max(it.anchor.X, proj.BoundsMax.X+6.0)), textPos.Y))
 			b := &DrawingBalloon{
 				ID:          doc.NewID("bal"),
 				ViewID:      viewID,

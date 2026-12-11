@@ -367,3 +367,49 @@ func TestAssemblyDrawingExplodedBOMAutoBalloonsSVGDXFAndJSON(t *testing.T) {
 		t.Fatalf("drawing JSON round-trip mismatch: %+v", doc2)
 	}
 }
+
+func TestAutoBalloonBorderAndTitleBlockClamping(t *testing.T) {
+	asm := NewAssemblyDoc("边界夹紧测试")
+	parts := []string{"plate", "shaft", "collar", "block", "bracket"}
+	for i, kind := range parts {
+		p := NewPresetPart(kind)
+		asm.Components = append(asm.Components, &AssemblyComponent{
+			ID:           string(rune('a' + i)),
+			Name:         p.Title + "<1>",
+			PartName:     p.Title,
+			InstanceNum:  1,
+			EmbeddedPart: p,
+			Pose:         Pose{Pos: V3(float64(i)*15, float64(i)*10, 0), Rot: IdentityQuat()},
+			Fixed:        true,
+		})
+	}
+
+	doc := NewDrawingDoc("标题栏避让", "A3", "landscape")
+	sh := doc.ActiveSheet()
+	sw, shH := PaperDimensions(sh.PaperSize, sh.Orientation)
+	// Place view near bottom-right corner so naive top/right balloons would hit border & GB title block.
+	v := &DrawingView{
+		ID: "vCorner", Name: "角部视图", Kind: "iso", SourceKind: "assembly",
+		EmbeddedAssembly: asm, Orientation: "iso", Scale: 1.0,
+		DisplayStyle: "hlr", Pos: V2(sw-60, 50), ShowLabel: true,
+	}
+	sh.Views = []*DrawingView{v}
+	build := doc.Rebuild(sh.ID, nil)
+
+	balloons := GenerateAutoBalloons(doc, sh, "vCorner", build, nil)
+	if len(balloons) != len(parts) {
+		t.Fatalf("expected %d balloons, got %d", len(parts), len(balloons))
+	}
+	checkPoint := func(label string, p Vec2) {
+		if p.X < 32-1e-6 || p.X > sw-18+1e-6 || p.Y < 20-1e-6 || p.Y > shH-18+1e-6 {
+			t.Fatalf("%s out of inner border [32,%.0f]x[20,%.0f]: %+v", label, sw-18, shH-18, p)
+		}
+		if p.X >= sw-195 && p.Y <= 75 {
+			t.Fatalf("%s overlaps GB Title Block (x>=%.0f, y<=75): %+v", label, sw-195, p)
+		}
+	}
+	for _, b := range balloons {
+		checkPoint("TextPos", b.TextPos)
+		checkPoint("Elbow", b.Elbow)
+	}
+}
