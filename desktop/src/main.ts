@@ -4775,6 +4775,7 @@ function ensureDrawingCanvas(): DrawingCanvas {
       const parentSum = drw?.views.find((v) => v.view.id === parentViewId);
       const parent = parentSum?.view;
       let offsetPos: Vec2 = { x: 260, y: 165 };
+      let candidates: Vec2[] = [];
       if (drw) {
         const dx = end.x - start.x;
         const dy = end.y - start.y;
@@ -4787,10 +4788,10 @@ function ensureDrawingCanvas(): DrawingCanvas {
         const ph = pb && pb.boundsMax.y > pb.boundsMin.y ? (pb.boundsMax.y - pb.boundsMin.y) : 65;
         const estW = Math.max(56, Math.min(76, pw));
         const estH = Math.max(52, Math.min(68, ph));
-        const stepX = (pw + estW) * 0.5 + 16;
-        const stepY = (ph + estH) * 0.5 + 16;
+        const stepX = (pw + estW) * 0.5 + 18;
+        const stepY = (ph + estH) * 0.5 + 18;
         const base = parent?.pos ?? { x: drw.width * 0.35, y: drw.height * 0.6 };
-        const candidates: Vec2[] = [
+        candidates = [
           { x: base.x + nx * stepX, y: base.y + ny * stepY },
           { x: base.x - nx * stepX, y: base.y - ny * stepY },
           { x: base.x + stepX, y: base.y },
@@ -4798,8 +4799,9 @@ function ensureDrawingCanvas(): DrawingCanvas {
           { x: base.x - stepX, y: base.y },
           { x: base.x, y: base.y + stepY },
         ];
-        offsetPos = findFreeSheetPos(drw, estW, estH, candidates[0], candidates);
+        offsetPos = findFreeSheetPos(drw, estW, estH, candidates[0], candidates, { reserveBomCorner: true });
       }
+      const prevIds = new Set((drw?.views ?? []).map((v) => v.view.id));
       void Solid.addDrawingView({
         kind: "section",
         parentViewId,
@@ -4811,20 +4813,22 @@ function ensureDrawingCanvas(): DrawingCanvas {
           flipDir: drwToolOpts.sectionFlip,
         },
         showLabel: true,
-      }).then((s) => {
+      }).then(async (s) => {
+        const settled = await deoverlapNewDrawingView(s, prevIds, candidates[0] ?? offsetPos, candidates);
         const nextChar = String.fromCharCode(((drwToolOpts.sectionLabel || "A").charCodeAt(0) - 65 + 1) % 26 + 65);
         drwToolOpts = { ...drwToolOpts, sectionLabel: nextChar };
         drwTool = "select";
         drwPanel = null;
-        apply(s);
+        apply(settled);
       }).catch((err) => showToast(err, true));
     },
     onCreateDetailCircle(parentViewId, center, radius) {
       const drw = snap?.drawing;
       const parent = drw?.views.find((v) => v.view.id === parentViewId)?.view;
       const preferred = parent ? { x: parent.pos.x + 115, y: parent.pos.y - 60 } : { x: 300, y: 120 };
-      const offsetPos = drw ? findFreeSheetPos(drw, 68, 68, preferred, [preferred]) : preferred;
+      const offsetPos = drw ? findFreeSheetPos(drw, 68, 68, preferred, [preferred], { reserveBomCorner: true }) : preferred;
       const baseScale = parent?.scale || drw?.scale || 1;
+      const prevIds = new Set((drw?.views ?? []).map((v) => v.view.id));
       void Solid.addDrawingView({
         kind: "detail",
         parentViewId,
@@ -4836,10 +4840,11 @@ function ensureDrawingCanvas(): DrawingCanvas {
           radius: Math.max(4, radius),
         },
         showLabel: true,
-      }).then((s) => {
+      }).then(async (s) => {
+        const settled = await deoverlapNewDrawingView(s, prevIds, preferred, [preferred]);
         drwTool = "select";
         drwPanel = null;
-        apply(s);
+        apply(settled);
       }).catch((err) => showToast(err, true));
     },
     onCreateDimension(viewId, p1, p2, textPos, kind, circle) {
@@ -4918,15 +4923,23 @@ function openEditDrawingViewPM(viewId: string) {
   render();
 }
 
+interface FreeSheetPosOpts {
+  excludeViewId?: string;
+  reserveBomCorner?: boolean;
+  viewPad?: number;
+}
+
 function findFreeSheetPos(
   drw: NonNullable<Snapshot["drawing"]>,
   estW: number,
   estH: number,
   preferredPos?: Vec2,
   extraCandidates?: Vec2[],
+  opts?: FreeSheetPosOpts,
 ): Vec2 {
   type Rect = { x0: number; y0: number; x1: number; y1: number; weight: number };
   const occupied: Rect[] = [];
+  const viewPad = opts?.viewPad ?? 12;
 
   // GB/ISO Title Block bottom-right protected zone
   occupied.push({
@@ -4939,32 +4952,39 @@ function findFreeSheetPos(
 
   // Existing views (actual projected bounds + label/balloon padding)
   for (const vs of drw.views) {
+    if (opts?.excludeViewId && vs.view.id === opts.excludeViewId) continue;
     const bmin = vs.projected?.boundsMin;
     const bmax = vs.projected?.boundsMax;
     const valid = bmin && bmax && bmax.x > bmin.x + 1 && bmax.y > bmin.y + 1;
-    const x0 = (valid ? bmin.x : vs.view.pos.x - 42) - 10;
-    const x1 = (valid ? bmax.x : vs.view.pos.x + 42) + 10;
-    const y0 = (valid ? bmin.y : vs.view.pos.y - 34) - 12;
-    const y1 = (valid ? bmax.y : vs.view.pos.y + 34) + 10;
+    const x0 = (valid ? bmin.x : vs.view.pos.x - 42) - viewPad;
+    const x1 = (valid ? bmax.x : vs.view.pos.x + 42) + viewPad;
+    const y0 = (valid ? bmin.y : vs.view.pos.y - 34) - (viewPad + 2);
+    const y1 = (valid ? bmax.y : vs.view.pos.y + 34) + viewPad;
     occupied.push({ x0, y0, x1, y1, weight: 1 });
   }
 
   // Existing BOM tables (top-left anchor)
   for (const bom of drw.bomTables) {
-    const bw = 152;
-    const bh = 12 + Math.max(1, bom.rows.length) * 7.5;
+    const bw = 160;
+    const bh = 12 + Math.max(2, bom.rows.length) * 7.5;
     occupied.push({
       x0: bom.pos.x - 6,
       y0: bom.pos.y - bh - 6,
       x1: bom.pos.x + bw + 6,
       y1: bom.pos.y + 6,
-      weight: 4,
+      weight: 5,
     });
   }
 
-  const minX = Math.min(drw.width * 0.5, 30 + estW * 0.5);
+  // Soft-preference reserve for the standard GB top-right BOM corner when placing views
+  const bomReserve: Rect | null =
+    opts?.reserveBomCorner && drw.bomTables.length === 0
+      ? { x0: drw.width - 188, y0: drw.height - 58, x1: drw.width, y1: drw.height, weight: 2 }
+      : null;
+
+  const minX = Math.min(drw.width * 0.5, 32 + estW * 0.5);
   const maxX = Math.max(minX, drw.width - 16 - estW * 0.5);
-  const minY = Math.min(drw.height * 0.5, 18 + estH * 0.5);
+  const minY = Math.min(drw.height * 0.5, 20 + estH * 0.5);
   const maxY = Math.max(minY, drw.height - 16 - estH * 0.5);
 
   const clamp = (p: Vec2): Vec2 => ({
@@ -4972,55 +4992,147 @@ function findFreeSheetPos(
     y: Math.round(Math.max(minY, Math.min(maxY, p.y))),
   });
 
-  const overlapPenalty = (p: Vec2): number => {
-    const x0 = p.x - estW * 0.5;
-    const x1 = p.x + estW * 0.5;
-    const y0 = p.y - estH * 0.5;
-    const y1 = p.y + estH * 0.5;
+  const rectOverlap = (p: Vec2, r: Rect): number => {
+    const ox = Math.min(p.x + estW * 0.5, r.x1) - Math.max(p.x - estW * 0.5, r.x0);
+    const oy = Math.min(p.y + estH * 0.5, r.y1) - Math.max(p.y - estH * 0.5, r.y0);
+    return ox > 0 && oy > 0 ? ox * oy * r.weight : 0;
+  };
+
+  const hardPenalty = (p: Vec2): number => {
     let pen = 0;
-    for (const r of occupied) {
-      const ox = Math.min(x1, r.x1) - Math.max(x0, r.x0);
-      const oy = Math.min(y1, r.y1) - Math.max(y0, r.y0);
-      if (ox > 0 && oy > 0) pen += ox * oy * r.weight;
-    }
+    for (const r of occupied) pen += rectOverlap(p, r);
     return pen;
   };
 
-  // 1. Check caller-supplied preferred slots first (exact zero-collision wins immediately)
+  const softPenalty = (p: Vec2): number => (bomReserve ? rectOverlap(p, bomReserve) : 0);
+
+  // 1. Check caller-supplied preferred slots first (zero hard + zero soft wins immediately)
   for (const raw of extraCandidates ?? []) {
     const c = clamp(raw);
-    if (overlapPenalty(c) === 0) return c;
+    if (hardPenalty(c) === 0 && softPenalty(c) === 0) return c;
   }
 
-  // 2. Scan sheet grid for collision-free positions; break ties by distance to target
-  const target = clamp(preferredPos ?? { x: drw.width * 0.72, y: drw.height * 0.58 });
-  const step = 10;
+  // 2. Scan sheet grid: prefer zero-hard & zero-soft, then zero-hard, then min weighted overlap
+  const target = clamp(preferredPos ?? { x: drw.width * 0.65, y: drw.height * 0.48 });
+  const step = 8;
+  let bestIdeal: Vec2 | null = null;
+  let bestIdealDist = Infinity;
   let bestFree: Vec2 | null = null;
-  let bestFreeDist = Infinity;
+  let bestFreeScore = Infinity;
   let bestFallback: Vec2 = target;
   let bestFallbackScore = Infinity;
 
   for (let y = maxY; y >= minY; y -= step) {
     for (let x = minX; x <= maxX; x += step) {
       const c = { x: Math.round(x), y: Math.round(y) };
-      const pen = overlapPenalty(c);
+      const hp = hardPenalty(c);
+      const sp = softPenalty(c);
       const dist = Math.hypot(c.x - target.x, c.y - target.y);
-      if (pen === 0) {
-        if (dist < bestFreeDist) {
-          bestFreeDist = dist;
+      if (hp === 0 && sp === 0) {
+        if (dist < bestIdealDist) {
+          bestIdealDist = dist;
+          bestIdeal = c;
+        }
+      } else if (hp === 0) {
+        const s = sp + dist * 0.5;
+        if (s < bestFreeScore) {
+          bestFreeScore = s;
           bestFree = c;
         }
       } else {
-        const score = pen + dist * 0.5;
-        if (score < bestFallbackScore) {
-          bestFallbackScore = score;
+        const s = hp * 10 + sp + dist * 0.5;
+        if (s < bestFallbackScore) {
+          bestFallbackScore = s;
           bestFallback = c;
         }
       }
     }
   }
 
-  return bestFree ?? bestFallback;
+  return bestIdeal ?? bestFree ?? bestFallback;
+}
+
+/**
+ * Post-projection exact clamp & de-overlap: inspects the kernel's actual
+ * projected bbox of the newly created view and, if it clips the inner sheet
+ * border or overlaps any existing view/BOM/Title Block, issues one exact
+ * MoveDrawingView to guarantee zero overlap and clean border clearance.
+ */
+async function deoverlapNewDrawingView(
+  res: Snapshot,
+  prevViewIds: Set<string>,
+  preferredPos?: Vec2,
+  extraCandidates?: Vec2[],
+): Promise<Snapshot> {
+  const drw = res.drawing;
+  if (!drw) return res;
+  const newVs = drw.views.find((vs) => !prevViewIds.has(vs.view.id));
+  if (!newVs) return res;
+  const bmin = newVs.projected?.boundsMin;
+  const bmax = newVs.projected?.boundsMax;
+  if (!bmin || !bmax || bmax.x <= bmin.x + 1 || bmax.y <= bmin.y + 1) return res;
+
+  const actualW = bmax.x - bmin.x;
+  const actualH = bmax.y - bmin.y;
+  const curCx = (bmin.x + bmax.x) * 0.5;
+  const curCy = (bmin.y + bmax.y) * 0.5;
+  const offX = curCx - newVs.view.pos.x;
+  const offY = curCy - newVs.view.pos.y;
+
+  const outOfBorder =
+    bmin.x < 31 || bmax.x > drw.width - 15 || bmin.y < 19 || bmax.y > drw.height - 15;
+  const hitsTitleBlock = bmax.x > drw.width - 196 && bmin.y < 76;
+  const hitsBomCorner = drw.bomTables.length === 0 && bmax.x > drw.width - 188 && bmax.y > drw.height - 58;
+
+  let hitsOther = false;
+  for (const other of drw.views) {
+    if (other.view.id === newVs.view.id) continue;
+    const obmin = other.projected?.boundsMin;
+    const obmax = other.projected?.boundsMax;
+    if (!obmin || !obmax || obmax.x <= obmin.x + 1) continue;
+    const ox = Math.min(bmax.x, obmax.x + 12) - Math.max(bmin.x, obmin.x - 12);
+    const oy = Math.min(bmax.y, obmax.y + 12) - Math.max(bmin.y, obmin.y - 14);
+    if (ox > 0 && oy > 0) {
+      hitsOther = true;
+      break;
+    }
+  }
+  if (!hitsOther) {
+    for (const bom of drw.bomTables) {
+      const bh = 12 + Math.max(2, bom.rows.length) * 7.5;
+      const ox = Math.min(bmax.x, bom.pos.x + 166) - Math.max(bmin.x, bom.pos.x - 6);
+      const oy = Math.min(bmax.y, bom.pos.y + 6) - Math.max(bmin.y, bom.pos.y - bh - 6);
+      if (ox > 0 && oy > 0) {
+        hitsOther = true;
+        break;
+      }
+    }
+  }
+
+  if (!outOfBorder && !hitsTitleBlock && !hitsOther && !hitsBomCorner) {
+    return res;
+  }
+
+  const targetCenter = findFreeSheetPos(
+    drw,
+    actualW,
+    actualH,
+    preferredPos ?? { x: curCx, y: curCy },
+    extraCandidates,
+    { excludeViewId: newVs.view.id, reserveBomCorner: true, viewPad: 12 },
+  );
+  const nextPos: Vec2 = {
+    x: Math.round(targetCenter.x - offX),
+    y: Math.round(targetCenter.y - offY),
+  };
+  if (Math.hypot(nextPos.x - newVs.view.pos.x, nextPos.y - newVs.view.pos.y) < 1) {
+    return res;
+  }
+  try {
+    return await Solid.moveDrawingView(newVs.view.id, nextPos);
+  } catch {
+    return res;
+  }
 }
 
 function renderDrawingViewPaletteInto(body: HTMLElement) {
@@ -5049,11 +5161,12 @@ function renderDrawingViewPaletteInto(body: HTMLElement) {
       const estW = exploded ? 86 : 78;
       const estH = exploded ? 62 : 60;
       const preferred = exploded
-        ? { x: drw.width * 0.78, y: drw.height * 0.62 }
-        : { x: drw.width * 0.65, y: drw.height * 0.55 };
-      const pos = findFreeSheetPos(drw, estW, estH, preferred);
+        ? { x: drw.width * 0.56, y: drw.height * 0.45 }
+        : { x: drw.width * 0.62, y: drw.height * 0.5 };
+      const pos = findFreeSheetPos(drw, estW, estH, preferred, undefined, { reserveBomCorner: true });
+      const prevIds = new Set(drw.views.map((v) => v.view.id));
       try {
-        apply(await Solid.addDrawingView({
+        const created = await Solid.addDrawingView({
           kind: orientation === "iso" ? "iso" : "model",
           sourceKind: src.kind === "assembly" ? "assembly" : "part",
           sourceDocId: src.id,
@@ -5063,7 +5176,8 @@ function renderDrawingViewPaletteInto(body: HTMLElement) {
           exploded,
           pos,
           showLabel: true,
-        }));
+        });
+        apply(await deoverlapNewDrawingView(created, prevIds, preferred));
       } catch (err) {
         showToast(err, true);
       }
@@ -5131,7 +5245,7 @@ async function handleDrawingCommand(id: string) {
   }
   if (id === "drw:modelView") {
     drwTool = "select";
-    const freePos = findFreeSheetPos(drw, 82, 64, { x: drw.width * 0.35, y: drw.height * 0.58 });
+    const freePos = findFreeSheetPos(drw, 82, 64, { x: drw.width * 0.35, y: drw.height * 0.58 }, undefined, { reserveBomCorner: true });
     drwViewDraft = {
       ...drwViewDraft,
       mode: "create",
@@ -5228,7 +5342,9 @@ function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["
           } else {
             const src = openModels.find((m) => m.id === drwViewDraft.sourceDocId);
             const srcKind = src?.kind === "assembly" ? "assembly" : "part";
-            apply(await Solid.addDrawingView(makeDrawingViewInput(drwViewDraft, srcKind)));
+            const prevIds = new Set(drw.views.map((v) => v.view.id));
+            const created = await Solid.addDrawingView(makeDrawingViewInput(drwViewDraft, srcKind));
+            apply(await deoverlapNewDrawingView(created, prevIds, { x: drwViewDraft.posX, y: drwViewDraft.posY }));
           }
           drwPanel = null;
           managerTab = "tree";
@@ -5262,7 +5378,14 @@ function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["
     renderBOMPM(panel, drw, drwSelected?.kind === "view" ? drwSelected.id : "", {
       async insertBOM(viewId) {
         try {
-          const pos = { x: Math.max(30, drw.width - 190), y: Math.max(90, drw.height - 25) };
+          const bomW = 160;
+          const bomH = 42;
+          const pref = { x: drw.width - 100, y: drw.height - 36 };
+          const center = findFreeSheetPos(drw, bomW, bomH, pref, [pref], { reserveBomCorner: false, viewPad: 8 });
+          const pos = {
+            x: Math.round(center.x - bomW * 0.5),
+            y: Math.round(center.y + bomH * 0.5),
+          };
           apply(await Solid.addBOMTable(viewId, pos));
         } catch (err) {
           showToast(err, true);
