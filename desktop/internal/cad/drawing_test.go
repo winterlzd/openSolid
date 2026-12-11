@@ -413,3 +413,44 @@ func TestAutoBalloonBorderAndTitleBlockClamping(t *testing.T) {
 		checkPoint("Elbow", b.Elbow)
 	}
 }
+
+func TestStandard3ViewsA3SpacingAndTitleBlockClearance(t *testing.T) {
+	asm := NewAssemblyDoc("标准三视图间距测试")
+	plate := NewPresetPart("plate")
+	shaft := NewPresetPart("shaft")
+	collar := NewPresetPart("collar")
+	asm.Components = []*AssemblyComponent{
+		{ID: "c1", Name: "安装板<1>", PartName: "安装板", InstanceNum: 1, EmbeddedPart: plate, Pose: IdentityPose(), Fixed: true},
+		{ID: "c2", Name: "销轴<1>", PartName: "销轴", InstanceNum: 1, EmbeddedPart: shaft, Pose: Pose{Pos: V3(0, 0, 12), Rot: IdentityQuat()}, Fixed: true},
+		{ID: "c3", Name: "轴套<1>", PartName: "轴套", InstanceNum: 1, EmbeddedPart: collar, Pose: Pose{Pos: V3(0, 0, 20), Rot: IdentityQuat()}, Fixed: true},
+	}
+
+	doc := NewDrawingDoc("A3三视图", "A3", "landscape")
+	sh := doc.ActiveSheet()
+	sw, shH := PaperDimensions(sh.PaperSize, sh.Orientation)
+	vs := CreateStandard3Views(doc, sh, "assembly", "", "", nil, asm, true)
+	build := doc.Rebuild(sh.ID, nil)
+
+	pvFront := build.Views[vs[0].ID]
+	pvTop := build.Views[vs[1].ID]
+	pvLeft := build.Views[vs[2].ID]
+	pvIso := build.Views[vs[3].ID]
+
+	// Check >= 20 mm vertical gaps (Front above Top, Left above Iso) and Iso cleanly above GB Title Block.
+	if gap := pvFront.BoundsMin.Y - pvTop.BoundsMax.Y; gap < 20.0 {
+		t.Fatalf("Front-Top vertical gap = %.2f mm, want >= 20 mm", gap)
+	}
+	if gap := pvLeft.BoundsMin.Y - pvIso.BoundsMax.Y; gap < 20.0 {
+		t.Fatalf("Left-Iso vertical gap = %.2f mm, want >= 20 mm (leftBot=%.2f isoTop=%.2f)", gap, pvLeft.BoundsMin.Y, pvIso.BoundsMax.Y)
+	}
+	if pvIso.BoundsMin.Y < 80.0 {
+		t.Fatalf("Iso bottom Y = %.2f mm, want >= 80 mm above GB Title Block", pvIso.BoundsMin.Y)
+	}
+	// All views must stay inside inner border [32, W-18] x [22, H-18].
+	for i, pv := range []*ProjectedViewResult{pvFront, pvTop, pvLeft, pvIso} {
+		if pv.BoundsMin.X < 32 || pv.BoundsMax.X > sw-18 || pv.BoundsMin.Y < 22 || pv.BoundsMax.Y > shH-18 {
+			t.Fatalf("view %d bounds [%.1f,%.1f]->[%.1f,%.1f] outside inner border [32,%.0f]x[22,%.0f]",
+				i, pv.BoundsMin.X, pv.BoundsMin.Y, pv.BoundsMax.X, pv.BoundsMax.Y, sw-18, shH-18)
+		}
+	}
+}
