@@ -4771,8 +4771,35 @@ function ensureDrawingCanvas(): DrawingCanvas {
       }).catch((err) => showToast(err, true));
     },
     onCreateSectionLine(parentViewId, start, end) {
-      const parent = snap?.drawing?.views.find((v) => v.view.id === parentViewId)?.view;
-      const offsetPos = parent ? { x: parent.pos.x + 110, y: parent.pos.y } : { x: 260, y: 165 };
+      const drw = snap?.drawing;
+      const parentSum = drw?.views.find((v) => v.view.id === parentViewId);
+      const parent = parentSum?.view;
+      let offsetPos: Vec2 = { x: 260, y: 165 };
+      if (drw) {
+        const dx = end.x - start.x;
+        const dy = end.y - start.y;
+        const len = Math.hypot(dx, dy) || 1;
+        // Perpendicular unit vector to the cutting line
+        const nx = -dy / len;
+        const ny = dx / len;
+        const pb = parentSum?.projected;
+        const pw = pb && pb.boundsMax.x > pb.boundsMin.x ? (pb.boundsMax.x - pb.boundsMin.x) : 75;
+        const ph = pb && pb.boundsMax.y > pb.boundsMin.y ? (pb.boundsMax.y - pb.boundsMin.y) : 65;
+        const estW = Math.max(56, Math.min(76, pw));
+        const estH = Math.max(52, Math.min(68, ph));
+        const stepX = (pw + estW) * 0.5 + 16;
+        const stepY = (ph + estH) * 0.5 + 16;
+        const base = parent?.pos ?? { x: drw.width * 0.35, y: drw.height * 0.6 };
+        const candidates: Vec2[] = [
+          { x: base.x + nx * stepX, y: base.y + ny * stepY },
+          { x: base.x - nx * stepX, y: base.y - ny * stepY },
+          { x: base.x + stepX, y: base.y },
+          { x: base.x, y: base.y - stepY },
+          { x: base.x - stepX, y: base.y },
+          { x: base.x, y: base.y + stepY },
+        ];
+        offsetPos = findFreeSheetPos(drw, estW, estH, candidates[0], candidates);
+      }
       void Solid.addDrawingView({
         kind: "section",
         parentViewId,
@@ -4793,9 +4820,11 @@ function ensureDrawingCanvas(): DrawingCanvas {
       }).catch((err) => showToast(err, true));
     },
     onCreateDetailCircle(parentViewId, center, radius) {
-      const parent = snap?.drawing?.views.find((v) => v.view.id === parentViewId)?.view;
-      const offsetPos = parent ? { x: parent.pos.x + 115, y: parent.pos.y - 60 } : { x: 300, y: 120 };
-      const baseScale = parent?.scale || snap?.drawing?.scale || 1;
+      const drw = snap?.drawing;
+      const parent = drw?.views.find((v) => v.view.id === parentViewId)?.view;
+      const preferred = parent ? { x: parent.pos.x + 115, y: parent.pos.y - 60 } : { x: 300, y: 120 };
+      const offsetPos = drw ? findFreeSheetPos(drw, 68, 68, preferred, [preferred]) : preferred;
+      const baseScale = parent?.scale || drw?.scale || 1;
       void Solid.addDrawingView({
         kind: "detail",
         parentViewId,
@@ -4889,6 +4918,111 @@ function openEditDrawingViewPM(viewId: string) {
   render();
 }
 
+function findFreeSheetPos(
+  drw: NonNullable<Snapshot["drawing"]>,
+  estW: number,
+  estH: number,
+  preferredPos?: Vec2,
+  extraCandidates?: Vec2[],
+): Vec2 {
+  type Rect = { x0: number; y0: number; x1: number; y1: number; weight: number };
+  const occupied: Rect[] = [];
+
+  // GB/ISO Title Block bottom-right protected zone
+  occupied.push({
+    x0: drw.width - 196,
+    y0: 0,
+    x1: drw.width,
+    y1: 76,
+    weight: 20,
+  });
+
+  // Existing views (actual projected bounds + label/balloon padding)
+  for (const vs of drw.views) {
+    const bmin = vs.projected?.boundsMin;
+    const bmax = vs.projected?.boundsMax;
+    const valid = bmin && bmax && bmax.x > bmin.x + 1 && bmax.y > bmin.y + 1;
+    const x0 = (valid ? bmin.x : vs.view.pos.x - 42) - 10;
+    const x1 = (valid ? bmax.x : vs.view.pos.x + 42) + 10;
+    const y0 = (valid ? bmin.y : vs.view.pos.y - 34) - 12;
+    const y1 = (valid ? bmax.y : vs.view.pos.y + 34) + 10;
+    occupied.push({ x0, y0, x1, y1, weight: 1 });
+  }
+
+  // Existing BOM tables (top-left anchor)
+  for (const bom of drw.bomTables) {
+    const bw = 152;
+    const bh = 12 + Math.max(1, bom.rows.length) * 7.5;
+    occupied.push({
+      x0: bom.pos.x - 6,
+      y0: bom.pos.y - bh - 6,
+      x1: bom.pos.x + bw + 6,
+      y1: bom.pos.y + 6,
+      weight: 4,
+    });
+  }
+
+  const minX = Math.min(drw.width * 0.5, 30 + estW * 0.5);
+  const maxX = Math.max(minX, drw.width - 16 - estW * 0.5);
+  const minY = Math.min(drw.height * 0.5, 18 + estH * 0.5);
+  const maxY = Math.max(minY, drw.height - 16 - estH * 0.5);
+
+  const clamp = (p: Vec2): Vec2 => ({
+    x: Math.round(Math.max(minX, Math.min(maxX, p.x))),
+    y: Math.round(Math.max(minY, Math.min(maxY, p.y))),
+  });
+
+  const overlapPenalty = (p: Vec2): number => {
+    const x0 = p.x - estW * 0.5;
+    const x1 = p.x + estW * 0.5;
+    const y0 = p.y - estH * 0.5;
+    const y1 = p.y + estH * 0.5;
+    let pen = 0;
+    for (const r of occupied) {
+      const ox = Math.min(x1, r.x1) - Math.max(x0, r.x0);
+      const oy = Math.min(y1, r.y1) - Math.max(y0, r.y0);
+      if (ox > 0 && oy > 0) pen += ox * oy * r.weight;
+    }
+    return pen;
+  };
+
+  // 1. Check caller-supplied preferred slots first (exact zero-collision wins immediately)
+  for (const raw of extraCandidates ?? []) {
+    const c = clamp(raw);
+    if (overlapPenalty(c) === 0) return c;
+  }
+
+  // 2. Scan sheet grid for collision-free positions; break ties by distance to target
+  const target = clamp(preferredPos ?? { x: drw.width * 0.72, y: drw.height * 0.58 });
+  const step = 10;
+  let bestFree: Vec2 | null = null;
+  let bestFreeDist = Infinity;
+  let bestFallback: Vec2 = target;
+  let bestFallbackScore = Infinity;
+
+  for (let y = maxY; y >= minY; y -= step) {
+    for (let x = minX; x <= maxX; x += step) {
+      const c = { x: Math.round(x), y: Math.round(y) };
+      const pen = overlapPenalty(c);
+      const dist = Math.hypot(c.x - target.x, c.y - target.y);
+      if (pen === 0) {
+        if (dist < bestFreeDist) {
+          bestFreeDist = dist;
+          bestFree = c;
+        }
+      } else {
+        const score = pen + dist * 0.5;
+        if (score < bestFallbackScore) {
+          bestFallbackScore = score;
+          bestFallback = c;
+        }
+      }
+    }
+  }
+
+  return bestFree ?? bestFallback;
+}
+
 function renderDrawingViewPaletteInto(body: HTMLElement) {
   if (!snap) return;
   const openModels = (snap.tabs ?? []).filter((t) => t.kind === "part" || t.kind === "assembly");
@@ -4910,20 +5044,21 @@ function renderDrawingViewPaletteInto(body: HTMLElement) {
     async placeView(orientation, exploded) {
       const src = openModels.find((m) => m.id === drwPaletteSourceId);
       if (!src || !snap?.drawing) return;
-      const count = snap.drawing.views.length;
-      const col = count % 3;
-      const row = Math.floor(count / 3);
-      const pos = {
-        x: Math.min(snap.drawing.width - 70, 95 + col * 115),
-        y: Math.max(70, snap.drawing.height - 85 - row * 95),
-      };
+      const drw = snap.drawing;
+      const scale = exploded ? Number(((drw.scale || 1) * 0.6).toFixed(2)) : 0;
+      const estW = exploded ? 86 : 78;
+      const estH = exploded ? 62 : 60;
+      const preferred = exploded
+        ? { x: drw.width * 0.78, y: drw.height * 0.62 }
+        : { x: drw.width * 0.65, y: drw.height * 0.55 };
+      const pos = findFreeSheetPos(drw, estW, estH, preferred);
       try {
         apply(await Solid.addDrawingView({
           kind: orientation === "iso" ? "iso" : "model",
           sourceKind: src.kind === "assembly" ? "assembly" : "part",
           sourceDocId: src.id,
           orientation,
-          scale: 0,
+          scale,
           displayStyle: orientation === "iso" ? "shadedEdges" : "hlr",
           exploded,
           pos,
@@ -4996,13 +5131,14 @@ async function handleDrawingCommand(id: string) {
   }
   if (id === "drw:modelView") {
     drwTool = "select";
+    const freePos = findFreeSheetPos(drw, 82, 64, { x: drw.width * 0.35, y: drw.height * 0.58 });
     drwViewDraft = {
       ...drwViewDraft,
       mode: "create",
       editViewId: undefined,
       sourceDocId: defaultSrc,
-      posX: Math.round(drw.width * 0.35),
-      posY: Math.round(drw.height * 0.58),
+      posX: Math.round(freePos.x),
+      posY: Math.round(freePos.y),
     };
     drwPanel = "modelView";
     managerTab = "props";
@@ -5030,10 +5166,16 @@ async function handleDrawingCommand(id: string) {
   const mapped = toolMap[id];
   if (mapped) {
     drwTool = mapped.canvasTool;
+    const defaultTargetViewId =
+      mapped.pmTool === "centermark"
+        ? ""
+        : drwSelected?.kind === "view"
+          ? drwSelected.id
+          : (drw.views[0]?.view.id ?? "");
     drwToolOpts = {
       ...drwToolOpts,
       tool: mapped.pmTool,
-      targetViewId: drwSelected?.kind === "view" ? drwSelected.id : (drw.views[0]?.view.id ?? ""),
+      targetViewId: defaultTargetViewId,
     };
     drwPanel = "tool";
     managerTab = "props";

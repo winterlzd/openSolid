@@ -1077,7 +1077,7 @@ export function renderDrawingToolPM(
             <div class="pm-row">
               <label>目标视图</label>
               <select id="dt-vid">
-                <option value="">当前图纸全部视图</option>
+                <option value="" ${!opts.targetViewId ? "selected" : ""}>当前图纸全部视图</option>
                 ${views.map((vs) => `<option value="${escapeHTML(vs.view.id)}" ${vs.view.id === opts.targetViewId ? "selected" : ""}>${escapeHTML(formatDrawingViewLabel(vs.view))}</option>`).join("")}
               </select>
             </div>
