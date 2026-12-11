@@ -493,10 +493,10 @@ func CreateStandard3Views(
 	usableW := usableRight - usableLeft
 	usableH := usableTop - usableBot
 
-	col1X := usableLeft + usableW*0.30
-	col2X := usableLeft + usableW*0.70
-	rowTopY := usableBot + usableH*0.70
-	rowBotY := usableBot + usableH*0.32
+	col1X := usableLeft + usableW*0.24
+	col2X := usableLeft + usableW*0.54
+	rowTopY := usableBot + usableH*0.84
+	rowBotY := usableBot + usableH*0.34
 
 	isThird := strings.EqualFold(sheet.ProjectionMethod, "thirdAngle")
 
@@ -512,11 +512,16 @@ func CreateStandard3Views(
 		topProjDir = "top"
 		sideProjDir = "right"
 	} else {
-		// First-Angle (GB/ISO): Front top-left, Top directly below Front, Left to the right of Front, Iso bottom-right (above title block).
+		// First-Angle (GB/ISO): Front top-left, Top directly below Front, Left to the right of Front,
+		// Iso below Left yet cleanly above the GB Title Block with >= 20 mm vertical clearance between views.
 		frontPos = V2(col1X, rowTopY)
 		topPos = V2(col1X, rowBotY)
 		sidePos = V2(col2X, rowTopY)
-		isoPos = V2(col2X, math.Max(rowBotY+25, 95))
+		isoY := usableBot + usableH*0.455
+		if h >= 260 && isoY < 135.5 {
+			isoY = 135.5
+		}
+		isoPos = V2(col2X, isoY)
 		topProjDir = "bottom"
 		sideProjDir = "right"
 	}
