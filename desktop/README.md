@@ -1,6 +1,6 @@
 # openSolid Desktop
 
-跨平台（macOS / Windows / Linux）原生桌面参数化 CAD 原型，使用 **Go + mygo (`v0.11.0`)** 作为原生窗口、菜单、文件对话框与 IPC 服务层，**TypeScript (`^7`) + Three.js (`^0.180.0`)** 构建工作区、草图交互与 3D 视口，并由自研 Go 混合几何内核 (`internal/cad`) 提供建模、约束求解、评估与多格式导出。
+跨平台（macOS / Windows / Linux）原生桌面参数化 CAD 原型，支持 **零件（`.osd`）、3D 装配体（`.osa`）与 2D 工程图（`.osdrw`）** 多文档工作区。应用使用 **Go + mygo (`v0.11.0`)** 作为原生窗口、菜单、文件对话框与 IPC 服务层，**TypeScript (`^7`) + Three.js (`^0.180.0`)** 构建工作区、草图交互、3D 零件/装配视口与 2D 工程图画布，并由自研 Go 混合几何内核 (`internal/cad`) 提供建模、2D/3D 约束求解、HLR 消隐投影、评估与多格式导出。
 
 > 仓库根目录保留原有的 macOS SwiftUI + Metal + OCCT 7.9.3 原生应用；`desktop/` 为独立的 Go + TypeScript + Three.js 跨平台桌面客户端（当前版本 `0.6.0`）。
 
@@ -9,8 +9,12 @@
 ```text
 desktop/
 ├── main.go                  # mygo 窗口启动、原生菜单、Dirty 状态与快捷键绑定
-├── service.go               # Solid Go RPC 服务、撤销/重做栈、文件与对话框操作
-├── service_test.go          # Go 服务层单测
+├── service.go               # Solid Go RPC 服务（零件建模/评估/导出、文件与对话框操作）
+├── service_workspace.go     # 多文档工作区管理（.osd/.osa/.osdrw 标签页、独立撤销栈、关联刷新）
+├── service_assembly.go      # 装配体 RPC 服务（插件、配合预览/求解、软拖动、阵列、爆炸、干涉、质量、剖面、导出）
+├── service_drawing.go       # 工程图 RPC 服务（多图纸、视图、BOM、序号、中心符号线、尺寸/注释、SVG/DXF 导出）
+├── service_test.go          # Go 零件服务层单测
+├── service_multi_test.go    # 多文档工作区、装配体与工程图集成单测
 ├── e2e_bridge_test.go       # TestE2EServe HTTP/RPC 桥接（供无头浏览器端到端验证）
 ├── go.mod / go.sum          # Go 模块依赖（含 mygo v0.11.0）
 ├── package.json             # 前端依赖与脚本（vite ^8, three ^0.180.0, typescript ^7）
@@ -19,7 +23,7 @@ desktop/
 ├── tsconfig.json            # TypeScript 配置
 ├── index.html               # 桌面端页面入口
 ├── resources/               # 应用图标等资源
-├── internal/cad/            # Go 几何内核、特征、约束求解与导出
+├── internal/cad/            # Go 几何内核、特征、约束求解、装配体、工程图与导出
 │   ├── vec.go               # 向量与几何基础数学
 │   ├── mesh.go              # 网格数据结构与拓扑辅助
 │   ├── triangulate.go       # 多边形 / 带孔轮廓三角剖分
@@ -38,15 +42,26 @@ desktop/
 │   ├── detail.go            # 实体圆角 / 倒角（TopoID EdgeRef 与 StructuralEdges）
 │   ├── features_ext.go      # 筋（Rib）、拔模（Draft）、组合（Combine）
 │   ├── evaluate.go          # 测量、质量属性、几何检查、剖面切片（SectionSlice）
-│   ├── export.go            # 导出 STL、STEP AP214、3MF、OBJ、DXF
+│   ├── export.go            # 零件导出 STL、STEP AP214、3MF、OBJ 与草图 DXF
 │   ├── document.go          # .osd JSON 文档序列化（DocumentVersion = 3，兼容读取 v1–v3）
-│   └── *_test.go            # 内核单测（constraints, detail, features, geometry, k1, k2）
-└── src/                     # 前端工作区、草图交互、3D 视口与 IPC 绑定
-    ├── main.ts              # 前端总控、命令调度、撤销/重做、快捷键与生命周期
+│   ├── assembly.go          # .osa 装配体文档模型、零部件解析、线性/圆周阵列、爆炸位姿与内置预设件
+│   ├── assembly_solver.go   # SE(3) 刚体配合求解器（10 类配合、LM 迭代、QR 自由度分析与软拖动）
+│   ├── assembly_eval.go     # 装配体干涉检查（含同轴柱面弦差过滤）、质量属性、剖面与多实体导出
+│   ├── drawing.go           # .osdrw 工程图文档模型、图纸规格（A4–A0）、标题栏、标准三视图、BOM 与自动序号
+│   ├── drawing_hlr.go       # 纯 Go 2D HLR/HLV 消隐与轮廓线投影、剖面线生成与局部视图裁剪
+│   ├── drawing_export.go    # 完整工程图纸 SVG 与 ASCII DXF 导出
+│   └── *_test.go            # 内核单测（constraints, detail, features, geometry, k1, k2, assembly, drawing）
+└── src/                     # 前端工作区、草图交互、3D 视口、工程图画布与 IPC 绑定
+    ├── main.ts              # 前端总控、多文档命令调度、撤销/重做、快捷键与生命周期
     ├── doc.ts               # 前端文档模型、视图状态与类型定义
     ├── sketch.ts            # 2D 草图画法、吸附、选择、就地尺寸与拖动
-    ├── viewport.ts          # Three.js 视口、相机导航、框选、高亮、剖面与参考基准显示
+    ├── viewport.ts          # Three.js 零件视口、相机导航、框选、高亮、剖面与参考基准显示
+    ├── viewport_assembly.ts # Three.js 装配体视口层（多件渲染、面/边/轴拾取、软拖动、爆炸三重轴、干涉高亮）
+    ├── drawing_canvas.ts    # 2D SVG/Canvas 工程图纸渲染、视图拖拽、剖切线/局部圆、尺寸与标注交互
     ├── ui.ts                # CommandManager、5 标签管理器、Display Pane、任务窗格、弹出菜单
+    ├── ui_tabs.ts           # 多文档顶部标签栏与 SolidWorks 风格新建文档弹窗（零件 / 装配体 / 工程图）
+    ├── ui_assembly.ts       # 装配体特征树、快捷配合浮动栏与配合/插件/移动旋转/阵列/爆炸/干涉/质量属性面板
+    ├── ui_drawing.ts        # 工程图特征树、图纸标签栏、视图调色板（Task Pane）与视图/BOM/标注属性面板
     ├── mygo.ts              # mygo generate 生成的 TypeScript RPC 绑定
     └── style.css            # SolidWorks 风格桌面工作区样式
 ```
@@ -87,19 +102,22 @@ OPEN_SOLID_E2E_PORT=0 go test -v -run TestE2EServe
 
 | 模块 | 当前已实现范围 |
 |---|---|
-| 文档与持久引用 | `.osd` JSON 文档版本 `3`（向后读取 v1–v3）；支持基准面、实体平面及参考基准面支撑；`TopoID` 跨重建面/边标识；特征树历史回退（`RollbackTo`）。 |
+| 多零件 / 多文档工作区 | 支持 `.osd`（零件）、`.osa`（装配体）、`.osdrw`（工程图）三类文档多标签切换、独立撤销/重做栈与脏状态提示；提供 SolidWorks 风格新建文档弹窗（`Ctrl/Cmd+N` / `Ctrl+Tab`）、多实体可见性控制，以及 `Part -> Assembly -> Drawing` 关联实时刷新。 |
+| 文档与持久引用 | `.osd` 零件 JSON 文档版本 `3`（向后读取 v1–v3），`.osa` 装配体与 `.osdrw` 工程图 JSON 持久化；支持基准面、实体平面及参考基准面支撑；`TopoID` 跨重建面/边标识；特征树历史回退（`RollbackTo`）。 |
 | 2D 草图与约束 | 直线/中心线/中点线、多种矩形、圆/三点圆、圆心/三点/相切圆弧、槽口、正多边形、椭圆、样条、点、草图文字（闭合轮廓环）；智能尺寸、QR 秩分析 + LM + 软拖动约束求解；强力修剪（`PowerTrim`）、延伸、等距、转换实体、镜像、圆角/倒角、线性/圆周草图阵列。 |
 | 3D 特征建模 | 拉伸凸台/切除（单向/双向/中面/薄壁/指定终止条件/合并）、旋转凸台/切除（单向/双向/薄壁）；异型孔向导（ISO `M2..M20`、ANSI `#6..1/2"`，支持直孔/柱形沉头/锥形沉头/螺纹底孔）；圆角/倒角（支持凸/凹/曲边及 `TopoID` 引用）；抽壳（多面移除/向外/内凹）；扫描、放样（平滑侧壁）；筋（`Rib`）、拔模（`Draft`）、组合（`Combine`）；线性/圆周/镜像特征阵列；参考基准面与参考轴。 |
-| 评估与导出 | 测量（`MeasureItems`）、体积/表面积/质量/质心/惯性张量质量属性（`ComputeMassProperties`）、几何检查（`CheckGeometry`）、实时剖面切片（`SectionSlice`）；实体导出二进制 STL / 3MF / OBJ / STEP AP214（`ExportPath`），草图导出 2D ASCII DXF（`ExportSketchDXFPath`）。 |
-| 工作区与状态同步 | 前后端统一走 Go 服务撤销/重做栈；新建/打开/保存/另存为及未保存脏状态提示；Display Pane（显示/隐藏/线框/透明度）、Rollback Bar、5 个左侧管理器标签页、右侧任务窗格与右下角单位切换。 |
+| 3D 装配体（`.osa`） | 零部件插入（已打开零件 / `.osd` 文件 / 内置参数预设件：带孔底板、圆柱轴、套筒、L 型支架、方块）；SE(3) 刚体配合求解器（10 类标准/高级配合：重合、同轴心含锁定旋转、平行、垂直、相切、距离、角度、锁定、宽度、对称，支持 `PreviewMate` 实时预览与 `Tab` 对齐翻转）；`Ctrl/Cmd+点击` 快捷配合浮动栏；QR 自由度分析（`(f)`/`(-)`/`(+)`/`(!)`）；配合约束下实时软拖动与移动/旋转零部件；线性/圆周零部件阵列；爆炸视图（多步骤 + 3D 三重轴拖动 + 滑块与动画展开/解除）；干涉检查（体交集高亮与同轴柱面弦差过滤）；装配体质量属性/剖面视图，以及多实体二进制 STL / 3MF / OBJ / STEP AP214 导出。 |
+| 2D 工程图 / 装配图（`.osdrw`） | 多图纸管理（A4–A0 横/纵向、GB/ISO 图框与分区、GB/T 10609 可编辑标题栏、第一视角/第三视角投影规则）；视图调色板（Task Pane）；标准三视图、模型视图、投影视图、剖面视图（自动交替角度剖面线）、局部视图与爆炸等轴测视图；纯 Go 2D HLR/HLV 消隐与轮廓线投影；自动材料明细表（BOM）；自动与手动零件序号（Balloon）；自动/手动中心符号线；2D 智能尺寸与注释，以及完整图纸 SVG / ASCII DXF 导出。 |
+| 评估与导出 | 零件测量（`MeasureItems`）、体积/表面积/质量/质心/惯性张量质量属性（`ComputeMassProperties`）、几何检查（`CheckGeometry`）、实时剖面切片（`SectionSlice`）；实体与装配体导出二进制 STL / 3MF / OBJ / STEP AP214（`ExportPath`），草图导出 2D ASCII DXF（`ExportSketchDXFPath`），工程图导出 SVG / ASCII DXF（`ExportDrawingPath`）。 |
+| 工作区与状态同步 | 前后端统一走 Go 服务按标签页隔离的撤销/重做栈；新建/打开/保存/另存为及关闭前脏状态确认；Display Pane（显示/隐藏/线框/透明度）、Rollback Bar、5 个左侧管理器标签页、右侧任务窗格（含工程图视图调色板）与右下角单位切换。 |
 
 ## SolidWorks 风格快捷键与视口交互
 
 ### 视口导航与选择
 
 - **鼠标/触控板**：中键（`MMB`，非草图模式下亦支持 `Alt + 左键`）旋转、`Ctrl/Cmd + MMB` 平移、`Shift + MMB` 缩放、`Alt + MMB` 滚转；双击中键执行整屏适应；滚轮以光标为中心缩放；支持触控板双指平移与捏合缩放。
-- **框选**：从左向右拖动为**窗选**（仅完全包含在框内的对象），从右向左拖动为**交叉选**（相交即选中）。
-- **右键交互**：鼠标笔势轮（Mouse Gesture Wheel）与上下文菜单（草图/特征/面右键操作）。
+- **框选与装配体选择**：从左向右拖动为**窗选**（仅完全包含在框内的对象），从右向左拖动为**交叉选**（相交即选中）；装配体视口中按住 `Ctrl/Cmd + 左键` 依次点选两个不同零部件的几何实体可唤出快捷配合浮动栏。
+- **右键交互**：鼠标笔势轮（Mouse Gesture Wheel）与上下文菜单（草图/特征/面/零部件/图纸视图右键操作）。
 
 ### 常用键盘快捷键
 
@@ -115,14 +133,18 @@ OPEN_SOLID_E2E_PORT=0 go test -v -run TestE2EServe
 | `Ctrl/Cmd + B` | 强制重建（Rebuild） |
 | `Ctrl/Cmd + Alt + F / C / R` | 快速启动圆角 / 倒角 / 圆周阵列 |
 | `L / R / C / A / T` | 草图模式快速切换直线 / 矩形 / 圆 / 圆弧 / 剪裁实体；画直线时按 `A` 切换相切圆弧 |
+| `Tab` | 装配体配合属性面板中实时翻转配合对齐方向（`aligned` / `antiAligned`） |
+| `Ctrl + Tab` | 循环切换已打开的文档标签（`Ctrl + Shift + Tab` 反向切换） |
 | `Esc / Enter / Delete` | 取消工具或退出预览 / 确认特征或参考基准面与弹窗 / 删除选中对象 |
-| `Ctrl/Cmd + N / O / S / Shift+S` | 新建 / 打开 / 保存 / 另存为 |
+| `Ctrl/Cmd + N` | 打开新建文档弹窗（选择新建零件 / 装配体 / 工程图） |
+| `Ctrl/Cmd + O / S / Shift+S` | 打开 / 保存 / 另存为 |
 | `Ctrl/Cmd + Z / Y / Shift+Z` | 撤销 / 重做（`Ctrl/Cmd + Y` 与 `Ctrl/Cmd + Shift+Z` 均支持重做） |
 
 ## 已知边界与当前限制
 
-1. **混合几何内核而非完整 NURBS B-Rep 内核**：`internal/cad` 基于三角网格 + 解析面/拓扑标签（`FaceSurface`、`TopoID`）实现布尔运算与细节特征，适合轻量级零件建模原型，不等同于工业级精确 NURBS 曲面内核。
-2. **STEP 导出范围**：`WriteSTEP` 输出 AP214 文件时，仅在识别到圆柱面（`SurfaceCylinder`）时写入 `CYLINDRICAL_SURFACE`，其余面以平面（`PLANE`）或三角网格面片（faceted `ADVANCED_FACE`）回退导出，不是通用 NURBS B-Rep STEP 交换。
+1. **混合几何内核而非完整 NURBS B-Rep 内核**：`internal/cad` 基于三角网格 + 解析面/拓扑标签（`FaceSurface`、`TopoID`）实现布尔运算与细节特征，适合轻量级零件与装配体建模原型，不等同于工业级精确 NURBS 曲面内核。
+2. **STEP 导出范围**：`WriteSTEP` / `WriteAssemblySTEP` 输出 AP214 文件时，仅在识别到圆柱面（`SurfaceCylinder`）时写入 `CYLINDRICAL_SURFACE`，其余面以平面（`PLANE`）或三角网格面片（faceted `ADVANCED_FACE`）回退导出，不是通用 NURBS B-Rep STEP 交换。
 3. **草图曲线离散近似**：`internal/cad` 与草图轮廓中的椭圆、样条（`sampleSpline` 向心 Catmull-Rom 采样）在参与建模时采用离散折线逼近，而非精确 NURBS 曲线。
 4. **未实现 / 禁用命令**：CommandManager 中 **参考点**（`ref:point`）、**参考坐标系**（`ref:csys`）、**DimXpert**（`dimxpert:size`、`dimxpert:auto`）与 **曲面**（`surface:extrude`、`surface:loft`、`surface:trim`）当前处于禁用占位状态（`disabled: true`）。
-5. **单零件工作区范围**：当前仅支持单一零件（`.osd`）建模与评估，不包含装配体（Assembly）、工程图（Drawing）或运动仿真（Motion Simulation）。
+5. **装配体求解与功能边界**：网格混合内核下的配合约束仍以解析面/边组与网格几何为主，尚无子装配体柔性求解（Flexible Subassembly）、碰撞接触/运动仿真（Motion Simulation）、齿轮/凸轮等机械配合，亦不支持原生 SolidWorks `.sldprt` / `.sldasm` / `.slddrw` 二进制文件读写。
+6. **2D 工程图导出与标注边界**：工程图纸支持基于网格边线的 2D HLR/HLV 投影及完整图纸 SVG / ASCII DXF 导出，暂未内置矢量 PDF 导出，亦不包含完整形位公差（GD&T）、表面粗糙度或焊接符号编辑器。
