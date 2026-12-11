@@ -6,6 +6,7 @@ import type {
   Snapshot,
   SketchView,
   BodyView,
+  AssemblySectionViewResult,
   FaceGroupView as MygoFaceGroupView,
   EdgeGroupView as MygoEdgeGroupView,
   RefPlaneView as MygoRefPlaneView,
@@ -18,6 +19,7 @@ import type {
   Plane,
 } from "./mygo";
 import { entitiesOf } from "./doc";
+import { AssemblyViewportLayer, type AssemblyPickResult } from "./viewport_assembly";
 
 export type DisplayStyle = "shadedEdges" | "shaded" | "hlv" | "hidden" | "wire";
 export type StandardView =
@@ -27,7 +29,8 @@ export type ScenePreset = "studio" | "plain" | "dark" | "blueprint" | "plainWhit
 export type SelectionFilter = "all" | "face" | "edge" | "vertex" | "body" | "plane" | "sketch";
 export type SelectionKind =
   | "face" | "edge" | "vertex" | "body" | "plane" | "axis" | "origin"
-  | "sketchEntity" | "sketchPoint" | "dimension" | "relation";
+  | "sketchEntity" | "sketchPoint" | "dimension" | "relation"
+  | "component" | "mate" | "drawingView" | "bom" | "balloon";
 export type PickKind = SelectionKind | "none" | "handle";
 
 export interface PickResult {
@@ -56,6 +59,13 @@ export interface SelectionItem {
   pointIndex?: number;
   dimId?: string;
   label?: string;
+  componentId?: string;
+  componentName?: string;
+  localPoint?: Vec3;
+  localNormal?: Vec3;
+  localAxis?: Vec3;
+  radius?: number;
+  refKind?: "face" | "edge" | "axis" | "vertex" | "plane" | "origin";
 }
 
 export interface ViewportPick {
@@ -79,6 +89,13 @@ export interface ViewportPick {
   distance: number;
   screenX: number;
   screenY: number;
+  componentId?: string;
+  componentName?: string;
+  localPoint?: Vec3;
+  localNormal?: Vec3;
+  localAxis?: Vec3;
+  radius?: number;
+  refKind?: "face" | "edge" | "axis" | "vertex" | "plane" | "origin";
 }
 
 export interface FaceGroupView extends MygoFaceGroupView {
@@ -226,6 +243,11 @@ export interface ViewportHost {
   onViewChange?(info: { name: string; canPrevious: boolean }): void;
   onTriadClick?(axis: "x" | "y" | "z" | "-x" | "-y" | "-z" | "iso", viewName: string): void;
   onZoomArea?(rect: { x: number; y: number; w: number; h: number } | null): void;
+  onComponentDragStart?(compId: string): void;
+  onComponentDragMove?(compId: string, targetPos: Vec3): void;
+  onComponentDragEnd?(compId: string, commit: boolean): void;
+  onExplodeTriadDrag?(compIds: string[], direction: Vec3, distance: number): void;
+  onExplodeTriadEnd?(compIds: string[], direction: Vec3, distance: number): void;
 }
 
 interface BodyFaceGroup {
@@ -434,6 +456,31 @@ export class Viewport {
   private handleVisualMat: THREE.MeshBasicMaterial | null = null;
   private draggingHandle: { spec: FeatureHandleSpec; startVal: number; startPointer: { x: number; y: number } } | null = null;
 
+  // 3D Assembly layer, live component drag & explode triad gizmo
+  private assemblyLayer: AssemblyViewportLayer;
+  private assemblyDragEnabled = true;
+  private lastDocType = "part";
+  private lastAsmDocId = "";
+  private lastAsmCompCount = 0;
+  private lastAsmPick: AssemblyPickResult | null = null;
+  private compDrag: {
+    compId: string;
+    pickWorld: THREE.Vector3;
+    startCompPos: THREE.Vector3;
+    dragPlane: THREE.Plane;
+    startX: number;
+    startY: number;
+    active: boolean;
+  } | null = null;
+  private triadDrag: {
+    compIds: string[];
+    center: Vec3;
+    axis: "x" | "y" | "z";
+    dir: Vec3;
+    startPointer: { x: number; y: number };
+    lastDist: number;
+  } | null = null;
+
   // Background gradient scene
   private bgScene = new THREE.Scene();
   private bgCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -505,9 +552,12 @@ export class Viewport {
     });
     this.bgScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.bgMat));
 
+    this.assemblyLayer = new AssemblyViewportLayer(this.resolution);
+
     this.scene.add(
       this.bodies,
       this.edges,
+      this.assemblyLayer.root,
       this.sectionStencilGroup,
       this.sectionGroup,
       this.sketchGroup,
@@ -757,7 +807,46 @@ export class Viewport {
 
   dispose() {
     this.disposed = true;
+    this.assemblyLayer.dispose();
     this.renderer.dispose();
+  }
+
+  private isAssemblyMode(): boolean {
+    return this.snap?.docType === "assembly";
+  }
+
+  setAssemblyDragEnabled(enabled: boolean): void {
+    this.assemblyDragEnabled = enabled;
+    if (!enabled && this.compDrag) {
+      if (this.compDrag.active) {
+        this.host.onComponentDragEnd?.(this.compDrag.compId, false);
+      }
+      this.compDrag = null;
+    }
+  }
+
+  highlightComponents(compIds: string[]): void {
+    this.assemblyLayer.highlightComponents(compIds);
+    this.invalidate();
+  }
+
+  highlightInterferencePair(pairIndex: number | null): void {
+    this.assemblyLayer.highlightInterferencePair(pairIndex);
+    this.invalidate();
+  }
+
+  setAssemblySection(result: AssemblySectionViewResult | null): void {
+    this.assemblyLayer.setAssemblySection(result);
+    this.invalidate();
+  }
+
+  setExplodeTriad(compIds: string[], center: Vec3 | null): void {
+    this.assemblyLayer.setExplodeTriad(compIds, center, this.distance);
+    if (!center || compIds.length === 0) {
+      this.triadDrag = null;
+      this.handleCalloutEl.style.display = "none";
+    }
+    this.invalidate();
   }
 
   getViewName(): string {
@@ -1008,9 +1097,55 @@ export class Viewport {
           this.updateHandleCallout(x, y, this.activeHandle);
           return;
         }
-        // 3) Forward to host/sketch controller; if in part mode or sketch select mode on empty space, allow marquee
+        // 3) Assembly 3D Explode Triad Gizmo
+        if (this.isAssemblyMode() && this.assemblyLayer.hasExplodeTriad()) {
+          this.raycaster.setFromCamera(this.toNDC(x, y), this.camera);
+          const triadHit = this.assemblyLayer.hitTestTriad(this.raycaster);
+          const triadInfo = this.assemblyLayer.getTriadInfo();
+          if (triadHit && triadInfo) {
+            this.triadDrag = {
+              compIds: triadInfo.compIds,
+              center: triadInfo.center,
+              axis: triadHit.axis,
+              dir: triadHit.dir,
+              startPointer: { x, y },
+              lastDist: 0,
+            };
+            this.assemblyLayer.setTriadHover(triadHit.axis);
+            this.canvas.style.cursor = "grabbing";
+            this.invalidate();
+            return;
+          }
+        }
+        // 4) Assembly Live Component Dragging (non-fixed components when enabled)
+        if (this.isAssemblyMode() && this.assemblyDragEnabled && !ev.ctrl && !ev.shift && !ev.alt) {
+          const compHit = this.assemblyLayer.pickComponent(
+            x, y, "face", this.camera, this.distance,
+            (px, py) => this.toNDC(px, py),
+            (p) => this.project(p),
+            this.raycaster,
+          );
+          if (compHit) {
+            const comp = this.assemblyLayer.getComponent(compHit.componentId);
+            const compPos = this.assemblyLayer.getComponentWorldPosition(compHit.componentId);
+            if (comp && !comp.fixed && !comp.suppressed && !comp.patternId && compPos) {
+              const pickWorld = new THREE.Vector3(compHit.point.x, compHit.point.y, compHit.point.z);
+              const camBack = new THREE.Vector3(0, 0, 1).applyQuaternion(this.quat).normalize();
+              this.compDrag = {
+                compId: comp.id,
+                pickWorld,
+                startCompPos: new THREE.Vector3(compPos.x, compPos.y, compPos.z),
+                dragPlane: new THREE.Plane().setFromNormalAndCoplanarPoint(camBack, pickWorld),
+                startX: x,
+                startY: y,
+                active: false,
+              };
+            }
+          }
+        }
+        // 5) Forward to host/sketch controller; if in part/assembly mode on empty space, allow marquee
         this.host.onCanvasDown(ev);
-        if (this.boxSelectionEnabled && !this.snap?.sketch) {
+        if (this.boxSelectionEnabled && !this.snap?.sketch && !this.compDrag) {
           this.boxDrag = {
             startX: x, startY: y, curX: x, curY: y, active: false,
             additive: ev.shift || ev.ctrl, zoomMode: false,
@@ -1050,6 +1185,43 @@ export class Viewport {
           this.host.onGestureDrag?.("move", this.rmbDrag.startX, this.rmbDrag.startY, x, y);
         }
         return;
+      }
+
+      if (this.triadDrag) {
+        const dist = this.computeTriadDragDistance(this.triadDrag, x, y);
+        this.triadDrag.lastDist = dist;
+        this.assemblyLayer.setTriadOffset(this.triadDrag.dir, dist);
+        this.handleCalloutEl.style.display = "block";
+        this.handleCalloutEl.style.left = `${x}px`;
+        this.handleCalloutEl.style.top = `${y}px`;
+        const sign = dist >= 0 ? "+" : "";
+        this.handleCalloutEl.textContent = `爆炸 Δ${this.triadDrag.axis.toUpperCase()} = ${sign}${dist.toFixed(1)} mm`;
+        this.host.onExplodeTriadDrag?.(this.triadDrag.compIds, this.triadDrag.dir, dist);
+        this.invalidate();
+        return;
+      }
+
+      if (this.compDrag) {
+        const dPx = Math.hypot(x - this.compDrag.startX, y - this.compDrag.startY);
+        if (!this.compDrag.active && dPx >= 5) {
+          this.compDrag.active = true;
+          this.canvas.style.cursor = "grabbing";
+          this.host.onComponentDragStart?.(this.compDrag.compId);
+        }
+        if (this.compDrag.active) {
+          this.raycaster.setFromCamera(this.toNDC(x, y), this.camera);
+          const hitPt = new THREE.Vector3();
+          if (this.raycaster.ray.intersectPlane(this.compDrag.dragPlane, hitPt)) {
+            const delta = hitPt.sub(this.compDrag.pickWorld);
+            const target = this.compDrag.startCompPos.clone().add(delta);
+            this.host.onComponentDragMove?.(this.compDrag.compId, {
+              x: target.x,
+              y: target.y,
+              z: target.z,
+            });
+          }
+          return;
+        }
       }
 
       if (this.draggingHandle) {
@@ -1111,6 +1283,28 @@ export class Viewport {
           this.host.onContextClick?.(drag.hit, e.clientX, e.clientY);
         }
         return;
+      }
+
+      if (this.triadDrag) {
+        const td = this.triadDrag;
+        const finalDist = this.computeTriadDragDistance(td, x, y);
+        this.triadDrag = null;
+        this.handleCalloutEl.style.display = "none";
+        this.canvas.style.cursor = "";
+        this.assemblyLayer.setTriadHover(null);
+        this.host.onExplodeTriadEnd?.(td.compIds, td.dir, finalDist);
+        this.invalidate();
+        return;
+      }
+
+      if (this.compDrag) {
+        const cd = this.compDrag;
+        this.compDrag = null;
+        if (cd.active) {
+          this.canvas.style.cursor = "";
+          this.host.onComponentDragEnd?.(cd.compId, true);
+          return;
+        }
       }
 
       if (this.draggingHandle) {
@@ -1669,6 +1863,23 @@ export class Viewport {
   }
 
   pick(x: number, y: number): PickResult | null {
+    if (this.isAssemblyMode()) {
+      const hit = this.assemblyLayer.pickComponent(
+        x, y, "face", this.camera, this.distance,
+        (px, py) => this.toNDC(px, py),
+        (p) => this.project(p),
+        this.raycaster,
+      );
+      if (!hit) return null;
+      return {
+        point: hit.point,
+        normal: hit.normal,
+        bodyId: hit.bodyId,
+        distance: hit.distance,
+        faceId: hit.faceId,
+        topoId: hit.topoId,
+      };
+    }
     const ndc = this.toNDC(x, y);
     this.raycaster.setFromCamera(ndc, this.camera);
     const meshes = this.bodyCache.filter((b) => !b.hidden && !this.visibility.hiddenIds.has(b.id) && b.mesh.visible).map((b) => b.mesh);
@@ -1700,6 +1911,112 @@ export class Viewport {
       (filter === "vertex" && k === "vertex") ||
       (filter === "body" && k === "body") ||
       (filter === "plane" && k === "plane");
+
+    if (this.isAssemblyMode()) {
+      this.lastAsmPick = null;
+      // 1) Assembly Origin pick when visible
+      if (this.visibility.origin && (filter === "all" || filter === "vertex")) {
+        const op = this.project(new THREE.Vector3(0, 0, 0));
+        if (!op.behind && Math.hypot(op.x - x, op.y - y) <= 9) {
+          return {
+            kind: "origin",
+            id: "Origin",
+            componentId: "",
+            componentName: "装配体原点",
+            topoId: "Origin",
+            refKind: "origin",
+            point: { x: 0, y: 0, z: 0 },
+            normal: { x: 0, y: 1, z: 0 },
+            localPoint: { x: 0, y: 0, z: 0 },
+            vertex: { x: 0, y: 0, z: 0 },
+            bodyId: "",
+            distance: this.camera.position.length(),
+            screenX: x,
+            screenY: y,
+          };
+        }
+      }
+      // 2) Assembly components (vertex -> edge -> face/cylinder -> body)
+      if (filter !== "plane") {
+        const asmHit = this.assemblyLayer.pickComponent(
+          x, y, filter, this.camera, this.distance,
+          (px, py) => this.toNDC(px, py),
+          (p) => this.project(p),
+          this.raycaster,
+        );
+        if (asmHit) {
+          this.lastAsmPick = asmHit;
+          return {
+            kind: asmHit.kind,
+            id: asmHit.id,
+            componentId: asmHit.componentId,
+            componentName: asmHit.componentName,
+            bodyId: asmHit.bodyId,
+            faceId: asmHit.faceId,
+            topoId: asmHit.topoId,
+            refKind: asmHit.refKind,
+            point: asmHit.point,
+            normal: asmHit.normal,
+            localPoint: asmHit.localPoint,
+            localNormal: asmHit.localNormal,
+            localAxis: asmHit.localAxis,
+            radius: asmHit.radius,
+            edgeRef: asmHit.edgeRef,
+            faceRef: asmHit.faceRef,
+            vertex: asmHit.vertex,
+            distance: asmHit.distance,
+            screenX: x,
+            screenY: y,
+          };
+        }
+      }
+      // 3) Assembly reference planes (Front / Top / Right)
+      if (allow("plane")) {
+        const borderHit = this.pickPlaneBorder(x, y, 8);
+        if (borderHit) {
+          return {
+            ...borderHit,
+            componentId: "",
+            topoId: borderHit.planeKey,
+            refKind: "plane",
+            localPoint: borderHit.plane?.origin ?? { x: 0, y: 0, z: 0 },
+            localNormal: borderHit.normal,
+          };
+        }
+        const visPlanes = this.planeEntries.filter((p) => p.mesh.visible).map((p) => p.mesh);
+        if (visPlanes.length > 0) {
+          const ndc = this.toNDC(x, y);
+          this.raycaster.setFromCamera(ndc, this.camera);
+          const hits = this.raycaster.intersectObjects(visPlanes, false);
+          if (hits[0]) {
+            const entry = this.planeEntries.find((p) => p.mesh === hits[0]!.object);
+            if (entry) {
+              const p = entry.plane;
+              const n = new THREE.Vector3(p.xdir.x, p.xdir.y, p.xdir.z).cross(new THREE.Vector3(p.ydir.x, p.ydir.y, p.ydir.z)).normalize();
+              const normal = { x: n.x, y: n.y, z: n.z };
+              return {
+                kind: "plane",
+                id: entry.key,
+                planeKey: entry.key,
+                plane: entry.plane,
+                componentId: "",
+                topoId: entry.key,
+                refKind: "plane",
+                localPoint: entry.plane.origin,
+                localNormal: normal,
+                point: { x: hits[0]!.point.x, y: hits[0]!.point.y, z: hits[0]!.point.z },
+                normal,
+                bodyId: "",
+                distance: hits[0]!.distance,
+                screenX: x,
+                screenY: y,
+              };
+            }
+          }
+        }
+      }
+      return makeNone();
+    }
 
     if (allow("vertex")) {
       const v = this.pickVertexDetailed(x, y, filter === "vertex" ? 11 : 7);
@@ -1836,6 +2153,19 @@ export class Viewport {
       if (this.handleVisualMat) this.handleVisualMat.color.set("#ff9f2e");
       return;
     }
+    if (this.isAssemblyMode() && this.assemblyLayer.hasExplodeTriad()) {
+      this.raycaster.setFromCamera(this.toNDC(x, y), this.camera);
+      const triadHit = this.assemblyLayer.hitTestTriad(this.raycaster);
+      if (triadHit) {
+        this.assemblyLayer.setTriadHover(triadHit.axis);
+        this.canvas.style.cursor = "grab";
+        this.invalidate();
+        return;
+      }
+      if (this.assemblyLayer.setTriadHover(null)) {
+        this.invalidate();
+      }
+    }
     if (!this.zoomToAreaMode && this.canvas.style.cursor !== "") {
       this.canvas.style.cursor = "";
     }
@@ -1851,15 +2181,27 @@ export class Viewport {
     let nextHoverPlane: string | null = null;
 
     if (hit) {
-      if (hit.kind === "vertex" && hit.vertex) {
+      if ((hit.kind === "vertex" || hit.kind === "origin") && hit.vertex) {
         this.hoverVertex.geometry.setAttribute("position", new THREE.Float32BufferAttribute([hit.vertex.x, hit.vertex.y, hit.vertex.z], 3));
         this.hoverVertex.visible = true;
       } else if (hit.kind === "edge" && hit.edgeRef) {
-        this.setLineOverlay(this.hoverEdge, [{ edgeRef: hit.edgeRef, bodyId: hit.bodyId, topoId: hit.topoId }]);
-      } else if (hit.kind === "face" && hit.faceId !== undefined) {
-        const body = this.bodyCache.find((b) => b.id === hit.bodyId);
-        const fg = body?.faceGroups[hit.faceId];
-        if (fg) this.setFaceHighlight(this.hoverFaceMesh, fg.positions);
+        if (this.isAssemblyMode() && this.lastAsmPick?.worldEdgeSegments && this.lastAsmPick.worldEdgeSegments.length >= 6) {
+          this.hoverEdge.geometry.dispose();
+          const g = new LineSegmentsGeometry();
+          g.setPositions(this.lastAsmPick.worldEdgeSegments);
+          this.hoverEdge.geometry = g;
+          this.hoverEdge.visible = true;
+        } else {
+          this.setLineOverlay(this.hoverEdge, [{ edgeRef: hit.edgeRef, bodyId: hit.bodyId, topoId: hit.topoId }]);
+        }
+      } else if (hit.kind === "face") {
+        if (this.isAssemblyMode() && this.lastAsmPick?.worldFacePositions && this.lastAsmPick.worldFacePositions.length >= 9) {
+          this.setFaceHighlight(this.hoverFaceMesh, this.lastAsmPick.worldFacePositions);
+        } else if (hit.faceId !== undefined) {
+          const body = this.bodyCache.find((b) => b.id === hit.bodyId);
+          const fg = body?.faceGroups[hit.faceId];
+          if (fg) this.setFaceHighlight(this.hoverFaceMesh, fg.positions);
+        }
       } else if (hit.kind === "plane" && hit.planeKey) {
         nextHoverPlane = hit.planeKey;
       }
@@ -1967,23 +2309,47 @@ export class Viewport {
   setSelection(items: SelectionItem[]) {
     this.selectedItems = [...items];
     const edges: { edgeRef: EdgeRef; bodyId?: string; topoId?: string }[] = [];
+    const asmEdgeSegs: number[] = [];
     const facePositions: number[] = [];
     const verts: number[] = [];
     const planeKeys = new Set<string>();
     const sketchIds: string[] = [];
+    const compIds: string[] = [];
 
     for (const item of items) {
-      if (item.kind === "edge" && item.edgeRef) {
-        edges.push({ edgeRef: item.edgeRef, bodyId: item.bodyId, topoId: item.topoId });
-      } else if (item.kind === "vertex" && item.point) verts.push(item.point.x, item.point.y, item.point.z);
-      else if (item.kind === "face") {
-        const body = this.bodyCache.find((b) => b.id === item.bodyId);
-        let fg = body && item.faceId !== undefined ? body.faceGroups[item.faceId] : undefined;
-        if (!fg && body && item.faceRef) {
-          fg = this.findMatchingFaceGroup(body, item.faceRef);
+      if (item.kind === "component" && (item.componentId || item.id)) {
+        compIds.push(item.componentId ?? item.id);
+      } else if (item.kind === "edge" && item.edgeRef) {
+        if (this.isAssemblyMode() && item.componentId) {
+          const segs = this.assemblyLayer.getEdgeWorldSegments(item.componentId, item.topoId ?? item.edgeRef.topoId);
+          if (segs.length >= 6) {
+            for (let i = 0; i < segs.length; i++) asmEdgeSegs.push(segs[i]!);
+          } else {
+            asmEdgeSegs.push(
+              item.edgeRef.a.x, item.edgeRef.a.y, item.edgeRef.a.z,
+              item.edgeRef.b.x, item.edgeRef.b.y, item.edgeRef.b.z,
+            );
+          }
+        } else {
+          edges.push({ edgeRef: item.edgeRef, bodyId: item.bodyId, topoId: item.topoId });
         }
-        if (fg) {
-          for (let i = 0; i < fg.positions.length; i++) facePositions.push(fg.positions[i]!);
+      } else if ((item.kind === "vertex" || item.kind === "origin") && item.point) {
+        verts.push(item.point.x, item.point.y, item.point.z);
+      } else if (item.kind === "face") {
+        if (this.isAssemblyMode() && item.componentId) {
+          const pos = this.assemblyLayer.getFaceWorldPositions(item.componentId, item.bodyId, item.faceId, item.topoId ?? item.faceRef?.topoId);
+          if (pos) {
+            for (let i = 0; i < pos.length; i++) facePositions.push(pos[i]!);
+          }
+        } else {
+          const body = this.bodyCache.find((b) => b.id === item.bodyId);
+          let fg = body && item.faceId !== undefined ? body.faceGroups[item.faceId] : undefined;
+          if (!fg && body && item.faceRef) {
+            fg = this.findMatchingFaceGroup(body, item.faceRef);
+          }
+          if (fg) {
+            for (let i = 0; i < fg.positions.length; i++) facePositions.push(fg.positions[i]!);
+          }
         }
       } else if (item.kind === "plane" && item.planeKey) {
         planeKeys.add(item.planeKey);
@@ -1992,7 +2358,18 @@ export class Viewport {
       }
     }
 
-    this.setLineOverlay(this.selectedEdges, edges);
+    if (this.isAssemblyMode() && asmEdgeSegs.length >= 6) {
+      this.selectedEdges.geometry.dispose();
+      const g = new LineSegmentsGeometry();
+      g.setPositions(asmEdgeSegs);
+      this.selectedEdges.geometry = g;
+      this.selectedEdges.visible = true;
+    } else {
+      this.setLineOverlay(this.selectedEdges, edges);
+    }
+    if (this.isAssemblyMode() && compIds.length > 0) {
+      this.assemblyLayer.highlightComponents(compIds);
+    }
     if (facePositions.length >= 9) {
       this.setFaceHighlight(this.selectedFaceMesh, new Float32Array(facePositions));
     } else {
@@ -2090,14 +2467,61 @@ export class Viewport {
 
   setSnapshot(snap: SnapshotEx) {
     const prevBodies = this.snap?.bodies;
+    const prevDocType = this.lastDocType;
+    const nextDocType = snap.docType || "part";
     this.snap = snap;
+    this.lastDocType = nextDocType;
+
     if (snap.hiddenIds) {
       this.visibility.hiddenIds = new Set(snap.hiddenIds);
     }
 
+    if (nextDocType === "assembly") {
+      this.bodies.visible = false;
+      this.edges.visible = false;
+      this.sectionStencilGroup.visible = false;
+      this.sketchGroup.visible = false;
+      this.grid.visible = false;
+      this.assemblyLayer.setVisible(true);
+
+      const theme = SCENE_THEMES[resolveSceneThemeKey(this.scenePreset)];
+      const clipPlanes = this.sectionCfg?.enabled ? [this.sectionClipPlane] : null;
+      const asm = snap.assembly;
+      if (asm) {
+        this.assemblyLayer.update(asm, !!snap.bodiesOmitted, this.style, theme.hlvFill, clipPlanes);
+      }
+
+      const compCount = asm?.components?.length ?? 0;
+      const switchedIntoAsm = prevDocType !== "assembly" || snap.docId !== this.lastAsmDocId;
+      const newlyPopulated = compCount > 0 && this.lastAsmCompCount === 0;
+      this.lastAsmDocId = snap.docId;
+      this.lastAsmCompCount = compCount;
+
+      if (!snap.bodiesOmitted) {
+        this.rebuildRefGeometry(snap);
+        this.resizePlanesToScene();
+        this.syncPlaneAndAxisVisibility();
+        if ((switchedIntoAsm && compCount > 0) || newlyPopulated) {
+          this.fit("all", false);
+        }
+      }
+      for (const cb of this.snapshotHooks) cb(snap);
+      this.invalidate();
+      return;
+    }
+
+    // Part / Sketch mode (100% backward-compatible)
+    this.assemblyLayer.setVisible(false);
+    this.bodies.visible = true;
+    this.edges.visible = true;
+    this.sectionStencilGroup.visible = true;
+    this.sketchGroup.visible = true;
+
+    const switchedBackToPart = prevDocType !== "part";
     const skipBodies =
-      ((snap.bodiesOmitted || snap.bodiesUnchanged) && prevBodies !== undefined) ||
-      (snap.bodyRev !== undefined && snap.bodyRev === this.lastBodyRev && prevBodies !== undefined);
+      !switchedBackToPart &&
+      (((snap.bodiesOmitted || snap.bodiesUnchanged) && prevBodies !== undefined) ||
+        (snap.bodyRev !== undefined && snap.bodyRev === this.lastBodyRev && prevBodies !== undefined));
 
     if (!skipBodies) {
       this.rebuildBodies(snap);
@@ -2165,11 +2589,15 @@ export class Viewport {
   private resizePlanesToScene() {
     const box = new THREE.Box3();
     let any = false;
-    for (const b of this.bodyCache) {
-      if (!b.mesh.geometry.boundingBox) b.mesh.geometry.computeBoundingBox();
-      if (b.mesh.geometry.boundingBox && !b.mesh.geometry.boundingBox.isEmpty()) {
-        box.union(b.mesh.geometry.boundingBox);
-        any = true;
+    if (this.isAssemblyMode()) {
+      any = this.assemblyLayer.computeWorldBounds(box);
+    } else {
+      for (const b of this.bodyCache) {
+        if (!b.mesh.geometry.boundingBox) b.mesh.geometry.computeBoundingBox();
+        if (b.mesh.geometry.boundingBox && !b.mesh.geometry.boundingBox.isEmpty()) {
+          box.union(b.mesh.geometry.boundingBox);
+          any = true;
+        }
       }
     }
     let size = 140;
@@ -2399,8 +2827,11 @@ export class Viewport {
       if (wasClipped !== !!clipPlanes) mat.needsUpdate = true;
     }
 
-    this.sectionCapMesh.visible = !!clipPlanes && this.style !== "wire";
+    this.sectionCapMesh.visible = !!clipPlanes && this.style !== "wire" && !this.isAssemblyMode();
     this.sectionFrameLines.visible = !!clipPlanes;
+    if (this.isAssemblyMode()) {
+      this.assemblyLayer.setStyle(this.style, theme.hlvFill, clipPlanes);
+    }
   }
 
   private updateSilhouettes() {
@@ -2445,11 +2876,15 @@ export class Viewport {
 
     const box = new THREE.Box3();
     let any = false;
-    for (const b of this.bodyCache) {
-      if (!b.mesh.geometry.boundingBox) b.mesh.geometry.computeBoundingBox();
-      if (b.mesh.geometry.boundingBox && !b.mesh.geometry.boundingBox.isEmpty()) {
-        box.union(b.mesh.geometry.boundingBox);
-        any = true;
+    if (this.isAssemblyMode()) {
+      any = this.assemblyLayer.computeWorldBounds(box);
+    } else {
+      for (const b of this.bodyCache) {
+        if (!b.mesh.geometry.boundingBox) b.mesh.geometry.computeBoundingBox();
+        if (b.mesh.geometry.boundingBox && !b.mesh.geometry.boundingBox.isEmpty()) {
+          box.union(b.mesh.geometry.boundingBox);
+          any = true;
+        }
       }
     }
     const boxCenter = any ? box.getCenter(new THREE.Vector3()) : new THREE.Vector3();
@@ -3178,12 +3613,18 @@ export class Viewport {
     }
 
     if (!any || scope === "all") {
-      for (const b of this.bodyCache) {
-        if (b.hidden || this.visibility.hiddenIds.has(b.id)) continue;
-        if (!b.mesh.geometry.boundingBox) b.mesh.geometry.computeBoundingBox();
-        if (b.mesh.geometry.boundingBox && !b.mesh.geometry.boundingBox.isEmpty()) {
-          box.union(b.mesh.geometry.boundingBox);
+      if (this.isAssemblyMode()) {
+        if (this.assemblyLayer.computeWorldBounds(box)) {
           any = true;
+        }
+      } else {
+        for (const b of this.bodyCache) {
+          if (b.hidden || this.visibility.hiddenIds.has(b.id)) continue;
+          if (!b.mesh.geometry.boundingBox) b.mesh.geometry.computeBoundingBox();
+          if (b.mesh.geometry.boundingBox && !b.mesh.geometry.boundingBox.isEmpty()) {
+            box.union(b.mesh.geometry.boundingBox);
+            any = true;
+          }
         }
       }
     }
@@ -3464,7 +3905,28 @@ export class Viewport {
     this.invalidate();
   }
 
+  private computeTriadDragDistance(
+    drag: { center: Vec3; dir: Vec3; startPointer: { x: number; y: number } },
+    x: number,
+    y: number,
+  ): number {
+    const o = new THREE.Vector3(drag.center.x, drag.center.y, drag.center.z);
+    const d = new THREE.Vector3(drag.dir.x, drag.dir.y, drag.dir.z).normalize();
+    const p0 = this.project(o);
+    const p1 = this.project(o.clone().addScaledVector(d, 20));
+    const axisScreen = new THREE.Vector2(p1.x - p0.x, p1.y - p0.y);
+    const pxPer20 = axisScreen.length();
+    if (pxPer20 < 1) return 0;
+    const dir2 = axisScreen.normalize();
+    const deltaPx = (x - drag.startPointer.x) * dir2.x + (y - drag.startPointer.y) * dir2.y;
+    const deltaWorld = (deltaPx / pxPer20) * 20;
+    return Math.round(deltaWorld * 10) / 10;
+  }
+
   private render() {
+    if (this.isAssemblyMode() && this.assemblyLayer.hasExplodeTriad()) {
+      this.assemblyLayer.updateTriadScale(this.distance);
+    }
     this.updateSilhouettes();
     this.updateDimLabelPositions();
     this.updateRelGlyphPositions();
