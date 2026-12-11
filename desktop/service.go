@@ -156,6 +156,8 @@ type EdgeGroupView struct {
 // BodyView is one solid, tessellated with logical face/edge groups for the viewport.
 type BodyView struct {
 	ID         string          `json:"id"`
+	Name       string          `json:"name,omitempty"`
+	FeatureID  string          `json:"featureId,omitempty"`
 	Positions  []float64       `json:"positions"`
 	Normals    []float64       `json:"normals"`
 	Edges      []float64       `json:"edges"`
@@ -164,6 +166,9 @@ type BodyView struct {
 	Volume     float64         `json:"volume"`
 	Area       float64         `json:"area"`
 	Triangles  int             `json:"triangles"`
+	Hidden     bool            `json:"hidden,omitempty"`
+	Color      string          `json:"color,omitempty"`
+	Opacity    float64         `json:"opacity,omitempty"`
 }
 
 // SketchView is a sketch as the page draws and edits it.
@@ -349,13 +354,19 @@ type Snapshot struct {
 	UndoLabel      string               `json:"undoLabel"`
 	RedoLabel      string               `json:"redoLabel"`
 	Platform       string               `json:"platform"`
+	DocID          string               `json:"docId"`
+	DocType        string               `json:"docType"` // "part" | "assembly" | "drawing"
+	Tabs           []DocTabSummary      `json:"tabs"`
+	Assembly       *AssemblyView        `json:"assembly,omitempty"`
+	Drawing        *DrawingSheetView    `json:"drawing,omitempty"`
 }
 
 type undoFrame struct {
-	docJSON   string
-	label     string
-	editID    string
-	hiddenIDs map[string]bool
+	docJSON       string
+	label         string
+	editID        string
+	hiddenIDs     map[string]bool
+	activeSheetID string
 }
 
 type sketchSession struct {
@@ -372,44 +383,26 @@ type dragSession struct {
 }
 
 // Solid is the bound service: every method the page calls, and the single
-// owner of the document.
+// owner of the multi-document workspace.
 type Solid struct {
-	mu            sync.Mutex
-	doc           *cad.Document
-	path          string
-	savedJSON     string
-	dirty         bool
-	rev           int
-	bodyRev       int
-	sketchRev     int
-	undo          []undoFrame
-	redo          []undoFrame
-	build         *cad.BuildResult
-	editID        string
-	sketchSession *sketchSession
-	dragSession   *dragSession
-	solve         cad.SolveResult
-	last          string
-	created       string
-	hiddenIDs     map[string]bool
-
+	mu       sync.Mutex
+	ws       *WorkspaceManager
 	gui      bool
 	onNotify func(Snapshot)
 }
 
 func newSolid() *Solid {
-	doc := cad.NewDocument()
-	raw, _ := doc.Marshal()
-	s := &Solid{
-		doc:       doc,
-		savedJSON: string(raw),
-		rev:       1,
-		bodyRev:   1,
-		sketchRev: 1,
-		hiddenIDs: map[string]bool{},
+	return &Solid{
+		ws: newWorkspaceManager(),
 	}
-	s.rebuild()
-	return s
+}
+
+func (s *Solid) requirePartTab() (*docTab, error) {
+	t := s.ws.activeTab()
+	if t == nil || t.kind != DocKindPart || t.partDoc == nil {
+		return nil, fmt.Errorf("当前活动文档不是零件")
+	}
+	return t, nil
 }
 
 func (s *Solid) enableGUI(onNotify func(Snapshot)) {
@@ -433,11 +426,11 @@ func (s *Solid) unlockAndNotify(omitBodies bool) Snapshot {
 	return snap
 }
 
-// IsDirty reports whether the document has unsaved edits.
+// IsDirty reports whether the active document has unsaved edits.
 func (s *Solid) IsDirty() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.dirty
+	return s.ws.activeTab().dirty
 }
 
 // ConfirmDiscard asks the user whether to save unsaved changes before
@@ -451,14 +444,12 @@ func (s *Solid) ConfirmDiscard() bool {
 
 func (s *Solid) confirmDiscardWithParent(parent *mygo.Window) bool {
 	s.mu.Lock()
-	dirty := s.dirty
-	title := s.doc.Title
+	t := s.ws.activeTab()
+	dirty := t.dirty
+	title := t.title()
 	s.mu.Unlock()
 	if !dirty || !s.gui {
 		return true
-	}
-	if title == "" {
-		title = "零件1"
 	}
 	res, err := mygo.Dialog.Message(mygo.MessageOptions{
 		Parent:             parent,
@@ -493,46 +484,63 @@ func (s *Solid) State() Snapshot {
 }
 
 // StateFor returns a snapshot, omitting unchanged 3D mesh arrays when
-// knownBodyRev matches the service's current body revision.
+// knownBodyRev matches the active tab's current body revision.
 func (s *Solid) StateFor(knownBodyRev int) Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.snapshot(knownBodyRev > 0 && knownBodyRev == s.bodyRev)
+	t := s.ws.activeTab()
+	return s.snapshot(knownBodyRev > 0 && knownBodyRev == t.bodyRev)
 }
 
-// New replaces the document with an empty part.
+// New replaces the active tab with a fresh empty part (preserving legacy single-tab semantics).
 func (s *Solid) New() Snapshot {
 	s.mu.Lock()
+	t := s.ws.activeTab()
 	doc := cad.NewDocument()
 	raw, _ := doc.Marshal()
-	s.doc = doc
-	s.path = ""
-	s.savedJSON = string(raw)
-	s.dirty = false
-	s.undo = nil
-	s.redo = nil
-	s.editID = ""
-	s.sketchSession = nil
-	s.dragSession = nil
-	s.created = ""
-	s.hiddenIDs = map[string]bool{}
-	s.last = "已新建零件"
-	s.rebuild()
-	s.rev++
-	s.bodyRev++
-	s.sketchRev++
+	t.kind = DocKindPart
+	t.partDoc = doc
+	t.asmDoc = nil
+	t.asmBuild = nil
+	t.asmDrag = nil
+	t.explodeFactor = 0
+	t.lastInterference = nil
+	t.drwDoc = nil
+	t.drwBuild = nil
+	t.activeSheetID = ""
+	t.path = ""
+	t.savedJSON = string(raw)
+	t.dirty = false
+	t.modified = false
+	t.undo = nil
+	t.redo = nil
+	t.editID = ""
+	t.sketchSession = nil
+	t.dragSession = nil
+	t.created = ""
+	t.hiddenIDs = map[string]bool{}
+	t.last = "已新建零件"
+	s.rebuildTabLocked(t)
+	t.rev++
+	t.bodyRev++
+	t.sketchRev++
 	return s.unlockAndNotify(false)
 }
 
-// Open asks for a file and loads it.
+// Open asks for a file (.osd, .osa, .osdrw) and loads it.
 func (s *Solid) Open() (Snapshot, error) {
 	if !s.gui {
 		return s.State(), fmt.Errorf("无头模式请使用 OpenPath")
 	}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Parent:  mygo.FocusedWindow(),
-		Title:   "打开零件",
-		Filters: []mygo.FileFilter{{Name: "openSolid 零件", Extensions: []string{"osd", "json"}}},
+		Parent: mygo.FocusedWindow(),
+		Title:  "打开文档",
+		Filters: []mygo.FileFilter{
+			{Name: "openSolid 所有文档", Extensions: []string{"osd", "osa", "osdrw", "json"}},
+			{Name: "openSolid 零件", Extensions: []string{"osd", "json"}},
+			{Name: "openSolid 装配体", Extensions: []string{"osa"}},
+			{Name: "openSolid 工程图", Extensions: []string{"osdrw"}},
+		},
 	})
 	if err != nil {
 		return Snapshot{}, err
@@ -543,45 +551,15 @@ func (s *Solid) Open() (Snapshot, error) {
 	return s.OpenPath(paths[0])
 }
 
-// OpenPath loads a saved part.
+// OpenPath loads a saved part (.osd), assembly (.osa), or drawing (.osdrw) auto-detecting its format.
 func (s *Solid) OpenPath(path string) (Snapshot, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	doc, err := cad.UnmarshalDocument(data)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if strings.TrimSpace(doc.Title) == "" {
-		doc.Title = titleFromPath(path)
-	}
-	raw, _ := doc.Marshal()
-
-	s.mu.Lock()
-	s.doc = doc
-	s.path = path
-	s.savedJSON = string(raw)
-	s.dirty = false
-	s.undo = nil
-	s.redo = nil
-	s.editID = ""
-	s.sketchSession = nil
-	s.dragSession = nil
-	s.created = ""
-	s.hiddenIDs = map[string]bool{}
-	s.last = "已打开 " + filepath.Base(path)
-	s.rebuild()
-	s.rev++
-	s.bodyRev++
-	s.sketchRev++
-	return s.unlockAndNotify(false), nil
+	return s.openDocumentAtPath(path)
 }
 
-// Save writes the document, asking for a path when it has none.
+// Save writes the active document, asking for a path when it has none.
 func (s *Solid) Save() (string, error) {
 	s.mu.Lock()
-	path := s.path
+	path := s.ws.activeTab().path
 	s.mu.Unlock()
 	if path == "" {
 		return s.SaveAs()
@@ -589,19 +567,32 @@ func (s *Solid) Save() (string, error) {
 	return path, s.SavePath(path)
 }
 
-// SaveAs asks for a path and writes the document there.
+// SaveAs asks for a path and writes the active document there (.osd, .osa, or .osdrw).
 func (s *Solid) SaveAs() (string, error) {
 	if !s.gui {
 		return "", fmt.Errorf("无头模式请使用 SavePath")
 	}
 	s.mu.Lock()
-	title := s.doc.Title
+	t := s.ws.activeTab()
+	title := t.title()
+	kind := t.kind
 	s.mu.Unlock()
+
+	ext := "osd"
+	filterName := "openSolid 零件"
+	switch kind {
+	case DocKindAssembly:
+		ext = "osa"
+		filterName = "openSolid 装配体"
+	case DocKindDrawing:
+		ext = "osdrw"
+		filterName = "openSolid 工程图"
+	}
 	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 		Parent:      mygo.FocusedWindow(),
 		Title:       "另存为",
-		DefaultPath: title + ".osd",
-		Filters:     []mygo.FileFilter{{Name: "openSolid 零件", Extensions: []string{"osd"}}},
+		DefaultPath: title + "." + ext,
+		Filters:     []mygo.FileFilter{{Name: filterName, Extensions: []string{ext}}},
 	})
 	if err != nil {
 		return "", err
@@ -612,13 +603,14 @@ func (s *Solid) SaveAs() (string, error) {
 	return path, s.SavePath(path)
 }
 
-// SavePath writes the document to path.
+// SavePath writes the active document (.osd, .osa, or .osdrw) to path.
 func (s *Solid) SavePath(path string) error {
 	s.mu.Lock()
-	if t := titleFromPath(path); t != "" {
-		s.doc.Title = t
+	t := s.ws.activeTab()
+	if name := titleFromPath(path); name != "" {
+		t.setTitle(name)
 	}
-	data, err := s.doc.Marshal()
+	data, err := t.marshalDoc()
 	if err != nil {
 		s.mu.Unlock()
 		return err
@@ -627,11 +619,46 @@ func (s *Solid) SavePath(path string) error {
 		s.mu.Unlock()
 		return err
 	}
-	s.path = path
-	s.savedJSON = string(data)
-	s.dirty = false
-	s.rev++
-	s.last = "已保存到 " + filepath.Base(path)
+	t.path = path
+	t.savedJSON = string(data)
+	t.dirty = false
+	t.rev++
+	t.last = "已保存到 " + filepath.Base(path)
+	clean := filepath.Clean(path)
+	delete(s.ws.diskPartCache, clean)
+	delete(s.ws.diskAsmCache, clean)
+
+	if t.kind == DocKindPart {
+		for _, other := range s.ws.tabs {
+			if other.kind == DocKindAssembly && other.asmDoc != nil {
+				for _, c := range other.asmDoc.Components {
+					if c.SourceDocID == t.id {
+						c.SourcePath = path
+					}
+				}
+			} else if other.kind == DocKindDrawing && other.drwDoc != nil {
+				for _, sh := range other.drwDoc.Sheets {
+					for _, v := range sh.Views {
+						if v.SourceDocID == t.id {
+							v.SourcePath = path
+						}
+					}
+				}
+			}
+		}
+	} else if t.kind == DocKindAssembly {
+		for _, other := range s.ws.tabs {
+			if other.kind == DocKindDrawing && other.drwDoc != nil {
+				for _, sh := range other.drwDoc.Sheets {
+					for _, v := range sh.Views {
+						if v.SourceDocID == t.id {
+							v.SourcePath = path
+						}
+					}
+				}
+			}
+		}
+	}
 	s.unlockAndNotify(false)
 	return nil
 }
@@ -641,15 +668,29 @@ func (s *Solid) ExportSTL() (string, error) {
 	return s.ExportFile("stl")
 }
 
-// ExportFile asks for a path and exports the solid in the requested format.
+// ExportFile asks for a path and exports the active part, assembly, or drawing in the requested format.
 func (s *Solid) ExportFile(format string) (string, error) {
+	s.mu.Lock()
+	t := s.ws.activeTab()
+	kind := t.kind
+	title := t.title()
+	hasBodies := false
+	switch kind {
+	case DocKindPart:
+		hasBodies = t.partBuild != nil && len(t.partBuild.Bodies) > 0
+		title = strings.TrimSuffix(title, ".osd")
+	case DocKindAssembly:
+		hasBodies = t.asmBuild != nil && len(t.asmBuild.Components) > 0
+		title = strings.TrimSuffix(title, ".osa")
+	}
+	s.mu.Unlock()
+
+	if kind == DocKindDrawing {
+		return s.ExportDrawingFile(format)
+	}
 	if !s.gui {
 		return "", fmt.Errorf("无头模式请使用 ExportPath")
 	}
-	s.mu.Lock()
-	hasBodies := s.build != nil && len(s.build.Bodies) > 0
-	title := strings.TrimSuffix(s.doc.Title, ".osd")
-	s.mu.Unlock()
 	if !hasBodies {
 		return "", fmt.Errorf("没有可导出的实体")
 	}
@@ -678,15 +719,42 @@ func (s *Solid) ExportSTLPath(path string) error {
 	return s.ExportPath("stl", path)
 }
 
-// ExportPath writes all current bodies to path in the given format ("stl", "obj", "3mf", "step").
+// ExportPath exports the active part/assembly ("stl", "obj", "3mf", "step") or drawing ("svg", "dxf") to path.
 func (s *Solid) ExportPath(format, path string) error {
 	ext := strings.ToLower(strings.TrimPrefix(format, "."))
 	s.mu.Lock()
-	if s.build == nil || len(s.build.Bodies) == 0 {
+	t := s.ws.activeTab()
+	kind := t.kind
+	if kind == DocKindDrawing {
+		s.mu.Unlock()
+		return s.ExportDrawingPath(ext, path)
+	}
+	if kind == DocKindAssembly {
+		if t.asmBuild == nil {
+			t.asmBuild = t.asmDoc.Rebuild(s.ws)
+		}
+		if len(t.asmBuild.Components) == 0 {
+			s.mu.Unlock()
+			return fmt.Errorf("装配体中没有可导出的零部件")
+		}
+		asmDoc := t.asmDoc
+		asmBuild := t.asmBuild
+		exploded := t.explodeFactor > 0.5
+		s.mu.Unlock()
+		if err := exportAssemblyFile(ext, path, asmDoc, asmBuild, exploded); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		t.last = "已导出 " + filepath.Base(path)
+		t.rev++
+		s.unlockAndNotify(true)
+		return nil
+	}
+	if t.partBuild == nil || len(t.partBuild.Bodies) == 0 {
 		s.mu.Unlock()
 		return fmt.Errorf("没有可导出的实体")
 	}
-	bodies := append([]*cad.Mesh(nil), s.build.Bodies...)
+	bodies := append([]*cad.Mesh(nil), t.partBuild.Bodies...)
 	s.mu.Unlock()
 
 	f, err := os.Create(path)
@@ -721,8 +789,8 @@ func (s *Solid) ExportPath(format, path string) error {
 	}
 
 	s.mu.Lock()
-	s.last = "已导出 " + filepath.Base(path)
-	s.rev++
+	t.last = "已导出 " + filepath.Base(path)
+	t.rev++
 	s.unlockAndNotify(true)
 	return nil
 }
@@ -733,10 +801,15 @@ func (s *Solid) ExportSketchDXF(sketchID string) (string, error) {
 		return "", fmt.Errorf("无头模式请使用 ExportSketchDXFPath")
 	}
 	s.mu.Lock()
-	if sketchID == "" {
-		sketchID = s.editID
+	t, err := s.requirePartTab()
+	if err != nil {
+		s.mu.Unlock()
+		return "", err
 	}
-	sk := s.doc.Sketch(sketchID)
+	if sketchID == "" {
+		sketchID = t.editID
+	}
+	sk := t.partDoc.Sketch(sketchID)
 	name := "sketch"
 	if sk != nil {
 		name = sk.Name
@@ -763,10 +836,15 @@ func (s *Solid) ExportSketchDXF(sketchID string) (string, error) {
 // ExportSketchDXFPath writes a sketch to path as 2D ASCII DXF.
 func (s *Solid) ExportSketchDXFPath(sketchID, path string) error {
 	s.mu.Lock()
-	if sketchID == "" {
-		sketchID = s.editID
+	t, err := s.requirePartTab()
+	if err != nil {
+		s.mu.Unlock()
+		return err
 	}
-	sk := s.doc.Sketch(sketchID)
+	if sketchID == "" {
+		sketchID = t.editID
+	}
+	sk := t.partDoc.Sketch(sketchID)
 	if sk == nil {
 		s.mu.Unlock()
 		return fmt.Errorf("草图不存在")
@@ -783,55 +861,57 @@ func (s *Solid) ExportSketchDXFPath(sketchID, path string) error {
 		return err
 	}
 	s.mu.Lock()
-	s.last = "已导出 " + filepath.Base(path)
-	s.rev++
+	t.last = "已导出 " + filepath.Base(path)
+	t.rev++
 	s.unlockAndNotify(true)
 	return nil
 }
 
-// Undo reverts the last document change.
+// Undo reverts the last change on the active tab (part, assembly, or drawing).
 func (s *Solid) Undo() Snapshot {
 	s.mu.Lock()
-	if len(s.undo) == 0 {
+	t := s.ws.activeTab()
+	if len(t.undo) == 0 {
 		snap := s.snapshot(false)
 		s.mu.Unlock()
 		return snap
 	}
-	cur := s.captureFrame("")
-	top := s.undo[len(s.undo)-1]
-	s.undo = s.undo[:len(s.undo)-1]
+	cur := t.captureFrame("")
+	top := t.undo[len(t.undo)-1]
+	t.undo = t.undo[:len(t.undo)-1]
 	cur.label = top.label
-	s.redo = append(s.redo, cur)
-	s.applyFrame(top)
-	s.last = "已撤销：" + top.label
-	s.rev++
-	s.bodyRev++
-	s.sketchRev++
+	t.redo = append(t.redo, cur)
+	s.applyFrameLocked(t, top)
+	t.last = "已撤销：" + top.label
+	t.rev++
+	t.bodyRev++
+	t.sketchRev++
 	return s.unlockAndNotify(false)
 }
 
-// Redo reapplies the change Undo reverted.
+// Redo reapplies the change Undo reverted on the active tab.
 func (s *Solid) Redo() Snapshot {
 	s.mu.Lock()
-	if len(s.redo) == 0 {
+	t := s.ws.activeTab()
+	if len(t.redo) == 0 {
 		snap := s.snapshot(false)
 		s.mu.Unlock()
 		return snap
 	}
-	cur := s.captureFrame("")
-	top := s.redo[len(s.redo)-1]
-	s.redo = s.redo[:len(s.redo)-1]
+	cur := t.captureFrame("")
+	top := t.redo[len(t.redo)-1]
+	t.redo = t.redo[:len(t.redo)-1]
 	cur.label = top.label
-	s.undo = append(s.undo, cur)
-	s.applyFrame(top)
-	s.last = "已重做：" + top.label
-	s.rev++
-	s.bodyRev++
-	s.sketchRev++
+	t.undo = append(t.undo, cur)
+	s.applyFrameLocked(t, top)
+	t.last = "已重做：" + top.label
+	t.rev++
+	t.bodyRev++
+	t.sketchRev++
 	return s.unlockAndNotify(false)
 }
 
-// SetUnits changes the document's display/working unit tag.
+// SetUnits changes the active document's display/working unit tag.
 func (s *Solid) SetUnits(unit string) (Snapshot, error) {
 	switch unit {
 	case "mm", "cm", "m", "in":
@@ -839,11 +919,19 @@ func (s *Solid) SetUnits(unit string) (Snapshot, error) {
 		return s.State(), fmt.Errorf("不支持的单位：%s", unit)
 	}
 	s.mu.Lock()
-	s.pushUndo("更改单位")
-	s.doc.Units = unit
-	s.syncDirtyLocked()
-	s.rev++
-	s.last = "单位已切换为 " + unit
+	t := s.ws.activeTab()
+	t.pushUndo("更改单位")
+	switch t.kind {
+	case DocKindPart:
+		t.partDoc.Units = unit
+	case DocKindAssembly:
+		t.asmDoc.Units = unit
+	case DocKindDrawing:
+		t.drwDoc.Units = unit
+	}
+	t.syncDirty()
+	t.rev++
+	t.last = "单位已切换为 " + unit
 	return s.unlockAndNotify(true), nil
 }
 
@@ -862,6 +950,12 @@ func (s *Solid) BeginSketchOnFace(origin cad.Vec3, normal cad.Vec3) (Snapshot, e
 // BeginSketchOnPlane starts a new sketch on a standard plane, reference plane, or planar face.
 func (s *Solid) BeginSketchOnPlane(support SketchSupportInput) (Snapshot, error) {
 	s.mu.Lock()
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
 	var pl cad.Plane
 	var supportName string
 	var supRef *cad.SupportRef
@@ -913,79 +1007,91 @@ func (s *Solid) BeginSketchOnPlane(support SketchSupportInput) (Snapshot, error)
 		}
 	}
 
-	undoLen := len(s.undo)
-	s.pushUndo("新建草图")
+	undoLen := len(t.undo)
+	t.pushUndo("新建草图")
 	sk := &cad.Sketch{
-		ID:         s.doc.NewID("sk"),
-		Name:       fmt.Sprintf("草图%d", len(s.doc.Sketches)+1),
+		ID:         t.partDoc.NewID("sk"),
+		Name:       fmt.Sprintf("草图%d", len(t.partDoc.Sketches)+1),
 		Support:    supportName,
 		SupportRef: supRef,
 		Plane:      pl,
 	}
-	s.doc.Sketches = append(s.doc.Sketches, sk)
-	s.editID = sk.ID
-	s.sketchSession = &sketchSession{
+	t.partDoc.Sketches = append(t.partDoc.Sketches, sk)
+	t.editID = sk.ID
+	t.sketchSession = &sketchSession{
 		id:            sk.ID,
 		isNew:         true,
 		beforeUndoLen: undoLen,
 	}
-	s.solve = cad.Solve(sk, cad.SolveOptions{})
-	s.syncDirtyLocked()
-	s.rev++
-	s.sketchRev++
-	s.last = "正在编辑" + sk.Name
+	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	t.syncDirty()
+	t.rev++
+	t.sketchRev++
+	t.last = "正在编辑" + sk.Name
 	return s.unlockAndNotify(true), nil
 }
 
 // EditSketch opens an existing sketch for editing.
 func (s *Solid) EditSketch(id string) (Snapshot, error) {
 	s.mu.Lock()
-	sk := s.doc.Sketch(id)
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	sk := t.partDoc.Sketch(id)
 	if sk == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("草图不存在")
 	}
 	raw, _ := json.Marshal(sk)
-	s.editID = id
-	s.sketchSession = &sketchSession{
+	t.editID = id
+	t.sketchSession = &sketchSession{
 		id:            id,
 		isNew:         false,
 		beforeJSON:    string(raw),
-		beforeUndoLen: len(s.undo),
+		beforeUndoLen: len(t.undo),
 	}
-	s.solve = cad.Solve(sk, cad.SolveOptions{})
-	s.rev++
-	s.sketchRev++
-	s.last = "正在编辑" + sk.Name
+	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	t.rev++
+	t.sketchRev++
+	t.last = "正在编辑" + sk.Name
 	return s.unlockAndNotify(true), nil
 }
 
 // FinishSketch leaves sketch editing after solving it and rebuilding dependent features.
 func (s *Solid) FinishSketch() (Snapshot, error) {
 	s.mu.Lock()
-	if s.editID == "" {
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	if t.editID == "" {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("没有正在编辑的草图")
 	}
-	sk := s.doc.Sketch(s.editID)
+	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
-		s.editID = ""
-		s.sketchSession = nil
+		t.editID = ""
+		t.sketchSession = nil
 		return s.unlockAndNotify(true), nil
 	}
 	res := cad.Solve(sk, cad.SolveOptions{})
-	s.solve = res
-	s.editID = ""
-	s.sketchSession = nil
-	s.dragSession = nil
-	s.syncDirtyLocked()
-	s.rebuild()
-	s.rev++
-	s.bodyRev++
-	s.sketchRev++
-	s.last = "草图已退出编辑：" + res.Message
+	t.solve = res
+	t.editID = ""
+	t.sketchSession = nil
+	t.dragSession = nil
+	t.syncDirty()
+	s.rebuildTabLocked(t)
+	t.rev++
+	t.bodyRev++
+	t.sketchRev++
+	t.last = "草图已退出编辑：" + res.Message
 	snap := s.unlockAndNotify(false)
 	if !res.Solved {
 		return snap, fmt.Errorf("草图约束无法满足")
@@ -997,67 +1103,69 @@ func (s *Solid) FinishSketch() (Snapshot, error) {
 // made during the current EditSketch session.
 func (s *Solid) CancelSketch() Snapshot {
 	s.mu.Lock()
-	if s.editID == "" {
+	t, err := s.requirePartTab()
+	if err != nil || t.editID == "" {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap
 	}
-	sess := s.sketchSession
-	s.dragSession = nil
-	s.sketchSession = nil
-	if sess != nil && sess.id == s.editID {
+	sess := t.sketchSession
+	t.dragSession = nil
+	t.sketchSession = nil
+	if sess != nil && sess.id == t.editID {
 		if sess.isNew {
-			s.doc.RemoveSketch(s.editID)
-			if sess.beforeUndoLen <= len(s.undo) {
-				s.undo = s.undo[:sess.beforeUndoLen]
-				s.redo = nil
+			t.partDoc.RemoveSketch(t.editID)
+			if sess.beforeUndoLen <= len(t.undo) {
+				t.undo = t.undo[:sess.beforeUndoLen]
+				t.redo = nil
 			}
-			s.last = "已放弃新建草图"
+			t.last = "已放弃新建草图"
 		} else if sess.beforeJSON != "" {
-			if sk := s.doc.Sketch(s.editID); sk != nil {
+			if sk := t.partDoc.Sketch(t.editID); sk != nil {
 				var restored cad.Sketch
 				if err := json.Unmarshal([]byte(sess.beforeJSON), &restored); err == nil {
 					*sk = restored
 				}
 			}
-			if sess.beforeUndoLen <= len(s.undo) {
-				s.undo = s.undo[:sess.beforeUndoLen]
-				s.redo = nil
+			if sess.beforeUndoLen <= len(t.undo) {
+				t.undo = t.undo[:sess.beforeUndoLen]
+				t.redo = nil
 			}
-			s.last = "已取消草图编辑，已还原修改"
+			t.last = "已取消草图编辑，已还原修改"
 		}
 	} else {
-		s.last = "已取消草图编辑"
+		t.last = "已取消草图编辑"
 	}
-	s.editID = ""
-	s.syncDirtyLocked()
-	s.rev++
-	s.sketchRev++
+	t.editID = ""
+	t.syncDirty()
+	t.rev++
+	t.sketchRev++
 	return s.unlockAndNotify(true)
 }
 
 // DeleteSketch removes a sketch and the features that depend on it.
 func (s *Solid) DeleteSketch(id string) Snapshot {
 	s.mu.Lock()
-	if s.doc.Sketch(id) == nil {
+	t, err := s.requirePartTab()
+	if err != nil || t.partDoc.Sketch(id) == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap
 	}
-	s.pushUndo("删除草图")
-	s.doc.RemoveSketch(id)
-	if s.editID == id {
-		s.editID = ""
-		s.sketchSession = nil
-		s.dragSession = nil
+	t.pushUndo("删除草图")
+	t.partDoc.RemoveSketch(id)
+	if t.editID == id {
+		t.editID = ""
+		t.sketchSession = nil
+		t.dragSession = nil
 	}
-	delete(s.hiddenIDs, "sketch:"+id)
-	s.syncDirtyLocked()
-	s.rebuild()
-	s.rev++
-	s.bodyRev++
-	s.sketchRev++
-	s.last = "已删除草图"
+	delete(t.hiddenIDs, "sketch:"+id)
+	t.syncDirty()
+	s.rebuildTabLocked(t)
+	t.rev++
+	t.bodyRev++
+	t.sketchRev++
+	t.last = "已删除草图"
 	return s.unlockAndNotify(false)
 }
 
@@ -1070,40 +1178,46 @@ func (s *Solid) AddEntity(in EntityInput) (Snapshot, error) {
 // ("__new__" entity refs bind to the created entity ID).
 func (s *Solid) AddEntityEx(in EntityInput, rels []RelationInput) (Snapshot, error) {
 	s.mu.Lock()
-	sk := s.doc.Sketch(s.editID)
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("请先开始或编辑草图")
 	}
-	beforeRaw, _ := s.doc.Marshal()
-	e, err := s.buildEntity(in)
+	beforeRaw, _ := t.partDoc.Marshal()
+	e, err := s.buildEntity(t, in)
 	if err != nil {
-		s.loadDocJSON(string(beforeRaw))
+		t.loadDocJSON(string(beforeRaw))
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, err
 	}
-	s.pushUndoRaw(string(beforeRaw), "绘制"+kindLabel(in.Kind))
-	sk = s.doc.Sketch(s.editID)
+	t.pushUndoRaw(string(beforeRaw), "绘制"+kindLabel(in.Kind))
+	sk = t.partDoc.Sketch(t.editID)
 	sk.Entities = append(sk.Entities, e)
 	for _, r := range rels {
 		kind := cad.ConstraintKind(r.Kind)
 		if !knownRelation(kind) {
 			continue
 		}
-		sk.Constraints = append(sk.Constraints, buildRelationConstraint(s.doc, e.ID, r))
+		sk.Constraints = append(sk.Constraints, buildRelationConstraint(t.partDoc, e.ID, r))
 	}
-	s.solve = cad.Solve(sk, cad.SolveOptions{})
-	s.syncDirtyLocked()
-	s.created = e.ID
-	s.rev++
-	s.sketchRev++
-	s.last = "已绘制" + kindLabel(in.Kind)
+	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	t.syncDirty()
+	t.created = e.ID
+	t.rev++
+	t.sketchRev++
+	t.last = "已绘制" + kindLabel(in.Kind)
 	return s.unlockAndNotify(true), nil
 }
 
-func (s *Solid) buildEntity(in EntityInput) (*cad.Entity, error) {
+func (s *Solid) buildEntity(t *docTab, in EntityInput) (*cad.Entity, error) {
 	e := &cad.Entity{
 		Kind:         cad.EntityKind(in.Kind),
 		Construction: in.Construction,
@@ -1162,7 +1276,7 @@ func (s *Solid) buildEntity(in EntityInput) (*cad.Entity, error) {
 	default:
 		return nil, fmt.Errorf("未知的草图实体类型")
 	}
-	e.ID = s.doc.NewID("e")
+	e.ID = t.partDoc.NewID("e")
 	return e, nil
 }
 
@@ -1174,7 +1288,13 @@ func (s *Solid) AddRectangle(a, b cad.Vec2) (Snapshot, error) {
 // AddRectangleEx draws a corner, center, 3-point, or parallelogram rectangle using kernel builders.
 func (s *Solid) AddRectangleEx(mode string, pts []cad.Vec2, construction bool) (Snapshot, error) {
 	s.mu.Lock()
-	sk := s.doc.Sketch(s.editID)
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
@@ -1183,7 +1303,7 @@ func (s *Solid) AddRectangleEx(mode string, pts []cad.Vec2, construction bool) (
 
 	var ents []*cad.Entity
 	var cons []*cad.Constraint
-	beforeRaw, _ := s.doc.Marshal()
+	beforeRaw, _ := t.partDoc.Marshal()
 	switch mode {
 	case "center":
 		if len(pts) < 2 || math.Abs(pts[1].X-pts[0].X) < 1e-6 || math.Abs(pts[1].Y-pts[0].Y) < 1e-6 {
@@ -1191,69 +1311,69 @@ func (s *Solid) AddRectangleEx(mode string, pts []cad.Vec2, construction bool) (
 			s.mu.Unlock()
 			return snap, fmt.Errorf("中心矩形需要非零宽高的中心点与角点")
 		}
-		ents, cons = cad.BuildCenterRectangle(s.doc.NewID, pts[0], pts[1], construction)
+		ents, cons = cad.BuildCenterRectangle(t.partDoc.NewID, pts[0], pts[1], construction)
 	case "3pt", "3ptCorner", "threePt":
 		if len(pts) < 3 || pts[1].Dist(pts[0]) < 1e-6 {
 			snap := s.snapshot(true)
 			s.mu.Unlock()
 			return snap, fmt.Errorf("三点矩形需要三个有效点")
 		}
-		ents, cons = cad.Build3PtRectangle(s.doc.NewID, pts[0], pts[1], pts[2], construction)
+		ents, cons = cad.Build3PtRectangle(t.partDoc.NewID, pts[0], pts[1], pts[2], construction)
 	case "parallelogram":
 		if len(pts) < 3 || pts[1].Dist(pts[0]) < 1e-6 || pts[2].Dist(pts[1]) < 1e-6 {
 			snap := s.snapshot(true)
 			s.mu.Unlock()
 			return snap, fmt.Errorf("平行四边形需要三个有效点")
 		}
-		ents, cons = cad.BuildParallelogram(s.doc.NewID, pts[0], pts[1], pts[2], construction)
+		ents, cons = cad.BuildParallelogram(t.partDoc.NewID, pts[0], pts[1], pts[2], construction)
 	default:
 		if len(pts) < 2 || math.Abs(pts[1].X-pts[0].X) < 1e-6 || math.Abs(pts[1].Y-pts[0].Y) < 1e-6 {
 			snap := s.snapshot(true)
 			s.mu.Unlock()
 			return snap, fmt.Errorf("矩形的宽和高不能为 0")
 		}
-		ents, cons = cad.BuildCornerRectangle(s.doc.NewID, pts[0], pts[1], construction)
+		ents, cons = cad.BuildCornerRectangle(t.partDoc.NewID, pts[0], pts[1], construction)
 	}
-	s.pushUndoRaw(string(beforeRaw), "绘制矩形")
+	t.pushUndoRaw(string(beforeRaw), "绘制矩形")
 	if isOrigin2D(pts[0]) {
 		switch mode {
 		case "center":
-			cp := &cad.Entity{ID: s.doc.NewID("e"), Kind: cad.EntityPoint, Pts: []cad.Vec2{pts[0]}, Construction: true}
+			cp := &cad.Entity{ID: t.partDoc.NewID("e"), Kind: cad.EntityPoint, Pts: []cad.Vec2{pts[0]}, Construction: true}
 			ents = append(ents, cp)
 			if len(ents) >= 5 {
 				cons = append(cons, &cad.Constraint{
-					ID: s.doc.NewID("k"), Kind: cad.Midpoint,
+					ID: t.partDoc.NewID("k"), Kind: cad.Midpoint,
 					A: cad.PointRef{Entity: cp.ID, Point: 0}, Refs: []string{ents[4].ID}, Driving: true,
 				})
 			}
 			cons = append(cons, &cad.Constraint{
-				ID: s.doc.NewID("k"), Kind: cad.Fixed,
+				ID: t.partDoc.NewID("k"), Kind: cad.Fixed,
 				A: cad.PointRef{Entity: cp.ID, Point: 0}, Driving: true,
 			})
 		default:
 			if len(ents) > 0 {
 				cons = append(cons, &cad.Constraint{
-					ID: s.doc.NewID("k"), Kind: cad.Fixed,
+					ID: t.partDoc.NewID("k"), Kind: cad.Fixed,
 					A: cad.PointRef{Entity: ents[0].ID, Point: 0}, Driving: true,
 				})
 			}
 		}
 	} else if mode != "center" && len(pts) > 1 && isOrigin2D(pts[1]) && len(ents) >= 3 {
 		cons = append(cons, &cad.Constraint{
-			ID: s.doc.NewID("k"), Kind: cad.Fixed,
+			ID: t.partDoc.NewID("k"), Kind: cad.Fixed,
 			A: cad.PointRef{Entity: ents[2].ID, Point: 0}, Driving: true,
 		})
 	}
 	sk.Entities = append(sk.Entities, ents...)
 	sk.Constraints = append(sk.Constraints, cons...)
-	s.solve = cad.Solve(sk, cad.SolveOptions{})
-	s.syncDirtyLocked()
+	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	t.syncDirty()
 	if len(ents) > 0 {
-		s.created = ents[0].ID
+		t.created = ents[0].ID
 	}
-	s.rev++
-	s.sketchRev++
-	s.last = "已绘制矩形"
+	t.rev++
+	t.sketchRev++
+	t.last = "已绘制矩形"
 	return s.unlockAndNotify(true), nil
 }
 
@@ -1316,32 +1436,38 @@ func (s *Solid) AddPolygon(center cad.Vec2, radius float64, sides int, inscribed
 		return s.State(), fmt.Errorf("多边形外接（内切）圆半径必须大于 0")
 	}
 	s.mu.Lock()
-	sk := s.doc.Sketch(s.editID)
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("请先开始或编辑草图")
 	}
-	beforeRaw, _ := s.doc.Marshal()
-	ents, cons := cad.BuildPolygon(s.doc.NewID, center, radius, sides, inscribed, false)
-	s.pushUndoRaw(string(beforeRaw), "绘制多边形")
+	beforeRaw, _ := t.partDoc.Marshal()
+	ents, cons := cad.BuildPolygon(t.partDoc.NewID, center, radius, sides, inscribed, false)
+	t.pushUndoRaw(string(beforeRaw), "绘制多边形")
 	if isOrigin2D(center) && len(ents) > 0 {
 		circ := ents[len(ents)-1]
 		cons = append(cons, &cad.Constraint{
-			ID: s.doc.NewID("k"), Kind: cad.Fixed,
+			ID: t.partDoc.NewID("k"), Kind: cad.Fixed,
 			A: cad.PointRef{Entity: circ.ID, Point: 0}, Driving: true,
 		})
 	}
 	sk.Entities = append(sk.Entities, ents...)
 	sk.Constraints = append(sk.Constraints, cons...)
-	s.solve = cad.Solve(sk, cad.SolveOptions{})
-	s.syncDirtyLocked()
+	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	t.syncDirty()
 	if len(ents) > 0 {
-		s.created = ents[0].ID
+		t.created = ents[0].ID
 	}
-	s.rev++
-	s.sketchRev++
-	s.last = "已绘制多边形"
+	t.rev++
+	t.sketchRev++
+	t.last = "已绘制多边形"
 	return s.unlockAndNotify(true), nil
 }
 
@@ -1353,7 +1479,13 @@ func (s *Solid) AddSlot(a, b cad.Vec2, width float64) (Snapshot, error) {
 // AddSlotEx draws a straight, centerpoint, or arc slot via kernel builders.
 func (s *Solid) AddSlotEx(mode string, pts []cad.Vec2, width float64) (Snapshot, error) {
 	s.mu.Lock()
-	sk := s.doc.Sketch(s.editID)
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
@@ -1364,7 +1496,7 @@ func (s *Solid) AddSlotEx(mode string, pts []cad.Vec2, width float64) (Snapshot,
 		s.mu.Unlock()
 		return snap, fmt.Errorf("槽口宽度必须大于 0")
 	}
-	beforeRaw, _ := s.doc.Marshal()
+	beforeRaw, _ := t.partDoc.Marshal()
 	var ents []*cad.Entity
 	var cons []*cad.Constraint
 	switch mode {
@@ -1374,101 +1506,107 @@ func (s *Solid) AddSlotEx(mode string, pts []cad.Vec2, width float64) (Snapshot,
 			s.mu.Unlock()
 			return snap, fmt.Errorf("圆弧槽口需要圆心、起点与终点")
 		}
-		ents, cons = cad.BuildArcSlot(s.doc.NewID, pts[0], pts[1], pts[2], width, false, false)
+		ents, cons = cad.BuildArcSlot(t.partDoc.NewID, pts[0], pts[1], pts[2], width, false, false)
 	case "centerStraight":
 		if len(pts) < 2 || pts[1].Dist(pts[0]) < 1e-9 {
 			snap := s.snapshot(true)
 			s.mu.Unlock()
 			return snap, fmt.Errorf("槽口需要有效的中心与端点")
 		}
-		ents, cons = cad.BuildCenterSlot(s.doc.NewID, pts[0], pts[1], width, false)
+		ents, cons = cad.BuildCenterSlot(t.partDoc.NewID, pts[0], pts[1], width, false)
 	default:
 		if len(pts) < 2 || pts[1].Dist(pts[0]) < 1e-9 {
 			snap := s.snapshot(true)
 			s.mu.Unlock()
 			return snap, fmt.Errorf("槽口需要两个不重合的端点")
 		}
-		ents, cons = cad.BuildStraightSlot(s.doc.NewID, pts[0], pts[1], width, false)
+		ents, cons = cad.BuildStraightSlot(t.partDoc.NewID, pts[0], pts[1], width, false)
 	}
 	if len(ents) == 0 {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("无法构造槽口几何")
 	}
-	s.pushUndoRaw(string(beforeRaw), "绘制槽口")
+	t.pushUndoRaw(string(beforeRaw), "绘制槽口")
 	if len(ents) >= 5 && ents[4].Kind == cad.EntityCenterline && len(ents[4].Pts) >= 2 {
 		if isOrigin2D(ents[4].Pts[0]) {
 			cons = append(cons, &cad.Constraint{
-				ID: s.doc.NewID("k"), Kind: cad.Fixed,
+				ID: t.partDoc.NewID("k"), Kind: cad.Fixed,
 				A: cad.PointRef{Entity: ents[4].ID, Point: 0}, Driving: true,
 			})
 		} else if isOrigin2D(ents[4].Pts[1]) {
 			cons = append(cons, &cad.Constraint{
-				ID: s.doc.NewID("k"), Kind: cad.Fixed,
+				ID: t.partDoc.NewID("k"), Kind: cad.Fixed,
 				A: cad.PointRef{Entity: ents[4].ID, Point: 1}, Driving: true,
 			})
 		}
 	}
 	sk.Entities = append(sk.Entities, ents...)
 	sk.Constraints = append(sk.Constraints, cons...)
-	s.solve = cad.Solve(sk, cad.SolveOptions{})
-	s.syncDirtyLocked()
-	s.created = ents[0].ID
-	s.rev++
-	s.sketchRev++
-	s.last = "已绘制槽口"
+	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	t.syncDirty()
+	t.created = ents[0].ID
+	t.rev++
+	t.sketchRev++
+	t.last = "已绘制槽口"
 	return s.unlockAndNotify(true), nil
 }
 
-func (s *Solid) mutateActiveSketch(label string, fn func(sk *cad.Sketch, bodies []*cad.Mesh) (string, error)) (Snapshot, error) {
+func (s *Solid) mutateActiveSketch(label string, fn func(doc *cad.Document, sk *cad.Sketch, bodies []*cad.Mesh) (string, error)) (Snapshot, error) {
 	s.mu.Lock()
-	sk := s.doc.Sketch(s.editID)
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("请先开始或编辑草图")
 	}
-	beforeRaw, _ := s.doc.Marshal()
+	beforeRaw, _ := t.partDoc.Marshal()
 	var bodies []*cad.Mesh
-	if s.build != nil {
-		bodies = s.build.Bodies
+	if t.partBuild != nil {
+		bodies = t.partBuild.Bodies
 	}
-	msg, err := fn(sk, bodies)
+	msg, err := fn(t.partDoc, sk, bodies)
 	if err != nil {
-		s.loadDocJSON(string(beforeRaw))
+		t.loadDocJSON(string(beforeRaw))
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, err
 	}
-	s.pushUndoRaw(string(beforeRaw), label)
-	sk = s.doc.Sketch(s.editID)
-	s.solve = cad.Solve(sk, cad.SolveOptions{})
-	s.syncDirtyLocked()
-	s.rev++
-	s.sketchRev++
+	t.pushUndoRaw(string(beforeRaw), label)
+	sk = t.partDoc.Sketch(t.editID)
+	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	t.syncDirty()
+	t.rev++
+	t.sketchRev++
 	if msg != "" {
-		s.last = msg
+		t.last = msg
 	} else {
-		s.last = label
+		t.last = label
 	}
 	return s.unlockAndNotify(true), nil
 }
 
 // PowerTrim trims crossed sketch entities along the pointer trail.
 func (s *Solid) PowerTrim(trail []cad.Vec2) (Snapshot, error) {
-	return s.mutateActiveSketch("强力剪裁", func(sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
+	return s.mutateActiveSketch("强力剪裁", func(doc *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
 		if len(trail) < 2 {
 			return "", fmt.Errorf("剪裁轨迹至少需要两点")
 		}
-		n := cad.PowerTrim(sk, trail, s.doc.NewID)
+		n := cad.PowerTrim(sk, trail, doc.NewID)
 		return fmt.Sprintf("已剪裁 %d 段几何", n), nil
 	})
 }
 
 // TrimEntityAt trims a single entity at clickPt.
 func (s *Solid) TrimEntityAt(entityID string, clickPt cad.Vec2) (Snapshot, error) {
-	return s.mutateActiveSketch("剪裁实体", func(sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
-		if !cad.TrimEntityAt(sk, entityID, clickPt, s.doc.NewID) {
+	return s.mutateActiveSketch("剪裁实体", func(doc *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
+		if !cad.TrimEntityAt(sk, entityID, clickPt, doc.NewID) {
 			return "", fmt.Errorf("未能剪裁所选实体")
 		}
 		return "已剪裁实体", nil
@@ -1477,7 +1615,7 @@ func (s *Solid) TrimEntityAt(entityID string, clickPt cad.Vec2) (Snapshot, error
 
 // TrimCorner trims/extends two intersecting lines to meet at their corner.
 func (s *Solid) TrimCorner(idA string, keepA cad.Vec2, idB string, keepB cad.Vec2) (Snapshot, error) {
-	return s.mutateActiveSketch("边角剪裁", func(sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
+	return s.mutateActiveSketch("边角剪裁", func(_ *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
 		if err := cad.TrimCorner(sk, idA, keepA, idB, keepB); err != nil {
 			return "", err
 		}
@@ -1487,7 +1625,7 @@ func (s *Solid) TrimCorner(idA string, keepA cad.Vec2, idB string, keepB cad.Vec
 
 // ExtendEntity extends one endpoint of a line or arc to the nearest sketch intersection.
 func (s *Solid) ExtendEntity(id string, endIdx int) (Snapshot, error) {
-	return s.mutateActiveSketch("延伸实体", func(sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
+	return s.mutateActiveSketch("延伸实体", func(_ *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
 		if err := cad.ExtendEntity(sk, id, endIdx); err != nil {
 			return "", err
 		}
@@ -1497,8 +1635,8 @@ func (s *Solid) ExtendEntity(id string, endIdx int) (Snapshot, error) {
 
 // OffsetSketch creates offset copies of sketch entities.
 func (s *Solid) OffsetSketch(entityIDs []string, dist float64, bidirectional, capEnds, makeConstruction bool) (Snapshot, error) {
-	return s.mutateActiveSketch("等距实体", func(sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
-		ids, err := cad.OffsetSketch(sk, entityIDs, dist, bidirectional, capEnds, makeConstruction, s.doc.NewID)
+	return s.mutateActiveSketch("等距实体", func(doc *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
+		ids, err := cad.OffsetSketch(sk, entityIDs, dist, bidirectional, capEnds, makeConstruction, doc.NewID)
 		if err != nil {
 			return "", err
 		}
@@ -1508,12 +1646,12 @@ func (s *Solid) OffsetSketch(entityIDs []string, dist float64, bidirectional, ca
 
 // ConvertEntities projects selected 3D body edges or face boundaries onto the active sketch plane.
 func (s *Solid) ConvertEntities(edges []cad.EdgeRef, faces []cad.FaceRef) (Snapshot, error) {
-	return s.mutateActiveSketch("转换实体引用", func(sk *cad.Sketch, bodies []*cad.Mesh) (string, error) {
+	return s.mutateActiveSketch("转换实体引用", func(doc *cad.Document, sk *cad.Sketch, bodies []*cad.Mesh) (string, error) {
 		merged := &cad.Mesh{}
 		for _, b := range bodies {
 			merged.Append(b)
 		}
-		ids, err := cad.ConvertEntities(sk, merged, edges, faces, s.doc.NewID)
+		ids, err := cad.ConvertEntities(sk, merged, edges, faces, doc.NewID)
 		if err != nil {
 			return "", err
 		}
@@ -1523,8 +1661,8 @@ func (s *Solid) ConvertEntities(edges []cad.EdgeRef, faces []cad.FaceRef) (Snaps
 
 // MirrorSketch mirrors selected entities across a centerline/line axis.
 func (s *Solid) MirrorSketch(entityIDs []string, axisID string, copy bool) (Snapshot, error) {
-	return s.mutateActiveSketch("镜像草图实体", func(sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
-		ids, err := cad.MirrorSketchEntities(sk, entityIDs, axisID, copy, s.doc.NewID)
+	return s.mutateActiveSketch("镜像草图实体", func(doc *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
+		ids, err := cad.MirrorSketchEntities(sk, entityIDs, axisID, copy, doc.NewID)
 		if err != nil {
 			return "", err
 		}
@@ -1534,8 +1672,8 @@ func (s *Solid) MirrorSketch(entityIDs []string, axisID string, copy bool) (Snap
 
 // SketchFillet adds a tangent corner arc between two intersecting lines.
 func (s *Solid) SketchFillet(idA, idB string, radius float64) (Snapshot, error) {
-	return s.mutateActiveSketch("草图圆角", func(sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
-		if _, err := cad.SketchFillet(sk, idA, idB, radius, s.doc.NewID); err != nil {
+	return s.mutateActiveSketch("草图圆角", func(doc *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
+		if _, err := cad.SketchFillet(sk, idA, idB, radius, doc.NewID); err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("已创建草图圆角 R%.2f", radius), nil
@@ -1544,8 +1682,8 @@ func (s *Solid) SketchFillet(idA, idB string, radius float64) (Snapshot, error) 
 
 // SketchChamfer adds a chamfer line between two intersecting lines.
 func (s *Solid) SketchChamfer(idA, idB string, d1, d2 float64) (Snapshot, error) {
-	return s.mutateActiveSketch("草图倒角", func(sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
-		if _, err := cad.SketchChamfer(sk, idA, idB, d1, d2, s.doc.NewID); err != nil {
+	return s.mutateActiveSketch("草图倒角", func(doc *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
+		if _, err := cad.SketchChamfer(sk, idA, idB, d1, d2, doc.NewID); err != nil {
 			return "", err
 		}
 		return "已创建草图倒角", nil
@@ -1554,8 +1692,8 @@ func (s *Solid) SketchChamfer(idA, idB string, d1, d2 float64) (Snapshot, error)
 
 // LinearSketchPattern duplicates sketch entities in 1D or 2D grid directions.
 func (s *Solid) LinearSketchPattern(entityIDs []string, dir1 cad.Vec2, count1 int, spacing1 float64, dir2 cad.Vec2, count2 int, spacing2 float64) (Snapshot, error) {
-	return s.mutateActiveSketch("线性草图阵列", func(sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
-		ids, err := cad.LinearSketchPattern(sk, entityIDs, dir1, count1, spacing1, dir2, count2, spacing2, s.doc.NewID)
+	return s.mutateActiveSketch("线性草图阵列", func(doc *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
+		ids, err := cad.LinearSketchPattern(sk, entityIDs, dir1, count1, spacing1, dir2, count2, spacing2, doc.NewID)
 		if err != nil {
 			return "", err
 		}
@@ -1565,8 +1703,8 @@ func (s *Solid) LinearSketchPattern(entityIDs []string, dir1 cad.Vec2, count1 in
 
 // CircularSketchPattern duplicates sketch entities around center.
 func (s *Solid) CircularSketchPattern(entityIDs []string, center cad.Vec2, count int, angleDeg float64) (Snapshot, error) {
-	return s.mutateActiveSketch("圆周草图阵列", func(sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
-		ids, err := cad.CircularSketchPattern(sk, entityIDs, center, count, angleDeg, s.doc.NewID)
+	return s.mutateActiveSketch("圆周草图阵列", func(doc *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
+		ids, err := cad.CircularSketchPattern(sk, entityIDs, center, count, angleDeg, doc.NewID)
 		if err != nil {
 			return "", err
 		}
@@ -1577,7 +1715,13 @@ func (s *Solid) CircularSketchPattern(entityIDs []string, center cad.Vec2, count
 // AddComposite draws a closed polyline as individual lines with coincident relations.
 func (s *Solid) AddComposite(pts []cad.Vec2) (Snapshot, error) {
 	s.mu.Lock()
-	sk := s.doc.Sketch(s.editID)
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
@@ -1588,36 +1732,42 @@ func (s *Solid) AddComposite(pts []cad.Vec2) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("至少需要三个点")
 	}
-	s.pushUndo("绘制多边形")
+	t.pushUndo("绘制多边形")
 	ids := []string{}
 	for i := 0; i+1 < len(pts); i++ {
-		e := &cad.Entity{ID: s.doc.NewID("e"), Kind: cad.EntityLine, Pts: []cad.Vec2{pts[i], pts[i+1]}}
+		e := &cad.Entity{ID: t.partDoc.NewID("e"), Kind: cad.EntityLine, Pts: []cad.Vec2{pts[i], pts[i+1]}}
 		sk.Entities = append(sk.Entities, e)
 		ids = append(ids, e.ID)
 	}
 	for i := range ids {
 		j := (i + 1) % len(ids)
 		sk.Constraints = append(sk.Constraints, &cad.Constraint{
-			ID:      s.doc.NewID("k"),
+			ID:      t.partDoc.NewID("k"),
 			Kind:    cad.Coincident,
 			A:       cad.PointRef{Entity: ids[i], Point: 1},
 			B:       cad.PointRef{Entity: ids[j], Point: 0},
 			Driving: true,
 		})
 	}
-	s.solve = cad.Solve(sk, cad.SolveOptions{})
-	s.syncDirtyLocked()
-	s.created = ids[0]
-	s.rev++
-	s.sketchRev++
-	s.last = "已绘制多边形"
+	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	t.syncDirty()
+	t.created = ids[0]
+	t.rev++
+	t.sketchRev++
+	t.last = "已绘制多边形"
 	return s.unlockAndNotify(true), nil
 }
 
 // ToggleConstruction flips construction mode on the given sketch entity IDs.
 func (s *Solid) ToggleConstruction(ids []string) (Snapshot, error) {
 	s.mu.Lock()
-	sk := s.doc.Sketch(s.editID)
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
@@ -1628,7 +1778,7 @@ func (s *Solid) ToggleConstruction(ids []string) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("请选择要切换构造线的实体")
 	}
-	s.pushUndo("切换构造几何体")
+	t.pushUndo("切换构造几何体")
 	changed := 0
 	for _, id := range ids {
 		if e := sk.Entity(id); e != nil {
@@ -1637,28 +1787,34 @@ func (s *Solid) ToggleConstruction(ids []string) (Snapshot, error) {
 		}
 	}
 	if changed == 0 {
-		s.undo = s.undo[:len(s.undo)-1]
+		t.undo = t.undo[:len(t.undo)-1]
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到选中的草图实体")
 	}
-	s.syncDirtyLocked()
-	s.rev++
-	s.sketchRev++
-	s.last = fmt.Sprintf("已切换 %d 个实体的构造状态", changed)
+	t.syncDirty()
+	t.rev++
+	t.sketchRev++
+	t.last = fmt.Sprintf("已切换 %d 个实体的构造状态", changed)
 	return s.unlockAndNotify(true), nil
 }
 
 // DeleteEntities removes the selected sketch entities.
 func (s *Solid) DeleteEntities(ids []string) Snapshot {
 	s.mu.Lock()
-	sk := s.doc.Sketch(s.editID)
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap
+	}
+	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil || len(ids) == 0 {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap
 	}
-	s.pushUndo("删除草图实体")
+	t.pushUndo("删除草图实体")
 	removed := 0
 	for _, id := range ids {
 		if sk.RemoveEntity(id) {
@@ -1666,23 +1822,29 @@ func (s *Solid) DeleteEntities(ids []string) Snapshot {
 		}
 	}
 	if removed == 0 {
-		s.undo = s.undo[:len(s.undo)-1]
+		t.undo = t.undo[:len(t.undo)-1]
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap
 	}
-	s.solve = cad.Solve(sk, cad.SolveOptions{})
-	s.syncDirtyLocked()
-	s.rev++
-	s.sketchRev++
-	s.last = fmt.Sprintf("已删除 %d 个草图实体", removed)
+	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	t.syncDirty()
+	t.rev++
+	t.sketchRev++
+	t.last = fmt.Sprintf("已删除 %d 个草图实体", removed)
 	return s.unlockAndNotify(true)
 }
 
 // DeleteConstraint removes a relation or dimension.
 func (s *Solid) DeleteConstraint(id string) Snapshot {
 	s.mu.Lock()
-	sk := s.doc.Sketch(s.editID)
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap
+	}
+	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
@@ -1700,7 +1862,7 @@ func (s *Solid) DeleteConstraint(id string) Snapshot {
 		s.mu.Unlock()
 		return snap
 	}
-	s.pushUndo("删除约束")
+	t.pushUndo("删除约束")
 	kept := sk.Constraints[:0]
 	for _, c := range sk.Constraints {
 		if c.ID != id {
@@ -1708,11 +1870,11 @@ func (s *Solid) DeleteConstraint(id string) Snapshot {
 		}
 	}
 	sk.Constraints = kept
-	s.solve = cad.Solve(sk, cad.SolveOptions{})
-	s.syncDirtyLocked()
-	s.rev++
-	s.sketchRev++
-	s.last = "已删除约束"
+	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	t.syncDirty()
+	t.rev++
+	t.sketchRev++
+	t.last = "已删除约束"
 	return s.unlockAndNotify(true)
 }
 
@@ -1721,7 +1883,13 @@ func (s *Solid) DeleteConstraint(id string) Snapshot {
 // of leaving a broken constraint in the sketch.
 func (s *Solid) AddRelation(in RelationInput) (Snapshot, error) {
 	s.mu.Lock()
-	sk := s.doc.Sketch(s.editID)
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
@@ -1734,24 +1902,24 @@ func (s *Solid) AddRelation(in RelationInput) (Snapshot, error) {
 		return snap, fmt.Errorf("不支持的几何关系")
 	}
 	beforeSk, _ := json.Marshal(sk)
-	s.pushUndo("添加" + relationLabel(kind) + "关系")
-	c := buildRelationConstraint(s.doc, "", in)
+	t.pushUndo("添加" + relationLabel(kind) + "关系")
+	c := buildRelationConstraint(t.partDoc, "", in)
 	sk.Constraints = append(sk.Constraints, c)
 	res := cad.Solve(sk, cad.SolveOptions{})
 	if !res.Solved {
 		_ = json.Unmarshal(beforeSk, sk)
-		s.undo = s.undo[:len(s.undo)-1]
-		s.solve = cad.Solve(sk, cad.SolveOptions{})
-		s.last = "该关系与现有约束冲突"
+		t.undo = t.undo[:len(t.undo)-1]
+		t.solve = cad.Solve(sk, cad.SolveOptions{})
+		t.last = "该关系与现有约束冲突"
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("该关系与现有约束冲突")
 	}
-	s.solve = res
-	s.syncDirtyLocked()
-	s.rev++
-	s.sketchRev++
-	s.last = "已添加" + relationLabel(kind)
+	t.solve = res
+	t.syncDirty()
+	t.rev++
+	t.sketchRev++
+	t.last = "已添加" + relationLabel(kind)
 	return s.unlockAndNotify(true), nil
 }
 
@@ -1797,7 +1965,13 @@ func buildRelationConstraint(d *cad.Document, newEntityID string, in RelationInp
 // AddDimension adds a driving or driven reference dimension.
 func (s *Solid) AddDimension(in DimensionInput) (Snapshot, error) {
 	s.mu.Lock()
-	sk := s.doc.Sketch(s.editID)
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
@@ -1816,9 +1990,9 @@ func (s *Solid) AddDimension(in DimensionInput) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("尺寸值必须大于 0")
 	}
-	s.pushUndo("添加尺寸")
+	t.pushUndo("添加尺寸")
 	c := &cad.Constraint{
-		ID:      s.doc.NewID("d"),
+		ID:      t.partDoc.NewID("d"),
 		Kind:    kind,
 		Refs:    in.Refs,
 		A:       in.A,
@@ -1829,14 +2003,14 @@ func (s *Solid) AddDimension(in DimensionInput) (Snapshot, error) {
 		Driving: !in.Reference,
 	}
 	sk.Constraints = append(sk.Constraints, c)
-	s.solve = cad.Solve(sk, cad.SolveOptions{})
-	s.syncDirtyLocked()
-	s.created = c.ID
-	s.rev++
-	s.sketchRev++
-	s.last = "已添加尺寸 " + formatDimension(kind, in.Value)
-	if !s.solve.Solved {
-		s.last = "尺寸与现有约束冲突：" + s.solve.Message
+	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	t.syncDirty()
+	t.created = c.ID
+	t.rev++
+	t.sketchRev++
+	t.last = "已添加尺寸 " + formatDimension(kind, in.Value)
+	if !t.solve.Solved {
+		t.last = "尺寸与现有约束冲突：" + t.solve.Message
 	}
 	return s.unlockAndNotify(true), nil
 }
@@ -1844,7 +2018,13 @@ func (s *Solid) AddDimension(in DimensionInput) (Snapshot, error) {
 // UpdateDimension sets a dimension's value and re-solves the sketch.
 func (s *Solid) UpdateDimension(id string, value float64) (Snapshot, error) {
 	s.mu.Lock()
-	sk := s.doc.Sketch(s.editID)
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
@@ -1857,13 +2037,13 @@ func (s *Solid) UpdateDimension(id string, value float64) (Snapshot, error) {
 	}
 	for _, c := range sk.Constraints {
 		if c.ID == id {
-			s.pushUndo("修改尺寸")
+			t.pushUndo("修改尺寸")
 			c.Value = value
-			s.solve = cad.Solve(sk, cad.SolveOptions{})
-			s.syncDirtyLocked()
-			s.rev++
-			s.sketchRev++
-			s.last = "尺寸已改为 " + formatDimension(c.Kind, value)
+			t.solve = cad.Solve(sk, cad.SolveOptions{})
+			t.syncDirty()
+			t.rev++
+			t.sketchRev++
+			t.last = "尺寸已改为 " + formatDimension(c.Kind, value)
 			return s.unlockAndNotify(true), nil
 		}
 	}
@@ -1875,7 +2055,13 @@ func (s *Solid) UpdateDimension(id string, value float64) (Snapshot, error) {
 // UpdateDimensionPos moves a dimension annotation's label position in sketch space.
 func (s *Solid) UpdateDimensionPos(id string, pos cad.Vec2) (Snapshot, error) {
 	s.mu.Lock()
-	sk := s.doc.Sketch(s.editID)
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
@@ -1884,9 +2070,9 @@ func (s *Solid) UpdateDimensionPos(id string, pos cad.Vec2) (Snapshot, error) {
 	for _, c := range sk.Constraints {
 		if c.ID == id {
 			c.Pos = pos
-			s.syncDirtyLocked()
-			s.rev++
-			s.sketchRev++
+			t.syncDirty()
+			t.rev++
+			t.sketchRev++
 			snap := s.snapshot(true)
 			s.mu.Unlock()
 			return snap, nil
@@ -1900,7 +2086,13 @@ func (s *Solid) UpdateDimensionPos(id string, pos cad.Vec2) (Snapshot, error) {
 // SetEntityPoints moves entity points directly, without dragging constraints.
 func (s *Solid) SetEntityPoints(id string, pts []cad.Vec2, radius float64) Snapshot {
 	s.mu.Lock()
-	sk := s.doc.Sketch(s.editID)
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap
+	}
+	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
@@ -1912,17 +2104,17 @@ func (s *Solid) SetEntityPoints(id string, pts []cad.Vec2, radius float64) Snaps
 		s.mu.Unlock()
 		return snap
 	}
-	s.pushUndo("调整实体参数")
+	t.pushUndo("调整实体参数")
 	if len(pts) == len(e.Pts) {
 		e.Pts = append([]cad.Vec2{}, pts...)
 	}
 	if radius > 0 && (e.Kind == cad.EntityCircle || e.Kind == cad.EntityArc) {
 		e.Radius = radius
 	}
-	s.solve = cad.Solve(sk, cad.SolveOptions{})
-	s.syncDirtyLocked()
-	s.rev++
-	s.sketchRev++
+	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	t.syncDirty()
+	t.rev++
+	t.sketchRev++
 	return s.unlockAndNotify(true)
 }
 
@@ -1930,19 +2122,29 @@ func (s *Solid) SetEntityPoints(id string, pts []cad.Vec2, radius float64) Snaps
 func (s *Solid) BeginSketchDrag() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sk := s.doc.Sketch(s.editID)
+	t, err := s.requirePartTab()
+	if err != nil {
+		return
+	}
+	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
 		return
 	}
-	raw, _ := s.doc.Marshal()
-	s.dragSession = &dragSession{sketchID: sk.ID, beforeJSON: string(raw)}
+	raw, _ := t.partDoc.Marshal()
+	t.dragSession = &dragSession{sketchID: sk.ID, beforeJSON: string(raw)}
 }
 
 // DragPoint moves one sketch point (or circle radius when point == -1) smoothly
 // using the K1 soft-objective solver without running 3D rebuilds mid-drag.
 func (s *Solid) DragPoint(entity string, point int, pos cad.Vec2) (Snapshot, error) {
 	s.mu.Lock()
-	sk := s.doc.Sketch(s.editID)
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
@@ -1961,18 +2163,18 @@ func (s *Solid) DragPoint(entity string, point int, pos cad.Vec2) (Snapshot, err
 	})
 	if !res.Solved {
 		_ = json.Unmarshal(before, sk)
-		s.solve = cad.Solve(sk, cad.SolveOptions{})
+		t.solve = cad.Solve(sk, cad.SolveOptions{})
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("拖动会使约束无法满足")
 	}
-	s.solve = res
-	if s.dragSession != nil && s.dragSession.sketchID == sk.ID {
-		s.dragSession.moved = true
+	t.solve = res
+	if t.dragSession != nil && t.dragSession.sketchID == sk.ID {
+		t.dragSession.moved = true
 	}
-	s.syncDirtyLocked()
-	s.rev++
-	s.sketchRev++
+	t.syncDirty()
+	t.rev++
+	t.sketchRev++
 	snap := s.snapshot(true)
 	s.mu.Unlock()
 	return snap, nil
@@ -1982,31 +2184,43 @@ func (s *Solid) DragPoint(entity string, point int, pos cad.Vec2) (Snapshot, err
 // and pushing one undo frame if committed.
 func (s *Solid) EndSketchDrag(commit bool) Snapshot {
 	s.mu.Lock()
-	ds := s.dragSession
-	s.dragSession = nil
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap
+	}
+	ds := t.dragSession
+	t.dragSession = nil
 	if ds == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap
 	}
 	if !commit && ds.beforeJSON != "" {
-		s.loadDocJSON(ds.beforeJSON)
+		t.loadDocJSON(ds.beforeJSON)
 	} else if commit && ds.moved && ds.beforeJSON != "" {
-		s.pushUndoRaw(ds.beforeJSON, "拖动草图")
+		t.pushUndoRaw(ds.beforeJSON, "拖动草图")
 	}
-	if sk := s.doc.Sketch(s.editID); sk != nil {
-		s.solve = cad.Solve(sk, cad.SolveOptions{})
+	if sk := t.partDoc.Sketch(t.editID); sk != nil {
+		t.solve = cad.Solve(sk, cad.SolveOptions{})
 	}
-	s.syncDirtyLocked()
-	s.rev++
-	s.sketchRev++
+	t.syncDirty()
+	t.rev++
+	t.sketchRev++
 	return s.unlockAndNotify(true)
 }
 
 // DragCircleRadius resizes a circle during a sketch drag transaction without pushing per-tick undo frames.
 func (s *Solid) DragCircleRadius(entity string, radius float64) (Snapshot, error) {
 	s.mu.Lock()
-	sk := s.doc.Sketch(s.editID)
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
@@ -2023,18 +2237,18 @@ func (s *Solid) DragCircleRadius(entity string, radius float64) (Snapshot, error
 	res := cad.Solve(sk, cad.SolveOptions{SkipDiagnostics: true})
 	if !res.Solved {
 		_ = json.Unmarshal(before, sk)
-		s.solve = cad.Solve(sk, cad.SolveOptions{})
+		t.solve = cad.Solve(sk, cad.SolveOptions{})
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("调整半径会使约束无法满足")
 	}
-	s.solve = res
-	if s.dragSession != nil && s.dragSession.sketchID == sk.ID {
-		s.dragSession.moved = true
+	t.solve = res
+	if t.dragSession != nil && t.dragSession.sketchID == sk.ID {
+		t.dragSession.moved = true
 	}
-	s.syncDirtyLocked()
-	s.rev++
-	s.sketchRev++
+	t.syncDirty()
+	t.rev++
+	t.sketchRev++
 	snap := s.snapshot(true)
 	s.mu.Unlock()
 	return snap, nil
@@ -2043,7 +2257,13 @@ func (s *Solid) DragCircleRadius(entity string, radius float64) (Snapshot, error
 // DragEntity translates all points of one sketch entity during a drag transaction and softly solves connected constraints.
 func (s *Solid) DragEntity(entity string, delta cad.Vec2) (Snapshot, error) {
 	s.mu.Lock()
-	sk := s.doc.Sketch(s.editID)
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
@@ -2071,18 +2291,18 @@ func (s *Solid) DragEntity(entity string, delta cad.Vec2) (Snapshot, error) {
 	})
 	if !res.Solved {
 		_ = json.Unmarshal(before, sk)
-		s.solve = cad.Solve(sk, cad.SolveOptions{})
+		t.solve = cad.Solve(sk, cad.SolveOptions{})
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("拖动实体会使约束无法满足")
 	}
-	s.solve = res
-	if s.dragSession != nil && s.dragSession.sketchID == sk.ID {
-		s.dragSession.moved = true
+	t.solve = res
+	if t.dragSession != nil && t.dragSession.sketchID == sk.ID {
+		t.dragSession.moved = true
 	}
-	s.syncDirtyLocked()
-	s.rev++
-	s.sketchRev++
+	t.syncDirty()
+	t.rev++
+	t.sketchRev++
 	snap := s.snapshot(true)
 	s.mu.Unlock()
 	return snap, nil
@@ -2091,51 +2311,57 @@ func (s *Solid) DragEntity(entity string, delta cad.Vec2) (Snapshot, error) {
 // AddFeature creates an extrude, revolve, hole, pattern, detail, or advanced feature.
 func (s *Solid) AddFeature(in FeatureInput) (Snapshot, error) {
 	s.mu.Lock()
-	beforeRaw, _ := s.doc.Marshal()
-	f, err := s.featureFromInput("", in)
+	t, err := s.requirePartTab()
 	if err != nil {
-		s.loadDocJSON(string(beforeRaw))
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, err
 	}
-	f.Name = s.featureName(f)
-	s.pushUndoRaw(string(beforeRaw), "添加"+f.Name)
+	beforeRaw, _ := t.partDoc.Marshal()
+	f, err := s.featureFromInput(t, "", in)
+	if err != nil {
+		t.loadDocJSON(string(beforeRaw))
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	f.Name = s.featureName(t, f)
+	t.pushUndoRaw(string(beforeRaw), "添加"+f.Name)
 
-	switch s.doc.RollbackAfter {
+	switch t.partDoc.RollbackAfter {
 	case "":
-		s.doc.Features = append(s.doc.Features, f)
+		t.partDoc.Features = append(t.partDoc.Features, f)
 	case "__start__":
-		s.doc.Features = append([]*cad.Feature{f}, s.doc.Features...)
-		s.doc.RollbackAfter = f.ID
+		t.partDoc.Features = append([]*cad.Feature{f}, t.partDoc.Features...)
+		t.partDoc.RollbackAfter = f.ID
 	default:
 		inserted := false
-		for i, existing := range s.doc.Features {
-			if existing.ID == s.doc.RollbackAfter {
-				s.doc.Features = append(s.doc.Features, nil)
-				copy(s.doc.Features[i+2:], s.doc.Features[i+1:])
-				s.doc.Features[i+1] = f
-				s.doc.RollbackAfter = f.ID
+		for i, existing := range t.partDoc.Features {
+			if existing.ID == t.partDoc.RollbackAfter {
+				t.partDoc.Features = append(t.partDoc.Features, nil)
+				copy(t.partDoc.Features[i+2:], t.partDoc.Features[i+1:])
+				t.partDoc.Features[i+1] = f
+				t.partDoc.RollbackAfter = f.ID
 				inserted = true
 				break
 			}
 		}
 		if !inserted {
-			s.doc.Features = append(s.doc.Features, f)
+			t.partDoc.Features = append(t.partDoc.Features, f)
 		}
 	}
 
-	if s.editID != "" {
-		s.editID = ""
-		s.sketchSession = nil
-		s.dragSession = nil
+	if t.editID != "" {
+		t.editID = ""
+		t.sketchSession = nil
+		t.dragSession = nil
 	}
-	s.rebuildCheck(f)
-	s.syncDirtyLocked()
-	s.created = f.ID
-	s.rev++
-	s.bodyRev++
-	s.sketchRev++
+	s.rebuildCheck(t, f)
+	t.syncDirty()
+	t.created = f.ID
+	t.rev++
+	t.bodyRev++
+	t.sketchRev++
 	return s.unlockAndNotify(false), nil
 }
 
@@ -2143,7 +2369,11 @@ func (s *Solid) AddFeature(in FeatureInput) (Snapshot, error) {
 func (s *Solid) GetFeature(id string) (FeatureInput, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f := s.doc.Feature(id)
+	t, err := s.requirePartTab()
+	if err != nil {
+		return FeatureInput{}, err
+	}
+	f := t.partDoc.Feature(id)
 	if f == nil {
 		return FeatureInput{}, fmt.Errorf("特征不存在")
 	}
@@ -2153,7 +2383,13 @@ func (s *Solid) GetFeature(id string) (FeatureInput, error) {
 // UpdateFeature edits a feature's parameters and rebuilds the history.
 func (s *Solid) UpdateFeature(id string, in FeatureInput) (Snapshot, error) {
 	s.mu.Lock()
-	existing := s.doc.Feature(id)
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	existing := t.partDoc.Feature(id)
 	if existing == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
@@ -2162,7 +2398,7 @@ func (s *Solid) UpdateFeature(id string, in FeatureInput) (Snapshot, error) {
 	if in.Kind == "" {
 		in.Kind = string(existing.Kind)
 	}
-	updated, err := s.featureFromInput(existing.ID, in)
+	updated, err := s.featureFromInput(t, existing.ID, in)
 	if err != nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
@@ -2171,23 +2407,28 @@ func (s *Solid) UpdateFeature(id string, in FeatureInput) (Snapshot, error) {
 	updated.Name = existing.Name
 	updated.Suppressed = existing.Suppressed
 	updated.Hidden = existing.Hidden
-	s.pushUndo("修改" + existing.Name)
+	t.pushUndo("修改" + existing.Name)
 	*existing = *updated
-	s.rebuildCheck(existing)
-	s.syncDirtyLocked()
-	s.rev++
-	s.bodyRev++
+	s.rebuildCheck(t, existing)
+	t.syncDirty()
+	t.rev++
+	t.bodyRev++
 	return s.unlockAndNotify(false), nil
 }
 
 // PreviewFeature evaluates a non-mutating live preview for PropertyManager via kernel PreviewFeature.
 func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 	s.mu.Lock()
+	t, err := s.requirePartTab()
+	if err != nil {
+		s.mu.Unlock()
+		return FeaturePreview{Bodies: []BodyView{}, Op: in.Op, Error: err.Error(), Warnings: []string{}}, nil
+	}
 	previewID := in.EditID
 	if previewID == "" {
 		previewID = "preview"
 	}
-	f, err := s.featureFromInput(previewID, in)
+	f, err := s.featureFromInput(t, previewID, in)
 	if err != nil {
 		s.mu.Unlock()
 		return FeaturePreview{
@@ -2198,7 +2439,7 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 		}, nil
 	}
 	f.Name = "预览"
-	res, err := s.doc.PreviewFeature(f)
+	res, err := t.partDoc.PreviewFeature(f)
 	s.mu.Unlock()
 	if err != nil {
 		var warn []string
@@ -2234,10 +2475,10 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 	}, nil
 }
 
-func (s *Solid) featureFromInput(existingID string, in FeatureInput) (*cad.Feature, error) {
+func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) (*cad.Feature, error) {
 	id := existingID
 	if id == "" {
-		id = s.doc.NewID("f")
+		id = t.partDoc.NewID("f")
 	}
 	f := &cad.Feature{
 		ID:               id,
@@ -2391,7 +2632,7 @@ func (s *Solid) featureFromInput(existingID string, in FeatureInput) (*cad.Featu
 			return nil, fmt.Errorf("放样的两个轮廓必须是不同的草图")
 		}
 	case cad.FeatMirror:
-		if (s.build == nil || len(s.build.Bodies) == 0) && f.SourceFeature == "" {
+		if (t.partBuild == nil || len(t.partBuild.Bodies) == 0) && f.SourceFeature == "" {
 			return nil, fmt.Errorf("还没有实体，无法镜像")
 		}
 		if f.MirrorPlane == "" && f.MirrorPlaneFace == nil {
@@ -2401,14 +2642,14 @@ func (s *Solid) featureFromInput(existingID string, in FeatureInput) (*cad.Featu
 			return nil, fmt.Errorf("镜像只支持标准基准面、参考基准面或实体平面")
 		}
 	case cad.FeatScale:
-		if s.build == nil || len(s.build.Bodies) == 0 {
+		if t.partBuild == nil || len(t.partBuild.Bodies) == 0 {
 			return nil, fmt.Errorf("还没有实体，无法缩放")
 		}
 		if f.ScaleFactor <= 0 {
 			return nil, fmt.Errorf("缩放比例必须大于 0")
 		}
 	case cad.FeatShell:
-		if s.build == nil || len(s.build.Bodies) == 0 {
+		if t.partBuild == nil || len(t.partBuild.Bodies) == 0 {
 			return nil, fmt.Errorf("还没有实体，无法抽壳")
 		}
 		if f.Thickness <= 0 {
@@ -2423,7 +2664,7 @@ func (s *Solid) featureFromInput(existingID string, in FeatureInput) (*cad.Featu
 			f.Thickness = 2
 		}
 	case cad.FeatDraft:
-		if s.build == nil || len(s.build.Bodies) == 0 {
+		if t.partBuild == nil || len(t.partBuild.Bodies) == 0 {
 			return nil, fmt.Errorf("还没有实体，无法拔模")
 		}
 		if len(f.TargetFaces) == 0 && len(f.Faces) > 0 {
@@ -2440,7 +2681,7 @@ func (s *Solid) featureFromInput(existingID string, in FeatureInput) (*cad.Featu
 		}
 		f.Op = "detail"
 	case cad.FeatCombine:
-		if s.build == nil || len(s.build.Bodies) < 2 {
+		if t.partBuild == nil || len(t.partBuild.Bodies) < 2 {
 			return nil, fmt.Errorf("组合特征需要至少两个实体")
 		}
 		if f.CombineOp == "" {
@@ -2456,14 +2697,20 @@ func (s *Solid) featureFromInput(existingID string, in FeatureInput) (*cad.Featu
 // DeleteFeature removes a feature from the history.
 func (s *Solid) DeleteFeature(id string) Snapshot {
 	s.mu.Lock()
-	if f := s.doc.Feature(id); f != nil {
-		s.pushUndo("删除" + f.Name)
-		s.doc.RemoveFeature(id)
-		s.syncDirtyLocked()
-		s.rebuild()
-		s.rev++
-		s.bodyRev++
-		s.last = "已删除特征"
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap
+	}
+	if f := t.partDoc.Feature(id); f != nil {
+		t.pushUndo("删除" + f.Name)
+		t.partDoc.RemoveFeature(id)
+		t.syncDirty()
+		s.rebuildTabLocked(t)
+		t.rev++
+		t.bodyRev++
+		t.last = "已删除特征"
 	}
 	return s.unlockAndNotify(false)
 }
@@ -2471,17 +2718,23 @@ func (s *Solid) DeleteFeature(id string) Snapshot {
 // ToggleSuppress suppresses or unsuppresses a feature without deleting it.
 func (s *Solid) ToggleSuppress(id string) Snapshot {
 	s.mu.Lock()
-	if f := s.doc.Feature(id); f != nil {
-		s.pushUndo("压缩/解除压缩")
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap
+	}
+	if f := t.partDoc.Feature(id); f != nil {
+		t.pushUndo("压缩/解除压缩")
 		f.Suppressed = !f.Suppressed
-		s.syncDirtyLocked()
-		s.rebuild()
-		s.rev++
-		s.bodyRev++
+		t.syncDirty()
+		s.rebuildTabLocked(t)
+		t.rev++
+		t.bodyRev++
 		if f.Suppressed {
-			s.last = "已压缩" + f.Name
+			t.last = "已压缩" + f.Name
 		} else {
-			s.last = "已解除压缩" + f.Name
+			t.last = "已解除压缩" + f.Name
 		}
 	}
 	return s.unlockAndNotify(false)
@@ -2491,33 +2744,45 @@ func (s *Solid) ToggleSuppress(id string) Snapshot {
 // ("" restores end of tree; "__start__" rolls before all features; featureID rolls after featureID).
 func (s *Solid) RollbackTo(featureID string) Snapshot {
 	s.mu.Lock()
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap
+	}
 	switch featureID {
 	case "":
-		s.doc.RollbackAfter = ""
-		s.last = "已退出回退状态"
+		t.partDoc.RollbackAfter = ""
+		t.last = "已退出回退状态"
 	case "__start__":
-		s.doc.RollbackAfter = "__start__"
-		s.last = "已回退到特征树顶部"
+		t.partDoc.RollbackAfter = "__start__"
+		t.last = "已回退到特征树顶部"
 	default:
-		if len(s.doc.Features) > 0 && s.doc.Features[len(s.doc.Features)-1].ID == featureID {
-			s.doc.RollbackAfter = ""
-			s.last = "已退出回退状态"
-		} else if s.doc.Feature(featureID) != nil {
-			s.doc.RollbackAfter = featureID
-			s.last = "已回退特征树"
+		if len(t.partDoc.Features) > 0 && t.partDoc.Features[len(t.partDoc.Features)-1].ID == featureID {
+			t.partDoc.RollbackAfter = ""
+			t.last = "已退出回退状态"
+		} else if t.partDoc.Feature(featureID) != nil {
+			t.partDoc.RollbackAfter = featureID
+			t.last = "已回退特征树"
 		}
 	}
-	s.rebuild()
-	s.rev++
-	s.bodyRev++
+	s.rebuildTabLocked(t)
+	t.rev++
+	t.bodyRev++
 	return s.unlockAndNotify(false)
 }
 
 // ReorderFeature moves feature id directly before beforeID (or to end when beforeID == "").
 func (s *Solid) ReorderFeature(id, beforeID string) (Snapshot, error) {
 	s.mu.Lock()
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
 	srcIdx := -1
-	for i, f := range s.doc.Features {
+	for i, f := range t.partDoc.Features {
 		if f.ID == id {
 			srcIdx = i
 			break
@@ -2528,57 +2793,112 @@ func (s *Solid) ReorderFeature(id, beforeID string) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("特征不存在")
 	}
-	s.pushUndo("调整特征顺序")
-	f := s.doc.Features[srcIdx]
-	s.doc.Features = append(s.doc.Features[:srcIdx], s.doc.Features[srcIdx+1:]...)
-	dstIdx := len(s.doc.Features)
+	t.pushUndo("调整特征顺序")
+	f := t.partDoc.Features[srcIdx]
+	t.partDoc.Features = append(t.partDoc.Features[:srcIdx], t.partDoc.Features[srcIdx+1:]...)
+	dstIdx := len(t.partDoc.Features)
 	if beforeID != "" {
-		for i, other := range s.doc.Features {
+		for i, other := range t.partDoc.Features {
 			if other.ID == beforeID {
 				dstIdx = i
 				break
 			}
 		}
 	}
-	s.doc.Features = append(s.doc.Features, nil)
-	copy(s.doc.Features[dstIdx+1:], s.doc.Features[dstIdx:])
-	s.doc.Features[dstIdx] = f
-	s.syncDirtyLocked()
-	s.rebuild()
-	s.rev++
-	s.bodyRev++
-	s.last = "已调整" + f.Name + "顺序"
+	t.partDoc.Features = append(t.partDoc.Features, nil)
+	copy(t.partDoc.Features[dstIdx+1:], t.partDoc.Features[dstIdx:])
+	t.partDoc.Features[dstIdx] = f
+	t.syncDirty()
+	s.rebuildTabLocked(t)
+	t.rev++
+	t.bodyRev++
+	t.last = "已调整" + f.Name + "顺序"
 	return s.unlockAndNotify(false), nil
 }
 
-// RenameItem renames a part, sketch, feature, or reference plane.
+// RenameItem renames a part, assembly, drawing, component, sheet, sketch, feature, or reference geometry.
 func (s *Solid) RenameItem(kind, id, name string) (Snapshot, error) {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" {
 		return s.State(), fmt.Errorf("名称不能为空")
 	}
 	s.mu.Lock()
+	t := s.ws.activeTab()
 	switch kind {
+	case "assembly":
+		if t.kind != DocKindAssembly || t.asmDoc == nil {
+			snap := s.snapshot(true)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("当前活动文档不是装配体")
+		}
+		t.pushUndo("重命名装配体")
+		t.asmDoc.Title = trimmed
+	case "drawing":
+		if t.kind != DocKindDrawing || t.drwDoc == nil {
+			snap := s.snapshot(true)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("当前活动文档不是工程图")
+		}
+		t.pushUndo("重命名工程图")
+		t.drwDoc.Title = trimmed
+	case "component":
+		if t.kind != DocKindAssembly || t.asmDoc == nil {
+			snap := s.snapshot(true)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("当前活动文档不是装配体")
+		}
+		c := t.asmDoc.Component(id)
+		if c == nil {
+			snap := s.snapshot(true)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("零部件不存在")
+		}
+		t.pushUndo("重命名零部件")
+		c.Name = trimmed
+	case "sheet":
+		if t.kind != DocKindDrawing || t.drwDoc == nil {
+			snap := s.snapshot(true)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("当前活动文档不是工程图")
+		}
+		sh := t.drwDoc.Sheet(id)
+		if sh == nil {
+			snap := s.snapshot(true)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("图纸不存在")
+		}
+		t.pushUndo("重命名图纸")
+		sh.Name = trimmed
 	case "part":
-		s.pushUndo("重命名零件")
-		s.doc.Title = trimmed
+		t.pushUndo("重命名文档")
+		t.setTitle(trimmed)
 	case "sketch":
-		sk := s.doc.Sketch(id)
+		if t.kind != DocKindPart || t.partDoc == nil {
+			snap := s.snapshot(true)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("当前活动文档不是零件")
+		}
+		sk := t.partDoc.Sketch(id)
 		if sk == nil {
 			snap := s.snapshot(true)
 			s.mu.Unlock()
 			return snap, fmt.Errorf("草图不存在")
 		}
-		s.pushUndo("重命名草图")
+		t.pushUndo("重命名草图")
 		sk.Name = trimmed
 	case "feature":
-		f := s.doc.Feature(id)
+		if t.kind != DocKindPart || t.partDoc == nil {
+			snap := s.snapshot(true)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("当前活动文档不是零件")
+		}
+		f := t.partDoc.Feature(id)
 		if f == nil {
 			snap := s.snapshot(true)
 			s.mu.Unlock()
 			return snap, fmt.Errorf("特征不存在")
 		}
-		s.pushUndo("重命名特征")
+		t.pushUndo("重命名特征")
 		f.Name = trimmed
 	case "refPlane":
 		rp := s.findRefPlane(id)
@@ -2587,7 +2907,7 @@ func (s *Solid) RenameItem(kind, id, name string) (Snapshot, error) {
 			s.mu.Unlock()
 			return snap, fmt.Errorf("参考基准面不存在")
 		}
-		s.pushUndo("重命名基准面")
+		t.pushUndo("重命名基准面")
 		rp.Name = trimmed
 	case "refAxis":
 		ra := s.findRefAxis(id)
@@ -2596,38 +2916,55 @@ func (s *Solid) RenameItem(kind, id, name string) (Snapshot, error) {
 			s.mu.Unlock()
 			return snap, fmt.Errorf("参考基准轴不存在")
 		}
-		s.pushUndo("重命名基准轴")
+		t.pushUndo("重命名基准轴")
 		ra.Name = trimmed
 	default:
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("不支持重命名该对象")
 	}
-	s.syncDirtyLocked()
-	s.rev++
-	s.last = "已重命名为 " + trimmed
+	t.syncDirty()
+	t.rev++
+	t.last = "已重命名为 " + trimmed
 	return s.unlockAndNotify(true), nil
 }
 
-// SetVisible toggles visibility for a plane, sketch, feature, or body.
+// SetVisible toggles visibility for a plane, sketch, feature, body, or assembly component.
 func (s *Solid) SetVisible(kind, id string, visible bool) Snapshot {
 	s.mu.Lock()
-	switch kind {
-	case "sketch":
-		if sk := s.doc.Sketch(id); sk != nil {
-			sk.Hidden = !visible
+	t := s.ws.activeTab()
+	omitBodies := true
+	switch t.kind {
+	case DocKindPart:
+		switch kind {
+		case "sketch":
+			if sk := t.partDoc.Sketch(id); sk != nil {
+				sk.Hidden = !visible
+			}
+		case "feature":
+			if f := t.partDoc.Feature(id); f != nil {
+				f.Hidden = !visible
+			}
+		case "refPlane":
+			if rp := s.findRefPlane(id); rp != nil {
+				rp.Hidden = !visible
+			}
+		case "refAxis":
+			if ra := s.findRefAxis(id); ra != nil {
+				ra.Hidden = !visible
+			}
+		case "body":
+			t.bodyRev++
+			omitBodies = false
 		}
-	case "feature":
-		if f := s.doc.Feature(id); f != nil {
-			f.Hidden = !visible
-		}
-	case "refPlane":
-		if rp := s.findRefPlane(id); rp != nil {
-			rp.Hidden = !visible
-		}
-	case "refAxis":
-		if ra := s.findRefAxis(id); ra != nil {
-			ra.Hidden = !visible
+	case DocKindAssembly:
+		if kind == "component" {
+			if c := t.asmDoc.Component(id); c != nil {
+				c.Hidden = !visible
+				t.bodyRev++
+				omitBodies = false
+				s.propagateAssemblyUpdateLocked(t.id, t.path)
+			}
 		}
 	}
 	key := id
@@ -2635,19 +2972,25 @@ func (s *Solid) SetVisible(kind, id string, visible bool) Snapshot {
 		key = kind + ":" + id
 	}
 	if visible {
-		delete(s.hiddenIDs, key)
+		delete(t.hiddenIDs, key)
 	} else {
-		s.hiddenIDs[key] = true
+		t.hiddenIDs[key] = true
 	}
-	s.syncDirtyLocked()
-	s.rev++
-	s.last = map[bool]string{true: "已显示对象", false: "已隐藏对象"}[visible]
-	return s.unlockAndNotify(true)
+	t.syncDirty()
+	t.rev++
+	t.last = map[bool]string{true: "已显示对象", false: "已隐藏对象"}[visible]
+	return s.unlockAndNotify(omitBodies)
 }
 
 // AddRefPlane creates a custom reference plane using kernel BuildRefPlane.
 func (s *Solid) AddRefPlane(in RefPlaneInput) (Snapshot, error) {
 	s.mu.Lock()
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
 	kind := in.Kind
 	if kind == "" {
 		if len(in.Points) >= 3 {
@@ -2668,9 +3011,9 @@ func (s *Solid) AddRefPlane(in RefPlaneInput) (Snapshot, error) {
 	if baseRef == "" && kind != "threePoint" && kind != "normal" && in.BaseFace == nil {
 		baseRef = "Front"
 	}
-	beforeRaw, _ := s.doc.Marshal()
+	beforeRaw, _ := t.partDoc.Marshal()
 	rp := &cad.RefPlane{
-		ID:       s.doc.NewID("rp"),
+		ID:       t.partDoc.NewID("rp"),
 		Name:     strings.TrimSpace(in.Name),
 		Kind:     kind,
 		BaseRef:  baseRef,
@@ -2683,26 +3026,32 @@ func (s *Solid) AddRefPlane(in RefPlaneInput) (Snapshot, error) {
 		Points:   pts,
 	}
 	if rp.Name == "" {
-		rp.Name = fmt.Sprintf("基准面%d", len(s.doc.RefPlanes)+1)
+		rp.Name = fmt.Sprintf("基准面%d", len(t.partDoc.RefPlanes)+1)
 	}
-	if err := cad.BuildRefPlane(s.doc, s.build, rp); err != nil {
-		s.loadDocJSON(string(beforeRaw))
+	if err := cad.BuildRefPlane(t.partDoc, t.partBuild, rp); err != nil {
+		t.loadDocJSON(string(beforeRaw))
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, err
 	}
-	s.pushUndoRaw(string(beforeRaw), "新建参考基准面")
-	s.doc.RefPlanes = append(s.doc.RefPlanes, rp)
-	s.syncDirtyLocked()
-	s.created = rp.ID
-	s.rev++
-	s.last = "已创建" + rp.Name
+	t.pushUndoRaw(string(beforeRaw), "新建参考基准面")
+	t.partDoc.RefPlanes = append(t.partDoc.RefPlanes, rp)
+	t.syncDirty()
+	t.created = rp.ID
+	t.rev++
+	t.last = "已创建" + rp.Name
 	return s.unlockAndNotify(true), nil
 }
 
 // AddRefAxis creates a custom reference axis using kernel BuildRefAxis.
 func (s *Solid) AddRefAxis(in RefAxisInput) (Snapshot, error) {
 	s.mu.Lock()
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
 	kind := in.Kind
 	if kind == "" {
 		if in.Plane1 != "" && in.Plane2 != "" {
@@ -2725,31 +3074,37 @@ func (s *Solid) AddRefAxis(in RefAxisInput) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, err
 	}
-	s.pushUndo("新建参考基准轴")
+	t.pushUndo("新建参考基准轴")
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
-		name = fmt.Sprintf("基准轴%d", len(s.doc.RefAxes)+1)
+		name = fmt.Sprintf("基准轴%d", len(t.partDoc.RefAxes)+1)
 	}
 	ra := &cad.RefAxis{
-		ID:     s.doc.NewID("ra"),
+		ID:     t.partDoc.NewID("ra"),
 		Name:   name,
 		Kind:   kind,
 		Origin: orig,
 		Dir:    dir,
 	}
-	s.doc.RefAxes = append(s.doc.RefAxes, ra)
-	s.syncDirtyLocked()
-	s.created = ra.ID
-	s.rev++
-	s.last = "已创建" + ra.Name
+	t.partDoc.RefAxes = append(t.partDoc.RefAxes, ra)
+	t.syncDirty()
+	t.created = ra.ID
+	t.rev++
+	t.last = "已创建" + ra.Name
 	return s.unlockAndNotify(true), nil
 }
 
 // DeleteRefPlane deletes a custom reference plane.
 func (s *Solid) DeleteRefPlane(id string) Snapshot {
 	s.mu.Lock()
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap
+	}
 	idx := -1
-	for i, rp := range s.doc.RefPlanes {
+	for i, rp := range t.partDoc.RefPlanes {
 		if rp.ID == id {
 			idx = i
 			break
@@ -2760,22 +3115,28 @@ func (s *Solid) DeleteRefPlane(id string) Snapshot {
 		s.mu.Unlock()
 		return snap
 	}
-	s.pushUndo("删除参考基准面")
-	s.doc.RefPlanes = append(s.doc.RefPlanes[:idx], s.doc.RefPlanes[idx+1:]...)
-	delete(s.hiddenIDs, "refPlane:"+id)
-	s.syncDirtyLocked()
-	s.rebuild()
-	s.rev++
-	s.bodyRev++
-	s.last = "已删除参考基准面"
+	t.pushUndo("删除参考基准面")
+	t.partDoc.RefPlanes = append(t.partDoc.RefPlanes[:idx], t.partDoc.RefPlanes[idx+1:]...)
+	delete(t.hiddenIDs, "refPlane:"+id)
+	t.syncDirty()
+	s.rebuildTabLocked(t)
+	t.rev++
+	t.bodyRev++
+	t.last = "已删除参考基准面"
 	return s.unlockAndNotify(false)
 }
 
 // DeleteRefAxis deletes a custom reference axis.
 func (s *Solid) DeleteRefAxis(id string) Snapshot {
 	s.mu.Lock()
+	t, err := s.requirePartTab()
+	if err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap
+	}
 	idx := -1
-	for i, ra := range s.doc.RefAxes {
+	for i, ra := range t.partDoc.RefAxes {
 		if ra.ID == id {
 			idx = i
 			break
@@ -2786,12 +3147,12 @@ func (s *Solid) DeleteRefAxis(id string) Snapshot {
 		s.mu.Unlock()
 		return snap
 	}
-	s.pushUndo("删除参考基准轴")
-	s.doc.RefAxes = append(s.doc.RefAxes[:idx], s.doc.RefAxes[idx+1:]...)
-	delete(s.hiddenIDs, "refAxis:"+id)
-	s.syncDirtyLocked()
-	s.rev++
-	s.last = "已删除参考基准轴"
+	t.pushUndo("删除参考基准轴")
+	t.partDoc.RefAxes = append(t.partDoc.RefAxes[:idx], t.partDoc.RefAxes[idx+1:]...)
+	delete(t.hiddenIDs, "refAxis:"+id)
+	t.syncDirty()
+	t.rev++
+	t.last = "已删除参考基准轴"
 	return s.unlockAndNotify(true)
 }
 
@@ -2818,18 +3179,19 @@ func (s *Solid) HoleStandards() []cad.HoleStandardSpec {
 func (s *Solid) CheckGeometry() CheckGeometryResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.build == nil || len(s.build.Bodies) == 0 {
+	t, err := s.requirePartTab()
+	if err != nil || t.partBuild == nil || len(t.partBuild.Bodies) == 0 {
 		return CheckGeometryResult{
 			Valid:   false,
 			Summary: "没有实体可检查",
 		}
 	}
 	res := CheckGeometryResult{
-		BodyCount: len(s.build.Bodies),
+		BodyCount: len(t.partBuild.Bodies),
 	}
 	first := true
 	var totalVol float64
-	for _, b := range s.build.Bodies {
+	for _, b := range t.partBuild.Bodies {
 		if b == nil {
 			continue
 		}
@@ -2859,38 +3221,62 @@ func (s *Solid) CheckGeometry() CheckGeometryResult {
 func (s *Solid) SectionView(origin, normal cad.Vec3) SectionViewResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.build == nil || len(s.build.Bodies) == 0 {
-		return SectionViewResult{CapNormal: normal.Unit()}
+	t, err := s.requirePartTab()
+	if err != nil || t.partBuild == nil || len(t.partBuild.Bodies) == 0 {
+		return SectionViewResult{Bodies: []BodyView{}, CapPositions: []float64{}, CapNormal: normal.Unit()}
 	}
-	sec := cad.SectionSlice(s.build.Bodies, cad.PlaneFromNormal(origin, normal))
+	sec := cad.SectionSlice(t.partBuild.Bodies, cad.PlaneFromNormal(origin, normal))
+	caps := sec.CapPositions
+	if caps == nil {
+		caps = []float64{}
+	}
 	return SectionViewResult{
 		Bodies:       tessellationsToBodyViews(sec.BodyTess),
-		CapPositions: sec.CapPositions,
+		CapPositions: caps,
 		CapNormal:    sec.CapNormal,
 		SectionArea:  sec.SectionArea,
 	}
 }
 
-// RebuildAll forces a full kernel rebuild of the document history.
+// RebuildAll forces a full kernel rebuild of the active document (part, assembly, or drawing).
 func (s *Solid) RebuildAll() Snapshot {
 	s.mu.Lock()
-	s.rebuild()
-	s.rev++
-	s.bodyRev++
-	s.sketchRev++
-	s.last = "模型已重建"
+	t := s.ws.activeTab()
+	s.rebuildTabLocked(t)
+	t.rev++
+	t.bodyRev++
+	t.sketchRev++
+	t.last = "模型已重建"
 	return s.unlockAndNotify(false)
 }
 
-// MassProperties computes exact polyhedral volume, area, COM, bounds, and inertia.
-// densityKgM3 is in kg/m³ (e.g. 7850 for steel; defaults to 7850 if <= 0).
+// MassProperties computes exact polyhedral volume, area, COM, bounds, and inertia
+// for the active part (or assembly).
 func (s *Solid) MassProperties(densityKgM3 float64) MassResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.build == nil {
+	t := s.ws.activeTab()
+	if t.kind == DocKindAssembly && t.asmDoc != nil {
+		if t.asmBuild == nil {
+			t.asmBuild = t.asmDoc.Rebuild(s.ws)
+		}
+		mp := cad.ComputeAssemblyMassProperties(t.asmDoc, t.asmBuild)
+		return MassResult{
+			Volume:       mp.Volume,
+			Area:         mp.Area,
+			CenterOfMass: mp.CenterOfMass,
+			BoundsMin:    mp.BoundsMin,
+			BoundsMax:    mp.BoundsMax,
+			Density:      mp.Density,
+			Mass:         mp.Mass,
+			InertiaCOM:   mp.InertiaCOM,
+			InertiaOrig:  mp.InertiaOrig,
+		}
+	}
+	if t.kind != DocKindPart || t.partBuild == nil {
 		return MassResult{Density: densityKgM3}
 	}
-	mp := cad.ComputeMassProperties(s.build.Bodies, densityKgM3)
+	mp := cad.ComputeMassProperties(t.partBuild.Bodies, densityKgM3)
 	return MassResult{
 		Volume:       mp.Volume,
 		Area:         mp.Area,
@@ -2954,103 +3340,33 @@ func (s *Solid) Measure(refs []MeasureRef) (MeasureResult, error) {
 // RaiseMessage shows a one-line result in the status bar.
 func (s *Solid) RaiseMessage(text string) Snapshot {
 	s.mu.Lock()
-	s.last = text
-	s.rev++
+	t := s.ws.activeTab()
+	t.last = text
+	t.rev++
 	return s.unlockAndNotify(true)
 }
 
 // --- internals ---
 
-func (s *Solid) rebuild() {
-	s.build = s.doc.Rebuild()
-	if s.build.Error != "" && s.last == "" {
-		s.last = s.build.Error
-	}
-}
-
-func (s *Solid) rebuildCheck(f *cad.Feature) {
-	s.rebuild()
+func (s *Solid) rebuildCheck(t *docTab, f *cad.Feature) {
+	s.rebuildTabLocked(t)
 	if f.Error != "" {
-		s.last = f.Error
+		t.last = f.Error
 	} else {
 		spacing := ""
 		if f.Op == "cut" {
 			spacing = "（切除）"
 		}
-		s.last = "已创建" + f.Name + spacing
+		t.last = "已创建" + f.Name + spacing
 	}
-}
-
-func (s *Solid) captureFrame(label string) undoFrame {
-	cur, _ := s.doc.Marshal()
-	hiddenCopy := make(map[string]bool, len(s.hiddenIDs))
-	for k, v := range s.hiddenIDs {
-		hiddenCopy[k] = v
-	}
-	return undoFrame{
-		docJSON:   string(cur),
-		label:     label,
-		editID:    s.editID,
-		hiddenIDs: hiddenCopy,
-	}
-}
-
-func (s *Solid) applyFrame(f undoFrame) {
-	s.loadDocJSON(f.docJSON)
-	s.hiddenIDs = make(map[string]bool, len(f.hiddenIDs))
-	for k, v := range f.hiddenIDs {
-		s.hiddenIDs[k] = v
-	}
-	if f.editID != "" && s.doc.Sketch(f.editID) != nil {
-		s.editID = f.editID
-		s.solve = cad.Solve(s.doc.Sketch(f.editID), cad.SolveOptions{})
-	} else {
-		s.editID = ""
-	}
-	s.sketchSession = nil
-	s.dragSession = nil
-	s.syncDirtyLocked()
-	s.rebuild()
-}
-
-func (s *Solid) pushUndo(label string) {
-	if cur, err := s.doc.Marshal(); err == nil {
-		s.pushUndoRaw(string(cur), label)
-	}
-}
-
-func (s *Solid) pushUndoRaw(docJSON, label string) {
-	frame := s.captureFrame(label)
-	frame.docJSON = docJSON
-	s.undo = append(s.undo, frame)
-	if len(s.undo) > 100 {
-		s.undo = s.undo[len(s.undo)-100:]
-	}
-	s.redo = nil
-}
-
-func (s *Solid) loadDocJSON(jsonText string) {
-	d, err := cad.UnmarshalDocument([]byte(jsonText))
-	if err != nil {
-		return
-	}
-	s.doc = d
-	if s.editID != "" && s.doc.Sketch(s.editID) == nil {
-		s.editID = ""
-	}
-}
-
-func (s *Solid) syncDirtyLocked() {
-	cur, err := s.doc.Marshal()
-	if err != nil {
-		s.dirty = true
-		return
-	}
-	s.dirty = string(cur) != s.savedJSON
 }
 
 func (s *Solid) findRefPlane(id string) *cad.RefPlane {
-	for _, rp := range s.doc.RefPlanes {
+	t := s.ws.activeTab()
+	if t == nil || t.partDoc == nil {
+		return nil
+	}
+	for _, rp := range t.partDoc.RefPlanes {
 		if rp.ID == id || rp.Name == id {
 			return rp
 		}
@@ -3059,7 +3375,11 @@ func (s *Solid) findRefPlane(id string) *cad.RefPlane {
 }
 
 func (s *Solid) findRefAxis(id string) *cad.RefAxis {
-	for _, ra := range s.doc.RefAxes {
+	t := s.ws.activeTab()
+	if t == nil || t.partDoc == nil {
+		return nil
+	}
+	for _, ra := range t.partDoc.RefAxes {
 		if ra.ID == id || ra.Name == id {
 			return ra
 		}
@@ -3067,7 +3387,7 @@ func (s *Solid) findRefAxis(id string) *cad.RefAxis {
 	return nil
 }
 
-func (s *Solid) featureName(f *cad.Feature) string {
+func (s *Solid) featureName(t *docTab, f *cad.Feature) string {
 	base := "凸台-拉伸"
 	switch f.Kind {
 	case cad.FeatExtrude:
@@ -3114,7 +3434,7 @@ func (s *Solid) featureName(f *cad.Feature) string {
 		base = "组合"
 	}
 	n := 1
-	for _, other := range s.doc.Features {
+	for _, other := range t.partDoc.Features {
 		if strings.HasPrefix(other.Name, base) {
 			n++
 		}
@@ -3122,15 +3442,15 @@ func (s *Solid) featureName(f *cad.Feature) string {
 	return base + strconv.Itoa(n)
 }
 
-func (s *Solid) rollbackIndexLocked() int {
-	switch s.doc.RollbackAfter {
+func (s *Solid) rollbackIndexLocked(t *docTab) int {
+	switch t.partDoc.RollbackAfter {
 	case "":
 		return -1
 	case "__start__":
 		return 0
 	default:
-		for i, f := range s.doc.Features {
-			if f.ID == s.doc.RollbackAfter {
+		for i, f := range t.partDoc.Features {
+			if f.ID == t.partDoc.RollbackAfter {
 				return i + 1
 			}
 		}
@@ -3139,24 +3459,31 @@ func (s *Solid) rollbackIndexLocked() int {
 }
 
 func (s *Solid) snapshot(omitBodies bool) Snapshot {
-	if s.build == nil {
-		s.rebuild()
+	t := s.ws.activeTab()
+	switch t.kind {
+	case DocKindAssembly:
+		return s.assemblySnapshotLocked(t, omitBodies)
+	case DocKindDrawing:
+		return s.drawingSnapshotLocked(t)
+	}
+	if t.partBuild == nil {
+		s.rebuildTabLocked(t)
 	}
 	var undoLabel, redoLabel string
-	if len(s.undo) > 0 {
-		undoLabel = s.undo[len(s.undo)-1].label
+	if len(t.undo) > 0 {
+		undoLabel = t.undo[len(t.undo)-1].label
 	}
-	if len(s.redo) > 0 {
-		redoLabel = s.redo[len(s.redo)-1].label
+	if len(t.redo) > 0 {
+		redoLabel = t.redo[len(t.redo)-1].label
 	}
-	hidden := make([]string, 0, len(s.hiddenIDs))
-	for k, v := range s.hiddenIDs {
+	hidden := make([]string, 0, len(t.hiddenIDs))
+	for k, v := range t.hiddenIDs {
 		if v {
 			hidden = append(hidden, k)
 		}
 	}
 	consumed := map[string]bool{}
-	for _, f := range s.doc.Features {
+	for _, f := range t.partDoc.Features {
 		if f.Suppressed {
 			continue
 		}
@@ -3177,8 +3504,8 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		}
 	}
 
-	refPlanes := make([]RefPlaneView, 0, len(s.doc.RefPlanes))
-	for _, rp := range s.doc.RefPlanes {
+	refPlanes := make([]RefPlaneView, 0, len(t.partDoc.RefPlanes))
+	for _, rp := range t.partDoc.RefPlanes {
 		refPlanes = append(refPlanes, RefPlaneView{
 			ID:     rp.ID,
 			Name:   rp.Name,
@@ -3188,8 +3515,8 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 			Hidden: rp.Hidden,
 		})
 	}
-	refAxes := make([]RefAxisView, 0, len(s.doc.RefAxes))
-	for _, ra := range s.doc.RefAxes {
+	refAxes := make([]RefAxisView, 0, len(t.partDoc.RefAxes))
+	for _, ra := range t.partDoc.RefAxes {
 		refAxes = append(refAxes, RefAxisView{
 			ID:     ra.ID,
 			Name:   ra.Name,
@@ -3200,45 +3527,48 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	}
 
 	p := Snapshot{
-		Revision:      s.rev,
-		BodyRev:       s.bodyRev,
-		SketchRev:     s.sketchRev,
+		DocID:         t.id,
+		DocType:       string(DocKindPart),
+		Tabs:          s.ws.summaries(),
+		Revision:      t.rev,
+		BodyRev:       t.bodyRev,
+		SketchRev:     t.sketchRev,
 		BodiesOmitted: omitBodies,
-		Title:         s.doc.Title,
-		Path:          s.path,
-		Units:         s.doc.Units,
-		Dirty:         s.dirty,
-		CanUndo:       len(s.undo) > 0,
-		CanRedo:       len(s.redo) > 0,
+		Title:         t.partDoc.Title,
+		Path:          t.path,
+		Units:         t.partDoc.Units,
+		Dirty:         t.dirty,
+		CanUndo:       len(t.undo) > 0,
+		CanRedo:       len(t.redo) > 0,
 		Mode:          "part",
-		RollbackIndex: s.rollbackIndexLocked(),
-		RollbackAfter: s.doc.RollbackAfter,
+		RollbackIndex: s.rollbackIndexLocked(t),
+		RollbackAfter: t.partDoc.RollbackAfter,
 		HiddenIDs:     hidden,
 		RefPlanes:     refPlanes,
 		RefAxes:       refAxes,
-		Sketches:      make([]SketchView, 0, len(s.doc.Sketches)),
+		Sketches:      make([]SketchView, 0, len(t.partDoc.Sketches)),
 		Bodies:        []BodyView{},
-		Volume:        s.build.Volume,
-		Warnings:      nonNilStrings(s.build.Warnings),
-		Message:       s.last,
-		Created:       s.created,
+		Volume:        t.partBuild.Volume,
+		Warnings:      nonNilStrings(t.partBuild.Warnings),
+		Message:       t.last,
+		Created:       t.created,
 		UndoLabel:     undoLabel,
 		RedoLabel:     redoLabel,
 		Platform:      platformName(),
 	}
-	for _, sk := range s.doc.Sketches {
-		isEdit := s.editID != "" && s.editID == sk.ID
+	for _, sk := range t.partDoc.Sketches {
+		isEdit := t.editID != "" && t.editID == sk.ID
 		var solve cad.SolveResult
 		if isEdit {
-			solve = s.solve
+			solve = t.solve
 			if solve.Message == "" || len(solve.EntityStates) == 0 {
 				solve = cad.Solve(sk, cad.SolveOptions{})
-				s.solve = solve
+				t.solve = solve
 			}
 		} else {
 			solve = cad.Solve(sk, cad.SolveOptions{})
 		}
-		vis := !sk.Hidden && !s.hiddenIDs["sketch:"+sk.ID]
+		vis := !sk.Hidden && !t.hiddenIDs["sketch:"+sk.ID]
 		view := buildSketchView(sk, solve, consumed[sk.ID], vis)
 		if isEdit {
 			p.Mode = "sketch"
@@ -3248,25 +3578,28 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		}
 		p.Sketches = append(p.Sketches, view)
 	}
-	p.Features = s.doc.Summary(s.build)
-	p.FeatureDetails = s.buildFeatureDetails(p.Features)
+	p.Features = t.partDoc.Summary(t.partBuild)
+	p.FeatureDetails = s.buildFeatureDetails(t, p.Features)
 	if !omitBodies {
-		if len(s.build.BodyTess) > 0 {
-			p.Bodies = tessellationsToBodyViews(s.build.BodyTess)
+		if len(t.partBuild.BodyTess) > 0 {
+			p.Bodies = tessellationsToBodyViews(t.partBuild.BodyTess)
 		} else {
-			p.Bodies = buildBodyViewsFromMeshes(s.build.Bodies)
+			p.Bodies = buildBodyViewsFromMeshes(t.partBuild.Bodies)
+		}
+		for i := range p.Bodies {
+			p.Bodies[i].Hidden = t.hiddenIDs["body:"+p.Bodies[i].ID]
 		}
 	}
 	return p
 }
 
-func (s *Solid) buildFeatureDetails(summaries []cad.FeatureSummary) []FeatureDetail {
+func (s *Solid) buildFeatureDetails(t *docTab, summaries []cad.FeatureSummary) []FeatureDetail {
 	sumByID := make(map[string]cad.FeatureSummary, len(summaries))
 	for _, sm := range summaries {
 		sumByID[sm.ID] = sm
 	}
-	out := make([]FeatureDetail, 0, len(s.doc.Features))
-	for _, f := range s.doc.Features {
+	out := make([]FeatureDetail, 0, len(t.partDoc.Features))
+	for _, f := range t.partDoc.Features {
 		sm := sumByID[f.ID]
 		out = append(out, FeatureDetail{
 			ID:       f.ID,
@@ -3424,12 +3757,16 @@ func buildBodyViewsFromMeshes(bodies []*cad.Mesh) []BodyView {
 
 func tessellationsToBodyViews(tess []*cad.Tessellation) []BodyView {
 	out := make([]BodyView, 0, len(tess))
-	for _, t := range tess {
+	for idx, t := range tess {
 		if t == nil {
 			continue
 		}
 		fgs := make([]FaceGroupView, len(t.FaceGroups))
+		featID := ""
 		for i, fg := range t.FaceGroups {
+			if featID == "" && fg.FeatureID != "" {
+				featID = fg.FeatureID
+			}
 			fgs[i] = FaceGroupView{
 				FaceID:      i,
 				TopoID:      string(fg.ID),
@@ -3463,11 +3800,25 @@ func tessellationsToBodyViews(tess []*cad.Tessellation) []BodyView {
 				Closed:    len(eg.Points) > 2 && eg.Start.Dist(eg.End) < 1e-4,
 			}
 		}
+		pos := t.Positions
+		if pos == nil {
+			pos = []float64{}
+		}
+		norms := t.Normals
+		if norms == nil {
+			norms = []float64{}
+		}
+		edges := t.Edges
+		if edges == nil {
+			edges = []float64{}
+		}
 		out = append(out, BodyView{
 			ID:         t.BodyID,
-			Positions:  t.Positions,
-			Normals:    t.Normals,
-			Edges:      t.Edges,
+			Name:       fmt.Sprintf("实体%d", idx+1),
+			FeatureID:  featID,
+			Positions:  pos,
+			Normals:    norms,
+			Edges:      edges,
 			FaceGroups: fgs,
 			EdgeGroups: egs,
 			Volume:     t.Volume,

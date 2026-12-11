@@ -28,7 +28,7 @@ var appReg windowRegistry
 func main() {
 	app := mygo.App
 	app.SetName("openSolid")
-	app.SetOpenFileExtensions("osd")
+	app.SetOpenFileExtensions("osd", "osa", "osdrw")
 
 	// WebView2 draws the viewport through ANGLE. On machines without a
 	// usable GPU (VMs, remote sessions) its D3D11 path fails and the page
@@ -95,7 +95,11 @@ func buildAppMenu(svc *Solid) *mygo.Menu {
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{Role: mygo.RoleAppMenu},
 		{Label: "文件", Submenu: []*mygo.MenuItem{
-			{Label: "新建", Accelerator: "CmdOrCtrl+N", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "new") }},
+			{Label: "新建…", Accelerator: "CmdOrCtrl+N", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "new") }},
+			{Label: "新建零件", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "new:part") }},
+			{Label: "新建装配体", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "new:assembly") }},
+			{Label: "新建工程图", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "new:drawing") }},
+			mygo.Separator(),
 			{Label: "打开…", Accelerator: "CmdOrCtrl+O", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "open") }},
 			{Label: "保存", Accelerator: "CmdOrCtrl+S", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "save") }},
 			{Label: "另存为…", Accelerator: "CmdOrCtrl+Shift+S", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "saveAs") }},
@@ -105,6 +109,7 @@ func buildAppMenu(svc *Solid) *mygo.Menu {
 			{Label: "导出 3MF…", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "export3mf") }},
 			{Label: "导出 OBJ…", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "exportObj") }},
 			{Label: "导出草图 DXF…", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "exportDxf") }},
+			{Label: "导出工程图 SVG…", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "exportSvg") }},
 			mygo.Separator(),
 			{Role: mygo.RoleClose},
 		}},
