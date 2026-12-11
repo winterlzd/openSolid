@@ -111,7 +111,7 @@ func TestSweepCylinder(t *testing.T) {
 	profile := sketchOnXY(circle(V2(0, 0), 5))
 	path := &Sketch{
 		ID: "p1", Name: "路径", Plane: PlaneXZ(),
-		Entities: []*Entity{{ID: "pl", Kind: EntityLine, Pts: []Vec2{V2(0, 0), V2(50, 0)}}},
+		Entities: []*Entity{{ID: "pl", Kind: EntityLine, Pts: []Vec2{V2(0, 0), V2(0, -50)}}},
 	}
 	m, err := SweepSketch(profile, path)
 	if err != nil {

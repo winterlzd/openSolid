@@ -89,10 +89,13 @@ func (p Plane) ToLocal(w Vec3) Vec2 {
 }
 
 // PlaneXY, PlaneYZ and PlaneXZ are the three standard planes, named as
-// SolidWorks names them (Front, Top and Right).
+// SolidWorks names them (Front, Top and Right), using Y-up right-handed axes:
+//   - Front (PlaneXY): XDir=+X, YDir=+Y, Normal=+Z
+//   - Top   (PlaneXZ): XDir=+X, YDir=-Z, Normal=+Y
+//   - Right (PlaneYZ): XDir=-Z, YDir=+Y, Normal=+X
 func PlaneXY() Plane { return Plane{V3(0, 0, 0), V3(1, 0, 0), V3(0, 1, 0)} }
-func PlaneYZ() Plane { return Plane{V3(0, 0, 0), V3(0, 1, 0), V3(0, 0, 1)} }
-func PlaneXZ() Plane { return Plane{V3(0, 0, 0), V3(0, 0, 1), V3(1, 0, 0)} }
+func PlaneYZ() Plane { return Plane{V3(0, 0, 0), V3(0, 0, -1), V3(0, 1, 0)} }
+func PlaneXZ() Plane { return Plane{V3(0, 0, 0), V3(1, 0, 0), V3(0, 0, -1)} }
 
 // AxisAlignedPlane builds a support from a model point and a normal.
 // For non-axis-aligned normals it delegates to PlaneFromNormal so arbitrary
@@ -102,19 +105,19 @@ func AxisAlignedPlane(origin Vec3, normal Vec3) Plane {
 	switch {
 	case math.Abs(n.X) > 0.99:
 		if n.X > 0 {
-			return Plane{origin, V3(0, 1, 0), V3(0, 0, 1)}
+			return Plane{origin, V3(0, 0, -1), V3(0, 1, 0)}
 		}
 		return Plane{origin, V3(0, 0, 1), V3(0, 1, 0)}
 	case math.Abs(n.Y) > 0.99:
 		if n.Y > 0 {
-			return Plane{origin, V3(0, 0, 1), V3(1, 0, 0)}
+			return Plane{origin, V3(1, 0, 0), V3(0, 0, -1)}
 		}
 		return Plane{origin, V3(1, 0, 0), V3(0, 0, 1)}
 	case math.Abs(n.Z) > 0.99:
 		if n.Z > 0 {
 			return Plane{origin, V3(1, 0, 0), V3(0, 1, 0)}
 		}
-		return Plane{origin, V3(0, 1, 0), V3(1, 0, 0)}
+		return Plane{origin, V3(-1, 0, 0), V3(0, 1, 0)}
 	default:
 		return PlaneFromNormal(origin, n)
 	}

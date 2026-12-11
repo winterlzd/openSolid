@@ -134,10 +134,11 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 ### 坐标与基准面约定
 
-- 默认单位：`mm`
-- `front` / `Front`：XY 平面，法向 `+Z`
-- `top` / `Top`：XZ 平面，法向 `+Y`
-- `right` / `Right`：YZ 平面，法向 `+X`
+- 默认单位：`mm`（Y 轴朝上的右手坐标系，与 SolidWorks / 工程图视图基一致）
+- `front` / `Front`：XY 平面，2D 局部轴 `(u, v) = (+X, +Y)`，拉伸法向 `+Z`
+- `top` / `Top`：XZ 平面，2D 局部轴 `(u, v) = (+X, -Z)`，拉伸法向 `+Y`
+- `right` / `Right`：YZ 平面，2D 局部轴 `(u, v) = (-Z, +Y)`，拉伸法向 `+X`
+- `create_primitive(kind="box")` 尺寸映射：`width` 沿平面局部轴 `u`、`height` 沿平面局部轴 `v`、`depth` 沿平面法向拉伸（例如在 `top` 面上：`width = X`，`height = Z`，`depth = Y`）；`cylinder` / `cone` / `prism` / `tube` 均支持以 `depth` 或 `height` 指定沿法向拉伸长度。
 - 除标准基准面外，`plane` / `faceTopoId` 支持引用已有参考基准面 ID、已有实体平面 `topoId`（通过 `inspect(what="faces")` 查询），以及沿法向偏移 `offset`（mm）或自定义 `origin` + `normal`。
 
 ---
@@ -164,7 +165,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 - **贴面切除默认向实体内部延伸**：在 `create_primitive` / `create_feature` 中，当 `op: "cut"` 作用在已有实体面（`faceTopoId` / `faceIndex` 或基于实体面的草图）且未显式指定 `reverse`（且非 `midplane`）时，默认 `reverse = true`（朝面法向反方向切入实体）。
 - **`through: true` 自动推导终止条件**：`create_feature(kind="extrude", through=true)` 无需重复传入 `endCondition: "through"` 或 `depth`。
-- **边/面选择器**：`edgeFilter` 支持 `all`、`top`、`bottom`、`vertical`、`convex`、`concave`；`faceFilter` 支持 `top`、`bottom`、`side`；亦可先用 `inspect(what="faces"|"edges")` 获取精确 `topoId` 传入 `faceTopoIds` / `edgeTopoIds`。
+- **边/面选择器与特征过滤**：`edgeFilter` 支持 `all`、`top`、`bottom`、`vertical`、`convex`、`concave`；`faceFilter` 支持 `top`、`bottom`、`side`；亦可先用 `inspect(what="faces"|"edges", featureId="...")` 按特征精确过滤后获取 `topoId` 传入 `faceTopoIds` / `edgeTopoIds`。`inspect(what="sketches")` 同时返回 `planeXDir` 与 `planeYDir`。
+- **工程图自动比例与参数**：`drawing(action="create_from_doc")` 支持 `paperSize`、`orientation`、`scale`、`projectionMethod`（兼容 `first`/`firstAngle`、`third`/`thirdAngle`）与 `includeIso`；当采用默认 `1:1` 比例且零件在所选图幅下会超出图框或与标题栏重叠时，会自动选用合适的标准缩小比例（`1:2`、`1:2.5`、`1:4`、`1:5` 等）。
 - **工程图注释坐标格式**：`drawing(action="add_view"|"move_view"|"add_bom")` 的顶层 `pos` 使用数组 `[x, y]`；`drawing(action="add_note")` 中的 `note` 对象透传 `cad.DrawingNote`，其位置字段为 `{text, pos: {x, y}}`。
 
 ### 3 个只读资源（Resources）

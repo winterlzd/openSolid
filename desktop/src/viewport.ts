@@ -931,8 +931,8 @@ export class Viewport {
     // Front = XY (+Z normal), Top = XZ (+Y normal), Right = YZ (+X normal)
     const defs: { key: string; name: string; plane: Plane }[] = [
       { key: "Front", name: "前视基准面", plane: { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 1, y: 0, z: 0 }, ydir: { x: 0, y: 1, z: 0 } } },
-      { key: "Top", name: "上视基准面", plane: { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 0, y: 0, z: 1 }, ydir: { x: 1, y: 0, z: 0 } } },
-      { key: "Right", name: "右视基准面", plane: { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 0, y: 1, z: 0 }, ydir: { x: 0, y: 0, z: 1 } } },
+      { key: "Top", name: "上视基准面", plane: { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 1, y: 0, z: 0 }, ydir: { x: 0, y: 0, z: -1 } } },
+      { key: "Right", name: "右视基准面", plane: { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 0, y: 0, z: -1 }, ydir: { x: 0, y: 1, z: 0 } } },
     ];
     for (const d of defs) {
       const entry = this.createPlaneEntry(d.key, d.name, d.plane, 140, true);

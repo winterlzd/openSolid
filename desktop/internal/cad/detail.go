@@ -68,11 +68,19 @@ func (m *Mesh) oppositeVerts(e Edge) (o1, o2 Vec3) {
 
 // PrismMesh sweeps a cross-section along dir for length.
 func PrismMesh(section []Vec3, dir Vec3, length float64) *Mesh {
+	return prismMeshTagged(section, dir, length, "", "", nil, nil)
+}
+
+func prismMeshTagged(section []Vec3, dir Vec3, length float64, capBotID, capTopID TopoID, sideIDs []TopoID, faces map[TopoID]FaceSurface) *Mesh {
 	if len(section) < 3 || length <= 0 {
 		return &Mesh{}
 	}
 	d := dir.Unit()
 	m := &Mesh{}
+	tagged := len(faces) > 0 && len(sideIDs) == len(section)
+	if tagged {
+		m.Faces = faces
+	}
 	base := len(m.Verts)
 	for _, p := range section {
 		m.Verts = append(m.Verts, p)
@@ -102,6 +110,9 @@ func PrismMesh(section []Vec3, dir Vec3, length float64) *Mesh {
 			Tri{base + a, base + c, base + b},
 			Tri{top + a, top + b, top + c},
 		)
+		if tagged {
+			m.FaceIDs = append(m.FaceIDs, capBotID, capTopID)
+		}
 	}
 	for i := range section {
 		j := (i + 1) % len(section)
@@ -110,6 +121,9 @@ func PrismMesh(section []Vec3, dir Vec3, length float64) *Mesh {
 			Tri{bi, bj, top + j},
 			Tri{bi, top + j, top + i},
 		)
+		if tagged {
+			m.FaceIDs = append(m.FaceIDs, sideIDs[i], sideIDs[i])
+		}
 	}
 	m.Orient()
 	return m
@@ -119,12 +133,13 @@ func PrismMesh(section []Vec3, dir Vec3, length float64) *Mesh {
 // pointing away from the shared edge.
 func edgeFaceTangents(e StructuralEdge) (s1, s2 Vec3) {
 	dir := e.Ref.Dir()
+	hasOpp := e.O1 != e.O2
 	s1 = e.N1.Cross(dir).Unit()
-	if e.O1 != (Vec3{}) && s1.Dot(e.O1.Sub(e.Ref.A)) < 0 {
+	if (hasOpp || e.O1 != (Vec3{})) && s1.Dot(e.O1.Sub(e.Ref.A)) < 0 {
 		s1 = s1.Scale(-1)
 	}
 	s2 = e.N2.Cross(dir).Unit()
-	if e.O2 != (Vec3{}) && s2.Dot(e.O2.Sub(e.Ref.A)) < 0 {
+	if (hasOpp || e.O2 != (Vec3{})) && s2.Dot(e.O2.Sub(e.Ref.A)) < 0 {
 		s2 = s2.Scale(-1)
 	}
 	return s1, s2
@@ -161,7 +176,21 @@ func ChamferCutterAsym(e StructuralEdge, d1, d2 float64) *Mesh {
 		start.Add(s1.Scale(d1)),
 		start.Add(s2.Scale(d2)),
 	}
-	return PrismMesh(section, dir, e.Ref.Length()+2*margin)
+	totalLen := e.Ref.Length() + 2*margin
+	d := dir.Unit()
+	bevelID := TopoID("chamfer:bevel")
+	s1ID := TopoID("chamfer:s1")
+	s2ID := TopoID("chamfer:s2")
+	capBotID := TopoID("chamfer:cap_bot")
+	capTopID := TopoID("chamfer:cap_top")
+	faces := map[TopoID]FaceSurface{
+		bevelID:  {ID: bevelID, Kind: SurfacePlane, Origin: section[1].Add(section[2]).Scale(0.5), Normal: e.N1.Add(e.N2).Unit(), Planar: true},
+		s1ID:     {ID: s1ID, Kind: SurfacePlane, Origin: section[1], Normal: e.N1, Planar: true},
+		s2ID:     {ID: s2ID, Kind: SurfacePlane, Origin: section[2], Normal: e.N2, Planar: true},
+		capBotID: {ID: capBotID, Kind: SurfacePlane, Origin: start, Normal: d.Scale(-1), Planar: true},
+		capTopID: {ID: capTopID, Kind: SurfacePlane, Origin: start.Add(d.Scale(totalLen)), Normal: d, Planar: true},
+	}
+	return prismMeshTagged(section, dir, totalLen, capBotID, capTopID, []TopoID{s1ID, bevelID, s2ID}, faces)
 }
 
 // FilletCutter builds the exact circular-arc sector wedge mesh for a rolling-ball
@@ -203,7 +232,10 @@ func FilletCutter(e StructuralEdge, r float64) *Mesh {
 	u1 := t1.Sub(center).Unit()
 	u2 := t2.Sub(center).Unit()
 	arcAng := math.Acos(math.Max(-1, math.Min(1, u1.Dot(u2))))
-	steps := 12
+	steps := int(math.Ceil(arcAng / (7.5 * math.Pi / 180.0)))
+	if steps < 12 {
+		steps = 12
+	}
 	arcAxis := u1.Cross(u2).Unit()
 	if arcAxis.Len() < 0.5 {
 		return &Mesh{}
@@ -216,7 +248,7 @@ func FilletCutter(e StructuralEdge, r float64) *Mesh {
 		over = e.N1.Add(e.N2).Scale(-0.01 * r)
 	}
 
-	section := make([]Vec3, 0, steps+3)
+	section := make([]Vec3, 0, steps+2)
 	section = append(section, start.Add(over))
 	section = append(section, t1)
 	for i := 1; i < steps; i++ {
@@ -225,7 +257,38 @@ func FilletCutter(e StructuralEdge, r float64) *Mesh {
 		section = append(section, pt)
 	}
 	section = append(section, t2)
-	return PrismMesh(section, dir, e.Ref.Length()+2*margin)
+
+	// Tag all circular-arc strips with ONE smooth SurfaceCylinder FaceID so the fillet
+	// shades smoothly with zero facet stripes in both 3D viewport and 2D drawings.
+	totalLen := e.Ref.Length() + 2*margin
+	d := dir.Unit()
+	arcID := TopoID("fillet:arc")
+	s1ID := TopoID("fillet:s1")
+	s2ID := TopoID("fillet:s2")
+	capBotID := TopoID("fillet:cap_bot")
+	capTopID := TopoID("fillet:cap_top")
+	sideIDs := make([]TopoID, len(section))
+	sideIDs[0] = s1ID
+	for i := 1; i <= steps; i++ {
+		sideIDs[i] = arcID
+	}
+	sideIDs[len(section)-1] = s2ID
+
+	faces := map[TopoID]FaceSurface{
+		arcID: {
+			ID:     arcID,
+			Kind:   SurfaceCylinder,
+			Origin: center.Add(d.Scale(totalLen * 0.5)),
+			Normal: d,
+			Radius: r,
+			Planar: false,
+		},
+		s1ID:     {ID: s1ID, Kind: SurfacePlane, Origin: t1, Normal: e.N1, Planar: true},
+		s2ID:     {ID: s2ID, Kind: SurfacePlane, Origin: t2, Normal: e.N2, Planar: true},
+		capBotID: {ID: capBotID, Kind: SurfacePlane, Origin: start, Normal: d.Scale(-1), Planar: true},
+		capTopID: {ID: capTopID, Kind: SurfacePlane, Origin: start.Add(d.Scale(totalLen)), Normal: d, Planar: true},
+	}
+	return prismMeshTagged(section, dir, totalLen, capBotID, capTopID, sideIDs, faces)
 }
 
 // applyCurvedChainDetail sweeps a chamfer or rolling-ball fillet smoothly along a
@@ -255,13 +318,53 @@ func applyCurvedChainDetail(body *Mesh, eg EdgeGroup, isFillet bool, d1, d2 floa
 	if closed {
 		segCount = n
 	}
-	type secData struct {
-		convex  bool
-		section []Vec3
-	}
+	const filletSteps = 12
 	var rings [][]Vec3
 	convexCount := 0
 	concaveCount := 0
+	var prevS1, prevS2 Vec3
+	hasPrev := false
+	var lastSE StructuralEdge
+	var lastS1, lastS2 Vec3
+	hasLast := false
+
+	buildRing := func(pt Vec3, se StructuralEdge, s1, s2 Vec3) []Vec3 {
+		over := V3(0, 0, 0)
+		if se.Convex {
+			over = se.N1.Add(se.N2).Scale(0.01 * math.Min(d1, d2))
+		} else {
+			over = se.N1.Add(se.N2).Scale(-0.01 * math.Min(d1, d2))
+		}
+		if !isFillet {
+			return []Vec3{pt.Add(over), pt.Add(s1.Scale(d1)), pt.Add(s2.Scale(d2))}
+		}
+		cosT := math.Max(-0.999, math.Min(0.999, s1.Dot(s2)))
+		sinH := math.Sqrt(math.Max(1e-6, (1-cosT)/2))
+		cosH := math.Sqrt(math.Max(1e-6, (1+cosT)/2))
+		tLen := d1 * (cosH / sinH)
+		t1 := pt.Add(s1.Scale(tLen))
+		t2 := pt.Add(s2.Scale(tLen))
+		var center Vec3
+		if se.Convex {
+			center = t1.Sub(se.N1.Scale(d1))
+		} else {
+			center = t1.Add(se.N1.Scale(d1))
+		}
+		u1 := t1.Sub(center).Unit()
+		u2 := t2.Sub(center).Unit()
+		arcAng := math.Acos(math.Max(-1, math.Min(1, u1.Dot(u2))))
+		arcAx := u1.Cross(u2).Unit()
+		ring := make([]Vec3, 0, filletSteps+2)
+		ring = append(ring, pt.Add(over))
+		for k := 0; k <= filletSteps; k++ {
+			if arcAx.Len() < 0.5 {
+				ring = append(ring, t1)
+			} else {
+				ring = append(ring, center.Add(rotateVec(u1, arcAx, arcAng*float64(k)/float64(filletSteps)).Scale(d1)))
+			}
+		}
+		return ring
+	}
 
 	for i := 0; i < segCount; i++ {
 		a, b := pts[i], pts[(i+1)%n]
@@ -275,44 +378,53 @@ func applyCurvedChainDetail(body *Mesh, eg EdgeGroup, isFillet bool, d1, d2 floa
 			concaveCount++
 		}
 		s1, s2 := edgeFaceTangents(se)
-		if isFillet {
-			cosT := math.Max(-0.999, math.Min(0.999, s1.Dot(s2)))
-			sinH := math.Sqrt(math.Max(1e-6, (1-cosT)/2))
-			cosH := math.Sqrt(math.Max(1e-6, (1+cosT)/2))
-			tLen := d1 * (cosH / sinH)
-			t1 := a.Add(s1.Scale(tLen))
-			t2 := a.Add(s2.Scale(tLen))
-			var center Vec3
-			if se.Convex {
-				center = t1.Sub(se.N1.Scale(d1))
-			} else {
-				center = t1.Add(se.N1.Scale(d1))
-			}
-			u1 := t1.Sub(center).Unit()
-			u2 := t2.Sub(center).Unit()
-			arcAng := math.Acos(math.Max(-1, math.Min(1, u1.Dot(u2))))
-			arcAx := u1.Cross(u2).Unit()
-			ring := []Vec3{a}
-			const steps = 8
-			for k := 0; k <= steps; k++ {
-				if arcAx.Len() < 0.5 {
-					ring = append(ring, t1)
-				} else {
-					ring = append(ring, center.Add(rotateVec(u1, arcAx, arcAng*float64(k)/float64(steps)).Scale(d1)))
-				}
-			}
-			rings = append(rings, ring)
-		} else {
-			rings = append(rings, []Vec3{a, a.Add(s1.Scale(d1)), a.Add(s2.Scale(d2))})
+		// Keep (s1, s2) consistently oriented along the chain so lofted quads never twist.
+		if hasPrev && (s1.Dot(prevS1)+s2.Dot(prevS2) < s1.Dot(prevS2)+s2.Dot(prevS1)) {
+			s1, s2 = s2, s1
+			se.N1, se.N2 = se.N2, se.N1
 		}
+		prevS1, prevS2, hasPrev = s1, s2, true
+		lastSE, lastS1, lastS2, hasLast = se, s1, s2, true
+		rings = append(rings, buildRing(a, se, s1, s2))
+	}
+	// For open chains (arcs/polylines), include the final endpoint ring so the fillet spans the full arc.
+	if !closed && hasLast {
+		rings = append(rings, buildRing(pts[n-1], lastSE, lastS1, lastS2))
 	}
 	if len(rings) < 2 {
 		return body, nil, fmt.Errorf("无法沿曲线边线构造截面")
 	}
 
-	// Loft consecutive rings into a closed tube (or open-capped tube).
-	m := &Mesh{Faces: make(map[TopoID]FaceSurface)}
-	fid := makeFaceID(featureID, string(eg.ID))
+	// Loft consecutive rings into a closed tube (or open-capped tube) with explicit B-Rep
+	// FaceSurface metadata so smooth curved fillet faces NEVER get shattered by EnsureTopology.
+	surfKind := SurfaceCone
+	surfRole := "chamfer:" + string(eg.ID)
+	if isFillet {
+		surfKind = SurfaceTorus
+		surfRole = "fillet:" + string(eg.ID)
+	}
+	smoothID := makeFaceID(featureID, surfRole)
+	side1ID := makeFaceID(featureID, surfRole+":s1")
+	side2ID := makeFaceID(featureID, surfRole+":s2")
+	cap0ID := makeFaceID(featureID, surfRole+":cap0")
+	cap1ID := makeFaceID(featureID, surfRole+":cap1")
+	m := &Mesh{
+		Faces: map[TopoID]FaceSurface{
+			smoothID: {
+				ID:        smoothID,
+				FeatureID: featureID,
+				Kind:      surfKind,
+				Origin:    eg.Center,
+				Normal:    eg.Normal,
+				Radius:    d1,
+				Planar:    false,
+			},
+			side1ID: {ID: side1ID, FeatureID: featureID, Kind: SurfacePlane, Planar: true},
+			side2ID: {ID: side2ID, FeatureID: featureID, Kind: SurfacePlane, Planar: true},
+			cap0ID:  {ID: cap0ID, FeatureID: featureID, Kind: SurfacePlane, Planar: true},
+			cap1ID:  {ID: cap1ID, FeatureID: featureID, Kind: SurfacePlane, Planar: true},
+		},
+	}
 	ringLen := len(rings[0])
 	loopMax := len(rings) - 1
 	if closed {
@@ -326,6 +438,12 @@ func applyCurvedChainDetail(body *Mesh, eg EdgeGroup, isFillet bool, d1, d2 floa
 		}
 		for k := 0; k < ringLen; k++ {
 			kj := (k + 1) % ringLen
+			fid := smoothID
+			if k == 0 {
+				fid = side1ID
+			} else if k == ringLen-1 {
+				fid = side2ID
+			}
 			base := len(m.Verts)
 			m.Verts = append(m.Verts, r0[k], r0[kj], r1[kj], r1[k])
 			m.Tris = append(m.Tris, Tri{base, base + 1, base + 2}, Tri{base, base + 2, base + 3})
@@ -333,28 +451,36 @@ func applyCurvedChainDetail(body *Mesh, eg EdgeGroup, isFillet bool, d1, d2 floa
 		}
 	}
 	if !closed {
-		capRing := func(ring []Vec3, rev bool) {
-			pl := PlaneFromNormal(ring[0], pts[1].Sub(pts[0]).Unit())
+		capRing := func(ring []Vec3, normal Vec3, capID TopoID, rev bool) {
+			pl := PlaneFromNormal(ring[0], normal)
 			r2 := make([]Vec2, len(ring))
 			for i, p := range ring {
 				r2[i] = pl.ToLocal(p)
 			}
+			flipped := false
 			if SignedArea(r2) < 0 {
+				flipped = true
 				r2 = reverse(r2)
 			}
 			for _, t := range earClip(r2) {
+				i0, i1, i2 := t[0], t[1], t[2]
+				if flipped {
+					i0, i1, i2 = len(ring)-1-i0, len(ring)-1-i1, len(ring)-1-i2
+				}
 				b := len(m.Verts)
 				if rev {
-					m.Verts = append(m.Verts, ring[t[0]], ring[t[2]], ring[t[1]])
+					m.Verts = append(m.Verts, ring[i0], ring[i2], ring[i1])
 				} else {
-					m.Verts = append(m.Verts, ring[t[0]], ring[t[1]], ring[t[2]])
+					m.Verts = append(m.Verts, ring[i0], ring[i1], ring[i2])
 				}
 				m.Tris = append(m.Tris, Tri{b, b + 1, b + 2})
-				m.FaceIDs = append(m.FaceIDs, fid)
+				m.FaceIDs = append(m.FaceIDs, capID)
 			}
 		}
-		capRing(rings[0], true)
-		capRing(rings[len(rings)-1], false)
+		startNorm := pts[1].Sub(pts[0]).Unit()
+		endNorm := pts[n-1].Sub(pts[n-2]).Unit()
+		capRing(rings[0], startNorm, cap0ID, true)
+		capRing(rings[len(rings)-1], endNorm, cap1ID, false)
 	}
 	tool := m.Weld(1e-6)
 	tool.Orient()

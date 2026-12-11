@@ -146,6 +146,95 @@ func (m *Mesh) EnsureTopology(featureID string) {
 		}
 	}
 
+	// Step 1: Partition into strictly coplanar patches (dot > cosCoplanar && within distTol).
+	patchOf := make([]int, len(m.Tris))
+	for i := range patchOf {
+		patchOf[i] = -1
+	}
+	var patches [][]int
+	var patchNorm []Vec3
+	for seed := 0; seed < len(m.Tris); seed++ {
+		if patchOf[seed] >= 0 {
+			continue
+		}
+		pid := len(patches)
+		n0 := normals[seed]
+		w0 := n0.Dot(m.Verts[m.Tris[seed][0]])
+		q := []int{seed}
+		patchOf[seed] = pid
+		for head := 0; head < len(q); head++ {
+			cur := q[head]
+			t := m.Tris[cur]
+			for k := 0; k < 3; k++ {
+				a, b := t[k], t[(k+1)%3]
+				if a > b {
+					a, b = b, a
+				}
+				for _, nb := range edgeTris[edgeKey{a, b}] {
+					if patchOf[nb] >= 0 {
+						continue
+					}
+					nnb := normals[nb]
+					if n0.Dot(nnb) > cosCoplanar && math.Abs(nnb.Dot(m.Verts[m.Tris[nb][0]])-w0) <= distTol {
+						patchOf[nb] = pid
+						q = append(q, nb)
+					}
+				}
+			}
+		}
+		patches = append(patches, q)
+		patchNorm = append(patchNorm, n0)
+	}
+
+	// Step 2: Classify each coplanar patch as curved-strip if it borders >= 2 distinct smooth
+	// non-coplanar neighboring patches (e.g. a cylinder/fillet/torus quad strip curves on both
+	// sides, whereas a flat planar wall meeting a tangent fillet curves on at most 1 side).
+	isCurvedPatch := make([]bool, len(patches))
+	for pid, tris := range patches {
+		np := patchNorm[pid]
+		var smoothNorms []Vec3
+		for _, ti := range tris {
+			t := m.Tris[ti]
+			for k := 0; k < 3; k++ {
+				a, b := t[k], t[(k+1)%3]
+				if a > b {
+					a, b = b, a
+				}
+				for _, nb := range edgeTris[edgeKey{a, b}] {
+					npid := patchOf[nb]
+					if npid == pid {
+						continue
+					}
+					nnb := patchNorm[npid]
+					dot := np.Dot(nnb)
+					if dot >= cosCrease && dot < cosCoplanar {
+						distinct := true
+						for _, prev := range smoothNorms {
+							if prev.Dot(nnb) > cosCoplanar {
+								distinct = false
+								break
+							}
+						}
+						if distinct {
+							smoothNorms = append(smoothNorms, nnb)
+						}
+					}
+				}
+			}
+		}
+		if len(smoothNorms) >= 2 {
+			isCurvedPatch[pid] = true
+		}
+	}
+	isCurvedTri := make([]bool, len(m.Tris))
+	for pid, tris := range patches {
+		if isCurvedPatch[pid] {
+			for _, ti := range tris {
+				isCurvedTri[ti] = true
+			}
+		}
+	}
+
 	visited := make([]bool, len(m.Tris))
 	groupIdx := 0
 	for seed := 0; seed < len(m.Tris); seed++ {
@@ -155,12 +244,14 @@ func (m *Mesh) EnsureTopology(featureID string) {
 		n0 := normals[seed]
 		p0 := m.Verts[m.Tris[seed][0]]
 		w0 := n0.Dot(p0)
+		seedCurved := isCurvedTri[seed]
 
-		// Flood fill across shared edges that stay coplanar OR smoothly curved.
+		// Flood fill across shared edges: planar seeds only merge coplanar planar triangles;
+		// curved seeds merge smoothly across curved triangles up to cosCrease.
 		queue := []int{seed}
 		visited[seed] = true
 		var members []int
-		allCoplanar := true
+		allCoplanar := !seedCurved
 
 		for head := 0; head < len(queue); head++ {
 			cur := queue[head]
@@ -176,23 +267,17 @@ func (m *Mesh) EnsureTopology(featureID string) {
 					if visited[nb] {
 						continue
 					}
+					if isCurvedTri[nb] != seedCurved {
+						continue
+					}
 					nnb := normals[nb]
 					dot := ncur.Dot(nnb)
 					if dot < cosCrease {
 						continue
 					}
-					// If we have stayed coplanar so far, only merge coplanar neighbors
-					// so a planar cap doesn't bleed into a tangent fillet/cylinder!
 					nbCoplanar := n0.Dot(nnb) > cosCoplanar && math.Abs(nnb.Dot(m.Verts[m.Tris[nb][0]])-w0) <= distTol
-					if allCoplanar && !nbCoplanar {
+					if !seedCurved && !nbCoplanar {
 						continue
-					}
-					if !allCoplanar && nbCoplanar {
-						// Curved surface should not swallow a planar cap.
-						if nnb.Dot(n0) < cosCoplanar {
-							// Check if neighbor itself has large flat neighbor cluster? keep simple:
-							// smooth threshold already stops at tangent seams if we check curvature change.
-						}
 					}
 					if !nbCoplanar {
 						allCoplanar = false
@@ -238,6 +323,39 @@ func (m *Mesh) EnsureTopology(featureID string) {
 			Planar:    allCoplanar,
 		}
 	}
+}
+
+// retagMeshFeature namespaces all FaceIDs on m under featureID + optional subPrefix
+// so repeated tools (e.g. multiple fillets in one feature) keep unique, feature-attributed FaceIDs.
+func retagMeshFeature(m *Mesh, featureID, subPrefix string) {
+	if m == nil || len(m.FaceIDs) == 0 || featureID == "" {
+		return
+	}
+	remap := make(map[TopoID]TopoID, len(m.Faces))
+	newFaces := make(map[TopoID]FaceSurface, len(m.Faces))
+	for oldID, sf := range m.Faces {
+		role := string(oldID)
+		if subPrefix != "" {
+			role = subPrefix + ":" + role
+		}
+		newID := makeFaceID(featureID, role)
+		remap[oldID] = newID
+		sf.ID = newID
+		sf.FeatureID = featureID
+		newFaces[newID] = sf
+	}
+	for i, oldID := range m.FaceIDs {
+		if newID, ok := remap[oldID]; ok {
+			m.FaceIDs[i] = newID
+		} else {
+			role := string(oldID)
+			if subPrefix != "" {
+				role = subPrefix + ":" + role
+			}
+			m.FaceIDs[i] = makeFaceID(featureID, role)
+		}
+	}
+	m.Faces = newFaces
 }
 
 // StampFeature assigns deterministic FaceIDs to an un-tagged mesh produced by featureID.
@@ -422,6 +540,8 @@ func extractLogicalEdges(m *Mesh, tris []Tri, faceIDs []TopoID) ([]EdgeGroup, []
 		normals[i] = m.Verts[t[1]].Sub(m.Verts[t[0]]).Cross(m.Verts[t[2]].Sub(m.Verts[t[0]])).Unit()
 	}
 	cosSharp := math.Cos(22.0 * math.Pi / 180)
+	cosSmoothInternal := math.Cos(40.0 * math.Pi / 180)
+	cosCoplanar := math.Cos(1.0 * math.Pi / 180)
 
 	var segs []rawSeg
 	var flatEdges []float64
@@ -438,13 +558,27 @@ func extractLogicalEdges(m *Mesh, tris []Tri, faceIDs []TopoID) ([]EdgeGroup, []
 			t0, t1 := inc.tris[0], inc.tris[1]
 			f1, f2 = faceIDs[t0], faceIDs[t1]
 			n0, n1 := normals[t0], normals[t1]
-			if f1 != f2 || n0.Dot(n1) < cosSharp {
+			dot := n0.Dot(n1)
+			thresh := cosSharp
+			if f1 == f2 {
+				if sf, ok := m.Faces[f1]; ok && !sf.Planar {
+					thresh = cosSmoothInternal
+				}
+			}
+			if f1 != f2 || dot < thresh {
 				// Avoid showing coplanar split-mesh internal edges on the same planar face.
-				if f1 == f2 && n0.Dot(n1) >= cosSharp {
+				if f1 == f2 && dot >= thresh {
 					continue
 				}
-				// Even between different faceIDs, suppress if both belong to the exact same plane
-				// unless they differ in faceID deliberately (e.g. tangent face seam).
+				// Suppress redundant coplanar seams between two flush planar faces (e.g. fillet end-cap flush with top face),
+				// while preserving tangent boundaries between planar and curved faces.
+				if f1 != f2 && dot > cosCoplanar {
+					sf1, ok1 := m.Faces[f1]
+					sf2, ok2 := m.Faces[f2]
+					if ok1 && ok2 && sf1.Planar && sf2.Planar {
+						continue
+					}
+				}
 				include = true
 				convex = segmentConvex(m, tris, inc.a, inc.b, t0, t1, n0, n1)
 			}

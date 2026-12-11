@@ -73,7 +73,7 @@ func TestSweepThroughService(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := pathSnap.Sketch.ID
-	if _, err := s.AddEntity(EntityInput{Kind: "line", Pts: []cad.Vec2{cad.V2(0, 0), cad.V2(50, 0)}}); err != nil {
+	if _, err := s.AddEntity(EntityInput{Kind: "line", Pts: []cad.Vec2{cad.V2(0, 0), cad.V2(0, -50)}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.FinishSketch(); err != nil {

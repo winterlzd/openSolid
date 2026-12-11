@@ -526,6 +526,17 @@ func CreateStandard3Views(
 		sideProjDir = "right"
 	}
 
+	// Auto-fit sheet scale when placing standard views onto an empty default 1:1 sheet
+	// so large models do not overflow the border or collide with the title block.
+	if len(sheet.Views) == 0 && math.Abs(sheet.Scale-1.0) < 1e-6 {
+		if dx, dy, dz, ok := sourceModelExtent(embPart, embAsm); ok {
+			if fitted := fitStandard3ViewScale(dx, dy, dz, w, h, frontPos, topPos, sidePos, isoPos, isThird, includeIso); fitted < 0.999 {
+				sheet.Scale = fitted
+				sheet.TitleBlock.Scale = FormatScaleLabel(fitted)
+			}
+		}
+	}
+
 	makeBase := func(kind, name, orient string, pos Vec2, style string) *DrawingView {
 		return &DrawingView{
 			ID:               doc.NewID("dv"),
@@ -568,6 +579,111 @@ func CreateStandard3Views(
 
 	sheet.Views = append(sheet.Views, views...)
 	return views
+}
+
+func sourceModelExtent(embPart *Document, embAsm *AssemblyDoc) (dx, dy, dz float64, ok bool) {
+	var mn, mx Vec3
+	has := false
+	expand := func(a, b Vec3) {
+		if !has {
+			mn, mx = a, b
+			has = true
+			return
+		}
+		mn.X, mn.Y, mn.Z = math.Min(mn.X, a.X), math.Min(mn.Y, a.Y), math.Min(mn.Z, a.Z)
+		mx.X, mx.Y, mx.Z = math.Max(mx.X, b.X), math.Max(mx.Y, b.Y), math.Max(mx.Z, b.Z)
+	}
+	if embPart != nil {
+		if res := embPart.Rebuild(); res != nil {
+			for _, b := range res.Bodies {
+				if b != nil && len(b.Verts) > 0 {
+					a, c := b.Bounds()
+					expand(a, c)
+				}
+			}
+		}
+	} else if embAsm != nil {
+		if res := embAsm.Rebuild(nil); res != nil {
+			for _, rc := range res.Components {
+				if rc != nil && len(rc.WorldMeshes) > 0 {
+					expand(rc.BoundsMin, rc.BoundsMax)
+				}
+			}
+		}
+	}
+	if !has {
+		return 0, 0, 0, false
+	}
+	dx, dy, dz = mx.X-mn.X, mx.Y-mn.Y, mx.Z-mn.Z
+	if dx <= 1e-6 && dy <= 1e-6 && dz <= 1e-6 {
+		return 0, 0, 0, false
+	}
+	return dx, dy, dz, true
+}
+
+func fitStandard3ViewScale(
+	dx, dy, dz float64,
+	sheetW, sheetH float64,
+	frontPos, topPos, sidePos, isoPos Vec2,
+	isThird, includeIso bool,
+) float64 {
+	fits := func(s float64) bool {
+		fw, fh := dx*s, dy*s
+		tw, th := dx*s, dz*s
+		sw, sh := dz*s, dy*s
+		if frontPos.X-fw/2 < 30 || sidePos.X+sw/2 > sheetW-16 {
+			return false
+		}
+		if frontPos.X+fw/2+16 > sidePos.X-sw/2 {
+			return false
+		}
+		if isThird {
+			if topPos.Y+th/2 > sheetH-16 || frontPos.Y-fh/2 < 20 {
+				return false
+			}
+			if topPos.Y-th/2-(frontPos.Y+fh/2) < 18 {
+				return false
+			}
+		} else {
+			if frontPos.Y+fh/2 > sheetH-16 || topPos.Y-th/2 < 20 {
+				return false
+			}
+			if frontPos.Y-fh/2-(topPos.Y+th/2) < 18 {
+				return false
+			}
+		}
+		if includeIso {
+			isoW := (dx + dz) * 0.7071 * s
+			isoH := (dy*0.8165 + (dx+dz)*0.4082) * s
+			if isoPos.X+isoW/2 > sheetW-16 {
+				return false
+			}
+			if isoPos.X-isoW/2 < math.Max(frontPos.X+fw/2, topPos.X+tw/2)+10 {
+				return false
+			}
+			if isThird {
+				if isoPos.Y+isoH/2 > sheetH-16 || isoPos.Y-isoH/2-(sidePos.Y+sh/2) < 16 {
+					return false
+				}
+			} else {
+				// Keep Iso cleanly above the 56 mm GB title block (y=10..66) + label clearance.
+				if isoPos.Y-isoH/2 < 72 || sidePos.Y-sh/2-(isoPos.Y+isoH/2) < 16 {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	if fits(1.0) {
+		return 1.0
+	}
+	candidates := []float64{0.5, 0.4, 0.25, 0.2, 0.1, 0.05, 0.02, 0.01}
+	for _, s := range candidates {
+		if fits(s) {
+			return s
+		}
+	}
+	return 0.01
 }
 
 // ComputeBOMTable aggregates active assembly components (including pattern-expanded instances)

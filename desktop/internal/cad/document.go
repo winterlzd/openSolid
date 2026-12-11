@@ -848,7 +848,7 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			return nil, fmt.Errorf("找不到所选的边线，模型可能已改变")
 		}
 	}
-	for _, h := range hits {
+	for hi, h := range hits {
 		var tool *Mesh
 		if f.Kind == FeatChamfer {
 			tool = ChamferCutterAsym(h.edge, f.Distance, d2)
@@ -858,6 +858,7 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		if tool == nil || tool.Volume() < 1e-9 {
 			continue
 		}
+		retagMeshFeature(tool, f.ID, fmt.Sprintf("e%d", hi))
 		if h.edge.Convex {
 			res.Bodies[h.body] = Subtract(res.Bodies[h.body], tool)
 		} else {

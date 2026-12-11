@@ -35,7 +35,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 		Name:    "openSolid",
 		Version: mcpServerVersion,
 	})
-	srv.SetInstructions("openSolid parametric 3D CAD MCP server (mm default). Prefer sketchless tools (build_part, create_primitive, create_feature) over manual 2D sketching. Inspect face/edge topoIds with inspect(what=faces|edges) and verify watertightness with inspect(what=check).")
+	srv.SetInstructions("openSolid parametric 3D CAD MCP server (mm default). Plane 2D (u,v)->world: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X. Primitive box: width=u, height=v, depth=extrude along normal; cylinder/cone/prism/tube accept depth or height as extrude length. Prefer build_part/create_primitive/create_feature over manual sketching; inspect faces/edges (supports featureId filter) and verify with inspect(what=check).")
 
 	a := &mcpAdapter{svc: svc, srv: srv}
 	a.registerTools()
@@ -116,7 +116,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "Read-only query: summary, faces/edges topoIds, features, sketches, mass, check, measure, section, hole_standards.",
+		Description: "Read-only query: summary, faces/edges topoIds (optional featureId filter), features, sketches (with planeXDir/YDir), mass, check, measure, section, hole_standards.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -139,7 +139,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_primitive",
-		Description: "Sketchless 3D primitive (box|cylinder|cone|sphere|prism|tube) as parametric boss or cut on plane/faceTopoId. Also accepts diameter/diameter1/diameter2/outerDiameter/innerDiameter/inscribed/reverse/name.",
+		Description: "Sketchless 3D primitive (box|cylinder|cone|sphere|prism|tube) on plane/faceTopoId. Box: width=u, height=v, depth=extrude; others: depth/height=extrude. Accepts diameter*/outerDiameter/innerDiameter/inscribed.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -162,14 +162,16 @@ func (a *mcpAdapter) registerTools() {
 				"wall":        numT,
 				"sides":       intT,
 				"midplane":    boolT,
+				"reverse":     boolT,
 				"merge":       boolT,
+				"name":        strT,
 			},
 		},
 	}, a.handleCreatePrimitive)
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_feature",
-		Description: "Sketchless or sketch-backed solid feature. Inline profile: {kind:rect|circle|polygon|slot|ellipse|polyline,...}. Face-mounted cuts default inward (reverse=true). Also accepts holes, profiles (loft), pathPlane/pathProfile (sweep), points/standard/size/holeType/diameter/counterbore/countersink, radius/distance/edgeTopoIds/edgeFilter, thickness/faceTopoIds/faceFilter/neutralPlane, sourceFeature/count/spacing/axis/mirrorPlane/scaleFactor/combineOp.",
+		Description: "Sketchless/sketch-backed feature. Inline profile: {kind:rect|circle|polygon|slot|ellipse|polyline,...}. Face cuts default inward (reverse=true). Supports holes, profiles(loft), pathPlane/pathProfile(sweep), hole wizard, fillet/chamfer/shell/draft/pattern/mirror/scale/combine.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -212,6 +214,7 @@ func (a *mcpAdapter) registerTools() {
 				"merge":         boolT,
 				"scaleFactor":   numT,
 				"combineOp":     strT,
+				"name":          strT,
 			},
 		},
 	}, a.handleCreateFeature)
@@ -423,10 +426,12 @@ func (a *mcpAdapter) registerPrompts() {
 		},
 	}, func(_ context.Context, args map[string]string) (*mcp.PromptResult, error) {
 		goal := strings.TrimSpace(args["goal"])
-		text := "Model in openSolid (mm units, Front=XY/+Z, Top=XZ/+Y, Right=YZ/+X):\n" +
+		text := "Model in openSolid (mm units, Y-up right-handed planes):\n" +
+			"- Plane 2D axes (u,v)->world & extrude normal: Front=(+X,+Y)/+Z, Top=(+X,-Z)/+Y, Right=(-Z,+Y)/+X.\n" +
+			"- Primitive box: width=plane u, height=plane v, depth=extrude along normal (e.g. on Top: width=X, height=Z, depth=Y). Cylinder/cone/prism/tube: depth (or height)=extrude along normal.\n" +
 			"1. Prefer build_part to construct multi-feature parts atomically in 1 call, or create_primitive / create_feature for incremental edits (no manual 2D sketching needed).\n" +
 			"2. Use inline profiles (rect, circle, polygon, slot, ellipse, polyline + holes) on plane=front|top|right, offset planes, or existing faceTopoId.\n" +
-			"3. Discover face/edge topoIds via inspect(what=\"faces\"|\"edges\") or use edgeFilter/faceFilter for fillet/chamfer/shell.\n" +
+			"3. Discover face/edge topoIds via inspect(what=\"faces\"|\"edges\", optional featureId) or use edgeFilter/faceFilter for fillet/chamfer/shell.\n" +
 			"4. Always verify finished geometry with inspect(what=\"check\") and inspect(what=\"mass\")."
 		if goal != "" {
 			text += "\nTarget part: " + goal
@@ -729,7 +734,7 @@ func (a *mcpAdapter) compactTopology(limit int) map[string]any {
 	}
 	return map[string]any{
 		"docId": t.id,
-		"faces": collectCompactFaces(t.partBuild.BodyTess, -1, false, nil, limit),
-		"edges": collectCompactEdges(t.partBuild.BodyTess, -1, limit),
+		"faces": collectCompactFaces(t.partBuild.BodyTess, -1, false, nil, "", limit),
+		"edges": collectCompactEdges(t.partBuild.BodyTess, -1, "", limit),
 	}
 }

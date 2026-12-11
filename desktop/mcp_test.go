@@ -747,3 +747,108 @@ func TestMCPAssemblyDrawingAndLiveGUISync(t *testing.T) {
 	}
 	_ = fmt.Sprintf("verified %d monotonic GUI sync notifications", len(seenRevs))
 }
+
+func TestMCPStandardPlaneAxesInspectFiltersAndDrawingAutoScale(t *testing.T) {
+	t.Setenv("OPEN_SOLID_MCP_ADDR", "127.0.0.1:0")
+	svc := newSolid()
+	srv, stop := startMCPServer(svc)
+	defer stop()
+	c := newMCPTestClient(t, srv.Addr())
+
+	checkBounds := func(res map[string]any, wantMin, wantMax [3]float64, label string) {
+		t.Helper()
+		b, _ := res["bounds"].(map[string]any)
+		mn, _ := b["min"].([]any)
+		mx, _ := b["max"].([]any)
+		if len(mn) != 3 || len(mx) != 3 {
+			t.Fatalf("%s missing bounds: %+v", label, res)
+		}
+		for i := 0; i < 3; i++ {
+			if math.Abs(mn[i].(float64)-wantMin[i]) > 0.5 || math.Abs(mx[i].(float64)-wantMax[i]) > 0.5 {
+				t.Fatalf("%s bounds=[%v..%v], want [%v..%v]", label, mn, mx, wantMin, wantMax)
+			}
+		}
+	}
+
+	// 1. Top plane: width->X, height->Z, depth->+Y; center[0]->+X, center[1]->-Z
+	topRes := c.mustTool("create_primitive", map[string]any{
+		"kind": "box", "plane": "top", "name": "BasePlate",
+		"width": 160, "height": 56, "depth": 12,
+	})
+	checkBounds(topRes, [3]float64{-80, 0, -28}, [3]float64{80, 12, 28}, "top box")
+
+	// Verify inspect(what="sketches") exposes planeXDir=(1,0,0) and planeYDir=(0,0,-1)
+	skRes := c.mustTool("inspect", map[string]any{"what": "sketches"})
+	sks, _ := skRes["sketches"].([]any)
+	if len(sks) != 1 {
+		t.Fatalf("expected 1 sketch, got %d", len(sks))
+	}
+	sk0 := sks[0].(map[string]any)
+	xdir, _ := sk0["planeXDir"].([]any)
+	ydir, _ := sk0["planeYDir"].([]any)
+	if len(xdir) != 3 || len(ydir) != 3 || xdir[0].(float64) != 1 || ydir[2].(float64) != -1 {
+		t.Fatalf("unexpected Top plane basis: xdir=%v ydir=%v", xdir, ydir)
+	}
+
+	// 2. Add a named feature on Front plane and verify featureId filter on inspect(faces|edges)
+	bossRes := c.mustTool("create_feature", map[string]any{
+		"kind": "extrude", "op": "boss", "plane": "front", "name": "CenterBoss",
+		"profile": map[string]any{"kind": "rect", "center": []float64{0, 27}, "width": 80, "height": 54},
+		"depth":   68, "midplane": true, "merge": true,
+	})
+	bossID := str(bossRes, "createdId")
+	checkBounds(bossRes, [3]float64{-80, 0, -34}, [3]float64{80, 54, 34}, "top+front part")
+
+	featsRes := c.mustTool("inspect", map[string]any{"what": "features", "featureId": bossID})
+	feats, _ := featsRes["features"].([]any)
+	if len(feats) != 1 || str(feats[0].(map[string]any), "name") != "CenterBoss" {
+		t.Fatalf("expected named feature CenterBoss, got %+v", featsRes)
+	}
+
+	allEdges := c.mustTool("inspect", map[string]any{"what": "edges", "limit": 200})
+	bossEdges := c.mustTool("inspect", map[string]any{"what": "edges", "featureId": bossID, "limit": 200})
+	bossFaces := c.mustTool("inspect", map[string]any{"what": "faces", "featureId": bossID, "limit": 200})
+	if int(num(bossEdges, "count")) == 0 || int(num(bossEdges, "count")) >= int(num(allEdges, "count")) {
+		t.Fatalf("featureId edge filter ineffective: boss=%v all=%v", bossEdges["count"], allEdges["count"])
+	}
+	if int(num(bossFaces, "count")) == 0 {
+		t.Fatalf("featureId face filter returned 0 faces for %s", bossID)
+	}
+
+	// 3. Large 160x54x68 part on A4 drawing must auto-scale (< 1.0) and honor includeIso=false & projectionMethod="first"
+	partID := str(bossRes, "docId")
+	c.mustTool("drawing", map[string]any{
+		"action": "create_from_doc", "sourceDocId": partID,
+		"paperSize": "A4", "includeIso": false, "projectionMethod": "first",
+	})
+	drwNoIso := c.mustTool("drawing", map[string]any{"action": "inspect"})
+	if views, _ := drwNoIso["views"].([]any); len(views) != 3 {
+		t.Fatalf("create_from_doc(includeIso=false) expected 3 views, got %d", len(views))
+	}
+	c.mustTool("drawing", map[string]any{
+		"action": "create_from_doc", "sourceDocId": partID,
+		"paperSize": "A4", "includeIso": true, "projectionMethod": "first",
+	})
+	svc.mu.Lock()
+	dt := svc.ws.activeTab()
+	sh := dt.drwDoc.ActiveSheet()
+	shScale := sh.Scale
+	drwBuild := dt.drwBuild
+	svc.mu.Unlock()
+	if shScale >= 1.0 {
+		t.Fatalf("expected A4 drawing of 160x54x68 part to auto-scale below 1:1, got scale=%.3f", shScale)
+	}
+	for id, pv := range drwBuild.Views {
+		if pv.BoundsMin.X < 25 || pv.BoundsMax.X > 287 || pv.BoundsMin.Y < 15 || pv.BoundsMax.Y > 200 {
+			t.Fatalf("auto-scaled A4 view %s out of border: [%.1f,%.1f]->[%.1f,%.1f] (scale=%.2f)",
+				id, pv.BoundsMin.X, pv.BoundsMin.Y, pv.BoundsMax.X, pv.BoundsMax.Y, shScale)
+		}
+	}
+
+	// 4. Right plane: width->-Z, height->+Y, depth->+X
+	c.mustTool("workspace", map[string]any{"action": "new", "docKind": "part"})
+	rightRes := c.mustTool("create_primitive", map[string]any{
+		"kind": "box", "plane": "right", "width": 40, "height": 20, "depth": 10,
+	})
+	checkBounds(rightRes, [3]float64{0, -10, -20}, [3]float64{10, 10, 20}, "right box")
+}

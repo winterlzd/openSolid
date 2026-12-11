@@ -919,8 +919,15 @@ func projectBodiesHLR(
 					dotN := n0.Dot(n1)
 					d0, d1 := n0.Dot(viewDir), n1.Dot(viewDir)
 
-					// Sharp structural edge: dihedral > 22 deg OR distinct FaceIDs with non-coplanar normals.
-					if dotN < cosSharp || (hasFaceIDs && m.FaceIDs[t0] != m.FaceIDs[t1] && dotN < cosCoplanar) {
+					// Sharp structural edge: dihedral > 22 deg (or > 40 deg inside a smooth curved face)
+					// OR distinct FaceIDs with non-coplanar normals.
+					sharpThresh := cosSharp
+					if hasFaceIDs && m.FaceIDs[t0] == m.FaceIDs[t1] {
+						if sf, ok := m.Faces[m.FaceIDs[t0]]; ok && !sf.Planar {
+							sharpThresh = math.Cos(40.0 * math.Pi / 180.0)
+						}
+					}
+					if dotN < sharpThresh || (hasFaceIDs && m.FaceIDs[t0] != m.FaceIDs[t1] && dotN < cosCoplanar) {
 						kind = "sharp"
 					} else if (d0 > silEps && d1 <= silEps) || (d1 > silEps && d0 <= silEps) {
 						// Silhouette edge on curved surface (skip edges where both tris are back-facing).

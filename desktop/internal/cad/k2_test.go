@@ -512,7 +512,7 @@ func TestK2SweepAndLoftSmoothWallsAndCheckGeometry(t *testing.T) {
 	}
 	path := &Sketch{
 		ID: "path1", Plane: PlaneXZ(),
-		Entities: []*Entity{{ID: "l1", Kind: EntityLine, Pts: []Vec2{V2(0, 0), V2(40, 0)}}},
+		Entities: []*Entity{{ID: "l1", Kind: EntityLine, Pts: []Vec2{V2(0, 0), V2(0, -40)}}},
 	}
 	sw, err := SweepSketchEx(prof, path, SweepOptions{FeatureID: "sw1"})
 	if err != nil {

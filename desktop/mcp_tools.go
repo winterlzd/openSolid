@@ -169,7 +169,7 @@ func (a *mcpAdapter) handleInspect(_ context.Context, raw json.RawMessage) (*mcp
 		if t.partBuild != nil {
 			tess = t.partBuild.BodyTess
 		}
-		faces := collectCompactFaces(tess, bodyIdx, args.PlanarOnly, normFilter, limit)
+		faces := collectCompactFaces(tess, bodyIdx, args.PlanarOnly, normFilter, strings.TrimSpace(args.FeatureID), limit)
 		a.svc.mu.Unlock()
 		return mcp.JSONResult(map[string]any{"count": len(faces), "faces": faces}), nil
 
@@ -184,7 +184,7 @@ func (a *mcpAdapter) handleInspect(_ context.Context, raw json.RawMessage) (*mcp
 		if t.partBuild != nil {
 			tess = t.partBuild.BodyTess
 		}
-		edges := collectCompactEdges(tess, bodyIdx, limit)
+		edges := collectCompactEdges(tess, bodyIdx, strings.TrimSpace(args.FeatureID), limit)
 		a.svc.mu.Unlock()
 		return mcp.JSONResult(map[string]any{"count": len(edges), "edges": edges}), nil
 
@@ -275,6 +275,8 @@ func (a *mcpAdapter) handleInspect(_ context.Context, raw json.RawMessage) (*mcp
 				"name":            sk.Name,
 				"support":         sk.Support,
 				"planeOrigin":     vec3Arr(sk.Plane.Origin),
+				"planeXDir":       vec3Arr(sk.Plane.XDir),
+				"planeYDir":       vec3Arr(sk.Plane.YDir),
 				"planeNormal":     vec3Arr(sk.Plane.Normal()),
 				"entityCount":     len(sk.Entities),
 				"constraintCount": len(sk.Constraints),
@@ -457,7 +459,7 @@ func (a *mcpAdapter) checkGeometryLocked(t *docTab) map[string]any {
 	}
 }
 
-func collectCompactFaces(tess []*cad.Tessellation, bodyIdx int, planarOnly bool, normFilter *cad.Vec3, limit int) []map[string]any {
+func collectCompactFaces(tess []*cad.Tessellation, bodyIdx int, planarOnly bool, normFilter *cad.Vec3, featureID string, limit int) []map[string]any {
 	out := []map[string]any{}
 	for bi, ts := range tess {
 		if ts == nil || (bodyIdx >= 0 && bi != bodyIdx) {
@@ -465,6 +467,9 @@ func collectCompactFaces(tess []*cad.Tessellation, bodyIdx int, planarOnly bool,
 		}
 		for fi, fg := range ts.FaceGroups {
 			if planarOnly && !fg.Planar {
+				continue
+			}
+			if featureID != "" && fg.FeatureID != featureID {
 				continue
 			}
 			if normFilter != nil && fg.Normal.Unit().Dot(*normFilter) < 0.9 {
@@ -493,13 +498,16 @@ func collectCompactFaces(tess []*cad.Tessellation, bodyIdx int, planarOnly bool,
 	return out
 }
 
-func collectCompactEdges(tess []*cad.Tessellation, bodyIdx int, limit int) []map[string]any {
+func collectCompactEdges(tess []*cad.Tessellation, bodyIdx int, featureID string, limit int) []map[string]any {
 	out := []map[string]any{}
 	for bi, ts := range tess {
 		if ts == nil || (bodyIdx >= 0 && bi != bodyIdx) {
 			continue
 		}
 		for ei, eg := range ts.EdgeGroups {
+			if featureID != "" && eg.FeatureID != featureID && !strings.Contains(string(eg.ID), featureID+":") {
+				continue
+			}
 			item := map[string]any{
 				"bodyIndex": bi,
 				"edgeIndex": ei,
@@ -1549,13 +1557,29 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 		if paper == "" {
 			paper = "A3"
 		}
-		stdViews := true
+		incIso := true
 		if args.IncludeIso != nil {
-			stdViews = *args.IncludeIso
+			incIso = *args.IncludeIso
 		}
-		snap, err := a.svc.CreateDrawingFromDoc(args.SourceDocID, paper, stdViews)
+		projMethod := normalizeProjectionMethodArg(args.ProjectionMethod)
+		needCustomSetup := !incIso || args.Scale > 0 || strings.TrimSpace(args.Orientation) != "" || projMethod != ""
+		snap, err := a.svc.CreateDrawingFromDoc(args.SourceDocID, paper, !needCustomSetup)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
+		}
+		if needCustomSetup {
+			if args.Scale > 0 || strings.TrimSpace(args.Orientation) != "" || projMethod != "" {
+				if _, err := a.svc.UpdateDrawingSheet(DrawingSheetInput{
+					Orientation:      args.Orientation,
+					Scale:            args.Scale,
+					ProjectionMethod: projMethod,
+				}); err != nil {
+					return mcp.ErrorResult(err.Error()), nil
+				}
+			}
+			if _, err := a.svc.CreateStandard3Views(args.SourceDocID, incIso); err != nil {
+				return mcp.ErrorResult(err.Error()), nil
+			}
 		}
 		return mcp.JSONResult(a.mutationSummary(snap.DocID)), nil
 
@@ -1580,7 +1604,7 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 			Orientation:      args.Orientation,
 			Scale:            args.Scale,
 			Standard:         args.Standard,
-			ProjectionMethod: args.ProjectionMethod,
+			ProjectionMethod: normalizeProjectionMethodArg(args.ProjectionMethod),
 		}); err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
@@ -1727,4 +1751,17 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 		out["centermarkCount"] = len(sh.Centermarks)
 	}
 	return out
+}
+
+func normalizeProjectionMethodArg(m string) string {
+	switch strings.ToLower(strings.TrimSpace(m)) {
+	case "":
+		return ""
+	case "first", "firstangle", "first_angle", "gb", "iso":
+		return "firstAngle"
+	case "third", "thirdangle", "third_angle", "ansi":
+		return "thirdAngle"
+	default:
+		return strings.TrimSpace(m)
+	}
 }

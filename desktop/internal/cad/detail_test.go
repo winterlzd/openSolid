@@ -151,3 +151,135 @@ func TestPrismVolume(t *testing.T) {
 		t.Fatalf("prism volume = %v, want 250", got)
 	}
 }
+
+func TestFilletSmoothNoFacetGrid(t *testing.T) {
+	// 1. Straight-edge corner fillet on a 40x20x12 box must emit ONE smooth cylindrical FaceGroup
+	// and ZERO interior vertical facet stripe edges.
+	d := NewDocument()
+	d.Sketches = append(d.Sketches, &Sketch{ID: "sk1", Plane: PlaneXZ(), Entities: rect(40, 20)})
+	d.Features = append(d.Features, &Feature{ID: "f1", Name: "底板", Kind: FeatExtrude, SketchID: "sk1", Op: "boss", Depth: 12})
+	baseRes := d.Rebuild()
+	baseTess := baseRes.BodyTess[0]
+	var vertEdges []EdgeRef
+	for _, eg := range baseTess.EdgeGroups {
+		if eg.CurveKind == "line" && math.Abs(eg.End.Sub(eg.Start).Unit().Y) > 0.95 {
+			vertEdges = append(vertEdges, EdgeRef{TopoID: eg.ID, A: eg.Start, B: eg.End})
+		}
+	}
+	if len(vertEdges) != 4 {
+		t.Fatalf("expected 4 vertical corner edges, got %d", len(vertEdges))
+	}
+	d.Features = append(d.Features, &Feature{ID: "f2", Name: "四角圆角", Kind: FeatFillet, Op: "cut", Radius: 4, Edges: vertEdges})
+	res := d.Rebuild()
+	if d.Features[1].Error != "" {
+		t.Fatalf("straight fillet failed: %s", d.Features[1].Error)
+	}
+	if diag := res.Bodies[0].Diagnose(); diag.OpenEdges != 0 || diag.Inverted {
+		t.Fatalf("straight fillet mesh invalid: %+v", diag)
+	}
+	tess := res.BodyTess[0]
+	cylFilletFaces := 0
+	for _, fg := range tess.FaceGroups {
+		if fg.FeatureID == "f2" {
+			if fg.Planar || fg.SurfaceKind != SurfaceCylinder {
+				t.Fatalf("straight fillet face %s expected smooth SurfaceCylinder, got kind=%s planar=%v", fg.ID, fg.SurfaceKind, fg.Planar)
+			}
+			cylFilletFaces++
+		}
+	}
+	if cylFilletFaces != 4 {
+		for _, fg := range tess.FaceGroups {
+			t.Logf("fg: id=%s feat=%s kind=%s planar=%v area=%.2f", fg.ID, fg.FeatureID, fg.SurfaceKind, fg.Planar, fg.Area)
+		}
+		t.Fatalf("expected 4 smooth straight fillet FaceGroups (1 per corner), got %d", cylFilletFaces)
+	}
+	// Check no edge separates two faces both owned by the same fillet corner (zero interior stripes).
+	for _, eg := range tess.EdgeGroups {
+		if eg.FaceIDs[0] == eg.FaceIDs[1] && eg.FeatureID == "f2" {
+			t.Fatalf("straight fillet emitted interior facet stripe edge: %+v", eg)
+		}
+	}
+
+	// 2. Curved-edge concave semicircular groove fillet (same topology as internal bearing oil groove)
+	// must emit ONE smooth toroidal FaceGroup per arc and ZERO checkerboard grid edges!
+	d2 := NewDocument()
+	d2.Sketches = append(d2.Sketches,
+		&Sketch{ID: "sk_body", Plane: PlaneXY(), Entities: rect(80, 40)},
+		&Sketch{ID: "sk_bore", Plane: PlaneXY(), Entities: []*Entity{{ID: "c1", Kind: EntityCircle, Pts: []Vec2{V2(40, 40)}, Radius: 16}}},
+		&Sketch{ID: "sk_grv", Plane: PlaneXY(), Entities: []*Entity{{ID: "c2", Kind: EntityCircle, Pts: []Vec2{V2(40, 40)}, Radius: 20}}},
+	)
+	d2.Features = append(d2.Features,
+		&Feature{ID: "fb", Name: "主体", Kind: FeatExtrude, SketchID: "sk_body", Op: "boss", Depth: 40, Midplane: true},
+		&Feature{ID: "fc1", Name: "半圆孔", Kind: FeatExtrude, SketchID: "sk_bore", Op: "cut", Depth: 50, Midplane: true},
+		&Feature{ID: "fc2", Name: "内凹槽", Kind: FeatExtrude, SketchID: "sk_grv", Op: "cut", Depth: 20, Midplane: true},
+	)
+	preRes := d2.Rebuild()
+	var arcEdges []EdgeRef
+	for _, eg := range preRes.BodyTess[0].EdgeGroups {
+		if !eg.Convex && eg.CurveKind == "arc" && math.Abs(eg.Radius-20) < 0.5 {
+			arcEdges = append(arcEdges, EdgeRef{TopoID: eg.ID, A: eg.Start, B: eg.End})
+		}
+	}
+	if len(arcEdges) != 2 {
+		t.Fatalf("expected 2 concave semicircular groove edges, got %d", len(arcEdges))
+	}
+	d2.Features = append(d2.Features, &Feature{ID: "ff", Name: "内槽圆角", Kind: FeatFillet, Op: "cut", Radius: 3.5, Edges: arcEdges})
+	res2 := d2.Rebuild()
+	if d2.Features[3].Error != "" {
+		t.Fatalf("curved groove fillet failed: %s", d2.Features[3].Error)
+	}
+	if diag := res2.Bodies[0].Diagnose(); diag.OpenEdges != 0 || diag.Inverted {
+		t.Fatalf("curved groove fillet mesh invalid: %+v", diag)
+	}
+	tess2 := res2.BodyTess[0]
+	torusFaces := 0
+	for _, fg := range tess2.FaceGroups {
+		if fg.FeatureID == "ff" && fg.SurfaceKind == SurfaceTorus && !fg.Planar {
+			torusFaces++
+		}
+	}
+	if torusFaces != 2 {
+		t.Fatalf("expected 2 smooth SurfaceTorus FaceGroups for the 2 groove fillets, got %d", torusFaces)
+	}
+	// Verify zero interior mesh/grid edges on the toroidal fillet faces!
+	filletEdgeGroups := 0
+	for _, eg := range tess2.EdgeGroups {
+		if eg.FaceIDs[0] == eg.FaceIDs[1] && eg.FeatureID == "ff" {
+			t.Fatalf("curved fillet emitted interior mesh grid edge: %+v", eg)
+		}
+		if eg.FeatureID == "ff" {
+			filletEdgeGroups++
+		}
+	}
+	if filletEdgeGroups > 16 {
+		t.Fatalf("curved fillet emitted %d EdgeGroups, expected <= 16 (only boundary curves, no mesh grid)", filletEdgeGroups)
+	}
+
+	// Verify 2D HLR projection on Top & Iso views succeeds cleanly and has no interior fillet creases.
+	drw := NewDrawingDoc("圆角核验", "A4", "landscape")
+	sh := drw.ActiveSheet()
+	sh.Views = append(sh.Views,
+		&DrawingView{ID: "v_top", Name: "俯视图", Kind: "standard", SourceKind: "part", EmbeddedPart: d2, Orientation: "top", Scale: 1.0, DisplayStyle: "hlr", Pos: V2(120, 100)},
+		&DrawingView{ID: "v_iso", Name: "等轴测", Kind: "iso", SourceKind: "part", EmbeddedPart: d2, Orientation: "iso", Scale: 1.0, DisplayStyle: "shadedEdges", Pos: V2(210, 100)},
+	)
+	drwBuild := drw.Rebuild(sh.ID, nil)
+	if len(drwBuild.Views["v_top"].VisibleLines) == 0 || len(drwBuild.Views["v_iso"].VisibleLines) == 0 {
+		t.Fatalf("HLR views missing visible lines")
+	}
+
+	// 3. Verify EnsureTopology fallback also merges smooth curved strips without shattering untagged fillets.
+	se := baseRes.Bodies[0].StructuralEdges(20)[0]
+	untagged := FilletCutter(se, 3)
+	untagged.FaceIDs = nil
+	untagged.Faces = nil
+	untagged.EnsureTopology("fallback")
+	curvedCount := 0
+	for _, sf := range untagged.Faces {
+		if !sf.Planar {
+			curvedCount++
+		}
+	}
+	if curvedCount != 1 {
+		t.Fatalf("EnsureTopology fallback on untagged FilletCutter produced %d curved faces, want 1", curvedCount)
+	}
+}
