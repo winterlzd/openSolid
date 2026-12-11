@@ -91,6 +91,9 @@ func DetectInterference(asm *AssemblyDoc, res *AssemblyBuildResult, opts Interfe
 					if inter != nil && len(inter.Tris) > 0 {
 						v := inter.Volume()
 						if v > 0 {
+							if isSpuriousCylinderChordOverlap(mA, mB, inter) {
+								continue
+							}
 							overlapVol += v
 							overlapMesh.Append(inter)
 						}
@@ -162,6 +165,141 @@ func boundsOverlapPad(minA, maxA, minB, maxB Vec3, pad float64) bool {
 	return maxA.X+pad >= minB.X && maxB.X+pad >= minA.X &&
 		maxA.Y+pad >= minB.Y && maxB.Y+pad >= minA.Y &&
 		maxA.Z+pad >= minB.Z && maxB.Z+pad >= minA.Z
+}
+
+type cylFaceInfo struct {
+	origin  Vec3
+	axis    Vec3
+	radius  float64
+	outer   bool // true for shaft (outward normal), false for bore/hole (inward normal)
+	sagitta float64
+}
+
+func extractCylinderFaceInfos(m *Mesh) []cylFaceInfo {
+	if m == nil || len(m.Faces) == 0 || len(m.FaceIDs) != len(m.Tris) {
+		return nil
+	}
+	var out []cylFaceInfo
+	for fid, sf := range m.Faces {
+		if sf.Kind != SurfaceCylinder || sf.Radius <= 1e-6 {
+			continue
+		}
+		axis := sf.Normal.Unit()
+		if axis.Len() < 0.5 {
+			continue
+		}
+		minMidR := sf.Radius
+		var senseSum float64
+		count := 0
+		for ti, t := range m.Tris {
+			if m.FaceIDs[ti] != fid {
+				continue
+			}
+			a, b, c := m.Verts[t[0]], m.Verts[t[1]], m.Verts[t[2]]
+			fn := b.Sub(a).Cross(c.Sub(a))
+			cent := a.Add(b).Add(c).Scale(1.0 / 3.0)
+			rel := cent.Sub(sf.Origin)
+			radVec := rel.Sub(axis.Scale(rel.Dot(axis)))
+			senseSum += fn.Dot(radVec)
+			count++
+			// Check edge midpoints to capture exact polygon-chord minimum radius R*cos(pi/N).
+			mids := [3]Vec3{a.Add(b).Scale(0.5), b.Add(c).Scale(0.5), c.Add(a).Scale(0.5)}
+			for _, mp := range mids {
+				mr := mp.Sub(sf.Origin)
+				rPerp := mr.Sub(axis.Scale(mr.Dot(axis))).Len()
+				if rPerp < minMidR {
+					minMidR = rPerp
+				}
+			}
+		}
+		if count == 0 {
+			continue
+		}
+		sag := sf.Radius - minMidR
+		if sag < 0 {
+			sag = 0
+		}
+		out = append(out, cylFaceInfo{
+			origin:  sf.Origin,
+			axis:    axis,
+			radius:  sf.Radius,
+			outer:   senseSum >= 0,
+			sagitta: sag,
+		})
+	}
+	return out
+}
+
+// isSpuriousCylinderChordOverlap returns true when the boolean overlap mesh between mA and mB
+// is purely a thin polygon-chord discretization sliver along matched coaxial equal-radius
+// shaft-in-bore cylindrical faces (e.g. a rotated Ø20 shaft inside a Ø20 bore).
+func isSpuriousCylinderChordOverlap(mA, mB, inter *Mesh) bool {
+	if inter == nil || len(inter.Verts) == 0 {
+		return false
+	}
+	cylsA := extractCylinderFaceInfos(mA)
+	cylsB := extractCylinderFaceInfos(mB)
+	if len(cylsA) == 0 || len(cylsB) == 0 {
+		return false
+	}
+
+	type matchedCyl struct {
+		origin Vec3
+		axis   Vec3
+		radius float64
+		tol    float64
+	}
+	var matched []matchedCyl
+	for _, ca := range cylsA {
+		for _, cb := range cylsB {
+			// Require opposing radial senses (shaft vs bore), parallel axes, coaxial centers, equal radii.
+			if ca.outer == cb.outer {
+				continue
+			}
+			if math.Abs(ca.axis.Dot(cb.axis)) < 1.0-1e-4 {
+				continue
+			}
+			if math.Abs(ca.radius-cb.radius) > 1e-3 {
+				continue
+			}
+			d := cb.origin.Sub(ca.origin)
+			axisDist := d.Sub(ca.axis.Scale(d.Dot(ca.axis))).Len()
+			if axisDist > 1e-3 {
+				continue
+			}
+			sag := math.Max(ca.sagitta, cb.sagitta)
+			// Guard against coarse fallback if sagitta was tiny; cap at reasonable 32-gon sagitta.
+			if sag < 1e-4 {
+				sag = ca.radius * (1.0 - math.Cos(math.Pi/32.0))
+			}
+			matched = append(matched, matchedCyl{
+				origin: ca.origin,
+				axis:   ca.axis,
+				radius: 0.5 * (ca.radius + cb.radius),
+				tol:    sag*1.35 + 1e-3,
+			})
+		}
+	}
+	if len(matched) == 0 {
+		return false
+	}
+
+	// Every vertex of the overlap mesh must lie within the thin chordal shell of a matched coaxial cylinder pair.
+	for _, v := range inter.Verts {
+		inShell := false
+		for _, mc := range matched {
+			rel := v.Sub(mc.origin)
+			r := rel.Sub(mc.axis.Scale(rel.Dot(mc.axis))).Len()
+			if math.Abs(r-mc.radius) <= mc.tol {
+				inShell = true
+				break
+			}
+		}
+		if !inShell {
+			return false
+		}
+	}
+	return true
 }
 
 // checkMeshesTouching checks whether any triangles between meshesA and meshesB lie

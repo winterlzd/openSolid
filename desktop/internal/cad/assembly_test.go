@@ -583,3 +583,71 @@ func TestPatternsExplodeInterferenceMassSectionAndExports(t *testing.T) {
 		t.Fatalf("assembly JSON round-trip mismatch: %+v", asm2)
 	}
 }
+
+func TestDetectInterferenceCoaxialShaftInCollarRotated30Deg(t *testing.T) {
+	collar := NewPresetPart("collar") // Ø36 outer, Ø20 (R=10) inner bore, length 15
+	shaft := NewPresetPart("shaft")   // Ø20 (R=10), length 60
+
+	// 1. Coaxial Ø20 shaft rotated 30° inside Ø20 collar bore -> no spurious faceted interference!
+	asm := NewAssemblyDoc("轴套旋转测试")
+	cCollar := &AssemblyComponent{
+		ID: "c1", Name: "轴套<1>", PartName: "轴套", InstanceNum: 1,
+		EmbeddedPart: collar, Pose: IdentityPose(), Fixed: true,
+	}
+	cShaft := &AssemblyComponent{
+		ID: "c2", Name: "销轴<1>", PartName: "销轴", InstanceNum: 1,
+		EmbeddedPart: shaft,
+		Pose: Pose{
+			Pos: V3(0, 0, -10),
+			Rot: QuatFromAxisAngle(V3(0, 0, 1), 30.0*math.Pi/180.0),
+		},
+		Fixed: true,
+	}
+	asm.Components = []*AssemblyComponent{cCollar, cShaft}
+	res := asm.Rebuild(nil)
+
+	interOff := DetectInterference(asm, res, InterferenceOptions{IncludeCoincidence: false})
+	if interOff.HasInterference {
+		t.Fatalf("coaxial rotated Ø20 shaft in Ø20 collar should NOT report spurious faceted interference, got: %+v", interOff)
+	}
+
+	// With IncludeCoincidence=true, the shared cylindrical contact should still be detected as coincident.
+	interOn := DetectInterference(asm, res, InterferenceOptions{IncludeCoincidence: true})
+	if !interOn.HasInterference || len(interOn.Pairs) != 1 || interOn.Pairs[0].Severity != "coincident" {
+		t.Fatalf("expected coincident contact when IncludeCoincidence=true, got: %+v", interOn)
+	}
+
+	// 2. Genuine interference: offset shaft off-axis by 2 mm -> MUST report real interference!
+	cShaft.Pose.Pos = V3(2.0, 0, -10)
+	resOffset := asm.Rebuild(nil)
+	interOffset := DetectInterference(asm, resOffset, InterferenceOptions{IncludeCoincidence: false})
+	if !interOffset.HasInterference || interOffset.TotalVolume <= 10.0 {
+		t.Fatalf("offset shaft inside collar must report real interference, got: %+v", interOffset)
+	}
+
+	// 3. Genuine interference: oversized Ø22 (R=11) shaft coaxial inside Ø20 (R=10) collar -> MUST report real interference!
+	bigShaft := NewDocument()
+	bigShaft.Title = "粗销轴"
+	sk := &Sketch{
+		ID:      bigShaft.NewID("sk"),
+		Name:    "草图1",
+		Support: "Front",
+		Plane:   PlaneXY(),
+		Entities: []*Entity{
+			{ID: "e1", Kind: EntityCircle, Pts: []Vec2{V2(0, 0)}, Radius: 11},
+		},
+		Constraints: []*Constraint{},
+	}
+	bigShaft.Sketches = append(bigShaft.Sketches, sk)
+	bigShaft.Features = append(bigShaft.Features, &Feature{
+		ID: bigShaft.NewID("f"), Name: "凸台-拉伸1", Kind: FeatExtrude, SketchID: sk.ID, Op: "boss", Depth: 60,
+	})
+	cShaft.EmbeddedPart = bigShaft
+	cShaft.Pose.Pos = V3(0, 0, -10)
+	resBig := asm.Rebuild(nil)
+	interBig := DetectInterference(asm, resBig, InterferenceOptions{IncludeCoincidence: false})
+	// Expected overlap ring volume: pi*(11^2 - 10^2)*15 = pi*21*15 ≈ 989.6 mm^3.
+	if !interBig.HasInterference || interBig.TotalVolume < 500.0 {
+		t.Fatalf("oversized Ø22 shaft in Ø20 collar must report real interference (~990 mm³), got: %+v", interBig)
+	}
+}
