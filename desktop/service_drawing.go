@@ -1,0 +1,1472 @@
+package main
+
+import (
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+)
+
+// DrawingSheetSummary summarizes one sheet tab inside a Drawing document.
+type DrawingSheetSummary struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	PaperSize   string `json:"paperSize"`
+	Orientation string `json:"orientation"`
+	Active      bool   `json:"active"`
+}
+
+// DrawingViewSummary pairs a persistent DrawingView with its evaluated 2D HLR projection.
+type DrawingViewSummary struct {
+	View      cad.DrawingView         `json:"view"`
+	Projected cad.ProjectedViewResult `json:"projected"`
+}
+
+// DrawingSheetView is the full 2D sheet payload sent to the frontend DrawingCanvas & tree.
+type DrawingSheetView struct {
+	Sheets           []DrawingSheetSummary   `json:"sheets"`
+	ActiveSheetID    string                  `json:"activeSheetId"`
+	Name             string                  `json:"name"`
+	PaperSize        string                  `json:"paperSize"`
+	Orientation      string                  `json:"orientation"`
+	Width            float64                 `json:"width"`
+	Height           float64                 `json:"height"`
+	Scale            float64                 `json:"scale"`
+	Standard         string                  `json:"standard"`
+	ProjectionMethod string                  `json:"projectionMethod"`
+	TitleBlock       cad.TitleBlock          `json:"titleBlock"`
+	Views            []DrawingViewSummary    `json:"views"`
+	BOMTables        []cad.BOMTable          `json:"bomTables"`
+	Balloons         []cad.DrawingBalloon    `json:"balloons"`
+	Dimensions       []cad.DrawingDimension  `json:"dimensions"`
+	Notes            []cad.DrawingNote       `json:"notes"`
+	Centermarks      []cad.DrawingCentermark `json:"centermarks"`
+}
+
+// DrawingSheetInput updates sheet format, projection method, scale, or title block metadata.
+type DrawingSheetInput struct {
+	SheetID          string          `json:"sheetId,omitempty"`
+	Name             string          `json:"name,omitempty"`
+	PaperSize        string          `json:"paperSize,omitempty"`
+	Orientation      string          `json:"orientation,omitempty"`
+	Scale            float64         `json:"scale,omitempty"`
+	Standard         string          `json:"standard,omitempty"`
+	ProjectionMethod string          `json:"projectionMethod,omitempty"`
+	TitleBlock       *cad.TitleBlock `json:"titleBlock,omitempty"`
+}
+
+// DrawingViewInput creates or edits a drawing view on the active sheet.
+type DrawingViewInput struct {
+	Name          string                `json:"name,omitempty"`
+	Kind          string                `json:"kind,omitempty"`       // "standard"|"model"|"projected"|"section"|"detail"|"iso"
+	SourceKind    string                `json:"sourceKind,omitempty"` // "part"|"assembly"
+	SourceDocID   string                `json:"sourceDocId,omitempty"`
+	SourcePath    string                `json:"sourcePath,omitempty"`
+	Orientation   string                `json:"orientation,omitempty"`
+	CustomDir     cad.Vec3              `json:"customDir,omitempty"`
+	CustomUp      cad.Vec3              `json:"customUp,omitempty"`
+	Scale         float64               `json:"scale,omitempty"`
+	DisplayStyle  string                `json:"displayStyle,omitempty"`
+	Exploded      bool                  `json:"exploded,omitempty"`
+	ExplodeViewID string                `json:"explodeViewId,omitempty"`
+	Pos           cad.Vec2              `json:"pos"`
+	ParentViewID  string                `json:"parentViewId,omitempty"`
+	ProjectedDir  string                `json:"projectedDir,omitempty"`
+	SectionLine   *cad.SectionLineSpec  `json:"sectionLine,omitempty"`
+	DetailCircle  *cad.DetailCircleSpec `json:"detailCircle,omitempty"`
+	ShowLabel     *bool                 `json:"showLabel,omitempty"`
+}
+
+func (s *Solid) requireDrawingTab() (*docTab, *cad.DrawingSheet, error) {
+	t := s.ws.activeTab()
+	if t == nil || t.kind != DocKindDrawing || t.drwDoc == nil {
+		return nil, nil, fmt.Errorf("当前活动文档不是工程图")
+	}
+	sh := t.drwDoc.Sheet(t.activeSheetID)
+	if sh == nil {
+		sh = t.drwDoc.ActiveSheet()
+		if sh != nil {
+			t.activeSheetID = sh.ID
+		}
+	}
+	if sh == nil {
+		return nil, nil, fmt.Errorf("工程图中没有可用图纸")
+	}
+	return t, sh, nil
+}
+
+// AddDrawingSheet appends a new sheet to the active drawing and switches to it.
+func (s *Solid) AddDrawingSheet(name, paperSize, orientation string, scale float64) (Snapshot, error) {
+	s.mu.Lock()
+	t, _, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	if strings.TrimSpace(paperSize) == "" {
+		paperSize = "A3"
+	}
+	if strings.TrimSpace(orientation) == "" {
+		orientation = "landscape"
+	}
+	if scale <= 0 {
+		scale = 1.0
+	}
+	if strings.TrimSpace(name) == "" {
+		name = fmt.Sprintf("图纸%d", len(t.drwDoc.Sheets)+1)
+	}
+	t.pushUndo("添加图纸 " + name)
+	sh := &cad.DrawingSheet{
+		ID:               t.drwDoc.NewID("sh"),
+		Name:             strings.TrimSpace(name),
+		PaperSize:        strings.ToUpper(strings.TrimSpace(paperSize)),
+		Orientation:      strings.TrimSpace(orientation),
+		Scale:            scale,
+		Standard:         "GB",
+		ProjectionMethod: "firstAngle",
+		TitleBlock: cad.TitleBlock{
+			Title:            t.drwDoc.Title,
+			DrawingNo:        fmt.Sprintf("OS-%03d", len(t.drwDoc.Sheets)+1),
+			Scale:            cad.FormatScaleLabel(scale),
+			DrawnBy:          "openSolid",
+			Date:             time.Now().UTC().Format("2006-01-02"),
+			Revision:         "A",
+			Standard:         "GB",
+			ProjectionMethod: "firstAngle",
+		},
+		Views:       []*cad.DrawingView{},
+		BOMTables:   []*cad.BOMTable{},
+		Balloons:    []*cad.DrawingBalloon{},
+		Dimensions:  []*cad.DrawingDimension{},
+		Notes:       []*cad.DrawingNote{},
+		Centermarks: []*cad.DrawingCentermark{},
+	}
+	t.drwDoc.Sheets = append(t.drwDoc.Sheets, sh)
+	t.activeSheetID = sh.ID
+	t.drwDoc.ActiveSheetID = sh.ID
+	t.created = sh.ID
+	t.syncDirty()
+	s.rebuildTabLocked(t)
+	t.rev++
+	t.bodyRev++
+	t.last = "已添加 " + sh.Name
+	return s.unlockAndNotify(false), nil
+}
+
+// SwitchDrawingSheet activates sheetID inside the active drawing document.
+func (s *Solid) SwitchDrawingSheet(sheetID string) (Snapshot, error) {
+	s.mu.Lock()
+	t, _, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	sh := t.drwDoc.Sheet(sheetID)
+	if sh == nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("未找到图纸：%s", sheetID)
+	}
+	t.activeSheetID = sh.ID
+	t.drwDoc.ActiveSheetID = sh.ID
+	s.rebuildTabLocked(t)
+	t.rev++
+	t.bodyRev++
+	t.last = "已切换到 " + sh.Name
+	return s.unlockAndNotify(false), nil
+}
+
+// UpdateDrawingSheet updates paper size, orientation, scale, standard, projection method, or title block.
+func (s *Solid) UpdateDrawingSheet(in DrawingSheetInput) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	if in.SheetID != "" {
+		if target := t.drwDoc.Sheet(in.SheetID); target != nil {
+			sh = target
+		}
+	}
+	t.pushUndo("更新图纸属性")
+	if strings.TrimSpace(in.Name) != "" {
+		sh.Name = strings.TrimSpace(in.Name)
+	}
+	if strings.TrimSpace(in.PaperSize) != "" {
+		sh.PaperSize = strings.ToUpper(strings.TrimSpace(in.PaperSize))
+	}
+	if strings.TrimSpace(in.Orientation) != "" {
+		sh.Orientation = strings.TrimSpace(in.Orientation)
+	}
+	if in.Scale > 0 {
+		sh.Scale = in.Scale
+		sh.TitleBlock.Scale = cad.FormatScaleLabel(in.Scale)
+	}
+	if strings.TrimSpace(in.Standard) != "" {
+		sh.Standard = strings.TrimSpace(in.Standard)
+		sh.TitleBlock.Standard = sh.Standard
+	}
+	if strings.TrimSpace(in.ProjectionMethod) != "" {
+		sh.ProjectionMethod = strings.TrimSpace(in.ProjectionMethod)
+		sh.TitleBlock.ProjectionMethod = sh.ProjectionMethod
+	}
+	if in.TitleBlock != nil {
+		tb := *in.TitleBlock
+		if tb.Scale == "" {
+			tb.Scale = cad.FormatScaleLabel(sh.Scale)
+		}
+		if tb.Standard == "" {
+			tb.Standard = sh.Standard
+		}
+		if tb.ProjectionMethod == "" {
+			tb.ProjectionMethod = sh.ProjectionMethod
+		}
+		sh.TitleBlock = tb
+	}
+	t.syncDirty()
+	s.rebuildTabLocked(t)
+	t.rev++
+	t.bodyRev++
+	t.last = "已更新图纸设置 " + sh.Name
+	return s.unlockAndNotify(false), nil
+}
+
+// DeleteDrawingSheet removes sheetID from the active drawing (requires at least 1 sheet remaining).
+func (s *Solid) DeleteDrawingSheet(sheetID string) (Snapshot, error) {
+	s.mu.Lock()
+	t, _, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	if len(t.drwDoc.Sheets) <= 1 {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("至少需要保留一张图纸")
+	}
+	idx := -1
+	var name string
+	for i, sh := range t.drwDoc.Sheets {
+		if sh.ID == sheetID {
+			idx = i
+			name = sh.Name
+			break
+		}
+	}
+	if idx < 0 {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("未找到图纸：%s", sheetID)
+	}
+	t.pushUndo("删除图纸 " + name)
+	t.drwDoc.Sheets = append(t.drwDoc.Sheets[:idx], t.drwDoc.Sheets[idx+1:]...)
+	if t.activeSheetID == sheetID {
+		nextIdx := idx
+		if nextIdx >= len(t.drwDoc.Sheets) {
+			nextIdx = len(t.drwDoc.Sheets) - 1
+		}
+		t.activeSheetID = t.drwDoc.Sheets[nextIdx].ID
+		t.drwDoc.ActiveSheetID = t.activeSheetID
+	}
+	t.syncDirty()
+	s.rebuildTabLocked(t)
+	t.rev++
+	t.bodyRev++
+	t.last = "已删除 " + name
+	return s.unlockAndNotify(false), nil
+}
+
+// AddDrawingView adds a standard, model, projected, section, detail, or isometric view to the active sheet.
+func (s *Solid) AddDrawingView(in DrawingViewInput) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+
+	kind := strings.TrimSpace(in.Kind)
+	if kind == "" {
+		kind = "model"
+	}
+
+	var parent *cad.DrawingView
+	if in.ParentViewID != "" {
+		parent = sh.View(in.ParentViewID)
+		if parent == nil {
+			snap := s.snapshot(false)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("未找到父视图：%s", in.ParentViewID)
+		}
+	}
+
+	srcKind := strings.TrimSpace(in.SourceKind)
+	srcDocID := strings.TrimSpace(in.SourceDocID)
+	srcPath := strings.TrimSpace(in.SourcePath)
+	var embPart *cad.Document
+	var embAsm *cad.AssemblyDoc
+
+	// Derived views inherit source from parent if unspecified.
+	if parent != nil && srcDocID == "" && srcPath == "" {
+		srcKind = parent.SourceKind
+		srcDocID = parent.SourceDocID
+		srcPath = parent.SourcePath
+		embPart = clonePartDoc(parent.EmbeddedPart)
+		embAsm = cloneAssemblyDoc(parent.EmbeddedAssembly)
+	} else {
+		// Resolve live open tab for embedded portable fallback & inferred SourceKind.
+		var srcTab *docTab
+		if srcDocID != "" {
+			srcTab = s.ws.findTab(srcDocID)
+		} else if srcPath != "" {
+			srcTab = s.ws.findTabByPath(srcPath)
+		}
+		if srcTab != nil {
+			if srcKind == "" {
+				srcKind = string(srcTab.kind)
+			}
+			if srcPath == "" {
+				srcPath = srcTab.path
+			}
+			if srcTab.kind == DocKindPart {
+				embPart = clonePartDoc(srcTab.partDoc)
+			} else if srcTab.kind == DocKindAssembly {
+				embAsm = cloneAssemblyDoc(srcTab.asmDoc)
+			}
+		} else if srcPath != "" && srcKind == "" {
+			if data, rerr := os.ReadFile(srcPath); rerr == nil {
+				srcKind = string(detectDocKind(srcPath, data))
+			}
+		}
+		if srcKind == "" {
+			srcKind = "part"
+		}
+	}
+
+	orient := strings.TrimSpace(in.Orientation)
+	if kind == "projected" && parent != nil && in.ProjectedDir != "" {
+		orient = cad.ProjectedViewOrientation(parent.Orientation, in.ProjectedDir, sh.ProjectionMethod)
+	}
+	if orient == "" {
+		if kind == "iso" {
+			orient = "iso"
+		} else {
+			orient = "front"
+		}
+	}
+
+	style := strings.TrimSpace(in.DisplayStyle)
+	if style == "" {
+		if kind == "iso" || orient == "iso" {
+			style = "shadedEdges"
+		} else {
+			style = "hlr"
+		}
+	}
+
+	pos := in.Pos
+	if pos == (cad.Vec2{}) {
+		w, h := cad.PaperDimensions(sh.PaperSize, sh.Orientation)
+		pos = cad.V2(w*0.5, h*0.55)
+	}
+
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		switch kind {
+		case "section":
+			lbl := "A"
+			if in.SectionLine != nil && in.SectionLine.Label != "" {
+				lbl = in.SectionLine.Label
+			}
+			name = fmt.Sprintf("剖面视图 %s-%s", lbl, lbl)
+		case "detail":
+			lbl := "B"
+			if in.DetailCircle != nil && in.DetailCircle.Label != "" {
+				lbl = in.DetailCircle.Label
+			}
+			name = fmt.Sprintf("局部视图 %s", lbl)
+		case "iso":
+			name = "等轴测"
+		default:
+			name = fmt.Sprintf("工程视图%d", len(sh.Views)+1)
+		}
+	}
+
+	showLabel := true
+	if in.ShowLabel != nil {
+		showLabel = *in.ShowLabel
+	}
+
+	var secCopy *cad.SectionLineSpec
+	if in.SectionLine != nil {
+		cp := *in.SectionLine
+		if cp.Label == "" {
+			cp.Label = "A"
+		}
+		secCopy = &cp
+	}
+	var detCopy *cad.DetailCircleSpec
+	if in.DetailCircle != nil {
+		cp := *in.DetailCircle
+		if cp.Label == "" {
+			cp.Label = "B"
+		}
+		detCopy = &cp
+	}
+
+	t.pushUndo("添加" + name)
+	v := &cad.DrawingView{
+		ID:               t.drwDoc.NewID("dv"),
+		Name:             name,
+		Kind:             kind,
+		SourceKind:       srcKind,
+		SourceDocID:      srcDocID,
+		SourcePath:       srcPath,
+		EmbeddedPart:     embPart,
+		EmbeddedAssembly: embAsm,
+		Orientation:      orient,
+		CustomDir:        in.CustomDir,
+		CustomUp:         in.CustomUp,
+		Scale:            in.Scale,
+		DisplayStyle:     style,
+		Exploded:         in.Exploded,
+		ExplodeViewID:    in.ExplodeViewID,
+		Pos:              pos,
+		ParentViewID:     in.ParentViewID,
+		ProjectedDir:     in.ProjectedDir,
+		SectionLine:      secCopy,
+		DetailCircle:     detCopy,
+		ShowLabel:        showLabel,
+	}
+	sh.Views = append(sh.Views, v)
+	t.created = v.ID
+	t.syncDirty()
+	s.rebuildTabLocked(t)
+	t.rev++
+	t.bodyRev++
+	t.last = "已添加视图 " + v.Name
+	return s.unlockAndNotify(false), nil
+}
+
+// CreateStandard3Views adds Front + Top + Side (respecting firstAngle/thirdAngle) + optional Iso views
+// onto the active drawing sheet from sourceDocID (or the first open Assembly/Part if empty).
+func (s *Solid) CreateStandard3Views(sourceDocID string, includeIso bool) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	var src *docTab
+	if sourceDocID != "" {
+		src = s.ws.findTab(sourceDocID)
+	} else {
+		for _, tab := range s.ws.tabs {
+			if tab.kind == DocKindAssembly {
+				src = tab
+				break
+			}
+		}
+		if src == nil {
+			for _, tab := range s.ws.tabs {
+				if tab.kind == DocKindPart {
+					src = tab
+					break
+				}
+			}
+		}
+	}
+	if src == nil || (src.kind != DocKindPart && src.kind != DocKindAssembly) {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("未找到可投影的零件或装配体文档")
+	}
+
+	var embPart *cad.Document
+	var embAsm *cad.AssemblyDoc
+	if src.kind == DocKindPart {
+		embPart = clonePartDoc(src.partDoc)
+	} else {
+		embAsm = cloneAssemblyDoc(src.asmDoc)
+	}
+
+	t.pushUndo("创建标准三视图")
+	views := cad.CreateStandard3Views(
+		t.drwDoc, sh,
+		string(src.kind), src.id, src.path,
+		embPart, embAsm,
+		includeIso,
+	)
+	if len(views) > 0 {
+		t.created = views[0].ID
+	}
+	t.syncDirty()
+	s.rebuildTabLocked(t)
+	t.rev++
+	t.bodyRev++
+	t.last = fmt.Sprintf("已创建标准三视图（共 %d 个视图）", len(views))
+	return s.unlockAndNotify(false), nil
+}
+
+// UpdateDrawingView updates an existing drawing view's orientation, scale, display style, explode state, etc.
+func (s *Solid) UpdateDrawingView(viewID string, in DrawingViewInput) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	v := sh.View(viewID)
+	if v == nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("未找到工程视图：%s", viewID)
+	}
+	t.pushUndo("修改视图 " + v.Name)
+	if strings.TrimSpace(in.Name) != "" {
+		v.Name = strings.TrimSpace(in.Name)
+	}
+	if strings.TrimSpace(in.Orientation) != "" {
+		v.Orientation = strings.TrimSpace(in.Orientation)
+	}
+	if in.CustomDir.Len() > 0.5 {
+		v.CustomDir = in.CustomDir
+		v.CustomUp = in.CustomUp
+	}
+	if in.Scale >= 0 {
+		v.Scale = in.Scale
+	}
+	if strings.TrimSpace(in.DisplayStyle) != "" {
+		v.DisplayStyle = strings.TrimSpace(in.DisplayStyle)
+	}
+	v.Exploded = in.Exploded
+	if in.ExplodeViewID != "" {
+		v.ExplodeViewID = in.ExplodeViewID
+	}
+	if in.Pos != (cad.Vec2{}) {
+		v.Pos = in.Pos
+	}
+	if in.SectionLine != nil {
+		cp := *in.SectionLine
+		v.SectionLine = &cp
+	}
+	if in.DetailCircle != nil {
+		cp := *in.DetailCircle
+		v.DetailCircle = &cp
+	}
+	if in.ShowLabel != nil {
+		v.ShowLabel = *in.ShowLabel
+	}
+	t.syncDirty()
+	s.rebuildTabLocked(t)
+	t.rev++
+	t.bodyRev++
+	t.last = "已更新视图 " + v.Name
+	return s.unlockAndNotify(false), nil
+}
+
+// MoveDrawingView translates a drawing view to pos (sheet mm).
+func (s *Solid) MoveDrawingView(viewID string, pos cad.Vec2) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	v := sh.View(viewID)
+	if v == nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("未找到工程视图：%s", viewID)
+	}
+	t.pushUndo("移动视图 " + v.Name)
+	v.Pos = pos
+	t.syncDirty()
+	s.rebuildTabLocked(t)
+	t.rev++
+	t.bodyRev++
+	t.last = "已移动视图 " + v.Name
+	return s.unlockAndNotify(false), nil
+}
+
+// DeleteDrawingView removes viewID and dependent BOMs/balloons/dimensions/centermarks on that view.
+func (s *Solid) DeleteDrawingView(viewID string) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	idx := -1
+	var name string
+	for i, v := range sh.Views {
+		if v.ID == viewID {
+			idx = i
+			name = v.Name
+			break
+		}
+	}
+	if idx < 0 {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("未找到工程视图：%s", viewID)
+	}
+	t.pushUndo("删除视图 " + name)
+	sh.Views = append(sh.Views[:idx], sh.Views[idx+1:]...)
+
+	keptBOM := sh.BOMTables[:0]
+	for _, b := range sh.BOMTables {
+		if b.ViewID != viewID {
+			keptBOM = append(keptBOM, b)
+		}
+	}
+	sh.BOMTables = keptBOM
+
+	keptBal := sh.Balloons[:0]
+	for _, b := range sh.Balloons {
+		if b.ViewID != viewID {
+			keptBal = append(keptBal, b)
+		}
+	}
+	sh.Balloons = keptBal
+
+	keptDim := sh.Dimensions[:0]
+	for _, d := range sh.Dimensions {
+		if d.ViewID != viewID {
+			keptDim = append(keptDim, d)
+		}
+	}
+	sh.Dimensions = keptDim
+
+	keptCM := sh.Centermarks[:0]
+	for _, cm := range sh.Centermarks {
+		if cm.ViewID != viewID {
+			keptCM = append(keptCM, cm)
+		}
+	}
+	sh.Centermarks = keptCM
+
+	t.syncDirty()
+	s.rebuildTabLocked(t)
+	t.rev++
+	t.bodyRev++
+	t.last = "已删除视图 " + name
+	return s.unlockAndNotify(false), nil
+}
+
+// AddBOMTable adds an assembly Bill of Materials table linked to viewID (or the first assembly view).
+func (s *Solid) AddBOMTable(viewID string, pos cad.Vec2) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	var target *cad.DrawingView
+	if viewID != "" {
+		target = sh.View(viewID)
+	} else {
+		for _, v := range sh.Views {
+			if v.SourceKind == "assembly" {
+				target = v
+				break
+			}
+		}
+	}
+	if target == nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("请先添加装配体工程视图")
+	}
+	if target.SourceKind != "assembly" {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("材料明细表仅支持装配体视图")
+	}
+	if pos == (cad.Vec2{}) {
+		w, h := cad.PaperDimensions(sh.PaperSize, sh.Orientation)
+		pos = cad.V2(math.Max(30, w-160), h-16)
+	}
+	t.pushUndo("插入材料明细表")
+	bom := &cad.BOMTable{
+		ID:            t.drwDoc.NewID("bom"),
+		ViewID:        target.ID,
+		Pos:           pos,
+		ShowHeader:    true,
+		Columns:       []string{"itemNo", "partName", "description", "quantity", "material", "mass"},
+		DescOverrides: map[string]string{},
+		Rows:          []cad.BOMRow{},
+	}
+	sh.BOMTables = append(sh.BOMTables, bom)
+	t.created = bom.ID
+	t.syncDirty()
+	s.rebuildTabLocked(t)
+	t.rev++
+	t.last = "已插入材料明细表"
+	return s.unlockAndNotify(false), nil
+}
+
+// UpdateBOMCell updates the description override for partName in a BOM table.
+func (s *Solid) UpdateBOMCell(bomID string, partName string, description string) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	var bom *cad.BOMTable
+	for _, b := range sh.BOMTables {
+		if b.ID == bomID {
+			bom = b
+			break
+		}
+	}
+	if bom == nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("未找到材料明细表：%s", bomID)
+	}
+	t.pushUndo("编辑材料明细表")
+	if bom.DescOverrides == nil {
+		bom.DescOverrides = map[string]string{}
+	}
+	bom.DescOverrides[partName] = description
+	t.syncDirty()
+	s.rebuildTabLocked(t)
+	t.rev++
+	t.last = "已更新材料明细表说明"
+	return s.unlockAndNotify(false), nil
+}
+
+// MoveBOMTable moves a BOM table to pos (top-left corner in sheet mm).
+func (s *Solid) MoveBOMTable(bomID string, pos cad.Vec2) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	for _, b := range sh.BOMTables {
+		if b.ID == bomID {
+			t.pushUndo("移动材料明细表")
+			b.Pos = pos
+			t.syncDirty()
+			t.rev++
+			t.last = "已移动材料明细表"
+			return s.unlockAndNotify(false), nil
+		}
+	}
+	snap := s.snapshot(false)
+	s.mu.Unlock()
+	return snap, fmt.Errorf("未找到材料明细表：%s", bomID)
+}
+
+// DeleteBOMTable deletes a BOM table from the active sheet.
+func (s *Solid) DeleteBOMTable(bomID string) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	for i, b := range sh.BOMTables {
+		if b.ID == bomID {
+			t.pushUndo("删除材料明细表")
+			sh.BOMTables = append(sh.BOMTables[:i], sh.BOMTables[i+1:]...)
+			t.syncDirty()
+			t.rev++
+			t.last = "已删除材料明细表"
+			return s.unlockAndNotify(false), nil
+		}
+	}
+	snap := s.snapshot(false)
+	s.mu.Unlock()
+	return snap, fmt.Errorf("未找到材料明细表：%s", bomID)
+}
+
+// AutoBalloon generates non-overlapping item-number balloons around an assembly drawing view.
+func (s *Solid) AutoBalloon(viewID string) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	if viewID == "" {
+		for _, v := range sh.Views {
+			if v.SourceKind == "assembly" {
+				viewID = v.ID
+				break
+			}
+		}
+	}
+	if viewID == "" || sh.View(viewID) == nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("未找到目标装配体视图")
+	}
+	if t.drwBuild == nil {
+		s.rebuildTabLocked(t)
+	}
+	t.pushUndo("自动零件序号")
+	created := cad.GenerateAutoBalloons(t.drwDoc, sh, viewID, t.drwBuild, s.ws)
+	if len(created) > 0 {
+		t.created = created[0].ID
+	}
+	t.syncDirty()
+	s.rebuildTabLocked(t)
+	t.rev++
+	t.last = fmt.Sprintf("已自动生成 %d 个零件序号", len(created))
+	return s.unlockAndNotify(false), nil
+}
+
+// AddBalloon manually adds a single item-number balloon callout on the active sheet.
+func (s *Solid) AddBalloon(in cad.DrawingBalloon) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	t.pushUndo("添加零件序号")
+	b := in
+	b.ID = t.drwDoc.NewID("bal")
+	if b.ItemNo <= 0 {
+		b.ItemNo = len(sh.Balloons) + 1
+	}
+	if b.LeaderKind == "" {
+		b.LeaderKind = "arrow"
+	}
+	if b.Style == "" {
+		b.Style = "circle"
+	}
+	if b.Elbow == (cad.Vec2{}) {
+		b.Elbow = b.Anchor.Add(b.TextPos).Scale(0.5)
+	}
+	sh.Balloons = append(sh.Balloons, &b)
+	t.created = b.ID
+	t.syncDirty()
+	t.rev++
+	t.last = fmt.Sprintf("已添加零件序号 %d", b.ItemNo)
+	return s.unlockAndNotify(false), nil
+}
+
+// MoveBalloon updates a balloon's anchor, elbow, and text positions in sheet mm.
+func (s *Solid) MoveBalloon(balloonID string, anchor, elbow, textPos cad.Vec2) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	for _, b := range sh.Balloons {
+		if b.ID == balloonID {
+			t.pushUndo("移动零件序号")
+			b.Anchor = anchor
+			b.Elbow = elbow
+			b.TextPos = textPos
+			t.syncDirty()
+			t.rev++
+			t.last = "已移动零件序号"
+			return s.unlockAndNotify(false), nil
+		}
+	}
+	snap := s.snapshot(false)
+	s.mu.Unlock()
+	return snap, fmt.Errorf("未找到零件序号：%s", balloonID)
+}
+
+// DeleteBalloon removes a balloon from the active sheet.
+func (s *Solid) DeleteBalloon(balloonID string) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	for i, b := range sh.Balloons {
+		if b.ID == balloonID {
+			t.pushUndo("删除零件序号")
+			sh.Balloons = append(sh.Balloons[:i], sh.Balloons[i+1:]...)
+			t.syncDirty()
+			t.rev++
+			t.last = "已删除零件序号"
+			return s.unlockAndNotify(false), nil
+		}
+	}
+	snap := s.snapshot(false)
+	s.mu.Unlock()
+	return snap, fmt.Errorf("未找到零件序号：%s", balloonID)
+}
+
+// AddDrawingDimension adds a 2D engineering dimension on a drawing view (auto-computing true model value if <= 0).
+func (s *Solid) AddDrawingDimension(in cad.DrawingDimension) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	t.pushUndo("添加工程图尺寸")
+	d := in
+	d.ID = t.drwDoc.NewID("ddim")
+	if d.Kind == "" {
+		d.Kind = "linear"
+	}
+	scale := sh.Scale
+	if scale <= 0 {
+		scale = 1.0
+	}
+	if v := sh.View(d.ViewID); v != nil && v.Scale > 0 {
+		scale = v.Scale
+	}
+	if d.Value <= 0 {
+		switch d.Kind {
+		case "horizontal":
+			d.Value = math.Abs(d.P2.X-d.P1.X) / scale
+		case "vertical":
+			d.Value = math.Abs(d.P2.Y-d.P1.Y) / scale
+		case "radius":
+			d.Value = d.Radius / scale
+		case "diameter":
+			d.Value = (2.0 * d.Radius) / scale
+		default:
+			d.Value = d.P2.Dist(d.P1) / scale
+		}
+	}
+	if d.Prefix == "" {
+		switch d.Kind {
+		case "radius":
+			d.Prefix = "R"
+		case "diameter":
+			d.Prefix = "Ø"
+		}
+	}
+	if d.TextPos == (cad.Vec2{}) {
+		if d.Kind == "radius" || d.Kind == "diameter" {
+			d.TextPos = d.Center.Add(cad.V2(d.Radius+8, d.Radius+8))
+		} else {
+			d.TextPos = d.P1.Add(d.P2).Scale(0.5).Add(cad.V2(0, 8))
+		}
+	}
+	sh.Dimensions = append(sh.Dimensions, &d)
+	t.created = d.ID
+	t.syncDirty()
+	t.rev++
+	t.last = fmt.Sprintf("已添加尺寸 %s%.2f", d.Prefix, d.Value)
+	return s.unlockAndNotify(false), nil
+}
+
+// DeleteDrawingDimension removes a 2D dimension from the active sheet.
+func (s *Solid) DeleteDrawingDimension(dimID string) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	for i, d := range sh.Dimensions {
+		if d.ID == dimID {
+			t.pushUndo("删除工程图尺寸")
+			sh.Dimensions = append(sh.Dimensions[:i], sh.Dimensions[i+1:]...)
+			t.syncDirty()
+			t.rev++
+			t.last = "已删除工程图尺寸"
+			return s.unlockAndNotify(false), nil
+		}
+	}
+	snap := s.snapshot(false)
+	s.mu.Unlock()
+	return snap, fmt.Errorf("未找到工程图尺寸：%s", dimID)
+}
+
+// AddDrawingNote adds a text annotation (optionally with a leader) to the active sheet.
+func (s *Solid) AddDrawingNote(in cad.DrawingNote) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	if strings.TrimSpace(in.Text) == "" {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("注释内容不能为空")
+	}
+	t.pushUndo("添加注释")
+	n := in
+	n.ID = t.drwDoc.NewID("note")
+	if n.FontSize <= 0 {
+		n.FontSize = 3.5
+	}
+	sh.Notes = append(sh.Notes, &n)
+	t.created = n.ID
+	t.syncDirty()
+	t.rev++
+	t.last = "已添加注释"
+	return s.unlockAndNotify(false), nil
+}
+
+// UpdateDrawingNote edits a note's text and/or position on the active sheet.
+func (s *Solid) UpdateDrawingNote(noteID string, text string, pos cad.Vec2) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	for _, n := range sh.Notes {
+		if n.ID == noteID {
+			t.pushUndo("修改注释")
+			if strings.TrimSpace(text) != "" {
+				n.Text = text
+			}
+			if pos != (cad.Vec2{}) {
+				n.Pos = pos
+			}
+			t.syncDirty()
+			t.rev++
+			t.last = "已更新注释"
+			return s.unlockAndNotify(false), nil
+		}
+	}
+	snap := s.snapshot(false)
+	s.mu.Unlock()
+	return snap, fmt.Errorf("未找到注释：%s", noteID)
+}
+
+// DeleteDrawingNote deletes a text note from the active sheet.
+func (s *Solid) DeleteDrawingNote(noteID string) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	for i, n := range sh.Notes {
+		if n.ID == noteID {
+			t.pushUndo("删除注释")
+			sh.Notes = append(sh.Notes[:i], sh.Notes[i+1:]...)
+			t.syncDirty()
+			t.rev++
+			t.last = "已删除注释"
+			return s.unlockAndNotify(false), nil
+		}
+	}
+	snap := s.snapshot(false)
+	s.mu.Unlock()
+	return snap, fmt.Errorf("未找到注释：%s", noteID)
+}
+
+// AddCentermark adds a cross-hair centermark on a projected circle in viewID.
+func (s *Solid) AddCentermark(viewID string, center cad.Vec2, radius float64) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	if radius <= 0 {
+		radius = 5.0
+	}
+	t.pushUndo("添加中心符号线")
+	cm := &cad.DrawingCentermark{
+		ID:       t.drwDoc.NewID("cm"),
+		ViewID:   viewID,
+		Center:   center,
+		Radius:   radius,
+		Extended: true,
+	}
+	sh.Centermarks = append(sh.Centermarks, cm)
+	t.created = cm.ID
+	t.syncDirty()
+	t.rev++
+	t.last = "已添加中心符号线"
+	return s.unlockAndNotify(false), nil
+}
+
+// AutoCentermarks generates centermarks for all projected circles on viewID (or all views on the active sheet).
+func (s *Solid) AutoCentermarks(viewID string) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	if t.drwBuild == nil {
+		s.rebuildTabLocked(t)
+	}
+	var targetViews []*cad.DrawingView
+	if viewID != "" {
+		v := sh.View(viewID)
+		if v == nil {
+			snap := s.snapshot(false)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("未找到工程视图：%s", viewID)
+		}
+		targetViews = append(targetViews, v)
+	} else {
+		targetViews = sh.Views
+	}
+
+	t.pushUndo("自动添加中心符号线")
+	added := 0
+	for _, v := range targetViews {
+		pv := t.drwBuild.Views[v.ID]
+		if pv == nil {
+			continue
+		}
+		for _, circ := range pv.Circles {
+			dup := false
+			for _, existing := range sh.Centermarks {
+				if existing.ViewID == v.ID && existing.Center.Dist(circ.Center) < 0.2 {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			cm := &cad.DrawingCentermark{
+				ID:       t.drwDoc.NewID("cm"),
+				ViewID:   v.ID,
+				Center:   circ.Center,
+				Radius:   circ.Radius,
+				Extended: true,
+			}
+			sh.Centermarks = append(sh.Centermarks, cm)
+			added++
+		}
+	}
+	if added == 0 && len(t.undo) > 0 {
+		t.undo = t.undo[:len(t.undo)-1]
+	}
+	t.syncDirty()
+	t.rev++
+	t.last = fmt.Sprintf("已自动添加 %d 个中心符号线", added)
+	return s.unlockAndNotify(false), nil
+}
+
+// DeleteCentermark deletes a centermark from the active sheet.
+func (s *Solid) DeleteCentermark(cmID string) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	for i, cm := range sh.Centermarks {
+		if cm.ID == cmID {
+			t.pushUndo("删除中心符号线")
+			sh.Centermarks = append(sh.Centermarks[:i], sh.Centermarks[i+1:]...)
+			t.syncDirty()
+			t.rev++
+			t.last = "已删除中心符号线"
+			return s.unlockAndNotify(false), nil
+		}
+	}
+	snap := s.snapshot(false)
+	s.mu.Unlock()
+	return snap, fmt.Errorf("未找到中心符号线：%s", cmID)
+}
+
+// ExportDrawingFile prompts for a destination file in GUI mode and exports the active sheet as SVG or DXF.
+func (s *Solid) ExportDrawingFile(format string) (string, error) {
+	if !s.gui {
+		return "", fmt.Errorf("无头模式请使用 ExportDrawingPath")
+	}
+	s.mu.Lock()
+	t, _, err := s.requireDrawingTab()
+	if err != nil {
+		s.mu.Unlock()
+		return "", err
+	}
+	title := strings.TrimSuffix(t.title(), ".osdrw")
+	s.mu.Unlock()
+
+	ext := strings.ToLower(strings.TrimPrefix(format, "."))
+	if ext != "dxf" {
+		ext = "svg"
+	}
+	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+		Parent:      mygo.FocusedWindow(),
+		Title:       "导出工程图 " + strings.ToUpper(ext),
+		DefaultPath: title + "." + ext,
+		Filters:     []mygo.FileFilter{{Name: strings.ToUpper(ext) + " 文件", Extensions: []string{ext}}},
+	})
+	if err != nil || path == "" {
+		return "", err
+	}
+	if err := s.ExportDrawingPath(ext, path); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// ExportDrawingPath exports the active drawing sheet to path in "svg" or "dxf" format.
+func (s *Solid) ExportDrawingPath(format, path string) error {
+	ext := strings.ToLower(strings.TrimPrefix(format, "."))
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	if t.drwBuild == nil {
+		s.rebuildTabLocked(t)
+	}
+	drwDoc := t.drwDoc
+	sheetID := sh.ID
+	build := t.drwBuild
+	s.mu.Unlock()
+
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	switch ext {
+	case "", "svg":
+		if err := cad.WriteDrawingSVG(f, drwDoc, sheetID, build); err != nil {
+			return err
+		}
+	case "dxf":
+		if err := cad.WriteDrawingDXF(f, drwDoc, sheetID, build); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("工程图不支持导出 %s 格式（支持 SVG/DXF）", strings.ToUpper(ext))
+	}
+
+	s.mu.Lock()
+	t.last = "已导出 " + filepath.Base(path)
+	t.rev++
+	s.unlockAndNotify(true)
+	return nil
+}
+
+// --- Drawing snapshot builder ---
+
+func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
+	if t.drwBuild == nil {
+		s.rebuildTabLocked(t)
+	}
+	var undoLabel, redoLabel string
+	if len(t.undo) > 0 {
+		undoLabel = t.undo[len(t.undo)-1].label
+	}
+	if len(t.redo) > 0 {
+		redoLabel = t.redo[len(t.redo)-1].label
+	}
+	hidden := make([]string, 0, len(t.hiddenIDs))
+	for k, v := range t.hiddenIDs {
+		if v {
+			hidden = append(hidden, k)
+		}
+	}
+
+	sh := t.drwDoc.Sheet(t.activeSheetID)
+	if sh == nil {
+		sh = t.drwDoc.ActiveSheet()
+		if sh != nil {
+			t.activeSheetID = sh.ID
+		}
+	}
+
+	sheetSummaries := make([]DrawingSheetSummary, 0, len(t.drwDoc.Sheets))
+	for _, item := range t.drwDoc.Sheets {
+		sheetSummaries = append(sheetSummaries, DrawingSheetSummary{
+			ID:          item.ID,
+			Name:        item.Name,
+			PaperSize:   item.PaperSize,
+			Orientation: item.Orientation,
+			Active:      sh != nil && item.ID == sh.ID,
+		})
+	}
+
+	var drwView *DrawingSheetView
+	var warnings []string
+	if t.drwBuild != nil {
+		warnings = nonNilStrings(t.drwBuild.Warnings)
+	} else {
+		warnings = []string{}
+	}
+
+	if sh != nil {
+		w, h := cad.PaperDimensions(sh.PaperSize, sh.Orientation)
+		views := make([]DrawingViewSummary, 0, len(sh.Views))
+		for _, v := range sh.Views {
+			if v == nil {
+				continue
+			}
+			// Strip large embedded docs from Snapshot payload (they remain on disk / in Go doc).
+			vWire := *v
+			vWire.EmbeddedPart = nil
+			vWire.EmbeddedAssembly = nil
+
+			var proj cad.ProjectedViewResult
+			if t.drwBuild != nil && t.drwBuild.Views[v.ID] != nil {
+				proj = *t.drwBuild.Views[v.ID]
+			} else {
+				proj = cad.ProjectedViewResult{ViewID: v.ID}
+			}
+			if proj.VisibleLines == nil {
+				proj.VisibleLines = []cad.Line2D{}
+			}
+			if proj.HiddenLines == nil {
+				proj.HiddenLines = []cad.Line2D{}
+			}
+			if proj.HatchLines == nil {
+				proj.HatchLines = []cad.Line2D{}
+			}
+			if proj.ShadedTris == nil {
+				proj.ShadedTris = []cad.ProjectedTri{}
+			}
+			if proj.Circles == nil {
+				proj.Circles = []cad.ProjectedCircle{}
+			}
+			if proj.SnapPoints == nil {
+				proj.SnapPoints = []cad.Vec2{}
+			}
+			views = append(views, DrawingViewSummary{
+				View:      vWire,
+				Projected: proj,
+			})
+		}
+
+		boms := make([]cad.BOMTable, 0, len(sh.BOMTables))
+		for _, b := range sh.BOMTables {
+			if b != nil {
+				cp := *b
+				if cp.Columns == nil {
+					cp.Columns = []string{}
+				}
+				if cp.Rows == nil {
+					cp.Rows = []cad.BOMRow{}
+				} else {
+					cp.Rows = make([]cad.BOMRow, len(b.Rows))
+					for i, r := range b.Rows {
+						rcp := r
+						if rcp.ComponentIDs == nil {
+							rcp.ComponentIDs = []string{}
+						}
+						cp.Rows[i] = rcp
+					}
+				}
+				boms = append(boms, cp)
+			}
+		}
+
+		balloons := make([]cad.DrawingBalloon, 0, len(sh.Balloons))
+		for _, b := range sh.Balloons {
+			if b != nil {
+				balloons = append(balloons, *b)
+			}
+		}
+
+		dims := make([]cad.DrawingDimension, 0, len(sh.Dimensions))
+		for _, d := range sh.Dimensions {
+			if d != nil {
+				dims = append(dims, *d)
+			}
+		}
+
+		notes := make([]cad.DrawingNote, 0, len(sh.Notes))
+		for _, n := range sh.Notes {
+			if n != nil {
+				notes = append(notes, *n)
+			}
+		}
+
+		cms := make([]cad.DrawingCentermark, 0, len(sh.Centermarks))
+		for _, cm := range sh.Centermarks {
+			if cm != nil {
+				cms = append(cms, *cm)
+			}
+		}
+
+		drwView = &DrawingSheetView{
+			Sheets:           sheetSummaries,
+			ActiveSheetID:    sh.ID,
+			Name:             sh.Name,
+			PaperSize:        sh.PaperSize,
+			Orientation:      sh.Orientation,
+			Width:            w,
+			Height:           h,
+			Scale:            sh.Scale,
+			Standard:         sh.Standard,
+			ProjectionMethod: sh.ProjectionMethod,
+			TitleBlock:       sh.TitleBlock,
+			Views:            views,
+			BOMTables:        boms,
+			Balloons:         balloons,
+			Dimensions:       dims,
+			Notes:            notes,
+			Centermarks:      cms,
+		}
+	}
+
+	return Snapshot{
+		DocID:         t.id,
+		DocType:       string(DocKindDrawing),
+		Tabs:          s.ws.summaries(),
+		Revision:      t.rev,
+		BodyRev:       t.bodyRev,
+		SketchRev:     t.sketchRev,
+		BodiesOmitted: false,
+		Title:         t.title(),
+		Path:          t.path,
+		Units:         t.units(),
+		Dirty:         t.dirty,
+		CanUndo:       len(t.undo) > 0,
+		CanRedo:       len(t.redo) > 0,
+		Mode:          "drawing",
+		Sketches:      []SketchView{},
+		Features:      []cad.FeatureSummary{},
+		Bodies:        []BodyView{},
+		RefPlanes:     []RefPlaneView{},
+		RefAxes:       []RefAxisView{},
+		HiddenIDs:     hidden,
+		RollbackIndex: -1,
+		Volume:        0,
+		Warnings:      warnings,
+		Message:       t.last,
+		Created:       t.created,
+		UndoLabel:     undoLabel,
+		RedoLabel:     redoLabel,
+		Platform:      platformName(),
+		Drawing:       drwView,
+	}
+}

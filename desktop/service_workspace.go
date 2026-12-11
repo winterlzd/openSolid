@@ -1,0 +1,1075 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+)
+
+// DocKind classifies an open workspace document tab.
+type DocKind string
+
+const (
+	DocKindPart     DocKind = "part"
+	DocKindAssembly DocKind = "assembly"
+	DocKindDrawing  DocKind = "drawing"
+)
+
+// DocTabSummary describes one open document tab for the UI tab bar and pickers.
+type DocTabSummary struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"` // "part" | "assembly" | "drawing"
+	Title    string `json:"title"`
+	Path     string `json:"path,omitempty"`
+	Dirty    bool   `json:"dirty"`
+	Active   bool   `json:"active"`
+	Modified bool   `json:"modified,omitempty"`
+}
+
+type asmDragSession struct {
+	compID     string
+	beforeJSON string
+	moved      bool
+}
+
+type docTab struct {
+	id        string
+	kind      DocKind
+	path      string
+	savedJSON string
+	dirty     bool
+	modified  bool
+	rev       int
+	bodyRev   int
+	sketchRev int
+	undo      []undoFrame
+	redo      []undoFrame
+	hiddenIDs map[string]bool
+	last      string
+	created   string
+
+	// Part state (kind == DocKindPart)
+	partDoc       *cad.Document
+	partBuild     *cad.BuildResult
+	editID        string
+	sketchSession *sketchSession
+	dragSession   *dragSession
+	solve         cad.SolveResult
+
+	// Assembly state (kind == DocKindAssembly)
+	asmDoc           *cad.AssemblyDoc
+	asmBuild         *cad.AssemblyBuildResult
+	asmDrag          *asmDragSession
+	explodeFactor    float64
+	lastInterference *cad.InterferenceResult
+
+	// Drawing state (kind == DocKindDrawing)
+	drwDoc        *cad.DrawingDoc
+	drwBuild      *cad.DrawingBuildResult
+	activeSheetID string
+}
+
+type cachedDiskPart struct {
+	modTime time.Time
+	size    int64
+	doc     *cad.Document
+	build   *cad.BuildResult
+}
+
+type cachedDiskAsm struct {
+	modTime time.Time
+	size    int64
+	doc     *cad.AssemblyDoc
+	build   *cad.AssemblyBuildResult
+}
+
+// WorkspaceManager owns all open document tabs and implements cad.PartResolver
+// for live cross-document associativity (Part -> Assembly -> Drawing).
+// All methods are called while Solid.mu is held.
+type WorkspaceManager struct {
+	tabs          []*docTab
+	activeID      string
+	nextDocNum    int
+	partSeq       int
+	asmSeq        int
+	drwSeq        int
+	diskPartCache map[string]*cachedDiskPart
+	diskAsmCache  map[string]*cachedDiskAsm
+}
+
+func newWorkspaceManager() *WorkspaceManager {
+	wm := &WorkspaceManager{
+		tabs:          []*docTab{},
+		diskPartCache: make(map[string]*cachedDiskPart),
+		diskAsmCache:  make(map[string]*cachedDiskAsm),
+	}
+	t := wm.createPartTab(cad.NewDocument(), "")
+	wm.tabs = append(wm.tabs, t)
+	wm.activeID = t.id
+	return wm
+}
+
+func (wm *WorkspaceManager) nextTabID() string {
+	wm.nextDocNum++
+	return fmt.Sprintf("doc%d", wm.nextDocNum)
+}
+
+func (wm *WorkspaceManager) createPartTab(doc *cad.Document, path string) *docTab {
+	if doc == nil {
+		doc = cad.NewDocument()
+	}
+	wm.partSeq++
+	if strings.TrimSpace(doc.Title) == "" || (path == "" && doc.Title == "零件1" && wm.partSeq > 1) {
+		doc.Title = fmt.Sprintf("零件%d", wm.partSeq)
+	}
+	raw, _ := doc.Marshal()
+	t := &docTab{
+		id:        wm.nextTabID(),
+		kind:      DocKindPart,
+		path:      path,
+		savedJSON: string(raw),
+		rev:       1,
+		bodyRev:   1,
+		sketchRev: 1,
+		hiddenIDs: map[string]bool{},
+		partDoc:   doc,
+	}
+	t.partBuild = doc.Rebuild()
+	return t
+}
+
+func (wm *WorkspaceManager) createAssemblyTab(doc *cad.AssemblyDoc, path string) *docTab {
+	wm.asmSeq++
+	if doc == nil {
+		doc = cad.NewAssemblyDoc(fmt.Sprintf("装配体%d", wm.asmSeq))
+	} else if strings.TrimSpace(doc.Title) == "" {
+		doc.Title = fmt.Sprintf("装配体%d", wm.asmSeq)
+	}
+	raw, _ := doc.Marshal()
+	t := &docTab{
+		id:        wm.nextTabID(),
+		kind:      DocKindAssembly,
+		path:      path,
+		savedJSON: string(raw),
+		rev:       1,
+		bodyRev:   1,
+		sketchRev: 1,
+		hiddenIDs: map[string]bool{},
+		asmDoc:    doc,
+	}
+	t.asmBuild = doc.Rebuild(wm)
+	return t
+}
+
+func (wm *WorkspaceManager) createDrawingTab(doc *cad.DrawingDoc, path string) *docTab {
+	wm.drwSeq++
+	if doc == nil {
+		doc = cad.NewDrawingDoc(fmt.Sprintf("工程图%d", wm.drwSeq), "A3", "landscape")
+	} else if strings.TrimSpace(doc.Title) == "" {
+		doc.Title = fmt.Sprintf("工程图%d", wm.drwSeq)
+	}
+	if doc.ActiveSheetID == "" && len(doc.Sheets) > 0 {
+		doc.ActiveSheetID = doc.Sheets[0].ID
+	}
+	raw, _ := doc.Marshal()
+	t := &docTab{
+		id:            wm.nextTabID(),
+		kind:          DocKindDrawing,
+		path:          path,
+		savedJSON:     string(raw),
+		rev:           1,
+		bodyRev:       1,
+		sketchRev:     1,
+		hiddenIDs:     map[string]bool{},
+		drwDoc:        doc,
+		activeSheetID: doc.ActiveSheetID,
+	}
+	t.drwBuild = doc.Rebuild(t.activeSheetID, wm)
+	return t
+}
+
+func (wm *WorkspaceManager) activeTab() *docTab {
+	for _, t := range wm.tabs {
+		if t.id == wm.activeID {
+			return t
+		}
+	}
+	if len(wm.tabs) > 0 {
+		wm.activeID = wm.tabs[0].id
+		return wm.tabs[0]
+	}
+	t := wm.createPartTab(cad.NewDocument(), "")
+	wm.tabs = append(wm.tabs, t)
+	wm.activeID = t.id
+	return t
+}
+
+func (wm *WorkspaceManager) findTab(id string) *docTab {
+	for _, t := range wm.tabs {
+		if t.id == id {
+			return t
+		}
+	}
+	return nil
+}
+
+func (wm *WorkspaceManager) findTabByPath(path string) *docTab {
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	clean := filepath.Clean(path)
+	for _, t := range wm.tabs {
+		if t.path != "" && filepath.Clean(t.path) == clean {
+			return t
+		}
+	}
+	return nil
+}
+
+func (wm *WorkspaceManager) summaries() []DocTabSummary {
+	out := make([]DocTabSummary, 0, len(wm.tabs))
+	for _, t := range wm.tabs {
+		out = append(out, DocTabSummary{
+			ID:       t.id,
+			Kind:     string(t.kind),
+			Title:    t.title(),
+			Path:     t.path,
+			Dirty:    t.dirty,
+			Active:   t.id == wm.activeID,
+			Modified: t.modified,
+		})
+	}
+	return out
+}
+
+func (t *docTab) title() string {
+	switch t.kind {
+	case DocKindPart:
+		if t.partDoc != nil && strings.TrimSpace(t.partDoc.Title) != "" {
+			return t.partDoc.Title
+		}
+		return "零件1"
+	case DocKindAssembly:
+		if t.asmDoc != nil && strings.TrimSpace(t.asmDoc.Title) != "" {
+			return t.asmDoc.Title
+		}
+		return "装配体1"
+	case DocKindDrawing:
+		if t.drwDoc != nil && strings.TrimSpace(t.drwDoc.Title) != "" {
+			return t.drwDoc.Title
+		}
+		return "工程图1"
+	}
+	return "未命名"
+}
+
+func (t *docTab) units() string {
+	switch t.kind {
+	case DocKindPart:
+		if t.partDoc != nil && t.partDoc.Units != "" {
+			return t.partDoc.Units
+		}
+	case DocKindAssembly:
+		if t.asmDoc != nil && t.asmDoc.Units != "" {
+			return t.asmDoc.Units
+		}
+	case DocKindDrawing:
+		if t.drwDoc != nil && t.drwDoc.Units != "" {
+			return t.drwDoc.Units
+		}
+	}
+	return "mm"
+}
+
+func (t *docTab) setTitle(name string) {
+	switch t.kind {
+	case DocKindPart:
+		if t.partDoc != nil {
+			t.partDoc.Title = name
+		}
+	case DocKindAssembly:
+		if t.asmDoc != nil {
+			t.asmDoc.Title = name
+		}
+	case DocKindDrawing:
+		if t.drwDoc != nil {
+			t.drwDoc.Title = name
+		}
+	}
+}
+
+func (t *docTab) marshalDoc() ([]byte, error) {
+	switch t.kind {
+	case DocKindPart:
+		if t.partDoc == nil {
+			return nil, fmt.Errorf("零件为空")
+		}
+		return t.partDoc.Marshal()
+	case DocKindAssembly:
+		if t.asmDoc == nil {
+			return nil, fmt.Errorf("装配体为空")
+		}
+		return t.asmDoc.Marshal()
+	case DocKindDrawing:
+		if t.drwDoc == nil {
+			return nil, fmt.Errorf("工程图为空")
+		}
+		return t.drwDoc.Marshal()
+	default:
+		return nil, fmt.Errorf("未知文档类型")
+	}
+}
+
+func (t *docTab) loadDocJSON(jsonText string) {
+	switch t.kind {
+	case DocKindPart:
+		d, err := cad.UnmarshalDocument([]byte(jsonText))
+		if err != nil {
+			return
+		}
+		t.partDoc = d
+		if t.editID != "" && t.partDoc.Sketch(t.editID) == nil {
+			t.editID = ""
+		}
+	case DocKindAssembly:
+		a, err := cad.UnmarshalAssembly([]byte(jsonText))
+		if err != nil {
+			return
+		}
+		t.asmDoc = a
+	case DocKindDrawing:
+		d, err := cad.UnmarshalDrawing([]byte(jsonText))
+		if err != nil {
+			return
+		}
+		t.drwDoc = d
+		if t.drwDoc.Sheet(t.activeSheetID) == nil && len(t.drwDoc.Sheets) > 0 {
+			t.activeSheetID = t.drwDoc.ActiveSheetID
+			if t.activeSheetID == "" {
+				t.activeSheetID = t.drwDoc.Sheets[0].ID
+			}
+		}
+	}
+}
+
+func (t *docTab) syncDirty() {
+	cur, err := t.marshalDoc()
+	if err != nil {
+		t.dirty = true
+		return
+	}
+	t.dirty = string(cur) != t.savedJSON
+}
+
+func (t *docTab) captureFrame(label string) undoFrame {
+	cur, _ := t.marshalDoc()
+	hiddenCopy := make(map[string]bool, len(t.hiddenIDs))
+	for k, v := range t.hiddenIDs {
+		hiddenCopy[k] = v
+	}
+	return undoFrame{
+		docJSON:       string(cur),
+		label:         label,
+		editID:        t.editID,
+		hiddenIDs:     hiddenCopy,
+		activeSheetID: t.activeSheetID,
+	}
+}
+
+func (t *docTab) pushUndo(label string) {
+	if cur, err := t.marshalDoc(); err == nil {
+		t.pushUndoRaw(string(cur), label)
+	}
+}
+
+func (t *docTab) pushUndoRaw(docJSON, label string) {
+	frame := t.captureFrame(label)
+	frame.docJSON = docJSON
+	t.undo = append(t.undo, frame)
+	if len(t.undo) > 100 {
+		t.undo = t.undo[len(t.undo)-100:]
+	}
+	t.redo = nil
+}
+
+func (t *docTab) isBlankUntouchedPart() bool {
+	if t.kind != DocKindPart || t.partDoc == nil {
+		return false
+	}
+	return t.path == "" && !t.dirty && len(t.undo) == 0 &&
+		len(t.partDoc.Sketches) == 0 && len(t.partDoc.Features) == 0 &&
+		len(t.partDoc.RefPlanes) == 0 && len(t.partDoc.RefAxes) == 0
+}
+
+// ResolvePart implements cad.PartResolver (open tab by ID -> open tab by path -> disk cache).
+func (wm *WorkspaceManager) ResolvePart(docID, path string) (*cad.Document, *cad.BuildResult, error) {
+	if docID != "" {
+		if t := wm.findTab(docID); t != nil && t.kind == DocKindPart && t.partDoc != nil {
+			if t.partBuild == nil {
+				t.partBuild = t.partDoc.Rebuild()
+			}
+			return t.partDoc, t.partBuild, nil
+		}
+	}
+	if path != "" {
+		clean := filepath.Clean(path)
+		if t := wm.findTabByPath(clean); t != nil && t.kind == DocKindPart && t.partDoc != nil {
+			if t.partBuild == nil {
+				t.partBuild = t.partDoc.Rebuild()
+			}
+			return t.partDoc, t.partBuild, nil
+		}
+		if st, err := os.Stat(clean); err == nil && !st.IsDir() {
+			if c, ok := wm.diskPartCache[clean]; ok && c.modTime.Equal(st.ModTime()) && c.size == st.Size() {
+				return c.doc, c.build, nil
+			}
+			data, err := os.ReadFile(clean)
+			if err != nil {
+				return nil, nil, err
+			}
+			doc, err := cad.UnmarshalDocument(data)
+			if err != nil {
+				return nil, nil, err
+			}
+			if strings.TrimSpace(doc.Title) == "" {
+				doc.Title = titleFromPath(clean)
+			}
+			build := doc.Rebuild()
+			wm.diskPartCache[clean] = &cachedDiskPart{
+				modTime: st.ModTime(),
+				size:    st.Size(),
+				doc:     doc,
+				build:   build,
+			}
+			return doc, build, nil
+		}
+	}
+	return nil, nil, fmt.Errorf("未找到引用的零件")
+}
+
+// ResolveAssembly implements cad.PartResolver (open tab by ID -> open tab by path -> disk cache).
+func (wm *WorkspaceManager) ResolveAssembly(docID, path string) (*cad.AssemblyDoc, *cad.AssemblyBuildResult, error) {
+	if docID != "" {
+		if t := wm.findTab(docID); t != nil && t.kind == DocKindAssembly && t.asmDoc != nil {
+			if t.asmBuild == nil {
+				t.asmBuild = t.asmDoc.Rebuild(wm)
+			}
+			return t.asmDoc, t.asmBuild, nil
+		}
+	}
+	if path != "" {
+		clean := filepath.Clean(path)
+		if t := wm.findTabByPath(clean); t != nil && t.kind == DocKindAssembly && t.asmDoc != nil {
+			if t.asmBuild == nil {
+				t.asmBuild = t.asmDoc.Rebuild(wm)
+			}
+			return t.asmDoc, t.asmBuild, nil
+		}
+		if st, err := os.Stat(clean); err == nil && !st.IsDir() {
+			if c, ok := wm.diskAsmCache[clean]; ok && c.modTime.Equal(st.ModTime()) && c.size == st.Size() {
+				return c.doc, c.build, nil
+			}
+			data, err := os.ReadFile(clean)
+			if err != nil {
+				return nil, nil, err
+			}
+			asm, err := cad.UnmarshalAssembly(data)
+			if err != nil {
+				return nil, nil, err
+			}
+			if strings.TrimSpace(asm.Title) == "" {
+				asm.Title = titleFromPath(clean)
+			}
+			build := asm.Rebuild(wm)
+			wm.diskAsmCache[clean] = &cachedDiskAsm{
+				modTime: st.ModTime(),
+				size:    st.Size(),
+				doc:     asm,
+				build:   build,
+			}
+			return asm, build, nil
+		}
+	}
+	return nil, nil, fmt.Errorf("未找到引用的装配体")
+}
+
+// clonePartDoc makes an independent deep copy of a Part document via JSON round-trip.
+func clonePartDoc(d *cad.Document) *cad.Document {
+	if d == nil {
+		return nil
+	}
+	raw, err := d.Marshal()
+	if err != nil {
+		return nil
+	}
+	cp, err := cad.UnmarshalDocument(raw)
+	if err != nil {
+		return nil
+	}
+	return cp
+}
+
+// cloneAssemblyDoc makes an independent deep copy of an Assembly document via JSON round-trip.
+func cloneAssemblyDoc(a *cad.AssemblyDoc) *cad.AssemblyDoc {
+	if a == nil {
+		return nil
+	}
+	raw, err := a.Marshal()
+	if err != nil {
+		return nil
+	}
+	cp, err := cad.UnmarshalAssembly(raw)
+	if err != nil {
+		return nil
+	}
+	return cp
+}
+
+func sameFilePath(a, b string) bool {
+	if strings.TrimSpace(a) == "" || strings.TrimSpace(b) == "" {
+		return false
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
+// propagatePartUpdateLocked refreshes all open Assembly and Drawing tabs that reference
+// the updated Part tab (by docID or saved path). Must be called with s.mu held.
+func (s *Solid) propagatePartUpdateLocked(partTabID, partPath string) {
+	partTab := s.ws.findTab(partTabID)
+	var updatedAsmTabs []*docTab
+
+	for _, t := range s.ws.tabs {
+		if t.kind != DocKindAssembly || t.asmDoc == nil {
+			continue
+		}
+		matched := false
+		for _, c := range t.asmDoc.Components {
+			if (partTabID != "" && c.SourceDocID == partTabID) || sameFilePath(c.SourcePath, partPath) {
+				matched = true
+				if partTab != nil && partTab.partDoc != nil {
+					c.EmbeddedPart = clonePartDoc(partTab.partDoc)
+				}
+			}
+		}
+		if matched {
+			t.asmBuild = t.asmDoc.Rebuild(s.ws)
+			t.lastInterference = nil
+			t.bodyRev++
+			t.rev++
+			if t.id != s.ws.activeID {
+				t.modified = true
+			}
+			updatedAsmTabs = append(updatedAsmTabs, t)
+		}
+	}
+
+	// Propagate directly to Drawings referencing this Part OR any updated Assembly.
+	for _, t := range s.ws.tabs {
+		if t.kind != DocKindDrawing || t.drwDoc == nil {
+			continue
+		}
+		matched := false
+		for _, sh := range t.drwDoc.Sheets {
+			for _, v := range sh.Views {
+				if v.SourceKind == "part" || v.SourceKind == "" {
+					if (partTabID != "" && v.SourceDocID == partTabID) || sameFilePath(v.SourcePath, partPath) {
+						matched = true
+						if partTab != nil && partTab.partDoc != nil {
+							v.EmbeddedPart = clonePartDoc(partTab.partDoc)
+						}
+					}
+				}
+				if v.SourceKind == "assembly" {
+					for _, at := range updatedAsmTabs {
+						if (at.id != "" && v.SourceDocID == at.id) || sameFilePath(v.SourcePath, at.path) {
+							matched = true
+							if at.asmDoc != nil {
+								v.EmbeddedAssembly = cloneAssemblyDoc(at.asmDoc)
+							}
+						}
+					}
+				}
+			}
+		}
+		if matched {
+			t.drwBuild = t.drwDoc.Rebuild(t.activeSheetID, s.ws)
+			t.bodyRev++
+			t.rev++
+			if t.id != s.ws.activeID {
+				t.modified = true
+			}
+		}
+	}
+}
+
+// propagateAssemblyUpdateLocked refreshes all open Drawing tabs referencing the updated Assembly.
+// Must be called with s.mu held.
+func (s *Solid) propagateAssemblyUpdateLocked(asmTabID, asmPath string) {
+	asmTab := s.ws.findTab(asmTabID)
+	for _, t := range s.ws.tabs {
+		if t.kind != DocKindDrawing || t.drwDoc == nil {
+			continue
+		}
+		matched := false
+		for _, sh := range t.drwDoc.Sheets {
+			for _, v := range sh.Views {
+				if v.SourceKind == "assembly" {
+					if (asmTabID != "" && v.SourceDocID == asmTabID) || sameFilePath(v.SourcePath, asmPath) {
+						matched = true
+						if asmTab != nil && asmTab.asmDoc != nil {
+							v.EmbeddedAssembly = cloneAssemblyDoc(asmTab.asmDoc)
+						}
+					}
+				}
+			}
+		}
+		if matched {
+			t.drwBuild = t.drwDoc.Rebuild(t.activeSheetID, s.ws)
+			t.bodyRev++
+			t.rev++
+			if t.id != s.ws.activeID {
+				t.modified = true
+			}
+		}
+	}
+}
+
+func (s *Solid) rebuildTabLocked(t *docTab) {
+	switch t.kind {
+	case DocKindPart:
+		if t.partDoc == nil {
+			return
+		}
+		t.partBuild = t.partDoc.Rebuild()
+		if t.partBuild.Error != "" && t.last == "" {
+			t.last = t.partBuild.Error
+		}
+		s.propagatePartUpdateLocked(t.id, t.path)
+	case DocKindAssembly:
+		if t.asmDoc == nil {
+			return
+		}
+		t.asmBuild = t.asmDoc.Rebuild(s.ws)
+		s.propagateAssemblyUpdateLocked(t.id, t.path)
+	case DocKindDrawing:
+		if t.drwDoc == nil {
+			return
+		}
+		if t.activeSheetID == "" && len(t.drwDoc.Sheets) > 0 {
+			t.activeSheetID = t.drwDoc.Sheets[0].ID
+		}
+		t.drwDoc.ActiveSheetID = t.activeSheetID
+		t.drwBuild = t.drwDoc.Rebuild(t.activeSheetID, s.ws)
+	}
+}
+
+func (s *Solid) applyFrameLocked(t *docTab, f undoFrame) {
+	t.loadDocJSON(f.docJSON)
+	t.hiddenIDs = make(map[string]bool, len(f.hiddenIDs))
+	for k, v := range f.hiddenIDs {
+		t.hiddenIDs[k] = v
+	}
+	switch t.kind {
+	case DocKindPart:
+		if f.editID != "" && t.partDoc != nil && t.partDoc.Sketch(f.editID) != nil {
+			t.editID = f.editID
+			t.solve = cad.Solve(t.partDoc.Sketch(f.editID), cad.SolveOptions{})
+		} else {
+			t.editID = ""
+		}
+		t.sketchSession = nil
+		t.dragSession = nil
+	case DocKindAssembly:
+		t.asmDrag = nil
+		t.lastInterference = nil
+	case DocKindDrawing:
+		if f.activeSheetID != "" && t.drwDoc != nil && t.drwDoc.Sheet(f.activeSheetID) != nil {
+			t.activeSheetID = f.activeSheetID
+			t.drwDoc.ActiveSheetID = f.activeSheetID
+		}
+	}
+	t.syncDirty()
+	s.rebuildTabLocked(t)
+}
+
+func detectDocKind(path string, data []byte) DocKind {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".osa":
+		return DocKindAssembly
+	case ".osdrw":
+		return DocKindDrawing
+	case ".osd":
+		return DocKindPart
+	}
+	var probe struct {
+		DocKind    string          `json:"docKind"`
+		Components json.RawMessage `json:"components"`
+		Sheets     json.RawMessage `json:"sheets"`
+	}
+	if err := json.Unmarshal(data, &probe); err == nil {
+		switch strings.ToLower(strings.TrimSpace(probe.DocKind)) {
+		case "assembly":
+			return DocKindAssembly
+		case "drawing":
+			return DocKindDrawing
+		case "part":
+			return DocKindPart
+		}
+		if len(probe.Sheets) > 0 && string(probe.Sheets) != "null" {
+			return DocKindDrawing
+		}
+		if len(probe.Components) > 0 && string(probe.Components) != "null" {
+			return DocKindAssembly
+		}
+	}
+	return DocKindPart
+}
+
+// --- Workspace RPC methods on *Solid ---
+
+// NewDoc opens a new tab of kind ("part", "assembly", or "drawing") and makes it active.
+func (s *Solid) NewDoc(kind string) (Snapshot, error) {
+	s.mu.Lock()
+	var t *docTab
+	switch DocKind(strings.ToLower(strings.TrimSpace(kind))) {
+	case "", DocKindPart:
+		t = s.ws.createPartTab(cad.NewDocument(), "")
+		t.last = "已新建零件"
+	case DocKindAssembly:
+		t = s.ws.createAssemblyTab(nil, "")
+		t.last = "已新建装配体"
+	case DocKindDrawing:
+		t = s.ws.createDrawingTab(nil, "")
+		t.last = "已新建工程图"
+	default:
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("不支持的文档类型：%s", kind)
+	}
+	s.ws.tabs = append(s.ws.tabs, t)
+	s.ws.activeID = t.id
+	return s.unlockAndNotify(false), nil
+}
+
+// SwitchTab activates another open tab by docID and returns its full Snapshot.
+func (s *Solid) SwitchTab(docID string) (Snapshot, error) {
+	s.mu.Lock()
+	t := s.ws.findTab(docID)
+	if t == nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("未找到文档标签：%s", docID)
+	}
+	s.ws.activeID = t.id
+	t.modified = false
+	if t.kind == DocKindAssembly && t.asmBuild == nil {
+		t.asmBuild = t.asmDoc.Rebuild(s.ws)
+	} else if t.kind == DocKindDrawing && t.drwBuild == nil {
+		t.drwBuild = t.drwDoc.Rebuild(t.activeSheetID, s.ws)
+	}
+	t.rev++
+	return s.unlockAndNotify(false), nil
+}
+
+// CloseTab closes the specified tab; if it was the last open tab, a fresh empty Part tab opens.
+func (s *Solid) CloseTab(docID string) (Snapshot, error) {
+	s.mu.Lock()
+	idx := -1
+	for i, t := range s.ws.tabs {
+		if t.id == docID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("未找到文档标签：%s", docID)
+	}
+	s.ws.tabs = append(s.ws.tabs[:idx], s.ws.tabs[idx+1:]...)
+	if len(s.ws.tabs) == 0 {
+		fresh := s.ws.createPartTab(cad.NewDocument(), "")
+		fresh.last = "已新建零件"
+		s.ws.tabs = append(s.ws.tabs, fresh)
+		s.ws.activeID = fresh.id
+	} else if s.ws.activeID == docID {
+		nextIdx := idx
+		if nextIdx >= len(s.ws.tabs) {
+			nextIdx = len(s.ws.tabs) - 1
+		}
+		s.ws.activeID = s.ws.tabs[nextIdx].id
+		s.ws.tabs[nextIdx].modified = false
+		s.ws.tabs[nextIdx].rev++
+	}
+	return s.unlockAndNotify(false), nil
+}
+
+// ConfirmCloseTab prompts the user in GUI mode if docID has unsaved changes.
+// Returns true in headless mode or when safe to close.
+func (s *Solid) ConfirmCloseTab(docID string) bool {
+	if !s.gui {
+		return true
+	}
+	s.mu.Lock()
+	t := s.ws.findTab(docID)
+	if t == nil {
+		s.mu.Unlock()
+		return true
+	}
+	dirty := t.dirty
+	title := t.title()
+	s.mu.Unlock()
+	if !dirty {
+		return true
+	}
+	res, err := mygo.Dialog.Message(mygo.MessageOptions{
+		Parent:             mygo.FocusedWindow(),
+		Type:               mygo.MessageWarning,
+		Title:              "保存更改",
+		Message:            fmt.Sprintf("是否保存对“%s”的更改？", title),
+		Detail:             "如果不保存，自上次保存以来的更改将会丢失。",
+		Buttons:            []string{"保存", "不保存", "取消"},
+		DefaultButton:      0,
+		CancelButton:       2,
+		DestructiveButtons: []int{1},
+	})
+	if err != nil {
+		return false
+	}
+	switch res.Button {
+	case 0:
+		s.mu.Lock()
+		prevActive := s.ws.activeID
+		s.ws.activeID = docID
+		s.mu.Unlock()
+		savedPath, saveErr := s.Save()
+		s.mu.Lock()
+		if s.ws.findTab(prevActive) != nil {
+			s.ws.activeID = prevActive
+		}
+		s.mu.Unlock()
+		return saveErr == nil && savedPath != ""
+	case 1:
+		return true
+	default:
+		return false
+	}
+}
+
+// ListOpenDocs returns summaries of all currently open document tabs.
+func (s *Solid) ListOpenDocs() []DocTabSummary {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ws.summaries()
+}
+
+// CreateAssemblyFromOpenParts creates a new Assembly tab and inserts the specified open Part tab(s)
+// (or the current active Part tab if partDocIDs is empty).
+func (s *Solid) CreateAssemblyFromOpenParts(partDocIDs []string) (Snapshot, error) {
+	s.mu.Lock()
+	var targets []*docTab
+	if len(partDocIDs) == 0 {
+		cur := s.ws.activeTab()
+		if cur.kind == DocKindPart {
+			targets = append(targets, cur)
+		} else {
+			for _, t := range s.ws.tabs {
+				if t.kind == DocKindPart {
+					targets = append(targets, t)
+				}
+			}
+		}
+	} else {
+		for _, id := range partDocIDs {
+			t := s.ws.findTab(id)
+			if t == nil || t.kind != DocKindPart {
+				snap := s.snapshot(false)
+				s.mu.Unlock()
+				return snap, fmt.Errorf("未找到指定的零件文档：%s", id)
+			}
+			targets = append(targets, t)
+		}
+	}
+
+	asmTab := s.ws.createAssemblyTab(nil, "")
+	s.ws.tabs = append(s.ws.tabs, asmTab)
+	s.ws.activeID = asmTab.id
+
+	offsetX := 0.0
+	for i, pt := range targets {
+		partName := pt.title()
+		instName, instNum := asmTab.asmDoc.NextInstanceName(partName)
+		pos := cad.Vec3{}
+		if i > 0 {
+			pos = cad.V3(offsetX, 0, 0)
+		}
+		comp := &cad.AssemblyComponent{
+			ID:           asmTab.asmDoc.NewID("c"),
+			Name:         instName,
+			PartName:     partName,
+			InstanceNum:  instNum,
+			SourceDocID:  pt.id,
+			SourcePath:   pt.path,
+			EmbeddedPart: clonePartDoc(pt.partDoc),
+			Pose:         cad.Pose{Pos: pos, Rot: cad.IdentityQuat()},
+			Fixed:        i == 0,
+			Color:        defaultCompColor(i),
+			Material:     "合金钢",
+			Density:      7850,
+		}
+		asmTab.asmDoc.Components = append(asmTab.asmDoc.Components, comp)
+		offsetX += 80.0
+	}
+	asmTab.asmBuild = asmTab.asmDoc.Rebuild(s.ws)
+	asmTab.syncDirty()
+	asmTab.rev++
+	asmTab.bodyRev++
+	asmTab.last = fmt.Sprintf("已从 %d 个零件创建装配体", len(targets))
+	return s.unlockAndNotify(false), nil
+}
+
+// CreateDrawingFromDoc creates a new Drawing tab linked to sourceDocID (or the active Part/Assembly if empty),
+// optionally auto-populating Standard 3 Views + Iso on the initial sheet.
+func (s *Solid) CreateDrawingFromDoc(sourceDocID string, paperSize string, standardViews bool) (Snapshot, error) {
+	s.mu.Lock()
+	var src *docTab
+	if sourceDocID != "" {
+		src = s.ws.findTab(sourceDocID)
+	} else {
+		cur := s.ws.activeTab()
+		if cur.kind == DocKindPart || cur.kind == DocKindAssembly {
+			src = cur
+		} else {
+			for _, t := range s.ws.tabs {
+				if t.kind == DocKindAssembly || t.kind == DocKindPart {
+					src = t
+					break
+				}
+			}
+		}
+	}
+	if src == nil || (src.kind != DocKindPart && src.kind != DocKindAssembly) {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("未找到可生成工程图的零件或装配体")
+	}
+	if strings.TrimSpace(paperSize) == "" {
+		paperSize = "A3"
+	}
+	drwTitle := src.title() + "-工程图"
+	drwDoc := cad.NewDrawingDoc(drwTitle, paperSize, "landscape")
+	drwTab := s.ws.createDrawingTab(drwDoc, "")
+	s.ws.tabs = append(s.ws.tabs, drwTab)
+	s.ws.activeID = drwTab.id
+
+	if standardViews {
+		sh := drwDoc.ActiveSheet()
+		var embPart *cad.Document
+		var embAsm *cad.AssemblyDoc
+		if src.kind == DocKindPart {
+			embPart = clonePartDoc(src.partDoc)
+		} else {
+			embAsm = cloneAssemblyDoc(src.asmDoc)
+		}
+		cad.CreateStandard3Views(
+			drwDoc, sh,
+			string(src.kind), src.id, src.path,
+			embPart, embAsm,
+			true,
+		)
+	}
+	drwTab.drwBuild = drwDoc.Rebuild(drwTab.activeSheetID, s.ws)
+	drwTab.syncDirty()
+	drwTab.rev++
+	drwTab.bodyRev++
+	drwTab.last = "已从 " + src.title() + " 创建工程图"
+	return s.unlockAndNotify(false), nil
+}
+
+// openDocumentAtPath loads a .osd, .osa, or .osdrw file into a tab and activates it.
+func (s *Solid) openDocumentAtPath(path string) (Snapshot, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	kind := detectDocKind(path, data)
+
+	var newTab *docTab
+	s.mu.Lock()
+	switch kind {
+	case DocKindAssembly:
+		asm, err := cad.UnmarshalAssembly(data)
+		if err != nil {
+			s.mu.Unlock()
+			return Snapshot{}, err
+		}
+		if strings.TrimSpace(asm.Title) == "" {
+			asm.Title = titleFromPath(path)
+		}
+		newTab = s.ws.createAssemblyTab(asm, path)
+	case DocKindDrawing:
+		drw, err := cad.UnmarshalDrawing(data)
+		if err != nil {
+			s.mu.Unlock()
+			return Snapshot{}, err
+		}
+		if strings.TrimSpace(drw.Title) == "" {
+			drw.Title = titleFromPath(path)
+		}
+		newTab = s.ws.createDrawingTab(drw, path)
+	default:
+		doc, err := cad.UnmarshalDocument(data)
+		if err != nil {
+			s.mu.Unlock()
+			return Snapshot{}, err
+		}
+		if strings.TrimSpace(doc.Title) == "" {
+			doc.Title = titleFromPath(path)
+		}
+		newTab = s.ws.createPartTab(doc, path)
+	}
+
+	newTab.last = "已打开 " + filepath.Base(path)
+
+	// If the exact path is already open in a tab, replace it in place.
+	if existing := s.ws.findTabByPath(path); existing != nil {
+		newTab.id = existing.id
+		for i, t := range s.ws.tabs {
+			if t.id == existing.id {
+				s.ws.tabs[i] = newTab
+				break
+			}
+		}
+		s.ws.activeID = newTab.id
+		return s.unlockAndNotify(false), nil
+	}
+
+	// Replace a clean untouched default Part tab so opening a file doesn't leave an empty tab behind.
+	cur := s.ws.activeTab()
+	if cur != nil && cur.isBlankUntouchedPart() {
+		for i, t := range s.ws.tabs {
+			if t.id == cur.id {
+				s.ws.tabs[i] = newTab
+				break
+			}
+		}
+	} else {
+		s.ws.tabs = append(s.ws.tabs, newTab)
+	}
+	s.ws.activeID = newTab.id
+	return s.unlockAndNotify(false), nil
+}
+
+func defaultCompColor(idx int) string {
+	palette := []string{
+		"#b7c3cf", "#d4b88c", "#98b8d0", "#a9c4a0",
+		"#c8a8b8", "#c9b59c", "#8faec4", "#b8c098",
+	}
+	return palette[idx%len(palette)]
+}
