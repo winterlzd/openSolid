@@ -65,7 +65,12 @@ export type SelectionKind =
   | "sketchEntity"
   | "sketchPoint"
   | "dimension"
-  | "relation";
+  | "relation"
+  | "component"
+  | "mate"
+  | "drawingView"
+  | "bom"
+  | "balloon";
 
 export type SelectionFilter = "all" | "face" | "edge" | "vertex" | "body" | "plane";
 
@@ -85,6 +90,13 @@ export interface SelectionItem {
   vertex?: Vec3;
   planeName?: string;
   featureId?: string;
+  componentId?: string;
+  componentName?: string;
+  localPoint?: Vec3;
+  localNormal?: Vec3;
+  localAxis?: Vec3;
+  radius?: number;
+  refKind?: "face" | "edge" | "axis" | "vertex" | "plane" | "origin";
 }
 
 export type ActiveSelectionSlot =
@@ -289,6 +301,13 @@ export interface ViewportPick {
   sketchId?: string;
   entityId?: string;
   pointIndex?: number;
+  componentId?: string;
+  componentName?: string;
+  localPoint?: Vec3;
+  localNormal?: Vec3;
+  localAxis?: Vec3;
+  radius?: number;
+  refKind?: "face" | "edge" | "axis" | "vertex" | "plane" | "origin";
 }
 
 export interface ViewportCallbacks {

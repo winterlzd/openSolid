@@ -6,7 +6,17 @@ import { entitiesOf, constraintsOf } from "./doc";
 
 export type { RefPlaneView, RefAxisView };
 
-export type Tab = "features" | "sketch" | "evaluate" | "dimxpert" | "surfaces" | "view";
+export type Tab =
+  | "features"
+  | "sketch"
+  | "evaluate"
+  | "dimxpert"
+  | "surfaces"
+  | "view"
+  | "assembly"
+  | "drawingLayout"
+  | "annotation"
+  | "sheetFormat";
 export type ManagerTab = "tree" | "props" | "config" | "dimxpert" | "display";
 export type TaskPaneTab = "library" | "explorer" | "views" | "appearances" | "properties" | "help";
 export type UnitSystem = "MMGS" | "CGS" | "MKS" | "IPS";
@@ -38,7 +48,7 @@ export interface SnapshotEx extends Snapshot {
 
 export interface BreadcrumbItem {
   id: string;
-  kind: "part" | "body" | "feature" | "sketch" | "plane" | "face" | "edge" | "vertex";
+  kind: "part" | "body" | "feature" | "sketch" | "plane" | "face" | "edge" | "vertex" | "assembly" | "component" | "mate" | "drawing" | "view";
   label: string;
   icon?: string;
 }
@@ -237,6 +247,22 @@ const ICON_SVG: Record<string, string> = {
   properties: `<rect x="5" y="4" width="14" height="16" rx="1.5" fill="#f7f9fc" stroke="#536578" stroke-width="1.3"/><path d="M8 9h8M8 13h8M8 17h5" stroke="#4c6075" stroke-width="1.4" stroke-linecap="round"/>`,
   help: `<circle cx="12" cy="12" r="8.5" fill="#edf4fb" stroke="#3c79b8" stroke-width="1.4"/><path d="M9.6 9.4a2.5 2.5 0 0 1 4.8.8c0 1.6-2.4 2-2.4 3.4M12 16.8v.2" fill="none" stroke="#1e5c9e" stroke-width="1.7" stroke-linecap="round"/>`,
   trash: `<path d="M5 7h14M9 7V5h6v2M7 7l1 13h8l1-13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>`,
+  assemblyDoc: `<polygon points="9,3 16,6.5 9,10 2,6.5" fill="#fae28c" stroke="#855b0c" stroke-width="1.15" stroke-linejoin="round"/><polygon points="2,6.5 9,10 9,17 2,13.5" fill="#d9a838" stroke="#855b0c" stroke-width="1.15" stroke-linejoin="round"/><polygon points="16,6.5 9,10 9,17 16,13.5" fill="#ecc352" stroke="#855b0c" stroke-width="1.15" stroke-linejoin="round"/><polygon points="15,10 22,13.5 15,17 8,13.5" fill="#82c2f7" stroke="#1e538c" stroke-width="1.15" stroke-linejoin="round"/><polygon points="8,13.5 15,17 15,22 8,18.5" fill="#2c7ad6" stroke="#1e538c" stroke-width="1.15" stroke-linejoin="round"/><polygon points="22,13.5 15,17 15,22 22,18.5" fill="#529ee8" stroke="#1e538c" stroke-width="1.15" stroke-linejoin="round"/>`,
+  drawingDoc: `<rect x="2.5" y="4" width="19" height="16" rx="1.2" fill="#fff" stroke="#47607a" stroke-width="1.3"/><rect x="5" y="7" width="5.5" height="4" fill="#dceafa" stroke="#2c6eb5" stroke-width="1"/><rect x="5" y="13" width="5.5" height="3.5" fill="none" stroke="#2c6eb5" stroke-width="1"/><rect x="13" y="7" width="5" height="4" fill="none" stroke="#2c6eb5" stroke-width="1"/><rect x="12.5" y="14.5" width="7" height="3.5" fill="#eef3f8" stroke="#536b84" stroke-width="0.9"/>`,
+  insertComp: `<polygon points="10,9 18,13 10,17 2,13" fill="#fae28c" stroke="#855b0c" stroke-width="1.2"/><polygon points="2,13 10,17 10,22 2,18" fill="#d9a838" stroke="#855b0c" stroke-width="1.2"/><polygon points="18,13 10,17 10,22 18,18" fill="#ecc352" stroke="#855b0c" stroke-width="1.2"/><path d="M17 3v7M13.5 6.5h7" stroke="#3aa5f5" stroke-width="2" stroke-linecap="round"/>`,
+  mate: `<path d="M9.5 14.5l-2 2a3.5 3.5 0 0 1-5-5l3-3a3.5 3.5 0 0 1 5 0" fill="none" stroke="#3c8ce0" stroke-width="2" stroke-linecap="round"/><path d="M14.5 9.5l2-2a3.5 3.5 0 0 1 5 5l-3 3a3.5 3.5 0 0 1-5 0" fill="none" stroke="#f0bf42" stroke-width="2" stroke-linecap="round"/><line x1="9" y1="15" x2="15" y2="9" stroke="#2f5e94" stroke-width="1.6" stroke-linecap="round"/>`,
+  mateLock: `<rect x="5" y="11" width="14" height="10" rx="2" fill="#f3c752" stroke="#855b0c" stroke-width="1.3"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="#4f6174" stroke-width="1.8"/>`,
+  moveComp: `<path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3" fill="none" stroke="#4ea8f5" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>`,
+  explode: `<polygon points="12,3 17,6 12,9 7,6" fill="#fae28c" stroke="#855b0c" stroke-width="1.1"/><polygon points="5,13 10,16 5,19 0.8,16" fill="#7fc1f7" stroke="#1e538c" stroke-width="1.1"/><polygon points="19,13 23.2,16 19,19 14,16" fill="#8fe0ad" stroke="#1b6e39" stroke-width="1.1"/><path d="M12 9v3M10 13l-2 1M14 13l2 1" stroke="#e55a47" stroke-width="1.4" stroke-dasharray="2 1.5"/>`,
+  interference: `<rect x="4" y="6" width="10" height="10" fill="#82c2f7" fill-opacity="0.55" stroke="#245d96" stroke-width="1.2"/><rect x="10" y="9" width="10" height="10" fill="#f3c752" fill-opacity="0.55" stroke="#855b0c" stroke-width="1.2"/><rect x="10" y="9" width="4" height="7" fill="#e55a47" stroke="#8c1f14" stroke-width="1.2"/>`,
+  drawingView: `<rect x="3" y="4" width="18" height="16" rx="1.5" fill="#f6f9fc" stroke="#4d6176" stroke-width="1.3"/><rect x="6" y="7" width="12" height="10" fill="#dceafa" stroke="#236bb5" stroke-width="1.2"/><line x1="6" y1="12" x2="18" y2="12" stroke="#236bb5" stroke-width="1" stroke-dasharray="2 1.5"/>`,
+  projectedView: `<rect x="3" y="10" width="8" height="8" fill="#dceafa" stroke="#236bb5" stroke-width="1.2"/><rect x="14" y="10" width="7" height="8" fill="#fae28c" stroke="#855b0c" stroke-width="1.2"/><path d="M11 14h3M12.5 12.5L14 14l-1.5 1.5" fill="none" stroke="#e55a47" stroke-width="1.4"/>`,
+  bomTable: `<rect x="3" y="4" width="18" height="16" rx="1" fill="#fff" stroke="#4c6075" stroke-width="1.3"/><rect x="3" y="4" width="18" height="4.5" fill="#d9e8f8" stroke="#4c6075" stroke-width="1"/><path d="M3 12h18M3 16h18M9 4v16M15 4v16" stroke="#7a8c9e" stroke-width="1"/>`,
+  balloon: `<circle cx="15" cy="8" r="5" fill="#fff" stroke="#236bb5" stroke-width="1.5"/><text x="15" y="10.5" text-anchor="middle" font-size="7.5" font-weight="700" fill="#236bb5">1</text><path d="M11.5 11.5L5 19" stroke="#236bb5" stroke-width="1.5"/><circle cx="5" cy="19" r="1.6" fill="#236bb5"/>`,
+  autoBalloon: `<circle cx="7" cy="7" r="3.6" fill="#fff" stroke="#236bb5" stroke-width="1.3"/><circle cx="17" cy="7" r="3.6" fill="#fff" stroke="#236bb5" stroke-width="1.3"/><circle cx="17" cy="17" r="3.6" fill="#fff" stroke="#269450" stroke-width="1.3"/><path d="M9.5 9.5L12 12M14.5 9.5L12 12M14.5 14.5L12 12" stroke="#536578" stroke-width="1.2"/>`,
+  note: `<rect x="4" y="4" width="16" height="16" rx="1.5" fill="#fff8dc" stroke="#8c6d1f" stroke-width="1.3"/><path d="M7 9h10M7 13h10M7 17h6" stroke="#5c4914" stroke-width="1.4" stroke-linecap="round"/>`,
+  centermark: `<circle cx="12" cy="12" r="6.5" fill="none" stroke="#536578" stroke-width="1.3"/><path d="M12 3v18M3 12h18" stroke="#2c7ad6" stroke-width="1.4" stroke-dasharray="3 1.5"/>`,
+  sheetFormat: `<rect x="2.5" y="4" width="19" height="16" rx="1" fill="#f7f9fc" stroke="#47607a" stroke-width="1.3"/><rect x="4.5" y="6" width="15" height="12" fill="none" stroke="#2c7ad6" stroke-width="1"/><rect x="12" y="13.5" width="7.5" height="4.5" fill="#dceafa" stroke="#2c7ad6" stroke-width="1"/>`,
 };
 
 export function icon(name: string): string {
@@ -253,6 +279,10 @@ export const TAB_LABELS: Record<Tab, string> = {
   dimxpert: "MBD 尺寸",
   surfaces: "曲面",
   view: "视图",
+  assembly: "装配体",
+  drawingLayout: "视图布局",
+  annotation: "注解",
+  sheetFormat: "图纸格式",
 };
 
 export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
@@ -336,6 +366,18 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
             { id: "ref:axis", label: "基准轴", icon: "refAxis" },
             { id: "ref:point", label: "点", icon: "refPoint" },
             { id: "ref:csys", label: "坐标系", icon: "refCsys" },
+          ],
+        },
+      ],
+    },
+    {
+      id: "fg-doc",
+      label: "装配与出图",
+      items: [
+        {
+          stack: [
+            { id: "doc:makeAssembly", label: "生成装配体", icon: "assemblyDoc", size: "small", keywords: "assembly make" },
+            { id: "doc:makeDrawing", label: "生成工程图", icon: "drawingDoc", size: "small", keywords: "drawing make" },
           ],
         },
       ],
@@ -567,6 +609,118 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       ],
     },
   ],
+  assembly: [
+    {
+      id: "ag-comp",
+      label: "零部件",
+      items: [
+        { id: "asm:insert", label: "插入零部件", icon: "insertComp", keywords: "insert component part" },
+        { id: "asm:mate", label: "配合", icon: "mate", keywords: "mate coincident concentric distance" },
+      ],
+    },
+    {
+      id: "ag-move",
+      label: "移动与阵列",
+      items: [
+        { id: "asm:move", label: "移动/旋转", icon: "moveComp", keywords: "move rotate component drag" },
+        {
+          id: "asm:linearPattern",
+          label: "线性阵列",
+          icon: "pattern",
+          keywords: "linear circular component pattern",
+          flyout: [
+            { id: "asm:linearPattern", label: "线性零部件阵列", icon: "pattern" },
+            { id: "asm:circularPattern", label: "圆周零部件阵列", icon: "circular" },
+          ],
+        },
+      ],
+    },
+    {
+      id: "ag-explode",
+      label: "爆炸视图",
+      items: [
+        { id: "asm:explode", label: "爆炸视图", icon: "explode", keywords: "explode view step" },
+        { id: "asm:toggleExplode", label: "爆炸/解除", icon: "rebuild", keywords: "explode collapse toggle" },
+      ],
+    },
+    {
+      id: "ag-eval",
+      label: "检查与出图",
+      items: [
+        { id: "asm:interference", label: "干涉检查", icon: "interference", keywords: "interference clash collision" },
+        { id: "asm:makeDrawing", label: "生成工程图", icon: "drawingDoc", keywords: "make drawing from assembly" },
+      ],
+    },
+  ],
+  drawingLayout: [
+    {
+      id: "dlg-base",
+      label: "基础视图",
+      items: [
+        { id: "drw:standard3", label: "标准三视图", icon: "drawingDoc", keywords: "standard 3 views orthographic" },
+        { id: "drw:modelView", label: "模型视图", icon: "drawingView", keywords: "model view insert" },
+      ],
+    },
+    {
+      id: "dlg-derived",
+      label: "派生视图",
+      items: [
+        { id: "drw:projected", label: "投影视图", icon: "projectedView", keywords: "projected view" },
+        { id: "drw:section", label: "剖面视图", icon: "section", keywords: "section view cut" },
+        { id: "drw:detail", label: "局部视图", icon: "zoomArea", keywords: "detail view zoom" },
+      ],
+    },
+    {
+      id: "dlg-export",
+      label: "导出与缩放",
+      items: [
+        { id: "drw:fit", label: "整屏显示", icon: "viewFit", hint: "F" },
+        {
+          stack: [
+            { id: "drw:exportSvg", label: "导出 SVG", icon: "export", size: "small", keywords: "export svg" },
+            { id: "drw:exportDxf", label: "导出 DXF", icon: "export", size: "small", keywords: "export dxf" },
+          ],
+        },
+      ],
+    },
+  ],
+  annotation: [
+    {
+      id: "ann-dim",
+      label: "尺寸",
+      items: [
+        { id: "drw:dimension", label: "智能尺寸", icon: "dimension", keywords: "smart dimension 2d" },
+      ],
+    },
+    {
+      id: "ann-text",
+      label: "文本与序号",
+      items: [
+        { id: "drw:note", label: "注释", icon: "note", keywords: "note text" },
+        { id: "drw:balloon", label: "零件序号", icon: "balloon", keywords: "balloon callout" },
+        { id: "drw:autoBalloon", label: "自动零件序号", icon: "autoBalloon", keywords: "auto balloon" },
+      ],
+    },
+    {
+      id: "ann-center",
+      label: "中心与表格",
+      items: [
+        { id: "drw:centermark", label: "中心符号线", icon: "centermark", keywords: "centermark circle" },
+        { id: "drw:bom", label: "材料明细表", icon: "bomTable", keywords: "bom bill of materials table" },
+      ],
+    },
+  ],
+  sheetFormat: [
+    {
+      id: "sfg-sheet",
+      label: "图纸格式",
+      items: [
+        { id: "drw:sheetProps", label: "图纸属性", icon: "sheetFormat", keywords: "sheet format size scale projection" },
+        { id: "drw:editTitleBlock", label: "编辑标题栏", icon: "properties", keywords: "title block gb iso" },
+        { id: "drw:addSheet", label: "添加图纸", icon: "new", keywords: "add sheet" },
+      ],
+    },
+  ],
 };
 
 // Backward-compatible flat map of commands per tab
@@ -577,6 +731,10 @@ export const COMMANDS: Record<Tab, CommandSpec[]> = {
   dimxpert: flattenTab("dimxpert"),
   surfaces: flattenTab("surfaces"),
   view: flattenTab("view"),
+  assembly: flattenTab("assembly"),
+  drawingLayout: flattenTab("drawingLayout"),
+  annotation: flattenTab("annotation"),
+  sheetFormat: flattenTab("sheetFormat"),
 };
 
 function flattenTab(tab: Tab): CommandSpec[] {
@@ -703,8 +861,11 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
     id: "file",
     label: "文件(F)",
     items: [
-      { id: "new", label: "新建零件…", icon: "new", shortcut: "Ctrl+N" },
+      { id: "newDialog", label: "新建文件…", icon: "new", shortcut: "Ctrl+N" },
       { id: "open", label: "打开…", icon: "open", shortcut: "Ctrl+O" },
+      { separator: true },
+      { id: "doc:makeAssembly", label: "从零件制作装配体", icon: "assemblyDoc" },
+      { id: "doc:makeDrawing", label: "从当前文档制作工程图", icon: "drawingDoc" },
       { separator: true },
       { id: "save", label: "保存", icon: "save", shortcut: "Ctrl+S" },
       { id: "saveAs", label: "另存为…", icon: "save", shortcut: "Ctrl+Shift+S" },
@@ -713,6 +874,9 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
       { id: "export:step", label: "导出 STEP (AP214)…", icon: "export" },
       { id: "export:obj", label: "导出 OBJ…", icon: "export" },
       { id: "export:3mf", label: "导出 3MF…", icon: "export" },
+      { separator: true },
+      { id: "drw:exportSvg", label: "导出工程图 SVG…", icon: "export" },
+      { id: "drw:exportDxf", label: "导出工程图 DXF…", icon: "export" },
     ],
   },
   {
@@ -809,17 +973,28 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
 let topbarInitialized = false;
 
 export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => void) {
+  const docType = state.snapshot.docType || "part";
   const app = document.querySelector<HTMLElement>("#app");
   if (app) {
-    app.dataset.mode = state.snapshot.sketch ? "sketch" : "part";
+    app.dataset.doctype = docType;
+    app.dataset.mode = docType === "drawing" ? "drawing" : docType === "assembly" ? "assembly" : state.snapshot.sketch ? "sketch" : "part";
     app.dataset.platform = state.platform ?? state.snapshot.platform ?? "";
     if (state.frameless) app.dataset.frameless = "true";
   }
 
   const badge = document.querySelector<HTMLElement>("#doc-badge");
-  if (badge) badge.textContent = state.snapshot.sketch ? "草图" : "零件";
+  if (badge) {
+    badge.textContent =
+      docType === "drawing"
+        ? "工程图"
+        : docType === "assembly"
+          ? "装配体"
+          : state.snapshot.sketch
+            ? "草图"
+            : "零件";
+  }
   const docName = document.querySelector<HTMLElement>("#doc-name");
-  if (docName) docName.textContent = state.snapshot.title || "零件1";
+  if (docName) docName.textContent = state.snapshot.title || (docType === "assembly" ? "装配体1" : docType === "drawing" ? "工程图1" : "零件1");
   const dirty = document.querySelector<HTMLElement>("#doc-dirty");
   if (dirty) dirty.hidden = !state.snapshot.dirty;
 
@@ -993,9 +1168,17 @@ export function renderCommandBar(
   opts: UIOptions,
   onCommand?: (id: string) => void,
 ) {
-  const sketchOpen = !!opts.snapshot.sketch;
-  const visibleTabs: Tab[] = ["features", "sketch", "evaluate", "dimxpert", "surfaces", "view"];
-  const activeTab: Tab = opts.allowTabSwitchInSketch ? opts.tab : sketchOpen ? "sketch" : opts.tab;
+  const docType = opts.snapshot.docType || "part";
+  const sketchOpen = docType === "part" && !!opts.snapshot.sketch;
+  const visibleTabs: Tab[] =
+    docType === "assembly"
+      ? ["assembly", "evaluate", "view"]
+      : docType === "drawing"
+        ? ["drawingLayout", "annotation", "sheetFormat"]
+        : ["features", "sketch", "evaluate", "dimxpert", "surfaces", "view"];
+
+  const preferredTab: Tab = opts.allowTabSwitchInSketch ? opts.tab : sketchOpen ? "sketch" : opts.tab;
+  const activeTab: Tab = visibleTabs.includes(preferredTab) ? preferredTab : visibleTabs[0]!;
 
   visibleTabs.forEach((tab) => {
     const b = document.createElement("button");
@@ -1013,13 +1196,34 @@ export function renderCommandBar(
       tabsStatus.querySelector<HTMLElement>(".sketch-live-exit")?.addEventListener("click", () => {
         onCommand?.("sketch:finish");
       });
+    } else if (docType === "assembly" && opts.snapshot.assembly && opts.snapshot.assembly.explodeFactor > 0.01) {
+      const pct = Math.round(opts.snapshot.assembly.explodeFactor * 100);
+      tabsStatus.hidden = false;
+      tabsStatus.innerHTML = `<span class="sketch-live-pill">爆炸状态 ${pct}% <button type="button" class="sketch-live-exit" data-command="asm:toggleExplode">解除爆炸</button></span>`;
+      tabsStatus.querySelector<HTMLElement>(".sketch-live-exit")?.addEventListener("click", () => {
+        onCommand?.("asm:toggleExplode");
+      });
     } else {
       tabsStatus.hidden = true;
       tabsStatus.replaceChildren();
     }
   }
 
-  for (const grp of COMMAND_GROUPS[activeTab]) {
+  let groups = COMMAND_GROUPS[activeTab];
+  if (docType === "assembly" && activeTab === "evaluate") {
+    groups = [
+      {
+        id: "eg-asm-check",
+        label: "装配体检查",
+        items: [
+          { id: "asm:interference", label: "干涉检查", icon: "interference", keywords: "interference clash" },
+        ],
+      },
+      ...groups,
+    ];
+  }
+
+  for (const grp of groups) {
     const groupEl = document.createElement("div");
     groupEl.className = "cmd-group";
     const itemsEl = document.createElement("div");
@@ -1065,11 +1269,12 @@ function activeFlyoutVariant(spec: CommandSpec, opts: UIOptions): CommandFlyoutI
 }
 
 function isCommandActive(spec: CommandSpec, opts: UIOptions): boolean {
-  if (opts.activeTool && spec.id === `sketch:${opts.activeTool}`) return true;
-  if (opts.propertyPanel && spec.id === `feature:${opts.propertyPanel}`) return true;
+  if (opts.activeTool && (spec.id === `sketch:${opts.activeTool}` || spec.id === `drw:${opts.activeTool}` || spec.id === opts.activeTool)) return true;
+  if (opts.propertyPanel && (spec.id === `feature:${opts.propertyPanel}` || spec.id === `asm:${opts.propertyPanel}` || spec.id === `drw:${opts.propertyPanel}` || spec.id === opts.propertyPanel)) return true;
   if (activeFlyoutVariant(spec, opts)) return true;
   if (opts.displayStyle && spec.id === `style:${opts.displayStyle}`) return true;
   if (spec.id === "sketch:new" && !!opts.snapshot.sketch) return true;
+  if (spec.id === "asm:toggleExplode" && (opts.snapshot.assembly?.explodeFactor ?? 0) > 0.01) return true;
   if (opts.visibility && spec.id.startsWith("vis:")) {
     const k = spec.id.split(":")[1] as keyof VisibilityFlags;
     return !!opts.visibility[k];
@@ -1350,15 +1555,18 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     }, opts, handlers);
     if (bodiesOpen) {
       snap.bodies.forEach((b, idx) => {
+        const bodyHidden = !!b.hidden || hidden.has(`body:${b.id}`) || hidden.has(b.id);
         addTreeNode(root, {
           depth: 2,
           iconName: "body",
-          label: `实体${idx + 1}`,
+          label: b.name || `实体${idx + 1}`,
+          badge: bodyHidden ? "隐藏" : "",
+          badgeClass: bodyHidden ? "hidden-flag" : "",
           key: `body:${b.id}`,
           selected: isSel(`body:${b.id}`, b.id),
           dpOpen,
-          bodyColor: opts.bodyAppearances?.[b.id] ?? "#c2cdd6",
-          hiddenIds: hidden,
+          bodyColor: opts.bodyAppearances?.[b.id] ?? b.color ?? "#c2cdd6",
+          hiddenIds: bodyHidden ? new Set([...hidden, `body:${b.id}`]) : hidden,
           expanded,
         }, opts, handlers);
       });
@@ -1887,6 +2095,7 @@ export interface StatusBarState {
   units: UnitSystem;
   cursorWorld?: { x: number; y: number; z: number } | null;
   cursorSketch?: Vec2 | null;
+  cursorSheet?: Vec2 | null;
   needsRebuild?: boolean;
 }
 
@@ -1897,6 +2106,44 @@ export interface StatusBarHandlers {
 
 export function renderStatus(root: HTMLElement[], snap: Snapshot) {
   const mode = root[0]!, sk = root[1]!, msg = root[3]!, vol = root[4]!, plat = root[5]!;
+  const docType = snap.docType || "part";
+
+  if (docType === "assembly" && snap.assembly) {
+    const asm = snap.assembly;
+    mode.textContent = "正在编辑 装配体";
+    const st = asm.solverStatus;
+    const label =
+      st === "fully_defined"
+        ? "完全定义"
+        : st === "over_defined"
+          ? "过定义"
+          : st === "unsatisfied"
+            ? "无法解出 / 冲突"
+            : `欠定义 (${asm.totalDof} 自由度)`;
+    const cls = st === "fully_defined" ? "fully" : st === "over_defined" ? "over" : st === "unsatisfied" ? "warn" : "under";
+    sk.textContent = label;
+    sk.className = `stat ${cls}`;
+    msg.textContent = snap.message || asm.solverMessage || snap.warnings.join("；");
+    msg.className = "stat grow";
+    const expStr = asm.explodeFactor > 0.01 ? ` · 爆炸 ${Math.round(asm.explodeFactor * 100)}%` : "";
+    vol.textContent = `${asm.components.length} 零部件 · ${asm.mates.length} 配合${expStr}`;
+    plat.textContent = snap.platform;
+    return;
+  }
+
+  if (docType === "drawing" && snap.drawing) {
+    const drw = snap.drawing;
+    mode.textContent = "正在编辑 工程图";
+    sk.textContent = `${drw.name} · ${drw.paperSize} (${drw.projectionMethod === "thirdAngle" ? "第三视角" : "第一视角"})`;
+    sk.className = "stat";
+    msg.textContent = snap.message || snap.warnings.join("；");
+    msg.className = "stat grow";
+    const scaleStr = drw.scale >= 1 ? `${Math.round(drw.scale * 10) / 10}:1` : `1:${Math.round((1 / drw.scale) * 10) / 10}`;
+    vol.textContent = `比例 ${scaleStr} · ${drw.views.length} 视图`;
+    plat.textContent = snap.platform;
+    return;
+  }
+
   mode.textContent = snap.mode === "sketch" ? "正在编辑 草图" : "正在编辑 零件";
   const skEx = snap.sketch as SketchViewEx | null;
   if (skEx) {
@@ -1935,7 +2182,9 @@ export function renderStatusBar(state: StatusBarState, handlers: StatusBarHandle
     rebuild.className = `stat stat-btn ${state.needsRebuild ? "warn" : "ok"}`;
   }
   if (coords) {
-    if (state.cursorSketch) {
+    if (state.snapshot.docType === "drawing" && state.cursorSheet) {
+      coords.textContent = `图纸 X: ${state.cursorSheet.x.toFixed(1)}  Y: ${state.cursorSheet.y.toFixed(1)} mm`;
+    } else if (state.cursorSketch) {
       const x = toUserUnit(state.cursorSketch.x, state.units);
       const y = toUserUnit(state.cursorSketch.y, state.units);
       coords.textContent = `X: ${x.toFixed(2)}  Y: ${y.toFixed(2)} ${unitLabel(state.units)}`;
@@ -3801,6 +4050,7 @@ export function renderTaskPane(
     selectTab(tab: TaskPaneTab | null): void;
     onCommand(cmd: string): void;
     onApplyTemplate?(template: "plate" | "flange" | "bracket"): void;
+    customViewsRenderer?(body: HTMLElement): void;
   },
 ) {
   const rail = document.querySelector<HTMLElement>("#taskpane");
@@ -3877,6 +4127,10 @@ export function renderTaskPane(
         </div>
       </div>`;
   } else if (state.activeTab === "views") {
+    if (handlers.customViewsRenderer) {
+      handlers.customViewsRenderer(body);
+      return;
+    }
     body.innerHTML = `
       <div class="tp-card">
         <h4>标准工程视图</h4>

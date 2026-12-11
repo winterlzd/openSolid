@@ -7,7 +7,7 @@
     <link rel="stylesheet" href="./src/style.css" />
   </head>
   <body>
-    <div id="app" data-mode="part">
+    <div id="app" data-mode="part" data-doctype="part">
       <!-- Top Chrome: Brand, Menu Bar, Quick Access Toolbar, Document Title, Command Search -->
       <header class="titlebar" id="titlebar">
         <div class="tb-left">
@@ -48,6 +48,9 @@
           <button id="tb-help" class="tb" data-command="help:shortcuts" title="快捷键与帮助 (?)">?</button>
         </div>
       </header>
+
+      <!-- Multi-Document Tab Bar -->
+      <div id="doc-tabs" class="doc-tabs" role="tablist" aria-label="打开的文档"></div>
 
       <!-- SolidWorks CommandManager -->
       <nav class="commandbar" id="commandbar">
@@ -99,10 +102,12 @@
           <button class="resizer-collapse" id="manager-collapse" type="button" title="折叠/展开左侧面板">◂</button>
         </div>
 
-        <!-- Central 3D Viewport + SolidWorks Overlays -->
+        <!-- Central 3D Viewport / 2D Drawing Stage + SolidWorks Overlays -->
         <section class="viewport" id="viewport">
           <canvas id="canvas" tabindex="0"></canvas>
           <div class="overlay" id="overlay"></div>
+          <div id="drawing-stage" class="drawing-stage" hidden></div>
+          <div id="sheet-tabs" class="sheet-tabs" hidden></div>
 
           <div class="ui-overlays" id="ui-overlays">
             <div class="vp-top-bar">
@@ -159,6 +164,8 @@
         <span class="stat stat-plat" id="stat-platform"></span>
       </footer>
     </div>
+
+    <div id="new-doc-modal" class="new-doc-modal-host" hidden></div>
 
     <script type="module" src="./src/main.ts"></script>
   </body>

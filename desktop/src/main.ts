@@ -2,17 +2,27 @@ import * as THREE from "three";
 import {
   Solid,
   events,
+  type AssemblyMassResult,
   type BodyView,
   type CheckGeometryResult,
   type DimensionInput,
+  type DrawingBalloon,
+  type DrawingDimension,
+  type DrawingNote,
+  type DrawingSheetInput,
   type EdgeRef,
   type FaceRef,
   type FeatureInput,
   type HoleStandardSpec,
+  type MateInput,
+  type MateRef,
+  type MateView,
   type MeasureRef,
   type RefPlaneInput,
   type RelationInput,
   type Snapshot,
+  type Vec2,
+  type Vec3,
 } from "./mygo";
 import {
   Viewport,
@@ -26,8 +36,49 @@ import {
   type StandardView,
   type ViewportPick,
 } from "./viewport";
+import { DrawingCanvas, type DrawingTool } from "./drawing_canvas";
 import { SketchController, toRelationInputs, type Tool } from "./sketch";
 import { constraintsOf, entitiesOf } from "./doc";
+import {
+  cycleDocTab,
+  hideNewDocDialog,
+  isNewDocDialogOpen,
+  renderDocTabs,
+  showNewDocDialog,
+  type DocKind,
+} from "./ui_tabs";
+import {
+  axisCodeToVec,
+  formatMateRefLabel,
+  hideQuickMatesBar,
+  patternDraftToInput,
+  renderAssemblyMassPM,
+  renderAssemblyTree,
+  renderComponentPatternPM,
+  renderExplodedViewPM,
+  renderInsertComponentPM,
+  renderInterferencePM,
+  renderMatePM,
+  renderMoveRotateComponentPM,
+  showQuickMatesBar,
+  type ComponentPatternDraft,
+  type ExplodeDraft,
+  type InsertComponentDraft,
+  type MateDraft,
+  type MoveRotateDraft,
+} from "./ui_assembly";
+import {
+  makeDrawingViewInput,
+  renderBOMPM,
+  renderDrawingToolPM,
+  renderDrawingTree,
+  renderDrawingViewPM,
+  renderSheetFormatPM,
+  renderSheetTabs,
+  renderViewPalette,
+  type DrawingToolPMOptions,
+  type ModelViewDraft,
+} from "./ui_drawing";
 import {
   defaultDraft,
   escapeHTML,
@@ -158,7 +209,113 @@ let holeStandardsCache: HoleStandardSpec[] | null = null;
 
 let cursorWorld: { x: number; y: number; z: number } | null = null;
 let cursorSketch: { x: number; y: number } | null = null;
+let cursorSheet: Vec2 | null = null;
 let currentViewName = "等轴测";
+
+// ---- Multi-Document, Assembly & Drawing Workspace State -------------------
+
+let lastDocId = "";
+let lastDocType: DocKind = "part";
+
+type AsmPanelMode = null | "insert" | "mate" | "move" | "explode" | "pattern" | "interference" | "asmMass";
+let asmPanel: AsmPanelMode = null;
+
+let insertDraft: InsertComponentDraft = {
+  mode: "preset",
+  sourceDocId: "",
+  presetKind: "plate",
+  pos: { x: 0, y: 0, z: 0 },
+  useCustomPos: false,
+  fixed: false,
+  keepOpen: false,
+};
+
+let mateDraft: MateDraft = {
+  refs: [],
+  kind: "coincident",
+  availableKinds: ["coincident", "parallel", "perpendicular", "tangent", "concentric", "lock", "distance", "angle"],
+  alignment: "antiAligned",
+  value: 10,
+  flip: false,
+  lockRotation: false,
+};
+
+let moveDraft: MoveRotateDraft = {
+  compId: "",
+  freeDrag: true,
+  dx: 0,
+  dy: 0,
+  dz: 0,
+  rx: 0,
+  ry: 0,
+  rz: 0,
+};
+
+let explodeDraft: ExplodeDraft = {
+  viewId: "",
+  selectedCompIds: [],
+  axis: "+Y",
+  distance: 40,
+  animating: false,
+};
+
+let patternDraft: ComponentPatternDraft = {
+  kind: "linear",
+  sourceIds: [],
+  dir1Axis: "X",
+  spacing1: 50,
+  count1: 3,
+  useDir2: false,
+  dir2Axis: "Z",
+  spacing2: 50,
+  count2: 2,
+  axis: "Y",
+  axisOrigin: { x: 0, y: 0, z: 0 },
+  angleDeg: 60,
+  equalSpacing: true,
+};
+
+let asmMassResult: AssemblyMassResult | null = null;
+let interferenceIncludeCoinc = false;
+let interferenceSelectedPair: number | null = null;
+let interferenceRunning = false;
+let quickMateRefs: { ref: MateRef; label: string }[] = [];
+let selectedAsmCompIds: string[] = [];
+let explodeAnimTimer: number | null = null;
+let asmDragStarted = false;
+let asmDragInFlight = false;
+let asmDragNextPos: { compId: string; pos: Vec3 } | null = null;
+let asmMatePreviewSeq = 0;
+
+// Drawing Workspace State
+let drawingCanvas: DrawingCanvas | null = null;
+type DrwPanelMode = null | "sheetFormat" | "standard3" | "modelView" | "editView" | "bom" | "tool";
+let drwPanel: DrwPanelMode = null;
+let drwTool: DrawingTool = "select";
+let drwSelected: { kind: string; id: string } | null = null;
+let drwPaletteSourceId = "";
+let drwViewDraft: ModelViewDraft = {
+  mode: "create",
+  sourceDocId: "",
+  orientation: "front",
+  scale: 0,
+  displayStyle: "hlr",
+  exploded: false,
+  includeIso: true,
+  showLabel: true,
+  posX: 140,
+  posY: 165,
+};
+let drwToolOpts: DrawingToolPMOptions = {
+  tool: "projectedView",
+  sectionLabel: "A",
+  sectionFlip: false,
+  detailLabel: "B",
+  detailScale: 2,
+  noteText: "技术要求：未注倒角 C1",
+  noteFontSize: 3.5,
+  targetViewId: "",
+};
 
 // Commands unlocked beyond static UI defaults (K2 kernel-backed tools)
 const ENABLED_COMMANDS = new Set<string>([
@@ -280,6 +437,12 @@ const vp = new Viewport(canvas, overlay, {
   onCanvasDown(ev: CanvasEvent) {
     if (!snap) return;
     hideAllPopups();
+    hideQuickMatesBar();
+
+    if (snap.docType === "assembly") {
+      void handleAssemblyCanvasDown(ev);
+      return;
+    }
 
     if (snap.sketch) {
       if (activeTool === "convert") {
@@ -467,6 +630,54 @@ const vp = new Viewport(canvas, overlay, {
 
   onZoomArea() {
     renderHeadsUp();
+  },
+
+  onComponentDragStart(compId: string) {
+    if (!snap?.assembly) return;
+    const comp = snap.assembly.components.find((c) => c.id === compId);
+    if (comp?.fixed) {
+      showToast("所选零部件已固定 (f)，无法移动。", true);
+      return;
+    }
+    asmDragStarted = true;
+    void Solid.beginComponentDrag(compId).catch((err) => showToast(err, true));
+  },
+
+  onComponentDragMove(compId: string, targetPos: Vec3) {
+    if (!asmDragStarted) return;
+    asmDragNextPos = { compId, pos: targetPos };
+    if (!asmDragInFlight) {
+      void drainAsmDragQueue();
+    }
+  },
+
+  onComponentDragEnd(_compId: string, commit: boolean) {
+    void flushAndEndAsmDrag(commit);
+  },
+
+  onExplodeTriadDrag(compIds: string[], direction: Vec3, distance: number) {
+    if (asmPanel !== "explode") return;
+    const ax = vecToAxisCode(direction);
+    explodeDraft = {
+      ...explodeDraft,
+      selectedCompIds: compIds.length ? compIds : explodeDraft.selectedCompIds,
+      axis: ax,
+      distance: Math.max(1, Number(Math.abs(distance).toFixed(1))),
+    };
+    const distEl = document.querySelector<HTMLInputElement>("#exp-dist");
+    if (distEl) distEl.value = String(toUserUnit(explodeDraft.distance, currentUnits()));
+  },
+
+  onExplodeTriadEnd(compIds: string[], direction: Vec3, distance: number) {
+    if (asmPanel !== "explode") return;
+    const ax = vecToAxisCode(direction);
+    explodeDraft = {
+      ...explodeDraft,
+      selectedCompIds: compIds.length ? compIds : explodeDraft.selectedCompIds,
+      axis: ax,
+      distance: Math.max(1, Number(Math.abs(distance).toFixed(1))),
+    };
+    renderProps();
   },
 });
 
@@ -1064,6 +1275,10 @@ async function boot() {
   window.addEventListener("keydown", onKey);
 
   snap = (await Solid.state()) as SnapshotEx;
+  lastDocId = snap.docId || "";
+  lastDocType = (snap.docType as DocKind) || "part";
+  if (lastDocType === "assembly") tab = "assembly";
+  else if (lastDocType === "drawing") tab = "drawingLayout";
   cachedBodies = snap.bodies ?? [];
   lastBodyRev = snap.bodyRev || 1;
   render();
@@ -1074,22 +1289,70 @@ async function boot() {
     apply((await Solid.stateFor(lastBodyRev)) as SnapshotEx);
   });
 
-  if (snap.sketches.length === 0) {
+  if (snap.docType === "part" && snap.sketches.length === 0) {
     toast($("#toast"), "选择基准面并新建草图，然后拉伸生成实体", false);
   }
 }
 
+function resetTransientWorkspaceState() {
+  stopExplodeAnimation();
+  hideQuickMatesBar();
+  draft = null;
+  editFeatureId = "";
+  evalPanel = null;
+  asmPanel = null;
+  drwPanel = null;
+  drwTool = "select";
+  drwSelected = null;
+  quickMateRefs = [];
+  selectedAsmCompIds = [];
+  vpSelection = [];
+  selectedFace = null;
+  selectedEdges = [];
+  selectedTreeKeys = [];
+  selectedTreePrimary = "";
+  confirmAtCursor = null;
+  interferenceSelectedPair = null;
+  sectionCfg = { ...sectionCfg, enabled: false };
+  vp.clearGhostPreview();
+  vp.setSectionView(null);
+  vp.setAssemblySection(null);
+  vp.highlightInterferencePair(null);
+  vp.setExplodeTriad([], null);
+  hideContextToolbar();
+}
+
 function apply(nextRaw: Snapshot) {
   const next = nextRaw as SnapshotEx;
-  const wasSketch = snap?.sketch?.id ?? null;
-  if (next.bodiesOmitted) {
+  const docSwitched = (next.docId || "") !== lastDocId || ((next.docType as DocKind) || "part") !== lastDocType;
+  const wasSketch = !docSwitched ? (snap?.sketch?.id ?? null) : null;
+
+  if (docSwitched) {
+    resetTransientWorkspaceState();
+    lastDocId = next.docId || "";
+    lastDocType = ((next.docType as DocKind) || "part");
+    if (lastDocType === "assembly") {
+      tab = "assembly";
+      managerTab = "tree";
+    } else if (lastDocType === "drawing") {
+      tab = "drawingLayout";
+      managerTab = "tree";
+      if (!taskPaneTab) taskPaneTab = "views";
+    } else {
+      tab = next.sketch ? "sketch" : "features";
+      managerTab = next.sketch ? "props" : "tree";
+    }
+    cachedBodies = next.bodies ?? [];
+    lastBodyRev = next.bodyRev || 1;
+  } else if (next.bodiesOmitted) {
     next.bodies = cachedBodies;
   } else {
     cachedBodies = next.bodies ?? [];
     lastBodyRev = next.bodyRev || lastBodyRev;
   }
+
   snap = next;
-  if (!wasSketch && next.sketch) {
+  if (!wasSketch && next.sketch && lastDocType === "part") {
     tab = "sketch";
     evalPanel = null;
     draft = null;
@@ -1105,6 +1368,11 @@ function apply(nextRaw: Snapshot) {
     if (!draft && !evalPanel) managerTab = "tree";
   }
   render();
+  if (docSwitched && lastDocType === "drawing") {
+    requestAnimationFrame(() => drawingCanvas?.zoomToFit());
+  } else if (docSwitched && (lastDocType === "part" || lastDocType === "assembly")) {
+    requestAnimationFrame(() => vp.fit());
+  }
   if (next.message) showToast(next.message, (next.warnings?.length ?? 0) > 0);
 }
 
@@ -1162,6 +1430,17 @@ function expandHiddenIdsForViewport(ids?: string[]): Set<string> {
 }
 
 function currentUIOptions() {
+  const docType = snap?.docType || "part";
+  const activeCmdTool =
+    docType === "drawing"
+      ? (drwTool === "select" ? "" : drwTool)
+      : (SKETCH_TOOL_TO_CMD[activeTool] ?? activeTool);
+  const activePropPanel =
+    docType === "assembly"
+      ? (asmPanel === "pattern" ? (patternDraft.kind === "circular" ? "circularPattern" : "linearPattern") : asmPanel ?? "")
+      : docType === "drawing"
+        ? (drwPanel === "sheetFormat" ? "sheetProps" : drwPanel === "tool" ? drwToolOpts.tool : drwPanel ?? "")
+        : (draft ? draft.kind : evalPanel ?? "");
   return {
     snapshot: snap!,
     tab,
@@ -1169,9 +1448,9 @@ function currentUIOptions() {
     selectedKeys: selectedTreeKeys,
     expandedKeys: Array.from(expandedKeys),
     filter: $<HTMLInputElement>("#tree-filter")?.value ?? "",
-    sketchTools: !!snap?.sketch,
-    activeTool: SKETCH_TOOL_TO_CMD[activeTool] ?? activeTool,
-    propertyPanel: draft ? draft.kind : evalPanel ?? "",
+    sketchTools: docType === "part" && !!snap?.sketch,
+    activeTool: activeCmdTool,
+    propertyPanel: activePropPanel,
     allowTabSwitchInSketch: true,
     displayPaneOpen,
     rollbackAfterId: snap?.rollbackAfter || null,
@@ -1187,6 +1466,7 @@ function currentUIOptions() {
 function render() {
   if (!snap) return;
   const units = currentUnits();
+  const docType = snap.docType || "part";
 
   renderTopBar(
     {
@@ -1198,6 +1478,23 @@ function render() {
     },
     (cmd) => void runCommand(cmd),
   );
+
+  renderDocTabs($("#doc-tabs"), snap.tabs ?? [], {
+    onSwitch(docId) {
+      void Solid.switchTab(docId).then(apply).catch((err) => showToast(err, true));
+    },
+    async onClose(docId) {
+      try {
+        if (!(await Solid.confirmCloseTab(docId))) return;
+        apply(await Solid.closeTab(docId));
+      } catch (err) {
+        showToast(err, true);
+      }
+    },
+    onNewDialog() {
+      openNewDocModal();
+    },
+  });
 
   renderTopCommandBar();
 
@@ -1219,6 +1516,11 @@ function render() {
   renderBreadcrumbBar();
   renderStatusBarUI(units);
 
+  const customViewsRenderer =
+    docType === "drawing"
+      ? (body: HTMLElement) => renderDrawingViewPaletteInto(body)
+      : undefined;
+
   renderTaskPane(
     {
       activeTab: taskPaneTab,
@@ -1229,35 +1531,90 @@ function render() {
     {
       selectTab(nextTab) {
         taskPaneTab = nextTab;
-        renderTaskPane(
-          { activeTab: nextTab, snapshot: snap!, units: currentUnits(), scenePreset },
-          { selectTab: (t) => { taskPaneTab = t; render(); }, onCommand: (c) => void runCommand(c) },
-        );
+        render();
       },
       onCommand(cmd) {
         void runCommand(cmd);
       },
+      customViewsRenderer,
     },
   );
 
-  vp.setSnapshot(snap);
-  vp.setVisibility({
-    planes: visibility.planes,
-    refPlanes: visibility.planes,
-    axes: visibility.axes,
-    origin: visibility.origin,
-    sketches: visibility.sketches,
-    dimensions: visibility.dimensions,
-    relations: visibility.relations,
-    hiddenIds: expandHiddenIdsForViewport(snap.hiddenIds),
-  });
-  for (const [bid, color] of Object.entries(bodyAppearances)) {
-    vp.setBodyAppearance(bid, { color });
+  const drwStage = $("#drawing-stage");
+  const sheetTabsEl = $("#sheet-tabs");
+  const viewHud = document.querySelector<HTMLElement>(".view-hud");
+  const headsupEl = document.querySelector<HTMLElement>("#headsup-bar");
+
+  if (docType === "drawing") {
+    canvas.hidden = true;
+    overlay.hidden = true;
+    if (viewHud) viewHud.hidden = true;
+    if (headsupEl) headsupEl.hidden = true;
+    drwStage.hidden = false;
+    sheetTabsEl.hidden = false;
+
+    const dc = ensureDrawingCanvas();
+    dc.setSheet(snap.drawing ?? null);
+    dc.setTool(drwTool);
+    dc.setSelected(drwSelected?.kind ?? null, drwSelected?.id ?? null);
+
+    if (snap.drawing) {
+      renderSheetTabs(sheetTabsEl, snap.drawing, {
+        switchSheet(sheetId) {
+          void Solid.switchDrawingSheet(sheetId).then(apply).catch((err) => showToast(err, true));
+        },
+        addSheet() {
+          void runCommand("drw:addSheet");
+        },
+        openSheetProps() {
+          void runCommand("drw:sheetProps");
+        },
+        deleteSheet(sheetId) {
+          void Solid.deleteDrawingSheet(sheetId).then(apply).catch((err) => showToast(err, true));
+        },
+      });
+    }
+  } else {
+    canvas.hidden = false;
+    overlay.hidden = false;
+    if (viewHud) viewHud.hidden = false;
+    if (headsupEl) headsupEl.hidden = false;
+    drwStage.hidden = true;
+    sheetTabsEl.hidden = true;
+
+    vp.setSnapshot(snap);
+    vp.setVisibility({
+      planes: visibility.planes,
+      refPlanes: visibility.planes,
+      axes: visibility.axes,
+      origin: visibility.origin,
+      sketches: visibility.sketches,
+      dimensions: visibility.dimensions,
+      relations: visibility.relations,
+      hiddenIds: expandHiddenIdsForViewport(snap.hiddenIds),
+    });
+    for (const [bid, color] of Object.entries(bodyAppearances)) {
+      vp.setBodyAppearance(bid, { color });
+    }
+    vp.setDisplayStyle(displayStyle);
+    vp.setSelection(vpSelection);
+    vp.setSketchMode(docType === "part" ? (snap.sketch ?? null) : null, true);
+
+    if (docType === "assembly") {
+      const dragAllowed = asmPanel === null || (asmPanel === "move" && moveDraft.freeDrag);
+      vp.setAssemblyDragEnabled(dragAllowed);
+      vp.highlightComponents(selectedAsmCompIds);
+      vp.highlightInterferencePair(interferenceSelectedPair);
+      syncExplodeTriadToViewport();
+    } else {
+      vp.setAssemblyDragEnabled(false);
+      vp.highlightComponents([]);
+      vp.highlightInterferencePair(null);
+      vp.setExplodeTriad([], null);
+      vp.setAssemblySection(null);
+    }
+    renderDimLabels();
   }
-  vp.setDisplayStyle(displayStyle);
-  vp.setSelection(vpSelection);
-  vp.setSketchMode(snap.sketch ?? null, true);
-  renderDimLabels();
   $("#sketch-hud").hidden = true;
 }
 
@@ -1299,6 +1656,226 @@ async function editDimFromDimXpert(sketchId: string, dimId: string, val: number)
 
 function renderTreePanel() {
   if (!snap) return;
+  const filter = $<HTMLInputElement>("#tree-filter")?.value ?? "";
+
+  if (snap.docType === "assembly" && snap.assembly) {
+    renderAssemblyTree(
+      $("#tree"),
+      snap.title || "装配体1",
+      snap.assembly,
+      {
+        filter,
+        selectedKeys: selectedTreeKeys,
+        expandedKeys,
+        displayPaneOpen,
+      },
+      {
+        select(id, kind, additive) {
+          const key = canonicalTreeKey(kind, id);
+          if (additive) {
+            selectedTreeKeys = selectedTreeKeys.includes(key)
+              ? selectedTreeKeys.filter((k) => k !== key)
+              : [...selectedTreeKeys, key];
+            selectedTreePrimary = key;
+          } else {
+            selectedTreeKeys = [key];
+            selectedTreePrimary = key;
+          }
+          selectedAsmCompIds = selectedTreeKeys
+            .filter((k) => k.startsWith("component:"))
+            .map((k) => k.slice("component:".length));
+          vp.highlightComponents(selectedAsmCompIds);
+          if (asmPanel === "move" && selectedAsmCompIds[0]) {
+            moveDraft = { ...moveDraft, compId: selectedAsmCompIds[0] };
+            renderProps();
+          }
+          renderTreePanel();
+          renderBreadcrumbBar();
+        },
+        toggleExpand(key) {
+          if (key === "folder:mates") {
+            if (expandedKeys.has("__mates_collapsed__")) expandedKeys.delete("__mates_collapsed__");
+            else expandedKeys.add("__mates_collapsed__");
+          } else if (key === "folder:patterns") {
+            if (expandedKeys.has("__pat_collapsed__")) expandedKeys.delete("__pat_collapsed__");
+            else expandedKeys.add("__pat_collapsed__");
+          } else if (expandedKeys.has(key)) {
+            expandedKeys.delete(key);
+          } else {
+            expandedKeys.add(key);
+          }
+          renderTreePanel();
+        },
+        toggleFixed(compId) {
+          void Solid.toggleComponentFixed(compId).then(apply).catch((err) => showToast(err, true));
+        },
+        toggleSuppress(compId) {
+          void Solid.toggleComponentSuppress(compId).then(apply).catch((err) => showToast(err, true));
+        },
+        toggleVisibility(compId, currentlyHidden) {
+          void Solid.setVisible("component", compId, currentlyHidden).then(apply).catch((err) => showToast(err, true));
+        },
+        toggleTransparent(compId, currentlyTransparent) {
+          const c = snap?.assembly?.components.find((x) => x.id === compId);
+          if (!c) return;
+          void Solid.setComponentAppearance(compId, c.color || "", !currentlyTransparent, c.hidden, c.displayStyle || "")
+            .then(apply)
+            .catch((err) => showToast(err, true));
+        },
+        cycleColor(compId, nextColor) {
+          const c = snap?.assembly?.components.find((x) => x.id === compId);
+          if (!c) return;
+          void Solid.setComponentAppearance(compId, nextColor, c.transparent, c.hidden, c.displayStyle || "")
+            .then(apply)
+            .catch((err) => showToast(err, true));
+        },
+        async isolateComponent(compId) {
+          if (!snap?.assembly) return;
+          try {
+            let latest: Snapshot | null = null;
+            for (const c of snap.assembly.components) {
+              if (c.patternId) continue;
+              const shouldShow = c.id === compId;
+              if (c.hidden === shouldShow) {
+                latest = await Solid.setVisible("component", c.id, shouldShow);
+              }
+            }
+            if (latest) apply(latest);
+          } catch (err) {
+            showToast(err, true);
+          }
+        },
+        openPart(compId) {
+          void Solid.openComponentPart(compId).then(apply).catch((err) => showToast(err, true));
+        },
+        removeComponent(compId) {
+          void Solid.removeComponent(compId).then(apply).catch((err) => showToast(err, true));
+        },
+        renameItem(kind, id) {
+          startInlineRenameForNode(id, kind);
+        },
+        editMate(m) {
+          openEditMatePM(m);
+        },
+        flipMate(mateId) {
+          void Solid.flipMateAlignment(mateId).then(apply).catch((err) => showToast(err, true));
+        },
+        toggleMateSuppress(mateId) {
+          void Solid.toggleMateSuppress(mateId).then(apply).catch((err) => showToast(err, true));
+        },
+        deleteMate(mateId) {
+          void Solid.deleteMate(mateId).then(apply).catch((err) => showToast(err, true));
+        },
+        deletePattern(patId) {
+          void Solid.deleteComponentPattern(patId).then(apply).catch((err) => showToast(err, true));
+        },
+        toggleExplode(viewId, exploded) {
+          stopExplodeAnimation();
+          void Solid.setActiveExplodedView(viewId, exploded ? 1 : 0).then(apply).catch((err) => showToast(err, true));
+        },
+        animateExplode(viewId) {
+          void toggleExplodeAnimation(viewId);
+        },
+        openExplodePM(viewId) {
+          openExplodedViewPM(viewId);
+        },
+        deleteExplodedView(viewId) {
+          stopExplodeAnimation();
+          void Solid.deleteExplodedView(viewId).then(apply).catch((err) => showToast(err, true));
+        },
+        openInsertPM() {
+          void runCommand("asm:insert");
+        },
+      },
+    );
+    return;
+  }
+
+  if (snap.docType === "drawing" && snap.drawing) {
+    renderDrawingTree(
+      $("#tree"),
+      snap.title || "工程图1",
+      snap.drawing,
+      {
+        filter,
+        selectedKind: drwSelected?.kind ?? null,
+        selectedId: drwSelected?.id ?? null,
+        expandedKeys,
+      },
+      {
+        select(kind, id) {
+          drwSelected = { kind, id };
+          drawingCanvas?.setSelected(kind, id);
+          if (kind === "view") {
+            openEditDrawingViewPM(id);
+          } else {
+            renderTreePanel();
+            renderBreadcrumbBar();
+          }
+        },
+        toggleExpand(key) {
+          if (key.startsWith("sheet:")) {
+            const ck = `__collapsed:${key}`;
+            if (expandedKeys.has(ck)) expandedKeys.delete(ck);
+            else expandedKeys.add(ck);
+          } else if (expandedKeys.has(key)) {
+            expandedKeys.delete(key);
+          } else {
+            expandedKeys.add(key);
+          }
+          renderTreePanel();
+        },
+        switchSheet(sheetId) {
+          void Solid.switchDrawingSheet(sheetId).then(apply).catch((err) => showToast(err, true));
+        },
+        openSheetProps() {
+          void runCommand("drw:sheetProps");
+        },
+        editView(viewId) {
+          openEditDrawingViewPM(viewId);
+        },
+        deleteView(viewId) {
+          void Solid.deleteDrawingView(viewId).then((s) => {
+            if (drwSelected?.id === viewId) drwSelected = null;
+            if (drwPanel === "editView") drwPanel = null;
+            apply(s);
+          }).catch((err) => showToast(err, true));
+        },
+        editBOM(bomId) {
+          drwSelected = { kind: "bom", id: bomId };
+          drwPanel = "bom";
+          managerTab = "props";
+          render();
+        },
+        deleteBOM(bomId) {
+          void Solid.deleteBOMTable(bomId).then(apply).catch((err) => showToast(err, true));
+        },
+        deleteBalloon(id) {
+          void Solid.deleteBalloon(id).then(apply).catch((err) => showToast(err, true));
+        },
+        deleteDimension(id) {
+          void Solid.deleteDrawingDimension(id).then(apply).catch((err) => showToast(err, true));
+        },
+        deleteNote(id) {
+          void Solid.deleteDrawingNote(id).then(apply).catch((err) => showToast(err, true));
+        },
+        deleteCentermark(id) {
+          void Solid.deleteCentermark(id).then(apply).catch((err) => showToast(err, true));
+        },
+        addSheet() {
+          void runCommand("drw:addSheet");
+        },
+        deleteSheet(sheetId) {
+          void Solid.deleteDrawingSheet(sheetId).then(apply).catch((err) => showToast(err, true));
+        },
+        renameItem(kind, id) {
+          startInlineRenameForNode(id, kind);
+        },
+      },
+    );
+    return;
+  }
+
   renderTree($("#tree"), currentUIOptions(), {
     select(id, kind, additive) {
       const key = canonicalTreeKey(kind, id);
@@ -1555,7 +2132,9 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
 
 function currentLabelForNode(id: string, kind: string): string {
   if (!snap) return id;
-  if (kind === "part") return snap.title || "零件1";
+  if (kind === "part" || kind === "assembly" || kind === "drawing") return snap.title || id;
+  if (kind === "component") return snap.assembly?.components.find((c) => c.id === id)?.name ?? id;
+  if (kind === "sheet") return snap.drawing?.sheets.find((s) => s.id === id)?.name ?? id;
   if (kind === "sketch") return snap.sketches.find((s) => s.id === id)?.name ?? id;
   if (kind === "feature") return snap.features.find((f) => f.id === id)?.name ?? id;
   if (kind === "refPlane") return (snap.refPlanes ?? []).find((p) => p.id === id)?.name ?? id;
@@ -1588,6 +2167,13 @@ function renderProps() {
   if (!snap) return;
   const panel = $("#panel-props");
   const units = currentUnits();
+
+  if (snap.docType === "assembly" && snap.assembly) {
+    if (renderAssemblyPropsPanel(panel, snap.assembly, units)) return;
+  }
+  if (snap.docType === "drawing" && snap.drawing) {
+    if (renderDrawingPropsPanel(panel, snap.drawing)) return;
+  }
 
   if (evalPanel === "pickPlane") {
     managerTab = "props";
@@ -1699,7 +2285,11 @@ function renderProps() {
             offset: nextOffset,
             flipped: patch.flip ?? sectionCfg.flipped,
           };
-          vp.setSectionView(sectionCfg);
+          if (snap?.docType === "assembly") {
+            void applyAssemblySectionSlice();
+          } else {
+            vp.setSectionView(sectionCfg);
+          }
           renderProps();
         },
         ok() {
@@ -1712,6 +2302,7 @@ function renderProps() {
           evalPanel = null;
           sectionCfg = { ...sectionCfg, enabled: false };
           vp.setSectionView(null);
+          vp.setAssemblySection(null);
           managerTab = "tree";
           confirmAtCursor = null;
           render();
@@ -1932,6 +2523,38 @@ function renderConfirmCornerOverlay() {
 
 function renderBreadcrumbBar() {
   if (!snap) return;
+  const docType = snap.docType || "part";
+  if (docType === "drawing" && snap.drawing) {
+    const items: BreadcrumbItem[] = [
+      { id: "drawing", kind: "drawing", label: snap.title || "工程图1", icon: "drawingDoc" },
+      { id: snap.drawing.activeSheetId, kind: "view", label: snap.drawing.name, icon: "sheetFormat" },
+    ];
+    if (drwSelected?.kind === "view") {
+      const v = snap.drawing.views.find((x) => x.view.id === drwSelected!.id);
+      if (v) items.push({ id: v.view.id, kind: "view", label: v.view.name, icon: "drawingView" });
+    }
+    renderBreadcrumb($("#breadcrumb"), items, (it) => {
+      if (it.kind === "view" && snap?.drawing?.views.some((v) => v.view.id === it.id)) {
+        openEditDrawingViewPM(it.id);
+      }
+    });
+    return;
+  }
+  if (docType === "assembly" && snap.assembly) {
+    const items: BreadcrumbItem[] = [
+      { id: "assembly", kind: "assembly", label: snap.title || "装配体1", icon: "assemblyDoc" },
+    ];
+    if (selectedAsmCompIds[0]) {
+      const comp = snap.assembly.components.find((c) => c.id === selectedAsmCompIds[0]);
+      if (comp) items.push({ id: comp.id, kind: "component", label: comp.name, icon: "logo" });
+    }
+    renderBreadcrumb($("#breadcrumb"), items, (it) => {
+      if (it.kind === "component") {
+        void Solid.openComponentPart(it.id).then(apply).catch((err) => showToast(err, true));
+      }
+    });
+    return;
+  }
   const items: BreadcrumbItem[] = [{ id: "part", kind: "part", label: snap.title || "零件1" }];
   if (snap.sketch) {
     items.push({ id: snap.sketch.id, kind: "sketch", label: snap.sketch.name });
@@ -1962,6 +2585,7 @@ function renderStatusBarUI(units: UnitSystem) {
       units,
       cursorWorld,
       cursorSketch,
+      cursorSheet,
       needsRebuild: false,
     },
     {
@@ -1978,6 +2602,10 @@ function renderStatusBarUI(units: UnitSystem) {
 function updateCursorStatusOnly() {
   const coords = document.querySelector<HTMLElement>("#stat-coords");
   if (!coords) return;
+  if (snap?.docType === "drawing" && cursorSheet) {
+    coords.textContent = `图纸 X: ${cursorSheet.x.toFixed(1)}  Y: ${cursorSheet.y.toFixed(1)} mm`;
+    return;
+  }
   const units = currentUnits();
   const u = unitLabel(units);
   if (cursorSketch) {
@@ -2461,7 +3089,11 @@ async function runCommand(id: string) {
     }
     if (id.startsWith("view:")) {
       const sub = id.slice("view:".length);
-      if (sub === "fit") { vp.fit(); return; }
+      if (sub === "fit") {
+        if (snap?.docType === "drawing") drawingCanvas?.zoomToFit();
+        else vp.fit();
+        return;
+      }
       if (sub === "prev") { vp.previousView(); renderHeadsUp(); return; }
       if (sub === "zoomArea") { vp.setZoomToAreaMode(true); showToast("拖动框选放大区域", false); return; }
       if (sub === "orient") {
@@ -2473,12 +3105,18 @@ async function runCommand(id: string) {
         if (sectionCfg.enabled && evalPanel !== "section") {
           sectionCfg = { ...sectionCfg, enabled: false };
           vp.setSectionView(null);
+          vp.setAssemblySection(null);
           renderHeadsUp();
         } else {
           const offset = sectionCfg.enabled ? sectionCfg.offset : computeDefaultSectionOffset(sectionCfg.normal);
           sectionCfg = { ...sectionCfg, enabled: true, offset };
-          vp.setSectionView(sectionCfg);
+          if (snap?.docType === "assembly") {
+            void applyAssemblySectionSlice();
+          } else {
+            vp.setSectionView(sectionCfg);
+          }
           evalPanel = "section";
+          asmPanel = null;
           managerTab = "props";
           render();
         }
@@ -2488,24 +3126,32 @@ async function runCommand(id: string) {
       return;
     }
 
+    if (id.startsWith("asm:")) {
+      await handleAssemblyCommand(id);
+      return;
+    }
+    if (id.startsWith("drw:")) {
+      await handleDrawingCommand(id);
+      return;
+    }
+
     switch (id) {
       case "new":
-        if (!(await Solid.confirmDiscard())) return;
-        draft = null;
-        editFeatureId = "";
-        evalPanel = null;
-        vpSelection = [];
-        selectedTreeKeys = [];
-        selectedTreePrimary = "";
-        selectedEdges = [];
-        selectedFace = null;
-        confirmAtCursor = null;
-        sectionCfg = { ...sectionCfg, enabled: false };
-        vp.clearGhostPreview();
-        vp.setSectionView(null);
-        apply(await Solid.new());
-        vp.fit();
+      case "newDialog":
+        openNewDocModal();
         break;
+
+      case "doc:makeAssembly": {
+        const src = snap?.docType === "part" && snap.docId ? [snap.docId] : [];
+        apply(await Solid.createAssemblyFromOpenParts(src));
+        break;
+      }
+
+      case "doc:makeDrawing": {
+        const src = (snap?.docType === "part" || snap?.docType === "assembly") ? (snap.docId || "") : "";
+        apply(await Solid.createDrawingFromDoc(src, "A3", true));
+        break;
+      }
 
       case "open":
         if (!(await Solid.confirmDiscard())) return;
@@ -2534,7 +3180,8 @@ async function runCommand(id: string) {
         break;
 
       case "exportStl":
-        await Solid.exportSTL();
+        if (snap?.docType === "assembly") await Solid.exportFile("stl");
+        else await Solid.exportSTL();
         apply(await Solid.stateFor(lastBodyRev));
         break;
 
@@ -2747,6 +3394,15 @@ async function runCommand(id: string) {
       }
 
       case "evaluate:mass": {
+        if (snap?.docType === "assembly") {
+          asmMassResult = await Solid.assemblyMassProperties();
+          asmPanel = "asmMass";
+          evalPanel = null;
+          draft = null;
+          managerTab = "props";
+          render();
+          return;
+        }
         if (!snap || snap.bodies.length === 0) {
           showToast("还没有实体可计算质量属性", true);
           return;
@@ -2769,8 +3425,13 @@ async function runCommand(id: string) {
       case "evaluate:section": {
         const offset = sectionCfg.enabled ? sectionCfg.offset : computeDefaultSectionOffset(sectionCfg.normal);
         sectionCfg = { ...sectionCfg, enabled: true, offset };
-        vp.setSectionView(sectionCfg);
+        if (snap?.docType === "assembly") {
+          void applyAssemblySectionSlice();
+        } else {
+          vp.setSectionView(sectionCfg);
+        }
         evalPanel = "section";
+        asmPanel = null;
         draft = null;
         managerTab = "props";
         render();
@@ -2969,6 +3630,42 @@ function isEditableElement(target: EventTarget | null): boolean {
 
 async function handleDeleteAction() {
   if (!snap) return;
+  if (snap.docType === "assembly") {
+    if (selectedTreePrimary.startsWith("mate:")) {
+      const mid = selectedTreePrimary.slice("mate:".length);
+      selectedTreePrimary = "";
+      selectedTreeKeys = [];
+      apply(await Solid.deleteMate(mid));
+      return;
+    }
+    if (selectedTreePrimary.startsWith("component:")) {
+      const cid = selectedTreePrimary.slice("component:".length);
+      selectedTreePrimary = "";
+      selectedTreeKeys = [];
+      selectedAsmCompIds = [];
+      apply(await Solid.removeComponent(cid));
+      return;
+    }
+    if (selectedTreePrimary.startsWith("pattern:")) {
+      const pid = selectedTreePrimary.slice("pattern:".length);
+      selectedTreePrimary = "";
+      selectedTreeKeys = [];
+      apply(await Solid.deleteComponentPattern(pid));
+      return;
+    }
+    return;
+  }
+  if (snap.docType === "drawing" && drwSelected) {
+    const { kind, id } = drwSelected;
+    drwSelected = null;
+    if (kind === "view") apply(await Solid.deleteDrawingView(id));
+    else if (kind === "bom") apply(await Solid.deleteBOMTable(id));
+    else if (kind === "balloon") apply(await Solid.deleteBalloon(id));
+    else if (kind === "dimension") apply(await Solid.deleteDrawingDimension(id));
+    else if (kind === "note") apply(await Solid.deleteDrawingNote(id));
+    else if (kind === "centermark") apply(await Solid.deleteCentermark(id));
+    return;
+  }
   if (snap.sketch) {
     if (sketch.selectedRelId) {
       const id = sketch.selectedRelId;
@@ -3021,14 +3718,35 @@ function dismissOpenPopups() {
 
 function onKey(e: KeyboardEvent) {
   if (!snap) return;
+  if (isNewDocDialogOpen()) return;
   if (isEditableElement(e.target)) return;
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
 
+  // Ctrl+Tab cycles open document tabs (SolidWorks multi-doc workflow)
+  if (e.ctrlKey && e.key === "Tab") {
+    e.preventDefault();
+    const nextId = cycleDocTab(snap.tabs ?? [], e.shiftKey);
+    if (nextId) void Solid.switchTab(nextId).then(apply).catch((err) => showToast(err, true));
+    return;
+  }
+
+  // Tab flips mate alignment live during Assembly Mate PM
+  if (!mod && !e.altKey && e.key === "Tab" && snap.docType === "assembly" && asmPanel === "mate") {
+    e.preventDefault();
+    mateDraft = {
+      ...mateDraft,
+      alignment: mateDraft.alignment === "aligned" ? "antiAligned" : "aligned",
+    };
+    renderProps();
+    void previewActiveMate();
+    return;
+  }
+
   if (mod && key === "z") { e.preventDefault(); void runCommand(e.shiftKey ? "redo" : "undo"); return; }
   if (mod && key === "y") { e.preventDefault(); void runCommand("redo"); return; }
   if (mod && key === "b") { e.preventDefault(); void runCommand("rebuild"); return; }
-  if (mod && key === "n") { e.preventDefault(); void runCommand("new"); return; }
+  if (mod && key === "n") { e.preventDefault(); openNewDocModal(); return; }
   if (mod && key === "o") { e.preventDefault(); void runCommand("open"); return; }
   if (mod && key === "s") { e.preventDefault(); void runCommand(e.shiftKey ? "saveAs" : "save"); return; }
   if (mod && e.altKey && key === "f") { e.preventDefault(); void runCommand("feature:fillet"); return; }
@@ -3054,8 +3772,24 @@ function onKey(e: KeyboardEvent) {
   }
 
   if (e.key === "Escape") {
+    if (isNewDocDialogOpen()) {
+      hideNewDocDialog();
+      return;
+    }
     if (hasOpenPopup()) {
       dismissOpenPopups();
+      hideQuickMatesBar();
+      return;
+    }
+    if (snap.docType === "assembly" && asmPanel) {
+      closeAssemblyPanel(true);
+      return;
+    }
+    if (snap.docType === "drawing" && (drwPanel || drwTool !== "select")) {
+      drwPanel = null;
+      drwTool = "select";
+      managerTab = "tree";
+      render();
       return;
     }
     if (draft) {
@@ -3066,6 +3800,7 @@ function onKey(e: KeyboardEvent) {
       if (evalPanel === "section") {
         sectionCfg = { ...sectionCfg, enabled: false };
         vp.setSectionView(null);
+        vp.setAssemblySection(null);
       }
       evalPanel = null;
       confirmAtCursor = null;
@@ -3151,7 +3886,8 @@ function onKey(e: KeyboardEvent) {
   }
   if (key === "f") {
     e.preventDefault();
-    vp.fit();
+    if (snap.docType === "drawing") drawingCanvas?.zoomToFit();
+    else vp.fit();
     return;
   }
 
@@ -3177,6 +3913,1287 @@ function onKey(e: KeyboardEvent) {
     e.preventDefault();
     void runCommand(cmd);
   }
+}
+
+// ---- Multi-Document, Assembly & Drawing Orchestration Helpers -------------
+
+function openNewDocModal() {
+  const curType = ((snap?.docType as DocKind) || "part");
+  showNewDocDialog({
+    currentDocType: curType,
+    currentDocTitle: snap?.title || (curType === "assembly" ? "装配体1" : curType === "drawing" ? "工程图1" : "零件1"),
+    onCreate(kind) {
+      void Solid.newDoc(kind).then(apply).catch((err) => showToast(err, true));
+    },
+    onMakeAssemblyFromCurrent() {
+      void runCommand("doc:makeAssembly");
+    },
+    onMakeDrawingFromCurrent() {
+      void runCommand("doc:makeDrawing");
+    },
+  });
+}
+
+function vecToAxisCode(v: Vec3): ExplodeDraft["axis"] {
+  const ax = Math.abs(v.x), ay = Math.abs(v.y), az = Math.abs(v.z);
+  if (ax >= ay && ax >= az) return v.x >= 0 ? "+X" : "-X";
+  if (ay >= ax && ay >= az) return v.y >= 0 ? "+Y" : "-Y";
+  return v.z >= 0 ? "+Z" : "-Z";
+}
+
+function pickToMateRef(hit: ViewportPick | null): { ref: MateRef; label: string } | null {
+  if (!hit || hit.kind === "none" || hit.kind === "handle" || !snap?.assembly) return null;
+  if (hit.kind === "plane" && !hit.componentId) {
+    const pk = hit.planeKey || hit.id || "Front";
+    const pl = resolvePlaneByKey(pk);
+    const n = hit.normal ?? (pk === "Top" ? { x: 0, y: 1, z: 0 } : pk === "Right" ? { x: 1, y: 0, z: 0 } : { x: 0, y: 0, z: 1 });
+    const ref: MateRef = {
+      componentId: "",
+      refKind: "plane",
+      topoId: pk,
+      localPoint: pl?.origin ?? { x: 0, y: 0, z: 0 },
+      localNormal: n,
+    };
+    return { ref, label: formatMateRefLabel(ref, snap.assembly.components) };
+  }
+  if (hit.componentId) {
+    const rk = hit.refKind ?? (hit.kind === "edge" ? "edge" : hit.kind === "vertex" ? "vertex" : "face");
+    const ref: MateRef = {
+      componentId: hit.componentId,
+      refKind: rk,
+      topoId: hit.topoId,
+      localPoint: hit.localPoint ?? hit.point,
+      localNormal: hit.localNormal ?? hit.normal,
+      localAxis: hit.localAxis,
+      radius: hit.radius,
+    };
+    return { ref, label: formatMateRefLabel(ref, snap.assembly.components) };
+  }
+  return null;
+}
+
+async function handleAssemblyCanvasDown(ev: CanvasEvent) {
+  if (!snap?.assembly) return;
+  const hit = vp.pickAt(ev.x, ev.y);
+
+  if (asmPanel === "mate") {
+    const picked = pickToMateRef(hit);
+    if (!picked) return;
+    const refs = [...mateDraft.refs, picked];
+    mateDraft = { ...mateDraft, refs, previewError: undefined };
+    if (refs.length >= 2) {
+      try {
+        const inf = await Solid.inferMateKind(refs[0]!.ref, refs[1]!.ref);
+        mateDraft = {
+          ...mateDraft,
+          kind: mateDraft.editId ? mateDraft.kind : (inf.defaultKind || mateDraft.kind),
+          availableKinds: inf.availableKinds.length ? inf.availableKinds : mateDraft.availableKinds,
+        };
+      } catch {
+        // Keep current kinds
+      }
+      void previewActiveMate();
+    }
+    renderProps();
+    return;
+  }
+
+  if (asmPanel === "explode") {
+    if (hit?.componentId) {
+      const exists = explodeDraft.selectedCompIds.includes(hit.componentId);
+      const next = ev.ctrl || ev.shift
+        ? (exists ? explodeDraft.selectedCompIds.filter((id) => id !== hit.componentId) : [...explodeDraft.selectedCompIds, hit.componentId])
+        : [hit.componentId];
+      explodeDraft = { ...explodeDraft, selectedCompIds: next };
+      selectedAsmCompIds = next;
+      vp.highlightComponents(next);
+      syncExplodeTriadToViewport();
+      renderProps();
+    }
+    return;
+  }
+
+  if (evalPanel === "measure") {
+    handlePartViewportPick(hit, ev);
+    return;
+  }
+
+  // SolidWorks Quick Mates workflow: Ctrl/Cmd+click 2 entities from different components
+  if (ev.ctrl) {
+    const picked = pickToMateRef(hit);
+    if (picked) {
+      const sameComp = quickMateRefs.length === 1 && quickMateRefs[0]!.ref.componentId === picked.ref.componentId;
+      quickMateRefs = sameComp ? [picked] : [...quickMateRefs.slice(-1), picked];
+      if (quickMateRefs.length === 2) {
+        const a = quickMateRefs[0]!;
+        const b = quickMateRefs[1]!;
+        try {
+          const inf = await Solid.inferMateKind(a.ref, b.ref);
+          showQuickMatesBar({
+            x: ev.clientX,
+            y: ev.clientY,
+            refA: a.ref,
+            refB: b.ref,
+            inference: inf,
+            units: currentUnits(),
+            onPreview(input) {
+              void Solid.previewMate(input).then((s) => applyFastAssemblyPose(s)).catch(() => {});
+            },
+            async onCommit(input) {
+              quickMateRefs = [];
+              try {
+                apply(await Solid.addMate(input));
+              } catch (err) {
+                showToast(err, true);
+                apply(await Solid.stateFor(lastBodyRev));
+              }
+            },
+            onOpenFullPM(kind, alignment, value, flip, lockRotation) {
+              quickMateRefs = [];
+              mateDraft = {
+                refs: [a, b],
+                kind,
+                availableKinds: inf.availableKinds,
+                alignment,
+                value,
+                flip,
+                lockRotation,
+              };
+              asmPanel = "mate";
+              managerTab = "props";
+              render();
+              void previewActiveMate();
+            },
+            onCancel() {
+              quickMateRefs = [];
+              if (snap) vp.setSnapshot(snap);
+            },
+          });
+        } catch (err) {
+          showToast(err, true);
+        }
+        return;
+      }
+    }
+  } else {
+    quickMateRefs = [];
+  }
+
+  if (hit?.componentId) {
+    selectedAsmCompIds = [hit.componentId];
+    selectedTreePrimary = `component:${hit.componentId}`;
+    selectedTreeKeys = [selectedTreePrimary];
+    vp.highlightComponents(selectedAsmCompIds);
+    if (asmPanel === "move") {
+      moveDraft = { ...moveDraft, compId: hit.componentId };
+      renderProps();
+    }
+    renderTreePanel();
+    renderBreadcrumbBar();
+  } else if (!ev.shift && !ev.ctrl) {
+    selectedAsmCompIds = [];
+    selectedTreePrimary = "";
+    selectedTreeKeys = [];
+    vp.highlightComponents([]);
+    renderTreePanel();
+    renderBreadcrumbBar();
+  }
+}
+
+function applyFastAssemblyPose(previewSnap: Snapshot) {
+  if (!previewSnap.assembly) return;
+  vp.setSnapshot(previewSnap as SnapshotEx);
+}
+
+async function drainAsmDragQueue() {
+  if (asmDragInFlight) return;
+  asmDragInFlight = true;
+  try {
+    while (asmDragNextPos) {
+      const task = asmDragNextPos;
+      asmDragNextPos = null;
+      try {
+        const res = await Solid.dragComponent(task.compId, task.pos, null);
+        applyFastAssemblyPose(res);
+      } catch {
+        // Ignore transient drag error ticks
+      }
+    }
+  } finally {
+    asmDragInFlight = false;
+  }
+}
+
+async function flushAndEndAsmDrag(commit: boolean) {
+  while (asmDragInFlight || asmDragNextPos) {
+    await new Promise((r) => setTimeout(r, 8));
+  }
+  if (!asmDragStarted) return;
+  asmDragStarted = false;
+  try {
+    apply(await Solid.endComponentDrag(commit));
+  } catch (err) {
+    showToast(err, true);
+  }
+}
+
+function buildMateInputFromDraft(): MateInput | null {
+  if (mateDraft.refs.length < 2) return null;
+  if ((mateDraft.kind === "symmetric" || mateDraft.kind === "width") && mateDraft.refs.length < 3) return null;
+  return {
+    editId: mateDraft.editId,
+    kind: mateDraft.kind,
+    refA: mateDraft.refs[0]!.ref,
+    refB: mateDraft.refs[1]!.ref,
+    refC: mateDraft.refs[2]?.ref,
+    refD: mateDraft.refs[3]?.ref,
+    alignment: mateDraft.alignment,
+    value: mateDraft.kind === "distance" || mateDraft.kind === "angle" ? mateDraft.value : 0,
+    flip: mateDraft.flip,
+    lockRotation: mateDraft.kind === "concentric" ? mateDraft.lockRotation : false,
+  };
+}
+
+async function previewActiveMate() {
+  const input = buildMateInputFromDraft();
+  if (!input) return;
+  const seq = ++asmMatePreviewSeq;
+  try {
+    const prev = await Solid.previewMate(input);
+    if (seq !== asmMatePreviewSeq || asmPanel !== "mate") return;
+    mateDraft = { ...mateDraft, previewError: undefined };
+    applyFastAssemblyPose(prev);
+  } catch (err) {
+    if (seq !== asmMatePreviewSeq) return;
+    mateDraft = { ...mateDraft, previewError: err instanceof Error ? err.message : String(err) };
+    const pmHost = document.querySelector<HTMLElement>("#panel-props");
+    if (pmHost) showError(pmHost, mateDraft.previewError ?? "");
+  }
+}
+
+async function commitActiveMate(keepOpen: boolean) {
+  const input = buildMateInputFromDraft();
+  if (!input) {
+    if (!keepOpen) closeAssemblyPanel(false);
+    else showToast("请先在 3D 视口选择至少两个几何实体", true);
+    return;
+  }
+  try {
+    const res = mateDraft.editId
+      ? await Solid.updateMate(mateDraft.editId, input)
+      : await Solid.addMate(input);
+    if (keepOpen && !mateDraft.editId) {
+      mateDraft = {
+        ...mateDraft,
+        editId: undefined,
+        refs: [],
+        previewError: undefined,
+      };
+      apply(res);
+    } else {
+      asmPanel = null;
+      managerTab = "tree";
+      apply(res);
+    }
+  } catch (err) {
+    showToast(err, true);
+    mateDraft = { ...mateDraft, previewError: err instanceof Error ? err.message : String(err) };
+    renderProps();
+  }
+}
+
+function openEditMatePM(m: MateView) {
+  if (!snap?.assembly) return;
+  const comps = snap.assembly.components;
+  const refs: { ref: MateRef; label: string }[] = [
+    { ref: m.refA, label: formatMateRefLabel(m.refA, comps) },
+    { ref: m.refB, label: formatMateRefLabel(m.refB, comps) },
+  ];
+  if (m.refC) refs.push({ ref: m.refC, label: formatMateRefLabel(m.refC, comps) });
+  if (m.refD) refs.push({ ref: m.refD, label: formatMateRefLabel(m.refD, comps) });
+  mateDraft = {
+    editId: m.id,
+    refs,
+    kind: m.kind,
+    availableKinds: ["coincident", "parallel", "perpendicular", "tangent", "concentric", "lock", "distance", "angle", "symmetric", "width"],
+    alignment: m.alignment === "aligned" ? "aligned" : "antiAligned",
+    value: m.value || 0,
+    flip: !!m.flip,
+    lockRotation: !!m.lockRotation,
+  };
+  asmPanel = "mate";
+  managerTab = "props";
+  render();
+}
+
+function openExplodedViewPM(viewId?: string) {
+  const asm = snap?.assembly;
+  const vid = viewId || asm?.activeExplodeId || asm?.explodedViews[0]?.id || "";
+  explodeDraft = {
+    ...explodeDraft,
+    viewId: vid,
+    selectedCompIds: selectedAsmCompIds.length ? [...selectedAsmCompIds] : explodeDraft.selectedCompIds,
+  };
+  asmPanel = "explode";
+  managerTab = "props";
+  render();
+}
+
+function syncExplodeTriadToViewport() {
+  if (asmPanel !== "explode" || !snap?.assembly || explodeDraft.selectedCompIds.length === 0) {
+    vp.setExplodeTriad([], null);
+    return;
+  }
+  const selected = snap.assembly.components.filter((c) => explodeDraft.selectedCompIds.includes(c.id));
+  if (selected.length === 0) {
+    vp.setExplodeTriad([], null);
+    return;
+  }
+  let cx = 0, cy = 0, cz = 0;
+  for (const c of selected) {
+    cx += c.displayPose.pos.x;
+    cy += c.displayPose.pos.y;
+    cz += c.displayPose.pos.z;
+  }
+  const n = selected.length;
+  vp.setExplodeTriad(explodeDraft.selectedCompIds, { x: cx / n, y: cy / n, z: cz / n });
+}
+
+function stopExplodeAnimation() {
+  if (explodeAnimTimer !== null) {
+    clearInterval(explodeAnimTimer);
+    explodeAnimTimer = null;
+  }
+  if (explodeDraft.animating) {
+    explodeDraft = { ...explodeDraft, animating: false };
+  }
+}
+
+async function toggleExplodeAnimation(viewId?: string) {
+  if (!snap?.assembly) return;
+  if (explodeAnimTimer !== null) {
+    stopExplodeAnimation();
+    renderProps();
+    return;
+  }
+  const vid = viewId || explodeDraft.viewId || snap.assembly.activeExplodeId || snap.assembly.explodedViews[0]?.id;
+  if (!vid) {
+    showToast("请先新建爆炸视图并添加至少一个爆炸步骤", true);
+    return;
+  }
+  const startFactor = snap.assembly.explodeFactor ?? 0;
+  const targetFactor = startFactor > 0.5 ? 0 : 1;
+  if (snap.assembly.activeExplodeId !== vid) {
+    apply(await Solid.setActiveExplodedView(vid, startFactor));
+  }
+  explodeDraft = { ...explodeDraft, viewId: vid, animating: true };
+  renderProps();
+
+  let step = 0;
+  const totalSteps = 28;
+  let busy = false;
+  explodeAnimTimer = window.setInterval(async () => {
+    if (busy) return;
+    busy = true;
+    step++;
+    const t = Math.min(1, step / totalSteps);
+    const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    const f = startFactor + (targetFactor - startFactor) * ease;
+    try {
+      const s = await Solid.setExplodeFactor(f);
+      if (snap?.assembly && s.assembly) {
+        snap.assembly.explodeFactor = s.assembly.explodeFactor;
+      }
+      applyFastAssemblyPose(s);
+      const sl = document.querySelector<HTMLInputElement>("#exp-slider");
+      const pct = document.querySelector<HTMLElement>("#exp-pct");
+      if (sl) sl.value = String(Math.round(f * 100));
+      if (pct) pct.textContent = `${Math.round(f * 100)}%`;
+    } catch {
+      stopExplodeAnimation();
+    } finally {
+      busy = false;
+    }
+    if (step >= totalSteps) {
+      stopExplodeAnimation();
+      try {
+        apply(await Solid.setActiveExplodedView(vid, targetFactor));
+      } catch {
+        renderProps();
+      }
+    }
+  }, 30);
+}
+
+async function applyAssemblySectionSlice() {
+  if (!snap?.assembly) return;
+  const n = sectionCfg.flipped
+    ? { x: -sectionCfg.normal.x, y: -sectionCfg.normal.y, z: -sectionCfg.normal.z }
+    : sectionCfg.normal;
+  const origin = {
+    x: sectionCfg.normal.x * sectionCfg.offset,
+    y: sectionCfg.normal.y * sectionCfg.offset,
+    z: sectionCfg.normal.z * sectionCfg.offset,
+  };
+  try {
+    const res = await Solid.assemblySectionView(origin, n);
+    vp.setAssemblySection(res);
+  } catch (err) {
+    showToast(err, true);
+  }
+}
+
+function closeAssemblyPanel(revertPreview: boolean) {
+  stopExplodeAnimation();
+  const wasMate = asmPanel === "mate";
+  asmPanel = null;
+  managerTab = "tree";
+  interferenceSelectedPair = null;
+  vp.highlightInterferencePair(null);
+  vp.setExplodeTriad([], null);
+  if (revertPreview && wasMate && snap) {
+    vp.setSnapshot(snap);
+  }
+  render();
+}
+
+async function handleAssemblyCommand(id: string) {
+  if (!snap?.assembly) return;
+  const asm = snap.assembly;
+  evalPanel = null;
+
+  if (id === "asm:insert") {
+    const openParts = (snap.tabs ?? []).filter((t) => t.kind === "part");
+    insertDraft = {
+      ...insertDraft,
+      mode: openParts.length > 0 ? "openDoc" : "preset",
+      sourceDocId: openParts[0]?.id ?? "",
+      fixed: asm.components.length === 0,
+    };
+    asmPanel = "insert";
+    managerTab = "props";
+    render();
+    return;
+  }
+
+  if (id === "asm:mate") {
+    mateDraft = {
+      refs: [],
+      kind: "coincident",
+      availableKinds: ["coincident", "parallel", "perpendicular", "tangent", "concentric", "lock", "distance", "angle"],
+      alignment: "antiAligned",
+      value: 10,
+      flip: false,
+      lockRotation: false,
+    };
+    asmPanel = "mate";
+    managerTab = "props";
+    render();
+    return;
+  }
+
+  if (id === "asm:move") {
+    const firstFree = asm.components.find((c) => !c.fixed && !c.patternId) ?? asm.components[0];
+    moveDraft = {
+      ...moveDraft,
+      compId: selectedAsmCompIds[0] || firstFree?.id || "",
+    };
+    asmPanel = "move";
+    managerTab = "props";
+    render();
+    return;
+  }
+
+  if (id === "asm:linearPattern" || id === "asm:circularPattern") {
+    const defaultSrc = selectedAsmCompIds.length
+      ? [...selectedAsmCompIds]
+      : asm.components[0] ? [asm.components[0].id] : [];
+    patternDraft = {
+      ...patternDraft,
+      kind: id === "asm:circularPattern" ? "circular" : "linear",
+      sourceIds: defaultSrc,
+    };
+    asmPanel = "pattern";
+    managerTab = "props";
+    render();
+    return;
+  }
+
+  if (id === "asm:explode") {
+    openExplodedViewPM();
+    return;
+  }
+
+  if (id === "asm:toggleExplode") {
+    stopExplodeAnimation();
+    const vid = asm.activeExplodeId || asm.explodedViews[0]?.id;
+    if (!vid) {
+      openExplodedViewPM();
+      showToast("尚无爆炸视图，请先添加爆炸步骤", false);
+      return;
+    }
+    const nextFactor = asm.explodeFactor > 0.01 ? 0 : 1;
+    apply(await Solid.setActiveExplodedView(vid, nextFactor));
+    return;
+  }
+
+  if (id === "asm:interference") {
+    asmPanel = "interference";
+    managerTab = "props";
+    render();
+    return;
+  }
+
+  if (id === "asm:makeDrawing") {
+    apply(await Solid.createDrawingFromDoc(snap.docId || "", "A3", true));
+    return;
+  }
+}
+
+function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot["assembly"]>, units: UnitSystem): boolean {
+  if (asmPanel === "insert") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    const openParts = (snap?.tabs ?? []).filter((t) => t.kind === "part");
+    renderInsertComponentPM(panel, openParts, insertDraft, units, asm.components.length === 0, {
+      update(patch) {
+        insertDraft = { ...insertDraft, ...patch };
+        renderProps();
+      },
+      async insert() {
+        try {
+          const input = {
+            sourceDocId: insertDraft.mode === "openDoc" ? insertDraft.sourceDocId : "",
+            presetKind: insertDraft.mode === "preset" ? insertDraft.presetKind : "",
+            pos: insertDraft.pos,
+            hasPos: insertDraft.useCustomPos,
+            fixed: insertDraft.fixed,
+          };
+          const res = await Solid.insertComponent(input);
+          if (!insertDraft.keepOpen) {
+            asmPanel = null;
+            managerTab = "tree";
+          } else {
+            insertDraft = { ...insertDraft, fixed: false };
+          }
+          apply(res);
+          vp.fit();
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async browseFile() {
+        try {
+          const res = await Solid.insertComponentDialog();
+          if (!insertDraft.keepOpen) {
+            asmPanel = null;
+            managerTab = "tree";
+          }
+          apply(res);
+          vp.fit();
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      close() {
+        closeAssemblyPanel(false);
+      },
+    });
+    return true;
+  }
+
+  if (asmPanel === "mate") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderMatePM(panel, mateDraft, units, {
+      update(patch) {
+        mateDraft = { ...mateDraft, ...patch };
+        renderProps();
+        void previewActiveMate();
+      },
+      removeRef(index) {
+        mateDraft = { ...mateDraft, refs: mateDraft.refs.filter((_, i) => i !== index) };
+        renderProps();
+      },
+      clearRefs() {
+        mateDraft = { ...mateDraft, refs: [], previewError: undefined };
+        if (snap) vp.setSnapshot(snap);
+        renderProps();
+      },
+      commitAndContinue() {
+        void commitActiveMate(true);
+      },
+      commitAndClose() {
+        void commitActiveMate(false);
+      },
+      cancel() {
+        closeAssemblyPanel(true);
+      },
+    });
+    return true;
+  }
+
+  if (asmPanel === "move") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderMoveRotateComponentPM(panel, asm.components, moveDraft, units, {
+      update(patch) {
+        moveDraft = { ...moveDraft, ...patch };
+        vp.setAssemblyDragEnabled(moveDraft.freeDrag);
+        renderProps();
+      },
+      async applyMove() {
+        const cid = moveDraft.compId || asm.components[0]?.id;
+        if (!cid) return;
+        try {
+          apply(await Solid.moveComponentDelta(cid, moveDraft.dx, moveDraft.dy, moveDraft.dz));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async applyRotate() {
+        const cid = moveDraft.compId || asm.components[0]?.id;
+        if (!cid) return;
+        try {
+          apply(await Solid.rotateComponentDelta(cid, moveDraft.rx, moveDraft.ry, moveDraft.rz));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      close() {
+        closeAssemblyPanel(false);
+      },
+    });
+    return true;
+  }
+
+  if (asmPanel === "explode") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderExplodedViewPM(panel, asm, explodeDraft, units, {
+      update(patch) {
+        explodeDraft = { ...explodeDraft, ...patch };
+        if (patch.selectedCompIds) {
+          selectedAsmCompIds = patch.selectedCompIds;
+          vp.highlightComponents(selectedAsmCompIds);
+          syncExplodeTriadToViewport();
+        }
+        renderProps();
+      },
+      async createView() {
+        try {
+          const res = await Solid.addExplodedView(`爆炸视图${asm.explodedViews.length + 1}`);
+          explodeDraft = { ...explodeDraft, viewId: res.assembly?.activeExplodeId || "" };
+          apply(res);
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      selectView(viewId) {
+        explodeDraft = { ...explodeDraft, viewId };
+        void Solid.setActiveExplodedView(viewId, asm.explodeFactor).then(apply).catch((err) => showToast(err, true));
+      },
+      async addStep() {
+        try {
+          let vid = explodeDraft.viewId || asm.activeExplodeId || asm.explodedViews[0]?.id || "";
+          if (!vid) {
+            const created = await Solid.addExplodedView("爆炸视图1");
+            vid = created.assembly?.activeExplodeId || "";
+            apply(created);
+          }
+          const dir = axisCodeToVec(explodeDraft.axis);
+          const stepIdx = (snap?.assembly?.explodedViews.find((v) => v.id === vid)?.steps.length ?? 0) + 1;
+          const res = await Solid.addExplodeStep(vid, {
+            id: "",
+            name: `爆炸步骤${stepIdx}`,
+            componentIds: explodeDraft.selectedCompIds,
+            direction: dir,
+            distance: explodeDraft.distance,
+          });
+          apply(res);
+          apply(await Solid.setActiveExplodedView(vid, 1));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      deleteStep(viewId, stepId) {
+        void Solid.deleteExplodeStep(viewId, stepId).then(apply).catch((err) => showToast(err, true));
+      },
+      setFactor(factor) {
+        stopExplodeAnimation();
+        void Solid.setExplodeFactor(factor).then((s) => {
+          if (snap?.assembly && s.assembly) snap.assembly.explodeFactor = s.assembly.explodeFactor;
+          applyFastAssemblyPose(s);
+          renderStatusBarUI(currentUnits());
+        }).catch((err) => showToast(err, true));
+      },
+      toggleAnimate() {
+        void toggleExplodeAnimation();
+      },
+      close() {
+        closeAssemblyPanel(false);
+      },
+    });
+    return true;
+  }
+
+  if (asmPanel === "pattern") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderComponentPatternPM(panel, asm.components, patternDraft, units, {
+      update(patch) {
+        patternDraft = { ...patternDraft, ...patch };
+        renderProps();
+      },
+      async commit() {
+        if (patternDraft.sourceIds.length === 0) {
+          showToast("请至少选择一个源零部件", true);
+          return;
+        }
+        try {
+          const res = await Solid.addComponentPattern(patternDraftToInput(patternDraft));
+          asmPanel = null;
+          managerTab = "tree";
+          apply(res);
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      cancel() {
+        closeAssemblyPanel(false);
+      },
+    });
+    return true;
+  }
+
+  if (asmPanel === "interference") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderInterferencePM(
+      panel,
+      asm.interference ?? null,
+      {
+        includeCoincidence: interferenceIncludeCoinc,
+        selectedPairIndex: interferenceSelectedPair,
+        running: interferenceRunning,
+      },
+      {
+        setIncludeCoincidence(v) {
+          interferenceIncludeCoinc = v;
+          renderProps();
+        },
+        async calculate() {
+          interferenceRunning = true;
+          interferenceSelectedPair = null;
+          renderProps();
+          try {
+            const res = await Solid.detectInterference(interferenceIncludeCoinc);
+            interferenceRunning = false;
+            apply(await Solid.stateFor(0));
+            if (res.pairs.length > 0) {
+              interferenceSelectedPair = 0;
+              vp.highlightInterferencePair(0);
+              renderProps();
+            }
+            showToast(res.summary, res.hasInterference);
+          } catch (err) {
+            interferenceRunning = false;
+            showToast(err, true);
+            renderProps();
+          }
+        },
+        selectPair(idx) {
+          interferenceSelectedPair = idx;
+          vp.highlightInterferencePair(idx);
+          renderProps();
+        },
+        async clear() {
+          interferenceSelectedPair = null;
+          vp.highlightInterferencePair(null);
+          apply(await Solid.clearInterference());
+        },
+        close() {
+          closeAssemblyPanel(false);
+        },
+      },
+    );
+    return true;
+  }
+
+  if (asmPanel === "asmMass" && asmMassResult) {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderAssemblyMassPM(panel, asmMassResult, units, () => closeAssemblyPanel(false));
+    return true;
+  }
+
+  return false;
+}
+
+// ---- Drawing Canvas & PropertyManager Orchestration -----------------------
+
+function ensureDrawingCanvas(): DrawingCanvas {
+  if (drawingCanvas) return drawingCanvas;
+  drawingCanvas = new DrawingCanvas($("#drawing-stage"), {
+    onSelect(sel) {
+      drwSelected = sel ? { kind: sel.kind, id: sel.id } : null;
+      if (sel?.kind === "view" && drwTool === "select") {
+        openEditDrawingViewPM(sel.id);
+      } else if (sel?.kind === "bom" && drwTool === "select") {
+        drwPanel = "bom";
+        managerTab = "props";
+        render();
+      } else {
+        renderTreePanel();
+        renderBreadcrumbBar();
+      }
+    },
+    onMoveView(viewId, pos) {
+      void Solid.moveDrawingView(viewId, pos).then(apply).catch((err) => showToast(err, true));
+    },
+    onMoveBOM(bomId, pos) {
+      void Solid.moveBOMTable(bomId, pos).then(apply).catch((err) => showToast(err, true));
+    },
+    onMoveBalloon(balloonId, anchor, elbow, textPos) {
+      void Solid.moveBalloon(balloonId, anchor, elbow, textPos).then(apply).catch((err) => showToast(err, true));
+    },
+    onCreateProjectedView(parentViewId, dir, pos) {
+      void Solid.addDrawingView({
+        kind: "projected",
+        parentViewId,
+        projectedDir: dir,
+        pos,
+        showLabel: true,
+      }).then((s) => {
+        drwTool = "select";
+        drwPanel = null;
+        apply(s);
+      }).catch((err) => showToast(err, true));
+    },
+    onCreateSectionLine(parentViewId, start, end) {
+      const parent = snap?.drawing?.views.find((v) => v.view.id === parentViewId)?.view;
+      const offsetPos = parent ? { x: parent.pos.x + 110, y: parent.pos.y } : { x: 260, y: 165 };
+      void Solid.addDrawingView({
+        kind: "section",
+        parentViewId,
+        pos: offsetPos,
+        sectionLine: {
+          label: drwToolOpts.sectionLabel || "A",
+          start,
+          end,
+          flipDir: drwToolOpts.sectionFlip,
+        },
+        showLabel: true,
+      }).then((s) => {
+        const nextChar = String.fromCharCode(((drwToolOpts.sectionLabel || "A").charCodeAt(0) - 65 + 1) % 26 + 65);
+        drwToolOpts = { ...drwToolOpts, sectionLabel: nextChar };
+        drwTool = "select";
+        drwPanel = null;
+        apply(s);
+      }).catch((err) => showToast(err, true));
+    },
+    onCreateDetailCircle(parentViewId, center, radius) {
+      const parent = snap?.drawing?.views.find((v) => v.view.id === parentViewId)?.view;
+      const offsetPos = parent ? { x: parent.pos.x + 115, y: parent.pos.y - 60 } : { x: 300, y: 120 };
+      const baseScale = parent?.scale || snap?.drawing?.scale || 1;
+      void Solid.addDrawingView({
+        kind: "detail",
+        parentViewId,
+        scale: baseScale * (drwToolOpts.detailScale || 2),
+        pos: offsetPos,
+        detailCircle: {
+          label: drwToolOpts.detailLabel || "B",
+          center,
+          radius: Math.max(4, radius),
+        },
+        showLabel: true,
+      }).then((s) => {
+        drwTool = "select";
+        drwPanel = null;
+        apply(s);
+      }).catch((err) => showToast(err, true));
+    },
+    onCreateDimension(viewId, p1, p2, textPos, kind, circle) {
+      const dim: DrawingDimension = {
+        id: "",
+        viewId,
+        kind: kind || "linear",
+        p1,
+        p2,
+        center: circle?.center,
+        radius: circle?.radius,
+        textPos,
+        value: 0,
+      };
+      void Solid.addDrawingDimension(dim).then(apply).catch((err) => showToast(err, true));
+    },
+    onCreateBalloon(viewId, anchor, elbow, textPos) {
+      const nextNo = (snap?.drawing?.balloons.length ?? 0) + 1;
+      const b: DrawingBalloon = {
+        id: "",
+        viewId,
+        itemNo: nextNo,
+        anchor,
+        elbow,
+        textPos,
+        leaderKind: "arrow",
+        style: "circle",
+      };
+      void Solid.addBalloon(b).then(apply).catch((err) => showToast(err, true));
+    },
+    onCreateNote(pos) {
+      const n: DrawingNote = {
+        id: "",
+        pos,
+        text: drwToolOpts.noteText || "技术要求：未注倒角 C1",
+        fontSize: drwToolOpts.noteFontSize || 3.5,
+      };
+      void Solid.addDrawingNote(n).then((s) => {
+        drwTool = "select";
+        drwPanel = null;
+        apply(s);
+      }).catch((err) => showToast(err, true));
+    },
+    onCreateCentermark(viewId, center, radius) {
+      void Solid.addCentermark(viewId, center, radius).then(apply).catch((err) => showToast(err, true));
+    },
+    onCursorSheet(pos) {
+      cursorSheet = pos;
+      updateCursorStatusOnly();
+    },
+  });
+  return drawingCanvas;
+}
+
+function openEditDrawingViewPM(viewId: string) {
+  const vs = snap?.drawing?.views.find((x) => x.view.id === viewId);
+  if (!vs) return;
+  const v = vs.view;
+  drwSelected = { kind: "view", id: viewId };
+  drawingCanvas?.setSelected("view", viewId);
+  drwViewDraft = {
+    mode: "edit",
+    editViewId: v.id,
+    sourceDocId: v.sourceDocId || "",
+    orientation: v.orientation || "front",
+    scale: v.scale || 0,
+    displayStyle: v.displayStyle || "hlr",
+    exploded: !!v.exploded,
+    includeIso: false,
+    showLabel: v.showLabel,
+    posX: v.pos.x,
+    posY: v.pos.y,
+  };
+  drwPanel = "editView";
+  managerTab = "props";
+  render();
+}
+
+function renderDrawingViewPaletteInto(body: HTMLElement) {
+  if (!snap) return;
+  const openModels = (snap.tabs ?? []).filter((t) => t.kind === "part" || t.kind === "assembly");
+  if (!drwPaletteSourceId || !openModels.some((m) => m.id === drwPaletteSourceId)) {
+    drwPaletteSourceId = openModels.find((m) => m.kind === "assembly")?.id ?? openModels[0]?.id ?? "";
+  }
+  renderViewPalette(body, openModels, drwPaletteSourceId, {
+    selectSource(docId) {
+      drwPaletteSourceId = docId;
+      render();
+    },
+    async refresh() {
+      try {
+        apply(await Solid.stateFor(lastBodyRev));
+      } catch (err) {
+        showToast(err, true);
+      }
+    },
+    async placeView(orientation, exploded) {
+      const src = openModels.find((m) => m.id === drwPaletteSourceId);
+      if (!src || !snap?.drawing) return;
+      const count = snap.drawing.views.length;
+      const col = count % 3;
+      const row = Math.floor(count / 3);
+      const pos = {
+        x: Math.min(snap.drawing.width - 70, 95 + col * 115),
+        y: Math.max(70, snap.drawing.height - 85 - row * 95),
+      };
+      try {
+        apply(await Solid.addDrawingView({
+          kind: orientation === "iso" ? "iso" : "model",
+          sourceKind: src.kind === "assembly" ? "assembly" : "part",
+          sourceDocId: src.id,
+          orientation,
+          scale: 0,
+          displayStyle: orientation === "iso" ? "shadedEdges" : "hlr",
+          exploded,
+          pos,
+          showLabel: true,
+        }));
+      } catch (err) {
+        showToast(err, true);
+      }
+    },
+    async placeStandard3Views() {
+      if (!drwPaletteSourceId) return;
+      try {
+        apply(await Solid.createStandard3Views(drwPaletteSourceId, true));
+      } catch (err) {
+        showToast(err, true);
+      }
+    },
+  });
+}
+
+async function handleDrawingCommand(id: string) {
+  if (!snap?.drawing) {
+    if (id === "drw:exportSvg" || id === "drw:exportDxf") {
+      showToast("请先切换到工程图文档", true);
+    }
+    return;
+  }
+  const drw = snap.drawing;
+  const openModels = (snap.tabs ?? []).filter((t) => t.kind === "part" || t.kind === "assembly");
+  const defaultSrc = drwPaletteSourceId || openModels.find((m) => m.kind === "assembly")?.id || openModels[0]?.id || "";
+
+  if (id === "drw:fit") {
+    drawingCanvas?.zoomToFit();
+    return;
+  }
+  if (id === "drw:exportSvg") {
+    await Solid.exportDrawingFile("svg");
+    apply(await Solid.stateFor(lastBodyRev));
+    return;
+  }
+  if (id === "drw:exportDxf") {
+    await Solid.exportDrawingFile("dxf");
+    apply(await Solid.stateFor(lastBodyRev));
+    return;
+  }
+  if (id === "drw:addSheet") {
+    const nextIdx = drw.sheets.length + 1;
+    apply(await Solid.addDrawingSheet(`图纸${nextIdx}`, drw.paperSize || "A3", drw.orientation || "landscape", drw.scale || 1));
+    return;
+  }
+  if (id === "drw:sheetProps" || id === "drw:editTitleBlock") {
+    drwTool = "select";
+    drwPanel = "sheetFormat";
+    managerTab = "props";
+    render();
+    return;
+  }
+  if (id === "drw:standard3") {
+    drwTool = "select";
+    drwViewDraft = {
+      ...drwViewDraft,
+      mode: "standard3",
+      sourceDocId: defaultSrc,
+      includeIso: true,
+    };
+    drwPanel = "standard3";
+    managerTab = "props";
+    render();
+    return;
+  }
+  if (id === "drw:modelView") {
+    drwTool = "select";
+    drwViewDraft = {
+      ...drwViewDraft,
+      mode: "create",
+      editViewId: undefined,
+      sourceDocId: defaultSrc,
+      posX: Math.round(drw.width * 0.35),
+      posY: Math.round(drw.height * 0.58),
+    };
+    drwPanel = "modelView";
+    managerTab = "props";
+    render();
+    return;
+  }
+  if (id === "drw:bom") {
+    drwTool = "select";
+    drwPanel = "bom";
+    managerTab = "props";
+    render();
+    return;
+  }
+
+  const toolMap: Record<string, { canvasTool: DrawingTool; pmTool: DrawingToolPMOptions["tool"] }> = {
+    "drw:projected": { canvasTool: "projectedView", pmTool: "projectedView" },
+    "drw:section": { canvasTool: "sectionLine", pmTool: "sectionLine" },
+    "drw:detail": { canvasTool: "detailCircle", pmTool: "detailCircle" },
+    "drw:dimension": { canvasTool: "dimension", pmTool: "dimension" },
+    "drw:balloon": { canvasTool: "balloon", pmTool: "balloon" },
+    "drw:autoBalloon": { canvasTool: "select", pmTool: "autoBalloon" },
+    "drw:note": { canvasTool: "note", pmTool: "note" },
+    "drw:centermark": { canvasTool: "centermark", pmTool: "centermark" },
+  };
+  const mapped = toolMap[id];
+  if (mapped) {
+    drwTool = mapped.canvasTool;
+    drwToolOpts = {
+      ...drwToolOpts,
+      tool: mapped.pmTool,
+      targetViewId: drwSelected?.kind === "view" ? drwSelected.id : (drw.views[0]?.view.id ?? ""),
+    };
+    drwPanel = "tool";
+    managerTab = "props";
+    render();
+  }
+}
+
+function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["drawing"]>): boolean {
+  if (drwPanel === "sheetFormat") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderSheetFormatPM(panel, drw, {
+      async apply(input: DrawingSheetInput) {
+        try {
+          const res = await Solid.updateDrawingSheet(input);
+          drwPanel = null;
+          managerTab = "tree";
+          apply(res);
+          requestAnimationFrame(() => drawingCanvas?.zoomToFit());
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      close() {
+        drwPanel = null;
+        managerTab = "tree";
+        render();
+      },
+    });
+    return true;
+  }
+
+  if (drwPanel === "standard3" || drwPanel === "modelView" || drwPanel === "editView") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    const openModels = (snap?.tabs ?? []).filter((t) => t.kind === "part" || t.kind === "assembly");
+    renderDrawingViewPM(panel, openModels, drwViewDraft, {
+      update(patch) {
+        drwViewDraft = { ...drwViewDraft, ...patch };
+        renderProps();
+      },
+      async commit() {
+        try {
+          if (drwViewDraft.mode === "standard3") {
+            apply(await Solid.createStandard3Views(drwViewDraft.sourceDocId, drwViewDraft.includeIso));
+          } else if (drwViewDraft.mode === "edit" && drwViewDraft.editViewId) {
+            const existing = drw.views.find((x) => x.view.id === drwViewDraft.editViewId)?.view;
+            const srcKind = existing?.sourceKind === "assembly" ? "assembly" : "part";
+            apply(await Solid.updateDrawingView(drwViewDraft.editViewId, makeDrawingViewInput(drwViewDraft, srcKind)));
+          } else {
+            const src = openModels.find((m) => m.id === drwViewDraft.sourceDocId);
+            const srcKind = src?.kind === "assembly" ? "assembly" : "part";
+            apply(await Solid.addDrawingView(makeDrawingViewInput(drwViewDraft, srcKind)));
+          }
+          drwPanel = null;
+          managerTab = "tree";
+          render();
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async deleteView(viewId) {
+        try {
+          drwPanel = null;
+          drwSelected = null;
+          managerTab = "tree";
+          apply(await Solid.deleteDrawingView(viewId));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      close() {
+        drwPanel = null;
+        managerTab = "tree";
+        render();
+      },
+    });
+    return true;
+  }
+
+  if (drwPanel === "bom") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderBOMPM(panel, drw, drwSelected?.kind === "view" ? drwSelected.id : "", {
+      async insertBOM(viewId) {
+        try {
+          const pos = { x: Math.max(30, drw.width - 190), y: Math.max(90, drw.height - 25) };
+          apply(await Solid.addBOMTable(viewId, pos));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async updateCell(bomId, partName, description) {
+        try {
+          apply(await Solid.updateBOMCell(bomId, partName, description));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async deleteBOM(bomId) {
+        try {
+          apply(await Solid.deleteBOMTable(bomId));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      close() {
+        drwPanel = null;
+        managerTab = "tree";
+        render();
+      },
+    });
+    return true;
+  }
+
+  if (drwPanel === "tool") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderDrawingToolPM(panel, drw, drwToolOpts, {
+      update(patch) {
+        drwToolOpts = { ...drwToolOpts, ...patch };
+        renderProps();
+      },
+      async runAutoBalloon(viewId) {
+        try {
+          apply(await Solid.autoBalloon(viewId));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async runAutoCentermarks(viewId) {
+        try {
+          apply(await Solid.autoCentermarks(viewId));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async addQuickNote(text, fontSize) {
+        try {
+          apply(await Solid.addDrawingNote({
+            id: "",
+            pos: { x: 40, y: 45 },
+            text,
+            fontSize,
+          }));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      close() {
+        drwTool = "select";
+        drwPanel = null;
+        managerTab = "tree";
+        render();
+      },
+    });
+    return true;
+  }
+
+  return false;
 }
 
 boot().catch((err) => {
