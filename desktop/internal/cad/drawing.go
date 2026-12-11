@@ -1,0 +1,809 @@
+package cad
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"time"
+)
+
+// DrawingVersion is the JSON format version for .osdrw engineering drawing files.
+const DrawingVersion = 1
+
+// PaperDimensions returns the ISO/GB sheet width and height in millimetres.
+// Origin (0, 0) is bottom-left, +X right, +Y up.
+func PaperDimensions(size, orientation string) (width, height float64) {
+	switch strings.ToUpper(strings.TrimSpace(size)) {
+	case "A4":
+		width, height = 297, 210
+	case "A2":
+		width, height = 594, 420
+	case "A1":
+		width, height = 841, 594
+	case "A0":
+		width, height = 1189, 841
+	default: // A3 default
+		width, height = 420, 297
+	}
+	if strings.EqualFold(strings.TrimSpace(orientation), "portrait") && width > height {
+		width, height = height, width
+	}
+	return width, height
+}
+
+// TitleBlock holds GB/T 10609 / ISO engineering drawing title block metadata.
+type TitleBlock struct {
+	Title            string `json:"title"`
+	DrawingNo        string `json:"drawingNo"`
+	PartNo           string `json:"partNo,omitempty"`
+	Material         string `json:"material,omitempty"`
+	Scale            string `json:"scale"`            // e.g. "1:1"
+	DrawnBy          string `json:"drawnBy,omitempty"`
+	CheckedBy        string `json:"checkedBy,omitempty"`
+	Date             string `json:"date,omitempty"`
+	Company          string `json:"company,omitempty"`
+	Revision         string `json:"revision,omitempty"`
+	Standard         string `json:"standard"`         // "GB" | "ISO"
+	ProjectionMethod string `json:"projectionMethod"` // "firstAngle" | "thirdAngle"
+}
+
+// SectionLineSpec defines a cutting line placed on a parent view to derive a section view.
+type SectionLineSpec struct {
+	Label   string `json:"label"` // e.g. "A" -> "A-A"
+	Start   Vec2   `json:"start"` // sheet mm on parent view
+	End     Vec2   `json:"end"`   // sheet mm on parent view
+	FlipDir bool   `json:"flipDir,omitempty"`
+}
+
+// DetailCircleSpec defines a circular zoom region placed on a parent view for a detail view.
+type DetailCircleSpec struct {
+	Label  string  `json:"label"`  // e.g. "B"
+	Center Vec2    `json:"center"` // sheet mm on parent view
+	Radius float64 `json:"radius"` // sheet mm on parent view
+}
+
+// DrawingView defines one 2D orthographic, isometric, section, or detail view on a sheet.
+type DrawingView struct {
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	Kind             string            `json:"kind"`       // "standard"|"model"|"projected"|"section"|"detail"|"iso"
+	SourceKind       string            `json:"sourceKind"` // "part"|"assembly"
+	SourceDocID      string            `json:"sourceDocId,omitempty"`
+	SourcePath       string            `json:"sourcePath,omitempty"`
+	EmbeddedPart     *Document         `json:"embeddedPart,omitempty"`
+	EmbeddedAssembly *AssemblyDoc      `json:"embeddedAssembly,omitempty"`
+	Orientation      string            `json:"orientation"` // "front"|"back"|"top"|"bottom"|"left"|"right"|"iso"|"dimetric"|"trimetric"|"custom"
+	CustomDir        Vec3              `json:"customDir,omitempty"`
+	CustomUp         Vec3              `json:"customUp,omitempty"`
+	Scale            float64           `json:"scale"`        // e.g. 1.0, 0.5, 2.0 (0 = inherit sheet scale)
+	DisplayStyle     string            `json:"displayStyle"` // "hlr"|"hlv"|"shaded"|"shadedEdges"|"wireframe"
+	Exploded         bool              `json:"exploded,omitempty"`
+	ExplodeViewID    string            `json:"explodeViewId,omitempty"`
+	Pos              Vec2              `json:"pos"` // view center in sheet mm
+	ParentViewID     string            `json:"parentViewId,omitempty"`
+	ProjectedDir     string            `json:"projectedDir,omitempty"` // "top"|"bottom"|"left"|"right"|"iso"
+	SectionLine      *SectionLineSpec  `json:"sectionLine,omitempty"`
+	DetailCircle     *DetailCircleSpec `json:"detailCircle,omitempty"`
+	ShowLabel        bool              `json:"showLabel"`
+}
+
+// BOMRow is one aggregated Bill of Materials line item for an assembly drawing.
+type BOMRow struct {
+	ItemNo       int      `json:"itemNo"`
+	ComponentIDs []string `json:"componentIds,omitempty"`
+	PartName     string   `json:"partName"`
+	Description  string   `json:"description"`
+	Quantity     int      `json:"quantity"`
+	Material     string   `json:"material"`
+	MassKg       float64  `json:"massKg"`
+}
+
+// BOMTable defines an engineering drawing Bill of Materials table linked to an assembly view.
+type BOMTable struct {
+	ID            string            `json:"id"`
+	ViewID        string            `json:"viewId"`
+	Pos           Vec2              `json:"pos"` // top-left corner in sheet mm
+	ShowHeader    bool              `json:"showHeader"`
+	Columns       []string          `json:"columns"` // ["itemNo","partName","description","quantity","material","mass"]
+	DescOverrides map[string]string `json:"descOverrides,omitempty"`
+	Rows          []BOMRow          `json:"rows"`
+}
+
+// DrawingBalloon is an item-number callout linked to a BOM row on an assembly view.
+type DrawingBalloon struct {
+	ID          string `json:"id"`
+	ViewID      string `json:"viewId"`
+	ComponentID string `json:"componentId,omitempty"`
+	ItemNo      int    `json:"itemNo"`
+	Anchor      Vec2   `json:"anchor"`  // arrow/dot tip on view (sheet mm)
+	Elbow       Vec2   `json:"elbow"`   // leader bend point (sheet mm)
+	TextPos     Vec2   `json:"textPos"` // circle center (sheet mm)
+	LeaderKind  string `json:"leaderKind,omitempty"` // "arrow" | "dot"
+	Style       string `json:"style,omitempty"`      // "circle" | "underline"
+}
+
+// DrawingDimension is a 2D engineering dimension annotation on a drawing view.
+type DrawingDimension struct {
+	ID           string  `json:"id"`
+	ViewID       string  `json:"viewId"`
+	Kind         string  `json:"kind"` // "linear"|"horizontal"|"vertical"|"radius"|"diameter"|"angle"
+	P1           Vec2    `json:"p1"`   // sheet mm
+	P2           Vec2    `json:"p2"`   // sheet mm
+	Center       Vec2    `json:"center,omitempty"`
+	Radius       float64 `json:"radius,omitempty"`
+	TextPos      Vec2    `json:"textPos"`
+	Value        float64 `json:"value"` // true model mm (unscaled) or degrees
+	Prefix       string  `json:"prefix,omitempty"`
+	OverrideText string  `json:"overrideText,omitempty"`
+	Tolerance    string  `json:"tolerance,omitempty"`
+}
+
+// DrawingNote is a text annotation (optionally with leader line) placed on a sheet.
+type DrawingNote struct {
+	ID           string  `json:"id"`
+	ViewID       string  `json:"viewId,omitempty"`
+	Pos          Vec2    `json:"pos"`
+	Text         string  `json:"text"`
+	FontSize     float64 `json:"fontSize"` // mm, default 3.5
+	Bold         bool    `json:"bold,omitempty"`
+	HasLeader    bool    `json:"hasLeader,omitempty"`
+	LeaderTarget Vec2    `json:"leaderTarget,omitempty"`
+}
+
+// DrawingCentermark is a cross-hair centermark annotation placed on a projected circle/arc.
+type DrawingCentermark struct {
+	ID       string  `json:"id"`
+	ViewID   string  `json:"viewId"`
+	Center   Vec2    `json:"center"` // sheet mm
+	Radius   float64 `json:"radius"` // sheet mm
+	Extended bool    `json:"extended,omitempty"`
+}
+
+// DrawingSheet represents one drawing sheet with format, views, BOM tables, and annotations.
+type DrawingSheet struct {
+	ID               string               `json:"id"`
+	Name             string               `json:"name"`
+	PaperSize        string               `json:"paperSize"`        // "A4"|"A3"|"A2"|"A1"|"A0"
+	Orientation      string               `json:"orientation"`      // "landscape"|"portrait"
+	Scale            float64              `json:"scale"`            // e.g. 1.0
+	Standard         string               `json:"standard"`         // "GB"|"ISO"
+	ProjectionMethod string               `json:"projectionMethod"` // "firstAngle"|"thirdAngle"
+	TitleBlock       TitleBlock           `json:"titleBlock"`
+	Views            []*DrawingView       `json:"views"`
+	BOMTables        []*BOMTable          `json:"bomTables"`
+	Balloons         []*DrawingBalloon    `json:"balloons"`
+	Dimensions       []*DrawingDimension  `json:"dimensions"`
+	Notes            []*DrawingNote       `json:"notes"`
+	Centermarks      []*DrawingCentermark `json:"centermarks"`
+}
+
+// DrawingDoc is the root persistent document for an openSolid 2D drawing (.osdrw).
+type DrawingDoc struct {
+	Version       int             `json:"version"`
+	DocKind       string          `json:"docKind"` // always "drawing"
+	Title         string          `json:"title"`
+	Units         string          `json:"units"`
+	Sheets        []*DrawingSheet `json:"sheets"`
+	ActiveSheetID string          `json:"activeSheetId"`
+	NextID        int             `json:"nextId"`
+	Created       time.Time       `json:"created"`
+}
+
+// FormatScaleLabel formats a positive scale factor (e.g. 1.0 -> "1:1", 0.5 -> "1:2", 2.0 -> "2:1").
+func FormatScaleLabel(scale float64) string {
+	if scale <= 0 {
+		scale = 1.0
+	}
+	if math.Abs(scale-1.0) < 1e-6 {
+		return "1:1"
+	}
+	if scale < 1.0 {
+		inv := 1.0 / scale
+		if math.Abs(inv-math.Round(inv)) < 1e-3 {
+			return fmt.Sprintf("1:%d", int(math.Round(inv)))
+		}
+		return fmt.Sprintf("1:%.2g", inv)
+	}
+	if math.Abs(scale-math.Round(scale)) < 1e-3 {
+		return fmt.Sprintf("%d:1", int(math.Round(scale)))
+	}
+	return fmt.Sprintf("%.2g:1", scale)
+}
+
+// NewDrawingDoc creates a new drawing document with one default sheet (A3 landscape, GB First-Angle).
+func NewDrawingDoc(title, paperSize, orientation string) *DrawingDoc {
+	if strings.TrimSpace(title) == "" {
+		title = "工程图1"
+	}
+	if strings.TrimSpace(paperSize) == "" {
+		paperSize = "A3"
+	}
+	if strings.TrimSpace(orientation) == "" {
+		orientation = "landscape"
+	}
+	now := time.Now().UTC()
+	sheet := &DrawingSheet{
+		ID:               "sh1",
+		Name:             "图纸1",
+		PaperSize:        strings.ToUpper(paperSize),
+		Orientation:      orientation,
+		Scale:            1.0,
+		Standard:         "GB",
+		ProjectionMethod: "firstAngle",
+		TitleBlock: TitleBlock{
+			Title:            title,
+			DrawingNo:        "OS-001",
+			Scale:            "1:1",
+			DrawnBy:          "openSolid",
+			Date:             now.Format("2006-01-02"),
+			Revision:         "A",
+			Standard:         "GB",
+			ProjectionMethod: "firstAngle",
+		},
+		Views:       []*DrawingView{},
+		BOMTables:   []*BOMTable{},
+		Balloons:    []*DrawingBalloon{},
+		Dimensions:  []*DrawingDimension{},
+		Notes:       []*DrawingNote{},
+		Centermarks: []*DrawingCentermark{},
+	}
+	return &DrawingDoc{
+		Version:       DrawingVersion,
+		DocKind:       "drawing",
+		Title:         title,
+		Units:         "mm",
+		Sheets:        []*DrawingSheet{sheet},
+		ActiveSheetID: sheet.ID,
+		NextID:        1,
+		Created:       now,
+	}
+}
+
+// NewID generates a monotonically increasing identifier with prefix.
+func (d *DrawingDoc) NewID(prefix string) string {
+	d.NextID++
+	return fmt.Sprintf("%s%d", prefix, d.NextID)
+}
+
+// Sheet returns a sheet by ID.
+func (d *DrawingDoc) Sheet(id string) *DrawingSheet {
+	for _, s := range d.Sheets {
+		if s.ID == id {
+			return s
+		}
+	}
+	return nil
+}
+
+// ActiveSheet returns the active sheet (falling back to the first sheet if present).
+func (d *DrawingDoc) ActiveSheet() *DrawingSheet {
+	if s := d.Sheet(d.ActiveSheetID); s != nil {
+		return s
+	}
+	if len(d.Sheets) > 0 {
+		return d.Sheets[0]
+	}
+	return nil
+}
+
+// View returns a drawing view on the sheet by ID.
+func (s *DrawingSheet) View(id string) *DrawingView {
+	for _, v := range s.Views {
+		if v.ID == id {
+			return v
+		}
+	}
+	return nil
+}
+
+// Marshal serializes the DrawingDoc to indented JSON.
+func (d *DrawingDoc) Marshal() ([]byte, error) {
+	return MarshalDrawing(d)
+}
+
+// MarshalDrawing serializes a DrawingDoc to indented JSON with non-nil slice guarantees.
+func MarshalDrawing(d *DrawingDoc) ([]byte, error) {
+	if d == nil {
+		return nil, fmt.Errorf("工程图为空")
+	}
+	cp := *d
+	cp.Version = DrawingVersion
+	cp.DocKind = "drawing"
+	if cp.Units == "" {
+		cp.Units = "mm"
+	}
+	if cp.Sheets == nil {
+		cp.Sheets = []*DrawingSheet{}
+	}
+	for _, sh := range cp.Sheets {
+		ensureSheetNonNil(sh)
+	}
+	return json.MarshalIndent(&cp, "", "  ")
+}
+
+// UnmarshalDrawing parses a saved .osdrw JSON document into a DrawingDoc.
+func UnmarshalDrawing(data []byte) (*DrawingDoc, error) {
+	var d DrawingDoc
+	if err := json.Unmarshal(data, &d); err != nil {
+		return nil, fmt.Errorf("工程图格式无法识别: %w", err)
+	}
+	if d.Version > DrawingVersion {
+		return nil, fmt.Errorf("工程图版本 %d 高于本程序支持的 %d", d.Version, DrawingVersion)
+	}
+	if d.Version < 1 {
+		d.Version = DrawingVersion
+	}
+	d.DocKind = "drawing"
+	if d.Units == "" {
+		d.Units = "mm"
+	}
+	if d.Sheets == nil {
+		d.Sheets = []*DrawingSheet{}
+	}
+	for _, sh := range d.Sheets {
+		ensureSheetNonNil(sh)
+	}
+	if d.ActiveSheetID == "" && len(d.Sheets) > 0 {
+		d.ActiveSheetID = d.Sheets[0].ID
+	}
+	return &d, nil
+}
+
+func ensureSheetNonNil(sh *DrawingSheet) {
+	if sh == nil {
+		return
+	}
+	if sh.Scale <= 0 {
+		sh.Scale = 1.0
+	}
+	if sh.Standard == "" {
+		sh.Standard = "GB"
+	}
+	if sh.ProjectionMethod == "" {
+		sh.ProjectionMethod = "firstAngle"
+	}
+	if sh.Views == nil {
+		sh.Views = []*DrawingView{}
+	}
+	if sh.BOMTables == nil {
+		sh.BOMTables = []*BOMTable{}
+	}
+	for _, bom := range sh.BOMTables {
+		if bom.Columns == nil {
+			bom.Columns = []string{"itemNo", "partName", "description", "quantity", "material", "mass"}
+		}
+		if bom.Rows == nil {
+			bom.Rows = []BOMRow{}
+		}
+	}
+	if sh.Balloons == nil {
+		sh.Balloons = []*DrawingBalloon{}
+	}
+	if sh.Dimensions == nil {
+		sh.Dimensions = []*DrawingDimension{}
+	}
+	if sh.Notes == nil {
+		sh.Notes = []*DrawingNote{}
+	}
+	if sh.Centermarks == nil {
+		sh.Centermarks = []*DrawingCentermark{}
+	}
+}
+
+// ProjectedViewOrientation computes the derived standard view orientation when projecting
+// from parentOrient in direction projDir ("top"|"bottom"|"left"|"right"|"iso") under
+// projMethod ("firstAngle" GB/ISO vs "thirdAngle" ANSI).
+//
+// First-Angle (GB/ISO):
+//   - drag right  -> view from left   (e.g. front -> left)
+//   - drag left   -> view from right  (e.g. front -> right)
+//   - drag bottom -> view from top    (e.g. front -> top)
+//   - drag top    -> view from bottom (e.g. front -> bottom)
+//
+// Third-Angle (ANSI):
+//   - drag right  -> view from right  (e.g. front -> right)
+//   - drag left   -> view from left   (e.g. front -> left)
+//   - drag top    -> view from top    (e.g. front -> top)
+//   - drag bottom -> view from bottom (e.g. front -> bottom)
+func ProjectedViewOrientation(parentOrient, projDir, projMethod string) string {
+	dir := strings.ToLower(strings.TrimSpace(projDir))
+	if dir == "iso" {
+		return "iso"
+	}
+	right, up, _ := viewFrame(parentOrient, Vec3{}, Vec3{})
+	isThird := strings.EqualFold(strings.TrimSpace(projMethod), "thirdAngle")
+
+	var newViewDir Vec3
+	if isThird {
+		switch dir {
+		case "right":
+			newViewDir = right
+		case "left":
+			newViewDir = right.Scale(-1)
+		case "top", "up":
+			newViewDir = up
+		case "bottom", "down":
+			newViewDir = up.Scale(-1)
+		default:
+			return "iso"
+		}
+	} else {
+		// GB/ISO First-Angle projection (default).
+		switch dir {
+		case "right":
+			newViewDir = right.Scale(-1)
+		case "left":
+			newViewDir = right
+		case "bottom", "down":
+			newViewDir = up
+		case "top", "up":
+			newViewDir = up.Scale(-1)
+		default:
+			return "iso"
+		}
+	}
+	return orientationFromViewDir(newViewDir)
+}
+
+func orientationFromViewDir(d Vec3) string {
+	u := d.Unit()
+	candidates := []struct {
+		name string
+		dir  Vec3
+	}{
+		{"front", V3(0, 0, 1)},
+		{"back", V3(0, 0, -1)},
+		{"top", V3(0, 1, 0)},
+		{"bottom", V3(0, -1, 0)},
+		{"right", V3(1, 0, 0)},
+		{"left", V3(-1, 0, 0)},
+	}
+	best := "front"
+	bestDot := -2.0
+	for _, c := range candidates {
+		if dot := u.Dot(c.dir); dot > bestDot {
+			bestDot = dot
+			best = c.name
+		}
+	}
+	return best
+}
+
+// CreateStandard3Views creates Front + Top + Side (Left in firstAngle, Right in thirdAngle)
+// and an optional Isometric view neatly arranged on sheet according to sheet.ProjectionMethod.
+func CreateStandard3Views(
+	doc *DrawingDoc,
+	sheet *DrawingSheet,
+	sourceKind, sourceDocID, sourcePath string,
+	embPart *Document,
+	embAsm *AssemblyDoc,
+	includeIso bool,
+) []*DrawingView {
+	if doc == nil || sheet == nil {
+		return nil
+	}
+	w, h := PaperDimensions(sheet.PaperSize, sheet.Orientation)
+	// Usable drawing area inside GB/ISO border (left 25mm, others 10mm) and avoiding bottom-right title block.
+	usableLeft := 25.0
+	usableRight := w - 10.0
+	usableBot := 10.0
+	usableTop := h - 10.0
+	usableW := usableRight - usableLeft
+	usableH := usableTop - usableBot
+
+	col1X := usableLeft + usableW*0.30
+	col2X := usableLeft + usableW*0.70
+	rowTopY := usableBot + usableH*0.70
+	rowBotY := usableBot + usableH*0.32
+
+	isThird := strings.EqualFold(sheet.ProjectionMethod, "thirdAngle")
+
+	var frontPos, topPos, sidePos, isoPos Vec2
+	var sideProjDir string
+	var topProjDir string
+	if isThird {
+		// Third-Angle: Front bottom-left, Top directly above Front, Right to the right of Front, Iso top-right.
+		frontPos = V2(col1X, rowBotY)
+		topPos = V2(col1X, rowTopY)
+		sidePos = V2(col2X, rowBotY)
+		isoPos = V2(col2X, rowTopY)
+		topProjDir = "top"
+		sideProjDir = "right"
+	} else {
+		// First-Angle (GB/ISO): Front top-left, Top directly below Front, Left to the right of Front, Iso bottom-right (above title block).
+		frontPos = V2(col1X, rowTopY)
+		topPos = V2(col1X, rowBotY)
+		sidePos = V2(col2X, rowTopY)
+		isoPos = V2(col2X, math.Max(rowBotY+25, 95))
+		topProjDir = "bottom"
+		sideProjDir = "right"
+	}
+
+	makeBase := func(kind, name, orient string, pos Vec2, style string) *DrawingView {
+		return &DrawingView{
+			ID:               doc.NewID("dv"),
+			Name:             name,
+			Kind:             kind,
+			SourceKind:       sourceKind,
+			SourceDocID:      sourceDocID,
+			SourcePath:       sourcePath,
+			EmbeddedPart:     embPart,
+			EmbeddedAssembly: embAsm,
+			Orientation:      orient,
+			Scale:            0, // inherit sheet scale
+			DisplayStyle:     style,
+			Pos:              pos,
+			ShowLabel:        true,
+		}
+	}
+
+	vFront := makeBase("standard", "主视图", "front", frontPos, "hlr")
+
+	topOrient := ProjectedViewOrientation("front", topProjDir, sheet.ProjectionMethod)
+	vTop := makeBase("projected", "俯视图", topOrient, topPos, "hlr")
+	vTop.ParentViewID = vFront.ID
+	vTop.ProjectedDir = topProjDir
+
+	sideOrient := ProjectedViewOrientation("front", sideProjDir, sheet.ProjectionMethod)
+	sideName := "左视图"
+	if sideOrient == "right" {
+		sideName = "右视图"
+	}
+	vSide := makeBase("projected", sideName, sideOrient, sidePos, "hlr")
+	vSide.ParentViewID = vFront.ID
+	vSide.ProjectedDir = sideProjDir
+
+	views := []*DrawingView{vFront, vTop, vSide}
+	if includeIso {
+		vIso := makeBase("iso", "等轴测", "iso", isoPos, "shadedEdges")
+		views = append(views, vIso)
+	}
+
+	sheet.Views = append(sheet.Views, views...)
+	return views
+}
+
+// ComputeBOMTable aggregates active assembly components (including pattern-expanded instances)
+// into a deterministic Bill of Materials grouped by PartName.
+func ComputeBOMTable(asm *AssemblyDoc, build *AssemblyBuildResult, overrides map[string]string) []BOMRow {
+	rows := []BOMRow{}
+	if build == nil {
+		return rows
+	}
+
+	byPart := make(map[string]*BOMRow)
+	var order []string
+
+	for _, rc := range build.Components {
+		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed {
+			continue
+		}
+		partName := strings.TrimSpace(rc.Comp.PartName)
+		if partName == "" {
+			partName = rc.Comp.Name
+		}
+		row, exists := byPart[partName]
+		if !exists {
+			dens := rc.Comp.Density
+			if dens <= 0 {
+				dens = 7850
+			}
+			singleMass := ComputeMassProperties(rc.LocalMeshes, dens).Mass
+			desc := rc.Comp.Description
+			if overrides != nil {
+				if ov, ok := overrides[partName]; ok {
+					desc = ov
+				}
+			}
+			mat := rc.Comp.Material
+			if mat == "" {
+				mat = "合金钢"
+			}
+			row = &BOMRow{
+				ComponentIDs: []string{},
+				PartName:     partName,
+				Description:  desc,
+				Quantity:     0,
+				Material:     mat,
+				MassKg:       singleMass,
+			}
+			byPart[partName] = row
+			order = append(order, partName)
+		}
+		row.Quantity++
+		row.ComponentIDs = append(row.ComponentIDs, rc.Comp.ID)
+	}
+
+	for i, partName := range order {
+		row := byPart[partName]
+		row.ItemNo = i + 1
+		rows = append(rows, *row)
+	}
+	return rows
+}
+
+// GenerateAutoBalloons creates cleanly spaced, non-overlapping balloons around an assembly
+// drawing view linked to its BOM table (auto-creating a BOM table if none exists on the sheet).
+func GenerateAutoBalloons(
+	doc *DrawingDoc,
+	sheet *DrawingSheet,
+	viewID string,
+	build *DrawingBuildResult,
+	resolver PartResolver,
+) []*DrawingBalloon {
+	if doc == nil || sheet == nil || build == nil {
+		return []*DrawingBalloon{}
+	}
+	view := sheet.View(viewID)
+	if view == nil {
+		return []*DrawingBalloon{}
+	}
+	proj := build.Views[viewID]
+	if proj == nil {
+		return []*DrawingBalloon{}
+	}
+
+	// Find linked BOMTable or auto-create one.
+	var bom *BOMTable
+	for _, bt := range sheet.BOMTables {
+		if bt.ViewID == viewID {
+			bom = bt
+			break
+		}
+	}
+	if bom == nil && len(sheet.BOMTables) > 0 {
+		bom = sheet.BOMTables[0]
+	}
+	if bom == nil && view.SourceKind == "assembly" {
+		asmDoc, asmBuild := resolveDrawingAssembly(view, resolver)
+		if asmBuild != nil {
+			w, h := PaperDimensions(sheet.PaperSize, sheet.Orientation)
+			bom = &BOMTable{
+				ID:         doc.NewID("bom"),
+				ViewID:     viewID,
+				Pos:        V2(math.Max(30, w-155), h-18),
+				ShowHeader: true,
+				Columns:    []string{"itemNo", "partName", "description", "quantity", "material", "mass"},
+				Rows:       ComputeBOMTable(asmDoc, asmBuild, nil),
+			}
+			sheet.BOMTables = append(sheet.BOMTables, bom)
+		}
+	}
+	if bom == nil || len(bom.Rows) == 0 {
+		return []*DrawingBalloon{}
+	}
+
+	// Remove prior balloons belonging to this view to avoid duplicates on re-run.
+	kept := make([]*DrawingBalloon, 0, len(sheet.Balloons))
+	for _, b := range sheet.Balloons {
+		if b.ViewID != viewID {
+			kept = append(kept, b)
+		}
+	}
+	sheet.Balloons = kept
+
+	type anchorItem struct {
+		itemNo int
+		compID string
+		anchor Vec2
+	}
+	items := make([]anchorItem, 0, len(bom.Rows))
+	for _, row := range bom.Rows {
+		compID := ""
+		anchor := view.Pos
+		for _, cid := range row.ComponentIDs {
+			if pt, ok := proj.CompAnchors[cid]; ok {
+				compID = cid
+				anchor = pt
+				break
+			}
+		}
+		if compID == "" && len(row.ComponentIDs) > 0 {
+			compID = row.ComponentIDs[0]
+		}
+		items = append(items, anchorItem{itemNo: row.ItemNo, compID: compID, anchor: anchor})
+	}
+
+	// Split items between top edge (up to half, or all if <= 4) and right edge to keep leaders short & non-crossing.
+	var topItems, rightItems []anchorItem
+	if len(items) <= 4 {
+		topItems = items
+	} else {
+		// Assign items with higher Y to top edge, others to right edge.
+		midY := 0.5 * (proj.BoundsMin.Y + proj.BoundsMax.Y)
+		for _, it := range items {
+			if it.anchor.Y >= midY {
+				topItems = append(topItems, it)
+			} else {
+				rightItems = append(rightItems, it)
+			}
+		}
+		if len(topItems) == 0 {
+			half := (len(items) + 1) / 2
+			topItems = items[:half]
+			rightItems = items[half:]
+		}
+	}
+
+	sort.Slice(topItems, func(i, j int) bool { return topItems[i].anchor.X < topItems[j].anchor.X })
+	sort.Slice(rightItems, func(i, j int) bool { return rightItems[i].anchor.Y > rightItems[j].anchor.Y })
+
+	w, h := PaperDimensions(sheet.PaperSize, sheet.Orientation)
+	const minSpacing = 14.0
+	const marginOff = 16.0
+
+	clampSheet := func(p Vec2) Vec2 {
+		return V2(
+			math.Max(32, math.Min(w-18, p.X)),
+			math.Max(18, math.Min(h-18, p.Y)),
+		)
+	}
+
+	created := make([]*DrawingBalloon, 0, len(items))
+
+	// Place top-edge balloons evenly spaced left-to-right.
+	if len(topItems) > 0 {
+		n := len(topItems)
+		span := math.Max(proj.BoundsMax.X-proj.BoundsMin.X, float64(n-1)*minSpacing)
+		cx := 0.5 * (proj.BoundsMin.X + proj.BoundsMax.X)
+		startX := cx - 0.5*span
+		stepX := 0.0
+		if n > 1 {
+			stepX = math.Max(minSpacing, span/float64(n-1))
+			startX = cx - 0.5*stepX*float64(n-1)
+		}
+		targetY := proj.BoundsMax.Y + marginOff
+		for i, it := range topItems {
+			textPos := clampSheet(V2(startX+float64(i)*stepX, targetY))
+			elbow := V2(textPos.X, math.Max(it.anchor.Y, textPos.Y-6.0))
+			b := &DrawingBalloon{
+				ID:          doc.NewID("bal"),
+				ViewID:      viewID,
+				ComponentID: it.compID,
+				ItemNo:      it.itemNo,
+				Anchor:      it.anchor,
+				Elbow:       elbow,
+				TextPos:     textPos,
+				LeaderKind:  "arrow",
+				Style:       "circle",
+			}
+			sheet.Balloons = append(sheet.Balloons, b)
+			created = append(created, b)
+		}
+	}
+
+	// Place right-edge balloons evenly spaced top-to-bottom.
+	if len(rightItems) > 0 {
+		n := len(rightItems)
+		span := math.Max(proj.BoundsMax.Y-proj.BoundsMin.Y, float64(n-1)*minSpacing)
+		cy := 0.5 * (proj.BoundsMin.Y + proj.BoundsMax.Y)
+		stepY := 0.0
+		startY := cy
+		if n > 1 {
+			stepY = math.Max(minSpacing, span/float64(n-1))
+			startY = cy + 0.5*stepY*float64(n-1)
+		}
+		targetX := proj.BoundsMax.X + marginOff
+		for i, it := range rightItems {
+			textPos := clampSheet(V2(targetX, startY-float64(i)*stepY))
+			elbow := V2(math.Min(textPos.X-6.0, math.Max(it.anchor.X, proj.BoundsMax.X+6.0)), textPos.Y)
+			b := &DrawingBalloon{
+				ID:          doc.NewID("bal"),
+				ViewID:      viewID,
+				ComponentID: it.compID,
+				ItemNo:      it.itemNo,
+				Anchor:      it.anchor,
+				Elbow:       elbow,
+				TextPos:     textPos,
+				LeaderKind:  "arrow",
+				Style:       "circle",
+			}
+			sheet.Balloons = append(sheet.Balloons, b)
+			created = append(created, b)
+		}
+	}
+
+	return created
+}
