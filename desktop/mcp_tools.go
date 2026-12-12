@@ -348,6 +348,15 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 				"sketchId":   f.SketchID,
 				"suppressed": f.Suppressed,
 			}
+			if f.Kind == cad.FeatPipe || f.Kind == cad.FeatSweep {
+				item["pathSketchId"] = f.PathSketchID
+				if info := t.partBuild.Pipe(f.ID); info != nil {
+					item["pipe"] = info
+				}
+				if f.BendRadius != 0 {
+					item["bendRadius"] = round4(f.BendRadius)
+				}
+			}
 			if f.Kind == cad.FeatLoft {
 				item["ruled"] = f.Ruled
 				ids := f.ProfileSketchIDs
@@ -359,7 +368,7 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			if f.Kind.IsSurface() || f.Kind == cad.FeatThicken {
 				describeSurface(item, f)
 			}
-			if f.Op == "boss" && (f.Kind == cad.FeatThicken || f.Kind == cad.FeatExtrude || f.Kind == cad.FeatRevolve || f.Kind == cad.FeatLoft) {
+			if f.Op == "boss" && (f.Kind == cad.FeatThicken || f.Kind == cad.FeatExtrude || f.Kind == cad.FeatRevolve || f.Kind == cad.FeatLoft || f.Kind == cad.FeatPipe) {
 				item["merge"] = f.Merge
 			}
 			if f.Depth != 0 {

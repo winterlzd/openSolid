@@ -197,7 +197,7 @@ func (d *Document) validateHistoryOrder() error {
 	g := d.historyGraph(nil)
 	applied := map[string]bool{}
 	for i, f := range d.Features {
-		if err := f.validateSurface(); err != nil {
+		if err := f.validateFeatureOptions(); err != nil {
 			return err
 		}
 		if err := d.checkSheetFeature(i, f); err != nil {

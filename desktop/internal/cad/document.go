@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 15
+const DocumentVersion = 16
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -23,6 +23,7 @@ const (
 	FeatChamfer  FeatureKind = "chamfer"
 	FeatFillet   FeatureKind = "fillet"
 	FeatCircular FeatureKind = "circularPattern"
+	FeatPipe     FeatureKind = "pipe"
 	FeatSweep    FeatureKind = "sweep"
 	FeatLoft     FeatureKind = "loft"
 	FeatMirror   FeatureKind = "mirror"
@@ -130,6 +131,7 @@ type Feature struct {
 	Thickness        float64     `json:"thickness,omitempty"`
 	Faces            []FaceRef   `json:"faces,omitempty"`
 	TargetFaces      []FaceRef   `json:"targetFaces,omitempty"`
+	BendRadius       float64     `json:"bendRadius,omitempty"`
 	PathSketchID     string      `json:"pathSketchId,omitempty"`
 	SecondSketchID   string      `json:"secondSketchId,omitempty"`
 	Ruled            bool        `json:"ruled,omitempty"`
@@ -251,6 +253,7 @@ func (d *Document) RemoveFeature(id string) {
 
 // BuildResult is the rebuilt geometry of a document.
 type BuildResult struct {
+	pipes           map[string]PipeInfo
 	Surfaces        []SurfaceBody
 	detailPicks     map[string][]detailPick
 	AxisErrors      map[string]string
@@ -279,6 +282,7 @@ func (d *Document) Rebuild() *BuildResult { return d.rebuild(nil, false) }
 
 func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult {
 	res := &BuildResult{
+		pipes:         map[string]PipeInfo{},
 		detailPicks:   map[string][]detailPick{},
 		SupportErrors: map[string]string{},
 		Effects:       map[string]*Mesh{},
@@ -381,7 +385,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		var cutBodies []*Mesh
 		if err == nil && f.Kind == FeatHole {
 			cutBodies, err = drillBodies(res.Bodies, mesh)
-		} else if err == nil && f.Ruled && f.Op == "cut" {
+		} else if err == nil && (f.Ruled || f.Kind == FeatPipe) && f.Op == "cut" {
 			cutBodies, err = checkedProfileCut(res.Bodies, mesh)
 		}
 		if err != nil {
@@ -467,7 +471,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 				res.Bodies[i] = ScaleMesh(res.Bodies[i], f.ScaleFactor, res.Bodies[i].Center())
 			}
 		default:
-			if f.Merge && len(res.Bodies) > 0 && (f.Kind == FeatExtrude || f.Kind == FeatRevolve || f.Kind == FeatSweep || f.Kind == FeatLoft || f.Kind == FeatRib || f.Kind == FeatThicken) {
+			if f.Merge && len(res.Bodies) > 0 && (f.Kind == FeatExtrude || f.Kind == FeatRevolve || f.Kind == FeatSweep || f.Kind == FeatPipe || f.Kind == FeatLoft || f.Kind == FeatRib || f.Kind == FeatThicken) {
 				res.Bodies = mergeBodyIntoList(res.Bodies, mesh)
 			} else {
 				res.Bodies = append(res.Bodies, mesh)
@@ -660,6 +664,16 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		return d.detailMesh(f, res)
 	case FeatShell:
 		return d.shellFeature(f, res)
+	case FeatPipe:
+		path, err := d.pipePath(f)
+		if err != nil {
+			return nil, err
+		}
+		mesh, err := pipeMesh(path, f.Radius, f.pipeInnerRadius(), f.ID)
+		if err == nil {
+			res.pipes[f.ID] = f.pipeInfo(path)
+		}
+		return mesh, err
 	case FeatSweep:
 		var guides []*Sketch
 		for _, gid := range f.GuideSketchIDs {
@@ -850,6 +864,9 @@ func (d *Document) Marshal() ([]byte, error) {
 		if f.Ruled {
 			cp.Version = max(cp.Version, 15)
 		}
+		if f.Kind == FeatPipe {
+			cp.Version = max(cp.Version, 16)
+		}
 	}
 	if d.Imported.hasSurfaces() {
 		cp.Version = max(cp.Version, 13)
@@ -857,7 +874,7 @@ func (d *Document) Marshal() ([]byte, error) {
 	return json.MarshalIndent(&cp, "", "  ")
 }
 
-// UnmarshalDocument reads v1–v15 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v16 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -899,7 +916,7 @@ func (d *Document) validateLoaded() error {
 				f.Reverse = false
 			}
 		}
-		if err := f.validateSurface(); err != nil {
+		if err := f.validateFeatureOptions(); err != nil {
 			return err
 		}
 		if err := d.checkSheetFeature(i, f); err != nil {

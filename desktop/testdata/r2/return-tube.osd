@@ -1,0 +1,177 @@
+{
+  "version": 16,
+  "title": "蛇形回弯管",
+  "units": "mm",
+  "sketches": [
+    {
+      "id": "sk2",
+      "name": "折线-管路中心",
+      "support": "前视基准面",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Front"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e3",
+          "kind": "line",
+          "pts": [
+            {
+              "x": -60,
+              "y": -45
+            },
+            {
+              "x": 60,
+              "y": -45
+            }
+          ]
+        },
+        {
+          "id": "e4",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 60,
+              "y": -45
+            },
+            {
+              "x": 60,
+              "y": -15
+            }
+          ]
+        },
+        {
+          "id": "e5",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 60,
+              "y": -15
+            },
+            {
+              "x": -60,
+              "y": -15
+            }
+          ]
+        },
+        {
+          "id": "e6",
+          "kind": "line",
+          "pts": [
+            {
+              "x": -60,
+              "y": -15
+            },
+            {
+              "x": -60,
+              "y": 15
+            }
+          ]
+        },
+        {
+          "id": "e7",
+          "kind": "line",
+          "pts": [
+            {
+              "x": -60,
+              "y": 15
+            },
+            {
+              "x": 60,
+              "y": 15
+            }
+          ]
+        },
+        {
+          "id": "e8",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 60,
+              "y": 15
+            },
+            {
+              "x": 60,
+              "y": 45
+            }
+          ]
+        },
+        {
+          "id": "e9",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 60,
+              "y": 45
+            },
+            {
+              "x": -60,
+              "y": 45
+            }
+          ]
+        }
+      ],
+      "constraints": null,
+      "hidden": true
+    }
+  ],
+  "features": [
+    {
+      "id": "f10",
+      "name": "圆形扫描-回弯管",
+      "kind": "pipe",
+      "sketchId": "",
+      "op": "boss",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 5,
+      "thickness": 1.25,
+      "bendRadius": 15,
+      "pathSketchId": "sk2",
+      "merge": true,
+      "suppressed": false
+    }
+  ],
+  "nextId": 10,
+  "created": "2026-12-12T20:30:00Z"
+}

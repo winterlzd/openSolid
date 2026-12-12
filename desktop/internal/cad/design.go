@@ -341,7 +341,7 @@ func (d *Document) applyDesignRow(row *DesignRow) (*BuildResult, error) {
 		f.Suppressed = row.Suppressed[f.ID]
 		// Suppressed entries are skipped by Rebuild. Validate the persisted
 		// profile as well so it remains readable and can be unsuppressed.
-		if err := f.validateSurface(); err != nil {
+		if err := f.validateFeatureOptions(); err != nil {
 			return nil, err
 		}
 		if f.Kind == FeatSheet && f.Suppressed {

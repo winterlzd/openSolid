@@ -11,6 +11,7 @@ import (
 // parameters through section matching so that exact exports never depend on
 // the render mesh. Non-analytic sketch inputs are explicitly display-only.
 type surfaceSection struct {
+	endRefs                        [2]string // original endpoints of an open pipe centerline
 	plane                          Plane
 	segs                           []exactSeg
 	knots                          []float64
@@ -40,6 +41,7 @@ func makeSurfaceSection(s *Sketch) (surfaceSection, error) {
 			continue
 		}
 		count++
+		first := len(parts)
 		switch e.Kind {
 		case EntityLine:
 			if len(e.Pts) != 2 {
@@ -78,6 +80,9 @@ func makeSurfaceSection(s *Sketch) (surfaceSection, error) {
 			sec.approx = true
 		default:
 			return sec, fmt.Errorf("曲面截面暂不支持 %s", e.Kind)
+		}
+		for i := first; i < len(parts); i++ {
+			parts[i].sourceID = e.ID
 		}
 		if len(parts) > maxSurfaceSegments {
 			return sec, fmt.Errorf("单个曲面截面最多 %d 段", maxSurfaceSegments)

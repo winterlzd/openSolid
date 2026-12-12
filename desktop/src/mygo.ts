@@ -828,6 +828,7 @@ export interface Feature {
   thickness?: number;
   faces?: FaceRef[];
   targetFaces?: FaceRef[];
+  bendRadius?: number;
   pathSketchId?: string;
   secondSketchId?: string;
   ruled?: boolean;
@@ -903,6 +904,7 @@ export interface FeatureInput {
   thickness: number;
   faces: FaceRef[];
   targetFaces?: FaceRef[];
+  bendRadius?: number;
   pathSketchId: string;
   secondSketchId: string;
   ruled?: boolean;
@@ -921,10 +923,11 @@ export interface FeatureInput {
 }
 
 /** FeatureKind names a history entry. */
-export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "sheet" | "draft" | "combine" | "surfaceExtrude" | "surfaceLoft" | "surfaceTrim" | "thicken";
+export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "pipe" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "sheet" | "draft" | "combine" | "surfaceExtrude" | "surfaceLoft" | "surfaceTrim" | "thicken";
 
 /** FeaturePreview is the non-mutating live preview mesh for PropertyManager. */
 export interface FeaturePreview {
+  pipe?: PipeInfo;
   detailEdges?: number;
   hole?: HoleSection;
   flat?: FlatPattern;
@@ -1270,6 +1273,19 @@ export interface ModelMeasurement {
   b: Vec3;
   axis: Vec3;
   error?: string;
+}
+
+/**
+ * PipeInfo describes the untrimmed sweep tool. Boolean operations can change
+ * the resulting part volume. Center length and wall area are analytic.
+ */
+export interface PipeInfo {
+  length: number;
+  volume: number;
+  area: number;
+  bends: number;
+  closed: boolean;
+  innerRadius: number;
 }
 
 /**

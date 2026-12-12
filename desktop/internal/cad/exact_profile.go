@@ -19,11 +19,12 @@ const (
 )
 
 type exactSeg struct {
-	kind   int     // 0=line, 1=arc
-	p0, p1 Vec2    // 起点与终点
-	center Vec2    // 圆弧圆心
-	radius float64 // 圆弧半径
-	sweep  float64 // 圆弧扫掠角（弧度，>0 CCW，<0 CW）
+	sourceID string  // originating entity on ordered sketch sections
+	kind     int     // 0=line, 1=arc
+	p0, p1   Vec2    // 起点与终点
+	center   Vec2    // 圆弧圆心
+	radius   float64 // 圆弧半径
+	sweep    float64 // 圆弧扫掠角（弧度，>0 CCW，<0 CW）
 }
 
 func (s exactSeg) reversed() exactSeg {
@@ -604,7 +605,7 @@ func lineArcIntersect(line, arc exactSeg, allowed []Vec2) bool {
 	}
 
 	start := arc.startAngle()
-	angTol := math.Max(1e-6, exactGeomTol/arc.radius)
+	angTol := math.Max(1e-12, exactGeomTol/arc.radius)
 	tTol := exactGeomTol / segLen
 
 	checkT := func(t float64) bool {
@@ -640,7 +641,7 @@ func arcArcIntersect(a, b exactSeg, allowed []Vec2) bool {
 		}
 		sA, lenA := normalizeArcCCW(a)
 		sB, lenB := normalizeArcCCW(b)
-		angTol := math.Max(1e-5, exactEndpointTol/math.Max(a.radius, b.radius))
+		angTol := math.Max(1e-12, exactEndpointTol/math.Max(a.radius, b.radius))
 		for k := -1; k <= 1; k++ {
 			shift := float64(k) * 2 * math.Pi
 			lo := math.Max(sA, sB+shift)
@@ -675,8 +676,8 @@ func arcArcIntersect(a, b exactSeg, allowed []Vec2) bool {
 
 	sA := a.startAngle()
 	sB := b.startAngle()
-	tolA := math.Max(1e-6, exactGeomTol/a.radius)
-	tolB := math.Max(1e-6, exactGeomTol/b.radius)
+	tolA := math.Max(1e-12, exactGeomTol/a.radius)
+	tolB := math.Max(1e-12, exactGeomTol/b.radius)
 
 	checkPt := func(pt Vec2) bool {
 		if !angleOnArc(pt.Sub(a.center).Angle(), sA, a.sweep, tolA) {

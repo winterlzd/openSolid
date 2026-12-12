@@ -115,6 +115,7 @@ type mcpFeatureArgs struct {
 	Ruled            bool                 `json:"ruled,omitempty"`
 	ProfileSketchIDs []string             `json:"profileSketchIds,omitempty"`
 	SecondSketchID   string               `json:"secondSketchId,omitempty"`
+	BendRadius       float64              `json:"bendRadius,omitempty"`
 	PathSketchID     string               `json:"pathSketchId,omitempty"`
 	PathPlane        string               `json:"pathPlane,omitempty"`
 	PathOffset       float64              `json:"pathOffset,omitempty"`
@@ -458,11 +459,17 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 			}
 			f.SourceFeature = t.partDoc.Features[len(t.partDoc.Features)-1].ID
 		}
-		if f.SketchID == "$last" {
+		if f.SketchID == "$last" || f.PathSketchID == "$last" {
 			if len(t.partDoc.Sketches) == 0 {
 				return "", fmt.Errorf("没有可使用的最近草图")
 			}
-			f.SketchID = t.partDoc.Sketches[len(t.partDoc.Sketches)-1].ID
+			last := t.partDoc.Sketches[len(t.partDoc.Sketches)-1].ID
+			if f.SketchID == "$last" {
+				f.SketchID = last
+			}
+			if f.PathSketchID == "$last" {
+				f.PathSketchID = last
+			}
 		}
 		return a.execFeatureLocked(t, f)
 	case "ref_geom":
@@ -1289,6 +1296,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		ShellOutward:     args.ShellOutward,
 		Radius:           args.Radius,
 		Thickness:        args.Thickness,
+		BendRadius:       args.BendRadius,
 		PathSketchID:     args.PathSketchID,
 		SecondSketchID:   args.SecondSketchID,
 		Ruled:            args.Ruled,
@@ -1378,15 +1386,26 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		}
 		in.SketchID = skID
 
-	case cad.FeatSweep:
-		skID, err := ensureSketch(args.Profile, args.Holes, planeSpec)
-		if err != nil {
-			return "", err
+	case cad.FeatSweep, cad.FeatPipe:
+		if kind == cad.FeatSweep {
+			skID, err := ensureSketch(args.Profile, args.Holes, planeSpec)
+			if err != nil {
+				return "", err
+			}
+			in.SketchID = skID
+		} else {
+			if args.Profile != nil || len(args.Holes) > 0 || len(args.Profiles) > 0 || args.Sheet != nil || args.PathProfile != nil && len(args.PathProfile.Holes) > 0 ||
+				args.Plane != "" || args.Offset != 0 || args.FaceTopoID != "" || args.FaceIndex != nil || len(args.Origin) != 0 || len(args.Normal) != 0 ||
+				args.PathSketchID != "" && (args.PathProfile != nil || args.PathPlane != "" || args.PathOffset != 0) {
+				return "", fmt.Errorf("圆形扫描请指定 pathSketchId 或 pathProfile（可带 pathPlane、pathOffset），无需另选截面或基准面")
+			}
+			if args.Diameter != 0 {
+				return "", fmt.Errorf("请使用 radius 指定扫描外半径")
+			}
 		}
-		in.SketchID = skID
 		if in.PathSketchID == "" {
 			if args.PathProfile == nil {
-				return "", fmt.Errorf("sweep requires pathSketchId or inline pathProfile")
+				return "", fmt.Errorf("%s 需要 pathSketchId 或内联 pathProfile", kind)
 			}
 			pathPlaneName := args.PathPlane
 			if pathPlaneName == "" {

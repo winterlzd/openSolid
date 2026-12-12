@@ -13,7 +13,7 @@ func (d *Document) StageFeature(f *Feature, edit bool, previous *BuildResult) (*
 	if f == nil || f.ID == "" {
 		return nil, fmt.Errorf("缺少特征标识")
 	}
-	if err := f.validateSurface(); err != nil {
+	if err := f.validateFeatureOptions(); err != nil {
 		return nil, err
 	}
 	if f.Kind == FeatSheet {

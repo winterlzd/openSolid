@@ -122,6 +122,14 @@ func (d *Document) designBindings() []parameterBinding {
 					add(f.ID+".bend"+num, prefix+" · 折弯 "+num, "°", angle, func(v float64) { sheet.Angles[i] = v }, nil)
 				}
 			}
+		case FeatPipe:
+			length("radius", "扫描外半径", &f.Radius)
+			if f.Thickness > 0 {
+				length("thickness", "管壁厚度", &f.Thickness)
+			}
+			if f.BendRadius > 0 {
+				length("bendRadius", "中心线弯曲半径", &f.BendRadius)
+			}
 		case FeatThicken:
 			length("thickness", "加厚厚度", &f.Thickness)
 		case FeatSurfaceTrim:

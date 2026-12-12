@@ -2141,3 +2141,70 @@ func TestMCPRuledLoftWorkflow(t *testing.T) {
 		t.Fatal("lost batch undo")
 	}
 }
+
+func TestMCPPipeBuildUpdateInspectAndRollback(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	line := obj{"kind": "polyline", "points": [][]float64{{-30, -25}, {30, -25}, {30, 30}}}
+	create := obj{"kind": "pipe", "radius": 5, "thickness": 1, "bendRadius": 12, "pathPlane": "Top", "pathOffset": 10, "pathProfile": line}
+	op := obj{"type": "feature", "params": create}
+	unchangedSketch(t, s, func() {
+		for _, bad := range []obj{
+			{"kind": "pipe", "radius": 5, "pathProfile": line},
+			{"kind": "pipe", "radius": 5, "bendRadius": 4, "pathProfile": line},
+			{"kind": "pipe", "radius": 5, "bendRadius": 12, "pathSketchId": "unknown", "pathProfile": line},
+			{"kind": "pipe", "radius": 5, "bendRadius": 12, "pathProfile": line, "profile": line},
+			{"kind": "pipe", "radius": 5, "bendRadius": 12, "pathProfile": line, "plane": "Right"},
+			{"kind": "pipe", "radius": 5, "bendRadius": 12, "pathProfile": line, "op": "cut"},
+			{"kind": "pipe", "radius": 5, "thickness": 5, "pathProfile": obj{"kind": "circle", "radius": 8}},
+		} {
+			if _, fail, _ := c.callTool("create_feature", bad); !fail {
+				t.Fatal("accepted", bad)
+			}
+		}
+		if _, fail, _ := c.callTool("build_part", obj{"ops": []obj{op, {"type": "feature", "params": obj{"kind": "pipe", "radius": 4, "bendRadius": 80, "pathSketchId": "$last"}}}}); !fail {
+			t.Fatal("irreversible batch")
+		}
+	})
+	c.mustTool("build_part", obj{"ops": []obj{op}})
+	st := s.State()
+	if len(st.Features) != 1 || len(st.Sketches) != 1 || len(st.Bodies) != 1 {
+		t.Fatal(st.Warnings)
+	}
+	id := st.Features[0].ID
+	inspect := func() obj {
+		return c.mustTool("inspect", obj{"what": "features", "featureId": id})["features"].([]any)[0].(obj)
+	}
+	f := inspect()
+	info := f["pipe"].(obj)
+	length := 115 - 24 + math.Pi*6
+	if f["pathSketchId"] != st.Sketches[0].ID || num(f, "bendRadius") != 12 || num(info, "bends") != 1 || math.Abs(num(info, "length")-length) > 1e-6 || math.Abs(num(info, "volume")-math.Pi*9*length) > 1e-5 {
+		t.Fatal(f)
+	}
+	c.mustTool("workspace", obj{"action": "rebuild"})
+	if num(inspect()["pipe"].(obj), "innerRadius") != 4 {
+		t.Fatal("lost cached pipe info")
+	}
+	c.mustTool("manage_feature", obj{"action": "update", "featureId": id, "params": obj{"thickness": 0, "radius": 4}})
+	if num(inspect()["pipe"].(obj), "innerRadius") != 0 || s.State().Volume <= st.Volume {
+		t.Fatal("failed to restore rod")
+	}
+	if exchange.Available() {
+		model := c.mustTool("inspect", obj{"what": "exact"})["model"].(obj)
+		if math.Abs(num(model, "volume")-math.Pi*16*length) > 1e-4 {
+			t.Fatal(model)
+		}
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	c.mustTool("workspace", obj{"action": "undo"})
+	if len(s.State().Sketches) != 0 {
+		t.Fatal("leftover path sketch")
+	}
+	design := obj{"action": "create", "name": "细管", "parameters": map[string]string{"$last.radius": "4", "$last.thickness": "0.8", "$last.bendRadius": "16"}}
+	c.mustTool("build_part", obj{"ops": []obj{op, {"type": "configure", "params": design}}})
+	params := s.State().FeatureDetails[0].Params
+	if params.Radius != 4 || params.Thickness != .8 || params.BendRadius != 16 {
+		t.Fatal(params)
+	}
+}

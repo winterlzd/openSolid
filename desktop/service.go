@@ -111,6 +111,7 @@ type FeatureInput struct {
 	Thickness        float64        `json:"thickness"`
 	Faces            []cad.FaceRef  `json:"faces"`
 	TargetFaces      []cad.FaceRef  `json:"targetFaces,omitempty"`
+	BendRadius       float64        `json:"bendRadius,omitempty"`
 	PathSketchID     string         `json:"pathSketchId"`
 	SecondSketchID   string         `json:"secondSketchId"`
 	Ruled            bool           `json:"ruled,omitempty"`
@@ -281,6 +282,7 @@ type FeatureDetail struct {
 
 // FeaturePreview is the non-mutating live preview mesh for PropertyManager.
 type FeaturePreview struct {
+	Pipe        *cad.PipeInfo    `json:"pipe,omitempty"`
 	DetailEdges int              `json:"detailEdges,omitempty"`
 	Hole        *cad.HoleSection `json:"hole,omitempty"`
 	Flat        *cad.FlatPattern `json:"flat,omitempty"`
@@ -2632,7 +2634,7 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 			view.Hidden = false
 			bodies = []BodyView{view}
 		}
-	case cad.FeatExtrude, cad.FeatRevolve, cad.FeatHole, cad.FeatPattern, cad.FeatCircular, cad.FeatSweep, cad.FeatLoft, cad.FeatMirror, cad.FeatRib, cad.FeatThicken:
+	case cad.FeatExtrude, cad.FeatRevolve, cad.FeatHole, cad.FeatPattern, cad.FeatCircular, cad.FeatSweep, cad.FeatPipe, cad.FeatLoft, cad.FeatMirror, cad.FeatRib, cad.FeatThicken:
 		if eff := res.Effects[f.ID]; eff != nil && len(eff.Tris) > 0 {
 			bodies = tessellationsToBodyViews([]*cad.Tessellation{eff.BuildTessellation("preview")})
 		} else {
@@ -2660,6 +2662,7 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 		}
 	}
 	return FeaturePreview{
+		Pipe:        res.Pipe(f.ID),
 		DetailEdges: res.DetailEdgeCount(f.ID),
 		Hole:        hole,
 		Flat:        flat,
@@ -2729,6 +2732,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		Thickness:        in.Thickness,
 		Faces:            append([]cad.FaceRef{}, in.Faces...),
 		TargetFaces:      append([]cad.FaceRef{}, in.TargetFaces...),
+		BendRadius:       in.BendRadius,
 		PathSketchID:     in.PathSketchID,
 		SecondSketchID:   in.SecondSketchID,
 		Ruled:            in.Ruled,
@@ -2876,6 +2880,13 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 			return nil, fmt.Errorf("圆周阵列数量至少为 2")
 		}
 		f.Op = "boss"
+	case cad.FeatPipe:
+		if t.editID != "" {
+			return nil, fmt.Errorf("请先完成路径草图，再进行圆形扫描")
+		}
+		if f.Op == "cut" {
+			f.Merge = false
+		}
 	case cad.FeatSweep:
 		if in.SketchID == "" || in.PathSketchID == "" {
 			return nil, fmt.Errorf("扫描需要轮廓草图和路径草图")
@@ -3604,6 +3615,11 @@ func (s *Solid) featureName(t *docTab, f *cad.Feature) string {
 		base = "圆角"
 	case cad.FeatCircular:
 		base = "圆周阵列"
+	case cad.FeatPipe:
+		base = "圆形扫描"
+		if f.Op == "cut" {
+			base = "切除-圆形扫描"
+		}
 	case cad.FeatSweep:
 		base = "扫描"
 		if f.Op == "cut" {
@@ -3867,7 +3883,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		}
 	}
 	endCond := f.EndCondition
-	if endCond == "" && f.Kind != cad.FeatSurfaceTrim && f.Kind != cad.FeatSurfaceLoft && f.Kind != cad.FeatThicken && !f.Ruled {
+	if endCond == "" && f.Kind != cad.FeatSurfaceTrim && f.Kind != cad.FeatSurfaceLoft && f.Kind != cad.FeatThicken && f.Kind != cad.FeatPipe && !f.Ruled {
 		endCond = "blind"
 		if f.Through {
 			endCond = "through"
@@ -3923,6 +3939,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		Thickness:        f.Thickness,
 		Faces:            append([]cad.FaceRef{}, f.Faces...),
 		TargetFaces:      append([]cad.FaceRef{}, f.TargetFaces...),
+		BendRadius:       f.BendRadius,
 		PathSketchID:     f.PathSketchID,
 		SecondSketchID:   f.SecondSketchID,
 		Ruled:            f.Ruled,

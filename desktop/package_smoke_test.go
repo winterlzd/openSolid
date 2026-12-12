@@ -222,6 +222,20 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	if num(coupler, "solids") != 1 || math.Abs(num(coupler, "volume")-36613.53946) > .02 {
 		t.Fatalf("incorrect loft and cut: %v", coupler)
 	}
+	open("testdata/r2/return-tube.osd")
+	checkPipe := func(volume float64) {
+		t.Helper()
+		awaitFrame(1)
+		tube := c.mustTool("inspect", map[string]any{"what": "exact"})["model"].(map[string]any)
+		if num(tube, "solids") != 1 || math.Abs(num(tube, "volume")-volume) > .001 {
+			t.Fatalf("incorrect return tube: %v", tube)
+		}
+	}
+	checkPipe(18258.552079)
+	c.mustTool("manage_feature", map[string]any{"action": "update", "featureId": "f10", "params": map[string]any{"bendRadius": 13, "thickness": 1.5}})
+	checkPipe(21490.557610)
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	checkPipe(18258.552079)
 	open("testdata/r3/fixture-frame.osd")
 	placed := func(depth float64) {
 		t.Helper()

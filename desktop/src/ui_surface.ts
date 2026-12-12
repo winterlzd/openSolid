@@ -8,7 +8,7 @@ export const isSurfaceTool = (kind: string) => kind.startsWith("surface") || kin
 export function activeFeatureCommand(kind: string, op: string) {
   const entry=Object.entries(tools).find(([,value])=>value===kind);
   if (entry) return entry[0]!;
-  if (op==="cut" && ["extrude","revolve","loft"].includes(kind)) return kind+"Cut";
+  if (op==="cut" && ["extrude","revolve","loft","pipe"].includes(kind)) return kind+"Cut";
   return kind;
 }
 

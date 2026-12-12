@@ -67,7 +67,13 @@ func (b *BuildResult) SurfaceDisplay(id string) *Tessellation {
 	return t
 }
 
-func (f *Feature) validateSurface() error {
+func (f *Feature) validateFeatureOptions() error {
+	if f.Kind == FeatPipe {
+		return f.validatePipe()
+	}
+	if f.BendRadius != 0 {
+		return fmt.Errorf("中心线弯曲半径仅适用于管路扫描")
+	}
 	if f.Ruled {
 		return f.validateRuled()
 	}
@@ -134,7 +140,7 @@ func (f *Feature) validateSurface() error {
 
 func (d *Document) evaluateSurface(f *Feature, res *BuildResult) (*Mesh, SurfaceBody, error) {
 	info := SurfaceBody{ID: f.ID}
-	if err := f.validateSurface(); err != nil {
+	if err := f.validateFeatureOptions(); err != nil {
 		return nil, info, err
 	}
 	var mesh *Mesh

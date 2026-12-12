@@ -93,6 +93,7 @@ import {
 } from "./ui_drawing";
 import { isMechanical, showDriveEditor } from "./ui_drive";
 import { showToleranceEditor, dimensionMenu } from "./ui_tolerance";
+import { pipeInput, refreshPipePreview } from "./ui_pipe";
 import { activeFeatureCommand, canThicken, isSurfaceTool, refreshSurfacePreview, replacedSheet, surfaceDraft, surfaceInput } from "./ui_surface";
 import { refreshSheetPreview, showFlatDialog } from "./ui_sheet";
 import { refreshHolePreview } from "./ui_hole";
@@ -3161,6 +3162,7 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
     refPlaneId: d.refPlaneId,
     refAxisId: d.refAxisId,
   };
+  if (d.kind === "pipe") return pipeInput(d,input);
   if (d.kind === "loft") {
     const ids = d.profileSketchIds?.length ? d.profileSketchIds : [d.sketchId,d.secondSketchId];
     return {...input, profileSketchIds:ids, sketchId:ids[0] ?? "", secondSketchId:ids[1] ?? "", sourceFeature:"",
@@ -3225,6 +3227,7 @@ async function runLivePreview() {
     if (count) count.textContent = prev.detailEdges ?
       `已选 ${current.edges.length} 条，实际修饰 ${prev.detailEdges} 条边线` : "";
     if (isSurfaceTool(current.kind) || current.kind === "loft") refreshSurfacePreview(prev.bodies[0], currentUnits(), prev.error ? "无有效预览" : undefined);
+    if (current.kind === "pipe") refreshPipePreview(prev.pipe, current, currentUnits());
     if (current.kind === "sheet") refreshSheetPreview(prev.flat, currentUnits());
     if (current.kind === "hole") refreshHolePreview(prev.hole, currentUnits());
     if (prev.bodies.length === 0 && prev.error) {
@@ -3245,6 +3248,7 @@ async function runLivePreview() {
   } catch (err) {
     if (seq !== previewReqSeq || current !== draft) return;
     if (isSurfaceTool(current.kind) || current.kind === "loft") refreshSurfacePreview(undefined, currentUnits());
+    if (current.kind === "pipe") refreshPipePreview(undefined, current, currentUnits());
     if (current.kind === "sheet") refreshSheetPreview(undefined, currentUnits());
     if (current.kind === "hole") refreshHolePreview(undefined, currentUnits());
     vp.clearGhostPreview();
@@ -3934,6 +3938,8 @@ async function runCommand(id: string) {
       case "feature:extrudeCut":
       case "feature:revolve":
       case "feature:revolveCut":
+      case "feature:pipe":
+      case "feature:pipeCut":
       case "feature:sweep":
       case "feature:loftCut":
       case "feature:loft":
@@ -4205,8 +4211,8 @@ function shouldReverseCutForSketch(sketchId: string): boolean {
 }
 
 async function openSketchBasedFeaturePM(rawKind: string) {
-  const isCut = rawKind === "extrudeCut" || rawKind === "revolveCut" || rawKind === "loftCut";
-  const kind = rawKind === "extrudeCut" ? "extrude" : rawKind === "revolveCut" ? "revolve" : rawKind === "loftCut" ? "loft" : rawKind;
+  const isCut = ["extrudeCut", "revolveCut", "loftCut", "pipeCut"].includes(rawKind);
+  const kind = isCut ? rawKind.slice(0,-3) : rawKind;
   if (snap?.sketch) {
     await flushAndEndDrag(true);
     apply(await Solid.finishSketch());
@@ -4242,7 +4248,8 @@ async function openSketchBasedFeaturePM(rawKind: string) {
   hideContextToolbar();
   draft = defaultDraft(kind, null, snap);
   if (pickedSketchId) {
-    draft.sketchId = pickedSketchId;
+    if (kind==="pipe") draft.pathSketchId = pickedSketchId;
+    else draft.sketchId = pickedSketchId;
   }
   if (kind==="loft") {
     const ids = Array.from(new Set([...pickedProfiles,draft.sketchId,draft.secondSketchId,...snap.sketches.map(s=>s.id)].filter(Boolean))).slice(0,Math.min(16,Math.max(pickedProfiles.length,2)));

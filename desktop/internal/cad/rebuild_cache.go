@@ -21,6 +21,7 @@ const maxRebuildCacheBytes = 32 << 20
 // Keep private copies. Preview, undo, another document and a failed MCP
 // transaction must not be able to mutate an earlier checkpoint.
 type featureCheckpoint struct {
+	pipe    PipeInfo
 	surface SurfaceBody
 	picks   []detailPick // immutable selectors resolved at the input of this feature
 	hash    [32]byte
@@ -115,6 +116,7 @@ func (cache *rebuildCache) remember(hash [32]byte, f *Feature, res *BuildResult)
 		surface = *s
 	}
 	cache.entries = append(cache.entries, &featureCheckpoint{
+		pipe:    res.pipes[f.ID],
 		surface: surface,
 		picks:   res.detailPicks[f.ID], hash: hash, bodies: copyBodies(res.Bodies), effect: res.Effects[f.ID].Clone(), op: res.Ops[f.ID], bytes: size,
 	})
@@ -133,6 +135,9 @@ func (cache *rebuildCache) restore(previous *rebuildCache, hash [32]byte, f *Fea
 	res.Bodies = copyBodies(entry.bodies)
 	res.Effects[f.ID] = entry.effect.Clone()
 	res.Ops[f.ID] = entry.op
+	if f.Kind == FeatPipe {
+		res.pipes[f.ID] = entry.pipe
+	}
 	if entry.op == "surface" {
 		res.registerSurface(f, entry.surface)
 	} else if f.Kind == FeatThicken {
