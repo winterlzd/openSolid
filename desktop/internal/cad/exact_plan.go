@@ -32,17 +32,18 @@ func stepID(id string) [16]byte {
 }
 
 func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
-	if err := d.CheckModel(build); err != nil {
+	if err := d.CheckGeometryHistory(build); err != nil {
 		return nil, err
 	}
 	plan := &ExactPlan{}
 	if d.Imported != nil {
-		_, _, raw, err := d.Imported.decode(false)
+		_, _, _, raw, err := d.Imported.decode(false)
 		if err != nil {
 			return nil, err
 		}
 		plan.BRep = raw
 	}
+	hasBase := len(plan.BRep) > 0 && build.ImportedMetrics != nil && build.ImportedMetrics.Solids > 0
 	sources := map[string]ExactStep{}
 	for _, f := range d.Features {
 		if build.RolledBack[f.ID] || f.Suppressed {
@@ -52,6 +53,10 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 		var cuts []ExactStep
 		var err error
 		switch f.Kind {
+		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim:
+			// Package surviving open shells after the solid tree. The worker
+			// separates any imported free faces before evaluating booleans.
+			continue
 		case FeatSheet:
 			if f.Sheet == nil || len(plan.BRep)+len(plan.Steps) > 0 {
 				return nil, fmt.Errorf("钣金基体必须位于特征树首位")
@@ -65,7 +70,7 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 				}
 			}
 		case FeatExtrude, FeatRevolve:
-			if f.Op != "cut" && !f.Merge && len(plan.BRep)+len(plan.Steps) > 0 {
+			if f.Op != "cut" && !f.Merge && (hasBase || len(plan.Steps) > 0) {
 				return nil, fmt.Errorf("%s：精确交换暂不支持独立追加实体，请使用合并结果或网格导出", f.Name)
 			}
 			step, err = exactSweep(f, d.Sketch(f.SketchID))
@@ -98,6 +103,16 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 		sources[f.ID] = step
 		plan.Steps = append(plan.Steps, step)
 		plan.Steps = append(plan.Steps, cuts...)
+	}
+	for _, info := range build.Surfaces {
+		if info.ConsumedBy != "" || info.ID == "import" {
+			continue
+		}
+		step, err := d.surfaceStep(build, info.ID)
+		if err != nil {
+			return nil, fmt.Errorf("曲面 %s，%w", info.ID, err)
+		}
+		plan.Steps = append(plan.Steps, step)
 	}
 	return plan, nil
 }

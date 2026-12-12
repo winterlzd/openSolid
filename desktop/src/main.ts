@@ -93,6 +93,7 @@ import {
 } from "./ui_drawing";
 import { isMechanical, showDriveEditor } from "./ui_drive";
 import { showToleranceEditor, dimensionMenu } from "./ui_tolerance";
+import { refreshSurfacePreview, replacedSheet, surfaceDraft, surfaceInput } from "./ui_surface";
 import { refreshSheetPreview, showFlatDialog } from "./ui_sheet";
 import { refreshHolePreview } from "./ui_hole";
 import {
@@ -157,6 +158,7 @@ import {
 
 let snap: SnapshotEx | null = null;
 let cachedBodies: BodyView[] = [];
+let cachedSurfaces: BodyView[] = [];
 let lastBodyRev = 0;
 
 let tab: Tab = "features";
@@ -197,7 +199,7 @@ let visibility: VisibilityFlags = {
 let bodyAppearances: Record<string, string> = {};
 const BODY_COLOR_SWATCHES = ["#c2cdd6", "#b7c3cf", "#d9e2ec", "#dfc068", "#4b8fd6", "#e57845", "#56a36c"];
 
-let expandedKeys = new Set<string>(["bodies"]);
+let expandedKeys = new Set<string>(["bodies","surfaces"]);
 let selectedTreePrimary = "";
 let selectedTreeKeys: string[] = [];
 let vpSelection: SelectionItem[] = [];
@@ -648,7 +650,7 @@ const vp = new Viewport(canvas, overlay, {
   onFeatureHandleDrag(_handleId, value, committed) {
     if (!draft) return;
     draft = { ...draft, depth: Math.max(0.2, Number(value.toFixed(2))) };
-    const depthEl = document.querySelector<HTMLInputElement>("#f-depth");
+    const depthEl = document.querySelector<HTMLInputElement>("#f-depth, #sf-depth");
     if (depthEl) depthEl.value = String(toUserUnit(draft.depth, currentUnits()));
     schedulePreview();
     if (committed) {
@@ -1042,6 +1044,10 @@ function edgeRefWithTopo(edge: EdgeRef, topoId?: string): EdgeRef {
 
 function pickToSelectionItem(hit: ViewportPick): SelectionItem | null {
   if (!hit || hit.kind === "none" || hit.kind === "handle") return null;
+  if (hit.kind === "surface") {
+    const body = snap?.surfaces?.find(b=>b.featureId===hit.id);
+    return {kind:"surface",id:hit.id,bodyId:hit.bodyId,label:body?.name ?? "曲面"};
+  }
   if (hit.kind === "edge") {
     const edgeRef = hit.edgeRef ? edgeRefWithTopo(hit.edgeRef, hit.topoId) : undefined;
     return {
@@ -1148,6 +1154,8 @@ function applyViewportSelection(items: SelectionItem[], syncViewport: boolean) {
       treeKeys.push(isStd ? `plane:${it.planeKey}` : `refPlane:${it.planeKey}`);
     } else if (it.kind === "refPoint" || it.kind === "refFrame") {
       treeKeys.push(it.kind + ":" + it.id);
+    } else if (it.kind === "surface") {
+      treeKeys.push("surface:" + it.id);
     } else if (it.kind === "body" && it.bodyId) {
       treeKeys.push(`body:${it.bodyId}`);
     }
@@ -1196,7 +1204,13 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
   }
 
   if (!draft) return;
-  if (draft.kind === "fillet" || draft.kind === "chamfer") {
+  if (draft.kind === "surfaceTrim") {
+    if (pick?.kind === "surface" && pick.id !== draft.editingFeatureId) draft = {...draft, sourceFeature:pick.id};
+    else if (pick?.kind === "plane") draft = {...draft, trimPlane:pick.planeKey ?? pick.id};
+    else return;
+    schedulePreview();
+    renderProps();
+  } else if (draft.kind === "fillet" || draft.kind === "chamfer") {
     const edges = items
       .filter((i) => i.kind === "edge" && i.edgeRef)
       .map((i) => edgeRefWithTopo(i.edgeRef!, i.topoId));
@@ -1247,7 +1261,9 @@ function showPartSelectionToolbar(clientX: number, clientY: number) {
   const first = vpSelection[0];
   if (!first) return;
   const actions: ContextAction[] = [];
-  if (first.kind === "face") {
+  if (first.kind === "surface") {
+    actions.push({id:"surface:trim",label:"剪裁曲面",icon:"surfaceTrim"});
+  } else if (first.kind === "face") {
     actions.push(
       { id: "sketch:new", label: "草图绘制", icon: "sketch" },
       { id: "view:normalTo", label: "正视于", icon: "normalTo" },
@@ -1290,6 +1306,11 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
         { id: "edit:delete", label: "删除所选实体", icon: "trash", shortcut: "Del", danger: true },
       );
     }
+  } else if (hit?.kind === "surface") {
+    const picked = pickToSelectionItem(hit);
+    if (picked) applyViewportSelection([picked],true);
+    openTreeContextMenu(hit.id, "surface", clientX, clientY);
+    return;
   } else if (hit && hit.kind === "face") {
     const picked = pickToSelectionItem(hit);
     if (picked && !vpSelection.some((s) => s.kind === picked.kind && s.id === picked.id)) {
@@ -1354,6 +1375,7 @@ async function boot() {
   else if (lastDocType === "drawing") tab = "drawingLayout";
   else if (snap.sketch) { tab = "sketch"; managerTab = "props"; }
   cachedBodies = snap.bodies ?? [];
+  cachedSurfaces = snap.surfaces ?? [];
   lastBodyRev = snap.bodyRev || 1;
   render();
 
@@ -1367,7 +1389,7 @@ async function boot() {
   const recovery = await Solid.listRecovery().catch(() => []);
   if (recovery.some((entry) => !entry.backup)) {
     showToast("发现自动恢复副本，可在「文件 → 恢复文档」中打开");
-  } else if (snap.docType === "part" && snap.sketches.length === 0 && snap.features.length === 0 && snap.bodies.length === 0) {
+  } else if (snap.docType === "part" && snap.sketches.length === 0 && snap.features.length === 0 && snap.bodies.length === 0 && !snap.surfaces?.length) {
     toast($("#toast"), "选择基准面绘制草图，或从「钣金」创建折弯件", false);
   }
 }
@@ -1442,11 +1464,18 @@ function apply(nextRaw: Snapshot) {
       managerTab = next.sketch ? "props" : "tree";
     }
     cachedBodies = next.bodies ?? [];
+    cachedSurfaces = next.surfaces ?? [];
     lastBodyRev = next.bodyRev || 1;
   } else if (next.bodiesOmitted) {
     next.bodies = cachedBodies;
+    next.surfaces = cachedSurfaces.map(s => {
+      const owner = next.features.find(f=>f.id===s.featureId);
+      return owner ? {...s,name:owner.name,hidden:owner.hidden} : s;
+    });
+    cachedSurfaces = next.surfaces;
   } else {
     cachedBodies = next.bodies ?? [];
+    cachedSurfaces = next.surfaces ?? [];
     lastBodyRev = next.bodyRev || lastBodyRev;
   }
 
@@ -2053,7 +2082,7 @@ function renderTreePanel() {
           selectedTreeKeys = [selectedTreePrimary];
           apply(s);
         }).catch((err) => showToast(err, true));
-      } else if (kind === "feature") {
+      } else if (kind === "feature" || (kind === "surface" && id !== "import")) {
         void openEditFeature(id);
       } else if (kind === "refPoint" || kind === "refFrame") {
         openDatumEditor(kind === "refFrame", id);
@@ -2086,7 +2115,8 @@ function renderTreePanel() {
     },
     toggleVisibility(id, kind) {
       const hidden = expandHiddenIdsForViewport(snap?.hiddenIds);
-      const isHidden = hidden.has(`${kind}:${id}`) || hidden.has(id);
+      const isHidden = hidden.has(`${kind}:${id}`) || hidden.has(id) ||
+        (kind==="surface" && !!snap?.surfaces?.find(s=>s.featureId===id)?.hidden);
       void Solid.setVisible(kind, id, isHidden).then(apply).catch((err) => showToast(err, true));
     },
     cycleAppearance(id) {
@@ -2128,6 +2158,15 @@ function resolvePlaneByKey(key: string) {
 }
 
 function syncTreeSelectionToViewport(id: string, kind: string) {
+  if (kind === "surface" || (kind === "feature" && snap?.surfaces?.some(s=>s.featureId===id))) {
+    vpSelection = (snap?.surfaces ?? []).filter(s=>s.featureId && (selectedTreeKeys.includes("surface:"+s.featureId) ||
+      selectedTreeKeys.includes("feature:"+s.featureId))).map(s=>({kind:"surface",id:s.featureId!,bodyId:s.id,label:s.name}));
+    vp.setSelection(vpSelection);
+    selectedFace = null;
+    selectedEdges = [];
+    routeSelectionToActivePanel(vpSelection);
+    return;
+  }
   if (kind === "refPoint" || kind === "refFrame") {
     const datums = snap?.datums ?? [];
     vpSelection = selectedTreeKeys.flatMap(k => {
@@ -2205,7 +2244,8 @@ function showTreeSelectionToolbar(id: string, kind: string, x: number, y: number
 function openTreeContextMenu(id: string, kind: string, clientX: number, clientY: number) {
   const key = canonicalTreeKey(kind, id);
   const hidden = expandHiddenIdsForViewport(snap?.hiddenIds);
-  const isHidden = hidden.has(key) || hidden.has(id) || !!snap?.datums?.find(d => d.id === id)?.hidden;
+  const surface = kind === "surface" || kind === "feature" ? snap?.surfaces?.find(s=>s.featureId===id) : undefined;
+  const isHidden = hidden.has(key) || hidden.has(id) || !!snap?.datums?.find(d => d.id === id)?.hidden || !!surface?.hidden;
   const items: ContextMenuItem[] = [];
 
   if (kind === "plane" || kind === "refPlane") {
@@ -2267,6 +2307,8 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       { separator: true },
       { id: "tree:delete", label: "删除特征", icon: "trash", danger: true },
     );
+  } else if (kind === "surface" && id !== "import") {
+    items.push({id:"tree:surfaceEdit",label:"编辑特征…",icon:"properties"});
   } else if (kind === "body") {
     items.push(
       { id: "tree:vis", label: isHidden ? "显示实体" : "隐藏实体", icon: "eye" },
@@ -2279,13 +2321,21 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       { id: "forceRebuild", label: "强制重建", icon: "rebuild", shortcut: "Ctrl+Q" },
     );
   }
+  if (surface) {
+    items.unshift({id:"tree:vis",label:isHidden?"显示曲面":"隐藏曲面",icon:"eye"},
+      {id:"tree:surfaceTrim",label:"剪裁曲面…",icon:"surfaceTrim"});
+  }
   if (["sketch", "feature", "refPlane", "refAxis", "refPoint", "refFrame"].includes(kind)) {
     items.splice(1, 0, { id: "tree:dependencies", label: "父子关系…", icon: "treeMgr" });
   }
   if (items.length === 0) return;
 
   showContextMenu(items, clientX, clientY, (act) => {
-    if (act === "tree:sketch") void selectSketchPlane(planeSupport(id));
+    if (act === "tree:surfaceEdit") void openEditFeature(id);
+    else if (act === "tree:surfaceTrim") {
+      selectedTreeKeys = ["surface:"+id];
+      void runCommand("surface:trim");
+    } else if (act === "tree:sketch") void selectSketchPlane(planeSupport(id));
     else if (act === "tree:datum") openDatumEditor(kind === "refFrame", id);
     else if (act === "tree:newFrame") openDatumEditor(true, undefined, id);
     else if (act === "tree:frameMass") { measureFrameId = id; void runCommand("evaluate:mass"); }
@@ -2452,10 +2502,12 @@ function renderProps() {
     panel.innerHTML = `<div class="property">
       <div class="pm-head"><div class="pm-title-row"><strong>精确几何</strong>
       <button type="button" class="iconbtn cancel" id="pm-cancel" title="关闭 (Esc)">✕</button></div></div>
-      <div class="pm-body"><div class="pm-msg-box info">OCCT 7.9.3 已验证闭合实体</div>
+      <div class="pm-body"><div class="pm-msg-box info">OCCT 7.9.3 已验证${m.surfaceFaces ? m.solids ? "实体和开放曲面" : "开放曲面" : "闭合实体"}</div>
       <div class="pm-dims">
         <span>体积</span><span>${m.volume.toFixed(4)} mm³</span>
-        <span>面积</span><span>${m.area.toFixed(4)} mm²</span>
+        <span>总面积</span><span>${m.area.toFixed(4)} mm²</span>
+        ${m.surfaceFaces ? `<span>独立曲面面数</span><span>${m.surfaceFaces}</span>
+        <span>曲面面积</span><span>${m.surfaceArea?.toFixed(4)} mm²</span>` : ""}
         <span>实体 / 壳</span><span>${m.solids} / ${m.shells}</span>
         <span>面 / 边 / 顶点</span><span>${m.faces} / ${m.edges} / ${m.vertices}</span>
         <span>平面 / 圆柱面</span><span>${m.planes} / ${m.cylinders}</span>
@@ -2674,12 +2726,14 @@ function renderProps() {
       holeStandards: holeStandardsCache ?? [],
       update(patch, keepForm) {
         draft = { ...draft!, ...patch };
+        if (!keepForm && draft.surfaceInvalid && patch.previewVisible === undefined) draft.surfaceInvalid = false;
         syncSelectionFilterToDraft(draft);
         schedulePreview();
         // Keep focus and ensure blur doesn't swallow OK on a numeric edit.
         if (keepForm) return;
         // A preview toggle must not rebuild the form while a field is midway through an edit.
-        if (patch.sheetInvalid === undefined && !(draft.kind === "sheet" && patch.previewVisible !== undefined)) renderProps();
+        if (patch.sheetInvalid === undefined && !(draft.kind === "sheet" && patch.previewVisible !== undefined) &&
+            !(draft.surfaceInvalid && patch.previewVisible !== undefined)) renderProps();
       },
       ok() {
         void commitFeature();
@@ -3040,7 +3094,7 @@ function syncSelectionFilterToDraft(d: FeatureDraft | null) {
 }
 
 function draftToFeatureInput(d: FeatureDraft): FeatureInput {
-  return {
+  const input: FeatureInput = {
     sheet: d.sheet,
     editId: editFeatureId || d.editId || d.editingFeatureId || undefined,
     kind: d.kind,
@@ -3101,10 +3155,11 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
     refPlaneId: d.refPlaneId,
     refAxisId: d.refAxisId,
   };
+  return d.kind.startsWith("surface") ? surfaceInput(d,input) : input;
 }
 
 function buildHandleForDraft(d: FeatureDraft) {
-  if (!snap || d.kind !== "extrude" || d.through) return null;
+  if (!snap || (d.kind !== "extrude" && (d.kind !== "surfaceExtrude" || d.midplane)) || d.through) return null;
   const sk = snap.sketches.find((s) => s.id === d.sketchId);
   if (!sk) return null;
   const xb = new THREE.Vector3(sk.plane.xdir.x, sk.plane.xdir.y, sk.plane.xdir.z).normalize();
@@ -3135,7 +3190,7 @@ function schedulePreview() {
     const summary = document.querySelector<HTMLElement>("#sheet-flat-summary");
     if (summary) summary.textContent = "实时预览已关闭";
   }
-  if (!draft || draft.sheetInvalid || draft.previewVisible === false) {
+  if (!draft || draft.sheetInvalid || draft.surfaceInvalid || draft.previewVisible === false) {
     ++previewReqSeq;
     if (previewTimer !== null) clearTimeout(previewTimer);
     vp.clearGhostPreview();
@@ -3149,7 +3204,7 @@ function schedulePreview() {
 }
 
 async function runLivePreview() {
-  if (!draft || draft.sheetInvalid || draft.previewVisible === false) return;
+  if (!draft || draft.sheetInvalid || draft.surfaceInvalid || draft.previewVisible === false) return;
   const current = draft;
   const seq = ++previewReqSeq;
   try {
@@ -3158,15 +3213,17 @@ async function runLivePreview() {
     const count = document.querySelector<HTMLElement>("#detail-count");
     if (count) count.textContent = prev.detailEdges ?
       `已选 ${current.edges.length} 条，实际修饰 ${prev.detailEdges} 条边线` : "";
+    if (current.kind.startsWith("surface")) refreshSurfacePreview(prev.bodies[0], currentUnits());
     if (current.kind === "sheet") refreshSheetPreview(prev.flat, currentUnits());
     if (current.kind === "hole") refreshHolePreview(prev.hole, currentUnits());
     if (prev.bodies.length === 0 && prev.error) {
       vp.clearGhostPreview();
     } else {
       const replaced = current.kind === "fillet" || current.kind === "chamfer" || current.kind === "shell";
-      const op = replaced ? "detail" : prev.op === "cut" ? "cut" : prev.op === "detail" ? "detail" : "boss";
+      const op = replaced ? "detail" : prev.op === "surface" ? "surface" : prev.op === "cut" ? "cut" : prev.op === "detail" ? "detail" : "boss";
       vp.setGhostPreview({
         op,
+        replaceSurface: op === "surface" && snap ? replacedSheet(snap,current) : undefined,
         detailId: replaced ? (editFeatureId || current.editId || current.editingFeatureId || "preview") : undefined,
         bodies: prev.bodies,
         handle: buildHandleForDraft(current),
@@ -3176,6 +3233,7 @@ async function runLivePreview() {
     if (pmHost) showError(pmHost, prev.error ?? "");
   } catch (err) {
     if (seq !== previewReqSeq || current !== draft) return;
+    if (current.kind.startsWith("surface")) refreshSurfacePreview(undefined, currentUnits());
     if (current.kind === "sheet") refreshSheetPreview(undefined, currentUnits());
     if (current.kind === "hole") refreshHolePreview(undefined, currentUnits());
     vp.clearGhostPreview();
@@ -3239,7 +3297,7 @@ function cancelFeaturePM() {
 }
 
 async function commitFeature() {
-  if (!draft || draft.sheetInvalid) return;
+  if (!draft || draft.sheetInvalid || draft.surfaceInvalid) return;
   const input = draftToFeatureInput(draft);
   try {
     const next = editFeatureId
@@ -3257,7 +3315,7 @@ async function commitFeature() {
     vp.setSelection([]);
     managerTab = "tree";
     apply(next);
-    if (input.kind === "sheet" && !input.editId) vp.fit();
+    if ((input.kind === "sheet" || input.kind.startsWith("surface")) && !input.editId) vp.fit();
     if (next.features.some((f) => f.error)) {
       showToast("特征重建失败，详见特征树", true);
     }
@@ -3557,7 +3615,8 @@ async function runCommand(id: string) {
       const kind = sep >= 0 ? rest.slice(0, sep) : rest;
       const objId = sep >= 0 ? rest.slice(sep + 1) : rest;
       const hidden = expandHiddenIdsForViewport(snap?.hiddenIds);
-      const isHidden = hidden.has(`${kind}:${objId}`) || hidden.has(objId);
+      const isHidden = hidden.has(`${kind}:${objId}`) || hidden.has(objId) ||
+        (kind==="surface" && !!snap?.surfaces?.find(s=>s.featureId===objId)?.hidden);
       apply(await Solid.setVisible(kind, objId, isHidden));
       return;
     }
@@ -3872,8 +3931,24 @@ async function runCommand(id: string) {
         break;
       }
 
+      case "surface:extrude":
+      case "surface:loft":
+      case "surface:trim": {
+        if (!snap) break;
+        const params = surfaceDraft(snap,id,selectedTreeKeys);
+        editFeatureId = "";
+        evalPanel = null;
+        draft = {...defaultDraft(params.kind!,null,snap),...params};
+        vp.clearGhostPreview();
+        applyViewportSelection([],true);
+        managerTab = "props";
+        syncSelectionFilterToDraft(draft);
+        render();
+        schedulePreview();
+        break;
+      }
       case "feature:sheet": {
-        if (!snap || snap.docType !== "part" || snap.sketch || snap.features.length || snap.bodies.length) {
+        if (!snap || snap.docType !== "part" || snap.sketch || snap.features.length || snap.bodies.length || snap.imported) {
           throw new Error("钣金基体需要没有实体特征的零件，请先退出草图");
         }
         editFeatureId = "";
@@ -4069,7 +4144,10 @@ async function runCommand(id: string) {
   } catch (err) {
     showToast(err, true);
     snap = (await Solid.stateFor(lastBodyRev)) as SnapshotEx;
-    if (snap.bodiesOmitted) snap.bodies = cachedBodies;
+    if (snap.bodiesOmitted) {
+      snap.bodies = cachedBodies;
+      snap.surfaces = cachedSurfaces;
+    }
     render();
   }
 }

@@ -94,6 +94,11 @@ func (r *ResolvedComponent) resolvePart(resolver PartResolver, cache configurati
 		}
 		return err
 	}
+	if build.OnlySurfaces() {
+		err := fmt.Errorf("零件 %q 仅含开放曲面，装配需要封闭实体", doc.Title)
+		r.ConfigurationError = err.Error()
+		return err
+	}
 	if doc.Design != nil {
 		row := doc.Design.active()
 		r.ResolvedID, r.ConfigurationName = row.ID, row.Name

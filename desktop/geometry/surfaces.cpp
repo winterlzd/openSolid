@@ -1,0 +1,168 @@
+// Open surfaces never pass through the solid Boolean feature stack. Rebuild
+// the analytic curves in common order, sew only the strips in this feature,
+// then trim the result without capping the cut.
+#include "operations.hpp"
+
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_Sewing.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepFill.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
+#include <gp_Ax2.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRep_Builder.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <Geom_TrimmedCurve.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Solid.hxx>
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace opensolid_desktop {
+namespace {
+void check(bool ok, const char *message) {
+    if (!ok) throw std::invalid_argument(message);
+}
+
+gp_Pnt point(const double *p) { return {p[0], p[1], p[2]}; }
+
+TopoDS_Edge curve(const double *p) {
+    const gp_Pnt a = point(p+1), b = point(p+7);
+    check(a.Distance(b) > 1e-7, "曲面截面边过短");
+    if (p[0] == 1) {
+        GC_MakeArcOfCircle arc(a, point(p+4), b);
+        check(arc.IsDone(), "无法建立截面圆弧");
+        BRepBuilderAPI_MakeEdge edge(arc.Value());
+        check(edge.IsDone(), "无法建立圆弧边线");
+        return edge.Edge();
+    }
+    check(p[0] == 0, "未知的截面曲线");
+    BRepBuilderAPI_MakeEdge edge(a,b);
+    check(edge.IsDone(), "无法建立截面直边");
+    return edge.Edge();
+}
+
+TopoDS_Shape buildSurface(const double *p, size_t rows, size_t cols, bool extrude) {
+    BRepBuilderAPI_Sewing sew(1e-6);
+    for (size_t i=1; i<rows; ++i) {
+        for (size_t j=0; j<cols; ++j) {
+            const auto *a = p + 10*((i-1)*cols+j);
+            const auto *b = a + 10*cols;
+            if (extrude) {
+                const gp_Vec delta(point(a+1),point(b+1));
+                check(a[0]==b[0] && delta.Magnitude() > 1e-7 &&
+                      (gp_Vec(point(a+4),point(b+4))-delta).Magnitude()<1e-6 &&
+                      (gp_Vec(point(a+7),point(b+7))-delta).Magnitude()<1e-6, "拉伸截面平移不一致");
+                BRepPrimAPI_MakePrism prism(curve(a),delta,Standard_True,Standard_True);
+                check(prism.IsDone(), "精确拉伸曲面失败");
+                sew.Add(prism.Shape());
+            } else {
+                const auto face = BRepFill::Face(curve(a),curve(b));
+                check(!face.IsNull(), "精确直纹放样失败");
+                sew.Add(face);
+            }
+        }
+    }
+    sew.Perform();
+    check(sew.NbMultipleEdges()==0 && sew.NbDegeneratedShapes()==0, "放样曲面缝合后存在多重边或退化边");
+    return sew.SewedShape();
+}
+
+void checkOpen(const TopoDS_Shape &s) {
+    check(!s.IsNull() && TopExp_Explorer(s, TopAbs_FACE).More(), "剪裁后无有效曲面");
+    check(!TopExp_Explorer(s, TopAbs_SOLID).More(), "曲面被意外封闭");
+    check(BRepCheck_Analyzer(s, Standard_True).IsValid(), "开放片体拓扑无效");
+}
+} // namespace
+
+TopoDS_Shape openSurface(const TopoDS_Shape &imported, const std::vector<double> &p) {
+    check(p.size()>=4, "曲面参数缺失");
+    for (size_t i=0;i<4;++i)
+        check(p[i]==std::trunc(p[i]) && p[i]>=0 && p[i]<=4096, "曲面数量字段无效");
+    const size_t rows=static_cast<size_t>(p[1]), cols=static_cast<size_t>(p[2]);
+    const size_t cuts=static_cast<size_t>(p[3]);
+    check(cuts<=64 && 4+10*rows*cols+6*cuts==p.size(), "曲面参数长度无效");
+    TopoDS_Shape result;
+    if (p[0]==0) {
+        check(!imported.IsNull() && rows==0 && cols==0 && cuts>0, "未找到导入曲面");
+        result=imported;
+    } else {
+        check(((p[0]==1 && rows==2) || (p[0]==2 && rows>=2 && rows<=16)) &&
+              cols>0 && (rows-1)*cols<=4096, "曲面截面数量无效");
+        result=buildSurface(p.data()+4,rows,cols,p[0]==1);
+    }
+    checkOpen(result);
+    double priorArea = cuts ? sheetArea(result) : 0;
+    for (size_t i=0;i<cuts;++i) {
+        const double *v=p.data()+4+10*rows*cols+6*i;
+        const gp_Pnt origin=point(v);
+        const gp_Vec normal(v[3],v[4],v[5]);
+        check(std::abs(normal.Magnitude()-1)<1e-7, "剪裁基准面法线无效");
+        for (TopExp_Explorer it(result, TopAbs_FACE); it.More(); it.Next()) {
+            const BRepAdaptor_Surface patch(TopoDS::Face(it.Current()));
+            if (patch.GetType() != GeomAbs_Plane) continue;
+            const auto pl = patch.Plane();
+            check(!pl.Axis().Direction().IsParallel(gp_Dir(normal), 1e-10) ||
+                  pl.Distance(origin) > 1e-7, "剪裁平面与曲面共面，无法确定保留侧");
+        }
+        // Infinite half-spaces can be misclassified by OCCT on imported
+        // cylindrical shells. A finite prism with the same near plane is
+        // equivalent if every other wall lies strictly beyond the bounds.
+        Bnd_Box bounds;
+        BRepBndLib::AddOptimal(result,bounds,Standard_False,Standard_True);
+        check(!bounds.IsVoid() && !bounds.IsOpen(), "曲面范围无效");
+        const auto lo=bounds.CornerMin(),hi=bounds.CornerMax();
+        const gp_Pnt center((lo.XYZ()+hi.XYZ())*0.5);
+        const double reach=lo.Distance(hi)+1.0;
+        const double height=gp_Vec(origin,center).Dot(normal);
+        check(std::abs(height)<reach, "平面未穿过精确片体");
+        gp_Ax2 basis(center.Translated(normal*(-height)),gp_Dir(normal));
+        basis.SetLocation(basis.Location().Translated(
+            (gp_Vec(basis.XDirection())+gp_Vec(basis.YDirection()))*(-reach)));
+        const auto box=BRepPrimAPI_MakeBox(basis,2*reach,2*reach,2*reach).Solid();
+        BRepAlgoAPI_Common cut(result,box);
+        check(cut.IsDone() && !cut.HasErrors(), "精确剪裁曲面失败");
+        result=cut.Shape();
+        checkOpen(result);
+        // Common also succeeds for a disjoint cutting plane that keeps the
+        // entire input. Count a trim only if it removed measurable area.
+        const double keptArea = sheetArea(result);
+        check(priorArea - keptArea > std::max(1e-10, priorArea * 1e-9),
+              "剪裁平面未实际分割曲面或剪除面积过小");
+        priorArea = keptArea;
+    }
+    return result;
+}
+
+TopoDS_Shape group(const std::vector<TopoDS_Shape> &shapes) {
+    if (shapes.empty()) return {};
+    if (shapes.size()==1) return shapes.front();
+    BRep_Builder builder;
+    TopoDS_Compound out;
+    builder.MakeCompound(out);
+    for (const auto &s:shapes) builder.Add(out,s);
+    return out;
+}
+
+// Keep original face and shell groupings. A free face must not contribute
+// signed volume or become an argument of a later solid Boolean operation.
+TopoDS_Shape splitFreeSheets(TopoDS_Shape &base) {
+    if (base.IsNull() || !TopExp_Explorer(base, TopAbs_FACE, TopAbs_SOLID).More()) return {};
+    std::vector<TopoDS_Shape> sheets,solids;
+    for (TopExp_Explorer it(base, TopAbs_SOLID);it.More();it.Next()) solids.push_back(it.Current());
+    for (TopExp_Explorer it(base, TopAbs_SHELL, TopAbs_SOLID);it.More();it.Next()) sheets.push_back(it.Current());
+    for (TopExp_Explorer it(base, TopAbs_FACE, TopAbs_SHELL);it.More();it.Next()) sheets.push_back(it.Current());
+    base=group(solids);
+    return group(sheets);
+}
+} // namespace opensolid_desktop

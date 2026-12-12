@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -449,6 +450,12 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		var f mcpFeatureArgs
 		if err := json.Unmarshal(payload, &f); err != nil {
 			return "", err
+		}
+		if f.SourceFeature == "$last" {
+			if len(t.partDoc.Features) == 0 {
+				return "", fmt.Errorf("没有可引用的前一特征")
+			}
+			f.SourceFeature = t.partDoc.Features[len(t.partDoc.Features)-1].ID
 		}
 		if f.SketchID == "$last" {
 			if len(t.partDoc.Sketches) == 0 {
@@ -1184,6 +1191,8 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 	op := strings.ToLower(strings.TrimSpace(args.Op))
 	if op == "" {
 		switch kind {
+		case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim:
+			op = "surface"
 		case cad.FeatHole, cad.FeatFillet, cad.FeatChamfer:
 			op = "cut"
 		default:
@@ -1294,13 +1303,31 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		bodyIdx = *args.BodyIndex
 	}
 
+	if kind.IsSurface() {
+		if len(args.Holes) != 0 || args.Sheet != nil || args.PathProfile != nil || args.Profile != nil && len(args.Profile.Holes) > 0 {
+			return "", fmt.Errorf("曲面每个截面需要一条连续草图曲线")
+		}
+		if kind == cad.FeatSurfaceLoft && args.Profile != nil || kind != cad.FeatSurfaceLoft && len(args.Profiles) > 0 ||
+			kind == cad.FeatSurfaceExtrude && args.Profile != nil && args.SketchID != "" {
+			return "", fmt.Errorf("请勿混用轮廓和多个截面")
+		}
+	}
 	switch kind {
+	case cad.FeatSurfaceTrim:
+		if args.Profile != nil || args.FaceTopoID != "" || args.FaceIndex != nil || len(args.Normal) > 0 || len(args.Origin) > 0 {
+			return "", fmt.Errorf("请使用标准或自建基准面剪裁")
+		}
+		in.TrimPlane = datumAlias(doc, normalizePlaneArg(args.Plane))
+		in.TrimOffset = args.Offset
 	case cad.FeatSheet:
 		if args.Profile != nil || args.SketchID != "" || args.FaceTopoID != "" || args.Plane != "" && normalizePlaneArg(args.Plane) != "Front" || len(args.Origin) > 0 || len(args.Normal) > 0 || args.Offset != 0 || len(args.Holes) > 0 {
 			return "", fmt.Errorf("钣金基体直接使用前视面，不需要草图、偏移或额外轮廓")
 		}
 		in.Sheet = args.Sheet
-	case cad.FeatExtrude:
+	case cad.FeatExtrude, cad.FeatSurfaceExtrude:
+		if kind == cad.FeatSurfaceExtrude && in.Depth2 != 0 {
+			in.Both = true
+		}
 		if in.EndCondition == "" {
 			if in.Through {
 				in.EndCondition = "through"
@@ -1374,7 +1401,10 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			in.PathSketchID = psk.ID
 		}
 
-	case cad.FeatLoft:
+	case cad.FeatLoft, cad.FeatSurfaceLoft:
+		if kind == cad.FeatSurfaceLoft && len(args.Profiles) > 0 && (len(args.Profiles) > 16 || args.SketchID != "" || args.SecondSketchID != "" || len(args.ProfileSketchIDs) > 0) {
+			return "", fmt.Errorf("请提供 2 到 16 个内联截面或一组截面草图")
+		}
 		if len(in.ProfileSketchIDs) < 2 && (in.SketchID == "" || in.SecondSketchID == "") {
 			if len(args.Profiles) < 2 {
 				return "", fmt.Errorf("loft requires at least 2 profileSketchIds or inline profiles")
@@ -1907,7 +1937,7 @@ func compactRuntimeInfo(info map[string]any) map[string]any {
 	case "assembly":
 		keys = append(keys, "components", "mates")
 	case "part":
-		keys = append(keys, "features", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions")
+		keys = append(keys, "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions")
 	}
 	for _, key := range keys {
 		if v, ok := info[key]; ok && v != nil {
@@ -2242,4 +2272,77 @@ func compactModelDimensions(t *docTab, id string, body *int, limit int) map[stri
 		out = append(out, r)
 	}
 	return map[string]any{"dimensions": out, "count": count, "truncated": count > len(out)}
+}
+
+func surfaceTotals(b *cad.BuildResult) (int, float64) {
+	count, area := 0, 0.
+	for _, s := range b.Surfaces {
+		if s.ConsumedBy == "" {
+			count++
+			area += s.Area
+		}
+	}
+	return count, area
+}
+
+func compactSurfaces(t *docTab, id string, limit int) map[string]any {
+	b := t.partBuild
+	count := 0
+	areas := 0.
+	rows := []map[string]any{}
+	if b == nil {
+		return map[string]any{"surfaces": rows, "count": 0, "area": 0, "truncated": false}
+	}
+	for _, s := range b.Surfaces {
+		if id != "" && s.ID != id || id == "" && s.ConsumedBy != "" {
+			continue
+		}
+		count++
+		areas += s.Area
+		if len(rows) >= limit {
+			continue
+		}
+		name, hidden := surfaceIdentity(t.partDoc, s.ID)
+		item := map[string]any{"id": s.ID, "name": name, "area": round4(s.Area), "boundaryLoops": s.BoundaryLoops, "boundaryLength": round4(s.BoundaryLength)}
+		if s.ApproxInput {
+			item["approxInput"] = true
+		}
+		if hidden {
+			item["hidden"] = true
+		}
+		if s.ConsumedBy != "" {
+			item["consumedBy"] = s.ConsumedBy
+		}
+		if f := t.partDoc.Feature(s.ID); f != nil {
+			item["kind"] = f.Kind
+			describeSurface(item, f)
+		} else {
+			item["kind"] = "import"
+		}
+		rows = append(rows, item)
+	}
+	return map[string]any{"surfaces": rows, "count": count, "area": round4(areas), "truncated": len(rows) < count}
+}
+
+func describeSurface(item map[string]any, f *cad.Feature) {
+	switch f.Kind {
+	case cad.FeatSurfaceExtrude:
+		item["sketchId"] = f.SketchID
+		item["depth"] = f.Depth
+		if f.Midplane {
+			item["midplane"] = true
+		}
+		if f.Both {
+			item["depth2"] = f.Depth2
+		}
+	case cad.FeatSurfaceLoft:
+		item["profileSketchIds"] = slices.Clone(f.ProfileSketchIDs)
+	case cad.FeatSurfaceTrim:
+		item["sourceFeature"] = f.SourceFeature
+		item["trimPlane"] = f.TrimPlane
+		item["trimOffset"] = f.TrimOffset
+	}
+	if f.Reverse {
+		item["reverse"] = true
+	}
 }

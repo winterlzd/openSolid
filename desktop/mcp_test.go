@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
+	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 	"github.com/winterlzd/openSolid/desktop/internal/mcp"
 )
 
@@ -237,6 +238,16 @@ func TestMCPServerLifecycleAndPortRelease(t *testing.T) {
 	_ = json.Unmarshal(toolsRes.Result, &tl)
 	if len(tl.Tools) != 11 {
 		t.Fatalf("expected 11 MCP tools, got %d", len(tl.Tools))
+	}
+
+	for _, tool := range tl.Tools {
+		if tool.Name == "create_feature" || tool.Name == "create_primitive" {
+			props := tool.InputSchema["properties"].(map[string]any)
+			ops := props["op"].(map[string]any)["enum"].([]any)
+			if slices.Contains(ops, any("surface")) != (tool.Name == "create_feature") {
+				t.Fatalf("unexpected surface operation in %s: %v", tool.Name, ops)
+			}
+		}
 	}
 
 	resList := client.rpc("resources/list", map[string]any{})
@@ -1487,8 +1498,8 @@ func TestMCPMechanicalMateDrive(t *testing.T) {
 }
 
 func TestMCPRuntimeOnlyActivePresentation(t *testing.T) {
-	for kind, keys := range map[string][]string{"part": {"features", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions"}, "assembly": {"components", "mates"}, "drawing": {"views", "dimensions"}} {
-		raw := map[string]any{"docType": kind, "features": 1, "components": 2, "mates": 3, "views": 4, "dimensions": 5, "datumPoints": 2, "datumFrames": 1, "modelDimensions": 6, "sketchCorners": 2, "cornerDimensions": 3,
+	for kind, keys := range map[string][]string{"part": {"features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions"}, "assembly": {"components", "mates"}, "drawing": {"views", "dimensions"}} {
+		raw := map[string]any{"docType": kind, "features": 1, "visibleSurfaces": 1, "components": 2, "mates": 3, "views": 4, "dimensions": 5, "datumPoints": 2, "datumFrames": 1, "modelDimensions": 6, "sketchCorners": 2, "cornerDimensions": 3,
 			"boot": "ready", "visible": false, "rawData": []int{1, 2}, "text": "private label"}
 		compact := compactRuntimeInfo(raw)
 		if len(compact) != 3+len(keys) || compact["boot"] != "ready" || compact["visible"] != false || compact["docType"] != kind {
@@ -1889,5 +1900,110 @@ func TestMCPPmiBatchDrawingInspection(t *testing.T) {
 	c.mustTool("workspace", obj{"action": "undo"})
 	if p := c.mustTool("drawing", obj{"action": "inspect"}); len(p["dimensions"].([]any)) != 1 {
 		t.Fatal(p)
+	}
+}
+
+func TestMCPSurfacesCreateInspectAndEdit(t *testing.T) {
+	type obj = map[string]any
+	cdoc := newSolid()
+	c := referenceClient(t, cdoc)
+	x := obj{"kind": "surfaceExtrude", "plane": "Front", "depth": 24, "depth2": 6, "profile": obj{"kind": "polyline", "points": [][]float64{{-20, -10}, {10, -10}, {10, 20}}, "closed": false}}
+	trim := obj{"kind": "surfaceTrim", "sourceFeature": "$last", "plane": "Front", "offset": 9}
+	ops := []obj{{"type": "feature", "params": x}, {"type": "feature", "params": trim}}
+	unchangedSketch(t, cdoc, func() {
+		bad := append(slices.Clone(ops), obj{"type": "feature", "params": obj{"kind": "surfaceTrim", "sourceFeature": "$last", "plane": "Right", "offset": 200}})
+		if _, fail, _ := c.callTool("build_part", obj{"ops": bad}); !fail {
+			t.Fatal("committed failed surface batch")
+		}
+	})
+	c.mustTool("build_part", obj{"ops": ops})
+	st := cdoc.State()
+	if len(st.Bodies) != 0 || len(st.Surfaces) != 1 || len(st.Features) != 2 || st.Volume != 0 {
+		t.Fatal(len(st.Surfaces), st.Volume)
+	}
+	src, dest := st.Features[0].ID, st.Features[1].ID
+	inspect := func(id string) obj {
+		t.Helper()
+		summary := c.mustTool("inspect", obj{"what": "surfaces", "id": id, "limit": 1})
+		enc, _ := json.Marshal(summary)
+		if len(enc) > 700 || bytes.Contains(enc, []byte("positions")) || bytes.Contains(enc, []byte("vertices")) || bytes.Contains(enc, []byte("normals")) || bytes.Contains(enc, []byte("triangles")) {
+			t.Fatal(string(enc))
+		}
+		items := summary["surfaces"].([]any)
+		if len(items) != 1 {
+			t.Fatal(summary)
+		}
+		return items[0].(obj)
+	}
+	if got := inspect(""); got["id"] != dest || got["sourceFeature"] != src || num(got, "area") != 900 || num(got, "boundaryLoops") != 1 {
+		t.Fatal(got)
+	}
+	if got := inspect(src); got["consumedBy"] != dest || num(got, "area") != 1800 {
+		t.Fatal(got)
+	}
+	if got := c.mustTool("inspect", obj{"what": "summary"}); num(got, "surfaceCount") != 1 || num(got, "volume") != 0 || num(got, "surfaceArea") != 900 {
+		t.Fatal(got)
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	if len(cdoc.State().Features) > 0 || len(cdoc.State().Sketches) > 0 || len(cdoc.State().Surfaces) > 0 {
+		t.Fatal("surface batch undo")
+	}
+	c.mustTool("workspace", obj{"action": "redo"})
+	unchangedSketch(t, cdoc, func() {
+		if _, fail, _ := c.callTool("manage_feature", obj{"action": "update", "featureId": src, "params": obj{"depth": 9}}); !fail {
+			t.Fatal("broke trim")
+		}
+		for _, bad := range []obj{
+			{"kind": "surfaceExtrude", "profile": obj{"kind": "circle", "radius": 12}, "depth": 8, "op": "cut"},
+			{"kind": "extrude", "profile": obj{"kind": "circle", "radius": 12}, "depth": 8, "op": "surface"},
+			{"kind": "surfaceTrim", "sourceFeature": src, "plane": "Top"},
+			{"kind": "surfaceLoft", "profiles": []obj{{"profile": obj{"kind": "circle", "radius": 10}}, {"profile": obj{"kind": "circle", "radius": 5}}}},
+		} {
+			if _, fail, _ := c.callTool("create_feature", bad); !fail {
+				t.Fatalf("invalid %v", bad)
+			}
+		}
+	})
+	c.mustTool("manage_feature", obj{"action": "update", "featureId": dest, "params": obj{"trimOffset": 5, "reverse": true}})
+	if got := inspect(dest); num(got, "area") != 660 || got["reverse"] != true {
+		t.Fatal(got)
+	}
+	c.mustTool("manage_feature", obj{"action": "set_visible", "featureId": dest, "visible": false})
+	if inspect(dest)["hidden"] != true {
+		t.Fatal("hidden")
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	if inspect(dest)["hidden"] == true {
+		t.Fatal("hidden undo")
+	}
+	loft := c.mustTool("create_feature", obj{"kind": "surfaceLoft", "profiles": []obj{
+		{"plane": "Front", "profile": obj{"kind": "circle", "radius": 12}},
+		{"plane": "Front", "offset": 20, "profile": obj{"kind": "circle", "radius": 6}},
+	}})
+	if num(loft, "bodyCount") != 0 || num(loft, "surfaceCount") != 2 || num(loft, "volume") != 0 {
+		t.Fatal(loft)
+	}
+	got := inspect(str(loft, "createdId"))
+	if num(got, "boundaryLoops") != 2 || math.Abs(num(got, "area")-18*math.Pi*math.Sqrt(436)) > .17 {
+		t.Fatal(got)
+	}
+	m := c.mustTool("inspect", obj{"what": "surfaces", "limit": 1})
+	if num(m, "count") != 2 || m["truncated"] != true {
+		t.Fatal(m)
+	}
+	if exchange.Available() {
+		exact := c.mustTool("inspect", obj{"what": "exact"})["model"].(obj)
+		if num(exact, "surfaceFaces") < 2 || num(exact, "volume") != 0 || math.Abs(num(exact, "surfaceArea")-660-18*math.Pi*math.Sqrt(436)) > 1e-5 {
+			t.Fatal(exact)
+		}
+		path := filepath.Join(t.TempDir(), "曲面.step")
+		saved := c.mustTool("export", obj{"format": "step-exact", "path": path})
+		if saved["exact"] == nil {
+			t.Fatal(saved)
+		}
+		c.mustTool("workspace", obj{"action": "open", "path": path})
+		if num(inspect("import"), "boundaryLoops") != 3 {
+			t.Fatal("lost open boundaries")
+		}
 	}
 }

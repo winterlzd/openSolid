@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 12
+const DocumentVersion = 13
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -82,12 +82,14 @@ type RefPoint struct {
 
 // Feature is one entry of the part's ordered history.
 type Feature struct {
+	TrimPlane        string      `json:"trimPlane,omitempty"`
+	TrimOffset       float64     `json:"trimOffset,omitempty"`
 	Sheet            *SheetSpec  `json:"sheet,omitempty"`
 	ID               string      `json:"id"`
 	Name             string      `json:"name"`
 	Kind             FeatureKind `json:"kind"`
 	SketchID         string      `json:"sketchId"`
-	Op               string      `json:"op"` // "boss" or "cut"
+	Op               string      `json:"op"` // "boss", "cut" or "surface"
 	Depth            float64     `json:"depth"`
 	Depth2           float64     `json:"depth2,omitempty"`
 	EndCondition     string      `json:"endCondition,omitempty"`
@@ -248,6 +250,7 @@ func (d *Document) RemoveFeature(id string) {
 
 // BuildResult is the rebuilt geometry of a document.
 type BuildResult struct {
+	Surfaces        []SurfaceBody
 	detailPicks     map[string][]detailPick
 	AxisErrors      map[string]string
 	PointErrors     map[string]string
@@ -294,14 +297,29 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		}
 	}
 	if d.Imported != nil {
-		metrics, mesh, _, err := d.Imported.decode(true)
+		metrics, mesh, sheet, _, err := d.Imported.decode(true)
 		if err != nil {
 			res.Error = err.Error()
 			res.Warnings = append(res.Warnings, res.Error)
 			return res
 		}
 		res.ImportedMetrics = &metrics
-		res.Bodies = []*Mesh{mesh}
+		if mesh != nil {
+			res.Bodies = []*Mesh{mesh}
+		}
+		if sheet != nil {
+			loops, length, err := surfaceBoundary(sheet)
+			if err != nil || loops == 0 {
+				res.Error = "导入片体的开放边界或拓扑无效"
+				if err != nil {
+					res.Error += "，" + err.Error()
+				}
+				res.Warnings = append(res.Warnings, res.Error)
+				return res
+			}
+			res.Surfaces = []SurfaceBody{{ID: "import", BoundaryLoops: loops, BoundaryLength: length, Area: sheet.Area()}}
+			res.Effects["import"] = sheet
+		}
 	}
 	d.sampleEdgePoints(res, "import")
 	d.updateRefPlanes(res)
@@ -346,8 +364,16 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		if res.Stats.FirstChanged == "" {
 			res.Stats.FirstChanged = f.ID
 		}
+		var surface SurfaceBody
 		if err == nil {
-			mesh, err = d.featureMesh(f, res)
+			switch {
+			case f.Kind.IsSurface():
+				mesh, surface, err = d.evaluateSurface(f, res)
+			case f.SourceFeature != "" && res.Surface(f.SourceFeature) != nil:
+				err = fmt.Errorf("实体特征不能使用未封闭的源曲面")
+			default:
+				mesh, err = d.featureMesh(f, res)
+			}
 		}
 		var drilled []*Mesh
 		if err == nil && f.Kind == FeatHole {
@@ -370,6 +396,9 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		res.Effects[f.ID] = mesh
 		ops := f.Op
 		switch f.Kind {
+		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim:
+			ops = "surface"
+			res.registerSurface(f, surface)
 		case FeatHole:
 			ops = "cut"
 		case FeatPattern, FeatCircular:
@@ -395,6 +424,8 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		res.Ops[f.ID] = ops
 
 		switch ops {
+		case "surface":
+			// Open sheets are never part of the solid body stack.
 		case "cut":
 			if f.Kind == FeatHole {
 				res.Bodies = drilled
@@ -507,7 +538,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 	if len(res.Bodies) == 0 && len(d.Features) > 0 && d.RollbackAfter == "" {
 		hasActive := false
 		for _, f := range d.Features {
-			if !f.Suppressed {
+			if !f.Suppressed && !f.Kind.IsSurface() {
 				hasActive = true
 				break
 			}
@@ -794,10 +825,19 @@ func (d *Document) Marshal() ([]byte, error) {
 	if len(d.ModelDimensions) > 0 {
 		cp.Version = 12
 	}
+	for _, f := range d.Features {
+		if f.Kind.IsSurface() {
+			cp.Version = 13
+			break
+		}
+	}
+	if d.Imported.hasSurfaces() {
+		cp.Version = 13
+	}
 	return json.MarshalIndent(&cp, "", "  ")
 }
 
-// UnmarshalDocument reads v1–v12 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v13 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -823,7 +863,7 @@ func (d *Document) validateLoaded() error {
 		d.Units = "mm"
 	}
 	if d.Imported != nil {
-		if _, _, _, err := d.Imported.decode(true); err != nil {
+		if _, _, _, _, err := d.Imported.decode(true); err != nil {
 			return err
 		}
 	}
@@ -838,6 +878,9 @@ func (d *Document) validateLoaded() error {
 			if f.Kind == FeatChamfer {
 				f.Reverse = false
 			}
+		}
+		if err := f.validateSurface(); err != nil {
+			return err
 		}
 		if err := d.checkSheetFeature(i, f); err != nil {
 			return err
@@ -929,7 +972,7 @@ func (d *Document) Summary(res *BuildResult) []FeatureSummary {
 	out := make([]FeatureSummary, 0, len(d.Features))
 	for _, f := range d.Features {
 		v := 0.0
-		if m := res.Effects[f.ID]; m != nil {
+		if m := res.Effects[f.ID]; m != nil && !f.Kind.IsSurface() {
 			v = m.Volume()
 		}
 		out = append(out, FeatureSummary{

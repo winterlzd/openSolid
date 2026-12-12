@@ -40,6 +40,7 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 				width: svg ? stage.clientWidth : canvas?.width || 0,
 				height: svg ? stage.clientHeight : canvas?.height || 0,
 				revision: Number(state?.revision || 0),
+                visibleSurfaces: Number(state?.surfaces || 0),
 				docId: state?.doc || "",
 				features: count('#panel-tree .node[data-kind="feature"]'),
 				datumPoints: count('.datum-marker.point:not(.trial)'),
@@ -58,7 +59,7 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 		info["viewport"] = "pending"
 	} else if frame, ok := status.(map[string]any); ok {
 		info["viewport"] = frame["renderer"]
-		for _, key := range []string{"width", "height", "revision", "docId", "docType", "visible", "boot", "features", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "components", "mates", "views", "dimensions"} {
+		for _, key := range []string{"width", "height", "revision", "docId", "docType", "visible", "boot", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "components", "mates", "views", "dimensions"} {
 			info[key] = frame[key]
 		}
 	}

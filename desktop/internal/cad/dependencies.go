@@ -141,6 +141,7 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 			link(f.ID, id)
 		}
 		link(f.ID, f.SourceFeature)
+		link(f.ID, f.TrimPlane)
 		if f.Kind == FeatCircular {
 			link(f.ID, f.Axis)
 		}
@@ -196,6 +197,9 @@ func (d *Document) validateHistoryOrder() error {
 	g := d.historyGraph(nil)
 	applied := map[string]bool{}
 	for i, f := range d.Features {
+		if err := f.validateSurface(); err != nil {
+			return err
+		}
 		if err := d.checkSheetFeature(i, f); err != nil {
 			return err
 		}

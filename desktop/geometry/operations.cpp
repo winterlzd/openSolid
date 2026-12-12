@@ -101,7 +101,7 @@ TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double>
     case outputFrame: result = inFrame(base, p); break;
     default: throw std::invalid_argument("未知的桌面几何特征");
     }
-    check(!result.IsNull() && TopExp_Explorer(result, TopAbs_SOLID).More() &&
+    check(!result.IsNull() && (kind == outputFrame || TopExp_Explorer(result, TopAbs_SOLID).More()) &&
           BRepCheck_Analyzer(result, Standard_True).IsValid(), "精确特征产生了无效的实体");
     return result;
 }

@@ -126,32 +126,49 @@ struct History {
     }
 
     TopoDS_Shape evaluate() const {
-        TopoDS_Shape shape;
-        size_t i = 0;
-        do {
-            const size_t begin = i;
-            while (i < steps.size() && steps[i].kind < opensolid_desktop::blindHoles) ++i;
-            if (i != begin || (begin == 0 && size != 0)) {
-                std::string bytes;
-                const uint8_t *input = base;
-                size_t length = size;
-                if (!shape.IsNull()) {
-                    bytes = serialize(shape);
-                    input = reinterpret_cast<const uint8_t *>(bytes.data());
-                    length = bytes.size();
-                }
-                char error[1024]{};
-                const auto *first = i == begin ? nullptr : steps.data()+begin;
-                TopoDS_Shape next;
-                require(opensolid_internal::evaluateHistoryToShape(first, i-begin, &input, &length,
+        TopoDS_Shape solid, importedSheets;
+        std::vector<TopoDS_Shape> surfaces;
+        auto shared = [&](size_t begin, size_t end, const uint8_t *input, size_t length) {
+            char error[1024]{};
+            const auto *first = begin==end ? nullptr : steps.data()+begin;
+            TopoDS_Shape next;
+            require(opensolid_internal::evaluateHistoryToShape(first, end-begin, &input, &length,
                         baseID, length ? 1 : 0, next, error, sizeof error), error);
-                shape = next;
+            return next;
+        };
+        if (size) {
+            solid=shared(0,0,base,size);
+            if (steps.empty()) return solid;
+            importedSheets=opensolid_desktop::splitFreeSheets(solid);
+        }
+        const bool placed = !steps.empty() && steps.back().kind==opensolid_desktop::outputFrame;
+        const size_t end = steps.size()-(placed?1:0);
+        size_t i=0;
+        while (i<end) {
+            const size_t begin=i;
+            while (i<end && steps[i].kind<opensolid_desktop::blindHoles) ++i;
+            if (i>begin) {
+                std::string bytes;
+                if (!solid.IsNull()) bytes=serialize(solid);
+                solid=shared(begin,i,reinterpret_cast<const uint8_t *>(bytes.data()),bytes.size());
+                continue;
             }
-            while (i < steps.size() && steps[i].kind >= opensolid_desktop::blindHoles) {
-                shape = opensolid_desktop::apply(shape, steps[i].kind, values[i]);
-                ++i;
+            const int kind=steps[i].kind;
+            if (kind==opensolid_desktop::surfaceBody) {
+                surfaces.push_back(opensolid_desktop::openSurface(importedSheets,values[i]));
+                if (values[i].front()==0) importedSheets.Nullify();
+            } else {
+                require(kind!=opensolid_desktop::outputFrame, "Output frame must be the last step");
+                solid=opensolid_desktop::apply(solid,kind,values[i]);
             }
-        } while (i < steps.size());
+            ++i;
+        }
+        std::vector<TopoDS_Shape> shapes;
+        if (!solid.IsNull()) shapes.push_back(solid);
+        if (!importedSheets.IsNull()) shapes.push_back(importedSheets);
+        shapes.insert(shapes.end(),surfaces.begin(),surfaces.end());
+        const auto shape=opensolid_desktop::group(shapes);
+        if (placed) return opensolid_desktop::apply(shape,steps.back().kind,values.back());
         return shape;
     }
 
@@ -191,7 +208,8 @@ uint32_t countShapes(const TopoDS_Shape &shape, TopAbs_ShapeEnum kind) {
 
 struct Metrics {
     double volume, area;
-    uint32_t solids, shells, faces, edges, vertices, planes, cylinders;
+    uint32_t solids, shells, faces, edges, vertices, planes, cylinders, surfaceFaces;
+    double surfaceArea;
 };
 // In OCCT 7.9.3 the adaptive surface rule can under-resolve the U
 // integral on a periodic linear extrusion, even at a 1e-9 tolerance. For
@@ -245,7 +263,14 @@ double faceArea(const TopoDS_Face &input, const BRepAdaptor_Surface &surface) {
     return std::abs(area);
 }
 
-Metrics describe(const TopoDS_Shape &shape, std::ostream &out) {
+TopTools_IndexedMapOfShape freeFaces(const TopoDS_Shape &shape) {
+    TopTools_IndexedMapOfShape faces;
+    for (TopExp_Explorer it(shape,TopAbs_FACE,TopAbs_SOLID);it.More();it.Next())
+        faces.Add(it.Current());
+    return faces;
+}
+
+Metrics describe(const TopoDS_Shape &shape, std::ostream &out, bool header=true) {
     require(!shape.IsNull() && BRepCheck_Analyzer(shape, Standard_True).IsValid(),
             "B-Rep validation failed");
     Metrics m{};
@@ -253,24 +278,31 @@ Metrics describe(const TopoDS_Shape &shape, std::ostream &out) {
     m.shells = countShapes(shape, TopAbs_SHELL);
     m.edges = countShapes(shape, TopAbs_EDGE);
     m.vertices = countShapes(shape, TopAbs_VERTEX);
-    require(m.solids > 0 && !TopExp_Explorer(shape, TopAbs_FACE, TopAbs_SOLID).More(),
-            "Only closed solid models are supported");
-    GProp_GProps volume;
-    BRepGProp::VolumeProperties(shape, volume, 1e-9, Standard_True);
-    m.volume = std::abs(volume.Mass());
+    const auto sheets = freeFaces(shape);
+    if (m.solids) {
+        TopoDS_Shape solid = shape;
+        opensolid_desktop::splitFreeSheets(solid);
+        GProp_GProps volume;
+        BRepGProp::VolumeProperties(solid, volume, 1e-9, Standard_True);
+        m.volume = std::abs(volume.Mass());
+    }
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
         ++m.faces;
         const auto &face = TopoDS::Face(it.Current());
         const BRepAdaptor_Surface surface(face);
         const auto type = surface.GetType();
-        m.area += faceArea(face, surface);
+        const double area=faceArea(face, surface);
+        m.area += area;
+        if (sheets.Contains(face)) { ++m.surfaceFaces; m.surfaceArea+=area; }
         if (type == GeomAbs_Plane) ++m.planes;
         if (type == GeomAbs_Cylinder) ++m.cylinders;
     }
-    require(std::isfinite(m.volume) && m.volume > 1e-9 && std::isfinite(m.area) && m.area > 0,
+    require(std::isfinite(m.volume) && (m.solids==0 || m.volume > 1e-9) && std::isfinite(m.area) && m.area > 0,
             "Empty or invalid volume or area");
+    if (header) out.write(m.surfaceFaces ? "OSM2" : "OSM1",4);
     write(out, m.volume); write(out, m.area);
     for (auto value : {m.solids, m.shells, m.faces, m.edges, m.vertices, m.planes, m.cylinders}) write(out, value);
+    if (m.surfaceFaces) { write(out,m.surfaceFaces); write(out,m.surfaceArea); }
     return m;
 }
 
@@ -281,6 +313,7 @@ void display(const OSImportedBRepResult &data, const TopoDS_Shape &shape, std::o
     require(m.index_count && m.index_count % 3 == 0 && m.index_count / 3 <= maxTriangles &&
             m.positions && m.indices && m.triangle_face_ids, "Invalid or oversized display mesh");
     write(out, static_cast<uint32_t>(m.index_count / 3));
+    const auto sheets = freeFaces(shape);
     uint32_t id = 0;
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next(), ++id) {
         require(id < data.face_descriptor_count && data.face_descriptors[id].face_id == id,
@@ -304,6 +337,7 @@ void display(const OSImportedBRepResult &data, const TopoDS_Shape &shape, std::o
             axis = cylinder.Axis().Direction();
             r = cylinder.Radius();
         }
+        if (sheets.Contains(it.Current())) kind |= 0x100;
         write(out, kind);
         for (auto value : {origin.X(), origin.Y(), origin.Z(), axis.X(), axis.Y(), axis.Z(), r}) write(out, value);
     }
@@ -324,7 +358,6 @@ void execute(const std::string &mode) {
     const bool iges = mode == "export-iges" || mode == "import-iges";
     std::ofstream out("result.bin", std::ios::binary);
     out.exceptions(std::ios::failbit | std::ios::badbit);
-    out.write("OSM1", 4);
     if (mode == "import-step" || mode == "import-iges") {
         Import imported;
         const auto shape = imported.load(iges, iges ? "input.iges" : "input.step");
@@ -340,7 +373,10 @@ void execute(const std::string &mode) {
             const char *path = iges ? "output.iges" : "output.step";
             job.save(shape, iges, path);
             Import check;
-            const auto after = describe(check.load(iges, path), out);
+            const auto after = describe(check.load(iges, path), out, false);
+            require((before.surfaceFaces==0)==(after.surfaceFaces==0) &&
+                    std::abs(before.surfaceArea-after.surfaceArea)<=std::max(1e-5,before.surfaceArea*1e-5),
+                    "Round trip changed free surface area");
             require(before.solids == after.solids &&
                     std::abs(before.volume - after.volume) <= std::max(1e-5, before.volume * 1e-6),
                     "Round trip changed solid count or volume");
@@ -349,6 +385,16 @@ void execute(const std::string &mode) {
     out.close();
 }
 } // namespace
+
+double opensolid_desktop::sheetArea(const TopoDS_Shape &shape) {
+    double sum = 0;
+    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+        const auto &face = TopoDS::Face(it.Current());
+        sum += faceArea(face, BRepAdaptor_Surface(face));
+    }
+    require(std::isfinite(sum) && sum > 0, "曲面面积无效");
+    return sum;
+}
 
 int main(int argc, char **argv) {
     static_assert(sizeof(double) == 8, "IEEE-754 binary64 required");

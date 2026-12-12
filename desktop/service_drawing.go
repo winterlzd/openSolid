@@ -341,6 +341,11 @@ func (s *Solid) AddDrawingView(in DrawingViewInput) (Snapshot, error) {
 			srcTab = s.ws.findTabByPath(srcPath)
 		}
 		if srcTab != nil {
+			if srcTab.partBuild.OnlySurfaces() {
+				snap := s.snapshot(false)
+				s.mu.Unlock()
+				return snap, fmt.Errorf("当前仅含开放曲面，生成工程视图需要封闭实体")
+			}
 			if srcKind == "" {
 				srcKind = string(srcTab.kind)
 			}
@@ -502,6 +507,11 @@ func (s *Solid) CreateStandard3Views(sourceDocID string, includeIso bool) (Snaps
 		return snap, fmt.Errorf("未找到可投影的零件或装配体文档")
 	}
 
+	if src.partBuild.OnlySurfaces() {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("当前仅含开放曲面，生成工程视图需要封闭实体")
+	}
 	var embPart *cad.Document
 	var embAsm *cad.AssemblyDoc
 	if src.kind == DocKindPart {

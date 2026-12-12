@@ -969,6 +969,13 @@ func (s *Solid) CreateAssemblyFromOpenParts(partDocIDs []string) (Snapshot, erro
 		}
 	}
 
+	for _, pt := range targets {
+		if pt.partBuild.OnlySurfaces() {
+			snap := s.snapshot(false)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("零件 %q 仅含开放曲面，装配需要封闭实体", pt.title())
+		}
+	}
 	asmTab := s.ws.createAssemblyTab(nil, "")
 	s.ws.tabs = append(s.ws.tabs, asmTab)
 	s.ws.activeID = asmTab.id
@@ -1030,6 +1037,11 @@ func (s *Solid) CreateDrawingFromDoc(sourceDocID string, paperSize string, stand
 		snap := s.snapshot(false)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到可生成工程图的零件或装配体")
+	}
+	if standardViews && src.partBuild.OnlySurfaces() {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("当前仅含开放曲面，生成工程视图需要封闭实体")
 	}
 	if strings.TrimSpace(paperSize) == "" {
 		paperSize = "A3"

@@ -203,6 +203,17 @@ func (d *Document) refreshSupport(res *BuildResult, s *Sketch) error {
 // CheckModel rejects a partial result when a feature in the active history
 // failed. Unused sketches and suppressed features do not affect the solid.
 func (d *Document) CheckModel(build *BuildResult) error {
+	if err := d.CheckGeometryHistory(build); err != nil {
+		return err
+	}
+	if len(build.Bodies) == 0 {
+		return fmt.Errorf("当前仅有开放曲面，该操作需要封闭实体")
+	}
+	return nil
+}
+
+// CheckGeometryHistory is shared by exact solid and open surface exchange.
+func (d *Document) CheckGeometryHistory(build *BuildResult) error {
 	if build == nil {
 		return fmt.Errorf("零件尚未重建")
 	}
@@ -216,8 +227,8 @@ func (d *Document) CheckModel(build *BuildResult) error {
 			}
 		}
 	}
-	if len(build.Bodies) == 0 {
-		return fmt.Errorf("没有可导出的实体")
+	if len(build.Bodies) == 0 && len(build.Surfaces) == 0 {
+		return fmt.Errorf("没有可导出的实体或曲面")
 	}
 	return nil
 }

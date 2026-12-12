@@ -168,6 +168,20 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	if math.Abs(num(plate, "volume")-drillFixtureVolume(12, 135)) > .001 {
 		t.Fatalf("incorrect drill: %v", plate)
 	}
+	open("testdata/r2/reducer-surface.osd")
+	sheetFrame := func(n int) {
+		t.Helper()
+		awaitDisplay("part", "webgl2", map[string]int{"features": 2, "visibleSurfaces": n})
+	}
+	sheetFrame(1)
+	sheet := c.mustTool("inspect", map[string]any{"what": "exact"})["model"].(map[string]any)
+	if num(sheet, "volume") != 0 || num(sheet, "solids") != 0 || math.Abs(num(sheet, "surfaceArea")-reducerSurfaceArea()) > 1e-4 {
+		t.Fatalf("incorrect open sheet: %v", sheet)
+	}
+	c.mustTool("manage_feature", map[string]any{"action": "set_visible", "featureId": "f9", "visible": false})
+	sheetFrame(0)
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	sheetFrame(1)
 	open("testdata/r3/fixture-frame.osd")
 	placed := func(depth float64) {
 		t.Helper()

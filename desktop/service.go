@@ -64,6 +64,8 @@ type DimensionInput struct {
 
 // FeatureInput describes a feature to add, edit, or preview.
 type FeatureInput struct {
+	TrimPlane        string         `json:"trimPlane,omitempty"`
+	TrimOffset       float64        `json:"trimOffset,omitempty"`
 	Sheet            *cad.SheetSpec `json:"sheet,omitempty"`
 	EditID           string         `json:"editId,omitempty"`
 	Kind             string         `json:"kind"`
@@ -160,6 +162,7 @@ type EdgeGroupView struct {
 
 // BodyView is one solid, tessellated with logical face/edge groups for the viewport.
 type BodyView struct {
+	Surface    *SurfaceInfo    `json:"surface,omitempty"`
 	ID         string          `json:"id"`
 	Name       string          `json:"name,omitempty"`
 	FeatureID  string          `json:"featureId,omitempty"`
@@ -341,6 +344,7 @@ type MassResult struct {
 
 // Snapshot is everything the page needs to draw the whole window.
 type Snapshot struct {
+	Surfaces        []BodyView             `json:"surfaces,omitempty"`
 	Rebuild         *cad.RebuildStats      `json:"rebuild,omitempty"`
 	Design          *cad.DesignState       `json:"design,omitempty"`
 	Imported        *ImportedView          `json:"imported,omitempty"`
@@ -745,7 +749,7 @@ func (s *Solid) ExportFileInFrame(format, frameID string) (string, error) {
 	hasBodies := false
 	switch kind {
 	case DocKindPart:
-		hasBodies = t.partBuild != nil && len(t.partBuild.Bodies) > 0
+		hasBodies = t.partBuild != nil && (len(t.partBuild.Bodies) > 0 || (format == "step-exact" || format == "iges") && len(t.partBuild.Surfaces) > 0)
 		title = strings.TrimSuffix(title, ".osd")
 		if frameID != "" {
 			if _, err := t.partDoc.ResolveFrame(t.partBuild, frameID); err != nil {
@@ -2621,6 +2625,12 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 	}
 	var bodies []BodyView
 	switch f.Kind {
+	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim:
+		if info := res.Surface(f.ID); info != nil {
+			view := surfaceView(nil, res, *info)
+			view.Hidden = false
+			bodies = []BodyView{view}
+		}
 	case cad.FeatExtrude, cad.FeatRevolve, cad.FeatHole, cad.FeatPattern, cad.FeatCircular, cad.FeatSweep, cad.FeatLoft, cad.FeatMirror, cad.FeatRib:
 		if eff := res.Effects[f.ID]; eff != nil && len(eff.Tris) > 0 {
 			bodies = tessellationsToBodyViews([]*cad.Tessellation{eff.BuildTessellation("preview")})
@@ -2673,8 +2683,9 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		id = t.partDoc.NewID("f")
 	}
 	f := &cad.Feature{
-		ID:               id,
-		Kind:             cad.FeatureKind(in.Kind),
+		ID:        id,
+		Kind:      cad.FeatureKind(in.Kind),
+		TrimPlane: in.TrimPlane, TrimOffset: in.TrimOffset,
 		SketchID:         in.SketchID,
 		Op:               in.Op,
 		Depth:            in.Depth,
@@ -2753,6 +2764,10 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		f.Op = "boss"
 	}
 	switch f.Kind {
+	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim:
+		if err := surfaceInput(t, f, in); err != nil {
+			return nil, err
+		}
 	case cad.FeatSheet:
 		if t.editID != "" {
 			return nil, fmt.Errorf("请先退出草图，钣金基体直接使用直段和角度")
@@ -3124,8 +3139,25 @@ func (s *Solid) SetVisible(kind, id string, visible bool) Snapshot {
 			if sk := t.partDoc.Sketch(id); sk != nil {
 				sk.Hidden = !visible
 			}
-		case "feature":
-			if f := t.partDoc.Feature(id); f != nil {
+		case "feature", "surface":
+			if id == "import" && t.partDoc.Imported != nil && t.partBuild.Surface(id) != nil {
+				kind = "surface"
+				if t.partDoc.Imported.SurfaceHidden == visible {
+					t.pushUndo("导入曲面显示状态")
+					t.partDoc.Imported.SurfaceHidden = !visible
+				}
+				t.bodyRev++
+				omitBodies = false
+			} else if f := t.partDoc.Feature(id); f != nil {
+				if f.Kind.IsSurface() {
+					// Folder and history tree address the same visible sheet.
+					kind = "surface"
+					if f.Hidden == visible {
+						t.pushUndo("曲面显示状态")
+					}
+					t.bodyRev++
+					omitBodies = false
+				}
 				f.Hidden = !visible
 			}
 		case "refPoint":
@@ -3405,6 +3437,9 @@ func (s *Solid) MassPropertiesInFrame(densityKgM3 float64, frameID string) MassR
 	if t.kind != DocKindPart || t.partBuild == nil {
 		return MassResult{Density: densityKgM3}
 	}
+	if t.partBuild.OnlySurfaces() {
+		return MassResult{Error: "当前仅含开放曲面，计算质量需要封闭实体"}
+	}
 	bodies := t.partBuild.Bodies
 	if frameID != "" {
 		frame, err := t.partDoc.ResolveFrame(t.partBuild, frameID)
@@ -3567,6 +3602,12 @@ func (s *Solid) featureName(t *docTab, f *cad.Feature) string {
 		base = "抽壳"
 	case cad.FeatSheet:
 		base = "钣金基体"
+	case cad.FeatSurfaceExtrude:
+		base = "拉伸曲面"
+	case cad.FeatSurfaceLoft:
+		base = "放样曲面"
+	case cad.FeatSurfaceTrim:
+		base = "剪裁曲面"
 	case cad.FeatRib:
 		base = "筋"
 	case cad.FeatDraft:
@@ -3754,6 +3795,11 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		for i := range p.Bodies {
 			p.Bodies[i].Hidden = t.hiddenIDs["body:"+p.Bodies[i].ID]
 		}
+		for _, info := range t.partBuild.Surfaces {
+			if info.ConsumedBy == "" {
+				p.Surfaces = append(p.Surfaces, surfaceView(t.partDoc, t.partBuild, info))
+			}
+		}
 	}
 	return p
 }
@@ -3799,7 +3845,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		}
 	}
 	endCond := f.EndCondition
-	if endCond == "" {
+	if endCond == "" && f.Kind != cad.FeatSurfaceTrim && f.Kind != cad.FeatSurfaceLoft {
 		endCond = "blind"
 		if f.Through {
 			endCond = "through"
@@ -3810,7 +3856,8 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		}
 	}
 	return FeatureInput{
-		Sheet:            f.Sheet.Copy(),
+		Sheet:     f.Sheet.Copy(),
+		TrimPlane: f.TrimPlane, TrimOffset: f.TrimOffset,
 		Kind:             string(f.Kind),
 		SketchID:         f.SketchID,
 		Op:               f.Op,

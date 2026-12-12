@@ -105,7 +105,7 @@ func run(mode string, prepare func(dir string) error, consume func(dir string, d
 	if err != nil {
 		return err
 	}
-	if len(data) < 48 || string(data[:4]) != "OSM1" {
+	if len(data) < 48 || (string(data[:4]) != "OSM1" && string(data[:4]) != "OSM2") {
 		return fmt.Errorf("精确建模组件协议不匹配")
 	}
 	return consume(dir, data)
@@ -182,12 +182,13 @@ func Evaluate(plan *cad.ExactPlan, format string, w io.Writer) (Report, error) {
 		r := bytes.NewReader(data[4:])
 		var err error
 		report.Kernel = "OCCT 7.9.3"
-		report.Model, err = cad.ReadExactMetrics(r)
+		extended := string(data[:4]) == "OSM2"
+		report.Model, err = cad.ReadShapeMetrics(r, extended)
 		if err != nil {
 			return err
 		}
 		if format != "" {
-			check, e := cad.ReadExactMetrics(r)
+			check, e := cad.ReadShapeMetrics(r, extended)
 			if e != nil {
 				return e
 			}

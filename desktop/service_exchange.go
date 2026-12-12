@@ -38,14 +38,14 @@ func (s *Solid) importModel(path, format string) (Snapshot, error) {
 	// neutral source with openSolid JSON.
 	s.mu.Lock()
 	t := s.ws.createPartTab(doc, "")
-	if err := doc.CheckModel(t.partBuild); err != nil {
+	if err := doc.CheckGeometryHistory(t.partBuild); err != nil {
 		s.mu.Unlock()
 		return Snapshot{}, err
 	}
 	t.dirty = true
 	t.savedJSON = ""
 	info := t.partBuild.ImportedMetrics
-	t.last = fmt.Sprintf("已导入 %s · %d 个实体 · 精确体积 %.4f mm³", body.Name, info.Solids, info.Volume)
+	t.last = fmt.Sprintf("已导入 %s · %s", body.Name, exchangeSummary(*info))
 	s.attachOpenedTabLocked(t)
 	return s.unlockAndNotify(false), nil
 }
@@ -128,7 +128,7 @@ func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchang
 		s.mu.Unlock()
 		return report, nil
 	}
-	t.last = fmt.Sprintf("已导出并回读 %s · %d 个实体 · 精确体积 %.4f mm³", filepath.Base(path), report.Model.Solids, report.Model.Volume)
+	t.last = fmt.Sprintf("已导出并回读 %s · %s", filepath.Base(path), exchangeSummary(report.Model))
 	t.rev++
 	s.unlockAndNotify(true)
 	return report, nil

@@ -35,6 +35,9 @@ func (p parameterBinding) validate(v float64) error {
 	if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > 1e9 {
 		return fmt.Errorf("%s 超出范围", p.Label)
 	}
+	if strings.HasSuffix(p.Key, ".trimOffset") {
+		return nil
+	}
 	if strings.HasSuffix(p.Key, ".drillPointAngle") {
 		return validateDrillPoint(v)
 	}
@@ -119,7 +122,9 @@ func (d *Document) designBindings() []parameterBinding {
 					add(f.ID+".bend"+num, prefix+" · 折弯 "+num, "°", angle, func(v float64) { sheet.Angles[i] = v }, nil)
 				}
 			}
-		case FeatExtrude:
+		case FeatSurfaceTrim:
+			add(f.ID+".trimOffset", prefix+" · 剪裁偏移", "mm", f.TrimOffset, func(v float64) { f.TrimOffset = v }, nil)
+		case FeatExtrude, FeatSurfaceExtrude:
 			switch f.EndCondition {
 			case "through", "upToNext", "upToSurface", "upToVertex", "offsetFromSurface":
 			default:

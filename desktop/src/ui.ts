@@ -1,3 +1,4 @@
+import { renderSurfaceFields, surfaceUnavailable } from "./ui_surface";
 import { renderSheetFields } from "./ui_sheet";
 import type {
   SheetSpec, Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
@@ -173,6 +174,9 @@ const ICON_SVG: Record<string, string> = {
   chamfer: `<polygon points="5,20 5,11 11,5 20,5 20,20" fill="#c7d4e2" stroke="#4f6174" stroke-width="1.3"/><line x1="5" y1="11" x2="11" y2="5" stroke="#f0a830" stroke-width="2.5" stroke-linecap="round"/>`,
   shell: `<polygon points="4,6 16,6 20,10 20,20 8,20 4,16" fill="#c5d3e0" stroke="#4f6174" stroke-width="1.2"/><polygon points="7,9 15,9 17,11 17,17 9,17 7,15" fill="#eb7360" stroke="#962e20" stroke-width="1.1"/>`,
   draft: `<polygon points="6,19 8,5 16,5 18,19" fill="#c5d3e0" stroke="#4f6174" stroke-width="1.3"/><path d="M16 5l3 14" stroke="#f0a830" stroke-width="2"/>`,
+  surfaceExtrude: `<path d="M3 18C8 21 11 17 15 14L20 4C15 7 11 11 8 8Z" fill="#9ed8df" stroke="#285969" stroke-width="1.2"/><path d="M3 18C8 21 11 17 15 14" stroke="#aa6717" stroke-width="1.9" fill="none"/><path d="M13 15l4-8m-4 2 4-2 .5 4" stroke="#26525e" stroke-width="1.2" fill="none"/>`,
+  surfaceLoft: `<path d="M3 17Q12 25 21 17L17 5Q12 9 7 5Z" fill="#a4dbe1" stroke="#2e5866" stroke-width="1.3"/><path d="M3 17Q12 12 21 17M7 5Q12 1 17 5" fill="none" stroke="#305461" stroke-dasharray="2,1"/><path d="M3 17Q12 25 21 17M7 5Q12 9 17 5" stroke="#a26112" fill="none" stroke-width="1.6"/>`,
+  surfaceTrim: `<path d="M2 9L15 4L22 14L9 19Z" fill="#a4dbe1" stroke="#315560"/><path d="M3 9L12 6L9 18Z" fill="#efe4cd"/><path d="M14 2L7 22" stroke="#ae6217" stroke-width="2"/><path d="M3 6l5 6m-5 0 5-6" stroke="#a64027" stroke-width="1.4"/>`,
   sheetBase: `<path d="M2 7l7-4 6 3-7 4zM8 10l7-4v7l-7 4zM8 17l7-4 7 3-7 4z" fill="#c0d4e7" stroke="#425c75" stroke-linejoin="round"/><path d="M2 7l6 3v7l7 3" fill="none" stroke="#b06518" stroke-width="2.1" stroke-linejoin="round"/>`,
   flat: `<path d="M2 6h20v12H2z" stroke="#405970" stroke-width="1.2" fill="#d3dfe9"/><path d="M8 4v16" stroke="#1b6eb2" stroke-width="1.7" stroke-dasharray="3 1.5"/><path d="M16 4v16" stroke="#bf6730" stroke-width="1.7" stroke-dasharray="3 1.5"/>`,
   rib: `<path d="M5 19V5h4v10h10v4Z" fill="#b7c6d6" stroke="#4f6174" stroke-width="1.2"/><polygon points="9,7 17,15 9,15" fill="#f2c64d" stroke="#8c6210" stroke-width="1.2"/>`,
@@ -564,11 +568,11 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
   surfaces: [
     {
       id: "sfg-surf",
-      label: "曲面（规划中）",
+      label: "曲面特征",
       items: [
-        { id: "surface:extrude", label: "拉伸曲面", icon: "extrude", disabled: true, reason: "片体/曲面特征尚未实现" },
-        { id: "surface:loft", label: "放样曲面", icon: "loft", disabled: true, reason: "片体/曲面特征尚未实现" },
-        { id: "surface:trim", label: "剪裁曲面", icon: "trim", disabled: true, reason: "片体/曲面特征尚未实现" },
+        { id: "surface:extrude", label: "拉伸曲面", icon: "surfaceExtrude", keywords: "surface extrude 开口 曲线" },
+        { id: "surface:loft", label: "放样曲面", icon: "surfaceLoft", keywords: "surface loft 直纹 截面" },
+        { id: "surface:trim", label: "剪裁曲面", icon: "surfaceTrim", keywords: "surface trim 分割 平面" },
       ],
     },
   ],
@@ -1008,7 +1012,7 @@ function exactUnavailable(s: SnapshotEx): string {
   if (s.docType !== "part") return "请切换至零件文档";
   if (!s.exactAvailable) return "此安装未包含 OCCT 精确几何组件";
   if (s.sketch) return "请先结束草图编辑";
-  if (!s.bodies.length) return "当前零件尚无实体";
+  if (!s.bodies.length && !s.surfaces?.length) return "当前零件尚无实体或曲面";
   return "";
 }
 
@@ -1303,13 +1307,17 @@ function resolveCommandDisabled(spec: CommandSpec, opts: UIOptions): { disabled:
       spec.id==="dimxpert:csv" && !s.modelDimensions?.length ? "请先创建三维尺寸" : "";
     return { disabled:!!reason,reason };
   }
+  if (spec.id.startsWith("surface:")) {
+    const reason = surfaceUnavailable(opts.snapshot, spec.id);
+    return { disabled: !!reason, reason };
+  }
   if (["feature:sheet","sheet:edit","sheet:flat","export:flat-dxf"].includes(spec.id)) {
     const s = opts.snapshot;
     const first = s.features?.[0];
     let reason = "";
     if (s.docType !== "part" || s.sketch) reason = "请切换至零件并退出草图";
     else if (spec.id === "feature:sheet") {
-      if (first || s.bodies?.length) reason = "钣金基体必须是第一个实体特征";
+      if (first || s.bodies?.length || s.imported) reason = "钣金基体必须是第一个实体特征";
     } else if (first?.kind !== "sheet") reason = "请先创建钣金基体";
     else if (spec.id !== "sheet:edit") {
       if (first.suppressed || first.error || first.rolledBack) reason = "请先恢复钣金基体";
@@ -1660,12 +1668,32 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     }
   }
 
+  if (snap.surfaces?.length && !filter) {
+    const open = expanded.has("surfaces");
+    addTreeNode(root, {
+      depth: 1, iconName: "surfaceExtrude", label: `曲面实体(${snap.surfaces.length})`,
+      key:"folder:surfaces", expandable:true, isExpanded:open,
+      selected:isSel("folder:surfaces","surfaces"), dpOpen:false, hiddenIds:hidden, expanded,
+    }, opts, handlers);
+    if (open) for (const sheet of snap.surfaces) {
+      const id = sheet.featureId!;
+      const key = "surface:" + id;
+      addTreeNode(root, {
+        depth:2, iconName:"surfaceExtrude", label:sheet.name ?? id, key,
+        badge: sheet.hidden ? "隐藏" : "", badgeClass: "hidden-flag",
+        selected:isSel(key,id), dpOpen, expanded,
+        tooltip: `面积约 ${sheet.area.toFixed(3)} mm² · ${sheet.surface?.boundaryLoops} 个边界环`,
+        hiddenIds:sheet.hidden ? new Set([...hidden,key]) : hidden,
+      }, opts,handlers);
+    }
+  }
+
   if (snap.imported && (!filter || snap.imported.name.toLowerCase().includes(filter))) {
     const { name, metrics, format } = snap.imported;
     addTreeNode(root, {
       depth: 1, iconName: "body", key: "import:base", label: name,
       badge: format.toUpperCase(),
-      tooltip: `导入基体 · ${metrics.solids} 个实体 · 体积 ${metrics.volume.toFixed(4)} mm³ · 只读`,
+      tooltip: `导入基体 · ${metrics.solids} 个实体 · 体积 ${metrics.volume.toFixed(4)} mm³${metrics.surfaceFaces ? " · 曲面面积 " + metrics.surfaceArea?.toFixed(4) + " mm²" : ""} · 只读`,
       dpOpen, hiddenIds: hidden, expanded, selected: false,
     }, opts, handlers);
   }
@@ -1680,6 +1708,7 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
       f.sketchId,
       fEx.params?.pathSketchId ?? det?.params?.pathSketchId,
       fEx.params?.secondSketchId ?? det?.params?.secondSketchId,
+      ...(fEx.params?.profileSketchIds ?? det?.params?.profileSketchIds ?? []),
     ].filter((id): id is string => !!id);
     const uniq = Array.from(new Set(ids));
     featureChildSketchIds.set(f.id, uniq);
@@ -2067,6 +2096,7 @@ function sketchBadge(s: SketchViewEx, snap: SnapshotEx): string {
 }
 
 function featureIconName(kind: string, op?: string): string {
+  if (kind.startsWith("surface")) return kind;
   if (kind === "extrude") return op === "cut" ? "extrudeCut" : "extrude";
   if (kind === "revolve") return op === "cut" ? "revolveCut" : "revolve";
   if (kind === "hole") return "hole";
@@ -2163,6 +2193,13 @@ export function renderDisplayPanel(
           ${snap.bodies.map((_, i) => `<div class="pm-note">实体${i + 1} · 默认金属外观</div>`).join("") || `<div class="pm-note">暂无实体</div>`}
         </div>
       </div>
+      ${snap.surfaces?.length ? `<div class="pm-group">
+        <div class="pm-group-hd">曲面实体 (${snap.surfaces.length})</div>
+        <div class="pm-group-body">
+          ${snap.surfaces.map(s=>`<button class="relbtn" data-cmd="vis:toggle:surface:${escapeHTML(s.featureId!)}">
+            ${s.hidden?"显示":"隐藏"} · ${escapeHTML(s.name ?? "曲面")}</button>`).join("")}
+        </div>
+      </div>` : ""}
     </div>`;
   host.appendChild(wrap);
   wrap.querySelectorAll<HTMLButtonElement>("[data-cmd]").forEach((b) => {
@@ -2243,7 +2280,9 @@ export function renderStatus(root: HTMLElement[], snap: Snapshot) {
   }
   msg.textContent = snap.message || snap.warnings.join("；");
   msg.className = "stat grow";
-  vol.textContent = snap.bodies.length ? `体积 ${snap.volume.toFixed(2)} mm³ · ${snap.bodies.reduce((a, b) => a + b.triangles, 0)} 面片` : "";
+  const sheetArea = snap.surfaces?.length ? `曲面 ≈ ${snap.surfaces.reduce((sum,b) => sum + b.area,0).toFixed(2)} mm²` : "";
+  const solidInfo = snap.bodies.length ? `体积 ${snap.volume.toFixed(2)} mm³` : "";
+  vol.textContent = [solidInfo, sheetArea || (solidInfo && `${snap.bodies.reduce((a,b)=>a+b.triangles,0)} 面片`)].filter(Boolean).join(" · ");
   plat.textContent = snap.platform;
 }
 
@@ -2877,6 +2916,9 @@ function relationChoicesForSelection(
 export interface FeatureDraft {
   sheet?: SheetSpec;
   sheetInvalid?: boolean;
+  surfaceInvalid?: boolean;
+  trimPlane?: string;
+  trimOffset?: number;
   kind: string;
   op: "boss" | "cut";
   sketchId: string;
@@ -2999,6 +3041,7 @@ export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snap
     previewVisible: true,
     holeType: "straight",
   };
+  if (normalizedKind.startsWith("surface")) return { ...base, merge:false, activeSlot:"", depth:0, endCondition:undefined, ...them };
   if (normalizedKind === "sheet") {
     base.sheet = {width: 45, thickness: 2, insideRadius: 3, kFactor: 0.4, lengths: [30,20,40], angles: [90,-90]};
     base.depth = 0;
@@ -3107,6 +3150,9 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     fillet: "圆角",
     shell: "抽壳",
     sheet: "钣金基体",
+    surfaceExtrude: "拉伸曲面",
+    surfaceLoft: "放样曲面",
+    surfaceTrim: "剪裁曲面",
     scale: "缩放",
   } as Record<string, string>)[draft.kind] ?? draft.kind;
 
@@ -3152,7 +3198,8 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       ${snap.sketches.map((s) => `<div class="node ${draft.sketchId === s.id ? "selected" : ""}" data-pick-sketch="${s.id}" style="--depth:1"><span class="ico">${icon("sketch")}</span><span class="label">${escapeHTML(s.name)}</span></div>`).join("")}
       ${snap.features.map((f) => `<div class="node ${draft.sourceFeature === f.id ? "selected" : ""}" data-pick-feat="${f.id}" style="--depth:1"><span class="ico">${icon(featureIconName(f.kind, f.op))}</span><span class="label">${escapeHTML(f.name)}</span></div>`).join("")}
     </div>`;
-  if (draft.kind !== "sheet") body.appendChild(flyout);
+  if (draft.kind.startsWith("surface")) renderSurfaceFields(body, snap, draft, units, handlers);
+  else if (draft.kind !== "sheet") body.appendChild(flyout);
   flyout.querySelector("#pm-fly-hd")!.addEventListener("click", () => {
     if (collapsedGroups.has("pm-flyout")) collapsedGroups.delete("pm-flyout");
     else collapsedGroups.add("pm-flyout");

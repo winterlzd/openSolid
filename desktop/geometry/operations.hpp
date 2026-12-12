@@ -12,7 +12,14 @@ constexpr int filletEdges = 7;
 constexpr int chamferEdges = 8;
 constexpr int hollowSolid = 9;
 constexpr int outputFrame = 10;
-constexpr int lastKind = outputFrame;
+constexpr int surfaceBody = 11;
+constexpr int lastKind = surfaceBody;
+
+// Uses the same pcurve integration as the STEP/IGES round trip.
+double sheetArea(const TopoDS_Shape &shape);
+TopoDS_Shape openSurface(const TopoDS_Shape &imported, const std::vector<double> &parameters);
+TopoDS_Shape group(const std::vector<TopoDS_Shape> &shapes);
+TopoDS_Shape splitFreeSheets(TopoDS_Shape &base);
 // A reflected placement can leave the plane axis opposite to dU x dV.
 // Factor in both the surface coordinate system and the face orientation.
 inline gp_Dir planeNormal(const gp_Pln &plane, const TopoDS_Face &face) {

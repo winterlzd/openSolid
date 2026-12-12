@@ -143,6 +143,7 @@ export interface BendLine {
 
 /** BodyView is one solid, tessellated with logical face/edge groups for the viewport. */
 export interface BodyView {
+  surface?: SurfaceInfo;
   id: string;
   name?: string;
   featureId?: string;
@@ -730,6 +731,8 @@ export interface ExactMetrics {
   vertices: number;
   planes: number;
   cylinders: number;
+  surfaceFaces?: number;
+  surfaceArea?: number;
 }
 
 /** ExplodeStep defines one translational displacement step in an exploded view. */
@@ -775,12 +778,14 @@ export interface FaceRef {
 
 /** Feature is one entry of the part's ordered history. */
 export interface Feature {
+  trimPlane?: string;
+  trimOffset?: number;
   sheet?: SheetSpec;
   id: string;
   name: string;
   kind: FeatureKind;
   sketchId: string;
-  /** "boss" or "cut" */
+  /** "boss", "cut" or "surface" */
   op: string;
   depth: number;
   depth2?: number;
@@ -850,6 +855,8 @@ export interface FeatureDetail {
 
 /** FeatureInput describes a feature to add, edit, or preview. */
 export interface FeatureInput {
+  trimPlane?: string;
+  trimOffset?: number;
   sheet?: SheetSpec;
   editId?: string;
   kind: string;
@@ -912,7 +919,7 @@ export interface FeatureInput {
 }
 
 /** FeatureKind names a history entry. */
-export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "sheet" | "draft" | "combine";
+export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "sheet" | "draft" | "combine" | "surfaceExtrude" | "surfaceLoft" | "surfaceTrim";
 
 /** FeaturePreview is the non-mutating live preview mesh for PropertyManager. */
 export interface FeaturePreview {
@@ -1023,6 +1030,7 @@ export interface HoleStandardSpec {
  * No path is followed and no native program is executed on document open.
  */
 export interface ImportedBody {
+  surfaceHidden?: boolean;
   name: string;
   format: string;
   archive: string;
@@ -1659,6 +1667,7 @@ export interface SketchView {
 
 /** Snapshot is everything the page needs to draw the whole window. */
 export interface Snapshot {
+  surfaces?: BodyView[];
   rebuild?: RebuildStats;
   design?: DesignState;
   imported?: ImportedView;
@@ -1709,6 +1718,16 @@ export interface SupportRef {
   /** "Front"|"Top"|"Right" or RefPlane.ID / RefFrame.ID */
   id: string;
   face?: FaceRef;
+}
+
+/**
+ * Only snapshot.Surfaces can carry these display attributes. BodyCount,
+ * tessellations for topology picks and the solid mass calculation stay pure.
+ */
+export interface SurfaceInfo {
+  boundaryLoops: number;
+  boundaryLength: number;
+  approxInput?: boolean;
 }
 
 /** SurfaceKind describes the exact analytic geometry behind a B-Rep face. */

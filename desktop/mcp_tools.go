@@ -192,6 +192,14 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		return mcp.JSONResult(a.compactActiveDoc()), nil
 	case "runtime":
 		return mcp.JSONResult(compactRuntimeInfo(a.runtimeInfo(ctx))), nil
+	case "surfaces":
+		a.svc.mu.Lock()
+		defer a.svc.mu.Unlock()
+		t, err := a.svc.requirePartTab()
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(compactSurfaces(t, args.ID, min(limit, 128))), nil
 	case "pmi":
 		a.svc.mu.Lock()
 		defer a.svc.mu.Unlock()
@@ -339,6 +347,9 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 				"op":         f.Op,
 				"sketchId":   f.SketchID,
 				"suppressed": f.Suppressed,
+			}
+			if f.Kind.IsSurface() {
+				describeSurface(item, f)
 			}
 			if f.Depth != 0 {
 				item["depth"] = round4(f.Depth)

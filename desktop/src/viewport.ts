@@ -35,12 +35,13 @@ export type StandardView =
 export type ScenePreset = "studio" | "plain" | "dark" | "blueprint" | "plainWhite" | "threePoint";
 export type SelectionFilter = "all" | "face" | "edge" | "vertex" | "body" | "plane" | "sketch";
 export type SelectionKind =
-  | "face" | "edge" | "vertex" | "body" | "plane" | "axis" | "origin" | "refPoint" | "refFrame"
+  | "face" | "edge" | "vertex" | "body" | "surface" | "plane" | "axis" | "origin" | "refPoint" | "refFrame"
   | "sketchEntity" | "sketchPoint" | "dimension" | "relation"
   | "component" | "mate" | "drawingView" | "bom" | "balloon";
 export type PickKind = SelectionKind | "none" | "handle";
 
 export interface PickResult {
+  surfaceId?: string;
   point: Vec3;
   normal: Vec3;
   bodyId: string;
@@ -173,7 +174,8 @@ export interface SectionViewConfig {
 }
 
 export interface FeaturePreviewSpec {
-  op: "boss" | "cut" | "detail";
+  op: "boss" | "cut" | "detail" | "surface";
+  replaceSurface?: string;
   detailId?: string;
   bodies: Pick<BodyView, "id" | "positions" | "normals" | "edges" | "faceGroups" | "hidden">[];
   handle?: FeatureHandleSpec | null;
@@ -275,6 +277,7 @@ interface SmoothEdgeRecord {
 }
 
 interface BuiltBody {
+  surfaceId?: string;
   id: string;
   mesh: THREE.Mesh;
   stencilBack?: THREE.Mesh;
@@ -383,6 +386,7 @@ export class Viewport {
   overlayGroup = new THREE.Group();
   previewGroup = new THREE.Group();
   private replacingBody = false;
+  private replacingSurface = "";
   sectionGroup = new THREE.Group();
   handleGroup = new THREE.Group();
 
@@ -1689,6 +1693,22 @@ export class Viewport {
     const opaque = this.isOpaqueStyle();
     for (const b of this.bodyCache) {
       if (b.hidden || this.visibility.hiddenIds.has(b.id) || !b.mesh.visible) continue;
+      if (b.surfaceId) {
+        // A sheet is one logical selection. Its display seams aren't solid edges.
+        if (this.selectionFilter !== "all") continue;
+        let any = false;
+        let all = true;
+        for (const v of b.vertices) {
+          const p = new THREE.Vector3(v.x,v.y,v.z);
+          const q = this.project(p);
+          const inside = !q.behind && pointInRect2D(q, rect);
+          all &&= inside;
+          if (inside && (!opaque || this.isPointVisible(q.x,q.y,p))) any = true;
+          if (crossing ? any : !all) break;
+        }
+        if (any && (crossing || all)) out.push({kind:"surface",id:b.surfaceId,bodyId:b.id});
+        continue;
+      }
       if (allow("edge") && (this.selectionFilter === "edge" || this.selectionFilter === "all")) {
         const seenBoxEdgeTopos = new Set<string>();
         for (let ei = 0; ei < b.edgeSegments.length; ei++) {
@@ -1841,8 +1861,8 @@ export class Viewport {
     const ndc = this.toNDC(sx, sy);
     this.raycaster.setFromCamera(ndc, this.camera);
     const hits = this.raycaster.intersectObjects(this.bodies.children, false);
-    if (hits.length === 0) return true;
-    const first = hits[0]!;
+    const first = hits.find(h => h.object.visible && (!this.sectionCfg || this.sectionClipPlane.distanceToPoint(h.point) >= 0));
+    if (!first) return true;
     const tol = Math.max(0.6, this.distance * 0.004);
     return camDist <= first.distance + tol;
   }
@@ -1857,7 +1877,7 @@ export class Viewport {
     const opaque = this.isOpaqueStyle();
     let best: { edgeRef: EdgeRef; bodyId: string; id: string; topoId?: string; point: Vec3; distance: number; d: number } | null = null;
     for (const b of this.bodyCache) {
-      if (b.hidden || this.visibility.hiddenIds.has(b.id) || !b.mesh.visible && this.style !== "wire") continue;
+      if (b.surfaceId || b.hidden || this.visibility.hiddenIds.has(b.id) || !b.mesh.visible && this.style !== "wire") continue;
       for (let i = 0; i < b.edgeSegments.length; i++) {
         const seg = b.edgeSegments[i]!;
         const va = new THREE.Vector3(seg.a.x, seg.a.y, seg.a.z);
@@ -1889,7 +1909,7 @@ export class Viewport {
     const opaque = this.isOpaqueStyle();
     let best: { bodyId: string; id: string; point: Vec3; distance: number; d: number } | null = null;
     for (const b of this.bodyCache) {
-      if (b.hidden || this.visibility.hiddenIds.has(b.id)) continue;
+      if (b.surfaceId || b.hidden || this.visibility.hiddenIds.has(b.id)) continue;
       for (let i = 0; i < b.vertices.length; i++) {
         const v = b.vertices[i]!;
         const w = new THREE.Vector3(v.x, v.y, v.z);
@@ -1929,7 +1949,7 @@ export class Viewport {
     const meshes = this.bodyCache.filter((b) => !b.hidden && !this.visibility.hiddenIds.has(b.id) && b.mesh.visible).map((b) => b.mesh);
     if (meshes.length === 0) return null;
     const hits = this.raycaster.intersectObjects(meshes, false);
-    const h = hits[0];
+    const h = hits.find(hit => !this.sectionCfg || this.sectionClipPlane.distanceToPoint(hit.point) >= 0);
     if (!h || !h.face) return null;
     const body = this.bodyCache.find((b) => b.mesh === h.object);
     const triIdx = h.faceIndex ?? -1;
@@ -1940,6 +1960,7 @@ export class Viewport {
       point: { x: h.point.x, y: h.point.y, z: h.point.z },
       normal: { x: n.x, y: n.y, z: n.z },
       bodyId: body?.id ?? (h.object.userData.bodyId ?? ""),
+      surfaceId: body?.surfaceId,
       distance: h.distance,
       faceId,
       topoId: fg?.topoId,
@@ -2087,6 +2108,11 @@ export class Viewport {
     }
     if (allow("face") || allow("body")) {
       const f = this.pick(x, y);
+      if (f?.surfaceId) {
+        if (filter !== "all") return null;
+        return { kind: "surface", id: f.surfaceId, bodyId: f.bodyId, point: f.point,
+          normal: f.normal, distance: f.distance, screenX: x, screenY: y };
+      }
       if (f) {
         return {
           kind: filter === "body" ? "body" : "face",
@@ -2239,6 +2265,9 @@ export class Viewport {
         } else {
           this.setLineOverlay(this.hoverEdge, [{ edgeRef: hit.edgeRef, bodyId: hit.bodyId, topoId: hit.topoId }]);
         }
+      } else if (hit.kind === "surface") {
+        const sheet = this.bodyCache.find(b => b.surfaceId === hit.id);
+        if (sheet) this.setFaceHighlight(this.hoverFaceMesh, sheet.mesh.geometry.getAttribute("position").array as Float32Array);
       } else if (hit.kind === "face") {
         if (this.isAssemblyMode() && this.lastAsmPick?.worldFacePositions && this.lastAsmPick.worldFacePositions.length >= 9) {
           this.setFaceHighlight(this.hoverFaceMesh, this.lastAsmPick.worldFacePositions);
@@ -2380,6 +2409,11 @@ export class Viewport {
         }
       } else if ((item.kind === "vertex" || item.kind === "origin") && item.point) {
         verts.push(item.point.x, item.point.y, item.point.z);
+      } else if (item.kind === "surface") {
+        const sheet = this.bodyCache.find(b => b.surfaceId === item.id && b.mesh.visible);
+        if (sheet) {
+          for (const x of sheet.mesh.geometry.getAttribute("position").array) facePositions.push(x);
+        }
       } else if (item.kind === "face") {
         if (this.isAssemblyMode() && item.componentId) {
           const pos = this.assemblyLayer.getFaceWorldPositions(item.componentId, item.bodyId, item.faceId, item.topoId ?? item.faceRef?.topoId);
@@ -2511,7 +2545,7 @@ export class Viewport {
   }
 
   setSnapshot(snap: SnapshotEx) {
-    const prevBodies = this.snap?.bodies;
+    const prevBodies = this.snap?.docId === snap.docId ? this.snap?.bodies : undefined;
     const prevDocType = this.lastDocType;
     const nextDocType = snap.docType || "part";
     this.snap = snap;
@@ -2670,8 +2704,10 @@ export class Viewport {
     this.edges.clear();
     this.sectionStencilGroup.clear();
 
-    for (const b of snap.bodies) {
-      const built = this.buildBodyObject(b);
+    for (const b of [...snap.bodies, ...(snap.surfaces ?? [])]) {
+      const built = this.buildBodyObject(b.surface
+        ? { ...b, appearance: { color: b.color, metalness: 0.24, roughness: 0.38 } }
+        : b);
       this.bodyCache.push(built);
       this.bodies.add(built.mesh);
       if (built.stencilBack) this.sectionStencilGroup.add(built.stencilBack);
@@ -2706,7 +2742,7 @@ export class Viewport {
     mesh.userData.bodyId = b.id;
 
     // Stencil meshes for real-time Section View solid caps (depthTest: false per Three.js clipping stencil)
-    const stencilBack = new THREE.Mesh(
+    const stencilBack = b.surface ? undefined : new THREE.Mesh(
       geo,
       new THREE.MeshBasicMaterial({
         side: THREE.BackSide, colorWrite: false, depthWrite: false, depthTest: false,
@@ -2715,10 +2751,12 @@ export class Viewport {
         stencilZPass: THREE.IncrementWrapStencilOp,
       }),
     );
-    stencilBack.renderOrder = 1;
-    stencilBack.visible = false;
+    if (stencilBack) {
+      stencilBack.renderOrder = 1;
+      stencilBack.visible = false;
+    }
 
-    const stencilFront = new THREE.Mesh(
+    const stencilFront = b.surface ? undefined : new THREE.Mesh(
       geo,
       new THREE.MeshBasicMaterial({
         side: THREE.FrontSide, colorWrite: false, depthWrite: false, depthTest: false,
@@ -2727,8 +2765,10 @@ export class Viewport {
         stencilZPass: THREE.DecrementWrapStencilOp,
       }),
     );
-    stencilFront.renderOrder = 1;
-    stencilFront.visible = false;
+    if (stencilFront) {
+      stencilFront.renderOrder = 1;
+      stencilFront.visible = false;
+    }
 
     let sharpEdges: LineSegments2 | null = null;
     let hiddenEdges: THREE.LineSegments | null = null;
@@ -2768,6 +2808,7 @@ export class Viewport {
 
     return {
       id: b.id,
+      surfaceId: b.surface ? b.featureId : undefined,
       mesh,
       stencilBack,
       stencilFront,
@@ -2797,7 +2838,7 @@ export class Viewport {
 
     for (const b of this.bodyCache) {
       const app = this.bodyAppearances.get(b.id) ?? b.appearance;
-      const isHidden = b.hidden || app?.visible === false || this.visibility.hiddenIds.has(b.id);
+      const isHidden = b.hidden || app?.visible === false || this.visibility.hiddenIds.has(b.id) || b.surfaceId === this.replacingSurface;
       const mat = b.mesh.material as THREE.MeshStandardMaterial;
 
       b.mesh.visible = !isHidden && this.style !== "wire";
@@ -2967,6 +3008,12 @@ export class Viewport {
       else m?.dispose();
     }
     this.previewGroup.clear();
+    const hideSheet = preview?.replaceSurface ?? "";
+    if (hideSheet !== this.replacingSurface) {
+      this.replacingSurface = hideSheet;
+      this.applyStyle();
+      this.setSelection(this.selectedItems);
+    }
     // Detail trials include the full result. Hide the original render groups
     // together while keeping their pick buffers available for adding edges.
     if (this.replacingBody || preview?.detailId) {
@@ -2984,7 +3031,7 @@ export class Viewport {
 
     const isCut = preview.op === "cut";
     const result = this.replacingBody;
-    const fillColor = result ? "#ffffff" : isCut ? "#e25d43" : "#f5bd1f";
+    const fillColor = result ? "#ffffff" : isCut ? "#e25d43" : preview.op === "surface" ? "#ffc52c" : "#f5bd1f";
     const edgeColor = result ? "#394650" : isCut ? "#a8331e" : "#b87f00";
     const clippingPlanes = this.sectionCfg?.enabled ? [this.sectionClipPlane] : null;
 
@@ -3014,7 +3061,7 @@ export class Viewport {
           color: fillColor,
           vertexColors: result,
           transparent: !result,
-          opacity: result ? 1 : 0.44,
+          opacity: result ? 1 : preview.op === "surface" ? 0.72 : 0.44,
           roughness: 0.4,
           metalness: 0.1,
           side: THREE.DoubleSide,
@@ -4075,6 +4122,8 @@ export class Viewport {
         info.renderer = "webgl2";
         info.doc = this.snap.docId;
         info.kind = this.snap.docType || "part";
+        info.surfaces = String(info.kind === "part" ? this.bodyCache.filter(b => b.surfaceId &&
+          (b.mesh.visible || b.sharpEdges?.visible)).length : 0);
         info.revision = rev;
       }
     }

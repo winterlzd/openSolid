@@ -8,6 +8,7 @@ add_executable(opensolid-occt
     operations.cpp
     detail.cpp
     shell.cpp
+    surfaces.cpp
     "${bridge}/src/GeometryBridge.cpp"
     "${bridge}/src/GeometryDataExchange.cpp")
 target_compile_features(opensolid-occt PRIVATE cxx_std_17)
