@@ -35,7 +35,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 		Name:    "openSolid",
 		Version: mcpServerVersion,
 	})
-	srv.SetInstructions("openSolid parametric 3D CAD MCP server (mm default). Plane 2D (u,v)->world: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X. Primitive box: width=u, height=v, depth=extrude along normal; cylinder/cone/prism/tube accept depth or height as extrude length. Prefer build_part/create_primitive/create_feature over manual sketching; inspect faces/edges (supports featureId filter) and verify with inspect(what=check). First feature kind=sheet takes sheet:{width,thickness,insideRadius,kFactor,lengths,angles} in mm and signed degrees. One fewer bend than straight lengths. Optional sheet.holes:[{segment (1-based),offset,across,diameter}] on straight runs. Inspect what=flat and export flat-dxf. On drawing.add_dimension use dimension.limits or drawing.set_tolerance with dimensionId and limits:{kind:symmetric|deviation|limits|precision|none,upper,lower,precision}. Signed deviations in mm or degrees; 0..6 places. Use none to clear. move_dimension takes dimensionId and pos:[x,y], the label anchor or radial leader elbow on paper. Mechanical assembly mateKind gear: value = teeth A/B. rack/screw: mm/rev. flip reverses. drive_mate takes mateId, driver A or B (rack A), value in degrees. inspect gives cumulative angles and travel. hole: points in local UV, depth to shoulder; drillPointAngle in degrees (0 flat, 1..179 pointed, omitted legacy). Set counterbore + counterboreDepth or countersink + countersinkAngle. inspect.features returns resolved hole dimensions. Sketch fillet(idA,idB,radius) or chamfer(idA,idB,d1,d2=d1) preserves the virtual intersection. In build_part, sketch fillet/chamfer, add_dimension and add_relation accept $1, $2, ... as entity IDs in sketch order. inspect sketches returns corner dimensionIds for update_dimension. For workspace.configure pass params:{action:create|set|rename|activate|delete|import_csv,id,name,variables,parameters,suppressed}.")
+	srv.SetInstructions("openSolid parametric 3D CAD MCP server (mm default). Plane 2D (u,v)->world: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X. Primitive box: width=u, height=v, depth=extrude along normal; cylinder/cone/prism/tube accept depth or height as extrude length. Prefer build_part/create_primitive/create_feature over manual sketching; inspect faces/edges (supports featureId filter) and verify with inspect(what=check). First feature kind=sheet takes sheet:{width,thickness,insideRadius,kFactor,lengths,angles} in mm and signed degrees. One fewer bend than straight lengths. Optional sheet.holes:[{segment (1-based),offset,across,diameter}] on straight runs. Inspect what=flat and export flat-dxf. On drawing.add_dimension use dimension.limits or drawing.set_tolerance with dimensionId and limits:{kind:symmetric|deviation|limits|precision|none,upper,lower,precision}. Signed deviations in mm or degrees; 0..6 places. Use none to clear. move_dimension takes dimensionId and pos:[x,y], the label anchor or radial leader elbow on paper. Mechanical assembly mateKind gear: value = teeth A/B. rack/screw: mm/rev. flip reverses. drive_mate takes mateId, driver A or B (rack A), value in degrees. inspect gives cumulative angles and travel. hole: points in local UV, depth to shoulder; drillPointAngle in degrees (0 flat, 1..179 pointed, omitted legacy). Set counterbore + counterboreDepth or countersink + countersinkAngle. inspect.features returns resolved hole dimensions. Sketch fillet(idA,idB,radius) or chamfer(idA,idB,d1,d2=d1) preserves the virtual intersection. In build_part, sketch fillet/chamfer, add_dimension and add_relation accept $1, $2, ... as entity IDs in sketch order. inspect sketches returns corner dimensionIds for update_dimension. ref_geom point uses kind xyz (origin:[x,y,z]), center (edgeTopoId), edge (edgeTopoId, datum.fraction=0..1), axes|planes|axisPlane (datum.refs). frame takes datum:{originId,xRef,yRef,flipX,flipY}. xRef/yRef are X/Y/Z, axis or point IDs. Supply id to replace a definition. inspect references, measure with refs [{kind:refPoint,id}] or mass and 3D part export accept frameId. For build_part use $pt1/$cs1/$ra1/$rp1 for a document's first point/frame/axis/plane, omit the index for its latest. Set plane to a frame ID to sketch on XY. For workspace.configure pass params:{action:create|set|rename|activate|delete|import_csv,id,name,variables,parameters,suppressed}.")
 
 	a := &mcpAdapter{svc: svc, srv: srv}
 	a.registerTools()
@@ -98,7 +98,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Documents, history and configurations.",
+		Description: "Documents and configurations.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -118,15 +118,15 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "dependencies: id. runtime: presented WebGL/SVG revision and counts.",
+		Description: "Geometry, references and runtime.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"what"},
 			"properties": map[string]any{
-				"id":         strT,
+				"id": strT, "frameId": strT,
 				"sketchId":   strT,
-				"what":       map[string]any{"type": "string", "enum": []string{"summary", "runtime", "dependencies", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
+				"what":       map[string]any{"type": "string", "enum": []string{"summary", "runtime", "dependencies", "references", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
 				"bodyIndex":  intT,
 				"planarOnly": boolT,
 				"normal":     vecT,
@@ -227,7 +227,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Description: "Atomic ops [{type:primitive|feature|sketch|configure|ref_geom|manage_feature,params:{...}}]. sketchId=$last uses latest sketch.",
+		Description: "Atomic ops [{type:primitive|feature|sketch|configure|ref_geom|manage_feature,params}]. sketchId=$last.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -264,14 +264,14 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
-		Description: "Create or delete reference planes and axes.",
+		Description: "Planes, axes, points and frames.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"cascade": boolT, "edgeTopoId": strT,
-				"action":     map[string]any{"type": "string", "enum": []string{"add_plane", "add_axis", "delete_plane", "delete_axis"}},
+				"cascade": boolT, "edgeTopoId": strT, "datum": objT,
+				"action":     map[string]any{"type": "string", "enum": []string{"add_plane", "add_axis", "delete_plane", "delete_axis", "point", "frame", "delete_datum"}},
 				"id":         strT,
 				"name":       strT,
 				"kind":       strT,
@@ -333,8 +333,8 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"format", "path"},
 			"properties": map[string]any{
-				"format":   map[string]any{"type": "string", "enum": []string{"design-csv", "flat-dxf", "step-exact", "iges", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
-				"path":     strT,
+				"format": map[string]any{"type": "string", "enum": []string{"design-csv", "flat-dxf", "step-exact", "iges", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
+				"path":   strT, "frameId": strT,
 				"sketchId": strT,
 			},
 		},
@@ -342,7 +342,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "assembly",
-		Description: "Components, mates, explode, interference and mass.",
+		Description: "Components and mates.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -377,7 +377,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "drawing",
-		Description: "Drawing sheets, views, annotations and BOM.",
+		Description: "Views, annotations and BOM.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",

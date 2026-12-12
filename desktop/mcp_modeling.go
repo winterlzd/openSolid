@@ -603,11 +603,21 @@ func (a *mcpAdapter) resolvePlaneLocked(t *docTab, spec mcpPlaneSpec) (cad.Plane
 	}
 
 	// 4. Named plane, refPlane, or faceTopoId passed in Plane field
-	pName := strings.TrimSpace(spec.Plane)
+	pName := datumAlias(t.partDoc, strings.TrimSpace(spec.Plane))
 	if pName == "" {
 		pName = "Top"
 	}
 
+	if f := t.partDoc.RefFrameByID(pName); f != nil {
+		pl, err := t.partDoc.ResolveFrame(t.partBuild, pName)
+		if err != nil {
+			return cad.Plane{}, "", nil, err
+		}
+		if len(spec.Origin) != 0 || spec.Offset != 0 {
+			return cad.Plane{}, "", nil, fmt.Errorf("坐标系草图使用其 XY 平面，不能同时指定 origin 或 offset")
+		}
+		return pl, f.Name + " · XY", &cad.SupportRef{Kind: "refFrame", ID: f.ID}, nil
+	}
 	if rp := a.svc.findRefPlane(pName); rp != nil {
 		pl := rp.Plane
 		sup := &cad.SupportRef{Kind: "refPlane", ID: rp.ID}
@@ -636,7 +646,7 @@ func (a *mcpAdapter) resolvePlaneLocked(t *docTab, spec mcpPlaneSpec) (cad.Plane
 	case "right", "yz", "右视基准面":
 		pl, stdID, label = cad.PlaneYZ(), "Right", "右视基准面"
 	default:
-		return cad.Plane{}, "", nil, fmt.Errorf("unknown plane %q (use front|top|right|<refPlaneId> or faceTopoId)", pName)
+		return cad.Plane{}, "", nil, fmt.Errorf("unknown plane %q (use front|top|right|<refPlaneId>|<frameId> or faceTopoId)", pName)
 	}
 	sup := &cad.SupportRef{Kind: "standard", ID: stdID}
 	pl = applyPlaneOverrides(pl, label, sup, spec)
@@ -1892,7 +1902,7 @@ func compactRuntimeInfo(info map[string]any) map[string]any {
 	case "assembly":
 		keys = append(keys, "components", "mates")
 	case "part":
-		keys = append(keys, "features", "sketchCorners", "cornerDimensions")
+		keys = append(keys, "features", "datumPoints", "datumFrames", "sketchCorners", "cornerDimensions")
 	}
 	for _, key := range keys {
 		if v, ok := info[key]; ok && v != nil {
@@ -2038,4 +2048,156 @@ func compactCornerInfo(sk *cad.Sketch, info map[string]any) {
 	if len(dims) > 0 {
 		info["dimensions"] = dims
 	}
+}
+
+// Document-relative datum indices make it possible to define a fixture and
+// use its XY plane in a single atomic build_part transaction.
+func datumAlias(d *cad.Document, id string) string {
+	if d == nil || !strings.HasPrefix(id, "$") || len(id) < 3 {
+		return id
+	}
+	lookup := func(n int, at func(int) string) string {
+		i := n
+		if len(id) > 3 {
+			var err error
+			i, err = strconv.Atoi(id[3:])
+			if err != nil {
+				return id
+			}
+		}
+		if i <= 0 || i > n {
+			return id
+		}
+		return at(i - 1)
+	}
+	switch id[:3] {
+	case "$pt":
+		return lookup(len(d.RefPoints), func(i int) string { return d.RefPoints[i].ID })
+	case "$cs":
+		return lookup(len(d.RefFrames), func(i int) string { return d.RefFrames[i].ID })
+	case "$rp":
+		return lookup(len(d.RefPlanes), func(i int) string { return d.RefPlanes[i].ID })
+	case "$ra":
+		return lookup(len(d.RefAxes), func(i int) string { return d.RefAxes[i].ID })
+	}
+	return id
+}
+
+func datumArgs(d *cad.Document, r mcpRefGeomArgs) (cad.DatumInput, error) {
+	args := r.Datum
+	in := cad.DatumInput{ID: datumAlias(d, r.ID), Name: r.Name, Kind: r.Kind, EdgeID: cad.TopoID(r.EdgeTopoID), Fraction: args.Fraction}
+	if strings.EqualFold(strings.TrimSpace(r.Action), "frame") {
+		if r.EdgeTopoID != "" || len(r.Origin) > 0 || len(args.Refs) > 0 || args.Fraction != nil {
+			return in, fmt.Errorf("frame uses datum.originId, xRef and yRef")
+		}
+		in.Kind = "frame"
+		in.OriginID, in.XRef, in.YRef = datumAlias(d, args.OriginID), datumAlias(d, args.XRef), datumAlias(d, args.YRef)
+		in.FlipX, in.FlipY = args.FlipX, args.FlipY
+		return in, nil
+	}
+	if in.Kind == "frame" || args.OriginID != "" || args.XRef != "" || args.YRef != "" || args.FlipX || args.FlipY {
+		return in, fmt.Errorf("use action=frame for a coordinate system")
+	}
+	if in.Kind == "" {
+		in.Kind = "xyz"
+	}
+	if (in.Kind == "xyz" && len(r.Origin) != 3) || (in.Kind != "xyz" && len(r.Origin) != 0) {
+		return in, fmt.Errorf("only xyz points take origin:[x,y,z]")
+	}
+	in.Pos = parseVec3(r.Origin)
+	for _, ref := range args.Refs {
+		in.Refs = append(in.Refs, datumAlias(d, normalizePlaneArg(ref)))
+	}
+	return in, nil
+}
+
+func compactDatums(t *docTab, id, frameID string, limit int) (map[string]any, error) {
+	if t.partBuild == nil {
+		return nil, fmt.Errorf("请先重建零件")
+	}
+	m := cad.Identity4()
+	if frameID != "" {
+		p, err := t.partDoc.ResolveFrame(t.partBuild, frameID)
+		if err != nil {
+			return nil, err
+		}
+		m = cad.WorldToFrame(p)
+	}
+	items := []map[string]any{}
+	count := 0
+	add := func(kind, key, name string, hidden bool, msg string, pos cad.Vec3) map[string]any {
+		row := map[string]any{}
+		if id != "" && id != key {
+			return row
+		}
+		count++
+		if len(items) >= limit {
+			return row
+		}
+		row["kind"], row["id"], row["name"] = kind, key, name
+		if msg != "" {
+			row["error"] = msg
+		} else {
+			row["origin"] = vec3Arr(m.Transform(pos))
+		}
+		if hidden {
+			row["hidden"] = true
+		}
+		items = append(items, row)
+		return row
+	}
+	frame := func(kind, key, name string, hidden bool, msg string, pl cad.Plane) map[string]any {
+		row := add(kind, key, name, hidden, msg, pl.Origin)
+		if msg == "" {
+			row["xdir"], row["ydir"], row["normal"] = vec3Arr(m.TransformDir(pl.XDir)), vec3Arr(m.TransformDir(pl.YDir)), vec3Arr(m.TransformDir(pl.Normal()))
+		}
+		return row
+	}
+	for _, p := range t.partDoc.RefPlanes {
+		frame("plane", p.ID, p.Name, p.Hidden, t.partBuild.PlaneErrors[p.ID], p.Plane)
+	}
+	for _, a := range t.partDoc.RefAxes {
+		msg := t.partBuild.AxisErrors[a.ID]
+		row := add("axis", a.ID, a.Name, a.Hidden, msg, a.Origin)
+		if msg == "" {
+			row["dir"] = vec3Arr(m.TransformDir(a.Dir))
+		}
+	}
+	for _, p := range t.partDoc.RefPoints {
+		row := add("point", p.ID, p.Name, p.Hidden, t.partBuild.PointErrors[p.ID], p.Pos)
+		if p.Kind != "" {
+			row["method"] = p.Kind
+		}
+		if len(p.Refs) > 0 {
+			row["refs"] = p.Refs
+		}
+		if p.EdgeID != "" {
+			row["edgeTopoId"], row["afterId"] = p.EdgeID, p.AfterID
+		}
+		if p.Kind == "edge" {
+			row["fraction"] = p.Fraction
+		}
+	}
+	for _, f := range t.partDoc.RefFrames {
+		row := frame("frame", f.ID, f.Name, f.Hidden, t.partBuild.FrameErrors[f.ID], f.Plane)
+		row["originId"], row["xRef"], row["yRef"] = f.OriginID, f.XRef, f.YRef
+		if f.FlipX {
+			row["flipX"] = true
+		}
+		if f.FlipY {
+			row["flipY"] = true
+		}
+	}
+	if id != "" && count == 0 {
+		return nil, fmt.Errorf("未找到参考几何体 %q", id)
+	}
+	return map[string]any{"references": items, "count": count, "truncated": count > len(items), "frameId": frameID}, nil
+}
+
+func measureWitnesses(points []cad.Vec3) []any {
+	out := make([]any, 0, len(points))
+	for _, p := range points {
+		out = append(out, vec3Arr(p))
+	}
+	return out
 }

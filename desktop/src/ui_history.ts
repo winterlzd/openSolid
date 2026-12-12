@@ -1,7 +1,7 @@
 import type { HistoryImpact, HistoryNode } from "./mygo";
 import { escapeHTML, icon } from "./ui";
 
-const names: Record<string, string> = { sketch: "草图", feature: "特征", refAxis: "基准轴", refPlane: "基准面", import: "导入实体" };
+const names: Record<string, string> = { sketch: "草图", feature: "特征", refAxis: "基准轴", refPlane: "基准面", refPoint: "参考点", refFrame: "坐标系", import: "导入实体" };
 
 export function showHistory(impact: HistoryImpact, action: "inspect" | "delete" | "suppress"): Promise<string | null> {
   const inspect = action === "inspect";

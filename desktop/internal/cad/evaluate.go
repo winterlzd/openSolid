@@ -179,17 +179,20 @@ func ComputeMassProperties(bodies []*Mesh, densityKgM3 float64) MassPropertiesRe
 
 // MeasureTarget identifies a picked point, vertex, edge, or face for measurement.
 type MeasureTarget struct {
-	Kind   string   `json:"kind"` // "point" | "vertex" | "edge" | "face"
-	Point  Vec3     `json:"point"`
-	Normal Vec3     `json:"normal,omitempty"`
-	Edge   EdgeRef  `json:"edge,omitempty"`
-	Face   FaceRef  `json:"face,omitempty"`
-	Area   float64  `json:"area,omitempty"`
-	Radius float64  `json:"radius,omitempty"`
+	curve     *EdgeGroup
+	nonplanar bool
+	Kind      string  `json:"kind"` // "point" | "vertex" | "edge" | "face"
+	Point     Vec3    `json:"point"`
+	Normal    Vec3    `json:"normal,omitempty"`
+	Edge      EdgeRef `json:"edge,omitempty"`
+	Face      FaceRef `json:"face,omitempty"`
+	Area      float64 `json:"area,omitempty"`
+	Radius    float64 `json:"radius,omitempty"`
 }
 
 // MeasureOutput reports exact geometric distance, deltas, angle, area, or radius.
 type MeasureOutput struct {
+	Closest     []Vec3  `json:"closest,omitempty"`
 	Kind        string  `json:"kind"`
 	Distance    float64 `json:"distance"`
 	MinDistance float64 `json:"minDistance"`
@@ -209,7 +212,12 @@ func MeasureItems(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
 		switch a.Kind {
 		case "edge":
 			l := a.Edge.Length()
-			if a.Radius > 0 {
+			if a.curve != nil {
+				var err error
+				l, err = CircularLength(*a.curve)
+				if err != nil {
+					return MeasureOutput{}, err
+				}
 				return MeasureOutput{
 					Kind: "arc", Radius: a.Radius, Length: l,
 					Label: fmt.Sprintf("半径 %.3f mm · 直径 %.3f mm · 长度 %.3f mm", a.Radius, 2*a.Radius, l),
@@ -217,19 +225,49 @@ func MeasureItems(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
 			}
 			return MeasureOutput{Kind: "edge", Length: l, Label: fmt.Sprintf("边长 %.3f mm", l)}, nil
 		case "face":
-			return MeasureOutput{Kind: "face", Area: a.Area, Label: fmt.Sprintf("面积 %.3f mm²", a.Area)}, nil
+			out := MeasureOutput{Kind: "face", Area: a.Area, Radius: a.Radius, Label: fmt.Sprintf("网格面积 %.3f mm²", a.Area)}
+			if a.Radius > 0 {
+				out.Label += fmt.Sprintf(" · 半径 %.3f mm", a.Radius)
+			}
+			return out, nil
+		case "plane":
+			return MeasureOutput{Kind: "plane", Label: fmt.Sprintf("平面法向 (%.4f, %.4f, %.4f)", a.Normal.X, a.Normal.Y, a.Normal.Z)}, nil
 		default:
 			return MeasureOutput{
 				Kind:  "point",
 				Dx:    a.Point.X,
 				Dy:    a.Point.Y,
 				Dz:    a.Point.Z,
-				Label: fmt.Sprintf("坐标 (%.3f, %.3f, %.3f) mm", a.Point.X, a.Point.Y, a.Point.Z),
+				Label: fmt.Sprintf("坐标 (%.3f, %.3f, %.3f) mm", displayCoordinate(a.Point.X), displayCoordinate(a.Point.Y), displayCoordinate(a.Point.Z)),
 			}, nil
 		}
 	}
 
-	// Two-entity measurement.
+	// Two-entity measurement. Normalize plane aliases on local copies.
+	other := *b
+	b = &other
+	for _, t := range []*MeasureTarget{&a, b} {
+		if t.Kind == "plane" {
+			t.Kind = "face"
+		}
+		if t.Kind == "face" {
+			if t.nonplanar {
+				return MeasureOutput{}, fmt.Errorf("距离测量仅支持平面，请选择圆边或参考点")
+			}
+			if t.Face.Normal.Len() < 0.5 {
+				t.Face.Normal = t.Normal.Unit()
+			}
+			if t.Face.Normal.Len() < 0.5 {
+				return MeasureOutput{}, fmt.Errorf("平面法线无效")
+			}
+		}
+	}
+	if a.curve != nil || b.curve != nil {
+		return curveMeasurement(a, *b)
+	}
+	if (a.Kind == "face" && b.Kind == "edge") || (a.Kind == "edge" && b.Kind == "face") {
+		return segmentPlaneMeasurement(a, *b), nil
+	}
 	if a.Kind == "face" && b.Kind == "face" {
 		n1 := a.Face.Normal.Unit()
 		n2 := b.Face.Normal.Unit()
@@ -241,18 +279,18 @@ func MeasureItems(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
 		}
 		dot := math.Max(-1, math.Min(1, n1.Dot(n2)))
 		ang := math.Acos(dot) * 180 / math.Pi
-		if math.Abs(dot) > 0.9995 {
+		if n1.Cross(n2).Len() < 1e-8 {
 			dist := math.Abs(b.Face.Point.Sub(a.Face.Point).Dot(n1))
 			delta := n1.Scale(b.Face.Point.Sub(a.Face.Point).Dot(n1))
 			return MeasureOutput{
-				Kind: "face-face", Distance: dist, MinDistance: dist,
+				Kind: "face-face", Distance: dist, MinDistance: dist, Closest: []Vec3{a.Face.Point, a.Face.Point.Add(delta)},
 				Dx: math.Abs(delta.X), Dy: math.Abs(delta.Y), Dz: math.Abs(delta.Z),
 				AngleDeg: ang,
 				Label:    fmt.Sprintf("平行面距离 %.3f mm（ΔX %.3f, ΔY %.3f, ΔZ %.3f）", dist, math.Abs(delta.X), math.Abs(delta.Y), math.Abs(delta.Z)),
 			}, nil
 		}
 		return MeasureOutput{
-			Kind: "face-face", AngleDeg: ang,
+			Kind: "face-angle", AngleDeg: ang,
 			Label: fmt.Sprintf("面夹角 %.2f°", ang),
 		}, nil
 	}
@@ -264,7 +302,7 @@ func MeasureItems(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
 		dist := p1.Dist(p2)
 		delta := p2.Sub(p1)
 		return MeasureOutput{
-			Kind: "edge-edge", Distance: dist, MinDistance: dist,
+			Kind: "edge-edge", Distance: dist, MinDistance: dist, Closest: []Vec3{p1, p2},
 			Dx: math.Abs(delta.X), Dy: math.Abs(delta.Y), Dz: math.Abs(delta.Z),
 			AngleDeg: ang,
 			Label:    fmt.Sprintf("最短距离 %.3f mm · 夹角 %.2f°", dist, ang),
@@ -287,19 +325,13 @@ func MeasureItems(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
 	} else if b.Kind == "edge" && a.Kind != "edge" {
 		p2 = closestPointOnSegment(b.Edge.A, b.Edge.B, p1)
 	}
-	delta := p2.Sub(p1)
-	dist := delta.Len()
-	return MeasureOutput{
-		Kind: "distance", Distance: dist, MinDistance: dist,
-		Dx: math.Abs(delta.X), Dy: math.Abs(delta.Y), Dz: math.Abs(delta.Z),
-		Label: fmt.Sprintf("距离 %.3f mm（ΔX %.3f, ΔY %.3f, ΔZ %.3f）", dist, math.Abs(delta.X), math.Abs(delta.Y), math.Abs(delta.Z)),
-	}, nil
+	return measuredDistance("distance", p1, p2), nil
 }
 
 func closestPointOnSegment(a, b, p Vec3) Vec3 {
 	ab := b.Sub(a)
 	l2 := ab.Dot(ab)
-	if l2 < 1e-14 {
+	if l2 < curveEps*curveEps {
 		return a
 	}
 	t := math.Max(0, math.Min(1, p.Sub(a).Dot(ab)/l2))

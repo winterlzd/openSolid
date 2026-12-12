@@ -1,3 +1,6 @@
+import { measurementFields, worldWitnesses } from "./measurement";
+import { DatumEditor, addFrameSelector, selectOutputFrame } from "./ui_datum";
+import { datumItem } from "./datum_overlay";
 import { showHistory } from "./ui_history";
 import { renderConfigPanel } from "./ui_design";
 import * as THREE from "three";
@@ -200,7 +203,7 @@ let vpSelection: SelectionItem[] = [];
 let selectedFace: PickResult | null = null;
 let selectedEdges: EdgeRef[] = [];
 
-type EvalPanelMode = null | "pickPlane" | "relinkPlane" | "measure" | "mass" | "section" | "refPlane" | "exact" | "check" | "profile";
+type EvalPanelMode = null | "pickPlane" | "relinkPlane" | "measure" | "mass" | "section" | "refPlane" | "datum" | "exact" | "check" | "profile";
 let evalPanel: EvalPanelMode = null;
 let relinkSketchID = "";
 let exactResult: ExactReport | null = null;
@@ -219,6 +222,9 @@ let sectionCfg: SectionViewConfig = {
 };
 let refPlaneDraft = { base: "Front", baseFace: undefined as FaceRef | undefined, offset: 20, flip: false, count: 1 };
 
+let datumEditor: DatumEditor | null = null;
+let measureFrameId = "";
+let measureVersion = 0;
 let measureItems: { label: string; ref: MeasureRef }[] = [];
 let measureResult: MeasureResultUI | null = null;
 let massResult: MassResultUI | null = null;
@@ -342,6 +348,8 @@ const ENABLED_COMMANDS = new Set<string>([
   "feature:combine",
   "ref:plane",
   "ref:axis",
+  "ref:point",
+  "ref:csys",
   "sketch:trim",
   "sketch:extend",
   "sketch:offset",
@@ -1124,6 +1132,8 @@ function applyViewportSelection(items: SelectionItem[], syncViewport: boolean) {
     if (it.kind === "plane" && it.planeKey) {
       const isStd = it.planeKey === "Front" || it.planeKey === "Top" || it.planeKey === "Right";
       treeKeys.push(isStd ? `plane:${it.planeKey}` : `refPlane:${it.planeKey}`);
+    } else if (it.kind === "refPoint" || it.kind === "refFrame") {
+      treeKeys.push(it.kind + ":" + it.id);
     } else if (it.kind === "body" && it.bodyId) {
       treeKeys.push(`body:${it.bodyId}`);
     }
@@ -1137,11 +1147,17 @@ function applyViewportSelection(items: SelectionItem[], syncViewport: boolean) {
 }
 
 function routeSelectionToActivePanel(items: SelectionItem[]) {
+  const pick = items.at(-1);
+  if (pick && evalPanel === "datum") { datumEditor?.pick(pick); return; }
+  if ((pick?.kind === "refFrame" || pick?.kind === "plane") && (evalPanel === "pickPlane" || evalPanel === "relinkPlane")) {
+    void selectSketchPlane(planeSupport(pick.planeKey ?? pick.id));
+    return;
+  }
   if (evalPanel === "measure" && items.length > 0) {
     const last = items[items.length - 1]!;
     const mRef = selectionItemToMeasureRef(last);
     if (mRef) {
-      const dup = measureItems.some((x) => x.label === last.label && JSON.stringify(x.ref) === JSON.stringify(mRef));
+      const dup = measureItems.some((x) => x.label === measureItemLabel(last) && JSON.stringify(x.ref) === JSON.stringify(mRef));
       if (!dup) {
         if (measureItems.length >= 2) measureItems = [measureItems[1]!, { label: measureItemLabel(last), ref: mRef }];
         else measureItems = [...measureItems, { label: measureItemLabel(last), ref: mRef }];
@@ -1281,6 +1297,7 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
       { id: "feature:fillet", label: "圆角…", icon: "fillet" },
       { id: "feature:chamfer", label: "倒角…", icon: "chamfer" },
       { id: "ref:axis", label: "以此边线建基准轴", icon: "refAxis" },
+      { id: "ref:point", label: "以此边线建参考点", icon: "refPoint" },
       { id: "evaluate:measure", label: "测量", icon: "measure" },
     );
   } else if (hit && hit.kind === "plane") {
@@ -1341,6 +1358,9 @@ async function boot() {
 }
 
 function resetTransientWorkspaceState() {
+  closeDatumEditor();
+  measureFrameId = "";
+  measureVersion++;
   stopExplodeAnimation();
   hideQuickMatesBar();
   draft = null;
@@ -1380,6 +1400,11 @@ function apply(nextRaw: Snapshot) {
     exactResult = null;
     evalPanel = null;
     managerTab = "tree";
+  }
+  if (measureFrameId && !next.datums?.some(d => d.id === measureFrameId && !d.error)) {
+    measureFrameId = "";
+    measureVersion++;
+    if (evalPanel === "mass" || evalPanel === "measure") { evalPanel = null; managerTab = "tree"; }
   }
   const docSwitched = (next.docId || "") !== lastDocId || ((next.docType as DocKind) || "part") !== lastDocType;
   const wasSketch = !docSwitched ? (snap?.sketch?.id ?? null) : null;
@@ -1476,8 +1501,8 @@ function expandHiddenIdsForViewport(ids?: string[]): Set<string> {
       const id = key.slice("refPlane:".length);
       out.add(id);
       out.add(`plane:${id}`);
-    } else if (key.startsWith("refAxis:")) {
-      out.add(key.slice("refAxis:".length));
+    } else if (/^ref(Axis|Frame|Point):/.test(key)) {
+      out.add(key.slice(key.indexOf(":") + 1));
     } else if (key.startsWith("plane:")) {
       out.add(key.slice("plane:".length));
     } else if (key.startsWith("sketch:")) {
@@ -1523,6 +1548,8 @@ function currentUIOptions() {
 
 function render() {
   if (!snap) return;
+  if (evalPanel !== "datum" && datumEditor) closeDatumEditor();
+  if (evalPanel !== "measure") vp.setWitnesses([]);
   const units = currentUnits();
   const docType = snap.docType || "part";
 
@@ -2009,6 +2036,8 @@ function renderTreePanel() {
         }).catch((err) => showToast(err, true));
       } else if (kind === "feature") {
         void openEditFeature(id);
+      } else if (kind === "refPoint" || kind === "refFrame") {
+        openDatumEditor(kind === "refFrame", id);
       } else if (kind === "plane" || kind === "refPlane") {
         void selectSketchPlane(planeSupport(id));
       }
@@ -2073,18 +2102,32 @@ function resolvePlaneByKey(key: string) {
   if (key === "Front") return { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 1, y: 0, z: 0 }, ydir: { x: 0, y: 1, z: 0 } };
   if (key === "Top") return { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 1, y: 0, z: 0 }, ydir: { x: 0, y: 0, z: -1 } };
   if (key === "Right") return { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 0, y: 0, z: -1 }, ydir: { x: 0, y: 1, z: 0 } };
+  const frame = snap?.datums?.find(d => d.id === key && d.kind === "refFrame" && !d.error);
+  if (frame) return { origin: frame.pos, xdir: frame.xdir, ydir: frame.ydir };
   const rp = (snap?.refPlanes ?? []).find((p) => p.id === key);
   return rp ? { origin: rp.origin, xdir: rp.xdir, ydir: rp.ydir } : null;
 }
 
 function syncTreeSelectionToViewport(id: string, kind: string) {
+  if (kind === "refPoint" || kind === "refFrame") {
+    const datums = snap?.datums ?? [];
+    vpSelection = selectedTreeKeys.flatMap(k => {
+      const d = datums.find(v => v.kind + ":" + v.id === k && !v.error);
+      return d ? [datumItem(d)] : [];
+    });
+    vp.setSelection(vpSelection);
+    selectedFace = null;
+    selectedEdges = [];
+    routeSelectionToActivePanel(vpSelection);
+    return;
+  }
   if (kind === "plane" || kind === "refPlane") {
     const pl = resolvePlaneByKey(id);
     if (pl) {
       vpSelection = [{ kind: "plane", id, planeKey: id, plane: pl, label: planeLabelForKey(id) }];
       vp.setSelection(vpSelection);
       if (evalPanel === "pickPlane" || evalPanel === "relinkPlane") {
-        void Solid.beginSketch(id).then(apply).catch((err) => showToast(err, true));
+        void selectSketchPlane(planeSupport(id));
       }
       if (evalPanel === "refPlane") {
         refPlaneDraft = { ...refPlaneDraft, base: id, baseFace: undefined };
@@ -2143,7 +2186,7 @@ function showTreeSelectionToolbar(id: string, kind: string, x: number, y: number
 function openTreeContextMenu(id: string, kind: string, clientX: number, clientY: number) {
   const key = canonicalTreeKey(kind, id);
   const hidden = expandHiddenIdsForViewport(snap?.hiddenIds);
-  const isHidden = hidden.has(key) || hidden.has(id);
+  const isHidden = hidden.has(key) || hidden.has(id) || !!snap?.datums?.find(d => d.id === id)?.hidden;
   const items: ContextMenuItem[] = [];
 
   if (kind === "plane" || kind === "refPlane") {
@@ -2159,6 +2202,19 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
         { id: "tree:delete", label: "删除基准面", icon: "trash", danger: true },
       );
     }
+  } else if (kind === "refPoint" || kind === "refFrame") {
+    const frame = kind === "refFrame";
+    const name = frame ? "坐标系" : "参考点";
+    items.push({ id: "tree:datum", label: "编辑" + name + "…", icon: frame ? "refCsys" : "refPoint" });
+    if (frame) items.push(
+      { id: "tree:sketch", label: "在 XY 平面新建草图", icon: "sketch" },
+      { id: "tree:normalTo", label: "正视于 XY 平面", icon: "normalTo" },
+      { id: "tree:frameMass", label: "在此坐标系计算质量属性", icon: "mass" },
+      { id: "tree:frameExport", label: "导出局部坐标 STEP…", icon: "export", disabled: !snap?.exactAvailable });
+    else items.push({ id: "tree:newFrame", label: "以此点为原点建坐标系", icon: "refCsys" });
+    items.push({ id: "tree:vis", label: (isHidden ? "显示" : "隐藏") + name, icon: "eye" },
+      { id: "tree:rename", label: "重命名", icon: "properties", shortcut: "F2" },
+      { separator:true }, { id: "tree:delete", label:"删除" + name, icon:"trash", danger:true });
   } else if (kind === "refAxis") {
     items.push(
       { id: "tree:vis", label: isHidden ? "显示基准轴" : "隐藏基准轴", icon: "eye" },
@@ -2204,13 +2260,17 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       { id: "forceRebuild", label: "强制重建", icon: "rebuild", shortcut: "Ctrl+Q" },
     );
   }
-  if (["sketch", "feature", "refPlane", "refAxis"].includes(kind)) {
+  if (["sketch", "feature", "refPlane", "refAxis", "refPoint", "refFrame"].includes(kind)) {
     items.splice(1, 0, { id: "tree:dependencies", label: "父子关系…", icon: "treeMgr" });
   }
   if (items.length === 0) return;
 
   showContextMenu(items, clientX, clientY, (act) => {
-    if (act === "tree:sketch") void Solid.beginSketch(id).then(apply).catch((err) => showToast(err, true));
+    if (act === "tree:sketch") void selectSketchPlane(planeSupport(id));
+    else if (act === "tree:datum") openDatumEditor(kind === "refFrame", id);
+    else if (act === "tree:newFrame") openDatumEditor(true, undefined, id);
+    else if (act === "tree:frameMass") { measureFrameId = id; void runCommand("evaluate:mass"); }
+    else if (act === "tree:frameExport") void exportModelFile("step-exact", id).catch(err => showToast(err,true));
     else if (act === "tree:normalTo") {
       const pl = resolvePlaneByKey(id);
       if (pl) vp.normalTo(pl, true);
@@ -2255,6 +2315,7 @@ function currentLabelForNode(id: string, kind: string): string {
   if (kind === "sketch") return snap.sketches.find((s) => s.id === id)?.name ?? id;
   if (kind === "feature") return snap.features.find((f) => f.id === id)?.name ?? id;
   if (kind === "refPlane") return (snap.refPlanes ?? []).find((p) => p.id === id)?.name ?? id;
+  if (kind === "refPoint" || kind === "refFrame") return snap.datums?.find(d => d.id === id)?.name ?? id;
   if (kind === "refAxis") return (snap.refAxes ?? []).find((a) => a.id === id)?.name ?? id;
   return id;
 }
@@ -2420,6 +2481,8 @@ function renderProps() {
       {
         clear() {
           measureItems = [];
+          measureVersion++;
+          vp.setWitnesses([]);
           measureResult = null;
           renderProps();
         },
@@ -2430,6 +2493,11 @@ function renderProps() {
         },
       },
     );
+    addFrameSelector(panel,snap,measureFrameId,id => {
+      measureFrameId = id;
+      measureResult = null;
+      void runMeasureEvaluation();
+    });
     return;
   }
 
@@ -2440,6 +2508,10 @@ function renderProps() {
       evalPanel = null;
       managerTab = snap?.sketch ? "props" : "tree";
       render();
+    });
+    addFrameSelector(panel,snap,measureFrameId,id => {
+      measureFrameId = id;
+      void runCommand("evaluate:mass");
     });
     return;
   }
@@ -2525,6 +2597,13 @@ function renderProps() {
         },
       },
     );
+    return;
+  }
+
+  if (evalPanel === "datum" && datumEditor) {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    datumEditor.mount(panel);
     return;
   }
 
@@ -2735,7 +2814,7 @@ function renderHeadsUp() {
 function renderConfirmCornerOverlay() {
   const mode: "none" | "sketch" | "feature" = snap?.sketch
     ? "sketch"
-    : draft || evalPanel === "section" || evalPanel === "refPlane"
+    : draft || evalPanel === "section" || evalPanel === "refPlane" || evalPanel === "datum"
       ? "feature"
       : "none";
   renderConfirmationCorner(
@@ -2748,6 +2827,7 @@ function renderConfirmCornerOverlay() {
         else if (draft) void commitFeature();
         else if (evalPanel === "section") { evalPanel = null; managerTab = "tree"; render(); }
         else if (evalPanel === "refPlane") void commitRefPlanes();
+        else if (evalPanel === "datum") void datumEditor?.accept();
       },
       cancel() {
         confirmAtCursor = null;
@@ -2759,7 +2839,7 @@ function renderConfirmCornerOverlay() {
           vp.setSectionView(null);
           managerTab = "tree";
           render();
-        } else if (evalPanel === "refPlane") {
+        } else if (evalPanel === "refPlane" || evalPanel === "datum") {
           evalPanel = null;
           managerTab = "tree";
           render();
@@ -3227,10 +3307,56 @@ async function createRefAxisFromSelection() {
 
 // ---- Measure & Mass Evaluation --------------------------------------------
 
+function closeDatumEditor() {
+  datumEditor?.dispose();
+  datumEditor = null;
+}
+
+function openDatumEditor(frame: boolean, id?: string, originId?: string) {
+  if (!snap || snap.docType !== "part" || snap.sketch || draft) {
+    showToast("请先完成当前编辑并选择零件文档",true);
+    return;
+  }
+  const existing = snap.datums?.find(d => d.id === id);
+  if (id && !existing) return;
+  closeDatumEditor();
+  evalPanel = "datum";
+  managerTab = "props";
+  const selection: SelectionItem[] = originId ? [{ kind:"refPoint", id:originId }] : vpSelection;
+  datumEditor = new DatumEditor(snap,frame,existing,selection,currentUnits(),d => vp.setDatumPreview(d), state => {
+    closeDatumEditor();
+    evalPanel = null;
+    confirmAtCursor = null;
+    managerTab = "tree";
+    if (state) {
+      const item = state.datums?.find(d => d.id === state.created);
+      apply(state);
+      if (item) applyViewportSelection([datumItem(item)], true);
+    } else render();
+  });
+  render();
+}
+
+async function exportModelFile(format:string, frameId?:string) {
+  if (!snap) return "";
+  const { docId,revision } = snap;
+  const output = frameId ?? await selectOutputFrame(snap);
+  if (output === null) return "";
+  if (snap.docId !== docId || snap.revision !== revision) throw new Error("文档已更改，请重新导出");
+  const path = await Solid.exportFileInFrame(format,output);
+  if (path) apply(await Solid.stateFor(lastBodyRev));
+  return path;
+}
+
 function selectionItemToMeasureRef(it: SelectionItem): MeasureRef | null {
+  if (it.kind === "refPoint") return { kind: "refPoint", id:it.id };
   if (it.kind === "edge" && it.edgeRef) return { kind: "edge", id: it.id, edge: edgeRefWithTopo(it.edgeRef, it.topoId) };
   if (it.kind === "face" && it.faceRef) return { kind: "face", id: it.id, face: { ...it.faceRef, topoId: it.topoId } };
   if (it.kind === "vertex" && it.point) return { kind: "point", id: it.id, point: it.point };
+  if (it.kind === "plane" && it.plane) {
+    const {origin,xdir:x,ydir:y} = it.plane;
+    return { kind: "plane", id:it.id, point:origin, normal:{ x:x.y*y.z-x.z*y.y, y:x.z*y.x-x.x*y.z, z:x.x*y.y-x.y*y.x } };
+  }
   if (it.kind === "plane" && it.normal && it.point) {
     return { kind: "plane", id: it.planeKey ?? it.id, point: it.point, normal: it.normal };
   }
@@ -3238,6 +3364,7 @@ function selectionItemToMeasureRef(it: SelectionItem): MeasureRef | null {
 }
 
 function measureItemLabel(it: SelectionItem): string {
+  if (it.kind === "refPoint") return it.label ?? "参考点";
   if (it.kind === "edge") return "边线";
   if (it.kind === "face") return "面";
   if (it.kind === "vertex") return "顶点";
@@ -3246,28 +3373,26 @@ function measureItemLabel(it: SelectionItem): string {
 }
 
 async function runMeasureEvaluation() {
+  const version = ++measureVersion;
+  vp.setWitnesses([]);
+  measureResult = null;
   if (measureItems.length === 0) {
     measureResult = null;
     renderProps();
     return;
   }
   try {
-    const res = await Solid.measure(measureItems.map((m) => m.ref));
-    measureResult = {
-      summary: res.label,
-      label: res.label,
-      distance: res.distance,
-      dx: res.dx,
-      dy: res.dy,
-      dz: res.dz,
-      angle: res.angle,
-      area: res.area,
-      length: res.length,
-      radius: res.radius,
-    };
+    const refs = measureItems.map(m => m.ref);
+    const res = measureFrameId ? await Solid.measureInFrame(refs,measureFrameId) : await Solid.measure(refs);
+    if (version !== measureVersion || evalPanel !== "measure") return;
+    measureResult = measurementFields(res);
+    vp.setWitnesses(worldWitnesses(res.closest, snap?.datums?.find(d => d.id === measureFrameId)));
     renderProps();
   } catch (err) {
-    showToast(err, true);
+    if (version === measureVersion && evalPanel === "measure") {
+      renderProps();
+      showToast(err,true);
+    }
   }
 }
 
@@ -3275,7 +3400,7 @@ async function runMeasureEvaluation() {
 
 function planeSupport(id: string): SketchSupportInput {
   return {
-    kind: ["Front", "Top", "Right"].includes(id) ? "standard" : "refPlane",
+    kind: ["Front", "Top", "Right"].includes(id) ? "standard" : snap?.datums?.some(d => d.id === id && d.kind === "refFrame") ? "refFrame" : "refPlane",
     id, origin: { x: 0, y: 0, z: 0 }, normal: { x: 0, y: 0, z: 0 },
   };
 }
@@ -3503,36 +3628,30 @@ async function runCommand(id: string) {
         break;
 
       case "exportStl":
-        if (snap?.docType === "assembly") await Solid.exportFile("stl");
-        else await Solid.exportSTL();
-        apply(await Solid.stateFor(lastBodyRev));
+        await exportModelFile("stl");
         break;
 
       case "export:step-exact":
       case "export:iges":
         if (snap?.docType !== "part") throw new Error("精确导出当前仅支持零件");
-        if (await Solid.exportFile(id.slice("export:".length))) {
-          apply(await Solid.stateFor(lastBodyRev));
+        if (await exportModelFile(id.slice("export:".length))) {
           showToast(snap.message, false);
         }
         break;
 
       case "exportStep":
       case "export:step":
-        await Solid.exportFile("step");
-        apply(await Solid.stateFor(lastBodyRev));
+        await exportModelFile("step");
         break;
 
       case "export3mf":
       case "export:3mf":
-        await Solid.exportFile("3mf");
-        apply(await Solid.stateFor(lastBodyRev));
+        await exportModelFile("3mf");
         break;
 
       case "exportObj":
       case "export:obj":
-        await Solid.exportFile("obj");
-        apply(await Solid.stateFor(lastBodyRev));
+        await exportModelFile("obj");
         break;
 
       case "exportDxf":
@@ -3582,7 +3701,7 @@ async function runCommand(id: string) {
           return;
         }
         const selPlane = vpSelection.find((s) => s.kind === "plane" && s.planeKey);
-        if (selectedTreePrimary.startsWith("plane:") || selectedTreePrimary.startsWith("refPlane:")) {
+        if (selectedTreePrimary.startsWith("plane:") || selectedTreePrimary.startsWith("refPlane:") || selectedTreePrimary.startsWith("refFrame:")) {
           const pk = selectedTreePrimary.split(":")[1]!;
           evalPanel = null;
           apply(await Solid.beginSketch(pk));
@@ -3753,6 +3872,11 @@ async function runCommand(id: string) {
         render();
         break;
 
+      case "ref:point":
+      case "ref:csys":
+        openDatumEditor(id === "ref:csys");
+        break;
+
       case "ref:axis":
         await createRefAxisFromSelection();
         break;
@@ -3785,7 +3909,10 @@ async function runCommand(id: string) {
           showToast("还没有实体可计算质量属性", true);
           return;
         }
-        const mass = await Solid.massProperties(7850);
+        const version = ++measureVersion;
+        const mass = await Solid.massPropertiesInFrame(7850,measureFrameId);
+        if (version !== measureVersion) return;
+        if (mass.error) throw new Error(mass.error);
         massResult = {
           volume: mass.volume,
           area: mass.area,
@@ -4085,7 +4212,7 @@ async function handleDeleteAction() {
     const idx = selectedTreePrimary.indexOf(":");
     const kind = selectedTreePrimary.slice(0, idx);
     const id = selectedTreePrimary.slice(idx + 1);
-    if (kind === "sketch" || kind === "feature" || kind === "refPlane" || kind === "refAxis") {
+    if (kind === "sketch" || kind === "feature" || kind === "refPlane" || kind === "refAxis" || kind === "refFrame" || kind === "refPoint") {
       selectedTreePrimary = "";
       selectedTreeKeys = [];
       await deleteTreeNode(id, kind);
@@ -4229,6 +4356,7 @@ function onKey(e: KeyboardEvent) {
 
   if (e.key === "Enter") {
     if (draft) { e.preventDefault(); void commitFeature(); return; }
+    if (evalPanel === "datum") { e.preventDefault(); void datumEditor?.accept(); return; }
     if (evalPanel === "refPlane") { e.preventDefault(); void commitRefPlanes(); return; }
     if (evalPanel === "section") { e.preventDefault(); evalPanel = null; managerTab = "tree"; confirmAtCursor = null; render(); return; }
   }
@@ -4243,7 +4371,7 @@ function onKey(e: KeyboardEvent) {
     const colon = selectedTreePrimary.indexOf(":");
     const kind = colon >= 0 ? selectedTreePrimary.slice(0, colon) : selectedTreePrimary;
     const id = colon >= 0 ? selectedTreePrimary.slice(colon + 1) : selectedTreePrimary;
-    if (kind === "part" || kind === "sketch" || kind === "feature" || kind === "refPlane" || kind === "refAxis") {
+    if (kind === "part" || kind === "sketch" || kind === "feature" || kind === "refPlane" || kind === "refAxis" || kind === "refFrame" || kind === "refPoint") {
       e.preventDefault();
       startInlineRenameForNode(id, kind);
     }
@@ -4279,7 +4407,7 @@ function onKey(e: KeyboardEvent) {
     return;
   }
   if (key === "d") {
-    const hasConfirm = !!(snap.sketch || draft || evalPanel === "section" || evalPanel === "refPlane");
+    const hasConfirm = !!(snap.sketch || draft || evalPanel === "section" || evalPanel === "refPlane" || evalPanel === "datum");
     if (hasConfirm) {
       e.preventDefault();
       const lp = vp.getLastPointer();

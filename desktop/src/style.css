@@ -2824,3 +2824,53 @@ dialog.drive-dialog {
 .hole-preview svg { width: 100%; max-height: 112px; }
 .hole-types { display: grid; grid-template-columns: repeat(auto-fit, minmax(51px, 1fr)); }
 .hole-types button { padding: 5px 2px; white-space: nowrap; }
+
+/* Reference Geometry */
+.datum-editor .pm-row input, .datum-editor .pm-row select, #datum-measureFrame { flex: 1; min-width: 0; }
+.datum-editor .pm-note { margin: 7px 1px 2px; }
+.datum-quick { display: flex; gap: 4px; justify-content: flex-end; }
+.datum-quick button { flex: 1; }
+.datum-report { white-space: pre-line; line-height: 1.6; font-size: 11px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.datum-report.error { color: #ac2e19; }
+.datum-marker {
+  position: absolute;
+  pointer-events: auto;
+  overflow: visible;
+  width: 12px; height: 12px; min-width: 0; min-height: 0;
+  padding: 0; margin: -6px 0 0 -6px;
+  color: #006f54; border: 0; background: none;
+  cursor: pointer;
+}
+.datum-marker span {
+  position: absolute; top: 50%; left: 50%;
+  padding: 1px 4px; max-width: 130px;
+  background: #ffffffdb; border: 1px solid currentColor; border-radius: 2px;
+  font: 500 11px/14px var(--font, sans-serif); white-space: nowrap;
+  text-overflow: ellipsis; overflow: hidden;
+}
+.datum-marker i {
+  position: absolute; inset: 1px;
+  border-radius: 50%; background: currentColor;
+  border: 2px solid white; box-shadow: 0 0 0 1px currentColor;
+}
+.datum-marker svg {
+  position: absolute; top: -48px; left: -48px;
+  pointer-events: none; font: 700 11px Arial,sans-serif; filter: drop-shadow(0 0 1px white);
+}
+.datum-marker.frame { color: #1a538e; }
+.datum-marker.frame i { inset: 4px; border: 0; }
+.datum-marker.selected { color: #0663f3; z-index: 2; }
+.datum-marker.selected span { background: #cce7ff; }
+.datum-marker:hover { color: #c45b11; z-index: 3; }
+.datum-marker.trial { color: #ab6400; pointer-events: none; }
+.datum-marker.trial span { background: #fff1b9; border-style: dashed; }
+
+.datum-output { min-width: min(310px, 75vw); color: #253044; padding: 14px; border: 1px solid #8492a1; border-radius: 4px; box-shadow: 0 12px 40px #18222a38; font-size: 12px; }
+.datum-output::backdrop { background: #18222a44; }
+.datum-output strong { display: flex; align-items: center; gap: 5px; }
+.datum-output strong svg { width: 23px; height: 23px; }
+.datum-output .pm-row { margin: 17px 0; }
+.datum-output .pm-row select { min-width: 140px; max-width: 200px; }
+.datum-output footer { display: flex; justify-content: flex-end; gap: 5px; }
+.datum-output footer button { padding: 4px 13px; }
+.datum-output footer button[type="submit"] { background: #1a5da2; color: white; }

@@ -389,6 +389,9 @@ func (d *Document) applyDesignRow(row *DesignRow) (*BuildResult, error) {
 			return nil, fmt.Errorf("%s 失效，%s", a.Name, msg)
 		}
 	}
+	if err := d.CheckDatumChanges(nil, build); err != nil {
+		return nil, err
+	}
 	if build.Error != "" || math.IsNaN(build.Volume) || math.IsInf(build.Volume, 0) {
 		return nil, fmt.Errorf("重建失败，%s", build.Error)
 	}

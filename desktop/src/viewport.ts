@@ -1,5 +1,8 @@
 import * as THREE from "three";
+import { boundaryVertices } from "./selection_topology";
 import { placeSketchLabel, type LabelObstacle } from "./sketch_labels";
+import { DatumOverlay } from "./datum_overlay";
+import type { DatumView } from "./mygo";
 import { FrameQueue } from "./frame_queue";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
@@ -30,7 +33,7 @@ export type StandardView =
 export type ScenePreset = "studio" | "plain" | "dark" | "blueprint" | "plainWhite" | "threePoint";
 export type SelectionFilter = "all" | "face" | "edge" | "vertex" | "body" | "plane" | "sketch";
 export type SelectionKind =
-  | "face" | "edge" | "vertex" | "body" | "plane" | "axis" | "origin"
+  | "face" | "edge" | "vertex" | "body" | "plane" | "axis" | "origin" | "refPoint" | "refFrame"
   | "sketchEntity" | "sketchPoint" | "dimension" | "relation"
   | "component" | "mate" | "drawingView" | "bom" | "balloon";
 export type PickKind = SelectionKind | "none" | "handle";
@@ -435,6 +438,13 @@ export class Viewport {
   private lastBodyRev: number | null = null;
   private planeEntries: PlaneEntry[] = [];
   private axisEntries: AxisEntry[] = [];
+  private readonly datumOverlay = new DatumOverlay();
+  setWitnesses(points: Vec3[]) {
+    if (this.datumOverlay.setWitnesses(points)) this.invalidate();
+  }
+  setDatumPreview(datum: DatumView | null) {
+    if (this.datumOverlay.setPreview(datum)) this.invalidate();
+  }
   private originGroup = new THREE.Group();
 
   // Selection & hover visual meshes
@@ -3852,19 +3862,22 @@ export class Viewport {
     this.cursorBadgeEl.style.top = `${Math.max(4, y)}px`;
   }
 
+  private screenObstacles(area: DOMRect): LabelObstacle[] {
+    const blocked: LabelObstacle[] = [];
+    for (const selector of ["#breadcrumb", "#headsup-bar", "#confirm-corner"]) {
+      const r = document.querySelector(selector)?.getBoundingClientRect();
+      if (r?.width && r.height) blocked.push({
+        left: r.left - area.left, right: r.right - area.left,
+        top: r.top - area.top, bottom: r.bottom - area.top,
+      });
+    }
+    return blocked;
+  }
+
   private updateDimLabelPositions() {
     if (!this.labels.length) return;
     const area = this.canvas.getBoundingClientRect();
-    const blocked: LabelObstacle[] = [];
-    if (this.snap?.sketch && this.visibility.dimensions) {
-      for (const selector of ["#breadcrumb", "#headsup-bar", "#confirm-corner"]) {
-        const r = document.querySelector(selector)?.getBoundingClientRect();
-        if (r?.width && r.height) blocked.push({
-          left: r.left - area.left, right: r.right - area.left,
-          top: r.top - area.top, bottom: r.bottom - area.top,
-        });
-      }
-    }
+    const blocked = this.snap?.sketch && this.visibility.dimensions ? this.screenObstacles(area) : [];
     // Batch all layout reads before updating any label.
     const sizes = this.labels.map((_, i) => {
       const el = this.dimLabelEls[i];
@@ -3927,6 +3940,9 @@ export class Viewport {
   }
 
   private updatePlaneLabels() {
+    const area = this.canvas.getBoundingClientRect();
+    const blocked = this.planeEntries.some(p => p.mesh.visible) ? this.screenObstacles(area) : [];
+    const anchors: { el: HTMLDivElement; x: number; y: number }[] = [];
     const activeKeys = new Set<string>();
     for (const p of this.planeEntries) {
       if (!p.mesh.visible) continue;
@@ -3940,8 +3956,10 @@ export class Viewport {
         el.addEventListener("pointerdown", (e) => {
           if (e.button !== 0) return;
           e.stopPropagation();
+          const current = this.planeEntries.find(q => q.key === p.key);
+          if (!current?.mesh.visible) return;
           this.host.onLabelSelect?.(`plane:${p.key}`, e.clientX, e.clientY);
-          const item: SelectionItem = { kind: "plane", id: p.key, planeKey: p.key, plane: p.plane, label: p.name };
+          const item: SelectionItem = { kind: "plane", id: p.key, planeKey: current.key, plane: current.plane, label: current.name };
           this.applySelectionUpdate([item], e.shiftKey || e.ctrlKey || e.metaKey);
         });
         this.planeLayer.appendChild(el);
@@ -3952,13 +3970,22 @@ export class Viewport {
       const half = p.size * 0.44;
       const localTop = new THREE.Vector3(0, half, 0).applyQuaternion(p.mesh.quaternion).add(p.mesh.position);
       const pr = this.project(localTop);
-      if (pr.behind) {
+      if (pr.behind || pr.x < 0 || pr.x > area.width || pr.y < 0 || pr.y > area.height) {
         el.style.display = "none";
       } else {
         el.style.display = "";
-        el.style.left = `${pr.x}px`;
-        el.style.top = `${pr.y}px`;
+        anchors.push({ el, x: pr.x, y: pr.y });
       }
+    }
+    const layout = anchors.map(p => ({ ...p, w: p.el.offsetWidth, h: p.el.offsetHeight }));
+    for (const anchor of layout) {
+      const { el, w, h } = anchor;
+      const pos = placeSketchLabel(anchor, w, h, area.width, area.height, blocked);
+      if (blocked.length < 96) blocked.push({
+        left: pos.x - w / 2, right: pos.x + w / 2, top: pos.y - h / 2, bottom: pos.y + h / 2,
+      });
+      el.style.left = `${pos.x}px`;
+      el.style.top = `${pos.y}px`;
     }
     for (const [k, el] of this.planeLabelEls) {
       if (!activeKeys.has(k)) el.style.display = "none";
@@ -4022,6 +4049,8 @@ export class Viewport {
     this.updateDimLabelPositions();
     this.updateRelGlyphPositions();
     this.updatePlaneLabels();
+    this.datumOverlay.update(this.planeLayer, this.snap, this.camera, this.canvas.clientWidth, this.canvas.clientHeight,
+      this.visibility.hiddenIds, this.selectedItems, (item, e) => this.applySelectionUpdate([item], e.shiftKey || e.ctrlKey || e.metaKey));
 
     this.renderer.clear(true, true, true);
     this.renderer.render(this.bgScene, this.bgCamera);
@@ -4350,7 +4379,7 @@ function buildBodyTopology(b: BodyViewEx) {
       }
     }
     if (kSharp.length >= 6) {
-      return { faceGroups, triToFace, sharpPositions: kSharp, edgeSegments: kSegs, vertices: uniqueVerts, smoothEdges, smoothNormals };
+      return { faceGroups, triToFace, sharpPositions: kSharp, edgeSegments: kSegs, vertices: boundaryVertices(b.edgeGroups), smoothEdges, smoothNormals };
     }
   }
   if (b.edges && b.edges.length >= 6 && edgeSegments.length === 0) {

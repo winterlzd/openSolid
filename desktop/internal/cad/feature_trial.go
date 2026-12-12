@@ -85,6 +85,8 @@ func (d *Document) StageFeature(f *Feature, edit bool, previous *BuildResult) (*
 			{previous.SupportErrors, res.SupportErrors},
 			{previous.PlaneErrors, res.PlaneErrors},
 			{previous.AxisErrors, res.AxisErrors},
+			{previous.PointErrors, res.PointErrors},
+			{previous.FrameErrors, res.FrameErrors},
 		} {
 			for id, msg := range pair[1] {
 				if msg != "" && pair[0][id] == "" {

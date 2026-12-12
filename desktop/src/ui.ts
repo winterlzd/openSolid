@@ -1594,6 +1594,16 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     }, opts, handlers);
   }
 
+  for (const d of snap.datums ?? []) {
+    if (filter && !d.name.toLowerCase().includes(filter)) continue;
+    const key = d.kind + ":" + d.id;
+    addTreeNode(root, {
+      depth: 1, iconName: d.kind === "refFrame" ? "refCsys" : "refPoint", label: d.name, key,
+      error: !!d.error, badge: d.error ? "!" : "", badgeClass: "err", tooltip: d.error,
+      selected: isSel(key,d.id), dpOpen, hiddenIds: hidden, expanded,
+    }, opts, handlers);
+  }
+
   if (!filter) {
     addTreeNode(root, {
       depth: 1, iconName: "origin", label: "原点", key: "origin",
@@ -3564,6 +3574,8 @@ export function renderPlanePickPanel(host: HTMLElement, onPickPlane: (plane: "Fr
 }
 
 export interface MeasureResultUI {
+  position?: {x:number; y:number; z:number};
+  showCenter?: boolean;
   summary?: string;
   label?: string;
   distance?: number;
@@ -3600,11 +3612,12 @@ export function renderMeasurePanel(
     <div class="pm-body">
       <div class="pm-selbox ${itemsLabel.length < 2 ? "active" : "populated"}">
         <div class="pm-selbox-hd"><span>测量选择 (${itemsLabel.length})</span><button type="button" class="pm-selbox-clear" id="m-clear">清除</button></div>
-        <div class="pm-chips">${itemsLabel.map((l) => `<span class="pm-chip">${escapeHTML(l)}</span>`).join("") || `<span class="pm-note">单击 1 个或 2 个面、边线、顶点或基准面</span>`}</div>
+        <div class="pm-chips">${itemsLabel.map((l) => `<span class="pm-chip">${escapeHTML(l)}</span>`).join("") || `<span class="pm-note">选择面、边线、顶点、参考点或基准面。平面距离按无限延伸面计算。</span>`}</div>
       </div>
       ${result ? `
         <div class="pm-msg-box info"><strong>${escapeHTML(summaryText)}</strong></div>
         <div class="pm-dims">
+          ${result.position ? (["x","y","z"] as const).map(k => `<span>${result.showCenter ? "圆心 " : ""}${k.toUpperCase()}</span><span>${toUserUnit(result.position![k],units)} ${u}</span>`).join("") : ""}
           ${result.distance !== undefined ? `<span>最短距离</span><span>${toUserUnit(result.distance, units)} ${u}</span>` : ""}
           ${result.dx !== undefined ? `<span>ΔX</span><span>${toUserUnit(result.dx, units)} ${u}</span>` : ""}
           ${result.dy !== undefined ? `<span>ΔY</span><span>${toUserUnit(result.dy, units)} ${u}</span>` : ""}
@@ -3612,7 +3625,7 @@ export function renderMeasurePanel(
           ${result.angle !== undefined ? `<span>夹角</span><span>${result.angle.toFixed(2)}°</span>` : ""}
           ${result.length !== undefined ? `<span>长度</span><span>${toUserUnit(result.length, units)} ${u}</span>` : ""}
           ${result.radius !== undefined ? `<span>半径</span><span>${toUserUnit(result.radius, units)} ${u}</span>` : ""}
-          ${result.area !== undefined ? `<span>面积</span><span>${result.area.toFixed(2)} mm²</span>` : ""}
+          ${result.area !== undefined ? `<span>网格面积</span><span>${result.area.toFixed(2)} mm²</span>` : ""}
         </div>` : ""}
     </div>`;
   host.appendChild(wrap);

@@ -22,8 +22,8 @@ type Sketch struct {
 
 // SupportRef records persistent parametric support lineage for a sketch.
 type SupportRef struct {
-	Kind string   `json:"kind"` // "standard" | "refPlane" | "face"
-	ID   string   `json:"id"`   // "Front"|"Top"|"Right" or RefPlane.ID
+	Kind string   `json:"kind"` // "standard" | "refPlane" | "refFrame" | "face"
+	ID   string   `json:"id"`   // "Front"|"Top"|"Right" or RefPlane.ID / RefFrame.ID
 	Face *FaceRef `json:"face,omitempty"`
 }
 

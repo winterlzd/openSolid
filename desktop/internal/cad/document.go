@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 10
+const DocumentVersion = 11
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -67,10 +67,17 @@ type RefAxis struct {
 
 // RefPoint is a reference point in 3D model space.
 type RefPoint struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Pos    Vec3   `json:"pos"`
-	Hidden bool   `json:"hidden,omitempty"`
+	Kind     string   `json:"kind,omitempty"` // xyz, edge, center, planes, axisPlane, axes
+	Refs     []string `json:"refs,omitempty"`
+	AfterID  string   `json:"afterId,omitempty"`
+	EdgeID   TopoID   `json:"edgeId,omitempty"`
+	EdgeKind string   `json:"edgeKind,omitempty"`
+	Forward  *Vec3    `json:"forward,omitempty"`
+	Fraction float64  `json:"fraction,omitempty"`
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Pos      Vec3     `json:"pos"`
+	Hidden   bool     `json:"hidden,omitempty"`
 }
 
 // Feature is one entry of the part's ordered history.
@@ -150,6 +157,7 @@ type Document struct {
 	Features      []*Feature    `json:"features"`
 	RefPlanes     []*RefPlane   `json:"refPlanes,omitempty"`
 	RefAxes       []*RefAxis    `json:"refAxes,omitempty"`
+	RefFrames     []*RefFrame   `json:"refFrames,omitempty"`
 	RefPoints     []*RefPoint   `json:"refPoints,omitempty"`
 	RollbackAfter string        `json:"rollbackAfter,omitempty"`
 	NextID        int           `json:"nextId"`
@@ -241,6 +249,8 @@ func (d *Document) RemoveFeature(id string) {
 type BuildResult struct {
 	detailPicks     map[string][]detailPick
 	AxisErrors      map[string]string
+	PointErrors     map[string]string
+	FrameErrors     map[string]string
 	Stats           RebuildStats
 	cache           *rebuildCache
 	ImportedMetrics *ExactMetrics
@@ -292,6 +302,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		res.ImportedMetrics = &metrics
 		res.Bodies = []*Mesh{mesh}
 	}
+	d.sampleEdgePoints(res, "import")
 	d.updateRefPlanes(res)
 
 	refreshedSketches := make(map[string]bool)
@@ -322,6 +333,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			if hashErr != nil {
 				res.cache.complete = false
 			} else if res.cache.restore(previous, digest, f, res) {
+				d.sampleEdgePoints(res, f.ID)
 				if d.RollbackAfter != "" && f.ID == d.RollbackAfter {
 					rolled = true
 				}
@@ -422,6 +434,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			}
 		}
 
+		d.sampleEdgePoints(res, f.ID)
 		if res.cache != nil && res.cache.complete {
 			// Resolved selectors become part of the saved record. Capture
 			// their updated endpoints/classes in this checkpoint too.
@@ -457,6 +470,9 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		}
 	}
 	for _, n := range d.History(res) {
+		if (n.Kind == "refPoint" || n.Kind == "refFrame") && n.Problem != "" {
+			res.Warnings = append(res.Warnings, n.Name+"："+n.Problem)
+		}
 		if len(n.Children) > 0 {
 			res.ParentChild[n.ID] = n.Children
 		}
@@ -771,6 +787,9 @@ func (d *Document) Marshal() ([]byte, error) {
 			break
 		}
 	}
+	if len(d.RefFrames) > 0 || len(d.RefPoints) > 0 {
+		cp.Version = 11
+	}
 	return json.MarshalIndent(&cp, "", "  ")
 }
 
@@ -827,6 +846,11 @@ func (d *Document) validateLoaded() error {
 			return fmt.Errorf("零件包含空基准轴")
 		}
 	}
+	for _, f := range d.RefFrames {
+		if f == nil || f.ID == "" {
+			return fmt.Errorf("零件包含空坐标系或缺少标识")
+		}
+	}
 	for _, p := range d.RefPoints {
 		if p == nil {
 			return fmt.Errorf("零件包含空参考点")
@@ -856,6 +880,11 @@ func (d *Document) validateLoaded() error {
 			s.Plane = PlaneXY()
 		} else {
 			s.Plane = s.Plane.Orthonormalize()
+		}
+	}
+	if len(d.RefPoints)+len(d.RefFrames) > 0 {
+		if err := d.validateDatumIDs(); err != nil {
+			return err
 		}
 	}
 	if d.Design != nil {

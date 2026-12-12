@@ -53,6 +53,9 @@ func stageFinishedSketch(t *docTab) error {
 		return fmt.Errorf("草图约束无法满足，%s", res.Message)
 	}
 	build := trial.RebuildFrom(t.partBuild)
+	if err := trial.CheckDatumChanges(t.partBuild, build); err != nil {
+		return err
+	}
 	if msg := build.SupportErrors[sk.ID]; msg != "" {
 		return fmt.Errorf("%s", msg)
 	}

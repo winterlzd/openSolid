@@ -4,6 +4,8 @@
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
+#include <gp_Trsf.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_ListOfShape.hxx>
@@ -69,6 +71,23 @@ TopoDS_Shape drill(const TopoDS_Shape &base, const std::vector<double> &p) {
     check(cut.IsDone() && !cut.HasErrors(), "盲孔切除失败");
     return cut.Shape();
 }
+
+// Model-to-fixture matrix, row-major 3 × 4. Do not let gp_Trsf normalize
+// a scaled, sheared or reflected transform into a different placement.
+TopoDS_Shape inFrame(const TopoDS_Shape &base, const std::vector<double> &p) {
+    check(p.size() == 12, "输出坐标系参数不完整");
+    for (double x : p) check(std::isfinite(x), "输出坐标系包含非有限数");
+    const gp_Vec x(p[0], p[1], p[2]), y(p[4], p[5], p[6]), z(p[8], p[9], p[10]);
+    check(std::abs(x.Magnitude()-1) < 1e-9 && std::abs(y.Magnitude()-1) < 1e-9 &&
+          std::abs(x.Dot(y)) < 1e-9 && (x.Crossed(y)-z).Magnitude() < 1e-9,
+          "输出坐标系必须为右手正交坐标系");
+    gp_Trsf placement;
+    placement.SetValues(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7],
+                        p[8], p[9], p[10], p[11]);
+    BRepBuilderAPI_Transform mapped(base, placement, Standard_True);
+    check(mapped.IsDone(), "变换输出坐标系失败");
+    return mapped.Shape();
+}
 } // namespace
 
 TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double> &p) {
@@ -79,6 +98,7 @@ TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double>
     case filletEdges:
     case chamferEdges: result = detail(base, kind, p); break;
     case hollowSolid: result = hollow(base, p); break;
+    case outputFrame: result = inFrame(base, p); break;
     default: throw std::invalid_argument("未知的桌面几何特征");
     }
     check(!result.IsNull() && TopExp_Explorer(result, TopAbs_SOLID).More() &&

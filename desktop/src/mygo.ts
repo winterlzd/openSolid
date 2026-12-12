@@ -269,6 +269,39 @@ export interface Constraint {
 /** ConstraintKind names a geometric relation or a driving dimension. */
 export type ConstraintKind = "coincident" | "horizontal" | "vertical" | "parallel" | "perpendicular" | "tangent" | "concentric" | "coradial" | "equal" | "midpoint" | "pointOnLine" | "pointOnCircle" | "symmetric" | "fixed" | "distance" | "radius" | "diameter" | "angle" | "arcLength" | "equalRadius" | "collinear" | "pierce";
 
+/**
+ * DatumInput replaces the complete definition on edits. ID is empty for a
+ * new point or frame. A missing edge fraction defaults to the midpoint.
+ */
+export interface DatumInput {
+  id?: string;
+  name?: string;
+  kind: string;
+  pos: Vec3;
+  refs?: string[];
+  edgeId?: TopoID;
+  fraction?: number;
+  originId?: string;
+  xRef?: string;
+  yRef?: string;
+  flipX?: boolean;
+  flipY?: boolean;
+}
+
+/** Every view owns its input so opening a property editor cannot mutate history. */
+export interface DatumView {
+  id: string;
+  name: string;
+  kind: string;
+  hidden?: boolean;
+  error?: string;
+  afterId?: string;
+  pos: Vec3;
+  xdir: Vec3;
+  ydir: Vec3;
+  input: DatumInput;
+}
+
 export interface DesignChange {
   action: string;
   id?: string;
@@ -413,6 +446,7 @@ export interface Document {
   features: (Feature | null)[];
   refPlanes?: (RefPlane | null)[];
   refAxes?: (RefAxis | null)[];
+  refFrames?: (RefFrame | null)[];
   refPoints?: (RefPoint | null)[];
   rollbackAfter?: string;
   nextId: number;
@@ -1160,6 +1194,7 @@ export interface MeasureRef {
 
 /** MeasureResult summarizes a measurement between 1 or 2 geometric entities. */
 export interface MeasureResult {
+  closest?: Vec3[];
   kind: string;
   distance?: number;
   dx?: number;
@@ -1342,6 +1377,22 @@ export interface RefAxisView {
   hidden?: boolean;
 }
 
+/**
+ * RefFrame stores the sources as well as the last valid right-handed XY plane.
+ * A point used as an axis means the vector from the chosen origin to that point.
+ */
+export interface RefFrame {
+  id: string;
+  name: string;
+  originId?: string;
+  xRef: string;
+  yRef: string;
+  flipX?: boolean;
+  flipY?: boolean;
+  plane: Plane;
+  hidden?: boolean;
+}
+
 /** RefPlane is a user-created reference plane (offset, angle, midplane, 3-pt, etc.). */
 export interface RefPlane {
   id: string;
@@ -1391,6 +1442,14 @@ export interface RefPlaneView {
 
 /** RefPoint is a reference point in 3D model space. */
 export interface RefPoint {
+  /** xyz, edge, center, planes, axisPlane, axes */
+  kind?: string;
+  refs?: string[];
+  afterId?: string;
+  edgeId?: TopoID;
+  edgeKind?: string;
+  forward?: Vec3;
+  fraction?: number;
   id: string;
   name: string;
   pos: Vec3;
@@ -1566,6 +1625,7 @@ export interface Snapshot {
   features: FeatureSummary[];
   featureDetails?: FeatureDetail[];
   bodies: BodyView[];
+  datums?: DatumView[];
   refPlanes?: RefPlaneView[];
   refAxes?: RefAxisView[];
   hiddenIds?: string[];
@@ -1588,9 +1648,9 @@ export interface Snapshot {
 
 /** SupportRef records persistent parametric support lineage for a sketch. */
 export interface SupportRef {
-  /** "standard" | "refPlane" | "face" */
+  /** "standard" | "refPlane" | "refFrame" | "face" */
   kind: string;
-  /** "Front"|"Top"|"Right" or RefPlane.ID */
+  /** "Front"|"Top"|"Right" or RefPlane.ID / RefFrame.ID */
   id: string;
   face?: FaceRef;
 }
@@ -1716,6 +1776,7 @@ export const Solid = {
   addSlot: bind<[Vec2, Vec2, number], Snapshot>("Solid.AddSlot", (a: Vec2, b: Vec2, width: number) => [a, b, width]),
   /** AddSlotEx draws a straight, centerpoint, or arc slot via kernel builders. */
   addSlotEx: bind<[string, Vec2[], number], Snapshot>("Solid.AddSlotEx", (mode: string, pts: Vec2[], width: number) => [mode, pts, width]),
+  applyDatum: bind<[DatumInput, string, number], Snapshot>("Solid.ApplyDatum", (in_: DatumInput, docID: string, revision: number) => [in_, docID, revision]),
   applySketchCorner: bind<[SketchCornerInput], Snapshot>("Solid.ApplySketchCorner", (in_: SketchCornerInput) => [in_]),
   /** AssemblyMassProperties returns exact volume, area, mass, COM, inertia tensor, and per-component breakdown. */
   assemblyMassProperties: bind<[], AssemblyMassResult>("Solid.AssemblyMassProperties", () => []),
@@ -1873,6 +1934,7 @@ export const Solid = {
   exportDrawingPath: bind<[string, string], void>("Solid.ExportDrawingPath", (format: string, path: string) => [format, path]),
   /** ExportFile asks for a path and exports the active part, assembly, or drawing in the requested format. */
   exportFile: bind<[string], string>("Solid.ExportFile", (format: string) => [format]),
+  exportFileInFrame: bind<[string, string], string>("Solid.ExportFileInFrame", (format: string, frameID: string) => [format, frameID]),
   /** ExportPath exports the active part/assembly ("stl", "obj", "3mf", "step") or drawing ("pdf", "svg", "dxf") to path. */
   exportPath: bind<[string, string], void>("Solid.ExportPath", (format: string, path: string) => [format, path]),
   /** ExportSTL asks for a path and writes the bodies as binary STL. */
@@ -1922,8 +1984,11 @@ export const Solid = {
    * for the active part (or assembly).
    */
   massProperties: bind<[number], MassResult>("Solid.MassProperties", (densityKgM3: number) => [densityKgM3]),
-  /** Measure evaluates exact distance, delta XYZ, angle, area, or radius for 1 or 2 items. */
+  massPropertiesInFrame: bind<[number, string], MassResult>("Solid.MassPropertiesInFrame", (densityKgM3: number, frameID: string) => [densityKgM3, frameID]),
+  /** Measure resolves topological references against the active part. */
   measure: bind<[MeasureRef[]], MeasureResult>("Solid.Measure", (refs: MeasureRef[]) => [refs]),
+  /** Resolve reference points on the current revision, never from stale UI positions. */
+  measureInFrame: bind<[MeasureRef[], string], MeasureResult>("Solid.MeasureInFrame", (refs: MeasureRef[], frameID: string) => [refs, frameID]),
   /** MirrorSketch mirrors selected entities across a centerline/line axis. */
   mirrorSketch: bind<[string[], string, boolean], Snapshot>("Solid.MirrorSketch", (entityIDs: string[], axisID: string, copy: boolean) => [entityIDs, axisID, copy]),
   /** MoveBOMTable moves a BOM table to pos (top-left corner in sheet mm). */
@@ -1952,6 +2017,7 @@ export const Solid = {
   openPath: bind<[string], Snapshot>("Solid.OpenPath", (path: string) => [path]),
   /** PowerTrim trims crossed sketch entities along the pointer trail. */
   powerTrim: bind<[Vec2[]], Snapshot>("Solid.PowerTrim", (trail: Vec2[]) => [trail]),
+  previewDatum: bind<[DatumInput, string, number], DatumView>("Solid.PreviewDatum", (in_: DatumInput, docID: string, revision: number) => [in_, docID, revision]),
   previewDimensionPosition: bind<[string, Vec2, string, number], DimensionLayout>("Solid.PreviewDimensionPosition", (id: string, pos: Vec2, docID: string, revision: number) => [id, pos, docID, revision]),
   previewDrawingTolerance: bind<[string, DimensionTolerance, string, number], string>("Solid.PreviewDrawingTolerance", (id: string, limits: DimensionTolerance, docID: string, revision: number) => [id, limits, docID, revision]),
   /** PreviewFeature evaluates a non-mutating live preview for PropertyManager via kernel PreviewFeature. */

@@ -165,6 +165,13 @@ func (d *Document) refreshSketchSupportPlanes(res *BuildResult, refreshed map[st
 func (d *Document) refreshSupport(res *BuildResult, s *Sketch) error {
 	ref := s.SupportRef
 	switch ref.Kind {
+	case "refFrame":
+		frame, err := d.ResolveFrame(res, ref.ID)
+		if err != nil {
+			return err
+		}
+		s.Plane = frame
+		s.Support = d.RefFrameByID(ref.ID).Name + " · XY"
 	case "refPlane":
 		rp := d.RefPlaneByID(ref.ID)
 		if rp == nil {

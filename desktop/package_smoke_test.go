@@ -168,6 +168,26 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	if math.Abs(num(plate, "volume")-drillFixtureVolume(12, 135)) > .001 {
 		t.Fatalf("incorrect drill: %v", plate)
 	}
+	open("testdata/r3/fixture-frame.osd")
+	placed := func(depth float64) {
+		t.Helper()
+		awaitDisplay("part", "webgl2", map[string]int{"features": 2, "datumPoints": 2, "datumFrames": 1})
+		local := c.mustTool("inspect", map[string]any{"what": "mass", "frameId": "cs19"})
+		bounds := local["boundsMin"].([]any)
+		if math.Abs(bounds[2].(float64)+depth) > 1e-5 || math.Abs(bounds[1].(float64)+40) > 1e-5 {
+			t.Fatal("bad fixture orientation", bounds)
+		}
+	}
+	placed(12)
+	c.mustTool("manage_feature", map[string]any{"action": "update", "featureId": "f16", "params": map[string]any{"depth": 19}})
+	placed(19)
+	check := c.mustTool("export", map[string]any{"format": "step-exact", "frameId": "cs19", "path": filepath.Join(work, "fixture.step")})
+	inFixture := check["exact"].(map[string]any)["readback"].(map[string]any)
+	if math.Abs(num(inFixture, "volume")-((80*60-math.Pi*100)*19-288)) > .001 {
+		t.Fatal("fixture readback", inFixture)
+	}
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	placed(12)
 	open("testdata/r4/dimensioned-corners.osd")
 	awaitFrame(1)
 	corners := c.mustTool("inspect", map[string]any{"what": "sketches"})["sketches"].([]any)[0].(map[string]any)

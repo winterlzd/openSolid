@@ -60,6 +60,12 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 	for _, a := range d.RefAxes {
 		add("refAxis", a.ID, a.Name, build.AxisErrors[a.ID])
 	}
+	for _, p := range d.RefPoints {
+		add("refPoint", p.ID, p.Name, build.PointErrors[p.ID])
+	}
+	for _, f := range d.RefFrames {
+		add("refFrame", f.ID, f.Name, build.FrameErrors[f.ID])
+	}
 	for _, s := range d.Sketches {
 		add("sketch", s.ID, s.Name, build.SupportErrors[s.ID])
 	}
@@ -103,6 +109,18 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 		link(a.ID, a.Plane2)
 		topo(a.ID, a.EdgeID)
 	}
+	for _, p := range d.RefPoints {
+		link(p.ID, p.AfterID)
+		topo(p.ID, p.EdgeID)
+		for _, id := range p.Refs {
+			link(p.ID, id)
+		}
+	}
+	for _, f := range d.RefFrames {
+		link(f.ID, f.OriginID)
+		link(f.ID, f.XRef)
+		link(f.ID, f.YRef)
+	}
 	for _, s := range d.Sketches {
 		for _, e := range s.Entities {
 			if ref := e.Projection; ref != nil {
@@ -113,7 +131,7 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 		if ref := s.SupportRef; ref != nil {
 			if ref.Kind == "face" && ref.Face != nil {
 				topo(s.ID, ref.Face.TopoID)
-			} else if ref.Kind == "refPlane" {
+			} else if ref.Kind == "refPlane" || ref.Kind == "refFrame" {
 				link(s.ID, ref.ID)
 			}
 		}
@@ -250,6 +268,8 @@ func (d *Document) ApplyHistory(in HistoryChange, previous *BuildResult) (*Docum
 		cp.Features = slices.DeleteFunc(cp.Features, func(f *Feature) bool { return remove[f.ID] })
 		cp.RefPlanes = slices.DeleteFunc(cp.RefPlanes, func(r *RefPlane) bool { return remove[r.ID] })
 		cp.RefAxes = slices.DeleteFunc(cp.RefAxes, func(r *RefAxis) bool { return remove[r.ID] })
+		cp.RefPoints = slices.DeleteFunc(cp.RefPoints, func(p *RefPoint) bool { return remove[p.ID] })
+		cp.RefFrames = slices.DeleteFunc(cp.RefFrames, func(f *RefFrame) bool { return remove[f.ID] })
 	case "suppress":
 		f := cp.Feature(in.ID)
 		if f == nil {
@@ -296,6 +316,11 @@ func (d *Document) ApplyHistory(in HistoryChange, previous *BuildResult) (*Docum
 	}
 	if build.Error != "" && (previous == nil || previous.Error == "") {
 		return nil, nil, fmt.Errorf("历史修改失败，%s", build.Error)
+	}
+	if in.Action == "reorder" {
+		if err := cp.CheckDatumChanges(previous, build); err != nil {
+			return nil, nil, err
+		}
 	}
 	return cp, build, nil
 }

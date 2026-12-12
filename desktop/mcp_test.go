@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1486,8 +1487,8 @@ func TestMCPMechanicalMateDrive(t *testing.T) {
 }
 
 func TestMCPRuntimeOnlyActivePresentation(t *testing.T) {
-	for kind, keys := range map[string][]string{"part": {"features", "sketchCorners", "cornerDimensions"}, "assembly": {"components", "mates"}, "drawing": {"views", "dimensions"}} {
-		raw := map[string]any{"docType": kind, "features": 1, "components": 2, "mates": 3, "views": 4, "dimensions": 5, "sketchCorners": 2, "cornerDimensions": 3,
+	for kind, keys := range map[string][]string{"part": {"features", "datumPoints", "datumFrames", "sketchCorners", "cornerDimensions"}, "assembly": {"components", "mates"}, "drawing": {"views", "dimensions"}} {
+		raw := map[string]any{"docType": kind, "features": 1, "components": 2, "mates": 3, "views": 4, "dimensions": 5, "datumPoints": 2, "datumFrames": 1, "sketchCorners": 2, "cornerDimensions": 3,
 			"boot": "ready", "visible": false, "rawData": []int{1, 2}, "text": "private label"}
 		compact := compactRuntimeInfo(raw)
 		if len(compact) != 3+len(keys) || compact["boot"] != "ready" || compact["visible"] != false || compact["docType"] != kind {
@@ -1707,5 +1708,102 @@ func TestMCPSketchCornerBatchDimensions(t *testing.T) {
 	c.mustTool("sketch", obj{"action": "finish"})
 	if got := s.State().Volume; math.Abs(got-(80*50-7.*6/2-81*(1-math.Pi/4))*8) > 2 {
 		t.Fatal("edits did not propagate", got)
+	}
+}
+
+func TestMCPDatumBatchAndMeasurement(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	type obj = map[string]any
+	ref := func(p obj) obj { return obj{"type": "ref_geom", "params": p} }
+	ops := []obj{
+		ref(obj{"action": "add_plane", "kind": "offset", "base": "front", "offset": 15}),
+		ref(obj{"action": "point", "kind": "planes", "datum": obj{"refs": []string{"$rp1", "top", "right"}}}),
+		ref(obj{"action": "point", "kind": "xyz", "origin": []float64{0, 10, 15}}),
+		ref(obj{"action": "frame", "datum": obj{"originId": "$pt1", "xRef": "$pt2", "yRef": "X", "flipY": true}}),
+		{"type": "primitive", "params": obj{"kind": "box", "plane": "$cs", "width": 80, "height": 40, "depth": 12}},
+	}
+	unchangedSketch(t, s, func() {
+		bad := append(slices.Clone(ops), ref(obj{"action": "frame", "datum": obj{"xRef": "$pt9"}}))
+		if _, fail, _ := c.callTool("build_part", obj{"ops": bad}); !fail {
+			t.Fatal("invalid datum not rolled back")
+		}
+	})
+	c.mustTool("build_part", obj{"ops": ops})
+	state := s.State()
+	if len(state.Datums) != 3 || len(state.Sketches) != 1 || state.Sketches[0].SupportRef.Kind != "refFrame" || state.Sketches[0].Plane.Origin.Z != 15 {
+		t.Fatal("frame not used")
+	}
+	pt, pt2, frame := state.Datums[0].ID, state.Datums[1].ID, state.Datums[2].ID
+	r := c.mustTool("inspect", obj{"what": "references", "frameId": frame})
+	if num(r, "count") != 4 || r["references"].([]any)[2].(obj)["origin"].([]any)[0].(float64) != 10 {
+		t.Fatal(r)
+	}
+	data, _ := json.Marshal(r)
+	if len(data) > 1300 || bytes.Contains(data, []byte("triangles")) || bytes.Contains(data, []byte("positions")) {
+		t.Fatal("verbose or raw references", string(data))
+	}
+	if got := c.mustTool("inspect", obj{"what": "mass", "frameId": frame}); got["centerOfMass"].([]any)[2].(float64) != 6 {
+		t.Fatal(got)
+	}
+	m := c.mustTool("inspect", obj{"what": "measure", "refs": []obj{{"kind": "refPoint", "id": pt2}}, "frameId": frame})
+	if num(m, "dx") != 10 || num(m, "dy") != 0 || num(m, "dz") != 0 {
+		t.Fatal(m)
+	}
+	out := c.mustTool("export", obj{"format": "obj", "frameId": frame, "path": filepath.Join(t.TempDir(), "local.obj")})
+	if num(out, "bytes") < 1 || out["frameId"] != frame {
+		t.Fatal(out)
+	}
+	unchangedSketch(t, s, func() {
+		for _, arg := range []obj{
+			{"action": "point", "kind": "xyz", "origin": []float64{9}},
+			{"action": "frame", "id": frame, "datum": obj{"xRef": pt, "originId": pt}},
+			{"action": "delete_datum", "id": pt},
+			{"action": "delete_datum", "id": state.Features[0].ID},
+		} {
+			if _, fail, _ := c.callTool("ref_geom", arg); !fail {
+				t.Fatal(arg)
+			}
+		}
+	})
+	c.mustTool("ref_geom", obj{"action": "point", "id": pt2, "origin": []float64{0, -20, 15}})
+	if s.State().Sketches[0].Plane.XDir.Y != -1 {
+		t.Fatal("direction did not reverse")
+	}
+	c.mustTool("ref_geom", obj{"action": "delete_datum", "id": frame, "cascade": true})
+	if z := s.State(); len(z.Features) != 0 || len(z.Datums) != 2 {
+		t.Fatal(z.Features)
+	}
+	if z := s.Undo(); len(z.Datums) != 3 || len(z.Features) != 1 {
+		t.Fatal("undo")
+	}
+}
+
+func TestMCPFixtureFrameExactAndMeasurement(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	if _, err := s.OpenPath("testdata/r3/fixture-frame.osd"); err != nil {
+		t.Fatal(err)
+	}
+	c := referenceClient(t, s)
+	id := s.State().Datums[1].Input.EdgeID
+	e := obj{"edgeTopoId": id}
+	r := c.mustTool("inspect", obj{"what": "measure", "refs": []obj{e}, "frameId": "cs19"})
+	if num(r, "radius") != 10 || math.Abs(num(r, "length")-math.Pi*20) > 0.0001 {
+		t.Fatal(r)
+	}
+	m := c.mustTool("inspect", obj{"what": "measure", "refs": []obj{{"kind": "refPoint", "id": "pt17"}, e}, "frameId": "cs19"})
+	if num(m, "distance") != 20 || num(m, "dx") != 20 || len(m["closest"].([]any)) != 2 {
+		t.Fatal(m)
+	}
+	if _, bad, _ := c.callTool("inspect", obj{"what": "measure", "refs": []obj{e}, "frameId": "bad"}); !bad {
+		t.Fatal("missing output frame")
+	}
+	requireOCCT(t)
+	dst := filepath.Join(t.TempDir(), "在装夹坐标系下.step")
+	out := c.mustTool("export", obj{"format": "step-exact", "path": dst, "frameId": "cs19"})
+	exact := out["exact"].(obj)["readback"].(obj)
+	if math.Abs(num(exact, "volume")-53542.08881569215) > 1e-5 || out["frameId"] != "cs19" {
+		t.Fatal(out)
 	}
 }

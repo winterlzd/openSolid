@@ -311,17 +311,18 @@ type MeasureRef struct {
 
 // MeasureResult summarizes a measurement between 1 or 2 geometric entities.
 type MeasureResult struct {
-	Kind     string   `json:"kind"`
-	Distance float64  `json:"distance,omitempty"`
-	Dx       float64  `json:"dx,omitempty"`
-	Dy       float64  `json:"dy,omitempty"`
-	Dz       float64  `json:"dz,omitempty"`
-	Angle    float64  `json:"angle,omitempty"`
-	Area     float64  `json:"area,omitempty"`
-	Length   float64  `json:"length,omitempty"`
-	Radius   float64  `json:"radius,omitempty"`
-	Center   cad.Vec3 `json:"center,omitempty"`
-	Label    string   `json:"label"`
+	Closest  []cad.Vec3 `json:"closest,omitempty"`
+	Kind     string     `json:"kind"`
+	Distance float64    `json:"distance,omitempty"`
+	Dx       float64    `json:"dx,omitempty"`
+	Dy       float64    `json:"dy,omitempty"`
+	Dz       float64    `json:"dz,omitempty"`
+	Angle    float64    `json:"angle,omitempty"`
+	Area     float64    `json:"area,omitempty"`
+	Length   float64    `json:"length,omitempty"`
+	Radius   float64    `json:"radius,omitempty"`
+	Center   cad.Vec3   `json:"center,omitempty"`
+	Label    string     `json:"label"`
 }
 
 // MassResult summarizes solid mass properties across all bodies.
@@ -361,6 +362,7 @@ type Snapshot struct {
 	Features       []cad.FeatureSummary `json:"features"`
 	FeatureDetails []FeatureDetail      `json:"featureDetails,omitempty"`
 	Bodies         []BodyView           `json:"bodies"`
+	Datums         []DatumView          `json:"datums,omitempty"`
 	RefPlanes      []RefPlaneView       `json:"refPlanes,omitempty"`
 	RefAxes        []RefAxisView        `json:"refAxes,omitempty"`
 	HiddenIDs      []string             `json:"hiddenIds,omitempty"`
@@ -727,15 +729,30 @@ func (s *Solid) ExportSTL() (string, error) {
 
 // ExportFile asks for a path and exports the active part, assembly, or drawing in the requested format.
 func (s *Solid) ExportFile(format string) (string, error) {
+	return s.ExportFileInFrame(format, "")
+}
+func (s *Solid) ExportFileInFrame(format, frameID string) (string, error) {
 	s.mu.Lock()
 	t := s.ws.activeTab()
 	kind := t.kind
 	title := t.title()
+	target := exportTarget{frameID: frameID, id: t.id, rev: t.rev}
+	if err := target.validate(t); err != nil {
+		s.mu.Unlock()
+		return "", err
+	}
 	hasBodies := false
 	switch kind {
 	case DocKindPart:
 		hasBodies = t.partBuild != nil && len(t.partBuild.Bodies) > 0
 		title = strings.TrimSuffix(title, ".osd")
+		if frameID != "" {
+			if _, err := t.partDoc.ResolveFrame(t.partBuild, frameID); err != nil {
+				s.mu.Unlock()
+				return "", err
+			}
+			title += "-" + frameID
+		}
 	case DocKindAssembly:
 		hasBodies = t.asmBuild != nil && len(t.asmBuild.Components) > 0
 		title = strings.TrimSuffix(title, ".osa")
@@ -780,7 +797,7 @@ func (s *Solid) ExportFile(format string) (string, error) {
 	if err != nil || path == "" {
 		return "", err
 	}
-	if err := s.ExportPath(exportFormat, path); err != nil {
+	if err := s.exportPathTo(exportFormat, path, target); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -793,7 +810,13 @@ func (s *Solid) ExportSTLPath(path string) error {
 
 // ExportPath exports the active part/assembly ("stl", "obj", "3mf", "step") or drawing ("pdf", "svg", "dxf") to path.
 func (s *Solid) ExportPath(format, path string) error {
+	return s.exportPathTo(format, path, exportTarget{})
+}
+func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 	ext := strings.ToLower(strings.TrimPrefix(format, "."))
+	if target.frameID != "" && (ext == "flat-dxf" || ext == "design-csv") {
+		return fmt.Errorf("该格式不使用三维输出坐标系")
+	}
 	if ext == "flat-dxf" {
 		spec, err := s.sheetStock()
 		if err != nil {
@@ -809,12 +832,16 @@ func (s *Solid) ExportPath(format, path string) error {
 		return replaceFile(path, func(f *os.File) error { _, err := f.WriteString(data); return err })
 	}
 	if ext == "step-exact" || ext == "iges" {
-		_, err := s.exportExact(ext, path)
+		_, err := s.exportExactTo(ext, path, target)
 		return err
 	}
 	s.mu.Lock()
 	t := s.ws.activeTab()
 	kind := t.kind
+	if err := target.validate(t); err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	if kind == DocKindDrawing {
 		s.mu.Unlock()
 		return s.ExportDrawingPath(ext, path)
@@ -835,6 +862,13 @@ func (s *Solid) ExportPath(format, path string) error {
 			return err
 		}
 		bodies := t.partBuild.Bodies
+		if target.frameID != "" {
+			frame, err := t.partDoc.ResolveFrame(t.partBuild, target.frameID)
+			if err != nil {
+				return err
+			}
+			bodies = cad.BodiesInFrame(bodies, frame)
+		}
 		switch ext {
 		case "", "stl":
 			merged := &cad.Mesh{}
@@ -1021,7 +1055,18 @@ func (s *Solid) BeginSketchOnPlane(support SketchSupportInput) (Snapshot, error)
 	var pl cad.Plane
 	var supportName string
 	var supRef *cad.SupportRef
+	if support.Kind == "standard" && t.partDoc.RefFrameByID(support.ID) != nil {
+		support.Kind = "refFrame"
+	}
 	switch support.Kind {
+	case "refFrame":
+		pl, err = t.partDoc.ResolveFrame(t.partBuild, support.ID)
+		if err != nil {
+			s.mu.Unlock()
+			return Snapshot{}, err
+		}
+		supportName = t.partDoc.RefFrameByID(support.ID).Name + " · XY"
+		supRef = &cad.SupportRef{Kind: "refFrame", ID: support.ID}
 	case "face":
 		if support.TopoID != "" {
 			if t.partBuild == nil {
@@ -3010,6 +3055,26 @@ func (s *Solid) RenameItem(kind, id, name string) (Snapshot, error) {
 		}
 		t.pushUndo("重命名特征")
 		f.Name = trimmed
+	case "refPoint", "refFrame":
+		if t.kind != DocKindPart {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("请选择零件的参考几何体")
+		}
+		if p := t.partDoc.RefPointByID(id); kind == "refPoint" && p != nil {
+			t.pushUndo("重命名参考点")
+			p.Name = trimmed
+		} else if f := t.partDoc.RefFrameByID(id); kind == "refFrame" && f != nil {
+			t.pushUndo("重命名坐标系")
+			f.Name = trimmed
+			for _, sk := range t.partDoc.Sketches {
+				if ref := sk.SupportRef; ref != nil && ref.Kind == "refFrame" && ref.ID == id {
+					sk.Support = trimmed + " · XY"
+				}
+			}
+		} else {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("参考几何体不存在")
+		}
 	case "refPlane":
 		rp := s.findRefPlane(id)
 		if rp == nil {
@@ -3053,6 +3118,16 @@ func (s *Solid) SetVisible(kind, id string, visible bool) Snapshot {
 			}
 		case "feature":
 			if f := t.partDoc.Feature(id); f != nil {
+				f.Hidden = !visible
+			}
+		case "refPoint":
+			if p := t.partDoc.RefPointByID(id); p != nil && p.Hidden == visible {
+				t.pushUndo("参考点显示状态")
+				p.Hidden = !visible
+			}
+		case "refFrame":
+			if f := t.partDoc.RefFrameByID(id); f != nil && f.Hidden == visible {
+				t.pushUndo("坐标系显示状态")
 				f.Hidden = !visible
 			}
 		case "refPlane":
@@ -3290,9 +3365,15 @@ func (s *Solid) rebuildWorkspace(force bool) Snapshot {
 // MassProperties computes exact polyhedral volume, area, COM, bounds, and inertia
 // for the active part (or assembly).
 func (s *Solid) MassProperties(densityKgM3 float64) MassResult {
+	return s.MassPropertiesInFrame(densityKgM3, "")
+}
+func (s *Solid) MassPropertiesInFrame(densityKgM3 float64, frameID string) MassResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t := s.ws.activeTab()
+	if frameID != "" && t.kind != DocKindPart {
+		return MassResult{Error: "局部坐标系仅适用于零件"}
+	}
 	if t.kind == DocKindAssembly && t.asmDoc != nil {
 		if t.asmBuild == nil {
 			t.asmBuild = t.asmDoc.Rebuild(s.ws)
@@ -3316,7 +3397,15 @@ func (s *Solid) MassProperties(densityKgM3 float64) MassResult {
 	if t.kind != DocKindPart || t.partBuild == nil {
 		return MassResult{Density: densityKgM3}
 	}
-	mp := cad.ComputeMassProperties(t.partBuild.Bodies, densityKgM3)
+	bodies := t.partBuild.Bodies
+	if frameID != "" {
+		frame, err := t.partDoc.ResolveFrame(t.partBuild, frameID)
+		if err != nil {
+			return MassResult{Error: err.Error()}
+		}
+		bodies = cad.BodiesInFrame(bodies, frame)
+	}
+	mp := cad.ComputeMassProperties(bodies, densityKgM3)
 	return MassResult{
 		Volume:       mp.Volume,
 		Area:         mp.Area,
@@ -3330,40 +3419,38 @@ func (s *Solid) MassProperties(densityKgM3 float64) MassResult {
 	}
 }
 
-// Measure evaluates exact distance, delta XYZ, angle, area, or radius for 1 or 2 items.
+// Measure resolves topological references against the active part.
 func (s *Solid) Measure(refs []MeasureRef) (MeasureResult, error) {
-	if len(refs) == 0 {
-		return MeasureResult{}, fmt.Errorf("请选择要测量的点、边线或面")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.measureInFrameLocked(refs, "")
+}
+
+func measureRefs(refs []MeasureRef, build *cad.BuildResult, m cad.Mat4) (MeasureResult, error) {
+	if len(refs) < 1 || len(refs) > 2 {
+		return MeasureResult{}, fmt.Errorf("请选择一个或两个要测量的点、边线或面")
 	}
-	toTarget := func(r MeasureRef) cad.MeasureTarget {
-		return cad.MeasureTarget{
-			Kind:   r.Kind,
-			Point:  r.Point,
-			Normal: r.Normal,
-			Edge:   r.Edge,
-			Face:   r.Face,
-			Area:   r.Area,
-			Radius: r.Radius,
+	var targets [2]cad.MeasureTarget
+	for i, r := range refs {
+		item := cad.MeasureTarget{Kind: r.Kind, Point: r.Point, Normal: r.Normal, Edge: r.Edge, Face: r.Face, Area: r.Area, Radius: r.Radius}
+		target, err := item.Resolve(build, m)
+		if err != nil {
+			return MeasureResult{}, err
 		}
+		targets[i] = target
 	}
-	a := toTarget(refs[0])
 	var b *cad.MeasureTarget
-	if len(refs) >= 2 {
-		bt := toTarget(refs[1])
-		b = &bt
+	if len(refs) == 2 {
+		b = &targets[1]
 	}
-	out, err := cad.MeasureItems(a, b)
+	out, err := cad.MeasureItems(targets[0], b)
 	if err != nil {
 		return MeasureResult{}, err
 	}
-	center := a.Point
-	if a.Kind == "edge" {
-		center = a.Edge.Mid()
-	} else if a.Kind == "face" {
-		center = a.Face.Point
-	}
+	center := targets[0].Center()
 	return MeasureResult{
 		Kind:     out.Kind,
+		Closest:  out.Closest,
 		Distance: out.Distance,
 		Dx:       out.Dx,
 		Dy:       out.Dy,
@@ -3528,6 +3615,16 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 			hidden = append(hidden, k)
 		}
 	}
+	for _, p := range t.partDoc.RefPoints {
+		if key := "refPoint:" + p.ID; p.Hidden && !t.hiddenIDs[key] {
+			hidden = append(hidden, key)
+		}
+	}
+	for _, f := range t.partDoc.RefFrames {
+		if key := "refFrame:" + f.ID; f.Hidden && !t.hiddenIDs[key] {
+			hidden = append(hidden, key)
+		}
+	}
 	consumed := map[string]bool{}
 	for _, f := range t.partDoc.Features {
 		if f.Suppressed {
@@ -3592,6 +3689,7 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		RollbackIndex: s.rollbackIndexLocked(t),
 		RollbackAfter: t.partDoc.RollbackAfter,
 		HiddenIDs:     hidden,
+		Datums:        datumViews(t.partDoc, t.partBuild),
 		RefPlanes:     refPlanes,
 		RefAxes:       refAxes,
 		Sketches:      make([]SketchView, 0, len(t.partDoc.Sketches)),

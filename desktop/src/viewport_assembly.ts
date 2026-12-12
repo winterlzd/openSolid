@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { boundaryVertices } from "./selection_topology";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
@@ -397,7 +398,7 @@ function buildLocalBodyTopology(b: BodyView) {
       }
     }
     if (kSharp.length >= 6) {
-      return { faceGroups, triToFace, sharpPositions: kSharp, edgeSegments: kSegs, vertices: uniqueVerts, smoothNormals };
+      return { faceGroups, triToFace, sharpPositions: kSharp, edgeSegments: kSegs, vertices: boundaryVertices(b.edgeGroups), smoothNormals };
     }
   }
 

@@ -11,7 +11,8 @@ constexpr int blindHoles = 6;
 constexpr int filletEdges = 7;
 constexpr int chamferEdges = 8;
 constexpr int hollowSolid = 9;
-constexpr int lastKind = hollowSolid;
+constexpr int outputFrame = 10;
+constexpr int lastKind = outputFrame;
 // A reflected placement can leave the plane axis opposite to dU x dV.
 // Factor in both the surface coordinate system and the face orientation.
 inline gp_Dir planeNormal(const gp_Pln &plane, const TopoDS_Face &face) {

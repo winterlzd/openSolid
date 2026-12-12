@@ -134,6 +134,9 @@ func trialSketchSupport(t *docTab, id string, in SketchSupportInput) (*cad.Docum
 	if sk == nil {
 		return fail(fmt.Errorf("未找到草图 %s", id))
 	}
+	if in.Kind == "refPlane" && trial.RefFrameByID(in.ID) != nil {
+		in.Kind = "refFrame"
+	}
 	switch in.Kind {
 	case "face":
 		if in.TopoID == "" {
@@ -141,6 +144,11 @@ func trialSketchSupport(t *docTab, id string, in SketchSupportInput) (*cad.Docum
 		}
 		sk.Support = "实体平面"
 		sk.SupportRef = &cad.SupportRef{Kind: "face", ID: in.TopoID, Face: &cad.FaceRef{TopoID: cad.TopoID(in.TopoID), Point: sk.Plane.Origin, Normal: sk.Plane.Normal()}}
+	case "refFrame":
+		if _, err := t.partDoc.ResolveFrame(t.partBuild, in.ID); err != nil {
+			return fail(err)
+		}
+		sk.SupportRef = &cad.SupportRef{Kind: "refFrame", ID: in.ID}
 	case "refPlane":
 		rp := trial.RefPlaneByID(in.ID)
 		if rp == nil {
