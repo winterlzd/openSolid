@@ -334,6 +334,11 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	checkRigid(0)
 	c.mustTool("workspace", map[string]any{"action": "undo"})
 	checkRigid(4)
+	reopenedGuide := c.mustTool("workspace", map[string]any{"action": "open", "docKind": "assembly", "path": filepath.Join(work, "装配验证.step")})
+	if num(reopenedGuide, "rootCount") != 4 || num(reopenedGuide, "bodyCount") != 6 || reopenedGuide["fixed"] != true {
+		t.Fatal("STEP assembly import", reopenedGuide)
+	}
+	awaitDisplay("assembly", "webgl2", map[string]int{"components": 4, "assemblyLeaves": 4, "mates": 0})
 	gearID := open("testdata/r5/gear-pair.osa")
 	checkGears := func() { t.Helper(); awaitDisplay("assembly", "webgl2", map[string]int{"components": 2, "mates": 5}) }
 	checkGears()

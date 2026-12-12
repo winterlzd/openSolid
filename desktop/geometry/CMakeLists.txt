@@ -6,6 +6,7 @@ set(bridge "${CMAKE_CURRENT_LIST_DIR}/../../Geometry")
 add_executable(opensolid-occt
     worker.cpp
     assembly.cpp
+    assembly_read.cpp
     operations.cpp
     detail.cpp
     shell.cpp

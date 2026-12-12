@@ -414,11 +414,17 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 - `inspect` 的 `what=sketches` 提供 `supportRef` 和失效时的 `supportError`。用 `sketch` 的 `action=reattach`、`sketchId` 和 `faceTopoId` 或 `plane` 重选。可作为 `build_part` 的 `sketch` 操作，整批成功后关联文档只刷新一次。
 - `assembly` 的 `action=inspect` 对失效配合返回 `status=dangling`、`brokenRefs`、错误和原参考。用 `action=repair_mate`、`mateId` 尝试唯一几何匹配。手动替换使用 `action=update_mate`，传入 `mateId`、完整 `refA`、`refB` 和相应的 `refC`、`refD`、`mateKind`、`value`、`alignment`、`flip`、`lockRotation`。失败不提交。
-- `workspace` 的 `action=open` 支持 STEP/STP 和 IGES/IGS，生成未保存的零件。用 `inspect` 的 `what=exact` 查询当前历史的精确量。精确功能需要 [OCCT 组件](README.md#精确交换与图纸交付)。`export` 的 `format=step-exact` 或 `iges` 在成功后返回 `exact.model` 和 `exact.readback`，均为精简几何量，不返回 B-Rep 或网格。旧 `format=step` 仍走网格 STEP。工程图用 `pdf` 导出当前页，`pdf-all` 逐页重建整册。
+- `workspace` 的 `action=open` 支持 STEP/STP 和 IGES/IGS，默认生成未保存的零件。用 `inspect` 的 `what=exact` 查询当前历史的精确量。精确功能需要 [OCCT 组件](README.md#精确交换与图纸交付)。`export` 的 `format=step-exact` 或 `iges` 在成功后返回 `exact.model` 和 `exact.readback`，均为精简几何量，不返回 B-Rep 或网格。旧 `format=step` 仍走网格 STEP。工程图用 `pdf` 导出当前页，`pdf-all` 逐页重建整册。
 
 在装配中，`inspect` 的 `{"what":"exact"}` 与 `export` 的 `{"format":"step-exact","path":"rigid-guide.step"}` 使用未爆炸的装配坐标。结果含 `parts`、`instances`、可选的 `subassemblies`、`basis:"assembled"` 与 `scope:"unsuppressed"`。包括隐藏件，跳过压缩件，重叠体积按实例分别统计。精确 STEP 保留产品名、层级与刚性放置。装配不接受 `iges` 或 `frameId`。不支持的特征、自由曲面、失效配合及回读不符均会中止导出。
 
 用[双工位样件](testdata/r5/rigid-guide.osa) 验证时，预期返回 3 个零件定义、6 个零件实例、2 个子装配实例。导出结果的 `exact.readback.solids` 为 6，`exact.readback.volume` 约为 166470.792107 mm³。
+
+通过 `workspace` 打开刚才导出的 STEP 时，可指定 `docKind:"assembly"` 读入产品结构。双工位示例返回 `rootCount:4`、`bodyCount:6`、`fixed:true`。从 `assembly.inspect` 重新查询新分配的实例路径和拓扑标识，不能复用源装配中的 ID。导入的组件全部固定，按需用 `assembly.fix` 切换。不恢复配合、阵列规则、爆炸步骤和原始参数。只支持自包含的封闭实体 STEP，容量限制见 [精确交换与图纸交付](README.md#精确交换与图纸交付)。保存新文档请用 `.osa` 后缀，源 STEP 不作为保存路径。
+
+```json
+{"action":"open","docKind":"assembly","path":"rigid-guide.step"}
+```
 
 以下请求按顺序调用 `build_part`、`inspect`、`export`，将示例路径换成可写位置。
 

@@ -213,19 +213,27 @@ TopoDS_Shape assemble(std::istream &in, PartReader readPart, const char *output)
         group.item = tool->NewShape();
         label(group.item, group.name);
     }
+    // Insert each group when its first leaf occurs. Listing all direct
+    // parts first would reorder interleaved siblings on round trip.
+    std::vector<bool> attached(groups.size());
+    attached[0] = true;
+    auto attach = [&](auto &self, uint32_t index) -> void {
+        if (attached[index]) return;
+        const auto &group = groups[index];
+        self(self, group.parent);
+        label(tool->AddComponent(groups[group.parent].item, group.item, TopLoc_Location(group.local)), group.name);
+        attached[index] = true;
+    };
     // Distinct occurrences reference a shared product. Use a fresh location
     // for every occurrence, including instances placed at the origin.
     for (const auto &inst : instances) {
+        attach(attach, inst.parent);
         auto &parent = groups[inst.parent];
         const auto local = parent.world.Inverted().Multiplied(inst.world);
         label(tool->AddComponent(parent.item, parts[inst.part], TopLoc_Location(local)), inst.name);
         ++parent.count;
     }
-    for (size_t i = 1; i < groups.size(); ++i) {
-        const auto &group = groups[i];
-        check(group.count, "Empty sub-assembly");
-        label(tool->AddComponent(groups[group.parent].item, group.item, TopLoc_Location(group.local)), group.name);
-    }
+    for (const auto &group : groups) check(group.count, "Empty sub-assembly");
     tool->UpdateAssemblies();
     const auto result = tool->GetShape(groups.front().item);
     check(!result.IsNull() && solidCount(result) == solids, "XDE lost assembly instances");

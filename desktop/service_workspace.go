@@ -174,20 +174,25 @@ func (wm *WorkspaceManager) createAssemblyTab(doc *cad.AssemblyDoc, path string)
 		doc.Title = fmt.Sprintf("装配体%d", wm.asmSeq)
 	}
 	raw, _ := doc.Marshal()
+	return wm.assemblyTab(doc, path, string(raw), doc.Rebuild(wm))
+}
+
+// Imported STEP trees are checked off the workspace lock. They have no
+// native file or saved baseline, and need not be serialized on arrival.
+func (wm *WorkspaceManager) assemblyTab(doc *cad.AssemblyDoc, path, saved string, build *cad.AssemblyBuildResult) *docTab {
 	id := wm.nextTabID()
-	t := &docTab{
+	return &docTab{
 		id:        id,
 		kind:      DocKindAssembly,
 		path:      path,
-		savedJSON: string(raw),
+		savedJSON: saved,
 		rev:       1,
 		bodyRev:   wm.initBodyRev(),
 		sketchRev: 1,
 		hiddenIDs: map[string]bool{},
 		asmDoc:    doc,
+		asmBuild:  build,
 	}
-	t.asmBuild = doc.Rebuild(wm)
-	return t
 }
 
 func (wm *WorkspaceManager) createDrawingTab(doc *cad.DrawingDoc, path string) *docTab {

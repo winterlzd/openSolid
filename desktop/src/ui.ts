@@ -918,6 +918,7 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
     items: [
       { id: "newDialog", label: "新建文件…", icon: "new", shortcut: "Ctrl+N" },
       { id: "open", label: "打开…", icon: "open", shortcut: "Ctrl+O" },
+      { id: "openStepAssembly", label: "按装配体打开 STEP…", icon: "assemblyDoc" },
       { id: "recover", label: "恢复文档…", icon: "open" },
       { separator: true },
       { id: "doc:makeAssembly", label: "从零件制作装配体", icon: "assemblyDoc" },
@@ -1109,6 +1110,9 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
       btn.classList.add("open");
       const r = btn.getBoundingClientRect();
       const items = m.items.map((it) => {
+        if (it.id === "openStepAssembly" && !latestTopBar.snapshot.exactAvailable) {
+          return { ...it, disabled: true, reason: "此安装未包含 OCCT 精确几何组件" };
+        }
         if (it.id === "export:step-exact" || it.id === "export:iges") {
           const reason = exactUnavailable(latestTopBar.snapshot, it.id === "export:iges");
           return { ...it, disabled: !!reason, reason };

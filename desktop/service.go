@@ -658,6 +658,9 @@ func (s *Solid) SaveAs() (string, error) {
 
 // SavePath writes the active document (.osd, .osa, or .osdrw) to path.
 func (s *Solid) SavePath(path string) error {
+	if exchangeFormat(path) != "" {
+		return fmt.Errorf("请使用 openSolid 文档扩展名保存。写入 STEP 或 IGES 请使用导出")
+	}
 	s.mu.Lock()
 	t := s.ws.activeTab()
 	if other := s.ws.findTabByPath(path); other != nil && other != t {
@@ -3632,7 +3635,9 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	case DocKindAssembly:
 		return s.assemblySnapshotLocked(t, omitBodies)
 	case DocKindDrawing:
-		return s.drawingSnapshotLocked(t)
+		p := s.drawingSnapshotLocked(t)
+		p.ExactAvailable = exchange.Available()
+		return p
 	}
 	if t.partBuild == nil {
 		s.rebuildTabLocked(t)

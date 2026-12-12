@@ -3809,6 +3809,16 @@ async function runCommand(id: string) {
         await showRecoveryDialog();
         break;
 
+      case "openStepAssembly": {
+        const source = snap?.docId;
+        const next = await Solid.openStepAssembly();
+        if (next.docId === source) break;
+        apply(next);
+        vp.fit();
+        showToast(next.message, false);
+        break;
+      }
+
       case "open":
         if (!(await Solid.confirmDiscard())) return;
         draft = null;

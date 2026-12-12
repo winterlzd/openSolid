@@ -34,11 +34,13 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // The same private entry point as GeometryDataExchange.cpp. Compile these
 // sources into the process, without modifying the Swift app's dynamic ABI.
 namespace opensolid_internal {
+void tessellateImportedShape(const TopoDS_Shape &, double, const uint8_t *, OSGeometryMesh *, OSFaceDescriptor **, size_t *);
 bool evaluateHistoryToShape(const OSHistoryStep *, size_t, const uint8_t *const *,
                             const size_t *, const uint8_t *, size_t, TopoDS_Shape &, char *, size_t);
 }
@@ -313,7 +315,7 @@ Metrics describe(const TopoDS_Shape &shape, std::ostream &out, bool header=true)
 
 // Imported display meshes are derived from the B-Rep. Preserve exact analytic
 // information for planar and cylindrical selections, in face traversal order.
-void display(const OSImportedBRepResult &data, const TopoDS_Shape &shape, std::ostream &out) {
+void display(const OSImportedBRepResult &data, const TopoDS_Shape &shape, std::ostream &out, std::string_view archive = {}) {
     const auto &m = data.mesh;
     require(m.index_count && m.index_count % 3 == 0 && m.index_count / 3 <= maxTriangles &&
             m.positions && m.indices && m.triangle_face_ids, "Invalid or oversized display mesh");
@@ -355,15 +357,26 @@ void display(const OSImportedBRepResult &data, const TopoDS_Shape &shape, std::o
             out.write(reinterpret_cast<const char *>(m.positions + 3 * index), 3 * sizeof(double));
         }
     }
-    write(out, static_cast<uint32_t>(data.brep_size));
-    out.write(reinterpret_cast<const char *>(data.brep_data), data.brep_size);
+    if (archive.empty()) archive = {reinterpret_cast<const char *>(data.brep_data), data.brep_size};
+    write(out, static_cast<uint32_t>(archive.size()));
+    out.write(archive.data(), static_cast<std::streamsize>(archive.size()));
 }
 
 void execute(const std::string &mode) {
     const bool iges = mode == "export-iges" || mode == "import-iges";
     std::ofstream out("result.bin", std::ios::binary);
     out.exceptions(std::ios::failbit | std::ios::badbit);
-    if (mode == "import-step" || mode == "import-iges") {
+    if (mode == "import-assembly") {
+        opensolid_desktop::importAssembly(out, [](const TopoDS_Shape &part, std::ostream &stream) {
+            const auto metrics = describe(part, stream);
+            require(metrics.solids && !metrics.surfaceFaces, "Expected closed STEP assembly part");
+            const auto brep = History::serialize(part);
+            Import cache;
+            opensolid_internal::tessellateImportedShape(part, deflection, nullptr, &cache.data.mesh,
+                &cache.data.face_descriptors, &cache.data.face_descriptor_count);
+            display(cache.data, part, stream, brep);
+        });
+    } else if (mode == "import-step" || mode == "import-iges") {
         Import imported;
         const auto shape = imported.load(iges, iges ? "input.iges" : "input.step");
         describe(shape, out);

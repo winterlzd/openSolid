@@ -108,7 +108,11 @@ func run(mode string, prepare func(dir string) error, consume func(dir string, d
 	if err != nil {
 		return err
 	}
-	if len(data) < 48 || (string(data[:4]) != "OSM1" && string(data[:4]) != "OSM2") {
+	if len(data) < 48 {
+		return fmt.Errorf("精确建模组件返回的数据过短")
+	}
+	header := string(data[:4])
+	if mode == "import-assembly" && header != "OSI1" || mode != "import-assembly" && header != "OSM1" && header != "OSM2" {
 		return fmt.Errorf("精确建模组件协议不匹配")
 	}
 	return consume(dir, data)
@@ -118,20 +122,41 @@ func Import(path, format string) (*cad.ImportedBody, error) {
 	if format != "step" && format != "iges" {
 		return nil, fmt.Errorf("不支持的交换格式 %q", format)
 	}
+	var body *cad.ImportedBody
+	err := importFile(path, format, "import-"+format, func(_ string, data []byte) error {
+		var e error
+		body, e = cad.NewImportedBody(filepath.Base(path), format, data)
+		return e
+	})
+	return body, err
+}
+
+// ImportAssembly preserves the STEP products and occurrences, with an
+// embedded B-Rep per definition. Normal STEP import remains a single part.
+func ImportAssembly(path string) (*cad.AssemblyDoc, error) {
+	var assembly *cad.AssemblyDoc
+	err := importFile(path, "step", "import-assembly", func(_ string, data []byte) error {
+		var e error
+		assembly, e = decodeAssembly(data)
+		return e
+	})
+	return assembly, err
+}
+
+func importFile(path, format, mode string, consume func(string, []byte) error) error {
 	src, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer src.Close()
 	st, err := src.Stat()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > 128<<20 {
-		return nil, fmt.Errorf("请选择 128 MiB 以内的非空 STEP 或 IGES 文件")
+		return fmt.Errorf("请选择 128 MiB 以内的非空 STEP 或 IGES 文件")
 	}
-	var body *cad.ImportedBody
-	err = run("import-"+format, func(dir string) error {
+	return run(mode, func(dir string) error {
 		f, err := os.Create(filepath.Join(dir, "input."+format))
 		if err != nil {
 			return err
@@ -145,12 +170,7 @@ func Import(path, format string) (*cad.ImportedBody, error) {
 			return fmt.Errorf("导入时源文件发生变化")
 		}
 		return closeErr
-	}, func(_ string, data []byte) error {
-		var e error
-		body, e = cad.NewImportedBody(filepath.Base(path), format, data)
-		return e
-	})
-	return body, err
+	}, consume)
 }
 
 // Evaluate reconstructs exact history. Export operations also read the written

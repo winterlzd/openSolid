@@ -2607,3 +2607,94 @@ func TestMCPAssemblyExactExport(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestMCPStepAssemblyImport(t *testing.T) {
+	requireOCCT(t)
+	type obj = map[string]any
+	s := newSolid()
+	if _, err := s.OpenPath("testdata/r5/rigid-guide.osa"); err != nil {
+		t.Fatal(err)
+	}
+	c := referenceClient(t, s)
+	dst := filepath.Join(t.TempDir(), "装配.STP")
+	c.mustTool("export", obj{"format": "step-exact", "path": dst})
+	original, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := s.State()
+	badPath := filepath.Join(t.TempDir(), "broken.step")
+	if err := os.WriteFile(badPath, []byte("not STEP"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range []obj{
+		{"action": "open", "path": dst, "docKind": "drawing"},
+		{"action": "open", "path": "n.iges", "docKind": "assembly"},
+		{"action": "open", "path": badPath, "docKind": "assembly"},
+	} {
+		if _, failed, _ := c.callTool("workspace", arg); !failed {
+			t.Fatal("unexpected import", arg)
+		}
+		if got := s.State(); got.DocID != base.DocID || got.Revision != base.Revision || len(got.Tabs) != len(base.Tabs) {
+			t.Fatal("failed import changed workspace")
+		}
+	}
+	info := c.mustTool("workspace", obj{"action": "open", "path": dst, "docKind": "assembly"})
+	if num(info, "rootCount") != 4 || num(info, "bodyCount") != 6 || info["fixed"] != true || info["docType"] != "assembly" {
+		t.Fatal(info)
+	}
+	opened := s.State()
+	if opened.DocID == base.DocID || opened.Path != "" || !opened.Dirty || opened.Assembly.TotalDOF != 0 || len(opened.Assembly.Mates) != 0 {
+		t.Fatal("expected a new fixed assembly snapshot")
+	}
+	if _, failed, _ := c.callTool("workspace", obj{"action": "save", "path": dst}); !failed {
+		t.Fatal("native save overwrote STEP")
+	}
+	if after, err := os.ReadFile(dst); err != nil || !bytes.Equal(after, original) {
+		t.Fatal("source modified", err)
+	}
+	var refs []obj
+	for _, leaf := range opened.Assembly.Leaves {
+		if leaf.PartName != "销轴" {
+			continue
+		}
+		for _, f := range leaf.Bodies[0].FaceGroups {
+			if f.SurfaceKind == string(cad.SurfaceCylinder) {
+				refs = append(refs, obj{"componentId": leaf.ID, "faceTopoId": f.TopoID, "mode": "axis"})
+				break
+			}
+		}
+	}
+	if len(refs) != 2 {
+		t.Fatalf("missing STEP shaft axes: %+v", refs)
+	}
+	dist := c.mustTool("inspect", obj{"what": "measure", "refs": refs})
+	if math.Abs(num(dist, "distance")-105) > 1e-6 {
+		t.Fatal("imported axes", dist)
+	}
+	id := opened.Assembly.Components[0].ID
+	c.mustTool("assembly", obj{"action": "fix", "componentId": id})
+	if s.State().Assembly.TotalDOF != 6 {
+		t.Fatal("cannot float imported part")
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	path := filepath.Join(t.TempDir(), "自包含.osa")
+	c.mustTool("workspace", obj{"action": "save", "path": path})
+	if err := os.Remove(dst); err != nil {
+		t.Fatal(err)
+	}
+	s2 := newSolid()
+	again, err := s2.OpenPath(path)
+	if err != nil || again.Assembly == nil || again.Assembly.TotalDOF != 0 || len(again.Assembly.Leaves) != 4 {
+		t.Fatal("offline assembly lost", err)
+	}
+	offline := referenceClient(t, s2)
+	rechecked := offline.mustTool("inspect", obj{"what": "measure", "refs": refs})
+	if math.Abs(num(rechecked, "distance")-105) > 1e-6 {
+		t.Fatal("offline axes changed", rechecked)
+	}
+	rep, err := s2.InspectExact()
+	if err != nil || rep.Parts != 3 || rep.Instances != 6 || math.Abs(rep.Model.Volume-(115200+16320*math.Pi)) > 1e-5 {
+		t.Fatal(err, rep)
+	}
+}

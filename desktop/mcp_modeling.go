@@ -2643,3 +2643,24 @@ func compactExact(r exchange.Report) any {
 		Scope string `json:"scope"`
 	}{r, "assembled", "unsuppressed"}
 }
+
+// The import result belongs to the tab just created even if another client
+// changes tabs while the STEP reader is running.
+func compactStepAssembly(s Snapshot) any {
+	a := s.Assembly
+	instances := len(a.Leaves)
+	for _, c := range a.Components {
+		if !c.Rigid {
+			instances++
+		}
+	}
+	return struct {
+		mcpMutationSummary
+		RootCount int  `json:"rootCount"`
+		Fixed     bool `json:"fixed"`
+	}{
+		mcpMutationSummary{DocID: s.DocID, DocType: s.DocType, Title: s.Title, Units: s.Units,
+			Revision: s.Revision, BodyCount: instances, Volume: round4(s.Volume), Message: s.Message},
+		len(a.Components), true,
+	}
+}

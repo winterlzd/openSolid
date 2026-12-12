@@ -74,6 +74,19 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 		if strings.TrimSpace(args.Path) == "" {
 			return nil, mcp.InvalidParamsError("path is required for action=open")
 		}
+		if format := exchangeFormat(args.Path); format != "" {
+			switch strings.ToLower(strings.TrimSpace(args.DocKind)) {
+			case "assembly":
+				opened, err := a.svc.OpenStepAssemblyPath(args.Path)
+				if err != nil {
+					return mcp.ErrorResult(err.Error()), nil
+				}
+				return mcp.JSONResult(compactStepAssembly(opened)), nil
+			case "", "part":
+			default:
+				return mcp.ErrorResult("Neutral formats support docKind part or assembly (STEP only)"), nil
+			}
+		}
 		if _, err := a.svc.OpenPath(args.Path); err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}

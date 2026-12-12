@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/egoist/mygo"
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 )
@@ -172,4 +173,47 @@ func (s *Solid) publishExact(j exactJob, tmp, dst string, report exchange.Report
 	j.tab.last = fmt.Sprintf("已导出并回读 %s · %s", filepath.Base(dst), summary)
 	s.unlockAndNotify(true)
 	return nil
+}
+
+// OpenStepAssembly selects a self-contained STEP file for product-tree import.
+func (s *Solid) OpenStepAssembly() (Snapshot, error) {
+	if !s.gui {
+		return Snapshot{}, fmt.Errorf("无头模式请使用 OpenStepAssemblyPath")
+	}
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:  mygo.FocusedWindow(),
+		Title:   "按装配体打开 STEP",
+		Filters: []mygo.FileFilter{{Name: "STEP 装配体", Extensions: []string{"step", "stp"}}},
+	})
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if len(paths) == 0 {
+		return s.State(), nil
+	}
+	return s.OpenStepAssemblyPath(paths[0])
+}
+
+// OpenStepAssemblyPath imports the product tree as a new unsaved assembly.
+// External references, placements and part data are checked before the tab
+// is visible. No link to the neutral source is retained.
+func (s *Solid) OpenStepAssemblyPath(path string) (Snapshot, error) {
+	if exchangeFormat(path) != "step" {
+		return Snapshot{}, fmt.Errorf("按装配体打开仅支持 STEP 或 STP 文件")
+	}
+	doc, err := exchange.ImportAssembly(path)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	build := doc.Rebuild(nil)
+	if err := doc.CheckModel(build); err != nil {
+		return Snapshot{}, fmt.Errorf("导入的装配体无效：%w", err)
+	}
+	s.mu.Lock()
+	s.ws.asmSeq++
+	t := s.ws.assemblyTab(doc, "", "", build)
+	t.dirty = true
+	t.last = fmt.Sprintf("已导入 %s · %d 个零件实例固定在原位 · 未导入配合和材料", filepath.Base(path), len(build.Components))
+	s.attachOpenedTabLocked(t)
+	return s.unlockAndNotify(false), nil
 }

@@ -2223,6 +2223,14 @@ export const Solid = {
   openComponentPart: bind<[string], Snapshot>("Solid.OpenComponentPart", (compID: string) => [compID]),
   /** OpenPath loads a saved part (.osd), assembly (.osa), or drawing (.osdrw) auto-detecting its format. */
   openPath: bind<[string], Snapshot>("Solid.OpenPath", (path: string) => [path]),
+  /** OpenStepAssembly selects a self-contained STEP file for product-tree import. */
+  openStepAssembly: bind<[], Snapshot>("Solid.OpenStepAssembly", () => []),
+  /**
+   * OpenStepAssemblyPath imports the product tree as a new unsaved assembly.
+   * External references, placements and part data are checked before the tab
+   * is visible. No link to the neutral source is retained.
+   */
+  openStepAssemblyPath: bind<[string], Snapshot>("Solid.OpenStepAssemblyPath", (path: string) => [path]),
   /** PowerTrim trims crossed sketch entities along the pointer trail. */
   powerTrim: bind<[Vec2[]], Snapshot>("Solid.PowerTrim", (trail: Vec2[]) => [trail]),
   previewDatum: bind<[DatumInput, string, number], DatumView>("Solid.PreviewDatum", (in_: DatumInput, docID: string, revision: number) => [in_, docID, revision]),
