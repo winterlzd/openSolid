@@ -95,7 +95,8 @@ struct History {
             v.resize(n);
             in.read(reinterpret_cast<char *>(v.data()), n * sizeof(double));
             for (double d : v) require(std::isfinite(d) && std::abs(d) < 1.e10, "Invalid feature parameter");
-            if (s.kind >= 0 && s.kind <= 3) {
+            if ((s.kind >= 0 && s.kind <= 3) || s.kind == opensolid_desktop::independentExtrude ||
+                    s.kind == opensolid_desktop::independentRevolve) {
                 require(n >= 33 && v[0] == s.kind % 2, "Invalid profile type");
                 s.params = v.data();
                 s.param_count = n;
@@ -128,16 +129,15 @@ struct History {
     TopoDS_Shape evaluate() const {
         TopoDS_Shape solid, importedSheets;
         std::vector<TopoDS_Shape> surfaces;
-        auto shared = [&](size_t begin, size_t end, const uint8_t *input, size_t length) {
+        auto shared = [&](const OSHistoryStep *first, size_t count, const uint8_t *input, size_t length) {
             char error[1024]{};
-            const auto *first = begin==end ? nullptr : steps.data()+begin;
             TopoDS_Shape next;
-            require(opensolid_internal::evaluateHistoryToShape(first, end-begin, &input, &length,
+            require(opensolid_internal::evaluateHistoryToShape(first, count, &input, &length,
                         baseID, length ? 1 : 0, next, error, sizeof error), error);
             return next;
         };
         if (size) {
-            solid=shared(0,0,base,size);
+            solid=shared(nullptr,0,base,size);
             if (steps.empty()) return solid;
             importedSheets=opensolid_desktop::splitFreeSheets(solid);
         }
@@ -150,11 +150,18 @@ struct History {
             if (i>begin) {
                 std::string bytes;
                 if (!solid.IsNull()) bytes=serialize(solid);
-                solid=shared(begin,i,reinterpret_cast<const uint8_t *>(bytes.data()),bytes.size());
+                solid=shared(steps.data()+begin,i-begin,reinterpret_cast<const uint8_t *>(bytes.data()),bytes.size());
                 continue;
             }
             const int kind=steps[i].kind;
-            if (kind==opensolid_desktop::surfaceBody) {
+            if (kind==opensolid_desktop::independentExtrude || kind==opensolid_desktop::independentRevolve) {
+                // Build this boss without the previous shape. A compound preserves
+                // contact faces, unlike a fuse of adjacent solid bodies.
+                auto one=steps[i];
+                one.kind=kind-opensolid_desktop::independentExtrude;
+                const auto body=shared(&one,1,nullptr,0);
+                solid=solid.IsNull() ? body : opensolid_desktop::group({solid,body});
+            } else if (kind==opensolid_desktop::surfaceBody) {
                 surfaces.push_back(opensolid_desktop::openSurface(importedSheets,values[i]));
                 if (values[i].front()==0) importedSheets.Nullify();
             } else {

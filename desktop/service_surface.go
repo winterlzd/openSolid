@@ -40,6 +40,12 @@ func surfaceInput(t *docTab, f *cad.Feature, in FeatureInput) error {
 	if t.editID != "" {
 		return fmt.Errorf("请先完成当前草图，再创建曲面")
 	}
+	if f.Kind == cad.FeatThicken {
+		if f.Op != "boss" || in.Sheet != nil {
+			return fmt.Errorf("加厚需要以曲面为源创建实体")
+		}
+		return nil
+	}
 	if in.Op != "" && in.Op != "surface" {
 		return fmt.Errorf("曲面是开放片体，不能作为凸台或切除")
 	}

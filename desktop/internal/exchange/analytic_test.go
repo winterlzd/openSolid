@@ -752,3 +752,60 @@ func TestAnalyticTrimmedExtrusion(t *testing.T) {
 		volume: math.Pi * a * b * h / 2, area: math.Pi*a*b + (2*a+ellipsePerimeter(a, b)/2)*h, planes: 3, faces: 4,
 	})
 }
+
+// Volume and area alone cannot detect a reflected angular sector. Exercise
+// both in-plane axes, an offset construction axis, and asymmetric spans.
+func TestPartialRevolvePlacement(t *testing.T) {
+	requireOCCT(t)
+	for _, tc := range []struct {
+		name, axis            string
+		reverse, midplane     bool
+		angle, second, lo, hi float64
+	}{
+		{"horizontal", "x", false, false, 90, 0, 0, 10},
+		{"vertical", "y", false, false, 90, 0, -10, 0},
+		{"reversed", "y", true, false, 90, 0, 0, 10},
+		{"asymmetric", "x", false, false, 90, 30, -5, 10},
+		{"reversedSplit", "y", true, false, 90, 30, -5, 10},
+		{"centered", "x", false, true, 60, 0, -5, 5},
+		{"construction", "entity", false, false, 90, 0, 0, 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := cad.NewDocument()
+			var sk *cad.Sketch
+			axisID := ""
+			switch tc.axis {
+			case "x":
+				sk = addRectSketch(d, "profile", planeZ(12), 3, 6, 11, 10)
+			case "y":
+				sk = addRectSketch(d, "profile", planeZ(12), 6, 3, 10, 11)
+			default:
+				sk = addRectSketch(d, "profile", planeZ(12), 3, 6, 11, 10)
+				u := cad.V2(.8, .6)
+				at := func(p cad.Vec2) cad.Vec2 { return cad.V2(-7, 5).Add(u.Scale(p.X)).Add(u.Perp().Scale(p.Y)) }
+				sk.Constraints = nil
+				for _, ent := range sk.Entities {
+					for j, p := range ent.Pts {
+						ent.Pts[j] = at(p)
+					}
+				}
+				axisID = d.NewID("e")
+				sk.Entities = append(sk.Entities, &cad.Entity{ID: axisID, Kind: cad.EntityLine, Construction: true, Pts: []cad.Vec2{at(cad.V2(0, 0)), at(cad.V2(20, 0))}})
+			}
+			d.Features = []*cad.Feature{{ID: d.NewID("f"), Kind: cad.FeatRevolve, Op: "boss", Axis: tc.axis, AxisEntityID: axisID, SketchID: sk.ID, Angle: tc.angle, Angle2: tc.second, Both: tc.second != 0, Midplane: tc.midplane, Reverse: tc.reverse}}
+			radians := (tc.angle + tc.second) * math.Pi / 180
+			want := multibodyExpect{solids: 1, volume: 256 * radians, area: 192*radians + 64, tol: .005}
+			b := verifyGoBuild(t, d, want)
+			lo, hi := bodiesBounds(b.Bodies)
+			if math.Abs(lo.Z-12-tc.lo) > .01 || math.Abs(hi.Z-12-tc.hi) > .01 {
+				t.Fatalf("wrong displayed range %g to %g", lo.Z, hi.Z)
+			}
+			for _, format := range []string{"step", "iges"} {
+				re := cad.NewDocument()
+				re.Imported = roundTripAndReimport(t, d, b, format, want)
+				a, c := bodiesBounds(re.Rebuild().Bodies)
+				assertBoundsNear(t, format, a, c, lo, hi, .035)
+			}
+		})
+	}
+}

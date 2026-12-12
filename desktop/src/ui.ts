@@ -1,4 +1,4 @@
-import { renderSurfaceFields, surfaceUnavailable } from "./ui_surface";
+import { isSurfaceTool, renderSurfaceFields, surfaceUnavailable } from "./ui_surface";
 import { renderSheetFields } from "./ui_sheet";
 import type {
   SheetSpec, Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
@@ -176,6 +176,7 @@ const ICON_SVG: Record<string, string> = {
   draft: `<polygon points="6,19 8,5 16,5 18,19" fill="#c5d3e0" stroke="#4f6174" stroke-width="1.3"/><path d="M16 5l3 14" stroke="#f0a830" stroke-width="2"/>`,
   surfaceExtrude: `<path d="M3 18C8 21 11 17 15 14L20 4C15 7 11 11 8 8Z" fill="#9ed8df" stroke="#285969" stroke-width="1.2"/><path d="M3 18C8 21 11 17 15 14" stroke="#aa6717" stroke-width="1.9" fill="none"/><path d="M13 15l4-8m-4 2 4-2 .5 4" stroke="#26525e" stroke-width="1.2" fill="none"/>`,
   surfaceLoft: `<path d="M3 17Q12 25 21 17L17 5Q12 9 7 5Z" fill="#a4dbe1" stroke="#2e5866" stroke-width="1.3"/><path d="M3 17Q12 12 21 17M7 5Q12 1 17 5" fill="none" stroke="#305461" stroke-dasharray="2,1"/><path d="M3 17Q12 25 21 17M7 5Q12 9 17 5" stroke="#a26112" fill="none" stroke-width="1.6"/>`,
+  thicken: `<path d="M3 11L13 6L21 10V14L11 19L3 15Z" fill="#76afb6" stroke="#284658"/><path d="M3 11L11 15L21 10M11 15V19" fill="none" stroke="#30576a"/><path d="M6 2V9M4 5L6 2L8 5M18 14V21M16 18L18 21L20 18" fill="none" stroke="#bd741c" stroke-width="1.65"/>`,
   surfaceTrim: `<path d="M2 9L15 4L22 14L9 19Z" fill="#a4dbe1" stroke="#315560"/><path d="M3 9L12 6L9 18Z" fill="#efe4cd"/><path d="M14 2L7 22" stroke="#ae6217" stroke-width="2"/><path d="M3 6l5 6m-5 0 5-6" stroke="#a64027" stroke-width="1.4"/>`,
   sheetBase: `<path d="M2 7l7-4 6 3-7 4zM8 10l7-4v7l-7 4zM8 17l7-4 7 3-7 4z" fill="#c0d4e7" stroke="#425c75" stroke-linejoin="round"/><path d="M2 7l6 3v7l7 3" fill="none" stroke="#b06518" stroke-width="2.1" stroke-linejoin="round"/>`,
   flat: `<path d="M2 6h20v12H2z" stroke="#405970" stroke-width="1.2" fill="#d3dfe9"/><path d="M8 4v16" stroke="#1b6eb2" stroke-width="1.7" stroke-dasharray="3 1.5"/><path d="M16 4v16" stroke="#bf6730" stroke-width="1.7" stroke-dasharray="3 1.5"/>`,
@@ -573,6 +574,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
         { id: "surface:extrude", label: "拉伸曲面", icon: "surfaceExtrude", keywords: "surface extrude 开口 曲线" },
         { id: "surface:loft", label: "放样曲面", icon: "surfaceLoft", keywords: "surface loft 直纹 截面" },
         { id: "surface:trim", label: "剪裁曲面", icon: "surfaceTrim", keywords: "surface trim 分割 平面" },
+        { id: "surface:thicken", label: "加厚", icon: "thicken", keywords: "thicken 曲面 实体 壁厚" },
       ],
     },
   ],
@@ -2096,7 +2098,7 @@ function sketchBadge(s: SketchViewEx, snap: SnapshotEx): string {
 }
 
 function featureIconName(kind: string, op?: string): string {
-  if (kind.startsWith("surface")) return kind;
+  if (isSurfaceTool(kind)) return kind;
   if (kind === "extrude") return op === "cut" ? "extrudeCut" : "extrude";
   if (kind === "revolve") return op === "cut" ? "revolveCut" : "revolve";
   if (kind === "hole") return "hole";
@@ -3041,7 +3043,7 @@ export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snap
     previewVisible: true,
     holeType: "straight",
   };
-  if (normalizedKind.startsWith("surface")) return { ...base, merge:false, activeSlot:"", depth:0, endCondition:undefined, ...them };
+  if (isSurfaceTool(normalizedKind)) return { ...base, merge:false, activeSlot:"", depth:0, endCondition:undefined, ...them };
   if (normalizedKind === "sheet") {
     base.sheet = {width: 45, thickness: 2, insideRadius: 3, kFactor: 0.4, lengths: [30,20,40], angles: [90,-90]};
     base.depth = 0;
@@ -3153,6 +3155,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     surfaceExtrude: "拉伸曲面",
     surfaceLoft: "放样曲面",
     surfaceTrim: "剪裁曲面",
+    thicken: "加厚",
     scale: "缩放",
   } as Record<string, string>)[draft.kind] ?? draft.kind;
 
@@ -3198,7 +3201,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       ${snap.sketches.map((s) => `<div class="node ${draft.sketchId === s.id ? "selected" : ""}" data-pick-sketch="${s.id}" style="--depth:1"><span class="ico">${icon("sketch")}</span><span class="label">${escapeHTML(s.name)}</span></div>`).join("")}
       ${snap.features.map((f) => `<div class="node ${draft.sourceFeature === f.id ? "selected" : ""}" data-pick-feat="${f.id}" style="--depth:1"><span class="ico">${icon(featureIconName(f.kind, f.op))}</span><span class="label">${escapeHTML(f.name)}</span></div>`).join("")}
     </div>`;
-  if (draft.kind.startsWith("surface")) renderSurfaceFields(body, snap, draft, units, handlers);
+  if (isSurfaceTool(draft.kind)) renderSurfaceFields(body, snap, draft, units, handlers);
   else if (draft.kind !== "sheet") body.appendChild(flyout);
   flyout.querySelector("#pm-fly-hd")!.addEventListener("click", () => {
     if (collapsedGroups.has("pm-flyout")) collapsedGroups.delete("pm-flyout");

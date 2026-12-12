@@ -348,8 +348,11 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 				"sketchId":   f.SketchID,
 				"suppressed": f.Suppressed,
 			}
-			if f.Kind.IsSurface() {
+			if f.Kind.IsSurface() || f.Kind == cad.FeatThicken {
 				describeSurface(item, f)
+			}
+			if f.Op == "boss" && (f.Kind == cad.FeatThicken || f.Kind == cad.FeatExtrude || f.Kind == cad.FeatRevolve || f.Kind == cad.FeatLoft) {
+				item["merge"] = f.Merge
 			}
 			if f.Depth != 0 {
 				item["depth"] = round4(f.Depth)
@@ -398,7 +401,9 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			}
 			if f.SourceFeature != "" {
 				item["sourceFeature"] = f.SourceFeature
-				item["count"] = f.Count
+				if f.Count > 0 {
+					item["count"] = f.Count
+				}
 			}
 			if f.Error != "" {
 				item["error"] = f.Error

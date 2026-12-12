@@ -34,10 +34,36 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	}
 	addr := ln.Addr().String()
 	work := t.TempDir()
+	profile := filepath.Join(work, "webview")
+	if runtime.GOOS == "windows" {
+		// WebView2 subprocesses can flush the temporary profile after the host
+		// exits. Retry only this isolated directory, after the port assertion
+		// and before TempDir removes its parent. Persistent errors still fail.
+		t.Cleanup(func() {
+			until := time.Now().Add(10 * time.Second)
+			for {
+				if err := os.RemoveAll(profile); err != nil {
+					if time.Now().After(until) {
+						t.Errorf("WebView2 profile cleanup: %v", err)
+						return
+					}
+				} else {
+					time.Sleep(150 * time.Millisecond)
+					if _, err := os.Stat(profile); os.IsNotExist(err) {
+						return
+					} else if time.Now().After(until) {
+						t.Errorf("WebView2 profile still active after host exit")
+						return
+					}
+				}
+				time.Sleep(150 * time.Millisecond)
+			}
+		})
+	}
 	cmd := exec.Command(filepath.Join(root, exe))
 	cmd.Dir = work
 	cmd.Env = append(os.Environ(), "OPEN_SOLID_MCP_DISABLED=0", "OPEN_SOLID_MCP_ADDR="+addr, "OPEN_SOLID_OCCT_WORKER=",
-		"XDG_CONFIG_HOME="+work, "XDG_CACHE_HOME="+work, "WEBVIEW2_USER_DATA_FOLDER="+filepath.Join(work, "webview"))
+		"XDG_CONFIG_HOME="+work, "XDG_CACHE_HOME="+work, "WEBVIEW2_USER_DATA_FOLDER="+profile)
 	cmd.Stderr, cmd.Stdout = os.Stderr, os.Stdout
 	if err := ln.Close(); err != nil {
 		t.Fatal(err)
@@ -180,6 +206,14 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	}
 	c.mustTool("manage_feature", map[string]any{"action": "set_visible", "featureId": "f9", "visible": false})
 	sheetFrame(0)
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	sheetFrame(1)
+	c.mustTool("create_feature", map[string]any{"kind": "thicken", "sourceFeature": "f9", "thickness": 2, "midplane": true})
+	awaitDisplay("part", "webgl2", map[string]int{"features": 3, "visibleSurfaces": 0})
+	wall := c.mustTool("inspect", map[string]any{"what": "exact"})["model"].(map[string]any)
+	if num(wall, "solids") != 1 || num(wall, "surfaceFaces") != 0 || math.Abs(num(wall, "volume")-8096.695861) > 1e-4 {
+		t.Fatalf("incorrect thickened shell: %v", wall)
+	}
 	c.mustTool("workspace", map[string]any{"action": "undo"})
 	sheetFrame(1)
 	open("testdata/r3/fixture-frame.osd")

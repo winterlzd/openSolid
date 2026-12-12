@@ -122,6 +122,8 @@ func (d *Document) designBindings() []parameterBinding {
 					add(f.ID+".bend"+num, prefix+" · 折弯 "+num, "°", angle, func(v float64) { sheet.Angles[i] = v }, nil)
 				}
 			}
+		case FeatThicken:
+			length("thickness", "加厚厚度", &f.Thickness)
 		case FeatSurfaceTrim:
 			add(f.ID+".trimOffset", prefix+" · 剪裁偏移", "mm", f.TrimOffset, func(v float64) { f.TrimOffset = v }, nil)
 		case FeatExtrude, FeatSurfaceExtrude:

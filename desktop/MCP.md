@@ -181,6 +181,18 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `surfaceTrim` 传 `sourceFeature`、`plane`、可选 `offset`。默认保留法向正侧，`reverse:true` 反向。仅允许活动片体，每次剪裁必须去除一部分且仍留下有效开放面。导入自由面组的源 ID 为 `import`。修改时使用 `manage_feature` 的 `action:"update"`、`featureId` 和 `params:{"trimPlane":"Front","trimOffset":36,"reverse":false}`。
 - `inspect` 的 `what:"surfaces"` 返回活动片体数量、近似面积、边界总长与环数。传 `id` 可查看已消耗片体的 `consumedBy`。`summary` 分开统计 `surfaceCount` 与 `surfaceArea`，片体不贡献实体体积。上例仅有一个片体，`what:"exact"` 的 `model.surfaceArea` 应为 4048.6834 mm²，`model.volume` 为 0。`export` 仅 `step-exact` 与 `iges` 保留开放曲面。
 
+#### 加厚与独立实体
+
+给上例 `ops` 数组追加以下一步，即得到 [加厚半壳](testdata/r2/reducer-wall.osd)。`inspect` 取 `what:"exact"` 时得到 1 个实体，精确体积 8096.695861 mm³。
+
+```json
+{"type":"feature","params":{"kind":"thicken","sourceFeature":"$last","thickness":2,"midplane":true}}
+```
+
+- 单步 `create_feature` 也使用上述 `params` 中的字段，`sourceFeature` 改为实际的活动曲面 ID。`thickness` 为总厚度，单位 mm。默认沿闭合轮廓外侧或开放链右侧加厚。`reverse:true` 改为另一侧，`midplane:true` 向两侧各加一半，两者互斥。加厚默认 `merge:false`。
+- `inspect` 的 `what:"features"` 返回厚度、方向、源特征和合并选项。加厚后源片体可通过 `what:"surfaces",id:"f9"` 追溯。在 `manage_feature` 中用 `action:"update"` 和 `params:{"thickness":4}` 改厚，配置键为 `特征ID.thickness`。抑制加厚会恢复源片体。
+- 仅支持由直线与相切圆弧或整圆拉伸的解析面、同轴整圆过渡面及其横截。圆管允许一次过轴纵切。导入面组、近似截面、偏心放样或偏移自交会失败。普通拉伸、旋转与加厚可用 `merge:false` 生成独立体并精确导出。导入后 `inspect.what=exact` 的 `solids` 为文件实体数，显示层仍按一个导入基体处理。
+
 #### 三维尺寸、检验与工程图模型项目
 
 以下 `build_part` 参数一次建立长方体和三项外形公差。每一项由零件最终拓扑计算，批处理中无效的引用或无法表达的偏差会令默认事务整体回滚。

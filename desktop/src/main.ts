@@ -93,7 +93,7 @@ import {
 } from "./ui_drawing";
 import { isMechanical, showDriveEditor } from "./ui_drive";
 import { showToleranceEditor, dimensionMenu } from "./ui_tolerance";
-import { refreshSurfacePreview, replacedSheet, surfaceDraft, surfaceInput } from "./ui_surface";
+import { canThicken, isSurfaceTool, refreshSurfacePreview, replacedSheet, surfaceDraft, surfaceInput } from "./ui_surface";
 import { refreshSheetPreview, showFlatDialog } from "./ui_sheet";
 import { refreshHolePreview } from "./ui_hole";
 import {
@@ -1204,9 +1204,11 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
   }
 
   if (!draft) return;
-  if (draft.kind === "surfaceTrim") {
-    if (pick?.kind === "surface" && pick.id !== draft.editingFeatureId) draft = {...draft, sourceFeature:pick.id};
-    else if (pick?.kind === "plane") draft = {...draft, trimPlane:pick.planeKey ?? pick.id};
+  if (draft.kind === "surfaceTrim" || draft.kind === "thicken") {
+    if (pick?.kind === "surface" && pick.id !== draft.editingFeatureId) {
+      if (draft.kind === "thicken" && (!snap || !canThicken(snap,pick.id))) return;
+      draft = {...draft, sourceFeature:pick.id};
+    } else if (draft.kind === "surfaceTrim" && pick?.kind === "plane") draft = {...draft, trimPlane:pick.planeKey ?? pick.id};
     else return;
     schedulePreview();
     renderProps();
@@ -1263,6 +1265,7 @@ function showPartSelectionToolbar(clientX: number, clientY: number) {
   const actions: ContextAction[] = [];
   if (first.kind === "surface") {
     actions.push({id:"surface:trim",label:"剪裁曲面",icon:"surfaceTrim"});
+    if (snap && canThicken(snap,first.id)) actions.push({id:"surface:thicken",label:"加厚",icon:"thicken"});
   } else if (first.kind === "face") {
     actions.push(
       { id: "sketch:new", label: "草图绘制", icon: "sketch" },
@@ -2324,6 +2327,7 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
   if (surface) {
     items.unshift({id:"tree:vis",label:isHidden?"显示曲面":"隐藏曲面",icon:"eye"},
       {id:"tree:surfaceTrim",label:"剪裁曲面…",icon:"surfaceTrim"});
+    if (snap && canThicken(snap,id)) items.splice(2,0,{id:"tree:thicken",label:"加厚…",icon:"thicken"});
   }
   if (["sketch", "feature", "refPlane", "refAxis", "refPoint", "refFrame"].includes(kind)) {
     items.splice(1, 0, { id: "tree:dependencies", label: "父子关系…", icon: "treeMgr" });
@@ -2332,9 +2336,9 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
 
   showContextMenu(items, clientX, clientY, (act) => {
     if (act === "tree:surfaceEdit") void openEditFeature(id);
-    else if (act === "tree:surfaceTrim") {
+    else if (act === "tree:surfaceTrim" || act === "tree:thicken") {
       selectedTreeKeys = ["surface:"+id];
-      void runCommand("surface:trim");
+      void runCommand(act === "tree:thicken" ? "surface:thicken" : "surface:trim");
     } else if (act === "tree:sketch") void selectSketchPlane(planeSupport(id));
     else if (act === "tree:datum") openDatumEditor(kind === "refFrame", id);
     else if (act === "tree:newFrame") openDatumEditor(true, undefined, id);
@@ -3155,7 +3159,7 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
     refPlaneId: d.refPlaneId,
     refAxisId: d.refAxisId,
   };
-  return d.kind.startsWith("surface") ? surfaceInput(d,input) : input;
+  return isSurfaceTool(d.kind) ? surfaceInput(d,input) : input;
 }
 
 function buildHandleForDraft(d: FeatureDraft) {
@@ -3213,7 +3217,7 @@ async function runLivePreview() {
     const count = document.querySelector<HTMLElement>("#detail-count");
     if (count) count.textContent = prev.detailEdges ?
       `已选 ${current.edges.length} 条，实际修饰 ${prev.detailEdges} 条边线` : "";
-    if (current.kind.startsWith("surface")) refreshSurfacePreview(prev.bodies[0], currentUnits());
+    if (isSurfaceTool(current.kind)) refreshSurfacePreview(prev.bodies[0], currentUnits(), prev.error ? "无有效预览" : undefined);
     if (current.kind === "sheet") refreshSheetPreview(prev.flat, currentUnits());
     if (current.kind === "hole") refreshHolePreview(prev.hole, currentUnits());
     if (prev.bodies.length === 0 && prev.error) {
@@ -3223,7 +3227,7 @@ async function runLivePreview() {
       const op = replaced ? "detail" : prev.op === "surface" ? "surface" : prev.op === "cut" ? "cut" : prev.op === "detail" ? "detail" : "boss";
       vp.setGhostPreview({
         op,
-        replaceSurface: op === "surface" && snap ? replacedSheet(snap,current) : undefined,
+        replaceSurface: isSurfaceTool(current.kind) && snap ? replacedSheet(snap,current) : undefined,
         detailId: replaced ? (editFeatureId || current.editId || current.editingFeatureId || "preview") : undefined,
         bodies: prev.bodies,
         handle: buildHandleForDraft(current),
@@ -3233,7 +3237,7 @@ async function runLivePreview() {
     if (pmHost) showError(pmHost, prev.error ?? "");
   } catch (err) {
     if (seq !== previewReqSeq || current !== draft) return;
-    if (current.kind.startsWith("surface")) refreshSurfacePreview(undefined, currentUnits());
+    if (isSurfaceTool(current.kind)) refreshSurfacePreview(undefined, currentUnits());
     if (current.kind === "sheet") refreshSheetPreview(undefined, currentUnits());
     if (current.kind === "hole") refreshHolePreview(undefined, currentUnits());
     vp.clearGhostPreview();
@@ -3315,14 +3319,15 @@ async function commitFeature() {
     vp.setSelection([]);
     managerTab = "tree";
     apply(next);
-    if ((input.kind === "sheet" || input.kind.startsWith("surface")) && !input.editId) vp.fit();
+    if ((input.kind === "sheet" || isSurfaceTool(input.kind)) && !input.editId) vp.fit();
     if (next.features.some((f) => f.error)) {
       showToast("特征重建失败，详见特征树", true);
     }
   } catch (err) {
-    showToast(err, true);
     const pmHost = document.querySelector<HTMLElement>("#panel-props");
-    if (pmHost) showError(pmHost, err instanceof Error ? err.message : String(err));
+    if (pmHost?.querySelector("#pm-error") && managerTab === "props") {
+      showError(pmHost, err instanceof Error ? err.message : String(err));
+    } else showToast(err, true);
   }
 }
 
@@ -3933,6 +3938,7 @@ async function runCommand(id: string) {
 
       case "surface:extrude":
       case "surface:loft":
+      case "surface:thicken":
       case "surface:trim": {
         if (!snap) break;
         const params = surfaceDraft(snap,id,selectedTreeKeys);

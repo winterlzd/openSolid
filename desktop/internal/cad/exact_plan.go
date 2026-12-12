@@ -11,6 +11,8 @@ const (
 	exactFillet     int32 = 7
 	exactChamfer    int32 = 8
 	exactShell      int32 = 9
+	exactNewExtrude int32 = 12
+	exactNewRevolve int32 = 13
 )
 
 // ExactPlan is independent of tessellation. Kinds 0–5 use the Geometry ABI,
@@ -69,10 +71,14 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 					cuts, err = f.Sheet.exactPanelHoles(f.ID, profile)
 				}
 			}
-		case FeatExtrude, FeatRevolve:
-			if f.Op != "cut" && !f.Merge && (hasBase || len(plan.Steps) > 0) {
-				return nil, fmt.Errorf("%s：精确交换暂不支持独立追加实体，请使用合并结果或网格导出", f.Name)
+		case FeatThicken:
+			var sweep *Feature
+			var profile *Sketch
+			sweep, profile, err = d.thickenProfile(f, build)
+			if err == nil {
+				step, err = exactSweep(sweep, profile)
 			}
+		case FeatExtrude, FeatRevolve:
 			step, err = exactSweep(f, d.Sketch(f.SketchID))
 		case FeatHole:
 			step, err = exactHoles(f, d.Sketch(f.SketchID))
@@ -98,6 +104,16 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 		}
 		if err != nil {
 			return nil, fmt.Errorf("%s：%w", f.Name, err)
+		}
+		// Preserve independent bodies even when their faces are coincident.
+		// Only extrusion and revolution bosses use shared kinds 0 and 1.
+		if !f.Merge && (hasBase || len(plan.Steps) > 0) {
+			switch step.Kind {
+			case 0:
+				step.Kind = exactNewExtrude
+			case 1:
+				step.Kind = exactNewRevolve
+			}
 		}
 		step.ID = stepID(f.ID)
 		sources[f.ID] = step
@@ -193,6 +209,11 @@ func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
 		}
 	} else {
 		step.Kind++
+		// GeometryBridge builds in local (u, n, v) order, then maps that
+		// left-handed frame onto desktop's right-handed (u, v, n). Under
+		// that reflection an axial rotation changes sign, for either axis.
+		// Keep the two angular spans in place; only the direction flips.
+		p[11] = 1 - p[11]
 		p[0] = 1
 		if f.AxisEntityID == "" && f.Axis != "x" {
 			p[13] = 1

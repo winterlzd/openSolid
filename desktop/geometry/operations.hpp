@@ -13,7 +13,9 @@ constexpr int chamferEdges = 8;
 constexpr int hollowSolid = 9;
 constexpr int outputFrame = 10;
 constexpr int surfaceBody = 11;
-constexpr int lastKind = surfaceBody;
+constexpr int independentExtrude = 12;
+constexpr int independentRevolve = 13;
+constexpr int lastKind = independentRevolve;
 
 // Uses the same pcurve integration as the STEP/IGES round trip.
 double sheetArea(const TopoDS_Shape &shape);

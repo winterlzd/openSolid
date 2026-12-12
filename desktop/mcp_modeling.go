@@ -1303,6 +1303,15 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		bodyIdx = *args.BodyIndex
 	}
 
+	if kind == cad.FeatThicken {
+		if args.Merge == nil {
+			in.Merge = false
+		}
+		if args.Profile != nil || args.PathProfile != nil || len(args.Profiles) > 0 || len(args.Holes) > 0 || args.Sheet != nil ||
+			args.FaceTopoID != "" || args.FaceIndex != nil || args.Plane != "" || args.Offset != 0 || len(args.Normal) != 0 || len(args.Origin) != 0 {
+			return "", fmt.Errorf("加厚请指定 sourceFeature 和 thickness，无需另建轮廓或基准面")
+		}
+	}
 	if kind.IsSurface() {
 		if len(args.Holes) != 0 || args.Sheet != nil || args.PathProfile != nil || args.Profile != nil && len(args.Profile.Holes) > 0 {
 			return "", fmt.Errorf("曲面每个截面需要一条连续草图曲线")
@@ -1313,6 +1322,10 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		}
 	}
 	switch kind {
+	case cad.FeatThicken:
+		if in.SourceFeature == "" || in.Thickness <= 0 {
+			return "", fmt.Errorf("加厚需要源曲面和正厚度")
+		}
 	case cad.FeatSurfaceTrim:
 		if args.Profile != nil || args.FaceTopoID != "" || args.FaceIndex != nil || len(args.Normal) > 0 || len(args.Origin) > 0 {
 			return "", fmt.Errorf("请使用标准或自建基准面剪裁")
@@ -2337,6 +2350,9 @@ func describeSurface(item map[string]any, f *cad.Feature) {
 		}
 	case cad.FeatSurfaceLoft:
 		item["profileSketchIds"] = slices.Clone(f.ProfileSketchIDs)
+	case cad.FeatThicken:
+		item["sourceFeature"] = f.SourceFeature
+		item["midplane"] = f.Midplane
 	case cad.FeatSurfaceTrim:
 		item["sourceFeature"] = f.SourceFeature
 		item["trimPlane"] = f.TrimPlane

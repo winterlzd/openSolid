@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
 func reducerSurfaceArea() float64 {
@@ -171,6 +173,90 @@ func TestSurfaceServiceSTEPAndIGES(t *testing.T) {
 			partial, err := s.InspectExact()
 			if err != nil || math.Abs(partial.Model.SurfaceArea-18*21*math.Pi) > .001 {
 				t.Fatal(err, partial.Model)
+			}
+		})
+	}
+}
+
+func TestWallPreviewHistoryAndConfiguration(t *testing.T) {
+	s, initial := reducerSurface(t)
+	wall := FeatureInput{Kind: "thicken", SourceFeature: "f9", Thickness: 2, Midplane: true}
+	preview, err := s.PreviewFeature(wall)
+	if err != nil || preview.Error != "" || preview.Op != "boss" || len(preview.Bodies) != 1 || preview.Bodies[0].Surface != nil || preview.Bodies[0].Volume <= 8000 {
+		t.Fatal(err, preview.Error, preview.Op, len(preview.Bodies))
+	}
+	if now := s.State(); now.Revision != initial.Revision || len(now.Surfaces) != 1 || len(now.Bodies) != 0 {
+		t.Fatal("mutated document during preview")
+	}
+	st, err := s.AddFeature(wall)
+	if err != nil || len(st.Bodies) != 1 || len(st.Surfaces) != 0 || st.Volume != preview.Bodies[0].Volume || st.Created != "f10" {
+		t.Fatal(err, st.Volume, st.Created)
+	}
+	get, err := s.GetFeature(st.Created)
+	if err != nil || get.SourceFeature != wall.SourceFeature || get.EndCondition != "" || get.Thickness != 2 || !get.Midplane || get.Reverse || get.Merge {
+		t.Fatal(get, err)
+	}
+	unchangedSketch(t, s, func() {
+		trim, e := s.GetFeature("f9")
+		if e != nil {
+			t.Fatal(e)
+		}
+		trim.TrimOffset = 2
+		if _, e = s.UpdateFeature("f9", trim); e == nil {
+			t.Fatal("unsupported split accepted")
+		}
+		for _, bad := range []FeatureInput{
+			{Kind: "thicken", SourceFeature: "f9", Thickness: 18, Reverse: true},
+			{Kind: "thicken", SourceFeature: "f9", Thickness: 2, Op: "cut"},
+			{Kind: "thicken", SourceFeature: "f10", Thickness: 1},
+		} {
+			if _, e = s.UpdateFeature("f10", bad); e == nil {
+				t.Fatalf("accepted %+v", bad)
+			}
+		}
+	})
+	if after := s.Undo(); len(after.Surfaces) != 1 || len(after.Bodies) != 0 {
+		t.Fatal("undo")
+	}
+	if after := s.Redo(); len(after.Surfaces) != 0 || after.Volume != st.Volume {
+		t.Fatal("redo")
+	}
+	key := st.Created + ".thickness"
+	thick := designEdit(t, s, cad.DesignChange{Action: "create", Name: "重型", Variables: map[string]string{"t": "2"}, Parameters: map[string]string{key: "2*t"}})
+	if thick.Volume < 16000 || thick.FeatureDetails[2].Params.Thickness != 4 {
+		t.Fatal(thick.Volume)
+	}
+	assertDesignRejected(t, s, cad.DesignChange{Action: "set", Parameters: map[string]string{key: "36"}})
+	standard := designEdit(t, s, cad.DesignChange{Action: "activate", ID: "default"})
+	if standard.Volume != st.Volume {
+		t.Fatal("configuration drift", standard.Volume, st.Volume)
+	}
+	reopened, err := newSolid().OpenPath(filepath.FromSlash("testdata/r2/reducer-wall.osd"))
+	if err != nil || reopened.Volume != st.Volume || len(reopened.Surfaces) != 0 {
+		t.Fatal(err, reopened.Volume)
+	}
+}
+
+func TestWallFixtureReadbackPosition(t *testing.T) {
+	requireOCCT(t)
+	for _, format := range []string{"step", "iges"} {
+		t.Run(format, func(t *testing.T) {
+			s := newSolid()
+			if _, err := s.OpenPath(filepath.FromSlash("testdata/r2/reducer-wall.osd")); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "变径管."+format)
+			report, err := s.exportExact(format, path)
+			if err != nil || report.Readback == nil || report.Readback.Solids != 1 || report.Readback.SurfaceFaces != 0 || math.Abs(report.Readback.Volume-8096.695861) > 1e-4 {
+				t.Fatal(err, report)
+			}
+			re := newSolid()
+			if _, err = re.OpenPath(path); err != nil {
+				t.Fatal(err)
+			}
+			mp := re.MassProperties(7850)
+			if mp.Error != "" || math.Abs(mp.BoundsMax.X) > 1e-6 || math.Abs(mp.BoundsMin.X+30+3/math.Sqrt(10)) > .05 {
+				t.Fatal(mp.Error, mp.BoundsMin, mp.BoundsMax)
 			}
 		})
 	}

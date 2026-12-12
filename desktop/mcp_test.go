@@ -2007,3 +2007,68 @@ func TestMCPSurfacesCreateInspectAndEdit(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPThickenAndIndependentBodies(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	line := obj{"kind": "surfaceExtrude", "plane": "Front", "depth": 30, "profile": obj{"kind": "polyline", "closed": false, "points": [][]float64{{0, 0}, {20, 0}, {20, 15}}}}
+	spec := obj{"kind": "thicken", "sourceFeature": "$last", "thickness": 4, "midplane": true}
+	ops := []obj{{"type": "feature", "params": line}, {"type": "feature", "params": spec}}
+	unchangedSketch(t, s, func() {
+		spec["reverse"] = true
+		if _, fail, _ := c.callTool("build_part", obj{"ops": ops}); !fail {
+			t.Fatal("ambiguous side was accepted")
+		}
+		delete(spec, "reverse")
+	})
+	c.mustTool("build_part", obj{"ops": ops})
+	st := s.State()
+	if len(st.Bodies) != 1 || len(st.Surfaces) != 0 || len(st.Features) != 2 || math.Abs(st.Volume-4200) > 1e-5 {
+		t.Fatalf("volume %g, warnings %v", st.Volume, st.Warnings)
+	}
+	src, id := st.Features[0].ID, st.Features[1].ID
+	inspect := func() obj {
+		return c.mustTool("inspect", obj{"what": "features", "featureId": id})["features"].([]any)[0].(obj)
+	}
+	if got := inspect(); got["sourceFeature"] != src || got["midplane"] != true || got["merge"] != false || num(got, "thickness") != 4 {
+		t.Fatal(got)
+	}
+	if got := c.mustTool("inspect", obj{"what": "surfaces", "id": src})["surfaces"].([]any)[0].(obj); got["consumedBy"] != id {
+		t.Fatal(got)
+	}
+	unchangedSketch(t, s, func() {
+		for _, item := range []obj{
+			{"kind": "thicken", "sourceFeature": src, "thickness": 3},
+			{"kind": "thicken", "sourceFeature": src, "thickness": 3, "profile": obj{"kind": "circle", "radius": 10}},
+			{"kind": "thicken", "sourceFeature": id, "thickness": 3},
+		} {
+			if _, fail, _ := c.callTool("create_feature", item); !fail {
+				t.Fatal(item)
+			}
+		}
+		if _, fail, _ := c.callTool("manage_feature", obj{"action": "update", "featureId": id, "params": obj{"thickness": 0}}); !fail {
+			t.Fatal("zero thickness")
+		}
+	})
+	c.mustTool("manage_feature", obj{"action": "update", "featureId": id, "params": obj{"thickness": 2, "midplane": false, "reverse": true}})
+	if got := inspect(); got["reverse"] != true || got["midplane"] != false || num(got, "thickness") != 2 {
+		t.Fatal(got)
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	c.mustTool("create_feature", obj{"kind": "extrude", "depth": 10, "merge": false, "profile": obj{"kind": "circle", "center": []float64{70, 0}, "radius": 5}})
+	if len(s.State().Bodies) != 2 {
+		t.Fatal("did not preserve independent body")
+	}
+	if exchange.Available() {
+		exact := c.mustTool("inspect", obj{"what": "exact"})["model"].(obj)
+		if num(exact, "solids") != 2 || num(exact, "surfaceFaces") != 0 || math.Abs(num(exact, "volume")-4200-250*math.Pi) > 1e-5 {
+			t.Fatal(exact)
+		}
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	c.mustTool("manage_feature", obj{"action": "suppress", "featureId": id})
+	if st := s.State(); len(st.Bodies) != 0 || len(st.Surfaces) != 1 {
+		t.Fatal("suppression did not restore source")
+	}
+}

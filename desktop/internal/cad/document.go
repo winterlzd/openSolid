@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 13
+const DocumentVersion = 14
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -369,6 +369,8 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			switch {
 			case f.Kind.IsSurface():
 				mesh, surface, err = d.evaluateSurface(f, res)
+			case f.Kind == FeatThicken:
+				mesh, err = d.thickenMesh(f, res)
 			case f.SourceFeature != "" && res.Surface(f.SourceFeature) != nil:
 				err = fmt.Errorf("实体特征不能使用未封闭的源曲面")
 			default:
@@ -399,6 +401,9 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim:
 			ops = "surface"
 			res.registerSurface(f, surface)
+		case FeatThicken:
+			ops = "boss"
+			res.Surface(f.SourceFeature).ConsumedBy = f.ID
 		case FeatHole:
 			ops = "cut"
 		case FeatPattern, FeatCircular:
@@ -459,7 +464,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 				res.Bodies[i] = ScaleMesh(res.Bodies[i], f.ScaleFactor, res.Bodies[i].Center())
 			}
 		default:
-			if f.Merge && len(res.Bodies) > 0 && (f.Kind == FeatExtrude || f.Kind == FeatRevolve || f.Kind == FeatSweep || f.Kind == FeatLoft || f.Kind == FeatRib) {
+			if f.Merge && len(res.Bodies) > 0 && (f.Kind == FeatExtrude || f.Kind == FeatRevolve || f.Kind == FeatSweep || f.Kind == FeatLoft || f.Kind == FeatRib || f.Kind == FeatThicken) {
 				res.Bodies = mergeBodyIntoList(res.Bodies, mesh)
 			} else {
 				res.Bodies = append(res.Bodies, mesh)
@@ -827,17 +832,19 @@ func (d *Document) Marshal() ([]byte, error) {
 	}
 	for _, f := range d.Features {
 		if f.Kind.IsSurface() {
-			cp.Version = 13
-			break
+			cp.Version = max(cp.Version, 13)
+		}
+		if f.Kind == FeatThicken {
+			cp.Version = max(cp.Version, 14)
 		}
 	}
 	if d.Imported.hasSurfaces() {
-		cp.Version = 13
+		cp.Version = max(cp.Version, 13)
 	}
 	return json.MarshalIndent(&cp, "", "  ")
 }
 
-// UnmarshalDocument reads v1–v13 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v14 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {

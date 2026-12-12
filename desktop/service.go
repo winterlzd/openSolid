@@ -2631,7 +2631,7 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 			view.Hidden = false
 			bodies = []BodyView{view}
 		}
-	case cad.FeatExtrude, cad.FeatRevolve, cad.FeatHole, cad.FeatPattern, cad.FeatCircular, cad.FeatSweep, cad.FeatLoft, cad.FeatMirror, cad.FeatRib:
+	case cad.FeatExtrude, cad.FeatRevolve, cad.FeatHole, cad.FeatPattern, cad.FeatCircular, cad.FeatSweep, cad.FeatLoft, cad.FeatMirror, cad.FeatRib, cad.FeatThicken:
 		if eff := res.Effects[f.ID]; eff != nil && len(eff.Tris) > 0 {
 			bodies = tessellationsToBodyViews([]*cad.Tessellation{eff.BuildTessellation("preview")})
 		} else {
@@ -2764,7 +2764,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		f.Op = "boss"
 	}
 	switch f.Kind {
-	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim:
+	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim, cad.FeatThicken:
 		if err := surfaceInput(t, f, in); err != nil {
 			return nil, err
 		}
@@ -3608,6 +3608,8 @@ func (s *Solid) featureName(t *docTab, f *cad.Feature) string {
 		base = "放样曲面"
 	case cad.FeatSurfaceTrim:
 		base = "剪裁曲面"
+	case cad.FeatThicken:
+		base = "加厚"
 	case cad.FeatRib:
 		base = "筋"
 	case cad.FeatDraft:
@@ -3845,7 +3847,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		}
 	}
 	endCond := f.EndCondition
-	if endCond == "" && f.Kind != cad.FeatSurfaceTrim && f.Kind != cad.FeatSurfaceLoft {
+	if endCond == "" && f.Kind != cad.FeatSurfaceTrim && f.Kind != cad.FeatSurfaceLoft && f.Kind != cad.FeatThicken {
 		endCond = "blind"
 		if f.Through {
 			endCond = "through"

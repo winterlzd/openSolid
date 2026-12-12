@@ -1,10 +1,26 @@
 import type { BodyView, FeatureInput, Snapshot } from "./mygo";
 import { escapeHTML, fromUserUnit, planeName, unitLabel, type FeatureDraft, type FeaturePanelHandlers, type UnitSystem } from "./ui";
 
-const tools: Record<string, string> = { "surface:extrude": "surfaceExtrude", "surface:loft": "surfaceLoft", "surface:trim": "surfaceTrim" };
+const tools: Record<string, string> = { "surface:extrude": "surfaceExtrude", "surface:loft": "surfaceLoft", "surface:trim": "surfaceTrim", "surface:thicken":"thicken" };
+
+export const isSurfaceTool = (kind: string) => kind.startsWith("surface") || kind === "thicken";
+
+export function canThicken(snap: Snapshot, id?: string): boolean {
+  if (!id || id === "import") return false;
+  const s = snap.surfaces?.find(s => s.featureId === id);
+  if (!s || s.surface?.approxInput) return false;
+  const history = snap.featureDetails ?? [];
+  for (let i=0; i<=history.length; ++i) {
+    const f = history.find(item => item.id === id)?.params;
+    if (!f || f.kind !== "surfaceTrim") return f?.kind === "surfaceLoft" || f?.kind === "surfaceExtrude";
+    id = f.sourceFeature;
+  }
+  return false;
+}
 
 export function surfaceUnavailable(snap: Snapshot, cmd: string): string {
   if (snap.docType !== "part" || snap.sketch) return "请切换到零件并退出草图";
+  if (cmd === "surface:thicken") return snap.surfaces?.some(s=>canThicken(snap,s.featureId)) ? "" : "请先创建可加厚的拉伸曲面或同轴圆截面放样曲面";
   if (cmd === "surface:trim") return snap.surfaces?.length ? "" : "请先创建或导入曲面";
   if (cmd === "surface:loft" && snap.sketches.length < 2) return "放样需要至少两个不同平面上的截面草图";
   return snap.sketches.length ? "" : "请先绘制一个开放或闭合的截面";
@@ -20,6 +36,11 @@ export function surfaceDraft(snap: Snapshot, cmd: string, selected: string[]): P
   const sheet = snap.surfaces?.find(s => selected.includes("surface:" + s.featureId) || selected.includes("feature:" + s.featureId));
   const plane = selected.find(k => k.startsWith("plane:") || k.startsWith("refPlane:"))?.split(":")[1];
   const base = {kind, merge:false, activeSlot:"", depth:0, endCondition:undefined};
+  if (kind === "thicken") {
+    const selectedId = sheet?.featureId;
+    if (selectedId && !canThicken(snap,selectedId)) throw new Error("所选曲面没有可加厚的解析截面");
+    return {...base, sourceFeature:selectedId ?? snap.surfaces?.find(s=>canThicken(snap,s.featureId))?.featureId, thickness:2};
+  }
   if (kind === "surfaceTrim") return {...base, sourceFeature:(sheet ?? snap.surfaces?.at(-1))?.featureId, trimPlane:plane ?? "Right", trimOffset:0};
   if (kind === "surfaceExtrude") return {...base, sketchId:ids[0], depth:20, endCondition:"blind"};
   return {...base, profileSketchIds:ids.slice(0,Math.min(16,Math.max(2,picked.length)))};
@@ -30,13 +51,14 @@ export function surfaceInput(d: FeatureDraft, base: FeatureInput): FeatureInput 
   const extrude = d.kind === "surfaceExtrude";
   const ids = d.kind === "surfaceLoft" ? d.profileSketchIds ?? [] : [];
   const trim = d.kind === "surfaceTrim";
-  return {...base, op:"surface", merge:false,
+  const wall = d.kind === "thicken";
+  return {...base, op:wall ? "boss" : "surface", merge:wall && d.merge, thickness:wall ? d.thickness : 0,
     sketchId: extrude ? d.sketchId : ids[0] ?? "", secondSketchId: ids[1] ?? "",
-    profileSketchIds:ids, sourceFeature:trim ? d.sourceFeature : "",
+    profileSketchIds:ids, sourceFeature:trim || wall ? d.sourceFeature : "",
     trimPlane:trim ? d.trimPlane : undefined, trimOffset:trim ? d.trimOffset : undefined,
-    reverse: (extrude || trim) && d.reverse,
+    reverse: (extrude || trim || wall) && d.reverse && !d.midplane,
     depth:extrude ? d.depth : 0, depth2:extrude && d.both ? d.depth2 : undefined,
-    both:extrude && d.both, midplane:extrude && d.midplane,
+    both:extrude && d.both, midplane:(extrude || wall) && d.midplane,
     endCondition:extrude ? d.midplane ? "midplane" : d.both ? "both" : "blind" : undefined,
   };
 }
@@ -44,6 +66,7 @@ export function surfaceInput(d: FeatureDraft, base: FeatureInput): FeatureInput 
 // When editing an upstream sheet, hide just the live descendant of that
 // sheet. Other sheets and the solid workpiece stay visible for comparison.
 export function replacedSheet(snap: Snapshot, d: FeatureDraft): string {
+  if (d.kind === "thicken") return d.sourceFeature;
   let id = d.editingFeatureId || d.sourceFeature;
   if (!id) return "";
   for (const f of snap.featureDetails ?? []) {
@@ -108,12 +131,21 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
     const original = snap.featureDetails?.find(f=>f.id===d.editingFeatureId)?.params.sourceFeature;
     if (original) sources.set(original, snap.features.find(f=>f.id===original)?.name ?? "导入曲面");
     for (const s of snap.surfaces ?? []) {
-      if (s.featureId && s.featureId !== d.editingFeatureId) sources.set(s.featureId, s.name ?? s.featureId);
+      if (s.featureId && s.featureId !== d.editingFeatureId && (d.kind !== "thicken" || canThicken(snap,s.featureId))) sources.set(s.featureId, s.name ?? s.featureId);
     }
     const pl = d.trimPlane ?? "";
-    area.innerHTML = group("剪裁工具", `<div class="pm-row"><label for="sf-source">曲面</label>
-        <select id="sf-source">${[...sources].map(([k,v])=>option(k,v,d.sourceFeature)).join("")}</select></div>
-      <div class="pm-row"><label for="sf-plane">基准面</label><select id="sf-plane">
+    const source = `<div class="pm-row"><label for="sf-source">曲面</label>
+        <select id="sf-source">${[...sources].map(([k,v])=>option(k,v,d.sourceFeature)).join("")}</select></div>`;
+    if (d.kind === "thicken") {
+      const side = d.midplane ? "midplane" : d.reverse ? "reverse" : "normal";
+      area.innerHTML = group("要加厚的曲面",source)
+        + group("厚度",`<div class="pm-row"><label for="sf-side">方向</label><select id="sf-side">
+          ${option("normal","第一侧",side)}${option("midplane","两侧对称",side)}${option("reverse","第二侧",side)}
+        </select></div>${field("thickness",d.midplane?"总厚度":"厚度",d.thickness)}
+        <label class="pm-check"><input id="sf-merge" type="checkbox" ${d.merge?"checked":""}/>合并结果</label>
+        <p class="pm-note">第一侧沿闭环外侧或开放链右侧。支持直线与相切圆弧拉伸、同轴圆截面直纹放样。加厚后将消耗源曲面。</p>`);
+      area.querySelector<HTMLInputElement>("#sf-merge")?.addEventListener("change",ev=>h.update({merge:(ev.target as HTMLInputElement).checked}));
+    } else area.innerHTML = group("剪裁工具",source + `<div class="pm-row"><label for="sf-plane">基准面</label><select id="sf-plane">
         ${["Front","Top","Right"].map(k=>option(k,planeName(k),pl)).join("")}
         ${(snap.refPlanes ?? []).map(p=>option(p.id,p.name,pl)).join("")}</select></div>
       ${field("trimOffset","偏移",d.trimOffset ?? 0)}${reverse("保留法向负侧")}
@@ -124,6 +156,7 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
   const select = (id:string,fn:(val:string)=>Partial<FeatureDraft>) =>
     area.querySelector<HTMLSelectElement>("#sf-"+id)?.addEventListener("change",ev => h.update(fn((ev.target as HTMLSelectElement).value)));
   select("source", sourceFeature=>({sourceFeature}));
+  select("side", side=>({reverse:side==="reverse", midplane:side==="midplane"}));
   select("plane", trimPlane=>({trimPlane}));
   select("sketch", sketchId=>({sketchId}));
   select("mode", mode=>({both:mode==="both",midplane:mode==="midplane",reverse:mode!=="midplane" && d.reverse, depth2:d.depth2 || 10}));
@@ -142,10 +175,14 @@ export function refreshSurfacePreview(body: BodyView | undefined, units: UnitSys
   const el = document.getElementById("sf-result");
   if (!el) return;
   const b = body?.surface;
-  if (!b || !body) {el.textContent = empty; return;}
+  if (!body) {el.textContent = empty; return;}
   const unit = fromUserUnit(1,units);
   const u = unitLabel(units);
   const fmt = (x:number) => Number(x.toPrecision(7)).toString();
+  if (!b) {
+    el.innerHTML = `<span>加厚体积</span><b>≈ ${fmt(body.volume/(unit**3))} ${u}³</b><span>表面积</span><b>≈ ${fmt(body.area/(unit*unit))} ${u}²</b>`;
+    return;
+  }
   el.innerHTML = `<span>曲面面积</span><b>≈ ${fmt(body.area/(unit*unit))} ${u}²</b>
     <span>边界总长</span><b>≈ ${fmt(b.boundaryLength/unit)} ${u}</b>
     <span>边界环</span><b>${b.boundaryLoops}</b>`;

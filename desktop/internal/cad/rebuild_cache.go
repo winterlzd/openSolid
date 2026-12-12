@@ -135,6 +135,8 @@ func (cache *rebuildCache) restore(previous *rebuildCache, hash [32]byte, f *Fea
 	res.Ops[f.ID] = entry.op
 	if entry.op == "surface" {
 		res.registerSurface(f, entry.surface)
+	} else if f.Kind == FeatThicken {
+		res.Surface(f.SourceFeature).ConsumedBy = f.ID
 	}
 	if len(entry.picks) != 0 {
 		res.detailPicks[f.ID] = entry.picks

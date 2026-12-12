@@ -68,6 +68,9 @@ func (b *BuildResult) SurfaceDisplay(id string) *Tessellation {
 }
 
 func (f *Feature) validateSurface() error {
+	if f.Kind == FeatThicken {
+		return f.validateThicken()
+	}
 	if !f.Kind.IsSurface() {
 		if f.Op == "surface" || f.TrimPlane != "" || f.TrimOffset != 0 {
 			return fmt.Errorf("曲面参数仅适用于曲面特征")
