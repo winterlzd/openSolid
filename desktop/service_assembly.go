@@ -56,6 +56,7 @@ type ComponentView struct {
 
 // MateView describes one assembly mate constraint and its solved state.
 type MateView struct {
+	BrokenRefs   []string     `json:"brokenRefs,omitempty"`
 	ID           string       `json:"id"`
 	Name         string       `json:"name"`
 	Kind         string       `json:"kind"`
@@ -227,15 +228,12 @@ func (s *Solid) PreviewMate(in MateInput) (Snapshot, error) {
 		}
 		trial.Mates = append(trial.Mates, targetMate)
 	}
-	refreshMateRefFromBuild(&targetMate.RefA, t.asmBuild.ByID)
-	refreshMateRefFromBuild(&targetMate.RefB, t.asmBuild.ByID)
-	if targetMate.RefC != nil {
-		refreshMateRefFromBuild(targetMate.RefC, t.asmBuild.ByID)
+	for _, m := range trial.Mates {
+		if err := m.RefreshReferences(t.asmBuild.ByID); err != nil && m == targetMate {
+			s.mu.Unlock()
+			return Snapshot{}, err
+		}
 	}
-	if targetMate.RefD != nil {
-		refreshMateRefFromBuild(targetMate.RefD, t.asmBuild.ByID)
-	}
-
 	solveRes := cad.SolveAssembly(trial, cad.AssemblySolveOptions{SkipDOF: true})
 	snap := s.buildAssemblySnapshotWithOverrides(t, trial, solveRes, true)
 	s.mu.Unlock()
@@ -749,9 +747,7 @@ func (s *Solid) AddMate(in MateInput) (Snapshot, error) {
 		alignment = "auto"
 	}
 
-	t.pushUndo("添加配合")
 	m := &cad.Mate{
-		ID:           t.asmDoc.NewID("m"),
 		Name:         nextMateName(t.asmDoc, kind),
 		Kind:         kind,
 		RefA:         in.RefA,
@@ -763,6 +759,15 @@ func (s *Solid) AddMate(in MateInput) (Snapshot, error) {
 		Flip:         in.Flip,
 		LockRotation: in.LockRotation,
 	}
+	if t.asmBuild == nil {
+		t.asmBuild = t.asmDoc.Rebuild(s.ws)
+	}
+	if err := m.RefreshReferences(t.asmBuild.ByID); err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
+	t.pushUndo("添加配合")
+	m.ID = t.asmDoc.NewID("m")
 	t.asmDoc.Mates = append(t.asmDoc.Mates, m)
 	t.lastInterference = nil
 	t.created = m.ID
@@ -798,35 +803,18 @@ func (s *Solid) UpdateMate(mateID string, in MateInput) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("不支持的配合类型：%s", in.Kind)
 	}
-	t.pushUndo("修改配合 " + m.Name)
-	m.Kind = kind
-	if in.RefA.RefKind != "" || in.RefA.ComponentID != "" || in.RefA.TopoID != "" {
-		m.RefA = in.RefA
+	trial := cloneAssemblyDoc(t.asmDoc)
+	if trial == nil {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("无法创建配合试算")
 	}
-	if in.RefB.RefKind != "" || in.RefB.ComponentID != "" || in.RefB.TopoID != "" {
-		m.RefB = in.RefB
+	candidate := trial.Mate(mateID)
+	updateMateFields(candidate, in)
+	if candidate.RefA.ComponentID == candidate.RefB.ComponentID {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("配合的两个参考必须属于不同的零部件或基准面")
 	}
-	if in.RefC != nil {
-		m.RefC = cloneMateRefPtr(in.RefC)
-	}
-	if in.RefD != nil {
-		m.RefD = cloneMateRefPtr(in.RefD)
-	}
-	if strings.TrimSpace(in.Alignment) != "" {
-		m.Alignment = strings.TrimSpace(in.Alignment)
-	}
-	m.Value = in.Value
-	m.Flip = in.Flip
-	m.LockRotation = in.LockRotation
-	m.LockRelPose = nil
-
-	t.lastInterference = nil
-	t.syncDirty()
-	s.rebuildTabLocked(t)
-	t.rev++
-	t.bodyRev++
-	t.last = "已更新配合 " + m.Name
-	return s.unlockAndNotify(false), nil
+	return s.commitMateTrial(t, trial, mateID, "修改配合")
 }
 
 // DeleteMate removes a mate constraint and re-solves the assembly.
@@ -1525,6 +1513,7 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 			}
 		}
 		mateViews = append(mateViews, MateView{
+			BrokenRefs:   append([]string{}, m.BrokenRefs...),
 			ID:           m.ID,
 			Name:         m.Name,
 			Kind:         string(m.Kind),
@@ -1772,60 +1761,7 @@ func nextInsertPosition(build *cad.AssemblyBuildResult, count int) cad.Vec3 {
 	return cad.V3(maxX+40.0, 0, 0)
 }
 
-func refreshMateRefFromBuild(ref *cad.MateRef, byID map[string]*cad.ResolvedComponent) {
-	if ref == nil || ref.ComponentID == "" || ref.TopoID == "" {
-		return
-	}
-	rc, ok := byID[ref.ComponentID]
-	if !ok || rc == nil {
-		return
-	}
-	for _, tess := range rc.LocalTess {
-		if tess == nil {
-			continue
-		}
-		for _, fg := range tess.FaceGroups {
-			if fg.ID == ref.TopoID {
-				ref.LocalPoint = fg.Origin
-				if fg.SurfaceKind == cad.SurfaceCylinder || fg.SurfaceKind == cad.SurfaceCone {
-					ref.LocalAxis = fg.Normal.Unit()
-					ref.LocalNormal = fg.Normal.Unit()
-					ref.Radius = fg.Radius
-				} else {
-					ref.LocalNormal = fg.Normal.Unit()
-					ref.Radius = fg.Radius
-				}
-				return
-			}
-		}
-		for _, eg := range tess.EdgeGroups {
-			if eg.ID == ref.TopoID {
-				if eg.CurveKind == "circle" || eg.CurveKind == "arc" {
-					ref.LocalPoint = eg.Center
-					ref.LocalAxis = eg.Normal.Unit()
-					ref.LocalNormal = eg.Normal.Unit()
-					ref.Radius = eg.Radius
-				} else {
-					ref.LocalPoint = eg.Start.Add(eg.End).Scale(0.5)
-					dir := eg.End.Sub(eg.Start).Unit()
-					if dir.Len() > 0.5 {
-						ref.LocalAxis = dir
-					}
-					ref.Radius = 0
-				}
-				return
-			}
-		}
-	}
-}
-
-func exportAssemblyFile(format, path string, asm *cad.AssemblyDoc, build *cad.AssemblyBuildResult, exploded bool) error {
-	f, err := os.Create(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
+func writeAssemblyFile(format string, f *os.File, asm *cad.AssemblyDoc, build *cad.AssemblyBuildResult, exploded bool) error {
 	switch strings.ToLower(strings.TrimPrefix(format, ".")) {
 	case "", "stl":
 		return cad.WriteAssemblySTL(f, asm, build, exploded)

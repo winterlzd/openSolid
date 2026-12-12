@@ -1,0 +1,239 @@
+package cad
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"math"
+)
+
+// ExactPlan is independent of tessellation. Values follow Geometry's existing
+// OSHistoryStep ABI. Neither derived triangles nor an approximation of an
+// unsupported feature may enter an exact export.
+type ExactPlan struct {
+	BRep  []byte
+	Steps []ExactStep
+}
+type ExactStep struct {
+	ID     [16]byte
+	Kind   int32
+	Values []float64
+}
+
+func stepID(id string) [16]byte {
+	sum := sha256.Sum256([]byte("openSolid/exchange/" + id))
+	return [16]byte(sum[:16])
+}
+
+func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
+	if err := d.CheckModel(build); err != nil {
+		return nil, err
+	}
+	plan := &ExactPlan{}
+	if d.Imported != nil {
+		_, _, raw, err := d.Imported.decode(false)
+		if err != nil {
+			return nil, err
+		}
+		plan.BRep = raw
+	}
+	sources := map[string]ExactStep{}
+	for _, f := range d.Features {
+		if build.RolledBack[f.ID] || f.Suppressed {
+			continue
+		}
+		var step ExactStep
+		var err error
+		switch f.Kind {
+		case FeatExtrude, FeatRevolve:
+			if f.Op != "cut" && !f.Merge && len(plan.BRep)+len(plan.Steps) > 0 {
+				return nil, fmt.Errorf("%s：精确交换暂不支持独立追加实体，请使用合并结果或网格导出", f.Name)
+			}
+			step, err = exactSweep(f, d.Sketch(f.SketchID))
+		case FeatHole:
+			step, err = exactHoles(f, d.Sketch(f.SketchID))
+		case FeatPattern, FeatCircular:
+			// The native array operator duplicates a complete part. Desktop arrays
+			// repeat only the original feature, so copy its analytic input frame.
+			src, ok := sources[f.SourceFeature]
+			if !ok || src.Kind < 2 {
+				return nil, fmt.Errorf("%s：精确阵列需要已有的切除或孔特征", f.Name)
+			}
+			copies, e := d.exactPattern(f, src)
+			if e != nil {
+				return nil, fmt.Errorf("%s：%w", f.Name, e)
+			}
+			plan.Steps = append(plan.Steps, copies...)
+			continue
+		default:
+			return nil, fmt.Errorf("%s（%s）尚不支持精确交换，请使用网格导出", f.Name, f.Kind)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s：%w", f.Name, err)
+		}
+		step.ID = stepID(f.ID)
+		sources[f.ID] = step
+		plan.Steps = append(plan.Steps, step)
+	}
+	return plan, nil
+}
+
+func setExactFrame(p []float64, pl Plane) {
+	p[20] = 1
+	for i, v := range []Vec3{pl.Origin, pl.XDir, pl.YDir, pl.Normal()} {
+		copy(p[21+3*i:], []float64{v.X, v.Y, v.Z})
+	}
+}
+
+func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
+	var step ExactStep
+	if f.Thin || f.Draft != 0 || f.Draft2 != 0 {
+		return step, fmt.Errorf("薄壁或拔模轮廓尚不支持精确交换")
+	}
+	if s == nil {
+		return step, fmt.Errorf("缺少草图")
+	}
+	if f.Kind == FeatRevolve && f.AxisEntityID != "" {
+		// Express any sketch axis as the local +X axis. Transform the analytically
+		// defined entities, keeping the underlying document in its original frame.
+		axis := s.Entity(f.AxisEntityID)
+		if axis == nil || len(axis.Pts) < 2 {
+			return step, fmt.Errorf("找不到旋转轴")
+		}
+		origin := axis.Pts[0]
+		u := axis.Pts[1].Sub(origin).Unit()
+		if u.Len() < 0.5 {
+			return step, fmt.Errorf("旋转轴退化")
+		}
+		pl := s.Plane
+		s = s.Clone()
+		s.Plane.Origin = pl.ToWorld(origin)
+		s.Plane.XDir = pl.XDir.Scale(u.X).Add(pl.YDir.Scale(u.Y))
+		s.Plane.YDir = pl.Normal().Cross(s.Plane.XDir)
+		for _, e := range s.Entities {
+			for i, v := range e.Pts {
+				v = v.Sub(origin)
+				e.Pts[i] = V2(v.Dot(u), v.Dot(u.Perp()))
+			}
+			if e.Kind == EntityEllipse {
+				e.Rotation -= u.Angle()
+			}
+		}
+	}
+	p, err := exactProfileParams(s)
+	if err != nil {
+		return step, err
+	}
+	setExactFrame(p, s.Plane)
+	if f.Reverse {
+		p[11] = 1
+	}
+	if f.Op == "cut" {
+		step.Kind = 2
+	}
+	if f.Kind == FeatExtrude {
+		p[8] = f.Depth
+		switch f.EndCondition {
+		case "", "blind", "twoDir", "midplane", "through":
+		default:
+			return step, fmt.Errorf("不支持终止条件 %q 的精确交换", f.EndCondition)
+		}
+		if f.Through || f.EndCondition == "through" {
+			if f.Op != "cut" || f.Midplane || f.Both {
+				return step, fmt.Errorf("完全贯穿仅支持单向切除")
+			}
+			p[18] = 1
+			p[8] = math.Max(1, p[8])
+		} else if f.Midplane || f.EndCondition == "midplane" {
+			p[12] = 1
+		} else if f.Both || f.EndCondition == "twoDir" {
+			p[9] = f.Depth2
+			if p[9] <= 0 {
+				p[9] = p[8]
+			}
+		}
+	} else {
+		step.Kind++
+		p[0] = 1
+		if f.AxisEntityID == "" && f.Axis != "x" {
+			p[13] = 1
+		}
+		p[14] = f.Angle
+		if p[14] == 0 {
+			p[14] = 360
+		}
+		if f.Midplane {
+			p[14] /= 2
+			p[15] = p[14]
+		} else if f.Both && f.Angle2 > 0 {
+			p[15] = math.Min(360-p[14], f.Angle2)
+		}
+	}
+	step.Values = p
+	return step, nil
+}
+
+func exactHoles(f *Feature, s *Sketch) (ExactStep, error) {
+	step := ExactStep{Kind: 4}
+	if s == nil {
+		return step, fmt.Errorf("缺少孔位草图")
+	}
+	dia, cb, cbd, cs, csa := holeDimensions(f)
+	if dia <= 0 {
+		return step, fmt.Errorf("孔径无效")
+	}
+	through := f.Through || f.EndCondition == "through" || f.Depth <= 0
+	if !through && f.Depth > dia*0.3 {
+		return step, fmt.Errorf("盲孔的钻尖暂不支持精确交换")
+	}
+	for _, e := range s.Entities {
+		if (e.Kind != EntityCircle && e.Kind != EntityPoint) || len(e.Pts) == 0 {
+			continue
+		}
+		c := e.Pts[0]
+		hp := make([]float64, 37)
+		setExactFrame(hp, s.Plane)
+		hp[2], hp[4], hp[5], hp[6], hp[7] = osProfileCircle, c.X, c.Y, c.X+dia/2, c.Y
+		hp[8], hp[11] = f.Depth, 1
+		if through {
+			hp[8], hp[18] = 1, 1
+		}
+		if cs > dia {
+			if csa <= 0 || csa >= 180 {
+				csa = 82
+			}
+			hp[33], hp[34], hp[36] = 2, cs, csa
+		} else if cb > dia && cbd > 0 {
+			hp[33], hp[34], hp[35] = 1, cb, cbd
+		}
+		step.Values = append(step.Values, hp...)
+	}
+	if len(step.Values) == 0 {
+		return step, fmt.Errorf("没有孔位")
+	}
+	return step, nil
+}
+
+func (d *Document) exactPattern(f *Feature, src ExactStep) ([]ExactStep, error) {
+	items, err := d.patternPlacements(f)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) > 2047 || len(src.Values) > 1<<20/len(items) {
+		return nil, fmt.Errorf("阵列超出精确交换容量")
+	}
+	var steps []ExactStep
+	stride := len(src.Values)
+	if src.Kind == 4 {
+		stride = 37
+	}
+	for _, item := range items {
+		p := append([]float64(nil), src.Values...)
+		for i := 0; i < len(p); i += stride {
+			frame := p[i : i+stride]
+			v := func(j int) Vec3 { return V3(frame[j], frame[j+1], frame[j+2]) }
+			setExactFrame(frame, Plane{Origin: item.mat.Transform(v(21)), XDir: item.mat.TransformDir(v(24)), YDir: item.mat.TransformDir(v(27))})
+		}
+		steps = append(steps, ExactStep{ID: stepID(f.ID + "/" + item.key), Kind: src.Kind, Values: p})
+	}
+	return steps, nil
+}

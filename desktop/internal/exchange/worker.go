@@ -1,0 +1,243 @@
+// Package exchange runs the optional OCCT helper out of process. The Go app
+// stays independent of platform-specific C++ libraries and never looks for an
+// executable next to an untrusted CAD document.
+package exchange
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+)
+
+const fileLimit = 224 << 20
+
+type Report struct {
+	Kernel   string            `json:"kernel"`
+	Model    cad.ExactMetrics  `json:"model"`
+	Readback *cad.ExactMetrics `json:"readback,omitempty"`
+}
+
+func WorkerPath() (string, error) {
+	path := os.Getenv("OPEN_SOLID_OCCT_WORKER")
+	if path == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return "", err
+		}
+		dir := filepath.Dir(exe)
+		if runtime.GOOS == "darwin" && filepath.Base(dir) == "MacOS" {
+			dir = filepath.Join(filepath.Dir(dir), "Resources")
+		}
+		path = filepath.Join(dir, "occt", "opensolid-occt")
+		if runtime.GOOS == "windows" {
+			path += ".exe"
+		}
+	} else if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("OPEN_SOLID_OCCT_WORKER 必须是绝对路径")
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
+		return "", fmt.Errorf("未找到 OCCT 7.9.3 精确几何组件，请安装含内核的 openSolid 或设置 OPEN_SOLID_OCCT_WORKER")
+	}
+	return path, nil
+}
+
+func Available() bool { _, err := WorkerPath(); return err == nil }
+
+// The bridge writes its own bounded error string. Discard verbose transfer
+// progress and bound any additional diagnostics emitted by native libraries.
+type errorLog struct{ bytes.Buffer }
+
+func (b *errorLog) Write(p []byte) (int, error) {
+	n := min(len(p), 4096-b.Len())
+	if n > 0 {
+		b.Buffer.Write(p[:n])
+	}
+	return len(p), nil
+}
+func run(mode string, prepare func(dir string) error, consume func(dir string, data []byte) error) error {
+	exe, err := WorkerPath()
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "opensolid-exchange-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	if err = prepare(dir); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, mode)
+	cmd.Dir = dir
+	var log errorLog
+	cmd.Stderr = &log
+	if err = cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("精确几何处理超时")
+		}
+		msg := strings.TrimSpace(log.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("OCCT 处理失败：%s", msg)
+	}
+	path := filepath.Join(dir, "result.bin")
+	st, err := os.Stat(path)
+	if err != nil || st.Size() < 48 || st.Size() > fileLimit {
+		return fmt.Errorf("精确建模结果为空或过大")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if len(data) < 48 || string(data[:4]) != "OSM1" {
+		return fmt.Errorf("精确建模组件协议不匹配")
+	}
+	return consume(dir, data)
+}
+
+func Import(path, format string) (*cad.ImportedBody, error) {
+	if format != "step" && format != "iges" {
+		return nil, fmt.Errorf("不支持的交换格式 %q", format)
+	}
+	src, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer src.Close()
+	st, err := src.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > 128<<20 {
+		return nil, fmt.Errorf("请选择 128 MiB 以内的非空 STEP 或 IGES 文件")
+	}
+	var body *cad.ImportedBody
+	err = run("import-"+format, func(dir string) error {
+		f, err := os.Create(filepath.Join(dir, "input."+format))
+		if err != nil {
+			return err
+		}
+		n, err := io.Copy(f, io.LimitReader(src, st.Size()+1))
+		closeErr := f.Close()
+		if err != nil {
+			return err
+		}
+		if n != st.Size() {
+			return fmt.Errorf("导入时源文件发生变化")
+		}
+		return closeErr
+	}, func(_ string, data []byte) error {
+		var e error
+		body, e = cad.NewImportedBody(filepath.Base(path), format, data)
+		return e
+	})
+	return body, err
+}
+
+// Evaluate reconstructs exact history. Export operations also read the written
+// file back into a new shape and validate it before exposing a single byte.
+func Evaluate(plan *cad.ExactPlan, format string, w io.Writer) (Report, error) {
+	var report Report
+	if plan == nil {
+		return report, fmt.Errorf("缺少精确特征历史")
+	}
+	mode := "inspect"
+	if format != "" {
+		if (format != "step" && format != "iges") || w == nil {
+			return report, fmt.Errorf("无效的精确导出参数")
+		}
+		mode = "export-" + format
+	}
+	err := run(mode, func(dir string) error {
+		f, err := os.Create(filepath.Join(dir, "request.bin"))
+		if err != nil {
+			return err
+		}
+		bw := bufio.NewWriter(f)
+		err = writeRequest(bw, plan)
+		if err == nil {
+			err = bw.Flush()
+		}
+		if ce := f.Close(); err == nil {
+			err = ce
+		}
+		return err
+	}, func(dir string, data []byte) error {
+		r := bytes.NewReader(data[4:])
+		var err error
+		report.Kernel = "OCCT 7.9.3"
+		report.Model, err = cad.ReadExactMetrics(r)
+		if err != nil {
+			return err
+		}
+		if format != "" {
+			check, e := cad.ReadExactMetrics(r)
+			if e != nil {
+				return e
+			}
+			report.Readback = &check
+		}
+		if r.Len() != 0 {
+			return fmt.Errorf("精确建模组件返回未知数据")
+		}
+		if format == "" {
+			return nil
+		}
+		f, err := os.Open(filepath.Join(dir, "output."+format))
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		n, err := io.Copy(w, f)
+		if err == nil && n == 0 {
+			return fmt.Errorf("精确导出文件为空")
+		}
+		return err
+	})
+	return report, err
+}
+
+func writeRequest(w io.Writer, p *cad.ExactPlan) error {
+	if len(p.Steps) > 2048 || len(p.BRep) > 128<<20 {
+		return fmt.Errorf("超出精确建模容量")
+	}
+	write := func(v any) error { return binary.Write(w, binary.LittleEndian, v) }
+	if err := write([3]uint32{0x3147534f, uint32(len(p.Steps)), uint32(len(p.BRep))}); err != nil {
+		return err
+	}
+	if _, err := w.Write(p.BRep); err != nil {
+		return err
+	}
+	remaining := 1 << 20
+	for _, s := range p.Steps {
+		remaining -= len(s.Values)
+		if remaining < 0 {
+			return fmt.Errorf("精确特征参数过多")
+		}
+		if err := write(s.ID); err != nil {
+			return err
+		}
+		if err := write([2]uint32{uint32(s.Kind), uint32(len(s.Values))}); err != nil {
+			return err
+		}
+		if err := write(s.Values); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -2,6 +2,12 @@
 
 更新日期：2026-12-12。开发、构建、缓存和平台约定继续以 [AGENTS.md](AGENTS.md) 为准；本文件记录当前能力、实际验证和剩余问题，不将规划视为已实现功能。
 
+## 2026-12-12 Desktop 支撑修复、精确交换与矢量图纸
+
+- **代码范围**　普通零件的草图支撑按首次使用解析，失效或分裂不回退到附近平面。加入支撑重选试算、配合失效隔离及修复、阵列实例面标识、关联批处理隔离、残缺模型和视图导出保护。工程图支持活动页和多纸型整册 PDF，界面、SVG、DXF 和 PDF 共用视图标题与比例。MCP 保持 11 工具。
+- **精确交换**　`desktop/geometry` 使用现有 Geometry 源码和 OCCT 7.9.3 构建独立辅助进程。支持限定历史的精确测量和 STEP/IGES 读写，回读检查实体数和体积，导入 B-Rep 随 v4 零件存储。建模视口与普通质量属性仍采用 Go 网格。支持范围、缓存及限制见 [Desktop README](desktop/README.md)。
+- **本机已验证**　macOS arm64 上通过 `bun run generate`、`bun run typecheck`、`go test -race ./...`、`go vet ./...`、`bun install --frozen-lockfile`、`bun run build`、`codesign --verify --deep --strict` 和 `hdiutil verify`。包内进程通过圆柱精确量、带孔安装板 STEP 与 IGES 往返、离线重开、追加切除及撤销、损坏文件回归。Poppler 渲染及 pypdf 解析验证 A3 横向与 A4 纵向混合图册、装配明细表与中文。原生窗口连续交互、大模型、多 CAD 系统互操作、Windows 和 Linux 本轮 CI 验收待记录。
+
 ## 2026-12-12 Desktop R1 首批工程图尺寸关联与文档保护
 
 **范围**　仅涉及 `desktop/` 跨平台版。按用户最新约定，本机仅编译和打包 macOS，Windows、Linux 编译和打包只在 GitHub Actions 执行。

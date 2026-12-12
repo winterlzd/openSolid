@@ -25,6 +25,18 @@ type SupportRef struct {
 	Face *FaceRef `json:"face,omitempty"`
 }
 
+func (ref *SupportRef) Clone() *SupportRef {
+	if ref == nil {
+		return nil
+	}
+	cp := *ref
+	if ref.Face != nil {
+		face := *ref.Face
+		cp.Face = &face
+	}
+	return &cp
+}
+
 // Entity returns an entity by id.
 func (s *Sketch) Entity(id string) *Entity {
 	for _, e := range s.Entities {
@@ -41,14 +53,7 @@ func (s *Sketch) Clone() *Sketch {
 		return nil
 	}
 	cp := *s
-	if s.SupportRef != nil {
-		sr := *s.SupportRef
-		if s.SupportRef.Face != nil {
-			fr := *s.SupportRef.Face
-			sr.Face = &fr
-		}
-		cp.SupportRef = &sr
-	}
+	cp.SupportRef = s.SupportRef.Clone()
 	cp.Entities = make([]*Entity, len(s.Entities))
 	for i, e := range s.Entities {
 		cp.Entities[i] = e.Clone()

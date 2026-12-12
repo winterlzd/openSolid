@@ -62,6 +62,7 @@ export interface ContextAction {
 }
 
 export interface ContextMenuItem {
+  reason?: string;
   id?: string;
   label?: string;
   icon?: string;
@@ -523,6 +524,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       id: "eg-diag",
       label: "诊断",
       items: [
+        { id: "evaluate:exact", label: "精确几何", icon: "mass", keywords: "OCCT B-Rep STEP IGES 体积" },
         { id: "evaluate:check", label: "检查几何体", icon: "check", keywords: "check geometry valid open edges" },
       ],
     },
@@ -674,9 +676,11 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       id: "dlg-export",
       label: "导出与缩放",
       items: [
+        { id: "drw:exportBook", label: "全部图纸 PDF", icon: "export", keywords: "export pdf 打印 多页" },
         { id: "drw:fit", label: "整屏显示", icon: "viewFit", hint: "F" },
         {
           stack: [
+            { id: "drw:exportPdf", label: "导出 PDF", icon: "export", size: "small", keywords: "export pdf 打印" },
             { id: "drw:exportSvg", label: "导出 SVG", icon: "export", size: "small", keywords: "export svg" },
             { id: "drw:exportDxf", label: "导出 DXF", icon: "export", size: "small", keywords: "export dxf" },
           ],
@@ -872,7 +876,9 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
       { id: "saveAs", label: "另存为…", icon: "save", shortcut: "Ctrl+Shift+S" },
       { separator: true },
       { id: "exportStl", label: "导出 STL 网格…", icon: "export" },
-      { id: "export:step", label: "导出 STEP (AP214)…", icon: "export" },
+      { id: "export:step-exact", label: "导出精确 STEP…", icon: "export" },
+      { id: "export:iges", label: "导出精确 IGES…", icon: "export" },
+      { id: "export:step", label: "导出网格 STEP (AP214)…", icon: "export" },
       { id: "export:obj", label: "导出 OBJ…", icon: "export" },
       { id: "export:3mf", label: "导出 3MF…", icon: "export" },
       { separator: true },
@@ -972,8 +978,17 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
 ];
 
 let topbarInitialized = false;
+let latestTopBar: TopBarState;
+function exactUnavailable(s: SnapshotEx): string {
+  if (s.docType !== "part") return "请切换至零件文档";
+  if (!s.exactAvailable) return "此安装未包含 OCCT 精确几何组件";
+  if (s.sketch) return "请先结束草图编辑";
+  if (!s.bodies.length) return "当前零件尚无实体";
+  return "";
+}
 
 export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => void) {
+  latestTopBar = state;
   const docType = state.snapshot.docType || "part";
   const app = document.querySelector<HTMLElement>("#app");
   if (app) {
@@ -1035,8 +1050,12 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
       btn.classList.add("open");
       const r = btn.getBoundingClientRect();
       const items = m.items.map((it) => {
+        if (it.id === "export:step-exact" || it.id === "export:iges") {
+          const reason = exactUnavailable(latestTopBar.snapshot);
+          return { ...it, disabled: !!reason, reason };
+        }
         if (it.id?.startsWith("style:")) {
-          return { ...it, checked: it.id === `style:${state.displayStyle}` };
+          return { ...it, checked: it.id === `style:${latestTopBar.displayStyle}` };
         }
         return it;
       });
@@ -1252,6 +1271,10 @@ export function renderCommandBar(
 }
 
 function resolveCommandDisabled(spec: CommandSpec, opts: UIOptions): { disabled: boolean; reason?: string } {
+  if (spec.id === "evaluate:exact") {
+    const reason = exactUnavailable(opts.snapshot);
+    return { disabled: !!reason, reason };
+  }
   if (opts.enabledCommands?.has(spec.id)) return { disabled: false };
   if (opts.disabledReasons && spec.id in opts.disabledReasons) {
     const r = opts.disabledReasons[spec.id];
@@ -1574,6 +1597,15 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     }
   }
 
+  if (snap.imported && (!filter || snap.imported.name.toLowerCase().includes(filter))) {
+    const { name, metrics, format } = snap.imported;
+    addTreeNode(root, {
+      depth: 1, iconName: "body", key: "import:base", label: name,
+      badge: format.toUpperCase(),
+      tooltip: `导入基体 · ${metrics.solids} 个实体 · 体积 ${metrics.volume.toFixed(4)} mm³ · 只读`,
+      dpOpen, hiddenIds: hidden, expanded, selected: false,
+    }, opts, handlers);
+  }
   // 5. Chronological Features with Nested Consumed Sketches & Rollback Bar
   const detailMap = new Map((snap.featureDetails ?? []).map((d) => [d.id, d]));
   const consumedSketchIds = new Set<string>();
@@ -1642,8 +1674,10 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
             depth: 2,
             iconName: "sketch",
             label: formatSketchTreeLabel(childSketch),
-            badge: childSketch.visible === false || hidden.has(`sketch:${childSketch.id}`) ? "隐藏" : sketchBadge(childSketch, snap),
-            badgeClass: snap.sketch?.id === childSketch.id ? "edit" : "",
+            error: !!childSketch.supportError,
+            tooltip: childSketch.supportError,
+            badge: childSketch.supportError ? "支撑失效" : childSketch.visible === false || hidden.has(`sketch:${childSketch.id}`) ? "隐藏" : sketchBadge(childSketch, snap),
+            badgeClass: childSketch.supportError ? "err" : snap.sketch?.id === childSketch.id ? "edit" : "",
             key: `sketch:${childSketch.id}`,
             rolledBack: pastRollback,
             selected: isSel(`sketch:${childSketch.id}`, childSketch.id),
@@ -1669,8 +1703,10 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
       depth: 1,
       iconName: "sketch",
       label: formatSketchTreeLabel(s),
-      badge: s.visible === false || hidden.has(`sketch:${s.id}`) ? "隐藏" : sketchBadge(s, snap),
-      badgeClass: snap.sketch?.id === s.id ? "edit" : "",
+      error: !!s.supportError,
+      tooltip: s.supportError,
+      badge: s.supportError ? "支撑失效" : s.visible === false || hidden.has(`sketch:${s.id}`) ? "隐藏" : sketchBadge(s, snap),
+      badgeClass: s.supportError ? "err" : snap.sketch?.id === s.id ? "edit" : "",
       key: `sketch:${s.id}`,
       rolledBack: pastRollback,
       selected: isSel(`sketch:${s.id}`, s.id),
@@ -1685,7 +1721,7 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     insertRollbackBar();
   }
 
-  if (snap.features.length === 0 && snap.sketches.length === 0 && !filter) {
+  if (!snap.imported && snap.features.length === 0 && snap.sketches.length === 0 && !filter) {
     const hint = document.createElement("div");
     hint.className = "pm-note";
     hint.style.padding = "8px 12px";
@@ -3294,19 +3330,19 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   });
 }
 
-export function renderPlanePickPanel(host: HTMLElement, onPickPlane: (plane: "Front" | "Top" | "Right") => void, onCancel: () => void) {
+export function renderPlanePickPanel(host: HTMLElement, onPickPlane: (plane: "Front" | "Top" | "Right") => void, onCancel: () => void, relink = false) {
   host.replaceChildren();
   const wrap = document.createElement("div");
   wrap.className = "property";
   wrap.innerHTML = `
     <div class="pm-head">
       <div class="pm-title-row">
-        <strong>${icon("sketch")} 创建草图</strong>
+        <strong>${icon("sketch")} ${relink ? "编辑草图平面" : "创建草图"}</strong>
         <div class="pm-actions"><button type="button" class="iconbtn cancel" id="pm-cancel" title="取消 (Esc)">✕</button></div>
       </div>
     </div>
     <div class="pm-body">
-      <div class="pm-msg-box">在 3D 视图中单击基准面或实体的平坦表面以开始绘制草图；也可从下方快速选择标准基准面。</div>
+      <div class="pm-msg-box">${relink ? "选择新的基准面或实体平面。保留草图尺寸与约束，重建成功后应用更改。" : "单击基准面或实体平面开始绘制草图，也可从下方选择标准基准面。"}</div>
       <div class="pm-quick-planes">
         <button type="button" data-p="Front">${icon("plane")}<span>前视基准面 (XY)</span></button>
         <button type="button" data-p="Top">${icon("plane")}<span>上视基准面 (XZ)</span></button>
@@ -4025,6 +4061,7 @@ export function showContextMenu(
     b.type = "button";
     b.className = `ctx-item ${it.danger ? "danger" : ""}`;
     if (it.disabled) b.disabled = true;
+    if (it.reason) b.title = it.reason;
     b.innerHTML = `${it.checked !== undefined ? `<span class="ctx-check">${it.checked ? "✓" : ""}</span>` : ""}${it.icon ? icon(it.icon) : ""}<span>${escapeHTML(it.label ?? "")}</span>${it.shortcut ? `<span class="ctx-key">${escapeHTML(it.shortcut)}</span>` : ""}`;
     b.addEventListener("click", (e) => {
       e.stopPropagation();

@@ -1,0 +1,182 @@
+package cad
+
+import (
+	"fmt"
+	"math"
+	"strings"
+)
+
+func (m *Mate) references() []*MateRef {
+	return []*MateRef{&m.RefA, &m.RefB, m.RefC, m.RefD}
+}
+
+// RefreshReferences resolves geometry in component-local coordinates before
+// solving. Missing references keep their last known geometry for repair only.
+func (m *Mate) RefreshReferences(byID map[string]*ResolvedComponent) error {
+	m.BrokenRefs = nil
+	m.Error = ""
+	if m.Suppressed {
+		return nil
+	}
+	var messages []string
+	for i, r := range m.references() {
+		if r == nil {
+			continue
+		}
+		if err := refreshMateRef(r, byID); err != nil {
+			slot := string(rune('A' + i))
+			m.BrokenRefs = append(m.BrokenRefs, slot)
+			messages = append(messages, slot+" "+err.Error())
+		}
+	}
+	if len(messages) > 0 {
+		m.Error = "配合引用失效：" + strings.Join(messages, "，")
+		return fmt.Errorf("%s", m.Error)
+	}
+	return nil
+}
+
+func refreshMateRef(ref *MateRef, byID map[string]*ResolvedComponent) error {
+	if ref.ComponentID == "" {
+		if ref.RefKind == "plane" && ref.TopoID != "" && ref.TopoID != "Front" && ref.TopoID != "Top" && ref.TopoID != "Right" {
+			return fmt.Errorf("未知基准面 %s", ref.TopoID)
+		}
+		return nil
+	}
+	rc := byID[ref.ComponentID]
+	if rc == nil || rc.Comp == nil {
+		return fmt.Errorf("零部件 %s 不存在", ref.ComponentID)
+	}
+	if rc.Comp.Suppressed {
+		return fmt.Errorf("零部件 %s 已压缩", rc.Comp.Name)
+	}
+	// Legacy points and coordinate-based datums have no topology binding.
+	if ref.TopoID == "" {
+		return nil
+	}
+	var match MateRef
+	count := 0
+	for _, t := range rc.LocalTess {
+		if t == nil {
+			continue
+		}
+		for _, f := range t.FaceGroups {
+			if f.ID == ref.TopoID && ref.RefKind != "edge" {
+				if f.Disconnected {
+					return fmt.Errorf("面 %s 已分裂", ref.TopoID)
+				}
+				if !f.Planar && f.SurfaceKind != SurfaceCylinder && f.SurfaceKind != SurfaceCone {
+					return fmt.Errorf("面 %s 不是平面或轴面", ref.TopoID)
+				}
+				match = mateFaceRef(rc.Comp.ID, f)
+				if ref.RefKind == "axis" {
+					match.RefKind = "axis"
+				}
+				count++
+			}
+		}
+		for _, e := range t.EdgeGroups {
+			if e.ID == ref.TopoID && ref.RefKind != "face" {
+				match = mateEdgeRef(rc.Comp.ID, e)
+				if ref.RefKind == "axis" {
+					match.RefKind = "axis"
+				}
+				count++
+			}
+		}
+	}
+	if count == 0 {
+		return fmt.Errorf("找不到 %s 的 %s", rc.Comp.Name, ref.TopoID)
+	}
+	if count > 1 {
+		return fmt.Errorf("%s 有多个匹配", ref.TopoID)
+	}
+	if ref.Radius > 1e-8 && match.Radius <= 1e-8 || ref.RefKind == "axis" && match.LocalAxis.Len() < 0.5 {
+		return fmt.Errorf("%s 几何类型已改变", ref.TopoID)
+	}
+	*ref = match
+	return nil
+}
+
+func mateFaceRef(id string, f FaceGroup) MateRef {
+	r := MateRef{ComponentID: id, RefKind: "face", TopoID: f.ID, LocalPoint: f.Origin, LocalNormal: f.Normal.Unit(), Radius: f.Radius}
+	if !f.Planar {
+		r.LocalAxis = r.LocalNormal
+	}
+	return r
+}
+func mateEdgeRef(id string, e EdgeGroup) MateRef {
+	r := MateRef{ComponentID: id, RefKind: "edge", TopoID: e.ID, LocalPoint: e.Start.Add(e.End).Scale(0.5), LocalAxis: e.End.Sub(e.Start).Unit()}
+	if e.CurveKind == "circle" || e.CurveKind == "arc" {
+		r.LocalPoint, r.LocalAxis, r.LocalNormal, r.Radius = e.Center, e.Normal.Unit(), e.Normal.Unit(), e.Radius
+	}
+	return r
+}
+
+// RepairReferences is an explicit operation on a trial copy. Only an
+// unambiguous, same-component continuation of the original plane or axis is
+// eligible. Component deletion, parallel alternatives and split faces need
+// manual selection. Cylindrical radii may change while the axis stays fixed.
+func (m *Mate) RepairReferences(byID map[string]*ResolvedComponent) error {
+	if m.Suppressed {
+		return fmt.Errorf("请先解除配合压缩")
+	}
+	if m.RefreshReferences(byID) == nil {
+		return fmt.Errorf("该配合没有失效引用")
+	}
+	for _, slot := range m.BrokenRefs {
+		ref := m.references()[slot[0]-'A']
+		rc := byID[ref.ComponentID]
+		if rc == nil || rc.Comp.Suppressed || ref.TopoID == "" {
+			return fmt.Errorf("请手动重新选择参考 %s", slot)
+		}
+		var candidates []MateRef
+		check := func(r MateRef) {
+			if ref.RefKind != r.RefKind || r.TopoID == "" {
+				return
+			}
+			delta := ref.LocalPoint.Sub(r.LocalPoint)
+			if ref.Radius > 1e-8 && r.Radius > 1e-8 {
+				axis := ref.LocalAxis.Unit()
+				if axis.Len() < 0.5 {
+					axis = ref.LocalNormal.Unit()
+				}
+				if math.Abs(axis.Dot(r.LocalAxis)) < 1-1e-8 || delta.Cross(axis).Len() > 1e-5 {
+					return
+				}
+				if ref.RefKind == "edge" && delta.Len() > 1e-5 {
+					return
+				}
+			} else if ref.Radius > 1e-8 || r.Radius > 1e-8 {
+				return
+			} else if r.RefKind == "face" {
+				if ref.LocalNormal.Unit().Dot(r.LocalNormal) < 1-1e-8 || math.Abs(delta.Dot(r.LocalNormal)) > 1e-5 {
+					return
+				}
+			} else if math.Abs(ref.LocalAxis.Unit().Dot(r.LocalAxis)) < 1-1e-8 || delta.Len() > 1e-5 {
+				return
+			}
+			candidates = append(candidates, r)
+		}
+		for _, t := range rc.LocalTess {
+			if t == nil {
+				continue
+			}
+			for _, f := range t.FaceGroups {
+				if !f.Disconnected && (f.Planar || f.SurfaceKind == SurfaceCylinder) {
+					check(mateFaceRef(rc.Comp.ID, f))
+				}
+			}
+			for _, e := range t.EdgeGroups {
+				if e.CurveKind != "polyline" {
+					check(mateEdgeRef(rc.Comp.ID, e))
+				}
+			}
+		}
+		if len(candidates) != 1 {
+			return fmt.Errorf("参考 %s 找到 %d 个候选，请手动重新选择", slot, len(candidates))
+		}
+		*ref = candidates[0]
+	}
+	return m.RefreshReferences(byID)
+}

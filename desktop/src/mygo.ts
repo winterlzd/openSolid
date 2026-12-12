@@ -296,6 +296,7 @@ export interface DocTabSummary {
  * and rollback state; nothing that belongs to a window (camera, selection).
  */
 export interface Document {
+  imported?: ImportedBody;
   version: number;
   title: string;
   units: string;
@@ -547,6 +548,22 @@ export interface EntityInput {
 /** EntityKind names a sketch entity's geometry. */
 export type EntityKind = "line" | "centerline" | "circle" | "arc" | "point" | "ellipse" | "spline" | "text";
 
+/**
+ * ExactMetrics is measured on the analytic B-Rep by OCCT. Counts describe the
+ * source shape, independent of the deflection used to draw it.
+ */
+export interface ExactMetrics {
+  volume: number;
+  area: number;
+  solids: number;
+  shells: number;
+  faces: number;
+  edges: number;
+  vertices: number;
+  planes: number;
+  cylinders: number;
+}
+
 /** ExplodeStep defines one translational displacement step in an exploded view. */
 export interface ExplodeStep {
   id: string;
@@ -759,6 +776,24 @@ export interface HoleStandardSpec {
   pitch?: number;
 }
 
+/**
+ * ImportedBody is a read-only base feature. Archive carries the original OCCT
+ * B-Rep plus a disposable display cache so a .osd remains viewable offline.
+ * No path is followed and no native program is executed on document open.
+ */
+export interface ImportedBody {
+  name: string;
+  format: string;
+  archive: string;
+  sha256: string;
+}
+
+export interface ImportedView {
+  name: string;
+  format: string;
+  metrics: ExactMetrics;
+}
+
 /** InertiaTensor holds symmetric 3x3 moments and products of inertia in kg·mm². */
 export interface InertiaTensor {
   ixx: number;
@@ -884,6 +919,7 @@ export interface MateRef {
 
 /** MateView describes one assembly mate constraint and its solved state. */
 export interface MateView {
+  brokenRefs?: string[];
   id: string;
   name: string;
   kind: string;
@@ -972,6 +1008,8 @@ export interface ProjectedTri {
 
 /** ProjectedViewResult is the evaluated 2D vector + shaded geometry for one DrawingView. */
 export interface ProjectedViewResult {
+  captionPos?: Vec2;
+  caption?: string;
   viewId: string;
   scale: number;
   visibleLines: Line2D[];
@@ -1099,6 +1137,12 @@ export interface RelationInput {
   points?: PointRef[];
 }
 
+export interface Report {
+  kernel: string;
+  model: ExactMetrics;
+  readback?: ExactMetrics;
+}
+
 /** SectionLineSpec defines a cutting line placed on a parent view to derive a section view. */
 export interface SectionLineSpec {
   /** e.g. "A" -> "A-A" */
@@ -1146,6 +1190,8 @@ export interface SketchSupportInput {
 
 /** SketchView is a sketch as the page draws and edits it. */
 export interface SketchView {
+  supportError?: string;
+  supportRef?: SupportRef;
   id: string;
   name: string;
   support: string;
@@ -1166,6 +1212,8 @@ export interface SketchView {
 
 /** Snapshot is everything the page needs to draw the whole window. */
 export interface Snapshot {
+  imported?: ImportedView;
+  exactAvailable?: boolean;
   revision: number;
   bodyRev: number;
   sketchRev: number;
@@ -1447,13 +1495,13 @@ export const Solid = {
    * and pushing one undo frame if committed.
    */
   endSketchDrag: bind<[boolean], Snapshot>("Solid.EndSketchDrag", (commit: boolean) => [commit]),
-  /** ExportDrawingFile prompts for a destination file in GUI mode and exports the active sheet as SVG or DXF. */
+  /** ExportDrawingFile prompts for a destination file in GUI mode and exports the active sheet as PDF, SVG or DXF. */
   exportDrawingFile: bind<[string], string>("Solid.ExportDrawingFile", (format: string) => [format]),
-  /** ExportDrawingPath exports the active drawing sheet to path in "svg" or "dxf" format. */
+  /** ExportDrawingPath exports the active drawing sheet to path in "pdf", "svg" or "dxf" format. Use "pdf-all" for every sheet. */
   exportDrawingPath: bind<[string, string], void>("Solid.ExportDrawingPath", (format: string, path: string) => [format, path]),
   /** ExportFile asks for a path and exports the active part, assembly, or drawing in the requested format. */
   exportFile: bind<[string], string>("Solid.ExportFile", (format: string) => [format]),
-  /** ExportPath exports the active part/assembly ("stl", "obj", "3mf", "step") or drawing ("svg", "dxf") to path. */
+  /** ExportPath exports the active part/assembly ("stl", "obj", "3mf", "step") or drawing ("pdf", "svg", "dxf") to path. */
   exportPath: bind<[string, string], void>("Solid.ExportPath", (format: string, path: string) => [format, path]),
   /** ExportSTL asks for a path and writes the bodies as binary STL. */
   exportSTL: bind<[], string>("Solid.ExportSTL", () => []),
@@ -1479,6 +1527,11 @@ export const Solid = {
   insertComponent: bind<[InsertComponentInput], Snapshot>("Solid.InsertComponent", (in_: InsertComponentInput) => [in_]),
   /** InsertComponentDialog opens a native .osd file picker in GUI mode and inserts the chosen part. */
   insertComponentDialog: bind<[], Snapshot>("Solid.InsertComponentDialog", () => []),
+  /**
+   * InspectExact evaluates the active part with the OCCT process, with no change
+   * to the mesh renderer, saved file, document revision or undo stack.
+   */
+  inspectExact: bind<[], Report>("Solid.InspectExact", () => []),
   /** IsDirty reports whether the active document has unsaved edits. */
   isDirty: bind<[], boolean>("Solid.IsDirty", () => []),
   /** LinearSketchPattern duplicates sketch entities in 1D or 2D grid directions. */
@@ -1532,6 +1585,12 @@ export const Solid = {
   raiseMessage: bind<[string], Snapshot>("Solid.RaiseMessage", (text: string) => [text]),
   /** ReattachDrawingDimension reselects geometry without deleting the original annotation. */
   reattachDrawingDimension: bind<[string, DrawingDimension], Snapshot>("Solid.ReattachDrawingDimension", (id: string, in_: DrawingDimension) => [id, in_]),
+  /**
+   * ReattachSketchSupport retains the sketch and all its constraints. The new
+   * support must resolve before its first consuming feature, not just somewhere
+   * in the final body. A failed trial must not change undo history or linked tabs.
+   */
+  reattachSketchSupport: bind<[string, SketchSupportInput], Snapshot>("Solid.ReattachSketchSupport", (id: string, in_: SketchSupportInput) => [id, in_]),
   /** RebuildAll forces a full kernel rebuild of the active document (part, assembly, or drawing). */
   rebuildAll: bind<[], Snapshot>("Solid.RebuildAll", () => []),
   /** RecoverDocument always opens a separate, unsaved document. */
@@ -1544,6 +1603,11 @@ export const Solid = {
   renameItem: bind<[string, string, string], Snapshot>("Solid.RenameItem", (kind: string, id: string, name: string) => [kind, id, name]),
   /** ReorderFeature moves feature id directly before beforeID (or to end when beforeID == ""). */
   reorderFeature: bind<[string, string], Snapshot>("Solid.ReorderFeature", (id: string, beforeID: string) => [id, beforeID]),
+  /**
+   * RepairMate matches only geometrically unique references on the original
+   * components. UpdateMate is the manual alternative when no such match exists.
+   */
+  repairMate: bind<[string], Snapshot>("Solid.RepairMate", (id: string) => [id]),
   /**
    * RollbackTo moves the rollback bar via Document.RollbackAfter
    * ("" restores end of tree; "__start__" rolls before all features; featureID rolls after featureID).

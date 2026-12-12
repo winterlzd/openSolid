@@ -20,6 +20,8 @@ import {
   type MeasureRef,
   type RefPlaneInput,
   type RelationInput,
+  type Report as ExactReport,
+  type SketchSupportInput,
   type Snapshot,
   type Vec2,
   type Vec3,
@@ -186,8 +188,10 @@ let vpSelection: SelectionItem[] = [];
 let selectedFace: PickResult | null = null;
 let selectedEdges: EdgeRef[] = [];
 
-type EvalPanelMode = null | "pickPlane" | "measure" | "mass" | "section" | "refPlane" | "check";
+type EvalPanelMode = null | "pickPlane" | "relinkPlane" | "measure" | "mass" | "section" | "refPlane" | "exact" | "check";
 let evalPanel: EvalPanelMode = null;
+let relinkSketchID = "";
+let exactResult: ExactReport | null = null;
 
 let draft: FeatureDraft | null = null;
 let editFeatureId = "";
@@ -458,7 +462,7 @@ const vp = new Viewport(canvas, overlay, {
     }
 
     const hit = vp.pickAt(ev.x, ev.y);
-    if (evalPanel === "pickPlane") {
+    if (evalPanel === "pickPlane" || evalPanel === "relinkPlane") {
       if (hit && (hit.kind === "plane" || hit.kind === "face")) {
         void startSketchFromPick(hit);
         return;
@@ -1328,6 +1332,11 @@ function resetTransientWorkspaceState() {
 
 function apply(nextRaw: Snapshot) {
   const next = nextRaw as SnapshotEx;
+  if (evalPanel === "exact" && snap?.bodyRev !== next.bodyRev) {
+    exactResult = null;
+    evalPanel = null;
+    managerTab = "tree";
+  }
   const docSwitched = (next.docId || "") !== lastDocId || ((next.docType as DocKind) || "part") !== lastDocType;
   const wasSketch = !docSwitched ? (snap?.sketch?.id ?? null) : null;
 
@@ -1761,6 +1770,9 @@ function renderTreePanel() {
         editMate(m) {
           openEditMatePM(m);
         },
+        repairMate(mateId) {
+          void Solid.repairMate(mateId).then(apply).catch((err) => showToast(err, true));
+        },
         flipMate(mateId) {
           void Solid.flipMateAlignment(mateId).then(apply).catch((err) => showToast(err, true));
         },
@@ -1916,7 +1928,7 @@ function renderTreePanel() {
       } else if (kind === "feature") {
         void openEditFeature(id);
       } else if (kind === "plane" || kind === "refPlane") {
-        void Solid.beginSketch(id).then(apply).catch((err) => showToast(err, true));
+        void selectSketchPlane(planeSupport(id));
       }
     },
     editSketch(id) {
@@ -1989,7 +2001,7 @@ function syncTreeSelectionToViewport(id: string, kind: string) {
     if (pl) {
       vpSelection = [{ kind: "plane", id, planeKey: id, plane: pl, label: planeLabelForKey(id) }];
       vp.setSelection(vpSelection);
-      if (evalPanel === "pickPlane") {
+      if (evalPanel === "pickPlane" || evalPanel === "relinkPlane") {
         void Solid.beginSketch(id).then(apply).catch((err) => showToast(err, true));
       }
       if (evalPanel === "refPlane") {
@@ -2079,6 +2091,7 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
         ? { id: "sketch:finish", label: "退出并保存草图", icon: "exitSketch" }
         : { id: "tree:edit", label: "编辑草图", icon: "sketch" },
       { id: "tree:vis", label: isHidden ? "显示草图" : "隐藏草图", icon: "eye" },
+      ...(!snap?.sketch ? [{ id: "tree:relink", label: "编辑草图平面…", icon: "plane" }] : []),
       { id: "tree:exportDxf", label: "导出 DXF…", icon: "export" },
       { id: "tree:rename", label: "重命名", icon: "properties", shortcut: "F2" },
       { separator: true },
@@ -2115,7 +2128,15 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       const pl = resolvePlaneByKey(id);
       if (pl) vp.normalTo(pl, true);
     } else if (act === "tree:vis") void Solid.setVisible(kind, id, isHidden).then(apply).catch((err) => showToast(err, true));
-    else if (act === "tree:exportDxf") void Solid.exportSketchDXF(id).then(() => Solid.stateFor(lastBodyRev)).then(apply).catch((err) => showToast(err, true));
+    else if (act === "tree:relink") {
+      draft = null;
+      editFeatureId = "";
+      confirmAtCursor = null;
+      relinkSketchID = id;
+      evalPanel = "relinkPlane";
+      managerTab = "props";
+      render();
+    } else if (act === "tree:exportDxf") void Solid.exportSketchDXF(id).then(() => Solid.stateFor(lastBodyRev)).then(apply).catch((err) => showToast(err, true));
     else if (act === "tree:rename") startInlineRenameForNode(id, kind);
     else if (act === "tree:delete") void deleteTreeNode(id, kind);
     else if (act === "tree:edit") {
@@ -2182,20 +2203,44 @@ function renderProps() {
     if (renderDrawingPropsPanel(panel, snap.drawing)) return;
   }
 
-  if (evalPanel === "pickPlane") {
+  if (evalPanel === "exact" && exactResult) {
+    const m = exactResult.model;
+    panel.innerHTML = `<div class="property">
+      <div class="pm-head"><div class="pm-title-row"><strong>精确几何</strong>
+      <button type="button" class="iconbtn cancel" id="pm-cancel" title="关闭 (Esc)">✕</button></div></div>
+      <div class="pm-body"><div class="pm-msg-box info">OCCT 7.9.3 已验证闭合实体</div>
+      <div class="pm-dims">
+        <span>体积</span><span>${m.volume.toFixed(4)} mm³</span>
+        <span>面积</span><span>${m.area.toFixed(4)} mm²</span>
+        <span>实体 / 壳</span><span>${m.solids} / ${m.shells}</span>
+        <span>面 / 边 / 顶点</span><span>${m.faces} / ${m.edges} / ${m.vertices}</span>
+        <span>平面 / 圆柱面</span><span>${m.planes} / ${m.cylinders}</span>
+      </div>
+      <p class="pm-note">当前零件按特征历史精确重建。常规质量属性仍按显示网格计算。</p>
+      <div class="pm-quick-planes"><button data-exact="step-exact">导出 STEP…</button><button data-exact="iges">导出 IGES…</button></div>
+      </div></div>`;
+    panel.querySelector("#pm-cancel")!.addEventListener("click", () => {
+      evalPanel = null;
+      managerTab = "tree";
+      render();
+    });
+    panel.querySelectorAll<HTMLButtonElement>("[data-exact]").forEach(b =>
+      b.addEventListener("click", () => void runCommand(`export:${b.dataset.exact}`)));
+    return;
+  }
+
+  if (evalPanel === "pickPlane" || evalPanel === "relinkPlane") {
     managerTab = "props";
     renderManagerTabsOnly();
     renderPlanePickPanel(
       panel,
-      (plane) => {
-        evalPanel = null;
-        void runCommand(`sketch:${plane}`);
-      },
+      (plane) => void selectSketchPlane(planeSupport(plane)),
       () => {
         evalPanel = null;
         managerTab = "tree";
         render();
       },
+      evalPanel === "relinkPlane",
     );
     return;
   }
@@ -3007,30 +3052,36 @@ async function runMeasureEvaluation() {
 
 // ---- Unified Command Dispatcher -------------------------------------------
 
-async function startSketchFromPick(hit: ViewportPick) {
-  evalPanel = null;
-  activeTool = "select";
-  draft = null;
-  editFeatureId = "";
-  confirmAtCursor = null;
-  if (hit.kind === "plane" && hit.planeKey) {
-    const key = hit.planeKey;
-    const isStd = key === "Front" || key === "Top" || key === "Right";
-    apply(await Solid.beginSketchOnPlane({
-      kind: isStd ? "standard" : "refPlane",
-      id: key,
-      origin: hit.point,
-      normal: hit.normal,
-    }));
-  } else {
-    apply(await Solid.beginSketchOnPlane({
-      kind: "face",
-      id: hit.bodyId,
-      topoId: hit.topoId,
-      origin: hit.point,
-      normal: hit.normal,
-    }));
+function planeSupport(id: string): SketchSupportInput {
+  return {
+    kind: ["Front", "Top", "Right"].includes(id) ? "standard" : "refPlane",
+    id, origin: { x: 0, y: 0, z: 0 }, normal: { x: 0, y: 0, z: 0 },
+  };
+}
+
+async function selectSketchPlane(input: SketchSupportInput) {
+  const relink = evalPanel === "relinkPlane";
+  try {
+    const result = relink
+      ? await Solid.reattachSketchSupport(relinkSketchID, input)
+      : await Solid.beginSketchOnPlane(input);
+    evalPanel = null;
+    activeTool = "select";
+    draft = null;
+    editFeatureId = "";
+    confirmAtCursor = null;
+    if (relink) managerTab = "tree";
+    apply(result);
+  } catch (error) {
+    showToast(error, true);
   }
+}
+
+async function startSketchFromPick(hit: ViewportPick) {
+  if (hit.kind === "plane" && hit.planeKey) return selectSketchPlane(planeSupport(hit.planeKey));
+  return selectSketchPlane({
+    kind: "face", id: hit.bodyId, topoId: hit.topoId, origin: hit.point, normal: hit.normal,
+  });
 }
 
 async function showRecoveryDialog() {
@@ -3234,6 +3285,15 @@ async function runCommand(id: string) {
         if (snap?.docType === "assembly") await Solid.exportFile("stl");
         else await Solid.exportSTL();
         apply(await Solid.stateFor(lastBodyRev));
+        break;
+
+      case "export:step-exact":
+      case "export:iges":
+        if (snap?.docType !== "part") throw new Error("精确导出当前仅支持零件");
+        if (await Solid.exportFile(id.slice("export:".length))) {
+          apply(await Solid.stateFor(lastBodyRev));
+          showToast(snap.message, false);
+        }
         break;
 
       case "exportStep":
@@ -3489,6 +3549,18 @@ async function runCommand(id: string) {
         break;
       }
 
+      case "evaluate:exact": {
+        const doc = snap?.docId;
+        const rev = snap?.bodyRev;
+        const report = await Solid.inspectExact();
+        if (!snap || snap.docId !== doc || snap.bodyRev !== rev) break;
+        exactResult = report;
+        evalPanel = "exact";
+        draft = null;
+        managerTab = "props";
+        render();
+        break;
+      }
       case "evaluate:check": {
         checkResult = await Solid.checkGeometry();
         evalPanel = "check";
@@ -4030,8 +4102,11 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent) {
   if (asmPanel === "mate") {
     const picked = pickToMateRef(hit);
     if (!picked) return;
-    const refs = [...mateDraft.refs, picked];
-    mateDraft = { ...mateDraft, refs, previewError: undefined };
+    const refs = [...mateDraft.refs];
+    const idx = mateDraft.replaceIndex;
+    if (idx !== undefined && idx >= 0 && idx < refs.length) refs[idx] = picked;
+    else refs.push(picked);
+    mateDraft = { ...mateDraft, refs, replaceIndex: undefined, previewError: undefined };
     if (refs.length >= 2) {
       try {
         const inf = await Solid.inferMateKind(refs[0]!.ref, refs[1]!.ref);
@@ -4264,6 +4339,8 @@ function openEditMatePM(m: MateView) {
   if (m.refD) refs.push({ ref: m.refD, label: formatMateRefLabel(m.refD, comps) });
   mateDraft = {
     editId: m.id,
+    replaceIndex: m.brokenRefs?.length ? "ABCD".indexOf(m.brokenRefs[0]!) : undefined,
+    previewError: m.error,
     refs,
     kind: m.kind,
     availableKinds: ["coincident", "parallel", "perpendicular", "tangent", "concentric", "lock", "distance", "angle", "symmetric", "width"],
@@ -4563,11 +4640,15 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
         void previewActiveMate();
       },
       removeRef(index) {
-        mateDraft = { ...mateDraft, refs: mateDraft.refs.filter((_, i) => i !== index) };
+        if (mateDraft.editId) {
+          mateDraft = { ...mateDraft, replaceIndex: mateDraft.replaceIndex === index ? undefined : index };
+        } else {
+          mateDraft = { ...mateDraft, refs: mateDraft.refs.filter((_, i) => i !== index) };
+        }
         renderProps();
       },
       clearRefs() {
-        mateDraft = { ...mateDraft, refs: [], previewError: undefined };
+        mateDraft = { ...mateDraft, refs: [], replaceIndex: undefined, previewError: undefined };
         if (snap) vp.setSnapshot(snap);
         renderProps();
       },
@@ -5255,7 +5336,7 @@ function renderDrawingViewPaletteInto(body: HTMLElement) {
 
 async function handleDrawingCommand(id: string, repairId?: string) {
   if (!snap?.drawing) {
-    if (id === "drw:exportSvg" || id === "drw:exportDxf") {
+    if (id.startsWith("drw:export")) {
       showToast("请先切换到工程图文档", true);
     }
     return;
@@ -5268,13 +5349,8 @@ async function handleDrawingCommand(id: string, repairId?: string) {
     drawingCanvas?.zoomToFit();
     return;
   }
-  if (id === "drw:exportSvg") {
-    await Solid.exportDrawingFile("svg");
-    apply(await Solid.stateFor(lastBodyRev));
-    return;
-  }
-  if (id === "drw:exportDxf") {
-    await Solid.exportDrawingFile("dxf");
+  if (id === "drw:exportBook" || id === "drw:exportPdf" || id === "drw:exportSvg" || id === "drw:exportDxf") {
+    await Solid.exportDrawingFile(id === "drw:exportBook" ? "pdf-all" : id.slice("drw:export".length).toLowerCase());
     apply(await Solid.stateFor(lastBodyRev));
     return;
   }

@@ -40,6 +40,7 @@ type asmDragSession struct {
 }
 
 type docTab struct {
+	trialPart bool // isolate intermediate edits from linked assemblies and drawings
 	id        string
 	kind      DocKind
 	path      string
@@ -425,7 +426,7 @@ func (t *docTab) isBlankUntouchedPart() bool {
 		return false
 	}
 	return t.path == "" && !t.dirty && len(t.undo) == 0 &&
-		len(t.partDoc.Sketches) == 0 && len(t.partDoc.Features) == 0 &&
+		t.partDoc.Imported == nil && len(t.partDoc.Sketches) == 0 && len(t.partDoc.Features) == 0 &&
 		len(t.partDoc.RefPlanes) == 0 && len(t.partDoc.RefAxes) == 0
 }
 
@@ -685,7 +686,9 @@ func (s *Solid) rebuildTabLocked(t *docTab) {
 		if t.partBuild.Error != "" && t.last == "" {
 			t.last = t.partBuild.Error
 		}
-		s.propagatePartUpdateLocked(t.id, t.path)
+		if !t.trialPart {
+			s.propagatePartUpdateLocked(t.id, t.path)
+		}
 	case DocKindAssembly:
 		if t.asmDoc == nil {
 			return
@@ -1097,6 +1100,11 @@ func (s *Solid) openDocumentData(path string, data []byte) (Snapshot, error) {
 		return s.unlockAndNotify(false), nil
 	}
 
+	s.attachOpenedTabLocked(newTab)
+	return s.unlockAndNotify(false), nil
+}
+
+func (s *Solid) attachOpenedTabLocked(newTab *docTab) {
 	// Replace a clean untouched default Part tab so opening a file doesn't leave an empty tab behind.
 	cur := s.ws.activeTab()
 	if cur != nil && cur.isBlankUntouchedPart() {
@@ -1110,7 +1118,6 @@ func (s *Solid) openDocumentData(path string, data []byte) (Snapshot, error) {
 		s.ws.tabs = append(s.ws.tabs, newTab)
 	}
 	s.ws.activeID = newTab.id
-	return s.unlockAndNotify(false), nil
 }
 
 func defaultCompColor(idx int) string {

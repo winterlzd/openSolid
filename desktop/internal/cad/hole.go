@@ -22,11 +22,11 @@ type HoleStandardSpec struct {
 // HoleStandards returns built-in ISO metric and ANSI inch fastener hole tables.
 func HoleStandards() []HoleStandardSpec {
 	type metricRow struct {
-		name               string
-		nom, pitch         float64
-		clear, tap         float64
-		cbDia, cbDepth     float64
-		csDia, csAngle     float64
+		name           string
+		nom, pitch     float64
+		clear, tap     float64
+		cbDia, cbDepth float64
+		csDia, csAngle float64
 	}
 	iso := []metricRow{
 		{"M2", 2, 0.4, 2.4, 1.6, 4.4, 2.0, 4.4, 90},
@@ -86,14 +86,12 @@ func LookupHoleStandard(standard, size, holeType string) (HoleStandardSpec, bool
 	return HoleStandardSpec{}, false
 }
 
-// BuildHoleWizardCutter builds a standard or custom hole cutter with optional
-// counterbore, countersink, and 118-degree blind drill point tip.
-func BuildHoleWizardCutter(f *Feature, s *Sketch, throughDepth float64) (*Mesh, error) {
-	dia := f.HoleDiameter
-	cb := f.Counterbore
-	cbd := f.CounterboreDepth
-	cs := f.Countersink
-	csa := f.CountersinkAngle
+func holeDimensions(f *Feature) (dia, cb, cbd, cs, csa float64) {
+	dia = f.HoleDiameter
+	cb = f.Counterbore
+	cbd = f.CounterboreDepth
+	cs = f.Countersink
+	csa = f.CountersinkAngle
 
 	if f.HoleStandard != "" && f.HoleSize != "" {
 		if spec, ok := LookupHoleStandard(f.HoleStandard, f.HoleSize, f.HoleType); ok {
@@ -107,6 +105,13 @@ func BuildHoleWizardCutter(f *Feature, s *Sketch, throughDepth float64) (*Mesh, 
 			}
 		}
 	}
+	return
+}
+
+// BuildHoleWizardCutter builds a standard or custom hole cutter with optional
+// counterbore, countersink, and 118-degree blind drill point tip.
+func BuildHoleWizardCutter(f *Feature, s *Sketch, throughDepth float64) (*Mesh, error) {
+	dia, cb, cbd, cs, csa := holeDimensions(f)
 	if dia <= 0 {
 		return nil, fmt.Errorf("孔径必须大于 0")
 	}

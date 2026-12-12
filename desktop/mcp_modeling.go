@@ -181,6 +181,26 @@ type mcpBuildPartArgs struct {
 
 // --- Tool Handlers ---
 
+// Stage edits on an independent document under the workspace lock. During
+// a trial the regular rebuild path must not move components or overwrite
+// the linked drawing's embedded part. Only the final state is propagated.
+func beginPartTrial(t *docTab) (func(), error) {
+	doc := clonePartDoc(t.partDoc)
+	if doc == nil {
+		return nil, fmt.Errorf("无法创建零件试算")
+	}
+	old := *t
+	t.trialPart = true
+	t.partDoc = doc
+	t.partBuild = doc.Rebuild()
+	return func() { *t = old }, nil
+}
+
+func (a *mcpAdapter) commitPartTrial(t *docTab) {
+	t.trialPart = false
+	a.svc.propagatePartUpdateLocked(t.id, t.path)
+}
+
 func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
 	args, err := mcp.DecodeArgs[mcpPrimitiveArgs](raw)
 	if err != nil {
@@ -193,13 +213,18 @@ func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessag
 		return mcp.ErrorResult(err.Error()), nil
 	}
 	beforeRaw, _ := t.partDoc.Marshal()
-	fid, err := a.execPrimitiveLocked(t, args)
+	rollback, err := beginPartTrial(t)
 	if err != nil {
-		t.loadDocJSON(string(beforeRaw))
-		a.svc.rebuildTabLocked(t)
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
 	}
+	fid, err := a.execPrimitiveLocked(t, args)
+	if err != nil {
+		rollback()
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	a.commitPartTrial(t)
 	t.pushUndoRaw(string(beforeRaw), "创建"+args.Kind)
 	t.syncDirty()
 	t.created = fid
@@ -224,13 +249,18 @@ func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage)
 		return mcp.ErrorResult(err.Error()), nil
 	}
 	beforeRaw, _ := t.partDoc.Marshal()
-	fid, err := a.execFeatureLocked(t, args)
+	rollback, err := beginPartTrial(t)
 	if err != nil {
-		t.loadDocJSON(string(beforeRaw))
-		a.svc.rebuildTabLocked(t)
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
 	}
+	fid, err := a.execFeatureLocked(t, args)
+	if err != nil {
+		rollback()
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	a.commitPartTrial(t)
 	t.pushUndoRaw(string(beforeRaw), "添加"+args.Kind)
 	t.syncDirty()
 	t.created = fid
@@ -280,6 +310,11 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 	}
 
 	beforeRaw, _ := t.partDoc.Marshal()
+	restore, err := beginPartTrial(t)
+	if err != nil {
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(err.Error()), nil
+	}
 	rollbackBatchLocked := func() {
 		if args.NewPart {
 			kept := a.svc.ws.tabs[:0]
@@ -296,8 +331,7 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 			}
 			return
 		}
-		t.loadDocJSON(string(beforeRaw))
-		a.svc.rebuildTabLocked(t)
+		restore()
 	}
 	if !args.NewPart {
 		if strings.TrimSpace(args.Title) != "" {
@@ -333,8 +367,22 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 			payload = rawOp
 		}
 
+		// When retaining successful operations, discard any partial work
+		// performed by a failed operation (including generated sketches).
+		var undoOp func()
+		if !rollbackOnErr {
+			undoOp, err = beginPartTrial(t)
+			if err != nil {
+				rollbackBatchLocked()
+				a.svc.mu.Unlock()
+				return mcp.ErrorResult(err.Error()), nil
+			}
+		}
 		id, oerr := a.execBatchOpLocked(t, opType, payload)
 		if oerr != nil {
+			if undoOp != nil {
+				undoOp()
+			}
 			if rollbackOnErr {
 				rollbackBatchLocked()
 				a.svc.mu.Unlock()
@@ -349,6 +397,7 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 		}
 	}
 
+	a.commitPartTrial(t)
 	if !args.NewPart && executed > 0 {
 		t.pushUndoRaw(string(beforeRaw), fmt.Sprintf("批量建模 (%d 项)", executed))
 	}
@@ -1408,17 +1457,33 @@ func findFaceByTopoID(build *cad.BuildResult, topoID string, bodyIdx int) (cad.F
 	if build == nil {
 		return cad.FaceGroup{}, false
 	}
+	var found cad.FaceGroup
 	for bi, tess := range build.BodyTess {
 		if tess == nil || (bodyIdx >= 0 && bi != bodyIdx) {
 			continue
 		}
 		for _, fg := range tess.FaceGroups {
 			if string(fg.ID) == topoID {
-				return fg, true
+				if fg.Disconnected || found.ID != "" {
+					return cad.FaceGroup{}, false
+				}
+				found = fg
 			}
 		}
 	}
-	return cad.FaceGroup{}, false
+	return found, found.ID != ""
+}
+
+func supportInput(args mcpSketchArgs) SketchSupportInput {
+	if args.FaceTopoID != "" {
+		return SketchSupportInput{Kind: "face", TopoID: args.FaceTopoID}
+	}
+	p := normalizePlaneArg(args.Plane)
+	kind := "refPlane"
+	if p == "Front" || p == "Top" || p == "Right" {
+		kind = "standard"
+	}
+	return SketchSupportInput{Kind: kind, ID: p}
 }
 
 func findFaceByIndex(build *cad.BuildResult, faceIdx, bodyIdx int) (cad.FaceGroup, bool) {

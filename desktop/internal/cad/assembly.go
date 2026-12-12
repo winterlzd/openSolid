@@ -251,13 +251,14 @@ type MateRef struct {
 
 // Mate defines a 3D geometric constraint between components or assembly reference geometry.
 type Mate struct {
+	BrokenRefs   []string `json:"-"`
 	ID           string   `json:"id"`
 	Name         string   `json:"name"`
 	Kind         MateKind `json:"kind"`
 	RefA         MateRef  `json:"refA"`
 	RefB         MateRef  `json:"refB"`
-	RefC         *MateRef `json:"refC,omitempty"` // Symmetric: symmetry plane; Width: 2nd face of group A
-	RefD         *MateRef `json:"refD,omitempty"` // Width: 2nd face of group B
+	RefC         *MateRef `json:"refC,omitempty"`      // Symmetric: symmetry plane; Width: 2nd face of group A
+	RefD         *MateRef `json:"refD,omitempty"`      // Width: 2nd face of group B
 	Alignment    string   `json:"alignment,omitempty"` // "aligned" | "antiAligned" | "auto"
 	Value        float64  `json:"value,omitempty"`     // mm for Distance, degrees for Angle
 	Flip         bool     `json:"flip,omitempty"`
@@ -605,16 +606,8 @@ func (a *AssemblyDoc) Rebuild(resolver PartResolver) *AssemblyBuildResult {
 
 	// Step 2: Refresh MateRef local geometry from resolved TopoIDs so parametric part edits drive mates.
 	for _, m := range a.Mates {
-		if m.Suppressed {
-			continue
-		}
-		refreshMateRef(&m.RefA, res.ByID)
-		refreshMateRef(&m.RefB, res.ByID)
-		if m.RefC != nil {
-			refreshMateRef(m.RefC, res.ByID)
-		}
-		if m.RefD != nil {
-			refreshMateRef(m.RefD, res.ByID)
+		if err := m.RefreshReferences(res.ByID); err != nil {
+			res.Warnings = append(res.Warnings, m.Name+"："+err.Error())
 		}
 	}
 
@@ -669,53 +662,6 @@ func populateWorldGeometry(rc *ResolvedComponent) {
 	rc.Volume = vol
 	rc.BoundsMin = bMin
 	rc.BoundsMax = bMax
-}
-
-func refreshMateRef(ref *MateRef, byID map[string]*ResolvedComponent) {
-	if ref == nil || ref.ComponentID == "" || ref.TopoID == "" {
-		return
-	}
-	rc, ok := byID[ref.ComponentID]
-	if !ok || rc == nil {
-		return
-	}
-	for _, tess := range rc.LocalTess {
-		if tess == nil {
-			continue
-		}
-		for _, fg := range tess.FaceGroups {
-			if fg.ID == ref.TopoID {
-				ref.LocalPoint = fg.Origin
-				if fg.SurfaceKind == SurfaceCylinder || fg.SurfaceKind == SurfaceCone {
-					ref.LocalAxis = fg.Normal.Unit()
-					ref.LocalNormal = fg.Normal.Unit()
-					ref.Radius = fg.Radius
-				} else {
-					ref.LocalNormal = fg.Normal.Unit()
-					ref.Radius = fg.Radius
-				}
-				return
-			}
-		}
-		for _, eg := range tess.EdgeGroups {
-			if eg.ID == ref.TopoID {
-				if eg.CurveKind == "circle" || eg.CurveKind == "arc" {
-					ref.LocalPoint = eg.Center
-					ref.LocalAxis = eg.Normal.Unit()
-					ref.LocalNormal = eg.Normal.Unit()
-					ref.Radius = eg.Radius
-				} else {
-					ref.LocalPoint = eg.Start.Add(eg.End).Scale(0.5)
-					dir := eg.End.Sub(eg.Start).Unit()
-					if dir.Len() > 0.5 {
-						ref.LocalAxis = dir
-					}
-					ref.Radius = 0
-				}
-				return
-			}
-		}
-	}
 }
 
 func expandComponentPattern(pat *ComponentPattern, byID map[string]*ResolvedComponent) []*ResolvedComponent {

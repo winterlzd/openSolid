@@ -231,3 +231,20 @@ func (sh *DrawingSheet) CheckDimensionLinks() error {
 	}
 	return nil
 }
+
+// CheckExport prevents an unresolved source view from being exported as a
+// blank drawing. Annotation-only sheets have no source views to validate.
+func (sh *DrawingSheet) CheckExport(build *DrawingBuildResult) error {
+	if err := sh.CheckDimensionLinks(); err != nil {
+		return err
+	}
+	for _, view := range sh.Views {
+		if build == nil || build.Views[view.ID] == nil {
+			return fmt.Errorf("视图 %s 尚未重建", view.Name)
+		}
+		if msg := build.Views[view.ID].Error; msg != "" {
+			return fmt.Errorf("视图 %s 失效：%s", view.Name, msg)
+		}
+	}
+	return nil
+}

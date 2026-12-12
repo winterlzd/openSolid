@@ -27,7 +27,7 @@ func WriteDrawingSVG(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 	if build == nil {
 		build = doc.Rebuild(sh.ID, nil)
 	}
-	if err := sh.CheckDimensionLinks(); err != nil {
+	if err := sh.CheckExport(build); err != nil {
 		return err
 	}
 
@@ -183,15 +183,9 @@ func WriteDrawingSVG(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 		}
 		// View label
 		if v.ShowLabel {
-			lblX := 0.5 * (pv.BoundsMin.X + pv.BoundsMax.X)
-			lblY := fy(pv.BoundsMin.Y - 6.0)
-			label := v.Name
-			if v.Kind == "section" && v.SectionLine != nil && v.SectionLine.Label != "" {
-				label = fmt.Sprintf("剖面 %s-%s", v.SectionLine.Label, v.SectionLine.Label)
-			} else if v.Kind == "detail" && v.DetailCircle != nil && v.DetailCircle.Label != "" {
-				label = fmt.Sprintf("局部视图 %s", v.DetailCircle.Label)
-			}
-			label = fmt.Sprintf("%s  %s", label, FormatScaleLabel(pv.Scale))
+			pos := projectionCaptionPosition(sh, v, pv)
+			label := projectionCaption(v, pv)
+			lblX, lblY := pos.X, fy(pos.Y)
 			fmt.Fprintf(bw, "      <text x=\"%.2f\" y=\"%.2f\" fill=\"#111111\" font-size=\"3.5\" text-anchor=\"middle\">%s</text>\n",
 				lblX, lblY, xmlEscapeText(label))
 		}
@@ -541,7 +535,7 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 	if build == nil {
 		build = doc.Rebuild(sh.ID, nil)
 	}
-	if err := sh.CheckDimensionLinks(); err != nil {
+	if err := sh.CheckExport(build); err != nil {
 		return err
 	}
 
@@ -649,7 +643,10 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 			dxfCircle("SECTION", v.DetailCircle.Center, v.DetailCircle.Radius)
 		}
 		if v.ShowLabel {
-			dxfText("NOTES", V2(0.5*(pv.BoundsMin.X+pv.BoundsMax.X)-10, pv.BoundsMin.Y-6.0), 3.5, v.Name)
+			pos := projectionCaptionPosition(sh, v, pv)
+			text := projectionCaption(v, pv)
+			pos.X -= estimateTextWidthMM(text, 3.5, false) / 2
+			dxfText("NOTES", pos, 3.5, text)
 		}
 	}
 
@@ -731,4 +728,32 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 
 	fmt.Fprintln(bw, "0\nENDSEC\n0\nEOF")
 	return bw.Flush()
+}
+
+func estimateTextWidthMM(s string, sizeMM float64, bold bool) float64 {
+	total := 0.0
+	for _, r := range s {
+		if !isWinAnsiRune(r) {
+			total += 1.0
+			continue
+		}
+		switch r {
+		case ' ', 'i', 'l', 'I', '.', ',', ':', ';', '!', '\'', '|':
+			total += 0.28
+		case 'f', 'j', 'r', 't', '(', ')', '[', ']', '-', '/', '"':
+			total += 0.35
+		case 'M', 'W', 'm', 'w', 'Ø', 'ø', '%', '@':
+			total += 0.80
+		default:
+			if r >= 'A' && r <= 'Z' {
+				total += 0.66
+			} else {
+				total += 0.56
+			}
+		}
+	}
+	if bold {
+		total *= 1.04
+	}
+	return total * sizeMM
 }

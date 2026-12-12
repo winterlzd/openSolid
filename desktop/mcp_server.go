@@ -98,7 +98,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Manage documents/tabs, open/save files, units, undo/redo, rebuild.",
+		Description: "Documents, files (open STEP/IGES), units, history and rebuild.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -117,13 +117,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "Read-only query: summary, faces/edges topoIds (optional featureId filter), features, sketches (with planeXDir/YDir), mass, check, measure, section, hole_standards.",
+		Description: "Read-only model queries. Face/edge topoIds accept featureId. Sketches include local axes.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"what"},
 			"properties": map[string]any{
-				"what":       map[string]any{"type": "string", "enum": []string{"summary", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
+				"what":       map[string]any{"type": "string", "enum": []string{"summary", "exact", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
 				"bodyIndex":  intT,
 				"planarOnly": boolT,
 				"normal":     vecT,
@@ -140,7 +140,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_primitive",
-		Description: "Sketchless 3D primitive (box|cylinder|cone|sphere|prism|tube) on plane/faceTopoId. Box: width=u, height=v, depth=extrude; others: depth/height=extrude. Accepts diameter*/outerDiameter/innerDiameter/inscribed.",
+		Description: "Sketchless solid on plane/faceTopoId. Box width=u, height=v, depth=extrude. Others use depth or height.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -172,7 +172,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_feature",
-		Description: "Sketchless/sketch-backed feature. Inline profile: {kind:rect|circle|polygon|slot|ellipse|polyline,...}. Face cuts default inward (reverse=true). Supports holes, profiles(loft), pathPlane/pathProfile(sweep), hole wizard, fillet/chamfer/shell/draft/pattern/mirror/scale/combine.",
+		Description: "Feature by sketch or inline profile {kind:rect|circle|polygon|slot|ellipse|polyline,...}. Face cuts default inward. Supports holes, profiles (loft), pathPlane/pathProfile (sweep).",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -222,7 +222,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Description: "Atomic multi-op sketchless part builder in 1 call (single undo frame, rollbackOnError default true). Ops: [{type: primitive|feature|ref_geom|manage_feature|sketch, params:{...}}].",
+		Description: "Atomic single-undo part operations [{type:primitive|feature|ref_geom|manage_feature|sketch,params:{...}}]. Rolls back on error by default.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -239,7 +239,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "manage_feature",
-		Description: "Get, update, delete, suppress, reorder, rollback, rename, or toggle visibility of a feature.",
+		Description: "Inspect and edit feature history or visibility.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -258,7 +258,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
-		Description: "Create or delete reference planes (offset|angle|midplane|threePoint|normal) and axes (twoPoint|twoPlane|edge).",
+		Description: "Create or delete reference planes and axes.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -288,13 +288,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
-		Description: "Explicit 2D parametric sketch editing when needed.",
+		Description: "Edit sketches, constraints and supports.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":      map[string]any{"type": "string", "enum": []string{"begin", "edit", "finish", "cancel", "delete", "add_entities", "add_relation", "add_dimension", "update_dimension", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities"}},
+				"action":      map[string]any{"type": "string", "enum": []string{"begin", "edit", "reattach", "finish", "cancel", "delete", "add_entities", "add_relation", "add_dimension", "update_dimension", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities"}},
 				"sketchId":    strT,
 				"plane":       strT,
 				"faceTopoId":  strT,
@@ -318,13 +318,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Description: "Export active part/assembly (step, stl, 3mf, obj), sketch (dxf), or drawing (svg, dxf) to path.",
+		Description: "Part: step-exact/iges (OCCT). Mesh: step/stl/obj/3mf. Drawing: pdf/pdf-all/svg/dxf. Sketch: dxf.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"format", "path"},
 			"properties": map[string]any{
-				"format":   map[string]any{"type": "string", "enum": []string{"step", "stl", "3mf", "obj", "svg", "dxf"}},
+				"format":   map[string]any{"type": "string", "enum": []string{"step-exact", "iges", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
 				"path":     strT,
 				"sketchId": strT,
 			},
@@ -333,27 +333,28 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "assembly",
-		Description: "Manage assemblies, components, transforms, mates, explode views, interference, and mass.",
+		Description: "Components, mates, explode, interference and mass.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":        map[string]any{"type": "string", "enum": []string{"create_from_parts", "insert", "remove", "transform", "move", "rotate", "fix", "suppress", "mate", "delete_mate", "pattern", "explode", "interference", "mass", "inspect"}},
-				"partDocIds":    strArr,
-				"sourceDocId":   strT,
-				"sourcePath":    strT,
-				"presetKind":    strT,
-				"name":          strT,
-				"componentId":   strT,
-				"pos":           vecT,
-				"rotEulerDeg":   vecT,
-				"delta":         vecT,
-				"fixed":         boolT,
-				"mateId":        strT,
-				"mateKind":      strT,
-				"refA":          objT,
-				"refB":          objT,
+				"action":      map[string]any{"type": "string", "enum": []string{"create_from_parts", "insert", "remove", "transform", "move", "rotate", "fix", "suppress", "mate", "repair_mate", "update_mate", "delete_mate", "pattern", "explode", "interference", "mass", "inspect"}},
+				"partDocIds":  strArr,
+				"sourceDocId": strT,
+				"sourcePath":  strT,
+				"presetKind":  strT,
+				"name":        strT,
+				"componentId": strT,
+				"pos":         vecT,
+				"rotEulerDeg": vecT,
+				"delta":       vecT,
+				"fixed":       boolT,
+				"mateId":      strT,
+				"mateKind":    strT,
+				"refA":        objT,
+				"refB":        objT,
+				"refC":        objT, "refD": objT,
 				"value":         numT,
 				"pattern":       objT,
 				"explodeViewId": strT,
@@ -364,7 +365,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "drawing",
-		Description: "Manage 2D engineering drawings, sheets, views, dimensions, notes, BOM, balloons, and centermarks.",
+		Description: "Drawing sheets, views, annotations and BOM.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -666,12 +667,22 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 			}
 			sketches := make([]map[string]any, 0, len(t.partDoc.Sketches))
 			for _, sk := range t.partDoc.Sketches {
-				sketches = append(sketches, map[string]any{
+				item := map[string]any{
 					"id":          sk.ID,
 					"name":        sk.Name,
 					"support":     sk.Support,
 					"entityCount": len(sk.Entities),
-				})
+				}
+				if sk.SupportRef != nil {
+					item["supportKind"] = sk.SupportRef.Kind
+					if sk.SupportRef.Face != nil {
+						item["faceTopoId"] = sk.SupportRef.Face.TopoID
+					}
+				}
+				if t.partBuild != nil && t.partBuild.SupportErrors[sk.ID] != "" {
+					item["supportError"] = t.partBuild.SupportErrors[sk.ID]
+				}
+				sketches = append(sketches, item)
 			}
 			refPlanes := make([]map[string]any, 0, len(t.partDoc.RefPlanes))
 			for _, rp := range t.partDoc.RefPlanes {
@@ -682,6 +693,9 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 					"origin": vec3Arr(rp.Plane.Origin),
 					"normal": vec3Arr(rp.Plane.Normal()),
 				})
+			}
+			if imp := t.partDoc.Imported; imp != nil && t.partBuild != nil && t.partBuild.ImportedMetrics != nil {
+				out["imported"] = ImportedView{Name: imp.Name, Format: imp.Format, Metrics: *t.partBuild.ImportedMetrics}
 			}
 			out["features"] = feats
 			out["sketches"] = sketches

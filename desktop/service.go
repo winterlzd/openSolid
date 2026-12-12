@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
+	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 )
 
 // Command is sent to the page when a menu item runs a workspace command.
@@ -173,6 +174,8 @@ type BodyView struct {
 
 // SketchView is a sketch as the page draws and edits it.
 type SketchView struct {
+	SupportError   string            `json:"supportError,omitempty"`
+	SupportRef     *cad.SupportRef   `json:"supportRef,omitempty"`
 	ID             string            `json:"id"`
 	Name           string            `json:"name"`
 	Support        string            `json:"support"`
@@ -325,6 +328,8 @@ type MassResult struct {
 
 // Snapshot is everything the page needs to draw the whole window.
 type Snapshot struct {
+	Imported       *ImportedView        `json:"imported,omitempty"`
+	ExactAvailable bool                 `json:"exactAvailable,omitempty"`
 	Revision       int                  `json:"revision"`
 	BodyRev        int                  `json:"bodyRev"`
 	SketchRev      int                  `json:"sketchRev"`
@@ -551,7 +556,8 @@ func (s *Solid) Open() (Snapshot, error) {
 		Parent: mygo.FocusedWindow(),
 		Title:  "打开文档",
 		Filters: []mygo.FileFilter{
-			{Name: "openSolid 所有文档", Extensions: []string{"osd", "osa", "osdrw", "json"}},
+			{Name: "所有支持的文档", Extensions: []string{"osd", "osa", "osdrw", "json", "step", "stp", "iges", "igs"}},
+			{Name: "STEP / IGES 实体", Extensions: []string{"step", "stp", "iges", "igs"}},
 			{Name: "openSolid 零件", Extensions: []string{"osd", "json"}},
 			{Name: "openSolid 装配体", Extensions: []string{"osa"}},
 			{Name: "openSolid 工程图", Extensions: []string{"osdrw"}},
@@ -568,6 +574,9 @@ func (s *Solid) Open() (Snapshot, error) {
 
 // OpenPath loads a saved part (.osd), assembly (.osa), or drawing (.osdrw) auto-detecting its format.
 func (s *Solid) OpenPath(path string) (Snapshot, error) {
+	if format := exchangeFormat(path); format != "" {
+		return s.importModel(path, format)
+	}
 	return s.openDocumentAtPath(path)
 }
 
@@ -710,7 +719,11 @@ func (s *Solid) ExportFile(format string) (string, error) {
 	s.mu.Unlock()
 
 	if kind == DocKindDrawing {
-		return s.ExportDrawingFile(format)
+		switch format {
+		case "pdf", "pdf-all", "svg", "dxf":
+			return s.ExportDrawingFile(format)
+		}
+		return "", fmt.Errorf("请使用工程图的 PDF、SVG 或 DXF 导出")
 	}
 	if !s.gui {
 		return "", fmt.Errorf("无头模式请使用 ExportPath")
@@ -722,6 +735,10 @@ func (s *Solid) ExportFile(format string) (string, error) {
 	if ext == "" {
 		ext = "stl"
 	}
+	exportFormat := ext
+	if ext == "step-exact" {
+		ext = "step"
+	}
 	filterName := strings.ToUpper(ext) + " 文件"
 	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 		Parent:      mygo.FocusedWindow(),
@@ -732,7 +749,7 @@ func (s *Solid) ExportFile(format string) (string, error) {
 	if err != nil || path == "" {
 		return "", err
 	}
-	if err := s.ExportPath(ext, path); err != nil {
+	if err := s.ExportPath(exportFormat, path); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -743,9 +760,13 @@ func (s *Solid) ExportSTLPath(path string) error {
 	return s.ExportPath("stl", path)
 }
 
-// ExportPath exports the active part/assembly ("stl", "obj", "3mf", "step") or drawing ("svg", "dxf") to path.
+// ExportPath exports the active part/assembly ("stl", "obj", "3mf", "step") or drawing ("pdf", "svg", "dxf") to path.
 func (s *Solid) ExportPath(format, path string) error {
 	ext := strings.ToLower(strings.TrimPrefix(format, "."))
+	if ext == "step-exact" || ext == "iges" {
+		_, err := s.exportExact(ext, path)
+		return err
+	}
 	s.mu.Lock()
 	t := s.ws.activeTab()
 	kind := t.kind
@@ -753,66 +774,43 @@ func (s *Solid) ExportPath(format, path string) error {
 		s.mu.Unlock()
 		return s.ExportDrawingPath(ext, path)
 	}
-	if kind == DocKindAssembly {
-		if t.asmBuild == nil {
-			t.asmBuild = t.asmDoc.Rebuild(s.ws)
+	// Keep document, solved poses and meshes from the same revision until
+	// the writer has consumed them. No partial replacement on write errors.
+	err := replaceFile(path, func(f *os.File) error {
+		if kind == DocKindAssembly {
+			if t.asmBuild == nil {
+				t.asmBuild = t.asmDoc.Rebuild(s.ws)
+			}
+			if err := t.asmDoc.CheckModel(t.asmBuild); err != nil {
+				return err
+			}
+			return writeAssemblyFile(ext, f, t.asmDoc, t.asmBuild, t.explodeFactor > 0.5)
 		}
-		if len(t.asmBuild.Components) == 0 {
-			s.mu.Unlock()
-			return fmt.Errorf("装配体中没有可导出的零部件")
-		}
-		asmDoc := t.asmDoc
-		asmBuild := t.asmBuild
-		exploded := t.explodeFactor > 0.5
-		s.mu.Unlock()
-		if err := exportAssemblyFile(ext, path, asmDoc, asmBuild, exploded); err != nil {
+		if err := t.partDoc.CheckModel(t.partBuild); err != nil {
 			return err
 		}
-		s.mu.Lock()
-		t.last = "已导出 " + filepath.Base(path)
-		t.rev++
-		s.unlockAndNotify(true)
-		return nil
-	}
-	if t.partBuild == nil || len(t.partBuild.Bodies) == 0 {
-		s.mu.Unlock()
-		return fmt.Errorf("没有可导出的实体")
-	}
-	bodies := append([]*cad.Mesh(nil), t.partBuild.Bodies...)
-	s.mu.Unlock()
-
-	f, err := os.Create(path)
+		bodies := t.partBuild.Bodies
+		switch ext {
+		case "", "stl":
+			merged := &cad.Mesh{}
+			for _, b := range bodies {
+				merged.Append(b)
+			}
+			return merged.WriteSTL(f)
+		case "obj":
+			return cad.WriteOBJ(f, bodies)
+		case "3mf":
+			return cad.Write3MF(f, bodies)
+		case "step", "stp":
+			return cad.WriteSTEP(f, bodies)
+		default:
+			return fmt.Errorf("不支持导出 %s 格式（支持 STL/OBJ/3MF/STEP）", strings.ToUpper(ext))
+		}
+	})
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
-	defer f.Close()
-
-	switch ext {
-	case "", "stl":
-		merged := &cad.Mesh{}
-		for _, b := range bodies {
-			merged.Append(b)
-		}
-		if err := merged.WriteSTL(f); err != nil {
-			return err
-		}
-	case "obj":
-		if err := cad.WriteOBJ(f, bodies); err != nil {
-			return err
-		}
-	case "3mf":
-		if err := cad.Write3MF(f, bodies); err != nil {
-			return err
-		}
-	case "step", "stp":
-		if err := cad.WriteSTEP(f, bodies); err != nil {
-			return err
-		}
-	default:
-		return fmt.Errorf("不支持导出 %s 格式（支持 STL/OBJ/3MF/STEP）", strings.ToUpper(ext))
-	}
-
-	s.mu.Lock()
 	t.last = "已导出 " + filepath.Base(path)
 	t.rev++
 	s.unlockAndNotify(true)
@@ -876,12 +874,7 @@ func (s *Solid) ExportSketchDXFPath(sketchID, path string) error {
 	skCopy := sk.Clone()
 	s.mu.Unlock()
 
-	f, err := os.Create(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if err := cad.WriteDXF(f, skCopy); err != nil {
+	if err := replaceFile(path, func(f *os.File) error { return cad.WriteDXF(f, skCopy) }); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -985,6 +978,18 @@ func (s *Solid) BeginSketchOnPlane(support SketchSupportInput) (Snapshot, error)
 	var supRef *cad.SupportRef
 	switch support.Kind {
 	case "face":
+		if support.TopoID != "" {
+			if t.partBuild == nil {
+				t.partBuild = t.partDoc.Rebuild()
+			}
+			sf, err := cad.ResolvePlanarFace(t.partBuild.Bodies, cad.TopoID(support.TopoID))
+			if err != nil {
+				s.mu.Unlock()
+				return Snapshot{}, err
+			}
+			support.Normal = sf.Normal
+			support.Origin = support.Origin.Add(sf.Normal.Scale(sf.Origin.Sub(support.Origin).Dot(sf.Normal)))
+		}
 		n := support.Normal.Unit()
 		if n.Len() < 0.5 {
 			snap := s.snapshot(true)
@@ -3580,6 +3585,10 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		RedoLabel:     redoLabel,
 		Platform:      platformName(),
 	}
+	p.ExactAvailable = exchange.Available()
+	if imp := t.partDoc.Imported; imp != nil && t.partBuild.ImportedMetrics != nil {
+		p.Imported = &ImportedView{Name: imp.Name, Format: imp.Format, Metrics: *t.partBuild.ImportedMetrics}
+	}
 	for _, sk := range t.partDoc.Sketches {
 		isEdit := t.editID != "" && t.editID == sk.ID
 		var solve cad.SolveResult
@@ -3594,6 +3603,8 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		}
 		vis := !sk.Hidden && !t.hiddenIDs["sketch:"+sk.ID]
 		view := buildSketchView(sk, solve, consumed[sk.ID], vis)
+		view.SupportError = t.partBuild.SupportErrors[sk.ID]
+		view.SupportRef = sk.SupportRef.Clone()
 		if isEdit {
 			p.Mode = "sketch"
 			p.SketchID = sk.ID

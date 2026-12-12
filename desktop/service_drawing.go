@@ -1257,7 +1257,7 @@ func (s *Solid) DeleteCentermark(cmID string) (Snapshot, error) {
 	return snap, fmt.Errorf("未找到中心符号线：%s", cmID)
 }
 
-// ExportDrawingFile prompts for a destination file in GUI mode and exports the active sheet as SVG or DXF.
+// ExportDrawingFile prompts for a destination file in GUI mode and exports the active sheet as PDF, SVG or DXF.
 func (s *Solid) ExportDrawingFile(format string) (string, error) {
 	if !s.gui {
 		return "", fmt.Errorf("无头模式请使用 ExportDrawingPath")
@@ -1272,7 +1272,12 @@ func (s *Solid) ExportDrawingFile(format string) (string, error) {
 	s.mu.Unlock()
 
 	ext := strings.ToLower(strings.TrimPrefix(format, "."))
-	if ext != "dxf" {
+	allSheets := ext == "pdf-all"
+	if allSheets {
+		ext = "pdf"
+		title += "-全部图纸"
+	}
+	if ext != "dxf" && ext != "pdf" {
 		ext = "svg"
 	}
 	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
@@ -1284,13 +1289,16 @@ func (s *Solid) ExportDrawingFile(format string) (string, error) {
 	if err != nil || path == "" {
 		return "", err
 	}
+	if allSheets {
+		ext = "pdf-all"
+	}
 	if err := s.ExportDrawingPath(ext, path); err != nil {
 		return "", err
 	}
 	return path, nil
 }
 
-// ExportDrawingPath exports the active drawing sheet to path in "svg" or "dxf" format.
+// ExportDrawingPath exports the active drawing sheet to path in "pdf", "svg" or "dxf" format. Use "pdf-all" for every sheet.
 func (s *Solid) ExportDrawingPath(format, path string) error {
 	ext := strings.ToLower(strings.TrimPrefix(format, "."))
 	s.mu.Lock()
@@ -1302,7 +1310,7 @@ func (s *Solid) ExportDrawingPath(format, path string) error {
 	if t.drwBuild == nil {
 		s.rebuildTabLocked(t)
 	}
-	if err = sh.CheckDimensionLinks(); err != nil {
+	if err = sh.CheckExport(t.drwBuild); err != nil {
 		s.mu.Unlock()
 		return err
 	}
@@ -1310,10 +1318,14 @@ func (s *Solid) ExportDrawingPath(format, path string) error {
 		switch ext {
 		case "", "svg":
 			return cad.WriteDrawingSVG(f, t.drwDoc, sh.ID, t.drwBuild)
+		case "pdf-all":
+			return cad.WriteDrawingBookPDF(f, t.drwDoc, s.ws)
+		case "pdf":
+			return cad.WriteDrawingPDF(f, t.drwDoc, sh.ID, t.drwBuild)
 		case "dxf":
 			return cad.WriteDrawingDXF(f, t.drwDoc, sh.ID, t.drwBuild)
 		default:
-			return fmt.Errorf("工程图不支持导出 %s 格式（支持 SVG/DXF）", strings.ToUpper(ext))
+			return fmt.Errorf("工程图不支持导出 %s 格式（支持 PDF/SVG/DXF）", strings.ToUpper(ext))
 		}
 	})
 	if err != nil {

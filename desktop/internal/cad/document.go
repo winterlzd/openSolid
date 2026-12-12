@@ -8,8 +8,8 @@ import (
 )
 
 // DocumentVersion is the format this build reads and writes.
-// Versions 1 and 2 are read with full backward compatibility.
-const DocumentVersion = 3
+// Preserve the v3 format for plain parts that need no new records.
+const DocumentVersion = 4
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -132,17 +132,18 @@ type Feature struct {
 // Document is a part: its sketches, reference geometry, ordered feature history
 // and rollback state; nothing that belongs to a window (camera, selection).
 type Document struct {
-	Version       int         `json:"version"`
-	Title         string      `json:"title"`
-	Units         string      `json:"units"`
-	Sketches      []*Sketch   `json:"sketches"`
-	Features      []*Feature  `json:"features"`
-	RefPlanes     []*RefPlane `json:"refPlanes,omitempty"`
-	RefAxes       []*RefAxis  `json:"refAxes,omitempty"`
-	RefPoints     []*RefPoint `json:"refPoints,omitempty"`
-	RollbackAfter string      `json:"rollbackAfter,omitempty"`
-	NextID        int         `json:"nextId"`
-	Created       time.Time   `json:"created"`
+	Imported      *ImportedBody `json:"imported,omitempty"`
+	Version       int           `json:"version"`
+	Title         string        `json:"title"`
+	Units         string        `json:"units"`
+	Sketches      []*Sketch     `json:"sketches"`
+	Features      []*Feature    `json:"features"`
+	RefPlanes     []*RefPlane   `json:"refPlanes,omitempty"`
+	RefAxes       []*RefAxis    `json:"refAxes,omitempty"`
+	RefPoints     []*RefPoint   `json:"refPoints,omitempty"`
+	RollbackAfter string        `json:"rollbackAfter,omitempty"`
+	NextID        int           `json:"nextId"`
+	Created       time.Time     `json:"created"`
 }
 
 // NewDocument returns an empty part with a name.
@@ -228,15 +229,18 @@ func (d *Document) RemoveFeature(id string) {
 
 // BuildResult is the rebuilt geometry of a document.
 type BuildResult struct {
-	Bodies      []*Mesh
-	BodyTess    []*Tessellation
-	Effects     map[string]*Mesh
-	Ops         map[string]string
-	RolledBack  map[string]bool
-	ParentChild map[string][]string
-	Warnings    []string
-	Volume      float64
-	Error       string
+	ImportedMetrics *ExactMetrics
+	SupportErrors   map[string]string
+	PlaneErrors     map[string]string
+	Bodies          []*Mesh
+	BodyTess        []*Tessellation
+	Effects         map[string]*Mesh
+	Ops             map[string]string
+	RolledBack      map[string]bool
+	ParentChild     map[string][]string
+	Warnings        []string
+	Volume          float64
+	Error           string
 }
 
 // Rebuild evaluates the history in order up to RollbackAfter: every feature sees
@@ -244,12 +248,23 @@ type BuildResult struct {
 // without discarding the geometry built so far.
 func (d *Document) Rebuild() *BuildResult {
 	res := &BuildResult{
-		Effects:     map[string]*Mesh{},
-		Ops:         map[string]string{},
-		RolledBack:  map[string]bool{},
-		ParentChild: map[string][]string{},
+		SupportErrors: map[string]string{},
+		Effects:       map[string]*Mesh{},
+		Ops:           map[string]string{},
+		RolledBack:    map[string]bool{},
+		ParentChild:   map[string][]string{},
 	}
 
+	if d.Imported != nil {
+		metrics, mesh, _, err := d.Imported.decode(true)
+		if err != nil {
+			res.Error = err.Error()
+			res.Warnings = append(res.Warnings, res.Error)
+			return res
+		}
+		res.ImportedMetrics = &metrics
+		res.Bodies = []*Mesh{mesh}
+	}
 	d.updateRefPlanes(res)
 
 	refreshedSketches := make(map[string]bool)
@@ -268,9 +283,11 @@ func (d *Document) Rebuild() *BuildResult {
 		}
 
 		d.updateRefPlanes(res)
-		d.refreshSketchSupportPlanes(res, refreshedSketches, f)
-
-		mesh, err := d.featureMesh(f, res)
+		var mesh *Mesh
+		err := d.refreshSketchSupportPlanes(res, refreshedSketches, f)
+		if err == nil {
+			mesh, err = d.featureMesh(f, res)
+		}
 		if err != nil {
 			f.Error = err.Error()
 			res.Warnings = append(res.Warnings, fmt.Sprintf("%s：%s", f.Name, err))
@@ -350,7 +367,13 @@ func (d *Document) Rebuild() *BuildResult {
 	}
 
 	// Refresh any unconsumed sketches (e.g. a newly created sketch waiting on a body face).
-	d.refreshSketchSupportPlanes(res, refreshedSketches, nil)
+	d.updateRefPlanes(res)
+	_ = d.refreshSketchSupportPlanes(res, refreshedSketches, nil)
+	for _, rp := range d.RefPlanes {
+		if msg := res.PlaneErrors[rp.ID]; msg != "" {
+			res.Warnings = append(res.Warnings, rp.Name+"："+msg)
+		}
+	}
 
 	// Drop bodies a cut removed entirely.
 	kept := res.Bodies[:0]
@@ -442,89 +465,6 @@ func mergeBodyIntoList(bodies []*Mesh, add *Mesh) []*Mesh {
 	return append(untouched, merged)
 }
 
-func (d *Document) updateRefPlanes(res *BuildResult) {
-	for _, rp := range d.RefPlanes {
-		_ = BuildRefPlane(d, res, rp)
-	}
-}
-
-func (d *Document) refreshSketchSupportPlanes(res *BuildResult, refreshed map[string]bool, forFeature *Feature) {
-	// Determine which sketches to refresh right now:
-	// when forFeature != nil, refresh the sketch(es) consumed by forFeature (once);
-	// when forFeature == nil at the end of Rebuild, refresh any remaining unconsumed sketches.
-	shouldRefresh := func(id string) bool {
-		if refreshed[id] {
-			return false
-		}
-		if forFeature == nil {
-			return true
-		}
-		return forFeature.SketchID == id ||
-			forFeature.PathSketchID == id ||
-			forFeature.SecondSketchID == id ||
-			contains(forFeature.ProfileSketchIDs, id) ||
-			contains(forFeature.GuideSketchIDs, id)
-	}
-
-	for _, s := range d.Sketches {
-		if !shouldRefresh(s.ID) {
-			continue
-		}
-		if s.SupportRef == nil {
-			continue
-		}
-		switch s.SupportRef.Kind {
-		case "refPlane":
-			if rp := d.RefPlaneByID(s.SupportRef.ID); rp != nil {
-				s.Plane = projectSketchPlaneOnto(s.Plane, rp.Plane.Origin, rp.Plane.Normal())
-				refreshed[s.ID] = true
-			}
-		case "face":
-			if s.SupportRef.Face == nil || len(res.Bodies) == 0 {
-				continue
-			}
-			ref := s.SupportRef.Face
-			matched := false
-			var targetOrigin, targetNormal Vec3
-			if ref.TopoID != "" {
-				for _, b := range res.Bodies {
-					if sf, ok := b.Faces[ref.TopoID]; ok && sf.Planar {
-						targetOrigin, targetNormal = sf.Origin, sf.Normal
-						matched = true
-						break
-					}
-				}
-			}
-			if !matched {
-				n := ref.Normal.Unit()
-				bestDist := math.Inf(1)
-				var bestPF PlanarFace
-				for _, b := range res.Bodies {
-					for _, pf := range b.PlanarFaces() {
-						if pf.Normal.Dot(n) > 0.999 {
-							dist := math.Abs(pf.W - n.Dot(ref.Point))
-							if dist < bestDist {
-								bestDist = dist
-								bestPF = pf
-							}
-						}
-					}
-				}
-				if bestDist < 1e3 && !math.IsInf(bestDist, 1) {
-					targetOrigin, targetNormal = bestPF.Center, bestPF.Normal
-					matched = true
-				}
-			}
-			if matched {
-				s.Plane = projectSketchPlaneOnto(s.Plane, targetOrigin, targetNormal)
-				ref.Point = s.Plane.Origin
-				ref.Normal = s.Plane.Normal()
-				refreshed[s.ID] = true
-			}
-		}
-	}
-}
-
 // projectSketchPlaneOnto moves cur.Origin along targetNormal onto the plane
 // (targetOrigin, targetNormal), preserving in-plane X/Y offset and axes when
 // normals align (or minimally reorienting if the support face tilted).
@@ -577,73 +517,20 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			return nil, fmt.Errorf("缺少孔位草图")
 		}
 		return d.holeMesh(f, s, res)
-	case FeatPattern:
+	case FeatPattern, FeatCircular:
 		src := res.Effects[f.SourceFeature]
 		if src == nil {
 			return nil, fmt.Errorf("阵列源特征没有生成实体")
 		}
-		count1 := f.Count
-		count2 := f.Count2
-		if count2 < 1 {
-			count2 = 1
-		}
-		if count1*count2 < 2 {
-			return nil, fmt.Errorf("阵列数量至少为 2")
+		items, err := d.patternPlacements(f)
+		if err != nil {
+			return nil, err
 		}
 		out := &Mesh{}
-		for i := 0; i < count1; i++ {
-			for j := 0; j < count2; j++ {
-				if i == 0 && j == 0 {
-					continue
-				}
-				delta := f.Spacing.Scale(float64(i)).Add(f.Spacing2.Scale(float64(j)))
-				out.Append(src.Translate(delta))
-			}
-		}
-		return out, nil
-	case FeatCircular:
-		src := res.Effects[f.SourceFeature]
-		if src == nil {
-			return nil, fmt.Errorf("圆周阵列的源特征没有生成实体")
-		}
-		count := f.Count
-		if count < 2 {
-			return nil, fmt.Errorf("圆周阵列数量至少为 2")
-		}
-		angle := f.Angle
-		if angle <= 0 || angle > 360 {
-			angle = 360
-		}
-		var axOrig, axis Vec3
-		if f.AxisRef != nil && f.AxisRef.Length() > 1e-6 {
-			axOrig, axis = f.AxisRef.A, f.AxisRef.Dir()
-		} else {
-			foundAxis := false
-			for _, ra := range d.RefAxes {
-				if ra.ID == f.Axis {
-					axOrig, axis = ra.Origin, ra.Dir.Unit()
-					foundAxis = true
-					break
-				}
-			}
-			if !foundAxis {
-				switch f.Axis {
-				case "x":
-					axis = V3(1, 0, 0)
-				case "y":
-					axis = V3(0, 1, 0)
-				default:
-					axis = V3(0, 0, 1)
-				}
-			}
-		}
-		step := angle * math.Pi / 180 / float64(count)
-		if angle < 359.99 && count > 1 {
-			step = angle * math.Pi / 180 / float64(count-1)
-		}
-		out := &Mesh{}
-		for i := 1; i < count; i++ {
-			out.Append(RotateMeshAround(src, axOrig, axis, step*float64(i)))
+		for _, item := range items {
+			copyMesh := src.Transform(item.mat)
+			copyMesh.renamePatternFaces(f.ID, item.key)
+			out.Append(copyMesh)
 		}
 		return out, nil
 	case FeatChamfer, FeatFillet:
@@ -899,6 +786,9 @@ func (d *Document) throughDepth(res *BuildResult) float64 {
 func (d *Document) Marshal() ([]byte, error) {
 	cp := *d
 	cp.Version = DocumentVersion
+	if d.Imported == nil {
+		cp.Version = 3
+	}
 	return json.MarshalIndent(&cp, "", "  ")
 }
 
@@ -916,6 +806,11 @@ func UnmarshalDocument(data []byte) (*Document, error) {
 	}
 	if d.Units == "" {
 		d.Units = "mm"
+	}
+	if d.Imported != nil {
+		if _, _, _, err := d.Imported.decode(true); err != nil {
+			return nil, err
+		}
 	}
 	for _, s := range d.Sketches {
 		if s.Plane.Normal().Len() < 0.5 {
@@ -988,4 +883,72 @@ func (d *Document) Summary(res *BuildResult) []FeatureSummary {
 		})
 	}
 	return out
+}
+
+type patternPlacement struct {
+	mat Mat4
+	key string
+}
+
+// Share placement and stable instance coordinates between rendering and exact
+// reconstruction. A count change on the second axis must not renumber a row.
+func (d *Document) patternPlacements(f *Feature) ([]patternPlacement, error) {
+	var out []patternPlacement
+	count := f.Count
+	if f.Kind == FeatPattern {
+		count2 := max(1, f.Count2)
+		if count < 1 || count2 > 10000 || count > 10000/count2 || count*count2 < 2 {
+			return nil, fmt.Errorf("线性阵列数量必须在 2 至 10000 之间")
+		}
+		for i := 0; i < count; i++ {
+			for j := 0; j < count2; j++ {
+				if i == 0 && j == 0 {
+					continue
+				}
+				offset := f.Spacing.Scale(float64(i)).Add(f.Spacing2.Scale(float64(j)))
+				out = append(out, patternPlacement{Translate4(offset), fmt.Sprintf("%d_%d", i, j)})
+			}
+		}
+	} else {
+		if count < 2 || count > 10000 {
+			return nil, fmt.Errorf("圆周阵列数量必须在 2 至 10000 之间")
+		}
+		angle := f.Angle
+		if angle <= 0 || angle > 360 {
+			angle = 360
+		}
+		var axOrig, axis Vec3
+		if f.AxisRef != nil && f.AxisRef.Length() > 1e-6 {
+			axOrig, axis = f.AxisRef.A, f.AxisRef.Dir()
+		} else {
+			foundAxis := false
+			for _, ra := range d.RefAxes {
+				if ra.ID == f.Axis {
+					axOrig, axis = ra.Origin, ra.Dir.Unit()
+					foundAxis = true
+					break
+				}
+			}
+			if !foundAxis {
+				switch f.Axis {
+				case "x":
+					axis = V3(1, 0, 0)
+				case "y":
+					axis = V3(0, 1, 0)
+				default:
+					axis = V3(0, 0, 1)
+				}
+			}
+		}
+		step := angle * math.Pi / 180 / float64(count)
+		if angle < 359.99 && count > 1 {
+			step = angle * math.Pi / 180 / float64(count-1)
+		}
+
+		for i := 1; i < count; i++ {
+			transform := Translate4(axOrig).Mul(RotateAxis4(axis, step*float64(i))).Mul(Translate4(axOrig.Scale(-1)))
+			out = append(out, patternPlacement{transform, fmt.Sprint(i)})
+		}
+	}
+	return out, nil
 }

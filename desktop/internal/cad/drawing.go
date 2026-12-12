@@ -206,12 +206,12 @@ func FormatScaleLabel(scale float64) string {
 		if math.Abs(inv-math.Round(inv)) < 1e-3 {
 			return fmt.Sprintf("1:%d", int(math.Round(inv)))
 		}
-		return fmt.Sprintf("1:%.2g", inv)
+		return fmt.Sprintf("1:%.6g", inv)
 	}
 	if math.Abs(scale-math.Round(scale)) < 1e-3 {
 		return fmt.Sprintf("%d:1", int(math.Round(scale)))
 	}
-	return fmt.Sprintf("%.2g:1", scale)
+	return fmt.Sprintf("%.6g:1", scale)
 }
 
 // NewDrawingDoc creates a new drawing document with one default sheet (A3 landscape, GB First-Angle).

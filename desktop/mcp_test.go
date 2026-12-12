@@ -950,3 +950,126 @@ func TestMCPRecoveryCopies(t *testing.T) {
 		t.Fatal("invalid ID accepted")
 	}
 }
+
+func referenceClient(t *testing.T, s *Solid) *mcpTestClient {
+	t.Helper()
+	t.Setenv("OPEN_SOLID_MCP_DISABLED", "")
+	t.Setenv("OPEN_SOLID_MCP_ADDR", "127.0.0.1:0")
+	srv, stop := startMCPServer(s)
+	t.Cleanup(stop)
+	if srv == nil {
+		t.Fatal("failed to start MCP server")
+	}
+	return newMCPTestClient(t, srv.Addr())
+}
+
+func TestMCPReferenceRepairAndLinkedBatchIsolation(t *testing.T) {
+	s, id, top := staleSupportFixture(t)
+	c := referenceClient(t, s)
+	part := s.ws.activeTab()
+	drw, err := s.CreateDrawingFromDoc(part.id, "A4", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drawing := s.ws.findTab(drw.DocID)
+	if err = s.ExportDrawingPath("svg", filepath.Join(t.TempDir(), "bad.svg")); err == nil {
+		t.Fatal("exported invalid source drawing")
+	}
+	if _, err = s.SwitchTab(part.id); err != nil {
+		t.Fatal(err)
+	}
+	rev, n := drawing.rev, len(part.undo)
+	raw := c.mustTool("inspect", map[string]any{"what": "sketches"})
+	if raw["sketches"].([]any)[1].(map[string]any)["supportError"] == nil {
+		t.Fatal("diagnostic missing")
+	}
+	repair := map[string]any{"action": "reattach", "sketchId": id, "faceTopoId": top}
+	op := map[string]any{"type": "sketch", "params": repair}
+	badOp := map[string]any{"type": "sketch", "params": map[string]any{"action": "reattach", "sketchId": id, "faceTopoId": "invalid"}}
+	if _, isErr, _ := c.callTool("build_part", map[string]any{"ops": []any{op, badOp}}); !isErr {
+		t.Fatal("invalid batch succeeded")
+	}
+	if part.partBuild.SupportErrors[id] == "" || drawing.rev != rev || len(part.undo) != n {
+		t.Fatal("rollback leaked to history or drawing")
+	}
+	c.mustTool("build_part", map[string]any{"ops": []any{op}})
+	if drawing.rev != rev+1 || len(part.undo) != n+1 || part.partBuild.SupportErrors[id] != "" {
+		t.Fatal("repair did not propagate exactly once")
+	}
+	s.Undo()
+	c.mustTool("sketch", repair)
+	if part.partBuild.SupportErrors[id] != "" {
+		t.Fatal("direct support repair failed")
+	}
+	if _, err = s.SwitchTab(drw.DocID); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ExportDrawingPath("svg", filepath.Join(t.TempDir(), "ok.svg")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMCPRepairAndReplaceMate(t *testing.T) {
+	s, id, ref := staleMateFixture(t)
+	c := referenceClient(t, s)
+	info := c.mustTool("assembly", map[string]any{"action": "inspect"})
+	m := info["mates"].([]any)[0].(map[string]any)
+	if m["status"] != "dangling" || m["brokenRefs"].([]any)[0] != "A" {
+		t.Fatalf("missing status: %+v", m)
+	}
+	c.mustTool("assembly", map[string]any{"action": "repair_mate", "mateId": id})
+	if s.Undo().Assembly.Mates[0].Status != "dangling" {
+		t.Fatal("failed to undo")
+	}
+	c.mustTool("assembly", map[string]any{"action": "update_mate", "mateId": id, "refA": ref, "refB": m["refB"]})
+	if s.State().Assembly.Mates[0].Status != "satisfied" {
+		t.Fatal("manual repair failed")
+	}
+}
+
+func TestMCPDrawingPDFUsesActiveSheetAndGuardsDelivery(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	dest := filepath.Join(t.TempDir(), "安装板.pdf")
+	if _, err := s.OpenPath("testdata/r1/plate.osdrw"); err != nil {
+		t.Fatal(err)
+	}
+	req := map[string]any{"format": "pdf", "path": dest}
+	result := c.mustTool("export", req)
+	b, err := os.ReadFile(dest)
+	if err != nil || !bytes.HasPrefix(b, []byte("%PDF-1.4")) || num(result, "bytes") != float64(len(b)) {
+		t.Fatalf("bad export: %v %v", result, err)
+	}
+	if _, err = s.OpenPath("testdata/r1/missing-hole.osdrw"); err != nil {
+		t.Fatal(err)
+	}
+	if _, bad, _ := c.callTool("export", req); !bad {
+		t.Fatal("exported dangling dimension")
+	}
+	if got, _ := os.ReadFile(dest); !bytes.Equal(got, b) {
+		t.Fatal("failed export overwrote prior PDF")
+	}
+}
+
+func TestMCPOCCTWorkflow(t *testing.T) {
+	requireOCCT(t)
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("build_part", map[string]any{"ops": []any{map[string]any{"type": "primitive", "params": map[string]any{"kind": "cylinder", "radius": 10, "depth": 32}}}})
+	exact := c.mustTool("inspect", map[string]any{"what": "exact"})
+	metrics := exact["model"].(map[string]any)
+	if math.Abs(num(metrics, "volume")-3200*math.Pi) > 1e-6 || num(metrics, "cylinders") != 1 {
+		t.Fatalf("analytic cylinder: %v", metrics)
+	}
+	dst := filepath.Join(t.TempDir(), "cylinder.step")
+	out := c.mustTool("export", map[string]any{"format": "step-exact", "path": dst})
+	if out["exact"].(map[string]any)["readback"] == nil {
+		t.Fatal("missing readback validation")
+	}
+	c.mustTool("workspace", map[string]any{"action": "open", "path": dst})
+	summary := c.mustTool("inspect", map[string]any{"what": "summary"})
+	raw, _ := json.Marshal(summary)
+	if summary["imported"] == nil || bytes.Contains(raw, []byte("archive")) || len(raw) > 4096 {
+		t.Fatalf("expected compact imported metrics, got %d bytes", len(raw))
+	}
+}

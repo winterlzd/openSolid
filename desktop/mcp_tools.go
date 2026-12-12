@@ -162,6 +162,12 @@ func (a *mcpAdapter) handleInspect(_ context.Context, raw json.RawMessage) (*mcp
 	switch strings.ToLower(strings.TrimSpace(args.What)) {
 	case "", "summary":
 		return mcp.JSONResult(a.compactActiveDoc()), nil
+	case "exact":
+		report, err := a.svc.InspectExact()
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(report), nil
 
 	case "faces":
 		a.svc.mu.Lock()
@@ -282,7 +288,7 @@ func (a *mcpAdapter) handleInspect(_ context.Context, raw json.RawMessage) (*mcp
 				}
 				ents = append(ents, item)
 			}
-			out = append(out, map[string]any{
+			info := map[string]any{
 				"id":              sk.ID,
 				"name":            sk.Name,
 				"support":         sk.Support,
@@ -293,7 +299,14 @@ func (a *mcpAdapter) handleInspect(_ context.Context, raw json.RawMessage) (*mcp
 				"entityCount":     len(sk.Entities),
 				"constraintCount": len(sk.Constraints),
 				"entities":        ents,
-			})
+			}
+			if sk.SupportRef != nil {
+				info["supportRef"] = sk.SupportRef.Clone()
+			}
+			if t.partBuild != nil && t.partBuild.SupportErrors[sk.ID] != "" {
+				info["supportError"] = t.partBuild.SupportErrors[sk.ID]
+			}
+			out = append(out, info)
 		}
 		a.svc.mu.Unlock()
 		return mcp.JSONResult(map[string]any{"count": len(out), "sketches": out}), nil
@@ -936,6 +949,11 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 		return nil, err
 	}
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "reattach":
+		if _, err := a.svc.ReattachSketchSupport(args.SketchID, supportInput(args)); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(args.SketchID)), nil
 	case "begin":
 		var sup SketchSupportInput
 		if args.FaceTopoID != "" {
@@ -1144,6 +1162,13 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 
 func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "reattach":
+		trial, build, err := trialSketchSupport(t, args.SketchID, supportInput(args))
+		if err != nil {
+			return "", err
+		}
+		t.partDoc, t.partBuild = trial, build
+		return args.SketchID, nil
 	case "begin":
 		pl, sup, supRef, err := a.resolvePlaneLocked(t, mcpPlaneSpec{Plane: args.Plane, FaceTopoID: args.FaceTopoID, Offset: args.Offset})
 		if err != nil {
@@ -1222,7 +1247,14 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 	}
 	a.svc.mu.Unlock()
 
-	if format == "dxf" && kind == DocKindPart {
+	var metrics any
+	if format == "step-exact" || format == "iges" {
+		report, err := a.svc.exportExact(format, path)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		metrics = report
+	} else if format == "dxf" && kind == DocKindPart {
 		if sketchID == "" {
 			return mcp.ErrorResult("no sketch available to export as DXF"), nil
 		}
@@ -1240,11 +1272,11 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 	if statErr == nil {
 		size = fi.Size()
 	}
-	return mcp.JSONResult(map[string]any{
-		"path":   path,
-		"format": format,
-		"bytes":  size,
-	}), nil
+	response := map[string]any{"path": path, "format": format, "bytes": size}
+	if metrics != nil {
+		response["exact"] = metrics
+	}
+	return mcp.JSONResult(response), nil
 }
 
 // --- 10. assembly ---
@@ -1265,6 +1297,8 @@ type mcpAssemblyArgs struct {
 	MateKind           string                `json:"mateKind,omitempty"`
 	RefA               *cad.MateRef          `json:"refA,omitempty"`
 	RefB               *cad.MateRef          `json:"refB,omitempty"`
+	RefC               *cad.MateRef          `json:"refC,omitempty"`
+	RefD               *cad.MateRef          `json:"refD,omitempty"`
 	Alignment          string                `json:"alignment,omitempty"`
 	Value              float64               `json:"value,omitempty"`
 	Flip               bool                  `json:"flip,omitempty"`
@@ -1357,23 +1391,28 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 		}
 		return mcp.JSONResult(a.mutationSummary(args.ComponentID)), nil
 
-	case "mate":
-		if args.RefA == nil || args.RefB == nil {
-			return nil, mcp.InvalidParamsError("refA and refB are required for action=mate")
+	case "repair_mate":
+		if _, err := a.svc.RepairMate(args.MateID); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
 		}
-		snap, err := a.svc.AddMate(MateInput{
-			Kind:         args.MateKind,
-			RefA:         *args.RefA,
-			RefB:         *args.RefB,
-			Alignment:    args.Alignment,
-			Value:        args.Value,
-			Flip:         args.Flip,
-			LockRotation: args.LockRotation,
-		})
+		return mcp.JSONResult(a.mutationSummary(args.MateID)), nil
+	case "mate", "update_mate":
+		if args.RefA == nil || args.RefB == nil {
+			return nil, mcp.InvalidParamsError("refA and refB are required")
+		}
+		in := MateInput{Kind: args.MateKind, RefA: *args.RefA, RefB: *args.RefB, RefC: args.RefC, RefD: args.RefD, Alignment: args.Alignment, Value: args.Value, Flip: args.Flip, LockRotation: args.LockRotation}
+		createdID := args.MateID
+		if strings.EqualFold(strings.TrimSpace(args.Action), "mate") {
+			var snap Snapshot
+			snap, err = a.svc.AddMate(in)
+			createdID = snap.Created
+		} else {
+			_, err = a.svc.UpdateMate(args.MateID, in)
+		}
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+		return mcp.JSONResult(a.mutationSummary(createdID)), nil
 
 	case "delete_mate":
 		if _, err := a.svc.DeleteMate(args.MateID); err != nil {
@@ -1496,7 +1535,7 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 	}
 	mates := make([]map[string]any, 0, len(t.asmDoc.Mates))
 	for _, m := range t.asmDoc.Mates {
-		mates = append(mates, map[string]any{
+		item := map[string]any{
 			"id":         m.ID,
 			"name":       m.Name,
 			"kind":       string(m.Kind),
@@ -1504,7 +1543,24 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 			"compB":      m.RefB.ComponentID,
 			"value":      round4(m.Value),
 			"suppressed": m.Suppressed,
-		})
+		}
+		if t.asmBuild != nil {
+			item["status"] = t.asmBuild.Solve.MateStates[m.ID].Status
+		}
+		if m.Error != "" {
+			item["error"] = m.Error
+		}
+		if len(m.BrokenRefs) > 0 {
+			item["brokenRefs"] = append([]string(nil), m.BrokenRefs...)
+			item["refA"], item["refB"] = m.RefA, m.RefB
+			if m.RefC != nil {
+				item["refC"] = *m.RefC
+			}
+			if m.RefD != nil {
+				item["refD"] = *m.RefD
+			}
+		}
+		mates = append(mates, item)
 	}
 	out := map[string]any{
 		"docId":      t.id,

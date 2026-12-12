@@ -108,6 +108,7 @@ export interface AssemblyTreeHandlers {
   removeComponent(compId: string): void;
   renameItem(kind: string, id: string): void;
   editMate(mate: MateView): void;
+  repairMate(mateId: string): void;
   flipMate(mateId: string): void;
   toggleMateSuppress(mateId: string): void;
   deleteMate(mateId: string): void;
@@ -422,6 +423,7 @@ export function renderAssemblyTree(
       const statusBadge =
         m.suppressed
           ? "压缩"
+          : m.status === "dangling" ? "失效"
           : m.status === "unsatisfied"
             ? "!"
             : m.status === "redundant"
@@ -435,9 +437,9 @@ export function renderAssemblyTree(
         iconName: "mate",
         label: mateSummaryText(m, asm.components),
         badge: statusBadge,
-        badgeClass: m.status === "unsatisfied" ? "err" : "",
+        badgeClass: m.status === "unsatisfied" || m.status === "dangling" ? "err" : "",
         suppressed: m.suppressed,
-        error: m.status === "unsatisfied",
+        error: m.status === "unsatisfied" || m.status === "dangling",
         tooltip: m.error || `${MATE_LABELS[m.kind]?.label ?? m.kind} · ${m.alignment || "auto"}`,
         onDblClick() {
           handlers.editMate(m);
@@ -446,6 +448,7 @@ export function renderAssemblyTree(
           showContextMenu(
             [
               { id: "edit", label: "编辑配合", icon: "mate" },
+              ...(m.status === "dangling" ? [{ id: "repair", label: "自动修复引用", icon: "rebuild" }] : []),
               { id: "flip", label: "反转配合对齐", icon: "normalTo" },
               { id: "suppress", label: m.suppressed ? "解除压缩" : "压缩", icon: "cancel" },
               { separator: true },
@@ -455,6 +458,7 @@ export function renderAssemblyTree(
             y,
             (act) => {
               if (act === "edit") handlers.editMate(m);
+              else if (act === "repair") handlers.repairMate(m.id);
               else if (act === "flip") handlers.flipMate(m.id);
               else if (act === "suppress") handlers.toggleMateSuppress(m.id);
               else if (act === "delete") handlers.deleteMate(m.id);
@@ -697,6 +701,7 @@ export function renderInsertComponentPM(
 // ---- Mate PropertyManager -------------------------------------------------
 
 export interface MateDraft {
+  replaceIndex?: number;
   editId?: string;
   refs: { ref: MateRef; label: string }[];
   kind: string;
@@ -757,12 +762,13 @@ export function renderMatePM(
             ? `<span class="pm-note">等待拾取几何实体…</span>`
             : draft.refs.map((r, i) => `
                 <span class="pm-chip">
-                  <span>${i + 1}. ${escapeHTML(r.label)}</span>
-                  <button type="button" class="pm-chip-x" data-rem="${i}" title="移除">×</button>
+                  <span>${"ABCD"[i] ?? i + 1}. ${escapeHTML(r.label)}</span>
+                  <button type="button" class="pm-chip-x" data-rem="${i}" title="${draft.editId ? "重新选择此参考" : "移除"}">${draft.editId ? "↻" : "×"}</button>
                 </span>`).join("")}
         </div>
       </div>
 
+      ${draft.replaceIndex !== undefined ? `<div class="pm-msg-box">请在视口中重新选择参考 ${"ABCD"[draft.replaceIndex]}，其余参考将保留。</div>` : ""}
       ${ready ? `
         <div class="mate-subconfirm">
           <button type="button" class="pm-primary-btn" id="mate-add-next">✓ 添加配合并继续</button>
