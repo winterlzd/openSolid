@@ -2110,7 +2110,7 @@ func applySketchBatchEdit(t *docTab, args mcpSketchArgs) (string, error) {
 	return id, nil
 }
 
-func compactCornerInfo(sk *cad.Sketch, info map[string]any) {
+func compactSketchConstraints(sk *cad.Sketch, info map[string]any) {
 	if len(sk.Corners) > 0 {
 		corners := make([]map[string]any, 0, len(sk.Corners))
 		for _, c := range sk.Corners {
@@ -2127,6 +2127,9 @@ func compactCornerInfo(sk *cad.Sketch, info map[string]any) {
 		switch k.Kind {
 		case cad.Radius, cad.Diameter, cad.Distance, cad.AngleRel, cad.ArcLength:
 			entry := map[string]any{"id": k.ID, "kind": k.Kind, "value": sketchScalar(k.Value)}
+			if k.LinePairDistance() {
+				entry["parallelLines"] = k.Refs
+			}
 			if !k.Driving {
 				entry["reference"] = true
 			}
@@ -2493,6 +2496,9 @@ func sketchDiagnostics(t *docTab, args mcpSketchArgs) (map[string]any, error) {
 		if c.IsDimension() {
 			item["value"] = sketchScalar(c.Value)
 			item["driving"] = c.Driving
+			if c.LinePairDistance() {
+				item["requiresParallel"] = true
+			}
 		}
 		if trial.CornerConstraint(c.ID) {
 			item["corner"] = true

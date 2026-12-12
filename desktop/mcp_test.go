@@ -2357,3 +2357,50 @@ func TestMCPSketchRepairBatchAndTinyDimension(t *testing.T) {
 		t.Fatal("compact precision", circle)
 	}
 }
+
+func TestMCPDistanceRepairRetainsParallelism(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	s.BeginSketch("Front")
+	var ids []string
+	for _, y := range []float64{0, 10} {
+		next, err := s.AddEntity(EntityInput{Kind: "line", Pts: []cad.Vec2{cad.V2(0, y), cad.V2(40, y)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, next.Created)
+	}
+	dist, err := s.AddDimension(DimensionInput{Kind: "distance", Refs: ids, Value: 10, Reference: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	promote := obj{"action": "driving", "id": dist.Created}
+	check := func(plan []obj) {
+		t.Helper()
+		unchangedSketch(t, s, func() {
+			for _, action := range []string{"diagnose", "repair"} {
+				if _, bad, msg := c.callTool("sketch", obj{"action": action, "repairs": plan}); !bad || !strings.Contains(msg, "平行") {
+					t.Fatal("freed angle", msg)
+				}
+			}
+		})
+	}
+	check([]obj{promote})
+	parallel, err := s.AddRelation(RelationInput{Kind: "parallel", Refs: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove := obj{"action": "remove", "id": parallel.Created}
+	check([]obj{promote, remove})
+	row := c.mustTool("sketch", obj{"action": "diagnose", "dimensionId": dist.Created})["constraints"].([]any)[0].(obj)
+	if row["requiresParallel"] != true {
+		t.Fatal(row)
+	}
+	c.mustTool("sketch", obj{"action": "repair", "repairs": []obj{promote}})
+	check([]obj{remove})
+	c.mustTool("sketch", obj{"action": "repair", "repairs": []obj{remove, {"action": "reference", "id": dist.Created}}})
+	if got := s.State().Sketch; got.Constraints[0].Driving || got.Dof != 8 {
+		t.Fatal("failed to release both", got)
+	}
+}

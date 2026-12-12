@@ -2,6 +2,7 @@ package cad
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 )
 
@@ -105,9 +106,48 @@ func (d *Document) TrialConstraintRepair(sk *Sketch, changes []ConstraintRepair)
 	trial.Constraints = kept
 	res := Solve(trial, SolveOptions{})
 	if res.Solved && len(changes) > 0 {
+		if err := trial.checkDistancePairs(res.DOF); err != nil {
+			return nil, empty, err
+		}
 		if err := sk.CheckCornerProfile(trial); err != nil {
 			return nil, empty, err
 		}
 	}
 	return trial, res, nil
+}
+
+// A distance between lines is the common perpendicular, not a point on a
+// skew line. Removing a relation in the same plan must not free their angle.
+// Probe all pairs together on a copy so implicit parallelism (two horizontals,
+// two fixed lines, etc.) stays valid without adding any persistent relations.
+func (s *Sketch) checkDistancePairs(dof int) error {
+	var probe *Sketch
+	for _, c := range s.Constraints {
+		if !c.Driving || !c.LinePairDistance() {
+			continue
+		}
+		direction := func(id string) Vec2 {
+			e := s.Entity(id)
+			if e == nil || len(e.Pts) != 2 || (e.Kind != EntityLine && e.Kind != EntityCenterline) {
+				return Vec2{}
+			}
+			return e.Pts[1].Sub(e.Pts[0]).Unit()
+		}
+		u, v := direction(c.Refs[0]), direction(c.Refs[1])
+		if u.Len() < .5 || v.Len() < .5 || math.Abs(u.Cross(v)) > sketchHardTolerance {
+			return fmt.Errorf("%s 的两条直线已不平行，请重新建立平行关系或改为参考", c.ID)
+		}
+		if dof > 0 {
+			if probe == nil {
+				probe = s.Clone()
+			}
+			probe.Constraints = append(probe.Constraints, &Constraint{ID: "@direction/" + c.ID, Kind: Parallel, Refs: c.Refs, Driving: true})
+		}
+	}
+	if probe != nil {
+		if check := Solve(probe, SolveOptions{}); !check.Solved || check.DOF < dof {
+			return fmt.Errorf("两线间的驱动距离需要保持平行，请保留或添加平行关系，或同时将距离改为参考")
+		}
+	}
+	return nil
 }

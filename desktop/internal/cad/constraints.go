@@ -176,6 +176,18 @@ func (c *Constraint) pointDistance() bool {
 	return c.A.Entity != "" && c.B.Entity != "" || len(c.Refs) == 0 && (c.A.Entity != "" || c.B.Entity != "")
 }
 
+// LinePairDistance excludes older point-based dimensions with extra refs.
+func (c *Constraint) LinePairDistance() bool {
+	return c.Kind == Distance && len(c.Refs) == 2 && !c.pointDistance()
+}
+
+func (c *Constraint) measuredPoint() PointRef {
+	if c.A.Entity == "" && c.B.Entity != "" {
+		return c.B
+	}
+	return c.A
+}
+
 // SolveOptions tunes the constraint solver.
 type SolveOptions struct {
 	// Drag pulls one point softly toward Target along feasible constraints.
@@ -432,7 +444,7 @@ func (sol *solver) captureBranches() {
 			} else if len(c.Refs) == 1 {
 				if le := sol.entity(c.Refs[0]); le != nil && len(le.Pts) >= 2 {
 					dir := le.Pts[1].Sub(le.Pts[0]).Unit()
-					sd := dir.Cross(sol.point(c.A).Sub(le.Pts[0]))
+					sd := dir.Cross(sol.point(c.measuredPoint()).Sub(le.Pts[0]))
 					if sd < 0 {
 						sol.signs[c.ID] = -1
 					} else {
@@ -708,7 +720,7 @@ func (sol *solver) residualsInto(includeDrag bool, out []float64, withSpans bool
 					if sgn == 0 {
 						sgn = 1
 					}
-					sd := dir.Cross(sol.point(c.A).Sub(le.Pts[0]))
+					sd := dir.Cross(sol.point(c.measuredPoint()).Sub(le.Pts[0]))
 					emit(c.ID, sgn*sd-c.Value)
 				}
 			} else if len(c.Refs) >= 2 {
@@ -1062,7 +1074,7 @@ func updateDrivenDimensions(s *Sketch, sol *solver) {
 			} else if len(c.Refs) == 1 {
 				if le := s.Entity(c.Refs[0]); le != nil && len(le.Pts) >= 2 {
 					dir := le.Pts[1].Sub(le.Pts[0]).Unit()
-					c.Value = math.Abs(dir.Cross(sol.point(c.A).Sub(le.Pts[0])))
+					c.Value = math.Abs(dir.Cross(sol.point(c.measuredPoint()).Sub(le.Pts[0])))
 				}
 			} else if len(c.Refs) == 2 {
 				l1, l2 := s.Entity(c.Refs[0]), s.Entity(c.Refs[1])

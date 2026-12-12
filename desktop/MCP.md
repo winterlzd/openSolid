@@ -422,6 +422,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"action":"finish"}
 ```
 
+两线间距在 `inspect.what=sketches` 中附带 `parallelLines` 图元 ID，在 `sketch.diagnose` 中标有 `requiresParallel:true`。若切换为驱动或移除关系会使夹角变为自由量，预览和提交都会提示保留平行关系，或同时将该距离改为参考。
+
 此时 d24 的 `driving` 为 false，测得直径 14 mm。换用 `driving` 操作可把参考尺寸按实测值转回驱动。`build_part` 里可用 `{"type":"sketch","params":{"action":"repair","repairs":[{"id":"$last","action":"reference"}]}}` 转换当前草图最后一项约束，失败按批次回滚。`inspect.what=runtime` 的 `sketchIssues` 和 `sketchDimensions` 指属性管理器中待检查项和可切换的尺寸数。
 
 #### 带尺寸的草图拐角

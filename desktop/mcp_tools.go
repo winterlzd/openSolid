@@ -481,7 +481,7 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 				"constraintCount": len(sk.Constraints),
 				"entities":        ents,
 			}
-			compactCornerInfo(sk, info)
+			compactSketchConstraints(sk, info)
 			if sk.SupportRef != nil {
 				info["supportRef"] = sk.SupportRef.Clone()
 			}
