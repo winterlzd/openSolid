@@ -406,6 +406,24 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `sketch` 的 `add_entities` 整组成功才写入，支持普通实体的 `pts` 和内联轮廓语法。可用 `toggle_construction` 和 `entityIds` 切换构造几何。独立调用 `check_profile` 返回诊断，至多显示 16 项。
 - `build_part` 中在 `sketch` 的 `add_entities` 和 `finish` 之间加入 `{"type":"sketch","params":{"action":"check_profile"}}` 可严格校验。遇到错误、警告、截断或缺少闭合区域会失败，默认回滚整批。普通建模允许选择混合轮廓中的可用区域。
 
+#### 约束诊断与一次性调整
+
+使用 `sketch` 的 `diagnose` 查询当前草图，或传 `sketchId` 检查未在编辑的草图。返回 `status`（under、fully、over、conflict）、`solved`、`dof`、残差、冗余与冲突 ID、关联图元状态和精简的约束行。可用 `dimensionId` 精确查找一项关系或尺寸，或用 `entityIds` 筛选关联行。行、图元和各类问题各最多 64 项，超出时有 `truncated`，不含显示网格。冗余候选受方程排序影响，应按设计意图选择。
+
+以 [双孔板](testdata/r4/constraint-check.osd) 为例，以下每行分别调用一次 `sketch`。带 `repairs` 的 `diagnose` 仅在副本上试算。对正在编辑的草图执行 `repair` 时重新校验，整组一次提交。若存在冲突、未知或重复 ID、内置拐角约束或受配置保护的尺寸，保留原草图。
+
+```jsonl
+{"action":"diagnose","sketchId":"sk2","entityIds":["e18","e20"]}
+{"action":"edit","sketchId":"sk2"}
+{"action":"diagnose","repairs":[{"id":"d24","action":"reference"},{"id":"d25","action":"remove"}]}
+{"action":"repair","sketchId":"sk2","repairs":[{"id":"d24","action":"reference"},{"id":"d25","action":"remove"}]}
+{"action":"update_dimension","dimensionId":"d23","value":7}
+{"action":"diagnose","dimensionId":"d24"}
+{"action":"finish"}
+```
+
+此时 d24 的 `driving` 为 false，测得直径 14 mm。换用 `driving` 操作可把参考尺寸按实测值转回驱动。`build_part` 里可用 `{"type":"sketch","params":{"action":"repair","repairs":[{"id":"$last","action":"reference"}]}}` 转换当前草图最后一项约束，失败按批次回滚。`inspect.what=runtime` 的 `sketchIssues` 和 `sketchDimensions` 指属性管理器中待检查项和可切换的尺寸数。
+
 #### 带尺寸的草图拐角
 
 单次 `build_part` 可以创建、标注并拉伸带圆角及倒角的矩形。以下参数省略外层的工具调用信封。
@@ -500,7 +518,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
   - 文档处于未保存脏状态且存在活跃 SSE 流时发送 `SIGTERM`，应用干净退出（退出码 `0`，约 `1.08s`）并立即释放 `1206` 端口。
 - **无草图端到端建模验证**：通过 HTTP MCP 对 `127.0.0.1:1206` 零草图构建机械法兰盘（底板 `box` + 圆柱凸台 `cylinder` + 贴面 `through` 通孔切除 + 4× ISO 沉头孔 `hole` + 顶边倒角 `chamfer`），几何检查 `watertight: true`、`openEdges: 0`、`volume: 118341.05 mm³`、包围盒 `[-50,-40,0]..[50,40,36]`；同步验证了 `build_part` 原子回滚（含 `newPart: true` 失败不残留空标签）、撤销/重做、`.osd`/STEP/STL 导出、装配体与工程图 SVG 导出。
 - **Token 效率实测（零原始网格泄漏）**：
-  - `tools/list`（全部 11 个工具）在基准与形位公差回归中为 `10161 bytes`，上限为 10240 字节。
+  - `tools/list`（全部 11 个工具）在草图约束诊断回归中为 `10234 bytes`，上限为 10240 字节。
   - `create_primitive` 响应：`216 bytes`（约 `54 tokens`）
   - `inspect(check)` 响应：`256 bytes`（约 `64 tokens`）
   - `inspect(mass)` 响应：`322 bytes`（约 `80 tokens`）

@@ -1,4 +1,6 @@
 import { measurementFields, worldWitnesses } from "./measurement";
+import { showSketchRepair } from "./ui_sketch_repair";
+import { isSketchDimension } from "./ui";
 import { ControlEditor, controlMenu } from "./ui_control";
 import { ModelItemsEditor, ModelDimensionEditor, appendSizeManager, sizeMenu, type SizeActions } from "./ui_pmi";
 import { DatumEditor, addFrameSelector, selectOutputFrame } from "./ui_datum";
@@ -2837,7 +2839,19 @@ function renderProps() {
         if (snap?.sketch) sketch.syncAnnotations(snap.sketch);
       },
       deleteRelation(id) {
-        void Solid.deleteConstraint(id).then(apply).catch((err) => showToast(err, true));
+        if (!snap?.sketch) return;
+        void Solid.applySketchRepair([{id,action:"remove"}],snap.docId,snap.sketchRev).then(apply).catch((err) => showToast(err, true));
+      },
+      diagnose(id) {
+        if (!snap?.sketch) return;
+        const active=snap.sketch.id;
+        const doc=snap.docId;
+        showSketchRepair(snap, currentUnits(), c=>{
+          if(snap?.docId!==doc || snap.sketch?.id!==active) return;
+          sketch.selectedRelId = c && !isSketchDimension(c) ? c.id : null;
+          sketch.selectedDimId = c && isSketchDimension(c) ? c.id : null;
+          sketch.syncAnnotations(snap.sketch);
+        }, apply, id);
       },
       editDimension(id, value) {
         void Solid.updateDimension(id, value).then(apply).catch((err) => showToast(err, true));

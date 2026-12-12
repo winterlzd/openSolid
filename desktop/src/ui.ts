@@ -137,8 +137,10 @@ export function unitSystemToUnitTag(units: UnitSystem): "mm" | "cm" | "m" | "in"
 }
 
 export function toUserUnit(mm: number, units: UnitSystem): number {
-  const s = UNIT_SCALE_FROM_MM[units];
-  return Number((mm * s).toFixed(units === "MKS" ? 4 : units === "IPS" ? 3 : 2));
+  const value = mm * UNIT_SCALE_FROM_MM[units];
+  const digits = units === "MKS" ? 4 : units === "IPS" ? 3 : 2;
+  // Preserve small parameter values when a rounded field is edited again.
+  return Math.abs(value) < 10 ** (1 - digits) ? Number(value.toPrecision(7)) : Number(value.toFixed(digits));
 }
 
 export function fromUserUnit(val: number, units: UnitSystem): number {
@@ -2311,7 +2313,7 @@ export function renderStatus(root: HTMLElement[], snap: Snapshot) {
   const skEx = snap.sketch as SketchViewEx | null;
   if (skEx) {
     const st = skEx.status ?? (skEx.solved ? (skEx.dof === 0 ? "fully" : "under") : "over");
-    const label = st === "fully" ? "完全定义" : st === "under" ? `欠定义 (${skEx.dof} 自由度)` : "过定义 / 冲突";
+    const label = st === "fully" ? "完全定义" : st === "under" ? `欠定义 (${skEx.dof} 自由度)` : st === "conflict" ? "约束冲突" : "过定义";
     sk.textContent = `${skEx.name} · ${label}`;
     sk.className = `stat ${st}`;
   } else {
@@ -2447,7 +2449,7 @@ export interface SketchPanelHandlers {
   selectedPoints?: { entity: string; point: number }[];
   hoverConstraint?(id: string | null): void;
   toggleConstruction?(ids: string[]): void;
-  toggleDimensionDriving?(id: string, driving: boolean): void;
+  diagnose?(id?: string): void;
   updateEntityPoints?(id: string, pts: Vec2[], radius: number): void;
   openInlineDimension?(id: string, value: number): void;
   toolOptions?: SketchToolOptions;
@@ -2472,13 +2474,13 @@ export function renderSketchPanel(
   const selectedEntities = entities.filter((e) => selectedIds.includes(e.id));
   const relations = relationChoicesForSelection(sk, selectedIds, selectedPts);
   const constraints = constraintsOf(sk);
-  const dims = constraints.filter((c) => ["distance", "diameter", "radius", "angle"].includes(c.kind));
-  const nonDimConstraints = constraints.filter((c) => !["distance", "diameter", "radius", "angle"].includes(c.kind));
+  const dims = constraints.filter(isSketchDimension);
+  const nonDimConstraints = constraints.filter(c => !isSketchDimension(c));
 
   const wrap = document.createElement("div");
   wrap.className = "property";
   const st = skEx.status ?? (skEx.solved ? (skEx.dof === 0 ? "fully" : "under") : "over");
-  const stText = st === "fully" ? "完全定义" : st === "under" ? `欠定义 (${skEx.dof})` : "过定义 / 冲突";
+  const stText = st === "fully" ? "完全定义" : st === "under" ? `欠定义 (${skEx.dof})` : st === "conflict" ? "约束冲突" : "过定义";
 
   wrap.innerHTML = `
     <div class="pm-head">
@@ -2500,6 +2502,18 @@ export function renderSketchPanel(
   wrap.querySelector("#pm-finish")!.addEventListener("click", () => handlers.finish());
   wrap.querySelector("#pm-cancel")!.addEventListener("click", () => handlers.cancel());
   const body = wrap.querySelector<HTMLElement>("#pm-sk-body")!;
+
+  if (constraints.length && handlers.diagnose) {
+    const open = document.createElement("button");
+    open.id = "sk-diagnose";
+    open.className = "relbtn";
+    const count = (skEx.conflictingIds?.length ?? 0)+(skEx.redundantIds?.length ?? 0);
+    open.textContent = count ? `约束诊断 · ${count} 项待检查…` : "约束诊断…";
+    open.classList.toggle("has-issue", count>0);
+    open.dataset.issues = String(count);
+    open.onclick = () => handlers.diagnose?.();
+    body.appendChild(open);
+  }
 
   // Active Tool Options Group (when drawing/modifying)
   const toolOptsHtml = buildSketchToolOptionsHTML(handlers.activeTool ?? "", handlers.toolOptions ?? {}, units);
@@ -2671,10 +2685,11 @@ export function renderSketchPanel(
     for (const c of nonDimConstraints) {
       const isConflict = skEx.conflictingIds?.includes(c.id);
       const row = document.createElement("div");
-      row.className = `node ${isConflict ? "error" : ""}`;
+      const isRedundant = skEx.redundantIds?.includes(c.id);
+      row.className = `node ${isConflict ? "error" : isRedundant ? "redundant" : ""}`;
       row.style.height = "21px";
       row.style.paddingLeft = "4px";
-      row.innerHTML = `<span class="rel-glyph">${relationGlyph(c.kind)}</span><span class="label">${escapeHTML(constraintLabel(c))}</span><button type="button" class="pm-selbox-clear" title="删除关系">✕</button>`;
+      row.innerHTML = `<span class="rel-glyph">${relationGlyph(c.kind)}</span><span class="label">${escapeHTML(constraintLabel(c))}${isConflict?" · 冲突":isRedundant?" · 冗余":""}</span><button type="button" class="pm-selbox-clear" title="删除关系">✕</button>`;
       row.addEventListener("pointerenter", () => handlers.hoverConstraint?.(c.id));
       row.addEventListener("pointerleave", () => handlers.hoverConstraint?.(null));
       row.addEventListener("click", () => handlers.selectRelation(c.id));
@@ -2702,6 +2717,8 @@ export function renderSketchPanel(
     for (const d of dims) {
       const span = document.createElement("span");
       span.textContent = dimensionLabel(d, units);
+      if (skEx.conflictingIds?.includes(d.id)) { span.className="error"; span.textContent += " · 冲突"; }
+      else if (skEx.redundantIds?.includes(d.id)) { span.className="redundant"; span.textContent += " · 冗余"; }
       const actions = document.createElement("div");
       actions.style.display = "flex";
       actions.style.gap = "3px";
@@ -2725,7 +2742,19 @@ export function renderSketchPanel(
       del.title = "删除尺寸";
       del.addEventListener("click", () => handlers.deleteRelation(d.id));
       actions.append(edit);
-      if (!generatedDimensions.has(d.id)) actions.append(del);
+      if (!generatedDimensions.has(d.id)) {
+        if(handlers.diagnose) {
+          const toggle=document.createElement("button");
+          toggle.type="button";
+          toggle.className="relbtn";
+          toggle.dataset.toggleDimension=d.id;
+          toggle.title=d.driving?"改为参考尺寸…":"改为驱动尺寸…";
+          toggle.textContent=d.driving?"转参考":"转驱动";
+          toggle.onclick=()=>handlers.diagnose?.(d.id);
+          actions.append(toggle);
+        }
+        actions.append(del);
+      }
       dimBox.append(span, actions);
     }
   }
@@ -2848,18 +2877,20 @@ function buildEntityParamsHTML(e: Entity, units: UnitSystem): string {
       </div>`;
   } else if (e.kind === "circle") {
     const r = toUserUnit(e.radius ?? 0, units);
-    rows = `<div class="pm-row"><label>半径</label><input type="number" id="sk-ent-r" step="0.5" min="0.01" value="${r}"/><span class="unit">${u}</span></div>`;
+    rows = `<div class="pm-row"><label>半径</label><input type="number" id="sk-ent-r" step="any" min="0" value="${r}"/><span class="unit">${u}</span></div>`;
   } else if (e.kind === "point" && e.pts[0]) {
     rows = `<div class="pm-dims"><span>坐标</span><span>(${toUserUnit(e.pts[0].x, units)}, ${toUserUnit(e.pts[0].y, units)}) ${u}</span></div>`;
   }
   return `${rows}<label class="pm-check"><input type="checkbox" id="sk-constr" ${e.construction ? "checked" : ""}/>作为构造线</label>`;
 }
 
-function dimensionLabel(c: Constraint, units: UnitSystem = "MMGS"): string {
+export function isSketchDimension(c:Constraint) { return ["distance","diameter","radius","angle","arcLength"].includes(c.kind); }
+
+export function dimensionLabel(c: Constraint, units: UnitSystem = "MMGS"): string {
   const v = c.value ?? 0;
   if (c.kind === "diameter") return `⌀${toUserUnit(v, units)} ${unitLabel(units)}`;
   if (c.kind === "radius") return `R${toUserUnit(v, units)} ${unitLabel(units)}`;
-  if (c.kind === "angle") return `${Number(v.toFixed(2))}°`;
+  if (c.kind === "angle") return `${Math.abs(v) < 0.1 ? Number(v.toPrecision(7)) : Number(v.toFixed(2))}°`;
   return `${toUserUnit(v, units)} ${unitLabel(units)}`;
 }
 
@@ -2873,13 +2904,13 @@ function relationGlyph(kind: string): string {
   return g[kind] ?? "◇";
 }
 
-function constraintLabel(c: Constraint): string {
+export function constraintLabel(c: Constraint): string {
   const names: Record<string, string> = {
     coincident: "重合", horizontal: "水平", vertical: "竖直", parallel: "平行",
     perpendicular: "垂直", tangent: "相切", concentric: "同心", equal: "相等",
     equalRadius: "等半径", midpoint: "中点", pointOnLine: "点在线上",
     pointOnCircle: "点在圆上", symmetric: "对称", fixed: "固定", collinear: "共线",
-    distance: "距离", diameter: "直径", radius: "半径", angle: "角度",
+    distance: "距离", diameter: "直径", radius: "半径", angle: "角度", arcLength:"弧长", pierce:"穿透", coradial:"同心且等半径",
   };
   return names[c.kind] ?? c.kind;
 }

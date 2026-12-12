@@ -2943,3 +2943,27 @@ dialog.drive-dialog {
 .gdt-editor #gdt-info.invalid { color:var(--error, #df5345); }
 .gdt-editor #gdt-label { text-transform:uppercase; }
 .drw-control, .drw-control-preview { user-select:none; }
+
+#sk-diagnose { width:100%; margin:1px 0 6px; text-align:left; padding:4px 9px; }
+#sk-diagnose.has-issue, #pm-sk-body .redundant { color:#905014; background:#fff0d4; }
+#pm-sk-body .error { color:#a82e22; }
+#pm-dims .relbtn { white-space:nowrap; }
+dialog.sketch-repair { width:min(658px,96vw); }
+.sketch-repair header { touch-action:none; cursor:move; user-select:none; }
+.sketch-repair header button { cursor:pointer; }
+.sketch-repair .repair-search { display:flex; align-items:center; gap:14px; margin:10px 0; }
+.sketch-repair .repair-search input[type=search] { flex:1; min-width:60px; }
+.sketch-repair .repair-search label { white-space:nowrap; }
+.sketch-repair .repair-list { max-height:44vh; overflow:auto; border:1px solid var(--panel-line); background:white; }
+.sketch-repair table { font-size:12px; width:100%; border-collapse:collapse; }
+.sketch-repair th, .sketch-repair td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--panel-line); overflow-wrap:anywhere; }
+.sketch-repair th { position:sticky; top:0; background:#e7edf5; white-space:nowrap; }
+.sketch-repair td:nth-child(3),.sketch-repair td:last-child { white-space:nowrap; }
+.sketch-repair small { color:#617181; }
+.sketch-repair tr.edited { background:#eaf4ff; }
+.sketch-repair tbody tr:hover { background:#e4effe; }
+.sketch-repair select { font-size:inherit; color:inherit; background:white; border:1px solid #bbc8d8; min-height:23px; min-width:82px; }
+.sketch-repair output { display:block; padding:9px; margin-top:9px; background:#f0f5fc; color:#165893; overflow-wrap:anywhere; }
+.sketch-repair [data-status=over],.sketch-repair [data-state="冗余"] td:nth-child(3) { color:#995207; }
+.sketch-repair [data-status=conflict],.sketch-repair [data-state="冲突"] td:nth-child(3) { color:#aa2722; }
+.sketch-repair p { margin:8px; color:#637282; line-height:1.6; }

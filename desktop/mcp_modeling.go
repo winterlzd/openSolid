@@ -1974,7 +1974,7 @@ func compactRuntimeInfo(info map[string]any) map[string]any {
 	case "assembly":
 		keys = append(keys, "components", "mates")
 	case "part":
-		keys = append(keys, "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions")
+		keys = append(keys, "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions")
 	}
 	for _, key := range keys {
 		if v, ok := info[key]; ok && v != nil {
@@ -2068,6 +2068,25 @@ func applySketchBatchEdit(t *docTab, args mcpSketchArgs) (string, error) {
 			return "", err
 		}
 		id = c.ID
+	case "repair":
+		if len(args.Repairs) == 0 || args.SketchID != "" && args.SketchID != sk.ID {
+			return "", fmt.Errorf("请指定当前草图要调整的约束")
+		}
+		for i, edit := range args.Repairs {
+			if edit.ID == "$last" && len(sk.Constraints) > 0 {
+				args.Repairs[i].ID = sk.Constraints[len(sk.Constraints)-1].ID
+			}
+		}
+		trial, res, err := t.partDoc.TrialConstraintRepair(sk, args.Repairs)
+		if err != nil {
+			return "", err
+		}
+		if !res.Solved {
+			return "", fmt.Errorf("调整后仍有冲突，%s", res.Message)
+		}
+		*sk, t.solve = *trial, res
+		t.partDoc.SyncDesign()
+		return sk.ID, nil
 	case "update_dimension":
 		trial, _, _, err := trialSketchDimension(t.partDoc, sk, args.DimensionID, args.Value)
 		if err != nil {
@@ -2107,7 +2126,7 @@ func compactCornerInfo(sk *cad.Sketch, info map[string]any) {
 	for _, k := range sk.Constraints {
 		switch k.Kind {
 		case cad.Radius, cad.Diameter, cad.Distance, cad.AngleRel, cad.ArcLength:
-			entry := map[string]any{"id": k.ID, "kind": k.Kind, "value": round4(k.Value)}
+			entry := map[string]any{"id": k.ID, "kind": k.Kind, "value": sketchScalar(k.Value)}
 			if !k.Driving {
 				entry["reference"] = true
 			}
@@ -2415,4 +2434,100 @@ func compactControls(build *cad.DrawingBuildResult, viewID string) []map[string]
 		}
 	}
 	return out
+}
+
+// Four decimal places can round a valid small sketch radius to zero. Retain
+// significant digits independent of the magnitude, suppressing solver noise.
+func sketchScalar(v float64) float64 {
+	if v == 0 {
+		return 0
+	}
+	rounded, _ := strconv.ParseFloat(strconv.FormatFloat(v, 'g', 14, 64), 64)
+	return rounded
+}
+
+func sketchDiagnostics(t *docTab, args mcpSketchArgs) (map[string]any, error) {
+	id := args.SketchID
+	if id == "" {
+		id = t.editID
+	}
+	sk := t.partDoc.Sketch(id)
+	trial, res, err := t.partDoc.TrialConstraintRepair(sk, args.Repairs)
+	if err != nil {
+		return nil, err
+	}
+	summary := map[string]any{"sketchId": id, "solved": res.Solved, "status": res.Status, "dof": res.DOF, "residual": sketchScalar(res.Residual), "iterations": res.Iterations, "constraintCount": len(trial.Constraints)}
+	if len(args.Repairs) > 0 {
+		summary["preview"] = true
+	}
+	const limit = 64
+	if len(res.Conflicting) > limit || len(res.Redundant) > limit {
+		summary["truncated"] = true
+	}
+	if len(res.Conflicting) > 0 {
+		summary["conflicting"] = res.Conflicting[:min(limit, len(res.Conflicting))]
+	}
+	if len(res.Redundant) > 0 {
+		summary["redundant"] = res.Redundant[:min(limit, len(res.Redundant))]
+	}
+	var rows []map[string]any
+	affected := map[string]string{}
+	for _, c := range trial.Constraints {
+		if args.DimensionID != "" && args.DimensionID != c.ID {
+			continue
+		}
+		refs := append([]string{}, c.Refs...)
+		for _, p := range []cad.PointRef{c.A, c.B} {
+			if p.Entity != "" && !slices.Contains(refs, p.Entity) {
+				refs = append(refs, p.Entity)
+			}
+		}
+		if len(args.EntityIDs) > 0 && !slices.ContainsFunc(refs, func(s string) bool { return slices.Contains(args.EntityIDs, s) }) {
+			continue
+		}
+		if len(rows) == limit {
+			summary["truncated"] = true
+			break
+		}
+		item := map[string]any{"id": c.ID, "kind": c.Kind, "refs": refs}
+		if c.IsDimension() {
+			item["value"] = sketchScalar(c.Value)
+			item["driving"] = c.Driving
+		}
+		if trial.CornerConstraint(c.ID) {
+			item["corner"] = true
+		}
+		if slices.Contains(res.Redundant, c.ID) {
+			item["status"] = "over"
+		}
+		if slices.Contains(res.Conflicting, c.ID) {
+			item["status"] = "conflict"
+		}
+		for _, eid := range refs {
+			if len(affected) < limit {
+				affected[eid] = res.EntityStates[eid]
+			} else if _, listed := affected[eid]; !listed {
+				summary["truncated"] = true
+			}
+		}
+		rows = append(rows, item)
+	}
+	if len(rows) > 0 {
+		summary["constraints"] = rows
+	}
+	if len(args.EntityIDs) > 0 {
+		for _, eid := range args.EntityIDs {
+			if status, ok := res.EntityStates[eid]; ok {
+				if len(affected) < limit {
+					affected[eid] = status
+				} else if _, listed := affected[eid]; !listed {
+					summary["truncated"] = true
+				}
+			}
+		}
+	}
+	if len(affected) > 0 {
+		summary["entities"] = affected
+	}
+	return summary, nil
 }

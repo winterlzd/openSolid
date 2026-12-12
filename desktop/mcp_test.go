@@ -1498,8 +1498,8 @@ func TestMCPMechanicalMateDrive(t *testing.T) {
 }
 
 func TestMCPRuntimeOnlyActivePresentation(t *testing.T) {
-	for kind, keys := range map[string][]string{"part": {"features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions"}, "assembly": {"components", "mates"}, "drawing": {"views", "dimensions"}} {
-		raw := map[string]any{"docType": kind, "features": 1, "visibleSurfaces": 1, "components": 2, "mates": 3, "views": 4, "dimensions": 5, "datumPoints": 2, "datumFrames": 1, "modelDimensions": 6, "sketchCorners": 2, "cornerDimensions": 3,
+	for kind, keys := range map[string][]string{"part": {"features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions"}, "assembly": {"components", "mates"}, "drawing": {"views", "dimensions"}} {
+		raw := map[string]any{"docType": kind, "features": 1, "visibleSurfaces": 1, "components": 2, "mates": 3, "views": 4, "dimensions": 5, "datumPoints": 2, "datumFrames": 1, "modelDimensions": 6, "sketchCorners": 2, "cornerDimensions": 3, "sketchIssues": 2, "sketchDimensions": 5,
 			"boot": "ready", "visible": false, "rawData": []int{1, 2}, "text": "private label"}
 		compact := compactRuntimeInfo(raw)
 		if len(compact) != 3+len(keys) || compact["boot"] != "ready" || compact["visible"] != false || compact["docType"] != kind {
@@ -2264,5 +2264,96 @@ func TestMCPDrawingControlLifecycle(t *testing.T) {
 	edit(obj{"action": "delete", "id": d})
 	if num(inspect(), "controlCount") != 6 {
 		t.Fatal("wrong count after delete")
+	}
+}
+
+func TestMCPSketchDiagnosticsAndRepair(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	if _, err := s.OpenPath("testdata/r4/constraint-check.osd"); err != nil {
+		t.Fatal(err)
+	}
+	edits := []obj{{"id": "d24", "action": "reference"}, {"id": "d25", "action": "remove"}}
+	unchangedSketch(t, s, func() {
+		r := c.mustTool("sketch", obj{"action": "diagnose", "sketchId": "sk2"})
+		if r["status"] != "over" || num(r, "dof") != 0 || len(r["redundant"].([]any)) != 2 {
+			t.Fatal(r)
+		}
+		b, _ := json.Marshal(r)
+		for _, field := range []string{"mesh", "vertices", "indices", "regionTris", "triangles", "normals", "pts"} {
+			if bytes.Contains(b, []byte(field)) {
+				t.Fatal("raw geometry", field)
+			}
+		}
+		p := c.mustTool("sketch", obj{"action": "diagnose", "sketchId": "sk2", "repairs": edits, "dimensionId": "d24"})
+		rows := p["constraints"].([]any)
+		if p["status"] != "fully" || p["preview"] != true || len(rows) != 1 || rows[0].(obj)["driving"] != false || num(rows[0].(obj), "value") != 10 {
+			t.Fatal(p)
+		}
+		if _, bad, _ := c.callTool("sketch", obj{"action": "repair", "sketchId": "sk2", "repairs": edits}); !bad {
+			t.Fatal("modified closed sketch")
+		}
+	})
+	c.mustTool("sketch", obj{"action": "edit", "sketchId": "sk2"})
+	unchangedSketch(t, s, func() {
+		if _, bad, _ := c.callTool("sketch", obj{"action": "repair", "sketchId": "wrong", "repairs": edits}); !bad {
+			t.Fatal("modified wrong sketch")
+		}
+		if _, bad, _ := c.callTool("sketch", obj{"action": "repair", "repairs": []obj{edits[0], {"id": "gone", "action": "remove"}}}); !bad {
+			t.Fatal("partial commit")
+		}
+	})
+	c.mustTool("sketch", obj{"action": "repair", "repairs": edits})
+	got := c.mustTool("sketch", obj{"action": "diagnose", "entityIds": []string{"e20"}})
+	if got["status"] != "fully" || len(got["constraints"].([]any)) != 3 {
+		t.Fatal(got)
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	if s.State().Sketch.Status != "over" {
+		t.Fatal("repair did not undo")
+	}
+	c.mustTool("workspace", obj{"action": "redo"})
+	c.mustTool("sketch", obj{"action": "update_dimension", "dimensionId": "d23", "value": 7})
+	r := c.mustTool("sketch", obj{"action": "diagnose", "dimensionId": "d24"})
+	if math.Abs(num(r["constraints"].([]any)[0].(obj), "value")-14) > 1e-8 {
+		t.Fatal(r)
+	}
+}
+
+func TestMCPSketchRepairBatchAndTinyDimension(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	step := func(p obj) obj { return obj{"type": "sketch", "params": p} }
+	dim := func(kind string, v float64) obj {
+		return step(obj{"action": "add_dimension", "dimension": obj{"kind": kind, "refs": []string{"$1"}, "value": v}})
+	}
+	repair := func(id string) obj {
+		return step(obj{"action": "repair", "repairs": []obj{{"action": "reference", "id": id}}})
+	}
+	ops := []obj{step(obj{"action": "begin", "plane": "front"}), step(obj{"action": "add_entities", "entities": []obj{{"kind": "circle", "radius": 5}}}), dim("radius", 5), dim("diameter", 10), repair("$last"), step(obj{"action": "finish"})}
+	unchangedSketch(t, s, func() {
+		fail := slices.Clone(ops)
+		fail[4] = repair("not-a-dimension")
+		if _, bad, _ := c.callTool("build_part", obj{"ops": fail}); !bad {
+			t.Fatal("batch accepted missing dimension")
+		}
+	})
+	c.mustTool("build_part", obj{"ops": ops})
+	sk := s.State().Sketches[0]
+	if sk.Status != "under" || sk.Dof != 2 || sk.Constraints[1].Driving {
+		t.Fatal("bad batch", sk)
+	}
+	c.mustTool("sketch", obj{"action": "edit", "sketchId": sk.ID})
+	c.mustTool("sketch", obj{"action": "update_dimension", "dimensionId": sk.Constraints[0].ID, "value": .000095})
+	d := c.mustTool("sketch", obj{"action": "diagnose"})
+	if math.Abs(num(d["constraints"].([]any)[1].(obj), "value")-.00019) > 1e-10 {
+		t.Fatal(d)
+	}
+	inspect := c.mustTool("inspect", obj{"what": "sketches"})
+	circle := inspect["sketches"].([]any)[0].(obj)["entities"].([]any)[0].(obj)
+	if math.Abs(num(circle, "radius")-.000095) > 1e-10 {
+		t.Fatal("compact precision", circle)
 	}
 }

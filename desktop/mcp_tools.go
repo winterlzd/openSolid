@@ -452,17 +452,17 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 					}
 				}
 				if e.Kind == cad.EntityEllipse {
-					item["rx"], item["ry"], item["rotation"] = round4(e.Rx), round4(e.Ry), e.Rotation
+					item["rx"], item["ry"], item["rotation"] = sketchScalar(e.Rx), sketchScalar(e.Ry), e.Rotation
 				}
 				if len(e.Pts) > 0 {
 					pts := make([][2]float64, len(e.Pts))
 					for i, p := range e.Pts {
-						pts[i] = vec2Arr(p)
+						pts[i] = [2]float64{sketchScalar(p.X), sketchScalar(p.Y)}
 					}
 					item["pts"] = pts
 				}
 				if e.Radius > 0 {
-					item["radius"] = round4(e.Radius)
+					item["radius"] = sketchScalar(e.Radius)
 				}
 				if e.Construction {
 					item["construction"] = true
@@ -1154,38 +1154,39 @@ func (a *mcpAdapter) execRefGeomLocked(t *docTab, args mcpRefGeomArgs) (string, 
 // --- 8. sketch ---
 
 type mcpSketchArgs struct {
-	EdgeTopoID    string            `json:"edgeTopoId,omitempty"`
-	Cascade       bool              `json:"cascade,omitempty"`
-	Action        string            `json:"action"`
-	SketchID      string            `json:"sketchId,omitempty"`
-	Plane         string            `json:"plane,omitempty"`
-	FaceTopoID    string            `json:"faceTopoId,omitempty"`
-	Offset        float64           `json:"offset,omitempty"`
-	Entities      []json.RawMessage `json:"entities,omitempty"`
-	EntityIDs     []string          `json:"entityIds,omitempty"`
-	Relation      *RelationInput    `json:"relation,omitempty"`
-	Dimension     *DimensionInput   `json:"dimension,omitempty"`
-	DimensionID   string            `json:"dimensionId,omitempty"`
-	Value         float64           `json:"value,omitempty"`
-	IDA           string            `json:"idA,omitempty"`
-	IDB           string            `json:"idB,omitempty"`
-	Radius        float64           `json:"radius,omitempty"`
-	D1            float64           `json:"d1,omitempty"`
-	D2            *float64          `json:"d2,omitempty"`
-	Distance      float64           `json:"distance,omitempty"`
-	Bidirectional bool              `json:"bidirectional,omitempty"`
-	AxisID        string            `json:"axisId,omitempty"`
-	Copy          *bool             `json:"copy,omitempty"`
-	Trail         [][]float64       `json:"trail,omitempty"`
-	Dir1          []float64         `json:"dir1,omitempty"`
-	Count1        int               `json:"count1,omitempty"`
-	Spacing1      float64           `json:"spacing1,omitempty"`
-	Dir2          []float64         `json:"dir2,omitempty"`
-	Count2        int               `json:"count2,omitempty"`
-	Spacing2      float64           `json:"spacing2,omitempty"`
-	Center        []float64         `json:"center,omitempty"`
-	Count         int               `json:"count,omitempty"`
-	AngleDeg      float64           `json:"angleDeg,omitempty"`
+	Repairs       []cad.ConstraintRepair `json:"repairs,omitempty"`
+	EdgeTopoID    string                 `json:"edgeTopoId,omitempty"`
+	Cascade       bool                   `json:"cascade,omitempty"`
+	Action        string                 `json:"action"`
+	SketchID      string                 `json:"sketchId,omitempty"`
+	Plane         string                 `json:"plane,omitempty"`
+	FaceTopoID    string                 `json:"faceTopoId,omitempty"`
+	Offset        float64                `json:"offset,omitempty"`
+	Entities      []json.RawMessage      `json:"entities,omitempty"`
+	EntityIDs     []string               `json:"entityIds,omitempty"`
+	Relation      *RelationInput         `json:"relation,omitempty"`
+	Dimension     *DimensionInput        `json:"dimension,omitempty"`
+	DimensionID   string                 `json:"dimensionId,omitempty"`
+	Value         float64                `json:"value,omitempty"`
+	IDA           string                 `json:"idA,omitempty"`
+	IDB           string                 `json:"idB,omitempty"`
+	Radius        float64                `json:"radius,omitempty"`
+	D1            float64                `json:"d1,omitempty"`
+	D2            *float64               `json:"d2,omitempty"`
+	Distance      float64                `json:"distance,omitempty"`
+	Bidirectional bool                   `json:"bidirectional,omitempty"`
+	AxisID        string                 `json:"axisId,omitempty"`
+	Copy          *bool                  `json:"copy,omitempty"`
+	Trail         [][]float64            `json:"trail,omitempty"`
+	Dir1          []float64              `json:"dir1,omitempty"`
+	Count1        int                    `json:"count1,omitempty"`
+	Spacing1      float64                `json:"spacing1,omitempty"`
+	Dir2          []float64              `json:"dir2,omitempty"`
+	Count2        int                    `json:"count2,omitempty"`
+	Spacing2      float64                `json:"spacing2,omitempty"`
+	Center        []float64              `json:"center,omitempty"`
+	Count         int                    `json:"count,omitempty"`
+	AngleDeg      float64                `json:"angleDeg,omitempty"`
 }
 
 func (a *mcpAdapter) inspectSketchProfile(id string, limit int) (*mcp.ToolResult, error) {
@@ -1207,6 +1208,37 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 		return nil, err
 	}
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "diagnose":
+		a.svc.mu.Lock()
+		t, err := a.svc.requirePartTab()
+		var report map[string]any
+		if err == nil {
+			report, err = sketchDiagnostics(t, args)
+		}
+		a.svc.mu.Unlock()
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(report), nil
+	case "repair":
+		a.svc.mu.Lock()
+		t, err := a.svc.requirePartTab()
+		var docID string
+		var rev int
+		if err == nil {
+			docID, rev = t.id, t.sketchRev
+			if args.SketchID != "" && args.SketchID != t.editID {
+				err = fmt.Errorf("请先编辑指定的草图")
+			}
+		}
+		a.svc.mu.Unlock()
+		if err == nil {
+			_, err = a.svc.ApplySketchRepair(args.Repairs, docID, rev)
+		}
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
 	case "check_profile":
 		return a.inspectSketchProfile(args.SketchID, 16)
 	case "convert":
@@ -1404,7 +1436,7 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 
 func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
-	case "fillet", "chamfer", "add_dimension", "add_relation", "update_dimension":
+	case "fillet", "chamfer", "add_dimension", "add_relation", "update_dimension", "repair":
 		return applySketchBatchEdit(t, args)
 	case "convert", "detach", "rebind":
 		var bodies []*cad.Mesh

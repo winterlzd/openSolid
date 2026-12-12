@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -1947,53 +1948,14 @@ func (s *Solid) DeleteEntities(ids []string) Snapshot {
 	return s.unlockAndNotify(true)
 }
 
-// DeleteConstraint removes a relation or dimension.
+// DeleteConstraint is the single-item shortcut for an atomic repair.
 func (s *Solid) DeleteConstraint(id string) Snapshot {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
+	snap, err := s.ApplySketchRepair([]cad.ConstraintRepair{{ID: id, Action: "remove"}}, "", 0)
 	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap
+		snap = s.State()
+		snap.Message = err.Error()
 	}
-	sk := t.partDoc.Sketch(t.editID)
-	if sk == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap
-	}
-	found := false
-	for _, c := range sk.Constraints {
-		if c.ID == id {
-			found = true
-			break
-		}
-	}
-	if !found {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap
-	}
-	if sk.CornerConstraint(id) {
-		snap := s.snapshot(true)
-		snap.Message = "拐角的内置关系与尺寸不能单独删除，请修改尺寸或删除圆角、倒角图元以恢复尖角"
-		s.mu.Unlock()
-		return snap
-	}
-	t.pushUndo("删除约束")
-	kept := sk.Constraints[:0]
-	for _, c := range sk.Constraints {
-		if c.ID != id {
-			kept = append(kept, c)
-		}
-	}
-	sk.Constraints = kept
-	t.solve = cad.Solve(sk, cad.SolveOptions{})
-	t.syncDirty()
-	t.rev++
-	t.sketchRev++
-	t.last = "已删除约束"
-	return s.unlockAndNotify(true)
+	return snap
 }
 
 // AddRelation adds a geometric relation between selected sketch items.
@@ -2292,14 +2254,35 @@ func (s *Solid) SetEntityPoints(id string, pts []cad.Vec2, radius float64) Snaps
 		s.mu.Unlock()
 		return snap
 	}
+	if !sk.CanSetCoordinates(id, pts, radius) {
+		snap := s.snapshot(true)
+		snap.Message = "参数无效或包含固定的坐标与半径"
+		s.mu.Unlock()
+		return snap
+	}
+	trial := sk.Clone()
+	edited := trial.Entity(id)
+	if len(pts) == len(edited.Pts) {
+		edited.Pts = append([]cad.Vec2{}, pts...)
+	}
+	if radius > 0 && edited.Kind == cad.EntityCircle {
+		edited.Radius = radius
+	}
+	result := cad.Solve(trial, cad.SolveOptions{})
+	if !result.Solved {
+		snap := s.snapshot(true)
+		snap.Message = "参数与现有约束冲突，已保留原几何"
+		s.mu.Unlock()
+		return snap
+	}
+	if !sketchGeometryChanged(sk, trial) {
+		snap := s.snapshot(true)
+		snap.Message = "参数未改变，请检查固定关系或驱动尺寸"
+		s.mu.Unlock()
+		return snap
+	}
 	t.pushUndo("调整实体参数")
-	if len(pts) == len(e.Pts) {
-		e.Pts = append([]cad.Vec2{}, pts...)
-	}
-	if radius > 0 && (e.Kind == cad.EntityCircle || e.Kind == cad.EntityArc) {
-		e.Radius = radius
-	}
-	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	*sk, t.solve = *trial, result
 	t.syncDirty()
 	t.rev++
 	t.sketchRev++
@@ -2318,57 +2301,16 @@ func (s *Solid) BeginSketchDrag() {
 	if sk == nil {
 		return
 	}
+	if t.dragSession != nil {
+		return
+	}
 	raw, _ := t.partDoc.Marshal()
 	t.dragSession = &dragSession{sketchID: sk.ID, beforeJSON: string(raw)}
 }
 
-// DragPoint moves one sketch point (or circle radius when point == -1) smoothly
-// using the K1 soft-objective solver without running 3D rebuilds mid-drag.
+// DragPoint moves one handle toward a target without altering a frozen point.
 func (s *Solid) DragPoint(entity string, point int, pos cad.Vec2) (Snapshot, error) {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
-	}
-	sk := t.partDoc.Sketch(t.editID)
-	if sk == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("请先开始或编辑草图")
-	}
-	if sk.Entity(entity) == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("草图实体不存在")
-	}
-	if sk.Entity(entity).Projection != nil {
-		return s.rejectProjectedDrag()
-	}
-	before, _ := json.Marshal(sk)
-	res := cad.Solve(sk, cad.SolveOptions{
-		Drag:            &cad.PointRef{Entity: entity, Point: point},
-		Target:          pos,
-		SkipDiagnostics: true,
-	})
-	if !res.Solved {
-		_ = json.Unmarshal(before, sk)
-		t.solve = cad.Solve(sk, cad.SolveOptions{})
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("拖动会使约束无法满足")
-	}
-	t.solve = res
-	if t.dragSession != nil && t.dragSession.sketchID == sk.ID {
-		t.dragSession.moved = true
-	}
-	t.syncDirty()
-	t.rev++
-	t.sketchRev++
-	snap := s.snapshot(true)
-	s.mu.Unlock()
-	return snap, nil
+	return s.dragSketch(entity, cad.SolveOptions{Drag: &cad.PointRef{Entity: entity, Point: point}, Target: pos})
 }
 
 // EndSketchDrag finishes a drag transaction, running full constraint diagnostics
@@ -2383,14 +2325,14 @@ func (s *Solid) EndSketchDrag(commit bool) Snapshot {
 	}
 	ds := t.dragSession
 	t.dragSession = nil
-	if ds == nil {
+	if ds == nil || !ds.moved || ds.beforeJSON == "" || ds.sketchID != t.editID {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap
 	}
-	if !commit && ds.beforeJSON != "" {
+	if !commit {
 		t.loadDocJSON(ds.beforeJSON)
-	} else if commit && ds.moved && ds.beforeJSON != "" {
+	} else {
 		t.pushUndoRaw(ds.beforeJSON, "拖动草图")
 	}
 	if sk := t.partDoc.Sketch(t.editID); sk != nil {
@@ -2402,107 +2344,86 @@ func (s *Solid) EndSketchDrag(commit bool) Snapshot {
 	return s.unlockAndNotify(true)
 }
 
-// DragCircleRadius resizes a circle during a sketch drag transaction without pushing per-tick undo frames.
+// DragCircleRadius resizes a free radius without changing a fixed or dimensioned one.
 func (s *Solid) DragCircleRadius(entity string, radius float64) (Snapshot, error) {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
-	}
-	sk := t.partDoc.Sketch(t.editID)
-	if sk == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("请先开始或编辑草图")
-	}
-	e := sk.Entity(entity)
-	if e == nil || e.Kind != cad.EntityCircle {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("草图圆不存在")
-	}
-	if e.Projection != nil {
-		return s.rejectProjectedDrag()
-	}
-	before, _ := json.Marshal(sk)
-	e.Radius = math.Max(0.2, radius)
-	res := cad.Solve(sk, cad.SolveOptions{SkipDiagnostics: true})
-	if !res.Solved {
-		_ = json.Unmarshal(before, sk)
-		t.solve = cad.Solve(sk, cad.SolveOptions{})
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("调整半径会使约束无法满足")
-	}
-	t.solve = res
-	if t.dragSession != nil && t.dragSession.sketchID == sk.ID {
-		t.dragSession.moved = true
-	}
-	t.syncDirty()
-	t.rev++
-	t.sketchRev++
-	snap := s.snapshot(true)
-	s.mu.Unlock()
-	return snap, nil
+	return s.dragSketch(entity, cad.SolveOptions{ResizeCircle: entity, Radius: radius})
 }
 
-// DragEntity translates all points of one sketch entity during a drag transaction and softly solves connected constraints.
+// DragEntity pulls every movable point, using the original coordinate system.
 func (s *Solid) DragEntity(entity string, delta cad.Vec2) (Snapshot, error) {
+	return s.dragSketch(entity, cad.SolveOptions{TranslateEntity: entity, Delta: delta})
+}
+
+func sketchGeometryChanged(a, b *cad.Sketch) bool {
+	for i, e := range a.Entities {
+		f := b.Entities[i]
+		for j, p := range e.Pts {
+			if p.Dist(f.Pts[j]) > 1e-10 {
+				return true
+			}
+		}
+		if math.Abs(e.Radius-f.Radius) > 1e-10 || math.Abs(e.Rx-f.Rx) > 1e-10 || math.Abs(e.Ry-f.Ry) > 1e-10 || math.Abs(e.Rotation-f.Rotation) > 1e-10 {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Solid) dragSketch(id string, options cad.SolveOptions) (Snapshot, error) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	t, err := s.requirePartTab()
 	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
+		return s.snapshot(true), err
 	}
 	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("请先开始或编辑草图")
+		return s.snapshot(true), fmt.Errorf("请先开始或编辑草图")
 	}
-	e := sk.Entity(entity)
-	if e == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("草图实体不存在")
-	}
-	if len(e.Pts) == 0 {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, nil
+	e := sk.Entity(id)
+	if e == nil || id == "" {
+		return s.snapshot(true), fmt.Errorf("草图实体不存在")
 	}
 	if e.Projection != nil {
-		return s.rejectProjectedDrag()
+		return s.snapshot(true), fmt.Errorf("%s", projectionLocked)
 	}
-	before, _ := json.Marshal(sk)
-	for i := range e.Pts {
-		e.Pts[i] = cad.V2(e.Pts[i].X+delta.X, e.Pts[i].Y+delta.Y)
+	if p := options.Drag; p != nil && (p.Point < 0 || p.Point >= len(e.Pts)) {
+		return s.snapshot(true), fmt.Errorf("草图控制点不存在")
 	}
-	res := cad.Solve(sk, cad.SolveOptions{
-		Drag:            &cad.PointRef{Entity: entity, Point: 0},
-		Target:          e.Pts[0],
-		SkipDiagnostics: true,
-	})
-	if !res.Solved {
-		_ = json.Unmarshal(before, sk)
-		t.solve = cad.Solve(sk, cad.SolveOptions{})
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("拖动实体会使约束无法满足")
+	if options.ResizeCircle != "" && (e.Kind != cad.EntityCircle || options.Radius <= 0) {
+		return s.snapshot(true), fmt.Errorf("请选择圆并指定正半径")
 	}
-	t.solve = res
-	if t.dragSession != nil && t.dragSession.sketchID == sk.ID {
+	for _, v := range []float64{options.Delta.X, options.Delta.Y, options.Target.X, options.Target.Y, options.Radius} {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return s.snapshot(true), fmt.Errorf("拖动参数无效")
+		}
+	}
+	if t.solve.Solved && (t.solve.EntityStates[id] == "fully" || t.solve.DOF == 0 && len(t.solve.EntityStates) > 0) {
+		return s.snapshot(true), nil
+	}
+	dragging := t.dragSession != nil && t.dragSession.sketchID == sk.ID
+	options.SkipDiagnostics = dragging
+	trial := sk.Clone()
+	result := cad.Solve(trial, options)
+	if !result.Solved {
+		return s.snapshot(true), fmt.Errorf("拖动会使约束无法满足，%s", result.Message)
+	}
+	if !sketchGeometryChanged(sk, trial) {
+		return s.snapshot(true), nil
+	}
+	if dragging {
+		// Preserve the last full status during a gesture. Recompute the
+		// complete rank and per-entity diagnostics once on release.
 		t.dragSession.moved = true
+	} else {
+		t.pushUndo("拖动草图")
+		t.solve = result
 	}
+	*sk = *trial
 	t.syncDirty()
 	t.rev++
 	t.sketchRev++
-	snap := s.snapshot(true)
-	s.mu.Unlock()
-	return snap, nil
+	return s.snapshot(true), nil
 }
 
 // AddFeature creates an extrude, revolve, hole, pattern, detail, or advanced feature.
@@ -3794,12 +3715,15 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	if imp := t.partDoc.Imported; imp != nil && t.partBuild.ImportedMetrics != nil {
 		p.Imported = &ImportedView{Name: imp.Name, Format: imp.Format, Metrics: *t.partBuild.ImportedMetrics}
 	}
-	for _, sk := range t.partDoc.Sketches {
+	for _, stored := range t.partDoc.Sketches {
+		// A snapshot must neither solve into the document nor expose it via
+		// shared point arrays while the UI is applying another revision.
+		sk := stored.Clone()
 		isEdit := t.editID != "" && t.editID == sk.ID
 		var solve cad.SolveResult
 		if isEdit {
 			solve = t.solve
-			if solve.Message == "" || len(solve.EntityStates) == 0 {
+			if solve.Message == "" || t.dragSession == nil && len(solve.EntityStates) == 0 {
 				solve = cad.Solve(sk, cad.SolveOptions{})
 				t.solve = solve
 			}
@@ -3969,7 +3893,7 @@ func buildSketchView(sk *cad.Sketch, solve cad.SolveResult, consumed, visible bo
 			status = "under"
 		}
 	}
-	entityStates := solve.EntityStates
+	entityStates := maps.Clone(solve.EntityStates)
 	if len(entityStates) == 0 && len(sk.Entities) > 0 {
 		entityStates = make(map[string]string, len(sk.Entities))
 		for _, e := range sk.Entities {

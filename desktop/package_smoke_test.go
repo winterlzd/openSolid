@@ -263,6 +263,32 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	awaitDisplay("drawing", "svg", map[string]int{"dimensions": 4})
 	c.mustTool("workspace", map[string]any{"action": "undo"})
 	awaitDisplay("drawing", "svg", map[string]int{"dimensions": 0})
+	open("testdata/r4/constraint-check.osd")
+	awaitFrame(1)
+	c.mustTool("sketch", map[string]any{"action": "edit", "sketchId": "sk2"})
+	checkRepairs := func(issues, dimensions int) {
+		t.Helper()
+		awaitDisplay("part", "webgl2", map[string]int{"sketchIssues": issues, "sketchDimensions": dimensions})
+	}
+	checkRepairs(2, 5)
+	edits := []map[string]any{{"id": "d24", "action": "reference"}, {"id": "d25", "action": "remove"}}
+	plan := c.mustTool("sketch", map[string]any{"action": "diagnose", "repairs": edits})
+	if plan["status"] != "fully" || plan["preview"] != true {
+		t.Fatal("constraint preview", plan)
+	}
+	c.mustTool("sketch", map[string]any{"action": "repair", "repairs": edits})
+	checkRepairs(0, 4)
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	checkRepairs(2, 5)
+	c.mustTool("workspace", map[string]any{"action": "redo"})
+	checkRepairs(0, 4)
+	c.mustTool("sketch", map[string]any{"action": "update_dimension", "dimensionId": "d23", "value": 7})
+	c.mustTool("sketch", map[string]any{"action": "finish"})
+	awaitFrame(1)
+	bored := c.mustTool("inspect", map[string]any{"what": "exact"})["model"].(map[string]any)
+	if math.Abs(num(bored, "volume")-(4000-98*math.Pi)*8) > .001 {
+		t.Fatal("incorrect adjusted holes", bored)
+	}
 	open("testdata/r4/dimensioned-corners.osd")
 	awaitFrame(1)
 	corners := c.mustTool("inspect", map[string]any{"what": "sketches"})["sketches"].([]any)[0].(map[string]any)

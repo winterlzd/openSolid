@@ -48,6 +48,8 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
                 modelDimensions: count('.pmi-label:not(.trial)'),
                 sketchCorners: count('#panel-props [data-restore-corner]'),
                 cornerDimensions: count('#panel-props [data-corner-dimension]'),
+                sketchIssues: Number(document.getElementById("sk-diagnose")?.dataset.issues || 0),
+                sketchDimensions: count('#panel-props [data-toggle-dimension]'),
                 components: count('#panel-tree .node[data-kind="component"]'),
 				mates: count('#panel-tree .node[data-kind="mate"]'),
 				views: count('#drawing-stage .drw-view'),
@@ -60,7 +62,7 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 		info["viewport"] = "pending"
 	} else if frame, ok := status.(map[string]any); ok {
 		info["viewport"] = frame["renderer"]
-		for _, key := range []string{"width", "height", "revision", "docId", "docType", "visible", "boot", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "components", "mates", "views", "dimensions", "controls"} {
+		for _, key := range []string{"width", "height", "revision", "docId", "docType", "visible", "boot", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions", "components", "mates", "views", "dimensions", "controls"} {
 			info[key] = frame[key]
 		}
 	}

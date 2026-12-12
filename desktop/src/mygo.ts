@@ -270,6 +270,16 @@ export interface Constraint {
 /** ConstraintKind names a geometric relation or a driving dimension. */
 export type ConstraintKind = "coincident" | "horizontal" | "vertical" | "parallel" | "perpendicular" | "tangent" | "concentric" | "coradial" | "equal" | "midpoint" | "pointOnLine" | "pointOnCircle" | "symmetric" | "fixed" | "distance" | "radius" | "diameter" | "angle" | "arcLength" | "equalRadius" | "collinear" | "pierce";
 
+/**
+ * ConstraintRepair is applied to a sketch copy together with all the other
+ * selected changes. An ID denotes the existing relation or dimension.
+ */
+export interface ConstraintRepair {
+  id: string;
+  /** remove, reference, driving */
+  action: string;
+}
+
 export interface ControlEdit {
   action: string;
   id?: string;
@@ -1807,6 +1817,21 @@ export interface Snapshot {
   drawing?: DrawingSheetView;
 }
 
+/** SolveResult reports how a solve ended, including SolidWorks-style constraint states. */
+export interface SolveResult {
+  solved: boolean;
+  /** "under" | "fully" | "over" | "conflict" */
+  status: string;
+  degrees: number;
+  dof: number;
+  residual: number;
+  iterations: number;
+  message: string;
+  conflicting?: string[];
+  redundant?: string[];
+  entityStates?: Record<string, string>;
+}
+
 /** SupportRef records persistent parametric support lineage for a sketch. */
 export interface SupportRef {
   /** "standard" | "refPlane" | "refFrame" | "face" */
@@ -1951,6 +1976,8 @@ export const Solid = {
   applyDrawingControl: bind<[ControlEdit, string, number], Snapshot>("Solid.ApplyDrawingControl", (in_: ControlEdit, docID: string, revision: number) => [in_, docID, revision]),
   applyModelDimensions: bind<[ModelDimensionEdit, string, number], Snapshot>("Solid.ApplyModelDimensions", (in_: ModelDimensionEdit, docID: string, revision: number) => [in_, docID, revision]),
   applySketchCorner: bind<[SketchCornerInput], Snapshot>("Solid.ApplySketchCorner", (in_: SketchCornerInput) => [in_]),
+  /** ApplySketchRepair applies the complete selection as one undoable change. */
+  applySketchRepair: bind<[ConstraintRepair[], string, number], Snapshot>("Solid.ApplySketchRepair", (changes: ConstraintRepair[], docID: string, sketchRev: number) => [changes, docID, sketchRev]),
   /** AssemblyMassProperties returns exact volume, area, mass, COM, inertia tensor, and per-component breakdown. */
   assemblyMassProperties: bind<[], AssemblyMassResult>("Solid.AssemblyMassProperties", () => []),
   /** AssemblySectionView slices all visible components in the assembly with a cutting plane. */
@@ -2038,7 +2065,7 @@ export const Solid = {
   deleteCentermark: bind<[string], Snapshot>("Solid.DeleteCentermark", (cmID: string) => [cmID]),
   /** DeleteComponentPattern removes a component pattern and rebuilds the assembly. */
   deleteComponentPattern: bind<[string], Snapshot>("Solid.DeleteComponentPattern", (patID: string) => [patID]),
-  /** DeleteConstraint removes a relation or dimension. */
+  /** DeleteConstraint is the single-item shortcut for an atomic repair. */
   deleteConstraint: bind<[string], Snapshot>("Solid.DeleteConstraint", (id: string) => [id]),
   /** DeleteDrawingDimension removes a 2D dimension from the active sheet. */
   deleteDrawingDimension: bind<[string], Snapshot>("Solid.DeleteDrawingDimension", (dimID: string) => [dimID]),
@@ -2069,19 +2096,16 @@ export const Solid = {
    * and caches the visual overlap result on the assembly snapshot until cleared.
    */
   detectInterference: bind<[boolean], InterferenceView>("Solid.DetectInterference", (includeCoincidence: boolean) => [includeCoincidence]),
-  /** DragCircleRadius resizes a circle during a sketch drag transaction without pushing per-tick undo frames. */
+  /** DragCircleRadius resizes a free radius without changing a fixed or dimensioned one. */
   dragCircleRadius: bind<[string, number], Snapshot>("Solid.DragCircleRadius", (entity: string, radius: number) => [entity, radius]),
   /**
    * DragComponent runs a fast soft-target SE(3) solve (SkipDOF: true) and returns
    * a lightweight Snapshot (BodiesOmitted: true) with only updated component poses.
    */
   dragComponent: bind<[string, Vec3, Quat | null], Snapshot>("Solid.DragComponent", (compID: string, targetPos: Vec3, targetRot: Quat | null) => [compID, targetPos, targetRot]),
-  /** DragEntity translates all points of one sketch entity during a drag transaction and softly solves connected constraints. */
+  /** DragEntity pulls every movable point, using the original coordinate system. */
   dragEntity: bind<[string, Vec2], Snapshot>("Solid.DragEntity", (entity: string, delta: Vec2) => [entity, delta]),
-  /**
-   * DragPoint moves one sketch point (or circle radius when point == -1) smoothly
-   * using the K1 soft-objective solver without running 3D rebuilds mid-drag.
-   */
+  /** DragPoint moves one handle toward a target without altering a frozen point. */
   dragPoint: bind<[string, number, Vec2], Snapshot>("Solid.DragPoint", (entity: string, point: number, pos: Vec2) => [entity, point, pos]),
   driveMate: bind<[string, string, number, string, number], Snapshot>("Solid.DriveMate", (id: string, driver: string, degrees: number, docID: string, revision: number) => [id, driver, degrees, docID, revision]),
   /**
@@ -2206,6 +2230,11 @@ export const Solid = {
   previewModelDimensions: bind<[ModelDimensionEdit, string, number], ModelMeasurement[]>("Solid.PreviewModelDimensions", (in_: ModelDimensionEdit, docID: string, revision: number) => [in_, docID, revision]),
   previewModelItems: bind<[string, string, string, number], ModelItemView[]>("Solid.PreviewModelItems", (viewID: string, modelID: string, docID: string, revision: number) => [viewID, modelID, docID, revision]),
   previewSketchCorner: bind<[SketchCornerInput], SketchCornerPreview>("Solid.PreviewSketchCorner", (in_: SketchCornerInput) => [in_]),
+  /**
+   * PreviewSketchRepair previews a set of constraint removals and dimension
+   * mode changes. Pass an empty list to inspect the current sketch.
+   */
+  previewSketchRepair: bind<[ConstraintRepair[], string, number], SolveResult>("Solid.PreviewSketchRepair", (changes: ConstraintRepair[], docID: string, sketchRev: number) => [changes, docID, sketchRev]),
   /** RaiseMessage shows a one-line result in the status bar. */
   raiseMessage: bind<[string], Snapshot>("Solid.RaiseMessage", (text: string) => [text]),
   /**

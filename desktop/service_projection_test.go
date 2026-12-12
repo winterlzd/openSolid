@@ -63,8 +63,11 @@ func TestConvertCircleLocksRebindAndUndo(t *testing.T) {
 	if moved, err := s.DragCircleRadius(e.ID, 12); err != nil || moved.Sketch.Entities[0].Radius != 12 {
 		t.Fatal("detached geometry cannot be edited")
 	}
-	if undo := s.Undo(); undo.Sketch.Entities[0].Projection == nil {
-		t.Fatal("detach did not undo")
+	if undo := s.Undo(); undo.Sketch.Entities[0].Projection != nil || undo.Sketch.Entities[0].Radius != e.Radius {
+		t.Fatal("standalone resize did not undo independently of detach")
+	}
+	if undo := s.Undo(); undo.Sketch.Entities[0].Projection == nil || undo.Sketch.Entities[0].Projection.EdgeID != circles[1].TopoID {
+		t.Fatal("detach did not restore the rebound source")
 	}
 	if _, err := s.FinishSketch(); err != nil {
 		t.Fatal(err)

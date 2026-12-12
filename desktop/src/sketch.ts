@@ -1132,16 +1132,17 @@ export class SketchController {
       await this.host.dragPoint(drag.entity, drag.point, target);
       drag.lastSentSketch = target;
     } else if (drag.mode === "circleRadius" && drag.circleCenter) {
-      const r = Math.max(0.2, Math.hypot(target.x - drag.circleCenter.x, target.y - drag.circleCenter.y));
+      const r = Math.hypot(target.x - drag.circleCenter.x, target.y - drag.circleCenter.y);
+      if (!(r > 0)) return;
       if (this.host.dragCircleRadius) {
-        await this.host.dragCircleRadius(drag.entity, round3(r));
+        await this.host.dragCircleRadius(drag.entity, r);
       } else {
         await this.host.dragPoint(drag.entity, 0, drag.circleCenter);
       }
       drag.lastSentSketch = target;
     } else if (drag.mode === "entity") {
       const delta = { x: target.x - drag.lastSentSketch.x, y: target.y - drag.lastSentSketch.y };
-      if (Math.hypot(delta.x, delta.y) < 1e-4) return;
+      if (Math.hypot(delta.x, delta.y) < 1e-10) return;
       drag.lastSentSketch = target;
       if (this.host.dragEntity) {
         await this.host.dragEntity(drag.entity, delta);
@@ -2762,9 +2763,9 @@ export function toRelationInputs(inferred: InferredConstraintSpec[]): RelationIn
 }
 
 export function round2(v: number) {
-  return Math.round(v * 100) / 100;
+  return Math.abs(v) < 0.1 ? Number(v.toPrecision(7)) : Math.round(v * 100) / 100;
 }
 
 function round3(v: number) {
-  return Math.round(v * 1000) / 1000;
+  return Math.abs(v) < 0.01 ? Number(v.toPrecision(7)) : Math.round(v * 1000) / 1000;
 }
