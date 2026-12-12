@@ -450,6 +450,9 @@ export class Viewport {
     this.pmi.trial = rows;
     this.invalidate();
   }
+  setMassCenter(point: Vec3 | null) {
+    if (this.datumOverlay.setMassCenter(point)) this.invalidate();
+  }
   setWitnesses(points: Vec3[]) {
     if (this.datumOverlay.setWitnesses(points)) this.invalidate();
   }

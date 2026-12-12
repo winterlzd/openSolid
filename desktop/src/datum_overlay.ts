@@ -21,6 +21,16 @@ export class DatumOverlay {
     this.witnesses = points;
     return true;
   }
+  private massPosition: Vec3 | null = null;
+  private massMarker?: HTMLElement;
+
+  setMassCenter(point: Vec3 | null) {
+    const current = this.massPosition;
+    if (point === current || (point && current && point.x === current.x && point.y === current.y && point.z === current.z)) return false;
+    this.massPosition = point;
+    return true;
+  }
+
   private preview: DatumView | null = null;
 
   setPreview(next: DatumView | null) {
@@ -31,6 +41,21 @@ export class DatumOverlay {
 
   update(host: HTMLElement, snap: Snapshot | null, camera: THREE.PerspectiveCamera, width: number, height: number,
     hidden: Set<string>, selected: SelectionItem[], choose: (item: SelectionItem, e: PointerEvent) => void) {
+    const center = this.massPosition && v(this.massPosition).project(camera);
+    if (center && Math.abs(center.x) <= 1 && Math.abs(center.y) <= 1 && Math.abs(center.z) <= 1) {
+      if (!this.massMarker) {
+        this.massMarker = document.createElement("span");
+        this.massMarker.className = "mass-marker";
+        this.massMarker.setAttribute("role", "img");
+        this.massMarker.setAttribute("aria-label", "质心");
+        host.append(this.massMarker);
+      }
+      this.massMarker.style.left = (1 + center.x) * width / 2 + "px";
+      this.massMarker.style.top = (1 - center.y) * height / 2 + "px";
+    } else if (this.massMarker) {
+      this.massMarker.remove();
+      this.massMarker = undefined;
+    }
     if (this.witnesses.length === 2) {
       if (!this.segment) {
         this.segment = document.createElementNS("http://www.w3.org/2000/svg","svg");

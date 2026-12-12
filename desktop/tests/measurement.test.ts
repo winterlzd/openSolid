@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { measurementFields, measurementRows, sameMeasureTarget, worldWitnesses } from "../src/measurement";
+import { measurementFields, measurementRows, sameMeasureTarget, worldPoint, worldWitnesses } from "../src/measurement";
 
 test("distinguish zero distance from an undefined measurement", () => {
   expect(measurementFields({kind:"point",label:"A",center:{x:0,y:0,z:0},distance:0,area:0})).toEqual({summary:"A",position:{x:0,y:0,z:0}});
@@ -10,6 +10,16 @@ test("distinguish zero distance from an undefined measurement", () => {
   expect(arc.position?.x).toBe(7);
   expect(arc.radius).toBe(12);
   expect(arc.area).toBeUndefined();
+});
+
+test("local mass center returns to world coordinates with an inclined basis", () => {
+  const c = Math.SQRT1_2;
+  const local = {x:3,y:-4,z:2};
+  const point = worldPoint(local, {pos:{x:12,y:2,z:9}, xdir:{x:c,y:0,z:c}, ydir:{x:0,y:1,z:0}});
+  expect(point.x).toBeCloseTo(12+c, 10);
+  expect(point.y).toBe(-2);
+  expect(point.z).toBeCloseTo(9+5*c, 10);
+  expect(worldPoint(local)).toEqual(local);
 });
 
 test("rotated translated measurement witnesses stay on the model", () => {

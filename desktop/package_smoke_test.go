@@ -316,6 +316,10 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	checkRigid(4)
 	guide := c.mustTool("export", map[string]any{"format": "step-exact", "path": filepath.Join(work, "装配验证.step")})["exact"].(map[string]any)
 	guideRead := guide["readback"].(map[string]any)
+	guideMass := guide["massProperties"].(map[string]any)
+	if math.Abs(num(guideMass, "mass")-1.3205181947475757) > 1e-9 || math.Abs(num(guideMass["centerOfMass"].(map[string]any), "z")-13.2131210582) > 1e-8 {
+		t.Fatal("packaged exact mass", guideMass)
+	}
 	if num(guide, "parts") != 3 || num(guide, "instances") != 6 || num(guide, "subassemblies") != 2 || num(guideRead, "solids") != 6 || math.Abs(num(guideRead, "volume")-(115200+16320*math.Pi)) > 1e-5 {
 		t.Fatal("packaged STEP assembly readback", guide)
 	}

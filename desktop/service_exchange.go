@@ -117,19 +117,34 @@ func (j exactJob) evaluate(format string, w io.Writer) (exchange.Report, error) 
 
 // InspectExact leaves the renderer, revision, saved file and undo stack intact.
 func (s *Solid) InspectExact() (exchange.Report, error) {
-	j, err := s.exactPlan(exportTarget{})
+	return s.InspectExactInFrame(0, "")
+}
+
+// InspectExactInFrame expresses part moments in an optional user frame.
+// Assemblies always use the solved poses and their individual materials.
+func (s *Solid) InspectExactInFrame(density float64, frameID string) (exchange.Report, error) {
+	j, err := s.exactPlan(exportTarget{frameID: frameID})
 	if err != nil {
 		return exchange.Report{}, err
 	}
-	report, err := j.evaluate("", nil)
+	var report exchange.Report
+	if j.assembly != nil {
+		if density != 0 {
+			return report, fmt.Errorf("精确装配质量使用各零件密度，请省略统一密度")
+		}
+		report, err = j.evaluate("", nil)
+	} else {
+		report, err = exchange.InspectPart(j.part, density)
+	}
 	if err != nil {
 		return exchange.Report{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ws.activeTab() != j.tab || j.tab.rev != j.rev {
+	if s.ws.activeTab() != j.tab || j.tab.rev != j.rev || j.tab.asmDrag != nil {
 		return exchange.Report{}, fmt.Errorf("文档已更改，请重新检查精确几何")
 	}
+	report.FrameID = frameID
 	return report, nil
 }
 
@@ -149,6 +164,7 @@ func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchang
 	err = stageFile(path, func(out *os.File) error {
 		var e error
 		report, e = j.evaluate(format, out)
+		report.FrameID = target.frameID
 		return e
 	}, func(tmp, dst string) error {
 		return s.publishExact(j, tmp, dst, report)

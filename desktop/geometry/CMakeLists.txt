@@ -5,6 +5,7 @@ find_package(OpenCASCADE 7.9.3 EXACT CONFIG REQUIRED)
 set(bridge "${CMAKE_CURRENT_LIST_DIR}/../../Geometry")
 add_executable(opensolid-occt
     worker.cpp
+    step_writer.cpp
     assembly.cpp
     assembly_read.cpp
     assembly_style.cpp

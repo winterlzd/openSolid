@@ -300,7 +300,7 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 	case "profile":
 		return a.inspectSketchProfile(args.SketchID, limit)
 	case "exact":
-		report, err := a.svc.InspectExact()
+		report, err := a.svc.InspectExactInFrame(args.Density, args.FrameID)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}

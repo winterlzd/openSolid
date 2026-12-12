@@ -234,8 +234,17 @@ func TestK2SweepClosedLoft3ProfilesRibDraftAndCombine(t *testing.T) {
 	// Document rebuild with Rib, Draft, Combine, 2D Pattern, Custom Axis Circular, Selected-Feature Mirror.
 	ribSk := &Sketch{ID: "rsk", Plane: PlaneXZ(), Entities: []*Entity{{ID: "rl", Kind: EntityLine, Pts: []Vec2{V2(0, 10), V2(10, 0)}}}}
 	rib, err := BuildRib(ribSk, []*Mesh{lBody}, 2, false, false, "rib1")
-	if err != nil || rib.Volume() <= 10 || rib.Diagnose().OpenEdges != 0 {
+	// PlaneXZ's positive sketch Y points toward -Z. Only a 0.5 mm²
+	// triangular end of this strip intersects the 20 mm deep bounding box.
+	if err != nil || math.Abs(rib.Volume()-10) > 1e-8 || rib.Diagnose().OpenEdges != 0 {
 		t.Fatalf("BuildRib failed: err=%v diag=%+v", err, rib.Diagnose())
+	}
+	// Reverse the slope into the box. Three clipped corners each remove
+	// 0.5 mm² from the full 10√2 × 2 cross-section.
+	ribSk.Entities[0].Pts[0] = V2(0, -10)
+	inside, err := BuildRib(ribSk, []*Mesh{lBody}, 2, false, false, "rib2")
+	if err != nil || math.Abs(inside.Volume()-20*(20*math.Sqrt2-1.5)) > 1e-8 || inside.Diagnose().OpenEdges != 0 {
+		t.Fatalf("inward rib failed: %v", err)
 	}
 	drafted, _, err := BuildDraft([]*Mesh{BoxMesh(V3(0, 0, 0), V3(10, 10, 10))}, PlaneXY(), []FaceRef{{Point: V3(10, 5, 5), Normal: V3(1, 0, 0)}}, 5)
 	if err != nil || len(drafted) != 1 || drafted[0].Volume() <= 1000 || drafted[0].Diagnose().OpenEdges != 0 {

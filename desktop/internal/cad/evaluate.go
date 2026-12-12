@@ -129,25 +129,35 @@ func ComputeMassProperties(bodies []*Mesh, densityKgM3 float64) MassPropertiesRe
 	bMin, bMax := unionBounds(bodies)
 	out.BoundsMin, out.BoundsMax = bMin, bMax
 
-	// Exact tetrahedral covariance integrals around origin (in mm^5).
+	type bodyMoments struct {
+		vol      float64
+		com      Vec3
+		geomICOM InertiaTensor // mm^5 about body's own COM
+	}
+	parts := make([]bodyMoments, 0, len(bodies))
 	var totalVol float64
-	var weightedSum Vec3
-	var cxx, cyy, czz, cxy, cxz, cyz float64
 
 	for _, b := range bodies {
 		if b == nil || len(b.Tris) == 0 {
 			continue
 		}
 		out.Area += b.Area()
-		sign := 1.0
-		if b.SignedVolume() < 0 {
-			sign = -1.0
-		}
+
+		// Evaluate tetrahedral integrals in each body's local frame centered at
+		// its AABB midpoint to avoid catastrophic cancellation at large translations.
+		minB, maxB := b.Bounds()
+		ref := minB.Add(maxB).Scale(0.5)
+
+		var bodyVol float64
+		var localWeighted Vec3
+		var cxx, cyy, czz, cxy, cxz, cyz float64
 		for _, t := range b.Tris {
-			p1, p2, p3 := b.Verts[t[0]], b.Verts[t[1]], b.Verts[t[2]]
-			v := sign * p1.Dot(p2.Cross(p3)) / 6.0
-			totalVol += v
-			weightedSum = weightedSum.Add(p1.Add(p2).Add(p3).Scale(v / 4.0))
+			p1 := b.Verts[t[0]].Sub(ref)
+			p2 := b.Verts[t[1]].Sub(ref)
+			p3 := b.Verts[t[2]].Sub(ref)
+			v := p1.Dot(p2.Cross(p3)) / 6.0
+			bodyVol += v
+			localWeighted = localWeighted.Add(p1.Add(p2).Add(p3).Scale(v / 4.0))
 
 			cov := func(a1, a2, a3, b1, b2, b3 float64) float64 {
 				return (v / 20.0) * (2*(a1*b1+a2*b2+a3*b3) +
@@ -160,43 +170,64 @@ func ComputeMassProperties(bodies []*Mesh, densityKgM3 float64) MassPropertiesRe
 			cxz += cov(p1.X, p2.X, p3.X, p1.Z, p2.Z, p3.Z)
 			cyz += cov(p1.Y, p2.Y, p3.Y, p1.Z, p2.Z, p3.Z)
 		}
+		if bodyVol < 0 {
+			bodyVol = -bodyVol
+			localWeighted = localWeighted.Scale(-1)
+			cxx, cyy, czz = -cxx, -cyy, -czz
+			cxy, cxz, cyz = -cxy, -cxz, -cyz
+		}
+		if bodyVol <= 1e-18 {
+			continue
+		}
+
+		localCOM := localWeighted.Scale(1.0 / bodyVol)
+		cx2 := cxx - bodyVol*localCOM.X*localCOM.X
+		cy2 := cyy - bodyVol*localCOM.Y*localCOM.Y
+		cz2 := czz - bodyVol*localCOM.Z*localCOM.Z
+		cxy2 := cxy - bodyVol*localCOM.X*localCOM.Y
+		cxz2 := cxz - bodyVol*localCOM.X*localCOM.Z
+		cyz2 := cyz - bodyVol*localCOM.Y*localCOM.Z
+		parts = append(parts, bodyMoments{
+			vol: bodyVol,
+			com: ref.Add(localCOM),
+			geomICOM: InertiaTensor{
+				Ixx: cy2 + cz2,
+				Iyy: cx2 + cz2,
+				Izz: cx2 + cy2,
+				Ixy: -cxy2,
+				Ixz: -cxz2,
+				Iyz: -cyz2,
+			},
+		})
+		totalVol += bodyVol
 	}
 
-	out.Volume = math.Abs(totalVol)
-	if out.Volume < 1e-12 {
+	out.Volume = totalVol
+	if out.Volume < 1e-12 || len(parts) == 0 {
 		return out
 	}
-	com := weightedSum.Scale(1.0 / totalVol)
+
+	// Compute combined COM relative to an anchor to preserve precision far from origin.
+	anchor := parts[0].com
+	var comOffset Vec3
+	for _, p := range parts {
+		comOffset = comOffset.Add(p.com.Sub(anchor).Scale(p.vol / totalVol))
+	}
+	com := anchor.Add(comOffset)
 	out.CenterOfMass = com
 
-	// Convert mm^5 * (density kg/m³ * 1e-9 kg/mm³) -> kg·mm².
+	// Convert mm^5 * (density kg/m³ * 1e-9 kg/mm³) -> kg·mm² and combine via parallel-axis theorem.
 	rhoMM := densityKgM3 * 1e-9
 	out.Mass = out.Volume * rhoMM
 
-	out.InertiaOrig = InertiaTensor{
-		Ixx: rhoMM * (cyy + czz),
-		Iyy: rhoMM * (cxx + czz),
-		Izz: rhoMM * (cxx + cyy),
-		Ixy: -rhoMM * cxy,
-		Ixz: -rhoMM * cxz,
-		Iyz: -rhoMM * cyz,
+	var iCOM InertiaTensor
+	for _, p := range parts {
+		bodyMass := p.vol * rhoMM
+		bodyI := scaleInertia(p.geomICOM, rhoMM)
+		iCOM = addInertia(iCOM, shiftInertia(bodyI, bodyMass, p.com.Sub(com)))
 	}
-
-	// Parallel axis shift to center of mass.
-	cx2 := cxx - totalVol*com.X*com.X
-	cy2 := cyy - totalVol*com.Y*com.Y
-	cz2 := czz - totalVol*com.Z*com.Z
-	cxy2 := cxy - totalVol*com.X*com.Y
-	cxz2 := cxz - totalVol*com.X*com.Z
-	cyz2 := cyz - totalVol*com.Y*com.Z
-	out.InertiaCOM = InertiaTensor{
-		Ixx: rhoMM * (cy2 + cz2),
-		Iyy: rhoMM * (cx2 + cz2),
-		Izz: rhoMM * (cx2 + cy2),
-		Ixy: -rhoMM * cxy2,
-		Ixz: -rhoMM * cxz2,
-		Iyz: -rhoMM * cyz2,
-	}
+	out.InertiaCOM = iCOM
+	out.InertiaOrig = shiftInertia(iCOM, out.Mass, com)
 	return out
 }
 

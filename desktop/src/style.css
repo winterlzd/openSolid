@@ -2978,3 +2978,49 @@ dialog.sketch-repair { width:min(658px,96vw); }
 .sketch-repair [data-status=over],.sketch-repair [data-state="冗余"] td:nth-child(3) { color:#995207; }
 .sketch-repair [data-status=conflict],.sketch-repair [data-state="冲突"] td:nth-child(3) { color:#aa2722; }
 .sketch-repair p { margin:8px; color:#637282; line-height:1.6; }
+
+.exact-panel .pm-body { min-width: 0; }
+.exact-panel .pm-row input, .exact-panel .pm-row select { min-width: 0; flex: 1; }
+.exact-panel .pm-dims {
+  grid-template-columns: max-content minmax(0, 1fr);
+  font-variant-numeric: tabular-nums;
+}
+.exact-panel .pm-dims > span:nth-child(even) {
+  color: var(--ink);
+  text-align: right;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.exact-mass { border-top: 1px solid var(--panel-line); padding-top: 7px; display: grid; gap: 6px; }
+.exact-mass > strong { font-size: 12px; }
+.exact-density { margin: 0; }
+.exact-density .iconbtn { flex: none; width: auto; padding-inline: 6px; font-size: 11px; }
+.exact-mass [data-mass] { font-weight: 600; }
+.exact-mass details { font-size: 11px; border-block: 1px solid var(--panel-line); }
+.exact-mass summary { padding-block: 5px; cursor: pointer; }
+.exact-mass [data-inertia] { padding-block: 5px; gap: 1px; }
+
+.mass-marker {
+  position: absolute;
+  z-index: 4;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  border: 1px solid #1a2331;
+  background: repeating-conic-gradient(#ffe58b 0deg 90deg, #202938 90deg 180deg);
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 0 1px #fff, 0 1px 3px #1a233161;
+  pointer-events: none;
+}
+.mass-marker::after {
+  content: "质心";
+  position: absolute;
+  left: 20px;
+  top: -3px;
+  border-radius: 2px;
+  background: #202938;
+  padding: 2px 5px;
+  color: #fff3cd;
+  font: 11px/16px var(--font);
+  white-space: nowrap;
+}

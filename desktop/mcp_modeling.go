@@ -2660,9 +2660,10 @@ func compactExact(r exchange.Report) any {
 	}
 	return struct {
 		exchange.Report
-		Basis string `json:"basis"`
-		Scope string `json:"scope"`
-	}{r, "assembled", "unsuppressed"}
+		Basis        string `json:"basis"`
+		Scope        string `json:"scope"`
+		DensityBasis string `json:"densityBasis"`
+	}{r, "assembled", "unsuppressed", "per-component"}
 }
 
 // The import result belongs to the tab just created even if another client

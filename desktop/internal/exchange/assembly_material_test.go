@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -21,7 +22,9 @@ func TestSTEPDensityUnits(t *testing.T) {
 	}
 	orig := buf.String()
 	bad := filepath.Join(t.TempDir(), "bad-units.step")
-	broken := strings.ReplaceAll(orig, ",-3.);", ",2.);")
+	broken := stepLengthExpRe.ReplaceAllStringFunc(orig, func(s string) string {
+		return s[:strings.IndexByte(s, ',')+1] + "2.)"
+	})
 	if broken == orig {
 		t.Fatal("no density exponent")
 	}
@@ -36,7 +39,10 @@ func TestSTEPDensityUnits(t *testing.T) {
 		{"millimetres", "$", ".MILLI.", "0.00785", "0.0085"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			src := strings.NewReplacer("SI_UNIT($,.GRAM.)", "SI_UNIT("+tc.mass+",.GRAM.)", "SI_UNIT(.CENTI.,.METRE.)", "SI_UNIT("+tc.length+",.METRE.)", "NUMERIC_MEASURE(7.85)", "NUMERIC_MEASURE("+tc.steel+")", "NUMERIC_MEASURE(8.5)", "NUMERIC_MEASURE("+tc.brass+")").Replace(orig)
+			src := strings.NewReplacer("SI_UNIT($,.GRAM.)", "SI_UNIT("+tc.mass+",.GRAM.)", "SI_UNIT(.CENTI.,.METRE.)", "SI_UNIT("+tc.length+",.METRE.)").Replace(orig)
+			// The STEP writer may wrap the numeric value or keep trailing zeros.
+			src = regexp.MustCompile(`NUMERIC_MEASURE\(\s*7\.850*\s*\)`).ReplaceAllString(src, "NUMERIC_MEASURE("+tc.steel+")")
+			src = regexp.MustCompile(`NUMERIC_MEASURE\(\s*8\.50*\s*\)`).ReplaceAllString(src, "NUMERIC_MEASURE("+tc.brass+")")
 			if !strings.Contains(src, "NUMERIC_MEASURE("+tc.brass+")") {
 				t.Fatal("missing STEP density fixture")
 			}

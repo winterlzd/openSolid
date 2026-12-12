@@ -4,9 +4,9 @@
 #include "opensolid_geometry.h"
 #include "operations.hpp"
 #include "assembly.hpp"
+#include "step_writer.hpp"
 
 #include <BRepTools.hxx>
-
 #include <BRepAdaptor_Curve2d.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <TopoDS_Edge.hxx>
@@ -16,6 +16,12 @@
 #include <gp_Vec2d.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
+#include <BRepGProp_Face.hxx>
+#include <BRepGProp_Domain.hxx>
+#include <BRepGProp_VinertGK.hxx>
+#include <BRepCheck_Shell.hxx>
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
@@ -180,12 +186,15 @@ struct History {
     }
 
     void save(const TopoDS_Shape &shape, bool iges, const char *path) const {
+        if (!iges) {
+            opensolid_desktop::savePartSTEP(shape, path);
+            return;
+        }
         const auto bytes = serialize(shape);
         const auto *data = reinterpret_cast<const uint8_t *>(bytes.data());
         const size_t length = bytes.size();
         char error[1024]{};
-        auto writer = iges ? os_geometry_export_iges : os_geometry_export_step;
-        const int status = writer(nullptr, 0, &data, &length, baseID, 1, path, error, sizeof error);
+        const int status = os_geometry_export_iges(nullptr, 0, &data, &length, baseID, 1, path, error, sizeof error);
         require(status == 0, error);
     }
 };
@@ -277,7 +286,53 @@ TopTools_IndexedMapOfShape freeFaces(const TopoDS_Shape &shape) {
     return faces;
 }
 
-Metrics describe(const TopoDS_Shape &shape, std::ostream &out, bool header=true) {
+// Unit-density moments in the definition's coordinate system. Recenter
+// integration near the product so a distant modeling origin does not erase
+// the central inertia. Integrate the first and second moments along with
+// volume. An adaptive rule driven by volume alone can converge prematurely
+// on a periodic elliptical surface.
+using Moments = std::array<double, 10>;
+Moments moments(const TopoDS_Shape &solid) {
+    Bnd_Box bounds;
+    BRepBndLib::Add(solid, bounds, Standard_False);
+    require(!bounds.IsVoid() && !bounds.IsOpen(), "Invalid bounds in mass properties");
+    const gp_XYZ origin = (bounds.CornerMin().XYZ() + bounds.CornerMax().XYZ()) * 0.5;
+    gp_Trsf shift;
+    shift.SetTranslation(gp_Vec(origin).Reversed());
+    const auto local = solid.Moved(TopLoc_Location(shift));
+    for (TopExp_Explorer it(local, TopAbs_SHELL); it.More(); it.Next()) {
+        BRepCheck_Shell shell(TopoDS::Shell(it.Current()));
+        require(shell.Closed(Standard_False) == BRepCheck_NoError, "Open shell in solid");
+    }
+    // Use a common point near, but deliberately off, the symmetry planes.
+    // Zero odd moments on a complete period otherwise force OCCT's relative
+    // error integrator to subdivide to its iteration limit.
+    const auto size = bounds.CornerMax().XYZ() - bounds.CornerMin().XYZ();
+    const gp_Pnt pivot(size.X() * .13, size.Y() * .09, size.Z() * -.17);
+    GProp_GProps volume(pivot);
+    BRepGProp_Face surface(Standard_True);
+    BRepGProp_VinertGK part;
+    part.SetLocation(pivot);
+    for (TopExp_Explorer it(local, TopAbs_FACE); it.More(); it.Next()) {
+        const auto &face = TopoDS::Face(it.Current());
+        if (face.Orientation() != TopAbs_FORWARD && face.Orientation() != TopAbs_REVERSED) continue;
+        surface.Load(face);
+        BRepGProp_Domain domain(face);
+        const auto error = face.NbChildren()
+            ? part.Perform(surface, domain, 1e-9, Standard_True, Standard_True)
+            : part.Perform(surface, 1e-9, Standard_True, Standard_True);
+        require(error >= 0., "Solid moment integration failed");
+        volume.Add(part);
+    }
+    require(std::abs(volume.Mass()) > 0, "No solid volume for mass properties");
+    const gp_XYZ center = volume.CentreOfMass().XYZ() + origin;
+    const auto tensor = volume.MatrixOfInertia() * std::copysign(1., volume.Mass());
+    return {std::abs(volume.Mass()), center.X(), center.Y(), center.Z(),
+            tensor(1,1), tensor(2,2), tensor(3,3), tensor(1,2), tensor(1,3), tensor(2,3)};
+}
+
+Metrics describe(const TopoDS_Shape &shape, std::ostream &out, bool header=true,
+                 std::vector<Moments> *mass = nullptr) {
     require(!shape.IsNull() && BRepCheck_Analyzer(shape, Standard_True).IsValid(),
             "B-Rep validation failed");
     Metrics m{};
@@ -289,9 +344,14 @@ Metrics describe(const TopoDS_Shape &shape, std::ostream &out, bool header=true)
     if (m.solids) {
         TopoDS_Shape solid = shape;
         opensolid_desktop::splitFreeSheets(solid);
-        GProp_GProps volume;
-        BRepGProp::VolumeProperties(solid, volume, 1e-9, Standard_True);
-        m.volume = std::abs(volume.Mass());
+        if (mass) {
+            mass->push_back(moments(solid));
+            m.volume = mass->back()[0];
+        } else {
+            GProp_GProps volume;
+            BRepGProp::VolumeProperties(solid, volume, 1e-9, Standard_True);
+            m.volume = std::abs(volume.Mass());
+        }
     }
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
         ++m.faces;
@@ -390,18 +450,21 @@ void execute(const std::string &mode) {
         in.seekg(0);
         History job;
         TopoDS_Shape shape;
+        std::vector<Moments> products;
         if (assembly) {
-            shape = opensolid_desktop::assemble(in, [](std::istream &request) {
+            shape = opensolid_desktop::assemble(in, [&products](std::istream &request) {
                 History part;
                 part.load(request);
-                return part.evaluate();
+                auto product = part.evaluate();
+                products.push_back(moments(product));
+                return product;
             }, mode == "export-assembly" ? "output.step" : nullptr);
         } else {
             job.load(in);
             require(in.peek() == std::char_traits<char>::eof(), "Unexpected trailing data");
             shape = job.evaluate();
         }
-        const auto before = describe(shape, out);
+        const auto before = describe(shape, out, true, assembly ? nullptr : &products);
         if (mode != "inspect" && mode != "inspect-assembly") {
             const char *path = iges ? "output.iges" : "output.step";
             if (!assembly) job.save(shape, iges, path);
@@ -419,6 +482,14 @@ void execute(const std::string &mode) {
             require(before.solids == after.solids &&
                     std::abs(before.volume - after.volume) <= std::max(1e-5, before.volume * 1e-6),
                     "Round trip changed solid count or volume");
+        }
+        // One record per definition. The Go side applies the world poses
+        // and each product's density, including repeated occurrences.
+        if (!products.empty()) {
+            out.write("OMG1", 4);
+            write(out, static_cast<uint32_t>(products.size()));
+            for (const auto &product : products)
+                for (const double v : product) write(out, v);
         }
     }
     out.close();

@@ -805,6 +805,15 @@ export interface EntityInput {
 /** EntityKind names a sketch entity's geometry. */
 export type EntityKind = "line" | "centerline" | "circle" | "arc" | "point" | "ellipse" | "spline" | "text";
 
+/** ExactMass holds combined rigid-body mass properties in kg, kg/m³, mm, and kg·mm². */
+export interface ExactMass {
+  mass: number;
+  density: number;
+  centerOfMass: Vec3;
+  inertiaCom: InertiaTensor;
+  inertiaOrigin: InertiaTensor;
+}
+
 /**
  * ExactMetrics is measured on the analytic B-Rep by OCCT. Counts describe the
  * source shape, independent of the deflection used to draw it.
@@ -1635,6 +1644,8 @@ export interface RelationInput {
 }
 
 export interface Report {
+  frameId?: string;
+  massProperties?: ExactMass;
   parts?: number;
   instances?: number;
   subassemblies?: number;
@@ -2179,6 +2190,11 @@ export const Solid = {
   insertComponentDialog: bind<[], Snapshot>("Solid.InsertComponentDialog", () => []),
   /** InspectExact leaves the renderer, revision, saved file and undo stack intact. */
   inspectExact: bind<[], Report>("Solid.InspectExact", () => []),
+  /**
+   * InspectExactInFrame expresses part moments in an optional user frame.
+   * Assemblies always use the solved poses and their individual materials.
+   */
+  inspectExactInFrame: bind<[number, string], Report>("Solid.InspectExactInFrame", (density: number, frameID: string) => [density, frameID]),
   /** IsDirty reports whether the active document has unsaved edits. */
   isDirty: bind<[], boolean>("Solid.IsDirty", () => []),
   /** LinearSketchPattern duplicates sketch entities in 1D or 2D grid directions. */

@@ -23,12 +23,14 @@ import (
 const fileLimit = 224 << 20
 
 type Report struct {
-	Parts         int               `json:"parts,omitempty"`
-	Instances     int               `json:"instances,omitempty"`
-	Subassemblies int               `json:"subassemblies,omitempty"`
-	Kernel        string            `json:"kernel"`
-	Model         cad.ExactMetrics  `json:"model"`
-	Readback      *cad.ExactMetrics `json:"readback,omitempty"`
+	FrameID        string            `json:"frameId,omitempty"`
+	MassProperties *cad.ExactMass    `json:"massProperties,omitempty"`
+	Parts          int               `json:"parts,omitempty"`
+	Instances      int               `json:"instances,omitempty"`
+	Subassemblies  int               `json:"subassemblies,omitempty"`
+	Kernel         string            `json:"kernel"`
+	Model          cad.ExactMetrics  `json:"model"`
+	Readback       *cad.ExactMetrics `json:"readback,omitempty"`
 }
 
 func WorkerPath() (string, error) {
@@ -176,7 +178,19 @@ func importFile(path, format, mode string, consume func(string, []byte) error) e
 // Evaluate reconstructs exact history. Export operations also read the written
 // file back into a new shape and validate it before exposing a single byte.
 func Evaluate(plan *cad.ExactPlan, format string, w io.Writer) (Report, error) {
+	return evaluatePart(plan, format, w, 0)
+}
+
+// InspectPart evaluates one material without altering part geometry or the document.
+func InspectPart(plan *cad.ExactPlan, density float64) (Report, error) {
+	return evaluatePart(plan, "", nil, density)
+}
+
+func evaluatePart(plan *cad.ExactPlan, format string, w io.Writer, density float64) (Report, error) {
 	var report Report
+	if density < 0 || !isFiniteFloat64(density) {
+		return report, fmt.Errorf("密度必须是有限正数，0 使用默认值")
+	}
 	if plan == nil {
 		return report, fmt.Errorf("缺少精确特征历史")
 	}
@@ -187,7 +201,7 @@ func Evaluate(plan *cad.ExactPlan, format string, w io.Writer) (Report, error) {
 		}
 		mode = "export-" + format
 	}
-	return evaluateRequest(mode, format, w, func(f io.Writer) error { return writeRequest(f, plan) })
+	return evaluateRequest(mode, format, w, nil, density, func(f io.Writer) error { return writeRequest(f, plan) })
 }
 
 // EvaluateAssembly reconstructs each part once. The OCCT job applies rigid
@@ -203,7 +217,7 @@ func EvaluateAssembly(plan *cad.ExactAssemblyPlan, format string, w io.Writer) (
 		}
 		mode = "export-assembly"
 	}
-	report, err := evaluateRequest(mode, format, w, func(f io.Writer) error { return writeAssemblyRequest(f, plan) })
+	report, err := evaluateRequest(mode, format, w, plan, 0, func(f io.Writer) error { return writeAssemblyRequest(f, plan) })
 	if err != nil {
 		return Report{}, err
 	}
@@ -213,7 +227,7 @@ func EvaluateAssembly(plan *cad.ExactAssemblyPlan, format string, w io.Writer) (
 	return report, nil
 }
 
-func evaluateRequest(mode, format string, w io.Writer, encode func(io.Writer) error) (Report, error) {
+func evaluateRequest(mode, format string, w io.Writer, assembly *cad.ExactAssemblyPlan, density float64, encode func(io.Writer) error) (Report, error) {
 	var report Report
 	err := run(mode, func(dir string) error {
 		f, err := os.Create(filepath.Join(dir, "request.bin"))
@@ -245,8 +259,14 @@ func evaluateRequest(mode, format string, w io.Writer, encode func(io.Writer) er
 			}
 			report.Readback = &check
 		}
-		if r.Len() != 0 {
-			return fmt.Errorf("精确建模组件返回未知数据")
+		if report.Model.Solids > 0 {
+			mass, err := readExactMass(data[len(data)-r.Len():], report.Model.Volume, assembly, density)
+			if err != nil {
+				return err
+			}
+			report.MassProperties = &mass
+		} else if r.Len() != 0 {
+			return fmt.Errorf("独立曲面不应包含实体质量")
 		}
 		if format == "" {
 			return nil

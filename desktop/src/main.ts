@@ -1,4 +1,5 @@
-import { measurementFields, measurementRows, sameMeasureTarget, worldWitnesses, type MeasureChoice } from "./measurement";
+import { measurementFields, measurementRows, sameMeasureTarget, worldPoint, worldWitnesses, type MeasureChoice } from "./measurement";
+import { renderExactPanel } from "./ui_exact";
 import { showSketchRepair } from "./ui_sketch_repair";
 import { isSketchDimension } from "./ui";
 import { ControlEditor, controlMenu } from "./ui_control";
@@ -214,6 +215,7 @@ type EvalPanelMode = null | "pickPlane" | "relinkPlane" | "measure" | "mass" | "
 let evalPanel: EvalPanelMode = null;
 let relinkSketchID = "";
 let exactResult: ExactReport | null = null;
+let exactRequest = 0;
 let profileResult: ProfileReport | null = null;
 
 let draft: FeatureDraft | null = null;
@@ -1455,7 +1457,15 @@ function apply(nextRaw: Snapshot) {
     evalPanel = null;
     managerTab = next.sketch ? "props" : "tree";
   }
-  if (evalPanel === "exact" && snap?.bodyRev !== next.bodyRev) {
+  const revised = snap?.docId !== next.docId || snap?.revision !== next.revision;
+  if (revised && (asmPanel === "asmMass" || evalPanel === "mass")) {
+    measureVersion++;
+    if (asmPanel === "asmMass") { asmMassResult = null; asmPanel = null; }
+    if (evalPanel === "mass") { massResult = null; evalPanel = null; }
+    managerTab = "tree";
+  }
+  if (evalPanel === "exact" && revised) {
+    exactRequest++;
     exactResult = null;
     evalPanel = null;
     managerTab = "tree";
@@ -1632,6 +1642,12 @@ function render() {
   if (evalPanel !== "pmi" && pmiEditor) closeSizeEditor();
   if (evalPanel !== "datum" && datumEditor) closeDatumEditor();
   if (evalPanel !== "measure") vp.setWitnesses([]);
+  const mass = evalPanel === "exact" ? exactResult?.massProperties :
+    asmPanel === "asmMass" ? asmMassResult : evalPanel === "mass" ? massResult : null;
+  const massFrame = evalPanel === "exact" ? exactResult?.frameId : measureFrameId;
+  const frame = massFrame ? snap.datums?.find(d => d.id === massFrame && !d.error) : undefined;
+  vp.setMassCenter(mass?.centerOfMass && mass.mass && (!massFrame || frame) && !snap.assembly?.explodeFactor
+    ? worldPoint(mass.centerOfMass, frame) : null);
   const units = currentUnits();
   const docType = snap.docType || "part";
 
@@ -2513,6 +2529,28 @@ async function selectProfileIssue(id: string, issue: ProfileIssue) {
   showToast(issue.message, issue.severity === "error");
 }
 
+async function inspectExact(density: number, frame: string) {
+  if (!snap) return;
+  const { docId, revision } = snap;
+  const request = ++exactRequest;
+  const before = evalPanel;
+  try {
+    const report = await Solid.inspectExactInFrame(density, frame);
+    if (request !== exactRequest || evalPanel !== before || snap?.docId !== docId || snap.revision !== revision) return;
+    exactResult = report;
+    asmPanel = null;
+    evalPanel = "exact";
+    draft = null;
+    managerTab = "props";
+    render();
+  } catch (err) {
+    if (request === exactRequest && snap?.docId === docId && evalPanel === before) {
+      if (before === "exact") renderProps();
+      showToast(err, true);
+    }
+  }
+}
+
 function renderProps() {
   if (!snap) return;
   const panel = $("#panel-props");
@@ -2540,33 +2578,17 @@ function renderProps() {
     return;
   }
   if (evalPanel === "exact" && exactResult) {
-    const m = exactResult.model;
-    const assembly = !!exactResult.instances;
-    panel.innerHTML = `<div class="property">
-      <div class="pm-head"><div class="pm-title-row"><strong>精确几何</strong>
-      <button type="button" class="iconbtn cancel" id="pm-cancel" title="关闭 (Esc)">✕</button></div></div>
-      <div class="pm-body"><div class="pm-msg-box info">OCCT 7.9.3 已验证${m.surfaceFaces ? m.solids ? "实体和开放曲面" : "开放曲面" : "闭合实体"}</div>
-      <div class="pm-dims">
-        ${assembly ? `<span>零件定义 / 实例</span><span>${exactResult.parts} / ${exactResult.instances}</span>
-        <span>子装配实例</span><span>${exactResult.subassemblies ?? 0}</span>` : ""}
-        <span>体积</span><span>${m.volume.toFixed(4)} mm³</span>
-        <span>总面积</span><span>${m.area.toFixed(4)} mm²</span>
-        ${m.surfaceFaces ? `<span>独立曲面面数</span><span>${m.surfaceFaces}</span>
-        <span>曲面面积</span><span>${m.surfaceArea?.toFixed(4)} mm²</span>` : ""}
-        <span>实体 / 壳</span><span>${m.solids} / ${m.shells}</span>
-        <span>面 / 边 / 顶点</span><span>${m.faces} / ${m.edges} / ${m.vertices}</span>
-        <span>平面 / 圆柱面</span><span>${m.planes} / ${m.cylinders}</span>
-      </div>
-      <p class="pm-note">${assembly ? "按未爆炸的位置分别统计零件。包含隐藏件，跳过压缩件。重叠体积按各零件分别计入。" : "当前零件按特征历史精确重建。常规质量属性仍按显示网格计算。"}</p>
-      <div class="pm-quick-planes"><button data-exact="step-exact">导出 STEP…</button>${assembly ? "" : '<button data-exact="iges">导出 IGES…</button>'}</div>
-      </div></div>`;
-    panel.querySelector("#pm-cancel")!.addEventListener("click", () => {
-      evalPanel = null;
-      managerTab = "tree";
-      render();
+    renderExactPanel(panel, snap, exactResult, {
+      inspect: inspectExact,
+      export: format => { void runCommand(`export:${format}`); },
+      close: () => {
+        exactRequest++;
+        exactResult = null;
+        evalPanel = null;
+        managerTab = "tree";
+        render();
+      },
     });
-    panel.querySelectorAll<HTMLButtonElement>("[data-exact]").forEach(b =>
-      b.addEventListener("click", () => void runCommand(`export:${b.dataset.exact}`)));
     return;
   }
 
@@ -4149,8 +4171,12 @@ async function runCommand(id: string) {
       }
 
       case "evaluate:mass": {
-        if (snap?.docType === "assembly") {
-          asmMassResult = await Solid.assemblyMassProperties();
+        if (!snap) return;
+        const { docId, revision } = snap;
+        if (snap.docType === "assembly") {
+          const result = await Solid.assemblyMassProperties();
+          if (snap?.docId !== docId || snap.revision !== revision) return;
+          asmMassResult = result;
           asmPanel = "asmMass";
           evalPanel = null;
           draft = null;
@@ -4164,7 +4190,7 @@ async function runCommand(id: string) {
         }
         const version = ++measureVersion;
         const mass = await Solid.massPropertiesInFrame(7850,measureFrameId);
-        if (version !== measureVersion) return;
+        if (version !== measureVersion || snap?.docId !== docId || snap.revision !== revision) return;
         if (mass.error) throw new Error(mass.error);
         massResult = {
           volume: mass.volume,
@@ -4197,16 +4223,7 @@ async function runCommand(id: string) {
       }
 
       case "evaluate:exact": {
-        const doc = snap?.docId;
-        const rev = snap?.bodyRev;
-        const report = await Solid.inspectExact();
-        if (!snap || snap.docId !== doc || snap.bodyRev !== rev) break;
-        exactResult = report;
-        asmPanel = null;
-        evalPanel = "exact";
-        draft = null;
-        managerTab = "props";
-        render();
+        await inspectExact(0, "");
         break;
       }
       case "evaluate:check": {

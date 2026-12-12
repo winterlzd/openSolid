@@ -81,6 +81,19 @@ func TestSurfaceExchange(t *testing.T) {
 				if len(buf.Bytes()) == 0 || rep.Readback == nil {
 					t.Fatal("no output")
 				}
+				if (rep.MassProperties != nil) != (volume > 0) {
+					t.Fatalf("standalone surface counted as a solid: %+v", rep.MassProperties)
+				}
+				if volume > 0 {
+					assertRelNear(t, "solid mass without free faces", rep.MassProperties.Mass, volume*7850e-9, 1e-8)
+					want := cad.V3(42, 0, 7)
+					if kind == "twoSheets" {
+						want = cad.V3(-7, 0, 42)
+					} // YZ local output frame above
+					if c := rep.MassProperties.CenterOfMass; c.Dist(want) > 1e-8 {
+						t.Fatalf("solid center excluding sheets: %v, want %v", c, want)
+					}
+				}
 				t.Log(rep.Model, *rep.Readback)
 				for _, m := range []cad.ExactMetrics{rep.Model, *rep.Readback} {
 					if m.SurfaceFaces < 1 || m.SurfaceFaces > m.Faces || (m.Solids > 0) != (volume > 0) {

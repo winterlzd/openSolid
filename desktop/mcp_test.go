@@ -1811,6 +1811,22 @@ func TestMCPFixtureFrameExactAndMeasurement(t *testing.T) {
 		t.Fatal("missing output frame")
 	}
 	requireOCCT(t)
+	before := s.State()
+	props := c.mustTool("inspect", obj{"what": "exact", "frameId": "cs19", "density": 2700})
+	mass := props["massProperties"].(obj)
+	center := mass["centerOfMass"].(obj)
+	if props["frameId"] != "cs19" || num(mass, "density") != 2700 || math.Abs(num(mass, "mass")-53542.08881569215*2700e-9) > 1e-9 ||
+		math.Abs(num(center, "z")+6.0215157836663) > 1e-8 || math.Abs(num(mass["inertiaOrigin"].(obj), "ixz")-26.156757564425) > 1e-6 {
+		t.Fatal("exact local mass", props)
+	}
+	for _, input := range []obj{{"what": "exact", "density": -1}, {"what": "exact", "frameId": "bad"}} {
+		if _, failed, _ := c.callTool("inspect", input); !failed {
+			t.Fatal("accepted invalid exact query", input)
+		}
+	}
+	if next := s.State(); next.Revision != before.Revision || next.Dirty != before.Dirty {
+		t.Fatal("inspection changed part")
+	}
 	dst := filepath.Join(t.TempDir(), "在装夹坐标系下.step")
 	out := c.mustTool("export", obj{"format": "step-exact", "path": dst, "frameId": "cs19"})
 	exact := out["exact"].(obj)["readback"].(obj)
@@ -2681,6 +2697,14 @@ func TestMCPStepAssemblyImport(t *testing.T) {
 	dist := c.mustTool("inspect", obj{"what": "measure", "refs": refs})
 	if math.Abs(num(dist, "distance")-105) > 1e-6 {
 		t.Fatal("imported axes", dist)
+	}
+	precise := c.mustTool("inspect", obj{"what": "exact"})
+	combined := precise["massProperties"].(obj)
+	if precise["densityBasis"] != "per-component" || math.Abs(num(combined, "mass")-1.3205181947475757) > 1e-9 || math.Abs(num(combined["centerOfMass"].(obj), "x")-52.5) > 1e-8 || math.Abs(num(combined["inertiaCom"].(obj), "iyy")-4383.669408666) > 1e-5 {
+		t.Fatal("material density lost on STEP import", precise)
+	}
+	if _, failed, _ := c.callTool("inspect", obj{"what": "exact", "density": 2700}); !failed {
+		t.Fatal("uniform assembly density accepted")
 	}
 	id := opened.Assembly.Components[0].ID
 	c.mustTool("assembly", obj{"action": "fix", "componentId": id})

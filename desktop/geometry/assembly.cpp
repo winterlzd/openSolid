@@ -1,4 +1,5 @@
 #include "assembly.hpp"
+#include "step_writer.hpp"
 #include "assembly_style.hpp"
 
 #include <BRepBndLib.hxx>
@@ -253,8 +254,7 @@ TopoDS_Shape assemble(std::istream &in, PartReader readPart, const char *output)
         writer.SetMaterialMode(Standard_True);
         check(writer.Transfer(doc, STEPControl_AsIs), "Could not transfer STEP assembly");
         finishMaterials(writer.ChangeWriter().Model(), materials);
-        check(writer.Write("assembly-raw.step") == IFSelect_RetDone,
-              "Could not write STEP assembly");
+        writeModelSTEP(writer.ChangeWriter(), "assembly-raw.step");
         publishSTEP(output);
     }
     return result;
