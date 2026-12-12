@@ -1,0 +1,201 @@
+package cad
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+)
+
+// DesignParameter keys use document IDs so renaming tree nodes does not
+// disconnect a formula. Expressions and unit conversion always use mm/deg.
+type DesignParameter struct {
+	Key        string  `json:"key"`
+	Label      string  `json:"label"`
+	Unit       string  `json:"unit"`
+	Value      float64 `json:"value"`
+	Expression string  `json:"expression"`
+	Driven     bool    `json:"driven"`
+}
+
+type parameterBinding struct {
+	DesignParameter
+	set    func(float64)
+	sketch *Sketch
+}
+
+func formatScalar(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
+
+func isFormula(expr string) bool {
+	_, err := strconv.ParseFloat(strings.TrimSpace(expr), 64)
+	return expr != "" && err != nil
+}
+
+func (p parameterBinding) validate(v float64) error {
+	if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > 1e9 {
+		return fmt.Errorf("%s 超出范围", p.Label)
+	}
+	switch p.Unit {
+	case "个":
+		if math.Trunc(v) != v || v < 2 || v > 10000 {
+			return fmt.Errorf("%s 必须是 2 到 10000 之间的整数", p.Label)
+		}
+	case "°":
+		if v <= 0 || v > 360 {
+			return fmt.Errorf("%s 必须大于 0 且不超过 360°", p.Label)
+		}
+	default:
+		if v <= 0 {
+			return fmt.Errorf("%s 必须大于 0", p.Label)
+		}
+	}
+	return nil
+}
+
+func (d *Document) designBindings() []parameterBinding {
+	var out []parameterBinding
+	add := func(key, label, unit string, value float64, set func(float64), sk *Sketch) {
+		out = append(out, parameterBinding{DesignParameter: DesignParameter{
+			Key: key, Label: label, Unit: unit, Value: value, Expression: formatScalar(value),
+		}, set: set, sketch: sk})
+	}
+	for _, f := range d.Features {
+		prefix := f.Name
+		if prefix == "" {
+			prefix = f.ID
+		}
+		field := func(key, label, unit string, p *float64) {
+			if *p > 0 {
+				add(f.ID+"."+key, prefix+" · "+label, unit, *p, func(v float64) { *p = v }, nil)
+			}
+		}
+		length := func(key, label string, p *float64) { field(key, label, "mm", p) }
+		count := func(key, label string, p *int) {
+			if *p >= 2 {
+				add(f.ID+"."+key, prefix+" · "+label, "个", float64(*p), func(v float64) { *p = int(v) }, nil)
+			}
+		}
+		spacing := func(key, label string, p *Vec3) {
+			if p.Len() > 1e-8 {
+				dir := p.Unit()
+				add(f.ID+"."+key, prefix+" · "+label, "mm", p.Len(), func(v float64) { *p = dir.Scale(v) }, nil)
+			}
+		}
+		switch f.Kind {
+		case FeatExtrude:
+			switch f.EndCondition {
+			case "through", "upToNext", "upToSurface", "upToVertex", "offsetFromSurface":
+			default:
+				if !f.Through {
+					length("depth", "深度", &f.Depth)
+				}
+			}
+			if f.Both {
+				length("depth2", "方向 2 深度", &f.Depth2)
+			}
+			if f.Thin {
+				length("thinThickness", "薄壁厚度", &f.ThinThickness)
+			}
+		case FeatRevolve:
+			field("angle", "旋转角度", "°", &f.Angle)
+			if f.Both {
+				field("angle2", "方向 2 角度", "°", &f.Angle2)
+			}
+			if f.Thin {
+				length("thinThickness", "薄壁厚度", &f.ThinThickness)
+			}
+		case FeatHole:
+			if !f.Through && f.EndCondition != "through" {
+				length("depth", "孔深", &f.Depth)
+			}
+			if f.HoleStandard == "" || f.HoleSize == "" {
+				length("diameter", "孔径", &f.HoleDiameter)
+				length("counterbore", "沉孔直径", &f.Counterbore)
+				length("counterboreDepth", "沉孔深度", &f.CounterboreDepth)
+				length("countersink", "锥孔直径", &f.Countersink)
+			}
+		case FeatPattern:
+			count("count", "数量", &f.Count)
+			spacing("spacing", "间距", &f.Spacing)
+			if f.Count2 >= 2 {
+				count("count2", "方向 2 数量", &f.Count2)
+				spacing("spacing2", "方向 2 间距", &f.Spacing2)
+			}
+		case FeatCircular:
+			count("count", "数量", &f.Count)
+			field("angle", "阵列角度", "°", &f.Angle)
+		case FeatChamfer:
+			length("distance", "距离", &f.Distance)
+			length("distance2", "距离 2", &f.Distance2)
+		case FeatFillet:
+			length("radius", "半径", &f.Radius)
+		case FeatScale:
+			field("scaleFactor", "比例", "", &f.ScaleFactor)
+		case FeatShell, FeatRib:
+			if f.Thickness > 0 {
+				length("thickness", "厚度", &f.Thickness)
+			} else {
+				length("thinThickness", "厚度", &f.ThinThickness)
+			}
+		}
+	}
+	for _, s := range d.Sketches {
+		for _, c := range s.Constraints {
+			if !c.Driving || c.Value <= 0 {
+				continue
+			}
+			name, unit := "", "mm"
+			switch c.Kind {
+			case Distance:
+				name = "距离"
+			case Diameter:
+				name = "直径"
+			case Radius:
+				name = "半径"
+			case AngleRel:
+				name = "角度"
+				unit = "°"
+			case ArcLength:
+				name = "弧长"
+			default:
+				continue
+			}
+			add(s.ID+"."+c.ID, s.Name+" · "+name+" "+c.ID, unit, c.Value, func(v float64) { c.Value = v }, s)
+		}
+	}
+	return out
+}
+
+// CheckParameterEdit prevents an ordinary feature/dimension edit from
+// silently breaking an explicit equation. A numeric cell remains editable.
+func (d *Document) CheckParameterEdit(key string, before, after float64) error {
+	if d.Design == nil || equalDesignValue(before, after) {
+		return nil
+	}
+	if row := d.Design.active(); row != nil && isFormula(row.Parameters[key]) {
+		return fmt.Errorf("%s 由方程 %q 驱动，请在配置管理器中修改", key, row.Parameters[key])
+	}
+	return nil
+}
+
+func (d *Document) CheckFeatureEdit(old, updated *Feature) error {
+	if d.Design == nil {
+		return nil
+	}
+	lookup := map[string]float64{}
+	target := Document{Features: []*Feature{updated}}
+	for _, b := range target.designBindings() {
+		lookup[b.Key] = b.Value
+	}
+	source := Document{Features: []*Feature{old}}
+	for _, b := range source.designBindings() {
+		if err := d.CheckParameterEdit(b.Key, b.Value, lookup[b.Key]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func equalDesignValue(a, b float64) bool {
+	return math.Abs(a-b) <= 1e-10*math.Max(1, math.Max(math.Abs(a), math.Abs(b)))
+}

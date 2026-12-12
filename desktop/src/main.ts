@@ -1,3 +1,4 @@
+import { renderConfigPanel } from "./ui_design";
 import * as THREE from "three";
 import {
   Solid,
@@ -96,7 +97,6 @@ import {
   planeName,
   renderBreadcrumb,
   renderCommandBar,
-  renderConfigPanel,
   renderProfileReport,
   renderConfirmationCorner,
   renderDimXpertPanel,
@@ -1654,7 +1654,26 @@ function renderLeftPanels() {
   if (!snap) return;
   renderTreePanel();
   renderProps();
-  renderConfigPanel($("#panel-config"), snap);
+  if (managerTab === "config") {
+    const { docId, revision } = snap;
+    renderConfigPanel($("#panel-config"), snap, {
+      async change(input) {
+        const next = await Solid.configure(input, docId, revision);
+        vpSelection = [];
+        selectedFace = null;
+        selectedEdges = [];
+        vp.setSelection([]);
+        apply(next);
+      },
+      currentCSV: () => Solid.designTableCSV(),
+      openCSV: () => Solid.readDesignTable(),
+      async exportCSV() {
+        const path = await Solid.exportFile("design-csv");
+        if (path) showToast("已导出设计表 " + path, false);
+      },
+      onError: err => showToast(err, true),
+    }, !!draft || !!evalPanel);
+  }
   renderDimXpertPanel($("#panel-dimxpert"), snap, (sketchId, dimId, val) => {
     void editDimFromDimXpert(sketchId, dimId, val);
   });
@@ -3907,7 +3926,7 @@ function dismissOpenPopups() {
 
 function onKey(e: KeyboardEvent) {
   if (!snap) return;
-  if (isNewDocDialogOpen() || document.querySelector(".recovery-dialog[open]")) return;
+  if (isNewDocDialogOpen() || document.querySelector(".recovery-dialog[open], .design-dialog[open]")) return;
   if (isEditableElement(e.target)) return;
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();

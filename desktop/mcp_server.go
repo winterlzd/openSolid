@@ -98,13 +98,14 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Documents, files (open STEP/IGES), units, history and rebuild.",
+		Description: "Documents, STEP/IGES, history. configure params:{action:create|set|rename|activate|delete|import_csv,id,name,variables,parameters,suppressed}.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":     map[string]any{"type": "string", "enum": []string{"status", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild"}},
+				"action":     map[string]any{"type": "string", "enum": []string{"status", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "configure"}},
+				"params":     objT,
 				"docKind":    map[string]any{"type": "string", "enum": []string{"part", "assembly", "drawing"}},
 				"recoveryId": strT,
 				"docId":      strT,
@@ -124,7 +125,7 @@ func (a *mcpAdapter) registerTools() {
 			"required": []string{"what"},
 			"properties": map[string]any{
 				"sketchId":   strT,
-				"what":       map[string]any{"type": "string", "enum": []string{"summary", "exact", "profile", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
+				"what":       map[string]any{"type": "string", "enum": []string{"summary", "design", "exact", "profile", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
 				"bodyIndex":  intT,
 				"planarOnly": boolT,
 				"normal":     vecT,
@@ -173,7 +174,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_feature",
-		Description: "Feature by sketch or inline profile {kind:rect|circle|polygon|slot|ellipse|polyline,...}. Face cuts default inward. Supports holes, profiles (loft), pathPlane/pathProfile (sweep).",
+		Description: "Sketch or inline profile {kind:rect|circle|polygon|slot|ellipse|polyline,...}. Loft: profiles. Sweep: pathPlane/pathProfile.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -223,7 +224,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Description: "Atomic single-undo part operations [{type:primitive|feature|ref_geom|manage_feature|sketch,params:{...}}]. Rolls back on error by default.",
+		Description: "Atomic single-undo part operations [{type:primitive|feature|ref_geom|manage_feature|sketch|configure,params:{...}}]. Rolls back on error by default.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -325,7 +326,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"format", "path"},
 			"properties": map[string]any{
-				"format":   map[string]any{"type": "string", "enum": []string{"step-exact", "iges", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
+				"format":   map[string]any{"type": "string", "enum": []string{"design-csv", "step-exact", "iges", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
 				"path":     strT,
 				"sketchId": strT,
 			},
@@ -650,6 +651,10 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 	switch t.kind {
 	case DocKindPart:
 		if t.partDoc != nil {
+			if design := t.partDoc.Design; design != nil {
+				out["configurationId"] = design.ActiveID
+				out["configurationCount"] = len(design.Rows)
+			}
 			feats := make([]map[string]any, 0, len(t.partDoc.Features))
 			for _, f := range t.partDoc.Features {
 				item := map[string]any{

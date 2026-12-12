@@ -1136,3 +1136,50 @@ func TestMCPProfileCheckAtomicSketchAndSession(t *testing.T) {
 		t.Fatal("cancel after undo kept temporary sketch")
 	}
 }
+
+func TestMCPDesignTableAndAtomicEquations(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	ops := []any{
+		map[string]any{"type": "primitive", "params": map[string]any{"kind": "box", "width": 30, "height": 20, "depth": 8}},
+		map[string]any{"type": "configure", "params": map[string]any{"action": "create", "name": "厚板", "variables": map[string]string{"t": "8mm"}, "parameters": map[string]string{"$last.depth": "t*3"}}},
+	}
+	c.mustTool("build_part", map[string]any{"ops": ops})
+	if math.Abs(s.State().Volume-14400) > 1e-5 {
+		t.Fatalf("bad batch %v", s.State().Volume)
+	}
+	if len(s.Undo().Features) != 0 {
+		t.Fatal("undo did not revert design and primitive")
+	}
+	s.Redo()
+	state := c.mustTool("inspect", map[string]any{"what": "design"})
+	id := str(state, "activeId")
+	if id == "" || id == "default" || state["parameters"].([]any)[0].(map[string]any)["expression"] != "t*3" {
+		t.Fatal(state)
+	}
+	if c.mustTool("inspect", map[string]any{"what": "summary"})["configurationId"] != id {
+		t.Fatal("missing active ID")
+	}
+	path := filepath.Join(t.TempDir(), "配置.csv")
+	c.mustTool("export", map[string]any{"format": "design-csv", "path": path})
+	result := c.mustTool("workspace", map[string]any{"action": "configure", "params": map[string]any{"action": "activate", "id": "default"}})
+	if num(result, "volume") != 4800 {
+		t.Fatal(result)
+	}
+	result = c.mustTool("workspace", map[string]any{"action": "configure", "path": path, "params": map[string]any{"action": "import_csv"}})
+	if num(result, "volume") != 14400 || result["configurationId"] != id {
+		t.Fatal(result)
+	}
+	first := s.State().Features[0]
+	if _, bad, _ := c.callTool("manage_feature", map[string]any{"action": "update", "featureId": first.ID, "params": map[string]any{"depth": 5}}); !bad {
+		t.Fatal("manual update overwrote equation")
+	}
+	badOps := []any{
+		map[string]any{"type": "configure", "params": map[string]any{"action": "set", "variables": map[string]string{"t": "30mm"}}},
+		map[string]any{"type": "configure", "params": map[string]any{"action": "set", "variables": map[string]string{"t": "t"}}},
+	}
+	rev := s.State().Revision
+	if _, bad, _ := c.callTool("build_part", map[string]any{"ops": badOps}); !bad || rev != s.State().Revision || s.State().Volume != 14400 {
+		t.Fatal("failed batch leaked changes")
+	}
+}

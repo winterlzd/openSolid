@@ -15,13 +15,14 @@ import (
 // --- 1. workspace ---
 
 type mcpWorkspaceArgs struct {
-	RecoveryID string `json:"recoveryId,omitempty"`
-	Action     string `json:"action"`
-	DocKind    string `json:"docKind,omitempty"`
-	DocID      string `json:"docId,omitempty"`
-	Path       string `json:"path,omitempty"`
-	Units      string `json:"units,omitempty"`
-	Replace    bool   `json:"replace,omitempty"`
+	Params     cad.DesignChange `json:"params,omitempty"`
+	RecoveryID string           `json:"recoveryId,omitempty"`
+	Action     string           `json:"action"`
+	DocKind    string           `json:"docKind,omitempty"`
+	DocID      string           `json:"docId,omitempty"`
+	Path       string           `json:"path,omitempty"`
+	Units      string           `json:"units,omitempty"`
+	Replace    bool             `json:"replace,omitempty"`
 }
 
 func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
@@ -30,6 +31,22 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 		return nil, err
 	}
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "configure":
+		if args.Params.Action == "import_csv" && args.Path != "" {
+			if args.Params.CSV != "" {
+				return nil, mcp.InvalidParamsError("specify CSV content or path, not both")
+			}
+			data, err := readDesignFile(args.Path)
+			if err != nil {
+				return mcp.ErrorResult(err.Error()), nil
+			}
+			args.Params.CSV = data
+		}
+		state, err := a.svc.Configure(args.Params, args.DocID, 0)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(map[string]any{"configurationId": state.Design.ActiveID, "revision": state.Revision, "volume": round4(state.Volume)}), nil
 	case "status":
 		return mcp.JSONResult(a.compactWorkspace()), nil
 	case "list_recovery":
@@ -163,6 +180,33 @@ func (a *mcpAdapter) handleInspect(_ context.Context, raw json.RawMessage) (*mcp
 	switch strings.ToLower(strings.TrimSpace(args.What)) {
 	case "", "summary":
 		return mcp.JSONResult(a.compactActiveDoc()), nil
+	case "design":
+		a.svc.mu.Lock()
+		t, err := a.svc.requirePartTab()
+		if err != nil {
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		state := t.partDoc.DesignState()
+		a.svc.mu.Unlock()
+		if args.FeatureID != "" || args.SketchID != "" {
+			id := args.FeatureID
+			if id == "" {
+				id = args.SketchID
+			}
+			kept := state.Parameters[:0]
+			for _, p := range state.Parameters {
+				if strings.HasPrefix(p.Key, id+".") {
+					kept = append(kept, p)
+				}
+			}
+			state.Parameters = kept
+		}
+		limit = min(limit, 128)
+		return mcp.JSONResult(map[string]any{
+			"activeId": state.ActiveID, "configurations": state.Configurations, "parameters": state.Parameters[:min(limit, len(state.Parameters))], "variables": state.Variables[:min(limit, len(state.Variables))],
+			"truncated": len(state.Parameters) > limit || len(state.Variables) > limit,
+		}), nil
 	case "profile":
 		return a.inspectSketchProfile(args.SketchID, limit)
 	case "exact":
@@ -682,6 +726,9 @@ func (a *mcpAdapter) execManageFeatureLocked(t *docTab, args mcpManageFeatureArg
 		updated.Name = existing.Name
 		updated.Suppressed = existing.Suppressed
 		updated.Hidden = existing.Hidden
+		if err := t.partDoc.CheckFeatureEdit(existing, updated); err != nil {
+			return "", err
+		}
 		*existing = *updated
 		a.svc.rebuildCheck(t, existing)
 		if existing.Error != "" {

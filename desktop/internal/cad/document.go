@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 4
+const DocumentVersion = 5
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -132,6 +132,7 @@ type Feature struct {
 // Document is a part: its sketches, reference geometry, ordered feature history
 // and rollback state; nothing that belongs to a window (camera, selection).
 type Document struct {
+	Design        *DesignTable  `json:"design,omitempty"`
 	Imported      *ImportedBody `json:"imported,omitempty"`
 	Version       int           `json:"version"`
 	Title         string        `json:"title"`
@@ -785,14 +786,18 @@ func (d *Document) throughDepth(res *BuildResult) float64 {
 // Marshal renders the document as the JSON this build reads.
 func (d *Document) Marshal() ([]byte, error) {
 	cp := *d
-	cp.Version = DocumentVersion
-	if d.Imported == nil {
-		cp.Version = 3
+	cp.Version = 3
+	if d.Imported != nil {
+		cp.Version = 4
+	}
+	if d.Design != nil {
+		cp.SyncDesign()
+		cp.Version = DocumentVersion
 	}
 	return json.MarshalIndent(&cp, "", "  ")
 }
 
-// UnmarshalDocument reads a saved part, migrating older version numbers (v1, v2 -> v3).
+// UnmarshalDocument reads v1–v5 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -812,11 +817,49 @@ func UnmarshalDocument(data []byte) (*Document, error) {
 			return nil, err
 		}
 	}
+	for _, f := range d.Features {
+		if f == nil {
+			return nil, fmt.Errorf("零件包含空特征")
+		}
+	}
+	for _, p := range d.RefPlanes {
+		if p == nil {
+			return nil, fmt.Errorf("零件包含空基准面")
+		}
+	}
+	for _, p := range d.RefAxes {
+		if p == nil {
+			return nil, fmt.Errorf("零件包含空基准轴")
+		}
+	}
+	for _, p := range d.RefPoints {
+		if p == nil {
+			return nil, fmt.Errorf("零件包含空参考点")
+		}
+	}
 	for _, s := range d.Sketches {
+		if s == nil {
+			return nil, fmt.Errorf("零件包含空草图")
+		}
+		for _, e := range s.Entities {
+			if e == nil {
+				return nil, fmt.Errorf("草图 %s 包含空图元", s.Name)
+			}
+		}
+		for _, c := range s.Constraints {
+			if c == nil {
+				return nil, fmt.Errorf("草图 %s 包含空约束", s.Name)
+			}
+		}
 		if s.Plane.Normal().Len() < 0.5 {
 			s.Plane = PlaneXY()
 		} else {
 			s.Plane = s.Plane.Orthonormalize()
+		}
+	}
+	if d.Design != nil {
+		if err := d.validateDesign(d.designBindings(), true); err != nil {
+			return nil, err
 		}
 	}
 	return &d, nil

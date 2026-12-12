@@ -451,6 +451,40 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 			return "", err
 		}
 		return a.execRefGeomLocked(t, r)
+	case "configure":
+		if t.editID != "" {
+			return "", fmt.Errorf("请先结束草图编辑")
+		}
+		var change cad.DesignChange
+		if err := json.Unmarshal(payload, &change); err != nil {
+			return "", err
+		}
+		if n := len(t.partDoc.Features); n > 0 {
+			last := t.partDoc.Features[n-1].ID
+			for k, v := range change.Parameters {
+				if rest, ok := strings.CutPrefix(k, "$last."); ok {
+					key := last + "." + rest
+					if _, exists := change.Parameters[key]; exists {
+						return "", fmt.Errorf("重复指定参数 %s", key)
+					}
+					change.Parameters[key] = v
+					delete(change.Parameters, k)
+				}
+			}
+			if v, ok := change.Suppressed["$last"]; ok {
+				if _, exists := change.Suppressed[last]; exists {
+					return "", fmt.Errorf("重复指定特征 %s", last)
+				}
+				change.Suppressed[last] = v
+				delete(change.Suppressed, "$last")
+			}
+		}
+		doc, build, err := t.partDoc.ApplyDesign(change)
+		if err != nil {
+			return "", err
+		}
+		t.partDoc, t.partBuild = doc, build
+		return doc.Design.ActiveID, nil
 	case "manage_feature":
 		var m mcpManageFeatureArgs
 		if err := json.Unmarshal(payload, &m); err != nil {
@@ -485,7 +519,7 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		}
 		return a.execSketchLocked(t, sk)
 	default:
-		return "", fmt.Errorf("unknown batch op type %q (expected primitive|feature|ref_geom|manage_feature|sketch)", opType)
+		return "", fmt.Errorf("unknown batch op type %q (expected primitive|feature|ref_geom|manage_feature|sketch|configure)", opType)
 	}
 }
 

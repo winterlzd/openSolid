@@ -328,6 +328,7 @@ type MassResult struct {
 
 // Snapshot is everything the page needs to draw the whole window.
 type Snapshot struct {
+	Design         *cad.DesignState     `json:"design,omitempty"`
 	Imported       *ImportedView        `json:"imported,omitempty"`
 	ExactAvailable bool                 `json:"exactAvailable,omitempty"`
 	Revision       int                  `json:"revision"`
@@ -729,7 +730,7 @@ func (s *Solid) ExportFile(format string) (string, error) {
 	if !s.gui {
 		return "", fmt.Errorf("无头模式请使用 ExportPath")
 	}
-	if !hasBodies {
+	if !hasBodies && format != "design-csv" {
 		return "", fmt.Errorf("没有可导出的实体")
 	}
 	ext := strings.ToLower(strings.TrimPrefix(format, "."))
@@ -737,6 +738,9 @@ func (s *Solid) ExportFile(format string) (string, error) {
 		ext = "stl"
 	}
 	exportFormat := ext
+	if ext == "design-csv" {
+		ext = "csv"
+	}
 	if ext == "step-exact" {
 		ext = "step"
 	}
@@ -764,6 +768,13 @@ func (s *Solid) ExportSTLPath(path string) error {
 // ExportPath exports the active part/assembly ("stl", "obj", "3mf", "step") or drawing ("pdf", "svg", "dxf") to path.
 func (s *Solid) ExportPath(format, path string) error {
 	ext := strings.ToLower(strings.TrimPrefix(format, "."))
+	if ext == "design-csv" {
+		data, err := s.DesignTableCSV()
+		if err != nil {
+			return err
+		}
+		return replaceFile(path, func(f *os.File) error { _, err := f.WriteString(data); return err })
+	}
 	if ext == "step-exact" || ext == "iges" {
 		_, err := s.exportExact(ext, path)
 		return err
@@ -2067,6 +2078,11 @@ func (s *Solid) UpdateDimension(id string, value float64) (Snapshot, error) {
 	}
 	for _, c := range sk.Constraints {
 		if c.ID == id {
+			if err := t.partDoc.CheckParameterEdit(sk.ID+"."+id, c.Value, value); err != nil {
+				snap := s.snapshot(true)
+				s.mu.Unlock()
+				return snap, err
+			}
 			t.pushUndo("修改尺寸")
 			c.Value = value
 			t.solve = cad.Solve(sk, cad.SolveOptions{})
@@ -2437,6 +2453,11 @@ func (s *Solid) UpdateFeature(id string, in FeatureInput) (Snapshot, error) {
 	updated.Name = existing.Name
 	updated.Suppressed = existing.Suppressed
 	updated.Hidden = existing.Hidden
+	if err := t.partDoc.CheckFeatureEdit(existing, updated); err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
 	t.pushUndo("修改" + existing.Name)
 	*existing = *updated
 	s.rebuildCheck(t, existing)
@@ -3614,6 +3635,8 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		}
 		p.Sketches = append(p.Sketches, view)
 	}
+	design := t.partDoc.DesignState()
+	p.Design = &design
 	p.Features = t.partDoc.Summary(t.partBuild)
 	p.FeatureDetails = s.buildFeatureDetails(t, p.Features)
 	if !omitBodies {

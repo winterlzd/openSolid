@@ -382,6 +382,9 @@ func (t *docTab) loadDocJSON(jsonText string) {
 }
 
 func (t *docTab) syncDirty() {
+	if t.kind == DocKindPart && t.partDoc != nil {
+		t.partDoc.SyncDesign()
+	}
 	cur, err := t.marshalDoc()
 	if err != nil {
 		t.dirty = true
@@ -433,7 +436,7 @@ func (t *docTab) isBlankUntouchedPart() bool {
 		return false
 	}
 	return t.path == "" && !t.dirty && len(t.undo) == 0 &&
-		t.partDoc.Imported == nil && len(t.partDoc.Sketches) == 0 && len(t.partDoc.Features) == 0 &&
+		t.partDoc.Imported == nil && t.partDoc.Design == nil && len(t.partDoc.Sketches) == 0 && len(t.partDoc.Features) == 0 &&
 		len(t.partDoc.RefPlanes) == 0 && len(t.partDoc.RefAxes) == 0
 }
 

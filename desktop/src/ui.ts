@@ -2031,21 +2031,6 @@ export function planeName(key: string): string {
 
 // ---- Secondary Manager Panels (Config / DimXpert / Display) ----------------
 
-export function renderConfigPanel(host: HTMLElement, snap: SnapshotEx) {
-  host.replaceChildren();
-  const wrap = document.createElement("div");
-  wrap.className = "property";
-  const suppressedCount = snap.features.filter((f) => f.suppressed).length;
-  wrap.innerHTML = `
-    <div class="pm-head"><div class="pm-title-row"><strong>${icon("config")} ConfigurationManager</strong></div></div>
-    <div class="pm-body">
-      <div class="node selected" style="--depth:0"><span class="ico">${icon("config")}</span><span class="label">${escapeHTML(snap.title || "零件1")} 配置</span></div>
-      <div class="node selected" style="--depth:1"><span class="ico">${icon("done")}</span><span class="label">默认 [活动]</span><span class="badge">${snap.features.length} 特征</span></div>
-      <div class="pm-note">当前文档有 ${snap.features.length} 个特征${suppressedCount ? `（其中 ${suppressedCount} 个已压缩）` : ""}，${snap.bodies.length} 个实体。</div>
-    </div>`;
-  host.appendChild(wrap);
-}
-
 export function renderDimXpertPanel(host: HTMLElement, snap: SnapshotEx, onEditDim?: (sketchId: string, dimId: string, val: number) => void) {
   host.replaceChildren();
   const wrap = document.createElement("div");

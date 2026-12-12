@@ -222,6 +222,12 @@ export interface ComponentView {
   volume: number;
 }
 
+export interface ConfigurationInfo {
+  id: string;
+  name: string;
+  suppressedCount: number;
+}
+
 /**
  * Constraint relates points and entities. Driving constraints carry a value
  * that the solver must satisfy; driven ("reference") dimensions only measure.
@@ -240,6 +246,59 @@ export interface Constraint {
 
 /** ConstraintKind names a geometric relation or a driving dimension. */
 export type ConstraintKind = "coincident" | "horizontal" | "vertical" | "parallel" | "perpendicular" | "tangent" | "concentric" | "coradial" | "equal" | "midpoint" | "pointOnLine" | "pointOnCircle" | "symmetric" | "fixed" | "distance" | "radius" | "diameter" | "angle" | "arcLength" | "equalRadius" | "collinear" | "pierce";
+
+export interface DesignChange {
+  action: string;
+  id?: string;
+  name?: string;
+  variables?: Record<string, string>;
+  parameters?: Record<string, string>;
+  suppressed?: Record<string, boolean>;
+  csv?: string;
+}
+
+/**
+ * DesignParameter keys use document IDs so renaming tree nodes does not
+ * disconnect a formula. Expressions and unit conversion always use mm/deg.
+ */
+export interface DesignParameter {
+  key: string;
+  label: string;
+  unit: string;
+  value: number;
+  expression: string;
+  driven: boolean;
+}
+
+export interface DesignRow {
+  id: string;
+  name: string;
+  variables: Record<string, string>;
+  parameters: Record<string, string>;
+  suppressed: Record<string, boolean>;
+}
+
+export interface DesignState {
+  activeId: string;
+  configurations: ConfigurationInfo[];
+  variables: DesignVariable[];
+  parameters: DesignParameter[];
+}
+
+/**
+ * Only the numeric and suppression cells vary. Sketch topology, feature IDs,
+ * tree order and names remain shared by every configuration in the part.
+ */
+export interface DesignTable {
+  activeId: string;
+  rows: (DesignRow | null)[];
+}
+
+export interface DesignVariable {
+  name: string;
+  expression: string;
+  value: number;
+}
 
 /** DetailCircleSpec defines a circular zoom region placed on a parent view for a detail view. */
 export interface DetailCircleSpec {
@@ -296,6 +355,7 @@ export interface DocTabSummary {
  * and rollback state; nothing that belongs to a window (camera, selection).
  */
 export interface Document {
+  design?: DesignTable;
   imported?: ImportedBody;
   version: number;
   title: string;
@@ -1241,6 +1301,7 @@ export interface SketchView {
 
 /** Snapshot is everything the page needs to draw the whole window. */
 export interface Snapshot {
+  design?: DesignState;
   imported?: ImportedView;
   exactAvailable?: boolean;
   revision: number;
@@ -1438,6 +1499,11 @@ export const Solid = {
   /** CloseTab closes the specified tab; if it was the last open tab, a fresh empty Part tab opens. */
   closeTab: bind<[string], Snapshot>("Solid.CloseTab", (docID: string) => [docID]),
   /**
+   * Configure evaluates the complete table outside the workspace lock. Prevent
+   * a late result from replacing a newer edit, even after switching documents.
+   */
+  configure: bind<[DesignChange, string, number], Snapshot>("Solid.Configure", (change: DesignChange, docID: string, revision: number) => [change, docID, revision]),
+  /**
    * ConfirmCloseTab prompts the user in GUI mode if docID has unsaved changes.
    * Returns true in headless mode or when safe to close.
    */
@@ -1498,6 +1564,8 @@ export const Solid = {
   deleteRefPlane: bind<[string], Snapshot>("Solid.DeleteRefPlane", (id: string) => [id]),
   /** DeleteSketch removes a sketch and the features that depend on it. */
   deleteSketch: bind<[string], Snapshot>("Solid.DeleteSketch", (id: string) => [id]),
+  /** DesignTableCSV exposes only configuration cells, never display geometry. */
+  designTableCSV: bind<[], string>("Solid.DesignTableCSV", () => []),
   /**
    * DetectInterference runs 3D mesh interference detection across all active components
    * and caches the visual overlap result on the assembly snapshot until cleared.
@@ -1617,6 +1685,11 @@ export const Solid = {
   previewMate: bind<[MateInput], Snapshot>("Solid.PreviewMate", (in_: MateInput) => [in_]),
   /** RaiseMessage shows a one-line result in the status bar. */
   raiseMessage: bind<[string], Snapshot>("Solid.RaiseMessage", (text: string) => [text]),
+  /**
+   * ReadDesignTable opens a native file picker for the preview editor. The
+   * document is unchanged until the user submits the table with Configure.
+   */
+  readDesignTable: bind<[], string>("Solid.ReadDesignTable", () => []),
   /** ReattachDrawingDimension reselects geometry without deleting the original annotation. */
   reattachDrawingDimension: bind<[string, DrawingDimension], Snapshot>("Solid.ReattachDrawingDimension", (id: string, in_: DrawingDimension) => [id, in_]),
   /**
