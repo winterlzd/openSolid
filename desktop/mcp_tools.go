@@ -132,6 +132,7 @@ type mcpMeasureRefArg struct {
 }
 
 type mcpInspectArgs struct {
+	SketchID   string             `json:"sketchId,omitempty"`
 	What       string             `json:"what"`
 	BodyIndex  *int               `json:"bodyIndex,omitempty"`
 	PlanarOnly bool               `json:"planarOnly,omitempty"`
@@ -162,6 +163,8 @@ func (a *mcpAdapter) handleInspect(_ context.Context, raw json.RawMessage) (*mcp
 	switch strings.ToLower(strings.TrimSpace(args.What)) {
 	case "", "summary":
 		return mcp.JSONResult(a.compactActiveDoc()), nil
+	case "profile":
+		return a.inspectSketchProfile(args.SketchID, limit)
 	case "exact":
 		report, err := a.svc.InspectExact()
 		if err != nil {
@@ -943,12 +946,32 @@ type mcpSketchArgs struct {
 	AngleDeg      float64           `json:"angleDeg,omitempty"`
 }
 
+func (a *mcpAdapter) inspectSketchProfile(id string, limit int) (*mcp.ToolResult, error) {
+	r, err := a.svc.CheckSketchProfile(id)
+	if err != nil {
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	if len(r.Issues) > limit {
+		r.Truncated = true
+		r.TruncatedCount += len(r.Issues) - limit
+		r.Issues = r.Issues[:limit]
+	}
+	return mcp.JSONResult(r), nil
+}
+
 func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
 	args, err := mcp.DecodeArgs[mcpSketchArgs](raw)
 	if err != nil {
 		return nil, err
 	}
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "check_profile":
+		return a.inspectSketchProfile(args.SketchID, 16)
+	case "toggle_construction":
+		if _, err := a.svc.ToggleConstruction(args.EntityIDs); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
 	case "reattach":
 		if _, err := a.svc.ReattachSketchSupport(args.SketchID, supportInput(args)); err != nil {
 			return mcp.ErrorResult(err.Error()), nil
@@ -1013,61 +1036,16 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 		if len(args.Entities) == 0 {
 			return nil, mcp.InvalidParamsError("entities array is required")
 		}
-		created := make([]string, 0, len(args.Entities))
-		for i, rawEnt := range args.Entities {
-			var probe struct {
-				Kind string `json:"kind"`
-			}
-			if err := json.Unmarshal(rawEnt, &probe); err != nil {
-				return mcp.ErrorResult(fmt.Sprintf("entities[%d]: %v", i, err)), nil
-			}
-			switch strings.ToLower(probe.Kind) {
-			case "rect", "rectangle", "polygon", "slot":
-				var prof mcpProfileSpec
-				if err := json.Unmarshal(rawEnt, &prof); err != nil {
-					return mcp.ErrorResult(fmt.Sprintf("entities[%d]: %v", i, err)), nil
-				}
-				a.svc.mu.Lock()
-				t, rerr := a.svc.requirePartTab()
-				if rerr != nil {
-					a.svc.mu.Unlock()
-					return mcp.ErrorResult(rerr.Error()), nil
-				}
-				sk := t.partDoc.Sketch(t.editID)
-				if sk == nil {
-					a.svc.mu.Unlock()
-					return mcp.ErrorResult("请先开始或编辑草图"), nil
-				}
-				beforeCount := len(sk.Entities)
-				if err := populateProfile(t.partDoc, sk, prof); err != nil {
-					a.svc.mu.Unlock()
-					return mcp.ErrorResult(err.Error()), nil
-				}
-				for _, e := range sk.Entities[beforeCount:] {
-					created = append(created, e.ID)
-				}
-				t.solve = cad.Solve(sk, cad.SolveOptions{})
-				t.syncDirty()
-				t.rev++
-				t.sketchRev++
-				a.svc.unlockAndNotify(true)
-			default:
-				var in EntityInput
-				if err := json.Unmarshal(rawEnt, &in); err != nil {
-					return mcp.ErrorResult(fmt.Sprintf("entities[%d]: %v", i, err)), nil
-				}
-				snap, err := a.svc.AddEntity(in)
-				if err != nil {
-					return mcp.ErrorResult(fmt.Sprintf("entities[%d]: %v", i, err)), nil
-				}
-				if snap.Created != "" {
-					created = append(created, snap.Created)
-				}
-			}
+		var created []string
+		_, err := a.svc.mutateActiveSketch("添加草图实体", func(doc *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
+			var err error
+			created, err = addMCPEntities(doc, sk, args.Entities)
+			return "", err
+		})
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
 		}
-		res := a.mutationSummary("")
-		return mcp.JSONResult(map[string]any{"createdIds": created, "summary": res}), nil
-
+		return mcp.JSONResult(map[string]any{"createdIds": created, "summary": a.mutationSummary("")}), nil
 	case "add_relation":
 		if args.Relation == nil {
 			return nil, mcp.InvalidParamsError("relation is required")
@@ -1162,6 +1140,13 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 
 func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "toggle_construction":
+		entities, err := constructionSelection(t.partDoc.Sketch(t.editID), args.EntityIDs)
+		if err != nil {
+			return "", err
+		}
+		toggleConstruction(entities)
+		return "", nil
 	case "reattach":
 		trial, build, err := trialSketchSupport(t, args.SketchID, supportInput(args))
 		if err != nil {
@@ -1170,6 +1155,9 @@ func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, er
 		t.partDoc, t.partBuild = trial, build
 		return args.SketchID, nil
 	case "begin":
+		if t.editID != "" {
+			return "", fmt.Errorf("请先结束当前草图")
+		}
 		pl, sup, supRef, err := a.resolvePlaneLocked(t, mcpPlaneSpec{Plane: args.Plane, FaceTopoID: args.FaceTopoID, Offset: args.Offset})
 		if err != nil {
 			return "", err
@@ -1177,37 +1165,25 @@ func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, er
 		sk := createHiddenSketch(t.partDoc, "", sup, supRef, pl)
 		sk.Hidden = false
 		t.editID = sk.ID
+		t.sketchSession = &sketchSession{id: sk.ID, isNew: true, beforeUndoLen: len(t.undo)}
 		return sk.ID, nil
 	case "add_entities":
 		sk := t.partDoc.Sketch(t.editID)
 		if sk == nil {
 			return "", fmt.Errorf("no active sketch")
 		}
-		for i, rawEnt := range args.Entities {
-			var prof mcpProfileSpec
-			if err := json.Unmarshal(rawEnt, &prof); err == nil && prof.Kind != "" {
-				switch strings.ToLower(prof.Kind) {
-				case "rect", "rectangle", "circle", "polygon", "slot", "ellipse", "polyline", "arc", "spline":
-					if err := populateProfile(t.partDoc, sk, prof); err != nil {
-						return "", fmt.Errorf("entities[%d]: %w", i, err)
-					}
-					continue
-				}
-			}
-			var in EntityInput
-			if err := json.Unmarshal(rawEnt, &in); err != nil {
-				return "", fmt.Errorf("entities[%d]: %w", i, err)
-			}
-			e, err := a.svc.buildEntity(t, in)
-			if err != nil {
-				return "", err
-			}
-			sk.Entities = append(sk.Entities, e)
+		if _, err := addMCPEntities(t.partDoc, sk, args.Entities); err != nil {
+			return "", err
 		}
 		t.solve = cad.Solve(sk, cad.SolveOptions{})
 		return sk.ID, nil
 	case "finish":
+		if t.editID == "" {
+			return "", fmt.Errorf("没有正在编辑的草图")
+		}
 		t.editID = ""
+		t.sketchSession = nil
+		t.dragSession = nil
 		a.svc.rebuildTabLocked(t)
 		return "", nil
 	default:

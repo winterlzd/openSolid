@@ -212,7 +212,7 @@ func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessag
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
 	}
-	beforeRaw, _ := t.partDoc.Marshal()
+	before := t.captureFrame("")
 	rollback, err := beginPartTrial(t)
 	if err != nil {
 		a.svc.mu.Unlock()
@@ -225,7 +225,8 @@ func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessag
 		return mcp.ErrorResult(err.Error()), nil
 	}
 	a.commitPartTrial(t)
-	t.pushUndoRaw(string(beforeRaw), "创建"+args.Kind)
+	before.label = "创建" + args.Kind
+	t.pushFrame(before)
 	t.syncDirty()
 	t.created = fid
 	t.rev++
@@ -248,7 +249,7 @@ func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage)
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
 	}
-	beforeRaw, _ := t.partDoc.Marshal()
+	before := t.captureFrame("")
 	rollback, err := beginPartTrial(t)
 	if err != nil {
 		a.svc.mu.Unlock()
@@ -261,7 +262,8 @@ func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage)
 		return mcp.ErrorResult(err.Error()), nil
 	}
 	a.commitPartTrial(t)
-	t.pushUndoRaw(string(beforeRaw), "添加"+args.Kind)
+	before.label = "添加" + args.Kind
+	t.pushFrame(before)
 	t.syncDirty()
 	t.created = fid
 	t.rev++
@@ -309,7 +311,7 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 		}
 	}
 
-	beforeRaw, _ := t.partDoc.Marshal()
+	before := t.captureFrame("")
 	restore, err := beginPartTrial(t)
 	if err != nil {
 		a.svc.mu.Unlock()
@@ -399,7 +401,8 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 
 	a.commitPartTrial(t)
 	if !args.NewPart && executed > 0 {
-		t.pushUndoRaw(string(beforeRaw), fmt.Sprintf("批量建模 (%d 项)", executed))
+		before.label = fmt.Sprintf("批量建模 (%d 项)", executed)
+		t.pushFrame(before)
 	}
 	if len(createdIDs) > 0 {
 		t.created = createdIDs[len(createdIDs)-1]
@@ -458,6 +461,27 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		var sk mcpSketchArgs
 		if err := json.Unmarshal(payload, &sk); err != nil {
 			return "", err
+		}
+		// Inside a batch, check_profile is an assertion. Reject partial checks
+		// and warnings instead of silently extruding only a subset of the sketch.
+		if strings.EqualFold(strings.TrimSpace(sk.Action), "check_profile") {
+			id := sk.SketchID
+			if id == "" {
+				id = t.editID
+			}
+			profile := t.partDoc.Sketch(id)
+			if profile == nil {
+				return "", fmt.Errorf("请选择要检查的草图")
+			}
+			report := profile.CheckProfile()
+			if !report.Extrudable || report.Truncated || len(report.Issues) > 0 {
+				first := ""
+				if len(report.Issues) > 0 {
+					first = " · " + report.Issues[0].Message
+				}
+				return "", fmt.Errorf("%s%s", report.Summary, first)
+			}
+			return "", nil
 		}
 		return a.execSketchLocked(t, sk)
 	default:
@@ -1705,4 +1729,49 @@ func compactDimensions(sh *cad.DrawingSheet, viewID, dimensionID string) []map[s
 		out = append(out, info)
 	}
 	return out
+}
+
+// A profile can produce multiple entities. Resolve the entire request against
+// one document and make it one undoable change for both sketch entry points.
+func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessage) ([]string, error) {
+	if len(entities) == 0 {
+		return nil, fmt.Errorf("请提供草图实体")
+	}
+	start := len(sk.Entities)
+	for index, raw := range entities {
+		var in EntityInput
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return nil, fmt.Errorf("entities[%d]: %w", index, err)
+		}
+		in.Kind = strings.ToLower(strings.TrimSpace(in.Kind))
+		if in.Pts == nil {
+			var prof mcpProfileSpec
+			if err := json.Unmarshal(raw, &prof); err != nil {
+				return nil, fmt.Errorf("entities[%d]: %w", index, err)
+			}
+			n := len(sk.Entities)
+			if err := populateProfile(doc, sk, prof); err != nil {
+				return nil, fmt.Errorf("entities[%d]: %w", index, err)
+			}
+			if in.Construction {
+				for _, e := range sk.Entities[n:] {
+					e.Construction = true
+				}
+			}
+			continue
+		}
+		e, err := buildEntity(doc, in)
+		if err != nil {
+			return nil, fmt.Errorf("entities[%d]: %w", index, err)
+		}
+		sk.Entities = append(sk.Entities, e)
+	}
+	ids := make([]string, 0, len(sk.Entities)-start)
+	for _, e := range sk.Entities[start:] {
+		ids = append(ids, e.ID)
+	}
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("未生成有效的草图实体")
+	}
+	return ids, nil
 }

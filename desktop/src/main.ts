@@ -21,6 +21,8 @@ import {
   type RefPlaneInput,
   type RelationInput,
   type Report as ExactReport,
+  type ProfileReport,
+  type ProfileIssue,
   type SketchSupportInput,
   type Snapshot,
   type Vec2,
@@ -95,6 +97,7 @@ import {
   renderBreadcrumb,
   renderCommandBar,
   renderConfigPanel,
+  renderProfileReport,
   renderConfirmationCorner,
   renderDimXpertPanel,
   renderDisplayPanel,
@@ -188,10 +191,11 @@ let vpSelection: SelectionItem[] = [];
 let selectedFace: PickResult | null = null;
 let selectedEdges: EdgeRef[] = [];
 
-type EvalPanelMode = null | "pickPlane" | "relinkPlane" | "measure" | "mass" | "section" | "refPlane" | "exact" | "check";
+type EvalPanelMode = null | "pickPlane" | "relinkPlane" | "measure" | "mass" | "section" | "refPlane" | "exact" | "check" | "profile";
 let evalPanel: EvalPanelMode = null;
 let relinkSketchID = "";
 let exactResult: ExactReport | null = null;
+let profileResult: ProfileReport | null = null;
 
 let draft: FeatureDraft | null = null;
 let editFeatureId = "";
@@ -336,7 +340,6 @@ const ENABLED_COMMANDS = new Set<string>([
   "sketch:mirror",
   "sketch:fillet",
   "sketch:chamfer",
-  "sketch:construction",
   "evaluate:section",
   "evaluate:check",
 ]);
@@ -1284,6 +1287,7 @@ async function boot() {
   lastDocType = (snap.docType as DocKind) || "part";
   if (lastDocType === "assembly") tab = "assembly";
   else if (lastDocType === "drawing") tab = "drawingLayout";
+  else if (snap.sketch) { tab = "sketch"; managerTab = "props"; }
   cachedBodies = snap.bodies ?? [];
   lastBodyRev = snap.bodyRev || 1;
   render();
@@ -1308,6 +1312,7 @@ function resetTransientWorkspaceState() {
   draft = null;
   editFeatureId = "";
   evalPanel = null;
+  profileResult = null;
   asmPanel = null;
   drwPanel = null;
   drwTool = "select";
@@ -1332,6 +1337,11 @@ function resetTransientWorkspaceState() {
 
 function apply(nextRaw: Snapshot) {
   const next = nextRaw as SnapshotEx;
+  if (evalPanel === "profile" && snap?.sketchRev !== next.sketchRev) {
+    profileResult = null;
+    evalPanel = null;
+    managerTab = next.sketch ? "props" : "tree";
+  }
   if (evalPanel === "exact" && snap?.bodyRev !== next.bodyRev) {
     exactResult = null;
     evalPanel = null;
@@ -2090,6 +2100,7 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       editingThis
         ? { id: "sketch:finish", label: "退出并保存草图", icon: "exitSketch" }
         : { id: "tree:edit", label: "编辑草图", icon: "sketch" },
+      ...(!snap?.sketch || editingThis ? [{ id: "tree:profile", label: "检查草图", icon: "check" }] : []),
       { id: "tree:vis", label: isHidden ? "显示草图" : "隐藏草图", icon: "eye" },
       ...(!snap?.sketch ? [{ id: "tree:relink", label: "编辑草图平面…", icon: "plane" }] : []),
       { id: "tree:exportDxf", label: "导出 DXF…", icon: "export" },
@@ -2128,6 +2139,7 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       const pl = resolvePlaneByKey(id);
       if (pl) vp.normalTo(pl, true);
     } else if (act === "tree:vis") void Solid.setVisible(kind, id, isHidden).then(apply).catch((err) => showToast(err, true));
+    else if (act === "tree:profile") void checkProfile(id).catch(err => showToast(err));
     else if (act === "tree:relink") {
       draft = null;
       editFeatureId = "";
@@ -2191,6 +2203,44 @@ async function deleteTreeNode(id: string, kind: string) {
 
 // ---- PropertyManager ------------------------------------------------------
 
+async function checkProfile(id?: string) {
+  if (!snap || !id) throw new Error("请先编辑草图，或右键单击特征树中的草图");
+  if (draft) throw new Error("请先完成或取消特征编辑");
+  await flushAndEndDrag(true);
+  const { docId, sketchRev } = snap;
+  const result = await Solid.checkSketchProfile(id);
+  if (snap.docId !== docId || snap.sketchRev !== sketchRev) return;
+  if (snap.sketch) {
+    activeTool = "select";
+    sketch.setTool("select");
+  }
+  profileResult = result;
+  evalPanel = "profile";
+  managerTab = "props";
+  render();
+}
+
+async function selectProfileIssue(id: string, issue: ProfileIssue) {
+  if (!issue.entityIds?.length || !snap) return;
+  if (!snap.sketch) apply(await Solid.editSketch(id));
+  if (snap?.sketch?.id !== id) return;
+  evalPanel = null;
+  profileResult = null;
+  managerTab = "props";
+  activeTool = "select";
+  sketch.setTool("select");
+  sketch.selectedDimId = sketch.selectedRelId = null;
+  const pts = issue.kind === "open_endpoint" && issue.anchor
+    ? entitiesOf(snap.sketch).filter(e => issue.entityIds!.includes(e.id)).flatMap(e =>
+        (e.pts ?? []).flatMap((p, point) =>
+          Math.hypot(p.x - issue.anchor!.x, p.y - issue.anchor!.y) < 0.0001 ? [{ entity: e.id, point }] : []))
+    : [];
+  sketch.setSelection(issue.entityIds, pts);
+  syncSketchSelectionToState();
+  render();
+  showToast(issue.message, issue.severity === "error");
+}
+
 function renderProps() {
   if (!snap) return;
   const panel = $("#panel-props");
@@ -2203,6 +2253,18 @@ function renderProps() {
     if (renderDrawingPropsPanel(panel, snap.drawing)) return;
   }
 
+  if (evalPanel === "profile" && profileResult) {
+    const id = profileResult.sketchId!;
+    renderProfileReport(panel, profileResult,
+      issue => void selectProfileIssue(id, issue).catch(err => showToast(err)),
+      () => {
+        profileResult = null;
+        evalPanel = null;
+        managerTab = snap?.sketch ? "props" : "tree";
+        render();
+      });
+    return;
+  }
   if (evalPanel === "exact" && exactResult) {
     const m = exactResult.model;
     panel.innerHTML = `<div class="property">
@@ -3402,7 +3464,11 @@ async function runCommand(id: string) {
         apply(await Solid.cancelSketch());
         break;
 
+      case "sketch:checkProfile":
+        await checkProfile(snap?.sketch?.id ?? (selectedTreePrimary.startsWith("sketch:") ? selectedTreePrimary.slice(7) : undefined));
+        break;
       case "sketch:relations":
+        evalPanel = null;
         if (!snap?.sketch) {
           showToast("请先开始或编辑草图", true);
           return;

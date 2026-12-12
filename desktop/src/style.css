@@ -2577,3 +2577,13 @@ dialog.recovery-dialog {
 }
 .recovery-list button:is(:hover, :focus-visible) { background: #e1f1ff; }
 .recovery-list span { color: #536678; font-size: 11px; }
+
+.profile-issues { display: grid; min-width: 0; gap: 4px; }
+.profile-issues button {
+  font: inherit; font-size: 12px; text-align: left; overflow-wrap: anywhere; line-height: 1.5;
+  border: 1px solid var(--line); border-left: 3px solid #b88515; border-radius: 2px;
+  background: transparent; color: inherit; padding: 5px 7px;
+}
+.profile-issues button.error { border-left-color: #c13c2f; }
+.profile-issues button:not(:disabled):hover { background: var(--accent-soft); cursor: pointer; }
+.profile-issues small { display: block; color: var(--ink-muted); }

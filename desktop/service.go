@@ -367,6 +367,7 @@ type Snapshot struct {
 }
 
 type undoFrame struct {
+	sketchSession *sketchSession
 	docJSON       string
 	label         string
 	editID        string
@@ -1166,10 +1167,12 @@ func (s *Solid) CancelSketch() Snapshot {
 		t.last = "已取消草图编辑"
 	}
 	t.editID = ""
+	s.rebuildTabLocked(t)
 	t.syncDirty()
 	t.rev++
+	t.bodyRev++
 	t.sketchRev++
-	return s.unlockAndNotify(true)
+	return s.unlockAndNotify(false)
 }
 
 // DeleteSketch removes a sketch and the features that depend on it.
@@ -1220,7 +1223,7 @@ func (s *Solid) AddEntityEx(in EntityInput, rels []RelationInput) (Snapshot, err
 		return snap, fmt.Errorf("请先开始或编辑草图")
 	}
 	beforeRaw, _ := t.partDoc.Marshal()
-	e, err := s.buildEntity(t, in)
+	e, err := buildEntity(t.partDoc, in)
 	if err != nil {
 		t.loadDocJSON(string(beforeRaw))
 		snap := s.snapshot(true)
@@ -1246,7 +1249,7 @@ func (s *Solid) AddEntityEx(in EntityInput, rels []RelationInput) (Snapshot, err
 	return s.unlockAndNotify(true), nil
 }
 
-func (s *Solid) buildEntity(t *docTab, in EntityInput) (*cad.Entity, error) {
+func buildEntity(doc *cad.Document, in EntityInput) (*cad.Entity, error) {
 	e := &cad.Entity{
 		Kind:         cad.EntityKind(in.Kind),
 		Construction: in.Construction,
@@ -1260,6 +1263,9 @@ func (s *Solid) buildEntity(t *docTab, in EntityInput) (*cad.Entity, error) {
 	}
 	switch cad.EntityKind(in.Kind) {
 	case cad.EntityLine, cad.EntityCenterline:
+		if e.Kind == cad.EntityCenterline {
+			e.Construction = true
+		}
 		if len(in.Pts) < 2 {
 			return nil, fmt.Errorf("直线需要两个点")
 		}
@@ -1305,7 +1311,7 @@ func (s *Solid) buildEntity(t *docTab, in EntityInput) (*cad.Entity, error) {
 	default:
 		return nil, fmt.Errorf("未知的草图实体类型")
 	}
-	e.ID = t.partDoc.NewID("e")
+	e.ID = doc.NewID("e")
 	return e, nil
 }
 
@@ -1807,20 +1813,15 @@ func (s *Solid) ToggleConstruction(ids []string) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("请选择要切换构造线的实体")
 	}
-	t.pushUndo("切换构造几何体")
-	changed := 0
-	for _, id := range ids {
-		if e := sk.Entity(id); e != nil {
-			e.Construction = !e.Construction
-			changed++
-		}
-	}
-	if changed == 0 {
-		t.undo = t.undo[:len(t.undo)-1]
+	entities, err := constructionSelection(sk, ids)
+	if err != nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
-		return snap, fmt.Errorf("未找到选中的草图实体")
+		return snap, err
 	}
+	t.pushUndo("切换构造几何体")
+	toggleConstruction(entities)
+	changed := len(entities)
 	t.syncDirty()
 	t.rev++
 	t.sketchRev++

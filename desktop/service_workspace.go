@@ -392,12 +392,17 @@ func (t *docTab) syncDirty() {
 
 func (t *docTab) captureFrame(label string) undoFrame {
 	cur, _ := t.marshalDoc()
+	return t.frameWithDocument(string(cur), label)
+}
+
+func (t *docTab) frameWithDocument(docJSON, label string) undoFrame {
 	hiddenCopy := make(map[string]bool, len(t.hiddenIDs))
 	for k, v := range t.hiddenIDs {
 		hiddenCopy[k] = v
 	}
 	return undoFrame{
-		docJSON:       string(cur),
+		docJSON:       docJSON,
+		sketchSession: t.sketchSession,
 		label:         label,
 		editID:        t.editID,
 		hiddenIDs:     hiddenCopy,
@@ -412,8 +417,10 @@ func (t *docTab) pushUndo(label string) {
 }
 
 func (t *docTab) pushUndoRaw(docJSON, label string) {
-	frame := t.captureFrame(label)
-	frame.docJSON = docJSON
+	t.pushFrame(t.frameWithDocument(docJSON, label))
+}
+
+func (t *docTab) pushFrame(frame undoFrame) {
 	t.undo = append(t.undo, frame)
 	if len(t.undo) > 100 {
 		t.undo = t.undo[len(t.undo)-100:]
@@ -722,6 +729,9 @@ func (s *Solid) applyFrameLocked(t *docTab, f undoFrame) {
 			t.editID = ""
 		}
 		t.sketchSession = nil
+		if f.sketchSession != nil && f.sketchSession.id == t.editID {
+			t.sketchSession = f.sketchSession
+		}
 		t.dragSession = nil
 	case DocKindAssembly:
 		t.asmDrag = nil

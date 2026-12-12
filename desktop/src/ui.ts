@@ -1,6 +1,6 @@
 import type {
   Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
-  RefPlaneView, RefAxisView, FeatureDetail, HoleStandardSpec,
+  RefPlaneView, RefAxisView, FeatureDetail, HoleStandardSpec, ProfileReport, ProfileIssue,
 } from "./mygo";
 import { entitiesOf, constraintsOf } from "./doc";
 
@@ -495,7 +495,8 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
         },
         {
           stack: [
-            { id: "sketch:construction", label: "构造几何线", icon: "construction", size: "small", disabled: true, reason: "构造线切换正在接入" },
+            { id: "sketch:construction", label: "构造几何线", icon: "construction", size: "small" },
+            { id: "sketch:checkProfile", label: "检查草图", icon: "check", size: "small", keywords: "闭合 自交 轮廓 端点 profile" },
             { id: "sketch:relations", label: "显示/删除关系", icon: "relations", size: "small" },
           ],
         },
@@ -3456,6 +3457,29 @@ export interface CheckGeometryResultUI {
   invertedBodies: number;
   minVolume: number;
   summary: string;
+}
+
+export function renderProfileReport(host: HTMLElement, report: ProfileReport,
+  onSelect: (issue: ProfileIssue) => void, onClose: () => void) {
+  const issues = report.issues ?? [];
+  host.innerHTML = `<div class="property">
+    <div class="pm-head"><div class="pm-title-row"><strong>检查草图</strong>
+      <button type="button" class="iconbtn cancel" id="pm-cancel" title="关闭 (Esc)">✕</button></div></div>
+    <div class="pm-body">
+      <div class="pm-msg-box ${report.extrudable && !issues.length ? "info" : ""}">${escapeHTML(report.summary)}</div>
+      <p class="pm-note">按普通拉伸的轮廓提取规则检查，曲线按采样线段判断。构造线和孤立点不参与检查。</p>
+      ${issues.some(i => i.entityIds?.length) ? '<p class="pm-note">单击问题可编辑草图并选中相关图元。</p>' : ""}
+      <div class="profile-issues">${issues.map((issue, i) => `
+        <button type="button" data-issue="${i}" class="${issue.severity === "error" ? "error" : "warning"}"
+          ${issue.entityIds?.length ? "" : "disabled"}>
+          <b>${issue.severity === "error" ? "错误" : "警告"}</b> ${escapeHTML(issue.message)}
+          ${issue.anchor ? `<small>（${issue.anchor.x.toFixed(4)}, ${issue.anchor.y.toFixed(4)}）mm</small>` : ""}
+        </button>`).join("")}</div>
+      ${report.truncated ? '<p class="pm-note">已达到检查或显示上限，部分结果已省略。请分组检查。</p>' : ""}
+    </div></div>`;
+  host.querySelector("#pm-cancel")!.addEventListener("click", onClose);
+  host.querySelectorAll<HTMLButtonElement>("[data-issue]").forEach(button =>
+    button.onclick = () => onSelect(issues[Number(button.dataset.issue)]!));
 }
 
 export function renderCheckGeometryPanel(host: HTMLElement, res: CheckGeometryResultUI, onClose: () => void) {

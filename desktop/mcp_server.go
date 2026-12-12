@@ -123,7 +123,8 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"what"},
 			"properties": map[string]any{
-				"what":       map[string]any{"type": "string", "enum": []string{"summary", "exact", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
+				"sketchId":   strT,
+				"what":       map[string]any{"type": "string", "enum": []string{"summary", "exact", "profile", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
 				"bodyIndex":  intT,
 				"planarOnly": boolT,
 				"normal":     vecT,
@@ -288,13 +289,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
-		Description: "Edit sketches, constraints and supports.",
+		Description: "Edit sketches. In batches check_profile requires a clean contour.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":      map[string]any{"type": "string", "enum": []string{"begin", "edit", "reattach", "finish", "cancel", "delete", "add_entities", "add_relation", "add_dimension", "update_dimension", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities"}},
+				"action":      map[string]any{"type": "string", "enum": []string{"begin", "edit", "reattach", "check_profile", "toggle_construction", "finish", "cancel", "delete", "add_entities", "add_relation", "add_dimension", "update_dimension", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities"}},
 				"sketchId":    strT,
 				"plane":       strT,
 				"faceTopoId":  strT,

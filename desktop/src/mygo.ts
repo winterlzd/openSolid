@@ -986,6 +986,35 @@ export interface Pose {
   rot: Quat;
 }
 
+/** ProfileIssue 描述单条可定位的草图轮廓问题，不含点列，仅保留精简元数据与二维锚点。 */
+export interface ProfileIssue {
+  kind: ProfileIssueKind;
+  severity: ProfileSeverity;
+  message: string;
+  entityIds?: string[];
+  anchor?: Vec2;
+}
+
+/** ProfileIssueKind 表示草图轮廓诊断问题的分类。 */
+export type ProfileIssueKind = "empty_sketch" | "no_closed_profile" | "open_endpoint" | "short_segment" | "duplicate_overlap" | "self_intersection" | "ambiguous_branch" | "mixed_contour" | "analysis_truncated";
+
+/** ProfileReport 是 Sketch.CheckProfile 返回的只读轮廓诊断报告，适用于交互界面与 MCP。 */
+export interface ProfileReport {
+  sketchId?: string;
+  closedProfiles: number;
+  holeCount: number;
+  extrudable: boolean;
+  summary: string;
+  errorCount: number;
+  warningCount: number;
+  issues?: ProfileIssue[];
+  truncated?: boolean;
+  truncatedCount?: number;
+}
+
+/** ProfileSeverity 表示草图轮廓诊断问题的严重级别。 */
+export type ProfileSeverity = "error" | "warning";
+
 /** ProjectedCircle describes a projected circular edge/hole for centermarks and Ø/R snapping. */
 export interface ProjectedCircle {
   center: Vec2;
@@ -1397,6 +1426,11 @@ export const Solid = {
   cancelSketch: bind<[], Snapshot>("Solid.CancelSketch", () => []),
   /** CheckGeometry validates watertightness, orientation, and volumes across built bodies. */
   checkGeometry: bind<[], CheckGeometryResult>("Solid.CheckGeometry", () => []),
+  /**
+   * Take a private, geometry-only copy so a large check cannot hold up edits,
+   * and never expose the mutable document to the caller.
+   */
+  checkSketchProfile: bind<[string], ProfileReport>("Solid.CheckSketchProfile", (id: string) => [id]),
   /** CircularSketchPattern duplicates sketch entities around center. */
   circularSketchPattern: bind<[string[], Vec2, number, number], Snapshot>("Solid.CircularSketchPattern", (entityIDs: string[], center: Vec2, count: number, angleDeg: number) => [entityIDs, center, count, angleDeg]),
   /** ClearInterference removes cached interference highlight meshes from the active assembly. */

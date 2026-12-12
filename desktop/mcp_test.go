@@ -1073,3 +1073,66 @@ func TestMCPOCCTWorkflow(t *testing.T) {
 		t.Fatalf("expected compact imported metrics, got %d bytes", len(raw))
 	}
 }
+
+func TestMCPProfileCheckAtomicSketchAndSession(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	sketch := func(a string) map[string]any { return map[string]any{"action": a} }
+	begin := c.mustTool("sketch", sketch("begin"))
+	id := str(begin, "createdId")
+	state := s.State()
+	line := map[string]any{"kind": "line", "pts": []map[string]float64{{"x": 32, "y": 5}, {"x": 46, "y": 5}}}
+	rectangle := map[string]any{"kind": "rect", "width": 30, "height": 20, "holes": []any{map[string]any{"kind": "circle", "radius": 2}}}
+	params := map[string]any{"action": "add_entities", "entities": []any{rectangle, map[string]any{"kind": "line", "pts": []any{}}}}
+	if _, bad, _ := c.callTool("sketch", params); !bad {
+		t.Fatal("accepted invalid line")
+	}
+	if next := s.State(); next.SketchRev != state.SketchRev || len(next.Sketch.Entities) != 0 {
+		t.Fatal("partial add_entities committed")
+	}
+	params["entities"] = []any{rectangle, line}
+	added := c.mustTool("sketch", params)["createdIds"].([]any)
+	if len(added) != 6 {
+		t.Fatalf("created IDs %v", added)
+	}
+	state = s.State()
+	res := c.mustTool("inspect", map[string]any{"what": "profile", "sketchId": id, "limit": 1})
+	if res["extrudable"] != true || num(res, "holeCount") != 1 || num(res, "warningCount") < 3 || res["truncated"] != true || len(res["issues"].([]any)) != 1 || s.State().SketchRev != state.SketchRev {
+		t.Fatalf("unexpected check: %v", res)
+	}
+	issue := res["issues"].([]any)[0].(map[string]any)
+	if issue["entityIds"].([]any)[0] != added[len(added)-1] || issue["anchor"] == nil {
+		t.Fatal(issue)
+	}
+	op := func(m map[string]any) map[string]any { return map[string]any{"type": "sketch", "params": m} }
+	check := op(sketch("check_profile"))
+	finish := op(sketch("finish"))
+	if _, bad, _ := c.callTool("build_part", map[string]any{"ops": []any{op(params), check, finish}}); !bad {
+		t.Fatal("accepted ambiguous profile")
+	}
+	if next := s.State(); next.SketchRev != state.SketchRev || len(next.Sketch.Entities) != 6 {
+		t.Fatal("failed check left edits")
+	}
+	toggle := map[string]any{"action": "toggle_construction", "entityIds": []any{added[5], added[5]}}
+	c.mustTool("build_part", map[string]any{"ops": []any{op(toggle), check, finish}})
+	if s.State().Sketch != nil {
+		t.Fatal("finish failed")
+	}
+	if r := c.mustTool("inspect", map[string]any{"what": "profile", "sketchId": id}); num(r, "warningCount") != 0 || r["extrudable"] != true {
+		t.Fatal(r)
+	}
+	if old := s.Undo(); old.Sketch == nil || old.Sketch.ID != id || old.Sketch.Entities[5].Construction {
+		t.Fatal("undo did not restore editing")
+	}
+	c.mustTool("sketch", toggle)
+	if num(c.mustTool("sketch", sketch("check_profile")), "warningCount") != 0 {
+		t.Fatal("toggle failed")
+	}
+	s.Undo()
+	if old := s.Undo(); old.Sketch == nil || len(old.Sketch.Entities) != 0 {
+		t.Fatal("multi-entity edit did not undo together")
+	}
+	if len(s.CancelSketch().Sketches) != 0 {
+		t.Fatal("cancel after undo kept temporary sketch")
+	}
+}
