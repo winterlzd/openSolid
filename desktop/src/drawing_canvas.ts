@@ -1,5 +1,6 @@
 import type {
   BOMRow,
+  ControlView,
   BOMTable,
   DrawingBalloon,
   DrawingCentermark,
@@ -20,18 +21,25 @@ export type DrawingTool =
   | "sectionLine"
   | "detailCircle"
   | "dimension"
+  | "control"
   | "balloon"
   | "note"
   | "centermark";
 
 export interface DrawingCanvasCallbacks {
-  onSelect?(sel: { kind: "sheet" | "view" | "bom" | "balloon" | "dimension" | "note" | "centermark"; id: string } | null): void;
+  onSelect?(sel: { kind: SelectableKind; id: string } | null): void;
   onMoveView?(viewId: string, pos: Vec2): void;
   onMoveBOM?(bomId: string, pos: Vec2): void;
   onMoveBalloon?(balloonId: string, anchor: Vec2, elbow: Vec2, textPos: Vec2): void;
   onCreateProjectedView?(parentViewId: string, dir: "top" | "bottom" | "left" | "right" | "iso", pos: Vec2): void;
   onCreateSectionLine?(parentViewId: string, start: Vec2, end: Vec2): void;
   onCreateDetailCircle?(parentViewId: string, center: Vec2, radius: number): void;
+  onControlPick?(viewId: string, pos: Vec2): void;
+  onControlHover?(pos: Vec2): void;
+  onControlMenu?(id: string, x: number, y: number): void;
+  onEditControl?(id: string): void;
+  onPreviewControlMove?(id: string, pos: Vec2): Promise<ControlView>;
+  onMoveControl?(id: string, pos: Vec2): void;
   onEditTolerance?(id: string): void;
   onPreviewDimension?(id: string, anchor: Vec2): Promise<DimensionLayout>;
   onMoveDimension?(id: string, anchor: Vec2): void;
@@ -43,7 +51,7 @@ export interface DrawingCanvasCallbacks {
   onCursorSheet?(pos: Vec2 | null): void;
 }
 
-type SelectableKind = "sheet" | "view" | "bom" | "balloon" | "dimension" | "note" | "centermark";
+type SelectableKind = "control" | "sheet" | "view" | "bom" | "balloon" | "dimension" | "note" | "centermark";
 
 type SnapHit =
   | { kind: "circle"; viewId: string; circle: ProjectedCircle; pos: Vec2; dist: number }
@@ -53,6 +61,7 @@ type DragState =
   | { mode: "pan"; startClientX: number; startClientY: number; startPanX: number; startPanY: number }
   | { mode: "view"; viewId: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean }
   | { mode: "bom"; bomId: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean }
+  | { mode: "control"; id: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean; preview?: ControlView; busy?: boolean }
   | { mode: "dimension"; id: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean; preview?: DimensionLayout; busy?: boolean }
   | { mode: "balloon"; balloon: DrawingBalloon; startSheet: Vec2; curDelta: Vec2; moved: boolean };
 
@@ -238,6 +247,16 @@ export class DrawingCanvas {
   private sheet: DrawingSheetView | null = null;
   private modelItems: ModelItemView[] = [];
 
+  private readonly controlLayer = svgEl("g", {class:"drw-controls"});
+  private controlPreview?: ControlView;
+  private controlMark?: Vec2;
+
+  previewControl(view?: ControlView, mark?: Vec2) {
+    this.controlPreview = view;
+    this.controlMark = mark;
+    this.renderControls();
+  }
+
   previewModelItems(items:ModelItemView[]) {
     this.modelItems=items;
     if(this.sheet)this.renderSheet();
@@ -321,6 +340,7 @@ export class DrawingCanvas {
     this.onContextMenuBound = (e) => {
       e.preventDefault();
       const hit = this.findTargetFromEvent(e);
+      if (this.tool === "select" && hit?.kind === "control") this.callbacks.onControlMenu?.(hit.id,e.clientX,e.clientY);
       if (this.tool === "select" && hit?.kind === "dimension") this.callbacks.onDimensionMenu?.(hit.id,e.clientX,e.clientY);
     };
 
@@ -551,6 +571,8 @@ export class DrawingCanvas {
       dimG.appendChild(g);
     }
     this.sheetLayer.appendChild(dimG);
+    this.sheetLayer.appendChild(this.controlLayer);
+    this.renderControls();
 
     // 10) Notes
     const noteG = svgEl("g", { class: "drw-notes" });
@@ -558,6 +580,20 @@ export class DrawingCanvas {
       noteG.appendChild(this.buildNoteGroup(n));
     }
     this.sheetLayer.appendChild(noteG);
+  }
+
+  // Updating a leader while the pointer moves should not redraw the model views.
+  private renderControls() {
+    this.controlLayer.replaceChildren();
+    if (!this.sheet) return;
+    for (const c of this.sheet.controls ?? []) {
+      const drag = this.drag?.mode === "control" && this.drag.id === c.item.id ? this.drag.preview : undefined;
+      this.controlLayer.appendChild(this.controlGroup(drag ?? c));
+    }
+    if (this.controlPreview) this.controlLayer.appendChild(this.controlGroup(this.controlPreview, true));
+    if (this.controlMark) this.controlLayer.appendChild(svgEl("circle", {
+      cx: this.controlMark.x, cy: this.fy(this.controlMark.y), r: 1.25, fill: COLOR_SNAP, "pointer-events": "none",
+    }));
   }
 
   private renderBorderAndZones(sw: number, shH: number) {
@@ -1176,26 +1212,57 @@ export class DrawingCanvas {
     }, text));
   }
 
-  private dragAnchor(d: Extract<DragState, {mode: "dimension"}>): Vec2 {
+  private controlGroup(v: ControlView, preview = false) {
+    const { item, layout, error } = v;
+    const selected = this.selectedKind === "control" && this.selectedId === item.id;
+    const hovered = this.hoverTarget?.kind === "control" && this.hoverTarget.id === item.id;
+    const color = error ? "#be2417" : preview || selected ? COLOR_SELECT : hovered ? COLOR_HOVER : COLOR_INK;
+    const g = svgEl("g", preview
+      ? { class: "drw-control-preview", "pointer-events": "none" }
+      : { class: "drw-control", "data-kind": "control", "data-id": item.id,
+          opacity: this.controlPreview?.item.id === item.id ? .16 : 1, cursor: error ? "help" : "move" });
+    g.appendChild(svgEl("title", {}, error ?? "拖动标注框，双击编辑，右键重新关联引线"));
+    const xy = (p: Vec2) => `${round2(p.x)} ${round2(this.fy(p.y))}`;
+    const path = layout.lines.map(({a, b}) => `M${xy(a)}L${xy(b)}`).join("");
+    g.appendChild(svgEl("path", { d: path, stroke: color, "stroke-width": selected || preview ? .34 : .25, fill: "none" }));
+    if (layout.triangle?.length) {
+      g.appendChild(svgEl("polygon", { points: layout.triangle.map(xy).join(" "), fill: color }));
+    }
+    for (const t of layout.texts) {
+      g.appendChild(svgEl("text", {
+        x: round2(t.pos.x), y: round2(this.fy(t.pos.y)+1.12), fill: color, "font-size": 3.2, "text-anchor": "middle",
+      }, t.text));
+    }
+    const { min, max } = layout;
+    g.appendChild(svgEl("rect", { class: "drw-control-box", x: min.x, y: this.fy(max.y),
+      width: max.x-min.x, height: max.y-min.y, fill: "transparent" }));
+    return g;
+  }
+
+  private dragAnchor(d: Extract<DragState, {mode: "dimension" | "control"}>): Vec2 {
     return { x: round2(d.origPos.x + d.curDelta.x), y: round2(d.origPos.y + d.curDelta.y) };
   }
 
   // Coalesce pointer moves and discard late replies after release, cancellation
   // or document changes. The kernel owns every layout, including previews.
-  private async previewDimension(d: Extract<DragState, {mode: "dimension"}>) {
-    if (d.busy || !this.callbacks.onPreviewDimension) return;
+  private async previewDrag(d: Extract<DragState, {mode: "dimension" | "control"}>) {
+    if (d.busy) return;
     d.busy = true;
     const delta = d.curDelta;
     try {
-      const layout = await this.callbacks.onPreviewDimension(d.id, this.dragAnchor(d));
+      if (d.mode === "control") {
+        d.preview = await this.callbacks.onPreviewControlMove?.(d.id, this.dragAnchor(d));
+      } else {
+        d.preview = await this.callbacks.onPreviewDimension?.(d.id, this.dragAnchor(d));
+      }
       if (this.drag !== d || this.disposed) return;
-      d.preview = layout;
-      this.renderSheet();
+      if (d.mode === "control") this.renderControls();
+      else this.renderSheet();
     } catch {
       // Keep the last valid preview. The final commit reports any invalid position.
     } finally {
       d.busy = false;
-      if (this.drag === d && !this.disposed && delta !== d.curDelta) void this.previewDimension(d);
+      if (this.drag === d && !this.disposed && delta !== d.curDelta) void this.previewDrag(d);
     }
   }
 
@@ -1491,7 +1558,7 @@ export class DrawingCanvas {
 
   private handleKeyDown(e: KeyboardEvent) {
     if (document.querySelector("dialog[open]")) return;
-    if (e.key === "Escape" && this.drag?.mode === "dimension") {
+    if (e.key === "Escape" && (this.drag?.mode === "dimension" || this.drag?.mode === "control")) {
       this.cancelDrag();
       return;
     }
@@ -1553,11 +1620,12 @@ export class DrawingCanvas {
     switch (this.tool) {
       case "select":
         // The selection redraw replaces the DOM target between clicks.
-        if (hit?.kind === "dimension") {
+        if (hit?.kind === "dimension" || hit?.kind === "control") {
           const last = this.lastDimClick, now = performance.now();
           if (last?.id === hit.id && now - last.at < 420 && Math.hypot(e.clientX-last.x, e.clientY-last.y) < 5) {
             this.lastDimClick = null;
-            this.callbacks.onEditTolerance?.(hit.id);
+            if (hit.kind === "control") this.callbacks.onEditControl?.(hit.id);
+            else this.callbacks.onEditTolerance?.(hit.id);
             return;
           }
           this.lastDimClick = {id:hit.id,at:now,x:e.clientX,y:e.clientY};
@@ -1572,6 +1640,9 @@ export class DrawingCanvas {
         return;
       case "detailCircle":
         this.handleDetailCircleDown(sheetPos);
+        return;
+      case "control":
+        this.callbacks.onControlPick?.(this.findViewAtSheetPos(sheetPos)?.view.id ?? "", sheetPos);
         return;
       case "dimension":
         this.handleDimensionDown(sheetPos);
@@ -1625,6 +1696,12 @@ export class DrawingCanvas {
           curDelta: { x: 0, y: 0 },
           moved: false,
         };
+      }
+    } else if (hit.kind === "control") {
+      const c = this.sheet.controls?.find(v => v.item.id === hit.id);
+      if (c && !c.error) {
+        this.drag = { mode: "control", id: hit.id, origPos: c.item.pos, startSheet: sheetPos,
+          curDelta: { x: 0, y: 0 }, moved: false };
       }
     } else if (hit.kind === "dimension") {
       const label = this.sheet.dimensionLabels[hit.id];
@@ -1871,14 +1948,15 @@ export class DrawingCanvas {
       }
       if (this.drag.moved) {
         this.drag.curDelta = { x: dx, y: dy };
-        if (this.drag.mode === "dimension") {
+        if (this.drag.mode === "dimension" || this.drag.mode === "control") {
           this.lastDimClick = null;
-          void this.previewDimension(this.drag);
+          void this.previewDrag(this.drag);
         } else this.renderSheet();
       }
       return;
     }
 
+    if (this.tool === "control") this.callbacks.onControlHover?.(sheetPos);
     // Update snap indicator for dimension / centermark tools
     if (this.tool === "dimension" && this.toolDraft?.kind !== "dimPlace" && this.toolDraft?.kind !== "dimCircle") {
       this.activeSnap = this.findSnap(sheetPos, false);
@@ -1930,7 +2008,10 @@ export class DrawingCanvas {
       this.drag = null;
       this.updateCursor();
 
-      if (d.mode === "dimension" && d.moved) {
+      if (d.mode === "control" && d.moved) {
+        this.renderSheet();
+        this.callbacks.onMoveControl?.(d.id, this.dragAnchor(d));
+      } else if (d.mode === "dimension" && d.moved) {
         this.renderSheet();
         this.callbacks.onMoveDimension?.(d.id, this.dragAnchor(d));
       } else if (d.mode === "view" && d.moved) {

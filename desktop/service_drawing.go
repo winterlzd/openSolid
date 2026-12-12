@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,6 +51,7 @@ type DrawingSheetView struct {
 	Views            []DrawingViewSummary    `json:"views"`
 	BOMTables        []cad.BOMTable          `json:"bomTables"`
 	Balloons         []cad.DrawingBalloon    `json:"balloons"`
+	Controls         []cad.ControlView       `json:"controls"`
 	Dimensions       []cad.DrawingDimension  `json:"dimensions"`
 	DimensionLabels  map[string]DrawingLabel `json:"dimensionLabels"`
 	Notes            []cad.DrawingNote       `json:"notes"`
@@ -644,7 +646,12 @@ func (s *Solid) DeleteDrawingView(viewID string) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到工程视图：%s", viewID)
 	}
+	if err := sh.CanRemoveControlView(viewID); err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
 	t.pushUndo("删除视图 " + name)
+	sh.Controls = slices.DeleteFunc(sh.Controls, func(c cad.DrawingControl) bool { return c.ViewID == viewID })
 	sh.Views = append(sh.Views[:idx], sh.Views[idx+1:]...)
 
 	keptBOM := sh.BOMTables[:0]
@@ -1531,6 +1538,7 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 			BOMTables:        boms,
 			Balloons:         balloons,
 			Dimensions:       dims,
+			Controls:         t.drwBuild.ControlSnapshot(),
 			DimensionLabels:  labels,
 			Notes:            notes,
 			Centermarks:      cms,

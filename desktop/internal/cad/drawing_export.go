@@ -329,6 +329,23 @@ func WriteDrawingSVG(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 	}
 	fmt.Fprintln(bw, "  </g>")
 
+	if len(sh.Controls) > 0 {
+		fmt.Fprintln(bw, `  <g id="geometric-tolerances" stroke="#111111" stroke-width="0.25" fill="none" stroke-linejoin="round">`)
+		for _, v := range sh.controlViews(build) {
+			l := v.Layout
+			for _, e := range l.Lines {
+				fmt.Fprintf(bw, "    <line x1=\"%.3f\" y1=\"%.3f\" x2=\"%.3f\" y2=\"%.3f\"/>\n", e.A.X, fy(e.A.Y), e.B.X, fy(e.B.Y))
+			}
+			if a := l.Triangle; len(a) == 3 {
+				fmt.Fprintf(bw, "    <polygon points=\"%.3f,%.3f %.3f,%.3f %.3f,%.3f\" fill=\"#111111\" stroke=\"none\"/>\n", a[0].X, fy(a[0].Y), a[1].X, fy(a[1].Y), a[2].X, fy(a[2].Y))
+			}
+			for _, t := range l.Texts {
+				fmt.Fprintf(bw, "    <text x=\"%.3f\" y=\"%.3f\" text-anchor=\"middle\" font-size=\"%.2f\" fill=\"#111111\" stroke=\"none\">%s</text>\n", t.Pos.X, fy(t.Pos.Y)+controlTextHeightMM*.35, controlTextHeightMM, xmlEscapeText(t.Text))
+			}
+		}
+		fmt.Fprintln(bw, "  </g>")
+	}
+
 	// 9. Notes
 	fmt.Fprintln(bw, `  <g id="notes">`)
 	for _, n := range sh.Notes {
@@ -512,6 +529,7 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 		{"CENTER", 1, "CENTER"},
 		{"SECTION", 3, "CENTER"},
 		{"DIMENSION", 5, "CONTINUOUS"},
+		{"GDT", 7, "CONTINUOUS"},
 		{"BALLOON", 4, "CONTINUOUS"},
 		{"BOM", 7, "CONTINUOUS"},
 		{"NOTES", 7, "CONTINUOUS"},
@@ -666,6 +684,19 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 		}
 		text := strings.NewReplacer("\r", "", "\n", " ").Replace(formatDimensionText(dim))
 		fmt.Fprintf(bw, "0\nTEXT\n8\nDIMENSION\n10\n%.6f\n20\n%.6f\n40\n%.3f\n1\n%s\n50\n%.6f\n72\n1\n11\n%.6f\n21\n%.6f\n", l.TextPos.X, l.TextPos.Y, dimensionFontMM, text, l.Angle, l.TextPos.X, l.TextPos.Y)
+	}
+
+	for _, v := range sh.controlViews(build) {
+		l := v.Layout
+		for _, e := range l.Lines {
+			dxfLine("GDT", e.A, e.B)
+		}
+		if a := l.Triangle; len(a) == 3 {
+			fmt.Fprintf(bw, "0\nSOLID\n8\nGDT\n10\n%.6f\n20\n%.6f\n11\n%.6f\n21\n%.6f\n12\n%.6f\n22\n%.6f\n13\n%.6f\n23\n%.6f\n", a[0].X, a[0].Y, a[1].X, a[1].Y, a[2].X, a[2].Y, a[2].X, a[2].Y)
+		}
+		for _, t := range l.Texts {
+			fmt.Fprintf(bw, "0\nTEXT\n8\nGDT\n10\n%.6f\n20\n%.6f\n40\n%.3f\n1\n%s\n72\n1\n11\n%.6f\n21\n%.6f\n73\n2\n", t.Pos.X, t.Pos.Y, controlTextHeightMM, t.Text, t.Pos.X, t.Pos.Y)
+		}
 	}
 
 	// Notes

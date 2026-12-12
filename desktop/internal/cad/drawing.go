@@ -11,7 +11,7 @@ import (
 )
 
 // DrawingVersion is the JSON format version for .osdrw engineering drawing files.
-const DrawingVersion = 6
+const DrawingVersion = 7
 
 // PaperDimensions returns the ISO/GB sheet width and height in millimetres.
 // Origin (0, 0) is bottom-left, +X right, +Y up.
@@ -182,6 +182,7 @@ type DrawingSheet struct {
 	Views            []*DrawingView       `json:"views"`
 	BOMTables        []*BOMTable          `json:"bomTables"`
 	Balloons         []*DrawingBalloon    `json:"balloons"`
+	Controls         []DrawingControl     `json:"controls,omitempty"`
 	Dimensions       []*DrawingDimension  `json:"dimensions"`
 	Notes            []*DrawingNote       `json:"notes"`
 	Centermarks      []*DrawingCentermark `json:"centermarks"`
@@ -319,6 +320,9 @@ func MarshalDrawing(d *DrawingDoc) ([]byte, error) {
 	cp := *d
 	cp.Version = 2
 	for _, sh := range d.Sheets {
+		if len(sh.Controls) > 0 {
+			cp.Version = max(cp.Version, 7)
+		}
 		for _, view := range sh.Views {
 			if view.EmbeddedAssembly != nil && view.EmbeddedAssembly.hasPins() {
 				cp.Version = max(cp.Version, 3)
@@ -329,7 +333,7 @@ func MarshalDrawing(d *DrawingDoc) ([]byte, error) {
 		}
 		for _, dim := range sh.Dimensions {
 			if dim != nil && dim.Link != nil && dim.Link.ModelID != "" {
-				cp.Version = 6
+				cp.Version = max(cp.Version, 6)
 			}
 			if dim != nil && (dim.Limits != nil || dim.Link != nil && dim.Link.Placed) {
 				cp.Version = max(cp.Version, 4)
@@ -371,6 +375,9 @@ func UnmarshalDrawing(data []byte) (*DrawingDoc, error) {
 	for _, sh := range d.Sheets {
 		if sh == nil || containsNil(sh.Views) || containsNil(sh.BOMTables) || containsNil(sh.Balloons) || containsNil(sh.Dimensions) || containsNil(sh.Notes) || containsNil(sh.Centermarks) {
 			return nil, fmt.Errorf("工程图包含空图纸、视图或标注")
+		}
+		if err := validateControls(sh.Controls); err != nil {
+			return nil, fmt.Errorf("图纸 %s，%w", sh.Name, err)
 		}
 		for _, dim := range sh.Dimensions {
 			if err := dim.checkToleranceSpec(); err != nil {

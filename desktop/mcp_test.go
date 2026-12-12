@@ -2208,3 +2208,61 @@ func TestMCPPipeBuildUpdateInspectAndRollback(t *testing.T) {
 		t.Fatal(params)
 	}
 }
+
+func TestMCPDrawingControlLifecycle(t *testing.T) {
+	type obj = map[string]any
+	s, initial := openControlSheet(t)
+	c := referenceClient(t, s)
+	inspect := func() obj { return c.mustTool("drawing", obj{"action": "inspect"}) }
+	edit := func(in obj) obj { return c.mustTool("drawing", obj{"action": "control", "control": in}) }
+	reject := func(in obj) {
+		t.Helper()
+		st := s.State()
+		if _, failed, reply := c.callTool("drawing", obj{"action": "control", "control": in}); !failed {
+			t.Fatal("should reject", in, reply)
+		}
+		if s.State().Revision != st.Revision {
+			t.Fatal("failed edit mutated sheet")
+		}
+	}
+	if out := inspect(); num(out, "controlCount") != 6 || len(out["controls"].([]any)) != 6 {
+		t.Fatal(out)
+	}
+	pick := obj{"x": 157.2, "y": 255}
+	probe := edit(obj{"action": "probe", "viewId": "dv2", "anchor": pick})
+	if math.Abs(probe["anchor"].([]any)[0].(float64)-157.4) > 1e-6 || s.State().Revision != initial.Revision {
+		t.Fatal("probe", probe)
+	}
+	reject(obj{"action": "delete", "id": "gdt12"})
+	reject(obj{"action": "move", "id": "gdt14", "pos": obj{"x": -1, "y": 22}})
+	reject(obj{"action": "set", "id": "gdt12", "label": "C"})
+	reject(obj{"action": "set", "id": "gdt15", "spec": obj{"kind": "position", "value": .02, "precision": 2, "datums": []string{"missing"}}})
+	reject(obj{"action": "set", "id": "gdt15", "spec": obj{"kind": "position", "value": .025, "precision": 2}})
+	edit(obj{"action": "set", "id": "gdt12", "label": "F"})
+	checkDatumCell(t, s.State(), "F")
+	c.mustTool("workspace", obj{"action": "undo"})
+	checkDatumCell(t, s.State(), "A")
+	d := str(edit(obj{"action": "set", "viewId": "dv2", "anchor": pick, "pos": obj{"x": 184, "y": 256}, "label": "D"}), "createdId")
+	spec := obj{"kind": "position", "diameter": true, "modifier": "M", "value": .025, "precision": 3, "datums": []string{d, "gdt12"}}
+	frameID := str(edit(obj{"action": "set", "viewId": "dv2", "anchor": obj{"x": 127.4, "y": 242.68}, "pos": obj{"x": 199, "y": 220}, "spec": spec}), "createdId")
+	if d != "gdt18" || frameID != "gdt19" {
+		t.Fatal("preview/failure consumed IDs", d, frameID)
+	}
+	reject(obj{"action": "delete", "id": d})
+	edit(obj{"action": "move", "id": frameID, "pos": obj{"x": 200, "y": 226}})
+	edit(obj{"action": "reattach", "id": frameID, "viewId": "dv4", "anchor": obj{"x": 238.9, "y": 231}})
+	out := c.mustTool("drawing", obj{"action": "inspect", "viewId": "dv4"})
+	controls := out["controls"].([]any)
+	if num(out, "controlCount") != 8 || len(controls) != 2 {
+		t.Fatal(out)
+	}
+	row := controls[1].(obj)
+	if row["id"] != frameID || row["pos"].([]any)[0].(float64) != 200 || row["spec"].(obj)["modifier"] != "M" || row["layout"] != nil || row["target"] != nil {
+		t.Fatal(row)
+	}
+	edit(obj{"action": "delete", "id": frameID})
+	edit(obj{"action": "delete", "id": d})
+	if num(inspect(), "controlCount") != 6 {
+		t.Fatal("wrong count after delete")
+	}
+}

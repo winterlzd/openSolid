@@ -270,6 +270,61 @@ export interface Constraint {
 /** ConstraintKind names a geometric relation or a driving dimension. */
 export type ConstraintKind = "coincident" | "horizontal" | "vertical" | "parallel" | "perpendicular" | "tangent" | "concentric" | "coradial" | "equal" | "midpoint" | "pointOnLine" | "pointOnCircle" | "symmetric" | "fixed" | "distance" | "radius" | "diameter" | "angle" | "arcLength" | "equalRadius" | "collinear" | "pierce";
 
+export interface ControlEdit {
+  action: string;
+  id?: string;
+  viewId?: string;
+  anchor?: Vec2;
+  pos?: Vec2;
+  label?: string;
+  spec?: ControlSpec;
+}
+
+/**
+ * ControlLayout is the pure-vector paper-space layout (mm, +Y up) for a
+ * feature control frame or datum feature tag. Min and Max bound only the outer
+ * frame box for hit testing.
+ */
+export interface ControlLayout {
+  lines: Line2D[];
+  texts: FrameText[];
+  arrow?: Line2D;
+  triangle?: Vec2[];
+  min: Vec2;
+  max: Vec2;
+}
+
+/**
+ * ControlSpec holds geometric tolerance frame data for drawings.
+ * Value is in mm and Datums store persistent datum label IDs (not display letters).
+ * Validate only enforces this product's data rules, not full GD&T standard checking.
+ */
+export interface ControlSpec {
+  kind: string;
+  value: number;
+  precision: number;
+  diameter?: boolean;
+  modifier?: string;
+  datums?: string[];
+}
+
+/**
+ * ControlTarget stores a persistent projected-edge reference for GD&T and datum
+ * symbol leaders. Line targets store Fraction in [0, 1]; full-circle targets
+ * store Angle in radians around the projected center.
+ */
+export interface ControlTarget {
+  key: string;
+  fraction?: number;
+  angle?: number;
+}
+
+export interface ControlView {
+  item: DrawingControl;
+  layout: ControlLayout;
+  error?: string;
+}
+
 /**
  * DatumInput replaces the complete definition on edits. ID is empty for a
  * new point or frame. A missing edge fraction defaults to the midpoint.
@@ -488,6 +543,22 @@ export interface DrawingCentermark {
   extended?: boolean;
 }
 
+/**
+ * A datum has a Label. A single-row geometric tolerance has a Spec whose
+ * datum references are IDs on this sheet. A cached paper position lets a
+ * detached item remain visible for explicit repair, never for export.
+ */
+export interface DrawingControl {
+  id: string;
+  viewId: string;
+  label?: string;
+  spec?: ControlSpec;
+  target: ControlTarget;
+  anchor: Vec2;
+  pos: Vec2;
+  offset: Vec2;
+}
+
 /** DrawingDimension is a 2D engineering dimension annotation on a drawing view. */
 export interface DrawingDimension {
   link?: DimensionLink;
@@ -570,6 +641,7 @@ export interface DrawingSheetView {
   views: DrawingViewSummary[];
   bomTables: BOMTable[];
   balloons: DrawingBalloon[];
+  controls: ControlView[];
   dimensions: DrawingDimension[];
   dimensionLabels: Record<string, DrawingLabel>;
   notes: DrawingNote[];
@@ -966,6 +1038,12 @@ export interface FlatPattern {
   width: number;
   thickness: number;
   bends: BendLine[];
+}
+
+/** FrameText is a centred label inside a feature control frame or datum tag. */
+export interface FrameText {
+  pos: Vec2;
+  text: string;
 }
 
 export interface HistoryChange {
@@ -1870,6 +1948,7 @@ export const Solid = {
   /** AddSlotEx draws a straight, centerpoint, or arc slot via kernel builders. */
   addSlotEx: bind<[string, Vec2[], number], Snapshot>("Solid.AddSlotEx", (mode: string, pts: Vec2[], width: number) => [mode, pts, width]),
   applyDatum: bind<[DatumInput, string, number], Snapshot>("Solid.ApplyDatum", (in_: DatumInput, docID: string, revision: number) => [in_, docID, revision]),
+  applyDrawingControl: bind<[ControlEdit, string, number], Snapshot>("Solid.ApplyDrawingControl", (in_: ControlEdit, docID: string, revision: number) => [in_, docID, revision]),
   applyModelDimensions: bind<[ModelDimensionEdit, string, number], Snapshot>("Solid.ApplyModelDimensions", (in_: ModelDimensionEdit, docID: string, revision: number) => [in_, docID, revision]),
   applySketchCorner: bind<[SketchCornerInput], Snapshot>("Solid.ApplySketchCorner", (in_: SketchCornerInput) => [in_]),
   /** AssemblyMassProperties returns exact volume, area, mass, COM, inertia tensor, and per-component breakdown. */
@@ -2114,6 +2193,7 @@ export const Solid = {
   powerTrim: bind<[Vec2[]], Snapshot>("Solid.PowerTrim", (trail: Vec2[]) => [trail]),
   previewDatum: bind<[DatumInput, string, number], DatumView>("Solid.PreviewDatum", (in_: DatumInput, docID: string, revision: number) => [in_, docID, revision]),
   previewDimensionPosition: bind<[string, Vec2, string, number], DimensionLayout>("Solid.PreviewDimensionPosition", (id: string, pos: Vec2, docID: string, revision: number) => [id, pos, docID, revision]),
+  previewDrawingControl: bind<[ControlEdit, string, number], ControlView>("Solid.PreviewDrawingControl", (in_: ControlEdit, docID: string, revision: number) => [in_, docID, revision]),
   previewDrawingTolerance: bind<[string, DimensionTolerance, string, number], string>("Solid.PreviewDrawingTolerance", (id: string, limits: DimensionTolerance, docID: string, revision: number) => [id, limits, docID, revision]),
   /** PreviewFeature evaluates a non-mutating live preview for PropertyManager via kernel PreviewFeature. */
   previewFeature: bind<[FeatureInput], FeaturePreview>("Solid.PreviewFeature", (in_: FeatureInput) => [in_]),

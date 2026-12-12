@@ -250,6 +250,9 @@ func (sh *DrawingSheet) CheckDimensionLinks() error {
 // CheckExport prevents an unresolved source view from being exported as a
 // blank drawing. Annotation-only sheets have no source views to validate.
 func (sh *DrawingSheet) CheckExport(build *DrawingBuildResult) error {
+	if err := sh.checkControlLinks(build); err != nil {
+		return err
+	}
 	if err := sh.CheckDimensionLinks(); err != nil {
 		return err
 	}

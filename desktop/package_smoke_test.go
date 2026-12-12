@@ -292,6 +292,16 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	checkGears()
 	open("testdata/r6/plate-tolerances.osdrw")
 	awaitDisplay("drawing", "svg", map[string]int{"views": 4, "dimensions": 4})
+	open("testdata/r6/geometric-controls.osdrw")
+	checkControls := func(n int) {
+		t.Helper()
+		awaitDisplay("drawing", "svg", map[string]int{"views": 4, "dimensions": 6, "controls": n})
+	}
+	checkControls(6)
+	c.mustTool("drawing", map[string]any{"action": "control", "control": map[string]any{"action": "delete", "id": "gdt17"}})
+	checkControls(5)
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	checkControls(6)
 	c.mustTool("workspace", map[string]any{"action": "switch", "docId": gearID})
 	checkGears()
 	c.mustTool("workspace", map[string]any{"action": "undo"})

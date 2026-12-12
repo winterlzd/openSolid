@@ -38,6 +38,8 @@ type ProjectedViewResult struct {
 	CaptionPos    *Vec2  `json:"captionPos,omitempty"`
 	Caption       string `json:"caption,omitempty"`
 	anchors       map[string]dimensionAnchor
+	controlEdges  map[string]controlEdge
+	controlDepth  *controlDepthGrid
 	ViewID        string            `json:"viewId"`
 	Scale         float64           `json:"scale"`
 	VisibleLines  []Line2D          `json:"visibleLines"`
@@ -56,6 +58,7 @@ type ProjectedViewResult struct {
 
 // DrawingBuildResult holds the evaluated sheet dimensions and projected views for one sheet.
 type DrawingBuildResult struct {
+	Controls    []ControlView                   `json:"-"`
 	SheetWidth  float64                         `json:"sheetWidth"`
 	SheetHeight float64                         `json:"sheetHeight"`
 	Views       map[string]*ProjectedViewResult `json:"views"`
@@ -400,6 +403,7 @@ func (doc *DrawingDoc) Rebuild(sheetID string, resolver PartResolver) *DrawingBu
 	}
 
 	res.refreshDimensions(sh)
+	res.refreshControls(sh)
 	// Refresh all BOMTables on this sheet.
 	for _, bom := range sh.BOMTables {
 		if entry, ok := asmCache[bom.ViewID]; ok && entry.build != nil {
@@ -864,6 +868,7 @@ func projectBodiesHLR(
 				continue
 			}
 			out.indexDimensionAnchors(body.compID, tess, projPt, viewDir)
+			out.indexControlEdges(body.compID, tess, projPt, viewDir)
 			for _, eg := range tess.EdgeGroups {
 				if (eg.CurveKind == "circle" || eg.CurveKind == "arc") && eg.Radius > 1e-4 {
 					if math.Abs(eg.Normal.Unit().Dot(viewDir)) > 0.995 {
@@ -1023,7 +1028,7 @@ func projectBodiesHLR(
 	}
 
 	// Build 32 x 32 uniform 2D acceleration grid over occluding triangles.
-	const gridN = 32
+	const gridN = hlrGridSize
 	spanX := math.Max(bMax.X-bMin.X, 1e-3)
 	spanY := math.Max(bMax.Y-bMin.Y, 1e-3)
 	invCellX := float64(gridN) / spanX
@@ -1052,6 +1057,11 @@ func projectBodiesHLR(
 	}
 
 	epsZ := math.Max(1e-3, 1e-4*modelDiag)
+	// Hidden lines are intentionally pickable only if they are drawn. Keep
+	// the HLR index on the backend for exact leader-point depth queries.
+	if styleLower != "hlv" && len(out.controlEdges) > 0 && len(occTris) > 0 {
+		out.controlDepth = &controlDepthGrid{grid, occTris, bMin, invCellX, invCellY, epsZ}
+	}
 	stamp := make([]int, len(occTris))
 	curStamp := 0
 

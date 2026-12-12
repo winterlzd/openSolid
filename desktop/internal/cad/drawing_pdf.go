@@ -445,6 +445,23 @@ func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
 		c.restore()
 	}
 
+	if len(sh.Controls) > 0 {
+		c.save()
+		c.setStrokeHex("#111111")
+		c.setFillHex("#111111")
+		c.setLineWidth(.25)
+		for _, v := range sh.controlViews(build) {
+			for _, e := range v.Layout.Lines {
+				c.line(e.A.X, e.A.Y, e.B.X, e.B.Y)
+			}
+			c.polygonFill(v.Layout.Triangle)
+			for _, t := range v.Layout.Texts {
+				c.text(t.Pos.X, t.Pos.Y-controlTextHeightMM*.35, controlTextHeightMM, false, "middle", t.Text)
+			}
+		}
+		c.restore()
+	}
+
 	// 9. Notes
 	if len(sh.Notes) > 0 {
 		c.save()

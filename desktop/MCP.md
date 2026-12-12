@@ -159,7 +159,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `sketch` | 显式 2D 参数化草图与约束编辑（仅在需要时使用） | `action`: `begin` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities` \| `add_relation` \| `add_dimension` \| `update_dimension` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` |
 | `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `pmi-csv` \| `flat-dxf` \| `step-exact` \| `iges` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `svg` \| `dxf`；`path`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId` |
 | `assembly` | 3D 装配体创建、配合、阵列、爆炸、干涉与质量评估 | `action`: `create_from_parts` \| `insert` \| `set_configuration` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mate` \| `drive_mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `interference` \| `mass` \| `inspect` |
-| `drawing` | 2D 工程图创建、图纸/视图管理、BOM、序号与标注 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view` \| `move_view` \| `delete_view` \| `import_pmi` \| `add_dimension` \| `reattach_dimension` \| `move_dimension` \| `set_tolerance` \| `delete_dimension` \| `add_note` \| `add_bom` \| `auto_balloon` \| `auto_centermarks` \| `inspect` |
+| `drawing` | 2D 工程图创建、图纸/视图管理、BOM、序号与标注 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view` \| `move_view` \| `delete_view` \| `import_pmi` \| `control` \| `add_dimension` \| `reattach_dimension` \| `move_dimension` \| `set_tolerance` \| `delete_dimension` \| `add_note` \| `add_bom` \| `auto_balloon` \| `auto_centermarks` \| `inspect` |
 
 #### 开放曲面
 
@@ -260,6 +260,26 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `kind` 支持 `symmetric`（非负 `upper`）、`deviation` 和 `limits`（相对公称尺寸的有符号上下偏差）、`precision`（仅小数位数）。`precision` 为 0 至 6 的整数，省略时自动显示。`{"kind":"none"}` 清除规则。偏差单位为 mm 或度，显示精度不足、偏差颠倒或导致负长度时拒绝修改。
 - `{"action":"move_dimension","dimensionId":"ddim6","pos":[270,190]}` 移动尺寸线上的文字锚点，圆尺寸移动引线转折点。单位为纸面 mm。移动与公差修改分别支持撤销和重做。
 
+#### 基准特征符号与形位公差
+
+用 `drawing` 的 `action:"control"` 在当前图纸操作。以下三次调用的坐标取自[检验板](testdata/r6/geometric-controls.osdrw)，单位为纸面 mm，原点在左下角。第一条只试选，第二条创建基准。第三条的 `gdt18` 应换成上一条实际返回的 `createdId`。
+
+```json
+{"action":"control","control":{"action":"probe","viewId":"dv2","anchor":{"x":157.2,"y":255}}}
+```
+
+```json
+{"action":"control","control":{"action":"set","viewId":"dv2","anchor":{"x":157.4,"y":255},"pos":{"x":184,"y":256},"label":"D"}}
+```
+
+```json
+{"action":"control","control":{"action":"set","viewId":"dv2","anchor":{"x":127.4,"y":242.68},"pos":{"x":199,"y":220},"spec":{"kind":"position","value":0.025,"precision":3,"diameter":true,"modifier":"M","datums":["gdt18","gdt12"]}}}
+```
+
+- `drawing.inspect` 返回全页 `controlCount` 与最多 64 条 `controls`，可用 `viewId` 限定视图。读取 `id`、`viewId`、`anchor`、`pos`、`label` 或 `spec`，留意 `error`。返回坐标为二元数组，写入时传 `{x,y}`。`anchor` 在 1.5 mm 内吸附普通投影视图中的直线或正对的整圆。重合边优先前方，同深度歧义时拒绝。`pos` 是标注框中心。
+- `set` 不给 `id` 时新建。更改已有项需带 `id` 和完整的 `label`（同页唯一 A–Z）或 `spec`。`move` 只需 `id` 和 `pos`。`reattach` 传 `id`、`anchor` 及可选的 `viewId`、`pos`。`delete` 只传 `id`。引用中的基准需先从公差框移除。每次提交可单独撤销。
+- `spec.kind` 支持 `straightness`、`flatness`、`circularity`、`cylindricity`、`lineProfile`、`surfaceProfile`、`angularity`、`perpendicularity`、`parallelism`、`position`、`concentricity`、`symmetry`、`runout`、`totalRunout`。`value` 为正值，必须能由 `precision`（0 至 6）准确表达。`datums` 按主次顺序给出本页基准 ID，最多三个。可按类型传 `diameter:true`、`modifier:"M"` 或 `"L"`。仅做参数和引用检查，不能据此断定图纸符合某一标准。
+
 #### 圆角、倒角、切线延伸与抽壳
 
 以下 `build_part` 参数创建[圆角外壳](testdata/r2/rounded-enclosure.osd)。`vertical` 沿世界 Y 轴，`top` 取正 Y 顶部。两者与 `plane:"top"` 搭配使用。
@@ -359,7 +379,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 #### 视口与引用诊断
 
-- `inspect {"what":"runtime"}` 返回平台、架构、OCCT 组件可用状态和视口状态。原生三维视口完成一帧后返回 `viewport:"webgl2"` 与缓冲区像素宽高。工程图显示 `viewport:"svg"` 与画布的 CSS 尺寸。`docType`、`docId` 与 `revision` 标识已显示的内容，`boot` 与 `visible` 表示前端启动阶段和页面可见状态。零件返回树节点数量 `features`、活动可见曲面数 `visibleSurfaces` 和视口中已提交的参考点、坐标系标记数量 `datumPoints`、`datumFrames`，装配体返回 `components` 与 `mates`，工程图返回 `views` 与 `dimensions`。不含标签内容或隐藏画布的统计。无窗口为 `headless`，等待就绪可能返回 `loading` 或 `pending`，图形上下文中断为 `lost`。
+- `inspect {"what":"runtime"}` 返回平台、架构、OCCT 组件可用状态和视口状态。原生三维视口完成一帧后返回 `viewport:"webgl2"` 与缓冲区像素宽高。工程图显示 `viewport:"svg"` 与画布的 CSS 尺寸。`docType`、`docId` 与 `revision` 标识已显示的内容，`boot` 与 `visible` 表示前端启动阶段和页面可见状态。零件返回树节点数量 `features`、活动可见曲面数 `visibleSurfaces` 和视口中已提交的参考点、坐标系标记数量 `datumPoints`、`datumFrames`，装配体返回 `components` 与 `mates`，工程图返回 `views`、`dimensions` 和已提交标注框数 `controls`。不含标签内容或隐藏画布的统计。无窗口为 `headless`，等待就绪可能返回 `loading` 或 `pending`，图形上下文中断为 `lost`。
 - `inspect` 的 `faces`、`edges` 可带 `problem`（`ambiguous`、`missing`、`split`）。只选无错误的标识。实体细节特征不会将失效的边面 ID 转为近邻坐标搜索。创建、参数编辑和批处理对新出现的下游特征错误拒绝提交。
 
 #### 失效引用与精确交付
@@ -480,7 +500,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
   - 文档处于未保存脏状态且存在活跃 SSE 流时发送 `SIGTERM`，应用干净退出（退出码 `0`，约 `1.08s`）并立即释放 `1206` 端口。
 - **无草图端到端建模验证**：通过 HTTP MCP 对 `127.0.0.1:1206` 零草图构建机械法兰盘（底板 `box` + 圆柱凸台 `cylinder` + 贴面 `through` 通孔切除 + 4× ISO 沉头孔 `hole` + 顶边倒角 `chamfer`），几何检查 `watertight: true`、`openEdges: 0`、`volume: 118341.05 mm³`、包围盒 `[-50,-40,0]..[50,40,36]`；同步验证了 `build_part` 原子回滚（含 `newPart: true` 失败不残留空标签）、撤销/重做、`.osd`/STEP/STL 导出、装配体与工程图 SVG 导出。
 - **Token 效率实测（零原始网格泄漏）**：
-  - `tools/list`（全部 11 个工具）在圆形扫描回归中为 `10201 bytes`，上限为 10240 字节。
+  - `tools/list`（全部 11 个工具）在基准与形位公差回归中为 `10161 bytes`，上限为 10240 字节。
   - `create_primitive` 响应：`216 bytes`（约 `54 tokens`）
   - `inspect(check)` 响应：`256 bytes`（约 `64 tokens`）
   - `inspect(mass)` 响应：`322 bytes`（约 `80 tokens`）

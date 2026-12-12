@@ -14,6 +14,7 @@ import {
   type ContextMenuItem,
 } from "./ui";
 
+import { controlMenu, controlNames } from "./ui_control";
 import { dimensionMenu } from "./ui_tolerance";
 
 // ---- Labels & Formatting --------------------------------------------------
@@ -73,6 +74,8 @@ export interface DrawingTreeHandlers {
   editBOM(bomId: string): void;
   deleteBOM(bomId: string): void;
   deleteBalloon(id: string): void;
+  editControl(id: string, reattach?: boolean): void;
+  deleteControl(id: string): void;
   editTolerance(id: string): void;
   reattachDimension(id: string): void;
   deleteDimension(id: string): void;
@@ -335,7 +338,7 @@ export function renderDrawingTree(
     }
 
     // Annotations Folder
-    const annCount = drw.balloons.length + drw.dimensions.length + drw.notes.length + drw.centermarks.length;
+    const annCount = drw.controls.length + drw.balloons.length + drw.dimensions.length + drw.notes.length + drw.centermarks.length;
     const annKey = `folder:drw-ann:${s.id}`;
     const annExp = opts.expandedKeys.has(annKey);
     if (!filter || annCount > 0) {
@@ -376,6 +379,17 @@ export function renderDrawingTree(
             selected: opts.selectedKind === "dimension" && opts.selectedId === dm.id,
             onDblClick() { handlers.editTolerance(dm.id); },
             onContext(x, y) { dimensionMenu(dm.id, x, y, handlers); },
+          });
+        }
+        for (const {item, error} of drw.controls) {
+          const {id, label, spec} = item;
+          const name = spec ? `${controlNames[spec.kind]} ${spec.diameter ? "Ø" : ""}${spec.value.toFixed(spec.precision)}` : "基准 " + label;
+          addRow({
+            depth: 3, key: `control:${id}`, kind: "control", id,
+            iconName: spec ? "geometric" : "datumTag", label: error ? "⚠ " + name + " · " + error : name,
+            selected: opts.selectedKind === "control" && opts.selectedId === id,
+            onDblClick() { handlers.editControl(id); },
+            onContext(x, y) { controlMenu(id, x, y, handlers); },
           });
         }
         for (const nt of drw.notes) {
