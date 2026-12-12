@@ -232,7 +232,14 @@ func TestConfiguredAssemblyInvalidNestedDocumentsAndVersions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Exercise CRLF checkouts on every platform. Compare model snapshots,
+	// not the presentation of the input JSON (line endings, indentation).
+	source = bytes.ReplaceAll(bytes.ReplaceAll(source, []byte("\r\n"), []byte("\n")), []byte("\n"), []byte("\r\n"))
 	doc, err := cad.UnmarshalDocument(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := doc.Marshal()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +257,7 @@ func TestConfiguredAssemblyInvalidNestedDocumentsAndVersions(t *testing.T) {
 	check(2)
 	build := asm.Rebuild(nil)
 	after, err := doc.Marshal()
-	if err != nil || !bytes.Equal(bytes.TrimSpace(source), bytes.TrimSpace(after)) || build.Components[0].PartDoc == doc {
+	if err != nil || !bytes.Equal(before, after) || build.Components[0].PartDoc == nil || build.Components[0].PartDoc == doc || build.Components[0].ResolvedID != "cfg18" {
 		t.Fatal("pin changed embedded source", err)
 	}
 }
