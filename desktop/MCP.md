@@ -150,16 +150,36 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | 工具名 | 作用 | 核心参数 |
 |---|---|---|
 | `workspace` | 多文档标签、文件读写、单位、撤销/重做与重建 | `action`: `status` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `configure`；可选 `docKind` (`part`\|`assembly`\|`drawing`)、`docId`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace` |
-| `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `runtime` \| `dependencies` \| `design` \| `profile` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`featureId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
+| `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `runtime` \| `dependencies` \| `design` \| `profile` \| `flat` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`featureId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
 | `create_primitive` | 无草图 3D 基本体（凸台或切除） | `kind`: `box` \| `cylinder` \| `cone` \| `sphere` \| `prism` \| `tube`；`op`: `boss`(默认) \| `cut`；支撑 `plane` / `faceTopoId` / `offset` / `center`；尺寸 `width`/`height`/`depth`/`radius`/`diameter`/`radius1`/`radius2`/`outerRadius`/`innerRadius`/`wall`/`sides`/`inscribed`/`midplane`/`reverse`/`merge`/`name` |
-| `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `extrude` \| `revolve` \| `sweep` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles`(放样)、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`；细节特征 `radius`/`distance`/`thickness`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
+| `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `extrude` \| `revolve` \| `sweep` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles`(放样)、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`；细节特征 `radius`/`distance`/`thickness`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
 | `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops`: `[{type: "primitive"\|"feature"\|"ref_geom"\|"manage_feature"\|"sketch"\|"configure", params: {...}}]`；可选 `newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
 | `manage_feature` | 编辑、查询、删除或回退特征历史 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `rename` \| `set_visible`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
 | `ref_geom` | 创建或删除参考基准面与参考轴 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
 | `sketch` | 显式 2D 参数化草图与约束编辑（仅在需要时使用） | `action`: `begin` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities` \| `add_relation` \| `add_dimension` \| `update_dimension` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` |
-| `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `step-exact` \| `iges` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `svg` \| `dxf`；`path`；导出草图 DXF 时可选 `sketchId` |
+| `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `flat-dxf` \| `step-exact` \| `iges` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `svg` \| `dxf`；`path`；导出草图 DXF 时可选 `sketchId` |
 | `assembly` | 3D 装配体创建、配合、阵列、爆炸、干涉与质量评估 | `action`: `create_from_parts` \| `insert` \| `set_configuration` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `interference` \| `mass` \| `inspect` |
 | `drawing` | 2D 工程图创建、图纸/视图管理、BOM、序号与标注 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view` \| `move_view` \| `delete_view` \| `add_dimension` \| `reattach_dimension` \| `delete_dimension` \| `add_note` \| `add_bom` \| `auto_balloon` \| `auto_centermarks` \| `inspect` |
+
+#### 钣金折弯、圆孔与展开
+
+以下 `build_part` 参数建立带两个孔的 U 形支架。直接调用 `create_feature` 时传入内层 `params` 的内容。钣金必须是第一个特征。
+
+```json
+{
+  "newPart": true,
+  "ops": [{"type":"feature","params":{"kind":"sheet","sheet":{
+    "width":45,"thickness":2,"insideRadius":3,"kFactor":0.4,
+    "lengths":[30,20,40],"angles":[90,90],
+    "holes":[{"segment":1,"offset":10,"across":9,"diameter":6},
+             {"segment":3,"offset":16,"across":22.5,"diameter":8}]
+  }}}]
+}
+```
+
+- 单位为 mm 和度。直段 `lengths` 按切点计算，折弯 `angles` 个数比直段数少 1，绝对值至少 0.001° 且小于 180°。正角上折、负角下折。K 因子在 0 到 1 之间。孔的 `segment` 从 1 计，`offset` 沿该段从起点量，`across` 从板宽的 Z = 0 边量。仅支持直段内部互不相交的圆孔。
+- `manage_feature` 的 `update` 可用 `params.sheet` 局部修改字段，数组整组替换。配置可用 `$last.width`、`$last.thickness`、`$last.insideRadius`、`$last.kFactor`、`$last.length1`、`$last.bend1`、`$last.hole1Diameter`、`$last.hole1Offset`、`$last.hole1Across` 等参数。
+- `inspect` 的 `what:"flat"` 返回展开长宽、板厚、折弯与孔总数、折弯中心及余量、孔中心及直径，数组受 `limit` 限制，可检查 `truncated`。示例应得 101.938052 × 45 mm。用 `export` 的 `format:"flat-dxf"` 导出毫米展开图，用 `step-exact` 导出折叠实体。展开要求历史位于末尾，所有后续特征已压缩。
 
 #### 装配实例的配置与明细表
 
@@ -267,7 +287,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
   - 文档处于未保存脏状态且存在活跃 SSE 流时发送 `SIGTERM`，应用干净退出（退出码 `0`，约 `1.08s`）并立即释放 `1206` 端口。
 - **无草图端到端建模验证**：通过 HTTP MCP 对 `127.0.0.1:1206` 零草图构建机械法兰盘（底板 `box` + 圆柱凸台 `cylinder` + 贴面 `through` 通孔切除 + 4× ISO 沉头孔 `hole` + 顶边倒角 `chamfer`），几何检查 `watertight: true`、`openEdges: 0`、`volume: 118341.05 mm³`、包围盒 `[-50,-40,0]..[50,40,36]`；同步验证了 `build_part` 原子回滚（含 `newPart: true` 失败不残留空标签）、撤销/重做、`.osd`/STEP/STL 导出、装配体与工程图 SVG 导出。
 - **Token 效率实测（零原始网格泄漏）**：
-  - `tools/list`（全部 11 个工具）：`9963 bytes`（约 `2490 tokens`，HTTP 响应体 `9997 bytes`）
+  - `tools/list`（全部 11 个工具）在钣金回归中为 `10061 bytes`，上限为 10240 字节。
   - `create_primitive` 响应：`216 bytes`（约 `54 tokens`）
   - `inspect(check)` 响应：`256 bytes`（约 `64 tokens`）
   - `inspect(mass)` 响应：`322 bytes`（约 `80 tokens`）

@@ -35,7 +35,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 		Name:    "openSolid",
 		Version: mcpServerVersion,
 	})
-	srv.SetInstructions("openSolid parametric 3D CAD MCP server (mm default). Plane 2D (u,v)->world: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X. Primitive box: width=u, height=v, depth=extrude along normal; cylinder/cone/prism/tube accept depth or height as extrude length. Prefer build_part/create_primitive/create_feature over manual sketching; inspect faces/edges (supports featureId filter) and verify with inspect(what=check).")
+	srv.SetInstructions("openSolid parametric 3D CAD MCP server (mm default). Plane 2D (u,v)->world: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X. Primitive box: width=u, height=v, depth=extrude along normal; cylinder/cone/prism/tube accept depth or height as extrude length. Prefer build_part/create_primitive/create_feature over manual sketching; inspect faces/edges (supports featureId filter) and verify with inspect(what=check). First feature kind=sheet takes sheet:{width,thickness,insideRadius,kFactor,lengths,angles} in mm and signed degrees. One fewer bend than straight lengths. Optional sheet.holes:[{segment (1-based),offset,across,diameter}] on straight runs. Inspect what=flat and export flat-dxf.")
 
 	a := &mcpAdapter{svc: svc, srv: srv}
 	a.registerTools()
@@ -126,7 +126,7 @@ func (a *mcpAdapter) registerTools() {
 			"properties": map[string]any{
 				"id":         strT,
 				"sketchId":   strT,
-				"what":       map[string]any{"type": "string", "enum": []string{"summary", "runtime", "dependencies", "design", "exact", "profile", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
+				"what":       map[string]any{"type": "string", "enum": []string{"summary", "runtime", "dependencies", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
 				"bodyIndex":  intT,
 				"planarOnly": boolT,
 				"normal":     vecT,
@@ -181,13 +181,14 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
-				"kind":          map[string]any{"type": "string", "enum": []string{"extrude", "revolve", "sweep", "loft", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "mirror", "scale", "combine"}},
+				"kind":          map[string]any{"type": "string", "enum": []string{"extrude", "revolve", "sweep", "loft", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "mirror", "scale", "combine", "sheet"}},
 				"op":            map[string]any{"type": "string", "enum": []string{"boss", "cut"}},
 				"sketchId":      strT,
 				"plane":         strT,
 				"faceTopoId":    strT,
 				"offset":        numT,
 				"profile":       objT,
+				"sheet":         objT,
 				"holes":         objArr,
 				"profiles":      objArr,
 				"pathPlane":     strT,
@@ -331,7 +332,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"format", "path"},
 			"properties": map[string]any{
-				"format":   map[string]any{"type": "string", "enum": []string{"design-csv", "step-exact", "iges", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
+				"format":   map[string]any{"type": "string", "enum": []string{"design-csv", "flat-dxf", "step-exact", "iges", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
 				"path":     strT,
 				"sketchId": strT,
 			},

@@ -135,6 +135,12 @@ export interface BOMTable {
   rows: BOMRow[];
 }
 
+export interface BendLine {
+  center: number;
+  angle: number;
+  allowance: number;
+}
+
 /** BodyView is one solid, tessellated with logical face/edge groups for the viewport. */
 export interface BodyView {
   id: string;
@@ -687,6 +693,7 @@ export interface FaceRef {
 
 /** Feature is one entry of the part's ordered history. */
 export interface Feature {
+  sheet?: SheetSpec;
   id: string;
   name: string;
   kind: FeatureKind;
@@ -757,6 +764,7 @@ export interface FeatureDetail {
 
 /** FeatureInput describes a feature to add, edit, or preview. */
 export interface FeatureInput {
+  sheet?: SheetSpec;
   editId?: string;
   kind: string;
   sketchId: string;
@@ -815,10 +823,11 @@ export interface FeatureInput {
 }
 
 /** FeatureKind names a history entry. */
-export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "draft" | "combine";
+export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "sheet" | "draft" | "combine";
 
 /** FeaturePreview is the non-mutating live preview mesh for PropertyManager. */
 export interface FeaturePreview {
+  flat?: FlatPattern;
   bodies: BodyView[];
   op: string;
   error?: string;
@@ -839,6 +848,21 @@ export interface FeatureSummary {
   volume: number;
   parents?: string[];
   children?: string[];
+}
+
+export interface FlatHole {
+  segment: number;
+  x: number;
+  y: number;
+  diameter: number;
+}
+
+export interface FlatPattern {
+  holes?: FlatHole[];
+  length: number;
+  width: number;
+  thickness: number;
+  bends: BendLine[];
 }
 
 export interface HistoryChange {
@@ -1333,6 +1357,32 @@ export interface SectionViewResult {
   capPositions: number[];
   capNormal: Vec3;
   sectionArea: number;
+}
+
+/**
+ * SheetHole belongs to a straight panel. Segment is one-based. Offset is
+ * measured along its tangent from the first tangent point, Across from z=0.
+ */
+export interface SheetHole {
+  segment: number;
+  offset: number;
+  across: number;
+  diameter: number;
+}
+
+/**
+ * SheetSpec describes a constant-thickness bent sheet with parallel bend axes.
+ * Lengths are straight tangent-to-tangent lengths in mm; Angles are signed bend
+ * turn angles in degrees (0 < |angle| < 180), with len(Angles) == len(Lengths)-1.
+ */
+export interface SheetSpec {
+  holes?: SheetHole[];
+  width: number;
+  thickness: number;
+  insideRadius: number;
+  kFactor: number;
+  lengths: number[];
+  angles: number[];
 }
 
 /**
@@ -1856,6 +1906,11 @@ export const Solid = {
   setUnits: bind<[string], Snapshot>("Solid.SetUnits", (unit: string) => [unit]),
   /** SetVisible toggles visibility for a plane, sketch, feature, body, or assembly component. */
   setVisible: bind<[string, string, boolean], Snapshot>("Solid.SetVisible", (kind: string, id: string, visible: boolean) => [kind, id, visible]),
+  /**
+   * SheetPattern returns the validated blank including the panel holes of the committed part.
+   * The viewport and DXF writer share the same bend allowance calculation.
+   */
+  sheetPattern: bind<[], FlatPattern | null>("Solid.SheetPattern", () => []),
   /** SketchChamfer adds a chamfer line between two intersecting lines. */
   sketchChamfer: bind<[string, string, number, number], Snapshot>("Solid.SketchChamfer", (idA: string, idB: string, d1: number, d2: number) => [idA, idB, d1, d2]),
   /** SketchFillet adds a tangent corner arc between two intersecting lines. */

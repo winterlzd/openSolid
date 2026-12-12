@@ -87,6 +87,7 @@ import {
   type DrawingToolPMOptions,
   type ModelViewDraft,
 } from "./ui_drawing";
+import { refreshSheetPreview, showFlatDialog } from "./ui_sheet";
 import {
   defaultDraft,
   escapeHTML,
@@ -1317,8 +1318,8 @@ async function boot() {
   const recovery = await Solid.listRecovery().catch(() => []);
   if (recovery.some((entry) => !entry.backup)) {
     showToast("发现自动恢复副本，可在「文件 → 恢复文档」中打开");
-  } else if (snap.docType === "part" && snap.sketches.length === 0) {
-    toast($("#toast"), "选择基准面并新建草图，然后拉伸生成实体", false);
+  } else if (snap.docType === "part" && snap.sketches.length === 0 && snap.features.length === 0 && snap.bodies.length === 0) {
+    toast($("#toast"), "选择基准面绘制草图，或从「钣金」创建折弯件", false);
   }
 }
 
@@ -2540,7 +2541,8 @@ function renderProps() {
         draft = { ...draft!, ...patch };
         syncSelectionFilterToDraft(draft);
         schedulePreview();
-        renderProps();
+        // A preview toggle must not rebuild the form while a field is midway through an edit.
+        if (patch.sheetInvalid === undefined && !(draft.kind === "sheet" && patch.previewVisible !== undefined)) renderProps();
       },
       ok() {
         void commitFeature();
@@ -2890,6 +2892,7 @@ function syncSelectionFilterToDraft(d: FeatureDraft | null) {
 
 function draftToFeatureInput(d: FeatureDraft): FeatureInput {
   return {
+    sheet: d.sheet,
     editId: editFeatureId || d.editId || d.editingFeatureId || undefined,
     kind: d.kind,
     sketchId: d.sketchId,
@@ -2976,7 +2979,13 @@ function buildHandleForDraft(d: FeatureDraft) {
 }
 
 function schedulePreview() {
-  if (!draft || draft.previewVisible === false) {
+  if (draft?.kind === "sheet" && !draft.sheetInvalid && draft.previewVisible === false) {
+    const summary = document.querySelector<HTMLElement>("#sheet-flat-summary");
+    if (summary) summary.textContent = "实时预览已关闭";
+  }
+  if (!draft || draft.sheetInvalid || draft.previewVisible === false) {
+    ++previewReqSeq;
+    if (previewTimer !== null) clearTimeout(previewTimer);
     vp.clearGhostPreview();
     return;
   }
@@ -2988,12 +2997,13 @@ function schedulePreview() {
 }
 
 async function runLivePreview() {
-  if (!draft || draft.previewVisible === false) return;
+  if (!draft || draft.sheetInvalid || draft.previewVisible === false) return;
   const current = draft;
   const seq = ++previewReqSeq;
   try {
     const prev = await Solid.previewFeature(draftToFeatureInput(current));
-    if (seq !== previewReqSeq || !draft) return;
+    if (seq !== previewReqSeq || current !== draft) return;
+    if (current.kind === "sheet") refreshSheetPreview(prev.flat, currentUnits());
     if (prev.bodies.length === 0 && prev.error) {
       vp.clearGhostPreview();
     } else {
@@ -3007,7 +3017,8 @@ async function runLivePreview() {
     const pmHost = document.querySelector<HTMLElement>("#panel-props");
     if (pmHost) showError(pmHost, prev.error ?? "");
   } catch (err) {
-    if (seq !== previewReqSeq) return;
+    if (seq !== previewReqSeq || current !== draft) return;
+    if (current.kind === "sheet") refreshSheetPreview(undefined, currentUnits());
     vp.clearGhostPreview();
     const pmHost = document.querySelector<HTMLElement>("#panel-props");
     if (pmHost) showError(pmHost, err instanceof Error ? err.message : String(err));
@@ -3065,7 +3076,7 @@ function cancelFeaturePM() {
 }
 
 async function commitFeature() {
-  if (!draft) return;
+  if (!draft || draft.sheetInvalid) return;
   const input = draftToFeatureInput(draft);
   try {
     const next = editFeatureId
@@ -3083,6 +3094,7 @@ async function commitFeature() {
     vp.setSelection([]);
     managerTab = "tree";
     apply(next);
+    if (input.kind === "sheet" && !input.editId) vp.fit();
     if (next.features.some((f) => f.error)) {
       showToast("特征重建失败，详见特征树", true);
     }
@@ -3622,6 +3634,43 @@ async function runCommand(id: string) {
         break;
       }
 
+      case "feature:sheet": {
+        if (!snap || snap.docType !== "part" || snap.sketch || snap.features.length || snap.bodies.length) {
+          throw new Error("钣金基体需要没有实体特征的零件，请先退出草图");
+        }
+        editFeatureId = "";
+        evalPanel = null;
+        draft = defaultDraft("sheet", null, snap);
+        selectedTreeKeys = [];
+        selectedTreePrimary = "";
+        vpSelection = [];
+        managerTab = "props";
+        syncSelectionFilterToDraft(draft);
+        render();
+        schedulePreview();
+        break;
+      }
+      case "sheet:edit": {
+        if (!snap || snap.features[0]?.kind !== "sheet" || snap.sketch) throw new Error("请先退出草图并建立钣金基体");
+        await openEditFeature(snap.features[0].id);
+        break;
+      }
+      case "sheet:flat":
+      case "export:flat-dxf": {
+        if (draft) throw new Error("请先确认或取消当前特征");
+        const docId = snap?.docId, revision = snap?.revision;
+        const save = async () => {
+          if (snap?.docId !== docId || snap?.revision !== revision) throw new Error("模型已更改，请重新生成展开图");
+          const path = await Solid.exportFile("flat-dxf");
+          if (path) showToast("已导出 " + path);
+        };
+        if (id === "sheet:flat") {
+          const flat = await Solid.sheetPattern();
+          if (!flat) throw new Error("没有可用的钣金展开图");
+          showFlatDialog(flat, currentUnits(), save);
+        } else await save();
+        break;
+      }
       case "feature:mirror":
       case "feature:shell":
       case "feature:scale":

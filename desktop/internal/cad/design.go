@@ -334,6 +334,13 @@ func (d *Document) applyDesignRow(row *DesignRow) (*BuildResult, error) {
 	}
 	for _, f := range d.Features {
 		f.Suppressed = row.Suppressed[f.ID]
+		// Suppressed entries are skipped by Rebuild. Validate the persisted
+		// profile as well so it remains readable and can be unsuppressed.
+		if f.Kind == FeatSheet && f.Suppressed {
+			if _, err := f.Sheet.Profile(f.ID, PlaneXY()); err != nil {
+				return nil, err
+			}
+		}
 		if f.Kind == FeatRevolve && f.Both && f.Angle+f.Angle2 > 360+1e-8 {
 			return nil, fmt.Errorf("%s 双向旋转总角度超过 360°", f.Name)
 		}

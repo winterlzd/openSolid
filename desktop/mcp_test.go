@@ -1377,3 +1377,46 @@ func TestMCPComponentConfigurationsAndBOM(t *testing.T) {
 		t.Fatal("wrong drawing bill", drw)
 	}
 }
+
+func TestMCPSheetMetalBatchAndFlatExport(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	sheet := map[string]any{"kind": "sheet", "sheet": drilledSheetInput().Sheet}
+	ops := []any{map[string]any{"type": "feature", "params": sheet}, map[string]any{"type": "configure", "params": map[string]any{"action": "create", "name": "加宽", "parameters": map[string]string{"$last.width": "50"}}}}
+	c.mustTool("build_part", map[string]any{"ops": ops})
+	got := c.mustTool("inspect", map[string]any{"what": "flat", "limit": 1})
+	if num(got, "width") != 50 || num(got, "holeCount") != 4 || num(got, "bendCount") != 2 || len(got["holes"].([]any)) != 1 || got["truncated"] != true {
+		t.Fatal(got)
+	}
+	path := filepath.Join(t.TempDir(), "展开.dxf")
+	c.mustTool("export", map[string]any{"format": "flat-dxf", "path": path})
+	if raw, err := os.ReadFile(path); err != nil || bytes.Count(raw, []byte("CIRCLE\n8\nHOLES")) != 4 {
+		t.Fatal("flat DXF", err)
+	}
+	if len(s.Undo().Features) != 0 {
+		t.Fatal("batch undo")
+	}
+	if _, bad, _ := c.callTool("inspect", map[string]any{"what": "flat"}); !bad {
+		t.Fatal("non-sheet blank")
+	}
+	snap := c.mustTool("create_feature", sheet)
+	id := str(snap, "createdId")
+	update := func(p map[string]any) map[string]any {
+		return map[string]any{"action": "update", "featureId": id, "params": map[string]any{"sheet": p}}
+	}
+	c.mustTool("manage_feature", update(map[string]any{"angles": []float64{60, -45}}))
+	flat := c.mustTool("inspect", map[string]any{"what": "flat"})
+	if num(flat, "width") != 45 || len(flat["holes"].([]any)) != 4 || math.Abs(num(flat, "length")-(90+3.8*105*math.Pi/180)) > 0.0001 {
+		t.Fatal("missing patch fields", flat)
+	}
+	rev := s.State().Revision
+	if _, bad, _ := c.callTool("manage_feature", update(map[string]any{"width": 5})); !bad || rev != s.State().Revision {
+		t.Fatal("touching edge accepted")
+	}
+	if _, bad, _ := c.callTool("build_part", map[string]any{"ops": []any{map[string]any{"type": "manage_feature", "params": update(map[string]any{"width": 60})}, ops[0]}}); !bad || rev != s.State().Revision {
+		t.Fatal("second base in batch")
+	}
+	if got := c.mustTool("inspect", map[string]any{"what": "flat"}); num(got, "width") != 45 {
+		t.Fatal("partial update")
+	}
+}

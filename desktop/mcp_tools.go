@@ -245,6 +245,13 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			"activeId": state.ActiveID, "configurations": state.Configurations, "parameters": state.Parameters[:min(limit, len(state.Parameters))], "variables": state.Variables[:min(limit, len(state.Variables))],
 			"truncated": len(state.Parameters) > limit || len(state.Variables) > limit,
 		}), nil
+	case "flat":
+		flat, err := a.svc.SheetPattern()
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		n := len(flat.Bends)
+		return mcp.JSONResult(map[string]any{"width": flat.Width, "length": flat.Length, "thickness": flat.Thickness, "bendCount": n, "bends": flat.Bends[:min(n, limit)], "holeCount": len(flat.Holes), "holes": flat.Holes[:min(len(flat.Holes), limit)], "truncated": n > limit || len(flat.Holes) > limit}), nil
 	case "profile":
 		return a.inspectSketchProfile(args.SketchID, limit)
 	case "exact":

@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 6
+const DocumentVersion = 7
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -29,6 +29,7 @@ const (
 	FeatScale    FeatureKind = "scale"
 	FeatShell    FeatureKind = "shell"
 	FeatRib      FeatureKind = "rib"
+	FeatSheet    FeatureKind = "sheet"
 	FeatDraft    FeatureKind = "draft"
 	FeatCombine  FeatureKind = "combine"
 )
@@ -74,6 +75,7 @@ type RefPoint struct {
 
 // Feature is one entry of the part's ordered history.
 type Feature struct {
+	Sheet            *SheetSpec  `json:"sheet,omitempty"`
 	ID               string      `json:"id"`
 	Name             string      `json:"name"`
 	Kind             FeatureKind `json:"kind"`
@@ -528,6 +530,15 @@ func projectSketchPlaneOnto(cur Plane, targetOrigin, targetNormal Vec3) Plane {
 
 func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 	switch f.Kind {
+	case FeatSheet:
+		if f.Sheet == nil || d.Imported != nil || d.Features[0].ID != f.ID {
+			return nil, fmt.Errorf("缺少独立钣金基体")
+		}
+		profile, err := f.Sheet.Profile(f.ID, PlaneXY())
+		if err != nil {
+			return nil, err
+		}
+		return f.Sheet.foldedMesh(f.ID, profile)
 	case FeatExtrude, FeatRevolve:
 		s := d.Sketch(f.SketchID)
 		if s == nil {
@@ -725,6 +736,12 @@ func (d *Document) Marshal() ([]byte, error) {
 	}
 	for _, s := range d.Sketches {
 		if s.HasProjection() {
+			cp.Version = 6
+			break
+		}
+	}
+	for _, f := range d.Features {
+		if f.Kind == FeatSheet {
 			cp.Version = DocumentVersion
 			break
 		}
@@ -732,7 +749,7 @@ func (d *Document) Marshal() ([]byte, error) {
 	return json.MarshalIndent(&cp, "", "  ")
 }
 
-// UnmarshalDocument reads v1–v6 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v7 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -759,9 +776,12 @@ func (d *Document) validateLoaded() error {
 			return err
 		}
 	}
-	for _, f := range d.Features {
+	for i, f := range d.Features {
 		if f == nil {
 			return fmt.Errorf("零件包含空特征")
+		}
+		if err := d.checkSheetFeature(i, f); err != nil {
+			return err
 		}
 	}
 	for _, p := range d.RefPlanes {

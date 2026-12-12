@@ -35,6 +35,18 @@ func (p parameterBinding) validate(v float64) error {
 	if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > 1e9 {
 		return fmt.Errorf("%s 超出范围", p.Label)
 	}
+	if strings.HasSuffix(p.Key, ".kFactor") {
+		if v < 0 || v > 1 {
+			return fmt.Errorf("%s 必须在 0 和 1 之间", p.Label)
+		}
+		return nil
+	}
+	if _, suffix, ok := strings.Cut(p.Key, "."); ok && strings.HasPrefix(suffix, "bend") {
+		if math.Abs(v) < sheetMinAngleDeg || math.Abs(v) >= sheetMaxAngleDeg {
+			return fmt.Errorf("%s 绝对值应大于等于 0.001° 且小于 180°", p.Label)
+		}
+		return nil
+	}
 	switch p.Unit {
 	case "个":
 		if math.Trunc(v) != v || v < 2 || v > 10000 {
@@ -82,6 +94,28 @@ func (d *Document) designBindings() []parameterBinding {
 			}
 		}
 		switch f.Kind {
+		case FeatSheet:
+			if sheet := f.Sheet; sheet != nil {
+				length("width", "板宽", &sheet.Width)
+				length("thickness", "板厚", &sheet.Thickness)
+				length("insideRadius", "折弯内半径", &sheet.InsideRadius)
+				add(f.ID+".kFactor", prefix+" · K 因子", "", sheet.KFactor, func(v float64) { sheet.KFactor = v }, nil)
+				for i := range sheet.Lengths {
+					num := strconv.Itoa(i + 1)
+					length("length"+num, "直段 "+num, &sheet.Lengths[i])
+				}
+				for i := range sheet.Holes {
+					num := strconv.Itoa(i + 1)
+					h := &sheet.Holes[i]
+					length("hole"+num+"Diameter", "安装孔 "+num+" 直径", &h.Diameter)
+					length("hole"+num+"Offset", "安装孔 "+num+" 段内距离", &h.Offset)
+					length("hole"+num+"Across", "安装孔 "+num+" 宽向距离", &h.Across)
+				}
+				for i, angle := range sheet.Angles {
+					num := strconv.Itoa(i + 1)
+					add(f.ID+".bend"+num, prefix+" · 折弯 "+num, "°", angle, func(v float64) { sheet.Angles[i] = v }, nil)
+				}
+			}
 		case FeatExtrude:
 			switch f.EndCondition {
 			case "through", "upToNext", "upToSurface", "upToVertex", "offsetFromSurface":

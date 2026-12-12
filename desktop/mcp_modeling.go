@@ -96,6 +96,7 @@ type mcpPrimitiveArgs struct {
 }
 
 type mcpFeatureArgs struct {
+	Sheet            *cad.SheetSpec       `json:"sheet,omitempty"`
 	Kind             string               `json:"kind"`
 	Op               string               `json:"op,omitempty"`
 	SketchID         string               `json:"sketchId,omitempty"`
@@ -1273,6 +1274,11 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 	}
 
 	switch kind {
+	case cad.FeatSheet:
+		if args.Profile != nil || args.SketchID != "" || args.FaceTopoID != "" || args.Plane != "" && normalizePlaneArg(args.Plane) != "Front" || len(args.Origin) > 0 || len(args.Normal) > 0 || args.Offset != 0 || len(args.Holes) > 0 {
+			return "", fmt.Errorf("钣金基体直接使用前视面，不需要草图、偏移或额外轮廓")
+		}
+		in.Sheet = args.Sheet
 	case cad.FeatExtrude:
 		if in.EndCondition == "" {
 			if in.Through {

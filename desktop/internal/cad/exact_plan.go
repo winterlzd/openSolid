@@ -42,8 +42,21 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 			continue
 		}
 		var step ExactStep
+		var cuts []ExactStep
 		var err error
 		switch f.Kind {
+		case FeatSheet:
+			if f.Sheet == nil || len(plan.BRep)+len(plan.Steps) > 0 {
+				return nil, fmt.Errorf("钣金基体必须位于特征树首位")
+			}
+			var profile *Sketch
+			profile, err = f.Sheet.Profile(f.ID, PlaneXY())
+			if err == nil {
+				step, err = exactSweep(&Feature{Kind: FeatExtrude, Depth: f.Sheet.Width, Op: "boss"}, profile)
+				if err == nil {
+					cuts, err = f.Sheet.exactPanelHoles(f.ID, profile)
+				}
+			}
 		case FeatExtrude, FeatRevolve:
 			if f.Op != "cut" && !f.Merge && len(plan.BRep)+len(plan.Steps) > 0 {
 				return nil, fmt.Errorf("%s：精确交换暂不支持独立追加实体，请使用合并结果或网格导出", f.Name)
@@ -73,6 +86,7 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 		step.ID = stepID(f.ID)
 		sources[f.ID] = step
 		plan.Steps = append(plan.Steps, step)
+		plan.Steps = append(plan.Steps, cuts...)
 	}
 	return plan, nil
 }

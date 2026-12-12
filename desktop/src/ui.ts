@@ -1,5 +1,6 @@
+import { renderSheetFields } from "./ui_sheet";
 import type {
-  Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
+  SheetSpec, Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
   RefPlaneView, RefAxisView, FeatureDetail, HoleStandardSpec, ProfileReport, ProfileIssue,
 } from "./mygo";
 import { entitiesOf, constraintsOf } from "./doc";
@@ -11,6 +12,7 @@ export type Tab =
   | "sketch"
   | "evaluate"
   | "dimxpert"
+  | "sheetMetal"
   | "surfaces"
   | "view"
   | "assembly"
@@ -171,6 +173,8 @@ const ICON_SVG: Record<string, string> = {
   chamfer: `<polygon points="5,20 5,11 11,5 20,5 20,20" fill="#c7d4e2" stroke="#4f6174" stroke-width="1.3"/><line x1="5" y1="11" x2="11" y2="5" stroke="#f0a830" stroke-width="2.5" stroke-linecap="round"/>`,
   shell: `<polygon points="4,6 16,6 20,10 20,20 8,20 4,16" fill="#c5d3e0" stroke="#4f6174" stroke-width="1.2"/><polygon points="7,9 15,9 17,11 17,17 9,17 7,15" fill="#eb7360" stroke="#962e20" stroke-width="1.1"/>`,
   draft: `<polygon points="6,19 8,5 16,5 18,19" fill="#c5d3e0" stroke="#4f6174" stroke-width="1.3"/><path d="M16 5l3 14" stroke="#f0a830" stroke-width="2"/>`,
+  sheetBase: `<path d="M2 7l7-4 6 3-7 4zM8 10l7-4v7l-7 4zM8 17l7-4 7 3-7 4z" fill="#c0d4e7" stroke="#425c75" stroke-linejoin="round"/><path d="M2 7l6 3v7l7 3" fill="none" stroke="#b06518" stroke-width="2.1" stroke-linejoin="round"/>`,
+  flat: `<path d="M2 6h20v12H2z" stroke="#405970" stroke-width="1.2" fill="#d3dfe9"/><path d="M8 4v16" stroke="#1b6eb2" stroke-width="1.7" stroke-dasharray="3 1.5"/><path d="M16 4v16" stroke="#bf6730" stroke-width="1.7" stroke-dasharray="3 1.5"/>`,
   rib: `<path d="M5 19V5h4v10h10v4Z" fill="#b7c6d6" stroke="#4f6174" stroke-width="1.2"/><polygon points="9,7 17,15 9,15" fill="#f2c64d" stroke="#8c6210" stroke-width="1.2"/>`,
   scale: `<rect x="4" y="10" width="8" height="8" fill="#9fb2c7" stroke="#4b5c6e" stroke-width="1.2"/><rect x="9" y="5" width="11" height="11" fill="none" stroke="#4ea8f5" stroke-width="1.5" stroke-dasharray="2 1.5"/><path d="M10 12l7-5" stroke="#f0bf42" stroke-width="1.6"/>`,
 
@@ -278,6 +282,7 @@ export const TAB_LABELS: Record<Tab, string> = {
   sketch: "草图",
   evaluate: "评估",
   dimxpert: "MBD 尺寸",
+  sheetMetal: "钣金",
   surfaces: "曲面",
   view: "视图",
   assembly: "装配体",
@@ -540,6 +545,17 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       ],
     },
   ],
+  sheetMetal: [
+    { id: "sheet-base", label: "钣金", items: [
+      { id: "feature:sheet", label: "钣金基体", icon: "sheetBase", keywords: "sheet metal base flange 折弯 边线法兰" },
+      { id: "sheet:edit", label: "编辑折弯", icon: "properties", keywords: "bend k factor" },
+    ] },
+    { id: "sheet-output", label: "展开与交付", items: [
+      { id: "sheet:flat", label: "展开图", icon: "flat", keywords: "flat pattern 折弯余量" },
+      { id: "export:flat-dxf", label: "导出展开 DXF", icon: "save", keywords: "dxf blank 展开轮廓" },
+      { id: "evaluate:exact", label: "精确几何", icon: "measure", keywords: "occt" },
+    ] },
+  ],
   surfaces: [
     {
       id: "sfg-surf",
@@ -734,6 +750,7 @@ export const COMMANDS: Record<Tab, CommandSpec[]> = {
   sketch: flattenTab("sketch"),
   evaluate: flattenTab("evaluate"),
   dimxpert: flattenTab("dimxpert"),
+  sheetMetal: flattenTab("sheetMetal"),
   surfaces: flattenTab("surfaces"),
   view: flattenTab("view"),
   assembly: flattenTab("assembly"),
@@ -1197,7 +1214,7 @@ export function renderCommandBar(
       ? ["assembly", "evaluate", "view"]
       : docType === "drawing"
         ? ["drawingLayout", "annotation", "sheetFormat"]
-        : ["features", "sketch", "evaluate", "dimxpert", "surfaces", "view"];
+        : ["features", "sketch", "sheetMetal", "evaluate", "dimxpert", "surfaces", "view"];
 
   const preferredTab: Tab = opts.allowTabSwitchInSketch ? opts.tab : sketchOpen ? "sketch" : opts.tab;
   const activeTab: Tab = visibleTabs.includes(preferredTab) ? preferredTab : visibleTabs[0]!;
@@ -1273,6 +1290,21 @@ export function renderCommandBar(
 }
 
 function resolveCommandDisabled(spec: CommandSpec, opts: UIOptions): { disabled: boolean; reason?: string } {
+  if (["feature:sheet","sheet:edit","sheet:flat","export:flat-dxf"].includes(spec.id)) {
+    const s = opts.snapshot;
+    const first = s.features?.[0];
+    let reason = "";
+    if (s.docType !== "part" || s.sketch) reason = "请切换至零件并退出草图";
+    else if (spec.id === "feature:sheet") {
+      if (first || s.bodies?.length) reason = "钣金基体必须是第一个实体特征";
+    } else if (first?.kind !== "sheet") reason = "请先创建钣金基体";
+    else if (spec.id !== "sheet:edit") {
+      if (first.suppressed || first.error || first.rolledBack) reason = "请先恢复钣金基体";
+      else if (s.features.some(f => f.rolledBack)) reason = "请先将回退栏移到末尾";
+      else if (s.features.slice(1).some(f => !f.suppressed)) reason = "请先压缩钣金基体之后的特征";
+    }
+    return { disabled: !!reason, reason };
+  }
   if (spec.id === "sketch:convert") {
     const reason = !opts.snapshot?.sketch ? "请先编辑草图" : !opts.snapshot.bodies?.length ? "当前没有可转换的实体" : undefined;
     return { disabled: !!reason, reason };
@@ -2024,6 +2056,7 @@ function featureIconName(kind: string, op?: string): string {
   if (kind === "chamfer") return "chamfer";
   if (kind === "shell") return "shell";
   if (kind === "draft") return "draft";
+  if (kind === "sheet") return "sheetBase";
   if (kind === "rib") return "rib";
   if (kind === "scale") return "scale";
   return "body";
@@ -2747,6 +2780,8 @@ function relationChoicesForSelection(
 // ---- Feature PropertyManager ----------------------------------------------
 
 export interface FeatureDraft {
+  sheet?: SheetSpec;
+  sheetInvalid?: boolean;
   kind: string;
   op: "boss" | "cut";
   sketchId: string;
@@ -2868,6 +2903,13 @@ export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snap
     previewVisible: true,
     holeType: "straight",
   };
+  if (normalizedKind === "sheet") {
+    base.sheet = {width: 45, thickness: 2, insideRadius: 3, kFactor: 0.4, lengths: [30,20,40], angles: [90,-90]};
+    base.depth = 0;
+    base.merge = false;
+    base.activeSlot = "";
+    return { ...base, ...them };
+  }
   if (them) return { ...base, ...them };
   const unused = snap.sketches.filter((s) => !snap.features.some((f) => f.sketchId === s.id));
   base.sketchId = unused[0]?.id ?? snap.sketches[0]?.id ?? "";
@@ -2967,6 +3009,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     chamfer: "倒角",
     fillet: "圆角",
     shell: "抽壳",
+    sheet: "钣金基体",
     scale: "缩放",
   } as Record<string, string>)[draft.kind] ?? draft.kind;
 
@@ -2993,8 +3036,9 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
 
   wrap.querySelector("#pm-ok")!.addEventListener("click", () => handlers.ok());
   wrap.querySelector("#pm-cancel")!.addEventListener("click", () => handlers.cancel());
-  wrap.querySelector("#pm-preview")!.addEventListener("click", () => {
-    const next = !previewOn;
+  const previewButton = wrap.querySelector("#pm-preview")!;
+  previewButton.addEventListener("click", () => {
+    const next = previewButton.classList.toggle("on");
     handlers.update({ previewVisible: next });
     handlers.togglePreview?.(next);
   });
@@ -3011,7 +3055,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       ${snap.sketches.map((s) => `<div class="node ${draft.sketchId === s.id ? "selected" : ""}" data-pick-sketch="${s.id}" style="--depth:1"><span class="ico">${icon("sketch")}</span><span class="label">${escapeHTML(s.name)}</span></div>`).join("")}
       ${snap.features.map((f) => `<div class="node ${draft.sourceFeature === f.id ? "selected" : ""}" data-pick-feat="${f.id}" style="--depth:1"><span class="ico">${icon(featureIconName(f.kind, f.op))}</span><span class="label">${escapeHTML(f.name)}</span></div>`).join("")}
     </div>`;
-  body.appendChild(flyout);
+  if (draft.kind !== "sheet") body.appendChild(flyout);
   flyout.querySelector("#pm-fly-hd")!.addEventListener("click", () => {
     if (collapsedGroups.has("pm-flyout")) collapsedGroups.delete("pm-flyout");
     else collapsedGroups.add("pm-flyout");
@@ -3026,6 +3070,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     n.addEventListener("click", () => handlers.update({ sourceFeature: n.dataset.pickFeat! }));
   });
 
+  if (draft.kind === "sheet" && draft.sheet) renderSheetFields(body, draft.sheet, units, handlers);
   if (draft.kind === "extrude" || draft.kind === "revolve") {
     const opSeg = document.createElement("div");
     opSeg.className = "pm-row";

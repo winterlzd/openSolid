@@ -2727,3 +2727,42 @@ dialog.component-config-dialog { width: min(384px, 95vw); }
   flex: 1; min-width: 0; padding: 4px; border: 1px solid var(--panel-line);
   background: var(--paper, white); color: var(--ink); font: inherit;
 }
+
+.sheet-params .pm-row input { min-width: 0; flex: 1; }
+.sheet-params .pm-note { margin: 6px 0 0; line-height: 1.5; }
+.sheet-segments {
+  display: grid; grid-template-columns: 26px 1fr 1fr; gap: 4px;
+  align-items: center; text-align: center; font-size: 11px; color: var(--ink-muted);
+}
+.sheet-segments input { min-width: 0; padding: 3px 4px; text-align: right; border: 1px solid #b6bdc6; font: 12px var(--font); }
+.sheet-segments input:focus { outline: 1px solid var(--accent); }
+.sheet-params input:invalid { border-color: #bc4725; }
+.sheet-steps { display: flex; gap: 4px; margin-top: 6px; }
+.sheet-steps button { flex: 1; min-height: 24px; padding: 2px; font-size: 11px; }
+.sheet-steps button:disabled { opacity: .4; }
+.sheet-flat-svg { display: block; width: 100%; margin: 7px 0; background: white; color: #31455a; }
+.sheet-flat-svg text { text-anchor: middle; font: 12px var(--font); }
+#sheet-flat-summary { text-align: center; font-size: 11px; }
+#sheet-flat-summary text { display: none; }
+.sheet-up { color: #1965a3; }
+.sheet-down { color: #ae4a1a; }
+.flat-dialog table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.flat-dialog th, .flat-dialog td { text-align: center; border: 1px solid var(--panel-line); padding: 5px; }
+.flat-dialog th { background: #e6eaf0; font-weight: 500; }
+.flat-dialog [data-export-flat] { background: #2163a0; color: white; }
+
+.sheet-holes {
+  display: grid; gap: 3px; grid-template-columns: .76fr 1fr 1fr 1fr;
+  text-align: center; font-size: 11px; color: var(--ink-muted);
+}
+.sheet-holes input { min-width: 0; width: 100%; padding: 3px; text-align: right; font: 12px var(--font); border: 1px solid #b6bdc6; }
+.sheet-holes input[type=number]::-webkit-inner-spin-button { appearance: none; }
+.sheet-holes input:focus { outline: 1px solid var(--accent); }
+.flat-dialog .flat-holes { margin-top: 10px; }
+@media (max-height: 800px) {
+  .flat-dialog .sheet-flat-svg { max-height: 23vh; margin: 4px 0; }
+  .flat-dialog section { padding: 8px 12px; }
+  .flat-dialog th, .flat-dialog td { padding: 3px; }
+  .flat-dialog .flat-holes { margin-top: 6px; }
+  .flat-dialog .design-subtitle { margin: 0; }
+}

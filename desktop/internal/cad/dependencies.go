@@ -177,7 +177,10 @@ func (d *Document) Impact(id string, build *BuildResult) (HistoryImpact, error) 
 func (d *Document) validateHistoryOrder() error {
 	g := d.historyGraph(nil)
 	applied := map[string]bool{}
-	for _, f := range d.Features {
+	for i, f := range d.Features {
+		if err := d.checkSheetFeature(i, f); err != nil {
+			return err
+		}
 		n := g.find(f.ID)
 		if n == nil || applied[f.ID] {
 			return fmt.Errorf("特征缺少唯一标识")
