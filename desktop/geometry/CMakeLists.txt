@@ -5,6 +5,7 @@ find_package(OpenCASCADE 7.9.3 EXACT CONFIG REQUIRED)
 set(bridge "${CMAKE_CURRENT_LIST_DIR}/../../Geometry")
 add_executable(opensolid-occt
     worker.cpp
+    assembly.cpp
     operations.cpp
     detail.cpp
     shell.cpp
@@ -15,7 +16,7 @@ add_executable(opensolid-occt
 target_compile_features(opensolid-occt PRIVATE cxx_std_17)
 target_include_directories(opensolid-occt PRIVATE "${bridge}/include")
 target_include_directories(opensolid-occt SYSTEM PRIVATE "${OpenCASCADE_INCLUDE_DIR}")
-target_link_libraries(opensolid-occt PRIVATE TKDESTEP TKDEIGES TKXSBase TKDE TKBool TKBO
+target_link_libraries(opensolid-occt PRIVATE TKDESTEP TKXCAF TKCAF TKLCAF TKCDF TKDEIGES TKXSBase TKDE TKBool TKBO
     TKFillet TKOffset TKPrim TKMesh TKTopAlgo TKGeomAlgo TKShHealing TKBRep TKGeomBase TKG3d TKG2d TKMath TKernel)
 if(MSVC)
     target_compile_options(opensolid-occt PRIVATE /utf-8 /EHsc)

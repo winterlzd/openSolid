@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,70 +67,109 @@ func (target exportTarget) validate(t *docTab) error {
 	return nil
 }
 
-func (s *Solid) exactPlan(target exportTarget) (*docTab, int, *cad.ExactPlan, error) {
+type exactJob struct {
+	tab      *docTab
+	rev      int
+	part     *cad.ExactPlan
+	assembly *cad.ExactAssemblyPlan
+}
+
+func (s *Solid) exactPlan(target exportTarget) (exactJob, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		return nil, 0, nil, err
-	}
-	if t.editID != "" {
-		return nil, 0, nil, fmt.Errorf("请先完成或取消草图编辑")
-	}
-	if t.partBuild == nil {
-		s.rebuildTabLocked(t)
+	t := s.ws.activeTab()
+	if t == nil || t.kind != DocKindPart && t.kind != DocKindAssembly {
+		return exactJob{}, fmt.Errorf("精确几何需要零件或装配体文档")
 	}
 	if err := target.validate(t); err != nil {
-		return nil, 0, nil, err
+		return exactJob{}, err
 	}
-	plan, err := t.partDoc.ExactHistory(t.partBuild)
+	if t.editID != "" || t.asmDrag != nil {
+		return exactJob{}, fmt.Errorf("请先结束草图编辑或零件拖动")
+	}
+	if (t.kind == DocKindPart && t.partBuild == nil) || (t.kind == DocKindAssembly && t.asmBuild == nil) {
+		s.rebuildTabLocked(t)
+	}
+	j := exactJob{tab: t, rev: t.rev}
+	var err error
+	if t.kind == DocKindAssembly {
+		j.assembly, err = t.asmDoc.ExactAssembly(t.asmBuild)
+		return j, err
+	}
+	j.part, err = t.partDoc.ExactHistory(t.partBuild)
 	if err == nil && target.frameID != "" {
 		frame, e := t.partDoc.ResolveFrame(t.partBuild, target.frameID)
 		if e != nil {
-			return nil, 0, nil, e
+			return exactJob{}, e
 		}
-		plan.OutputInFrame(frame)
+		j.part.OutputInFrame(frame)
 	}
-	return t, t.rev, plan, err
+	return j, err
 }
 
-// InspectExact evaluates the active part with the OCCT process, with no change
-// to the mesh renderer, saved file, document revision or undo stack.
+func (j exactJob) evaluate(format string, w io.Writer) (exchange.Report, error) {
+	if j.assembly != nil {
+		return exchange.EvaluateAssembly(j.assembly, format, w)
+	}
+	return exchange.Evaluate(j.part, format, w)
+}
+
+// InspectExact leaves the renderer, revision, saved file and undo stack intact.
 func (s *Solid) InspectExact() (exchange.Report, error) {
-	_, _, plan, err := s.exactPlan(exportTarget{})
+	j, err := s.exactPlan(exportTarget{})
 	if err != nil {
 		return exchange.Report{}, err
 	}
-	return exchange.Evaluate(plan, "", nil)
+	report, err := j.evaluate("", nil)
+	if err != nil {
+		return exchange.Report{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ws.activeTab() != j.tab || j.tab.rev != j.rev {
+		return exchange.Report{}, fmt.Errorf("文档已更改，请重新检查精确几何")
+	}
+	return report, nil
 }
 
 func (s *Solid) exportExact(format, path string) (exchange.Report, error) {
 	return s.exportExactTo(format, path, exportTarget{})
 }
+
 func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchange.Report, error) {
 	var report exchange.Report
-	t, rev, plan, err := s.exactPlan(target)
+	j, err := s.exactPlan(target)
 	if err != nil {
 		return report, err
 	}
 	if format == "step-exact" {
 		format = "step"
 	}
-	err = replaceFile(path, func(out *os.File) error {
+	err = stageFile(path, func(out *os.File) error {
 		var e error
-		report, e = exchange.Evaluate(plan, format, out)
+		report, e = j.evaluate(format, out)
 		return e
+	}, func(tmp, dst string) error {
+		return s.publishExact(j, tmp, dst, report)
 	})
-	if err != nil {
-		return report, err
-	}
+	return report, err
+}
+
+func (s *Solid) publishExact(j exactJob, tmp, dst string, report exchange.Report) error {
 	s.mu.Lock()
-	if s.ws.findTab(t.id) != t || t.rev != rev {
+	if s.ws.activeTab() != j.tab || j.tab.rev != j.rev || j.tab.asmDrag != nil {
 		s.mu.Unlock()
-		return report, nil
+		return fmt.Errorf("文档已更改，已保留原文件。请重新导出")
 	}
-	t.last = fmt.Sprintf("已导出并回读 %s · %s", filepath.Base(path), exchangeSummary(report.Model))
-	t.rev++
+	if err := os.Rename(tmp, dst); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	summary := exchangeSummary(report.Model)
+	if report.Instances > 0 {
+		summary = fmt.Sprintf("%d 个零件实例 · %s", report.Instances, summary)
+	}
+	j.tab.last = fmt.Sprintf("已导出并回读 %s · %s", filepath.Base(dst), summary)
 	s.unlockAndNotify(true)
-	return report, nil
+	return nil
 }

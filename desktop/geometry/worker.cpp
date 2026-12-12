@@ -3,6 +3,7 @@
 // stream. No OS handles, pointers or executable instructions cross this boundary.
 #include "opensolid_geometry.h"
 #include "operations.hpp"
+#include "assembly.hpp"
 
 #include <BRepTools.hxx>
 
@@ -69,9 +70,7 @@ struct History {
     size_t size = 0;
     uint8_t baseID[16] = {1};
 
-    void load() {
-        std::ifstream in("request.bin", std::ios::binary);
-        in.exceptions(std::ios::badbit | std::ios::failbit);
+    void load(std::istream &in) {
         require(read<uint32_t>(in) == 0x3147534f, "Invalid OSG1 request");
         const auto count = read<uint32_t>(in);
         size = read<uint32_t>(in);
@@ -112,7 +111,6 @@ struct History {
                 throw std::runtime_error("Unknown feature type");
             }
         }
-        require(in.peek() == std::char_traits<char>::eof(), "Unexpected trailing data");
     }
 
     // Cross the shared history ABI only at operation boundaries. Intermediate
@@ -371,16 +369,37 @@ void execute(const std::string &mode) {
         describe(shape, out);
         display(imported.data, shape, out);
     } else {
-        require(mode == "inspect" || mode == "export-step" || mode == "export-iges", "Invalid command");
+        const bool assembly = mode == "inspect-assembly" || mode == "export-assembly";
+        require(assembly || mode == "inspect" || mode == "export-step" || mode == "export-iges", "Invalid command");
+        std::ifstream in("request.bin", std::ios::binary | std::ios::ate);
+        in.exceptions(std::ios::badbit | std::ios::failbit);
+        require(in.tellg() <= (224 << 20), "Request exceeds limit");
+        in.seekg(0);
         History job;
-        job.load();
-        const auto shape = job.evaluate();
+        TopoDS_Shape shape;
+        if (assembly) {
+            shape = opensolid_desktop::assemble(in, [](std::istream &request) {
+                History part;
+                part.load(request);
+                return part.evaluate();
+            }, mode == "export-assembly" ? "output.step" : nullptr);
+        } else {
+            job.load(in);
+            require(in.peek() == std::char_traits<char>::eof(), "Unexpected trailing data");
+            shape = job.evaluate();
+        }
         const auto before = describe(shape, out);
-        if (mode != "inspect") {
+        if (mode != "inspect" && mode != "inspect-assembly") {
             const char *path = iges ? "output.iges" : "output.step";
-            job.save(shape, iges, path);
+            if (!assembly) job.save(shape, iges, path);
             Import check;
-            const auto after = describe(check.load(iges, path), out, false);
+            const auto verified = check.load(iges, path);
+            const auto after = describe(verified, out, false);
+            if (assembly) {
+                require(std::abs(before.area-after.area) <= std::max(1e-5, before.area * 1e-5),
+                        "STEP readback changed the assembly area");
+                opensolid_desktop::checkPlacements(shape, verified);
+            }
             require((before.surfaceFaces==0)==(after.surfaceFaces==0) &&
                     std::abs(before.surfaceArea-after.surfaceArea)<=std::max(1e-5,before.surfaceArea*1e-5),
                     "Round trip changed free surface area");

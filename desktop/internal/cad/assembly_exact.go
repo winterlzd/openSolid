@@ -1,0 +1,316 @@
+package cad
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
+	"math"
+)
+
+// ExactAssemblyPlan describes a pure-Go multi-part exact geometry plan for
+// downstream B-Rep/STEP assembly export without tessellation or mesh fallback.
+// Each instance references a 0-based index into Parts and carries a rigid pose.
+type ExactAssemblyPlan struct {
+	// Groups are stored parent-first. Group 0 is the assembly origin.
+	Groups    []ExactGroup
+	PartNames []string
+	Parts     []*ExactPlan
+	Instances []ExactInstance
+}
+
+// ExactGroup describes a rigid component in the local frame of its parent.
+type ExactGroup struct {
+	Name   string
+	Parent int
+	Pose   Pose
+}
+
+// ExactInstance places one deduplicated exact part definition at a rigid world pose.
+type ExactInstance struct {
+	ID    string
+	Name  string
+	Part  int
+	Group int
+	Pose  Pose
+}
+
+// ExactAssembly validates the assembly model and builds a deterministic exact
+// part/instance plan over all active physical leaves in build.Components.
+// Hidden components are included, suppressed components are omitted, and
+// assembled (non-exploded) poses are preserved without mutating any document.
+func (a *AssemblyDoc) ExactAssembly(build *AssemblyBuildResult) (*ExactAssemblyPlan, error) {
+	if a == nil {
+		return nil, fmt.Errorf("未找到装配文档")
+	}
+	if err := a.CheckModel(build); err != nil {
+		return nil, err
+	}
+
+	// Validate finite poses for all active physical leaves upfront.
+	for _, rc := range build.Components {
+		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed {
+			continue
+		}
+		if _, ok := normalizeFinitePose(rc.Comp.Pose); !ok {
+			return nil, fmt.Errorf("组件 %s 位姿包含非有限数值", exactCompLabel(rc.Comp))
+		}
+	}
+
+	plan := &ExactAssemblyPlan{}
+	type productKey struct {
+		doc  *Document
+		name string
+	}
+	docToPart := make(map[productKey]int)
+	planByHash := make(map[[32]byte][]int)
+
+	for _, rc := range build.Components {
+		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed {
+			continue
+		}
+		label := exactCompLabel(rc.Comp)
+		if rc.PartDoc == nil || rc.PartBuild == nil {
+			return nil, fmt.Errorf("组件 %s 缺少精确零件历史，禁止回退网格", label)
+		}
+		if hasOpenSurface(rc.PartBuild, nil) {
+			return nil, fmt.Errorf("组件 %s 包含开放曲面，精确装配导出仅支持封闭实体", label)
+		}
+
+		// Keep identically shaped products with different names or
+		// configurations distinct, including after a STEP round trip.
+		product := rc.Comp.PartName
+		if product == "" {
+			product = rc.PartDoc.Title
+		}
+		if product == "" {
+			product = "Part"
+		}
+		if rc.ConfigurationName != "" {
+			product += " (" + rc.ConfigurationName + ")"
+		}
+		key := productKey{rc.PartDoc, product}
+		partIdx, cached := docToPart[key]
+		if !cached {
+			partPlan, err := rc.PartDoc.ExactHistory(rc.PartBuild)
+			if err != nil {
+				return nil, fmt.Errorf("组件 %s 无法生成精确几何历史：%w", label, err)
+			}
+			if hasOpenSurface(rc.PartBuild, partPlan) {
+				return nil, fmt.Errorf("组件 %s 包含开放曲面，精确装配导出仅支持封闭实体", label)
+			}
+			if partPlan == nil || (len(partPlan.BRep) == 0 && len(partPlan.Steps) == 0) {
+				return nil, fmt.Errorf("组件 %s 缺少精确几何历史，禁止回退网格", label)
+			}
+
+			h := hashExactPlan(partPlan)
+			partIdx = -1
+			for _, candidate := range planByHash[h] {
+				if plan.PartNames[candidate] == product && exactPlansEqual(plan.Parts[candidate], partPlan) {
+					partIdx = candidate
+					break
+				}
+			}
+			if partIdx < 0 {
+				partIdx = len(plan.Parts)
+				plan.Parts = append(plan.Parts, partPlan)
+				plan.PartNames = append(plan.PartNames, product)
+				planByHash[h] = append(planByHash[h], partIdx)
+			}
+			docToPart[key] = partIdx
+		}
+
+		pose, _ := normalizeFinitePose(rc.Comp.Pose)
+		name := rc.Comp.Name
+		if name == "" {
+			name = rc.Comp.ID
+		}
+		plan.Instances = append(plan.Instances, ExactInstance{
+			ID:   rc.Comp.ID,
+			Name: name,
+			Part: partIdx,
+			Pose: pose,
+		})
+	}
+
+	if len(plan.Instances) == 0 {
+		return nil, fmt.Errorf("装配体中没有可导出的零部件")
+	}
+	if err := plan.groupOccurrences(a.Title, build); err != nil {
+		return nil, err
+	}
+	return plan, nil
+}
+
+// A slash in a user-visible name does not imply a hierarchy. Only the solved
+// rigid tree provides the local transforms and the boundaries between groups.
+func (p *ExactAssemblyPlan) groupOccurrences(title string, build *AssemblyBuildResult) error {
+	if title == "" {
+		title = "openSolid"
+	}
+	p.Groups = []ExactGroup{{Name: title, Pose: IdentityPose()}}
+	if len(build.Roots) == 0 {
+		return nil
+	}
+	next := 0
+	var visit func(*AssemblyBuildResult, int, string) error
+	visit = func(b *AssemblyBuildResult, group int, prefix string) error {
+		for _, rc := range b.Roots {
+			if rc == nil || rc.Comp == nil || rc.Comp.Suppressed {
+				continue
+			}
+			c := rc.Comp
+			id, name := prefix+c.ID, c.Name
+			if name == "" {
+				name = c.ID
+			}
+			if rc.SubBuild != nil {
+				pose, ok := normalizeFinitePose(c.Pose)
+				if !ok {
+					return fmt.Errorf("子装配 %s 的位姿无效", id)
+				}
+				n := len(p.Groups)
+				p.Groups = append(p.Groups, ExactGroup{Name: name, Parent: group, Pose: pose})
+				start := next
+				if err := visit(rc.SubBuild, n, id+"/"); err != nil {
+					return err
+				}
+				if start == next {
+					p.Groups = p.Groups[:n]
+				}
+				continue
+			}
+			if next >= len(p.Instances) || p.Instances[next].ID != id {
+				return fmt.Errorf("装配层级与实例 %s 不一致，请重建", id)
+			}
+			p.Instances[next].Name = name
+			p.Instances[next].Group = group
+			next++
+		}
+		return nil
+	}
+	if err := visit(build, 0, ""); err != nil {
+		return err
+	}
+	if next != len(p.Instances) {
+		return fmt.Errorf("装配层级缺少零件实例，请重建")
+	}
+	return nil
+}
+
+func exactCompLabel(c *AssemblyComponent) string {
+	if c == nil {
+		return ""
+	}
+	name := c.Name
+	path := c.ID
+	if name == "" {
+		name = c.PartName
+	}
+	var detail string
+	switch {
+	case path != "" && path != name && c.SourcePath != "":
+		detail = path + "，" + c.SourcePath
+	case path != "" && path != name:
+		detail = path
+	case c.SourcePath != "":
+		detail = c.SourcePath
+	}
+	if name == "" {
+		return detail
+	}
+	if detail == "" {
+		return name
+	}
+	return fmt.Sprintf("%s（%s）", name, detail)
+}
+
+func isFiniteQuat(q Quat) bool {
+	return isFinite(q.X) && isFinite(q.Y) && isFinite(q.Z) && isFinite(q.W)
+}
+
+func normalizeFinitePose(p Pose) (Pose, bool) {
+	if !isFiniteVec3(p.Pos) || !isFiniteQuat(p.Rot) {
+		return Pose{}, false
+	}
+	rotSq := p.Rot.X*p.Rot.X + p.Rot.Y*p.Rot.Y + p.Rot.Z*p.Rot.Z + p.Rot.W*p.Rot.W
+	if !isFinite(rotSq) {
+		return Pose{}, false
+	}
+	norm := p.Normalized()
+	if !isFiniteVec3(norm.Pos) || !isFiniteQuat(norm.Rot) {
+		return Pose{}, false
+	}
+	return norm, true
+}
+
+func hasOpenSurface(build *BuildResult, plan *ExactPlan) bool {
+	if build != nil {
+		for _, s := range build.Surfaces {
+			if s.ConsumedBy == "" {
+				return true
+			}
+		}
+		if build.ImportedMetrics != nil && build.ImportedMetrics.SurfaceFaces > 0 {
+			if s := build.Surface("import"); s == nil || s.ConsumedBy == "" {
+				return true
+			}
+		}
+	}
+	if plan != nil {
+		for _, step := range plan.Steps {
+			if step.Kind == exactSurface {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hashExactPlan(p *ExactPlan) [32]byte {
+	h := sha256.New()
+	var buf [8]byte
+	writeU64 := func(v uint64) {
+		binary.LittleEndian.PutUint64(buf[:], v)
+		h.Write(buf[:])
+	}
+	writeU64(uint64(len(p.BRep)))
+	h.Write(p.BRep)
+	writeU64(uint64(len(p.Steps)))
+	for _, s := range p.Steps {
+		h.Write(s.ID[:])
+		binary.LittleEndian.PutUint32(buf[:4], uint32(s.Kind))
+		h.Write(buf[:4])
+		writeU64(uint64(len(s.Values)))
+		for _, v := range s.Values {
+			writeU64(math.Float64bits(v))
+		}
+	}
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum
+}
+
+func exactPlansEqual(a, b *ExactPlan) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if !bytes.Equal(a.BRep, b.BRep) || len(a.Steps) != len(b.Steps) {
+		return false
+	}
+	for i := range a.Steps {
+		sa, sb := a.Steps[i], b.Steps[i]
+		if sa.ID != sb.ID || sa.Kind != sb.Kind || len(sa.Values) != len(sb.Values) {
+			return false
+		}
+		for j := range sa.Values {
+			if math.Float64bits(sa.Values[j]) != math.Float64bits(sb.Values[j]) {
+				return false
+			}
+		}
+	}
+	return true
+}

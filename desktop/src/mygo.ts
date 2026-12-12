@@ -1635,6 +1635,9 @@ export interface RelationInput {
 }
 
 export interface Report {
+  parts?: number;
+  instances?: number;
+  subassemblies?: number;
   kernel: string;
   model: ExactMetrics;
   readback?: ExactMetrics;
@@ -2174,10 +2177,7 @@ export const Solid = {
   insertComponent: bind<[InsertComponentInput], Snapshot>("Solid.InsertComponent", (in_: InsertComponentInput) => [in_]),
   /** InsertComponentDialog accepts both parts and rigid subassemblies. */
   insertComponentDialog: bind<[], Snapshot>("Solid.InsertComponentDialog", () => []),
-  /**
-   * InspectExact evaluates the active part with the OCCT process, with no change
-   * to the mesh renderer, saved file, document revision or undo stack.
-   */
+  /** InspectExact leaves the renderer, revision, saved file and undo stack intact. */
   inspectExact: bind<[], Report>("Solid.InspectExact", () => []),
   /** IsDirty reports whether the active document has unsaved edits. */
   isDirty: bind<[], boolean>("Solid.IsDirty", () => []),

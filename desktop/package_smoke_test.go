@@ -314,6 +314,12 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 		awaitDisplay("assembly", "webgl2", map[string]int{"components": 2, "assemblyLeaves": leaves, "mates": 2})
 	}
 	checkRigid(4)
+	guide := c.mustTool("export", map[string]any{"format": "step-exact", "path": filepath.Join(work, "装配验证.step")})["exact"].(map[string]any)
+	guideRead := guide["readback"].(map[string]any)
+	if num(guide, "parts") != 3 || num(guide, "instances") != 6 || num(guide, "subassemblies") != 2 || num(guideRead, "solids") != 6 || math.Abs(num(guideRead, "volume")-(115200+16320*math.Pi)) > 1e-5 {
+		t.Fatal("packaged STEP assembly readback", guide)
+	}
+	checkRigid(4)
 	axis := func(id string) map[string]any {
 		return map[string]any{"componentId": id, "faceTopoId": "f3:side:0:0:0", "mode": "axis"}
 	}

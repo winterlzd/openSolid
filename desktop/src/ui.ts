@@ -1034,9 +1034,13 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
 
 let topbarInitialized = false;
 let latestTopBar: TopBarState;
-function exactUnavailable(s: SnapshotEx): string {
-  if (s.docType !== "part") return "请切换至零件文档";
+function exactUnavailable(s: SnapshotEx, iges = false): string {
+  if (s.docType === "assembly" && iges) return "装配体精确交换请选择 STEP";
+  if (s.docType !== "part" && s.docType !== "assembly") return "请切换至零件或装配体文档";
   if (!s.exactAvailable) return "此安装未包含 OCCT 精确几何组件";
+  if (s.docType === "assembly") {
+    return s.assembly?.components.some(c => !c.suppressed) ? "" : "请插入或解除压缩至少一个零件";
+  }
   if (s.sketch) return "请先结束草图编辑";
   if (!s.bodies.length && !s.surfaces?.length) return "当前零件尚无实体或曲面";
   return "";
@@ -1106,7 +1110,7 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
       const r = btn.getBoundingClientRect();
       const items = m.items.map((it) => {
         if (it.id === "export:step-exact" || it.id === "export:iges") {
-          const reason = exactUnavailable(latestTopBar.snapshot);
+          const reason = exactUnavailable(latestTopBar.snapshot, it.id === "export:iges");
           return { ...it, disabled: !!reason, reason };
         }
         if (it.id?.startsWith("style:")) {

@@ -171,3 +171,30 @@ func TestOCCTRejectsDamagedSTEP(t *testing.T) {
 		t.Fatal("damaged STEP replaced workspace")
 	}
 }
+
+func TestAssemblyExactStaleSnapshotPreservesFile(t *testing.T) {
+	s := newSolid()
+	if _, err := s.OpenPath("testdata/r5/rigid-guide.osa"); err != nil {
+		t.Fatal(err)
+	}
+	job, err := s.exactPlan(exportTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "guide.step")
+	if err := os.WriteFile(out, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.SetVisible("component", "c3", false)
+	err = stageFile(out, func(w *os.File) error { _, e := w.WriteString("obsolete"); return e },
+		func(tmp, dst string) error { return s.publishExact(job, tmp, dst, exchange.Report{}) })
+	if err == nil {
+		t.Fatal("published obsolete assembly")
+	}
+	if got, _ := os.ReadFile(out); string(got) != "old" {
+		t.Fatal("old output lost")
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(out)); len(entries) != 1 {
+		t.Fatal("staging file left behind")
+	}
+}

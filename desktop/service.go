@@ -765,6 +765,10 @@ func (s *Solid) ExportFileInFrame(format, frameID string) (string, error) {
 			title += "-" + frameID
 		}
 	case DocKindAssembly:
+		if format == "iges" {
+			s.mu.Unlock()
+			return "", fmt.Errorf("装配精确交换请选择 STEP")
+		}
 		hasBodies = t.asmBuild != nil && len(t.asmBuild.Components) > 0
 		title = strings.TrimSuffix(title, ".osa")
 	}

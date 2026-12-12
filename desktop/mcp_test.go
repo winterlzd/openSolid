@@ -2542,3 +2542,68 @@ func TestMCPAssemblyInstanceMeasurements(t *testing.T) {
 	s.Undo()
 	check(105, "axis-axis", ref(a, "axis"), ref(b, "axis"))
 }
+
+func TestMCPAssemblyExactExport(t *testing.T) {
+	requireOCCT(t)
+	type obj = map[string]any
+	s := newSolid()
+	if _, err := s.OpenPath("testdata/r5/rigid-guide.osa"); err != nil {
+		t.Fatal(err)
+	}
+	c := referenceClient(t, s)
+	s.SetVisible("component", "c3", false)
+	base := s.State()
+	check := func(out obj, readback bool) {
+		t.Helper()
+		if num(out, "parts") != 3 || num(out, "instances") != 6 || num(out, "subassemblies") != 2 || out["scope"] != "unsuppressed" || out["basis"] != "assembled" {
+			t.Fatal("wrong assembly scope", out)
+		}
+		keys := []string{"model"}
+		if readback {
+			keys = append(keys, "readback")
+		}
+		for _, key := range keys {
+			m := out[key].(obj)
+			if num(m, "solids") != 6 || num(m, "cylinders") != 14 || math.Abs(num(m, "volume")-(115200+16320*math.Pi)) > 1e-5 {
+				t.Fatal("wrong assembly metrics", key, m)
+			}
+		}
+		raw, _ := json.Marshal(out)
+		if len(raw) > 1200 || bytes.Contains(raw, []byte("positions")) || bytes.Contains(raw, []byte("archive")) {
+			t.Fatalf("unexpected payload (%d bytes)", len(raw))
+		}
+	}
+	check(c.mustTool("inspect", obj{"what": "exact"}), false)
+	if s.State().Revision != base.Revision {
+		t.Fatal("inspection changed the document")
+	}
+	dst := filepath.Join(t.TempDir(), "双工位.step")
+	if err := os.WriteFile(dst, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []obj{{"format": "iges", "path": dst}, {"format": "step-exact", "frameId": "cs1", "path": dst}} {
+		if _, failed, _ := c.callTool("export", args); !failed {
+			t.Fatal("unexpected success", args)
+		}
+		if got, _ := os.ReadFile(dst); string(got) != "keep" {
+			t.Fatal("original file changed")
+		}
+	}
+	check(c.mustTool("export", obj{"format": "step-exact", "path": dst})["exact"].(obj), true)
+	if got := s.State(); got.BodyRev != base.BodyRev || got.Dirty != base.Dirty || got.UndoLabel != base.UndoLabel || !strings.Contains(got.Message, "6 个零件实例") {
+		t.Fatal("export changed model", got.Message)
+	}
+	if snap, err := s.OpenPath(dst); err != nil || snap.Imported == nil || snap.Imported.Metrics.Solids != 6 || snap.Path != "" {
+		t.Fatal("reopen STEP", err)
+	}
+	if _, err := s.OpenPath("testdata/r5/mixed-plates.osa"); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.mustTool("inspect", obj{"what": "exact"}); num(got, "instances") != 3 {
+		t.Fatal(got)
+	}
+	c.mustTool("assembly", obj{"action": "suppress", "componentId": "c3"})
+	if got := c.mustTool("inspect", obj{"what": "exact"}); num(got, "instances") != 2 || num(got["model"].(obj), "solids") != 2 {
+		t.Fatal(got)
+	}
+}

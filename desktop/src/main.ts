@@ -2541,11 +2541,14 @@ function renderProps() {
   }
   if (evalPanel === "exact" && exactResult) {
     const m = exactResult.model;
+    const assembly = !!exactResult.instances;
     panel.innerHTML = `<div class="property">
       <div class="pm-head"><div class="pm-title-row"><strong>精确几何</strong>
       <button type="button" class="iconbtn cancel" id="pm-cancel" title="关闭 (Esc)">✕</button></div></div>
       <div class="pm-body"><div class="pm-msg-box info">OCCT 7.9.3 已验证${m.surfaceFaces ? m.solids ? "实体和开放曲面" : "开放曲面" : "闭合实体"}</div>
       <div class="pm-dims">
+        ${assembly ? `<span>零件定义 / 实例</span><span>${exactResult.parts} / ${exactResult.instances}</span>
+        <span>子装配实例</span><span>${exactResult.subassemblies ?? 0}</span>` : ""}
         <span>体积</span><span>${m.volume.toFixed(4)} mm³</span>
         <span>总面积</span><span>${m.area.toFixed(4)} mm²</span>
         ${m.surfaceFaces ? `<span>独立曲面面数</span><span>${m.surfaceFaces}</span>
@@ -2554,8 +2557,8 @@ function renderProps() {
         <span>面 / 边 / 顶点</span><span>${m.faces} / ${m.edges} / ${m.vertices}</span>
         <span>平面 / 圆柱面</span><span>${m.planes} / ${m.cylinders}</span>
       </div>
-      <p class="pm-note">当前零件按特征历史精确重建。常规质量属性仍按显示网格计算。</p>
-      <div class="pm-quick-planes"><button data-exact="step-exact">导出 STEP…</button><button data-exact="iges">导出 IGES…</button></div>
+      <p class="pm-note">${assembly ? "按未爆炸的位置分别统计零件。包含隐藏件，跳过压缩件。重叠体积按各零件分别计入。" : "当前零件按特征历史精确重建。常规质量属性仍按显示网格计算。"}</p>
+      <div class="pm-quick-planes"><button data-exact="step-exact">导出 STEP…</button>${assembly ? "" : '<button data-exact="iges">导出 IGES…</button>'}</div>
       </div></div>`;
     panel.querySelector("#pm-cancel")!.addEventListener("click", () => {
       evalPanel = null;
@@ -3838,7 +3841,8 @@ async function runCommand(id: string) {
 
       case "export:step-exact":
       case "export:iges":
-        if (snap?.docType !== "part") throw new Error("精确导出当前仅支持零件");
+        if (!snap || snap.docType === "drawing") throw new Error("请切换至零件或装配体");
+        if (snap.docType === "assembly" && id === "export:iges") throw new Error("装配体精确交换请选择 STEP");
         if (await exportModelFile(id.slice("export:".length))) {
           showToast(snap.message, false);
         }
@@ -4188,6 +4192,7 @@ async function runCommand(id: string) {
         const report = await Solid.inspectExact();
         if (!snap || snap.docId !== doc || snap.bodyRev !== rev) break;
         exactResult = report;
+        asmPanel = null;
         evalPanel = "exact";
         draft = null;
         managerTab = "props";

@@ -23,9 +23,12 @@ import (
 const fileLimit = 224 << 20
 
 type Report struct {
-	Kernel   string            `json:"kernel"`
-	Model    cad.ExactMetrics  `json:"model"`
-	Readback *cad.ExactMetrics `json:"readback,omitempty"`
+	Parts         int               `json:"parts,omitempty"`
+	Instances     int               `json:"instances,omitempty"`
+	Subassemblies int               `json:"subassemblies,omitempty"`
+	Kernel        string            `json:"kernel"`
+	Model         cad.ExactMetrics  `json:"model"`
+	Readback      *cad.ExactMetrics `json:"readback,omitempty"`
 }
 
 func WorkerPath() (string, error) {
@@ -164,13 +167,41 @@ func Evaluate(plan *cad.ExactPlan, format string, w io.Writer) (Report, error) {
 		}
 		mode = "export-" + format
 	}
+	return evaluateRequest(mode, format, w, func(f io.Writer) error { return writeRequest(f, plan) })
+}
+
+// EvaluateAssembly reconstructs each part once. The OCCT job applies rigid
+// placements without fusing solids and verifies the exported STEP assembly.
+func EvaluateAssembly(plan *cad.ExactAssemblyPlan, format string, w io.Writer) (Report, error) {
+	if plan == nil {
+		return Report{}, fmt.Errorf("缺少精确装配计划")
+	}
+	mode := "inspect-assembly"
+	if format != "" {
+		if format != "step" || w == nil {
+			return Report{}, fmt.Errorf("精确装配导出仅支持 STEP")
+		}
+		mode = "export-assembly"
+	}
+	report, err := evaluateRequest(mode, format, w, func(f io.Writer) error { return writeAssemblyRequest(f, plan) })
+	if err != nil {
+		return Report{}, err
+	}
+	report.Parts = len(plan.Parts)
+	report.Instances = len(plan.Instances)
+	report.Subassemblies = max(0, len(plan.Groups)-1)
+	return report, nil
+}
+
+func evaluateRequest(mode, format string, w io.Writer, encode func(io.Writer) error) (Report, error) {
+	var report Report
 	err := run(mode, func(dir string) error {
 		f, err := os.Create(filepath.Join(dir, "request.bin"))
 		if err != nil {
 			return err
 		}
 		bw := bufio.NewWriter(f)
-		err = writeRequest(bw, plan)
+		err = encode(bw)
 		if err == nil {
 			err = bw.Flush()
 		}
@@ -205,6 +236,13 @@ func Evaluate(plan *cad.ExactPlan, format string, w io.Writer) (Report, error) {
 			return err
 		}
 		defer f.Close()
+		st, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		if st.Size() > 128<<20 {
+			return fmt.Errorf("精确导出超过可回读的 128 MiB 限制")
+		}
 		n, err := io.Copy(w, f)
 		if err == nil && n == 0 {
 			return fmt.Errorf("精确导出文件为空")

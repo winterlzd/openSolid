@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
+	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 	"github.com/winterlzd/openSolid/desktop/internal/mcp"
 )
 
@@ -2628,4 +2629,17 @@ func (r mcpMeasureRefArg) measureRef() (MeasureRef, error) {
 		}
 	}
 	return m, nil
+}
+
+// Keep assembly measurements unambiguous without sending occurrences,
+// transforms, B-Rep data or tessellations over MCP.
+func compactExact(r exchange.Report) any {
+	if r.Instances == 0 {
+		return r
+	}
+	return struct {
+		exchange.Report
+		Basis string `json:"basis"`
+		Scope string `json:"scope"`
+	}{r, "assembled", "unsuppressed"}
 }

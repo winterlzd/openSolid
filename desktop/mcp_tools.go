@@ -291,7 +291,7 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		return mcp.JSONResult(report), nil
+		return mcp.JSONResult(compactExact(report)), nil
 
 	case "faces":
 		a.svc.mu.Lock()
@@ -1515,7 +1515,7 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		metrics = report
+		metrics = compactExact(report)
 	} else if format == "dxf" && kind == DocKindPart {
 		if sketchID == "" {
 			return mcp.ErrorResult("no sketch available to export as DXF"), nil
