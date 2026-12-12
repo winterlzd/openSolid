@@ -19,7 +19,11 @@ func testFiniteDiffSolverRow(t *testing.T, name string, st MechanicalPhaseState,
 		t.Fatalf("%s: got row len %d, want 12", name, len(row))
 	}
 
-	const eps = 1e-7
+	// For a central difference the truncation term is O(h²) and roundoff
+	// O(u/h). Work near cbrt(u) in physical rotation units. A fixed 1e-7
+	// solver increment became only 2e-9 rad at scale 50, making the result
+	// depend on the platform's last bit in atan2 and quaternion arithmetic.
+	eps := math.Cbrt(math.Nextafter(1, 2)-1) * lengthScale
 	invLs := 1.0 / lengthScale
 
 	perturbComp := func(p Pose, localCol int, delta float64) Pose {
@@ -61,7 +65,7 @@ func testFiniteDiffSolverRow(t *testing.T, name string, st MechanicalPhaseState,
 		}
 		fd := (ePlus.Residual - eMinus.Residual) / (2.0 * eps)
 		diff := math.Abs(row[col] - fd)
-		tol := 1e-7 * math.Max(1.0, math.Abs(fd))
+		tol := 1e-9 * math.Max(1.0, math.Abs(fd))
 		if diff > tol {
 			t.Errorf("%s col %d: analytic=%.12g fd=%.12g diff=%.3e (tol=%.3e)", name, col, row[col], fd, diff, tol)
 		}
