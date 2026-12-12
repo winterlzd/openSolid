@@ -14,6 +14,7 @@ import (
 
 // AssemblyView is the complete viewport & tree payload for an assembly tab.
 type AssemblyView struct {
+	Leaves          []ComponentView        `json:"leaves,omitempty"`
 	Components      []ComponentView        `json:"components"`
 	Mates           []MateView             `json:"mates"`
 	Patterns        []cad.ComponentPattern `json:"patterns"`
@@ -28,6 +29,9 @@ type AssemblyView struct {
 
 // ComponentView represents one real or pattern-expanded component instance in the viewport & tree.
 type ComponentView struct {
+	Rigid              bool                      `json:"rigid,omitempty"`
+	OwnerID            string                    `json:"ownerId,omitempty"`
+	SubPath            string                    `json:"subPath,omitempty"`
 	ConfigurationID    string                    `json:"configurationId,omitempty"`
 	ConfigurationName  string                    `json:"configurationName,omitempty"`
 	ResolvedID         string                    `json:"resolvedId,omitempty"`
@@ -235,6 +239,10 @@ func (s *Solid) PreviewMate(in MateInput) (Snapshot, error) {
 		}
 		trial.Mates = append(trial.Mates, targetMate)
 	}
+	if err := trial.ValidateStructure(); err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
 	for _, m := range trial.Mates {
 		if err := m.RefreshReferences(t.asmBuild.ByID); err != nil && m == targetMate {
 			s.mu.Unlock()
@@ -271,6 +279,10 @@ func (s *Solid) OpenComponentPart(compID string) (Snapshot, error) {
 		snap := s.snapshot(false)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到零部件：%s", compID)
+	}
+
+	if comp.EmbeddedAssembly != nil {
+		return s.openAssemblySourceLocked(t, comp)
 	}
 
 	// 1. Existing open tab by SourceDocID.
@@ -335,7 +347,7 @@ func (s *Solid) OpenComponentPart(compID string) (Snapshot, error) {
 	return snap, fmt.Errorf("无法打开零部件“%s”的源零件", comp.Name)
 }
 
-// InsertComponent inserts an open Part tab, disk .osd file, or built-in preset part into the active assembly.
+// InsertComponent inserts a part, a preset or a rigid assembly snapshot.
 func (s *Solid) InsertComponent(in InsertComponentInput) (Snapshot, error) {
 	s.mu.Lock()
 	t, err := s.requireAssemblyTab()
@@ -346,9 +358,24 @@ func (s *Solid) InsertComponent(in InsertComponentInput) (Snapshot, error) {
 	}
 
 	var partDoc *cad.Document
+	var sub *cad.AssemblyDoc
 	var srcDocID, srcPath, partName string
 
 	switch {
+	case s.assemblySource(in):
+		if in.ConfigurationID != "" || in.PresetKind != "" {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("子装配使用源装配中各零件的配置，不能同时指定预设或零件配置")
+		}
+		sub, srcDocID, srcPath, err = s.rigidSnapshot(t, in.SourceDocID, in.SourcePath)
+		if err != nil {
+			s.mu.Unlock()
+			return Snapshot{}, err
+		}
+		partName = sub.Title
+		if strings.TrimSpace(partName) == "" {
+			partName = "子装配"
+		}
 	case strings.TrimSpace(in.SourceDocID) != "":
 		pt := s.ws.findTab(in.SourceDocID)
 		if pt == nil || pt.kind != DocKindPart || pt.partDoc == nil {
@@ -405,7 +432,7 @@ func (s *Solid) InsertComponent(in InsertComponentInput) (Snapshot, error) {
 	}
 
 	trial := cloneAssemblyDoc(t.asmDoc)
-	if trial == nil || partDoc == nil || t.asmDrag != nil {
+	if trial == nil || partDoc == nil && sub == nil || t.asmDrag != nil {
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("当前无法试算插入，请先结束拖动并检查零件")
 	}
@@ -421,22 +448,30 @@ func (s *Solid) InsertComponent(in InsertComponentInput) (Snapshot, error) {
 	}
 
 	comp := &cad.AssemblyComponent{
-		ID:              trial.NewID("c"),
-		ConfigurationID: in.ConfigurationID,
-		Name:            instName,
-		PartName:        partName,
-		InstanceNum:     instNum,
-		SourceDocID:     srcDocID,
-		SourcePath:      srcPath,
-		EmbeddedPart:    partDoc,
-		Pose:            cad.Pose{Pos: pos, Rot: cad.IdentityQuat()},
-		Fixed:           fixed,
-		Color:           defaultCompColor(len(t.asmDoc.Components)),
-		Material:        "合金钢",
-		Density:         7850,
+		ID:               trial.NewID("c"),
+		ConfigurationID:  in.ConfigurationID,
+		Name:             instName,
+		PartName:         partName,
+		InstanceNum:      instNum,
+		SourceDocID:      srcDocID,
+		SourcePath:       srcPath,
+		EmbeddedPart:     partDoc,
+		EmbeddedAssembly: sub,
+		Pose:             cad.Pose{Pos: pos, Rot: cad.IdentityQuat()},
+		Fixed:            fixed,
+		Color:            defaultCompColor(len(t.asmDoc.Components)),
+		Material:         "合金钢",
+		Density:          7850,
+	}
+	if sub != nil {
+		comp.Color, comp.Material = "", ""
 	}
 	trial.Components = append(trial.Components, comp)
 	build := trial.Rebuild(s.ws)
+	if build.TreeError != "" || build.ByID[comp.ID] == nil {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("无法插入零部件：%s", build.TreeError)
+	}
 	if msg := build.ByID[comp.ID].ConfigurationError; msg != "" {
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("%s", msg)
@@ -472,6 +507,9 @@ func (s *Solid) SetComponentConfiguration(compID, id, docID string, revision int
 	original := t.asmDoc.Component(compID)
 	if original == nil || original.PatternID != "" {
 		return fail(fmt.Errorf("请选择装配树中的直接零部件，阵列实例继承源件配置"))
+	}
+	if original.EmbeddedAssembly != nil {
+		return fail(fmt.Errorf("请在源装配内编辑叶零件的配置，再更新快照"))
 	}
 	if original.Suppressed {
 		return fail(fmt.Errorf("请先解除零部件压缩"))
@@ -512,7 +550,7 @@ func (s *Solid) SetComponentConfiguration(compID, id, docID string, revision int
 	return s.unlockAndNotify(false), nil
 }
 
-// InsertComponentDialog opens a native .osd file picker in GUI mode and inserts the chosen part.
+// InsertComponentDialog accepts both parts and rigid subassemblies.
 func (s *Solid) InsertComponentDialog() (Snapshot, error) {
 	if !s.gui {
 		return s.State(), fmt.Errorf("无头模式请使用 InsertComponent")
@@ -520,7 +558,7 @@ func (s *Solid) InsertComponentDialog() (Snapshot, error) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent:  mygo.FocusedWindow(),
 		Title:   "插入零部件",
-		Filters: []mygo.FileFilter{{Name: "openSolid 零件", Extensions: []string{"osd", "json"}}},
+		Filters: []mygo.FileFilter{{Name: "openSolid 零件和装配体", Extensions: []string{"osd", "osa", "json"}}},
 	})
 	if err != nil {
 		return Snapshot{}, err
@@ -734,6 +772,22 @@ func (s *Solid) ToggleComponentSuppress(compID string) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到零部件：%s", compID)
 	}
+	if c.Suppressed {
+		trial := *t.asmDoc
+		trial.Components = append([]*cad.AssemblyComponent(nil), trial.Components...)
+		for i, src := range trial.Components {
+			if src == c {
+				candidate := *src
+				candidate.Suppressed = false
+				trial.Components[i] = &candidate
+				break
+			}
+		}
+		if err := trial.ValidateStructure(); err != nil {
+			s.mu.Unlock()
+			return Snapshot{}, err
+		}
+	}
 	t.pushUndo("切换压缩 " + c.Name)
 	c.Suppressed = !c.Suppressed
 	t.lastInterference = nil
@@ -794,6 +848,10 @@ func (s *Solid) UpdateComponentMeta(compID string, material string, density floa
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到零部件：%s", compID)
 	}
+	if c.EmbeddedAssembly != nil {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("刚性子装配按内部零件统计材料和密度，请在源装配中编辑后更新")
+	}
 	t.pushUndo("更新属性 " + c.Name)
 	if strings.TrimSpace(material) != "" {
 		c.Material = strings.TrimSpace(material)
@@ -802,8 +860,8 @@ func (s *Solid) UpdateComponentMeta(compID string, material string, density floa
 		c.Density = density
 	}
 	c.Description = description
+	s.rebuildTabLocked(t)
 	t.syncDirty()
-	s.propagateAssemblyUpdateLocked(t.id, t.path)
 	t.rev++
 	t.last = "已更新零部件属性 " + c.Name
 	return s.unlockAndNotify(true), nil
@@ -867,7 +925,7 @@ func (s *Solid) AddMate(in MateInput) (Snapshot, error) {
 		s.mu.Unlock()
 		return Snapshot{}, err
 	}
-	if m.Kind.Mechanical() || hasActiveDrive(t.asmDoc) {
+	if m.Kind.Mechanical() || hasActiveDrive(t.asmDoc) || m.RefA.SubPath != "" || m.RefB.SubPath != "" || m.RefC != nil || m.RefD != nil {
 		trial := cloneAssemblyDoc(t.asmDoc)
 		if trial == nil {
 			s.mu.Unlock()
@@ -1171,7 +1229,8 @@ func (s *Solid) AddComponentPattern(in cad.ComponentPattern) (Snapshot, error) {
 	if pat.Kind == "linear" && pat.Count2 < 1 {
 		pat.Count2 = 1
 	}
-	pat.ID = t.asmDoc.NewID("pat")
+	trial := *t.asmDoc
+	pat.ID = trial.NewID("pat")
 	if strings.TrimSpace(pat.Name) == "" {
 		base := "线性阵列"
 		if pat.Kind == "circular" {
@@ -1181,8 +1240,13 @@ func (s *Solid) AddComponentPattern(in cad.ComponentPattern) (Snapshot, error) {
 	}
 	pat.SourceIDs = append([]string{}, in.SourceIDs...)
 
+	trial.Patterns = append(append([]*cad.ComponentPattern(nil), trial.Patterns...), &pat)
+	if err := trial.ValidateStructure(); err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
 	t.pushUndo("添加" + pat.Name)
-	t.asmDoc.Patterns = append(t.asmDoc.Patterns, &pat)
+	t.asmDoc.Patterns, t.asmDoc.NextID = trial.Patterns, trial.NextID
 	t.lastInterference = nil
 	t.created = pat.ID
 	t.syncDirty()
@@ -1564,11 +1628,33 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 	docCompByID := make(map[string]*cad.AssemblyComponent, len(doc.Components))
 	for _, c := range doc.Components {
 		docCompByID[c.ID] = c
+		if c.Hidden {
+			hidden = append(hidden, "component:"+c.ID)
+		}
 	}
 
 	var totalVol float64
-	compViews := make([]ComponentView, 0, len(t.asmBuild.Components))
-	for _, rc := range t.asmBuild.Components {
+	// Use preview and drag poses for the leaf instances too. A patterned
+	// root follows the trial pose of its source, even before a full rebuild.
+	instances := append([]*cad.ResolvedComponent(nil), t.asmBuild.Roots...)
+	for _, root := range t.asmBuild.Roots {
+		if !root.IsPattern {
+			continue
+		}
+		if source := docCompByID[root.SourceID]; source != nil {
+			c := *root.Comp
+			c.Pose = root.PatternTransform.Mul(source.Pose)
+			docCompByID[c.ID] = &c
+		}
+	}
+	for _, leaf := range t.asmBuild.Components {
+		if leaf.OwnerID != "" || len(t.asmBuild.Roots) == 0 {
+			instances = append(instances, leaf)
+		}
+	}
+	compViews := make([]ComponentView, 0, len(t.asmBuild.Roots))
+	var leaves []ComponentView
+	for _, rc := range instances {
 		if rc == nil || rc.Comp == nil {
 			continue
 		}
@@ -1576,13 +1662,20 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 		if override, ok := docCompByID[comp.ID]; ok {
 			comp = override
 		}
+		dofID := comp.ID
+		if owner := docCompByID[rc.OwnerID]; owner != nil {
+			leaf := *comp
+			leaf.Pose = owner.Pose.Mul(rc.RelativePose)
+			comp = &leaf
+			dofID = owner.ID
+		}
 		// Compute display pose using active explodeFactor.
 		rcProxy := *rc
 		rcProxy.Comp = comp
 		dispPose := doc.ExplodedPoseWithView(&rcProxy, doc.ActiveExplodeID, t.explodeFactor)
 		mat := dispPose.ToMat4().M
 
-		dofInfo, hasDof := solve.CompDOF[comp.ID]
+		dofInfo, hasDof := solve.CompDOF[dofID]
 		if !hasDof {
 			if comp.Fixed || rc.IsPattern {
 				dofInfo = cad.ComponentDOFInfo{ComponentID: comp.ID, Status: "fixed", Prefix: "(f)"}
@@ -1606,14 +1699,16 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 				bodies[i].Opacity = opacity
 			}
 		}
-		if !comp.Suppressed {
+		if !comp.Suppressed && comp.EmbeddedAssembly == nil {
 			totalVol += rc.Volume
 		}
 		col := comp.Color
 		if col == "" {
 			col = "#b7c3cf"
 		}
-		compViews = append(compViews, ComponentView{
+		view := ComponentView{
+			Rigid:              comp.EmbeddedAssembly != nil,
+			OwnerID:            rc.OwnerID,
 			ID:                 comp.ID,
 			ConfigurationID:    comp.ConfigurationID,
 			ConfigurationName:  rc.ConfigurationName,
@@ -1643,7 +1738,14 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 			RemainingDOF:       dofInfo.RemainingDOF,
 			Bodies:             bodies,
 			Volume:             rc.Volume,
-		})
+		}
+		if rc.OwnerID != "" {
+			view.SubPath = strings.TrimPrefix(comp.ID, rc.OwnerID+"/")
+			view.Configurations = nil
+			leaves = append(leaves, view)
+		} else {
+			compViews = append(compViews, view)
+		}
 	}
 
 	mateViews := make([]MateView, 0, len(doc.Mates))
@@ -1756,6 +1858,7 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 		Platform:      platformName(),
 		Assembly: &AssemblyView{
 			Components:      compViews,
+			Leaves:          leaves,
 			Mates:           mateViews,
 			Patterns:        patterns,
 			ExplodedViews:   expViews,

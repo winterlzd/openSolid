@@ -26,19 +26,35 @@ func SectionSlice(bodies []*Mesh, plane Plane) SectionResult {
 	if n.Len() < 0.5 {
 		n = V3(0, 0, 1)
 	}
+	res.CapNormal = n
 	w := n.Dot(plane.Origin)
 
 	for i, body := range bodies {
 		if body == nil || len(body.Tris) == 0 {
 			continue
 		}
-		diag := body.diagonal()
-		extent := math.Max(diag*3, 100)
-		hs := halfSpaceBox(PlanarFace{Normal: n, W: w, Center: plane.Origin}, w, extent)
+		// A section is an infinite plane. Its origin may be far away from
+		// this instance both tangentially and along the normal. Do not cut
+		// a distant body with a side or the back of a finite clipping tool.
+		a, z := body.Bounds()
+		center := a.Add(z).Scale(0.5)
+		diagonal := z.Sub(a).Len()
+		signed := n.Dot(center) - w
+		if signed > diagonal/2 {
+			continue
+		}
+		if signed < -diagonal/2 {
+			retained := body.Clone()
+			res.Bodies = append(res.Bodies, retained)
+			res.BodyTess = append(res.BodyTess, retained.BuildTessellation(fmt.Sprintf("sec%d", i+1)))
+			continue
+		}
+		extent := math.Max(diagonal*3, 100)
+		hs := halfSpaceBox(PlanarFace{Normal: n, W: w, Center: center}, w, extent)
 		// Tag the top face (+n at plane w) of hs specifically as "sec:cap".
 		hs.FaceIDs = make([]TopoID, len(hs.Tris))
 		hs.Faces = map[TopoID]FaceSurface{
-			"sec:cap":   {ID: "sec:cap", Kind: SurfacePlane, Origin: plane.Origin, Normal: n, Planar: true},
+			"sec:cap":   {ID: "sec:cap", Kind: SurfacePlane, Origin: center.Sub(n.Scale(signed)), Normal: n, Planar: true},
 			"sec:other": {ID: "sec:other", Kind: SurfaceGeneral},
 		}
 		for ti, t := range hs.Tris {

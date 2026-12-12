@@ -158,7 +158,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `ref_geom` | 基准面、参考轴、点与坐标系 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis` \| `point` \| `frame` \| `delete_datum`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
 | `sketch` | 显式 2D 参数化草图与约束编辑（仅在需要时使用） | `action`: `begin` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities` \| `add_relation` \| `add_dimension` \| `update_dimension` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` |
 | `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `pmi-csv` \| `flat-dxf` \| `step-exact` \| `iges` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `svg` \| `dxf`；`path`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId` |
-| `assembly` | 3D 装配体创建、配合、阵列、爆炸、干涉与质量评估 | `action`: `create_from_parts` \| `insert` \| `set_configuration` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mate` \| `drive_mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `interference` \| `mass` \| `inspect` |
+| `assembly` | 3D 装配体创建、配合、阵列、爆炸、干涉与质量评估 | `action`: `create_from_parts` \| `insert` \| `refresh` \| `set_configuration` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mate` \| `drive_mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `interference` \| `mass` \| `inspect` |
 | `drawing` | 2D 工程图创建、图纸/视图管理、BOM、序号与标注 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view` \| `move_view` \| `delete_view` \| `import_pmi` \| `control` \| `add_dimension` \| `reattach_dimension` \| `move_dimension` \| `set_tolerance` \| `delete_dimension` \| `add_note` \| `add_bom` \| `auto_balloon` \| `auto_centermarks` \| `inspect` |
 
 #### 开放曲面
@@ -339,6 +339,22 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `assembly` 的 `inspect` 以 `configurationId` 表示固定引用，`resolvedId` 与 `configurationName` 表示实际使用行，`configurations` 列出可选行。源行失效时返回 `configurationError`，不会静默替换，需重新指定或撤销源修改。失败时禁用质量、干涉和几何交付。
 - `drawing` 的 `auto_balloon` 可建立关联明细表，`inspect` 返回 `bom[].rows`，包括序号、零件名、配置标识、材料、数量和网格单件质量 `kgEach`。不返回网格或源文档。可用 [三种安装板](testdata/r5/mixed-plates.osa) 验证。
 
+#### 刚性子装配与配合路径
+
+用 `workspace.open` 打开[双工位导向样件](testdata/r5/rigid-guide.osa)。以下依次是 `assembly` 的查询参数，每行一次调用。
+
+```jsonl
+{"action":"inspect"}
+{"action":"inspect","componentId":"c3"}
+{"action":"inspect","componentId":"c3/c2","limit":4}
+{"action":"inspect","componentId":"pat6:c3:1:0/c3","limit":4}
+{"action":"mass"}
+```
+
+- 总览中 `c3` 是刚性组，`leafCount` 为 2，`patternInstances` 最多给出 32 个顶层阵列副本 ID。查组可得内部零件路径与装配坐标，查完整路径可得当前零件局部的面、边、拓扑标识及装配位姿。每类默认 12 条，`limit` 最高 64 条。样件质量统计 `componentCount` 为 6，包含隐藏件，去除压缩件。
+- `mate` 或 `update_mate` 中的销轴圆柱面写作 `{"componentId":"c3","subPath":"c2","refKind":"face","topoId":"f3:side:0:0:0"}`。父配合按完整路径重新解析，允许内层阵列路径。顶层阵列副本只可检查，不能单独配合。变换、压缩、爆炸等传入组 ID。
+- 在另一装配体中 `insert` 可传 `sourceDocId` 或 `sourcePath` 指向 `.osa`，整个装配按当前姿态嵌入为刚性快照。不能同时提供零件预设或配置。重新读取它时，先 `inspect` 取得父装配的 `docId` 和 `revision`，再传 `{"action":"refresh","componentId":"c3","docId":"实际父文档 ID","revision":12}`，替换成当前值。来源替换、编辑未结束、配合失效和版本过期均不提交。没有独立源文档的样件内部组仅可离线使用。
+
 #### 装配机械配合
 
 用 `workspace.open` 打开 [双齿轮样件](testdata/r5/gear-pair.osa) 的本机绝对路径。对 `assembly` 依次传入下列参数。第一步可查看配合 ID，第二步驱动小齿轮，第三步由大齿轮反向驱动。
@@ -379,7 +395,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 #### 视口与引用诊断
 
-- `inspect {"what":"runtime"}` 返回平台、架构、OCCT 组件可用状态和视口状态。原生三维视口完成一帧后返回 `viewport:"webgl2"` 与缓冲区像素宽高。工程图显示 `viewport:"svg"` 与画布的 CSS 尺寸。`docType`、`docId` 与 `revision` 标识已显示的内容，`boot` 与 `visible` 表示前端启动阶段和页面可见状态。零件返回树节点数量 `features`、活动可见曲面数 `visibleSurfaces` 和视口中已提交的参考点、坐标系标记数量 `datumPoints`、`datumFrames`，装配体返回 `components` 与 `mates`，工程图返回 `views`、`dimensions` 和已提交标注框数 `controls`。不含标签内容或隐藏画布的统计。无窗口为 `headless`，等待就绪可能返回 `loading` 或 `pending`，图形上下文中断为 `lost`。
+- `inspect {"what":"runtime"}` 返回平台、架构、OCCT 组件可用状态和视口状态。原生三维视口完成一帧后返回 `viewport:"webgl2"` 与缓冲区像素宽高。工程图显示 `viewport:"svg"` 与画布的 CSS 尺寸。`docType`、`docId` 与 `revision` 标识已显示的内容，`boot` 与 `visible` 表示前端启动阶段和页面可见状态。零件返回树节点数量 `features`、活动可见曲面数 `visibleSurfaces` 和视口中已提交的参考点、坐标系标记数量 `datumPoints`、`datumFrames`，装配体返回树中的 `components`、`mates` 和视口里可见的子装配零件数 `assemblyLeaves`，工程图返回 `views`、`dimensions` 和已提交标注框数 `controls`。不含标签内容或隐藏画布的统计。无窗口为 `headless`，等待就绪可能返回 `loading` 或 `pending`，图形上下文中断为 `lost`。
 - `inspect` 的 `faces`、`edges` 可带 `problem`（`ambiguous`、`missing`、`split`）。只选无错误的标识。实体细节特征不会将失效的边面 ID 转为近邻坐标搜索。创建、参数编辑和批处理对新出现的下游特征错误拒绝提交。
 
 #### 失效引用与精确交付

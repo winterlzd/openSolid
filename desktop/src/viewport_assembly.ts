@@ -458,6 +458,14 @@ export class AssemblyViewportLayer {
     return this.root.visible;
   }
 
+  visibleLeafCount(): number {
+    let count = 0;
+    for (const {comp, group, bodies} of this.components.values()) {
+      if (comp.ownerId && group.visible && bodies.length > 0) count++;
+    }
+    return count;
+  }
+
   getComponent(compId: string): ComponentView | null {
     return this.components.get(compId)?.comp ?? null;
   }
@@ -489,7 +497,7 @@ export class AssemblyViewportLayer {
     this.themeHlvFill = themeHlvFill;
     this.clipPlanes = clipPlanes;
 
-    const comps = asm.components ?? [];
+    const comps = [...asm.components, ...(asm.leaves ?? [])];
     const nextIds = new Set<string>();
     for (const c of comps) nextIds.add(c.id);
 
@@ -506,7 +514,7 @@ export class AssemblyViewportLayer {
     for (let idx = 0; idx < comps.length; idx++) {
       const comp = comps[idx]!;
       const existing = this.components.get(comp.id);
-      const canReuseGeometry = existing !== undefined && (bodiesOmitted || (comp.bodies.length === 0 && existing.bodies.length > 0));
+      const canReuseGeometry = existing !== undefined && bodiesOmitted;
 
       if (canReuseGeometry && existing) {
         // Fast-path pose & metadata update — zero BufferGeometry allocation!
@@ -801,7 +809,7 @@ export class AssemblyViewportLayer {
           ? comp.displayStyle
           : this.viewportStyle;
 
-      const isSelected = this.selectedCompIds.has(comp.id);
+      const isSelected = this.selectedCompIds.has(comp.id) || (!!comp.ownerId && this.selectedCompIds.has(comp.ownerId));
       const ghostNonInterfering = this.hasInterferenceOverlay && !this.isComponentInActiveInterference(comp.id);
       const semiInterfering = this.hasInterferenceOverlay && this.isComponentInActiveInterference(comp.id);
 

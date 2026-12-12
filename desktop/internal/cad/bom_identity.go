@@ -1,0 +1,189 @@
+package cad
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"path"
+	"strings"
+)
+
+func stripBOMInstanceSuffix(name string) string {
+	s := strings.TrimSpace(name)
+	if !strings.HasSuffix(s, ">") {
+		return s
+	}
+	idx := strings.LastIndexByte(s, '<')
+	if idx < 0 {
+		return s
+	}
+	if idx == 0 {
+		return ""
+	}
+	return strings.TrimSpace(s[:idx])
+}
+
+func normalizeBOMSourcePath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "\\", "/")
+	unc := strings.HasPrefix(s, "//")
+	cleaned := path.Clean(s)
+	if unc && !strings.HasPrefix(cleaned, "//") {
+		cleaned = "/" + cleaned
+	}
+	if len(cleaned) >= 2 && cleaned[1] == ':' && cleaned[0] >= 'A' && cleaned[0] <= 'Z' {
+		cleaned = strings.ToLower(cleaned[:1]) + cleaned[1:]
+	}
+	return cleaned
+}
+
+func cachedBOMDocumentFingerprint(doc *Document, cache map[*Document]string) string {
+	if doc == nil {
+		return ""
+	}
+	if cache != nil {
+		if fp, ok := cache[doc]; ok {
+			return fp
+		}
+	}
+	fp := bomDocumentFingerprint(doc)
+	if cache != nil {
+		cache[doc] = fp
+	}
+	return fp
+}
+
+// Hash the resolved parameter definition, independent of the placement,
+// display caches, annotation placement and inactive configuration rows.
+// This compares definitions, not arbitrary geometric equivalence.
+func bomDocumentFingerprint(doc *Document) string {
+	if doc == nil {
+		return ""
+	}
+	cp := Document{Units: doc.Units, RollbackAfter: doc.RollbackAfter}
+	if imp := doc.Imported; imp != nil {
+		brep := imp.Archive
+		if _, _, _, raw, err := imp.decode(false); err == nil {
+			brep = raw
+		}
+		cp.Imported = &ImportedBody{SHA256: fmt.Sprintf("%x", sha256.Sum256(brep))}
+	}
+	if last := len(doc.Features) - 1; last >= 0 && doc.Features[last] != nil && doc.Features[last].ID == cp.RollbackAfter {
+		cp.RollbackAfter = ""
+	}
+	for _, s := range doc.Sketches {
+		if s == nil {
+			continue
+		}
+		sk := s.Clone()
+		sk.Name, sk.Hidden = "", false
+		sk.Plane = bomNormPlane(sk.Plane)
+		for _, e := range sk.Entities {
+			for i, p := range e.Pts {
+				e.Pts[i] = bomNormVec2(p)
+			}
+		}
+		for _, c := range sk.Constraints {
+			c.Pos = Vec2{}
+		}
+		cp.Sketches = append(cp.Sketches, sk)
+	}
+	cp.Features = bomRecords(doc.Features, func(f *Feature) { f.Name, f.Error, f.Hidden = "", "", false })
+	cp.RefPlanes = bomRecords(doc.RefPlanes, func(p *RefPlane) { p.Name, p.Hidden = "", false })
+	cp.RefPoints = bomRecords(doc.RefPoints, func(p *RefPoint) { p.Name, p.Hidden = "", false })
+	cp.RefAxes = bomRecords(doc.RefAxes, func(p *RefAxis) { p.Name, p.Hidden = "", false })
+	cp.RefFrames = bomRecords(doc.RefFrames, func(p *RefFrame) { p.Name, p.Hidden = "", false })
+	raw, _ := json.Marshal(&cp)
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
+}
+
+func bomRecords[T any](src []*T, clean func(*T)) []*T {
+	var out []*T
+	for _, record := range src {
+		if record != nil {
+			cp := *record
+			clean(&cp)
+			out = append(out, &cp)
+		}
+	}
+	return out
+}
+
+func bomNormFloat(v float64) float64 {
+	if v == 0 {
+		return 0
+	}
+	return v
+}
+
+func bomNormVec2(v Vec2) Vec2 {
+	return Vec2{X: bomNormFloat(v.X), Y: bomNormFloat(v.Y)}
+}
+
+func bomNormVec3(v Vec3) Vec3 {
+	return Vec3{X: bomNormFloat(v.X), Y: bomNormFloat(v.Y), Z: bomNormFloat(v.Z)}
+}
+
+func bomNormPlane(p Plane) Plane {
+	return Plane{
+		Origin: bomNormVec3(p.Origin),
+		XDir:   bomNormVec3(p.XDir),
+		YDir:   bomNormVec3(p.YDir),
+	}
+}
+
+type bomRowIdentity struct {
+	sourced    bool
+	stableKey  string
+	revKey     string
+	definition string
+}
+
+func bomRowOrigin(c *AssemblyComponent, doc *Document, base string) (string, bool) {
+	if p := normalizeBOMSourcePath(c.SourcePath); p != "" {
+		return "file:" + p, true
+	}
+	if id := strings.TrimSpace(c.SourceDocID); id != "" {
+		return "tab:" + id, true
+	}
+	if doc == nil {
+		return "label:" + base, false
+	}
+	return "", false
+}
+
+func bomStableRowKey(origin, resolvedID, material string, density float64) string {
+	raw, _ := json.Marshal([]any{origin, resolvedID, strings.TrimSpace(material), density})
+	return fmt.Sprintf("row-%x", sha256.Sum256(raw))
+}
+
+func bomDefinitionRowKey(origin, definition, resolvedID, material string, density float64) string {
+	raw, _ := json.Marshal([]any{origin, definition, resolvedID, strings.TrimSpace(material), density})
+	return fmt.Sprintf("row-%x", sha256.Sum256(raw))
+}
+
+func resolveBOMRowIdentity(rc *ResolvedComponent, base, material string, density float64, cache map[*Document]string) bomRowIdentity {
+	c := rc.Comp
+	doc := rc.PartDoc
+	if doc == nil {
+		doc = c.EmbeddedPart
+	}
+	origin, sourced := bomRowOrigin(c, doc, base)
+	// A saved assembly and a rigid snapshot can cite the same file at
+	// different revisions. Their effective material may also differ.
+	definition := cachedBOMDocumentFingerprint(doc, cache)
+	revKey := bomDefinitionRowKey(origin, definition, rc.ResolvedID, material, density)
+	stableKey := ""
+	if sourced {
+		stableKey = bomStableRowKey(origin, rc.ResolvedID, material, density)
+	}
+	return bomRowIdentity{
+		sourced:    sourced,
+		stableKey:  stableKey,
+		revKey:     revKey,
+		definition: definition,
+	}
+}

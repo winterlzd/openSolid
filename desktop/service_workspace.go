@@ -593,7 +593,7 @@ func (s *Solid) propagatePartUpdateLocked(partTabID, partPath string) {
 	// Evict its evaluated copy even when only the drawing remains open.
 	for path, entry := range s.ws.diskAsmCache {
 		for _, c := range entry.doc.Components {
-			if (partTabID != "" && c.SourceDocID == partTabID) || sameFilePath(c.SourcePath, partPath) {
+			if c.EmbeddedAssembly == nil && ((partTabID != "" && c.SourceDocID == partTabID) || sameFilePath(c.SourcePath, partPath)) {
 				delete(s.ws.diskAsmCache, path)
 				break
 			}
@@ -607,7 +607,7 @@ func (s *Solid) propagatePartUpdateLocked(partTabID, partPath string) {
 		}
 		matched := false
 		for _, c := range t.asmDoc.Components {
-			if (partTabID != "" && c.SourceDocID == partTabID) || sameFilePath(c.SourcePath, partPath) {
+			if c.EmbeddedAssembly == nil && ((partTabID != "" && c.SourceDocID == partTabID) || sameFilePath(c.SourcePath, partPath)) {
 				matched = true
 				if partTab != nil && partTab.partDoc != nil {
 					c.EmbeddedPart = clonePartDoc(partTab.partDoc)
@@ -646,7 +646,7 @@ func (s *Solid) propagatePartUpdateLocked(partTabID, partPath string) {
 				if v.SourceKind == "assembly" {
 					if v.EmbeddedAssembly != nil && partTab != nil && partTab.partDoc != nil {
 						for _, c := range v.EmbeddedAssembly.Components {
-							if (partTabID != "" && c.SourceDocID == partTabID) || sameFilePath(c.SourcePath, partPath) {
+							if c.EmbeddedAssembly == nil && ((partTabID != "" && c.SourceDocID == partTabID) || sameFilePath(c.SourcePath, partPath)) {
 								c.EmbeddedPart = clonePartDoc(partTab.partDoc)
 								matched = true
 							}

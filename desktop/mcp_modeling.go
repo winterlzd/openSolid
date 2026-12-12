@@ -1972,7 +1972,7 @@ func compactRuntimeInfo(info map[string]any) map[string]any {
 	case "drawing":
 		keys = append(keys, "views", "dimensions", "controls")
 	case "assembly":
-		keys = append(keys, "components", "mates")
+		keys = append(keys, "components", "assemblyLeaves", "mates")
 	case "part":
 		keys = append(keys, "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions")
 	}
@@ -2536,4 +2536,61 @@ func sketchDiagnostics(t *docTab, args mcpSketchArgs) (map[string]any, error) {
 		summary["entities"] = affected
 	}
 	return summary, nil
+}
+
+// Keep the assembly overview small. Expand one rigid instance or inspect
+// local topology for a single physical part only when explicitly requested.
+func compactAssemblyTarget(t *docTab, id string, limit int) (map[string]any, error) {
+	if t.asmBuild == nil || t.asmBuild.TreeError != "" || t.asmDrag != nil {
+		return nil, fmt.Errorf("请先结束拖动并重建装配体")
+	}
+	rc := t.asmBuild.ByID[id]
+	if rc == nil || rc.Comp == nil || rc.Comp.Suppressed || rc.ConfigurationError != "" {
+		return nil, fmt.Errorf("零部件 %q 不存在、已压缩或失效", id)
+	}
+	if limit <= 0 {
+		limit = 12
+	}
+	limit = min(limit, 64)
+	out := map[string]any{"docId": t.id, "revision": t.rev, "id": id, "name": rc.Comp.Name, "pos": vec3Arr(rc.Comp.Pose.Pos), "rotation": rc.Comp.Pose.Rot, "volume": round4(rc.Volume)}
+	if rc.Comp.PatternID != "" {
+		out["patternId"] = rc.Comp.PatternID
+	}
+	if rc.SubBuild != nil {
+		leaves := make([]map[string]any, 0)
+		count := 0
+		for _, l := range t.asmBuild.Components {
+			if l.OwnerID != id {
+				continue
+			}
+			count++
+			if len(leaves) >= limit {
+				continue
+			}
+			c := l.Comp
+			item := map[string]any{"id": c.ID, "subPath": strings.TrimPrefix(c.ID, id+"/"), "name": c.PartName, "pos": vec3Arr(c.Pose.Pos), "volume": round4(l.Volume), "material": c.Material}
+			if c.Hidden {
+				item["hidden"] = true
+			}
+			if l.ResolvedID != "" {
+				item["resolvedId"] = l.ResolvedID
+			}
+			leaves = append(leaves, item)
+		}
+		out["rigid"], out["leafCount"], out["leaves"] = true, count, leaves
+		return out, nil
+	}
+	if rc.OwnerID != "" {
+		out["componentId"] = rc.OwnerID
+		out["subPath"] = strings.TrimPrefix(id, rc.OwnerID+"/")
+	} else {
+		out["componentId"] = id
+	}
+	out["space"] = "part-local"
+	out["faces"] = collectCompactFaces(rc.LocalTess, -1, false, nil, "", limit)
+	out["edges"] = collectCompactEdges(rc.LocalTess, -1, "", limit)
+	if rc.ResolvedID != "" {
+		out["resolvedId"] = rc.ResolvedID
+	}
+	return out, nil
 }

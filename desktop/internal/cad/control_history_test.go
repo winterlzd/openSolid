@@ -105,7 +105,7 @@ func TestControlHistoryCrossViewRenameTransformAndRoundTrip(t *testing.T) {
 		t.Fatalf("MarshalDrawing: %v", err)
 	}
 	doc2, err := UnmarshalDrawing(raw)
-	if err != nil || doc2.Version != DrawingVersion {
+	if err != nil || doc2.Version != 7 {
 		t.Fatalf("UnmarshalDrawing: ver=%d err=%v", doc2.Version, err)
 	}
 	sh2 := doc2.ActiveSheet()

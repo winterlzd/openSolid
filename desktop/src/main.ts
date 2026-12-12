@@ -1919,6 +1919,11 @@ function renderTreePanel() {
             apply(await Solid.setComponentConfiguration(comp.id, id, docId, revision));
           });
         },
+        refreshSubassembly(compId) {
+          if (!snap?.assembly) return;
+          void Solid.refreshSubassembly(compId, snap.docId, snap.revision)
+            .then(apply).catch((err) => showToast(err, true));
+        },
         openPart(compId) {
           void Solid.openComponentPart(compId).then(apply).catch((err) => showToast(err, true));
         },
@@ -2984,7 +2989,7 @@ function renderBreadcrumbBar() {
     ];
     if (selectedAsmCompIds[0]) {
       const comp = snap.assembly.components.find((c) => c.id === selectedAsmCompIds[0]);
-      if (comp) items.push({ id: comp.id, kind: "component", label: comp.name, icon: "logo" });
+      if (comp) items.push({ id: comp.id, kind: "component", label: comp.name, icon: comp.rigid ? "assemblyDoc" : "logo" });
     }
     renderBreadcrumb($("#breadcrumb"), items, (it) => {
       if (it.kind === "component") {
@@ -4694,9 +4699,20 @@ function pickToMateRef(hit: ViewportPick | null): { ref: MateRef; label: string 
     return { ref, label: formatMateRefLabel(ref, snap.assembly.components) };
   }
   if (hit.componentId) {
+    const leaf = snap.assembly.leaves?.find(c => c.id === hit.componentId);
+    const root = snap.assembly.components.find(c => c.id === (leaf?.ownerId ?? hit.componentId));
+    if (!root || root.patternId) {
+      showToast("阵列实例由源零部件驱动，请选择源零部件建立配合", true);
+      return null;
+    }
+    if (leaf && (!hit.topoId || hit.kind === "vertex")) {
+      showToast("子装配配合需要选择可追踪的面或边线", true);
+      return null;
+    }
     const rk = hit.refKind ?? (hit.kind === "edge" ? "edge" : hit.kind === "vertex" ? "vertex" : "face");
     const ref: MateRef = {
-      componentId: hit.componentId,
+      componentId: root.id,
+      subPath: leaf?.subPath,
       refKind: rk,
       topoId: hit.topoId,
       localPoint: hit.localPoint ?? hit.point,
@@ -4712,6 +4728,7 @@ function pickToMateRef(hit: ViewportPick | null): { ref: MateRef; label: string 
 async function handleAssemblyCanvasDown(ev: CanvasEvent) {
   if (!snap?.assembly) return;
   const hit = vp.pickAt(ev.x, ev.y);
+  const ownerId = hit?.componentId && (snap.assembly.leaves?.find(c => c.id === hit.componentId)?.ownerId ?? hit.componentId);
 
   if (asmPanel === "mate") {
     const picked = pickToMateRef(hit);
@@ -4743,11 +4760,11 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent) {
   }
 
   if (asmPanel === "explode") {
-    if (hit?.componentId) {
-      const exists = explodeDraft.selectedCompIds.includes(hit.componentId);
+    if (ownerId) {
+      const exists = explodeDraft.selectedCompIds.includes(ownerId);
       const next = ev.ctrl || ev.shift
-        ? (exists ? explodeDraft.selectedCompIds.filter((id) => id !== hit.componentId) : [...explodeDraft.selectedCompIds, hit.componentId])
-        : [hit.componentId];
+        ? (exists ? explodeDraft.selectedCompIds.filter((id) => id !== ownerId) : [...explodeDraft.selectedCompIds, ownerId])
+        : [ownerId];
       explodeDraft = { ...explodeDraft, selectedCompIds: next };
       selectedAsmCompIds = next;
       vp.highlightComponents(next);
@@ -4823,13 +4840,13 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent) {
     quickMateRefs = [];
   }
 
-  if (hit?.componentId) {
-    selectedAsmCompIds = [hit.componentId];
-    selectedTreePrimary = `component:${hit.componentId}`;
+  if (ownerId) {
+    selectedAsmCompIds = [ownerId];
+    selectedTreePrimary = `component:${ownerId}`;
     selectedTreeKeys = [selectedTreePrimary];
     vp.highlightComponents(selectedAsmCompIds);
     if (asmPanel === "move") {
-      moveDraft = { ...moveDraft, compId: hit.componentId };
+      moveDraft = { ...moveDraft, compId: ownerId };
       renderProps();
     }
     renderTreePanel();
@@ -5114,7 +5131,7 @@ async function handleAssemblyCommand(id: string) {
   evalPanel = null;
 
   if (id === "asm:insert") {
-    const openParts = (snap.tabs ?? []).filter((t) => t.kind === "part");
+    const openParts = (snap.tabs ?? []).filter((t) => t.kind === "part" || t.kind === "assembly" && t.id !== snap?.docId);
     insertDraft = {
       ...insertDraft,
       mode: openParts.length > 0 ? "openDoc" : "preset",
@@ -5206,7 +5223,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
   if (asmPanel === "insert") {
     managerTab = "props";
     renderManagerTabsOnly();
-    const openParts = (snap?.tabs ?? []).filter((t) => t.kind === "part");
+    const openParts = (snap?.tabs ?? []).filter((t) => t.kind === "part" || t.kind === "assembly" && t.id !== snap?.docId);
     renderInsertComponentPM(panel, openParts, insertDraft, units, asm.components.length === 0, {
       update(patch) {
         if (patch.sourceDocId && patch.sourceDocId !== insertDraft.sourceDocId) patch.configurationId = "";

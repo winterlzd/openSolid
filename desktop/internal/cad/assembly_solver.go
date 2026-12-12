@@ -247,6 +247,9 @@ func SolveAssembly(doc *AssemblyDoc, opts AssemblySolveOptions) AssemblySolveRes
 			it2 := sol.runLM(10, opts.Tolerance*0.1, false, AssemblySolveOptions{})
 			res.Iterations = it1 + it2
 		} else {
+			if len(sol.transmissions) == 0 {
+				sol.seedConcentricFrames()
+			}
 			res.Iterations = sol.runLM(opts.MaxIter, opts.Tolerance, false, AssemblySolveOptions{})
 		}
 		// Write solved poses back into the document components.
@@ -255,8 +258,8 @@ func SolveAssembly(doc *AssemblyDoc, opts AssemblySolveOptions) AssemblySolveRes
 		}
 	}
 
-	// Evaluate final hard residuals & Jacobian without hemisphere guards for clean DOF analysis.
-	rHard, jHard, spans := sol.assemble(false, AssemblySolveOptions{}, false)
+	// Evaluate the same signed alignment constraints used by the solver.
+	rHard, jHard, spans := sol.assemble(false, AssemblySolveOptions{})
 	maxResid := 0.0
 	for _, v := range rHard {
 		if av := math.Abs(v); av > maxResid {
@@ -722,7 +725,7 @@ func (s *asmSolver) runLM(maxIter int, tol float64, includeDrag bool, opts Assem
 	}
 	lambda := 1e-3
 	iters := 0
-	r, jac, _ := s.assemble(includeDrag, opts, true)
+	r, jac, _ := s.assemble(includeDrag, opts)
 	if len(r) == 0 {
 		return 0
 	}
@@ -807,7 +810,7 @@ func (s *asmSolver) runLM(maxIter int, tol float64, includeDrag bool, opts Assem
 				s.poses[ci] = saved[ci].Perturb(dt, dw)
 			}
 
-			rNew, jNew, _ := s.assemble(includeDrag, opts, true)
+			rNew, jNew, _ := s.assemble(includeDrag, opts)
 			costNew := 0.5 * dotSlice(rNew, rNew)
 			if costNew < cost || math.Abs(cost-costNew) < 1e-18 {
 				r, jac, cost = rNew, jNew, costNew
@@ -836,7 +839,7 @@ func dotSlice(a, b []float64) float64 {
 	return sum
 }
 
-func (s *asmSolver) assemble(includeDrag bool, opts AssemblySolveOptions, withHemiGuard bool) ([]float64, [][]float64, []mateRowSpan) {
+func (s *asmSolver) assemble(includeDrag bool, opts AssemblySolveOptions) ([]float64, [][]float64, []mateRowSpan) {
 	nCols := len(s.freeComps) * 6
 	var res []float64
 	var jac [][]float64
@@ -892,21 +895,14 @@ func (s *asmSolver) assemble(includeDrag bool, opts AssemblySolveOptions, withHe
 		emit(s.ls*(vA.Dot(vB)-targetCos), row)
 	}
 
-	// Primitive Parallel: 2 orthogonal P2 rows + optional hemisphere guard
+	// The two tangent projections alone also vanish at the antipode.
+	// Complete the orthonormal frame so the squared error is the smooth
+	// chord distance 2*(1 - sign*dot). The third row vanishes to first
+	// order at the solution and adds no spurious rotational constraint.
 	emitParallel := func(a, b worldRef, sign float64) {
 		emitP2(a.compIdx, a.t1, b.compIdx, b.u, 0)
 		emitP2(a.compIdx, a.t2, b.compIdx, b.u, 0)
-		if withHemiGuard && sign != 0 {
-			dot := sign * a.u.Dot(b.u)
-			if dot < 0.0 {
-				sq := math.Sqrt(math.Max(1e-12, 1.0-dot))
-				coef := -0.5 * sign * s.ls / sq
-				row := newRow()
-				addGradDir(row, a.compIdx, a.u, b.u.Scale(coef))
-				addGradDir(row, b.compIdx, b.u, a.u.Scale(coef))
-				emit(s.ls*sq, row)
-			}
-		}
+		emitP2(a.compIdx, a.u, b.compIdx, b.u, sign)
 	}
 
 	// Primitive P3: pB - pA = 0 (3 rows)
@@ -1008,30 +1004,10 @@ func (s *asmSolver) assemble(includeDrag bool, opts AssemblySolveOptions, withHe
 			emitP1(rA, rB, rA.t2, 0)
 			emitParallel(rA, rB, sign)
 			if m.LockRotation {
-				// Extra 1 equation locking spin around the shared axis.
-				uALoc := m.RefA.LocalAxis.Unit()
-				if uALoc.Len() < 0.5 {
-					uALoc = m.RefA.LocalNormal.Unit()
-				}
-				uBLoc := m.RefB.LocalAxis.Unit()
-				if uBLoc.Len() < 0.5 {
-					uBLoc = m.RefB.LocalNormal.Unit()
-				}
-				plA := PlaneFromNormal(Vec3{}, uALoc)
-				refBLoc := plA.YDir
-				if m.LockRelPose != nil {
-					refBLoc = m.LockRelPose.Rot.Conj().Rotate(plA.YDir)
-				}
-				// Project orthogonal to B's axis so spin lock is purely axial twist.
-				refBLoc = refBLoc.Sub(uBLoc.Scale(refBLoc.Dot(uBLoc))).Unit()
-				if refBLoc.Len() < 0.5 {
-					refBLoc = PlaneFromNormal(Vec3{}, uBLoc).YDir
-				}
-				pB, _, okB := s.poseOf(m.RefB.ComponentID)
-				if okB {
-					vB := pB.TransformDir(refBLoc).Unit()
-					emitP2(rA.compIdx, rA.t1, rB.compIdx, vB, 0)
-				}
+				vB := s.lockedTangent(m, rA, rB)
+				// A signed pair distinguishes a half-turn from the captured angle.
+				emitP2(rA.compIdx, rA.t1, rB.compIdx, vB, 0)
+				emitP2(rA.compIdx, rA.t2, rB.compIdx, vB, 1)
 			}
 
 		case MateParallel:

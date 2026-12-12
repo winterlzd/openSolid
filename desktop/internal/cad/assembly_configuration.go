@@ -120,7 +120,14 @@ func (b *AssemblyBuildResult) CheckConfigurations() error {
 	if b == nil {
 		return fmt.Errorf("装配体尚未重建")
 	}
-	for _, rc := range b.Components {
+	if b.TreeError != "" {
+		return fmt.Errorf("%s", b.TreeError)
+	}
+	instances := b.Roots
+	if instances == nil {
+		instances = b.Components
+	}
+	for _, rc := range instances {
 		if rc != nil && rc.Comp != nil && !rc.Comp.Suppressed && rc.ConfigurationError != "" {
 			return fmt.Errorf("%s：%s", rc.Comp.Name, rc.ConfigurationError)
 		}

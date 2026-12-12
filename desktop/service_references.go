@@ -70,6 +70,10 @@ func (s *Solid) commitMateTrial(t *docTab, trial *cad.AssemblyDoc, id, label str
 		return Snapshot{}, err
 	}
 	build := trial.Rebuild(s.ws)
+	if build.TreeError != "" {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("%s", build.TreeError)
+	}
 	if m.Error != "" {
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("%s", m.Error)

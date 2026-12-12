@@ -69,7 +69,7 @@ export function formatMateRefLabel(ref: MateRef, comps: ComponentView[]): string
     return planeName(ref.topoId || "Front");
   }
   const comp = comps.find((c) => c.id === ref.componentId);
-  const cname = comp?.name ?? ref.componentId;
+  const cname = (comp?.name ?? ref.componentId) + (ref.subPath ? "/" + ref.subPath : "");
   const rk =
     ref.refKind === "face"
       ? (ref.radius && ref.radius > 0 ? "圆柱面" : "面")
@@ -89,6 +89,7 @@ function mateSummaryText(m: MateView, comps: ComponentView[]): string {
   const base = m.name || (MATE_LABELS[m.kind]?.label ?? m.kind);
   const compA = m.refA.componentId ? (comps.find((c) => c.id === m.refA.componentId)?.name ?? m.refA.componentId) : planeName(m.refA.topoId || "基准面");
   const compB = m.refB.componentId ? (comps.find((c) => c.id === m.refB.componentId)?.name ?? m.refB.componentId) : planeName(m.refB.topoId || "基准面");
+  const targets = [compA + (m.refA.subPath ? "/" + m.refA.subPath : ""), compB + (m.refB.subPath ? "/" + m.refB.subPath : "")].join(", ");
   const extra =
     m.kind === "distance"
       ? ` [${m.value.toFixed(1)} mm]`
@@ -97,8 +98,8 @@ function mateSummaryText(m: MateView, comps: ComponentView[]): string {
         : m.kind === "concentric" && m.lockRotation
           ? " [锁转]"
           : "";
-  if (isMechanical(m.kind)) return `${base} [${driveRatio(m)}] (${compA}, ${compB})`;
-  return `${base} (${compA}, ${compB})${extra}`;
+  if (isMechanical(m.kind)) return `${base} [${driveRatio(m)}] (${targets})`;
+  return `${base} (${targets})${extra}`;
 }
 
 // ---- Assembly FeatureManager Tree -----------------------------------------
@@ -113,6 +114,7 @@ export interface AssemblyTreeHandlers {
   cycleColor(compId: string, nextColor: string): void;
   isolateComponent(compId: string): void;
   openPart(compId: string): void;
+  refreshSubassembly(compId: string): void;
   configure(comp: ComponentView): void;
   removeComponent(compId: string): void;
   renameItem(kind: string, id: string): void;
@@ -329,12 +331,36 @@ export function renderAssemblyTree(
     addRow({ depth: 1, key: "origin", kind: "origin", id: "origin", iconName: "origin", label: "原点" });
   }
 
+  // Keep child paths available for inspection without making a leaf a
+  // second editable instance in the parent document.
+  const children = new Map<string, ComponentView[]>();
+  for (const leaf of asm.leaves ?? []) {
+    if (!leaf.ownerId) continue;
+    if (!children.has(leaf.ownerId)) children.set(leaf.ownerId, []);
+    children.get(leaf.ownerId)!.push(leaf);
+  }
+  const showLeaves = (parent: ComponentView, depth: number) => {
+    for (const leaf of children.get(parent.id) ?? []) {
+      const name = leaf.name.startsWith(parent.name + " / ") ? leaf.name.slice(parent.name.length + 3) : leaf.name;
+      addRow({
+        depth, key: `leaf:${leaf.id}`, kind: "assemblyLeaf", id: leaf.id,
+        iconName: "logo",
+        label: name + (leaf.configurationName ? ` [${leaf.configurationName}]` : ""),
+        badge: leaf.hidden ? "隐藏" : leaf.material,
+        tooltip: `${leaf.name} · ${leaf.id} · ${leaf.volume.toFixed(1)} mm³ · 随子装配整体移动`,
+        onClick: (additive) => handlers.select(parent.id, "component", additive),
+      });
+    }
+  };
   // 3. Components (non-pattern top-level components first)
   const topComps = asm.components.filter((c) => !c.patternId);
   for (const comp of topComps) {
-    if (filter && !comp.name.toLowerCase().includes(filter) && !comp.partName.toLowerCase().includes(filter) && !comp.configurationName?.toLowerCase().includes(filter)) continue;
+    const leaves = children.get(comp.id) ?? [];
+    const leafMatch = !!filter && leaves.some(l => [l.name,l.id,l.material,l.configurationName].some(v => v?.toLowerCase().includes(filter)));
+    if (filter && !leafMatch && !comp.name.toLowerCase().includes(filter) && !comp.partName.toLowerCase().includes(filter) && !comp.configurationName?.toLowerCase().includes(filter)) continue;
     const key = `component:${comp.id}`;
-    const isExp = opts.expandedKeys.has(key);
+    const isExp = opts.expandedKeys.has(key) || leafMatch;
+    const offline = comp.rigid && !comp.sourceDocId && !comp.sourcePath;
     const prefix = comp.dofPrefix || (comp.fixed ? "(f)" : comp.dofStatus === "under_defined" ? "(-)" : comp.dofStatus === "over_defined" ? "(+)" : comp.dofStatus === "unsatisfied" ? "(!)" : "");
     const prefixClass =
       prefix === "(f)"
@@ -350,11 +376,11 @@ export function renderAssemblyTree(
       key,
       kind: "component",
       id: comp.id,
-      iconName: "logo",
+      iconName: comp.rigid ? "assemblyDoc" : "logo",
       label: comp.name + (comp.configurationName ? "  [" + comp.configurationName + "]" : ""),
       prefix,
       prefixClass,
-      badge: comp.configurationError ? "配置失效" : comp.suppressed ? "压缩" : comp.hidden ? "隐藏" : comp.transparent ? "透明" : "",
+      badge: comp.configurationError ? (comp.rigid ? "重建失效" : "配置失效") : comp.suppressed ? "压缩" : comp.hidden ? "隐藏" : comp.transparent ? "透明" : comp.rigid ? `刚性 · ${leaves.length}` : "",
       expandable: true,
       expanded: isExp,
       suppressed: comp.suppressed,
@@ -362,7 +388,7 @@ export function renderAssemblyTree(
       tooltip: comp.configurationError || `${comp.name}${comp.configurationName ? ` · ${comp.configurationId ? "指定" : "跟随"} ${comp.configurationName}` : ""} · ${comp.fixed ? "固定" : `剩余 ${comp.remainingDof} 自由度`} · 体积 ${comp.volume.toFixed(1)} mm³`,
       comp,
       onDblClick() {
-        handlers.openPart(comp.id);
+        if (!offline) handlers.openPart(comp.id);
       },
       onContext(x, y) {
         const items: ContextMenuItem[] = [
@@ -372,7 +398,9 @@ export function renderAssemblyTree(
           { id: "suppress", label: comp.suppressed ? "解除压缩" : "压缩", icon: "cancel" },
           { id: "isolate", label: "孤立", icon: "hideShow" },
           { separator: true },
-          { id: "openPart", label: "打开零件", icon: "logo" },
+          { id: "openPart", label: comp.rigid ? "打开源装配体" : "打开零件", icon: comp.rigid ? "assemblyDoc" : "logo", disabled: offline, reason: "仅有内嵌快照" },
+          comp.rigid ? { id: "refresh", label: "更新子装配", icon: "rebuild",
+            disabled: comp.suppressed || offline, reason: comp.suppressed ? "请先解除压缩" : "仅有内嵌快照" } :
           { id: "configure", label: "引用配置…", icon: "properties",
             disabled: comp.suppressed || !(comp.configurationId || comp.configurations?.length),
             reason: comp.suppressed ? "请先解除压缩" : comp.configurationId || comp.configurations?.length ? "" : "在源零件的配置管理器中添加配置" },
@@ -387,6 +415,7 @@ export function renderAssemblyTree(
           else if (act === "suppress") handlers.toggleSuppress(comp.id);
           else if (act === "isolate") handlers.isolateComponent(comp.id);
           else if (act === "openPart") handlers.openPart(comp.id);
+          else if (act === "refresh") handlers.refreshSubassembly(comp.id);
           else if (act === "configure") handlers.configure(comp);
           else if (act === "rename") handlers.renameItem("component", comp.id);
           else if (act === "delete") handlers.removeComponent(comp.id);
@@ -401,15 +430,25 @@ export function renderAssemblyTree(
         kind: "componentMeta",
         id: comp.id,
         iconName: "material",
-        label: `${comp.material || "合金钢"} · ${comp.volume.toFixed(1)} mm³`,
+        label: `${comp.rigid ? "刚性快照" : comp.material || "合金钢"} · ${comp.volume.toFixed(1)} mm³`,
       });
+      if (comp.rigid) {
+        showLeaves(comp, 2);
+        if (offline) continue;
+        if (!comp.suppressed) addRow({
+          depth: 2, key: `component-refresh:${comp.id}`, kind: "componentAction",
+          id: comp.id, iconName: "rebuild", label: "更新子装配",
+          tooltip: "重新读取源装配。配合失效时保留原快照，可撤销。",
+          onClick: () => handlers.refreshSubassembly(comp.id),
+        });
+      }
       addRow({
         depth: 2,
         key: `component-open:${comp.id}`,
         kind: "componentAction",
         id: comp.id,
         iconName: "open",
-        label: "打开源零件…",
+        label: comp.rigid ? "打开源装配体…" : "打开源零件…",
         onClick() {
           handlers.openPart(comp.id);
         },
@@ -509,6 +548,8 @@ export function renderAssemblyTree(
           id: p.id,
           iconName: p.kind === "circular" ? "circular" : "pattern",
           label: `${p.name} (${insts.length + p.sourceIds.length} 实例)`,
+          expandable: insts.length > 0,
+          expanded: opts.expandedKeys.has(`pattern:${p.id}`),
           suppressed: p.suppressed,
           onContext(x, y) {
             showContextMenu(
@@ -521,6 +562,19 @@ export function renderAssemblyTree(
             );
           },
         });
+        if (opts.expandedKeys.has(`pattern:${p.id}`)) {
+          for (const inst of insts) {
+            const key = `component:${inst.id}`;
+            addRow({
+              depth: 3, key, kind: "component", id: inst.id,
+              iconName: inst.rigid ? "assemblyDoc" : "logo",
+              label: inst.name, badge: "阵列",
+              expandable: !!inst.rigid, expanded: opts.expandedKeys.has(key),
+              tooltip: inst.id + " · 由阵列源驱动",
+            });
+            if (inst.rigid && opts.expandedKeys.has(key)) showLeaves(inst, 4);
+          }
+        }
       }
     }
   }
@@ -618,7 +672,8 @@ export function renderInsertComponentPM(
 ) {
   host.replaceChildren();
   const u = unitLabel(units);
-  const available = draft.mode === "openDoc" ? openParts.find(p => p.id === draft.sourceDocId)?.configurations : undefined;
+  const source = draft.mode === "openDoc" ? openParts.find(p => p.id === draft.sourceDocId) : undefined;
+  const available = source?.configurations;
   const wrap = document.createElement("div");
   wrap.className = "property";
   wrap.innerHTML = `
@@ -631,20 +686,21 @@ export function renderInsertComponentPM(
           <button type="button" class="iconbtn cancel" id="pm-cancel" title="关闭 (Esc)">✕</button>
         </div>
       </div>
-      <div class="pm-note">${isFirstComponent ? "首个插入的零部件将默认在原点固定 (f)。" : "选择打开的零件、从磁盘浏览或快速插入预设件。"}</div>
+      <div class="pm-note">${isFirstComponent ? "首个插入的零部件将默认在原点固定 (f)。" : "选择零件或装配体，也可以从磁盘或预设件插入。"}</div>
     </div>
     <div class="pm-body">
       <div class="pm-group">
-        <div class="pm-group-hd">打开的零件文档 (${openParts.length})</div>
+        <div class="pm-group-hd">已打开的零件和装配体 (${openParts.length})</div>
         <div class="pm-group-body">
           ${openParts.length === 0
-            ? `<div class="pm-note">当前无已打开的零件标签页。</div>`
+            ? `<div class="pm-note">未打开其他零件或装配体。</div>`
             : `<div class="asm-pick-list">${openParts.map((p) => `
                 <button type="button" class="asm-pick-item ${draft.mode === "openDoc" && draft.sourceDocId === p.id ? "active" : ""}" data-doc-id="${escapeHTML(p.id)}">
-                  ${icon("logo")}<span>${escapeHTML(p.title)}</span>
+                  ${icon(p.kind === "assembly" ? "assemblyDoc" : "logo")}<span>${escapeHTML(p.title)}${p.kind === "assembly" ? " [刚性装配]" : ""}</span>
                 </button>`).join("")}</div>`}
+          ${source?.kind === "assembly" ? `<div class="pm-note">子装配以刚性快照插入。源装配修改后，可在树中右键选择“更新子装配”。</div>` : ""}
           ${available?.length ? `<label class="component-config">引用配置<select id="ic-configuration">${configurationOptions(available,draft.configurationId)}</select></label>` : ""}
-          <button type="button" class="relbtn" id="ic-browse" style="width:100%;justify-content:center;margin-top:4px">${icon("open")} 浏览 .osd 零件文件…</button>
+          <button type="button" class="relbtn" id="ic-browse" style="width:100%;justify-content:center;margin-top:4px">${icon("open")} 浏览 .osd / .osa 文件…</button>
         </div>
       </div>
 

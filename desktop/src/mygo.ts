@@ -21,6 +21,8 @@ export interface AssemblyComponent {
   sourcePath?: string;
   /** portable/virtual part fallback */
   embeddedPart?: Document;
+  /** rigid sub-assembly snapshot */
+  embeddedAssembly?: AssemblyDoc;
   pose: Pose;
   fixed: boolean;
   suppressed?: boolean;
@@ -95,6 +97,7 @@ export interface AssemblySectionViewResult {
 
 /** AssemblyView is the complete viewport & tree payload for an assembly tab. */
 export interface AssemblyView {
+  leaves?: ComponentView[];
   components: ComponentView[];
   mates: MateView[];
   patterns: ComponentPattern[];
@@ -206,6 +209,9 @@ export interface ComponentPattern {
 
 /** ComponentView represents one real or pattern-expanded component instance in the viewport & tree. */
 export interface ComponentView {
+  rigid?: boolean;
+  ownerId?: string;
+  subPath?: string;
   configurationId?: string;
   configurationName?: string;
   resolvedId?: string;
@@ -1255,6 +1261,8 @@ export interface MateRef {
   sourceClass?: string;
   /** "" = assembly ref ("Front"|"Top"|"Right"|"Origin") */
   componentId: string;
+  /** relative leaf path inside sub-assembly ("/" levels, ":" pattern) */
+  subPath?: string;
   /** "face"|"edge"|"axis"|"vertex"|"plane"|"origin" */
   refKind: string;
   topoId?: TopoID;
@@ -2160,9 +2168,9 @@ export const Solid = {
   importModelItems: bind<[string, string, string, number], Snapshot>("Solid.ImportModelItems", (viewID: string, modelID: string, docID: string, revision: number) => [viewID, modelID, docID, revision]),
   /** InferMateKind returns the SolidWorks Quick Mates default mate kind and all valid kinds for (refA, refB). */
   inferMateKind: bind<[MateRef, MateRef], MateInferenceView>("Solid.InferMateKind", (refA: MateRef, refB: MateRef) => [refA, refB]),
-  /** InsertComponent inserts an open Part tab, disk .osd file, or built-in preset part into the active assembly. */
+  /** InsertComponent inserts a part, a preset or a rigid assembly snapshot. */
   insertComponent: bind<[InsertComponentInput], Snapshot>("Solid.InsertComponent", (in_: InsertComponentInput) => [in_]),
-  /** InsertComponentDialog opens a native .osd file picker in GUI mode and inserts the chosen part. */
+  /** InsertComponentDialog accepts both parts and rigid subassemblies. */
   insertComponentDialog: bind<[], Snapshot>("Solid.InsertComponentDialog", () => []),
   /**
    * InspectExact evaluates the active part with the OCCT process, with no change
@@ -2258,6 +2266,11 @@ export const Solid = {
   recoverDocument: bind<[string], Snapshot>("Solid.RecoverDocument", (id: string) => [id]),
   /** Redo reapplies the change Undo reverted on the active tab. */
   redo: bind<[], Snapshot>("Solid.Redo", () => []),
+  /**
+   * RefreshSubassembly is an explicit revision-checked transaction. A failed
+   * external reference, broken child or lost parent mate leaves the old snapshot.
+   */
+  refreshSubassembly: bind<[string, string, number], Snapshot>("Solid.RefreshSubassembly", (compID: string, docID: string, revision: number) => [compID, docID, revision]),
   /** RemoveComponent deletes a component and cleans up mates/patterns/explode steps referencing it. */
   removeComponent: bind<[string], Snapshot>("Solid.RemoveComponent", (compID: string) => [compID]),
   /** RenameItem renames a part, assembly, drawing, component, sheet, sketch, feature, or reference geometry. */

@@ -1579,6 +1579,9 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 // --- 10. assembly ---
 
 type mcpAssemblyArgs struct {
+	DocID              string                `json:"docId,omitempty"`
+	Revision           int                   `json:"revision,omitempty"`
+	Limit              int                   `json:"limit,omitempty"`
 	ConfigurationID    *string               `json:"configurationId,omitempty"`
 	Action             string                `json:"action"`
 	PartDocIDs         []string              `json:"partDocIds,omitempty"`
@@ -1641,6 +1644,15 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+
+	case "refresh":
+		if args.DocID == "" || args.Revision <= 0 {
+			return nil, mcp.InvalidParamsError("refresh requires docId and revision from assembly.inspect")
+		}
+		if _, err := a.svc.RefreshSubassembly(args.ComponentID, args.DocID, args.Revision); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(args.ComponentID)), nil
 
 	case "set_configuration":
 		if args.ConfigurationID == nil {
@@ -1803,12 +1815,13 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(map[string]any{
-			"volume":       round4(mp.Volume),
-			"area":         round4(mp.Area),
-			"mass":         round4(mp.Mass),
-			"centerOfMass": vec3Arr(mp.CenterOfMass),
-			"boundsMin":    vec3Arr(mp.BoundsMin),
-			"boundsMax":    vec3Arr(mp.BoundsMax),
+			"componentCount": mp.ComponentCount,
+			"volume":         round4(mp.Volume),
+			"area":           round4(mp.Area),
+			"mass":           round4(mp.Mass),
+			"centerOfMass":   vec3Arr(mp.CenterOfMass),
+			"boundsMin":      vec3Arr(mp.BoundsMin),
+			"boundsMax":      vec3Arr(mp.BoundsMax),
 		}), nil
 
 	case "inspect":
@@ -1817,6 +1830,14 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 		if rerr != nil {
 			a.svc.mu.Unlock()
 			return mcp.ErrorResult(rerr.Error()), nil
+		}
+		if args.ComponentID != "" {
+			out, err := compactAssemblyTarget(t, args.ComponentID, args.Limit)
+			a.svc.mu.Unlock()
+			if err != nil {
+				return mcp.ErrorResult(err.Error()), nil
+			}
+			return mcp.JSONResult(out), nil
 		}
 		out := a.compactAssemblyLocked(t)
 		a.svc.mu.Unlock()
@@ -1831,6 +1852,20 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 	if t == nil || t.asmDoc == nil {
 		return map[string]any{}
 	}
+	counts := map[string]int{}
+	var instances []string
+	if t.asmBuild != nil {
+		for _, l := range t.asmBuild.Components {
+			if l.OwnerID != "" {
+				counts[l.OwnerID]++
+			}
+		}
+		for _, root := range t.asmBuild.Roots {
+			if root.IsPattern && len(instances) < 32 {
+				instances = append(instances, root.Comp.ID)
+			}
+		}
+	}
 	comps := make([]map[string]any, 0, len(t.asmDoc.Components))
 	for _, c := range t.asmDoc.Components {
 		item := map[string]any{
@@ -1840,6 +1875,9 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 			"pos":        vec3Arr(c.Pose.Pos),
 			"fixed":      c.Fixed,
 			"suppressed": c.Suppressed,
+		}
+		if c.EmbeddedAssembly != nil {
+			item["rigid"], item["leafCount"] = true, counts[c.ID]
 		}
 		if t.asmBuild != nil {
 			if bc, ok := t.asmBuild.ByID[c.ID]; ok && bc != nil {
@@ -1862,6 +1900,12 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 			"compB":      m.RefB.ComponentID,
 			"value":      round4(m.Value),
 			"suppressed": m.Suppressed,
+		}
+		if m.RefA.SubPath != "" {
+			item["subPathA"] = m.RefA.SubPath
+		}
+		if m.RefB.SubPath != "" {
+			item["subPathB"] = m.RefB.SubPath
 		}
 		if t.asmBuild != nil {
 			item["status"] = t.asmBuild.Solve.MateStates[m.ID].Status
@@ -1893,6 +1937,10 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 		"title":      t.asmDoc.Title,
 		"components": comps,
 		"mates":      mates,
+	}
+	out["revision"] = t.rev
+	if len(instances) > 0 {
+		out["patternInstances"] = instances
 	}
 	if t.asmBuild != nil {
 		out["solverStatus"] = t.asmBuild.Solve.Status

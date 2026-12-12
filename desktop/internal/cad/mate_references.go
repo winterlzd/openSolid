@@ -38,6 +38,9 @@ func (m *Mate) RefreshReferences(byID map[string]*ResolvedComponent) error {
 
 func refreshMateRef(ref *MateRef, byID map[string]*ResolvedComponent) error {
 	if ref.ComponentID == "" {
+		if ref.SubPath != "" {
+			return fmt.Errorf("装配体参考不允许包含子路径")
+		}
 		if ref.RefKind == "plane" && ref.TopoID != "" && ref.TopoID != "Front" && ref.TopoID != "Top" && ref.TopoID != "Right" {
 			return fmt.Errorf("未知基准面 %s", ref.TopoID)
 		}
@@ -47,11 +50,18 @@ func refreshMateRef(ref *MateRef, byID map[string]*ResolvedComponent) error {
 	if rc == nil || rc.Comp == nil {
 		return fmt.Errorf("零部件 %s 不存在", ref.ComponentID)
 	}
+	if rc.IsPattern || rc.OwnerID != "" {
+		return fmt.Errorf("配合需要直接零部件，子装配内的零件请指定相对路径")
+	}
 	if rc.Comp.Suppressed {
 		return fmt.Errorf("零部件 %s 已压缩", rc.Comp.Name)
 	}
 	if rc.ConfigurationError != "" {
 		return fmt.Errorf("%s：%s", rc.Comp.Name, rc.ConfigurationError)
+	}
+	rc, rel, err := resolveMateLeaf(rc, ref)
+	if err != nil {
+		return err
 	}
 	// Legacy points and coordinate-based datums have no topology binding.
 	if ref.TopoID == "" {
@@ -105,7 +115,7 @@ func refreshMateRef(ref *MateRef, byID map[string]*ResolvedComponent) error {
 		(ref.RefKind == "axis" || ref.RefKind == "edge") && match.LocalAxis.Len() < 0.5 {
 		return fmt.Errorf("%s 几何类型已改变", ref.TopoID)
 	}
-	*ref = match
+	*ref = inRigidFrame(match, ref.ComponentID, ref.SubPath, rel)
 	return nil
 }
 
@@ -145,8 +155,13 @@ func (m *Mate) RepairReferences(byID map[string]*ResolvedComponent) error {
 		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed || ref.TopoID == "" {
 			return fmt.Errorf("请手动重新选择参考 %s", slot)
 		}
+		rc, rel, err := resolveMateLeaf(rc, ref)
+		if err != nil {
+			return err
+		}
 		var candidates []MateRef
 		check := func(r MateRef) {
+			r = inRigidFrame(r, ref.ComponentID, ref.SubPath, rel)
 			if ref.RefKind == "axis" && r.LocalAxis.Len() > 0.5 {
 				r.RefKind = "axis"
 			}

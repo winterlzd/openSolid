@@ -1174,8 +1174,9 @@ export class Viewport {
             this.raycaster,
           );
           if (compHit) {
-            const comp = this.assemblyLayer.getComponent(compHit.componentId);
-            const compPos = this.assemblyLayer.getComponentWorldPosition(compHit.componentId);
+            const hitPart = this.assemblyLayer.getComponent(compHit.componentId);
+            const comp = hitPart?.ownerId ? this.assemblyLayer.getComponent(hitPart.ownerId) : hitPart;
+            const compPos = comp && this.assemblyLayer.getComponentWorldPosition(comp.id);
             if (comp && !comp.fixed && !comp.suppressed && !comp.patternId && compPos) {
               const pickWorld = new THREE.Vector3(compHit.point.x, compHit.point.y, compHit.point.z);
               const camBack = new THREE.Vector3(0, 0, 1).applyQuaternion(this.quat).normalize();
@@ -4122,6 +4123,7 @@ export class Viewport {
         info.renderer = "webgl2";
         info.doc = this.snap.docId;
         info.kind = this.snap.docType || "part";
+        info.assemblyLeaves = String(info.kind === "assembly" ? this.assemblyLayer.visibleLeafCount() : 0);
         info.surfaces = String(info.kind === "part" ? this.bodyCache.filter(b => b.surfaceId &&
           (b.mesh.visible || b.sharpEdges?.visible)).length : 0);
         info.revision = rev;

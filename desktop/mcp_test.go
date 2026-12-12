@@ -1498,8 +1498,8 @@ func TestMCPMechanicalMateDrive(t *testing.T) {
 }
 
 func TestMCPRuntimeOnlyActivePresentation(t *testing.T) {
-	for kind, keys := range map[string][]string{"part": {"features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions"}, "assembly": {"components", "mates"}, "drawing": {"views", "dimensions"}} {
-		raw := map[string]any{"docType": kind, "features": 1, "visibleSurfaces": 1, "components": 2, "mates": 3, "views": 4, "dimensions": 5, "datumPoints": 2, "datumFrames": 1, "modelDimensions": 6, "sketchCorners": 2, "cornerDimensions": 3, "sketchIssues": 2, "sketchDimensions": 5,
+	for kind, keys := range map[string][]string{"part": {"features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions"}, "assembly": {"components", "assemblyLeaves", "mates"}, "drawing": {"views", "dimensions"}} {
+		raw := map[string]any{"docType": kind, "features": 1, "visibleSurfaces": 1, "components": 2, "assemblyLeaves": 6, "mates": 3, "views": 4, "dimensions": 5, "datumPoints": 2, "datumFrames": 1, "modelDimensions": 6, "sketchCorners": 2, "cornerDimensions": 3, "sketchIssues": 2, "sketchDimensions": 5,
 			"boot": "ready", "visible": false, "rawData": []int{1, 2}, "text": "private label"}
 		compact := compactRuntimeInfo(raw)
 		if len(compact) != 3+len(keys) || compact["boot"] != "ready" || compact["visible"] != false || compact["docType"] != kind {
@@ -2402,5 +2402,71 @@ func TestMCPDistanceRepairRetainsParallelism(t *testing.T) {
 	c.mustTool("sketch", obj{"action": "repair", "repairs": []obj{remove, {"action": "reference", "id": dist.Created}}})
 	if got := s.State().Sketch; got.Constraints[0].Driving || got.Dof != 8 {
 		t.Fatal("failed to release both", got)
+	}
+}
+
+func TestMCPRigidAssemblyLeafTopologyAndRefresh(t *testing.T) {
+	s := newSolid()
+	src := shaftModule(t, s)
+	parent, err := s.NewDoc("assembly")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := referenceClient(t, s)
+	c.mustTool("assembly", map[string]any{"action": "insert", "presetKind": "plate"})
+	c.mustTool("assembly", map[string]any{"action": "insert", "sourceDocId": src.DocID, "pos": []int{80, 10, 0}})
+	snap := s.State()
+	axis, end := shaftMates(t, snap)
+	inspect := func(id string) map[string]any {
+		return c.mustTool("assembly", map[string]any{"action": "inspect", "componentId": id, "limit": 4})
+	}
+	info := inspect("")
+	id := axis.RefB.ComponentID
+	root := inspect(id)
+	if num(root, "leafCount") != 2 || root["rigid"] != true || root["leaves"].([]any)[0].(map[string]any)["subPath"] != axis.RefB.SubPath {
+		t.Fatalf("root: %v", root)
+	}
+	leaf := inspect(id + "/" + axis.RefB.SubPath)
+	faces := leaf["faces"].([]any)
+	if leaf["componentId"] != id || leaf["space"] != "part-local" || len(faces) < 3 || len(faces) > 4 || len(leaf["edges"].([]any)) > 4 {
+		t.Fatal("leaf detail")
+	}
+	found := false
+	for _, f := range faces {
+		if f.(map[string]any)["topoId"] == string(axis.RefB.TopoID) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("missing pin surface")
+	}
+	for _, m := range []MateInput{axis, end} {
+		c.mustTool("assembly", map[string]any{"action": "mate", "mateKind": m.Kind, "alignment": m.Alignment, "refA": m.RefA, "refB": m.RefB})
+	}
+	for _, args := range []map[string]any{
+		{"action": "refresh", "docId": parent.DocID, "revision": info["revision"], "componentId": id},
+		{"action": "inspect", "componentId": id + "/unknown"},
+		{"action": "insert", "sourceDocId": parent.DocID},
+		{"action": "insert", "sourceDocId": src.DocID, "configurationId": "default"},
+	} {
+		if _, bad, _ := c.callTool("assembly", args); !bad {
+			t.Fatalf("invalid input: %v", args)
+		}
+	}
+	info = inspect("")
+	if num(info, "totalDof") != 1 || info["mates"].([]any)[0].(map[string]any)["subPathB"] != axis.RefB.SubPath {
+		t.Fatal("mate paths lost")
+	}
+	c.mustTool("assembly", map[string]any{"action": "refresh", "docId": info["docId"], "revision": info["revision"], "componentId": id})
+	if _, err := s.OpenPath("testdata/r5/rigid-guide.osa"); err != nil {
+		t.Fatal(err)
+	}
+	inst := inspect("pat6:c3:1:0/c3")
+	if inst["pos"].([]any)[0] != float64(105) || inst["componentId"] != "pat6:c3:1:0" || inst["subPath"] != "c3" {
+		t.Fatal("wrong pattern leaf")
+	}
+	mass := c.mustTool("assembly", map[string]any{"action": "mass"})
+	if num(mass, "componentCount") != 6 || num(mass, "volume") != num(inspect(""), "totalVolume") {
+		t.Fatal(mass)
 	}
 }

@@ -695,9 +695,9 @@ func (s *Solid) SavePath(path string) error {
 	if !sameFilePath(previousPath, path) && (t.kind == DocKindPart || t.kind == DocKindAssembly) {
 		for _, other := range s.ws.tabs {
 			changed := false
-			if t.kind == DocKindPart && other.asmDoc != nil {
+			if other.asmDoc != nil && other != t {
 				for _, c := range other.asmDoc.Components {
-					if c.SourceDocID == t.id || sameFilePath(c.SourcePath, previousPath) {
+					if (c.EmbeddedAssembly != nil) == (t.kind == DocKindAssembly) && (c.SourceDocID == t.id || sameFilePath(c.SourcePath, previousPath)) {
 						c.SourceDocID, c.SourcePath = t.id, path
 						changed = true
 					}
@@ -706,9 +706,9 @@ func (s *Solid) SavePath(path string) error {
 			if other.drwDoc != nil {
 				for _, sh := range other.drwDoc.Sheets {
 					for _, v := range sh.Views {
-						if t.kind == DocKindPart && v.EmbeddedAssembly != nil {
+						if v.EmbeddedAssembly != nil {
 							for _, c := range v.EmbeddedAssembly.Components {
-								if c.SourceDocID == t.id || sameFilePath(c.SourcePath, previousPath) {
+								if (c.EmbeddedAssembly != nil) == (t.kind == DocKindAssembly) && (c.SourceDocID == t.id || sameFilePath(c.SourcePath, previousPath)) {
 									c.SourceDocID, c.SourcePath = t.id, path
 									changed = true
 								}
@@ -3136,12 +3136,19 @@ func (s *Solid) SetVisible(kind, id string, visible bool) Snapshot {
 		}
 	case DocKindAssembly:
 		if kind == "component" {
-			if c := t.asmDoc.Component(id); c != nil {
+			if c := t.asmDoc.Component(id); c != nil && c.Hidden == visible {
+				t.pushUndo("零部件显示状态 " + c.Name)
 				c.Hidden = !visible
+				// Descendants and generated instances have composed copies of
+				// the source appearance. Recompute them before notifying views.
+				s.rebuildTabLocked(t)
 				t.bodyRev++
-				omitBodies = false
-				s.propagateAssemblyUpdateLocked(t.id, t.path)
+				t.syncDirty()
+				t.rev++
+				t.last = map[bool]string{true: "已显示 ", false: "已隐藏 "}[visible] + c.Name
+				return s.unlockAndNotify(false)
 			}
+			return s.unlockAndNotify(true)
 		}
 	}
 	key := id

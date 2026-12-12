@@ -11,7 +11,7 @@ import (
 )
 
 // DrawingVersion is the JSON format version for .osdrw engineering drawing files.
-const DrawingVersion = 7
+const DrawingVersion = 8
 
 // PaperDimensions returns the ISO/GB sheet width and height in millimetres.
 // Origin (0, 0) is bottom-left, +X right, +Y up.
@@ -319,16 +319,45 @@ func MarshalDrawing(d *DrawingDoc) ([]byte, error) {
 	}
 	cp := *d
 	cp.Version = 2
-	for _, sh := range d.Sheets {
+	if d.Sheets != nil {
+		cp.Sheets = make([]*DrawingSheet, len(d.Sheets))
+		copy(cp.Sheets, d.Sheets)
+	}
+	for i, sh := range cp.Sheets {
+		if sh == nil {
+			return nil, fmt.Errorf("工程图包含空图纸、视图或标注")
+		}
 		if len(sh.Controls) > 0 {
 			cp.Version = max(cp.Version, 7)
 		}
-		for _, view := range sh.Views {
-			if view.EmbeddedAssembly != nil && view.EmbeddedAssembly.hasPins() {
-				cp.Version = max(cp.Version, 3)
+		var viewsCopy []*DrawingView
+		for j, view := range sh.Views {
+			if view == nil {
+				return nil, fmt.Errorf("工程图包含空图纸、视图或标注")
 			}
-			if view.EmbeddedAssembly != nil && view.EmbeddedAssembly.hasTransmission() {
-				cp.Version = max(cp.Version, 5)
+			if view.EmbeddedAssembly != nil {
+				if err := checkAssemblyTree(view.EmbeddedAssembly); err != nil {
+					return nil, fmt.Errorf("视图 %s：%w", view.Name, err)
+				}
+				if view.EmbeddedAssembly.hasPins() {
+					cp.Version = max(cp.Version, 3)
+				}
+				if view.EmbeddedAssembly.hasTransmission() {
+					cp.Version = max(cp.Version, 5)
+				}
+				if view.EmbeddedAssembly.hasNested() {
+					cp.Version = max(cp.Version, DrawingVersion)
+					if viewsCopy == nil {
+						shCopy := *sh
+						viewsCopy = make([]*DrawingView, len(sh.Views))
+						copy(viewsCopy, sh.Views)
+						shCopy.Views = viewsCopy
+						cp.Sheets[i] = &shCopy
+					}
+					vCopy := *view
+					vCopy.EmbeddedAssembly = prepareAssemblyForMarshal(view.EmbeddedAssembly)
+					viewsCopy[j] = &vCopy
+				}
 			}
 		}
 		for _, dim := range sh.Dimensions {
@@ -359,6 +388,7 @@ func UnmarshalDrawing(data []byte) (*DrawingDoc, error) {
 	if err := json.Unmarshal(data, &d); err != nil {
 		return nil, fmt.Errorf("工程图格式无法识别: %w", err)
 	}
+	loadedVer := d.Version
 	if d.Version > DrawingVersion {
 		return nil, fmt.Errorf("工程图版本 %d 高于本程序支持的 %d", d.Version, DrawingVersion)
 	}
@@ -386,6 +416,9 @@ func UnmarshalDrawing(data []byte) (*DrawingDoc, error) {
 		}
 		for _, v := range sh.Views {
 			if v.EmbeddedAssembly != nil {
+				if loadedVer >= 1 && loadedVer < DrawingVersion && v.EmbeddedAssembly.hasNested() {
+					return nil, fmt.Errorf("视图 %s：工程图版本 %d 不支持子装配或子路径，需版本 %d", v.Name, loadedVer, DrawingVersion)
+				}
 				if err := v.EmbeddedAssembly.validateLoaded(); err != nil {
 					return nil, fmt.Errorf("视图 %s：%w", v.Name, err)
 				}
@@ -750,13 +783,27 @@ func fitStandard3ViewScale(
 
 // ComputeBOMTable aggregates active assembly components (including pattern-expanded instances)
 // by effective configuration and stock. The same resolved row groups pinned
-// and following instances together. A renamed row retains its description.
+// and following instances together. A renamed or parametrically edited sourced
+// row retains its description unless multiple revisions of the same source
+// coexist in the assembly.
 func ComputeBOMTable(asm *AssemblyDoc, build *AssemblyBuildResult, overrides map[string]string) []BOMRow {
 	rows := []BOMRow{}
 	if build == nil || build.CheckConfigurations() != nil {
 		return rows
 	}
-	index := make(map[string]int)
+	type bomCandidate struct {
+		rc        *ResolvedComponent
+		base      string
+		partName  string
+		mat       string
+		density   float64
+		legacyKey string
+		identity  bomRowIdentity
+	}
+	candidates := make([]bomCandidate, 0, len(build.Components))
+	fingerprints := map[*Document]string{}
+	firstDef := make(map[string]string)
+	multiDef := make(map[string]bool)
 	for _, rc := range build.Components {
 		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed {
 			continue
@@ -781,16 +828,59 @@ func ComputeBOMTable(asm *AssemblyDoc, build *AssemblyBuildResult, overrides map
 		if density <= 0 {
 			density = 7850
 		}
+		// Preserve description overrides saved under the original grouping
+		// key. Display names alone do not establish part identity.
+		legacy, _ := json.Marshal([]any{base, source, rc.ResolvedID, mat, density})
+		legacyKey := fmt.Sprintf("row-%x", sha256.Sum256(legacy))
+		if c.PartName == "" {
+			base = stripBOMInstanceSuffix(base)
+			if base == "" && rc.PartDoc != nil {
+				base = rc.PartDoc.Title
+			}
+		}
 		partName := base
 		if rc.ConfigurationName != "" {
 			partName += " [" + rc.ConfigurationName + "]"
 		}
-		identity, _ := json.Marshal([]any{base, source, rc.ResolvedID, mat, density})
-		key := fmt.Sprintf("row-%x", sha256.Sum256(identity))
+		id := resolveBOMRowIdentity(rc, base, mat, density, fingerprints)
+		if id.sourced {
+			if prev, seen := firstDef[id.stableKey]; !seen {
+				firstDef[id.stableKey] = id.definition
+			} else if prev != id.definition {
+				multiDef[id.stableKey] = true
+			}
+		}
+		candidates = append(candidates, bomCandidate{
+			rc:        rc,
+			base:      base,
+			partName:  partName,
+			mat:       mat,
+			density:   density,
+			legacyKey: legacyKey,
+			identity:  id,
+		})
+	}
+
+	index := make(map[string]int, len(candidates))
+	for _, cand := range candidates {
+		rc := cand.rc
+		c := rc.Comp
+		key := cand.identity.revKey
+		var overrideKeys []string
+		if cand.identity.sourced && !multiDef[cand.identity.stableKey] {
+			key = cand.identity.stableKey
+			overrideKeys = []string{key, cand.identity.revKey, cand.legacyKey, cand.partName, cand.base}
+		} else if cand.identity.sourced {
+			// Multiple revisions of the same source+config+material coexist:
+			// split by revision and do not copy ambiguous unversioned overrides.
+			overrideKeys = []string{key}
+		} else {
+			overrideKeys = []string{key, cand.legacyKey, cand.partName, cand.base}
+		}
 		idx, exists := index[key]
 		if !exists {
 			desc := c.Description
-			for _, k := range []string{key, partName, base} {
+			for _, k := range overrideKeys {
 				if ov, ok := overrides[k]; ok {
 					desc = ov
 					break
@@ -800,7 +890,7 @@ func ComputeBOMTable(asm *AssemblyDoc, build *AssemblyBuildResult, overrides map
 			index[key] = idx
 			rows = append(rows, BOMRow{
 				ItemNo: idx + 1, RowKey: key, ConfigurationID: rc.ResolvedID, ConfigurationName: rc.ConfigurationName,
-				PartName: partName, Description: desc, Material: mat, MassKg: ComputeMassProperties(rc.LocalMeshes, density).Mass,
+				PartName: cand.partName, Description: desc, Material: cand.mat, MassKg: ComputeMassProperties(rc.LocalMeshes, cand.density).Mass,
 			})
 		}
 		rows[idx].Quantity++
