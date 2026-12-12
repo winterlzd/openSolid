@@ -424,65 +424,21 @@ func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
 		c.save()
 		c.setStrokeHex("#111111")
 		c.setFillHex("#111111")
+		c.setLineWidth(.22)
 		for _, dim := range sh.Dimensions {
-			if dim == nil {
-				continue
+			l := sh.LayoutDimension(dim, build)
+			for _, e := range l.Lines {
+				c.line(e.A.X, e.A.Y, e.B.X, e.B.Y)
 			}
-			text := formatDimensionText(dim)
-			switch dim.Kind {
-			case "radius", "diameter":
-				c.setLineWidth(0.22)
-				dir := dim.TextPos.Sub(dim.Center).Unit()
-				tip := dim.Center.Add(dir.Scale(dim.Radius))
-				c.line(dim.Center.X, dim.Center.Y, dim.TextPos.X, dim.TextPos.Y)
-				if dim.Radius > 0 {
-					if dim.TextPos.Dist(dim.Center) > dim.Radius+3 {
-						c.arrow(dim.TextPos, tip, 2.8, 0.9)
-					} else {
-						c.line(dim.Center.X, dim.Center.Y, tip.X, tip.Y)
-						c.arrow(dim.Center, tip, 2.8, 0.9)
-					}
-				}
-				c.text(dim.TextPos.X, dim.TextPos.Y+1.0, 3.2, false, "middle", text)
-			default:
-				p1, p2 := dim.P1, dim.P2
-				var d1, d2 Vec2
-				switch dim.Kind {
-				case "horizontal":
-					d1 = V2(p1.X, dim.TextPos.Y)
-					d2 = V2(p2.X, dim.TextPos.Y)
-				case "vertical":
-					d1 = V2(dim.TextPos.X, p1.Y)
-					d2 = V2(dim.TextPos.X, p2.Y)
-				default:
-					dir := p2.Sub(p1).Unit()
-					if dir.Len() < 0.5 {
-						dir = V2(1, 0)
-					}
-					nrm := dir.Perp()
-					off := dim.TextPos.Sub(p1).Dot(nrm)
-					d1 = p1.Add(nrm.Scale(off))
-					d2 = p2.Add(nrm.Scale(off))
-				}
-				// Extension lines
-				c.setLineWidth(0.18)
-				c.line(p1.X, p1.Y, d1.X, d1.Y)
-				c.line(p2.X, p2.Y, d2.X, d2.Y)
-				// Dimension line & arrowheads
-				c.setLineWidth(0.22)
-				c.line(d1.X, d1.Y, d2.X, d2.Y)
-				c.arrow(d2, d1, 2.8, 0.9)
-				c.arrow(d1, d2, 2.8, 0.9)
-				mid := d1.Add(d2).Scale(0.5)
-				if dim.Kind == "vertical" {
-					c.save()
-					fmt.Fprintf(&c.buf, "0 1 -1 0 %s %s cm\n", pdfNum(mid.X*pdfMMToPt), pdfNum(mid.Y*pdfMMToPt))
-					c.text(0, 1.2, 3.2, false, "middle", text)
-					c.restore()
-				} else {
-					c.text(mid.X, mid.Y+1.2, 3.2, false, "middle", text)
-				}
+			for _, a := range l.Arrows {
+				p, q := arrowCorners(a)
+				c.polygonFill([]Vec2{a.B, p, q})
 			}
+			c.save()
+			sn, cs := math.Sincos(l.Angle * math.Pi / 180)
+			fmt.Fprintf(&c.buf, "%.7f %.7f %.7f %.7f %s %s cm\n", cs, sn, -sn, cs, pdfNum(l.TextPos.X*pdfMMToPt), pdfNum(l.TextPos.Y*pdfMMToPt))
+			c.text(0, 0, dimensionFontMM, false, "middle", formatDimensionText(dim))
+			c.restore()
 		}
 		c.restore()
 	}

@@ -4,6 +4,7 @@ import type {
   DrawingBalloon,
   DrawingCentermark,
   DrawingDimension,
+  DimensionLayout,
   DrawingNote,
   DrawingSheetView,
   DrawingViewSummary,
@@ -30,6 +31,10 @@ export interface DrawingCanvasCallbacks {
   onCreateProjectedView?(parentViewId: string, dir: "top" | "bottom" | "left" | "right" | "iso", pos: Vec2): void;
   onCreateSectionLine?(parentViewId: string, start: Vec2, end: Vec2): void;
   onCreateDetailCircle?(parentViewId: string, center: Vec2, radius: number): void;
+  onEditTolerance?(id: string): void;
+  onPreviewDimension?(id: string, anchor: Vec2): Promise<DimensionLayout>;
+  onMoveDimension?(id: string, anchor: Vec2): void;
+  onDimensionMenu?(id: string, x: number, y: number): void;
   onCreateDimension?(viewId: string, p1: Vec2, p2: Vec2, textPos: Vec2, kind: string, circle?: { center: Vec2; radius: number }): void;
   onCreateBalloon?(viewId: string, anchor: Vec2, elbow: Vec2, textPos: Vec2): void;
   onCreateNote?(pos: Vec2): void;
@@ -47,6 +52,7 @@ type DragState =
   | { mode: "pan"; startClientX: number; startClientY: number; startPanX: number; startPanY: number }
   | { mode: "view"; viewId: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean }
   | { mode: "bom"; bomId: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean }
+  | { mode: "dimension"; id: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean; preview?: DimensionLayout; busy?: boolean }
   | { mode: "balloon"; balloon: DrawingBalloon; startSheet: Vec2; curDelta: Vec2; moved: boolean };
 
 type ToolDraft =
@@ -151,19 +157,6 @@ function bomCellText(row: BOMRow, col: string): string {
     case "mass": return row.massKg.toFixed(3);
     default: return "";
   }
-}
-
-function formatDimensionText(dim: Pick<DrawingDimension, "kind" | "value" | "prefix" | "overrideText" | "tolerance">): string {
-  if (dim.overrideText) return dim.overrideText;
-  let pref = dim.prefix ?? "";
-  if (!pref) {
-    if (dim.kind === "radius") pref = "R";
-    else if (dim.kind === "diameter") pref = "Ø";
-  }
-  const suffix = dim.kind === "angle" ? "°" : "";
-  const rounded = Math.round(dim.value * 100) / 100;
-  const valStr = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/\.?0+$/, "");
-  return dim.tolerance ? `${pref}${valStr}${suffix} ${dim.tolerance}` : `${pref}${valStr}${suffix}`;
 }
 
 function arrowPointsSvg(fromX: number, fromY: number, tipX: number, tipY: number, length = 2.8, halfW = 0.95): string | null {
@@ -275,6 +268,7 @@ export class DrawingCanvas {
   private toolDraft: ToolDraft | null = null;
   private activeSnap: SnapHit | null = null;
   private lastMMBDownAt = 0;
+  private lastDimClick: { id: string; at: number; x: number; y: number } | null = null;
   private trackpadPanUntil = 0;
   private disposed = false;
 
@@ -332,7 +326,11 @@ export class DrawingCanvas {
     this.onPointerUpBound = (e) => this.handlePointerUp(e);
     this.onPointerLeaveBound = () => this.handlePointerLeave();
     this.onWheelBound = (e) => this.handleWheel(e);
-    this.onContextMenuBound = (e) => e.preventDefault();
+    this.onContextMenuBound = (e) => {
+      e.preventDefault();
+      const hit = this.findTargetFromEvent(e);
+      if (this.tool === "select" && hit?.kind === "dimension") this.callbacks.onDimensionMenu?.(hit.id,e.clientX,e.clientY);
+    };
 
     this.svg.addEventListener("pointerdown", this.onPointerDownBound);
     this.svg.addEventListener("pointermove", this.onPointerMoveBound);
@@ -340,6 +338,7 @@ export class DrawingCanvas {
     this.svg.addEventListener("pointerleave", this.onPointerLeaveBound);
     this.svg.addEventListener("wheel", this.onWheelBound, { passive: false });
     this.svg.addEventListener("contextmenu", this.onContextMenuBound);
+    this.svg.addEventListener("pointercancel", this.cancelDrag);
     window.addEventListener("keydown", this.onKeyDownBound);
     window.addEventListener("keyup", this.onKeyUpBound);
 
@@ -433,6 +432,7 @@ export class DrawingCanvas {
     this.svg.removeEventListener("pointerleave", this.onPointerLeaveBound);
     this.svg.removeEventListener("wheel", this.onWheelBound);
     this.svg.removeEventListener("contextmenu", this.onContextMenuBound);
+    this.svg.removeEventListener("pointercancel", this.cancelDrag);
     window.removeEventListener("keydown", this.onKeyDownBound);
     window.removeEventListener("keyup", this.onKeyUpBound);
     this.svg.remove();
@@ -1149,102 +1149,56 @@ export class DrawingCanvas {
   private buildDimensionGroup(dim: DrawingDimension): SVGGElement {
     const isSel = this.selectedKind === "dimension" && this.selectedId === dim.id;
     const isHover = this.hoverTarget?.kind === "dimension" && this.hoverTarget.id === dim.id;
-    const broken = dim.status === "dangling";
+    const label = this.sheet?.dimensionLabels[dim.id];
+    const broken = !!label?.error || dim.status === "dangling";
     const stroke = broken ? "#be2828" : isSel ? COLOR_SELECT : isHover ? COLOR_HOVER : COLOR_INK;
-    const text = broken ? "⚠ 引用失效" : formatDimensionText(dim);
+    const text = dim.status === "dangling" ? "⚠ 引用失效" : label?.text ?? "";
 
     const g = svgEl("g", { class: "drw-dimension", "data-kind": "dimension", "data-id": dim.id });
 
-    if (dim.kind === "radius" || dim.kind === "diameter") {
-      const c = dim.center ?? dim.p1;
-      const cx = c.x, cy = this.fy(c.y);
-      const tx = dim.textPos.x, ty = this.fy(dim.textPos.y);
-      const dx = tx - cx;
-      const dy = ty - cy;
-      const len = Math.hypot(dx, dy);
-      const r = dim.radius ?? 0;
-      const rimX = len > 1e-4 && r > 0 ? cx + (dx / len) * r : cx;
-      const rimY = len > 1e-4 && r > 0 ? cy + (dy / len) * r : cy;
-
-      g.appendChild(svgEl("line", {
-        x1: round2(cx), y1: round2(cy), x2: round2(tx), y2: round2(ty),
-        stroke, "stroke-width": isSel ? 0.35 : 0.22,
-        "data-kind": "dimension", "data-id": dim.id,
-      }));
-      const ap = arrowPointsSvg(tx, ty, rimX, rimY, 2.6, 0.85);
-      if (ap) g.appendChild(svgEl("polygon", { points: ap, fill: stroke, "pointer-events": "none" }));
-
-      if (dim.kind === "diameter" && len > 1e-4 && r > 0) {
-        const oppX = cx - (dx / len) * r;
-        const oppY = cy - (dy / len) * r;
-        g.appendChild(svgEl("line", {
-          x1: round2(oppX), y1: round2(oppY), x2: round2(cx), y2: round2(cy),
-          stroke, "stroke-width": isSel ? 0.35 : 0.22, "pointer-events": "none",
-        }));
-        const ap2 = arrowPointsSvg(cx, cy, oppX, oppY, 2.6, 0.85);
-        if (ap2) g.appendChild(svgEl("polygon", { points: ap2, fill: stroke, "pointer-events": "none" }));
-      }
-
-      // Small horizontal landing tail & text
-      const tailDir = dx >= 0 ? 1 : -1;
-      g.appendChild(svgEl("line", {
-        x1: round2(tx), y1: round2(ty), x2: round2(tx + tailDir * 6), y2: round2(ty),
-        stroke, "stroke-width": 0.22, "pointer-events": "none",
-      }));
-      g.appendChild(svgEl("text", {
-        x: round2(tx + tailDir * 3), y: round2(ty - 1.1),
-        fill: stroke, "font-size": 3.2, "text-anchor": "middle",
-        "data-kind": "dimension", "data-id": dim.id,
-      }, text));
-      return g;
+    g.appendChild(svgEl("title", {}, label?.error ?? "拖动调整标注，双击编辑公差与精度"));
+    const layout = this.drag?.mode === "dimension" && this.drag.id === dim.id
+      ? this.drag.preview ?? label?.layout : label?.layout;
+    if (!layout) return g;
+    for (const {a,b} of layout.lines) {
+      const endpoints = {x1:round2(a.x),y1:round2(this.fy(a.y)),x2:round2(b.x),y2:round2(this.fy(b.y))};
+      g.appendChild(svgEl("line",{...endpoints,stroke:"transparent","stroke-width":2.5}));
+      g.appendChild(svgEl("line",{...endpoints,stroke,"stroke-width":isSel ? 0.35 : 0.22,"pointer-events":"none"}));
     }
-
-    // Linear / Horizontal / Vertical
-    const { d1, d2, mid } = computeDimGeometry(dim.p1, dim.p2, dim.textPos, dim.kind);
-    const extLine = (p: Vec2, d: Vec2) => {
-      const ex = d.x - p.x;
-      const ey = d.y - p.y;
-      const l = Math.hypot(ex, ey);
-      const ux = l > 1e-4 ? ex / l : 0;
-      const uy = l > 1e-4 ? ey / l : 0;
-      const startGap = Math.min(1.0, l * 0.2);
-      const overshoot = 1.5;
-      g.appendChild(svgEl("line", {
-        x1: round2(p.x + ux * startGap), y1: round2(this.fy(p.y + uy * startGap)),
-        x2: round2(d.x + ux * overshoot), y2: round2(this.fy(d.y + uy * overshoot)),
-        stroke, "stroke-width": 0.18, "pointer-events": "none",
-      }));
-    };
-    extLine(dim.p1, d1);
-    extLine(dim.p2, d2);
-
-    const sx1 = d1.x, sy1 = this.fy(d1.y);
-    const sx2 = d2.x, sy2 = this.fy(d2.y);
-
-    // Wide invisible hit line for easy selection
-    g.appendChild(svgEl("line", {
-      x1: round2(sx1), y1: round2(sy1), x2: round2(sx2), y2: round2(sy2),
-      stroke: "rgba(0,0,0,0)", "stroke-width": 3.5,
-      "data-kind": "dimension", "data-id": dim.id,
-    }));
-    // Visible dimension line
-    g.appendChild(svgEl("line", {
-      x1: round2(sx1), y1: round2(sy1), x2: round2(sx2), y2: round2(sy2),
-      stroke, "stroke-width": isSel ? 0.35 : 0.22, "pointer-events": "none",
-    }));
-
-    const a1 = arrowPointsSvg(sx2, sy2, sx1, sy1, 2.8, 0.9);
-    const a2 = arrowPointsSvg(sx1, sy1, sx2, sy2, 2.8, 0.9);
-    if (a1) g.appendChild(svgEl("polygon", { points: a1, fill: stroke, "pointer-events": "none" }));
-    if (a2) g.appendChild(svgEl("polygon", { points: a2, fill: stroke, "pointer-events": "none" }));
-
+    for (const {a,b} of layout.arrows) {
+      const points = arrowPointsSvg(a.x,this.fy(a.y),b.x,this.fy(b.y),2.8,0.85);
+      if (points) g.appendChild(svgEl("polygon",{points,fill:stroke}));
+    }
+    const pos = layout.textPos;
     g.appendChild(svgEl("text", {
-      x: round2(mid.x), y: round2(this.fy(mid.y) - 1.2),
+      transform: `translate(${round2(pos.x)} ${round2(this.fy(pos.y))}) rotate(${-layout.angle})`,
       fill: stroke, "font-size": 3.2, "font-weight": isSel ? "600" : "normal", "text-anchor": "middle",
-      "data-kind": "dimension", "data-id": dim.id,
+      "data-kind": "dimension", "data-id": dim.id, cursor: broken ? "default" : "move",
     }, text));
-
     return g;
+  }
+
+  private dragAnchor(d: Extract<DragState, {mode: "dimension"}>): Vec2 {
+    return { x: round2(d.origPos.x + d.curDelta.x), y: round2(d.origPos.y + d.curDelta.y) };
+  }
+
+  // Coalesce pointer moves and discard late replies after release, cancellation
+  // or document changes. The kernel owns every layout, including previews.
+  private async previewDimension(d: Extract<DragState, {mode: "dimension"}>) {
+    if (d.busy || !this.callbacks.onPreviewDimension) return;
+    d.busy = true;
+    const delta = d.curDelta;
+    try {
+      const layout = await this.callbacks.onPreviewDimension(d.id, this.dragAnchor(d));
+      if (this.drag !== d || this.disposed) return;
+      d.preview = layout;
+      this.renderSheet();
+    } catch {
+      // Keep the last valid preview. The final commit reports any invalid position.
+    } finally {
+      d.busy = false;
+      if (this.drag === d && !this.disposed && delta !== d.curDelta) void this.previewDimension(d);
+    }
   }
 
   private buildNoteGroup(n: DrawingNote): SVGGElement {
@@ -1456,7 +1410,7 @@ export class DrawingCanvas {
 
   // ---- Hit Testing & Snapping ----
 
-  private findTargetFromEvent(e: PointerEvent): { kind: SelectableKind; id: string } | null {
+  private findTargetFromEvent(e: MouseEvent): { kind: SelectableKind; id: string } | null {
     let el = e.target as Element | null;
     while (el && el !== this.svg) {
       const k = el.getAttribute("data-kind") as SelectableKind | null;
@@ -1530,7 +1484,19 @@ export class DrawingCanvas {
 
   // ---- Pointer & Keyboard Event Handlers ----
 
+  private cancelDrag = () => {
+    this.drag = null;
+    this.lastDimClick = null;
+    this.updateCursor();
+    if (this.sheet) this.renderSheet();
+  };
+
   private handleKeyDown(e: KeyboardEvent) {
+    if (document.querySelector("dialog[open]")) return;
+    if (e.key === "Escape" && this.drag?.mode === "dimension") {
+      this.cancelDrag();
+      return;
+    }
     if (e.code === "Space" && !this.spaceDown) {
       const tag = (document.activeElement?.tagName ?? "").toLowerCase();
       if (tag !== "input" && tag !== "textarea") {
@@ -1551,7 +1517,7 @@ export class DrawingCanvas {
   }
 
   private handlePointerDown(e: PointerEvent) {
-    if (!this.sheet) return;
+    if (!this.sheet || e.button === 2) return;
     try {
       this.svg.setPointerCapture(e.pointerId);
     } catch {
@@ -1588,6 +1554,16 @@ export class DrawingCanvas {
     // Dispatch by active tool
     switch (this.tool) {
       case "select":
+        // The selection redraw replaces the DOM target between clicks.
+        if (hit?.kind === "dimension") {
+          const last = this.lastDimClick, now = performance.now();
+          if (last?.id === hit.id && now - last.at < 420 && Math.hypot(e.clientX-last.x, e.clientY-last.y) < 5) {
+            this.lastDimClick = null;
+            this.callbacks.onEditTolerance?.(hit.id);
+            return;
+          }
+          this.lastDimClick = {id:hit.id,at:now,x:e.clientX,y:e.clientY};
+        } else this.lastDimClick = null;
         this.handleSelectDown(sheetPos, hit);
         return;
       case "projectedView":
@@ -1651,6 +1627,12 @@ export class DrawingCanvas {
           curDelta: { x: 0, y: 0 },
           moved: false,
         };
+      }
+    } else if (hit.kind === "dimension") {
+      const label = this.sheet.dimensionLabels[hit.id];
+      if (label && !label.error) {
+        this.drag = { mode: "dimension", id: hit.id, origPos: label.layout.anchor, startSheet: sheetPos,
+          curDelta: { x: 0, y: 0 }, moved: false };
       }
     } else if (hit.kind === "balloon") {
       const bal = this.sheet.balloons.find((b) => b.id === hit.id);
@@ -1891,7 +1873,10 @@ export class DrawingCanvas {
       }
       if (this.drag.moved) {
         this.drag.curDelta = { x: dx, y: dy };
-        this.renderSheet();
+        if (this.drag.mode === "dimension") {
+          this.lastDimClick = null;
+          void this.previewDimension(this.drag);
+        } else this.renderSheet();
       }
       return;
     }
@@ -1947,7 +1932,10 @@ export class DrawingCanvas {
       this.drag = null;
       this.updateCursor();
 
-      if (d.mode === "view" && d.moved) {
+      if (d.mode === "dimension" && d.moved) {
+        this.renderSheet();
+        this.callbacks.onMoveDimension?.(d.id, this.dragAnchor(d));
+      } else if (d.mode === "view" && d.moved) {
         this.callbacks.onMoveView?.(d.viewId, {
           x: round2(d.origPos.x + d.curDelta.x),
           y: round2(d.origPos.y + d.curDelta.y),

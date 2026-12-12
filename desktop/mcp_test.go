@@ -1420,3 +1420,41 @@ func TestMCPSheetMetalBatchAndFlatExport(t *testing.T) {
 		t.Fatal("partial update")
 	}
 }
+
+func TestMCPDrawingTolerance(t *testing.T) {
+	s, _, _, _, v := plateDrawing(t)
+	c := referenceClient(t, s)
+	d := thicknessDim(v)
+	p := 3
+	d.Limits = &cad.DimensionTolerance{Kind: "deviation", Upper: 0.021, Precision: &p}
+	added := c.mustTool("drawing", map[string]any{"action": "add_dimension", "dimension": d})
+	id := str(added, "createdId")
+	inspect := func(want string) {
+		t.Helper()
+		out := c.mustTool("drawing", map[string]any{"action": "inspect", "dimensionId": id})
+		dims := out["dimensions"].([]any)
+		if len(dims) != 1 || str(dims[0].(map[string]any), "label") != want {
+			t.Fatalf("want %s, got %v", want, dims)
+		}
+	}
+	inspect("12.000 +0.021/0.000")
+	set := func(kind string, up, low float64) map[string]any {
+		return map[string]any{"action": "set_tolerance", "dimensionId": id, "limits": map[string]any{"kind": kind, "upper": up, "lower": low}}
+	}
+	rev := s.State().Revision
+	if _, bad, _ := c.callTool("drawing", set("limits", -2, 1)); !bad || s.State().Revision != rev {
+		t.Fatal("reversed limits accepted")
+	}
+	c.mustTool("drawing", set("limits", .02, -.01))
+	inspect("11.99 - 12.02")
+	c.mustTool("drawing", map[string]any{"action": "move_dimension", "dimensionId": id, "pos": []float64{275, 190}})
+	row := c.mustTool("drawing", map[string]any{"action": "inspect", "dimensionId": id})["dimensions"].([]any)[0].(map[string]any)
+	a := row["pos"].([]any)
+	if a[0] != float64(275) || a[1] != float64(190) || row["status"] != "linked" {
+		t.Fatal("moved dimension", row)
+	}
+	c.mustTool("drawing", set("none", 0, 0))
+	inspect("12")
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	inspect("11.99 - 12.02")
+}

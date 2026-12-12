@@ -1707,27 +1707,28 @@ func assemblyTotalVolume(b *cad.AssemblyBuildResult) float64 {
 // --- 11. drawing ---
 
 type mcpDrawingArgs struct {
-	DimensionID      string                `json:"dimensionId,omitempty"`
-	Action           string                `json:"action"`
-	SourceDocID      string                `json:"sourceDocId,omitempty"`
-	SourcePath       string                `json:"sourcePath,omitempty"`
-	SourceKind       string                `json:"sourceKind,omitempty"`
-	IncludeIso       *bool                 `json:"includeIso,omitempty"`
-	SheetID          string                `json:"sheetId,omitempty"`
-	Name             string                `json:"name,omitempty"`
-	PaperSize        string                `json:"paperSize,omitempty"`
-	Orientation      string                `json:"orientation,omitempty"`
-	Scale            float64               `json:"scale,omitempty"`
-	Standard         string                `json:"standard,omitempty"`
-	ProjectionMethod string                `json:"projectionMethod,omitempty"`
-	ViewID           string                `json:"viewId,omitempty"`
-	ViewKind         string                `json:"viewKind,omitempty"`
-	DisplayStyle     string                `json:"displayStyle,omitempty"`
-	ParentViewID     string                `json:"parentViewId,omitempty"`
-	ProjectedDir     string                `json:"projectedDir,omitempty"`
-	Pos              []float64             `json:"pos,omitempty"`
-	Dimension        *cad.DrawingDimension `json:"dimension,omitempty"`
-	Note             *cad.DrawingNote      `json:"note,omitempty"`
+	DimensionID      string                  `json:"dimensionId,omitempty"`
+	Action           string                  `json:"action"`
+	SourceDocID      string                  `json:"sourceDocId,omitempty"`
+	SourcePath       string                  `json:"sourcePath,omitempty"`
+	SourceKind       string                  `json:"sourceKind,omitempty"`
+	IncludeIso       *bool                   `json:"includeIso,omitempty"`
+	SheetID          string                  `json:"sheetId,omitempty"`
+	Name             string                  `json:"name,omitempty"`
+	PaperSize        string                  `json:"paperSize,omitempty"`
+	Orientation      string                  `json:"orientation,omitempty"`
+	Scale            float64                 `json:"scale,omitempty"`
+	Standard         string                  `json:"standard,omitempty"`
+	ProjectionMethod string                  `json:"projectionMethod,omitempty"`
+	ViewID           string                  `json:"viewId,omitempty"`
+	ViewKind         string                  `json:"viewKind,omitempty"`
+	DisplayStyle     string                  `json:"displayStyle,omitempty"`
+	ParentViewID     string                  `json:"parentViewId,omitempty"`
+	ProjectedDir     string                  `json:"projectedDir,omitempty"`
+	Pos              []float64               `json:"pos,omitempty"`
+	Dimension        *cad.DrawingDimension   `json:"dimension,omitempty"`
+	Limits           *cad.DimensionTolerance `json:"limits,omitempty"`
+	Note             *cad.DrawingNote        `json:"note,omitempty"`
 }
 
 func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
@@ -1836,6 +1837,23 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
 
+	case "move_dimension":
+		if args.DimensionID == "" || len(args.Pos) != 2 {
+			return nil, mcp.InvalidParamsError("dimensionId and pos [x,y] are required")
+		}
+		if _, err := a.svc.MoveDrawingDimension(args.DimensionID, parseVec2(args.Pos), "", 0); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+	case "set_tolerance":
+		if args.DimensionID == "" || args.Limits == nil || args.Limits.Kind == "" {
+			return nil, mcp.InvalidParamsError("dimensionId and limits.kind are required")
+		}
+		if _, err := a.svc.SetDrawingTolerance(args.DimensionID, *args.Limits, "", 0); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
 	case "delete_dimension":
 		if args.DimensionID == "" {
 			return nil, mcp.InvalidParamsError("dimensionId is required")
@@ -1845,6 +1863,9 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
 	case "add_dimension", "reattach_dimension":
+		if args.Limits != nil {
+			return nil, mcp.InvalidParamsError("use dimension.limits when adding or set_tolerance to edit")
+		}
 		if args.Dimension == nil {
 			return nil, mcp.InvalidParamsError("dimension is required")
 		}
@@ -1899,7 +1920,7 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 		}
 		out := a.compactDrawingLocked(t)
 		if sh := t.drwDoc.Sheet(t.activeSheetID); sh != nil {
-			out["dimensions"] = compactDimensions(sh, args.ViewID, args.DimensionID)
+			out["dimensions"] = compactDimensions(sh, t.drwBuild, args.ViewID, args.DimensionID)
 		}
 		a.svc.mu.Unlock()
 		return mcp.JSONResult(out), nil

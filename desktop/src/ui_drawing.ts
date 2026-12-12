@@ -14,6 +14,8 @@ import {
   type ContextMenuItem,
 } from "./ui";
 
+import { dimensionMenu } from "./ui_tolerance";
+
 // ---- Labels & Formatting --------------------------------------------------
 
 export const VIEW_ORIENT_LABELS: Record<string, string> = {
@@ -71,6 +73,7 @@ export interface DrawingTreeHandlers {
   editBOM(bomId: string): void;
   deleteBOM(bomId: string): void;
   deleteBalloon(id: string): void;
+  editTolerance(id: string): void;
   reattachDimension(id: string): void;
   deleteDimension(id: string): void;
   deleteNote(id: string): void;
@@ -362,20 +365,17 @@ export function renderDrawingTree(
           });
         }
         for (const dm of drw.dimensions) {
+          const label = drw.dimensionLabels[dm.id];
           addRow({
             depth: 3,
             key: `dimension:${dm.id}`,
             kind: "dimension",
             id: dm.id,
             iconName: "dimension",
-            label: `${dm.status === "dangling" ? "⚠ 引用失效" : dm.status === "local" ? "仅视图" : "尺寸"} ${dm.overrideText || `${dm.prefix ?? ""}${dm.value.toFixed(1)}`}`,
+            label: `${dm.status === "dangling" ? "⚠ 引用失效" : label?.error ? "⚠" : dm.status === "local" ? "仅视图" : "尺寸"} ${label?.text ?? ""}`,
             selected: opts.selectedKind === "dimension" && opts.selectedId === dm.id,
-            onContext(x, y) {
-              showContextMenu([
-                { id: "reattach", label: "重新关联尺寸…", icon: "dimension" },
-                { id: "delete", label: "删除尺寸", icon: "trash", danger: true },
-              ], x, y, (action) => action === "reattach" ? handlers.reattachDimension(dm.id) : handlers.deleteDimension(dm.id));
-            },
+            onDblClick() { handlers.editTolerance(dm.id); },
+            onContext(x, y) { dimensionMenu(dm.id, x, y, handlers); },
           });
         }
         for (const nt of drw.notes) {

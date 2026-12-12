@@ -27,6 +27,13 @@ type DrawingViewSummary struct {
 	Projected cad.ProjectedViewResult `json:"projected"`
 }
 
+// DrawingLabel is derived, and is never saved as editable document data.
+type DrawingLabel struct {
+	Layout cad.DimensionLayout `json:"layout"`
+	Text   string              `json:"text"`
+	Error  string              `json:"error,omitempty"`
+}
+
 // DrawingSheetView is the full 2D sheet payload sent to the frontend DrawingCanvas & tree.
 type DrawingSheetView struct {
 	Sheets           []DrawingSheetSummary   `json:"sheets"`
@@ -44,6 +51,7 @@ type DrawingSheetView struct {
 	BOMTables        []cad.BOMTable          `json:"bomTables"`
 	Balloons         []cad.DrawingBalloon    `json:"balloons"`
 	Dimensions       []cad.DrawingDimension  `json:"dimensions"`
+	DimensionLabels  map[string]DrawingLabel `json:"dimensionLabels"`
 	Notes            []cad.DrawingNote       `json:"notes"`
 	Centermarks      []cad.DrawingCentermark `json:"centermarks"`
 }
@@ -963,6 +971,7 @@ func (s *Solid) putDrawingDimension(id string, in cad.DrawingDimension) (Snapsho
 		if original.Kind == "radius" && d.Kind == "diameter" {
 			d.Kind = "radius"
 		}
+		d.Limits = original.Limits
 		d.Tolerance = original.Tolerance
 		d.OverrideText = original.OverrideText
 		if d.Kind == original.Kind {
@@ -1011,6 +1020,10 @@ func (s *Solid) putDrawingDimension(id string, in cad.DrawingDimension) (Snapsho
 	if err := t.drwBuild.Views[d.ViewID].BindDimension(sh.View(d.ViewID), &d); err != nil {
 		return fail(err)
 	}
+	if err := d.ValidateTolerance(); err != nil {
+		return fail(err)
+	}
+	d.Limits = d.Limits.Copy()
 	if original != nil {
 		if d.Status != "linked" {
 			return fail(fmt.Errorf("请捕捉同一视图中的两个可识别顶点或圆边，原尺寸已保留"))
@@ -1458,10 +1471,25 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 		}
 
 		dims := make([]cad.DrawingDimension, 0, len(sh.Dimensions))
+		labels := make(map[string]DrawingLabel, len(sh.Dimensions))
 		for _, d := range sh.Dimensions {
-			if d != nil {
-				dims = append(dims, *d)
+			if d == nil {
+				continue
 			}
+			cp := *d
+			cp.Limits = d.Limits.Copy()
+			if d.Link != nil {
+				link := *d.Link
+				cp.Link = &link
+			}
+			dims = append(dims, cp)
+			label := DrawingLabel{Text: d.DimensionLabel(), Layout: sh.LayoutDimension(d, t.drwBuild)}
+			if d.Status == "dangling" {
+				label.Error = "引用失效，请重新关联尺寸"
+			} else if err := d.ValidateTolerance(); err != nil {
+				label.Error = err.Error()
+			}
+			labels[d.ID] = label
 		}
 
 		notes := make([]cad.DrawingNote, 0, len(sh.Notes))
@@ -1494,6 +1522,7 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 			BOMTables:        boms,
 			Balloons:         balloons,
 			Dimensions:       dims,
+			DimensionLabels:  labels,
 			Notes:            notes,
 			Centermarks:      cms,
 		}

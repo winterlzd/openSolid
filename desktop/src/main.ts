@@ -87,6 +87,7 @@ import {
   type DrawingToolPMOptions,
   type ModelViewDraft,
 } from "./ui_drawing";
+import { showToleranceEditor, dimensionMenu } from "./ui_tolerance";
 import { refreshSheetPreview, showFlatDialog } from "./ui_sheet";
 import {
   defaultDraft,
@@ -1923,12 +1924,7 @@ function renderTreePanel() {
         deleteBalloon(id) {
           void Solid.deleteBalloon(id).then(apply).catch((err) => showToast(err, true));
         },
-        reattachDimension(id) {
-          void handleDrawingCommand("drw:dimension", id);
-        },
-        deleteDimension(id) {
-          void Solid.deleteDrawingDimension(id).then(apply).catch((err) => showToast(err, true));
-        },
+        ...drawingDimensionActions,
         deleteNote(id) {
           void Solid.deleteDrawingNote(id).then(apply).catch((err) => showToast(err, true));
         },
@@ -5086,9 +5082,34 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
 
 // ---- Drawing Canvas & PropertyManager Orchestration -----------------------
 
+const drawingDimensionActions = {
+  editTolerance(id: string) {
+    const d = snap?.drawing?.dimensions.find(dim => dim.id === id);
+    if (!d || !snap) return;
+    const { docId, revision } = snap;
+    showToleranceEditor(d, rule => Solid.previewDrawingTolerance(id, rule, docId, revision),
+      async rule => { apply(await Solid.setDrawingTolerance(id, rule, docId, revision)); });
+  },
+  reattachDimension(id: string) {
+    void handleDrawingCommand("drw:dimension", id);
+  },
+  deleteDimension(id: string) {
+    void Solid.deleteDrawingDimension(id).then(apply).catch(err => showToast(err, true));
+  },
+};
+
 function ensureDrawingCanvas(): DrawingCanvas {
   if (drawingCanvas) return drawingCanvas;
   drawingCanvas = new DrawingCanvas($("#drawing-stage"), {
+    onEditTolerance: drawingDimensionActions.editTolerance,
+    onPreviewDimension(id, pos) {
+      return Solid.previewDimensionPosition(id, pos, snap!.docId, snap!.revision);
+    },
+    onMoveDimension(id, pos) {
+      if (!snap) return;
+      void Solid.moveDrawingDimension(id, pos, snap.docId, snap.revision).then(apply).catch(err => showToast(err, true));
+    },
+    onDimensionMenu(id,x,y) { dimensionMenu(id,x,y,drawingDimensionActions); },
     onSelect(sel) {
       drwSelected = sel ? { kind: sel.kind, id: sel.id } : null;
       if (sel?.kind === "view" && drwTool === "select") {

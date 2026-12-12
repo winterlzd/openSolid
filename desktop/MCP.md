@@ -159,7 +159,19 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `sketch` | 显式 2D 参数化草图与约束编辑（仅在需要时使用） | `action`: `begin` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities` \| `add_relation` \| `add_dimension` \| `update_dimension` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` |
 | `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `flat-dxf` \| `step-exact` \| `iges` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `svg` \| `dxf`；`path`；导出草图 DXF 时可选 `sketchId` |
 | `assembly` | 3D 装配体创建、配合、阵列、爆炸、干涉与质量评估 | `action`: `create_from_parts` \| `insert` \| `set_configuration` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `interference` \| `mass` \| `inspect` |
-| `drawing` | 2D 工程图创建、图纸/视图管理、BOM、序号与标注 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view` \| `move_view` \| `delete_view` \| `add_dimension` \| `reattach_dimension` \| `delete_dimension` \| `add_note` \| `add_bom` \| `auto_balloon` \| `auto_centermarks` \| `inspect` |
+| `drawing` | 2D 工程图创建、图纸/视图管理、BOM、序号与标注 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view` \| `move_view` \| `delete_view` \| `add_dimension` \| `reattach_dimension` \| `move_dimension` \| `set_tolerance` \| `delete_dimension` \| `add_note` \| `add_bom` \| `auto_balloon` \| `auto_centermarks` \| `inspect` |
+
+#### 工程图公差与标注位置
+
+使用 `drawing(action="inspect")` 查询当前图纸的 `dimensions`，可按 `viewId`、`dimensionId` 过滤。有效尺寸返回 `value`、格式化的 `label` 与纸面锚点 `pos`，设定过公差的尺寸带 `limits`。检查 `status`、`error` 和 `dimensionError`。以下为 `drawing` 调用的参数，示例编号取自[公差样图](testdata/r6/plate-tolerances.osdrw)。
+
+```json
+{"action":"set_tolerance","dimensionId":"ddim7","limits":{"kind":"deviation","upper":0.021,"lower":0,"precision":3}}
+```
+
+- `add_dimension` 可在 `dimension.limits` 中给出相同规则。已有尺寸使用 `set_tolerance`。旧版 `dimension.tolerance` 为自由文字，不能与结构化公差同时提供。重选几何保留原尺寸的公差。
+- `kind` 支持 `symmetric`（非负 `upper`）、`deviation` 和 `limits`（相对公称尺寸的有符号上下偏差）、`precision`（仅小数位数）。`precision` 为 0 至 6 的整数，省略时自动显示。`{"kind":"none"}` 清除规则。偏差单位为 mm 或度，显示精度不足、偏差颠倒或导致负长度时拒绝修改。
+- `{"action":"move_dimension","dimensionId":"ddim6","pos":[270,190]}` 移动尺寸线上的文字锚点，圆尺寸移动引线转折点。单位为纸面 mm。移动与公差修改分别支持撤销和重做。
 
 #### 钣金折弯、圆孔与展开
 
@@ -287,7 +299,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
   - 文档处于未保存脏状态且存在活跃 SSE 流时发送 `SIGTERM`，应用干净退出（退出码 `0`，约 `1.08s`）并立即释放 `1206` 端口。
 - **无草图端到端建模验证**：通过 HTTP MCP 对 `127.0.0.1:1206` 零草图构建机械法兰盘（底板 `box` + 圆柱凸台 `cylinder` + 贴面 `through` 通孔切除 + 4× ISO 沉头孔 `hole` + 顶边倒角 `chamfer`），几何检查 `watertight: true`、`openEdges: 0`、`volume: 118341.05 mm³`、包围盒 `[-50,-40,0]..[50,40,36]`；同步验证了 `build_part` 原子回滚（含 `newPart: true` 失败不残留空标签）、撤销/重做、`.osd`/STEP/STL 导出、装配体与工程图 SVG 导出。
 - **Token 效率实测（零原始网格泄漏）**：
-  - `tools/list`（全部 11 个工具）在钣金回归中为 `10061 bytes`，上限为 10240 字节。
+  - `tools/list`（全部 11 个工具）在工程图公差回归中为 `10099 bytes`，上限为 10240 字节。
   - `create_primitive` 响应：`216 bytes`（约 `54 tokens`）
   - `inspect(check)` 响应：`256 bytes`（约 `64 tokens`）
   - `inspect(mass)` 响应：`322 bytes`（约 `80 tokens`）

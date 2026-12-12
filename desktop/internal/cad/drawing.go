@@ -11,7 +11,7 @@ import (
 )
 
 // DrawingVersion is the JSON format version for .osdrw engineering drawing files.
-const DrawingVersion = 3
+const DrawingVersion = 4
 
 // PaperDimensions returns the ISO/GB sheet width and height in millimetres.
 // Origin (0, 0) is bottom-left, +X right, +Y up.
@@ -131,20 +131,21 @@ type DrawingBalloon struct {
 
 // DrawingDimension is a 2D engineering dimension annotation on a drawing view.
 type DrawingDimension struct {
-	Link         *DimensionLink `json:"link,omitempty"`
-	Status       string         `json:"status,omitempty"` // linked, local, dangling
-	ID           string         `json:"id"`
-	ViewID       string         `json:"viewId"`
-	Kind         string         `json:"kind"` // "linear"|"horizontal"|"vertical"|"radius"|"diameter"|"angle"
-	P1           Vec2           `json:"p1"`   // sheet mm
-	P2           Vec2           `json:"p2"`   // sheet mm
-	Center       Vec2           `json:"center,omitempty"`
-	Radius       float64        `json:"radius,omitempty"`
-	TextPos      Vec2           `json:"textPos"`
-	Value        float64        `json:"value"` // true model mm (unscaled) or degrees
-	Prefix       string         `json:"prefix,omitempty"`
-	OverrideText string         `json:"overrideText,omitempty"`
-	Tolerance    string         `json:"tolerance,omitempty"`
+	Link         *DimensionLink      `json:"link,omitempty"`
+	Status       string              `json:"status,omitempty"` // linked, local, dangling
+	ID           string              `json:"id"`
+	ViewID       string              `json:"viewId"`
+	Kind         string              `json:"kind"` // "linear"|"horizontal"|"vertical"|"radius"|"diameter"|"angle"
+	P1           Vec2                `json:"p1"`   // sheet mm
+	P2           Vec2                `json:"p2"`   // sheet mm
+	Center       Vec2                `json:"center,omitempty"`
+	Radius       float64             `json:"radius,omitempty"`
+	TextPos      Vec2                `json:"textPos"`
+	Value        float64             `json:"value"` // true model mm (unscaled) or degrees
+	Prefix       string              `json:"prefix,omitempty"`
+	OverrideText string              `json:"overrideText,omitempty"`
+	Tolerance    string              `json:"tolerance,omitempty"` // v1–3 free-text suffix
+	Limits       *DimensionTolerance `json:"limits,omitempty"`
 }
 
 // DrawingNote is a text annotation (optionally with leader line) placed on a sheet.
@@ -320,6 +321,11 @@ func MarshalDrawing(d *DrawingDoc) ([]byte, error) {
 	for _, sh := range d.Sheets {
 		for _, view := range sh.Views {
 			if view.EmbeddedAssembly != nil && view.EmbeddedAssembly.hasPins() {
+				cp.Version = max(cp.Version, 3)
+			}
+		}
+		for _, dim := range sh.Dimensions {
+			if dim != nil && (dim.Limits != nil || dim.Link != nil && dim.Link.Placed) {
 				cp.Version = DrawingVersion
 			}
 		}
@@ -359,6 +365,11 @@ func UnmarshalDrawing(data []byte) (*DrawingDoc, error) {
 	for _, sh := range d.Sheets {
 		if sh == nil || containsNil(sh.Views) || containsNil(sh.BOMTables) || containsNil(sh.Balloons) || containsNil(sh.Dimensions) || containsNil(sh.Notes) || containsNil(sh.Centermarks) {
 			return nil, fmt.Errorf("工程图包含空图纸、视图或标注")
+		}
+		for _, dim := range sh.Dimensions {
+			if err := dim.checkToleranceSpec(); err != nil {
+				return nil, fmt.Errorf("尺寸 %s：%w", dim.ID, err)
+			}
 		}
 		for _, v := range sh.Views {
 			if v.EmbeddedAssembly != nil {

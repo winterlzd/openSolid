@@ -35,7 +35,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 		Name:    "openSolid",
 		Version: mcpServerVersion,
 	})
-	srv.SetInstructions("openSolid parametric 3D CAD MCP server (mm default). Plane 2D (u,v)->world: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X. Primitive box: width=u, height=v, depth=extrude along normal; cylinder/cone/prism/tube accept depth or height as extrude length. Prefer build_part/create_primitive/create_feature over manual sketching; inspect faces/edges (supports featureId filter) and verify with inspect(what=check). First feature kind=sheet takes sheet:{width,thickness,insideRadius,kFactor,lengths,angles} in mm and signed degrees. One fewer bend than straight lengths. Optional sheet.holes:[{segment (1-based),offset,across,diameter}] on straight runs. Inspect what=flat and export flat-dxf.")
+	srv.SetInstructions("openSolid parametric 3D CAD MCP server (mm default). Plane 2D (u,v)->world: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X. Primitive box: width=u, height=v, depth=extrude along normal; cylinder/cone/prism/tube accept depth or height as extrude length. Prefer build_part/create_primitive/create_feature over manual sketching; inspect faces/edges (supports featureId filter) and verify with inspect(what=check). First feature kind=sheet takes sheet:{width,thickness,insideRadius,kFactor,lengths,angles} in mm and signed degrees. One fewer bend than straight lengths. Optional sheet.holes:[{segment (1-based),offset,across,diameter}] on straight runs. Inspect what=flat and export flat-dxf. On drawing.add_dimension use dimension.limits or drawing.set_tolerance with dimensionId and limits:{kind:symmetric|deviation|limits|precision|none,upper,lower,precision}. Signed deviations in mm or degrees; 0..6 places. Use none to clear. move_dimension takes dimensionId and pos:[x,y], the label anchor or radial leader elbow on paper.")
 
 	a := &mcpAdapter{svc: svc, srv: srv}
 	a.registerTools()
@@ -380,7 +380,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":           map[string]any{"type": "string", "enum": []string{"create_from_doc", "add_sheet", "switch_sheet", "update_sheet", "standard_3views", "add_view", "move_view", "delete_view", "add_dimension", "reattach_dimension", "delete_dimension", "add_note", "add_bom", "auto_balloon", "auto_centermarks", "inspect"}},
+				"action":           map[string]any{"type": "string", "enum": []string{"create_from_doc", "add_sheet", "switch_sheet", "update_sheet", "standard_3views", "add_view", "move_view", "delete_view", "add_dimension", "reattach_dimension", "move_dimension", "set_tolerance", "delete_dimension", "add_note", "add_bom", "auto_balloon", "auto_centermarks", "inspect"}},
 				"sourceDocId":      strT,
 				"includeIso":       boolT,
 				"sheetId":          strT,
@@ -393,7 +393,8 @@ func (a *mcpAdapter) registerTools() {
 				"viewKind":         strT,
 				"pos":              vecT,
 				"dimensionId":      strT,
-				"dimension":        map[string]any{"type": "object", "description": "viewId, kind, p1/p2 or center/radius, textPos. Points are {x,y} in sheet mm. Reattach requires dimensionId and model snaps."},
+				"dimension":        map[string]any{"type": "object", "description": "viewId,kind,p1/p2 or center/radius,textPos,limits. {x,y} sheet mm. Reattach with dimensionId + snaps."},
+				"limits":           objT,
 				"note":             objT,
 			},
 		},

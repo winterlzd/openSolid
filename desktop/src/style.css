@@ -2766,3 +2766,19 @@ dialog.component-config-dialog { width: min(384px, 95vw); }
   .flat-dialog .flat-holes { margin-top: 6px; }
   .flat-dialog .design-subtitle { margin: 0; }
 }
+
+dialog.tolerance-dialog { width: min(364px, 96vw); }
+.tolerance-dialog label:not([hidden]) {
+  display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 6px;
+  align-items: center; margin: 6px 0;
+}
+.tolerance-dialog select {
+  min-width: 0; padding: 4px; font: inherit; color: var(--ink); background: white;
+  border: 1px solid #adb9c7; border-radius: 2px;
+}
+.tolerance-dialog output {
+  display: block; text-align: center; margin: 10px 0 14px; padding: 14px 6px; background: white;
+  font: 19px var(--font); font-variant-numeric: tabular-nums; border: 1px solid var(--panel-line);
+  overflow-wrap: anywhere; user-select: text;
+}
+.tolerance-dialog [data-legacy] { color: #925019; }

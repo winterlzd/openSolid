@@ -318,49 +318,17 @@ func WriteDrawingSVG(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 	fmt.Fprintln(bw, "  </g>")
 
 	// 8. Dimensions
-	fmt.Fprintln(bw, `  <g id="dimensions" stroke="#111111" fill="none">`)
+	fmt.Fprintln(bw, `  <g id="dimensions" stroke="#111111" stroke-width="0.22" fill="none">`)
 	for _, dim := range sh.Dimensions {
-		text := formatDimensionText(dim)
-		switch dim.Kind {
-		case "radius", "diameter":
-			fmt.Fprintf(bw, "    <line x1=\"%.3f\" y1=\"%.3f\" x2=\"%.3f\" y2=\"%.3f\" stroke-width=\"0.22\"/>\n",
-				dim.Center.X, fy(dim.Center.Y), dim.TextPos.X, fy(dim.TextPos.Y))
-			fmt.Fprintf(bw, "    <text x=\"%.3f\" y=\"%.3f\" fill=\"#111111\" stroke=\"none\" font-size=\"3.2\" text-anchor=\"middle\">%s</text>\n",
-				dim.TextPos.X, fy(dim.TextPos.Y)-1.0, xmlEscapeText(text))
-		default:
-			p1, p2 := dim.P1, dim.P2
-			var d1, d2 Vec2
-			switch dim.Kind {
-			case "horizontal":
-				d1 = V2(p1.X, dim.TextPos.Y)
-				d2 = V2(p2.X, dim.TextPos.Y)
-			case "vertical":
-				d1 = V2(dim.TextPos.X, p1.Y)
-				d2 = V2(dim.TextPos.X, p2.Y)
-			default:
-				dir := p2.Sub(p1).Unit()
-				if dir.Len() < 0.5 {
-					dir = V2(1, 0)
-				}
-				nrm := dir.Perp()
-				off := dim.TextPos.Sub(p1).Dot(nrm)
-				d1 = p1.Add(nrm.Scale(off))
-				d2 = p2.Add(nrm.Scale(off))
-			}
-			// Extension lines
-			fmt.Fprintf(bw, "    <line x1=\"%.3f\" y1=\"%.3f\" x2=\"%.3f\" y2=\"%.3f\" stroke-width=\"0.18\"/>\n",
-				p1.X, fy(p1.Y), d1.X, fy(d1.Y))
-			fmt.Fprintf(bw, "    <line x1=\"%.3f\" y1=\"%.3f\" x2=\"%.3f\" y2=\"%.3f\" stroke-width=\"0.18\"/>\n",
-				p2.X, fy(p2.Y), d2.X, fy(d2.Y))
-			// Dimension line & arrowheads
-			fmt.Fprintf(bw, "    <line x1=\"%.3f\" y1=\"%.3f\" x2=\"%.3f\" y2=\"%.3f\" stroke-width=\"0.22\"/>\n",
-				d1.X, fy(d1.Y), d2.X, fy(d2.Y))
-			writeSVGArrow(bw, d2, d1, fy, 2.8, 0.9)
-			writeSVGArrow(bw, d1, d2, fy, 2.8, 0.9)
-			mid := d1.Add(d2).Scale(0.5)
-			fmt.Fprintf(bw, "    <text x=\"%.3f\" y=\"%.3f\" fill=\"#111111\" stroke=\"none\" font-size=\"3.2\" text-anchor=\"middle\">%s</text>\n",
-				mid.X, fy(mid.Y)-1.2, xmlEscapeText(text))
+		l := sh.LayoutDimension(dim, build)
+		for _, e := range l.Lines {
+			fmt.Fprintf(bw, "    <line x1=\"%.3f\" y1=\"%.3f\" x2=\"%.3f\" y2=\"%.3f\"/>\n", e.A.X, fy(e.A.Y), e.B.X, fy(e.B.Y))
 		}
+		for _, a := range l.Arrows {
+			p, q := arrowCorners(a)
+			fmt.Fprintf(bw, "    <polygon points=\"%.3f,%.3f %.3f,%.3f %.3f,%.3f\" fill=\"#111111\" stroke=\"none\"/>\n", a.B.X, fy(a.B.Y), p.X, fy(p.Y), q.X, fy(q.Y))
+		}
+		fmt.Fprintf(bw, "    <text transform=\"translate(%.3f %.3f) rotate(%.3f)\" fill=\"#111111\" stroke=\"none\" font-size=\"%.2f\" text-anchor=\"middle\">%s</text>\n", l.TextPos.X, fy(l.TextPos.Y), -l.Angle, dimensionFontMM, xmlEscapeText(formatDimensionText(dim)))
 	}
 	fmt.Fprintln(bw, "  </g>")
 
@@ -495,27 +463,7 @@ func bomCellText(row BOMRow, col string) string {
 }
 
 func formatDimensionText(dim *DrawingDimension) string {
-	if dim.OverrideText != "" {
-		return dim.OverrideText
-	}
-	pref := dim.Prefix
-	if pref == "" {
-		switch dim.Kind {
-		case "radius":
-			pref = "R"
-		case "diameter":
-			pref = "Ø"
-		}
-	}
-	suffix := ""
-	if dim.Kind == "angle" {
-		suffix = "°"
-	}
-	valStr := strconv.FormatFloat(math.Round(dim.Value*100)/100, 'f', -1, 64)
-	if dim.Tolerance != "" {
-		return pref + valStr + suffix + " " + dim.Tolerance
-	}
-	return pref + valStr + suffix
+	return dim.DimensionLabel()
 }
 
 // WriteDrawingDXF exports a full engineering drawing sheet as a valid ASCII R12/2000 DXF
@@ -708,10 +656,19 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 		dxfText("BALLOON", b.TextPos.Sub(V2(1.5, 1.5)), 3.2, fmt.Sprintf("%d", b.ItemNo))
 	}
 
-	// Dimensions
+	// Dimensions use centred TEXT and filled SOLID arrowheads on the same
+	// layer as their leaders. The alignment point (11/21) is in sheet mm.
 	for _, dim := range sh.Dimensions {
-		dxfLine("DIMENSION", dim.P1, dim.P2)
-		dxfText("DIMENSION", dim.TextPos, 3.0, formatDimensionText(dim))
+		l := sh.LayoutDimension(dim, build)
+		for _, e := range l.Lines {
+			dxfLine("DIMENSION", e.A, e.B)
+		}
+		for _, a := range l.Arrows {
+			p, q := arrowCorners(a)
+			fmt.Fprintf(bw, "0\nSOLID\n8\nDIMENSION\n10\n%.6f\n20\n%.6f\n11\n%.6f\n21\n%.6f\n12\n%.6f\n22\n%.6f\n13\n%.6f\n23\n%.6f\n", a.B.X, a.B.Y, p.X, p.Y, q.X, q.Y, q.X, q.Y)
+		}
+		text := strings.NewReplacer("\r", "", "\n", " ").Replace(formatDimensionText(dim))
+		fmt.Fprintf(bw, "0\nTEXT\n8\nDIMENSION\n10\n%.6f\n20\n%.6f\n40\n%.3f\n1\n%s\n50\n%.6f\n72\n1\n11\n%.6f\n21\n%.6f\n", l.TextPos.X, l.TextPos.Y, dimensionFontMM, text, l.Angle, l.TextPos.X, l.TextPos.Y)
 	}
 
 	// Notes

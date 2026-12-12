@@ -345,6 +345,20 @@ export interface DimensionInput {
 }
 
 /**
+ * DimensionLayout is shared by the sheet canvas and every vector exporter.
+ * All coordinates are paper mm, +Y up. Angle is the text baseline in degrees.
+ */
+export interface DimensionLayout {
+  /** drag handle on the dimension line, or leader elbow */
+  anchor: Vec2;
+  textPos: Vec2;
+  angle: number;
+  lines: Line2D[];
+  /** A = base centre, B = tip */
+  arrows: Line2D[];
+}
+
+/**
  * DimensionLink keeps fallback coordinates in unscaled view space. Label offsets
  * stay in paper mm, so scaling a view does not enlarge the leader clearance.
  */
@@ -355,6 +369,18 @@ export interface DimensionLink {
   local2: Vec2;
   localRadius?: number;
   labelOffset: Vec2;
+  placed?: boolean;
+}
+
+/**
+ * DimensionTolerance stores deviations from the nominal measurement, never
+ * absolute limits. Units are mm (or degrees for angular dimensions).
+ */
+export interface DimensionTolerance {
+  kind: string;
+  upper: number;
+  lower?: number;
+  precision?: number;
 }
 
 /** DocKind classifies an open workspace document tab. */
@@ -443,7 +469,16 @@ export interface DrawingDimension {
   value: number;
   prefix?: string;
   overrideText?: string;
+  /** v1–3 free-text suffix */
   tolerance?: string;
+  limits?: DimensionTolerance;
+}
+
+/** DrawingLabel is derived, and is never saved as editable document data. */
+export interface DrawingLabel {
+  layout: DimensionLayout;
+  text: string;
+  error?: string;
 }
 
 /** DrawingNote is a text annotation (optionally with leader line) placed on a sheet. */
@@ -497,6 +532,7 @@ export interface DrawingSheetView {
   bomTables: BOMTable[];
   balloons: DrawingBalloon[];
   dimensions: DrawingDimension[];
+  dimensionLabels: Record<string, DrawingLabel>;
   notes: DrawingNote[];
   centermarks: DrawingCentermark[];
 }
@@ -1808,6 +1844,7 @@ export const Solid = {
   moveBalloon: bind<[string, Vec2, Vec2, Vec2], Snapshot>("Solid.MoveBalloon", (balloonID: string, anchor: Vec2, elbow: Vec2, textPos: Vec2) => [balloonID, anchor, elbow, textPos]),
   /** MoveComponentDelta translates a non-fixed component by (dx, dy, dz) in world mm and re-solves mates. */
   moveComponentDelta: bind<[string, number, number, number], Snapshot>("Solid.MoveComponentDelta", (compID: string, dx: number, dy: number, dz: number) => [compID, dx, dy, dz]),
+  moveDrawingDimension: bind<[string, Vec2, string, number], Snapshot>("Solid.MoveDrawingDimension", (id: string, pos: Vec2, docID: string, revision: number) => [id, pos, docID, revision]),
   /** MoveDrawingView translates a drawing view to pos (sheet mm). */
   moveDrawingView: bind<[string, Vec2], Snapshot>("Solid.MoveDrawingView", (viewID: string, pos: Vec2) => [viewID, pos]),
   /** New replaces the active tab with a fresh empty part (preserving legacy single-tab semantics). */
@@ -1827,6 +1864,8 @@ export const Solid = {
   openPath: bind<[string], Snapshot>("Solid.OpenPath", (path: string) => [path]),
   /** PowerTrim trims crossed sketch entities along the pointer trail. */
   powerTrim: bind<[Vec2[]], Snapshot>("Solid.PowerTrim", (trail: Vec2[]) => [trail]),
+  previewDimensionPosition: bind<[string, Vec2, string, number], DimensionLayout>("Solid.PreviewDimensionPosition", (id: string, pos: Vec2, docID: string, revision: number) => [id, pos, docID, revision]),
+  previewDrawingTolerance: bind<[string, DimensionTolerance, string, number], string>("Solid.PreviewDrawingTolerance", (id: string, limits: DimensionTolerance, docID: string, revision: number) => [id, limits, docID, revision]),
   /** PreviewFeature evaluates a non-mutating live preview for PropertyManager via kernel PreviewFeature. */
   previewFeature: bind<[FeatureInput], FeaturePreview>("Solid.PreviewFeature", (in_: FeatureInput) => [in_]),
   /**
@@ -1898,6 +1937,7 @@ export const Solid = {
   setComponentConfiguration: bind<[string, string, string, number], Snapshot>("Solid.SetComponentConfiguration", (compID: string, id: string, docID: string, revision: number) => [compID, id, docID, revision]),
   /** SetComponentTransform directly sets a component's rigid pose (pos, rot) and re-solves the assembly. */
   setComponentTransform: bind<[string, Vec3, Quat], Snapshot>("Solid.SetComponentTransform", (compID: string, pos: Vec3, rot: Quat) => [compID, pos, rot]),
+  setDrawingTolerance: bind<[string, DimensionTolerance, string, number], Snapshot>("Solid.SetDrawingTolerance", (id: string, limits: DimensionTolerance, docID: string, revision: number) => [id, limits, docID, revision]),
   /** SetEntityPoints moves entity points directly, without dragging constraints. */
   setEntityPoints: bind<[string, Vec2[], number], Snapshot>("Solid.SetEntityPoints", (id: string, pts: Vec2[], radius: number) => [id, pts, radius]),
   /** SetExplodeFactor smoothly updates the explode slider factor [0, 1] with BodiesOmitted: true. */

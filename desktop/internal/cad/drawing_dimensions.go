@@ -16,6 +16,7 @@ type DimensionLink struct {
 	Local2      Vec2    `json:"local2"`
 	LocalRadius float64 `json:"localRadius,omitempty"`
 	LabelOffset Vec2    `json:"labelOffset"`
+	Placed      bool    `json:"placed,omitempty"`
 }
 
 type dimensionAnchor struct {
@@ -215,6 +216,8 @@ func (r *DrawingBuildResult) refreshDimensions(sh *DrawingSheet) {
 		d.update(sh.View(d.ViewID), r.Views[d.ViewID])
 		if d.Status == "dangling" {
 			r.Warnings = append(r.Warnings, "尺寸 "+d.ID+" 引用失效，请重新关联")
+		} else if err := d.ValidateTolerance(); err != nil {
+			r.Warnings = append(r.Warnings, fmt.Sprintf("尺寸 %s 公差无效：%v", d.ID, err))
 		}
 	}
 }
@@ -224,6 +227,11 @@ func (sh *DrawingSheet) CheckDimensionLinks() error {
 	for _, d := range sh.Dimensions {
 		if d != nil && d.Status == "dangling" {
 			ids = append(ids, d.ID)
+		} else if err := d.ValidateTolerance(); err != nil {
+			if d == nil {
+				return err
+			}
+			return fmt.Errorf("尺寸 %s 公差无效：%w", d.ID, err)
 		}
 	}
 	if len(ids) > 0 {
