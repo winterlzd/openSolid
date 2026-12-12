@@ -144,13 +144,10 @@ func WriteDrawingSVG(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 			continue
 		}
 		fmt.Fprintf(bw, "    <g id=\"view-%s\">\n", xmlEscapeAttr(v.ID))
-		// Shaded triangles
-		if len(pv.ShadedTris) > 0 {
-			fmt.Fprintln(bw, `      <g class="shaded">`)
-			for _, tri := range pv.ShadedTris {
-				fill := shadeHexColor(tri.Color, tri.Shade)
-				fmt.Fprintf(bw, "        <polygon points=\"%.3f,%.3f %.3f,%.3f %.3f,%.3f\" fill=\"%s\" stroke=\"%s\" stroke-width=\"0.05\"/>\n",
-					tri.A.X, fy(tri.A.Y), tri.B.X, fy(tri.B.Y), tri.C.X, fy(tri.C.Y), fill, fill)
+		if len(pv.ShadedPaths) > 0 {
+			fmt.Fprintln(bw, `      <g class="shaded" stroke-linejoin="round" stroke-width="0.05">`)
+			for _, shade := range pv.ShadedPaths {
+				fmt.Fprintf(bw, "        <path d=\"%s\" fill=\"%s\" stroke=\"%s\"/>\n", xmlEscapeAttr(shade.Path), xmlEscapeAttr(shade.Fill), xmlEscapeAttr(shade.Fill))
 			}
 			fmt.Fprintln(bw, "      </g>")
 		}

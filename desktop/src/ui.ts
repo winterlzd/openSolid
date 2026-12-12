@@ -540,8 +540,13 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       id: "dg-mbd",
       label: "DimXpert / MBD",
       items: [
-        { id: "dimxpert:size", label: "尺寸", icon: "dimension", disabled: true, reason: "3D MBD 尺寸标注规划中" },
-        { id: "dimxpert:auto", label: "自动尺寸方案", icon: "dimxpert", disabled: true, reason: "自动公差方案规划中" },
+        { id: "dimxpert:size", label: "尺寸", icon: "dimension", keywords:"三维公差 PMI size" },
+        { id: "dimxpert:auto", label: "自动尺寸方案", icon: "dimxpert", keywords:"MBD 外形尺寸 孔径 孔距" },
+        { stack:[
+          {id:"dimxpert:manager",label:"管理尺寸",icon:"properties",size:"small"},
+          {id:"vis:dimensions",label:"显示尺寸",icon:"dimension",size:"small"},
+          {id:"dimxpert:csv",label:"检验表 CSV",icon:"export",size:"small"},
+        ] },
       ],
     },
   ],
@@ -711,6 +716,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       label: "尺寸",
       items: [
         { id: "drw:dimension", label: "智能尺寸", icon: "dimension", keywords: "smart dimension 2d" },
+        { id: "drw:modelItems",label: "模型项目",icon:"dimxpert",keywords:"导入三维尺寸 Model Items PMI 公差" },
       ],
     },
     {
@@ -1290,6 +1296,13 @@ export function renderCommandBar(
 }
 
 function resolveCommandDisabled(spec: CommandSpec, opts: UIOptions): { disabled: boolean; reason?: string } {
+  if (spec.id.startsWith("dimxpert:")) {
+    const s=opts.snapshot;
+    const reason=s.docType!=="part" || s.sketch ? "请先退出草图并选择零件" :
+      spec.id==="dimxpert:manager" ? "" : !s.bodies.length ? "请先建立实体" :
+      spec.id==="dimxpert:csv" && !s.modelDimensions?.length ? "请先创建三维尺寸" : "";
+    return { disabled:!!reason,reason };
+  }
   if (["feature:sheet","sheet:edit","sheet:flat","export:flat-dxf"].includes(spec.id)) {
     const s = opts.snapshot;
     const first = s.features?.[0];

@@ -341,45 +341,46 @@ type MassResult struct {
 
 // Snapshot is everything the page needs to draw the whole window.
 type Snapshot struct {
-	Rebuild        *cad.RebuildStats    `json:"rebuild,omitempty"`
-	Design         *cad.DesignState     `json:"design,omitempty"`
-	Imported       *ImportedView        `json:"imported,omitempty"`
-	ExactAvailable bool                 `json:"exactAvailable,omitempty"`
-	Revision       int                  `json:"revision"`
-	BodyRev        int                  `json:"bodyRev"`
-	SketchRev      int                  `json:"sketchRev"`
-	BodiesOmitted  bool                 `json:"bodiesOmitted,omitempty"`
-	Title          string               `json:"title"`
-	Path           string               `json:"path"`
-	Units          string               `json:"units"`
-	Dirty          bool                 `json:"dirty"`
-	CanUndo        bool                 `json:"canUndo"`
-	CanRedo        bool                 `json:"canRedo"`
-	Mode           string               `json:"mode"`
-	SketchID       string               `json:"sketchId"`
-	Sketch         *SketchView          `json:"sketch"`
-	Sketches       []SketchView         `json:"sketches"`
-	Features       []cad.FeatureSummary `json:"features"`
-	FeatureDetails []FeatureDetail      `json:"featureDetails,omitempty"`
-	Bodies         []BodyView           `json:"bodies"`
-	Datums         []DatumView          `json:"datums,omitempty"`
-	RefPlanes      []RefPlaneView       `json:"refPlanes,omitempty"`
-	RefAxes        []RefAxisView        `json:"refAxes,omitempty"`
-	HiddenIDs      []string             `json:"hiddenIds,omitempty"`
-	RollbackIndex  int                  `json:"rollbackIndex"`
-	RollbackAfter  string               `json:"rollbackAfter,omitempty"`
-	Volume         float64              `json:"volume"`
-	Warnings       []string             `json:"warnings"`
-	Message        string               `json:"message"`
-	Created        string               `json:"created"`
-	UndoLabel      string               `json:"undoLabel"`
-	RedoLabel      string               `json:"redoLabel"`
-	Platform       string               `json:"platform"`
-	DocID          string               `json:"docId"`
-	DocType        string               `json:"docType"` // "part" | "assembly" | "drawing"
-	Tabs           []DocTabSummary      `json:"tabs"`
-	Assembly       *AssemblyView        `json:"assembly,omitempty"`
-	Drawing        *DrawingSheetView    `json:"drawing,omitempty"`
+	Rebuild         *cad.RebuildStats      `json:"rebuild,omitempty"`
+	Design          *cad.DesignState       `json:"design,omitempty"`
+	Imported        *ImportedView          `json:"imported,omitempty"`
+	ExactAvailable  bool                   `json:"exactAvailable,omitempty"`
+	Revision        int                    `json:"revision"`
+	BodyRev         int                    `json:"bodyRev"`
+	SketchRev       int                    `json:"sketchRev"`
+	BodiesOmitted   bool                   `json:"bodiesOmitted,omitempty"`
+	Title           string                 `json:"title"`
+	Path            string                 `json:"path"`
+	Units           string                 `json:"units"`
+	Dirty           bool                   `json:"dirty"`
+	CanUndo         bool                   `json:"canUndo"`
+	CanRedo         bool                   `json:"canRedo"`
+	Mode            string                 `json:"mode"`
+	SketchID        string                 `json:"sketchId"`
+	Sketch          *SketchView            `json:"sketch"`
+	Sketches        []SketchView           `json:"sketches"`
+	Features        []cad.FeatureSummary   `json:"features"`
+	FeatureDetails  []FeatureDetail        `json:"featureDetails,omitempty"`
+	Bodies          []BodyView             `json:"bodies"`
+	ModelDimensions []cad.ModelMeasurement `json:"modelDimensions,omitempty"`
+	Datums          []DatumView            `json:"datums,omitempty"`
+	RefPlanes       []RefPlaneView         `json:"refPlanes,omitempty"`
+	RefAxes         []RefAxisView          `json:"refAxes,omitempty"`
+	HiddenIDs       []string               `json:"hiddenIds,omitempty"`
+	RollbackIndex   int                    `json:"rollbackIndex"`
+	RollbackAfter   string                 `json:"rollbackAfter,omitempty"`
+	Volume          float64                `json:"volume"`
+	Warnings        []string               `json:"warnings"`
+	Message         string                 `json:"message"`
+	Created         string                 `json:"created"`
+	UndoLabel       string                 `json:"undoLabel"`
+	RedoLabel       string                 `json:"redoLabel"`
+	Platform        string                 `json:"platform"`
+	DocID           string                 `json:"docId"`
+	DocType         string                 `json:"docType"` // "part" | "assembly" | "drawing"
+	Tabs            []DocTabSummary        `json:"tabs"`
+	Assembly        *AssemblyView          `json:"assembly,omitempty"`
+	Drawing         *DrawingSheetView      `json:"drawing,omitempty"`
 }
 
 type undoFrame struct {
@@ -781,6 +782,10 @@ func (s *Solid) ExportFileInFrame(format, frameID string) (string, error) {
 		ext = "dxf"
 		title += "-展开"
 	}
+	if ext == "pmi-csv" {
+		ext = "csv"
+		title += "-检验尺寸"
+	}
 	if ext == "design-csv" {
 		ext = "csv"
 	}
@@ -814,7 +819,7 @@ func (s *Solid) ExportPath(format, path string) error {
 }
 func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 	ext := strings.ToLower(strings.TrimPrefix(format, "."))
-	if target.frameID != "" && (ext == "flat-dxf" || ext == "design-csv") {
+	if target.frameID != "" && (ext == "flat-dxf" || ext == "design-csv" || ext == "pmi-csv") {
 		return fmt.Errorf("该格式不使用三维输出坐标系")
 	}
 	if ext == "flat-dxf" {
@@ -823,6 +828,9 @@ func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 			return err
 		}
 		return replaceFile(path, func(f *os.File) error { return spec.WriteFlatDXF(f) })
+	}
+	if ext == "pmi-csv" {
+		return s.exportInspection(path, target)
 	}
 	if ext == "design-csv" {
 		data, err := s.DesignTableCSV()
@@ -3672,36 +3680,37 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	}
 
 	p := Snapshot{
-		DocID:         t.id,
-		DocType:       string(DocKindPart),
-		Tabs:          s.ws.summaries(),
-		Revision:      t.rev,
-		BodyRev:       t.bodyRev,
-		SketchRev:     t.sketchRev,
-		BodiesOmitted: omitBodies,
-		Title:         t.partDoc.Title,
-		Path:          t.path,
-		Units:         t.partDoc.Units,
-		Dirty:         t.dirty,
-		CanUndo:       len(t.undo) > 0,
-		CanRedo:       len(t.redo) > 0,
-		Mode:          "part",
-		RollbackIndex: s.rollbackIndexLocked(t),
-		RollbackAfter: t.partDoc.RollbackAfter,
-		HiddenIDs:     hidden,
-		Datums:        datumViews(t.partDoc, t.partBuild),
-		RefPlanes:     refPlanes,
-		RefAxes:       refAxes,
-		Sketches:      make([]SketchView, 0, len(t.partDoc.Sketches)),
-		Bodies:        []BodyView{},
-		Volume:        t.partBuild.Volume,
-		Warnings:      nonNilStrings(t.partBuild.Warnings),
-		Message:       t.last,
-		Created:       t.created,
-		UndoLabel:     undoLabel,
-		RedoLabel:     redoLabel,
-		Platform:      platformName(),
+		DocID:           t.id,
+		DocType:         string(DocKindPart),
+		Tabs:            s.ws.summaries(),
+		Revision:        t.rev,
+		BodyRev:         t.bodyRev,
+		SketchRev:       t.sketchRev,
+		BodiesOmitted:   omitBodies,
+		Title:           t.partDoc.Title,
+		Path:            t.path,
+		Units:           t.partDoc.Units,
+		Dirty:           t.dirty,
+		CanUndo:         len(t.undo) > 0,
+		CanRedo:         len(t.redo) > 0,
+		Mode:            "part",
+		RollbackIndex:   s.rollbackIndexLocked(t),
+		RollbackAfter:   t.partDoc.RollbackAfter,
+		HiddenIDs:       hidden,
+		Datums:          datumViews(t.partDoc, t.partBuild),
+		ModelDimensions: t.partDoc.Measurements(t.partBuild),
+		RefPlanes:       refPlanes,
+		RefAxes:         refAxes,
+		Sketches:        make([]SketchView, 0, len(t.partDoc.Sketches)),
+		Bodies:          []BodyView{},
+		Volume:          t.partBuild.Volume,
+		Message:         t.last,
+		Created:         t.created,
+		UndoLabel:       undoLabel,
+		RedoLabel:       redoLabel,
+		Platform:        platformName(),
 	}
+	p.Warnings = modelWarnings(t, p.ModelDimensions)
 	p.ExactAvailable = exchange.Available()
 	if imp := t.partDoc.Imported; imp != nil && t.partBuild.ImportedMetrics != nil {
 		p.Imported = &ImportedView{Name: imp.Name, Format: imp.Format, Metrics: *t.partBuild.ImportedMetrics}

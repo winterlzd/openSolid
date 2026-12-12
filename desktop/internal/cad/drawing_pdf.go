@@ -206,12 +206,14 @@ func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
 			c.save()
 			c.setLineWidth(0.15)
 			c.buf.WriteString("1 j\n")
-			for _, tri := range pv.ShadedTris {
-				fill := shadeHexColor(tri.Color, tri.Shade)
+			pv.forShades(func(fill string, tris []ProjectedTri) {
 				c.setFillHex(fill)
 				c.setStrokeHex(fill)
-				c.polygonFillStroke([]Vec2{tri.A, tri.B, tri.C})
-			}
+				for _, tri := range tris {
+					c.polygonPath([]Vec2{tri.A, tri.B, tri.C})
+				}
+				c.buf.WriteString("B\n")
+			})
 			c.restore()
 		}
 		// Hatch lines

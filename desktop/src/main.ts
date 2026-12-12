@@ -1,4 +1,5 @@
 import { measurementFields, worldWitnesses } from "./measurement";
+import { ModelItemsEditor, ModelDimensionEditor, appendSizeManager, sizeMenu, type SizeActions } from "./ui_pmi";
 import { DatumEditor, addFrameSelector, selectOutputFrame } from "./ui_datum";
 import { datumItem } from "./datum_overlay";
 import { showHistory } from "./ui_history";
@@ -203,7 +204,7 @@ let vpSelection: SelectionItem[] = [];
 let selectedFace: PickResult | null = null;
 let selectedEdges: EdgeRef[] = [];
 
-type EvalPanelMode = null | "pickPlane" | "relinkPlane" | "measure" | "mass" | "section" | "refPlane" | "datum" | "exact" | "check" | "profile";
+type EvalPanelMode = null | "pickPlane" | "relinkPlane" | "measure" | "mass" | "section" | "refPlane" | "datum" | "pmi" | "exact" | "check" | "profile";
 let evalPanel: EvalPanelMode = null;
 let relinkSketchID = "";
 let exactResult: ExactReport | null = null;
@@ -223,6 +224,7 @@ let sectionCfg: SectionViewConfig = {
 let refPlaneDraft = { base: "Front", baseFace: undefined as FaceRef | undefined, offset: 20, flip: false, count: 1 };
 
 let datumEditor: DatumEditor | null = null;
+let pmiEditor: ModelDimensionEditor | null = null;
 let measureFrameId = "";
 let measureVersion = 0;
 let measureItems: { label: string; ref: MeasureRef }[] = [];
@@ -313,7 +315,8 @@ let asmMatePreviewSeq = 0;
 
 // Drawing Workspace State
 let drawingCanvas: DrawingCanvas | null = null;
-type DrwPanelMode = null | "sheetFormat" | "standard3" | "modelView" | "editView" | "bom" | "tool";
+let modelItems: ModelItemsEditor | null=null;
+type DrwPanelMode = null | "modelItems" | "sheetFormat" | "standard3" | "modelView" | "editView" | "bom" | "tool";
 let drwPanel: DrwPanelMode = null;
 let drwTool: DrawingTool = "select";
 let drwSelected: { kind: string; id: string } | null = null;
@@ -547,6 +550,17 @@ const vp = new Viewport(canvas, overlay, {
       return;
     }
     applyViewportSelection(items, false);
+  },
+
+  onPMIEdit(id) { openSizeEditor(false,id); },
+  onPMIMenu(id,x,y) {
+    const m=snap?.modelDimensions?.find(row=>row.spec.id===id);
+    if (m && !pmiEditor) sizeMenu(m,x,y,sizeActions);
+  },
+  onPMIMove(id,offset,doc,rev) {
+    if (pmiEditor) { vp.invalidate(); return; }
+    void Solid.applyModelDimensions({action:"move",id,offset},doc,rev)
+      .then(apply).catch(err=>{vp.invalidate();showToast(err);});
   },
 
   onLabelSelect(idOrText, clientX, clientY) {
@@ -1148,6 +1162,7 @@ function applyViewportSelection(items: SelectionItem[], syncViewport: boolean) {
 
 function routeSelectionToActivePanel(items: SelectionItem[]) {
   const pick = items.at(-1);
+  if (pick && evalPanel === "pmi") { pmiEditor?.pick(pick); return; }
   if (pick && evalPanel === "datum") { datumEditor?.pick(pick); return; }
   if ((pick?.kind === "refFrame" || pick?.kind === "plane") && (evalPanel === "pickPlane" || evalPanel === "relinkPlane")) {
     void selectSketchPlane(planeSupport(pick.planeKey ?? pick.id));
@@ -1358,6 +1373,7 @@ async function boot() {
 }
 
 function resetTransientWorkspaceState() {
+  closeSizeEditor();
   closeDatumEditor();
   measureFrameId = "";
   measureVersion++;
@@ -1548,6 +1564,8 @@ function currentUIOptions() {
 
 function render() {
   if (!snap) return;
+  if (drwPanel !== "modelItems" && modelItems) { modelItems.dispose(); modelItems=null; }
+  if (evalPanel !== "pmi" && pmiEditor) closeSizeEditor();
   if (evalPanel !== "datum" && datumEditor) closeDatumEditor();
   if (evalPanel !== "measure") vp.setWitnesses([]);
   const units = currentUnits();
@@ -1741,6 +1759,7 @@ function renderLeftPanels() {
   renderDimXpertPanel($("#panel-dimxpert"), snap, (sketchId, dimId, val) => {
     void editDimFromDimXpert(sketchId, dimId, val);
   });
+  appendSizeManager($("#panel-dimxpert"),snap,sizeActions);
   renderDisplayPanel(
     $("#panel-display"),
     snap,
@@ -2600,6 +2619,13 @@ function renderProps() {
     return;
   }
 
+  if (evalPanel === "pmi" && pmiEditor) {
+    managerTab="props";
+    renderManagerTabsOnly();
+    pmiEditor.mount(panel);
+    return;
+  }
+
   if (evalPanel === "datum" && datumEditor) {
     managerTab = "props";
     renderManagerTabsOnly();
@@ -2814,7 +2840,7 @@ function renderHeadsUp() {
 function renderConfirmCornerOverlay() {
   const mode: "none" | "sketch" | "feature" = snap?.sketch
     ? "sketch"
-    : draft || evalPanel === "section" || evalPanel === "refPlane" || evalPanel === "datum"
+    : draft || evalPanel === "section" || evalPanel === "refPlane" || evalPanel === "datum" || evalPanel === "pmi"
       ? "feature"
       : "none";
   renderConfirmationCorner(
@@ -2828,6 +2854,7 @@ function renderConfirmCornerOverlay() {
         else if (evalPanel === "section") { evalPanel = null; managerTab = "tree"; render(); }
         else if (evalPanel === "refPlane") void commitRefPlanes();
         else if (evalPanel === "datum") void datumEditor?.accept();
+        else if (evalPanel === "pmi") void pmiEditor?.accept();
       },
       cancel() {
         confirmAtCursor = null;
@@ -2839,7 +2866,7 @@ function renderConfirmCornerOverlay() {
           vp.setSectionView(null);
           managerTab = "tree";
           render();
-        } else if (evalPanel === "refPlane" || evalPanel === "datum") {
+        } else if (evalPanel === "refPlane" || evalPanel === "datum" || evalPanel === "pmi") {
           evalPanel = null;
           managerTab = "tree";
           render();
@@ -3306,6 +3333,42 @@ async function createRefAxisFromSelection() {
 }
 
 // ---- Measure & Mass Evaluation --------------------------------------------
+
+const sizeActions:SizeActions={
+  edit(id){openSizeEditor(false,id);},
+  change(edit) {
+    if(!snap || draft || pmiEditor) return;
+    void Solid.applyModelDimensions(edit,snap.docId,snap.revision).then(apply).catch(err=>showToast(err));
+  },
+};
+
+function closeSizeEditor(){
+  pmiEditor?.dispose();
+  pmiEditor=null;
+}
+
+function openSizeEditor(auto:boolean,id?:string){
+  if (!snap || snap.docType!=="part" || snap.sketch || draft) {
+    showToast("请先完成编辑并选择零件"); return;
+  }
+  const existing=snap.modelDimensions?.find(m=>m.spec.id===id);
+  if(id && !existing)return;
+  closeSizeEditor();
+  evalPanel="pmi";
+  managerTab="props";
+  pmiEditor=new ModelDimensionEditor(snap,auto,existing,vpSelection,rows=>vp.setSizePreview(rows),state=>{
+    closeSizeEditor();
+    evalPanel=null;
+    confirmAtCursor=null;
+    managerTab="dimxpert";
+    if(state){
+      vpSelection=[];selectedFace=null;selectedEdges=[];
+      vp.setSelection([]);
+      apply(state);
+    }else render();
+  });
+  render();
+}
 
 function closeDatumEditor() {
   datumEditor?.dispose();
@@ -3872,6 +3935,18 @@ async function runCommand(id: string) {
         render();
         break;
 
+      case "dimxpert:size":
+      case "dimxpert:auto":
+        openSizeEditor(id==="dimxpert:auto");
+        break;
+      case "dimxpert:manager":
+        if(!draft && !snap?.sketch) {evalPanel=null;managerTab="dimxpert";render();}
+        break;
+      case "dimxpert:csv": {
+        const path=await Solid.exportFile("pmi-csv");
+        if(path)showToast("已导出检验尺寸 "+path,false);
+        break;
+      }
       case "ref:point":
       case "ref:csys":
         openDatumEditor(id === "ref:csys");
@@ -4356,6 +4431,8 @@ function onKey(e: KeyboardEvent) {
 
   if (e.key === "Enter") {
     if (draft) { e.preventDefault(); void commitFeature(); return; }
+    if (drwPanel==="modelItems") {e.preventDefault();void modelItems?.accept();return;}
+    if (evalPanel === "pmi") { e.preventDefault(); void pmiEditor?.accept(); return; }
     if (evalPanel === "datum") { e.preventDefault(); void datumEditor?.accept(); return; }
     if (evalPanel === "refPlane") { e.preventDefault(); void commitRefPlanes(); return; }
     if (evalPanel === "section") { e.preventDefault(); evalPanel = null; managerTab = "tree"; confirmAtCursor = null; render(); return; }
@@ -4407,7 +4484,7 @@ function onKey(e: KeyboardEvent) {
     return;
   }
   if (key === "d") {
-    const hasConfirm = !!(snap.sketch || draft || evalPanel === "section" || evalPanel === "refPlane" || evalPanel === "datum");
+    const hasConfirm = !!(snap.sketch || draft || evalPanel === "section" || evalPanel === "refPlane" || evalPanel === "datum" || evalPanel === "pmi");
     if (hasConfirm) {
       e.preventDefault();
       const lp = vp.getLastPointer();
@@ -5294,6 +5371,7 @@ const drawingDimensionActions = {
     const d = snap?.drawing?.dimensions.find(dim => dim.id === id);
     if (!d || !snap) return;
     const { docId, revision } = snap;
+    if(d.link?.modelId) {showToast("请在源零件的 MBD 尺寸中编辑 "+d.link.modelId+" 的公差",false);return;}
     showToleranceEditor(d, rule => Solid.previewDrawingTolerance(id, rule, docId, revision),
       async rule => { apply(await Solid.setDrawingTolerance(id, rule, docId, revision)); });
   },
@@ -5795,6 +5873,19 @@ async function handleDrawingCommand(id: string, repairId?: string) {
   const openModels = (snap.tabs ?? []).filter((t) => t.kind === "part" || t.kind === "assembly");
   const defaultSrc = drwPaletteSourceId || openModels.find((m) => m.kind === "assembly")?.id || openModels[0]?.id || "";
 
+  if(id==="drw:modelItems"){
+    modelItems?.dispose();
+    drwPanel="modelItems";
+    drwTool="select";
+    managerTab="props";
+    modelItems=new ModelItemsEditor(snap,rows=>drawingCanvas?.previewModelItems(rows),next=>{
+      drwPanel=null;
+      managerTab="tree";
+      if(next)apply(next);else render();
+    });
+    render();
+    return;
+  }
   if (id === "drw:fit") {
     drawingCanvas?.zoomToFit();
     return;
@@ -5885,6 +5976,12 @@ async function handleDrawingCommand(id: string, repairId?: string) {
 }
 
 function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["drawing"]>): boolean {
+  if(drwPanel==="modelItems" && modelItems){
+    managerTab="props";
+    renderManagerTabsOnly();
+    modelItems.mount(panel);
+    return true;
+  }
   if (drwPanel === "sheetFormat") {
     managerTab = "props";
     renderManagerTabsOnly();

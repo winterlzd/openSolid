@@ -188,6 +188,13 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	}
 	c.mustTool("workspace", map[string]any{"action": "undo"})
 	placed(12)
+	c.mustTool("manage_feature", map[string]any{"action": "pmi", "params": map[string]any{"action": "auto", "limits": map[string]any{"kind": "symmetric", "upper": .1}}})
+	awaitDisplay("part", "webgl2", map[string]int{"modelDimensions": 4})
+	c.mustTool("drawing", map[string]any{"action": "create_from_doc", "paperSize": "A3"})
+	c.mustTool("drawing", map[string]any{"action": "import_pmi"})
+	awaitDisplay("drawing", "svg", map[string]int{"dimensions": 4})
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	awaitDisplay("drawing", "svg", map[string]int{"dimensions": 0})
 	open("testdata/r4/dimensioned-corners.osd")
 	awaitFrame(1)
 	corners := c.mustTool("inspect", map[string]any{"what": "sketches"})["sketches"].([]any)[0].(map[string]any)

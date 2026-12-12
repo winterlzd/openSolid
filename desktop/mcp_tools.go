@@ -192,6 +192,14 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		return mcp.JSONResult(a.compactActiveDoc()), nil
 	case "runtime":
 		return mcp.JSONResult(compactRuntimeInfo(a.runtimeInfo(ctx))), nil
+	case "pmi":
+		a.svc.mu.Lock()
+		defer a.svc.mu.Unlock()
+		t, err := a.svc.requirePartTab()
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(compactModelDimensions(t, args.ID, args.BodyIndex, limit)), nil
 	case "references":
 		a.svc.mu.Lock()
 		defer a.svc.mu.Unlock()
@@ -728,6 +736,16 @@ func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage)
 	}
 	action := strings.ToLower(strings.TrimSpace(args.Action))
 	switch action {
+	case "pmi":
+		var edit cad.ModelDimensionEdit
+		if err := json.Unmarshal(args.Params, &edit); err != nil {
+			return nil, mcp.InvalidParamsError("pmi requires params: %v", err)
+		}
+		snap, err := a.svc.ApplyModelDimensions(edit, "", 0)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
 	case "get":
 		if args.FeatureID == "" {
 			return nil, mcp.InvalidParamsError("featureId is required for action=get")
@@ -817,6 +835,20 @@ func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage)
 func (a *mcpAdapter) execManageFeatureLocked(t *docTab, args mcpManageFeatureArgs) (string, error) {
 	action := strings.ToLower(strings.TrimSpace(args.Action))
 	switch action {
+	case "pmi":
+		var edit cad.ModelDimensionEdit
+		if err := json.Unmarshal(args.Params, &edit); err != nil {
+			return "", err
+		}
+		next, rows, err := trialModelDimensions(t, edit, "", 0)
+		if err != nil {
+			return "", err
+		}
+		t.partDoc = next
+		if len(rows) > 0 {
+			return rows[0].Spec.ID, nil
+		}
+		return "", nil
 	case "update":
 		existing := t.partDoc.Feature(args.FeatureID)
 		if existing == nil {
@@ -1955,6 +1987,12 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
 
+	case "import_pmi":
+		snap, err := a.svc.ImportModelItems(args.ViewID, args.DimensionID, "", 0)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
 	case "move_dimension":
 		if args.DimensionID == "" || len(args.Pos) != 2 {
 			return nil, mcp.InvalidParamsError("dimensionId and pos [x,y] are required")
@@ -2090,6 +2128,15 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 				"displayStyle": v.DisplayStyle,
 				"pos":          vec2Arr(v.Pos),
 			})
+			if t.drwBuild != nil {
+				if pr := t.drwBuild.Views[v.ID]; pr != nil && len(pr.ShadedPaths) > 0 {
+					mode := "clipped"
+					if pr.ShadingApprox {
+						mode = "average-depth"
+					}
+					views[len(views)-1]["shading"] = mode
+				}
+			}
 		}
 		out["views"] = views
 		out["dimensionCount"] = len(sh.Dimensions)

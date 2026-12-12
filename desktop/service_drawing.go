@@ -1425,9 +1425,8 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 			if proj.HatchLines == nil {
 				proj.HatchLines = []cad.Line2D{}
 			}
-			if proj.ShadedTris == nil {
-				proj.ShadedTris = []cad.ProjectedTri{}
-			}
+			// Screen and SVG share paper-space paths. Keep mesh fragments in Go.
+			proj.ShadedTris = nil
 			if proj.Circles == nil {
 				proj.Circles = []cad.ProjectedCircle{}
 			}

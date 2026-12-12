@@ -497,6 +497,8 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		}
 		t.partDoc, t.partBuild = doc, build
 		return doc.Design.ActiveID, nil
+	case "pmi":
+		return a.execManageFeatureLocked(t, mcpManageFeatureArgs{Action: "pmi", Params: payload})
 	case "manage_feature":
 		var m mcpManageFeatureArgs
 		if err := json.Unmarshal(payload, &m); err != nil {
@@ -531,7 +533,7 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		}
 		return a.execSketchLocked(t, sk)
 	default:
-		return "", fmt.Errorf("unknown batch op type %q (expected primitive|feature|ref_geom|manage_feature|sketch|configure)", opType)
+		return "", fmt.Errorf("unknown batch op type %q (expected primitive|feature|ref_geom|manage_feature|pmi|sketch|configure)", opType)
 	}
 }
 
@@ -1772,6 +1774,9 @@ func compactDimensions(sh *cad.DrawingSheet, build *cad.DrawingBuildResult, view
 			continue
 		}
 		info := map[string]any{"id": d.ID, "viewId": d.ViewID, "kind": d.Kind, "status": d.Status}
+		if d.Link != nil && d.Link.ModelID != "" {
+			info["modelId"] = d.Link.ModelID
+		}
 		if d.Limits != nil {
 			info["limits"] = d.Limits.Copy()
 		}
@@ -1902,7 +1907,7 @@ func compactRuntimeInfo(info map[string]any) map[string]any {
 	case "assembly":
 		keys = append(keys, "components", "mates")
 	case "part":
-		keys = append(keys, "features", "datumPoints", "datumFrames", "sketchCorners", "cornerDimensions")
+		keys = append(keys, "features", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions")
 	}
 	for _, key := range keys {
 		if v, ok := info[key]; ok && v != nil {
@@ -2200,4 +2205,41 @@ func measureWitnesses(points []cad.Vec3) []any {
 		out = append(out, vec3Arr(p))
 	}
 	return out
+}
+
+func compactModelDimensions(t *docTab, id string, body *int, limit int) map[string]any {
+	out := []map[string]any{}
+	count := 0
+	for _, row := range t.partDoc.Measurements(t.partBuild) {
+		s := row.Spec
+		if id != "" && s.ID != id || body != nil && *body != row.BodyIndex {
+			continue
+		}
+		count++
+		if len(out) >= limit {
+			continue
+		}
+		r := map[string]any{"id": s.ID, "kind": s.Kind, "refs": s.Refs}
+		if row.Error != "" {
+			r["error"] = row.Error
+		} else {
+			r["bodyIndex"] = row.BodyIndex
+			r["value"] = math.Round(row.Value*1e9) / 1e9
+			r["label"] = row.Label
+		}
+		if s.Auto {
+			r["auto"] = true
+		}
+		if s.Hidden {
+			r["hidden"] = true
+		}
+		if s.Limits != nil {
+			r["limits"] = s.Limits
+		}
+		if s.Offset != nil {
+			r["offset"] = s.Offset
+		}
+		out = append(out, r)
+	}
+	return map[string]any{"dimensions": out, "count": count, "truncated": count > len(out)}
 }

@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 11
+const DocumentVersion = 12
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -148,20 +148,21 @@ type Feature struct {
 // Document is a part: its sketches, reference geometry, ordered feature history
 // and rollback state; nothing that belongs to a window (camera, selection).
 type Document struct {
-	Design        *DesignTable  `json:"design,omitempty"`
-	Imported      *ImportedBody `json:"imported,omitempty"`
-	Version       int           `json:"version"`
-	Title         string        `json:"title"`
-	Units         string        `json:"units"`
-	Sketches      []*Sketch     `json:"sketches"`
-	Features      []*Feature    `json:"features"`
-	RefPlanes     []*RefPlane   `json:"refPlanes,omitempty"`
-	RefAxes       []*RefAxis    `json:"refAxes,omitempty"`
-	RefFrames     []*RefFrame   `json:"refFrames,omitempty"`
-	RefPoints     []*RefPoint   `json:"refPoints,omitempty"`
-	RollbackAfter string        `json:"rollbackAfter,omitempty"`
-	NextID        int           `json:"nextId"`
-	Created       time.Time     `json:"created"`
+	ModelDimensions []ModelDimension `json:"modelDimensions,omitempty"`
+	Design          *DesignTable     `json:"design,omitempty"`
+	Imported        *ImportedBody    `json:"imported,omitempty"`
+	Version         int              `json:"version"`
+	Title           string           `json:"title"`
+	Units           string           `json:"units"`
+	Sketches        []*Sketch        `json:"sketches"`
+	Features        []*Feature       `json:"features"`
+	RefPlanes       []*RefPlane      `json:"refPlanes,omitempty"`
+	RefAxes         []*RefAxis       `json:"refAxes,omitempty"`
+	RefFrames       []*RefFrame      `json:"refFrames,omitempty"`
+	RefPoints       []*RefPoint      `json:"refPoints,omitempty"`
+	RollbackAfter   string           `json:"rollbackAfter,omitempty"`
+	NextID          int              `json:"nextId"`
+	Created         time.Time        `json:"created"`
 }
 
 // NewDocument returns an empty part with a name.
@@ -790,10 +791,13 @@ func (d *Document) Marshal() ([]byte, error) {
 	if len(d.RefFrames) > 0 || len(d.RefPoints) > 0 {
 		cp.Version = 11
 	}
+	if len(d.ModelDimensions) > 0 {
+		cp.Version = 12
+	}
 	return json.MarshalIndent(&cp, "", "  ")
 }
 
-// UnmarshalDocument reads v1–v10 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v12 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -808,6 +812,9 @@ func UnmarshalDocument(data []byte) (*Document, error) {
 func (d *Document) validateLoaded() error {
 	if d.Version > DocumentVersion {
 		return fmt.Errorf("文档版本 %d 高于本程序支持的 %d", d.Version, DocumentVersion)
+	}
+	if err := d.validateModelDimensions(); err != nil {
+		return err
 	}
 	if d.Version < 1 {
 		d.Version = 1

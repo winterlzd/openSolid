@@ -10,6 +10,9 @@ import (
 // DimensionLink keeps fallback coordinates in unscaled view space. Label offsets
 // stay in paper mm, so scaling a view does not enlarge the leader clearance.
 type DimensionLink struct {
+	ModelID     string  `json:"modelId,omitempty"`
+	ModelKind   string  `json:"modelKind,omitempty"`
+	ModelSource string  `json:"modelSource,omitempty"`
 	Ref1        string  `json:"ref1,omitempty"`
 	Ref2        string  `json:"ref2,omitempty"`
 	Local1      Vec2    `json:"local1"`
@@ -164,6 +167,10 @@ func (d *DrawingDimension) update(v *DrawingView, p *ProjectedViewResult) {
 		d.Link = d.localLink(v, p.Scale)
 	}
 	l := d.Link
+	if l.ModelID != "" {
+		p.updateModelDimension(d)
+		return
+	}
 	a, b := v.Pos.Add(l.Local1.Scale(p.Scale)), v.Pos.Add(l.Local2.Scale(p.Scale))
 	radius := l.LocalRadius * p.Scale
 	if l.Ref1 != "" || l.Ref2 != "" {

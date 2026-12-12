@@ -29,6 +29,9 @@ func (s *Solid) toleranceTrial(id string, limits cad.DimensionTolerance, docID s
 	if err != nil {
 		return nil, nil, cad.DrawingDimension{}, err
 	}
+	if d.Link != nil && d.Link.ModelID != "" {
+		return nil, nil, cad.DrawingDimension{}, fmt.Errorf("公差来自零件三维尺寸 %s，请在零件中修改", d.Link.ModelID)
+	}
 	trial := *d
 	trial.Tolerance = ""
 	if limits.Kind == "none" {

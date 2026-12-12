@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import { boundaryVertices } from "./selection_topology";
 import { placeSketchLabel, type LabelObstacle } from "./sketch_labels";
+import { PMIOverlay, type PMIEvents } from "./pmi_overlay";
+import type { ModelMeasurement } from "./mygo";
 import { DatumOverlay } from "./datum_overlay";
 import type { DatumView } from "./mygo";
 import { FrameQueue } from "./frame_queue";
@@ -229,7 +231,7 @@ export interface CanvasEvent {
   clientY: number;
 }
 
-export interface ViewportHost {
+export interface ViewportHost extends PMIEvents {
   onCanvasDown(ev: CanvasEvent): void;
   onCanvasMove(ev: CanvasEvent): void;
   onCanvasUp(ev: CanvasEvent): void;
@@ -439,6 +441,11 @@ export class Viewport {
   private planeEntries: PlaneEntry[] = [];
   private axisEntries: AxisEntry[] = [];
   private readonly datumOverlay = new DatumOverlay();
+  private readonly pmi = new PMIOverlay();
+  setSizePreview(rows: ModelMeasurement[]) {
+    this.pmi.trial = rows;
+    this.invalidate();
+  }
   setWitnesses(points: Vec3[]) {
     if (this.datumOverlay.setWitnesses(points)) this.invalidate();
   }
@@ -4049,6 +4056,10 @@ export class Viewport {
     this.updateDimLabelPositions();
     this.updateRelGlyphPositions();
     this.updatePlaneLabels();
+    const blocked = this.pmi.trial.length || this.snap?.modelDimensions?.length
+      ? this.screenObstacles(this.canvas.getBoundingClientRect()) : [];
+    this.pmi.update(this.planeLayer,this.snap,this.camera,this.canvas.clientWidth,this.canvas.clientHeight,
+      this.visibility.dimensions,this.visibility.hiddenIds,blocked,this.host,()=>this.invalidate());
     this.datumOverlay.update(this.planeLayer, this.snap, this.camera, this.canvas.clientWidth, this.canvas.clientHeight,
       this.visibility.hiddenIds, this.selectedItems, (item, e) => this.applySelectionUpdate([item], e.shiftKey || e.ctrlKey || e.metaKey));
 

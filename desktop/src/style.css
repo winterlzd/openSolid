@@ -2874,3 +2874,39 @@ dialog.drive-dialog {
 .datum-output footer { display: flex; justify-content: flex-end; gap: 5px; }
 .datum-output footer button { padding: 4px 13px; }
 .datum-output footer button[type="submit"] { background: #1a5da2; color: white; }
+
+/* Model-based sizes and model item import. */
+.pmi-editor .pm-row[hidden] { display:none; }
+.pmi-editor .pm-row input, .pmi-editor .pm-row select { min-width:0; flex:1; }
+.pmi-editor .pm-note { margin:7px 0 3px; }
+.pmi-picks button, #pmi-choice {
+  width:100%; display:block; height:24px; overflow:hidden; text-overflow:ellipsis;
+  white-space:nowrap; text-align:left; border:1px solid #97afc8; color:#20496a;
+  background:#e8f4ff; padding:2px 4px; margin:2px 0; font:inherit;
+}
+#pmi-choice { background:white; color:inherit; }
+.pmi-check { display:flex; align-items:center; gap:4px; font-size:12px; }
+#pmi-feedback { line-height:1.55; font-variant-numeric:tabular-nums; }
+#pmi-feedback.bad, .pmi-node.issue { color:#a83f27; }
+.pmi-node, .pmi-result {
+  border:0; border-bottom:1px solid #dde2e6; color:inherit; background:none; display:flex;
+  width:100%; padding:4px 2px; align-items:center; flex-wrap:wrap; gap:2px 5px;
+  justify-content:space-between; font:inherit; overflow-wrap:anywhere;
+}
+.pmi-node b, .pmi-result b { font-weight:550; color:#244f77; }
+.pmi-node small { color:#546a80; }
+.pmi-node:hover { background:#ddebfc; }
+.pmi-node.hidden-size { opacity:.62; }
+.pmi-group { margin-bottom:10px; }
+.pmi-label {
+  position:absolute; transform:translate(-50%,-50%); pointer-events:auto; cursor:move;
+  touch-action:none; padding:2px 5px; white-space:nowrap; font-size:12px; font-weight:500;
+  line-height:15px; font-variant-numeric:tabular-nums; border:1px solid transparent;
+  border-radius:2px; color:#164469; background:rgba(250,253,255,.93);
+}
+.pmi-lines { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+.pmi-lines path { fill:none; stroke:#124976; stroke-width:1.1; stroke-linejoin:round; }
+.pmi-label:hover { border-color:#237eca; color:#0765aa; background:#fff; }
+.pmi-lines path.hover { stroke:#087ee6; stroke-width:1.6; }
+.pmi-label.trial { color:#975415; background:#fff7df; pointer-events:none; }
+.pmi-lines path.trial { stroke:#bf6b09; }

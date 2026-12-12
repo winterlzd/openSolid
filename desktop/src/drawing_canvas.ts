@@ -5,6 +5,7 @@ import type {
   DrawingCentermark,
   DrawingDimension,
   DimensionLayout,
+  ModelItemView,
   DrawingNote,
   DrawingSheetView,
   DrawingViewSummary,
@@ -95,21 +96,6 @@ function clamp(v: number, lo: number, hi: number): number {
 
 function round2(v: number): number {
   return Math.round(v * 100) / 100;
-}
-
-function shadeHexColor(hex: string | undefined, shade: number): string {
-  const raw = (hex ?? "").trim().replace(/^#/, "");
-  let r = 183, g = 195, b = 207;
-  if (raw.length === 6) {
-    const n = Number.parseInt(raw, 16);
-    if (!Number.isNaN(n)) {
-      r = (n >> 16) & 0xff;
-      g = (n >> 8) & 0xff;
-      b = n & 0xff;
-    }
-  }
-  const ch = (v: number) => clamp(Math.round(v * shade), 0, 255).toString(16).padStart(2, "0");
-  return `#${ch(r)}${ch(g)}${ch(b)}`;
 }
 
 function formatScaleLabel(scale: number): string {
@@ -250,6 +236,12 @@ export class DrawingCanvas {
   private readonly resizeObserver: ResizeObserver;
 
   private sheet: DrawingSheetView | null = null;
+  private modelItems: ModelItemView[] = [];
+
+  previewModelItems(items:ModelItemView[]) {
+    this.modelItems=items;
+    if(this.sheet)this.renderSheet();
+  }
   private tool: DrawingTool = "select";
   private selectedKind: string | null = null;
   private selectedId: string | null = null;
@@ -553,6 +545,11 @@ export class DrawingCanvas {
     for (const d of sh.dimensions ?? []) {
       dimG.appendChild(this.buildDimensionGroup(d));
     }
+    for(const item of this.modelItems){
+      const g=svgEl("g",{class:"drw-model-preview","pointer-events":"none"});
+      this.drawDimension(g,item.layout,item.label,"#0873cd",false);
+      dimG.appendChild(g);
+    }
     this.sheetLayer.appendChild(dimG);
 
     // 10) Notes
@@ -797,14 +794,12 @@ export class DrawingCanvas {
 
     // 1) Shaded triangle fills (when shaded/shadedEdges or triangles emitted)
     const showShaded =
-      (pv.shadedTris?.length ?? 0) > 0 &&
+      (pv.shadedPaths?.length ?? 0) > 0 &&
       (v.displayStyle === "shaded" || v.displayStyle === "shadedEdges" || v.displayStyle === "");
-    if (showShaded && pv.shadedTris) {
-      const sg = svgEl("g", { class: "drw-shaded", "pointer-events": "none" });
-      for (const tri of pv.shadedTris) {
-        const fill = shadeHexColor(tri.color, tri.shade);
-        const pts = `${tri.a.x.toFixed(2)},${this.fy(tri.a.y).toFixed(2)} ${tri.b.x.toFixed(2)},${this.fy(tri.b.y).toFixed(2)} ${tri.c.x.toFixed(2)},${this.fy(tri.c.y).toFixed(2)}`;
-        sg.appendChild(svgEl("polygon", { points: pts, fill, stroke: fill, "stroke-width": 0.06 }));
+    if (showShaded && pv.shadedPaths) {
+      const sg = svgEl("g", { class: "drw-shaded", "pointer-events":"none", "stroke-linejoin":"round" });
+      for(const {fill,path} of pv.shadedPaths) {
+        sg.appendChild(svgEl("path", {d:path,fill,stroke:fill,"stroke-width":0.55,"vector-effect":"non-scaling-stroke"}));
       }
       g.appendChild(sg);
     }
@@ -1156,10 +1151,14 @@ export class DrawingCanvas {
 
     const g = svgEl("g", { class: "drw-dimension", "data-kind": "dimension", "data-id": dim.id });
 
-    g.appendChild(svgEl("title", {}, label?.error ?? "拖动调整标注，双击编辑公差与精度"));
+    g.appendChild(svgEl("title", {}, label?.error ?? (dim.link?.modelId?"三维尺寸 "+dim.link.modelId+" · 公差随零件更新":"拖动调整标注，双击编辑公差与精度")));
     const layout = this.drag?.mode === "dimension" && this.drag.id === dim.id
       ? this.drag.preview ?? label?.layout : label?.layout;
-    if (!layout) return g;
+    if (layout) this.drawDimension(g,layout,text,stroke,isSel,dim,broken);
+    return g;
+  }
+
+  private drawDimension(g:SVGGElement,layout:DimensionLayout,text:string,stroke:string,isSel:boolean,dim?:DrawingDimension,broken=false) {
     for (const {a,b} of layout.lines) {
       const endpoints = {x1:round2(a.x),y1:round2(this.fy(a.y)),x2:round2(b.x),y2:round2(this.fy(b.y))};
       g.appendChild(svgEl("line",{...endpoints,stroke:"transparent","stroke-width":2.5}));
@@ -1173,9 +1172,8 @@ export class DrawingCanvas {
     g.appendChild(svgEl("text", {
       transform: `translate(${round2(pos.x)} ${round2(this.fy(pos.y))}) rotate(${-layout.angle})`,
       fill: stroke, "font-size": 3.2, "font-weight": isSel ? "600" : "normal", "text-anchor": "middle",
-      "data-kind": "dimension", "data-id": dim.id, cursor: broken ? "default" : "move",
+      ...(dim?{"data-kind": "dimension", "data-id": dim.id, cursor: broken ? "default" : "move"}:{}),
     }, text));
-    return g;
   }
 
   private dragAnchor(d: Extract<DragState, {mode: "dimension"}>): Vec2 {

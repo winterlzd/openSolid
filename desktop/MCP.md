@@ -150,16 +150,34 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | 工具名 | 作用 | 核心参数 |
 |---|---|---|
 | `workspace` | 多文档标签、文件读写、单位、撤销/重做与重建 | `action`: `status` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `configure`；可选 `docKind` (`part`\|`assembly`\|`drawing`)、`docId`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace` |
-| `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `runtime` \| `dependencies` \| `references` \| `design` \| `profile` \| `flat` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`featureId`、`id`、`frameId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
+| `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `runtime` \| `dependencies` \| `references` \| `pmi` \| `design` \| `profile` \| `flat` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`featureId`、`id`、`frameId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
 | `create_primitive` | 无草图 3D 基本体（凸台或切除） | `kind`: `box` \| `cylinder` \| `cone` \| `sphere` \| `prism` \| `tube`；`op`: `boss`(默认) \| `cut`；支撑 `plane` / `faceTopoId` / `offset` / `center`；尺寸 `width`/`height`/`depth`/`radius`/`diameter`/`radius1`/`radius2`/`outerRadius`/`innerRadius`/`wall`/`sides`/`inscribed`/`midplane`/`reverse`/`merge`/`name` |
 | `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `extrude` \| `revolve` \| `sweep` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles`(放样)、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`/`drillPointAngle`；细节特征 `radius`/`distance`/`distance2`/`chamferAngle`/`tangentProp`/`thickness`/`shellOutward`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
-| `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops`: `[{type: "primitive"\|"feature"\|"ref_geom"\|"manage_feature"\|"sketch"\|"configure", params: {...}}]`；可选 `newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
-| `manage_feature` | 编辑、查询、删除或回退特征历史 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `rename` \| `set_visible`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
+| `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops`: `[{type: "primitive"\|"feature"\|"ref_geom"\|"manage_feature"\|"sketch"\|"configure"\|"pmi", params: {...}}]`；可选 `newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
+| `manage_feature` | 编辑、查询、删除或回退特征历史 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `rename` \| `set_visible` \| `pmi`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
 | `ref_geom` | 基准面、参考轴、点与坐标系 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis` \| `point` \| `frame` \| `delete_datum`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
 | `sketch` | 显式 2D 参数化草图与约束编辑（仅在需要时使用） | `action`: `begin` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities` \| `add_relation` \| `add_dimension` \| `update_dimension` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` |
-| `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `flat-dxf` \| `step-exact` \| `iges` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `svg` \| `dxf`；`path`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId` |
+| `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `pmi-csv` \| `flat-dxf` \| `step-exact` \| `iges` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `svg` \| `dxf`；`path`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId` |
 | `assembly` | 3D 装配体创建、配合、阵列、爆炸、干涉与质量评估 | `action`: `create_from_parts` \| `insert` \| `set_configuration` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mate` \| `drive_mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `interference` \| `mass` \| `inspect` |
-| `drawing` | 2D 工程图创建、图纸/视图管理、BOM、序号与标注 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view` \| `move_view` \| `delete_view` \| `add_dimension` \| `reattach_dimension` \| `move_dimension` \| `set_tolerance` \| `delete_dimension` \| `add_note` \| `add_bom` \| `auto_balloon` \| `auto_centermarks` \| `inspect` |
+| `drawing` | 2D 工程图创建、图纸/视图管理、BOM、序号与标注 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view` \| `move_view` \| `delete_view` \| `import_pmi` \| `add_dimension` \| `reattach_dimension` \| `move_dimension` \| `set_tolerance` \| `delete_dimension` \| `add_note` \| `add_bom` \| `auto_balloon` \| `auto_centermarks` \| `inspect` |
+
+#### 三维尺寸、检验与工程图模型项目
+
+以下 `build_part` 参数一次建立长方体和三项外形公差。每一项由零件最终拓扑计算，批处理中无效的引用或无法表达的偏差会令默认事务整体回滚。
+
+```json
+{"ops":[
+  {"type":"primitive","params":{"kind":"box","width":80,"height":60,"depth":12}},
+  {"type":"pmi","params":{"action":"auto","limits":{"kind":"symmetric","upper":0.1}}}
+]}
+```
+
+- 在已有零件上使用 `manage_feature`，例如 `{"action":"pmi","params":{"action":"auto","bodyIndex":0,"locations":true}}`。实体编号从 0 起，省略则处理全部实体。自动方案选择可识别的外形面和整圆柱，可选孔轴到平面的定位尺寸。已存在的相同引用会跳过。
+- 查询 `inspect` 的 `what:"pmi"`，按需传 `id`、`bodyIndex`、`limit`。检查 `count`、`truncated`，逐项看 `id`、`refs`、`kind`、`value`、`label`、`limits` 或 `error`。查失效项时省略实体过滤。原生窗口的 `what:"runtime"` 提供可见的已提交标注数 `modelDimensions`。
+- 手工添加使用 `params.action="set"`，传 `refs` 数组（同一实体的一到两个面或边的 `topoId`，从 `inspect` 的 `faces` 或 `edges` 获取）。类型自动推断为 `length`、`width`、`radius`、`diameter`、`location` 或 `center`，可显式选择圆的半径或直径。改已有项传 `id`，省略引用保留原拓扑，省略 `limits` 清除公差。公差与图纸相同。例见[检验安装板](testdata/r6/inspection-plate.osd)的 `{"action":"pmi","params":{"action":"set","id":"md23","limits":{"kind":"deviation","upper":0.021,"precision":3}}}`。
+- 同一 `params` 下的 `hide`、`show`、`delete` 需 `id`。`move` 另传 `offset:{"x":12,"y":-5}`（面向视口的标注平面，mm 向右、向上为正），省略偏移还原自动排布。`export` 的 `format:"pmi-csv"` 写出含隐藏项的[检验表](testdata/r6/inspection-plate.csv)，无效尺寸会中止写入。STEP 交换不含这些标注。
+- 切到由该零件生成的工程图，用 `drawing` 的 `{"action":"import_pmi"}` 导入保持实际尺寸的项目。可选 `viewId` 与 `dimensionId`，后者在导入时为模型标注 ID。不指定 ID 时忽略隐藏项。同一张纸上同源同 ID 不重复，每次最多 64 项。装配、剖面、局部视图和不完整圆弧不参与自动导入。`drawing.inspect` 的 `dimensions[].modelId` 指回零件，导入后在零件上改公差。图纸移动和删除用图纸尺寸 ID。[图纸样本](testdata/r6/inspection-plate.osdrw)含六个关联尺寸。
+- 着色视图在 `drawing.inspect` 中仅返回 `views[].shading` 状态。`clipped` 表示按投影深度裁剪，`average-depth` 表示超出计算或片段预算后的近似。响应不含着色路径或网格。
 
 #### 工程图公差与标注位置
 

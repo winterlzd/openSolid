@@ -1487,8 +1487,8 @@ func TestMCPMechanicalMateDrive(t *testing.T) {
 }
 
 func TestMCPRuntimeOnlyActivePresentation(t *testing.T) {
-	for kind, keys := range map[string][]string{"part": {"features", "datumPoints", "datumFrames", "sketchCorners", "cornerDimensions"}, "assembly": {"components", "mates"}, "drawing": {"views", "dimensions"}} {
-		raw := map[string]any{"docType": kind, "features": 1, "components": 2, "mates": 3, "views": 4, "dimensions": 5, "datumPoints": 2, "datumFrames": 1, "sketchCorners": 2, "cornerDimensions": 3,
+	for kind, keys := range map[string][]string{"part": {"features", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions"}, "assembly": {"components", "mates"}, "drawing": {"views", "dimensions"}} {
+		raw := map[string]any{"docType": kind, "features": 1, "components": 2, "mates": 3, "views": 4, "dimensions": 5, "datumPoints": 2, "datumFrames": 1, "modelDimensions": 6, "sketchCorners": 2, "cornerDimensions": 3,
 			"boot": "ready", "visible": false, "rawData": []int{1, 2}, "text": "private label"}
 		compact := compactRuntimeInfo(raw)
 		if len(compact) != 3+len(keys) || compact["boot"] != "ready" || compact["visible"] != false || compact["docType"] != kind {
@@ -1805,5 +1805,89 @@ func TestMCPFixtureFrameExactAndMeasurement(t *testing.T) {
 	exact := out["exact"].(obj)["readback"].(obj)
 	if math.Abs(num(exact, "volume")-53542.08881569215) > 1e-5 || out["frameId"] != "cs19" {
 		t.Fatal(out)
+	}
+}
+
+func TestMCPPmiBatchDrawingInspection(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	ops := []obj{
+		{"type": "primitive", "params": obj{"kind": "box", "width": 80, "height": 60, "depth": 12}},
+		{"type": "pmi", "params": obj{"action": "auto", "limits": obj{"kind": "symmetric", "upper": .1}}},
+	}
+	unchangedSketch(t, s, func() {
+		bad := append(slices.Clone(ops), obj{"type": "pmi", "params": obj{"action": "set", "refs": []string{"missing"}}})
+		if _, fail, _ := c.callTool("build_part", obj{"ops": bad}); !fail {
+			t.Fatal("bad annotation committed")
+		}
+	})
+	c.mustTool("build_part", obj{"ops": ops})
+	data := c.mustTool("inspect", obj{"what": "pmi", "limit": 2})
+	if num(data, "count") != 3 || data["truncated"] != true || len(data["dimensions"].([]any)) != 2 {
+		t.Fatal(data)
+	}
+	raw, _ := json.Marshal(data)
+	if len(raw) > 900 || bytes.Contains(raw, []byte("positions")) || bytes.Contains(raw, []byte("indices")) || bytes.Contains(raw, []byte("triangles")) {
+		t.Fatal("oversized", string(raw))
+	}
+	first := data["dimensions"].([]any)[0].(obj)
+	id := str(first, "id")
+	if str(first, "label") != "80 ±0.1" || len(first["refs"].([]any)) != 2 {
+		t.Fatal(first)
+	}
+	change := func(p obj) { c.mustTool("manage_feature", obj{"action": "pmi", "params": p}) }
+	change(obj{"action": "set", "id": id, "limits": obj{"kind": "limits", "lower": -.2, "upper": .1, "precision": 2}})
+	change(obj{"action": "move", "id": id, "offset": obj{"x": 5, "y": -1}})
+	verify := func() obj { return c.mustTool("inspect", obj{"what": "pmi", "id": id})["dimensions"].([]any)[0].(obj) }
+	if item := verify(); str(item, "label") != "79.80 - 80.10" || num(item["offset"].(obj), "x") != 5 {
+		t.Fatal(item)
+	}
+	change(obj{"action": "hide", "id": id})
+	if verify()["hidden"] != true {
+		t.Fatal("missing hidden flag")
+	}
+	change(obj{"action": "show", "id": id})
+	f := filepath.Join(t.TempDir(), "复核表.csv")
+	c.mustTool("export", obj{"format": "pmi-csv", "path": f})
+	csv, err := os.ReadFile(f)
+	if err != nil || !bytes.Contains(csv, []byte("79.80 - 80.10")) {
+		t.Fatal(err, string(csv))
+	}
+	unchangedSketch(t, s, func() {
+		for _, edit := range []obj{
+			{"action": "set", "refs": []string{"missing"}},
+			{"action": "set", "id": id, "limits": obj{"kind": "symmetric", "upper": .1, "precision": 0}},
+			{"action": "delete", "id": "bad"}, {"action": "auto"},
+		} {
+			if _, fail, _ := c.callTool("manage_feature", obj{"action": "pmi", "params": edit}); !fail {
+				t.Fatal("accepted bad edit", edit)
+			}
+		}
+	})
+	c.mustTool("drawing", obj{"action": "create_from_doc", "paperSize": "A3"})
+	c.mustTool("drawing", obj{"action": "import_pmi", "dimensionId": id})
+	inspected := c.mustTool("drawing", obj{"action": "inspect"})
+	raw, _ = json.Marshal(inspected)
+	if !bytes.Contains(raw, []byte(`"shading":"clipped"`)) || bytes.Contains(raw, []byte("shadedPaths")) || bytes.Contains(raw, []byte("shadedTris")) {
+		t.Fatal("drawing inspection payload", string(raw))
+	}
+	one := inspected["dimensions"].([]any)
+	if len(one) != 1 || one[0].(obj)["modelId"] != id || one[0].(obj)["label"] != "79.80 - 80.10" {
+		t.Fatal(one)
+	}
+	if _, fail, _ := c.callTool("drawing", obj{"action": "set_tolerance", "dimensionId": one[0].(obj)["id"], "limits": obj{"kind": "none"}}); !fail {
+		t.Fatal("changed a derived tolerance")
+	}
+	c.mustTool("drawing", obj{"action": "import_pmi"})
+	if p := c.mustTool("drawing", obj{"action": "inspect"}); len(p["dimensions"].([]any)) != 3 {
+		t.Fatal(p)
+	}
+	if _, fail, _ := c.callTool("drawing", obj{"action": "import_pmi"}); !fail {
+		t.Fatal("reimported sizes")
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	if p := c.mustTool("drawing", obj{"action": "inspect"}); len(p["dimensions"].([]any)) != 1 {
+		t.Fatal(p)
 	}
 }

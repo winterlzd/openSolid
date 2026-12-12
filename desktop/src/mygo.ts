@@ -396,6 +396,9 @@ export interface DimensionLayout {
  * stay in paper mm, so scaling a view does not enlarge the leader clearance.
  */
 export interface DimensionLink {
+  modelId?: string;
+  modelKind?: string;
+  modelSource?: string;
   ref1?: string;
   ref2?: string;
   local1: Vec2;
@@ -437,6 +440,7 @@ export interface DocTabSummary {
  * and rollback state; nothing that belongs to a window (camera, selection).
  */
 export interface Document {
+  modelDimensions?: ModelDimension[];
   design?: DesignTable;
   imported?: ImportedBody;
   version: number;
@@ -1209,6 +1213,56 @@ export interface MeasureResult {
 }
 
 /**
+ * ModelDimension is a reference measurement on the finished part. In contrast
+ * to a sketch driver its nominal value is never taken from the file or client.
+ * Offset is a displacement on the annotation plane (view right and up, mm).
+ */
+export interface ModelDimension {
+  id: string;
+  kind: string;
+  refs: TopoID[];
+  classes: string[];
+  limits?: DimensionTolerance;
+  offset?: Vec2;
+  hidden?: boolean;
+  auto?: boolean;
+}
+
+/**
+ * The preview and the commit use exactly the same inputs. IDs are assigned by
+ * the part only. An empty action never defaults to changing a model.
+ */
+export interface ModelDimensionEdit {
+  action: string;
+  id?: string;
+  kind?: string;
+  refs?: TopoID[];
+  limits?: DimensionTolerance;
+  offset?: Vec2;
+  bodyIndex?: number;
+  locations?: boolean;
+}
+
+export interface ModelItemView {
+  id: string;
+  label: string;
+  viewId: string;
+  viewName: string;
+  layout: DimensionLayout;
+}
+
+export interface ModelMeasurement {
+  spec: ModelDimension;
+  bodyIndex: number;
+  value: number;
+  label: string;
+  a: Vec3;
+  b: Vec3;
+  axis: Vec3;
+  error?: string;
+}
+
+/**
  * Plane is a sketch support: an origin and two orthonormal in-plane axes.
  * Its normal is XDir × YDir.
  */
@@ -1269,16 +1323,6 @@ export interface ProjectedCircle {
   compId?: string;
 }
 
-/** ProjectedTri is a Lambertian-shaded 2D triangle for shaded/shadedEdges drawing views. */
-export interface ProjectedTri {
-  a: Vec2;
-  b: Vec2;
-  c: Vec2;
-  color: string;
-  /** 0.3..1.0 lambertian shading factor */
-  shade: number;
-}
-
 /** ProjectedViewResult is the evaluated 2D vector + shaded geometry for one DrawingView. */
 export interface ProjectedViewResult {
   captionPos?: Vec2;
@@ -1288,7 +1332,8 @@ export interface ProjectedViewResult {
   visibleLines: Line2D[];
   hiddenLines: Line2D[];
   hatchLines?: Line2D[];
-  shadedTris?: ProjectedTri[];
+  shadedPaths?: ShadedPath[];
+  shadingApprox?: boolean;
   circles?: ProjectedCircle[];
   snapPoints?: Vec2[];
   boundsMin: Vec2;
@@ -1491,6 +1536,16 @@ export interface SectionViewResult {
 }
 
 /**
+ * A single non-zero winding path for all coplanar same-colour triangles
+ * suppresses hairline cracks caused by independent antialiasing at each edge.
+ * All paths are in SVG paper coordinates and contain only numeric commands.
+ */
+export interface ShadedPath {
+  fill: string;
+  path: string;
+}
+
+/**
  * SheetHole belongs to a straight panel. Segment is one-based. Offset is
  * measured along its tangent from the first tangent point, Across from z=0.
  */
@@ -1625,6 +1680,7 @@ export interface Snapshot {
   features: FeatureSummary[];
   featureDetails?: FeatureDetail[];
   bodies: BodyView[];
+  modelDimensions?: ModelMeasurement[];
   datums?: DatumView[];
   refPlanes?: RefPlaneView[];
   refAxes?: RefAxisView[];
@@ -1777,6 +1833,7 @@ export const Solid = {
   /** AddSlotEx draws a straight, centerpoint, or arc slot via kernel builders. */
   addSlotEx: bind<[string, Vec2[], number], Snapshot>("Solid.AddSlotEx", (mode: string, pts: Vec2[], width: number) => [mode, pts, width]),
   applyDatum: bind<[DatumInput, string, number], Snapshot>("Solid.ApplyDatum", (in_: DatumInput, docID: string, revision: number) => [in_, docID, revision]),
+  applyModelDimensions: bind<[ModelDimensionEdit, string, number], Snapshot>("Solid.ApplyModelDimensions", (in_: ModelDimensionEdit, docID: string, revision: number) => [in_, docID, revision]),
   applySketchCorner: bind<[SketchCornerInput], Snapshot>("Solid.ApplySketchCorner", (in_: SketchCornerInput) => [in_]),
   /** AssemblyMassProperties returns exact volume, area, mass, COM, inertia tensor, and per-component breakdown. */
   assemblyMassProperties: bind<[], AssemblyMassResult>("Solid.AssemblyMassProperties", () => []),
@@ -1960,6 +2017,7 @@ export const Solid = {
   historyImpact: bind<[string], HistoryImpact>("Solid.HistoryImpact", (id: string) => [id]),
   /** HoleStandards returns the kernel's ISO and ANSI Hole Wizard fastener tables. */
   holeStandards: bind<[], HoleStandardSpec[]>("Solid.HoleStandards", () => []),
+  importModelItems: bind<[string, string, string, number], Snapshot>("Solid.ImportModelItems", (viewID: string, modelID: string, docID: string, revision: number) => [viewID, modelID, docID, revision]),
   /** InferMateKind returns the SolidWorks Quick Mates default mate kind and all valid kinds for (refA, refB). */
   inferMateKind: bind<[MateRef, MateRef], MateInferenceView>("Solid.InferMateKind", (refA: MateRef, refB: MateRef) => [refA, refB]),
   /** InsertComponent inserts an open Part tab, disk .osd file, or built-in preset part into the active assembly. */
@@ -2028,6 +2086,8 @@ export const Solid = {
    */
   previewMate: bind<[MateInput], Snapshot>("Solid.PreviewMate", (in_: MateInput) => [in_]),
   previewMateDrive: bind<[string, string, number, string, number], Snapshot>("Solid.PreviewMateDrive", (id: string, driver: string, degrees: number, docID: string, revision: number) => [id, driver, degrees, docID, revision]),
+  previewModelDimensions: bind<[ModelDimensionEdit, string, number], ModelMeasurement[]>("Solid.PreviewModelDimensions", (in_: ModelDimensionEdit, docID: string, revision: number) => [in_, docID, revision]),
+  previewModelItems: bind<[string, string, string, number], ModelItemView[]>("Solid.PreviewModelItems", (viewID: string, modelID: string, docID: string, revision: number) => [viewID, modelID, docID, revision]),
   previewSketchCorner: bind<[SketchCornerInput], SketchCornerPreview>("Solid.PreviewSketchCorner", (in_: SketchCornerInput) => [in_]),
   /** RaiseMessage shows a one-line result in the status bar. */
   raiseMessage: bind<[string], Snapshot>("Solid.RaiseMessage", (text: string) => [text]),
