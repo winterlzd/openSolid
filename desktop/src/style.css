@@ -1097,6 +1097,11 @@ html, body {
 .pm-seg button.on { background: var(--accent); color: #fff; font-weight: 500; }
 
 .pm-note { font-size: 11px; color: var(--ink-muted); line-height: 1.45; }
+.sk-corner-pick { padding: 5px; color: #115693; background: #e4f2ff; }
+.sk-corner-list { display: grid; gap: 3px; max-height: 132px; overflow-y: auto; }
+.sk-corner-list > div { display: flex; align-items: center; gap: 4px; font-size: 11px; }
+.sk-corner-list .relbtn { min-width: 0; padding: 3px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sk-corner-list [data-restore-corner] { margin-left: auto; flex-shrink: 0; }
 .pm-dims { display: grid; grid-template-columns: 1fr auto; gap: 4px 6px; font-size: 11px; align-items: center; }
 .pm-dims span { color: var(--ink-muted); }
 .pm-relations { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -1435,6 +1440,18 @@ html, body {
   font-weight: 600;
   pointer-events: auto;
   cursor: pointer;
+}
+.lbl.dim.displaced::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--reach);
+  height: 1px;
+  background: currentColor;
+  pointer-events: none;
+  transform-origin: left center;
+  transform: rotate(var(--angle)) translateX(var(--inset));
 }
 .lbl.dim:hover {
   border-color: var(--accent);

@@ -206,7 +206,7 @@ func (s *Sketch) CheckProfile() ProfileReport {
 			})
 		}
 
-		pl := e.Polyline()
+		pl := s.profilePolyline(e)
 		if len(pl) < 2 {
 			continue
 		}

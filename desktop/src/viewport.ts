@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { placeSketchLabel, type LabelObstacle } from "./sketch_labels";
 import { FrameQueue } from "./frame_queue";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
@@ -620,7 +621,7 @@ export class Viewport {
     this.cursorBadgeEl = document.createElement("div");
     this.cursorBadgeEl.style.cssText =
       "position:absolute;display:none;pointer-events:none;z-index:10;background:#fffbe6;border:1px solid #d4a615;color:#2b2b2b;" +
-      "border-radius:3px;padding:1px 5px;font-size:10.5px;font-weight:600;box-shadow:0 1px 4px rgba(0,0,0,.18);white-space:nowrap;transform:translate(14px, 14px)";
+      "border-radius:3px;padding:1px 5px;font-size:10.5px;font-weight:600;box-shadow:0 1px 4px rgba(0,0,0,.18);width:max-content;max-width:calc(100% - 12px);overflow-wrap:anywhere";
     this.handleCalloutEl = document.createElement("div");
     this.handleCalloutEl.style.cssText =
       "position:absolute;display:none;pointer-events:none;z-index:10;background:#1f74d1;color:#fff;border-radius:3px;" +
@@ -3842,13 +3843,33 @@ export class Viewport {
       return;
     }
     this.cursorBadgeEl.style.display = "block";
-    this.cursorBadgeEl.style.left = `${badge.x}px`;
-    this.cursorBadgeEl.style.top = `${badge.y}px`;
-    const parts = [badge.symbol, badge.hint, badge.readout].filter(Boolean);
-    this.cursorBadgeEl.textContent = parts.join(" · ");
+    const message = [badge.symbol, badge.hint, badge.readout].filter(Boolean).join(" · ");
+    if (this.cursorBadgeEl.textContent !== message) this.cursorBadgeEl.textContent = message;
+    const w = this.cursorBadgeEl.offsetWidth, h = this.cursorBadgeEl.offsetHeight;
+    const x = badge.x + 14 + w < this.canvas.clientWidth ? badge.x + 14 : badge.x - 14 - w;
+    const y = badge.y + 14 + h < this.canvas.clientHeight ? badge.y + 14 : badge.y - 14 - h;
+    this.cursorBadgeEl.style.left = `${Math.max(4, x)}px`;
+    this.cursorBadgeEl.style.top = `${Math.max(4, y)}px`;
   }
 
   private updateDimLabelPositions() {
+    if (!this.labels.length) return;
+    const area = this.canvas.getBoundingClientRect();
+    const blocked: LabelObstacle[] = [];
+    if (this.snap?.sketch && this.visibility.dimensions) {
+      for (const selector of ["#breadcrumb", "#headsup-bar", "#confirm-corner"]) {
+        const r = document.querySelector(selector)?.getBoundingClientRect();
+        if (r?.width && r.height) blocked.push({
+          left: r.left - area.left, right: r.right - area.left,
+          top: r.top - area.top, bottom: r.bottom - area.top,
+        });
+      }
+    }
+    // Batch all layout reads before updating any label.
+    const sizes = this.labels.map((_, i) => {
+      const el = this.dimLabelEls[i];
+      return { w: el?.offsetWidth || 24, h: el?.offsetHeight || 18 };
+    });
     for (let i = 0; i < this.labels.length; i++) {
       const el = this.dimLabelEls[i];
       const spec = this.labels[i];
@@ -3862,9 +3883,26 @@ export class Viewport {
         el.style.display = "none";
         continue;
       }
+      const { w, h } = sizes[i]!;
+      const inside = p.x >= 0 && p.x <= area.width && p.y >= 0 && p.y <= area.height;
+      const adjust = !!this.snap?.sketch && spec.cls.includes("dim") && inside && !this.dimDrag;
+      const q = adjust ? placeSketchLabel(p, w, h, area.width, area.height, blocked) : p;
+      // Keep work bounded for dense sketches. The toolbar exclusions always apply.
+      if (adjust && blocked.length < 96) blocked.push({
+        left: q.x - w / 2, right: q.x + w / 2, top: q.y - h / 2, bottom: q.y + h / 2,
+      });
+      const dx = p.x - q.x, dy = p.y - q.y;
+      const length = Math.hypot(dx, dy);
+      const inset = Math.min(Math.abs(w * length / (2 * dx)), Math.abs(h * length / (2 * dy)));
+      el.classList.toggle("displaced", length > 0 && length > inset);
+      if (length > inset) {
+        el.style.setProperty("--reach", `${length - inset}px`);
+        el.style.setProperty("--inset", `${inset}px`);
+        el.style.setProperty("--angle", `${Math.atan2(dy, dx)}rad`);
+      }
       el.style.display = "";
-      el.style.left = `${p.x}px`;
-      el.style.top = `${p.y}px`;
+      el.style.left = `${q.x}px`;
+      el.style.top = `${q.y}px`;
     }
   }
 

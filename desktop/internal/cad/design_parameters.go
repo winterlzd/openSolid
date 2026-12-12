@@ -184,6 +184,16 @@ func (d *Document) designBindings() []parameterBinding {
 		}
 	}
 	for _, s := range d.Sketches {
+		corners := map[string]string{}
+		for i, corner := range s.Corners {
+			for j, id := range corner.Dimensions {
+				if len(corner.Dimensions) == 1 {
+					corners[id] = fmt.Sprintf("拐角 %d 半径", i+1)
+				} else {
+					corners[id] = fmt.Sprintf("拐角 %d 距离 %d", i+1, j+1)
+				}
+			}
+		}
 		for _, c := range s.Constraints {
 			if !c.Driving || c.Value <= 0 {
 				continue
@@ -203,6 +213,9 @@ func (d *Document) designBindings() []parameterBinding {
 				name = "弧长"
 			default:
 				continue
+			}
+			if label := corners[c.ID]; label != "" {
+				name = label
 			}
 			add(s.ID+"."+c.ID, s.Name+" · "+name+" "+c.ID, unit, c.Value, func(v float64) { c.Value = v }, s)
 		}

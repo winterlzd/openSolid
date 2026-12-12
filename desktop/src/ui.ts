@@ -494,8 +494,8 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
         },
         {
           stack: [
-            { id: "sketch:fillet", label: "绘制圆角", icon: "sketchFillet", size: "small", disabled: true, reason: "草图圆角正在接入内核" },
-            { id: "sketch:chamfer", label: "绘制倒角", icon: "sketchChamfer", size: "small", disabled: true, reason: "草图倒角正在接入内核" },
+            { id: "sketch:fillet", label: "绘制圆角", icon: "sketchFillet", size: "small" },
+            { id: "sketch:chamfer", label: "绘制倒角", icon: "sketchChamfer", size: "small" },
           ],
         },
         {
@@ -2322,10 +2322,14 @@ export interface SketchToolOptions {
   offsetBidirectional?: boolean;
   filletRadius?: number;
   chamferDistance?: number;
+  chamferSecond?: number;
+  chamferEqual?: boolean;
   construction?: boolean;
 }
 
 export interface SketchPanelHandlers {
+  firstCornerSide?: string | null;
+  restoreCorner?(blend: string): void;
   projectionPick?: string;
   selectProjection?(id: string): void;
   rebindProjection?(id: string): void;
@@ -2403,6 +2407,49 @@ export function renderSketchPanel(
     bindSketchToolOptionEvents(gTool, handlers, units);
   }
 
+  const generatedRelations = new Set(sk.corners?.flatMap((corner) => corner.relations));
+  const generatedDimensions = new Set(sk.corners?.flatMap((corner) => corner.dimensions));
+  if (handlers.firstCornerSide) {
+    const sideHint = document.createElement("div");
+    sideHint.className = "pm-note sk-corner-pick";
+    sideHint.textContent = "已选第一条直线 " + handlers.firstCornerSide + "，请选择第二条直线。Esc 可取消第一次选择。";
+    body.appendChild(sideHint);
+  }
+  if (sk.corners?.length) {
+    const gCorners = makeGroupBox("sk-corners", `草图拐角 (${sk.corners.length})`, '<div class="sk-corner-list"></div>');
+    const list = gCorners.querySelector<HTMLElement>(".sk-corner-list")!;
+    for (const [index, c] of sk.corners.entries()) {
+      const row = document.createElement("div");
+      const round = c.dimensions.length === 1;
+      const title = document.createElement("span");
+      title.textContent = (round ? "圆角" : "倒角") + (index + 1);
+      title.title = `直线 ${c.a.entity}、${c.b.entity}，虚拟交点 ${c.vertex}`;
+      row.appendChild(title);
+      for (const [i, id] of c.dimensions.entries()) {
+        const d = dims.find((item) => item.id === id);
+        if (!d) continue;
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "relbtn";
+        b.dataset.cornerDimension = id;
+        b.textContent = (round ? "R" : "") + toUserUnit(d.value ?? 0, units);
+        b.title = (round ? "半径" : `距离 ${i + 1}`) + " · " + dimensionLabel(d, units);
+        b.onclick = () => handlers.openInlineDimension?.(id, d.value ?? 0);
+        row.appendChild(b);
+      }
+      const restore = document.createElement("button");
+      restore.type = "button";
+      restore.className = "relbtn";
+      restore.dataset.restoreCorner = c.blend;
+      restore.textContent = "还原尖角";
+      restore.title = "删除连接图元，恢复两条直线在虚拟交点的连接";
+      restore.onclick = () => handlers.restoreCorner?.(c.blend);
+      row.appendChild(restore);
+      list.appendChild(row);
+    }
+    body.appendChild(gCorners);
+  }
+
   // Selected Entities Pink/Blue Selection Box
   const selBox = document.createElement("div");
   selBox.className = `pm-selbox ${selCount === 0 ? "active" : "populated"}`;
@@ -2474,7 +2521,12 @@ export function renderSketchPanel(
     gParam.querySelector<HTMLInputElement>("#sk-constr")?.addEventListener("change", () => {
       handlers.toggleConstruction?.([e.id]);
     });
-    if (e.projection) {
+    if (sk.corners?.some((c) => [c.a.entity, c.b.entity, c.blend, c.vertex].includes(e.id))) {
+      gParam.querySelectorAll<HTMLInputElement>("input").forEach(input => {
+        input.disabled = true;
+        input.title = "请通过驱动尺寸调整拐角";
+      });
+    } else if (e.projection) {
       gParam.querySelectorAll<HTMLInputElement>('input:not([type="checkbox"])').forEach(input => {
         input.readOnly = true;
         input.title = "由源边驱动，断开引用后可编辑";
@@ -2524,7 +2576,13 @@ export function renderSketchPanel(
       row.addEventListener("pointerenter", () => handlers.hoverConstraint?.(c.id));
       row.addEventListener("pointerleave", () => handlers.hoverConstraint?.(null));
       row.addEventListener("click", () => handlers.selectRelation(c.id));
-      row.querySelector("button")!.addEventListener("click", (ev) => {
+      const remove = row.querySelector("button")!;
+      if (generatedRelations.has(c.id)) {
+        remove.disabled = true;
+        remove.textContent = "关联";
+        remove.title = "请在草图拐角中还原尖角";
+      }
+      remove.addEventListener("click", (ev) => {
         ev.stopPropagation();
         handlers.deleteRelation(c.id);
       });
@@ -2548,7 +2606,8 @@ export function renderSketchPanel(
       const edit = document.createElement("button");
       edit.type = "button";
       edit.className = "relbtn";
-      edit.textContent = "改";
+      edit.textContent = d.driving ? "改" : "参考";
+      edit.disabled = !d.driving;
       edit.addEventListener("click", async () => {
         if (handlers.openInlineDimension) {
           handlers.openInlineDimension(d.id, d.value ?? 0);
@@ -2563,7 +2622,8 @@ export function renderSketchPanel(
       del.textContent = "✕";
       del.title = "删除尺寸";
       del.addEventListener("click", () => handlers.deleteRelation(d.id));
-      actions.append(edit, del);
+      actions.append(edit);
+      if (!generatedDimensions.has(d.id)) actions.append(del);
       dimBox.append(span, actions);
     }
   }
@@ -2613,12 +2673,18 @@ function buildSketchToolOptionsHTML(tool: string, opts: SketchToolOptions, units
       <label class="pm-check"><input type="checkbox" id="tool-off-bi" ${opts.offsetBidirectional ? "checked" : ""}/>双向等距</label>`;
   }
   if (tool === "fillet") {
-    const r = toUserUnit(opts.filletRadius ?? 3, units);
-    return `<div class="pm-row"><label>圆角半径</label><input type="number" id="tool-fil-r" min="0.01" step="0.5" value="${r}"/><span class="unit">${u}</span></div>`;
+    const r = toUserUnit(opts.filletRadius ?? 5, units);
+    return `<p class="pm-note">单击拐点，或依次选择两条直线。保留原交点上的尺寸和关系。</p>
+      <div class="pm-row"><label for="tool-fil-r">圆角半径</label><input type="number" id="tool-fil-r" min="0.01" step="0.5" value="${r}"/><span class="unit">${u}</span></div>`;
   }
   if (tool === "chamfer") {
     const d = toUserUnit(opts.chamferDistance ?? 3, units);
-    return `<div class="pm-row"><label>倒角距离</label><input type="number" id="tool-cha-d" min="0.01" step="0.5" value="${d}"/><span class="unit">${u}</span></div>`;
+    const second = toUserUnit(opts.chamferSecond ?? 3, units);
+    const equal = opts.chamferEqual !== false;
+    return `<p class="pm-note">${equal ? "单击拐点，或依次选择两条直线。" : "按距离 1、距离 2 的顺序选择直线。单击拐点时按图元创建顺序分配距离。"}</p>
+      <label class="pm-check"><input type="checkbox" id="tool-cha-equal" ${equal ? "checked" : ""}/>创建等距倒角</label>
+      <div class="pm-row"><label for="tool-cha-d">${equal ? "倒角距离" : "距离 1"}</label><input type="number" id="tool-cha-d" min="0.01" step="0.5" value="${d}"/><span class="unit">${u}</span></div>
+      ${equal ? "" : `<div class="pm-row"><label for="tool-cha-d2">距离 2</label><input type="number" id="tool-cha-d2" min="0.01" step="0.5" value="${second}"/><span class="unit">${u}</span></div>`}`;
   }
   if (tool === "line" || tool === "circle" || tool === "circle3pt" || tool.startsWith("arc")) {
     return `<label class="pm-check"><input type="checkbox" id="tool-constr" ${opts.construction ? "checked" : ""}/>作为构造线</label>`;
@@ -2650,6 +2716,12 @@ function bindSketchToolOptionEvents(container: HTMLElement, handlers: SketchPane
   });
   container.querySelector<HTMLInputElement>("#tool-fil-r")?.addEventListener("change", (e) => {
     handlers.updateToolOptions?.({ filletRadius: fromUserUnit(Number((e.target as HTMLInputElement).value), units) });
+  });
+  container.querySelector<HTMLInputElement>("#tool-cha-equal")?.addEventListener("change", (e) => {
+    handlers.updateToolOptions?.({ chamferEqual: (e.target as HTMLInputElement).checked });
+  });
+  container.querySelector<HTMLInputElement>("#tool-cha-d2")?.addEventListener("change", (e) => {
+    handlers.updateToolOptions?.({ chamferSecond: fromUserUnit(Number((e.target as HTMLInputElement).value), units) });
   });
   container.querySelector<HTMLInputElement>("#tool-cha-d")?.addEventListener("change", (e) => {
     handlers.updateToolOptions?.({ chamferDistance: fromUserUnit(Number((e.target as HTMLInputElement).value), units) });

@@ -275,6 +275,29 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `sketch` 的 `add_entities` 整组成功才写入，支持普通实体的 `pts` 和内联轮廓语法。可用 `toggle_construction` 和 `entityIds` 切换构造几何。独立调用 `check_profile` 返回诊断，至多显示 16 项。
 - `build_part` 中在 `sketch` 的 `add_entities` 和 `finish` 之间加入 `{"type":"sketch","params":{"action":"check_profile"}}` 可严格校验。遇到错误、警告、截断或缺少闭合区域会失败，默认回滚整批。普通建模允许选择混合轮廓中的可用区域。
 
+#### 带尺寸的草图拐角
+
+单次 `build_part` 可以创建、标注并拉伸带圆角及倒角的矩形。以下参数省略外层的工具调用信封。
+
+```json
+{"ops":[
+  {"type":"sketch","action":"begin","plane":"front"},
+  {"type":"sketch","action":"add_entities","entities":[{"kind":"rect","a":[0,0],"b":[80,50]}]},
+  {"type":"sketch","action":"add_relation","relation":{"kind":"fixed","a":{"entity":"$1","point":0}}},
+  {"type":"sketch","action":"add_dimension","dimension":{"kind":"distance","a":{"entity":"$1","point":0},"b":{"entity":"$1","point":1},"value":80}},
+  {"type":"sketch","action":"add_dimension","dimension":{"kind":"distance","refs":["$1","$3"],"value":50}},
+  {"type":"sketch","action":"fillet","idA":"$4","idB":"$1","radius":6},
+  {"type":"sketch","action":"chamfer","idA":"$1","idB":"$2","d1":7,"d2":3},
+  {"type":"sketch","action":"check_profile"},
+  {"type":"sketch","action":"finish"},
+  {"type":"feature","kind":"extrude","sketchId":"$last","depth":8}
+]}
+```
+
+- `fillet` 与 `chamfer` 接受图元 ID，或按当前草图图元顺序计数的 `$1`、`$2` 等，含构造几何体。批处理的 `add_dimension` 与 `add_relation` 也可用这些序号。矩形先生成四条边。每次处理拐角会追加连接图元和虚拟交点。两条边必须为可修剪的有限直线，倒角的 `d1` 作用于 `idA`，`d2` 作用于 `idB`。省略 `d2` 会按等距创建，两个距离后续可独立修改。
+- `inspect` 的 `what:"sketches"` 可按 `sketchId` 过滤。返回的 `corners` 含连接图元 `id`、虚拟交点 `vertex`、两条线及 `dimensionIds`。`dimensions` 给出尺寸类型、数值和可选参考标志。编辑草图时可单独或在批处理中使用 `update_dimension`，传入真实 `dimensionId` 和 `value`。单独调用 `delete_entities` 删除连接图元可还原尖角。关联尺寸会重新指向原直线。修剪冲突、尺寸过大和无效序号在默认批处理中整批回退。
+- `distance` 的 `a`、`b` 为点引用。没有 `refs` 时一个空点代表原点，`dir` 可选 `horizontal`、`vertical` 或 `aligned`。一个直线 `refs` 加 `a` 测垂距，两个平行直线 `refs` 测线间距。可传 `reference:true` 创建只读参考尺寸。零件窗口的 `inspect` 使用 `what:"runtime"` 时，`sketchCorners` 与 `cornerDimensions` 统计当前属性面板中的拐角和可编辑尺寸入口。
+
 #### 草图转换引用
 
 - `sketch` 的 `convert` 操作接受 `edgeTopoId` 或 `faceTopoId`。面会转换整组边界。单独调用返回 `createdIds`。可用 `inspect {"what":"sketches"}` 查询图元来源。重选一条边用 `rebind` 和 `entityIds:[id]`、`edgeTopoId`。解除关联用 `detach` 和 `entityIds`。
@@ -346,7 +369,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
   - 文档处于未保存脏状态且存在活跃 SSE 流时发送 `SIGTERM`，应用干净退出（退出码 `0`，约 `1.08s`）并立即释放 `1206` 端口。
 - **无草图端到端建模验证**：通过 HTTP MCP 对 `127.0.0.1:1206` 零草图构建机械法兰盘（底板 `box` + 圆柱凸台 `cylinder` + 贴面 `through` 通孔切除 + 4× ISO 沉头孔 `hole` + 顶边倒角 `chamfer`），几何检查 `watertight: true`、`openEdges: 0`、`volume: 118341.05 mm³`、包围盒 `[-50,-40,0]..[50,40,36]`；同步验证了 `build_part` 原子回滚（含 `newPart: true` 失败不残留空标签）、撤销/重做、`.osd`/STEP/STL 导出、装配体与工程图 SVG 导出。
 - **Token 效率实测（零原始网格泄漏）**：
-  - `tools/list`（全部 11 个工具）在圆角、倒角与抽壳回归中为 `10179 bytes`，上限为 10240 字节。
+  - `tools/list`（全部 11 个工具）在草图拐角回归中为 `10172 bytes`，上限为 10240 字节。
   - `create_primitive` 响应：`216 bytes`（约 `54 tokens`）
   - `inspect(check)` 响应：`256 bytes`（约 `64 tokens`）
   - `inspect(mass)` 响应：`322 bytes`（约 `80 tokens`）

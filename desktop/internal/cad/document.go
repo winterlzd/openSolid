@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 9
+const DocumentVersion = 10
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -750,9 +750,12 @@ func (d *Document) Marshal() ([]byte, error) {
 		cp.Version = 5
 	}
 	for _, s := range d.Sketches {
+		if len(s.Corners) > 0 {
+			cp.Version = 10
+			break
+		}
 		if s.HasProjection() {
 			cp.Version = 6
-			break
 		}
 	}
 	for _, f := range d.Features {
@@ -771,7 +774,7 @@ func (d *Document) Marshal() ([]byte, error) {
 	return json.MarshalIndent(&cp, "", "  ")
 }
 
-// UnmarshalDocument reads v1–v9 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v10 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -845,6 +848,9 @@ func (d *Document) validateLoaded() error {
 			if c == nil {
 				return fmt.Errorf("草图 %s 包含空约束", s.Name)
 			}
+		}
+		if err := s.ValidateCorners(); err != nil {
+			return fmt.Errorf("草图 %s %w", s.Name, err)
 		}
 		if s.Plane.Normal().Len() < 0.5 {
 			s.Plane = PlaneXY()

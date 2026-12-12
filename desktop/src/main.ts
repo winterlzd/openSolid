@@ -174,6 +174,8 @@ let sketchOpts: SketchToolOptions = {
   offsetBidirectional: false,
   filletRadius: 5,
   chamferDistance: 3,
+  chamferEqual: true,
+  chamferSecond: 3,
   construction: false,
 };
 
@@ -884,12 +886,16 @@ const sketch = new SketchController(vp, {
     apply(await Solid.mirrorSketch(ids, axisId, copy));
   },
 
-  async sketchFillet(a, b, radius) {
-    apply(await Solid.sketchFillet(a, b, radius));
+  previewCorner(input) {
+    return Solid.previewSketchCorner(input);
   },
 
-  async sketchChamfer(a, b, distance) {
-    apply(await Solid.sketchChamfer(a, b, distance, distance));
+  async applyCorner(input) {
+    apply(await Solid.applySketchCorner(input));
+  },
+
+  reportError(error) {
+    showToast(error, true);
   },
 
   async toggleConstruction(ids) {
@@ -955,6 +961,10 @@ async function editDimensionInline(dimId: string, screenX: number, screenY: numb
   if (!snap?.sketch) return;
   const c = constraintsOf(snap.sketch).find((x) => x.id === dimId);
   if (!c) return;
+  if (!c.driving) {
+    showToast("参考尺寸随几何体更新，可拖动标注位置", false);
+    return;
+  }
   const units = currentUnits();
   const isAngle = c.kind === "angle";
   const curVal = c.value ?? 10;
@@ -2616,6 +2626,13 @@ function renderProps() {
       selectedIds: sketch.selection,
       selectedPoints: sketch.selectedPoints,
       toolOptions: sketchOpts,
+      firstCornerSide: sketch.cornerFirst,
+      restoreCorner(id) {
+        sketch.selectedDimId = null;
+        sketch.selectedRelId = null;
+        sketch.setSelection([], []);
+        void Solid.deleteEntities([id]).then(apply).catch((err) => showToast(err, true));
+      },
       updateToolOptions(patch) {
         sketchOpts = { ...sketchOpts, ...patch };
         if (patch.construction !== undefined) sketch.setConstruction(patch.construction);
@@ -2626,6 +2643,9 @@ function renderProps() {
         if (patch.offsetBidirectional !== undefined) sketch.offsetBothSides = patch.offsetBidirectional;
         if (patch.filletRadius !== undefined) sketch.filletRadius = patch.filletRadius;
         if (patch.chamferDistance !== undefined) sketch.chamferDistance = patch.chamferDistance;
+        if (patch.chamferSecond !== undefined) sketch.chamferSecond = patch.chamferSecond;
+        if (patch.chamferEqual !== undefined) sketch.chamferEqual = patch.chamferEqual;
+        sketch.refreshCornerOptions();
         if (patch.rectMode) {
           const map: Record<string, Tool> = {
             corner: "rect",

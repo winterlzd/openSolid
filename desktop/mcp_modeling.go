@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
@@ -1891,7 +1892,7 @@ func compactRuntimeInfo(info map[string]any) map[string]any {
 	case "assembly":
 		keys = append(keys, "components", "mates")
 	case "part":
-		keys = append(keys, "features")
+		keys = append(keys, "features", "sketchCorners", "cornerDimensions")
 	}
 	for _, key := range keys {
 		if v, ok := info[key]; ok && v != nil {
@@ -1899,4 +1900,142 @@ func compactRuntimeInfo(info map[string]any) map[string]any {
 		}
 	}
 	return out
+}
+
+// $1, $2, ... are positions in the active sketch, including construction
+// geometry. They let a single atomic batch address a freshly added profile.
+func resolveSketchArgs(sk *cad.Sketch, args *mcpSketchArgs) error {
+	if sk == nil {
+		return fmt.Errorf("请先编辑草图")
+	}
+	var ids []*string
+	addRefs := func(refs []string) {
+		for i := range refs {
+			ids = append(ids, &refs[i])
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "fillet", "chamfer":
+		ids = append(ids, &args.IDA, &args.IDB)
+	case "add_dimension":
+		if d := args.Dimension; d != nil {
+			ids = append(ids, &d.A.Entity, &d.B.Entity)
+			addRefs(d.Refs)
+		}
+	case "add_relation":
+		if r := args.Relation; r != nil {
+			ids = append(ids, &r.A.Entity, &r.B.Entity)
+			for i := range r.Points {
+				ids = append(ids, &r.Points[i].Entity)
+			}
+			addRefs(r.Refs)
+		}
+	}
+	for _, id := range ids {
+		if *id == "" {
+			continue
+		}
+		if index, ok := strings.CutPrefix(*id, "$"); ok {
+			n, err := strconv.Atoi(index)
+			if err != nil || n < 1 || n > len(sk.Entities) {
+				return fmt.Errorf("草图图元序号 %q 超出范围", *id)
+			}
+			*id = sk.Entities[n-1].ID
+		}
+		if sk.Entity(*id) == nil {
+			return fmt.Errorf("找不到草图图元 %q", *id)
+		}
+	}
+	return nil
+}
+
+func (args mcpSketchArgs) cornerInput() SketchCornerInput {
+	d2 := args.D1
+	if args.D2 != nil {
+		d2 = *args.D2
+	}
+	return SketchCornerInput{Kind: strings.ToLower(strings.TrimSpace(args.Action)), IDA: args.IDA, IDB: args.IDB, Radius: args.Radius, D1: args.D1, D2: d2}
+}
+
+// The batch owns the trial document. Failed operations are discarded by
+// handleBuildPart, including allocated IDs and the current editing session.
+func applySketchBatchEdit(t *docTab, args mcpSketchArgs) (string, error) {
+	sk := t.partDoc.Sketch(t.editID)
+	if err := resolveSketchArgs(sk, &args); err != nil {
+		return "", err
+	}
+	var id string
+	var err error
+	before := sk.Clone()
+	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "fillet", "chamfer":
+		id, err = args.cornerInput().build(t.partDoc, sk)
+	case "add_relation":
+		if args.Relation == nil || !knownRelation(cad.ConstraintKind(args.Relation.Kind)) {
+			return "", fmt.Errorf("请指定有效的草图关系")
+		}
+		k := buildRelationConstraint(t.partDoc, "", *args.Relation)
+		sk.Constraints = append(sk.Constraints, k)
+		id = k.ID
+	case "add_dimension":
+		if args.Dimension == nil {
+			return "", fmt.Errorf("缺少 dimension")
+		}
+		c, _, err := addSketchDimension(t.partDoc, sk, *args.Dimension)
+		if err != nil {
+			return "", err
+		}
+		id = c.ID
+	case "update_dimension":
+		trial, _, _, err := trialSketchDimension(t.partDoc, sk, args.DimensionID, args.Value)
+		if err != nil {
+			return "", err
+		}
+		*sk = *trial
+		id = args.DimensionID
+	default:
+		return "", fmt.Errorf("未知草图编辑操作")
+	}
+	if err != nil {
+		return "", err
+	}
+	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	if !t.solve.Solved {
+		return "", fmt.Errorf("草图约束冲突，%s", t.solve.Message)
+	}
+	if err := before.CheckCornerProfile(sk); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func compactCornerInfo(sk *cad.Sketch, info map[string]any) {
+	if len(sk.Corners) > 0 {
+		corners := make([]map[string]any, 0, len(sk.Corners))
+		for _, c := range sk.Corners {
+			kind := "chamfer"
+			if len(c.Dimensions) == 1 {
+				kind = "fillet"
+			}
+			corners = append(corners, map[string]any{"kind": kind, "id": c.Blend, "vertex": c.Vertex, "idA": c.A.Entity, "idB": c.B.Entity, "dimensionIds": c.Dimensions})
+		}
+		info["corners"] = corners
+	}
+	var dims []map[string]any
+	for _, k := range sk.Constraints {
+		switch k.Kind {
+		case cad.Radius, cad.Diameter, cad.Distance, cad.AngleRel, cad.ArcLength:
+			entry := map[string]any{"id": k.ID, "kind": k.Kind, "value": round4(k.Value)}
+			if !k.Driving {
+				entry["reference"] = true
+			}
+			if k.Dir != "" {
+				entry["dir"] = k.Dir
+			}
+			dims = append(dims, entry)
+		}
+	}
+	if len(dims) > 0 {
+		info["dimensions"] = dims
+	}
 }

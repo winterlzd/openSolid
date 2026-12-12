@@ -178,24 +178,25 @@ type BodyView struct {
 
 // SketchView is a sketch as the page draws and edits it.
 type SketchView struct {
-	SupportError   string            `json:"supportError,omitempty"`
-	SupportRef     *cad.SupportRef   `json:"supportRef,omitempty"`
-	ID             string            `json:"id"`
-	Name           string            `json:"name"`
-	Support        string            `json:"support"`
-	Plane          cad.Plane         `json:"plane"`
-	Entities       []*cad.Entity     `json:"entities"`
-	Constraints    []*cad.Constraint `json:"constraints"`
-	Solved         bool              `json:"solved"`
-	Dof            int               `json:"dof"`
-	Status         string            `json:"status"`
-	Consumed       bool              `json:"consumed"`
-	Visible        bool              `json:"visible"`
-	ConflictingIDs []string          `json:"conflictingIds,omitempty"`
-	RedundantIDs   []string          `json:"redundantIds,omitempty"`
-	EntityStates   map[string]string `json:"entityStates,omitempty"`
-	RegionTris     []float64         `json:"regionTris,omitempty"`
-	Message        string            `json:"message"`
+	Corners        []cad.SketchCorner `json:"corners,omitempty"`
+	SupportError   string             `json:"supportError,omitempty"`
+	SupportRef     *cad.SupportRef    `json:"supportRef,omitempty"`
+	ID             string             `json:"id"`
+	Name           string             `json:"name"`
+	Support        string             `json:"support"`
+	Plane          cad.Plane          `json:"plane"`
+	Entities       []*cad.Entity      `json:"entities"`
+	Constraints    []*cad.Constraint  `json:"constraints"`
+	Solved         bool               `json:"solved"`
+	Dof            int                `json:"dof"`
+	Status         string             `json:"status"`
+	Consumed       bool               `json:"consumed"`
+	Visible        bool               `json:"visible"`
+	ConflictingIDs []string           `json:"conflictingIds,omitempty"`
+	RedundantIDs   []string           `json:"redundantIds,omitempty"`
+	EntityStates   map[string]string  `json:"entityStates,omitempty"`
+	RegionTris     []float64          `json:"regionTris,omitempty"`
+	Message        string             `json:"message"`
 }
 
 // RefPlaneView describes a user-created reference plane.
@@ -1239,8 +1240,6 @@ func (s *Solid) AddEntityEx(in EntityInput, rels []RelationInput) (Snapshot, err
 		s.mu.Unlock()
 		return snap, err
 	}
-	t.pushUndoRaw(string(beforeRaw), "绘制"+kindLabel(in.Kind))
-	sk = t.partDoc.Sketch(t.editID)
 	sk.Entities = append(sk.Entities, e)
 	for _, r := range rels {
 		kind := cad.ConstraintKind(r.Kind)
@@ -1249,7 +1248,15 @@ func (s *Solid) AddEntityEx(in EntityInput, rels []RelationInput) (Snapshot, err
 		}
 		sk.Constraints = append(sk.Constraints, buildRelationConstraint(t.partDoc, e.ID, r))
 	}
-	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	res := cad.Solve(sk, cad.SolveOptions{})
+	if !res.Solved && len(sk.Corners) > 0 {
+		t.loadDocJSON(string(beforeRaw))
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("自动关系与已有拐角冲突，%s", res.Message)
+	}
+	t.pushUndoRaw(string(beforeRaw), "绘制"+kindLabel(in.Kind))
+	t.solve = res
 	t.syncDirty()
 	t.created = e.ID
 	t.rev++
@@ -1629,6 +1636,13 @@ func (s *Solid) changeSketch(label string, changesReferences bool, fn sketchMuta
 	if err == nil {
 		err = sk.ValidateProjectionEdit(protected)
 	}
+	var res cad.SolveResult
+	if err == nil {
+		res = cad.Solve(sk, cad.SolveOptions{})
+		if !res.Solved && len(sk.Corners) > 0 {
+			err = fmt.Errorf("修改与拐角约束冲突，%s", res.Message)
+		}
+	}
 	if err != nil {
 		t.loadDocJSON(string(beforeRaw))
 		snap := s.snapshot(true)
@@ -1636,8 +1650,7 @@ func (s *Solid) changeSketch(label string, changesReferences bool, fn sketchMuta
 		return snap, err
 	}
 	t.pushUndoRaw(string(beforeRaw), label)
-	sk = t.partDoc.Sketch(t.editID)
-	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	t.solve = res
 	t.syncDirty()
 	t.rev++
 	t.sketchRev++
@@ -1720,26 +1733,6 @@ func (s *Solid) MirrorSketch(entityIDs []string, axisID string, copy bool) (Snap
 			return "", err
 		}
 		return fmt.Sprintf("已镜像 %d 个实体", len(ids)), nil
-	})
-}
-
-// SketchFillet adds a tangent corner arc between two intersecting lines.
-func (s *Solid) SketchFillet(idA, idB string, radius float64) (Snapshot, error) {
-	return s.mutateActiveSketch("草图圆角", func(doc *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
-		if _, err := cad.SketchFillet(sk, idA, idB, radius, doc.NewID); err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("已创建草图圆角 R%.2f", radius), nil
-	})
-}
-
-// SketchChamfer adds a chamfer line between two intersecting lines.
-func (s *Solid) SketchChamfer(idA, idB string, d1, d2 float64) (Snapshot, error) {
-	return s.mutateActiveSketch("草图倒角", func(doc *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
-		if _, err := cad.SketchChamfer(sk, idA, idB, d1, d2, doc.NewID); err != nil {
-			return "", err
-		}
-		return "已创建草图倒角", nil
 	})
 }
 
@@ -1862,24 +1855,35 @@ func (s *Solid) DeleteEntities(ids []string) Snapshot {
 		s.mu.Unlock()
 		return snap
 	}
-	t.pushUndo("删除草图实体")
+	trial := sk.Clone()
 	removed := 0
 	for _, id := range ids {
-		if sk.RemoveEntity(id) {
+		if trial.RemoveEntity(id) {
 			removed++
 		}
 	}
 	if removed == 0 {
-		t.undo = t.undo[:len(t.undo)-1]
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap
 	}
-	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	res := cad.Solve(trial, cad.SolveOptions{})
+	if !res.Solved && len(sk.Corners) > 0 {
+		snap := s.snapshot(true)
+		snap.Message = "删除后无法恢复拐角，" + res.Message
+		s.mu.Unlock()
+		return snap
+	}
+	t.pushUndo("删除草图实体")
+	restored := len(sk.Corners) - len(trial.Corners)
+	*sk, t.solve = *trial, res
 	t.syncDirty()
 	t.rev++
 	t.sketchRev++
 	t.last = fmt.Sprintf("已删除 %d 个草图实体", removed)
+	if restored > 0 {
+		t.last += fmt.Sprintf("，已还原 %d 处拐角", restored)
+	}
 	return s.unlockAndNotify(true)
 }
 
@@ -1907,6 +1911,12 @@ func (s *Solid) DeleteConstraint(id string) Snapshot {
 	}
 	if !found {
 		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap
+	}
+	if sk.CornerConstraint(id) {
+		snap := s.snapshot(true)
+		snap.Message = "拐角的内置关系与尺寸不能单独删除，请修改尺寸或删除圆角、倒角图元以恢复尖角"
 		s.mu.Unlock()
 		return snap
 	}
@@ -1949,20 +1959,22 @@ func (s *Solid) AddRelation(in RelationInput) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("不支持的几何关系")
 	}
-	beforeSk, _ := json.Marshal(sk)
-	t.pushUndo("添加" + relationLabel(kind) + "关系")
-	c := buildRelationConstraint(t.partDoc, "", in)
-	sk.Constraints = append(sk.Constraints, c)
-	res := cad.Solve(sk, cad.SolveOptions{})
+	trial, seq := sk.Clone(), cad.Document{NextID: t.partDoc.NextID}
+	c := buildRelationConstraint(&seq, "", in)
+	trial.Constraints = append(trial.Constraints, c)
+	res := cad.Solve(trial, cad.SolveOptions{})
 	if !res.Solved {
-		_ = json.Unmarshal(beforeSk, sk)
-		t.undo = t.undo[:len(t.undo)-1]
-		t.solve = cad.Solve(sk, cad.SolveOptions{})
-		t.last = "该关系与现有约束冲突"
 		snap := s.snapshot(true)
 		s.mu.Unlock()
-		return snap, fmt.Errorf("该关系与现有约束冲突")
+		return snap, fmt.Errorf("该关系与现有约束冲突，%s", res.Message)
 	}
+	if err := sk.CheckCornerProfile(trial); err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	t.pushUndo("添加" + relationLabel(kind) + "关系")
+	*sk, t.partDoc.NextID, t.created = *trial, seq.NextID, c.ID
 	t.solve = res
 	t.syncDirty()
 	t.rev++
@@ -2020,47 +2032,115 @@ func (s *Solid) AddDimension(in DimensionInput) (Snapshot, error) {
 		return snap, err
 	}
 	sk := t.partDoc.Sketch(t.editID)
-	if sk == nil {
+	trial, seq := sk.Clone(), cad.Document{NextID: t.partDoc.NextID}
+	c, res, err := addSketchDimension(&seq, trial, in)
+	if err == nil {
+		err = sk.CheckCornerProfile(trial)
+	}
+	if err != nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
-		return snap, fmt.Errorf("请先开始或编辑草图")
+		return snap, err
+	}
+	t.pushUndo("添加尺寸")
+	*sk, t.solve, t.created, t.partDoc.NextID = *trial, res, c.ID, seq.NextID
+	t.syncDirty()
+	t.rev++
+	t.sketchRev++
+	t.last = "已添加尺寸 " + formatDimension(c.Kind, in.Value)
+	return s.unlockAndNotify(true), nil
+}
+
+func addSketchDimension(d *cad.Document, sk *cad.Sketch, in DimensionInput) (*cad.Constraint, cad.SolveResult, error) {
+	var empty cad.SolveResult
+	if sk == nil {
+		return nil, empty, fmt.Errorf("请先开始或编辑草图")
 	}
 	kind := cad.ConstraintKind(in.Kind)
 	switch kind {
 	case cad.Distance, cad.Radius, cad.Diameter, cad.AngleRel, cad.ArcLength:
 	default:
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("不支持的尺寸类型")
+		return nil, empty, fmt.Errorf("不支持的尺寸类型")
 	}
-	if in.Value <= 0 {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("尺寸值必须大于 0")
+	if in.Value <= 0 || math.IsNaN(in.Value) || math.IsInf(in.Value, 0) {
+		return nil, empty, fmt.Errorf("尺寸值必须为大于 0 的有限数")
 	}
-	t.pushUndo("添加尺寸")
-	c := &cad.Constraint{
-		ID:      t.partDoc.NewID("d"),
-		Kind:    kind,
-		Refs:    in.Refs,
-		A:       in.A,
-		B:       in.B,
-		Value:   in.Value,
-		Dir:     in.Dir,
-		Pos:     in.Pos,
-		Driving: !in.Reference,
+	for _, ref := range []cad.PointRef{in.A, in.B} {
+		if ref.Entity == "" {
+			continue
+		}
+		if e := sk.Entity(ref.Entity); e == nil || ref.Point < 0 || ref.Point >= len(e.Pts) {
+			return nil, empty, fmt.Errorf("尺寸端点无效")
+		}
 	}
+	for _, id := range in.Refs {
+		if sk.Entity(id) == nil {
+			return nil, empty, fmt.Errorf("尺寸引用的图元不存在")
+		}
+	}
+	switch kind {
+	case cad.Distance:
+		if len(in.Refs) > 2 || len(in.Refs) == 0 && in.A.Entity == "" && in.B.Entity == "" {
+			return nil, empty, fmt.Errorf("距离尺寸需要两个对象")
+		}
+		for _, id := range in.Refs {
+			e := sk.Entity(id)
+			if (e.Kind != cad.EntityLine && e.Kind != cad.EntityCenterline) || len(e.Pts) != 2 || e.Pts[1].Dist(e.Pts[0]) < 1e-6 {
+				return nil, empty, fmt.Errorf("距离尺寸需要有效直线")
+			}
+		}
+		if len(in.Refs) == 1 {
+			if in.A.Entity == "" {
+				in.A = in.B
+			}
+			in.B = cad.PointRef{}
+		}
+		if len(in.Refs) == 2 {
+			// A pair of lines measures normal separation, not the diagonal
+			// joining their first endpoints. Keep the parallelism if free.
+			in.A, in.B = cad.PointRef{}, cad.PointRef{}
+			a, b := sk.Entity(in.Refs[0]), sk.Entity(in.Refs[1])
+			if a == b || math.Abs(a.Pts[1].Sub(a.Pts[0]).Unit().Cross(b.Pts[1].Sub(b.Pts[0]).Unit())) > 1e-6 {
+				return nil, empty, fmt.Errorf("两条直线必须平行")
+			}
+			if !in.Reference {
+				before := cad.Solve(sk, cad.SolveOptions{})
+				rel := &cad.Constraint{ID: "@parallel", Kind: cad.Parallel, Refs: in.Refs, Driving: true}
+				sk.Constraints = append(sk.Constraints, rel)
+				after := cad.Solve(sk, cad.SolveOptions{})
+				if after.Solved && after.DOF < before.DOF {
+					rel.ID = d.NewID("k")
+				} else {
+					sk.Constraints = sk.Constraints[:len(sk.Constraints)-1]
+				}
+			}
+		}
+	case cad.AngleRel:
+		if len(in.Refs) != 2 {
+			return nil, empty, fmt.Errorf("角度尺寸需要两条直线")
+		}
+		for _, id := range in.Refs {
+			e := sk.Entity(id)
+			if e.Kind != cad.EntityLine && e.Kind != cad.EntityCenterline {
+				return nil, empty, fmt.Errorf("角度尺寸需要两条直线")
+			}
+		}
+	case cad.Radius, cad.Diameter, cad.ArcLength:
+		if len(in.Refs) != 1 {
+			return nil, empty, fmt.Errorf("请选择一个圆或圆弧")
+		}
+		e := sk.Entity(in.Refs[0])
+		if e.Kind != cad.EntityArc && (kind == cad.ArcLength || e.Kind != cad.EntityCircle && e.Kind != cad.EntityEllipse) {
+			return nil, empty, fmt.Errorf("所选对象不支持该尺寸")
+		}
+	}
+	c := &cad.Constraint{ID: d.NewID("d"), Kind: kind, Refs: in.Refs, A: in.A, B: in.B, Value: in.Value, Dir: in.Dir, Pos: in.Pos, Driving: !in.Reference}
 	sk.Constraints = append(sk.Constraints, c)
-	t.solve = cad.Solve(sk, cad.SolveOptions{})
-	t.syncDirty()
-	t.created = c.ID
-	t.rev++
-	t.sketchRev++
-	t.last = "已添加尺寸 " + formatDimension(kind, in.Value)
-	if !t.solve.Solved {
-		t.last = "尺寸与现有约束冲突：" + t.solve.Message
+	res := cad.Solve(sk, cad.SolveOptions{})
+	if !res.Solved {
+		return nil, empty, fmt.Errorf("尺寸与现有约束冲突，%s", res.Message)
 	}
-	return s.unlockAndNotify(true), nil
+	return c, res, nil
 }
 
 // UpdateDimension sets a dimension's value and re-solves the sketch.
@@ -2073,36 +2153,19 @@ func (s *Solid) UpdateDimension(id string, value float64) (Snapshot, error) {
 		return snap, err
 	}
 	sk := t.partDoc.Sketch(t.editID)
-	if sk == nil {
+	trial, res, kind, err := trialSketchDimension(t.partDoc, sk, id, value)
+	if err != nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
-		return snap, fmt.Errorf("请先开始或编辑草图")
+		return snap, err
 	}
-	if value <= 0 {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("尺寸值必须大于 0")
-	}
-	for _, c := range sk.Constraints {
-		if c.ID == id {
-			if err := t.partDoc.CheckParameterEdit(sk.ID+"."+id, c.Value, value); err != nil {
-				snap := s.snapshot(true)
-				s.mu.Unlock()
-				return snap, err
-			}
-			t.pushUndo("修改尺寸")
-			c.Value = value
-			t.solve = cad.Solve(sk, cad.SolveOptions{})
-			t.syncDirty()
-			t.rev++
-			t.sketchRev++
-			t.last = "尺寸已改为 " + formatDimension(c.Kind, value)
-			return s.unlockAndNotify(true), nil
-		}
-	}
-	snap := s.snapshot(true)
-	s.mu.Unlock()
-	return snap, fmt.Errorf("尺寸不存在")
+	t.pushUndo("修改尺寸")
+	*sk, t.solve = *trial, res
+	t.syncDirty()
+	t.rev++
+	t.sketchRev++
+	t.last = "尺寸已改为 " + formatDimension(kind, value)
+	return s.unlockAndNotify(true), nil
 }
 
 // UpdateDimensionPos moves a dimension annotation's label position in sketch space.
@@ -2160,6 +2223,12 @@ func (s *Solid) SetEntityPoints(id string, pts []cad.Vec2, radius float64) Snaps
 	if e.Projection != nil {
 		snap := s.snapshot(true)
 		snap.Message = projectionLocked
+		s.mu.Unlock()
+		return snap
+	}
+	if sk.CornerMember(id) {
+		snap := s.snapshot(true)
+		snap.Message = "请通过驱动尺寸调整圆角、倒角及其邻边"
 		s.mu.Unlock()
 		return snap
 	}
@@ -3739,6 +3808,7 @@ func buildSketchView(sk *cad.Sketch, solve cad.SolveResult, consumed, visible bo
 		constraints = []*cad.Constraint{}
 	}
 	return SketchView{
+		Corners:        sk.Corners,
 		ID:             sk.ID,
 		Name:           sk.Name,
 		Support:        sk.Support,

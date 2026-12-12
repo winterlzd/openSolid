@@ -111,6 +111,19 @@ func (e *Entity) PointAt(i int) (Vec2, bool) {
 
 // Polyline samples the entity for display and profile building.
 func (e *Entity) Polyline() []Vec2 {
+	return e.polyline(8)
+}
+
+// Match the sketch display's minimum on editable arcs. Keep the previous
+// sampling of older parts, whose downstream side IDs depend on grouping.
+func (s *Sketch) profilePolyline(e *Entity) []Vec2 {
+	if len(s.Corners) > 0 && e.Kind == EntityArc {
+		return e.polyline(32)
+	}
+	return e.Polyline()
+}
+
+func (e *Entity) polyline(arcMin int) []Vec2 {
 	switch e.Kind {
 	case EntityLine, EntityCenterline:
 		if len(e.Pts) < 2 {
@@ -144,7 +157,11 @@ func (e *Entity) Polyline() []Vec2 {
 		}
 		start, end := e.ArcAngles()
 		span := math.Abs(end - start)
-		n := int(math.Max(8, math.Ceil(span*r/1.2)))
+		n := int(math.Max(float64(arcMin), math.Ceil(span*r/1.2)))
+		// Do not introduce chords smaller than the planar vertex merge tolerance.
+		if arcMin > 8 && span*r/float64(n) < 2*profileVertexTol {
+			n = max(2, int(span*r/(2*profileVertexTol)))
+		}
 		if n > 128 {
 			n = 128
 		}
@@ -325,7 +342,7 @@ func (s *Sketch) Region() ([]LoopSet, error) {
 			}
 			continue
 		}
-		pl := e.Polyline()
+		pl := s.profilePolyline(e)
 		if len(pl) < 2 {
 			continue
 		}

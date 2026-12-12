@@ -9,14 +9,15 @@ import (
 // Sketch is a 2D profile on a support: entities and the constraints that
 // relate them. Its points are the solver's variables.
 type Sketch struct {
-	ID          string        `json:"id"`
-	Name        string        `json:"name"`
-	Support     string        `json:"support"`
-	SupportRef  *SupportRef   `json:"supportRef,omitempty"`
-	Plane       Plane         `json:"plane"`
-	Entities    []*Entity     `json:"entities"`
-	Constraints []*Constraint `json:"constraints"`
-	Hidden      bool          `json:"hidden,omitempty"`
+	ID          string         `json:"id"`
+	Name        string         `json:"name"`
+	Support     string         `json:"support"`
+	SupportRef  *SupportRef    `json:"supportRef,omitempty"`
+	Plane       Plane          `json:"plane"`
+	Entities    []*Entity      `json:"entities"`
+	Constraints []*Constraint  `json:"constraints"`
+	Hidden      bool           `json:"hidden,omitempty"`
+	Corners     []SketchCorner `json:"corners,omitempty"`
 }
 
 // SupportRef records persistent parametric support lineage for a sketch.
@@ -55,6 +56,12 @@ func (s *Sketch) Clone() *Sketch {
 	}
 	cp := *s
 	cp.SupportRef = s.SupportRef.Clone()
+	cp.Corners = slices.Clone(s.Corners)
+	for i := range cp.Corners {
+		cp.Corners[i].SideB = slices.Clone(s.Corners[i].SideB)
+		cp.Corners[i].Relations = slices.Clone(s.Corners[i].Relations)
+		cp.Corners[i].Dimensions = slices.Clone(s.Corners[i].Dimensions)
+	}
 	cp.Entities = slices.Clone(s.Entities)
 	for i, e := range s.Entities {
 		cp.Entities[i] = e.Clone()
@@ -70,6 +77,21 @@ func (s *Sketch) Clone() *Sketch {
 
 // RemoveEntity deletes an entity and every constraint that references it.
 func (s *Sketch) RemoveEntity(id string) bool {
+	// Heal the corner before deleting a member. This keeps the other parent
+	// from ending in an orphan tangent point if a side is deleted.
+	for i := len(s.Corners) - 1; i >= 0; i-- {
+		c := s.Corners[i]
+		if c.contains(id) {
+			s.restoreCorner(i)
+			if c.Blend == id || c.Vertex == id {
+				return true
+			}
+		}
+	}
+	return s.removeEntity(id)
+}
+
+func (s *Sketch) removeEntity(id string) bool {
 	removed := false
 	out := s.Entities[:0]
 	for _, e := range s.Entities {
@@ -147,6 +169,12 @@ type Constraint struct {
 	Dir     string         `json:"dir,omitempty"`
 	Driving bool           `json:"driving"`
 	Pos     Vec2           `json:"pos,omitempty"`
+}
+
+// Empty point IDs mean the sketch origin when no line is referenced.
+// Keep the established two-explicit-points interpretation for older files.
+func (c *Constraint) pointDistance() bool {
+	return c.A.Entity != "" && c.B.Entity != "" || len(c.Refs) == 0 && (c.A.Entity != "" || c.B.Entity != "")
 }
 
 // SolveOptions tunes the constraint solver.
@@ -366,7 +394,7 @@ func (sol *solver) captureBranches() {
 				}
 			}
 		case Distance:
-			if c.A.Entity != "" && c.B.Entity != "" {
+			if c.pointDistance() {
 				a, b := sol.point(c.A), sol.point(c.B)
 				switch c.Dir {
 				case "horizontal":
@@ -382,7 +410,7 @@ func (sol *solver) captureBranches() {
 						sol.signs[c.ID] = 1
 					}
 				}
-			} else if c.A.Entity != "" && len(c.Refs) >= 1 {
+			} else if len(c.Refs) == 1 {
 				if le := sol.s.Entity(c.Refs[0]); le != nil && len(le.Pts) >= 2 {
 					dir := le.Pts[1].Sub(le.Pts[0]).Unit()
 					sd := dir.Cross(sol.point(c.A).Sub(le.Pts[0]))
@@ -620,7 +648,7 @@ func (sol *solver) residuals(includeDrag bool) ([]float64, []residualSpan) {
 			if !c.Driving {
 				continue
 			}
-			if c.A.Entity != "" && c.B.Entity != "" {
+			if c.pointDistance() {
 				a, b := sol.point(c.A), sol.point(c.B)
 				sgn := sol.signs[c.ID]
 				if sgn == 0 {
@@ -634,7 +662,7 @@ func (sol *solver) residuals(includeDrag bool) ([]float64, []residualSpan) {
 				default:
 					emit(c.ID, a.Dist(b)-c.Value)
 				}
-			} else if c.A.Entity != "" && len(c.Refs) >= 1 {
+			} else if len(c.Refs) == 1 {
 				if le := sol.s.Entity(c.Refs[0]); le != nil && len(le.Pts) >= 2 {
 					dir := le.Pts[1].Sub(le.Pts[0]).Unit()
 					sgn := sol.signs[c.ID]
@@ -908,6 +936,41 @@ func (sol *solver) jacobian(active []int, rBase []float64, includeDrag bool) [][
 // damped Levenberg–Marquardt, soft manifold dragging, QR DOF/nullspace status,
 // and minimal conflicting constraint isolation.
 func Solve(s *Sketch, opts SolveOptions) SolveResult {
+	var anchors map[string]Vec2
+	if len(s.Corners) > 0 {
+		anchors = make(map[string]Vec2, len(s.Corners)*2)
+		for _, corner := range s.Corners {
+			if v := s.Entity(corner.Vertex); v != nil && len(v.Pts) == 1 {
+				anchors[corner.Vertex] = v.Pts[0]
+			}
+		}
+	}
+	res := solveConstraints(s, opts)
+	// Distance equations alone also admit inverted chamfers, or two
+	// adjacent fillets whose setback consumes their common line.
+	if res.Solved && len(s.Corners) > 0 {
+		if err := s.ValidateCorners(); err != nil {
+			res.Solved, res.Status, res.Message = false, "conflict", err.Error()
+		} else {
+			// Preserve the user's label offsets when an upstream dimension
+			// moves the corner. Do not change the persisted annotation on zoom.
+			for _, corner := range s.Corners {
+				delta := s.Entity(corner.Vertex).Pts[0].Sub(anchors[corner.Vertex])
+				if delta.Len() < 1e-9 {
+					continue
+				}
+				for _, d := range s.Constraints {
+					if slices.Contains(corner.Dimensions, d.ID) {
+						d.Pos = d.Pos.Add(delta)
+					}
+				}
+			}
+		}
+	}
+	return res
+}
+
+func solveConstraints(s *Sketch, opts SolveOptions) SolveResult {
 	if opts.MaxIter == 0 {
 		opts.MaxIter = 80
 	}
@@ -988,7 +1051,7 @@ func updateDrivenDimensions(s *Sketch, sol *solver) {
 		}
 		switch c.Kind {
 		case Distance:
-			if c.A.Entity != "" && c.B.Entity != "" {
+			if c.pointDistance() {
 				a, b := sol.point(c.A), sol.point(c.B)
 				switch c.Dir {
 				case "horizontal":
@@ -998,10 +1061,15 @@ func updateDrivenDimensions(s *Sketch, sol *solver) {
 				default:
 					c.Value = a.Dist(b)
 				}
-			} else if c.A.Entity != "" && len(c.Refs) >= 1 {
+			} else if len(c.Refs) == 1 {
 				if le := s.Entity(c.Refs[0]); le != nil && len(le.Pts) >= 2 {
 					dir := le.Pts[1].Sub(le.Pts[0]).Unit()
 					c.Value = math.Abs(dir.Cross(sol.point(c.A).Sub(le.Pts[0])))
+				}
+			} else if len(c.Refs) == 2 {
+				l1, l2 := s.Entity(c.Refs[0]), s.Entity(c.Refs[1])
+				if l1 != nil && l2 != nil && len(l1.Pts) >= 2 && len(l2.Pts) >= 1 {
+					c.Value = math.Abs(l1.Pts[1].Sub(l1.Pts[0]).Unit().Cross(l2.Pts[0].Sub(l1.Pts[0])))
 				}
 			}
 		case Radius:

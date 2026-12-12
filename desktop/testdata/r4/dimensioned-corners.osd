@@ -1,0 +1,771 @@
+{
+  "design": {
+    "activeId": "default",
+    "rows": [
+      {
+        "id": "default",
+        "name": "标准板",
+        "variables": {},
+        "parameters": {
+          "f37.depth": "10",
+          "sk2.d16": "80",
+          "sk2.d17": "50",
+          "sk2.d19": "20",
+          "sk2.d20": "25",
+          "sk2.d21": "10",
+          "sk2.d29": "9",
+          "sk2.d35": "7",
+          "sk2.d36": "4"
+        },
+        "suppressed": {
+          "f37": false
+        }
+      },
+      {
+        "id": "cfg38",
+        "name": "加长板",
+        "variables": {
+          "长": "112mm",
+          "高": "64mm"
+        },
+        "parameters": {
+          "f37.depth": "10",
+          "sk2.d16": "长",
+          "sk2.d17": "高",
+          "sk2.d19": "长/4",
+          "sk2.d20": "高/2",
+          "sk2.d21": "16",
+          "sk2.d29": "12",
+          "sk2.d35": "10",
+          "sk2.d36": "5"
+        },
+        "suppressed": {
+          "f37": false
+        }
+      }
+    ]
+  },
+  "version": 10,
+  "title": "dimensioned-corners",
+  "units": "mm",
+  "sketches": [
+    {
+      "id": "sk2",
+      "name": "草图1",
+      "support": "前视基准面",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Front"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e3",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 0,
+              "y": 0
+            },
+            {
+              "x": 76.00000000069582,
+              "y": 1.7346714170946996e-10
+            }
+          ]
+        },
+        {
+          "id": "e4",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 80.00000000132619,
+              "y": 7.000000000342876
+            },
+            {
+              "x": 80.00000000188001,
+              "y": 41.00000000292384
+            }
+          ]
+        },
+        {
+          "id": "e5",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 71.00000001387994,
+              "y": 50.00000000026085
+            },
+            {
+              "x": 5.935712783990554e-18,
+              "y": 50.00000000030425
+            }
+          ]
+        },
+        {
+          "id": "e6",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 4.5165943913387335e-18,
+              "y": 50.000000000313264
+            },
+            {
+              "x": 2.4261364039762095e-18,
+              "y": 0
+            }
+          ]
+        },
+        {
+          "id": "e18",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": 20.000000000000174,
+              "y": 25.000000000000153
+            }
+          ],
+          "radius": 5.000000000000066
+        },
+        {
+          "id": "e22",
+          "kind": "arc",
+          "pts": [
+            {
+              "x": 71.00000000237831,
+              "y": 40.999999999922274
+            },
+            {
+              "x": 80.00000000215778,
+              "y": 41.000000002904684
+            },
+            {
+              "x": 71.00000001380981,
+              "y": 50.00000000033257
+            }
+          ]
+        },
+        {
+          "id": "e23",
+          "kind": "point",
+          "pts": [
+            {
+              "x": 80.00000000211908,
+              "y": 50.00000000025468
+            }
+          ],
+          "construction": true
+        },
+        {
+          "id": "e30",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 80.00000000135218,
+              "y": 7.000000000347582
+            },
+            {
+              "x": 76.00000000071269,
+              "y": 1.7741602313484128e-10
+            }
+          ]
+        },
+        {
+          "id": "e31",
+          "kind": "point",
+          "pts": [
+            {
+              "x": 80.00000000064692,
+              "y": 2.0748572043832346e-10
+            }
+          ],
+          "construction": true
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k7",
+          "kind": "horizontal",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e3"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k8",
+          "kind": "vertical",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e4"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k9",
+          "kind": "horizontal",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e5"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k10",
+          "kind": "vertical",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e6"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k13",
+          "kind": "coincident",
+          "a": {
+            "entity": "e5",
+            "point": 1
+          },
+          "b": {
+            "entity": "e6",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k14",
+          "kind": "coincident",
+          "a": {
+            "entity": "e6",
+            "point": 1
+          },
+          "b": {
+            "entity": "e3",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k15",
+          "kind": "fixed",
+          "a": {
+            "entity": "e3",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "d16",
+          "kind": "distance",
+          "a": {
+            "entity": "e3",
+            "point": 0
+          },
+          "b": {
+            "entity": "e31",
+            "point": 0
+          },
+          "value": 80,
+          "dir": "horizontal",
+          "driving": true,
+          "pos": {
+            "x": 40,
+            "y": -12
+          }
+        },
+        {
+          "id": "d17",
+          "kind": "distance",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e3",
+            "e5"
+          ],
+          "value": 50,
+          "dir": "aligned",
+          "driving": true,
+          "pos": {
+            "x": -12,
+            "y": 25
+          }
+        },
+        {
+          "id": "d19",
+          "kind": "distance",
+          "a": {
+            "entity": "e18",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "value": 20,
+          "dir": "horizontal",
+          "driving": true,
+          "pos": {
+            "x": 10,
+            "y": 60
+          }
+        },
+        {
+          "id": "d20",
+          "kind": "distance",
+          "a": {
+            "entity": "e18",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "value": 25,
+          "dir": "vertical",
+          "driving": true,
+          "pos": {
+            "x": 9,
+            "y": 12.5
+          }
+        },
+        {
+          "id": "d21",
+          "kind": "diameter",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e18"
+          ],
+          "value": 10,
+          "driving": true,
+          "pos": {
+            "x": 35,
+            "y": 33
+          }
+        },
+        {
+          "id": "k12",
+          "kind": "coincident",
+          "a": {
+            "entity": "e4",
+            "point": 1
+          },
+          "b": {
+            "entity": "e22",
+            "point": 1
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k24",
+          "kind": "coincident",
+          "a": {
+            "entity": "e5",
+            "point": 0
+          },
+          "b": {
+            "entity": "e22",
+            "point": 2
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k25",
+          "kind": "pointOnLine",
+          "a": {
+            "entity": "e23",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e4"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k26",
+          "kind": "pointOnLine",
+          "a": {
+            "entity": "e23",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e5"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k27",
+          "kind": "tangent",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e4",
+            "e22"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k28",
+          "kind": "tangent",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e5",
+            "e22"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "d29",
+          "kind": "radius",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e22"
+          ],
+          "value": 9,
+          "driving": true,
+          "pos": {
+            "x": 85.65685425161146,
+            "y": 55.656854249747056
+          }
+        },
+        {
+          "id": "k11",
+          "kind": "coincident",
+          "a": {
+            "entity": "e4",
+            "point": 0
+          },
+          "b": {
+            "entity": "e30",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k32",
+          "kind": "coincident",
+          "a": {
+            "entity": "e3",
+            "point": 1
+          },
+          "b": {
+            "entity": "e30",
+            "point": 1
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k33",
+          "kind": "pointOnLine",
+          "a": {
+            "entity": "e31",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e4"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k34",
+          "kind": "pointOnLine",
+          "a": {
+            "entity": "e31",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e3"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "d35",
+          "kind": "distance",
+          "a": {
+            "entity": "e31",
+            "point": 0
+          },
+          "b": {
+            "entity": "e4",
+            "point": 0
+          },
+          "value": 7,
+          "driving": true,
+          "pos": {
+            "x": 88.00000000064692,
+            "y": 3.5000000002074856
+          }
+        },
+        {
+          "id": "d36",
+          "kind": "distance",
+          "a": {
+            "entity": "e31",
+            "point": 0
+          },
+          "b": {
+            "entity": "e3",
+            "point": 1
+          },
+          "value": 4,
+          "driving": true,
+          "pos": {
+            "x": 78.00000000064692,
+            "y": -7.999999999792514
+          }
+        }
+      ],
+      "corners": [
+        {
+          "blend": "e22",
+          "vertex": "e23",
+          "a": {
+            "entity": "e4",
+            "point": 1
+          },
+          "b": {
+            "entity": "e5",
+            "point": 0
+          },
+          "relations": [
+            "k12",
+            "k24",
+            "k25",
+            "k26",
+            "k27",
+            "k28"
+          ],
+          "dimensions": [
+            "d29"
+          ]
+        },
+        {
+          "blend": "e30",
+          "vertex": "e31",
+          "a": {
+            "entity": "e4",
+            "point": 0
+          },
+          "b": {
+            "entity": "e3",
+            "point": 1
+          },
+          "relations": [
+            "k11",
+            "k32",
+            "k33",
+            "k34"
+          ],
+          "dimensions": [
+            "d35",
+            "d36"
+          ],
+          "sideB": [
+            "d16"
+          ]
+        }
+      ]
+    }
+  ],
+  "features": [
+    {
+      "id": "f37",
+      "name": "拉伸1",
+      "kind": "extrude",
+      "sketchId": "sk2",
+      "op": "boss",
+      "depth": 10,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "suppressed": false
+    }
+  ],
+  "nextId": 38,
+  "created": "2026-12-12T18:07:16.497567Z"
+}

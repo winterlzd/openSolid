@@ -2,7 +2,8 @@ import * as THREE from "three";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
-import type { SketchView, Entity, Vec2, Constraint, RelationInput, EdgeRef, FaceRef } from "./mygo";
+import { pickSketchCorner, normalWitness } from "./sketch_corner";
+import type { SketchCornerInput, SketchCornerPreview, SketchView, Entity, Vec2, Constraint, RelationInput, EdgeRef, FaceRef } from "./mygo";
 import { constraintsOf, entitiesOf } from "./doc";
 import {
   Viewport,
@@ -103,8 +104,9 @@ export interface SketchHost {
   offsetEntities?(ids: string[], distance: number, bothSides: boolean, capEnds: boolean): Promise<void>;
   convertEntities?(edges: EdgeRef[], faces: FaceRef[]): Promise<void>;
   mirrorEntities?(ids: string[], axisId: string, copy: boolean): Promise<void>;
-  sketchFillet?(a: string, b: string, radius: number): Promise<void>;
-  sketchChamfer?(a: string, b: string, distance: number): Promise<void>;
+  previewCorner(input: SketchCornerInput): Promise<SketchCornerPreview>;
+  applyCorner(input: SketchCornerInput): Promise<void>;
+  reportError(error: unknown): void;
   toggleConstruction?(ids: string[]): Promise<void>;
   updateDimension?(id: string, value: number, driving?: boolean): Promise<void>;
   updateDimensionPos?(id: string, pos: Vec2): Promise<void>;
@@ -177,6 +179,8 @@ export class SketchController {
   offsetBothSides = false;
   filletRadius = 5;
   chamferDistance = 3;
+  chamferSecond = 3;
+  chamferEqual = true;
 
   private vp: Viewport;
   private host: SketchHost;
@@ -214,6 +218,13 @@ export class SketchController {
   private trimActive = false;
   private trimTrail: Vec2[] = [];
   private filletFirstEntity: string | null = null;
+  private cornerPreview: SketchCornerPreview | null = null;
+  private cornerKey = "";
+  private cornerError = "";
+  private cornerBusy = false;
+  private cornerTicket = 0;
+  private docId = "";
+  private revision = 0;
   private mirrorSourceIds: string[] = [];
 
   private snapHint = "";
@@ -228,6 +239,11 @@ export class SketchController {
     this.annotations = new THREE.Group();
     vp.scene.add(this.annotations, this.preview);
     vp.onSnapshot((snap) => {
+      if (snap.docId !== this.docId || snap.revision !== this.revision) {
+        this.resetCorner();
+        this.docId = snap.docId;
+        this.revision = snap.revision;
+      }
       this.setSketch(snap.sketch ?? null);
     });
   }
@@ -259,7 +275,7 @@ export class SketchController {
     this.dimDirLock = "auto";
     this.trimActive = false;
     this.trimTrail = [];
-    this.filletFirstEntity = null;
+    this.resetCorner();
     this.mirrorSourceIds = tool === "mirror" ? [...this.selection] : [];
     this.hoverEntity = null;
     this.hoverPoint = null;
@@ -316,7 +332,7 @@ export class SketchController {
     this.dimDirLock = "auto";
     this.trimActive = false;
     this.trimTrail = [];
-    this.filletFirstEntity = null;
+    this.resetCorner();
     this.clearCursorSnap();
     this.renderPreview(this.currentSketch);
   }
@@ -400,11 +416,14 @@ export class SketchController {
     pushLines(selSegs, "#00a8e8", 2.0);
     pushLines(conflictSegs, "#d93025", 1.8);
 
-    // Build green relation glyph badges
+    // The two point-on-line equations support one virtual sharp. Its
+    // construction marker already identifies it without duplicate badges.
+    const sharpIds = new Set(sk.corners?.map((c) => c.vertex));
     const glyphs: RelationGlyphSpec[] = [];
     const pointOffsets = new Map<string, number>();
     for (const c of constraintsOf(sk)) {
       if (["distance", "diameter", "radius", "angle", "coincident"].includes(c.kind)) continue;
+      if (c.kind === "pointOnLine" && sharpIds.has(c.a.entity)) continue;
       const meta = relationBadgeMeta(c);
       if (!meta) continue;
       const pos2 = relationAnchor(sk, c);
@@ -444,7 +463,7 @@ export class SketchController {
         selected: this.selectedDimId === c.id,
         conflicting: sk.conflictingIds?.includes(c.id),
         driven: c.driving === false,
-        editable: true,
+        editable: c.driving !== false,
         draggable: true,
       });
     }
@@ -700,6 +719,89 @@ export class SketchController {
     };
   }
 
+  private resetCorner(clearFirst = true) {
+    const active = this.filletFirstEntity || this.cornerKey || this.cornerPreview || this.cornerError;
+    if (clearFirst) this.filletFirstEntity = null;
+    this.cornerTicket++;
+    this.cornerKey = "";
+    this.cornerPreview = null;
+    this.cornerError = "";
+    if (active) {
+      this.vp.setHighlightSketchEntities(this.selection, null);
+      this.vp.setCursorBadge(null);
+    }
+  }
+
+  get cornerFirst() { return this.filletFirstEntity; }
+
+  refreshCornerOptions() {
+    if ((this.tool === "fillet" || this.tool === "chamfer") && this.currentSketch) {
+      this.resetCorner(false);
+      this.renderPreview(this.currentSketch);
+    }
+  }
+
+  private cornerPick(sk: SketchViewEx, click: boolean) {
+    if (this.cornerBusy) return;
+    const pick = pickSketchCorner(entitiesOf(sk), new Set(sk.corners?.map((c) => c.blend)),
+      this.cursorScreen, (p) => this.vp.project(this.vp.toWorld(sk, p)), this.filletFirstEntity);
+    const badge = (hint: string, symbol = "") => this.vp.setCursorBadge(hint ? {
+      symbol, hint, x: this.cursorScreen.x, y: this.cursorScreen.y,
+    } : null);
+    if (pick.kind !== "pair") {
+      if (this.cornerKey) this.resetCorner(false);
+      if (pick.kind === "line" && click) {
+        this.filletFirstEntity = pick.id === this.filletFirstEntity ? null : pick.id;
+      }
+      this.vp.setHighlightSketchEntities(this.selection, pick.kind === "line" ? pick.id : null);
+      if (pick.kind === "blocked") {
+        badge(pick.reason, "!");
+        if (click) this.host.reportError(pick.reason);
+      } else if (this.filletFirstEntity) {
+        badge("选择第二条直线", "2");
+      } else {
+        badge(pick.kind === "line" ? "选择第一条直线" : "");
+      }
+      this.renderPreview(sk);
+      return;
+    }
+    const round = this.tool === "fillet";
+    const input: SketchCornerInput = {
+      docId: this.docId, revision: this.revision, kind: this.tool, idA: pick.a, idB: pick.b,
+      ...(round ? { radius: this.filletRadius } : { d1: this.chamferDistance, d2: this.chamferEqual ? this.chamferDistance : this.chamferSecond }),
+    };
+    if (click) {
+      this.cornerBusy = true;
+      this.resetCorner();
+      this.renderPreview(sk);
+      void this.host.applyCorner(input)
+        .catch((err) => this.host.reportError(err))
+        .finally(() => { this.cornerBusy = false; });
+      return;
+    }
+    const hint = () => badge(this.cornerError || (round ? "创建圆角" : "创建倒角"), this.cornerError ? "!" : "✓");
+    const key = JSON.stringify(input);
+    if (key === this.cornerKey) {
+      if (this.cornerError || this.cornerPreview) hint();
+      return;
+    }
+    this.resetCorner(false);
+    this.cornerKey = key;
+    const ticket = ++this.cornerTicket;
+    this.vp.setHighlightSketchEntities(this.selection, this.filletFirstEntity ? pick.b : null);
+    this.renderPreview(sk);
+    void this.host.previewCorner(input).then((preview) => {
+      if (ticket !== this.cornerTicket) return;
+      this.cornerPreview = preview;
+      hint();
+      this.renderPreview(this.currentSketch);
+    }).catch((err) => {
+      if (ticket !== this.cornerTicket) return;
+      this.cornerError = err instanceof Error ? err.message : String(err);
+      hint();
+    });
+  }
+
   private clearCursorSnap() {
     this.lastSnap = null;
     this.snapHint = "";
@@ -778,6 +880,12 @@ export class SketchController {
       const order: ("auto" | "horizontal" | "vertical" | "aligned")[] = ["auto", "horizontal", "vertical", "aligned"];
       this.dimDirLock = order[(order.indexOf(this.dimDirLock) + 1) % order.length]!;
       this.renderPreview(sk);
+      return;
+    }
+
+    if (this.tool === "fillet" || this.tool === "chamfer") {
+      if (ev.button === 2) this.clearPending();
+      else if (!ev.button) this.cornerPick(sk, true);
       return;
     }
 
@@ -865,7 +973,7 @@ export class SketchController {
     }
 
     if (this.tool === "dimension") {
-      void this.onDimensionClick(sk, ev.x, ev.y, ev.sketch);
+      void this.onDimensionClick(sk, ev.x, ev.y, ev.sketch).catch((err) => this.host.reportError(err));
       return;
     }
 
@@ -925,8 +1033,17 @@ export class SketchController {
       }
     }
 
-    // Hover highlight in Select / Dimension / Fillet / Offset / Mirror modes
-    if (this.tool === "select" || this.tool === "dimension" || this.tool === "fillet" || this.tool === "chamfer" || this.tool === "offset" || this.tool === "mirror" || this.tool === "extend") {
+    if (this.tool === "fillet" || this.tool === "chamfer") {
+      if (ev.sketch) this.cornerPick(sk, false);
+      else {
+        this.resetCorner(false);
+        this.renderPreview(sk);
+      }
+      return;
+    }
+
+    // Hover highlight in Select / Dimension / Offset / Mirror modes
+    if (this.tool === "select" || this.tool === "dimension" || this.tool === "offset" || this.tool === "mirror" || this.tool === "extend") {
       const hp = this.pickPoint(sk, ev.x, ev.y);
       const he = hp ? null : this.pickEntity(sk, ev.x, ev.y);
       if (he !== this.hoverEntity || hp?.entity !== this.hoverPoint?.entity || hp?.point !== this.hoverPoint?.point) {
@@ -1434,23 +1551,6 @@ export class SketchController {
         void this.commitEntity("point", [p], {}, snapped.inferred);
         break;
 
-      case "fillet":
-      case "chamfer": {
-        const hit = this.pickEntity(sk, this.cursorScreen.x, this.cursorScreen.y, 9);
-        if (!hit) break;
-        if (!this.filletFirstEntity) {
-          this.filletFirstEntity = hit;
-        } else if (this.filletFirstEntity !== hit) {
-          if (this.tool === "fillet") {
-            void this.host.sketchFillet?.(this.filletFirstEntity, hit, this.filletRadius);
-          } else {
-            void this.host.sketchChamfer?.(this.filletFirstEntity, hit, this.chamferDistance);
-          }
-          this.filletFirstEntity = null;
-        }
-        break;
-      }
-
       case "extend": {
         const hit = this.pickEntity(sk, this.cursorScreen.x, this.cursorScreen.y, 9);
         if (!hit) break;
@@ -1776,6 +1876,24 @@ export class SketchController {
       return null;
     }
 
+    // Point to support line (including the origin and circle centres).
+    const e1 = t1.kind === "entity" ? getEntity(t1.entity) : undefined;
+    const e2 = t2.kind === "entity" ? getEntity(t2.entity) : undefined;
+    const line = e1?.kind === "line" || e1?.kind === "centerline" ? e1
+      : e2?.kind === "line" || e2?.kind === "centerline" ? e2 : undefined;
+    if (line) {
+      const point = resolveTargetPoint(sk, line === e1 ? t2 : t1);
+      const ends = point && normalWitness(line.pts, point.pt);
+      if (point && ends) {
+        const [foot, p] = ends;
+        const value = Math.hypot(foot.x - p.x, foot.y - p.y);
+        if (value < 1e-6) return null;
+        return { kind: "distance", refs: [line.id], a: { entity: point.entity, point: point.point },
+          b: { entity: "", point: 0 }, dir: "aligned", value, label: round2(value).toString(),
+          witnessA: foot, witnessB: p };
+      }
+    }
+
     // 2-entity / 2-point dimensions
     if (t1.kind === "entity" && t2.kind === "entity") {
       const e1 = getEntity(t1.entity), e2 = getEntity(t2.entity);
@@ -1786,15 +1904,15 @@ export class SketchController {
         const l1 = Math.hypot(d1.x, d1.y), l2 = Math.hypot(d2.x, d2.y);
         if (l1 < 1e-6 || l2 < 1e-6) return null;
         const cross = Math.abs((d1.x * d2.y - d1.y * d2.x) / (l1 * l2));
-        if (cross < 0.01) {
+        if (cross <= 1e-6) {
           // Parallel lines -> perpendicular distance
           const n = { x: -d1.y / l1, y: d1.x / l1 };
           const dist = Math.abs((e2.pts[0]!.x - e1.pts[0]!.x) * n.x + (e2.pts[0]!.y - e1.pts[0]!.y) * n.y);
           return {
             kind: "distance",
             refs: [e1.id, e2.id],
-            a: { entity: e1.id, point: 0 },
-            b: { entity: e2.id, point: 0 },
+            a: { entity: "", point: 0 },
+            b: { entity: "", point: 0 },
             dir: "aligned",
             value: dist,
             label: `${round2(dist)}`,
@@ -1918,6 +2036,21 @@ export class SketchController {
       l.frustumCulled = false;
       this.preview.add(l);
     };
+
+    if (this.tool === "fillet" || this.tool === "chamfer") {
+      const first = entitiesOf(sk).find((e) => e.id === this.filletFirstEntity);
+      if (first) addPolyline(first.pts, "#0098df", false, 3);
+      const blend = this.cornerPreview?.blend;
+      if (blend && this.cornerPreview) {
+        const v = this.cornerPreview.vertex, pts = sampleEntity(blend);
+        if (pts.length > 1) {
+          addPolyline([pts[0]!, v, pts[pts.length - 1]!], "#d05b2b", true, 2.5);
+          addPolyline(pts, "#ff9200", false, 3.7);
+        }
+      }
+      this.vp.invalidate();
+      return;
+    }
 
     // 1) Inference guidelines (dotted yellow/blue)
     if (this.lastSnap) {
@@ -2391,6 +2524,17 @@ function sameDimTarget(a: DimTarget, b: DimTarget): boolean {
   return false;
 }
 
+function distanceWitness(sk: SketchView, c: Constraint): [Vec2, Vec2] | null {
+  const find = (id: string) => entitiesOf(sk).find((e) => e.id === id);
+  const point = (ref: Constraint["a"]) => ref.entity ? find(ref.entity)?.pts[ref.point] : { x: 0, y: 0 };
+  const a = point(c.a), b = point(c.b);
+  if (!a || !b) return null;
+  if (!c.refs?.length || (c.a.entity && c.b.entity)) return [a, b];
+  const base = find(c.refs[0]!);
+  const other = c.refs.length > 1 ? find(c.refs[1]!)?.pts[0] : a;
+  return base && other ? normalWitness(base.pts, other) : null;
+}
+
 function computeConstraintDimGeometry(sk: SketchView, c: Constraint): { a: Vec2; b: Vec2 }[] | null {
   const ents = entitiesOf(sk);
   const find = (id: string) => ents.find((x) => x.id === id);
@@ -2414,10 +2558,9 @@ function computeConstraintDimGeometry(sk: SketchView, c: Constraint): { a: Vec2;
   }
 
   if (c.kind === "distance") {
-    const ea = find(c.a.entity), eb = find(c.b.entity);
-    const pa = ea?.pts[c.a.point] ?? (c.a.entity === "" ? { x: 0, y: 0 } : null);
-    const pb = eb?.pts[c.b.point] ?? eb?.pts[0] ?? (c.b.entity === "" ? { x: 0, y: 0 } : null);
-    if (!pa || !pb) return null;
+    const ends = distanceWitness(sk, c);
+    if (!ends) return null;
+    const [pa, pb] = ends;
     const mid = { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 };
     const pos = c.pos && (c.pos.x !== 0 || c.pos.y !== 0) ? c.pos : { x: mid.x, y: mid.y + 8 };
 
@@ -2493,10 +2636,9 @@ export function dimensionAnchor(sk: SketchView, c: Constraint): Vec2 | null {
     return { x: target.pts[0].x + r * 0.85, y: target.pts[0].y + r * 0.85 };
   }
   if (c.kind === "distance") {
-    const a = e(c.a.entity), b = e(c.b.entity);
-    const pa = a?.pts[c.a.point] ?? (c.a.entity === "" ? { x: 0, y: 0 } : null);
-    const pb = b?.pts[c.b.point] ?? b?.pts[0] ?? (c.b.entity === "" ? { x: 0, y: 0 } : null);
-    if (!pa || !pb) return null;
+    const ends = distanceWitness(sk, c);
+    if (!ends) return null;
+    const [pa, pb] = ends;
     return { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 };
   }
   if (c.kind === "angle") {

@@ -109,6 +109,10 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 		},
 	}
 
+	var sideSources spanIndex
+	if len(s.Corners) > 0 && !opts.Thin && math.Abs(tanDraft) < 1e-12 {
+		sideSources = s.cornerSpans()
+	}
 	for ri, reg := range regions {
 		loops := append([][]Vec2{reg.Outer}, reg.Holes...)
 		loops0 := loopsAt(loops, z0)
@@ -138,9 +142,19 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 			}
 			// Group contiguous smooth G1 edges (circles, arcs, splines) under a shared
 			// curved FaceID so cylinder walls shade smoothly with zero facet stripes!
-			segGroups := groupSmoothLoopSegments(l0)
+			segGroups, sources := sideSources.groups(l0)
+			if len(segGroups) == 0 {
+				segGroups = groupSmoothLoopSegments(l0)
+			}
 			for gi, segIdxs := range segGroups {
 				sideID := makeFaceID(featureID, fmt.Sprintf("side:%d:%d:%d", ri, li, gi))
+				if len(sources) > 0 {
+					src := sources[gi]
+					sideID = makeFaceID(featureID, "side:entity:"+src.ID)
+					if src.Kind == EntityArc || src.Kind == EntityCircle {
+						m.Faces[sideID] = FaceSurface{ID: sideID, FeatureID: featureID, Kind: SurfaceCylinder, Origin: at(src.Pts[0], z0), Normal: n, Radius: src.RadiusAt()}
+					}
+				}
 				// Classify the group as Plane, Cylinder, or General curved surface.
 				if _, ok := m.Faces[sideID]; !ok {
 					m.Faces[sideID] = classifySideGroup(l0, segIdxs, at, z0, z1, n, featureID, sideID)

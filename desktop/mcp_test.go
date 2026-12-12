@@ -1486,8 +1486,8 @@ func TestMCPMechanicalMateDrive(t *testing.T) {
 }
 
 func TestMCPRuntimeOnlyActivePresentation(t *testing.T) {
-	for kind, keys := range map[string][]string{"part": {"features"}, "assembly": {"components", "mates"}, "drawing": {"views", "dimensions"}} {
-		raw := map[string]any{"docType": kind, "features": 1, "components": 2, "mates": 3, "views": 4, "dimensions": 5,
+	for kind, keys := range map[string][]string{"part": {"features", "sketchCorners", "cornerDimensions"}, "assembly": {"components", "mates"}, "drawing": {"views", "dimensions"}} {
+		raw := map[string]any{"docType": kind, "features": 1, "components": 2, "mates": 3, "views": 4, "dimensions": 5, "sketchCorners": 2, "cornerDimensions": 3,
 			"boot": "ready", "visible": false, "rawData": []int{1, 2}, "text": "private label"}
 		compact := compactRuntimeInfo(raw)
 		if len(compact) != 3+len(keys) || compact["boot"] != "ready" || compact["visible"] != false || compact["docType"] != kind {
@@ -1632,5 +1632,80 @@ func TestMCPDetailAngleAndDoubleDistance(t *testing.T) {
 	c.mustTool("manage_feature", op)
 	if math.Abs(s.State().Volume-(144000-4*30.*3*4/2)) > .001 {
 		t.Fatal("double distance")
+	}
+}
+
+func TestMCPSketchCornerBatchDimensions(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	type obj = map[string]any
+	sketch := func(p obj) obj { return obj{"type": "sketch", "params": p} }
+	steps := []obj{
+		sketch(obj{"action": "begin", "plane": "front"}),
+		sketch(obj{"action": "add_entities", "entities": []obj{{"kind": "rect", "a": []float64{0, 0}, "b": []float64{80, 50}}}}),
+		sketch(obj{"action": "add_relation", "relation": obj{"kind": "fixed", "a": obj{"entity": "$1", "point": 0}}}),
+		sketch(obj{"action": "add_dimension", "dimension": obj{"kind": "distance", "a": obj{"entity": "$1", "point": 0}, "b": obj{"entity": "$1", "point": 1}, "value": 80}}),
+		sketch(obj{"action": "add_dimension", "dimension": obj{"kind": "distance", "refs": []string{"$1", "$3"}, "value": 50}}),
+		sketch(obj{"action": "fillet", "idA": "$4", "idB": "$1", "radius": 6}),
+		sketch(obj{"action": "chamfer", "idA": "$1", "idB": "$2", "d1": 7, "d2": 3}),
+		sketch(obj{"action": "check_profile"}),
+		sketch(obj{"action": "finish"}),
+		{"type": "feature", "params": obj{"kind": "extrude", "sketchId": "$last", "depth": 8}},
+	}
+	unchangedSketch(t, s, func() {
+		fail := append([]obj{}, steps...)
+		fail[6] = sketch(obj{"action": "chamfer", "idA": "$1", "idB": "$2", "d1": 77})
+		if _, bad, msg := c.callTool("build_part", obj{"ops": fail}); !bad {
+			t.Fatal("accepted overlapping setbacks", msg)
+		}
+		fail[6] = sketch(obj{"action": "fillet", "idA": "$19", "idB": "$1", "radius": 3})
+		if _, bad, msg := c.callTool("build_part", obj{"ops": fail}); !bad {
+			t.Fatal("accepted missing side", msg)
+		}
+	})
+	c.mustTool("build_part", obj{"ops": steps})
+	before := s.State()
+	if len(before.Features) != 1 || math.Abs(before.Volume-(80*50-7.*3/2-36*(1-math.Pi/4))*8) > 1 {
+		t.Fatal("unexpected volume", before.Volume)
+	}
+	lookup := func() obj {
+		report := c.mustTool("inspect", obj{"what": "sketches"})
+		raw, _ := json.Marshal(report)
+		if bytes.Contains(raw, []byte("regionTris")) || bytes.Contains(raw, []byte("vertices")) {
+			t.Fatal("raw mesh exposed")
+		}
+		return report["sketches"].([]any)[0].(obj)
+	}
+	info := lookup()
+	corners := info["corners"].([]any)
+	if len(corners) != 2 || corners[1].(obj)["idA"] != info["entities"].([]any)[0].(obj)["id"] || len(info["dimensions"].([]any)) != 5 {
+		t.Fatal("missing compact corner info", info)
+	}
+	rad := corners[0].(obj)["dimensionIds"].([]any)[0]
+	ch := corners[1].(obj)["dimensionIds"].([]any)
+	c.mustTool("sketch", obj{"action": "edit", "sketchId": info["id"]})
+	unchangedSketch(t, s, func() {
+		for _, p := range []obj{
+			{"action": "chamfer", "idA": "$2", "idB": "$3", "d1": 3, "d2": 0},
+			{"action": "update_dimension", "dimensionId": rad, "value": 60},
+		} {
+			if _, bad, _ := c.callTool("sketch", p); !bad {
+				t.Fatal("invalid edit accepted", p)
+			}
+		}
+	})
+	c.mustTool("sketch", obj{"action": "update_dimension", "dimensionId": rad, "value": 9})
+	c.mustTool("build_part", obj{"ops": []obj{sketch(obj{"action": "update_dimension", "dimensionId": ch[1], "value": 6})}})
+	last := c.mustTool("sketch", obj{"action": "chamfer", "idA": "$2", "idB": "$3", "d1": 4})
+	if last["createdId"] == nil || lookup()["corners"].([]any)[2].(obj)["id"] != last["createdId"] {
+		t.Fatal("missing created id", last)
+	}
+	c.mustTool("sketch", obj{"action": "delete_entities", "entityIds": []any{last["createdId"]}})
+	if len(lookup()["corners"].([]any)) != 2 {
+		t.Fatal("corner not restored")
+	}
+	c.mustTool("sketch", obj{"action": "finish"})
+	if got := s.State().Volume; math.Abs(got-(80*50-7.*6/2-81*(1-math.Pi/4))*8) > 2 {
+		t.Fatal("edits did not propagate", got)
 	}
 }

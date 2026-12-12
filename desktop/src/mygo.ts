@@ -1470,6 +1470,43 @@ export interface Sketch {
   entities: (Entity | null)[];
   constraints: (Constraint | null)[];
   hidden?: boolean;
+  corners?: SketchCorner[];
+}
+
+/**
+ * SketchCorner keeps the untrimmed intersection as construction geometry.
+ * Dimensions and external point relations stay attached to that virtual sharp.
+ * The IDs are stable across edits, so restoring the sharp is also reversible.
+ */
+export interface SketchCorner {
+  blend: string;
+  vertex: string;
+  a: PointRef;
+  b: PointRef;
+  relations: string[];
+  dimensions: string[];
+  /** Relations originally attached to the second parent use B on restore. */
+  sideB?: string[];
+}
+
+/**
+ * SketchCornerInput uses ordered sides. D1 is along IDA; D2 is along IDB.
+ * DocID and Revision bind an interactive pick to its displayed sketch.
+ */
+export interface SketchCornerInput {
+  kind: string;
+  idA: string;
+  idB: string;
+  radius?: number;
+  d1?: number;
+  d2?: number;
+  docId?: string;
+  revision?: number;
+}
+
+export interface SketchCornerPreview {
+  blend: Entity | null;
+  vertex: Vec2;
 }
 
 /** SketchSupportInput describes a plane or face support for starting a sketch. */
@@ -1485,6 +1522,7 @@ export interface SketchSupportInput {
 
 /** SketchView is a sketch as the page draws and edits it. */
 export interface SketchView {
+  corners?: SketchCorner[];
   supportError?: string;
   supportRef?: SupportRef;
   id: string;
@@ -1678,6 +1716,7 @@ export const Solid = {
   addSlot: bind<[Vec2, Vec2, number], Snapshot>("Solid.AddSlot", (a: Vec2, b: Vec2, width: number) => [a, b, width]),
   /** AddSlotEx draws a straight, centerpoint, or arc slot via kernel builders. */
   addSlotEx: bind<[string, Vec2[], number], Snapshot>("Solid.AddSlotEx", (mode: string, pts: Vec2[], width: number) => [mode, pts, width]),
+  applySketchCorner: bind<[SketchCornerInput], Snapshot>("Solid.ApplySketchCorner", (in_: SketchCornerInput) => [in_]),
   /** AssemblyMassProperties returns exact volume, area, mass, COM, inertia tensor, and per-component breakdown. */
   assemblyMassProperties: bind<[], AssemblyMassResult>("Solid.AssemblyMassProperties", () => []),
   /** AssemblySectionView slices all visible components in the assembly with a cutting plane. */
@@ -1923,6 +1962,7 @@ export const Solid = {
    */
   previewMate: bind<[MateInput], Snapshot>("Solid.PreviewMate", (in_: MateInput) => [in_]),
   previewMateDrive: bind<[string, string, number, string, number], Snapshot>("Solid.PreviewMateDrive", (id: string, driver: string, degrees: number, docID: string, revision: number) => [id, driver, degrees, docID, revision]),
+  previewSketchCorner: bind<[SketchCornerInput], SketchCornerPreview>("Solid.PreviewSketchCorner", (in_: SketchCornerInput) => [in_]),
   /** RaiseMessage shows a one-line result in the status bar. */
   raiseMessage: bind<[string], Snapshot>("Solid.RaiseMessage", (text: string) => [text]),
   /**
@@ -2001,9 +2041,7 @@ export const Solid = {
    * The viewport and DXF writer share the same bend allowance calculation.
    */
   sheetPattern: bind<[], FlatPattern | null>("Solid.SheetPattern", () => []),
-  /** SketchChamfer adds a chamfer line between two intersecting lines. */
   sketchChamfer: bind<[string, string, number, number], Snapshot>("Solid.SketchChamfer", (idA: string, idB: string, d1: number, d2: number) => [idA, idB, d1, d2]),
-  /** SketchFillet adds a tangent corner arc between two intersecting lines. */
   sketchFillet: bind<[string, string, number], Snapshot>("Solid.SketchFillet", (idA: string, idB: string, radius: number) => [idA, idB, radius]),
   /** State returns the current snapshot. */
   state: bind<[], Snapshot>("Solid.State", () => []),

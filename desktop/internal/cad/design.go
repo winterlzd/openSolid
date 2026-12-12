@@ -322,14 +322,19 @@ func (d *Document) applyDesignRow(row *DesignRow) (*BuildResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	changed := map[*Sketch]bool{}
+	changed := map[*Sketch]*Sketch{}
 	for _, p := range bindings {
 		v := values[p.Key]
 		if v != p.Value {
-			p.set(v)
 			if p.sketch != nil {
-				changed[p.sketch] = true
+				if _, exists := changed[p.sketch]; !exists {
+					changed[p.sketch] = nil
+					if len(p.sketch.Corners) > 0 {
+						changed[p.sketch] = p.sketch.Clone()
+					}
+				}
 			}
+			p.set(v)
 		}
 	}
 	for _, f := range d.Features {
@@ -351,10 +356,15 @@ func (d *Document) applyDesignRow(row *DesignRow) (*BuildResult, error) {
 		}
 	}
 	for _, s := range d.Sketches {
-		if changed[s] {
+		if before, ok := changed[s]; ok {
 			result := Solve(s, SolveOptions{})
 			if !result.Solved {
 				return nil, fmt.Errorf("%s 尺寸求解失败，%s", s.Name, result.Message)
+			}
+			if before != nil {
+				if err := before.CheckCornerProfile(s); err != nil {
+					return nil, fmt.Errorf("%s %w", s.Name, err)
+				}
 			}
 		}
 	}

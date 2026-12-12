@@ -384,6 +384,9 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		}
 		out := make([]map[string]any, 0, len(t.partDoc.Sketches))
 		for _, sk := range t.partDoc.Sketches {
+			if args.SketchID != "" && sk.ID != args.SketchID {
+				continue
+			}
 			ents := make([]map[string]any, 0, len(sk.Entities))
 			for _, e := range sk.Entities {
 				item := map[string]any{"id": e.ID, "kind": string(e.Kind)}
@@ -423,6 +426,7 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 				"constraintCount": len(sk.Constraints),
 				"entities":        ents,
 			}
+			compactCornerInfo(sk, info)
 			if sk.SupportRef != nil {
 				info["supportRef"] = sk.SupportRef.Clone()
 			}
@@ -1040,7 +1044,7 @@ type mcpSketchArgs struct {
 	IDB           string            `json:"idB,omitempty"`
 	Radius        float64           `json:"radius,omitempty"`
 	D1            float64           `json:"d1,omitempty"`
-	D2            float64           `json:"d2,omitempty"`
+	D2            *float64          `json:"d2,omitempty"`
 	Distance      float64           `json:"distance,omitempty"`
 	Bidirectional bool              `json:"bidirectional,omitempty"`
 	AxisID        string            `json:"axisId,omitempty"`
@@ -1205,21 +1209,24 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 		}
 		return mcp.JSONResult(a.mutationSummary(args.DimensionID)), nil
 
-	case "fillet":
-		if _, err := a.svc.SketchFillet(args.IDA, args.IDB, args.Radius); err != nil {
+	case "fillet", "chamfer":
+		a.svc.mu.Lock()
+		t, err := a.svc.requirePartTab()
+		var input SketchCornerInput
+		if err == nil {
+			err = resolveSketchArgs(t.partDoc.Sketch(t.editID), &args)
+			input = args.cornerInput()
+			input.DocID, input.Revision = t.id, t.rev
+		}
+		a.svc.mu.Unlock()
+		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
-
-	case "chamfer":
-		d2 := args.D2
-		if d2 <= 0 {
-			d2 = args.D1
-		}
-		if _, err := a.svc.SketchChamfer(args.IDA, args.IDB, args.D1, d2); err != nil {
+		snap, err := a.svc.ApplySketchCorner(input)
+		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
 
 	case "offset":
 		if _, err := a.svc.OffsetSketch(args.EntityIDs, args.Distance, args.Bidirectional, false, false); err != nil {
@@ -1270,6 +1277,8 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 
 func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "fillet", "chamfer", "add_dimension", "add_relation", "update_dimension":
+		return applySketchBatchEdit(t, args)
 	case "convert", "detach", "rebind":
 		var bodies []*cad.Mesh
 		if t.partBuild != nil {

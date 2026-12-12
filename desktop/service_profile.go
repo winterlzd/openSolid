@@ -43,6 +43,9 @@ func constructionSelection(sk *cad.Sketch, ids []string) ([]*cad.Entity, error) 
 			continue
 		}
 		seen[id] = true
+		if sk.CornerMember(id) {
+			return nil, fmt.Errorf("请先删除关联的圆角或倒角，再切换构造几何体")
+		}
 		e := sk.Entity(id)
 		if e == nil {
 			return nil, fmt.Errorf("找不到草图实体 %q", id)

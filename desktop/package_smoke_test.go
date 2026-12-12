@@ -168,6 +168,25 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	if math.Abs(num(plate, "volume")-drillFixtureVolume(12, 135)) > .001 {
 		t.Fatalf("incorrect drill: %v", plate)
 	}
+	open("testdata/r4/dimensioned-corners.osd")
+	awaitFrame(1)
+	corners := c.mustTool("inspect", map[string]any{"what": "sketches"})["sketches"].([]any)[0].(map[string]any)
+	first := corners["corners"].([]any)[0].(map[string]any)
+	radiusID := first["dimensionIds"].([]any)[0]
+	c.mustTool("sketch", map[string]any{"action": "edit", "sketchId": corners["id"]})
+	cornerFrame := func() {
+		t.Helper()
+		awaitDisplay("part", "webgl2", map[string]int{"sketchCorners": 2, "cornerDimensions": 3})
+	}
+	cornerFrame()
+	c.mustTool("sketch", map[string]any{"action": "update_dimension", "dimensionId": radiusID, "value": 12})
+	cornerFrame()
+	c.mustTool("sketch", map[string]any{"action": "finish"})
+	awaitFrame(1)
+	machined := c.mustTool("inspect", map[string]any{"what": "exact"})["model"].(map[string]any)
+	if math.Abs(num(machined, "volume")-(80*50-14-144*(1-math.Pi/4)-25*math.Pi)*10) > .001 {
+		t.Fatal("incorrect corner plate", machined)
+	}
 	gearID := open("testdata/r5/gear-pair.osa")
 	checkGears := func() { t.Helper(); awaitDisplay("assembly", "webgl2", map[string]int{"components": 2, "mates": 5}) }
 	checkGears()

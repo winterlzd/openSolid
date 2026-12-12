@@ -42,7 +42,9 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 				revision: Number(state?.revision || 0),
 				docId: state?.doc || "",
 				features: count('#panel-tree .node[data-kind="feature"]'),
-				components: count('#panel-tree .node[data-kind="component"]'),
+				sketchCorners: count('#panel-props [data-restore-corner]'),
+                cornerDimensions: count('#panel-props [data-corner-dimension]'),
+                components: count('#panel-tree .node[data-kind="component"]'),
 				mates: count('#panel-tree .node[data-kind="mate"]'),
 				views: count('#drawing-stage .drw-view'),
 				dimensions: count('#drawing-stage .drw-dimension')
@@ -53,7 +55,7 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 		info["viewport"] = "pending"
 	} else if frame, ok := status.(map[string]any); ok {
 		info["viewport"] = frame["renderer"]
-		for _, key := range []string{"width", "height", "revision", "docId", "docType", "visible", "boot", "features", "components", "mates", "views", "dimensions"} {
+		for _, key := range []string{"width", "height", "revision", "docId", "docType", "visible", "boot", "features", "sketchCorners", "cornerDimensions", "components", "mates", "views", "dimensions"} {
 			info[key] = frame[key]
 		}
 	}
