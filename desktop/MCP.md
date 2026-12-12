@@ -150,7 +150,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | 工具名 | 作用 | 核心参数 |
 |---|---|---|
 | `workspace` | 多文档标签、文件读写、单位、撤销/重做与重建 | `action`: `status` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `configure`；可选 `docKind` (`part`\|`assembly`\|`drawing`)、`docId`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace` |
-| `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `dependencies` \| `design` \| `profile` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`featureId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
+| `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `runtime` \| `dependencies` \| `design` \| `profile` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`featureId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
 | `create_primitive` | 无草图 3D 基本体（凸台或切除） | `kind`: `box` \| `cylinder` \| `cone` \| `sphere` \| `prism` \| `tube`；`op`: `boss`(默认) \| `cut`；支撑 `plane` / `faceTopoId` / `offset` / `center`；尺寸 `width`/`height`/`depth`/`radius`/`diameter`/`radius1`/`radius2`/`outerRadius`/`innerRadius`/`wall`/`sides`/`inscribed`/`midplane`/`reverse`/`merge`/`name` |
 | `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `extrude` \| `revolve` \| `sweep` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles`(放样)、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`；细节特征 `radius`/`distance`/`thickness`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
 | `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops`: `[{type: "primitive"\|"feature"\|"ref_geom"\|"manage_feature"\|"sketch"\|"configure", params: {...}}]`；可选 `newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
@@ -160,6 +160,11 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `step-exact` \| `iges` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `svg` \| `dxf`；`path`；导出草图 DXF 时可选 `sketchId` |
 | `assembly` | 3D 装配体创建、配合、阵列、爆炸、干涉与质量评估 | `action`: `create_from_parts` \| `insert` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `interference` \| `mass` \| `inspect` |
 | `drawing` | 2D 工程图创建、图纸/视图管理、BOM、序号与标注 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view` \| `move_view` \| `delete_view` \| `add_dimension` \| `reattach_dimension` \| `delete_dimension` \| `add_note` \| `add_bom` \| `auto_balloon` \| `auto_centermarks` \| `inspect` |
+
+#### 视口与引用诊断
+
+- `inspect {"what":"runtime"}` 返回平台、架构、OCCT 组件可用状态和视口状态。原生三维视口完成一帧后返回 `viewport:"webgl2"`、像素宽高、对应的文档 ID 与修订号，以及树中当前显示的特征节点数。无窗口为 `headless`，等待就绪可能返回 `loading` 或 `pending`，图形上下文中断为 `lost`。工程图使用独立画布。
+- `inspect` 的 `faces`、`edges` 可带 `problem`（`ambiguous`、`missing`、`split`）。只选无错误的标识。实体细节特征不会将失效的边面 ID 转为近邻坐标搜索。创建、参数编辑和批处理对新出现的下游特征错误拒绝提交。
 
 #### 失效引用与精确交付
 
@@ -236,7 +241,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 ## 5. 已验证结果与 Token 效率指标
 
-2026-12-12 在 macOS 使用包内 OCCT 组件通过了圆柱 MCP 建模、精确测量、STEP 导出与回读、草图及配合修复、批处理失败隔离、PDF 写入保护。配置和父子关系回归通过，工具数保持 11，清单 10098 字节。
+2026-12-12 在 macOS 使用包内 OCCT 组件通过了圆柱 MCP 建模、精确测量、STEP 导出与回读、草图及配合修复、批处理失败隔离、PDF 写入保护。配置和父子关系回归通过，工具数保持 11，工具清单由回归限制在 10240 字节内。
 
 以下是此前版本的测试记录（`desktop/`）。
 

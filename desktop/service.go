@@ -2339,58 +2339,65 @@ func (s *Solid) DragEntity(entity string, delta cad.Vec2) (Snapshot, error) {
 
 // AddFeature creates an extrude, revolve, hole, pattern, detail, or advanced feature.
 func (s *Solid) AddFeature(in FeatureInput) (Snapshot, error) {
+	return s.applyFeature("", in, false)
+}
+
+func (s *Solid) applyFeature(id string, in FeatureInput, edit bool) (Snapshot, error) {
 	s.mu.Lock()
+	fail := func(err error) (Snapshot, error) {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
 	t, err := s.requirePartTab()
 	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
+		return fail(err)
 	}
-	beforeRaw, _ := t.partDoc.Marshal()
-	f, err := s.featureFromInput(t, "", in)
+	if edit {
+		old := t.partDoc.Feature(id)
+		if old == nil {
+			return fail(fmt.Errorf("特征不存在"))
+		}
+		if in.Kind == "" {
+			in.Kind = string(old.Kind)
+		}
+	}
+	raw, err := t.partDoc.Marshal()
 	if err != nil {
-		t.loadDocJSON(string(beforeRaw))
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
+		return fail(err)
 	}
-	f.Name = s.featureName(t, f)
-	t.pushUndoRaw(string(beforeRaw), "添加"+f.Name)
-
-	switch t.partDoc.RollbackAfter {
-	case "":
-		t.partDoc.Features = append(t.partDoc.Features, f)
-	case "__start__":
-		t.partDoc.Features = append([]*cad.Feature{f}, t.partDoc.Features...)
-		t.partDoc.RollbackAfter = f.ID
-	default:
-		inserted := false
-		for i, existing := range t.partDoc.Features {
-			if existing.ID == t.partDoc.RollbackAfter {
-				t.partDoc.Features = append(t.partDoc.Features, nil)
-				copy(t.partDoc.Features[i+2:], t.partDoc.Features[i+1:])
-				t.partDoc.Features[i+1] = f
-				t.partDoc.RollbackAfter = f.ID
-				inserted = true
-				break
-			}
-		}
-		if !inserted {
-			t.partDoc.Features = append(t.partDoc.Features, f)
-		}
+	// Allocate IDs and resolve the history on a private copy. A failed
+	// operation must preserve the active sketch, redo stack and linked tabs.
+	trial := *t
+	trial.partDoc, err = cad.UnmarshalDocument(raw)
+	if err != nil {
+		return fail(err)
 	}
-
-	if t.editID != "" {
-		t.editID = ""
-		t.sketchSession = nil
-		t.dragSession = nil
+	f, err := s.featureFromInput(&trial, id, in)
+	if err != nil {
+		return fail(err)
 	}
-	s.rebuildCheck(t, f)
+	label := "添加"
+	if edit {
+		label = "修改"
+	} else {
+		f.Name = s.featureName(&trial, f)
+	}
+	if err := stageFeature(&trial, f, edit); err != nil {
+		return fail(err)
+	}
+	t.pushUndoRaw(string(raw), label+f.Name)
+	t.partDoc, t.partBuild = trial.partDoc, trial.partBuild
+	t.last = trial.last
+	if !edit {
+		t.editID, t.sketchSession, t.dragSession = "", nil, nil
+		t.created = f.ID
+	}
 	t.syncDirty()
-	t.created = f.ID
 	t.rev++
 	t.bodyRev++
 	t.sketchRev++
+	s.propagatePartUpdateLocked(t.id, t.path)
 	return s.unlockAndNotify(false), nil
 }
 
@@ -2411,43 +2418,7 @@ func (s *Solid) GetFeature(id string) (FeatureInput, error) {
 
 // UpdateFeature edits a feature's parameters and rebuilds the history.
 func (s *Solid) UpdateFeature(id string, in FeatureInput) (Snapshot, error) {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
-	}
-	existing := t.partDoc.Feature(id)
-	if existing == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("特征不存在")
-	}
-	if in.Kind == "" {
-		in.Kind = string(existing.Kind)
-	}
-	updated, err := s.featureFromInput(t, existing.ID, in)
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
-	}
-	updated.Name = existing.Name
-	updated.Suppressed = existing.Suppressed
-	updated.Hidden = existing.Hidden
-	if err := t.partDoc.CheckFeatureEdit(existing, updated); err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
-	}
-	t.pushUndo("修改" + existing.Name)
-	*existing = *updated
-	s.rebuildCheck(t, existing)
-	t.syncDirty()
-	t.rev++
-	t.bodyRev++
-	return s.unlockAndNotify(false), nil
+	return s.applyFeature(id, in, true)
 }
 
 // PreviewFeature evaluates a non-mutating live preview for PropertyManager via kernel PreviewFeature.
@@ -2568,6 +2539,14 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		AxisRef:          in.AxisRef,
 		TangentProp:      in.TangentProp,
 		CombineOp:        in.CombineOp,
+	}
+	if in.AxisRef != nil {
+		ref := *in.AxisRef
+		f.AxisRef = &ref
+	}
+	if in.MirrorPlaneFace != nil {
+		ref := *in.MirrorPlaneFace
+		f.MirrorPlaneFace = &ref
 	}
 	switch in.EndCondition {
 	case "through":
@@ -3233,17 +3212,21 @@ func (s *Solid) RaiseMessage(text string) Snapshot {
 
 // --- internals ---
 
-func (s *Solid) rebuildCheck(t *docTab, f *cad.Feature) {
-	s.rebuildTabLocked(t)
-	if f.Error != "" {
-		t.last = f.Error
-	} else {
-		spacing := ""
-		if f.Op == "cut" {
-			spacing = "（切除）"
-		}
-		t.last = "已创建" + f.Name + spacing
+func stageFeature(t *docTab, f *cad.Feature, edit bool) error {
+	build, err := t.partDoc.StageFeature(f, edit, t.partBuild)
+	if err != nil {
+		return err
 	}
+	t.partBuild = build
+	if edit {
+		t.last = "已修改" + f.Name
+	} else {
+		t.last = "已创建" + f.Name
+		if f.Op == "cut" {
+			t.last += "（切除）"
+		}
+	}
+	return nil
 }
 
 func (s *Solid) findRefPlane(id string) *cad.RefPlane {

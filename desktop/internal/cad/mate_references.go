@@ -77,6 +77,12 @@ func refreshMateRef(ref *MateRef, byID map[string]*ResolvedComponent) error {
 		}
 		for _, e := range t.EdgeGroups {
 			if e.ID == ref.TopoID && ref.RefKind != "face" {
+				if err := validateEdgeSource(t, e); err != nil {
+					return err
+				}
+				if e.CurveKind != "line" && e.CurveKind != "circle" && e.CurveKind != "arc" {
+					return fmt.Errorf("边线 %s 没有唯一的配合方向", e.ID)
+				}
 				match = mateEdgeRef(rc.Comp.ID, e)
 				if ref.RefKind == "axis" {
 					match.RefKind = "axis"
@@ -91,7 +97,9 @@ func refreshMateRef(ref *MateRef, byID map[string]*ResolvedComponent) error {
 	if count > 1 {
 		return fmt.Errorf("%s 有多个匹配", ref.TopoID)
 	}
-	if ref.Radius > 1e-8 && match.Radius <= 1e-8 || ref.RefKind == "axis" && match.LocalAxis.Len() < 0.5 {
+	if ref.SourceClass != "" && ref.SourceClass != match.SourceClass ||
+		ref.Radius > 1e-8 && match.Radius <= 1e-8 ||
+		(ref.RefKind == "axis" || ref.RefKind == "edge") && match.LocalAxis.Len() < 0.5 {
 		return fmt.Errorf("%s 几何类型已改变", ref.TopoID)
 	}
 	*ref = match
@@ -99,14 +107,18 @@ func refreshMateRef(ref *MateRef, byID map[string]*ResolvedComponent) error {
 }
 
 func mateFaceRef(id string, f FaceGroup) MateRef {
-	r := MateRef{ComponentID: id, RefKind: "face", TopoID: f.ID, LocalPoint: f.Origin, LocalNormal: f.Normal.Unit(), Radius: f.Radius}
+	kind := f.SurfaceKind
+	if f.Planar {
+		kind = SurfacePlane
+	}
+	r := MateRef{SourceClass: "face:" + string(kind), ComponentID: id, RefKind: "face", TopoID: f.ID, LocalPoint: f.Origin, LocalNormal: f.Normal.Unit(), Radius: f.Radius}
 	if !f.Planar {
 		r.LocalAxis = r.LocalNormal
 	}
 	return r
 }
 func mateEdgeRef(id string, e EdgeGroup) MateRef {
-	r := MateRef{ComponentID: id, RefKind: "edge", TopoID: e.ID, LocalPoint: e.Start.Add(e.End).Scale(0.5), LocalAxis: e.End.Sub(e.Start).Unit()}
+	r := MateRef{SourceClass: "edge:" + e.CurveKind, ComponentID: id, RefKind: "edge", TopoID: e.ID, LocalPoint: e.Start.Add(e.End).Scale(0.5), LocalAxis: e.End.Sub(e.Start).Unit()}
 	if e.CurveKind == "circle" || e.CurveKind == "arc" {
 		r.LocalPoint, r.LocalAxis, r.LocalNormal, r.Radius = e.Center, e.Normal.Unit(), e.Normal.Unit(), e.Radius
 	}
@@ -127,12 +139,15 @@ func (m *Mate) RepairReferences(byID map[string]*ResolvedComponent) error {
 	for _, slot := range m.BrokenRefs {
 		ref := m.references()[slot[0]-'A']
 		rc := byID[ref.ComponentID]
-		if rc == nil || rc.Comp.Suppressed || ref.TopoID == "" {
+		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed || ref.TopoID == "" {
 			return fmt.Errorf("请手动重新选择参考 %s", slot)
 		}
 		var candidates []MateRef
 		check := func(r MateRef) {
-			if ref.RefKind != r.RefKind || r.TopoID == "" {
+			if ref.RefKind == "axis" && r.LocalAxis.Len() > 0.5 {
+				r.RefKind = "axis"
+			}
+			if ref.RefKind != r.RefKind || r.TopoID == "" || ref.SourceClass != "" && ref.SourceClass != r.SourceClass {
 				return
 			}
 			delta := ref.LocalPoint.Sub(r.LocalPoint)
@@ -163,12 +178,20 @@ func (m *Mate) RepairReferences(byID map[string]*ResolvedComponent) error {
 				continue
 			}
 			for _, f := range t.FaceGroups {
+				// A still-present but invalid ID means a split, ambiguity or
+				// class change. Never redirect it to a nearby coplanar face.
+				if f.ID == ref.TopoID {
+					return fmt.Errorf("参考 %s 的原始面失效，请手动重新选择", slot)
+				}
 				if !f.Disconnected && (f.Planar || f.SurfaceKind == SurfaceCylinder) {
 					check(mateFaceRef(rc.Comp.ID, f))
 				}
 			}
 			for _, e := range t.EdgeGroups {
-				if e.CurveKind != "polyline" {
+				if e.ID == ref.TopoID {
+					return fmt.Errorf("参考 %s 的原始边失效，请手动重新选择", slot)
+				}
+				if (e.CurveKind == "line" || e.CurveKind == "circle" || e.CurveKind == "arc") && validateEdgeSource(t, e) == nil {
 					check(mateEdgeRef(rc.Comp.ID, e))
 				}
 			}

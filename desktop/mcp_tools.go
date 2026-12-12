@@ -171,7 +171,7 @@ type mcpInspectArgs struct {
 	Limit      int                `json:"limit,omitempty"`
 }
 
-func (a *mcpAdapter) handleInspect(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
+func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
 	args, err := mcp.DecodeArgs[mcpInspectArgs](raw)
 	if err != nil {
 		return nil, err
@@ -188,6 +188,8 @@ func (a *mcpAdapter) handleInspect(_ context.Context, raw json.RawMessage) (*mcp
 	switch strings.ToLower(strings.TrimSpace(args.What)) {
 	case "", "summary":
 		return mcp.JSONResult(a.compactActiveDoc()), nil
+	case "runtime":
+		return mcp.JSONResult(a.runtimeInfo(ctx)), nil
 	case "dependencies":
 		id := args.ID
 		if id == "" {
@@ -569,6 +571,7 @@ func (a *mcpAdapter) checkGeometryLocked(t *docTab) map[string]any {
 
 func collectCompactFaces(tess []*cad.Tessellation, bodyIdx int, planarOnly bool, normFilter *cad.Vec3, featureID string, limit int) []map[string]any {
 	out := []map[string]any{}
+	problems := cad.TopologyProblems(tess)
 	for bi, ts := range tess {
 		if ts == nil || (bodyIdx >= 0 && bi != bodyIdx) {
 			continue
@@ -594,6 +597,9 @@ func collectCompactFaces(tess []*cad.Tessellation, bodyIdx int, planarOnly bool,
 				"origin":    vec3Arr(fg.Origin),
 				"area":      round4(fg.Area),
 			}
+			if reason := problems[fg.ID]; reason != "" {
+				item["problem"] = reason
+			}
 			if fg.Radius > 0 {
 				item["radius"] = round4(fg.Radius)
 			}
@@ -608,6 +614,7 @@ func collectCompactFaces(tess []*cad.Tessellation, bodyIdx int, planarOnly bool,
 
 func collectCompactEdges(tess []*cad.Tessellation, bodyIdx int, featureID string, limit int) []map[string]any {
 	out := []map[string]any{}
+	problems := cad.TopologyProblems(tess)
 	for bi, ts := range tess {
 		if ts == nil || (bodyIdx >= 0 && bi != bodyIdx) {
 			continue
@@ -626,6 +633,9 @@ func collectCompactEdges(tess []*cad.Tessellation, bodyIdx int, featureID string
 				"end":       vec3Arr(eg.End),
 				"length":    round4(eg.Length),
 				"convex":    eg.Convex,
+			}
+			if reason := problems[eg.ID]; reason != "" {
+				item["problem"] = reason
 			}
 			if eg.Radius > 0 {
 				item["radius"] = round4(eg.Radius)
@@ -764,16 +774,8 @@ func (a *mcpAdapter) execManageFeatureLocked(t *docTab, args mcpManageFeatureArg
 		if err != nil {
 			return "", err
 		}
-		updated.Name = existing.Name
-		updated.Suppressed = existing.Suppressed
-		updated.Hidden = existing.Hidden
-		if err := t.partDoc.CheckFeatureEdit(existing, updated); err != nil {
+		if err := stageFeature(t, updated, true); err != nil {
 			return "", err
-		}
-		*existing = *updated
-		a.svc.rebuildCheck(t, existing)
-		if existing.Error != "" {
-			return "", fmt.Errorf("%s", existing.Error)
 		}
 		return existing.ID, nil
 	case "delete", "suppress", "reorder":

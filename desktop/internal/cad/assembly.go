@@ -240,8 +240,9 @@ const (
 
 // MateRef identifies a geometric entity on a component (or assembly reference plane/origin when ComponentID == "").
 type MateRef struct {
-	ComponentID string  `json:"componentId"` // "" = assembly ref ("Front"|"Top"|"Right"|"Origin")
-	RefKind     string  `json:"refKind"`     // "face"|"edge"|"axis"|"vertex"|"plane"|"origin"
+	SourceClass string  `json:"sourceClass,omitempty"` // resolved face/edge class, retained when the source is lost
+	ComponentID string  `json:"componentId"`           // "" = assembly ref ("Front"|"Top"|"Right"|"Origin")
+	RefKind     string  `json:"refKind"`               // "face"|"edge"|"axis"|"vertex"|"plane"|"origin"
 	TopoID      TopoID  `json:"topoId,omitempty"`
 	LocalPoint  Vec3    `json:"localPoint"`
 	LocalNormal Vec3    `json:"localNormal,omitempty"`

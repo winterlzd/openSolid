@@ -82,6 +82,7 @@ func run(mode string, prepare func(dir string) error, consume func(dir string, d
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, mode)
+	configureWorker(cmd)
 	cmd.Dir = dir
 	var log errorLog
 	cmd.Stderr = &log

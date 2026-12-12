@@ -2667,3 +2667,19 @@ dialog.history-dialog { width: min(480px,96vw); }
 .history-dialog .history-row svg { width: 16px; height: 16px; }
 .history-dialog .history-row small { display: block; color: #a1402b; font-size: 11px; }
 .history-dialog .history-row span:last-child { color: var(--ink-muted); }
+
+.viewport-failure {
+  position: absolute;
+  z-index: 40;
+  top: 30%;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 380px;
+  padding: 14px 18px;
+  border: 1px solid #bd8639;
+  background: #fff9ed;
+  color: #663e0b;
+  font-size: 13px;
+  line-height: 1.6;
+  user-select: text;
+}

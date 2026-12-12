@@ -7,16 +7,33 @@ import (
 // Find only a single live topological edge. Carry its owning body index for
 // multi-body operations so coincident edges on other bodies cannot be used.
 func ResolveEdge(bodies []*Mesh, id TopoID) (EdgeGroup, int, error) {
-	result := EdgeGroup{}
+	return sourceTopology(bodies).edge(id)
+}
+
+// Compute the face and edge groups once per operation, before any cutter
+// changes the selected edges or creates new faces in the owning body.
+type topologySet []*Tessellation
+
+func sourceTopology(bodies []*Mesh) topologySet {
+	set := make(topologySet, len(bodies))
+	for i, body := range bodies {
+		if body != nil && len(body.Tris) > 0 {
+			set[i] = body.BuildTessellation(fmt.Sprintf("body%d", i+1))
+		}
+	}
+	return set
+}
+
+func (set topologySet) edge(id TopoID) (EdgeGroup, int, error) {
+	var result EdgeGroup
 	index := -1
 	if id == "" {
 		return result, -1, fmt.Errorf("缺少边线标识")
 	}
-	for i, body := range bodies {
-		if body == nil || len(body.Tris) == 0 {
+	for i, tess := range set {
+		if tess == nil {
 			continue
 		}
-		tess := body.BuildTessellation(fmt.Sprintf("body%d", i+1))
 		for _, edge := range tess.EdgeGroups {
 			if edge.ID != id {
 				continue
@@ -24,10 +41,8 @@ func ResolveEdge(bodies []*Mesh, id TopoID) (EdgeGroup, int, error) {
 			if index != -1 {
 				return EdgeGroup{}, -1, fmt.Errorf("边线 %s 有多个匹配", id)
 			}
-			for _, face := range tess.FaceGroups {
-				if (face.ID == edge.FaceIDs[0] || face.ID == edge.FaceIDs[1]) && face.Disconnected {
-					return EdgeGroup{}, -1, fmt.Errorf("边线 %s 的相邻面已分裂", id)
-				}
+			if err := validateEdgeSource(tess, edge); err != nil {
+				return EdgeGroup{}, -1, err
 			}
 			result, index = edge, i
 		}
@@ -36,6 +51,38 @@ func ResolveEdge(bodies []*Mesh, id TopoID) (EdgeGroup, int, error) {
 		return result, -1, fmt.Errorf("找不到边线 %s，请重新选择", id)
 	}
 	return result, index, nil
+}
+
+func (set topologySet) face(id TopoID) (FaceGroup, int, error) {
+	var result FaceGroup
+	index := -1
+	for i, tess := range set {
+		if tess == nil {
+			continue
+		}
+		for _, face := range tess.FaceGroups {
+			if face.ID != id || id == "" {
+				continue
+			}
+			if index >= 0 || face.Disconnected {
+				return FaceGroup{}, -1, fmt.Errorf("面 %s 已分裂或有多个匹配", id)
+			}
+			result, index = face, i
+		}
+	}
+	if index < 0 {
+		return result, -1, fmt.Errorf("找不到面 %s，请重新选择", id)
+	}
+	return result, index, nil
+}
+
+func validateEdgeSource(tess *Tessellation, edge EdgeGroup) error {
+	for _, face := range tess.FaceGroups {
+		if (face.ID == edge.FaceIDs[0] || face.ID == edge.FaceIDs[1]) && face.Disconnected {
+			return fmt.Errorf("边线 %s 的相邻面已分裂", edge.ID)
+		}
+	}
+	return nil
 }
 
 func edgeAxis(eg EdgeGroup, original Vec3) (Vec3, Vec3, error) {
@@ -187,6 +234,10 @@ func updateEdgeAxis(res *BuildResult, axis *EdgeRef) error {
 	if err != nil {
 		return err
 	}
+	if axis.CurveKind != "" && axis.CurveKind != edge.CurveKind {
+		return fmt.Errorf("边线 %s 的几何类型已改变", edge.ID)
+	}
+	axis.CurveKind = edge.CurveKind
 	o, v, err := edgeAxis(edge, axis.Dir())
 	if err != nil {
 		return err

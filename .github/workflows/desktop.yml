@@ -88,6 +88,34 @@ jobs:
       - name: 打包本机应用
         run: bun run build
 
+      - name: 准备 Linux 虚拟显示器和 WebKitGTK，解包 Debian 产物
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends xvfb xauth dbus-x11 libwebkit2gtk-4.1-0 libgl1-mesa-dri libegl1
+          dpkg-deb -x build/linux-amd64/*.deb "$RUNNER_TEMP/opensolid-deb"
+
+      - name: 检查 macOS 应用签名和磁盘映像
+        if: runner.os == 'macOS'
+        run: |
+          codesign --verify --deep --strict build/darwin-arm64/openSolid.app
+          hdiutil verify build/darwin-arm64/*.dmg
+
+      - name: 启动已打包应用，验证原生视口、特征树、STEP 回读和撤销
+        timeout-minutes: 6
+        shell: bash
+        env:
+          OPEN_SOLID_TEST_PACKAGED: "1"
+        run: |
+          unset OPEN_SOLID_OCCT_WORKER
+          native=()
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export LIBGL_ALWAYS_SOFTWARE=1
+            export OPEN_SOLID_TEST_ROOT="$RUNNER_TEMP/opensolid-deb/opt/opensolid"
+            native=(xvfb-run -a -s "-screen 0 1920x1160x24 +extension GLX" dbus-run-session --)
+          fi
+          "${native[@]}" go test -count=1 -timeout 240s -v -run '^TestPackagedDesktopSmoke$' .
+
       - name: 收集产物
         uses: actions/upload-artifact@v4
         with:

@@ -7,9 +7,10 @@ import (
 
 // EdgeRef names a model edge by its persistent TopoID and geometric endpoints.
 type EdgeRef struct {
-	TopoID TopoID `json:"topoId,omitempty"`
-	A      Vec3   `json:"a"`
-	B      Vec3   `json:"b"`
+	CurveKind string `json:"curveKind,omitempty"`
+	TopoID    TopoID `json:"topoId,omitempty"`
+	A         Vec3   `json:"a"`
+	B         Vec3   `json:"b"`
 }
 
 func (e EdgeRef) Mid() Vec3       { return e.A.Add(e.B).Scale(0.5) }
@@ -510,8 +511,14 @@ func matchAnyEdge(edges []StructuralEdge, ref EdgeRef, tol float64) (StructuralE
 	bestScore := math.Inf(1)
 	found := false
 	for _, e := range edges {
-		if ref.TopoID != "" && e.Ref.TopoID == ref.TopoID {
-			return e, true
+		if ref.TopoID != "" {
+			if e.Ref.TopoID == ref.TopoID {
+				if found {
+					return StructuralEdge{}, false
+				}
+				best, found = e, true
+			}
+			continue
 		}
 		if math.Abs(e.Ref.Dir().Dot(dir)) < 0.96 {
 			continue

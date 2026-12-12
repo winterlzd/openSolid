@@ -189,6 +189,13 @@ func (d *Document) CheckFeatureEdit(old, updated *Feature) error {
 	}
 	source := Document{Features: []*Feature{old}}
 	for _, b := range source.designBindings() {
+		if _, exists := lookup[b.Key]; !exists {
+			for _, row := range d.Design.Rows {
+				if isFormula(row.Parameters[b.Key]) {
+					return fmt.Errorf("配置 %s 的 %s 仍由方程驱动，请先解除方程", row.Name, b.Key)
+				}
+			}
+		}
 		if err := d.CheckParameterEdit(b.Key, b.Value, lookup[b.Key]); err != nil {
 			return err
 		}

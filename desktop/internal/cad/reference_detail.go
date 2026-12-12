@@ -1,0 +1,251 @@
+package cad
+
+import (
+	"fmt"
+	"math"
+	"slices"
+)
+
+// Each ID must identify exactly one live source. Only pre-topology files
+// (no ID) may fall back to the original coordinate-based match.
+func resolvePickedFaces(bodies []*Mesh, refs []FaceRef, planar bool) ([][]FaceRef, []FaceRef, error) {
+	byBody := make([][]FaceRef, len(bodies))
+	updated := slices.Clone(refs)
+	var set topologySet
+	for i, ref := range refs {
+		if ref.TopoID == "" {
+			for j := range bodies {
+				byBody[j] = append(byBody[j], ref)
+			}
+			continue
+		}
+		if set == nil {
+			set = sourceTopology(bodies)
+		}
+		fg, j, err := set.face(ref.TopoID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if planar && !fg.Planar || ref.SurfaceKind != "" && fg.SurfaceKind != ref.SurfaceKind {
+			return nil, nil, fmt.Errorf("所选面 %s 的几何类型不适用或已改变", fg.ID)
+		}
+		ref.Point, ref.Normal, ref.SurfaceKind = fg.Origin, fg.Normal, fg.SurfaceKind
+		updated[i] = ref
+		byBody[j] = append(byBody[j], ref)
+	}
+	return byBody, updated, nil
+}
+
+// With an open-face selection only the selected bodies are shelled.
+func (d *Document) shellFeature(f *Feature, res *BuildResult) (*Mesh, error) {
+	if len(res.Bodies) == 0 {
+		return nil, fmt.Errorf("抽壳需要已有实体")
+	}
+	selected, refs, err := resolvePickedFaces(res.Bodies, f.Faces, false)
+	if err != nil {
+		return nil, err
+	}
+	shells := slices.Clone(res.Bodies)
+	removed := &Mesh{}
+	for i, b := range res.Bodies {
+		if len(refs) > 0 && len(selected[i]) == 0 {
+			continue
+		}
+		shell, rem, err := ShellMesh(b, f.Thickness, selected[i])
+		if err != nil {
+			return nil, err
+		}
+		shells[i] = shell
+		removed.Append(rem)
+	}
+	res.Bodies, f.Faces = shells, refs
+	return removed, nil
+}
+
+// The mesh can subdivide a straight logical edge at triangle boundaries.
+// Recover the adjacent normals from its own segment, never from a nearby
+// parallel edge, and span the full logical length with the cutter.
+func structuralLine(edges []StructuralEdge, eg EdgeGroup) (StructuralEdge, bool) {
+	line := EdgeRef{TopoID: eg.ID, CurveKind: eg.CurveKind, A: eg.Start, B: eg.End}
+	dir, length := line.Dir(), line.Length()
+	tol := math.Max(1e-7, length*1e-8)
+	if length < tol {
+		return StructuralEdge{}, false
+	}
+	onLine := func(p Vec3) bool {
+		v := p.Sub(eg.Start)
+		return v.Cross(dir).Len() <= tol && v.Dot(dir) >= -tol && v.Dot(dir) <= length+tol
+	}
+	for _, se := range edges {
+		if onLine(se.Ref.A) && onLine(se.Ref.B) && se.Ref.Length() > tol {
+			if se.Ref.Dir().Dot(dir) < 0 {
+				line.A, line.B = line.B, line.A
+			}
+			se.Ref = line
+			return se, true
+		}
+	}
+	return StructuralEdge{}, false
+}
+
+type detailEdge struct {
+	index    int
+	body     int
+	straight StructuralEdge
+	curve    *EdgeGroup
+}
+
+func resolveDetailEdges(bodies []*Mesh, refs []EdgeRef) ([]detailEdge, []EdgeRef, error) {
+	var set topologySet
+	structural := make(map[int][]StructuralEdge)
+	edges := func(i int) []StructuralEdge {
+		if _, ok := structural[i]; !ok {
+			structural[i] = bodies[i].StructuralEdges(20)
+		}
+		return structural[i]
+	}
+	updated := slices.Clone(refs)
+	var hits []detailEdge
+	seen := map[TopoID]bool{}
+	for i, ref := range refs {
+		if ref.TopoID != "" {
+			if seen[ref.TopoID] {
+				return nil, nil, fmt.Errorf("边线 %s 被重复选择", ref.TopoID)
+			}
+			seen[ref.TopoID] = true
+			if set == nil {
+				set = sourceTopology(bodies)
+			}
+			eg, bi, err := set.edge(ref.TopoID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if ref.CurveKind != "" && eg.CurveKind != ref.CurveKind {
+				return nil, nil, fmt.Errorf("边线 %s 的几何类型已改变", eg.ID)
+			}
+			updated[i] = EdgeRef{TopoID: eg.ID, CurveKind: eg.CurveKind, A: eg.Start, B: eg.End}
+			if eg.CurveKind != "line" {
+				hits = append(hits, detailEdge{index: i, body: bi, curve: &eg})
+				continue
+			}
+			se, ok := structuralLine(edges(bi), eg)
+			if !ok {
+				return nil, nil, fmt.Errorf("边线 %s 无法生成圆角或倒角", eg.ID)
+			}
+			hits = append(hits, detailEdge{index: i, body: bi, straight: se})
+			continue
+		}
+		for bi, body := range bodies {
+			if se, ok := MatchEdge(edges(bi), ref, math.Max(0.2, body.diagonal()*0.01)); ok {
+				hits = append(hits, detailEdge{index: i, body: bi, straight: se})
+				break
+			}
+		}
+		if len(hits) != i+1 {
+			return nil, nil, fmt.Errorf("找不到所选的边线，模型可能已改变")
+		}
+	}
+	return hits, updated, nil
+}
+
+// Resolve all selectors against the same prefix. Do not publish any new
+// body or update any stored selector if a later cutter fails.
+func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
+	if len(f.Edges) == 0 {
+		return nil, fmt.Errorf("未选择边线")
+	}
+	fillet := f.Kind == FeatFillet
+	d1, d2 := f.Distance, f.Distance2
+	if fillet {
+		d1, d2 = f.Radius, f.Radius
+	}
+	if d1 <= 0 {
+		return nil, fmt.Errorf("圆角半径或倒角距离必须大于 0")
+	}
+	if d2 <= 0 {
+		d2 = d1
+	}
+	hits, refs, err := resolveDetailEdges(res.Bodies, f.Edges)
+	if err != nil {
+		return nil, err
+	}
+	bodies := slices.Clone(res.Bodies)
+	effect := &Mesh{}
+	for _, hit := range hits {
+		if hit.curve == nil {
+			continue
+		}
+		b, tool, err := applyCurvedChainDetail(bodies[hit.body], *hit.curve, fillet, d1, d2, f.ID)
+		if err != nil {
+			return nil, fmt.Errorf("边线 %s，%w", hit.curve.ID, err)
+		}
+		if tool == nil || tool.Volume() < 1e-9 {
+			return nil, fmt.Errorf("曲边 %s 无法生成圆角或倒角", hit.curve.ID)
+		}
+		bodies[hit.body] = b
+		effect.Append(tool)
+	}
+	straightIndex := 0
+	for _, hit := range hits {
+		if hit.curve != nil {
+			continue
+		}
+		var tool *Mesh
+		if fillet {
+			tool = FilletCutter(hit.straight, d1)
+		} else {
+			tool = ChamferCutterAsym(hit.straight, d1, d2)
+		}
+		if tool == nil || tool.Volume() < 1e-9 {
+			return nil, fmt.Errorf("第 %d 条边线无法生成圆角或倒角", hit.index+1)
+		}
+		retagMeshFeature(tool, f.ID, fmt.Sprintf("e%d", straightIndex))
+		straightIndex++
+		if hit.straight.Convex {
+			bodies[hit.body] = Subtract(bodies[hit.body], tool)
+		} else {
+			bodies[hit.body] = Union(bodies[hit.body], tool)
+		}
+		effect.Append(tool)
+	}
+	if effect.Volume() < 1e-9 {
+		return nil, fmt.Errorf("所选边线无法生成圆角或倒角")
+	}
+	res.Bodies, f.Edges = bodies, refs
+	return effect, nil
+}
+
+// TopologyProblems marks selectors that cannot identify one continuous
+// source. The result contains only failed IDs for compact inspection.
+func TopologyProblems(set []*Tessellation) map[TopoID]string {
+	bad := make(map[TopoID]string)
+	seen := make(map[TopoID]bool)
+	visit := func(id TopoID) {
+		if id == "" {
+			bad[id] = "missing"
+		} else if seen[id] {
+			bad[id] = "ambiguous"
+		}
+		seen[id] = true
+	}
+	for _, tess := range set {
+		if tess == nil {
+			continue
+		}
+		disconnected := map[TopoID]bool{}
+		for _, f := range tess.FaceGroups {
+			visit(f.ID)
+			if f.Disconnected {
+				bad[f.ID] = "split"
+				disconnected[f.ID] = true
+			}
+		}
+		for _, e := range tess.EdgeGroups {
+			visit(e.ID)
+			if disconnected[e.FaceIDs[0]] || disconnected[e.FaceIDs[1]] {
+				bad[e.ID] = "split"
+			}
+		}
+	}
+	return bad
+}

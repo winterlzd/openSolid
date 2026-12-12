@@ -1461,38 +1461,10 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 }
 
 func (a *mcpAdapter) appendAndRebuildFeatureLocked(t *docTab, f *cad.Feature) (string, error) {
-	switch t.partDoc.RollbackAfter {
-	case "":
-		t.partDoc.Features = append(t.partDoc.Features, f)
-	case "__start__":
-		t.partDoc.Features = append([]*cad.Feature{f}, t.partDoc.Features...)
-		t.partDoc.RollbackAfter = f.ID
-	default:
-		inserted := false
-		for i, existing := range t.partDoc.Features {
-			if existing.ID == t.partDoc.RollbackAfter {
-				t.partDoc.Features = append(t.partDoc.Features, nil)
-				copy(t.partDoc.Features[i+2:], t.partDoc.Features[i+1:])
-				t.partDoc.Features[i+1] = f
-				t.partDoc.RollbackAfter = f.ID
-				inserted = true
-				break
-			}
-		}
-		if !inserted {
-			t.partDoc.Features = append(t.partDoc.Features, f)
-		}
+	if err := stageFeature(t, f, false); err != nil {
+		return "", err
 	}
-
-	if t.editID != "" {
-		t.editID = ""
-		t.sketchSession = nil
-		t.dragSession = nil
-	}
-	a.svc.rebuildCheck(t, f)
-	if f.Error != "" {
-		return "", fmt.Errorf("%s", f.Error)
-	}
+	t.editID, t.sketchSession, t.dragSession = "", nil, nil
 	return f.ID, nil
 }
 
@@ -1621,6 +1593,12 @@ func resolveFacesLocked(build *cad.BuildResult, topoIDs []string, filter string,
 	if len(out) == 0 {
 		return nil, fmt.Errorf("no faces matched selection")
 	}
+	problems := cad.TopologyProblems(build.BodyTess)
+	for _, ref := range out {
+		if problem := problems[ref.TopoID]; problem != "" {
+			return nil, fmt.Errorf("faceTopoId %q: %s", ref.TopoID, problem)
+		}
+	}
 	return out, nil
 }
 
@@ -1678,6 +1656,12 @@ func resolveEdgesLocked(build *cad.BuildResult, topoIDs []string, filter string,
 
 	if len(out) == 0 {
 		return nil, fmt.Errorf("no edges matched selection")
+	}
+	problems := cad.TopologyProblems(build.BodyTess)
+	for _, ref := range out {
+		if problem := problems[ref.TopoID]; problem != "" {
+			return nil, fmt.Errorf("edgeTopoId %q: %s", ref.TopoID, problem)
+		}
 	}
 	return out, nil
 }

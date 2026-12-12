@@ -1,0 +1,114 @@
+package cad
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+)
+
+// StageFeature mutates an isolated working copy. The caller publishes it
+// only after the new feature AND its downstream history have been checked.
+// Preview, direct editing and batched commands all use the rollback bar.
+func (d *Document) StageFeature(f *Feature, edit bool, previous *BuildResult) (*BuildResult, error) {
+	if f == nil || f.ID == "" {
+		return nil, fmt.Errorf("缺少特征标识")
+	}
+	broken := map[string]bool{}
+	for _, old := range d.Features {
+		if old.Error != "" {
+			broken[old.ID] = true
+		}
+	}
+	if edit {
+		old := d.Feature(f.ID)
+		if old == nil {
+			return nil, fmt.Errorf("特征不存在")
+		}
+		if old.Kind != f.Kind {
+			return nil, fmt.Errorf("无法通过参数编辑更改特征类型")
+		}
+		if err := d.CheckFeatureEdit(old, f); err != nil {
+			return nil, err
+		}
+		f.Name, f.Suppressed, f.Hidden = old.Name, old.Suppressed, old.Hidden
+		*old = *f
+		f = old
+	} else {
+		if d.Feature(f.ID) != nil {
+			return nil, fmt.Errorf("特征标识已存在")
+		}
+		insert := len(d.Features)
+		if bar := d.RollbackAfter; bar != "" {
+			insert = 0
+			if bar != "__start__" {
+				i := slices.IndexFunc(d.Features, func(item *Feature) bool { return item.ID == bar })
+				if i < 0 {
+					return nil, fmt.Errorf("回退位置失效，请将回退栏移到末尾")
+				}
+				insert = i + 1
+			}
+			d.RollbackAfter = f.ID
+		}
+		d.Features = slices.Insert(d.Features, insert, f)
+	}
+	if err := d.validateHistoryOrder(); err != nil {
+		return nil, err
+	}
+	res := d.RebuildFrom(previous)
+	if res.RolledBack[f.ID] {
+		return res, fmt.Errorf("请先将回退栏移到要修改的特征之后")
+	}
+	if f.Error != "" {
+		return res, fmt.Errorf("%s", f.Error)
+	}
+	for _, item := range d.Features {
+		if item.Error != "" && !broken[item.ID] {
+			return res, fmt.Errorf("%s 重建失败，%s", item.Name, item.Error)
+		}
+	}
+	if res.Error != "" && (previous == nil || previous.Error == "") {
+		return res, fmt.Errorf("%s", res.Error)
+	}
+	if previous != nil {
+		for _, pair := range [][2]map[string]string{
+			{previous.SupportErrors, res.SupportErrors},
+			{previous.PlaneErrors, res.PlaneErrors},
+			{previous.AxisErrors, res.AxisErrors},
+		} {
+			for id, msg := range pair[1] {
+				if msg != "" && pair[0][id] == "" {
+					return res, fmt.Errorf("修改后 %s 引用失效，%s", id, msg)
+				}
+			}
+		}
+	}
+	d.SyncDesign()
+	return res, nil
+}
+
+// PreviewFeature also isolates nested references which resolve in-place.
+func (d *Document) PreviewFeature(f *Feature) (*BuildResult, error) {
+	if f == nil {
+		return nil, fmt.Errorf("缺少预览特征")
+	}
+	data, err := d.Marshal()
+	if err != nil {
+		return nil, err
+	}
+	cp, err := UnmarshalDocument(data)
+	if err != nil {
+		return nil, err
+	}
+	input, err := json.Marshal(f)
+	if err != nil {
+		return nil, err
+	}
+	var trial Feature
+	if err := json.Unmarshal(input, &trial); err != nil {
+		return nil, err
+	}
+	if trial.ID == "" {
+		trial.ID = "preview"
+	}
+	return cp.StageFeature(&trial, cp.Feature(trial.ID) != nil, nil)
+}

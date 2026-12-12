@@ -558,6 +558,7 @@ export interface EdgeGroupView {
 
 /** EdgeRef names a model edge by its persistent TopoID and geometric endpoints. */
 export interface EdgeRef {
+  curveKind?: string;
   topoId?: TopoID;
   a: Vec3;
   b: Vec3;
@@ -659,6 +660,7 @@ export interface FaceGroupView {
 
 /** FaceRef names a planar or curved model face by persistent TopoID + point + normal. */
 export interface FaceRef {
+  surfaceKind?: SurfaceKind;
   topoId?: TopoID;
   point: Vec3;
   normal: Vec3;
@@ -994,6 +996,8 @@ export type MateKind = "coincident" | "concentric" | "parallel" | "perpendicular
 
 /** MateRef identifies a geometric entity on a component (or assembly reference plane/origin when ComponentID == ""). */
 export interface MateRef {
+  /** resolved face/edge class, retained when the source is lost */
+  sourceClass?: string;
   /** "" = assembly ref ("Front"|"Top"|"Right"|"Origin") */
   componentId: string;
   /** "face"|"edge"|"axis"|"vertex"|"plane"|"origin" */
@@ -1397,6 +1401,9 @@ export interface SupportRef {
   id: string;
   face?: FaceRef;
 }
+
+/** SurfaceKind describes the exact analytic geometry behind a B-Rep face. */
+export type SurfaceKind = "plane" | "cylinder" | "cone" | "sphere" | "torus" | "general";
 
 /** TitleBlock holds GB/T 10609 / ISO engineering drawing title block metadata. */
 export interface TitleBlock {

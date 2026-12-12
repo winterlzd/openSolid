@@ -3,7 +3,13 @@
 // stream. No OS handles, pointers or executable instructions cross this boundary.
 #include "opensolid_geometry.h"
 
+#include <BRepAdaptor_Curve2d.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
+#include <math_Function.hxx>
+#include <math_KronrodSingleIntegration.hxx>
+#include <gp_Vec2d.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
@@ -146,6 +152,58 @@ struct Metrics {
     double volume, area;
     uint32_t solids, shells, faces, edges, vertices, planes, cylinders;
 };
+// In OCCT 7.9.3 the adaptive surface rule can under-resolve the U
+// integral on a periodic linear extrusion, even at a 1e-9 tolerance. For
+// S(u,v) = C(u) + v D the Jacobian J = |C'(u) x D| is independent of v.
+// Green's theorem gives area = -integral_boundary (v - v0) J(u) du.
+// Integrate the oriented pcurves, including holes and partial trims. This
+// uses the B-Rep directly and does not depend on the display tessellation.
+class ExtrusionBoundary final : public math_Function {
+    const BRepAdaptor_Surface &surface;
+    const BRepAdaptor_Curve2d &curve;
+    const double originV;
+public:
+    ExtrusionBoundary(const BRepAdaptor_Surface &s, const BRepAdaptor_Curve2d &c)
+        : surface(s), curve(c), originV((s.FirstVParameter() + s.LastVParameter()) * 0.5) {}
+    Standard_Boolean Value(double t, double &result) override {
+        gp_Pnt2d uv;
+        gp_Vec2d tangent;
+        curve.D1(t, uv, tangent);
+        gp_Pnt point;
+        gp_Vec du, dv;
+        surface.D1(uv.X(), uv.Y(), point, du, dv);
+        result = (originV - uv.Y()) * tangent.X() * du.Crossed(dv).Magnitude();
+        return std::isfinite(result);
+    }
+};
+
+double faceArea(const TopoDS_Face &input, const BRepAdaptor_Surface &surface) {
+    if (surface.GetType() != GeomAbs_SurfaceOfExtrusion) {
+        GProp_GProps props;
+        BRepGProp::SurfaceProperties(input, props, 1e-9);
+        return props.Mass();
+    }
+    const TopoDS_Face face = TopoDS::Face(input.Oriented(TopAbs_FORWARD));
+    double area = 0;
+    for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
+        const auto &edge = TopoDS::Edge(it.Current());
+        if (edge.Orientation() != TopAbs_FORWARD && edge.Orientation() != TopAbs_REVERSED) continue;
+        BRepAdaptor_Curve2d curve(edge, face);
+        ExtrusionBoundary integrand(surface, curve);
+        const int intervals = curve.NbIntervals(GeomAbs_C1);
+        TColStd_Array1OfReal knots(1, intervals + 1);
+        curve.Intervals(knots, GeomAbs_C1);
+        for (int i = 1; i <= intervals; ++i) {
+            if (knots(i) >= knots(i + 1)) continue;
+            math_KronrodSingleIntegration integral(integrand, knots(i), knots(i+1), 31, 1e-10, 64);
+            require(integral.IsDone() && std::isfinite(integral.Value()), "Extrusion area integration failed");
+            area += edge.Orientation() == TopAbs_FORWARD ? integral.Value() : -integral.Value();
+        }
+    }
+    require(std::isfinite(area) && std::abs(area) > 0, "Invalid extrusion surface area");
+    return std::abs(area);
+}
+
 Metrics describe(const TopoDS_Shape &shape, std::ostream &out) {
     require(!shape.IsNull() && BRepCheck_Analyzer(shape, Standard_True).IsValid(),
             "B-Rep validation failed");
@@ -156,19 +214,20 @@ Metrics describe(const TopoDS_Shape &shape, std::ostream &out) {
     m.vertices = countShapes(shape, TopAbs_VERTEX);
     require(m.solids > 0 && !TopExp_Explorer(shape, TopAbs_FACE, TopAbs_SOLID).More(),
             "Only closed solid models are supported");
-    GProp_GProps volume, area;
+    GProp_GProps volume;
     BRepGProp::VolumeProperties(shape, volume, 1e-9, Standard_True);
-    BRepGProp::SurfaceProperties(shape, area, 1e-9);
     m.volume = std::abs(volume.Mass());
-    m.area = area.Mass();
-    require(std::isfinite(m.volume) && m.volume > 1e-9 && std::isfinite(m.area) && m.area > 0,
-            "Empty or invalid volume");
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
         ++m.faces;
-        const auto type = BRepAdaptor_Surface(TopoDS::Face(it.Current())).GetType();
+        const auto &face = TopoDS::Face(it.Current());
+        const BRepAdaptor_Surface surface(face);
+        const auto type = surface.GetType();
+        m.area += faceArea(face, surface);
         if (type == GeomAbs_Plane) ++m.planes;
         if (type == GeomAbs_Cylinder) ++m.cylinders;
     }
+    require(std::isfinite(m.volume) && m.volume > 1e-9 && std::isfinite(m.area) && m.area > 0,
+            "Empty or invalid volume or area");
     write(out, m.volume); write(out, m.area);
     for (auto value : {m.solids, m.shells, m.faces, m.edges, m.vertices, m.planes, m.cylinders}) write(out, value);
     return m;

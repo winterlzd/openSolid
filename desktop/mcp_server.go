@@ -118,7 +118,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "Model queries. dependencies accepts id.",
+		Description: "dependencies accepts id. Avoid faces/edges with problem.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -126,7 +126,7 @@ func (a *mcpAdapter) registerTools() {
 			"properties": map[string]any{
 				"id":         strT,
 				"sketchId":   strT,
-				"what":       map[string]any{"type": "string", "enum": []string{"summary", "dependencies", "design", "exact", "profile", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
+				"what":       map[string]any{"type": "string", "enum": []string{"summary", "runtime", "dependencies", "design", "exact", "profile", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
 				"bodyIndex":  intT,
 				"planarOnly": boolT,
 				"normal":     vecT,
@@ -242,7 +242,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "manage_feature",
-		Description: "Feature history and visibility.",
+		Description: "History. update validates downstream features.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",

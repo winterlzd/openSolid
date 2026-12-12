@@ -1247,3 +1247,43 @@ func TestMCPDependenciesRebuildAndCascade(t *testing.T) {
 		t.Fatal("created axis has no parent")
 	}
 }
+
+func TestMCPDetailFailuresDoNotPublish(t *testing.T) {
+	s, base, sketch, drw := downstreamFixture(t)
+	c := referenceClient(t, s)
+	update := map[string]any{"action": "update", "featureId": base, "params": map[string]any{"sketchId": sketch}}
+	before := s.State()
+	drawing := s.ws.findTab(drw)
+	drev := drawing.rev
+	for _, test := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"manage_feature", update},
+		{"build_part", map[string]any{"ops": []any{map[string]any{"type": "manage_feature", "params": update}}}},
+		{"create_feature", map[string]any{"kind": "fillet", "radius": 1, "edgeTopoIds": []string{"missing"}}},
+	} {
+		if _, bad, msg := c.callTool(test.tool, test.args); !bad {
+			t.Fatalf("%s accepted invalid selector: %s", test.tool, msg)
+		}
+		if got := s.State(); got.Revision != before.Revision || got.Volume != before.Volume || drawing.rev != drev {
+			t.Fatalf("failed %s propagated", test.tool)
+		}
+	}
+	tess := s.ws.activeTab().partBuild.BodyTess[0]
+	dup := []*cad.Tessellation{tess, tess}
+	for _, items := range [][]map[string]any{collectCompactFaces(dup, -1, false, nil, "", 1), collectCompactEdges(dup, -1, "", 1)} {
+		if len(items) != 1 || items[0]["problem"] != "ambiguous" || items[0]["points"] != nil {
+			t.Fatal("missing compact topology warning")
+		}
+	}
+}
+
+func TestMCPRuntimeWithoutGUI(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	info := c.mustTool("inspect", map[string]any{"what": "runtime"})
+	if info["viewport"] != "headless" || info["platform"] == "" || info["arch"] == "" || info["occt"] == nil || len(info) != 4 {
+		t.Fatalf("invalid headless diagnostics: %v", info)
+	}
+}

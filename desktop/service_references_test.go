@@ -143,3 +143,110 @@ func TestInvalidGeometryExportKeepsPreviousFile(t *testing.T) {
 		}
 	}
 }
+
+func downstreamFixture(t *testing.T) (*Solid, string, string, string) {
+	t.Helper()
+	s := newSolid()
+	begin, err := s.BeginSketch("Front")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.AddRectangle(cad.V2(0, 0), cad.V2(40, 20)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.FinishSketch(); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.AddFeature(FeatureInput{Kind: "extrude", Op: "boss", SketchID: begin.Sketch.ID, Depth: 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fid := snap.Created
+	var picked cad.EdgeRef
+	for _, e := range snap.Bodies[0].EdgeGroups {
+		if e.CurveKind == "line" && e.A.Z != e.B.Z {
+			picked = cad.EdgeRef{TopoID: cad.TopoID(e.TopoID), A: e.A, B: e.B}
+			break
+		}
+	}
+	_, err = s.AddFeature(FeatureInput{Kind: "fillet", Radius: 2, Edges: []cad.EdgeRef{picked}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spare, err := s.BeginSketch("Front")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.AddEntity(EntityInput{Kind: "circle", Pts: []cad.Vec2{{}}, Radius: 9}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.FinishSketch(); err != nil {
+		t.Fatal(err)
+	}
+	drw, err := s.CreateDrawingFromDoc(snap.DocID, "A3", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SwitchTab(snap.DocID); err != nil {
+		t.Fatal(err)
+	}
+	return s, fid, spare.Sketch.ID, drw.DocID
+}
+
+func TestFeatureEditValidatesDownstreamAndPreservesLinkedDrawing(t *testing.T) {
+	s, base, sketch, drw := downstreamFixture(t)
+	part, drawing := s.ws.activeTab(), s.ws.findTab(drw)
+	unchanged := func() func() {
+		prev, err := part.marshalDoc()
+		if err != nil {
+			t.Fatal(err)
+		}
+		partRev, drwRev, before, undo, redo := part.rev, drawing.rev, part.partBuild, len(part.undo), len(part.redo)
+		return func() {
+			cur, err := part.marshalDoc()
+			if err != nil || string(cur) != string(prev) || part.rev != partRev || drawing.rev != drwRev || part.partBuild != before || len(part.undo) != undo || len(part.redo) != redo {
+				t.Fatal("failed feature edit leaked into the model, undo history or drawing")
+			}
+		}
+	}
+	before := s.State()
+	in, err := s.GetFeature(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Depth = 17
+	if _, err = s.UpdateFeature(base, in); err != nil {
+		t.Fatal(err)
+	}
+	s.Undo()
+	check := unchanged()
+	in.EditID = base
+	in.SketchID = sketch
+	if p, err := s.PreviewFeature(in); err != nil || p.Error == "" {
+		t.Fatalf("preview missed downstream error: %q %v", p.Error, err)
+	}
+	check()
+	if _, err = s.UpdateFeature(base, in); err == nil {
+		t.Fatal("removed active fillet source")
+	}
+	check()
+	if _, err = s.AddFeature(FeatureInput{Kind: "shell", Thickness: 1, Faces: []cad.FaceRef{{TopoID: "missing", Normal: cad.V3(0, 0, 1)}}}); err == nil {
+		t.Fatal("accepted missing shell selector")
+	}
+	check()
+	if got := s.Redo(); got.Volume <= before.Volume || drawing.rev == 0 {
+		t.Fatal("lost redo")
+	}
+	start, err := s.BeginSketch("Front")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check = unchanged()
+	if _, err = s.AddFeature(FeatureInput{Kind: "extrude", SketchID: start.Sketch.ID, Depth: 10}); err == nil {
+		t.Fatal("accepted empty sketch")
+	}
+	check()
+	if s.State().Sketch == nil || part.editID != start.Sketch.ID {
+		t.Fatal("empty contour closed the active sketch")
+	}
+}

@@ -406,7 +406,19 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		}
 
 		if res.cache != nil && res.cache.complete {
-			res.cache.remember(digest, f, res)
+			// Resolved selectors become part of the saved record. Capture
+			// their updated endpoints/classes in this checkpoint too.
+			switch f.Kind {
+			case FeatChamfer, FeatFillet, FeatShell, FeatDraft:
+				if current, err := d.featureDigest(f); err == nil {
+					digest = current
+				} else {
+					res.cache.complete = false
+				}
+			}
+			if res.cache.complete {
+				res.cache.remember(digest, f, res)
+			}
 		}
 		if d.RollbackAfter != "" && f.ID == d.RollbackAfter {
 			rolled = true
@@ -471,47 +483,6 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		}
 	}
 	return res
-}
-
-// PreviewFeature evaluates a candidate (new or modified) feature without mutating
-// the document, returning the preview BuildResult for viewport ghost rendering.
-func (d *Document) PreviewFeature(f *Feature) (*BuildResult, error) {
-	if f == nil {
-		return nil, fmt.Errorf("缺少预览特征")
-	}
-	data, err := d.Marshal()
-	if err != nil {
-		return nil, err
-	}
-	cp, err := UnmarshalDocument(data)
-	if err != nil {
-		return nil, err
-	}
-	fCopy := *f
-	fCopy.Edges = append([]EdgeRef{}, f.Edges...)
-	fCopy.Faces = append([]FaceRef{}, f.Faces...)
-	fCopy.TargetFaces = append([]FaceRef{}, f.TargetFaces...)
-	fCopy.ProfileSketchIDs = append([]string{}, f.ProfileSketchIDs...)
-	fCopy.GuideSketchIDs = append([]string{}, f.GuideSketchIDs...)
-	if fCopy.ID == "" {
-		fCopy.ID = "preview"
-	}
-	replaced := false
-	for i, existing := range cp.Features {
-		if existing.ID == fCopy.ID {
-			cp.Features[i] = &fCopy
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		cp.Features = append(cp.Features, &fCopy)
-	}
-	res := cp.Rebuild()
-	if fCopy.Error != "" {
-		return res, fmt.Errorf("%s", fCopy.Error)
-	}
-	return res, nil
 }
 
 func mergeBodyIntoList(bodies []*Mesh, add *Mesh) []*Mesh {
@@ -710,123 +681,6 @@ func mirrorSupport(name string) Plane {
 	default:
 		return PlaneXY()
 	}
-}
-
-// shellFeature hollows every body built so far.
-func (d *Document) shellFeature(f *Feature, res *BuildResult) (*Mesh, error) {
-	if len(res.Bodies) == 0 {
-		return nil, fmt.Errorf("抽壳需要已有实体")
-	}
-	shells := make([]*Mesh, len(res.Bodies))
-	removed := &Mesh{}
-	for i, b := range res.Bodies {
-		shell, rem, err := ShellMesh(b, f.Thickness, f.Faces)
-		if err != nil {
-			return nil, err
-		}
-		shells[i] = shell
-		removed.Append(rem)
-	}
-	for i := range shells {
-		res.Bodies[i] = shells[i]
-	}
-	return removed, nil
-}
-
-// detailMesh applies a chamfer or fillet to straight OR curved edges (both
-// convex and concave), matching TopoID/EdgeGroup first and proximity second.
-func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
-	if len(f.Edges) == 0 {
-		return nil, fmt.Errorf("未选择边线")
-	}
-	if f.Kind == FeatChamfer && f.Distance <= 0 {
-		return nil, fmt.Errorf("倒角距离必须大于 0")
-	}
-	if f.Kind == FeatFillet && f.Radius <= 0 {
-		return nil, fmt.Errorf("圆角半径必须大于 0")
-	}
-
-	d2 := f.Distance2
-	if d2 <= 0 {
-		d2 = f.Distance
-	}
-
-	// Check for curved EdgeGroups first (circles/arcs/polylines matched by TopoID).
-	handledRef := make([]bool, len(f.Edges))
-	effect := &Mesh{}
-	for bi, body := range res.Bodies {
-		tess := body.BuildTessellation("det")
-		for ei, ref := range f.Edges {
-			if handledRef[ei] || ref.TopoID == "" {
-				continue
-			}
-			for _, eg := range tess.EdgeGroups {
-				if eg.ID == ref.TopoID && eg.CurveKind != "line" {
-					val := f.Distance
-					val2 := d2
-					if f.Kind == FeatFillet {
-						val, val2 = f.Radius, f.Radius
-					}
-					updated, tool, err := applyCurvedChainDetail(res.Bodies[bi], eg, f.Kind == FeatFillet, val, val2, f.ID)
-					if err == nil && tool != nil {
-						res.Bodies[bi] = updated
-						effect.Append(tool)
-						handledRef[ei] = true
-					}
-					break
-				}
-			}
-		}
-	}
-
-	type hit struct {
-		body int
-		edge StructuralEdge
-	}
-	var hits []hit
-	for ei, ref := range f.Edges {
-		if handledRef[ei] {
-			continue
-		}
-		matched := false
-		for bi, body := range res.Bodies {
-			min, max := body.Bounds()
-			tol := max.Sub(min).Len() * 0.01
-			if tol < 0.2 {
-				tol = 0.2
-			}
-			if se, ok := MatchEdge(body.StructuralEdges(20), ref, tol); ok {
-				hits = append(hits, hit{body: bi, edge: se})
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return nil, fmt.Errorf("找不到所选的边线，模型可能已改变")
-		}
-	}
-	for hi, h := range hits {
-		var tool *Mesh
-		if f.Kind == FeatChamfer {
-			tool = ChamferCutterAsym(h.edge, f.Distance, d2)
-		} else {
-			tool = FilletCutter(h.edge, f.Radius)
-		}
-		if tool == nil || tool.Volume() < 1e-9 {
-			continue
-		}
-		retagMeshFeature(tool, f.ID, fmt.Sprintf("e%d", hi))
-		if h.edge.Convex {
-			res.Bodies[h.body] = Subtract(res.Bodies[h.body], tool)
-		} else {
-			res.Bodies[h.body] = Union(res.Bodies[h.body], tool)
-		}
-		effect.Append(tool)
-	}
-	if effect.Volume() < 1e-9 {
-		return nil, fmt.Errorf("所选边线无法生成圆角/倒角")
-	}
-	return effect, nil
 }
 
 // holeMesh builds the cutter for a hole wizard feature via BuildHoleWizardCutter.
