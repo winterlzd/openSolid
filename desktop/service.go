@@ -196,6 +196,7 @@ type SketchView struct {
 
 // RefPlaneView describes a user-created reference plane.
 type RefPlaneView struct {
+	Error  string   `json:"error,omitempty"`
 	ID     string   `json:"id"`
 	Name   string   `json:"name"`
 	Origin cad.Vec3 `json:"origin"`
@@ -206,6 +207,7 @@ type RefPlaneView struct {
 
 // RefAxisView describes a user-created reference axis.
 type RefAxisView struct {
+	Error  string   `json:"error,omitempty"`
 	ID     string   `json:"id"`
 	Name   string   `json:"name"`
 	Origin cad.Vec3 `json:"origin"`
@@ -231,6 +233,7 @@ type RefPlaneInput struct {
 
 // RefAxisInput creates a reference axis (twoPoint, edge, twoPlane).
 type RefAxisInput struct {
+	EdgeID string   `json:"edgeId,omitempty"`
 	Name   string   `json:"name"`
 	Kind   string   `json:"kind,omitempty"` // "twoPoint"|"edge"|"twoPlane"
 	Plane1 string   `json:"plane1,omitempty"`
@@ -328,6 +331,7 @@ type MassResult struct {
 
 // Snapshot is everything the page needs to draw the whole window.
 type Snapshot struct {
+	Rebuild        *cad.RebuildStats    `json:"rebuild,omitempty"`
 	Design         *cad.DesignState     `json:"design,omitempty"`
 	Imported       *ImportedView        `json:"imported,omitempty"`
 	ExactAvailable bool                 `json:"exactAvailable,omitempty"`
@@ -1186,30 +1190,9 @@ func (s *Solid) CancelSketch() Snapshot {
 	return s.unlockAndNotify(false)
 }
 
-// DeleteSketch removes a sketch and the features that depend on it.
+// DeleteSketch removes a sketch that has no dependent history.
 func (s *Solid) DeleteSketch(id string) Snapshot {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil || t.partDoc.Sketch(id) == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap
-	}
-	t.pushUndo("删除草图")
-	t.partDoc.RemoveSketch(id)
-	if t.editID == id {
-		t.editID = ""
-		t.sketchSession = nil
-		t.dragSession = nil
-	}
-	delete(t.hiddenIDs, "sketch:"+id)
-	t.syncDirty()
-	s.rebuildTabLocked(t)
-	t.rev++
-	t.bodyRev++
-	t.sketchRev++
-	t.last = "已删除草图"
-	return s.unlockAndNotify(false)
+	return s.historyCommand(cad.HistoryChange{Action: "delete", ID: id, Kind: "sketch"})
 }
 
 // AddEntity creates a line, circle, arc, point, ellipse, spline, or text entity.
@@ -2745,50 +2728,13 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 	return f, nil
 }
 
-// DeleteFeature removes a feature from the history.
+// DeleteFeature deletes an independent feature. Use ChangeHistory for dependent nodes.
 func (s *Solid) DeleteFeature(id string) Snapshot {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(false)
-		s.mu.Unlock()
-		return snap
-	}
-	if f := t.partDoc.Feature(id); f != nil {
-		t.pushUndo("删除" + f.Name)
-		t.partDoc.RemoveFeature(id)
-		t.syncDirty()
-		s.rebuildTabLocked(t)
-		t.rev++
-		t.bodyRev++
-		t.last = "已删除特征"
-	}
-	return s.unlockAndNotify(false)
+	return s.historyCommand(cad.HistoryChange{Action: "delete", ID: id, Kind: "feature"})
 }
 
-// ToggleSuppress suppresses or unsuppresses a feature without deleting it.
 func (s *Solid) ToggleSuppress(id string) Snapshot {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(false)
-		s.mu.Unlock()
-		return snap
-	}
-	if f := t.partDoc.Feature(id); f != nil {
-		t.pushUndo("压缩/解除压缩")
-		f.Suppressed = !f.Suppressed
-		t.syncDirty()
-		s.rebuildTabLocked(t)
-		t.rev++
-		t.bodyRev++
-		if f.Suppressed {
-			t.last = "已压缩" + f.Name
-		} else {
-			t.last = "已解除压缩" + f.Name
-		}
-	}
-	return s.unlockAndNotify(false)
+	return s.historyCommand(cad.HistoryChange{Action: "suppress", ID: id, Kind: "feature"})
 }
 
 // RollbackTo moves the rollback bar via Document.RollbackAfter
@@ -2823,48 +2769,9 @@ func (s *Solid) RollbackTo(featureID string) Snapshot {
 	return s.unlockAndNotify(false)
 }
 
-// ReorderFeature moves feature id directly before beforeID (or to end when beforeID == "").
+// ReorderFeature validates the proposed sequence and rebuilds before committing.
 func (s *Solid) ReorderFeature(id, beforeID string) (Snapshot, error) {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
-	}
-	srcIdx := -1
-	for i, f := range t.partDoc.Features {
-		if f.ID == id {
-			srcIdx = i
-			break
-		}
-	}
-	if srcIdx < 0 {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("特征不存在")
-	}
-	t.pushUndo("调整特征顺序")
-	f := t.partDoc.Features[srcIdx]
-	t.partDoc.Features = append(t.partDoc.Features[:srcIdx], t.partDoc.Features[srcIdx+1:]...)
-	dstIdx := len(t.partDoc.Features)
-	if beforeID != "" {
-		for i, other := range t.partDoc.Features {
-			if other.ID == beforeID {
-				dstIdx = i
-				break
-			}
-		}
-	}
-	t.partDoc.Features = append(t.partDoc.Features, nil)
-	copy(t.partDoc.Features[dstIdx+1:], t.partDoc.Features[dstIdx:])
-	t.partDoc.Features[dstIdx] = f
-	t.syncDirty()
-	s.rebuildTabLocked(t)
-	t.rev++
-	t.bodyRev++
-	t.last = "已调整" + f.Name + "顺序"
-	return s.unlockAndNotify(false), nil
+	return s.ChangeHistory(cad.HistoryChange{Action: "reorder", Kind: "feature", ID: id, BeforeID: beforeID}, "", 0)
 }
 
 // RenameItem renames a part, assembly, drawing, component, sheet, sketch, feature, or reference geometry.
@@ -3094,49 +3001,21 @@ func (s *Solid) AddRefPlane(in RefPlaneInput) (Snapshot, error) {
 	return s.unlockAndNotify(true), nil
 }
 
-// AddRefAxis creates a custom reference axis using kernel BuildRefAxis.
+// AddRefAxis retains source references for later rebuilds when available.
 func (s *Solid) AddRefAxis(in RefAxisInput) (Snapshot, error) {
 	s.mu.Lock()
 	t, err := s.requirePartTab()
 	if err != nil {
-		snap := s.snapshot(true)
 		s.mu.Unlock()
-		return snap, err
+		return Snapshot{}, err
 	}
-	kind := in.Kind
-	if kind == "" {
-		if in.Plane1 != "" && in.Plane2 != "" {
-			kind = "twoPlane"
-		} else if in.A.Dist(in.B) > 1e-6 {
-			kind = "twoPoint"
-		} else {
-			kind = "dir"
-		}
-	}
-	a, b := in.A, in.B
-	if kind == "dir" {
-		a, b = in.Origin, in.Dir
-	}
-	p1 := s.resolvePlaneNamed(in.Plane1)
-	p2 := s.resolvePlaneNamed(in.Plane2)
-	orig, dir, err := cad.BuildRefAxis(kind, p1, p2, a, b)
+	ra, err := newReferenceAxis(t, in)
 	if err != nil {
-		snap := s.snapshot(true)
 		s.mu.Unlock()
-		return snap, err
+		return Snapshot{}, err
 	}
 	t.pushUndo("新建参考基准轴")
-	name := strings.TrimSpace(in.Name)
-	if name == "" {
-		name = fmt.Sprintf("基准轴%d", len(t.partDoc.RefAxes)+1)
-	}
-	ra := &cad.RefAxis{
-		ID:     t.partDoc.NewID("ra"),
-		Name:   name,
-		Kind:   kind,
-		Origin: orig,
-		Dir:    dir,
-	}
+	ra.ID = t.partDoc.NewID("ra")
 	t.partDoc.RefAxes = append(t.partDoc.RefAxes, ra)
 	t.syncDirty()
 	t.created = ra.ID
@@ -3145,80 +3024,12 @@ func (s *Solid) AddRefAxis(in RefAxisInput) (Snapshot, error) {
 	return s.unlockAndNotify(true), nil
 }
 
-// DeleteRefPlane deletes a custom reference plane.
 func (s *Solid) DeleteRefPlane(id string) Snapshot {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap
-	}
-	idx := -1
-	for i, rp := range t.partDoc.RefPlanes {
-		if rp.ID == id {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap
-	}
-	t.pushUndo("删除参考基准面")
-	t.partDoc.RefPlanes = append(t.partDoc.RefPlanes[:idx], t.partDoc.RefPlanes[idx+1:]...)
-	delete(t.hiddenIDs, "refPlane:"+id)
-	t.syncDirty()
-	s.rebuildTabLocked(t)
-	t.rev++
-	t.bodyRev++
-	t.last = "已删除参考基准面"
-	return s.unlockAndNotify(false)
+	return s.historyCommand(cad.HistoryChange{Action: "delete", ID: id, Kind: "refPlane"})
 }
 
-// DeleteRefAxis deletes a custom reference axis.
 func (s *Solid) DeleteRefAxis(id string) Snapshot {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap
-	}
-	idx := -1
-	for i, ra := range t.partDoc.RefAxes {
-		if ra.ID == id {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap
-	}
-	t.pushUndo("删除参考基准轴")
-	t.partDoc.RefAxes = append(t.partDoc.RefAxes[:idx], t.partDoc.RefAxes[idx+1:]...)
-	delete(t.hiddenIDs, "refAxis:"+id)
-	t.syncDirty()
-	t.rev++
-	t.last = "已删除参考基准轴"
-	return s.unlockAndNotify(true)
-}
-
-func (s *Solid) resolvePlaneNamed(name string) cad.Plane {
-	if rp := s.findRefPlane(name); rp != nil {
-		return rp.Plane
-	}
-	switch name {
-	case "Top", "上视基准面":
-		return cad.PlaneXZ()
-	case "Right", "右视基准面":
-		return cad.PlaneYZ()
-	default:
-		return cad.PlaneXY()
-	}
+	return s.historyCommand(cad.HistoryChange{Action: "delete", ID: id, Kind: "refAxis"})
 }
 
 // HoleStandards returns the kernel's ISO and ANSI Hole Wizard fastener tables.
@@ -3289,15 +3100,38 @@ func (s *Solid) SectionView(origin, normal cad.Vec3) SectionViewResult {
 	}
 }
 
-// RebuildAll forces a full kernel rebuild of the active document (part, assembly, or drawing).
-func (s *Solid) RebuildAll() Snapshot {
+// RebuildAll forces a full kernel rebuild of the active document.
+func (s *Solid) RebuildAll() Snapshot { return s.rebuildWorkspace(true) }
+
+// RebuildChanged checks the active history and reuses unchanged part geometry.
+func (s *Solid) RebuildChanged() Snapshot { return s.rebuildWorkspace(false) }
+
+func (s *Solid) rebuildWorkspace(force bool) Snapshot {
 	s.mu.Lock()
 	t := s.ws.activeTab()
+	if force && t.kind == DocKindPart {
+		t.partBuild = nil
+	}
 	s.rebuildTabLocked(t)
 	t.rev++
 	t.bodyRev++
 	t.sketchRev++
 	t.last = "模型已重建"
+	if t.kind == DocKindPart {
+		stats := t.partBuild.Stats
+		if force {
+			t.last = fmt.Sprintf("已强制重建 %d 个特征", stats.Evaluated)
+		} else {
+			t.last = fmt.Sprintf("已重建 %d 个特征，复用 %d 个", stats.Evaluated, stats.Reused)
+		}
+		if len(t.partBuild.Warnings) > 0 {
+			t.last = t.partBuild.Warnings[0]
+		}
+		if t.partBuild.Error != "" {
+			t.last = t.partBuild.Error
+		}
+		t.syncDirty()
+	}
 	return s.unlockAndNotify(false)
 }
 
@@ -3558,6 +3392,7 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	refPlanes := make([]RefPlaneView, 0, len(t.partDoc.RefPlanes))
 	for _, rp := range t.partDoc.RefPlanes {
 		refPlanes = append(refPlanes, RefPlaneView{
+			Error:  t.partBuild.PlaneErrors[rp.ID],
 			ID:     rp.ID,
 			Name:   rp.Name,
 			Origin: rp.Plane.Origin,
@@ -3569,6 +3404,7 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	refAxes := make([]RefAxisView, 0, len(t.partDoc.RefAxes))
 	for _, ra := range t.partDoc.RefAxes {
 		refAxes = append(refAxes, RefAxisView{
+			Error:  t.partBuild.AxisErrors[ra.ID],
 			ID:     ra.ID,
 			Name:   ra.Name,
 			Origin: ra.Origin,
@@ -3635,6 +3471,8 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		}
 		p.Sketches = append(p.Sketches, view)
 	}
+	stats := t.partBuild.Stats
+	p.Rebuild = &stats
 	design := t.partDoc.DesignState()
 	p.Design = &design
 	p.Features = t.partDoc.Summary(t.partBuild)

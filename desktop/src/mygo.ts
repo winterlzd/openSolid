@@ -820,6 +820,34 @@ export interface FeatureSummary {
   children?: string[];
 }
 
+export interface HistoryChange {
+  action: string;
+  id: string;
+  kind?: string;
+  beforeId?: string;
+  cascade?: boolean;
+}
+
+export interface HistoryImpact {
+  node: HistoryNode;
+  parents: HistoryNode[];
+  dependents: HistoryNode[];
+}
+
+/**
+ * HistoryNode records explicit references only. A merge or a cut without a
+ * target reference also depends on the running body set, checked by trial.
+ */
+export interface HistoryNode {
+  id: string;
+  name: string;
+  kind: string;
+  parents?: string[];
+  children?: string[];
+  problem?: string;
+  suppressed?: boolean;
+}
+
 /** HoleStandardSpec defines a standard fastener hole from ISO or ANSI tables. */
 export interface HoleStandardSpec {
   /** "ISO" | "ANSI" */
@@ -1121,6 +1149,18 @@ export interface Quat {
   w: number;
 }
 
+/**
+ * RebuildStats counts active features only. A suppressed or rolled-back
+ * feature does not contribute to either count.
+ */
+export interface RebuildStats {
+  reused: number;
+  evaluated: number;
+  firstChanged?: string;
+  reusedDisplay: boolean;
+  forced: boolean;
+}
+
 /** Recovery entries are private to the current user. Only metadata crosses IPC. */
 export interface RecoveryEntry {
   id: string;
@@ -1132,6 +1172,10 @@ export interface RecoveryEntry {
 
 /** RefAxis is a reference axis in 3D model space. */
 export interface RefAxis {
+  plane1?: string;
+  plane2?: string;
+  edgeId?: TopoID;
+  edgeKind?: string;
   id: string;
   name: string;
   /** "twoPoint"|"twoPlane"|"cylinder"|"edge" */
@@ -1143,6 +1187,7 @@ export interface RefAxis {
 
 /** RefAxisInput creates a reference axis (twoPoint, edge, twoPlane). */
 export interface RefAxisInput {
+  edgeId?: string;
   name: string;
   /** "twoPoint"|"edge"|"twoPlane" */
   kind?: string;
@@ -1156,6 +1201,7 @@ export interface RefAxisInput {
 
 /** RefAxisView describes a user-created reference axis. */
 export interface RefAxisView {
+  error?: string;
   id: string;
   name: string;
   origin: Vec3;
@@ -1201,6 +1247,7 @@ export interface RefPlaneInput {
 
 /** RefPlaneView describes a user-created reference plane. */
 export interface RefPlaneView {
+  error?: string;
   id: string;
   name: string;
   origin: Vec3;
@@ -1301,6 +1348,7 @@ export interface SketchView {
 
 /** Snapshot is everything the page needs to draw the whole window. */
 export interface Snapshot {
+  rebuild?: RebuildStats;
   design?: DesignState;
   imported?: ImportedView;
   exactAvailable?: boolean;
@@ -1442,7 +1490,7 @@ export const Solid = {
   addRectangle: bind<[Vec2, Vec2], Snapshot>("Solid.AddRectangle", (a: Vec2, b: Vec2) => [a, b]),
   /** AddRectangleEx draws a corner, center, 3-point, or parallelogram rectangle using kernel builders. */
   addRectangleEx: bind<[string, Vec2[], boolean], Snapshot>("Solid.AddRectangleEx", (mode: string, pts: Vec2[], construction: boolean) => [mode, pts, construction]),
-  /** AddRefAxis creates a custom reference axis using kernel BuildRefAxis. */
+  /** AddRefAxis retains source references for later rebuilds when available. */
   addRefAxis: bind<[RefAxisInput], Snapshot>("Solid.AddRefAxis", (in_: RefAxisInput) => [in_]),
   /** AddRefPlane creates a custom reference plane using kernel BuildRefPlane. */
   addRefPlane: bind<[RefPlaneInput], Snapshot>("Solid.AddRefPlane", (in_: RefPlaneInput) => [in_]),
@@ -1485,6 +1533,11 @@ export const Solid = {
    * made during the current EditSketch session.
    */
   cancelSketch: bind<[], Snapshot>("Solid.CancelSketch", () => []),
+  /**
+   * ChangeHistory checks that a confirmation was made for the same revision.
+   * Nothing is published to assemblies or drawings until trial rebuild succeeds.
+   */
+  changeHistory: bind<[HistoryChange, string, number], Snapshot>("Solid.ChangeHistory", (in_: HistoryChange, docID: string, revision: number) => [in_, docID, revision]),
   /** CheckGeometry validates watertightness, orientation, and volumes across built bodies. */
   checkGeometry: bind<[], CheckGeometryResult>("Solid.CheckGeometry", () => []),
   /**
@@ -1554,15 +1607,13 @@ export const Solid = {
   deleteExplodeStep: bind<[string, string], Snapshot>("Solid.DeleteExplodeStep", (viewID: string, stepID: string) => [viewID, stepID]),
   /** DeleteExplodedView removes an exploded view from the assembly. */
   deleteExplodedView: bind<[string], Snapshot>("Solid.DeleteExplodedView", (viewID: string) => [viewID]),
-  /** DeleteFeature removes a feature from the history. */
+  /** DeleteFeature deletes an independent feature. Use ChangeHistory for dependent nodes. */
   deleteFeature: bind<[string], Snapshot>("Solid.DeleteFeature", (id: string) => [id]),
   /** DeleteMate removes a mate constraint and re-solves the assembly. */
   deleteMate: bind<[string], Snapshot>("Solid.DeleteMate", (mateID: string) => [mateID]),
-  /** DeleteRefAxis deletes a custom reference axis. */
   deleteRefAxis: bind<[string], Snapshot>("Solid.DeleteRefAxis", (id: string) => [id]),
-  /** DeleteRefPlane deletes a custom reference plane. */
   deleteRefPlane: bind<[string], Snapshot>("Solid.DeleteRefPlane", (id: string) => [id]),
-  /** DeleteSketch removes a sketch and the features that depend on it. */
+  /** DeleteSketch removes a sketch that has no dependent history. */
   deleteSketch: bind<[string], Snapshot>("Solid.DeleteSketch", (id: string) => [id]),
   /** DesignTableCSV exposes only configuration cells, never display geometry. */
   designTableCSV: bind<[], string>("Solid.DesignTableCSV", () => []),
@@ -1621,6 +1672,8 @@ export const Solid = {
   flipMateAlignment: bind<[string], Snapshot>("Solid.FlipMateAlignment", (mateID: string) => [mateID]),
   /** GetFeature returns the current editable FeatureInput parameters for a feature. */
   getFeature: bind<[string], FeatureInput>("Solid.GetFeature", (id: string) => [id]),
+  /** Expose direct parents and downstream references before a tree operation. */
+  historyImpact: bind<[string], HistoryImpact>("Solid.HistoryImpact", (id: string) => [id]),
   /** HoleStandards returns the kernel's ISO and ANSI Hole Wizard fastener tables. */
   holeStandards: bind<[], HoleStandardSpec[]>("Solid.HoleStandards", () => []),
   /** InferMateKind returns the SolidWorks Quick Mates default mate kind and all valid kinds for (refA, refB). */
@@ -1698,8 +1751,10 @@ export const Solid = {
    * in the final body. A failed trial must not change undo history or linked tabs.
    */
   reattachSketchSupport: bind<[string, SketchSupportInput], Snapshot>("Solid.ReattachSketchSupport", (id: string, in_: SketchSupportInput) => [id, in_]),
-  /** RebuildAll forces a full kernel rebuild of the active document (part, assembly, or drawing). */
+  /** RebuildAll forces a full kernel rebuild of the active document. */
   rebuildAll: bind<[], Snapshot>("Solid.RebuildAll", () => []),
+  /** RebuildChanged checks the active history and reuses unchanged part geometry. */
+  rebuildChanged: bind<[], Snapshot>("Solid.RebuildChanged", () => []),
   /** RecoverDocument always opens a separate, unsaved document. */
   recoverDocument: bind<[string], Snapshot>("Solid.RecoverDocument", (id: string) => [id]),
   /** Redo reapplies the change Undo reverted on the active tab. */
@@ -1708,7 +1763,7 @@ export const Solid = {
   removeComponent: bind<[string], Snapshot>("Solid.RemoveComponent", (compID: string) => [compID]),
   /** RenameItem renames a part, assembly, drawing, component, sheet, sketch, feature, or reference geometry. */
   renameItem: bind<[string, string, string], Snapshot>("Solid.RenameItem", (kind: string, id: string, name: string) => [kind, id, name]),
-  /** ReorderFeature moves feature id directly before beforeID (or to end when beforeID == ""). */
+  /** ReorderFeature validates the proposed sequence and rebuilds before committing. */
   reorderFeature: bind<[string, string], Snapshot>("Solid.ReorderFeature", (id: string, beforeID: string) => [id, beforeID]),
   /**
    * RepairMate matches only geometrically unique references on the original
@@ -1770,7 +1825,6 @@ export const Solid = {
   toggleConstruction: bind<[string[]], Snapshot>("Solid.ToggleConstruction", (ids: string[]) => [ids]),
   /** ToggleMateSuppress toggles suppression of a mate constraint. */
   toggleMateSuppress: bind<[string], Snapshot>("Solid.ToggleMateSuppress", (mateID: string) => [mateID]),
-  /** ToggleSuppress suppresses or unsuppresses a feature without deleting it. */
   toggleSuppress: bind<[string], Snapshot>("Solid.ToggleSuppress", (id: string) => [id]),
   /** TrimCorner trims/extends two intersecting lines to meet at their corner. */
   trimCorner: bind<[string, Vec2, string, Vec2], Snapshot>("Solid.TrimCorner", (idA: string, keepA: Vec2, idB: string, keepB: Vec2) => [idA, keepA, idB, keepB]),

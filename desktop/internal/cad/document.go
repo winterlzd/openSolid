@@ -52,12 +52,16 @@ type RefPlane struct {
 
 // RefAxis is a reference axis in 3D model space.
 type RefAxis struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Kind   string `json:"kind"` // "twoPoint"|"twoPlane"|"cylinder"|"edge"
-	Origin Vec3   `json:"origin"`
-	Dir    Vec3   `json:"dir"`
-	Hidden bool   `json:"hidden,omitempty"`
+	Plane1   string `json:"plane1,omitempty"`
+	Plane2   string `json:"plane2,omitempty"`
+	EdgeID   TopoID `json:"edgeId,omitempty"`
+	EdgeKind string `json:"edgeKind,omitempty"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"` // "twoPoint"|"twoPlane"|"cylinder"|"edge"
+	Origin   Vec3   `json:"origin"`
+	Dir      Vec3   `json:"dir"`
+	Hidden   bool   `json:"hidden,omitempty"`
 }
 
 // RefPoint is a reference point in 3D model space.
@@ -230,6 +234,9 @@ func (d *Document) RemoveFeature(id string) {
 
 // BuildResult is the rebuilt geometry of a document.
 type BuildResult struct {
+	AxisErrors      map[string]string
+	Stats           RebuildStats
+	cache           *rebuildCache
 	ImportedMetrics *ExactMetrics
 	SupportErrors   map[string]string
 	PlaneErrors     map[string]string
@@ -247,7 +254,9 @@ type BuildResult struct {
 // Rebuild evaluates the history in order up to RollbackAfter: every feature sees
 // the bodies left by the ones before it, and a failure marks the feature
 // without discarding the geometry built so far.
-func (d *Document) Rebuild() *BuildResult {
+func (d *Document) Rebuild() *BuildResult { return d.rebuild(nil, false) }
+
+func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult {
 	res := &BuildResult{
 		SupportErrors: map[string]string{},
 		Effects:       map[string]*Mesh{},
@@ -256,6 +265,16 @@ func (d *Document) Rebuild() *BuildResult {
 		ParentChild:   map[string][]string{},
 	}
 
+	res.Stats.Forced = previous == nil
+	if keepCache {
+		res.cache = &rebuildCache{complete: true}
+		if d.Imported != nil {
+			res.cache.imported = d.Imported.SHA256
+		}
+		if previous != nil && previous.imported != res.cache.imported {
+			previous = nil
+		}
+	}
 	if d.Imported != nil {
 		metrics, mesh, _, err := d.Imported.decode(true)
 		if err != nil {
@@ -287,9 +306,33 @@ func (d *Document) Rebuild() *BuildResult {
 		var mesh *Mesh
 		err := d.refreshSketchSupportPlanes(res, refreshedSketches, f)
 		if err == nil {
+			err = d.refreshFeatureReferences(f, res)
+		}
+		var digest [32]byte
+		if err == nil && res.cache != nil && res.cache.complete {
+			var hashErr error
+			digest, hashErr = d.featureDigest(f)
+			if hashErr != nil {
+				res.cache.complete = false
+			} else if res.cache.restore(previous, digest, f, res) {
+				if d.RollbackAfter != "" && f.ID == d.RollbackAfter {
+					rolled = true
+				}
+				continue
+			}
+		}
+		previous = nil
+		res.Stats.Evaluated++
+		if res.Stats.FirstChanged == "" {
+			res.Stats.FirstChanged = f.ID
+		}
+		if err == nil {
 			mesh, err = d.featureMesh(f, res)
 		}
 		if err != nil {
+			if res.cache != nil {
+				res.cache.complete = false
+			}
 			f.Error = err.Error()
 			res.Warnings = append(res.Warnings, fmt.Sprintf("%s：%s", f.Name, err))
 			if d.RollbackAfter != "" && f.ID == d.RollbackAfter {
@@ -362,6 +405,9 @@ func (d *Document) Rebuild() *BuildResult {
 			}
 		}
 
+		if res.cache != nil && res.cache.complete {
+			res.cache.remember(digest, f, res)
+		}
 		if d.RollbackAfter != "" && f.ID == d.RollbackAfter {
 			rolled = true
 		}
@@ -376,6 +422,16 @@ func (d *Document) Rebuild() *BuildResult {
 		}
 	}
 
+	for _, a := range d.RefAxes {
+		if msg := res.AxisErrors[a.ID]; msg != "" {
+			res.Warnings = append(res.Warnings, a.Name+"："+msg)
+		}
+	}
+	for _, n := range d.History(res) {
+		if len(n.Children) > 0 {
+			res.ParentChild[n.ID] = n.Children
+		}
+	}
 	// Drop bodies a cut removed entirely.
 	kept := res.Bodies[:0]
 	for _, b := range res.Bodies {
@@ -384,10 +440,23 @@ func (d *Document) Rebuild() *BuildResult {
 		}
 	}
 	res.Bodies = kept
-	res.BodyTess = make([]*Tessellation, len(res.Bodies))
-	for i, b := range res.Bodies {
-		res.Volume += b.Volume()
-		res.BodyTess[i] = b.BuildTessellation(fmt.Sprintf("body%d", i+1))
+	if previous != nil && previous.complete && previous.display != nil && len(previous.entries) == len(res.cache.entries) && len(previous.display) == len(res.Bodies) {
+		res.cache.display = previous.display
+		res.BodyTess = copyDisplay(previous.display)
+		for i, b := range res.Bodies {
+			b.EnsureTopology(res.BodyTess[i].BodyID)
+			res.Volume += b.Volume()
+		}
+		res.Stats.ReusedDisplay = true
+	} else {
+		res.BodyTess = make([]*Tessellation, len(res.Bodies))
+		for i, b := range res.Bodies {
+			res.Volume += b.Volume()
+			res.BodyTess[i] = b.BuildTessellation(fmt.Sprintf("body%d", i+1))
+		}
+		if res.cache != nil && res.cache.complete {
+			res.cache.rememberDisplay(res.BodyTess)
+		}
 	}
 	if len(res.Bodies) == 0 && len(d.Features) > 0 && d.RollbackAfter == "" {
 		hasActive := false
@@ -790,6 +859,12 @@ func (d *Document) Marshal() ([]byte, error) {
 	if d.Imported != nil {
 		cp.Version = 4
 	}
+	for _, axis := range d.RefAxes {
+		if axis.Plane1 != "" || axis.Plane2 != "" || axis.EdgeID != "" {
+			cp.Version = DocumentVersion
+			break
+		}
+	}
 	if d.Design != nil {
 		cp.SyncDesign()
 		cp.Version = DocumentVersion
@@ -885,25 +960,10 @@ type FeatureSummary struct {
 func (d *Document) Summary(res *BuildResult) []FeatureSummary {
 	children := make(map[string][]string)
 	parents := make(map[string][]string)
-	for _, f := range d.Features {
-		var p []string
-		if f.SketchID != "" {
-			p = append(p, f.SketchID)
-		}
-		if f.PathSketchID != "" {
-			p = append(p, f.PathSketchID)
-		}
-		if f.SecondSketchID != "" {
-			p = append(p, f.SecondSketchID)
-		}
-		p = append(p, f.ProfileSketchIDs...)
-		if f.SourceFeature != "" {
-			p = append(p, f.SourceFeature)
-			children[f.SourceFeature] = append(children[f.SourceFeature], f.ID)
-		}
-		parents[f.ID] = p
+	for _, n := range d.History(res) {
+		children[n.ID] = n.Children
+		parents[n.ID] = n.Parents
 	}
-
 	out := make([]FeatureSummary, 0, len(d.Features))
 	for _, f := range d.Features {
 		v := 0.0
@@ -978,8 +1038,10 @@ func (d *Document) patternPlacements(f *Feature) ([]patternPlacement, error) {
 					axis = V3(1, 0, 0)
 				case "y":
 					axis = V3(0, 1, 0)
-				default:
+				case "", "z", "Z":
 					axis = V3(0, 0, 1)
+				default:
+					return nil, fmt.Errorf("找不到阵列基准轴 %s", f.Axis)
 				}
 			}
 		}

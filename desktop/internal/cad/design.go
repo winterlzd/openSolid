@@ -349,7 +349,7 @@ func (d *Document) applyDesignRow(row *DesignRow) (*BuildResult, error) {
 			}
 		}
 	}
-	build := d.Rebuild()
+	build := d.RebuildFrom(nil)
 	for _, f := range d.Features {
 		if !f.Suppressed && f.Error != "" {
 			return nil, fmt.Errorf("%s 重建失败，%s", f.Name, f.Error)
@@ -363,6 +363,11 @@ func (d *Document) applyDesignRow(row *DesignRow) (*BuildResult, error) {
 	for _, p := range d.RefPlanes {
 		if msg := build.PlaneErrors[p.ID]; msg != "" {
 			return nil, fmt.Errorf("%s 失效，%s", p.Name, msg)
+		}
+	}
+	for _, a := range d.RefAxes {
+		if msg := build.AxisErrors[a.ID]; msg != "" {
+			return nil, fmt.Errorf("%s 失效，%s", a.Name, msg)
 		}
 	}
 	if build.Error != "" || math.IsNaN(build.Volume) || math.IsInf(build.Volume, 0) {

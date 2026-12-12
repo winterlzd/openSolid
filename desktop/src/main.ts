@@ -1,3 +1,4 @@
+import { showHistory } from "./ui_history";
 import { renderConfigPanel } from "./ui_design";
 import * as THREE from "three";
 import {
@@ -1973,7 +1974,7 @@ function renderTreePanel() {
       void deleteTreeNode(id, kind);
     },
     toggleSuppress(id) {
-      void Solid.toggleSuppress(id).then(apply).catch((err) => showToast(err, true));
+      void runHistoryAction(id, "suppress");
     },
     renameNode(id, kind, newName) {
       void Solid.renameItem(kind, id, newName).then(apply).catch((err) => showToast(err, true));
@@ -2078,7 +2079,7 @@ function showTreeSelectionToolbar(id: string, kind: string, x: number, y: number
       if (kind === "sketch") void Solid.editSketch(id).then(apply).catch((err) => showToast(err, true));
       else if (kind === "feature") void openEditFeature(id);
     } else if (act === "tree:suppress") {
-      void Solid.toggleSuppress(id).then(apply).catch((err) => showToast(err, true));
+      void runHistoryAction(id, "suppress");
     } else if (act === "tree:delete") {
       void deleteTreeNode(id, kind);
     } else {
@@ -2148,7 +2149,11 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
     items.push(
       { id: "tree:rename", label: "重命名零件", icon: "properties", shortcut: "F2" },
       { id: "rebuild", label: "重建模型", icon: "rebuild", shortcut: "Ctrl+B" },
+      { id: "forceRebuild", label: "强制重建", icon: "rebuild", shortcut: "Ctrl+Q" },
     );
+  }
+  if (["sketch", "feature", "refPlane", "refAxis"].includes(kind)) {
+    items.splice(1, 0, { id: "tree:dependencies", label: "父子关系…", icon: "treeMgr" });
   }
   if (items.length === 0) return;
 
@@ -2158,6 +2163,7 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       const pl = resolvePlaneByKey(id);
       if (pl) vp.normalTo(pl, true);
     } else if (act === "tree:vis") void Solid.setVisible(kind, id, isHidden).then(apply).catch((err) => showToast(err, true));
+    else if (act === "tree:dependencies") void runHistoryAction(id, "inspect");
     else if (act === "tree:profile") void checkProfile(id).catch(err => showToast(err));
     else if (act === "tree:relink") {
       draft = null;
@@ -2176,7 +2182,7 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
     } else if (act === "tree:editSketch") {
       const feat = snap?.features.find((f) => f.id === id);
       if (feat?.sketchId) void Solid.editSketch(feat.sketchId).then(apply).catch((err) => showToast(err, true));
-    } else if (act === "tree:suppress") void Solid.toggleSuppress(id).then(apply).catch((err) => showToast(err, true));
+    } else if (act === "tree:suppress") void runHistoryAction(id, "suppress");
     else if (act === "tree:rollbackHere") void Solid.rollbackTo(id).then(apply).catch((err) => showToast(err, true));
     else if (act === "tree:rollbackEnd") void Solid.rollbackTo("").then(apply).catch((err) => showToast(err, true));
     else if (act === "tree:color") {
@@ -2209,12 +2215,35 @@ function startInlineRenameForNode(id: string, kind: string) {
   });
 }
 
-async function deleteTreeNode(id: string, kind: string) {
+function deleteTreeNode(id: string, kind: string) {
+  return runHistoryAction(id, "delete", kind);
+}
+
+async function runHistoryAction(id: string, action: "inspect" | "suppress" | "delete", kind = "feature") {
+  if (!snap) return;
+  const { docId, revision } = snap;
   try {
-    if (kind === "sketch") apply(await Solid.deleteSketch(id));
-    else if (kind === "feature") apply(await Solid.deleteFeature(id));
-    else if (kind === "refPlane") apply(await Solid.deleteRefPlane(id));
-    else if (kind === "refAxis") apply(await Solid.deleteRefAxis(id));
+    if (action !== "inspect" && (snap.sketch || draft)) throw new Error("请先完成当前编辑");
+    while (id) {
+      const impact = await Solid.historyImpact(id);
+      if (snap.docId !== docId || snap.revision !== revision) throw new Error("历史已更改，请重新检查父子关系");
+      if (action === "inspect") {
+        id = (await showHistory(impact, action)) ?? "";
+        continue;
+      }
+      const cascade = action === "delete" ? impact.dependents.length > 0
+        : !impact.node.suppressed && impact.dependents.some(n => n.kind === "feature" && !n.suppressed);
+      if (cascade && await showHistory(impact, action) !== "confirm") return;
+      const next = await Solid.changeHistory({ id, kind, action, cascade }, docId, revision);
+      selectedTreeKeys = [];
+      selectedTreePrimary = "";
+      vpSelection = [];
+      selectedFace = null;
+      selectedEdges = [];
+      vp.setSelection([]);
+      apply(next);
+      return;
+    }
   } catch (err) {
     showToast(err, true);
   }
@@ -3060,7 +3089,7 @@ async function createRefAxisFromSelection() {
         y: er.b.y - er.a.y,
         z: er.b.z - er.a.z,
       };
-      apply(await Solid.addRefAxis({ name: "", kind: "edge", origin: er.a, dir: d, a: er.a, b: er.b }));
+      apply(await Solid.addRefAxis({ name: "", kind: "edge", edgeId: er.topoId, origin: er.a, dir: d, a: er.a, b: er.b }));
       return;
     }
     if (verts.length >= 2) {
@@ -3412,6 +3441,9 @@ async function runCommand(id: string) {
         break;
 
       case "rebuild":
+        apply(await Solid.rebuildChanged());
+        break;
+      case "forceRebuild":
         apply(await Solid.rebuildAll());
         break;
 
@@ -3953,6 +3985,7 @@ function onKey(e: KeyboardEvent) {
 
   if (mod && key === "z") { e.preventDefault(); void runCommand(e.shiftKey ? "redo" : "undo"); return; }
   if (mod && key === "y") { e.preventDefault(); void runCommand("redo"); return; }
+  if (e.ctrlKey && !e.metaKey && !e.altKey && key === "q") { e.preventDefault(); void runCommand("forceRebuild"); return; }
   if (mod && key === "b") { e.preventDefault(); void runCommand("rebuild"); return; }
   if (mod && key === "n") { e.preventDefault(); openNewDocModal(); return; }
   if (mod && key === "o") { e.preventDefault(); void runCommand("open"); return; }

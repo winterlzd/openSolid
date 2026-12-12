@@ -895,6 +895,7 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
       { id: "redo", label: "重做", icon: "redo", shortcut: "Ctrl+Shift+Z" },
       { separator: true },
       { id: "rebuild", label: "重建模型", icon: "rebuild", shortcut: "Ctrl+B" },
+      { id: "forceRebuild", label: "强制重建", icon: "rebuild", shortcut: "Ctrl+Q" },
       { id: "edit:delete", label: "删除所选", icon: "trash", shortcut: "Del", danger: true },
     ],
   },
@@ -1543,6 +1544,7 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     if (filter && !rp.name.toLowerCase().includes(filter)) continue;
     addTreeNode(root, {
       depth: 1, iconName: "refPlane", label: rp.name, key: `refPlane:${rp.id}`,
+      error: !!rp.error, badge: rp.error ? "!" : "", badgeClass: "err", tooltip: rp.error,
       selected: isSel(`refPlane:${rp.id}`, rp.id), dpOpen, hiddenIds: hidden, expanded,
     }, opts, handlers);
   }
@@ -1551,6 +1553,7 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     if (filter && !ra.name.toLowerCase().includes(filter)) continue;
     addTreeNode(root, {
       depth: 1, iconName: "refAxis", label: ra.name, key: `refAxis:${ra.id}`,
+      error: !!ra.error, badge: ra.error ? "!" : "", badgeClass: "err", tooltip: ra.error,
       selected: isSel(`refAxis:${ra.id}`, ra.id), dpOpen, hiddenIds: hidden, expanded,
     }, opts, handlers);
   }
@@ -4230,7 +4233,7 @@ export function renderTaskPane(
       </div>
       <div class="tp-card">
         <h4>草图与建模</h4>
-        <div class="pm-note">L 直线 · C 圆 · A 圆弧 · R 矩形<br/>W 搜索命令 · Ctrl+B 重建 · Ctrl+1..8 视图<br/>Esc 取消当前工具（不退出草图）</div>
+        <div class="pm-note">L 直线 · C 圆 · A 圆弧 · R 矩形<br/>W 搜索命令 · Ctrl+B 重建 · Ctrl+Q 强制重建 · Ctrl+1..8 视图<br/>Esc 取消当前工具（不退出草图）</div>
       </div>`;
   }
 

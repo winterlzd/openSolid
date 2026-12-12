@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
 	"github.com/winterlzd/openSolid/desktop/internal/mcp"
 )
 
@@ -1181,5 +1182,68 @@ func TestMCPDesignTableAndAtomicEquations(t *testing.T) {
 	rev := s.State().Revision
 	if _, bad, _ := c.callTool("build_part", map[string]any{"ops": badOps}); !bad || rev != s.State().Revision || s.State().Volume != 14400 {
 		t.Fatal("failed batch leaked changes")
+	}
+}
+
+func TestMCPDependenciesRebuildAndCascade(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	base := c.mustTool("create_primitive", map[string]any{"kind": "box", "width": 20, "height": 20, "depth": 10})
+	id := str(base, "createdId")
+	child := c.mustTool("create_feature", map[string]any{"kind": "pattern", "sourceFeature": id, "count": 3, "spacing": []float64{25, 0, 0}})
+	array := str(child, "createdId")
+	impact := c.mustTool("inspect", map[string]any{"what": "dependencies", "id": id})
+	if impact["dependents"].([]any)[0].(map[string]any)["id"] != array {
+		t.Fatalf("dependency missing: %v", impact)
+	}
+	cached := c.mustTool("workspace", map[string]any{"action": "rebuild"})["rebuild"].(map[string]any)
+	if num(cached, "reused") != 2 || !cached["reusedDisplay"].(bool) {
+		t.Fatalf("expected reuse %v", cached)
+	}
+	forced := c.mustTool("workspace", map[string]any{"action": "force_rebuild"})["rebuild"].(map[string]any)
+	if !forced["forced"].(bool) || num(forced, "evaluated") != 2 {
+		t.Fatalf("expected full build %v", forced)
+	}
+	remove := map[string]any{"action": "delete", "featureId": id}
+	move := map[string]any{"action": "reorder", "featureId": array, "beforeId": id}
+	before := s.State()
+	for _, p := range []map[string]any{move, remove, {"action": "suppress", "featureId": id}} {
+		if _, bad, _ := c.callTool("manage_feature", p); !bad {
+			t.Fatalf("unsafe history edit accepted %v", p)
+		}
+		if s.State().Revision != before.Revision {
+			t.Fatal("failed trial changed model")
+		}
+	}
+	remove["cascade"] = true
+	c.mustTool("manage_feature", remove)
+	if len(s.State().Features) != 0 {
+		t.Fatal("did not delete pattern")
+	}
+	if undo := s.Undo(); len(undo.Features) != 2 || undo.Volume != before.Volume {
+		t.Fatal("did not undo delete")
+	}
+	if _, err := s.ChangeHistory(cad.HistoryChange{Action: "delete", ID: id, Cascade: true}, before.DocID, before.Revision); err == nil {
+		t.Fatal("accepted stale confirmation")
+	}
+	op := func(p map[string]any) map[string]any { return map[string]any{"type": "manage_feature", "params": p} }
+	suppress := map[string]any{"action": "suppress", "featureId": id, "cascade": true}
+	if _, bad, _ := c.callTool("build_part", map[string]any{"ops": []any{op(suppress), op(move)}}); !bad || s.State().Volume != before.Volume {
+		t.Fatal("failed history edit changed model")
+	}
+	c.mustTool("build_part", map[string]any{"ops": []any{op(suppress)}})
+	if v := s.State(); v.Volume != 0 || !v.Features[1].Suppressed {
+		t.Fatal("failed to suppress dependents")
+	}
+	s.Undo()
+	edges := c.mustTool("inspect", map[string]any{"what": "edges", "featureId": id})["edges"].([]any)
+	if len(edges) == 0 {
+		t.Fatal("no edge")
+	}
+	edgeID := edges[0].(map[string]any)["topoId"]
+	axis := c.mustTool("ref_geom", map[string]any{"action": "add_axis", "kind": "edge", "edgeTopoId": edgeID})
+	ref := c.mustTool("inspect", map[string]any{"what": "dependencies", "id": str(axis, "createdId")})
+	if len(ref["parents"].([]any)) == 0 {
+		t.Fatal("created axis has no parent")
 	}
 }

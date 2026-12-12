@@ -104,7 +104,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":     map[string]any{"type": "string", "enum": []string{"status", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "configure"}},
+				"action":     map[string]any{"type": "string", "enum": []string{"status", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "configure"}},
 				"params":     objT,
 				"docKind":    map[string]any{"type": "string", "enum": []string{"part", "assembly", "drawing"}},
 				"recoveryId": strT,
@@ -118,14 +118,15 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "Read-only model queries. Face/edge topoIds accept featureId. Sketches include local axes.",
+		Description: "Model queries. dependencies accepts id.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"what"},
 			"properties": map[string]any{
+				"id":         strT,
 				"sketchId":   strT,
-				"what":       map[string]any{"type": "string", "enum": []string{"summary", "design", "exact", "profile", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
+				"what":       map[string]any{"type": "string", "enum": []string{"summary", "dependencies", "design", "exact", "profile", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
 				"bodyIndex":  intT,
 				"planarOnly": boolT,
 				"normal":     vecT,
@@ -241,12 +242,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "manage_feature",
-		Description: "Inspect and edit feature history or visibility.",
+		Description: "Feature history and visibility.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
+				"cascade":   boolT,
 				"action":    map[string]any{"type": "string", "enum": []string{"get", "update", "delete", "suppress", "reorder", "rollback", "rename", "set_visible"}},
 				"featureId": strT,
 				"beforeId":  strT,
@@ -266,6 +268,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
+				"cascade": boolT, "edgeTopoId": strT,
 				"action":     map[string]any{"type": "string", "enum": []string{"add_plane", "add_axis", "delete_plane", "delete_axis"}},
 				"id":         strT,
 				"name":       strT,
@@ -296,6 +299,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
+				"cascade":     boolT,
 				"action":      map[string]any{"type": "string", "enum": []string{"begin", "edit", "reattach", "check_profile", "toggle_construction", "finish", "cancel", "delete", "add_entities", "add_relation", "add_dimension", "update_dimension", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities"}},
 				"sketchId":    strT,
 				"plane":       strT,
@@ -459,18 +463,19 @@ type mcpBounds struct {
 }
 
 type mcpMutationSummary struct {
-	DocID        string     `json:"docId"`
-	DocType      string     `json:"docType"`
-	Title        string     `json:"title,omitempty"`
-	Units        string     `json:"units,omitempty"`
-	Revision     int        `json:"revision"`
-	CreatedID    string     `json:"createdId,omitempty"`
-	FeatureCount int        `json:"featureCount,omitempty"`
-	BodyCount    int        `json:"bodyCount"`
-	Volume       float64    `json:"volume"`
-	Bounds       *mcpBounds `json:"bounds,omitempty"`
-	Warnings     []string   `json:"warnings,omitempty"`
-	Message      string     `json:"message,omitempty"`
+	Rebuild      *cad.RebuildStats `json:"rebuild,omitempty"`
+	DocID        string            `json:"docId"`
+	DocType      string            `json:"docType"`
+	Title        string            `json:"title,omitempty"`
+	Units        string            `json:"units,omitempty"`
+	Revision     int               `json:"revision"`
+	CreatedID    string            `json:"createdId,omitempty"`
+	FeatureCount int               `json:"featureCount,omitempty"`
+	BodyCount    int               `json:"bodyCount"`
+	Volume       float64           `json:"volume"`
+	Bounds       *mcpBounds        `json:"bounds,omitempty"`
+	Warnings     []string          `json:"warnings,omitempty"`
+	Message      string            `json:"message,omitempty"`
 }
 
 func round4(v float64) float64 {

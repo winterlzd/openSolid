@@ -149,7 +149,7 @@ func trialSketchSupport(t *docTab, id string, in SketchSupportInput) (*cad.Docum
 	default:
 		return fail(fmt.Errorf("请指定实体平面或基准面"))
 	}
-	build := trial.Rebuild()
+	build := trial.RebuildFrom(t.partBuild)
 	if msg := build.SupportErrors[id]; msg != "" {
 		return fail(fmt.Errorf("%s", msg))
 	}

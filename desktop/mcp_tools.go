@@ -126,9 +126,16 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 	case "redo":
 		a.svc.Redo()
 		return mcp.JSONResult(a.mutationSummary("")), nil
-	case "rebuild":
-		a.svc.RebuildAll()
-		return mcp.JSONResult(a.mutationSummary("")), nil
+	case "rebuild", "force_rebuild":
+		var state Snapshot
+		if strings.EqualFold(strings.TrimSpace(args.Action), "force_rebuild") {
+			state = a.svc.RebuildAll()
+		} else {
+			state = a.svc.RebuildChanged()
+		}
+		summary := a.mutationSummary("")
+		summary.Rebuild = state.Rebuild
+		return mcp.JSONResult(summary), nil
 	default:
 		return nil, mcp.InvalidParamsError("unknown workspace action %q", args.Action)
 	}
@@ -149,6 +156,7 @@ type mcpMeasureRefArg struct {
 }
 
 type mcpInspectArgs struct {
+	ID         string             `json:"id,omitempty"`
 	SketchID   string             `json:"sketchId,omitempty"`
 	What       string             `json:"what"`
 	BodyIndex  *int               `json:"bodyIndex,omitempty"`
@@ -180,6 +188,34 @@ func (a *mcpAdapter) handleInspect(_ context.Context, raw json.RawMessage) (*mcp
 	switch strings.ToLower(strings.TrimSpace(args.What)) {
 	case "", "summary":
 		return mcp.JSONResult(a.compactActiveDoc()), nil
+	case "dependencies":
+		id := args.ID
+		if id == "" {
+			id = args.FeatureID
+		}
+		if id == "" {
+			id = args.SketchID
+		}
+		if id != "" {
+			impact, err := a.svc.HistoryImpact(id)
+			if err != nil {
+				return mcp.ErrorResult(err.Error()), nil
+			}
+			truncated := len(impact.Dependents) > limit
+			if truncated {
+				impact.Dependents = impact.Dependents[:limit]
+			}
+			return mcp.JSONResult(map[string]any{"node": impact.Node, "parents": impact.Parents, "dependents": impact.Dependents, "truncated": truncated}), nil
+		}
+		a.svc.mu.Lock()
+		t, err := a.svc.requirePartTab()
+		if err != nil {
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		nodes := t.partDoc.History(t.partBuild)
+		a.svc.mu.Unlock()
+		return mcp.JSONResult(map[string]any{"nodes": nodes[:min(len(nodes), limit)], "truncated": len(nodes) > limit}), nil
 	case "design":
 		a.svc.mu.Lock()
 		t, err := a.svc.requirePartTab()
@@ -607,6 +643,7 @@ func collectCompactEdges(tess []*cad.Tessellation, bodyIdx int, featureID string
 // --- 6. manage_feature ---
 
 type mcpManageFeatureArgs struct {
+	Cascade   bool            `json:"cascade,omitempty"`
 	Action    string          `json:"action"`
 	FeatureID string          `json:"featureId,omitempty"`
 	BeforeID  string          `json:"beforeId,omitempty"`
@@ -655,14 +692,18 @@ func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage)
 		if args.FeatureID == "" {
 			return nil, mcp.InvalidParamsError("featureId is required for action=delete")
 		}
-		a.svc.DeleteFeature(args.FeatureID)
+		if _, err := a.svc.ChangeHistory(cad.HistoryChange{Action: "delete", ID: args.FeatureID, Kind: "feature", Cascade: args.Cascade}, "", 0); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
 
 	case "suppress":
 		if args.FeatureID == "" {
 			return nil, mcp.InvalidParamsError("featureId is required for action=suppress")
 		}
-		a.svc.ToggleSuppress(args.FeatureID)
+		if _, err := a.svc.ChangeHistory(cad.HistoryChange{Action: "suppress", ID: args.FeatureID, Kind: "feature", Cascade: args.Cascade}, "", 0); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
 		return mcp.JSONResult(a.mutationSummary(args.FeatureID)), nil
 
 	case "reorder":
@@ -735,18 +776,9 @@ func (a *mcpAdapter) execManageFeatureLocked(t *docTab, args mcpManageFeatureArg
 			return "", fmt.Errorf("%s", existing.Error)
 		}
 		return existing.ID, nil
-	case "delete":
-		t.partDoc.RemoveFeature(args.FeatureID)
-		a.svc.rebuildTabLocked(t)
-		return "", nil
-	case "suppress":
-		f := t.partDoc.Feature(args.FeatureID)
-		if f == nil {
-			return "", fmt.Errorf("feature %q not found", args.FeatureID)
-		}
-		f.Suppressed = !f.Suppressed
-		a.svc.rebuildTabLocked(t)
-		return f.ID, nil
+	case "delete", "suppress", "reorder":
+		err := applyHistoryLocked(t, cad.HistoryChange{Action: action, Kind: "feature", ID: args.FeatureID, BeforeID: args.BeforeID, Cascade: args.Cascade})
+		return "", err
 	case "rename":
 		f := t.partDoc.Feature(args.FeatureID)
 		if f == nil {
@@ -762,6 +794,8 @@ func (a *mcpAdapter) execManageFeatureLocked(t *docTab, args mcpManageFeatureArg
 // --- 7. ref_geom ---
 
 type mcpRefGeomArgs struct {
+	EdgeTopoID string      `json:"edgeTopoId,omitempty"`
+	Cascade    bool        `json:"cascade,omitempty"`
 	Action     string      `json:"action"`
 	ID         string      `json:"id,omitempty"`
 	Name       string      `json:"name,omitempty"`
@@ -801,6 +835,7 @@ func (a *mcpAdapter) handleRefGeom(_ context.Context, raw json.RawMessage) (*mcp
 
 	case "add_axis":
 		in := RefAxisInput{
+			EdgeID: args.EdgeTopoID,
 			Name:   args.Name,
 			Kind:   args.Kind,
 			Plane1: normalizePlaneArg(args.Plane1),
@@ -820,14 +855,18 @@ func (a *mcpAdapter) handleRefGeom(_ context.Context, raw json.RawMessage) (*mcp
 		if args.ID == "" {
 			return nil, mcp.InvalidParamsError("id is required for action=delete_plane")
 		}
-		a.svc.DeleteRefPlane(args.ID)
+		if _, err := a.svc.ChangeHistory(cad.HistoryChange{Action: "delete", ID: args.ID, Kind: "refPlane", Cascade: args.Cascade}, "", 0); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
 
 	case "delete_axis":
 		if args.ID == "" {
 			return nil, mcp.InvalidParamsError("id is required for action=delete_axis")
 		}
-		a.svc.DeleteRefAxis(args.ID)
+		if _, err := a.svc.ChangeHistory(cad.HistoryChange{Action: "delete", ID: args.ID, Kind: "refAxis", Cascade: args.Cascade}, "", 0); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
 
 	default:
@@ -925,31 +964,11 @@ func (a *mcpAdapter) execRefGeomLocked(t *docTab, args mcpRefGeomArgs) (string, 
 		return rp.ID, nil
 
 	case "add_axis":
-		kind := args.Kind
-		aPt, bPt := parseVec3(args.A), parseVec3(args.B)
-		if kind == "" {
-			if args.Plane1 != "" && args.Plane2 != "" {
-				kind = "twoPlane"
-			} else if aPt.Dist(bPt) > 1e-6 {
-				kind = "twoPoint"
-			} else {
-				kind = "dir"
-			}
-		}
-		if kind == "dir" {
-			aPt, bPt = parseVec3(args.Origin), parseVec3(args.Dir)
-		}
-		p1 := a.svc.resolvePlaneNamed(normalizePlaneArg(args.Plane1))
-		p2 := a.svc.resolvePlaneNamed(normalizePlaneArg(args.Plane2))
-		orig, dir, err := cad.BuildRefAxis(kind, p1, p2, aPt, bPt)
+		ra, err := newReferenceAxis(t, RefAxisInput{Name: args.Name, Kind: args.Kind, Plane1: normalizePlaneArg(args.Plane1), Plane2: normalizePlaneArg(args.Plane2), EdgeID: args.EdgeTopoID, Origin: parseVec3(args.Origin), Dir: parseVec3(args.Dir), A: parseVec3(args.A), B: parseVec3(args.B)})
 		if err != nil {
 			return "", err
 		}
-		name := strings.TrimSpace(args.Name)
-		if name == "" {
-			name = fmt.Sprintf("基准轴%d", len(t.partDoc.RefAxes)+1)
-		}
-		ra := &cad.RefAxis{ID: t.partDoc.NewID("ra"), Name: name, Kind: kind, Origin: orig, Dir: dir}
+		ra.ID = t.partDoc.NewID("ra")
 		t.partDoc.RefAxes = append(t.partDoc.RefAxes, ra)
 		return ra.ID, nil
 
@@ -961,6 +980,7 @@ func (a *mcpAdapter) execRefGeomLocked(t *docTab, args mcpRefGeomArgs) (string, 
 // --- 8. sketch ---
 
 type mcpSketchArgs struct {
+	Cascade       bool              `json:"cascade,omitempty"`
 	Action        string            `json:"action"`
 	SketchID      string            `json:"sketchId,omitempty"`
 	Plane         string            `json:"plane,omitempty"`
@@ -1076,7 +1096,9 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 		if args.SketchID == "" {
 			return nil, mcp.InvalidParamsError("sketchId is required for action=delete")
 		}
-		a.svc.DeleteSketch(args.SketchID)
+		if _, err := a.svc.ChangeHistory(cad.HistoryChange{Action: "delete", ID: args.SketchID, Kind: "sketch", Cascade: args.Cascade}, "", 0); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
 
 	case "add_entities":

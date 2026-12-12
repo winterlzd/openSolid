@@ -159,6 +159,7 @@ func buildAppMenu(svc *Solid) *mygo.Menu {
 			{ID: "edit.redo", Label: "重做", Accelerator: "CmdOrCtrl+Shift+Z", Disabled: true, Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "redo") }},
 			mygo.Separator(),
 			{Label: "重建模型", Accelerator: "CmdOrCtrl+B", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "rebuild") }},
+			{Label: "强制重建", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "forceRebuild") }},
 			mygo.Separator(),
 			{Role: mygo.RoleCut},
 			{Role: mygo.RoleCopy},

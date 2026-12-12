@@ -176,47 +176,6 @@ func (d *Document) refreshSupport(res *BuildResult, s *Sketch) error {
 	return nil
 }
 
-func (d *Document) updateRefPlanes(res *BuildResult) {
-	// Base planes can themselves be derived. Resolve transitively even in an
-	// imported document whose reference planes have not been sorted.
-	res.PlaneErrors = map[string]string{}
-	state := map[string]int{}
-	var visit func(*RefPlane) error
-	visit = func(rp *RefPlane) error {
-		if state[rp.ID] == 1 {
-			return fmt.Errorf("参考基准面存在循环依赖")
-		}
-		if state[rp.ID] == 2 {
-			if msg := res.PlaneErrors[rp.ID]; msg != "" {
-				return fmt.Errorf("%s", msg)
-			}
-			return nil
-		}
-		state[rp.ID] = 1
-		var err error
-		for _, id := range []string{rp.BaseRef, rp.SecondID} {
-			if id != "" {
-				if base := d.RefPlaneByID(id); base != nil {
-					if err = visit(base); err != nil {
-						break
-					}
-				}
-			}
-		}
-		if err == nil {
-			err = BuildRefPlane(d, res, rp)
-		}
-		state[rp.ID] = 2
-		if err != nil {
-			res.PlaneErrors[rp.ID] = err.Error()
-		}
-		return err
-	}
-	for _, rp := range d.RefPlanes {
-		_ = visit(rp)
-	}
-}
-
 // CheckModel rejects a partial result when a feature in the active history
 // failed. Unused sketches and suppressed features do not affect the solid.
 func (d *Document) CheckModel(build *BuildResult) error {

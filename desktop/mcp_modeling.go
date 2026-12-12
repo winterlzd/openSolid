@@ -192,7 +192,7 @@ func beginPartTrial(t *docTab) (func(), error) {
 	old := *t
 	t.trialPart = true
 	t.partDoc = doc
-	t.partBuild = doc.Rebuild()
+	t.partBuild = doc.RebuildFrom(t.partBuild)
 	return func() { *t = old }, nil
 }
 

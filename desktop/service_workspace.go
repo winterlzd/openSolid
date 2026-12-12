@@ -161,7 +161,7 @@ func (wm *WorkspaceManager) createPartTab(doc *cad.Document, path string) *docTa
 		hiddenIDs: map[string]bool{},
 		partDoc:   doc,
 	}
-	t.partBuild = doc.Rebuild()
+	t.partBuild = doc.RebuildFrom(nil)
 	return t
 }
 
@@ -445,7 +445,7 @@ func (wm *WorkspaceManager) ResolvePart(docID, path string) (*cad.Document, *cad
 	if docID != "" {
 		if t := wm.findTab(docID); t != nil && t.kind == DocKindPart && t.partDoc != nil {
 			if t.partBuild == nil {
-				t.partBuild = t.partDoc.Rebuild()
+				t.partBuild = t.partDoc.RebuildFrom(t.partBuild)
 			}
 			return t.partDoc, t.partBuild, nil
 		}
@@ -454,7 +454,7 @@ func (wm *WorkspaceManager) ResolvePart(docID, path string) (*cad.Document, *cad
 		clean := filepath.Clean(path)
 		if t := wm.findTabByPath(clean); t != nil && t.kind == DocKindPart && t.partDoc != nil {
 			if t.partBuild == nil {
-				t.partBuild = t.partDoc.Rebuild()
+				t.partBuild = t.partDoc.RebuildFrom(t.partBuild)
 			}
 			return t.partDoc, t.partBuild, nil
 		}
@@ -692,7 +692,7 @@ func (s *Solid) rebuildTabLocked(t *docTab) {
 		if t.partDoc == nil {
 			return
 		}
-		t.partBuild = t.partDoc.Rebuild()
+		t.partBuild = t.partDoc.RebuildFrom(t.partBuild)
 		if t.partBuild.Error != "" && t.last == "" {
 			t.last = t.partBuild.Error
 		}

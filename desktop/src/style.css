@@ -2655,3 +2655,15 @@ dialog.design-dialog {
 .design-params output { text-align: right; font-variant-numeric: tabular-nums; }
 .design-suppress { display: flex; flex-wrap: wrap; gap: 7px 16px; }
 .design-suppress label { display: flex; align-items: center; gap: 4px; overflow-wrap: anywhere; }
+
+dialog.history-dialog { width: min(480px,96vw); }
+.history-dialog section { padding-top: 2px; }
+.history-dialog .history-row {
+  width: 100%; display: grid; gap: 6px; align-items: center;
+  grid-template-columns: 16px 1fr auto; text-align: left; overflow-wrap: anywhere;
+  border: 1px solid transparent; background: white;
+}
+.history-dialog .history-row:disabled { opacity: 1; }
+.history-dialog .history-row svg { width: 16px; height: 16px; }
+.history-dialog .history-row small { display: block; color: #a1402b; font-size: 11px; }
+.history-dialog .history-row span:last-child { color: var(--ink-muted); }
