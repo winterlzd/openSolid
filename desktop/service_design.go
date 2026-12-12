@@ -66,20 +66,24 @@ func (s *Solid) DesignTableCSV() (string, error) {
 }
 
 func readDesignFile(path string) (string, error) {
+	return readTableFile(path, "设计表", cad.MaxDesignCSVBytes)
+}
+
+func readTableFile(path, label string, limit int) (string, error) {
 	if !strings.EqualFold(filepath.Ext(path), ".csv") {
-		return "", fmt.Errorf("请选择 CSV 设计表")
+		return "", fmt.Errorf("请选择 CSV %s", label)
 	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, cad.MaxDesignCSVBytes+1))
+	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if err != nil {
 		return "", err
 	}
-	if len(data) > cad.MaxDesignCSVBytes {
-		return "", fmt.Errorf("设计表超过 4 MiB")
+	if len(data) > limit {
+		return "", fmt.Errorf("%s超过 %d MiB", label, limit>>20)
 	}
 	return string(data), nil
 }

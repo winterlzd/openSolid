@@ -99,6 +99,11 @@ func (d *Document) StageFeature(f *Feature, edit bool, previous *BuildResult) (*
 		}
 	}
 	d.SyncDesign()
+	if f.Kind == FeatSheet && d.Design != nil {
+		if err := d.validateDesign(d.designBindings(), true); err != nil {
+			return res, err
+		}
+	}
 	return res, nil
 }
 

@@ -163,6 +163,20 @@ export interface BendLine {
   center: number;
   angle: number;
   allowance: number;
+  deduction: number;
+  effectiveK: number;
+  inherited?: boolean;
+  mode: string;
+}
+
+/**
+ * BendRule overrides the global KFactor for a single bend (matching Angles order).
+ * Mode may be "" (global KFactor), "k" (local K-factor), "allowance" (direct BA),
+ * or "deduction" (BD = 2*(InsideRadius+Thickness)*tan(|angle|/2) - BA).
+ */
+export interface BendRule {
+  mode: string;
+  value: number;
 }
 
 /** BodyView is one solid, tessellated with logical face/edge groups for the viewport. */
@@ -1737,6 +1751,7 @@ export interface SheetHole {
  */
 export interface SheetSpec {
   holes?: SheetHole[];
+  bendRules?: BendRule[];
   width: number;
   thickness: number;
   insideRadius: number;
@@ -2067,6 +2082,8 @@ export const Solid = {
    * made during the current EditSketch session.
    */
   cancelSketch: bind<[], Snapshot>("Solid.CancelSketch", () => []),
+  /** ChangeBendMode converts one draft rule, leaving all committed history untouched. */
+  changeBendMode: bind<[SheetSpec, number, string], BendRule>("Solid.ChangeBendMode", (spec: SheetSpec, index: number, mode: string) => [spec, index, mode]),
   /**
    * ChangeHistory checks that a confirmation was made for the same revision.
    * Nothing is published to assemblies or drawings until trial rebuild succeeds.
@@ -2283,6 +2300,8 @@ export const Solid = {
    * is visible. No link to the neutral source is retained.
    */
   openStepAssemblyPath: bind<[string], Snapshot>("Solid.OpenStepAssemblyPath", (path: string) => [path]),
+  /** ParseBendTable returns a draft after checking the entire CSV against its geometry. */
+  parseBendTable: bind<[SheetSpec, string], BendRule[]>("Solid.ParseBendTable", (spec: SheetSpec, data: string) => [spec, data]),
   /** PowerTrim trims crossed sketch entities along the pointer trail. */
   powerTrim: bind<[Vec2[]], Snapshot>("Solid.PowerTrim", (trail: Vec2[]) => [trail]),
   previewDatum: bind<[DatumInput, string, number], DatumView>("Solid.PreviewDatum", (in_: DatumInput, docID: string, revision: number) => [in_, docID, revision]),
@@ -2307,6 +2326,8 @@ export const Solid = {
   previewSketchRepair: bind<[ConstraintRepair[], string, number], SolveResult>("Solid.PreviewSketchRepair", (changes: ConstraintRepair[], docID: string, sketchRev: number) => [changes, docID, sketchRev]),
   /** RaiseMessage shows a one-line result in the status bar. */
   raiseMessage: bind<[string], Snapshot>("Solid.RaiseMessage", (text: string) => [text]),
+  /** ReadBendTable only reads the selected file. The feature editor confirms the draft. */
+  readBendTable: bind<[], string>("Solid.ReadBendTable", () => []),
   /**
    * ReadDesignTable opens a native file picker for the preview editor. The
    * document is unchanged until the user submits the table with Configure.

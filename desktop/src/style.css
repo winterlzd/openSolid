@@ -2764,6 +2764,23 @@ dialog.component-config-dialog { width: min(384px, 95vw); }
 }
 .sheet-segments input { min-width: 0; padding: 3px 4px; text-align: right; border: 1px solid #b6bdc6; font: 12px var(--font); }
 .sheet-segments input:focus { outline: 1px solid var(--accent); }
+.sheet-bend-rows {
+  display: grid; grid-template-columns: minmax(26px,max-content) minmax(0,1.24fr) minmax(0,1fr) max-content;
+  gap: 4px; align-items: center; font-size: 11px; color: var(--ink-muted);
+}
+.sheet-bend-rows input, .sheet-bend-rows select {
+  width: 100%; min-width: 0; height: 23px; padding: 1px 3px; align-self: center;
+  border: 1px solid #b6bdc6; background: #fff; font: 11px var(--font); color: var(--ink);
+}
+.sheet-bend-rows input { text-align: right; font-variant-numeric: tabular-nums; }
+.sheet-bend-rows input:disabled { background: #e8edf2; color: var(--ink-muted); }
+.sheet-bend-rows input::-webkit-inner-spin-button { appearance: none; }
+.sheet-rule-error { color: #a33b25; overflow-wrap: anywhere; font-size: 11px; }
+.bend-import textarea { width: 100%; margin: 8px 0; font: 12px ui-monospace, monospace; white-space: pre; }
+.bend-import p { margin: 5px 0; }
+dialog.flat-dialog { width: min(760px,96vw); }
+.flat-dialog table { white-space: nowrap; }
+.flat-dialog footer { flex-wrap: wrap; }
 .sheet-params input:invalid { border-color: #bc4725; }
 .sheet-steps { display: flex; gap: 4px; margin-top: 6px; }
 .sheet-steps button { flex: 1; min-height: 24px; padding: 2px; font-size: 11px; }

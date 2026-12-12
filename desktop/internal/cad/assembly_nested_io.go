@@ -55,12 +55,16 @@ func prepareAssemblyForMarshal(a *AssemblyDoc) *AssemblyDoc {
 	}
 	if cp.Components == nil {
 		cp.Components = []*AssemblyComponent{}
-	} else if a.hasNested() {
+	} else {
 		comps := make([]*AssemblyComponent, len(cp.Components))
 		for i, c := range cp.Components {
 			if c != nil && c.EmbeddedAssembly != nil {
 				cc := *c
 				cc.EmbeddedAssembly = prepareAssemblyForMarshal(c.EmbeddedAssembly)
+				comps[i] = &cc
+			} else if c != nil && c.EmbeddedPart != nil {
+				cc := *c
+				cc.EmbeddedPart = c.EmbeddedPart.forStorage()
 				comps[i] = &cc
 			} else {
 				comps[i] = c

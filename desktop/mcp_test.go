@@ -2876,3 +2876,72 @@ func TestMCPDrawingPurchaseNotes(t *testing.T) {
 		t.Fatal(b)
 	}
 }
+
+func TestMCPBendRulesAndTableTransaction(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	spec := drilledSheetInput().Sheet
+	spec.Angles = []float64{90, 90}
+	spec.BendRules = []cad.BendRule{{Mode: "k", Value: 0}, {Mode: "deduction", Value: 4.4}}
+	set := func(id string, params obj) obj { return obj{"action": "update", "featureId": id, "params": params} }
+	batch := func(ops ...obj) obj {
+		items := []obj{{"type": "feature", "params": obj{"kind": "sheet", "sheet": spec}}}
+		for _, patch := range ops {
+			items = append(items, obj{"type": "manage_feature", "params": set("$last", patch)})
+		}
+		return obj{"ops": items}
+	}
+	data, err := os.ReadFile("testdata/r7/compensated-bracket.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := obj{"bendCSV": string(data)}
+	bad := obj{"sheet": obj{"bendRules": []any{obj{}, obj{"mode": "allowance", "value": 30}}}}
+	if _, fail, _ := c.callTool("build_part", batch(table, bad)); !fail || len(s.State().Features) != 0 {
+		t.Fatal("partial table import")
+	}
+	c.mustTool("build_part", batch(table))
+	snap := s.State()
+	id := snap.Features[0].ID
+	check := func(count int, length float64) obj {
+		t.Helper()
+		flat := c.mustTool("inspect", obj{"what": "flat", "limit": 1})
+		if int(num(flat, "overrideCount")) != count || math.Abs(num(flat, "length")-length) > 1e-7 || flat["truncated"] != true {
+			t.Fatal("wrong flat", flat)
+		}
+		return flat["bends"].([]any)[0].(obj)
+	}
+	if b := check(2, 101.8); b["mode"] != "allowance" || num(b, "allowance") != 6.2 || math.Abs(num(b, "effectiveK")-.4735212943395) > 1e-8 || math.Abs(num(b, "deduction")-3.8) > 1e-9 {
+		t.Fatal(b)
+	}
+	dest := filepath.Join(t.TempDir(), "折弯表.csv")
+	c.mustTool("export", obj{"format": "bend-csv", "path": dest})
+	out, err := os.ReadFile(dest)
+	if err != nil || !bytes.Equal(out, bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))) {
+		t.Fatal("CSV data", string(out), err)
+	}
+	for _, patch := range []obj{
+		obj{"bendCSV": "wrong"},
+		obj{"bendCSV": string(data), "sheet": obj{"width": 32}},
+		obj{"sheet": obj{"bendRules": []any{obj{"mode": "k"}, obj{}}}},
+		obj{"sheet": obj{"bendRules": []any{obj{"mode": "k", "vlaue": .2}, obj{}}}},
+	} {
+		if res := c.rpc("tools/call", obj{"name": "manage_feature", "arguments": set(id, patch)}); res.Error == nil {
+			t.Fatalf("accepted bad patch %v", patch)
+		}
+	}
+	if _, fail, _ := c.callTool("manage_feature", set(id, bad)); !fail || s.State().Revision != snap.Revision {
+		t.Fatal("mutated on failure")
+	}
+	c.mustTool("manage_feature", set(id, obj{"sheet": obj{"bendRules": []any{obj{}, obj{"mode": "k", "value": 0}}}}))
+	if b := check(1, 90+3.4*math.Pi); b["inherited"] != true {
+		t.Fatal(b)
+	}
+	c.mustTool("manage_feature", set(id, obj{"sheet": obj{"bendRules": []any{}}}))
+	check(0, 90+3.8*math.Pi)
+	c.mustTool("manage_feature", set(id, table))
+	check(2, 101.8)
+	s.Undo()
+	check(0, 90+3.8*math.Pi)
+}

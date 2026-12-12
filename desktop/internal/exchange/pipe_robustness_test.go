@@ -661,8 +661,9 @@ func TestPipeRobustnessRebuildSaveLoadExchange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UnmarshalDocument failed: %v", err)
 	}
-	if loaded.Version != cad.DocumentVersion {
-		t.Errorf("loaded document version=%d, want %d", loaded.Version, cad.DocumentVersion)
+	// Pipe-only parts must stay readable by the first release with pipe support.
+	if loaded.Version != 16 {
+		t.Errorf("loaded pipe document version=%d, want 16", loaded.Version)
 	}
 
 	build2 := verifyGoBuild(t, loaded, want)

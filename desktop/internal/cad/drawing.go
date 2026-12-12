@@ -350,18 +350,26 @@ func MarshalDrawing(d *DrawingDoc) ([]byte, error) {
 				}
 				if view.EmbeddedAssembly.hasNested() {
 					cp.Version = max(cp.Version, DrawingVersion)
-					if viewsCopy == nil {
-						shCopy := *sh
-						viewsCopy = make([]*DrawingView, len(sh.Views))
-						copy(viewsCopy, sh.Views)
-						shCopy.Views = viewsCopy
-						cp.Sheets[i] = &shCopy
-					}
-					vCopy := *view
-					vCopy.EmbeddedAssembly = prepareAssemblyForMarshal(view.EmbeddedAssembly)
-					viewsCopy[j] = &vCopy
 				}
 			}
+			if view.EmbeddedAssembly == nil && view.EmbeddedPart == nil {
+				continue
+			}
+			if viewsCopy == nil {
+				shCopy := *sh
+				viewsCopy = make([]*DrawingView, len(sh.Views))
+				copy(viewsCopy, sh.Views)
+				shCopy.Views = viewsCopy
+				cp.Sheets[i] = &shCopy
+			}
+			vCopy := *view
+			if view.EmbeddedAssembly != nil {
+				vCopy.EmbeddedAssembly = prepareAssemblyForMarshal(view.EmbeddedAssembly)
+			}
+			if view.EmbeddedPart != nil {
+				vCopy.EmbeddedPart = view.EmbeddedPart.forStorage()
+			}
+			viewsCopy[j] = &vCopy
 		}
 		for _, dim := range sh.Dimensions {
 			if dim != nil && dim.Link != nil && dim.Link.ModelID != "" {

@@ -4101,19 +4101,21 @@ async function runCommand(id: string) {
         break;
       }
       case "sheet:flat":
+      case "export:bend-csv":
       case "export:flat-dxf": {
         if (draft) throw new Error("请先确认或取消当前特征");
         const docId = snap?.docId, revision = snap?.revision;
-        const save = async () => {
+        const save = async (format:"flat-dxf" | "bend-csv") => {
           if (snap?.docId !== docId || snap?.revision !== revision) throw new Error("模型已更改，请重新生成展开图");
-          const path = await Solid.exportFile("flat-dxf");
+          const path = await Solid.exportFile(format);
           if (path) showToast("已导出 " + path);
         };
         if (id === "sheet:flat") {
           const flat = await Solid.sheetPattern();
           if (!flat) throw new Error("没有可用的钣金展开图");
+          if (snap?.docId !== docId || snap?.revision !== revision) throw new Error("模型已更改，请重新生成展开图");
           showFlatDialog(flat, currentUnits(), save);
-        } else await save();
+        } else await save(id==="export:bend-csv"?"bend-csv":"flat-dxf");
         break;
       }
       case "feature:mirror":

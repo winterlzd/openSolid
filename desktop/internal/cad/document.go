@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 16
+const DocumentVersion = 17
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -811,7 +811,23 @@ func (d *Document) throughDepth(res *BuildResult) float64 {
 
 // Marshal renders the document as the JSON this build reads.
 func (d *Document) Marshal() ([]byte, error) {
+	cp := d.forStorage()
+	return json.MarshalIndent(cp, "", "  ")
+}
+
+// Embedded parts use the same minimum readable version as a standalone part.
+// An assembly or drawing may embed a part immediately after editing a v7 sheet.
+func (d *Document) forStorage() *Document {
 	cp := *d
+	if len(d.Features) > 0 && d.Features[0] != nil {
+		base := d.Features[0]
+		if normalized := base.Sheet.forStorage(); normalized != base.Sheet {
+			f := *base
+			f.Sheet = normalized
+			cp.Features = append([]*Feature(nil), d.Features...)
+			cp.Features[0] = &f
+		}
+	}
 	cp.Version = 3
 	if d.Imported != nil {
 		cp.Version = 4
@@ -867,14 +883,17 @@ func (d *Document) Marshal() ([]byte, error) {
 		if f.Kind == FeatPipe {
 			cp.Version = max(cp.Version, 16)
 		}
+		if f.Sheet != nil && f.Sheet.hasBendRules() {
+			cp.Version = max(cp.Version, 17)
+		}
 	}
 	if d.Imported.hasSurfaces() {
 		cp.Version = max(cp.Version, 13)
 	}
-	return json.MarshalIndent(&cp, "", "  ")
+	return &cp
 }
 
-// UnmarshalDocument reads v1–v16 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v17 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -918,6 +937,12 @@ func (d *Document) validateLoaded() error {
 		}
 		if err := f.validateFeatureOptions(); err != nil {
 			return err
+		}
+		if f.Sheet != nil {
+			f.Sheet.NormalizeBendRules()
+		}
+		if d.Version < 17 && f.Sheet != nil && len(f.Sheet.BendRules) > 0 {
+			return fmt.Errorf("逐弯补偿需要零件文档版本 17 或更高")
 		}
 		if err := d.checkSheetFeature(i, f); err != nil {
 			return err

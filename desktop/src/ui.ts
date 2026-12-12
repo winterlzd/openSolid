@@ -576,6 +576,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
     { id: "sheet-output", label: "展开与交付", items: [
       { id: "sheet:flat", label: "展开图", icon: "flat", keywords: "flat pattern 折弯余量" },
       { id: "export:flat-dxf", label: "导出展开 DXF", icon: "save", keywords: "dxf blank 展开轮廓" },
+      { id: "export:bend-csv", label: "折弯表 CSV", icon: "bomTable", keywords: "导出 bend allowance deduction 折弯扣除" },
       { id: "evaluate:exact", label: "精确几何", icon: "measure", keywords: "occt" },
     ] },
   ],
@@ -1360,7 +1361,7 @@ function resolveCommandDisabled(spec: CommandSpec, opts: UIOptions): { disabled:
     const reason = surfaceUnavailable(opts.snapshot, spec.id);
     return { disabled: !!reason, reason };
   }
-  if (["feature:sheet","sheet:edit","sheet:flat","export:flat-dxf"].includes(spec.id)) {
+  if (["feature:sheet","sheet:edit","sheet:flat","export:flat-dxf","export:bend-csv"].includes(spec.id)) {
     const s = opts.snapshot;
     const first = s.features?.[0];
     let reason = "";

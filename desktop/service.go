@@ -799,6 +799,10 @@ func (s *Solid) ExportFileInFrame(format, frameID string) (string, error) {
 		ext = "dxf"
 		title += "-展开"
 	}
+	if ext == "bend-csv" {
+		ext = "csv"
+		title += "-折弯表"
+	}
 	if ext == "pmi-csv" {
 		ext = "csv"
 		title += "-检验尺寸"
@@ -836,15 +840,11 @@ func (s *Solid) ExportPath(format, path string) error {
 }
 func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 	ext := strings.ToLower(strings.TrimPrefix(format, "."))
-	if target.frameID != "" && (ext == "flat-dxf" || ext == "design-csv" || ext == "pmi-csv") {
+	if target.frameID != "" && (ext == "flat-dxf" || ext == "bend-csv" || ext == "design-csv" || ext == "pmi-csv") {
 		return fmt.Errorf("该格式不使用三维输出坐标系")
 	}
-	if ext == "flat-dxf" {
-		spec, err := s.sheetStock()
-		if err != nil {
-			return err
-		}
-		return replaceFile(path, func(f *os.File) error { return spec.WriteFlatDXF(f) })
+	if ext == "flat-dxf" || ext == "bend-csv" {
+		return s.exportSheet(ext, path, target)
 	}
 	if ext == "pmi-csv" {
 		return s.exportInspection(path, target)
@@ -2715,6 +2715,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 			return nil, fmt.Errorf("钣金基体需要宽度、厚度、内半径、K 因子、直段和折弯角")
 		}
 		f = &cad.Feature{ID: id, Kind: cad.FeatSheet, Op: "boss", Sheet: in.Sheet.Copy()}
+		f.Sheet.NormalizeBendRules()
 	case cad.FeatExtrude:
 		if in.SketchID == "" {
 			return nil, fmt.Errorf("请选择草图")

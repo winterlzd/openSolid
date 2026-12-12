@@ -297,7 +297,13 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		n := len(flat.Bends)
-		return mcp.JSONResult(map[string]any{"width": flat.Width, "length": flat.Length, "thickness": flat.Thickness, "bendCount": n, "bends": flat.Bends[:min(n, limit)], "holeCount": len(flat.Holes), "holes": flat.Holes[:min(len(flat.Holes), limit)], "truncated": n > limit || len(flat.Holes) > limit}), nil
+		overrides := 0
+		for _, b := range flat.Bends {
+			if !b.Inherited {
+				overrides++
+			}
+		}
+		return mcp.JSONResult(map[string]any{"overrideCount": overrides, "width": flat.Width, "length": flat.Length, "thickness": flat.Thickness, "bendCount": n, "bends": flat.Bends[:min(n, limit)], "holeCount": len(flat.Holes), "holes": flat.Holes[:min(len(flat.Holes), limit)], "truncated": n > limit || len(flat.Holes) > limit}), nil
 	case "profile":
 		return a.inspectSketchProfile(args.SketchID, limit)
 	case "exact":
@@ -780,7 +786,7 @@ func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage)
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		if len(args.Params) > 0 {
-			if err := json.Unmarshal(args.Params, &cur); err != nil {
+			if err := patchFeatureParams(args.Params, &cur); err != nil {
 				return nil, mcp.InvalidParamsError("invalid params patch: %v", err)
 			}
 		}
@@ -871,7 +877,7 @@ func (a *mcpAdapter) execManageFeatureLocked(t *docTab, args mcpManageFeatureArg
 		}
 		cur := featureToInput(existing)
 		if len(args.Params) > 0 {
-			if err := json.Unmarshal(args.Params, &cur); err != nil {
+			if err := patchFeatureParams(args.Params, &cur); err != nil {
 				return "", err
 			}
 		}

@@ -192,6 +192,19 @@ func (d *Document) validateDesign(bindings []parameterBinding, checkLive bool) e
 		if err != nil {
 			return fmt.Errorf("配置 %s，%w", r.Name, err)
 		}
+		// A new override column starts at the same value in every row.
+		// Validate it against each row's own angle, stock and bend radius.
+		if len(d.Features) > 0 && d.Features[0].Sheet != nil && len(d.Features[0].Sheet.BendRules) > 0 {
+			base := *d.Features[0]
+			base.Sheet = base.Sheet.Copy()
+			one := Document{Features: []*Feature{&base}}
+			for _, cell := range one.designBindings() {
+				cell.set(values[cell.Key])
+			}
+			if _, err := base.Sheet.FlatLength(); err != nil {
+				return fmt.Errorf("配置 %s，%w", r.Name, err)
+			}
+		}
 		if checkLive && r == table.active() {
 			for _, p := range bindings {
 				if !equalDesignValue(p.Value, values[p.Key]) {

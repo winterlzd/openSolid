@@ -236,6 +236,20 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	checkPipe(21490.557610)
 	c.mustTool("workspace", map[string]any{"action": "undo"})
 	checkPipe(18258.552079)
+	open("testdata/r7/compensated-bracket.osd")
+	checkBends := func(length float64, count int) {
+		t.Helper()
+		awaitFrame(1)
+		flat := c.mustTool("inspect", map[string]any{"what": "flat"})
+		if math.Abs(num(flat, "length")-length) > 1e-7 || int(num(flat, "overrideCount")) != count || num(flat, "holeCount") != 4 {
+			t.Fatal("bend compensation", flat)
+		}
+	}
+	checkBends(101.8, 2)
+	c.mustTool("manage_feature", map[string]any{"action": "update", "featureId": "f2", "params": map[string]any{"sheet": map[string]any{"bendRules": []any{}}}})
+	checkBends(90+3.8*math.Pi, 0)
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	checkBends(101.8, 2)
 	open("testdata/r3/fixture-frame.osd")
 	placed := func(depth float64) {
 		t.Helper()

@@ -41,13 +41,14 @@ func (p parameterBinding) validate(v float64) error {
 	if strings.HasSuffix(p.Key, ".drillPointAngle") {
 		return validateDrillPoint(v)
 	}
-	if strings.HasSuffix(p.Key, ".kFactor") {
+	_, suffix, _ := strings.Cut(p.Key, ".")
+	if strings.HasPrefix(suffix, "kFactor") {
 		if v < 0 || v > 1 {
 			return fmt.Errorf("%s 必须在 0 和 1 之间", p.Label)
 		}
 		return nil
 	}
-	if _, suffix, ok := strings.Cut(p.Key, "."); ok && strings.HasPrefix(suffix, "bend") {
+	if p.Unit == "°" && strings.HasPrefix(suffix, "bend") {
 		if math.Abs(v) < sheetMinAngleDeg || math.Abs(v) >= sheetMaxAngleDeg {
 			return fmt.Errorf("%s 绝对值应大于等于 0.001° 且小于 180°", p.Label)
 		}
@@ -120,6 +121,21 @@ func (d *Document) designBindings() []parameterBinding {
 				for i, angle := range sheet.Angles {
 					num := strconv.Itoa(i + 1)
 					add(f.ID+".bend"+num, prefix+" · 折弯 "+num, "°", angle, func(v float64) { sheet.Angles[i] = v }, nil)
+					if i >= len(sheet.BendRules) {
+						continue
+					}
+					rule := &sheet.BendRules[i]
+					label := prefix + " · 折弯 " + num + " "
+					// Different units need different keys. Do not reinterpret
+					// an equation in millimetres as a dimensionless K value.
+					switch rule.Mode {
+					case "k":
+						add(f.ID+".kFactor"+num, label+"K 因子", "", rule.Value, func(v float64) { rule.Value = v }, nil)
+					case "allowance":
+						add(f.ID+".allowance"+num, label+"余量", "mm", rule.Value, func(v float64) { rule.Value = v }, nil)
+					case "deduction":
+						add(f.ID+".deduction"+num, label+"扣除", "mm", rule.Value, func(v float64) { rule.Value = v }, nil)
+					}
 				}
 			}
 		case FeatPipe:

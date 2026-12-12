@@ -520,6 +520,9 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		if err := json.Unmarshal(payload, &m); err != nil {
 			return "", err
 		}
+		if m.FeatureID == "$last" && len(t.partDoc.Features) > 0 {
+			m.FeatureID = t.partDoc.Features[len(t.partDoc.Features)-1].ID
+		}
 		return a.execManageFeatureLocked(t, m)
 	case "sketch":
 		var sk mcpSketchArgs
@@ -1194,6 +1197,31 @@ func (a *mcpAdapter) execPrimitiveLocked(t *docTab, args mcpPrimitiveArgs) (stri
 
 // --- Sketchless / Parametric Feature Execution ---
 
+func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
+	// The table is an alternative to a field patch, never a server-side
+	// filename. The same validation applies inside an atomic build_part.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	if data, present := fields["bendCSV"]; present {
+		if len(fields) != 1 || cur.Sheet == nil {
+			return fmt.Errorf("bendCSV 只能单独用于更新钣金基体")
+		}
+		var text string
+		if err := json.Unmarshal(data, &text); err != nil {
+			return err
+		}
+		rules, err := cur.Sheet.ReadBendRulesCSV(strings.NewReader(text))
+		if err != nil {
+			return err
+		}
+		cur.Sheet.BendRules = rules
+		return nil
+	}
+	return json.Unmarshal(raw, cur)
+}
+
 func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, error) {
 	doc := t.partDoc
 	kind := cad.FeatureKind(strings.TrimSpace(args.Kind))
@@ -1347,7 +1375,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		if args.Profile != nil || args.SketchID != "" || args.FaceTopoID != "" || args.Plane != "" && normalizePlaneArg(args.Plane) != "Front" || len(args.Origin) > 0 || len(args.Normal) > 0 || args.Offset != 0 || len(args.Holes) > 0 {
 			return "", fmt.Errorf("钣金基体直接使用前视面，不需要草图、偏移或额外轮廓")
 		}
-		in.Sheet = args.Sheet
+		in.Sheet = args.Sheet.Copy()
 	case cad.FeatExtrude, cad.FeatSurfaceExtrude:
 		if kind == cad.FeatSurfaceExtrude && in.Depth2 != 0 {
 			in.Both = true

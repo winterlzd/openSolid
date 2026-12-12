@@ -304,3 +304,120 @@ func TestSheetMultipleHolesPerPanel(t *testing.T) {
 		t.Fatal("unexpected 17th hole allowed")
 	}
 }
+
+func TestSheetCompensationFilesAndEquivalentMode(t *testing.T) {
+	s := newSolid()
+	v, err := s.OpenPath("testdata/r7/compensated-bracket.osd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := v.Features[0].ID
+	f, err := s.GetFeature(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ext := range []string{"csv", "dxf"} {
+		format := "bend-csv"
+		if ext == "dxf" {
+			format = "flat-dxf"
+		}
+		dest := filepath.Join(t.TempDir(), "test."+ext)
+		if err := s.ExportPath(format, dest); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := os.ReadFile("testdata/r7/compensated-bracket." + ext)
+		if err != nil || !bytes.Equal(got, bytes.ReplaceAll(want, []byte("\r\n"), []byte("\n"))) {
+			t.Fatal("sample", ext, err)
+		}
+		if err := s.exportPathTo(format, dest, exportTarget{id: v.DocID, rev: v.Revision - 1}); err == nil {
+			t.Fatal("stale file request")
+		}
+		if err := s.exportPathTo(format, dest, exportTarget{frameID: "cs1"}); err == nil {
+			t.Fatal("frame accepted")
+		}
+		if ext == "csv" {
+			data, err := readTableFile(dest, "折弯表", cad.MaxBendCSVBytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rules, err := s.ParseBendTable(*f.Sheet, data)
+			if err != nil || len(rules) != 2 || rules[0].Value != 6.2 || rules[1].Value != 4.4 {
+				t.Fatal(rules, err)
+			}
+		}
+	}
+	if _, err := s.ChangeBendMode(*f.Sheet, 2, "k"); err == nil {
+		t.Fatal("invalid bend")
+	}
+	for _, mode := range []string{"k", "deduction", "allowance"} {
+		for i := range f.Sheet.Angles {
+			newRule, err := s.ChangeBendMode(*f.Sheet, i, mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Sheet.BendRules[i] = newRule
+		}
+		flat, err := f.Sheet.FlatPattern()
+		if err != nil || math.Abs(flat.Length-101.8) > 1e-10 {
+			t.Fatal("dimension drift", flat, err)
+		}
+	}
+	if snap := s.State(); snap.Revision != v.Revision || snap.Dirty {
+		t.Fatal("preview committed")
+	}
+	active, err := s.GetFeature(id)
+	if err != nil || active.Sheet.BendRules[1].Mode != "deduction" {
+		t.Fatal("shared rules", err)
+	}
+	assertDesignRejected(t, s, cad.DesignChange{Action: "set", Parameters: map[string]string{id + ".allowance1": "4"}})
+	designEdit(t, s, cad.DesignChange{Action: "set", Parameters: map[string]string{id + ".allowance1": "2 * 3"}})
+	if _, err = s.UpdateFeature(id, f); err == nil {
+		t.Fatal("lost equation through mode switch or value change")
+	}
+	designEdit(t, s, cad.DesignChange{Action: "activate", ID: v.Design.Configurations[1].ID})
+	flat, err := s.SheetPattern()
+	if err != nil || flat.Bends[1].Angle != -90 || flat.Holes[2].X != 46.2 || flat.Holes[3].X != 77.8 || flat.Width != 60 || flat.Length != 101.8 {
+		t.Fatal(flat, err)
+	}
+	f, err = s.GetFeature(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Sheet.BendRules[0] = cad.BendRule{Mode: "k", Value: .4}
+	if _, err = s.UpdateFeature(id, f); err == nil || !strings.Contains(err.Error(), "方程") {
+		t.Fatal("lost equation from inactive configuration", err)
+	}
+}
+
+func TestSheetRejectRuleThatWouldInvalidateAnotherRow(t *testing.T) {
+	s := newSolid()
+	a, err := s.AddFeature(zBendInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := a.Features[0].ID
+	orig := designEdit(t, s, cad.DesignChange{Action: "create", Name: "小转角", Parameters: map[string]string{id + ".bend1": "45"}})
+	designEdit(t, s, cad.DesignChange{Action: "activate", ID: orig.Design.Configurations[0].ID})
+	f, err := s.GetFeature(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Sheet.BendRules = []cad.BendRule{{Mode: "allowance", Value: 6.2}, {}}
+	before := s.State()
+	if _, err = s.UpdateFeature(id, f); err == nil || !strings.Contains(err.Error(), "小转角") || before.Revision != s.State().Revision {
+		t.Fatalf("wrong error or edit %v", err)
+	}
+	f.Sheet.BendRules[0] = cad.BendRule{Mode: "k", Value: 0}
+	if _, err = s.UpdateFeature(id, f); err != nil {
+		t.Fatal(err)
+	}
+	assertDesignRejected(t, s, cad.DesignChange{Action: "set", Parameters: map[string]string{id + ".kFactor1": "1.2"}})
+	designEdit(t, s, cad.DesignChange{Action: "set", Parameters: map[string]string{id + ".kFactor1": "1"}})
+	if got, err := s.SheetPattern(); err != nil || got.Bends[0].EffectiveK != 1 || got.Bends[0].Inherited || !got.Bends[1].Inherited {
+		t.Fatal(got, err)
+	}
+}

@@ -157,7 +157,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `manage_feature` | 编辑、查询、删除或回退特征历史 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `rename` \| `set_visible` \| `pmi`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
 | `ref_geom` | 基准面、参考轴、点与坐标系 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis` \| `point` \| `frame` \| `delete_datum`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
 | `sketch` | 显式 2D 参数化草图与约束编辑（仅在需要时使用） | `action`: `begin` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities` \| `add_relation` \| `add_dimension` \| `update_dimension` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` |
-| `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `pmi-csv` \| `flat-dxf` \| `step-exact` \| `iges` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `svg` \| `dxf`；`path`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId` |
+| `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `pmi-csv` \| `flat-dxf` \| `bend-csv` \| `step-exact` \| `iges` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `svg` \| `dxf`；`path`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId` |
 | `assembly` | 3D 装配体创建、配合、阵列、爆炸、干涉与质量评估 | `action`: `create_from_parts` \| `insert` \| `refresh` \| `set_configuration` \| `properties` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mate` \| `drive_mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `interference` \| `mass` \| `inspect` |
 | `drawing` | 2D 工程图创建、图纸/视图管理、BOM、序号与标注 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view` \| `move_view` \| `delete_view` \| `import_pmi` \| `control` \| `add_dimension` \| `reattach_dimension` \| `move_dimension` \| `set_tolerance` \| `delete_dimension` \| `add_note` \| `add_bom` \| `edit_bom` \| `auto_balloon` \| `auto_centermarks` \| `inspect` |
 
@@ -332,6 +332,18 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - 单位为 mm 和度。直段 `lengths` 按切点计算，折弯 `angles` 个数比直段数少 1，绝对值至少 0.001° 且小于 180°。正角上折、负角下折。K 因子在 0 到 1 之间。孔的 `segment` 从 1 计，`offset` 沿该段从起点量，`across` 从板宽的 Z = 0 边量。仅支持直段内部互不相交的圆孔。
 - `manage_feature` 的 `update` 可用 `params.sheet` 局部修改字段，数组整组替换。配置可用 `$last.width`、`$last.thickness`、`$last.insideRadius`、`$last.kFactor`、`$last.length1`、`$last.bend1`、`$last.hole1Diameter`、`$last.hole1Offset`、`$last.hole1Across` 等参数。
 - `inspect` 的 `what:"flat"` 返回展开长宽、板厚、折弯与孔总数、折弯中心及余量、孔中心及直径，数组受 `limit` 限制，可检查 `truncated`。示例应得 101.938052 × 45 mm。用 `export` 的 `format:"flat-dxf"` 导出毫米展开图，用 `step-exact` 导出折叠实体。展开要求历史位于末尾，所有后续特征已压缩。
+
+##### 逐弯补偿和 CSV
+
+- `create_feature` 和 `build_part` 的 `feature` 操作可用 `sheet.bendRules`。省略或空数组沿用全局 K。提供数组时每个转角对应一个对象，`{}` 继承，`{"mode":"k","value":0}` 明确指定局部 K 为零。`allowance` 和 `deduction` 以毫米计，对应中性层弧长和外侧虚尖扣除。转角用度，正负决定折弯方向。有效 K 超出 0–1、内弧弦长退化或扣除精度不足时拒绝提交。
+- `manage_feature.update` 传 `params.sheet.bendRules` 整组替换，或单独传 `params.bendCSV`（完整 UTF-8 CSV 文本，最大 1 MiB）。`build_part` 中的 `manage_feature` 可用 `featureId:"$last"`。模式按折弯位置共用，配置参数按模式是 `f2.kFactor1`、`f2.allowance1` 或 `f2.deduction1`，全局 K 仍是 `f2.kFactor`。禁止换模式覆盖方程。
+- `inspect.what=flat` 增加 `overrideCount`，每道弯有 `mode`、`effectiveK`、`allowance`、`deduction` 与 `center`。继承全局 K 时 `mode` 为 `k` 且 `inherited:true`。`export.format=bend-csv` 导出折弯明细。仅修改 `rule_mode` 和 `rule_value` 两列。`global` 时值为空。导入时核对折弯编号和来源几何，按当前模型重算结果列。
+- 在[四孔支架](testdata/r7/bent-bracket.osd)上按顺序调用 `manage_feature` 和 `inspect`，展开长应为 101.8 mm。对照[样本 CSV](testdata/r7/compensated-bracket.csv)。
+
+```jsonl
+{"action":"update","featureId":"f2","params":{"sheet":{"bendRules":[{"mode":"allowance","value":6.2},{"mode":"deduction","value":4.4}]}}}
+{"what":"flat","limit":4}
+```
 
 #### 装配实例的配置与明细表
 
