@@ -16,6 +16,7 @@ type ExactAssemblyPlan struct {
 	Groups    []ExactGroup
 	PartNames []string
 	Parts     []*ExactPlan
+	Styles    []ProductStyle
 	Instances []ExactInstance
 }
 
@@ -59,8 +60,9 @@ func (a *AssemblyDoc) ExactAssembly(build *AssemblyBuildResult) (*ExactAssemblyP
 
 	plan := &ExactAssemblyPlan{}
 	type productKey struct {
-		doc  *Document
-		name string
+		doc   *Document
+		name  string
+		style ProductStyle
 	}
 	docToPart := make(map[productKey]int)
 	planByHash := make(map[[32]byte][]int)
@@ -76,9 +78,17 @@ func (a *AssemblyDoc) ExactAssembly(build *AssemblyBuildResult) (*ExactAssemblyP
 		if hasOpenSurface(rc.PartBuild, nil) {
 			return nil, fmt.Errorf("组件 %s 包含开放曲面，精确装配导出仅支持封闭实体", label)
 		}
+		style, err := ProductStyle{
+			Color:    rc.Comp.Color,
+			Material: rc.Comp.Material,
+			Density:  rc.Comp.Density,
+		}.Normalized()
+		if err != nil {
+			return nil, fmt.Errorf("组件 %s 的外观或材料元数据无效：%w", label, err)
+		}
 
-		// Keep identically shaped products with different names or
-		// configurations distinct, including after a STEP round trip.
+		// Keep identically shaped products with different names,
+		// configurations, or styles distinct, including after a STEP round trip.
 		product := rc.Comp.PartName
 		if product == "" {
 			product = rc.PartDoc.Title
@@ -89,7 +99,7 @@ func (a *AssemblyDoc) ExactAssembly(build *AssemblyBuildResult) (*ExactAssemblyP
 		if rc.ConfigurationName != "" {
 			product += " (" + rc.ConfigurationName + ")"
 		}
-		key := productKey{rc.PartDoc, product}
+		key := productKey{rc.PartDoc, product, style}
 		partIdx, cached := docToPart[key]
 		if !cached {
 			partPlan, err := rc.PartDoc.ExactHistory(rc.PartBuild)
@@ -106,7 +116,7 @@ func (a *AssemblyDoc) ExactAssembly(build *AssemblyBuildResult) (*ExactAssemblyP
 			h := hashExactPlan(partPlan)
 			partIdx = -1
 			for _, candidate := range planByHash[h] {
-				if plan.PartNames[candidate] == product && exactPlansEqual(plan.Parts[candidate], partPlan) {
+				if plan.PartNames[candidate] == product && plan.Styles[candidate] == style && exactPlansEqual(plan.Parts[candidate], partPlan) {
 					partIdx = candidate
 					break
 				}
@@ -115,6 +125,7 @@ func (a *AssemblyDoc) ExactAssembly(build *AssemblyBuildResult) (*ExactAssemblyP
 				partIdx = len(plan.Parts)
 				plan.Parts = append(plan.Parts, partPlan)
 				plan.PartNames = append(plan.PartNames, product)
+				plan.Styles = append(plan.Styles, style)
 				planByHash[h] = append(planByHash[h], partIdx)
 			}
 			docToPart[key] = partIdx

@@ -208,7 +208,7 @@ func isFiniteFloat64(v float64) bool {
 // XDE1 follows the physical occurrences. Product names and parent links are
 // independent of display names (which can repeat and may contain slashes).
 func assemblyLabels(p *cad.ExactAssemblyPlan) ([]byte, error) {
-	if len(p.Groups) == 0 && len(p.PartNames) == 0 {
+	if len(p.Groups) == 0 && len(p.PartNames) == 0 && len(p.Styles) == 0 {
 		for _, i := range p.Instances {
 			if i.Group != 0 {
 				return nil, fmt.Errorf("缺少装配层级")
@@ -274,5 +274,13 @@ func assemblyLabels(p *cad.ExactAssemblyPlan) ([]byte, error) {
 			return nil, fmt.Errorf("子装配 %s 为空", p.Groups[i].Name)
 		}
 	}
+	if len(p.Styles) > 0 && len(p.Styles) != len(p.Parts) {
+		return nil, fmt.Errorf("装配属性与零件定义数量不一致")
+	}
+	styles, err := encodeStyles(p.Styles)
+	if err != nil {
+		return nil, err
+	}
+	buf.Write(styles)
 	return buf.Bytes(), nil
 }

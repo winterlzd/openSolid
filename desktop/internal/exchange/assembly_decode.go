@@ -223,8 +223,9 @@ func decodeAssembly(data []byte) (*cad.AssemblyDoc, error) {
 		}
 	}
 
-	if r.remaining() != 0 {
-		return nil, fmt.Errorf("装配体导入数据包含 %d 字节尾随数据", r.remaining())
+	styles, err := decodeStyles(&r, int(nodeCount))
+	if err != nil {
+		return nil, fmt.Errorf("装配体导入属性或尾随数据无效：%w", err)
 	}
 	if usedPartCount != int(partCount) {
 		for i, used := range partUsed {
@@ -264,6 +265,9 @@ func decodeAssembly(data []byte) (*cad.AssemblyDoc, error) {
 			Part:     int(n.part) - 1,
 			Pose:     n.pose,
 			Children: children[i],
+		}
+		if len(styles) > 0 {
+			node.Style = styles[i]
 		}
 		if n.parent == 0 {
 			rootSlot--

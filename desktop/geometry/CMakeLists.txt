@@ -7,6 +7,8 @@ add_executable(opensolid-occt
     worker.cpp
     assembly.cpp
     assembly_read.cpp
+    assembly_style.cpp
+    assembly_material.cpp
     operations.cpp
     detail.cpp
     shell.cpp
@@ -26,7 +28,10 @@ else()
     target_compile_options(opensolid-occt PRIVATE -Wall -Wextra)
 endif()
 if(APPLE)
-    set_target_properties(opensolid-occt PROPERTIES INSTALL_RPATH "@loader_path")
+    # Link with the final rpath. Reinstalling a signed, already staged
+    # executable must not attempt to replace its old build paths again.
+    set_target_properties(opensolid-occt PROPERTIES
+        BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "@loader_path")
 elseif(UNIX)
     # The bundled OCCT libraries depend on siblings in this same directory.
     target_link_options(opensolid-occt PRIVATE "-Wl,--disable-new-dtags")

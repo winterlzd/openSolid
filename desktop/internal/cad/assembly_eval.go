@@ -460,10 +460,7 @@ func ComputeAssemblyMassProperties(asm *AssemblyDoc, res *AssemblyBuildResult) A
 		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed || len(rc.WorldMeshes) == 0 {
 			continue
 		}
-		dens := rc.Comp.Density
-		if dens <= 0 {
-			dens = 7850
-		}
+		dens := effectiveDensity(rc.Comp.Density)
 		mp := ComputeMassProperties(rc.WorldMeshes, dens)
 		out.Components = append(out.Components, ComponentMassItem{
 			ComponentID:  rc.Comp.ID,

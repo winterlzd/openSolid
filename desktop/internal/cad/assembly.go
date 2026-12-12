@@ -559,9 +559,7 @@ func (a *AssemblyDoc) resolveInstances(resolver PartResolver, res *AssemblyBuild
 	cache := configurationCache{}
 	for _, c := range a.Components {
 		c.Pose = c.Pose.Normalized()
-		if c.Density <= 0 {
-			c.Density = 7850
-		}
+		c.Density = effectiveDensity(c.Density)
 		rc := &ResolvedComponent{Comp: c}
 		if !c.Suppressed {
 			if child := c.EmbeddedAssembly; child != nil {

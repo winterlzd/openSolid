@@ -23,6 +23,7 @@ type ImportedNode struct {
 	Name     string
 	Part     int
 	Pose     Pose
+	Style    ProductStyle
 	Children []ImportedNode
 }
 
@@ -45,14 +46,22 @@ func NewImportedAssembly(title string, parts []*ImportedBody, roots []ImportedNo
 			if totalNodes > maxAssemblyComponents {
 				return fmt.Errorf("装配体组件总数超过上限 %d", maxAssemblyComponents)
 			}
+			nodeName := cleanImportName(node.Name, fmt.Sprintf("#%d", i+1))
 			if _, err := validateImportedPose(node.Pose); err != nil {
-				return fmt.Errorf("节点 %q：%w", cleanImportName(node.Name, fmt.Sprintf("#%d", i+1)), err)
+				return fmt.Errorf("节点 %q：%w", nodeName, err)
+			}
+			style, err := node.Style.Normalized()
+			if err != nil {
+				return fmt.Errorf("节点 %q：%w", nodeName, err)
 			}
 
 			switch {
 			case node.Part == -1:
+				if style.Material != "" || style.Density != 0 {
+					return fmt.Errorf("子装配体 %q 仅支持颜色，不支持材料或密度", nodeName)
+				}
 				if len(node.Children) == 0 {
-					return fmt.Errorf("子装配体 %q 不能为空", cleanImportName(node.Name, fmt.Sprintf("#%d", i+1)))
+					return fmt.Errorf("子装配体 %q 不能为空", nodeName)
 				}
 				if depth+1 > maxSubAssemblyDepth {
 					return fmt.Errorf("子装配体嵌套深度超过上限 %d", maxSubAssemblyDepth)
@@ -146,6 +155,10 @@ func NewImportedAssembly(title string, parts []*ImportedBody, roots []ImportedNo
 			if err != nil {
 				return err
 			}
+			style, err := node.Style.Normalized()
+			if err != nil {
+				return err
+			}
 			if node.Part == -1 {
 				rawName := cleanImportName(node.Name, "")
 				baseName := rawName
@@ -169,6 +182,7 @@ func NewImportedAssembly(title string, parts []*ImportedBody, roots []ImportedNo
 					EmbeddedAssembly: subDoc,
 					Pose:             pose,
 					Fixed:            true,
+					Color:            style.Color,
 					Density:          7850,
 				})
 				continue
@@ -180,6 +194,10 @@ func NewImportedAssembly(title string, parts []*ImportedBody, roots []ImportedNo
 			if instName == "" {
 				instName = defaultName
 			}
+			density := style.Density
+			if density == 0 {
+				density = 7850
+			}
 			doc.Components = append(doc.Components, &AssemblyComponent{
 				ID:           doc.NewID("c"),
 				Name:         instName,
@@ -188,7 +206,9 @@ func NewImportedAssembly(title string, parts []*ImportedBody, roots []ImportedNo
 				EmbeddedPart: partDocs[node.Part],
 				Pose:         pose,
 				Fixed:        true,
-				Density:      7850,
+				Color:        style.Color,
+				Material:     style.Material,
+				Density:      density,
 			})
 		}
 		return nil

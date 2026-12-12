@@ -1,4 +1,5 @@
 #include "assembly.hpp"
+#include "assembly_style.hpp"
 
 #include <BRepBndLib.hxx>
 #include <BRepGProp.hxx>
@@ -57,8 +58,9 @@ gp_Trsf placement(std::istream &in) {
     return result;
 }
 
-void label(const TDF_Label &item, const std::string &name) {
-    check(!item.IsNull(), "XDE could not create an assembly label");
+} // namespace
+
+std::string stepText(const std::string &name) {
     // Encode non-ASCII UTF-16 units with STEP string directives. A literal
     // backslash is data too, even if the next characters look like a directive.
     const TCollection_ExtendedString utf16(name.c_str(), Standard_True);
@@ -78,7 +80,13 @@ void label(const TDF_Label &item, const std::string &name) {
         }
     }
     if (extended) encoded += "\\X0\\";
-    TDataStd_Name::Set(item, TCollection_ExtendedString(encoded.c_str()));
+    return encoded;
+}
+
+namespace {
+void label(const TDF_Label &item, const std::string &name) {
+    check(!item.IsNull(), "XDE could not create an assembly label");
+    TDataStd_Name::Set(item, TCollection_ExtendedString(stepText(name).c_str()));
 }
 
 // OCCT 7.9 wraps long STEP literals at 72 columns, sometimes between
@@ -180,6 +188,7 @@ TopoDS_Shape assemble(std::istream &in, PartReader readPart, const char *output)
     check(solids <= 200000 && std::find(usage.begin(), usage.end(), 0) == usage.end(),
           "Unused definition or oversized assembly");
 
+    MaterialNames materials;
     std::vector<Group> groups(1);
     if (in.peek() != std::char_traits<char>::eof()) {
         check(number(in) == 0x31454458, "Invalid XDE1 metadata");
@@ -204,7 +213,7 @@ TopoDS_Shape assemble(std::istream &in, PartReader readPart, const char *output)
             instance.parent = number(in);
             check(instance.parent < size, "Invalid component parent");
         }
-        check(in.peek() == std::char_traits<char>::eof(), "Unexpected assembly data");
+        materials = applyStyles(in, doc, parts);
     } else {
         for (uint32_t i = 0; i < definitions; ++i) label(parts[i], "Part " + std::to_string(i+1));
     }
@@ -240,7 +249,11 @@ TopoDS_Shape assemble(std::istream &in, PartReader readPart, const char *output)
     if (output) {
         STEPCAFControl_Writer writer;
         writer.SetNameMode(Standard_True);
-        check(writer.Transfer(doc, STEPControl_AsIs) && writer.Write("assembly-raw.step") == IFSelect_RetDone,
+        writer.SetColorMode(Standard_True);
+        writer.SetMaterialMode(Standard_True);
+        check(writer.Transfer(doc, STEPControl_AsIs), "Could not transfer STEP assembly");
+        finishMaterials(writer.ChangeWriter().Model(), materials);
+        check(writer.Write("assembly-raw.step") == IFSelect_RetDone,
               "Could not write STEP assembly");
         publishSTEP(output);
     }

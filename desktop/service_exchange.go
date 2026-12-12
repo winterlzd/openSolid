@@ -213,7 +213,7 @@ func (s *Solid) OpenStepAssemblyPath(path string) (Snapshot, error) {
 	s.ws.asmSeq++
 	t := s.ws.assemblyTab(doc, "", "", build)
 	t.dirty = true
-	t.last = fmt.Sprintf("已导入 %s · %d 个零件实例固定在原位 · 未导入配合和材料", filepath.Base(path), len(build.Components))
+	t.last = fmt.Sprintf("已导入 %s · %d 个零件实例固定在原位 · 未导入配合 · 缺少密度时按 7850 kg/m³ 估算", filepath.Base(path), len(build.Components))
 	s.attachOpenedTabLocked(t)
 	return s.unlockAndNotify(false), nil
 }

@@ -2643,6 +2643,16 @@ func TestMCPStepAssemblyImport(t *testing.T) {
 	if num(info, "rootCount") != 4 || num(info, "bodyCount") != 6 || info["fixed"] != true || info["docType"] != "assembly" {
 		t.Fatal(info)
 	}
+	verifyStyle := func(summary obj, material, color string, density float64) {
+		t.Helper()
+		if summary["material"] != material || summary["color"] != color || math.Abs(num(summary, "density")-density) > 1e-6 {
+			t.Fatalf("missing assembly style: %v", summary)
+		}
+	}
+	overview := c.mustTool("assembly", obj{"action": "inspect"})
+	verifyStyle(overview["components"].([]any)[0].(obj), "合金钢", "#829ab0", 7850)
+	subgroup := c.mustTool("assembly", obj{"action": "inspect", "componentId": "c3"})
+	verifyStyle(subgroup["leaves"].([]any)[1].(obj), "黄铜", "#d4a45f", 8500)
 	opened := s.State()
 	if opened.DocID == base.DocID || opened.Path != "" || !opened.Dirty || opened.Assembly.TotalDOF != 0 || len(opened.Assembly.Mates) != 0 {
 		t.Fatal("expected a new fixed assembly snapshot")
@@ -2689,6 +2699,7 @@ func TestMCPStepAssemblyImport(t *testing.T) {
 		t.Fatal("offline assembly lost", err)
 	}
 	offline := referenceClient(t, s2)
+	verifyStyle(offline.mustTool("assembly", obj{"action": "inspect", "componentId": "c5/c3", "limit": 1}), "黄铜", "#d4a45f", 8500)
 	rechecked := offline.mustTool("inspect", obj{"what": "measure", "refs": refs})
 	if math.Abs(num(rechecked, "distance")-105) > 1e-6 {
 		t.Fatal("offline axes changed", rechecked)

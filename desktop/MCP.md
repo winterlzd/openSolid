@@ -426,6 +426,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"action":"open","docKind":"assembly","path":"rigid-guide.step"}
 ```
 
+在 `assembly` 中用 `action:"inspect"` 获取根组件和刚性组 ID。用 `componentId` 指定组时，`leaves` 含子零件的完整路径、`color`（sRGB）、`material` 及 `density`（kg/m³）。组列表中的长材料名会标记 `materialTruncated`。指定叶节点路径可取完整材料名。示例的黄铜轴套为 `#d4a45f`、8500 kg/m³。材料缺失时不提供名称，缺少密度时默认 7850 kg/m³。
+
 以下请求按顺序调用 `build_part`、`inspect`、`export`，将示例路径换成可写位置。
 
 ```json

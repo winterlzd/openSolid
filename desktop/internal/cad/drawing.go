@@ -820,14 +820,14 @@ func ComputeBOMTable(asm *AssemblyDoc, build *AssemblyBuildResult, overrides map
 				source = rc.SourcePart.Created.UTC().Format(time.RFC3339Nano)
 			}
 		}
-		mat := c.Material
+		mat := strings.TrimSpace(c.Material)
 		if mat == "" {
 			mat = "合金钢"
+			if rc.PartDoc != nil && rc.PartDoc.Imported != nil {
+				mat = "未指定材料"
+			}
 		}
-		density := c.Density
-		if density <= 0 {
-			density = 7850
-		}
+		density := effectiveDensity(c.Density)
 		// Preserve description overrides saved under the original grouping
 		// key. Display names alone do not establish part identity.
 		legacy, _ := json.Marshal([]any{base, source, rc.ResolvedID, mat, density})

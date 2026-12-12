@@ -1857,6 +1857,7 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 			"fixed":      c.Fixed,
 			"suppressed": c.Suppressed,
 		}
+		addAssemblyStyle(item, c, false)
 		if c.EmbeddedAssembly != nil {
 			item["rigid"], item["leafCount"] = true, counts[c.ID]
 		}

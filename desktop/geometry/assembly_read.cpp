@@ -1,4 +1,5 @@
 #include "assembly.hpp"
+#include "assembly_style.hpp"
 
 #include <Interface_Static.hxx>
 #include <STEPCAFControl_Reader.hxx>
@@ -50,9 +51,11 @@ struct Occurrence {
     uint32_t parent, part; // 1-based. Zero is the root parent or a group.
     std::string name;
     gp_Trsf local;
+    ProductStyle style;
 };
 
 struct ProductTree {
+    ProductMaterials materials;
     TDF_LabelIndexedMap parts;
     std::vector<Occurrence> nodes;
     std::string title = "STEP 装配体";
@@ -81,7 +84,7 @@ struct ProductTree {
         verify(!group || depth < 8, "STEP 子装配嵌套过深或包含循环");
         const auto fallback = nameOf(definition, group ? "子装配" : "零件");
         const auto part = group ? 0u : static_cast<uint32_t>(parts.Add(definition));
-        nodes.push_back({parent, part, nameOf(item, fallback), local});
+        nodes.push_back({parent, part, nameOf(item, fallback), local, styleOf(item, definition, group, materials)});
         if (group) children(definition, static_cast<uint32_t>(nodes.size()), depth+1);
     }
 
@@ -128,6 +131,9 @@ struct ProductTree {
                 out.write(reinterpret_cast<const char *>(&v), sizeof(v));
             }
         }
+        out.write("APP1", 4);
+        number(out, static_cast<uint32_t>(nodes.size()));
+        for (const auto &node : nodes) node.style.write(out);
     }
 };
 } // namespace
@@ -136,11 +142,11 @@ void importAssembly(std::ostream &out, PartWriter writePart) {
     STEPCAFControl_Reader reader;
     Interface_Static::SetCVal("xstep.cascade.unit", "MM");
     reader.SetNameMode(Standard_True);
-    reader.SetColorMode(Standard_False);
+    reader.SetColorMode(Standard_True);
     reader.SetLayerMode(Standard_False);
     reader.SetPropsMode(Standard_False);
     reader.SetGDTMode(Standard_False);
-    reader.SetMatMode(Standard_False);
+    reader.SetMatMode(Standard_False); // readMaterials handles SI prefixes and multi-solid products.
     reader.SetViewMode(Standard_False);
     reader.SetSHUOMode(Standard_False);
     XCAFDoc_ShapeTool::SetAutoNaming(Standard_False);
@@ -159,6 +165,7 @@ void importAssembly(std::ostream &out, PartWriter writePart) {
     verify(!free.IsEmpty(), "STEP 装配体没有可读取的根节点");
 
     ProductTree tree;
+    tree.materials = readMaterials(reader);
     if (free.Length() == 1) tree.title = nameOf(free.First(), tree.title);
     if (free.Length() == 1 && tool->IsAssembly(free.First())) {
         tree.children(free.First(), 0, 0);

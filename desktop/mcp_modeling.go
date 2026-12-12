@@ -2539,6 +2539,25 @@ func sketchDiagnostics(t *docTab, args mcpSketchArgs) (map[string]any, error) {
 	return summary, nil
 }
 
+func addAssemblyStyle(out map[string]any, c *cad.AssemblyComponent, detail bool) {
+	if c.Color != "" {
+		out["color"] = c.Color
+	}
+	if c.EmbeddedAssembly != nil {
+		return
+	}
+	if c.Material != "" {
+		if r := []rune(c.Material); !detail && len(r) > 48 {
+			out["material"], out["materialTruncated"] = string(r[:48]), true
+		} else {
+			out["material"] = c.Material
+		}
+	}
+	if c.Density > 0 {
+		out["density"] = c.Density
+	}
+}
+
 // Keep the assembly overview small. Expand one rigid instance or inspect
 // local topology for a single physical part only when explicitly requested.
 func compactAssemblyTarget(t *docTab, id string, limit int) (map[string]any, error) {
@@ -2554,6 +2573,7 @@ func compactAssemblyTarget(t *docTab, id string, limit int) (map[string]any, err
 	}
 	limit = min(limit, 64)
 	out := map[string]any{"docId": t.id, "revision": t.rev, "id": id, "name": rc.Comp.Name, "pos": vec3Arr(rc.Comp.Pose.Pos), "rotation": rc.Comp.Pose.Rot, "volume": round4(rc.Volume)}
+	addAssemblyStyle(out, rc.Comp, true)
 	if rc.Comp.PatternID != "" {
 		out["patternId"] = rc.Comp.PatternID
 	}
@@ -2569,7 +2589,8 @@ func compactAssemblyTarget(t *docTab, id string, limit int) (map[string]any, err
 				continue
 			}
 			c := l.Comp
-			item := map[string]any{"id": c.ID, "subPath": strings.TrimPrefix(c.ID, id+"/"), "name": c.PartName, "pos": vec3Arr(c.Pose.Pos), "volume": round4(l.Volume), "material": c.Material}
+			item := map[string]any{"id": c.ID, "subPath": strings.TrimPrefix(c.ID, id+"/"), "name": c.PartName, "pos": vec3Arr(c.Pose.Pos), "volume": round4(l.Volume)}
+			addAssemblyStyle(item, c, false)
 			if c.Hidden {
 				item["hidden"] = true
 			}

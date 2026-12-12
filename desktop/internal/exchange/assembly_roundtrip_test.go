@@ -219,7 +219,7 @@ func TestImportAssemblyBodyAndNameBoundaries(t *testing.T) {
 	name := strings.Repeat("销轴", 12) + "'A'\\\\B 𠮷"
 	a := cad.NewAssemblyDoc("中文 / 分组")
 	a.Components = []*cad.AssemblyComponent{
-		{ID: "c2", Name: name, PartName: "双板", Fixed: true, Pose: cad.IdentityPose(), EmbeddedPart: d},
+		{ID: "c2", Name: name, PartName: "双板", Color: "#b83327", Material: "6061 铝合金", Density: 2700, Fixed: true, Pose: cad.IdentityPose(), EmbeddedPart: d},
 	}
 	_, p := buildExactPlan(t, a)
 	var buf bytes.Buffer
@@ -236,6 +236,9 @@ func TestImportAssemblyBodyAndNameBoundaries(t *testing.T) {
 	}
 	if len(imp.Components) != 1 || imp.Components[0].Name != name || imp.Components[0].EmbeddedPart == nil || imp.Title != a.Title {
 		t.Fatalf("invalid multi-solid product: %q %#v", imp.Title, imp.Components[0])
+	}
+	if c := imp.Components[0]; c.Color != "#b83327" || c.Material != "6061 铝合金" || math.Abs(c.Density-2700) > 1e-6 {
+		t.Fatalf("multi-solid style %q %q %v", c.Color, c.Material, c.Density)
 	}
 	r := imp.Rebuild(nil)
 	if m := r.Components[0].PartBuild.ImportedMetrics; m == nil || m.Solids != 2 || math.Abs(m.Volume-12000) > 1e-5 {

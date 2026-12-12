@@ -819,9 +819,14 @@ func (s *Solid) SetComponentAppearance(compID string, color string, transparent 
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到零部件：%s", compID)
 	}
+	style, err := (cad.ProductStyle{Color: strings.TrimSpace(color)}).Normalized()
+	if err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
 	t.pushUndo("更改外观 " + c.Name)
-	if strings.TrimSpace(color) != "" {
-		c.Color = strings.TrimSpace(color)
+	if style.Color != "" {
+		c.Color = style.Color
 	}
 	c.Transparent = transparent
 	c.Hidden = hidden
@@ -853,9 +858,14 @@ func (s *Solid) UpdateComponentMeta(compID string, material string, density floa
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("刚性子装配按内部零件统计材料和密度，请在源装配中编辑后更新")
 	}
+	style, err := (cad.ProductStyle{Material: material, Density: density}).Normalized()
+	if err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
 	t.pushUndo("更新属性 " + c.Name)
-	if strings.TrimSpace(material) != "" {
-		c.Material = strings.TrimSpace(material)
+	if style.Material != "" {
+		c.Material = style.Material
 	}
 	if density > 0 {
 		c.Density = density

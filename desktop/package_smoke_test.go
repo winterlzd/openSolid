@@ -339,6 +339,10 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 		t.Fatal("STEP assembly import", reopenedGuide)
 	}
 	awaitDisplay("assembly", "webgl2", map[string]int{"components": 4, "assemblyLeaves": 4, "mates": 0})
+	sleeve := c.mustTool("assembly", map[string]any{"action": "inspect", "componentId": "c3/c3", "limit": 1})
+	if sleeve["material"] != "黄铜" || sleeve["color"] != "#d4a45f" || math.Abs(num(sleeve, "density")-8500) > 1e-5 {
+		t.Fatal("STEP assembly material and color", sleeve)
+	}
 	gearID := open("testdata/r5/gear-pair.osa")
 	checkGears := func() { t.Helper(); awaitDisplay("assembly", "webgl2", map[string]int{"components": 2, "mates": 5}) }
 	checkGears()

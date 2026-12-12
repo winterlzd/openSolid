@@ -246,7 +246,10 @@ export function renderAssemblyTree(
       colorBtn.type = "button";
       colorBtn.className = "dp-cell";
       colorBtn.title = "切换实例颜色";
-      colorBtn.innerHTML = `<span class="dp-swatch" style="background:${comp.color || "#b7c3cf"}"></span>`;
+      const swatch = document.createElement("span");
+      swatch.className = "dp-swatch";
+      swatch.style.backgroundColor = comp.color || "#b7c3cf";
+      colorBtn.appendChild(swatch);
       colorBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         const curIdx = COMP_COLOR_SWATCHES.indexOf((comp.color || "").toLowerCase());
@@ -339,6 +342,8 @@ export function renderAssemblyTree(
     if (!children.has(leaf.ownerId)) children.set(leaf.ownerId, []);
     children.get(leaf.ownerId)!.push(leaf);
   }
+  const materialInfo = (c: ComponentView) => c.rigid ? "刚性快照" :
+    [c.material || "未指定材料", `${Number((c.density || 7850).toPrecision(10))} kg/m³`, c.color].filter(Boolean).join(" · ");
   const showLeaves = (parent: ComponentView, depth: number) => {
     for (const leaf of children.get(parent.id) ?? []) {
       const name = leaf.name.startsWith(parent.name + " / ") ? leaf.name.slice(parent.name.length + 3) : leaf.name;
@@ -347,7 +352,7 @@ export function renderAssemblyTree(
         iconName: "logo",
         label: name + (leaf.configurationName ? ` [${leaf.configurationName}]` : ""),
         badge: leaf.hidden ? "隐藏" : leaf.material,
-        tooltip: `${leaf.name} · ${leaf.id} · ${leaf.volume.toFixed(1)} mm³ · 随子装配整体移动`,
+        tooltip: `${leaf.name} · ${leaf.id} · ${materialInfo(leaf)} · ${leaf.volume.toFixed(1)} mm³ · 随子装配整体移动`,
         onClick: (additive) => handlers.select(parent.id, "component", additive),
       });
     }
@@ -385,7 +390,7 @@ export function renderAssemblyTree(
       expanded: isExp,
       suppressed: comp.suppressed,
       error: !!comp.configurationError || comp.dofStatus === "unsatisfied" || comp.dofStatus === "over_defined",
-      tooltip: comp.configurationError || `${comp.name}${comp.configurationName ? ` · ${comp.configurationId ? "指定" : "跟随"} ${comp.configurationName}` : ""} · ${comp.fixed ? "固定" : `剩余 ${comp.remainingDof} 自由度`} · 体积 ${comp.volume.toFixed(1)} mm³`,
+      tooltip: comp.configurationError || `${comp.name}${comp.configurationName ? ` · ${comp.configurationId ? "指定" : "跟随"} ${comp.configurationName}` : ""} · ${comp.fixed ? "固定" : `剩余 ${comp.remainingDof} 自由度`} · ${materialInfo(comp)} · 体积 ${comp.volume.toFixed(1)} mm³`,
       comp,
       onDblClick() {
         if (!offline) handlers.openPart(comp.id);
@@ -430,7 +435,8 @@ export function renderAssemblyTree(
         kind: "componentMeta",
         id: comp.id,
         iconName: "material",
-        label: `${comp.rigid ? "刚性快照" : comp.material || "合金钢"} · ${comp.volume.toFixed(1)} mm³`,
+        tooltip: materialInfo(comp),
+        label: `${comp.rigid ? "刚性快照" : comp.material || "未指定材料"} · ${comp.volume.toFixed(1)} mm³`,
       });
       if (comp.rigid) {
         showLeaves(comp, 2);

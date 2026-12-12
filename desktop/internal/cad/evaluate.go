@@ -108,12 +108,19 @@ type MassPropertiesResult struct {
 	InertiaOrig  InertiaTensor `json:"inertiaOrigin"`
 }
 
+// Keep legacy documents without a density usable. Validate new user input
+// before committing it; a non-finite value would also poison BOM row keys.
+func effectiveDensity(kgM3 float64) float64 {
+	if !isFinite(kgM3) || kgM3 <= 0 {
+		return 7850
+	}
+	return kgM3
+}
+
 // ComputeMassProperties evaluates exact tetrahedral volume, surface area,
 // mass, center of mass, and moments of inertia about both the origin and COM.
 func ComputeMassProperties(bodies []*Mesh, densityKgM3 float64) MassPropertiesResult {
-	if densityKgM3 <= 0 {
-		densityKgM3 = 7850 // default steel
-	}
+	densityKgM3 = effectiveDensity(densityKgM3)
 	out := MassPropertiesResult{Density: densityKgM3}
 	if len(bodies) == 0 {
 		return out
