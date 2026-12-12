@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { FrameQueue } from "./frame_queue";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
@@ -522,9 +523,16 @@ export class Viewport {
   private viewHistory: CameraPose[] = [];
   private activeSketchId: string | null = null;
   private snapshotHooks: ((snap: SnapshotEx) => void)[] = [];
-  private needsRender = true;
   private silhouetteDirty = true;
-  private disposed = false;
+  private readonly resizeObserver = new ResizeObserver(() => this.resize());
+  private readonly frames = new FrameQueue(now => {
+    if (this.renderer.getContext().isContextLost()) return;
+    if (this.anim) this.stepAnim(now);
+    this.updateCamera();
+    this.render();
+    this.drawTriad();
+    if (this.anim) this.invalidate();
+  });
 
   constructor(canvas: HTMLCanvasElement, overlay: HTMLElement, host: ViewportHost) {
     this.canvas = canvas;
@@ -553,7 +561,7 @@ export class Viewport {
     });
     canvas.addEventListener("webglcontextrestored", () => {
       message.remove();
-      this.needsRender = true;
+      this.frames.request(true);
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.autoClear = false;
@@ -755,20 +763,13 @@ export class Viewport {
     this.resize();
     this.fit("all", false);
 
-    new ResizeObserver(() => this.resize()).observe(canvas.parentElement!);
-    const loop = (now: number) => {
-      if (this.disposed) return;
-      requestAnimationFrame(loop);
-      if (this.anim) this.stepAnim(now);
-      if (this.anim || this.needsRender) {
-        this.updateCamera();
-        this.render();
-        this.drawTriad();
-        this.needsRender = false;
-      }
-    };
-    requestAnimationFrame(loop);
+    this.resizeObserver.observe(canvas.parentElement!);
+    document.addEventListener("visibilitychange", this.onVisibilityChange);
   }
+
+  private readonly onVisibilityChange = () => {
+    if (!document.hidden) this.frames.request(true);
+  };
 
   private makeOverlayLayer(cls: string): HTMLDivElement {
     const el = document.createElement("div");
@@ -823,11 +824,13 @@ export class Viewport {
   }
 
   invalidate() {
-    this.needsRender = true;
+    this.frames.request();
   }
 
   dispose() {
-    this.disposed = true;
+    this.frames.dispose();
+    this.resizeObserver.disconnect();
+    document.removeEventListener("visibilitychange", this.onVisibilityChange);
     this.assemblyLayer.dispose();
     this.renderer.dispose();
   }
@@ -2528,7 +2531,7 @@ export class Viewport {
         }
       }
       for (const cb of this.snapshotHooks) cb(snap);
-      this.invalidate();
+      this.frames.request(true);
       return;
     }
 
@@ -2557,7 +2560,7 @@ export class Viewport {
     this.resizePlanesToScene();
     this.syncPlaneAndAxisVisibility();
     for (const cb of this.snapshotHooks) cb(snap);
-    this.invalidate();
+    this.frames.request(true);
   }
 
   private rebuildRefGeometry(snap: SnapshotEx) {
@@ -3574,7 +3577,6 @@ export class Viewport {
     this.quat.slerpQuaternions(this.anim.fromQuat, this.anim.toQuat, t).normalize();
     this.distance = this.anim.fromDist + (this.anim.toDist - this.anim.fromDist) * t;
     this.silhouetteDirty = true;
-    this.needsRender = true;
     if (raw >= 1) {
       this.anim = null;
     }
@@ -3965,6 +3967,7 @@ export class Viewport {
       if (info.revision !== rev || info.doc !== this.snap.docId || info.renderer !== "webgl2") {
         info.renderer = "webgl2";
         info.doc = this.snap.docId;
+        info.kind = this.snap.docType || "part";
         info.revision = rev;
       }
     }

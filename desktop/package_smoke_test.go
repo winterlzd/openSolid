@@ -87,7 +87,7 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 		}
 	}
 	c := newMCPTestClient(t, addr)
-	awaitFrame := func(count int) {
+	awaitDisplay := func(kind, renderer string, counts map[string]int) {
 		t.Helper()
 		doc := c.mustTool("inspect", map[string]any{"what": "summary"})
 		deadline := time.Now().Add(40 * time.Second)
@@ -96,17 +96,25 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 			if status["occt"] != true {
 				t.Fatalf("bundle does not include OCCT: %v", status)
 			}
-			if status["viewport"] == "webgl2" && status["docId"] == doc["docId"] && status["revision"] == doc["revision"] &&
-				num(status, "features") == float64(count) && num(status, "width") > 100 && num(status, "height") > 100 {
+			match := true
+			for key, n := range counts {
+				if status[key] == nil || num(status, key) != float64(n) {
+					match = false
+				}
+			}
+			if match && status["boot"] == "ready" && status["docType"] == kind && status["viewport"] == renderer &&
+				status["docId"] == doc["docId"] && status["revision"] == doc["revision"] &&
+				num(status, "width") > 100 && num(status, "height") > 100 {
 				t.Logf("native viewport %v", status)
 				return
 			}
-			if time.Now().After(deadline) || status["viewport"] == "unavailable" {
-				t.Fatalf("native view did not present revision %v with %d features: %v", doc["revision"], count, status)
+			if time.Now().After(deadline) || status["viewport"] == "unavailable" || status["boot"] == "error" {
+				t.Fatalf("native %s did not present revision %v with %v: %v", kind, doc["revision"], counts, status)
 			}
 			time.Sleep(200 * time.Millisecond)
 		}
 	}
+	awaitFrame := func(n int) { t.Helper(); awaitDisplay("part", "webgl2", map[string]int{"features": n}) }
 	awaitFrame(0)
 	result := c.mustTool("create_primitive", map[string]any{"kind": "cylinder", "radius": 10, "depth": 32})
 	awaitFrame(1)
@@ -125,4 +133,34 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	awaitFrame(1)
 	c.mustTool("workspace", map[string]any{"action": "undo"})
 	awaitFrame(0)
+
+	// Drive actual embedded parts, switch to the SVG surface and back. Copy the
+	// fixtures into the temporary workspace so the repo always stays untouched.
+	open := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.FromSlash(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(work, filepath.Base(name))
+		if err = os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		r := c.mustTool("workspace", map[string]any{"action": "open", "path": path})
+		return str(r, "docId")
+	}
+	gearID := open("testdata/r5/gear-pair.osa")
+	checkGears := func() { t.Helper(); awaitDisplay("assembly", "webgl2", map[string]int{"components": 2, "mates": 5}) }
+	checkGears()
+	drive := c.mustTool("assembly", map[string]any{"action": "drive_mate", "mateId": "m8", "value": 450})
+	if d, ok := drive["drive"].(map[string]any); !ok || math.Abs(num(d, "angleB")+225) > 1e-5 {
+		t.Fatalf("unexpected gear drive: %v", drive)
+	}
+	checkGears()
+	open("testdata/r6/plate-tolerances.osdrw")
+	awaitDisplay("drawing", "svg", map[string]int{"views": 4, "dimensions": 4})
+	c.mustTool("workspace", map[string]any{"action": "switch", "docId": gearID})
+	checkGears()
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	checkGears()
 }

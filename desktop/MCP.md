@@ -215,7 +215,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 #### 视口与引用诊断
 
-- `inspect {"what":"runtime"}` 返回平台、架构、OCCT 组件可用状态和视口状态。原生三维视口完成一帧后返回 `viewport:"webgl2"`、像素宽高、对应的文档 ID 与修订号，以及树中当前显示的特征节点数。无窗口为 `headless`，等待就绪可能返回 `loading` 或 `pending`，图形上下文中断为 `lost`。工程图使用独立画布。
+- `inspect {"what":"runtime"}` 返回平台、架构、OCCT 组件可用状态和视口状态。原生三维视口完成一帧后返回 `viewport:"webgl2"` 与缓冲区像素宽高。工程图显示 `viewport:"svg"` 与画布的 CSS 尺寸。`docType`、`docId` 与 `revision` 标识已显示的内容，`boot` 与 `visible` 表示前端启动阶段和页面可见状态。零件返回当前树节点数量 `features`，装配体返回 `components` 与 `mates`，工程图返回 `views` 与 `dimensions`。不含标签内容或隐藏画布的统计。无窗口为 `headless`，等待就绪可能返回 `loading` 或 `pending`，图形上下文中断为 `lost`。
 - `inspect` 的 `faces`、`edges` 可带 `problem`（`ambiguous`、`missing`、`split`）。只选无错误的标识。实体细节特征不会将失效的边面 ID 转为近邻坐标搜索。创建、参数编辑和批处理对新出现的下游特征错误拒绝提交。
 
 #### 失效引用与精确交付

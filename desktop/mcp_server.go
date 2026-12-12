@@ -118,7 +118,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "dependencies accepts id. Avoid faces/edges with problem.",
+		Description: "dependencies: id. runtime: presented WebGL/SVG revision and counts.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",

@@ -363,6 +363,7 @@ let previewReqSeq = 0;
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 
 function fatal(msg: string) {
+  document.documentElement.dataset.boot = "error";
   const el = document.createElement("pre");
   el.style.cssText =
     "position:fixed;left:0;right:0;bottom:0;z-index:99;margin:0;padding:10px;background:#fff3f3;color:#a00;font-size:12px;white-space:pre-wrap";
@@ -1301,7 +1302,9 @@ async function boot() {
   bindChrome();
   window.addEventListener("keydown", onKey);
 
+  document.documentElement.dataset.boot = "state";
   snap = (await Solid.state()) as SnapshotEx;
+  document.documentElement.dataset.boot = "scene";
   lastDocId = snap.docId || "";
   lastDocType = (snap.docType as DocKind) || "part";
   if (lastDocType === "assembly") tab = "assembly";
@@ -1317,6 +1320,7 @@ async function boot() {
     apply((await Solid.stateFor(lastBodyRev)) as SnapshotEx);
   });
 
+  document.documentElement.dataset.boot = "ready";
   const recovery = await Solid.listRecovery().catch(() => []);
   if (recovery.some((entry) => !entry.backup)) {
     showToast("发现自动恢复副本，可在「文件 → 恢复文档」中打开");
@@ -1600,6 +1604,8 @@ function render() {
     dc.setSheet(snap.drawing ?? null);
     dc.setTool(drwTool);
     dc.setSelected(drwSelected?.kind ?? null, drwSelected?.id ?? null);
+    drwStage.dataset.doc = snap.docId;
+    drwStage.dataset.revision = String(snap.revision);
 
     if (snap.drawing) {
       renderSheetTabs(sheetTabsEl, snap.drawing, {
@@ -5874,6 +5880,7 @@ function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["
 }
 
 boot().catch((err) => {
+  document.documentElement.dataset.boot = "error";
   document.body.insertAdjacentHTML(
     "beforeend",
     `<pre style="position:fixed;bottom:0;left:0;right:0;background:#fff;color:#a00;z-index:99;margin:0;padding:8px">${escapeHTML(String(err))}</pre>`,

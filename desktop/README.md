@@ -89,7 +89,8 @@ desktop/
 # 运行全部 Go 内核与服务测试
 go test ./...
 
-# TypeScript 类型检查 / 前端产物构建
+# 前端重绘调度、TypeScript 类型检查及产物构建
+bun test ./tests
 bun run typecheck
 bun run build:web        # 输出到 desktop/dist/
 
@@ -129,11 +130,13 @@ CI 分平台缓存已校验的 OCCT 7.9.3 依赖，每次构建工作进程并�
 
 ### 打包后的原生窗口检查
 
-在已打包、具备图形桌面的对应系统测试，Windows 和 Linux 只由 GitHub Actions 执行。测试进程从独立目录启动，使用临时回环端口，清除开发组件路径，检查原生 WebGL 2 视口修订号、树节点、圆柱尺寸修改、精确 STEP 往返、撤销与退出释放端口。此项不覆盖人工鼠标交互、系统文件选择器或安装程序向导。
+在已打包、具备图形桌面的对应系统测试，Windows 和 Linux 只由 GitHub Actions 执行。测试进程从独立目录启动，使用临时回环端口，清除开发组件路径，检查原生 WebGL 2 视口修订号、树节点、圆柱尺寸修改、精确 STEP 往返、双齿轮驱动、SVG 工程图的视图与尺寸数、返回装配后撤销和退出释放端口。此项不覆盖人工鼠标交互、系统文件选择器或安装程序向导。
 
 ```bash
 OPEN_SOLID_TEST_PACKAGED=1 go test -count=1 -timeout 240s -v -run '^TestPackagedDesktopSmoke$' .
 ```
+
+视口在场景变化或相机动画期间请求绘制。若 WebView 暂停动画回调，待显示的文档会在约 250 ms 后尝试补绘一次，窗口重新显示及 WebGL 上下文恢复后也会请求重绘。只有实际提交到 WebGL 的帧才更新报告的版本。
 
 ### 本地 MCP 服务（AI Agent 实时无草图建模）
 

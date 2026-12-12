@@ -28,12 +28,24 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 	status, err := w.Page().EvalContext(ctx, `
 		(() => {
 			const canvas = document.getElementById("canvas");
+			const stage = document.getElementById("drawing-stage");
+			const svg = stage && !stage.hidden && stage.querySelector("svg .drw-sheet-bg");
+			const state = svg ? stage.dataset : canvas?.dataset;
+			const count = selector => document.querySelectorAll(selector).length;
 			return {
-				renderer: canvas?.dataset.renderer || "loading",
-				width: canvas?.width || 0, height: canvas?.height || 0,
-				revision: Number(canvas?.dataset.revision || 0),
-				docId: canvas?.dataset.doc || "",
-				features: document.querySelectorAll('#panel-tree .node[data-kind="feature"]').length
+				renderer: svg ? "svg" : state?.renderer || "loading",
+				docType: svg ? "drawing" : state?.kind || "",
+				boot: document.documentElement.dataset.boot || "loading",
+				visible: !document.hidden,
+				width: svg ? stage.clientWidth : canvas?.width || 0,
+				height: svg ? stage.clientHeight : canvas?.height || 0,
+				revision: Number(state?.revision || 0),
+				docId: state?.doc || "",
+				features: count('#panel-tree .node[data-kind="feature"]'),
+				components: count('#panel-tree .node[data-kind="component"]'),
+				mates: count('#panel-tree .node[data-kind="mate"]'),
+				views: count('#drawing-stage .drw-view'),
+				dimensions: count('#drawing-stage .drw-dimension')
 			};
 		})()
 	`)
@@ -41,7 +53,7 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 		info["viewport"] = "pending"
 	} else if frame, ok := status.(map[string]any); ok {
 		info["viewport"] = frame["renderer"]
-		for _, key := range []string{"width", "height", "revision", "docId", "features"} {
+		for _, key := range []string{"width", "height", "revision", "docId", "docType", "visible", "boot", "features", "components", "mates", "views", "dimensions"} {
 			info[key] = frame[key]
 		}
 	}

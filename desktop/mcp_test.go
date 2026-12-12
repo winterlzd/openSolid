@@ -1484,3 +1484,19 @@ func TestMCPMechanicalMateDrive(t *testing.T) {
 	}
 	assertServiceDrive(t, s.Redo(), 810, -405, 0)
 }
+
+func TestMCPRuntimeOnlyActivePresentation(t *testing.T) {
+	for kind, keys := range map[string][]string{"part": {"features"}, "assembly": {"components", "mates"}, "drawing": {"views", "dimensions"}} {
+		raw := map[string]any{"docType": kind, "features": 1, "components": 2, "mates": 3, "views": 4, "dimensions": 5,
+			"boot": "ready", "visible": false, "rawData": []int{1, 2}, "text": "private label"}
+		compact := compactRuntimeInfo(raw)
+		if len(compact) != 3+len(keys) || compact["boot"] != "ready" || compact["visible"] != false || compact["docType"] != kind {
+			t.Fatal(kind, compact)
+		}
+		for _, k := range keys {
+			if compact[k] != raw[k] {
+				t.Fatal(k, compact)
+			}
+		}
+	}
+}

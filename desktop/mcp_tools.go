@@ -189,7 +189,7 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 	case "", "summary":
 		return mcp.JSONResult(a.compactActiveDoc()), nil
 	case "runtime":
-		return mcp.JSONResult(a.runtimeInfo(ctx)), nil
+		return mcp.JSONResult(compactRuntimeInfo(a.runtimeInfo(ctx))), nil
 	case "dependencies":
 		id := args.ID
 		if id == "" {
