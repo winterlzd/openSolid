@@ -73,6 +73,10 @@ func BuildDraft(bodies []*Mesh, neutralPlane Plane, targetFaces []FaceRef, angle
 		return nil, nil, fmt.Errorf("请选择需要拔模的面")
 	}
 
+	selectedByBody, resolved, err := resolvePickedFaces(bodies, targetFaces, true)
+	if err != nil {
+		return nil, nil, err
+	}
 	nn := neutralPlane.Normal()
 	nw := nn.Dot(neutralPlane.Origin)
 	tanAng := math.Tan(angleDeg * math.Pi / 180)
@@ -87,13 +91,14 @@ func BuildDraft(bodies []*Mesh, neutralPlane Plane, targetFaces []FaceRef, angle
 		tol := 2e-3 * math.Max(diag, 1)
 
 		selected := make(map[TopoID]bool)
-		for _, ref := range targetFaces {
+		for _, ref := range selectedByBody[bi] {
 			if ref.TopoID != "" {
 				for _, fg := range tess.FaceGroups {
 					if fg.ID == ref.TopoID {
 						selected[fg.ID] = true
 					}
 				}
+				continue
 			}
 			rn := ref.Normal.Unit()
 			for _, fg := range tess.FaceGroups {
@@ -153,6 +158,7 @@ func BuildDraft(bodies []*Mesh, neutralPlane Plane, targetFaces []FaceRef, angle
 	if len(changed.Tris) == 0 {
 		return nil, nil, fmt.Errorf("未找到匹配的拔模面")
 	}
+	copy(targetFaces, resolved)
 	return outBodies, changed, nil
 }
 

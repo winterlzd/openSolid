@@ -5,10 +5,12 @@ on:
     branches: [main, master]
     paths:
       - "desktop/**"
+      - "Geometry/**"
       - ".github/workflows/desktop.yml"
   pull_request:
     paths:
       - "desktop/**"
+      - "Geometry/**"
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
 
@@ -19,6 +21,8 @@ jobs:
   build:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    env:
+      OPEN_SOLID_GEOMETRY_BUILD_DIR: ${{ github.workspace }}/.openSolid-cache/OCCT/7.9.3
     strategy:
       fail-fast: false
       matrix:
@@ -51,8 +55,28 @@ jobs:
       - name: 前端类型检查与构建
         run: bun run build:web
 
-      - name: 内核与求解器测试
-        run: go test ./...
+      - name: 恢复本平台 OCCT 7.9.3 与许可文件
+        uses: actions/cache@v4
+        with:
+          path: |
+            .openSolid-cache/OCCT/7.9.3/install
+            .openSolid-cache/OCCT/7.9.3/source/OCCT-7_9_3/LICENSE_LGPL_21.txt
+            .openSolid-cache/OCCT/7.9.3/source/OCCT-7_9_3/OCCT_LGPL_EXCEPTION.txt
+            .openSolid-cache/OCCT/7.9.3/source/OCCT-7_9_3/README.md
+          key: opensolid-occt-7.9.3-${{ runner.os }}-${{ runner.arch }}-v1
+
+      - name: 构建并暂存本平台 OCCT 交换组件
+        run: bun run build:occt
+
+      - name: 验证精确交换、求解器和 MCP
+        run: go test -count=1 ./...
+
+      - name: 竞态检查
+        if: runner.os == 'macOS'
+        run: go test -race ./...
+
+      - name: Go 静态检查
+        run: go vet ./...
 
       - name: 三个桌面平台交叉编译检查
         shell: bash
@@ -64,11 +88,40 @@ jobs:
       - name: 打包本机应用
         run: bun run build
 
+      - name: 准备 Linux 虚拟显示器和 WebKitGTK，解包 Debian 产物
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends xvfb xauth dbus-x11 libwebkit2gtk-4.1-0 libgl1-mesa-dri libegl1
+          dpkg-deb -x build/linux-amd64/*.deb "$RUNNER_TEMP/opensolid-deb"
+
+      - name: 检查 macOS 应用签名和磁盘映像
+        if: runner.os == 'macOS'
+        run: |
+          codesign --verify --deep --strict build/darwin-arm64/openSolid.app
+          hdiutil verify build/darwin-arm64/*.dmg
+
+      - name: 启动已打包应用，验证原生视口、特征树、STEP 回读和撤销
+        timeout-minutes: 6
+        shell: bash
+        env:
+          OPEN_SOLID_TEST_PACKAGED: "1"
+        run: |
+          unset OPEN_SOLID_OCCT_WORKER
+          native=()
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export LIBGL_ALWAYS_SOFTWARE=1
+            export OPEN_SOLID_TEST_ROOT="$RUNNER_TEMP/opensolid-deb/opt/opensolid"
+            native=(xvfb-run -a -s "-screen 0 1920x1160x24 +extension GLX" dbus-run-session --)
+          fi
+          "${native[@]}" go test -count=1 -timeout 240s -v -run '^TestPackagedDesktopSmoke$' .
+
       - name: 收集产物
         uses: actions/upload-artifact@v4
         with:
           name: openSolid-${{ matrix.os }}
           path: |
             desktop/build/**
+            !desktop/build/exchange/**
           if-no-files-found: error
           retention-days: 14

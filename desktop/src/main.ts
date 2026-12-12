@@ -1,3 +1,5 @@
+import { showHistory } from "./ui_history";
+import { renderConfigPanel } from "./ui_design";
 import * as THREE from "three";
 import {
   Solid,
@@ -20,6 +22,10 @@ import {
   type MeasureRef,
   type RefPlaneInput,
   type RelationInput,
+  type Report as ExactReport,
+  type ProfileReport,
+  type ProfileIssue,
+  type SketchSupportInput,
   type Snapshot,
   type Vec2,
   type Vec3,
@@ -58,6 +64,7 @@ import {
   renderComponentPatternPM,
   renderExplodedViewPM,
   renderInsertComponentPM,
+  showComponentConfiguration,
   renderInterferencePM,
   renderMatePM,
   renderMoveRotateComponentPM,
@@ -92,7 +99,7 @@ import {
   planeName,
   renderBreadcrumb,
   renderCommandBar,
-  renderConfigPanel,
+  renderProfileReport,
   renderConfirmationCorner,
   renderDimXpertPanel,
   renderDisplayPanel,
@@ -150,6 +157,7 @@ let taskPaneTab: TaskPaneTab | null = null;
 let displayPaneOpen = false;
 
 let activeTool: Tool = "select";
+let projectionPick = "";
 let sketchOpts: SketchToolOptions = {
   rectMode: "corner",
   circleMode: "center",
@@ -186,8 +194,11 @@ let vpSelection: SelectionItem[] = [];
 let selectedFace: PickResult | null = null;
 let selectedEdges: EdgeRef[] = [];
 
-type EvalPanelMode = null | "pickPlane" | "measure" | "mass" | "section" | "refPlane" | "check";
+type EvalPanelMode = null | "pickPlane" | "relinkPlane" | "measure" | "mass" | "section" | "refPlane" | "exact" | "check" | "profile";
 let evalPanel: EvalPanelMode = null;
+let relinkSketchID = "";
+let exactResult: ExactReport | null = null;
+let profileResult: ProfileReport | null = null;
 
 let draft: FeatureDraft | null = null;
 let editFeatureId = "";
@@ -332,7 +343,6 @@ const ENABLED_COMMANDS = new Set<string>([
   "sketch:mirror",
   "sketch:fillet",
   "sketch:chamfer",
-  "sketch:construction",
   "evaluate:section",
   "evaluate:check",
 ]);
@@ -458,7 +468,7 @@ const vp = new Viewport(canvas, overlay, {
     }
 
     const hit = vp.pickAt(ev.x, ev.y);
-    if (evalPanel === "pickPlane") {
+    if (evalPanel === "pickPlane" || evalPanel === "relinkPlane") {
       if (hit && (hit.kind === "plane" || hit.kind === "face")) {
         void startSketchFromPick(hit);
         return;
@@ -918,6 +928,7 @@ const sketch = new SketchController(vp, {
   },
 
   onToolChange(t) {
+    if (t !== "convert") projectionPick = "";
     activeTool = t;
     renderTopCommandBar();
     renderProps();
@@ -960,8 +971,20 @@ async function editDimensionInline(dimId: string, screenX: number, screenY: numb
 }
 
 async function handleViewportConvertPick(ev: CanvasEvent) {
-  const hit = vp.pickAt(ev.x, ev.y);
+  const hit = vp.pickAt(ev.x, ev.y, "edge") ?? (projectionPick ? null : vp.pickAt(ev.x, ev.y, "face"));
   if (!hit || hit.kind === "none") return;
+  if (projectionPick) {
+    if (!hit.topoId) return showToast("请选择带拓扑标识的实体边线", true);
+    try {
+      const id = projectionPick;
+      const next = await Solid.editProjection("rebind", [id], hit.topoId);
+      projectionPick = "";
+      sketch.setTool("select");
+      apply(next);
+      sketch.setSelection([id]);
+    } catch (error) { showToast(error, true); }
+    return;
+  }
   const edges: EdgeRef[] = [];
   const faces: FaceRef[] = [];
   if (hit.kind === "edge" && hit.edgeRef) edges.push(edgeRefWithTopo(hit.edgeRef, hit.topoId));
@@ -1280,6 +1303,7 @@ async function boot() {
   lastDocType = (snap.docType as DocKind) || "part";
   if (lastDocType === "assembly") tab = "assembly";
   else if (lastDocType === "drawing") tab = "drawingLayout";
+  else if (snap.sketch) { tab = "sketch"; managerTab = "props"; }
   cachedBodies = snap.bodies ?? [];
   lastBodyRev = snap.bodyRev || 1;
   render();
@@ -1304,6 +1328,7 @@ function resetTransientWorkspaceState() {
   draft = null;
   editFeatureId = "";
   evalPanel = null;
+  profileResult = null;
   asmPanel = null;
   drwPanel = null;
   drwTool = "select";
@@ -1328,8 +1353,19 @@ function resetTransientWorkspaceState() {
 
 function apply(nextRaw: Snapshot) {
   const next = nextRaw as SnapshotEx;
+  if (evalPanel === "profile" && snap?.sketchRev !== next.sketchRev) {
+    profileResult = null;
+    evalPanel = null;
+    managerTab = next.sketch ? "props" : "tree";
+  }
+  if (evalPanel === "exact" && snap?.bodyRev !== next.bodyRev) {
+    exactResult = null;
+    evalPanel = null;
+    managerTab = "tree";
+  }
   const docSwitched = (next.docId || "") !== lastDocId || ((next.docType as DocKind) || "part") !== lastDocType;
   const wasSketch = !docSwitched ? (snap?.sketch?.id ?? null) : null;
+  if (docSwitched || !next.sketch?.entities?.some(e => e?.projection && e.id === projectionPick)) projectionPick = "";
 
   if (docSwitched) {
     resetTransientWorkspaceState();
@@ -1635,7 +1671,26 @@ function renderLeftPanels() {
   if (!snap) return;
   renderTreePanel();
   renderProps();
-  renderConfigPanel($("#panel-config"), snap);
+  if (managerTab === "config") {
+    const { docId, revision } = snap;
+    renderConfigPanel($("#panel-config"), snap, {
+      async change(input) {
+        const next = await Solid.configure(input, docId, revision);
+        vpSelection = [];
+        selectedFace = null;
+        selectedEdges = [];
+        vp.setSelection([]);
+        apply(next);
+      },
+      currentCSV: () => Solid.designTableCSV(),
+      openCSV: () => Solid.readDesignTable(),
+      async exportCSV() {
+        const path = await Solid.exportFile("design-csv");
+        if (path) showToast("已导出设计表 " + path, false);
+      },
+      onError: err => showToast(err, true),
+    }, !!draft || !!evalPanel);
+  }
   renderDimXpertPanel($("#panel-dimxpert"), snap, (sketchId, dimId, val) => {
     void editDimFromDimXpert(sketchId, dimId, val);
   });
@@ -1749,6 +1804,13 @@ function renderTreePanel() {
             showToast(err, true);
           }
         },
+        configure(comp) {
+          if (!snap) return;
+          const { docId, revision } = snap;
+          showComponentConfiguration(comp, async id => {
+            apply(await Solid.setComponentConfiguration(comp.id, id, docId, revision));
+          });
+        },
         openPart(compId) {
           void Solid.openComponentPart(compId).then(apply).catch((err) => showToast(err, true));
         },
@@ -1760,6 +1822,9 @@ function renderTreePanel() {
         },
         editMate(m) {
           openEditMatePM(m);
+        },
+        repairMate(mateId) {
+          void Solid.repairMate(mateId).then(apply).catch((err) => showToast(err, true));
         },
         flipMate(mateId) {
           void Solid.flipMateAlignment(mateId).then(apply).catch((err) => showToast(err, true));
@@ -1916,7 +1981,7 @@ function renderTreePanel() {
       } else if (kind === "feature") {
         void openEditFeature(id);
       } else if (kind === "plane" || kind === "refPlane") {
-        void Solid.beginSketch(id).then(apply).catch((err) => showToast(err, true));
+        void selectSketchPlane(planeSupport(id));
       }
     },
     editSketch(id) {
@@ -1932,7 +1997,7 @@ function renderTreePanel() {
       void deleteTreeNode(id, kind);
     },
     toggleSuppress(id) {
-      void Solid.toggleSuppress(id).then(apply).catch((err) => showToast(err, true));
+      void runHistoryAction(id, "suppress");
     },
     renameNode(id, kind, newName) {
       void Solid.renameItem(kind, id, newName).then(apply).catch((err) => showToast(err, true));
@@ -1989,7 +2054,7 @@ function syncTreeSelectionToViewport(id: string, kind: string) {
     if (pl) {
       vpSelection = [{ kind: "plane", id, planeKey: id, plane: pl, label: planeLabelForKey(id) }];
       vp.setSelection(vpSelection);
-      if (evalPanel === "pickPlane") {
+      if (evalPanel === "pickPlane" || evalPanel === "relinkPlane") {
         void Solid.beginSketch(id).then(apply).catch((err) => showToast(err, true));
       }
       if (evalPanel === "refPlane") {
@@ -2037,7 +2102,7 @@ function showTreeSelectionToolbar(id: string, kind: string, x: number, y: number
       if (kind === "sketch") void Solid.editSketch(id).then(apply).catch((err) => showToast(err, true));
       else if (kind === "feature") void openEditFeature(id);
     } else if (act === "tree:suppress") {
-      void Solid.toggleSuppress(id).then(apply).catch((err) => showToast(err, true));
+      void runHistoryAction(id, "suppress");
     } else if (act === "tree:delete") {
       void deleteTreeNode(id, kind);
     } else {
@@ -2078,7 +2143,9 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       editingThis
         ? { id: "sketch:finish", label: "退出并保存草图", icon: "exitSketch" }
         : { id: "tree:edit", label: "编辑草图", icon: "sketch" },
+      ...(!snap?.sketch || editingThis ? [{ id: "tree:profile", label: "检查草图", icon: "check" }] : []),
       { id: "tree:vis", label: isHidden ? "显示草图" : "隐藏草图", icon: "eye" },
+      ...(!snap?.sketch ? [{ id: "tree:relink", label: "编辑草图平面…", icon: "plane" }] : []),
       { id: "tree:exportDxf", label: "导出 DXF…", icon: "export" },
       { id: "tree:rename", label: "重命名", icon: "properties", shortcut: "F2" },
       { separator: true },
@@ -2105,7 +2172,11 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
     items.push(
       { id: "tree:rename", label: "重命名零件", icon: "properties", shortcut: "F2" },
       { id: "rebuild", label: "重建模型", icon: "rebuild", shortcut: "Ctrl+B" },
+      { id: "forceRebuild", label: "强制重建", icon: "rebuild", shortcut: "Ctrl+Q" },
     );
+  }
+  if (["sketch", "feature", "refPlane", "refAxis"].includes(kind)) {
+    items.splice(1, 0, { id: "tree:dependencies", label: "父子关系…", icon: "treeMgr" });
   }
   if (items.length === 0) return;
 
@@ -2115,7 +2186,17 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       const pl = resolvePlaneByKey(id);
       if (pl) vp.normalTo(pl, true);
     } else if (act === "tree:vis") void Solid.setVisible(kind, id, isHidden).then(apply).catch((err) => showToast(err, true));
-    else if (act === "tree:exportDxf") void Solid.exportSketchDXF(id).then(() => Solid.stateFor(lastBodyRev)).then(apply).catch((err) => showToast(err, true));
+    else if (act === "tree:dependencies") void runHistoryAction(id, "inspect");
+    else if (act === "tree:profile") void checkProfile(id).catch(err => showToast(err));
+    else if (act === "tree:relink") {
+      draft = null;
+      editFeatureId = "";
+      confirmAtCursor = null;
+      relinkSketchID = id;
+      evalPanel = "relinkPlane";
+      managerTab = "props";
+      render();
+    } else if (act === "tree:exportDxf") void Solid.exportSketchDXF(id).then(() => Solid.stateFor(lastBodyRev)).then(apply).catch((err) => showToast(err, true));
     else if (act === "tree:rename") startInlineRenameForNode(id, kind);
     else if (act === "tree:delete") void deleteTreeNode(id, kind);
     else if (act === "tree:edit") {
@@ -2124,7 +2205,7 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
     } else if (act === "tree:editSketch") {
       const feat = snap?.features.find((f) => f.id === id);
       if (feat?.sketchId) void Solid.editSketch(feat.sketchId).then(apply).catch((err) => showToast(err, true));
-    } else if (act === "tree:suppress") void Solid.toggleSuppress(id).then(apply).catch((err) => showToast(err, true));
+    } else if (act === "tree:suppress") void runHistoryAction(id, "suppress");
     else if (act === "tree:rollbackHere") void Solid.rollbackTo(id).then(apply).catch((err) => showToast(err, true));
     else if (act === "tree:rollbackEnd") void Solid.rollbackTo("").then(apply).catch((err) => showToast(err, true));
     else if (act === "tree:color") {
@@ -2157,18 +2238,79 @@ function startInlineRenameForNode(id: string, kind: string) {
   });
 }
 
-async function deleteTreeNode(id: string, kind: string) {
+function deleteTreeNode(id: string, kind: string) {
+  return runHistoryAction(id, "delete", kind);
+}
+
+async function runHistoryAction(id: string, action: "inspect" | "suppress" | "delete", kind = "feature") {
+  if (!snap) return;
+  const { docId, revision } = snap;
   try {
-    if (kind === "sketch") apply(await Solid.deleteSketch(id));
-    else if (kind === "feature") apply(await Solid.deleteFeature(id));
-    else if (kind === "refPlane") apply(await Solid.deleteRefPlane(id));
-    else if (kind === "refAxis") apply(await Solid.deleteRefAxis(id));
+    if (action !== "inspect" && (snap.sketch || draft)) throw new Error("请先完成当前编辑");
+    while (id) {
+      const impact = await Solid.historyImpact(id);
+      if (snap.docId !== docId || snap.revision !== revision) throw new Error("历史已更改，请重新检查父子关系");
+      if (action === "inspect") {
+        id = (await showHistory(impact, action)) ?? "";
+        continue;
+      }
+      const cascade = action === "delete" ? impact.dependents.length > 0
+        : !impact.node.suppressed && impact.dependents.some(n => n.kind === "feature" && !n.suppressed);
+      if (cascade && await showHistory(impact, action) !== "confirm") return;
+      const next = await Solid.changeHistory({ id, kind, action, cascade }, docId, revision);
+      selectedTreeKeys = [];
+      selectedTreePrimary = "";
+      vpSelection = [];
+      selectedFace = null;
+      selectedEdges = [];
+      vp.setSelection([]);
+      apply(next);
+      return;
+    }
   } catch (err) {
     showToast(err, true);
   }
 }
 
 // ---- PropertyManager ------------------------------------------------------
+
+async function checkProfile(id?: string) {
+  if (!snap || !id) throw new Error("请先编辑草图，或右键单击特征树中的草图");
+  if (draft) throw new Error("请先完成或取消特征编辑");
+  await flushAndEndDrag(true);
+  const { docId, sketchRev } = snap;
+  const result = await Solid.checkSketchProfile(id);
+  if (snap.docId !== docId || snap.sketchRev !== sketchRev) return;
+  if (snap.sketch) {
+    activeTool = "select";
+    sketch.setTool("select");
+  }
+  profileResult = result;
+  evalPanel = "profile";
+  managerTab = "props";
+  render();
+}
+
+async function selectProfileIssue(id: string, issue: ProfileIssue) {
+  if (!issue.entityIds?.length || !snap) return;
+  if (!snap.sketch) apply(await Solid.editSketch(id));
+  if (snap?.sketch?.id !== id) return;
+  evalPanel = null;
+  profileResult = null;
+  managerTab = "props";
+  activeTool = "select";
+  sketch.setTool("select");
+  sketch.selectedDimId = sketch.selectedRelId = null;
+  const pts = issue.kind === "open_endpoint" && issue.anchor
+    ? entitiesOf(snap.sketch).filter(e => issue.entityIds!.includes(e.id)).flatMap(e =>
+        (e.pts ?? []).flatMap((p, point) =>
+          Math.hypot(p.x - issue.anchor!.x, p.y - issue.anchor!.y) < 0.0001 ? [{ entity: e.id, point }] : []))
+    : [];
+  sketch.setSelection(issue.entityIds, pts);
+  syncSketchSelectionToState();
+  render();
+  showToast(issue.message, issue.severity === "error");
+}
 
 function renderProps() {
   if (!snap) return;
@@ -2182,20 +2324,56 @@ function renderProps() {
     if (renderDrawingPropsPanel(panel, snap.drawing)) return;
   }
 
-  if (evalPanel === "pickPlane") {
+  if (evalPanel === "profile" && profileResult) {
+    const id = profileResult.sketchId!;
+    renderProfileReport(panel, profileResult,
+      issue => void selectProfileIssue(id, issue).catch(err => showToast(err)),
+      () => {
+        profileResult = null;
+        evalPanel = null;
+        managerTab = snap?.sketch ? "props" : "tree";
+        render();
+      });
+    return;
+  }
+  if (evalPanel === "exact" && exactResult) {
+    const m = exactResult.model;
+    panel.innerHTML = `<div class="property">
+      <div class="pm-head"><div class="pm-title-row"><strong>精确几何</strong>
+      <button type="button" class="iconbtn cancel" id="pm-cancel" title="关闭 (Esc)">✕</button></div></div>
+      <div class="pm-body"><div class="pm-msg-box info">OCCT 7.9.3 已验证闭合实体</div>
+      <div class="pm-dims">
+        <span>体积</span><span>${m.volume.toFixed(4)} mm³</span>
+        <span>面积</span><span>${m.area.toFixed(4)} mm²</span>
+        <span>实体 / 壳</span><span>${m.solids} / ${m.shells}</span>
+        <span>面 / 边 / 顶点</span><span>${m.faces} / ${m.edges} / ${m.vertices}</span>
+        <span>平面 / 圆柱面</span><span>${m.planes} / ${m.cylinders}</span>
+      </div>
+      <p class="pm-note">当前零件按特征历史精确重建。常规质量属性仍按显示网格计算。</p>
+      <div class="pm-quick-planes"><button data-exact="step-exact">导出 STEP…</button><button data-exact="iges">导出 IGES…</button></div>
+      </div></div>`;
+    panel.querySelector("#pm-cancel")!.addEventListener("click", () => {
+      evalPanel = null;
+      managerTab = "tree";
+      render();
+    });
+    panel.querySelectorAll<HTMLButtonElement>("[data-exact]").forEach(b =>
+      b.addEventListener("click", () => void runCommand(`export:${b.dataset.exact}`)));
+    return;
+  }
+
+  if (evalPanel === "pickPlane" || evalPanel === "relinkPlane") {
     managerTab = "props";
     renderManagerTabsOnly();
     renderPlanePickPanel(
       panel,
-      (plane) => {
-        evalPanel = null;
-        void runCommand(`sketch:${plane}`);
-      },
+      (plane) => void selectSketchPlane(planeSupport(plane)),
       () => {
         evalPanel = null;
         managerTab = "tree";
         render();
       },
+      evalPanel === "relinkPlane",
     );
     return;
   }
@@ -2389,6 +2567,26 @@ function renderProps() {
     managerTab = "props";
     renderManagerTabsOnly();
     renderSketchPanel(panel, snap, snap.sketch, {
+      projectionPick,
+      selectProjection(id) {
+        projectionPick = "";
+        sketch.setTool("select");
+        sketch.setSelection([id]);
+        syncSketchSelectionToState();
+        renderProps();
+      },
+      rebindProjection(id) {
+        projectionPick = id;
+        activeTool = "convert";
+        sketch.setTool("convert");
+        renderProps();
+        showToast("单击新的实体边线，按 Esc 取消重选", false);
+      },
+      detachProjection(ids) {
+        projectionPick = "";
+        sketch.setTool("select");
+        void Solid.editProjection("detach", ids, "").then(apply).catch(error => showToast(error, true));
+      },
       units,
       activeTool: SKETCH_TOOL_TO_CMD[activeTool] ?? activeTool,
       selectedIds: sketch.selection,
@@ -2934,7 +3132,7 @@ async function createRefAxisFromSelection() {
         y: er.b.y - er.a.y,
         z: er.b.z - er.a.z,
       };
-      apply(await Solid.addRefAxis({ name: "", kind: "edge", origin: er.a, dir: d, a: er.a, b: er.b }));
+      apply(await Solid.addRefAxis({ name: "", kind: "edge", edgeId: er.topoId, origin: er.a, dir: d, a: er.a, b: er.b }));
       return;
     }
     if (verts.length >= 2) {
@@ -3007,30 +3205,36 @@ async function runMeasureEvaluation() {
 
 // ---- Unified Command Dispatcher -------------------------------------------
 
-async function startSketchFromPick(hit: ViewportPick) {
-  evalPanel = null;
-  activeTool = "select";
-  draft = null;
-  editFeatureId = "";
-  confirmAtCursor = null;
-  if (hit.kind === "plane" && hit.planeKey) {
-    const key = hit.planeKey;
-    const isStd = key === "Front" || key === "Top" || key === "Right";
-    apply(await Solid.beginSketchOnPlane({
-      kind: isStd ? "standard" : "refPlane",
-      id: key,
-      origin: hit.point,
-      normal: hit.normal,
-    }));
-  } else {
-    apply(await Solid.beginSketchOnPlane({
-      kind: "face",
-      id: hit.bodyId,
-      topoId: hit.topoId,
-      origin: hit.point,
-      normal: hit.normal,
-    }));
+function planeSupport(id: string): SketchSupportInput {
+  return {
+    kind: ["Front", "Top", "Right"].includes(id) ? "standard" : "refPlane",
+    id, origin: { x: 0, y: 0, z: 0 }, normal: { x: 0, y: 0, z: 0 },
+  };
+}
+
+async function selectSketchPlane(input: SketchSupportInput) {
+  const relink = evalPanel === "relinkPlane";
+  try {
+    const result = relink
+      ? await Solid.reattachSketchSupport(relinkSketchID, input)
+      : await Solid.beginSketchOnPlane(input);
+    evalPanel = null;
+    activeTool = "select";
+    draft = null;
+    editFeatureId = "";
+    confirmAtCursor = null;
+    if (relink) managerTab = "tree";
+    apply(result);
+  } catch (error) {
+    showToast(error, true);
   }
+}
+
+async function startSketchFromPick(hit: ViewportPick) {
+  if (hit.kind === "plane" && hit.planeKey) return selectSketchPlane(planeSupport(hit.planeKey));
+  return selectSketchPlane({
+    kind: "face", id: hit.bodyId, topoId: hit.topoId, origin: hit.point, normal: hit.normal,
+  });
 }
 
 async function showRecoveryDialog() {
@@ -3236,6 +3440,15 @@ async function runCommand(id: string) {
         apply(await Solid.stateFor(lastBodyRev));
         break;
 
+      case "export:step-exact":
+      case "export:iges":
+        if (snap?.docType !== "part") throw new Error("精确导出当前仅支持零件");
+        if (await Solid.exportFile(id.slice("export:".length))) {
+          apply(await Solid.stateFor(lastBodyRev));
+          showToast(snap.message, false);
+        }
+        break;
+
       case "exportStep":
       case "export:step":
         await Solid.exportFile("step");
@@ -3271,6 +3484,9 @@ async function runCommand(id: string) {
         break;
 
       case "rebuild":
+        apply(await Solid.rebuildChanged());
+        break;
+      case "forceRebuild":
         apply(await Solid.rebuildAll());
         break;
 
@@ -3342,7 +3558,11 @@ async function runCommand(id: string) {
         apply(await Solid.cancelSketch());
         break;
 
+      case "sketch:checkProfile":
+        await checkProfile(snap?.sketch?.id ?? (selectedTreePrimary.startsWith("sketch:") ? selectedTreePrimary.slice(7) : undefined));
+        break;
       case "sketch:relations":
+        evalPanel = null;
         if (!snap?.sketch) {
           showToast("请先开始或编辑草图", true);
           return;
@@ -3368,6 +3588,7 @@ async function runCommand(id: string) {
         break;
 
       case "sketch:convert": {
+        projectionPick = "";
         if (!snap?.sketch) {
           showToast("请先开始或编辑草图", true);
           return;
@@ -3383,6 +3604,7 @@ async function runCommand(id: string) {
         activeTool = "convert";
         sketch.setTool("convert");
         renderTopCommandBar();
+        renderProps();
         showToast("在视图中单击实体边线或面将其投影到当前草图", false);
         break;
       }
@@ -3489,6 +3711,18 @@ async function runCommand(id: string) {
         break;
       }
 
+      case "evaluate:exact": {
+        const doc = snap?.docId;
+        const rev = snap?.bodyRev;
+        const report = await Solid.inspectExact();
+        if (!snap || snap.docId !== doc || snap.bodyRev !== rev) break;
+        exactResult = report;
+        evalPanel = "exact";
+        draft = null;
+        managerTab = "props";
+        render();
+        break;
+      }
       case "evaluate:check": {
         checkResult = await Solid.checkGeometry();
         evalPanel = "check";
@@ -3769,7 +4003,7 @@ function dismissOpenPopups() {
 
 function onKey(e: KeyboardEvent) {
   if (!snap) return;
-  if (isNewDocDialogOpen() || document.querySelector(".recovery-dialog[open]")) return;
+  if (isNewDocDialogOpen() || document.querySelector(".recovery-dialog[open], .design-dialog[open]")) return;
   if (isEditableElement(e.target)) return;
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
@@ -3796,6 +4030,7 @@ function onKey(e: KeyboardEvent) {
 
   if (mod && key === "z") { e.preventDefault(); void runCommand(e.shiftKey ? "redo" : "undo"); return; }
   if (mod && key === "y") { e.preventDefault(); void runCommand("redo"); return; }
+  if (e.ctrlKey && !e.metaKey && !e.altKey && key === "q") { e.preventDefault(); void runCommand("forceRebuild"); return; }
   if (mod && key === "b") { e.preventDefault(); void runCommand("rebuild"); return; }
   if (mod && key === "n") { e.preventDefault(); openNewDocModal(); return; }
   if (mod && key === "o") { e.preventDefault(); void runCommand("open"); return; }
@@ -3860,6 +4095,13 @@ function onKey(e: KeyboardEvent) {
       return;
     }
     if (snap.sketch) {
+      if (projectionPick) {
+        projectionPick = "";
+        activeTool = "select";
+        sketch.setTool("select");
+        renderProps();
+        return;
+      }
       if (sketch.handleEscape()) {
         activeTool = sketch.tool;
         syncSketchSelectionToState();
@@ -4030,8 +4272,11 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent) {
   if (asmPanel === "mate") {
     const picked = pickToMateRef(hit);
     if (!picked) return;
-    const refs = [...mateDraft.refs, picked];
-    mateDraft = { ...mateDraft, refs, previewError: undefined };
+    const refs = [...mateDraft.refs];
+    const idx = mateDraft.replaceIndex;
+    if (idx !== undefined && idx >= 0 && idx < refs.length) refs[idx] = picked;
+    else refs.push(picked);
+    mateDraft = { ...mateDraft, refs, replaceIndex: undefined, previewError: undefined };
     if (refs.length >= 2) {
       try {
         const inf = await Solid.inferMateKind(refs[0]!.ref, refs[1]!.ref);
@@ -4264,6 +4509,8 @@ function openEditMatePM(m: MateView) {
   if (m.refD) refs.push({ ref: m.refD, label: formatMateRefLabel(m.refD, comps) });
   mateDraft = {
     editId: m.id,
+    replaceIndex: m.brokenRefs?.length ? "ABCD".indexOf(m.brokenRefs[0]!) : undefined,
+    previewError: m.error,
     refs,
     kind: m.kind,
     availableKinds: ["coincident", "parallel", "perpendicular", "tangent", "concentric", "lock", "distance", "angle", "symmetric", "width"],
@@ -4419,6 +4666,7 @@ async function handleAssemblyCommand(id: string) {
       ...insertDraft,
       mode: openParts.length > 0 ? "openDoc" : "preset",
       sourceDocId: openParts[0]?.id ?? "",
+      configurationId: "",
       fixed: asm.components.length === 0,
     };
     asmPanel = "insert";
@@ -4508,6 +4756,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
     const openParts = (snap?.tabs ?? []).filter((t) => t.kind === "part");
     renderInsertComponentPM(panel, openParts, insertDraft, units, asm.components.length === 0, {
       update(patch) {
+        if (patch.sourceDocId && patch.sourceDocId !== insertDraft.sourceDocId) patch.configurationId = "";
         insertDraft = { ...insertDraft, ...patch };
         renderProps();
       },
@@ -4515,6 +4764,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
         try {
           const input = {
             sourceDocId: insertDraft.mode === "openDoc" ? insertDraft.sourceDocId : "",
+            configurationId: insertDraft.mode === "openDoc" ? insertDraft.configurationId : "",
             presetKind: insertDraft.mode === "preset" ? insertDraft.presetKind : "",
             pos: insertDraft.pos,
             hasPos: insertDraft.useCustomPos,
@@ -4563,11 +4813,15 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
         void previewActiveMate();
       },
       removeRef(index) {
-        mateDraft = { ...mateDraft, refs: mateDraft.refs.filter((_, i) => i !== index) };
+        if (mateDraft.editId) {
+          mateDraft = { ...mateDraft, replaceIndex: mateDraft.replaceIndex === index ? undefined : index };
+        } else {
+          mateDraft = { ...mateDraft, refs: mateDraft.refs.filter((_, i) => i !== index) };
+        }
         renderProps();
       },
       clearRefs() {
-        mateDraft = { ...mateDraft, refs: [], previewError: undefined };
+        mateDraft = { ...mateDraft, refs: [], replaceIndex: undefined, previewError: undefined };
         if (snap) vp.setSnapshot(snap);
         renderProps();
       },
@@ -5255,7 +5509,7 @@ function renderDrawingViewPaletteInto(body: HTMLElement) {
 
 async function handleDrawingCommand(id: string, repairId?: string) {
   if (!snap?.drawing) {
-    if (id === "drw:exportSvg" || id === "drw:exportDxf") {
+    if (id.startsWith("drw:export")) {
       showToast("请先切换到工程图文档", true);
     }
     return;
@@ -5268,13 +5522,8 @@ async function handleDrawingCommand(id: string, repairId?: string) {
     drawingCanvas?.zoomToFit();
     return;
   }
-  if (id === "drw:exportSvg") {
-    await Solid.exportDrawingFile("svg");
-    apply(await Solid.stateFor(lastBodyRev));
-    return;
-  }
-  if (id === "drw:exportDxf") {
-    await Solid.exportDrawingFile("dxf");
+  if (id === "drw:exportBook" || id === "drw:exportPdf" || id === "drw:exportSvg" || id === "drw:exportDxf") {
+    await Solid.exportDrawingFile(id === "drw:exportBook" ? "pdf-all" : id.slice("drw:export".length).toLowerCase());
     apply(await Solid.stateFor(lastBodyRev));
     return;
   }

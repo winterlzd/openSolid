@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
+	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 )
 
 // Command is sent to the page when a menu item runs a workspace command.
@@ -173,6 +174,8 @@ type BodyView struct {
 
 // SketchView is a sketch as the page draws and edits it.
 type SketchView struct {
+	SupportError   string            `json:"supportError,omitempty"`
+	SupportRef     *cad.SupportRef   `json:"supportRef,omitempty"`
 	ID             string            `json:"id"`
 	Name           string            `json:"name"`
 	Support        string            `json:"support"`
@@ -193,6 +196,7 @@ type SketchView struct {
 
 // RefPlaneView describes a user-created reference plane.
 type RefPlaneView struct {
+	Error  string   `json:"error,omitempty"`
 	ID     string   `json:"id"`
 	Name   string   `json:"name"`
 	Origin cad.Vec3 `json:"origin"`
@@ -203,6 +207,7 @@ type RefPlaneView struct {
 
 // RefAxisView describes a user-created reference axis.
 type RefAxisView struct {
+	Error  string   `json:"error,omitempty"`
 	ID     string   `json:"id"`
 	Name   string   `json:"name"`
 	Origin cad.Vec3 `json:"origin"`
@@ -228,6 +233,7 @@ type RefPlaneInput struct {
 
 // RefAxisInput creates a reference axis (twoPoint, edge, twoPlane).
 type RefAxisInput struct {
+	EdgeID string   `json:"edgeId,omitempty"`
 	Name   string   `json:"name"`
 	Kind   string   `json:"kind,omitempty"` // "twoPoint"|"edge"|"twoPlane"
 	Plane1 string   `json:"plane1,omitempty"`
@@ -312,6 +318,7 @@ type MeasureResult struct {
 
 // MassResult summarizes solid mass properties across all bodies.
 type MassResult struct {
+	Error        string            `json:"error,omitempty"`
 	Volume       float64           `json:"volume"`
 	Area         float64           `json:"area"`
 	CenterOfMass cad.Vec3          `json:"centerOfMass"`
@@ -325,6 +332,10 @@ type MassResult struct {
 
 // Snapshot is everything the page needs to draw the whole window.
 type Snapshot struct {
+	Rebuild        *cad.RebuildStats    `json:"rebuild,omitempty"`
+	Design         *cad.DesignState     `json:"design,omitempty"`
+	Imported       *ImportedView        `json:"imported,omitempty"`
+	ExactAvailable bool                 `json:"exactAvailable,omitempty"`
 	Revision       int                  `json:"revision"`
 	BodyRev        int                  `json:"bodyRev"`
 	SketchRev      int                  `json:"sketchRev"`
@@ -362,6 +373,7 @@ type Snapshot struct {
 }
 
 type undoFrame struct {
+	sketchSession *sketchSession
 	docJSON       string
 	label         string
 	editID        string
@@ -374,6 +386,7 @@ type sketchSession struct {
 	isNew         bool
 	beforeJSON    string
 	beforeUndoLen int
+	beforeDesign  *cad.DesignTable
 }
 
 type dragSession struct {
@@ -551,7 +564,8 @@ func (s *Solid) Open() (Snapshot, error) {
 		Parent: mygo.FocusedWindow(),
 		Title:  "打开文档",
 		Filters: []mygo.FileFilter{
-			{Name: "openSolid 所有文档", Extensions: []string{"osd", "osa", "osdrw", "json"}},
+			{Name: "所有支持的文档", Extensions: []string{"osd", "osa", "osdrw", "json", "step", "stp", "iges", "igs"}},
+			{Name: "STEP / IGES 实体", Extensions: []string{"step", "stp", "iges", "igs"}},
 			{Name: "openSolid 零件", Extensions: []string{"osd", "json"}},
 			{Name: "openSolid 装配体", Extensions: []string{"osa"}},
 			{Name: "openSolid 工程图", Extensions: []string{"osdrw"}},
@@ -568,6 +582,9 @@ func (s *Solid) Open() (Snapshot, error) {
 
 // OpenPath loads a saved part (.osd), assembly (.osa), or drawing (.osdrw) auto-detecting its format.
 func (s *Solid) OpenPath(path string) (Snapshot, error) {
+	if format := exchangeFormat(path); format != "" {
+		return s.importModel(path, format)
+	}
 	return s.openDocumentAtPath(path)
 }
 
@@ -670,6 +687,14 @@ func (s *Solid) SavePath(path string) error {
 			if other.drwDoc != nil {
 				for _, sh := range other.drwDoc.Sheets {
 					for _, v := range sh.Views {
+						if t.kind == DocKindPart && v.EmbeddedAssembly != nil {
+							for _, c := range v.EmbeddedAssembly.Components {
+								if c.SourceDocID == t.id || sameFilePath(c.SourcePath, previousPath) {
+									c.SourceDocID, c.SourcePath = t.id, path
+									changed = true
+								}
+							}
+						}
 						if v.SourceDocID == t.id || sameFilePath(v.SourcePath, previousPath) {
 							v.SourceDocID, v.SourcePath = t.id, path
 							changed = true
@@ -710,17 +735,28 @@ func (s *Solid) ExportFile(format string) (string, error) {
 	s.mu.Unlock()
 
 	if kind == DocKindDrawing {
-		return s.ExportDrawingFile(format)
+		switch format {
+		case "pdf", "pdf-all", "svg", "dxf":
+			return s.ExportDrawingFile(format)
+		}
+		return "", fmt.Errorf("请使用工程图的 PDF、SVG 或 DXF 导出")
 	}
 	if !s.gui {
 		return "", fmt.Errorf("无头模式请使用 ExportPath")
 	}
-	if !hasBodies {
+	if !hasBodies && format != "design-csv" {
 		return "", fmt.Errorf("没有可导出的实体")
 	}
 	ext := strings.ToLower(strings.TrimPrefix(format, "."))
 	if ext == "" {
 		ext = "stl"
+	}
+	exportFormat := ext
+	if ext == "design-csv" {
+		ext = "csv"
+	}
+	if ext == "step-exact" {
+		ext = "step"
 	}
 	filterName := strings.ToUpper(ext) + " 文件"
 	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
@@ -732,7 +768,7 @@ func (s *Solid) ExportFile(format string) (string, error) {
 	if err != nil || path == "" {
 		return "", err
 	}
-	if err := s.ExportPath(ext, path); err != nil {
+	if err := s.ExportPath(exportFormat, path); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -743,9 +779,20 @@ func (s *Solid) ExportSTLPath(path string) error {
 	return s.ExportPath("stl", path)
 }
 
-// ExportPath exports the active part/assembly ("stl", "obj", "3mf", "step") or drawing ("svg", "dxf") to path.
+// ExportPath exports the active part/assembly ("stl", "obj", "3mf", "step") or drawing ("pdf", "svg", "dxf") to path.
 func (s *Solid) ExportPath(format, path string) error {
 	ext := strings.ToLower(strings.TrimPrefix(format, "."))
+	if ext == "design-csv" {
+		data, err := s.DesignTableCSV()
+		if err != nil {
+			return err
+		}
+		return replaceFile(path, func(f *os.File) error { _, err := f.WriteString(data); return err })
+	}
+	if ext == "step-exact" || ext == "iges" {
+		_, err := s.exportExact(ext, path)
+		return err
+	}
 	s.mu.Lock()
 	t := s.ws.activeTab()
 	kind := t.kind
@@ -753,66 +800,43 @@ func (s *Solid) ExportPath(format, path string) error {
 		s.mu.Unlock()
 		return s.ExportDrawingPath(ext, path)
 	}
-	if kind == DocKindAssembly {
-		if t.asmBuild == nil {
-			t.asmBuild = t.asmDoc.Rebuild(s.ws)
+	// Keep document, solved poses and meshes from the same revision until
+	// the writer has consumed them. No partial replacement on write errors.
+	err := replaceFile(path, func(f *os.File) error {
+		if kind == DocKindAssembly {
+			if t.asmBuild == nil {
+				t.asmBuild = t.asmDoc.Rebuild(s.ws)
+			}
+			if err := t.asmDoc.CheckModel(t.asmBuild); err != nil {
+				return err
+			}
+			return writeAssemblyFile(ext, f, t.asmDoc, t.asmBuild, t.explodeFactor > 0.5)
 		}
-		if len(t.asmBuild.Components) == 0 {
-			s.mu.Unlock()
-			return fmt.Errorf("装配体中没有可导出的零部件")
-		}
-		asmDoc := t.asmDoc
-		asmBuild := t.asmBuild
-		exploded := t.explodeFactor > 0.5
-		s.mu.Unlock()
-		if err := exportAssemblyFile(ext, path, asmDoc, asmBuild, exploded); err != nil {
+		if err := t.partDoc.CheckModel(t.partBuild); err != nil {
 			return err
 		}
-		s.mu.Lock()
-		t.last = "已导出 " + filepath.Base(path)
-		t.rev++
-		s.unlockAndNotify(true)
-		return nil
-	}
-	if t.partBuild == nil || len(t.partBuild.Bodies) == 0 {
-		s.mu.Unlock()
-		return fmt.Errorf("没有可导出的实体")
-	}
-	bodies := append([]*cad.Mesh(nil), t.partBuild.Bodies...)
-	s.mu.Unlock()
-
-	f, err := os.Create(path)
+		bodies := t.partBuild.Bodies
+		switch ext {
+		case "", "stl":
+			merged := &cad.Mesh{}
+			for _, b := range bodies {
+				merged.Append(b)
+			}
+			return merged.WriteSTL(f)
+		case "obj":
+			return cad.WriteOBJ(f, bodies)
+		case "3mf":
+			return cad.Write3MF(f, bodies)
+		case "step", "stp":
+			return cad.WriteSTEP(f, bodies)
+		default:
+			return fmt.Errorf("不支持导出 %s 格式（支持 STL/OBJ/3MF/STEP）", strings.ToUpper(ext))
+		}
+	})
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
-	defer f.Close()
-
-	switch ext {
-	case "", "stl":
-		merged := &cad.Mesh{}
-		for _, b := range bodies {
-			merged.Append(b)
-		}
-		if err := merged.WriteSTL(f); err != nil {
-			return err
-		}
-	case "obj":
-		if err := cad.WriteOBJ(f, bodies); err != nil {
-			return err
-		}
-	case "3mf":
-		if err := cad.Write3MF(f, bodies); err != nil {
-			return err
-		}
-	case "step", "stp":
-		if err := cad.WriteSTEP(f, bodies); err != nil {
-			return err
-		}
-	default:
-		return fmt.Errorf("不支持导出 %s 格式（支持 STL/OBJ/3MF/STEP）", strings.ToUpper(ext))
-	}
-
-	s.mu.Lock()
 	t.last = "已导出 " + filepath.Base(path)
 	t.rev++
 	s.unlockAndNotify(true)
@@ -876,12 +900,7 @@ func (s *Solid) ExportSketchDXFPath(sketchID, path string) error {
 	skCopy := sk.Clone()
 	s.mu.Unlock()
 
-	f, err := os.Create(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if err := cad.WriteDXF(f, skCopy); err != nil {
+	if err := replaceFile(path, func(f *os.File) error { return cad.WriteDXF(f, skCopy) }); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -985,6 +1004,18 @@ func (s *Solid) BeginSketchOnPlane(support SketchSupportInput) (Snapshot, error)
 	var supRef *cad.SupportRef
 	switch support.Kind {
 	case "face":
+		if support.TopoID != "" {
+			if t.partBuild == nil {
+				t.partBuild = t.partDoc.Rebuild()
+			}
+			sf, err := cad.ResolvePlanarFace(t.partBuild.Bodies, cad.TopoID(support.TopoID))
+			if err != nil {
+				s.mu.Unlock()
+				return Snapshot{}, err
+			}
+			support.Normal = sf.Normal
+			support.Origin = support.Origin.Add(sf.Normal.Scale(sf.Origin.Sub(support.Origin).Dot(sf.Normal)))
+		}
 		n := support.Normal.Unit()
 		if n.Len() < 0.5 {
 			snap := s.snapshot(true)
@@ -1077,6 +1108,7 @@ func (s *Solid) EditSketch(id string) (Snapshot, error) {
 		isNew:         false,
 		beforeJSON:    string(raw),
 		beforeUndoLen: len(t.undo),
+		beforeDesign:  t.partDoc.Design,
 	}
 	t.solve = cad.Solve(sk, cad.SolveOptions{})
 	t.rev++
@@ -1085,42 +1117,25 @@ func (s *Solid) EditSketch(id string) (Snapshot, error) {
 	return s.unlockAndNotify(true), nil
 }
 
-// FinishSketch leaves sketch editing after solving it and rebuilding dependent features.
+// FinishSketch publishes a solved sketch only after checking downstream
+// features. Failed edits stay open for repair or cancellation.
 func (s *Solid) FinishSketch() (Snapshot, error) {
 	s.mu.Lock()
 	t, err := s.requirePartTab()
+	if err == nil {
+		err = stageFinishedSketch(t)
+	}
 	if err != nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, err
 	}
-	if t.editID == "" {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("没有正在编辑的草图")
-	}
-	sk := t.partDoc.Sketch(t.editID)
-	if sk == nil {
-		t.editID = ""
-		t.sketchSession = nil
-		return s.unlockAndNotify(true), nil
-	}
-	res := cad.Solve(sk, cad.SolveOptions{})
-	t.solve = res
-	t.editID = ""
-	t.sketchSession = nil
-	t.dragSession = nil
 	t.syncDirty()
-	s.rebuildTabLocked(t)
 	t.rev++
 	t.bodyRev++
 	t.sketchRev++
-	t.last = "草图已退出编辑：" + res.Message
-	snap := s.unlockAndNotify(false)
-	if !res.Solved {
-		return snap, fmt.Errorf("草图约束无法满足")
-	}
-	return snap, nil
+	s.propagatePartUpdateLocked(t.id, t.path)
+	return s.unlockAndNotify(false), nil
 }
 
 // CancelSketch discards a newly started uncommitted sketch or reverts edits
@@ -1149,6 +1164,9 @@ func (s *Solid) CancelSketch() Snapshot {
 				var restored cad.Sketch
 				if err := json.Unmarshal([]byte(sess.beforeJSON), &restored); err == nil {
 					*sk = restored
+					if sess.beforeDesign != nil {
+						t.partDoc.Design = sess.beforeDesign
+					}
 				}
 			}
 			if sess.beforeUndoLen <= len(t.undo) {
@@ -1161,36 +1179,17 @@ func (s *Solid) CancelSketch() Snapshot {
 		t.last = "已取消草图编辑"
 	}
 	t.editID = ""
-	t.syncDirty()
-	t.rev++
-	t.sketchRev++
-	return s.unlockAndNotify(true)
-}
-
-// DeleteSketch removes a sketch and the features that depend on it.
-func (s *Solid) DeleteSketch(id string) Snapshot {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil || t.partDoc.Sketch(id) == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap
-	}
-	t.pushUndo("删除草图")
-	t.partDoc.RemoveSketch(id)
-	if t.editID == id {
-		t.editID = ""
-		t.sketchSession = nil
-		t.dragSession = nil
-	}
-	delete(t.hiddenIDs, "sketch:"+id)
-	t.syncDirty()
 	s.rebuildTabLocked(t)
+	t.syncDirty()
 	t.rev++
 	t.bodyRev++
 	t.sketchRev++
-	t.last = "已删除草图"
 	return s.unlockAndNotify(false)
+}
+
+// DeleteSketch removes a sketch that has no dependent history.
+func (s *Solid) DeleteSketch(id string) Snapshot {
+	return s.historyCommand(cad.HistoryChange{Action: "delete", ID: id, Kind: "sketch"})
 }
 
 // AddEntity creates a line, circle, arc, point, ellipse, spline, or text entity.
@@ -1215,7 +1214,7 @@ func (s *Solid) AddEntityEx(in EntityInput, rels []RelationInput) (Snapshot, err
 		return snap, fmt.Errorf("请先开始或编辑草图")
 	}
 	beforeRaw, _ := t.partDoc.Marshal()
-	e, err := s.buildEntity(t, in)
+	e, err := buildEntity(t.partDoc, in)
 	if err != nil {
 		t.loadDocJSON(string(beforeRaw))
 		snap := s.snapshot(true)
@@ -1241,7 +1240,7 @@ func (s *Solid) AddEntityEx(in EntityInput, rels []RelationInput) (Snapshot, err
 	return s.unlockAndNotify(true), nil
 }
 
-func (s *Solid) buildEntity(t *docTab, in EntityInput) (*cad.Entity, error) {
+func buildEntity(doc *cad.Document, in EntityInput) (*cad.Entity, error) {
 	e := &cad.Entity{
 		Kind:         cad.EntityKind(in.Kind),
 		Construction: in.Construction,
@@ -1255,6 +1254,9 @@ func (s *Solid) buildEntity(t *docTab, in EntityInput) (*cad.Entity, error) {
 	}
 	switch cad.EntityKind(in.Kind) {
 	case cad.EntityLine, cad.EntityCenterline:
+		if e.Kind == cad.EntityCenterline {
+			e.Construction = true
+		}
 		if len(in.Pts) < 2 {
 			return nil, fmt.Errorf("直线需要两个点")
 		}
@@ -1300,7 +1302,7 @@ func (s *Solid) buildEntity(t *docTab, in EntityInput) (*cad.Entity, error) {
 	default:
 		return nil, fmt.Errorf("未知的草图实体类型")
 	}
-	e.ID = t.partDoc.NewID("e")
+	e.ID = doc.NewID("e")
 	return e, nil
 }
 
@@ -1576,7 +1578,13 @@ func (s *Solid) AddSlotEx(mode string, pts []cad.Vec2, width float64) (Snapshot,
 	return s.unlockAndNotify(true), nil
 }
 
-func (s *Solid) mutateActiveSketch(label string, fn func(doc *cad.Document, sk *cad.Sketch, bodies []*cad.Mesh) (string, error)) (Snapshot, error) {
+type sketchMutation func(doc *cad.Document, sk *cad.Sketch, bodies []*cad.Mesh) (string, error)
+
+func (s *Solid) mutateActiveSketch(label string, fn sketchMutation) (Snapshot, error) {
+	return s.changeSketch(label, false, fn)
+}
+
+func (s *Solid) changeSketch(label string, changesReferences bool, fn sketchMutation) (Snapshot, error) {
 	s.mu.Lock()
 	t, err := s.requirePartTab()
 	if err != nil {
@@ -1595,7 +1603,14 @@ func (s *Solid) mutateActiveSketch(label string, fn func(doc *cad.Document, sk *
 	if t.partBuild != nil {
 		bodies = t.partBuild.Bodies
 	}
+	var protected *cad.Sketch
+	if !changesReferences && sk.HasProjection() {
+		protected = sk.Clone()
+	}
 	msg, err := fn(t.partDoc, sk, bodies)
+	if err == nil {
+		err = sk.ValidateProjectionEdit(protected)
+	}
 	if err != nil {
 		t.loadDocJSON(string(beforeRaw))
 		snap := s.snapshot(true)
@@ -1671,11 +1686,7 @@ func (s *Solid) OffsetSketch(entityIDs []string, dist float64, bidirectional, ca
 // ConvertEntities projects selected 3D body edges or face boundaries onto the active sketch plane.
 func (s *Solid) ConvertEntities(edges []cad.EdgeRef, faces []cad.FaceRef) (Snapshot, error) {
 	return s.mutateActiveSketch("转换实体引用", func(doc *cad.Document, sk *cad.Sketch, bodies []*cad.Mesh) (string, error) {
-		merged := &cad.Mesh{}
-		for _, b := range bodies {
-			merged.Append(b)
-		}
-		ids, err := cad.ConvertEntities(sk, merged, edges, faces, doc.NewID)
+		ids, err := doc.ProjectEntities(sk, bodies, edges, faces)
 		if err != nil {
 			return "", err
 		}
@@ -1802,20 +1813,15 @@ func (s *Solid) ToggleConstruction(ids []string) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("请选择要切换构造线的实体")
 	}
-	t.pushUndo("切换构造几何体")
-	changed := 0
-	for _, id := range ids {
-		if e := sk.Entity(id); e != nil {
-			e.Construction = !e.Construction
-			changed++
-		}
-	}
-	if changed == 0 {
-		t.undo = t.undo[:len(t.undo)-1]
+	entities, err := constructionSelection(sk, ids)
+	if err != nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
-		return snap, fmt.Errorf("未找到选中的草图实体")
+		return snap, err
 	}
+	t.pushUndo("切换构造几何体")
+	toggleConstruction(entities)
+	changed := len(entities)
 	t.syncDirty()
 	t.rev++
 	t.sketchRev++
@@ -2061,6 +2067,11 @@ func (s *Solid) UpdateDimension(id string, value float64) (Snapshot, error) {
 	}
 	for _, c := range sk.Constraints {
 		if c.ID == id {
+			if err := t.partDoc.CheckParameterEdit(sk.ID+"."+id, c.Value, value); err != nil {
+				snap := s.snapshot(true)
+				s.mu.Unlock()
+				return snap, err
+			}
 			t.pushUndo("修改尺寸")
 			c.Value = value
 			t.solve = cad.Solve(sk, cad.SolveOptions{})
@@ -2128,6 +2139,12 @@ func (s *Solid) SetEntityPoints(id string, pts []cad.Vec2, radius float64) Snaps
 		s.mu.Unlock()
 		return snap
 	}
+	if e.Projection != nil {
+		snap := s.snapshot(true)
+		snap.Message = projectionLocked
+		s.mu.Unlock()
+		return snap
+	}
 	t.pushUndo("调整实体参数")
 	if len(pts) == len(e.Pts) {
 		e.Pts = append([]cad.Vec2{}, pts...)
@@ -2178,6 +2195,9 @@ func (s *Solid) DragPoint(entity string, point int, pos cad.Vec2) (Snapshot, err
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("草图实体不存在")
+	}
+	if sk.Entity(entity).Projection != nil {
+		return s.rejectProjectedDrag()
 	}
 	before, _ := json.Marshal(sk)
 	res := cad.Solve(sk, cad.SolveOptions{
@@ -2256,6 +2276,9 @@ func (s *Solid) DragCircleRadius(entity string, radius float64) (Snapshot, error
 		s.mu.Unlock()
 		return snap, fmt.Errorf("草图圆不存在")
 	}
+	if e.Projection != nil {
+		return s.rejectProjectedDrag()
+	}
 	before, _ := json.Marshal(sk)
 	e.Radius = math.Max(0.2, radius)
 	res := cad.Solve(sk, cad.SolveOptions{SkipDiagnostics: true})
@@ -2304,6 +2327,9 @@ func (s *Solid) DragEntity(entity string, delta cad.Vec2) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, nil
 	}
+	if e.Projection != nil {
+		return s.rejectProjectedDrag()
+	}
 	before, _ := json.Marshal(sk)
 	for i := range e.Pts {
 		e.Pts[i] = cad.V2(e.Pts[i].X+delta.X, e.Pts[i].Y+delta.Y)
@@ -2334,58 +2360,65 @@ func (s *Solid) DragEntity(entity string, delta cad.Vec2) (Snapshot, error) {
 
 // AddFeature creates an extrude, revolve, hole, pattern, detail, or advanced feature.
 func (s *Solid) AddFeature(in FeatureInput) (Snapshot, error) {
+	return s.applyFeature("", in, false)
+}
+
+func (s *Solid) applyFeature(id string, in FeatureInput, edit bool) (Snapshot, error) {
 	s.mu.Lock()
+	fail := func(err error) (Snapshot, error) {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
 	t, err := s.requirePartTab()
 	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
+		return fail(err)
 	}
-	beforeRaw, _ := t.partDoc.Marshal()
-	f, err := s.featureFromInput(t, "", in)
+	if edit {
+		old := t.partDoc.Feature(id)
+		if old == nil {
+			return fail(fmt.Errorf("特征不存在"))
+		}
+		if in.Kind == "" {
+			in.Kind = string(old.Kind)
+		}
+	}
+	raw, err := t.partDoc.Marshal()
 	if err != nil {
-		t.loadDocJSON(string(beforeRaw))
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
+		return fail(err)
 	}
-	f.Name = s.featureName(t, f)
-	t.pushUndoRaw(string(beforeRaw), "添加"+f.Name)
-
-	switch t.partDoc.RollbackAfter {
-	case "":
-		t.partDoc.Features = append(t.partDoc.Features, f)
-	case "__start__":
-		t.partDoc.Features = append([]*cad.Feature{f}, t.partDoc.Features...)
-		t.partDoc.RollbackAfter = f.ID
-	default:
-		inserted := false
-		for i, existing := range t.partDoc.Features {
-			if existing.ID == t.partDoc.RollbackAfter {
-				t.partDoc.Features = append(t.partDoc.Features, nil)
-				copy(t.partDoc.Features[i+2:], t.partDoc.Features[i+1:])
-				t.partDoc.Features[i+1] = f
-				t.partDoc.RollbackAfter = f.ID
-				inserted = true
-				break
-			}
-		}
-		if !inserted {
-			t.partDoc.Features = append(t.partDoc.Features, f)
-		}
+	// Allocate IDs and resolve the history on a private copy. A failed
+	// operation must preserve the active sketch, redo stack and linked tabs.
+	trial := *t
+	trial.partDoc, err = cad.UnmarshalDocument(raw)
+	if err != nil {
+		return fail(err)
 	}
-
-	if t.editID != "" {
-		t.editID = ""
-		t.sketchSession = nil
-		t.dragSession = nil
+	f, err := s.featureFromInput(&trial, id, in)
+	if err != nil {
+		return fail(err)
 	}
-	s.rebuildCheck(t, f)
+	label := "添加"
+	if edit {
+		label = "修改"
+	} else {
+		f.Name = s.featureName(&trial, f)
+	}
+	if err := stageFeature(&trial, f, edit); err != nil {
+		return fail(err)
+	}
+	t.pushUndoRaw(string(raw), label+f.Name)
+	t.partDoc, t.partBuild = trial.partDoc, trial.partBuild
+	t.last = trial.last
+	if !edit {
+		t.editID, t.sketchSession, t.dragSession = "", nil, nil
+		t.created = f.ID
+	}
 	t.syncDirty()
-	t.created = f.ID
 	t.rev++
 	t.bodyRev++
 	t.sketchRev++
+	s.propagatePartUpdateLocked(t.id, t.path)
 	return s.unlockAndNotify(false), nil
 }
 
@@ -2406,38 +2439,7 @@ func (s *Solid) GetFeature(id string) (FeatureInput, error) {
 
 // UpdateFeature edits a feature's parameters and rebuilds the history.
 func (s *Solid) UpdateFeature(id string, in FeatureInput) (Snapshot, error) {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
-	}
-	existing := t.partDoc.Feature(id)
-	if existing == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("特征不存在")
-	}
-	if in.Kind == "" {
-		in.Kind = string(existing.Kind)
-	}
-	updated, err := s.featureFromInput(t, existing.ID, in)
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
-	}
-	updated.Name = existing.Name
-	updated.Suppressed = existing.Suppressed
-	updated.Hidden = existing.Hidden
-	t.pushUndo("修改" + existing.Name)
-	*existing = *updated
-	s.rebuildCheck(t, existing)
-	t.syncDirty()
-	t.rev++
-	t.bodyRev++
-	return s.unlockAndNotify(false), nil
+	return s.applyFeature(id, in, true)
 }
 
 // PreviewFeature evaluates a non-mutating live preview for PropertyManager via kernel PreviewFeature.
@@ -2558,6 +2560,14 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		AxisRef:          in.AxisRef,
 		TangentProp:      in.TangentProp,
 		CombineOp:        in.CombineOp,
+	}
+	if in.AxisRef != nil {
+		ref := *in.AxisRef
+		f.AxisRef = &ref
+	}
+	if in.MirrorPlaneFace != nil {
+		ref := *in.MirrorPlaneFace
+		f.MirrorPlaneFace = &ref
 	}
 	switch in.EndCondition {
 	case "through":
@@ -2718,50 +2728,13 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 	return f, nil
 }
 
-// DeleteFeature removes a feature from the history.
+// DeleteFeature deletes an independent feature. Use ChangeHistory for dependent nodes.
 func (s *Solid) DeleteFeature(id string) Snapshot {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(false)
-		s.mu.Unlock()
-		return snap
-	}
-	if f := t.partDoc.Feature(id); f != nil {
-		t.pushUndo("删除" + f.Name)
-		t.partDoc.RemoveFeature(id)
-		t.syncDirty()
-		s.rebuildTabLocked(t)
-		t.rev++
-		t.bodyRev++
-		t.last = "已删除特征"
-	}
-	return s.unlockAndNotify(false)
+	return s.historyCommand(cad.HistoryChange{Action: "delete", ID: id, Kind: "feature"})
 }
 
-// ToggleSuppress suppresses or unsuppresses a feature without deleting it.
 func (s *Solid) ToggleSuppress(id string) Snapshot {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(false)
-		s.mu.Unlock()
-		return snap
-	}
-	if f := t.partDoc.Feature(id); f != nil {
-		t.pushUndo("压缩/解除压缩")
-		f.Suppressed = !f.Suppressed
-		t.syncDirty()
-		s.rebuildTabLocked(t)
-		t.rev++
-		t.bodyRev++
-		if f.Suppressed {
-			t.last = "已压缩" + f.Name
-		} else {
-			t.last = "已解除压缩" + f.Name
-		}
-	}
-	return s.unlockAndNotify(false)
+	return s.historyCommand(cad.HistoryChange{Action: "suppress", ID: id, Kind: "feature"})
 }
 
 // RollbackTo moves the rollback bar via Document.RollbackAfter
@@ -2796,48 +2769,9 @@ func (s *Solid) RollbackTo(featureID string) Snapshot {
 	return s.unlockAndNotify(false)
 }
 
-// ReorderFeature moves feature id directly before beforeID (or to end when beforeID == "").
+// ReorderFeature validates the proposed sequence and rebuilds before committing.
 func (s *Solid) ReorderFeature(id, beforeID string) (Snapshot, error) {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
-	}
-	srcIdx := -1
-	for i, f := range t.partDoc.Features {
-		if f.ID == id {
-			srcIdx = i
-			break
-		}
-	}
-	if srcIdx < 0 {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("特征不存在")
-	}
-	t.pushUndo("调整特征顺序")
-	f := t.partDoc.Features[srcIdx]
-	t.partDoc.Features = append(t.partDoc.Features[:srcIdx], t.partDoc.Features[srcIdx+1:]...)
-	dstIdx := len(t.partDoc.Features)
-	if beforeID != "" {
-		for i, other := range t.partDoc.Features {
-			if other.ID == beforeID {
-				dstIdx = i
-				break
-			}
-		}
-	}
-	t.partDoc.Features = append(t.partDoc.Features, nil)
-	copy(t.partDoc.Features[dstIdx+1:], t.partDoc.Features[dstIdx:])
-	t.partDoc.Features[dstIdx] = f
-	t.syncDirty()
-	s.rebuildTabLocked(t)
-	t.rev++
-	t.bodyRev++
-	t.last = "已调整" + f.Name + "顺序"
-	return s.unlockAndNotify(false), nil
+	return s.ChangeHistory(cad.HistoryChange{Action: "reorder", Kind: "feature", ID: id, BeforeID: beforeID}, "", 0)
 }
 
 // RenameItem renames a part, assembly, drawing, component, sheet, sketch, feature, or reference geometry.
@@ -3067,49 +3001,21 @@ func (s *Solid) AddRefPlane(in RefPlaneInput) (Snapshot, error) {
 	return s.unlockAndNotify(true), nil
 }
 
-// AddRefAxis creates a custom reference axis using kernel BuildRefAxis.
+// AddRefAxis retains source references for later rebuilds when available.
 func (s *Solid) AddRefAxis(in RefAxisInput) (Snapshot, error) {
 	s.mu.Lock()
 	t, err := s.requirePartTab()
 	if err != nil {
-		snap := s.snapshot(true)
 		s.mu.Unlock()
-		return snap, err
+		return Snapshot{}, err
 	}
-	kind := in.Kind
-	if kind == "" {
-		if in.Plane1 != "" && in.Plane2 != "" {
-			kind = "twoPlane"
-		} else if in.A.Dist(in.B) > 1e-6 {
-			kind = "twoPoint"
-		} else {
-			kind = "dir"
-		}
-	}
-	a, b := in.A, in.B
-	if kind == "dir" {
-		a, b = in.Origin, in.Dir
-	}
-	p1 := s.resolvePlaneNamed(in.Plane1)
-	p2 := s.resolvePlaneNamed(in.Plane2)
-	orig, dir, err := cad.BuildRefAxis(kind, p1, p2, a, b)
+	ra, err := newReferenceAxis(t, in)
 	if err != nil {
-		snap := s.snapshot(true)
 		s.mu.Unlock()
-		return snap, err
+		return Snapshot{}, err
 	}
 	t.pushUndo("新建参考基准轴")
-	name := strings.TrimSpace(in.Name)
-	if name == "" {
-		name = fmt.Sprintf("基准轴%d", len(t.partDoc.RefAxes)+1)
-	}
-	ra := &cad.RefAxis{
-		ID:     t.partDoc.NewID("ra"),
-		Name:   name,
-		Kind:   kind,
-		Origin: orig,
-		Dir:    dir,
-	}
+	ra.ID = t.partDoc.NewID("ra")
 	t.partDoc.RefAxes = append(t.partDoc.RefAxes, ra)
 	t.syncDirty()
 	t.created = ra.ID
@@ -3118,80 +3024,12 @@ func (s *Solid) AddRefAxis(in RefAxisInput) (Snapshot, error) {
 	return s.unlockAndNotify(true), nil
 }
 
-// DeleteRefPlane deletes a custom reference plane.
 func (s *Solid) DeleteRefPlane(id string) Snapshot {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap
-	}
-	idx := -1
-	for i, rp := range t.partDoc.RefPlanes {
-		if rp.ID == id {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap
-	}
-	t.pushUndo("删除参考基准面")
-	t.partDoc.RefPlanes = append(t.partDoc.RefPlanes[:idx], t.partDoc.RefPlanes[idx+1:]...)
-	delete(t.hiddenIDs, "refPlane:"+id)
-	t.syncDirty()
-	s.rebuildTabLocked(t)
-	t.rev++
-	t.bodyRev++
-	t.last = "已删除参考基准面"
-	return s.unlockAndNotify(false)
+	return s.historyCommand(cad.HistoryChange{Action: "delete", ID: id, Kind: "refPlane"})
 }
 
-// DeleteRefAxis deletes a custom reference axis.
 func (s *Solid) DeleteRefAxis(id string) Snapshot {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap
-	}
-	idx := -1
-	for i, ra := range t.partDoc.RefAxes {
-		if ra.ID == id {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap
-	}
-	t.pushUndo("删除参考基准轴")
-	t.partDoc.RefAxes = append(t.partDoc.RefAxes[:idx], t.partDoc.RefAxes[idx+1:]...)
-	delete(t.hiddenIDs, "refAxis:"+id)
-	t.syncDirty()
-	t.rev++
-	t.last = "已删除参考基准轴"
-	return s.unlockAndNotify(true)
-}
-
-func (s *Solid) resolvePlaneNamed(name string) cad.Plane {
-	if rp := s.findRefPlane(name); rp != nil {
-		return rp.Plane
-	}
-	switch name {
-	case "Top", "上视基准面":
-		return cad.PlaneXZ()
-	case "Right", "右视基准面":
-		return cad.PlaneYZ()
-	default:
-		return cad.PlaneXY()
-	}
+	return s.historyCommand(cad.HistoryChange{Action: "delete", ID: id, Kind: "refAxis"})
 }
 
 // HoleStandards returns the kernel's ISO and ANSI Hole Wizard fastener tables.
@@ -3262,15 +3100,38 @@ func (s *Solid) SectionView(origin, normal cad.Vec3) SectionViewResult {
 	}
 }
 
-// RebuildAll forces a full kernel rebuild of the active document (part, assembly, or drawing).
-func (s *Solid) RebuildAll() Snapshot {
+// RebuildAll forces a full kernel rebuild of the active document.
+func (s *Solid) RebuildAll() Snapshot { return s.rebuildWorkspace(true) }
+
+// RebuildChanged checks the active history and reuses unchanged part geometry.
+func (s *Solid) RebuildChanged() Snapshot { return s.rebuildWorkspace(false) }
+
+func (s *Solid) rebuildWorkspace(force bool) Snapshot {
 	s.mu.Lock()
 	t := s.ws.activeTab()
+	if force && t.kind == DocKindPart {
+		t.partBuild = nil
+	}
 	s.rebuildTabLocked(t)
 	t.rev++
 	t.bodyRev++
 	t.sketchRev++
 	t.last = "模型已重建"
+	if t.kind == DocKindPart {
+		stats := t.partBuild.Stats
+		if force {
+			t.last = fmt.Sprintf("已强制重建 %d 个特征", stats.Evaluated)
+		} else {
+			t.last = fmt.Sprintf("已重建 %d 个特征，复用 %d 个", stats.Evaluated, stats.Reused)
+		}
+		if len(t.partBuild.Warnings) > 0 {
+			t.last = t.partBuild.Warnings[0]
+		}
+		if t.partBuild.Error != "" {
+			t.last = t.partBuild.Error
+		}
+		t.syncDirty()
+	}
 	return s.unlockAndNotify(false)
 }
 
@@ -3283,6 +3144,9 @@ func (s *Solid) MassProperties(densityKgM3 float64) MassResult {
 	if t.kind == DocKindAssembly && t.asmDoc != nil {
 		if t.asmBuild == nil {
 			t.asmBuild = t.asmDoc.Rebuild(s.ws)
+		}
+		if err := t.asmBuild.CheckConfigurations(); err != nil {
+			return MassResult{Error: err.Error()}
 		}
 		mp := cad.ComputeAssemblyMassProperties(t.asmDoc, t.asmBuild)
 		return MassResult{
@@ -3372,17 +3236,21 @@ func (s *Solid) RaiseMessage(text string) Snapshot {
 
 // --- internals ---
 
-func (s *Solid) rebuildCheck(t *docTab, f *cad.Feature) {
-	s.rebuildTabLocked(t)
-	if f.Error != "" {
-		t.last = f.Error
-	} else {
-		spacing := ""
-		if f.Op == "cut" {
-			spacing = "（切除）"
-		}
-		t.last = "已创建" + f.Name + spacing
+func stageFeature(t *docTab, f *cad.Feature, edit bool) error {
+	build, err := t.partDoc.StageFeature(f, edit, t.partBuild)
+	if err != nil {
+		return err
 	}
+	t.partBuild = build
+	if edit {
+		t.last = "已修改" + f.Name
+	} else {
+		t.last = "已创建" + f.Name
+		if f.Op == "cut" {
+			t.last += "（切除）"
+		}
+	}
+	return nil
 }
 
 func (s *Solid) findRefPlane(id string) *cad.RefPlane {
@@ -3531,6 +3399,7 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	refPlanes := make([]RefPlaneView, 0, len(t.partDoc.RefPlanes))
 	for _, rp := range t.partDoc.RefPlanes {
 		refPlanes = append(refPlanes, RefPlaneView{
+			Error:  t.partBuild.PlaneErrors[rp.ID],
 			ID:     rp.ID,
 			Name:   rp.Name,
 			Origin: rp.Plane.Origin,
@@ -3542,6 +3411,7 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	refAxes := make([]RefAxisView, 0, len(t.partDoc.RefAxes))
 	for _, ra := range t.partDoc.RefAxes {
 		refAxes = append(refAxes, RefAxisView{
+			Error:  t.partBuild.AxisErrors[ra.ID],
 			ID:     ra.ID,
 			Name:   ra.Name,
 			Origin: ra.Origin,
@@ -3580,6 +3450,10 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		RedoLabel:     redoLabel,
 		Platform:      platformName(),
 	}
+	p.ExactAvailable = exchange.Available()
+	if imp := t.partDoc.Imported; imp != nil && t.partBuild.ImportedMetrics != nil {
+		p.Imported = &ImportedView{Name: imp.Name, Format: imp.Format, Metrics: *t.partBuild.ImportedMetrics}
+	}
 	for _, sk := range t.partDoc.Sketches {
 		isEdit := t.editID != "" && t.editID == sk.ID
 		var solve cad.SolveResult
@@ -3594,6 +3468,8 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		}
 		vis := !sk.Hidden && !t.hiddenIDs["sketch:"+sk.ID]
 		view := buildSketchView(sk, solve, consumed[sk.ID], vis)
+		view.SupportError = t.partBuild.SupportErrors[sk.ID]
+		view.SupportRef = sk.SupportRef.Clone()
 		if isEdit {
 			p.Mode = "sketch"
 			p.SketchID = sk.ID
@@ -3602,6 +3478,10 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		}
 		p.Sketches = append(p.Sketches, view)
 	}
+	stats := t.partBuild.Stats
+	p.Rebuild = &stats
+	design := t.partDoc.DesignState()
+	p.Design = &design
 	p.Features = t.partDoc.Summary(t.partBuild)
 	p.FeatureDetails = s.buildFeatureDetails(t, p.Features)
 	if !omitBodies {

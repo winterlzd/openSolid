@@ -149,17 +149,81 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 | 工具名 | 作用 | 核心参数 |
 |---|---|---|
-| `workspace` | 多文档标签、文件读写、单位、撤销/重做与重建 | `action`: `status` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild`；可选 `docKind` (`part`\|`assembly`\|`drawing`)、`docId`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace` |
-| `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `faces` \| `edges` \| `features` \| `sketches` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`featureId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
+| `workspace` | 多文档标签、文件读写、单位、撤销/重做与重建 | `action`: `status` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `configure`；可选 `docKind` (`part`\|`assembly`\|`drawing`)、`docId`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace` |
+| `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `runtime` \| `dependencies` \| `design` \| `profile` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`featureId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
 | `create_primitive` | 无草图 3D 基本体（凸台或切除） | `kind`: `box` \| `cylinder` \| `cone` \| `sphere` \| `prism` \| `tube`；`op`: `boss`(默认) \| `cut`；支撑 `plane` / `faceTopoId` / `offset` / `center`；尺寸 `width`/`height`/`depth`/`radius`/`diameter`/`radius1`/`radius2`/`outerRadius`/`innerRadius`/`wall`/`sides`/`inscribed`/`midplane`/`reverse`/`merge`/`name` |
 | `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `extrude` \| `revolve` \| `sweep` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles`(放样)、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`；细节特征 `radius`/`distance`/`thickness`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
-| `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops`: `[{type: "primitive"\|"feature"\|"ref_geom"\|"manage_feature"\|"sketch", params: {...}}]`；可选 `newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
+| `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops`: `[{type: "primitive"\|"feature"\|"ref_geom"\|"manage_feature"\|"sketch"\|"configure", params: {...}}]`；可选 `newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
 | `manage_feature` | 编辑、查询、删除或回退特征历史 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `rename` \| `set_visible`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
 | `ref_geom` | 创建或删除参考基准面与参考轴 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
-| `sketch` | 显式 2D 参数化草图与约束编辑（仅在需要时使用） | `action`: `begin` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities` \| `add_relation` \| `add_dimension` \| `update_dimension` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` |
-| `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `step` \| `stl` \| `3mf` \| `obj` \| `svg` \| `dxf`；`path`；导出草图 DXF 时可选 `sketchId` |
-| `assembly` | 3D 装配体创建、配合、阵列、爆炸、干涉与质量评估 | `action`: `create_from_parts` \| `insert` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mate` \| `delete_mate` \| `pattern` \| `explode` \| `interference` \| `mass` \| `inspect` |
+| `sketch` | 显式 2D 参数化草图与约束编辑（仅在需要时使用） | `action`: `begin` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities` \| `add_relation` \| `add_dimension` \| `update_dimension` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` |
+| `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `step-exact` \| `iges` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `svg` \| `dxf`；`path`；导出草图 DXF 时可选 `sketchId` |
+| `assembly` | 3D 装配体创建、配合、阵列、爆炸、干涉与质量评估 | `action`: `create_from_parts` \| `insert` \| `set_configuration` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `interference` \| `mass` \| `inspect` |
 | `drawing` | 2D 工程图创建、图纸/视图管理、BOM、序号与标注 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view` \| `move_view` \| `delete_view` \| `add_dimension` \| `reattach_dimension` \| `delete_dimension` \| `add_note` \| `add_bom` \| `auto_balloon` \| `auto_centermarks` \| `inspect` |
+
+#### 装配实例的配置与明细表
+
+- `assembly` 的 `insert` 可选 `configurationId`，省略则跟随源零件。对已有直接实例调用 `{"action":"set_configuration","componentId":"c2","configurationId":"cfg18"}`。空字符串恢复跟随，未传入标识则拒绝。实例配置不会改变已打开源零件的活动行。阵列继承源实例。
+- `assembly` 的 `inspect` 以 `configurationId` 表示固定引用，`resolvedId` 与 `configurationName` 表示实际使用行，`configurations` 列出可选行。源行失效时返回 `configurationError`，不会静默替换，需重新指定或撤销源修改。失败时禁用质量、干涉和几何交付。
+- `drawing` 的 `auto_balloon` 可建立关联明细表，`inspect` 返回 `bom[].rows`，包括序号、零件名、配置标识、材料、数量和网格单件质量 `kgEach`。不返回网格或源文档。可用 [三种安装板](testdata/r5/mixed-plates.osa) 验证。
+
+#### 视口与引用诊断
+
+- `inspect {"what":"runtime"}` 返回平台、架构、OCCT 组件可用状态和视口状态。原生三维视口完成一帧后返回 `viewport:"webgl2"`、像素宽高、对应的文档 ID 与修订号，以及树中当前显示的特征节点数。无窗口为 `headless`，等待就绪可能返回 `loading` 或 `pending`，图形上下文中断为 `lost`。工程图使用独立画布。
+- `inspect` 的 `faces`、`edges` 可带 `problem`（`ambiguous`、`missing`、`split`）。只选无错误的标识。实体细节特征不会将失效的边面 ID 转为近邻坐标搜索。创建、参数编辑和批处理对新出现的下游特征错误拒绝提交。
+
+#### 失效引用与精确交付
+
+- `inspect` 的 `what=sketches` 提供 `supportRef` 和失效时的 `supportError`。用 `sketch` 的 `action=reattach`、`sketchId` 和 `faceTopoId` 或 `plane` 重选。可作为 `build_part` 的 `sketch` 操作，整批成功后关联文档只刷新一次。
+- `assembly` 的 `action=inspect` 对失效配合返回 `status=dangling`、`brokenRefs`、错误和原参考。用 `action=repair_mate`、`mateId` 尝试唯一几何匹配。手动替换使用 `action=update_mate`，传入 `mateId`、完整 `refA`、`refB` 和相应的 `refC`、`refD`、`mateKind`、`value`、`alignment`、`flip`、`lockRotation`。失败不提交。
+- `workspace` 的 `action=open` 支持 STEP/STP 和 IGES/IGS，生成未保存的零件。用 `inspect` 的 `what=exact` 查询当前历史的精确量。精确功能需要 [OCCT 组件](README.md#精确交换与图纸交付)。`export` 的 `format=step-exact` 或 `iges` 在成功后返回 `exact.model` 和 `exact.readback`，均为精简几何量，不返回 B-Rep 或网格。旧 `format=step` 仍走网格 STEP。工程图用 `pdf` 导出当前页，`pdf-all` 逐页重建整册。
+
+以下请求按顺序调用 `build_part`、`inspect`、`export`，将示例路径换成可写位置。
+
+```json
+{"newPart":true,"ops":[{"type":"primitive","params":{"kind":"cylinder","radius":10,"depth":32}}]}
+```
+```json
+{"what":"exact"}
+```
+```json
+{"format":"step-exact","path":"cylinder.step"}
+```
+
+#### 草图诊断与批量校验
+
+- `inspect` 传 `{"what":"profile","sketchId":"sk2","limit":12}`。省略 `sketchId` 时检查正在编辑的草图。返回普通轮廓提取结果 `extrudable`、`closedProfiles`、`holeCount` 及问题的类型、级别、图元 ID、局部锚点。请检查 `truncated`。曲线交点按采样段计算，文字只统计轮廓。
+- `sketch` 的 `add_entities` 整组成功才写入，支持普通实体的 `pts` 和内联轮廓语法。可用 `toggle_construction` 和 `entityIds` 切换构造几何。独立调用 `check_profile` 返回诊断，至多显示 16 项。
+- `build_part` 中在 `sketch` 的 `add_entities` 和 `finish` 之间加入 `{"type":"sketch","params":{"action":"check_profile"}}` 可严格校验。遇到错误、警告、截断或缺少闭合区域会失败，默认回滚整批。普通建模允许选择混合轮廓中的可用区域。
+
+#### 草图转换引用
+
+- `sketch` 的 `convert` 操作接受 `edgeTopoId` 或 `faceTopoId`。面会转换整组边界。单独调用返回 `createdIds`。可用 `inspect {"what":"sketches"}` 查询图元来源。重选一条边用 `rebind` 和 `entityIds:[id]`、`edgeTopoId`。解除关联用 `detach` 和 `entityIds`。
+- `build_part` 可以按顺序执行 `sketch` 的 `begin`、`convert`、`check_profile`、`finish`，再执行 `feature`，其中 `sketchId:"$last"` 指向当前零件最后创建的草图。批处理失败按默认策略撤销整批。退出草图时如果重建失败，单独调用会保持编辑状态。
+- 不要在批处理中猜测拓扑标识。先用 `inspect` 选择已有的有效源边或面。
+
+#### 历史与依赖
+
+- `inspect {"what":"dependencies"}` 返回显式引用图。指定 `id` 时返回 `node`、直接 `parents` 和全部下游 `dependents`。检查 `truncated` 和 `limit`。未指定目标的布尔运算由试算验证。
+- `manage_feature` 的 `delete`、`suppress`，`sketch` 的 `delete` 和 `ref_geom` 的删除操作如影响关联项会拒绝执行。核对范围后才传 `"cascade":true`。删除影响全部零件配置，压缩作用于当前配置。撤销一次恢复整次操作。`ref_geom` 创建 `kind:"edge"` 的轴时可传 `edgeTopoId` 保存来源。
+- `workspace` 的 `rebuild` 复用未变历史，`force_rebuild` 完整重建。零件的 `rebuild` 摘要含复用数 `reused`、求值数 `evaluated`、首个变化特征 `firstChanged`（如有）、显示网格复用标记 `reusedDisplay` 和 `forced`。
+
+#### 配置、方程和设计表
+
+`inspect` 的 `what=design` 返回活动配置 ID、配置列表、变量、可写参数键、当前值和表达式。可按 `featureId` 或 `sketchId` 过滤。默认分别返回最多 50 个参数和变量，`limit` 上限 128。参数键按持久 ID 生成。
+
+向 `workspace` 传 `action=configure` 和 `params`。其中 `action` 支持 `create`（按 `name` 复制并激活）、`set`（修改活动配置）、`activate`、`delete`（按 `id`）、`rename`、`import_csv`。参数值和变量表达式均为字符串。设置变量为空串可删除变量，参数改成普通数值可解除方程驱动。变量可相互引用，循环、除零或无解会拒绝提交。
+
+以下 `build_part` 操作在一次撤销中生成两种板厚，`$last` 代表当前特征树末尾的特征。
+
+```json
+{"ops":[
+  {"type":"primitive","params":{"kind":"box","width":30,"height":20,"depth":8}},
+  {"type":"configure","params":{"action":"create","name":"厚板","variables":{"板厚":"8mm"},"parameters":{"$last.depth":"板厚*3"},"suppressed":{"$last":false}}}
+]}
+```
+
+使用 `export` 的 `format=design-csv` 保存设计表，`workspace` 的 `{"action":"configure","params":{"action":"import_csv"},"path":"…/plate-family.csv"}` 读入，或用 `params.csv` 内联文本。表头为 `id,name,active,var:变量名,param:参数键,suppress:特征ID`。新增行留空 id。仅 name 必填，省略 active 列时首行激活，提供 active 列时必须恰好一行 true。未列出的列继承原配置，新行继承当前配置。替换全部行前校验公式、求解尺寸并重建每一行。
 
 #### 关键参数约定提示
 
@@ -189,7 +253,9 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 ## 5. 已验证结果与 Token 效率指标
 
-以下结果基于真实构建与测试运行记录（`desktop/`）：
+2026-12-12 在 macOS 使用包内 OCCT 组件通过了圆柱 MCP 建模、精确测量、STEP 导出与回读、草图及配合修复、批处理失败隔离、PDF 写入保护。配置和父子关系回归通过，工具数保持 11，工具清单由回归限制在 10240 字节内。
+
+以下是此前版本的测试记录（`desktop/`）。
 
 - **Go 竞态全量测试**：`go test -race -count=1 ./...` 全部通过（`desktop` 17.1s、`internal/cad` 3.9s、`internal/mcp` 1.4s）。
 - **前端与打包验证**：`bun run typecheck && bun run build` 通过（产物 `openSolid.app` 约 14.5 MB，`src/mygo.ts` 保持同步）。

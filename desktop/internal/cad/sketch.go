@@ -3,6 +3,7 @@ package cad
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 )
 
@@ -24,26 +25,31 @@ const (
 // Entity is one sketch entity. Every entity is defined by its points so that
 // the constraint solver can move point coordinates and analytic parameters.
 type Entity struct {
-	ID           string     `json:"id"`
-	Kind         EntityKind `json:"kind"`
-	Pts          []Vec2     `json:"pts"`
-	Radius       float64    `json:"radius,omitempty"`
-	Rx           float64    `json:"rx,omitempty"`
-	Ry           float64    `json:"ry,omitempty"`
-	Rotation     float64    `json:"rotation,omitempty"`
-	StartAngle   float64    `json:"startAngle,omitempty"`
-	EndAngle     float64    `json:"endAngle,omitempty"`
-	CW           bool       `json:"cw,omitempty"`
-	Closed       bool       `json:"closed,omitempty"`
-	Construction bool       `json:"construction,omitempty"`
-	Text         string     `json:"text,omitempty"`
-	TextHeight   float64    `json:"textHeight,omitempty"`
-	Font         string     `json:"font,omitempty"`
+	Projection   *ProjectionRef `json:"projection,omitempty"`
+	ID           string         `json:"id"`
+	Kind         EntityKind     `json:"kind"`
+	Pts          []Vec2         `json:"pts"`
+	Radius       float64        `json:"radius,omitempty"`
+	Rx           float64        `json:"rx,omitempty"`
+	Ry           float64        `json:"ry,omitempty"`
+	Rotation     float64        `json:"rotation,omitempty"`
+	StartAngle   float64        `json:"startAngle,omitempty"`
+	EndAngle     float64        `json:"endAngle,omitempty"`
+	CW           bool           `json:"cw,omitempty"`
+	Closed       bool           `json:"closed,omitempty"`
+	Construction bool           `json:"construction,omitempty"`
+	Text         string         `json:"text,omitempty"`
+	TextHeight   float64        `json:"textHeight,omitempty"`
+	Font         string         `json:"font,omitempty"`
 }
 
 func (e *Entity) Clone() *Entity {
 	c := *e
-	c.Pts = append([]Vec2{}, e.Pts...)
+	if e.Projection != nil {
+		ref := *e.Projection
+		c.Projection = &ref
+	}
+	c.Pts = slices.Clone(e.Pts)
 	return &c
 }
 
@@ -293,37 +299,22 @@ type LoopSet struct {
 
 // ContourRegion is a selectable closed region with persistent ID and pre-triangulated 2D fill.
 type ContourRegion struct {
-	ID         string    `json:"id"`
-	Outer      []Vec2    `json:"outer"`
-	Holes      [][]Vec2  `json:"holes,omitempty"`
-	Area       float64   `json:"area"`
-	EntityIDs  []string  `json:"entityIds,omitempty"`
-	Triangles  [][3]Vec2 `json:"-"`
+	ID        string    `json:"id"`
+	Outer     []Vec2    `json:"outer"`
+	Holes     [][]Vec2  `json:"holes,omitempty"`
+	Area      float64   `json:"area"`
+	EntityIDs []string  `json:"entityIds,omitempty"`
+	Triangles [][3]Vec2 `json:"-"`
 }
 
 // Region computes the sketch's closed regions, dropping open chains.
 func (s *Sketch) Region() ([]LoopSet, error) {
-	contours, err := s.Contours()
-	if err != nil {
-		return nil, err
-	}
-	out := make([]LoopSet, len(contours))
-	for i, c := range contours {
-		out[i] = LoopSet{Outer: c.Outer, Holes: c.Holes}
-	}
-	return out, nil
-}
-
-// Contours extracts closed regions from all non-construction entities using a
-// planar arrangement (DCEL face extraction), supporting shared edges, crossing
-// subdivisions, circles/ellipses/slots, and nested islands.
-func (s *Sketch) Contours() ([]ContourRegion, error) {
 	var closedPolys [][]Vec2
 	var openChains [][]Vec2
 	var textLoops [][]Vec2
 
 	for _, e := range s.Entities {
-		if e.Construction || e.Kind == EntityPoint {
+		if e == nil || e.Construction || e.Kind == EntityCenterline || e.Kind == EntityPoint {
 			continue
 		}
 		if e.Kind == EntityText {
@@ -360,6 +351,16 @@ func (s *Sketch) Contours() ([]ContourRegion, error) {
 		return nil, fmt.Errorf("草图中没有闭合轮廓")
 	}
 
+	return sets, nil
+}
+
+// Contours triangulates the same regions as Region only for callers that
+// actually need display geometry. Diagnostics and model features do not.
+func (s *Sketch) Contours() ([]ContourRegion, error) {
+	sets, err := s.Region()
+	if err != nil {
+		return nil, err
+	}
 	regions := make([]ContourRegion, len(sets))
 	for i, set := range sets {
 		area := math.Abs(SignedArea(set.Outer))

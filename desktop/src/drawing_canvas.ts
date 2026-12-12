@@ -110,10 +110,10 @@ function formatScaleLabel(scale: number): string {
   if (!scale || scale <= 0) return "1:1";
   if (Math.abs(scale - 1) < 1e-4) return "1:1";
   if (scale < 1) {
-    const inv = Math.round((1 / scale) * 10) / 10;
+    const inv = Number((1 / scale).toPrecision(6));
     return `1:${inv % 1 === 0 ? inv.toFixed(0) : inv}`;
   }
-  const s = Math.round(scale * 10) / 10;
+  const s = Number(scale.toPrecision(6));
   return `${s % 1 === 0 ? s.toFixed(0) : s}:1`;
 }
 
@@ -857,24 +857,14 @@ export class DrawingCanvas {
 
     // 5) View caption
     if (v.showLabel) {
-      const lblX = (b.minX + b.maxX) * 0.5;
-      const lblY = this.fy(b.minY - 7.5);
-      let caption = v.name;
-      if (v.kind === "section" && v.sectionLine?.label) {
-        caption = `剖面 ${v.sectionLine.label}-${v.sectionLine.label}`;
-      } else if (v.kind === "detail" && v.detailCircle?.label) {
-        caption = `局部视图 ${v.detailCircle.label}`;
-      }
-      if (v.exploded && !caption.includes("爆炸")) {
-        caption += " (爆炸)";
-      }
-      const scaleText = formatScaleLabel(pv.scale || v.scale || this.sheet?.scale || 1);
+      const lblX = pv.captionPos?.x ?? (b.minX + b.maxX) * 0.5;
+      const lblY = this.fy(pv.captionPos?.y ?? b.minY - 6);
       g.appendChild(svgEl("text", {
         x: round2(lblX), y: round2(lblY),
         fill: isSel ? COLOR_SELECT : COLOR_INK,
         "font-size": 3.4, "font-weight": isSel ? "600" : "normal", "text-anchor": "middle",
         "pointer-events": "none",
-      }, `${caption}  ${scaleText}`));
+      }, pv.caption || v.name));
     }
 
     return g;
@@ -1100,7 +1090,7 @@ export class DrawingCanvas {
   private buildBalloonGroup(b: DrawingBalloon): SVGGElement {
     const isSel = this.selectedKind === "balloon" && this.selectedId === b.id;
     const isHover = this.hoverTarget?.kind === "balloon" && this.hoverTarget.id === b.id;
-    const stroke = isSel ? COLOR_SELECT : isHover ? COLOR_HOVER : COLOR_INK;
+    const stroke = b.error ? "#bd3d25" : isSel ? COLOR_SELECT : isHover ? COLOR_HOVER : COLOR_INK;
 
     let textPos = b.textPos;
     let elbow = b.elbow;
@@ -1139,7 +1129,7 @@ export class DrawingCanvas {
         x: round2(tx), y: round2(ty - 0.5),
         fill: stroke, "font-size": 3.5, "font-weight": "bold", "text-anchor": "middle",
         "data-kind": "balloon", "data-id": b.id,
-      }, String(b.itemNo)));
+      }, b.error ? "?" : String(b.itemNo)));
     } else {
       g.appendChild(svgEl("circle", {
         cx: round2(tx), cy: round2(ty), r: rad,
@@ -1150,7 +1140,7 @@ export class DrawingCanvas {
         x: round2(tx), y: round2(ty + 1.2),
         fill: stroke, "font-size": 3.4, "font-weight": "bold", "text-anchor": "middle",
         "pointer-events": "none",
-      }, String(b.itemNo)));
+      }, b.error ? "?" : String(b.itemNo)));
     }
 
     return g;

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
 	"github.com/winterlzd/openSolid/desktop/internal/mcp"
 )
 
@@ -948,5 +949,431 @@ func TestMCPRecoveryCopies(t *testing.T) {
 	}
 	if _, err = svc.RecoverDocument("../other"); err == nil {
 		t.Fatal("invalid ID accepted")
+	}
+}
+
+func referenceClient(t *testing.T, s *Solid) *mcpTestClient {
+	t.Helper()
+	t.Setenv("OPEN_SOLID_MCP_DISABLED", "")
+	t.Setenv("OPEN_SOLID_MCP_ADDR", "127.0.0.1:0")
+	srv, stop := startMCPServer(s)
+	t.Cleanup(stop)
+	if srv == nil {
+		t.Fatal("failed to start MCP server")
+	}
+	return newMCPTestClient(t, srv.Addr())
+}
+
+func TestMCPReferenceRepairAndLinkedBatchIsolation(t *testing.T) {
+	s, id, top := staleSupportFixture(t)
+	c := referenceClient(t, s)
+	part := s.ws.activeTab()
+	drw, err := s.CreateDrawingFromDoc(part.id, "A4", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drawing := s.ws.findTab(drw.DocID)
+	if err = s.ExportDrawingPath("svg", filepath.Join(t.TempDir(), "bad.svg")); err == nil {
+		t.Fatal("exported invalid source drawing")
+	}
+	if _, err = s.SwitchTab(part.id); err != nil {
+		t.Fatal(err)
+	}
+	rev, n := drawing.rev, len(part.undo)
+	raw := c.mustTool("inspect", map[string]any{"what": "sketches"})
+	if raw["sketches"].([]any)[1].(map[string]any)["supportError"] == nil {
+		t.Fatal("diagnostic missing")
+	}
+	repair := map[string]any{"action": "reattach", "sketchId": id, "faceTopoId": top}
+	op := map[string]any{"type": "sketch", "params": repair}
+	badOp := map[string]any{"type": "sketch", "params": map[string]any{"action": "reattach", "sketchId": id, "faceTopoId": "invalid"}}
+	if _, isErr, _ := c.callTool("build_part", map[string]any{"ops": []any{op, badOp}}); !isErr {
+		t.Fatal("invalid batch succeeded")
+	}
+	if part.partBuild.SupportErrors[id] == "" || drawing.rev != rev || len(part.undo) != n {
+		t.Fatal("rollback leaked to history or drawing")
+	}
+	c.mustTool("build_part", map[string]any{"ops": []any{op}})
+	if drawing.rev != rev+1 || len(part.undo) != n+1 || part.partBuild.SupportErrors[id] != "" {
+		t.Fatal("repair did not propagate exactly once")
+	}
+	s.Undo()
+	c.mustTool("sketch", repair)
+	if part.partBuild.SupportErrors[id] != "" {
+		t.Fatal("direct support repair failed")
+	}
+	if _, err = s.SwitchTab(drw.DocID); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ExportDrawingPath("svg", filepath.Join(t.TempDir(), "ok.svg")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMCPRepairAndReplaceMate(t *testing.T) {
+	s, id, ref := staleMateFixture(t)
+	c := referenceClient(t, s)
+	info := c.mustTool("assembly", map[string]any{"action": "inspect"})
+	m := info["mates"].([]any)[0].(map[string]any)
+	if m["status"] != "dangling" || m["brokenRefs"].([]any)[0] != "A" {
+		t.Fatalf("missing status: %+v", m)
+	}
+	c.mustTool("assembly", map[string]any{"action": "repair_mate", "mateId": id})
+	if s.Undo().Assembly.Mates[0].Status != "dangling" {
+		t.Fatal("failed to undo")
+	}
+	c.mustTool("assembly", map[string]any{"action": "update_mate", "mateId": id, "refA": ref, "refB": m["refB"]})
+	if s.State().Assembly.Mates[0].Status != "satisfied" {
+		t.Fatal("manual repair failed")
+	}
+}
+
+func TestMCPDrawingPDFUsesActiveSheetAndGuardsDelivery(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	dest := filepath.Join(t.TempDir(), "安装板.pdf")
+	if _, err := s.OpenPath("testdata/r1/plate.osdrw"); err != nil {
+		t.Fatal(err)
+	}
+	req := map[string]any{"format": "pdf", "path": dest}
+	result := c.mustTool("export", req)
+	b, err := os.ReadFile(dest)
+	if err != nil || !bytes.HasPrefix(b, []byte("%PDF-1.4")) || num(result, "bytes") != float64(len(b)) {
+		t.Fatalf("bad export: %v %v", result, err)
+	}
+	if _, err = s.OpenPath("testdata/r1/missing-hole.osdrw"); err != nil {
+		t.Fatal(err)
+	}
+	if _, bad, _ := c.callTool("export", req); !bad {
+		t.Fatal("exported dangling dimension")
+	}
+	if got, _ := os.ReadFile(dest); !bytes.Equal(got, b) {
+		t.Fatal("failed export overwrote prior PDF")
+	}
+}
+
+func TestMCPOCCTWorkflow(t *testing.T) {
+	requireOCCT(t)
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("build_part", map[string]any{"ops": []any{map[string]any{"type": "primitive", "params": map[string]any{"kind": "cylinder", "radius": 10, "depth": 32}}}})
+	exact := c.mustTool("inspect", map[string]any{"what": "exact"})
+	metrics := exact["model"].(map[string]any)
+	if math.Abs(num(metrics, "volume")-3200*math.Pi) > 1e-6 || num(metrics, "cylinders") != 1 {
+		t.Fatalf("analytic cylinder: %v", metrics)
+	}
+	dst := filepath.Join(t.TempDir(), "cylinder.step")
+	out := c.mustTool("export", map[string]any{"format": "step-exact", "path": dst})
+	if out["exact"].(map[string]any)["readback"] == nil {
+		t.Fatal("missing readback validation")
+	}
+	c.mustTool("workspace", map[string]any{"action": "open", "path": dst})
+	summary := c.mustTool("inspect", map[string]any{"what": "summary"})
+	raw, _ := json.Marshal(summary)
+	if summary["imported"] == nil || bytes.Contains(raw, []byte("archive")) || len(raw) > 4096 {
+		t.Fatalf("expected compact imported metrics, got %d bytes", len(raw))
+	}
+}
+
+func TestMCPProfileCheckAtomicSketchAndSession(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	sketch := func(a string) map[string]any { return map[string]any{"action": a} }
+	begin := c.mustTool("sketch", sketch("begin"))
+	id := str(begin, "createdId")
+	state := s.State()
+	line := map[string]any{"kind": "line", "pts": []map[string]float64{{"x": 32, "y": 5}, {"x": 46, "y": 5}}}
+	rectangle := map[string]any{"kind": "rect", "width": 30, "height": 20, "holes": []any{map[string]any{"kind": "circle", "radius": 2}}}
+	params := map[string]any{"action": "add_entities", "entities": []any{rectangle, map[string]any{"kind": "line", "pts": []any{}}}}
+	if _, bad, _ := c.callTool("sketch", params); !bad {
+		t.Fatal("accepted invalid line")
+	}
+	if next := s.State(); next.SketchRev != state.SketchRev || len(next.Sketch.Entities) != 0 {
+		t.Fatal("partial add_entities committed")
+	}
+	params["entities"] = []any{rectangle, line}
+	added := c.mustTool("sketch", params)["createdIds"].([]any)
+	if len(added) != 6 {
+		t.Fatalf("created IDs %v", added)
+	}
+	state = s.State()
+	res := c.mustTool("inspect", map[string]any{"what": "profile", "sketchId": id, "limit": 1})
+	if res["extrudable"] != true || num(res, "holeCount") != 1 || num(res, "warningCount") < 3 || res["truncated"] != true || len(res["issues"].([]any)) != 1 || s.State().SketchRev != state.SketchRev {
+		t.Fatalf("unexpected check: %v", res)
+	}
+	issue := res["issues"].([]any)[0].(map[string]any)
+	if issue["entityIds"].([]any)[0] != added[len(added)-1] || issue["anchor"] == nil {
+		t.Fatal(issue)
+	}
+	op := func(m map[string]any) map[string]any { return map[string]any{"type": "sketch", "params": m} }
+	check := op(sketch("check_profile"))
+	finish := op(sketch("finish"))
+	if _, bad, _ := c.callTool("build_part", map[string]any{"ops": []any{op(params), check, finish}}); !bad {
+		t.Fatal("accepted ambiguous profile")
+	}
+	if next := s.State(); next.SketchRev != state.SketchRev || len(next.Sketch.Entities) != 6 {
+		t.Fatal("failed check left edits")
+	}
+	toggle := map[string]any{"action": "toggle_construction", "entityIds": []any{added[5], added[5]}}
+	c.mustTool("build_part", map[string]any{"ops": []any{op(toggle), check, finish}})
+	if s.State().Sketch != nil {
+		t.Fatal("finish failed")
+	}
+	if r := c.mustTool("inspect", map[string]any{"what": "profile", "sketchId": id}); num(r, "warningCount") != 0 || r["extrudable"] != true {
+		t.Fatal(r)
+	}
+	if old := s.Undo(); old.Sketch == nil || old.Sketch.ID != id || old.Sketch.Entities[5].Construction {
+		t.Fatal("undo did not restore editing")
+	}
+	c.mustTool("sketch", toggle)
+	if num(c.mustTool("sketch", sketch("check_profile")), "warningCount") != 0 {
+		t.Fatal("toggle failed")
+	}
+	s.Undo()
+	if old := s.Undo(); old.Sketch == nil || len(old.Sketch.Entities) != 0 {
+		t.Fatal("multi-entity edit did not undo together")
+	}
+	if len(s.CancelSketch().Sketches) != 0 {
+		t.Fatal("cancel after undo kept temporary sketch")
+	}
+}
+
+func TestMCPDesignTableAndAtomicEquations(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	ops := []any{
+		map[string]any{"type": "primitive", "params": map[string]any{"kind": "box", "width": 30, "height": 20, "depth": 8}},
+		map[string]any{"type": "configure", "params": map[string]any{"action": "create", "name": "厚板", "variables": map[string]string{"t": "8mm"}, "parameters": map[string]string{"$last.depth": "t*3"}}},
+	}
+	c.mustTool("build_part", map[string]any{"ops": ops})
+	if math.Abs(s.State().Volume-14400) > 1e-5 {
+		t.Fatalf("bad batch %v", s.State().Volume)
+	}
+	if len(s.Undo().Features) != 0 {
+		t.Fatal("undo did not revert design and primitive")
+	}
+	s.Redo()
+	state := c.mustTool("inspect", map[string]any{"what": "design"})
+	id := str(state, "activeId")
+	if id == "" || id == "default" || state["parameters"].([]any)[0].(map[string]any)["expression"] != "t*3" {
+		t.Fatal(state)
+	}
+	if c.mustTool("inspect", map[string]any{"what": "summary"})["configurationId"] != id {
+		t.Fatal("missing active ID")
+	}
+	path := filepath.Join(t.TempDir(), "配置.csv")
+	c.mustTool("export", map[string]any{"format": "design-csv", "path": path})
+	result := c.mustTool("workspace", map[string]any{"action": "configure", "params": map[string]any{"action": "activate", "id": "default"}})
+	if num(result, "volume") != 4800 {
+		t.Fatal(result)
+	}
+	result = c.mustTool("workspace", map[string]any{"action": "configure", "path": path, "params": map[string]any{"action": "import_csv"}})
+	if num(result, "volume") != 14400 || result["configurationId"] != id {
+		t.Fatal(result)
+	}
+	first := s.State().Features[0]
+	if _, bad, _ := c.callTool("manage_feature", map[string]any{"action": "update", "featureId": first.ID, "params": map[string]any{"depth": 5}}); !bad {
+		t.Fatal("manual update overwrote equation")
+	}
+	badOps := []any{
+		map[string]any{"type": "configure", "params": map[string]any{"action": "set", "variables": map[string]string{"t": "30mm"}}},
+		map[string]any{"type": "configure", "params": map[string]any{"action": "set", "variables": map[string]string{"t": "t"}}},
+	}
+	rev := s.State().Revision
+	if _, bad, _ := c.callTool("build_part", map[string]any{"ops": badOps}); !bad || rev != s.State().Revision || s.State().Volume != 14400 {
+		t.Fatal("failed batch leaked changes")
+	}
+}
+
+func TestMCPDependenciesRebuildAndCascade(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	base := c.mustTool("create_primitive", map[string]any{"kind": "box", "width": 20, "height": 20, "depth": 10})
+	id := str(base, "createdId")
+	child := c.mustTool("create_feature", map[string]any{"kind": "pattern", "sourceFeature": id, "count": 3, "spacing": []float64{25, 0, 0}})
+	array := str(child, "createdId")
+	impact := c.mustTool("inspect", map[string]any{"what": "dependencies", "id": id})
+	if impact["dependents"].([]any)[0].(map[string]any)["id"] != array {
+		t.Fatalf("dependency missing: %v", impact)
+	}
+	cached := c.mustTool("workspace", map[string]any{"action": "rebuild"})["rebuild"].(map[string]any)
+	if num(cached, "reused") != 2 || !cached["reusedDisplay"].(bool) {
+		t.Fatalf("expected reuse %v", cached)
+	}
+	forced := c.mustTool("workspace", map[string]any{"action": "force_rebuild"})["rebuild"].(map[string]any)
+	if !forced["forced"].(bool) || num(forced, "evaluated") != 2 {
+		t.Fatalf("expected full build %v", forced)
+	}
+	remove := map[string]any{"action": "delete", "featureId": id}
+	move := map[string]any{"action": "reorder", "featureId": array, "beforeId": id}
+	before := s.State()
+	for _, p := range []map[string]any{move, remove, {"action": "suppress", "featureId": id}} {
+		if _, bad, _ := c.callTool("manage_feature", p); !bad {
+			t.Fatalf("unsafe history edit accepted %v", p)
+		}
+		if s.State().Revision != before.Revision {
+			t.Fatal("failed trial changed model")
+		}
+	}
+	remove["cascade"] = true
+	c.mustTool("manage_feature", remove)
+	if len(s.State().Features) != 0 {
+		t.Fatal("did not delete pattern")
+	}
+	if undo := s.Undo(); len(undo.Features) != 2 || undo.Volume != before.Volume {
+		t.Fatal("did not undo delete")
+	}
+	if _, err := s.ChangeHistory(cad.HistoryChange{Action: "delete", ID: id, Cascade: true}, before.DocID, before.Revision); err == nil {
+		t.Fatal("accepted stale confirmation")
+	}
+	op := func(p map[string]any) map[string]any { return map[string]any{"type": "manage_feature", "params": p} }
+	suppress := map[string]any{"action": "suppress", "featureId": id, "cascade": true}
+	if _, bad, _ := c.callTool("build_part", map[string]any{"ops": []any{op(suppress), op(move)}}); !bad || s.State().Volume != before.Volume {
+		t.Fatal("failed history edit changed model")
+	}
+	c.mustTool("build_part", map[string]any{"ops": []any{op(suppress)}})
+	if v := s.State(); v.Volume != 0 || !v.Features[1].Suppressed {
+		t.Fatal("failed to suppress dependents")
+	}
+	s.Undo()
+	edges := c.mustTool("inspect", map[string]any{"what": "edges", "featureId": id})["edges"].([]any)
+	if len(edges) == 0 {
+		t.Fatal("no edge")
+	}
+	edgeID := edges[0].(map[string]any)["topoId"]
+	axis := c.mustTool("ref_geom", map[string]any{"action": "add_axis", "kind": "edge", "edgeTopoId": edgeID})
+	ref := c.mustTool("inspect", map[string]any{"what": "dependencies", "id": str(axis, "createdId")})
+	if len(ref["parents"].([]any)) == 0 {
+		t.Fatal("created axis has no parent")
+	}
+}
+
+func TestMCPDetailFailuresDoNotPublish(t *testing.T) {
+	s, base, sketch, drw := downstreamFixture(t)
+	c := referenceClient(t, s)
+	update := map[string]any{"action": "update", "featureId": base, "params": map[string]any{"sketchId": sketch}}
+	before := s.State()
+	drawing := s.ws.findTab(drw)
+	drev := drawing.rev
+	for _, test := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"manage_feature", update},
+		{"build_part", map[string]any{"ops": []any{map[string]any{"type": "manage_feature", "params": update}}}},
+		{"create_feature", map[string]any{"kind": "fillet", "radius": 1, "edgeTopoIds": []string{"missing"}}},
+	} {
+		if _, bad, msg := c.callTool(test.tool, test.args); !bad {
+			t.Fatalf("%s accepted invalid selector: %s", test.tool, msg)
+		}
+		if got := s.State(); got.Revision != before.Revision || got.Volume != before.Volume || drawing.rev != drev {
+			t.Fatalf("failed %s propagated", test.tool)
+		}
+	}
+	tess := s.ws.activeTab().partBuild.BodyTess[0]
+	dup := []*cad.Tessellation{tess, tess}
+	for _, items := range [][]map[string]any{collectCompactFaces(dup, -1, false, nil, "", 1), collectCompactEdges(dup, -1, "", 1)} {
+		if len(items) != 1 || items[0]["problem"] != "ambiguous" || items[0]["points"] != nil {
+			t.Fatal("missing compact topology warning")
+		}
+	}
+}
+
+func TestMCPRuntimeWithoutGUI(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	info := c.mustTool("inspect", map[string]any{"what": "runtime"})
+	if info["viewport"] != "headless" || info["platform"] == "" || info["arch"] == "" || info["occt"] == nil || len(info) != 4 {
+		t.Fatalf("invalid headless diagnostics: %v", info)
+	}
+}
+
+func TestMCPProjectedEdgesAndBatch(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	sketch := func(args map[string]any) map[string]any { return map[string]any{"type": "sketch", "params": args} }
+	base := c.mustTool("create_primitive", map[string]any{"kind": "box", "plane": "Front", "width": 28, "height": 15, "depth": 9})
+	id := str(base, "createdId")
+	top := c.mustTool("inspect", map[string]any{"what": "faces", "normal": []float64{0, 0, 1}})["faces"].([]any)[0].(map[string]any)
+	convert := map[string]any{"action": "convert", "faceTopoId": top["topoId"]}
+	batch := []any{sketch(map[string]any{"action": "begin", "plane": "Front"}), sketch(convert), sketch(map[string]any{"action": "check_profile"}), sketch(map[string]any{"action": "finish"})}
+	fail := append([]any{}, batch[:2]...)
+	fail = append(fail, sketch(map[string]any{"action": "convert", "edgeTopoId": "missing"}))
+	rev := s.State().Revision
+	if _, bad, _ := c.callTool("build_part", map[string]any{"ops": fail}); !bad || s.State().Revision != rev || s.State().Sketch != nil {
+		t.Fatal("failed batch published projection")
+	}
+	c.mustTool("build_part", map[string]any{"ops": batch})
+	if len(s.State().Sketches) != 2 || s.State().Sketch != nil {
+		t.Fatalf("invalid sketch state")
+	}
+	sid := s.State().Sketches[1].ID
+	impact := c.mustTool("inspect", map[string]any{"what": "dependencies", "id": sid})
+	if impact["parents"].([]any)[0].(map[string]any)["id"] != id {
+		t.Fatal("source dependency missing")
+	}
+	data := c.mustTool("inspect", map[string]any{"what": "sketches"})
+	entities := data["sketches"].([]any)[1].(map[string]any)["entities"].([]any)
+	e := entities[0].(map[string]any)
+	if len(entities) != 4 || e["faceTopoId"] != top["topoId"] || e["edgeTopoId"] == nil {
+		t.Fatal("missing projected edge identifiers")
+	}
+	c.mustTool("sketch", map[string]any{"action": "edit", "sketchId": sid})
+	c.mustTool("sketch", map[string]any{"action": "detach", "entityIds": []any{e["id"]}})
+	added := c.mustTool("sketch", map[string]any{"action": "convert", "edgeTopoId": e["edgeTopoId"]})
+	addID := added["createdIds"].([]any)[0]
+	if _, bad, _ := c.callTool("sketch", map[string]any{"action": "rebind", "entityIds": []any{addID}, "edgeTopoId": "missing"}); !bad {
+		t.Fatal("missing edge accepted")
+	}
+	c.mustTool("sketch", map[string]any{"action": "rebind", "entityIds": []any{addID}, "edgeTopoId": e["edgeTopoId"]})
+	c.mustTool("sketch", map[string]any{"action": "cancel"})
+	if len(s.State().Sketches[1].Entities) != 4 || s.State().Sketches[1].Entities[0].Projection == nil {
+		t.Fatal("lost original conversion")
+	}
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	if len(s.State().Sketches) != 1 {
+		t.Fatal("batch conversion not undone as one operation")
+	}
+	batch = append(batch, map[string]any{"type": "feature", "params": map[string]any{"kind": "extrude", "sketchId": "$last", "depth": 5, "reverse": true, "merge": false}})
+	c.mustTool("build_part", map[string]any{"ops": batch})
+	if got := s.State(); len(got.Features) != 2 || math.Abs(got.Volume-28*15*14) > 1e-6 {
+		t.Fatalf("converted contour missing from batch: %g", got.Volume)
+	}
+}
+
+func TestMCPComponentConfigurationsAndBOM(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	p, err := s.OpenPath("testdata/r3/plate-family.osd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asm := c.mustTool("assembly", map[string]any{"action": "create_from_parts", "partDocIds": []string{p.DocID}})
+	second := c.mustTool("assembly", map[string]any{"action": "insert", "sourceDocId": p.DocID, "configurationId": "cfg18", "pos": []float64{90, 0, 0}})
+	id := str(second, "createdId")
+	info := func() map[string]any {
+		return c.mustTool("assembly", map[string]any{"action": "inspect"})["components"].([]any)[1].(map[string]any)
+	}
+	item := info()
+	if item["configurationId"] != "cfg18" || item["configurationName"] != "加厚板" || len(item["configurations"].([]any)) != 3 {
+		t.Fatal("configuration not exposed", item)
+	}
+	if _, bad, _ := c.callTool("assembly", map[string]any{"action": "set_configuration", "componentId": id, "configurationId": "miss"}); !bad {
+		t.Fatal("invalid pin accepted")
+	}
+	if info()["configurationId"] != "cfg18" {
+		t.Fatal("failed operation changed pin")
+	}
+	c.mustTool("assembly", map[string]any{"action": "set_configuration", "componentId": id, "configurationId": ""})
+	if info()["resolvedId"] != "default" || info()["configurationId"] != nil {
+		t.Fatal("not following source")
+	}
+	c.mustTool("assembly", map[string]any{"action": "set_configuration", "componentId": id, "configurationId": "cfg19"})
+	c.mustTool("drawing", map[string]any{"action": "create_from_doc", "sourceDocId": str(asm, "docId")})
+	c.mustTool("drawing", map[string]any{"action": "auto_balloon"})
+	drw := c.mustTool("drawing", map[string]any{"action": "inspect"})
+	rows := drw["bom"].([]any)[0].(map[string]any)["rows"].([]any)
+	if len(rows) != 2 || rows[1].(map[string]any)["configurationId"] != "cfg19" || num(drw, "balloonCount") != 2 {
+		t.Fatal("wrong drawing bill", drw)
 	}
 }

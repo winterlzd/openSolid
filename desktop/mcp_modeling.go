@@ -181,6 +181,26 @@ type mcpBuildPartArgs struct {
 
 // --- Tool Handlers ---
 
+// Stage edits on an independent document under the workspace lock. During
+// a trial the regular rebuild path must not move components or overwrite
+// the linked drawing's embedded part. Only the final state is propagated.
+func beginPartTrial(t *docTab) (func(), error) {
+	doc := clonePartDoc(t.partDoc)
+	if doc == nil {
+		return nil, fmt.Errorf("无法创建零件试算")
+	}
+	old := *t
+	t.trialPart = true
+	t.partDoc = doc
+	t.partBuild = doc.RebuildFrom(t.partBuild)
+	return func() { *t = old }, nil
+}
+
+func (a *mcpAdapter) commitPartTrial(t *docTab) {
+	t.trialPart = false
+	a.svc.propagatePartUpdateLocked(t.id, t.path)
+}
+
 func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
 	args, err := mcp.DecodeArgs[mcpPrimitiveArgs](raw)
 	if err != nil {
@@ -192,15 +212,21 @@ func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessag
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
 	}
-	beforeRaw, _ := t.partDoc.Marshal()
-	fid, err := a.execPrimitiveLocked(t, args)
+	before := t.captureFrame("")
+	rollback, err := beginPartTrial(t)
 	if err != nil {
-		t.loadDocJSON(string(beforeRaw))
-		a.svc.rebuildTabLocked(t)
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
 	}
-	t.pushUndoRaw(string(beforeRaw), "创建"+args.Kind)
+	fid, err := a.execPrimitiveLocked(t, args)
+	if err != nil {
+		rollback()
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	a.commitPartTrial(t)
+	before.label = "创建" + args.Kind
+	t.pushFrame(before)
 	t.syncDirty()
 	t.created = fid
 	t.rev++
@@ -223,15 +249,21 @@ func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage)
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
 	}
-	beforeRaw, _ := t.partDoc.Marshal()
-	fid, err := a.execFeatureLocked(t, args)
+	before := t.captureFrame("")
+	rollback, err := beginPartTrial(t)
 	if err != nil {
-		t.loadDocJSON(string(beforeRaw))
-		a.svc.rebuildTabLocked(t)
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
 	}
-	t.pushUndoRaw(string(beforeRaw), "添加"+args.Kind)
+	fid, err := a.execFeatureLocked(t, args)
+	if err != nil {
+		rollback()
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	a.commitPartTrial(t)
+	before.label = "添加" + args.Kind
+	t.pushFrame(before)
 	t.syncDirty()
 	t.created = fid
 	t.rev++
@@ -279,7 +311,12 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 		}
 	}
 
-	beforeRaw, _ := t.partDoc.Marshal()
+	before := t.captureFrame("")
+	restore, err := beginPartTrial(t)
+	if err != nil {
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(err.Error()), nil
+	}
 	rollbackBatchLocked := func() {
 		if args.NewPart {
 			kept := a.svc.ws.tabs[:0]
@@ -296,8 +333,7 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 			}
 			return
 		}
-		t.loadDocJSON(string(beforeRaw))
-		a.svc.rebuildTabLocked(t)
+		restore()
 	}
 	if !args.NewPart {
 		if strings.TrimSpace(args.Title) != "" {
@@ -333,8 +369,22 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 			payload = rawOp
 		}
 
+		// When retaining successful operations, discard any partial work
+		// performed by a failed operation (including generated sketches).
+		var undoOp func()
+		if !rollbackOnErr {
+			undoOp, err = beginPartTrial(t)
+			if err != nil {
+				rollbackBatchLocked()
+				a.svc.mu.Unlock()
+				return mcp.ErrorResult(err.Error()), nil
+			}
+		}
 		id, oerr := a.execBatchOpLocked(t, opType, payload)
 		if oerr != nil {
+			if undoOp != nil {
+				undoOp()
+			}
 			if rollbackOnErr {
 				rollbackBatchLocked()
 				a.svc.mu.Unlock()
@@ -349,8 +399,10 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 		}
 	}
 
+	a.commitPartTrial(t)
 	if !args.NewPart && executed > 0 {
-		t.pushUndoRaw(string(beforeRaw), fmt.Sprintf("批量建模 (%d 项)", executed))
+		before.label = fmt.Sprintf("批量建模 (%d 项)", executed)
+		t.pushFrame(before)
 	}
 	if len(createdIDs) > 0 {
 		t.created = createdIDs[len(createdIDs)-1]
@@ -392,6 +444,12 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		if err := json.Unmarshal(payload, &f); err != nil {
 			return "", err
 		}
+		if f.SketchID == "$last" {
+			if len(t.partDoc.Sketches) == 0 {
+				return "", fmt.Errorf("没有可使用的最近草图")
+			}
+			f.SketchID = t.partDoc.Sketches[len(t.partDoc.Sketches)-1].ID
+		}
 		return a.execFeatureLocked(t, f)
 	case "ref_geom":
 		var r mcpRefGeomArgs
@@ -399,6 +457,40 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 			return "", err
 		}
 		return a.execRefGeomLocked(t, r)
+	case "configure":
+		if t.editID != "" {
+			return "", fmt.Errorf("请先结束草图编辑")
+		}
+		var change cad.DesignChange
+		if err := json.Unmarshal(payload, &change); err != nil {
+			return "", err
+		}
+		if n := len(t.partDoc.Features); n > 0 {
+			last := t.partDoc.Features[n-1].ID
+			for k, v := range change.Parameters {
+				if rest, ok := strings.CutPrefix(k, "$last."); ok {
+					key := last + "." + rest
+					if _, exists := change.Parameters[key]; exists {
+						return "", fmt.Errorf("重复指定参数 %s", key)
+					}
+					change.Parameters[key] = v
+					delete(change.Parameters, k)
+				}
+			}
+			if v, ok := change.Suppressed["$last"]; ok {
+				if _, exists := change.Suppressed[last]; exists {
+					return "", fmt.Errorf("重复指定特征 %s", last)
+				}
+				change.Suppressed[last] = v
+				delete(change.Suppressed, "$last")
+			}
+		}
+		doc, build, err := t.partDoc.ApplyDesign(change)
+		if err != nil {
+			return "", err
+		}
+		t.partDoc, t.partBuild = doc, build
+		return doc.Design.ActiveID, nil
 	case "manage_feature":
 		var m mcpManageFeatureArgs
 		if err := json.Unmarshal(payload, &m); err != nil {
@@ -410,9 +502,30 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		if err := json.Unmarshal(payload, &sk); err != nil {
 			return "", err
 		}
+		// Inside a batch, check_profile is an assertion. Reject partial checks
+		// and warnings instead of silently extruding only a subset of the sketch.
+		if strings.EqualFold(strings.TrimSpace(sk.Action), "check_profile") {
+			id := sk.SketchID
+			if id == "" {
+				id = t.editID
+			}
+			profile := t.partDoc.Sketch(id)
+			if profile == nil {
+				return "", fmt.Errorf("请选择要检查的草图")
+			}
+			report := profile.CheckProfile()
+			if !report.Extrudable || report.Truncated || len(report.Issues) > 0 {
+				first := ""
+				if len(report.Issues) > 0 {
+					first = " · " + report.Issues[0].Message
+				}
+				return "", fmt.Errorf("%s%s", report.Summary, first)
+			}
+			return "", nil
+		}
 		return a.execSketchLocked(t, sk)
 	default:
-		return "", fmt.Errorf("unknown batch op type %q (expected primitive|feature|ref_geom|manage_feature|sketch)", opType)
+		return "", fmt.Errorf("unknown batch op type %q (expected primitive|feature|ref_geom|manage_feature|sketch|configure)", opType)
 	}
 }
 
@@ -1354,38 +1467,10 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 }
 
 func (a *mcpAdapter) appendAndRebuildFeatureLocked(t *docTab, f *cad.Feature) (string, error) {
-	switch t.partDoc.RollbackAfter {
-	case "":
-		t.partDoc.Features = append(t.partDoc.Features, f)
-	case "__start__":
-		t.partDoc.Features = append([]*cad.Feature{f}, t.partDoc.Features...)
-		t.partDoc.RollbackAfter = f.ID
-	default:
-		inserted := false
-		for i, existing := range t.partDoc.Features {
-			if existing.ID == t.partDoc.RollbackAfter {
-				t.partDoc.Features = append(t.partDoc.Features, nil)
-				copy(t.partDoc.Features[i+2:], t.partDoc.Features[i+1:])
-				t.partDoc.Features[i+1] = f
-				t.partDoc.RollbackAfter = f.ID
-				inserted = true
-				break
-			}
-		}
-		if !inserted {
-			t.partDoc.Features = append(t.partDoc.Features, f)
-		}
+	if err := stageFeature(t, f, false); err != nil {
+		return "", err
 	}
-
-	if t.editID != "" {
-		t.editID = ""
-		t.sketchSession = nil
-		t.dragSession = nil
-	}
-	a.svc.rebuildCheck(t, f)
-	if f.Error != "" {
-		return "", fmt.Errorf("%s", f.Error)
-	}
+	t.editID, t.sketchSession, t.dragSession = "", nil, nil
 	return f.ID, nil
 }
 
@@ -1408,17 +1493,33 @@ func findFaceByTopoID(build *cad.BuildResult, topoID string, bodyIdx int) (cad.F
 	if build == nil {
 		return cad.FaceGroup{}, false
 	}
+	var found cad.FaceGroup
 	for bi, tess := range build.BodyTess {
 		if tess == nil || (bodyIdx >= 0 && bi != bodyIdx) {
 			continue
 		}
 		for _, fg := range tess.FaceGroups {
 			if string(fg.ID) == topoID {
-				return fg, true
+				if fg.Disconnected || found.ID != "" {
+					return cad.FaceGroup{}, false
+				}
+				found = fg
 			}
 		}
 	}
-	return cad.FaceGroup{}, false
+	return found, found.ID != ""
+}
+
+func supportInput(args mcpSketchArgs) SketchSupportInput {
+	if args.FaceTopoID != "" {
+		return SketchSupportInput{Kind: "face", TopoID: args.FaceTopoID}
+	}
+	p := normalizePlaneArg(args.Plane)
+	kind := "refPlane"
+	if p == "Front" || p == "Top" || p == "Right" {
+		kind = "standard"
+	}
+	return SketchSupportInput{Kind: kind, ID: p}
 }
 
 func findFaceByIndex(build *cad.BuildResult, faceIdx, bodyIdx int) (cad.FaceGroup, bool) {
@@ -1498,6 +1599,12 @@ func resolveFacesLocked(build *cad.BuildResult, topoIDs []string, filter string,
 	if len(out) == 0 {
 		return nil, fmt.Errorf("no faces matched selection")
 	}
+	problems := cad.TopologyProblems(build.BodyTess)
+	for _, ref := range out {
+		if problem := problems[ref.TopoID]; problem != "" {
+			return nil, fmt.Errorf("faceTopoId %q: %s", ref.TopoID, problem)
+		}
+	}
 	return out, nil
 }
 
@@ -1555,6 +1662,12 @@ func resolveEdgesLocked(build *cad.BuildResult, topoIDs []string, filter string,
 
 	if len(out) == 0 {
 		return nil, fmt.Errorf("no edges matched selection")
+	}
+	problems := cad.TopologyProblems(build.BodyTess)
+	for _, ref := range out {
+		if problem := problems[ref.TopoID]; problem != "" {
+			return nil, fmt.Errorf("edgeTopoId %q: %s", ref.TopoID, problem)
+		}
 	}
 	return out, nil
 }
@@ -1638,6 +1751,95 @@ func compactDimensions(sh *cad.DrawingSheet, viewID, dimensionID string) []map[s
 			info["value"] = round4(d.Value)
 		}
 		out = append(out, info)
+	}
+	return out
+}
+
+// A profile can produce multiple entities. Resolve the entire request against
+// one document and make it one undoable change for both sketch entry points.
+func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessage) ([]string, error) {
+	if len(entities) == 0 {
+		return nil, fmt.Errorf("请提供草图实体")
+	}
+	start := len(sk.Entities)
+	for index, raw := range entities {
+		var in EntityInput
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return nil, fmt.Errorf("entities[%d]: %w", index, err)
+		}
+		in.Kind = strings.ToLower(strings.TrimSpace(in.Kind))
+		if in.Pts == nil {
+			var prof mcpProfileSpec
+			if err := json.Unmarshal(raw, &prof); err != nil {
+				return nil, fmt.Errorf("entities[%d]: %w", index, err)
+			}
+			n := len(sk.Entities)
+			if err := populateProfile(doc, sk, prof); err != nil {
+				return nil, fmt.Errorf("entities[%d]: %w", index, err)
+			}
+			if in.Construction {
+				for _, e := range sk.Entities[n:] {
+					e.Construction = true
+				}
+			}
+			continue
+		}
+		e, err := buildEntity(doc, in)
+		if err != nil {
+			return nil, fmt.Errorf("entities[%d]: %w", index, err)
+		}
+		sk.Entities = append(sk.Entities, e)
+	}
+	ids := make([]string, 0, len(sk.Entities)-start)
+	for _, e := range sk.Entities[start:] {
+		ids = append(ids, e.ID)
+	}
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("未生成有效的草图实体")
+	}
+	return ids, nil
+}
+
+func projectionSelection(args mcpSketchArgs) (edges []cad.EdgeRef, faces []cad.FaceRef) {
+	if id := strings.TrimSpace(args.EdgeTopoID); id != "" {
+		edges = []cad.EdgeRef{{TopoID: cad.TopoID(id)}}
+	}
+	if id := strings.TrimSpace(args.FaceTopoID); id != "" {
+		faces = []cad.FaceRef{{TopoID: cad.TopoID(id)}}
+	}
+	return edges, faces
+}
+
+func addConfigurationSummary(item map[string]any, rc *cad.ResolvedComponent) {
+	if rc.Comp.ConfigurationID != "" {
+		item["configurationId"] = rc.Comp.ConfigurationID
+	}
+	if rc.ConfigurationError != "" {
+		item["configurationError"] = rc.ConfigurationError
+	}
+	if rc.ResolvedID != "" {
+		item["resolvedId"] = rc.ResolvedID
+		item["configurationName"] = rc.ConfigurationName
+	}
+	if choices := rc.SourcePart.ConfigurationChoices(); len(choices) > 0 {
+		item["configurations"] = choices
+	}
+}
+
+// Keep assembly drawings readable without returning projections, reference
+// geometry, component ID arrays or the embedded documents.
+func compactBOM(sh *cad.DrawingSheet) []map[string]any {
+	out := []map[string]any{}
+	for _, table := range sh.BOMTables {
+		rows := []map[string]any{}
+		for _, row := range table.Rows {
+			item := map[string]any{"item": row.ItemNo, "partName": row.PartName, "qty": row.Quantity, "kgEach": round4(row.MassKg), "material": row.Material}
+			if row.ConfigurationID != "" {
+				item["configurationId"] = row.ConfigurationID
+			}
+			rows = append(rows, item)
+		}
+		out = append(out, map[string]any{"viewId": table.ViewID, "rows": rows})
 	}
 	return out
 }

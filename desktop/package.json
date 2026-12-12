@@ -6,7 +6,8 @@
   "description": "openSolid — cross-platform parametric CAD part modeler (Go + mygo)",
   "scripts": {
     "dev": "mygo dev",
-    "build": "mygo build",
+    "build": "bun scripts/stage-occt.ts --if-available && mygo build",
+    "build:occt": "bun scripts/stage-occt.ts",
     "generate": "mygo generate",
     "dev:web": "vite",
     "build:web": "tsc --noEmit && vite build",

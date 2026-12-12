@@ -28,34 +28,40 @@ type AssemblyView struct {
 
 // ComponentView represents one real or pattern-expanded component instance in the viewport & tree.
 type ComponentView struct {
-	ID           string      `json:"id"`
-	Name         string      `json:"name"`
-	PartName     string      `json:"partName"`
-	InstanceNum  int         `json:"instanceNum"`
-	SourceDocID  string      `json:"sourceDocId,omitempty"`
-	SourcePath   string      `json:"sourcePath,omitempty"`
-	Pose         cad.Pose    `json:"pose"`
-	DisplayPose  cad.Pose    `json:"displayPose"`
-	WorldMat4    [16]float64 `json:"worldMat4"`
-	Fixed        bool        `json:"fixed"`
-	Suppressed   bool        `json:"suppressed"`
-	Hidden       bool        `json:"hidden"`
-	Transparent  bool        `json:"transparent"`
-	DisplayStyle string      `json:"displayStyle,omitempty"`
-	Color        string      `json:"color"`
-	Material     string      `json:"material,omitempty"`
-	Density      float64     `json:"density"`
-	Description  string      `json:"description,omitempty"`
-	PatternID    string      `json:"patternId,omitempty"`
-	DofStatus    string      `json:"dofStatus"` // "fixed"|"fully_defined"|"under_defined"|"over_defined"|"unsatisfied"
-	DofPrefix    string      `json:"dofPrefix"` // "(f)"|""|"(-)"|"(+)"|"(!)"
-	RemainingDOF int         `json:"remainingDof"`
-	Bodies       []BodyView  `json:"bodies"`
-	Volume       float64     `json:"volume"`
+	ConfigurationID    string                    `json:"configurationId,omitempty"`
+	ConfigurationName  string                    `json:"configurationName,omitempty"`
+	ResolvedID         string                    `json:"resolvedId,omitempty"`
+	ConfigurationError string                    `json:"configurationError,omitempty"`
+	Configurations     []cad.ConfigurationChoice `json:"configurations,omitempty"`
+	ID                 string                    `json:"id"`
+	Name               string                    `json:"name"`
+	PartName           string                    `json:"partName"`
+	InstanceNum        int                       `json:"instanceNum"`
+	SourceDocID        string                    `json:"sourceDocId,omitempty"`
+	SourcePath         string                    `json:"sourcePath,omitempty"`
+	Pose               cad.Pose                  `json:"pose"`
+	DisplayPose        cad.Pose                  `json:"displayPose"`
+	WorldMat4          [16]float64               `json:"worldMat4"`
+	Fixed              bool                      `json:"fixed"`
+	Suppressed         bool                      `json:"suppressed"`
+	Hidden             bool                      `json:"hidden"`
+	Transparent        bool                      `json:"transparent"`
+	DisplayStyle       string                    `json:"displayStyle,omitempty"`
+	Color              string                    `json:"color"`
+	Material           string                    `json:"material,omitempty"`
+	Density            float64                   `json:"density"`
+	Description        string                    `json:"description,omitempty"`
+	PatternID          string                    `json:"patternId,omitempty"`
+	DofStatus          string                    `json:"dofStatus"` // "fixed"|"fully_defined"|"under_defined"|"over_defined"|"unsatisfied"
+	DofPrefix          string                    `json:"dofPrefix"` // "(f)"|""|"(-)"|"(+)"|"(!)"
+	RemainingDOF       int                       `json:"remainingDof"`
+	Bodies             []BodyView                `json:"bodies"`
+	Volume             float64                   `json:"volume"`
 }
 
 // MateView describes one assembly mate constraint and its solved state.
 type MateView struct {
+	BrokenRefs   []string     `json:"brokenRefs,omitempty"`
 	ID           string       `json:"id"`
 	Name         string       `json:"name"`
 	Kind         string       `json:"kind"`
@@ -100,13 +106,14 @@ type MateInferenceView struct {
 
 // InsertComponentInput specifies a part to insert into the active assembly.
 type InsertComponentInput struct {
-	SourceDocID string   `json:"sourceDocId,omitempty"`
-	SourcePath  string   `json:"sourcePath,omitempty"`
-	PresetKind  string   `json:"presetKind,omitempty"`
-	Name        string   `json:"name,omitempty"`
-	Pos         cad.Vec3 `json:"pos"`
-	HasPos      bool     `json:"hasPos,omitempty"`
-	Fixed       bool     `json:"fixed,omitempty"`
+	ConfigurationID string   `json:"configurationId,omitempty"`
+	SourceDocID     string   `json:"sourceDocId,omitempty"`
+	SourcePath      string   `json:"sourcePath,omitempty"`
+	PresetKind      string   `json:"presetKind,omitempty"`
+	Name            string   `json:"name,omitempty"`
+	Pos             cad.Vec3 `json:"pos"`
+	HasPos          bool     `json:"hasPos,omitempty"`
+	Fixed           bool     `json:"fixed,omitempty"`
 }
 
 // MateInput defines parameters for adding, editing, or previewing a mate.
@@ -227,15 +234,12 @@ func (s *Solid) PreviewMate(in MateInput) (Snapshot, error) {
 		}
 		trial.Mates = append(trial.Mates, targetMate)
 	}
-	refreshMateRefFromBuild(&targetMate.RefA, t.asmBuild.ByID)
-	refreshMateRefFromBuild(&targetMate.RefB, t.asmBuild.ByID)
-	if targetMate.RefC != nil {
-		refreshMateRefFromBuild(targetMate.RefC, t.asmBuild.ByID)
+	for _, m := range trial.Mates {
+		if err := m.RefreshReferences(t.asmBuild.ByID); err != nil && m == targetMate {
+			s.mu.Unlock()
+			return Snapshot{}, err
+		}
 	}
-	if targetMate.RefD != nil {
-		refreshMateRefFromBuild(targetMate.RefD, t.asmBuild.ByID)
-	}
-
 	solveRes := cad.SolveAssembly(trial, cad.AssemblySolveOptions{SkipDOF: true})
 	snap := s.buildAssemblySnapshotWithOverrides(t, trial, solveRes, true)
 	s.mu.Unlock()
@@ -309,8 +313,13 @@ func (s *Solid) OpenComponentPart(compID string) (Snapshot, error) {
 			pt := s.ws.createPartTab(cp, comp.SourcePath)
 			pt.last = "已打开零部件零件 " + pt.title()
 			s.ws.tabs = append(s.ws.tabs, pt)
-			// Link this component (and any sibling instances sharing the same PartName & lacking a live tab) to pt.id.
-			comp.SourceDocID = pt.id
+			// Only a saved source identity, never the display name, establishes a link.
+			previousID := comp.SourceDocID
+			for _, sibling := range t.asmDoc.Components {
+				if sibling == comp || previousID != "" && sibling.SourceDocID == previousID || sameFilePath(sibling.SourcePath, comp.SourcePath) {
+					sibling.SourceDocID = pt.id
+				}
+			}
 			s.ws.activeID = pt.id
 			return s.unlockAndNotify(false), nil
 		}
@@ -363,6 +372,7 @@ func (s *Solid) InsertComponent(in InsertComponentInput) (Snapshot, error) {
 		srcPath = in.SourcePath
 		if existing := s.ws.findTabByPath(srcPath); existing != nil && existing.kind == DocKindPart {
 			srcDocID = existing.id
+			doc = clonePartDoc(existing.partDoc)
 		}
 		partDoc = doc
 		partName = doc.Title
@@ -389,8 +399,12 @@ func (s *Solid) InsertComponent(in InsertComponentInput) (Snapshot, error) {
 		partName = "零件"
 	}
 
-	t.pushUndo("插入零部件 " + partName)
-	instName, instNum := t.asmDoc.NextInstanceName(partName)
+	trial := cloneAssemblyDoc(t.asmDoc)
+	if trial == nil || partDoc == nil || t.asmDrag != nil {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("当前无法试算插入，请先结束拖动并检查零件")
+	}
+	instName, instNum := trial.NextInstanceName(partName)
 	isFirst := len(t.asmDoc.Components) == 0
 	fixed := in.Fixed
 	if isFirst {
@@ -402,27 +416,94 @@ func (s *Solid) InsertComponent(in InsertComponentInput) (Snapshot, error) {
 	}
 
 	comp := &cad.AssemblyComponent{
-		ID:           t.asmDoc.NewID("c"),
-		Name:         instName,
-		PartName:     partName,
-		InstanceNum:  instNum,
-		SourceDocID:  srcDocID,
-		SourcePath:   srcPath,
-		EmbeddedPart: partDoc,
-		Pose:         cad.Pose{Pos: pos, Rot: cad.IdentityQuat()},
-		Fixed:        fixed,
-		Color:        defaultCompColor(len(t.asmDoc.Components)),
-		Material:     "合金钢",
-		Density:      7850,
+		ID:              trial.NewID("c"),
+		ConfigurationID: in.ConfigurationID,
+		Name:            instName,
+		PartName:        partName,
+		InstanceNum:     instNum,
+		SourceDocID:     srcDocID,
+		SourcePath:      srcPath,
+		EmbeddedPart:    partDoc,
+		Pose:            cad.Pose{Pos: pos, Rot: cad.IdentityQuat()},
+		Fixed:           fixed,
+		Color:           defaultCompColor(len(t.asmDoc.Components)),
+		Material:        "合金钢",
+		Density:         7850,
 	}
-	t.asmDoc.Components = append(t.asmDoc.Components, comp)
+	trial.Components = append(trial.Components, comp)
+	build := trial.Rebuild(s.ws)
+	if msg := build.ByID[comp.ID].ConfigurationError; msg != "" {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("%s", msg)
+	}
+	t.pushUndo("插入零部件 " + partName)
+	t.asmDoc, t.asmBuild = trial, build
 	t.lastInterference = nil
 	t.created = comp.ID
 	t.syncDirty()
-	s.rebuildTabLocked(t)
+	s.propagateAssemblyUpdateLocked(t.id, t.path)
 	t.rev++
 	t.bodyRev++
 	t.last = "已插入零部件 " + comp.Name
+	return s.unlockAndNotify(false), nil
+}
+
+// SetComponentConfiguration changes a single direct component. A blank ID
+// follows the source tab. Solve on a copy to keep unsuccessful requests out
+// of the undo stack, parts, linked drawings, and cached interference.
+func (s *Solid) SetComponentConfiguration(compID, id, docID string, revision int) (Snapshot, error) {
+	s.mu.Lock()
+	t, err := s.requireAssemblyTab()
+	fail := func(err error) (Snapshot, error) { s.mu.Unlock(); return Snapshot{}, err }
+	if err != nil {
+		return fail(err)
+	}
+	if docID != "" && docID != t.id || revision > 0 && revision != t.rev {
+		return fail(fmt.Errorf("装配体已更改，请重新打开零部件配置"))
+	}
+	if t.asmDrag != nil {
+		return fail(fmt.Errorf("请先结束拖动"))
+	}
+	original := t.asmDoc.Component(compID)
+	if original == nil || original.PatternID != "" {
+		return fail(fmt.Errorf("请选择装配树中的直接零部件，阵列实例继承源件配置"))
+	}
+	if original.Suppressed {
+		return fail(fmt.Errorf("请先解除零部件压缩"))
+	}
+	trial := cloneAssemblyDoc(t.asmDoc)
+	if trial == nil {
+		return fail(fmt.Errorf("无法创建配置试算"))
+	}
+	c := trial.Component(compID)
+	c.ConfigurationID = id
+	build := trial.Rebuild(s.ws)
+	rc := build.ByID[compID]
+	if rc.ConfigurationError != "" {
+		return fail(fmt.Errorf("%s", rc.ConfigurationError))
+	}
+	if err := rc.PartDoc.CheckModel(rc.PartBuild); err != nil {
+		return fail(err)
+	}
+	for _, m := range trial.Mates {
+		if m.Error != "" && t.asmDoc.Mate(m.ID).Error == "" {
+			return fail(fmt.Errorf("该配置会导致 %s 失效：%s", m.Name, m.Error))
+		}
+	}
+	if original.ConfigurationID == id {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, nil
+	}
+	c.EmbeddedPart = clonePartDoc(rc.SourcePart)
+	t.pushUndo("更改零部件配置 " + c.Name)
+	t.asmDoc, t.asmBuild = trial, build
+	t.lastInterference = nil
+	t.syncDirty()
+	t.rev++
+	t.bodyRev++
+	t.last = "已更新零部件配置 " + c.Name
+	s.propagateAssemblyUpdateLocked(t.id, t.path)
 	return s.unlockAndNotify(false), nil
 }
 
@@ -749,9 +830,7 @@ func (s *Solid) AddMate(in MateInput) (Snapshot, error) {
 		alignment = "auto"
 	}
 
-	t.pushUndo("添加配合")
 	m := &cad.Mate{
-		ID:           t.asmDoc.NewID("m"),
 		Name:         nextMateName(t.asmDoc, kind),
 		Kind:         kind,
 		RefA:         in.RefA,
@@ -763,6 +842,15 @@ func (s *Solid) AddMate(in MateInput) (Snapshot, error) {
 		Flip:         in.Flip,
 		LockRotation: in.LockRotation,
 	}
+	if t.asmBuild == nil {
+		t.asmBuild = t.asmDoc.Rebuild(s.ws)
+	}
+	if err := m.RefreshReferences(t.asmBuild.ByID); err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
+	t.pushUndo("添加配合")
+	m.ID = t.asmDoc.NewID("m")
 	t.asmDoc.Mates = append(t.asmDoc.Mates, m)
 	t.lastInterference = nil
 	t.created = m.ID
@@ -798,35 +886,18 @@ func (s *Solid) UpdateMate(mateID string, in MateInput) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("不支持的配合类型：%s", in.Kind)
 	}
-	t.pushUndo("修改配合 " + m.Name)
-	m.Kind = kind
-	if in.RefA.RefKind != "" || in.RefA.ComponentID != "" || in.RefA.TopoID != "" {
-		m.RefA = in.RefA
+	trial := cloneAssemblyDoc(t.asmDoc)
+	if trial == nil {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("无法创建配合试算")
 	}
-	if in.RefB.RefKind != "" || in.RefB.ComponentID != "" || in.RefB.TopoID != "" {
-		m.RefB = in.RefB
+	candidate := trial.Mate(mateID)
+	updateMateFields(candidate, in)
+	if candidate.RefA.ComponentID == candidate.RefB.ComponentID {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("配合的两个参考必须属于不同的零部件或基准面")
 	}
-	if in.RefC != nil {
-		m.RefC = cloneMateRefPtr(in.RefC)
-	}
-	if in.RefD != nil {
-		m.RefD = cloneMateRefPtr(in.RefD)
-	}
-	if strings.TrimSpace(in.Alignment) != "" {
-		m.Alignment = strings.TrimSpace(in.Alignment)
-	}
-	m.Value = in.Value
-	m.Flip = in.Flip
-	m.LockRotation = in.LockRotation
-	m.LockRelPose = nil
-
-	t.lastInterference = nil
-	t.syncDirty()
-	s.rebuildTabLocked(t)
-	t.rev++
-	t.bodyRev++
-	t.last = "已更新配合 " + m.Name
-	return s.unlockAndNotify(false), nil
+	return s.commitMateTrial(t, trial, mateID, "修改配合")
 }
 
 // DeleteMate removes a mate constraint and re-solves the assembly.
@@ -1315,6 +1386,10 @@ func (s *Solid) DetectInterference(includeCoincidence bool) (InterferenceView, e
 	if t.asmBuild == nil {
 		t.asmBuild = t.asmDoc.Rebuild(s.ws)
 	}
+	if err := t.asmBuild.CheckConfigurations(); err != nil {
+		s.mu.Unlock()
+		return InterferenceView{Pairs: []InterferencePairView{}}, err
+	}
 	res := cad.DetectInterference(t.asmDoc, t.asmBuild, cad.InterferenceOptions{
 		IncludeCoincidence: includeCoincidence,
 	})
@@ -1352,6 +1427,9 @@ func (s *Solid) AssemblyMassProperties() (cad.AssemblyMassResult, error) {
 	if t.asmBuild == nil {
 		t.asmBuild = t.asmDoc.Rebuild(s.ws)
 	}
+	if err := t.asmBuild.CheckConfigurations(); err != nil {
+		return cad.AssemblyMassResult{Components: []cad.ComponentMassItem{}}, err
+	}
 	res := cad.ComputeAssemblyMassProperties(t.asmDoc, t.asmBuild)
 	if res.Components == nil {
 		res.Components = []cad.ComponentMassItem{}
@@ -1369,6 +1447,9 @@ func (s *Solid) AssemblySectionView(origin cad.Vec3, normal cad.Vec3) (AssemblyS
 	}
 	if t.asmBuild == nil {
 		t.asmBuild = t.asmDoc.Rebuild(s.ws)
+	}
+	if err := t.asmBuild.CheckConfigurations(); err != nil {
+		return AssemblySectionViewResult{Components: []AssemblySectionComponentView{}}, err
 	}
 	n := normal.Unit()
 	if n.Len() < 0.5 {
@@ -1485,30 +1566,35 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 			col = "#b7c3cf"
 		}
 		compViews = append(compViews, ComponentView{
-			ID:           comp.ID,
-			Name:         comp.Name,
-			PartName:     comp.PartName,
-			InstanceNum:  comp.InstanceNum,
-			SourceDocID:  comp.SourceDocID,
-			SourcePath:   comp.SourcePath,
-			Pose:         comp.Pose.Normalized(),
-			DisplayPose:  dispPose,
-			WorldMat4:    mat,
-			Fixed:        comp.Fixed,
-			Suppressed:   comp.Suppressed,
-			Hidden:       comp.Hidden,
-			Transparent:  comp.Transparent,
-			DisplayStyle: comp.DisplayStyle,
-			Color:        col,
-			Material:     comp.Material,
-			Density:      comp.Density,
-			Description:  comp.Description,
-			PatternID:    comp.PatternID,
-			DofStatus:    dofInfo.Status,
-			DofPrefix:    dofInfo.Prefix,
-			RemainingDOF: dofInfo.RemainingDOF,
-			Bodies:       bodies,
-			Volume:       rc.Volume,
+			ID:                 comp.ID,
+			ConfigurationID:    comp.ConfigurationID,
+			ConfigurationName:  rc.ConfigurationName,
+			ResolvedID:         rc.ResolvedID,
+			ConfigurationError: rc.ConfigurationError,
+			Configurations:     rc.SourcePart.ConfigurationChoices(),
+			Name:               comp.Name,
+			PartName:           comp.PartName,
+			InstanceNum:        comp.InstanceNum,
+			SourceDocID:        comp.SourceDocID,
+			SourcePath:         comp.SourcePath,
+			Pose:               comp.Pose.Normalized(),
+			DisplayPose:        dispPose,
+			WorldMat4:          mat,
+			Fixed:              comp.Fixed,
+			Suppressed:         comp.Suppressed,
+			Hidden:             comp.Hidden,
+			Transparent:        comp.Transparent,
+			DisplayStyle:       comp.DisplayStyle,
+			Color:              col,
+			Material:           comp.Material,
+			Density:            comp.Density,
+			Description:        comp.Description,
+			PatternID:          comp.PatternID,
+			DofStatus:          dofInfo.Status,
+			DofPrefix:          dofInfo.Prefix,
+			RemainingDOF:       dofInfo.RemainingDOF,
+			Bodies:             bodies,
+			Volume:             rc.Volume,
 		})
 	}
 
@@ -1525,6 +1611,7 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 			}
 		}
 		mateViews = append(mateViews, MateView{
+			BrokenRefs:   append([]string{}, m.BrokenRefs...),
 			ID:           m.ID,
 			Name:         m.Name,
 			Kind:         string(m.Kind),
@@ -1580,6 +1667,11 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 	}
 
 	solverStatus := solve.Status
+	if err := t.asmBuild.CheckConfigurations(); err != nil {
+		solverStatus = "unsatisfied"
+		solve.Message = err.Error()
+		totalVol = 0
+	}
 	if solverStatus == "" {
 		solverStatus = "fully_defined"
 	}
@@ -1772,60 +1864,7 @@ func nextInsertPosition(build *cad.AssemblyBuildResult, count int) cad.Vec3 {
 	return cad.V3(maxX+40.0, 0, 0)
 }
 
-func refreshMateRefFromBuild(ref *cad.MateRef, byID map[string]*cad.ResolvedComponent) {
-	if ref == nil || ref.ComponentID == "" || ref.TopoID == "" {
-		return
-	}
-	rc, ok := byID[ref.ComponentID]
-	if !ok || rc == nil {
-		return
-	}
-	for _, tess := range rc.LocalTess {
-		if tess == nil {
-			continue
-		}
-		for _, fg := range tess.FaceGroups {
-			if fg.ID == ref.TopoID {
-				ref.LocalPoint = fg.Origin
-				if fg.SurfaceKind == cad.SurfaceCylinder || fg.SurfaceKind == cad.SurfaceCone {
-					ref.LocalAxis = fg.Normal.Unit()
-					ref.LocalNormal = fg.Normal.Unit()
-					ref.Radius = fg.Radius
-				} else {
-					ref.LocalNormal = fg.Normal.Unit()
-					ref.Radius = fg.Radius
-				}
-				return
-			}
-		}
-		for _, eg := range tess.EdgeGroups {
-			if eg.ID == ref.TopoID {
-				if eg.CurveKind == "circle" || eg.CurveKind == "arc" {
-					ref.LocalPoint = eg.Center
-					ref.LocalAxis = eg.Normal.Unit()
-					ref.LocalNormal = eg.Normal.Unit()
-					ref.Radius = eg.Radius
-				} else {
-					ref.LocalPoint = eg.Start.Add(eg.End).Scale(0.5)
-					dir := eg.End.Sub(eg.Start).Unit()
-					if dir.Len() > 0.5 {
-						ref.LocalAxis = dir
-					}
-					ref.Radius = 0
-				}
-				return
-			}
-		}
-	}
-}
-
-func exportAssemblyFile(format, path string, asm *cad.AssemblyDoc, build *cad.AssemblyBuildResult, exploded bool) error {
-	f, err := os.Create(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
+func writeAssemblyFile(format string, f *os.File, asm *cad.AssemblyDoc, build *cad.AssemblyBuildResult, exploded bool) error {
 	switch strings.ToLower(strings.TrimPrefix(format, ".")) {
 	case "", "stl":
 		return cad.WriteAssemblySTL(f, asm, build, exploded)

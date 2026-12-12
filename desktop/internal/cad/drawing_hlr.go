@@ -34,6 +34,8 @@ type ProjectedTri struct {
 
 // ProjectedViewResult is the evaluated 2D vector + shaded geometry for one DrawingView.
 type ProjectedViewResult struct {
+	CaptionPos   *Vec2  `json:"captionPos,omitempty"`
+	Caption      string `json:"caption,omitempty"`
 	anchors      map[string]dimensionAnchor
 	ViewID       string            `json:"viewId"`
 	Scale        float64           `json:"scale"`
@@ -163,6 +165,9 @@ func resolveViewBodies(v *DrawingView, parent *DrawingView, resolver PartResolve
 		if asmBuild == nil {
 			return nil, nil, nil, fmt.Errorf("无法解析源装配体")
 		}
+		if err := asmDoc.CheckModel(asmBuild); err != nil {
+			return nil, nil, nil, err
+		}
 		var bodies []projectedBody
 		for _, rc := range asmBuild.Components {
 			if rc == nil || rc.Comp == nil || rc.Comp.Suppressed || rc.Comp.Hidden {
@@ -213,9 +218,12 @@ func resolveViewBodies(v *DrawingView, parent *DrawingView, resolver PartResolve
 	}
 
 	// Default: part view.
-	_, partBuild := resolveDrawingPart(src, resolver)
+	partDoc, partBuild := resolveDrawingPart(src, resolver)
 	if partBuild == nil || len(partBuild.Bodies) == 0 {
 		return nil, nil, nil, fmt.Errorf("无法解析源零件或零件无实体")
+	}
+	if err := partDoc.CheckModel(partBuild); err != nil {
+		return nil, nil, nil, err
 	}
 	tess := partBuild.BodyTess
 	if len(tess) != len(partBuild.Bodies) {
@@ -398,6 +406,15 @@ func (doc *DrawingDoc) Rebuild(sheetID string, resolver PartResolver) *DrawingBu
 			if asmBuild != nil {
 				bom.Rows = ComputeBOMTable(asmDoc, asmBuild, bom.DescOverrides)
 			}
+		}
+	}
+
+	res.refreshBalloons(sh)
+	for _, v := range sh.Views {
+		if pv := res.Views[v.ID]; pv != nil && v.ShowLabel && pv.Error == "" {
+			pv.Caption = projectionCaption(v, pv)
+			pos := projectionCaptionPosition(sh, v, pv)
+			pv.CaptionPos = &pos
 		}
 	}
 
@@ -1385,4 +1402,58 @@ func populateCompAnchors(res *ProjectedViewResult) {
 			res.CompAnchors[ln.CompID] = mid
 		}
 	}
+}
+
+// The canvas and all vector exporters share the evaluated caption. Reserve
+// the arrow and letter at the ends of cutting planes on the parent view.
+func projectionCaption(v *DrawingView, pv *ProjectedViewResult) string {
+	label := v.Name
+	if v.Kind == "section" && v.SectionLine != nil && v.SectionLine.Label != "" {
+		label = fmt.Sprintf("剖面 %s-%s", v.SectionLine.Label, v.SectionLine.Label)
+	} else if v.Kind == "detail" && v.DetailCircle != nil && v.DetailCircle.Label != "" {
+		label = "局部视图 " + v.DetailCircle.Label
+	}
+	if v.Exploded && !strings.Contains(label, "爆炸") {
+		label += " (爆炸)"
+	}
+	return label + "  " + FormatScaleLabel(pv.Scale)
+}
+
+func projectionCaptionPosition(sh *DrawingSheet, v *DrawingView, pv *ProjectedViewResult) Vec2 {
+	pos := V2((pv.BoundsMin.X+pv.BoundsMax.X)/2, pv.BoundsMin.Y-6)
+	half := estimateTextWidthMM(pv.Caption, 3.5, false)/2 + 2
+	var markers []Vec2
+	for _, child := range sh.Views {
+		if child.ParentViewID != v.ID || child.SectionLine == nil {
+			continue
+		}
+		l := child.SectionLine
+		offset := l.End.Sub(l.Start).Unit().Perp().Scale(9.5)
+		if l.FlipDir {
+			offset = offset.Scale(-1)
+		}
+		for _, pt := range []Vec2{l.Start, l.End} {
+			markers = append(markers, pt, pt.Add(offset))
+		}
+	}
+	fits := func(x float64) bool {
+		for _, p := range markers {
+			if math.Abs(p.Y-pos.Y) < 5 && math.Abs(p.X-x) < half+2 {
+				return false
+			}
+		}
+		return true
+	}
+	if !fits(pos.X) {
+		width, _ := PaperDimensions(sh.PaperSize, sh.Orientation)
+		for dx := 2.0; dx <= half+18; dx += 2 {
+			for _, x := range []float64{pos.X + dx, pos.X - dx} {
+				if x-half > 25 && x+half < width-10 && fits(x) {
+					return V2(x, pos.Y)
+				}
+			}
+		}
+		pos.Y -= 7
+	}
+	return pos
 }

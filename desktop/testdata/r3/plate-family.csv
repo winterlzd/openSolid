@@ -1,0 +1,4 @@
+﻿id,name,active,var:厚度,var:孔径,param:f16.depth,param:sk2.d17,suppress:f16
+default,标准板,true,12mm,20mm,厚度,孔径,false
+cfg18,加厚板,false,2 * 12mm,24mm,厚度,孔径,false
+cfg19,轻型板,false,6mm,30mm,厚度,孔径,false

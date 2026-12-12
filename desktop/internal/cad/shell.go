@@ -7,9 +7,10 @@ import (
 
 // FaceRef names a planar or curved model face by persistent TopoID + point + normal.
 type FaceRef struct {
-	TopoID TopoID `json:"topoId,omitempty"`
-	Point  Vec3   `json:"point"`
-	Normal Vec3   `json:"normal"`
+	SurfaceKind SurfaceKind `json:"surfaceKind,omitempty"`
+	TopoID      TopoID      `json:"topoId,omitempty"`
+	Point       Vec3        `json:"point"`
+	Normal      Vec3        `json:"normal"`
 }
 
 // PlanarFace is one planar face of a mesh: its plane and how much surface it covers.
@@ -87,10 +88,10 @@ func (m *Mesh) diagonal() float64 {
 
 // ShellOptions configures inward/outward and multi-thickness shelling.
 type ShellOptions struct {
-	Thickness      float64            `json:"thickness"`
-	Outward        bool               `json:"outward,omitempty"`
-	RemovedFaces   []FaceRef          `json:"removedFaces,omitempty"`
-	FaceThickness  map[TopoID]float64 `json:"faceThickness,omitempty"`
+	Thickness     float64            `json:"thickness"`
+	Outward       bool               `json:"outward,omitempty"`
+	RemovedFaces  []FaceRef          `json:"removedFaces,omitempty"`
+	FaceThickness map[TopoID]float64 `json:"faceThickness,omitempty"`
 }
 
 // ShellMesh hollows a body (convex OR concave!) to a uniform wall thickness,
@@ -141,13 +142,15 @@ func ShellMeshEx(body *Mesh, opts ShellOptions) (*Mesh, *Mesh, error) {
 		if ref.TopoID != "" {
 			for _, fg := range tess.FaceGroups {
 				if fg.ID == ref.TopoID {
+					if matched || fg.Disconnected || ref.SurfaceKind != "" && ref.SurfaceKind != fg.SurfaceKind {
+						return nil, nil, fmt.Errorf("抽壳面 %s 已分裂、类型改变或有多个匹配", ref.TopoID)
+					}
 					removedMap[fg.ID] = true
 					matched = true
-					break
 				}
 			}
 		}
-		if !matched {
+		if ref.TopoID == "" {
 			bestDist := math.Inf(1)
 			var bestID TopoID
 			for _, fg := range tess.FaceGroups {

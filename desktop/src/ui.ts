@@ -1,6 +1,6 @@
 import type {
   Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
-  RefPlaneView, RefAxisView, FeatureDetail, HoleStandardSpec,
+  RefPlaneView, RefAxisView, FeatureDetail, HoleStandardSpec, ProfileReport, ProfileIssue,
 } from "./mygo";
 import { entitiesOf, constraintsOf } from "./doc";
 
@@ -62,6 +62,7 @@ export interface ContextAction {
 }
 
 export interface ContextMenuItem {
+  reason?: string;
   id?: string;
   label?: string;
   icon?: string;
@@ -482,7 +483,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
         },
         {
           stack: [
-            { id: "sketch:convert", label: "转换实体引用", icon: "convert", size: "small", disabled: true, reason: "转换实体引用正在接入内核" },
+            { id: "sketch:convert", label: "转换实体引用", icon: "convert", size: "small", keywords: "关联 投影 外部引用 convert entities" },
             { id: "sketch:mirror", label: "镜像实体", icon: "mirror", size: "small", disabled: true, reason: "草图镜像正在接入内核" },
           ],
         },
@@ -494,7 +495,8 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
         },
         {
           stack: [
-            { id: "sketch:construction", label: "构造几何线", icon: "construction", size: "small", disabled: true, reason: "构造线切换正在接入" },
+            { id: "sketch:construction", label: "构造几何线", icon: "construction", size: "small" },
+            { id: "sketch:checkProfile", label: "检查草图", icon: "check", size: "small", keywords: "闭合 自交 轮廓 端点 profile" },
             { id: "sketch:relations", label: "显示/删除关系", icon: "relations", size: "small" },
           ],
         },
@@ -523,6 +525,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       id: "eg-diag",
       label: "诊断",
       items: [
+        { id: "evaluate:exact", label: "精确几何", icon: "mass", keywords: "OCCT B-Rep STEP IGES 体积" },
         { id: "evaluate:check", label: "检查几何体", icon: "check", keywords: "check geometry valid open edges" },
       ],
     },
@@ -674,9 +677,11 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       id: "dlg-export",
       label: "导出与缩放",
       items: [
+        { id: "drw:exportBook", label: "全部图纸 PDF", icon: "export", keywords: "export pdf 打印 多页" },
         { id: "drw:fit", label: "整屏显示", icon: "viewFit", hint: "F" },
         {
           stack: [
+            { id: "drw:exportPdf", label: "导出 PDF", icon: "export", size: "small", keywords: "export pdf 打印" },
             { id: "drw:exportSvg", label: "导出 SVG", icon: "export", size: "small", keywords: "export svg" },
             { id: "drw:exportDxf", label: "导出 DXF", icon: "export", size: "small", keywords: "export dxf" },
           ],
@@ -872,7 +877,9 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
       { id: "saveAs", label: "另存为…", icon: "save", shortcut: "Ctrl+Shift+S" },
       { separator: true },
       { id: "exportStl", label: "导出 STL 网格…", icon: "export" },
-      { id: "export:step", label: "导出 STEP (AP214)…", icon: "export" },
+      { id: "export:step-exact", label: "导出精确 STEP…", icon: "export" },
+      { id: "export:iges", label: "导出精确 IGES…", icon: "export" },
+      { id: "export:step", label: "导出网格 STEP (AP214)…", icon: "export" },
       { id: "export:obj", label: "导出 OBJ…", icon: "export" },
       { id: "export:3mf", label: "导出 3MF…", icon: "export" },
       { separator: true },
@@ -888,6 +895,7 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
       { id: "redo", label: "重做", icon: "redo", shortcut: "Ctrl+Shift+Z" },
       { separator: true },
       { id: "rebuild", label: "重建模型", icon: "rebuild", shortcut: "Ctrl+B" },
+      { id: "forceRebuild", label: "强制重建", icon: "rebuild", shortcut: "Ctrl+Q" },
       { id: "edit:delete", label: "删除所选", icon: "trash", shortcut: "Del", danger: true },
     ],
   },
@@ -972,8 +980,17 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
 ];
 
 let topbarInitialized = false;
+let latestTopBar: TopBarState;
+function exactUnavailable(s: SnapshotEx): string {
+  if (s.docType !== "part") return "请切换至零件文档";
+  if (!s.exactAvailable) return "此安装未包含 OCCT 精确几何组件";
+  if (s.sketch) return "请先结束草图编辑";
+  if (!s.bodies.length) return "当前零件尚无实体";
+  return "";
+}
 
 export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => void) {
+  latestTopBar = state;
   const docType = state.snapshot.docType || "part";
   const app = document.querySelector<HTMLElement>("#app");
   if (app) {
@@ -1035,8 +1052,12 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
       btn.classList.add("open");
       const r = btn.getBoundingClientRect();
       const items = m.items.map((it) => {
+        if (it.id === "export:step-exact" || it.id === "export:iges") {
+          const reason = exactUnavailable(latestTopBar.snapshot);
+          return { ...it, disabled: !!reason, reason };
+        }
         if (it.id?.startsWith("style:")) {
-          return { ...it, checked: it.id === `style:${state.displayStyle}` };
+          return { ...it, checked: it.id === `style:${latestTopBar.displayStyle}` };
         }
         return it;
       });
@@ -1252,6 +1273,14 @@ export function renderCommandBar(
 }
 
 function resolveCommandDisabled(spec: CommandSpec, opts: UIOptions): { disabled: boolean; reason?: string } {
+  if (spec.id === "sketch:convert") {
+    const reason = !opts.snapshot?.sketch ? "请先编辑草图" : !opts.snapshot.bodies?.length ? "当前没有可转换的实体" : undefined;
+    return { disabled: !!reason, reason };
+  }
+  if (spec.id === "evaluate:exact") {
+    const reason = exactUnavailable(opts.snapshot);
+    return { disabled: !!reason, reason };
+  }
   if (opts.enabledCommands?.has(spec.id)) return { disabled: false };
   if (opts.disabledReasons && spec.id in opts.disabledReasons) {
     const r = opts.disabledReasons[spec.id];
@@ -1519,6 +1548,7 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     if (filter && !rp.name.toLowerCase().includes(filter)) continue;
     addTreeNode(root, {
       depth: 1, iconName: "refPlane", label: rp.name, key: `refPlane:${rp.id}`,
+      error: !!rp.error, badge: rp.error ? "!" : "", badgeClass: "err", tooltip: rp.error,
       selected: isSel(`refPlane:${rp.id}`, rp.id), dpOpen, hiddenIds: hidden, expanded,
     }, opts, handlers);
   }
@@ -1527,6 +1557,7 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     if (filter && !ra.name.toLowerCase().includes(filter)) continue;
     addTreeNode(root, {
       depth: 1, iconName: "refAxis", label: ra.name, key: `refAxis:${ra.id}`,
+      error: !!ra.error, badge: ra.error ? "!" : "", badgeClass: "err", tooltip: ra.error,
       selected: isSel(`refAxis:${ra.id}`, ra.id), dpOpen, hiddenIds: hidden, expanded,
     }, opts, handlers);
   }
@@ -1574,6 +1605,15 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     }
   }
 
+  if (snap.imported && (!filter || snap.imported.name.toLowerCase().includes(filter))) {
+    const { name, metrics, format } = snap.imported;
+    addTreeNode(root, {
+      depth: 1, iconName: "body", key: "import:base", label: name,
+      badge: format.toUpperCase(),
+      tooltip: `导入基体 · ${metrics.solids} 个实体 · 体积 ${metrics.volume.toFixed(4)} mm³ · 只读`,
+      dpOpen, hiddenIds: hidden, expanded, selected: false,
+    }, opts, handlers);
+  }
   // 5. Chronological Features with Nested Consumed Sketches & Rollback Bar
   const detailMap = new Map((snap.featureDetails ?? []).map((d) => [d.id, d]));
   const consumedSketchIds = new Set<string>();
@@ -1642,8 +1682,10 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
             depth: 2,
             iconName: "sketch",
             label: formatSketchTreeLabel(childSketch),
-            badge: childSketch.visible === false || hidden.has(`sketch:${childSketch.id}`) ? "隐藏" : sketchBadge(childSketch, snap),
-            badgeClass: snap.sketch?.id === childSketch.id ? "edit" : "",
+            error: !!childSketch.supportError,
+            tooltip: childSketch.supportError,
+            badge: childSketch.supportError ? "支撑失效" : childSketch.visible === false || hidden.has(`sketch:${childSketch.id}`) ? "隐藏" : sketchBadge(childSketch, snap),
+            badgeClass: childSketch.supportError ? "err" : snap.sketch?.id === childSketch.id ? "edit" : "",
             key: `sketch:${childSketch.id}`,
             rolledBack: pastRollback,
             selected: isSel(`sketch:${childSketch.id}`, childSketch.id),
@@ -1669,8 +1711,10 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
       depth: 1,
       iconName: "sketch",
       label: formatSketchTreeLabel(s),
-      badge: s.visible === false || hidden.has(`sketch:${s.id}`) ? "隐藏" : sketchBadge(s, snap),
-      badgeClass: snap.sketch?.id === s.id ? "edit" : "",
+      error: !!s.supportError,
+      tooltip: s.supportError,
+      badge: s.supportError ? "支撑失效" : s.visible === false || hidden.has(`sketch:${s.id}`) ? "隐藏" : sketchBadge(s, snap),
+      badgeClass: s.supportError ? "err" : snap.sketch?.id === s.id ? "edit" : "",
       key: `sketch:${s.id}`,
       rolledBack: pastRollback,
       selected: isSel(`sketch:${s.id}`, s.id),
@@ -1685,7 +1729,7 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     insertRollbackBar();
   }
 
-  if (snap.features.length === 0 && snap.sketches.length === 0 && !filter) {
+  if (!snap.imported && snap.features.length === 0 && snap.sketches.length === 0 && !filter) {
     const hint = document.createElement("div");
     hint.className = "pm-note";
     hint.style.padding = "8px 12px";
@@ -1994,21 +2038,6 @@ export function planeName(key: string): string {
 
 // ---- Secondary Manager Panels (Config / DimXpert / Display) ----------------
 
-export function renderConfigPanel(host: HTMLElement, snap: SnapshotEx) {
-  host.replaceChildren();
-  const wrap = document.createElement("div");
-  wrap.className = "property";
-  const suppressedCount = snap.features.filter((f) => f.suppressed).length;
-  wrap.innerHTML = `
-    <div class="pm-head"><div class="pm-title-row"><strong>${icon("config")} ConfigurationManager</strong></div></div>
-    <div class="pm-body">
-      <div class="node selected" style="--depth:0"><span class="ico">${icon("config")}</span><span class="label">${escapeHTML(snap.title || "零件1")} 配置</span></div>
-      <div class="node selected" style="--depth:1"><span class="ico">${icon("done")}</span><span class="label">默认 [活动]</span><span class="badge">${snap.features.length} 特征</span></div>
-      <div class="pm-note">当前文档有 ${snap.features.length} 个特征${suppressedCount ? `（其中 ${suppressedCount} 个已压缩）` : ""}，${snap.bodies.length} 个实体。</div>
-    </div>`;
-  host.appendChild(wrap);
-}
-
 export function renderDimXpertPanel(host: HTMLElement, snap: SnapshotEx, onEditDim?: (sketchId: string, dimId: string, val: number) => void) {
   host.replaceChildren();
   const wrap = document.createElement("div");
@@ -2264,6 +2293,10 @@ export interface SketchToolOptions {
 }
 
 export interface SketchPanelHandlers {
+  projectionPick?: string;
+  selectProjection?(id: string): void;
+  rebindProjection?(id: string): void;
+  detachProjection?(ids: string[]): void;
   selectRelation(id: string): void;
   deleteRelation(id: string): void;
   editDimension(id: string, value: number): void;
@@ -2364,6 +2397,41 @@ export function renderSketchPanel(
     }
   }
 
+  const projected = entities.filter(e => e.projection);
+  const sourceName = (id: string) => {
+    const names = id.replace(/^edge:/, "").split("|").map(part => {
+      const owner = part.split(":")[0];
+      return _snap.features?.find(f => f.id === owner)?.name ?? (owner === "import" ? "导入实体" : owner);
+    });
+    return [...new Set(names)].join(" / ");
+  };
+  if (projected.length || handlers.activeTool === "convert") {
+    const selected = projected.filter(e => selectedIds.includes(e.id) || selectedPts.some(p => p.entity === e.id));
+    const notice = handlers.projectionPick ? "单击新的源边，按 Esc 取消重选。" :
+      handlers.activeTool === "convert" ? "选择实体边线或面，按 Esc 结束转换。" : "单击列表定位图元。断开引用后可独立编辑。";
+    const g = makeGroupBox("sk-projections", `转换实体引用（${projected.length}）`,
+      `<div class="pm-note">${notice}</div>
+      ${sk.supportError ? `<div class="pm-msg-box">${escapeHTML(sk.supportError)}</div>` : ""}
+      <div class="sk-projection-list">
+      ${projected.map(e => `<button type="button" data-projection-id="${escapeHTML(e.id)}"
+        title="${escapeHTML(e.projection!.edgeTopoId)}" aria-pressed="${selected.includes(e)}">
+        <span>${entityKindLabel(e.kind)} · ${escapeHTML(e.id)}</span>
+        <small>${escapeHTML(sourceName(e.projection!.edgeTopoId))}</small></button>`).join("")}
+      </div>
+      ${selected.length ? `<div class="sk-projection-actions">
+        ${selected.length === 1 ? '<button type="button" class="relbtn" data-rebind>重选源边</button>' : ""}
+        <button type="button" class="relbtn" data-detach>断开引用</button></div>` : ""}`);
+    g.querySelectorAll<HTMLButtonElement>("[data-projection-id]").forEach(b => {
+      b.onclick = () => handlers.selectProjection?.(b.dataset.projectionId!);
+    });
+    g.querySelector("[data-detach]")?.addEventListener("click", () => handlers.detachProjection?.(selected.map(e => e.id)));
+    g.querySelector("[data-rebind]")?.addEventListener("click", () => handlers.rebindProjection?.(selected[0]!.id));
+    body.appendChild(g);
+    const list = g.querySelector<HTMLElement>(".sk-projection-list")!;
+    const match = list.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (match) list.scrollTop = Math.max(0, match.offsetTop - 40);
+  }
+
   // Single Selected Entity Parameters
   if (selectedEntities.length === 1) {
     const e = selectedEntities[0]!;
@@ -2373,7 +2441,12 @@ export function renderSketchPanel(
     gParam.querySelector<HTMLInputElement>("#sk-constr")?.addEventListener("change", () => {
       handlers.toggleConstruction?.([e.id]);
     });
-    if (e.kind === "circle" && handlers.updateEntityPoints) {
+    if (e.projection) {
+      gParam.querySelectorAll<HTMLInputElement>('input:not([type="checkbox"])').forEach(input => {
+        input.readOnly = true;
+        input.title = "由源边驱动，断开引用后可编辑";
+      });
+    } else if (e.kind === "circle" && handlers.updateEntityPoints) {
       const rIn = gParam.querySelector<HTMLInputElement>("#sk-ent-r");
       rIn?.addEventListener("change", () => {
         const mm = fromUserUnit(Number(rIn.value), units);
@@ -3294,19 +3367,19 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   });
 }
 
-export function renderPlanePickPanel(host: HTMLElement, onPickPlane: (plane: "Front" | "Top" | "Right") => void, onCancel: () => void) {
+export function renderPlanePickPanel(host: HTMLElement, onPickPlane: (plane: "Front" | "Top" | "Right") => void, onCancel: () => void, relink = false) {
   host.replaceChildren();
   const wrap = document.createElement("div");
   wrap.className = "property";
   wrap.innerHTML = `
     <div class="pm-head">
       <div class="pm-title-row">
-        <strong>${icon("sketch")} 创建草图</strong>
+        <strong>${icon("sketch")} ${relink ? "编辑草图平面" : "创建草图"}</strong>
         <div class="pm-actions"><button type="button" class="iconbtn cancel" id="pm-cancel" title="取消 (Esc)">✕</button></div>
       </div>
     </div>
     <div class="pm-body">
-      <div class="pm-msg-box">在 3D 视图中单击基准面或实体的平坦表面以开始绘制草图；也可从下方快速选择标准基准面。</div>
+      <div class="pm-msg-box">${relink ? "选择新的基准面或实体平面。保留草图尺寸与约束，重建成功后应用更改。" : "单击基准面或实体平面开始绘制草图，也可从下方选择标准基准面。"}</div>
       <div class="pm-quick-planes">
         <button type="button" data-p="Front">${icon("plane")}<span>前视基准面 (XY)</span></button>
         <button type="button" data-p="Top">${icon("plane")}<span>上视基准面 (XZ)</span></button>
@@ -3420,6 +3493,29 @@ export interface CheckGeometryResultUI {
   invertedBodies: number;
   minVolume: number;
   summary: string;
+}
+
+export function renderProfileReport(host: HTMLElement, report: ProfileReport,
+  onSelect: (issue: ProfileIssue) => void, onClose: () => void) {
+  const issues = report.issues ?? [];
+  host.innerHTML = `<div class="property">
+    <div class="pm-head"><div class="pm-title-row"><strong>检查草图</strong>
+      <button type="button" class="iconbtn cancel" id="pm-cancel" title="关闭 (Esc)">✕</button></div></div>
+    <div class="pm-body">
+      <div class="pm-msg-box ${report.extrudable && !issues.length ? "info" : ""}">${escapeHTML(report.summary)}</div>
+      <p class="pm-note">按普通拉伸的轮廓提取规则检查，曲线按采样线段判断。构造线和孤立点不参与检查。</p>
+      ${issues.some(i => i.entityIds?.length) ? '<p class="pm-note">单击问题可编辑草图并选中相关图元。</p>' : ""}
+      <div class="profile-issues">${issues.map((issue, i) => `
+        <button type="button" data-issue="${i}" class="${issue.severity === "error" ? "error" : "warning"}"
+          ${issue.entityIds?.length ? "" : "disabled"}>
+          <b>${issue.severity === "error" ? "错误" : "警告"}</b> ${escapeHTML(issue.message)}
+          ${issue.anchor ? `<small>（${issue.anchor.x.toFixed(4)}, ${issue.anchor.y.toFixed(4)}）mm</small>` : ""}
+        </button>`).join("")}</div>
+      ${report.truncated ? '<p class="pm-note">已达到检查或显示上限，部分结果已省略。请分组检查。</p>' : ""}
+    </div></div>`;
+  host.querySelector("#pm-cancel")!.addEventListener("click", onClose);
+  host.querySelectorAll<HTMLButtonElement>("[data-issue]").forEach(button =>
+    button.onclick = () => onSelect(issues[Number(button.dataset.issue)]!));
 }
 
 export function renderCheckGeometryPanel(host: HTMLElement, res: CheckGeometryResultUI, onClose: () => void) {
@@ -4025,6 +4121,7 @@ export function showContextMenu(
     b.type = "button";
     b.className = `ctx-item ${it.danger ? "danger" : ""}`;
     if (it.disabled) b.disabled = true;
+    if (it.reason) b.title = it.reason;
     b.innerHTML = `${it.checked !== undefined ? `<span class="ctx-check">${it.checked ? "✓" : ""}</span>` : ""}${it.icon ? icon(it.icon) : ""}<span>${escapeHTML(it.label ?? "")}</span>${it.shortcut ? `<span class="ctx-key">${escapeHTML(it.shortcut)}</span>` : ""}`;
     b.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -4184,7 +4281,7 @@ export function renderTaskPane(
       </div>
       <div class="tp-card">
         <h4>草图与建模</h4>
-        <div class="pm-note">L 直线 · C 圆 · A 圆弧 · R 矩形<br/>W 搜索命令 · Ctrl+B 重建 · Ctrl+1..8 视图<br/>Esc 取消当前工具（不退出草图）</div>
+        <div class="pm-note">L 直线 · C 圆 · A 圆弧 · R 矩形<br/>W 搜索命令 · Ctrl+B 重建 · Ctrl+Q 强制重建 · Ctrl+1..8 视图<br/>Esc 取消当前工具（不退出草图）</div>
       </div>`;
   }
 

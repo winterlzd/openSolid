@@ -1,0 +1,162 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+)
+
+// ReattachSketchSupport retains the sketch and all its constraints. The new
+// support must resolve before its first consuming feature, not just somewhere
+// in the final body. A failed trial must not change undo history or linked tabs.
+func (s *Solid) ReattachSketchSupport(id string, in SketchSupportInput) (Snapshot, error) {
+	s.mu.Lock()
+	fail := func(err error) (Snapshot, error) { snap := s.snapshot(false); s.mu.Unlock(); return snap, err }
+	t, err := s.requirePartTab()
+	if err != nil {
+		return fail(err)
+	}
+	trial, build, err := trialSketchSupport(t, id, in)
+	if err != nil {
+		return fail(err)
+	}
+	t.pushUndo("重新选择草图平面")
+	t.partDoc, t.partBuild = trial, build
+	t.syncDirty()
+	t.rev++
+	t.sketchRev++
+	t.bodyRev++
+	t.last = "已重新关联" + trial.Sketch(id).Name
+	s.propagatePartUpdateLocked(t.id, t.path)
+	return s.unlockAndNotify(false), nil
+}
+
+// RepairMate matches only geometrically unique references on the original
+// components. UpdateMate is the manual alternative when no such match exists.
+func (s *Solid) RepairMate(id string) (Snapshot, error) {
+	s.mu.Lock()
+	t, err := s.requireAssemblyTab()
+	if err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
+	trial := cloneAssemblyDoc(t.asmDoc)
+	if trial == nil || trial.Mate(id) == nil {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("配合不存在")
+	}
+	if t.asmBuild == nil {
+		t.asmBuild = t.asmDoc.Rebuild(s.ws)
+	}
+	if err := trial.Mate(id).RepairReferences(t.asmBuild.ByID); err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
+	return s.commitMateTrial(t, trial, id, "修复配合")
+}
+
+func (s *Solid) commitMateTrial(t *docTab, trial *cad.AssemblyDoc, id, label string) (Snapshot, error) {
+	build := trial.Rebuild(s.ws)
+	m := trial.Mate(id)
+	if m.Error != "" {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("%s", m.Error)
+	}
+	for _, other := range trial.Mates {
+		if other.Error != "" && t.asmDoc.Mate(other.ID).Error == "" {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("%s：%s", other.Name, other.Error)
+		}
+	}
+	t.pushUndo(label + " " + m.Name)
+	t.asmDoc, t.asmBuild = trial, build
+	t.lastInterference = nil
+	t.syncDirty()
+	t.rev++
+	t.bodyRev++
+	t.last = "已" + label + " " + m.Name
+	s.propagateAssemblyUpdateLocked(t.id, t.path)
+	return s.unlockAndNotify(false), nil
+}
+
+func updateMateFields(m *cad.Mate, in MateInput) {
+	if in.Kind != "" {
+		m.Kind = cad.MateKind(strings.TrimSpace(in.Kind))
+	}
+	if in.RefA != (cad.MateRef{}) {
+		m.RefA = in.RefA
+	}
+	if in.RefB != (cad.MateRef{}) {
+		m.RefB = in.RefB
+	}
+	if m.Kind != cad.MateWidth && m.Kind != cad.MateSymmetric {
+		m.RefC = nil
+	} else if in.RefC != nil {
+		m.RefC = cloneMateRefPtr(in.RefC)
+	}
+	if m.Kind != cad.MateWidth {
+		m.RefD = nil
+	} else if in.RefD != nil {
+		m.RefD = cloneMateRefPtr(in.RefD)
+	}
+	if strings.TrimSpace(in.Alignment) != "" {
+		m.Alignment = in.Alignment
+	}
+	m.Value, m.Flip, m.LockRotation = in.Value, in.Flip, in.LockRotation
+	m.LockRelPose = nil
+}
+
+func trialSketchSupport(t *docTab, id string, in SketchSupportInput) (*cad.Document, *cad.BuildResult, error) {
+	fail := func(err error) (*cad.Document, *cad.BuildResult, error) { return nil, nil, err }
+	if t.editID != "" {
+		return fail(fmt.Errorf("请先结束当前草图编辑"))
+	}
+	trial := clonePartDoc(t.partDoc)
+	if trial == nil {
+		return fail(fmt.Errorf("无法创建支撑面预览"))
+	}
+	sk := trial.Sketch(id)
+	if sk == nil {
+		return fail(fmt.Errorf("未找到草图 %s", id))
+	}
+	switch in.Kind {
+	case "face":
+		if in.TopoID == "" {
+			return fail(fmt.Errorf("请选取带拓扑标识的实体平面"))
+		}
+		sk.Support = "实体平面"
+		sk.SupportRef = &cad.SupportRef{Kind: "face", ID: in.TopoID, Face: &cad.FaceRef{TopoID: cad.TopoID(in.TopoID), Point: sk.Plane.Origin, Normal: sk.Plane.Normal()}}
+	case "refPlane":
+		rp := trial.RefPlaneByID(in.ID)
+		if rp == nil {
+			return fail(fmt.Errorf("基准面不存在"))
+		}
+		sk.Support, sk.Plane = rp.Name, rp.Plane
+		sk.SupportRef = &cad.SupportRef{Kind: "refPlane", ID: rp.ID}
+	case "standard":
+		switch in.ID {
+		case "Front":
+			sk.Plane, sk.Support = cad.PlaneXY(), "前视基准面"
+		case "Top":
+			sk.Plane, sk.Support = cad.PlaneXZ(), "上视基准面"
+		case "Right":
+			sk.Plane, sk.Support = cad.PlaneYZ(), "右视基准面"
+		default:
+			return fail(fmt.Errorf("未知标准基准面 %q", in.ID))
+		}
+		sk.SupportRef = &cad.SupportRef{Kind: "standard", ID: in.ID}
+	default:
+		return fail(fmt.Errorf("请指定实体平面或基准面"))
+	}
+	build := trial.RebuildFrom(t.partBuild)
+	if msg := build.SupportErrors[id]; msg != "" {
+		return fail(fmt.Errorf("%s", msg))
+	}
+	for _, f := range trial.Features {
+		if f.Error != "" && (t.partDoc.Feature(f.ID).Error == "" || f.SketchID == id) {
+			return fail(fmt.Errorf("重新关联失败，%s：%s", f.Name, f.Error))
+		}
+	}
+	return trial, build, nil
+}

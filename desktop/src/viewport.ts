@@ -533,7 +533,27 @@ export class Viewport {
     this.camera = new THREE.PerspectiveCamera(36, 1, 0.2, 50000);
     this.camera.up.set(0, 1, 0);
 
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, stencil: true, powerPreference: "high-performance" });
+    const message = document.createElement("div");
+    message.className = "viewport-failure";
+    message.setAttribute("role", "alert");
+    const unavailable = (reason: string, status: string) => {
+      canvas.dataset.renderer = status;
+      message.textContent = reason;
+      if (!message.isConnected) canvas.parentElement?.appendChild(message);
+    };
+    try {
+      this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, stencil: true, powerPreference: "high-performance" });
+    } catch (error) {
+      unavailable("三维视口未能启动。请检查系统 WebView 和 WebGL 2 图形支持后重新打开 openSolid。", "unavailable");
+      throw error;
+    }
+    canvas.addEventListener("webglcontextlost", () => {
+      unavailable("图形设备连接中断，正在等待视口恢复。", "lost");
+    });
+    canvas.addEventListener("webglcontextrestored", () => {
+      message.remove();
+      this.needsRender = true;
+    });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.autoClear = false;
     this.renderer.localClippingEnabled = false;
@@ -3936,6 +3956,16 @@ export class Viewport {
     this.renderer.render(this.bgScene, this.bgCamera);
     this.renderer.clearDepth();
     this.renderer.render(this.scene, this.camera);
+    // Report the frame submitted to WebGL, not the last snapshot requested.
+    if (this.snap && !this.renderer.getContext().isContextLost()) {
+      const info = this.canvas.dataset;
+      const rev = String(this.snap.revision);
+      if (info.revision !== rev || info.doc !== this.snap.docId || info.renderer !== "webgl2") {
+        info.renderer = "webgl2";
+        info.doc = this.snap.docId;
+        info.revision = rev;
+      }
+    }
   }
 
   // ---- HiDPI Clickable Reference Triad ----

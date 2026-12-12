@@ -272,6 +272,12 @@ func SolveAssembly(doc *AssemblyDoc, opts AssemblySolveOptions) AssemblySolveRes
 			res.MateStates[m.ID] = MateSolveInfo{MateID: m.ID, Status: "suppressed"}
 			continue
 		}
+		if len(m.BrokenRefs) > 0 {
+			res.Converged = false
+			markMateComponents(m, unsatComps)
+			res.MateStates[m.ID] = MateSolveInfo{MateID: m.ID, Status: "dangling", Error: m.Error}
+			continue
+		}
 		res.MateStates[m.ID] = MateSolveInfo{MateID: m.ID, Status: "satisfied"}
 	}
 	for _, sp := range spans {
@@ -597,7 +603,7 @@ func (s *asmSolver) evalRef(ref MateRef) worldRef {
 
 func (s *asmSolver) prepareMates() {
 	for _, m := range s.doc.Mates {
-		if m.Suppressed {
+		if m.Suppressed || len(m.BrokenRefs) > 0 {
 			continue
 		}
 		// Initialize LockRelPose for MateLock or Concentric with LockRotation.
@@ -656,7 +662,7 @@ func (s *asmSolver) prepareMates() {
 // saddle points and zero-gradient angle configurations before LM starts.
 func (s *asmSolver) escapeSaddles() {
 	for _, m := range s.doc.Mates {
-		if m.Suppressed {
+		if m.Suppressed || len(m.BrokenRefs) > 0 {
 			continue
 		}
 		rA := s.evalRef(m.RefA)
@@ -931,7 +937,7 @@ func (s *asmSolver) assemble(includeDrag bool, opts AssemblySolveOptions, withHe
 	}
 
 	for _, m := range s.doc.Mates {
-		if m.Suppressed {
+		if m.Suppressed || len(m.BrokenRefs) > 0 {
 			continue
 		}
 		rA := s.evalRef(m.RefA)

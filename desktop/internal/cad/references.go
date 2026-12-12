@@ -1,0 +1,250 @@
+package cad
+
+import (
+	"fmt"
+	"math"
+)
+
+// A boolean can leave an obsolete analytic descriptor in Mesh.Faces, or
+// separate one original face into islands that still share its provenance.
+// A persistent selection must resolve to exactly one live, connected region.
+func connectedFace(m *Mesh, tris []int) bool {
+	if len(tris) < 2 {
+		return len(tris) == 1
+	}
+	parent := make([]int, len(tris))
+	root := func(i int) int {
+		for i != parent[i] {
+			parent[i] = parent[parent[i]]
+			i = parent[i]
+		}
+		return i
+	}
+	type key struct{ x, y, z int64 }
+	point := func(i int) key {
+		v := m.Verts[i]
+		return key{int64(math.Round(v.X * 1e6)), int64(math.Round(v.Y * 1e6)), int64(math.Round(v.Z * 1e6))}
+	}
+	edges := make(map[[2]key]int, len(tris)*2)
+	groups := len(tris)
+	for i, ti := range tris {
+		parent[i] = i
+		t := m.Tris[ti]
+		for j := 0; j < 3; j++ {
+			a, b := point(t[j]), point(t[(j+1)%3])
+			if a == b {
+				continue
+			}
+			if a.x > b.x || a.x == b.x && (a.y > b.y || a.y == b.y && a.z > b.z) {
+				a, b = b, a
+			}
+			k := [2]key{a, b}
+			if prev, ok := edges[k]; ok {
+				x, y := root(i), root(prev)
+				if x != y {
+					parent[x] = y
+					groups--
+				}
+			} else {
+				edges[k] = i
+			}
+		}
+	}
+	return groups == 1
+}
+
+func ResolvePlanarFace(bodies []*Mesh, id TopoID) (FaceSurface, error) {
+	var result FaceSurface
+	found := false
+	if id == "" {
+		return result, fmt.Errorf("缺少支撑面标识")
+	}
+	for _, b := range bodies {
+		if b == nil {
+			continue
+		}
+		sf, ok := b.Faces[id]
+		if !ok {
+			continue
+		}
+		var tris []int
+		var normal Vec3
+		for ti, fid := range b.FaceIDs {
+			if fid != id || ti >= len(b.Tris) {
+				continue
+			}
+			tr := b.Tris[ti]
+			a := b.Verts[tr[0]]
+			n := b.Verts[tr[1]].Sub(a).Cross(b.Verts[tr[2]].Sub(a))
+			if n.Len() < 1e-12 {
+				continue
+			}
+			if len(tris) == 0 {
+				sf.Origin = a
+			}
+			normal = normal.Add(n)
+			tris = append(tris, ti)
+		}
+		if len(tris) == 0 {
+			continue
+		}
+		if found || !connectedFace(b, tris) {
+			return FaceSurface{}, fmt.Errorf("支撑面 %s 已分裂或有多个匹配", id)
+		}
+		if !sf.Planar || normal.Len() < 1e-10 {
+			return FaceSurface{}, fmt.Errorf("支撑面 %s 已不再是平面", id)
+		}
+		sf.Normal = normal.Unit()
+		for _, ti := range tris {
+			for _, idx := range b.Tris[ti] {
+				if math.Abs(b.Verts[idx].Sub(sf.Origin).Dot(sf.Normal)) > 1e-5 {
+					return FaceSurface{}, fmt.Errorf("支撑面 %s 不共面", id)
+				}
+			}
+		}
+		result, found = sf, true
+	}
+	if !found {
+		return result, fmt.Errorf("找不到支撑面 %s，请重新选择草图平面", id)
+	}
+	return result, nil
+}
+
+func (f *Feature) sketchIDs() []string {
+	ids := []string{f.SketchID, f.PathSketchID, f.SecondSketchID}
+	ids = append(ids, f.ProfileSketchIDs...)
+	return append(ids, f.GuideSketchIDs...)
+}
+
+func (d *Document) refreshSketchSupportPlanes(res *BuildResult, refreshed map[string]bool, f *Feature) error {
+	// Resolve in history order at the first consumer. A cut may remove its own
+	// supporting face, so a later recheck against the final body would be wrong.
+	var first error
+	ids := []string{}
+	if f != nil {
+		ids = f.sketchIDs()
+	}
+	for _, s := range d.Sketches {
+		if (f != nil && !contains(ids, s.ID)) || (s.SupportRef == nil && !s.HasProjection()) {
+			continue
+		}
+		if !refreshed[s.ID] {
+			refreshed[s.ID] = true
+			var err error
+			if s.HasProjection() {
+				// A missing edge must leave the entire previous frame intact.
+				previous := s.Plane
+				ref := s.SupportRef.Clone()
+				if s.SupportRef != nil {
+					err = d.refreshSupport(res, s)
+				}
+				if err == nil {
+					err = s.refreshProjections(sourceTopology(res.Bodies))
+				}
+				if err != nil {
+					s.Plane, s.SupportRef = previous, ref
+				}
+			} else {
+				err = d.refreshSupport(res, s)
+			}
+			if err != nil {
+				msg := fmt.Sprintf("%s：%v", s.Name, err)
+				res.SupportErrors[s.ID] = msg
+				if f == nil {
+					res.Warnings = append(res.Warnings, msg)
+				}
+			}
+		}
+		if msg := res.SupportErrors[s.ID]; msg != "" && first == nil {
+			first = fmt.Errorf("%s", msg)
+		}
+	}
+	return first
+}
+
+func (d *Document) refreshSupport(res *BuildResult, s *Sketch) error {
+	ref := s.SupportRef
+	switch ref.Kind {
+	case "refPlane":
+		rp := d.RefPlaneByID(ref.ID)
+		if rp == nil {
+			return fmt.Errorf("找不到参考基准面 %s", ref.ID)
+		}
+		if msg := res.PlaneErrors[ref.ID]; msg != "" {
+			return fmt.Errorf("基准面 %s 失效：%s", rp.Name, msg)
+		}
+		s.Plane = projectSketchPlaneOnto(s.Plane, rp.Plane.Origin, rp.Plane.Normal())
+	case "face":
+		if ref.Face == nil {
+			return fmt.Errorf("支撑面引用为空")
+		}
+		// Pre-TopoID sketches can represent an arbitrary work plane. Their stored
+		// plane is authoritative; never snap it to a nearby parallel face.
+		if ref.Face.TopoID == "" {
+			return nil
+		}
+		sf, err := ResolvePlanarFace(res.Bodies, ref.Face.TopoID)
+		if err != nil {
+			return err
+		}
+		s.Plane = projectSketchPlaneOnto(s.Plane, sf.Origin, sf.Normal)
+		ref.Face.Point, ref.Face.Normal = s.Plane.Origin, s.Plane.Normal()
+	}
+	return nil
+}
+
+// CheckModel rejects a partial result when a feature in the active history
+// failed. Unused sketches and suppressed features do not affect the solid.
+func (d *Document) CheckModel(build *BuildResult) error {
+	if build == nil {
+		return fmt.Errorf("零件尚未重建")
+	}
+	if build.Error != "" {
+		return fmt.Errorf("零件重建失败：%s", build.Error)
+	}
+	if d != nil {
+		for _, f := range d.Features {
+			if !f.Suppressed && !build.RolledBack[f.ID] && f.Error != "" {
+				return fmt.Errorf("%s 重建失败：%s", f.Name, f.Error)
+			}
+		}
+	}
+	if len(build.Bodies) == 0 {
+		return fmt.Errorf("没有可导出的实体")
+	}
+	return nil
+}
+
+func (a *AssemblyDoc) CheckModel(build *AssemblyBuildResult) error {
+	if err := build.CheckConfigurations(); err != nil {
+		return err
+	}
+	if a != nil {
+		for _, m := range a.Mates {
+			if m.Suppressed {
+				continue
+			}
+			if state := build.Solve.MateStates[m.ID]; state.Status == "dangling" || state.Status == "unsatisfied" || m.Error != "" {
+				msg := state.Error
+				if msg == "" {
+					msg = m.Error
+				}
+				return fmt.Errorf("%s 配合失效：%s", m.Name, msg)
+			}
+		}
+	}
+	count := 0
+	for _, rc := range build.Components {
+		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed || rc.IsPattern {
+			continue
+		}
+		if err := rc.PartDoc.CheckModel(rc.PartBuild); err != nil {
+			return fmt.Errorf("%s：%w", rc.Comp.Name, err)
+		}
+		count++
+	}
+	if count == 0 {
+		return fmt.Errorf("装配体中没有可导出的零部件")
+	}
+	return nil
+}

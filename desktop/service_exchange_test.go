@@ -1,0 +1,173 @@
+package main
+
+import (
+	"bytes"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+	"github.com/winterlzd/openSolid/desktop/internal/exchange"
+)
+
+func requireOCCT(t *testing.T) {
+	t.Helper()
+	if _, err := exchange.WorkerPath(); err != nil {
+		if os.Getenv("OPEN_SOLID_OCCT_WORKER") != "" {
+			t.Fatal(err)
+		}
+		t.Skip("set OPEN_SOLID_OCCT_WORKER to run native exchange tests")
+	}
+}
+func checkExactVolume(t *testing.T, m cad.ExactMetrics, want float64) {
+	t.Helper()
+	if math.Abs(m.Volume-want) > math.Max(1e-5, want*1e-7) || m.Solids != 1 || m.Faces == 0 || m.Shells != 1 {
+		t.Fatalf("OCCT volume want %.10f, got %+v", want, m)
+	}
+}
+
+func TestExactModelFailurePreservesFile(t *testing.T) {
+	t.Setenv("OPEN_SOLID_OCCT_WORKER", filepath.Join(t.TempDir(), "missing-helper"))
+	s := newSolid()
+	buildPlateInActivePart(t, s, 12)
+	dst := filepath.Join(t.TempDir(), "plate.step")
+	if err := os.WriteFile(dst, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ExportPath("step-exact", dst); err == nil {
+		t.Fatal("unsupported exact path silently substituted a mesh")
+	}
+	if b, _ := os.ReadFile(dst); string(b) != "keep" {
+		t.Fatal("failed export truncated existing file")
+	}
+	if _, err := s.OpenPath(dst); err == nil || len(s.State().Tabs) != 1 {
+		t.Fatal("invalid import mutated workspace")
+	}
+	tab := s.ws.activeTab()
+	tab.partDoc.Features[0].Draft = 2
+	if _, err := tab.partDoc.ExactHistory(tab.partBuild); err == nil || !strings.Contains(err.Error(), tab.partDoc.Features[0].Name) {
+		t.Fatal("unsupported feature lost history position")
+	}
+}
+
+func TestOCCTPlateSTEPAndIGES(t *testing.T) {
+	requireOCCT(t)
+	s := newSolid()
+	buildPlateInActivePart(t, s, 12)
+	want := (80*60 - 100*math.Pi) * 12
+	r, err := s.InspectExact()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkExactVolume(t, r.Model, want)
+	if r.Model.Cylinders == 0 || r.Model.Planes < 6 {
+		t.Fatalf("missing analytic faces: %+v", r.Model)
+	}
+	for _, ext := range []string{"step", "iges"} {
+		t.Run(ext, func(t *testing.T) {
+			dst := filepath.Join(t.TempDir(), "带孔 安装板."+ext)
+			report, err := s.exportExact(ext, dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkExactVolume(t, *report.Readback, want)
+			data, err := os.ReadFile(dst)
+			if err != nil || len(data) < 500 || ext == "step" && !bytes.Contains(data, []byte("CYLINDRICAL_SURFACE")) {
+				t.Fatalf("not an analytic exchange file: %v", err)
+			}
+			loaded := newSolid()
+			snap, err := loaded.OpenPath(dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snap.Path != "" || !snap.Dirty || snap.Imported == nil || len(snap.Bodies) != 1 || len(snap.Tabs) != 1 {
+				t.Fatal("expected unsaved, self-contained imported part")
+			}
+			checkExactVolume(t, snap.Imported.Metrics, want)
+			if !loaded.CheckGeometry().Valid {
+				t.Fatalf("imported tessellation is invalid: %+v", loaded.CheckGeometry())
+			}
+			saved := filepath.Join(t.TempDir(), "导入.osd")
+			if err := loaded.SavePath(saved); err != nil {
+				t.Fatal(err)
+			}
+			os.Remove(dst)
+			another := newSolid()
+			worker := os.Getenv("OPEN_SOLID_OCCT_WORKER")
+			t.Setenv("OPEN_SOLID_OCCT_WORKER", filepath.Join(t.TempDir(), "not-installed"))
+			sn, err := another.OpenPath(saved)
+			if err != nil || sn.Imported == nil || len(sn.Bodies) != 1 || sn.Dirty {
+				t.Fatalf("offline recovery failed: %v", err)
+			}
+			t.Setenv("OPEN_SOLID_OCCT_WORKER", worker)
+			r, err = another.InspectExact()
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkExactVolume(t, r.Model, want)
+			doc := another.ws.activeTab().partDoc
+			doc.Imported.Archive[20] ^= 1
+			bad, err := doc.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = cad.UnmarshalDocument(bad); err == nil {
+				t.Fatal("accepted corrupt archive")
+			}
+		})
+	}
+}
+
+func TestOCCTImportedPartSubsequentCut(t *testing.T) {
+	requireOCCT(t)
+	s := newSolid()
+	buildPlateInActivePart(t, s, 12)
+	path := filepath.Join(t.TempDir(), "part.stp")
+	if err := s.ExportPath("step-exact", path); err != nil {
+		t.Fatal(err)
+	}
+	sn, err := s.OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	top := findFaceGroup(t, sn.Bodies, func(f FaceGroupView) bool { return f.Planar && f.Normal.Z > 0.99 })
+	n, err := s.BeginSketchOnPlane(SketchSupportInput{Kind: "face", TopoID: top.TopoID, Origin: cad.V3(25, 0, 12)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.AddEntity(EntityInput{Kind: "circle", Pts: []cad.Vec2{cad.V2(0, 0)}, Radius: 4}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.FinishSketch(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.AddFeature(FeatureInput{Kind: "extrude", Op: "cut", Depth: 7, Reverse: true, SketchID: n.Sketch.ID}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.InspectExact()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkExactVolume(t, r.Model, (4800-100*math.Pi)*12-16*math.Pi*7)
+	s.Undo()
+	r, err = s.InspectExact()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkExactVolume(t, r.Model, (4800-100*math.Pi)*12)
+}
+
+func TestOCCTRejectsDamagedSTEP(t *testing.T) {
+	requireOCCT(t)
+	path := filepath.Join(t.TempDir(), "invalid.stp")
+	if err := os.WriteFile(path, []byte("ISO-10303-21;\ninvalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := newSolid()
+	old := s.State()
+	if _, err := s.OpenPath(path); err == nil || old.DocID != s.State().DocID {
+		t.Fatal("damaged STEP replaced workspace")
+	}
+}

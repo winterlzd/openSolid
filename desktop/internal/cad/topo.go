@@ -37,16 +37,17 @@ type FaceSurface struct {
 
 // FaceGroup describes a contiguous range of triangles belonging to one logical B-Rep face.
 type FaceGroup struct {
-	ID          TopoID      `json:"id"`
-	FeatureID   string      `json:"featureId"`
-	SurfaceKind SurfaceKind `json:"surfaceKind"`
-	Normal      Vec3        `json:"normal"`
-	Origin      Vec3        `json:"origin"`
-	Radius      float64     `json:"radius,omitempty"`
-	Area        float64     `json:"area"`
-	TriStart    int         `json:"triStart"`
-	TriCount    int         `json:"triCount"`
-	Planar      bool        `json:"planar"`
+	Disconnected bool        `json:"disconnected,omitempty"`
+	ID           TopoID      `json:"id"`
+	FeatureID    string      `json:"featureId"`
+	SurfaceKind  SurfaceKind `json:"surfaceKind"`
+	Normal       Vec3        `json:"normal"`
+	Origin       Vec3        `json:"origin"`
+	Radius       float64     `json:"radius,omitempty"`
+	Area         float64     `json:"area"`
+	TriStart     int         `json:"triStart"`
+	TriCount     int         `json:"triCount"`
+	Planar       bool        `json:"planar"`
 }
 
 // EdgeGroup describes a logical CAD edge (straight segment, circular arc, full circle,
@@ -483,17 +484,22 @@ func (m *Mesh) BuildTessellation(bodyID string) *Tessellation {
 		if sf.Planar && normSum.Len() > 1e-12 {
 			normal = normSum.Unit()
 		}
+		if sf.Kind == SurfaceCylinder || sf.Kind == SurfaceCone {
+			axis := sf.Normal.Unit()
+			origin = sf.Origin.Add(axis.Scale(origin.Sub(sf.Origin).Dot(axis)))
+		}
 		out.FaceGroups = append(out.FaceGroups, FaceGroup{
-			ID:          fid,
-			FeatureID:   sf.FeatureID,
-			SurfaceKind: sf.Kind,
-			Normal:      normal,
-			Origin:      origin,
-			Radius:      sf.Radius,
-			Area:        areaSum,
-			TriStart:    triStart,
-			TriCount:    len(indices),
-			Planar:      sf.Planar,
+			Disconnected: !connectedFace(m, indices),
+			ID:           fid,
+			FeatureID:    sf.FeatureID,
+			SurfaceKind:  sf.Kind,
+			Normal:       normal,
+			Origin:       origin,
+			Radius:       sf.Radius,
+			Area:         areaSum,
+			TriStart:     triStart,
+			TriCount:     len(indices),
+			Planar:       sf.Planar,
 		})
 	}
 
@@ -842,4 +848,21 @@ func circleFrom3Points(a, b, c Vec3) (center, normal Vec3, radius float64, ok bo
 	normal = cr.Unit()
 	radius = offset.Len()
 	return center, normal, radius, radius > 1e-9
+}
+
+// Copies must not reuse the seed ID. Otherwise a selection of one hole in a
+// pattern would silently include all the other instances with the same ID.
+func (m *Mesh) renamePatternFaces(featureID, key string) {
+	prefix := TopoID(featureID + ":instance_" + key + ":")
+	faces := make(map[TopoID]FaceSurface, len(m.Faces))
+	for id, sf := range m.Faces {
+		sf.ID, sf.FeatureID = prefix+id, featureID
+		faces[sf.ID] = sf
+	}
+	m.Faces = faces
+	for i, id := range m.FaceIDs {
+		if id != "" {
+			m.FaceIDs[i] = prefix + id
+		}
+	}
 }
