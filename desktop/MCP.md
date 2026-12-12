@@ -152,7 +152,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `workspace` | 多文档标签、文件读写、单位、撤销/重做与重建 | `action`: `status` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `configure`；可选 `docKind` (`part`\|`assembly`\|`drawing`)、`docId`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace` |
 | `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `runtime` \| `dependencies` \| `design` \| `profile` \| `flat` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`featureId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
 | `create_primitive` | 无草图 3D 基本体（凸台或切除） | `kind`: `box` \| `cylinder` \| `cone` \| `sphere` \| `prism` \| `tube`；`op`: `boss`(默认) \| `cut`；支撑 `plane` / `faceTopoId` / `offset` / `center`；尺寸 `width`/`height`/`depth`/`radius`/`diameter`/`radius1`/`radius2`/`outerRadius`/`innerRadius`/`wall`/`sides`/`inscribed`/`midplane`/`reverse`/`merge`/`name` |
-| `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `extrude` \| `revolve` \| `sweep` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles`(放样)、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`；细节特征 `radius`/`distance`/`thickness`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
+| `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `extrude` \| `revolve` \| `sweep` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles`(放样)、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`/`drillPointAngle`；细节特征 `radius`/`distance`/`thickness`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
 | `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops`: `[{type: "primitive"\|"feature"\|"ref_geom"\|"manage_feature"\|"sketch"\|"configure", params: {...}}]`；可选 `newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
 | `manage_feature` | 编辑、查询、删除或回退特征历史 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `rename` \| `set_visible`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
 | `ref_geom` | 创建或删除参考基准面与参考轴 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
@@ -172,6 +172,22 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `add_dimension` 可在 `dimension.limits` 中给出相同规则。已有尺寸使用 `set_tolerance`。旧版 `dimension.tolerance` 为自由文字，不能与结构化公差同时提供。重选几何保留原尺寸的公差。
 - `kind` 支持 `symmetric`（非负 `upper`）、`deviation` 和 `limits`（相对公称尺寸的有符号上下偏差）、`precision`（仅小数位数）。`precision` 为 0 至 6 的整数，省略时自动显示。`{"kind":"none"}` 清除规则。偏差单位为 mm 或度，显示精度不足、偏差颠倒或导致负长度时拒绝修改。
 - `{"action":"move_dimension","dimensionId":"ddim6","pos":[270,190]}` 移动尺寸线上的文字锚点，圆尺寸移动引线转折点。单位为纸面 mm。移动与公差修改分别支持撤销和重做。
+
+#### 孔向导与钻尖
+
+以下 `build_part` 参数创建有两个锥沉头盲孔的零件。也可将第二个 `params` 传给 `create_feature`。孔沿支撑面法线的反方向切入。
+
+```json
+{"newPart":true,"ops":[
+  {"type":"primitive","params":{"kind":"box","width":60,"height":40,"depth":24}},
+  {"type":"feature","params":{"kind":"hole","plane":"front","offset":24,"points":[[-12,0],[12,0]],
+    "depth":12,"diameter":8,"countersink":14,"countersinkAngle":90,"drillPointAngle":135}}
+]}
+```
+
+- `depth` 从支撑面量到直孔末端，包含沉头深度。显式盲孔要设正深度。钻尖夹角 `drillPointAngle` 为 1–179°，0 表示平底。旧文档及省略角度的请求沿用深度超过孔径 0.3 倍时为 118°、其余平底的规则。贯穿使用 `through:true`，无钻尖。
+- `inspect` 用 `what:"features"` 和可选 `featureId` 查询 `hole`。示例返回 `headDepth` 3 mm、`pointAngle` 135°、`totalDepth` 约 13.657 mm。零值字段可省略。用 `manage_feature` 的 `action:"update"`、`params:{"drillPointAngle":0}` 改平底，此时总深为 12 mm。配置表可按 `特征ID.drillPointAngle` 驱动已显式设置的角度。
+- 柱沉头用 `counterbore` 与 `counterboreDepth`。标准孔可用 `standard:"ISO",size:"M6",holeType:"counterbore"`。同组孔口不得相切或重叠，任一孔位未切到实体时整组失败。可用 `step-exact` 或 `iges` 检查导出与回读。
 
 #### 钣金折弯、圆孔与展开
 

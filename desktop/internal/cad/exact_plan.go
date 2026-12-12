@@ -6,8 +6,10 @@ import (
 	"math"
 )
 
-// ExactPlan is independent of tessellation. Values follow Geometry's existing
-// OSHistoryStep ABI. Neither derived triangles nor an approximation of an
+const exactBlindHoles int32 = 6
+
+// ExactPlan is independent of tessellation. Kinds 0–5 use the Geometry ABI,
+// later kinds are handled only by desktop. Neither triangles nor an approximation of an
 // unsupported feature may enter an exact export.
 type ExactPlan struct {
 	BRep  []byte
@@ -187,42 +189,46 @@ func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
 }
 
 func exactHoles(f *Feature, s *Sketch) (ExactStep, error) {
-	step := ExactStep{Kind: 4}
-	if s == nil {
-		return step, fmt.Errorf("缺少孔位草图")
+	var step ExactStep
+	h, err := f.HoleSection()
+	if err != nil {
+		return step, err
 	}
-	dia, cb, cbd, cs, csa := holeDimensions(f)
-	if dia <= 0 {
-		return step, fmt.Errorf("孔径无效")
+	sites, err := holeLocations(s, h)
+	if err != nil {
+		return step, err
 	}
-	through := f.Through || f.EndCondition == "through" || f.Depth <= 0
-	if !through && f.Depth > dia*0.3 {
-		return step, fmt.Errorf("盲孔的钻尖暂不支持精确交换")
+	if len(sites) > 2048 {
+		return step, fmt.Errorf("精确交换最多支持单个特征 2048 个孔位")
 	}
-	for _, e := range s.Entities {
-		if (e.Kind != EntityCircle && e.Kind != EntityPoint) || len(e.Pts) == 0 {
-			continue
+	if !h.Through {
+		// Desktop step 6: one workplane, a section shared by all holes and
+		// local UV points. A rectangular pattern can transform the whole frame.
+		p := make([]float64, osBaseParamCount)
+		setExactFrame(p, s.Plane)
+		nodes := h.stations(h.Depth)
+		p = append(p, float64(len(nodes)))
+		for _, n := range nodes {
+			p = append(p, n.X, n.Y)
 		}
-		c := e.Pts[0]
+		for _, site := range sites {
+			p = append(p, site.uv.X, site.uv.Y)
+		}
+		return ExactStep{Kind: exactBlindHoles, Values: p}, nil
+	}
+	step.Kind = 4
+	for _, site := range sites {
+		c := site.uv
 		hp := make([]float64, 37)
 		setExactFrame(hp, s.Plane)
-		hp[2], hp[4], hp[5], hp[6], hp[7] = osProfileCircle, c.X, c.Y, c.X+dia/2, c.Y
-		hp[8], hp[11] = f.Depth, 1
-		if through {
-			hp[8], hp[18] = 1, 1
-		}
-		if cs > dia {
-			if csa <= 0 || csa >= 180 {
-				csa = 82
-			}
-			hp[33], hp[34], hp[36] = 2, cs, csa
-		} else if cb > dia && cbd > 0 {
-			hp[33], hp[34], hp[35] = 1, cb, cbd
+		hp[2], hp[4], hp[5], hp[6], hp[7] = osProfileCircle, c.X, c.Y, c.X+h.Diameter/2, c.Y
+		hp[8], hp[11], hp[18] = 1, 1, 1
+		if h.HeadAngle > 0 {
+			hp[33], hp[34], hp[36] = 2, h.HeadDiameter, h.HeadAngle
+		} else if h.HeadDiameter > 0 {
+			hp[33], hp[34], hp[35] = 1, h.HeadDiameter, h.HeadDepth
 		}
 		step.Values = append(step.Values, hp...)
-	}
-	if len(step.Values) == 0 {
-		return step, fmt.Errorf("没有孔位")
 	}
 	return step, nil
 }
@@ -232,7 +238,7 @@ func (d *Document) exactPattern(f *Feature, src ExactStep) ([]ExactStep, error) 
 	if err != nil {
 		return nil, err
 	}
-	if len(items) > 2047 || len(src.Values) > 1<<20/len(items) {
+	if len(items) == 0 || len(items) > 2047 || len(src.Values) > 1<<20/len(items) {
 		return nil, fmt.Errorf("阵列超出精确交换容量")
 	}
 	var steps []ExactStep

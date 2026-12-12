@@ -1,0 +1,409 @@
+{
+  "version": 8,
+  "title": "countersunk-plate",
+  "units": "mm",
+  "sketches": [
+    {
+      "id": "sk2",
+      "name": "草图1",
+      "support": "前视基准面",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Front"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e3",
+          "kind": "line",
+          "pts": [
+            {
+              "x": -40,
+              "y": -30
+            },
+            {
+              "x": 40,
+              "y": -30
+            }
+          ]
+        },
+        {
+          "id": "e4",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 40,
+              "y": -30
+            },
+            {
+              "x": 40,
+              "y": 30
+            }
+          ]
+        },
+        {
+          "id": "e5",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 40,
+              "y": 30
+            },
+            {
+              "x": -40,
+              "y": 30
+            }
+          ]
+        },
+        {
+          "id": "e6",
+          "kind": "line",
+          "pts": [
+            {
+              "x": -40,
+              "y": 30
+            },
+            {
+              "x": -40,
+              "y": -30
+            }
+          ]
+        },
+        {
+          "id": "e15",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "radius": 10
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k7",
+          "kind": "horizontal",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e3"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k8",
+          "kind": "vertical",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e4"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k9",
+          "kind": "horizontal",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e5"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k10",
+          "kind": "vertical",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e6"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k11",
+          "kind": "coincident",
+          "a": {
+            "entity": "e3",
+            "point": 1
+          },
+          "b": {
+            "entity": "e4",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k12",
+          "kind": "coincident",
+          "a": {
+            "entity": "e4",
+            "point": 1
+          },
+          "b": {
+            "entity": "e5",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k13",
+          "kind": "coincident",
+          "a": {
+            "entity": "e5",
+            "point": 1
+          },
+          "b": {
+            "entity": "e6",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k14",
+          "kind": "coincident",
+          "a": {
+            "entity": "e6",
+            "point": 1
+          },
+          "b": {
+            "entity": "e3",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "sk17",
+      "name": "草图2",
+      "support": "实体平面",
+      "supportRef": {
+        "kind": "face",
+        "id": "",
+        "face": {
+          "topoId": "f16:cap_top",
+          "point": {
+            "x": 0,
+            "y": 0,
+            "z": 20
+          },
+          "normal": {
+            "x": 0,
+            "y": 0,
+            "z": 1
+          }
+        }
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 20
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e18",
+          "kind": "point",
+          "pts": [
+            {
+              "x": -28,
+              "y": 18
+            }
+          ]
+        },
+        {
+          "id": "e19",
+          "kind": "point",
+          "pts": [
+            {
+              "x": 28,
+              "y": 18
+            }
+          ]
+        },
+        {
+          "id": "e20",
+          "kind": "point",
+          "pts": [
+            {
+              "x": -28,
+              "y": -18
+            }
+          ]
+        },
+        {
+          "id": "e21",
+          "kind": "point",
+          "pts": [
+            {
+              "x": 28,
+              "y": -18
+            }
+          ]
+        }
+      ],
+      "constraints": null
+    }
+  ],
+  "features": [
+    {
+      "id": "f16",
+      "name": "拉伸1",
+      "kind": "extrude",
+      "sketchId": "sk2",
+      "op": "boss",
+      "depth": 20,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "suppressed": false
+    },
+    {
+      "id": "f22",
+      "name": "异型孔向导1",
+      "kind": "hole",
+      "sketchId": "sk17",
+      "op": "cut",
+      "depth": 12,
+      "endCondition": "blind",
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 8,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 14,
+      "countersinkAngle": 90,
+      "drillPointAngle": 135,
+      "holeType": "countersink",
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "suppressed": false
+    }
+  ],
+  "nextId": 22,
+  "created": "2026-12-12T17:02:45.416493Z"
+}

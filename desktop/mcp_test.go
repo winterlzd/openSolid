@@ -1500,3 +1500,49 @@ func TestMCPRuntimeOnlyActivePresentation(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPDrillPointAndHoleSections(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	hole := map[string]any{
+		"kind": "hole", "plane": "front", "offset": 24, "points": [][]float64{{-12, 0}, {12, 0}},
+		"depth": 12, "diameter": 8, "countersink": 14, "countersinkAngle": 90, "drillPointAngle": 135,
+	}
+	request := map[string]any{"newPart": true, "ops": []map[string]any{
+		{"type": "primitive", "params": map[string]any{"kind": "box", "width": 60, "height": 40, "depth": 24}},
+		{"type": "feature", "params": hole},
+	}}
+	batch := c.mustTool("build_part", request)
+	if !batch["check"].(map[string]any)["watertight"].(bool) {
+		t.Fatal("open mesh")
+	}
+	id := s.State().Features[1].ID
+	check := func(angle, total float64) {
+		t.Helper()
+		q := c.mustTool("inspect", map[string]any{"what": "features", "featureId": id})
+		item := q["features"].([]any)[0].(map[string]any)
+		h := item["hole"].(map[string]any)
+		if num(h, "pointAngle") != angle || math.Abs(num(h, "headDepth")-3) > 1e-7 || math.Abs(num(h, "totalDepth")-total) > 1e-7 {
+			t.Fatal(h)
+		}
+	}
+	check(135, 13.65685424949238)
+	update := map[string]any{"action": "update", "featureId": id, "params": map[string]any{"drillPointAngle": 0}}
+	c.mustTool("manage_feature", update)
+	check(0, 12)
+	before := s.State()
+	for _, bad := range []map[string]any{{"drillPointAngle": 180}, {"depth": 2}, {"countersinkAngle": 200}, {"diameter": 15}} {
+		update["params"] = bad
+		if _, failed, _ := c.callTool("manage_feature", update); !failed || s.State().Revision != before.Revision {
+			t.Fatal("invalid edit mutated part", bad)
+		}
+	}
+	hole["points"] = [][]float64{{1, 0}, {2, 0}}
+	if _, failed, _ := c.callTool("build_part", request); !failed || s.State().DocID != before.DocID {
+		t.Fatal("overlapping holes escaped batch rollback")
+	}
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	check(135, 13.65685424949238)
+	c.mustTool("workspace", map[string]any{"action": "redo"})
+	check(0, 12)
+}

@@ -333,8 +333,11 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			if f.Thickness != 0 {
 				item["thickness"] = round4(f.Thickness)
 			}
-			if f.HoleDiameter != 0 {
-				item["diameter"] = round4(f.HoleDiameter)
+			if f.Kind == cad.FeatHole {
+				if h, err := f.HoleSection(); err == nil {
+					item["diameter"] = round4(h.Diameter)
+					item["hole"] = h
+				}
 			}
 			if f.HoleStandard != "" {
 				item["holeStandard"] = f.HoleStandard

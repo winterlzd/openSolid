@@ -46,7 +46,7 @@ function buildDependency() {
     "-DBUILD_MODULE_Draw=OFF", "-DBUILD_MODULE_Visualization=OFF",
     "-DBUILD_MODULE_FoundationClasses=ON", "-DBUILD_MODULE_ModelingData=ON",
     "-DBUILD_MODULE_ModelingAlgorithms=OFF",
-    "-DBUILD_ADDITIONAL_TOOLKITS=TKBO;TKPrim;TKTopAlgo;TKGeomAlgo;TKShHealing;TKMesh;TKDE;TKXSBase;TKDESTEP;TKDEIGES",
+    "-DBUILD_ADDITIONAL_TOOLKITS=TKBO;TKPrim;TKTopAlgo;TKGeomAlgo;TKShHealing;TKMesh;TKDE;TKXSBase;TKDESTEP;TKDEIGES;TKFillet;TKOffset",
     "-DUSE_TCL=OFF", "-DUSE_TK=OFF", "-DUSE_FREETYPE=OFF", "-DUSE_OPENGL=OFF",
     "-DUSE_XLIB=OFF", "-DINSTALL_TEST_CASES=OFF", "-DINSTALL_SAMPLES=OFF",
     ...(host === "darwin" ? ["-DCMAKE_INSTALL_NAME_DIR=@rpath"] : []),

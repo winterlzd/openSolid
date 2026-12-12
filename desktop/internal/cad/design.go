@@ -344,8 +344,10 @@ func (d *Document) applyDesignRow(row *DesignRow) (*BuildResult, error) {
 		if f.Kind == FeatRevolve && f.Both && f.Angle+f.Angle2 > 360+1e-8 {
 			return nil, fmt.Errorf("%s 双向旋转总角度超过 360°", f.Name)
 		}
-		if f.Kind == FeatHole && (f.Counterbore > 0 && f.Counterbore <= f.HoleDiameter || f.Countersink > 0 && f.Countersink <= f.HoleDiameter) {
-			return nil, fmt.Errorf("%s 的沉孔直径必须大于孔径", f.Name)
+		if f.Kind == FeatHole {
+			if _, err := f.HoleSection(); err != nil {
+				return nil, fmt.Errorf("%s：%w", f.Name, err)
+			}
 		}
 	}
 	for _, s := range d.Sketches {

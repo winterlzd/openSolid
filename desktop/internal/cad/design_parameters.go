@@ -35,6 +35,9 @@ func (p parameterBinding) validate(v float64) error {
 	if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > 1e9 {
 		return fmt.Errorf("%s 超出范围", p.Label)
 	}
+	if strings.HasSuffix(p.Key, ".drillPointAngle") {
+		return validateDrillPoint(v)
+	}
 	if strings.HasSuffix(p.Key, ".kFactor") {
 		if v < 0 || v > 1 {
 			return fmt.Errorf("%s 必须在 0 和 1 之间", p.Label)
@@ -141,12 +144,18 @@ func (d *Document) designBindings() []parameterBinding {
 		case FeatHole:
 			if !f.Through && f.EndCondition != "through" {
 				length("depth", "孔深", &f.Depth)
+				if f.DrillPointAngle != nil {
+					add(f.ID+".drillPointAngle", prefix+" · 钻尖夹角", "°", *f.DrillPointAngle, func(v float64) { *f.DrillPointAngle = v }, nil)
+				}
 			}
 			if f.HoleStandard == "" || f.HoleSize == "" {
 				length("diameter", "孔径", &f.HoleDiameter)
 				length("counterbore", "沉孔直径", &f.Counterbore)
 				length("counterboreDepth", "沉孔深度", &f.CounterboreDepth)
 				length("countersink", "锥孔直径", &f.Countersink)
+				if f.Countersink > 0 {
+					field("countersinkAngle", "锥沉头夹角", "°", &f.CountersinkAngle)
+				}
 			}
 		case FeatPattern:
 			count("count", "数量", &f.Count)

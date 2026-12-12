@@ -2285,7 +2285,7 @@ export function renderStatusBar(state: StatusBarState, handlers: StatusBarHandle
 
 // ---- PropertyManager (Collapsible GroupBoxes, Selection Boxes, Spinboxes) --
 
-const collapsedGroups = new Set<string>();
+const collapsedGroups = new Set<string>(["pm-flyout"]);
 
 function makeGroupBox(id: string, title: string, bodyHTML: string): HTMLElement {
   const grp = document.createElement("div");
@@ -2797,6 +2797,7 @@ export interface FeatureDraft {
   counterboreDepth: number;
   countersink: number;
   countersinkAngle: number;
+  drillPointAngle?: number;
   sourceFeature: string;
   count: number;
   spacing: { x: number; y: number; z: number };
@@ -2923,6 +2924,7 @@ export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snap
   if (normalizedKind === "hole") {
     base.op = "cut";
     base.through = true;
+    base.drillPointAngle = 118;
   }
   if (normalizedKind === "circularPattern") {
     base.count = 4;
@@ -2933,7 +2935,7 @@ export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snap
 }
 
 export interface FeaturePanelHandlers {
-  update(patch: Partial<FeatureDraft>): void;
+  update(patch: Partial<FeatureDraft>, keepForm?: boolean): void;
   ok(): void;
   cancel(): void;
   pickSource(slot?: string): void;
@@ -3050,7 +3052,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   flyout.className = "pm-flyout-tree";
   const flyOpen = !collapsedGroups.has("pm-flyout");
   flyout.innerHTML = `
-    <button type="button" class="pm-group-hd" id="pm-fly-hd"><span>设计树 (${snap.title || "零件1"})</span><span>${flyOpen ? "▾" : "▸"}</span></button>
+    <button type="button" class="pm-group-hd" id="pm-fly-hd"><span>设计树 (${escapeHTML(snap.title || "零件1")})</span><span>${flyOpen ? "▾" : "▸"}</span></button>
     <div class="pm-flyout-list" id="pm-fly-list" ${flyOpen ? "" : "hidden"}>
       ${snap.sketches.map((s) => `<div class="node ${draft.sketchId === s.id ? "selected" : ""}" data-pick-sketch="${s.id}" style="--depth:1"><span class="ico">${icon("sketch")}</span><span class="label">${escapeHTML(s.name)}</span></div>`).join("")}
       ${snap.features.map((f) => `<div class="node ${draft.sourceFeature === f.id ? "selected" : ""}" data-pick-feat="${f.id}" style="--depth:1"><span class="ico">${icon(featureIconName(f.kind, f.op))}</span><span class="label">${escapeHTML(f.name)}</span></div>`).join("")}
@@ -3146,15 +3148,16 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       ? Array.from(new Set(stdTable.filter((s) => s.standard === holeStd && s.holeType === normHoleType).map((s) => s.size)))
       : [];
     const holeSize = holeStd && stdSizes.includes(draft.holeSize ?? "") ? (draft.holeSize ?? "") : (stdSizes[0] ?? "");
+    const bottom = draft.drillPointAngle == null ? "legacy" : draft.drillPointAngle === 0 ? "flat" : "point";
     const sizeOptions = stdSizes.map((sz) => `<option value="${escapeHTML(sz)}" ${sz === holeSize ? "selected" : ""}>${escapeHTML(sz)}</option>`).join("");
     body.appendChild(makeGroupBox("f-hole", "异型孔规格", `
       <div class="pm-row"><label>位置草图</label><select id="f-sketch">${sketchOptions || `<option value="">（无草图）</option>`}</select></div>
-      <div class="pm-row"><label>孔类型</label>
-        <div class="pm-seg">
+      <div class="pm-row">
+        <div class="pm-seg hole-types" role="group" aria-label="孔类型">
           <button type="button" data-hole="hole" class="${normHoleType === "hole" ? "on" : ""}">直孔</button>
           <button type="button" data-hole="counterbore" class="${normHoleType === "counterbore" ? "on" : ""}">柱沉头</button>
           <button type="button" data-hole="countersink" class="${normHoleType === "countersink" ? "on" : ""}">锥沉头</button>
-          <button type="button" data-hole="tap" class="${normHoleType === "tap" ? "on" : ""}">螺纹孔</button>
+          <button type="button" data-hole="tap" class="${normHoleType === "tap" ? "on" : ""}" title="按规格开底孔，未生成螺纹牙型">螺纹底孔</button>
         </div>
       </div>
       <div class="pm-row"><label>标准</label>
@@ -3164,16 +3167,26 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
           <option value="ANSI" ${holeStd === "ANSI" ? "selected" : ""}>ANSI 英制</option>
         </select>
       </div>
-      <div class="pm-row"><label>规格尺寸</label>
-        <select id="f-hsize" ${!holeStd ? "disabled" : ""}>${sizeOptions || `<option value="">（自定义尺寸）</option>`}</select>
-      </div>
+      ${holeStd ? `<div class="pm-row"><label>规格尺寸</label>
+        <select id="f-hsize">${sizeOptions}</select>
+      </div>` : ""}
       <div class="pm-row"><label>孔径</label><input type="number" id="f-dia" value="${toUserUnit(draft.diameter, units)}" step="0.5" min="0.1"/><span class="unit">${u}</span></div>
       <label class="pm-check"><input type="checkbox" id="f-through" ${draft.through ? "checked" : ""}/>完全贯穿</label>
-      <div class="pm-row"><label>盲孔深度</label><input type="number" id="f-depth" value="${toUserUnit(draft.depth, units)}" step="1" min="0.1" ${draft.through ? "disabled" : ""}/><span class="unit">${u}</span></div>
-      <div class="pm-row"><label>柱沉头径</label><input type="number" id="f-cb" value="${toUserUnit(draft.counterbore, units)}" step="0.5" min="0"/><span class="unit">${u}</span></div>
+      <div class="pm-row"><label title="从支撑面到直孔终点，不含钻尖">有效孔深</label><input type="number" id="f-depth" value="${toUserUnit(draft.depth, units)}" step="1" min="0.1" ${draft.through ? "disabled" : ""}/><span class="unit">${u}</span></div>
+      ${draft.through ? "" : `<div class="pm-row"><label for="f-bottom">孔底</label><select id="f-bottom">
+        <option value="point" ${bottom === "point" ? "selected" : ""}>钻尖</option>
+        <option value="flat" ${bottom === "flat" ? "selected" : ""}>平底</option>
+        <option value="legacy" ${bottom === "legacy" ? "selected" : ""}>自动（旧版）</option>
+      </select></div>
+      ${bottom === "point" ? `<div class="pm-row"><label for="f-tip">钻尖夹角</label><input type="number" id="f-tip" list="drill-points" min="1" max="179" step="any" value="${draft.drillPointAngle}"/><span class="unit">°</span></div>
+        <datalist id="drill-points"><option value="90"/><option value="118"/><option value="135"/></datalist>` : ""}
+      <div class="pm-note">${bottom === "legacy" ? "有效孔深超过孔径的 0.3 倍时使用 118° 钻尖，较浅的孔为平底。" : "有效孔深从支撑面量起，不含钻尖。"}</div>`}
+      ${normHoleType === "counterbore" ? `<div class="pm-row"><label>柱沉头径</label><input type="number" id="f-cb" value="${toUserUnit(draft.counterbore, units)}" step="0.5" min="0"/><span class="unit">${u}</span></div>
       <div class="pm-row"><label>沉头深度</label><input type="number" id="f-cbd" value="${toUserUnit(draft.counterboreDepth, units)}" step="0.5" min="0"/><span class="unit">${u}</span></div>
-      <div class="pm-row"><label>锥沉头径</label><input type="number" id="f-cs" value="${toUserUnit(draft.countersink, units)}" step="0.5" min="0"/><span class="unit">${u}</span></div>
-      <div class="pm-row"><label>锥沉头角</label><input type="number" id="f-csa" value="${draft.countersinkAngle}" step="1" min="1" max="179"/><span class="unit">°</span></div>
+      ` : ""}
+      ${normHoleType === "countersink" ? `<div class="pm-row"><label>锥沉头径</label><input type="number" id="f-cs" value="${toUserUnit(draft.countersink, units)}" step="0.5" min="0"/><span class="unit">${u}</span></div>
+      <div class="pm-row"><label>锥沉头角</label><input type="number" id="f-csa" value="${draft.countersinkAngle}" step="1" min="1" max="179"/><span class="unit">°</span></div>` : ""}
+      <div id="hole-preview" class="hole-preview" aria-live="polite"></div>
     `));
   } else if (draft.kind === "fillet" || draft.kind === "chamfer") {
     const isFillet = draft.kind === "fillet";
@@ -3286,14 +3299,28 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   });
 
   // Wire numeric inputs with unit conversion
-  const bindLinear = (id: string, key: keyof FeatureDraft) => {
+  const bindNumeric = (id: string, key: keyof FeatureDraft, linear = false) => {
     const el = body.querySelector<HTMLInputElement>(`#${id}`);
-    el?.addEventListener("change", () => handlers.update({ [key]: fromUserUnit(Number(el.value), units) } as Partial<FeatureDraft>));
+    el?.addEventListener("change", () => {
+      let value = Number(el.value);
+      if (linear) value = fromUserUnit(value, units);
+      const patch: Partial<FeatureDraft> = { [key]: value };
+      if (draft.kind === "hole" && key !== "depth") {
+        // Keep focus and the OK button in place even if change fires on blur.
+        if (value <= 0) Object.assign(patch, { [key]: -1 });
+        if (draft.holeStandard && draft[key] !== value) {
+          patch.holeStandard = "";
+          patch.holeSize = "";
+          const standard = body.querySelector<HTMLSelectElement>("#f-hstd");
+          if (standard) standard.value = "";
+          body.querySelector("#f-hsize")?.closest(".pm-row")?.remove();
+        }
+      }
+      handlers.update(patch, draft.kind === "hole");
+    });
   };
-  const bindRaw = (id: string, key: keyof FeatureDraft) => {
-    const el = body.querySelector<HTMLInputElement>(`#${id}`);
-    el?.addEventListener("change", () => handlers.update({ [key]: Number(el.value) } as Partial<FeatureDraft>));
-  };
+  const bindLinear = (id: string, key: keyof FeatureDraft) => bindNumeric(id, key, true);
+  const bindRaw = (id: string, key: keyof FeatureDraft) => bindNumeric(id, key);
   bindLinear("f-depth", "depth");
   bindLinear("f-depth2", "depth2");
   bindLinear("f-thin-t", "thinThickness");
@@ -3341,7 +3368,18 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   };
   checkbox("f-reverse", "reverse");
   checkbox("f-both", "both");
-  checkbox("f-through", "through");
+  body.querySelector<HTMLInputElement>("#f-through")?.addEventListener("change", e => {
+    const through = (e.target as HTMLInputElement).checked;
+    handlers.update({ through, endCondition: through ? "through" : "blind" });
+  });
+  body.querySelector<HTMLSelectElement>("#f-bottom")?.addEventListener("change", e => {
+    const mode = (e.target as HTMLSelectElement).value;
+    handlers.update({ drillPointAngle: mode === "legacy" ? undefined : mode === "flat" ? 0 : 118 });
+  });
+  body.querySelector<HTMLInputElement>("#f-tip")?.addEventListener("input", e => {
+    const tip = e.target as HTMLInputElement;
+    handlers.update({ drillPointAngle: tip.validity.valid && tip.value !== "" ? tip.valueAsNumber : -1 }, true);
+  });
   checkbox("f-merge", "merge");
   checkbox("f-thin-en", "thin");
   checkbox("f-tanprop", "tangentPropagation");

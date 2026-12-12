@@ -90,6 +90,7 @@ import {
 import { isMechanical, showDriveEditor } from "./ui_drive";
 import { showToleranceEditor, dimensionMenu } from "./ui_tolerance";
 import { refreshSheetPreview, showFlatDialog } from "./ui_sheet";
+import { refreshHolePreview } from "./ui_hole";
 import {
   defaultDraft,
   escapeHTML,
@@ -2556,10 +2557,12 @@ function renderProps() {
     const handlers: FeaturePanelHandlers & { holeStandards?: HoleStandardSpec[] } = {
       units,
       holeStandards: holeStandardsCache ?? [],
-      update(patch) {
+      update(patch, keepForm) {
         draft = { ...draft!, ...patch };
         syncSelectionFilterToDraft(draft);
         schedulePreview();
+        // Keep focus and ensure blur doesn't swallow OK on a numeric edit.
+        if (keepForm) return;
         // A preview toggle must not rebuild the form while a field is midway through an edit.
         if (patch.sheetInvalid === undefined && !(draft.kind === "sheet" && patch.previewVisible !== undefined)) renderProps();
       },
@@ -2936,6 +2939,7 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
     counterboreDepth: d.counterboreDepth,
     countersink: d.countersink,
     countersinkAngle: d.countersinkAngle,
+    drillPointAngle: d.kind === "hole" && !d.through ? d.drillPointAngle : undefined,
     holeType: d.holeType,
     holeStandard: d.holeStandard,
     holeSize: d.holeSize,
@@ -3023,6 +3027,7 @@ async function runLivePreview() {
     const prev = await Solid.previewFeature(draftToFeatureInput(current));
     if (seq !== previewReqSeq || current !== draft) return;
     if (current.kind === "sheet") refreshSheetPreview(prev.flat, currentUnits());
+    if (current.kind === "hole") refreshHolePreview(prev.hole, currentUnits());
     if (prev.bodies.length === 0 && prev.error) {
       vp.clearGhostPreview();
     } else {
@@ -3038,6 +3043,7 @@ async function runLivePreview() {
   } catch (err) {
     if (seq !== previewReqSeq || current !== draft) return;
     if (current.kind === "sheet") refreshSheetPreview(undefined, currentUnits());
+    if (current.kind === "hole") refreshHolePreview(undefined, currentUnits());
     vp.clearGhostPreview();
     const pmHost = document.querySelector<HTMLElement>("#panel-props");
     if (pmHost) showError(pmHost, err instanceof Error ? err.message : String(err));
@@ -3064,6 +3070,7 @@ export async function openEditFeature(featureId: string) {
     draft = {
       ...defaultDraft(params.kind, null, snap),
       ...params,
+      drillPointAngle: params.drillPointAngle,
       editingFeatureId: featureId,
       op: (params.op === "cut" ? "cut" : "boss") as "boss" | "cut",
       axis: (params.axis === "x" || params.axis === "y" || params.axis === "z" ? params.axis : "z") as "x" | "y" | "z",

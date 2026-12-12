@@ -89,6 +89,7 @@ type FeatureInput struct {
 	CounterboreDepth float64        `json:"counterboreDepth"`
 	Countersink      float64        `json:"countersink"`
 	CountersinkAngle float64        `json:"countersinkAngle"`
+	DrillPointAngle  *float64       `json:"drillPointAngle,omitempty"`
 	HoleType         string         `json:"holeType,omitempty"`
 	HoleStandard     string         `json:"holeStandard,omitempty"`
 	HoleSize         string         `json:"holeSize,omitempty"`
@@ -273,6 +274,7 @@ type FeatureDetail struct {
 
 // FeaturePreview is the non-mutating live preview mesh for PropertyManager.
 type FeaturePreview struct {
+	Hole     *cad.HoleSection `json:"hole,omitempty"`
 	Flat     *cad.FlatPattern `json:"flat,omitempty"`
 	Bodies   []BodyView       `json:"bodies"`
 	Op       string           `json:"op"`
@@ -2506,6 +2508,14 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 	if bodies == nil {
 		bodies = []BodyView{}
 	}
+	var hole *cad.HoleSection
+	if f.Kind == cad.FeatHole {
+		section, e := f.HoleSection()
+		if e != nil {
+			return FeaturePreview{Error: e.Error(), Bodies: []BodyView{}, Warnings: []string{}}, nil
+		}
+		hole = &section
+	}
 	var flat *cad.FlatPattern
 	if f.Kind == cad.FeatSheet {
 		flat, err = f.Sheet.FlatPattern()
@@ -2514,12 +2524,21 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 		}
 	}
 	return FeaturePreview{
+		Hole:     hole,
 		Flat:     flat,
 		Bodies:   bodies,
 		Op:       f.Op,
 		Error:    res.Error,
 		Warnings: nonNilStrings(res.Warnings),
 	}, nil
+}
+
+func copyDrillAngle(angle *float64) *float64 {
+	if angle == nil {
+		return nil
+	}
+	value := *angle
+	return &value
 }
 
 func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) (*cad.Feature, error) {
@@ -2551,6 +2570,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		CounterboreDepth: in.CounterboreDepth,
 		Countersink:      in.Countersink,
 		CountersinkAngle: in.CountersinkAngle,
+		DrillPointAngle:  copyDrillAngle(in.DrillPointAngle),
 		HoleStandard:     in.HoleStandard,
 		HoleSize:         in.HoleSize,
 		HoleType:         in.HoleType,
@@ -2597,6 +2617,9 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		f.Midplane = true
 	case "both", "twoDir":
 		f.Both = true
+	}
+	if f.DrillPointAngle != nil && f.Kind != cad.FeatHole {
+		return nil, fmt.Errorf("钻尖夹角只适用于孔向导")
 	}
 	if f.Op == "" {
 		f.Op = "boss"
@@ -2645,8 +2668,33 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		if in.SketchID == "" {
 			return nil, fmt.Errorf("请选择包含孔位点的草图")
 		}
+		switch f.HoleType {
+		case "", "straight":
+			switch {
+			case f.Counterbore > 0:
+				f.HoleType = "counterbore"
+			case f.Countersink > 0:
+				f.HoleType = "countersink"
+			default:
+				f.HoleType = "hole"
+			}
+		case "hole", "tap", "counterbore", "countersink":
+		default:
+			return nil, fmt.Errorf("未知孔类型 %q", f.HoleType)
+		}
+		if (f.HoleType == "tap" || f.HoleType == "hole") && (f.Counterbore != 0 || f.Countersink != 0) {
+			return nil, fmt.Errorf("直孔和螺纹底孔不能同时指定沉头")
+		}
+		if f.HoleStandard != "" || f.HoleSize != "" {
+			if _, ok := cad.LookupHoleStandard(f.HoleStandard, f.HoleSize, f.HoleType); !ok {
+				return nil, fmt.Errorf("找不到对应的孔标准和规格")
+			}
+		}
 		if in.Diameter <= 0 && (in.HoleStandard == "" || in.HoleSize == "") {
 			return nil, fmt.Errorf("孔径必须大于 0 或选择标准紧固件规格")
+		}
+		if _, err := f.HoleSection(); err != nil {
+			return nil, err
 		}
 		f.Op = "cut"
 	case cad.FeatPattern:
@@ -3547,6 +3595,27 @@ func (s *Solid) buildFeatureDetails(t *docTab, summaries []cad.FeatureSummary) [
 }
 
 func featureToInput(f *cad.Feature) FeatureInput {
+	// When an older document supplies only a standard and size, show the
+	// resolved dimensions without materializing them in the saved feature.
+	if f.Kind == cad.FeatHole {
+		if h, err := f.HoleSection(); err == nil {
+			resolved := *f
+			resolved.Through = h.Through
+			resolved.HoleDiameter = h.Diameter
+			resolved.EndCondition = "blind"
+			if h.Through {
+				resolved.EndCondition = "through"
+			}
+			if h.HeadAngle > 0 {
+				resolved.HoleType = "countersink"
+				resolved.Countersink, resolved.CountersinkAngle = h.HeadDiameter, h.HeadAngle
+			} else if h.HeadDiameter > 0 {
+				resolved.HoleType = "counterbore"
+				resolved.Counterbore, resolved.CounterboreDepth = h.HeadDiameter, h.HeadDepth
+			}
+			f = &resolved
+		}
+	}
 	endCond := f.EndCondition
 	if endCond == "" {
 		endCond = "blind"
@@ -3582,6 +3651,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		CounterboreDepth: f.CounterboreDepth,
 		Countersink:      f.Countersink,
 		CountersinkAngle: f.CountersinkAngle,
+		DrillPointAngle:  copyDrillAngle(f.DrillPointAngle),
 		HoleStandard:     f.HoleStandard,
 		HoleSize:         f.HoleSize,
 		HoleType:         f.HoleType,

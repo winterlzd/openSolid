@@ -65,7 +65,7 @@ jobs:
             .openSolid-cache/OCCT/7.9.3/source/OCCT-7_9_3/LICENSE_LGPL_21.txt
             .openSolid-cache/OCCT/7.9.3/source/OCCT-7_9_3/OCCT_LGPL_EXCEPTION.txt
             .openSolid-cache/OCCT/7.9.3/source/OCCT-7_9_3/README.md
-          key: opensolid-occt-7.9.3-${{ runner.os }}-${{ runner.arch }}-v1
+          key: opensolid-occt-7.9.3-${{ runner.os }}-${{ runner.arch }}-v2
 
       - name: 构建并暂存本平台 OCCT 交换组件
         run: bun run build:occt

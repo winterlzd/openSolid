@@ -144,6 +144,7 @@ type mcpFeatureArgs struct {
 	CounterboreDepth float64              `json:"counterboreDepth,omitempty"`
 	Countersink      float64              `json:"countersink,omitempty"`
 	CountersinkAngle float64              `json:"countersinkAngle,omitempty"`
+	DrillPointAngle  *float64             `json:"drillPointAngle,omitempty"`
 	Radius           float64              `json:"radius,omitempty"`
 	Distance         float64              `json:"distance,omitempty"`
 	Distance2        float64              `json:"distance2,omitempty"`
@@ -1246,6 +1247,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		CounterboreDepth: args.CounterboreDepth,
 		Countersink:      args.Countersink,
 		CountersinkAngle: args.CountersinkAngle,
+		DrillPointAngle:  args.DrillPointAngle,
 		HoleStandard:     args.Standard,
 		HoleSize:         args.Size,
 		HoleType:         args.HoleType,

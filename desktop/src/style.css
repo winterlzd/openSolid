@@ -2798,3 +2798,12 @@ dialog.drive-dialog {
 .drive-dialog output { display: grid; grid-template-columns: 1fr auto; gap: 5px; background: white; padding: 9px 10px; border: 1px solid var(--panel-line); }
 .drive-dialog output strong { text-align: right; }
 .drive-dialog footer { justify-content: flex-end; }
+
+.hole-preview:not(:empty) {
+  display: grid; grid-template-columns: minmax(42px, 34%) minmax(0, 1fr); gap: 8px; align-items: center;
+  background: white; padding: 7px; margin-top: 6px; color: #2e4e73; line-height: 1.48;
+  overflow-wrap: anywhere; font-variant-numeric: tabular-nums; border: 1px solid var(--panel-line);
+}
+.hole-preview svg { width: 100%; max-height: 112px; }
+.hole-types { display: grid; grid-template-columns: repeat(auto-fit, minmax(51px, 1fr)); }
+.hole-types button { padding: 5px 2px; white-space: nowrap; }

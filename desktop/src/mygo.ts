@@ -763,6 +763,8 @@ export interface Feature {
   counterboreDepth: number;
   countersink: number;
   countersinkAngle: number;
+  /** degrees. 0 = flat bottom, nil = legacy rule */
+  drillPointAngle?: number;
   holeStandard?: string;
   holeSize?: string;
   holeType?: string;
@@ -833,6 +835,7 @@ export interface FeatureInput {
   counterboreDepth: number;
   countersink: number;
   countersinkAngle: number;
+  drillPointAngle?: number;
   holeType?: string;
   holeStandard?: string;
   holeSize?: string;
@@ -871,6 +874,7 @@ export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer"
 
 /** FeaturePreview is the non-mutating live preview mesh for PropertyManager. */
 export interface FeaturePreview {
+  hole?: HoleSection;
   flat?: FlatPattern;
   bodies: BodyView[];
   op: string;
@@ -935,6 +939,23 @@ export interface HistoryNode {
   children?: string[];
   problem?: string;
   suppressed?: boolean;
+}
+
+/**
+ * HoleSection contains the effective dimensions after standard lookup.
+ * All depths are measured from the sketch support along its inward normal.
+ * The specified blind depth ends at the full-diameter shoulder, before the tip.
+ */
+export interface HoleSection {
+  diameter: number;
+  through: boolean;
+  depth?: number;
+  headDiameter?: number;
+  headDepth?: number;
+  headAngle?: number;
+  pointAngle?: number;
+  pointDepth?: number;
+  totalDepth?: number;
 }
 
 /** HoleStandardSpec defines a standard fastener hole from ISO or ANSI tables. */

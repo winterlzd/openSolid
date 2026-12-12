@@ -35,7 +35,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 		Name:    "openSolid",
 		Version: mcpServerVersion,
 	})
-	srv.SetInstructions("openSolid parametric 3D CAD MCP server (mm default). Plane 2D (u,v)->world: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X. Primitive box: width=u, height=v, depth=extrude along normal; cylinder/cone/prism/tube accept depth or height as extrude length. Prefer build_part/create_primitive/create_feature over manual sketching; inspect faces/edges (supports featureId filter) and verify with inspect(what=check). First feature kind=sheet takes sheet:{width,thickness,insideRadius,kFactor,lengths,angles} in mm and signed degrees. One fewer bend than straight lengths. Optional sheet.holes:[{segment (1-based),offset,across,diameter}] on straight runs. Inspect what=flat and export flat-dxf. On drawing.add_dimension use dimension.limits or drawing.set_tolerance with dimensionId and limits:{kind:symmetric|deviation|limits|precision|none,upper,lower,precision}. Signed deviations in mm or degrees; 0..6 places. Use none to clear. move_dimension takes dimensionId and pos:[x,y], the label anchor or radial leader elbow on paper. Mechanical assembly mateKind gear: value = teeth A/B. rack/screw: mm/rev. flip reverses. drive_mate takes mateId, driver A or B (rack A), value in degrees. inspect gives cumulative angles and travel.")
+	srv.SetInstructions("openSolid parametric 3D CAD MCP server (mm default). Plane 2D (u,v)->world: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X. Primitive box: width=u, height=v, depth=extrude along normal; cylinder/cone/prism/tube accept depth or height as extrude length. Prefer build_part/create_primitive/create_feature over manual sketching; inspect faces/edges (supports featureId filter) and verify with inspect(what=check). First feature kind=sheet takes sheet:{width,thickness,insideRadius,kFactor,lengths,angles} in mm and signed degrees. One fewer bend than straight lengths. Optional sheet.holes:[{segment (1-based),offset,across,diameter}] on straight runs. Inspect what=flat and export flat-dxf. On drawing.add_dimension use dimension.limits or drawing.set_tolerance with dimensionId and limits:{kind:symmetric|deviation|limits|precision|none,upper,lower,precision}. Signed deviations in mm or degrees; 0..6 places. Use none to clear. move_dimension takes dimensionId and pos:[x,y], the label anchor or radial leader elbow on paper. Mechanical assembly mateKind gear: value = teeth A/B. rack/screw: mm/rev. flip reverses. drive_mate takes mateId, driver A or B (rack A), value in degrees. inspect gives cumulative angles and travel. hole: points in local UV, depth to shoulder; drillPointAngle in degrees (0 flat, 1..179 pointed, omitted legacy). Set counterbore + counterboreDepth or countersink + countersinkAngle. inspect.features returns resolved hole dimensions. For workspace.configure pass params:{action:create|set|rename|activate|delete|import_csv,id,name,variables,parameters,suppressed}.")
 
 	a := &mcpAdapter{svc: svc, srv: srv}
 	a.registerTools()
@@ -98,7 +98,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Documents, STEP/IGES, history. configure params:{action:create|set|rename|activate|delete|import_csv,id,name,variables,parameters,suppressed}.",
+		Description: "Documents, history and configurations.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -143,7 +143,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_primitive",
-		Description: "Sketchless solid on plane/faceTopoId. Box width=u, height=v, depth=extrude. Others use depth or height.",
+		Description: "Sketchless solid on plane/faceTopoId.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -181,29 +181,30 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
-				"kind":          map[string]any{"type": "string", "enum": []string{"extrude", "revolve", "sweep", "loft", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "mirror", "scale", "combine", "sheet"}},
-				"op":            map[string]any{"type": "string", "enum": []string{"boss", "cut"}},
-				"sketchId":      strT,
-				"plane":         strT,
-				"faceTopoId":    strT,
-				"offset":        numT,
-				"profile":       objT,
-				"sheet":         objT,
-				"holes":         objArr,
-				"profiles":      objArr,
-				"pathPlane":     strT,
-				"pathProfile":   objT,
-				"depth":         numT,
-				"endCondition":  strT,
-				"through":       boolT,
-				"midplane":      boolT,
-				"reverse":       boolT,
-				"angle":         numT,
-				"axis":          strT,
-				"points":        ptsArr,
-				"standard":      strT,
-				"size":          strT,
-				"holeType":      strT,
+				"kind":            map[string]any{"type": "string", "enum": []string{"extrude", "revolve", "sweep", "loft", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "mirror", "scale", "combine", "sheet"}},
+				"op":              map[string]any{"type": "string", "enum": []string{"boss", "cut"}},
+				"sketchId":        strT,
+				"plane":           strT,
+				"faceTopoId":      strT,
+				"offset":          numT,
+				"profile":         objT,
+				"sheet":           objT,
+				"holes":           objArr,
+				"profiles":        objArr,
+				"pathPlane":       strT,
+				"pathProfile":     objT,
+				"depth":           numT,
+				"endCondition":    strT,
+				"through":         boolT,
+				"midplane":        boolT,
+				"reverse":         boolT,
+				"angle":           numT,
+				"axis":            strT,
+				"points":          ptsArr,
+				"standard":        strT,
+				"size":            strT,
+				"holeType":        strT,
+				"drillPointAngle": numT, "counterbore": numT, "counterboreDepth": numT, "countersink": numT, "countersinkAngle": numT,
 				"diameter":      numT,
 				"radius":        numT,
 				"distance":      numT,
@@ -326,7 +327,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Description: "Part: step-exact/iges (OCCT). Mesh: step/stl/obj/3mf. Drawing: pdf/pdf-all/svg/dxf. Sketch: dxf.",
+		Description: "Exact: step-exact/iges. step is mesh.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",

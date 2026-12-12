@@ -2,6 +2,9 @@
 // with ASCII file names. OCCT may write progress to stdout, never to the IPC
 // stream. No OS handles, pointers or executable instructions cross this boundary.
 #include "opensolid_geometry.h"
+#include "operations.hpp"
+
+#include <BRepTools.hxx>
 
 #include <BRepAdaptor_Curve2d.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -27,6 +30,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -103,24 +107,61 @@ struct History {
                 require(n == 3 || n == 8, "Invalid pattern parameters");
                 s.pattern_params = v.data();
                 s.pattern_param_count = n;
-            } else throw std::runtime_error("Unknown feature type");
+            } else if (s.kind != opensolid_desktop::blindHoles) {
+                throw std::runtime_error("Unknown feature type");
+            }
         }
         require(in.peek() == std::char_traits<char>::eof(), "Unexpected trailing data");
     }
 
+    // Cross the shared history ABI only at operation boundaries. Intermediate
+    // models remain exact B-Reps, with neither a STEP round trip nor triangles.
+    static std::string serialize(const TopoDS_Shape &shape) {
+        std::ostringstream stream;
+        BRepTools::Write(shape, stream, Standard_False, Standard_False, TopTools_FormatVersion_CURRENT);
+        const auto count = static_cast<std::streamoff>(stream.tellp());
+        require(stream.good() && count > 0 && count <= maxBrep,
+                "Intermediate B-Rep exceeds limit");
+        return stream.str();
+    }
+
     TopoDS_Shape evaluate() const {
         TopoDS_Shape shape;
-        char error[1024]{};
-        require(opensolid_internal::evaluateHistoryToShape(steps.data(), steps.size(),
-            &base, &size, baseID, size ? 1 : 0, shape, error, sizeof error), error);
+        size_t i = 0;
+        do {
+            const size_t begin = i;
+            while (i < steps.size() && steps[i].kind < opensolid_desktop::blindHoles) ++i;
+            if (i != begin || (begin == 0 && size != 0)) {
+                std::string bytes;
+                const uint8_t *input = base;
+                size_t length = size;
+                if (!shape.IsNull()) {
+                    bytes = serialize(shape);
+                    input = reinterpret_cast<const uint8_t *>(bytes.data());
+                    length = bytes.size();
+                }
+                char error[1024]{};
+                const auto *first = i == begin ? nullptr : steps.data()+begin;
+                TopoDS_Shape next;
+                require(opensolid_internal::evaluateHistoryToShape(first, i-begin, &input, &length,
+                        baseID, length ? 1 : 0, next, error, sizeof error), error);
+                shape = next;
+            }
+            while (i < steps.size() && steps[i].kind >= opensolid_desktop::blindHoles) {
+                shape = opensolid_desktop::apply(shape, steps[i].kind, values[i]);
+                ++i;
+            }
+        } while (i < steps.size());
         return shape;
     }
 
-    void save(bool iges, const char *path) const {
+    void save(const TopoDS_Shape &shape, bool iges, const char *path) const {
+        const auto bytes = serialize(shape);
+        const auto *data = reinterpret_cast<const uint8_t *>(bytes.data());
+        const size_t length = bytes.size();
         char error[1024]{};
         auto writer = iges ? os_geometry_export_iges : os_geometry_export_step;
-        const int status = writer(steps.data(), steps.size(), &base, &size, baseID,
-                                  size ? 1 : 0, path, error, sizeof error);
+        const int status = writer(nullptr, 0, &data, &length, baseID, 1, path, error, sizeof error);
         require(status == 0, error);
     }
 };
@@ -291,10 +332,11 @@ void execute(const std::string &mode) {
         require(mode == "inspect" || mode == "export-step" || mode == "export-iges", "Invalid command");
         History job;
         job.load();
-        const auto before = describe(job.evaluate(), out);
+        const auto shape = job.evaluate();
+        const auto before = describe(shape, out);
         if (mode != "inspect") {
             const char *path = iges ? "output.iges" : "output.step";
-            job.save(iges, path);
+            job.save(shape, iges, path);
             Import check;
             const auto after = describe(check.load(iges, path), out);
             require(before.solids == after.solids &&

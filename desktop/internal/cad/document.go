@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 7
+const DocumentVersion = 8
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -100,6 +100,7 @@ type Feature struct {
 	CounterboreDepth float64     `json:"counterboreDepth"`
 	Countersink      float64     `json:"countersink"`
 	CountersinkAngle float64     `json:"countersinkAngle"`
+	DrillPointAngle  *float64    `json:"drillPointAngle,omitempty"` // degrees. 0 = flat bottom, nil = legacy rule
 	HoleStandard     string      `json:"holeStandard,omitempty"`
 	HoleSize         string      `json:"holeSize,omitempty"`
 	HoleType         string      `json:"holeType,omitempty"`
@@ -331,6 +332,10 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		if err == nil {
 			mesh, err = d.featureMesh(f, res)
 		}
+		var drilled []*Mesh
+		if err == nil && f.Kind == FeatHole {
+			drilled, err = drillBodies(res.Bodies, mesh)
+		}
 		if err != nil {
 			if res.cache != nil {
 				res.cache.complete = false
@@ -348,6 +353,8 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		res.Effects[f.ID] = mesh
 		ops := f.Op
 		switch f.Kind {
+		case FeatHole:
+			ops = "cut"
 		case FeatPattern, FeatCircular:
 			srcOp := res.Ops[f.SourceFeature]
 			if srcOp == "detail" {
@@ -372,6 +379,10 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 
 		switch ops {
 		case "cut":
+			if f.Kind == FeatHole {
+				res.Bodies = drilled
+				break
+			}
 			for i := range res.Bodies {
 				res.Bodies[i] = Subtract(res.Bodies[i], mesh)
 			}
@@ -742,6 +753,9 @@ func (d *Document) Marshal() ([]byte, error) {
 	}
 	for _, f := range d.Features {
 		if f.Kind == FeatSheet {
+			cp.Version = max(cp.Version, 7)
+		}
+		if f.Kind == FeatHole && f.DrillPointAngle != nil {
 			cp.Version = DocumentVersion
 			break
 		}
@@ -749,7 +763,7 @@ func (d *Document) Marshal() ([]byte, error) {
 	return json.MarshalIndent(&cp, "", "  ")
 }
 
-// UnmarshalDocument reads v1–v7 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v8 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
