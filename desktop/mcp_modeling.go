@@ -1858,3 +1858,16 @@ func compactBOM(sh *cad.DrawingSheet) []map[string]any {
 	}
 	return out
 }
+
+func compactDriveResult(snap Snapshot, id string) map[string]any {
+	out := map[string]any{"docId": snap.DocID, "revision": snap.Revision, "mateId": id}
+	if snap.Assembly != nil {
+		for _, m := range snap.Assembly.Mates {
+			if m.ID == id && m.Drive != nil {
+				out["drive"] = m.Drive
+				break
+			}
+		}
+	}
+	return out
+}

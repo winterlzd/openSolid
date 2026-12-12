@@ -9,7 +9,7 @@ import (
 )
 
 // AssemblyVersion is the JSON document format version for .osa assembly files.
-const AssemblyVersion = 2
+const AssemblyVersion = 3
 
 // Quat is a unit quaternion (x, y, z, w) representing an SO(3) rotation.
 type Quat struct {
@@ -237,6 +237,9 @@ const (
 	MateLock          MateKind = "lock"
 	MateWidth         MateKind = "width"
 	MateSymmetric     MateKind = "symmetric"
+	MateGear          MateKind = "gear"
+	MateRack          MateKind = "rack"
+	MateScrew         MateKind = "screw"
 )
 
 // MateRef identifies a geometric entity on a component (or assembly reference plane/origin when ComponentID == "").
@@ -253,21 +256,22 @@ type MateRef struct {
 
 // Mate defines a 3D geometric constraint between components or assembly reference geometry.
 type Mate struct {
-	BrokenRefs   []string `json:"-"`
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Kind         MateKind `json:"kind"`
-	RefA         MateRef  `json:"refA"`
-	RefB         MateRef  `json:"refB"`
-	RefC         *MateRef `json:"refC,omitempty"`      // Symmetric: symmetry plane; Width: 2nd face of group A
-	RefD         *MateRef `json:"refD,omitempty"`      // Width: 2nd face of group B
-	Alignment    string   `json:"alignment,omitempty"` // "aligned" | "antiAligned" | "auto"
-	Value        float64  `json:"value,omitempty"`     // mm for Distance, degrees for Angle
-	Flip         bool     `json:"flip,omitempty"`
-	LockRotation bool     `json:"lockRotation,omitempty"` // Concentric lock-rotation option
-	Suppressed   bool     `json:"suppressed,omitempty"`
-	LockRelPose  *Pose    `json:"lockRelPose,omitempty"` // cached T_A^-1 * T_B for MateLock & LockRotation
-	Error        string   `json:"error,omitempty"`
+	Motion       *TransmissionReference `json:"motion,omitempty"`
+	BrokenRefs   []string               `json:"-"`
+	ID           string                 `json:"id"`
+	Name         string                 `json:"name"`
+	Kind         MateKind               `json:"kind"`
+	RefA         MateRef                `json:"refA"`
+	RefB         MateRef                `json:"refB"`
+	RefC         *MateRef               `json:"refC,omitempty"`      // Symmetric: symmetry plane; Width: 2nd face of group A
+	RefD         *MateRef               `json:"refD,omitempty"`      // Width: 2nd face of group B
+	Alignment    string                 `json:"alignment,omitempty"` // "aligned" | "antiAligned" | "auto"
+	Value        float64                `json:"value,omitempty"`     // distance mm, angle degrees, gear ratio A/B, rack/screw mm/rev
+	Flip         bool                   `json:"flip,omitempty"`
+	LockRotation bool                   `json:"lockRotation,omitempty"` // Concentric lock-rotation option
+	Suppressed   bool                   `json:"suppressed,omitempty"`
+	LockRelPose  *Pose                  `json:"lockRelPose,omitempty"` // cached T_A^-1 * T_B for MateLock & LockRotation
+	Error        string                 `json:"error,omitempty"`
 }
 
 // ComponentPattern generates derived linear or circular patterned instances from source components.
@@ -499,6 +503,9 @@ func MarshalAssembly(a *AssemblyDoc) ([]byte, error) {
 	cp := *a
 	cp.Version = 1
 	if a.hasPins() {
+		cp.Version = 2
+	}
+	if a.hasTransmission() {
 		cp.Version = AssemblyVersion
 	}
 	cp.DocKind = "assembly"
@@ -559,6 +566,9 @@ func (a *AssemblyDoc) validateLoaded() error {
 	for _, m := range a.Mates {
 		if m == nil || m.ID == "" || seen[m.ID] {
 			return fmt.Errorf("装配体包含空配合或重复标识")
+		}
+		if err := m.checkTransmission(); err != nil {
+			return fmt.Errorf("%s：%w", m.Name, err)
 		}
 		seen[m.ID] = true
 	}
@@ -794,6 +804,10 @@ func makePatternInstance(pat *ComponentPattern, src *ResolvedComponent, id strin
 // into an assembly or drawing. Supported kinds: "plate", "block", "shaft", "collar", "bracket".
 func NewPresetPart(kind string) *Document {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "gear20":
+		return gearPreset(20)
+	case "gear40":
+		return gearPreset(40)
 	case "plate":
 		// 80 x 60 x 12 mm plate centered at XY origin with a central Ø20 mm through-hole.
 		doc := NewDocument()

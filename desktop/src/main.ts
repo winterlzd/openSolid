@@ -87,6 +87,7 @@ import {
   type DrawingToolPMOptions,
   type ModelViewDraft,
 } from "./ui_drawing";
+import { isMechanical, showDriveEditor } from "./ui_drive";
 import { showToleranceEditor, dimensionMenu } from "./ui_tolerance";
 import { refreshSheetPreview, showFlatDialog } from "./ui_sheet";
 import {
@@ -1825,6 +1826,20 @@ function renderTreePanel() {
         editMate(m) {
           openEditMatePM(m);
         },
+        driveMate(m) {
+          if (!snap?.assembly) return;
+          const {docId,revision,assembly}=snap;
+          if (asmPanel) closeAssemblyPanel(true);
+          showDriveEditor(m,assembly.components,currentUnits(),{
+            preview: (driver, degrees) => Solid.previewMateDrive(m.id,driver,degrees,docId,revision),
+            present(frame) {
+              if (snap?.docId!==docId || snap.revision!==revision) throw new Error("装配已更改，请重新打开配合");
+              applyFastAssemblyPose(frame);
+            },
+            async commit(driver,degrees) {apply(await Solid.driveMate(m.id,driver,degrees,docId,revision));},
+            restore() {if (snap?.docId===docId) vp.setSnapshot(snap);}
+          });
+        },
         repairMate(mateId) {
           void Solid.repairMate(mateId).then(apply).catch((err) => showToast(err, true));
         },
@@ -2314,6 +2329,8 @@ function renderProps() {
   const panel = $("#panel-props");
   const units = currentUnits();
 
+  vp.preferMateAxis = snap.docType === "assembly" && asmPanel === "mate" &&
+    (isMechanical(mateDraft.kind) || mateDraft.kind === "concentric");
   if (snap.docType === "assembly" && snap.assembly) {
     if (renderAssemblyPropsPanel(panel, snap.assembly, units)) return;
   }
@@ -4066,7 +4083,9 @@ function onKey(e: KeyboardEvent) {
     e.preventDefault();
     mateDraft = {
       ...mateDraft,
-      alignment: mateDraft.alignment === "aligned" ? "antiAligned" : "aligned",
+      ...(isMechanical(mateDraft.kind)
+        ? { flip: !mateDraft.flip }
+        : { alignment: mateDraft.alignment === "aligned" ? "antiAligned" : "aligned" }),
     };
     renderProps();
     void previewActiveMate();
@@ -4320,19 +4339,23 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent) {
     const refs = [...mateDraft.refs];
     const idx = mateDraft.replaceIndex;
     if (idx !== undefined && idx >= 0 && idx < refs.length) refs[idx] = picked;
+    else if (refs.length >= 2 && isMechanical(mateDraft.kind)) refs[1] = picked;
     else refs.push(picked);
     mateDraft = { ...mateDraft, refs, replaceIndex: undefined, previewError: undefined };
+    const pickSeq = ++asmMatePreviewSeq;
     if (refs.length >= 2) {
       try {
         const inf = await Solid.inferMateKind(refs[0]!.ref, refs[1]!.ref);
+        if (pickSeq !== asmMatePreviewSeq || asmPanel !== "mate") return;
         mateDraft = {
           ...mateDraft,
-          kind: mateDraft.editId ? mateDraft.kind : (inf.defaultKind || mateDraft.kind),
+          kind: mateDraft.editId || isMechanical(mateDraft.kind) ? mateDraft.kind : (inf.defaultKind || mateDraft.kind),
           availableKinds: inf.availableKinds.length ? inf.availableKinds : mateDraft.availableKinds,
         };
       } catch {
         // Keep current kinds
       }
+      if (pickSeq !== asmMatePreviewSeq || asmPanel !== "mate") return;
       void previewActiveMate();
     }
     renderProps();
@@ -4489,23 +4512,26 @@ function buildMateInputFromDraft(): MateInput | null {
     refC: mateDraft.refs[2]?.ref,
     refD: mateDraft.refs[3]?.ref,
     alignment: mateDraft.alignment,
-    value: mateDraft.kind === "distance" || mateDraft.kind === "angle" ? mateDraft.value : 0,
+    value: mateDraft.kind === "distance" || mateDraft.kind === "angle" || isMechanical(mateDraft.kind) ? mateDraft.value : 0,
     flip: mateDraft.flip,
     lockRotation: mateDraft.kind === "concentric" ? mateDraft.lockRotation : false,
   };
 }
 
 async function previewActiveMate() {
+  const seq = ++asmMatePreviewSeq;
   const input = buildMateInputFromDraft();
   if (!input) return;
-  const seq = ++asmMatePreviewSeq;
   try {
     const prev = await Solid.previewMate(input);
     if (seq !== asmMatePreviewSeq || asmPanel !== "mate") return;
     mateDraft = { ...mateDraft, previewError: undefined };
+    const host = document.querySelector<HTMLElement>("#panel-props");
+    if (host) showError(host, "");
     applyFastAssemblyPose(prev);
   } catch (err) {
-    if (seq !== asmMatePreviewSeq) return;
+    if (seq !== asmMatePreviewSeq || asmPanel!=="mate") return;
+    if (snap) vp.setSnapshot(snap);
     mateDraft = { ...mateDraft, previewError: err instanceof Error ? err.message : String(err) };
     const pmHost = document.querySelector<HTMLElement>("#panel-props");
     if (pmHost) showError(pmHost, mateDraft.previewError ?? "");
@@ -4513,6 +4539,7 @@ async function previewActiveMate() {
 }
 
 async function commitActiveMate(keepOpen: boolean) {
+  ++asmMatePreviewSeq;
   const input = buildMateInputFromDraft();
   if (!input) {
     if (!keepOpen) closeAssemblyPanel(false);
@@ -4689,6 +4716,7 @@ async function applyAssemblySectionSlice() {
 function closeAssemblyPanel(revertPreview: boolean) {
   stopExplodeAnimation();
   const wasMate = asmPanel === "mate";
+  if (wasMate) ++asmMatePreviewSeq;
   asmPanel = null;
   managerTab = "tree";
   interferenceSelectedPair = null;
@@ -4854,10 +4882,13 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
     renderMatePM(panel, mateDraft, units, {
       update(patch) {
         mateDraft = { ...mateDraft, ...patch };
-        renderProps();
+        // Replacing the form on a number input blur loses the following click.
+        if (patch.value === undefined || patch.kind !== undefined) renderProps();
         void previewActiveMate();
       },
       removeRef(index) {
+        ++asmMatePreviewSeq;
+        if (snap) vp.setSnapshot(snap);
         if (mateDraft.editId) {
           mateDraft = { ...mateDraft, replaceIndex: mateDraft.replaceIndex === index ? undefined : index };
         } else {
@@ -4866,6 +4897,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
         renderProps();
       },
       clearRefs() {
+        ++asmMatePreviewSeq;
         mateDraft = { ...mateDraft, refs: [], replaceIndex: undefined, previewError: undefined };
         if (snap) vp.setSnapshot(snap);
         renderProps();

@@ -11,7 +11,7 @@ import (
 )
 
 // DrawingVersion is the JSON format version for .osdrw engineering drawing files.
-const DrawingVersion = 4
+const DrawingVersion = 5
 
 // PaperDimensions returns the ISO/GB sheet width and height in millimetres.
 // Origin (0, 0) is bottom-left, +X right, +Y up.
@@ -323,10 +323,13 @@ func MarshalDrawing(d *DrawingDoc) ([]byte, error) {
 			if view.EmbeddedAssembly != nil && view.EmbeddedAssembly.hasPins() {
 				cp.Version = max(cp.Version, 3)
 			}
+			if view.EmbeddedAssembly != nil && view.EmbeddedAssembly.hasTransmission() {
+				cp.Version = DrawingVersion
+			}
 		}
 		for _, dim := range sh.Dimensions {
 			if dim != nil && (dim.Limits != nil || dim.Link != nil && dim.Link.Placed) {
-				cp.Version = DrawingVersion
+				cp.Version = max(cp.Version, 4)
 			}
 		}
 	}

@@ -159,15 +159,16 @@ type mateRowSpan struct {
 }
 
 type asmSolver struct {
-	doc       *AssemblyDoc
-	freeComps []*AssemblyComponent
-	compIdx   map[string]int // component ID -> index in freeComps (-1 if fixed)
-	compByID  map[string]*AssemblyComponent
-	poses     []Pose // working poses for freeComps
-	initPoses []Pose // initial poses before drag for stay-still regularization
-	ls        float64
-	invLs     float64
-	alignSign map[string]float64 // resolved alignment sign (+1 / -1) per mate ID
+	transmissions map[*Mate]MechanicalPhaseState
+	doc           *AssemblyDoc
+	freeComps     []*AssemblyComponent
+	compIdx       map[string]int // component ID -> index in freeComps (-1 if fixed)
+	compByID      map[string]*AssemblyComponent
+	poses         []Pose // working poses for freeComps
+	initPoses     []Pose // initial poses before drag for stay-still regularization
+	ls            float64
+	invLs         float64
+	alignSign     map[string]float64 // resolved alignment sign (+1 / -1) per mate ID
 }
 
 // SolveAssembly solves all active rigid-body mates on SE(3) using analytical Jacobians
@@ -228,6 +229,7 @@ func SolveAssembly(doc *AssemblyDoc, opts AssemblySolveOptions) AssemblySolveRes
 
 	// Capture default LockRelPose and auto alignment signs before iterations.
 	sol.prepareMates()
+	sol.prepareTransmissions()
 
 	// Pre-condition 180-degree saddle points and exact-zero angle gradients.
 	sol.escapeSaddles()
@@ -304,6 +306,7 @@ func SolveAssembly(doc *AssemblyDoc, opts AssemblySolveOptions) AssemblySolveRes
 		}
 	}
 
+	sol.finishTransmissions(&res, unsatComps)
 	if opts.SkipDOF {
 		// Fast path during interactive pointermove ticks.
 		for _, c := range sol.freeComps {
@@ -952,6 +955,24 @@ func (s *asmSolver) assemble(includeDrag bool, opts AssemblySolveOptions, withHe
 		}
 
 		switch m.Kind {
+		case MateGear, MateRack, MateScrew:
+			st, ok := s.transmissions[m]
+			if !ok {
+				continue
+			}
+			pa, _, _ := s.poseOf(m.RefA.ComponentID)
+			pb, _, _ := s.poseOf(m.RefB.ComponentID)
+			e, err := st.Evaluate(pa, pb)
+			if err != nil || !isFinite(e.Residual) {
+				emit(1e3, newRow())
+				break
+			}
+			row := newRow()
+			if err = e.AddToSolverRow(row, rA.compIdx, rB.compIdx, s.ls); err != nil {
+				emit(1e3, newRow())
+				break
+			}
+			emit(e.Residual, row)
 		case MateCoincident:
 			switch {
 			case rA.kind == "plane" && rB.kind == "plane":

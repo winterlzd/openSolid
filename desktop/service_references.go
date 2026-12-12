@@ -57,19 +57,33 @@ func (s *Solid) RepairMate(id string) (Snapshot, error) {
 }
 
 func (s *Solid) commitMateTrial(t *docTab, trial *cad.AssemblyDoc, id, label string) (Snapshot, error) {
-	build := trial.Rebuild(s.ws)
 	m := trial.Mate(id)
+	if t.asmBuild == nil {
+		t.asmBuild = t.asmDoc.Rebuild(s.ws)
+	}
+	if err := m.RefreshReferences(t.asmBuild.ByID); err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
+	if err := m.ResetTransmission(trial); err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
+	build := trial.Rebuild(s.ws)
 	if m.Error != "" {
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("%s", m.Error)
 	}
 	for _, other := range trial.Mates {
-		if other.Error != "" && t.asmDoc.Mate(other.ID).Error == "" {
+		if old := t.asmDoc.Mate(other.ID); other.Error != "" && (old == nil || old.Error == "") {
 			s.mu.Unlock()
 			return Snapshot{}, fmt.Errorf("%s：%s", other.Name, other.Error)
 		}
 	}
 	t.pushUndo(label + " " + m.Name)
+	if t.asmDoc.Mate(id) == nil {
+		t.created = id
+	}
 	t.asmDoc, t.asmBuild = trial, build
 	t.lastInterference = nil
 	t.syncDirty()

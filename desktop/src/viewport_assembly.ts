@@ -1166,11 +1166,18 @@ export class AssemblyViewportLayer {
     toNDC: (x: number, y: number) => THREE.Vector2,
     project: (p: THREE.Vector3) => { x: number; y: number; behind: boolean; ndcZ: number },
     raycaster: THREE.Raycaster,
+    preferMateAxis = false,
   ): AssemblyPickResult | null {
     if (!this.root.visible || this.components.size === 0) return null;
 
     const opaque = this.viewportStyle === "shadedEdges" || this.viewportStyle === "shaded" || this.viewportStyle === "hlv";
-    const allowVertex = filter === "all" || filter === "vertex";
+    // A narrow bore can put every tessellation vertex within the usual snap
+    // radius. Match a visible cylindrical surface first for axial mates.
+    if (preferMateAxis && filter === "all") {
+      const surface = this.pickComponent(x, y, "face", camera, cameraDistance, toNDC, project, raycaster);
+      if (surface?.localAxis && surface.radius) return surface;
+    }
+    const allowVertex = (filter === "all" && !preferMateAxis) || filter === "vertex";
     const allowEdge = filter === "all" || filter === "edge";
     const allowFace = filter === "all" || filter === "face" || filter === "body";
 

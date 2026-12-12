@@ -1392,6 +1392,7 @@ type mcpAssemblyArgs struct {
 	Delta              []float64             `json:"delta,omitempty"`
 	Fixed              bool                  `json:"fixed,omitempty"`
 	MateID             string                `json:"mateId,omitempty"`
+	Driver             string                `json:"driver,omitempty"`
 	MateKind           string                `json:"mateKind,omitempty"`
 	RefA               *cad.MateRef          `json:"refA,omitempty"`
 	RefB               *cad.MateRef          `json:"refB,omitempty"`
@@ -1500,6 +1501,13 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(a.mutationSummary(args.ComponentID)), nil
+
+	case "drive_mate":
+		snap, err := a.svc.DriveMate(args.MateID, args.Driver, args.Value, "", 0)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(compactDriveResult(snap, args.MateID)), nil
 
 	case "repair_mate":
 		if _, err := a.svc.RepairMate(args.MateID); err != nil {
@@ -1660,6 +1668,13 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 		}
 		if m.Error != "" {
 			item["error"] = m.Error
+		}
+		if m.Kind.Mechanical() {
+			item["flip"] = m.Flip
+			item["value"] = m.Value
+			if readout := m.DriveReadout(t.asmDoc); readout != nil {
+				item["drive"] = readout
+			}
 		}
 		if len(m.BrokenRefs) > 0 {
 			item["brokenRefs"] = append([]string(nil), m.BrokenRefs...)

@@ -1458,3 +1458,29 @@ func TestMCPDrawingTolerance(t *testing.T) {
 	c.mustTool("workspace", map[string]any{"action": "undo"})
 	inspect("11.99 - 12.02")
 }
+
+func TestMCPMechanicalMateDrive(t *testing.T) {
+	s, _, in := driveFixture(t)
+	c := referenceClient(t, s)
+	out := c.mustTool("assembly", map[string]any{"action": "mate", "mateKind": "gear", "refA": in.RefA, "refB": in.RefB, "value": .5})
+	id := str(out, "createdId")
+	if id == "" {
+		t.Fatal(out)
+	}
+	move := map[string]any{"action": "drive_mate", "driver": "A", "mateId": id, "value": 810}
+	changed := c.mustTool("assembly", move)
+	if d := changed["drive"].(map[string]any); math.Abs(num(d, "angleA")-810) > 1e-5 || math.Abs(num(d, "angleB")+405) > 1e-5 {
+		t.Fatal(d)
+	}
+	row := c.mustTool("assembly", map[string]any{"action": "inspect"})["mates"].([]any)[0].(map[string]any)
+	if str(row, "kind") != "gear" || math.Abs(num(row["drive"].(map[string]any), "angleB")+405) > 1e-5 {
+		t.Fatal(row)
+	}
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	assertServiceDrive(t, s.State(), 0, 0, 0)
+	move["driver"] = "bad"
+	if _, failed, _ := c.callTool("assembly", move); !failed {
+		t.Fatal("invalid driver accepted")
+	}
+	assertServiceDrive(t, s.Redo(), 810, -405, 0)
+}

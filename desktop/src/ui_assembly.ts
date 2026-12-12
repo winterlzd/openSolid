@@ -24,6 +24,8 @@ import {
   type UnitSystem,
 } from "./ui";
 
+import { driveRatio, isMechanical } from "./ui_drive";
+
 // ---- Helpers & Labels -----------------------------------------------------
 
 export const MATE_LABELS: Record<string, { label: string; glyph: string; hint?: string }> = {
@@ -36,15 +38,20 @@ export const MATE_LABELS: Record<string, { label: string; glyph: string; hint?: 
   distance: { label: "距离", glyph: "↔", hint: "指定平面/点间距" },
   angle: { label: "角度", glyph: "∠", hint: "指定平面/轴夹角" },
   symmetric: { label: "对称", glyph: "⇋", hint: "两实体关于对称面对称" },
+  gear: { label: "齿轮", glyph: "⚙", hint: "两个平行旋转轴，齿数比 A/B" },
+  rack: { label: "齿轮齿条", glyph: "⇆", hint: "A 为旋转轴，B 为直线或平面法向" },
+  screw: { label: "螺旋", glyph: "↻", hint: "两根共轴的旋转参考，每圈行程为导程" },
   width: { label: "宽度", glyph: "⫿", hint: "将凸耳居中于凹槽两面" },
 };
 
 export const PRESET_PARTS: { kind: string; name: string; desc: string }[] = [
-  { kind: "plate", name: "带孔底板 Plate", desc: "100×80×12 mm 带通孔底板" },
+  { kind: "plate", name: "带孔底板 Plate", desc: "80×60×12 mm 带通孔底板" },
   { kind: "shaft", name: "圆柱轴 Shaft", desc: "Ø20×60 mm 标准轴" },
-  { kind: "collar", name: "套筒 Collar", desc: "Ø34/Ø20×24 mm 轴套" },
+  { kind: "collar", name: "套筒 Collar", desc: "Ø36/Ø20×15 mm 轴套" },
   { kind: "bracket", name: "L型支架 Bracket", desc: "L型安装支架" },
-  { kind: "block", name: "方块 Block", desc: "40×40×40 mm 基准块" },
+  { kind: "block", name: "方块 Block", desc: "40×40×30 mm 基准块" },
+  { kind: "gear20", name: "20 齿直齿轮", desc: "模数 2 · Ø12 轴孔 · 演示齿形" },
+  { kind: "gear40", name: "40 齿直齿轮", desc: "模数 2 · Ø20 轴孔 · 演示齿形" },
 ];
 
 const COMP_COLOR_SWATCHES = ["#b7c3cf", "#dfc068", "#4b8fd6", "#e57845", "#56a36c", "#9b7bd4", "#d9e2ec"];
@@ -90,6 +97,7 @@ function mateSummaryText(m: MateView, comps: ComponentView[]): string {
         : m.kind === "concentric" && m.lockRotation
           ? " [锁转]"
           : "";
+  if (isMechanical(m.kind)) return `${base} [${driveRatio(m)}] (${compA}, ${compB})`;
   return `${base} (${compA}, ${compB})${extra}`;
 }
 
@@ -109,6 +117,7 @@ export interface AssemblyTreeHandlers {
   removeComponent(compId: string): void;
   renameItem(kind: string, id: string): void;
   editMate(mate: MateView): void;
+  driveMate(mate: MateView): void;
   repairMate(mateId: string): void;
   flipMate(mateId: string): void;
   toggleMateSuppress(mateId: string): void;
@@ -445,16 +454,17 @@ export function renderAssemblyTree(
         badgeClass: m.status === "unsatisfied" || m.status === "dangling" ? "err" : "",
         suppressed: m.suppressed,
         error: m.status === "unsatisfied" || m.status === "dangling",
-        tooltip: m.error || `${MATE_LABELS[m.kind]?.label ?? m.kind} · ${m.alignment || "auto"}`,
+        tooltip: m.error || (m.drive ? `${driveRatio(m)} · 右键驱动配合` : `${MATE_LABELS[m.kind]?.label ?? m.kind} · ${m.alignment || "auto"}`),
         onDblClick() {
           handlers.editMate(m);
         },
         onContext(x, y) {
           showContextMenu(
             [
+              ...(m.drive ? [{ id: "drive", label: "驱动配合…", icon: "rotateComponent" }] : []),
               { id: "edit", label: "编辑配合", icon: "mate" },
               ...(m.status === "dangling" ? [{ id: "repair", label: "自动修复引用", icon: "rebuild" }] : []),
-              { id: "flip", label: "反转配合对齐", icon: "normalTo" },
+              { id: "flip", label: isMechanical(m.kind) ? "反转传动方向并重新计数" : "反转配合对齐", icon: "normalTo" },
               { id: "suppress", label: m.suppressed ? "解除压缩" : "压缩", icon: "cancel" },
               { separator: true },
               { id: "delete", label: "删除配合", icon: "trash", danger: true },
@@ -462,7 +472,8 @@ export function renderAssemblyTree(
             x,
             y,
             (act) => {
-              if (act === "edit") handlers.editMate(m);
+              if (act === "drive") handlers.driveMate(m);
+              else if (act === "edit") handlers.editMate(m);
               else if (act === "repair") handlers.repairMate(m.id);
               else if (act === "flip") handlers.flipMate(m.id);
               else if (act === "suppress") handlers.toggleMateSuppress(m.id);
@@ -741,6 +752,7 @@ export function renderMatePM(
   const u = unitLabel(units);
   const stdKinds = ["coincident", "parallel", "perpendicular", "tangent", "concentric", "lock", "distance", "angle"];
   const advKinds = ["symmetric", "width"];
+  const mechanical = isMechanical(draft.kind);
   const availSet = new Set(draft.availableKinds.length ? draft.availableKinds : stdKinds);
   const ready =
     draft.kind === "symmetric"
@@ -760,7 +772,7 @@ export function renderMatePM(
           <button type="button" class="iconbtn cancel" id="pm-cancel" title="取消 (Esc)">✕</button>
         </div>
       </div>
-      <div class="pm-note">在 3D 视口依次点击不同零部件的面、边、轴或顶点。按 <strong>Tab</strong> 实时翻转对齐方向。</div>
+      <div class="pm-note">在 3D 视口依次点击不同零部件的面、边、轴或顶点。按 <strong>Tab</strong> 翻转${mechanical ? "传动" : "对齐"}方向。</div>
     </div>
     <div class="pm-body">
       <div class="pm-selbox ${draft.refs.length < 2 ? "active" : "populated"}">
@@ -780,7 +792,7 @@ export function renderMatePM(
       </div>
 
       ${draft.replaceIndex !== undefined ? `<div class="pm-msg-box">请在视口中重新选择参考 ${"ABCD"[draft.replaceIndex]}，其余参考将保留。</div>` : ""}
-      ${ready ? `
+      ${ready && !draft.editId ? `
         <div class="mate-subconfirm">
           <button type="button" class="pm-primary-btn" id="mate-add-next">✓ 添加配合并继续</button>
         </div>
@@ -820,13 +832,33 @@ export function renderMatePM(
             <label class="pm-check" style="margin-top:6px"><input type="checkbox" id="mate-lockrot" ${draft.lockRotation ? "checked" : ""}/>锁定旋转</label>
           ` : ""}
 
-          <div class="pm-row" style="margin-top:6px">
+          <div class="pm-row" style="margin-top:6px;${mechanical ? "display:none" : ""}">
             <label>配合对齐</label>
             <div class="pm-seg">
               <button type="button" data-align="aligned" class="${draft.alignment === "aligned" ? "on" : ""}" title="法向/轴向同向">同向对齐</button>
               <button type="button" data-align="antiAligned" class="${draft.alignment === "antiAligned" ? "on" : ""}" title="法向/轴向反向">反向对齐</button>
             </div>
           </div>
+        </div>
+      </div>
+
+      <div class="pm-group">
+        <div class="pm-group-hd">机械配合</div>
+        <div class="pm-group-body">
+          <div class="mate-kind-grid">
+            ${["gear","rack","screw"].map(k => {
+              const meta = MATE_LABELS[k]!;
+              return `<button type="button" class="mate-kind-btn ${draft.kind===k ? "active" : ""}" data-kind="${k}" title="${meta.hint}">
+                <span class="mate-glyph">${meta.glyph}</span><span>${meta.label}</span></button>`;
+            }).join("")}
+          </div>
+          ${mechanical ? `
+            <div class="pm-row drive-ratio"><label for="mate-val">${draft.kind==="gear" ? "齿数比 A/B" : "每转行程"}</label>
+              <input type="number" id="mate-val" step="any" value="${draft.kind==="gear" ? draft.value : Number((draft.value/fromUserUnit(1,units)).toPrecision(10))}"/>
+              ${draft.kind==="gear" ? "" : `<span class="unit">${u}</span>`}
+            </div>
+            <label class="pm-check"><input type="checkbox" id="mate-reverse" ${draft.flip ? "checked":""}/>反转传动方向</label>
+            <div class="pm-note">${MATE_LABELS[draft.kind]!.hint}。轴向需保持不变。确定后可右键配合进行驱动。${draft.editId ? "修改后按当前姿态重新计数。" : ""}</div>` : ""}
         </div>
       </div>
 
@@ -851,6 +883,7 @@ export function renderMatePM(
     </div>`;
 
   host.appendChild(wrap);
+  if (mechanical) wrap.querySelector(".drive-ratio")?.scrollIntoView({ block: "nearest" });
   wrap.querySelector("#pm-ok")?.addEventListener("click", handlers.commitAndClose);
   wrap.querySelector("#pm-cancel")?.addEventListener("click", handlers.cancel);
   wrap.querySelector("#mate-add-next")?.addEventListener("click", handlers.commitAndContinue);
@@ -871,7 +904,11 @@ export function renderMatePM(
           : nextKind === "angle" && draft.value === 0
             ? 45
             : draft.value;
-      handlers.update({ kind: nextKind, value: nextVal });
+      if (nextKind === draft.kind) return;
+      if (isMechanical(nextKind)) {
+        handlers.update({ kind: nextKind, value: nextKind === "gear" ? 1 : nextKind === "screw" ? 2 : 20,
+          flip:false, lockRotation:false, refs:draft.refs.slice(0,2) });
+      } else handlers.update({ kind: nextKind, value: nextVal, flip: false });
     });
   });
   wrap.querySelectorAll<HTMLButtonElement>("[data-align]").forEach((b) => {
@@ -880,9 +917,11 @@ export function renderMatePM(
   wrap.querySelector<HTMLInputElement>("#mate-val")?.addEventListener("change", (e) => {
     const raw = Number((e.target as HTMLInputElement).value);
     if (!Number.isFinite(raw)) return;
-    const val = draft.kind === "angle" ? raw : fromUserUnit(raw, units);
+    const val = draft.kind === "angle" || draft.kind === "gear" ? raw : fromUserUnit(raw, units);
     handlers.update({ value: val });
   });
+  wrap.querySelector<HTMLInputElement>("#mate-reverse")?.addEventListener("change", e =>
+    handlers.update({flip:(e.target as HTMLInputElement).checked}));
   wrap.querySelector("#mate-flip")?.addEventListener("click", () => handlers.update({ flip: !draft.flip }));
   wrap.querySelector<HTMLInputElement>("#mate-lockrot")?.addEventListener("change", (e) => {
     handlers.update({ lockRotation: (e.target as HTMLInputElement).checked });

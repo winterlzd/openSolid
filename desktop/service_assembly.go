@@ -61,21 +61,22 @@ type ComponentView struct {
 
 // MateView describes one assembly mate constraint and its solved state.
 type MateView struct {
-	BrokenRefs   []string     `json:"brokenRefs,omitempty"`
-	ID           string       `json:"id"`
-	Name         string       `json:"name"`
-	Kind         string       `json:"kind"`
-	RefA         cad.MateRef  `json:"refA"`
-	RefB         cad.MateRef  `json:"refB"`
-	RefC         *cad.MateRef `json:"refC,omitempty"`
-	RefD         *cad.MateRef `json:"refD,omitempty"`
-	Alignment    string       `json:"alignment"`
-	Value        float64      `json:"value"`
-	Flip         bool         `json:"flip"`
-	LockRotation bool         `json:"lockRotation,omitempty"`
-	Suppressed   bool         `json:"suppressed"`
-	Status       string       `json:"status"` // "satisfied"|"redundant"|"unsatisfied"|"suppressed"
-	Error        string       `json:"error,omitempty"`
+	Drive        *cad.DriveReadout `json:"drive,omitempty"`
+	BrokenRefs   []string          `json:"brokenRefs,omitempty"`
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	Kind         string            `json:"kind"`
+	RefA         cad.MateRef       `json:"refA"`
+	RefB         cad.MateRef       `json:"refB"`
+	RefC         *cad.MateRef      `json:"refC,omitempty"`
+	RefD         *cad.MateRef      `json:"refD,omitempty"`
+	Alignment    string            `json:"alignment"`
+	Value        float64           `json:"value"`
+	Flip         bool              `json:"flip"`
+	LockRotation bool              `json:"lockRotation,omitempty"`
+	Suppressed   bool              `json:"suppressed"`
+	Status       string            `json:"status"` // "satisfied"|"redundant"|"unsatisfied"|"suppressed"
+	Error        string            `json:"error,omitempty"`
 }
 
 // InterferencePairView describes one interfering or coincident pair with optional overlap geometry.
@@ -239,6 +240,10 @@ func (s *Solid) PreviewMate(in MateInput) (Snapshot, error) {
 			s.mu.Unlock()
 			return Snapshot{}, err
 		}
+	}
+	if err := targetMate.ResetTransmission(trial); err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
 	}
 	solveRes := cad.SolveAssembly(trial, cad.AssemblySolveOptions{SkipDOF: true})
 	snap := s.buildAssemblySnapshotWithOverrides(t, trial, solveRes, true)
@@ -596,6 +601,9 @@ func (s *Solid) SetComponentTransform(compID string, pos cad.Vec3, rot cad.Quat)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到零部件：%s", compID)
 	}
+	if hasActiveDrive(t.asmDoc) {
+		return s.tryDriveTransform(t, c, cad.Pose{Pos: pos, Rot: rot.Normalize()}, "变换零部件")
+	}
 	t.pushUndo("变换零部件 " + c.Name)
 	c.Pose = cad.Pose{Pos: pos, Rot: rot.Normalize()}
 	t.lastInterference = nil
@@ -626,6 +634,11 @@ func (s *Solid) MoveComponentDelta(compID string, dx, dy, dz float64) (Snapshot,
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("所选零部件已固定，无法移动")
+	}
+	if hasActiveDrive(t.asmDoc) {
+		pose := c.Pose
+		pose.Pos = pose.Pos.Add(cad.V3(dx, dy, dz))
+		return s.tryDriveTransform(t, c, pose, "移动零部件")
 	}
 	t.pushUndo("移动零部件 " + c.Name)
 	c.Pose.Pos = c.Pose.Pos.Add(cad.V3(dx, dy, dz))
@@ -658,11 +671,16 @@ func (s *Solid) RotateComponentDelta(compID string, rxDeg, ryDeg, rzDeg float64)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("所选零部件已固定，无法旋转")
 	}
-	t.pushUndo("旋转零部件 " + c.Name)
 	qx := cad.QuatFromAxisAngle(cad.V3(1, 0, 0), rxDeg*math.Pi/180.0)
 	qy := cad.QuatFromAxisAngle(cad.V3(0, 1, 0), ryDeg*math.Pi/180.0)
 	qz := cad.QuatFromAxisAngle(cad.V3(0, 0, 1), rzDeg*math.Pi/180.0)
 	qDelta := qz.Mul(qy).Mul(qx).Normalize()
+	if hasActiveDrive(t.asmDoc) {
+		pose := c.Pose
+		pose.Rot = qDelta.Mul(c.Pose.Rot.Normalize()).Normalize()
+		return s.tryDriveTransform(t, c, pose, "旋转零部件")
+	}
+	t.pushUndo("旋转零部件 " + c.Name)
 	c.Pose.Rot = qDelta.Mul(c.Pose.Rot.Normalize()).Normalize()
 	t.lastInterference = nil
 	t.syncDirty()
@@ -849,6 +867,16 @@ func (s *Solid) AddMate(in MateInput) (Snapshot, error) {
 		s.mu.Unlock()
 		return Snapshot{}, err
 	}
+	if m.Kind.Mechanical() || hasActiveDrive(t.asmDoc) {
+		trial := cloneAssemblyDoc(t.asmDoc)
+		if trial == nil {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("无法创建配合试算")
+		}
+		m.ID = trial.NewID("m")
+		trial.Mates = append(trial.Mates, m)
+		return s.commitMateTrial(t, trial, m.ID, "添加配合")
+	}
 	t.pushUndo("添加配合")
 	m.ID = t.asmDoc.NewID("m")
 	t.asmDoc.Mates = append(t.asmDoc.Mates, m)
@@ -979,6 +1007,15 @@ func (s *Solid) FlipMateAlignment(mateID string) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到配合：%s", mateID)
 	}
+	if m.Kind.Mechanical() {
+		trial := cloneAssemblyDoc(t.asmDoc)
+		if trial == nil {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("无法创建配合试算")
+		}
+		trial.Mate(m.ID).Flip = !m.Flip
+		return s.commitMateTrial(t, trial, m.ID, "反转传动方向")
+	}
 	t.pushUndo("反转配合对齐 " + m.Name)
 	switch m.Alignment {
 	case "aligned":
@@ -1042,12 +1079,23 @@ func (s *Solid) DragComponent(compID string, targetPos cad.Vec3, targetRot *cad.
 		return snap, fmt.Errorf("所选零部件已固定，无法移动")
 	}
 
-	solveRes := cad.SolveAssembly(t.asmDoc, cad.AssemblySolveOptions{
+	trial := t.asmDoc
+	if hasActiveDrive(trial) {
+		trial = t.asmDoc.MotionCopy()
+	}
+	solveRes := cad.SolveAssembly(trial, cad.AssemblySolveOptions{
 		DragCompID:    compID,
 		DragTargetPos: &targetPos,
 		DragTargetRot: targetRot,
 		SkipDOF:       true,
 	})
+	if trial != t.asmDoc {
+		if !solveRes.Converged || solveRes.MaxResid > 1e-5 {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("拖动超出传动配合允许的范围")
+		}
+		t.asmDoc.ApplyMotion(trial)
+	}
 	if t.asmBuild != nil {
 		t.asmBuild.Solve.Converged = solveRes.Converged
 		t.asmBuild.Solve.MaxResid = solveRes.MaxResid
@@ -1611,6 +1659,7 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 			}
 		}
 		mateViews = append(mateViews, MateView{
+			Drive:        m.DriveReadout(doc),
 			BrokenRefs:   append([]string{}, m.BrokenRefs...),
 			ID:           m.ID,
 			Name:         m.Name,
@@ -1759,7 +1808,7 @@ func knownMateKind(k cad.MateKind) bool {
 	switch k {
 	case cad.MateCoincident, cad.MateConcentric, cad.MateParallel, cad.MatePerpendicular,
 		cad.MateTangent, cad.MateDistance, cad.MateAngle, cad.MateLock,
-		cad.MateWidth, cad.MateSymmetric:
+		cad.MateWidth, cad.MateSymmetric, cad.MateGear, cad.MateRack, cad.MateScrew:
 		return true
 	}
 	return false
@@ -1787,6 +1836,12 @@ func mateKindLabel(k cad.MateKind) string {
 		return "宽度"
 	case cad.MateSymmetric:
 		return "对称"
+	case cad.MateGear:
+		return "齿轮"
+	case cad.MateRack:
+		return "齿轮齿条"
+	case cad.MateScrew:
+		return "螺旋"
 	}
 	return "配合"
 }

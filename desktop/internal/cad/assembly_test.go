@@ -54,7 +54,7 @@ func TestQuatAndPoseMathRoundTrip(t *testing.T) {
 }
 
 func TestPresetPartsWatertight(t *testing.T) {
-	kinds := []string{"plate", "block", "shaft", "collar", "bracket"}
+	kinds := []string{"plate", "block", "shaft", "collar", "bracket", "gear20", "gear40"}
 	for _, k := range kinds {
 		doc := NewPresetPart(k)
 		res := doc.Rebuild()

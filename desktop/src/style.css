@@ -2782,3 +2782,19 @@ dialog.tolerance-dialog { width: min(364px, 96vw); }
   overflow-wrap: anywhere; user-select: text;
 }
 .tolerance-dialog [data-legacy] { color: #925019; }
+
+dialog.drive-dialog {
+  width: min(292px,94vw); margin: auto auto auto min(12px, 3vw); font-variant-numeric: tabular-nums;
+}
+.drive-dialog::backdrop { background: #0d1e340e; }
+.drive-dialog .design-subtitle, .drive-ratio { margin: 7px 0; }
+.drive-dialog section > label { display: grid; grid-template-columns: 66px minmax(0,1fr); align-items: center; margin: 6px 0; }
+.drive-dialog select { font: inherit; padding: 4px; background: white; color: inherit; border: 1px solid #adb9c7; }
+.drive-dialog .drive-steps, .drive-motion { display: flex; align-items: center; gap: 4px; margin: 9px 0; }
+.drive-dialog .drive-steps button { flex: 1; min-width: 0; padding: 4px 3px; }
+.drive-motion button { min-width: 64px; }
+.drive-dialog .drive-motion input[type=range] { flex: 1; min-width: 0; padding: 0; accent-color: var(--accent); }
+.drive-dialog [data-amount] { flex: 1; overflow-wrap: anywhere; color: var(--ink-muted); }
+.drive-dialog output { display: grid; grid-template-columns: 1fr auto; gap: 5px; background: white; padding: 9px 10px; border: 1px solid var(--panel-line); }
+.drive-dialog output strong { text-align: right; }
+.drive-dialog footer { justify-content: flex-end; }

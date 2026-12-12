@@ -599,6 +599,14 @@ export interface DrawingViewSummary {
   projected: ProjectedViewResult;
 }
 
+export interface DriveReadout {
+  /** degrees */
+  angleA: number;
+  angleB: number;
+  /** rack B or relative screw travel (B-A), mm */
+  travel: number;
+}
+
 /** EdgeGroupView describes a logical CAD edge chain on a tessellated body. */
 export interface EdgeGroupView {
   edgeId: number;
@@ -1030,6 +1038,7 @@ export interface MassResult {
 
 /** Mate defines a 3D geometric constraint between components or assembly reference geometry. */
 export interface Mate {
+  motion?: TransmissionReference;
   id: string;
   name: string;
   kind: MateKind;
@@ -1041,7 +1050,7 @@ export interface Mate {
   refD?: MateRef;
   /** "aligned" | "antiAligned" | "auto" */
   alignment?: string;
-  /** mm for Distance, degrees for Angle */
+  /** distance mm, angle degrees, gear ratio A/B, rack/screw mm/rev */
   value?: number;
   flip?: boolean;
   /** Concentric lock-rotation option */
@@ -1073,7 +1082,7 @@ export interface MateInput {
 }
 
 /** MateKind names an assembly mate constraint type. */
-export type MateKind = "coincident" | "concentric" | "parallel" | "perpendicular" | "tangent" | "distance" | "angle" | "lock" | "width" | "symmetric";
+export type MateKind = "coincident" | "concentric" | "parallel" | "perpendicular" | "tangent" | "distance" | "angle" | "lock" | "width" | "symmetric" | "gear" | "rack" | "screw";
 
 /** MateRef identifies a geometric entity on a component (or assembly reference plane/origin when ComponentID == ""). */
 export interface MateRef {
@@ -1092,6 +1101,7 @@ export interface MateRef {
 
 /** MateView describes one assembly mate constraint and its solved state. */
 export interface MateView {
+  drive?: DriveReadout;
   brokenRefs?: string[];
   id: string;
   name: string;
@@ -1550,6 +1560,18 @@ export interface TitleBlock {
  */
 export type TopoID = string;
 
+/**
+ * TransmissionReference stores only the zero positions and continuous angles.
+ * Local axis geometry is still resolved through MateRef on every rebuild.
+ */
+export interface TransmissionReference {
+  zeroA: Pose;
+  zeroB: Pose;
+  /** radians, including whole revolutions */
+  angleA: number;
+  angleB: number;
+}
+
 /** Vec2 is a point or vector in a sketch's plane, in millimetres. */
 export interface Vec2 {
   x: number;
@@ -1762,6 +1784,7 @@ export const Solid = {
    * using the K1 soft-objective solver without running 3D rebuilds mid-drag.
    */
   dragPoint: bind<[string, number, Vec2], Snapshot>("Solid.DragPoint", (entity: string, point: number, pos: Vec2) => [entity, point, pos]),
+  driveMate: bind<[string, string, number, string, number], Snapshot>("Solid.DriveMate", (id: string, driver: string, degrees: number, docID: string, revision: number) => [id, driver, degrees, docID, revision]),
   /**
    * EditProjection detaches one or more converted entities, or rebinds one
    * projected entity to a different edge without changing its ID.
@@ -1873,6 +1896,7 @@ export const Solid = {
    * a lightweight Snapshot (BodiesOmitted: true) with preview component poses.
    */
   previewMate: bind<[MateInput], Snapshot>("Solid.PreviewMate", (in_: MateInput) => [in_]),
+  previewMateDrive: bind<[string, string, number, string, number], Snapshot>("Solid.PreviewMateDrive", (id: string, driver: string, degrees: number, docID: string, revision: number) => [id, driver, degrees, docID, revision]),
   /** RaiseMessage shows a one-line result in the status bar. */
   raiseMessage: bind<[string], Snapshot>("Solid.RaiseMessage", (text: string) => [text]),
   /**

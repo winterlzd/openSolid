@@ -406,6 +406,7 @@ export class Viewport {
   };
 
   selectionFilter: SelectionFilter = "all";
+  preferMateAxis = false;
   boxSelectionEnabled = true;
 
   private raycaster = new THREE.Raycaster();
@@ -1935,7 +1936,7 @@ export class Viewport {
     if (this.isAssemblyMode()) {
       this.lastAsmPick = null;
       // 1) Assembly Origin pick when visible
-      if (this.visibility.origin && (filter === "all" || filter === "vertex")) {
+      if (this.visibility.origin && ((filter === "all" && !this.preferMateAxis) || filter === "vertex")) {
         const op = this.project(new THREE.Vector3(0, 0, 0));
         if (!op.behind && Math.hypot(op.x - x, op.y - y) <= 9) {
           return {
@@ -1963,6 +1964,7 @@ export class Viewport {
           (px, py) => this.toNDC(px, py),
           (p) => this.project(p),
           this.raycaster,
+          this.preferMateAxis,
         );
         if (asmHit) {
           this.lastAsmPick = asmHit;

@@ -158,7 +158,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `ref_geom` | 创建或删除参考基准面与参考轴 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
 | `sketch` | 显式 2D 参数化草图与约束编辑（仅在需要时使用） | `action`: `begin` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities` \| `add_relation` \| `add_dimension` \| `update_dimension` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` |
 | `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `flat-dxf` \| `step-exact` \| `iges` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `svg` \| `dxf`；`path`；导出草图 DXF 时可选 `sketchId` |
-| `assembly` | 3D 装配体创建、配合、阵列、爆炸、干涉与质量评估 | `action`: `create_from_parts` \| `insert` \| `set_configuration` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `interference` \| `mass` \| `inspect` |
+| `assembly` | 3D 装配体创建、配合、阵列、爆炸、干涉与质量评估 | `action`: `create_from_parts` \| `insert` \| `set_configuration` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mate` \| `drive_mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `interference` \| `mass` \| `inspect` |
 | `drawing` | 2D 工程图创建、图纸/视图管理、BOM、序号与标注 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view` \| `move_view` \| `delete_view` \| `add_dimension` \| `reattach_dimension` \| `move_dimension` \| `set_tolerance` \| `delete_dimension` \| `add_note` \| `add_bom` \| `auto_balloon` \| `auto_centermarks` \| `inspect` |
 
 #### 工程图公差与标注位置
@@ -198,6 +198,20 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `assembly` 的 `insert` 可选 `configurationId`，省略则跟随源零件。对已有直接实例调用 `{"action":"set_configuration","componentId":"c2","configurationId":"cfg18"}`。空字符串恢复跟随，未传入标识则拒绝。实例配置不会改变已打开源零件的活动行。阵列继承源实例。
 - `assembly` 的 `inspect` 以 `configurationId` 表示固定引用，`resolvedId` 与 `configurationName` 表示实际使用行，`configurations` 列出可选行。源行失效时返回 `configurationError`，不会静默替换，需重新指定或撤销源修改。失败时禁用质量、干涉和几何交付。
 - `drawing` 的 `auto_balloon` 可建立关联明细表，`inspect` 返回 `bom[].rows`，包括序号、零件名、配置标识、材料、数量和网格单件质量 `kgEach`。不返回网格或源文档。可用 [三种安装板](testdata/r5/mixed-plates.osa) 验证。
+
+#### 装配机械配合
+
+用 `workspace.open` 打开 [双齿轮样件](testdata/r5/gear-pair.osa) 的本机绝对路径。对 `assembly` 依次传入下列参数。第一步可查看配合 ID，第二步驱动小齿轮，第三步由大齿轮反向驱动。
+
+```json
+{"action":"inspect"}
+{"action":"drive_mate","mateId":"m8","driver":"A","value":450}
+{"action":"drive_mate","mateId":"m8","driver":"B","value":-90}
+```
+
+- `drive_mate` 的 `value` 是本次角度增量（度），默认驱动 A。每次成功执行产生一条撤销记录。返回 `drive.angleA`、`drive.angleB`（累计角度）与 `drive.travel`（毫米）。示例两次结果分别为 450° / −225° 与 630° / −315°。被抑制或失效的配合、固定的输入端、无法满足全部约束的运动均不会提交。
+- `insert` 预设件含 `gear20`、`gear40`。创建或编辑时使用 `mate` / `update_mate`，用 `refA`、`refB` 指定不同零部件的参考。此时 `mateKind:"gear"` 的 `value` 为正齿数比 A/B，要求平行轴，默认 A 与 B 反向。`rack` 的 A 为小齿轮轴、B 为垂直于轴的齿条方向，只支持 A 输入。`screw` 要求同轴。后两者的 `value` 是每转行程（mm），`flip:true` 翻转传动方向。编辑会重新设定起始姿态。
+- 需另用标准配合保持支撑方向。轴参考可用圆柱面、圆边或轴；齿条方向可用直边或平面法向。驱动不执行碰撞检测，需要时在提交后调用 `assembly.interference`。多圈输入应使用 `drive_mate`。
 
 #### 视口与引用诊断
 
