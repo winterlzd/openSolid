@@ -409,6 +409,7 @@ func (doc *DrawingDoc) Rebuild(sheetID string, resolver PartResolver) *DrawingBu
 		}
 	}
 
+	res.refreshBalloons(sh)
 	for _, v := range sh.Views {
 		if pv := res.Views[v.ID]; pv != nil && v.ShowLabel && pv.Error == "" {
 			pv.Caption = projectionCaption(v, pv)

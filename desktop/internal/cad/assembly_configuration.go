@@ -1,0 +1,133 @@
+package cad
+
+import "fmt"
+
+// ConfigurationChoice is a compact source row for a component or view picker.
+type ConfigurationChoice struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func (d *Document) ConfigurationChoices() []ConfigurationChoice {
+	choices := []ConfigurationChoice{}
+	if d != nil && d.Design != nil {
+		for _, row := range d.Design.Rows {
+			if row != nil {
+				choices = append(choices, ConfigurationChoice{ID: row.ID, Name: row.Name})
+			}
+		}
+	}
+	return choices
+}
+
+type selectionKey struct {
+	doc *Document
+	id  string
+}
+
+type configuredPart struct {
+	doc   *Document
+	build *BuildResult
+	err   error
+}
+
+// A cache lives for one rebuild. An embedded fallback with stale bytes must
+// never substitute for a missing row in a successfully resolved live source.
+type configurationCache map[selectionKey]configuredPart
+
+func (cache configurationCache) resolve(doc *Document, build *BuildResult, pin string) (*Document, *BuildResult, error) {
+	if doc == nil {
+		return nil, nil, fmt.Errorf("未找到引用的零件")
+	}
+	if pin == "" {
+		if build == nil {
+			build = doc.Rebuild()
+		}
+		return doc, build, nil
+	}
+	if doc.Design == nil || doc.Design.row(pin) == nil {
+		return nil, nil, fmt.Errorf("引用的配置 %q 不存在，请重新指定配置", pin)
+	}
+	key := selectionKey{doc, pin}
+	if item, ok := cache[key]; ok {
+		return item.doc, item.build, item.err
+	}
+	var err error
+	if pin != doc.Design.ActiveID {
+		doc, build, err = doc.ApplyDesign(DesignChange{Action: "activate", ID: pin})
+	} else if build == nil {
+		build = doc.Rebuild()
+	}
+	if err == nil {
+		err = doc.CheckModel(build)
+	}
+	if err != nil {
+		err = fmt.Errorf("无法使用配置 %q：%w", pin, err)
+		doc, build = nil, nil
+	}
+	cache[key] = configuredPart{doc, build, err}
+	return doc, build, err
+}
+
+func (r *ResolvedComponent) resolvePart(resolver PartResolver, cache configurationCache) error {
+	c := r.Comp
+	var doc *Document
+	var build *BuildResult
+	var err error
+	if resolver != nil && (c.SourceDocID != "" || c.SourcePath != "") {
+		doc, build, err = resolver.ResolvePart(c.SourceDocID, c.SourcePath)
+	}
+	if doc == nil {
+		doc, build = c.EmbeddedPart, nil
+		if doc == nil && err != nil {
+			if c.ConfigurationID != "" {
+				r.ConfigurationError = err.Error()
+			}
+			return err
+		}
+	}
+	r.SourcePart = doc
+	doc, build, err = cache.resolve(doc, build, c.ConfigurationID)
+	if err != nil {
+		if c.ConfigurationID != "" {
+			r.ConfigurationError = err.Error()
+		}
+		return err
+	}
+	if doc.Design != nil {
+		row := doc.Design.active()
+		r.ResolvedID, r.ConfigurationName = row.ID, row.Name
+	}
+	r.PartDoc, r.PartBuild = doc, build
+	r.LocalMeshes = build.Bodies
+	r.LocalTess = build.BodyTess
+	if len(r.LocalTess) != len(r.LocalMeshes) {
+		r.LocalTess = make([]*Tessellation, len(r.LocalMeshes))
+		for i, m := range r.LocalMeshes {
+			r.LocalTess[i] = m.BuildTessellation(fmt.Sprintf("%s_b%d", c.ID, i+1))
+		}
+	}
+	return nil
+}
+
+// CheckConfigurations guards engineering queries against partial results.
+func (b *AssemblyBuildResult) CheckConfigurations() error {
+	if b == nil {
+		return fmt.Errorf("装配体尚未重建")
+	}
+	for _, rc := range b.Components {
+		if rc != nil && rc.Comp != nil && !rc.Comp.Suppressed && rc.ConfigurationError != "" {
+			return fmt.Errorf("%s：%s", rc.Comp.Name, rc.ConfigurationError)
+		}
+	}
+	return nil
+}
+
+func (a *AssemblyDoc) hasPins() bool {
+	for _, c := range a.Components {
+		if c != nil && c.ConfigurationID != "" {
+			return true
+		}
+	}
+	return false
+}

@@ -64,6 +64,7 @@ import {
   renderComponentPatternPM,
   renderExplodedViewPM,
   renderInsertComponentPM,
+  showComponentConfiguration,
   renderInterferencePM,
   renderMatePM,
   renderMoveRotateComponentPM,
@@ -1802,6 +1803,13 @@ function renderTreePanel() {
           } catch (err) {
             showToast(err, true);
           }
+        },
+        configure(comp) {
+          if (!snap) return;
+          const { docId, revision } = snap;
+          showComponentConfiguration(comp, async id => {
+            apply(await Solid.setComponentConfiguration(comp.id, id, docId, revision));
+          });
         },
         openPart(compId) {
           void Solid.openComponentPart(compId).then(apply).catch((err) => showToast(err, true));
@@ -4658,6 +4666,7 @@ async function handleAssemblyCommand(id: string) {
       ...insertDraft,
       mode: openParts.length > 0 ? "openDoc" : "preset",
       sourceDocId: openParts[0]?.id ?? "",
+      configurationId: "",
       fixed: asm.components.length === 0,
     };
     asmPanel = "insert";
@@ -4747,6 +4756,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
     const openParts = (snap?.tabs ?? []).filter((t) => t.kind === "part");
     renderInsertComponentPM(panel, openParts, insertDraft, units, asm.components.length === 0, {
       update(patch) {
+        if (patch.sourceDocId && patch.sourceDocId !== insertDraft.sourceDocId) patch.configurationId = "";
         insertDraft = { ...insertDraft, ...patch };
         renderProps();
       },
@@ -4754,6 +4764,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
         try {
           const input = {
             sourceDocId: insertDraft.mode === "openDoc" ? insertDraft.sourceDocId : "",
+            configurationId: insertDraft.mode === "openDoc" ? insertDraft.configurationId : "",
             presetKind: insertDraft.mode === "preset" ? insertDraft.presetKind : "",
             pos: insertDraft.pos,
             hasPos: insertDraft.useCustomPos,

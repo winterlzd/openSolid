@@ -738,8 +738,15 @@ func UnmarshalDocument(data []byte) (*Document, error) {
 	if err := json.Unmarshal(data, &d); err != nil {
 		return nil, fmt.Errorf("文档格式无法识别: %w", err)
 	}
+	if err := d.validateLoaded(); err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+func (d *Document) validateLoaded() error {
 	if d.Version > DocumentVersion {
-		return nil, fmt.Errorf("文档版本 %d 高于本程序支持的 %d", d.Version, DocumentVersion)
+		return fmt.Errorf("文档版本 %d 高于本程序支持的 %d", d.Version, DocumentVersion)
 	}
 	if d.Version < 1 {
 		d.Version = 1
@@ -749,44 +756,44 @@ func UnmarshalDocument(data []byte) (*Document, error) {
 	}
 	if d.Imported != nil {
 		if _, _, _, err := d.Imported.decode(true); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	for _, f := range d.Features {
 		if f == nil {
-			return nil, fmt.Errorf("零件包含空特征")
+			return fmt.Errorf("零件包含空特征")
 		}
 	}
 	for _, p := range d.RefPlanes {
 		if p == nil {
-			return nil, fmt.Errorf("零件包含空基准面")
+			return fmt.Errorf("零件包含空基准面")
 		}
 	}
 	for _, p := range d.RefAxes {
 		if p == nil {
-			return nil, fmt.Errorf("零件包含空基准轴")
+			return fmt.Errorf("零件包含空基准轴")
 		}
 	}
 	for _, p := range d.RefPoints {
 		if p == nil {
-			return nil, fmt.Errorf("零件包含空参考点")
+			return fmt.Errorf("零件包含空参考点")
 		}
 	}
 	for _, s := range d.Sketches {
 		if s == nil {
-			return nil, fmt.Errorf("零件包含空草图")
+			return fmt.Errorf("零件包含空草图")
 		}
 		for _, e := range s.Entities {
 			if e == nil {
-				return nil, fmt.Errorf("草图 %s 包含空图元", s.Name)
+				return fmt.Errorf("草图 %s 包含空图元", s.Name)
 			}
 			if ref := e.Projection; ref != nil && (ref.EdgeID == "" || ref.CurveKind == "" || (ref.FaceID != "") != (ref.Boundary != "")) {
-				return nil, fmt.Errorf("草图 %s 包含不完整的转换引用", s.Name)
+				return fmt.Errorf("草图 %s 包含不完整的转换引用", s.Name)
 			}
 		}
 		for _, c := range s.Constraints {
 			if c == nil {
-				return nil, fmt.Errorf("草图 %s 包含空约束", s.Name)
+				return fmt.Errorf("草图 %s 包含空约束", s.Name)
 			}
 		}
 		if s.Plane.Normal().Len() < 0.5 {
@@ -797,10 +804,10 @@ func UnmarshalDocument(data []byte) (*Document, error) {
 	}
 	if d.Design != nil {
 		if err := d.validateDesign(d.designBindings(), true); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return &d, nil
+	return nil
 }
 
 // FeatureSummary is what the feature manager shows for one entry.

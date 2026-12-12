@@ -354,7 +354,7 @@ export function renderDrawingTree(
             kind: "balloon",
             id: bl.id,
             iconName: "balloon",
-            label: `零件序号 #${bl.itemNo}`,
+            label: bl.error ? "零件序号 · 引用失效" : `零件序号 #${bl.itemNo}`,
             selected: opts.selectedKind === "balloon" && opts.selectedId === bl.id,
             onContext(x, y) {
               showContextMenu([{ id: "delete", label: "删除零件序号", icon: "trash", danger: true }], x, y, () => handlers.deleteBalloon(bl.id));
@@ -924,7 +924,7 @@ export function renderBOMPM(
                     <td>${r.itemNo}</td>
                     <td title="${escapeHTML(r.material || "")} · ${r.massKg.toFixed(3)} kg">${escapeHTML(r.partName)}</td>
                     <td class="tabular">${r.quantity}</td>
-                    <td><input type="text" class="bom-desc-in" data-bom-id="${escapeHTML(bom.id)}" data-part="${escapeHTML(r.partName)}" value="${escapeHTML(r.description || "")}" placeholder="输入规格说明…"/></td>
+                    <td><input type="text" class="bom-desc-in" data-bom-id="${escapeHTML(bom.id)}" data-part="${escapeHTML(r.rowKey || r.partName)}" value="${escapeHTML(r.description || "")}" placeholder="输入规格说明…"/></td>
                   </tr>`).join("")}
               </tbody>
             </table>

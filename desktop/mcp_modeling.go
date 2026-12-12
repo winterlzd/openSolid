@@ -1809,3 +1809,37 @@ func projectionSelection(args mcpSketchArgs) (edges []cad.EdgeRef, faces []cad.F
 	}
 	return edges, faces
 }
+
+func addConfigurationSummary(item map[string]any, rc *cad.ResolvedComponent) {
+	if rc.Comp.ConfigurationID != "" {
+		item["configurationId"] = rc.Comp.ConfigurationID
+	}
+	if rc.ConfigurationError != "" {
+		item["configurationError"] = rc.ConfigurationError
+	}
+	if rc.ResolvedID != "" {
+		item["resolvedId"] = rc.ResolvedID
+		item["configurationName"] = rc.ConfigurationName
+	}
+	if choices := rc.SourcePart.ConfigurationChoices(); len(choices) > 0 {
+		item["configurations"] = choices
+	}
+}
+
+// Keep assembly drawings readable without returning projections, reference
+// geometry, component ID arrays or the embedded documents.
+func compactBOM(sh *cad.DrawingSheet) []map[string]any {
+	out := []map[string]any{}
+	for _, table := range sh.BOMTables {
+		rows := []map[string]any{}
+		for _, row := range table.Rows {
+			item := map[string]any{"item": row.ItemNo, "partName": row.PartName, "qty": row.Quantity, "kgEach": round4(row.MassKg), "material": row.Material}
+			if row.ConfigurationID != "" {
+				item["configurationId"] = row.ConfigurationID
+			}
+			rows = append(rows, item)
+		}
+		out = append(out, map[string]any{"viewId": table.ViewID, "rows": rows})
+	}
+	return out
+}

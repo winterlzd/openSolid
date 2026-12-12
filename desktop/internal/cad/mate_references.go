@@ -50,6 +50,9 @@ func refreshMateRef(ref *MateRef, byID map[string]*ResolvedComponent) error {
 	if rc.Comp.Suppressed {
 		return fmt.Errorf("零部件 %s 已压缩", rc.Comp.Name)
 	}
+	if rc.ConfigurationError != "" {
+		return fmt.Errorf("%s：%s", rc.Comp.Name, rc.ConfigurationError)
+	}
 	// Legacy points and coordinate-based datums have no topology binding.
 	if ref.TopoID == "" {
 		return nil

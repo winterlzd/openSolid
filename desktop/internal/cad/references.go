@@ -216,8 +216,8 @@ func (d *Document) CheckModel(build *BuildResult) error {
 }
 
 func (a *AssemblyDoc) CheckModel(build *AssemblyBuildResult) error {
-	if build == nil {
-		return fmt.Errorf("装配体尚未重建")
+	if err := build.CheckConfigurations(); err != nil {
+		return err
 	}
 	if a != nil {
 		for _, m := range a.Mates {

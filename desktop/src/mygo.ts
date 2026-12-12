@@ -6,6 +6,8 @@ import { bind, event } from "mygo-runtime";
 
 /** AssemblyComponent represents one part instance placed inside an assembly. */
 export interface AssemblyComponent {
+  /** empty follows active source row */
+  configurationId?: string;
   id: string;
   /** e.g. "Part1<1>" */
   name: string;
@@ -108,6 +110,9 @@ export interface AssemblyView {
 
 /** BOMRow is one aggregated Bill of Materials line item for an assembly drawing. */
 export interface BOMRow {
+  rowKey?: string;
+  configurationId?: string;
+  configurationName?: string;
   itemNo: number;
   componentIds?: string[];
   partName: string;
@@ -194,6 +199,11 @@ export interface ComponentPattern {
 
 /** ComponentView represents one real or pattern-expanded component instance in the viewport & tree. */
 export interface ComponentView {
+  configurationId?: string;
+  configurationName?: string;
+  resolvedId?: string;
+  configurationError?: string;
+  configurations?: ConfigurationChoice[];
   id: string;
   name: string;
   partName: string;
@@ -220,6 +230,12 @@ export interface ComponentView {
   remainingDof: number;
   bodies: BodyView[];
   volume: number;
+}
+
+/** ConfigurationChoice is a compact source row for a component or view picker. */
+export interface ConfigurationChoice {
+  id: string;
+  name: string;
 }
 
 export interface ConfigurationInfo {
@@ -340,6 +356,7 @@ export type DocKind = "part" | "assembly" | "drawing";
 
 /** DocTabSummary describes one open document tab for the UI tab bar and pickers. */
 export interface DocTabSummary {
+  configurations?: ConfigurationChoice[];
   id: string;
   /** "part" | "assembly" | "drawing" */
   kind: string;
@@ -372,6 +389,7 @@ export interface Document {
 
 /** DrawingBalloon is an item-number callout linked to a BOM row on an assembly view. */
 export interface DrawingBalloon {
+  error?: string;
   id: string;
   viewId: string;
   componentId?: string;
@@ -897,6 +915,7 @@ export interface InertiaTensor {
 
 /** InsertComponentInput specifies a part to insert into the active assembly. */
 export interface InsertComponentInput {
+  configurationId?: string;
   sourceDocId?: string;
   sourcePath?: string;
   presetKind?: string;
@@ -937,6 +956,7 @@ export interface Line2D {
 
 /** MassResult summarizes solid mass properties across all bodies. */
 export interface MassResult {
+  error?: string;
   volume: number;
   area: number;
   centerOfMass: Vec3;
@@ -1820,6 +1840,12 @@ export const Solid = {
   setActiveExplodedView: bind<[string, number], Snapshot>("Solid.SetActiveExplodedView", (viewID: string, factor: number) => [viewID, factor]),
   /** SetComponentAppearance updates color, transparency, visibility, and per-component display style. */
   setComponentAppearance: bind<[string, string, boolean, boolean, string], Snapshot>("Solid.SetComponentAppearance", (compID: string, color: string, transparent: boolean, hidden: boolean, displayStyle: string) => [compID, color, transparent, hidden, displayStyle]),
+  /**
+   * SetComponentConfiguration changes a single direct component. A blank ID
+   * follows the source tab. Solve on a copy to keep unsuccessful requests out
+   * of the undo stack, parts, linked drawings, and cached interference.
+   */
+  setComponentConfiguration: bind<[string, string, string, number], Snapshot>("Solid.SetComponentConfiguration", (compID: string, id: string, docID: string, revision: number) => [compID, id, docID, revision]),
   /** SetComponentTransform directly sets a component's rigid pose (pos, rot) and re-solves the assembly. */
   setComponentTransform: bind<[string, Vec3, Quat], Snapshot>("Solid.SetComponentTransform", (compID: string, pos: Vec3, rot: Quat) => [compID, pos, rot]),
   /** SetEntityPoints moves entity points directly, without dragging constraints. */

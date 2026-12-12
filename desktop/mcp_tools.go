@@ -411,6 +411,9 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			density = 7850
 		}
 		mp := a.svc.MassProperties(density)
+		if mp.Error != "" {
+			return mcp.ErrorResult(mp.Error), nil
+		}
 		return mcp.JSONResult(map[string]any{
 			"volume":       round4(mp.Volume),
 			"area":         round4(mp.Area),
@@ -1369,6 +1372,7 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 // --- 10. assembly ---
 
 type mcpAssemblyArgs struct {
+	ConfigurationID    *string               `json:"configurationId,omitempty"`
 	Action             string                `json:"action"`
 	PartDocIDs         []string              `json:"partDocIds,omitempty"`
 	SourceDocID        string                `json:"sourceDocId,omitempty"`
@@ -1421,11 +1425,23 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 			HasPos:      len(args.Pos) == 3,
 			Fixed:       args.Fixed,
 		}
+		if args.ConfigurationID != nil {
+			in.ConfigurationID = *args.ConfigurationID
+		}
 		snap, err := a.svc.InsertComponent(in)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+
+	case "set_configuration":
+		if args.ConfigurationID == nil {
+			return nil, mcp.InvalidParamsError("provide configurationId, or empty string to follow source")
+		}
+		if _, err := a.svc.SetComponentConfiguration(args.ComponentID, *args.ConfigurationID, "", 0); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(args.ComponentID)), nil
 
 	case "remove":
 		if _, err := a.svc.RemoveComponent(args.ComponentID); err != nil {
@@ -1613,6 +1629,7 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 		if t.asmBuild != nil {
 			if bc, ok := t.asmBuild.ByID[c.ID]; ok && bc != nil {
 				item["volume"] = round4(bc.Volume)
+				addConfigurationSummary(item, bc)
 			}
 			if dof, ok := t.asmBuild.Solve.CompDOF[c.ID]; ok {
 				item["dofStatus"] = dof.Status
@@ -1658,13 +1675,17 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 	if t.asmBuild != nil {
 		out["solverStatus"] = t.asmBuild.Solve.Status
 		out["totalDof"] = t.asmBuild.Solve.TotalDOF
-		out["totalVolume"] = round4(assemblyTotalVolume(t.asmBuild))
+		if err := t.asmBuild.CheckConfigurations(); err != nil {
+			out["configurationError"] = err.Error()
+		} else {
+			out["totalVolume"] = round4(assemblyTotalVolume(t.asmBuild))
+		}
 	}
 	return out
 }
 
 func assemblyTotalVolume(b *cad.AssemblyBuildResult) float64 {
-	if b == nil {
+	if b.CheckConfigurations() != nil {
 		return 0
 	}
 	var total float64
@@ -1931,6 +1952,9 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 		}
 		out["noteCount"] = len(sh.Notes)
 		out["bomCount"] = len(sh.BOMTables)
+		if len(sh.BOMTables) > 0 {
+			out["bom"] = compactBOM(sh)
+		}
 		out["balloonCount"] = len(sh.Balloons)
 		out["centermarkCount"] = len(sh.Centermarks)
 	}

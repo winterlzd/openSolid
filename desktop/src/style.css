@@ -2719,3 +2719,11 @@ dialog.history-dialog { width: min(480px,96vw); }
   gap: 4px;
   margin-top: 5px;
 }
+
+dialog.component-config-dialog { width: min(384px, 95vw); }
+.component-config-dialog section strong { overflow-wrap: anywhere; }
+.component-config { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+.component-config select {
+  flex: 1; min-width: 0; padding: 4px; border: 1px solid var(--panel-line);
+  background: var(--paper, white); color: var(--ink); font: inherit;
+}

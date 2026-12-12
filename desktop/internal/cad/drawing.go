@@ -1,6 +1,7 @@
 package cad
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -10,7 +11,7 @@ import (
 )
 
 // DrawingVersion is the JSON format version for .osdrw engineering drawing files.
-const DrawingVersion = 2
+const DrawingVersion = 3
 
 // PaperDimensions returns the ISO/GB sheet width and height in millimetres.
 // Origin (0, 0) is bottom-left, +X right, +Y up.
@@ -91,13 +92,16 @@ type DrawingView struct {
 
 // BOMRow is one aggregated Bill of Materials line item for an assembly drawing.
 type BOMRow struct {
-	ItemNo       int      `json:"itemNo"`
-	ComponentIDs []string `json:"componentIds,omitempty"`
-	PartName     string   `json:"partName"`
-	Description  string   `json:"description"`
-	Quantity     int      `json:"quantity"`
-	Material     string   `json:"material"`
-	MassKg       float64  `json:"massKg"`
+	RowKey            string   `json:"rowKey,omitempty"`
+	ConfigurationID   string   `json:"configurationId,omitempty"`
+	ConfigurationName string   `json:"configurationName,omitempty"`
+	ItemNo            int      `json:"itemNo"`
+	ComponentIDs      []string `json:"componentIds,omitempty"`
+	PartName          string   `json:"partName"`
+	Description       string   `json:"description"`
+	Quantity          int      `json:"quantity"`
+	Material          string   `json:"material"`
+	MassKg            float64  `json:"massKg"`
 }
 
 // BOMTable defines an engineering drawing Bill of Materials table linked to an assembly view.
@@ -113,6 +117,7 @@ type BOMTable struct {
 
 // DrawingBalloon is an item-number callout linked to a BOM row on an assembly view.
 type DrawingBalloon struct {
+	Error       string `json:"error,omitempty"`
 	ID          string `json:"id"`
 	ViewID      string `json:"viewId"`
 	ComponentID string `json:"componentId,omitempty"`
@@ -311,7 +316,14 @@ func MarshalDrawing(d *DrawingDoc) ([]byte, error) {
 		return nil, fmt.Errorf("工程图为空")
 	}
 	cp := *d
-	cp.Version = DrawingVersion
+	cp.Version = 2
+	for _, sh := range d.Sheets {
+		for _, view := range sh.Views {
+			if view.EmbeddedAssembly != nil && view.EmbeddedAssembly.hasPins() {
+				cp.Version = DrawingVersion
+			}
+		}
+	}
 	cp.DocKind = "drawing"
 	if cp.Units == "" {
 		cp.Units = "mm"
@@ -345,12 +357,36 @@ func UnmarshalDrawing(data []byte) (*DrawingDoc, error) {
 		d.Sheets = []*DrawingSheet{}
 	}
 	for _, sh := range d.Sheets {
+		if sh == nil || containsNil(sh.Views) || containsNil(sh.BOMTables) || containsNil(sh.Balloons) || containsNil(sh.Dimensions) || containsNil(sh.Notes) || containsNil(sh.Centermarks) {
+			return nil, fmt.Errorf("工程图包含空图纸、视图或标注")
+		}
+		for _, v := range sh.Views {
+			if v.EmbeddedAssembly != nil {
+				if err := v.EmbeddedAssembly.validateLoaded(); err != nil {
+					return nil, fmt.Errorf("视图 %s：%w", v.Name, err)
+				}
+			}
+			if v.EmbeddedPart != nil {
+				if err := v.EmbeddedPart.validateLoaded(); err != nil {
+					return nil, fmt.Errorf("视图 %s：%w", v.Name, err)
+				}
+			}
+		}
 		ensureSheetNonNil(sh)
 	}
 	if d.ActiveSheetID == "" && len(d.Sheets) > 0 {
 		d.ActiveSheetID = d.Sheets[0].ID
 	}
 	return &d, nil
+}
+
+func containsNil[T any](items []*T) bool {
+	for _, item := range items {
+		if item == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func ensureSheetNonNil(sh *DrawingSheet) {
@@ -689,62 +725,94 @@ func fitStandard3ViewScale(
 }
 
 // ComputeBOMTable aggregates active assembly components (including pattern-expanded instances)
-// into a deterministic Bill of Materials grouped by PartName.
+// by effective configuration and stock. The same resolved row groups pinned
+// and following instances together. A renamed row retains its description.
 func ComputeBOMTable(asm *AssemblyDoc, build *AssemblyBuildResult, overrides map[string]string) []BOMRow {
 	rows := []BOMRow{}
-	if build == nil {
+	if build == nil || build.CheckConfigurations() != nil {
 		return rows
 	}
-
-	byPart := make(map[string]*BOMRow)
-	var order []string
-
+	index := make(map[string]int)
 	for _, rc := range build.Components {
 		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed {
 			continue
 		}
-		partName := strings.TrimSpace(rc.Comp.PartName)
-		if partName == "" {
-			partName = rc.Comp.Name
+		c := rc.Comp
+		base := strings.TrimSpace(c.PartName)
+		if base == "" {
+			base = c.Name
 		}
-		row, exists := byPart[partName]
-		if !exists {
-			dens := rc.Comp.Density
-			if dens <= 0 {
-				dens = 7850
+		source := c.SourcePath
+		if source == "" {
+			source = c.SourceDocID
+			if source != "" && rc.SourcePart != nil && !rc.SourcePart.Created.IsZero() {
+				source = rc.SourcePart.Created.UTC().Format(time.RFC3339Nano)
 			}
-			singleMass := ComputeMassProperties(rc.LocalMeshes, dens).Mass
-			desc := rc.Comp.Description
-			if overrides != nil {
-				if ov, ok := overrides[partName]; ok {
+		}
+		mat := c.Material
+		if mat == "" {
+			mat = "合金钢"
+		}
+		density := c.Density
+		if density <= 0 {
+			density = 7850
+		}
+		partName := base
+		if rc.ConfigurationName != "" {
+			partName += " [" + rc.ConfigurationName + "]"
+		}
+		identity, _ := json.Marshal([]any{base, source, rc.ResolvedID, mat, density})
+		key := fmt.Sprintf("row-%x", sha256.Sum256(identity))
+		idx, exists := index[key]
+		if !exists {
+			desc := c.Description
+			for _, k := range []string{key, partName, base} {
+				if ov, ok := overrides[k]; ok {
 					desc = ov
+					break
 				}
 			}
-			mat := rc.Comp.Material
-			if mat == "" {
-				mat = "合金钢"
-			}
-			row = &BOMRow{
-				ComponentIDs: []string{},
-				PartName:     partName,
-				Description:  desc,
-				Quantity:     0,
-				Material:     mat,
-				MassKg:       singleMass,
-			}
-			byPart[partName] = row
-			order = append(order, partName)
+			idx = len(rows)
+			index[key] = idx
+			rows = append(rows, BOMRow{
+				ItemNo: idx + 1, RowKey: key, ConfigurationID: rc.ResolvedID, ConfigurationName: rc.ConfigurationName,
+				PartName: partName, Description: desc, Material: mat, MassKg: ComputeMassProperties(rc.LocalMeshes, density).Mass,
+			})
 		}
-		row.Quantity++
-		row.ComponentIDs = append(row.ComponentIDs, rc.Comp.ID)
-	}
-
-	for i, partName := range order {
-		row := byPart[partName]
-		row.ItemNo = i + 1
-		rows = append(rows, *row)
+		rows[idx].Quantity++
+		rows[idx].ComponentIDs = append(rows[idx].ComponentIDs, c.ID)
 	}
 	return rows
+}
+
+// A balloon points to a component, not a row index. Keep manually placed
+// leaders while changing the item numbers after splits, merges or suppression.
+func (res *DrawingBuildResult) refreshBalloons(sh *DrawingSheet) {
+	items := map[string]map[string]int{}
+	for _, bom := range sh.BOMTables {
+		item := map[string]int{}
+		for _, row := range bom.Rows {
+			for _, id := range row.ComponentIDs {
+				item[id] = row.ItemNo
+			}
+		}
+		items[bom.ViewID] = item
+	}
+	for _, b := range sh.Balloons {
+		if b.ComponentID == "" {
+			continue
+		}
+		b.Error = ""
+		item, ok := items[b.ViewID]
+		if !ok && b.ItemNo > 0 {
+			continue
+		}
+		b.ItemNo = item[b.ComponentID]
+		if b.ItemNo == 0 {
+			b.Error = "零件序号引用的零部件不在明细表中，请删除或重新生成序号"
+			res.Warnings = append(res.Warnings, b.ID+" "+b.Error)
+		}
+	}
 }
 
 // GenerateAutoBalloons creates cleanly spaced, non-overlapping balloons around an assembly
@@ -776,9 +844,7 @@ func GenerateAutoBalloons(
 			break
 		}
 	}
-	if bom == nil && len(sheet.BOMTables) > 0 {
-		bom = sheet.BOMTables[0]
-	}
+
 	if bom == nil && view.SourceKind == "assembly" {
 		asmDoc, asmBuild := resolveDrawingAssembly(view, resolver)
 		if asmBuild != nil {

@@ -24,13 +24,14 @@ const (
 
 // DocTabSummary describes one open document tab for the UI tab bar and pickers.
 type DocTabSummary struct {
-	ID       string `json:"id"`
-	Kind     string `json:"kind"` // "part" | "assembly" | "drawing"
-	Title    string `json:"title"`
-	Path     string `json:"path,omitempty"`
-	Dirty    bool   `json:"dirty"`
-	Active   bool   `json:"active"`
-	Modified bool   `json:"modified,omitempty"`
+	Configurations []cad.ConfigurationChoice `json:"configurations,omitempty"`
+	ID             string                    `json:"id"`
+	Kind           string                    `json:"kind"` // "part" | "assembly" | "drawing"
+	Title          string                    `json:"title"`
+	Path           string                    `json:"path,omitempty"`
+	Dirty          bool                      `json:"dirty"`
+	Active         bool                      `json:"active"`
+	Modified       bool                      `json:"modified,omitempty"`
 }
 
 type asmDragSession struct {
@@ -259,13 +260,14 @@ func (wm *WorkspaceManager) summaries() []DocTabSummary {
 	out := make([]DocTabSummary, 0, len(wm.tabs))
 	for _, t := range wm.tabs {
 		out = append(out, DocTabSummary{
-			ID:       t.id,
-			Kind:     string(t.kind),
-			Title:    t.title(),
-			Path:     t.path,
-			Dirty:    t.dirty,
-			Active:   t.id == wm.activeID,
-			Modified: t.modified,
+			Configurations: t.partDoc.ConfigurationChoices(),
+			ID:             t.id,
+			Kind:           string(t.kind),
+			Title:          t.title(),
+			Path:           t.path,
+			Dirty:          t.dirty,
+			Active:         t.id == wm.activeID,
+			Modified:       t.modified,
 		})
 	}
 	return out
@@ -571,11 +573,11 @@ func sameFilePath(a, b string) bool {
 	return filepath.Clean(a) == filepath.Clean(b)
 }
 
-// Refresh persisted dimensions on inactive sheets too. Only the active
+// Refresh persisted dimensions, bills of materials and callouts on inactive sheets too. Only the active
 // sheet needs to retain the full projection cache.
 func (s *Solid) refreshDrawingSourcesLocked(t *docTab) {
 	for _, sh := range t.drwDoc.Sheets {
-		if sh.ID != t.activeSheetID && len(sh.Dimensions) > 0 {
+		if sh.ID != t.activeSheetID && (len(sh.Dimensions) > 0 || len(sh.BOMTables) > 0 || len(sh.Balloons) > 0) {
 			t.drwDoc.Rebuild(sh.ID, s.ws)
 		}
 	}
@@ -587,6 +589,16 @@ func (s *Solid) refreshDrawingSourcesLocked(t *docTab) {
 // the updated Part tab (by docID or saved path). Must be called with s.mu held.
 func (s *Solid) propagatePartUpdateLocked(partTabID, partPath string) {
 	partTab := s.ws.findTab(partTabID)
+	// An assembly file may be unchanged while a referenced part changed.
+	// Evict its evaluated copy even when only the drawing remains open.
+	for path, entry := range s.ws.diskAsmCache {
+		for _, c := range entry.doc.Components {
+			if (partTabID != "" && c.SourceDocID == partTabID) || sameFilePath(c.SourcePath, partPath) {
+				delete(s.ws.diskAsmCache, path)
+				break
+			}
+		}
+	}
 	var updatedAsmTabs []*docTab
 
 	for _, t := range s.ws.tabs {
@@ -632,6 +644,14 @@ func (s *Solid) propagatePartUpdateLocked(partTabID, partPath string) {
 					}
 				}
 				if v.SourceKind == "assembly" {
+					if v.EmbeddedAssembly != nil && partTab != nil && partTab.partDoc != nil {
+						for _, c := range v.EmbeddedAssembly.Components {
+							if (partTabID != "" && c.SourceDocID == partTabID) || sameFilePath(c.SourcePath, partPath) {
+								c.EmbeddedPart = clonePartDoc(partTab.partDoc)
+								matched = true
+							}
+						}
+					}
 					for _, at := range updatedAsmTabs {
 						if (at.id != "" && v.SourceDocID == at.id) || sameFilePath(v.SourcePath, at.path) {
 							matched = true

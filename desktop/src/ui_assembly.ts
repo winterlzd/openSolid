@@ -105,6 +105,7 @@ export interface AssemblyTreeHandlers {
   cycleColor(compId: string, nextColor: string): void;
   isolateComponent(compId: string): void;
   openPart(compId: string): void;
+  configure(comp: ComponentView): void;
   removeComponent(compId: string): void;
   renameItem(kind: string, id: string): void;
   editMate(mate: MateView): void;
@@ -322,7 +323,7 @@ export function renderAssemblyTree(
   // 3. Components (non-pattern top-level components first)
   const topComps = asm.components.filter((c) => !c.patternId);
   for (const comp of topComps) {
-    if (filter && !comp.name.toLowerCase().includes(filter) && !comp.partName.toLowerCase().includes(filter)) continue;
+    if (filter && !comp.name.toLowerCase().includes(filter) && !comp.partName.toLowerCase().includes(filter) && !comp.configurationName?.toLowerCase().includes(filter)) continue;
     const key = `component:${comp.id}`;
     const isExp = opts.expandedKeys.has(key);
     const prefix = comp.dofPrefix || (comp.fixed ? "(f)" : comp.dofStatus === "under_defined" ? "(-)" : comp.dofStatus === "over_defined" ? "(+)" : comp.dofStatus === "unsatisfied" ? "(!)" : "");
@@ -341,15 +342,15 @@ export function renderAssemblyTree(
       kind: "component",
       id: comp.id,
       iconName: "logo",
-      label: comp.name,
+      label: comp.name + (comp.configurationName ? "  [" + comp.configurationName + "]" : ""),
       prefix,
       prefixClass,
-      badge: comp.suppressed ? "压缩" : comp.hidden ? "隐藏" : comp.transparent ? "透明" : "",
+      badge: comp.configurationError ? "配置失效" : comp.suppressed ? "压缩" : comp.hidden ? "隐藏" : comp.transparent ? "透明" : "",
       expandable: true,
       expanded: isExp,
       suppressed: comp.suppressed,
-      error: comp.dofStatus === "unsatisfied" || comp.dofStatus === "over_defined",
-      tooltip: `${comp.name} · ${comp.fixed ? "固定" : `剩余 ${comp.remainingDof} 自由度`} · 体积 ${comp.volume.toFixed(1)} mm³`,
+      error: !!comp.configurationError || comp.dofStatus === "unsatisfied" || comp.dofStatus === "over_defined",
+      tooltip: comp.configurationError || `${comp.name}${comp.configurationName ? ` · ${comp.configurationId ? "指定" : "跟随"} ${comp.configurationName}` : ""} · ${comp.fixed ? "固定" : `剩余 ${comp.remainingDof} 自由度`} · 体积 ${comp.volume.toFixed(1)} mm³`,
       comp,
       onDblClick() {
         handlers.openPart(comp.id);
@@ -363,6 +364,9 @@ export function renderAssemblyTree(
           { id: "isolate", label: "孤立", icon: "hideShow" },
           { separator: true },
           { id: "openPart", label: "打开零件", icon: "logo" },
+          { id: "configure", label: "引用配置…", icon: "properties",
+            disabled: comp.suppressed || !(comp.configurationId || comp.configurations?.length),
+            reason: comp.suppressed ? "请先解除压缩" : comp.configurationId || comp.configurations?.length ? "" : "在源零件的配置管理器中添加配置" },
           { id: "rename", label: "重命名", icon: "properties", shortcut: "F2" },
           { separator: true },
           { id: "delete", label: "删除零部件", icon: "trash", danger: true },
@@ -374,6 +378,7 @@ export function renderAssemblyTree(
           else if (act === "suppress") handlers.toggleSuppress(comp.id);
           else if (act === "isolate") handlers.isolateComponent(comp.id);
           else if (act === "openPart") handlers.openPart(comp.id);
+          else if (act === "configure") handlers.configure(comp);
           else if (act === "rename") handlers.renameItem("component", comp.id);
           else if (act === "delete") handlers.removeComponent(comp.id);
         });
@@ -579,6 +584,7 @@ export function renderAssemblyTree(
 export interface InsertComponentDraft {
   mode: "openDoc" | "preset";
   sourceDocId: string;
+  configurationId?: string;
   presetKind: string;
   pos: Vec3;
   useCustomPos: boolean;
@@ -601,6 +607,7 @@ export function renderInsertComponentPM(
 ) {
   host.replaceChildren();
   const u = unitLabel(units);
+  const available = draft.mode === "openDoc" ? openParts.find(p => p.id === draft.sourceDocId)?.configurations : undefined;
   const wrap = document.createElement("div");
   wrap.className = "property";
   wrap.innerHTML = `
@@ -625,6 +632,7 @@ export function renderInsertComponentPM(
                 <button type="button" class="asm-pick-item ${draft.mode === "openDoc" && draft.sourceDocId === p.id ? "active" : ""}" data-doc-id="${escapeHTML(p.id)}">
                   ${icon("logo")}<span>${escapeHTML(p.title)}</span>
                 </button>`).join("")}</div>`}
+          ${available?.length ? `<label class="component-config">引用配置<select id="ic-configuration">${configurationOptions(available,draft.configurationId)}</select></label>` : ""}
           <button type="button" class="relbtn" id="ic-browse" style="width:100%;justify-content:center;margin-top:4px">${icon("open")} 浏览 .osd 零件文件…</button>
         </div>
       </div>
@@ -664,6 +672,9 @@ export function renderInsertComponentPM(
   wrap.querySelector("#ic-insert-btn")?.addEventListener("click", handlers.insert);
   wrap.querySelector("#pm-cancel")?.addEventListener("click", handlers.close);
   wrap.querySelector("#ic-browse")?.addEventListener("click", handlers.browseFile);
+  wrap.querySelector<HTMLSelectElement>("#ic-configuration")?.addEventListener("change", e => {
+    handlers.update({ configurationId: (e.target as HTMLSelectElement).value });
+  });
 
   wrap.querySelectorAll<HTMLButtonElement>("[data-doc-id]").forEach((b) => {
     b.addEventListener("click", () => handlers.update({ mode: "openDoc", sourceDocId: b.dataset.docId! }));
@@ -1603,4 +1614,52 @@ export function renderAssemblyMassPM(
     </div>`;
   host.appendChild(wrap);
   wrap.querySelector("#pm-cancel")?.addEventListener("click", onClose);
+}
+
+function configurationOptions(choices: ComponentView["configurations"], current = "") {
+  const options = [{ id: "", name: "跟随源零件" }, ...choices ?? []];
+  return options.map(opt => `<option value="${escapeHTML(opt.id)}"${opt.id === current ? " selected" : ""}>${escapeHTML(opt.name)}</option>`).join("");
+}
+
+export function showComponentConfiguration(comp: ComponentView, submit: (id:string) => Promise<void>) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "design-dialog component-config-dialog";
+  dialog.setAttribute("aria-label", "引用配置");
+  const missing = comp.configurationId && !comp.configurations?.some(opt => opt.id === comp.configurationId);
+  dialog.innerHTML = `<form>
+    <header><strong>引用配置</strong><button type="button" aria-label="关闭">×</button></header>
+    <section>
+      <strong>${escapeHTML(comp.name)}</strong>
+      <label class="component-config">配置
+        <select name="configuration" autofocus>
+          ${missing ? '<option selected disabled>请选择有效配置</option>' : ""}
+          ${configurationOptions(comp.configurations, comp.configurationId)}
+        </select>
+      </label>
+      <p>跟随源零件时，切换源配置会更新此实例。指定配置后，只有该配置的修改会影响此实例。阵列副本继承源实例的配置。</p>
+    </section>
+    <footer><span role="alert">${escapeHTML(comp.configurationError ?? "")}</span>
+      <button type="submit" class="primary" ${missing ? "disabled" : ""}>确定</button><button type="button">取消</button></footer>
+  </form>`;
+  const form = dialog.querySelector("form")!;
+  const select = form.querySelector("select")!;
+  const ok = form.querySelector<HTMLButtonElement>("button[type=submit]")!;
+  const alert = form.querySelector<HTMLElement>("[role=alert]")!;
+  form.querySelectorAll<HTMLButtonElement>("button[type=button]").forEach(b => b.onclick = () => dialog.close());
+  select.onchange = () => { ok.disabled = false; alert.textContent = ""; };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (ok.disabled) return;
+    ok.disabled = true;
+    try {
+      await submit(select.value);
+      dialog.close();
+    } catch (err) {
+      alert.textContent = err instanceof Error ? err.message : String(err);
+      ok.disabled = false;
+    }
+  };
+  dialog.onclose = () => dialog.remove();
+  document.body.appendChild(dialog);
+  dialog.showModal();
 }

@@ -1340,3 +1340,40 @@ func TestMCPProjectedEdgesAndBatch(t *testing.T) {
 		t.Fatalf("converted contour missing from batch: %g", got.Volume)
 	}
 }
+
+func TestMCPComponentConfigurationsAndBOM(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	p, err := s.OpenPath("testdata/r3/plate-family.osd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asm := c.mustTool("assembly", map[string]any{"action": "create_from_parts", "partDocIds": []string{p.DocID}})
+	second := c.mustTool("assembly", map[string]any{"action": "insert", "sourceDocId": p.DocID, "configurationId": "cfg18", "pos": []float64{90, 0, 0}})
+	id := str(second, "createdId")
+	info := func() map[string]any {
+		return c.mustTool("assembly", map[string]any{"action": "inspect"})["components"].([]any)[1].(map[string]any)
+	}
+	item := info()
+	if item["configurationId"] != "cfg18" || item["configurationName"] != "加厚板" || len(item["configurations"].([]any)) != 3 {
+		t.Fatal("configuration not exposed", item)
+	}
+	if _, bad, _ := c.callTool("assembly", map[string]any{"action": "set_configuration", "componentId": id, "configurationId": "miss"}); !bad {
+		t.Fatal("invalid pin accepted")
+	}
+	if info()["configurationId"] != "cfg18" {
+		t.Fatal("failed operation changed pin")
+	}
+	c.mustTool("assembly", map[string]any{"action": "set_configuration", "componentId": id, "configurationId": ""})
+	if info()["resolvedId"] != "default" || info()["configurationId"] != nil {
+		t.Fatal("not following source")
+	}
+	c.mustTool("assembly", map[string]any{"action": "set_configuration", "componentId": id, "configurationId": "cfg19"})
+	c.mustTool("drawing", map[string]any{"action": "create_from_doc", "sourceDocId": str(asm, "docId")})
+	c.mustTool("drawing", map[string]any{"action": "auto_balloon"})
+	drw := c.mustTool("drawing", map[string]any{"action": "inspect"})
+	rows := drw["bom"].([]any)[0].(map[string]any)["rows"].([]any)
+	if len(rows) != 2 || rows[1].(map[string]any)["configurationId"] != "cfg19" || num(drw, "balloonCount") != 2 {
+		t.Fatal("wrong drawing bill", drw)
+	}
+}

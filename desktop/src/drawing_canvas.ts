@@ -1090,7 +1090,7 @@ export class DrawingCanvas {
   private buildBalloonGroup(b: DrawingBalloon): SVGGElement {
     const isSel = this.selectedKind === "balloon" && this.selectedId === b.id;
     const isHover = this.hoverTarget?.kind === "balloon" && this.hoverTarget.id === b.id;
-    const stroke = isSel ? COLOR_SELECT : isHover ? COLOR_HOVER : COLOR_INK;
+    const stroke = b.error ? "#bd3d25" : isSel ? COLOR_SELECT : isHover ? COLOR_HOVER : COLOR_INK;
 
     let textPos = b.textPos;
     let elbow = b.elbow;
@@ -1129,7 +1129,7 @@ export class DrawingCanvas {
         x: round2(tx), y: round2(ty - 0.5),
         fill: stroke, "font-size": 3.5, "font-weight": "bold", "text-anchor": "middle",
         "data-kind": "balloon", "data-id": b.id,
-      }, String(b.itemNo)));
+      }, b.error ? "?" : String(b.itemNo)));
     } else {
       g.appendChild(svgEl("circle", {
         cx: round2(tx), cy: round2(ty), r: rad,
@@ -1140,7 +1140,7 @@ export class DrawingCanvas {
         x: round2(tx), y: round2(ty + 1.2),
         fill: stroke, "font-size": 3.4, "font-weight": "bold", "text-anchor": "middle",
         "pointer-events": "none",
-      }, String(b.itemNo)));
+      }, b.error ? "?" : String(b.itemNo)));
     }
 
     return g;

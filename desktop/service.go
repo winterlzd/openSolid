@@ -318,6 +318,7 @@ type MeasureResult struct {
 
 // MassResult summarizes solid mass properties across all bodies.
 type MassResult struct {
+	Error        string            `json:"error,omitempty"`
 	Volume       float64           `json:"volume"`
 	Area         float64           `json:"area"`
 	CenterOfMass cad.Vec3          `json:"centerOfMass"`
@@ -686,6 +687,14 @@ func (s *Solid) SavePath(path string) error {
 			if other.drwDoc != nil {
 				for _, sh := range other.drwDoc.Sheets {
 					for _, v := range sh.Views {
+						if t.kind == DocKindPart && v.EmbeddedAssembly != nil {
+							for _, c := range v.EmbeddedAssembly.Components {
+								if c.SourceDocID == t.id || sameFilePath(c.SourcePath, previousPath) {
+									c.SourceDocID, c.SourcePath = t.id, path
+									changed = true
+								}
+							}
+						}
 						if v.SourceDocID == t.id || sameFilePath(v.SourcePath, previousPath) {
 							v.SourceDocID, v.SourcePath = t.id, path
 							changed = true
@@ -3135,6 +3144,9 @@ func (s *Solid) MassProperties(densityKgM3 float64) MassResult {
 	if t.kind == DocKindAssembly && t.asmDoc != nil {
 		if t.asmBuild == nil {
 			t.asmBuild = t.asmDoc.Rebuild(s.ws)
+		}
+		if err := t.asmBuild.CheckConfigurations(); err != nil {
+			return MassResult{Error: err.Error()}
 		}
 		mp := cad.ComputeAssemblyMassProperties(t.asmDoc, t.asmBuild)
 		return MassResult{
