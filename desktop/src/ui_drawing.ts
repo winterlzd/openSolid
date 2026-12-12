@@ -71,6 +71,7 @@ export interface DrawingTreeHandlers {
   editBOM(bomId: string): void;
   deleteBOM(bomId: string): void;
   deleteBalloon(id: string): void;
+  reattachDimension(id: string): void;
   deleteDimension(id: string): void;
   deleteNote(id: string): void;
   deleteCentermark(id: string): void;
@@ -367,10 +368,13 @@ export function renderDrawingTree(
             kind: "dimension",
             id: dm.id,
             iconName: "dimension",
-            label: `尺寸 ${dm.overrideText || `${dm.prefix ?? ""}${dm.value.toFixed(1)}`}`,
+            label: `${dm.status === "dangling" ? "⚠ 引用失效" : dm.status === "local" ? "仅视图" : "尺寸"} ${dm.overrideText || `${dm.prefix ?? ""}${dm.value.toFixed(1)}`}`,
             selected: opts.selectedKind === "dimension" && opts.selectedId === dm.id,
             onContext(x, y) {
-              showContextMenu([{ id: "delete", label: "删除尺寸", icon: "trash", danger: true }], x, y, () => handlers.deleteDimension(dm.id));
+              showContextMenu([
+                { id: "reattach", label: "重新关联尺寸…", icon: "dimension" },
+                { id: "delete", label: "删除尺寸", icon: "trash", danger: true },
+              ], x, y, (action) => action === "reattach" ? handlers.reattachDimension(dm.id) : handlers.deleteDimension(dm.id));
             },
           });
         }
@@ -952,6 +956,7 @@ export function renderBOMPM(
 // ---- Interactive Drawing Tool PropertyManager -----------------------------
 
 export interface DrawingToolPMOptions {
+  repairId?: string;
   tool: "projectedView" | "sectionLine" | "detailCircle" | "dimension" | "balloon" | "autoBalloon" | "note" | "centermark";
   sectionLabel: string;
   sectionFlip: boolean;
@@ -992,9 +997,11 @@ export function renderDrawingToolPM(
       tip: "在父视图上单击局部放大圆心并拖动半径，自动生成局部放大视图。",
     },
     dimension: {
-      title: "智能尺寸 (2D)",
+      title: opts.repairId ? "重新关联尺寸" : "智能尺寸 (2D)",
       icon: "dimension",
-      tip: "在工程视图上依次单击两个捕捉点（或单击圆形特征）并放置尺寸文本。数值自动换算为真实模型毫米。",
+      tip: opts.repairId
+        ? "在同一视图中重新捕捉两个顶点或一条圆边，再放置文字。按 Esc 保留原尺寸。"
+        : "选择两个顶点或一条圆边，再放置尺寸。仅视图尺寸会随视图移动，数值不随模型更新。",
     },
     balloon: {
       title: "零件序号",

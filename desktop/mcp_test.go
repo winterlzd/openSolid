@@ -852,3 +852,101 @@ func TestMCPStandardPlaneAxesInspectFiltersAndDrawingAutoScale(t *testing.T) {
 	})
 	checkBounds(rightRes, [3]float64{0, -10, -20}, [3]float64{10, 10, 20}, "right box")
 }
+
+func TestMCPDrawingAssociativity(t *testing.T) {
+	t.Setenv("OPEN_SOLID_MCP_ADDR", "127.0.0.1:0")
+	svc := newSolid()
+	srv, stop := startMCPServer(svc)
+	defer stop()
+	c := newMCPTestClient(t, srv.Addr())
+	part := c.mustTool("create_primitive", map[string]any{"kind": "box", "plane": "front", "width": 80, "height": 60, "depth": 12})
+	drawing := c.mustTool("drawing", map[string]any{"action": "create_from_doc", "sourceDocId": part["docId"]})
+	views := c.mustTool("drawing", map[string]any{"action": "inspect"})["views"].([]any)
+	var view map[string]any
+	for _, item := range views {
+		v := item.(map[string]any)
+		if v["orientation"] == "right" || v["orientation"] == "left" {
+			view = v
+			break
+		}
+	}
+	if view == nil {
+		t.Fatal("no side view")
+	}
+	bounds := view["bounds"].([]any)
+	d := map[string]any{"viewId": view["id"], "kind": "horizontal", "p1": map[string]any{"x": bounds[0], "y": bounds[1]}, "p2": map[string]any{"x": bounds[2], "y": bounds[1]}}
+	added := c.mustTool("drawing", map[string]any{"action": "add_dimension", "dimension": d})
+	id := str(added, "createdId")
+	c.mustTool("drawing", map[string]any{"action": "reattach_dimension", "dimensionId": id, "dimension": d})
+	c.mustTool("workspace", map[string]any{"action": "switch", "docId": part["docId"]})
+	c.mustTool("manage_feature", map[string]any{"action": "update", "featureId": part["createdId"], "params": map[string]any{"depth": 24}})
+	c.mustTool("workspace", map[string]any{"action": "switch", "docId": drawing["docId"]})
+	info := c.mustTool("drawing", map[string]any{"action": "inspect", "dimensionId": id})
+	rows := info["dimensions"].([]any)
+	if len(rows) != 1 {
+		t.Fatal(info)
+	}
+	row := rows[0].(map[string]any)
+	if str(row, "status") != "linked" || num(row, "value") != 24 || str(row, "id") != id {
+		t.Fatal(row)
+	}
+	c.mustTool("drawing", map[string]any{"action": "delete_dimension", "dimensionId": id})
+	if num(c.mustTool("drawing", map[string]any{"action": "inspect"}), "dimensionCount") != 0 {
+		t.Fatal("dimension not removed")
+	}
+}
+
+func TestMCPRecoveryCopies(t *testing.T) {
+	t.Setenv("OPEN_SOLID_MCP_ADDR", "127.0.0.1:0")
+	svc := newSolid()
+	svc.recoveryDir = t.TempDir()
+	_, fid := buildPlateInActivePart(t, svc, 12)
+	path := filepath.Join(t.TempDir(), "plate.osd")
+	if err := svc.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	before := svc.State()
+	in, err := svc.GetFeature(fid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Depth = 24
+	if _, err = svc.UpdateFeature(fid, in); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.checkpoint(); err != nil {
+		t.Fatal(err)
+	}
+	srv, stop := startMCPServer(svc)
+	defer stop()
+	c := newMCPTestClient(t, srv.Addr())
+	entry := func(backup bool) string {
+		t.Helper()
+		entries := c.mustTool("workspace", map[string]any{"action": "list_recovery"})["entries"].([]any)
+		for _, item := range entries {
+			e := item.(map[string]any)
+			if e["backup"] == backup {
+				return str(e, "id")
+			}
+		}
+		t.Fatalf("missing entry in %+v", entries)
+		return ""
+	}
+	auto := entry(false)
+	c.mustTool("workspace", map[string]any{"action": "recover", "recoveryId": auto})
+	if r := svc.State(); !r.Dirty || r.Path != "" || r.DocID == before.DocID || math.Abs(r.Volume-2*before.Volume) > 1e-4 {
+		t.Fatal("autosave not recovered as independent copy")
+	}
+	c.mustTool("workspace", map[string]any{"action": "switch", "docId": before.DocID})
+	c.mustTool("workspace", map[string]any{"action": "save"})
+	c.mustTool("workspace", map[string]any{"action": "recover", "recoveryId": entry(true)})
+	if r := svc.State(); !r.Dirty || r.Path != "" || math.Abs(r.Volume-before.Volume) > 1e-4 {
+		t.Fatal("wrong backup version")
+	}
+	if _, err = svc.RecoverDocument(auto); err == nil {
+		t.Fatal("saved document retained stale autosave")
+	}
+	if _, err = svc.RecoverDocument("../other"); err == nil {
+		t.Fatal("invalid ID accepted")
+	}
+}

@@ -1624,3 +1624,20 @@ func buildBoundsForIdx(bodies []*cad.Mesh, bodyIdx int) (cad.Vec3, cad.Vec3) {
 	}
 	return mn, mx
 }
+
+// Return only the measured values and sheet references. Keep projection data,
+// geometric lineage and per-body tessellation internal to the modeling service.
+func compactDimensions(sh *cad.DrawingSheet, viewID, dimensionID string) []map[string]any {
+	out := make([]map[string]any, 0)
+	for _, d := range sh.Dimensions {
+		if d == nil || (viewID != "" && d.ViewID != viewID) || (dimensionID != "" && d.ID != dimensionID) {
+			continue
+		}
+		info := map[string]any{"id": d.ID, "viewId": d.ViewID, "kind": d.Kind, "status": d.Status}
+		if d.Status != "dangling" {
+			info["value"] = round4(d.Value)
+		}
+		out = append(out, info)
+	}
+	return out
+}

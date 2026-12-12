@@ -104,12 +104,13 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":  map[string]any{"type": "string", "enum": []string{"status", "new", "open", "save", "switch", "close", "set_units", "undo", "redo", "rebuild"}},
-				"docKind": map[string]any{"type": "string", "enum": []string{"part", "assembly", "drawing"}},
-				"docId":   strT,
-				"path":    strT,
-				"units":   map[string]any{"type": "string", "enum": []string{"mm", "cm", "m", "in"}},
-				"replace": boolT,
+				"action":     map[string]any{"type": "string", "enum": []string{"status", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild"}},
+				"docKind":    map[string]any{"type": "string", "enum": []string{"part", "assembly", "drawing"}},
+				"recoveryId": strT,
+				"docId":      strT,
+				"path":       strT,
+				"units":      map[string]any{"type": "string", "enum": []string{"mm", "cm", "m", "in"}},
+				"replace":    boolT,
 			},
 		},
 	}, a.handleWorkspace)
@@ -369,7 +370,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":           map[string]any{"type": "string", "enum": []string{"create_from_doc", "add_sheet", "switch_sheet", "update_sheet", "standard_3views", "add_view", "move_view", "delete_view", "add_dimension", "add_note", "add_bom", "auto_balloon", "auto_centermarks", "inspect"}},
+				"action":           map[string]any{"type": "string", "enum": []string{"create_from_doc", "add_sheet", "switch_sheet", "update_sheet", "standard_3views", "add_view", "move_view", "delete_view", "add_dimension", "reattach_dimension", "delete_dimension", "add_note", "add_bom", "auto_balloon", "auto_centermarks", "inspect"}},
 				"sourceDocId":      strT,
 				"includeIso":       boolT,
 				"sheetId":          strT,
@@ -381,7 +382,8 @@ func (a *mcpAdapter) registerTools() {
 				"viewId":           strT,
 				"viewKind":         strT,
 				"pos":              vecT,
-				"dimension":        objT,
+				"dimensionId":      strT,
+				"dimension":        map[string]any{"type": "object", "description": "viewId, kind, p1/p2 or center/radius, textPos. Points are {x,y} in sheet mm. Reattach requires dimensionId and model snaps."},
 				"note":             objT,
 			},
 		},
@@ -595,6 +597,9 @@ func (a *mcpAdapter) mutationSummaryLocked(createdID string) mcpMutationSummary 
 			}
 		}
 	case DocKindDrawing:
+		if t.drwBuild != nil {
+			out.Warnings = append([]string{}, t.drwBuild.Warnings...)
+		}
 		if t.drwDoc != nil {
 			if sh := t.drwDoc.Sheet(t.activeSheetID); sh != nil {
 				out.FeatureCount = len(sh.Views)

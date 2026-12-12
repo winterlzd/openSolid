@@ -15,12 +15,13 @@ import (
 // --- 1. workspace ---
 
 type mcpWorkspaceArgs struct {
-	Action  string `json:"action"`
-	DocKind string `json:"docKind,omitempty"`
-	DocID   string `json:"docId,omitempty"`
-	Path    string `json:"path,omitempty"`
-	Units   string `json:"units,omitempty"`
-	Replace bool   `json:"replace,omitempty"`
+	RecoveryID string `json:"recoveryId,omitempty"`
+	Action     string `json:"action"`
+	DocKind    string `json:"docKind,omitempty"`
+	DocID      string `json:"docId,omitempty"`
+	Path       string `json:"path,omitempty"`
+	Units      string `json:"units,omitempty"`
+	Replace    bool   `json:"replace,omitempty"`
 }
 
 func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
@@ -31,6 +32,17 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
 	case "status":
 		return mcp.JSONResult(a.compactWorkspace()), nil
+	case "list_recovery":
+		entries, err := a.svc.ListRecovery()
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(map[string]any{"entries": entries}), nil
+	case "recover":
+		if _, err := a.svc.RecoverDocument(args.RecoveryID); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
 	case "new":
 		kind := strings.ToLower(strings.TrimSpace(args.DocKind))
 		if args.Replace && (kind == "" || kind == "part") {
@@ -886,36 +898,36 @@ func (a *mcpAdapter) execRefGeomLocked(t *docTab, args mcpRefGeomArgs) (string, 
 // --- 8. sketch ---
 
 type mcpSketchArgs struct {
-	Action        string           `json:"action"`
-	SketchID      string           `json:"sketchId,omitempty"`
-	Plane         string           `json:"plane,omitempty"`
-	FaceTopoID    string           `json:"faceTopoId,omitempty"`
-	Offset        float64          `json:"offset,omitempty"`
+	Action        string            `json:"action"`
+	SketchID      string            `json:"sketchId,omitempty"`
+	Plane         string            `json:"plane,omitempty"`
+	FaceTopoID    string            `json:"faceTopoId,omitempty"`
+	Offset        float64           `json:"offset,omitempty"`
 	Entities      []json.RawMessage `json:"entities,omitempty"`
-	EntityIDs     []string         `json:"entityIds,omitempty"`
-	Relation      *RelationInput   `json:"relation,omitempty"`
-	Dimension     *DimensionInput  `json:"dimension,omitempty"`
-	DimensionID   string           `json:"dimensionId,omitempty"`
-	Value         float64          `json:"value,omitempty"`
-	IDA           string           `json:"idA,omitempty"`
-	IDB           string           `json:"idB,omitempty"`
-	Radius        float64          `json:"radius,omitempty"`
-	D1            float64          `json:"d1,omitempty"`
-	D2            float64          `json:"d2,omitempty"`
-	Distance      float64          `json:"distance,omitempty"`
-	Bidirectional bool             `json:"bidirectional,omitempty"`
-	AxisID        string           `json:"axisId,omitempty"`
-	Copy          *bool            `json:"copy,omitempty"`
-	Trail         [][]float64      `json:"trail,omitempty"`
-	Dir1          []float64        `json:"dir1,omitempty"`
-	Count1        int              `json:"count1,omitempty"`
-	Spacing1      float64          `json:"spacing1,omitempty"`
-	Dir2          []float64        `json:"dir2,omitempty"`
-	Count2        int              `json:"count2,omitempty"`
-	Spacing2      float64          `json:"spacing2,omitempty"`
-	Center        []float64        `json:"center,omitempty"`
-	Count         int              `json:"count,omitempty"`
-	AngleDeg      float64          `json:"angleDeg,omitempty"`
+	EntityIDs     []string          `json:"entityIds,omitempty"`
+	Relation      *RelationInput    `json:"relation,omitempty"`
+	Dimension     *DimensionInput   `json:"dimension,omitempty"`
+	DimensionID   string            `json:"dimensionId,omitempty"`
+	Value         float64           `json:"value,omitempty"`
+	IDA           string            `json:"idA,omitempty"`
+	IDB           string            `json:"idB,omitempty"`
+	Radius        float64           `json:"radius,omitempty"`
+	D1            float64           `json:"d1,omitempty"`
+	D2            float64           `json:"d2,omitempty"`
+	Distance      float64           `json:"distance,omitempty"`
+	Bidirectional bool              `json:"bidirectional,omitempty"`
+	AxisID        string            `json:"axisId,omitempty"`
+	Copy          *bool             `json:"copy,omitempty"`
+	Trail         [][]float64       `json:"trail,omitempty"`
+	Dir1          []float64         `json:"dir1,omitempty"`
+	Count1        int               `json:"count1,omitempty"`
+	Spacing1      float64           `json:"spacing1,omitempty"`
+	Dir2          []float64         `json:"dir2,omitempty"`
+	Count2        int               `json:"count2,omitempty"`
+	Spacing2      float64           `json:"spacing2,omitempty"`
+	Center        []float64         `json:"center,omitempty"`
+	Count         int               `json:"count,omitempty"`
+	AngleDeg      float64           `json:"angleDeg,omitempty"`
 }
 
 func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
@@ -1524,6 +1536,7 @@ func assemblyTotalVolume(b *cad.AssemblyBuildResult) float64 {
 // --- 11. drawing ---
 
 type mcpDrawingArgs struct {
+	DimensionID      string                `json:"dimensionId,omitempty"`
 	Action           string                `json:"action"`
 	SourceDocID      string                `json:"sourceDocId,omitempty"`
 	SourcePath       string                `json:"sourcePath,omitempty"`
@@ -1652,11 +1665,24 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
 
-	case "add_dimension":
+	case "delete_dimension":
+		if args.DimensionID == "" {
+			return nil, mcp.InvalidParamsError("dimensionId is required")
+		}
+		if _, err := a.svc.DeleteDrawingDimension(args.DimensionID); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+	case "add_dimension", "reattach_dimension":
 		if args.Dimension == nil {
 			return nil, mcp.InvalidParamsError("dimension is required")
 		}
-		snap, err := a.svc.AddDrawingDimension(*args.Dimension)
+		var snap Snapshot
+		if strings.EqualFold(strings.TrimSpace(args.Action), "reattach_dimension") {
+			snap, err = a.svc.ReattachDrawingDimension(args.DimensionID, *args.Dimension)
+		} else {
+			snap, err = a.svc.AddDrawingDimension(*args.Dimension)
+		}
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
@@ -1701,6 +1727,9 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 			return mcp.ErrorResult(rerr.Error()), nil
 		}
 		out := a.compactDrawingLocked(t)
+		if sh := t.drwDoc.Sheet(t.activeSheetID); sh != nil {
+			out["dimensions"] = compactDimensions(sh, args.ViewID, args.DimensionID)
+		}
 		a.svc.mu.Unlock()
 		return mcp.JSONResult(out), nil
 
@@ -1733,18 +1762,30 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 	if sh := t.drwDoc.Sheet(t.activeSheetID); sh != nil {
 		views := make([]map[string]any, 0, len(sh.Views))
 		for _, v := range sh.Views {
+			var bounds []float64
+			scale := v.Scale
+			if t.drwBuild != nil {
+				if pr := t.drwBuild.Views[v.ID]; pr != nil && pr.Error == "" {
+					bounds = []float64{round4(pr.BoundsMin.X), round4(pr.BoundsMin.Y), round4(pr.BoundsMax.X), round4(pr.BoundsMax.Y)}
+					scale = pr.Scale
+				}
+			}
 			views = append(views, map[string]any{
+				"bounds":       bounds,
 				"id":           v.ID,
 				"name":         v.Name,
 				"kind":         v.Kind,
 				"orientation":  v.Orientation,
-				"scale":        round4(v.Scale),
+				"scale":        round4(scale),
 				"displayStyle": v.DisplayStyle,
 				"pos":          vec2Arr(v.Pos),
 			})
 		}
 		out["views"] = views
 		out["dimensionCount"] = len(sh.Dimensions)
+		if err := sh.CheckDimensionLinks(); err != nil {
+			out["dimensionError"] = err.Error()
+		}
 		out["noteCount"] = len(sh.Notes)
 		out["bomCount"] = len(sh.BOMTables)
 		out["balloonCount"] = len(sh.Balloons)

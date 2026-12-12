@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -119,7 +120,8 @@ func newWorkspaceManager() *WorkspaceManager {
 
 func (wm *WorkspaceManager) nextTabID() string {
 	wm.nextDocNum++
-	return fmt.Sprintf("doc%d", wm.nextDocNum)
+	// Saved source IDs must never resolve to an unrelated tab in a later session.
+	return "doc-" + rand.Text()
 }
 
 func (wm *WorkspaceManager) initBodyRev() int {
@@ -558,6 +560,18 @@ func sameFilePath(a, b string) bool {
 	return filepath.Clean(a) == filepath.Clean(b)
 }
 
+// Refresh persisted dimensions on inactive sheets too. Only the active
+// sheet needs to retain the full projection cache.
+func (s *Solid) refreshDrawingSourcesLocked(t *docTab) {
+	for _, sh := range t.drwDoc.Sheets {
+		if sh.ID != t.activeSheetID && len(sh.Dimensions) > 0 {
+			t.drwDoc.Rebuild(sh.ID, s.ws)
+		}
+	}
+	t.drwBuild = t.drwDoc.Rebuild(t.activeSheetID, s.ws)
+	t.syncDirty()
+}
+
 // propagatePartUpdateLocked refreshes all open Assembly and Drawing tabs that reference
 // the updated Part tab (by docID or saved path). Must be called with s.mu held.
 func (s *Solid) propagatePartUpdateLocked(partTabID, partPath string) {
@@ -580,6 +594,7 @@ func (s *Solid) propagatePartUpdateLocked(partTabID, partPath string) {
 		if matched {
 			t.asmBuild = t.asmDoc.Rebuild(s.ws)
 			t.lastInterference = nil
+			t.syncDirty()
 			t.bodyRev++
 			t.rev++
 			if t.id != s.ws.activeID {
@@ -618,7 +633,7 @@ func (s *Solid) propagatePartUpdateLocked(partTabID, partPath string) {
 			}
 		}
 		if matched {
-			t.drwBuild = t.drwDoc.Rebuild(t.activeSheetID, s.ws)
+			s.refreshDrawingSourcesLocked(t)
 			t.bodyRev++
 			t.rev++
 			if t.id != s.ws.activeID {
@@ -650,7 +665,7 @@ func (s *Solid) propagateAssemblyUpdateLocked(asmTabID, asmPath string) {
 			}
 		}
 		if matched {
-			t.drwBuild = t.drwDoc.Rebuild(t.activeSheetID, s.ws)
+			s.refreshDrawingSourcesLocked(t)
 			t.bodyRev++
 			t.rev++
 			if t.id != s.ws.activeID {
@@ -812,6 +827,7 @@ func (s *Solid) CloseTab(docID string) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到文档标签：%s", docID)
 	}
+	s.clearCheckpoint(s.ws.tabs[idx])
 	s.ws.tabs = append(s.ws.tabs[:idx], s.ws.tabs[idx+1:]...)
 	if len(s.ws.tabs) == 0 {
 		fresh := s.ws.createPartTab(cad.NewDocument(), "")
@@ -1018,6 +1034,10 @@ func (s *Solid) openDocumentAtPath(path string) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
+	return s.openDocumentData(path, data)
+}
+
+func (s *Solid) openDocumentData(path string, data []byte) (Snapshot, error) {
 	kind := detectDocKind(path, data)
 
 	var newTab *docTab
@@ -1055,7 +1075,14 @@ func (s *Solid) openDocumentAtPath(path string) (Snapshot, error) {
 		newTab = s.ws.createPartTab(doc, path)
 	}
 
-	newTab.last = "已打开 " + filepath.Base(path)
+	if path == "" {
+		newTab.setTitle(newTab.title() + "（恢复）")
+		newTab.savedJSON = ""
+		newTab.dirty = true
+		newTab.last = "已恢复为独立副本，请另存为"
+	} else {
+		newTab.last = "已打开 " + filepath.Base(path)
+	}
 
 	// If the exact path is already open in a tab, replace it in place.
 	if existing := s.ws.findTabByPath(path); existing != nil {

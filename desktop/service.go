@@ -385,11 +385,12 @@ type dragSession struct {
 // Solid is the bound service: every method the page calls, and the single
 // owner of the multi-document workspace.
 type Solid struct {
-	mu       sync.Mutex
-	ws       *WorkspaceManager
-	gui      bool
-	onNotify func(Snapshot)
-	onChange func(Snapshot)
+	recoveryDir string
+	mu          sync.Mutex
+	ws          *WorkspaceManager
+	gui         bool
+	onNotify    func(Snapshot)
+	onChange    func(Snapshot)
 }
 
 func newSolid() *Solid {
@@ -621,15 +622,22 @@ func (s *Solid) SaveAs() (string, error) {
 func (s *Solid) SavePath(path string) error {
 	s.mu.Lock()
 	t := s.ws.activeTab()
+	if other := s.ws.findTabByPath(path); other != nil && other != t {
+		s.mu.Unlock()
+		return fmt.Errorf("目标文件已在其他标签中打开")
+	}
+	previousTitle, previousPath := t.title(), t.path
 	if name := titleFromPath(path); name != "" {
 		t.setTitle(name)
 	}
 	data, err := t.marshalDoc()
-	if err != nil {
-		s.mu.Unlock()
-		return err
+	var backupErr error
+	if err == nil {
+		backupErr = s.backupPrevious(t, path)
+		err = replaceFile(path, func(f *os.File) error { _, err := f.Write(data); return err })
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	if err != nil {
+		t.setTitle(previousTitle)
 		s.mu.Unlock()
 		return err
 	}
@@ -638,38 +646,40 @@ func (s *Solid) SavePath(path string) error {
 	t.dirty = false
 	t.rev++
 	t.last = "已保存到 " + filepath.Base(path)
+	s.clearCheckpoint(t)
+	if backupErr != nil {
+		t.last += "，备份失败：" + backupErr.Error()
+	}
 	clean := filepath.Clean(path)
 	delete(s.ws.diskPartCache, clean)
 	delete(s.ws.diskAsmCache, clean)
 
-	if t.kind == DocKindPart {
+	// Persist updated links when the source is saved under a new name,
+	// including links reopened in another session with different tab IDs.
+	if !sameFilePath(previousPath, path) && (t.kind == DocKindPart || t.kind == DocKindAssembly) {
 		for _, other := range s.ws.tabs {
-			if other.kind == DocKindAssembly && other.asmDoc != nil {
+			changed := false
+			if t.kind == DocKindPart && other.asmDoc != nil {
 				for _, c := range other.asmDoc.Components {
-					if c.SourceDocID == t.id {
-						c.SourcePath = path
+					if c.SourceDocID == t.id || sameFilePath(c.SourcePath, previousPath) {
+						c.SourceDocID, c.SourcePath = t.id, path
+						changed = true
 					}
 				}
-			} else if other.kind == DocKindDrawing && other.drwDoc != nil {
+			}
+			if other.drwDoc != nil {
 				for _, sh := range other.drwDoc.Sheets {
 					for _, v := range sh.Views {
-						if v.SourceDocID == t.id {
-							v.SourcePath = path
+						if v.SourceDocID == t.id || sameFilePath(v.SourcePath, previousPath) {
+							v.SourceDocID, v.SourcePath = t.id, path
+							changed = true
 						}
 					}
 				}
 			}
-		}
-	} else if t.kind == DocKindAssembly {
-		for _, other := range s.ws.tabs {
-			if other.kind == DocKindDrawing && other.drwDoc != nil {
-				for _, sh := range other.drwDoc.Sheets {
-					for _, v := range sh.Views {
-						if v.SourceDocID == t.id {
-							v.SourcePath = path
-						}
-					}
-				}
+			if changed {
+				other.syncDirty()
+				other.rev++
 			}
 		}
 	}

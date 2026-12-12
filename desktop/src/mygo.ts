@@ -263,6 +263,22 @@ export interface DimensionInput {
   reference?: boolean;
 }
 
+/**
+ * DimensionLink keeps fallback coordinates in unscaled view space. Label offsets
+ * stay in paper mm, so scaling a view does not enlarge the leader clearance.
+ */
+export interface DimensionLink {
+  ref1?: string;
+  ref2?: string;
+  local1: Vec2;
+  local2: Vec2;
+  localRadius?: number;
+  labelOffset: Vec2;
+}
+
+/** DocKind classifies an open workspace document tab. */
+export type DocKind = "part" | "assembly" | "drawing";
+
 /** DocTabSummary describes one open document tab for the UI tab bar and pickers. */
 export interface DocTabSummary {
   id: string;
@@ -324,6 +340,9 @@ export interface DrawingCentermark {
 
 /** DrawingDimension is a 2D engineering dimension annotation on a drawing view. */
 export interface DrawingDimension {
+  link?: DimensionLink;
+  /** linked, local, dangling */
+  status?: string;
   id: string;
   viewId: string;
   /** "linear"|"horizontal"|"vertical"|"radius"|"diameter"|"angle" */
@@ -975,6 +994,15 @@ export interface Quat {
   w: number;
 }
 
+/** Recovery entries are private to the current user. Only metadata crosses IPC. */
+export interface RecoveryEntry {
+  id: string;
+  title: string;
+  kind: DocKind;
+  savedAt: string;
+  backup: boolean;
+}
+
 /** RefAxis is a reference axis in 3D model space. */
 export interface RefAxis {
   id: string;
@@ -1457,6 +1485,8 @@ export const Solid = {
   linearSketchPattern: bind<[string[], Vec2, number, number, Vec2, number, number], Snapshot>("Solid.LinearSketchPattern", (entityIDs: string[], dir1: Vec2, count1: number, spacing1: number, dir2: Vec2, count2: number, spacing2: number) => [entityIDs, dir1, count1, spacing1, dir2, count2, spacing2]),
   /** ListOpenDocs returns summaries of all currently open document tabs. */
   listOpenDocs: bind<[], DocTabSummary[]>("Solid.ListOpenDocs", () => []),
+  /** ListRecovery returns available autosaves and the last saved version per path. */
+  listRecovery: bind<[], RecoveryEntry[]>("Solid.ListRecovery", () => []),
   /**
    * MassProperties computes exact polyhedral volume, area, COM, bounds, and inertia
    * for the active part (or assembly).
@@ -1500,8 +1530,12 @@ export const Solid = {
   previewMate: bind<[MateInput], Snapshot>("Solid.PreviewMate", (in_: MateInput) => [in_]),
   /** RaiseMessage shows a one-line result in the status bar. */
   raiseMessage: bind<[string], Snapshot>("Solid.RaiseMessage", (text: string) => [text]),
+  /** ReattachDrawingDimension reselects geometry without deleting the original annotation. */
+  reattachDrawingDimension: bind<[string, DrawingDimension], Snapshot>("Solid.ReattachDrawingDimension", (id: string, in_: DrawingDimension) => [id, in_]),
   /** RebuildAll forces a full kernel rebuild of the active document (part, assembly, or drawing). */
   rebuildAll: bind<[], Snapshot>("Solid.RebuildAll", () => []),
+  /** RecoverDocument always opens a separate, unsaved document. */
+  recoverDocument: bind<[string], Snapshot>("Solid.RecoverDocument", (id: string) => [id]),
   /** Redo reapplies the change Undo reverted on the active tab. */
   redo: bind<[], Snapshot>("Solid.Redo", () => []),
   /** RemoveComponent deletes a component and cleans up mates/patterns/explode steps referencing it. */

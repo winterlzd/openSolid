@@ -1159,8 +1159,9 @@ export class DrawingCanvas {
   private buildDimensionGroup(dim: DrawingDimension): SVGGElement {
     const isSel = this.selectedKind === "dimension" && this.selectedId === dim.id;
     const isHover = this.hoverTarget?.kind === "dimension" && this.hoverTarget.id === dim.id;
-    const stroke = isSel ? COLOR_SELECT : isHover ? COLOR_HOVER : COLOR_INK;
-    const text = formatDimensionText(dim);
+    const broken = dim.status === "dangling";
+    const stroke = broken ? "#be2828" : isSel ? COLOR_SELECT : isHover ? COLOR_HOVER : COLOR_INK;
+    const text = broken ? "⚠ 引用失效" : formatDimensionText(dim);
 
     const g = svgEl("g", { class: "drw-dimension", "data-kind": "dimension", "data-id": dim.id });
 
@@ -1788,7 +1789,7 @@ export class DrawingCanvas {
         edgePt,
         { x: round2(sheetPos.x), y: round2(sheetPos.y) },
         "diameter",
-        { center: { x: round2(circle.center.x), y: round2(circle.center.y) }, radius: round2(circle.radius) },
+        { center: circle.center, radius: circle.radius },
       );
       return;
     }
@@ -1800,8 +1801,8 @@ export class DrawingCanvas {
       this.renderInteractiveOverlay();
       this.callbacks.onCreateDimension?.(
         viewId,
-        { x: round2(p1.x), y: round2(p1.y) },
-        { x: round2(p2.x), y: round2(p2.y) },
+        p1,
+        p2,
         { x: round2(sheetPos.x), y: round2(sheetPos.y) },
         kind,
       );
@@ -1811,6 +1812,7 @@ export class DrawingCanvas {
     const snap = this.findSnap(sheetPos, false);
 
     if (this.toolDraft?.kind === "dimP1") {
+      if (snap && snap.viewId !== this.toolDraft.viewId) return;
       const p2 = snap ? snap.pos : sheetPos;
       if (Math.hypot(p2.x - this.toolDraft.p1.x, p2.y - this.toolDraft.p1.y) < 0.2) return;
       this.toolDraft = {

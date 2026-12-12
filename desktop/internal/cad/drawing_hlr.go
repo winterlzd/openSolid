@@ -34,6 +34,7 @@ type ProjectedTri struct {
 
 // ProjectedViewResult is the evaluated 2D vector + shaded geometry for one DrawingView.
 type ProjectedViewResult struct {
+	anchors      map[string]dimensionAnchor
 	ViewID       string            `json:"viewId"`
 	Scale        float64           `json:"scale"`
 	VisibleLines []Line2D          `json:"visibleLines"`
@@ -375,6 +376,7 @@ func (doc *DrawingDoc) Rebuild(sheetID string, resolver PartResolver) *DrawingBu
 		}
 	}
 
+	res.refreshDimensions(sh)
 	// Refresh all BOMTables on this sheet.
 	for _, bom := range sh.BOMTables {
 		if entry, ok := asmCache[bom.ViewID]; ok && entry.build != nil {
@@ -689,6 +691,12 @@ func buildDetailView(v *DrawingView, parent *ProjectedViewResult, parentScale, s
 		BoundsMax:    v.Pos.Add(V2(rSheet, rSheet)),
 		CompAnchors:  make(map[string]Vec2),
 	}
+	for id, a := range parent.anchors {
+		if a.pos.Dist(dc.Center) <= dc.Radius+a.radius*parentScale {
+			a.pos = mapPt(a.pos)
+			res.addAnchor(id, a)
+		}
+	}
 	res.SnapPoints = collectSnapPoints(vis)
 	populateCompAnchors(res)
 	return res
@@ -732,10 +740,10 @@ func clipSegmentToCircle(a, b, center Vec2, radius float64) (Vec2, Vec2, bool) {
 // --- Core 2D HLR / HLV Vector Projection Engine ---
 
 type hlrTri struct {
-	meshIdx int
-	triIdx  int
-	vIdx    [3]int
-	a, b, c Vec2
+	meshIdx    int
+	triIdx     int
+	vIdx       [3]int
+	a, b, c    Vec2
 	za, zb, zc float64
 	minX, maxX float64
 	minY, maxY float64
@@ -823,6 +831,7 @@ func projectBodiesHLR(
 			if tess == nil {
 				continue
 			}
+			out.indexDimensionAnchors(body.compID, tess, projPt, viewDir)
 			for _, eg := range tess.EdgeGroups {
 				if (eg.CurveKind == "circle" || eg.CurveKind == "arc") && eg.Radius > 1e-4 {
 					if math.Abs(eg.Normal.Unit().Dot(viewDir)) > 0.995 {

@@ -27,6 +27,9 @@ func WriteDrawingSVG(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 	if build == nil {
 		build = doc.Rebuild(sh.ID, nil)
 	}
+	if err := sh.CheckDimensionLinks(); err != nil {
+		return err
+	}
 
 	sw, shH := PaperDimensions(sh.PaperSize, sh.Orientation)
 	fy := func(y float64) float64 { return shH - y }
@@ -537,6 +540,9 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 	ensureSheetNonNil(sh)
 	if build == nil {
 		build = doc.Rebuild(sh.ID, nil)
+	}
+	if err := sh.CheckDimensionLinks(); err != nil {
+		return err
 	}
 
 	sw, shH := PaperDimensions(sh.PaperSize, sh.Orientation)

@@ -2553,3 +2553,27 @@ html, body {
   background: #fff;
   outline: none;
 }
+
+dialog.recovery-dialog {
+  margin: auto;
+  padding: 0;
+  color: #233446;
+  font-size: 12px;
+}
+.recovery-dialog::backdrop { background: rgba(15, 21, 30, 0.48); }
+.recovery-dialog p { margin: 12px 14px; }
+.recovery-list { overflow-y: auto; max-height: 50vh; margin: 0 12px 12px; border: 1px solid #c2ccd6; }
+.recovery-list button {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  background: #fff;
+  color: inherit;
+  border: 0;
+  border-bottom: 1px solid #e2e6eb;
+  overflow-wrap: anywhere;
+}
+.recovery-list button:is(:hover, :focus-visible) { background: #e1f1ff; }
+.recovery-list span { color: #536678; font-size: 11px; }

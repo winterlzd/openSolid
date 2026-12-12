@@ -170,7 +170,7 @@ DEVELOPER_DIR=/Volumes/Software2/Xcode.app/Contents/Developer ./build-dmg.sh --c
 - **构建入口**：`cd desktop && bun install && bun run build`；内核测试 `go test ./...`；
   修改 Go 服务端结构或方法后必须运行 `bun run generate` 重新生成 `src/mygo.ts`。
   不把前端直接改文档数据当作功能实现。
-- **平台**：CI 在 Windows、macOS、Linux 上分别构建并交叉编译三个目标
+- **平台**：本机仅编译和打包 macOS 目标。Windows 和 Linux 的编译、交叉编译及打包只在 GitHub Actions 执行，禁止在本机进行。CI 在 Windows、macOS、Linux 上分别构建并交叉编译三个目标
   （`.github/workflows/desktop.yml`）。Windows 上默认以 ANGLE/SwiftShader 软件渲染，
   保证无 GPU 的虚拟机也能显示视口；`OPEN_SOLID_GPU=1` 走硬件路径。
 - **能力口径**：只把已实现并验证的能力写入文档（见 [desktop/README.md](desktop/README.md) 的能力矩阵与已知限制）；未实现命令在界面上保持禁用并给出原因。

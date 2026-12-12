@@ -41,6 +41,7 @@ import { SketchController, toRelationInputs, type Tool } from "./sketch";
 import { constraintsOf, entitiesOf } from "./doc";
 import {
   cycleDocTab,
+  docKindLabel,
   hideNewDocDialog,
   isNewDocDialogOpen,
   renderDocTabs,
@@ -1289,7 +1290,10 @@ async function boot() {
     apply((await Solid.stateFor(lastBodyRev)) as SnapshotEx);
   });
 
-  if (snap.docType === "part" && snap.sketches.length === 0) {
+  const recovery = await Solid.listRecovery().catch(() => []);
+  if (recovery.some((entry) => !entry.backup)) {
+    showToast("发现自动恢复副本，可在「文件 → 恢复文档」中打开");
+  } else if (snap.docType === "part" && snap.sketches.length === 0) {
     toast($("#toast"), "选择基准面并新建草图，然后拉伸生成实体", false);
   }
 }
@@ -1852,6 +1856,9 @@ function renderTreePanel() {
         },
         deleteBalloon(id) {
           void Solid.deleteBalloon(id).then(apply).catch((err) => showToast(err, true));
+        },
+        reattachDimension(id) {
+          void handleDrawingCommand("drw:dimension", id);
         },
         deleteDimension(id) {
           void Solid.deleteDrawingDimension(id).then(apply).catch((err) => showToast(err, true));
@@ -3026,6 +3033,46 @@ async function startSketchFromPick(hit: ViewportPick) {
   }
 }
 
+async function showRecoveryDialog() {
+  if (document.querySelector(".recovery-dialog")) return;
+  const entries = await Solid.listRecovery();
+  if (!entries.length) {
+    showToast("没有可恢复的文档");
+    return;
+  }
+  const dialog = document.createElement("dialog");
+  dialog.className = "nd-dialog recovery-dialog";
+  dialog.setAttribute("aria-label", "恢复文档");
+  dialog.innerHTML = `
+    <div class="nd-header"><strong class="nd-title">恢复文档</strong>
+      <button class="nd-close" aria-label="关闭">×</button></div>
+    <p>选择一个版本作为未保存的副本打开。原文件保持不变。</p>
+    <div class="recovery-list"></div>`;
+  dialog.querySelector("button")!.onclick = () => dialog.close();
+  const list = dialog.querySelector(".recovery-list")!;
+  for (const entry of entries) {
+    const button = document.createElement("button");
+    const time = new Date(entry.savedAt).toLocaleString("zh-CN", { hour12: false });
+    button.innerHTML = `<strong>${escapeHTML(entry.title)}</strong><span>${docKindLabel(entry.kind)} · ${entry.backup ? "保存前备份" : "自动恢复"} · ${time}</span>`;
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        const next = await Solid.recoverDocument(entry.id);
+        dialog.close();
+        apply(next);
+        vp.fit();
+      } catch (err) {
+        dialog.close();
+        showToast(err, true);
+      }
+    };
+    list.appendChild(button);
+  }
+  dialog.onclose = () => dialog.remove();
+  document.body.appendChild(dialog);
+  dialog.showModal();
+}
+
 async function runCommand(id: string) {
   if (!snap && id !== "refresh") return;
   hideAllPopups();
@@ -3152,6 +3199,10 @@ async function runCommand(id: string) {
         apply(await Solid.createDrawingFromDoc(src, "A3", true));
         break;
       }
+
+      case "recover":
+        await showRecoveryDialog();
+        break;
 
       case "open":
         if (!(await Solid.confirmDiscard())) return;
@@ -3718,7 +3769,7 @@ function dismissOpenPopups() {
 
 function onKey(e: KeyboardEvent) {
   if (!snap) return;
-  if (isNewDocDialogOpen()) return;
+  if (isNewDocDialogOpen() || document.querySelector(".recovery-dialog[open]")) return;
   if (isEditableElement(e.target)) return;
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
@@ -4859,7 +4910,16 @@ function ensureDrawingCanvas(): DrawingCanvas {
         textPos,
         value: 0,
       };
-      void Solid.addDrawingDimension(dim).then(apply).catch((err) => showToast(err, true));
+      const repairId = drwToolOpts.repairId;
+      const request = repairId ? Solid.reattachDrawingDimension(repairId, dim) : Solid.addDrawingDimension(dim);
+      void request.then((next) => {
+        if (repairId) {
+          drwTool = "select";
+          drwPanel = null;
+          managerTab = "tree";
+        }
+        apply(next);
+      }).catch((err) => showToast(err, true));
     },
     onCreateBalloon(viewId, anchor, elbow, textPos) {
       const nextNo = (snap?.drawing?.balloons.length ?? 0) + 1;
@@ -5193,7 +5253,7 @@ function renderDrawingViewPaletteInto(body: HTMLElement) {
   });
 }
 
-async function handleDrawingCommand(id: string) {
+async function handleDrawingCommand(id: string, repairId?: string) {
   if (!snap?.drawing) {
     if (id === "drw:exportSvg" || id === "drw:exportDxf") {
       showToast("请先切换到工程图文档", true);
@@ -5289,6 +5349,7 @@ async function handleDrawingCommand(id: string) {
     drwToolOpts = {
       ...drwToolOpts,
       tool: mapped.pmTool,
+      repairId,
       targetViewId: defaultTargetViewId,
     };
     drwPanel = "tool";

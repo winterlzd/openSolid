@@ -151,8 +151,8 @@ func (s *Solid) AddDrawingSheet(name, paperSize, orientation string, scale float
 	t.activeSheetID = sh.ID
 	t.drwDoc.ActiveSheetID = sh.ID
 	t.created = sh.ID
-	t.syncDirty()
 	s.rebuildTabLocked(t)
+	t.syncDirty()
 	t.rev++
 	t.bodyRev++
 	t.last = "已添加 " + sh.Name
@@ -232,8 +232,8 @@ func (s *Solid) UpdateDrawingSheet(in DrawingSheetInput) (Snapshot, error) {
 		}
 		sh.TitleBlock = tb
 	}
-	t.syncDirty()
 	s.rebuildTabLocked(t)
+	t.syncDirty()
 	t.rev++
 	t.bodyRev++
 	t.last = "已更新图纸设置 " + sh.Name
@@ -278,8 +278,8 @@ func (s *Solid) DeleteDrawingSheet(sheetID string) (Snapshot, error) {
 		t.activeSheetID = t.drwDoc.Sheets[nextIdx].ID
 		t.drwDoc.ActiveSheetID = t.activeSheetID
 	}
-	t.syncDirty()
 	s.rebuildTabLocked(t)
+	t.syncDirty()
 	t.rev++
 	t.bodyRev++
 	t.last = "已删除 " + name
@@ -451,8 +451,8 @@ func (s *Solid) AddDrawingView(in DrawingViewInput) (Snapshot, error) {
 	}
 	sh.Views = append(sh.Views, v)
 	t.created = v.ID
-	t.syncDirty()
 	s.rebuildTabLocked(t)
+	t.syncDirty()
 	t.rev++
 	t.bodyRev++
 	t.last = "已添加视图 " + v.Name
@@ -512,8 +512,8 @@ func (s *Solid) CreateStandard3Views(sourceDocID string, includeIso bool) (Snaps
 	if len(views) > 0 {
 		t.created = views[0].ID
 	}
-	t.syncDirty()
 	s.rebuildTabLocked(t)
+	t.syncDirty()
 	t.rev++
 	t.bodyRev++
 	t.last = fmt.Sprintf("已创建标准三视图（共 %d 个视图）", len(views))
@@ -570,8 +570,8 @@ func (s *Solid) UpdateDrawingView(viewID string, in DrawingViewInput) (Snapshot,
 	if in.ShowLabel != nil {
 		v.ShowLabel = *in.ShowLabel
 	}
-	t.syncDirty()
 	s.rebuildTabLocked(t)
+	t.syncDirty()
 	t.rev++
 	t.bodyRev++
 	t.last = "已更新视图 " + v.Name
@@ -595,8 +595,8 @@ func (s *Solid) MoveDrawingView(viewID string, pos cad.Vec2) (Snapshot, error) {
 	}
 	t.pushUndo("移动视图 " + v.Name)
 	v.Pos = pos
-	t.syncDirty()
 	s.rebuildTabLocked(t)
+	t.syncDirty()
 	t.rev++
 	t.bodyRev++
 	t.last = "已移动视图 " + v.Name
@@ -661,8 +661,8 @@ func (s *Solid) DeleteDrawingView(viewID string) (Snapshot, error) {
 	}
 	sh.Centermarks = keptCM
 
-	t.syncDirty()
 	s.rebuildTabLocked(t)
+	t.syncDirty()
 	t.rev++
 	t.bodyRev++
 	t.last = "已删除视图 " + name
@@ -715,8 +715,8 @@ func (s *Solid) AddBOMTable(viewID string, pos cad.Vec2) (Snapshot, error) {
 	}
 	sh.BOMTables = append(sh.BOMTables, bom)
 	t.created = bom.ID
-	t.syncDirty()
 	s.rebuildTabLocked(t)
+	t.syncDirty()
 	t.rev++
 	t.last = "已插入材料明细表"
 	return s.unlockAndNotify(false), nil
@@ -748,8 +748,8 @@ func (s *Solid) UpdateBOMCell(bomID string, partName string, description string)
 		bom.DescOverrides = map[string]string{}
 	}
 	bom.DescOverrides[partName] = description
-	t.syncDirty()
 	s.rebuildTabLocked(t)
+	t.syncDirty()
 	t.rev++
 	t.last = "已更新材料明细表说明"
 	return s.unlockAndNotify(false), nil
@@ -833,8 +833,8 @@ func (s *Solid) AutoBalloon(viewID string) (Snapshot, error) {
 	if len(created) > 0 {
 		t.created = created[0].ID
 	}
-	t.syncDirty()
 	s.rebuildTabLocked(t)
+	t.syncDirty()
 	t.rev++
 	t.last = fmt.Sprintf("已自动生成 %d 个零件序号", len(created))
 	return s.unlockAndNotify(false), nil
@@ -924,6 +924,18 @@ func (s *Solid) DeleteBalloon(balloonID string) (Snapshot, error) {
 
 // AddDrawingDimension adds a 2D engineering dimension on a drawing view (auto-computing true model value if <= 0).
 func (s *Solid) AddDrawingDimension(in cad.DrawingDimension) (Snapshot, error) {
+	return s.putDrawingDimension("", in)
+}
+
+// ReattachDrawingDimension reselects geometry without deleting the original annotation.
+func (s *Solid) ReattachDrawingDimension(id string, in cad.DrawingDimension) (Snapshot, error) {
+	if id == "" {
+		return s.State(), fmt.Errorf("未指定要修复的尺寸")
+	}
+	return s.putDrawingDimension(id, in)
+}
+
+func (s *Solid) putDrawingDimension(id string, in cad.DrawingDimension) (Snapshot, error) {
 	s.mu.Lock()
 	t, sh, err := s.requireDrawingTab()
 	if err != nil {
@@ -931,9 +943,32 @@ func (s *Solid) AddDrawingDimension(in cad.DrawingDimension) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, err
 	}
-	t.pushUndo("添加工程图尺寸")
 	d := in
-	d.ID = t.drwDoc.NewID("ddim")
+	if t.drwBuild == nil {
+		s.rebuildTabLocked(t)
+	}
+	fail := func(err error) (Snapshot, error) { snap := s.snapshot(false); s.mu.Unlock(); return snap, err }
+	var original *cad.DrawingDimension
+	if id != "" {
+		for _, old := range sh.Dimensions {
+			if old.ID == id {
+				original = old
+				break
+			}
+		}
+		if original == nil {
+			return fail(fmt.Errorf("未找到工程图尺寸：%s", id))
+		}
+		d.ID = id
+		if original.Kind == "radius" && d.Kind == "diameter" {
+			d.Kind = "radius"
+		}
+		d.Tolerance = original.Tolerance
+		d.OverrideText = original.OverrideText
+		if d.Kind == original.Kind {
+			d.Prefix = original.Prefix
+		}
+	}
 	if d.Kind == "" {
 		d.Kind = "linear"
 	}
@@ -944,7 +979,7 @@ func (s *Solid) AddDrawingDimension(in cad.DrawingDimension) (Snapshot, error) {
 	if v := sh.View(d.ViewID); v != nil && v.Scale > 0 {
 		scale = v.Scale
 	}
-	if d.Value <= 0 {
+	if d.Value <= 0 && d.Kind != "angle" {
 		switch d.Kind {
 		case "horizontal":
 			d.Value = math.Abs(d.P2.X-d.P1.X) / scale
@@ -973,11 +1008,31 @@ func (s *Solid) AddDrawingDimension(in cad.DrawingDimension) (Snapshot, error) {
 			d.TextPos = d.P1.Add(d.P2).Scale(0.5).Add(cad.V2(0, 8))
 		}
 	}
-	sh.Dimensions = append(sh.Dimensions, &d)
+	if err := t.drwBuild.Views[d.ViewID].BindDimension(sh.View(d.ViewID), &d); err != nil {
+		return fail(err)
+	}
+	if original != nil {
+		if d.Status != "linked" {
+			return fail(fmt.Errorf("请捕捉同一视图中的两个可识别顶点或圆边，原尺寸已保留"))
+		}
+		t.pushUndo("重新关联工程图尺寸")
+		*original = d
+		s.rebuildTabLocked(t)
+	} else {
+		t.pushUndo("添加工程图尺寸")
+		d.ID = t.drwDoc.NewID("ddim")
+		sh.Dimensions = append(sh.Dimensions, &d)
+	}
 	t.created = d.ID
 	t.syncDirty()
 	t.rev++
 	t.last = fmt.Sprintf("已添加尺寸 %s%.2f", d.Prefix, d.Value)
+	if original != nil {
+		t.last = "已重新关联尺寸 " + d.ID
+	}
+	if d.Status == "local" {
+		t.last += "（仅随视图移动，不随模型更新）"
+	}
 	return s.unlockAndNotify(false), nil
 }
 
@@ -994,6 +1049,7 @@ func (s *Solid) DeleteDrawingDimension(dimID string) (Snapshot, error) {
 		if d.ID == dimID {
 			t.pushUndo("删除工程图尺寸")
 			sh.Dimensions = append(sh.Dimensions[:i], sh.Dimensions[i+1:]...)
+			s.rebuildTabLocked(t)
 			t.syncDirty()
 			t.rev++
 			t.last = "已删除工程图尺寸"
@@ -1246,31 +1302,24 @@ func (s *Solid) ExportDrawingPath(format, path string) error {
 	if t.drwBuild == nil {
 		s.rebuildTabLocked(t)
 	}
-	drwDoc := t.drwDoc
-	sheetID := sh.ID
-	build := t.drwBuild
-	s.mu.Unlock()
-
-	f, err := os.Create(path)
-	if err != nil {
+	if err = sh.CheckDimensionLinks(); err != nil {
+		s.mu.Unlock()
 		return err
 	}
-	defer f.Close()
-
-	switch ext {
-	case "", "svg":
-		if err := cad.WriteDrawingSVG(f, drwDoc, sheetID, build); err != nil {
-			return err
+	err = replaceFile(path, func(f *os.File) error {
+		switch ext {
+		case "", "svg":
+			return cad.WriteDrawingSVG(f, t.drwDoc, sh.ID, t.drwBuild)
+		case "dxf":
+			return cad.WriteDrawingDXF(f, t.drwDoc, sh.ID, t.drwBuild)
+		default:
+			return fmt.Errorf("工程图不支持导出 %s 格式（支持 SVG/DXF）", strings.ToUpper(ext))
 		}
-	case "dxf":
-		if err := cad.WriteDrawingDXF(f, drwDoc, sheetID, build); err != nil {
-			return err
-		}
-	default:
-		return fmt.Errorf("工程图不支持导出 %s 格式（支持 SVG/DXF）", strings.ToUpper(ext))
+	})
+	if err != nil {
+		s.mu.Unlock()
+		return err
 	}
-
-	s.mu.Lock()
 	t.last = "已导出 " + filepath.Base(path)
 	t.rev++
 	s.unlockAndNotify(true)

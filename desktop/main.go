@@ -50,6 +50,8 @@ func main() {
 	}
 
 	svc := newSolid()
+	stopRecovery := svc.startRecovery()
+	defer stopRecovery()
 	appReg.svc = svc
 	mygo.Bind(svc)
 
@@ -134,6 +136,7 @@ func buildAppMenu(svc *Solid) *mygo.Menu {
 			{Label: "新建工程图", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "new:drawing") }},
 			mygo.Separator(),
 			{Label: "打开…", Accelerator: "CmdOrCtrl+O", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "open") }},
+			{Label: "恢复文档…", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "recover") }},
 			{Label: "保存", Accelerator: "CmdOrCtrl+S", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "save") }},
 			{Label: "另存为…", Accelerator: "CmdOrCtrl+Shift+S", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "saveAs") }},
 			mygo.Separator(),

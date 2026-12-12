@@ -863,6 +863,7 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
     items: [
       { id: "newDialog", label: "新建文件…", icon: "new", shortcut: "Ctrl+N" },
       { id: "open", label: "打开…", icon: "open", shortcut: "Ctrl+O" },
+      { id: "recover", label: "恢复文档…", icon: "open" },
       { separator: true },
       { id: "doc:makeAssembly", label: "从零件制作装配体", icon: "assemblyDoc" },
       { id: "doc:makeDrawing", label: "从当前文档制作工程图", icon: "drawingDoc" },

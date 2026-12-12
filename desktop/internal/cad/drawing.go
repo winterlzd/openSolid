@@ -10,7 +10,7 @@ import (
 )
 
 // DrawingVersion is the JSON format version for .osdrw engineering drawing files.
-const DrawingVersion = 1
+const DrawingVersion = 2
 
 // PaperDimensions returns the ISO/GB sheet width and height in millimetres.
 // Origin (0, 0) is bottom-left, +X right, +Y up.
@@ -39,7 +39,7 @@ type TitleBlock struct {
 	DrawingNo        string `json:"drawingNo"`
 	PartNo           string `json:"partNo,omitempty"`
 	Material         string `json:"material,omitempty"`
-	Scale            string `json:"scale"`            // e.g. "1:1"
+	Scale            string `json:"scale"` // e.g. "1:1"
 	DrawnBy          string `json:"drawnBy,omitempty"`
 	CheckedBy        string `json:"checkedBy,omitempty"`
 	Date             string `json:"date,omitempty"`
@@ -117,27 +117,29 @@ type DrawingBalloon struct {
 	ViewID      string `json:"viewId"`
 	ComponentID string `json:"componentId,omitempty"`
 	ItemNo      int    `json:"itemNo"`
-	Anchor      Vec2   `json:"anchor"`  // arrow/dot tip on view (sheet mm)
-	Elbow       Vec2   `json:"elbow"`   // leader bend point (sheet mm)
-	TextPos     Vec2   `json:"textPos"` // circle center (sheet mm)
+	Anchor      Vec2   `json:"anchor"`               // arrow/dot tip on view (sheet mm)
+	Elbow       Vec2   `json:"elbow"`                // leader bend point (sheet mm)
+	TextPos     Vec2   `json:"textPos"`              // circle center (sheet mm)
 	LeaderKind  string `json:"leaderKind,omitempty"` // "arrow" | "dot"
 	Style       string `json:"style,omitempty"`      // "circle" | "underline"
 }
 
 // DrawingDimension is a 2D engineering dimension annotation on a drawing view.
 type DrawingDimension struct {
-	ID           string  `json:"id"`
-	ViewID       string  `json:"viewId"`
-	Kind         string  `json:"kind"` // "linear"|"horizontal"|"vertical"|"radius"|"diameter"|"angle"
-	P1           Vec2    `json:"p1"`   // sheet mm
-	P2           Vec2    `json:"p2"`   // sheet mm
-	Center       Vec2    `json:"center,omitempty"`
-	Radius       float64 `json:"radius,omitempty"`
-	TextPos      Vec2    `json:"textPos"`
-	Value        float64 `json:"value"` // true model mm (unscaled) or degrees
-	Prefix       string  `json:"prefix,omitempty"`
-	OverrideText string  `json:"overrideText,omitempty"`
-	Tolerance    string  `json:"tolerance,omitempty"`
+	Link         *DimensionLink `json:"link,omitempty"`
+	Status       string         `json:"status,omitempty"` // linked, local, dangling
+	ID           string         `json:"id"`
+	ViewID       string         `json:"viewId"`
+	Kind         string         `json:"kind"` // "linear"|"horizontal"|"vertical"|"radius"|"diameter"|"angle"
+	P1           Vec2           `json:"p1"`   // sheet mm
+	P2           Vec2           `json:"p2"`   // sheet mm
+	Center       Vec2           `json:"center,omitempty"`
+	Radius       float64        `json:"radius,omitempty"`
+	TextPos      Vec2           `json:"textPos"`
+	Value        float64        `json:"value"` // true model mm (unscaled) or degrees
+	Prefix       string         `json:"prefix,omitempty"`
+	OverrideText string         `json:"overrideText,omitempty"`
+	Tolerance    string         `json:"tolerance,omitempty"`
 }
 
 // DrawingNote is a text annotation (optionally with leader line) placed on a sheet.
