@@ -2683,3 +2683,39 @@ dialog.history-dialog { width: min(480px,96vw); }
   line-height: 1.6;
   user-select: text;
 }
+
+.sk-projection-list {
+  position: relative;
+  max-height: 124px;
+  overflow: auto;
+  margin-top: 4px;
+}
+.sk-projection-list button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+}
+.sk-projection-list button:hover,
+.sk-projection-list button[aria-pressed=true] {
+  background: #e0edff;
+  border-color: #74a4d5;
+}
+.sk-projection-list small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #50657b;
+}
+.sk-projection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}

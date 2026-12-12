@@ -104,6 +104,12 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 		topo(a.ID, a.EdgeID)
 	}
 	for _, s := range d.Sketches {
+		for _, e := range s.Entities {
+			if ref := e.Projection; ref != nil {
+				topo(s.ID, ref.EdgeID)
+				topo(s.ID, ref.FaceID)
+			}
+		}
 		if ref := s.SupportRef; ref != nil {
 			if ref.Kind == "face" && ref.Face != nil {
 				topo(s.ID, ref.Face.TopoID)

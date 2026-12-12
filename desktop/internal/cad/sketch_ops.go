@@ -623,73 +623,6 @@ func OffsetSketch(s *Sketch, entityIDs []string, dist float64, bidirectional, ca
 	return created, nil
 }
 
-// ConvertEntities projects 3D body edges (or boundary edges of faces) onto s.Plane.
-func ConvertEntities(s *Sketch, body *Mesh, edges []EdgeRef, faces []FaceRef, newID func(string) string) ([]string, error) {
-	if s == nil {
-		return nil, fmt.Errorf("缺少目标草图")
-	}
-	var created []string
-	addLine := func(a3, b3 Vec3) {
-		a2, b2 := s.Plane.ToLocal(a3), s.Plane.ToLocal(b3)
-		if a2.Dist(b2) < 1e-4 {
-			return
-		}
-		ne := &Entity{ID: newID("e"), Kind: EntityLine, Pts: []Vec2{a2, b2}}
-		s.Entities = append(s.Entities, ne)
-		s.Constraints = append(s.Constraints, &Constraint{ID: newID("k"), Kind: Fixed, Refs: []string{ne.ID}, Driving: true})
-		created = append(created, ne.ID)
-	}
-
-	if body != nil {
-		tess := body.BuildTessellation("conv")
-		// Match EdgeGroups if edges provided, or EdgeGroups bounding selected faces.
-		for _, er := range edges {
-			if er.TopoID != "" {
-				matched := false
-				for _, eg := range tess.EdgeGroups {
-					if eg.ID == er.TopoID {
-						matched = true
-						if eg.CurveKind == "circle" {
-							c2 := s.Plane.ToLocal(eg.Center)
-							if math.Abs(eg.Normal.Dot(s.Plane.Normal())) > 0.99 {
-								ne := &Entity{ID: newID("e"), Kind: EntityCircle, Pts: []Vec2{c2}, Radius: eg.Radius}
-								s.Entities = append(s.Entities, ne)
-								created = append(created, ne.ID)
-								break
-							}
-						}
-						for i := 0; i+1 < len(eg.Points); i++ {
-							addLine(eg.Points[i], eg.Points[i+1])
-						}
-						break
-					}
-				}
-				if matched {
-					continue
-				}
-			}
-			addLine(er.A, er.B)
-		}
-		for _, fr := range faces {
-			for _, eg := range tess.EdgeGroups {
-				if eg.FaceIDs[0] == fr.TopoID || eg.FaceIDs[1] == fr.TopoID {
-					for i := 0; i+1 < len(eg.Points); i++ {
-						addLine(eg.Points[i], eg.Points[i+1])
-					}
-				}
-			}
-		}
-	} else {
-		for _, er := range edges {
-			addLine(er.A, er.B)
-		}
-	}
-	if len(created) == 0 {
-		return nil, fmt.Errorf("未找到可转换投影的边线或面")
-	}
-	return created, nil
-}
-
 // MirrorSketchEntities mirrors entities across axisID (adding Symmetric constraints when copy is true).
 func MirrorSketchEntities(s *Sketch, entityIDs []string, axisID string, copy bool, newID func(string) string) ([]string, error) {
 	ax := s.Entity(axisID)
@@ -719,6 +652,7 @@ func MirrorSketchEntities(s *Sketch, entityIDs []string, axisID string, copy boo
 		var target *Entity
 		if copy {
 			target = e.Clone()
+			target.Projection = nil
 			target.ID = newID("e")
 		} else {
 			target = e
@@ -781,6 +715,7 @@ func LinearSketchPattern(s *Sketch, entityIDs []string, dir1 Vec2, count1 int, s
 					continue
 				}
 				ne := e.Clone()
+				ne.Projection = nil
 				ne.ID = newID("e")
 				for k := range ne.Pts {
 					ne.Pts[k] = ne.Pts[k].Add(delta)
@@ -814,6 +749,7 @@ func CircularSketchPattern(s *Sketch, entityIDs []string, center Vec2, count int
 				continue
 			}
 			ne := e.Clone()
+			ne.Projection = nil
 			ne.ID = newID("e")
 			for k := range ne.Pts {
 				ne.Pts[k] = center.Add(ne.Pts[k].Sub(center).Rotate(ang))

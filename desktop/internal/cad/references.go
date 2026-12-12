@@ -125,12 +125,29 @@ func (d *Document) refreshSketchSupportPlanes(res *BuildResult, refreshed map[st
 		ids = f.sketchIDs()
 	}
 	for _, s := range d.Sketches {
-		if s.SupportRef == nil || (f != nil && !contains(ids, s.ID)) {
+		if (f != nil && !contains(ids, s.ID)) || (s.SupportRef == nil && !s.HasProjection()) {
 			continue
 		}
 		if !refreshed[s.ID] {
 			refreshed[s.ID] = true
-			if err := d.refreshSupport(res, s); err != nil {
+			var err error
+			if s.HasProjection() {
+				// A missing edge must leave the entire previous frame intact.
+				previous := s.Plane
+				ref := s.SupportRef.Clone()
+				if s.SupportRef != nil {
+					err = d.refreshSupport(res, s)
+				}
+				if err == nil {
+					err = s.refreshProjections(sourceTopology(res.Bodies))
+				}
+				if err != nil {
+					s.Plane, s.SupportRef = previous, ref
+				}
+			} else {
+				err = d.refreshSupport(res, s)
+			}
+			if err != nil {
 				msg := fmt.Sprintf("%s：%v", s.Name, err)
 				res.SupportErrors[s.ID] = msg
 				if f == nil {

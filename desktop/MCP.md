@@ -156,7 +156,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops`: `[{type: "primitive"\|"feature"\|"ref_geom"\|"manage_feature"\|"sketch"\|"configure", params: {...}}]`；可选 `newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
 | `manage_feature` | 编辑、查询、删除或回退特征历史 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `rename` \| `set_visible`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
 | `ref_geom` | 创建或删除参考基准面与参考轴 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
-| `sketch` | 显式 2D 参数化草图与约束编辑（仅在需要时使用） | `action`: `begin` \| `reattach` \| `check_profile` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities` \| `add_relation` \| `add_dimension` \| `update_dimension` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` |
+| `sketch` | 显式 2D 参数化草图与约束编辑（仅在需要时使用） | `action`: `begin` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities` \| `add_relation` \| `add_dimension` \| `update_dimension` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` |
 | `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `step-exact` \| `iges` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `svg` \| `dxf`；`path`；导出草图 DXF 时可选 `sketchId` |
 | `assembly` | 3D 装配体创建、配合、阵列、爆炸、干涉与质量评估 | `action`: `create_from_parts` \| `insert` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `interference` \| `mass` \| `inspect` |
 | `drawing` | 2D 工程图创建、图纸/视图管理、BOM、序号与标注 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view` \| `move_view` \| `delete_view` \| `add_dimension` \| `reattach_dimension` \| `delete_dimension` \| `add_note` \| `add_bom` \| `auto_balloon` \| `auto_centermarks` \| `inspect` |
@@ -189,6 +189,12 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `inspect` 传 `{"what":"profile","sketchId":"sk2","limit":12}`。省略 `sketchId` 时检查正在编辑的草图。返回普通轮廓提取结果 `extrudable`、`closedProfiles`、`holeCount` 及问题的类型、级别、图元 ID、局部锚点。请检查 `truncated`。曲线交点按采样段计算，文字只统计轮廓。
 - `sketch` 的 `add_entities` 整组成功才写入，支持普通实体的 `pts` 和内联轮廓语法。可用 `toggle_construction` 和 `entityIds` 切换构造几何。独立调用 `check_profile` 返回诊断，至多显示 16 项。
 - `build_part` 中在 `sketch` 的 `add_entities` 和 `finish` 之间加入 `{"type":"sketch","params":{"action":"check_profile"}}` 可严格校验。遇到错误、警告、截断或缺少闭合区域会失败，默认回滚整批。普通建模允许选择混合轮廓中的可用区域。
+
+#### 草图转换引用
+
+- `sketch` 的 `convert` 操作接受 `edgeTopoId` 或 `faceTopoId`。面会转换整组边界。单独调用返回 `createdIds`。可用 `inspect {"what":"sketches"}` 查询图元来源。重选一条边用 `rebind` 和 `entityIds:[id]`、`edgeTopoId`。解除关联用 `detach` 和 `entityIds`。
+- `build_part` 可以按顺序执行 `sketch` 的 `begin`、`convert`、`check_profile`、`finish`，再执行 `feature`，其中 `sketchId:"$last"` 指向当前零件最后创建的草图。批处理失败按默认策略撤销整批。退出草图时如果重建失败，单独调用会保持编辑状态。
+- 不要在批处理中猜测拓扑标识。先用 `inspect` 选择已有的有效源边或面。
 
 #### 历史与依赖
 

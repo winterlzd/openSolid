@@ -83,8 +83,8 @@ func startMCPServer(svc *Solid) (*mcp.Server, func()) {
 
 func (a *mcpAdapter) registerTools() {
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: mcp.BoolPtr(true), OpenWorldHint: mcp.BoolPtr(false)}
-	mut := &mcp.ToolAnnotations{ReadOnlyHint: mcp.BoolPtr(false), DestructiveHint: mcp.BoolPtr(false), OpenWorldHint: mcp.BoolPtr(false)}
-	dest := &mcp.ToolAnnotations{ReadOnlyHint: mcp.BoolPtr(false), DestructiveHint: mcp.BoolPtr(true), OpenWorldHint: mcp.BoolPtr(false)}
+	mut := &mcp.ToolAnnotations{DestructiveHint: mcp.BoolPtr(false), OpenWorldHint: mcp.BoolPtr(false)}
+	dest := &mcp.ToolAnnotations{DestructiveHint: mcp.BoolPtr(true), OpenWorldHint: mcp.BoolPtr(false)}
 
 	strT := map[string]any{"type": "string"}
 	numT := map[string]any{"type": "number"}
@@ -225,7 +225,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Description: "Atomic single-undo part operations [{type:primitive|feature|ref_geom|manage_feature|sketch|configure,params:{...}}]. Rolls back on error by default.",
+		Description: "Atomic ops [{type:primitive|feature|sketch|configure|ref_geom|manage_feature,params:{...}}]. sketchId=$last uses latest sketch.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -293,17 +293,18 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
-		Description: "Edit sketches. In batches check_profile requires a clean contour.",
+		Description: "convert/rebind by edgeTopoId. detach by entityIds.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
 				"cascade":     boolT,
-				"action":      map[string]any{"type": "string", "enum": []string{"begin", "edit", "reattach", "check_profile", "toggle_construction", "finish", "cancel", "delete", "add_entities", "add_relation", "add_dimension", "update_dimension", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities"}},
+				"action":      map[string]any{"type": "string", "enum": []string{"begin", "edit", "reattach", "check_profile", "toggle_construction", "convert", "rebind", "detach", "finish", "cancel", "delete", "add_entities", "add_relation", "add_dimension", "update_dimension", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities"}},
 				"sketchId":    strT,
 				"plane":       strT,
 				"faceTopoId":  strT,
+				"edgeTopoId":  strT,
 				"entities":    objArr,
 				"entityIds":   strArr,
 				"relation":    objT,

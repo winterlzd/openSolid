@@ -569,6 +569,7 @@ export interface EdgeRef {
  * the constraint solver can move point coordinates and analytic parameters.
  */
 export interface Entity {
+  projection?: ProjectionRef;
   id: string;
   kind: EntityKind;
   pts: Vec2[];
@@ -1145,6 +1146,18 @@ export interface ProjectedViewResult {
   error?: string;
 }
 
+/**
+ * ProjectionRef links a converted entity to one logical edge. An optional
+ * face signature detects a changed boundary (e.g. a new inner loop) rather
+ * than silently reusing the old, now incomplete set of projected edges.
+ */
+export interface ProjectionRef {
+  edgeTopoId: TopoID;
+  curveKind: string;
+  faceTopoId?: TopoID;
+  boundary?: string;
+}
+
 /** Quat is a unit quaternion (x, y, z, w) representing an SO(3) rotation. */
 export interface Quat {
   x: number;
@@ -1643,6 +1656,11 @@ export const Solid = {
    * using the K1 soft-objective solver without running 3D rebuilds mid-drag.
    */
   dragPoint: bind<[string, number, Vec2], Snapshot>("Solid.DragPoint", (entity: string, point: number, pos: Vec2) => [entity, point, pos]),
+  /**
+   * EditProjection detaches one or more converted entities, or rebinds one
+   * projected entity to a different edge without changing its ID.
+   */
+  editProjection: bind<[string, string[], string], Snapshot>("Solid.EditProjection", (action: string, ids: string[], edgeID: string) => [action, ids, edgeID]),
   /** EditSketch opens an existing sketch for editing. */
   editSketch: bind<[string], Snapshot>("Solid.EditSketch", (id: string) => [id]),
   /**
@@ -1673,7 +1691,10 @@ export const Solid = {
   exportSketchDXFPath: bind<[string, string], void>("Solid.ExportSketchDXFPath", (sketchID: string, path: string) => [sketchID, path]),
   /** ExtendEntity extends one endpoint of a line or arc to the nearest sketch intersection. */
   extendEntity: bind<[string, number], Snapshot>("Solid.ExtendEntity", (id: string, endIdx: number) => [id, endIdx]),
-  /** FinishSketch leaves sketch editing after solving it and rebuilding dependent features. */
+  /**
+   * FinishSketch publishes a solved sketch only after checking downstream
+   * features. Failed edits stay open for repair or cancellation.
+   */
   finishSketch: bind<[], Snapshot>("Solid.FinishSketch", () => []),
   /** FlipMateAlignment toggles a mate between "aligned" and "antiAligned" and re-solves. */
   flipMateAlignment: bind<[string], Snapshot>("Solid.FlipMateAlignment", (mateID: string) => [mateID]),

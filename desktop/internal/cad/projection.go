@@ -1,0 +1,363 @@
+package cad
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"math"
+	"reflect"
+	"slices"
+)
+
+// ProjectionRef links a converted entity to one logical edge. An optional
+// face signature detects a changed boundary (e.g. a new inner loop) rather
+// than silently reusing the old, now incomplete set of projected edges.
+type ProjectionRef struct {
+	EdgeID    TopoID `json:"edgeTopoId"`
+	CurveKind string `json:"curveKind"`
+	FaceID    TopoID `json:"faceTopoId,omitempty"`
+	Boundary  string `json:"boundary,omitempty"`
+}
+
+func (s *Sketch) HasProjection() bool {
+	for _, e := range s.Entities {
+		if e != nil && e.Projection != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// Only the explicit unlink, replace and delete commands may modify a
+// projected entity. A derived copy (offset, pattern, mirror) is independent.
+func (s *Sketch) ValidateProjectionEdit(before *Sketch) error {
+	if before == nil {
+		return nil
+	}
+	for _, e := range before.Entities {
+		if e.Projection == nil {
+			continue
+		}
+		current := s.Entity(e.ID)
+		if current == nil || !reflect.DeepEqual(current, e) {
+			return fmt.Errorf("图元 %s 由实体边线驱动，请先断开转换引用", e.ID)
+		}
+	}
+	return nil
+}
+
+func (s *Sketch) DetachProjection(ids []string) error {
+	if len(ids) == 0 {
+		return fmt.Errorf("请选择转换的图元")
+	}
+	for _, id := range ids {
+		if e := s.Entity(id); e == nil || e.Projection == nil {
+			return fmt.Errorf("图元 %s 没有转换引用", id)
+		}
+	}
+	for _, id := range ids {
+		s.Entity(id).Projection = nil
+	}
+	return nil
+}
+
+// Rebuild the history prefix before the first user of the sketch when
+// editing an existing profile. The final body may have consumed its source.
+func (d *Document) projectionSource(sketchID string, bodies []*Mesh) (topologySet, error) {
+	for i, f := range d.Features {
+		if f.Suppressed || !slices.Contains(f.sketchIDs(), sketchID) {
+			continue
+		}
+		raw, err := d.Marshal()
+		if err != nil {
+			return nil, err
+		}
+		cp, err := UnmarshalDocument(raw)
+		if err != nil {
+			return nil, err
+		}
+		cp.RollbackAfter = "__start__"
+		if i > 0 {
+			cp.RollbackAfter = cp.Features[i-1].ID
+		}
+		return topologySet(cp.Rebuild().BodyTess), nil
+	}
+	return sourceTopology(bodies), nil
+}
+
+func (set topologySet) boundary(id TopoID) ([]TopoID, string, error) {
+	_, idx, err := set.face(id)
+	if err != nil {
+		return nil, "", err
+	}
+	var ids []TopoID
+	for _, edge := range set[idx].EdgeGroups {
+		if edge.FaceIDs[0] == id || edge.FaceIDs[1] == id {
+			ids = append(ids, edge.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, "", fmt.Errorf("面 %s 没有可投影的边界", id)
+	}
+	slices.Sort(ids)
+	hash := sha256.New()
+	for _, key := range ids {
+		fmt.Fprintf(hash, "%d:%s", len(key), key)
+	}
+	return ids, fmt.Sprintf("%x", hash.Sum(nil)[:16]), nil
+}
+
+// Orthographic projection of analytic lines, circles and circular arcs.
+// A tilted circle becomes an ellipse whose major axis is the intersection
+// direction of the two planes. Never pretend a polyline is a smooth curve.
+func projectCurve(pl Plane, eg EdgeGroup) (*Entity, error) {
+	a, b := pl.ToLocal(eg.Start), pl.ToLocal(eg.End)
+	line := func(p, q Vec2) (*Entity, error) {
+		if p.Dist(q) < 1e-6 {
+			return nil, fmt.Errorf("边线 %s 的投影退化为点", eg.ID)
+		}
+		return &Entity{Kind: EntityLine, Pts: []Vec2{p, q}}, nil
+	}
+	switch eg.CurveKind {
+	case "line":
+		return line(a, b)
+	case "circle", "arc":
+	default:
+		return nil, fmt.Errorf("边线 %s 暂不支持关联转换，请选择直线、圆或圆弧", eg.ID)
+	}
+	if eg.Normal.Len() < 0.5 || eg.Radius < 1e-6 {
+		return nil, fmt.Errorf("边线 %s 的圆弧参数无效", eg.ID)
+	}
+	n := eg.Normal.Unit()
+	c := pl.ToLocal(eg.Center)
+	dot := n.Dot(pl.Normal())
+	tilt := math.Abs(dot)
+	arc := eg.CurveKind == "arc"
+	if tilt >= 1-1e-10 {
+		if arc {
+			if a.Dist(b) < 1e-6 {
+				return nil, fmt.Errorf("边线 %s 的圆弧端点重合", eg.ID)
+			}
+			return &Entity{Kind: EntityArc, Pts: []Vec2{c, a, b}, CW: dot < 0}, nil
+		}
+		return &Entity{Kind: EntityCircle, Pts: []Vec2{c}, Radius: eg.Radius}, nil
+	}
+	major := n.Cross(pl.Normal()).Unit()
+	u := V2(major.Dot(pl.XDir), major.Dot(pl.YDir)).Unit()
+	if u.X < 0 || math.Abs(u.X) < 1e-10 && u.Y < 0 {
+		u = u.Scale(-1)
+	}
+	if tilt*eg.Radius < 1e-6 {
+		if arc {
+			return nil, fmt.Errorf("圆弧 %s 侧向投影退化，请调整草图平面", eg.ID)
+		}
+		return line(c.Sub(u.Scale(eg.Radius)), c.Add(u.Scale(eg.Radius)))
+	}
+	e := &Entity{Kind: EntityEllipse, Pts: []Vec2{c}, Rx: eg.Radius, Ry: tilt * eg.Radius, Rotation: u.Angle()}
+	if arc {
+		param := func(p Vec2) float64 {
+			delta := p.Sub(c)
+			return math.Atan2(delta.Dot(u.Perp())/e.Ry, delta.Dot(u)/e.Rx)
+		}
+		e.StartAngle, e.EndAngle, e.CW = param(a), param(b), dot < 0
+		if e.IsClosed() {
+			return nil, fmt.Errorf("椭圆弧 %s 投影退化", eg.ID)
+		}
+	}
+	return e, nil
+}
+
+func reproject(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef) (*Entity, error) {
+	if ref.CurveKind != edge.CurveKind {
+		return nil, fmt.Errorf("源边 %s 的曲线类型已改变", ref.EdgeID)
+	}
+	e, err := projectCurve(s.Plane, edge)
+	if err != nil {
+		return nil, err
+	}
+	e.Projection = &ref
+	if old != nil {
+		if e.Kind != old.Kind || e.IsClosed() != old.IsClosed() {
+			return nil, fmt.Errorf("投影类型改变，请重新选择边线 %s", edge.ID)
+		}
+		e.ID, e.Construction = old.ID, old.Construction
+		// Edge traversal order can reverse during a boolean rebuild.
+		// Keep point indices stable for endpoint constraints.
+		if (e.Kind == EntityLine || e.Kind == EntityArc) && len(old.Pts) == len(e.Pts) {
+			i, j := len(e.Pts)-2, len(e.Pts)-1
+			if old.Pts[i].Dist(e.Pts[j])+old.Pts[j].Dist(e.Pts[i]) < old.Pts[i].Dist(e.Pts[i])+old.Pts[j].Dist(e.Pts[j]) {
+				e.Pts[i], e.Pts[j] = e.Pts[j], e.Pts[i]
+				if e.Kind == EntityArc {
+					e.CW = !e.CW
+				}
+			}
+		}
+	}
+	return e, nil
+}
+
+// Work on a copy and solve the dependent dimensions before changing the
+// sketch. Partial projection results must not survive a missing source.
+func (s *Sketch) refreshProjections(set topologySet) error {
+	trial := s.Clone()
+	faces := map[TopoID]string{}
+	changed := false
+	for i, old := range s.Entities {
+		ref := old.Projection
+		if ref == nil {
+			continue
+		}
+		if ref.FaceID != "" {
+			if _, ok := faces[ref.FaceID]; !ok {
+				_, signature, err := set.boundary(ref.FaceID)
+				if err != nil {
+					return err
+				}
+				faces[ref.FaceID] = signature
+			}
+			if faces[ref.FaceID] != ref.Boundary {
+				return fmt.Errorf("面 %s 的边界已改变，请重新转换", ref.FaceID)
+			}
+		}
+		edge, _, err := set.edge(ref.EdgeID)
+		if err != nil {
+			return err
+		}
+		e, err := reproject(s, old, edge, *ref)
+		if err != nil {
+			return err
+		}
+		trial.Entities[i] = e
+		changed = changed || !reflect.DeepEqual(e, old)
+	}
+	if changed {
+		if len(s.Constraints) > 0 {
+			if solved := Solve(trial, SolveOptions{SkipDiagnostics: true}); !solved.Solved {
+				return fmt.Errorf("转换引用与草图约束冲突，%s", solved.Message)
+			}
+		}
+		*s = *trial
+	}
+	return nil
+}
+
+// ProjectEntities converts each selected logical source at most once. No
+// entities or IDs are allocated in the document until every selector passes.
+func (d *Document) ProjectEntities(s *Sketch, bodies []*Mesh, edges []EdgeRef, faces []FaceRef) ([]string, error) {
+	if s == nil {
+		return nil, fmt.Errorf("请先开始或编辑草图")
+	}
+	set, err := d.projectionSource(s.ID, bodies)
+	if err != nil {
+		return nil, err
+	}
+	return convertSelection(s, set, edges, faces, d.NewID)
+}
+
+// ConvertEntities preserves the single-body kernel API for existing callers.
+func ConvertEntities(s *Sketch, body *Mesh, edges []EdgeRef, faces []FaceRef, newID func(string) string) ([]string, error) {
+	if s == nil {
+		return nil, fmt.Errorf("缺少目标草图")
+	}
+	return convertSelection(s, sourceTopology([]*Mesh{body}), edges, faces, newID)
+}
+
+func convertSelection(s *Sketch, set topologySet, edges []EdgeRef, faces []FaceRef, newID func(string) string) ([]string, error) {
+	var pending []*Entity
+	seen := map[TopoID]bool{}
+	for _, e := range s.Entities {
+		if e.Projection != nil {
+			seen[e.Projection.EdgeID] = true
+		}
+	}
+	add := func(id, face TopoID, signature string) error {
+		if seen[id] {
+			return nil
+		}
+		edge, _, err := set.edge(id)
+		if err != nil {
+			return err
+		}
+		e, err := reproject(s, nil, edge, ProjectionRef{EdgeID: id, CurveKind: edge.CurveKind, FaceID: face, Boundary: signature})
+		if err != nil {
+			return err
+		}
+		pending = append(pending, e)
+		seen[id] = true
+		return nil
+	}
+	for _, face := range faces {
+		ids, signature, err := set.boundary(face.TopoID)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			if err := add(id, face.TopoID, signature); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for _, edge := range edges {
+		if edge.TopoID != "" {
+			if err := add(edge.TopoID, "", ""); err != nil {
+				return nil, err
+			}
+		} else {
+			// Coordinate-only legacy selections have no persistent source.
+			e, err := projectCurve(s.Plane, EdgeGroup{Start: edge.A, End: edge.B, CurveKind: "line"})
+			if err != nil {
+				return nil, err
+			}
+			pending = append(pending, e)
+		}
+	}
+	if len(pending) == 0 {
+		return nil, fmt.Errorf("没有新的可转换边线，请检查是否已转换")
+	}
+	if len(pending) > 2048 {
+		return nil, fmt.Errorf("一次最多转换 2048 条边线")
+	}
+	var ids []string
+	for _, e := range pending {
+		e.ID = newID("e")
+		s.Entities = append(s.Entities, e)
+		if e.Projection == nil {
+			s.Constraints = append(s.Constraints, &Constraint{ID: newID("k"), Kind: Fixed, Refs: []string{e.ID}, Driving: true})
+		}
+		ids = append(ids, e.ID)
+	}
+	return ids, nil
+}
+
+func (d *Document) RebindProjection(s *Sketch, bodies []*Mesh, id string, source TopoID) error {
+	if s == nil {
+		return fmt.Errorf("请先开始或编辑草图")
+	}
+	old := s.Entity(id)
+	if old == nil || old.Projection == nil {
+		return fmt.Errorf("请选择一个转换图元")
+	}
+	for _, e := range s.Entities {
+		if e.ID != id && e.Projection != nil && e.Projection.EdgeID == source {
+			return fmt.Errorf("源边已被同一草图中的其他图元引用")
+		}
+	}
+	set, err := d.projectionSource(s.ID, bodies)
+	if err != nil {
+		return err
+	}
+	edge, _, err := set.edge(source)
+	if err != nil {
+		return err
+	}
+	e, err := reproject(s, old, edge, ProjectionRef{EdgeID: source, CurveKind: edge.CurveKind})
+	if err != nil {
+		return err
+	}
+	trial := s.Clone()
+	*trial.Entity(id) = *e
+	if res := Solve(trial, SolveOptions{}); !res.Solved {
+		return fmt.Errorf("重选源边后约束冲突，%s", res.Message)
+	}
+	*s = *trial
+	return nil
+}

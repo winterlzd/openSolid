@@ -3,6 +3,7 @@ package cad
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 )
 
@@ -24,26 +25,31 @@ const (
 // Entity is one sketch entity. Every entity is defined by its points so that
 // the constraint solver can move point coordinates and analytic parameters.
 type Entity struct {
-	ID           string     `json:"id"`
-	Kind         EntityKind `json:"kind"`
-	Pts          []Vec2     `json:"pts"`
-	Radius       float64    `json:"radius,omitempty"`
-	Rx           float64    `json:"rx,omitempty"`
-	Ry           float64    `json:"ry,omitempty"`
-	Rotation     float64    `json:"rotation,omitempty"`
-	StartAngle   float64    `json:"startAngle,omitempty"`
-	EndAngle     float64    `json:"endAngle,omitempty"`
-	CW           bool       `json:"cw,omitempty"`
-	Closed       bool       `json:"closed,omitempty"`
-	Construction bool       `json:"construction,omitempty"`
-	Text         string     `json:"text,omitempty"`
-	TextHeight   float64    `json:"textHeight,omitempty"`
-	Font         string     `json:"font,omitempty"`
+	Projection   *ProjectionRef `json:"projection,omitempty"`
+	ID           string         `json:"id"`
+	Kind         EntityKind     `json:"kind"`
+	Pts          []Vec2         `json:"pts"`
+	Radius       float64        `json:"radius,omitempty"`
+	Rx           float64        `json:"rx,omitempty"`
+	Ry           float64        `json:"ry,omitempty"`
+	Rotation     float64        `json:"rotation,omitempty"`
+	StartAngle   float64        `json:"startAngle,omitempty"`
+	EndAngle     float64        `json:"endAngle,omitempty"`
+	CW           bool           `json:"cw,omitempty"`
+	Closed       bool           `json:"closed,omitempty"`
+	Construction bool           `json:"construction,omitempty"`
+	Text         string         `json:"text,omitempty"`
+	TextHeight   float64        `json:"textHeight,omitempty"`
+	Font         string         `json:"font,omitempty"`
 }
 
 func (e *Entity) Clone() *Entity {
 	c := *e
-	c.Pts = append([]Vec2{}, e.Pts...)
+	if e.Projection != nil {
+		ref := *e.Projection
+		c.Projection = &ref
+	}
+	c.Pts = slices.Clone(e.Pts)
 	return &c
 }
 

@@ -156,6 +156,7 @@ let taskPaneTab: TaskPaneTab | null = null;
 let displayPaneOpen = false;
 
 let activeTool: Tool = "select";
+let projectionPick = "";
 let sketchOpts: SketchToolOptions = {
   rectMode: "corner",
   circleMode: "center",
@@ -926,6 +927,7 @@ const sketch = new SketchController(vp, {
   },
 
   onToolChange(t) {
+    if (t !== "convert") projectionPick = "";
     activeTool = t;
     renderTopCommandBar();
     renderProps();
@@ -968,8 +970,20 @@ async function editDimensionInline(dimId: string, screenX: number, screenY: numb
 }
 
 async function handleViewportConvertPick(ev: CanvasEvent) {
-  const hit = vp.pickAt(ev.x, ev.y);
+  const hit = vp.pickAt(ev.x, ev.y, "edge") ?? (projectionPick ? null : vp.pickAt(ev.x, ev.y, "face"));
   if (!hit || hit.kind === "none") return;
+  if (projectionPick) {
+    if (!hit.topoId) return showToast("请选择带拓扑标识的实体边线", true);
+    try {
+      const id = projectionPick;
+      const next = await Solid.editProjection("rebind", [id], hit.topoId);
+      projectionPick = "";
+      sketch.setTool("select");
+      apply(next);
+      sketch.setSelection([id]);
+    } catch (error) { showToast(error, true); }
+    return;
+  }
   const edges: EdgeRef[] = [];
   const faces: FaceRef[] = [];
   if (hit.kind === "edge" && hit.edgeRef) edges.push(edgeRefWithTopo(hit.edgeRef, hit.topoId));
@@ -1350,6 +1364,7 @@ function apply(nextRaw: Snapshot) {
   }
   const docSwitched = (next.docId || "") !== lastDocId || ((next.docType as DocKind) || "part") !== lastDocType;
   const wasSketch = !docSwitched ? (snap?.sketch?.id ?? null) : null;
+  if (docSwitched || !next.sketch?.entities?.some(e => e?.projection && e.id === projectionPick)) projectionPick = "";
 
   if (docSwitched) {
     resetTransientWorkspaceState();
@@ -2544,6 +2559,26 @@ function renderProps() {
     managerTab = "props";
     renderManagerTabsOnly();
     renderSketchPanel(panel, snap, snap.sketch, {
+      projectionPick,
+      selectProjection(id) {
+        projectionPick = "";
+        sketch.setTool("select");
+        sketch.setSelection([id]);
+        syncSketchSelectionToState();
+        renderProps();
+      },
+      rebindProjection(id) {
+        projectionPick = id;
+        activeTool = "convert";
+        sketch.setTool("convert");
+        renderProps();
+        showToast("单击新的实体边线，按 Esc 取消重选", false);
+      },
+      detachProjection(ids) {
+        projectionPick = "";
+        sketch.setTool("select");
+        void Solid.editProjection("detach", ids, "").then(apply).catch(error => showToast(error, true));
+      },
       units,
       activeTool: SKETCH_TOOL_TO_CMD[activeTool] ?? activeTool,
       selectedIds: sketch.selection,
@@ -3545,6 +3580,7 @@ async function runCommand(id: string) {
         break;
 
       case "sketch:convert": {
+        projectionPick = "";
         if (!snap?.sketch) {
           showToast("请先开始或编辑草图", true);
           return;
@@ -3560,6 +3596,7 @@ async function runCommand(id: string) {
         activeTool = "convert";
         sketch.setTool("convert");
         renderTopCommandBar();
+        renderProps();
         showToast("在视图中单击实体边线或面将其投影到当前草图", false);
         break;
       }
@@ -4050,6 +4087,13 @@ function onKey(e: KeyboardEvent) {
       return;
     }
     if (snap.sketch) {
+      if (projectionPick) {
+        projectionPick = "";
+        activeTool = "select";
+        sketch.setTool("select");
+        renderProps();
+        return;
+      }
       if (sketch.handleEscape()) {
         activeTool = sketch.tool;
         syncSketchSelectionToState();

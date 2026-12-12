@@ -444,6 +444,12 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		if err := json.Unmarshal(payload, &f); err != nil {
 			return "", err
 		}
+		if f.SketchID == "$last" {
+			if len(t.partDoc.Sketches) == 0 {
+				return "", fmt.Errorf("没有可使用的最近草图")
+			}
+			f.SketchID = t.partDoc.Sketches[len(t.partDoc.Sketches)-1].ID
+		}
 		return a.execFeatureLocked(t, f)
 	case "ref_geom":
 		var r mcpRefGeomArgs
@@ -1792,4 +1798,14 @@ func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessag
 		return nil, fmt.Errorf("未生成有效的草图实体")
 	}
 	return ids, nil
+}
+
+func projectionSelection(args mcpSketchArgs) (edges []cad.EdgeRef, faces []cad.FaceRef) {
+	if id := strings.TrimSpace(args.EdgeTopoID); id != "" {
+		edges = []cad.EdgeRef{{TopoID: cad.TopoID(id)}}
+	}
+	if id := strings.TrimSpace(args.FaceTopoID); id != "" {
+		faces = []cad.FaceRef{{TopoID: cad.TopoID(id)}}
+	}
+	return edges, faces
 }

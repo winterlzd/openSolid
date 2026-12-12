@@ -1287,3 +1287,56 @@ func TestMCPRuntimeWithoutGUI(t *testing.T) {
 		t.Fatalf("invalid headless diagnostics: %v", info)
 	}
 }
+
+func TestMCPProjectedEdgesAndBatch(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	sketch := func(args map[string]any) map[string]any { return map[string]any{"type": "sketch", "params": args} }
+	base := c.mustTool("create_primitive", map[string]any{"kind": "box", "plane": "Front", "width": 28, "height": 15, "depth": 9})
+	id := str(base, "createdId")
+	top := c.mustTool("inspect", map[string]any{"what": "faces", "normal": []float64{0, 0, 1}})["faces"].([]any)[0].(map[string]any)
+	convert := map[string]any{"action": "convert", "faceTopoId": top["topoId"]}
+	batch := []any{sketch(map[string]any{"action": "begin", "plane": "Front"}), sketch(convert), sketch(map[string]any{"action": "check_profile"}), sketch(map[string]any{"action": "finish"})}
+	fail := append([]any{}, batch[:2]...)
+	fail = append(fail, sketch(map[string]any{"action": "convert", "edgeTopoId": "missing"}))
+	rev := s.State().Revision
+	if _, bad, _ := c.callTool("build_part", map[string]any{"ops": fail}); !bad || s.State().Revision != rev || s.State().Sketch != nil {
+		t.Fatal("failed batch published projection")
+	}
+	c.mustTool("build_part", map[string]any{"ops": batch})
+	if len(s.State().Sketches) != 2 || s.State().Sketch != nil {
+		t.Fatalf("invalid sketch state")
+	}
+	sid := s.State().Sketches[1].ID
+	impact := c.mustTool("inspect", map[string]any{"what": "dependencies", "id": sid})
+	if impact["parents"].([]any)[0].(map[string]any)["id"] != id {
+		t.Fatal("source dependency missing")
+	}
+	data := c.mustTool("inspect", map[string]any{"what": "sketches"})
+	entities := data["sketches"].([]any)[1].(map[string]any)["entities"].([]any)
+	e := entities[0].(map[string]any)
+	if len(entities) != 4 || e["faceTopoId"] != top["topoId"] || e["edgeTopoId"] == nil {
+		t.Fatal("missing projected edge identifiers")
+	}
+	c.mustTool("sketch", map[string]any{"action": "edit", "sketchId": sid})
+	c.mustTool("sketch", map[string]any{"action": "detach", "entityIds": []any{e["id"]}})
+	added := c.mustTool("sketch", map[string]any{"action": "convert", "edgeTopoId": e["edgeTopoId"]})
+	addID := added["createdIds"].([]any)[0]
+	if _, bad, _ := c.callTool("sketch", map[string]any{"action": "rebind", "entityIds": []any{addID}, "edgeTopoId": "missing"}); !bad {
+		t.Fatal("missing edge accepted")
+	}
+	c.mustTool("sketch", map[string]any{"action": "rebind", "entityIds": []any{addID}, "edgeTopoId": e["edgeTopoId"]})
+	c.mustTool("sketch", map[string]any{"action": "cancel"})
+	if len(s.State().Sketches[1].Entities) != 4 || s.State().Sketches[1].Entities[0].Projection == nil {
+		t.Fatal("lost original conversion")
+	}
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	if len(s.State().Sketches) != 1 {
+		t.Fatal("batch conversion not undone as one operation")
+	}
+	batch = append(batch, map[string]any{"type": "feature", "params": map[string]any{"kind": "extrude", "sketchId": "$last", "depth": 5, "reverse": true, "merge": false}})
+	c.mustTool("build_part", map[string]any{"ops": batch})
+	if got := s.State(); len(got.Features) != 2 || math.Abs(got.Volume-28*15*14) > 1e-6 {
+		t.Fatalf("converted contour missing from batch: %g", got.Volume)
+	}
+}

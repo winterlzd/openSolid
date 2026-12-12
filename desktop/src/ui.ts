@@ -483,7 +483,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
         },
         {
           stack: [
-            { id: "sketch:convert", label: "转换实体引用", icon: "convert", size: "small", disabled: true, reason: "转换实体引用正在接入内核" },
+            { id: "sketch:convert", label: "转换实体引用", icon: "convert", size: "small", keywords: "关联 投影 外部引用 convert entities" },
             { id: "sketch:mirror", label: "镜像实体", icon: "mirror", size: "small", disabled: true, reason: "草图镜像正在接入内核" },
           ],
         },
@@ -1273,6 +1273,10 @@ export function renderCommandBar(
 }
 
 function resolveCommandDisabled(spec: CommandSpec, opts: UIOptions): { disabled: boolean; reason?: string } {
+  if (spec.id === "sketch:convert") {
+    const reason = !opts.snapshot?.sketch ? "请先编辑草图" : !opts.snapshot.bodies?.length ? "当前没有可转换的实体" : undefined;
+    return { disabled: !!reason, reason };
+  }
   if (spec.id === "evaluate:exact") {
     const reason = exactUnavailable(opts.snapshot);
     return { disabled: !!reason, reason };
@@ -2289,6 +2293,10 @@ export interface SketchToolOptions {
 }
 
 export interface SketchPanelHandlers {
+  projectionPick?: string;
+  selectProjection?(id: string): void;
+  rebindProjection?(id: string): void;
+  detachProjection?(ids: string[]): void;
   selectRelation(id: string): void;
   deleteRelation(id: string): void;
   editDimension(id: string, value: number): void;
@@ -2389,6 +2397,41 @@ export function renderSketchPanel(
     }
   }
 
+  const projected = entities.filter(e => e.projection);
+  const sourceName = (id: string) => {
+    const names = id.replace(/^edge:/, "").split("|").map(part => {
+      const owner = part.split(":")[0];
+      return _snap.features?.find(f => f.id === owner)?.name ?? (owner === "import" ? "导入实体" : owner);
+    });
+    return [...new Set(names)].join(" / ");
+  };
+  if (projected.length || handlers.activeTool === "convert") {
+    const selected = projected.filter(e => selectedIds.includes(e.id) || selectedPts.some(p => p.entity === e.id));
+    const notice = handlers.projectionPick ? "单击新的源边，按 Esc 取消重选。" :
+      handlers.activeTool === "convert" ? "选择实体边线或面，按 Esc 结束转换。" : "单击列表定位图元。断开引用后可独立编辑。";
+    const g = makeGroupBox("sk-projections", `转换实体引用（${projected.length}）`,
+      `<div class="pm-note">${notice}</div>
+      ${sk.supportError ? `<div class="pm-msg-box">${escapeHTML(sk.supportError)}</div>` : ""}
+      <div class="sk-projection-list">
+      ${projected.map(e => `<button type="button" data-projection-id="${escapeHTML(e.id)}"
+        title="${escapeHTML(e.projection!.edgeTopoId)}" aria-pressed="${selected.includes(e)}">
+        <span>${entityKindLabel(e.kind)} · ${escapeHTML(e.id)}</span>
+        <small>${escapeHTML(sourceName(e.projection!.edgeTopoId))}</small></button>`).join("")}
+      </div>
+      ${selected.length ? `<div class="sk-projection-actions">
+        ${selected.length === 1 ? '<button type="button" class="relbtn" data-rebind>重选源边</button>' : ""}
+        <button type="button" class="relbtn" data-detach>断开引用</button></div>` : ""}`);
+    g.querySelectorAll<HTMLButtonElement>("[data-projection-id]").forEach(b => {
+      b.onclick = () => handlers.selectProjection?.(b.dataset.projectionId!);
+    });
+    g.querySelector("[data-detach]")?.addEventListener("click", () => handlers.detachProjection?.(selected.map(e => e.id)));
+    g.querySelector("[data-rebind]")?.addEventListener("click", () => handlers.rebindProjection?.(selected[0]!.id));
+    body.appendChild(g);
+    const list = g.querySelector<HTMLElement>(".sk-projection-list")!;
+    const match = list.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (match) list.scrollTop = Math.max(0, match.offsetTop - 40);
+  }
+
   // Single Selected Entity Parameters
   if (selectedEntities.length === 1) {
     const e = selectedEntities[0]!;
@@ -2398,7 +2441,12 @@ export function renderSketchPanel(
     gParam.querySelector<HTMLInputElement>("#sk-constr")?.addEventListener("change", () => {
       handlers.toggleConstruction?.([e.id]);
     });
-    if (e.kind === "circle" && handlers.updateEntityPoints) {
+    if (e.projection) {
+      gParam.querySelectorAll<HTMLInputElement>('input:not([type="checkbox"])').forEach(input => {
+        input.readOnly = true;
+        input.title = "由源边驱动，断开引用后可编辑";
+      });
+    } else if (e.kind === "circle" && handlers.updateEntityPoints) {
       const rIn = gParam.querySelector<HTMLInputElement>("#sk-ent-r");
       rIn?.addEventListener("change", () => {
         const mm = fromUserUnit(Number(rIn.value), units);

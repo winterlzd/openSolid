@@ -3,6 +3,7 @@ package cad
 import (
 	"fmt"
 	"math"
+	"slices"
 )
 
 // Sketch is a 2D profile on a support: entities and the constraints that
@@ -54,14 +55,14 @@ func (s *Sketch) Clone() *Sketch {
 	}
 	cp := *s
 	cp.SupportRef = s.SupportRef.Clone()
-	cp.Entities = make([]*Entity, len(s.Entities))
+	cp.Entities = slices.Clone(s.Entities)
 	for i, e := range s.Entities {
 		cp.Entities[i] = e.Clone()
 	}
-	cp.Constraints = make([]*Constraint, len(s.Constraints))
+	cp.Constraints = slices.Clone(s.Constraints)
 	for i, c := range s.Constraints {
 		cc := *c
-		cc.Refs = append([]string{}, c.Refs...)
+		cc.Refs = slices.Clone(c.Refs)
 		cp.Constraints[i] = &cc
 	}
 	return &cp
@@ -740,6 +741,16 @@ func (sol *solver) linePoints(c *Constraint) (Vec2, Vec2) {
 }
 
 func (sol *solver) fixedVars() {
+	for _, e := range sol.s.Entities {
+		if e.Projection != nil {
+			for idx := range e.Pts {
+				sol.frozen[varKey{e.ID, idx}] = true
+			}
+			for idx := -1; idx >= -4; idx-- {
+				sol.frozen[varKey{e.ID, idx}] = true
+			}
+		}
+	}
 	for _, c := range sol.s.Constraints {
 		if c.Kind != Fixed && c.Kind != Pierce {
 			continue

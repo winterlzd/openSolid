@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 5
+const DocumentVersion = 6
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -715,18 +715,24 @@ func (d *Document) Marshal() ([]byte, error) {
 	}
 	for _, axis := range d.RefAxes {
 		if axis.Plane1 != "" || axis.Plane2 != "" || axis.EdgeID != "" {
-			cp.Version = DocumentVersion
+			cp.Version = 5
 			break
 		}
 	}
 	if d.Design != nil {
 		cp.SyncDesign()
-		cp.Version = DocumentVersion
+		cp.Version = 5
+	}
+	for _, s := range d.Sketches {
+		if s.HasProjection() {
+			cp.Version = DocumentVersion
+			break
+		}
 	}
 	return json.MarshalIndent(&cp, "", "  ")
 }
 
-// UnmarshalDocument reads v1–v5 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v6 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -773,6 +779,9 @@ func UnmarshalDocument(data []byte) (*Document, error) {
 		for _, e := range s.Entities {
 			if e == nil {
 				return nil, fmt.Errorf("草图 %s 包含空图元", s.Name)
+			}
+			if ref := e.Projection; ref != nil && (ref.EdgeID == "" || ref.CurveKind == "" || (ref.FaceID != "") != (ref.Boundary != "")) {
+				return nil, fmt.Errorf("草图 %s 包含不完整的转换引用", s.Name)
 			}
 		}
 		for _, c := range s.Constraints {

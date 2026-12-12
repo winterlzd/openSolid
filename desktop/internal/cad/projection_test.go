@@ -1,0 +1,142 @@
+package cad
+
+import (
+	"math"
+	"reflect"
+	"slices"
+	"testing"
+)
+
+func TestProjectionFollowsDepthConstraintsAndFirstConsumer(t *testing.T) {
+	d := cacheFixture()
+	d.Features, d.Sketches = d.Features[:1], d.Sketches[:1]
+	base := d.RebuildFrom(nil)
+	s := &Sketch{ID: "derived", Plane: PlaneXZ()}
+	d.Sketches = append(d.Sketches, s)
+	var side TopoID
+	for _, fg := range base.BodyTess[0].FaceGroups {
+		if fg.Normal.Y < -0.9 {
+			side = fg.ID
+		}
+	}
+	ids, err := d.ProjectEntities(s, base.Bodies, nil, []FaceRef{{TopoID: side}})
+	if err != nil || len(ids) != 4 {
+		t.Fatalf("projection: %v %v", ids, err)
+	}
+	var upper *Entity
+	for _, e := range s.Entities {
+		if math.Abs(e.Pts[0].Y) > 11 && math.Abs(e.Pts[1].Y) > 11 {
+			upper = e
+		}
+	}
+	if upper == nil || upper.Projection == nil {
+		t.Fatal("expected upper boundary")
+	}
+	s.Entities = append(s.Entities, &Entity{ID: "pin", Kind: EntityPoint, Pts: []Vec2{upper.Pts[0]}})
+	s.Constraints = []*Constraint{{ID: "c", Kind: Coincident, A: PointRef{Entity: "pin"}, B: PointRef{Entity: upper.ID}, Driving: true}}
+	d.Features = append(d.Features, &Feature{ID: "lip", Kind: FeatExtrude, Op: "boss", Depth: 2, SketchID: s.ID})
+	first := d.RebuildFrom(base)
+	if len(first.Warnings) != 0 || !slices.Contains(first.ParentChild["f1"], s.ID) {
+		t.Fatalf("%v, %v", first.Warnings, first.ParentChild)
+	}
+	d.Features[0].Depth = 28
+	revised := d.RebuildFrom(first)
+	if len(revised.Warnings) != 0 || math.Abs(revised.Volume-48*34*28) > 1e-6 {
+		t.Fatalf("derived boss stale %.8f %v", revised.Volume, revised.Warnings)
+	}
+	for _, id := range []string{upper.ID, "pin"} {
+		if v := math.Abs(s.Entity(id).Pts[0].Y); math.Abs(v-28) > 1e-6 {
+			t.Fatalf("stale point %s: %g", id, v)
+		}
+	}
+	// The final body's own new edges cannot form a backward reference.
+	edge := revised.BodyTess[1].EdgeGroups[0]
+	if _, err := d.ProjectEntities(s, revised.Bodies, []EdgeRef{{TopoID: edge.ID}}, nil); err == nil {
+		t.Fatal("accepted a descendant as projection source")
+	}
+	if _, _, err := d.ApplyHistory(HistoryChange{Action: "reorder", ID: "lip", BeforeID: "f1"}, revised); err == nil {
+		t.Fatal("reordered ahead of projection source")
+	}
+	raw, err := d.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := UnmarshalDocument(raw)
+	if err != nil || cp.Version != 6 {
+		t.Fatalf("reopen: %v", err)
+	}
+	if got := cp.Rebuild(); len(got.Warnings) != 0 || math.Abs(got.Volume-revised.Volume) > 1e-6 {
+		t.Fatalf("reopened: %v", got.Warnings)
+	}
+	cp.Sketch(s.ID).Entity(upper.ID).Projection.EdgeID = "gone"
+	previous := cp.Sketch(s.ID).Clone()
+	if !reflect.DeepEqual(previous, cp.Sketch(s.ID)) {
+		t.Fatal("clone should preserve the full constraint state")
+	}
+	cp.Features[0].Depth = 41
+	broken := cp.Rebuild()
+	if broken.SupportErrors[s.ID] == "" || cp.Feature("lip").Error == "" || broken.Effects["lip"] != nil {
+		t.Fatal("missing edge did not block dependent")
+	}
+	if !reflect.DeepEqual(previous, cp.Sketch(s.ID)) {
+		t.Fatal("published partial projection")
+	}
+}
+
+func TestProjectionAnalyticCurves(t *testing.T) {
+	circle := EdgeGroup{ID: "c", CurveKind: "circle", Center: V3(3, 5, 7), Radius: 9, Normal: V3(0, 0, 1)}
+	e, err := projectCurve(PlaneXY(), circle)
+	if err != nil || e.Kind != EntityCircle || e.Radius != 9 || e.Pts[0] != V2(3, 5) {
+		t.Fatalf("circle: %v %v", e, err)
+	}
+	side, err := projectCurve(PlaneXZ(), circle)
+	if err != nil || side.Kind != EntityLine || math.Abs(side.Pts[1].Dist(side.Pts[0])-18) > 1e-9 {
+		t.Fatalf("side: %v %v", side, err)
+	}
+	tilted := circle
+	tilted.Normal = V3(0, 3, 4).Unit()
+	e, err = projectCurve(PlaneXY(), tilted)
+	if err != nil || e.Kind != EntityEllipse || math.Abs(e.Rx-9) > 1e-9 || math.Abs(e.Ry-7.2) > 1e-9 {
+		t.Fatalf("ellipse: %v %v", e, err)
+	}
+	arc := tilted
+	arc.CurveKind = "arc"
+	arc.Start, arc.End = arc.Center.Add(V3(9, 0, 0)), arc.Center.Add(V3(0, 7.2, -5.4))
+	partial, err := projectCurve(PlaneXY(), arc)
+	if err != nil || partial.IsClosed() || partial.Kind != EntityEllipse || math.Abs(partial.EndAngle-math.Pi/2) > 1e-9 {
+		t.Fatalf("ellipse arc: %v %v", partial, err)
+	}
+	arc.Normal = V3(0, 0, -1)
+	arc.End = arc.Center.Add(V3(0, -9, 0))
+	e, err = projectCurve(PlaneXY(), arc)
+	if err != nil || e.Kind != EntityArc || !e.CW || e.RadiusAt() != 9 {
+		t.Fatalf("arc: %v %v", e, err)
+	}
+	for _, bad := range []EdgeGroup{{CurveKind: "polyline"}, {CurveKind: "line", End: V3(0, 0, 5)}} {
+		if _, err := projectCurve(PlaneXY(), bad); err == nil {
+			t.Fatal("accepted ambiguous projection")
+		}
+	}
+}
+
+func TestProjectionChangedFaceAndCopies(t *testing.T) {
+	d := NewDocument()
+	s := &Sketch{ID: "s", Plane: PlaneXY()}
+	body := BoxMesh(V3(0, 0, 0), V3(8, 6, 3))
+	if _, err := d.ProjectEntities(s, []*Mesh{body}, nil, []FaceRef{{TopoID: "box:top"}}); err != nil {
+		t.Fatal(err)
+	}
+	set := sourceTopology([]*Mesh{body})
+	set[0].EdgeGroups = append(set[0].EdgeGroups, EdgeGroup{ID: "hole", FaceIDs: [2]TopoID{"box:top", "inner"}})
+	if err := s.refreshProjections(set); err == nil {
+		t.Fatal("new boundary was ignored")
+	}
+	seed := s.Entities[0]
+	ids, err := LinearSketchPattern(s, []string{seed.ID}, V2(1, 0), 2, 25, V2(0, 1), 1, 0, d.NewID)
+	if err != nil || len(ids) != 1 || s.Entity(ids[0]).Projection != nil || seed.Projection == nil {
+		t.Fatalf("derived copy: %v %v", ids, err)
+	}
+	if err := s.DetachProjection([]string{seed.ID, "gone"}); err == nil || seed.Projection == nil {
+		t.Fatal("partial detach")
+	}
+}

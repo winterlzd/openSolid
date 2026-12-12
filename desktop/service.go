@@ -385,6 +385,7 @@ type sketchSession struct {
 	isNew         bool
 	beforeJSON    string
 	beforeUndoLen int
+	beforeDesign  *cad.DesignTable
 }
 
 type dragSession struct {
@@ -1098,6 +1099,7 @@ func (s *Solid) EditSketch(id string) (Snapshot, error) {
 		isNew:         false,
 		beforeJSON:    string(raw),
 		beforeUndoLen: len(t.undo),
+		beforeDesign:  t.partDoc.Design,
 	}
 	t.solve = cad.Solve(sk, cad.SolveOptions{})
 	t.rev++
@@ -1106,42 +1108,25 @@ func (s *Solid) EditSketch(id string) (Snapshot, error) {
 	return s.unlockAndNotify(true), nil
 }
 
-// FinishSketch leaves sketch editing after solving it and rebuilding dependent features.
+// FinishSketch publishes a solved sketch only after checking downstream
+// features. Failed edits stay open for repair or cancellation.
 func (s *Solid) FinishSketch() (Snapshot, error) {
 	s.mu.Lock()
 	t, err := s.requirePartTab()
+	if err == nil {
+		err = stageFinishedSketch(t)
+	}
 	if err != nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, err
 	}
-	if t.editID == "" {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("没有正在编辑的草图")
-	}
-	sk := t.partDoc.Sketch(t.editID)
-	if sk == nil {
-		t.editID = ""
-		t.sketchSession = nil
-		return s.unlockAndNotify(true), nil
-	}
-	res := cad.Solve(sk, cad.SolveOptions{})
-	t.solve = res
-	t.editID = ""
-	t.sketchSession = nil
-	t.dragSession = nil
 	t.syncDirty()
-	s.rebuildTabLocked(t)
 	t.rev++
 	t.bodyRev++
 	t.sketchRev++
-	t.last = "草图已退出编辑：" + res.Message
-	snap := s.unlockAndNotify(false)
-	if !res.Solved {
-		return snap, fmt.Errorf("草图约束无法满足")
-	}
-	return snap, nil
+	s.propagatePartUpdateLocked(t.id, t.path)
+	return s.unlockAndNotify(false), nil
 }
 
 // CancelSketch discards a newly started uncommitted sketch or reverts edits
@@ -1170,6 +1155,9 @@ func (s *Solid) CancelSketch() Snapshot {
 				var restored cad.Sketch
 				if err := json.Unmarshal([]byte(sess.beforeJSON), &restored); err == nil {
 					*sk = restored
+					if sess.beforeDesign != nil {
+						t.partDoc.Design = sess.beforeDesign
+					}
 				}
 			}
 			if sess.beforeUndoLen <= len(t.undo) {
@@ -1581,7 +1569,13 @@ func (s *Solid) AddSlotEx(mode string, pts []cad.Vec2, width float64) (Snapshot,
 	return s.unlockAndNotify(true), nil
 }
 
-func (s *Solid) mutateActiveSketch(label string, fn func(doc *cad.Document, sk *cad.Sketch, bodies []*cad.Mesh) (string, error)) (Snapshot, error) {
+type sketchMutation func(doc *cad.Document, sk *cad.Sketch, bodies []*cad.Mesh) (string, error)
+
+func (s *Solid) mutateActiveSketch(label string, fn sketchMutation) (Snapshot, error) {
+	return s.changeSketch(label, false, fn)
+}
+
+func (s *Solid) changeSketch(label string, changesReferences bool, fn sketchMutation) (Snapshot, error) {
 	s.mu.Lock()
 	t, err := s.requirePartTab()
 	if err != nil {
@@ -1600,7 +1594,14 @@ func (s *Solid) mutateActiveSketch(label string, fn func(doc *cad.Document, sk *
 	if t.partBuild != nil {
 		bodies = t.partBuild.Bodies
 	}
+	var protected *cad.Sketch
+	if !changesReferences && sk.HasProjection() {
+		protected = sk.Clone()
+	}
 	msg, err := fn(t.partDoc, sk, bodies)
+	if err == nil {
+		err = sk.ValidateProjectionEdit(protected)
+	}
 	if err != nil {
 		t.loadDocJSON(string(beforeRaw))
 		snap := s.snapshot(true)
@@ -1676,11 +1677,7 @@ func (s *Solid) OffsetSketch(entityIDs []string, dist float64, bidirectional, ca
 // ConvertEntities projects selected 3D body edges or face boundaries onto the active sketch plane.
 func (s *Solid) ConvertEntities(edges []cad.EdgeRef, faces []cad.FaceRef) (Snapshot, error) {
 	return s.mutateActiveSketch("转换实体引用", func(doc *cad.Document, sk *cad.Sketch, bodies []*cad.Mesh) (string, error) {
-		merged := &cad.Mesh{}
-		for _, b := range bodies {
-			merged.Append(b)
-		}
-		ids, err := cad.ConvertEntities(sk, merged, edges, faces, doc.NewID)
+		ids, err := doc.ProjectEntities(sk, bodies, edges, faces)
 		if err != nil {
 			return "", err
 		}
@@ -2133,6 +2130,12 @@ func (s *Solid) SetEntityPoints(id string, pts []cad.Vec2, radius float64) Snaps
 		s.mu.Unlock()
 		return snap
 	}
+	if e.Projection != nil {
+		snap := s.snapshot(true)
+		snap.Message = projectionLocked
+		s.mu.Unlock()
+		return snap
+	}
 	t.pushUndo("调整实体参数")
 	if len(pts) == len(e.Pts) {
 		e.Pts = append([]cad.Vec2{}, pts...)
@@ -2183,6 +2186,9 @@ func (s *Solid) DragPoint(entity string, point int, pos cad.Vec2) (Snapshot, err
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("草图实体不存在")
+	}
+	if sk.Entity(entity).Projection != nil {
+		return s.rejectProjectedDrag()
 	}
 	before, _ := json.Marshal(sk)
 	res := cad.Solve(sk, cad.SolveOptions{
@@ -2261,6 +2267,9 @@ func (s *Solid) DragCircleRadius(entity string, radius float64) (Snapshot, error
 		s.mu.Unlock()
 		return snap, fmt.Errorf("草图圆不存在")
 	}
+	if e.Projection != nil {
+		return s.rejectProjectedDrag()
+	}
 	before, _ := json.Marshal(sk)
 	e.Radius = math.Max(0.2, radius)
 	res := cad.Solve(sk, cad.SolveOptions{SkipDiagnostics: true})
@@ -2308,6 +2317,9 @@ func (s *Solid) DragEntity(entity string, delta cad.Vec2) (Snapshot, error) {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, nil
+	}
+	if e.Projection != nil {
+		return s.rejectProjectedDrag()
 	}
 	before, _ := json.Marshal(sk)
 	for i := range e.Pts {
