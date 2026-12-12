@@ -90,7 +90,11 @@ func TestAssemblyMaterialMixedPlatesMutations(t *testing.T) {
 	if len(rDesc) != 2 || rDesc[0].Description != "自定义说明" || rDesc[0].RowKey != rColor[0].RowKey {
 		t.Fatalf("description override mismatch: %+v", rDesc)
 	}
-	c3.Material, c3.Density = "合金钢", 2700 // same material, different density -> split
+	if split := ComputeBOMTable(asm, bColor, nil); len(split) != 3 || split[0].Description != "基础板" || split[1].Description != "兄弟描述" {
+		t.Fatalf("missing per-instance descriptions: %+v", split)
+	}
+	c2.Description, c3.Description = "", "" // isolate the material and density grouping checks below
+	c3.Material, c3.Density = "合金钢", 2700   // same material, different density -> split
 	rSameMat := ComputeBOMTable(asm, asm.Rebuild(nil), nil)
 	if len(rSameMat) != 3 {
 		t.Fatalf("same-material diff-density should split: %+v", rSameMat)
@@ -154,5 +158,26 @@ func TestAssemblyMaterialMissingAndNonFinite(t *testing.T) {
 		}
 		total, _ := sumBOMMass(rows)
 		assertRelNear(t, "fallback mass", total, mass.Mass, 1e-9)
+	}
+}
+
+func TestComponentDensityNumericRange(t *testing.T) {
+	a := loadMaterialAssembly(t, "finish-plates.osa")
+	a.Components = a.Components[:1]
+	c := a.Components[0]
+	c.Pose.Pos = V3(120, 40, 20)
+	for _, v := range []float64{math.MaxFloat64, math.SmallestNonzeroFloat64, 1e-320, 0, math.NaN(), math.Inf(1)} {
+		if ok, err := a.SetComponentProperties(c.ID, ComponentPropertyPatch{Density: &v}); ok || err == nil || c.Density != 2700 {
+			t.Fatalf("accepted %v", v)
+		}
+	}
+	want := ComputeAssemblyMassProperties(a, a.Rebuild(nil)).CenterOfMass
+	v := 1e-20
+	if _, err := a.SetComponentProperties(c.ID, ComponentPropertyPatch{Density: &v}); err != nil {
+		t.Fatal(err)
+	}
+	mp := ComputeAssemblyMassProperties(a, a.Rebuild(nil))
+	if mp.Mass <= 0 || !isFinite(mp.Mass) || mp.CenterOfMass.Sub(want).Len() > 1e-9 {
+		t.Fatalf("invalid mass %g, center %v, want %v", mp.Mass, mp.CenterOfMass, want)
 	}
 }

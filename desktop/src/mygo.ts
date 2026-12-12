@@ -111,6 +111,27 @@ export interface AssemblyView {
   interference?: InterferenceView;
 }
 
+export interface BOMLabel {
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  size: number;
+  header?: boolean;
+}
+
+/**
+ * Offsets are in sheet millimetres from the top left, positive downward.
+ * Layout is derived from BOM rows for display and export, never persisted.
+ */
+export interface BOMLayout {
+  width: number;
+  height: number;
+  headerHeight: number;
+  lines: Line2D[];
+  labels: BOMLabel[];
+}
+
 /** BOMRow is one aggregated Bill of Materials line item for an assembly drawing. */
 export interface BOMRow {
   rowKey?: string;
@@ -207,6 +228,18 @@ export interface ComponentPattern {
   suppressed?: boolean;
 }
 
+/**
+ * ComponentPropertyPatch updates only the supplied fields. Empty strings
+ * clear text and color. Density is always a finite positive value in kg/m³.
+ */
+export interface ComponentPropertyPatch {
+  description?: string;
+  material?: string;
+  density?: number;
+  color?: string;
+  transparent?: boolean;
+}
+
 /** ComponentView represents one real or pattern-expanded component instance in the viewport & tree. */
 export interface ComponentView {
   rigid?: boolean;
@@ -232,10 +265,12 @@ export interface ComponentView {
   transparent: boolean;
   displayStyle?: string;
   color: string;
+  defaultColor?: boolean;
   material?: string;
   density: number;
   description?: string;
   patternId?: string;
+  patternSourceId?: string;
   /** "fixed"|"fully_defined"|"under_defined"|"over_defined"|"unsatisfied" */
   dofStatus: string;
   /** "(f)"|""|"(-)"|"(+)"|"(!)" */
@@ -656,6 +691,7 @@ export interface DrawingSheetView {
   titleBlock: TitleBlock;
   views: DrawingViewSummary[];
   bomTables: BOMTable[];
+  bomLayouts: Record<string, BOMLayout>;
   balloons: DrawingBalloon[];
   controls: ControlView[];
   dimensions: DrawingDimension[];
@@ -2336,6 +2372,11 @@ export const Solid = {
    * of the undo stack, parts, linked drawings, and cached interference.
    */
   setComponentConfiguration: bind<[string, string, string, number], Snapshot>("Solid.SetComponentConfiguration", (compID: string, id: string, docID: string, revision: number) => [compID, id, docID, revision]),
+  /**
+   * SetComponentProperties commits a material, BOM and appearance edit as a
+   * single undo step. A delayed dialog must not write through to another tab.
+   */
+  setComponentProperties: bind<[string, ComponentPropertyPatch, string, number], Snapshot>("Solid.SetComponentProperties", (compID: string, patch: ComponentPropertyPatch, docID: string, revision: number) => [compID, patch, docID, revision]),
   /** SetComponentTransform directly sets a component's rigid pose (pos, rot) and re-solves the assembly. */
   setComponentTransform: bind<[string, Vec3, Quat], Snapshot>("Solid.SetComponentTransform", (compID: string, pos: Vec3, rot: Quat) => [compID, pos, rot]),
   setDrawingTolerance: bind<[string, DimensionTolerance, string, number], Snapshot>("Solid.SetDrawingTolerance", (id: string, limits: DimensionTolerance, docID: string, revision: number) => [id, limits, docID, revision]),
@@ -2380,9 +2421,14 @@ export const Solid = {
   trimEntityAt: bind<[string, Vec2], Snapshot>("Solid.TrimEntityAt", (entityID: string, clickPt: Vec2) => [entityID, clickPt]),
   /** Undo reverts the last change on the active tab (part, assembly, or drawing). */
   undo: bind<[], Snapshot>("Solid.Undo", () => []),
-  /** UpdateBOMCell updates the description override for partName in a BOM table. */
+  /** UpdateBOMCell accepts a row key or a unique part name for older clients. */
   updateBOMCell: bind<[string, string, string], Snapshot>("Solid.UpdateBOMCell", (bomID: string, partName: string, description: string) => [bomID, partName, description]),
-  /** UpdateComponentMeta updates material, density (kg/m^3), and BOM description of a component. */
+  /** UpdateBOMItem guards the displayed item number against source changes and renumbering. */
+  updateBOMItem: bind<[string, number, string, string, number], Snapshot>("Solid.UpdateBOMItem", (bomID: string, item: number, description: string, docID: string, revision: number) => [bomID, item, description, docID, revision]),
+  /**
+   * UpdateComponentMeta retains the old "omit empty material and zero density"
+   * convention. The property dialog can explicitly clear a string instead.
+   */
   updateComponentMeta: bind<[string, string, number, string], Snapshot>("Solid.UpdateComponentMeta", (compID: string, material: string, density: number, description: string) => [compID, material, density, description]),
   /** UpdateDimension sets a dimension's value and re-solves the sketch. */
   updateDimension: bind<[string, number], Snapshot>("Solid.UpdateDimension", (id: string, value: number) => [id, value]),

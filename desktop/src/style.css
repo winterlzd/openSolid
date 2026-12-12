@@ -3024,3 +3024,55 @@ dialog.sketch-repair { width:min(658px,96vw); }
   font: 11px/16px var(--font);
   white-space: nowrap;
 }
+
+/* Assembly component properties */
+dialog.component-properties { width: min(420px, 95vw); }
+.component-properties .cp-summary {
+  display: flex; gap: 10px; align-items: center; margin-bottom: 12px;
+}
+.cp-summary i {
+  flex: 0 0 32px; height: 32px; border-radius: 3px; border: 1px solid #0003;
+  box-shadow: inset 0 1px 1px #fff6, inset 0 -4px 8px #0001;
+}
+.cp-summary div { min-width: 0; }
+.cp-summary strong, .cp-summary span { display: block; overflow-wrap: anywhere; }
+.cp-summary strong { font-size: 13px; }
+.cp-summary span { color: var(--ink-muted); margin-top: 3px; }
+.component-properties fieldset {
+  display: grid; gap: 7px; margin: 0 0 10px; min-width: 0;
+  border: 1px solid var(--panel-line); padding: 9px 12px 10px;
+}
+.component-properties legend { font-weight: 600; color: #364e68; padding: 0 5px; }
+.component-properties label:not(.cp-transparent), .component-properties .cp-mass {
+  display: grid; grid-template-columns: 88px minmax(0, 1fr); align-items: center; gap: 5px;
+}
+.component-properties .cp-color, .component-properties .cp-unit,
+.component-properties .cp-transparent, .component-properties .cp-swatches {
+  display: flex; gap: 6px; align-items: center;
+}
+.component-properties .cp-mass {
+  border-top: 1px solid var(--panel-line); padding-top: 8px; margin-top: 2px;
+}
+.cp-mass output { font-variant-numeric: tabular-nums; font-weight: 600; color: #194c82; }
+.component-properties select {
+  min-width: 0; height: 26px; font: inherit; color: inherit;
+  border: 1px solid #adb9c7; background: white; border-radius: 2px; padding-inline: 3px;
+}
+.component-properties .cp-unit input, .component-properties input[name=color] { flex: 1; }
+.component-properties input[type=color]:not([type=checkbox]) {
+  padding: 0 2px; flex: 0 0 35px; height: 26px; cursor: pointer;
+}
+.component-properties .cp-swatches { margin-left: 93px; flex-wrap: wrap; }
+.component-properties .cp-swatches button {
+  height: 21px; width: 24px; border: 1px solid #0003; border-radius: 2px; padding: 0;
+}
+.component-properties .cp-swatches button:hover,
+.component-properties .cp-swatches button[aria-pressed=true] {
+  outline: 2px solid var(--accent); outline-offset: 1px;
+}
+.component-properties .cp-transparent { margin-left: 90px; }
+.component-properties section p { margin: 8px 0 0; }
+@media (max-width: 370px) {
+  .component-properties label:not(.cp-transparent) { grid-template-columns: 1fr; }
+  .component-properties .cp-swatches, .component-properties .cp-transparent { margin-left: 0; }
+}

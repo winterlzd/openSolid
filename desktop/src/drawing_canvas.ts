@@ -1,5 +1,4 @@
 import type {
-  BOMRow,
   ControlView,
   BOMTable,
   DrawingBalloon,
@@ -116,42 +115,6 @@ function formatScaleLabel(scale: number): string {
   }
   const s = Number(scale.toPrecision(6));
   return `${s % 1 === 0 ? s.toFixed(0) : s}:1`;
-}
-
-function bomColWidth(col: string): number {
-  switch (col) {
-    case "itemNo": return 14;
-    case "partName": return 34;
-    case "description": return 40;
-    case "quantity": return 14;
-    case "material": return 24;
-    case "mass": return 20;
-    default: return 24;
-  }
-}
-
-function bomColHeader(col: string): string {
-  switch (col) {
-    case "itemNo": return "项目号";
-    case "partName": return "零件号";
-    case "description": return "说明";
-    case "quantity": return "数量";
-    case "material": return "材料";
-    case "mass": return "质量(kg)";
-    default: return col;
-  }
-}
-
-function bomCellText(row: BOMRow, col: string): string {
-  switch (col) {
-    case "itemNo": return String(row.itemNo);
-    case "partName": return row.partName;
-    case "description": return row.description;
-    case "quantity": return String(row.quantity);
-    case "material": return row.material;
-    case "mass": return row.massKg.toFixed(3);
-    default: return "";
-  }
 }
 
 function arrowPointsSvg(fromX: number, fromY: number, tipX: number, tipY: number, length = 2.8, halfW = 0.95): string | null {
@@ -1026,15 +989,8 @@ export class DrawingCanvas {
       dy = -this.drag.curDelta.y;
     }
 
-    const cols = bom.columns && bom.columns.length > 0
-      ? bom.columns
-      : ["itemNo", "partName", "description", "quantity", "material", "mass"];
-    const colWidths = cols.map(bomColWidth);
-    const totalW = colWidths.reduce((a, b) => a + b, 0);
-    const rowH = 7.0;
-    const rows = bom.rows ?? [];
-    const nRows = rows.length + (bom.showHeader ? 1 : 0);
-    const totalH = Math.max(rowH, nRows * rowH);
+    const table = this.sheet!.bomLayouts[bom.id]!;
+    const { width: totalW, height: totalH } = table;
     const leftX = bom.pos.x;
     const topY = this.fy(bom.pos.y);
 
@@ -1054,59 +1010,25 @@ export class DrawingCanvas {
       "data-kind": "bom", "data-id": bom.id,
     }));
 
-    let curRow = 0;
-    if (bom.showHeader) {
+    if (table.headerHeight > 0) {
       g.appendChild(svgEl("rect", {
-        x: round2(leftX), y: round2(topY), width: round2(totalW), height: round2(rowH),
+        x: round2(leftX), y: round2(topY), width: round2(totalW), height: round2(table.headerHeight),
         fill: "#f1f5f9", stroke: "none", "pointer-events": "none",
       }));
-      let cx = leftX;
-      for (let i = 0; i < cols.length; i++) {
-        const w = colWidths[i]!;
-        g.appendChild(svgEl("text", {
-          x: round2(cx + w * 0.5), y: round2(topY + rowH * 0.68),
-          fill: COLOR_INK, "font-size": 2.9, "font-weight": "bold", "text-anchor": "middle",
-          "pointer-events": "none",
-        }, bomColHeader(cols[i]!)));
-        cx += w;
-      }
-      curRow++;
-      g.appendChild(svgEl("line", {
-        x1: round2(leftX), y1: round2(topY + rowH),
-        x2: round2(leftX + totalW), y2: round2(topY + rowH),
-        stroke: COLOR_INK, "stroke-width": 0.4, "pointer-events": "none",
-      }));
     }
-
-    for (const row of rows) {
-      const yText = topY + curRow * rowH + rowH * 0.68;
-      let cx = leftX;
-      for (let i = 0; i < cols.length; i++) {
-        const w = colWidths[i]!;
-        g.appendChild(svgEl("text", {
-          x: round2(cx + w * 0.5), y: round2(yText),
-          fill: COLOR_INK, "font-size": 2.75, "text-anchor": "middle", "pointer-events": "none",
-        }, bomCellText(row, cols[i]!)));
-        cx += w;
-      }
-      curRow++;
-      if (curRow < nRows) {
-        g.appendChild(svgEl("line", {
-          x1: round2(leftX), y1: round2(topY + curRow * rowH),
-          x2: round2(leftX + totalW), y2: round2(topY + curRow * rowH),
-          stroke: "#334155", "stroke-width": 0.22, "pointer-events": "none",
-        }));
-      }
-    }
-
-    // Vertical column dividers
-    let vx = leftX;
-    for (let i = 0; i + 1 < cols.length; i++) {
-      vx += colWidths[i]!;
+    for (const { a, b } of table.lines ?? []) {
       g.appendChild(svgEl("line", {
-        x1: round2(vx), y1: round2(topY), x2: round2(vx), y2: round2(topY + totalH),
+        x1: round2(leftX + a.x), y1: round2(topY + a.y),
+        x2: round2(leftX + b.x), y2: round2(topY + b.y),
         stroke: "#334155", "stroke-width": 0.22, "pointer-events": "none",
       }));
+    }
+    for (const label of table.labels ?? []) {
+      g.appendChild(svgEl("text", {
+        x: round2(leftX + label.x), y: round2(topY + label.y), fill: COLOR_INK,
+        "font-size": label.size, "font-weight": label.header ? "bold" : "normal",
+        "text-anchor": "middle", "pointer-events": "none",
+      }, label.text));
     }
 
     // Re-stroke outer frame on top for clean corners

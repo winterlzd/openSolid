@@ -92,6 +92,9 @@ type DrawingView struct {
 
 // BOMRow is one aggregated Bill of Materials line item for an assembly drawing.
 type BOMRow struct {
+	// Derived during rebuild. New edits always target the description-specific
+	// identity, even if a blank source currently occupies a single row.
+	editKey           string
 	RowKey            string   `json:"rowKey,omitempty"`
 	ConfigurationID   string   `json:"configurationId,omitempty"`
 	ConfigurationName string   `json:"configurationName,omitempty"`
@@ -792,18 +795,21 @@ func ComputeBOMTable(asm *AssemblyDoc, build *AssemblyBuildResult, overrides map
 		return rows
 	}
 	type bomCandidate struct {
-		rc        *ResolvedComponent
-		base      string
-		partName  string
-		mat       string
-		density   float64
-		legacyKey string
-		identity  bomRowIdentity
+		rc          *ResolvedComponent
+		base        string
+		partName    string
+		mat         string
+		density     float64
+		legacyKey   string
+		description string
+		identity    bomRowIdentity
 	}
 	candidates := make([]bomCandidate, 0, len(build.Components))
 	fingerprints := map[*Document]string{}
 	firstDef := make(map[string]string)
 	multiDef := make(map[string]bool)
+	firstDesc := map[string]string{}
+	multiDesc := map[string]bool{}
 	for _, rc := range build.Components {
 		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed {
 			continue
@@ -850,14 +856,21 @@ func ComputeBOMTable(asm *AssemblyDoc, build *AssemblyBuildResult, overrides map
 				multiDef[id.stableKey] = true
 			}
 		}
+		desc := strings.TrimSpace(c.Description)
+		if prev, seen := firstDesc[id.revKey]; !seen {
+			firstDesc[id.revKey] = desc
+		} else if prev != desc {
+			multiDesc[id.revKey] = true
+		}
 		candidates = append(candidates, bomCandidate{
-			rc:        rc,
-			base:      base,
-			partName:  partName,
-			mat:       mat,
-			density:   density,
-			legacyKey: legacyKey,
-			identity:  id,
+			description: desc,
+			rc:          rc,
+			base:        base,
+			partName:    partName,
+			mat:         mat,
+			density:     density,
+			legacyKey:   legacyKey,
+			identity:    id,
 		})
 	}
 
@@ -877,19 +890,37 @@ func ComputeBOMTable(asm *AssemblyDoc, build *AssemblyBuildResult, overrides map
 		} else {
 			overrideKeys = []string{key, cand.legacyKey, cand.partName, cand.base}
 		}
+		// Description denotes a distinct fabrication or purchase requirement.
+		// Keep old explicit group overrides (saved before descriptions split),
+		// but never broadcast a name-based override across different variants.
+		editKey := key
+		if strings.TrimSpace(overrides[key]) == "" {
+			editKey = bomDescriptionKey(key, cand.description)
+			revision := bomDescriptionKey(cand.identity.revKey, cand.description)
+			split := multiDesc[cand.identity.revKey]
+			if cand.description != "" || split {
+				key = editKey
+			}
+			// Keep per-revision notes after a merge, including those on a blank row.
+			if split {
+				overrideKeys = []string{editKey, revision}
+			} else {
+				overrideKeys = append([]string{editKey, revision}, overrideKeys...)
+			}
+		}
 		idx, exists := index[key]
 		if !exists {
-			desc := c.Description
+			desc := cand.description
 			for _, k := range overrideKeys {
-				if ov, ok := overrides[k]; ok {
-					desc = ov
+				if ov := strings.TrimSpace(overrides[k]); ov != "" {
+					desc, editKey = ov, k
 					break
 				}
 			}
 			idx = len(rows)
 			index[key] = idx
 			rows = append(rows, BOMRow{
-				ItemNo: idx + 1, RowKey: key, ConfigurationID: rc.ResolvedID, ConfigurationName: rc.ConfigurationName,
+				editKey: editKey, ItemNo: idx + 1, RowKey: key, ConfigurationID: rc.ResolvedID, ConfigurationName: rc.ConfigurationName,
 				PartName: cand.partName, Description: desc, Material: cand.mat, MassKg: ComputeMassProperties(rc.LocalMeshes, cand.density).Mass,
 			})
 		}
@@ -962,15 +993,8 @@ func GenerateAutoBalloons(
 	if bom == nil && view.SourceKind == "assembly" {
 		asmDoc, asmBuild := resolveDrawingAssembly(view, resolver)
 		if asmBuild != nil {
-			w, h := PaperDimensions(sheet.PaperSize, sheet.Orientation)
-			bom = &BOMTable{
-				ID:         doc.NewID("bom"),
-				ViewID:     viewID,
-				Pos:        V2(math.Max(30, w-155), h-18),
-				ShowHeader: true,
-				Columns:    []string{"itemNo", "partName", "description", "quantity", "material", "mass"},
-				Rows:       ComputeBOMTable(asmDoc, asmBuild, nil),
-			}
+			bom = sheet.NewBOMTable(doc.NewID("bom"), viewID, Vec2{})
+			bom.Rows = ComputeBOMTable(asmDoc, asmBuild, nil)
 			sheet.BOMTables = append(sheet.BOMTables, bom)
 		}
 	}

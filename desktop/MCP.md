@@ -158,8 +158,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `ref_geom` | 基准面、参考轴、点与坐标系 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis` \| `point` \| `frame` \| `delete_datum`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
 | `sketch` | 显式 2D 参数化草图与约束编辑（仅在需要时使用） | `action`: `begin` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities` \| `add_relation` \| `add_dimension` \| `update_dimension` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` |
 | `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `pmi-csv` \| `flat-dxf` \| `step-exact` \| `iges` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `svg` \| `dxf`；`path`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId` |
-| `assembly` | 3D 装配体创建、配合、阵列、爆炸、干涉与质量评估 | `action`: `create_from_parts` \| `insert` \| `refresh` \| `set_configuration` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mate` \| `drive_mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `interference` \| `mass` \| `inspect` |
-| `drawing` | 2D 工程图创建、图纸/视图管理、BOM、序号与标注 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view` \| `move_view` \| `delete_view` \| `import_pmi` \| `control` \| `add_dimension` \| `reattach_dimension` \| `move_dimension` \| `set_tolerance` \| `delete_dimension` \| `add_note` \| `add_bom` \| `auto_balloon` \| `auto_centermarks` \| `inspect` |
+| `assembly` | 3D 装配体创建、配合、阵列、爆炸、干涉与质量评估 | `action`: `create_from_parts` \| `insert` \| `refresh` \| `set_configuration` \| `properties` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mate` \| `drive_mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `interference` \| `mass` \| `inspect` |
+| `drawing` | 2D 工程图创建、图纸/视图管理、BOM、序号与标注 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view` \| `move_view` \| `delete_view` \| `import_pmi` \| `control` \| `add_dimension` \| `reattach_dimension` \| `move_dimension` \| `set_tolerance` \| `delete_dimension` \| `add_note` \| `add_bom` \| `edit_bom` \| `auto_balloon` \| `auto_centermarks` \| `inspect` |
 
 #### 开放曲面
 
@@ -337,7 +337,14 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 - `assembly` 的 `insert` 可选 `configurationId`，省略则跟随源零件。对已有直接实例调用 `{"action":"set_configuration","componentId":"c2","configurationId":"cfg18"}`。空字符串恢复跟随，未传入标识则拒绝。实例配置不会改变已打开源零件的活动行。阵列继承源实例。
 - `assembly` 的 `inspect` 以 `configurationId` 表示固定引用，`resolvedId` 与 `configurationName` 表示实际使用行，`configurations` 列出可选行。源行失效时返回 `configurationError`，不会静默替换，需重新指定或撤销源修改。失败时禁用质量、干涉和几何交付。
-- `drawing` 的 `auto_balloon` 可建立关联明细表，`inspect` 返回 `bom[].rows`，包括序号、零件名、配置标识、材料、数量和网格单件质量 `kgEach`。不返回网格或源文档。可用 [三种安装板](testdata/r5/mixed-plates.osa) 验证。
+- `assembly.properties` 用最新 `assembly.inspect` 的 `docId`、`revision` 和直接零件 `componentId`。`params` 只传要改的字段，合为一次可撤销修改。`density` 为可计算的正数，单位 kg/m³。材料和零件说明为不含控制字符的单行 UTF-8 文本，各最多 4096 字节。空字符串清除材料名、说明或颜色，清除名称后保留原密度。`color` 使用 `#rrggbb`。阵列继承种子，刚性子装配内部请先改源再刷新。概要中超长说明设 `descriptionTruncated`，指定直接零件可查全文。
+- `drawing.auto_balloon` 建立关联明细表。`drawing.inspect` 返回 `docId`、`revision`、`bom[]` 中的表标识 `id`、毫米宽高、超框时的 `outsideFrame` 和 `rows`。各行包含 `item`、零件名、配置、材料、说明、数量和网格单件质量 `kgEach`。在[铝板表面处理](testdata/r5/finish-plates.osa)中，同配置零件按不同表面要求分为数量 2 和 1 两行，单纯改色不会拆行。
+- `drawing.edit_bom` 的 `bom` 对象填本次查询的图纸标识、修订号、表标识、项目号与新说明。只覆盖图纸行，传 `""` 恢复零件说明。旧修订拒绝写入，重新查询后确认目标。以下标识和修订号只作示例。
+
+```jsonl
+{"action":"properties","componentId":"c2","docId":"d1","revision":3,"params":{"material":"6061-T6 铝合金","density":2700,"color":"#4b8fd6","description":"本色阳极氧化","transparent":false}}
+{"action":"edit_bom","bom":{"docId":"d2","revision":5,"id":"bom6","item":1,"description":"本色阳极氧化，按样板验收"}}
+```
 
 #### 刚性子装配与配合路径
 

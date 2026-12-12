@@ -241,57 +241,18 @@ func WriteDrawingSVG(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 	// 6. BOM Tables
 	fmt.Fprintln(bw, `  <g id="bom-tables" stroke="#111111" fill="none">`)
 	for _, bom := range sh.BOMTables {
-		cols := bom.Columns
-		if len(cols) == 0 {
-			cols = []string{"itemNo", "partName", "description", "quantity", "material", "mass"}
+		table := bom.Layout()
+		x, y := bom.Pos.X, fy(bom.Pos.Y)
+		fmt.Fprintf(bw, `    <rect x="%.2f" y="%.2f" width="%.2f" height="%.2f" fill="#ffffff" stroke-width="0.5"/>`+"\n", x, y, table.Width, table.Height)
+		for _, l := range table.Lines {
+			fmt.Fprintf(bw, `    <line x1="%.2f" y1="%.2f" x2="%.2f" y2="%.2f" stroke-width="0.25"/>`+"\n", x+l.A.X, y+l.A.Y, x+l.B.X, y+l.B.Y)
 		}
-		colWidths := make([]float64, len(cols))
-		totalW := 0.0
-		for i, c := range cols {
-			colWidths[i] = bomColWidth(c)
-			totalW += colWidths[i]
-		}
-		rowH := 7.0
-		nRows := len(bom.Rows)
-		if bom.ShowHeader {
-			nRows++
-		}
-		topSVG := fy(bom.Pos.Y)
-		leftX := bom.Pos.X
-		fmt.Fprintf(bw, "    <rect x=\"%.2f\" y=\"%.2f\" width=\"%.2f\" height=\"%.2f\" fill=\"#ffffff\" stroke-width=\"0.5\"/>\n",
-			leftX, topSVG, totalW, float64(nRows)*rowH)
-		curRow := 0
-		if bom.ShowHeader {
-			cx := leftX
-			for i, c := range cols {
-				fmt.Fprintf(bw, "    <text x=\"%.2f\" y=\"%.2f\" fill=\"#111111\" stroke=\"none\" font-size=\"3.0\" font-weight=\"bold\" text-anchor=\"middle\">%s</text>\n",
-					cx+colWidths[i]*0.5, topSVG+rowH*0.7, xmlEscapeText(bomColHeader(c)))
-				cx += colWidths[i]
+		for _, v := range table.Labels {
+			weight := ""
+			if v.Header {
+				weight = ` font-weight="bold"`
 			}
-			curRow++
-			fmt.Fprintf(bw, "    <line x1=\"%.2f\" y1=\"%.2f\" x2=\"%.2f\" y2=\"%.2f\" stroke-width=\"0.4\"/>\n",
-				leftX, topSVG+float64(curRow)*rowH, leftX+totalW, topSVG+float64(curRow)*rowH)
-		}
-		for _, row := range bom.Rows {
-			yText := topSVG + float64(curRow)*rowH + rowH*0.7
-			cx := leftX
-			for i, c := range cols {
-				val := bomCellText(row, c)
-				fmt.Fprintf(bw, "    <text x=\"%.2f\" y=\"%.2f\" fill=\"#111111\" stroke=\"none\" font-size=\"2.8\" text-anchor=\"middle\">%s</text>\n",
-					cx+colWidths[i]*0.5, yText, xmlEscapeText(val))
-				cx += colWidths[i]
-			}
-			curRow++
-			if curRow < nRows {
-				fmt.Fprintf(bw, "    <line x1=\"%.2f\" y1=\"%.2f\" x2=\"%.2f\" y2=\"%.2f\" stroke-width=\"0.25\"/>\n",
-					leftX, topSVG+float64(curRow)*rowH, leftX+totalW, topSVG+float64(curRow)*rowH)
-			}
-		}
-		cx := leftX
-		for i := 0; i+1 < len(cols); i++ {
-			cx += colWidths[i]
-			fmt.Fprintf(bw, "    <line x1=\"%.2f\" y1=\"%.2f\" x2=\"%.2f\" y2=\"%.2f\" stroke-width=\"0.25\"/>\n",
-				cx, topSVG, cx, topSVG+float64(nRows)*rowH)
+			fmt.Fprintf(bw, `    <text x="%.2f" y="%.2f" fill="#111111" stroke="none" font-size="%.1f"%s text-anchor="middle">%s</text>`+"\n", x+v.X, y+v.Y, v.Size, weight, xmlEscapeText(v.Text))
 		}
 	}
 	fmt.Fprintln(bw, "  </g>")
@@ -620,46 +581,16 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 		dxfLine("CENTER", V2(cm.Center.X, cm.Center.Y-ext), V2(cm.Center.X, cm.Center.Y+ext))
 	}
 
-	// BOM tables
+	// BOM tables. Horizontal alignment 1 locates each text at its centre.
 	for _, bom := range sh.BOMTables {
-		cols := bom.Columns
-		if len(cols) == 0 {
-			cols = []string{"itemNo", "partName", "description", "quantity", "material", "mass"}
+		table := bom.Layout()
+		x, y := bom.Pos.X, bom.Pos.Y
+		dxfRect("BOM", x, y-table.Height, x+table.Width, y)
+		for _, l := range table.Lines {
+			dxfLine("BOM", V2(x+l.A.X, y-l.A.Y), V2(x+l.B.X, y-l.B.Y))
 		}
-		totalW := 0.0
-		colW := make([]float64, len(cols))
-		for i, c := range cols {
-			colW[i] = bomColWidth(c)
-			totalW += colW[i]
-		}
-		rowH := 7.0
-		nRows := len(bom.Rows)
-		if bom.ShowHeader {
-			nRows++
-		}
-		topY := bom.Pos.Y
-		botY := topY - float64(nRows)*rowH
-		dxfRect("BOM", bom.Pos.X, botY, bom.Pos.X+totalW, topY)
-		curRow := 0
-		if bom.ShowHeader {
-			cx := bom.Pos.X
-			for i, c := range cols {
-				dxfText("BOM", V2(cx+2, topY-float64(curRow)*rowH-5), 2.8, bomColHeader(c))
-				cx += colW[i]
-			}
-			curRow++
-			dxfLine("BOM", V2(bom.Pos.X, topY-float64(curRow)*rowH), V2(bom.Pos.X+totalW, topY-float64(curRow)*rowH))
-		}
-		for _, row := range bom.Rows {
-			cx := bom.Pos.X
-			for i, c := range cols {
-				dxfText("BOM", V2(cx+2, topY-float64(curRow)*rowH-5), 2.6, bomCellText(row, c))
-				cx += colW[i]
-			}
-			curRow++
-			if curRow < nRows {
-				dxfLine("BOM", V2(bom.Pos.X, topY-float64(curRow)*rowH), V2(bom.Pos.X+totalW, topY-float64(curRow)*rowH))
-			}
+		for _, v := range table.Labels {
+			fmt.Fprintf(bw, "0\nTEXT\n8\nBOM\n10\n%.6f\n20\n%.6f\n40\n%.3f\n1\n%s\n72\n1\n11\n%.6f\n21\n%.6f\n", x+v.X, y-v.Y, v.Size, v.Text, x+v.X, y-v.Y)
 		}
 	}
 

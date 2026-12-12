@@ -395,7 +395,7 @@ func (a *AssemblyDoc) NewID(prefix string) string {
 // Component finds a direct component by ID.
 func (a *AssemblyDoc) Component(id string) *AssemblyComponent {
 	for _, c := range a.Components {
-		if c.ID == id {
+		if c != nil && c.ID == id {
 			return c
 		}
 	}

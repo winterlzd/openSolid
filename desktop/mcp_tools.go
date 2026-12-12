@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -1560,6 +1561,7 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 // --- 10. assembly ---
 
 type mcpAssemblyArgs struct {
+	Params             json.RawMessage       `json:"params,omitempty"`
 	DocID              string                `json:"docId,omitempty"`
 	Revision           int                   `json:"revision,omitempty"`
 	Limit              int                   `json:"limit,omitempty"`
@@ -1634,6 +1636,19 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(a.mutationSummary(args.ComponentID)), nil
+
+	case "properties":
+		var patch cad.ComponentPropertyPatch
+		decoder := json.NewDecoder(bytes.NewReader(args.Params))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&patch); err != nil || patch.IsEmpty() {
+			return nil, mcp.InvalidParamsError("params requires material, density, description, color or transparent")
+		}
+		snap, err := a.svc.SetComponentProperties(args.ComponentID, patch, args.DocID, args.Revision)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(map[string]any{"docId": snap.DocID, "componentId": args.ComponentID, "revision": snap.Revision, "changed": snap.Revision != args.Revision}), nil
 
 	case "set_configuration":
 		if args.ConfigurationID == nil {
@@ -1952,6 +1967,13 @@ func assemblyTotalVolume(b *cad.AssemblyBuildResult) float64 {
 // --- 11. drawing ---
 
 type mcpDrawingArgs struct {
+	BOM *struct {
+		ID          string  `json:"id"`
+		Item        int     `json:"item"`
+		Description *string `json:"description"`
+		DocID       string  `json:"docId"`
+		Revision    int     `json:"revision"`
+	} `json:"bom,omitempty"`
 	Control          *cad.ControlEdit        `json:"control,omitempty"`
 	DimensionID      string                  `json:"dimensionId,omitempty"`
 	Action           string                  `json:"action"`
@@ -2158,6 +2180,16 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 		}
 		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
 
+	case "edit_bom":
+		edit := args.BOM
+		if edit == nil || edit.Description == nil || edit.ID == "" || edit.Item < 1 || edit.DocID == "" || edit.Revision <= 0 {
+			return nil, mcp.InvalidParamsError("edit_bom requires bom {id,item,description,docId,revision}")
+		}
+		snap, err := a.svc.UpdateBOMItem(edit.ID, edit.Item, *edit.Description, edit.DocID, edit.Revision)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(map[string]any{"docId": snap.DocID, "revision": snap.Revision, "changed": snap.Revision != edit.Revision}), nil
 	case "add_bom":
 		snap, err := a.svc.AddBOMTable(args.ViewID, parseVec2(args.Pos))
 		if err != nil {
@@ -2217,6 +2249,7 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 	out := map[string]any{
 		"docId":         t.id,
 		"title":         t.drwDoc.Title,
+		"revision":      t.rev,
 		"activeSheetId": t.activeSheetID,
 		"sheets":        sheets,
 	}

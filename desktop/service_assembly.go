@@ -53,10 +53,12 @@ type ComponentView struct {
 	Transparent        bool                      `json:"transparent"`
 	DisplayStyle       string                    `json:"displayStyle,omitempty"`
 	Color              string                    `json:"color"`
+	DefaultColor       bool                      `json:"defaultColor,omitempty"`
 	Material           string                    `json:"material,omitempty"`
 	Density            float64                   `json:"density"`
 	Description        string                    `json:"description,omitempty"`
 	PatternID          string                    `json:"patternId,omitempty"`
+	PatternSourceID    string                    `json:"patternSourceId,omitempty"`
 	DofStatus          string                    `json:"dofStatus"` // "fixed"|"fully_defined"|"under_defined"|"over_defined"|"unsatisfied"
 	DofPrefix          string                    `json:"dofPrefix"` // "(f)"|""|"(-)"|"(+)"|"(!)"
 	RemainingDOF       int                       `json:"remainingDof"`
@@ -839,43 +841,66 @@ func (s *Solid) SetComponentAppearance(compID string, color string, transparent 
 	return s.unlockAndNotify(false), nil
 }
 
-// UpdateComponentMeta updates material, density (kg/m^3), and BOM description of a component.
-func (s *Solid) UpdateComponentMeta(compID string, material string, density float64, description string) (Snapshot, error) {
+// SetComponentProperties commits a material, BOM and appearance edit as a
+// single undo step. A delayed dialog must not write through to another tab.
+func (s *Solid) SetComponentProperties(compID string, patch cad.ComponentPropertyPatch, docID string, revision int) (Snapshot, error) {
+	if docID == "" || revision <= 0 {
+		return Snapshot{}, fmt.Errorf("需要当前装配体标识和修订号")
+	}
+	return s.patchComponent(compID, patch, docID, revision)
+}
+
+func (s *Solid) patchComponent(compID string, patch cad.ComponentPropertyPatch, docID string, revision int) (Snapshot, error) {
 	s.mu.Lock()
+	fail := func(err error) (Snapshot, error) { s.mu.Unlock(); return Snapshot{}, err }
 	t, err := s.requireAssemblyTab()
 	if err != nil {
-		snap := s.snapshot(false)
-		s.mu.Unlock()
-		return snap, err
+		return fail(err)
 	}
-	c := t.asmDoc.Component(compID)
-	if c == nil {
-		snap := s.snapshot(false)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("未找到零部件：%s", compID)
+	if docID != "" && (docID != t.id || revision != t.rev) {
+		return fail(fmt.Errorf("装配体已更改，请重新打开零部件属性"))
 	}
-	if c.EmbeddedAssembly != nil {
-		s.mu.Unlock()
-		return Snapshot{}, fmt.Errorf("刚性子装配按内部零件统计材料和密度，请在源装配中编辑后更新")
+	if t.asmDrag != nil {
+		return fail(fmt.Errorf("请先结束拖动"))
 	}
-	style, err := (cad.ProductStyle{Material: material, Density: density}).Normalized()
+	raw, err := t.marshalDoc()
 	if err != nil {
+		return fail(err)
+	}
+	changed, err := t.asmDoc.SetComponentProperties(compID, patch)
+	if err != nil {
+		return fail(err)
+	}
+	if !changed {
+		snap := s.snapshot(false)
 		s.mu.Unlock()
-		return Snapshot{}, err
+		return snap, nil
 	}
-	t.pushUndo("更新属性 " + c.Name)
-	if style.Material != "" {
-		c.Material = style.Material
-	}
-	if density > 0 {
-		c.Density = density
-	}
-	c.Description = description
+
+	c := t.asmDoc.Component(compID)
+	t.pushUndoRaw(string(raw), "零部件属性 "+c.Name)
 	s.rebuildTabLocked(t)
 	t.syncDirty()
 	t.rev++
+	visual := patch.Color != nil || patch.Transparent != nil
+	if visual {
+		t.bodyRev++
+	}
 	t.last = "已更新零部件属性 " + c.Name
-	return s.unlockAndNotify(true), nil
+	return s.unlockAndNotify(!visual), nil
+}
+
+// UpdateComponentMeta retains the old "omit empty material and zero density"
+// convention. The property dialog can explicitly clear a string instead.
+func (s *Solid) UpdateComponentMeta(compID string, material string, density float64, description string) (Snapshot, error) {
+	patch := cad.ComponentPropertyPatch{Description: &description}
+	if strings.TrimSpace(material) != "" {
+		patch.Material = &material
+	}
+	if density != 0 {
+		patch.Density = &density
+	}
+	return s.patchComponent(compID, patch, "", 0)
 }
 
 // AddMate creates a new geometric mate constraint and solves the assembly.
@@ -1740,10 +1765,12 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 			Transparent:        comp.Transparent,
 			DisplayStyle:       comp.DisplayStyle,
 			Color:              col,
+			DefaultColor:       comp.Color == "",
 			Material:           comp.Material,
 			Density:            comp.Density,
 			Description:        comp.Description,
 			PatternID:          comp.PatternID,
+			PatternSourceID:    rc.SourceID,
 			DofStatus:          dofInfo.Status,
 			DofPrefix:          dofInfo.Prefix,
 			RemainingDOF:       dofInfo.RemainingDOF,

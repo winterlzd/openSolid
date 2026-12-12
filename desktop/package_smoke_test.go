@@ -334,6 +334,16 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	if n := num(c.mustTool("assembly", map[string]any{"action": "mass"}), "componentCount"); n != 6 {
 		t.Fatalf("expected six physical parts, got %v", n)
 	}
+	meta := c.mustTool("assembly", map[string]any{"action": "inspect"})
+	c.mustTool("assembly", map[string]any{"action": "properties", "componentId": "c2", "docId": meta["docId"], "revision": meta["revision"],
+		"params": map[string]any{"material": "铝合金", "density": 2700, "color": "#4b8fd6", "transparent": true}})
+	checkRigid(4)
+	aluminum := c.mustTool("inspect", map[string]any{"what": "exact"})["massProperties"].(map[string]any)
+	if math.Abs(num(aluminum, "mass")-.7660682799459446) > 1e-9 {
+		t.Fatal("pattern material propagation", aluminum)
+	}
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	checkRigid(4)
 	c.mustTool("assembly", map[string]any{"action": "suppress", "componentId": "c3"})
 	checkRigid(0)
 	c.mustTool("workspace", map[string]any{"action": "undo"})

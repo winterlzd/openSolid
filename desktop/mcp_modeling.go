@@ -1940,13 +1940,20 @@ func compactBOM(sh *cad.DrawingSheet) []map[string]any {
 	for _, table := range sh.BOMTables {
 		rows := []map[string]any{}
 		for _, row := range table.Rows {
-			item := map[string]any{"item": row.ItemNo, "partName": row.PartName, "qty": row.Quantity, "kgEach": round4(row.MassKg), "material": row.Material}
+			item := map[string]any{"item": row.ItemNo, "partName": row.PartName, "qty": row.Quantity, "kgEach": round4(row.MassKg)}
+			addPropertyText(item, "material", row.Material, false)
+			addPropertyText(item, "description", row.Description, false)
 			if row.ConfigurationID != "" {
 				item["configurationId"] = row.ConfigurationID
 			}
 			rows = append(rows, item)
 		}
-		out = append(out, map[string]any{"viewId": table.ViewID, "rows": rows})
+		layout := table.Layout()
+		info := map[string]any{"id": table.ID, "viewId": table.ViewID, "rows": rows, "width": layout.Width, "height": layout.Height}
+		if table.OutsideFrame(sh, layout) {
+			info["outsideFrame"] = true
+		}
+		out = append(out, info)
 	}
 	return out
 }
@@ -2539,20 +2546,29 @@ func sketchDiagnostics(t *docTab, args mcpSketchArgs) (map[string]any, error) {
 	return summary, nil
 }
 
+func addPropertyText(out map[string]any, key, value string, detail bool) {
+	if value == "" {
+		return
+	}
+	if r := []rune(value); !detail && len(r) > 48 {
+		out[key], out[key+"Truncated"] = string(r[:48]), true
+	} else {
+		out[key] = value
+	}
+}
+
 func addAssemblyStyle(out map[string]any, c *cad.AssemblyComponent, detail bool) {
+	if c.Transparent {
+		out["transparent"] = true
+	}
 	if c.Color != "" {
 		out["color"] = c.Color
 	}
 	if c.EmbeddedAssembly != nil {
 		return
 	}
-	if c.Material != "" {
-		if r := []rune(c.Material); !detail && len(r) > 48 {
-			out["material"], out["materialTruncated"] = string(r[:48]), true
-		} else {
-			out["material"] = c.Material
-		}
-	}
+	addPropertyText(out, "material", c.Material, detail)
+	addPropertyText(out, "description", c.Description, detail)
 	if c.Density > 0 {
 		out["density"] = c.Density
 	}
@@ -2576,6 +2592,7 @@ func compactAssemblyTarget(t *docTab, id string, limit int) (map[string]any, err
 	addAssemblyStyle(out, rc.Comp, true)
 	if rc.Comp.PatternID != "" {
 		out["patternId"] = rc.Comp.PatternID
+		out["patternSourceId"] = rc.SourceID
 	}
 	if rc.SubBuild != nil {
 		leaves := make([]map[string]any, 0)

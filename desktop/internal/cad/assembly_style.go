@@ -37,7 +37,13 @@ func (s ProductStyle) Normalized() (ProductStyle, error) {
 	if math.IsNaN(s.Density) || math.IsInf(s.Density, 0) || s.Density < 0 {
 		return ProductStyle{}, fmt.Errorf("材料密度 %v 无效，必须为 0 或有限非负数（kg/m³）", s.Density)
 	}
+	// Products are positioned at up to 1e10 mm by the exchange protocol.
+	// Keep the inverse scale and fifth-order inertia integrals representable.
 	density := s.Density
+	scale := density * kgM3ToKgMM3
+	if density > 0 && (!isFinite(1/scale) || !isFinite(scale*1e50)) {
+		return ProductStyle{}, fmt.Errorf("材料密度超出可计算范围（kg/m³）")
+	}
 	if density == 0 {
 		density = 0 // canonicalize -0.0 to +0.0
 	}
@@ -72,18 +78,22 @@ func normalizeProductColor(raw string) (string, error) {
 }
 
 func normalizeProductMaterial(raw string) (string, error) {
+	return normalizeProductText("材料名称", raw)
+}
+
+func normalizeProductText(field, raw string) (string, error) {
 	if raw == "" {
 		return "", nil
 	}
 	if !utf8.ValidString(raw) {
-		return "", fmt.Errorf("材料名称包含无效 UTF-8 编码")
+		return "", fmt.Errorf("%s包含无效 UTF-8 编码", field)
 	}
 	if len(raw) > maxProductMaterialBytes {
-		return "", fmt.Errorf("材料名称长度 %d 字节超过上限 %d 字节", len(raw), maxProductMaterialBytes)
+		return "", fmt.Errorf("%s长度 %d 字节超过上限 %d 字节", field, len(raw), maxProductMaterialBytes)
 	}
 	for _, r := range raw {
 		if unicode.IsControl(r) {
-			return "", fmt.Errorf("材料名称不能包含控制字符 U+%04X", r)
+			return "", fmt.Errorf("%s不能包含控制字符 U+%04X", field, r)
 		}
 	}
 	return strings.TrimSpace(raw), nil

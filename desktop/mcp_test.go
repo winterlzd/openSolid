@@ -2733,3 +2733,146 @@ func TestMCPStepAssemblyImport(t *testing.T) {
 		t.Fatal(err, rep)
 	}
 }
+
+func TestMCPAssemblyPropertyPatch(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	start, err := s.OpenPath("testdata/r5/rigid-guide.osa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := referenceClient(t, s)
+	inspect := func(id string) obj {
+		return c.mustTool("assembly", obj{"action": "inspect", "componentId": id, "limit": 1})
+	}
+	req := func(snapshot obj, id string, params obj) obj {
+		return obj{"action": "properties", "componentId": id, "docId": snapshot["docId"], "revision": snapshot["revision"], "params": params}
+	}
+	before := inspect("")
+	for _, bad := range []obj{
+		req(before, "c3", obj{"color": "#123456"}),
+		req(before, "c3/c2", obj{"density": 2700}),
+		req(before, "pat6:c2:1:0", obj{"material": "铝"}),
+		req(before, "c2", obj{"transparent": true, "color": "#fff"}),
+		req(before, "c2", obj{"density": 0, "material": "铝"}),
+		req(before, "c2", obj{"description": "line\nbreak"}),
+		req(before, "c2", obj{"description": strings.Repeat("钢", 1366)}),
+		req(obj{"docId": "other", "revision": start.Revision}, "c2", obj{"material": "铝"}),
+	} {
+		if _, failed, _ := c.callTool("assembly", bad); !failed {
+			t.Fatal("unexpected edit", bad["componentId"])
+		}
+	}
+	for _, bad := range []obj{{}, {"density": 2700, "matrial": "Al"}, {"material": 42}} {
+		if res := c.rpc("tools/call", obj{"name": "assembly", "arguments": req(before, "c2", bad)}); res.Error == nil {
+			t.Fatalf("invalid patch accepted: %v", bad)
+		}
+	}
+	if now := s.State(); now.Revision != start.Revision || now.Dirty {
+		t.Fatal("rejected patch wrote data")
+	}
+	desc := strings.Repeat("喷砂", 28)
+	edit := req(before, "c2", obj{"color": "#4B8FD6", "material": " 6061-T6 铝合金  ", "description": desc, "density": 2700, "transparent": true})
+	after := c.mustTool("assembly", edit)
+	if after["changed"] != true || after["docId"] != start.DocID || num(after, "revision") <= num(before, "revision") {
+		t.Fatal(after)
+	}
+	if _, bad, _ := c.callTool("assembly", edit); !bad {
+		t.Fatal("stale patch")
+	}
+	if same := c.mustTool("assembly", req(after, "c2", obj{"density": 2700, "color": "#4B8FD6"})); same["changed"] != false || same["revision"] != after["revision"] {
+		t.Fatal(same)
+	}
+	if brief := inspect("")["components"].([]any)[0].(obj); brief["descriptionTruncated"] != true || brief["description"] != strings.Repeat("喷砂", 24) {
+		t.Fatal(brief)
+	}
+	for _, id := range []string{"c2", "pat6:c2:1:0"} {
+		detail := inspect(id)
+		if detail["color"] != "#4b8fd6" || detail["transparent"] != true || detail["material"] != "6061-T6 铝合金" || detail["density"] != 2700. || detail["description"] != desc {
+			t.Fatal(detail)
+		}
+		if id != "c2" && detail["patternSourceId"] != "c2" {
+			t.Fatal("no source", detail)
+		}
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	if v := inspect("c2"); v["material"] != "合金钢" || v["density"] != 7850. || v["color"] != "#829ab0" || v["transparent"] == true || v["description"] != start.Assembly.Components[0].Description {
+		t.Fatal(v)
+	}
+	c.mustTool("workspace", obj{"action": "redo"})
+	c.mustTool("assembly", req(inspect("c2"), "c2", obj{"description": "", "color": "", "transparent": false}))
+	if v := inspect("c2"); v["color"] != nil || v["transparent"] == true || v["description"] != nil || v["density"] != 2700. {
+		t.Fatal(v)
+	}
+}
+
+func TestMCPDrawingPurchaseNotes(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	a, err := s.OpenPath("testdata/r5/finish-plates.osa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := referenceClient(t, s)
+	c.mustTool("drawing", obj{"action": "create_from_doc", "sourceDocId": a.DocID, "paperSize": "A3"})
+	c.mustTool("drawing", obj{"action": "auto_balloon"})
+	read := func() (obj, obj, []any) {
+		d := c.mustTool("drawing", obj{"action": "inspect"})
+		b := d["bom"].([]any)[0].(obj)
+		return d, b, b["rows"].([]any)
+	}
+	d, b, rows := read()
+	if len(rows) != 2 || rows[0].(obj)["qty"] != 2. || rows[1].(obj)["description"] != "黑色阳极氧化" || b["width"] != 146. || b["height"] != 21. || b["outsideFrame"] != nil {
+		t.Fatal(b)
+	}
+	id := str(b, "id")
+	req := func(d obj, i int, desc string) obj {
+		return obj{"action": "edit_bom", "bom": obj{"docId": d["docId"], "revision": d["revision"], "id": id, "item": i, "description": desc}}
+	}
+	for _, bad := range []obj{req(d, 3, "采购说明"), req(d, 1, "含\n控制符"), req(d, 2, strings.Repeat("表面", 700))} {
+		if _, fail, _ := c.callTool("drawing", bad); !fail {
+			t.Fatal("invalid cell accepted")
+		}
+	}
+	if _, err := s.UpdateBOMCell(id, str(rows[0].(obj), "partName"), "拒绝同名"); err == nil {
+		t.Fatal("ambiguous name")
+	}
+	desc := "本色阳极氧化，外观面不得有夹痕，四周去毛刺，按样板验收"
+	if out := c.mustTool("drawing", req(d, 1, desc)); out["changed"] != true {
+		t.Fatal(out)
+	}
+	if _, bad, _ := c.callTool("drawing", req(d, 2, "stale")); !bad {
+		t.Fatal("accepted stale item")
+	}
+	d, b, rows = read()
+	if rows[0].(obj)["description"] != desc || b["height"] != 29. || b["outsideFrame"] != nil {
+		t.Fatal(b)
+	}
+	if out := c.mustTool("drawing", req(d, 1, desc)); out["changed"] != false {
+		t.Fatal("no-op", out)
+	}
+	p := filepath.Join(t.TempDir(), "purchase.osdrw")
+	if err := s.SavePath(p); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := newSolid().OpenPath(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.Drawing; got.BOMTables[0].Rows[0].Description != desc || got.BOMLayouts[id].Height != 29 {
+		t.Fatal(got.BOMTables)
+	}
+	d, _, _ = read()
+	c.mustTool("drawing", req(d, 1, ""))
+	_, _, rows = read()
+	if rows[0].(obj)["description"] != "本色阳极氧化" {
+		t.Fatal(rows)
+	}
+	if _, err = s.MoveBOMTable(id, cad.V2(280, 26)); err != nil {
+		t.Fatal(err)
+	}
+	_, b, _ = read()
+	if b["outsideFrame"] != true {
+		t.Fatal(b)
+	}
+}

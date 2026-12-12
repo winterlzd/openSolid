@@ -325,66 +325,20 @@ func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
 		if bom == nil {
 			continue
 		}
-		cols := bom.Columns
-		if len(cols) == 0 {
-			cols = []string{"itemNo", "partName", "description", "quantity", "material", "mass"}
-		}
-		colWidths := make([]float64, len(cols))
-		totalW := 0.0
-		for i, col := range cols {
-			colWidths[i] = bomColWidth(col)
-			totalW += colWidths[i]
-		}
-		rowH := 7.0
-		nRows := len(bom.Rows)
-		if bom.ShowHeader {
-			nRows++
-		}
-		if nRows == 0 {
-			continue
-		}
-		topY := bom.Pos.Y
-		leftX := bom.Pos.X
-		totalH := float64(nRows) * rowH
-		botY := topY - totalH
-
+		table := bom.Layout()
+		x, y := bom.Pos.X, bom.Pos.Y
 		c.save()
 		c.setFillHex("#ffffff")
 		c.setStrokeHex("#111111")
-		c.setLineWidth(0.5)
-		c.rectFillStroke(leftX, botY, totalW, totalH)
-
+		c.setLineWidth(.5)
+		c.rectFillStroke(x, y-table.Height, table.Width, table.Height)
+		c.setLineWidth(.25)
+		for _, l := range table.Lines {
+			c.line(x+l.A.X, y-l.A.Y, x+l.B.X, y-l.B.Y)
+		}
 		c.setFillHex("#111111")
-		curRow := 0
-		if bom.ShowHeader {
-			cx := leftX
-			for i, col := range cols {
-				c.cell(colWidths[i]-3, cx+colWidths[i]*0.5, topY-rowH*0.7, 3.0, true, "middle", bomColHeader(col))
-				cx += colWidths[i]
-			}
-			curRow++
-			c.setLineWidth(0.4)
-			ry := topY - float64(curRow)*rowH
-			c.line(leftX, ry, leftX+totalW, ry)
-		}
-		c.setLineWidth(0.25)
-		for _, row := range bom.Rows {
-			yText := topY - float64(curRow)*rowH - rowH*0.7
-			cx := leftX
-			for i, col := range cols {
-				c.cell(colWidths[i]-3, cx+colWidths[i]*0.5, yText, 2.8, false, "middle", bomCellText(row, col))
-				cx += colWidths[i]
-			}
-			curRow++
-			if curRow < nRows {
-				ry := topY - float64(curRow)*rowH
-				c.line(leftX, ry, leftX+totalW, ry)
-			}
-		}
-		cx := leftX
-		for i := 0; i+1 < len(cols); i++ {
-			cx += colWidths[i]
-			c.line(cx, botY, cx, topY)
+		for _, v := range table.Labels {
+			c.cell(v.Width, x+v.X, y-v.Y, v.Size, v.Header, "middle", v.Text)
 		}
 		c.restore()
 	}

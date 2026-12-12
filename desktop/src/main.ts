@@ -1,5 +1,6 @@
 import { measurementFields, measurementRows, sameMeasureTarget, worldPoint, worldWitnesses, type MeasureChoice } from "./measurement";
 import { renderExactPanel } from "./ui_exact";
+import { showComponentProperties } from "./ui_component";
 import { showSketchRepair } from "./ui_sketch_repair";
 import { isSketchDimension } from "./ui";
 import { ControlEditor, controlMenu } from "./ui_control";
@@ -1923,7 +1924,7 @@ function renderTreePanel() {
         toggleTransparent(compId, currentlyTransparent) {
           const c = snap?.assembly?.components.find((x) => x.id === compId);
           if (!c) return;
-          void Solid.setComponentAppearance(compId, c.color || "", !currentlyTransparent, c.hidden, c.displayStyle || "")
+          void Solid.setComponentAppearance(compId, "", !currentlyTransparent, c.hidden, c.displayStyle || "")
             .then(apply)
             .catch((err) => showToast(err, true));
         },
@@ -1949,6 +1950,14 @@ function renderTreePanel() {
           } catch (err) {
             showToast(err, true);
           }
+        },
+        properties(comp) {
+          if (!snap?.assembly || comp.rigid || comp.patternId) return;
+          const { docId, revision } = snap;
+          const copies = snap.assembly.components.filter(c => c.patternSourceId === comp.id).length;
+          showComponentProperties(comp, copies, async patch => {
+            apply(await Solid.setComponentProperties(comp.id, patch, docId, revision));
+          });
         },
         configure(comp) {
           if (!snap) return;
@@ -5895,8 +5904,7 @@ function findFreeSheetPos(
 
   // Existing BOM tables (top-left anchor)
   for (const bom of drw.bomTables) {
-    const bw = 160;
-    const bh = 12 + Math.max(2, bom.rows.length) * 7.5;
+    const { width: bw, height: bh } = drw.bomLayouts[bom.id]!;
     occupied.push({
       x0: bom.pos.x - 6,
       y0: bom.pos.y - bh - 6,
@@ -6029,8 +6037,8 @@ async function deoverlapNewDrawingView(
   }
   if (!hitsOther) {
     for (const bom of drw.bomTables) {
-      const bh = 12 + Math.max(2, bom.rows.length) * 7.5;
-      const ox = Math.min(bmax.x, bom.pos.x + 166) - Math.max(bmin.x, bom.pos.x - 6);
+      const { width: bw, height: bh } = drw.bomLayouts[bom.id]!;
+      const ox = Math.min(bmax.x, bom.pos.x + bw + 6) - Math.max(bmin.x, bom.pos.x - 6);
       const oy = Math.min(bmax.y, bom.pos.y + 6) - Math.max(bmin.y, bom.pos.y - bh - 6);
       if (ox > 0 && oy > 0) {
         hitsOther = true;
@@ -6330,6 +6338,7 @@ function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["
   if (drwPanel === "bom") {
     managerTab = "props";
     renderManagerTabsOnly();
+    const { docId, revision } = snap!;
     renderBOMPM(panel, drw, drwSelected?.kind === "view" ? drwSelected.id : "", {
       async insertBOM(viewId) {
         try {
@@ -6346,10 +6355,12 @@ function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["
           showToast(err, true);
         }
       },
-      async updateCell(bomId, partName, description) {
+      async updateCell(bomId, item, description) {
         try {
-          apply(await Solid.updateBOMCell(bomId, partName, description));
+          apply(await Solid.updateBOMItem(bomId, item, description, docId, revision));
         } catch (err) {
+          // Repaint the actual row if numbering changed while the editor was open.
+          if (snap?.docId === docId) apply(await Solid.state());
           showToast(err, true);
         }
       },

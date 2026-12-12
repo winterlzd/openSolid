@@ -437,22 +437,8 @@ func buildArrangeScene(sh *DrawingSheet, build *DrawingBuildResult, target *Draw
 		if bom == nil {
 			continue
 		}
-		cols := bom.Columns
-		if len(cols) == 0 {
-			cols = []string{"itemNo", "partName", "description", "quantity", "material", "mass"}
-		}
-		totalW := 0.0
-		for _, c := range cols {
-			totalW += bomColWidth(c)
-		}
-		nRows := len(bom.Rows)
-		if bom.ShowHeader {
-			nRows++
-		}
-		if nRows <= 0 {
-			nRows = 1
-		}
-		totalH := float64(nRows) * 7.0
+		layout := bom.Layout()
+		totalW, totalH := layout.Width, layout.Height
 		r := arrangeRect{
 			minX: bom.Pos.X,
 			minY: bom.Pos.Y - totalH,

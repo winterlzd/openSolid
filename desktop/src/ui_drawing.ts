@@ -886,7 +886,7 @@ export function renderBOMPM(
   selectedViewId: string,
   handlers: {
     insertBOM(viewId: string): void;
-    updateCell(bomId: string, partName: string, description: string): void;
+    updateCell(bomId: string, item: number, description: string): void;
     deleteBOM(bomId: string): void;
     close(): void;
   },
@@ -938,7 +938,7 @@ export function renderBOMPM(
                     <td>${r.itemNo}</td>
                     <td title="${escapeHTML(r.material || "")} · ${r.massKg.toFixed(3)} kg">${escapeHTML(r.partName)}</td>
                     <td class="tabular">${r.quantity}</td>
-                    <td><input type="text" class="bom-desc-in" data-bom-id="${escapeHTML(bom.id)}" data-part="${escapeHTML(r.rowKey || r.partName)}" value="${escapeHTML(r.description || "")}" placeholder="输入规格说明…"/></td>
+                    <td><input type="text" class="bom-desc-in" data-bom-id="${escapeHTML(bom.id)}" data-item="${r.itemNo}" title="清空以恢复零件说明" value="${escapeHTML(r.description || "")}" placeholder="输入规格说明…"/></td>
                   </tr>`).join("")}
               </tbody>
             </table>
@@ -962,7 +962,7 @@ export function renderBOMPM(
   });
   wrap.querySelectorAll<HTMLInputElement>(".bom-desc-in").forEach((inp) => {
     inp.addEventListener("change", () => {
-      handlers.updateCell(inp.dataset.bomId!, inp.dataset.part!, inp.value);
+      handlers.updateCell(inp.dataset.bomId!, Number(inp.dataset.item), inp.value);
     });
   });
 }

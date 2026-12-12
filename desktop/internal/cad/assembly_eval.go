@@ -498,7 +498,7 @@ func ComputeAssemblyMassProperties(asm *AssemblyDoc, res *AssemblyBuildResult) A
 	if totalVol > 1e-12 {
 		out.Density = totalMass / (totalVol * 1e-9)
 	}
-	if totalMass > 1e-15 && len(compMPs) > 0 {
+	if totalMass > 0 && len(compMPs) > 0 {
 		// Compute assembly COM relative to an anchor to preserve precision far from origin.
 		anchor := compMPs[0].CenterOfMass
 		var comOffset Vec3

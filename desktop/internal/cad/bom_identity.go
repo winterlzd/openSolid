@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"strings"
 )
@@ -186,4 +187,45 @@ func resolveBOMRowIdentity(rc *ResolvedComponent, base, material string, density
 		revKey:     revKey,
 		definition: definition,
 	}
+}
+
+func bomDescriptionKey(key, description string) string {
+	return fmt.Sprintf("row-%x", sha256.Sum256([]byte(key+"\x00"+description)))
+}
+
+// EditedDescriptions resolves a visible item (or a unique legacy name/key)
+// before the caller starts an undo transaction. An empty edit restores the
+// component's description. Never store an override under a mutable item number.
+func (b *BOMTable) EditedDescriptions(item int, key, text string) (map[string]string, bool, error) {
+	desc, err := normalizeProductText("明细表说明", text)
+	if err != nil {
+		return nil, false, err
+	}
+	var match *BOMRow
+	for i := range b.Rows {
+		row := &b.Rows[i]
+		if item > 0 && row.ItemNo == item || item == 0 && key != "" && (row.RowKey == key || row.PartName == key) {
+			if match != nil {
+				return nil, false, fmt.Errorf("存在多条同名明细，请使用当前项目号")
+			}
+			match = row
+		}
+	}
+	if match == nil || match.editKey == "" {
+		return nil, false, fmt.Errorf("未找到当前明细，请重新读取工程图")
+	}
+	key = match.editKey
+	if desc == match.Description || desc == "" && b.DescOverrides[key] == "" {
+		return nil, false, nil
+	}
+	next := maps.Clone(b.DescOverrides)
+	if desc == "" {
+		delete(next, key)
+	} else {
+		if next == nil {
+			next = map[string]string{}
+		}
+		next[key] = desc
+	}
+	return next, true, nil
 }

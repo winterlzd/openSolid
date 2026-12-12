@@ -25,6 +25,7 @@ import {
 } from "./ui";
 
 import { driveRatio, isMechanical } from "./ui_drive";
+import { COMP_COLOR_SWATCHES } from "./ui_component";
 
 // ---- Helpers & Labels -----------------------------------------------------
 
@@ -53,8 +54,6 @@ export const PRESET_PARTS: { kind: string; name: string; desc: string }[] = [
   { kind: "gear20", name: "20 齿直齿轮", desc: "模数 2 · Ø12 轴孔 · 演示齿形" },
   { kind: "gear40", name: "40 齿直齿轮", desc: "模数 2 · Ø20 轴孔 · 演示齿形" },
 ];
-
-const COMP_COLOR_SWATCHES = ["#b7c3cf", "#dfc068", "#4b8fd6", "#e57845", "#56a36c", "#9b7bd4", "#d9e2ec"];
 
 export function assemblyStatusText(status: string, totalDof: number): { text: string; cls: string } {
   if (status === "fully_defined") return { text: "完全定义", cls: "fully" };
@@ -116,6 +115,7 @@ export interface AssemblyTreeHandlers {
   openPart(compId: string): void;
   refreshSubassembly(compId: string): void;
   configure(comp: ComponentView): void;
+  properties(comp: ComponentView): void;
   removeComponent(compId: string): void;
   renameItem(kind: string, id: string): void;
   editMate(mate: MateView): void;
@@ -260,7 +260,7 @@ export function renderAssemblyTree(
       const transBtn = document.createElement("button");
       transBtn.type = "button";
       transBtn.className = `dp-cell ${comp.transparent ? "active" : ""}`;
-      transBtn.title = comp.transparent ? "取消透明" : "设为半透明 (75%)";
+      transBtn.title = comp.transparent ? "取消透明" : "设为半透明 (35% 不透明度)";
       transBtn.textContent = comp.transparent ? "◨" : "◧";
       transBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -343,7 +343,7 @@ export function renderAssemblyTree(
     children.get(leaf.ownerId)!.push(leaf);
   }
   const materialInfo = (c: ComponentView) => c.rigid ? "刚性快照" :
-    [c.material || "未指定材料", `${Number((c.density || 7850).toPrecision(10))} kg/m³`, c.color].filter(Boolean).join(" · ");
+    [c.material || "未指定材料", `${Number((c.density || 7850).toPrecision(10))} kg/m³`, c.defaultColor ? "" : c.color, c.description].filter(Boolean).join(" · ");
   const showLeaves = (parent: ComponentView, depth: number) => {
     for (const leaf of children.get(parent.id) ?? []) {
       const name = leaf.name.startsWith(parent.name + " / ") ? leaf.name.slice(parent.name.length + 3) : leaf.name;
@@ -361,8 +361,9 @@ export function renderAssemblyTree(
   const topComps = asm.components.filter((c) => !c.patternId);
   for (const comp of topComps) {
     const leaves = children.get(comp.id) ?? [];
-    const leafMatch = !!filter && leaves.some(l => [l.name,l.id,l.material,l.configurationName].some(v => v?.toLowerCase().includes(filter)));
-    if (filter && !leafMatch && !comp.name.toLowerCase().includes(filter) && !comp.partName.toLowerCase().includes(filter) && !comp.configurationName?.toLowerCase().includes(filter)) continue;
+    const leafMatch = !!filter && leaves.some(l => [l.name,l.id,l.material,l.description,l.configurationName].some(v => v?.toLowerCase().includes(filter)));
+    if (filter && !leafMatch && ![comp.name,comp.partName,comp.material,comp.description,comp.configurationName]
+      .some(v => v?.toLowerCase().includes(filter))) continue;
     const key = `component:${comp.id}`;
     const isExp = opts.expandedKeys.has(key) || leafMatch;
     const offline = comp.rigid && !comp.sourceDocId && !comp.sourcePath;
@@ -409,6 +410,8 @@ export function renderAssemblyTree(
           { id: "configure", label: "引用配置…", icon: "properties",
             disabled: comp.suppressed || !(comp.configurationId || comp.configurations?.length),
             reason: comp.suppressed ? "请先解除压缩" : comp.configurationId || comp.configurations?.length ? "" : "在源零件的配置管理器中添加配置" },
+          { id: "properties", label: "零部件属性…", icon: "material", disabled: comp.rigid,
+            reason: "请在源装配中编辑零件属性后更新快照" },
           { id: "rename", label: "重命名", icon: "properties", shortcut: "F2" },
           { separator: true },
           { id: "delete", label: "删除零部件", icon: "trash", danger: true },
@@ -422,6 +425,7 @@ export function renderAssemblyTree(
           else if (act === "openPart") handlers.openPart(comp.id);
           else if (act === "refresh") handlers.refreshSubassembly(comp.id);
           else if (act === "configure") handlers.configure(comp);
+          else if (act === "properties") handlers.properties(comp);
           else if (act === "rename") handlers.renameItem("component", comp.id);
           else if (act === "delete") handlers.removeComponent(comp.id);
         });
@@ -436,6 +440,7 @@ export function renderAssemblyTree(
         id: comp.id,
         iconName: "material",
         tooltip: materialInfo(comp),
+        onDblClick() { if (!comp.rigid) handlers.properties(comp); },
         label: `${comp.rigid ? "刚性快照" : comp.material || "未指定材料"} · ${comp.volume.toFixed(1)} mm³`,
       });
       if (comp.rigid) {
