@@ -149,6 +149,25 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 		r := c.mustTool("workspace", map[string]any{"action": "open", "path": path})
 		return str(r, "docId")
 	}
+	// Exercise the installed TKFillet/TKOffset libraries and the private
+	// history operations used by desktop. Loading only a cylinder would not
+	// catch an installation missing a transitive modeling dependency.
+	open("testdata/r2/rounded-enclosure.osd")
+	awaitFrame(3)
+	c.mustTool("manage_feature", map[string]any{"action": "update", "featureId": "f17", "params": map[string]any{"shellOutward": true, "thickness": 3}})
+	awaitFrame(3)
+	e := c.mustTool("inspect", map[string]any{"what": "exact"})["model"].(map[string]any)
+	if math.Abs(num(e, "volume")-(roundedArea(86, 66, 9)*33-roundedArea(80, 60, 6)*30)) > .001 {
+		t.Fatalf("incorrect shell: %v", e)
+	}
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	awaitFrame(3)
+	open("testdata/r2/countersunk-plate.osd")
+	awaitFrame(2)
+	plate := c.mustTool("inspect", map[string]any{"what": "exact"})["model"].(map[string]any)
+	if math.Abs(num(plate, "volume")-drillFixtureVolume(12, 135)) > .001 {
+		t.Fatalf("incorrect drill: %v", plate)
+	}
 	gearID := open("testdata/r5/gear-pair.osa")
 	checkGears := func() { t.Helper(); awaitDisplay("assembly", "webgl2", map[string]int{"components": 2, "mates": 5}) }
 	checkGears()

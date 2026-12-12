@@ -170,6 +170,7 @@ func (d *Document) designBindings() []parameterBinding {
 		case FeatChamfer:
 			length("distance", "距离", &f.Distance)
 			length("distance2", "距离 2", &f.Distance2)
+			field("chamferAngle", "倒角角度", "°", &f.ChamferAngle)
 		case FeatFillet:
 			length("radius", "半径", &f.Radius)
 		case FeatScale:

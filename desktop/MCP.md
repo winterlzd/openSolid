@@ -152,7 +152,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `workspace` | 多文档标签、文件读写、单位、撤销/重做与重建 | `action`: `status` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `configure`；可选 `docKind` (`part`\|`assembly`\|`drawing`)、`docId`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace` |
 | `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `runtime` \| `dependencies` \| `design` \| `profile` \| `flat` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`featureId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
 | `create_primitive` | 无草图 3D 基本体（凸台或切除） | `kind`: `box` \| `cylinder` \| `cone` \| `sphere` \| `prism` \| `tube`；`op`: `boss`(默认) \| `cut`；支撑 `plane` / `faceTopoId` / `offset` / `center`；尺寸 `width`/`height`/`depth`/`radius`/`diameter`/`radius1`/`radius2`/`outerRadius`/`innerRadius`/`wall`/`sides`/`inscribed`/`midplane`/`reverse`/`merge`/`name` |
-| `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `extrude` \| `revolve` \| `sweep` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles`(放样)、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`/`drillPointAngle`；细节特征 `radius`/`distance`/`thickness`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
+| `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `extrude` \| `revolve` \| `sweep` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles`(放样)、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`/`drillPointAngle`；细节特征 `radius`/`distance`/`distance2`/`chamferAngle`/`tangentProp`/`thickness`/`shellOutward`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
 | `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops`: `[{type: "primitive"\|"feature"\|"ref_geom"\|"manage_feature"\|"sketch"\|"configure", params: {...}}]`；可选 `newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
 | `manage_feature` | 编辑、查询、删除或回退特征历史 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `rename` \| `set_visible`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
 | `ref_geom` | 创建或删除参考基准面与参考轴 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
@@ -172,6 +172,23 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `add_dimension` 可在 `dimension.limits` 中给出相同规则。已有尺寸使用 `set_tolerance`。旧版 `dimension.tolerance` 为自由文字，不能与结构化公差同时提供。重选几何保留原尺寸的公差。
 - `kind` 支持 `symmetric`（非负 `upper`）、`deviation` 和 `limits`（相对公称尺寸的有符号上下偏差）、`precision`（仅小数位数）。`precision` 为 0 至 6 的整数，省略时自动显示。`{"kind":"none"}` 清除规则。偏差单位为 mm 或度，显示精度不足、偏差颠倒或导致负长度时拒绝修改。
 - `{"action":"move_dimension","dimensionId":"ddim6","pos":[270,190]}` 移动尺寸线上的文字锚点，圆尺寸移动引线转折点。单位为纸面 mm。移动与公差修改分别支持撤销和重做。
+
+#### 圆角、倒角、切线延伸与抽壳
+
+以下 `build_part` 参数创建[圆角外壳](testdata/r2/rounded-enclosure.osd)。`vertical` 沿世界 Y 轴，`top` 取正 Y 顶部。两者与 `plane:"top"` 搭配使用。
+
+```json
+{"newPart":true,"ops":[
+  {"type":"primitive","params":{"kind":"box","plane":"top","width":80,"height":60,"depth":30}},
+  {"type":"feature","params":{"kind":"fillet","edgeFilter":"vertical","radius":6}},
+  {"type":"feature","params":{"kind":"shell","faceFilter":"top","thickness":2}}
+]}
+```
+
+- `inspect` 的 `what:"exact"` 应得约 24289.4866 mm³。用 `manage_feature` 的 `action:"update"`、`featureId` 和 `params:{"shellOutward":true,"thickness":3}` 向外抽壳，体积变为约 41940.5571 mm³。省略移除面可做封闭空心件。同一开口不可重复引用。
+- 在前两步生成的圆角块上，可用 `inspect` 的 `what:"edges"` 获取一条上沿 `topoId`，再用 `create_feature` 传 `{"kind":"chamfer","edgeTopoIds":["实际边线标识"],"distance":2,"tangentProp":true}`。这里 `inspect.what=features` 显示 `selectedEdges=1`、`detailEdges=8`。也可直接使用 `edgeFilter:"top"`。自动延伸适用范围见 [README](README.md#圆角倒角与抽壳)。
+- 直边倒角 `distance` 为第一侧距离。省略第二参数表示等距，指定 `distance2` 为双距离，指定 `chamferAngle` 为距离-角度（0° 到 90°，不含端点），`reverse:true` 交换两侧。更新时用 `{"chamferAngle":0,"distance2":4}` 从角度切至双距离。不允许同时指定两个正值。可识别的完整相切外圈以端面为第一侧，其他曲边用等距方式。
+- 无效选边或壁厚导致整次操作回滚。精确 STEP/IGES 需要能在对应历史位置找到唯一解析边或开口面。不能确认时返回错误，不会自动导出网格替代。
 
 #### 孔向导与钻尖
 
@@ -329,7 +346,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
   - 文档处于未保存脏状态且存在活跃 SSE 流时发送 `SIGTERM`，应用干净退出（退出码 `0`，约 `1.08s`）并立即释放 `1206` 端口。
 - **无草图端到端建模验证**：通过 HTTP MCP 对 `127.0.0.1:1206` 零草图构建机械法兰盘（底板 `box` + 圆柱凸台 `cylinder` + 贴面 `through` 通孔切除 + 4× ISO 沉头孔 `hole` + 顶边倒角 `chamfer`），几何检查 `watertight: true`、`openEdges: 0`、`volume: 118341.05 mm³`、包围盒 `[-50,-40,0]..[50,40,36]`；同步验证了 `build_part` 原子回滚（含 `newPart: true` 失败不残留空标签）、撤销/重做、`.osd`/STEP/STL 导出、装配体与工程图 SVG 导出。
 - **Token 效率实测（零原始网格泄漏）**：
-  - `tools/list`（全部 11 个工具）在工程图公差回归中为 `10099 bytes`，上限为 10240 字节。
+  - `tools/list`（全部 11 个工具）在圆角、倒角与抽壳回归中为 `10179 bytes`，上限为 10240 字节。
   - `create_primitive` 响应：`216 bytes`（约 `54 tokens`）
   - `inspect(check)` 响应：`256 bytes`（约 `64 tokens`）
   - `inspect(mass)` 响应：`322 bytes`（约 `80 tokens`）

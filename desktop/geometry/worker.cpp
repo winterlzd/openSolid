@@ -107,7 +107,7 @@ struct History {
                 require(n == 3 || n == 8, "Invalid pattern parameters");
                 s.pattern_params = v.data();
                 s.pattern_param_count = n;
-            } else if (s.kind != opensolid_desktop::blindHoles) {
+            } else if (s.kind < opensolid_desktop::blindHoles || s.kind > opensolid_desktop::lastKind) {
                 throw std::runtime_error("Unknown feature type");
             }
         }
@@ -294,7 +294,9 @@ void display(const OSImportedBRepResult &data, const TopoDS_Shape &shape, std::o
         if (f.is_planar) {
             kind = 1;
             origin.SetCoord(f.origin[0], f.origin[1], f.origin[2]);
-            axis.SetCoord(f.normal[0], f.normal[1], f.normal[2]);
+            if (surface.GetType() == GeomAbs_Plane)
+                axis = opensolid_desktop::planeNormal(surface.Plane(), TopoDS::Face(it.Current()));
+            else axis.SetCoord(f.normal[0], f.normal[1], f.normal[2]);
         } else if (surface.GetType() == GeomAbs_Cylinder) {
             kind = 2;
             const auto cylinder = surface.Cylinder();

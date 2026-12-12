@@ -774,6 +774,8 @@ export interface Feature {
   spacing: Vec3;
   spacing2?: Vec3;
   distance: number;
+  chamferAngle?: number;
+  shellOutward?: boolean;
   distance2?: number;
   radius: number;
   edges?: EdgeRef[];
@@ -845,6 +847,8 @@ export interface FeatureInput {
   spacing: Vec3;
   spacing2?: Vec3;
   distance: number;
+  chamferAngle?: number;
+  shellOutward?: boolean;
   distance2?: number;
   radius: number;
   edges: EdgeRef[];
@@ -874,6 +878,7 @@ export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer"
 
 /** FeaturePreview is the non-mutating live preview mesh for PropertyManager. */
 export interface FeaturePreview {
+  detailEdges?: number;
   hole?: HoleSection;
   flat?: FlatPattern;
   bodies: BodyView[];

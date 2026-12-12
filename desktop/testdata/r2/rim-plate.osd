@@ -1,0 +1,424 @@
+{
+  "version": 9,
+  "title": "rim-plate",
+  "units": "mm",
+  "sketches": [
+    {
+      "id": "sk2",
+      "name": "草图1",
+      "support": "上视基准面",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Top"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        }
+      },
+      "entities": [
+        {
+          "id": "e3",
+          "kind": "line",
+          "pts": [
+            {
+              "x": -40,
+              "y": -30
+            },
+            {
+              "x": 40,
+              "y": -30
+            }
+          ]
+        },
+        {
+          "id": "e4",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 40,
+              "y": -30
+            },
+            {
+              "x": 40,
+              "y": 30
+            }
+          ]
+        },
+        {
+          "id": "e5",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 40,
+              "y": 30
+            },
+            {
+              "x": -40,
+              "y": 30
+            }
+          ]
+        },
+        {
+          "id": "e6",
+          "kind": "line",
+          "pts": [
+            {
+              "x": -40,
+              "y": 30
+            },
+            {
+              "x": -40,
+              "y": -30
+            }
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k7",
+          "kind": "horizontal",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e3"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k8",
+          "kind": "vertical",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e4"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k9",
+          "kind": "horizontal",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e5"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k10",
+          "kind": "vertical",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e6"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k11",
+          "kind": "coincident",
+          "a": {
+            "entity": "e3",
+            "point": 1
+          },
+          "b": {
+            "entity": "e4",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k12",
+          "kind": "coincident",
+          "a": {
+            "entity": "e4",
+            "point": 1
+          },
+          "b": {
+            "entity": "e5",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k13",
+          "kind": "coincident",
+          "a": {
+            "entity": "e5",
+            "point": 1
+          },
+          "b": {
+            "entity": "e6",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k14",
+          "kind": "coincident",
+          "a": {
+            "entity": "e6",
+            "point": 1
+          },
+          "b": {
+            "entity": "e3",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        }
+      ],
+      "hidden": true
+    }
+  ],
+  "features": [
+    {
+      "id": "f15",
+      "name": "拉伸1",
+      "kind": "extrude",
+      "sketchId": "sk2",
+      "op": "boss",
+      "depth": 30,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "merge": true,
+      "suppressed": false
+    },
+    {
+      "id": "f16",
+      "name": "圆角1",
+      "kind": "fillet",
+      "sketchId": "",
+      "op": "cut",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 6,
+      "edges": [
+        {
+          "curveKind": "line",
+          "topoId": "edge:f15:side:0:0:0|f15:side:0:0:1#0",
+          "a": {
+            "x": 40,
+            "y": 0,
+            "z": 30
+          },
+          "b": {
+            "x": 40,
+            "y": 30,
+            "z": 30
+          }
+        },
+        {
+          "curveKind": "line",
+          "topoId": "edge:f15:side:0:0:0|f15:side:0:0:3#0",
+          "a": {
+            "x": -40,
+            "y": 30,
+            "z": 30
+          },
+          "b": {
+            "x": -40,
+            "y": 0,
+            "z": 30
+          }
+        },
+        {
+          "curveKind": "line",
+          "topoId": "edge:f15:side:0:0:1|f15:side:0:0:2#0",
+          "a": {
+            "x": 40,
+            "y": 0,
+            "z": -30
+          },
+          "b": {
+            "x": 40,
+            "y": 30,
+            "z": -30
+          }
+        },
+        {
+          "curveKind": "line",
+          "topoId": "edge:f15:side:0:0:2|f15:side:0:0:3#0",
+          "a": {
+            "x": -40,
+            "y": 0,
+            "z": -30
+          },
+          "b": {
+            "x": -40,
+            "y": 30,
+            "z": -30
+          }
+        }
+      ],
+      "suppressed": false
+    },
+    {
+      "id": "f17",
+      "name": "倒角1",
+      "kind": "chamfer",
+      "sketchId": "",
+      "op": "cut",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 2,
+      "radius": 0,
+      "edges": [
+        {
+          "curveKind": "line",
+          "topoId": "edge:f15:cap_top|f15:side:0:0:0#0",
+          "a": {
+            "x": -33.99999999999991,
+            "y": 30,
+            "z": 30
+          },
+          "b": {
+            "x": 33.99999999999991,
+            "y": 30,
+            "z": 30
+          }
+        }
+      ],
+      "tangentProp": true,
+      "suppressed": false
+    }
+  ],
+  "nextId": 17,
+  "created": "2026-12-12T17:29:27.590077Z"
+}

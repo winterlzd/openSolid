@@ -2825,7 +2825,7 @@ export interface FeatureDraft {
   revolveDir2?: boolean;
   dir2Count?: number;
   dir2Spacing?: { x: number; y: number; z: number };
-  chamferType?: "distanceDistance" | "angleDistance";
+  chamferType?: "equal" | "distanceDistance" | "angleDistance";
   distance2?: number;
   chamferAngle?: number;
   tangentPropagation?: boolean;
@@ -2895,7 +2895,7 @@ export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snap
     revolveDir2: false,
     dir2Count: 1,
     dir2Spacing: { x: 0, y: 30, z: 0 },
-    chamferType: "distanceDistance",
+    chamferType: "equal",
     distance2: 2,
     chamferAngle: 45,
     tangentPropagation: true,
@@ -3190,6 +3190,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     `));
   } else if (draft.kind === "fillet" || draft.kind === "chamfer") {
     const isFillet = draft.kind === "fillet";
+    const chamferMode = draft.chamferType ?? "equal";
     const grp = makeGroupBox("f-edge", isFillet ? "圆角项目" : "倒角项目", `
       <div class="pm-selbox ${activeSlot === "edges" ? "active" : ""} ${draft.edges.length ? "populated" : ""}" data-slot="edges">
         <div class="pm-selbox-hd"><span>要${isFillet ? "圆角" : "倒角"}的边线 (${draft.edges.length})</span><button type="button" class="pm-selbox-clear" id="f-clear-edges">清除</button></div>
@@ -3197,11 +3198,20 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       </div>
       ${isFillet ? `
         <div class="pm-row"><label>半径</label><div class="pm-spin"><input type="number" id="f-rad" value="${toUserUnit(draft.radius, units)}" step="0.5" min="0.01"/><div class="pm-spin-btns"><button type="button" data-step="f-rad:0.5">▲</button><button type="button" data-step="f-rad:-0.5">▼</button></div></div><span class="unit">${u}</span></div>
-        <label class="pm-check"><input type="checkbox" id="f-tanprop" ${draft.tangentPropagation ?? true ? "checked" : ""}/>切线延伸</label>
       ` : `
-        <div class="pm-row"><label>距离</label><div class="pm-spin"><input type="number" id="f-dist" value="${toUserUnit(draft.distance, units)}" step="0.5" min="0.01"/><div class="pm-spin-btns"><button type="button" data-step="f-dist:0.5">▲</button><button type="button" data-step="f-dist:-0.5">▼</button></div></div><span class="unit">${u}</span></div>
-        <div class="pm-row"><label>角度</label><input type="number" id="f-cang" value="${draft.chamferAngle ?? 45}" step="5" min="1" max="89"/><span class="unit">°</span></div>
+        <div class="pm-row"><label for="f-cmode">倒角方式</label><select id="f-cmode">
+          <option value="equal" ${chamferMode === "equal" ? "selected" : ""}>等距</option>
+          <option value="angleDistance" ${chamferMode === "angleDistance" ? "selected" : ""}>距离-角度</option>
+          <option value="distanceDistance" ${chamferMode === "distanceDistance" ? "selected" : ""}>双距离</option>
+        </select></div>
+        <div class="pm-row"><label for="f-dist">${chamferMode === "distanceDistance" ? "距离 1" : "距离"}</label><div class="pm-spin"><input type="number" id="f-dist" value="${toUserUnit(draft.distance, units)}" step="0.5" min="0.01"/><div class="pm-spin-btns"><button type="button" data-step="f-dist:0.5">▲</button><button type="button" data-step="f-dist:-0.5">▼</button></div></div><span class="unit">${u}</span></div>
+        ${chamferMode === "angleDistance" ? `<div class="pm-row"><label for="f-cang">角度</label><input type="number" id="f-cang" value="${draft.chamferAngle ?? 45}" step="any" min="0" max="90"/><span class="unit">°</span></div>` : ""}
+        ${chamferMode === "distanceDistance" ? `<div class="pm-row"><label for="f-dist2">距离 2</label><input type="number" id="f-dist2" value="${toUserUnit(draft.distance2 ?? draft.distance,units)}" step="0.5" min="0.01"/><span class="unit">${u}</span></div>` : ""}
+        ${chamferMode !== "equal" ? `<label class="pm-check"><input type="checkbox" id="f-reverse" ${draft.reverse ? "checked" : ""}/>交换两侧</label>
+        <div class="pm-note">预览中高亮倒角面。整圈延伸时第一侧为端面，可交换两侧。</div>` : ""}
       `}
+      <label class="pm-check" title="对可识别的等截面圆角块或直槽，选一条端面边可处理完整相切外轮廓"><input type="checkbox" id="f-tanprop" ${draft.tangentPropagation ? "checked" : ""}/>切线延伸</label>
+      <div class="pm-note" id="detail-count" aria-live="polite"></div>
     `);
     body.appendChild(grp);
     grp.querySelector("#f-clear-edges")?.addEventListener("click", (e) => {
@@ -3316,7 +3326,8 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
           body.querySelector("#f-hsize")?.closest(".pm-row")?.remove();
         }
       }
-      handlers.update(patch, draft.kind === "hole");
+      if ((key === "chamferAngle" || key === "distance2") && value <= 0) Object.assign(patch, { [key]: -1 });
+      handlers.update(patch, ["hole","fillet","chamfer","shell"].includes(draft.kind));
     });
   };
   const bindLinear = (id: string, key: keyof FeatureDraft) => bindNumeric(id, key, true);
@@ -3324,7 +3335,11 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   bindLinear("f-depth", "depth");
   bindLinear("f-depth2", "depth2");
   bindLinear("f-thin-t", "thinThickness");
+  body.querySelector<HTMLSelectElement>("#f-cmode")?.addEventListener("change", e => {
+    handlers.update({ chamferType: (e.target as HTMLSelectElement).value as FeatureDraft["chamferType"] });
+  });
   bindLinear("f-dist", "distance");
+  bindLinear("f-dist2", "distance2");
   bindLinear("f-rad", "radius");
   bindLinear("f-dia", "diameter");
   bindLinear("f-cb", "counterbore");

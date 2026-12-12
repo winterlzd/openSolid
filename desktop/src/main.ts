@@ -2921,7 +2921,7 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
     op: d.op,
     depth: d.depth,
     depth2: d.depth2,
-    reverse: d.reverse,
+    reverse: d.kind === "chamfer" && d.chamferType === "equal" ? false : d.reverse,
     midplane: d.midplane,
     both: d.both,
     through: d.through,
@@ -2949,7 +2949,9 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
     spacing: d.spacing,
     spacing2: d.spacing2 ?? d.dir2Spacing,
     distance: d.distance,
-    distance2: d.distance2,
+    distance2: d.kind === "chamfer" && d.chamferType === "distanceDistance" ? d.distance2 : undefined,
+    chamferAngle: d.kind === "chamfer" && d.chamferType === "angleDistance" ? d.chamferAngle : undefined,
+    shellOutward: d.kind === "shell" && d.shellOutward,
     radius: d.radius,
     edges: d.edges,
     draft: d.draft,
@@ -2967,7 +2969,7 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
     merge: d.merge,
     scaleFactor: d.scaleFactor,
     axisRef: d.axisRef,
-    tangentProp: d.tangentProp ?? d.tangentPropagation,
+    tangentProp: (d.kind === "fillet" || d.kind === "chamfer") && !!d.tangentPropagation,
     combineOp: d.combineOp,
     refPlaneId: d.refPlaneId,
     refAxisId: d.refAxisId,
@@ -3026,15 +3028,20 @@ async function runLivePreview() {
   try {
     const prev = await Solid.previewFeature(draftToFeatureInput(current));
     if (seq !== previewReqSeq || current !== draft) return;
+    const count = document.querySelector<HTMLElement>("#detail-count");
+    if (count) count.textContent = prev.detailEdges ?
+      `已选 ${current.edges.length} 条，实际修饰 ${prev.detailEdges} 条边线` : "";
     if (current.kind === "sheet") refreshSheetPreview(prev.flat, currentUnits());
     if (current.kind === "hole") refreshHolePreview(prev.hole, currentUnits());
     if (prev.bodies.length === 0 && prev.error) {
       vp.clearGhostPreview();
     } else {
-      const op = prev.op === "cut" ? "cut" : prev.op === "detail" ? "detail" : "boss";
+      const replaced = current.kind === "fillet" || current.kind === "chamfer" || current.kind === "shell";
+      const op = replaced ? "detail" : prev.op === "cut" ? "cut" : prev.op === "detail" ? "detail" : "boss";
       vp.setGhostPreview({
         op,
-        bodies: prev.bodies.map((b) => ({ positions: b.positions, normals: b.normals, edges: b.edges })),
+        detailId: replaced ? (editFeatureId || current.editId || current.editingFeatureId || "preview") : undefined,
+        bodies: prev.bodies,
         handle: buildHandleForDraft(current),
       });
     }
@@ -3071,6 +3078,9 @@ export async function openEditFeature(featureId: string) {
       ...defaultDraft(params.kind, null, snap),
       ...params,
       drillPointAngle: params.drillPointAngle,
+      chamferType: params.chamferAngle ? "angleDistance" : params.distance2 ? "distanceDistance" : "equal",
+      distance2: params.distance2 || params.distance,
+      chamferAngle: params.chamferAngle || 45,
       editingFeatureId: featureId,
       op: (params.op === "cut" ? "cut" : "boss") as "boss" | "cut",
       axis: (params.axis === "x" || params.axis === "y" || params.axis === "z" ? params.axis : "z") as "x" | "y" | "z",
@@ -3080,7 +3090,7 @@ export async function openEditFeature(featureId: string) {
         | "Right",
       dir2Count: params.count2 ?? 1,
       dir2Spacing: params.spacing2 ?? { x: 0, y: 30, z: 0 },
-      tangentPropagation: params.tangentProp ?? true,
+      tangentPropagation: !!params.tangentProp,
     };
     managerTab = "props";
     syncSelectionFilterToDraft(draft);
@@ -3954,8 +3964,12 @@ function openBodyFeaturePM(rawKind: string) {
   editFeatureId = "";
   evalPanel = null;
   draft = defaultDraft(kind, null, snap);
-  if (kind === "shell" && selectedFace) {
-    draft.faces = [{ topoId: selectedFace.topoId, point: selectedFace.point, normal: selectedFace.normal }];
+  if (kind === "shell") {
+    draft.faces = vpSelection.filter(i => i.kind === "face" && i.faceRef)
+      .map(i => ({ ...i.faceRef!, topoId: i.topoId }));
+    if (!draft.faces.length && selectedFace) {
+      draft.faces = [{ topoId: selectedFace.topoId, point: selectedFace.point, normal: selectedFace.normal }];
+    }
   }
   if (kind === "draft") {
     const faces = vpSelection.filter((i) => i.kind === "face" && i.faceRef).map((i) => ({ ...i.faceRef!, topoId: i.topoId }));

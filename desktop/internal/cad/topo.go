@@ -626,6 +626,9 @@ func extractLogicalEdges(m *Mesh, tris []Tri, faceIDs []TopoID) ([]EdgeGroup, []
 				}
 			}
 			kind, center, norm, radius := classifyCurve(pts)
+			if k, c, axis, r, ok := cylinderRim(pts, m.Faces[pk.f1], m.Faces[pk.f2]); ok {
+				kind, center, norm, radius = k, c, axis, r
+			}
 			var featID string
 			if sf, ok := m.Faces[pk.f1]; ok {
 				featID = sf.FeatureID

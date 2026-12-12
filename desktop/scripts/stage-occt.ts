@@ -58,15 +58,20 @@ function stageWorker() {
   if (!configFile()) buildDependency();
   const cfg = configFile();
   if (!cfg) throw new Error("未找到 OpenCASCADEConfig.cmake");
+  const pattern = host === "darwin" ? /^libTK.*\.7\.9\.dylib$/ :
+    host === "windows" ? /^TK.*\.dll$/i : /^libTK.*\.so\.7\.9$/;
+  const libs = files(prefix, pattern);
+  if (!libs.length) throw new Error("缺少 OCCT 运行库");
+  const names = new Set(libs.map(path => basename(path).replace(/^lib/, "").split(".")[0].toLowerCase()));
+  for (const toolkit of ["TKFillet", "TKOffset"]) {
+    if (!names.has(toolkit.toLowerCase()))
+      throw new Error(`已有 OCCT 7.9.3 缓存缺少 ${toolkit}，请在原缓存构建并安装 TKFillet、TKOffset。`);
+  }
   const build = join(root, "build/exchange");
   command(["cmake", "-S", join(root, "geometry"), "-B", build, "-DCMAKE_BUILD_TYPE=Release",
     "-DOpenCASCADE_DIR=" + dirname(cfg), ...(host === "windows" ? ["-A", "x64"] : [])]);
   command(["cmake", "--build", build, "--config", "Release", "--parallel", jobs]);
   command(["cmake", "--install", build, "--config", "Release", "--prefix", stage]);
-  const pattern = host === "darwin" ? /^libTK.*\.7\.9\.dylib$/ :
-    host === "windows" ? /^TK.*\.dll$/i : /^libTK.*\.so\.7\.9$/;
-  const libs = files(prefix, pattern);
-  if (!libs.length) throw new Error("缺少 OCCT 运行库");
   const worker = join(stage, "opensolid-occt" + suffix);
   for (const lib of libs) {
     const path = join(stage, basename(lib));

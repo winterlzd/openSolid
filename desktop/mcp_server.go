@@ -175,7 +175,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_feature",
-		Description: "Sketch or inline profile {kind:rect|circle|polygon|slot|ellipse|polyline,...}. Loft: profiles. Sweep: pathPlane/pathProfile.",
+		Description: "Sketch, inline profile, sweep, loft or solid detail.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -205,9 +205,9 @@ func (a *mcpAdapter) registerTools() {
 				"size":            strT,
 				"holeType":        strT,
 				"drillPointAngle": numT, "counterbore": numT, "counterboreDepth": numT, "countersink": numT, "countersinkAngle": numT,
-				"diameter":      numT,
-				"radius":        numT,
-				"distance":      numT,
+				"diameter": numT,
+				"radius":   numT,
+				"distance": numT, "distance2": numT, "chamferAngle": numT, "shellOutward": boolT, "tangentProp": boolT,
 				"edgeTopoIds":   strArr,
 				"edgeFilter":    strT,
 				"faceTopoIds":   strArr,

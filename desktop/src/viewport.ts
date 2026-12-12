@@ -168,7 +168,8 @@ export interface SectionViewConfig {
 
 export interface FeaturePreviewSpec {
   op: "boss" | "cut" | "detail";
-  bodies: { positions: number[]; normals?: number[]; edges?: number[] }[];
+  detailId?: string;
+  bodies: Pick<BodyView, "id" | "positions" | "normals" | "edges" | "faceGroups" | "hidden">[];
   handle?: FeatureHandleSpec | null;
 }
 
@@ -375,6 +376,7 @@ export class Viewport {
   helpers = new THREE.Group();
   overlayGroup = new THREE.Group();
   previewGroup = new THREE.Group();
+  private replacingBody = false;
   sectionGroup = new THREE.Group();
   handleGroup = new THREE.Group();
 
@@ -2537,8 +2539,8 @@ export class Viewport {
 
     // Part / Sketch mode (100% backward-compatible)
     this.assemblyLayer.setVisible(false);
-    this.bodies.visible = true;
-    this.edges.visible = true;
+    this.bodies.visible = !this.replacingBody;
+    this.edges.visible = !this.replacingBody;
     this.sectionStencilGroup.visible = true;
     this.sketchGroup.visible = true;
 
@@ -2947,6 +2949,13 @@ export class Viewport {
       else m?.dispose();
     }
     this.previewGroup.clear();
+    // Detail trials include the full result. Hide the original render groups
+    // together while keeping their pick buffers available for adding edges.
+    if (this.replacingBody || preview?.detailId) {
+      const part = this.lastDocType === "part";
+      this.replacingBody = !!preview?.detailId && part;
+      this.bodies.visible = this.edges.visible = part && !this.replacingBody;
+    }
     if (!preview) {
       this.setFeatureHandle(null);
       this.invalidate();
@@ -2956,10 +2965,13 @@ export class Viewport {
     this.setCursorBadge(null);
 
     const isCut = preview.op === "cut";
-    const fillColor = isCut ? "#e25d43" : "#f5bd1f";
-    const edgeColor = isCut ? "#a8331e" : "#b87f00";
+    const result = this.replacingBody;
+    const fillColor = result ? "#ffffff" : isCut ? "#e25d43" : "#f5bd1f";
+    const edgeColor = result ? "#394650" : isCut ? "#a8331e" : "#b87f00";
+    const clippingPlanes = this.sectionCfg?.enabled ? [this.sectionClipPlane] : null;
 
     for (const b of preview.bodies) {
+      if (result && (b.hidden || this.visibility.hiddenIds.has(b.id) || this.bodyAppearances.get(b.id)?.visible === false)) continue;
       if (b.positions.length >= 9) {
         const g = new THREE.BufferGeometry();
         g.setAttribute("position", new THREE.Float32BufferAttribute(b.positions, 3));
@@ -2968,14 +2980,31 @@ export class Viewport {
         } else {
           g.computeVertexNormals();
         }
+        if (result) {
+          const colors = new Float32Array(b.positions.length);
+          const base = new THREE.Color("#bdc8d4");
+          const accent = new THREE.Color("#ffc840");
+          for (let i = 0; i < colors.length; i += 3) base.toArray(colors, i);
+          for (const f of b.faceGroups ?? []) {
+            if (f.featureId !== preview.detailId) continue;
+            const end = Math.min(colors.length, (f.triStart + f.triCount) * 9);
+            for (let i = f.triStart * 9; i < end; i += 3) accent.toArray(colors, i);
+          }
+          g.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+        }
         const mat = new THREE.MeshStandardMaterial({
           color: fillColor,
-          transparent: true,
-          opacity: 0.44,
+          vertexColors: result,
+          transparent: !result,
+          opacity: result ? 1 : 0.44,
           roughness: 0.4,
           metalness: 0.1,
           side: THREE.DoubleSide,
-          depthWrite: false,
+          depthWrite: result,
+          polygonOffset: result,
+          polygonOffsetFactor: 1,
+          polygonOffsetUnits: 1,
+          clippingPlanes,
         });
         const mesh = new THREE.Mesh(g, mat);
         mesh.renderOrder = 7;
@@ -2984,7 +3013,7 @@ export class Viewport {
       if (b.edges && b.edges.length >= 6) {
         const eg = new THREE.BufferGeometry();
         eg.setAttribute("position", new THREE.Float32BufferAttribute(b.edges, 3));
-        const lines = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: edgeColor, transparent: true, opacity: 0.9 }));
+        const lines = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: edgeColor, transparent: true, opacity: 0.9, clippingPlanes }));
         lines.renderOrder = 8;
         this.previewGroup.add(lines);
       }

@@ -147,6 +147,9 @@ type mcpFeatureArgs struct {
 	DrillPointAngle  *float64             `json:"drillPointAngle,omitempty"`
 	Radius           float64              `json:"radius,omitempty"`
 	Distance         float64              `json:"distance,omitempty"`
+	TangentProp      bool                 `json:"tangentProp,omitempty"`
+	ChamferAngle     float64              `json:"chamferAngle,omitempty"`
+	ShellOutward     bool                 `json:"shellOutward,omitempty"`
 	Distance2        float64              `json:"distance2,omitempty"`
 	EdgeTopoIDs      []string             `json:"edgeTopoIds,omitempty"`
 	EdgeFilter       string               `json:"edgeFilter,omitempty"`
@@ -1258,6 +1261,9 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		Spacing2:         parseVec3(args.Spacing2),
 		Distance:         args.Distance,
 		Distance2:        args.Distance2,
+		TangentProp:      args.TangentProp,
+		ChamferAngle:     args.ChamferAngle,
+		ShellOutward:     args.ShellOutward,
 		Radius:           args.Radius,
 		Thickness:        args.Thickness,
 		PathSketchID:     args.PathSketchID,

@@ -76,6 +76,9 @@ TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double>
     TopoDS_Shape result;
     switch (kind) {
     case blindHoles: result = drill(base, p); break;
+    case filletEdges:
+    case chamferEdges: result = detail(base, kind, p); break;
+    case hollowSolid: result = hollow(base, p); break;
     default: throw std::invalid_argument("未知的桌面几何特征");
     }
     check(!result.IsNull() && TopExp_Explorer(result, TopAbs_SOLID).More() &&

@@ -6,13 +6,15 @@ set(bridge "${CMAKE_CURRENT_LIST_DIR}/../../Geometry")
 add_executable(opensolid-occt
     worker.cpp
     operations.cpp
+    detail.cpp
+    shell.cpp
     "${bridge}/src/GeometryBridge.cpp"
     "${bridge}/src/GeometryDataExchange.cpp")
 target_compile_features(opensolid-occt PRIVATE cxx_std_17)
 target_include_directories(opensolid-occt PRIVATE "${bridge}/include")
 target_include_directories(opensolid-occt SYSTEM PRIVATE "${OpenCASCADE_INCLUDE_DIR}")
 target_link_libraries(opensolid-occt PRIVATE TKDESTEP TKDEIGES TKXSBase TKDE TKBool TKBO
-    TKPrim TKMesh TKTopAlgo TKGeomAlgo TKShHealing TKBRep TKGeomBase TKG3d TKG2d TKMath TKernel)
+    TKFillet TKOffset TKPrim TKMesh TKTopAlgo TKGeomAlgo TKShHealing TKBRep TKGeomBase TKG3d TKG2d TKMath TKernel)
 if(MSVC)
     target_compile_options(opensolid-occt PRIVATE /utf-8 /EHsc)
     target_compile_definitions(opensolid-occt PRIVATE NOMINMAX _USE_MATH_DEFINES)

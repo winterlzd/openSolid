@@ -330,6 +330,25 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			if f.Distance != 0 {
 				item["distance"] = round4(f.Distance)
 			}
+			if f.Kind == cad.FeatChamfer || f.Kind == cad.FeatFillet {
+				item["selectedEdges"] = len(f.Edges)
+				item["detailEdges"] = t.partBuild.DetailEdgeCount(f.ID)
+				item["tangentProp"] = f.TangentProp
+			}
+			if f.Kind == cad.FeatChamfer {
+				if f.Distance2 != 0 {
+					item["distance2"] = round4(f.Distance2)
+				}
+				if f.ChamferAngle != 0 {
+					item["chamferAngle"] = round4(f.ChamferAngle)
+				}
+				if f.Reverse {
+					item["reverse"] = true
+				}
+			}
+			if f.Kind == cad.FeatShell {
+				item["shellOutward"] = f.ShellOutward
+			}
 			if f.Thickness != 0 {
 				item["thickness"] = round4(f.Thickness)
 			}

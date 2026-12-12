@@ -99,6 +99,8 @@ type FeatureInput struct {
 	Spacing          cad.Vec3       `json:"spacing"`
 	Spacing2         cad.Vec3       `json:"spacing2,omitempty"`
 	Distance         float64        `json:"distance"`
+	ChamferAngle     float64        `json:"chamferAngle,omitempty"`
+	ShellOutward     bool           `json:"shellOutward,omitempty"`
 	Distance2        float64        `json:"distance2,omitempty"`
 	Radius           float64        `json:"radius"`
 	Edges            []cad.EdgeRef  `json:"edges"`
@@ -274,12 +276,13 @@ type FeatureDetail struct {
 
 // FeaturePreview is the non-mutating live preview mesh for PropertyManager.
 type FeaturePreview struct {
-	Hole     *cad.HoleSection `json:"hole,omitempty"`
-	Flat     *cad.FlatPattern `json:"flat,omitempty"`
-	Bodies   []BodyView       `json:"bodies"`
-	Op       string           `json:"op"`
-	Error    string           `json:"error,omitempty"`
-	Warnings []string         `json:"warnings,omitempty"`
+	DetailEdges int              `json:"detailEdges,omitempty"`
+	Hole        *cad.HoleSection `json:"hole,omitempty"`
+	Flat        *cad.FlatPattern `json:"flat,omitempty"`
+	Bodies      []BodyView       `json:"bodies"`
+	Op          string           `json:"op"`
+	Error       string           `json:"error,omitempty"`
+	Warnings    []string         `json:"warnings,omitempty"`
 }
 
 // CheckGeometryResult reports solid B-Rep/mesh health across built bodies.
@@ -2524,12 +2527,13 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 		}
 	}
 	return FeaturePreview{
-		Hole:     hole,
-		Flat:     flat,
-		Bodies:   bodies,
-		Op:       f.Op,
-		Error:    res.Error,
-		Warnings: nonNilStrings(res.Warnings),
+		DetailEdges: res.DetailEdgeCount(f.ID),
+		Hole:        hole,
+		Flat:        flat,
+		Bodies:      bodies,
+		Op:          f.Op,
+		Error:       res.Error,
+		Warnings:    nonNilStrings(res.Warnings),
 	}, nil
 }
 
@@ -2581,6 +2585,8 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		Spacing2:         in.Spacing2,
 		Distance:         in.Distance,
 		Distance2:        in.Distance2,
+		ChamferAngle:     in.ChamferAngle,
+		ShellOutward:     in.ShellOutward,
 		Radius:           in.Radius,
 		Edges:            append([]cad.EdgeRef{}, in.Edges...),
 		Draft:            in.Draft,
@@ -3662,6 +3668,8 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		Spacing2:         f.Spacing2,
 		Distance:         f.Distance,
 		Distance2:        f.Distance2,
+		ChamferAngle:     f.ChamferAngle,
+		ShellOutward:     f.ShellOutward,
 		Radius:           f.Radius,
 		Edges:            append([]cad.EdgeRef{}, f.Edges...),
 		Draft:            f.Draft,

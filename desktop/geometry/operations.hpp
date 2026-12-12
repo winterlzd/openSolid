@@ -2,9 +2,27 @@
 
 #include <TopoDS_Shape.hxx>
 #include <vector>
+#include <TopoDS_Face.hxx>
+#include <gp_Pln.hxx>
 
 namespace opensolid_desktop {
 // Codes beyond OSHistoryStep's shared ABI are private to the desktop worker.
 constexpr int blindHoles = 6;
+constexpr int filletEdges = 7;
+constexpr int chamferEdges = 8;
+constexpr int hollowSolid = 9;
+constexpr int lastKind = hollowSolid;
+// A reflected placement can leave the plane axis opposite to dU x dV.
+// Factor in both the surface coordinate system and the face orientation.
+inline gp_Dir planeNormal(const gp_Pln &plane, const TopoDS_Face &face) {
+    auto n = plane.Axis().Direction();
+    if (!plane.Direct()) n.Reverse();
+    if (face.Orientation() == TopAbs_REVERSED) n.Reverse();
+    return n;
+}
+
+TopoDS_Shape hollow(const TopoDS_Shape &base, const std::vector<double> &parameters);
+
+TopoDS_Shape detail(const TopoDS_Shape &base, int kind, const std::vector<double> &parameters);
 TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double> &parameters);
 } // namespace opensolid_desktop

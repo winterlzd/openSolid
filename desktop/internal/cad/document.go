@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 8
+const DocumentVersion = 9
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -110,6 +110,8 @@ type Feature struct {
 	Spacing          Vec3        `json:"spacing"`
 	Spacing2         Vec3        `json:"spacing2,omitempty"`
 	Distance         float64     `json:"distance"`
+	ChamferAngle     float64     `json:"chamferAngle,omitempty"`
+	ShellOutward     bool        `json:"shellOutward,omitempty"`
 	Distance2        float64     `json:"distance2,omitempty"`
 	Radius           float64     `json:"radius"`
 	Edges            []EdgeRef   `json:"edges,omitempty"`
@@ -237,6 +239,7 @@ func (d *Document) RemoveFeature(id string) {
 
 // BuildResult is the rebuilt geometry of a document.
 type BuildResult struct {
+	detailPicks     map[string][]detailPick
 	AxisErrors      map[string]string
 	Stats           RebuildStats
 	cache           *rebuildCache
@@ -261,6 +264,7 @@ func (d *Document) Rebuild() *BuildResult { return d.rebuild(nil, false) }
 
 func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult {
 	res := &BuildResult{
+		detailPicks:   map[string][]detailPick{},
 		SupportErrors: map[string]string{},
 		Effects:       map[string]*Mesh{},
 		Ops:           map[string]string{},
@@ -756,14 +760,18 @@ func (d *Document) Marshal() ([]byte, error) {
 			cp.Version = max(cp.Version, 7)
 		}
 		if f.Kind == FeatHole && f.DrillPointAngle != nil {
-			cp.Version = DocumentVersion
+			cp.Version = max(cp.Version, 8)
+		}
+		if (f.Kind == FeatChamfer && (f.ChamferAngle != 0 || f.Reverse || f.TangentProp)) ||
+			(f.Kind == FeatFillet && f.TangentProp) || (f.Kind == FeatShell && f.ShellOutward) {
+			cp.Version = max(cp.Version, 9)
 			break
 		}
 	}
 	return json.MarshalIndent(&cp, "", "  ")
 }
 
-// UnmarshalDocument reads v1–v8 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v9 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -793,6 +801,14 @@ func (d *Document) validateLoaded() error {
 	for i, f := range d.Features {
 		if f == nil {
 			return fmt.Errorf("零件包含空特征")
+		}
+		// Older files recorded a UI default even though only the explicit
+		// selection was used. Loading one must not expand its edge list.
+		if d.Version < 9 && (f.Kind == FeatFillet || f.Kind == FeatChamfer) {
+			f.TangentProp = false
+			if f.Kind == FeatChamfer {
+				f.Reverse = false
+			}
 		}
 		if err := d.checkSheetFeature(i, f); err != nil {
 			return err

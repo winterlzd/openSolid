@@ -6,7 +6,12 @@ import (
 	"math"
 )
 
-const exactBlindHoles int32 = 6
+const (
+	exactBlindHoles int32 = 6
+	exactFillet     int32 = 7
+	exactChamfer    int32 = 8
+	exactShell      int32 = 9
+)
 
 // ExactPlan is independent of tessellation. Kinds 0–5 use the Geometry ABI,
 // later kinds are handled only by desktop. Neither triangles nor an approximation of an
@@ -66,11 +71,15 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 			step, err = exactSweep(f, d.Sketch(f.SketchID))
 		case FeatHole:
 			step, err = exactHoles(f, d.Sketch(f.SketchID))
+		case FeatShell:
+			step, err = exactHollow(f)
+		case FeatFillet, FeatChamfer:
+			step, err = exactDetail(f, build.detailPicks[f.ID])
 		case FeatPattern, FeatCircular:
 			// The native array operator duplicates a complete part. Desktop arrays
 			// repeat only the original feature, so copy its analytic input frame.
 			src, ok := sources[f.SourceFeature]
-			if !ok || src.Kind < 2 {
+			if !ok || src.Kind != 2 && src.Kind != 3 && src.Kind != 4 && src.Kind != exactBlindHoles {
 				return nil, fmt.Errorf("%s：精确阵列需要已有的切除或孔特征", f.Name)
 			}
 			copies, e := d.exactPattern(f, src)

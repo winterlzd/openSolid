@@ -1546,3 +1546,91 @@ func TestMCPDrillPointAndHoleSections(t *testing.T) {
 	c.mustTool("workspace", map[string]any{"action": "redo"})
 	check(0, 12)
 }
+
+func TestMCPDetailPropagateAndHollow(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	box := map[string]any{"kind": "box", "plane": "top", "width": 80, "height": 60, "depth": 30}
+	round := map[string]any{"kind": "fillet", "radius": 6, "edgeFilter": "vertical"}
+	batch := func(last map[string]any) map[string]any {
+		ops := []map[string]any{{"type": "primitive", "params": box}, {"type": "feature", "params": round}}
+		if last != nil {
+			ops = append(ops, map[string]any{"type": "feature", "params": last})
+		}
+		return map[string]any{"newPart": true, "ops": ops}
+	}
+	c.mustTool("build_part", batch(nil))
+	edges := c.mustTool("inspect", map[string]any{"what": "edges", "limit": 100})["edges"].([]any)
+	var id string
+	for _, obj := range edges {
+		e := obj.(map[string]any)
+		if e["kind"] == "arc" && num(e, "radius") == 6 && e["center"].([]any)[1].(float64) > 29 {
+			id = str(e, "topoId")
+			break
+		}
+	}
+	if id == "" {
+		t.Fatal("missing top arc")
+	}
+	chamfer := map[string]any{"kind": "chamfer", "edgeTopoIds": []string{id}, "distance": 2, "tangentProp": true}
+	fid := str(c.mustTool("create_feature", chamfer), "createdId")
+	info := func(id string) map[string]any {
+		t.Helper()
+		return c.mustTool("inspect", map[string]any{"what": "features", "featureId": id})["features"].([]any)[0].(map[string]any)
+	}
+	f := info(fid)
+	if num(f, "selectedEdges") != 1 || num(f, "detailEdges") != 8 || f["tangentProp"] != true {
+		t.Fatal(f)
+	}
+	start := s.State()
+	if _, bad, _ := c.callTool("manage_feature", map[string]any{"action": "update", "featureId": fid, "params": map[string]any{"tangentProp": false}}); !bad || s.State().Revision != start.Revision {
+		t.Fatal("incomplete chain changed history")
+	}
+	shell := map[string]any{"kind": "shell", "thickness": 2, "faceFilter": "top"}
+	round["radius"] = 31
+	if _, bad, _ := c.callTool("build_part", batch(shell)); !bad || s.State().DocID != start.DocID {
+		t.Fatal("overlap was not atomic")
+	}
+	round["radius"] = 6
+	c.mustTool("build_part", batch(shell))
+	fid = s.State().Features[2].ID
+	if info(fid)["shellOutward"] != false {
+		t.Fatal("inward default")
+	}
+	c.mustTool("manage_feature", map[string]any{"action": "update", "featureId": fid, "params": map[string]any{"shellOutward": true, "thickness": 3}})
+	if info(fid)["shellOutward"] != true {
+		t.Fatal("no outward shell")
+	}
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	if info(fid)["shellOutward"] != false {
+		t.Fatal("undo")
+	}
+	c.mustTool("workspace", map[string]any{"action": "redo"})
+	requireOCCT(t)
+	out := c.mustTool("export", map[string]any{"format": "step-exact", "path": filepath.Join(t.TempDir(), "外壳.step")})
+	model := out["exact"].(map[string]any)["model"].(map[string]any)
+	if math.Abs(num(model, "volume")-(roundedArea(86, 66, 9)*33-roundedArea(80, 60, 6)*30)) > .0002 {
+		t.Fatal(model)
+	}
+}
+
+func TestMCPDetailAngleAndDoubleDistance(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("create_primitive", map[string]any{"kind": "box", "plane": "top", "width": 80, "height": 60, "depth": 30})
+	feat := map[string]any{"kind": "chamfer", "edgeFilter": "vertical", "distance": 3, "chamferAngle": 30, "reverse": true}
+	id := str(c.mustTool("create_feature", feat), "createdId")
+	sn := s.State()
+	if math.Abs(sn.Volume-(144000-4*30.*3*3*math.Tan(math.Pi/6)/2)) > .001 {
+		t.Fatal("angle", sn.Volume)
+	}
+	op := map[string]any{"action": "update", "featureId": id, "params": map[string]any{"distance2": 4}}
+	if _, bad, _ := c.callTool("manage_feature", op); !bad || s.State().Revision != sn.Revision {
+		t.Fatal("distance and angle conflict")
+	}
+	op["params"] = map[string]any{"distance2": 4, "chamferAngle": 0}
+	c.mustTool("manage_feature", op)
+	if math.Abs(s.State().Volume-(144000-4*30.*3*4/2)) > .001 {
+		t.Fatal("double distance")
+	}
+}
