@@ -5,6 +5,13 @@ const tools: Record<string, string> = { "surface:extrude": "surfaceExtrude", "su
 
 export const isSurfaceTool = (kind: string) => kind.startsWith("surface") || kind === "thicken";
 
+export function activeFeatureCommand(kind: string, op: string) {
+  const entry=Object.entries(tools).find(([,value])=>value===kind);
+  if (entry) return entry[0]!;
+  if (op==="cut" && ["extrude","revolve","loft"].includes(kind)) return kind+"Cut";
+  return kind;
+}
+
 export function canThicken(snap: Snapshot, id?: string): boolean {
   if (!id || id === "import") return false;
   const s = snap.surfaces?.find(s => s.featureId === id);
@@ -97,19 +104,29 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
         ${option("blind","给定深度",mode)}${option("midplane","两侧对称",mode)}${option("both","双向",mode)}</select></div>
         ${field("depth",d.midplane?"总深度":"深度",d.depth)}${d.midplane?"":reverse("反向") }`)
       + (d.both ? group("方向 2",field("depth2","深度",d.depth2 ?? 10)) : "");
-  } else if (d.kind === "surfaceLoft") {
-    const ids = [...(d.profileSketchIds ?? [])];
+  } else if (d.kind === "surfaceLoft" || d.kind === "loft") {
+    const solid = d.kind === "loft";
+    const ids = d.profileSketchIds?.length ? [...d.profileSketchIds] : [d.sketchId,d.secondSketchId];
+    const ruled = !solid || d.ruled;
     const next = snap.sketches.find(s => !ids.includes(s.id));
-    const edit = () => h.update({profileSketchIds: ids});
+    const edit = () => h.update({profileSketchIds: ids, sketchId:ids[0], secondSketchId:ids[1]});
     const btn = (label:string, symbol:string, op:string, disabled:boolean) =>
       `<button type="button" data-order="${op}" title="${label}" aria-label="${label}" ${disabled?"disabled":""}>${symbol}</button>`;
-    area.innerHTML = group("截面顺序",`<div class="sf-stations">${ids.map((id,i) =>
+    const mode = solid ? group("放样方式", `<div class="pm-row"><select id="sf-loft" aria-label="放样方式">
+      ${option("ruled","直纹 · 精确截面",ruled?"ruled":"smooth")}
+      ${option("smooth","平滑 · 网格",ruled?"ruled":"smooth")}</select></div>
+      ${d.op==="cut" ? "" : `<label class="pm-check"><input type="checkbox" id="sf-merge" ${d.merge?"checked":""}/>合并结果</label>`}`) : "";
+    const hint = !solid ? "按同一方向排列 2–16 个平行截面，依次直纹连接。截面须全部开放或全部闭合。"
+      : ruled ? "沿同一方向排列 2–16 个平行的闭合截面。每段直纹连接，首尾自动封口。"
+      : "平滑过渡使用网格插值。无法导出精确 STEP 或 IGES。";
+    area.innerHTML = mode + group("截面顺序",`<div class="sf-stations">${ids.map((id,i) =>
       `<div class="sf-station" data-station="${i}"><span>${i+1}</span>
-        <select aria-label="截面 ${i+1}">${sketchOptions(id)}</select>
+        <select aria-label="截面 ${i+1}" title="${escapeHTML(snap.sketches.find(s=>s.id===id)?.name ?? id)}">${sketchOptions(id)}</select>
         ${btn("上移","↑","up",!i)}${btn("下移","↓","down",i===ids.length-1)}${btn("移除","×","remove",ids.length<=2)}</div>`
     ).join("")}</div>
     <button id="sf-more" type="button" class="relbtn" ${!next || ids.length>=16?"disabled":""}>＋ 添加截面</button>
-    <p class="pm-note">按同一方向排列 2–16 个平行截面，依次直纹连接。截面须全部开放或全部闭合。</p>`);
+    <p class="pm-note">${hint}</p>`);
+    area.querySelector<HTMLSelectElement>("#sf-loft")?.addEventListener("change",ev=>h.update({ruled:(ev.target as HTMLSelectElement).value==="ruled"}));
     area.querySelector("#sf-more")?.addEventListener("click",()=>{ if (next) {ids.push(next.id); edit();} });
     area.querySelectorAll<HTMLElement>("[data-station]").forEach((row,i) => {
       row.querySelector("select")!.addEventListener("change",ev=>{
@@ -144,14 +161,16 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
         </select></div>${field("thickness",d.midplane?"总厚度":"厚度",d.thickness)}
         <label class="pm-check"><input id="sf-merge" type="checkbox" ${d.merge?"checked":""}/>合并结果</label>
         <p class="pm-note">第一侧沿闭环外侧或开放链右侧。支持直线与相切圆弧拉伸、同轴圆截面直纹放样。加厚后将消耗源曲面。</p>`);
-      area.querySelector<HTMLInputElement>("#sf-merge")?.addEventListener("change",ev=>h.update({merge:(ev.target as HTMLInputElement).checked}));
+
     } else area.innerHTML = group("剪裁工具",source + `<div class="pm-row"><label for="sf-plane">基准面</label><select id="sf-plane">
         ${["Front","Top","Right"].map(k=>option(k,planeName(k),pl)).join("")}
         ${(snap.refPlanes ?? []).map(p=>option(p.id,p.name,pl)).join("")}</select></div>
       ${field("trimOffset","偏移",d.trimOffset ?? 0)}${reverse("保留法向负侧")}
       <p class="pm-note">也可在视口选择曲面和基准面。偏移沿基准面法向，剪裁后保留一侧，不封口。</p>`);
   }
+  area.querySelector<HTMLInputElement>("#sf-merge")?.addEventListener("change",ev=>h.update({merge:(ev.target as HTMLInputElement).checked}));
   area.insertAdjacentHTML("beforeend",group("预览测量",'<div id="sf-result" role="status" class="pm-dims"></div>'));
+  area.querySelector<HTMLElement>("#sf-result")!.dataset.measure = d.kind === "loft" ? (d.op === "cut" ? "切除工具体积" : "放样体积") : "加厚体积";
   root.appendChild(area);
   const select = (id:string,fn:(val:string)=>Partial<FeatureDraft>) =>
     area.querySelector<HTMLSelectElement>("#sf-"+id)?.addEventListener("change",ev => h.update(fn((ev.target as HTMLSelectElement).value)));
@@ -180,7 +199,7 @@ export function refreshSurfacePreview(body: BodyView | undefined, units: UnitSys
   const u = unitLabel(units);
   const fmt = (x:number) => Number(x.toPrecision(7)).toString();
   if (!b) {
-    el.innerHTML = `<span>加厚体积</span><b>≈ ${fmt(body.volume/(unit**3))} ${u}³</b><span>表面积</span><b>≈ ${fmt(body.area/(unit*unit))} ${u}²</b>`;
+    el.innerHTML = `<span>${escapeHTML(el.dataset.measure ?? "体积")}</span><b>≈ ${fmt(body.volume/(unit**3))} ${u}³</b><span>表面积</span><b>≈ ${fmt(body.area/(unit*unit))} ${u}²</b>`;
     return;
   }
   el.innerHTML = `<span>曲面面积</span><b>≈ ${fmt(body.area/(unit*unit))} ${u}²</b>

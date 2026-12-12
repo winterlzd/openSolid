@@ -40,24 +40,13 @@ func (d *Document) surfaceStep(b *BuildResult, id string) (ExactStep, error) {
 		if err != nil {
 			return step, err
 		}
-		rows, cols := len(loft.sections), len(loft.breaks)-1
-		if (rows-1)*cols > 4096 {
-			return step, fmt.Errorf("精确直纹曲面最多 4096 片")
-		}
-		data[0], data[1], data[2] = 2, float64(rows), float64(cols)
+		op := 2.
 		if f.Kind == FeatSurfaceExtrude {
-			data[0] = 1
+			op = 1
 		}
-		for _, section := range loft.sections {
-			for i := 1; i < len(loft.breaks); i++ {
-				u, v := loft.breaks[i-1], loft.breaks[i]
-				mid := (u + v) / 2
-				e := section.segs[section.segment(mid)]
-				data = append(data, float64(e.kind))
-				appendVec(section.point(u))
-				appendVec(section.point(mid))
-				appendVec(section.point(v))
-			}
+		data, err = loft.exactSections(op, float64(len(cuts)))
+		if err != nil {
+			return step, err
 		}
 	}
 	slices.Reverse(cuts)
@@ -67,4 +56,52 @@ func (d *Document) surfaceStep(b *BuildResult, id string) (ExactStep, error) {
 	}
 	step.Values = data
 	return step, nil
+}
+
+const exactRuledSolid int32 = 14
+
+// Reuse the analytic curve grid for both a free sheet and a closed loft.
+// The fourth header value is a trim count or the closed body's boolean mode.
+func (loft *surfaceLoft) exactSections(op, extra float64) ([]float64, error) {
+	rows, cols := len(loft.sections), len(loft.breaks)-1
+	if loft.approx || (rows-1)*cols > 4096 {
+		return nil, fmt.Errorf("精确直纹放样需要解析截面且最多 4096 片")
+	}
+	data := make([]float64, 0, 4+rows*cols*10)
+	data = append(data, op, float64(rows), float64(cols), extra)
+	for _, section := range loft.sections {
+		for i := 1; i < len(loft.breaks); i++ {
+			u, v := loft.breaks[i-1], loft.breaks[i]
+			mid := (u + v) / 2
+			e := section.segs[section.segment(mid)]
+			data = append(data, float64(e.kind))
+			for _, t := range [3]float64{u, mid, v} {
+				p := section.point(t)
+				data = append(data, p.X, p.Y, p.Z)
+			}
+		}
+	}
+	return data, nil
+}
+
+func (f *Feature) solidMode() float64 {
+	if f.Op == "cut" {
+		return 2
+	}
+	if f.Merge {
+		return 1
+	}
+	return 0
+}
+
+func (d *Document) exactRuled(f *Feature) (ExactStep, error) {
+	if !f.Ruled {
+		return ExactStep{}, fmt.Errorf("平滑放样暂不支持精确交换，请选直纹模式或使用网格导出")
+	}
+	loft, err := d.ruledSections(f)
+	if err != nil {
+		return ExactStep{}, err
+	}
+	values, err := loft.exactSections(2, f.solidMode())
+	return ExactStep{Kind: exactRuledSolid, Values: values}, err
 }

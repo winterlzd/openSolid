@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { FeatureInput, Snapshot } from "../src/mygo";
 import { defaultDraft } from "../src/ui";
-import { replacedSheet, surfaceDraft, surfaceInput, surfaceUnavailable } from "../src/ui_surface";
+import { activeFeatureCommand, canThicken, replacedSheet, surfaceDraft, surfaceInput, surfaceUnavailable } from "../src/ui_surface";
 
 const snap = {
   docType:"part", sketches:[{id:"a"},{id:"b"},{id:"c"}], bodies:[],
@@ -61,4 +61,32 @@ test("surface commands require suitable documents and keep independent direction
   expect(sym.depth2).toBeUndefined();
   expect(sym.endCondition).toBe("midplane");
   expect(sym.both).toBe(false);
+});
+
+test("a wall consumes only an analytic sheet, never an imported or approximate one",()=>{
+  expect(canThicken(snap,"z")).toBe(true);
+  expect(canThicken(snap,"x")).toBe(false);
+  expect(canThicken(snap,"import")).toBe(false);
+  expect(surfaceUnavailable({...snap,surfaces:snap.surfaces!.slice(1)},"surface:thicken")).toBeTruthy();
+  const approximate = {...snap, surfaces:[{...snap.surfaces![0]!,surface:{approxInput:true,boundaryLoops:1,boundaryLength:50}}]};
+  expect(canThicken(approximate,"z")).toBe(false);
+  const d=draft("surface:thicken",["surface:z"]);
+  expect(d.thickness).toBe(2);
+  const input=surfaceInput({...d,reverse:true,midplane:true},d as FeatureInput);
+  expect(input.op).toBe("boss");
+  expect(input.sourceFeature).toBe("z");
+  expect(input.reverse).toBe(false);
+  expect(input.midplane).toBe(true);
+  expect(input.merge).toBe(false);
+  expect(input.depth2).toBeUndefined();
+  expect(input.endCondition).toBeUndefined();
+});
+
+test("highlight follows the actual solid and sheet commands",()=>{
+  expect(activeFeatureCommand("surfaceLoft","boss")).toBe("surface:loft");
+  expect(activeFeatureCommand("thicken","boss")).toBe("surface:thicken");
+  expect(activeFeatureCommand("loft","cut")).toBe("loftCut");
+  expect(activeFeatureCommand("loft","boss")).toBe("loft");
+  expect(activeFeatureCommand("revolve","cut")).toBe("revolveCut");
+  expect(activeFeatureCommand("hole","cut")).toBe("hole");
 });

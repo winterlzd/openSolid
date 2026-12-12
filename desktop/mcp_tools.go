@@ -348,6 +348,14 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 				"sketchId":   f.SketchID,
 				"suppressed": f.Suppressed,
 			}
+			if f.Kind == cad.FeatLoft {
+				item["ruled"] = f.Ruled
+				ids := f.ProfileSketchIDs
+				if len(ids) == 0 {
+					ids = []string{f.SketchID, f.SecondSketchID}
+				}
+				item["profileSketchIds"] = append([]string{}, ids...)
+			}
 			if f.Kind.IsSurface() || f.Kind == cad.FeatThicken {
 				describeSurface(item, f)
 			}

@@ -830,6 +830,7 @@ export interface Feature {
   targetFaces?: FaceRef[];
   pathSketchId?: string;
   secondSketchId?: string;
+  ruled?: boolean;
   profileSketchIds?: string[];
   guideSketchIds?: string[];
   twistDeg?: number;
@@ -904,6 +905,7 @@ export interface FeatureInput {
   targetFaces?: FaceRef[];
   pathSketchId: string;
   secondSketchId: string;
+  ruled?: boolean;
   profileSketchIds?: string[];
   guideSketchIds?: string[];
   twistDeg?: number;

@@ -113,6 +113,7 @@ type FeatureInput struct {
 	TargetFaces      []cad.FaceRef  `json:"targetFaces,omitempty"`
 	PathSketchID     string         `json:"pathSketchId"`
 	SecondSketchID   string         `json:"secondSketchId"`
+	Ruled            bool           `json:"ruled,omitempty"`
 	ProfileSketchIDs []string       `json:"profileSketchIds,omitempty"`
 	GuideSketchIDs   []string       `json:"guideSketchIds,omitempty"`
 	TwistDeg         float64        `json:"twistDeg,omitempty"`
@@ -2730,6 +2731,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		TargetFaces:      append([]cad.FaceRef{}, in.TargetFaces...),
 		PathSketchID:     in.PathSketchID,
 		SecondSketchID:   in.SecondSketchID,
+		Ruled:            in.Ruled,
 		ProfileSketchIDs: append([]string{}, in.ProfileSketchIDs...),
 		GuideSketchIDs:   append([]string{}, in.GuideSketchIDs...),
 		TwistDeg:         in.TwistDeg,
@@ -2756,6 +2758,9 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		f.Midplane = true
 	case "both", "twoDir":
 		f.Both = true
+	}
+	if f.Ruled && f.Kind != cad.FeatLoft {
+		return nil, fmt.Errorf("直纹模式只能用于放样实体")
 	}
 	if f.DrillPointAngle != nil && f.Kind != cad.FeatHole {
 		return nil, fmt.Errorf("钻尖夹角只适用于孔向导")
@@ -2879,6 +2884,21 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 			return nil, fmt.Errorf("扫描的轮廓和路径必须是两个不同的草图")
 		}
 	case cad.FeatLoft:
+		if t.editID != "" {
+			return nil, fmt.Errorf("请先完成当前草图，再进行放样")
+		}
+		if len(in.ProfileSketchIDs) == 1 {
+			return nil, fmt.Errorf("放样需要至少两个轮廓草图")
+		}
+		if len(in.ProfileSketchIDs) >= 2 {
+			f.SketchID, f.SecondSketchID = in.ProfileSketchIDs[0], in.ProfileSketchIDs[1]
+		}
+		if f.Ruled {
+			f.EndCondition = ""
+			if f.Op == "cut" {
+				f.Merge = false
+			}
+		}
 		if len(in.ProfileSketchIDs) < 2 && (in.SketchID == "" || in.SecondSketchID == "") {
 			return nil, fmt.Errorf("放样需要至少两个轮廓草图")
 		}
@@ -3847,7 +3867,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		}
 	}
 	endCond := f.EndCondition
-	if endCond == "" && f.Kind != cad.FeatSurfaceTrim && f.Kind != cad.FeatSurfaceLoft && f.Kind != cad.FeatThicken {
+	if endCond == "" && f.Kind != cad.FeatSurfaceTrim && f.Kind != cad.FeatSurfaceLoft && f.Kind != cad.FeatThicken && !f.Ruled {
 		endCond = "blind"
 		if f.Through {
 			endCond = "through"
@@ -3905,6 +3925,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		TargetFaces:      append([]cad.FaceRef{}, f.TargetFaces...),
 		PathSketchID:     f.PathSketchID,
 		SecondSketchID:   f.SecondSketchID,
+		Ruled:            f.Ruled,
 		ProfileSketchIDs: append([]string{}, f.ProfileSketchIDs...),
 		GuideSketchIDs:   append([]string{}, f.GuideSketchIDs...),
 		TwistDeg:         f.TwistDeg,

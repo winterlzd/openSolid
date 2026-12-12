@@ -2072,3 +2072,72 @@ func TestMCPThickenAndIndependentBodies(t *testing.T) {
 		t.Fatal("suppression did not restore source")
 	}
 }
+
+func TestMCPRuledLoftWorkflow(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	section := func(z, r float64) obj {
+		return obj{"plane": "Front", "offset": z, "profile": obj{"kind": "circle", "radius": r}}
+	}
+	loft := obj{"kind": "loft", "ruled": true, "profiles": []obj{section(0, 15), section(24, 8), section(48, 15)}}
+	bore := obj{"kind": "loft", "ruled": true, "op": "cut", "profiles": []obj{section(-2, 3), section(50, 3)}}
+	ops := []obj{{"type": "feature", "params": loft}, {"type": "feature", "params": bore}}
+	unchangedSketch(t, s, func() {
+		miss := obj{"kind": "loft", "ruled": true, "op": "cut", "profiles": []obj{section(52, 3), section(58, 2)}}
+		if _, fail, _ := c.callTool("build_part", obj{"ops": []obj{ops[0], {"type": "feature", "params": miss}}}); !fail {
+			t.Fatal("missed cut committed")
+		}
+		for _, bad := range []obj{
+			{"kind": "loft", "ruled": true, "profiles": []obj{section(0, 2), section(8, 4), section(2, 7)}},
+			{"kind": "loft", "ruled": true, "profiles": []obj{section(0, 2), {"plane": "Front", "offset": 12, "profile": obj{"kind": "polyline", "points": [][]float64{{0, 0}, {20, 0}}, "closed": false}}}},
+			{"kind": "loft", "ruled": true, "profiles": []obj{section(2, 4), section(5, 3)}, "profileSketchIds": []string{"a", "b"}},
+			{"kind": "extrude", "ruled": true, "profile": obj{"kind": "circle", "radius": 15}, "depth": 22},
+		} {
+			if _, fail, _ := c.callTool("create_feature", bad); !fail {
+				t.Fatal("accepted", bad)
+			}
+		}
+	})
+	c.mustTool("build_part", obj{"ops": ops})
+	st := s.State()
+	want := math.Pi * (48.*(15*15+15*8+8*8)/3 - 48*3*3)
+	if len(st.Features) != 2 || len(st.Bodies) != 1 || len(st.Sketches) != 5 || math.Abs(st.Volume-want) > want*.003 {
+		t.Fatal(st.Volume, want, len(st.Features))
+	}
+	id := st.Features[0].ID
+	r := c.mustTool("inspect", obj{"what": "features", "featureId": id})["features"].([]any)[0].(obj)
+	ids := r["profileSketchIds"].([]any)
+	if r["ruled"] != true || len(ids) != 3 {
+		t.Fatal(r)
+	}
+	update := func(p obj) {
+		t.Helper()
+		c.mustTool("manage_feature", obj{"action": "update", "featureId": id, "params": p})
+	}
+	if exchange.Available() {
+		m := c.mustTool("inspect", obj{"what": "exact"})["model"].(obj)
+		if num(m, "solids") != 1 || math.Abs(num(m, "volume")-want) > 1e-4 {
+			t.Fatal(m)
+		}
+	}
+	update(obj{"profileSketchIds": []any{ids[2], ids[1], ids[0]}})
+	if math.Abs(s.State().Volume-st.Volume) > 1e-5 || s.State().FeatureDetails[0].Params.SketchID != ids[2] {
+		t.Fatal("inconsistent first section")
+	}
+	update(obj{"ruled": false})
+	if s.State().FeatureDetails[0].Params.Ruled {
+		t.Fatal("failed to restore smooth loft")
+	}
+	if exchange.Available() {
+		if _, fail, _ := c.callTool("inspect", obj{"what": "exact"}); !fail {
+			t.Fatal("mesh-only loft reported exact")
+		}
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	c.mustTool("workspace", obj{"action": "undo"})
+	c.mustTool("workspace", obj{"action": "undo"})
+	if st := s.State(); len(st.Features) != 0 || len(st.Sketches) != 0 {
+		t.Fatal("lost batch undo")
+	}
+}

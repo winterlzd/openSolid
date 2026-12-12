@@ -8,6 +8,11 @@
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepBuilderAPI_MakeSolid.hxx>
+#include <BRepLib.hxx>
+#include <TopoDS_Shell.hxx>
+#include <TopoDS_Wire.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepFill.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -52,8 +57,24 @@ TopoDS_Edge curve(const double *p) {
     return edge.Edge();
 }
 
-TopoDS_Shape buildSurface(const double *p, size_t rows, size_t cols, bool extrude) {
+TopoDS_Face cap(const double *p, size_t cols) {
+    BRepBuilderAPI_MakeWire wire;
+    for (size_t j=0;j<cols;++j) {
+        wire.Add(curve(p+10*j));
+        check(wire.IsDone(), "放样端面边线未连通");
+    }
+    check(wire.Wire().Closed(), "放样端部轮廓未闭合");
+    BRepBuilderAPI_MakeFace face(wire.Wire(),Standard_True);
+    check(face.IsDone(), "无法建立放样端平面");
+    return face.Face();
+}
+
+TopoDS_Shape buildSurface(const double *p, size_t rows, size_t cols, bool extrude, bool close=false) {
     BRepBuilderAPI_Sewing sew(1e-6);
+    if (close) {
+        sew.Add(cap(p,cols));
+        sew.Add(cap(p+10*(rows-1)*cols,cols));
+    }
     for (size_t i=1; i<rows; ++i) {
         for (size_t j=0; j<cols; ++j) {
             const auto *a = p + 10*((i-1)*cols+j);
@@ -75,6 +96,7 @@ TopoDS_Shape buildSurface(const double *p, size_t rows, size_t cols, bool extrud
     }
     sew.Perform();
     check(sew.NbMultipleEdges()==0 && sew.NbDegeneratedShapes()==0, "放样曲面缝合后存在多重边或退化边");
+    if (close) check(sew.NbFreeEdges()==0, "放样封口后仍有开放边线");
     return sew.SewedShape();
 }
 
@@ -84,6 +106,21 @@ void checkOpen(const TopoDS_Shape &s) {
     check(BRepCheck_Analyzer(s, Standard_True).IsValid(), "开放片体拓扑无效");
 }
 } // namespace
+
+TopoDS_Shape ruledSolid(const std::vector<double> &p) {
+    check(p.size()>=4 && p[0]==2 && p[1]==std::trunc(p[1]) && p[2]==std::trunc(p[2]) &&
+          p[1]>=2 && p[1]<=16 && p[2]>=2 && p[2]<=4096, "直纹实体截面数量无效");
+    const auto rows=static_cast<size_t>(p[1]), cols=static_cast<size_t>(p[2]);
+    check((rows-1)*cols<=4096 && p.size()==4+10*rows*cols, "直纹实体参数长度无效");
+    const auto shell=buildSurface(p.data()+4,rows,cols,false,true);
+    check(!shell.IsNull() && shell.ShapeType()==TopAbs_SHELL, "放样封口后未形成单一壳体");
+    BRepBuilderAPI_MakeSolid make(TopoDS::Shell(shell));
+    check(make.IsDone(), "无法将直纹放样转为实体");
+    auto body=make.Solid();
+    check(BRepLib::OrientClosedSolid(body) && BRepCheck_Analyzer(body,Standard_True).IsValid(),
+          "放样端盖或侧面产生无效实体");
+    return body;
+}
 
 TopoDS_Shape openSurface(const TopoDS_Shape &imported, const std::vector<double> &p) {
     check(p.size()>=4, "曲面参数缺失");

@@ -37,7 +37,7 @@ func (d *Document) surfaceSections(f *Feature) (*surfaceLoft, error) {
 		lower.plane.Origin = pl.Origin.Add(pl.Normal().Scale(start))
 		upper.plane.Origin = pl.Origin.Add(pl.Normal().Scale(end))
 		sections = []surfaceSection{lower, upper}
-	case FeatSurfaceLoft:
+	case FeatSurfaceLoft, FeatLoft:
 		ids := f.ProfileSketchIDs
 		if len(ids) == 0 {
 			ids = []string{f.SketchID, f.SecondSketchID}

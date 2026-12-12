@@ -71,6 +71,8 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 					cuts, err = f.Sheet.exactPanelHoles(f.ID, profile)
 				}
 			}
+		case FeatLoft:
+			step, err = d.exactRuled(f)
 		case FeatThicken:
 			var sweep *Feature
 			var profile *Sketch

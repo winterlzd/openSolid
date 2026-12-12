@@ -415,17 +415,21 @@ func ruledQuadCriticals(a, b, c float64) ([3]float64, int) {
 
 // ruledSegSegDistSq 计算二维线段 pq 与 rs 之间的欧氏距离平方；若严格相交则返回 0。
 func ruledSegSegDistSq(p, q, r, s Vec2) float64 {
-	pq := q.Sub(p)
-	rs := s.Sub(r)
-	o1 := pq.Cross(r.Sub(p))
-	o2 := pq.Cross(s.Sub(p))
-	o3 := rs.Cross(p.Sub(r))
-	o4 := rs.Cross(q.Sub(r))
-	if ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) &&
-		((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0)) {
-		return 0
+	// Disjoint ranges rule out a strict crossing. Subdivision of slanted
+	// edges can give separated collinear subsegments tiny orientation values
+	// of opposite signs. Do not introduce an angular threshold here: an
+	// actual shallow crossing still counts. Distance checks also handle
+	// close but disjoint edges and overlapping collinear segments.
+	if max(min(p.X, q.X), min(r.X, s.X)) <= min(max(p.X, q.X), max(r.X, s.X)) &&
+		max(min(p.Y, q.Y), min(r.Y, s.Y)) <= min(max(p.Y, q.Y), max(r.Y, s.Y)) {
+		pq, rs := q.Sub(p), s.Sub(r)
+		o1, o2 := pq.Cross(r.Sub(p)), pq.Cross(s.Sub(p))
+		o3, o4 := rs.Cross(p.Sub(r)), rs.Cross(q.Sub(r))
+		if ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) &&
+			((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0)) {
+			return 0
+		}
 	}
-
 	d := ruledPointSegDistSq(p, r, s)
 	if v := ruledPointSegDistSq(q, r, s); v < d {
 		d = v

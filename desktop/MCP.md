@@ -152,7 +152,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `workspace` | 多文档标签、文件读写、单位、撤销/重做与重建 | `action`: `status` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `configure`；可选 `docKind` (`part`\|`assembly`\|`drawing`)、`docId`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace` |
 | `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `runtime` \| `dependencies` \| `references` \| `pmi` \| `surfaces` \| `design` \| `profile` \| `flat` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`featureId`、`id`、`frameId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
 | `create_primitive` | 无草图 3D 基本体（凸台或切除） | `kind`: `box` \| `cylinder` \| `cone` \| `sphere` \| `prism` \| `tube`；`op`: `boss`(默认) \| `cut`；支撑 `plane` / `faceTopoId` / `offset` / `center`；尺寸 `width`/`height`/`depth`/`radius`/`diameter`/`radius1`/`radius2`/`outerRadius`/`innerRadius`/`wall`/`sides`/`inscribed`/`midplane`/`reverse`/`merge`/`name` |
-| `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `surfaceExtrude` \| `surfaceLoft` \| `surfaceTrim` \| `extrude` \| `revolve` \| `sweep` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles`(放样)、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`/`drillPointAngle`；细节特征 `radius`/`distance`/`distance2`/`chamferAngle`/`tangentProp`/`thickness`/`shellOutward`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
+| `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `surfaceExtrude` \| `surfaceLoft` \| `surfaceTrim` \| `thicken` \| `extrude` \| `revolve` \| `sweep` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles` / `profileSketchIds` 和 `ruled`（放样）、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`/`drillPointAngle`；细节特征 `radius`/`distance`/`distance2`/`chamferAngle`/`tangentProp`/`thickness`/`shellOutward`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
 | `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops`: `[{type: "primitive"\|"feature"\|"ref_geom"\|"manage_feature"\|"sketch"\|"configure"\|"pmi", params: {...}}]`；可选 `newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
 | `manage_feature` | 编辑、查询、删除或回退特征历史 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `rename` \| `set_visible` \| `pmi`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
 | `ref_geom` | 基准面、参考轴、点与坐标系 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis` \| `point` \| `frame` \| `delete_datum`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
@@ -192,6 +192,28 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - 单步 `create_feature` 也使用上述 `params` 中的字段，`sourceFeature` 改为实际的活动曲面 ID。`thickness` 为总厚度，单位 mm。默认沿闭合轮廓外侧或开放链右侧加厚。`reverse:true` 改为另一侧，`midplane:true` 向两侧各加一半，两者互斥。加厚默认 `merge:false`。
 - `inspect` 的 `what:"features"` 返回厚度、方向、源特征和合并选项。加厚后源片体可通过 `what:"surfaces",id:"f9"` 追溯。在 `manage_feature` 中用 `action:"update"` 和 `params:{"thickness":4}` 改厚，配置键为 `特征ID.thickness`。抑制加厚会恢复源片体。
 - 仅支持由直线与相切圆弧或整圆拉伸的解析面、同轴整圆过渡面及其横截。圆管允许一次过轴纵切。导入面组、近似截面、偏心放样或偏移自交会失败。普通拉伸、旋转与加厚可用 `merge:false` 生成独立体并精确导出。导入后 `inspect.what=exact` 的 `solids` 为文件实体数，显示层仍按一个导入基体处理。
+
+#### 直纹实体放样
+
+`create_feature` 设置 `kind:"loft",ruled:true`。`op:"boss"` 可选 `merge:false` 创建独立实体，`op:"cut"` 用于切除。`profiles` 和 `profileSketchIds` 二选一。下例为 `build_part` 的参数，依次建立双圆台和同轴通孔。
+
+```json
+{"ops":[
+  {"type":"feature","params":{"kind":"loft","ruled":true,"profiles":[
+    {"plane":"Front","profile":{"kind":"circle","radius":15}},
+    {"plane":"Front","offset":24,"profile":{"kind":"circle","radius":8}},
+    {"plane":"Front","offset":48,"profile":{"kind":"circle","radius":15}}
+  ]}},
+  {"type":"feature","params":{"kind":"loft","op":"cut","ruled":true,"profiles":[
+    {"plane":"Front","offset":-2,"profile":{"kind":"circle","radius":3}},
+    {"plane":"Front","offset":50,"profile":{"kind":"circle","radius":3}}
+  ]}}
+]}
+```
+
+- 2–16 个平行截面须按轴向严格递增或递减。单一闭合边界可用直线、整圆与圆弧。顺序折返、开放轮廓、切除未接触材料或移除整个实体时拒绝提交。
+- `inspect` 的 `what:"features"` 返回 `ruled` 和 `profileSketchIds`。通过 `manage_feature` 的 `action:"update"` 和 `params.profileSketchIds` 传整组新顺序。`ruled:false` 或创建时省略此字段沿用平滑网格方式，不能精确导出。
+- [方圆过渡接头](testdata/r2/transition.osd) 的 `f32` 和 `f63` 为外形和流道，`inspect.what=exact` 精确体积 36613.539463 mm³。
 
 #### 三维尺寸、检验与工程图模型项目
 

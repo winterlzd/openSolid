@@ -175,6 +175,7 @@ const ICON_SVG: Record<string, string> = {
   shell: `<polygon points="4,6 16,6 20,10 20,20 8,20 4,16" fill="#c5d3e0" stroke="#4f6174" stroke-width="1.2"/><polygon points="7,9 15,9 17,11 17,17 9,17 7,15" fill="#eb7360" stroke="#962e20" stroke-width="1.1"/>`,
   draft: `<polygon points="6,19 8,5 16,5 18,19" fill="#c5d3e0" stroke="#4f6174" stroke-width="1.3"/><path d="M16 5l3 14" stroke="#f0a830" stroke-width="2"/>`,
   surfaceExtrude: `<path d="M3 18C8 21 11 17 15 14L20 4C15 7 11 11 8 8Z" fill="#9ed8df" stroke="#285969" stroke-width="1.2"/><path d="M3 18C8 21 11 17 15 14" stroke="#aa6717" stroke-width="1.9" fill="none"/><path d="M13 15l4-8m-4 2 4-2 .5 4" stroke="#26525e" stroke-width="1.2" fill="none"/>`,
+  loftCut: `<path d="M4 17L13 21L21 17L18 5L10 3L6 5Z" fill="#d8dfe1" stroke="#445663" stroke-width="1.2"/><path d="M6 5L13 8L18 5M13 8V21" stroke="#526571" fill="none"/><path d="M5 6L10 3L18 5L13 8Z" fill="#876458"/><path d="M3 14H20" stroke="#bc531f" stroke-width="2" stroke-dasharray="3 2"/>`,
   surfaceLoft: `<path d="M3 17Q12 25 21 17L17 5Q12 9 7 5Z" fill="#a4dbe1" stroke="#2e5866" stroke-width="1.3"/><path d="M3 17Q12 12 21 17M7 5Q12 1 17 5" fill="none" stroke="#305461" stroke-dasharray="2,1"/><path d="M3 17Q12 25 21 17M7 5Q12 9 17 5" stroke="#a26112" fill="none" stroke-width="1.6"/>`,
   thicken: `<path d="M3 11L13 6L21 10V14L11 19L3 15Z" fill="#76afb6" stroke="#284658"/><path d="M3 11L11 15L21 10M11 15V19" fill="none" stroke="#30576a"/><path d="M6 2V9M4 5L6 2L8 5M18 14V21M16 18L18 21L20 18" fill="none" stroke="#bd741c" stroke-width="1.65"/>`,
   surfaceTrim: `<path d="M2 9L15 4L22 14L9 19Z" fill="#a4dbe1" stroke="#315560"/><path d="M3 9L12 6L9 18Z" fill="#efe4cd"/><path d="M14 2L7 22" stroke="#ae6217" stroke-width="2"/><path d="M3 6l5 6m-5 0 5-6" stroke="#a64027" stroke-width="1.4"/>`,
@@ -319,6 +320,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
         { id: "feature:extrudeCut", label: "拉伸切除", icon: "extrudeCut", keywords: "cut extrude pocket" },
         { id: "feature:revolveCut", label: "旋转切除", icon: "revolveCut", keywords: "revolve cut" },
         { id: "feature:hole", label: "异型孔向导", icon: "hole", keywords: "hole wizard counterbore countersink" },
+        { id:"feature:loftCut", label:"放样切除", icon:"loftCut", size:"small", keywords:"loft cut 直纹" },
       ],
     },
     {
@@ -964,6 +966,7 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
       { separator: true },
       { id: "feature:extrudeCut", label: "切除 → 拉伸切除", icon: "extrudeCut" },
       { id: "feature:revolveCut", label: "切除 → 旋转切除", icon: "revolveCut" },
+      { id: "feature:loftCut", label: "切除 → 放样切除", icon: "loftCut" },
       { id: "feature:hole", label: "特征 → 异型孔向导", icon: "hole" },
       { separator: true },
       { id: "feature:fillet", label: "特征 → 圆角", icon: "fillet", shortcut: "Ctrl+Alt+F" },
@@ -1308,6 +1311,11 @@ function resolveCommandDisabled(spec: CommandSpec, opts: UIOptions): { disabled:
       spec.id==="dimxpert:manager" ? "" : !s.bodies.length ? "请先建立实体" :
       spec.id==="dimxpert:csv" && !s.modelDimensions?.length ? "请先创建三维尺寸" : "";
     return { disabled:!!reason,reason };
+  }
+  if (spec.id === "feature:loft" || spec.id === "feature:loftCut") {
+    const s=opts.snapshot;
+    const reason=s.docType!=="part"?"请切换到零件":spec.id==="feature:loftCut"&&!s.bodies.length ? "请先创建要切除的实体" : s.sketches.length<2 ? "放样至少需要两个草图" : "";
+    return {disabled:!!reason,reason};
   }
   if (spec.id.startsWith("surface:")) {
     const reason = surfaceUnavailable(opts.snapshot, spec.id);
@@ -2105,7 +2113,7 @@ function featureIconName(kind: string, op?: string): string {
   if (kind === "pattern") return "pattern";
   if (kind === "circularPattern") return "circular";
   if (kind === "sweep") return "sweep";
-  if (kind === "loft") return "loft";
+  if (kind === "loft") return op === "cut" ? "loftCut" : "loft";
   if (kind === "mirror") return "mirror";
   if (kind === "fillet") return "fillet";
   if (kind === "chamfer") return "chamfer";
@@ -2980,6 +2988,7 @@ export interface FeatureDraft {
   spacing2?: { x: number; y: number; z: number };
   targetFaces?: FaceRef[];
   profileSketchIds?: string[];
+  ruled?: boolean;
   guideSketchIds?: string[];
   twistDeg?: number;
   mirrorPlaneFace?: FaceRef;
@@ -3143,7 +3152,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     extrude: draft.op === "cut" ? "切除-拉伸" : "凸台-拉伸",
     revolve: draft.op === "cut" ? "切除-旋转" : "凸台-旋转",
     sweep: "扫描",
-    loft: "放样",
+    loft: draft.op === "cut" ? "放样切除" : "放样凸台",
     hole: "异型孔向导",
     pattern: "线性阵列",
     circularPattern: "圆周阵列",
@@ -3161,7 +3170,6 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
 
   const sketchOptions = snap.sketches.map((s) => `<option value="${s.id}" ${s.id === draft.sketchId ? "selected" : ""}>${escapeHTML(s.name)}（${escapeHTML(s.support)}）</option>`).join("");
   const pathOptions = snap.sketches.map((s) => `<option value="${s.id}" ${s.id === draft.pathSketchId ? "selected" : ""}>${escapeHTML(s.name)}</option>`).join("");
-  const secondOptions = snap.sketches.map((s) => `<option value="${s.id}" ${s.id === draft.secondSketchId ? "selected" : ""}>${escapeHTML(s.name)}</option>`).join("");
   const featureOptions = snap.features.map((f) => `<option value="${f.id}" ${f.id === draft.sourceFeature ? "selected" : ""}>${escapeHTML(f.name)}</option>`).join("");
   const activeSlot = draft.activeSlot ?? "sketch";
   const previewOn = draft.previewVisible ?? true;
@@ -3202,7 +3210,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       ${snap.features.map((f) => `<div class="node ${draft.sourceFeature === f.id ? "selected" : ""}" data-pick-feat="${f.id}" style="--depth:1"><span class="ico">${icon(featureIconName(f.kind, f.op))}</span><span class="label">${escapeHTML(f.name)}</span></div>`).join("")}
     </div>`;
   if (isSurfaceTool(draft.kind)) renderSurfaceFields(body, snap, draft, units, handlers);
-  else if (draft.kind !== "sheet") body.appendChild(flyout);
+  else if (draft.kind !== "sheet" && draft.kind !== "loft") body.appendChild(flyout);
   flyout.querySelector("#pm-fly-hd")!.addEventListener("click", () => {
     if (collapsedGroups.has("pm-flyout")) collapsedGroups.delete("pm-flyout");
     else collapsedGroups.add("pm-flyout");
@@ -3218,7 +3226,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   });
 
   if (draft.kind === "sheet" && draft.sheet) renderSheetFields(body, draft.sheet, units, handlers);
-  if (draft.kind === "extrude" || draft.kind === "revolve") {
+  if (draft.kind === "extrude" || draft.kind === "revolve" || draft.kind === "loft") {
     const opSeg = document.createElement("div");
     opSeg.className = "pm-row";
     opSeg.innerHTML = `
@@ -3404,10 +3412,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       <div class="pm-row"><label>路径草图</label><select id="f-path">${pathOptions || `<option value="">（无）</option>`}</select></div>
     `));
   } else if (draft.kind === "loft") {
-    body.appendChild(makeGroupBox("f-loft", "放样轮廓", `
-      <div class="pm-row"><label>轮廓 1</label><select id="f-sketch">${sketchOptions || `<option value="">（无）</option>`}</select></div>
-      <div class="pm-row"><label>轮廓 2</label><select id="f-second">${secondOptions || `<option value="">（无）</option>`}</select></div>
-    `));
+    renderSurfaceFields(body, snap, draft, units, handlers);
   } else if (draft.kind === "mirror") {
     body.appendChild(makeGroupBox("f-mirror", "镜像基准面与实体", `
       <div class="pm-row"><label>镜像面</label>
@@ -3558,7 +3563,6 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   body.querySelector<HTMLSelectElement>("#f-sketch")?.addEventListener("change", (e) => handlers.update({ sketchId: (e.target as HTMLSelectElement).value }));
   body.querySelector<HTMLSelectElement>("#f-src")?.addEventListener("change", (e) => handlers.update({ sourceFeature: (e.target as HTMLSelectElement).value }));
   body.querySelector<HTMLSelectElement>("#f-path")?.addEventListener("change", (e) => handlers.update({ pathSketchId: (e.target as HTMLSelectElement).value }));
-  body.querySelector<HTMLSelectElement>("#f-second")?.addEventListener("change", (e) => handlers.update({ secondSketchId: (e.target as HTMLSelectElement).value }));
 
   body.querySelectorAll<HTMLButtonElement>("[data-op]").forEach((b) => {
     b.addEventListener("click", () => handlers.update({ op: b.dataset.op as "boss" | "cut" }));

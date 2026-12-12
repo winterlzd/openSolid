@@ -216,6 +216,12 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	}
 	c.mustTool("workspace", map[string]any{"action": "undo"})
 	sheetFrame(1)
+	open("testdata/r2/transition.osd")
+	awaitFrame(2)
+	coupler := c.mustTool("inspect", map[string]any{"what": "exact"})["model"].(map[string]any)
+	if num(coupler, "solids") != 1 || math.Abs(num(coupler, "volume")-36613.53946) > .02 {
+		t.Fatalf("incorrect loft and cut: %v", coupler)
+	}
 	open("testdata/r3/fixture-frame.osd")
 	placed := func(depth float64) {
 		t.Helper()

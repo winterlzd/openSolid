@@ -15,7 +15,10 @@ constexpr int outputFrame = 10;
 constexpr int surfaceBody = 11;
 constexpr int independentExtrude = 12;
 constexpr int independentRevolve = 13;
-constexpr int lastKind = independentRevolve;
+constexpr int ruledBody = 14;
+constexpr int lastKind = ruledBody;
+
+TopoDS_Shape ruledSolid(const std::vector<double> &parameters);
 
 // Uses the same pcurve integration as the STEP/IGES round trip.
 double sheetArea(const TopoDS_Shape &shape);

@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 14
+const DocumentVersion = 15
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -132,6 +132,7 @@ type Feature struct {
 	TargetFaces      []FaceRef   `json:"targetFaces,omitempty"`
 	PathSketchID     string      `json:"pathSketchId,omitempty"`
 	SecondSketchID   string      `json:"secondSketchId,omitempty"`
+	Ruled            bool        `json:"ruled,omitempty"`
 	ProfileSketchIDs []string    `json:"profileSketchIds,omitempty"`
 	GuideSketchIDs   []string    `json:"guideSketchIds,omitempty"`
 	TwistDeg         float64     `json:"twistDeg,omitempty"`
@@ -377,9 +378,11 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 				mesh, err = d.featureMesh(f, res)
 			}
 		}
-		var drilled []*Mesh
+		var cutBodies []*Mesh
 		if err == nil && f.Kind == FeatHole {
-			drilled, err = drillBodies(res.Bodies, mesh)
+			cutBodies, err = drillBodies(res.Bodies, mesh)
+		} else if err == nil && f.Ruled && f.Op == "cut" {
+			cutBodies, err = checkedProfileCut(res.Bodies, mesh)
 		}
 		if err != nil {
 			if res.cache != nil {
@@ -432,8 +435,8 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		case "surface":
 			// Open sheets are never part of the solid body stack.
 		case "cut":
-			if f.Kind == FeatHole {
-				res.Bodies = drilled
+			if cutBodies != nil {
+				res.Bodies = cutBodies
 				break
 			}
 			for i := range res.Bodies {
@@ -672,6 +675,13 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			FeatureID: f.ID,
 		})
 	case FeatLoft:
+		if f.Ruled {
+			loft, err := d.ruledSections(f)
+			if err != nil {
+				return nil, err
+			}
+			return loft.cappedMesh(f.ID)
+		}
 		var profs []*Sketch
 		if len(f.ProfileSketchIDs) >= 2 {
 			for _, pid := range f.ProfileSketchIDs {
@@ -837,6 +847,9 @@ func (d *Document) Marshal() ([]byte, error) {
 		if f.Kind == FeatThicken {
 			cp.Version = max(cp.Version, 14)
 		}
+		if f.Ruled {
+			cp.Version = max(cp.Version, 15)
+		}
 	}
 	if d.Imported.hasSurfaces() {
 		cp.Version = max(cp.Version, 13)
@@ -844,7 +857,7 @@ func (d *Document) Marshal() ([]byte, error) {
 	return json.MarshalIndent(&cp, "", "  ")
 }
 
-// UnmarshalDocument reads v1–v14 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v15 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {

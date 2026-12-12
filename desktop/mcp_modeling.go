@@ -112,6 +112,7 @@ type mcpFeatureArgs struct {
 	Profile          *mcpProfileSpec      `json:"profile,omitempty"`
 	Holes            []mcpProfileSpec     `json:"holes,omitempty"`
 	Profiles         []mcpLoftSectionSpec `json:"profiles,omitempty"`
+	Ruled            bool                 `json:"ruled,omitempty"`
 	ProfileSketchIDs []string             `json:"profileSketchIds,omitempty"`
 	SecondSketchID   string               `json:"secondSketchId,omitempty"`
 	PathSketchID     string               `json:"pathSketchId,omitempty"`
@@ -1290,6 +1291,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		Thickness:        args.Thickness,
 		PathSketchID:     args.PathSketchID,
 		SecondSketchID:   args.SecondSketchID,
+		Ruled:            args.Ruled,
 		ProfileSketchIDs: append([]string{}, args.ProfileSketchIDs...),
 		TwistDeg:         args.TwistDeg,
 		MirrorPlane:      normalizePlaneArg(args.MirrorPlane),
@@ -1415,7 +1417,10 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		}
 
 	case cad.FeatLoft, cad.FeatSurfaceLoft:
-		if kind == cad.FeatSurfaceLoft && len(args.Profiles) > 0 && (len(args.Profiles) > 16 || args.SketchID != "" || args.SecondSketchID != "" || len(args.ProfileSketchIDs) > 0) {
+		if args.Ruled && (args.Profile != nil || args.PathProfile != nil || args.Sheet != nil || len(args.Holes) > 0) {
+			return "", fmt.Errorf("直纹实体放样需要 profiles 或有序 profileSketchIds")
+		}
+		if (kind == cad.FeatSurfaceLoft || args.Ruled) && len(args.Profiles) > 0 && (len(args.Profiles) > 16 || args.SketchID != "" || args.SecondSketchID != "" || len(args.ProfileSketchIDs) > 0) {
 			return "", fmt.Errorf("请提供 2 到 16 个内联截面或一组截面草图")
 		}
 		if len(in.ProfileSketchIDs) < 2 && (in.SketchID == "" || in.SecondSketchID == "") {

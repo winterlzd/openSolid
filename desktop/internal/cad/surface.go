@@ -68,6 +68,9 @@ func (b *BuildResult) SurfaceDisplay(id string) *Tessellation {
 }
 
 func (f *Feature) validateSurface() error {
+	if f.Ruled {
+		return f.validateRuled()
+	}
 	if f.Kind == FeatThicken {
 		return f.validateThicken()
 	}

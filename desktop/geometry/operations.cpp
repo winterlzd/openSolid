@@ -1,6 +1,9 @@
 #include "operations.hpp"
 
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -22,6 +25,37 @@ namespace opensolid_desktop {
 namespace {
 void check(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(message);
+}
+
+// Modes shared by feature-generated bodies: independent, merged and cut.
+// The independent case keeps contacting shells in a compound without fusion.
+TopoDS_Shape combine(const TopoDS_Shape &base, const TopoDS_Shape &body, double mode) {
+    check(mode==0 || mode==1 || mode==2, "实体布尔选项无效");
+    if (base.IsNull()) {
+        check(mode!=2, "切除缺少基体");
+        return body;
+    }
+    if (mode==0) return group({base,body});
+    TopTools_ListOfShape args,tools;
+    args.Append(base);
+    tools.Append(body);
+    BRepAlgoAPI_Cut cut;
+    BRepAlgoAPI_Fuse fuse;
+    BRepAlgoAPI_BooleanOperation &op=mode==2 ? static_cast<BRepAlgoAPI_BooleanOperation&>(cut) :
+                                              static_cast<BRepAlgoAPI_BooleanOperation&>(fuse);
+    op.SetArguments(args);
+    op.SetTools(tools);
+    op.SetNonDestructive(Standard_True);
+    op.Build();
+    check(op.IsDone() && !op.HasErrors(), "精确布尔运算失败");
+    auto result=op.Shape();
+    if (mode==2) {
+        GProp_GProps before,after;
+        BRepGProp::VolumeProperties(base,before,1e-9,Standard_True);
+        BRepGProp::VolumeProperties(result,after,1e-9,Standard_True);
+        check(before.Mass()-after.Mass()>1e-8, "切除未去除实体材料");
+    }
+    return result;
 }
 
 // Section coordinates are axial depth from the sketch plane and radius.
@@ -91,9 +125,10 @@ TopoDS_Shape inFrame(const TopoDS_Shape &base, const std::vector<double> &p) {
 } // namespace
 
 TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double> &p) {
-    check(!base.IsNull(), "特征缺少基体");
+    check(!base.IsNull() || kind==ruledBody, "特征缺少基体");
     TopoDS_Shape result;
     switch (kind) {
+    case ruledBody: result = combine(base,ruledSolid(p),p.at(3)); break;
     case blindHoles: result = drill(base, p); break;
     case filletEdges:
     case chamferEdges: result = detail(base, kind, p); break;
