@@ -197,7 +197,7 @@ func ComputeMassProperties(bodies []*Mesh, densityKgM3 float64) MassPropertiesRe
 type MeasureTarget struct {
 	curve     *EdgeGroup
 	nonplanar bool
-	Kind      string  `json:"kind"` // "point" | "vertex" | "edge" | "face"
+	Kind      string  `json:"kind"` // "point" | "vertex" | "edge" | "face" | "plane" | "axis"
 	Point     Vec3    `json:"point"`
 	Normal    Vec3    `json:"normal,omitempty"`
 	Edge      EdgeRef `json:"edge,omitempty"`
@@ -224,6 +224,9 @@ type MeasureOutput struct {
 
 // MeasureItems computes exact measurements for 1 or 2 selected geometric items.
 func MeasureItems(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
+	if a.Kind == "axis" || b != nil && b.Kind == "axis" {
+		return MeasureWithAxis(a, b)
+	}
 	if b == nil {
 		switch a.Kind {
 		case "edge":
@@ -264,6 +267,7 @@ func MeasureItems(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
 	b = &other
 	for _, t := range []*MeasureTarget{&a, b} {
 		if t.Kind == "plane" {
+			t.Face = FaceRef{SurfaceKind: SurfacePlane, Point: t.Point, Normal: t.Normal}
 			t.Kind = "face"
 		}
 		if t.Kind == "face" {
@@ -293,9 +297,9 @@ func MeasureItems(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
 		if n2.Len() < 0.5 {
 			n2 = b.Normal.Unit()
 		}
-		dot := math.Max(-1, math.Min(1, n1.Dot(n2)))
-		ang := math.Acos(dot) * 180 / math.Pi
-		if n1.Cross(n2).Len() < 1e-8 {
+		sin := n1.Cross(n2).Len()
+		ang := math.Atan2(sin, n1.Dot(n2)) * 180 / math.Pi
+		if sin <= axisParallelSinTol {
 			dist := math.Abs(b.Face.Point.Sub(a.Face.Point).Dot(n1))
 			delta := n1.Scale(b.Face.Point.Sub(a.Face.Point).Dot(n1))
 			return MeasureOutput{
@@ -313,7 +317,7 @@ func MeasureItems(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
 
 	if a.Kind == "edge" && b.Kind == "edge" {
 		d1, d2 := a.Edge.Dir(), b.Edge.Dir()
-		ang := math.Acos(math.Max(-1, math.Min(1, math.Abs(d1.Dot(d2))))) * 180 / math.Pi
+		ang := undirectedLineAngleDeg(d1, d2)
 		p1, p2 := closestPointsSegments(a.Edge.A, a.Edge.B, b.Edge.A, b.Edge.B)
 		dist := p1.Dist(p2)
 		delta := p2.Sub(p1)
@@ -347,49 +351,47 @@ func MeasureItems(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
 func closestPointOnSegment(a, b, p Vec3) Vec3 {
 	ab := b.Sub(a)
 	l2 := ab.Dot(ab)
-	if l2 < curveEps*curveEps {
+	if l2 < axisEdgeMinLen*axisEdgeMinLen {
 		return a
 	}
-	t := math.Max(0, math.Min(1, p.Sub(a).Dot(ab)/l2))
+	t := p.Sub(a).Dot(ab) / l2
+	if t <= 0 {
+		return a
+	}
+	if t >= 1 {
+		return b
+	}
 	return a.Add(ab.Scale(t))
 }
 
 func closestPointsSegments(p1, q1, p2, q2 Vec3) (Vec3, Vec3) {
-	d1 := q1.Sub(p1)
-	d2 := q2.Sub(p2)
-	r := p1.Sub(p2)
-	a := d1.Dot(d1)
-	e := d2.Dot(d2)
-	f := d2.Dot(r)
-	var s, t float64
-	if a <= 1e-12 && e <= 1e-12 {
-		return p1, p2
-	}
-	if a <= 1e-12 {
-		s = 0
-		t = math.Max(0, math.Min(1, f/e))
-	} else {
-		c := d1.Dot(r)
-		if e <= 1e-12 {
-			t = 0
-			s = math.Max(0, math.Min(1, -c/a))
-		} else {
-			b := d1.Dot(d2)
-			denom := a*e - b*b
-			if denom != 0 {
-				s = math.Max(0, math.Min(1, (b*f-c*e)/denom))
-			}
-			t = (b*s + f) / e
-			if t < 0 {
-				t = 0
-				s = math.Max(0, math.Min(1, -c/a))
-			} else if t > 1 {
-				t = 1
-				s = math.Max(0, math.Min(1, (b-c)/a))
-			}
+	// For an interior minimum the joining segment is perpendicular to
+	// both lines. Cross products avoid cancellation in a*e - b*b.
+	d1, d2 := q1.Sub(p1), q2.Sub(p2)
+	cross := d1.Cross(d2)
+	denom := cross.Dot(cross)
+	if denom > axisParallelSinTol*axisParallelSinTol*d1.Dot(d1)*d2.Dot(d2) {
+		w := p2.Sub(p1)
+		s := w.Cross(d2).Dot(cross) / denom
+		t := w.Cross(d1).Dot(cross) / denom
+		if s > 0 && s < 1 && t > 0 && t < 1 {
+			return p1.Add(d1.Scale(s)), p2.Add(d2.Scale(t))
 		}
 	}
-	return p1.Add(d1.Scale(s)), p2.Add(d2.Scale(t))
+	// All remaining minima have an endpoint on at least one segment.
+	a, b := p1, closestPointOnSegment(p2, q2, p1)
+	delta := b.Sub(a)
+	best := delta.Dot(delta)
+	try := func(x, y Vec3) {
+		d := y.Sub(x)
+		if squared := d.Dot(d); squared < best {
+			a, b, best = x, y, squared
+		}
+	}
+	try(q1, closestPointOnSegment(p2, q2, q1))
+	try(closestPointOnSegment(p1, q1, p2), p2)
+	try(closestPointOnSegment(p1, q1, q2), q2)
+	return a, b
 }
 
 // CheckGeometryResult summarizes watertightness, orientation, and volume validity across bodies.

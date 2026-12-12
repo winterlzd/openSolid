@@ -1345,6 +1345,7 @@ export class AssemblyViewportLayer {
           radius,
           edgeRef: {
             topoId: tid,
+            curveKind: eg?.curveKind,
             a: { x: best.worldA.x, y: best.worldA.y, z: best.worldA.z },
             b: { x: best.worldB.x, y: best.worldB.y, z: best.worldB.z },
           },
@@ -1440,6 +1441,7 @@ export class AssemblyViewportLayer {
         radius,
         faceRef: {
           topoId: tid,
+          surfaceKind: fg?.surfaceKind === "cylinder" || fg?.surfaceKind === "cone" ? fg.surfaceKind : undefined,
           point: worldPt,
           normal: worldN,
         },

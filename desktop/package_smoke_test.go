@@ -314,6 +314,13 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 		awaitDisplay("assembly", "webgl2", map[string]int{"components": 2, "assemblyLeaves": leaves, "mates": 2})
 	}
 	checkRigid(4)
+	axis := func(id string) map[string]any {
+		return map[string]any{"componentId": id, "faceTopoId": "f3:side:0:0:0", "mode": "axis"}
+	}
+	spacing := c.mustTool("inspect", map[string]any{"what": "measure", "refs": []map[string]any{axis("c3/c2"), axis("pat6:c3:1:0/c2")}})
+	if spacing["kind"] != "axis-axis" || num(spacing, "distance") != 105 || num(spacing, "angle") != 0 {
+		t.Fatal("wrong spacing between assembly instances", spacing)
+	}
 	if n := num(c.mustTool("assembly", map[string]any{"action": "mass"}), "componentCount"); n != 6 {
 		t.Fatalf("expected six physical parts, got %v", n)
 	}

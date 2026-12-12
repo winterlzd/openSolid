@@ -144,16 +144,18 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 // --- 2. inspect ---
 
 type mcpMeasureRefArg struct {
-	ID         string    `json:"id,omitempty"`
-	Kind       string    `json:"kind"` // point|face|edge
-	Point      []float64 `json:"point,omitempty"`
-	Normal     []float64 `json:"normal,omitempty"`
-	FaceTopoID string    `json:"faceTopoId,omitempty"`
-	EdgeTopoID string    `json:"edgeTopoId,omitempty"`
-	A          []float64 `json:"a,omitempty"`
-	B          []float64 `json:"b,omitempty"`
-	Area       float64   `json:"area,omitempty"`
-	Radius     float64   `json:"radius,omitempty"`
+	ComponentID string    `json:"componentId,omitempty"`
+	Mode        string    `json:"mode,omitempty"`
+	ID          string    `json:"id,omitempty"`
+	Kind        string    `json:"kind"` // point|face|edge
+	Point       []float64 `json:"point,omitempty"`
+	Normal      []float64 `json:"normal,omitempty"`
+	FaceTopoID  string    `json:"faceTopoId,omitempty"`
+	EdgeTopoID  string    `json:"edgeTopoId,omitempty"`
+	A           []float64 `json:"a,omitempty"`
+	B           []float64 `json:"b,omitempty"`
+	Area        float64   `json:"area,omitempty"`
+	Radius      float64   `json:"radius,omitempty"`
 }
 
 type mcpInspectArgs struct {
@@ -525,49 +527,15 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		if len(args.Refs) == 0 || len(args.Refs) > 2 {
 			return nil, mcp.InvalidParamsError("refs (1 or 2 targets) required for what=measure")
 		}
-		a.svc.mu.Lock()
-		t := a.svc.ws.activeTab()
-		var build *cad.BuildResult
-		if t != nil && t.kind == DocKindPart {
-			build = t.partBuild
-		}
 		mRefs := make([]MeasureRef, 0, len(args.Refs))
 		for _, r := range args.Refs {
-			mr := MeasureRef{
-				Kind:   strings.ToLower(strings.TrimSpace(r.Kind)),
-				Point:  parseVec3(r.Point),
-				Normal: parseVec3(r.Normal),
-				Area:   r.Area,
-				Radius: r.Radius,
+			ref, err := r.measureRef()
+			if err != nil {
+				return mcp.ErrorResult(err.Error()), nil
 			}
-			if mr.Kind == "refpoint" {
-				mr.Kind, mr.ID = "refPoint", r.ID
-			} else if r.FaceTopoID != "" {
-				fg, ok := findFaceByTopoID(build, r.FaceTopoID, -1)
-				if !ok {
-					a.svc.mu.Unlock()
-					return mcp.ErrorResult(fmt.Sprintf("faceTopoId %q not found", r.FaceTopoID)), nil
-				}
-				mr.Kind = "face"
-				mr.Point = fg.Origin
-				mr.Normal = fg.Normal
-				mr.Area = fg.Area
-				mr.Radius = fg.Radius
-				mr.Face = cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal}
-			} else if r.EdgeTopoID != "" {
-				mr.Kind = "edge"
-				mr.Edge = cad.EdgeRef{TopoID: cad.TopoID(r.EdgeTopoID)}
-			} else if len(r.A) == 3 && len(r.B) == 3 {
-				mr.Kind = "edge"
-				mr.Edge = cad.EdgeRef{A: parseVec3(r.A), B: parseVec3(r.B)}
-			}
-			if mr.Kind == "" {
-				mr.Kind = "point"
-			}
-			mRefs = append(mRefs, mr)
+			mRefs = append(mRefs, ref)
 		}
-		mRes, merr := a.svc.measureInFrameLocked(mRefs, args.FrameID)
-		a.svc.mu.Unlock()
+		mRes, merr := a.svc.MeasureInFrame(mRefs, args.FrameID)
 		if merr != nil {
 			return mcp.ErrorResult(merr.Error()), nil
 		}

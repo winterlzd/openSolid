@@ -116,7 +116,19 @@ func (s *Solid) measureInFrameLocked(refs []MeasureRef, frameID string) (Measure
 		if frameID != "" {
 			return MeasureResult{}, fmt.Errorf("局部坐标系仅适用于零件")
 		}
-		return measureRefs(refs, nil, cad.Identity4())
+		if t.kind != DocKindAssembly || t.asmDoc == nil {
+			return MeasureResult{}, fmt.Errorf("请先打开零件或装配体")
+		}
+		if t.asmDrag != nil {
+			return MeasureResult{}, fmt.Errorf("请先结束装配拖动再测量")
+		}
+		if t.asmBuild == nil {
+			t.asmBuild = t.asmDoc.Rebuild(s.ws)
+		}
+		if err := t.asmBuild.CheckConfigurations(); err != nil {
+			return MeasureResult{}, err
+		}
+		return measureRefs(refs, nil, t.asmBuild, cad.Identity4())
 	}
 	m := cad.Identity4()
 	if frameID != "" {
@@ -137,5 +149,5 @@ func (s *Solid) measureInFrameLocked(refs []MeasureRef, frameID string) (Measure
 			r.Kind, r.Point = "point", p.Pos
 		}
 	}
-	return measureRefs(local, t.partBuild, m)
+	return measureRefs(local, t.partBuild, nil, m)
 }

@@ -2594,3 +2594,38 @@ func compactAssemblyTarget(t *docTab, id string, limit int) (map[string]any, err
 	}
 	return out, nil
 }
+
+// Defer topology lookup to the same locked service path as the viewport.
+// Two instances can share every TopoID but have different world poses.
+func (r mcpMeasureRefArg) measureRef() (MeasureRef, error) {
+	m := MeasureRef{Kind: strings.ToLower(strings.TrimSpace(r.Kind)), Mode: strings.ToLower(strings.TrimSpace(r.Mode)), ComponentID: r.ComponentID, ID: r.ID}
+	if r.FaceTopoID != "" && r.EdgeTopoID != "" {
+		return m, fmt.Errorf("同一测量对象只能选择面或边之一")
+	}
+	switch {
+	case r.FaceTopoID != "":
+		m.Kind, m.Face.TopoID = "face", cad.TopoID(r.FaceTopoID)
+	case r.EdgeTopoID != "":
+		m.Kind, m.Edge.TopoID = "edge", cad.TopoID(r.EdgeTopoID)
+	case m.Kind == "refpoint":
+		m.Kind = "refPoint"
+	case len(r.A) != 0 || len(r.B) != 0:
+		if len(r.A) != 3 || len(r.B) != 3 {
+			return m, fmt.Errorf("直边需要两个三维端点")
+		}
+		m.Kind, m.Edge = "edge", cad.EdgeRef{A: parseVec3(r.A), B: parseVec3(r.B), CurveKind: "line"}
+	default:
+		if len(r.Point) != 3 {
+			return m, fmt.Errorf("需要三维坐标或有效的拓扑引用")
+		}
+		if m.Kind == "" {
+			m.Kind = "point"
+		}
+		m.Point, m.Normal = parseVec3(r.Point), parseVec3(r.Normal)
+		if m.Kind == "face" {
+			m.Face = cad.FaceRef{Point: m.Point, Normal: m.Normal}
+			m.Area, m.Radius = r.Area, r.Radius
+		}
+	}
+	return m, nil
+}

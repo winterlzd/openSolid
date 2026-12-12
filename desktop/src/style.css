@@ -954,6 +954,17 @@ html, body {
   padding: 0 3px;
 }
 .pm-selbox-clear:hover { color: var(--warn); }
+.measure-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 23px;
+  font-size: 11px;
+  color: #203449;
+}
+.measure-row span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.measure-row select { color: #203449; background: #fff; font: inherit; padding: 2px; border: 1px solid #a6b9cd; border-radius: 2px; }
+.measure-row button { font-size: 16px; }
 .pm-chips {
   display: flex;
   flex-wrap: wrap;

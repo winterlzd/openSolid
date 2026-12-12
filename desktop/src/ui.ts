@@ -3728,14 +3728,17 @@ export interface MeasureResultUI {
 
 export function renderMeasurePanel(
   host: HTMLElement,
-  itemsLabel: string[],
+  rows: import("./measurement").MeasureRow[],
   result: MeasureResultUI | null,
   units: UnitSystem,
-  handlers: { clear(): void; close(): void },
+  handlers: { clear(): void; close(): void; changeMode(i:number, mode:string):void; remove(i:number):void },
+  notice = "",
+  error = "",
 ) {
   host.replaceChildren();
   const u = unitLabel(units);
   const summaryText = result?.summary ?? result?.label ?? "";
+  const area = result?.area === undefined ? undefined : result.area * UNIT_SCALE_FROM_MM[units] ** 2;
   const wrap = document.createElement("div");
   wrap.className = "property";
   wrap.innerHTML = `
@@ -3748,10 +3751,19 @@ export function renderMeasurePanel(
       </div>
     </div>
     <div class="pm-body">
-      <div class="pm-selbox ${itemsLabel.length < 2 ? "active" : "populated"}">
-        <div class="pm-selbox-hd"><span>测量选择 (${itemsLabel.length})</span><button type="button" class="pm-selbox-clear" id="m-clear">清除</button></div>
-        <div class="pm-chips">${itemsLabel.map((l) => `<span class="pm-chip">${escapeHTML(l)}</span>`).join("") || `<span class="pm-note">选择面、边线、顶点、参考点或基准面。平面距离按无限延伸面计算。</span>`}</div>
+      <div class="pm-selbox ${rows.length < 2 ? "active" : "populated"}">
+        <div class="pm-selbox-hd"><span>测量选择 (${rows.length})</span><button type="button" class="pm-selbox-clear" id="m-clear">清除</button></div>
+        ${rows.map(({label,mode,options}, i) => `
+          <div class="measure-row">
+            <span title="${escapeHTML(label)}">${escapeHTML(label)}</span>
+            ${options.length>1 ? `<select data-measure-mode="${i}" aria-label="对象 ${i+1} 的测量方式">
+              ${options.map(o => `<option value="${o.id}" ${mode === o.id ? "selected" : ""}>${o.label}</option>`).join("")}
+            </select>` : ""}
+            <button class="pm-selbox-clear" type="button" data-measure-remove="${i}" title="移除对象 ${i+1}">×</button>
+          </div>`).join("") || `<span class="pm-note">选择面、边线、顶点、参考点或基准面。</span>`}
       </div>
+      <div class="pm-note">${escapeHTML(notice)}平面、轴线和延长线按无限延伸计算。</div>
+      ${error ? `<div class="pm-msg-box" role="alert">${escapeHTML(error)}</div>` : ""}
       ${result ? `
         <div class="pm-msg-box info"><strong>${escapeHTML(summaryText)}</strong></div>
         <div class="pm-dims">
@@ -3763,12 +3775,16 @@ export function renderMeasurePanel(
           ${result.angle !== undefined ? `<span>夹角</span><span>${result.angle.toFixed(2)}°</span>` : ""}
           ${result.length !== undefined ? `<span>长度</span><span>${toUserUnit(result.length, units)} ${u}</span>` : ""}
           ${result.radius !== undefined ? `<span>半径</span><span>${toUserUnit(result.radius, units)} ${u}</span>` : ""}
-          ${result.area !== undefined ? `<span>网格面积</span><span>${result.area.toFixed(2)} mm²</span>` : ""}
+          ${result.area !== undefined ? `<span>网格面积</span><span>${Number(area!.toPrecision(7))} ${u}²</span>` : ""}
         </div>` : ""}
     </div>`;
   host.appendChild(wrap);
   wrap.querySelector("#pm-cancel")!.addEventListener("click", handlers.close);
   wrap.querySelector("#m-clear")!.addEventListener("click", handlers.clear);
+  wrap.querySelectorAll<HTMLSelectElement>("[data-measure-mode]").forEach(el =>
+    el.addEventListener("change", () => handlers.changeMode(Number(el.dataset.measureMode), el.value)));
+  wrap.querySelectorAll<HTMLButtonElement>("[data-measure-remove]").forEach(el =>
+    el.addEventListener("click", () => handlers.remove(Number(el.dataset.measureRemove))));
 }
 
 export interface MassResultUI {

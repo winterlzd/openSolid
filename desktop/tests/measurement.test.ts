@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { measurementFields, worldWitnesses } from "../src/measurement";
+import { measurementFields, measurementRows, sameMeasureTarget, worldWitnesses } from "../src/measurement";
 
 test("distinguish zero distance from an undefined measurement", () => {
   expect(measurementFields({kind:"point",label:"A",center:{x:0,y:0,z:0},distance:0,area:0})).toEqual({summary:"A",position:{x:0,y:0,z:0}});
@@ -16,4 +16,20 @@ test("rotated translated measurement witnesses stay on the model", () => {
   expect(worldWitnesses([{x:30,y:0,z:0},{x:4,y:5,z:-12}],{
     pos:{x:0,y:-30,z:12},xdir:{x:0,y:1,z:0},ydir:{x:-1,y:0,z:0},
   })).toEqual([{x:0,y:0,z:12},{x:-5,y:-26,z:0}]);
+});
+
+test("measurement choices distinguish paths, modes and round geometry", () => {
+  const p = {x:0,y:0,z:0};
+  const pin = {kind:"face",componentId:"c3/c2",face:{topoId:"cyl",surfaceKind:"cylinder" as const,point:p,normal:{...p,z:1}}};
+  const next = {...pin, componentId:"pat6:c3:1:0/c2"};
+  expect(sameMeasureTarget(pin,next)).toBe(false);
+  expect(sameMeasureTarget(pin,{...pin,mode:"axis",point:{...p,z:1}})).toBe(true);
+  const a = {label:"A",ref:pin};
+  const b = {label:"B",ref:next};
+  expect(measurementRows([a])[0]?.mode).toBe("geometry");
+  expect(measurementRows([a,b]).map(r=>r.mode)).toEqual(["axis","axis"]);
+  const rim = {kind:"edge", edge:{topoId:"rim",curveKind:"circle",a:p,b:p}};
+  expect(measurementRows([{label:"A",ref:rim}])[0]?.options.map(o=>o.id)).toEqual(["geometry","center","axis"]);
+  const dim = measurementFields({kind:"axis-axis",label:"间距",distance:105,dy:1.42e-15,dz:0.000004,angle:0});
+  expect(dim).toMatchObject({distance:105,dy:0,dz:0.000004,angle:0});
 });

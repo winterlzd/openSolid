@@ -393,6 +393,18 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"what":"measure","frameId":"cs19","refs":[{"kind":"refPoint","id":"pt17"},{"edgeTopoId":"edge:f16:cap_top|f16:side:0:1:0#0"}]}
 ```
 
+#### 轴线与实例测量
+
+`inspect.what=measure` 接受一或两个 `refs`。每项的 `mode` 默认为 `geometry`。圆或圆弧的 `center` 表示圆心，`axis` 表示过圆心的法轴。圆柱、圆锥面可选 `axis` 量轴线，直边可选 `axis` 量延长线。平面及轴线无限延伸，边线按实际有限段取最近点。轴与平面的夹角以平面为准，轴与直线、另一轴或平面的夹角范围均为 0–90°。
+
+装配中先调用 `assembly.inspect` 查到具体零件的完整实例路径与局部拓扑。将完整路径作为 `componentId`，与配合用的父组 ID 和 `subPath` 分开。带 `componentId` 的点为零件局部坐标，面与边需指定 `faceTopoId` 或 `edgeTopoId`。不带实例路径的显式点为装配坐标。返回的 `closest` 按输入顺序排列，始终使用未爆炸的装配位置。装配不接受零件 `frameId`，不接受隐藏、压缩或失效的零件。
+
+打开[双工位样件](testdata/r5/rigid-guide.osa) 后调用下列 `inspect` 参数，预期 `kind=axis-axis`、`distance=105`、`angle=0`。
+
+```json
+{"what":"measure","refs":[{"componentId":"c3/c2","mode":"axis","faceTopoId":"f3:side:0:0:0"},{"componentId":"pat6:c3:1:0/c2","mode":"axis","faceTopoId":"f3:side:0:0:0"}]}
+```
+
 #### 视口与引用诊断
 
 - `inspect {"what":"runtime"}` 返回平台、架构、OCCT 组件可用状态和视口状态。原生三维视口完成一帧后返回 `viewport:"webgl2"` 与缓冲区像素宽高。工程图显示 `viewport:"svg"` 与画布的 CSS 尺寸。`docType`、`docId` 与 `revision` 标识已显示的内容，`boot` 与 `visible` 表示前端启动阶段和页面可见状态。零件返回树节点数量 `features`、活动可见曲面数 `visibleSurfaces` 和视口中已提交的参考点、坐标系标记数量 `datumPoints`、`datumFrames`，装配体返回树中的 `components`、`mates` 和视口里可见的子装配零件数 `assemblyLeaves`，工程图返回 `views`、`dimensions` 和已提交标注框数 `controls`。不含标签内容或隐藏画布的统计。无窗口为 `headless`，等待就绪可能返回 `loading` 或 `pending`，图形上下文中断为 `lost`。

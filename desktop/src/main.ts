@@ -1,4 +1,4 @@
-import { measurementFields, worldWitnesses } from "./measurement";
+import { measurementFields, measurementRows, sameMeasureTarget, worldWitnesses, type MeasureChoice } from "./measurement";
 import { showSketchRepair } from "./ui_sketch_repair";
 import { isSketchDimension } from "./ui";
 import { ControlEditor, controlMenu } from "./ui_control";
@@ -233,7 +233,8 @@ let datumEditor: DatumEditor | null = null;
 let pmiEditor: ModelDimensionEditor | null = null;
 let measureFrameId = "";
 let measureVersion = 0;
-let measureItems: { label: string; ref: MeasureRef }[] = [];
+let measureItems: MeasureChoice[] = [];
+let measureError = "";
 let measureResult: MeasureResultUI | null = null;
 let massResult: MassResultUI | null = null;
 let checkResult: CheckGeometryResult | null = null;
@@ -1053,9 +1054,14 @@ function pickToSelectionItem(hit: ViewportPick): SelectionItem | null {
     const body = snap?.surfaces?.find(b=>b.featureId===hit.id);
     return {kind:"surface",id:hit.id,bodyId:hit.bodyId,label:body?.name ?? "曲面"};
   }
+  const instance = {componentId:hit.componentId, componentName:hit.componentName, localPoint:hit.localPoint};
   if (hit.kind === "edge") {
     const edgeRef = hit.edgeRef ? edgeRefWithTopo(hit.edgeRef, hit.topoId) : undefined;
+    if (edgeRef && !hit.componentId && hit.topoId) {
+      edgeRef.curveKind ??= snap?.bodies.find(b=>b.id===hit.bodyId)?.edgeGroups?.find(e=>e.topoId===hit.topoId)?.curveKind;
+    }
     return {
+      ...instance,
       kind: "edge",
       id: hit.id,
       bodyId: hit.bodyId,
@@ -1065,20 +1071,27 @@ function pickToSelectionItem(hit: ViewportPick): SelectionItem | null {
     };
   }
   if (hit.kind === "face") {
+    const face = hit.faceRef ? { ...hit.faceRef, topoId: hit.topoId } : undefined;
+    if (face && !hit.componentId && hit.topoId) {
+      const kind = snap?.bodies.find(b=>b.id===hit.bodyId)?.faceGroups?.find(f=>f.topoId===hit.topoId)?.surfaceKind;
+      if (kind === "cylinder" || kind === "cone") face.surfaceKind = kind;
+    }
     return {
+      ...instance,
       kind: "face",
       id: hit.id,
       bodyId: hit.bodyId,
       faceId: hit.faceId,
       topoId: hit.topoId,
-      faceRef: hit.faceRef ? { ...hit.faceRef, topoId: hit.topoId } : undefined,
+      faceRef: face,
       normal: hit.normal,
       point: hit.point,
       label: "实体面",
     };
   }
-  if (hit.kind === "vertex") {
+  if (hit.kind === "vertex" || hit.kind === "origin") {
     return {
+      ...instance,
       kind: "vertex",
       id: hit.id,
       bodyId: hit.bodyId,
@@ -1185,7 +1198,7 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
     const last = items[items.length - 1]!;
     const mRef = selectionItemToMeasureRef(last);
     if (mRef) {
-      const dup = measureItems.some((x) => x.label === measureItemLabel(last) && JSON.stringify(x.ref) === JSON.stringify(mRef));
+      const dup = measureItems.some(x => sameMeasureTarget(x.ref,mRef));
       if (!dup) {
         if (measureItems.length >= 2) measureItems = [measureItems[1]!, { label: measureItemLabel(last), ref: mRef }];
         else measureItems = [...measureItems, { label: measureItemLabel(last), ref: mRef }];
@@ -1446,6 +1459,15 @@ function apply(nextRaw: Snapshot) {
     exactResult = null;
     evalPanel = null;
     managerTab = "tree";
+  }
+  if (evalPanel === "measure" && snap?.bodyRev !== next.bodyRev) {
+    // World picks, in particular vertices, cannot survive a geometry revision.
+    measureVersion++;
+    measureItems = [];
+    measureResult = null;
+    measureError = "";
+    vpSelection = [];
+    vp.setWitnesses([]);
   }
   if (measureFrameId && !next.datums?.some(d => d.id === measureFrameId && !d.error)) {
     measureFrameId = "";
@@ -1748,7 +1770,7 @@ function render() {
     vp.setSketchMode(docType === "part" ? (snap.sketch ?? null) : null, true);
 
     if (docType === "assembly") {
-      const dragAllowed = asmPanel === null || (asmPanel === "move" && moveDraft.freeDrag);
+      const dragAllowed = evalPanel !== "measure" && (asmPanel === null || (asmPanel === "move" && moveDraft.freeDrag));
       vp.setAssemblyDragEnabled(dragAllowed);
       vp.highlightComponents(selectedAsmCompIds);
       vp.highlightInterferencePair(interferenceSelectedPair);
@@ -2566,23 +2588,37 @@ function renderProps() {
     renderManagerTabsOnly();
     renderMeasurePanel(
       panel,
-      measureItems.map((m) => m.label),
+      measurementRows(measureItems),
       measureResult,
       units,
       {
         clear() {
           measureItems = [];
-          measureVersion++;
-          vp.setWitnesses([]);
-          measureResult = null;
-          renderProps();
+          vp.setSelection([]);
+          vpSelection = [];
+          void runMeasureEvaluation();
+        },
+        changeMode(i,mode) {
+          const item = measureItems[i];
+          if (!item) return;
+          item.ref = {...item.ref, mode};
+          void runMeasureEvaluation();
+        },
+        remove(i) {
+          const removed = measureItems.splice(i,1)[0];
+          if (removed) vpSelection = vpSelection.filter(s => s.id !== removed.ref.id);
+          vp.setSelection(vpSelection);
+          void runMeasureEvaluation();
         },
         close() {
+          measureVersion++;
           evalPanel = null;
           managerTab = snap?.sketch ? "props" : "tree";
           render();
         },
       },
+      snap?.assembly ? (snap.assembly.explodeFactor > 0 ? "按未爆炸位置测量。收拢后显示测量线。" : "按装配坐标测量。") : "",
+      measureError,
     );
     addFrameSelector(panel,snap,measureFrameId,id => {
       measureFrameId = id;
@@ -3514,9 +3550,9 @@ async function exportModelFile(format:string, frameId?:string) {
 
 function selectionItemToMeasureRef(it: SelectionItem): MeasureRef | null {
   if (it.kind === "refPoint") return { kind: "refPoint", id:it.id };
-  if (it.kind === "edge" && it.edgeRef) return { kind: "edge", id: it.id, edge: edgeRefWithTopo(it.edgeRef, it.topoId) };
-  if (it.kind === "face" && it.faceRef) return { kind: "face", id: it.id, face: { ...it.faceRef, topoId: it.topoId } };
-  if (it.kind === "vertex" && it.point) return { kind: "point", id: it.id, point: it.point };
+  if (it.kind === "edge" && it.edgeRef) return { kind: "edge", id: it.id, componentId:it.componentId, edge: edgeRefWithTopo(it.edgeRef, it.topoId) };
+  if (it.kind === "face" && it.faceRef) return { kind: "face", id: it.id, componentId:it.componentId, face: { ...it.faceRef, topoId: it.topoId } };
+  if (it.kind === "vertex" && it.point) return { kind: "point", id: it.id, componentId:it.componentId, point: it.componentId ? it.localPoint ?? it.point : it.point };
   if (it.kind === "plane" && it.plane) {
     const {origin,xdir:x,ydir:y} = it.plane;
     return { kind: "plane", id:it.id, point:origin, normal:{ x:x.y*y.z-x.z*y.y, y:x.z*y.x-x.x*y.z, z:x.x*y.y-x.y*y.x } };
@@ -3528,6 +3564,11 @@ function selectionItemToMeasureRef(it: SelectionItem): MeasureRef | null {
 }
 
 function measureItemLabel(it: SelectionItem): string {
+  if (it.componentId) {
+    const kind = it.kind === "edge" ? "边线" : it.kind === "vertex" ? "顶点" : "面";
+    const name = it.componentName?.split(" / ").at(-1) || it.componentId;
+    return `${kind} · ${name} (${it.componentId})`;
+  }
   if (it.kind === "refPoint") return it.label ?? "参考点";
   if (it.kind === "edge") return "边线";
   if (it.kind === "face") return "面";
@@ -3538,24 +3579,23 @@ function measureItemLabel(it: SelectionItem): string {
 
 async function runMeasureEvaluation() {
   const version = ++measureVersion;
+  measureError = "";
   vp.setWitnesses([]);
   measureResult = null;
-  if (measureItems.length === 0) {
-    measureResult = null;
-    renderProps();
-    return;
-  }
+  renderProps();
+  if (measureItems.length === 0) return;
   try {
-    const refs = measureItems.map(m => m.ref);
+    const rows = measurementRows(measureItems);
+    const refs = measureItems.map((m,i) => ({...m.ref,mode:rows[i]!.mode}));
     const res = measureFrameId ? await Solid.measureInFrame(refs,measureFrameId) : await Solid.measure(refs);
     if (version !== measureVersion || evalPanel !== "measure") return;
     measureResult = measurementFields(res);
-    vp.setWitnesses(worldWitnesses(res.closest, snap?.datums?.find(d => d.id === measureFrameId)));
+    if (!snap?.assembly?.explodeFactor) vp.setWitnesses(worldWitnesses(res.closest, snap?.datums?.find(d => d.id === measureFrameId)));
     renderProps();
   } catch (err) {
     if (version === measureVersion && evalPanel === "measure") {
+      measureError = err instanceof Error ? err.message : String(err);
       renderProps();
-      showToast(err,true);
     }
   }
 }
@@ -4079,6 +4119,8 @@ async function runCommand(id: string) {
         break;
 
       case "evaluate:measure": {
+        asmPanel = null;
+        measureError = "";
         evalPanel = "measure";
         draft = null;
         managerTab = "props";

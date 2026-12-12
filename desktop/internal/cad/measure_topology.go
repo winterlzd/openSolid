@@ -7,7 +7,7 @@ import (
 
 // Resolve a measurement against the current model. End points supplied by
 // the viewport are insufficient to distinguish chords from circular arcs.
-// The assembly path supplies world-space targets with no part build.
+// Assembly geometry is resolved against the selected physical instance.
 func (t MeasureTarget) Resolve(build *BuildResult, m Mat4) (MeasureTarget, error) {
 	switch t.Kind {
 	case "edge":
@@ -38,7 +38,7 @@ func (t MeasureTarget) Resolve(build *BuildResult, m Mat4) (MeasureTarget, error
 			return t, fmt.Errorf("测量圆弧需要完整的边线引用")
 		}
 		t.Edge.A, t.Edge.B = m.Transform(t.Edge.A), m.Transform(t.Edge.B)
-		if t.curve == nil && t.Edge.Length() < 1e-10 {
+		if t.curve == nil && t.Edge.Length() < axisEdgeMinLen {
 			return t, fmt.Errorf("测量边线长度为零")
 		}
 	case "face", "plane":
@@ -48,6 +48,9 @@ func (t MeasureTarget) Resolve(build *BuildResult, m Mat4) (MeasureTarget, error
 			f, _, err := topologySet(build.BodyTess).face(t.Face.TopoID)
 			if err != nil {
 				return t, err
+			}
+			if f.Disconnected {
+				return t, fmt.Errorf("测量面 %s 已分裂，请重新选择", f.ID)
 			}
 			t.Face = FaceRef{SurfaceKind: f.SurfaceKind, TopoID: f.ID, Point: f.Origin, Normal: f.Normal}
 			t.Area, t.Radius = f.Area, f.Radius
@@ -132,7 +135,7 @@ func segmentPlaneMeasurement(a, b MeasureTarget) MeasureOutput {
 	da := n.Dot(edge.A.Sub(face.Point))
 	db := n.Dot(edge.B.Sub(face.Point))
 	p := edge.A
-	if math.Abs(da-db) > 1e-12 {
+	if da != db {
 		p = p.Add(edge.B.Sub(edge.A).Scale(math.Max(0, math.Min(1, da/(da-db)))))
 	}
 	q := p.Sub(n.Scale(n.Dot(p.Sub(face.Point))))

@@ -2470,3 +2470,75 @@ func TestMCPRigidAssemblyLeafTopologyAndRefresh(t *testing.T) {
 		t.Fatal(mass)
 	}
 }
+
+func TestMCPAssemblyInstanceMeasurements(t *testing.T) {
+	s := newSolid()
+	doc, err := s.OpenPath("testdata/r5/rigid-guide.osa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab := s.ws.activeTab()
+	rev, bodyRev, undo := tab.rev, tab.bodyRev, len(tab.undo)
+	c := referenceClient(t, s)
+	type obj = map[string]any
+	ref := func(id, mode string) obj { return obj{"componentId": id, "mode": mode, "faceTopoId": "f3:side:0:0:0"} }
+	const a, b = "c3/c2", "pat6:c3:1:0/c2"
+	if len(doc.Assembly.Leaves) != 4 {
+		t.Fatal("pattern leaves missing")
+	}
+	var id string
+	for _, e := range doc.Assembly.Leaves[0].Bodies[0].EdgeGroups {
+		if e.CurveKind == "circle" && e.Center.Z > 59 {
+			id = e.TopoID
+		}
+	}
+	if id == "" {
+		t.Fatal("missing cap edge")
+	}
+	rim := func(p, mode string) obj { return obj{"componentId": p, "mode": mode, "edgeTopoId": id} }
+	measure := func(refs ...obj) obj {
+		return c.mustTool("inspect", obj{"what": "measure", "refs": refs})
+	}
+	check := func(want float64, kind string, refs ...obj) {
+		t.Helper()
+		r := measure(refs...)
+		if r["kind"] != kind || math.Abs(num(r, "distance")-want) > 1e-5 || len(r["closest"].([]any)) != 2 {
+			t.Fatalf("expected %s distance %g, got %v", kind, want, r)
+		}
+	}
+	check(105, "axis-axis", ref(a, "axis"), ref(b, "axis"))
+	check(0, "axis-axis", ref(a, "axis"), obj{"componentId": "c2", "mode": "axis", "faceTopoId": "f3:side:0:1:0"})
+	check(85, "distance", rim(a, "geometry"), rim(b, "geometry"))
+	check(95, "distance", rim(a, "geometry"), rim(b, "center"))
+	check(105, "distance", rim(a, "center"), rim(b, "center"))
+	check(105, "distance", ref(b, "axis"), rim(a, "center"))
+	check(105, "distance", obj{"componentId": a, "point": []int{2, 3, 4}}, obj{"componentId": b, "point": []int{2, 3, 4}})
+	check(48, "face-face", obj{"componentId": b, "faceTopoId": "f3:cap_top"}, obj{"componentId": "c2", "faceTopoId": "f3:cap_top"})
+	if got := measure(rim(b, "geometry")); math.Abs(num(got, "length")-math.Pi*20) > 1e-4 || num(got, "radius") != 10 {
+		t.Fatal(got)
+	}
+	for _, invalid := range []obj{
+		ref("c3", "axis"), ref("", "axis"), ref("c3/absent", "axis"), ref(a, "center"), ref(b, "invalid"), rim(b+"/c2", "center"),
+		{"componentId": a, "edgeTopoId": "missing", "a": []int{0, 0, 0}, "b": []int{9, 0, 0}},
+		{"componentId": a, "edgeTopoId": id, "faceTopoId": "f3:cap_top"},
+		{"componentId": a, "kind": "point", "point": []float64{0, 1}},
+		{"componentId": a, "faceTopoId": "f3:cap_bot", "mode": "axis"},
+	} {
+		if _, failed, _ := c.callTool("inspect", obj{"what": "measure", "refs": []obj{invalid}}); !failed {
+			t.Fatal("invalid measurement accepted", invalid)
+		}
+	}
+	if tab.rev != rev || tab.bodyRev != bodyRev || len(tab.undo) != undo {
+		t.Fatal("measurement mutated document")
+	}
+	if _, err := s.SetExplodeFactor(1); err != nil {
+		t.Fatal(err)
+	}
+	check(48, "face-face", obj{"componentId": a, "faceTopoId": "f3:cap_top"}, obj{"componentId": "c2", "faceTopoId": "f3:cap_top"})
+	s.SetVisible("component", "c3", false)
+	if _, failed, _ := c.callTool("inspect", obj{"what": "measure", "refs": []obj{ref(b, "axis")}}); !failed {
+		t.Fatal("hidden leaf remained measurable")
+	}
+	s.Undo()
+	check(105, "axis-axis", ref(a, "axis"), ref(b, "axis"))
+}

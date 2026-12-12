@@ -1295,6 +1295,8 @@ export interface MateView {
 
 /** MeasureRef identifies a picked item for Evaluate -> Measure. */
 export interface MeasureRef {
+  componentId?: string;
+  mode?: string;
   kind: string;
   id?: string;
   point?: Vec3;
@@ -2191,7 +2193,7 @@ export const Solid = {
    */
   massProperties: bind<[number], MassResult>("Solid.MassProperties", (densityKgM3: number) => [densityKgM3]),
   massPropertiesInFrame: bind<[number, string], MassResult>("Solid.MassPropertiesInFrame", (densityKgM3: number, frameID: string) => [densityKgM3, frameID]),
-  /** Measure resolves topological references against the active part. */
+  /** Measure resolves topological references in the active part or assembled model. */
   measure: bind<[MeasureRef[]], MeasureResult>("Solid.Measure", (refs: MeasureRef[]) => [refs]),
   /** Resolve reference points on the current revision, never from stale UI positions. */
   measureInFrame: bind<[MeasureRef[], string], MeasureResult>("Solid.MeasureInFrame", (refs: MeasureRef[], frameID: string) => [refs, frameID]),

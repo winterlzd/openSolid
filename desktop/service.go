@@ -306,14 +306,16 @@ type CheckGeometryResult struct {
 
 // MeasureRef identifies a picked item for Evaluate -> Measure.
 type MeasureRef struct {
-	Kind   string      `json:"kind"`
-	ID     string      `json:"id,omitempty"`
-	Point  cad.Vec3    `json:"point,omitempty"`
-	Normal cad.Vec3    `json:"normal,omitempty"`
-	Edge   cad.EdgeRef `json:"edge,omitempty"`
-	Face   cad.FaceRef `json:"face,omitempty"`
-	Area   float64     `json:"area,omitempty"`
-	Radius float64     `json:"radius,omitempty"`
+	ComponentID string      `json:"componentId,omitempty"`
+	Mode        string      `json:"mode,omitempty"`
+	Kind        string      `json:"kind"`
+	ID          string      `json:"id,omitempty"`
+	Point       cad.Vec3    `json:"point,omitempty"`
+	Normal      cad.Vec3    `json:"normal,omitempty"`
+	Edge        cad.EdgeRef `json:"edge,omitempty"`
+	Face        cad.FaceRef `json:"face,omitempty"`
+	Area        float64     `json:"area,omitempty"`
+	Radius      float64     `json:"radius,omitempty"`
 }
 
 // MeasureResult summarizes a measurement between 1 or 2 geometric entities.
@@ -3421,23 +3423,37 @@ func (s *Solid) MassPropertiesInFrame(densityKgM3 float64, frameID string) MassR
 	}
 }
 
-// Measure resolves topological references against the active part.
+// Measure resolves topological references in the active part or assembled model.
 func (s *Solid) Measure(refs []MeasureRef) (MeasureResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.measureInFrameLocked(refs, "")
 }
 
-func measureRefs(refs []MeasureRef, build *cad.BuildResult, m cad.Mat4) (MeasureResult, error) {
+func measureRefs(refs []MeasureRef, build *cad.BuildResult, assembly *cad.AssemblyBuildResult, m cad.Mat4) (MeasureResult, error) {
 	if len(refs) < 1 || len(refs) > 2 {
 		return MeasureResult{}, fmt.Errorf("请选择一个或两个要测量的点、边线或面")
 	}
 	var targets [2]cad.MeasureTarget
 	for i, r := range refs {
 		item := cad.MeasureTarget{Kind: r.Kind, Point: r.Point, Normal: r.Normal, Edge: r.Edge, Face: r.Face, Area: r.Area, Radius: r.Radius}
-		target, err := item.Resolve(build, m)
+		var target cad.MeasureTarget
+		var err error
+		switch {
+		case r.ComponentID != "" && assembly == nil:
+			return MeasureResult{}, fmt.Errorf("零件内测量不能引用装配实例")
+		case r.ComponentID != "":
+			target, err = assembly.ResolveMeasurement(r.ComponentID, item)
+		case assembly != nil && (r.Edge.TopoID != "" || r.Face.TopoID != ""):
+			return MeasureResult{}, fmt.Errorf("装配面或边需要指定零件路径")
+		default:
+			target, err = item.Resolve(build, m)
+		}
+		if err == nil {
+			target, err = target.AsReference(r.Mode)
+		}
 		if err != nil {
-			return MeasureResult{}, err
+			return MeasureResult{}, fmt.Errorf("测量对象 %d：%w", i+1, err)
 		}
 		targets[i] = target
 	}
