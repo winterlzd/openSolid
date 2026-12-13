@@ -1,0 +1,1672 @@
+/* ==========================================================================
+   openSolid — macOS Native AppKit UI, Translucent Vibrancy & Dark Mode
+   Strictly scoped to :root[data-platform="darwin"] so Windows & Linux remain
+   100% untouched.
+   ========================================================================== */
+
+:root[data-platform="darwin"] {
+  color-scheme: light dark;
+
+  /* Native macOS Typography */
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  --mono: "SF Mono", ui-monospace, Menlo, Monaco, monospace;
+
+  /* System Accent & Semantic Palette (Light Mode) */
+  --mac-accent: var(--mygo-accent, #007aff);
+  --accent: var(--mac-accent);
+  --accent-hi: color-mix(in srgb, var(--mac-accent) 88%, #ffffff);
+  --accent-soft: color-mix(in srgb, var(--mac-accent) 16%, transparent);
+  --select: var(--mac-accent);
+
+  --ink: #111214;
+  --ink-muted: rgba(17, 18, 20, 0.72);
+  --muted: rgba(17, 18, 20, 0.56);
+  --panel: rgba(255, 255, 255, 0.14);
+  --panel-alt: rgba(0, 0, 0, 0.035);
+  --panel-line: rgba(0, 0, 0, 0.12);
+  --chrome: rgba(255, 255, 255, 0.30);
+  --chrome-hi: rgba(0, 0, 0, 0.06);
+  --chrome-active: rgba(0, 0, 0, 0.11);
+  --chrome-line: rgba(0, 0, 0, 0.12);
+  --chrome-text: #111214;
+
+  --sel-pink-bg: rgba(221, 97, 144, 0.14);
+  --sel-pink-border: #d95287;
+  --sel-blue-bg: color-mix(in srgb, var(--mac-accent) 14%, transparent);
+  --sel-blue-border: color-mix(in srgb, var(--mac-accent) 58%, transparent);
+  --warn: #d93829;
+  --ok: #1f8a4c;
+  --gold: #d49617;
+
+  /* Translucent Chrome Tints (native NSVisualEffectView provides frosted glass) */
+  --mac-titlebar-bg: rgba(255, 255, 255, 0.24);
+  --mac-doctabs-bg: rgba(235, 238, 244, 0.22);
+  --mac-commandbar-bg: rgba(255, 255, 255, 0.30);
+  --mac-sidebar-bg: rgba(255, 255, 255, 0.14);
+  --mac-sidebar-hd-bg: rgba(0, 0, 0, 0.035);
+  --mac-taskpane-bg: rgba(255, 255, 255, 0.18);
+  --mac-statusbar-bg: rgba(255, 255, 255, 0.28);
+  --mac-viewport-bg: rgba(255, 255, 255, 0.06);
+
+  /* High-Opacity Elevated Surfaces */
+  --mac-surface: rgba(255, 255, 255, 0.96);
+  --mac-surface-2: rgba(246, 248, 251, 0.96);
+  --mac-surface-card: rgba(255, 255, 255, 0.72);
+  --mac-popover-bg: rgba(252, 253, 255, 0.97);
+  --mac-hud-bg: rgba(248, 249, 252, 0.80);
+  --mac-input-bg: rgba(255, 255, 255, 0.88);
+  --mac-input-border: rgba(0, 0, 0, 0.17);
+  --mac-btn-bg: rgba(255, 255, 255, 0.78);
+  --mac-btn-hover: rgba(0, 0, 0, 0.065);
+  --mac-btn-active: rgba(0, 0, 0, 0.11);
+  --mac-hairline: rgba(0, 0, 0, 0.12);
+  --mac-hairline-strong: rgba(0, 0, 0, 0.20);
+  --mac-shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.18), 0 0 0 0.5px rgba(0, 0, 0, 0.12);
+  --mac-shadow-dialog: 0 22px 54px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(0, 0, 0, 0.14);
+  --mac-shadow-hud: 0 4px 16px rgba(0, 0, 0, 0.12);
+  --mac-scroll-thumb: rgba(0, 0, 0, 0.24);
+  --mac-scroll-thumb-hover: rgba(0, 0, 0, 0.38);
+
+  /* Status / Semantic Tints */
+  --mac-ok-bg: rgba(31, 138, 76, 0.12);
+  --mac-ok-border: rgba(31, 138, 76, 0.38);
+  --mac-ok-text: #156e39;
+  --mac-err-bg: rgba(217, 56, 41, 0.11);
+  --mac-err-border: rgba(217, 56, 41, 0.38);
+  --mac-err-text: #b3261e;
+  --mac-warn-bg: rgba(212, 150, 23, 0.14);
+  --mac-warn-border: rgba(212, 150, 23, 0.42);
+  --mac-warn-text: #6e4e0a;
+  --mac-info-bg: color-mix(in srgb, var(--mac-accent) 11%, transparent);
+  --mac-info-border: color-mix(in srgb, var(--mac-accent) 34%, transparent);
+  --mac-info-text: #14497e;
+}
+
+/* ---- macOS Dark Mode Tokens ---- */
+:root[data-platform="darwin"][data-theme="dark"] {
+  --mac-accent: var(--mygo-accent, #0a84ff);
+  --accent: var(--mac-accent);
+  --accent-hi: color-mix(in srgb, var(--mac-accent) 85%, #ffffff);
+  --accent-soft: color-mix(in srgb, var(--mac-accent) 24%, transparent);
+  --select: var(--mac-accent);
+
+  --ink: rgba(255, 255, 255, 0.94);
+  --ink-muted: rgba(255, 255, 255, 0.68);
+  --muted: rgba(255, 255, 255, 0.52);
+  --panel: rgba(22, 24, 30, 0.18);
+  --panel-alt: rgba(255, 255, 255, 0.045);
+  --panel-line: rgba(255, 255, 255, 0.12);
+  --chrome: rgba(28, 30, 36, 0.34);
+  --chrome-hi: rgba(255, 255, 255, 0.09);
+  --chrome-active: rgba(255, 255, 255, 0.15);
+  --chrome-line: rgba(255, 255, 255, 0.12);
+  --chrome-text: rgba(255, 255, 255, 0.94);
+
+  --sel-pink-bg: rgba(255, 100, 155, 0.18);
+  --sel-pink-border: #f06d9d;
+  --sel-blue-bg: color-mix(in srgb, var(--mac-accent) 22%, transparent);
+  --sel-blue-border: color-mix(in srgb, var(--mac-accent) 68%, transparent);
+  --warn: #ff6961;
+  --ok: #32d74b;
+  --gold: #ffd60a;
+
+  --mac-titlebar-bg: rgba(24, 26, 32, 0.26);
+  --mac-doctabs-bg: rgba(18, 20, 25, 0.30);
+  --mac-commandbar-bg: rgba(28, 30, 36, 0.34);
+  --mac-sidebar-bg: rgba(22, 24, 30, 0.18);
+  --mac-sidebar-hd-bg: rgba(255, 255, 255, 0.045);
+  --mac-taskpane-bg: rgba(22, 24, 30, 0.22);
+  --mac-statusbar-bg: rgba(20, 22, 27, 0.34);
+  --mac-viewport-bg: rgba(18, 20, 25, 0.12);
+
+  --mac-surface: rgba(40, 42, 47, 0.97);
+  --mac-surface-2: rgba(33, 35, 40, 0.97);
+  --mac-surface-card: rgba(44, 47, 54, 0.68);
+  --mac-popover-bg: rgba(42, 44, 50, 0.97);
+  --mac-hud-bg: rgba(34, 36, 42, 0.82);
+  --mac-input-bg: rgba(24, 26, 31, 0.88);
+  --mac-input-border: rgba(255, 255, 255, 0.18);
+  --mac-btn-bg: rgba(58, 62, 72, 0.78);
+  --mac-btn-hover: rgba(255, 255, 255, 0.10);
+  --mac-btn-active: rgba(255, 255, 255, 0.16);
+  --mac-hairline: rgba(255, 255, 255, 0.12);
+  --mac-hairline-strong: rgba(255, 255, 255, 0.22);
+  --mac-shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.48), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+  --mac-shadow-dialog: 0 24px 60px rgba(0, 0, 0, 0.62), 0 0 0 0.5px rgba(255, 255, 255, 0.16);
+  --mac-shadow-hud: 0 6px 20px rgba(0, 0, 0, 0.38);
+  --mac-scroll-thumb: rgba(255, 255, 255, 0.22);
+  --mac-scroll-thumb-hover: rgba(255, 255, 255, 0.36);
+
+  --mac-ok-bg: rgba(50, 215, 75, 0.16);
+  --mac-ok-border: rgba(50, 215, 75, 0.42);
+  --mac-ok-text: #6ee787;
+  --mac-err-bg: rgba(255, 69, 58, 0.18);
+  --mac-err-border: rgba(255, 69, 58, 0.44);
+  --mac-err-text: #ff8a80;
+  --mac-warn-bg: rgba(255, 214, 10, 0.14);
+  --mac-warn-border: rgba(255, 214, 10, 0.38);
+  --mac-warn-text: #ffe07d;
+  --mac-info-bg: rgba(10, 132, 255, 0.18);
+  --mac-info-border: rgba(10, 132, 255, 0.42);
+  --mac-info-text: #90caff;
+}
+
+/* ---- Inactive Window State (Apple HIG solid inactive chrome) ---- */
+:root[data-platform="darwin"][data-mygo-window-inactive] {
+  --mac-titlebar-bg: #eceef1;
+  --mac-doctabs-bg: #e5e7eb;
+  --mac-commandbar-bg: #eef0f3;
+  --mac-sidebar-bg: #eceef1;
+  --mac-sidebar-hd-bg: #e5e8ec;
+  --mac-taskpane-bg: #eceef1;
+  --mac-statusbar-bg: #e7e9ed;
+  --mac-viewport-bg: #e6ebf1;
+  --ink: rgba(29, 29, 31, 0.68);
+  --ink-muted: rgba(29, 29, 31, 0.46);
+}
+:root[data-platform="darwin"][data-theme="dark"][data-mygo-window-inactive] {
+  --mac-titlebar-bg: #26282c;
+  --mac-doctabs-bg: #202226;
+  --mac-commandbar-bg: #282a2f;
+  --mac-sidebar-bg: #24262a;
+  --mac-sidebar-hd-bg: #2a2c31;
+  --mac-taskpane-bg: #24262a;
+  --mac-statusbar-bg: #222428;
+  --mac-viewport-bg: #1c1f26;
+  --ink: rgba(255, 255, 255, 0.64);
+  --ink-muted: rgba(255, 255, 255, 0.42);
+}
+
+/* ---- Reduce Transparency Fallback (Opaque Surfaces) ---- */
+:root[data-platform="darwin"].mac-reduce-transparency {
+  --mac-titlebar-bg: #eceef2;
+  --mac-doctabs-bg: #e4e7ec;
+  --mac-commandbar-bg: #f0f2f5;
+  --mac-sidebar-bg: #eef0f4;
+  --mac-sidebar-hd-bg: #e5e8ee;
+  --mac-taskpane-bg: #eef0f4;
+  --mac-statusbar-bg: #e6e9ee;
+  --mac-viewport-bg: linear-gradient(180deg, #eff3f8 0%, #dde4ec 58%, #ced8e3 100%);
+  --mac-hud-bg: #f4f6f9;
+  --mac-surface: #ffffff;
+  --mac-surface-2: #f4f6f9;
+  --mac-surface-card: #ffffff;
+  --mac-popover-bg: #ffffff;
+}
+:root[data-platform="darwin"][data-theme="dark"].mac-reduce-transparency {
+  --mac-titlebar-bg: #25272b;
+  --mac-doctabs-bg: #1e2024;
+  --mac-commandbar-bg: #282a2f;
+  --mac-sidebar-bg: #222428;
+  --mac-sidebar-hd-bg: #2b2d33;
+  --mac-taskpane-bg: #222428;
+  --mac-statusbar-bg: #1f2125;
+  --mac-viewport-bg: linear-gradient(180deg, #21252d 0%, #191c22 60%, #14171c 100%);
+  --mac-hud-bg: #282b31;
+  --mac-surface: #2a2c31;
+  --mac-surface-2: #222429;
+  --mac-surface-card: #2f3238;
+  --mac-popover-bg: #2b2e34;
+}
+:root[data-platform="darwin"].mac-reduce-transparency .headsup-bar,
+:root[data-platform="darwin"].mac-reduce-transparency .breadcrumb,
+:root[data-platform="darwin"].mac-reduce-transparency .confirm-corner,
+:root[data-platform="darwin"].mac-reduce-transparency .quick-mate-bar {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* ---- High Contrast Enhancement ---- */
+:root[data-platform="darwin"].mac-high-contrast {
+  --ink: #000000;
+  --ink-muted: #262626;
+  --mac-hairline: rgba(0, 0, 0, 0.34);
+  --mac-hairline-strong: rgba(0, 0, 0, 0.52);
+  --mac-input-border: rgba(0, 0, 0, 0.45);
+  --panel-line: rgba(0, 0, 0, 0.34);
+}
+:root[data-platform="darwin"][data-theme="dark"].mac-high-contrast {
+  --ink: #ffffff;
+  --ink-muted: rgba(255, 255, 255, 0.84);
+  --mac-hairline: rgba(255, 255, 255, 0.34);
+  --mac-hairline-strong: rgba(255, 255, 255, 0.52);
+  --mac-input-border: rgba(255, 255, 255, 0.45);
+  --panel-line: rgba(255, 255, 255, 0.34);
+}
+
+/* ---- Transparent Root & App Grid ---- */
+html[data-platform="darwin"],
+html[data-platform="darwin"] body {
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+html[data-platform="darwin"].mac-reduce-transparency,
+html[data-platform="darwin"].mac-reduce-transparency body {
+  background: var(--mac-sidebar-bg);
+}
+:root[data-platform="darwin"] #app {
+  background: transparent;
+  grid-template-rows: 38px 28px auto 1fr 24px;
+}
+:root[data-platform="darwin"] .workspace,
+:root[data-platform="darwin"] .tabs-row,
+:root[data-platform="darwin"] .tabs,
+:root[data-platform="darwin"] .commands,
+:root[data-platform="darwin"] .manager-tabs,
+:root[data-platform="darwin"] .manager-body,
+:root[data-platform="darwin"] .panel,
+:root[data-platform="darwin"] .tree {
+  background: transparent;
+}
+
+/* ---- Unified macOS Titlebar (38px, Traffic Lights Inset, Drag Region) ---- */
+:root[data-platform="darwin"] .titlebar {
+  height: 38px;
+  padding: 0 12px 0 max(var(--mygo-titlebar-inset-left, 78px), 78px);
+  background: var(--mac-titlebar-bg);
+  color: var(--ink);
+  border-bottom: 1px solid var(--mac-hairline);
+  --app-region: drag;
+  transition: background-color 140ms ease;
+}
+:root[data-platform="darwin"] #app[data-frameless="true"][data-platform="darwin"] .tb-left {
+  padding-left: 0;
+}
+:root[data-platform="darwin"] .titlebar button,
+:root[data-platform="darwin"] .titlebar input,
+:root[data-platform="darwin"] .titlebar a,
+:root[data-platform="darwin"] .titlebar select,
+:root[data-platform="darwin"] .titlebar .tb,
+:root[data-platform="darwin"] .titlebar .cmd-search-wrap,
+:root[data-platform="darwin"] .titlebar .cmd-search-results {
+  --app-region: no-drag;
+}
+
+/* Hide redundant HTML menu bar on macOS (native NSMenu bar is active) */
+:root[data-platform="darwin"] .titlebar #menubar,
+:root[data-platform="darwin"] .titlebar #menubar + .titlebar-sep {
+  display: none;
+}
+
+:root[data-platform="darwin"] .brand {
+  color: var(--ink);
+  gap: 5px;
+  padding: 2px 6px 2px 0;
+}
+:root[data-platform="darwin"] .brand-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+:root[data-platform="darwin"] .titlebar-sep,
+:root[data-platform="darwin"] .qat-sep {
+  background: var(--mac-hairline-strong);
+}
+
+:root[data-platform="darwin"] .tb {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: var(--ink);
+  opacity: 0.86;
+  transition: background-color 100ms ease, opacity 100ms ease;
+}
+:root[data-platform="darwin"] .tb:hover {
+  background: var(--mac-btn-hover);
+  border-color: transparent;
+  color: var(--ink);
+  opacity: 1;
+}
+:root[data-platform="darwin"] .tb:active {
+  background: var(--mac-btn-active);
+}
+:root[data-platform="darwin"] .tb:disabled {
+  opacity: 0.30;
+}
+:root[data-platform="darwin"] .tb.tb-rebuild.needs-rebuild {
+  background: var(--mac-warn-bg);
+  border-color: var(--mac-warn-border);
+  opacity: 1;
+}
+
+:root[data-platform="darwin"] .doc-title {
+  color: var(--ink);
+  font-weight: 500;
+  font-size: 12.5px;
+  letter-spacing: -0.01em;
+}
+:root[data-platform="darwin"] .doc-mode-pill {
+  background: var(--mac-btn-hover);
+  border: 1px solid var(--mac-hairline);
+  color: var(--ink-muted);
+  font-weight: 500;
+  padding: 1px 7px;
+}
+:root[data-platform="darwin"] #app[data-mode="sketch"] .doc-mode-pill {
+  background: var(--mac-accent);
+  border-color: transparent;
+  color: #ffffff;
+}
+:root[data-platform="darwin"] #app[data-doctype="assembly"] .doc-mode-pill {
+  background: rgba(212, 150, 23, 0.22);
+  border-color: rgba(212, 150, 23, 0.50);
+  color: var(--mac-warn-text);
+}
+:root[data-platform="darwin"] #app[data-doctype="drawing"] .doc-mode-pill {
+  background: var(--mac-ok-bg);
+  border-color: var(--mac-ok-border);
+  color: var(--mac-ok-text);
+}
+
+/* Spotlight-style Command Search */
+:root[data-platform="darwin"] .cmd-search-icon {
+  color: var(--ink-muted);
+  left: 8px;
+}
+:root[data-platform="darwin"] #cmd-search {
+  width: 162px;
+  height: 24px;
+  padding: 0 10px 0 24px;
+  border-radius: 6px;
+  border: 1px solid var(--mac-hairline);
+  background: var(--mac-btn-hover);
+  color: var(--ink);
+  font-size: 11.5px;
+  transition: width 150ms cubic-bezier(0.22, 1, 0.36, 1), background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+:root[data-platform="darwin"] #cmd-search::placeholder {
+  color: var(--ink-muted);
+}
+:root[data-platform="darwin"] #cmd-search:focus {
+  width: 214px;
+  background: var(--mac-input-bg);
+  border-color: var(--mac-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mac-accent) 26%, transparent);
+}
+:root[data-platform="darwin"] .cmd-search-results {
+  background: var(--mac-popover-bg);
+  color: var(--ink);
+  border: 1px solid var(--mac-hairline-strong);
+  border-radius: 8px;
+  box-shadow: var(--mac-shadow-popover);
+  padding: 5px;
+}
+:root[data-platform="darwin"] .csr-item {
+  border-radius: 5px;
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .csr-item:hover,
+:root[data-platform="darwin"] .csr-item.active {
+  background: var(--mac-accent);
+  color: #ffffff;
+}
+:root[data-platform="darwin"] .csr-item:hover .csr-cat,
+:root[data-platform="darwin"] .csr-item.active .csr-cat {
+  color: rgba(255, 255, 255, 0.80);
+}
+:root[data-platform="darwin"] .csr-item .csr-key {
+  background: var(--mac-btn-hover);
+  border-color: var(--mac-hairline);
+  color: var(--ink-muted);
+  border-radius: 4px;
+}
+:root[data-platform="darwin"] .csr-item:hover .csr-key,
+:root[data-platform="darwin"] .csr-item.active .csr-key {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+}
+
+/* ---- Multi-Document Tab Bar ---- */
+:root[data-platform="darwin"] .doc-tabs {
+  background: var(--mac-doctabs-bg);
+  border-bottom: 1px solid var(--mac-hairline);
+  padding: 3px 8px 0;
+  gap: 3px;
+}
+:root[data-platform="darwin"] .doc-tab {
+  height: 24px;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom: none;
+  color: var(--ink-muted);
+  transition: background-color 100ms ease, color 100ms ease;
+}
+:root[data-platform="darwin"] .doc-tab:hover {
+  background: var(--mac-btn-hover);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .doc-tab.active {
+  background: var(--mac-commandbar-bg);
+  border-color: var(--mac-hairline);
+  color: var(--ink);
+  font-weight: 500;
+}
+:root[data-platform="darwin"] .doc-tab-close {
+  color: var(--ink-muted);
+  border-radius: 4px;
+}
+:root[data-platform="darwin"] .doc-tab-close:hover {
+  background: var(--mac-btn-active);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .doc-tab-add {
+  color: var(--ink-muted);
+  border-radius: 5px;
+}
+:root[data-platform="darwin"] .doc-tab-add:hover {
+  background: var(--mac-btn-hover);
+  border-color: transparent;
+  color: var(--ink);
+}
+
+/* ---- CommandManager Ribbon ---- */
+:root[data-platform="darwin"] .commandbar {
+  background: var(--mac-commandbar-bg);
+  border-bottom: 1px solid var(--mac-hairline);
+  color: var(--ink);
+  padding: 0 8px;
+}
+:root[data-platform="darwin"] .tab {
+  color: var(--ink-muted);
+  border-radius: 6px 6px 0 0;
+  padding: 4px 12px;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+:root[data-platform="darwin"] .tab:hover {
+  background: var(--mac-btn-hover);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .tab.active {
+  background: var(--mac-surface-card);
+  border-color: var(--mac-hairline);
+  color: var(--mac-accent);
+  font-weight: 600;
+}
+:root[data-platform="darwin"] .sketch-live-pill {
+  background: var(--mac-info-bg);
+  border-color: var(--mac-info-border);
+  color: var(--mac-info-text);
+  border-radius: 6px;
+}
+:root[data-platform="darwin"] .sketch-live-exit {
+  background: var(--mac-accent);
+  border-color: transparent;
+  color: #ffffff;
+  border-radius: 5px;
+}
+:root[data-platform="darwin"] .sketch-live-exit:hover {
+  background: var(--accent-hi);
+}
+
+:root[data-platform="darwin"] .cmd-group {
+  border-right-color: var(--mac-hairline);
+}
+:root[data-platform="darwin"] .cmd-group-label {
+  color: var(--muted);
+}
+:root[data-platform="darwin"] .cmd-wrap {
+  border-radius: 6px;
+}
+:root[data-platform="darwin"] .cmd-wrap:hover {
+  background: var(--mac-btn-hover);
+  border-color: var(--mac-hairline);
+}
+:root[data-platform="darwin"] .cmd-wrap.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--mac-accent) 55%, transparent);
+}
+:root[data-platform="darwin"] .cmd {
+  color: var(--ink);
+  border-radius: 5px;
+}
+:root[data-platform="darwin"] .cmd-wrap.active .cmd {
+  color: var(--mac-accent);
+  font-weight: 500;
+}
+:root[data-platform="darwin"] .cmd-flyout-trigger {
+  border-left-color: var(--mac-hairline);
+  color: var(--ink-muted);
+  border-radius: 0 5px 5px 0;
+}
+:root[data-platform="darwin"] .cmd-flyout-trigger:hover {
+  background: var(--mac-btn-active);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .cmd-sm {
+  color: var(--ink);
+  border-radius: 5px;
+}
+:root[data-platform="darwin"] .cmd-sm:hover {
+  background: var(--mac-btn-hover);
+  border-color: var(--mac-hairline);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .cmd-sm.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--mac-accent) 55%, transparent);
+  color: var(--mac-accent);
+  font-weight: 500;
+}
+
+/* ---- Left Manager Pane (Translucent Sidebar over Native Vibrancy) ---- */
+:root[data-platform="darwin"] .manager {
+  background: var(--mac-sidebar-bg);
+  border-right: 1px solid var(--mac-hairline);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .manager-tabs-row {
+  background: var(--mac-sidebar-hd-bg);
+  border-bottom: 1px solid var(--mac-hairline);
+}
+:root[data-platform="darwin"] .mtab {
+  border-right-color: var(--mac-hairline);
+  color: var(--ink-muted);
+}
+:root[data-platform="darwin"] .mtab:hover {
+  background: var(--mac-btn-hover);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .mtab.active {
+  background: transparent;
+  color: var(--mac-accent);
+  box-shadow: inset 0 -2px 0 var(--mac-accent);
+}
+:root[data-platform="darwin"] .dp-toggle {
+  background: transparent;
+  color: var(--ink-muted);
+  border-left: 1px solid var(--mac-hairline);
+}
+:root[data-platform="darwin"] .dp-toggle:hover {
+  background: var(--mac-btn-hover);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .dp-toggle.open {
+  background: var(--accent-soft);
+  color: var(--mac-accent);
+}
+
+:root[data-platform="darwin"] .filterbar {
+  background: transparent;
+  border-bottom-color: var(--mac-hairline);
+}
+:root[data-platform="darwin"] .filter-ico,
+:root[data-platform="darwin"] .filter-clear {
+  color: var(--ink-muted);
+}
+:root[data-platform="darwin"] .filterbar input {
+  background: var(--mac-input-bg);
+  border: 1px solid var(--mac-input-border);
+  border-radius: 6px;
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .filterbar input::placeholder {
+  color: var(--ink-muted);
+}
+:root[data-platform="darwin"] .filterbar input:focus {
+  border-color: var(--mac-accent);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--mac-accent) 24%, transparent);
+}
+
+:root[data-platform="darwin"] .dp-header {
+  background: var(--mac-sidebar-hd-bg);
+  border-bottom-color: var(--mac-hairline);
+  color: var(--ink-muted);
+}
+
+/* Feature Tree Nodes */
+:root[data-platform="darwin"] .tree {
+  padding: 5px 6px 18px;
+}
+:root[data-platform="darwin"] .node {
+  border-radius: 5px;
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .node:hover {
+  background: var(--mac-btn-hover);
+}
+:root[data-platform="darwin"] .node.selected {
+  background: var(--mac-accent);
+  color: #ffffff;
+}
+:root[data-platform="darwin"] .node.selected .node-exp,
+:root[data-platform="darwin"] .node.selected .badge,
+:root[data-platform="darwin"] .node.selected .asm-prefix,
+:root[data-platform="darwin"] .node.selected .dp-cell {
+  color: rgba(255, 255, 255, 0.88);
+}
+:root[data-platform="darwin"] .node.suppressed .label,
+:root[data-platform="darwin"] .node.compressed .label {
+  color: var(--muted);
+}
+:root[data-platform="darwin"] .node-exp {
+  color: var(--ink-muted);
+}
+:root[data-platform="darwin"] .node-rename {
+  background: var(--mac-input-bg);
+  color: var(--ink);
+  border-color: var(--mac-accent);
+  border-radius: 4px;
+}
+:root[data-platform="darwin"] .node .badge.err {
+  background: var(--mac-err-bg);
+  color: var(--mac-err-text);
+}
+:root[data-platform="darwin"] .node .badge.edit {
+  background: var(--mac-info-bg);
+  color: var(--mac-info-text);
+}
+:root[data-platform="darwin"] .node .badge.ok {
+  background: var(--mac-ok-bg);
+  color: var(--mac-ok-text);
+}
+:root[data-platform="darwin"] .node .badge.hidden-flag {
+  color: var(--muted);
+}
+:root[data-platform="darwin"] .dp-cell {
+  color: var(--ink-muted);
+  border-radius: 4px;
+}
+:root[data-platform="darwin"] .dp-cell:hover {
+  background: var(--mac-btn-active);
+  border-color: transparent;
+}
+:root[data-platform="darwin"] .rollback-line,
+:root[data-platform="darwin"] .rollback-bar::before,
+:root[data-platform="darwin"] .rollback-bar::after {
+  background: var(--mac-accent);
+}
+
+/* Pane Resizer */
+:root[data-platform="darwin"] .resizer {
+  width: 4px;
+  background: transparent;
+  border-right: 1px solid var(--mac-hairline);
+}
+:root[data-platform="darwin"] .resizer:hover,
+:root[data-platform="darwin"] .resizer.active {
+  background: color-mix(in srgb, var(--mac-accent) 26%, transparent);
+}
+:root[data-platform="darwin"] .resizer-collapse {
+  background: var(--mac-surface);
+  border-color: var(--mac-hairline-strong);
+  color: var(--ink-muted);
+}
+:root[data-platform="darwin"] .resizer-collapse:hover {
+  background: var(--mac-surface);
+  color: var(--mac-accent);
+}
+
+/* ---- PropertyManager & Inspector Controls ---- */
+:root[data-platform="darwin"] .pm-head {
+  background: var(--mac-sidebar-hd-bg);
+  border-bottom: 1px solid var(--mac-hairline);
+}
+:root[data-platform="darwin"] .pm-title-row strong {
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .iconbtn {
+  background: var(--mac-btn-bg);
+  border: 1px solid var(--mac-input-border);
+  border-radius: 5px;
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .iconbtn:hover {
+  border-color: var(--mac-accent);
+  color: var(--mac-accent);
+}
+:root[data-platform="darwin"] .iconbtn.ok {
+  background: var(--mac-ok-bg);
+  border-color: var(--mac-ok-border);
+  color: var(--mac-ok-text);
+}
+:root[data-platform="darwin"] .iconbtn.cancel {
+  background: var(--mac-err-bg);
+  border-color: var(--mac-err-border);
+  color: var(--mac-err-text);
+}
+:root[data-platform="darwin"] .iconbtn.on,
+:root[data-platform="darwin"] .iconbtn.pinned {
+  background: var(--accent-soft);
+  border-color: var(--mac-accent);
+  color: var(--mac-accent);
+}
+
+:root[data-platform="darwin"] .pm-msg-box {
+  background: var(--mac-warn-bg);
+  border-color: var(--mac-warn-border);
+  color: var(--mac-warn-text);
+  border-radius: 6px;
+}
+:root[data-platform="darwin"] .pm-msg-box.info {
+  background: var(--mac-info-bg);
+  border-color: var(--mac-info-border);
+  color: var(--mac-info-text);
+}
+:root[data-platform="darwin"] .pm-error {
+  background: var(--mac-err-bg);
+  border-color: var(--mac-err-border);
+  color: var(--mac-err-text);
+  border-radius: 6px;
+}
+
+:root[data-platform="darwin"] .pm-group {
+  background: var(--mac-surface-card);
+  border: 1px solid var(--mac-hairline);
+  border-radius: 7px;
+}
+:root[data-platform="darwin"] .pm-group-hd {
+  background: var(--mac-btn-hover);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .pm-group-hd:hover {
+  background: var(--mac-btn-active);
+}
+
+:root[data-platform="darwin"] .pm-flyout-tree {
+  background: var(--mac-surface);
+  border-color: var(--mac-hairline);
+  border-radius: 6px;
+}
+
+:root[data-platform="darwin"] .pm-selbox {
+  background: var(--mac-input-bg);
+  border-color: var(--mac-input-border);
+  border-radius: 6px;
+}
+:root[data-platform="darwin"] .pm-selbox.active,
+:root[data-platform="darwin"] .pm-selbox.active.populated {
+  background: var(--sel-pink-bg);
+  border-color: var(--sel-pink-border);
+}
+:root[data-platform="darwin"] .pm-selbox.populated {
+  background: var(--sel-blue-bg);
+  border-color: var(--sel-blue-border);
+}
+:root[data-platform="darwin"] .pm-selbox-clear {
+  color: var(--ink-muted);
+}
+:root[data-platform="darwin"] .measure-row {
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .measure-row select {
+  background: var(--mac-input-bg);
+  color: var(--ink);
+  border-color: var(--mac-input-border);
+  border-radius: 4px;
+}
+:root[data-platform="darwin"] .pm-chip {
+  background: var(--mac-btn-bg);
+  border-color: var(--mac-hairline-strong);
+  color: var(--ink);
+  border-radius: 4px;
+}
+:root[data-platform="darwin"] .pm-chip button,
+:root[data-platform="darwin"] .pm-chip-x {
+  color: var(--ink-muted);
+}
+
+/* Inputs, Selects, Spinners, Segmented Controls */
+:root[data-platform="darwin"] .pm-row input[type="number"],
+:root[data-platform="darwin"] .pm-row input[type="text"],
+:root[data-platform="darwin"] .pm-row select,
+:root[data-platform="darwin"] .sheet-segments input,
+:root[data-platform="darwin"] .sheet-bend-rows input,
+:root[data-platform="darwin"] .sheet-bend-rows select,
+:root[data-platform="darwin"] .sheet-holes input,
+:root[data-platform="darwin"] .vp-pal-row select,
+:root[data-platform="darwin"] .sf-station select {
+  background: var(--mac-input-bg);
+  color: var(--ink);
+  border: 1px solid var(--mac-input-border);
+  border-radius: 5px;
+}
+:root[data-platform="darwin"] .pm-row input:focus,
+:root[data-platform="darwin"] .pm-row select:focus {
+  border-color: var(--mac-accent);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--mac-accent) 24%, transparent);
+}
+:root[data-platform="darwin"] .sheet-bend-rows input:disabled {
+  background: var(--mac-btn-hover);
+  color: var(--muted);
+}
+:root[data-platform="darwin"] .pm-spin {
+  background: var(--mac-input-bg);
+  border: 1px solid var(--mac-input-border);
+  border-radius: 5px;
+}
+:root[data-platform="darwin"] .pm-spin:focus-within {
+  border-color: var(--mac-accent);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--mac-accent) 24%, transparent);
+}
+:root[data-platform="darwin"] .pm-spin input {
+  background: transparent;
+  color: var(--ink);
+  box-shadow: none !important;
+}
+:root[data-platform="darwin"] .pm-spin-btns {
+  border-left-color: var(--mac-hairline);
+}
+:root[data-platform="darwin"] .pm-spin-btns button {
+  background: var(--mac-btn-hover);
+  color: var(--ink-muted);
+}
+:root[data-platform="darwin"] .pm-spin-btns button:hover {
+  background: var(--mac-btn-active);
+  color: var(--mac-accent);
+}
+
+:root[data-platform="darwin"] .pm-flip,
+:root[data-platform="darwin"] .relbtn,
+:root[data-platform="darwin"] .pm-quick-planes button,
+:root[data-platform="darwin"] .asm-pick-item,
+:root[data-platform="darwin"] .asm-preset-btn,
+:root[data-platform="darwin"] .mate-kind-btn,
+:root[data-platform="darwin"] .sf-station button {
+  background: var(--mac-btn-bg);
+  border: 1px solid var(--mac-input-border);
+  border-radius: 5px;
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .pm-flip:hover,
+:root[data-platform="darwin"] .relbtn:hover,
+:root[data-platform="darwin"] .pm-quick-planes button:hover,
+:root[data-platform="darwin"] .asm-pick-item:hover,
+:root[data-platform="darwin"] .asm-preset-btn:hover,
+:root[data-platform="darwin"] .mate-kind-btn:hover,
+:root[data-platform="darwin"] .sf-station button:not(:disabled):hover {
+  border-color: var(--mac-accent);
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .relbtn.active,
+:root[data-platform="darwin"] .mate-kind-btn.active {
+  background: var(--mac-accent);
+  border-color: var(--mac-accent);
+  color: #ffffff;
+}
+:root[data-platform="darwin"] .relbtn.danger {
+  color: var(--mac-err-text);
+  border-color: var(--mac-err-border);
+}
+:root[data-platform="darwin"] .relbtn.danger:hover {
+  background: var(--mac-err-bg);
+}
+:root[data-platform="darwin"] .rel-glyph {
+  background: var(--mac-ok-bg);
+  border-color: var(--mac-ok-border);
+  color: var(--mac-ok-text);
+}
+
+:root[data-platform="darwin"] .pm-seg {
+  background: var(--mac-btn-hover);
+  border: 1px solid var(--mac-input-border);
+  border-radius: 6px;
+}
+:root[data-platform="darwin"] .pm-seg button {
+  background: transparent;
+  color: var(--ink);
+  border-right-color: var(--mac-hairline);
+}
+:root[data-platform="darwin"] .pm-seg button.on {
+  background: var(--mac-accent);
+  color: #ffffff;
+}
+:root[data-platform="darwin"] .pm-primary-btn {
+  border-radius: 6px;
+  background: var(--mac-accent);
+  border-color: transparent;
+}
+:root[data-platform="darwin"] .sk-corner-pick {
+  background: var(--mac-info-bg);
+  color: var(--mac-info-text);
+  border-radius: 5px;
+}
+
+/* Additional Inspector Sub-Panels (Assembly, Drawing, Design, PMI, Exact, Sheet) */
+:root[data-platform="darwin"] .asm-prefix.fixed { color: var(--mac-info-text); }
+:root[data-platform="darwin"] .asm-prefix.under { color: var(--ink-muted); }
+:root[data-platform="darwin"] .asm-prefix.over { color: var(--gold); }
+:root[data-platform="darwin"] .asm-prefix.err { color: var(--warn); }
+:root[data-platform="darwin"] .asm-step-row {
+  background: var(--mac-surface-card);
+  border-color: var(--mac-hairline);
+  border-radius: 5px;
+}
+:root[data-platform="darwin"] .int-banner.ok {
+  background: var(--mac-ok-bg);
+  border-color: var(--mac-ok-border);
+  color: var(--mac-ok-text);
+}
+:root[data-platform="darwin"] .int-banner.has-err {
+  background: var(--mac-err-bg);
+  border-color: var(--mac-err-border);
+  color: var(--mac-err-text);
+}
+:root[data-platform="darwin"] .int-item {
+  background: var(--mac-btn-bg);
+  border-color: var(--mac-hairline);
+  border-radius: 5px;
+}
+:root[data-platform="darwin"] .int-item:hover,
+:root[data-platform="darwin"] .int-item.active {
+  background: var(--mac-err-bg);
+  border-color: var(--mac-err-border);
+}
+:root[data-platform="darwin"] .int-item-title {
+  color: var(--mac-err-text);
+}
+
+:root[data-platform="darwin"] .vp-pal-card {
+  background: var(--mac-btn-bg);
+  border-color: var(--mac-hairline);
+  border-radius: 6px;
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .vp-pal-card:hover {
+  border-color: var(--mac-accent);
+  background: var(--accent-soft);
+}
+:root[data-platform="darwin"] .vp-pal-card.exploded {
+  border-color: var(--mac-warn-border);
+  background: var(--mac-warn-bg);
+}
+:root[data-platform="darwin"] .vp-pal-glyph { color: var(--mac-accent); }
+:root[data-platform="darwin"] .vp-pal-card.exploded .vp-pal-glyph { color: var(--gold); }
+
+:root[data-platform="darwin"] .bom-mini-table th,
+:root[data-platform="darwin"] .bom-mini-table td {
+  border-color: var(--mac-hairline);
+}
+:root[data-platform="darwin"] .bom-mini-table th {
+  background: var(--mac-btn-hover);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .bom-desc-in {
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .bom-desc-in:focus {
+  background: var(--mac-input-bg);
+}
+
+:root[data-platform="darwin"] .design-heading {
+  background: var(--mac-sidebar-hd-bg);
+  border-bottom-color: var(--mac-hairline);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .design-rows [aria-pressed="true"] small {
+  color: var(--mac-accent);
+}
+:root[data-platform="darwin"] .design-actions button,
+:root[data-platform="darwin"] .design-dialog button {
+  background: var(--mac-btn-bg);
+  border-color: var(--mac-input-border);
+  color: var(--ink);
+  border-radius: 5px;
+}
+:root[data-platform="darwin"] .design-actions .design-primary,
+:root[data-platform="darwin"] .design-dialog .design-primary {
+  background: var(--mac-accent);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+:root[data-platform="darwin"] .sk-projection-list button:hover,
+:root[data-platform="darwin"] .sk-projection-list button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--mac-accent);
+}
+:root[data-platform="darwin"] .sk-projection-list small {
+  color: var(--ink-muted);
+}
+
+:root[data-platform="darwin"] .hole-preview:not(:empty) {
+  background: var(--mac-surface);
+  color: var(--ink);
+  border-color: var(--mac-hairline);
+  border-radius: 6px;
+}
+:root[data-platform="darwin"] .pmi-picks button,
+:root[data-platform="darwin"] #pmi-choice {
+  background: var(--mac-info-bg);
+  border-color: var(--mac-info-border);
+  color: var(--ink);
+  border-radius: 5px;
+}
+:root[data-platform="darwin"] #pmi-choice {
+  background: var(--mac-input-bg);
+}
+:root[data-platform="darwin"] .pmi-node,
+:root[data-platform="darwin"] .pmi-result {
+  border-bottom-color: var(--mac-hairline);
+}
+:root[data-platform="darwin"] .pmi-node b,
+:root[data-platform="darwin"] .pmi-result b {
+  color: var(--mac-accent);
+}
+:root[data-platform="darwin"] .pmi-node small {
+  color: var(--ink-muted);
+}
+:root[data-platform="darwin"] .pmi-node:hover {
+  background: var(--accent-soft);
+}
+:root[data-platform="darwin"] #sk-diagnose.has-issue,
+:root[data-platform="darwin"] #pm-sk-body .redundant {
+  background: var(--mac-warn-bg);
+  color: var(--mac-warn-text);
+}
+:root[data-platform="darwin"] #pm-sk-body .error,
+:root[data-platform="darwin"] .datum-report.error,
+:root[data-platform="darwin"] .sheet-rule-error {
+  color: var(--mac-err-text);
+}
+:root[data-platform="darwin"] #mate-travel {
+  background: var(--mac-surface-card);
+  border-color: var(--mac-hairline);
+  border-radius: 6px;
+}
+:root[data-platform="darwin"] .travel-value b { color: var(--mac-accent); }
+:root[data-platform="darwin"] .travel-track { background: var(--mac-hairline-strong); }
+:root[data-platform="darwin"] .travel-track i { background: var(--mac-accent); }
+:root[data-platform="darwin"] .travel-remaining { color: var(--ink-muted); }
+:root[data-platform="darwin"] .position-mate + .position-mate {
+  border-top-color: var(--mac-hairline);
+}
+:root[data-platform="darwin"] .sf-station > span,
+:root[data-platform="darwin"] #sf-result b {
+  color: var(--mac-accent);
+}
+:root[data-platform="darwin"] #sf-result .sf-warning {
+  color: var(--mac-warn-text);
+}
+
+/* ---- Translucent Frosted-Glass 3D Viewport (Native NSVisualEffectView) & 2D Drawing Stage ---- */
+:root[data-platform="darwin"] .viewport {
+  background: var(--mac-viewport-bg);
+}
+:root[data-platform="darwin"] .viewport #canvas {
+  background: transparent;
+}
+:root[data-platform="darwin"] .drawing-stage {
+  background: #d2d7de;
+}
+:root[data-platform="darwin"][data-theme="dark"] .drawing-stage {
+  background: #23262c;
+}
+:root[data-platform="darwin"] .sheet-tabs {
+  background: var(--mac-statusbar-bg);
+  border-top-color: var(--mac-hairline);
+}
+:root[data-platform="darwin"] .sheet-tab {
+  background: var(--mac-btn-hover);
+  border-color: var(--mac-hairline);
+  color: var(--ink-muted);
+  border-radius: 5px 5px 0 0;
+}
+:root[data-platform="darwin"] .sheet-tab:hover {
+  background: var(--mac-surface);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .sheet-tab.active {
+  background: var(--mac-surface);
+  border-color: var(--mac-accent);
+  color: var(--mac-accent);
+}
+:root[data-platform="darwin"] .sheet-tab-add {
+  background: var(--mac-btn-bg);
+  border-color: var(--mac-hairline);
+  color: var(--ink);
+  border-radius: 5px;
+}
+:root[data-platform="darwin"] .sheet-tabs-meta {
+  color: var(--ink-muted);
+}
+
+/* ---- Floating Viewport HUD Pills (Lightweight Frosted Glass) ---- */
+:root[data-platform="darwin"] .headsup-bar,
+:root[data-platform="darwin"] .breadcrumb,
+:root[data-platform="darwin"] .confirm-corner,
+:root[data-platform="darwin"] .quick-mate-bar {
+  background: var(--mac-hud-bg);
+  backdrop-filter: blur(16px) saturate(1.6);
+  -webkit-backdrop-filter: blur(16px) saturate(1.6);
+  border: 1px solid var(--mac-hairline-strong);
+  border-radius: 8px;
+  box-shadow: var(--mac-shadow-hud);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .htool {
+  color: var(--ink);
+  border-radius: 5px;
+}
+:root[data-platform="darwin"] .htool:hover {
+  background: var(--mac-btn-hover);
+  border-color: transparent;
+}
+:root[data-platform="darwin"] .htool.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--mac-accent) 55%, transparent);
+  color: var(--mac-accent);
+}
+:root[data-platform="darwin"] .hsep,
+:root[data-platform="darwin"] .qm-sep {
+  background: var(--mac-hairline-strong);
+}
+
+:root[data-platform="darwin"] .cc-btn {
+  background: var(--mac-btn-bg);
+  border-color: var(--mac-hairline-strong);
+  border-radius: 6px;
+}
+:root[data-platform="darwin"] .cc-btn.ok:hover {
+  background: var(--mac-ok-bg);
+  border-color: var(--mac-ok-border);
+}
+:root[data-platform="darwin"] .cc-btn.cancel:hover {
+  background: var(--mac-err-bg);
+  border-color: var(--mac-err-border);
+}
+
+:root[data-platform="darwin"] .bc-item {
+  color: var(--ink);
+  border-radius: 5px;
+}
+:root[data-platform="darwin"] .bc-item:hover {
+  background: var(--accent-soft);
+  border-color: transparent;
+}
+:root[data-platform="darwin"] .bc-item.current {
+  color: var(--mac-accent);
+}
+:root[data-platform="darwin"] .bc-sep {
+  color: var(--muted);
+}
+
+:root[data-platform="darwin"] .view-name {
+  background: var(--mac-hud-bg);
+  border-color: var(--mac-hairline-strong);
+  color: var(--ink);
+  border-radius: 5px;
+  box-shadow: var(--mac-shadow-hud);
+}
+:root[data-platform="darwin"] .triad:hover {
+  background: var(--mac-btn-hover);
+}
+
+:root[data-platform="darwin"] .qm-btn {
+  background: var(--mac-btn-bg);
+  border-color: var(--mac-input-border);
+  color: var(--ink);
+  border-radius: 5px;
+}
+:root[data-platform="darwin"] .qm-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--mac-accent);
+}
+:root[data-platform="darwin"] .qm-btn.active {
+  background: var(--mac-accent);
+  border-color: var(--mac-accent);
+  color: #ffffff;
+}
+:root[data-platform="darwin"] .qm-input {
+  background: var(--mac-input-bg);
+  color: var(--ink);
+  border-color: var(--mac-accent);
+  border-radius: 5px;
+}
+
+/* 3D Projected Labels & Relation Badges (Crisp Readability over Frosted Glass) */
+:root[data-platform="darwin"] .lbl {
+  background: rgba(252, 253, 255, 0.90);
+  border-color: rgba(0, 0, 0, 0.18);
+  color: #161b22;
+  border-radius: 4px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.10);
+}
+:root[data-platform="darwin"] .lbl.dim {
+  background: rgba(240, 247, 255, 0.94);
+  border-color: rgba(0, 122, 255, 0.44);
+  color: #0e4f9c;
+}
+:root[data-platform="darwin"] .lbl.dim.driven {
+  background: rgba(246, 248, 251, 0.92);
+  color: rgba(22, 27, 34, 0.68);
+}
+:root[data-platform="darwin"] .lbl.plane {
+  background: rgba(238, 246, 255, 0.88);
+  border-color: rgba(46, 114, 196, 0.42);
+  color: #1e538d;
+}
+:root[data-platform="darwin"] .lbl.rel-badge {
+  background: rgba(230, 247, 236, 0.94);
+  border-color: rgba(31, 138, 76, 0.52);
+  color: #146635;
+}
+:root[data-platform="darwin"] .lbl.rel-badge.conflict {
+  background: rgba(253, 236, 236, 0.96);
+  border-color: rgba(217, 56, 41, 0.56);
+  color: #a4261f;
+}
+:root[data-platform="darwin"] .pmi-label {
+  background: rgba(248, 251, 255, 0.92);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.10);
+}
+:root[data-platform="darwin"] .datum-marker span {
+  background: rgba(252, 253, 255, 0.92);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.10);
+}
+
+:root[data-platform="darwin"][data-theme="dark"] .lbl {
+  background: rgba(34, 37, 44, 0.90);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.34);
+}
+:root[data-platform="darwin"][data-theme="dark"] .lbl.dim {
+  background: rgba(20, 48, 82, 0.92);
+  border-color: rgba(100, 175, 255, 0.55);
+  color: #a8d4ff;
+}
+:root[data-platform="darwin"][data-theme="dark"] .lbl.dim.driven {
+  background: rgba(42, 46, 54, 0.90);
+  color: rgba(255, 255, 255, 0.65);
+}
+:root[data-platform="darwin"][data-theme="dark"] .lbl.plane {
+  background: rgba(24, 46, 70, 0.84);
+  border-color: rgba(100, 165, 230, 0.45);
+  color: #9ecbff;
+}
+:root[data-platform="darwin"][data-theme="dark"] .lbl.rel-badge {
+  background: rgba(22, 74, 42, 0.92);
+  border-color: rgba(74, 210, 120, 0.55);
+  color: #88f0ad;
+}
+:root[data-platform="darwin"][data-theme="dark"] .lbl.rel-badge.conflict {
+  background: rgba(94, 26, 24, 0.94);
+  border-color: rgba(255, 105, 97, 0.60);
+  color: #ffb2ad;
+}
+:root[data-platform="darwin"][data-theme="dark"] .pmi-label {
+  background: rgba(28, 34, 44, 0.92);
+  color: #9ecbff;
+}
+:root[data-platform="darwin"][data-theme="dark"] .pmi-label:hover {
+  background: rgba(36, 44, 58, 0.98);
+  color: #ffffff;
+}
+:root[data-platform="darwin"][data-theme="dark"] .datum-marker span {
+  background: rgba(30, 34, 40, 0.92);
+}
+
+/* ---- High-Opacity Elevated Popovers, Menus & Context Toolbars ---- */
+:root[data-platform="darwin"] .sw-popover,
+:root[data-platform="darwin"] .unit-popup {
+  background: var(--mac-popover-bg);
+  color: var(--ink);
+  border: 1px solid var(--mac-hairline-strong);
+  border-radius: 8px;
+  box-shadow: var(--mac-shadow-popover);
+}
+:root[data-platform="darwin"] .dim-pop-hd {
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .dim-pop-input {
+  background: var(--mac-input-bg);
+  color: var(--ink);
+  border-color: var(--mac-accent);
+  border-radius: 5px;
+}
+:root[data-platform="darwin"] .dim-mini-btn,
+:root[data-platform="darwin"] .sb-btn,
+:root[data-platform="darwin"] .orient-btn {
+  background: var(--mac-btn-bg);
+  border-color: var(--mac-hairline);
+  border-radius: 6px;
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .dim-mini-btn:hover,
+:root[data-platform="darwin"] .sb-btn:hover,
+:root[data-platform="darwin"] .orient-btn:hover,
+:root[data-platform="darwin"] .orient-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--mac-accent);
+  color: var(--mac-accent);
+}
+:root[data-platform="darwin"] .ct-btn {
+  color: var(--ink);
+  border-radius: 5px;
+}
+:root[data-platform="darwin"] .ct-btn:hover {
+  background: var(--accent-soft);
+  border-color: transparent;
+}
+:root[data-platform="darwin"] .ct-btn.danger:hover {
+  background: var(--mac-err-bg);
+  border-color: var(--mac-err-border);
+  color: var(--mac-err-text);
+}
+
+:root[data-platform="darwin"] .ctx-item,
+:root[data-platform="darwin"] .unit-opt {
+  color: var(--ink);
+  border-radius: 5px;
+}
+:root[data-platform="darwin"] .ctx-item:hover,
+:root[data-platform="darwin"] .unit-opt:hover {
+  background: var(--mac-accent);
+  color: #ffffff;
+}
+:root[data-platform="darwin"] .ctx-item:hover .ctx-key,
+:root[data-platform="darwin"] .ctx-item:hover .ctx-check {
+  color: rgba(255, 255, 255, 0.85);
+}
+:root[data-platform="darwin"] .ctx-item.danger {
+  color: var(--mac-err-text);
+}
+:root[data-platform="darwin"] .ctx-item.danger:hover {
+  background: var(--warn);
+  color: #ffffff;
+}
+:root[data-platform="darwin"] .ctx-sep {
+  background: var(--mac-hairline);
+}
+:root[data-platform="darwin"] .unit-opt.active {
+  background: var(--accent-soft);
+  color: var(--mac-accent);
+}
+
+/* ---- Right Collapsible Task Pane ---- */
+:root[data-platform="darwin"] .taskpane-wrap {
+  background: var(--mac-taskpane-bg);
+  border-left: 1px solid var(--mac-hairline);
+}
+:root[data-platform="darwin"] .taskpane-drawer {
+  background: var(--mac-surface);
+  border-right: 1px solid var(--mac-hairline);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .tp-hd {
+  background: var(--mac-surface-2);
+  border-bottom: 1px solid var(--mac-hairline);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .tp-card {
+  background: var(--mac-surface-card);
+  border: 1px solid var(--mac-hairline);
+  border-radius: 7px;
+}
+:root[data-platform="darwin"] .tp-swatch-btn,
+:root[data-platform="darwin"] .tp-view-btn {
+  background: var(--mac-btn-bg);
+  border-color: var(--mac-hairline);
+  border-radius: 5px;
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .tp-swatch-btn:hover,
+:root[data-platform="darwin"] .tp-view-btn:hover {
+  border-color: var(--mac-accent);
+  background: var(--accent-soft);
+}
+:root[data-platform="darwin"] .taskpane {
+  background: transparent;
+}
+:root[data-platform="darwin"] .tp {
+  color: var(--ink-muted);
+}
+:root[data-platform="darwin"] .tp:hover {
+  background: var(--mac-btn-hover);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .tp.active {
+  background: var(--accent-soft);
+  border-left-color: var(--mac-accent);
+  color: var(--mac-accent);
+}
+
+/* ---- Bottom Status Bar ---- */
+:root[data-platform="darwin"] .statusbar {
+  background: var(--mac-statusbar-bg);
+  color: var(--ink-muted);
+  border-top: 1px solid var(--mac-hairline);
+}
+:root[data-platform="darwin"] .stat {
+  border-right-color: var(--mac-hairline);
+}
+:root[data-platform="darwin"] .stat-mode {
+  color: var(--ink);
+  font-weight: 500;
+}
+:root[data-platform="darwin"] .stat-coords {
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .stat.warn,
+:root[data-platform="darwin"] .stat.over {
+  color: var(--warn);
+}
+:root[data-platform="darwin"] .stat.under {
+  color: var(--mac-accent);
+}
+:root[data-platform="darwin"] .stat.ok,
+:root[data-platform="darwin"] .stat.fully {
+  color: var(--ok);
+}
+:root[data-platform="darwin"] .stat-btn:hover {
+  background: var(--mac-btn-hover);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .stat-plat {
+  color: var(--muted);
+}
+
+/* ---- Toast Notification ---- */
+:root[data-platform="darwin"] .toast {
+  background: rgba(32, 34, 40, 0.96);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  box-shadow: var(--mac-shadow-popover);
+}
+:root[data-platform="darwin"] .toast.warn {
+  background: rgba(168, 42, 32, 0.96);
+}
+
+/* ---- Modals & Native-Feeling Dialogs (High-Opacity Elevated Surfaces) ---- */
+:root[data-platform="darwin"] .modal-back,
+:root[data-platform="darwin"] .nd-backdrop {
+  background: rgba(0, 0, 0, 0.34);
+}
+:root[data-platform="darwin"][data-theme="dark"] .modal-back,
+:root[data-platform="darwin"][data-theme="dark"] .nd-backdrop {
+  background: rgba(0, 0, 0, 0.56);
+}
+
+:root[data-platform="darwin"] .modal,
+:root[data-platform="darwin"] .nd-dialog,
+:root[data-platform="darwin"] dialog.design-dialog,
+:root[data-platform="darwin"] dialog.recovery-dialog,
+:root[data-platform="darwin"] .datum-output {
+  background: var(--mac-surface);
+  color: var(--ink);
+  border: 1px solid var(--mac-hairline-strong);
+  border-radius: 10px;
+  box-shadow: var(--mac-shadow-dialog);
+}
+:root[data-platform="darwin"] .nd-header,
+:root[data-platform="darwin"] .design-dialog header {
+  background: var(--mac-surface-2);
+  color: var(--ink);
+  border-bottom: 1px solid var(--mac-hairline);
+}
+:root[data-platform="darwin"] .nd-close {
+  color: var(--ink-muted);
+  border-radius: 5px;
+}
+:root[data-platform="darwin"] .nd-close:hover {
+  background: var(--mac-btn-hover);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .nd-card {
+  background: var(--mac-surface-card);
+  border-color: var(--mac-hairline-strong);
+  border-radius: 8px;
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .nd-card:hover {
+  border-color: var(--mac-accent);
+  background: var(--accent-soft);
+}
+:root[data-platform="darwin"] .nd-card.selected {
+  border-color: var(--mac-accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mac-accent) 26%, transparent);
+}
+:root[data-platform="darwin"] .nd-card-key {
+  background: var(--mac-btn-hover);
+  border-color: var(--mac-hairline);
+  color: var(--ink-muted);
+}
+:root[data-platform="darwin"] .nd-desc,
+:root[data-platform="darwin"] .settings-note {
+  background: var(--mac-surface-2);
+  border-color: var(--mac-hairline);
+  color: var(--ink-muted);
+  border-radius: 6px;
+}
+:root[data-platform="darwin"] .nd-quick-btn,
+:root[data-platform="darwin"] .nd-btn,
+:root[data-platform="darwin"] .modal button {
+  background: var(--mac-btn-bg);
+  border: 1px solid var(--mac-input-border);
+  border-radius: 6px;
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .nd-quick-btn:hover,
+:root[data-platform="darwin"] .nd-btn:hover,
+:root[data-platform="darwin"] .modal button:hover {
+  border-color: var(--mac-accent);
+}
+:root[data-platform="darwin"] .nd-btn.primary,
+:root[data-platform="darwin"] .modal button.primary {
+  background: var(--mac-accent);
+  border-color: transparent;
+  color: #ffffff;
+}
+:root[data-platform="darwin"] .nd-footer,
+:root[data-platform="darwin"] .design-dialog footer {
+  background: var(--mac-surface-2);
+  border-top: 1px solid var(--mac-hairline);
+}
+
+:root[data-platform="darwin"] .modal input,
+:root[data-platform="darwin"] .design-dialog input:not([type="checkbox"]),
+:root[data-platform="darwin"] .design-dialog textarea,
+:root[data-platform="darwin"] .settings-field select,
+:root[data-platform="darwin"] .settings-field input,
+:root[data-platform="darwin"] .component-config select,
+:root[data-platform="darwin"] .tolerance-dialog select,
+:root[data-platform="darwin"] .drive-dialog select,
+:root[data-platform="darwin"] .component-properties select,
+:root[data-platform="darwin"] .sketch-repair select {
+  background: var(--mac-input-bg);
+  color: var(--ink);
+  border: 1px solid var(--mac-input-border);
+  border-radius: 6px;
+}
+:root[data-platform="darwin"] .settings-preview {
+  background: var(--mac-input-bg);
+  border-color: var(--mac-hairline-strong);
+  color: var(--ink);
+  border-radius: 6px;
+}
+:root[data-platform="darwin"] .settings-divider {
+  background: var(--mac-hairline);
+}
+:root[data-platform="darwin"] .design-subtitle {
+  background: var(--mac-btn-hover);
+  color: var(--ink);
+  border-radius: 5px;
+}
+:root[data-platform="darwin"] .history-dialog .history-row,
+:root[data-platform="darwin"] .recovery-list button {
+  background: transparent;
+  color: var(--ink);
+  border-bottom-color: var(--mac-hairline);
+}
+:root[data-platform="darwin"] .recovery-list button:is(:hover, :focus-visible) {
+  background: var(--accent-soft);
+}
+:root[data-platform="darwin"] .recovery-list {
+  border-color: var(--mac-hairline);
+  border-radius: 6px;
+}
+:root[data-platform="darwin"] .recovery-list span {
+  color: var(--ink-muted);
+}
+:root[data-platform="darwin"] .sketch-repair .repair-list {
+  background: var(--mac-input-bg);
+  border-color: var(--mac-hairline);
+}
+:root[data-platform="darwin"] .sketch-repair th {
+  background: var(--mac-surface-2);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .sketch-repair tr.edited,
+:root[data-platform="darwin"] .sketch-repair tbody tr:hover {
+  background: var(--accent-soft);
+}
+:root[data-platform="darwin"] .sketch-repair output {
+  background: var(--mac-info-bg);
+  color: var(--mac-info-text);
+  border-radius: 6px;
+}
+:root[data-platform="darwin"] .sketch-repair small,
+:root[data-platform="darwin"] .sketch-repair p {
+  color: var(--ink-muted);
+}
+:root[data-platform="darwin"] .flat-dialog th {
+  background: var(--mac-surface-2);
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .tolerance-dialog output,
+:root[data-platform="darwin"] .drive-dialog output {
+  background: var(--mac-input-bg);
+  color: var(--ink);
+  border-color: var(--mac-hairline);
+  border-radius: 6px;
+}
+:root[data-platform="darwin"] .component-properties legend {
+  color: var(--ink);
+}
+:root[data-platform="darwin"] .cp-mass output {
+  color: var(--mac-accent);
+}
+:root[data-platform="darwin"] .viewport-failure {
+  background: var(--mac-surface);
+  border-color: var(--mac-warn-border);
+  color: var(--mac-warn-text);
+  border-radius: 8px;
+  box-shadow: var(--mac-shadow-popover);
+}
+
+/* ---- macOS Scrollbars ---- */
+:root[data-platform="darwin"] ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+:root[data-platform="darwin"] ::-webkit-scrollbar-thumb {
+  background: var(--mac-scroll-thumb);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+:root[data-platform="darwin"] ::-webkit-scrollbar-thumb:hover {
+  background: var(--mac-scroll-thumb-hover);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+:root[data-platform="darwin"] ::-webkit-scrollbar-track {
+  background: transparent;
+}
