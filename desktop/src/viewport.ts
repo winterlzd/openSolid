@@ -4307,15 +4307,18 @@ export class Viewport {
         el = document.createElement("div");
         el.style.pointerEvents = "auto";
         el.style.cursor = "pointer";
+        const ptId = pt.id;
         el.addEventListener("pointerdown", (e) => {
           if (e.button !== 0) return;
           e.stopPropagation();
+          const live = this.pointEntries.find((entry) => entry.id === ptId);
+          if (!live) return;
           this.host.onLabelSelect?.(key, e.clientX, e.clientY);
           const item: SelectionItem = {
             kind: "refPoint",
-            id: pt.id,
-            point: { x: pt.pos.x, y: pt.pos.y, z: pt.pos.z },
-            label: pt.name,
+            id: live.id,
+            point: { x: live.pos.x, y: live.pos.y, z: live.pos.z },
+            label: live.name,
           };
           this.applySelectionUpdate([item], e.shiftKey || e.ctrlKey || e.metaKey);
         });
@@ -4342,15 +4345,18 @@ export class Viewport {
         el = document.createElement("div");
         el.style.pointerEvents = "auto";
         el.style.cursor = "pointer";
+        const csId = cs.id;
         el.addEventListener("pointerdown", (e) => {
           if (e.button !== 0) return;
           e.stopPropagation();
+          const live = this.csysEntries.find((entry) => entry.id === csId);
+          if (!live) return;
           this.host.onLabelSelect?.(key, e.clientX, e.clientY);
           const item: SelectionItem = {
             kind: "refCsys",
-            id: cs.id,
-            point: { x: cs.origin.x, y: cs.origin.y, z: cs.origin.z },
-            label: cs.name,
+            id: live.id,
+            point: { x: live.origin.x, y: live.origin.y, z: live.origin.z },
+            label: live.name,
           };
           this.applySelectionUpdate([item], e.shiftKey || e.ctrlKey || e.metaKey);
         });

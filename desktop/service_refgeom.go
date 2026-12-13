@@ -527,20 +527,27 @@ func (s *Solid) MeasureInCSYS(refs []MeasureRef, csysID string) (MeasureResult, 
 		s.mu.Lock()
 		t := s.ws.activeTab()
 		if t != nil && t.kind == DocKindPart {
-			csys = s.findRefCSYS(cid)
-			if csys == nil {
+			found := s.findRefCSYS(cid)
+			if found == nil {
 				s.mu.Unlock()
 				return MeasureResult{}, fmt.Errorf("找不到坐标系 %s", cid)
 			}
-			if csys.Suppressed {
+			name := found.Name
+			if found.Suppressed {
 				s.mu.Unlock()
-				return MeasureResult{}, fmt.Errorf("坐标系 %s 已被压缩", csys.Name)
+				return MeasureResult{}, fmt.Errorf("坐标系 %s 已被压缩", name)
 			}
-			if t.partBuild != nil && t.partBuild.CSYSErrors[csys.ID] != "" {
-				msg := t.partBuild.CSYSErrors[csys.ID]
+			if t.partBuild != nil && t.partBuild.RolledBack[found.ID] {
 				s.mu.Unlock()
-				return MeasureResult{}, fmt.Errorf("坐标系 %s 无效：%s", csys.Name, msg)
+				return MeasureResult{}, fmt.Errorf("坐标系 %s 位于回退栏之后", name)
 			}
+			if t.partBuild != nil && t.partBuild.CSYSErrors[found.ID] != "" {
+				msg := t.partBuild.CSYSErrors[found.ID]
+				s.mu.Unlock()
+				return MeasureResult{}, fmt.Errorf("坐标系 %s 无效：%s", name, msg)
+			}
+			cp := *found
+			csys = &cp
 		}
 		s.mu.Unlock()
 	}
