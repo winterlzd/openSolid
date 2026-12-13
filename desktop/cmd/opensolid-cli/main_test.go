@@ -1,0 +1,434 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+	"github.com/winterlzd/openSolid/desktop/internal/exchange"
+)
+
+func testdataPath(rel string) string {
+	return filepath.Join("..", "..", "testdata", rel)
+}
+
+func runCLI(args ...string) (int, string, string) {
+	var out, errBuf bytes.Buffer
+	code := run(args, &out, &errBuf)
+	return code, out.String(), errBuf.String()
+}
+
+func requireOCCTWorker(t *testing.T) {
+	t.Helper()
+	if !exchange.Available() {
+		t.Skip("OPEN_SOLID_OCCT_WORKER not available; skipping OCCT exact worker subtest")
+	}
+}
+
+func TestCLICommands(t *testing.T) {
+	code, out, errOut := runCLI("commands")
+	if code != 0 {
+		t.Fatalf("commands exited %d: %s", code, errOut)
+	}
+	var payload struct {
+		Count    int              `json:"count"`
+		Commands []map[string]any `json:"commands"`
+	}
+	if err := json.Unmarshal([]byte(out), &payload); err != nil {
+		t.Fatalf("invalid JSON from commands: %v\n%s", err, out)
+	}
+	if payload.Count < 25 || len(payload.Commands) != payload.Count {
+		t.Fatalf("unexpected command count: count=%d len=%d", payload.Count, len(payload.Commands))
+	}
+
+	// Category filter.
+	code, out, errOut = runCLI("commands", "--category", "sketch")
+	if code != 0 {
+		t.Fatalf("commands --category sketch exited %d: %s", code, errOut)
+	}
+	if err := json.Unmarshal([]byte(out), &payload); err != nil {
+		t.Fatalf("invalid filtered JSON: %v", err)
+	}
+	if payload.Count == 0 {
+		t.Fatal("expected sketch commands")
+	}
+	for _, cmd := range payload.Commands {
+		if cmd["category"] != "sketch" {
+			t.Fatalf("expected category sketch, got %v", cmd["category"])
+		}
+	}
+}
+
+func TestCLIBuildConfigAndParameters(t *testing.T) {
+	tmp := t.TempDir()
+	src := testdataPath("r3/plate-family.osd")
+
+	// 1. Build with --config 加厚板 (depth = 2*12 = 24mm, hole dia = 24mm)
+	outCfg := filepath.Join(tmp, "thick.osd")
+	code, out, errOut := runCLI("build", src, "--config", "加厚板", "--out", outCfg, "--json")
+	if code != 0 {
+		t.Fatalf("build --config failed (%d): %s", code, errOut)
+	}
+	var buildRes struct {
+		ActiveID  string  `json:"activeId"`
+		BodyCount int     `json:"bodyCount"`
+		Volume    float64 `json:"volume"`
+	}
+	if err := json.Unmarshal([]byte(out), &buildRes); err != nil {
+		t.Fatalf("decode build json: %v\n%s", err, out)
+	}
+	if buildRes.ActiveID != "cfg18" || buildRes.BodyCount != 1 {
+		t.Fatalf("unexpected build result: %+v", buildRes)
+	}
+
+	// 2. Build with --set variable overrides (thickness=20mm, hole dia=10mm)
+	outSet := filepath.Join(tmp, "custom.osd")
+	code, out, errOut = runCLI("build", src, "--set", "厚度=20mm", "--set", "孔径=10mm", "--out", outSet, "--json")
+	if code != 0 {
+		t.Fatalf("build --set failed (%d): %s", code, errOut)
+	}
+	if err := json.Unmarshal([]byte(out), &buildRes); err != nil {
+		t.Fatalf("decode build --set json: %v", err)
+	}
+	if buildRes.Volume <= 80000 {
+		t.Fatalf("expected thicker plate volume > 80000, got %v", buildRes.Volume)
+	}
+
+	// Reload saved file and confirm persisted parameters & geometry.
+	raw, err := os.ReadFile(outSet)
+	if err != nil {
+		t.Fatalf("read saved file: %v", err)
+	}
+	reloaded, err := cad.UnmarshalDocument(raw)
+	if err != nil {
+		t.Fatalf("unmarshal saved file: %v", err)
+	}
+	if b := reloaded.Rebuild(); len(b.Bodies) != 1 {
+		t.Fatalf("reloaded rebuild bodies=%d", len(b.Bodies))
+	}
+
+	// 3. In-place build without --out on a copied fixture without initial DesignTable.
+	copyPath := filepath.Join(tmp, "countersunk.osd")
+	origRaw, err := os.ReadFile(testdataPath("r2/countersunk-plate.osd"))
+	if err != nil {
+		t.Fatalf("read countersunk-plate: %v", err)
+	}
+	if err := os.WriteFile(copyPath, origRaw, 0o644); err != nil {
+		t.Fatalf("write copy: %v", err)
+	}
+	origDoc, err := cad.UnmarshalDocument(origRaw)
+	if err != nil {
+		t.Fatalf("unmarshal countersunk-plate: %v", err)
+	}
+	ds := origDoc.DesignState()
+	if len(ds.Parameters) == 0 {
+		t.Fatal("expected parameters in countersunk-plate")
+	}
+	firstParam := ds.Parameters[0].Key
+	code, _, errOut = runCLI("build", copyPath, "--set", firstParam+"=18")
+	if code != 0 {
+		t.Fatalf("in-place build failed (%d): %s", code, errOut)
+	}
+
+	// 4. Error paths: unknown parameter, unknown config.
+	if code, _, _ := runCLI("build", src, "--set", "nonexistent=10", "--out", filepath.Join(tmp, "bad.osd")); code == 0 {
+		t.Fatal("expected non-zero exit for unknown --set parameter")
+	}
+	if code, _, _ := runCLI("build", src, "--config", "does-not-exist", "--out", filepath.Join(tmp, "bad2.osd")); code == 0 {
+		t.Fatal("expected non-zero exit for unknown --config")
+	}
+}
+
+func TestCLIInspectFixtures(t *testing.T) {
+	// Part inspect (JSON + Exact when OCCT worker is available).
+	code, out, errOut := runCLI("inspect", testdataPath("r3/plate-family.osd"), "--json")
+	if code != 0 {
+		t.Fatalf("inspect part failed (%d): %s", code, errOut)
+	}
+	var partInfo map[string]any
+	if err := json.Unmarshal([]byte(out), &partInfo); err != nil {
+		t.Fatalf("decode inspect part json: %v", err)
+	}
+	if partInfo["docKind"] != "part" || partInfo["watertight"] != true {
+		t.Fatalf("unexpected part inspect: %+v", partInfo)
+	}
+	if partInfo["volume"].(float64) <= 0 || partInfo["mass"].(float64) <= 0 {
+		t.Fatalf("expected positive volume and mass: %+v", partInfo)
+	}
+
+	// Assembly inspect (JSON).
+	code, out, errOut = runCLI("inspect", testdataPath("r5/rigid-guide.osa"), "--json")
+	if code != 0 {
+		t.Fatalf("inspect assembly failed (%d): %s", code, errOut)
+	}
+	var asmInfo map[string]any
+	if err := json.Unmarshal([]byte(out), &asmInfo); err != nil {
+		t.Fatalf("decode inspect assembly json: %v", err)
+	}
+	if asmInfo["docKind"] != "assembly" || int(asmInfo["componentCount"].(float64)) == 0 {
+		t.Fatalf("unexpected assembly inspect: %+v", asmInfo)
+	}
+
+	// Drawing inspect (JSON).
+	code, out, errOut = runCLI("inspect", testdataPath("r1/plate.osdrw"), "--json")
+	if code != 0 {
+		t.Fatalf("inspect drawing failed (%d): %s", code, errOut)
+	}
+	var drwInfo map[string]any
+	if err := json.Unmarshal([]byte(out), &drwInfo); err != nil {
+		t.Fatalf("decode inspect drawing json: %v", err)
+	}
+	if drwInfo["docKind"] != "drawing" || drwInfo["exportReady"] != true {
+		t.Fatalf("unexpected drawing inspect: %+v", drwInfo)
+	}
+
+	// Exact OCCT inspection on part and assembly.
+	t.Run("exact-occt", func(t *testing.T) {
+		requireOCCTWorker(t)
+		code, out, errOut := runCLI("inspect", testdataPath("r3/plate-family.osd"), "--json", "--exact")
+		if code != 0 {
+			t.Fatalf("inspect part --exact failed (%d): %s", code, errOut)
+		}
+		var rep map[string]any
+		if err := json.Unmarshal([]byte(out), &rep); err != nil {
+			t.Fatalf("decode exact part inspect json: %v", err)
+		}
+		if rep["exactReport"] == nil {
+			t.Fatalf("expected exactReport in inspect --exact output")
+		}
+
+		code, out, errOut = runCLI("inspect", testdataPath("r5/rigid-guide.osa"), "--json", "--exact")
+		if code != 0 {
+			t.Fatalf("inspect assembly --exact failed (%d): %s", code, errOut)
+		}
+		if err := json.Unmarshal([]byte(out), &rep); err != nil {
+			t.Fatalf("decode exact assembly inspect json: %v", err)
+		}
+		if rep["exactReport"] == nil {
+			t.Fatalf("expected exactReport in assembly inspect --exact output")
+		}
+	})
+}
+
+func TestCLIExportPartBatchAndFormats(t *testing.T) {
+	tmp := t.TempDir()
+	partPath := testdataPath("r3/plate-family.osd")
+
+	// Mesh & 2D formats on part.
+	for _, tc := range []struct {
+		format string
+		file   string
+		check  func(t *testing.T, data []byte)
+	}{
+		{
+			format: "stl",
+			file:   "part.stl",
+			check: func(t *testing.T, data []byte) {
+				if len(data) < 84 {
+					t.Fatalf("STL too short: %d", len(data))
+				}
+			},
+		},
+		{
+			format: "obj",
+			file:   "part.obj",
+			check: func(t *testing.T, data []byte) {
+				if !strings.Contains(string(data), "v ") || !strings.Contains(string(data), "f ") {
+					t.Fatal("invalid OBJ content")
+				}
+			},
+		},
+		{
+			format: "3mf",
+			file:   "part.3mf",
+			check: func(t *testing.T, data []byte) {
+				zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+				if err != nil || len(zr.File) < 3 {
+					t.Fatalf("invalid 3MF zip: %v", err)
+				}
+			},
+		},
+		{
+			format: "step",
+			file:   "part.step",
+			check: func(t *testing.T, data []byte) {
+				if !strings.Contains(string(data), "ISO-10303-21;") {
+					t.Fatal("invalid STEP header")
+				}
+			},
+		},
+		{
+			format: "dxf",
+			file:   "sketch.dxf",
+			check: func(t *testing.T, data []byte) {
+				if !strings.Contains(string(data), "ENTITIES") || !strings.Contains(string(data), "EOF") {
+					t.Fatal("invalid DXF content")
+				}
+			},
+		},
+	} {
+		outPath := filepath.Join(tmp, tc.file)
+		code, _, errOut := runCLI("export", partPath, "--format", tc.format, "--out", outPath)
+		if code != 0 {
+			t.Fatalf("export %s failed (%d): %s", tc.format, code, errOut)
+		}
+		data, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatalf("read exported %s: %v", tc.file, err)
+		}
+		tc.check(t, data)
+	}
+
+	// Batch export (--config all) to STL.
+	batchDir := filepath.Join(tmp, "batch-stl")
+	code, out, errOut := runCLI("export", partPath, "--format", "stl", "--config", "all", "--out", batchDir, "--json")
+	if code != 0 {
+		t.Fatalf("batch export stl failed (%d): %s", code, errOut)
+	}
+	var batchRes struct {
+		Exports []batchExportItem `json:"exports"`
+	}
+	if err := json.Unmarshal([]byte(out), &batchRes); err != nil {
+		t.Fatalf("decode batch export json: %v", err)
+	}
+	if len(batchRes.Exports) != 3 {
+		t.Fatalf("expected 3 batch exports for plate-family, got %d", len(batchRes.Exports))
+	}
+	for _, item := range batchRes.Exports {
+		if st, err := os.Stat(item.Path); err != nil || st.Size() < 84 {
+			t.Fatalf("missing or invalid batch output %+v: %v", item, err)
+		}
+	}
+
+	// Assembly export (STEP + STL + 3MF).
+	asmPath := testdataPath("r5/rigid-guide.osa")
+	for _, fmtName := range []string{"step", "stl", "3mf"} {
+		dst := filepath.Join(tmp, "asm."+fmtName)
+		if code, _, errOut := runCLI("export", asmPath, "--format", fmtName, "--out", dst); code != 0 {
+			t.Fatalf("assembly export %s failed (%d): %s", fmtName, code, errOut)
+		}
+	}
+
+	// Exact OCCT STEP & IGES export + batch STEP export.
+	t.Run("exact-occt-export", func(t *testing.T) {
+		requireOCCTWorker(t)
+		igesOut := filepath.Join(tmp, "part.iges")
+		code, out, errOut := runCLI("export", partPath, "--format", "iges", "--out", igesOut, "--json")
+		if code != 0 {
+			t.Fatalf("export iges failed (%d): %s", code, errOut)
+		}
+		var igRes map[string]any
+		if err := json.Unmarshal([]byte(out), &igRes); err != nil || igRes["mode"] != "exact" {
+			t.Fatalf("unexpected iges export output: %s", out)
+		}
+
+		batchStepDir := filepath.Join(tmp, "batch-step")
+		code, out, errOut = runCLI("export", partPath, "--format", "step-exact", "--config", "all", "--out", batchStepDir, "--json")
+		if code != 0 {
+			t.Fatalf("batch export step-exact failed (%d): %s", code, errOut)
+		}
+		if err := json.Unmarshal([]byte(out), &batchRes); err != nil || len(batchRes.Exports) != 3 {
+			t.Fatalf("unexpected batch step-exact result: %v %s", err, out)
+		}
+		for _, item := range batchRes.Exports {
+			data, err := os.ReadFile(item.Path)
+			if err != nil || !strings.Contains(string(data), "ISO-10303-21;") || item.Mode != "exact" {
+				t.Fatalf("invalid exact STEP batch file %+v: %v", item, err)
+			}
+		}
+	})
+}
+
+func TestCLIDrawingExport(t *testing.T) {
+	tmp := t.TempDir()
+	drwPath := testdataPath("r1/plate.osdrw")
+
+	for _, tc := range []struct {
+		format string
+		file   string
+		prefix string
+	}{
+		{"pdf", "plate.pdf", "%PDF-1.4"},
+		{"svg", "plate.svg", "<?xml"},
+		{"dxf", "plate.dxf", "0\nSECTION"},
+	} {
+		outPath := filepath.Join(tmp, tc.file)
+		code, _, errOut := runCLI("drawing", drwPath, "--export", tc.format, "--out", outPath)
+		if code != 0 {
+			t.Fatalf("drawing --export %s failed (%d): %s", tc.format, code, errOut)
+		}
+		data, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", tc.file, err)
+		}
+		if !strings.Contains(string(data), tc.prefix) {
+			t.Fatalf("unexpected %s output header", tc.format)
+		}
+	}
+
+	// Drawing with broken dimension must fail export.
+	badOut := filepath.Join(tmp, "broken.pdf")
+	if code, _, _ := runCLI("drawing", testdataPath("r1/missing-hole.osdrw"), "--export", "pdf", "--out", badOut); code == 0 {
+		t.Fatal("expected non-zero exit for drawing with broken dimension link")
+	}
+}
+
+func TestCLICheckHealthAndStrictExact(t *testing.T) {
+	// Passing part & assembly & drawing.
+	for _, f := range []string{
+		testdataPath("r2/countersunk-plate.osd"),
+		testdataPath("r3/plate-family.osd"),
+		testdataPath("r5/rigid-guide.osa"),
+		testdataPath("r1/plate.osdrw"),
+	} {
+		code, out, errOut := runCLI("check", f, "--strict-exact", "--json")
+		if code != 0 {
+			t.Fatalf("expected PASS for %s, got exit %d: out=%s err=%s", f, code, out, errOut)
+		}
+		var rep map[string]any
+		if err := json.Unmarshal([]byte(out), &rep); err != nil || rep["passed"] != true {
+			t.Fatalf("expected passed=true JSON for %s, got: %s", f, out)
+		}
+	}
+
+	// Failing empty-body part (loose-end.osd).
+	if code, _, _ := runCLI("check", testdataPath("r4/loose-end.osd")); code == 0 {
+		t.Fatal("expected non-zero exit for loose-end.osd")
+	}
+
+	// Mesh-only part (weldment-frame.osd): passes normal check, fails --strict-exact.
+	if code, out, errOut := runCLI("check", testdataPath("phase0/weldment-frame.osd")); code != 0 {
+		t.Fatalf("expected weldment-frame.osd normal check to pass, got %d: out=%s err=%s", code, out, errOut)
+	}
+	if code, _, _ := runCLI("check", testdataPath("phase0/weldment-frame.osd"), "--strict-exact"); code == 0 {
+		t.Fatal("expected weldment-frame.osd to fail --strict-exact")
+	}
+
+	// Broken drawing (missing-hole.osdrw): fails check.
+	if code, _, _ := runCLI("check", testdataPath("r1/missing-hole.osdrw")); code == 0 {
+		t.Fatal("expected missing-hole.osdrw to fail check")
+	}
+}
+
+func TestCLIBinaryExecutionSmoke(t *testing.T) {
+	binPath := filepath.Join(t.TempDir(), "opensolid-cli")
+	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build opensolid-cli failed: %v\n%s", err, string(out))
+	}
+
+	cmd := exec.Command(binPath, "check", testdataPath("r3/plate-family.osd"), "--strict-exact")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("opensolid-cli binary check failed: %v\n%s", err, string(out))
+	}
+	if !strings.Contains(string(out), "PASS:") {
+		t.Fatalf("unexpected binary output: %s", string(out))
+	}
+}
