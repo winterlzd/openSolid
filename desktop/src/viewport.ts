@@ -12,6 +12,8 @@ import type {
   EdgeGroupView as MygoEdgeGroupView,
   RefPlaneView as MygoRefPlaneView,
   RefAxisView as MygoRefAxisView,
+  RefPointView as MygoRefPointView,
+  RefCSYSView as MygoRefCSYSView,
   Entity,
   Vec2,
   Vec3,
@@ -29,7 +31,7 @@ export type StandardView =
 export type ScenePreset = "studio" | "plain" | "dark" | "blueprint" | "plainWhite" | "threePoint";
 export type SelectionFilter = "all" | "face" | "edge" | "vertex" | "body" | "plane" | "sketch";
 export type SelectionKind =
-  | "face" | "edge" | "vertex" | "body" | "plane" | "axis" | "origin"
+  | "face" | "edge" | "vertex" | "body" | "plane" | "axis" | "refPoint" | "refCsys" | "origin"
   | "sketchEntity" | "sketchPoint" | "dimension" | "relation"
   | "component" | "mate" | "drawingView" | "bom" | "balloon";
 export type PickKind = SelectionKind | "none" | "handle";
@@ -135,11 +137,21 @@ export interface RefAxisView extends MygoRefAxisView {
   hidden?: boolean;
 }
 
+export interface RefPointView extends MygoRefPointView {
+  hidden?: boolean;
+}
+
+export interface RefCSYSView extends MygoRefCSYSView {
+  hidden?: boolean;
+}
+
 export interface SnapshotEx extends Snapshot {
   bodiesUnchanged?: boolean;
   rollbackAfterId?: string;
   refPlanes?: RefPlaneView[];
   refAxes?: RefAxisView[];
+  refPoints?: RefPointView[];
+  refCsys?: RefCSYSView[];
   bodies: BodyViewEx[];
   sketch: SketchViewEx | null;
   sketches: SketchViewEx[];
@@ -324,6 +336,32 @@ interface AxisEntry {
   line: THREE.Line;
 }
 
+interface RefPointEntry {
+  id: string;
+  name: string;
+  pos: THREE.Vector3;
+  hidden: boolean;
+  suppressed: boolean;
+  rolledBack: boolean;
+  group: THREE.Group;
+  dot: THREE.Mesh;
+  cross: THREE.LineSegments;
+}
+
+interface RefCSYSEntry {
+  id: string;
+  name: string;
+  origin: THREE.Vector3;
+  xAxis: THREE.Vector3;
+  yAxis: THREE.Vector3;
+  zAxis: THREE.Vector3;
+  hidden: boolean;
+  suppressed: boolean;
+  rolledBack: boolean;
+  group: THREE.Group;
+  originDot: THREE.Mesh;
+}
+
 const AXIS_COLORS = { x: "#d0432d", y: "#389448", z: "#2f68c4" };
 const COLOR_HOVER = "#ff8b1a";
 const COLOR_SELECT = "#2b7cff";
@@ -435,6 +473,10 @@ export class Viewport {
   private lastBodyRev: number | null = null;
   private planeEntries: PlaneEntry[] = [];
   private axisEntries: AxisEntry[] = [];
+  private pointEntries: RefPointEntry[] = [];
+  private csysEntries: RefCSYSEntry[] = [];
+  private refPointPreviewGroup = new THREE.Group();
+  private refCsysPreviewGroup = new THREE.Group();
   private originGroup = new THREE.Group();
 
   // Selection & hover visual meshes
@@ -523,6 +565,8 @@ export class Viewport {
   private hoverSketchId: string | null = null;
   private selectedPlaneKeys = new Set<string>();
   private hoverPlaneKey: string | null = null;
+  private selectedRefPointIds = new Set<string>();
+  private selectedRefCsysIds = new Set<string>();
   private bodyAppearances = new Map<string, { color?: string; opacity?: number; visible?: boolean }>();
 
   // Camera animation & view history
@@ -1080,7 +1124,30 @@ export class Viewport {
       }
     }
     for (const a of this.axisEntries) {
-      a.line.visible = this.visibility.axes && !this.visibility.hiddenIds.has(a.id);
+      a.line.visible = this.visibility.axes && !this.visibility.hiddenIds.has(a.id) && !this.visibility.hiddenIds.has(`refAxis:${a.id}`);
+    }
+    const inSketch = !!this.snap?.sketch;
+    for (const pt of this.pointEntries) {
+      const hidden = pt.hidden || pt.suppressed || pt.rolledBack ||
+        this.visibility.hiddenIds.has(pt.id) || this.visibility.hiddenIds.has(`refPoint:${pt.id}`);
+      pt.group.visible = !hidden && !inSketch;
+      const isSel = this.selectedRefPointIds.has(pt.id);
+      const dotMat = pt.dot.material as THREE.MeshBasicMaterial;
+      const crossMat = pt.cross.material as THREE.LineBasicMaterial;
+      if (isSel) {
+        dotMat.color.set(COLOR_SELECT);
+        crossMat.color.set(COLOR_SELECT);
+      } else {
+        dotMat.color.set("#2ebd6b");
+        crossMat.color.set("#1c7a45");
+      }
+    }
+    for (const cs of this.csysEntries) {
+      const hidden = cs.hidden || cs.suppressed || cs.rolledBack ||
+        this.visibility.hiddenIds.has(cs.id) || this.visibility.hiddenIds.has(`refCsys:${cs.id}`);
+      cs.group.visible = !hidden && !inSketch;
+      const isSel = this.selectedRefCsysIds.has(cs.id);
+      (cs.originDot.material as THREE.MeshBasicMaterial).color.set(isSel ? COLOR_SELECT : "#f2c64d");
     }
   }
 
@@ -1103,6 +1170,126 @@ export class Viewport {
     );
     this.originGroup.add(dot);
     this.helpers.add(this.originGroup);
+    this.refPointPreviewGroup.visible = false;
+    this.refCsysPreviewGroup.visible = false;
+    this.helpers.add(this.refPointPreviewGroup);
+    this.helpers.add(this.refCsysPreviewGroup);
+  }
+
+  private buildCrosshairMesh(pos: THREE.Vector3, dotColor: string, crossColor: string, arm = 4.2, radius = 1.25) {
+    const group = new THREE.Group();
+    group.position.copy(pos);
+    const dot = new THREE.Mesh(
+      new THREE.SphereGeometry(radius, 14, 10),
+      new THREE.MeshBasicMaterial({ color: dotColor, depthTest: false }),
+    );
+    dot.renderOrder = 25;
+    const crossGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(-arm, 0, 0), new THREE.Vector3(arm, 0, 0),
+      new THREE.Vector3(0, -arm, 0), new THREE.Vector3(0, arm, 0),
+      new THREE.Vector3(0, 0, -arm), new THREE.Vector3(0, 0, arm),
+    ]);
+    const cross = new THREE.LineSegments(
+      crossGeo,
+      new THREE.LineBasicMaterial({ color: crossColor, depthTest: false, transparent: true, opacity: 0.92 }),
+    );
+    cross.renderOrder = 24;
+    group.add(cross, dot);
+    return { group, dot, cross };
+  }
+
+  private buildCSYSTriadGroup(
+    origin: THREE.Vector3,
+    xAxis: THREE.Vector3,
+    yAxis: THREE.Vector3,
+    zAxis: THREE.Vector3,
+    len = 22,
+    opacity = 0.95,
+  ) {
+    const group = new THREE.Group();
+    group.position.copy(origin);
+    const axes: { dir: THREE.Vector3; color: string }[] = [
+      { dir: xAxis.clone().normalize(), color: AXIS_COLORS.x },
+      { dir: yAxis.clone().normalize(), color: AXIS_COLORS.y },
+      { dir: zAxis.clone().normalize(), color: AXIS_COLORS.z },
+    ];
+    const up = new THREE.Vector3(0, 1, 0);
+    for (const a of axes) {
+      if (a.dir.lengthSq() < 0.25) continue;
+      const shaftLen = len * 0.82;
+      const headLen = len * 0.24;
+      const geo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0, 0),
+        a.dir.clone().multiplyScalar(shaftLen),
+      ]);
+      const line = new THREE.Line(
+        geo,
+        new THREE.LineBasicMaterial({ color: a.color, depthTest: false, transparent: true, opacity }),
+      );
+      line.renderOrder = 24;
+      const cone = new THREE.Mesh(
+        new THREE.ConeGeometry(len * 0.085, headLen, 12),
+        new THREE.MeshBasicMaterial({ color: a.color, depthTest: false, transparent: true, opacity }),
+      );
+      cone.position.copy(a.dir).multiplyScalar(shaftLen + headLen * 0.35);
+      cone.quaternion.setFromUnitVectors(up, a.dir);
+      cone.renderOrder = 25;
+      group.add(line, cone);
+    }
+    const originDot = new THREE.Mesh(
+      new THREE.SphereGeometry(len * 0.075, 14, 10),
+      new THREE.MeshBasicMaterial({ color: "#f2c64d", depthTest: false }),
+    );
+    originDot.renderOrder = 26;
+    group.add(originDot);
+    return { group, originDot };
+  }
+
+  private disposeGroupChildren(group: THREE.Group) {
+    while (group.children.length > 0) {
+      const child = group.children[0]!;
+      group.remove(child);
+      if (child instanceof THREE.Group) {
+        this.disposeGroupChildren(child);
+      } else {
+        const obj = child as THREE.Mesh | THREE.Line | THREE.LineSegments;
+        obj.geometry?.dispose();
+        const m = obj.material;
+        if (Array.isArray(m)) m.forEach((mm) => mm.dispose());
+        else m?.dispose();
+      }
+    }
+  }
+
+  setRefPointPreview(pos: Vec3 | null) {
+    this.disposeGroupChildren(this.refPointPreviewGroup);
+    if (!pos) {
+      this.refPointPreviewGroup.visible = false;
+      this.invalidate();
+      return;
+    }
+    const p = new THREE.Vector3(pos.x, pos.y, pos.z);
+    const { group } = this.buildCrosshairMesh(p, "#ff9800", "#ff9800", 5.8, 1.65);
+    this.refPointPreviewGroup.add(group);
+    this.refPointPreviewGroup.visible = true;
+    this.invalidate();
+  }
+
+  setRefCSYSPreview(frame: { origin: Vec3; xAxis: Vec3; yAxis: Vec3; zAxis: Vec3 } | null) {
+    this.disposeGroupChildren(this.refCsysPreviewGroup);
+    if (!frame) {
+      this.refCsysPreviewGroup.visible = false;
+      this.invalidate();
+      return;
+    }
+    const o = new THREE.Vector3(frame.origin.x, frame.origin.y, frame.origin.z);
+    const x = new THREE.Vector3(frame.xAxis.x, frame.xAxis.y, frame.xAxis.z);
+    const y = new THREE.Vector3(frame.yAxis.x, frame.yAxis.y, frame.yAxis.z);
+    const z = new THREE.Vector3(frame.zAxis.x, frame.zAxis.y, frame.zAxis.z);
+    const { group } = this.buildCSYSTriadGroup(o, x, y, z, 26, 0.98);
+    this.refCsysPreviewGroup.add(group);
+    this.refCsysPreviewGroup.visible = true;
+    this.invalidate();
   }
 
   private attach(canvas: HTMLCanvasElement) {
@@ -2092,6 +2279,43 @@ export class Viewport {
       return makeNone();
     }
 
+    if (filter === "all" || filter === "vertex") {
+      // Check Reference Points first so users can reliably pick them over faces/edges.
+      for (const pt of this.pointEntries) {
+        if (!pt.group.visible) continue;
+        const pr = this.project(pt.pos);
+        if (!pr.behind && Math.hypot(pr.x - x, pr.y - y) <= 11) {
+          return {
+            kind: "refPoint",
+            id: pt.id,
+            point: { x: pt.pos.x, y: pt.pos.y, z: pt.pos.z },
+            normal: { x: 0, y: 1, z: 0 },
+            bodyId: "",
+            vertex: { x: pt.pos.x, y: pt.pos.y, z: pt.pos.z },
+            distance: this.camera.position.distanceTo(pt.pos),
+            screenX: x,
+            screenY: y,
+          };
+        }
+      }
+      // Check Reference Coordinate Systems (origin hit).
+      for (const cs of this.csysEntries) {
+        if (!cs.group.visible) continue;
+        const pr = this.project(cs.origin);
+        if (!pr.behind && Math.hypot(pr.x - x, pr.y - y) <= 11) {
+          return {
+            kind: "refCsys",
+            id: cs.id,
+            point: { x: cs.origin.x, y: cs.origin.y, z: cs.origin.z },
+            normal: { x: cs.zAxis.x, y: cs.zAxis.y, z: cs.zAxis.z },
+            bodyId: "",
+            distance: this.camera.position.distanceTo(cs.origin),
+            screenX: x,
+            screenY: y,
+          };
+        }
+      }
+    }
     if (allow("vertex")) {
       const v = this.pickVertexDetailed(x, y, filter === "vertex" ? 11 : 7);
       if (v) {
@@ -2401,6 +2625,8 @@ export class Viewport {
     const facePositions: number[] = [];
     const verts: number[] = [];
     const planeKeys = new Set<string>();
+    const refPointIds = new Set<string>();
+    const refCsysIds = new Set<string>();
     const sketchIds: string[] = [];
     const compIds: string[] = [];
 
@@ -2441,6 +2667,10 @@ export class Viewport {
         }
       } else if (item.kind === "plane" && item.planeKey) {
         planeKeys.add(item.planeKey);
+      } else if (item.kind === "refPoint") {
+        refPointIds.add(item.id);
+      } else if (item.kind === "refCsys") {
+        refCsysIds.add(item.id);
       } else if (item.kind === "sketchEntity" && item.entityId) {
         sketchIds.push(item.entityId);
       }
@@ -2470,6 +2700,8 @@ export class Viewport {
       this.selectedVertices.visible = false;
     }
     this.selectedPlaneKeys = planeKeys;
+    this.selectedRefPointIds = refPointIds;
+    this.selectedRefCsysIds = refCsysIds;
     this.syncPlaneAndAxisVisibility();
     this.setHighlightSketchEntities(sketchIds, this.hoverSketchId);
     this.invalidate();
@@ -2680,6 +2912,57 @@ export class Viewport {
       line.computeLineDistances();
       this.helpers.add(line);
       this.axisEntries.push({ id: ax.id, name: ax.name, origin: o, dir: d, line });
+    }
+
+    // Sync Reference Points
+    for (const pt of this.pointEntries) {
+      this.helpers.remove(pt.group);
+      this.disposeGroupChildren(pt.group);
+    }
+    this.pointEntries = [];
+    for (const rp of snap.refPoints ?? []) {
+      const pos = new THREE.Vector3(rp.pos.x, rp.pos.y, rp.pos.z);
+      const { group, dot, cross } = this.buildCrosshairMesh(pos, "#2ebd6b", "#1c7a45", 4.2, 1.25);
+      this.helpers.add(group);
+      this.pointEntries.push({
+        id: rp.id,
+        name: rp.name,
+        pos,
+        hidden: !!rp.hidden,
+        suppressed: !!rp.suppressed,
+        rolledBack: !!rp.rolledBack,
+        group,
+        dot,
+        cross,
+      });
+    }
+
+    // Sync Reference Coordinate Systems
+    for (const cs of this.csysEntries) {
+      this.helpers.remove(cs.group);
+      this.disposeGroupChildren(cs.group);
+    }
+    this.csysEntries = [];
+    for (const cs of snap.refCsys ?? []) {
+      const origin = new THREE.Vector3(cs.origin.x, cs.origin.y, cs.origin.z);
+      const xAxis = new THREE.Vector3(cs.xAxis.x, cs.xAxis.y, cs.xAxis.z);
+      const yAxis = new THREE.Vector3(cs.yAxis.x, cs.yAxis.y, cs.yAxis.z);
+      const zAxis = new THREE.Vector3(cs.zAxis.x, cs.zAxis.y, cs.zAxis.z);
+      const { group, originDot } = this.buildCSYSTriadGroup(origin, xAxis, yAxis, zAxis, 22, 0.94);
+      this.helpers.add(group);
+      this.csysEntries.push({
+        id: cs.id,
+        name: cs.name,
+        origin,
+        xAxis,
+        yAxis,
+        zAxis,
+        hidden: !!cs.hidden,
+        suppressed: !!cs.suppressed,
+        rolledBack: !!cs.rolledBack,
+        group,
+        originDot,
+      });
     }
   }
 
@@ -4013,6 +4296,76 @@ export class Viewport {
       } else {
         el.style.display = "";
         el.style.translate = `${pr.x}px ${pr.y}px`;
+      }
+    }
+    for (const pt of this.pointEntries) {
+      if (!pt.group.visible) continue;
+      const key = `refPoint:${pt.id}`;
+      activeKeys.add(key);
+      let el = this.planeLabelEls.get(key);
+      if (!el) {
+        el = document.createElement("div");
+        el.style.pointerEvents = "auto";
+        el.style.cursor = "pointer";
+        el.addEventListener("pointerdown", (e) => {
+          if (e.button !== 0) return;
+          e.stopPropagation();
+          this.host.onLabelSelect?.(key, e.clientX, e.clientY);
+          const item: SelectionItem = {
+            kind: "refPoint",
+            id: pt.id,
+            point: { x: pt.pos.x, y: pt.pos.y, z: pt.pos.z },
+            label: pt.name,
+          };
+          this.applySelectionUpdate([item], e.shiftKey || e.ctrlKey || e.metaKey);
+        });
+        this.planeLayer.appendChild(el);
+        this.planeLabelEls.set(key, el);
+      }
+      if (el.textContent !== pt.name) el.textContent = pt.name;
+      const cls = `lbl refpt${this.selectedRefPointIds.has(pt.id) ? " sel" : ""}`;
+      if (el.className !== cls) el.className = cls;
+      const pr = this.project(pt.pos);
+      if (pr.behind) {
+        el.style.display = "none";
+      } else {
+        el.style.display = "";
+        el.style.translate = `${pr.x + 10}px ${pr.y - 10}px`;
+      }
+    }
+    for (const cs of this.csysEntries) {
+      if (!cs.group.visible) continue;
+      const key = `refCsys:${cs.id}`;
+      activeKeys.add(key);
+      let el = this.planeLabelEls.get(key);
+      if (!el) {
+        el = document.createElement("div");
+        el.style.pointerEvents = "auto";
+        el.style.cursor = "pointer";
+        el.addEventListener("pointerdown", (e) => {
+          if (e.button !== 0) return;
+          e.stopPropagation();
+          this.host.onLabelSelect?.(key, e.clientX, e.clientY);
+          const item: SelectionItem = {
+            kind: "refCsys",
+            id: cs.id,
+            point: { x: cs.origin.x, y: cs.origin.y, z: cs.origin.z },
+            label: cs.name,
+          };
+          this.applySelectionUpdate([item], e.shiftKey || e.ctrlKey || e.metaKey);
+        });
+        this.planeLayer.appendChild(el);
+        this.planeLabelEls.set(key, el);
+      }
+      if (el.textContent !== cs.name) el.textContent = cs.name;
+      const cls = `lbl refcsys${this.selectedRefCsysIds.has(cs.id) ? " sel" : ""}`;
+      if (el.className !== cls) el.className = cls;
+      const pr = this.project(cs.origin);
+      if (pr.behind) {
+        el.style.display = "none";
+      } else {
+        el.style.display = "";
+        el.style.translate = `${pr.x + 10}px ${pr.y + 8}px`;
       }
     }
     for (const [k, el] of this.planeLabelEls) {

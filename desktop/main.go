@@ -227,6 +227,8 @@ func buildAppMenu(goos string) *mygo.Menu {
 			{Label: "参考几何体", Submenu: []*mygo.MenuItem{
 				{Label: "基准面", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "ref:plane") }},
 				{Label: "基准轴", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "ref:axis") }},
+				{Label: "点", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "ref:point") }},
+				{Label: "坐标系", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "ref:csys") }},
 			}},
 		}},
 		{Label: "工具", Submenu: []*mygo.MenuItem{

@@ -81,6 +81,8 @@ type InertiaTensor struct {
 
 // MassPropertiesResult holds exact polyhedral mass properties across bodies.
 type MassPropertiesResult struct {
+	CSYSID       string        `json:"csysId,omitempty"`
+	CSYSName     string        `json:"csysName,omitempty"`
 	Volume       float64       `json:"volume"`
 	Area         float64       `json:"area"`
 	Density      float64       `json:"density"` // kg/m³
@@ -95,15 +97,43 @@ type MassPropertiesResult struct {
 // ComputeMassProperties evaluates exact tetrahedral volume, surface area,
 // mass, center of mass, and moments of inertia about both the origin and COM.
 func ComputeMassProperties(bodies []*Mesh, densityKgM3 float64) MassPropertiesResult {
+	return ComputeMassPropertiesInCSYS(bodies, densityKgM3, nil)
+}
+
+// ComputeMassPropertiesInCSYS evaluates mass properties relative to an optional
+// custom right-handed reference coordinate system (or world coordinates if nil).
+func ComputeMassPropertiesInCSYS(bodies []*Mesh, densityKgM3 float64, csys *RefCSYS) MassPropertiesResult {
 	if densityKgM3 <= 0 {
 		densityKgM3 = 7850 // default steel
 	}
 	out := MassPropertiesResult{Density: densityKgM3}
+	useCSYS := csys != nil && csys.IsValid()
+	if useCSYS {
+		out.CSYSID = csys.ID
+		out.CSYSName = csys.Name
+	}
 	if len(bodies) == 0 {
 		return out
 	}
 
-	bMin, bMax := unionBounds(bodies)
+	var evalBodies []*Mesh
+	if useCSYS {
+		evalBodies = make([]*Mesh, 0, len(bodies))
+		xf := csys.WorldToLocalMat4()
+		for _, b := range bodies {
+			if b == nil || len(b.Tris) == 0 {
+				continue
+			}
+			evalBodies = append(evalBodies, b.Transform(xf))
+		}
+	} else {
+		evalBodies = bodies
+	}
+	if len(evalBodies) == 0 {
+		return out
+	}
+
+	bMin, bMax := unionBounds(evalBodies)
 	out.BoundsMin, out.BoundsMax = bMin, bMax
 
 	// Exact tetrahedral covariance integrals around origin (in mm^5).
@@ -111,7 +141,7 @@ func ComputeMassProperties(bodies []*Mesh, densityKgM3 float64) MassPropertiesRe
 	var weightedSum Vec3
 	var cxx, cyy, czz, cxy, cxz, cyz float64
 
-	for _, b := range bodies {
+	for _, b := range evalBodies {
 		if b == nil || len(b.Tris) == 0 {
 			continue
 		}
@@ -205,6 +235,34 @@ type MeasureOutput struct {
 
 // MeasureItems computes exact measurements for 1 or 2 selected geometric items.
 func MeasureItems(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
+	return MeasureItemsInCSYS(a, b, nil)
+}
+
+// MeasureItemsInCSYS computes measurements for 1 or 2 geometric items expressed in
+// an optional reference coordinate system (or world coordinates when csys is nil).
+func MeasureItemsInCSYS(a MeasureTarget, b *MeasureTarget, csys *RefCSYS) (MeasureOutput, error) {
+	if csys != nil && csys.IsValid() {
+		transformTarget := func(t MeasureTarget) MeasureTarget {
+			t.Point = csys.WorldToLocal(t.Point)
+			if t.Normal.Len() > 0 {
+				t.Normal = csys.WorldDirToLocal(t.Normal)
+			}
+			if t.Kind == "edge" || t.Edge.Length() > 0 {
+				t.Edge.A = csys.WorldToLocal(t.Edge.A)
+				t.Edge.B = csys.WorldToLocal(t.Edge.B)
+			}
+			if t.Kind == "face" || t.Face.Normal.Len() > 0 {
+				t.Face.Point = csys.WorldToLocal(t.Face.Point)
+				t.Face.Normal = csys.WorldDirToLocal(t.Face.Normal)
+			}
+			return t
+		}
+		a = transformTarget(a)
+		if b != nil {
+			bt := transformTarget(*b)
+			b = &bt
+		}
+	}
 	if b == nil {
 		switch a.Kind {
 		case "edge":

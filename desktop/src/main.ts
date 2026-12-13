@@ -1,5 +1,16 @@
 import { showHistory } from "./ui_history";
 import { renderConfigPanel } from "./ui_design";
+import {
+  renderRefPointPanel,
+  renderRefCSYSPanel,
+  defaultRefPointDraft,
+  defaultRefCSYSDraft,
+  type RefPointDraftState,
+  type RefCSYSDraftState,
+  type RefPointSlot,
+  type RefCSYSSlot,
+  type RefPointKind,
+} from "./ui_refgeom";
 import * as THREE from "three";
 import {
   Solid,
@@ -21,6 +32,8 @@ import {
   type MateView,
   type MeasureRef,
   type RefPlaneInput,
+  type RefPointInput,
+  type RefCSYSInput,
   type RelationInput,
   type Report as ExactReport,
   type ProfileReport,
@@ -194,7 +207,7 @@ let vpSelection: SelectionItem[] = [];
 let selectedFace: PickResult | null = null;
 let selectedEdges: EdgeRef[] = [];
 
-type EvalPanelMode = null | "pickPlane" | "relinkPlane" | "measure" | "mass" | "section" | "refPlane" | "exact" | "check" | "profile";
+type EvalPanelMode = null | "pickPlane" | "relinkPlane" | "measure" | "mass" | "section" | "refPlane" | "refPoint" | "refCsys" | "exact" | "check" | "profile";
 let evalPanel: EvalPanelMode = null;
 let relinkSketchID = "";
 let exactResult: ExactReport | null = null;
@@ -212,6 +225,9 @@ let sectionCfg: SectionViewConfig = {
   flipped: false,
 };
 let refPlaneDraft = { base: "Front", baseFace: undefined as FaceRef | undefined, offset: 20, flip: false, count: 1 };
+let refPointDraft: RefPointDraftState = defaultRefPointDraft();
+let refCsysDraft: RefCSYSDraftState = defaultRefCSYSDraft();
+let massCsysId = "";
 
 let measureItems: { label: string; ref: MeasureRef }[] = [];
 let measureResult: MeasureResultUI | null = null;
@@ -336,6 +352,8 @@ const ENABLED_COMMANDS = new Set<string>([
   "feature:combine",
   "ref:plane",
   "ref:axis",
+  "ref:point",
+  "ref:csys",
   "sketch:trim",
   "sketch:extend",
   "sketch:offset",
@@ -1111,12 +1129,16 @@ function applyViewportSelection(items: SelectionItem[], syncViewport: boolean) {
     selectedFace = null;
   }
 
-  // Sync planes / refPlanes back to FeatureManager tree selection
+  // Sync planes / refPlanes / refPoints / refCsys back to FeatureManager tree selection
   const treeKeys: string[] = [];
   for (const it of items) {
     if (it.kind === "plane" && it.planeKey) {
       const isStd = it.planeKey === "Front" || it.planeKey === "Top" || it.planeKey === "Right";
       treeKeys.push(isStd ? `plane:${it.planeKey}` : `refPlane:${it.planeKey}`);
+    } else if (it.kind === "refPoint") {
+      treeKeys.push(`refPoint:${it.id}`);
+    } else if (it.kind === "refCsys") {
+      treeKeys.push(`refCsys:${it.id}`);
     } else if (it.kind === "body" && it.bodyId) {
       treeKeys.push(`body:${it.bodyId}`);
     }
@@ -1154,6 +1176,16 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
       refPlaneDraft = { ...refPlaneDraft, base: "实体面", baseFace: { ...fc.faceRef, topoId: fc.topoId } };
       renderProps();
     }
+    return;
+  }
+
+  if (evalPanel === "refPoint" && items.length > 0) {
+    applySelectionToRefPointDraft(items[items.length - 1]!);
+    return;
+  }
+
+  if (evalPanel === "refCsys" && items.length > 0) {
+    applySelectionToRefCSYSDraft(items[items.length - 1]!);
     return;
   }
 
@@ -1469,6 +1501,10 @@ function expandHiddenIdsForViewport(ids?: string[]): Set<string> {
       out.add(`plane:${id}`);
     } else if (key.startsWith("refAxis:")) {
       out.add(key.slice("refAxis:".length));
+    } else if (key.startsWith("refPoint:")) {
+      out.add(key.slice("refPoint:".length));
+    } else if (key.startsWith("refCsys:")) {
+      out.add(key.slice("refCsys:".length));
     } else if (key.startsWith("plane:")) {
       out.add(key.slice("plane:".length));
     } else if (key.startsWith("sketch:")) {
@@ -1989,6 +2025,10 @@ function renderTreePanel() {
         }).catch((err) => showToast(err, true));
       } else if (kind === "feature") {
         void openEditFeature(id);
+      } else if (kind === "refPoint") {
+        openEditRefPoint(id);
+      } else if (kind === "refCsys") {
+        openEditRefCSYS(id);
       } else if (kind === "plane" || kind === "refPlane") {
         void selectSketchPlane(planeSupport(id));
       }
@@ -2070,6 +2110,40 @@ function syncTreeSelectionToViewport(id: string, kind: string) {
         refPlaneDraft = { ...refPlaneDraft, base: id, baseFace: undefined };
         renderProps();
       }
+      if (evalPanel === "refPoint") {
+        applySelectionToRefPointDraft({ kind: "plane", id, planeKey: id, plane: pl, label: planeLabelForKey(id) });
+      }
+      if (evalPanel === "refCsys") {
+        applySelectionToRefCSYSDraft({ kind: "plane", id, planeKey: id, plane: pl, label: planeLabelForKey(id) });
+      }
+    }
+  } else if (kind === "refAxis") {
+    const ra = (snap?.refAxes ?? []).find((a) => a.id === id);
+    if (ra) {
+      if (evalPanel === "refPoint") {
+        applySelectionToRefPointDraft({ kind: "axis", id: ra.id, label: ra.name, point: ra.origin, normal: ra.dir });
+      } else if (evalPanel === "refCsys") {
+        applySelectionToRefCSYSDraft({ kind: "axis", id: ra.id, label: ra.name, point: ra.origin, normal: ra.dir });
+      }
+    }
+  } else if (kind === "refPoint") {
+    const pt = (snap?.refPoints ?? []).find((p) => p.id === id);
+    if (pt) {
+      vpSelection = [{ kind: "refPoint", id: pt.id, point: pt.pos, label: pt.name }];
+      vp.setSelection(vpSelection);
+      if (evalPanel === "refPoint") {
+        applySelectionToRefPointDraft(vpSelection[0]!);
+      } else if (evalPanel === "refCsys") {
+        applySelectionToRefCSYSDraft(vpSelection[0]!);
+      } else if (evalPanel === "measure") {
+        routeSelectionToActivePanel(vpSelection);
+      }
+    }
+  } else if (kind === "refCsys") {
+    const cs = (snap?.refCsys ?? []).find((c) => c.id === id);
+    if (cs) {
+      vpSelection = [{ kind: "refCsys", id: cs.id, point: cs.origin, label: cs.name }];
+      vp.setSelection(vpSelection);
     }
   } else if (kind === "body") {
     vpSelection = [{ kind: "body", id, bodyId: id, label: "实体" }];
@@ -2101,6 +2175,18 @@ function showTreeSelectionToolbar(id: string, kind: string, x: number, y: number
       { id: "tree:suppress", label: "压缩", icon: "cancel" },
       { id: "tree:delete", label: "删除", icon: "trash", danger: true },
     );
+  } else if (kind === "refPoint") {
+    actions.push(
+      { id: "tree:edit", label: "编辑参考点", icon: "refPoint" },
+      { id: "tree:suppress", label: "压缩", icon: "cancel" },
+      { id: "tree:delete", label: "删除", icon: "trash", danger: true },
+    );
+  } else if (kind === "refCsys") {
+    actions.push(
+      { id: "tree:edit", label: "编辑坐标系", icon: "refCsys" },
+      { id: "tree:suppress", label: "压缩", icon: "cancel" },
+      { id: "tree:delete", label: "删除", icon: "trash", danger: true },
+    );
   }
   if (actions.length === 0) return;
   showContextToolbar(actions, x, y, (act) => {
@@ -2110,8 +2196,10 @@ function showTreeSelectionToolbar(id: string, kind: string, x: number, y: number
     } else if (act === "tree:edit") {
       if (kind === "sketch") void Solid.editSketch(id).then(apply).catch((err) => showToast(err, true));
       else if (kind === "feature") void openEditFeature(id);
+      else if (kind === "refPoint") openEditRefPoint(id);
+      else if (kind === "refCsys") openEditRefCSYS(id);
     } else if (act === "tree:suppress") {
-      void runHistoryAction(id, "suppress");
+      void runHistoryAction(id, "suppress", kind);
     } else if (act === "tree:delete") {
       void deleteTreeNode(id, kind);
     } else {
@@ -2145,6 +2233,26 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       { id: "tree:rename", label: "重命名", icon: "properties", shortcut: "F2" },
       { separator: true },
       { id: "tree:delete", label: "删除基准轴", icon: "trash", danger: true },
+    );
+  } else if (kind === "refPoint") {
+    const pt = (snap?.refPoints ?? []).find((p) => p.id === id);
+    items.push(
+      { id: "tree:edit", label: "编辑参考点", icon: "refPoint" },
+      { id: "tree:vis", label: isHidden ? "显示参考点" : "隐藏参考点", icon: "eye" },
+      { id: "tree:suppress", label: pt?.suppressed ? "解除压缩" : "压缩", icon: "cancel" },
+      { id: "tree:rename", label: "重命名", icon: "properties", shortcut: "F2" },
+      { separator: true },
+      { id: "tree:delete", label: "删除参考点", icon: "trash", danger: true },
+    );
+  } else if (kind === "refCsys") {
+    const cs = (snap?.refCsys ?? []).find((c) => c.id === id);
+    items.push(
+      { id: "tree:edit", label: "编辑坐标系", icon: "refCsys" },
+      { id: "tree:vis", label: isHidden ? "显示坐标系" : "隐藏坐标系", icon: "eye" },
+      { id: "tree:suppress", label: cs?.suppressed ? "解除压缩" : "压缩", icon: "cancel" },
+      { id: "tree:rename", label: "重命名", icon: "properties", shortcut: "F2" },
+      { separator: true },
+      { id: "tree:delete", label: "删除坐标系", icon: "trash", danger: true },
     );
   } else if (kind === "sketch") {
     const editingThis = snap?.sketch?.id === id;
@@ -2184,7 +2292,7 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       { id: "forceRebuild", label: "强制重建", icon: "rebuild", shortcut: "Ctrl+Q" },
     );
   }
-  if (["sketch", "feature", "refPlane", "refAxis"].includes(kind)) {
+  if (["sketch", "feature", "refPlane", "refAxis", "refPoint", "refCsys"].includes(kind)) {
     items.splice(1, 0, { id: "tree:dependencies", label: "父子关系…", icon: "treeMgr" });
   }
   if (items.length === 0) return;
@@ -2211,10 +2319,12 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
     else if (act === "tree:edit") {
       if (kind === "sketch") void Solid.editSketch(id).then(apply).catch((err) => showToast(err, true));
       else if (kind === "feature") void openEditFeature(id);
+      else if (kind === "refPoint") openEditRefPoint(id);
+      else if (kind === "refCsys") openEditRefCSYS(id);
     } else if (act === "tree:editSketch") {
       const feat = snap?.features.find((f) => f.id === id);
       if (feat?.sketchId) void Solid.editSketch(feat.sketchId).then(apply).catch((err) => showToast(err, true));
-    } else if (act === "tree:suppress") void runHistoryAction(id, "suppress");
+    } else if (act === "tree:suppress") void runHistoryAction(id, "suppress", kind);
     else if (act === "tree:rollbackHere") void Solid.rollbackTo(id).then(apply).catch((err) => showToast(err, true));
     else if (act === "tree:rollbackEnd") void Solid.rollbackTo("").then(apply).catch((err) => showToast(err, true));
     else if (act === "tree:color") {
@@ -2236,6 +2346,8 @@ function currentLabelForNode(id: string, kind: string): string {
   if (kind === "feature") return snap.features.find((f) => f.id === id)?.name ?? id;
   if (kind === "refPlane") return (snap.refPlanes ?? []).find((p) => p.id === id)?.name ?? id;
   if (kind === "refAxis") return (snap.refAxes ?? []).find((a) => a.id === id)?.name ?? id;
+  if (kind === "refPoint") return (snap.refPoints ?? []).find((p) => p.id === id)?.name ?? id;
+  if (kind === "refCsys") return (snap.refCsys ?? []).find((c) => c.id === id)?.name ?? id;
   return id;
 }
 
@@ -2414,11 +2526,25 @@ function renderProps() {
   if (evalPanel === "mass" && massResult) {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderMassPanel(panel, massResult, units, () => {
-      evalPanel = null;
-      managerTab = snap?.sketch ? "props" : "tree";
-      render();
-    });
+    const csysOpts = (snap?.refCsys ?? [])
+      .filter((c) => !c.suppressed && !c.rolledBack && !c.error)
+      .map((c) => ({ id: c.id, name: c.name }));
+    renderMassPanel(
+      panel,
+      massResult,
+      units,
+      () => {
+        evalPanel = null;
+        managerTab = snap?.sketch ? "props" : "tree";
+        render();
+      },
+      csysOpts,
+      massCsysId,
+      (nextCsysId) => {
+        massCsysId = nextCsysId;
+        void refreshMassProperties();
+      },
+    );
     return;
   }
 
@@ -2529,6 +2655,50 @@ function renderProps() {
         },
       },
     );
+    return;
+  }
+
+  if (evalPanel === "refPoint") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderRefPointPanel(panel, refPointDraft, units, {
+      update(patch) {
+        refPointDraft = { ...refPointDraft, ...patch };
+        renderProps();
+        void previewRefPointDraft();
+      },
+      clearSlot(slot) {
+        clearRefPointSlot(slot);
+      },
+      ok() {
+        void commitRefPoint();
+      },
+      cancel() {
+        closeRefGeomPanels();
+      },
+    });
+    return;
+  }
+
+  if (evalPanel === "refCsys") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderRefCSYSPanel(panel, refCsysDraft, units, {
+      update(patch) {
+        refCsysDraft = { ...refCsysDraft, ...patch };
+        renderProps();
+        void previewRefCSYSDraft();
+      },
+      clearSlot(slot) {
+        clearRefCSYSSlot(slot);
+      },
+      ok() {
+        void commitRefCSYS();
+      },
+      cancel() {
+        closeRefGeomPanels();
+      },
+    });
     return;
   }
 
@@ -2700,7 +2870,7 @@ function renderHeadsUp() {
 function renderConfirmCornerOverlay() {
   const mode: "none" | "sketch" | "feature" = snap?.sketch
     ? "sketch"
-    : draft || evalPanel === "section" || evalPanel === "refPlane"
+    : draft || evalPanel === "section" || evalPanel === "refPlane" || evalPanel === "refPoint" || evalPanel === "refCsys"
       ? "feature"
       : "none";
   renderConfirmationCorner(
@@ -2713,6 +2883,8 @@ function renderConfirmCornerOverlay() {
         else if (draft) void commitFeature();
         else if (evalPanel === "section") { evalPanel = null; managerTab = "tree"; render(); }
         else if (evalPanel === "refPlane") void commitRefPlanes();
+        else if (evalPanel === "refPoint") void commitRefPoint();
+        else if (evalPanel === "refCsys") void commitRefCSYS();
       },
       cancel() {
         confirmAtCursor = null;
@@ -2724,10 +2896,8 @@ function renderConfirmCornerOverlay() {
           vp.setSectionView(null);
           managerTab = "tree";
           render();
-        } else if (evalPanel === "refPlane") {
-          evalPanel = null;
-          managerTab = "tree";
-          render();
+        } else if (evalPanel === "refPlane" || evalPanel === "refPoint" || evalPanel === "refCsys") {
+          closeRefGeomPanels();
         }
       },
     },
@@ -3180,12 +3350,465 @@ async function createRefAxisFromSelection() {
   }
 }
 
+function closeRefGeomPanels() {
+  evalPanel = null;
+  confirmAtCursor = null;
+  vp.setRefPointPreview(null);
+  vp.setRefCSYSPreview(null);
+  managerTab = "tree";
+  render();
+}
+
+function refPointDraftToInput(d: RefPointDraftState): RefPointInput {
+  return {
+    name: d.name,
+    kind: d.kind,
+    pos: d.pos,
+    faceId: d.faceId || undefined,
+    edgeId: d.edgeId || undefined,
+    secondEdge: d.secondEdge || undefined,
+    axisId: d.axisId || undefined,
+    secondAxis: d.secondAxis || undefined,
+    planeRef: d.planeRef || undefined,
+    pointRef: d.pointRef || undefined,
+    vertexHint: d.vertexHint,
+    vertexFace: d.vertexFace || undefined,
+    vertexEdge: d.vertexEdge || undefined,
+    vertexEnd: d.vertexEnd,
+    ratio: d.ratio,
+    distance: d.distance,
+    useDist: d.useDist,
+    flip: d.flip,
+  };
+}
+
+function refCSYSDraftToInput(d: RefCSYSDraftState): RefCSYSInput {
+  return {
+    name: d.name,
+    originKind: d.originKind,
+    originPoint: d.originPoint,
+    originRefId: d.originRefId || undefined,
+    originFaceId: d.originFaceId || undefined,
+    originEdgeId: d.originEdgeId || undefined,
+    originEnd: d.originEnd,
+    xAxisKind: d.xAxisKind || undefined,
+    xAxisRefId: d.xAxisRefId || undefined,
+    xAxisVec: d.xAxisVec,
+    flipX: d.flipX,
+    yAxisKind: d.yAxisKind || undefined,
+    yAxisRefId: d.yAxisRefId || undefined,
+    yAxisVec: d.yAxisVec,
+    flipY: d.flipY,
+    zAxisKind: d.zAxisKind || undefined,
+    zAxisRefId: d.zAxisRefId || undefined,
+    zAxisVec: d.zAxisVec,
+    flipZ: d.flipZ,
+  };
+}
+
+async function previewRefPointDraft() {
+  if (evalPanel !== "refPoint") return;
+  try {
+    const prev = await Solid.previewRefPoint(refPointDraftToInput(refPointDraft));
+    if (evalPanel !== "refPoint") return;
+    refPointDraft = { ...refPointDraft, preview: prev };
+    vp.setRefPointPreview(prev.valid ? prev.pos : null);
+    renderProps();
+  } catch (err) {
+    vp.setRefPointPreview(null);
+    refPointDraft = { ...refPointDraft, preview: { pos: { x: 0, y: 0, z: 0 }, valid: false, error: String(err) } };
+    renderProps();
+  }
+}
+
+async function previewRefCSYSDraft() {
+  if (evalPanel !== "refCsys") return;
+  try {
+    const prev = await Solid.previewRefCSYS(refCSYSDraftToInput(refCsysDraft));
+    if (evalPanel !== "refCsys") return;
+    refCsysDraft = { ...refCsysDraft, preview: prev };
+    vp.setRefCSYSPreview(prev.valid ? { origin: prev.origin, xAxis: prev.xAxis, yAxis: prev.yAxis, zAxis: prev.zAxis } : null);
+    renderProps();
+  } catch (err) {
+    vp.setRefCSYSPreview(null);
+    refCsysDraft = {
+      ...refCsysDraft,
+      preview: {
+        origin: { x: 0, y: 0, z: 0 },
+        xAxis: { x: 1, y: 0, z: 0 },
+        yAxis: { x: 0, y: 1, z: 0 },
+        zAxis: { x: 0, y: 0, z: 1 },
+        valid: false,
+        error: String(err),
+      },
+    };
+    renderProps();
+  }
+}
+
+function clearRefPointSlot(slot: RefPointSlot) {
+  if (slot === "primary") {
+    refPointDraft = {
+      ...refPointDraft,
+      activeSlot: "primary",
+      primaryLabel: "",
+      edgeId: "",
+      axisId: "",
+      pointRef: "",
+      vertexHint: undefined,
+      vertexFace: "",
+      vertexEdge: "",
+      vertexEnd: 0,
+      ...(refPointDraft.kind === "face_center" || refPointDraft.kind === "arc_center" ? { faceId: "" } : {}),
+    };
+  } else {
+    refPointDraft = {
+      ...refPointDraft,
+      activeSlot: "secondary",
+      secondaryLabel: "",
+      secondEdge: "",
+      secondAxis: "",
+      planeRef: "",
+      faceId: "",
+    };
+  }
+  renderProps();
+  void previewRefPointDraft();
+}
+
+function clearRefCSYSSlot(slot: RefCSYSSlot) {
+  if (slot === "origin") {
+    refCsysDraft = {
+      ...refCsysDraft,
+      activeSlot: "origin",
+      originKind: "coords",
+      originRefId: "",
+      originFaceId: "",
+      originEdgeId: "",
+      originEnd: 0,
+      originLabel: "",
+    };
+  } else if (slot === "xAxis") {
+    refCsysDraft = { ...refCsysDraft, activeSlot: "xAxis", xAxisKind: "", xAxisRefId: "", xLabel: "" };
+  } else if (slot === "yAxis") {
+    refCsysDraft = { ...refCsysDraft, activeSlot: "yAxis", yAxisKind: "", yAxisRefId: "", yLabel: "" };
+  } else {
+    refCsysDraft = { ...refCsysDraft, activeSlot: "zAxis", zAxisKind: "", zAxisRefId: "", zLabel: "" };
+  }
+  renderProps();
+  void previewRefCSYSDraft();
+}
+
+function applySelectionToRefPointDraft(it: SelectionItem) {
+  const k = refPointDraft.kind;
+  const topo = it.topoId || it.edgeRef?.topoId || it.faceRef?.topoId || "";
+  if (k === "arc_center") {
+    if (it.kind === "edge" && topo) {
+      refPointDraft = { ...refPointDraft, edgeId: topo, faceId: "", primaryLabel: `边线 (${topo})` };
+    } else if (it.kind === "face" && topo) {
+      refPointDraft = { ...refPointDraft, faceId: topo, edgeId: "", primaryLabel: `面 (${topo})` };
+    } else return;
+  } else if (k === "face_center") {
+    if (it.kind === "face" && topo) {
+      refPointDraft = { ...refPointDraft, faceId: topo, primaryLabel: `面 (${topo})` };
+    } else return;
+  } else if (k === "vertex") {
+    if ((it.kind === "vertex" || it.kind === "refPoint" || it.kind === "origin") && it.point) {
+      const p = it.point;
+      refPointDraft = {
+        ...refPointDraft,
+        vertexHint: p,
+        vertexEdge: "",
+        vertexFace: "",
+        primaryLabel: it.label || `顶点 (${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${p.z.toFixed(1)})`,
+      };
+    } else return;
+  } else if (k === "along_curve") {
+    if (it.kind === "edge" && topo) {
+      refPointDraft = { ...refPointDraft, edgeId: topo, primaryLabel: `边线 (${topo})` };
+    } else return;
+  } else if (k === "intersection") {
+    if (refPointDraft.activeSlot === "primary") {
+      if (it.kind === "edge" && topo) {
+        refPointDraft = { ...refPointDraft, edgeId: topo, axisId: "", primaryLabel: `边线 (${topo})`, activeSlot: "secondary" };
+      } else if (it.kind === "axis") {
+        refPointDraft = { ...refPointDraft, axisId: it.id, edgeId: "", primaryLabel: it.label || it.id, activeSlot: "secondary" };
+      } else return;
+    } else {
+      if (it.kind === "edge" && topo) {
+        refPointDraft = { ...refPointDraft, secondEdge: topo, secondAxis: "", planeRef: "", faceId: "", secondaryLabel: `边线 (${topo})` };
+      } else if (it.kind === "axis") {
+        refPointDraft = { ...refPointDraft, secondAxis: it.id, secondEdge: "", planeRef: "", faceId: "", secondaryLabel: it.label || it.id };
+      } else if (it.kind === "plane" && it.planeKey) {
+        refPointDraft = { ...refPointDraft, planeRef: it.planeKey, faceId: "", secondEdge: "", secondAxis: "", secondaryLabel: planeLabelForKey(it.planeKey) };
+      } else if (it.kind === "face" && topo) {
+        refPointDraft = { ...refPointDraft, faceId: topo, planeRef: "", secondEdge: "", secondAxis: "", secondaryLabel: `面 (${topo})` };
+      } else return;
+    }
+  } else if (k === "projection") {
+    if (refPointDraft.activeSlot === "primary") {
+      if (it.kind === "refPoint") {
+        refPointDraft = { ...refPointDraft, pointRef: it.id, vertexHint: undefined, primaryLabel: it.label || it.id, activeSlot: "secondary" };
+      } else if ((it.kind === "vertex" || it.kind === "origin") && it.point) {
+        const p = it.point;
+        refPointDraft = {
+          ...refPointDraft,
+          pointRef: "",
+          vertexHint: p,
+          primaryLabel: `顶点 (${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${p.z.toFixed(1)})`,
+          activeSlot: "secondary",
+        };
+      } else return;
+    } else {
+      if (it.kind === "plane" && it.planeKey) {
+        refPointDraft = { ...refPointDraft, planeRef: it.planeKey, faceId: "", secondaryLabel: planeLabelForKey(it.planeKey) };
+      } else if (it.kind === "face" && topo) {
+        refPointDraft = { ...refPointDraft, faceId: topo, planeRef: "", secondaryLabel: `面 (${topo})` };
+      } else return;
+    }
+  } else {
+    return;
+  }
+  renderProps();
+  void previewRefPointDraft();
+}
+
+function applySelectionToRefCSYSDraft(it: SelectionItem) {
+  const slot = refCsysDraft.activeSlot;
+  const topo = it.topoId || it.edgeRef?.topoId || it.faceRef?.topoId || "";
+  if (slot === "origin") {
+    if (it.kind === "refPoint") {
+      refCsysDraft = {
+        ...refCsysDraft,
+        originKind: "refPoint",
+        originRefId: it.id,
+        originFaceId: "",
+        originEdgeId: "",
+        originLabel: it.label || it.id,
+        activeSlot: "xAxis",
+      };
+    } else if ((it.kind === "vertex" || it.kind === "origin") && it.point) {
+      const p = it.point;
+      refCsysDraft = {
+        ...refCsysDraft,
+        originKind: "vertex",
+        originPoint: p,
+        originRefId: "",
+        originFaceId: "",
+        originEdgeId: "",
+        originLabel: `顶点 (${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${p.z.toFixed(1)})`,
+        activeSlot: "xAxis",
+      };
+    } else if (it.kind === "face" && topo) {
+      refCsysDraft = {
+        ...refCsysDraft,
+        originKind: "face_center",
+        originFaceId: topo,
+        originRefId: "",
+        originEdgeId: "",
+        originLabel: `面中心 (${topo})`,
+        activeSlot: "xAxis",
+      };
+    } else if (it.kind === "edge" && topo) {
+      refCsysDraft = {
+        ...refCsysDraft,
+        originKind: "arc_center",
+        originEdgeId: topo,
+        originFaceId: "",
+        originRefId: "",
+        originLabel: `边圆心 (${topo})`,
+        activeSlot: "xAxis",
+      };
+    } else return;
+  } else {
+    let axKind = "";
+    let axRef = "";
+    let label = "";
+    if (it.kind === "edge" && topo) {
+      axKind = "edge";
+      axRef = topo;
+      label = `边线 (${topo})`;
+    } else if (it.kind === "axis") {
+      axKind = "refAxis";
+      axRef = it.id;
+      label = it.label || it.id;
+    } else if (it.kind === "face" && topo) {
+      axKind = "face_normal";
+      axRef = topo;
+      label = `面法向 (${topo})`;
+    } else if (it.kind === "plane" && it.planeKey) {
+      axKind = "plane_normal";
+      axRef = it.planeKey;
+      label = `${planeLabelForKey(it.planeKey)} 法向`;
+    } else return;
+
+    if (slot === "xAxis") {
+      refCsysDraft = { ...refCsysDraft, xAxisKind: axKind, xAxisRefId: axRef, xLabel: label, activeSlot: "yAxis" };
+    } else if (slot === "yAxis") {
+      refCsysDraft = { ...refCsysDraft, yAxisKind: axKind, yAxisRefId: axRef, yLabel: label };
+    } else {
+      refCsysDraft = { ...refCsysDraft, zAxisKind: axKind, zAxisRefId: axRef, zLabel: label };
+    }
+  }
+  renderProps();
+  void previewRefCSYSDraft();
+}
+
+function openEditRefPoint(id: string) {
+  const pt = (snap?.refPoints ?? []).find((p) => p.id === id);
+  if (!pt) return;
+  const kind = ((pt.kind || "coords") as RefPointKind);
+  const primLabel = pt.edgeId ? `边线 (${pt.edgeId})`
+    : pt.axisId ? pt.axisId
+      : pt.pointRef ? ((snap?.refPoints ?? []).find((x) => x.id === pt.pointRef)?.name ?? pt.pointRef)
+        : pt.vertexEdge ? `顶点 (${pt.vertexEdge})`
+          : pt.vertexHint ? `顶点 (${pt.vertexHint.x.toFixed(1)}, ${pt.vertexHint.y.toFixed(1)}, ${pt.vertexHint.z.toFixed(1)})`
+            : (kind === "face_center" || kind === "arc_center") && pt.faceId ? `面 (${pt.faceId})` : "";
+  const secLabel = pt.secondEdge ? `边线 (${pt.secondEdge})`
+    : pt.secondAxis ? pt.secondAxis
+      : pt.planeRef ? planeLabelForKey(pt.planeRef)
+        : (kind === "intersection" || kind === "projection") && pt.faceId ? `面 (${pt.faceId})` : "";
+  refPointDraft = {
+    ...defaultRefPointDraft(),
+    editId: pt.id,
+    name: pt.name,
+    kind,
+    pos: { ...pt.pos },
+    faceId: pt.faceId ?? "",
+    edgeId: pt.edgeId ?? "",
+    secondEdge: pt.secondEdge ?? "",
+    axisId: pt.axisId ?? "",
+    secondAxis: pt.secondAxis ?? "",
+    planeRef: pt.planeRef ?? "",
+    pointRef: pt.pointRef ?? "",
+    vertexHint: pt.vertexHint ? { ...pt.vertexHint } : undefined,
+    vertexFace: pt.vertexFace ?? "",
+    vertexEdge: pt.vertexEdge ?? "",
+    vertexEnd: pt.vertexEnd ?? 0,
+    ratio: pt.ratio ?? 0.5,
+    distance: pt.distance ?? 10,
+    useDist: !!pt.useDist,
+    flip: !!pt.flip,
+    primaryLabel: primLabel,
+    secondaryLabel: secLabel,
+  };
+  draft = null;
+  evalPanel = "refPoint";
+  managerTab = "props";
+  render();
+  void previewRefPointDraft();
+}
+
+function openEditRefCSYS(id: string) {
+  const cs = (snap?.refCsys ?? []).find((c) => c.id === id);
+  if (!cs) return;
+  const axisLabel = (kind?: string, refId?: string) => {
+    if (!kind || !refId) return "";
+    if (kind === "edge") return `边线 (${refId})`;
+    if (kind === "face_normal") return `面法向 (${refId})`;
+    if (kind === "plane_normal") return `${planeLabelForKey(refId)} 法向`;
+    return refId;
+  };
+  const origKind = (cs.originKind || "coords") as RefCSYSDraftState["originKind"];
+  const origLabel = origKind === "refPoint"
+    ? ((snap?.refPoints ?? []).find((p) => p.id === cs.originRefId)?.name ?? cs.originRefId ?? "")
+    : origKind === "face_center" && cs.originFaceId ? `面中心 (${cs.originFaceId})`
+      : origKind === "arc_center" && (cs.originEdgeId || cs.originFaceId) ? `圆心 (${cs.originEdgeId || cs.originFaceId})`
+        : origKind === "vertex" ? `顶点 (${cs.origin.x.toFixed(1)}, ${cs.origin.y.toFixed(1)}, ${cs.origin.z.toFixed(1)})` : "";
+  refCsysDraft = {
+    ...defaultRefCSYSDraft(),
+    editId: cs.id,
+    name: cs.name,
+    originKind: origKind,
+    originPoint: cs.originPoint ? { ...cs.originPoint } : { ...cs.origin },
+    originRefId: cs.originRefId ?? "",
+    originFaceId: cs.originFaceId ?? "",
+    originEdgeId: cs.originEdgeId ?? "",
+    originEnd: cs.originEnd ?? 0,
+    originLabel: origLabel,
+    xAxisKind: cs.xAxisKind ?? "",
+    xAxisRefId: cs.xAxisRefId ?? "",
+    xAxisVec: cs.xAxisVec ?? { x: 1, y: 0, z: 0 },
+    flipX: !!cs.flipX,
+    xLabel: axisLabel(cs.xAxisKind, cs.xAxisRefId),
+    yAxisKind: cs.yAxisKind ?? "",
+    yAxisRefId: cs.yAxisRefId ?? "",
+    yAxisVec: cs.yAxisVec ?? { x: 0, y: 1, z: 0 },
+    flipY: !!cs.flipY,
+    yLabel: axisLabel(cs.yAxisKind, cs.yAxisRefId),
+    zAxisKind: cs.zAxisKind ?? "",
+    zAxisRefId: cs.zAxisRefId ?? "",
+    zAxisVec: cs.zAxisVec ?? { x: 0, y: 0, z: 1 },
+    flipZ: !!cs.flipZ,
+    zLabel: axisLabel(cs.zAxisKind, cs.zAxisRefId),
+  };
+  draft = null;
+  evalPanel = "refCsys";
+  managerTab = "props";
+  render();
+  void previewRefCSYSDraft();
+}
+
+async function commitRefPoint() {
+  try {
+    const input = refPointDraftToInput(refPointDraft);
+    const next = refPointDraft.editId
+      ? await Solid.updateRefPoint(refPointDraft.editId, input)
+      : await Solid.addRefPoint(input);
+    closeRefGeomPanels();
+    apply(next);
+  } catch (err) {
+    const pmHost = document.querySelector<HTMLElement>("#panel-props");
+    if (pmHost) showError(pmHost, err instanceof Error ? err.message : String(err));
+    showToast(err, true);
+  }
+}
+
+async function commitRefCSYS() {
+  try {
+    const input = refCSYSDraftToInput(refCsysDraft);
+    const next = refCsysDraft.editId
+      ? await Solid.updateRefCSYS(refCsysDraft.editId, input)
+      : await Solid.addRefCSYS(input);
+    closeRefGeomPanels();
+    apply(next);
+  } catch (err) {
+    const pmHost = document.querySelector<HTMLElement>("#panel-props");
+    if (pmHost) showError(pmHost, err instanceof Error ? err.message : String(err));
+    showToast(err, true);
+  }
+}
+
+async function refreshMassProperties() {
+  try {
+    const mass = await Solid.massPropertiesInCSYS(7850, massCsysId);
+    if (mass.error) {
+      showToast(mass.error, true);
+      return;
+    }
+    massResult = {
+      volume: mass.volume,
+      area: mass.area,
+      density: mass.density / 1_000_000,
+      mass: mass.mass * 1000,
+      centerOfMass: mass.centerOfMass,
+      csysId: mass.csysId,
+      csysName: mass.csysName,
+      inertiaCom: mass.inertiaCom,
+      inertiaOrigin: mass.inertiaOrigin,
+    };
+    renderProps();
+  } catch (err) {
+    showToast(err, true);
+  }
+}
+
 // ---- Measure & Mass Evaluation --------------------------------------------
 
 function selectionItemToMeasureRef(it: SelectionItem): MeasureRef | null {
   if (it.kind === "edge" && it.edgeRef) return { kind: "edge", id: it.id, edge: edgeRefWithTopo(it.edgeRef, it.topoId) };
   if (it.kind === "face" && it.faceRef) return { kind: "face", id: it.id, face: { ...it.faceRef, topoId: it.topoId } };
-  if (it.kind === "vertex" && it.point) return { kind: "point", id: it.id, point: it.point };
+  if ((it.kind === "vertex" || it.kind === "refPoint" || it.kind === "origin") && it.point) return { kind: "point", id: it.id, point: it.point };
   if (it.kind === "plane" && it.normal && it.point) {
     return { kind: "plane", id: it.planeKey ?? it.id, point: it.point, normal: it.normal };
   }
@@ -3196,6 +3819,7 @@ function measureItemLabel(it: SelectionItem): string {
   if (it.kind === "edge") return "边线";
   if (it.kind === "face") return "面";
   if (it.kind === "vertex") return "顶点";
+  if (it.kind === "refPoint") return it.label ?? "参考点";
   if (it.kind === "plane") return it.label ?? "基准面";
   return it.id;
 }
@@ -3675,6 +4299,34 @@ async function runCommand(id: string) {
         await createRefAxisFromSelection();
         break;
 
+      case "ref:point":
+        evalPanel = "refPoint";
+        draft = null;
+        refPointDraft = defaultRefPointDraft();
+        if (vpSelection.length > 0) {
+          const first = vpSelection[0]!;
+          if (first.kind === "face") refPointDraft.kind = "face_center";
+          else if (first.kind === "vertex") refPointDraft.kind = "vertex";
+          else if (first.kind === "edge") refPointDraft.kind = "along_curve";
+          applySelectionToRefPointDraft(first);
+        }
+        managerTab = "props";
+        render();
+        void previewRefPointDraft();
+        break;
+
+      case "ref:csys":
+        evalPanel = "refCsys";
+        draft = null;
+        refCsysDraft = defaultRefCSYSDraft();
+        if (vpSelection.length > 0) {
+          applySelectionToRefCSYSDraft(vpSelection[0]!);
+        }
+        managerTab = "props";
+        render();
+        void previewRefCSYSDraft();
+        break;
+
       case "evaluate:measure": {
         evalPanel = "measure";
         draft = null;
@@ -3703,13 +4355,21 @@ async function runCommand(id: string) {
           showToast("还没有实体可计算质量属性", true);
           return;
         }
-        const mass = await Solid.massProperties(7850);
+        const mass = await Solid.massPropertiesInCSYS(7850, massCsysId);
+        if (mass.error) {
+          massCsysId = "";
+        }
+        const resolvedMass = mass.error ? await Solid.massProperties(7850) : mass;
         massResult = {
-          volume: mass.volume,
-          area: mass.area,
-          density: mass.density / 1_000_000,
-          mass: mass.mass * 1000,
-          centerOfMass: mass.centerOfMass,
+          volume: resolvedMass.volume,
+          area: resolvedMass.area,
+          density: resolvedMass.density / 1_000_000,
+          mass: resolvedMass.mass * 1000,
+          centerOfMass: resolvedMass.centerOfMass,
+          csysId: resolvedMass.csysId,
+          csysName: resolvedMass.csysName,
+          inertiaCom: resolvedMass.inertiaCom,
+          inertiaOrigin: resolvedMass.inertiaOrigin,
         };
         evalPanel = "mass";
         draft = null;
@@ -3999,7 +4659,7 @@ async function handleDeleteAction() {
     const idx = selectedTreePrimary.indexOf(":");
     const kind = selectedTreePrimary.slice(0, idx);
     const id = selectedTreePrimary.slice(idx + 1);
-    if (kind === "sketch" || kind === "feature" || kind === "refPlane" || kind === "refAxis") {
+    if (kind === "sketch" || kind === "feature" || kind === "refPlane" || kind === "refAxis" || kind === "refPoint" || kind === "refCsys") {
       selectedTreePrimary = "";
       selectedTreeKeys = [];
       await deleteTreeNode(id, kind);
@@ -4111,6 +4771,10 @@ function onKey(e: KeyboardEvent) {
         vp.setSectionView(null);
         vp.setAssemblySection(null);
       }
+      if (evalPanel === "refPoint" || evalPanel === "refCsys") {
+        vp.setRefPointPreview(null);
+        vp.setRefCSYSPreview(null);
+      }
       evalPanel = null;
       confirmAtCursor = null;
       managerTab = snap.sketch ? "props" : "tree";
@@ -4142,6 +4806,8 @@ function onKey(e: KeyboardEvent) {
   if (e.key === "Enter") {
     if (draft) { e.preventDefault(); void commitFeature(); return; }
     if (evalPanel === "refPlane") { e.preventDefault(); void commitRefPlanes(); return; }
+    if (evalPanel === "refPoint") { e.preventDefault(); void commitRefPoint(); return; }
+    if (evalPanel === "refCsys") { e.preventDefault(); void commitRefCSYS(); return; }
     if (evalPanel === "section") { e.preventDefault(); evalPanel = null; managerTab = "tree"; confirmAtCursor = null; render(); return; }
   }
 
@@ -4155,7 +4821,7 @@ function onKey(e: KeyboardEvent) {
     const colon = selectedTreePrimary.indexOf(":");
     const kind = colon >= 0 ? selectedTreePrimary.slice(0, colon) : selectedTreePrimary;
     const id = colon >= 0 ? selectedTreePrimary.slice(colon + 1) : selectedTreePrimary;
-    if (kind === "part" || kind === "sketch" || kind === "feature" || kind === "refPlane" || kind === "refAxis") {
+    if (kind === "part" || kind === "sketch" || kind === "feature" || kind === "refPlane" || kind === "refAxis" || kind === "refPoint" || kind === "refCsys") {
       e.preventDefault();
       startInlineRenameForNode(id, kind);
     }
@@ -4191,7 +4857,7 @@ function onKey(e: KeyboardEvent) {
     return;
   }
   if (key === "d") {
-    const hasConfirm = !!(snap.sketch || draft || evalPanel === "section" || evalPanel === "refPlane");
+    const hasConfirm = !!(snap.sketch || draft || evalPanel === "section" || evalPanel === "refPlane" || evalPanel === "refPoint" || evalPanel === "refCsys");
     if (hasConfirm) {
       e.preventDefault();
       const lp = vp.getLastPointer();

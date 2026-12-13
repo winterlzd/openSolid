@@ -1519,6 +1519,8 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 		Bodies:        []BodyView{},
 		RefPlanes:     []RefPlaneView{},
 		RefAxes:       []RefAxisView{},
+		RefPoints:     []RefPointView{},
+		RefCSYS:       []RefCSYSView{},
 		HiddenIDs:     hidden,
 		RollbackIndex: -1,
 		Volume:        0,

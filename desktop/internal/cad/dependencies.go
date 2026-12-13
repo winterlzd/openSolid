@@ -60,6 +60,18 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 	for _, a := range d.RefAxes {
 		add("refAxis", a.ID, a.Name, build.AxisErrors[a.ID])
 	}
+	for _, pt := range d.RefPoints {
+		add("refPoint", pt.ID, pt.Name, build.PointErrors[pt.ID])
+		if node := g.find(pt.ID); node != nil {
+			node.Suppressed = pt.Suppressed
+		}
+	}
+	for _, cs := range d.RefCSYS {
+		add("refCsys", cs.ID, cs.Name, build.CSYSErrors[cs.ID])
+		if node := g.find(cs.ID); node != nil {
+			node.Suppressed = cs.Suppressed
+		}
+	}
 	for _, s := range d.Sketches {
 		add("sketch", s.ID, s.Name, build.SupportErrors[s.ID])
 	}
@@ -102,6 +114,40 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 		link(a.ID, a.Plane1)
 		link(a.ID, a.Plane2)
 		topo(a.ID, a.EdgeID)
+	}
+	for _, pt := range d.RefPoints {
+		topo(pt.ID, pt.FaceID)
+		topo(pt.ID, pt.EdgeID)
+		topo(pt.ID, pt.SecondEdge)
+		topo(pt.ID, pt.VertexFace)
+		topo(pt.ID, pt.VertexEdge)
+		link(pt.ID, pt.AxisID)
+		link(pt.ID, pt.SecondAxis)
+		link(pt.ID, pt.PlaneRef)
+		link(pt.ID, pt.PointRef)
+	}
+	for _, cs := range d.RefCSYS {
+		link(cs.ID, cs.OriginRefID)
+		topo(cs.ID, cs.OriginFaceID)
+		topo(cs.ID, cs.OriginEdgeID)
+		for _, ref := range []struct {
+			kind string
+			id   string
+		}{
+			{cs.XAxisKind, cs.XAxisRefID},
+			{cs.YAxisKind, cs.YAxisRefID},
+			{cs.ZAxisKind, cs.ZAxisRefID},
+		} {
+			if ref.id == "" {
+				continue
+			}
+			switch ref.kind {
+			case "edge", "face_normal":
+				topo(cs.ID, TopoID(ref.id))
+			case "refAxis", "plane_normal":
+				link(cs.ID, ref.id)
+			}
+		}
 	}
 	for _, s := range d.Sketches {
 		for _, e := range s.Entities {
@@ -247,21 +293,50 @@ func (d *Document) ApplyHistory(in HistoryChange, previous *BuildResult) (*Docum
 		cp.Features = slices.DeleteFunc(cp.Features, func(f *Feature) bool { return remove[f.ID] })
 		cp.RefPlanes = slices.DeleteFunc(cp.RefPlanes, func(r *RefPlane) bool { return remove[r.ID] })
 		cp.RefAxes = slices.DeleteFunc(cp.RefAxes, func(r *RefAxis) bool { return remove[r.ID] })
+		cp.RefPoints = slices.DeleteFunc(cp.RefPoints, func(r *RefPoint) bool { return remove[r.ID] })
+		cp.RefCSYS = slices.DeleteFunc(cp.RefCSYS, func(r *RefCSYS) bool { return remove[r.ID] })
 	case "suppress":
-		f := cp.Feature(in.ID)
-		if f == nil {
-			return nil, nil, fmt.Errorf("请选择要压缩的特征")
+		setSuppressed := func(id string, suppressed bool) bool {
+			if f := cp.Feature(id); f != nil {
+				f.Suppressed = suppressed
+				return true
+			}
+			if pt := cp.RefPointByID(id); pt != nil {
+				pt.Suppressed = suppressed
+				return true
+			}
+			if cs := cp.RefCSYSByID(id); cs != nil {
+				cs.Suppressed = suppressed
+				return true
+			}
+			return false
 		}
-		f.Suppressed = !f.Suppressed
-		if f.Suppressed {
+		var nowSuppressed bool
+		switch {
+		case cp.Feature(in.ID) != nil:
+			f := cp.Feature(in.ID)
+			f.Suppressed = !f.Suppressed
+			nowSuppressed = f.Suppressed
+		case cp.RefPointByID(in.ID) != nil:
+			pt := cp.RefPointByID(in.ID)
+			pt.Suppressed = !pt.Suppressed
+			nowSuppressed = pt.Suppressed
+		case cp.RefCSYSByID(in.ID) != nil:
+			cs := cp.RefCSYSByID(in.ID)
+			cs.Suppressed = !cs.Suppressed
+			nowSuppressed = cs.Suppressed
+		default:
+			return nil, nil, fmt.Errorf("请选择要压缩的特征或参考几何体")
+		}
+		if nowSuppressed {
 			for _, node := range impact.Dependents {
-				if node.Kind != "feature" || node.Suppressed {
+				if (node.Kind != "feature" && node.Kind != "refPoint" && node.Kind != "refCsys") || node.Suppressed {
 					continue
 				}
 				if !in.Cascade {
 					return nil, nil, fmt.Errorf("%s 依赖该特征，请确认一并压缩", node.Name)
 				}
-				cp.Feature(node.ID).Suppressed = true
+				setSuppressed(node.ID, true)
 			}
 		}
 	case "reorder":

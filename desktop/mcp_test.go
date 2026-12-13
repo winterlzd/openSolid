@@ -1523,3 +1523,123 @@ func TestMCPCompactEditWireBudget(t *testing.T) {
 	}
 	t.Logf("guarded box: %d bytes", len(r.Result))
 }
+
+func TestMCPRefPointAndCSYSWorkflow(t *testing.T) {
+	c := referenceClient(t, newSolid())
+
+	// 1. Build a 40x20x10 box on Front plane + manual RefPoint + RefCSYS inside build_part.
+	built := c.mustTool("build_part", map[string]any{
+		"newPart": true,
+		"ops": []any{
+			map[string]any{"type": "primitive", "params": map[string]any{"kind": "box", "plane": "front", "width": 40, "height": 20, "depth": 10}},
+			map[string]any{"type": "ref_geom", "params": map[string]any{"action": "add_point", "name": "基准点A", "params": map[string]any{"kind": "coords", "pos": []float64{5, 5, 5}}}},
+			map[string]any{"type": "ref_geom", "params": map[string]any{"action": "add_csys", "name": "局部坐标系", "params": map[string]any{
+				"originKind": "coords",
+				"origin":     []float64{0, 0, 5},
+				"xAxisKind":  "vector",
+				"xAxisVec":   []float64{0, 1, 0},
+				"yAxisKind":  "vector",
+				"yAxisVec":   []float64{-1, 0, 0},
+			}}},
+		},
+	})
+	if num(built, "executed") != 3 || num(built["summary"].(map[string]any), "bodyCount") != 1 {
+		t.Fatalf("build_part failed: %+v", built)
+	}
+
+	// 2. Inspect faces to find top face (+Z) and create parametric face_center RefPoint & dependent RefCSYS.
+	faces := c.mustTool("inspect", map[string]any{"what": "faces", "planarOnly": true, "normal": []float64{0, 0, 1}})
+	faceList, _ := faces["faces"].([]any)
+	if len(faceList) == 0 {
+		t.Fatalf("no +Z face found: %+v", faces)
+	}
+	topFaceID := str(faceList[0].(map[string]any), "topoId")
+
+	ptRes := c.mustTool("ref_geom", map[string]any{
+		"action": "add_point",
+		"name":   "顶面中心",
+		"params": map[string]any{"kind": "face_center", "faceTopoId": topFaceID},
+	})
+	ptID := str(ptRes, "createdId")
+	if ptID == "" {
+		t.Fatalf("add_point missing createdId: %+v", ptRes)
+	}
+
+	csRes := c.mustTool("ref_geom", map[string]any{
+		"action": "add_csys",
+		"name":   "顶面坐标系",
+		"params": map[string]any{
+			"originKind":  "refPoint",
+			"originRefId": ptID,
+			"xAxisKind":   "vector",
+			"xAxisVec":    []float64{0, 1, 0},
+			"yAxisKind":   "vector",
+			"yAxisVec":    []float64{-1, 0, 0},
+		},
+	})
+	csID := str(csRes, "createdId")
+	if csID == "" {
+		t.Fatalf("add_csys missing createdId: %+v", csRes)
+	}
+
+	// 3. inspect what=ref_geom & verify zero raw mesh arrays!
+	rgRes, rgFailed, rgRaw := c.callTool("inspect", map[string]any{"what": "ref_geom"})
+	if rgFailed {
+		t.Fatalf("inspect ref_geom failed: %s", rgRaw)
+	}
+	for _, banned := range []string{"\"positions\"", "\"normals\"", "\"vertices\""} {
+		if strings.Contains(rgRaw, banned) {
+			t.Fatalf("inspect ref_geom leaked raw mesh field %s", banned)
+		}
+	}
+	if pts, _ := rgRes["refPoints"].([]any); len(pts) != 2 {
+		t.Fatalf("expected 2 refPoints, got %+v", rgRes["refPoints"])
+	}
+	if css, _ := rgRes["refCsys"].([]any); len(css) != 2 {
+		t.Fatalf("expected 2 refCsys, got %+v", rgRes["refCsys"])
+	}
+
+	// 4. inspect what=mass in custom CSYS (COM at (0,0,5), topFace center at (0,0,10) -> local Z = -5)
+	mp := c.mustTool("inspect", map[string]any{"what": "mass", "density": 1000, "csysId": csID})
+	if str(mp, "csysId") != csID {
+		t.Fatalf("mass csysId mismatch: %+v", mp)
+	}
+	com := mp["centerOfMass"].([]any)
+	if math.Abs(com[0].(float64)) > 0.1 || math.Abs(com[1].(float64)) > 0.1 || math.Abs(com[2].(float64)+5) > 0.1 {
+		t.Fatalf("mass COM in topFace CSYS expected (0,0,-5), got %+v", com)
+	}
+
+	// 5. inspect what=measure using refPointId and csysId
+	meas := c.mustTool("inspect", map[string]any{
+		"what":   "measure",
+		"csysId": csID,
+		"refs": []any{
+			map[string]any{"kind": "refPoint", "refPointId": ptID},
+			map[string]any{"kind": "point", "point": []float64{0, 6, 10}},
+		},
+	})
+	if math.Abs(num(meas, "distance")-6) > 0.1 || math.Abs(num(meas, "dx")-6) > 0.1 {
+		t.Fatalf("measure in CSYS unexpected: %+v", meas)
+	}
+
+	// 6. manage_feature rename & set_visible on refPoint / refCsys
+	c.mustTool("manage_feature", map[string]any{"action": "rename", "kind": "refPoint", "featureId": ptID, "name": "顶心"})
+	c.mustTool("manage_feature", map[string]any{"action": "set_visible", "kind": "refCsys", "featureId": csID, "visible": false})
+
+	// 7. update_point & update_csys
+	c.mustTool("ref_geom", map[string]any{"action": "update_csys", "id": csID, "params": map[string]any{"originKind": "refPoint", "originRefId": ptID, "flipZ": true}})
+
+	// 8. Delete protection: deleting ptID without cascade must fail because csID depends on it!
+	if _, failed, _ := c.callTool("ref_geom", map[string]any{"action": "delete_point", "id": ptID}); !failed {
+		t.Fatalf("expected non-cascade delete_point to fail while csID depends on it")
+	}
+	// Cascade delete succeeds and removes both ptID and csID.
+	c.mustTool("ref_geom", map[string]any{"action": "delete_point", "id": ptID, "cascade": true})
+	rgAfter := c.mustTool("inspect", map[string]any{"what": "ref_geom"})
+	if pts, _ := rgAfter["refPoints"].([]any); len(pts) != 1 {
+		t.Fatalf("expected 1 remaining refPoint, got %+v", rgAfter["refPoints"])
+	}
+	if css, _ := rgAfter["refCsys"].([]any); len(css) != 1 {
+		t.Fatalf("expected 1 remaining refCsys, got %+v", rgAfter["refCsys"])
+	}
+}

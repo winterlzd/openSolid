@@ -61,6 +61,8 @@ export interface AssemblyDoc {
  * using exact per-component densities and the parallel-axis theorem.
  */
 export interface AssemblyMassResult {
+  csysId?: string;
+  csysName?: string;
   volume: number;
   area: number;
   /** kg/m³ */
@@ -382,6 +384,7 @@ export interface Document {
   refPlanes?: (RefPlane | null)[];
   refAxes?: (RefAxis | null)[];
   refPoints?: (RefPoint | null)[];
+  refCsys?: (RefCSYS | null)[];
   rollbackAfter?: string;
   nextId: number;
   created: string;
@@ -957,6 +960,8 @@ export interface Line2D {
 /** MassResult summarizes solid mass properties across all bodies. */
 export interface MassResult {
   error?: string;
+  csysId?: string;
+  csysName?: string;
   volume: number;
   area: number;
   centerOfMass: Vec3;
@@ -1246,6 +1251,112 @@ export interface RefAxisView {
   hidden?: boolean;
 }
 
+/** RefCSYS is a parametric right-handed reference coordinate system in 3D model space. */
+export interface RefCSYS {
+  id: string;
+  name: string;
+  /** "coords"|"vertex"|"refPoint"|"face_center"|"arc_center" */
+  originKind?: string;
+  /** explicit XYZ or vertex hint */
+  originPoint?: Vec3;
+  /** RefPoint ID when OriginKind == "refPoint" */
+  originRefId?: string;
+  /** Face TopoID when OriginKind == "face_center"|"arc_center" */
+  originFaceId?: TopoID;
+  /** Edge TopoID when OriginKind == "vertex"|"arc_center" */
+  originEdgeId?: TopoID;
+  /** 0 = edge start, 1 = edge end */
+  originEnd?: number;
+  /** ""|"edge"|"refAxis"|"face_normal"|"plane_normal"|"vector" */
+  xAxisKind?: string;
+  /** Edge TopoID, Face TopoID, RefAxis ID, or plane name/ID */
+  xAxisRefId?: string;
+  /** explicit direction vector when XAxisKind == "vector" */
+  xAxisVec?: Vec3;
+  flipX?: boolean;
+  yAxisKind?: string;
+  yAxisRefId?: string;
+  yAxisVec?: Vec3;
+  flipY?: boolean;
+  zAxisKind?: string;
+  zAxisRefId?: string;
+  zAxisVec?: Vec3;
+  flipZ?: boolean;
+  origin: Vec3;
+  xAxis: Vec3;
+  yAxis: Vec3;
+  zAxis: Vec3;
+  suppressed?: boolean;
+  hidden?: boolean;
+}
+
+/** RefCSYSInput creates or updates a parametric reference coordinate system. */
+export interface RefCSYSInput {
+  name?: string;
+  /** "coords"|"vertex"|"refPoint"|"face_center"|"arc_center" */
+  originKind?: string;
+  originPoint?: Vec3;
+  originRefId?: string;
+  originFaceId?: string;
+  originEdgeId?: string;
+  originEnd?: number;
+  /** ""|"edge"|"refAxis"|"face_normal"|"plane_normal"|"vector" */
+  xAxisKind?: string;
+  xAxisRefId?: string;
+  xAxisVec?: Vec3;
+  flipX?: boolean;
+  yAxisKind?: string;
+  yAxisRefId?: string;
+  yAxisVec?: Vec3;
+  flipY?: boolean;
+  zAxisKind?: string;
+  zAxisRefId?: string;
+  zAxisVec?: Vec3;
+  flipZ?: boolean;
+}
+
+/** RefCSYSPreview returns live evaluated triad vectors for the Reference CSYS PropertyManager. */
+export interface RefCSYSPreview {
+  origin: Vec3;
+  xAxis: Vec3;
+  yAxis: Vec3;
+  zAxis: Vec3;
+  valid: boolean;
+  error?: string;
+}
+
+/** RefCSYSView describes a user-created reference coordinate system for the UI and viewport. */
+export interface RefCSYSView {
+  error?: string;
+  id: string;
+  name: string;
+  originKind?: string;
+  originPoint?: Vec3;
+  originRefId?: string;
+  originFaceId?: string;
+  originEdgeId?: string;
+  originEnd?: number;
+  xAxisKind?: string;
+  xAxisRefId?: string;
+  xAxisVec?: Vec3;
+  flipX?: boolean;
+  yAxisKind?: string;
+  yAxisRefId?: string;
+  yAxisVec?: Vec3;
+  flipY?: boolean;
+  zAxisKind?: string;
+  zAxisRefId?: string;
+  zAxisVec?: Vec3;
+  flipZ?: boolean;
+  origin: Vec3;
+  xAxis: Vec3;
+  yAxis: Vec3;
+  zAxis: Vec3;
+  suppressed?: boolean;
+  rolledBack?: boolean;
+  hidden?: boolean;
+}
+
 /** RefPlane is a user-created reference plane (offset, angle, midplane, 3-pt, etc.). */
 export interface RefPlane {
   id: string;
@@ -1293,11 +1404,101 @@ export interface RefPlaneView {
   hidden?: boolean;
 }
 
-/** RefPoint is a reference point in 3D model space. */
+/** RefPoint is a parametric reference point in 3D model space. */
 export interface RefPoint {
   id: string;
   name: string;
+  /** "arc_center"|"face_center"|"intersection"|"projection"|"vertex"|"along_curve"|"coords" */
+  kind?: string;
   pos: Vec3;
+  /** face_center, arc_center (cylinder/cone/sphere), intersection (face), projection target */
+  faceId?: TopoID;
+  /** arc_center (circular edge), intersection (edge 1), along_curve */
+  edgeId?: TopoID;
+  /** intersection (edge 2) */
+  secondEdge?: TopoID;
+  /** intersection (axis 1) */
+  axisId?: string;
+  /** intersection (axis 2) */
+  secondAxis?: string;
+  /** intersection or projection target ("Front"|"Top"|"Right"|refPlaneId) */
+  planeRef?: string;
+  /** projection source RefPoint ID */
+  pointRef?: string;
+  /** vertex position or projection source point */
+  vertexHint?: Vec3;
+  /** optional owning face TopoID for vertex tracking */
+  vertexFace?: TopoID;
+  /** optional owning edge TopoID for parametric vertex tracking */
+  vertexEdge?: TopoID;
+  /** 0 = edge start, 1 = edge end */
+  vertexEnd?: number;
+  /** along_curve ratio [0..1] */
+  ratio?: number;
+  /** along_curve distance in mm */
+  distance?: number;
+  /** along_curve: true = Distance, false = Ratio */
+  useDist?: boolean;
+  /** along_curve: measure from End instead of Start */
+  flip?: boolean;
+  suppressed?: boolean;
+  hidden?: boolean;
+}
+
+/** RefPointInput creates or updates a parametric reference point. */
+export interface RefPointInput {
+  name?: string;
+  /** "arc_center"|"face_center"|"intersection"|"projection"|"vertex"|"along_curve"|"coords" */
+  kind?: string;
+  pos?: Vec3;
+  faceId?: string;
+  edgeId?: string;
+  secondEdge?: string;
+  axisId?: string;
+  secondAxis?: string;
+  planeRef?: string;
+  pointRef?: string;
+  vertexHint?: Vec3;
+  vertexFace?: string;
+  vertexEdge?: string;
+  vertexEnd?: number;
+  ratio?: number;
+  distance?: number;
+  useDist?: boolean;
+  flip?: boolean;
+}
+
+/** RefPointPreview returns live evaluated coordinates for the Reference Point PropertyManager. */
+export interface RefPointPreview {
+  pos: Vec3;
+  valid: boolean;
+  error?: string;
+}
+
+/** RefPointView describes a user-created reference point for the UI and viewport. */
+export interface RefPointView {
+  error?: string;
+  id: string;
+  name: string;
+  kind?: string;
+  pos: Vec3;
+  faceId?: string;
+  edgeId?: string;
+  secondEdge?: string;
+  axisId?: string;
+  secondAxis?: string;
+  planeRef?: string;
+  pointRef?: string;
+  vertexHint?: Vec3;
+  vertexFace?: string;
+  vertexEdge?: string;
+  vertexEnd?: number;
+  ratio?: number;
+  distance?: number;
+  useDist?: boolean;
+  flip?: boolean;
+  suppressed?: boolean;
+  rolledBack?: boolean;
   hidden?: boolean;
 }
 
@@ -1408,6 +1609,8 @@ export interface Snapshot {
   bodies: BodyView[];
   refPlanes?: RefPlaneView[];
   refAxes?: RefAxisView[];
+  refPoints?: RefPointView[];
+  refCsys?: RefCSYSView[];
   hiddenIds?: string[];
   rollbackIndex: number;
   rollbackAfter?: string;
@@ -1532,8 +1735,12 @@ export const Solid = {
   addRectangleEx: bind<[string, Vec2[], boolean], Snapshot>("Solid.AddRectangleEx", (mode: string, pts: Vec2[], construction: boolean) => [mode, pts, construction]),
   /** AddRefAxis retains source references for later rebuilds when available. */
   addRefAxis: bind<[RefAxisInput], Snapshot>("Solid.AddRefAxis", (in_: RefAxisInput) => [in_]),
+  /** AddRefCSYS creates a parametric reference coordinate system in the active part. */
+  addRefCSYS: bind<[RefCSYSInput], Snapshot>("Solid.AddRefCSYS", (in_: RefCSYSInput) => [in_]),
   /** AddRefPlane creates a custom reference plane using kernel BuildRefPlane. */
   addRefPlane: bind<[RefPlaneInput], Snapshot>("Solid.AddRefPlane", (in_: RefPlaneInput) => [in_]),
+  /** AddRefPoint creates a parametric reference point in the active part. */
+  addRefPoint: bind<[RefPointInput], Snapshot>("Solid.AddRefPoint", (in_: RefPointInput) => [in_]),
   /**
    * AddRelation adds a geometric relation between selected sketch items.
    * If the relation makes the sketch unsolvable, it rolls back cleanly instead
@@ -1652,7 +1859,11 @@ export const Solid = {
   /** DeleteMate removes a mate constraint and re-solves the assembly. */
   deleteMate: bind<[string], Snapshot>("Solid.DeleteMate", (mateID: string) => [mateID]),
   deleteRefAxis: bind<[string], Snapshot>("Solid.DeleteRefAxis", (id: string) => [id]),
+  /** DeleteRefCSYS removes a reference coordinate system with dependency protection. */
+  deleteRefCSYS: bind<[string], Snapshot>("Solid.DeleteRefCSYS", (id: string) => [id]),
   deleteRefPlane: bind<[string], Snapshot>("Solid.DeleteRefPlane", (id: string) => [id]),
+  /** DeleteRefPoint removes a reference point with parent-child dependency protection. */
+  deleteRefPoint: bind<[string], Snapshot>("Solid.DeleteRefPoint", (id: string) => [id]),
   /** DeleteSketch removes a sketch that has no dependent history. */
   deleteSketch: bind<[string], Snapshot>("Solid.DeleteSketch", (id: string) => [id]),
   /** DesignTableCSV exposes only configuration cells, never display geometry. */
@@ -1748,8 +1959,15 @@ export const Solid = {
    * for the active part (or assembly).
    */
   massProperties: bind<[number], MassResult>("Solid.MassProperties", (densityKgM3: number) => [densityKgM3]),
+  /**
+   * MassPropertiesInCSYS computes mass properties relative to an optional custom reference CSYS.
+   * When csysID is empty, results are expressed in the default world coordinate system.
+   */
+  massPropertiesInCSYS: bind<[number, string], MassResult>("Solid.MassPropertiesInCSYS", (densityKgM3: number, csysID: string) => [densityKgM3, csysID]),
   /** Measure evaluates exact distance, delta XYZ, angle, area, or radius for 1 or 2 items. */
   measure: bind<[MeasureRef[]], MeasureResult>("Solid.Measure", (refs: MeasureRef[]) => [refs]),
+  /** MeasureInCSYS evaluates exact measurements expressed relative to an optional custom RefCSYS. */
+  measureInCSYS: bind<[MeasureRef[], string], MeasureResult>("Solid.MeasureInCSYS", (refs: MeasureRef[], csysID: string) => [refs, csysID]),
   /** MirrorSketch mirrors selected entities across a centerline/line axis. */
   mirrorSketch: bind<[string[], string, boolean], Snapshot>("Solid.MirrorSketch", (entityIDs: string[], axisID: string, copy: boolean) => [entityIDs, axisID, copy]),
   /** MoveBOMTable moves a BOM table to pos (top-left corner in sheet mm). */
@@ -1784,6 +2002,10 @@ export const Solid = {
    * a lightweight Snapshot (BodiesOmitted: true) with preview component poses.
    */
   previewMate: bind<[MateInput], Snapshot>("Solid.PreviewMate", (in_: MateInput) => [in_]),
+  /** PreviewRefCSYS evaluates a reference coordinate system without mutating the document. */
+  previewRefCSYS: bind<[RefCSYSInput], RefCSYSPreview>("Solid.PreviewRefCSYS", (in_: RefCSYSInput) => [in_]),
+  /** PreviewRefPoint evaluates a reference point definition without mutating the document. */
+  previewRefPoint: bind<[RefPointInput], RefPointPreview>("Solid.PreviewRefPoint", (in_: RefPointInput) => [in_]),
   /** RaiseMessage shows a one-line result in the status bar. */
   raiseMessage: bind<[string], Snapshot>("Solid.RaiseMessage", (text: string) => [text]),
   /**
@@ -1904,6 +2126,10 @@ export const Solid = {
   updateFeature: bind<[string, FeatureInput], Snapshot>("Solid.UpdateFeature", (id: string, in_: FeatureInput) => [id, in_]),
   /** UpdateMate edits an existing mate's parameters and re-solves the assembly. */
   updateMate: bind<[string, MateInput], Snapshot>("Solid.UpdateMate", (mateID: string, in_: MateInput) => [mateID, in_]),
+  /** UpdateRefCSYS edits an existing reference coordinate system and rebuilds. */
+  updateRefCSYS: bind<[string, RefCSYSInput], Snapshot>("Solid.UpdateRefCSYS", (id: string, in_: RefCSYSInput) => [id, in_]),
+  /** UpdateRefPoint edits an existing reference point and rebuilds downstream dependents. */
+  updateRefPoint: bind<[string, RefPointInput], Snapshot>("Solid.UpdateRefPoint", (id: string, in_: RefPointInput) => [id, in_]),
 } as const;
 
 // ---- Events ----

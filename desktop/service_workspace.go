@@ -439,7 +439,8 @@ func (t *docTab) isBlankUntouchedPart() bool {
 	}
 	return t.path == "" && !t.dirty && len(t.undo) == 0 &&
 		t.partDoc.Imported == nil && t.partDoc.Design == nil && len(t.partDoc.Sketches) == 0 && len(t.partDoc.Features) == 0 &&
-		len(t.partDoc.RefPlanes) == 0 && len(t.partDoc.RefAxes) == 0
+		len(t.partDoc.RefPlanes) == 0 && len(t.partDoc.RefAxes) == 0 &&
+		len(t.partDoc.RefPoints) == 0 && len(t.partDoc.RefCSYS) == 0
 }
 
 // ResolvePart implements cad.PartResolver (open tab by ID -> open tab by path -> disk cache).

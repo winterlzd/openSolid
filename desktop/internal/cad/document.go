@@ -64,12 +64,59 @@ type RefAxis struct {
 	Hidden   bool   `json:"hidden,omitempty"`
 }
 
-// RefPoint is a reference point in 3D model space.
+// RefPoint is a parametric reference point in 3D model space.
 type RefPoint struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Pos    Vec3   `json:"pos"`
-	Hidden bool   `json:"hidden,omitempty"`
+	ID         string  `json:"id"`
+	Name       string  `json:"name"`
+	Kind       string  `json:"kind,omitempty"`       // "arc_center"|"face_center"|"intersection"|"projection"|"vertex"|"along_curve"|"coords"
+	Pos        Vec3    `json:"pos"`
+	FaceID     TopoID  `json:"faceId,omitempty"`     // face_center, arc_center (cylinder/cone/sphere), intersection (face), projection target
+	EdgeID     TopoID  `json:"edgeId,omitempty"`     // arc_center (circular edge), intersection (edge 1), along_curve
+	SecondEdge TopoID  `json:"secondEdge,omitempty"` // intersection (edge 2)
+	AxisID     string  `json:"axisId,omitempty"`     // intersection (axis 1)
+	SecondAxis string  `json:"secondAxis,omitempty"` // intersection (axis 2)
+	PlaneRef   string  `json:"planeRef,omitempty"`   // intersection or projection target ("Front"|"Top"|"Right"|refPlaneId)
+	PointRef   string  `json:"pointRef,omitempty"`   // projection source RefPoint ID
+	VertexHint *Vec3   `json:"vertexHint,omitempty"` // vertex position or projection source point
+	VertexFace TopoID  `json:"vertexFace,omitempty"` // optional owning face TopoID for vertex tracking
+	VertexEdge TopoID  `json:"vertexEdge,omitempty"` // optional owning edge TopoID for parametric vertex tracking
+	VertexEnd  int     `json:"vertexEnd,omitempty"`  // 0 = edge start, 1 = edge end
+	Ratio      float64 `json:"ratio,omitempty"`      // along_curve ratio [0..1]
+	Distance   float64 `json:"distance,omitempty"`   // along_curve distance in mm
+	UseDist    bool    `json:"useDist,omitempty"`    // along_curve: true = Distance, false = Ratio
+	Flip       bool    `json:"flip,omitempty"`       // along_curve: measure from End instead of Start
+	Suppressed bool    `json:"suppressed,omitempty"`
+	Hidden     bool    `json:"hidden,omitempty"`
+}
+
+// RefCSYS is a parametric right-handed reference coordinate system in 3D model space.
+type RefCSYS struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	OriginKind   string `json:"originKind,omitempty"`   // "coords"|"vertex"|"refPoint"|"face_center"|"arc_center"
+	OriginPoint  Vec3   `json:"originPoint,omitempty"`  // explicit XYZ or vertex hint
+	OriginRefID  string `json:"originRefId,omitempty"`  // RefPoint ID when OriginKind == "refPoint"
+	OriginFaceID TopoID `json:"originFaceId,omitempty"` // Face TopoID when OriginKind == "face_center"|"arc_center"
+	OriginEdgeID TopoID `json:"originEdgeId,omitempty"` // Edge TopoID when OriginKind == "vertex"|"arc_center"
+	OriginEnd    int    `json:"originEnd,omitempty"`    // 0 = edge start, 1 = edge end
+	XAxisKind    string `json:"xAxisKind,omitempty"`    // ""|"edge"|"refAxis"|"face_normal"|"plane_normal"|"vector"
+	XAxisRefID   string `json:"xAxisRefId,omitempty"`   // Edge TopoID, Face TopoID, RefAxis ID, or plane name/ID
+	XAxisVec     Vec3   `json:"xAxisVec,omitempty"`     // explicit direction vector when XAxisKind == "vector"
+	FlipX        bool   `json:"flipX,omitempty"`
+	YAxisKind    string `json:"yAxisKind,omitempty"`
+	YAxisRefID   string `json:"yAxisRefId,omitempty"`
+	YAxisVec     Vec3   `json:"yAxisVec,omitempty"`
+	FlipY        bool   `json:"flipY,omitempty"`
+	ZAxisKind    string `json:"zAxisKind,omitempty"`
+	ZAxisRefID   string `json:"zAxisRefId,omitempty"`
+	ZAxisVec     Vec3   `json:"zAxisVec,omitempty"`
+	FlipZ        bool   `json:"flipZ,omitempty"`
+	Origin       Vec3   `json:"origin"`
+	XAxis        Vec3   `json:"xAxis"`
+	YAxis        Vec3   `json:"yAxis"`
+	ZAxis        Vec3   `json:"zAxis"`
+	Suppressed   bool   `json:"suppressed,omitempty"`
+	Hidden       bool   `json:"hidden,omitempty"`
 }
 
 // Feature is one entry of the part's ordered history.
@@ -146,6 +193,7 @@ type Document struct {
 	RefPlanes     []*RefPlane   `json:"refPlanes,omitempty"`
 	RefAxes       []*RefAxis    `json:"refAxes,omitempty"`
 	RefPoints     []*RefPoint   `json:"refPoints,omitempty"`
+	RefCSYS       []*RefCSYS    `json:"refCsys,omitempty"`
 	RollbackAfter string        `json:"rollbackAfter,omitempty"`
 	NextID        int           `json:"nextId"`
 	Created       time.Time     `json:"created"`
@@ -198,6 +246,36 @@ func (d *Document) RefPlaneByID(id string) *RefPlane {
 	return nil
 }
 
+// RefAxisByID returns a reference axis by id.
+func (d *Document) RefAxisByID(id string) *RefAxis {
+	for _, ra := range d.RefAxes {
+		if ra.ID == id {
+			return ra
+		}
+	}
+	return nil
+}
+
+// RefPointByID returns a reference point by id.
+func (d *Document) RefPointByID(id string) *RefPoint {
+	for _, rp := range d.RefPoints {
+		if rp.ID == id {
+			return rp
+		}
+	}
+	return nil
+}
+
+// RefCSYSByID returns a reference coordinate system by id.
+func (d *Document) RefCSYSByID(id string) *RefCSYS {
+	for _, cs := range d.RefCSYS {
+		if cs.ID == id {
+			return cs
+		}
+	}
+	return nil
+}
+
 // RemoveSketch deletes a sketch and every feature that depends on it.
 func (d *Document) RemoveSketch(id string) {
 	out := d.Sketches[:0]
@@ -235,6 +313,8 @@ func (d *Document) RemoveFeature(id string) {
 // BuildResult is the rebuilt geometry of a document.
 type BuildResult struct {
 	AxisErrors      map[string]string
+	PointErrors     map[string]string
+	CSYSErrors      map[string]string
 	Stats           RebuildStats
 	cache           *rebuildCache
 	ImportedMetrics *ExactMetrics
@@ -437,6 +517,16 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 	for _, a := range d.RefAxes {
 		if msg := res.AxisErrors[a.ID]; msg != "" {
 			res.Warnings = append(res.Warnings, a.Name+"："+msg)
+		}
+	}
+	for _, pt := range d.RefPoints {
+		if msg := res.PointErrors[pt.ID]; msg != "" {
+			res.Warnings = append(res.Warnings, pt.Name+"："+msg)
+		}
+	}
+	for _, cs := range d.RefCSYS {
+		if msg := res.CSYSErrors[cs.ID]; msg != "" {
+			res.Warnings = append(res.Warnings, cs.Name+"："+msg)
 		}
 	}
 	for _, n := range d.History(res) {
@@ -738,6 +828,16 @@ func (d *Document) Marshal() ([]byte, error) {
 			break
 		}
 	}
+	if len(d.RefCSYS) > 0 {
+		cp.Version = DocumentVersion
+	} else {
+		for _, pt := range d.RefPoints {
+			if pt.Kind != "" && pt.Kind != "coords" {
+				cp.Version = DocumentVersion
+				break
+			}
+		}
+	}
 	return json.MarshalIndent(&cp, "", "  ")
 }
 
@@ -786,6 +886,11 @@ func (d *Document) validateLoaded() error {
 	for _, p := range d.RefPoints {
 		if p == nil {
 			return fmt.Errorf("零件包含空参考点")
+		}
+	}
+	for _, cs := range d.RefCSYS {
+		if cs == nil {
+			return fmt.Errorf("零件包含空坐标系")
 		}
 	}
 	for _, s := range d.Sketches {

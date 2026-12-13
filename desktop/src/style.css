@@ -1452,6 +1452,55 @@ html, body {
   border-color: #b4c9dd;
   font-size: 10px;
 }
+.lbl.refpt {
+  color: #166a38;
+  background: rgba(232, 248, 238, 0.88);
+  border-color: #7cc998;
+  font-size: 10px;
+}
+.lbl.refcsys {
+  color: #1f4f8a;
+  background: rgba(238, 244, 252, 0.88);
+  border-color: #9bbce3;
+  font-size: 10px;
+}
+.pm-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 4px;
+}
+.pm-mode-btn {
+  padding: 4px 6px;
+  font-size: 11px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-panel);
+  color: var(--ink);
+  cursor: pointer;
+}
+.pm-mode-btn:hover { background: var(--hover); }
+.pm-mode-btn.on {
+  background: rgba(43, 124, 255, 0.14);
+  border-color: var(--select);
+  color: #1256b8;
+  font-weight: 600;
+}
+.pm-clear-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 3px;
+}
+.pm-clear-btn:hover { color: var(--warn); }
+.pm-placeholder {
+  color: var(--muted);
+  font-size: 11px;
+  font-style: italic;
+}
 .lbl.sel {
   border-color: var(--select);
   box-shadow: 0 0 0 1.5px var(--select);

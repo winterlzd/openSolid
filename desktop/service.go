@@ -319,6 +319,8 @@ type MeasureResult struct {
 // MassResult summarizes solid mass properties across all bodies.
 type MassResult struct {
 	Error        string            `json:"error,omitempty"`
+	CSYSID       string            `json:"csysId,omitempty"`
+	CSYSName     string            `json:"csysName,omitempty"`
 	Volume       float64           `json:"volume"`
 	Area         float64           `json:"area"`
 	CenterOfMass cad.Vec3          `json:"centerOfMass"`
@@ -355,6 +357,8 @@ type Snapshot struct {
 	Bodies         []BodyView           `json:"bodies"`
 	RefPlanes      []RefPlaneView       `json:"refPlanes,omitempty"`
 	RefAxes        []RefAxisView        `json:"refAxes,omitempty"`
+	RefPoints      []RefPointView       `json:"refPoints,omitempty"`
+	RefCSYS        []RefCSYSView        `json:"refCsys,omitempty"`
 	HiddenIDs      []string             `json:"hiddenIds,omitempty"`
 	RollbackIndex  int                  `json:"rollbackIndex"`
 	RollbackAfter  string               `json:"rollbackAfter,omitempty"`
@@ -2881,6 +2885,24 @@ func (s *Solid) RenameItem(kind, id, name string) (Snapshot, error) {
 		}
 		t.pushUndo("重命名基准轴")
 		ra.Name = trimmed
+	case "refPoint":
+		rp := s.findRefPoint(id)
+		if rp == nil {
+			snap := s.snapshot(true)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("参考点不存在")
+		}
+		t.pushUndo("重命名参考点")
+		rp.Name = trimmed
+	case "refCsys":
+		cs := s.findRefCSYS(id)
+		if cs == nil {
+			snap := s.snapshot(true)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("参考坐标系不存在")
+		}
+		t.pushUndo("重命名坐标系")
+		cs.Name = trimmed
 	default:
 		snap := s.snapshot(true)
 		s.mu.Unlock()
@@ -2915,6 +2937,14 @@ func (s *Solid) SetVisible(kind, id string, visible bool) Snapshot {
 		case "refAxis":
 			if ra := s.findRefAxis(id); ra != nil {
 				ra.Hidden = !visible
+			}
+		case "refPoint":
+			if rp := s.findRefPoint(id); rp != nil {
+				rp.Hidden = !visible
+			}
+		case "refCsys":
+			if cs := s.findRefCSYS(id); cs != nil {
+				cs.Hidden = !visible
 			}
 		case "body":
 			t.bodyRev++
@@ -3425,6 +3455,19 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		})
 	}
 
+	refPoints := buildRefPointViews(t)
+	refCSYS := buildRefCSYSViews(t)
+	for _, rp := range t.partDoc.RefPoints {
+		if rp.Hidden && !t.hiddenIDs["refPoint:"+rp.ID] {
+			hidden = append(hidden, "refPoint:"+rp.ID)
+		}
+	}
+	for _, cs := range t.partDoc.RefCSYS {
+		if cs.Hidden && !t.hiddenIDs["refCsys:"+cs.ID] {
+			hidden = append(hidden, "refCsys:"+cs.ID)
+		}
+	}
+
 	p := Snapshot{
 		DocID:         t.id,
 		DocType:       string(DocKindPart),
@@ -3445,6 +3488,8 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		HiddenIDs:     hidden,
 		RefPlanes:     refPlanes,
 		RefAxes:       refAxes,
+		RefPoints:     refPoints,
+		RefCSYS:       refCSYS,
 		Sketches:      make([]SketchView, 0, len(t.partDoc.Sketches)),
 		Bodies:        []BodyView{},
 		Volume:        t.partBuild.Volume,

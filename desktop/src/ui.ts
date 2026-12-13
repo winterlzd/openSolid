@@ -1,10 +1,10 @@
 import type {
   Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
-  RefPlaneView, RefAxisView, FeatureDetail, HoleStandardSpec, ProfileReport, ProfileIssue,
+  RefPlaneView, RefAxisView, RefPointView, RefCSYSView, FeatureDetail, HoleStandardSpec, ProfileReport, ProfileIssue,
 } from "./mygo";
 import { entitiesOf, constraintsOf } from "./doc";
 
-export type { RefPlaneView, RefAxisView };
+export type { RefPlaneView, RefAxisView, RefPointView, RefCSYSView };
 
 export type Tab =
   | "features"
@@ -359,9 +359,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
           id: "ref:plane",
           label: "参考几何体",
           icon: "refPlane",
-          disabled: true,
-          reason: "参考基准面/轴正在开发中",
-          keywords: "reference plane axis point",
+          keywords: "reference plane axis point csys coordinate",
           flyout: [
             { id: "ref:plane", label: "基准面", icon: "refPlane" },
             { id: "ref:axis", label: "基准轴", icon: "refAxis" },
@@ -1570,6 +1568,34 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
       depth: 1, iconName: "refAxis", label: ra.name, key: `refAxis:${ra.id}`,
       error: !!ra.error, badge: ra.error ? "!" : "", badgeClass: "err", tooltip: ra.error,
       selected: isSel(`refAxis:${ra.id}`, ra.id), dpOpen, hiddenIds: hidden, expanded,
+    }, opts, handlers);
+  }
+
+  for (const pt of snap.refPoints ?? []) {
+    if (filter && !pt.name.toLowerCase().includes(filter)) continue;
+    const ptHidden = !!pt.hidden || hidden.has(`refPoint:${pt.id}`) || hidden.has(pt.id);
+    addTreeNode(root, {
+      depth: 1, iconName: "refPoint", label: pt.name, key: `refPoint:${pt.id}`,
+      suppressed: !!pt.suppressed, rolledBack: !!pt.rolledBack,
+      error: !!pt.error,
+      badge: pt.error ? "!" : pt.suppressed ? "压缩" : ptHidden ? "隐藏" : "",
+      badgeClass: pt.error ? "err" : ptHidden ? "hidden-flag" : "",
+      tooltip: pt.error || `(${pt.pos.x.toFixed(2)}, ${pt.pos.y.toFixed(2)}, ${pt.pos.z.toFixed(2)}) mm`,
+      selected: isSel(`refPoint:${pt.id}`, pt.id), dpOpen, hiddenIds: hidden, expanded,
+    }, opts, handlers);
+  }
+
+  for (const cs of snap.refCsys ?? []) {
+    if (filter && !cs.name.toLowerCase().includes(filter)) continue;
+    const csHidden = !!cs.hidden || hidden.has(`refCsys:${cs.id}`) || hidden.has(cs.id);
+    addTreeNode(root, {
+      depth: 1, iconName: "refCsys", label: cs.name, key: `refCsys:${cs.id}`,
+      suppressed: !!cs.suppressed, rolledBack: !!cs.rolledBack,
+      error: !!cs.error,
+      badge: cs.error ? "!" : cs.suppressed ? "压缩" : csHidden ? "隐藏" : "",
+      badgeClass: cs.error ? "err" : csHidden ? "hidden-flag" : "",
+      tooltip: cs.error || `原点 (${cs.origin.x.toFixed(2)}, ${cs.origin.y.toFixed(2)}, ${cs.origin.z.toFixed(2)}) mm`,
+      selected: isSel(`refCsys:${cs.id}`, cs.id), dpOpen, hiddenIds: hidden, expanded,
     }, opts, handlers);
   }
 
@@ -3468,12 +3494,26 @@ export interface MassResultUI {
   mass?: number;
   com?: { x: number; y: number; z: number };
   centerOfMass?: { x: number; y: number; z: number };
+  csysId?: string;
+  csysName?: string;
+  inertiaCom?: { ixx: number; iyy: number; izz: number; ixy: number; ixz: number; iyz: number };
+  inertiaOrigin?: { ixx: number; iyy: number; izz: number; ixy: number; ixz: number; iyz: number };
 }
 
-export function renderMassPanel(host: HTMLElement, res: MassResultUI, units: UnitSystem, onClose: () => void) {
+export function renderMassPanel(
+  host: HTMLElement,
+  res: MassResultUI,
+  units: UnitSystem,
+  onClose: () => void,
+  csysOptions?: { id: string; name: string }[],
+  selectedCsysId?: string,
+  onSelectCsys?: (csysId: string) => void,
+) {
   host.replaceChildren();
   const u = unitLabel(units);
   const com = res.centerOfMass ?? res.com;
+  const csysList = csysOptions ?? [];
+  const curCsys = selectedCsysId ?? res.csysId ?? "";
   const wrap = document.createElement("div");
   wrap.className = "property";
   wrap.innerHTML = `
@@ -3484,6 +3524,14 @@ export function renderMassPanel(host: HTMLElement, res: MassResultUI, units: Uni
       </div>
     </div>
     <div class="pm-body">
+      ${onSelectCsys ? `
+      <div class="pm-row">
+        <label>报告坐标系</label>
+        <select id="mass-csys">
+          <option value="" ${!curCsys ? "selected" : ""}>-- 默认 (世界坐标系) --</option>
+          ${csysList.map((c) => `<option value="${escapeHTML(c.id)}" ${curCsys === c.id ? "selected" : ""}>${escapeHTML(c.name)}</option>`).join("")}
+        </select>
+      </div>` : ""}
       <div class="pm-dims">
         <span>密度</span><span>${(res.density ?? 0.00785).toFixed(5)} g/mm³</span>
         <span>质量</span><span>${(res.mass ?? res.volume * (res.density ?? 0.00785)).toFixed(2)} g</span>
@@ -3491,9 +3539,24 @@ export function renderMassPanel(host: HTMLElement, res: MassResultUI, units: Uni
         <span>表面积</span><span>${res.area.toFixed(2)} mm²</span>
         ${com ? `<span>重心 X</span><span>${toUserUnit(com.x, units)} ${u}</span><span>重心 Y</span><span>${toUserUnit(com.y, units)} ${u}</span><span>重心 Z</span><span>${toUserUnit(com.z, units)} ${u}</span>` : ""}
       </div>
+      ${res.inertiaCom ? `
+      <div class="pm-section">
+        <div class="pm-section-hd">惯性矩（质心，kg·mm²）</div>
+        <div class="pm-dims">
+          <span>Ixx</span><span>${res.inertiaCom.ixx.toFixed(4)}</span>
+          <span>Iyy</span><span>${res.inertiaCom.iyy.toFixed(4)}</span>
+          <span>Izz</span><span>${res.inertiaCom.izz.toFixed(4)}</span>
+          <span>Ixy</span><span>${res.inertiaCom.ixy.toFixed(4)}</span>
+          <span>Ixz</span><span>${res.inertiaCom.ixz.toFixed(4)}</span>
+          <span>Iyz</span><span>${res.inertiaCom.iyz.toFixed(4)}</span>
+        </div>
+      </div>` : ""}
     </div>`;
   host.appendChild(wrap);
   wrap.querySelector("#pm-cancel")!.addEventListener("click", onClose);
+  wrap.querySelector<HTMLSelectElement>("#mass-csys")?.addEventListener("change", (e) => {
+    onSelectCsys?.((e.target as HTMLSelectElement).value);
+  });
 }
 
 export interface CheckGeometryResultUI {

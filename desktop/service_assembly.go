@@ -1696,6 +1696,8 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 		Bodies:        []BodyView{},
 		RefPlanes:     []RefPlaneView{},
 		RefAxes:       []RefAxisView{},
+		RefPoints:     []RefPointView{},
+		RefCSYS:       []RefCSYSView{},
 		HiddenIDs:     hidden,
 		RollbackIndex: -1,
 		Volume:        totalVol,

@@ -130,13 +130,14 @@ func (a *mcpAdapter) registerTools() {
 				"sketchId":   strT,
 				"frameStats": boolT,
 				"image":      boolT,
-				"what":       map[string]any{"type": "string", "enum": []string{"state", "summary", "runtime", "dependencies", "design", "exact", "profile", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
+				"what":       map[string]any{"type": "string", "enum": []string{"state", "summary", "runtime", "dependencies", "design", "exact", "profile", "faces", "edges", "features", "sketches", "ref_geom", "mass", "check", "measure", "section", "hole_standards"}},
 				"bodyIndex":  intT,
 				"planarOnly": boolT,
 				"normal":     vecT,
 				"origin":     vecT,
 				"featureId":  strT,
 				"density":    numT,
+				"csysId":     strT,
 				"refs":       objArr,
 				"standard":   strT,
 				"size":       strT,
@@ -281,14 +282,14 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
-		Description: "Planes and axes.",
+		Description: "Planes, axes, points, CSYS. Pass point/csys options in params.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
 				"cascade": boolT, "edgeTopoId": strT,
-				"action":     map[string]any{"type": "string", "enum": []string{"add_plane", "add_axis", "delete_plane", "delete_axis"}},
+				"action":     map[string]any{"type": "string", "enum": []string{"add_plane", "add_axis", "delete_plane", "delete_axis", "add_point", "update_point", "delete_point", "add_csys", "update_csys", "delete_csys"}},
 				"id":         strT,
 				"name":       strT,
 				"kind":       strT,
@@ -306,6 +307,7 @@ func (a *mcpAdapter) registerTools() {
 				"plane2":     strT,
 				"a":          vecT,
 				"b":          vecT,
+				"params":     objT,
 			},
 		},
 	}, a.handleRefGeom)
@@ -713,13 +715,71 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 			}
 			refPlanes := make([]map[string]any, 0, len(t.partDoc.RefPlanes))
 			for _, rp := range t.partDoc.RefPlanes {
-				refPlanes = append(refPlanes, map[string]any{
+				item := map[string]any{
 					"id":     rp.ID,
 					"name":   rp.Name,
 					"kind":   rp.Kind,
 					"origin": vec3Arr(rp.Plane.Origin),
 					"normal": vec3Arr(rp.Plane.Normal()),
-				})
+				}
+				if t.partBuild != nil && t.partBuild.PlaneErrors[rp.ID] != "" {
+					item["error"] = t.partBuild.PlaneErrors[rp.ID]
+				}
+				refPlanes = append(refPlanes, item)
+			}
+			refAxes := make([]map[string]any, 0, len(t.partDoc.RefAxes))
+			for _, ra := range t.partDoc.RefAxes {
+				item := map[string]any{
+					"id":     ra.ID,
+					"name":   ra.Name,
+					"kind":   ra.Kind,
+					"origin": vec3Arr(ra.Origin),
+					"dir":    vec3Arr(ra.Dir),
+				}
+				if t.partBuild != nil && t.partBuild.AxisErrors[ra.ID] != "" {
+					item["error"] = t.partBuild.AxisErrors[ra.ID]
+				}
+				refAxes = append(refAxes, item)
+			}
+			refPoints := make([]map[string]any, 0, len(t.partDoc.RefPoints))
+			for _, pt := range t.partDoc.RefPoints {
+				item := map[string]any{
+					"id":   pt.ID,
+					"name": pt.Name,
+					"kind": pt.Kind,
+					"pos":  vec3Arr(pt.Pos),
+				}
+				if pt.Hidden {
+					item["hidden"] = true
+				}
+				if pt.Suppressed {
+					item["suppressed"] = true
+				}
+				if t.partBuild != nil && t.partBuild.PointErrors[pt.ID] != "" {
+					item["error"] = t.partBuild.PointErrors[pt.ID]
+				}
+				refPoints = append(refPoints, item)
+			}
+			refCSYS := make([]map[string]any, 0, len(t.partDoc.RefCSYS))
+			for _, cs := range t.partDoc.RefCSYS {
+				item := map[string]any{
+					"id":     cs.ID,
+					"name":   cs.Name,
+					"origin": vec3Arr(cs.Origin),
+					"xAxis":  vec3Arr(cs.XAxis),
+					"yAxis":  vec3Arr(cs.YAxis),
+					"zAxis":  vec3Arr(cs.ZAxis),
+				}
+				if cs.Hidden {
+					item["hidden"] = true
+				}
+				if cs.Suppressed {
+					item["suppressed"] = true
+				}
+				if t.partBuild != nil && t.partBuild.CSYSErrors[cs.ID] != "" {
+					item["error"] = t.partBuild.CSYSErrors[cs.ID]
+				}
+				refCSYS = append(refCSYS, item)
 			}
 			if imp := t.partDoc.Imported; imp != nil && t.partBuild != nil && t.partBuild.ImportedMetrics != nil {
 				out["imported"] = ImportedView{Name: imp.Name, Format: imp.Format, Metrics: *t.partBuild.ImportedMetrics}
@@ -728,6 +788,15 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 			out["sketches"] = sketches
 			if len(refPlanes) > 0 {
 				out["refPlanes"] = refPlanes
+			}
+			if len(refAxes) > 0 {
+				out["refAxes"] = refAxes
+			}
+			if len(refPoints) > 0 {
+				out["refPoints"] = refPoints
+			}
+			if len(refCSYS) > 0 {
+				out["refCsys"] = refCSYS
 			}
 			if t.editID != "" {
 				out["editingSketchId"] = t.editID

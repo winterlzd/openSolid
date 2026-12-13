@@ -144,7 +144,8 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 // --- 2. inspect ---
 
 type mcpMeasureRefArg struct {
-	Kind       string    `json:"kind"` // point|face|edge
+	Kind       string    `json:"kind"` // point|face|edge|refPoint
+	RefPointID string    `json:"refPointId,omitempty"`
 	Point      []float64 `json:"point,omitempty"`
 	Normal     []float64 `json:"normal,omitempty"`
 	FaceTopoID string    `json:"faceTopoId,omitempty"`
@@ -167,6 +168,7 @@ type mcpInspectArgs struct {
 	Origin     []float64          `json:"origin,omitempty"`
 	FeatureID  string             `json:"featureId,omitempty"`
 	Density    float64            `json:"density,omitempty"`
+	CSYSID     string             `json:"csysId,omitempty"`
 	Refs       []mcpMeasureRefArg `json:"refs,omitempty"`
 	Standard   string             `json:"standard,omitempty"`
 	Size       string             `json:"size,omitempty"`
@@ -424,25 +426,115 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		a.svc.mu.Unlock()
 		return mcp.JSONResult(map[string]any{"count": len(out), "sketches": out}), nil
 
+	case "ref_geom":
+		a.svc.mu.Lock()
+		t, rerr := a.svc.requirePartTab()
+		if rerr != nil {
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult(rerr.Error()), nil
+		}
+		planes := make([]map[string]any, 0, len(t.partDoc.RefPlanes))
+		for _, rp := range t.partDoc.RefPlanes {
+			item := map[string]any{
+				"id":     rp.ID,
+				"name":   rp.Name,
+				"kind":   rp.Kind,
+				"origin": vec3Arr(rp.Plane.Origin),
+				"normal": vec3Arr(rp.Plane.Normal()),
+				"hidden": rp.Hidden,
+			}
+			if t.partBuild != nil && t.partBuild.PlaneErrors[rp.ID] != "" {
+				item["error"] = t.partBuild.PlaneErrors[rp.ID]
+			}
+			planes = append(planes, item)
+		}
+		axes := make([]map[string]any, 0, len(t.partDoc.RefAxes))
+		for _, ra := range t.partDoc.RefAxes {
+			item := map[string]any{
+				"id":     ra.ID,
+				"name":   ra.Name,
+				"kind":   ra.Kind,
+				"origin": vec3Arr(ra.Origin),
+				"dir":    vec3Arr(ra.Dir),
+				"hidden": ra.Hidden,
+			}
+			if t.partBuild != nil && t.partBuild.AxisErrors[ra.ID] != "" {
+				item["error"] = t.partBuild.AxisErrors[ra.ID]
+			}
+			axes = append(axes, item)
+		}
+		points := make([]map[string]any, 0, len(t.partDoc.RefPoints))
+		for _, pt := range t.partDoc.RefPoints {
+			item := map[string]any{
+				"id":         pt.ID,
+				"name":       pt.Name,
+				"kind":       pt.Kind,
+				"pos":        vec3Arr(pt.Pos),
+				"hidden":     pt.Hidden,
+				"suppressed": pt.Suppressed,
+			}
+			if t.partBuild != nil && t.partBuild.PointErrors[pt.ID] != "" {
+				item["error"] = t.partBuild.PointErrors[pt.ID]
+			}
+			if t.partBuild != nil && t.partBuild.RolledBack[pt.ID] {
+				item["rolledBack"] = true
+			}
+			points = append(points, item)
+		}
+		csyses := make([]map[string]any, 0, len(t.partDoc.RefCSYS))
+		for _, cs := range t.partDoc.RefCSYS {
+			item := map[string]any{
+				"id":         cs.ID,
+				"name":       cs.Name,
+				"originKind": cs.OriginKind,
+				"origin":     vec3Arr(cs.Origin),
+				"xAxis":      vec3Arr(cs.XAxis),
+				"yAxis":      vec3Arr(cs.YAxis),
+				"zAxis":      vec3Arr(cs.ZAxis),
+				"hidden":     cs.Hidden,
+				"suppressed": cs.Suppressed,
+			}
+			if t.partBuild != nil && t.partBuild.CSYSErrors[cs.ID] != "" {
+				item["error"] = t.partBuild.CSYSErrors[cs.ID]
+			}
+			if t.partBuild != nil && t.partBuild.RolledBack[cs.ID] {
+				item["rolledBack"] = true
+			}
+			csyses = append(csyses, item)
+		}
+		a.svc.mu.Unlock()
+		return mcp.JSONResult(map[string]any{
+			"refPlanes": planes,
+			"refAxes":   axes,
+			"refPoints": points,
+			"refCsys":   csyses,
+		}), nil
+
 	case "mass":
 		density := args.Density
 		if density <= 0 {
 			density = 7850
 		}
-		mp := a.svc.MassProperties(density)
+		mp := a.svc.MassPropertiesInCSYS(density, args.CSYSID)
 		if mp.Error != "" {
 			return mcp.ErrorResult(mp.Error), nil
 		}
-		return mcp.JSONResult(map[string]any{
-			"volume":       round4(mp.Volume),
-			"area":         round4(mp.Area),
-			"mass":         round4(mp.Mass),
-			"density":      round4(mp.Density),
-			"centerOfMass": vec3Arr(mp.CenterOfMass),
-			"boundsMin":    vec3Arr(mp.BoundsMin),
-			"boundsMax":    vec3Arr(mp.BoundsMax),
-			"inertiaCom":   mp.InertiaCOM,
-		}), nil
+		resMap := map[string]any{
+			"volume":        round4(mp.Volume),
+			"area":          round4(mp.Area),
+			"mass":          round4(mp.Mass),
+			"density":       round4(mp.Density),
+			"centerOfMass":  vec3Arr(mp.CenterOfMass),
+			"boundsMin":     vec3Arr(mp.BoundsMin),
+			"boundsMax":     vec3Arr(mp.BoundsMax),
+			"inertiaCom":    mp.InertiaCOM,
+			"inertiaOrigin": mp.InertiaOrig,
+		}
+		if mp.CSYSID != "" {
+			resMap["csysId"] = mp.CSYSID
+			resMap["csysName"] = mp.CSYSName
+		}
+		return mcp.JSONResult(resMap), nil
 
 	case "check":
 		a.svc.mu.Lock()
@@ -470,7 +562,15 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 				Area:   r.Area,
 				Radius: r.Radius,
 			}
-			if r.FaceTopoID != "" {
+			if r.RefPointID != "" {
+				pt := a.svc.findRefPoint(r.RefPointID)
+				if pt == nil {
+					a.svc.mu.Unlock()
+					return mcp.ErrorResult(fmt.Sprintf("refPointId %q not found", r.RefPointID)), nil
+				}
+				mr.Kind = "point"
+				mr.Point = pt.Pos
+			} else if r.FaceTopoID != "" {
 				fg, ok := findFaceByTopoID(build, r.FaceTopoID, -1)
 				if !ok {
 					a.svc.mu.Unlock()
@@ -500,7 +600,7 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			mRefs = append(mRefs, mr)
 		}
 		a.svc.mu.Unlock()
-		mRes, merr := a.svc.Measure(mRefs)
+		mRes, merr := a.svc.MeasureInCSYS(mRefs, args.CSYSID)
 		if merr != nil {
 			return mcp.ErrorResult(merr.Error()), nil
 		}
@@ -725,7 +825,11 @@ func (a *mcpAdapter) handleManageFeature(ctx context.Context, raw json.RawMessag
 		if args.FeatureID == "" {
 			return nil, mcp.InvalidParamsError("featureId is required for action=delete")
 		}
-		if _, err := a.svc.ChangeHistory(cad.HistoryChange{Action: "delete", ID: args.FeatureID, Kind: "feature", Cascade: args.Cascade}, "", 0); err != nil {
+		kind := strings.TrimSpace(args.Kind)
+		if kind == "" {
+			kind = "feature"
+		}
+		if _, err := a.svc.ChangeHistory(cad.HistoryChange{Action: "delete", ID: args.FeatureID, Kind: kind, Cascade: args.Cascade}, "", 0); err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
@@ -734,7 +838,11 @@ func (a *mcpAdapter) handleManageFeature(ctx context.Context, raw json.RawMessag
 		if args.FeatureID == "" {
 			return nil, mcp.InvalidParamsError("featureId is required for action=suppress")
 		}
-		if _, err := a.svc.ChangeHistory(cad.HistoryChange{Action: "suppress", ID: args.FeatureID, Kind: "feature", Cascade: args.Cascade}, "", 0); err != nil {
+		kind := strings.TrimSpace(args.Kind)
+		if kind == "" {
+			kind = "feature"
+		}
+		if _, err := a.svc.ChangeHistory(cad.HistoryChange{Action: "suppress", ID: args.FeatureID, Kind: kind, Cascade: args.Cascade}, "", 0); err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(a.mutationSummary(args.FeatureID)), nil
@@ -819,32 +927,159 @@ func (a *mcpAdapter) execManageFeatureLocked(t *docTab, args mcpManageFeatureArg
 // --- 7. ref_geom ---
 
 type mcpRefGeomArgs struct {
-	EdgeTopoID string      `json:"edgeTopoId,omitempty"`
-	Cascade    bool        `json:"cascade,omitempty"`
-	Action     string      `json:"action"`
-	ID         string      `json:"id,omitempty"`
-	Name       string      `json:"name,omitempty"`
-	Kind       string      `json:"kind,omitempty"`
-	Base       string      `json:"base,omitempty"`
-	FaceTopoID string      `json:"faceTopoId,omitempty"`
-	SecondID   string      `json:"secondId,omitempty"`
-	Offset     float64     `json:"offset,omitempty"`
-	Angle      float64     `json:"angle,omitempty"`
-	Flip       bool        `json:"flip,omitempty"`
-	Points     [][]float64 `json:"points,omitempty"`
-	Origin     []float64   `json:"origin,omitempty"`
-	Normal     []float64   `json:"normal,omitempty"`
-	Dir        []float64   `json:"dir,omitempty"`
-	Plane1     string      `json:"plane1,omitempty"`
-	Plane2     string      `json:"plane2,omitempty"`
-	A          []float64   `json:"a,omitempty"`
-	B          []float64   `json:"b,omitempty"`
+	EdgeTopoID       string      `json:"edgeTopoId,omitempty"`
+	Cascade          bool        `json:"cascade,omitempty"`
+	Action           string      `json:"action"`
+	ID               string      `json:"id,omitempty"`
+	Name             string      `json:"name,omitempty"`
+	Kind             string      `json:"kind,omitempty"`
+	Base             string      `json:"base,omitempty"`
+	FaceTopoID       string      `json:"faceTopoId,omitempty"`
+	SecondID         string      `json:"secondId,omitempty"`
+	SecondEdgeTopoID string      `json:"secondEdgeTopoId,omitempty"`
+	AxisID           string      `json:"axisId,omitempty"`
+	SecondAxisID     string      `json:"secondAxisId,omitempty"`
+	PlaneRef         string      `json:"planeRef,omitempty"`
+	PointRef         string      `json:"pointRef,omitempty"`
+	Pos              []float64   `json:"pos,omitempty"`
+	VertexHint       []float64   `json:"vertexHint,omitempty"`
+	VertexEdgeTopoID string      `json:"vertexEdgeTopoId,omitempty"`
+	VertexEnd        int         `json:"vertexEnd,omitempty"`
+	Ratio            float64     `json:"ratio,omitempty"`
+	Distance         float64     `json:"distance,omitempty"`
+	UseDist          bool        `json:"useDist,omitempty"`
+	Offset           float64     `json:"offset,omitempty"`
+	Angle            float64     `json:"angle,omitempty"`
+	Flip             bool        `json:"flip,omitempty"`
+	Points           [][]float64 `json:"points,omitempty"`
+	Origin           []float64   `json:"origin,omitempty"`
+	Normal           []float64   `json:"normal,omitempty"`
+	Dir              []float64   `json:"dir,omitempty"`
+	Plane1           string      `json:"plane1,omitempty"`
+	Plane2           string      `json:"plane2,omitempty"`
+	A                []float64   `json:"a,omitempty"`
+	B                []float64   `json:"b,omitempty"`
+	OriginKind       string      `json:"originKind,omitempty"`
+	OriginRefID      string      `json:"originRefId,omitempty"`
+	OriginFaceTopoID string      `json:"originFaceTopoId,omitempty"`
+	OriginEdgeTopoID string      `json:"originEdgeTopoId,omitempty"`
+	OriginEnd        int         `json:"originEnd,omitempty"`
+	XAxisKind        string      `json:"xAxisKind,omitempty"`
+	XAxisRefID       string      `json:"xAxisRefId,omitempty"`
+	XAxisVec         []float64   `json:"xAxisVec,omitempty"`
+	FlipX            bool        `json:"flipX,omitempty"`
+	YAxisKind        string      `json:"yAxisKind,omitempty"`
+	YAxisRefID       string      `json:"yAxisRefId,omitempty"`
+	YAxisVec         []float64   `json:"yAxisVec,omitempty"`
+	FlipY            bool        `json:"flipY,omitempty"`
+	ZAxisKind        string      `json:"zAxisKind,omitempty"`
+	ZAxisRefID       string      `json:"zAxisRefId,omitempty"`
+	ZAxisVec         []float64       `json:"zAxisVec,omitempty"`
+	FlipZ            bool            `json:"flipZ,omitempty"`
+	Params           json.RawMessage `json:"params,omitempty"`
+}
+
+func mergeMCPRefGeomParams(args mcpRefGeomArgs) (mcpRefGeomArgs, error) {
+	if len(args.Params) == 0 {
+		return args, nil
+	}
+	merged := args
+	merged.Params = nil
+	if err := json.Unmarshal(args.Params, &merged); err != nil {
+		return args, fmt.Errorf("invalid ref_geom params: %w", err)
+	}
+	if merged.Action == "" {
+		merged.Action = args.Action
+	}
+	if merged.ID == "" {
+		merged.ID = args.ID
+	}
+	if merged.Name == "" {
+		merged.Name = args.Name
+	}
+	return merged, nil
+}
+
+func buildMCPRefPointInput(args mcpRefGeomArgs) RefPointInput {
+	in := RefPointInput{
+		Name:       args.Name,
+		Kind:       args.Kind,
+		Pos:        parseVec3(args.Pos),
+		FaceID:     args.FaceTopoID,
+		EdgeID:     args.EdgeTopoID,
+		SecondEdge: args.SecondEdgeTopoID,
+		AxisID:     args.AxisID,
+		SecondAxis: args.SecondAxisID,
+		PlaneRef:   normalizePlaneArg(args.PlaneRef),
+		PointRef:   args.PointRef,
+		VertexEdge: args.VertexEdgeTopoID,
+		VertexEnd:  args.VertexEnd,
+		Ratio:      args.Ratio,
+		Distance:   args.Distance,
+		UseDist:    args.UseDist,
+		Flip:       args.Flip,
+	}
+	if len(args.Pos) == 0 && len(args.Origin) > 0 {
+		in.Pos = parseVec3(args.Origin)
+	}
+	if len(args.VertexHint) > 0 {
+		v := parseVec3(args.VertexHint)
+		in.VertexHint = &v
+	}
+	if in.PlaneRef == "" && args.Base != "" {
+		in.PlaneRef = normalizePlaneArg(args.Base)
+	}
+	return in
+}
+
+func buildMCPRefCSYSInput(args mcpRefGeomArgs) RefCSYSInput {
+	normAxisRef := func(kind, ref string) string {
+		if kind == "plane_normal" {
+			return normalizePlaneArg(ref)
+		}
+		return ref
+	}
+	in := RefCSYSInput{
+		Name:         args.Name,
+		OriginKind:   args.OriginKind,
+		OriginPoint:  parseVec3(args.Origin),
+		OriginRefID:  args.OriginRefID,
+		OriginFaceID: args.OriginFaceTopoID,
+		OriginEdgeID: args.OriginEdgeTopoID,
+		OriginEnd:    args.OriginEnd,
+		XAxisKind:    args.XAxisKind,
+		XAxisRefID:   normAxisRef(args.XAxisKind, args.XAxisRefID),
+		XAxisVec:     parseVec3(args.XAxisVec),
+		FlipX:        args.FlipX,
+		YAxisKind:    args.YAxisKind,
+		YAxisRefID:   normAxisRef(args.YAxisKind, args.YAxisRefID),
+		YAxisVec:     parseVec3(args.YAxisVec),
+		FlipY:        args.FlipY,
+		ZAxisKind:    args.ZAxisKind,
+		ZAxisRefID:   normAxisRef(args.ZAxisKind, args.ZAxisRefID),
+		ZAxisVec:     parseVec3(args.ZAxisVec),
+		FlipZ:        args.FlipZ,
+	}
+	if len(args.Origin) == 0 && len(args.Pos) > 0 {
+		in.OriginPoint = parseVec3(args.Pos)
+	}
+	if in.OriginFaceID == "" && args.FaceTopoID != "" && (in.OriginKind == "face_center" || in.OriginKind == "arc_center") {
+		in.OriginFaceID = args.FaceTopoID
+	}
+	if in.OriginEdgeID == "" && args.EdgeTopoID != "" && (in.OriginKind == "vertex" || in.OriginKind == "arc_center") {
+		in.OriginEdgeID = args.EdgeTopoID
+	}
+	return in
 }
 
 func (a *mcpAdapter) handleRefGeom(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
 	args, err := mcp.DecodeArgs[mcpRefGeomArgs](raw)
 	if err != nil {
 		return nil, err
+	}
+	args, err = mergeMCPRefGeomParams(args)
+	if err != nil {
+		return nil, mcp.InvalidParamsError("%s", err.Error())
 	}
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
 	case "add_plane":
@@ -894,6 +1129,56 @@ func (a *mcpAdapter) handleRefGeom(_ context.Context, raw json.RawMessage) (*mcp
 		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
 
+	case "add_point":
+		snap, err := a.svc.AddRefPoint(buildMCPRefPointInput(args))
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+
+	case "update_point":
+		if args.ID == "" {
+			return nil, mcp.InvalidParamsError("id is required for action=update_point")
+		}
+		if _, err := a.svc.UpdateRefPoint(args.ID, buildMCPRefPointInput(args)); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(args.ID)), nil
+
+	case "delete_point":
+		if args.ID == "" {
+			return nil, mcp.InvalidParamsError("id is required for action=delete_point")
+		}
+		if _, err := a.svc.ChangeHistory(cad.HistoryChange{Action: "delete", ID: args.ID, Kind: "refPoint", Cascade: args.Cascade}, "", 0); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
+	case "add_csys":
+		snap, err := a.svc.AddRefCSYS(buildMCPRefCSYSInput(args))
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+
+	case "update_csys":
+		if args.ID == "" {
+			return nil, mcp.InvalidParamsError("id is required for action=update_csys")
+		}
+		if _, err := a.svc.UpdateRefCSYS(args.ID, buildMCPRefCSYSInput(args)); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(args.ID)), nil
+
+	case "delete_csys":
+		if args.ID == "" {
+			return nil, mcp.InvalidParamsError("id is required for action=delete_csys")
+		}
+		if _, err := a.svc.ChangeHistory(cad.HistoryChange{Action: "delete", ID: args.ID, Kind: "refCsys", Cascade: args.Cascade}, "", 0); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
 	default:
 		return nil, mcp.InvalidParamsError("unknown ref_geom action %q", args.Action)
 	}
@@ -934,6 +1219,11 @@ func (a *mcpAdapter) buildRefPlaneInput(args mcpRefGeomArgs) (RefPlaneInput, err
 }
 
 func (a *mcpAdapter) execRefGeomLocked(t *docTab, args mcpRefGeomArgs) (string, error) {
+	var merr error
+	args, merr = mergeMCPRefGeomParams(args)
+	if merr != nil {
+		return "", merr
+	}
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
 	case "add_plane":
 		pts := make([]cad.Vec3, len(args.Points))
@@ -996,6 +1286,22 @@ func (a *mcpAdapter) execRefGeomLocked(t *docTab, args mcpRefGeomArgs) (string, 
 		ra.ID = t.partDoc.NewID("ra")
 		t.partDoc.RefAxes = append(t.partDoc.RefAxes, ra)
 		return ra.ID, nil
+
+	case "add_point":
+		rp, err := buildRefPointFromInput(t, t.partDoc.NewID("rpt"), buildMCPRefPointInput(args))
+		if err != nil {
+			return "", err
+		}
+		t.partDoc.RefPoints = append(t.partDoc.RefPoints, rp)
+		return rp.ID, nil
+
+	case "add_csys":
+		cs, err := buildRefCSYSFromInput(t, t.partDoc.NewID("rcsys"), buildMCPRefCSYSInput(args))
+		if err != nil {
+			return "", err
+		}
+		t.partDoc.RefCSYS = append(t.partDoc.RefCSYS, cs)
+		return cs.ID, nil
 
 	default:
 		return "", fmt.Errorf("unsupported batch ref_geom action %q", args.Action)

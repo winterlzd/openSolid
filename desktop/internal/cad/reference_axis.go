@@ -156,32 +156,63 @@ func (d *Document) ResolveAxis(res *BuildResult, axis *RefAxis) error {
 	return nil
 }
 
-// Resolve datum planes and axes together, because an angular plane may use
-// an axis that is itself the intersection of two derived planes.
+// Resolve datum planes, axes, points, and coordinate systems together in
+// dependency order, detecting cycles cleanly.
 func (d *Document) updateRefPlanes(res *BuildResult) {
 	res.PlaneErrors = map[string]string{}
 	res.AxisErrors = map[string]string{}
-	if len(d.RefPlanes)+len(d.RefAxes) == 0 {
+	res.PointErrors = map[string]string{}
+	res.CSYSErrors = map[string]string{}
+	if len(d.RefPlanes)+len(d.RefAxes)+len(d.RefPoints)+len(d.RefCSYS) == 0 {
 		return
 	}
 	planes := map[string]*RefPlane{}
 	axes := map[string]*RefAxis{}
+	points := map[string]*RefPoint{}
+	csyses := map[string]*RefCSYS{}
 	for _, p := range d.RefPlanes {
 		planes[p.ID] = p
 	}
 	for _, a := range d.RefAxes {
 		axes[a.ID] = a
 	}
+	for _, pt := range d.RefPoints {
+		points[pt.ID] = pt
+	}
+	for _, cs := range d.RefCSYS {
+		csyses[cs.ID] = cs
+	}
+
+	var topo topologySet
+	topoReady := false
+	getTopo := func() topologySet {
+		if !topoReady {
+			topoReady = true
+			if len(res.Bodies) > 0 {
+				topo = sourceTopology(res.Bodies)
+			}
+		}
+		return topo
+	}
+
 	state := map[string]int{}
 	var visit func(string) error
 	visit = func(id string) error {
-		rp, ra := planes[id], axes[id]
-		if rp == nil && ra == nil {
+		if id == "" {
+			return nil
+		}
+		rp, ra, pt, cs := planes[id], axes[id], points[id], csyses[id]
+		if rp == nil && ra == nil && pt == nil && cs == nil {
 			return nil
 		}
 		problems := res.PlaneErrors
-		if ra != nil {
+		switch {
+		case ra != nil:
 			problems = res.AxisErrors
+		case pt != nil:
+			problems = res.PointErrors
+		case cs != nil:
+			problems = res.CSYSErrors
 		}
 		switch state[id] {
 		case 1:
@@ -194,14 +225,15 @@ func (d *Document) updateRefPlanes(res *BuildResult) {
 		}
 		state[id] = 1
 		var err error
-		if ra != nil {
+		switch {
+		case ra != nil:
 			if err = visit(ra.Plane1); err == nil {
 				err = visit(ra.Plane2)
 			}
 			if err == nil {
 				err = d.ResolveAxis(res, ra)
 			}
-		} else {
+		case rp != nil:
 			if err = visit(rp.BaseRef); err == nil {
 				err = visit(rp.SecondID)
 			}
@@ -213,6 +245,46 @@ func (d *Document) updateRefPlanes(res *BuildResult) {
 			}
 			if err == nil {
 				err = BuildRefPlane(d, res, rp)
+			}
+		case pt != nil:
+			if !pt.Suppressed {
+				if err = visit(pt.AxisID); err == nil {
+					err = visit(pt.SecondAxis)
+				}
+				if err == nil {
+					err = visit(pt.PlaneRef)
+				}
+				if err == nil {
+					err = visit(pt.PointRef)
+				}
+				if refPointRolledBack(res, pt) {
+					res.RolledBack[pt.ID] = true
+					err = nil
+				} else if err == nil {
+					var set topologySet
+					if pt.Kind != "" && pt.Kind != "coords" {
+						set = getTopo()
+					}
+					err = buildRefPointWithTopo(d, res, set, pt)
+				}
+			}
+		case cs != nil:
+			if !cs.Suppressed {
+				if err = visit(cs.OriginRefID); err == nil {
+					err = visit(cs.XAxisRefID)
+				}
+				if err == nil {
+					err = visit(cs.YAxisRefID)
+				}
+				if err == nil {
+					err = visit(cs.ZAxisRefID)
+				}
+				if refCSYSRolledBack(res, cs) {
+					res.RolledBack[cs.ID] = true
+					err = nil
+				} else if err == nil {
+					err = buildRefCSYSWithTopo(d, res, getTopo(), cs)
+				}
 			}
 		}
 		state[id] = 2
@@ -226,6 +298,12 @@ func (d *Document) updateRefPlanes(res *BuildResult) {
 	}
 	for _, a := range d.RefAxes {
 		_ = visit(a.ID)
+	}
+	for _, pt := range d.RefPoints {
+		_ = visit(pt.ID)
+	}
+	for _, cs := range d.RefCSYS {
+		_ = visit(cs.ID)
 	}
 }
 
