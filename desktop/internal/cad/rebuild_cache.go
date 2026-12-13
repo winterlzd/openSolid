@@ -84,7 +84,8 @@ func (d *Document) featureDigest(f *Feature) ([32]byte, error) {
 		Sketches3D []Sketch3D // port-sketch3d
 		Planes     []*RefPlane
 		Axes       []*RefAxis
-	}{Feature: feature, Planes: d.RefPlanes, Axes: d.RefAxes}
+		Curves3D   []*Curve3D // port-part-adv
+	}{Feature: feature, Planes: d.RefPlanes, Axes: d.RefAxes, Curves3D: d.Curves3D}
 	for _, id := range f.sketchIDs() {
 		if id == "" {
 			continue

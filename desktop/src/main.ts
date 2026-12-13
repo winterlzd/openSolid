@@ -39,7 +39,20 @@ import {
   type Snapshot,
   type Vec2,
   type Vec3,
+  // port-part-adv
+  type DraftAnalysisResult,
+  type MaterialSpec,
 } from "./mygo";
+// port-part-adv: advanced part feature, 3D curve, material & draft analysis UI module
+import {
+  applyPartAdvDraftToInput,
+  defaultCurve3DDraft,
+  renderCurve3DPanel,
+  renderDraftAnalysisPanel,
+  renderMaterialLibraryPanel,
+  type Curve3DDraft,
+  type EvalShadingMode,
+} from "./ui_part_adv";
 import {
   Viewport,
   type CanvasEvent,
@@ -214,8 +227,17 @@ let vpSelection: SelectionItem[] = [];
 let selectedFace: PickResult | null = null;
 let selectedEdges: EdgeRef[] = [];
 
-type EvalPanelMode = null | "pickPlane" | "relinkPlane" | "measure" | "mass" | "section" | "refPlane" | "datum" | "pmi" | "exact" | "check" | "profile";
+type EvalPanelMode = null | "pickPlane" | "relinkPlane" | "measure" | "mass" | "section" | "refPlane" | "datum" | "pmi" | "exact" | "check" | "profile" | "curve3d" | "material" | "draftAnalysis"; // port-part-adv
 let evalPanel: EvalPanelMode = null;
+// port-part-adv: state for 3D curves, material library, draft analysis, and zebra/curvature shading
+let curve3DDraft: Curve3DDraft | null = null;
+let materialsCache: MaterialSpec[] | null = null;
+let selectedMaterialId = "";
+let materialTargetBodyId = "";
+let draftPullDir: Vec3 = { x: 0, y: 1, z: 0 };
+let draftReqAngle = 1.0;
+let draftAnalysisResult: DraftAnalysisResult | null = null;
+let evalShadingMode: EvalShadingMode = "none";
 let relinkSketchID = "";
 let exactResult: ExactReport | null = null;
 let exactRequest = 0;
@@ -391,6 +413,27 @@ const ENABLED_COMMANDS = new Set<string>([
   "sketch:circularPattern",
   "evaluate:section",
   "evaluate:check",
+  // port-part-adv: unlock advanced part features, 3D curves & surface/material evaluate commands
+  "feature:sweep_cut",
+  "feature:loft_cut",
+  "feature:boundary",
+  "feature:boundary_cut",
+  "feature:curvePattern",
+  "feature:sketchPattern",
+  "feature:splitLine",
+  "feature:thread",
+  "feature:dome",
+  "feature:wrap",
+  "feature:splitBody",
+  "feature:moveCopyBody",
+  "feature:deleteKeepBody",
+  "curve:helix",
+  "curve:projected",
+  "curve:composite",
+  "evaluate:material",
+  "evaluate:draftAnalysis",
+  "evaluate:zebra",
+  "evaluate:curvature",
 ]);
 
 // Serialized sketch drag queue
@@ -1319,6 +1362,15 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
     else return;
     schedulePreview();
     renderProps();
+  } else if (draft.kind === "fillet" && draft.filletType === "full_round") { // port-part-adv: full-round fillet picks 3 adjacent faces
+    const faces = items
+      .filter((i) => i.kind === "face" && i.faceRef)
+      .map((i) => ({ ...i.faceRef!, topoId: i.topoId }));
+    if (faces.length > 0 || items.length === 0) {
+      draft = { ...draft, faces };
+      schedulePreview();
+      renderProps();
+    }
   } else if (draft.kind === "fillet" || draft.kind === "chamfer") {
     const edges = items
       .filter((i) => i.kind === "edge" && i.edgeRef)
@@ -1337,7 +1389,7 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
       schedulePreview();
       renderProps();
     }
-  } else if (draft.kind === "draft") {
+  } else if (draft.kind === "draft" || draft.kind === "dome" || draft.kind === "wrap" || draft.kind === "splitLine" || draft.kind === "thread") { // port-part-adv
     const faces = items
       .filter((i) => i.kind === "face" && i.faceRef)
       .map((i) => ({ ...i.faceRef!, topoId: i.topoId }));
@@ -1346,7 +1398,7 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
       schedulePreview();
       renderProps();
     }
-  } else if (draft.kind === "mirror") {
+  } else if (draft.kind === "mirror" || draft.kind === "splitBody") { // port-part-adv
     const pl = items.find((i) => i.kind === "plane" && i.planeKey);
     const fc = items.find((i) => i.kind === "face" && i.faceRef);
     if (pl?.planeKey) {
@@ -2364,6 +2416,9 @@ function syncTreeSelectionToViewport(id: string, kind: string) {
         renderProps();
       }
     }
+  } else if (kind === "material") { // port-part-adv: clicking Material node opens Material Library
+    void runCommand("evaluate:material");
+    return;
   } else if (kind === "body") {
     vpSelection = [{ kind: "body", id, bodyId: id, label: "实体" }];
     vp.setSelection(vpSelection);
@@ -2492,6 +2547,15 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
     );
   } else if (kind === "surface" && id !== "import") {
     items.push({id:"tree:surfaceEdit",label:"编辑特征…",icon:"properties"});
+  } else if (kind === "material") { // port-part-adv: right-clicking Material node opens Material Library
+    void runCommand("evaluate:material");
+    return;
+  } else if (kind === "curve3d") { // port-part-adv
+    items.push(
+      { id: "tree:vis", label: isHidden ? "显示 3D 曲线" : "隐藏 3D 曲线", icon: "eye" },
+      { separator: true },
+      { id: "tree:delete", label: "删除 3D 曲线", icon: "trash", danger: true },
+    );
   } else if (kind === "body") {
     items.push(
       { id: "tree:vis", label: isHidden ? "显示实体" : "隐藏实体", icon: "eye" },
@@ -2827,6 +2891,104 @@ function renderProps() {
       </div>`;
     panel.appendChild(wrap);
     wrap.querySelector("#pm-cancel")!.addEventListener("click", close);
+    return;
+  }
+
+  // port-part-adv: 3D Curve, Material Library & Draft Analysis PropertyManagers
+  if (evalPanel === "curve3d" && curve3DDraft && snap) {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderCurve3DPanel(panel, snap, curve3DDraft, {
+      update(patch) {
+        if (!curve3DDraft) return;
+        curve3DDraft = { ...curve3DDraft, ...patch };
+        renderProps();
+      },
+      async commit(input) {
+        try {
+          const next = await Solid.addCurve3D(input);
+          evalPanel = null;
+          curve3DDraft = null;
+          managerTab = "tree";
+          apply(next);
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      cancel() {
+        evalPanel = null;
+        curve3DDraft = null;
+        managerTab = "tree";
+        render();
+      },
+    });
+    return;
+  }
+
+  if (evalPanel === "material" && snap) {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    const list = materialsCache ?? [];
+    renderMaterialLibraryPanel(panel, snap, list, selectedMaterialId || snap.material?.id || list[0]?.id || "", materialTargetBodyId, {
+      select(id) {
+        selectedMaterialId = id;
+        renderProps();
+      },
+      setTargetBody(bodyId) {
+        materialTargetBodyId = bodyId;
+        renderProps();
+      },
+      async apply(matId, bodyId) {
+        try {
+          const next = await Solid.setMaterial(matId, bodyId);
+          apply(next);
+          showToast(`已应用材质`, false);
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async clear(bodyId) {
+        try {
+          const next = await Solid.clearMaterial(bodyId);
+          apply(next);
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      close() {
+        evalPanel = null;
+        managerTab = "tree";
+        render();
+      },
+    });
+    return;
+  }
+
+  if (evalPanel === "draftAnalysis") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderDraftAnalysisPanel(panel, draftPullDir, draftReqAngle, draftAnalysisResult, {
+      update(pdir, ang) {
+        draftPullDir = pdir;
+        draftReqAngle = ang;
+      },
+      async run() {
+        try {
+          draftAnalysisResult = await Solid.analyzeDraft(draftPullDir, draftReqAngle);
+          vp.setDraftAnalysis(draftAnalysisResult);
+          renderProps();
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      close() {
+        evalPanel = null;
+        draftAnalysisResult = null;
+        vp.setDraftAnalysis(null);
+        managerTab = "tree";
+        render();
+      },
+    });
     return;
   }
 
@@ -3357,15 +3519,16 @@ function applyRelation(kind: string) {
 function syncSelectionFilterToDraft(d: FeatureDraft | null) {
   let filter: SelectionFilter = "all";
   if (d) {
-    if (d.kind === "fillet" || d.kind === "chamfer") filter = "edge";
-    else if (d.kind === "shell" || d.kind === "draft") filter = "face";
-    else if (d.kind === "mirror") filter = "plane";
+    if (d.kind === "fillet" && d.filletType === "full_round") filter = "face"; // port-part-adv
+    else if (d.kind === "fillet" || d.kind === "chamfer") filter = "edge";
+    else if (d.kind === "shell" || d.kind === "draft" || d.kind === "dome" || d.kind === "wrap" || d.kind === "splitLine" || d.kind === "thread") filter = "face"; // port-part-adv
+    else if (d.kind === "mirror" || d.kind === "splitBody") filter = "plane"; // port-part-adv
   }
   vp.setSelectionFilter(filter);
 }
 
 function draftToFeatureInput(d: FeatureDraft): FeatureInput {
-  const input: FeatureInput = {
+  const input: FeatureInput = applyPartAdvDraftToInput(d, { // port-part-adv
     sheet: d.sheet,
     editId: editFeatureId || d.editId || d.editingFeatureId || undefined,
     kind: d.kind,
@@ -3426,7 +3589,7 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
     combineOp: d.combineOp,
     refPlaneId: d.refPlaneId,
     refAxisId: d.refAxisId,
-  };
+  }); // port-part-adv
   if (d.kind === "pipe") return pipeInput(d,input);
   if (d.kind === "loft") {
     const ids = d.profileSketchIds?.length ? d.profileSketchIds : [d.sketchId,d.secondSketchId];
@@ -4297,10 +4460,18 @@ async function runCommand(id: string) {
       case "feature:pipe":
       case "feature:pipeCut":
       case "feature:sweep":
+      case "feature:sweep_cut": // port-part-adv
       case "feature:loftCut":
+      case "feature:loft_cut": // port-part-adv
       case "feature:loft":
+      case "feature:boundary": // port-part-adv
+      case "feature:boundary_cut": // port-part-adv
       case "feature:hole":
       case "feature:pattern":
+      case "feature:curvePattern": // port-part-adv
+      case "feature:sketchPattern": // port-part-adv
+      case "feature:splitLine": // port-part-adv
+      case "feature:wrap": // port-part-adv
       case "feature:rib": {
         await openSketchBasedFeaturePM(id.slice("feature:".length));
         break;
@@ -4369,8 +4540,80 @@ async function runCommand(id: string) {
       case "feature:chamfer":
       case "feature:circular":
       case "feature:draft":
-      case "feature:combine": {
+      case "feature:combine":
+      case "feature:thread": // port-part-adv
+      case "feature:dome": // port-part-adv
+      case "feature:splitBody": // port-part-adv
+      case "feature:moveCopyBody": // port-part-adv
+      case "feature:deleteKeepBody": { // port-part-adv
         openBodyFeaturePM(id.slice("feature:".length));
+        break;
+      }
+
+      // port-part-adv: 3D Curves creation PropertyManagers
+      case "curve:helix":
+      case "curve:projected":
+      case "curve:composite": {
+        if (!snap) return;
+        const cKind = id.slice("curve:".length) as "helix" | "projected" | "composite";
+        curve3DDraft = defaultCurve3DDraft(cKind, snap);
+        evalPanel = "curve3d";
+        draft = null;
+        managerTab = "props";
+        render();
+        break;
+      }
+
+      // port-part-adv: Material Library, Draft Analysis, Zebra Stripes & Curvature Shading
+      case "evaluate:material": {
+        if (!materialsCache) {
+          try {
+            materialsCache = await Solid.listMaterials();
+          } catch (err) {
+            showToast(err, true);
+            return;
+          }
+        }
+        selectedMaterialId = snap?.material?.id ?? materialsCache[0]?.id ?? "";
+        materialTargetBodyId = "";
+        evalPanel = "material";
+        draft = null;
+        managerTab = "props";
+        render();
+        break;
+      }
+
+      case "evaluate:draftAnalysis": {
+        if (!snap || snap.bodies.length === 0) {
+          showToast("还没有实体可进行拔模分析", true);
+          return;
+        }
+        try {
+          draftAnalysisResult = await Solid.analyzeDraft(draftPullDir, draftReqAngle);
+          vp.setDraftAnalysis(draftAnalysisResult);
+          evalPanel = "draftAnalysis";
+          draft = null;
+          managerTab = "props";
+          render();
+        } catch (err) {
+          showToast(err, true);
+        }
+        break;
+      }
+
+      case "evaluate:zebra": {
+        evalShadingMode = evalShadingMode === "zebra" ? "none" : "zebra";
+        vp.setEvalShadingMode(evalShadingMode);
+        showToast(evalShadingMode === "zebra" ? "已开启斑马条纹表面评估" : "已关闭斑马条纹", false);
+        renderTopCommandBar();
+        break;
+      }
+
+      case "evaluate:curvature": {
+        evalShadingMode = evalShadingMode === "curvature" ? "none" : "curvature";
+        vp.setEvalShadingMode(evalShadingMode);
+        showToast(evalShadingMode === "curvature" ? "已开启曲率着色评估" : "已关闭曲率着色", false);
+        renderTopCommandBar();
         break;
       }
 
@@ -4444,7 +4687,8 @@ async function runCommand(id: string) {
           return;
         }
         const version = ++measureVersion;
-        const mass = await Solid.massPropertiesInFrame(7850,measureFrameId);
+        // port-part-adv: 0 density automatically uses assigned part/body material density (defaults to 7850).
+        const mass = await Solid.massPropertiesInFrame(0, measureFrameId);
         if (version !== measureVersion || snap?.docId !== docId || snap.revision !== revision) return;
         if (mass.error) throw new Error(mass.error);
         massResult = {
@@ -4567,8 +4811,8 @@ function shouldReverseCutForSketch(sketchId: string): boolean {
 }
 
 async function openSketchBasedFeaturePM(rawKind: string) {
-  const isCut = ["extrudeCut", "revolveCut", "loftCut", "pipeCut"].includes(rawKind);
-  const kind = isCut ? rawKind.slice(0,-3) : rawKind;
+  const isCut = ["extrudeCut", "revolveCut", "loftCut", "pipeCut", "sweep_cut", "loft_cut", "boundary_cut"].includes(rawKind); // port-part-adv
+  const kind = rawKind.endsWith("_cut") ? rawKind.slice(0, -4) : isCut ? rawKind.slice(0, -3) : rawKind; // port-part-adv
   if (snap?.sketch) {
     await flushAndEndDrag(true);
     apply(await Solid.finishSketch());
@@ -4576,16 +4820,21 @@ async function openSketchBasedFeaturePM(rawKind: string) {
   if (snap?.sketch3d) { // port-sketch3d: auto-finish 3D sketch before starting Sweep/Loft
     apply(await Solid.finishSketch3D());
   }
-  if (!snap || snap.sketches.length === 0) {
+  const hasCurvePath = (snap?.curves3d?.length ?? 0) > 0 || (snap?.sketches3d?.length ?? 0) > 0;
+  if (!snap || (snap.sketches.length === 0 && !(kind === "curvePattern" && hasCurvePath))) {
     showToast("还没有草图，无法创建特征", true);
     return;
   }
-  const totalPathSketches = snap.sketches.length + (snap.sketches3d?.length ?? 0); // port-sketch3d
-  if ((kind === "sweep" && totalPathSketches < 2) || (kind === "loft" && snap.sketches.length < 2)) {
-    showToast(kind === "sweep" ? "扫描需要轮廓草图和一个 2D/3D 路径草图" : "放样至少需要两个轮廓草图", true);
+  const totalPathSources = snap.sketches.length + (snap.sketches3d?.length ?? 0) + (snap.curves3d?.length ?? 0);
+  if (kind === "sweep" && totalPathSources < 2) {
+    showToast("扫描需要轮廓草图和一个 2D/3D 路径草图或 3D 曲线", true);
     return;
   }
-  if (kind === "pattern" && snap.features.length === 0) {
+  if ((kind === "loft" || kind === "boundary") && snap.sketches.length < 2) {
+    showToast(kind === "boundary" ? "边界特征至少需要两个轮廓草图" : "放样至少需要两个轮廓草图", true);
+    return;
+  }
+  if ((kind === "pattern" || kind === "curvePattern" || kind === "sketchPattern") && snap.features.length === 0) {
     showToast("还没有特征，无法阵列", true);
     return;
   }
@@ -4657,11 +4906,13 @@ function openBodyFeaturePM(rawKind: string) {
       draft.faces = [{ topoId: selectedFace.topoId, point: selectedFace.point, normal: selectedFace.normal }];
     }
   }
-  if (kind === "draft") {
+  if (kind === "draft" || kind === "dome" || kind === "wrap" || kind === "splitLine" || kind === "thread") { // port-part-adv
     const faces = vpSelection.filter((i) => i.kind === "face" && i.faceRef).map((i) => ({ ...i.faceRef!, topoId: i.topoId }));
     draft.faces = faces;
     draft.targetFaces = faces;
-    draft.draft = 3;
+    if (kind === "draft") draft.draft = 3;
+    if (kind === "dome") draft.depth = 5;
+    if (kind === "thread") { draft.depth = 15; draft.threadPitch = 1.5; draft.threadOp = "cut"; }
   }
   if ((kind === "fillet" || kind === "chamfer") && selectedEdges.length > 0) {
     draft.edges = [...selectedEdges];
@@ -4868,6 +5119,10 @@ function onKey(e: KeyboardEvent) {
       return;
     }
     if (evalPanel) {
+      if (evalPanel === "draftAnalysis") {
+        draftAnalysisResult = null;
+        vp.setDraftAnalysis(null);
+      }
       if (evalPanel === "section") {
         sectionCfg = { ...sectionCfg, enabled: false };
         vp.setSectionView(null);

@@ -66,6 +66,12 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 	for _, f := range d.RefFrames {
 		add("refFrame", f.ID, f.Name, build.FrameErrors[f.ID])
 	}
+	// port-part-adv: 3D curves in history graph
+	for _, c := range d.Curves3D {
+		if c != nil {
+			add("curve3d", c.ID, c.Name, build.CurveErrors[c.ID])
+		}
+	}
 	for _, s := range d.Sketches {
 		add("sketch", s.ID, s.Name, build.SupportErrors[s.ID])
 	}
@@ -125,6 +131,23 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 		link(f.ID, f.XRef)
 		link(f.ID, f.YRef)
 	}
+	// port-part-adv: 3D curve dependency links
+	for _, c := range d.Curves3D {
+		if c == nil {
+			continue
+		}
+		link(c.ID, c.SketchID)
+		link(c.ID, c.SecondSketchID)
+		for _, cid := range c.CurveIDs {
+			link(c.ID, cid)
+		}
+		for _, ref := range c.TargetFaces {
+			topo(c.ID, ref.TopoID)
+		}
+		for _, ref := range c.EdgeRefs {
+			topo(c.ID, ref.TopoID)
+		}
+	}
 	for _, s := range d.Sketches {
 		for _, e := range s.Entities {
 			if ref := e.Projection; ref != nil {
@@ -165,6 +188,10 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 		}
 		if f.AxisRef != nil {
 			topo(f.ID, f.AxisRef.TopoID)
+		}
+		// port-part-adv: curve path dependency
+		if f.PathCurveID != "" {
+			link(f.ID, f.PathCurveID)
 		}
 	}
 	return g
@@ -279,6 +306,7 @@ func (d *Document) ApplyHistory(in HistoryChange, previous *BuildResult) (*Docum
 		cp.RefAxes = slices.DeleteFunc(cp.RefAxes, func(r *RefAxis) bool { return remove[r.ID] })
 		cp.RefPoints = slices.DeleteFunc(cp.RefPoints, func(p *RefPoint) bool { return remove[p.ID] })
 		cp.RefFrames = slices.DeleteFunc(cp.RefFrames, func(f *RefFrame) bool { return remove[f.ID] })
+		cp.Curves3D = slices.DeleteFunc(cp.Curves3D, func(c *Curve3D) bool { return c == nil || remove[c.ID] }) // port-part-adv
 	case "suppress":
 		f := cp.Feature(in.ID)
 		if f == nil {

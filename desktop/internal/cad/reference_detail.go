@@ -162,13 +162,61 @@ func resolveDetailEdges(bodies []*Mesh, refs []EdgeRef) ([]detailEdge, []EdgeRef
 // Resolve all selectors against the same prefix. Do not publish any new
 // body or update any stored selector if a later cutter fails.
 func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
+	// port-part-adv: Full-Round Fillet across 3 adjacent faces.
+	if f.Kind == FeatFillet && f.FilletType == "full_round" {
+		return d.BuildFullRoundFillet(f, res)
+	}
 	if len(f.Edges) == 0 {
 		return nil, fmt.Errorf("未选择边线")
 	}
 	fillet := f.Kind == FeatFillet
+	isVarFillet := fillet && f.FilletType == "variable" // port-part-adv
 	hits, refs, err := resolveDetailEdges(res.Bodies, f.Edges)
 	if err != nil {
 		return nil, err
+	}
+	if isVarFillet { // port-part-adv: Variable-Radius Fillet
+		if f.RadiusStart <= 0 && f.RadiusEnd <= 0 {
+			return nil, fmt.Errorf("变量圆角起始或结束半径必须大于 0")
+		}
+		bodies := slices.Clone(res.Bodies)
+		effect := &Mesh{}
+		straightIndex := 0
+		for _, hit := range hits {
+			if hit.curve != nil {
+				r := math.Max(f.RadiusStart, f.RadiusEnd)
+				if f.RadiusMid > r {
+					r = f.RadiusMid
+				}
+				b, tool, cerr := applyCurvedChainDetail(bodies[hit.body], *hit.curve, true, r, r, f.ID)
+				if cerr != nil {
+					return nil, fmt.Errorf("边线 %s，%w", hit.curve.ID, cerr)
+				}
+				if tool == nil || tool.Volume() < 1e-9 {
+					return nil, fmt.Errorf("曲边 %s 无法生成圆角", hit.curve.ID)
+				}
+				bodies[hit.body] = b
+				effect.Append(tool)
+				continue
+			}
+			tool := VariableFilletCutter(hit.straight, f.RadiusStart, f.RadiusMid, f.RadiusEnd, f.ID)
+			if tool == nil || tool.Volume() < 1e-9 {
+				return nil, fmt.Errorf("第 %d 条边线无法生成变量圆角", hit.index+1)
+			}
+			retagMeshFeature(tool, f.ID, fmt.Sprintf("e%d", straightIndex))
+			straightIndex++
+			if hit.straight.Convex {
+				bodies[hit.body] = Subtract(bodies[hit.body], tool)
+			} else {
+				bodies[hit.body] = Union(bodies[hit.body], tool)
+			}
+			effect.Append(tool)
+		}
+		if effect.Volume() < 1e-9 {
+			return nil, fmt.Errorf("所选边线无法生成变量圆角")
+		}
+		res.Bodies, f.Edges = bodies, refs
+		return effect, nil
 	}
 	if effect, handled, e := trySmoothRim(f, res, hits, refs); handled {
 		return effect, e

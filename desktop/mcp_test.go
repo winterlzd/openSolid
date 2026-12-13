@@ -3325,3 +3325,77 @@ func TestMCPAdvanced2DSketchPowerTools(t *testing.T) {
 	}
 	c.mustTool("sketch", map[string]any{"action": "finish"})
 }
+
+// port-part-adv: End-to-end MCP regression covering 3D curves, advanced body ops, material library & draft analysis.
+func TestMCPPartAdvCurvesBodyMaterialAndDraft(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+
+	// 1. Create a 100x100x100 box and assign 6061-T6 Aluminum via ref_geom.
+	box := c.mustTool("create_primitive", map[string]any{
+		"kind": "box", "plane": "Top", "width": 100, "height": 100, "depth": 100,
+	})
+	if num(box, "volume") < 999000 {
+		t.Fatalf("unexpected box volume: %v", box)
+	}
+	c.mustTool("ref_geom", map[string]any{"action": "set_material", "materialId": "aluminum_6061_t6"})
+	mats := c.mustTool("inspect", map[string]any{"what": "materials"})
+	if str(mats, "activeMaterialId") != "aluminum_6061_t6" {
+		t.Fatalf("expected activeMaterialId aluminum_6061_t6, got %v", mats)
+	}
+	// Mass inspection with omitted density must automatically reflect 6061-T6 Aluminum (2700 kg/m³ -> 2.7 kg).
+	mass := c.mustTool("inspect", map[string]any{"what": "mass"})
+	if math.Abs(num(mass, "density")-2700) > 1 || math.Abs(num(mass, "mass")-2.7) > 0.05 {
+		t.Fatalf("expected aluminum mass 2.7kg / 2700 density, got %v", mass)
+	}
+
+	// 2. Draft analysis via inspect (compact output, zero raw mesh vertices).
+	da := c.mustTool("inspect", map[string]any{"what": "draft_analysis", "normal": []float64{0, 1, 0}, "angle": 2.0})
+	if int(num(da, "positiveCount")) != 1 || int(num(da, "negativeCount")) != 1 || int(num(da, "requiresDraftCount")) != 4 {
+		t.Fatalf("unexpected draft_analysis result: %v", da)
+	}
+
+	// 3. Split Body -> Move/Copy Body -> Delete/Keep Body -> Non-Uniform XYZ Scale.
+	sp := c.mustTool("create_feature", map[string]any{"kind": "splitBody", "mirrorPlane": "Right"})
+	if int(num(sp, "bodyCount")) != 2 {
+		t.Fatalf("expected 2 bodies after splitBody, got %v", sp)
+	}
+	mc := c.mustTool("create_feature", map[string]any{
+		"kind": "moveCopyBody", "bodyIndices": []int{0}, "copy": true, "count": 1, "delta": []float64{150, 0, 0},
+	})
+	if int(num(mc, "bodyCount")) != 3 {
+		t.Fatalf("expected 3 bodies after moveCopyBody copy, got %v", mc)
+	}
+	dk := c.mustTool("create_feature", map[string]any{
+		"kind": "deleteKeepBody", "bodyIndices": []int{0}, "keepBodies": true,
+	})
+	if int(num(dk, "bodyCount")) != 1 {
+		t.Fatalf("expected 1 body after deleteKeepBody keep, got %v", dk)
+	}
+	sc := c.mustTool("create_feature", map[string]any{"kind": "scale", "scaleX": 2, "scaleY": 1, "scaleZ": 1})
+	if math.Abs(num(sc, "volume")-1000000) > 100 {
+		t.Fatalf("expected scaled volume ~1e6, got %v", sc)
+	}
+
+	// 4. Add a 3D Helix curve via ref_geom, verify compact inspect what=curves (no raw vertices), and sweep along it!
+	c.mustTool("workspace", map[string]any{"action": "new", "docKind": "part", "replace": true})
+	helix := c.mustTool("ref_geom", map[string]any{
+		"action": "add_curve", "kind": "helix", "radius": 10, "axis": []float64{0, 1, 0},
+		"helixMode": "pitchRev", "pitch": 5, "revolutions": 2, "ccw": true,
+	})
+	helixID := str(helix, "createdId")
+	if helixID == "" {
+		t.Fatalf("expected helix createdId, got %v", helix)
+	}
+	curves := c.mustTool("inspect", map[string]any{"what": "curves"})
+	if int(num(curves, "count")) != 1 {
+		t.Fatalf("expected 1 curve in inspect what=curves, got %v", curves)
+	}
+	sw := c.mustTool("create_feature", map[string]any{
+		"kind": "sweep", "plane": "Front", "profile": map[string]any{"kind": "circle", "radius": 1.2},
+		"pathCurveId": helixID,
+	})
+	if num(sw, "volume") < 50 {
+		t.Fatalf("expected positive swept helix volume, got %v", sw)
+	}
+}

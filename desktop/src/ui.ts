@@ -6,6 +6,14 @@ import type {
   RefPlaneView, RefAxisView, FeatureDetail, HoleStandardSpec, ProfileReport, ProfileIssue,
 } from "./mygo";
 import { entitiesOf, constraintsOf } from "./doc";
+// port-part-adv: advanced part feature & curve/material UI helpers
+import {
+  PART_ADV_ICONS,
+  partAdvFeatureIcon,
+  partAdvFeatureLabel,
+  renderPartAdvFeatureFields,
+  type PartAdvDraftFields,
+} from "./ui_part_adv";
 
 export type { RefPlaneView, RefAxisView };
 
@@ -282,6 +290,7 @@ const ICON_SVG: Record<string, string> = {
   note: `<rect x="4" y="4" width="16" height="16" rx="1.5" fill="#fff8dc" stroke="#8c6d1f" stroke-width="1.3"/><path d="M7 9h10M7 13h10M7 17h6" stroke="#5c4914" stroke-width="1.4" stroke-linecap="round"/>`,
   centermark: `<circle cx="12" cy="12" r="6.5" fill="none" stroke="#536578" stroke-width="1.3"/><path d="M12 3v18M3 12h18" stroke="#2c7ad6" stroke-width="1.4" stroke-dasharray="3 1.5"/>`,
   sheetFormat: `<rect x="2.5" y="4" width="19" height="16" rx="1" fill="#f7f9fc" stroke="#47607a" stroke-width="1.3"/><rect x="4.5" y="6" width="15" height="12" fill="none" stroke="#2c7ad6" stroke-width="1"/><rect x="12" y="13.5" width="7.5" height="4.5" fill="#dceafa" stroke="#2c7ad6" stroke-width="1"/>`,
+  ...PART_ADV_ICONS, // port-part-adv
 };
 
 export function icon(name: string): string {
@@ -318,6 +327,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
             { id: "feature:sweep", label: "扫描凸台", icon: "sweep", size: "small", keywords: "sweep" },
             { id: "feature:pipe", label: "圆形扫描", icon: "pipe", size: "small", keywords: "pipe tube 弯管 圆棒 路径" },
             { id: "feature:loft", label: "放样凸台", icon: "loft", size: "small", keywords: "loft" },
+            { id: "feature:boundary", label: "边界凸台", icon: "boundary", size: "small", keywords: "boundary boss" }, // port-part-adv
           ],
         },
       ],
@@ -331,7 +341,9 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
         { id: "feature:hole", label: "异型孔向导", icon: "hole", keywords: "hole wizard counterbore countersink" },
         { stack:[
           { id:"feature:pipeCut", label:"圆形扫描切除", icon:"pipeCut", size:"small", keywords:"pipe cut 流道" },
+          { id:"feature:sweep_cut", label:"扫描切除", icon:"sweepCut", size:"small", keywords:"sweep cut" }, // port-part-adv
           { id:"feature:loftCut", label:"放样切除", icon:"loftCut", size:"small", keywords:"loft cut 直纹" },
+          { id:"feature:boundary_cut", label:"边界切除", icon:"boundary", size:"small", keywords:"boundary cut" }, // port-part-adv
         ] },
       ],
     },
@@ -344,9 +356,9 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
           label: "圆角",
           icon: "fillet",
           hint: "Ctrl+Alt+F",
-          keywords: "fillet round",
+          keywords: "fillet round variable full",
           flyout: [
-            { id: "feature:fillet", label: "圆角", icon: "fillet", hint: "Ctrl+Alt+F" },
+            { id: "feature:fillet", label: "圆角（常量/变量/完整）", icon: "fillet", hint: "Ctrl+Alt+F" },
             { id: "feature:chamfer", label: "倒角", icon: "chamfer", hint: "Ctrl+Alt+C" },
           ],
         },
@@ -354,30 +366,44 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
           id: "feature:pattern",
           label: "线性阵列",
           icon: "pattern",
-          keywords: "linear circular mirror pattern",
+          keywords: "linear circular curve sketch mirror pattern",
           flyout: [
             { id: "feature:pattern", label: "线性阵列", icon: "pattern" },
             { id: "feature:circular", label: "圆周阵列", icon: "circular", hint: "Ctrl+Alt+R" },
+            { id: "feature:curvePattern", label: "曲线驱动的阵列", icon: "curveComp" }, // port-part-adv
+            { id: "feature:sketchPattern", label: "草图驱动的阵列", icon: "pattern" }, // port-part-adv
             { id: "feature:mirror", label: "镜像", icon: "mirror" },
           ],
         },
         {
           stack: [
             { id: "feature:shell", label: "抽壳", icon: "shell", size: "small", keywords: "shell hollow" },
-            { id: "feature:draft", label: "拔模", icon: "draft", size: "small", disabled: true, reason: "拔模特征正在开发中", keywords: "draft" },
+            { id: "feature:draft", label: "拔模", icon: "draft", size: "small", keywords: "draft" },
+            { id: "feature:rib", label: "筋", icon: "rib", size: "small", keywords: "rib" },
           ],
         },
+        // port-part-adv: Combine prominently on Features ribbon + Direct Body & Advanced Solid Ops
+        { id: "feature:combine", label: "组合", icon: "combine", keywords: "combine add subtract common boolean" },
         {
-          stack: [
-            { id: "feature:rib", label: "筋", icon: "rib", size: "small", disabled: true, reason: "筋特征正在开发中", keywords: "rib" },
-            { id: "feature:scale", label: "缩放", icon: "scale", size: "small", keywords: "scale" },
+          id: "feature:thread",
+          label: "实体工具",
+          icon: "thread",
+          keywords: "thread dome wrap split move copy delete keep scale",
+          flyout: [
+            { id: "feature:thread", label: "螺纹线 (Thread)", icon: "thread" },
+            { id: "feature:dome", label: "圆顶 (Dome)", icon: "dome" },
+            { id: "feature:wrap", label: "包覆 (Wrap)", icon: "wrap" },
+            { id: "feature:splitBody", label: "分割实体 (Split)", icon: "splitBody" },
+            { id: "feature:moveCopyBody", label: "移动/复制实体", icon: "moveBody" },
+            { id: "feature:deleteKeepBody", label: "删除/保留实体", icon: "deleteBody" },
+            { id: "feature:scale", label: "缩放比例 (XYZ)", icon: "scale" },
           ],
         },
       ],
     },
     {
       id: "fg-ref",
-      label: "参考几何体",
+      label: "参考几何体与曲线",
       items: [
         {
           id: "ref:plane",
@@ -391,6 +417,19 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
             { id: "ref:axis", label: "基准轴", icon: "refAxis" },
             { id: "ref:point", label: "点", icon: "refPoint" },
             { id: "ref:csys", label: "坐标系", icon: "refCsys" },
+          ],
+        },
+        // port-part-adv: 3D Curves & Split Line flyout
+        {
+          id: "curve:helix",
+          label: "曲线",
+          icon: "curveHelix",
+          keywords: "helix spiral projected composite split line curve",
+          flyout: [
+            { id: "curve:helix", label: "螺旋线 / 涡状线", icon: "curveHelix" },
+            { id: "curve:projected", label: "投影曲线", icon: "curveProj" },
+            { id: "curve:composite", label: "组合曲线", icon: "curveComp" },
+            { id: "feature:splitLine", label: "分割线", icon: "splitLine" },
           ],
         },
       ],
@@ -605,10 +644,19 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
     },
     {
       id: "eg-diag",
-      label: "诊断",
+      label: "诊断与表面评估",
       items: [
         { id: "evaluate:exact", label: "精确几何", icon: "mass", keywords: "OCCT B-Rep STEP IGES 体积" },
         { id: "evaluate:check", label: "检查几何体", icon: "check", keywords: "check geometry valid open edges" },
+        // port-part-adv: Material Library, Draft Analysis, Zebra Stripes, Curvature Shading
+        { id: "evaluate:material", label: "编辑材料", icon: "material", keywords: "material library steel aluminum density" },
+        { id: "evaluate:draftAnalysis", label: "拔模分析", icon: "draftAnalysis", keywords: "draft analysis angle pull" },
+        {
+          stack: [
+            { id: "evaluate:zebra", label: "斑马条纹", icon: "zebra", size: "small", keywords: "zebra stripes reflection" },
+            { id: "evaluate:curvature", label: "曲率", icon: "curvature", size: "small", keywords: "curvature shading surface" },
+          ],
+        },
       ],
     },
   ],
@@ -1685,7 +1733,7 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
       selected: isSel("folder:annotations", "annotations"), dpOpen: false, hiddenIds: hidden, expanded,
     }, opts, handlers);
     addTreeNode(root, {
-      depth: 1, iconName: "material", label: "材质 <未指定>", key: "material",
+      depth: 1, iconName: "material", label: snap.material ? `材质 <${snap.material.nameZh}>` : "材质 <未指定>", key: "material", // port-part-adv
       selected: isSel("material", "material"), dpOpen: false, hiddenIds: hidden, expanded,
     }, opts, handlers);
   }
@@ -1732,6 +1780,18 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
       depth: 1, iconName: d.kind === "refFrame" ? "refCsys" : "refPoint", label: d.name, key,
       error: !!d.error, badge: d.error ? "!" : "", badgeClass: "err", tooltip: d.error,
       selected: isSel(key,d.id), dpOpen, hiddenIds: hidden, expanded,
+    }, opts, handlers);
+  }
+
+  // port-part-adv: 3D Curves in FeatureManager tree
+  for (const c3 of snap.curves3d ?? []) {
+    if (filter && !c3.name.toLowerCase().includes(filter)) continue;
+    const cIcon = c3.kind === "helix" ? "curveHelix" : c3.kind === "projected" ? "curveProj" : "curveComp";
+    addTreeNode(root, {
+      depth: 1, iconName: cIcon, label: c3.name, key: `curve3d:${c3.id}`,
+      error: !!c3.error, badge: c3.error ? "!" : (c3.hidden ? "隐藏" : ""), badgeClass: c3.error ? "err" : "hidden-flag",
+      tooltip: c3.error || `${c3.name} · 长度 ${c3.length.toFixed(2)} mm`,
+      selected: isSel(`curve3d:${c3.id}`, c3.id), dpOpen, hiddenIds: hidden, expanded,
     }, opts, handlers);
   }
 
@@ -2227,6 +2287,8 @@ function sketchBadge(s: SketchViewEx, snap: SnapshotEx): string {
 
 function featureIconName(kind: string, op?: string): string {
   if (isSurfaceTool(kind)) return kind;
+  const adv = partAdvFeatureIcon(kind, op); // port-part-adv
+  if (adv) return adv;
   if (kind === "extrude") return op === "cut" ? "extrudeCut" : "extrude";
   if (kind === "revolve") return op === "cut" ? "revolveCut" : "revolve";
   if (kind === "hole") return "hole";
@@ -3090,7 +3152,7 @@ function relationChoicesForSelection(
 
 // ---- Feature PropertyManager ----------------------------------------------
 
-export interface FeatureDraft {
+export interface FeatureDraft extends PartAdvDraftFields { // port-part-adv
   sheet?: SheetSpec;
   sheetInvalid?: boolean;
   surfaceInvalid?: boolean;
@@ -3167,8 +3229,14 @@ export interface FeatureDraft {
 }
 
 export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snapshot): FeatureDraft {
-  const isCut = kind === "extrudeCut" || kind === "revolveCut";
-  const normalizedKind = kind === "extrudeCut" ? "extrude" : kind === "revolveCut" ? "revolve" : kind;
+  const isCut = kind === "extrudeCut" || kind === "revolveCut" || kind === "sweep_cut" || kind === "loftCut" || kind === "loft_cut" || kind === "boundary_cut" || kind === "pipeCut"; // port-part-adv
+  const normalizedKind =
+    kind === "extrudeCut" ? "extrude" :
+    kind === "revolveCut" ? "revolve" :
+    kind === "pipeCut" ? "pipe" :
+    kind === "sweep_cut" ? "sweep" :
+    kind === "loftCut" || kind === "loft_cut" ? "loft" :
+    kind === "boundary_cut" ? "boundary" : kind; // port-part-adv
   const base: FeatureDraft = {
     kind: normalizedKind,
     op: isCut ? "cut" : "boss",
@@ -3319,7 +3387,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   const wrap = document.createElement("div");
   wrap.className = "property";
 
-  const kindLabel = ({
+  const kindLabel = partAdvFeatureLabel(draft.kind, draft.op) ?? ({ // port-part-adv
     extrude: draft.op === "cut" ? "切除-拉伸" : "凸台-拉伸",
     revolve: draft.op === "cut" ? "切除-旋转" : "凸台-旋转",
     pipe: draft.op==="cut"?"圆形扫描切除":"圆形扫描",
@@ -3414,7 +3482,11 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     body.appendChild(opSeg);
   }
 
-  if (draft.kind === "extrude") {
+  // port-part-adv: delegate advanced & extended feature fields to exclusive ui_part_adv module
+  const renderedAdv = renderPartAdvFeatureFields(body, snap, draft, (patch) => handlers.update(patch), u);
+  if (renderedAdv) {
+    // Wire selbox focus switching below
+  } else if (draft.kind === "extrude") {
     const endCond = draft.endCondition ?? (draft.midplane ? "midplane" : draft.through ? "through" : "blind");
     const dVal = toUserUnit(draft.depth, units);
     body.appendChild(makeGroupBox("f-dir1", "方向 1", `

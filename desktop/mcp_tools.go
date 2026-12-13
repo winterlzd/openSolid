@@ -183,6 +183,7 @@ type mcpInspectArgs struct {
 	Origin     []float64          `json:"origin,omitempty"`
 	FeatureID  string             `json:"featureId,omitempty"`
 	Density    float64            `json:"density,omitempty"`
+	Angle      float64            `json:"angle,omitempty"` // port-part-adv: draft_analysis required angle
 	Refs       []mcpMeasureRefArg `json:"refs,omitempty"`
 	Standard   string             `json:"standard,omitempty"`
 	Size       string             `json:"size,omitempty"`
@@ -625,15 +626,12 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		return mcp.JSONResult(map[string]any{"count": len(out3d), "sketches3d": out3d}), nil
 
 	case "mass":
-		density := args.Density
-		if density <= 0 {
-			density = 7850
-		}
-		mp := a.svc.MassPropertiesInFrame(density, args.FrameID)
+		// port-part-adv: MassPropertiesInFrame resolves assigned part/body material density when args.Density <= 0.
+		mp := a.svc.MassPropertiesInFrame(args.Density, args.FrameID)
 		if mp.Error != "" {
 			return mcp.ErrorResult(mp.Error), nil
 		}
-		return mcp.JSONResult(map[string]any{
+		resMap := map[string]any{
 			"volume":        round4(mp.Volume),
 			"area":          round4(mp.Area),
 			"mass":          round4(mp.Mass),
@@ -642,7 +640,92 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			"boundsMin":     vec3Arr(mp.BoundsMin),
 			"boundsMax":     vec3Arr(mp.BoundsMax),
 			"inertiaCom":    mp.InertiaCOM,
-			"inertiaOrigin": mp.InertiaOrig, "frameId": args.FrameID,
+			"inertiaOrigin": mp.InertiaOrig,
+			"frameId":       args.FrameID,
+		}
+		a.svc.mu.Lock()
+		if t := a.svc.ws.activeTab(); t != nil && t.kind == DocKindPart && t.partDoc != nil && t.partDoc.MaterialID != "" {
+			if spec, ok := cad.LookupMaterial(t.partDoc.MaterialID); ok {
+				resMap["materialId"] = spec.ID
+				resMap["materialName"] = spec.Name
+			}
+		}
+		a.svc.mu.Unlock()
+		return mcp.JSONResult(resMap), nil
+
+	// port-part-adv: compact inspection of 3D curves, standard materials, and draft analysis (ZERO raw mesh arrays)
+	case "curves":
+		a.svc.mu.Lock()
+		t, rerr := a.svc.requirePartTab()
+		if rerr != nil {
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult(rerr.Error()), nil
+		}
+		curves := t.partDoc.SummarizeCurves3D()
+		a.svc.mu.Unlock()
+		if len(curves) > limit {
+			curves = curves[:limit]
+		}
+		return mcp.JSONResult(map[string]any{"count": len(curves), "curves": curves}), nil
+
+	case "materials":
+		catalog := a.svc.ListMaterials()
+		var activeID string
+		var bodyMats map[string]string
+		a.svc.mu.Lock()
+		if t := a.svc.ws.activeTab(); t != nil && t.kind == DocKindPart && t.partDoc != nil {
+			activeID = t.partDoc.MaterialID
+			if len(t.partDoc.BodyMaterials) > 0 {
+				bodyMats = make(map[string]string, len(t.partDoc.BodyMaterials))
+				for k, v := range t.partDoc.BodyMaterials {
+					bodyMats[k] = v
+				}
+			}
+		}
+		a.svc.mu.Unlock()
+		return mcp.JSONResult(map[string]any{
+			"activeMaterialId": activeID,
+			"bodyMaterials":    bodyMats,
+			"materials":        catalog,
+		}), nil
+
+	case "draft_analysis":
+		pull := parseVec3(args.Normal)
+		if pull.Len() < 0.5 {
+			pull = cad.V3(0, 1, 0)
+		}
+		reqAngle := args.Angle
+		if reqAngle <= 0 {
+			reqAngle = 1.0
+		}
+		da, derr := a.svc.AnalyzeDraft(pull, reqAngle)
+		if derr != nil {
+			return mcp.ErrorResult(derr.Error()), nil
+		}
+		faces := make([]map[string]any, 0, min(limit, len(da.Faces)))
+		for _, f := range da.Faces {
+			if len(faces) >= limit {
+				break
+			}
+			faces = append(faces, map[string]any{
+				"bodyId":   f.BodyID,
+				"topoId":   f.TopoID,
+				"angleDeg": f.AngleDeg,
+				"status":   f.Status,
+				"area":     round4(f.Area),
+			})
+		}
+		return mcp.JSONResult(map[string]any{
+			"pullDirection":      vec3Arr(da.PullDirection),
+			"requiredAngleDeg":   da.RequiredAngleDeg,
+			"positiveCount":      da.PositiveCount,
+			"negativeCount":      da.NegativeCount,
+			"requiresDraftCount": da.RequiresDraftCount,
+			"positiveArea":       round4(da.PositiveArea),
+			"negativeArea":       round4(da.NegativeArea),
+			"requiresDraftArea":  round4(da.RequiresDraftArea),
+			"summary":            da.Summary,
+			"faces":              faces,
 		}), nil
 
 	case "check":
@@ -1046,6 +1129,26 @@ type mcpRefGeomArgs struct {
 	Plane2     string       `json:"plane2,omitempty"`
 	A          []float64    `json:"a,omitempty"`
 	B          []float64    `json:"b,omitempty"`
+	// port-part-adv: 3D curve & material parameters
+	SketchID         string    `json:"sketchId,omitempty"`
+	SecondSketchID   string    `json:"secondSketchId,omitempty"`
+	Radius           float64   `json:"radius,omitempty"`
+	Axis             []float64 `json:"axis,omitempty"`
+	HelixMode        string    `json:"helixMode,omitempty"`
+	Pitch            float64   `json:"pitch,omitempty"`
+	Height           float64   `json:"height,omitempty"`
+	Revolutions      float64   `json:"revolutions,omitempty"`
+	StartAngleDeg    float64   `json:"startAngleDeg,omitempty"`
+	CounterClockwise bool      `json:"ccw,omitempty"`
+	Reverse          bool      `json:"reverse,omitempty"`
+	TaperAngleDeg    float64   `json:"taperAngleDeg,omitempty"`
+	TaperOutward     bool      `json:"taperOutward,omitempty"`
+	ProjMode         string    `json:"projMode,omitempty"`
+	FaceTopoIDs      []string  `json:"faceTopoIds,omitempty"`
+	EdgeTopoIDs      []string  `json:"edgeTopoIds,omitempty"`
+	CurveIDs         []string  `json:"curveIds,omitempty"`
+	MaterialID       string    `json:"materialId,omitempty"`
+	BodyID           string    `json:"bodyId,omitempty"`
 }
 
 func (a *mcpAdapter) handleRefGeom(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
@@ -1122,6 +1225,42 @@ func (a *mcpAdapter) handleRefGeom(_ context.Context, raw json.RawMessage) (*mcp
 			return nil, mcp.InvalidParamsError("id is required for action=delete_axis")
 		}
 		if _, err := a.svc.ChangeHistory(cad.HistoryChange{Action: "delete", ID: args.ID, Kind: "refAxis", Cascade: args.Cascade}, "", 0); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
+	// port-part-adv: 3D curves & material library actions on ref_geom
+	case "add_curve":
+		in, cerr := a.buildCurve3DInput(args)
+		if cerr != nil {
+			return mcp.ErrorResult(cerr.Error()), nil
+		}
+		snap, err := a.svc.AddCurve3D(in)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+
+	case "delete_curve":
+		if args.ID == "" {
+			return nil, mcp.InvalidParamsError("id is required for action=delete_curve")
+		}
+		if _, err := a.svc.DeleteCurve3D(args.ID); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
+	case "set_material":
+		if strings.TrimSpace(args.MaterialID) == "" {
+			return nil, mcp.InvalidParamsError("materialId is required for action=set_material")
+		}
+		if _, err := a.svc.SetMaterial(args.MaterialID, args.BodyID); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
+	case "clear_material":
+		if _, err := a.svc.ClearMaterial(args.BodyID); err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
@@ -1243,9 +1382,132 @@ func (a *mcpAdapter) execRefGeomLocked(t *docTab, args mcpRefGeomArgs) (string, 
 		t.partDoc.RefAxes = append(t.partDoc.RefAxes, ra)
 		return ra.ID, nil
 
+	// port-part-adv: batch 3D curve & material actions in build_part
+	case "add_curve":
+		in, err := a.buildCurve3DInputLocked(t, args)
+		if err != nil {
+			return "", err
+		}
+		kind := cad.Curve3DKind(strings.ToLower(strings.TrimSpace(in.Kind)))
+		c := &cad.Curve3D{
+			ID:               t.partDoc.NewID("c3d"),
+			Name:             strings.TrimSpace(in.Name),
+			Kind:             kind,
+			SketchID:         in.SketchID,
+			Origin:           in.Origin,
+			Axis:             in.Axis,
+			Radius:           in.Radius,
+			HelixMode:        in.HelixMode,
+			Pitch:            in.Pitch,
+			Height:           in.Height,
+			Revolutions:      in.Revolutions,
+			StartAngleDeg:    in.StartAngleDeg,
+			CounterClockwise: in.CounterClockwise,
+			Reverse:          in.Reverse,
+			TaperAngleDeg:    in.TaperAngleDeg,
+			TaperOutward:     in.TaperOutward,
+			ProjMode:         in.ProjMode,
+			SecondSketchID:   in.SecondSketchID,
+			TargetFaces:      append([]cad.FaceRef{}, in.TargetFaces...),
+			EdgeRefs:         append([]cad.EdgeRef{}, in.EdgeRefs...),
+			CurveIDs:         append([]string{}, in.CurveIDs...),
+		}
+		if c.Name == "" {
+			c.Name = fmt.Sprintf("曲线%d", len(t.partDoc.Curves3D)+1)
+		}
+		t.partDoc.Curves3D = append(t.partDoc.Curves3D, c)
+		t.partBuild = t.partDoc.RebuildFrom(t.partBuild)
+		if c.Error != "" {
+			return "", fmt.Errorf("%s", c.Error)
+		}
+		return c.ID, nil
+
+	case "set_material":
+		spec, ok := cad.LookupMaterial(args.MaterialID)
+		if !ok {
+			return "", fmt.Errorf("未找到材质 %q", args.MaterialID)
+		}
+		if strings.TrimSpace(args.BodyID) == "" {
+			t.partDoc.MaterialID = spec.ID
+		} else {
+			if t.partDoc.BodyMaterials == nil {
+				t.partDoc.BodyMaterials = map[string]string{}
+			}
+			t.partDoc.BodyMaterials[args.BodyID] = spec.ID
+		}
+		return spec.ID, nil
+
+	case "clear_material":
+		if strings.TrimSpace(args.BodyID) == "" {
+			t.partDoc.MaterialID = ""
+		} else if t.partDoc.BodyMaterials != nil {
+			delete(t.partDoc.BodyMaterials, args.BodyID)
+		}
+		return "", nil
+
 	default:
 		return "", fmt.Errorf("unsupported batch ref_geom action %q", args.Action)
 	}
+}
+
+// port-part-adv: resolve MCP ref_geom add_curve arguments into Curve3DInput.
+func (a *mcpAdapter) buildCurve3DInput(args mcpRefGeomArgs) (Curve3DInput, error) {
+	a.svc.mu.Lock()
+	defer a.svc.mu.Unlock()
+	t, err := a.svc.requirePartTab()
+	if err != nil {
+		return Curve3DInput{}, err
+	}
+	return a.buildCurve3DInputLocked(t, args)
+}
+
+func (a *mcpAdapter) buildCurve3DInputLocked(t *docTab, args mcpRefGeomArgs) (Curve3DInput, error) {
+	in := Curve3DInput{
+		Name:             args.Name,
+		Kind:             args.Kind,
+		SketchID:         args.SketchID,
+		Origin:           parseVec3(args.Origin),
+		Axis:             parseVec3(args.Axis),
+		Radius:           args.Radius,
+		HelixMode:        args.HelixMode,
+		Pitch:            args.Pitch,
+		Height:           args.Height,
+		Revolutions:      args.Revolutions,
+		StartAngleDeg:    args.StartAngleDeg,
+		CounterClockwise: args.CounterClockwise,
+		Reverse:          args.Reverse,
+		TaperAngleDeg:    args.TaperAngleDeg,
+		TaperOutward:     args.TaperOutward,
+		ProjMode:         args.ProjMode,
+		SecondSketchID:   args.SecondSketchID,
+		CurveIDs:         append([]string{}, args.CurveIDs...),
+	}
+	if in.Axis.Len() < 0.5 && len(args.Dir) == 3 {
+		in.Axis = parseVec3(args.Dir)
+	}
+	if len(args.FaceTopoIDs) > 0 || args.FaceTopoID != "" {
+		ids := append([]string{}, args.FaceTopoIDs...)
+		if args.FaceTopoID != "" {
+			ids = append(ids, args.FaceTopoID)
+		}
+		faces, err := resolveFacesLocked(t.partBuild, ids, "", -1)
+		if err != nil {
+			return Curve3DInput{}, err
+		}
+		in.TargetFaces = faces
+	}
+	if len(args.EdgeTopoIDs) > 0 || args.EdgeTopoID != "" {
+		ids := append([]string{}, args.EdgeTopoIDs...)
+		if args.EdgeTopoID != "" {
+			ids = append(ids, args.EdgeTopoID)
+		}
+		edges, err := resolveEdgesLocked(t.partBuild, ids, "", -1)
+		if err != nil {
+			return Curve3DInput{}, err
+		}
+		in.EdgeRefs = edges
+	}
+	return in, nil
 }
 
 // --- 8. sketch ---

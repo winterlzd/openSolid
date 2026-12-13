@@ -33,6 +33,17 @@ const (
 	FeatSheet    FeatureKind = "sheet"
 	FeatDraft    FeatureKind = "draft"
 	FeatCombine  FeatureKind = "combine"
+	// port-part-adv: advanced part features & body operations
+	FeatBoundary       FeatureKind = "boundary"
+	FeatSplitLine      FeatureKind = "splitLine"
+	FeatThread         FeatureKind = "thread"
+	FeatDome           FeatureKind = "dome"
+	FeatWrap           FeatureKind = "wrap"
+	FeatSplitBody      FeatureKind = "splitBody"
+	FeatMoveCopyBody   FeatureKind = "moveCopyBody"
+	FeatDeleteKeepBody FeatureKind = "deleteKeepBody"
+	FeatCurvePattern   FeatureKind = "curvePattern"
+	FeatSketchPattern  FeatureKind = "sketchPattern"
 )
 
 // RefPlane is a user-created reference plane (offset, angle, midplane, 3-pt, etc.).
@@ -145,6 +156,36 @@ type Feature struct {
 	AxisRef          *EdgeRef    `json:"axisRef,omitempty"`
 	TangentProp      bool        `json:"tangentProp,omitempty"`
 	CombineOp        string      `json:"combineOp,omitempty"`
+	// port-part-adv: advanced part feature & body op parameters
+	PathCurveID       string  `json:"pathCurveId,omitempty"`
+	FilletType        string  `json:"filletType,omitempty"` // ""|"constant"|"variable"|"full_round"
+	RadiusStart       float64 `json:"radiusStart,omitempty"`
+	RadiusMid         float64 `json:"radiusMid,omitempty"`
+	RadiusEnd         float64 `json:"radiusEnd,omitempty"`
+	ScaleX            float64 `json:"scaleX,omitempty"`
+	ScaleY            float64 `json:"scaleY,omitempty"`
+	ScaleZ            float64 `json:"scaleZ,omitempty"`
+	ThreadOp          string  `json:"threadOp,omitempty"` // "cut"|"extrude"
+	ThreadStandard    string  `json:"threadStandard,omitempty"`
+	ThreadSize        string  `json:"threadSize,omitempty"`
+	ThreadPitch       float64 `json:"threadPitch,omitempty"`
+	ThreadStartOffset float64 `json:"threadStartOffset,omitempty"`
+	ThreadLeftHand    bool    `json:"threadLeftHand,omitempty"`
+	Elliptical        bool    `json:"elliptical,omitempty"`
+	ContinuousDome    bool    `json:"continuousDome,omitempty"`
+	WrapType          string  `json:"wrapType,omitempty"` // "emboss"|"deboss"|"scribe"
+	BodyIndices       []int   `json:"bodyIndices,omitempty"`
+	ConsumeBodies     []int   `json:"consumeBodies,omitempty"`
+	ConsumeCut        bool    `json:"consumeCut,omitempty"`
+	Copy              bool    `json:"copy,omitempty"`
+	Delta             Vec3    `json:"delta,omitempty"`
+	RotOrigin         Vec3    `json:"rotOrigin,omitempty"`
+	RotX              float64 `json:"rotX,omitempty"`
+	RotY              float64 `json:"rotY,omitempty"`
+	RotZ              float64 `json:"rotZ,omitempty"`
+	KeepBodies        bool    `json:"keepBodies,omitempty"`
+	EqualSpacing      bool    `json:"equalSpacing,omitempty"`
+	TangentAlign      bool    `json:"tangentAlign,omitempty"`
 	Suppressed       bool        `json:"suppressed"`
 	Hidden           bool        `json:"hidden,omitempty"`
 	Error            string      `json:"error,omitempty"`
@@ -168,6 +209,10 @@ type Document struct {
 	// port-sketch3d: 3D Sketches and reusable 2D Sketch Blocks (backward-compatible JSON)
 	Sketches3D      []*Sketch3D       `json:"sketches3d,omitempty"`
 	SketchBlocks    []*SketchBlockDef `json:"sketchBlocks,omitempty"`
+	// port-part-adv: 3D curves & material library assignments
+	Curves3D        []*Curve3D        `json:"curves3d,omitempty"`
+	MaterialID      string            `json:"materialId,omitempty"`
+	BodyMaterials   map[string]string `json:"bodyMaterials,omitempty"`
 	RollbackAfter   string            `json:"rollbackAfter,omitempty"`
 	NextID          int              `json:"nextId"`
 	Created         time.Time        `json:"created"`
@@ -291,6 +336,7 @@ type BuildResult struct {
 	AxisErrors      map[string]string
 	PointErrors     map[string]string
 	FrameErrors     map[string]string
+	CurveErrors     map[string]string // port-part-adv: 3D curve evaluation errors
 	Stats           RebuildStats
 	cache           *rebuildCache
 	ImportedMetrics *ExactMetrics
@@ -360,6 +406,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 	}
 	d.sampleEdgePoints(res, "import")
 	d.updateRefPlanes(res)
+	d.updateCurves3D(res) // port-part-adv
 
 	refreshedSketches := make(map[string]bool)
 	rolled := d.RollbackAfter == "__start__"
@@ -377,6 +424,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		}
 
 		d.updateRefPlanes(res)
+		d.updateCurves3D(res) // port-part-adv
 		var mesh *Mesh
 		err := d.refreshSketchSupportPlanes(res, refreshedSketches, f)
 		if err == nil {
@@ -445,14 +493,15 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			res.Surface(f.SourceFeature).ConsumedBy = f.ID
 		case FeatHole:
 			ops = "cut"
-		case FeatPattern, FeatCircular:
+		case FeatPattern, FeatCircular, FeatCurvePattern, FeatSketchPattern: // port-part-adv
 			srcOp := res.Ops[f.SourceFeature]
 			if srcOp == "detail" {
 				ops = "cut"
 			} else if srcOp != "" {
 				ops = srcOp
 			}
-		case FeatChamfer, FeatFillet, FeatShell, FeatDraft, FeatCombine:
+		case FeatChamfer, FeatFillet, FeatShell, FeatDraft, FeatCombine,
+			FeatSplitLine, FeatThread, FeatDome, FeatWrap, FeatSplitBody, FeatMoveCopyBody, FeatDeleteKeepBody: // port-part-adv
 			ops = "detail"
 		case FeatMirror:
 			if f.SourceFeature != "" && res.Ops[f.SourceFeature] == "cut" {
@@ -500,10 +549,25 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 				break
 			}
 			for i := range res.Bodies {
-				res.Bodies[i] = ScaleMesh(res.Bodies[i], f.ScaleFactor, res.Bodies[i].Center())
+				// port-part-adv: support non-uniform XYZ scale when ScaleX/Y/Z are provided
+				if f.ScaleX > 0 || f.ScaleY > 0 || f.ScaleZ > 0 {
+					sx, sy, sz := f.ScaleX, f.ScaleY, f.ScaleZ
+					if sx <= 0 {
+						sx = f.ScaleFactor
+					}
+					if sy <= 0 {
+						sy = f.ScaleFactor
+					}
+					if sz <= 0 {
+						sz = f.ScaleFactor
+					}
+					res.Bodies[i] = ScaleMeshXYZ(res.Bodies[i], V3(sx, sy, sz), res.Bodies[i].Center())
+				} else {
+					res.Bodies[i] = ScaleMesh(res.Bodies[i], f.ScaleFactor, res.Bodies[i].Center())
+				}
 			}
 		default:
-			if f.Merge && len(res.Bodies) > 0 && (f.Kind == FeatExtrude || f.Kind == FeatRevolve || f.Kind == FeatSweep || f.Kind == FeatPipe || f.Kind == FeatLoft || f.Kind == FeatRib || f.Kind == FeatThicken) {
+			if f.Merge && len(res.Bodies) > 0 && (f.Kind == FeatExtrude || f.Kind == FeatRevolve || f.Kind == FeatSweep || f.Kind == FeatPipe || f.Kind == FeatLoft || f.Kind == FeatBoundary || f.Kind == FeatRib || f.Kind == FeatThicken) { // port-part-adv
 				res.Bodies = mergeBodyIntoList(res.Bodies, mesh)
 			} else {
 				res.Bodies = append(res.Bodies, mesh)
@@ -533,6 +597,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 
 	// Refresh any unconsumed sketches (e.g. a newly created sketch waiting on a body face).
 	d.updateRefPlanes(res)
+	d.updateCurves3D(res) // port-part-adv: refresh 3D curves that depend on built solid faces/edges
 	_ = d.refreshSketchSupportPlanes(res, refreshedSketches, nil)
 	for _, rp := range d.RefPlanes {
 		if msg := res.PlaneErrors[rp.ID]; msg != "" {
@@ -717,12 +782,16 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		return mesh, err
 	case FeatSweep:
 		var guides []*Sketch
-		var guides3D [][]Vec3 // port-sketch3d: accept 3D Sketches as sweep guides
+		var guides3D [][]Vec3 // port-sketch3d + port-part-adv: accept 2D Sketch, 3D Sketch, and 3D Curve guides
 		for _, gid := range f.GuideSketchIDs {
 			if gs := d.Sketch(gid); gs != nil {
 				guides = append(guides, gs)
-			} else if g3d := d.Sketch3D(gid); g3d != nil { // port-sketch3d
+			} else if g3d := d.Sketch3D(gid); g3d != nil {
 				if pts, err := g3d.PathPolyline3D(); err == nil && len(pts) >= 2 {
+					guides3D = append(guides3D, pts)
+				}
+			} else if c := d.Curve3DByID(gid); c != nil {
+				if pts, _, err := d.ResolvePathPoints3D(c.ID); err == nil && len(pts) >= 2 {
 					guides3D = append(guides3D, pts)
 				}
 			}
@@ -732,14 +801,25 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			Thin:      f.Thin,
 			Thickness: f.ThinThickness,
 			Guides:    guides,
-			Guides3D:  guides3D, // port-sketch3d
+			Guides3D:  guides3D,
 			FeatureID: f.ID,
 		}
-		// port-sketch3d: Allow 3D Sketch directly as Sweep path
-		if p3d := d.Sketch3D(f.PathSketchID); p3d != nil {
+		// Support 3D curves (Helix/Projected/Composite), 3D sketches, and 2D sketches as Sweep path
+		pathID := f.PathCurveID
+		if pathID == "" {
+			pathID = f.PathSketchID
+		}
+		if c := d.Curve3DByID(pathID); c != nil {
+			pts, closed, err := d.ResolvePathPoints3D(c.ID)
+			if err != nil {
+				return nil, err
+			}
+			return SweepAlongPoints3D(d.Sketch(f.SketchID), pts, closed, swOpts)
+		}
+		if p3d := d.Sketch3D(pathID); p3d != nil {
 			return SweepSketchWithPath3D(d.Sketch(f.SketchID), p3d, swOpts)
 		}
-		return SweepSketchEx(d.Sketch(f.SketchID), d.Sketch(f.PathSketchID), swOpts)
+		return SweepSketchEx(d.Sketch(f.SketchID), d.Sketch(pathID), swOpts)
 	case FeatLoft:
 		if f.Ruled {
 			loft, err := d.ruledSections(f)
@@ -757,12 +837,16 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			profs = []*Sketch{d.Sketch(f.SketchID), d.Sketch(f.SecondSketchID)}
 		}
 		var guides []*Sketch
-		var guides3D [][]Vec3 // port-sketch3d: accept 3D Sketches as loft guides
+		var guides3D [][]Vec3 // port-sketch3d + port-part-adv: accept 2D Sketch, 3D Sketch, and 3D Curve guides
 		for _, gid := range f.GuideSketchIDs {
 			if gs := d.Sketch(gid); gs != nil {
 				guides = append(guides, gs)
-			} else if g3d := d.Sketch3D(gid); g3d != nil { // port-sketch3d
+			} else if g3d := d.Sketch3D(gid); g3d != nil {
 				if pts, err := g3d.PathPolyline3D(); err == nil && len(pts) >= 2 {
+					guides3D = append(guides3D, pts)
+				}
+			} else if c := d.Curve3DByID(gid); c != nil {
+				if pts, _, err := d.ResolvePathPoints3D(c.ID); err == nil && len(pts) >= 2 {
 					guides3D = append(guides3D, pts)
 				}
 			}
@@ -786,7 +870,8 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		}
 		return out, nil
 	case FeatScale:
-		if f.ScaleFactor <= 0 {
+		hasXYZ := f.ScaleX > 0 || f.ScaleY > 0 || f.ScaleZ > 0 // port-part-adv
+		if !hasXYZ && f.ScaleFactor <= 0 {
 			return nil, fmt.Errorf("缩放比例必须大于 0")
 		}
 		if len(res.Bodies) == 0 {
@@ -794,7 +879,21 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		}
 		out := &Mesh{}
 		for _, b := range res.Bodies {
-			out.Append(ScaleMesh(b, f.ScaleFactor, b.Center()))
+			if hasXYZ {
+				sx, sy, sz := f.ScaleX, f.ScaleY, f.ScaleZ
+				if sx <= 0 {
+					sx = f.ScaleFactor
+				}
+				if sy <= 0 {
+					sy = f.ScaleFactor
+				}
+				if sz <= 0 {
+					sz = f.ScaleFactor
+				}
+				out.Append(ScaleMeshXYZ(b, V3(sx, sy, sz), b.Center()))
+			} else {
+				out.Append(ScaleMesh(b, f.ScaleFactor, b.Center()))
+			}
 		}
 		return out, nil
 	case FeatRib:
@@ -817,6 +916,62 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		}
 		res.Bodies = combined
 		return combined[0], nil
+	// port-part-adv: advanced part features & direct body operations
+	case FeatBoundary:
+		return d.BuildBoundary(f)
+	case FeatSplitLine:
+		newBodies, changed, err := BuildSplitLine(res.Bodies, d.Sketch(f.SketchID), f.TargetFaces, f.ID)
+		if err != nil {
+			return nil, err
+		}
+		res.Bodies = newBodies
+		return changed, nil
+	case FeatThread:
+		newBodies, tool, err := BuildThread(res.Bodies, f)
+		if err != nil {
+			return nil, err
+		}
+		res.Bodies = newBodies
+		return tool, nil
+	case FeatDome:
+		newBodies, eff, err := BuildDome(res.Bodies, f)
+		if err != nil {
+			return nil, err
+		}
+		res.Bodies = newBodies
+		return eff, nil
+	case FeatWrap:
+		newBodies, eff, err := BuildWrap(res.Bodies, d.Sketch(f.SketchID), f)
+		if err != nil {
+			return nil, err
+		}
+		res.Bodies = newBodies
+		return eff, nil
+	case FeatSplitBody:
+		newBodies, eff, err := d.BuildSplitBody(res.Bodies, f)
+		if err != nil {
+			return nil, err
+		}
+		res.Bodies = newBodies
+		return eff, nil
+	case FeatMoveCopyBody:
+		newBodies, eff, err := BuildMoveCopyBody(res.Bodies, f)
+		if err != nil {
+			return nil, err
+		}
+		res.Bodies = newBodies
+		return eff, nil
+	case FeatDeleteKeepBody:
+		newBodies, eff, err := BuildDeleteKeepBody(res.Bodies, f)
+		if err != nil {
+			return nil, err
+		}
+		res.Bodies = newBodies
+		return eff, nil
+	case FeatCurvePattern:
+		return d.BuildCurveDrivenPattern(f, res)
+	case FeatSketchPattern:
+		return d.BuildSketchDrivenPattern(f, res)
 	}
 	return nil, fmt.Errorf("未知特征类型")
 }

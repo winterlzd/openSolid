@@ -419,6 +419,84 @@ export interface ControlView {
 }
 
 /**
+ * Curve3D is a parametric 3D curve stored in Document and evaluated on rebuild.
+ * Evaluated Points can be consumed by Sweep, Curve-Driven Pattern, or Measure.
+ */
+export interface Curve3D {
+  id: string;
+  name: string;
+  kind: Curve3DKind;
+  hidden?: boolean;
+  error?: string;
+  points?: Vec3[];
+  closed?: boolean;
+  /** Helix / Spiral parameters. */
+  sketchId?: string;
+  origin?: Vec3;
+  axis?: Vec3;
+  radius?: number;
+  /** "pitchRev"|"heightPitch"|"heightRev"|"spiral" */
+  helixMode?: string;
+  pitch?: number;
+  height?: number;
+  revolutions?: number;
+  startAngleDeg?: number;
+  ccw?: boolean;
+  reverse?: boolean;
+  taperAngleDeg?: number;
+  taperOutward?: boolean;
+  /** Projected Curve parameters. */
+  projMode?: string;
+  secondSketchId?: string;
+  targetFaces?: FaceRef[];
+  /** Composite Curve parameters. */
+  edgeRefs?: EdgeRef[];
+  curveIds?: string[];
+}
+
+/** Curve3DInput describes a Helix/Spiral, Projected Curve, or Composite Curve to create. */
+export interface Curve3DInput {
+  name?: string;
+  /** "helix"|"projected"|"composite" */
+  kind: string;
+  sketchId?: string;
+  origin?: Vec3;
+  axis?: Vec3;
+  radius?: number;
+  /** "pitchRev"|"heightPitch"|"heightRev"|"spiral" */
+  helixMode?: string;
+  pitch?: number;
+  height?: number;
+  revolutions?: number;
+  startAngleDeg?: number;
+  ccw?: boolean;
+  reverse?: boolean;
+  taperAngleDeg?: number;
+  taperOutward?: boolean;
+  /** "sketchOnSketch"|"sketchOnFaces" */
+  projMode?: string;
+  secondSketchId?: string;
+  targetFaces?: FaceRef[];
+  edgeRefs?: EdgeRef[];
+  curveIds?: string[];
+}
+
+/** Curve3DKind identifies the construction method of a 3D reference curve. */
+export type Curve3DKind = "helix" | "projected" | "composite";
+
+/** Curve3DView is the render-ready 3D curve transmitted in Snapshot. */
+export interface Curve3DView {
+  id: string;
+  name: string;
+  kind: string;
+  points: Vec3[];
+  closed?: boolean;
+  length: number;
+  hidden?: boolean;
+  error?: string;
+}
+
+/**
  * DatumInput replaces the complete definition on edits. ID is empty for a
  * new point or frame. A missing edge fraction defaults to the midpoint.
  */
@@ -604,10 +682,43 @@ export interface Document {
   /** port-sketch3d: 3D Sketches and reusable 2D Sketch Blocks (backward-compatible JSON) */
   sketches3d?: (Sketch3D | null)[];
   sketchBlocks?: (SketchBlockDef | null)[];
+  /** port-part-adv: 3D curves & material library assignments */
+  curves3d?: (Curve3D | null)[];
+  materialId?: string;
+  bodyMaterials?: Record<string, string>;
   rollbackAfter?: string;
   nextId: number;
   created: string;
 }
+
+/** DraftAnalysisResult summarizes SolidWorks-style draft analysis across all bodies. */
+export interface DraftAnalysisResult {
+  pullDirection: Vec3;
+  requiredAngleDeg: number;
+  positiveCount: number;
+  negativeCount: number;
+  requiresDraftCount: number;
+  positiveArea: number;
+  negativeArea: number;
+  requiresDraftArea: number;
+  faces: DraftFaceResult[];
+  summary: string;
+}
+
+/** DraftFaceResult reports the draft classification for one logical B-Rep face. */
+export interface DraftFaceResult {
+  bodyId: string;
+  faceId: number;
+  topoId: TopoID;
+  angleDeg: number;
+  status: DraftFaceStatus;
+  area: number;
+  triStart: number;
+  triCount: number;
+}
+
+/** DraftFaceStatus classifies a face's draft angle relative to pull direction. */
+export type DraftFaceStatus = "positive" | "negative" | "requires_draft";
 
 /** DrawingBalloon is an item-number callout linked to a BOM row on an assembly view. */
 export interface DrawingBalloon {
@@ -1081,6 +1192,39 @@ export interface Feature {
   axisRef?: EdgeRef;
   tangentProp?: boolean;
   combineOp?: string;
+  /** port-part-adv: advanced part feature & body op parameters */
+  pathCurveId?: string;
+  /** ""|"constant"|"variable"|"full_round" */
+  filletType?: string;
+  radiusStart?: number;
+  radiusMid?: number;
+  radiusEnd?: number;
+  scaleX?: number;
+  scaleY?: number;
+  scaleZ?: number;
+  /** "cut"|"extrude" */
+  threadOp?: string;
+  threadStandard?: string;
+  threadSize?: string;
+  threadPitch?: number;
+  threadStartOffset?: number;
+  threadLeftHand?: boolean;
+  elliptical?: boolean;
+  continuousDome?: boolean;
+  /** "emboss"|"deboss"|"scribe" */
+  wrapType?: string;
+  bodyIndices?: number[];
+  consumeBodies?: number[];
+  consumeCut?: boolean;
+  copy?: boolean;
+  delta?: Vec3;
+  rotOrigin?: Vec3;
+  rotX?: number;
+  rotY?: number;
+  rotZ?: number;
+  keepBodies?: boolean;
+  equalSpacing?: boolean;
+  tangentAlign?: boolean;
   suppressed: boolean;
   hidden?: boolean;
   error?: string;
@@ -1159,10 +1303,40 @@ export interface FeatureInput {
   combineOp?: string;
   refPlaneId?: string;
   refAxisId?: string;
+  /** port-part-adv: advanced part feature & body op parameters */
+  pathCurveId?: string;
+  filletType?: string;
+  radiusStart?: number;
+  radiusMid?: number;
+  radiusEnd?: number;
+  scaleX?: number;
+  scaleY?: number;
+  scaleZ?: number;
+  threadOp?: string;
+  threadStandard?: string;
+  threadSize?: string;
+  threadPitch?: number;
+  threadStartOffset?: number;
+  threadLeftHand?: boolean;
+  elliptical?: boolean;
+  continuousDome?: boolean;
+  wrapType?: string;
+  bodyIndices?: number[];
+  consumeBodies?: number[];
+  consumeCut?: boolean;
+  copy?: boolean;
+  delta?: Vec3;
+  rotOrigin?: Vec3;
+  rotX?: number;
+  rotY?: number;
+  rotZ?: number;
+  keepBodies?: boolean;
+  equalSpacing?: boolean;
+  tangentAlign?: boolean;
 }
 
 /** FeatureKind names a history entry. */
-export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "pipe" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "sheet" | "draft" | "combine" | "surfaceExtrude" | "surfaceLoft" | "surfaceTrim" | "thicken";
+export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "pipe" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "sheet" | "draft" | "combine" | "boundary" | "splitLine" | "thread" | "dome" | "wrap" | "splitBody" | "moveCopyBody" | "deleteKeepBody" | "curvePattern" | "sketchPattern" | "surfaceExtrude" | "surfaceLoft" | "surfaceTrim" | "thicken";
 
 /** FeaturePreview is the non-mutating live preview mesh for PropertyManager. */
 export interface FeaturePreview {
@@ -1520,6 +1694,33 @@ export interface MateView {
   /** "satisfied"|"redundant"|"unsatisfied"|"suppressed" */
   status: string;
   error?: string;
+}
+
+/**
+ * MaterialSpec defines physical, mechanical, thermal, and default visual properties
+ * of a standard SolidWorks engineering material.
+ */
+export interface MaterialSpec {
+  id: string;
+  name: string;
+  nameZh: string;
+  /** "Steel"|"Aluminum"|"Copper Alloys"|"Titanium"|"Plastics"|"Woods" */
+  category: string;
+  /** kg/m³ */
+  density: number;
+  /** MPa */
+  yieldStrengthMpa: number;
+  /** MPa */
+  tensileStrengthMpa: number;
+  /** GPa */
+  elasticModulusGpa: number;
+  /** W/(m·K) */
+  thermalConductivity: number;
+  /** Default hex visual appearance */
+  color: string;
+  metalness: number;
+  roughness: number;
+  opacity: number;
 }
 
 /** MeasureRef identifies a picked item for Evaluate -> Measure. */
@@ -2167,6 +2368,10 @@ export interface Snapshot {
   datums?: DatumView[];
   refPlanes?: RefPlaneView[];
   refAxes?: RefAxisView[];
+  /** port-part-adv: 3D curves & assigned engineering materials */
+  curves3d?: Curve3DView[];
+  material?: MaterialSpec;
+  bodyMaterials?: Record<string, string>;
   hiddenIds?: string[];
   rollbackIndex: number;
   rollbackAfter?: string;
@@ -2302,6 +2507,8 @@ export const Solid = {
   addComposite: bind<[Vec2[]], Snapshot>("Solid.AddComposite", (pts: Vec2[]) => [pts]),
   /** AddConstraint3D adds a 3D sketch geometric relation or driving/reference dimension. */
   addConstraint3D: bind<[Constraint3DInput], Snapshot>("Solid.AddConstraint3D", (in_: Constraint3DInput) => [in_]),
+  /** AddCurve3D creates and evaluates a parametric 3D curve (Helix/Spiral, Projected, or Composite). */
+  addCurve3D: bind<[Curve3DInput], Snapshot>("Solid.AddCurve3D", (in_: Curve3DInput) => [in_]),
   /** AddDimension adds a driving or driven reference dimension. */
   addDimension: bind<[DimensionInput], Snapshot>("Solid.AddDimension", (in_: DimensionInput) => [in_]),
   /** AddDrawingDimension adds a 2D engineering dimension on a drawing view (auto-computing true model value if <= 0). */
@@ -2357,6 +2564,8 @@ export const Solid = {
   addSlot: bind<[Vec2, Vec2, number], Snapshot>("Solid.AddSlot", (a: Vec2, b: Vec2, width: number) => [a, b, width]),
   /** AddSlotEx draws a straight, centerpoint, or arc slot via kernel builders. */
   addSlotEx: bind<[string, Vec2[], number], Snapshot>("Solid.AddSlotEx", (mode: string, pts: Vec2[], width: number) => [mode, pts, width]),
+  /** AnalyzeDraft runs SolidWorks-style draft angle analysis against pullDir and requiredAngleDeg. */
+  analyzeDraft: bind<[Vec3, number], DraftAnalysisResult>("Solid.AnalyzeDraft", (pullDir: Vec3, requiredAngleDeg: number) => [pullDir, requiredAngleDeg]),
   applyDatum: bind<[DatumInput, string, number], Snapshot>("Solid.ApplyDatum", (in_: DatumInput, docID: string, revision: number) => [in_, docID, revision]),
   applyDrawingControl: bind<[ControlEdit, string, number], Snapshot>("Solid.ApplyDrawingControl", (in_: ControlEdit, docID: string, revision: number) => [in_, docID, revision]),
   applyModelDimensions: bind<[ModelDimensionEdit, string, number], Snapshot>("Solid.ApplyModelDimensions", (in_: ModelDimensionEdit, docID: string, revision: number) => [in_, docID, revision]),
@@ -2414,6 +2623,8 @@ export const Solid = {
   circularSketchPattern: bind<[string[], Vec2, number, number], Snapshot>("Solid.CircularSketchPattern", (entityIDs: string[], center: Vec2, count: number, angleDeg: number) => [entityIDs, center, count, angleDeg]),
   /** ClearInterference removes cached interference highlight meshes from the active assembly. */
   clearInterference: bind<[], Snapshot>("Solid.ClearInterference", () => []),
+  /** ClearMaterial clears the assigned material from the part or a specific body. */
+  clearMaterial: bind<[string], Snapshot>("Solid.ClearMaterial", (bodyID: string) => [bodyID]),
   /** CloseTab closes the specified tab; if it was the last open tab, a fresh empty Part tab opens. */
   closeTab: bind<[string], Snapshot>("Solid.CloseTab", (docID: string) => [docID]),
   /**
@@ -2460,6 +2671,8 @@ export const Solid = {
   deleteConstraint: bind<[string], Snapshot>("Solid.DeleteConstraint", (id: string) => [id]),
   /** DeleteConstraint3D removes a 3D sketch constraint or dimension. */
   deleteConstraint3D: bind<[string], Snapshot>("Solid.DeleteConstraint3D", (id: string) => [id]),
+  /** DeleteCurve3D removes a 3D curve from the active part. */
+  deleteCurve3D: bind<[string], Snapshot>("Solid.DeleteCurve3D", (id: string) => [id]),
   /** DeleteDrawingDimension removes a 2D dimension from the active sheet. */
   deleteDrawingDimension: bind<[string], Snapshot>("Solid.DeleteDrawingDimension", (dimID: string) => [dimID]),
   /** DeleteDrawingNote deletes a text note from the active sheet. */
@@ -2583,6 +2796,8 @@ export const Solid = {
   isDirty: bind<[], boolean>("Solid.IsDirty", () => []),
   /** LinearSketchPattern duplicates sketch entities in 1D or 2D grid directions. */
   linearSketchPattern: bind<[string[], Vec2, number, number, Vec2, number, number], Snapshot>("Solid.LinearSketchPattern", (entityIDs: string[], dir1: Vec2, count1: number, spacing1: number, dir2: Vec2, count2: number, spacing2: number) => [entityIDs, dir1, count1, spacing1, dir2, count2, spacing2]),
+  /** ListMaterials returns the standard SolidWorks-style engineering material library. */
+  listMaterials: bind<[], MaterialSpec[]>("Solid.ListMaterials", () => []),
   /** ListOpenDocs returns summaries of all currently open document tabs. */
   listOpenDocs: bind<[], DocTabSummary[]>("Solid.ListOpenDocs", () => []),
   /** ListRecovery returns available autosaves and the last saved version per path. */
@@ -2740,6 +2955,11 @@ export const Solid = {
   setEntityPoints3D: bind<[string, Vec3[]], Snapshot>("Solid.SetEntityPoints3D", (id: string, pts: Vec3[]) => [id, pts]),
   /** SetExplodeFactor smoothly updates the explode slider factor [0, 1] with BodiesOmitted: true. */
   setExplodeFactor: bind<[number], Snapshot>("Solid.SetExplodeFactor", (factor: number) => [factor]),
+  /**
+   * SetMaterial assigns a standard material to the entire part (bodyID=="") or a specific body,
+   * updating default visual appearance and automatic MassProperties density.
+   */
+  setMaterial: bind<[string, string], Snapshot>("Solid.SetMaterial", (materialID: string, bodyID: string) => [materialID, bodyID]),
   /** SetUnits changes the active document's display/working unit tag. */
   setUnits: bind<[string], Snapshot>("Solid.SetUnits", (unit: string) => [unit]),
   /** SetVisible toggles visibility for a plane, sketch, feature, body, or assembly component. */

@@ -155,7 +155,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"what"},
 			"properties": map[string]any{
-				"what":       map[string]any{"enum": []string{"summary", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "sketches3d", "mass", "check", "measure", "section", "hole_standards"}},
+				"what":       map[string]any{"enum": []string{"summary", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "sketches3d", "mass", "check", "measure", "section", "hole_standards", "curves", "materials", "draft_analysis"}},
 				"id":         strT,
 				"sketchId":   strT,
 				"featureId":  strT,
@@ -165,6 +165,7 @@ func (a *mcpAdapter) registerTools() {
 				"normal":     vecT,
 				"origin":     vecT,
 				"density":    numT,
+				"angle":      numT, // port-part-adv: required draft angle deg for draft_analysis
 				"refs":       objArr,
 				"limit":      intT,
 				"params":     objT,
@@ -205,7 +206,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
-				"kind":        map[string]any{"enum": []string{"extrude", "revolve", "sweep", "pipe", "loft", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "mirror", "scale", "combine", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "thicken"}},
+				"kind":        map[string]any{"enum": []string{"extrude", "revolve", "sweep", "pipe", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "thicken"}},
 				"op":          map[string]any{"enum": []string{"boss", "cut", "surface"}},
 				"sketchId":    strT,
 				"plane":       strT,
@@ -264,13 +265,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
-		Description: "Datums (planes, axes, points, frames). Extra options top-level or in params.",
+		Description: "Datums, 3D curves, materials. Options top-level or in params.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":     map[string]any{"enum": []string{"add_plane", "add_axis", "delete_plane", "delete_axis", "point", "frame", "delete_datum"}},
+				"action":     map[string]any{"enum": []string{"add_plane", "add_axis", "delete_plane", "delete_axis", "point", "frame", "delete_datum", "add_curve", "delete_curve", "set_material", "clear_material"}},
 				"id":         strT,
 				"name":       strT,
 				"kind":       strT,

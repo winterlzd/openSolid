@@ -174,7 +174,37 @@ type mcpFeatureArgs struct {
 	Merge            *bool                `json:"merge,omitempty"`
 	ScaleFactor      float64              `json:"scaleFactor,omitempty"`
 	CombineOp        string               `json:"combineOp,omitempty"`
-	Name             string               `json:"name,omitempty"`
+	// port-part-adv: advanced part feature & body op args
+	PathCurveID       string    `json:"pathCurveId,omitempty"`
+	FilletType        string    `json:"filletType,omitempty"`
+	RadiusStart       float64   `json:"radiusStart,omitempty"`
+	RadiusMid         float64   `json:"radiusMid,omitempty"`
+	RadiusEnd         float64   `json:"radiusEnd,omitempty"`
+	ScaleX            float64   `json:"scaleX,omitempty"`
+	ScaleY            float64   `json:"scaleY,omitempty"`
+	ScaleZ            float64   `json:"scaleZ,omitempty"`
+	ThreadOp          string    `json:"threadOp,omitempty"`
+	ThreadStandard    string    `json:"threadStandard,omitempty"`
+	ThreadSize        string    `json:"threadSize,omitempty"`
+	ThreadPitch       float64   `json:"threadPitch,omitempty"`
+	ThreadStartOffset float64   `json:"threadStartOffset,omitempty"`
+	ThreadLeftHand    bool      `json:"threadLeftHand,omitempty"`
+	Elliptical        bool      `json:"elliptical,omitempty"`
+	ContinuousDome    bool      `json:"continuousDome,omitempty"`
+	WrapType          string    `json:"wrapType,omitempty"`
+	BodyIndices       []int     `json:"bodyIndices,omitempty"`
+	ConsumeBodies     []int     `json:"consumeBodies,omitempty"`
+	ConsumeCut        bool      `json:"consumeCut,omitempty"`
+	Copy              bool      `json:"copy,omitempty"`
+	Delta             []float64 `json:"delta,omitempty"`
+	RotOrigin         []float64 `json:"rotOrigin,omitempty"`
+	RotX              float64   `json:"rotX,omitempty"`
+	RotY              float64   `json:"rotY,omitempty"`
+	RotZ              float64   `json:"rotZ,omitempty"`
+	KeepBodies        bool      `json:"keepBodies,omitempty"`
+	EqualSpacing      bool      `json:"equalSpacing,omitempty"`
+	TangentAlign      bool      `json:"tangentAlign,omitempty"`
+	Name              string    `json:"name,omitempty"`
 }
 
 type mcpBatchOp struct {
@@ -1325,6 +1355,18 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 	doc := t.partDoc
 	kind := cad.FeatureKind(strings.TrimSpace(args.Kind))
 	op := strings.ToLower(strings.TrimSpace(args.Op))
+	// port-part-adv: normalize convenience cut aliases
+	switch kind {
+	case "sweep_cut":
+		kind = cad.FeatSweep
+		op = "cut"
+	case "loft_cut":
+		kind = cad.FeatLoft
+		op = "cut"
+	case "boundary_cut":
+		kind = cad.FeatBoundary
+		op = "cut"
+	}
 	if op == "" {
 		switch kind {
 		case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim:
@@ -1445,6 +1487,36 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		Merge:            merge,
 		ScaleFactor:      args.ScaleFactor,
 		CombineOp:        args.CombineOp,
+		// port-part-adv: advanced part feature & body op inputs
+		PathCurveID:       args.PathCurveID,
+		FilletType:        args.FilletType,
+		RadiusStart:       args.RadiusStart,
+		RadiusMid:         args.RadiusMid,
+		RadiusEnd:         args.RadiusEnd,
+		ScaleX:            args.ScaleX,
+		ScaleY:            args.ScaleY,
+		ScaleZ:            args.ScaleZ,
+		ThreadOp:          args.ThreadOp,
+		ThreadStandard:    args.ThreadStandard,
+		ThreadSize:        args.ThreadSize,
+		ThreadPitch:       args.ThreadPitch,
+		ThreadStartOffset: args.ThreadStartOffset,
+		ThreadLeftHand:    args.ThreadLeftHand,
+		Elliptical:        args.Elliptical,
+		ContinuousDome:    args.ContinuousDome,
+		WrapType:          args.WrapType,
+		BodyIndices:       append([]int{}, args.BodyIndices...),
+		ConsumeBodies:     append([]int{}, args.ConsumeBodies...),
+		ConsumeCut:        args.ConsumeCut,
+		Copy:              args.Copy,
+		Delta:             parseVec3(args.Delta),
+		RotOrigin:         parseVec3(args.RotOrigin),
+		RotX:              args.RotX,
+		RotY:              args.RotY,
+		RotZ:              args.RotZ,
+		KeepBodies:        args.KeepBodies,
+		EqualSpacing:      args.EqualSpacing,
+		TangentAlign:      args.TangentAlign,
 	}
 
 	bodyIdx := -1
@@ -1542,9 +1614,9 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 				return "", fmt.Errorf("请使用 radius 指定扫描外半径")
 			}
 		}
-		if in.PathSketchID == "" {
+		if in.PathSketchID == "" && (kind != cad.FeatSweep || in.PathCurveID == "") { // port-part-adv: allow 3D curve path on sweep
 			if args.PathProfile == nil {
-				return "", fmt.Errorf("%s 需要 pathSketchId 或内联 pathProfile", kind)
+				return "", fmt.Errorf("%s 需要 pathSketchId、pathCurveId 或内联 pathProfile", kind)
 			}
 			pathPlaneName := args.PathPlane
 			if pathPlaneName == "" {
@@ -1574,7 +1646,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			in.PathSketchID = psk.ID
 		}
 
-	case cad.FeatLoft, cad.FeatSurfaceLoft:
+	case cad.FeatLoft, cad.FeatSurfaceLoft, cad.FeatBoundary: // port-part-adv: Boundary shares multi-profile resolution with Loft
 		if args.Ruled && (args.Profile != nil || args.PathProfile != nil || args.Sheet != nil || len(args.Holes) > 0) {
 			return "", fmt.Errorf("直纹实体放样需要 profiles 或有序 profileSketchIds")
 		}
@@ -1640,11 +1712,20 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		}
 
 	case cad.FeatFillet, cad.FeatChamfer:
-		edges, err := resolveEdgesLocked(t.partBuild, args.EdgeTopoIDs, args.EdgeFilter, bodyIdx)
-		if err != nil {
-			return "", err
+		// port-part-adv: Full-round fillet selects 3 faces instead of edges
+		if kind == cad.FeatFillet && in.FilletType == "full_round" {
+			faces, err := resolveFacesLocked(t.partBuild, args.FaceTopoIDs, args.FaceFilter, bodyIdx)
+			if err != nil {
+				return "", err
+			}
+			in.Faces = faces
+		} else {
+			edges, err := resolveEdgesLocked(t.partBuild, args.EdgeTopoIDs, args.EdgeFilter, bodyIdx)
+			if err != nil {
+				return "", err
+			}
+			in.Edges = edges
 		}
-		in.Edges = edges
 
 	case cad.FeatShell:
 		if len(args.FaceTopoIDs) > 0 || args.FaceFilter != "" {
@@ -1677,13 +1758,67 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			}
 		}
 
-	case cad.FeatMirror:
+	case cad.FeatMirror, cad.FeatSplitBody: // port-part-adv: SplitBody resolves split face/plane too
 		if args.FaceTopoID != "" {
 			fg, ok := findFaceByTopoID(t.partBuild, args.FaceTopoID, bodyIdx)
 			if !ok || !fg.Planar {
-				return "", fmt.Errorf("mirror faceTopoId %q not found or non-planar", args.FaceTopoID)
+				return "", fmt.Errorf("%s faceTopoId %q not found or non-planar", kind, args.FaceTopoID)
 			}
 			in.MirrorPlaneFace = &cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal}
+		}
+		if kind == cad.FeatSplitBody && args.SketchID == "" && args.Profile != nil {
+			skID, err := ensureSketch(args.Profile, nil, planeSpec)
+			if err != nil {
+				return "", err
+			}
+			in.SketchID = skID
+		}
+
+	// port-part-adv: face-based & sketch-based advanced features
+	case cad.FeatSplitLine, cad.FeatWrap:
+		skID, err := ensureSketch(args.Profile, args.Holes, planeSpec)
+		if err != nil {
+			return "", err
+		}
+		in.SketchID = skID
+		if len(args.FaceTopoIDs) > 0 || args.FaceFilter != "" || args.FaceTopoID != "" {
+			ids := append([]string{}, args.FaceTopoIDs...)
+			if args.FaceTopoID != "" {
+				ids = append(ids, args.FaceTopoID)
+			}
+			faces, err := resolveFacesLocked(t.partBuild, ids, args.FaceFilter, bodyIdx)
+			if err != nil {
+				return "", err
+			}
+			in.TargetFaces = faces
+		}
+	case cad.FeatDome, cad.FeatThread:
+		if len(args.FaceTopoIDs) > 0 || args.FaceFilter != "" || args.FaceTopoID != "" {
+			ids := append([]string{}, args.FaceTopoIDs...)
+			if args.FaceTopoID != "" {
+				ids = append(ids, args.FaceTopoID)
+			}
+			faces, err := resolveFacesLocked(t.partBuild, ids, args.FaceFilter, bodyIdx)
+			if err != nil {
+				return "", err
+			}
+			in.TargetFaces = faces
+		}
+	case cad.FeatSketchPattern:
+		if in.SketchID == "" && len(args.Points) > 0 {
+			pl, sup, supRef, err := a.resolvePlaneLocked(t, planeSpec)
+			if err != nil {
+				return "", err
+			}
+			sk := createHiddenSketch(doc, "", sup, supRef, pl)
+			for _, rawPt := range args.Points {
+				sk.Entities = append(sk.Entities, &cad.Entity{
+					ID:   doc.NewID("e"),
+					Kind: cad.EntityPoint,
+					Pts:  []cad.Vec2{parseVec2(rawPt)},
+				})
+			}
+			in.SketchID = sk.ID
 		}
 	}
 
