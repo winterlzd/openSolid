@@ -1990,6 +1990,10 @@ func compactDriveResult(snap Snapshot, id string) map[string]any {
 	out := map[string]any{"docId": snap.DocID, "revision": snap.Revision, "mateId": id}
 	if snap.Assembly != nil {
 		for _, m := range snap.Assembly.Mates {
+			if m.ID == id && m.Limit != nil {
+				out["limit"] = m.Limit
+				break
+			}
 			if m.ID == id && m.Drive != nil {
 				out["drive"] = m.Drive
 				break
@@ -2729,5 +2733,46 @@ func compactStepAssembly(s Snapshot) any {
 		mcpMutationSummary{DocID: s.DocID, DocType: s.DocType, Title: s.Title, Units: s.Units,
 			Revision: s.Revision, BodyCount: instances, Volume: round4(s.Volume), Message: s.Message},
 		len(a.Components), true,
+	}
+}
+
+// Reuse the assembly parameters object instead of widening every MCP call.
+// Preserve zero endpoints and reject misspelled keys before a trial starts.
+func (args mcpAssemblyArgs) mateInput() (MateInput, error) {
+	if args.RefA == nil || args.RefB == nil {
+		return MateInput{}, mcp.InvalidParamsError("refA and refB are required")
+	}
+	in := MateInput{DocID: args.DocID, Revision: args.Revision, Kind: args.MateKind, RefA: *args.RefA, RefB: *args.RefB, RefC: args.RefC, RefD: args.RefD,
+		Alignment: args.Alignment, Flip: args.Flip, LockRotation: args.LockRotation}
+	if args.Value != nil {
+		in.Value = *args.Value
+	}
+	if len(args.Params) > 0 {
+		var bounds struct {
+			Min *float64 `json:"min"`
+			Max *float64 `json:"max"`
+		}
+		dec := json.NewDecoder(strings.NewReader(string(args.Params)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&bounds); err != nil || bounds.Min == nil || bounds.Max == nil {
+			return MateInput{}, mcp.InvalidParamsError("mate params require numeric min and max")
+		}
+		in.Min, in.Max = bounds.Min, bounds.Max
+	} else if cad.MateKind(strings.TrimSpace(in.Kind)).IsLimit() {
+		return MateInput{}, mcp.InvalidParamsError("limit mates require params.min and params.max")
+	}
+	return in, nil
+}
+
+func addMateTravel(out map[string]any, doc *cad.AssemblyDoc, m *cad.Mate) {
+	delete(out, "value")
+	out["flip"], out["alignment"] = m.Flip, m.Alignment
+	if reading, err := m.LimitReadout(doc); err == nil {
+		out["limit"] = reading
+	} else {
+		out["min"], out["max"] = m.Min, m.Max
+		if !m.Suppressed && m.Error == "" {
+			out["error"] = err.Error()
+		}
 	}
 }

@@ -5,6 +5,7 @@ import type {
   ComponentView,
   DocTabSummary,
   InterferenceView,
+  LimitReading,
   MateInferenceView,
   MateInput,
   MateRef,
@@ -25,6 +26,7 @@ import {
 } from "./ui";
 
 import { driveRatio, isMechanical } from "./ui_drive";
+import { bindLimitFields, canFlipLimit, isLimit, limitDefaults, limitFields, mountMoveLimits, travelLabel } from "./ui_limit";
 import { COMP_COLOR_SWATCHES } from "./ui_component";
 
 // ---- Helpers & Labels -----------------------------------------------------
@@ -37,6 +39,8 @@ export const MATE_LABELS: Record<string, { label: string; glyph: string; hint?: 
   concentric: { label: "同轴心", glyph: "◎", hint: "圆柱/圆弧共轴" },
   lock: { label: "锁定", glyph: "🔒", hint: "锁定相对位姿 (6 DOF)" },
   distance: { label: "距离", glyph: "↔", hint: "指定平面/点间距" },
+  limitDistance: { label: "限位距离", glyph: "↤", hint: "允许在上下限之间移动" },
+  limitAngle: { label: "限位角度", glyph: "⦟", hint: "限制两法向或轴线的夹角" },
   angle: { label: "角度", glyph: "∠", hint: "指定平面/轴夹角" },
   symmetric: { label: "对称", glyph: "⇋", hint: "两实体关于对称面对称" },
   gear: { label: "齿轮", glyph: "⚙", hint: "两个平行旋转轴，齿数比 A/B" },
@@ -84,7 +88,7 @@ export function formatMateRefLabel(ref: MateRef, comps: ComponentView[]): string
   return `${rk}@${cname}`;
 }
 
-function mateSummaryText(m: MateView, comps: ComponentView[]): string {
+function mateSummaryText(m: MateView, comps: ComponentView[], units: UnitSystem): string {
   const base = m.name || (MATE_LABELS[m.kind]?.label ?? m.kind);
   const compA = m.refA.componentId ? (comps.find((c) => c.id === m.refA.componentId)?.name ?? m.refA.componentId) : planeName(m.refA.topoId || "基准面");
   const compB = m.refB.componentId ? (comps.find((c) => c.id === m.refB.componentId)?.name ?? m.refB.componentId) : planeName(m.refB.topoId || "基准面");
@@ -97,6 +101,7 @@ function mateSummaryText(m: MateView, comps: ComponentView[]): string {
         : m.kind === "concentric" && m.lockRotation
           ? " [锁转]"
           : "";
+  if (isLimit(m.kind)) return `${base} · ${travelLabel(m, units)} (${targets})`;
   if (isMechanical(m.kind)) return `${base} [${driveRatio(m)}] (${targets})`;
   return `${base} (${targets})${extra}`;
 }
@@ -137,6 +142,7 @@ export function renderAssemblyTree(
   title: string,
   asm: AssemblyView,
   opts: {
+    units: UnitSystem;
     filter: string;
     selectedKeys: string[];
     expandedKeys: Set<string>;
@@ -470,7 +476,7 @@ export function renderAssemblyTree(
   // 4. Mates Folder
   const matesKey = "folder:mates";
   const matesExp = opts.expandedKeys.has(matesKey) || asm.mates.length > 0 && !opts.expandedKeys.has("__mates_collapsed__");
-  const visibleMates = asm.mates.filter((m) => !filter || mateSummaryText(m, asm.components).toLowerCase().includes(filter));
+  const visibleMates = asm.mates.filter((m) => !filter || mateSummaryText(m, asm.components, opts.units).toLowerCase().includes(filter));
   addRow({
     depth: 1,
     key: matesKey,
@@ -499,12 +505,12 @@ export function renderAssemblyTree(
         kind: "mate",
         id: m.id,
         iconName: "mate",
-        label: mateSummaryText(m, asm.components),
+        label: mateSummaryText(m, asm.components, opts.units),
         badge: statusBadge,
         badgeClass: m.status === "unsatisfied" || m.status === "dangling" ? "err" : "",
         suppressed: m.suppressed,
         error: m.status === "unsatisfied" || m.status === "dangling",
-        tooltip: m.error || (m.drive ? `${driveRatio(m)} · 右键驱动配合` : `${MATE_LABELS[m.kind]?.label ?? m.kind} · ${m.alignment || "auto"}`),
+        tooltip: m.error || (isLimit(m.kind) ? mateSummaryText(m, asm.components, opts.units) : m.drive ? `${driveRatio(m)} · 右键驱动配合` : `${MATE_LABELS[m.kind]?.label ?? m.kind} · ${m.alignment || "auto"}`),
         onDblClick() {
           handlers.editMate(m);
         },
@@ -514,7 +520,8 @@ export function renderAssemblyTree(
               ...(m.drive ? [{ id: "drive", label: "驱动配合…", icon: "rotateComponent" }] : []),
               { id: "edit", label: "编辑配合", icon: "mate" },
               ...(m.status === "dangling" ? [{ id: "repair", label: "自动修复引用", icon: "rebuild" }] : []),
-              { id: "flip", label: isMechanical(m.kind) ? "反转传动方向并重新计数" : "反转配合对齐", icon: "normalTo" },
+              ...(!isLimit(m.kind) || canFlipLimit(m.kind, [m.refA, m.refB]) ?
+                [{ id: "flip", label: isMechanical(m.kind) ? "反转传动方向并重新计数" : isLimit(m.kind) ? "反转限位方向" : "反转配合对齐", icon: "normalTo" }] : []),
               { id: "suppress", label: m.suppressed ? "解除压缩" : "压缩", icon: "cancel" },
               { separator: true },
               { id: "delete", label: "删除配合", icon: "trash", danger: true },
@@ -790,6 +797,11 @@ export function renderInsertComponentPM(
 // ---- Mate PropertyManager -------------------------------------------------
 
 export interface MateDraft {
+  min?: number;
+  max?: number;
+  limit?: LimitReading;
+  docId?: string;
+  revision?: number;
   replaceIndex?: number;
   editId?: string;
   refs: { ref: MateRef; label: string }[];
@@ -818,7 +830,8 @@ export function renderMatePM(
   host.replaceChildren();
   const u = unitLabel(units);
   const stdKinds = ["coincident", "parallel", "perpendicular", "tangent", "concentric", "lock", "distance", "angle"];
-  const advKinds = ["symmetric", "width"];
+  const advKinds = ["limitDistance", "limitAngle", "symmetric", "width"];
+  const limited = isLimit(draft.kind);
   const mechanical = isMechanical(draft.kind);
   const availSet = new Set(draft.availableKinds.length ? draft.availableKinds : stdKinds);
   const ready =
@@ -839,7 +852,7 @@ export function renderMatePM(
           <button type="button" class="iconbtn cancel" id="pm-cancel" title="取消 (Esc)">✕</button>
         </div>
       </div>
-      <div class="pm-note">在 3D 视口依次点击不同零部件的面、边、轴或顶点。按 <strong>Tab</strong> 翻转${mechanical ? "传动" : "对齐"}方向。</div>
+      <div class="pm-note">在 3D 视口依次点击不同零部件的面、边、轴或顶点。按 <strong>Tab</strong> 翻转${mechanical ? "传动" : limited ? "测量" : "对齐"}方向。</div>
     </div>
     <div class="pm-body">
       <div class="pm-selbox ${draft.refs.length < 2 ? "active" : "populated"}">
@@ -899,7 +912,7 @@ export function renderMatePM(
             <label class="pm-check" style="margin-top:6px"><input type="checkbox" id="mate-lockrot" ${draft.lockRotation ? "checked" : ""}/>锁定旋转</label>
           ` : ""}
 
-          <div class="pm-row" style="margin-top:6px;${mechanical ? "display:none" : ""}">
+          <div class="pm-row" style="margin-top:6px;${mechanical || draft.kind === "limitAngle" ? "display:none" : ""}">
             <label>配合对齐</label>
             <div class="pm-seg">
               <button type="button" data-align="aligned" class="${draft.alignment === "aligned" ? "on" : ""}" title="法向/轴向同向">同向对齐</button>
@@ -935,12 +948,13 @@ export function renderMatePM(
           <div class="mate-kind-grid">
             ${advKinds.map((k) => {
               const meta = MATE_LABELS[k]!;
-              return `<button type="button" class="mate-kind-btn ${draft.kind === k ? "active" : ""}" data-kind="${k}" title="${escapeHTML(meta.hint ?? meta.label)}">
+              return `<button type="button" class="mate-kind-btn ${draft.kind === k ? "active" : ""}" data-kind="${k}" ${isLimit(k) && ready && !availSet.has(k) ? "disabled" : ""} title="${escapeHTML(meta.hint ?? meta.label)}">
                 <span class="mate-glyph">${meta.glyph}</span>
                 <span>${meta.label}</span>
               </button>`;
             }).join("")}
           </div>
+          ${limitFields(draft, units)}
           ${draft.kind === "symmetric" ? `<div class="pm-note" style="margin-top:4px">依次选择 2 个对称实体 + 第 3 个对称平面。</div>` : ""}
           ${draft.kind === "width" ? `<div class="pm-note" style="margin-top:4px">依次选择凹槽 2 个边界平面 + 凸耳 1~2 个面。</div>` : ""}
         </div>
@@ -950,6 +964,10 @@ export function renderMatePM(
     </div>`;
 
   host.appendChild(wrap);
+  if (limited) {
+    bindLimitFields(wrap, draft, units, handlers.update);
+    wrap.querySelector(".mate-limits")?.scrollIntoView({ block: "nearest" });
+  }
   if (mechanical) wrap.querySelector(".drive-ratio")?.scrollIntoView({ block: "nearest" });
   wrap.querySelector("#pm-ok")?.addEventListener("click", handlers.commitAndClose);
   wrap.querySelector("#pm-cancel")?.addEventListener("click", handlers.cancel);
@@ -972,7 +990,10 @@ export function renderMatePM(
             ? 45
             : draft.value;
       if (nextKind === draft.kind) return;
-      if (isMechanical(nextKind)) {
+      if (isLimit(nextKind)) {
+        handlers.update({ kind: nextKind, ...limitDefaults(nextKind), limit: undefined,
+          flip: false, lockRotation: false, refs: draft.refs.slice(0, 2) });
+      } else if (isMechanical(nextKind)) {
         handlers.update({ kind: nextKind, value: nextKind === "gear" ? 1 : nextKind === "screw" ? 2 : 20,
           flip:false, lockRotation:false, refs:draft.refs.slice(0,2) });
       } else handlers.update({ kind: nextKind, value: nextVal, flip: false });
@@ -1076,6 +1097,11 @@ export function showQuickMatesBar(opts: {
       b.addEventListener("click", (e) => {
         e.stopPropagation();
         selectedKind = b.dataset.qm!;
+        if (isLimit(selectedKind)) {
+          hideQuickMatesBar();
+          opts.onOpenFullPM(selectedKind, alignment, 0, false, false);
+          return;
+        }
         if (selectedKind === "angle" && value === 10) value = 45;
         renderBar();
         opts.onPreview(buildInput());
@@ -1162,10 +1188,12 @@ export interface MoveRotateDraft {
 export function renderMoveRotateComponentPM(
   host: HTMLElement,
   comps: ComponentView[],
+  mates: MateView[],
   draft: MoveRotateDraft,
   units: UnitSystem,
   handlers: {
     update(patch: Partial<MoveRotateDraft>): void;
+    position(id: string, target: number, preview: boolean): Promise<void>;
     applyMove(): void;
     applyRotate(): void;
     close(): void;
@@ -1225,6 +1253,7 @@ export function renderMoveRotateComponentPM(
     </div>`;
 
   host.appendChild(wrap);
+  if (activeComp && !activeComp.fixed) mountMoveLimits(wrap, mates, activeComp.id, units, handlers.position);
   wrap.querySelector("#pm-ok")?.addEventListener("click", handlers.close);
   wrap.querySelector("#pm-cancel")?.addEventListener("click", handlers.close);
   wrap.querySelector<HTMLSelectElement>("#mr-comp")?.addEventListener("change", (e) => {

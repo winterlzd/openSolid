@@ -1,0 +1,348 @@
+{
+  "version": 5,
+  "docKind": "assembly",
+  "title": "滑套行程",
+  "units": "mm",
+  "components": [
+    {
+      "id": "c2",
+      "name": "导杆\u003c1\u003e",
+      "partName": "导杆",
+      "instanceNum": 1,
+      "embeddedPart": {
+        "version": 3,
+        "title": "导杆",
+        "units": "mm",
+        "sketches": [
+          {
+            "id": "sk2",
+            "name": "草图1",
+            "support": "Front",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e1",
+                "kind": "circle",
+                "pts": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "radius": 10
+              }
+            ],
+            "constraints": []
+          }
+        ],
+        "features": [
+          {
+            "id": "f3",
+            "name": "凸台-拉伸1",
+            "kind": "extrude",
+            "sketchId": "sk2",
+            "op": "boss",
+            "depth": 60,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": false,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "suppressed": false
+          }
+        ],
+        "nextId": 3,
+        "created": "2026-12-13T00:13:40.039582Z"
+      },
+      "pose": {
+        "pos": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rot": {
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "w": 1
+        }
+      },
+      "fixed": true,
+      "color": "#829cb2",
+      "material": "合金钢",
+      "density": 7850
+    },
+    {
+      "id": "c3",
+      "name": "滑套\u003c1\u003e",
+      "partName": "滑套",
+      "instanceNum": 1,
+      "embeddedPart": {
+        "version": 3,
+        "title": "滑套",
+        "units": "mm",
+        "sketches": [
+          {
+            "id": "sk2",
+            "name": "草图1",
+            "support": "Front",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e1",
+                "kind": "circle",
+                "pts": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "radius": 18
+              },
+              {
+                "id": "e2",
+                "kind": "circle",
+                "pts": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "radius": 10
+              }
+            ],
+            "constraints": []
+          }
+        ],
+        "features": [
+          {
+            "id": "f3",
+            "name": "凸台-拉伸1",
+            "kind": "extrude",
+            "sketchId": "sk2",
+            "op": "boss",
+            "depth": 15,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": false,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "suppressed": false
+          }
+        ],
+        "nextId": 3,
+        "created": "2026-12-13T00:13:40.041359Z"
+      },
+      "pose": {
+        "pos": {
+          "x": -3.5741369636673125e-16,
+          "y": -1.2124840095426215e-16,
+          "z": 20
+        },
+        "rot": {
+          "x": 0,
+          "y": 0,
+          "z": -4.0586145430278105e-17,
+          "w": 1
+        }
+      },
+      "fixed": false,
+      "color": "#daa153",
+      "material": "黄铜",
+      "density": 8500
+    }
+  ],
+  "mates": [
+    {
+      "id": "m4",
+      "name": "同轴导向",
+      "kind": "concentric",
+      "refA": {
+        "sourceClass": "face:cylinder",
+        "componentId": "c2",
+        "refKind": "face",
+        "topoId": "f3:side:0:0:0",
+        "localPoint": {
+          "x": -1.6829900210656467e-15,
+          "y": -1.8989200885878086e-16,
+          "z": 29.999999999999982
+        },
+        "localNormal": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "radius": 10.000000000000002
+      },
+      "refB": {
+        "sourceClass": "face:cylinder",
+        "componentId": "c3",
+        "refKind": "face",
+        "topoId": "f3:side:0:1:0",
+        "localPoint": {
+          "x": -1.3255763246989155e-15,
+          "y": -6.864360790451881e-17,
+          "z": 7.500000000000002
+        },
+        "localNormal": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "radius": 10
+      },
+      "alignment": "aligned",
+      "min": 0,
+      "max": 0,
+      "lockRotation": true,
+      "lockRelPose": {
+        "pos": {
+          "x": 0,
+          "y": 0,
+          "z": 20
+        },
+        "rot": {
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "w": 1
+        }
+      }
+    },
+    {
+      "id": "m5",
+      "name": "滑套行程",
+      "kind": "limitDistance",
+      "refA": {
+        "sourceClass": "face:plane",
+        "componentId": "c2",
+        "refKind": "face",
+        "topoId": "f3:cap_bot",
+        "localPoint": {
+          "x": -4.170696247647314e-16,
+          "y": 2.1628871723520663e-16,
+          "z": 0
+        },
+        "localNormal": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      "refB": {
+        "sourceClass": "face:plane",
+        "componentId": "c3",
+        "refKind": "face",
+        "topoId": "f3:cap_bot",
+        "localPoint": {
+          "x": -2.6257634124627287e-16,
+          "y": 1.9847410618320443e-16,
+          "z": 0
+        },
+        "localNormal": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      "alignment": "aligned",
+      "min": 5,
+      "max": 40,
+      "flip": true
+    }
+  ],
+  "nextId": 5,
+  "created": "2026-12-13T00:13:40.038832Z"
+}

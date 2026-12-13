@@ -124,8 +124,8 @@ func TestNestedAssemblyAndDrawingRoundTripAndVersions(t *testing.T) {
 			t.Fatalf("expected .osa v%d with nested fields to be rejected", oldVer)
 		}
 	}
-	if _, err := UnmarshalAssembly(bytes.Replace(raw, []byte(`"version": 4`), []byte(`"version": 5`), 1)); err == nil {
-		t.Fatalf("expected .osa v5 to be rejected")
+	if _, err := UnmarshalAssembly(bytes.Replace(raw, []byte(`"version": 4`), []byte(fmt.Sprintf(`"version": %d`, AssemblyVersion+1)), 1)); err == nil {
+		t.Fatal("expected future .osa version to be rejected")
 	}
 
 	// Flat assembly carrying SubPath alone also requires .osa v4 and .osdrw v8.
@@ -152,8 +152,8 @@ func TestNestedAssemblyAndDrawingRoundTripAndVersions(t *testing.T) {
 			t.Fatalf("expected .osdrw v%d with nested assembly to be rejected", oldVer)
 		}
 	}
-	if _, err := UnmarshalDrawing(bytes.Replace(drawRaw, []byte(`"version": 8`), []byte(`"version": 9`), 1)); err == nil {
-		t.Fatalf("expected .osdrw v9 to be rejected")
+	if _, err := UnmarshalDrawing(bytes.Replace(drawRaw, []byte(`"version": 8`), []byte(fmt.Sprintf(`"version": %d`, DrawingVersion+1)), 1)); err == nil {
+		t.Fatal("expected future .osdrw version to be rejected")
 	}
 
 	// Legacy flat drawing v2 with flat assembly stays v2 and loads cleanly.

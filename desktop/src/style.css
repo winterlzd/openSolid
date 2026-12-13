@@ -3093,3 +3093,23 @@ dialog.component-properties { width: min(420px, 95vw); }
   .component-properties label:not(.cp-transparent) { grid-template-columns: 1fr; }
   .component-properties .cp-swatches, .component-properties .cp-transparent { margin-left: 0; }
 }
+
+.mate-limits { margin-top: 7px; display: grid; gap: 6px; min-width: 0; }
+.mate-limits .pm-row input { min-width: 0; flex: 1; }
+.mate-limits .pm-row .unit { width: 23px; }
+#mate-travel {
+  font-size: 11px; font-variant-numeric: tabular-nums; color: var(--ink);
+  border: 1px solid #c6d4e0; background: #f0f5fb; padding: 6px 7px; border-radius: 3px;
+}
+.travel-value, .travel-remaining { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px; justify-content: space-between; }
+.travel-value b { color: #165d99; font-size: 12px; overflow-wrap: anywhere; }
+.travel-track { position: relative; height: 4px; background: #9fbad0; border-radius: 2px; margin: 9px 4px 7px; }
+.travel-track i { position: absolute; top: -3px; width: 4px; height: 10px; margin-left: -2px; border-radius: 1px; background: #165d99; }
+.travel-remaining { font-size: 10px; color: #485e73; }
+
+.position-mate { display: grid; gap: 4px; font-variant-numeric: tabular-nums; }
+.position-mate .travel-value { font-size: 11px; }
+.position-mate input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
+.position-mate .pm-row input { flex: 1; min-width: 0; }
+.position-mate .pm-row button { min-width: 44px; justify-content: center; }
+.position-mate + .position-mate { border-top: 1px solid #dbe2ec; }

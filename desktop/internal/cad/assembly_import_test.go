@@ -350,8 +350,8 @@ func TestNewImportedAssemblyNestedRebuildRoundTripPoseAndBOM(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UnmarshalAssembly failed: %v", err)
 	}
-	if reopened.Version != AssemblyVersion {
-		t.Fatalf("reopened nested version = %d, want %d", reopened.Version, AssemblyVersion)
+	if reopened.Version != nestedAssemblyVersion {
+		t.Fatalf("reopened nested version = %d, want %d", reopened.Version, nestedAssemblyVersion)
 	}
 	build2 := reopened.Rebuild(nil)
 	if err := reopened.CheckModel(build2); err != nil {

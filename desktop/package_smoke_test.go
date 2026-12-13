@@ -371,6 +371,30 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	if sleeve["material"] != "黄铜" || sleeve["color"] != "#d4a45f" || math.Abs(num(sleeve, "density")-8500) > 1e-5 {
 		t.Fatal("STEP assembly material and color", sleeve)
 	}
+	for _, joint := range []struct {
+		file, action      string
+		mates             int
+		start, delta, end float64
+	}{
+		{"limited-slide", "move", 2, 20, 100, 40},
+		{"limited-hinge", "rotate", 3, 35, -100, 15},
+	} {
+		open("testdata/r5/" + joint.file + ".osa")
+		check := func(value float64) {
+			t.Helper()
+			awaitDisplay("assembly", "webgl2", map[string]int{"components": 2, "mates": joint.mates})
+			meta := c.mustTool("assembly", map[string]any{"action": "inspect"})
+			m := meta["mates"].([]any)[joint.mates-1].(map[string]any)
+			if r := m["limit"].(map[string]any); math.Abs(num(r, "value")-value) > 1e-5 {
+				t.Fatal(joint.file, r)
+			}
+		}
+		check(joint.start)
+		c.mustTool("assembly", map[string]any{"action": joint.action, "componentId": "c3", "delta": []float64{0, 0, joint.delta}})
+		check(joint.end)
+		c.mustTool("workspace", map[string]any{"action": "undo"})
+		check(joint.start)
+	}
 	gearID := open("testdata/r5/gear-pair.osa")
 	checkGears := func() { t.Helper(); awaitDisplay("assembly", "webgl2", map[string]int{"components": 2, "mates": 5}) }
 	checkGears()

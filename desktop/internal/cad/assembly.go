@@ -9,7 +9,11 @@ import (
 )
 
 // AssemblyVersion is the JSON document format version for .osa assembly files.
-const AssemblyVersion = 4
+const (
+	nestedAssemblyVersion = 4
+	limitAssemblyVersion  = 5
+	AssemblyVersion       = limitAssemblyVersion
+)
 
 // Quat is a unit quaternion (x, y, z, w) representing an SO(3) rotation.
 type Quat struct {
@@ -241,6 +245,8 @@ const (
 	MateGear          MateKind = "gear"
 	MateRack          MateKind = "rack"
 	MateScrew         MateKind = "screw"
+	MateLimitDistance MateKind = "limitDistance"
+	MateLimitAngle    MateKind = "limitAngle"
 )
 
 // MateRef identifies a geometric entity on a component (or assembly reference plane/origin when ComponentID == "").
@@ -269,6 +275,8 @@ type Mate struct {
 	RefD         *MateRef               `json:"refD,omitempty"`      // Width: 2nd face of group B
 	Alignment    string                 `json:"alignment,omitempty"` // "aligned" | "antiAligned" | "auto"
 	Value        float64                `json:"value,omitempty"`     // distance mm, angle degrees, gear ratio A/B, rack/screw mm/rev
+	Min          float64                `json:"min"`                 // limit distance mm or limit angle degrees lower bound
+	Max          float64                `json:"max"`                 // limit distance mm or limit angle degrees upper bound
 	Flip         bool                   `json:"flip,omitempty"`
 	LockRotation bool                   `json:"lockRotation,omitempty"` // Concentric lock-rotation option
 	Suppressed   bool                   `json:"suppressed,omitempty"`
@@ -511,7 +519,7 @@ func (a *AssemblyDoc) Marshal() ([]byte, error) {
 
 // MarshalAssembly serializes an AssemblyDoc to indented JSON with non-nil slice guarantees.
 func MarshalAssembly(a *AssemblyDoc) ([]byte, error) {
-	if err := checkAssemblyTree(a); err != nil {
+	if err := a.ValidateStructure(); err != nil {
 		return nil, err
 	}
 	return json.MarshalIndent(prepareAssemblyForMarshal(a), "", "  ")

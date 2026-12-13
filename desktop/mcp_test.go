@@ -2945,3 +2945,74 @@ func TestMCPBendRulesAndTableTransaction(t *testing.T) {
 	s.Undo()
 	check(0, 90+3.8*math.Pi)
 }
+
+func TestMCPTravelBoundsAndAtomicEdit(t *testing.T) {
+	type obj = map[string]any
+	for _, hinge := range []bool{false, true} {
+		s, component, in := limitFixture(t, hinge)
+		c := referenceClient(t, s)
+		args := obj{"action": "mate", "mateKind": in.Kind, "refA": in.RefA, "refB": in.RefB, "flip": in.Flip, "alignment": in.Alignment}
+		rev := s.State().Revision
+		for _, invalid := range []obj{nil, {"min": 1}, {"max": 5}, {"min": nil, "max": 5}, {"min": 2, "max": 3, "miin": 1}} {
+			args["params"] = invalid
+			if r := c.rpc("tools/call", obj{"name": "assembly", "arguments": args}); r.Error == nil || s.State().Revision != rev {
+				t.Fatalf("invalid bounds %+v", invalid)
+			}
+		}
+		args["params"] = obj{"min": *in.Min, "max": *in.Max}
+		id := str(c.mustTool("assembly", args), "createdId")
+		if id == "" {
+			t.Fatal("missing mate id")
+		}
+		check := func(pos float64, unit, status string, dof int) {
+			t.Helper()
+			out := c.mustTool("assembly", obj{"action": "inspect"})
+			rows := out["mates"].([]any)
+			m := rows[len(rows)-1].(obj)
+			r := m["limit"].(obj)
+			if m["id"] != id || r["unit"] != unit || r["status"] != status || math.Abs(num(r, "value")-pos) > 1e-5 || math.Abs(num(r, "toLower")+num(r, "toUpper")-num(r, "max")+num(r, "min")) > 1e-7 {
+				t.Fatal(m)
+			}
+			if got := out["components"].([]any)[1].(obj)["remainingDof"]; got != float64(dof) {
+				t.Fatal("remainingDof", got)
+			}
+		}
+		action, unit, init, delta, locked := "move", "mm", 20., 100., 0.
+		if hinge {
+			action, unit, init, delta, locked = "rotate", "deg", 35., 120., 45.
+		}
+		check(init, unit, "inside", 1)
+		position := obj{"action": "drive_mate", "driver": "position", "mateId": id}
+		rev = s.State().Revision
+		if r := c.rpc("tools/call", obj{"name": "assembly", "arguments": position}); r.Error == nil {
+			t.Fatal("missing target")
+		}
+		position["value"] = *in.Max + 1
+		if _, failed, _ := c.callTool("assembly", position); !failed || s.State().Revision != rev {
+			t.Fatal("outside target accepted")
+		}
+		position["value"] = *in.Min
+		out := c.mustTool("assembly", position)
+		if out["limit"].(obj)["status"] != "lower" {
+			t.Fatal(out)
+		}
+		check(*in.Min, unit, "lower", 1)
+		c.mustTool("workspace", obj{"action": "undo"})
+		check(init, unit, "inside", 1)
+		c.mustTool("assembly", obj{"action": action, "componentId": component, "delta": []float64{0, 0, delta}})
+		check(*in.Max, unit, "upper", 1)
+		args["action"], args["mateId"] = "update_mate", id
+		args["params"] = obj{"min": 12, "max": 8}
+		rev = s.State().Revision
+		if _, failed, _ := c.callTool("assembly", args); !failed || s.State().Revision != rev {
+			t.Fatal("reversed bounds committed")
+		}
+		args["params"] = obj{"min": locked, "max": locked}
+		c.mustTool("assembly", args)
+		check(locked, unit, "locked", 0)
+		c.mustTool("workspace", obj{"action": "undo"})
+		check(*in.Max, unit, "upper", 1)
+		c.mustTool("workspace", obj{"action": "redo"})
+		check(locked, unit, "locked", 0)
+	}
+}

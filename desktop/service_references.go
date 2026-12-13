@@ -57,6 +57,10 @@ func (s *Solid) RepairMate(id string) (Snapshot, error) {
 }
 
 func (s *Solid) commitMateTrial(t *docTab, trial *cad.AssemblyDoc, id, label string) (Snapshot, error) {
+	if t.asmDrag != nil {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("请先结束正在进行的拖动")
+	}
 	m := trial.Mate(id)
 	if t.asmBuild == nil {
 		t.asmBuild = t.asmDoc.Rebuild(s.ws)
@@ -64,6 +68,18 @@ func (s *Solid) commitMateTrial(t *docTab, trial *cad.AssemblyDoc, id, label str
 	if err := m.RefreshReferences(t.asmBuild.ByID); err != nil {
 		s.mu.Unlock()
 		return Snapshot{}, err
+	}
+	if m.Kind.IsLimit() {
+		if err := trial.ValidateStructure(); err != nil {
+			s.mu.Unlock()
+			return Snapshot{}, err
+		}
+		if !m.Suppressed {
+			if _, err := m.LimitReadout(trial); err != nil {
+				s.mu.Unlock()
+				return Snapshot{}, err
+			}
+		}
 	}
 	if err := m.ResetTransmission(trial); err != nil {
 		s.mu.Unlock()
@@ -77,6 +93,10 @@ func (s *Solid) commitMateTrial(t *docTab, trial *cad.AssemblyDoc, id, label str
 	if m.Error != "" {
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("%s", m.Error)
+	}
+	if m.Kind.IsLimit() && !m.Suppressed && (!build.Solve.Converged || build.Solve.MaxResid > 1e-5) {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("所设限位与已有配合冲突")
 	}
 	for _, other := range trial.Mates {
 		if old := t.asmDoc.Mate(other.ID); other.Error != "" && (old == nil || old.Error == "") {
@@ -185,4 +205,30 @@ func trialSketchSupport(t *docTab, id string, in SketchSupportInput) (*cad.Docum
 		}
 	}
 	return trial, build, nil
+}
+
+// Numeric bounds are a pair. In particular, two explicit zeros mean a
+// locked joint and must remain distinguishable from a missing input.
+func (in MateInput) applyMateBounds(t *docTab, m *cad.Mate) error {
+	if t.asmDrag != nil {
+		return fmt.Errorf("请先结束正在进行的拖动")
+	}
+	if in.DocID != "" && (t.id != in.DocID || t.rev != in.Revision) {
+		return fmt.Errorf("装配体已更改，请重新选择配合参考")
+	}
+	m.Min, m.Max = 0, 0
+	if !m.Kind.IsLimit() {
+		if in.Min != nil || in.Max != nil {
+			return fmt.Errorf("普通配合不能设置行程上下限")
+		}
+		return nil
+	}
+	if in.Min == nil || in.Max == nil {
+		return fmt.Errorf("请同时输入限位下限和上限")
+	}
+	if in.Value != 0 || in.RefC != nil || in.RefD != nil || in.LockRotation {
+		return fmt.Errorf("限位仅使用两个参考与上下限，不接受固定值或锁定旋转")
+	}
+	m.Min, m.Max = *in.Min, *in.Max
+	return nil
 }

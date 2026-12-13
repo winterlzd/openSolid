@@ -97,6 +97,7 @@ import {
   type ModelViewDraft,
 } from "./ui_drawing";
 import { isMechanical, showDriveEditor } from "./ui_drive";
+import { canFlipLimit, isLimit, limitDefaults, refreshMoveLimits, renderTravel } from "./ui_limit";
 import { showToleranceEditor, dimensionMenu } from "./ui_tolerance";
 import { pipeInput, refreshPipePreview } from "./ui_pipe";
 import { activeFeatureCommand, canThicken, isSurfaceTool, refreshSurfacePreview, replacedSheet, surfaceDraft, surfaceInput } from "./ui_surface";
@@ -319,6 +320,8 @@ let quickMateRefs: { ref: MateRef; label: string }[] = [];
 let selectedAsmCompIds: string[] = [];
 let explodeAnimTimer: number | null = null;
 let asmDragStarted = false;
+let positionRequest = 0;
+let pendingPosition: Promise<Snapshot> | null = null;
 let asmDragInFlight = false;
 let asmDragNextPos: { compId: string; pos: Vec3 } | null = null;
 let asmMatePreviewSeq = 0;
@@ -690,6 +693,7 @@ const vp = new Viewport(canvas, overlay, {
       showToast("所选零部件已固定 (f)，无法移动。", true);
       return;
     }
+    ++positionRequest;
     asmDragStarted = true;
     void Solid.beginComponentDrag(compId).catch((err) => showToast(err, true));
   },
@@ -1870,6 +1874,7 @@ function renderTreePanel() {
       snap.title || "装配体1",
       snap.assembly,
       {
+        units: currentUnits(),
         filter,
         selectedKeys: selectedTreeKeys,
         expandedKeys,
@@ -4549,7 +4554,7 @@ function onKey(e: KeyboardEvent) {
     e.preventDefault();
     mateDraft = {
       ...mateDraft,
-      ...(isMechanical(mateDraft.kind)
+      ...(isMechanical(mateDraft.kind) || canFlipLimit(mateDraft.kind, mateDraft.refs.map(r => r.ref))
         ? { flip: !mateDraft.flip }
         : { alignment: mateDraft.alignment === "aligned" ? "antiAligned" : "aligned" }),
     };
@@ -4821,9 +4826,9 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent) {
     const refs = [...mateDraft.refs];
     const idx = mateDraft.replaceIndex;
     if (idx !== undefined && idx >= 0 && idx < refs.length) refs[idx] = picked;
-    else if (refs.length >= 2 && isMechanical(mateDraft.kind)) refs[1] = picked;
+    else if (refs.length >= 2 && (isMechanical(mateDraft.kind) || isLimit(mateDraft.kind))) refs[1] = picked;
     else refs.push(picked);
-    mateDraft = { ...mateDraft, refs, replaceIndex: undefined, previewError: undefined };
+    mateDraft = { ...mateDraft, refs, replaceIndex: undefined, previewError: undefined, limit: undefined };
     const pickSeq = ++asmMatePreviewSeq;
     if (refs.length >= 2) {
       try {
@@ -4831,7 +4836,7 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent) {
         if (pickSeq !== asmMatePreviewSeq || asmPanel !== "mate") return;
         mateDraft = {
           ...mateDraft,
-          kind: mateDraft.editId || isMechanical(mateDraft.kind) ? mateDraft.kind : (inf.defaultKind || mateDraft.kind),
+          kind: mateDraft.editId || isMechanical(mateDraft.kind) || isLimit(mateDraft.kind) ? mateDraft.kind : (inf.defaultKind || mateDraft.kind),
           availableKinds: inf.availableKinds.length ? inf.availableKinds : mateDraft.availableKinds,
         };
       } catch {
@@ -4899,6 +4904,8 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent) {
               mateDraft = {
                 refs: [a, b],
                 kind,
+                docId: snap?.docId, revision: snap?.revision,
+                ...(isLimit(kind) ? limitDefaults(kind) : {}),
                 availableKinds: inf.availableKinds,
                 alignment,
                 value,
@@ -4949,6 +4956,7 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent) {
 function applyFastAssemblyPose(previewSnap: Snapshot) {
   if (!previewSnap.assembly) return;
   vp.setSnapshot(previewSnap as SnapshotEx);
+  if (asmPanel === "move") refreshMoveLimits($("#panel-props"), previewSnap.assembly.mates, currentUnits());
 }
 
 async function drainAsmDragQueue() {
@@ -4989,13 +4997,15 @@ function buildMateInputFromDraft(): MateInput | null {
   return {
     editId: mateDraft.editId,
     kind: mateDraft.kind,
+    docId: mateDraft.docId, revision: mateDraft.revision,
+    ...(isLimit(mateDraft.kind) ? { min: mateDraft.min, max: mateDraft.max } : {}),
     refA: mateDraft.refs[0]!.ref,
     refB: mateDraft.refs[1]!.ref,
     refC: mateDraft.refs[2]?.ref,
     refD: mateDraft.refs[3]?.ref,
     alignment: mateDraft.alignment,
     value: mateDraft.kind === "distance" || mateDraft.kind === "angle" || isMechanical(mateDraft.kind) ? mateDraft.value : 0,
-    flip: mateDraft.flip,
+    flip: mateDraft.flip && (!isLimit(mateDraft.kind) || canFlipLimit(mateDraft.kind, mateDraft.refs.map(r => r.ref))),
     lockRotation: mateDraft.kind === "concentric" ? mateDraft.lockRotation : false,
   };
 }
@@ -5005,18 +5015,28 @@ async function previewActiveMate() {
   const input = buildMateInputFromDraft();
   if (!input) return;
   try {
+    if (isLimit(input.kind) && (!Number.isFinite(input.min) || !Number.isFinite(input.max))) {
+      throw new Error("请同时输入下限和上限");
+    }
     const prev = await Solid.previewMate(input);
     if (seq !== asmMatePreviewSeq || asmPanel !== "mate") return;
-    mateDraft = { ...mateDraft, previewError: undefined };
+    const limit = prev.assembly?.mates.find(m => m.id === (input.editId ?? "preview_mate"))?.limit;
+    mateDraft = { ...mateDraft, previewError: undefined, limit };
     const host = document.querySelector<HTMLElement>("#panel-props");
-    if (host) showError(host, "");
+    if (host) {
+      showError(host, "");
+      if (isLimit(input.kind)) renderTravel(host, limit, currentUnits());
+    }
     applyFastAssemblyPose(prev);
   } catch (err) {
     if (seq !== asmMatePreviewSeq || asmPanel!=="mate") return;
     if (snap) vp.setSnapshot(snap);
-    mateDraft = { ...mateDraft, previewError: err instanceof Error ? err.message : String(err) };
+    mateDraft = { ...mateDraft, limit: undefined, previewError: err instanceof Error ? err.message : String(err) };
     const pmHost = document.querySelector<HTMLElement>("#panel-props");
-    if (pmHost) showError(pmHost, mateDraft.previewError ?? "");
+    if (pmHost) {
+      showError(pmHost, mateDraft.previewError ?? "");
+      if (isLimit(input.kind)) renderTravel(pmHost, undefined, currentUnits(), true);
+    }
   }
 }
 
@@ -5029,6 +5049,8 @@ async function commitActiveMate(keepOpen: boolean) {
     return;
   }
   try {
+    ++asmMatePreviewSeq;
+    if (isLimit(input.kind) && (!Number.isFinite(input.min) || !Number.isFinite(input.max))) throw new Error("请同时输入下限和上限");
     const res = mateDraft.editId
       ? await Solid.updateMate(mateDraft.editId, input)
       : await Solid.addMate(input);
@@ -5036,7 +5058,8 @@ async function commitActiveMate(keepOpen: boolean) {
       mateDraft = {
         ...mateDraft,
         editId: undefined,
-        refs: [],
+        docId: res.docId, revision: res.revision,
+        refs: [], limit: undefined,
         previewError: undefined,
       };
       apply(res);
@@ -5063,11 +5086,13 @@ function openEditMatePM(m: MateView) {
   if (m.refD) refs.push({ ref: m.refD, label: formatMateRefLabel(m.refD, comps) });
   mateDraft = {
     editId: m.id,
+    docId: snap.docId, revision: snap.revision,
+    min: m.min, max: m.max, limit: m.limit,
     replaceIndex: m.brokenRefs?.length ? "ABCD".indexOf(m.brokenRefs[0]!) : undefined,
     previewError: m.error,
     refs,
     kind: m.kind,
-    availableKinds: ["coincident", "parallel", "perpendicular", "tangent", "concentric", "lock", "distance", "angle", "symmetric", "width"],
+    availableKinds: ["coincident", "parallel", "perpendicular", "tangent", "concentric", "lock", "distance", "angle", "limitDistance", "limitAngle", "symmetric", "width"],
     alignment: m.alignment === "aligned" ? "aligned" : "antiAligned",
     value: m.value || 0,
     flip: !!m.flip,
@@ -5198,13 +5223,15 @@ async function applyAssemblySectionSlice() {
 function closeAssemblyPanel(revertPreview: boolean) {
   stopExplodeAnimation();
   const wasMate = asmPanel === "mate";
+  const wasMove = asmPanel === "move";
+  ++positionRequest;
   if (wasMate) ++asmMatePreviewSeq;
   asmPanel = null;
   managerTab = "tree";
   interferenceSelectedPair = null;
   vp.highlightInterferencePair(null);
   vp.setExplodeTriad([], null);
-  if (revertPreview && wasMate && snap) {
+  if (((revertPreview && wasMate) || wasMove) && snap) {
     vp.setSnapshot(snap);
   }
   render();
@@ -5232,6 +5259,7 @@ async function handleAssemblyCommand(id: string) {
 
   if (id === "asm:mate") {
     mateDraft = {
+      docId: snap.docId, revision: snap.revision,
       refs: [],
       kind: "coincident",
       availableKinds: ["coincident", "parallel", "perpendicular", "tangent", "concentric", "lock", "distance", "angle"],
@@ -5365,7 +5393,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
       update(patch) {
         mateDraft = { ...mateDraft, ...patch };
         // Replacing the form on a number input blur loses the following click.
-        if (patch.value === undefined || patch.kind !== undefined) renderProps();
+        if (patch.kind !== undefined || !("value" in patch || "min" in patch || "max" in patch)) renderProps();
         void previewActiveMate();
       },
       removeRef(index) {
@@ -5374,13 +5402,13 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
         if (mateDraft.editId) {
           mateDraft = { ...mateDraft, replaceIndex: mateDraft.replaceIndex === index ? undefined : index };
         } else {
-          mateDraft = { ...mateDraft, refs: mateDraft.refs.filter((_, i) => i !== index) };
+          mateDraft = { ...mateDraft, limit: undefined, refs: mateDraft.refs.filter((_, i) => i !== index) };
         }
         renderProps();
       },
       clearRefs() {
         ++asmMatePreviewSeq;
-        mateDraft = { ...mateDraft, refs: [], replaceIndex: undefined, previewError: undefined };
+        mateDraft = { ...mateDraft, refs: [], limit: undefined, replaceIndex: undefined, previewError: undefined };
         if (snap) vp.setSnapshot(snap);
         renderProps();
       },
@@ -5400,7 +5428,53 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
   if (asmPanel === "move") {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderMoveRotateComponentPM(panel, asm.components, moveDraft, units, {
+    const documentId = snap!.docId, revision = snap!.revision;
+    ++positionRequest;
+    renderMoveRotateComponentPM(panel, asm.components, asm.mates, moveDraft, units, {
+      async position(id, target, preview) {
+        if (asmDragStarted || asmPanel !== "move") return;
+        const ticket = ++positionRequest;
+        try {
+          if (preview) {
+            if (pendingPosition) return;
+            const trial = await Solid.previewMateDrive(id, "position", target, documentId, revision);
+            if (ticket === positionRequest && asmPanel === "move" && snap?.docId === documentId && snap.revision === revision) {
+              applyFastAssemblyPose(trial);
+            }
+            return;
+          }
+          // A second key press can arrive after a commit but before its
+          // snapshot. Chain actual writes, dropping only stale previews.
+          const previous = pendingPosition;
+          const commit = async () => {
+            const rev = previous ? (await previous).revision : revision;
+            if (asmPanel !== "move" || snap?.docId !== documentId || snap.revision !== rev || asmDragStarted) {
+              throw new Error("装配体已更改，请重新定位");
+            }
+            const next = await Solid.driveMate(id, "position", target, documentId, rev);
+            if (snap?.docId === documentId && snap.revision === rev) {
+              const focused = document.activeElement;
+              const field = focused instanceof HTMLInputElement && focused.closest<HTMLElement>("[data-joint]")?.dataset.joint === id
+                ? focused : undefined;
+              apply(next);
+              if (field) {
+                const replacement = panel.querySelector<HTMLInputElement>('[data-joint="' + CSS.escape(id) + '"] input[type="' + field.type + '"]');
+                if (replacement && field.type === "number" && field.dataset.edited === "yes") replacement.value = field.value;
+                replacement?.focus({ preventScroll: true });
+              }
+            }
+            return next;
+          };
+          const writing = commit();
+          pendingPosition = writing;
+          try { await writing; } finally { if (pendingPosition === writing) pendingPosition = null; }
+        } catch (err) {
+          if (preview && ticket !== positionRequest || asmPanel !== "move" || snap?.docId !== documentId) return;
+          vp.setSnapshot(snap);
+          refreshMoveLimits(panel, snap.assembly?.mates ?? [], units);
+          throw err;
+        }
+      },
       update(patch) {
         moveDraft = { ...moveDraft, ...patch };
         vp.setAssemblyDragEnabled(moveDraft.freeDrag);

@@ -42,6 +42,7 @@ type AssemblySolveOptions struct {
 	DragCompID    string
 	DragTargetPos *Vec3
 	DragTargetRot *Quat
+	NumericTarget bool // Reduce the stay bias for explicit numeric move/rotate commands.
 	SkipDOF       bool
 	LengthScale   float64 // default 50.0
 }
@@ -72,31 +73,31 @@ func InferDefaultMate(refA, refB MateRef) (MateKind, []MateKind) {
 	switch {
 	case kA == "plane" && kB == "plane":
 		return MateCoincident, []MateKind{
-			MateCoincident, MateParallel, MatePerpendicular, MateDistance, MateAngle, MateLock,
+			MateCoincident, MateParallel, MatePerpendicular, MateDistance, MateAngle, MateLimitDistance, MateLimitAngle, MateLock,
 		}
 	case kA == "cyl" && kB == "cyl":
 		return MateConcentric, []MateKind{
-			MateConcentric, MateTangent, MateParallel, MatePerpendicular, MateDistance, MateAngle, MateLock,
+			MateConcentric, MateTangent, MateParallel, MatePerpendicular, MateDistance, MateAngle, MateLimitDistance, MateLimitAngle, MateLock,
 		}
 	case kA == "plane" && kB == "cyl":
 		return MateTangent, []MateKind{
-			MateTangent, MateCoincident, MateParallel, MatePerpendicular, MateDistance, MateLock,
+			MateTangent, MateCoincident, MateParallel, MatePerpendicular, MateDistance, MateLimitDistance, MateLimitAngle, MateLock,
 		}
 	case kA == "plane" && kB == "axis":
 		return MateCoincident, []MateKind{
-			MateCoincident, MateParallel, MatePerpendicular, MateDistance, MateAngle, MateLock,
+			MateCoincident, MateParallel, MatePerpendicular, MateDistance, MateAngle, MateLimitDistance, MateLimitAngle, MateLock,
 		}
 	case kA == "cyl" && kB == "axis":
 		return MateConcentric, []MateKind{
-			MateConcentric, MateParallel, MatePerpendicular, MateDistance, MateAngle, MateLock,
+			MateConcentric, MateParallel, MatePerpendicular, MateDistance, MateAngle, MateLimitDistance, MateLimitAngle, MateLock,
 		}
 	case kA == "axis" && kB == "axis":
 		return MateCoincident, []MateKind{
-			MateCoincident, MateConcentric, MateParallel, MatePerpendicular, MateDistance, MateAngle, MateLock,
+			MateCoincident, MateConcentric, MateParallel, MatePerpendicular, MateDistance, MateAngle, MateLimitDistance, MateLimitAngle, MateLock,
 		}
 	case kB == "point":
 		return MateCoincident, []MateKind{
-			MateCoincident, MateDistance, MateLock,
+			MateCoincident, MateDistance, MateLimitDistance, MateLock,
 		}
 	default:
 		return MateCoincident, []MateKind{
@@ -107,7 +108,7 @@ func InferDefaultMate(refA, refB MateRef) (MateKind, []MateKind) {
 
 func classifyMateRefKind(r MateRef) string {
 	switch r.RefKind {
-	case "vertex", "origin":
+	case "vertex", "origin", "point":
 		return "point"
 	case "plane":
 		return "plane"
@@ -153,9 +154,10 @@ type worldRef struct {
 }
 
 type mateRowSpan struct {
-	mate  *Mate
-	start int
-	count int
+	mate          *Mate
+	start         int
+	count         int
+	hasInequality bool
 }
 
 type asmSolver struct {
@@ -169,6 +171,7 @@ type asmSolver struct {
 	ls            float64
 	invLs         float64
 	alignSign     map[string]float64 // resolved alignment sign (+1 / -1) per mate ID
+	invalidMates  map[string]string  // validation error per mate ID
 }
 
 // SolveAssembly solves all active rigid-body mates on SE(3) using analytical Jacobians
@@ -197,12 +200,13 @@ func SolveAssembly(doc *AssemblyDoc, opts AssemblySolveOptions) AssemblySolveRes
 	}
 
 	sol := &asmSolver{
-		doc:       doc,
-		compIdx:   make(map[string]int),
-		compByID:  make(map[string]*AssemblyComponent),
-		ls:        ls,
-		invLs:     1.0 / ls,
-		alignSign: make(map[string]float64),
+		doc:          doc,
+		compIdx:      make(map[string]int),
+		compByID:     make(map[string]*AssemblyComponent),
+		ls:           ls,
+		invLs:        1.0 / ls,
+		alignSign:    make(map[string]float64),
+		invalidMates: make(map[string]string),
 	}
 
 	for _, c := range doc.Components {
@@ -237,6 +241,7 @@ func SolveAssembly(doc *AssemblyDoc, opts AssemblySolveOptions) AssemblySolveRes
 	isDrag := opts.DragCompID != "" && (opts.DragTargetPos != nil || opts.DragTargetRot != nil)
 	if len(sol.freeComps) > 0 {
 		if isDrag {
+			opts = sol.clampDragTargetPos(sol.clampDragTargetRot(opts))
 			// Stage 1: soft-drag pull + hard mates + tiny stay-still regularization.
 			dragIters := opts.MaxIter
 			if dragIters > 25 {
@@ -259,7 +264,7 @@ func SolveAssembly(doc *AssemblyDoc, opts AssemblySolveOptions) AssemblySolveRes
 	}
 
 	// Evaluate the same signed alignment constraints used by the solver.
-	rHard, jHard, spans := sol.assemble(false, AssemblySolveOptions{})
+	rHard, jHard, spans := sol.assemble(false, AssemblySolveOptions{}, false)
 	maxResid := 0.0
 	for _, v := range rHard {
 		if av := math.Abs(v); av > maxResid {
@@ -283,6 +288,14 @@ func SolveAssembly(doc *AssemblyDoc, opts AssemblySolveOptions) AssemblySolveRes
 			res.MateStates[m.ID] = MateSolveInfo{MateID: m.ID, Status: "dangling", Error: m.Error}
 			continue
 		}
+		if errMsg, bad := sol.invalidMates[m.ID]; bad {
+			m.Error = errMsg
+			res.Converged = false
+			markMateComponents(m, unsatComps)
+			res.MateStates[m.ID] = MateSolveInfo{MateID: m.ID, Status: "unsatisfied", Error: errMsg}
+			continue
+		}
+		m.Error = ""
 		res.MateStates[m.ID] = MateSolveInfo{MateID: m.ID, Status: "satisfied"}
 	}
 	for _, sp := range spans {
@@ -295,9 +308,14 @@ func SolveAssembly(doc *AssemblyDoc, opts AssemblySolveOptions) AssemblySolveRes
 		mateResids[sp.mate.ID] = mMax
 		st := "satisfied"
 		errMsg := ""
-		if mMax > 1e-2 {
+		residTol := 1e-2
+		if sp.mate.Kind.IsLimit() {
+			residTol = 1e-5
+		}
+		if mMax > residTol {
+			res.Converged = false
 			st = "unsatisfied"
-			errMsg = fmt.Sprintf("配合残差 %.4f mm 超出容差", mMax)
+			errMsg = fmt.Sprintf("配合残差 %.6g mm 超出容差", mMax)
 			markMateComponents(sp.mate, unsatComps)
 		}
 		sp.mate.Error = errMsg
@@ -334,6 +352,14 @@ func SolveAssembly(doc *AssemblyDoc, opts AssemblySolveOptions) AssemblySolveRes
 	}
 
 	// QR-based row-space analysis for exact per-component DOF and redundancy detection.
+	// Exclude non-degenerate inequality rows so bounded DOFs are never locked as equalities.
+	spansDOF := spans
+	for _, span := range spans {
+		if span.hasInequality {
+			_, jHard, spansDOF = sol.assemble(false, AssemblySolveOptions{}, true)
+			break
+		}
+	}
 	nFree := len(sol.freeComps)
 	nCols := nFree * 6
 	redundantComps := make(map[string]bool)
@@ -351,13 +377,18 @@ func SolveAssembly(doc *AssemblyDoc, opts AssemblySolveOptions) AssemblySolveRes
 			// the Jacobian rank. Partial row overlap between two essential mates (such as
 			// Concentric + planar Coincident on a shaft-in-hole, which share normal alignment
 			// while each removing unique DOFs) is geometrically consistent and NOT over-defined!
-			activeSpan := make([]bool, len(spans))
-			for si := range spans {
+			activeSpan := make([]bool, len(spansDOF))
+			for si := range spansDOF {
 				activeSpan[si] = true
 			}
 			// Check in reverse order so later duplicate mates are flagged redundant first.
-			for si := len(spans) - 1; si >= 0; si-- {
-				sp := spans[si]
+			for si := len(spansDOF) - 1; si >= 0; si-- {
+				sp := spansDOF[si]
+				if sp.hasInequality {
+					// A non-degenerate limit mate carries an independent bound constraint
+					// even when its always-on parallel rows overlap another mate.
+					continue
+				}
 				hasUnkept := false
 				for r := sp.start; r < sp.start+sp.count; r++ {
 					if !kept[r] {
@@ -365,12 +396,15 @@ func SolveAssembly(doc *AssemblyDoc, opts AssemblySolveOptions) AssemblySolveRes
 						break
 					}
 				}
-				if !hasUnkept {
+				// A locked angle uses a unit angular derivative, while a
+				// regular angle uses a cosine derivative. Pivoting can select
+				// the later duplicate solely because its gradient is larger.
+				if !hasUnkept && !sp.mate.Kind.IsLimit() {
 					continue
 				}
 				// Build J without span si (and any already-flagged redundant spans).
 				subJ := make([][]float64, 0, len(jHard)-sp.count)
-				for sj, other := range spans {
+				for sj, other := range spansDOF {
 					if sj == si || !activeSpan[sj] {
 						continue
 					}
@@ -539,6 +573,14 @@ func (s *asmSolver) poseOf(compID string) (Pose, int, bool) {
 }
 
 func (s *asmSolver) evalRef(ref MateRef) worldRef {
+	pose, idx, ok := s.poseOf(ref.ComponentID)
+	if !ok {
+		return worldRef{}
+	}
+	return mateWorldRef(ref, pose, idx)
+}
+
+func mateWorldRef(ref MateRef, pose Pose, idx int) worldRef {
 	if ref.ComponentID == "" {
 		// Assembly standard reference plane / origin.
 		p := ref.LocalPoint
@@ -570,10 +612,6 @@ func (s *asmSolver) evalRef(ref MateRef) worldRef {
 			kind:    classifyMateRefKind(ref),
 			valid:   true,
 		}
-	}
-	pose, idx, ok := s.poseOf(ref.ComponentID)
-	if !ok {
-		return worldRef{valid: false}
 	}
 	r := pose.TransformDir(ref.LocalPoint)
 	p := pose.Pos.Add(r)
@@ -611,6 +649,12 @@ func (s *asmSolver) prepareMates() {
 	for _, m := range s.doc.Mates {
 		if m.Suppressed || len(m.BrokenRefs) > 0 {
 			continue
+		}
+		if m.Kind.IsLimit() {
+			if _, _, err := m.limitRefs(func(id string) *AssemblyComponent { return s.compByID[id] }); err != nil {
+				s.invalidMates[m.ID] = err.Error()
+				continue
+			}
 		}
 		// Initialize LockRelPose for MateLock or Concentric with LockRotation.
 		if (m.Kind == MateLock || (m.Kind == MateConcentric && m.LockRotation)) && m.LockRelPose == nil {
@@ -673,7 +717,14 @@ func (s *asmSolver) escapeSaddles() {
 		}
 		rA := s.evalRef(m.RefA)
 		rB := s.evalRef(m.RefB)
-		if !rA.valid || !rB.valid || rA.u.Len() < 0.5 || rB.u.Len() < 0.5 {
+		if !rA.valid || !rB.valid {
+			continue
+		}
+		if m.Kind.IsLimit() {
+			s.escapeLimitSaddle(m, rA, rB)
+			continue
+		}
+		if rA.u.Len() < 0.5 || rB.u.Len() < 0.5 {
 			continue
 		}
 		switch m.Kind {
@@ -725,7 +776,7 @@ func (s *asmSolver) runLM(maxIter int, tol float64, includeDrag bool, opts Assem
 	}
 	lambda := 1e-3
 	iters := 0
-	r, jac, _ := s.assemble(includeDrag, opts)
+	r, jac, _ := s.assemble(includeDrag, opts, false)
 	if len(r) == 0 {
 		return 0
 	}
@@ -776,11 +827,22 @@ func (s *asmSolver) runLM(maxIter int, tol float64, includeDrag bool, opts Assem
 			damped := make([][]float64, nCols)
 			for i := 0; i < nCols; i++ {
 				damped[i] = append([]float64{}, ata[i]...)
-				diag := ata[i][i]
+			}
+			// Use SO(3)-isotropic damping per component's 6-DOF block (translation and
+			// length-scaled rotation share mm units) so rank-deficient minimum-norm steps
+			// stay rotationally invariant, do not overshoot unilateral limit boundaries
+			// sideways, and do not amplify near-zero rotational lever arms over translation.
+			for ci := 0; ci < len(s.freeComps); ci++ {
+				b := ci * 6
+				diag := (ata[b+0][b+0] + ata[b+1][b+1] + ata[b+2][b+2] +
+					ata[b+3][b+3] + ata[b+4][b+4] + ata[b+5][b+5]) / 6.0
 				if diag < 1e-4 {
 					diag = 1e-4
 				}
-				damped[i][i] += lambda*diag + 1e-9
+				dVal := lambda*diag + 1e-9
+				for k := 0; k < 6; k++ {
+					damped[b+k][b+k] += dVal
+				}
 			}
 			dx, ok := solveDense(damped, g)
 			if !ok {
@@ -810,7 +872,7 @@ func (s *asmSolver) runLM(maxIter int, tol float64, includeDrag bool, opts Assem
 				s.poses[ci] = saved[ci].Perturb(dt, dw)
 			}
 
-			rNew, jNew, _ := s.assemble(includeDrag, opts)
+			rNew, jNew, _ := s.assemble(includeDrag, opts, false)
 			costNew := 0.5 * dotSlice(rNew, rNew)
 			if costNew < cost || math.Abs(cost-costNew) < 1e-18 {
 				r, jac, cost = rNew, jNew, costNew
@@ -839,7 +901,7 @@ func dotSlice(a, b []float64) float64 {
 	return sum
 }
 
-func (s *asmSolver) assemble(includeDrag bool, opts AssemblySolveOptions) ([]float64, [][]float64, []mateRowSpan) {
+func (s *asmSolver) assemble(includeDrag bool, opts AssemblySolveOptions, forDOF bool) ([]float64, [][]float64, []mateRowSpan) {
 	nCols := len(s.freeComps) * 6
 	var res []float64
 	var jac [][]float64
@@ -926,7 +988,10 @@ func (s *asmSolver) assemble(includeDrag bool, opts AssemblySolveOptions) ([]flo
 		dist := dPerp.Len()
 		dir := dPerp.Unit()
 		if dist < 1e-9 {
-			dir = a.t1
+			dir = a.t1.Add(a.t2.Scale(0.618)).Unit()
+			if dir.Len() < 0.5 {
+				dir = a.t1
+			}
 		}
 		row := newRow()
 		addGradPoint(row, b.compIdx, b.r, dir)
@@ -935,8 +1000,53 @@ func (s *asmSolver) assemble(includeDrag bool, opts AssemblySolveOptions) ([]flo
 		emit(dist-target, row)
 	}
 
+	// Point-point Euclidean distance: |pB - pA| - target = 0
+	emitPointDist := func(a, b worldRef, target float64) {
+		d := b.p.Sub(a.p)
+		dist := d.Len()
+		dir := d.Unit()
+		if dist < 1e-9 {
+			dir = V3(1, 0.618, 0.382).Unit()
+		}
+		row := newRow()
+		addGradPoint(row, b.compIdx, b.r, dir)
+		addGradPoint(row, a.compIdx, a.r, dir.Scale(-1))
+		emit(dist-target, row)
+	}
+
+	// Direct angle row: Ls * (theta - targetRad) = 0 with unit-norm analytical Jacobian.
+	emitAngleRow := func(a, b worldRef, flip bool, targetRad float64) {
+		theta, cross, sinT := limitAngleMeasured(a.u, b.u, flip)
+		var kHat Vec3
+		if sinT > 1e-9 {
+			kHat = cross.Scale(1.0 / sinT)
+		} else {
+			kHat = a.t1.Add(a.t2.Scale(0.618)).Unit()
+			if kHat.Len() < 0.5 {
+				kHat = a.t1
+			}
+		}
+		row := newRow()
+		if a.compIdx >= 0 {
+			base := a.compIdx * 6
+			row[base+3] -= kHat.X
+			row[base+4] -= kHat.Y
+			row[base+5] -= kHat.Z
+		}
+		if b.compIdx >= 0 {
+			base := b.compIdx * 6
+			row[base+3] += kHat.X
+			row[base+4] += kHat.Y
+			row[base+5] += kHat.Z
+		}
+		emit(s.ls*(theta-targetRad), row)
+	}
+
 	for _, m := range s.doc.Mates {
 		if m.Suppressed || len(m.BrokenRefs) > 0 {
+			continue
+		}
+		if _, bad := s.invalidMates[m.ID]; bad {
 			continue
 		}
 		rA := s.evalRef(m.RefA)
@@ -945,6 +1055,7 @@ func (s *asmSolver) assemble(includeDrag bool, opts AssemblySolveOptions) ([]flo
 			continue
 		}
 		startRow := len(res)
+		hasInequality := m.Kind.IsLimit() && !m.limitLocked()
 		sign := s.alignSign[m.ID]
 		if sign == 0 {
 			sign = 1.0
@@ -1086,6 +1197,116 @@ func (s *asmSolver) assemble(includeDrag bool, opts AssemblySolveOptions) ([]flo
 				emitP2(rA.compIdx, rA.u, rB.compIdx, rB.u, math.Cos(theta))
 			}
 
+		case MateLimitDistance:
+			isEq := m.limitLocked()
+			emitSignedLimit := func(a, b worldRef, nA Vec3) {
+				lo, hi := m.Min, m.Max
+				if m.Flip {
+					lo, hi = -m.Max, -m.Min
+				}
+				if isEq {
+					emitP1(a, b, nA, lo)
+					return
+				}
+				if forDOF {
+					return
+				}
+				d := b.p.Sub(a.p).Dot(nA)
+				if d < lo {
+					emitP1(a, b, nA, lo)
+				} else if d > hi {
+					emitP1(a, b, nA, hi)
+				}
+			}
+			emitRadialLimit := func(a, b worldRef) {
+				if isEq {
+					if m.Min <= limitEqualTol {
+						emitP1(a, b, a.t1, 0)
+						emitP1(a, b, a.t2, 0)
+					} else {
+						emitAxisRadialDist(a, b, m.Min)
+					}
+					return
+				}
+				if forDOF {
+					return
+				}
+				d := b.p.Sub(a.p)
+				dPerp := d.Sub(a.u.Scale(d.Dot(a.u)))
+				dist := dPerp.Len()
+				if dist < m.Min {
+					emitAxisRadialDist(a, b, m.Min)
+				} else if dist > m.Max {
+					emitAxisRadialDist(a, b, m.Max)
+				}
+			}
+			switch {
+			case rA.kind == "plane" && rB.kind == "plane":
+				emitParallel(rA, rB, sign)
+				emitSignedLimit(rA, rB, rA.u)
+			case rA.kind == "plane" && rB.kind == "point":
+				emitSignedLimit(rA, rB, rA.u)
+			case rA.kind == "point" && rB.kind == "plane":
+				emitSignedLimit(rB, rA, rB.u)
+			case rA.kind == "plane" && (rB.kind == "axis" || rB.kind == "cyl"):
+				emitP2(rA.compIdx, rA.u, rB.compIdx, rB.u, 0)
+				emitSignedLimit(rA, rB, rA.u)
+			case (rA.kind == "axis" || rA.kind == "cyl") && rB.kind == "plane":
+				emitP2(rB.compIdx, rB.u, rA.compIdx, rA.u, 0)
+				emitSignedLimit(rB, rA, rB.u)
+			case (rA.kind == "axis" || rA.kind == "cyl") && (rB.kind == "axis" || rB.kind == "cyl"):
+				emitParallel(rA, rB, sign)
+				emitRadialLimit(rA, rB)
+			case (rA.kind == "axis" || rA.kind == "cyl") && rB.kind == "point":
+				emitRadialLimit(rA, rB)
+			case rA.kind == "point" && (rB.kind == "axis" || rB.kind == "cyl"):
+				emitRadialLimit(rB, rA)
+			default: // point-point distance
+				if isEq {
+					if m.Min <= limitEqualTol {
+						emitP3(rA, rB)
+					} else {
+						emitPointDist(rA, rB, m.Min)
+					}
+				} else if !forDOF {
+					dist := rB.p.Sub(rA.p).Len()
+					if dist < m.Min {
+						emitPointDist(rA, rB, m.Min)
+					} else if dist > m.Max {
+						emitPointDist(rA, rB, m.Max)
+					}
+				}
+			}
+
+		case MateLimitAngle:
+			lo := m.Min * math.Pi / 180.0
+			hi := m.Max * math.Pi / 180.0
+			isEq := m.limitLocked()
+			if isEq {
+				if lo <= limitEqualTol {
+					pSign := 1.0
+					if m.Flip {
+						pSign = -1.0
+					}
+					emitParallel(rA, rB, pSign)
+				} else if math.Abs(lo-math.Pi) <= limitEqualTol {
+					pSign := -1.0
+					if m.Flip {
+						pSign = 1.0
+					}
+					emitParallel(rA, rB, pSign)
+				} else {
+					emitAngleRow(rA, rB, m.Flip, lo)
+				}
+			} else if !forDOF {
+				theta, _, _ := limitAngleMeasured(rA.u, rB.u, m.Flip)
+				if theta < lo {
+					emitAngleRow(rA, rB, m.Flip, lo)
+				} else if theta > hi {
+					emitAngleRow(rA, rB, m.Flip, hi)
+				}
+			}
+
 		case MateLock:
 			pA, idxA, okA := s.poseOf(m.RefA.ComponentID)
 			pB, idxB, okB := s.poseOf(m.RefB.ComponentID)
@@ -1220,9 +1441,10 @@ func (s *asmSolver) assemble(includeDrag bool, opts AssemblySolveOptions) ([]flo
 
 		if len(res) > startRow {
 			spans = append(spans, mateRowSpan{
-				mate:  m,
-				start: startRow,
-				count: len(res) - startRow,
+				mate:          m,
+				start:         startRow,
+				count:         len(res) - startRow,
+				hasInequality: hasInequality,
 			})
 		}
 	}
@@ -1253,7 +1475,10 @@ func (s *asmSolver) assemble(includeDrag bool, opts AssemblySolveOptions) ([]flo
 			}
 		}
 		// Tiny stay-still regularization keeps unrelated under-defined components anchored.
-		const wStay = 1e-4
+		wStay := 1e-4
+		if opts.NumericTarget {
+			wStay = 1e-7
+		}
 		for ci := 0; ci < len(s.freeComps); ci++ {
 			dp := s.poses[ci].Pos.Sub(s.initPoses[ci].Pos)
 			pVals := [3]float64{dp.X, dp.Y, dp.Z}

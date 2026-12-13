@@ -1243,6 +1243,25 @@ export interface InterferenceView {
   summary: string;
 }
 
+/**
+ * LimitReading is the read-only geometric readout of a MateLimitDistance or MateLimitAngle mate.
+ * Value, Min, Max, ToLower, and ToUpper share Unit ("mm" or "deg"), with:
+ *   - ToLower = Value - Min (>= 0 when on or above the lower bound; < 0 when below Min)
+ *   - ToUpper = Max - Value (>= 0 when on or below the upper bound; < 0 when above Max)
+ */
+export interface LimitReading {
+  value: number;
+  min: number;
+  max: number;
+  toLower: number;
+  toUpper: number;
+  unit: string;
+  status: LimitStatus;
+}
+
+/** LimitStatus classifies a limit mate's current value against its [Min, Max] interval. */
+export type LimitStatus = "lower" | "upper" | "inside" | "locked" | "outside";
+
 /** Line2D is one projected 2D vector segment in sheet millimetres. */
 export interface Line2D {
   a: Vec2;
@@ -1282,6 +1301,10 @@ export interface Mate {
   alignment?: string;
   /** distance mm, angle degrees, gear ratio A/B, rack/screw mm/rev */
   value?: number;
+  /** limit distance mm or limit angle degrees lower bound */
+  min: number;
+  /** limit distance mm or limit angle degrees upper bound */
+  max: number;
   flip?: boolean;
   /** Concentric lock-rotation option */
   lockRotation?: boolean;
@@ -1299,6 +1322,10 @@ export interface MateInferenceView {
 
 /** MateInput defines parameters for adding, editing, or previewing a mate. */
 export interface MateInput {
+  docId?: string;
+  revision?: number;
+  min?: number;
+  max?: number;
   editId?: string;
   kind: string;
   refA: MateRef;
@@ -1312,7 +1339,7 @@ export interface MateInput {
 }
 
 /** MateKind names an assembly mate constraint type. */
-export type MateKind = "coincident" | "concentric" | "parallel" | "perpendicular" | "tangent" | "distance" | "angle" | "lock" | "width" | "symmetric" | "gear" | "rack" | "screw";
+export type MateKind = "coincident" | "concentric" | "parallel" | "perpendicular" | "tangent" | "distance" | "angle" | "lock" | "width" | "symmetric" | "gear" | "rack" | "screw" | "limitDistance" | "limitAngle";
 
 /** MateRef identifies a geometric entity on a component (or assembly reference plane/origin when ComponentID == ""). */
 export interface MateRef {
@@ -1333,6 +1360,9 @@ export interface MateRef {
 
 /** MateView describes one assembly mate constraint and its solved state. */
 export interface MateView {
+  min: number;
+  max: number;
+  limit?: LimitReading;
   drive?: DriveReadout;
   brokenRefs?: string[];
   id: string;
@@ -2184,7 +2214,7 @@ export const Solid = {
   dragEntity: bind<[string, Vec2], Snapshot>("Solid.DragEntity", (entity: string, delta: Vec2) => [entity, delta]),
   /** DragPoint moves one handle toward a target without altering a frozen point. */
   dragPoint: bind<[string, number, Vec2], Snapshot>("Solid.DragPoint", (entity: string, point: number, pos: Vec2) => [entity, point, pos]),
-  driveMate: bind<[string, string, number, string, number], Snapshot>("Solid.DriveMate", (id: string, driver: string, degrees: number, docID: string, revision: number) => [id, driver, degrees, docID, revision]),
+  driveMate: bind<[string, string, number, string, number], Snapshot>("Solid.DriveMate", (id: string, driver: string, amount: number, docID: string, revision: number) => [id, driver, amount, docID, revision]),
   /**
    * EditProjection detaches one or more converted entities, or rebinds one
    * projected entity to a different edge without changing its ID.
@@ -2315,7 +2345,7 @@ export const Solid = {
    * a lightweight Snapshot (BodiesOmitted: true) with preview component poses.
    */
   previewMate: bind<[MateInput], Snapshot>("Solid.PreviewMate", (in_: MateInput) => [in_]),
-  previewMateDrive: bind<[string, string, number, string, number], Snapshot>("Solid.PreviewMateDrive", (id: string, driver: string, degrees: number, docID: string, revision: number) => [id, driver, degrees, docID, revision]),
+  previewMateDrive: bind<[string, string, number, string, number], Snapshot>("Solid.PreviewMateDrive", (id: string, driver: string, amount: number, docID: string, revision: number) => [id, driver, amount, docID, revision]),
   previewModelDimensions: bind<[ModelDimensionEdit, string, number], ModelMeasurement[]>("Solid.PreviewModelDimensions", (in_: ModelDimensionEdit, docID: string, revision: number) => [in_, docID, revision]),
   previewModelItems: bind<[string, string, string, number], ModelItemView[]>("Solid.PreviewModelItems", (viewID: string, modelID: string, docID: string, revision: number) => [viewID, modelID, docID, revision]),
   previewSketchCorner: bind<[SketchCornerInput], SketchCornerPreview>("Solid.PreviewSketchCorner", (in_: SketchCornerInput) => [in_]),

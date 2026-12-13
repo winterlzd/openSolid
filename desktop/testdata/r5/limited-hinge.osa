@@ -1,0 +1,484 @@
+{
+  "version": 5,
+  "docKind": "assembly",
+  "title": "摆板开合",
+  "units": "mm",
+  "components": [
+    {
+      "id": "c2",
+      "name": "定位板\u003c1\u003e",
+      "partName": "定位板",
+      "instanceNum": 1,
+      "embeddedPart": {
+        "version": 3,
+        "title": "定位板",
+        "units": "mm",
+        "sketches": [
+          {
+            "id": "sk2",
+            "name": "草图1",
+            "support": "Front",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e1",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -40,
+                    "y": -30
+                  },
+                  {
+                    "x": 40,
+                    "y": -30
+                  }
+                ]
+              },
+              {
+                "id": "e2",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 40,
+                    "y": -30
+                  },
+                  {
+                    "x": 40,
+                    "y": 30
+                  }
+                ]
+              },
+              {
+                "id": "e3",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 40,
+                    "y": 30
+                  },
+                  {
+                    "x": -40,
+                    "y": 30
+                  }
+                ]
+              },
+              {
+                "id": "e4",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -40,
+                    "y": 30
+                  },
+                  {
+                    "x": -40,
+                    "y": -30
+                  }
+                ]
+              },
+              {
+                "id": "e5",
+                "kind": "circle",
+                "pts": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "radius": 10
+              }
+            ],
+            "constraints": []
+          }
+        ],
+        "features": [
+          {
+            "id": "f3",
+            "name": "凸台-拉伸1",
+            "kind": "extrude",
+            "sketchId": "sk2",
+            "op": "boss",
+            "depth": 12,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": false,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "suppressed": false
+          }
+        ],
+        "nextId": 3,
+        "created": "2026-12-13T00:13:40.280854Z"
+      },
+      "pose": {
+        "pos": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rot": {
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "w": 1
+        }
+      },
+      "fixed": true,
+      "color": "#829cb2",
+      "material": "合金钢",
+      "density": 7850
+    },
+    {
+      "id": "c3",
+      "name": "摆板\u003c1\u003e",
+      "partName": "摆板",
+      "instanceNum": 1,
+      "embeddedPart": {
+        "version": 3,
+        "title": "摆板",
+        "units": "mm",
+        "sketches": [
+          {
+            "id": "sk2",
+            "name": "草图1",
+            "support": "Front",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e1",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -40,
+                    "y": -30
+                  },
+                  {
+                    "x": 40,
+                    "y": -30
+                  }
+                ]
+              },
+              {
+                "id": "e2",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 40,
+                    "y": -30
+                  },
+                  {
+                    "x": 40,
+                    "y": 30
+                  }
+                ]
+              },
+              {
+                "id": "e3",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 40,
+                    "y": 30
+                  },
+                  {
+                    "x": -40,
+                    "y": 30
+                  }
+                ]
+              },
+              {
+                "id": "e4",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -40,
+                    "y": 30
+                  },
+                  {
+                    "x": -40,
+                    "y": -30
+                  }
+                ]
+              },
+              {
+                "id": "e5",
+                "kind": "circle",
+                "pts": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "radius": 10
+              }
+            ],
+            "constraints": []
+          }
+        ],
+        "features": [
+          {
+            "id": "f3",
+            "name": "凸台-拉伸1",
+            "kind": "extrude",
+            "sketchId": "sk2",
+            "op": "boss",
+            "depth": 12,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": false,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "suppressed": false
+          }
+        ],
+        "nextId": 3,
+        "created": "2026-12-13T00:13:40.282188Z"
+      },
+      "pose": {
+        "pos": {
+          "x": 0,
+          "y": 0,
+          "z": 12
+        },
+        "rot": {
+          "x": 0,
+          "y": 0,
+          "z": 0.3007057995042731,
+          "w": 0.9537169507482269
+        }
+      },
+      "fixed": false,
+      "color": "#dd9855",
+      "material": "铝合金",
+      "density": 2700
+    }
+  ],
+  "mates": [
+    {
+      "id": "m4",
+      "name": "同轴导向",
+      "kind": "concentric",
+      "refA": {
+        "sourceClass": "face:cylinder",
+        "componentId": "c2",
+        "refKind": "face",
+        "topoId": "f3:side:0:1:0",
+        "localPoint": {
+          "x": -1.3255763246989155e-15,
+          "y": -6.864360790451881e-17,
+          "z": 6.0000000000000036
+        },
+        "localNormal": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "radius": 10
+      },
+      "refB": {
+        "sourceClass": "face:cylinder",
+        "componentId": "c3",
+        "refKind": "face",
+        "topoId": "f3:side:0:1:0",
+        "localPoint": {
+          "x": -1.3255763246989155e-15,
+          "y": -6.864360790451881e-17,
+          "z": 6.0000000000000036
+        },
+        "localNormal": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "radius": 10
+      },
+      "alignment": "aligned",
+      "min": 0,
+      "max": 0
+    },
+    {
+      "id": "m5",
+      "name": "重合1",
+      "kind": "coincident",
+      "refA": {
+        "sourceClass": "face:plane",
+        "componentId": "c2",
+        "refKind": "face",
+        "topoId": "f3:cap_top",
+        "localPoint": {
+          "x": -1.5410289724133566e-15,
+          "y": 2.1079579049254758e-16,
+          "z": 11.999999999999996
+        },
+        "localNormal": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      "refB": {
+        "sourceClass": "face:plane",
+        "componentId": "c3",
+        "refKind": "face",
+        "topoId": "f3:cap_bot",
+        "localPoint": {
+          "x": -2.29412326396748e-15,
+          "y": 1.0837613061992339e-15,
+          "z": 0
+        },
+        "localNormal": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      "alignment": "antiAligned",
+      "min": 0,
+      "max": 0
+    },
+    {
+      "id": "m6",
+      "name": "摆角限位",
+      "kind": "limitAngle",
+      "refA": {
+        "sourceClass": "face:plane",
+        "componentId": "c2",
+        "refKind": "face",
+        "topoId": "f3:side:0:0:1",
+        "localPoint": {
+          "x": 40,
+          "y": 0,
+          "z": 6
+        },
+        "localNormal": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      "refB": {
+        "sourceClass": "face:plane",
+        "componentId": "c3",
+        "refKind": "face",
+        "topoId": "f3:side:0:0:1",
+        "localPoint": {
+          "x": 40,
+          "y": 0,
+          "z": 6
+        },
+        "localNormal": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      "alignment": "aligned",
+      "min": 15,
+      "max": 110
+    }
+  ],
+  "nextId": 6,
+  "created": "2026-12-13T00:13:40.280835Z"
+}

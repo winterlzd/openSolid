@@ -1591,7 +1591,7 @@ type mcpAssemblyArgs struct {
 	RefC               *cad.MateRef          `json:"refC,omitempty"`
 	RefD               *cad.MateRef          `json:"refD,omitempty"`
 	Alignment          string                `json:"alignment,omitempty"`
-	Value              float64               `json:"value,omitempty"`
+	Value              *float64              `json:"value,omitempty"`
 	Flip               bool                  `json:"flip,omitempty"`
 	LockRotation       bool                  `json:"lockRotation,omitempty"`
 	Pattern            *cad.ComponentPattern `json:"pattern,omitempty"`
@@ -1717,7 +1717,10 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 		return mcp.JSONResult(a.mutationSummary(args.ComponentID)), nil
 
 	case "drive_mate":
-		snap, err := a.svc.DriveMate(args.MateID, args.Driver, args.Value, "", 0)
+		if args.Value == nil {
+			return nil, mcp.InvalidParamsError("drive_mate requires value")
+		}
+		snap, err := a.svc.DriveMate(args.MateID, args.Driver, *args.Value, args.DocID, args.Revision)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
@@ -1729,10 +1732,10 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 		}
 		return mcp.JSONResult(a.mutationSummary(args.MateID)), nil
 	case "mate", "update_mate":
-		if args.RefA == nil || args.RefB == nil {
-			return nil, mcp.InvalidParamsError("refA and refB are required")
+		in, err := args.mateInput()
+		if err != nil {
+			return nil, err
 		}
-		in := MateInput{Kind: args.MateKind, RefA: *args.RefA, RefB: *args.RefB, RefC: args.RefC, RefD: args.RefD, Alignment: args.Alignment, Value: args.Value, Flip: args.Flip, LockRotation: args.LockRotation}
 		createdID := args.MateID
 		if strings.EqualFold(strings.TrimSpace(args.Action), "mate") {
 			var snap Snapshot
@@ -1889,6 +1892,7 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 			}
 			if dof, ok := t.asmBuild.Solve.CompDOF[c.ID]; ok {
 				item["dofStatus"] = dof.Status
+				item["remainingDof"] = dof.RemainingDOF
 			}
 		}
 		comps = append(comps, item)
@@ -1915,6 +1919,9 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 		}
 		if m.Error != "" {
 			item["error"] = m.Error
+		}
+		if m.Kind.IsLimit() {
+			addMateTravel(item, t.asmDoc, m)
 		}
 		if m.Kind.Mechanical() {
 			item["flip"] = m.Flip

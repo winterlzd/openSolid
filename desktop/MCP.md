@@ -374,6 +374,21 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `mate` 或 `update_mate` 中的销轴圆柱面写作 `{"componentId":"c3","subPath":"c2","refKind":"face","topoId":"f3:side:0:0:0"}`。父配合按完整路径重新解析，允许内层阵列路径。顶层阵列副本只可检查，不能单独配合。变换、压缩、爆炸等传入组 ID。
 - 在另一装配体中 `insert` 可传 `sourceDocId` 或 `sourcePath` 指向 `.osa`，整个装配按当前姿态嵌入为刚性快照。不能同时提供零件预设或配置。重新读取它时，先 `inspect` 取得父装配的 `docId` 和 `revision`，再传 `{"action":"refresh","componentId":"c3","docId":"实际父文档 ID","revision":12}`，替换成当前值。来源替换、编辑未结束、配合失效和版本过期均不提交。没有独立源文档的样件内部组仅可离线使用。
 
+#### 装配限位
+
+在[滑套行程](testdata/r5/limited-slide.osa)上依次调用 `assembly`。滑套 `c3` 初始在 20 mm。超过允许范围的平移会停在端点，指定绝对位置时超范围则拒绝。更新配合仍需传两个参考。
+
+```json
+{"action":"inspect"}
+{"action":"move","componentId":"c3","delta":[0,0,100]}
+{"action":"drive_mate","mateId":"m5","driver":"position","value":23}
+{"action":"update_mate","mateId":"m5","mateKind":"limitDistance","refA":{"componentId":"c2","refKind":"face","topoId":"f3:cap_bot"},"refB":{"componentId":"c3","refKind":"face","topoId":"f3:cap_bot"},"flip":true,"alignment":"aligned","params":{"min":8,"max":35}}
+```
+
+- `mate` 和 `update_mate` 接受 `limitDistance`（mm）或 `limitAngle`（度）。`params.min`、`params.max` 必须成对提供，允许两者为零或相等。涉及平面时沿平面法向测距，可为负，`flip` 反向测量。点距与轴距非负。角度取 0–180°，`flip` 改用补角。可同时传 `docId` 和 `revision` 防止提交过期编辑。
+- `inspect` 返回 `components[].remainingDof` 和有效限位的 `mates[].limit`，后者含 `value/min/max/toLower/toUpper/unit/status`，单位为 `mm` 或 `deg`。状态有 `lower/inside/upper/locked/outside`。压缩或失效的限位只返回边界和诊断，不给出当前位置。距离配合未满足平行条件时也不会把投影距离当作有效读数。
+- 在[摆板开合](testdata/r5/limited-hinge.osa)上用 `{"action":"drive_mate","mateId":"m6","driver":"position","value":90}` 可将原 35° 的摆角调至 90°。返回新的 `limit`。定位只改变姿态，保留 15°–110° 区间。传动链上的转角按齿比、导程分步累计。相冲突的配合、越界或过期修订均不提交。支持单轴转动和直线导向的限位检查，不能替代运动仿真或通用路径碰撞检查。
+
 #### 装配机械配合
 
 用 `workspace.open` 打开 [双齿轮样件](testdata/r5/gear-pair.osa) 的本机绝对路径。对 `assembly` 依次传入下列参数。第一步可查看配合 ID，第二步驱动小齿轮，第三步由大齿轮反向驱动。

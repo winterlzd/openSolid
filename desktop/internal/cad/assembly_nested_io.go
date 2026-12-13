@@ -41,7 +41,10 @@ func (a *AssemblyDoc) assemblyMarshalVersion() int {
 		v = 3
 	}
 	if a.hasNested() {
-		v = AssemblyVersion
+		v = nestedAssemblyVersion
+	}
+	if a.hasLimits() {
+		v = limitAssemblyVersion
 	}
 	return v
 }
@@ -91,8 +94,11 @@ func (a *AssemblyDoc) checkVersionLoaded() error {
 	if a.Version > AssemblyVersion {
 		return fmt.Errorf("装配体版本 %d 高于本程序支持的 %d", a.Version, AssemblyVersion)
 	}
-	if a.Version < AssemblyVersion && a.hasNested() {
-		return fmt.Errorf("装配体版本 %d 不支持子装配或子路径，需版本 %d", a.Version, AssemblyVersion)
+	if a.Version < nestedAssemblyVersion && a.hasNested() {
+		return fmt.Errorf("装配体版本 %d 不支持子装配或子路径，需版本 %d", a.Version, nestedAssemblyVersion)
+	}
+	if a.Version < limitAssemblyVersion && a.hasLimits() {
+		return fmt.Errorf("装配体版本 %d 不支持限位配合，需版本 %d", a.Version, limitAssemblyVersion)
 	}
 	return nil
 }
@@ -146,7 +152,28 @@ func (a *AssemblyDoc) normalizeLoaded() error {
 
 // ValidateStructure checks a candidate edit before allocating generated
 // instances or changing poses, revision counters or undo history.
-func (a *AssemblyDoc) ValidateStructure() error { return checkAssemblyTree(a) }
+func (a *AssemblyDoc) ValidateStructure() error {
+	if err := checkAssemblyTree(a); err != nil {
+		return err
+	}
+	return a.checkLimitSpecs()
+}
+
+func (a *AssemblyDoc) checkLimitSpecs() error {
+	for _, m := range a.Mates {
+		if err := m.checkLimitSpec(); err != nil {
+			return fmt.Errorf("配合 %s：%w", m.ID, err)
+		}
+	}
+	for _, c := range a.Components {
+		if child := c.EmbeddedAssembly; child != nil {
+			if err := child.checkLimitSpecs(); err != nil {
+				return fmt.Errorf("子装配 %s：%w", c.ID, err)
+			}
+		}
+	}
+	return nil
+}
 
 // For compatibility flat files count only generated copies against the
 // expansion budget. A nested tree counts roots and leaves at every level.

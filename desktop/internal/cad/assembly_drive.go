@@ -50,11 +50,10 @@ func (a *AssemblyDoc) DriveMate(id, driver string, degrees float64) error {
 	if _, err = m.transmissionPose(st, first.Pose, second.Pose); err != nil {
 		return err
 	}
-	maxTurn := math.Abs(degrees)
-	if m.Kind == MateGear {
-		maxTurn *= math.Max(1, factor)
-	}
-	if maxTurn > 4096*60 {
+	limitGuards := prepareDriveAngleLimitGuards(trial, m, st)
+	distGuards := prepareDriveDistanceLimitGuards(trial)
+	maxTurn := limitGuards.maxRelativeTurn(trial, lead.ID, math.Abs(degrees))
+	if !isFinite(maxTurn) || maxTurn > 4096*60 {
 		return fmt.Errorf("单次输入或输出转角过大，请分次驱动")
 	}
 	n := max(1, int(math.Ceil(maxTurn/60)))
@@ -66,6 +65,8 @@ func (a *AssemblyDoc) DriveMate(id, driver string, degrees float64) error {
 	// motion must not be silently split between unconstrained components.
 	lead.Fixed = true
 	for i := 0; i < n; i++ {
+		limitGuards.captureStepStart(trial)
+		distGuards.captureStepStart(trial)
 		spinAround(lead, leadAxis, step)
 		switch m.Kind {
 		case MateGear:
@@ -88,6 +89,12 @@ func (a *AssemblyDoc) DriveMate(id, driver string, degrees float64) error {
 				}
 			}
 			return fmt.Errorf("其他配合阻止了传动，已保留初始位置")
+		}
+		if err := limitGuards.checkStep(trial); err != nil {
+			return err
+		}
+		if err := distGuards.checkStep(trial); err != nil {
+			return err
 		}
 	}
 	a.ApplyMotion(trial)

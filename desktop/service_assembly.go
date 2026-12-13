@@ -68,6 +68,9 @@ type ComponentView struct {
 
 // MateView describes one assembly mate constraint and its solved state.
 type MateView struct {
+	Min          float64           `json:"min"`
+	Max          float64           `json:"max"`
+	Limit        *cad.LimitReading `json:"limit,omitempty"`
 	Drive        *cad.DriveReadout `json:"drive,omitempty"`
 	BrokenRefs   []string          `json:"brokenRefs,omitempty"`
 	ID           string            `json:"id"`
@@ -126,6 +129,10 @@ type InsertComponentInput struct {
 
 // MateInput defines parameters for adding, editing, or previewing a mate.
 type MateInput struct {
+	DocID        string       `json:"docId,omitempty"`
+	Revision     int          `json:"revision,omitempty"`
+	Min          *float64     `json:"min,omitempty"`
+	Max          *float64     `json:"max,omitempty"`
 	EditID       string       `json:"editId,omitempty"`
 	Kind         string       `json:"kind"`
 	RefA         cad.MateRef  `json:"refA"`
@@ -196,51 +203,33 @@ func (s *Solid) PreviewMate(in MateInput) (Snapshot, error) {
 		return snap, fmt.Errorf("无法创建配合预览")
 	}
 
-	kind := cad.MateKind(strings.TrimSpace(in.Kind))
-	if kind == "" {
-		kind, _ = cad.InferDefaultMate(in.RefA, in.RefB)
-	}
-	if !knownMateKind(kind) {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("不支持的配合类型：%s", in.Kind)
-	}
-	alignment := strings.TrimSpace(in.Alignment)
-	if alignment == "" {
-		alignment = "auto"
-	}
-
 	var targetMate *cad.Mate
 	if in.EditID != "" {
 		targetMate = trial.Mate(in.EditID)
-	}
-	if targetMate != nil {
-		targetMate.Kind = kind
-		targetMate.RefA = in.RefA
-		targetMate.RefB = in.RefB
-		targetMate.RefC = cloneMateRefPtr(in.RefC)
-		targetMate.RefD = cloneMateRefPtr(in.RefD)
-		targetMate.Alignment = alignment
-		targetMate.Value = in.Value
-		targetMate.Flip = in.Flip
-		targetMate.LockRotation = in.LockRotation
-		targetMate.Suppressed = false
-		targetMate.LockRelPose = nil
-	} else {
-		targetMate = &cad.Mate{
-			ID:           "preview_mate",
-			Name:         "预览配合",
-			Kind:         kind,
-			RefA:         in.RefA,
-			RefB:         in.RefB,
-			RefC:         cloneMateRefPtr(in.RefC),
-			RefD:         cloneMateRefPtr(in.RefD),
-			Alignment:    alignment,
-			Value:        in.Value,
-			Flip:         in.Flip,
-			LockRotation: in.LockRotation,
+		if targetMate == nil {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("要预览的配合已不存在")
 		}
+		targetMate.Suppressed = false
+	} else {
+		targetMate = &cad.Mate{ID: "preview_mate", Name: "预览配合", Alignment: "auto"}
 		trial.Mates = append(trial.Mates, targetMate)
+	}
+	updateMateFields(targetMate, in)
+	if targetMate.Kind == "" {
+		targetMate.Kind, _ = cad.InferDefaultMate(targetMate.RefA, targetMate.RefB)
+	}
+	if !knownMateKind(targetMate.Kind) {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("不支持的配合类型：%s", in.Kind)
+	}
+	if targetMate.RefA.ComponentID == targetMate.RefB.ComponentID {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("配合的两个参考必须属于不同的零部件或基准面")
+	}
+	if err := in.applyMateBounds(t, targetMate); err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
 	}
 	if err := trial.ValidateStructure(); err != nil {
 		s.mu.Unlock()
@@ -252,11 +241,21 @@ func (s *Solid) PreviewMate(in MateInput) (Snapshot, error) {
 			return Snapshot{}, err
 		}
 	}
+	if targetMate.Kind.IsLimit() {
+		if _, err := targetMate.LimitReadout(trial); err != nil {
+			s.mu.Unlock()
+			return Snapshot{}, err
+		}
+	}
 	if err := targetMate.ResetTransmission(trial); err != nil {
 		s.mu.Unlock()
 		return Snapshot{}, err
 	}
 	solveRes := cad.SolveAssembly(trial, cad.AssemblySolveOptions{SkipDOF: true})
+	if targetMate.Kind.IsLimit() && (!solveRes.Converged || solveRes.MaxResid > 1e-5) {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("所设限位与当前配合冲突，无法预览")
+	}
 	snap := s.buildAssemblySnapshotWithOverrides(t, trial, solveRes, true)
 	s.mu.Unlock()
 	return snap, nil
@@ -642,8 +641,8 @@ func (s *Solid) SetComponentTransform(compID string, pos cad.Vec3, rot cad.Quat)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到零部件：%s", compID)
 	}
-	if hasActiveDrive(t.asmDoc) {
-		return s.tryDriveTransform(t, c, cad.Pose{Pos: pos, Rot: rot.Normalize()}, "变换零部件")
+	if requiresMotionTrial(t.asmDoc) {
+		return s.tryDriveTransform(t, c, cad.Pose{Pos: pos, Rot: rot.Normalize()}, "变换零部件", nil)
 	}
 	t.pushUndo("变换零部件 " + c.Name)
 	c.Pose = cad.Pose{Pos: pos, Rot: rot.Normalize()}
@@ -676,10 +675,10 @@ func (s *Solid) MoveComponentDelta(compID string, dx, dy, dz float64) (Snapshot,
 		s.mu.Unlock()
 		return snap, fmt.Errorf("所选零部件已固定，无法移动")
 	}
-	if hasActiveDrive(t.asmDoc) {
+	if requiresMotionTrial(t.asmDoc) {
 		pose := c.Pose
 		pose.Pos = pose.Pos.Add(cad.V3(dx, dy, dz))
-		return s.tryDriveTransform(t, c, pose, "移动零部件")
+		return s.tryDriveTransform(t, c, pose, "移动零部件", nil)
 	}
 	t.pushUndo("移动零部件 " + c.Name)
 	c.Pose.Pos = c.Pose.Pos.Add(cad.V3(dx, dy, dz))
@@ -716,10 +715,10 @@ func (s *Solid) RotateComponentDelta(compID string, rxDeg, ryDeg, rzDeg float64)
 	qy := cad.QuatFromAxisAngle(cad.V3(0, 1, 0), ryDeg*math.Pi/180.0)
 	qz := cad.QuatFromAxisAngle(cad.V3(0, 0, 1), rzDeg*math.Pi/180.0)
 	qDelta := qz.Mul(qy).Mul(qx).Normalize()
-	if hasActiveDrive(t.asmDoc) {
+	if requiresMotionTrial(t.asmDoc) {
 		pose := c.Pose
 		pose.Rot = qDelta.Mul(c.Pose.Rot.Normalize()).Normalize()
-		return s.tryDriveTransform(t, c, pose, "旋转零部件")
+		return s.tryDriveTransform(t, c, pose, "旋转零部件", &cad.Vec3{X: rxDeg, Y: ryDeg, Z: rzDeg})
 	}
 	t.pushUndo("旋转零部件 " + c.Name)
 	c.Pose.Rot = qDelta.Mul(c.Pose.Rot.Normalize()).Normalize()
@@ -957,11 +956,15 @@ func (s *Solid) AddMate(in MateInput) (Snapshot, error) {
 	if t.asmBuild == nil {
 		t.asmBuild = t.asmDoc.Rebuild(s.ws)
 	}
+	if err := in.applyMateBounds(t, m); err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
 	if err := m.RefreshReferences(t.asmBuild.ByID); err != nil {
 		s.mu.Unlock()
 		return Snapshot{}, err
 	}
-	if m.Kind.Mechanical() || hasActiveDrive(t.asmDoc) || m.RefA.SubPath != "" || m.RefB.SubPath != "" || m.RefC != nil || m.RefD != nil {
+	if m.Kind.IsLimit() || m.Kind.Mechanical() || requiresMotionTrial(t.asmDoc) || m.RefA.SubPath != "" || m.RefB.SubPath != "" || m.RefC != nil || m.RefD != nil {
 		trial := cloneAssemblyDoc(t.asmDoc)
 		if trial == nil {
 			s.mu.Unlock()
@@ -1015,6 +1018,10 @@ func (s *Solid) UpdateMate(mateID string, in MateInput) (Snapshot, error) {
 	}
 	candidate := trial.Mate(mateID)
 	updateMateFields(candidate, in)
+	if err := in.applyMateBounds(t, candidate); err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
 	if candidate.RefA.ComponentID == candidate.RefB.ComponentID {
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("配合的两个参考必须属于不同的零部件或基准面")
@@ -1071,6 +1078,19 @@ func (s *Solid) ToggleMateSuppress(mateID string) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到配合：%s", mateID)
 	}
+	if m.Kind.IsLimit() || requiresMotionTrial(t.asmDoc) && m.Suppressed && !m.Kind.Mechanical() {
+		trial := cloneAssemblyDoc(t.asmDoc)
+		if trial == nil {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("无法创建配合试算")
+		}
+		trial.Mate(m.ID).Suppressed = !m.Suppressed
+		label := "压缩配合"
+		if m.Suppressed {
+			label = "解除压缩配合"
+		}
+		return s.commitMateTrial(t, trial, m.ID, label)
+	}
 	t.pushUndo("切换压缩配合 " + m.Name)
 	m.Suppressed = !m.Suppressed
 	t.lastInterference = nil
@@ -1101,13 +1121,16 @@ func (s *Solid) FlipMateAlignment(mateID string) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到配合：%s", mateID)
 	}
-	if m.Kind.Mechanical() {
+	if m.Kind.Mechanical() || m.Kind.IsLimit() {
 		trial := cloneAssemblyDoc(t.asmDoc)
 		if trial == nil {
 			s.mu.Unlock()
 			return Snapshot{}, fmt.Errorf("无法创建配合试算")
 		}
 		trial.Mate(m.ID).Flip = !m.Flip
+		if m.Kind.IsLimit() {
+			return s.commitMateTrial(t, trial, m.ID, "反转限位方向")
+		}
 		return s.commitMateTrial(t, trial, m.ID, "反转传动方向")
 	}
 	t.pushUndo("反转配合对齐 " + m.Name)
@@ -1174,7 +1197,11 @@ func (s *Solid) DragComponent(compID string, targetPos cad.Vec3, targetRot *cad.
 	}
 
 	trial := t.asmDoc
-	if hasActiveDrive(trial) {
+	if t.asmDrag != nil && t.asmDrag.compID != compID {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("拖动对象已更改")
+	}
+	if requiresMotionTrial(trial) {
 		trial = t.asmDoc.MotionCopy()
 	}
 	solveRes := cad.SolveAssembly(trial, cad.AssemblySolveOptions{
@@ -1186,7 +1213,7 @@ func (s *Solid) DragComponent(compID string, targetPos cad.Vec3, targetRot *cad.
 	if trial != t.asmDoc {
 		if !solveRes.Converged || solveRes.MaxResid > 1e-5 {
 			s.mu.Unlock()
-			return Snapshot{}, fmt.Errorf("拖动超出传动配合允许的范围")
+			return Snapshot{}, fmt.Errorf("拖动超出限位或传动配合允许的范围")
 		}
 		t.asmDoc.ApplyMotion(trial)
 	}
@@ -1798,7 +1825,17 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 				errMsg = ms.Error
 			}
 		}
+		var reading *cad.LimitReading
+		if m.Kind.IsLimit() && !m.Suppressed {
+			if value, err := m.LimitReadout(doc); err == nil {
+				reading = &value
+			} else if errMsg == "" {
+				errMsg = err.Error()
+				status = "dangling"
+			}
+		}
 		mateViews = append(mateViews, MateView{
+			Min: m.Min, Max: m.Max, Limit: reading,
 			Drive:        m.DriveReadout(doc),
 			BrokenRefs:   append([]string{}, m.BrokenRefs...),
 			ID:           m.ID,
@@ -1949,7 +1986,7 @@ func interferenceToView(res *cad.InterferenceResult) InterferenceView {
 func knownMateKind(k cad.MateKind) bool {
 	switch k {
 	case cad.MateCoincident, cad.MateConcentric, cad.MateParallel, cad.MatePerpendicular,
-		cad.MateTangent, cad.MateDistance, cad.MateAngle, cad.MateLock,
+		cad.MateTangent, cad.MateDistance, cad.MateAngle, cad.MateLimitDistance, cad.MateLimitAngle, cad.MateLock,
 		cad.MateWidth, cad.MateSymmetric, cad.MateGear, cad.MateRack, cad.MateScrew:
 		return true
 	}
@@ -1968,6 +2005,10 @@ func mateKindLabel(k cad.MateKind) string {
 		return "垂直"
 	case cad.MateTangent:
 		return "相切"
+	case cad.MateLimitDistance:
+		return "限位距离"
+	case cad.MateLimitAngle:
+		return "限位角度"
 	case cad.MateDistance:
 		return "距离"
 	case cad.MateAngle:

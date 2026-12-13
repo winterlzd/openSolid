@@ -11,7 +11,11 @@ import (
 )
 
 // DrawingVersion is the JSON format version for .osdrw engineering drawing files.
-const DrawingVersion = 8
+const (
+	nestedDrawingVersion = 8
+	limitDrawingVersion  = 9
+	DrawingVersion       = limitDrawingVersion
+)
 
 // PaperDimensions returns the ISO/GB sheet width and height in millimetres.
 // Origin (0, 0) is bottom-left, +X right, +Y up.
@@ -339,7 +343,7 @@ func MarshalDrawing(d *DrawingDoc) ([]byte, error) {
 				return nil, fmt.Errorf("工程图包含空图纸、视图或标注")
 			}
 			if view.EmbeddedAssembly != nil {
-				if err := checkAssemblyTree(view.EmbeddedAssembly); err != nil {
+				if err := view.EmbeddedAssembly.ValidateStructure(); err != nil {
 					return nil, fmt.Errorf("视图 %s：%w", view.Name, err)
 				}
 				if view.EmbeddedAssembly.hasPins() {
@@ -349,7 +353,10 @@ func MarshalDrawing(d *DrawingDoc) ([]byte, error) {
 					cp.Version = max(cp.Version, 5)
 				}
 				if view.EmbeddedAssembly.hasNested() {
-					cp.Version = max(cp.Version, DrawingVersion)
+					cp.Version = max(cp.Version, nestedDrawingVersion)
+				}
+				if view.EmbeddedAssembly.hasLimits() {
+					cp.Version = max(cp.Version, limitDrawingVersion)
 				}
 			}
 			if view.EmbeddedAssembly == nil && view.EmbeddedPart == nil {
@@ -427,8 +434,11 @@ func UnmarshalDrawing(data []byte) (*DrawingDoc, error) {
 		}
 		for _, v := range sh.Views {
 			if v.EmbeddedAssembly != nil {
-				if loadedVer >= 1 && loadedVer < DrawingVersion && v.EmbeddedAssembly.hasNested() {
-					return nil, fmt.Errorf("视图 %s：工程图版本 %d 不支持子装配或子路径，需版本 %d", v.Name, loadedVer, DrawingVersion)
+				if loadedVer >= 1 && loadedVer < nestedDrawingVersion && v.EmbeddedAssembly.hasNested() {
+					return nil, fmt.Errorf("视图 %s：工程图版本 %d 不支持子装配或子路径，需版本 %d", v.Name, loadedVer, nestedDrawingVersion)
+				}
+				if loadedVer < limitDrawingVersion && v.EmbeddedAssembly.hasLimits() {
+					return nil, fmt.Errorf("视图 %s：工程图版本 %d 不支持限位配合，需版本 %d", v.Name, loadedVer, limitDrawingVersion)
 				}
 				if err := v.EmbeddedAssembly.validateLoaded(); err != nil {
 					return nil, fmt.Errorf("视图 %s：%w", v.Name, err)

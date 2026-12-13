@@ -200,8 +200,8 @@ func TestNestedRigidDrawingRotateExplodeEditAndRoundTrip(t *testing.T) {
 	var hdr struct {
 		Version int `json:"version"`
 	}
-	if err != nil || json.Unmarshal(raw, &hdr) != nil || hdr.Version != DrawingVersion {
-		t.Fatalf("MarshalDrawing err=%v version=%d want=%d", err, hdr.Version, DrawingVersion)
+	if err != nil || json.Unmarshal(raw, &hdr) != nil || hdr.Version != nestedDrawingVersion {
+		t.Fatalf("MarshalDrawing err=%v version=%d want=%d", err, hdr.Version, nestedDrawingVersion)
 	}
 	reopened, err := UnmarshalDrawing(raw)
 	if err != nil {
