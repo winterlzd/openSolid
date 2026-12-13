@@ -1,0 +1,324 @@
+/* Standalone styles for Phase 4.2 Render Workspace & Phase 4.3 AI Assistant Panel */
+
+.os-render-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: var(--panel, #f4f6f8);
+  color: var(--ink, #20252b);
+  font-family: var(--font, system-ui, -apple-system, sans-serif);
+  font-size: 12px;
+  border-left: 1px solid var(--panel-line, #d4d9e0);
+}
+
+.os-render-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  background: var(--panel-alt, #eceff3);
+  border: 1px solid var(--panel-line, #d4d9e0);
+  border-radius: 4px;
+}
+
+.os-render-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted, #5d6773);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.os-render-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.os-render-preset-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border: 1px solid var(--panel-line, #d4d9e0);
+  border-radius: 3px;
+  background: #ffffff;
+  color: var(--ink, #20252b);
+  font-size: 11px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.os-render-preset-btn.active {
+  border-color: var(--accent, #1f74d1);
+  background: var(--accent-soft, #d7e7fb);
+}
+
+/* ---- AI Assistant Panel ---- */
+
+.os-ai-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 280px;
+  background: var(--panel, #f4f6f8);
+  color: var(--ink, #20252b);
+  border-left: 1px solid var(--panel-line, #d4d9e0);
+  font-family: var(--font, system-ui, -apple-system, sans-serif);
+  font-size: 12px;
+}
+
+.os-ai-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--panel-alt, #eceff3);
+  border-bottom: 1px solid var(--panel-line, #d4d9e0);
+}
+
+.os-ai-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.os-ai-title {
+  font-weight: 600;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.os-ai-rev-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: var(--ink-muted, #5d6773);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.os-ai-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.os-ai-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--panel-alt, #eceff3);
+  border-bottom: 1px solid var(--panel-line, #d4d9e0);
+}
+
+.os-ai-field {
+  display: grid;
+  grid-template-columns: 62px 1fr;
+  align-items: center;
+  gap: 6px;
+}
+
+.os-ai-field-label {
+  font-size: 11px;
+  color: var(--ink-muted, #5d6773);
+}
+
+.os-ai-input {
+  width: 100%;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--panel-line, #d4d9e0);
+  border-radius: 3px;
+  background: #ffffff;
+  color: var(--ink, #20252b);
+  font-size: 11.5px;
+  font-family: inherit;
+}
+
+.os-ai-history {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+}
+
+.os-ai-empty {
+  padding: 12px;
+  border: 1px dashed var(--panel-line, #d4d9e0);
+  border-radius: 4px;
+  color: var(--ink-muted, #5d6773);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.os-ai-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 9px;
+  border-radius: 5px;
+  border: 1px solid var(--panel-line, #d4d9e0);
+  background: #ffffff;
+}
+
+.os-ai-msg-user {
+  background: var(--sel-blue-bg, #edf4fd);
+  border-color: var(--sel-blue-border, #76aee6);
+}
+
+.os-ai-msg-system {
+  background: #fff5f2;
+  border-color: #f3b5a4;
+}
+
+.os-ai-msg-meta {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-muted, #5d6773);
+}
+
+.os-ai-msg-attachment {
+  display: inline-block;
+  align-self: flex-start;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--accent-soft, #d7e7fb);
+  color: var(--accent, #1f74d1);
+  font-size: 10.5px;
+}
+
+.os-ai-msg-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.45;
+  user-select: text;
+}
+
+.os-ai-actions-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--panel-line, #d4d9e0);
+}
+
+.os-ai-actions-summary {
+  font-size: 11px;
+  font-family: var(--mono, ui-monospace, monospace);
+  color: var(--ink-muted, #5d6773);
+}
+
+.os-ai-actions-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.os-ai-feedback {
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.os-ai-feedback-applied {
+  color: var(--ok, #269450);
+}
+
+.os-ai-feedback-conflict,
+.os-ai-feedback-error {
+  color: var(--warn, #d45126);
+}
+
+.os-ai-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--panel-alt, #eceff3);
+  border-top: 1px solid var(--panel-line, #d4d9e0);
+}
+
+.os-ai-composer-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.os-ai-shot-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ink-muted, #5d6773);
+  cursor: pointer;
+}
+
+.os-ai-status {
+  font-size: 11px;
+  color: var(--ink-muted, #5d6773);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.os-ai-input-row {
+  display: flex;
+  gap: 6px;
+  align-items: flex-end;
+}
+
+.os-ai-prompt {
+  flex: 1;
+  min-width: 0;
+  resize: vertical;
+  padding: 6px 8px;
+  border: 1px solid var(--panel-line, #d4d9e0);
+  border-radius: 4px;
+  background: #ffffff;
+  color: var(--ink, #20252b);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.os-ai-btn {
+  padding: 4px 9px;
+  border: 1px solid var(--panel-line, #d4d9e0);
+  border-radius: 3px;
+  background: #ffffff;
+  color: var(--ink, #20252b);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.os-ai-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.os-ai-btn-primary {
+  background: var(--accent, #1f74d1);
+  border-color: var(--accent, #1f74d1);
+  color: #ffffff;
+}
+
+.os-ai-btn-primary:hover:not(:disabled) {
+  background: var(--accent-hi, #2b83e4);
+}
+
+.os-ai-btn-ghost {
+  background: transparent;
+}
