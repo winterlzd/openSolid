@@ -501,7 +501,16 @@ func (s *Solid) MassPropertiesInCSYS(densityKgM3 float64, csysID string) MassRes
 			return MassResult{Error: fmt.Sprintf("坐标系 %s 无效：%s", csys.Name, msg)}
 		}
 	}
-	mp := cad.ComputeMassPropertiesInCSYS(t.partBuild.Bodies, densityKgM3, csys)
+	var mp cad.MassPropertiesResult
+	if csys == nil {
+		mp = cad.ComputeDocumentMassProperties(t.partDoc, t.partBuild.Bodies, densityKgM3)
+	} else {
+		effDensity := densityKgM3
+		if effDensity <= 0 && t.partDoc != nil {
+			effDensity = t.partDoc.EffectiveDensity("")
+		}
+		mp = cad.ComputeMassPropertiesInCSYS(t.partBuild.Bodies, effDensity, csys)
+	}
 	return MassResult{
 		CSYSID:       mp.CSYSID,
 		CSYSName:     mp.CSYSName,

@@ -151,15 +151,28 @@ func resolveDetailEdges(bodies []*Mesh, refs []EdgeRef) ([]detailEdge, []EdgeRef
 // Resolve all selectors against the same prefix. Do not publish any new
 // body or update any stored selector if a later cutter fails.
 func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
+	// W2-B: Full-Round Fillet across 3 adjacent faces.
+	if f.Kind == FeatFillet && f.FilletType == "full_round" {
+		return d.BuildFullRoundFillet(f, res)
+	}
 	if len(f.Edges) == 0 {
 		return nil, fmt.Errorf("未选择边线")
 	}
 	fillet := f.Kind == FeatFillet
+	isVarFillet := fillet && f.FilletType == "variable" // W2-B
 	d1, d2 := f.Distance, f.Distance2
 	if fillet {
 		d1, d2 = f.Radius, f.Radius
+		if isVarFillet {
+			if f.RadiusStart > 0 {
+				d1 = f.RadiusStart
+			}
+			if f.RadiusEnd > 0 {
+				d2 = f.RadiusEnd
+			}
+		}
 	}
-	if d1 <= 0 {
+	if d1 <= 0 && (!isVarFillet || d2 <= 0) {
 		return nil, fmt.Errorf("圆角半径或倒角距离必须大于 0")
 	}
 	if d2 <= 0 {
@@ -191,7 +204,9 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			continue
 		}
 		var tool *Mesh
-		if fillet {
+		if isVarFillet { // W2-B: Variable-Radius Fillet
+			tool = VariableFilletCutter(hit.straight, f.RadiusStart, f.RadiusMid, f.RadiusEnd, f.ID)
+		} else if fillet {
 			tool = FilletCutter(hit.straight, d1)
 		} else {
 			tool = ChamferCutterAsym(hit.straight, d1, d2)

@@ -86,7 +86,8 @@ func (d *Document) featureDigest(f *Feature) ([32]byte, error) {
 		Planes     []*RefPlane
 		Axes       []*RefAxis
 		SheetMetal *SheetMetalParams // Sheet Metal
-	}{Feature: feature, Planes: d.RefPlanes, Axes: d.RefAxes, SheetMetal: d.SheetMetal}
+		Curves3D   []*Curve3D        // W2-B
+	}{Feature: feature, Planes: d.RefPlanes, Axes: d.RefAxes, SheetMetal: d.SheetMetal, Curves3D: d.Curves3D}
 	for _, id := range f.sketchIDs() {
 		if id == "" {
 			continue

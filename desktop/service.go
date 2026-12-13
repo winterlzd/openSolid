@@ -134,6 +134,36 @@ type FeatureInput struct {
 	ThickenSide      string                 `json:"thickenSide,omitempty"`
 	FlipCut          bool                   `json:"flipCut,omitempty"`
 	FlipOffset       bool                   `json:"flipOffset,omitempty"`
+	// W2-B: advanced part feature & body op parameters
+	PathCurveID       string   `json:"pathCurveId,omitempty"`
+	FilletType        string   `json:"filletType,omitempty"`
+	RadiusStart       float64  `json:"radiusStart,omitempty"`
+	RadiusMid         float64  `json:"radiusMid,omitempty"`
+	RadiusEnd         float64  `json:"radiusEnd,omitempty"`
+	ScaleX            float64  `json:"scaleX,omitempty"`
+	ScaleY            float64  `json:"scaleY,omitempty"`
+	ScaleZ            float64  `json:"scaleZ,omitempty"`
+	ThreadOp          string   `json:"threadOp,omitempty"`
+	ThreadStandard    string   `json:"threadStandard,omitempty"`
+	ThreadSize        string   `json:"threadSize,omitempty"`
+	ThreadPitch       float64  `json:"threadPitch,omitempty"`
+	ThreadStartOffset float64  `json:"threadStartOffset,omitempty"`
+	ThreadLeftHand    bool     `json:"threadLeftHand,omitempty"`
+	Elliptical        bool     `json:"elliptical,omitempty"`
+	ContinuousDome    bool     `json:"continuousDome,omitempty"`
+	WrapType          string   `json:"wrapType,omitempty"`
+	BodyIndices       []int    `json:"bodyIndices,omitempty"`
+	ConsumeBodies     []int    `json:"consumeBodies,omitempty"`
+	ConsumeCut        bool     `json:"consumeCut,omitempty"`
+	Copy              bool     `json:"copy,omitempty"`
+	Delta             cad.Vec3 `json:"delta,omitempty"`
+	RotOrigin         cad.Vec3 `json:"rotOrigin,omitempty"`
+	RotX              float64  `json:"rotX,omitempty"`
+	RotY              float64  `json:"rotY,omitempty"`
+	RotZ              float64  `json:"rotZ,omitempty"`
+	KeepBodies        bool     `json:"keepBodies,omitempty"`
+	EqualSpacing      bool     `json:"equalSpacing,omitempty"`
+	TangentAlign      bool     `json:"tangentAlign,omitempty"`
 }
 
 // FaceGroupView describes a logical B-Rep face group on a tessellated body.
@@ -380,6 +410,10 @@ type Snapshot struct {
 	RefAxes        []RefAxisView        `json:"refAxes,omitempty"`
 	RefPoints      []RefPointView       `json:"refPoints,omitempty"`
 	RefCSYS        []RefCSYSView        `json:"refCsys,omitempty"`
+	// W2-B: 3D curves & assigned engineering materials
+	Curves3D      []Curve3DView     `json:"curves3d,omitempty"`
+	Material      *cad.MaterialSpec `json:"material,omitempty"`
+	BodyMaterials map[string]string `json:"bodyMaterials,omitempty"`
 	HiddenIDs      []string             `json:"hiddenIds,omitempty"`
 	RollbackIndex  int                  `json:"rollbackIndex"`
 	RollbackAfter  string               `json:"rollbackAfter,omitempty"`
@@ -2622,6 +2656,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		}
 		f.SheetMetal = &cp
 	}
+	applyPartAdvFeatureInput(f, in) // W2-B
 	if in.AxisRef != nil {
 		ref := *in.AxisRef
 		f.AxisRef = &ref
@@ -2703,11 +2738,22 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		}
 		f.Op = "cut"
 	case cad.FeatFillet:
-		if len(in.Edges) == 0 {
-			return nil, fmt.Errorf("请先在视图中选择要圆角的边线")
-		}
-		if in.Radius <= 0 {
-			return nil, fmt.Errorf("圆角半径必须大于 0")
+		// W2-B: support constant, variable-radius, and full-round fillets
+		if f.FilletType == "full_round" {
+			if len(f.Faces) < 3 && len(f.TargetFaces) < 3 {
+				return nil, fmt.Errorf("完整圆角需要选择 3 个相邻面")
+			}
+		} else {
+			if len(in.Edges) == 0 {
+				return nil, fmt.Errorf("请先在视图中选择要圆角的边线")
+			}
+			if f.FilletType == "variable" {
+				if f.RadiusStart <= 0 && f.RadiusEnd <= 0 {
+					return nil, fmt.Errorf("变量圆角起始或结束半径必须大于 0")
+				}
+			} else if in.Radius <= 0 {
+				return nil, fmt.Errorf("圆角半径必须大于 0")
+			}
 		}
 		f.Op = "cut"
 	case cad.FeatCircular:
@@ -2719,10 +2765,10 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		}
 		f.Op = "boss"
 	case cad.FeatSweep:
-		if in.SketchID == "" || in.PathSketchID == "" {
-			return nil, fmt.Errorf("扫描需要轮廓草图和路径草图")
+		if in.SketchID == "" || (in.PathSketchID == "" && in.PathCurveID == "") { // W2-B: allow 3D curve path
+			return nil, fmt.Errorf("扫描需要轮廓草图和路径草图/3D曲线")
 		}
-		if in.SketchID == in.PathSketchID {
+		if in.PathSketchID != "" && in.SketchID == in.PathSketchID {
 			return nil, fmt.Errorf("扫描的轮廓和路径必须是两个不同的草图")
 		}
 	case cad.FeatLoft:
@@ -2746,7 +2792,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		if t.partBuild == nil || len(t.partBuild.Bodies) == 0 {
 			return nil, fmt.Errorf("还没有实体，无法缩放")
 		}
-		if f.ScaleFactor <= 0 {
+		if f.ScaleFactor <= 0 && f.ScaleX <= 0 && f.ScaleY <= 0 && f.ScaleZ <= 0 { // W2-B: non-uniform XYZ scale
 			return nil, fmt.Errorf("缩放比例必须大于 0")
 		}
 	case cad.FeatShell:
@@ -2792,6 +2838,10 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 	default:
 		if cad.IsSheetMetalFeature(f.Kind) { // Sheet Metal
 			if err := validateSheetMetalFeatureInput(t, f, in); err != nil {
+				return nil, err
+			}
+		} else if handled, err := validatePartAdvFeature(t, f, in); handled { // W2-B
+			if err != nil {
 				return nil, err
 			}
 		} else {
@@ -3009,6 +3059,10 @@ func (s *Solid) SetVisible(kind, id string, visible bool) Snapshot {
 		case "refCsys":
 			if cs := s.findRefCSYS(id); cs != nil {
 				cs.Hidden = !visible
+			}
+		case "curve3d": // W2-B
+			if c := t.partDoc.Curve3DByID(id); c != nil {
+				c.Hidden = !visible
 			}
 		case "body", "surface":
 			t.bodyRev++
@@ -3263,7 +3317,7 @@ func (s *Solid) MassProperties(densityKgM3 float64) MassResult {
 	if t.kind != DocKindPart || t.partBuild == nil {
 		return MassResult{Density: densityKgM3}
 	}
-	mp := cad.ComputeMassProperties(t.partBuild.Bodies, densityKgM3)
+	mp := cad.ComputeDocumentMassProperties(t.partDoc, t.partBuild.Bodies, densityKgM3) // W2-B: auto-use assigned material density
 	return MassResult{
 		Volume:       mp.Volume,
 		Area:         mp.Area,
@@ -3428,6 +3482,8 @@ func (s *Solid) featureName(t *docTab, f *cad.Feature) string {
 			base = sBase
 		} else if smName := sheetMetalFeatureBaseName(f.Kind); smName != "" { // Sheet Metal
 			base = smName
+		} else if advName, ok := partAdvFeatureName(f); ok { // W2-B
+			base = advName
 		}
 	}
 	n := 1
@@ -3624,6 +3680,7 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 			}
 		}
 	}
+	populatePartAdvSnapshot(t, &p) // W2-B
 	return p
 }
 
@@ -3657,7 +3714,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 			endCond = "both"
 		}
 	}
-	return FeatureInput{
+	out := FeatureInput{
 		Kind:             string(f.Kind),
 		SketchID:         f.SketchID,
 		Op:               f.Op,
@@ -3726,6 +3783,8 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		FlipOffset:       f.FlipOffset,
 		SheetMetal:       f.SheetMetal, // Sheet Metal
 	}
+	populatePartAdvFeatureToInput(f, &out) // W2-B
+	return out
 }
 
 func buildSketchView(sk *cad.Sketch, solve cad.SolveResult, consumed, visible bool) SketchView {

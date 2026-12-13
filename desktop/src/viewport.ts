@@ -20,7 +20,9 @@ import type {
   EdgeRef,
   FaceRef,
   Plane,
+  DraftAnalysisResult, // W2-B
 } from "./mygo";
+import type { EvalShadingMode } from "./ui_part_adv"; // W2-B
 import { entitiesOf } from "./doc";
 import { AssemblyViewportLayer, type AssemblyPickResult } from "./viewport_assembly";
 import { DimXpertViewportLayer, type DimXpertViewportCallbacks } from "./viewport_dimxpert";
@@ -483,6 +485,13 @@ export class Viewport {
   private refPointPreviewGroup = new THREE.Group();
   private refCsysPreviewGroup = new THREE.Group();
   private originGroup = new THREE.Group();
+  // W2-B: 3D Curves, Draft Analysis overlay, and Zebra/Curvature shading modes
+  private curves3dGroup = new THREE.Group();
+  private draftOverlayGroup = new THREE.Group();
+  private evalShadingMode: EvalShadingMode = "none";
+  private draftAnalysis: DraftAnalysisResult | null = null;
+  private baseBodyMats = new WeakMap<THREE.Mesh, THREE.MeshStandardMaterial>();
+  private zebraMaterial: THREE.ShaderMaterial | null = null;
 
   // Selection & hover visual meshes
   private hoverFaceMesh: THREE.Mesh;
@@ -654,6 +663,8 @@ export class Viewport {
     this.scene.add(
       this.bodies,
       this.edges,
+      this.curves3dGroup, // W2-B
+      this.draftOverlayGroup, // W2-B
       this.assemblyLayer.root,
       this.dimXpertLayer.root,
       this.sectionStencilGroup,
@@ -2991,6 +3002,221 @@ export class Viewport {
         originDot,
       });
     }
+
+    // W2-B: Sync 3D Curves (Helix/Spiral, Projected, Composite) in distinct SolidWorks royal blue
+    this.rebuildCurves3D(snap);
+  }
+
+  private rebuildCurves3D(snap: SnapshotEx) {
+    while (this.curves3dGroup.children.length > 0) {
+      const ch = this.curves3dGroup.children[0]!;
+      this.curves3dGroup.remove(ch);
+      if ((ch as THREE.Line).geometry) (ch as THREE.Line).geometry.dispose();
+      const mat = (ch as THREE.Line).material;
+      if (mat && !Array.isArray(mat)) mat.dispose();
+    }
+    const curves = snap.curves3d ?? [];
+    for (const c of curves) {
+      if (!c || c.hidden || !c.points || c.points.length < 2) continue;
+      if (this.visibility.hiddenIds.has(`curve3d:${c.id}`)) continue;
+      const pts = c.points.map((p) => new THREE.Vector3(p.x, p.y, p.z));
+      if (c.closed && pts.length >= 3) pts.push(pts[0]!.clone());
+      const geo = new THREE.BufferGeometry().setFromPoints(pts);
+      const mat = new THREE.LineBasicMaterial({ color: "#0b6bcb", transparent: true, opacity: 0.96 });
+      const line = new THREE.Line(geo, mat);
+      line.userData = { kind: "curve3d", curveId: c.id, name: c.name };
+      line.renderOrder = 6;
+      this.curves3dGroup.add(line);
+    }
+  }
+
+  // W2-B: Draft Analysis green/yellow/red face overlay
+  setDraftAnalysis(result: DraftAnalysisResult | null) {
+    this.draftAnalysis = result;
+    this.rebuildDraftOverlay();
+    this.invalidate();
+  }
+
+  private rebuildDraftOverlay() {
+    while (this.draftOverlayGroup.children.length > 0) {
+      const ch = this.draftOverlayGroup.children[0] as THREE.Mesh;
+      this.draftOverlayGroup.remove(ch);
+      ch.geometry.dispose();
+      (ch.material as THREE.Material).dispose();
+    }
+    const res = this.draftAnalysis;
+    if (!res || !res.faces?.length) return;
+
+    const colorMap: Record<string, [number, number, number]> = {
+      positive: [0.133, 0.694, 0.298],       // SolidWorks Green #22b14c
+      requires_draft: [0.976, 0.780, 0.086], // SolidWorks Yellow #f9c716
+      negative: [0.898, 0.224, 0.208],       // SolidWorks Red #e53935
+    };
+    const byBody = new Map<string, DraftAnalysisResult["faces"]>();
+    for (const f of res.faces) {
+      const arr = byBody.get(f.bodyId) ?? [];
+      arr.push(f);
+      byBody.set(f.bodyId, arr);
+    }
+    for (const b of this.bodyCache) {
+      const faces = byBody.get(b.id);
+      if (!faces?.length) continue;
+      const posAttr = b.mesh.geometry.getAttribute("position") as THREE.BufferAttribute | undefined;
+      const nrmAttr = b.mesh.geometry.getAttribute("normal") as THREE.BufferAttribute | undefined;
+      if (!posAttr) continue;
+      const triTotal = Math.floor(posAttr.count / 3);
+      const colors = new Float32Array(posAttr.count * 3);
+      for (let i = 0; i < posAttr.count; i++) {
+        colors[i * 3] = 0.75;
+        colors[i * 3 + 1] = 0.78;
+        colors[i * 3 + 2] = 0.82;
+      }
+      for (const f of faces) {
+        const rgb = colorMap[f.status] ?? [0.8, 0.8, 0.8];
+        const end = Math.min(triTotal, f.triStart + f.triCount);
+        for (let ti = Math.max(0, f.triStart); ti < end; ti++) {
+          for (let k = 0; k < 3; k++) {
+            const vi = ti * 3 + k;
+            colors[vi * 3] = rgb[0];
+            colors[vi * 3 + 1] = rgb[1];
+            colors[vi * 3 + 2] = rgb[2];
+          }
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", posAttr.clone());
+      if (nrmAttr) geo.setAttribute("normal", nrmAttr.clone());
+      geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+      const mat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.45,
+        metalness: 0.08,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -2,
+      });
+      const overlay = new THREE.Mesh(geo, mat);
+      overlay.renderOrder = 2;
+      this.draftOverlayGroup.add(overlay);
+    }
+  }
+
+  // W2-B: Zebra Stripes & Curvature Shading evaluation modes
+  setEvalShadingMode(mode: EvalShadingMode) {
+    if (this.evalShadingMode === mode) return;
+    this.evalShadingMode = mode;
+    this.applyEvalShading();
+    this.invalidate();
+  }
+
+  getEvalShadingMode(): EvalShadingMode {
+    return this.evalShadingMode;
+  }
+
+  private ensureZebraMaterial(): THREE.ShaderMaterial {
+    if (!this.zebraMaterial) {
+      this.zebraMaterial = new THREE.ShaderMaterial({
+        side: THREE.DoubleSide,
+        uniforms: { uFreq: { value: 26.0 } },
+        vertexShader: `
+          varying vec3 vViewNormal;
+          varying vec3 vViewPos;
+          void main() {
+            vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+            vViewPos = -mvPos.xyz;
+            vViewNormal = normalize(normalMatrix * normal);
+            gl_Position = projectionMatrix * mvPos;
+          }
+        `,
+        fragmentShader: `
+          uniform float uFreq;
+          varying vec3 vViewNormal;
+          varying vec3 vViewPos;
+          void main() {
+            vec3 N = normalize(gl_FrontFacing ? vViewNormal : -vViewNormal);
+            vec3 V = normalize(vViewPos);
+            vec3 R = reflect(-V, N);
+            float stripe = sin(R.y * uFreq + R.x * 4.0);
+            float band = smoothstep(-0.12, 0.12, stripe);
+            vec3 col = mix(vec3(0.08, 0.09, 0.11), vec3(0.96, 0.97, 0.99), band);
+            gl_FragColor = vec4(col, 1.0);
+          }
+        `,
+      });
+    }
+    return this.zebraMaterial;
+  }
+
+  private buildCurvatureColors(geo: THREE.BufferGeometry): THREE.BufferAttribute {
+    const pos = geo.getAttribute("position") as THREE.BufferAttribute;
+    const nrm = geo.getAttribute("normal") as THREE.BufferAttribute;
+    const count = pos.count;
+    const colors = new Float32Array(count * 3);
+    const curvVals = new Float32Array(count);
+    const triCount = Math.floor(count / 3);
+    for (let t = 0; t < triCount; t++) {
+      const i0 = t * 3, i1 = t * 3 + 1, i2 = t * 3 + 2;
+      const p0 = new THREE.Vector3(pos.getX(i0), pos.getY(i0), pos.getZ(i0));
+      const p1 = new THREE.Vector3(pos.getX(i1), pos.getY(i1), pos.getZ(i1));
+      const p2 = new THREE.Vector3(pos.getX(i2), pos.getY(i2), pos.getZ(i2));
+      const n0 = new THREE.Vector3(nrm.getX(i0), nrm.getY(i0), nrm.getZ(i0));
+      const n1 = new THREE.Vector3(nrm.getX(i1), nrm.getY(i1), nrm.getZ(i1));
+      const n2 = new THREE.Vector3(nrm.getX(i2), nrm.getY(i2), nrm.getZ(i2));
+      const k01 = n1.clone().sub(n0).length() / Math.max(0.5, p1.distanceTo(p0));
+      const k12 = n2.clone().sub(n1).length() / Math.max(0.5, p2.distanceTo(p1));
+      const k20 = n0.clone().sub(n2).length() / Math.max(0.5, p0.distanceTo(p2));
+      const kAvg = (k01 + k12 + k20) / 3;
+      curvVals[i0] = curvVals[i1] = curvVals[i2] = kAvg;
+    }
+    // Map curvature -> SolidWorks rainbow (blue flat -> cyan -> green -> yellow -> red high)
+    for (let i = 0; i < count; i++) {
+      const t = Math.min(1, Math.max(0, curvVals[i]! / 0.25));
+      let r = 0, g = 0, b = 0;
+      if (t < 0.25) {
+        const s = t / 0.25;
+        r = 0.12; g = 0.35 + 0.55 * s; b = 0.92;
+      } else if (t < 0.5) {
+        const s = (t - 0.25) / 0.25;
+        r = 0.12 + 0.15 * s; g = 0.90; b = 0.92 * (1 - s);
+      } else if (t < 0.75) {
+        const s = (t - 0.5) / 0.25;
+        r = 0.27 + 0.70 * s; g = 0.90 - 0.10 * s; b = 0.08;
+      } else {
+        const s = (t - 0.75) / 0.25;
+        r = 0.97; g = 0.80 * (1 - s) + 0.12 * s; b = 0.08;
+      }
+      colors[i * 3] = r;
+      colors[i * 3 + 1] = g;
+      colors[i * 3 + 2] = b;
+    }
+    return new THREE.BufferAttribute(colors, 3);
+  }
+
+  private applyEvalShading() {
+    for (const b of this.bodyCache) {
+      let base = this.baseBodyMats.get(b.mesh);
+      if (!base && b.mesh.material instanceof THREE.MeshStandardMaterial) {
+        base = b.mesh.material;
+        this.baseBodyMats.set(b.mesh, base);
+      }
+      if (!base) continue;
+      if (this.evalShadingMode === "zebra") {
+        b.mesh.material = this.ensureZebraMaterial();
+      } else if (this.evalShadingMode === "curvature") {
+        if (!b.mesh.geometry.getAttribute("color")) {
+          b.mesh.geometry.setAttribute("color", this.buildCurvatureColors(b.mesh.geometry));
+        }
+        b.mesh.material = new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 0.4,
+          metalness: 0.1,
+          side: THREE.DoubleSide,
+        });
+      } else {
+        b.mesh.material = base;
+      }
+    }
   }
 
   private resizePlanesToScene() {
@@ -3050,6 +3276,8 @@ export class Viewport {
     }
     this.silhouetteDirty = true;
     this.applyStyle();
+    this.applyEvalShading(); // W2-B
+    this.rebuildDraftOverlay(); // W2-B
   }
 
   private buildBodyObject(b: BodyViewEx): BuiltBody {
@@ -3062,7 +3290,7 @@ export class Viewport {
 
     const isSurface = !!b.isSurface;
     const mat = new THREE.MeshStandardMaterial({
-      color: b.appearance?.color ?? (isSurface ? "#72b4d8" : SCENE_THEMES[resolveSceneThemeKey(this.scenePreset)].bodyColor),
+      color: b.appearance?.color ?? (isSurface ? "#72b4d8" : (b.color ?? SCENE_THEMES[resolveSceneThemeKey(this.scenePreset)].bodyColor)),
       metalness: b.appearance?.metalness ?? (isSurface ? 0.12 : 0.22),
       roughness: b.appearance?.roughness ?? (isSurface ? 0.36 : 0.42),
       transparent: isSurface || (b.appearance?.opacity ?? 1) < 0.99,
@@ -3075,6 +3303,7 @@ export class Viewport {
       polygonOffsetUnits: 1,
     });
     const mesh = new THREE.Mesh(geo, mat);
+    this.baseBodyMats.set(mesh, mat); // W2-B
     mesh.userData.bodyId = b.id;
     mesh.userData.isSurface = isSurface;
     if (isSurface) mesh.renderOrder = 4;
@@ -3193,7 +3422,8 @@ export class Viewport {
     for (const b of this.bodyCache) {
       const app = this.bodyAppearances.get(b.id) ?? b.appearance;
       const isHidden = b.hidden || app?.visible === false || this.visibility.hiddenIds.has(b.id);
-      const mat = b.mesh.material as THREE.MeshStandardMaterial;
+      const mat = (this.baseBodyMats.get(b.mesh) ?? b.mesh.material) as THREE.MeshStandardMaterial; // W2-B: safe when zebra/curvature active
+      if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
       const wasTransparent = mat.transparent;
       const wasClipped = !!mat.clippingPlanes;
 

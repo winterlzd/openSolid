@@ -337,6 +337,22 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 ---
 
+### W2-B 高级零件特征、3D 曲线、实体直接编辑与材质/拔模评估（MCP 扩展）
+
+- **`create_feature` / `build_part`**：
+  - 扫描切除 / 放样切除 / 边界凸台与边界切除：`kind` 支持 `sweep` / `loft` / `boundary`（`op: "boss"|"cut"`，或便捷别名 `sweep_cut` / `loft_cut` / `boundary_cut`），`sweep` 亦可通过 `pathCurveId` 沿 3D 螺旋线/投影曲线/组合曲线扫描。
+  - 实体与高级特征：`kind` 新增 `splitLine`（分割线）、`thread`（物理螺旋螺纹：`threadOp: "cut"|"extrude"`, `threadStandard`, `threadSize`, `threadPitch`, `threadStartOffset`, `threadLeftHand`）、`dome`（圆顶：`depth`, `reverse`, `elliptical`, `continuousDome`）、`wrap`（包覆：`wrapType: "emboss"|"deboss"|"scribe"`, `thickness`）、`splitBody`（分割实体：`mirrorPlane`/`faceTopoId`/`sketchId`, `consumeBodies`, `consumeCut`）、`moveCopyBody`（移动/复制实体：`bodyIndices`, `delta`, `rotX/Y/Z`, `copy`, `count`）、`deleteKeepBody`（删除/保留实体：`bodyIndices`, `keepBodies`）、`curvePattern`（曲线驱动阵列：`pathCurveId`/`pathSketchId`, `count`, `distance`, `equalSpacing`, `tangentAlign`）、`sketchPattern`（草图驱动阵列：`sketchId` 或内联 `points`）。
+  - 圆角与缩放增强：`fillet` 支持 `filletType: "variable"`（`radiusStart`/`radiusMid`/`radiusEnd`）与 `"full_round"`（3 个相邻面 `faceTopoIds`）；`scale` 支持非均匀缩放（`scaleX`/`scaleY`/`scaleZ`）。
+- **`ref_geom`**：
+  - `action: "add_curve"`（`kind: "helix"|"projected"|"composite"`）与 `delete_curve` 管理 3D 参数化曲线；
+  - `action: "set_material"`（`materialId`, 可选 `bodyId`）与 `clear_material` 指定标准 SolidWorks 工程材料库（12 种金属/塑料/木材），自动驱动 `inspect(what="mass")` 密度计算。
+- **`inspect`（零原始网格输出）**：
+  - `what: "curves"` 返回 3D 曲线紧凑摘要（`id`/`name`/`kind`/`length`/`pointCount`/`closed`）；
+  - `what: "materials"` 返回 12 种标准材料目录及当前零件/实体材质；
+  - `what: "draft_analysis"`（可选 `normal` 拔模方向与 `angle` 基准角）返回正拔模/需要拔模/负拔模面计数、面积与逐面 `topoId` 角度分类。
+
+---
+
 ## 6. 持续维护规范（强制执行）
 
 **后续凡是对 openSolid Desktop 进行任何建模内核、服务接口或文档能力变更，都必须同步适配 MCP 层，避免桌面能力与 AI Agent 能力脱节：**

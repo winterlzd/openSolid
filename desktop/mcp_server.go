@@ -157,7 +157,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"what"},
 			"properties": map[string]any{
-				"what":       map[string]any{"type": "string", "enum": []string{"state", "summary", "runtime", "dependencies", "design", "dimxpert", "exact", "profile", "faces", "edges", "surfaces", "features", "sketches", "ref_geom", "mass", "check", "measure", "section", "hole_standards", "sheet_metal", "flat_pattern"}},
+				"what":       map[string]any{"type": "string", "enum": []string{"state", "summary", "runtime", "dependencies", "design", "dimxpert", "exact", "profile", "faces", "edges", "surfaces", "features", "sketches", "ref_geom", "mass", "check", "measure", "section", "hole_standards", "sheet_metal", "flat_pattern", "curves", "materials", "draft_analysis"}},
 				"id":         strT,
 				"sketchId":   strT,
 				"featureId":  strT,
@@ -169,6 +169,7 @@ func (a *mcpAdapter) registerTools() {
 				"normal":     vecT,
 				"origin":     vecT,
 				"density":    numT,
+				"angle":      numT, // W2-B: required draft angle deg for draft_analysis
 				"refs":       objArr,
 				"limit":      intT,
 				"params":     objT,
@@ -212,7 +213,7 @@ func (a *mcpAdapter) registerTools() {
 			"required": []string{"kind"},
 			"properties": map[string]any{
 				"ifRevision":  intT,
-				"kind":        map[string]any{"type": "string", "enum": []string{"extrude", "revolve", "sweep", "loft", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "mirror", "scale", "combine", "surfaceExtrude", "surfaceRevolve", "surfaceSweep", "surfaceLoft", "surfacePlanar", "surfaceOffset", "surfaceTrim", "surfaceKnit", "surfaceThicken", "surfaceCut", "dimxpert", "baseFlange", "edgeFlange", "miterFlange", "hem", "jog", "sketchedBend", "closedCorner", "vent", "unfold", "fold"}},
+				"kind":        map[string]any{"type": "string", "enum": []string{"extrude", "revolve", "sweep", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "surfaceExtrude", "surfaceRevolve", "surfaceSweep", "surfaceLoft", "surfacePlanar", "surfaceOffset", "surfaceTrim", "surfaceKnit", "surfaceThicken", "surfaceCut", "dimxpert", "baseFlange", "edgeFlange", "miterFlange", "hem", "jog", "sketchedBend", "closedCorner", "vent", "unfold", "fold"}},
 				"op":          map[string]any{"type": "string", "enum": []string{"boss", "cut", "surface"}},
 				"sketchId":    strT,
 				"plane":       strT,
@@ -283,13 +284,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
-		Description: "Planes, axes, points, CSYS. Pass options top-level or in params.",
+		Description: "Planes, axes, points, CSYS, 3D curves, materials. Pass options top-level or in params.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":     map[string]any{"type": "string", "enum": []string{"add_plane", "add_axis", "delete_plane", "delete_axis", "add_point", "update_point", "delete_point", "add_csys", "update_csys", "delete_csys"}},
+				"action":     map[string]any{"type": "string", "enum": []string{"add_plane", "add_axis", "delete_plane", "delete_axis", "add_point", "update_point", "delete_point", "add_csys", "update_csys", "delete_csys", "add_curve", "delete_curve", "set_material", "clear_material"}},
 				"id":         strT,
 				"name":       strT,
 				"kind":       strT,
