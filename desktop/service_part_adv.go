@@ -144,6 +144,7 @@ func (s *Solid) DeleteCurve3D(id string) (Snapshot, error) {
 	s.rebuildTabLocked(t)
 	t.last = "已删除 " + c.Name
 	t.rev++
+	t.bodyRev++
 	t.syncDirty()
 	return s.unlockAndNotify(false), nil
 }
@@ -202,6 +203,7 @@ func (s *Solid) ClearMaterial(bodyID string) (Snapshot, error) {
 	t.rev++
 	t.last = "已移除材质指定"
 	t.syncDirty()
+	s.propagatePartUpdateLocked(t.id, t.path)
 	return s.unlockAndNotify(false), nil
 }
 

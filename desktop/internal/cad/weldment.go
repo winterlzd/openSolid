@@ -369,8 +369,8 @@ func LookupStructuralProfile(standard, profileType, size string) (StructuralProf
 			}
 		}
 	}
-	// Fallback: first profile of requested type
-	if pt != "" {
+	// Fallback: first profile of requested type when no specific size was requested.
+	if pt != "" && szNorm == "" {
 		for _, r := range baseStructuralProfiles {
 			if r.ptype == pt {
 				return makeProfileSpec(std, r), true

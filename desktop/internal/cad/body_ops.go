@@ -530,13 +530,7 @@ func BuildDome(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, error) {
 		}
 		tess := body.BuildTessellation("dome")
 		for _, ref := range selectedByBody[bi] {
-			var fg *FaceGroup
-			for i := range tess.FaceGroups {
-				if tess.FaceGroups[i].ID == ref.TopoID {
-					fg = &tess.FaceGroups[i]
-					break
-				}
-			}
+			fg := matchFaceGroupByRef(tess, ref)
 			if fg == nil {
 				continue
 			}
@@ -710,6 +704,46 @@ func BuildDome(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, error) {
 	return outBodies, effect, nil
 }
 
+// matchFaceGroupByRef locates the tessellation FaceGroup matching ref by TopoID,
+// falling back to Point + Normal matching when TopoID is empty.
+func matchFaceGroupByRef(tess *Tessellation, ref FaceRef) *FaceGroup {
+	if tess == nil {
+		return nil
+	}
+	if ref.TopoID != "" {
+		for i := range tess.FaceGroups {
+			if tess.FaceGroups[i].ID == ref.TopoID {
+				return &tess.FaceGroups[i]
+			}
+		}
+		return nil
+	}
+	rn := ref.Normal.Unit()
+	hasNorm := rn.Len() > 0.5
+	bestIdx := -1
+	bestScore := math.Inf(1)
+	for i := range tess.FaceGroups {
+		fg := &tess.FaceGroups[i]
+		fn := fg.Normal.Unit()
+		if hasNorm && fn.Len() > 0.5 && fn.Dot(rn) < 0.85 {
+			continue
+		}
+		dist := ref.Point.Dist(fg.Origin)
+		if fg.Planar && fn.Len() > 0.5 {
+			planeDist := math.Abs(ref.Point.Sub(fg.Origin).Dot(fn))
+			dist = planeDist*10 + dist*0.1
+		}
+		if dist < bestScore {
+			bestScore = dist
+			bestIdx = i
+		}
+	}
+	if bestIdx >= 0 {
+		return &tess.FaceGroups[bestIdx]
+	}
+	return nil
+}
+
 // extractFaceGroupBoundary extracts the outer boundary vertex loop of a FaceGroup from a Tessellation.
 func extractFaceGroupBoundary(tess *Tessellation, fg FaceGroup) []Vec3 {
 	type vKey struct{ x, y, z int64 }
@@ -831,12 +865,9 @@ func BuildWrap(bodies []*Mesh, sk *Sketch, f *Feature) ([]*Mesh, *Mesh, error) {
 			continue
 		}
 		tess := bodies[bi].BuildTessellation("wrap")
-		for _, fg := range tess.FaceGroups {
-			if fg.ID == refs[0].TopoID {
-				targetBi = bi
-				targetFG = fg
-				break
-			}
+		if fg := matchFaceGroupByRef(tess, refs[0]); fg != nil {
+			targetBi = bi
+			targetFG = *fg
 		}
 		if targetBi >= 0 {
 			break
@@ -1293,11 +1324,18 @@ func BuildMoveCopyBody(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, error) {
 			targetIdxs[i] = i
 		}
 	}
+	seen := make(map[int]bool, len(targetIdxs))
+	deduped := make([]int, 0, len(targetIdxs))
 	for _, idx := range targetIdxs {
 		if idx < 0 || idx >= len(bodies) {
 			return nil, nil, fmt.Errorf("实体索引 %d 超出范围", idx)
 		}
+		if !seen[idx] {
+			seen[idx] = true
+			deduped = append(deduped, idx)
+		}
 	}
+	targetIdxs = deduped
 
 	// Build single-step rigid transform matrix.
 	stepMat := func(mult float64) Mat4 {
@@ -1569,17 +1607,11 @@ func (d *Document) BuildFullRoundFillet(f *Feature, res *BuildResult) (*Mesh, er
 	tess := body.BuildTessellation("fullround")
 	var fgs [3]FaceGroup
 	for idx := 0; idx < 3; idx++ {
-		found := false
-		for _, fg := range tess.FaceGroups {
-			if fg.ID == selectedByBody[targetBi][idx].TopoID {
-				fgs[idx] = fg
-				found = true
-				break
-			}
-		}
-		if !found {
+		fg := matchFaceGroupByRef(tess, selectedByBody[targetBi][idx])
+		if fg == nil {
 			return nil, fmt.Errorf("找不到完整圆角的第 %d 个面", idx+1)
 		}
+		fgs[idx] = *fg
 	}
 
 	// Side faces 0 and 2, Center face 1.

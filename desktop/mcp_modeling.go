@@ -1739,7 +1739,8 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			}
 			in.SketchID = sk.ID
 		}
-		if in.HoleType == "" {
+		switch strings.ToLower(strings.TrimSpace(in.HoleType)) {
+		case "":
 			if in.Counterbore > 0 {
 				in.HoleType = "counterbore"
 			} else if in.Countersink > 0 {
@@ -1747,6 +1748,16 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			} else {
 				in.HoleType = "hole"
 			}
+		case "hole", "straight", "simple", "drill", "plain", "clearance", "through", "blind":
+			in.HoleType = "hole"
+		case "counterbore", "cbore", "counter_bore", "counter-bore":
+			in.HoleType = "counterbore"
+		case "countersink", "csink", "counter_sink", "counter-sink":
+			in.HoleType = "countersink"
+		case "tap", "tapped", "thread", "threaded":
+			in.HoleType = "tap"
+		default:
+			return "", fmt.Errorf("unknown holeType %q (valid: straight, hole, counterbore, countersink, tap)", in.HoleType)
 		}
 
 	case cad.FeatFillet, cad.FeatChamfer:

@@ -319,8 +319,8 @@ func TestToolsResourcesPromptsAndErrors(t *testing.T) {
 	if len(callRes.Result.Content) != 1 || !strings.Contains(callRes.Result.Content[0].Text, `"echo":"a<b&c>d"`) {
 		t.Fatalf("unexpected content: %+v", callRes.Result.Content)
 	}
-	if callRes.Result.StructuredContent == nil {
-		t.Fatalf("expected structuredContent to be populated")
+	if callRes.Result.StructuredContent != nil {
+		t.Fatalf("expected structuredContent to be omitted by default to avoid 2x token duplication, got %+v", callRes.Result.StructuredContent)
 	}
 
 	// tools/call returning ErrorResult -> isError: true
