@@ -54,6 +54,7 @@ type ProjectedViewResult struct {
 	BoundsMax     Vec2              `json:"boundsMax"`
 	CompAnchors   map[string]Vec2   `json:"compAnchors,omitempty"`
 	Error         string            `json:"error,omitempty"`
+	Ext           *ViewExtResult    `json:"ext,omitempty"` // port-drawing-ext
 }
 
 // DrawingBuildResult holds the evaluated sheet dimensions and projected views for one sheet.
@@ -63,6 +64,7 @@ type DrawingBuildResult struct {
 	SheetHeight float64                         `json:"sheetHeight"`
 	Views       map[string]*ProjectedViewResult `json:"views"`
 	Warnings    []string                        `json:"warnings,omitempty"`
+	ExtPrims    []DrawPrim                      `json:"extPrims,omitempty"` // port-drawing-ext
 }
 
 // viewFrame constructs the right-handed orthonormal projection basis (right, up, viewDir)
@@ -268,15 +270,15 @@ func (doc *DrawingDoc) Rebuild(sheetID string, resolver PartResolver) *DrawingBu
 	ensureSheetNonNil(sh)
 	res.SheetWidth, res.SheetHeight = PaperDimensions(sh.PaperSize, sh.Orientation)
 
-	// Evaluate base views first, then derived views (projected -> section -> detail).
+	// Evaluate base views first, then derived views (projected -> auxiliary -> section -> detail).
 	evalOrder := make([]*DrawingView, 0, len(sh.Views))
 	for _, v := range sh.Views {
-		if v.Kind != "section" && v.Kind != "detail" && v.Kind != "projected" {
+		if v.Kind != "section" && v.Kind != "detail" && v.Kind != "projected" && v.Kind != "auxiliary" {
 			evalOrder = append(evalOrder, v)
 		}
 	}
 	for _, v := range sh.Views {
-		if v.Kind == "projected" {
+		if v.Kind == "projected" || v.Kind == "auxiliary" {
 			evalOrder = append(evalOrder, v)
 		}
 	}
@@ -355,6 +357,24 @@ func (doc *DrawingDoc) Rebuild(sheetID string, resolver PartResolver) *DrawingBu
 			}{asmDoc, asmBuild}
 		}
 
+		// port-drawing-ext: Auxiliary view projects orthogonal to a selected angled edge on parent view.
+		if v.Kind == "auxiliary" {
+			pCtx := ctxByView[v.ParentViewID]
+			if pCtx == nil || v.Ext == nil || v.Ext.Auxiliary == nil {
+				res.Views[v.ID] = &ProjectedViewResult{
+					ViewID: v.ID, Scale: scale,
+					VisibleLines: []Line2D{}, HiddenLines: []Line2D{},
+					Error: "辅助视图缺少父视图或参考边",
+				}
+				continue
+			}
+			pRes, aCtx := buildAuxiliaryView(v, pCtx, bodies, scale)
+			applyViewModifiers(v, parent, pRes, aCtx, resolver)
+			res.Views[v.ID] = pRes
+			ctxByView[v.ID] = aCtx
+			continue
+		}
+
 		// Section view cuts bodies along parent's SectionLine and generates cross-hatching.
 		if v.Kind == "section" {
 			pCtx := ctxByView[v.ParentViewID]
@@ -366,7 +386,8 @@ func (doc *DrawingDoc) Rebuild(sheetID string, resolver PartResolver) *DrawingBu
 				}
 				continue
 			}
-			pRes, sCtx := buildSectionView(v, pCtx, bodies, scale)
+			pRes, sCtx := buildSectionViewExt(v, pCtx, bodies, scale) // port-drawing-ext
+			applyViewModifiers(v, parent, pRes, sCtx, resolver)       // port-drawing-ext
 			res.Views[v.ID] = pRes
 			ctxByView[v.ID] = sCtx
 			continue
@@ -394,12 +415,14 @@ func (doc *DrawingDoc) Rebuild(sheetID string, resolver PartResolver) *DrawingBu
 		if len(pRes.ShadedTris) > 0 {
 			pRes.ShadedPaths = pRes.shadePaths(res.SheetHeight)
 		}
-		res.Views[v.ID] = pRes
-		ctxByView[v.ID] = &viewEvalContext{
+		vCtx := &viewEvalContext{
 			right: right, up: up, viewDir: vd,
 			modelCenter: center, scale: scale, pos: v.Pos,
 			bodies: bodies,
 		}
+		applyViewModifiers(v, parent, pRes, vCtx, resolver) // port-drawing-ext
+		res.Views[v.ID] = pRes
+		ctxByView[v.ID] = vCtx
 	}
 
 	res.refreshDimensions(sh)
@@ -429,6 +452,7 @@ func (doc *DrawingDoc) Rebuild(sheetID string, resolver PartResolver) *DrawingBu
 	}
 
 	res.refreshBalloons(sh)
+	evaluateDrawingSheetExt(sh, res) // port-drawing-ext
 	for _, v := range sh.Views {
 		if pv := res.Views[v.ID]; pv != nil && v.ShowLabel && pv.Error == "" {
 			pv.Caption = projectionCaption(v, pv)
@@ -882,6 +906,21 @@ func projectBodiesHLR(
 					}
 				}
 			}
+			// port-drawing-ext: also project cylindrical FaceGroups aligned with viewDir
+			for _, fg := range tess.FaceGroups {
+				if fg.SurfaceKind == SurfaceCylinder && fg.Radius > 1e-4 && math.Abs(fg.Normal.Unit().Dot(viewDir)) > 0.995 {
+					baseC, _, _ := extFaceGroupBoundsAndCentroid(tess, fg)
+					for _, compC := range extSplitFaceGroupComponents(tess, fg, baseC) {
+						c2, _ := projPt(compC)
+						out.Circles = append(out.Circles, ProjectedCircle{
+							Center: c2,
+							Radius: fg.Radius * scale,
+							ModelR: fg.Radius,
+							CompID: body.compID,
+						})
+					}
+				}
+			}
 		}
 
 		for _, rawMesh := range body.meshes {
@@ -973,8 +1012,17 @@ func projectBodiesHLR(
 							sharpThresh = math.Cos(40.0 * math.Pi / 180.0)
 						}
 					}
-					if dotN < sharpThresh || (hasFaceIDs && m.FaceIDs[t0] != m.FaceIDs[t1] && dotN < cosCoplanar) {
+					if dotN < sharpThresh {
 						kind = "sharp"
+					} else if hasFaceIDs && m.FaceIDs[t0] != m.FaceIDs[t1] {
+						// port-drawing-ext: smooth seam between distinct faces where at least one is curved is a tangent edge.
+						sf0, ok0 := m.Faces[m.FaceIDs[t0]]
+						sf1, ok1 := m.Faces[m.FaceIDs[t1]]
+						if (ok0 && !sf0.Planar) || (ok1 && !sf1.Planar) {
+							kind = "tangent"
+						} else if dotN < cosCoplanar {
+							kind = "sharp"
+						}
 					} else if (d0 > silEps && d1 <= silEps) || (d1 > silEps && d0 <= silEps) {
 						// Silhouette edge on curved surface (skip edges where both tris are back-facing).
 						kind = "silhouette"
@@ -1424,6 +1472,8 @@ func projectionCaption(v *DrawingView, pv *ProjectedViewResult) string {
 		label = fmt.Sprintf("剖面 %s-%s", v.SectionLine.Label, v.SectionLine.Label)
 	} else if v.Kind == "detail" && v.DetailCircle != nil && v.DetailCircle.Label != "" {
 		label = "局部视图 " + v.DetailCircle.Label
+	} else if v.Kind == "auxiliary" && v.Ext != nil && v.Ext.Auxiliary != nil && v.Ext.Auxiliary.Label != "" { // port-drawing-ext
+		label = "辅助视图 " + v.Ext.Auxiliary.Label
 	}
 	if v.Exploded && !strings.Contains(label, "爆炸") {
 		label += " (爆炸)"

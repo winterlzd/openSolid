@@ -61,6 +61,9 @@ type SectionLineSpec struct {
 	Start   Vec2   `json:"start"` // sheet mm on parent view
 	End     Vec2   `json:"end"`   // sheet mm on parent view
 	FlipDir bool   `json:"flipDir,omitempty"`
+	// port-drawing-ext: extended section modes ("straight"|"offset"|"half"|"aligned") and polyline vertices
+	Mode   string `json:"mode,omitempty"`
+	Points []Vec2 `json:"points,omitempty"`
 }
 
 // DetailCircleSpec defines a circular zoom region placed on a parent view for a detail view.
@@ -93,6 +96,7 @@ type DrawingView struct {
 	SectionLine      *SectionLineSpec  `json:"sectionLine,omitempty"`
 	DetailCircle     *DetailCircleSpec `json:"detailCircle,omitempty"`
 	ShowLabel        bool              `json:"showLabel"`
+	Ext              *DrawingViewExt   `json:"ext,omitempty"` // port-drawing-ext
 }
 
 // BOMRow is one aggregated Bill of Materials line item for an assembly drawing.
@@ -191,9 +195,15 @@ type DrawingSheet struct {
 	BOMTables        []*BOMTable          `json:"bomTables"`
 	Balloons         []*DrawingBalloon    `json:"balloons"`
 	Controls         []DrawingControl     `json:"controls,omitempty"`
-	Dimensions       []*DrawingDimension  `json:"dimensions"`
-	Notes            []*DrawingNote       `json:"notes"`
-	Centermarks      []*DrawingCentermark `json:"centermarks"`
+	Dimensions       []*DrawingDimension     `json:"dimensions"`
+	Notes            []*DrawingNote          `json:"notes"`
+	Centermarks      []*DrawingCentermark    `json:"centermarks"`
+	Welds            []*DrawingWeld          `json:"welds,omitempty"`          // port-drawing-ext
+	HoleCallouts     []*DrawingHoleCallout   `json:"holeCallouts,omitempty"`   // port-drawing-ext
+	Centerlines      []*DrawingCenterline    `json:"centerlines,omitempty"`    // port-drawing-ext
+	HoleTables       []*DrawingHoleTable     `json:"holeTables,omitempty"`     // port-drawing-ext
+	RevisionTables   []*DrawingRevisionTable `json:"revisionTables,omitempty"` // port-drawing-ext
+	Ext              *DrawingSheetExt        `json:"ext,omitempty"`            // port-drawing-ext
 }
 
 // DrawingDoc is the root persistent document for an openSolid 2D drawing (.osdrw).
@@ -428,7 +438,9 @@ func UnmarshalDrawing(data []byte) (*DrawingDoc, error) {
 		d.Sheets = []*DrawingSheet{}
 	}
 	for _, sh := range d.Sheets {
-		if sh == nil || containsNil(sh.Views) || containsNil(sh.BOMTables) || containsNil(sh.Balloons) || containsNil(sh.Dimensions) || containsNil(sh.Notes) || containsNil(sh.Centermarks) {
+		if sh == nil || containsNil(sh.Views) || containsNil(sh.BOMTables) || containsNil(sh.Balloons) || containsNil(sh.Dimensions) || containsNil(sh.Notes) || containsNil(sh.Centermarks) ||
+			containsNil(sh.Welds) || containsNil(sh.HoleCallouts) || containsNil(sh.Centerlines) || containsNil(sh.HoleTables) || containsNil(sh.RevisionTables) ||
+			sheetExtHasNil(sh) { // port-drawing-ext
 			return nil, fmt.Errorf("工程图包含空图纸、视图或标注")
 		}
 		if loadedVer < finishDrawingVersion {
@@ -520,6 +532,23 @@ func ensureSheetNonNil(sh *DrawingSheet) {
 	if sh.Centermarks == nil {
 		sh.Centermarks = []*DrawingCentermark{}
 	}
+	// port-drawing-ext
+	if sh.Welds == nil {
+		sh.Welds = []*DrawingWeld{}
+	}
+	if sh.HoleCallouts == nil {
+		sh.HoleCallouts = []*DrawingHoleCallout{}
+	}
+	if sh.Centerlines == nil {
+		sh.Centerlines = []*DrawingCenterline{}
+	}
+	if sh.HoleTables == nil {
+		sh.HoleTables = []*DrawingHoleTable{}
+	}
+	if sh.RevisionTables == nil {
+		sh.RevisionTables = []*DrawingRevisionTable{}
+	}
+	ensureSheetExtNonNil(sh)
 }
 
 // ProjectedViewOrientation computes the derived standard view orientation when projecting

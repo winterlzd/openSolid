@@ -175,6 +175,7 @@ func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
 			}
 			c.restore()
 		}
+		renderPDFViewExt(c, pv) // port-drawing-ext
 		// View label
 		if v.ShowLabel {
 			pos := projectionCaptionPosition(sh, v, pv)
@@ -190,7 +191,7 @@ func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
 		if v == nil {
 			continue
 		}
-		if v.Kind == "section" && v.SectionLine != nil {
+		if v.Kind == "section" && v.SectionLine != nil && SectionLineIsStraight(v.SectionLine) { // port-drawing-ext
 			sl := v.SectionLine
 			c.save()
 			c.setStrokeHex("#111111")
@@ -369,6 +370,10 @@ func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
 		}
 		c.restore()
 	}
+
+	// 10. port-drawing-ext: Welds, Hole Callouts, Centerlines, Hole & Revision Tables, Extended Views/Detailing
+	renderPDFExtAnnotations(c, sh)
+	renderPDFSheetExt(c, build)
 
 	return pdfPage{sw * pdfMMToPt, shH * pdfMMToPt, c}
 }

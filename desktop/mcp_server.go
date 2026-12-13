@@ -345,13 +345,14 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "drawing",
-		Description: "Views, BOM, finish, GD&T. Extra options top-level or in params.",
+		Description: "Views, BOM, finish, GD&T, detailing, tables. Extra options top-level or in params.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":      map[string]any{"enum": []string{"create_from_doc", "add_sheet", "switch_sheet", "update_sheet", "standard_3views", "add_view", "move_view", "delete_view", "add_dimension", "reattach_dimension", "move_dimension", "import_pmi", "control", "set_tolerance", "delete_dimension", "add_note", "add_bom", "edit_bom", "auto_balloon", "auto_centermarks", "inspect"}},
+				"action":      map[string]any{"enum": []string{"create_from_doc", "add_sheet", "switch_sheet", "update_sheet", "standard_3views", "add_view", "move_view", "delete_view", "add_dimension", "reattach_dimension", "move_dimension", "import_pmi", "control", "set_tolerance", "delete_dimension", "add_note", "add_bom", "edit_bom", "auto_balloon", "auto_centermarks", "auxiliary", "break", "crop", "broken_out", "alt_pos", "tangent", "hatch", "ordinate", "chamfer", "import_items", "add_weld", "add_hole_callout", "add_centerline", "auto_centerlines", "add_hole_table", "add_revision_table", "add_revision_row", "delete_annotation", "inspect"}},
+				"id":          strT,
 				"sourceDocId": strT,
 				"sheetId":     strT,
 				"viewId":      strT,

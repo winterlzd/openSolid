@@ -6,6 +6,7 @@ import type {
   DrawingViewInput,
   DrawingViewSummary,
   TitleBlock,
+  Vec2, // port-drawing-ext
 } from "./mygo";
 import {
   escapeHTML,
@@ -52,10 +53,14 @@ export function formatScaleRatio(scale: number): string {
 
 export function formatDrawingViewLabel(v: DrawingViewSummary["view"]): string {
   if (v.kind === "section" && v.sectionLine) {
-    return `剖面视图 ${v.sectionLine.label}-${v.sectionLine.label}`;
+    const modeTag = v.sectionLine.mode === "offset" ? "阶梯剖面" : v.sectionLine.mode === "half" ? "半剖视图" : v.sectionLine.mode === "aligned" ? "旋转剖视" : "剖面视图";
+    return `${modeTag} ${v.sectionLine.label}-${v.sectionLine.label}`;
   }
   if (v.kind === "detail" && v.detailCircle) {
     return `局部视图 ${v.detailCircle.label}`;
+  }
+  if (v.kind === "auxiliary" && v.ext?.auxiliary) { // port-drawing-ext
+    return `辅助视图 ${v.ext.auxiliary.label}`;
   }
   const orient = VIEW_ORIENT_LABELS[v.orientation] ?? v.orientation;
   const suffix = v.exploded ? " - 爆炸" : "";
@@ -1178,4 +1183,439 @@ export function makeDrawingViewInput(draft: ModelViewDraft, sourceKind: "part" |
     pos: { x: draft.posX, y: draft.posY },
     showLabel: draft.showLabel,
   };
+}
+
+// --- port-drawing-ext: Advanced Drawing Views, Detailing & Missing Annotations/Tables PropertyManagers ---
+
+export type DrawingViewsExtTool =
+  | "auxiliary"
+  | "sectionOffset"
+  | "sectionHalf"
+  | "sectionAligned"
+  | "breakView"
+  | "brokenOut"
+  | "cropView"
+  | "altPos"
+  | "tangentEdges"
+  | "areaHatch"
+  | "ordinateDim"
+  | "chamferDim"
+  | "importModelItems"
+  | "weld"
+  | "holeCallout"
+  | "centerline"
+  | "holeTable"
+  | "revisionTable";
+
+export interface DrawingWeldDraft {
+  weldType: string;
+  side: string;
+  size: string;
+  length: string;
+  pitch: string;
+  allAround: boolean;
+  fieldWeld: boolean;
+  tailNote: string;
+}
+
+export function defaultDrawingWeldDraft(): DrawingWeldDraft {
+  return {
+    weldType: "fillet",
+    side: "arrow",
+    size: "5",
+    length: "",
+    pitch: "",
+    allAround: false,
+    fieldWeld: false,
+    tailNote: "",
+  };
+}
+
+export interface DrawingViewsExtHandlers {
+  close(): void;
+  addAuxiliary(parentViewId: string, label: string, start: Vec2, end: Vec2, flip: boolean, scale: number): void;
+  addExtSection(parentViewId: string, mode: "offset" | "half" | "aligned", label: string, pts: Vec2[], flip: boolean): void;
+  setBreak(viewId: string, style: string, gap: number, axis: string, from: number, to: number): void;
+  clearBreak(viewId: string): void;
+  addBrokenOut(viewId: string, depth: number, spline: boolean, pts: Vec2[]): void;
+  removeBrokenOut(viewId: string): void;
+  setCrop(viewId: string, shape: "circle" | "polygon", cx: number, cy: number, radius: number, pts: Vec2[]): void;
+  clearCrop(viewId: string): void;
+  addAltPos(viewId: string, name: string, dx: number, dy: number, dz: number, rotDeg: number, exploded: boolean): void;
+  removeAltPos(viewId: string): void;
+  setTangentEdges(viewId: string, mode: "visible" | "phantom" | "removed"): void;
+  addHatch(viewId: string, pattern: string, scale: number, angle: number, color: string, pts: Vec2[]): void;
+  deleteHatch(id: string): void;
+  addOrdinate(viewId: string, axis: "horizontal" | "vertical", origin: Vec2, pts: Vec2[], precision: number): void;
+  deleteOrdinate(id: string): void;
+  addChamfer(viewId: string, p1: Vec2, p2: Vec2, textPos: Vec2, distance: number, angle: number, format: string): void;
+  deleteChamfer(id: string): void;
+  importModelItems(viewId: string): void;
+  updateWeldDraft(patch: Partial<DrawingWeldDraft>): void;
+  deleteWeld(id: string): void;
+  deleteHoleCallout(id: string): void;
+  autoCenterlines(viewId: string): void;
+  deleteCenterline(id: string): void;
+  addHoleTable(viewId: string, tagPrefix: string): void;
+  deleteHoleTable(id: string): void;
+  addRevisionTable(): void;
+  addRevisionRow(tableId: string, zone: string, rev: string, description: string, approved: string): void;
+  deleteRevisionTable(id: string): void;
+}
+
+function parsePointsList(raw: string): Vec2[] {
+  const out: Vec2[] = [];
+  for (const seg of raw.split(/[;\n]+/)) {
+    const [x, y] = seg.trim().split(/[,\s]+/).map(Number);
+    if (x !== undefined && y !== undefined && Number.isFinite(x) && Number.isFinite(y)) {
+      out.push({ x, y });
+    }
+  }
+  return out;
+}
+
+export function renderDrawingViewsExtPM(
+  host: HTMLElement,
+  drw: DrawingSheetView,
+  tool: DrawingViewsExtTool,
+  selectedViewId: string,
+  weldDraft: DrawingWeldDraft,
+  handlers: DrawingViewsExtHandlers,
+) {
+  host.replaceChildren();
+  const wrap = document.createElement("div");
+  wrap.className = "property";
+  const views = drw.views ?? [];
+  const defaultVid = views.some((v) => v.view.id === selectedViewId) ? selectedViewId : (views[0]?.view.id ?? "");
+  const curView = views.find((v) => v.view.id === defaultVid);
+  const cx = Math.round(curView?.view.pos.x ?? 120);
+  const cy = Math.round(curView?.view.pos.y ?? 160);
+
+  const metaMap: Record<DrawingViewsExtTool, { title: string; ico: string; tip: string }> = {
+    auxiliary: { title: "辅助视图", ico: "projectedView", tip: "在父视图上点击倾斜参考边的两个端点，或在下方输入端点坐标创建正交辅助视图。" },
+    sectionOffset: { title: "阶梯剖视图", ico: "section", tip: "按多段折线（阶梯）剖切父视图并生成剖面线。" },
+    sectionHalf: { title: "半剖视图", ico: "section", tip: "剖切零件一半并保留另一半外部轮廓，中间以中心线分隔。" },
+    sectionAligned: { title: "旋转剖视图", ico: "section", tip: "沿两条相交剖切面剖切并将第二段旋转展开到同一投影面。" },
+    breakView: { title: "断开视图", ico: "trim", tip: "对细长零件添加水平或竖直断开间隙，视觉缩短同时严格保持真实模型尺寸。" },
+    brokenOut: { title: "局部剖视图", ico: "section", tip: "在视图上以闭合样条/多边形按指定深度切除前景材料并填充剖面线。" },
+    cropView: { title: "剪裁视图", ico: "zoomArea", tip: "仅保留视图中圆形或多边形剪裁边界以内的区域，可随时移除剪裁。" },
+    altPos: { title: "交替位置视图", ico: "drawingView", tip: "以细双点画线在现有视图上叠加零件或装配体的第二位置/姿态。" },
+    tangentEdges: { title: "相切边显示", ico: "eye", tip: "设置所选视图中圆角等相切边的显示样式：实线、双点画线或隐藏。" },
+    areaHatch: { title: "区域剖面线 / 填充", ico: "section", tip: "在视图区域或闭合多边形边界内填充 ANSI/ISO 剖面线或纯色。" },
+    ordinateDim: { title: "坐标尺寸", ico: "dimension", tip: "在视图上点击 0.00 基准原点与测量点，或输入点列生成水平/竖直坐标尺寸。" },
+    chamferDim: { title: "倒角尺寸", ico: "chamfer", tip: "点击倒角边两端点或输入尺寸生成 2 × 45° / C2 格式倒角标注。" },
+    importModelItems: { title: "导入草图/特征尺寸", ico: "dimension", tip: "一键从关联零件 (.osd) 导入草图驱动尺寸及拉伸/孔/圆角/倒角参数（自动去重）。" },
+    weld: { title: "焊接符号", ico: "weld", tip: "设置焊缝参数后，在图纸上依次点击焊缝指向点与基准线位置放置 ISO 2553 焊接符号。" },
+    holeCallout: { title: "孔标注", ico: "holeCallout", tip: "在视图上点击圆孔边线与文字放置点，自动提取直径、通孔/深度及沉孔规格。" },
+    centerline: { title: "中心线", ico: "centerline", tip: "点击两点绘制中心线，或点击下方按钮为圆柱/对称轮廓自动生成中心线。" },
+    holeTable: { title: "孔表", ico: "holeTable", tip: "在视图上依次点击基准原点与表格位置，或直接点击下方按钮自动生成孔表。" },
+    revisionTable: { title: "修订表", ico: "revisionTable", tip: "在图纸上点击放置修订表，或直接添加修订表与新版本记录。" },
+  };
+  const meta = metaMap[tool];
+  const viewOpts = views.map((v) =>
+    `<option value="${escapeHTML(v.view.id)}" ${v.view.id === defaultVid ? "selected" : ""}>${escapeHTML(formatDrawingViewLabel(v.view))}</option>`
+  ).join("");
+  const curTangent = curView?.view.ext?.tangentEdges || "visible";
+
+  let body = "";
+  if (tool === "auxiliary") {
+    body = `
+      <div class="pm-group"><div class="pm-group-hd">参考边设置</div><div class="pm-group-body">
+        <label class="pm-row"><span>父视图</span><select id="w2e-vid">${viewOpts}</select></label>
+        <label class="pm-row"><span>标签</span><input id="w2e-lbl" maxlength="2" placeholder="自动 (A/B)"/></label>
+        <label class="pm-row"><span>起点 (mm)</span><div style="display:flex;gap:4px"><input id="w2e-x1" type="number" value="${cx - 15}" style="width:56px"/><input id="w2e-y1" type="number" value="${cy - 10}" style="width:56px"/></div></label>
+        <label class="pm-row"><span>终点 (mm)</span><div style="display:flex;gap:4px"><input id="w2e-x2" type="number" value="${cx + 15}" style="width:56px"/><input id="w2e-y2" type="number" value="${cy + 15}" style="width:56px"/></div></label>
+        <label class="pm-row"><span>反向观察</span><input id="w2e-flip" type="checkbox"/></label>
+        <label class="pm-row"><span>比例 (0=继承)</span><input id="w2e-scale" type="number" step="0.1" value="0"/></label>
+        <button type="button" class="pm-primary-btn" id="w2e-apply" style="margin-top:6px" ${views.length === 0 ? "disabled" : ""}>生成辅助视图</button>
+      </div></div>`;
+  } else if (tool === "sectionOffset" || tool === "sectionHalf" || tool === "sectionAligned") {
+    const defPts = tool === "sectionOffset"
+      ? `${cx - 20},${cy - 22}; ${cx - 20},${cy}; ${cx + 15},${cy}; ${cx + 15},${cy + 22}`
+      : tool === "sectionHalf"
+        ? `${cx},${cy - 22}; ${cx},${cy}; ${cx + 22},${cy}`
+        : `${cx},${cy - 22}; ${cx},${cy}; ${cx + 18},${cy + 18}`;
+    body = `
+      <div class="pm-group"><div class="pm-group-hd">剖切路径 (图纸 mm)</div><div class="pm-group-body">
+        <label class="pm-row"><span>父视图</span><select id="w2e-vid">${viewOpts}</select></label>
+        <label class="pm-row"><span>剖面代号</span><input id="w2e-lbl" maxlength="2" value="A"/></label>
+        <label class="pm-row"><span>折线顶点</span><textarea id="w2e-pts" rows="3" style="width:100%;font-size:11px">${defPts}</textarea></label>
+        <label class="pm-row"><span>反向观察</span><input id="w2e-flip" type="checkbox"/></label>
+        <button type="button" class="pm-primary-btn" id="w2e-apply" style="margin-top:6px" ${views.length === 0 ? "disabled" : ""}>生成${meta.title}</button>
+      </div></div>`;
+  } else if (tool === "breakView") {
+    body = `
+      <div class="pm-group"><div class="pm-group-hd">断开参数</div><div class="pm-group-body">
+        <label class="pm-row"><span>目标视图</span><select id="w2e-vid">${viewOpts}</select></label>
+        <label class="pm-row"><span>断开方向</span><select id="w2e-axis"><option value="x">竖直断开线（水平缩短）</option><option value="y">水平断开线（竖直缩短）</option></select></label>
+        <label class="pm-row"><span>断开线样式</span><select id="w2e-style"><option value="zigzag">锯齿折线 (Zigzag)</option><option value="small_zigzag">小锯齿 (Small Zigzag)</option><option value="curve">曲线波浪 (Curve)</option><option value="straight">直线 (Straight)</option></select></label>
+        <label class="pm-row"><span>间隙宽度 (mm)</span><input id="w2e-gap" type="number" step="0.5" value="5"/></label>
+        <label class="pm-row"><span>断开范围 (模型mm)</span><div style="display:flex;gap:4px"><input id="w2e-from" type="number" value="-20" style="width:56px"/><input id="w2e-to" type="number" value="20" style="width:56px"/></div></label>
+        <div style="display:flex;gap:6px;margin-top:6px">
+          <button type="button" class="pm-primary-btn" id="w2e-apply" ${views.length === 0 ? "disabled" : ""}>应用断开</button>
+          <button type="button" class="pm-btn" id="w2e-clear" ${views.length === 0 ? "disabled" : ""}>取消断开</button>
+        </div>
+      </div></div>`;
+  } else if (tool === "brokenOut") {
+    body = `
+      <div class="pm-group"><div class="pm-group-hd">局部剖视参数</div><div class="pm-group-body">
+        <label class="pm-row"><span>目标视图</span><select id="w2e-vid">${viewOpts}</select></label>
+        <label class="pm-row"><span>剖切深度 (mm)</span><input id="w2e-depth" type="number" step="1" value="10"/></label>
+        <label class="pm-row"><span>平滑样条边界</span><input id="w2e-spline" type="checkbox" checked/></label>
+        <label class="pm-row"><span>局部边界 (视图相对mm)</span><textarea id="w2e-pts" rows="3" style="width:100%;font-size:11px">-15,-12; 15,-12; 15,12; -15,12</textarea></label>
+        <div style="display:flex;gap:6px;margin-top:6px">
+          <button type="button" class="pm-primary-btn" id="w2e-apply" ${views.length === 0 ? "disabled" : ""}>应用局部剖视</button>
+          <button type="button" class="pm-btn" id="w2e-clear" ${views.length === 0 ? "disabled" : ""}>移除局部剖</button>
+        </div>
+      </div></div>`;
+  } else if (tool === "cropView") {
+    body = `
+      <div class="pm-group"><div class="pm-group-hd">剪裁边界设置</div><div class="pm-group-body">
+        <label class="pm-row"><span>目标视图</span><select id="w2e-vid">${viewOpts}</select></label>
+        <label class="pm-row"><span>剪裁形状</span><select id="w2e-shape"><option value="circle">圆形边界</option><option value="polygon">多边形边界</option></select></label>
+        <label class="pm-row"><span>圆心相对坐标</span><div style="display:flex;gap:4px"><input id="w2e-cx" type="number" value="0" style="width:56px"/><input id="w2e-cy" type="number" value="0" style="width:56px"/></div></label>
+        <label class="pm-row"><span>圆形半径 (模型mm)</span><input id="w2e-r" type="number" step="1" value="25"/></label>
+        <label class="pm-row"><span>多边形顶点</span><textarea id="w2e-pts" rows="2" style="width:100%;font-size:11px">-20,-15; 20,-15; 20,15; -20,15</textarea></label>
+        <div style="display:flex;gap:6px;margin-top:6px">
+          <button type="button" class="pm-primary-btn" id="w2e-apply" ${views.length === 0 ? "disabled" : ""}>应用剪裁</button>
+          <button type="button" class="pm-btn" id="w2e-clear" ${views.length === 0 ? "disabled" : ""}>移除剪裁</button>
+        </div>
+      </div></div>`;
+  } else if (tool === "altPos") {
+    body = `
+      <div class="pm-group"><div class="pm-group-hd">交替位置姿态</div><div class="pm-group-body">
+        <label class="pm-row"><span>目标视图</span><select id="w2e-vid">${viewOpts}</select></label>
+        <label class="pm-row"><span>名称</span><input id="w2e-name" value="极限位置"/></label>
+        <label class="pm-row"><span>平移 X/Y/Z (mm)</span><div style="display:flex;gap:3px"><input id="w2e-dx" type="number" value="15" style="width:42px"/><input id="w2e-dy" type="number" value="0" style="width:42px"/><input id="w2e-dz" type="number" value="0" style="width:42px"/></div></label>
+        <label class="pm-row"><span>绕 Z 旋转 (°)</span><input id="w2e-rot" type="number" value="0"/></label>
+        <label class="pm-row"><span>使用装配体爆炸姿态</span><input id="w2e-exp" type="checkbox"/></label>
+        <div style="display:flex;gap:6px;margin-top:6px">
+          <button type="button" class="pm-primary-btn" id="w2e-apply" ${views.length === 0 ? "disabled" : ""}>叠加交替位置</button>
+          <button type="button" class="pm-btn" id="w2e-clear" ${views.length === 0 ? "disabled" : ""}>移除交替位置</button>
+        </div>
+      </div></div>`;
+  } else if (tool === "tangentEdges") {
+    body = `
+      <div class="pm-group"><div class="pm-group-hd">相切边显示模式</div><div class="pm-group-body">
+        <label class="pm-row"><span>目标视图</span><select id="w2e-vid">${viewOpts}</select></label>
+        <label class="pm-row"><span>显示样式</span><select id="w2e-tmode">
+          <option value="visible" ${curTangent === "visible" ? "selected" : ""}>相切边可见（实线）</option>
+          <option value="phantom" ${curTangent === "phantom" ? "selected" : ""}>带字体的相切边（细双点画线）</option>
+          <option value="removed" ${curTangent === "removed" ? "selected" : ""}>移除相切边（隐藏）</option>
+        </select></label>
+        <button type="button" class="pm-primary-btn" id="w2e-apply" style="margin-top:6px" ${views.length === 0 ? "disabled" : ""}>应用相切边设置</button>
+      </div></div>`;
+  } else if (tool === "areaHatch") {
+    body = `
+      <div class="pm-group"><div class="pm-group-hd">剖面线 / 填充设置</div><div class="pm-group-body">
+        <label class="pm-row"><span>关联视图</span><select id="w2e-vid">${viewOpts}</select></label>
+        <label class="pm-row"><span>图案</span><select id="w2e-pat">
+          <option value="steel">ANSI31 钢材斜线</option>
+          <option value="aluminum">ANSI38 铝材双线</option>
+          <option value="crosshatch">交叉剖面线 (Crosshatch)</option>
+          <option value="iso">ISO 通用剖面线</option>
+          <option value="solid">实体纯色填充 (Solid)</option>
+        </select></label>
+        <label class="pm-row"><span>比例</span><input id="w2e-scale" type="number" step="0.2" value="1"/></label>
+        <label class="pm-row"><span>角度 (°)</span><input id="w2e-ang" type="number" value="45"/></label>
+        <label class="pm-row"><span>颜色</span><input id="w2e-col" type="color" value="#64748b"/></label>
+        <label class="pm-row"><span>多边形边界 (留空=视图范围)</span><textarea id="w2e-pts" rows="2" style="width:100%;font-size:11px" placeholder="${cx - 12},${cy - 10}; ${cx + 12},${cy - 10}; ${cx + 12},${cy + 10}; ${cx - 12},${cy + 10}"></textarea></label>
+        <button type="button" class="pm-primary-btn" id="w2e-apply" style="margin-top:6px">添加区域剖面线</button>
+        ${(drw.hatches?.length ?? 0) > 0 ? `<div style="margin-top:6px">${drw.hatches.map((h) => `<div style="display:flex;justify-content:space-between;font-size:11px;padding:2px 0"><span>${escapeHTML(h.id)} (${escapeHTML(h.pattern)})</span><button type="button" class="pm-btn" data-del-hat="${escapeHTML(h.id)}">删</button></div>`).join("")}</div>` : ""}
+      </div></div>`;
+  } else if (tool === "ordinateDim") {
+    body = `
+      <div class="pm-group"><div class="pm-group-hd">坐标尺寸设置</div><div class="pm-group-body">
+        <label class="pm-row"><span>目标视图</span><select id="w2e-vid">${viewOpts}</select></label>
+        <label class="pm-row"><span>方向</span><select id="w2e-axis"><option value="horizontal">水平坐标尺寸 (X)</option><option value="vertical">竖直坐标尺寸 (Y)</option></select></label>
+        <label class="pm-row"><span>0.00 原点 (mm)</span><div style="display:flex;gap:4px"><input id="w2e-ox" type="number" value="${cx - 25}" style="width:56px"/><input id="w2e-oy" type="number" value="${cy - 15}" style="width:56px"/></div></label>
+        <label class="pm-row"><span>测量点 (图纸 mm)</span><textarea id="w2e-pts" rows="2" style="width:100%;font-size:11px">${cx},${cy - 15}; ${cx + 25},${cy - 15}</textarea></label>
+        <label class="pm-row"><span>小数位数</span><input id="w2e-prec" type="number" min="0" max="4" value="2"/></label>
+        <button type="button" class="pm-primary-btn" id="w2e-apply" style="margin-top:6px" ${views.length === 0 ? "disabled" : ""}>生成坐标尺寸</button>
+        ${(drw.ordinateDims?.length ?? 0) > 0 ? `<div style="margin-top:6px">${drw.ordinateDims.map((od) => `<div style="display:flex;justify-content:space-between;font-size:11px;padding:2px 0"><span>${escapeHTML(od.id)} (${od.axis === "vertical" ? "Y" : "X"})</span><button type="button" class="pm-btn" data-del-ord="${escapeHTML(od.id)}">删</button></div>`).join("")}</div>` : ""}
+      </div></div>`;
+  } else if (tool === "chamferDim") {
+    body = `
+      <div class="pm-group"><div class="pm-group-hd">倒角尺寸设置</div><div class="pm-group-body">
+        <label class="pm-row"><span>目标视图</span><select id="w2e-vid">${viewOpts}</select></label>
+        <label class="pm-row"><span>标注格式</span><select id="w2e-fmt"><option value="dxa">距离 × 角度 (2 × 45°)</option><option value="c">C 标注 (C2)</option><option value="dxd">距离 × 距离 (2 × 2)</option></select></label>
+        <label class="pm-row"><span>倒角距离 (0=自动测量)</span><input id="w2e-dist" type="number" step="0.5" value="2"/></label>
+        <label class="pm-row"><span>倒角角度 (°)</span><input id="w2e-ang" type="number" value="45"/></label>
+        <label class="pm-row"><span>边起点 (mm)</span><div style="display:flex;gap:4px"><input id="w2e-x1" type="number" value="${cx + 18}" style="width:56px"/><input id="w2e-y1" type="number" value="${cy + 15}" style="width:56px"/></div></label>
+        <label class="pm-row"><span>边终点 (mm)</span><div style="display:flex;gap:4px"><input id="w2e-x2" type="number" value="${cx + 20}" style="width:56px"/><input id="w2e-y2" type="number" value="${cy + 13}" style="width:56px"/></div></label>
+        <button type="button" class="pm-primary-btn" id="w2e-apply" style="margin-top:6px" ${views.length === 0 ? "disabled" : ""}>放置倒角尺寸</button>
+        ${(drw.chamferDims?.length ?? 0) > 0 ? `<div style="margin-top:6px">${drw.chamferDims.map((cd) => `<div style="display:flex;justify-content:space-between;font-size:11px;padding:2px 0"><span>${escapeHTML(cd.text || cd.id)}</span><button type="button" class="pm-btn" data-del-chm="${escapeHTML(cd.id)}">删</button></div>`).join("")}</div>` : ""}
+      </div></div>`;
+  } else if (tool === "importModelItems") {
+    body = `
+      <div class="pm-group"><div class="pm-group-hd">导入范围</div><div class="pm-group-body">
+        <label class="pm-row"><span>目标视图</span><select id="w2e-vid"><option value="">全部零件视图（推荐）</option>${viewOpts}</select></label>
+        <button type="button" class="pm-primary-btn" id="w2e-apply" style="margin-top:6px" ${views.length === 0 ? "disabled" : ""}>一键导入草图与特征尺寸</button>
+      </div></div>`;
+  } else if (tool === "weld") {
+    body = `
+      <div class="pm-group"><div class="pm-group-hd">焊接符号参数 (ISO 2553)</div><div class="pm-group-body">
+        <label class="pm-row"><span>焊缝类型</span><select id="w2e-wtype">
+          <option value="fillet" ${weldDraft.weldType === "fillet" ? "selected" : ""}>角焊缝 (Fillet)</option>
+          <option value="v_groove" ${weldDraft.weldType === "v_groove" ? "selected" : ""}>V 形坡口 (V-Groove)</option>
+          <option value="bevel" ${weldDraft.weldType === "bevel" ? "selected" : ""}>单边 V 坡口 (Bevel)</option>
+          <option value="square" ${weldDraft.weldType === "square" ? "selected" : ""}>I 形对接 (Square)</option>
+          <option value="plug" ${weldDraft.weldType === "plug" ? "selected" : ""}>塞焊/槽焊 (Plug)</option>
+          <option value="spot" ${weldDraft.weldType === "spot" ? "selected" : ""}>点焊 (Spot)</option>
+        </select></label>
+        <label class="pm-row"><span>焊缝侧</span><select id="w2e-wside">
+          <option value="arrow" ${weldDraft.side === "arrow" ? "selected" : ""}>箭头侧</option>
+          <option value="other" ${weldDraft.side === "other" ? "selected" : ""}>非箭头侧</option>
+          <option value="both" ${weldDraft.side === "both" ? "selected" : ""}>双侧</option>
+        </select></label>
+        <label class="pm-row"><span>焊脚尺寸</span><input id="w2e-wsize" value="${escapeHTML(weldDraft.size)}"/></label>
+        <label class="pm-row"><span>长度 / 间距</span><div style="display:flex;gap:4px"><input id="w2e-wlen" placeholder="长度" value="${escapeHTML(weldDraft.length)}" style="width:56px"/><input id="w2e-wpitch" placeholder="间距" value="${escapeHTML(weldDraft.pitch)}" style="width:56px"/></div></label>
+        <label class="pm-row"><span>尾部工艺</span><input id="w2e-wtail" placeholder="TIG / CO2" value="${escapeHTML(weldDraft.tailNote)}"/></label>
+        <label class="pm-row"><span>周围焊</span><input id="w2e-wall" type="checkbox" ${weldDraft.allAround ? "checked" : ""}/></label>
+        <label class="pm-row"><span>现场焊</span><input id="w2e-wfield" type="checkbox" ${weldDraft.fieldWeld ? "checked" : ""}/></label>
+        ${(drw.welds?.length ?? 0) > 0 ? `<div style="margin-top:6px">${drw.welds.map((w) => `<div style="display:flex;justify-content:space-between;font-size:11px;padding:2px 0"><span>${escapeHTML(w.id)} (${escapeHTML(w.weldType)} ${escapeHTML(w.size || "")})</span><button type="button" class="pm-btn" data-del-wld="${escapeHTML(w.id)}">删</button></div>`).join("")}</div>` : ""}
+      </div></div>`;
+  } else if (tool === "holeCallout") {
+    body = `
+      <div class="pm-group"><div class="pm-group-hd">已有孔标注</div><div class="pm-group-body">
+        ${(drw.holeCallouts?.length ?? 0) > 0 ? drw.holeCallouts.map((hc) => `<div style="display:flex;justify-content:space-between;font-size:11px;padding:2px 0"><span>${escapeHTML(hc.overrideText || hc.text || hc.id)}</span><button type="button" class="pm-btn" data-del-hc="${escapeHTML(hc.id)}">删</button></div>`).join("") : `<div style="font-size:11px;color:#64748b">点击视图上的圆孔自动提取标注</div>`}
+      </div></div>`;
+  } else if (tool === "centerline") {
+    body = `
+      <div class="pm-group"><div class="pm-group-hd">自动中心线</div><div class="pm-group-body">
+        <label class="pm-row"><span>目标视图</span><select id="w2e-vid"><option value="">全部正交视图</option>${viewOpts}</select></label>
+        <button type="button" class="pm-primary-btn" id="w2e-apply" style="margin-top:6px" ${views.length === 0 ? "disabled" : ""}>自动生成中心线</button>
+        ${(drw.centerlines?.length ?? 0) > 0 ? `<div style="margin-top:6px">${drw.centerlines.map((cl) => `<div style="display:flex;justify-content:space-between;font-size:11px;padding:2px 0"><span>${escapeHTML(cl.id)}${cl.auto ? " (自动)" : ""}</span><button type="button" class="pm-btn" data-del-cl="${escapeHTML(cl.id)}">删</button></div>`).join("")}</div>` : ""}
+      </div></div>`;
+  } else if (tool === "holeTable") {
+    body = `
+      <div class="pm-group"><div class="pm-group-hd">孔表设置</div><div class="pm-group-body">
+        <label class="pm-row"><span>目标视图</span><select id="w2e-vid">${viewOpts}</select></label>
+        <label class="pm-row"><span>标签起始字母</span><input id="w2e-htag" maxlength="1" value="A"/></label>
+        <button type="button" class="pm-primary-btn" id="w2e-apply" style="margin-top:6px" ${views.length === 0 ? "disabled" : ""}>自动生成孔表</button>
+        ${(drw.holeTables?.length ?? 0) > 0 ? `<div style="margin-top:6px">${drw.holeTables.map((ht) => `<div style="display:flex;justify-content:space-between;font-size:11px;padding:2px 0"><span>${escapeHTML(ht.id)} (${ht.rows?.length ?? 0} 孔)</span><button type="button" class="pm-btn" data-del-ht="${escapeHTML(ht.id)}">删</button></div>`).join("")}</div>` : ""}
+      </div></div>`;
+  } else if (tool === "revisionTable") {
+    const revTables = drw.revisionTables ?? [];
+    body = `
+      <div class="pm-group"><div class="pm-group-hd">修订表</div><div class="pm-group-body">
+        <button type="button" class="pm-primary-btn" id="w2e-apply">插入修订表</button>
+        ${revTables.length > 0 ? `
+          <hr style="margin:8px 0;border:none;border-top:1px solid #cbd5e1"/>
+          <label class="pm-row"><span>区域</span><input id="w2e-rzone" value="B2"/></label>
+          <label class="pm-row"><span>版本 (留空自增)</span><input id="w2e-rrev" placeholder="自动 B/C..."/></label>
+          <label class="pm-row"><span>修订说明</span><input id="w2e-rdesc" value="更新加工公差"/></label>
+          <label class="pm-row"><span>批准</span><input id="w2e-rapp" value="openSolid"/></label>
+          <button type="button" class="pm-btn" id="w2e-add-revrow" style="margin-top:4px">追加修订行</button>
+          <div style="margin-top:6px">${revTables.map((rt) => `<div style="display:flex;justify-content:space-between;font-size:11px;padding:2px 0"><span>${escapeHTML(rt.id)} (${rt.rows?.length ?? 0} 行)</span><button type="button" class="pm-btn" data-del-rt="${escapeHTML(rt.id)}">删</button></div>`).join("")}</div>
+        ` : ""}
+      </div></div>`;
+  }
+
+  wrap.innerHTML = `
+    <div class="pm-head">
+      <div class="pm-title-row">
+        <strong>${icon(meta.ico)} ${meta.title}</strong>
+        <div class="pm-actions"><button type="button" class="pm-cancel" id="w2e-close" title="关闭">✕</button></div>
+      </div>
+    </div>
+    <div class="pm-body">
+      <div class="pm-note">${meta.tip}</div>
+      ${body}
+    </div>`;
+
+  host.appendChild(wrap);
+  const val = (sel: string) => wrap.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(sel)?.value ?? "";
+  const num = (sel: string, fb = 0) => { const n = Number.parseFloat(val(sel)); return Number.isFinite(n) ? n : fb; };
+  const chk = (sel: string) => wrap.querySelector<HTMLInputElement>(sel)?.checked ?? false;
+
+  wrap.querySelector("#w2e-close")?.addEventListener("click", handlers.close);
+  if (tool === "weld") {
+    const syncWeld = () => handlers.updateWeldDraft({
+      weldType: val("#w2e-wtype") || "fillet",
+      side: val("#w2e-wside") || "arrow",
+      size: val("#w2e-wsize"),
+      length: val("#w2e-wlen"),
+      pitch: val("#w2e-wpitch"),
+      tailNote: val("#w2e-wtail"),
+      allAround: chk("#w2e-wall"),
+      fieldWeld: chk("#w2e-wfield"),
+    });
+    for (const sel of ["#w2e-wtype", "#w2e-wside", "#w2e-wsize", "#w2e-wlen", "#w2e-wpitch", "#w2e-wtail", "#w2e-wall", "#w2e-wfield"]) {
+      wrap.querySelector(sel)?.addEventListener("change", syncWeld);
+      wrap.querySelector(sel)?.addEventListener("input", syncWeld);
+    }
+  }
+  wrap.querySelector("#w2e-apply")?.addEventListener("click", () => {
+    const vid = val("#w2e-vid") || defaultVid;
+    if (tool === "auxiliary") {
+      handlers.addAuxiliary(vid, val("#w2e-lbl").trim().toUpperCase(), { x: num("#w2e-x1"), y: num("#w2e-y1") }, { x: num("#w2e-x2"), y: num("#w2e-y2") }, chk("#w2e-flip"), num("#w2e-scale", 0));
+    } else if (tool === "sectionOffset" || tool === "sectionHalf" || tool === "sectionAligned") {
+      const mode = tool === "sectionOffset" ? "offset" : tool === "sectionHalf" ? "half" : "aligned";
+      handlers.addExtSection(vid, mode, val("#w2e-lbl").trim().toUpperCase() || "A", parsePointsList(val("#w2e-pts")), chk("#w2e-flip"));
+    } else if (tool === "breakView") {
+      handlers.setBreak(vid, val("#w2e-style") || "zigzag", num("#w2e-gap", 5), val("#w2e-axis") || "x", num("#w2e-from", -20), num("#w2e-to", 20));
+    } else if (tool === "brokenOut") {
+      handlers.addBrokenOut(vid, num("#w2e-depth", 10), chk("#w2e-spline"), parsePointsList(val("#w2e-pts")));
+    } else if (tool === "cropView") {
+      const shape = val("#w2e-shape") === "polygon" ? "polygon" : "circle";
+      handlers.setCrop(vid, shape, num("#w2e-cx", 0), num("#w2e-cy", 0), num("#w2e-r", 25), parsePointsList(val("#w2e-pts")));
+    } else if (tool === "altPos") {
+      handlers.addAltPos(vid, val("#w2e-name").trim() || "交替位置", num("#w2e-dx", 0), num("#w2e-dy", 0), num("#w2e-dz", 0), num("#w2e-rot", 0), chk("#w2e-exp"));
+    } else if (tool === "tangentEdges") {
+      const m = val("#w2e-tmode");
+      handlers.setTangentEdges(vid, m === "phantom" ? "phantom" : m === "removed" ? "removed" : "visible");
+    } else if (tool === "areaHatch") {
+      handlers.addHatch(vid, val("#w2e-pat") || "steel", num("#w2e-scale", 1), num("#w2e-ang", 45), val("#w2e-col") || "#64748b", parsePointsList(val("#w2e-pts")));
+    } else if (tool === "ordinateDim") {
+      handlers.addOrdinate(vid, val("#w2e-axis") === "vertical" ? "vertical" : "horizontal", { x: num("#w2e-ox"), y: num("#w2e-oy") }, parsePointsList(val("#w2e-pts")), Math.max(0, Math.round(num("#w2e-prec", 2))));
+    } else if (tool === "chamferDim") {
+      const p1 = { x: num("#w2e-x1"), y: num("#w2e-y1") };
+      const p2 = { x: num("#w2e-x2"), y: num("#w2e-y2") };
+      handlers.addChamfer(vid, p1, p2, { x: Math.max(p1.x, p2.x) + 14, y: Math.max(p1.y, p2.y) + 10 }, num("#w2e-dist", 0), num("#w2e-ang", 45), val("#w2e-fmt") || "dxa");
+    } else if (tool === "importModelItems") {
+      handlers.importModelItems(val("#w2e-vid"));
+    } else if (tool === "centerline") {
+      handlers.autoCenterlines(val("#w2e-vid"));
+    } else if (tool === "holeTable") {
+      handlers.addHoleTable(vid, val("#w2e-htag").trim().toUpperCase() || "A");
+    } else if (tool === "revisionTable") {
+      handlers.addRevisionTable();
+    }
+  });
+  wrap.querySelector("#w2e-add-revrow")?.addEventListener("click", () => {
+    const firstID = drw.revisionTables?.[0]?.id ?? "";
+    handlers.addRevisionRow(firstID, val("#w2e-rzone"), val("#w2e-rrev"), val("#w2e-rdesc"), val("#w2e-rapp"));
+  });
+  wrap.querySelector("#w2e-clear")?.addEventListener("click", () => {
+    const vid = val("#w2e-vid") || defaultVid;
+    if (tool === "breakView") handlers.clearBreak(vid);
+    else if (tool === "brokenOut") handlers.removeBrokenOut(vid);
+    else if (tool === "cropView") handlers.clearCrop(vid);
+    else if (tool === "altPos") handlers.removeAltPos(vid);
+  });
+  wrap.querySelectorAll<HTMLButtonElement>("[data-del-hat]").forEach((btn) =>
+    btn.addEventListener("click", () => handlers.deleteHatch(btn.dataset.delHat!)),
+  );
+  wrap.querySelectorAll<HTMLButtonElement>("[data-del-ord]").forEach((btn) =>
+    btn.addEventListener("click", () => handlers.deleteOrdinate(btn.dataset.delOrd!)),
+  );
+  wrap.querySelectorAll<HTMLButtonElement>("[data-del-chm]").forEach((btn) =>
+    btn.addEventListener("click", () => handlers.deleteChamfer(btn.dataset.delChm!)),
+  );
+  wrap.querySelectorAll<HTMLButtonElement>("[data-del-wld]").forEach((btn) =>
+    btn.addEventListener("click", () => handlers.deleteWeld(btn.dataset.delWld!)),
+  );
+  wrap.querySelectorAll<HTMLButtonElement>("[data-del-hc]").forEach((btn) =>
+    btn.addEventListener("click", () => handlers.deleteHoleCallout(btn.dataset.delHc!)),
+  );
+  wrap.querySelectorAll<HTMLButtonElement>("[data-del-cl]").forEach((btn) =>
+    btn.addEventListener("click", () => handlers.deleteCenterline(btn.dataset.delCl!)),
+  );
+  wrap.querySelectorAll<HTMLButtonElement>("[data-del-ht]").forEach((btn) =>
+    btn.addEventListener("click", () => handlers.deleteHoleTable(btn.dataset.delHt!)),
+  );
+  wrap.querySelectorAll<HTMLButtonElement>("[data-del-rt]").forEach((btn) =>
+    btn.addEventListener("click", () => handlers.deleteRevisionTable(btn.dataset.delRt!)),
+  );
 }

@@ -116,6 +116,7 @@ func WriteDrawingSVG(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 			}
 			fmt.Fprintln(bw, "      </g>")
 		}
+		writeDrawingViewExtSVG(bw, pv, fy) // port-drawing-ext
 		// View label
 		if v.ShowLabel {
 			pos := projectionCaptionPosition(sh, v, pv)
@@ -129,7 +130,7 @@ func WriteDrawingSVG(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 
 	// Render section cutting lines and detail circles on parent views.
 	for _, v := range sh.Views {
-		if v.Kind == "section" && v.SectionLine != nil {
+		if v.Kind == "section" && v.SectionLine != nil && SectionLineIsStraight(v.SectionLine) { // port-drawing-ext
 			sl := v.SectionLine
 			fmt.Fprintln(bw, `    <g class="section-line" stroke="#111111" fill="none">`)
 			fmt.Fprintf(bw, "      <line x1=\"%.3f\" y1=\"%.3f\" x2=\"%.3f\" y2=\"%.3f\" stroke-width=\"0.5\" stroke-dasharray=\"6 1.5 1.2 1.5\"/>\n",
@@ -268,6 +269,10 @@ func WriteDrawingSVG(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 		}
 	}
 	fmt.Fprintln(bw, "  </g>")
+
+	// 10. port-drawing-ext: Welds, Hole Callouts, Centerlines, Hole & Revision Tables, Extended Views/Detailing
+	writeDrawingExtAnnotationsSVG(bw, sh, fy)
+	writeDrawingSheetExtSVG(bw, build, fy)
 
 	fmt.Fprintln(bw, "</svg>")
 	return bw.Flush()

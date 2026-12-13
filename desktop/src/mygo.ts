@@ -4,6 +4,22 @@ import { bind, event } from "mygo-runtime";
 
 // ---- Types ----
 
+/**
+ * AltPositionSpec overlays a second pose/configuration of a part or assembly
+ * onto an existing view in phantom (long-dash-double-dot) line style.
+ */
+export interface AltPositionSpec {
+  id: string;
+  name?: string;
+  componentIds?: string[];
+  offset?: Vec3;
+  rotAxis?: Vec3;
+  rotOrigin?: Vec3;
+  rotDeg?: number;
+  exploded?: boolean;
+  explodeViewId?: string;
+}
+
 /** AssemblyComponent represents one part instance placed inside an assembly. */
 export interface AssemblyComponent {
   /** empty follows active source row */
@@ -111,6 +127,21 @@ export interface AssemblyView {
   interference?: InterferenceView;
 }
 
+/**
+ * AuxiliarySpec defines a reference edge picked on a parent view to project an
+ * orthogonal auxiliary view, with viewing-direction arrow & label.
+ */
+export interface AuxiliarySpec {
+  /** e.g. "A" -> arrow label & "辅助视图 A" */
+  label: string;
+  /** sheet mm on parent view */
+  start: Vec2;
+  /** sheet mm on parent view */
+  end: Vec2;
+  /** reverse viewing direction */
+  flip?: boolean;
+}
+
 export interface BOMLabel {
   text: string;
   x: number;
@@ -196,6 +227,39 @@ export interface BodyView {
   hidden?: boolean;
   color?: string;
   opacity?: number;
+}
+
+/**
+ * BreakCut removes the model-space band [From, To] (unscaled mm relative to
+ * view centre) along Axis ("x" = vertical break lines shortening horizontally,
+ * "y" = horizontal break lines shortening vertically).
+ */
+export interface BreakCut {
+  /** "x" | "y" */
+  axis: string;
+  from: number;
+  to: number;
+}
+
+/** BreakSpec shortens a view visually while preserving true unshortened model dimensions. */
+export interface BreakSpec {
+  /** "straight"|"zigzag"|"small_zigzag"|"curve" */
+  style: string;
+  /** paper mm between break lines (default 5) */
+  gap: number;
+  cuts: BreakCut[];
+}
+
+/**
+ * BrokenOutSpec locally cuts away foreground material down to Depth (model mm
+ * measured from the front of the model) inside a closed boundary and hatches
+ * the exposed interior. Points are unscaled view-local mm.
+ */
+export interface BrokenOutSpec {
+  id: string;
+  points: Vec2[];
+  spline?: boolean;
+  depth: number;
 }
 
 /** CheckGeometryResult reports solid B-Rep/mesh health across built bodies. */
@@ -416,6 +480,18 @@ export interface ControlView {
   layout: ControlLayout;
   error?: string;
   caption?: string;
+}
+
+/**
+ * CropSpec clips an existing view to a closed circle or polygon (unscaled mm
+ * relative to view centre).
+ */
+export interface CropSpec {
+  /** "circle" | "polygon" */
+  shape: string;
+  center?: Vec2;
+  radius?: number;
+  points?: Vec2[];
 }
 
 /**
@@ -720,6 +796,26 @@ export interface DraftFaceResult {
 /** DraftFaceStatus classifies a face's draft angle relative to pull direction. */
 export type DraftFaceStatus = "positive" | "negative" | "requires_draft";
 
+/**
+ * DrawPrim is one evaluated vector primitive in sheet mm (origin bottom-left).
+ * Shared across DrawingCanvas, SVG, ASCII DXF and Vector PDF exporters.
+ */
+export interface DrawPrim {
+  owner?: string;
+  /** "line"|"poly"|"polygon"|"fill"|"circle"|"arrow"|"text" */
+  kind: string;
+  /** "visible"|"thin"|"hidden"|"phantom"|"center"|"hatch"|"section"|"break"|"dim" */
+  style: string;
+  pts: Vec2[];
+  r?: number;
+  text?: string;
+  size?: number;
+  /** degrees CCW */
+  rot?: number;
+  anchor?: string;
+  fill?: string;
+}
+
 /** DrawingBalloon is an item-number callout linked to a BOM row on an assembly view. */
 export interface DrawingBalloon {
   error?: string;
@@ -739,6 +835,15 @@ export interface DrawingBalloon {
   style?: string;
 }
 
+/** DrawingCenterline is a 2D ISO centerline (long-dash dot) between parallel edges or cylindrical outlines. */
+export interface DrawingCenterline {
+  id: string;
+  viewId?: string;
+  p1: Vec2;
+  p2: Vec2;
+  auto?: boolean;
+}
+
 /** DrawingCentermark is a cross-hair centermark annotation placed on a projected circle/arc. */
 export interface DrawingCentermark {
   id: string;
@@ -748,6 +853,20 @@ export interface DrawingCentermark {
   /** sheet mm */
   radius: number;
   extended?: boolean;
+}
+
+/** DrawingChamferDim is a chamfer callout (e.g. "2 × 45°", "C2", "2 × 2"). */
+export interface DrawingChamferDim {
+  id: string;
+  viewId: string;
+  p1: Vec2;
+  p2: Vec2;
+  textPos: Vec2;
+  distance?: number;
+  angle?: number;
+  /** "dxa" | "c" | "dxd" */
+  format?: string;
+  text?: string;
 }
 
 /**
@@ -793,6 +912,61 @@ export interface DrawingDimension {
   limits?: DimensionTolerance;
 }
 
+/** DrawingHatch is an area hatch or solid fill inside closed boundary loops (sheet mm). */
+export interface DrawingHatch {
+  id: string;
+  viewId?: string;
+  boundary: Vec2[][];
+  seed?: Vec2;
+  /** "solid"|"steel"|"ansi31"|"aluminum"|"crosshatch"|"iso" */
+  pattern: string;
+  /** spacing multiplier (default 1.0 -> 2.5 mm) */
+  scale: number;
+  /** degrees (default 45) */
+  angle: number;
+  color?: string;
+}
+
+/** DrawingHoleCallout is a SolidWorks-style Hole Callout auto-extracted from circular edges & hole features. */
+export interface DrawingHoleCallout {
+  id: string;
+  viewId?: string;
+  /** circle center in sheet mm */
+  center: Vec2;
+  /** circle radius in sheet mm */
+  radius: number;
+  /** arrow tip on circle perimeter */
+  anchor: Vec2;
+  elbow: Vec2;
+  textPos: Vec2;
+  /** unscaled model mm */
+  diameter: number;
+  depth?: number;
+  through?: boolean;
+  counterbore?: number;
+  counterboreDepth?: number;
+  countersink?: number;
+  countersinkAngle?: number;
+  /** e.g. 2 -> "2×" */
+  count?: number;
+  text?: string;
+  overrideText?: string;
+}
+
+/** DrawingHoleTable is an auto-generated SolidWorks Hole Table with datum origin and hole coordinate rows. */
+export interface DrawingHoleTable {
+  id: string;
+  viewId: string;
+  /** datum origin in sheet mm */
+  origin: Vec2;
+  originLabel?: string;
+  /** top-left of table in sheet mm */
+  pos: Vec2;
+  tagPrefix?: string;
+  showHeader: boolean;
+  rows: HoleTableRow[];
+}
+
 /** DrawingLabel is derived, and is never saved as editable document data. */
 export interface DrawingLabel {
   layout: DimensionLayout;
@@ -811,6 +985,34 @@ export interface DrawingNote {
   bold?: boolean;
   hasLeader?: boolean;
   leaderTarget?: Vec2;
+}
+
+/**
+ * DrawingOrdinateDim is a horizontal or vertical running ordinate dimension set
+ * measured from a 0.00 datum origin with aligned leaders.
+ */
+export interface DrawingOrdinateDim {
+  id: string;
+  viewId: string;
+  /** "horizontal" | "vertical" */
+  axis: string;
+  /** sheet mm datum (0.00) */
+  origin: Vec2;
+  /** sheet mm measured points */
+  points: Vec2[];
+  baseline?: number;
+  precision?: number;
+  /** evaluated true model distances (origin=0 first) */
+  values?: number[];
+}
+
+/** DrawingRevisionTable is a SolidWorks Revision Table placed on a drawing sheet. */
+export interface DrawingRevisionTable {
+  id: string;
+  /** top-left in sheet mm */
+  pos: Vec2;
+  showHeader: boolean;
+  rows: RevisionTableRow[];
 }
 
 /** DrawingSheetInput updates sheet format, projection method, scale, or title block metadata. */
@@ -859,6 +1061,16 @@ export interface DrawingSheetView {
   dimensionLabels: Record<string, DrawingLabel>;
   notes: DrawingNote[];
   centermarks: DrawingCentermark[];
+  /** port-drawing-ext: welds, hole callouts, centerlines, hole & revision tables, extended detailing & primitives */
+  welds: DrawingWeld[];
+  holeCallouts: DrawingHoleCallout[];
+  centerlines: DrawingCenterline[];
+  holeTables: DrawingHoleTable[];
+  revisionTables: DrawingRevisionTable[];
+  hatches: DrawingHatch[];
+  ordinateDims: DrawingOrdinateDim[];
+  chamferDims: DrawingChamferDim[];
+  extPrims: DrawPrim[];
 }
 
 /** DrawingView defines one 2D orthographic, isometric, section, or detail view on a sheet. */
@@ -891,6 +1103,19 @@ export interface DrawingView {
   sectionLine?: SectionLineSpec;
   detailCircle?: DetailCircleSpec;
   showLabel: boolean;
+  /** port-drawing-ext */
+  ext?: DrawingViewExt;
+}
+
+/** DrawingViewExt holds W2-E per-view modifiers (persisted inside .osdrw). */
+export interface DrawingViewExt {
+  /** "visible"(default)|"phantom"|"removed" */
+  tangentEdges?: string;
+  auxiliary?: AuxiliarySpec;
+  break?: BreakSpec;
+  crop?: CropSpec;
+  brokenOut?: (BrokenOutSpec | null)[];
+  altPositions?: (AltPositionSpec | null)[];
 }
 
 /** DrawingViewInput creates or edits a drawing view on the active sheet. */
@@ -915,12 +1140,36 @@ export interface DrawingViewInput {
   sectionLine?: SectionLineSpec;
   detailCircle?: DetailCircleSpec;
   showLabel?: boolean;
+  /** port-drawing-ext: extended view options */
+  tangentEdges?: string;
+  auxiliary?: AuxiliarySpec;
 }
 
 /** DrawingViewSummary pairs a persistent DrawingView with its evaluated 2D HLR projection. */
 export interface DrawingViewSummary {
   view: DrawingView;
   projected: ProjectedViewResult;
+}
+
+/** DrawingWeld is a 2D ISO 2553 / AWS A2.4 Weld Symbol on a sheet. */
+export interface DrawingWeld {
+  id: string;
+  viewId?: string;
+  /** "fillet"|"square"|"v_groove"|"bevel"|"u_groove"|"plug"|"spot"|"seam" */
+  weldType: string;
+  /** "arrow"|"other"|"both" */
+  side: string;
+  size?: string;
+  length?: string;
+  pitch?: string;
+  allAround?: boolean;
+  fieldWeld?: boolean;
+  /** e.g. "TIG", "CO2" */
+  tailNote?: string;
+  anchor: Vec2;
+  elbow: Vec2;
+  /** reference line end in sheet mm */
+  pos: Vec2;
 }
 
 export interface DriveReadout {
@@ -1496,6 +1745,19 @@ export interface HoleStandardSpec {
   pitch?: number;
 }
 
+/** HoleTableRow is one row in a SolidWorks Hole Table. */
+export interface HoleTableRow {
+  /** "A1", "A2", "B1"... */
+  tag: string;
+  /** model mm from datum origin */
+  x: number;
+  /** model mm from datum origin */
+  y: number;
+  size: string;
+  /** sheet mm for tag callout on view */
+  centerSheet: Vec2;
+}
+
 /**
  * ImportedBody is a read-only base feature. Archive carries the original OCCT
  * B-Rep plus a disposable display cache so a .osd remains viewable offline.
@@ -1895,6 +2157,8 @@ export interface ProjectedViewResult {
   boundsMax: Vec2;
   compAnchors?: Record<string, Vec2>;
   error?: string;
+  /** port-drawing-ext */
+  ext?: ViewExtResult;
 }
 
 /**
@@ -2076,6 +2340,15 @@ export interface Report {
   readback?: ExactMetrics;
 }
 
+/** RevisionTableRow is one revision history entry in a SolidWorks Revision Table. */
+export interface RevisionTableRow {
+  zone?: string;
+  rev: string;
+  description: string;
+  date: string;
+  approved?: string;
+}
+
 /** SectionLineSpec defines a cutting line placed on a parent view to derive a section view. */
 export interface SectionLineSpec {
   /** e.g. "A" -> "A-A" */
@@ -2085,6 +2358,9 @@ export interface SectionLineSpec {
   /** sheet mm on parent view */
   end: Vec2;
   flipDir?: boolean;
+  /** port-drawing-ext: extended section modes ("straight"|"offset"|"half"|"aligned") and polyline vertices */
+  mode?: string;
+  points?: Vec2[];
 }
 
 /** SectionViewResult holds clipped bodies and planar section caps from cad.SectionSlice. */
@@ -2483,6 +2759,12 @@ export interface Vec3 {
   z: number;
 }
 
+/** ViewExtResult stores evaluated W2-E geometry and break mappings for one view. */
+export interface ViewExtResult {
+  phantomLines?: Line2D[];
+  prims?: DrawPrim[];
+}
+
 // ---- Services ----
 
 /**
@@ -2491,14 +2773,26 @@ export interface Vec3 {
  */
 export const Solid = {
   /**
+   * AddAlternatePositionView overlays a second pose/configuration of the part or
+   * assembly in phantom line style onto viewID.
+   */
+  addAlternatePositionView: bind<[string, AltPositionSpec], Snapshot>("Solid.AddAlternatePositionView", (viewID: string, spec: AltPositionSpec) => [viewID, spec]),
+  /**
    * AddArcEx creates an arc in "center", "3pt", or "tangent" mode, preserving
    * start->end point ordering and setting CW when needed.
    */
   addArcEx: bind<[string, Vec2[], boolean], Snapshot>("Solid.AddArcEx", (mode: string, pts: Vec2[], construction: boolean) => [mode, pts, construction]),
+  /**
+   * AddAuxiliaryView creates an orthogonal auxiliary view projected from an angled
+   * reference line on parentViewID, with viewing-direction arrow & view label.
+   */
+  addAuxiliaryView: bind<[string, AuxiliarySpec, Vec2, number], Snapshot>("Solid.AddAuxiliaryView", (parentViewID: string, aux: AuxiliarySpec, pos: Vec2, scale: number) => [parentViewID, aux, pos, scale]),
   /** AddBOMTable adds an assembly Bill of Materials table linked to viewID (or the first assembly view). */
   addBOMTable: bind<[string, Vec2], Snapshot>("Solid.AddBOMTable", (viewID: string, pos: Vec2) => [viewID, pos]),
   /** AddBalloon manually adds a single item-number balloon callout on the active sheet. */
   addBalloon: bind<[DrawingBalloon], Snapshot>("Solid.AddBalloon", (in_: DrawingBalloon) => [in_]),
+  /** AddBrokenOutSection adds a local broken-out section cut with depth onto viewID. */
+  addBrokenOutSection: bind<[string, BrokenOutSpec], Snapshot>("Solid.AddBrokenOutSection", (viewID: string, spec: BrokenOutSpec) => [viewID, spec]),
   /** AddCentermark adds a cross-hair centermark on a projected circle in viewID. */
   addCentermark: bind<[string, Vec2, number], Snapshot>("Solid.AddCentermark", (viewID: string, center: Vec2, radius: number) => [viewID, center, radius]),
   /** AddComponentPattern creates a linear or circular component pattern in the active assembly. */
@@ -2511,14 +2805,35 @@ export const Solid = {
   addCurve3D: bind<[Curve3DInput], Snapshot>("Solid.AddCurve3D", (in_: Curve3DInput) => [in_]),
   /** AddDimension adds a driving or driven reference dimension. */
   addDimension: bind<[DimensionInput], Snapshot>("Solid.AddDimension", (in_: DimensionInput) => [in_]),
+  /** AddDrawingCenterline adds a manual 2D centerline segment to the sheet. */
+  addDrawingCenterline: bind<[DrawingCenterline], Snapshot>("Solid.AddDrawingCenterline", (in_: DrawingCenterline) => [in_]),
+  /** AddDrawingChamferDim adds a formatted chamfer callout dimension onto a chamfered edge. */
+  addDrawingChamferDim: bind<[DrawingChamferDim], Snapshot>("Solid.AddDrawingChamferDim", (in_: DrawingChamferDim) => [in_]),
   /** AddDrawingDimension adds a 2D engineering dimension on a drawing view (auto-computing true model value if <= 0). */
   addDrawingDimension: bind<[DrawingDimension], Snapshot>("Solid.AddDrawingDimension", (in_: DrawingDimension) => [in_]),
+  /** AddDrawingHatch adds an area hatch or solid fill region to the active sheet. */
+  addDrawingHatch: bind<[DrawingHatch], Snapshot>("Solid.AddDrawingHatch", (in_: DrawingHatch) => [in_]),
+  /**
+   * AddDrawingHoleCallout creates a SolidWorks Hole Callout. If Diameter <= 0 and OverrideText == "",
+   * it automatically snaps to the circular hole near in.Anchor (or in.Center) and extracts hole specs from the source part.
+   */
+  addDrawingHoleCallout: bind<[DrawingHoleCallout], Snapshot>("Solid.AddDrawingHoleCallout", (in_: DrawingHoleCallout) => [in_]),
+  /** AddDrawingHoleTable generates a SolidWorks Hole Table for viewID relative to datum origin. */
+  addDrawingHoleTable: bind<[string, Vec2, Vec2, string], Snapshot>("Solid.AddDrawingHoleTable", (viewID: string, origin: Vec2, pos: Vec2, tagPrefix: string) => [viewID, origin, pos, tagPrefix]),
   /** AddDrawingNote adds a text annotation (optionally with a leader) to the active sheet. */
   addDrawingNote: bind<[DrawingNote], Snapshot>("Solid.AddDrawingNote", (in_: DrawingNote) => [in_]),
+  /** AddDrawingOrdinateDim adds a horizontal or vertical running ordinate dimension set. */
+  addDrawingOrdinateDim: bind<[DrawingOrdinateDim], Snapshot>("Solid.AddDrawingOrdinateDim", (in_: DrawingOrdinateDim) => [in_]),
+  /** AddDrawingRevisionRow appends a new revision row to tableID (or the first revision table on the sheet). */
+  addDrawingRevisionRow: bind<[string, RevisionTableRow], Snapshot>("Solid.AddDrawingRevisionRow", (tableID: string, row: RevisionTableRow) => [tableID, row]),
+  /** AddDrawingRevisionTable inserts a SolidWorks Revision Table on the active sheet. */
+  addDrawingRevisionTable: bind<[Vec2], Snapshot>("Solid.AddDrawingRevisionTable", (pos: Vec2) => [pos]),
   /** AddDrawingSheet appends a new sheet to the active drawing and switches to it. */
   addDrawingSheet: bind<[string, string, string, number], Snapshot>("Solid.AddDrawingSheet", (name: string, paperSize: string, orientation: string, scale: number) => [name, paperSize, orientation, scale]),
   /** AddDrawingView adds a standard, model, projected, section, detail, or isometric view to the active sheet. */
   addDrawingView: bind<[DrawingViewInput], Snapshot>("Solid.AddDrawingView", (in_: DrawingViewInput) => [in_]),
+  /** AddDrawingWeld adds an ISO 2553 / AWS Weld Symbol to the sheet. */
+  addDrawingWeld: bind<[DrawingWeld], Snapshot>("Solid.AddDrawingWeld", (in_: DrawingWeld) => [in_]),
   /** AddEntity creates a line, circle, arc, point, ellipse, spline, or text entity. */
   addEntity: bind<[EntityInput], Snapshot>("Solid.AddEntity", (in_: EntityInput) => [in_]),
   /**
@@ -2580,6 +2895,8 @@ export const Solid = {
   autoBalloon: bind<[string], Snapshot>("Solid.AutoBalloon", (viewID: string) => [viewID]),
   /** AutoCentermarks generates centermarks for all projected circles on viewID (or all views on the active sheet). */
   autoCentermarks: bind<[string], Snapshot>("Solid.AutoCentermarks", (viewID: string) => [viewID]),
+  /** AutoDrawingCenterlines automatically detects cylindrical/symmetric parallel outlines and inserts centerlines. */
+  autoDrawingCenterlines: bind<[string], Snapshot>("Solid.AutoDrawingCenterlines", (viewID: string) => [viewID]),
   /** BeginComponentDrag starts a single-undo interactive drag transaction on compID. */
   beginComponentDrag: bind<[string], void>("Solid.BeginComponentDrag", (compID: string) => [compID]),
   /**
@@ -2621,6 +2938,10 @@ export const Solid = {
   checkSketchProfile: bind<[string], ProfileReport>("Solid.CheckSketchProfile", (id: string) => [id]),
   /** CircularSketchPattern duplicates sketch entities around center. */
   circularSketchPattern: bind<[string[], Vec2, number, number], Snapshot>("Solid.CircularSketchPattern", (entityIDs: string[], center: Vec2, count: number, angleDeg: number) => [entityIDs, center, count, angleDeg]),
+  /** ClearDrawingViewBreak removes all break gaps from viewID. */
+  clearDrawingViewBreak: bind<[string], Snapshot>("Solid.ClearDrawingViewBreak", (viewID: string) => [viewID]),
+  /** ClearDrawingViewCrop removes the crop boundary from viewID. */
+  clearDrawingViewCrop: bind<[string], Snapshot>("Solid.ClearDrawingViewCrop", (viewID: string) => [viewID]),
   /** ClearInterference removes cached interference highlight meshes from the active assembly. */
   clearInterference: bind<[], Snapshot>("Solid.ClearInterference", () => []),
   /** ClearMaterial clears the assigned material from the part or a specific body. */
@@ -2673,14 +2994,30 @@ export const Solid = {
   deleteConstraint3D: bind<[string], Snapshot>("Solid.DeleteConstraint3D", (id: string) => [id]),
   /** DeleteCurve3D removes a 3D curve from the active part. */
   deleteCurve3D: bind<[string], Snapshot>("Solid.DeleteCurve3D", (id: string) => [id]),
+  /** DeleteDrawingCenterline removes a centerline by ID. */
+  deleteDrawingCenterline: bind<[string], Snapshot>("Solid.DeleteDrawingCenterline", (id: string) => [id]),
+  /** DeleteDrawingChamferDim removes a chamfer dimension by ID. */
+  deleteDrawingChamferDim: bind<[string], Snapshot>("Solid.DeleteDrawingChamferDim", (id: string) => [id]),
   /** DeleteDrawingDimension removes a 2D dimension from the active sheet. */
   deleteDrawingDimension: bind<[string], Snapshot>("Solid.DeleteDrawingDimension", (dimID: string) => [dimID]),
+  /** DeleteDrawingHatch removes an area hatch by ID. */
+  deleteDrawingHatch: bind<[string], Snapshot>("Solid.DeleteDrawingHatch", (id: string) => [id]),
+  /** DeleteDrawingHoleCallout removes a Hole Callout by ID. */
+  deleteDrawingHoleCallout: bind<[string], Snapshot>("Solid.DeleteDrawingHoleCallout", (id: string) => [id]),
+  /** DeleteDrawingHoleTable removes a Hole Table by ID. */
+  deleteDrawingHoleTable: bind<[string], Snapshot>("Solid.DeleteDrawingHoleTable", (id: string) => [id]),
   /** DeleteDrawingNote deletes a text note from the active sheet. */
   deleteDrawingNote: bind<[string], Snapshot>("Solid.DeleteDrawingNote", (noteID: string) => [noteID]),
+  /** DeleteDrawingOrdinateDim removes an ordinate dimension set by ID. */
+  deleteDrawingOrdinateDim: bind<[string], Snapshot>("Solid.DeleteDrawingOrdinateDim", (id: string) => [id]),
+  /** DeleteDrawingRevisionTable removes a Revision Table by ID. */
+  deleteDrawingRevisionTable: bind<[string], Snapshot>("Solid.DeleteDrawingRevisionTable", (id: string) => [id]),
   /** DeleteDrawingSheet removes sheetID from the active drawing (requires at least 1 sheet remaining). */
   deleteDrawingSheet: bind<[string], Snapshot>("Solid.DeleteDrawingSheet", (sheetID: string) => [sheetID]),
   /** DeleteDrawingView removes viewID and dependent BOMs/balloons/dimensions/centermarks on that view. */
   deleteDrawingView: bind<[string], Snapshot>("Solid.DeleteDrawingView", (viewID: string) => [viewID]),
+  /** DeleteDrawingWeld removes a Weld Symbol by ID. */
+  deleteDrawingWeld: bind<[string], Snapshot>("Solid.DeleteDrawingWeld", (id: string) => [id]),
   /** DeleteEntities removes the selected sketch entities. */
   deleteEntities: bind<[string[]], Snapshot>("Solid.DeleteEntities", (ids: string[]) => [ids]),
   /** DeleteEntities3D deletes the given 3D entity IDs from the active 3D sketch. */
@@ -2778,6 +3115,11 @@ export const Solid = {
   historyImpact: bind<[string], HistoryImpact>("Solid.HistoryImpact", (id: string) => [id]),
   /** HoleStandards returns the kernel's ISO and ANSI Hole Wizard fastener tables. */
   holeStandards: bind<[], HoleStandardSpec[]>("Solid.HoleStandards", () => []),
+  /**
+   * ImportDrawingModelItems imports driving sketch dimensions and feature parameters
+   * from the referenced part directly onto drawing view(s) with deduplication.
+   */
+  importDrawingModelItems: bind<[string], Snapshot>("Solid.ImportDrawingModelItems", (viewID: string) => [viewID]),
   importModelItems: bind<[string, string, string, number], Snapshot>("Solid.ImportModelItems", (viewID: string, modelID: string, docID: string, revision: number) => [viewID, modelID, docID, revision]),
   /** InferMateKind returns the SolidWorks Quick Mates default mate kind and all valid kinds for (refA, refB). */
   inferMateKind: bind<[MateRef, MateRef], MateInferenceView>("Solid.InferMateKind", (refA: MateRef, refB: MateRef) => [refA, refB]),
@@ -2820,6 +3162,8 @@ export const Solid = {
   moveBalloon: bind<[string, Vec2, Vec2, Vec2], Snapshot>("Solid.MoveBalloon", (balloonID: string, anchor: Vec2, elbow: Vec2, textPos: Vec2) => [balloonID, anchor, elbow, textPos]),
   /** MoveComponentDelta translates a non-fixed component by (dx, dy, dz) in world mm and re-solves mates. */
   moveComponentDelta: bind<[string, number, number, number], Snapshot>("Solid.MoveComponentDelta", (compID: string, dx: number, dy: number, dz: number) => [compID, dx, dy, dz]),
+  /** MoveDrawingAnnotation moves a 2D weld, hole callout, hole table, or revision table to a new sheet coordinate. */
+  moveDrawingAnnotation: bind<[string, string, Vec2], Snapshot>("Solid.MoveDrawingAnnotation", (kind: string, id: string, pos: Vec2) => [kind, id, pos]),
   moveDrawingDimension: bind<[string, Vec2, string, number], Snapshot>("Solid.MoveDrawingDimension", (id: string, pos: Vec2, docID: string, revision: number) => [id, pos, docID, revision]),
   /** MoveDrawingView translates a drawing view to pos (sheet mm). */
   moveDrawingView: bind<[string, Vec2], Snapshot>("Solid.MoveDrawingView", (viewID: string, pos: Vec2) => [viewID, pos]),
@@ -2900,6 +3244,10 @@ export const Solid = {
    * external reference, broken child or lost parent mate leaves the old snapshot.
    */
   refreshSubassembly: bind<[string, string, number], Snapshot>("Solid.RefreshSubassembly", (compID: string, docID: string, revision: number) => [compID, docID, revision]),
+  /** RemoveAlternatePositionView removes an alternate-position overlay by ID (or all if id == ""). */
+  removeAlternatePositionView: bind<[string, string], Snapshot>("Solid.RemoveAlternatePositionView", (viewID: string, id: string) => [viewID, id]),
+  /** RemoveBrokenOutSection removes a broken-out section cut by ID (or all if id == ""). */
+  removeBrokenOutSection: bind<[string, string], Snapshot>("Solid.RemoveBrokenOutSection", (viewID: string, id: string) => [viewID, id]),
   /** RemoveComponent deletes a component and cleans up mates/patterns/explode steps referencing it. */
   removeComponent: bind<[string], Snapshot>("Solid.RemoveComponent", (compID: string) => [compID]),
   /** RenameItem renames a part, assembly, drawing, component, sheet, sketch, feature, or reference geometry. */
@@ -2947,6 +3295,15 @@ export const Solid = {
   /** SetComponentTransform directly sets a component's rigid pose (pos, rot) and re-solves the assembly. */
   setComponentTransform: bind<[string, Vec3, Quat], Snapshot>("Solid.SetComponentTransform", (compID: string, pos: Vec3, rot: Quat) => [compID, pos, rot]),
   setDrawingTolerance: bind<[string, DimensionTolerance, string, number], Snapshot>("Solid.SetDrawingTolerance", (id: string, limits: DimensionTolerance, docID: string, revision: number) => [id, limits, docID, revision]),
+  /**
+   * SetDrawingViewBreak applies horizontal and/or vertical break gaps to viewID
+   * while preserving true unshortened model dimensions.
+   */
+  setDrawingViewBreak: bind<[string, BreakSpec], Snapshot>("Solid.SetDrawingViewBreak", (viewID: string, spec: BreakSpec) => [viewID, spec]),
+  /** SetDrawingViewCrop clips viewID to a closed polygon or circular crop boundary. */
+  setDrawingViewCrop: bind<[string, CropSpec], Snapshot>("Solid.SetDrawingViewCrop", (viewID: string, spec: CropSpec) => [viewID, spec]),
+  /** SetDrawingViewTangentEdges sets per-view tangent edge display mode ("visible"|"phantom"|"removed"). */
+  setDrawingViewTangentEdges: bind<[string, string], Snapshot>("Solid.SetDrawingViewTangentEdges", (viewID: string, mode: string) => [viewID, mode]),
   /** SetDynamicMirror enables Dynamic Mirror across axisID (or disables it when axisID is empty). */
   setDynamicMirror: bind<[string], Snapshot>("Solid.SetDynamicMirror", (axisID: string) => [axisID]),
   /** SetEntityPoints moves entity points directly, without dragging constraints. */

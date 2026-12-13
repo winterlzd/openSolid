@@ -106,8 +106,12 @@ import {
   renderDrawingViewPM,
   renderSheetFormatPM,
   renderSheetTabs,
+  renderDrawingViewsExtPM, // port-drawing-ext
+  defaultDrawingWeldDraft,
   renderViewPalette,
   type DrawingToolPMOptions,
+  type DrawingViewsExtTool,
+  type DrawingWeldDraft,
   type ModelViewDraft,
 } from "./ui_drawing";
 import { isMechanical, showDriveEditor } from "./ui_drive";
@@ -353,9 +357,11 @@ let asmMatePreviewSeq = 0;
 let drawingCanvas: DrawingCanvas | null = null;
 let modelItems: ModelItemsEditor | null=null;
 let controlEditor: ControlEditor | null = null;
-type DrwPanelMode = null | ControlMode | "modelItems" | "sheetFormat" | "standard3" | "modelView" | "editView" | "bom" | "tool";
+type DrwPanelMode = null | ControlMode | "modelItems" | "sheetFormat" | "standard3" | "modelView" | "editView" | "bom" | "tool" | "viewsExt"; // port-drawing-ext
 let drwPanel: DrwPanelMode = null;
 let drwTool: DrawingTool = "select";
+let drwViewsExtTool: DrawingViewsExtTool = "auxiliary"; // port-drawing-ext
+let drwWeldDraft: DrawingWeldDraft = defaultDrawingWeldDraft(); // port-drawing-ext
 let drwSelected: { kind: string; id: string } | null = null;
 let drwPaletteSourceId = "";
 let drwViewDraft: ModelViewDraft = {
@@ -6411,6 +6417,72 @@ function ensureDrawingCanvas(): DrawingCanvas {
     onCreateCentermark(viewId, center, radius) {
       void Solid.addCentermark(viewId, center, radius).then(apply).catch((err) => showToast(err, true));
     },
+    // port-drawing-ext: interactive callbacks for welds, hole callouts, centerlines, hole/revision tables & W2-E tools
+    onMoveAnnotation(kind, id, pos) {
+      void Solid.moveDrawingAnnotation(kind, id, pos).then(apply).catch((err) => showToast(err, true));
+    },
+    onCreateWeld(viewId, anchor, pos) {
+      const elbow = { x: pos.x >= anchor.x ? pos.x - 18 : pos.x + 18, y: pos.y };
+      void Solid.addDrawingWeld({
+        id: "",
+        viewId,
+        weldType: drwWeldDraft.weldType,
+        side: drwWeldDraft.side,
+        size: drwWeldDraft.size,
+        length: drwWeldDraft.length,
+        pitch: drwWeldDraft.pitch,
+        allAround: drwWeldDraft.allAround,
+        fieldWeld: drwWeldDraft.fieldWeld,
+        tailNote: drwWeldDraft.tailNote,
+        anchor,
+        elbow,
+        pos,
+      }).then(apply).catch((err) => showToast(err, true));
+    },
+    onCreateHoleCallout(viewId, anchor, textPos) {
+      void Solid.addDrawingHoleCallout({
+        id: "",
+        viewId,
+        center: anchor,
+        radius: 0,
+        anchor,
+        elbow: { x: 0, y: 0 },
+        textPos,
+        diameter: 0,
+      }).then(apply).catch((err) => showToast(err, true));
+    },
+    onCreateCenterline(viewId, p1, p2) {
+      void Solid.addDrawingCenterline({ id: "", viewId, p1, p2 }).then(apply).catch((err) => showToast(err, true));
+    },
+    onCreateHoleTable(viewId, origin, pos) {
+      void Solid.addDrawingHoleTable(viewId, origin, pos, "A").then((s) => {
+        drwTool = "select";
+        drwPanel = null;
+        apply(s);
+      }).catch((err) => showToast(err, true));
+    },
+    onCreateRevisionTable(pos) {
+      void Solid.addDrawingRevisionTable(pos).then((s) => {
+        drwTool = "select";
+        drwPanel = null;
+        apply(s);
+      }).catch((err) => showToast(err, true));
+    },
+    onCreateAuxiliaryView(parentViewId, start, end) {
+      void Solid.addAuxiliaryView(parentViewId, { label: "", start, end }, { x: 0, y: 0 }, 0).then((s) => {
+        drwTool = "select";
+        drwPanel = null;
+        apply(s);
+      }).catch((err) => showToast(err, true));
+    },
+    onCreateChamferDim(viewId, p1, p2) {
+      const tp = { x: Math.max(p1.x, p2.x) + 12, y: Math.max(p1.y, p2.y) + 10 };
+      void Solid.addDrawingChamferDim({ id: "", viewId, p1, p2, textPos: tp, format: "dxa" }).then(apply).catch((err) => showToast(err, true));
+    },
+    onCreateOrdinateDim(viewId, origin, pt) {
+      const axis = Math.abs(pt.y - origin.y) > Math.abs(pt.x - origin.x) ? "vertical" : "horizontal";
+      void Solid.addDrawingOrdinateDim({ id: "", viewId, axis, origin, points: [pt], precision: 2 }).then(apply).catch((err) => showToast(err, true));
+    },
     onCursorSheet(pos) {
       cursorSheet = pos;
       updateCursorStatusOnly();
@@ -6798,6 +6870,36 @@ async function handleDrawingCommand(id: string, repairId?: string) {
     return;
   }
 
+  // port-drawing-ext: Advanced Drawing Views, Detailing & Missing Annotations/Tables commands
+  const viewsExtMap: Record<string, { tool: DrawingViewsExtTool; canvas?: DrawingTool }> = {
+    "drw:auxiliary": { tool: "auxiliary", canvas: "auxiliaryView" },
+    "drw:sectionOffset": { tool: "sectionOffset" },
+    "drw:sectionHalf": { tool: "sectionHalf" },
+    "drw:sectionAligned": { tool: "sectionAligned" },
+    "drw:breakView": { tool: "breakView" },
+    "drw:brokenOut": { tool: "brokenOut" },
+    "drw:cropView": { tool: "cropView" },
+    "drw:altPos": { tool: "altPos" },
+    "drw:tangentEdges": { tool: "tangentEdges" },
+    "drw:areaHatch": { tool: "areaHatch" },
+    "drw:ordinateDim": { tool: "ordinateDim", canvas: "ordinateDim" },
+    "drw:chamferDim": { tool: "chamferDim", canvas: "chamferDim" },
+    "drw:importModelItems": { tool: "importModelItems" },
+    "drw:weld": { tool: "weld", canvas: "weld" },
+    "drw:holeCallout": { tool: "holeCallout", canvas: "holeCallout" },
+    "drw:centerline": { tool: "centerline", canvas: "centerline" },
+    "drw:holeTable": { tool: "holeTable", canvas: "holeTable" },
+    "drw:revisionTable": { tool: "revisionTable", canvas: "revisionTable" },
+  };
+  if (viewsExtMap[id]) {
+    drwViewsExtTool = viewsExtMap[id]!.tool;
+    drwTool = viewsExtMap[id]!.canvas ?? "select";
+    drwPanel = "viewsExt";
+    managerTab = "props";
+    render();
+    return;
+  }
+
   const toolMap: Record<string, { canvasTool: DrawingTool; pmTool: DrawingToolPMOptions["tool"] }> = {
     "drw:projected": { canvasTool: "projectedView", pmTool: "projectedView" },
     "drw:section": { canvasTool: "sectionLine", pmTool: "sectionLine" },
@@ -7001,6 +7103,242 @@ function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["
         drwPanel = null;
         managerTab = "tree";
         render();
+      },
+    });
+    return true;
+  }
+
+  // port-drawing-ext: Advanced Drawing Views, Detailing & Annotations PropertyManager
+  if (drwPanel === "viewsExt") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    const selVid = drwSelected?.kind === "view" ? drwSelected.id : (drw.views[0]?.view.id ?? "");
+    renderDrawingViewsExtPM(panel, drw, drwViewsExtTool, selVid, drwWeldDraft, {
+      close() {
+        drwTool = "select";
+        drwPanel = null;
+        managerTab = "tree";
+        render();
+      },
+      async addAuxiliary(parentViewId, label, start, end, flip, scale) {
+        try {
+          apply(await Solid.addAuxiliaryView(parentViewId, { label, start, end, flip }, { x: 0, y: 0 }, scale));
+          drwTool = "select";
+          drwPanel = null;
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async addExtSection(parentViewId, mode, label, pts, flip) {
+        try {
+          if (pts.length < 2) throw new Error("请至少输入 2 个剖切顶点");
+          const parent = drw.views.find((v) => v.view.id === parentViewId)?.view;
+          const pos = { x: (parent?.pos.x ?? 120) + 110, y: parent?.pos.y ?? 160 };
+          apply(await Solid.addDrawingView({
+            kind: "section",
+            parentViewId,
+            pos,
+            sectionLine: { label, start: pts[0]!, end: pts[pts.length - 1]!, flipDir: flip, mode, points: pts },
+            showLabel: true,
+          }));
+          drwPanel = null;
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async setBreak(viewId, style, gap, axis, from, to) {
+        try {
+          apply(await Solid.setDrawingViewBreak(viewId, { style, gap, cuts: [{ axis, from, to }] }));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async clearBreak(viewId) {
+        try {
+          apply(await Solid.clearDrawingViewBreak(viewId));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async addBrokenOut(viewId, depth, spline, pts) {
+        try {
+          apply(await Solid.addBrokenOutSection(viewId, { id: "", depth, spline, points: pts }));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async removeBrokenOut(viewId) {
+        try {
+          apply(await Solid.removeBrokenOutSection(viewId, ""));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async setCrop(viewId, shape, cx, cy, radius, pts) {
+        try {
+          apply(await Solid.setDrawingViewCrop(viewId, { shape, center: { x: cx, y: cy }, radius, points: pts }));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async clearCrop(viewId) {
+        try {
+          apply(await Solid.clearDrawingViewCrop(viewId));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async addAltPos(viewId, name, dx, dy, dz, rotDeg, exploded) {
+        try {
+          apply(await Solid.addAlternatePositionView(viewId, {
+            id: "",
+            name,
+            offset: { x: dx, y: dy, z: dz },
+            rotAxis: { x: 0, y: 0, z: 1 },
+            rotDeg,
+            exploded,
+          }));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async removeAltPos(viewId) {
+        try {
+          apply(await Solid.removeAlternatePositionView(viewId, ""));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async setTangentEdges(viewId, mode) {
+        try {
+          apply(await Solid.setDrawingViewTangentEdges(viewId, mode));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async addHatch(viewId, pattern, scale, angle, color, pts) {
+        try {
+          apply(await Solid.addDrawingHatch({
+            id: "",
+            viewId,
+            boundary: pts.length >= 3 ? [pts] : [],
+            pattern,
+            scale,
+            angle,
+            color,
+          }));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async deleteHatch(id) {
+        try {
+          apply(await Solid.deleteDrawingHatch(id));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async addOrdinate(viewId, axis, origin, pts, precision) {
+        try {
+          apply(await Solid.addDrawingOrdinateDim({ id: "", viewId, axis, origin, points: pts, precision }));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async deleteOrdinate(id) {
+        try {
+          apply(await Solid.deleteDrawingOrdinateDim(id));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async addChamfer(viewId, p1, p2, textPos, distance, angle, format) {
+        try {
+          apply(await Solid.addDrawingChamferDim({ id: "", viewId, p1, p2, textPos, distance, angle, format }));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async deleteChamfer(id) {
+        try {
+          apply(await Solid.deleteDrawingChamferDim(id));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async importModelItems(viewId) {
+        try {
+          apply(await Solid.importDrawingModelItems(viewId));
+          drwPanel = null;
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      updateWeldDraft(patch) {
+        drwWeldDraft = { ...drwWeldDraft, ...patch };
+      },
+      async deleteWeld(id) {
+        try {
+          apply(await Solid.deleteDrawingWeld(id));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async deleteHoleCallout(id) {
+        try {
+          apply(await Solid.deleteDrawingHoleCallout(id));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async autoCenterlines(viewId) {
+        try {
+          apply(await Solid.autoDrawingCenterlines(viewId));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async deleteCenterline(id) {
+        try {
+          apply(await Solid.deleteDrawingCenterline(id));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async addHoleTable(viewId, tagPrefix) {
+        try {
+          apply(await Solid.addDrawingHoleTable(viewId, { x: 0, y: 0 }, { x: 0, y: 0 }, tagPrefix));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async deleteHoleTable(id) {
+        try {
+          apply(await Solid.deleteDrawingHoleTable(id));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async addRevisionTable() {
+        try {
+          apply(await Solid.addDrawingRevisionTable({ x: 0, y: 0 }));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async addRevisionRow(tableId, zone, rev, description, approved) {
+        try {
+          apply(await Solid.addDrawingRevisionRow(tableId, { zone, rev, description, date: "", approved }));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async deleteRevisionTable(id) {
+        try {
+          apply(await Solid.deleteDrawingRevisionTable(id));
+        } catch (err) {
+          showToast(err, true);
+        }
       },
     });
     return true;

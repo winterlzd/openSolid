@@ -58,6 +58,16 @@ type DrawingSheetView struct {
 	DimensionLabels  map[string]DrawingLabel  `json:"dimensionLabels"`
 	Notes            []cad.DrawingNote        `json:"notes"`
 	Centermarks      []cad.DrawingCentermark  `json:"centermarks"`
+	// port-drawing-ext: welds, hole callouts, centerlines, hole & revision tables, extended detailing & primitives
+	Welds          []cad.DrawingWeld          `json:"welds"`
+	HoleCallouts   []cad.DrawingHoleCallout   `json:"holeCallouts"`
+	Centerlines    []cad.DrawingCenterline    `json:"centerlines"`
+	HoleTables     []cad.DrawingHoleTable     `json:"holeTables"`
+	RevisionTables []cad.DrawingRevisionTable `json:"revisionTables"`
+	Hatches        []cad.DrawingHatch         `json:"hatches"`
+	OrdinateDims   []cad.DrawingOrdinateDim   `json:"ordinateDims"`
+	ChamferDims    []cad.DrawingChamferDim    `json:"chamferDims"`
+	ExtPrims       []cad.DrawPrim             `json:"extPrims"`
 }
 
 // DrawingSheetInput updates sheet format, projection method, scale, or title block metadata.
@@ -94,6 +104,9 @@ type DrawingViewInput struct {
 	SectionLine   *cad.SectionLineSpec  `json:"sectionLine,omitempty"`
 	DetailCircle  *cad.DetailCircleSpec `json:"detailCircle,omitempty"`
 	ShowLabel     *bool                 `json:"showLabel,omitempty"`
+	// port-drawing-ext: extended view options
+	TangentEdges string             `json:"tangentEdges,omitempty"`
+	Auxiliary    *cad.AuxiliarySpec `json:"auxiliary,omitempty"`
 }
 
 func (s *Solid) requireDrawingTab() (*docTab, *cad.DrawingSheet, error) {
@@ -459,6 +472,9 @@ func (s *Solid) AddDrawingView(in DrawingViewInput) (Snapshot, error) {
 		if cp.Label == "" {
 			cp.Label = "A"
 		}
+		if len(in.SectionLine.Points) > 0 { // port-drawing-ext
+			cp.Points = append([]cad.Vec2(nil), in.SectionLine.Points...)
+		}
 		secCopy = &cp
 	}
 	var detCopy *cad.DetailCircleSpec
@@ -468,6 +484,18 @@ func (s *Solid) AddDrawingView(in DrawingViewInput) (Snapshot, error) {
 			cp.Label = "B"
 		}
 		detCopy = &cp
+	}
+	// port-drawing-ext: optional view extension fields
+	var viewExt *cad.DrawingViewExt
+	if strings.TrimSpace(in.TangentEdges) != "" || in.Auxiliary != nil {
+		viewExt = &cad.DrawingViewExt{TangentEdges: cad.NormalizeTangentEdgeMode(in.TangentEdges)}
+		if in.Auxiliary != nil {
+			auxCp := *in.Auxiliary
+			if strings.TrimSpace(auxCp.Label) == "" {
+				auxCp.Label = nextDrawingViewLetter(sh)
+			}
+			viewExt.Auxiliary = &auxCp
+		}
 	}
 
 	t.pushUndo("添加" + name)
@@ -493,6 +521,7 @@ func (s *Solid) AddDrawingView(in DrawingViewInput) (Snapshot, error) {
 		SectionLine:      secCopy,
 		DetailCircle:     detCopy,
 		ShowLabel:        showLabel,
+		Ext:              viewExt,
 	}
 	sh.Views = append(sh.Views, v)
 	t.created = v.ID
@@ -619,6 +648,13 @@ func (s *Solid) UpdateDrawingView(viewID string, in DrawingViewInput) (Snapshot,
 	}
 	if in.ShowLabel != nil {
 		v.ShowLabel = *in.ShowLabel
+	}
+	if strings.TrimSpace(in.TangentEdges) != "" { // port-drawing-ext
+		ensureDrawingViewExt(v).TangentEdges = cad.NormalizeTangentEdgeMode(in.TangentEdges)
+	}
+	if in.Auxiliary != nil { // port-drawing-ext
+		cp := *in.Auxiliary
+		ensureDrawingViewExt(v).Auxiliary = &cp
 	}
 	s.rebuildTabLocked(t)
 	t.syncDirty()
@@ -1042,17 +1078,23 @@ func (s *Solid) putDrawingDimension(id string, in cad.DrawingDimension) (Snapsho
 		scale = v.Scale
 	}
 	if d.Value <= 0 && d.Kind != "angle" {
+		// port-drawing-ext: recover unbroken coordinates when measuring across break gaps.
+		p1, p2 := d.P1, d.P2
+		if pv := t.drwBuild.Views[d.ViewID]; pv != nil {
+			p1 = pv.UnbreakSheetPoint(p1)
+			p2 = pv.UnbreakSheetPoint(p2)
+		}
 		switch d.Kind {
 		case "horizontal":
-			d.Value = math.Abs(d.P2.X-d.P1.X) / scale
+			d.Value = math.Abs(p2.X-p1.X) / scale
 		case "vertical":
-			d.Value = math.Abs(d.P2.Y-d.P1.Y) / scale
+			d.Value = math.Abs(p2.Y-p1.Y) / scale
 		case "radius":
 			d.Value = d.Radius / scale
 		case "diameter":
 			d.Value = (2.0 * d.Radius) / scale
 		default:
-			d.Value = d.P2.Dist(d.P1) / scale
+			d.Value = p2.Dist(p1) / scale
 		}
 	}
 	if d.Prefix == "" {
@@ -1462,10 +1504,14 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 			vWire := *v
 			vWire.EmbeddedPart = nil
 			vWire.EmbeddedAssembly = nil
+			vWire.SectionLine = cloneSectionLineSpec(v.SectionLine)
+			vWire.DetailCircle = cloneDetailCircleSpec(v.DetailCircle)
+			vWire.Ext = cloneDrawingViewExt(v.Ext)
 
 			var proj cad.ProjectedViewResult
 			if t.drwBuild != nil && t.drwBuild.Views[v.ID] != nil {
 				proj = *t.drwBuild.Views[v.ID]
+				proj.Ext = cloneViewExtResult(proj.Ext)
 			} else {
 				proj = cad.ProjectedViewResult{ViewID: v.ID}
 			}
@@ -1564,6 +1610,73 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 			}
 		}
 
+		// port-drawing-ext: welds, hole callouts, centerlines, hole/revision tables & extended detailing
+		welds := make([]cad.DrawingWeld, 0, len(sh.Welds))
+		for _, w := range sh.Welds {
+			if w != nil {
+				welds = append(welds, *w)
+			}
+		}
+		hcs := make([]cad.DrawingHoleCallout, 0, len(sh.HoleCallouts))
+		for _, hc := range sh.HoleCallouts {
+			if hc != nil {
+				cp := *hc
+				if cp.Text == "" {
+					cp.Text = cad.FormatHoleCalloutText(&cp)
+				}
+				hcs = append(hcs, cp)
+			}
+		}
+		cls := make([]cad.DrawingCenterline, 0, len(sh.Centerlines))
+		for _, cl := range sh.Centerlines {
+			if cl != nil {
+				cls = append(cls, *cl)
+			}
+		}
+		hts := make([]cad.DrawingHoleTable, 0, len(sh.HoleTables))
+		for _, ht := range sh.HoleTables {
+			if ht != nil {
+				cp := *ht
+				cp.Rows = append([]cad.HoleTableRow{}, ht.Rows...)
+				hts = append(hts, cp)
+			}
+		}
+		rts := make([]cad.DrawingRevisionTable, 0, len(sh.RevisionTables))
+		for _, rt := range sh.RevisionTables {
+			if rt != nil {
+				cp := *rt
+				cp.Rows = append([]cad.RevisionTableRow{}, rt.Rows...)
+				rts = append(rts, cp)
+			}
+		}
+		hatches := []cad.DrawingHatch{}
+		ordDims := []cad.DrawingOrdinateDim{}
+		chmDims := []cad.DrawingChamferDim{}
+		if sh.Ext != nil {
+			for _, h := range sh.Ext.Hatches {
+				if h != nil {
+					hatches = append(hatches, cloneDrawingHatch(h))
+				}
+			}
+			for _, od := range sh.Ext.OrdinateDims {
+				if od != nil {
+					ordDims = append(ordDims, cloneDrawingOrdinateDim(od))
+				}
+			}
+			for _, cd := range sh.Ext.ChamferDims {
+				if cd != nil {
+					chmDims = append(chmDims, *cd)
+				}
+			}
+		}
+		extPrims := []cad.DrawPrim{}
+		if t.drwBuild != nil && len(t.drwBuild.ExtPrims) > 0 {
+			extPrims = make([]cad.DrawPrim, len(t.drwBuild.ExtPrims))
+			for i, p := range t.drwBuild.ExtPrims {
+				extPrims[i] = cloneDrawPrim(p)
+			}
+		}
+
 		drwView = &DrawingSheetView{
 			Sheets:           sheetSummaries,
 			ActiveSheetID:    sh.ID,
@@ -1586,6 +1699,15 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 			DimensionLabels:  labels,
 			Notes:            notes,
 			Centermarks:      cms,
+			Welds:            welds,
+			HoleCallouts:     hcs,
+			Centerlines:      cls,
+			HoleTables:       hts,
+			RevisionTables:   rts,
+			Hatches:          hatches,
+			OrdinateDims:     ordDims,
+			ChamferDims:      chmDims,
+			ExtPrims:         extPrims,
 		}
 	}
 

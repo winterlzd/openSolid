@@ -2540,6 +2540,19 @@ type mcpDrawingArgs struct {
 	Dimension        *cad.DrawingDimension   `json:"dimension,omitempty"`
 	Limits           *cad.DimensionTolerance `json:"limits,omitempty"`
 	Note             *cad.DrawingNote        `json:"note,omitempty"`
+	// port-drawing-ext: extended view, detailing, weld, hole callout, centerline & table args
+	ID           string                  `json:"id,omitempty"`
+	Origin       []float64               `json:"origin,omitempty"`
+	TagPrefix    string                  `json:"tagPrefix,omitempty"`
+	Weld         *cad.DrawingWeld        `json:"weld,omitempty"`
+	HoleCallout  *cad.DrawingHoleCallout `json:"holeCallout,omitempty"`
+	Centerline   *cad.DrawingCenterline  `json:"centerline,omitempty"`
+	RevisionRow  *cad.RevisionTableRow   `json:"revisionRow,omitempty"`
+	Annotation   json.RawMessage         `json:"annotation,omitempty"`
+	SectionLine  *cad.SectionLineSpec    `json:"sectionLine,omitempty"`
+	DetailCircle *cad.DetailCircleSpec   `json:"detailCircle,omitempty"`
+	Auxiliary    *cad.AuxiliarySpec      `json:"auxiliary,omitempty"`
+	TangentEdges string                  `json:"tangentEdges,omitempty"`
 }
 
 func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
@@ -2631,6 +2644,10 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 			Pos:          parseVec2(args.Pos),
 			ParentViewID: args.ParentViewID,
 			ProjectedDir: args.ProjectedDir,
+			SectionLine:  args.SectionLine,  // port-drawing-ext
+			DetailCircle: args.DetailCircle, // port-drawing-ext
+			Auxiliary:    args.Auxiliary,    // port-drawing-ext
+			TangentEdges: args.TangentEdges, // port-drawing-ext
 		})
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
@@ -2784,6 +2801,9 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 		return mcp.JSONResult(out), nil
 
 	default:
+		if res, handled, herr := a.handleDrawingExtAction(args); handled { // port-drawing-ext
+			return res, herr
+		}
 		return nil, mcp.InvalidParamsError("unknown drawing action %q", args.Action)
 	}
 }
@@ -2821,7 +2841,7 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 					scale = pr.Scale
 				}
 			}
-			views = append(views, map[string]any{
+			entry := map[string]any{
 				"bounds":       bounds,
 				"id":           v.ID,
 				"name":         v.Name,
@@ -2830,7 +2850,25 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 				"scale":        round4(scale),
 				"displayStyle": v.DisplayStyle,
 				"pos":          vec2Arr(v.Pos),
-			})
+			}
+			if v.Ext != nil { // port-drawing-ext
+				if v.Ext.TangentEdges != "" {
+					entry["tangentEdges"] = v.Ext.TangentEdges
+				}
+				if v.Ext.Break != nil && len(v.Ext.Break.Cuts) > 0 {
+					entry["broken"] = true
+				}
+				if v.Ext.Crop != nil {
+					entry["cropped"] = true
+				}
+				if len(v.Ext.BrokenOut) > 0 {
+					entry["brokenOutCount"] = len(v.Ext.BrokenOut)
+				}
+				if len(v.Ext.AltPositions) > 0 {
+					entry["altPositionCount"] = len(v.Ext.AltPositions)
+				}
+			}
+			views = append(views, entry)
 			if t.drwBuild != nil {
 				if pr := t.drwBuild.Views[v.ID]; pr != nil && len(pr.ShadedPaths) > 0 {
 					mode := "clipped"
@@ -2862,6 +2900,7 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 		}
 		out["balloonCount"] = len(sh.Balloons)
 		out["centermarkCount"] = len(sh.Centermarks)
+		appendDrawingExtInspect(out, sh) // port-drawing-ext
 	}
 	return out
 }

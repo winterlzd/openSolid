@@ -289,6 +289,11 @@ const ICON_SVG: Record<string, string> = {
   autoBalloon: `<circle cx="7" cy="7" r="3.6" fill="#fff" stroke="#236bb5" stroke-width="1.3"/><circle cx="17" cy="7" r="3.6" fill="#fff" stroke="#236bb5" stroke-width="1.3"/><circle cx="17" cy="17" r="3.6" fill="#fff" stroke="#269450" stroke-width="1.3"/><path d="M9.5 9.5L12 12M14.5 9.5L12 12M14.5 14.5L12 12" stroke="#536578" stroke-width="1.2"/>`,
   note: `<rect x="4" y="4" width="16" height="16" rx="1.5" fill="#fff8dc" stroke="#8c6d1f" stroke-width="1.3"/><path d="M7 9h10M7 13h10M7 17h6" stroke="#5c4914" stroke-width="1.4" stroke-linecap="round"/>`,
   centermark: `<circle cx="12" cy="12" r="6.5" fill="none" stroke="#536578" stroke-width="1.3"/><path d="M12 3v18M3 12h18" stroke="#2c7ad6" stroke-width="1.4" stroke-dasharray="3 1.5"/>`,
+  // port-drawing-ext
+  weld: `<polyline points="3,19 9,12 20,12" fill="none" stroke="#2c6eb5" stroke-width="1.5" stroke-linecap="round"/><polygon points="12,12 12,17 16.5,12" fill="none" stroke="#d97706" stroke-width="1.4"/><path d="M9 12V6l4 1.8-4 1.8" fill="#e55a47"/>`,
+  holeCallout: `<circle cx="8.5" cy="15.5" r="4.5" fill="#dceafa" stroke="#236bb5" stroke-width="1.4"/><polyline points="11.8,12.2 15.5,7 21,7" fill="none" stroke="#2c6eb5" stroke-width="1.4"/><text x="16.5" y="14" font-size="6.5" fill="#1e293b" font-weight="bold" font-family="sans-serif">Ø</text>`,
+  holeTable: `<rect x="3" y="4" width="18" height="16" rx="1" fill="#fff" stroke="#47607a" stroke-width="1.3"/><rect x="3" y="4" width="18" height="4.5" fill="#dceafa" stroke="#2c6eb5" stroke-width="1"/><line x1="8.5" y1="4" x2="8.5" y2="20" stroke="#47607a" stroke-width="1"/><line x1="14" y1="4" x2="14" y2="20" stroke="#47607a" stroke-width="1"/><line x1="3" y1="12.5" x2="21" y2="12.5" stroke="#47607a" stroke-width="0.9"/><line x1="3" y1="16.2" x2="21" y2="16.2" stroke="#47607a" stroke-width="0.9"/>`,
+  revisionTable: `<rect x="3" y="4" width="18" height="16" rx="1" fill="#fff" stroke="#47607a" stroke-width="1.3"/><rect x="3" y="4" width="18" height="4.5" fill="#fae28c" stroke="#855b0c" stroke-width="1"/><line x1="9" y1="4" x2="9" y2="20" stroke="#47607a" stroke-width="1"/><line x1="3" y1="12.5" x2="21" y2="12.5" stroke="#47607a" stroke-width="0.9"/><line x1="3" y1="16.2" x2="21" y2="16.2" stroke="#47607a" stroke-width="0.9"/>`,
   sheetFormat: `<rect x="2.5" y="4" width="19" height="16" rx="1" fill="#f7f9fc" stroke="#47607a" stroke-width="1.3"/><rect x="4.5" y="6" width="15" height="12" fill="none" stroke="#2c7ad6" stroke-width="1"/><rect x="12" y="13.5" width="7.5" height="4.5" fill="#dceafa" stroke="#2c7ad6" stroke-width="1"/>`,
   ...PART_ADV_ICONS, // port-part-adv
 };
@@ -817,8 +822,31 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       label: "派生视图",
       items: [
         { id: "drw:projected", label: "投影视图", icon: "projectedView", keywords: "projected view" },
-        { id: "drw:section", label: "剖面视图", icon: "section", keywords: "section view cut" },
+        { id: "drw:auxiliary", label: "辅助视图", icon: "projectedView", keywords: "auxiliary view angled edge 辅助视图" }, // port-drawing-ext
+        {
+          id: "drw:section",
+          label: "剖面视图",
+          icon: "section",
+          keywords: "section view cut offset half aligned 阶梯 半剖 旋转剖视",
+          flyout: [ // port-drawing-ext
+            { id: "drw:section", label: "直线剖面视图", icon: "section" },
+            { id: "drw:sectionOffset", label: "阶梯剖视图", icon: "section" },
+            { id: "drw:sectionHalf", label: "半剖视图", icon: "section" },
+            { id: "drw:sectionAligned", label: "旋转剖视图", icon: "section" },
+          ],
+        },
         { id: "drw:detail", label: "局部视图", icon: "zoomArea", keywords: "detail view zoom" },
+      ],
+    },
+    { // port-drawing-ext
+      id: "dlg-advanced",
+      label: "高级视图修饰",
+      items: [
+        { id: "drw:breakView", label: "断开视图", icon: "trim", keywords: "break view gap zigzag 断开视图" },
+        { id: "drw:brokenOut", label: "局部剖视图", icon: "section", keywords: "broken out section depth 局部剖视图" },
+        { id: "drw:cropView", label: "剪裁视图", icon: "zoomArea", keywords: "crop view clip 剪裁视图" },
+        { id: "drw:altPos", label: "交替位置视图", icon: "drawingView", keywords: "alternate position phantom 交替位置视图" },
+        { id: "drw:tangentEdges", label: "相切边显示", icon: "eye", keywords: "tangent edges visible phantom removed 相切边显示" },
       ],
     },
     {
@@ -844,6 +872,11 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       items: [
         { id: "drw:dimension", label: "智能尺寸", icon: "dimension", keywords: "smart dimension 2d" },
         { id: "drw:modelItems",label: "模型项目",icon:"dimxpert",keywords:"导入三维尺寸 Model Items PMI 公差" },
+        { id: "drw:importModelItems", label: "导入草图尺寸", icon: "dimension", keywords: "model items import sketch feature 导入草图尺寸" }, // port-drawing-ext
+        { id: "drw:ordinateDim", label: "坐标尺寸", icon: "dimension", keywords: "ordinate dimension chain 坐标尺寸" }, // port-drawing-ext
+        { id: "drw:chamferDim", label: "倒角尺寸", icon: "chamfer", keywords: "chamfer dimension C2 45 倒角尺寸" }, // port-drawing-ext
+        { id: "drw:holeCallout", label: "孔标注", icon: "holeCallout", keywords: "hole callout thru counterbore countersink 孔标注" }, // port-drawing-ext
+        { id: "drw:areaHatch", label: "区域剖面线", icon: "section", keywords: "area hatch fill solid steel aluminum crosshatch 区域剖面线" }, // port-drawing-ext
       ],
     },
     {
@@ -869,7 +902,11 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       label: "中心与表格",
       items: [
         { id: "drw:centermark", label: "中心符号线", icon: "centermark", keywords: "centermark circle" },
+        { id: "drw:centerline", label: "中心线", icon: "centerline", keywords: "centerline auto symmetry 中心线" }, // port-drawing-ext
+        { id: "drw:weld", label: "焊接符号", icon: "weld", keywords: "weld symbol fillet groove 焊接符号" }, // port-drawing-ext
         { id: "drw:bom", label: "材料明细表", icon: "bomTable", keywords: "bom bill of materials table" },
+        { id: "drw:holeTable", label: "孔表", icon: "holeTable", keywords: "hole table datum coordinates 孔表" }, // port-drawing-ext
+        { id: "drw:revisionTable", label: "修订表", icon: "revisionTable", keywords: "revision table rev history 修订表" }, // port-drawing-ext
       ],
     },
   ],

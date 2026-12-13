@@ -5,6 +5,11 @@ import type {
   DrawingCentermark,
   DrawingDimension,
   DimensionLayout,
+  DrawPrim, // port-drawing-ext
+  DrawingHoleCallout,
+  DrawingHoleTable,
+  DrawingRevisionTable,
+  DrawingWeld,
   ModelItemView,
   DrawingNote,
   DrawingSheetView,
@@ -23,13 +28,23 @@ export type DrawingTool =
   | "control"
   | "balloon"
   | "note"
-  | "centermark";
+  | "centermark"
+  // port-drawing-ext
+  | "weld"
+  | "holeCallout"
+  | "centerline"
+  | "holeTable"
+  | "revisionTable"
+  | "auxiliaryView"
+  | "chamferDim"
+  | "ordinateDim";
 
 export interface DrawingCanvasCallbacks {
   onSelect?(sel: { kind: SelectableKind; id: string } | null): void;
   onMoveView?(viewId: string, pos: Vec2): void;
   onMoveBOM?(bomId: string, pos: Vec2): void;
   onMoveBalloon?(balloonId: string, anchor: Vec2, elbow: Vec2, textPos: Vec2): void;
+  onMoveAnnotation?(kind: "weld" | "holeCallout" | "holeTable" | "revisionTable", id: string, pos: Vec2): void; // port-drawing-ext
   onCreateProjectedView?(parentViewId: string, dir: "top" | "bottom" | "left" | "right" | "iso", pos: Vec2): void;
   onCreateSectionLine?(parentViewId: string, start: Vec2, end: Vec2): void;
   onCreateDetailCircle?(parentViewId: string, center: Vec2, radius: number): void;
@@ -47,10 +62,32 @@ export interface DrawingCanvasCallbacks {
   onCreateBalloon?(viewId: string, anchor: Vec2, elbow: Vec2, textPos: Vec2): void;
   onCreateNote?(pos: Vec2): void;
   onCreateCentermark?(viewId: string, center: Vec2, radius: number): void;
+  // port-drawing-ext
+  onCreateWeld?(viewId: string, anchor: Vec2, pos: Vec2): void;
+  onCreateHoleCallout?(viewId: string, anchor: Vec2, textPos: Vec2): void;
+  onCreateCenterline?(viewId: string, p1: Vec2, p2: Vec2): void;
+  onCreateHoleTable?(viewId: string, origin: Vec2, pos: Vec2): void;
+  onCreateRevisionTable?(pos: Vec2): void;
+  onCreateAuxiliaryView?(parentViewId: string, start: Vec2, end: Vec2): void;
+  onCreateChamferDim?(viewId: string, p1: Vec2, p2: Vec2): void;
+  onCreateOrdinateDim?(viewId: string, origin: Vec2, pt: Vec2): void;
   onCursorSheet?(pos: Vec2 | null): void;
 }
 
-type SelectableKind = "control" | "sheet" | "view" | "bom" | "balloon" | "dimension" | "note" | "centermark";
+type SelectableKind =
+  | "control"
+  | "sheet"
+  | "view"
+  | "bom"
+  | "balloon"
+  | "dimension"
+  | "note"
+  | "centermark"
+  | "weld"
+  | "holeCallout"
+  | "centerline"
+  | "holeTable"
+  | "revisionTable";
 
 type SnapHit =
   | { kind: "circle"; viewId: string; circle: ProjectedCircle; pos: Vec2; dist: number }
@@ -62,7 +99,8 @@ type DragState =
   | { mode: "bom"; bomId: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean }
   | { mode: "control"; id: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean; preview?: ControlView; busy?: boolean }
   | { mode: "dimension"; id: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean; preview?: DimensionLayout; busy?: boolean }
-  | { mode: "balloon"; balloon: DrawingBalloon; startSheet: Vec2; curDelta: Vec2; moved: boolean };
+  | { mode: "balloon"; balloon: DrawingBalloon; startSheet: Vec2; curDelta: Vec2; moved: boolean }
+  | { mode: "annotation"; kind: "weld" | "holeCallout" | "holeTable" | "revisionTable"; id: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean }; // port-drawing-ext
 
 type ToolDraft =
   | { kind: "projected"; parentViewId: string; startSheet: Vec2; curSheet: Vec2; dragging: boolean }
@@ -71,7 +109,8 @@ type ToolDraft =
   | { kind: "dimCircle"; viewId: string; circle: ProjectedCircle; cur: Vec2 }
   | { kind: "dimP1"; viewId: string; p1: Vec2; cur: Vec2 }
   | { kind: "dimPlace"; viewId: string; p1: Vec2; p2: Vec2; cur: Vec2 }
-  | { kind: "balloon"; viewId: string; anchor: Vec2; cur: Vec2 };
+  | { kind: "balloon"; viewId: string; anchor: Vec2; cur: Vec2 }
+  | { kind: "twoPt"; tool: "weld" | "holeCallout" | "centerline" | "holeTable" | "auxiliaryView" | "chamferDim" | "ordinateDim"; viewId: string; p1: Vec2; cur: Vec2 }; // port-drawing-ext
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const DESK_BG = "#cfd6df";
@@ -480,7 +519,7 @@ export class DrawingCanvas {
     const cutsG = svgEl("g", { class: "drw-section-detail-markers" });
     for (const vs of sh.views ?? []) {
       const v = vs.view;
-      if (v.kind === "section" && v.sectionLine) {
+      if (v.kind === "section" && v.sectionLine && (!v.sectionLine.mode || v.sectionLine.mode === "straight")) { // port-drawing-ext
         cutsG.appendChild(this.buildSectionLineMarker(v.id, v.sectionLine));
       }
       if (v.kind === "detail" && v.detailCircle) {
@@ -530,6 +569,368 @@ export class DrawingCanvas {
       noteG.appendChild(this.buildNoteGroup(n));
     }
     this.sheetLayer.appendChild(noteG);
+
+    // 11) port-drawing-ext: Centerlines, Welds, Hole Callouts, Hole & Revision Tables
+    this.renderExtAnnotations(sh);
+
+    // 12) port-drawing-ext: Extended view markers (auxiliary arrows, offset/half/aligned section lines),
+    // area hatches/fills, ordinate dims & chamfer dims.
+    if (sh.extPrims && sh.extPrims.length > 0) {
+      const extG = svgEl("g", { class: "drw-views-ext", "pointer-events": "none" });
+      this.appendDrawPrims(extG, sh.extPrims);
+      this.sheetLayer.appendChild(extG);
+    }
+  }
+
+  // port-drawing-ext: unified renderer for DrawPrim (parity with SVG, DXF & PDF exporters)
+  private appendDrawPrims(parent: SVGGElement, prims: DrawPrim[]): void {
+    const styleSpec = (s: string): { width: number; dash?: string; color: string } => {
+      switch ((s || "").toLowerCase()) {
+        case "visible": return { width: 0.35, color: COLOR_INK };
+        case "thin":
+        case "break": return { width: 0.18, color: COLOR_INK };
+        case "hidden": return { width: 0.18, dash: "2.5 1.5", color: COLOR_HIDDEN };
+        case "phantom": return { width: 0.18, dash: "6 1 0.8 1 0.8 1", color: "#333344" };
+        case "center": return { width: 0.18, dash: "6 1.2 1.2 1.2", color: COLOR_CENTER };
+        case "hatch": return { width: 0.18, color: COLOR_HATCH };
+        case "section": return { width: 0.5, dash: "6 1.5 1.2 1.5", color: COLOR_INK };
+        case "section_thick": return { width: 0.65, color: COLOR_INK };
+        case "dim": return { width: 0.22, color: COLOR_INK };
+        default: return { width: 0.25, color: COLOR_INK };
+      }
+    };
+    for (const p of prims) {
+      const st = styleSpec(p.style);
+      const col = p.fill && p.kind !== "fill" ? p.fill : st.color;
+      const p0 = p.pts[0];
+      const p1 = p.pts[1];
+      if (p.kind === "line" && p0 && p1) {
+        parent.appendChild(svgEl("line", {
+          x1: round2(p0.x), y1: round2(this.fy(p0.y)),
+          x2: round2(p1.x), y2: round2(this.fy(p1.y)),
+          stroke: col, "stroke-width": st.width, "stroke-dasharray": st.dash, fill: "none",
+        }));
+      } else if (p.kind === "poly" && p.pts.length >= 2) {
+        const pts = p.pts.map((pt) => `${round2(pt.x)},${round2(this.fy(pt.y))}`).join(" ");
+        parent.appendChild(svgEl("polyline", {
+          points: pts, stroke: col, "stroke-width": st.width, "stroke-dasharray": st.dash, fill: "none",
+        }));
+      } else if (p.kind === "polygon" && p.pts.length >= 3) {
+        const pts = p.pts.map((pt) => `${round2(pt.x)},${round2(this.fy(pt.y))}`).join(" ");
+        parent.appendChild(svgEl("polygon", {
+          points: pts, stroke: col, "stroke-width": st.width, "stroke-dasharray": st.dash, fill: "none",
+        }));
+      } else if (p.kind === "fill" && p.pts.length >= 3) {
+        const pts = p.pts.map((pt) => `${round2(pt.x)},${round2(this.fy(pt.y))}`).join(" ");
+        parent.appendChild(svgEl("polygon", {
+          points: pts, fill: p.fill || "#cbd5e1", "fill-opacity": 0.65, stroke: "none",
+        }));
+      } else if (p.kind === "circle" && p0 && (p.r ?? 0) > 0) {
+        parent.appendChild(svgEl("circle", {
+          cx: round2(p0.x), cy: round2(this.fy(p0.y)), r: round2(p.r!),
+          stroke: col, "stroke-width": st.width, "stroke-dasharray": st.dash, fill: "none",
+        }));
+      } else if (p.kind === "arrow" && p0 && p1) {
+        const pts = arrowPointsSvg(p0.x, this.fy(p0.y), p1.x, this.fy(p1.y), 2.8, 0.95);
+        if (pts) parent.appendChild(svgEl("polygon", { points: pts, fill: col, stroke: "none" }));
+      } else if (p.kind === "text" && p0 && p.text) {
+        parent.appendChild(svgEl("text", {
+          x: round2(p0.x), y: round2(this.fy(p0.y)),
+          fill: col, stroke: "none", "font-size": p.size || 3.2,
+          "font-weight": p.style === "visible" || p.style === "section" ? "bold" : "normal",
+          "text-anchor": p.anchor || "start",
+        }, p.text));
+      }
+    }
+  }
+
+  // port-drawing-ext: render centerlines, welds, hole callouts, hole & revision tables
+  private renderExtAnnotations(sh: DrawingSheetView): void {
+    const fy = (y: number) => this.fy(y);
+    const dragOffset = (kind: "weld" | "holeCallout" | "holeTable" | "revisionTable", id: string): string | undefined => {
+      if (this.drag?.mode === "annotation" && this.drag.kind === kind && this.drag.id === id) {
+        return `translate(${this.drag.curDelta.x.toFixed(2)}, ${(-this.drag.curDelta.y).toFixed(2)})`;
+      }
+      return undefined;
+    };
+
+    if (sh.centerlines?.length) {
+      const g = svgEl("g", { class: "drw-centerlines" });
+      for (const cl of sh.centerlines) {
+        const sel = this.selectedKind === "centerline" && this.selectedId === cl.id;
+        g.appendChild(svgEl("line", {
+          x1: round2(cl.p1.x), y1: round2(fy(cl.p1.y)),
+          x2: round2(cl.p2.x), y2: round2(fy(cl.p2.y)),
+          stroke: sel ? COLOR_SELECT : COLOR_CENTER,
+          "stroke-width": sel ? 0.35 : 0.18,
+          "stroke-dasharray": "5 1.2 1 1.2",
+          "data-kind": "centerline", "data-id": cl.id,
+        }));
+      }
+      this.sheetLayer.appendChild(g);
+    }
+
+    if (sh.welds?.length) {
+      const wg = svgEl("g", { class: "drw-welds" });
+      for (const w of sh.welds) {
+        wg.appendChild(this.buildWeldGroup(w, this.selectedKind === "weld" && this.selectedId === w.id, dragOffset("weld", w.id)));
+      }
+      this.sheetLayer.appendChild(wg);
+    }
+
+    if (sh.holeCallouts?.length) {
+      const hcg = svgEl("g", { class: "drw-hole-callouts" });
+      for (const hc of sh.holeCallouts) {
+        hcg.appendChild(this.buildHoleCalloutGroup(hc, this.selectedKind === "holeCallout" && this.selectedId === hc.id, dragOffset("holeCallout", hc.id)));
+      }
+      this.sheetLayer.appendChild(hcg);
+    }
+
+    if (sh.holeTables?.length) {
+      const htg = svgEl("g", { class: "drw-hole-tables" });
+      for (const ht of sh.holeTables) {
+        htg.appendChild(this.buildHoleTableGroup(ht, this.selectedKind === "holeTable" && this.selectedId === ht.id, dragOffset("holeTable", ht.id)));
+      }
+      this.sheetLayer.appendChild(htg);
+    }
+
+    if (sh.revisionTables?.length) {
+      const rtg = svgEl("g", { class: "drw-revision-tables" });
+      for (const rt of sh.revisionTables) {
+        rtg.appendChild(this.buildRevisionTableGroup(rt, this.selectedKind === "revisionTable" && this.selectedId === rt.id, dragOffset("revisionTable", rt.id)));
+      }
+      this.sheetLayer.appendChild(rtg);
+    }
+  }
+
+  private buildWeldGroup(w: DrawingWeld, sel: boolean, transform?: string): SVGGElement {
+    const fy = (y: number) => this.fy(y);
+    const g = svgEl("g", { "data-kind": "weld", "data-id": w.id, cursor: "move", transform });
+    const stroke = sel ? COLOR_SELECT : COLOR_INK;
+    const elbow = w.elbow && (Math.abs(w.elbow.x) + Math.abs(w.elbow.y) > 1e-4) ? w.elbow : { x: w.pos.x - 20, y: w.pos.y };
+    const refEnd = Math.hypot(w.pos.x - elbow.x, w.pos.y - elbow.y) < 10 ? { x: elbow.x + 20, y: elbow.y } : w.pos;
+
+    g.appendChild(svgEl("rect", {
+      x: Math.min(elbow.x, refEnd.x) - 2, y: fy(elbow.y + 6), width: Math.abs(refEnd.x - elbow.x) + 8, height: 12, fill: "transparent",
+    }));
+    g.appendChild(svgEl("polyline", {
+      points: `${w.anchor.x},${fy(w.anchor.y)} ${elbow.x},${fy(elbow.y)} ${refEnd.x},${fy(refEnd.y)}`,
+      fill: "none", stroke, "stroke-width": 0.3,
+    }));
+    const ap = arrowPointsSvg(elbow.x, fy(elbow.y), w.anchor.x, fy(w.anchor.y));
+    if (ap) g.appendChild(svgEl("polygon", { points: ap, fill: stroke }));
+
+    if (w.allAround) {
+      g.appendChild(svgEl("circle", { cx: elbow.x, cy: fy(elbow.y), r: 1.5, fill: "none", stroke, "stroke-width": 0.28 }));
+    }
+    if (w.fieldWeld) {
+      g.appendChild(svgEl("line", { x1: elbow.x, y1: fy(elbow.y), x2: elbow.x, y2: fy(elbow.y + 5.5), stroke, "stroke-width": 0.3 }));
+      g.appendChild(svgEl("polygon", {
+        points: `${elbow.x},${fy(elbow.y + 5.5)} ${elbow.x + 4},${fy(elbow.y + 4.3)} ${elbow.x},${fy(elbow.y + 3)}`,
+        fill: stroke,
+      }));
+    }
+
+    const midX = (elbow.x + refEnd.x) * 0.5;
+    const drawSide = (below: boolean) => {
+      const sign = below ? -1 : 1;
+      const y0 = elbow.y;
+      switch (w.weldType) {
+        case "v_groove":
+          g.appendChild(svgEl("polyline", {
+            points: `${midX - 2.5},${fy(y0 + sign * 3.5)} ${midX},${fy(y0)} ${midX + 2.5},${fy(y0 + sign * 3.5)}`,
+            fill: "none", stroke, "stroke-width": 0.32,
+          }));
+          break;
+        case "bevel":
+          g.appendChild(svgEl("polyline", {
+            points: `${midX - 1.5},${fy(y0 + sign * 3.5)} ${midX - 1.5},${fy(y0)} ${midX + 2.2},${fy(y0 + sign * 3.5)}`,
+            fill: "none", stroke, "stroke-width": 0.32,
+          }));
+          break;
+        case "square":
+          g.appendChild(svgEl("line", { x1: midX - 1.2, y1: fy(y0), x2: midX - 1.2, y2: fy(y0 + sign * 3.5), stroke, "stroke-width": 0.32 }));
+          g.appendChild(svgEl("line", { x1: midX + 1.2, y1: fy(y0), x2: midX + 1.2, y2: fy(y0 + sign * 3.5), stroke, "stroke-width": 0.32 }));
+          break;
+        case "plug":
+          g.appendChild(svgEl("rect", {
+            x: midX - 2.2, y: fy(below ? y0 : y0 + 3.0), width: 4.4, height: 3.0, fill: "none", stroke, "stroke-width": 0.32,
+          }));
+          break;
+        case "spot":
+          g.appendChild(svgEl("circle", { cx: midX, cy: fy(y0 + sign * 1.8), r: 1.6, fill: "none", stroke, "stroke-width": 0.32 }));
+          break;
+        default:
+          g.appendChild(svgEl("polygon", {
+            points: `${midX - 2},${fy(y0)} ${midX - 2},${fy(y0 + sign * 3.6)} ${midX + 2},${fy(y0)}`,
+            fill: "none", stroke, "stroke-width": 0.32,
+          }));
+      }
+      if (w.size) {
+        g.appendChild(svgEl("text", { x: midX - 3, y: fy(y0 + sign * 1.2) + 1, fill: stroke, "font-size": 2.8, "text-anchor": "end" }, w.size));
+      }
+      if (w.length) {
+        const lp = w.pitch ? `${w.length}-${w.pitch}` : w.length;
+        g.appendChild(svgEl("text", { x: midX + 3.2, y: fy(y0 + sign * 1.2) + 1, fill: stroke, "font-size": 2.8 }, lp));
+      }
+    };
+    if (w.side === "other") drawSide(false);
+    else if (w.side === "both") { drawSide(true); drawSide(false); }
+    else drawSide(true);
+
+    if (w.tailNote) {
+      const dirX = refEnd.x < elbow.x ? -1 : 1;
+      g.appendChild(svgEl("polyline", {
+        points: `${refEnd.x + dirX * 3},${fy(refEnd.y + 2.5)} ${refEnd.x},${fy(refEnd.y)} ${refEnd.x + dirX * 3},${fy(refEnd.y - 2.5)}`,
+        fill: "none", stroke, "stroke-width": 0.28,
+      }));
+      g.appendChild(svgEl("text", {
+        x: refEnd.x + dirX * 3.6, y: fy(refEnd.y) + 1, fill: stroke, "font-size": 2.8,
+        "text-anchor": dirX < 0 ? "end" : "start",
+      }, w.tailNote));
+    }
+    return g;
+  }
+
+  private buildHoleCalloutGroup(hc: DrawingHoleCallout, sel: boolean, transform?: string): SVGGElement {
+    const fy = (y: number) => this.fy(y);
+    const g = svgEl("g", { "data-kind": "holeCallout", "data-id": hc.id, cursor: "move", transform });
+    const stroke = sel ? COLOR_SELECT : COLOR_INK;
+    const txt = hc.overrideText || hc.text || `Ø${hc.diameter}`;
+    g.appendChild(svgEl("polyline", {
+      points: `${hc.anchor.x},${fy(hc.anchor.y)} ${hc.elbow.x},${fy(hc.elbow.y)} ${hc.textPos.x},${fy(hc.textPos.y)}`,
+      fill: "none", stroke, "stroke-width": 0.24,
+    }));
+    const ap = arrowPointsSvg(hc.elbow.x, fy(hc.elbow.y), hc.anchor.x, fy(hc.anchor.y));
+    if (ap) g.appendChild(svgEl("polygon", { points: ap, fill: stroke }));
+    const isLeft = hc.textPos.x < hc.elbow.x;
+    g.appendChild(svgEl("text", {
+      x: hc.textPos.x + (isLeft ? -1 : 1), y: fy(hc.textPos.y) - 0.8,
+      fill: stroke, "font-size": 3.2, "text-anchor": isLeft ? "end" : "start",
+    }, txt));
+    return g;
+  }
+
+  private buildHoleTableGroup(ht: DrawingHoleTable, sel: boolean, transform?: string): SVGGElement {
+    const fy = (y: number) => this.fy(y);
+    const g = svgEl("g", { "data-kind": "holeTable", "data-id": ht.id, cursor: "move" });
+    const stroke = sel ? COLOR_SELECT : COLOR_INK;
+    const o = ht.origin;
+    g.appendChild(svgEl("line", { x1: o.x, y1: fy(o.y), x2: o.x + 10, y2: fy(o.y), stroke, "stroke-width": 0.3 }));
+    g.appendChild(svgEl("line", { x1: o.x, y1: fy(o.y), x2: o.x, y2: fy(o.y + 10), stroke, "stroke-width": 0.3 }));
+    const axX = arrowPointsSvg(o.x, fy(o.y), o.x + 10, fy(o.y), 2.5, 0.8);
+    const axY = arrowPointsSvg(o.x, fy(o.y), o.x, fy(o.y + 10), 2.5, 0.8);
+    if (axX) g.appendChild(svgEl("polygon", { points: axX, fill: stroke }));
+    if (axY) g.appendChild(svgEl("polygon", { points: axY, fill: stroke }));
+    g.appendChild(svgEl("text", { x: o.x - 2, y: fy(o.y) + 3.2, fill: stroke, "font-size": 2.6 }, ht.originLabel || "0,0"));
+    for (const row of ht.rows ?? []) {
+      g.appendChild(svgEl("text", {
+        x: row.centerSheet.x + 2, y: fy(row.centerSheet.y) - 2,
+        fill: "#1d4ed8", "font-size": 2.8, "font-weight": "bold",
+      }, row.tag));
+    }
+
+    const tbl = svgEl("g", { transform });
+    const colW = [16, 20, 20, 48];
+    const headers = ["标签", "X", "Y", "尺寸"];
+    const totalW = colW.reduce((a, b) => a + b, 0);
+    const rowH = 6.5;
+    const rows = ht.rows ?? [];
+    const nRows = rows.length + (ht.showHeader ? 1 : 0);
+    const topY = fy(ht.pos.y);
+    const leftX = ht.pos.x;
+    tbl.appendChild(svgEl("rect", {
+      x: leftX, y: topY, width: totalW, height: nRows * rowH,
+      fill: sel ? "#f2f8ff" : "#ffffff", stroke, "stroke-width": sel ? 0.65 : 0.45,
+    }));
+    let curRow = 0;
+    if (ht.showHeader) {
+      let cx = leftX;
+      for (let i = 0; i < headers.length; i++) {
+        tbl.appendChild(svgEl("text", {
+          x: cx + colW[i]! * 0.5, y: topY + rowH * 0.7,
+          fill: stroke, "font-size": 2.8, "font-weight": "bold", "text-anchor": "middle",
+        }, headers[i]!));
+        cx += colW[i]!;
+      }
+      curRow++;
+      tbl.appendChild(svgEl("line", { x1: leftX, y1: topY + curRow * rowH, x2: leftX + totalW, y2: topY + curRow * rowH, stroke, "stroke-width": 0.4 }));
+    }
+    for (const row of rows) {
+      const vals = [row.tag, String(Math.round(row.x * 100) / 100), String(Math.round(row.y * 100) / 100), row.size];
+      let cx = leftX;
+      for (let i = 0; i < vals.length; i++) {
+        tbl.appendChild(svgEl("text", {
+          x: cx + colW[i]! * 0.5, y: topY + curRow * rowH + rowH * 0.7,
+          fill: stroke, "font-size": 2.6, "text-anchor": "middle",
+        }, vals[i]!));
+        cx += colW[i]!;
+      }
+      curRow++;
+      if (curRow < nRows) {
+        tbl.appendChild(svgEl("line", { x1: leftX, y1: topY + curRow * rowH, x2: leftX + totalW, y2: topY + curRow * rowH, stroke, "stroke-width": 0.25 }));
+      }
+    }
+    let cx = leftX;
+    for (let i = 0; i + 1 < colW.length; i++) {
+      cx += colW[i]!;
+      tbl.appendChild(svgEl("line", { x1: cx, y1: topY, x2: cx, y2: topY + nRows * rowH, stroke, "stroke-width": 0.25 }));
+    }
+    g.appendChild(tbl);
+    return g;
+  }
+
+  private buildRevisionTableGroup(rt: DrawingRevisionTable, sel: boolean, transform?: string): SVGGElement {
+    const fy = (y: number) => this.fy(y);
+    const g = svgEl("g", { "data-kind": "revisionTable", "data-id": rt.id, cursor: "move", transform });
+    const stroke = sel ? COLOR_SELECT : COLOR_INK;
+    const colW = [14, 14, 52, 24, 22];
+    const headers = ["区域", "版本", "说明", "日期", "批准"];
+    const totalW = colW.reduce((a, b) => a + b, 0);
+    const rowH = 6.5;
+    const rows = rt.rows ?? [];
+    const nRows = rows.length + (rt.showHeader ? 1 : 0);
+    const topY = fy(rt.pos.y);
+    const leftX = rt.pos.x;
+
+    g.appendChild(svgEl("rect", {
+      x: leftX, y: topY, width: totalW, height: nRows * rowH,
+      fill: sel ? "#f2f8ff" : "#ffffff", stroke, "stroke-width": sel ? 0.65 : 0.45,
+    }));
+    let curRow = 0;
+    if (rt.showHeader) {
+      let cx = leftX;
+      for (let i = 0; i < headers.length; i++) {
+        g.appendChild(svgEl("text", {
+          x: cx + colW[i]! * 0.5, y: topY + rowH * 0.7,
+          fill: stroke, "font-size": 2.8, "font-weight": "bold", "text-anchor": "middle",
+        }, headers[i]!));
+        cx += colW[i]!;
+      }
+      curRow++;
+      g.appendChild(svgEl("line", { x1: leftX, y1: topY + curRow * rowH, x2: leftX + totalW, y2: topY + curRow * rowH, stroke, "stroke-width": 0.4 }));
+    }
+    for (const row of rows) {
+      const vals = [row.zone || "", row.rev, row.description, row.date, row.approved || ""];
+      let cx = leftX;
+      for (let i = 0; i < vals.length; i++) {
+        g.appendChild(svgEl("text", {
+          x: cx + colW[i]! * 0.5, y: topY + curRow * rowH + rowH * 0.7,
+          fill: stroke, "font-size": 2.6, "text-anchor": "middle",
+        }, vals[i]!));
+        cx += colW[i]!;
+      }
+      curRow++;
+      if (curRow < nRows) {
+        g.appendChild(svgEl("line", { x1: leftX, y1: topY + curRow * rowH, x2: leftX + totalW, y2: topY + curRow * rowH, stroke, "stroke-width": 0.25 }));
+      }
+    }
+    let cx = leftX;
+    for (let i = 0; i + 1 < colW.length; i++) {
+      cx += colW[i]!;
+      g.appendChild(svgEl("line", { x1: cx, y1: topY, x2: cx, y2: topY + nRows * rowH, stroke, "stroke-width": 0.25 }));
+    }
+    return g;
   }
 
   // Updating a leader while the pointer moves should not redraw the model views.
@@ -687,6 +1088,22 @@ export class DrawingCanvas {
       g.appendChild(svgEl("path", {
         d, fill: "none", stroke: COLOR_INK, "stroke-width": 0.35, "stroke-linecap": "round", "pointer-events": "none",
       }));
+    }
+
+    // 4b) port-drawing-ext: Phantom lines (alternate position & phantom tangent edges) & per-view break/crop/broken-out prims
+    if (pv.ext?.phantomLines && pv.ext.phantomLines.length > 0) {
+      let d = "";
+      for (const ln of pv.ext.phantomLines) {
+        d += `M${ln.a.x.toFixed(2)} ${this.fy(ln.a.y).toFixed(2)}L${ln.b.x.toFixed(2)} ${this.fy(ln.b.y).toFixed(2)}`;
+      }
+      g.appendChild(svgEl("path", {
+        d, fill: "none", stroke: "#333344", "stroke-width": 0.18, "stroke-dasharray": "6 1 0.8 1 0.8 1", "pointer-events": "none",
+      }));
+    }
+    if (pv.ext?.prims && pv.ext.prims.length > 0) {
+      const vg = svgEl("g", { class: "drw-view-ext", "pointer-events": "none" });
+      this.appendDrawPrims(vg, pv.ext.prims);
+      g.appendChild(vg);
     }
 
     // Error indicator if HLR failed
@@ -1242,6 +1659,19 @@ export class DrawingCanvas {
         }));
         break;
       }
+
+      case "twoPt": { // port-drawing-ext
+        const { p1, cur } = this.toolDraft;
+        this.interactiveLayer.appendChild(svgEl("line", {
+          x1: round2(p1.x), y1: round2(this.fy(p1.y)),
+          x2: round2(cur.x), y2: round2(this.fy(cur.y)),
+          stroke: COLOR_SELECT, "stroke-width": 0.35, "stroke-dasharray": "3 1.5",
+        }));
+        this.interactiveLayer.appendChild(svgEl("circle", {
+          cx: round2(p1.x), cy: round2(this.fy(p1.y)), r: 1.2, fill: COLOR_SELECT,
+        }));
+        break;
+      }
     }
   }
 
@@ -1428,6 +1858,18 @@ export class DrawingCanvas {
       case "centermark":
         this.handleCentermarkDown(sheetPos);
         return;
+      case "revisionTable": // port-drawing-ext
+        this.callbacks.onCreateRevisionTable?.({ x: round2(sheetPos.x), y: round2(sheetPos.y) });
+        return;
+      case "weld":
+      case "holeCallout":
+      case "centerline":
+      case "holeTable":
+      case "auxiliaryView":
+      case "chamferDim":
+      case "ordinateDim":
+        this.handleTwoPtAnnotationDown(this.tool, sheetPos);
+        return;
     }
   }
 
@@ -1487,6 +1929,23 @@ export class DrawingCanvas {
         this.drag = {
           mode: "balloon",
           balloon: { ...bal, anchor: { ...bal.anchor }, elbow: { ...bal.elbow }, textPos: { ...bal.textPos } },
+          startSheet: sheetPos,
+          curDelta: { x: 0, y: 0 },
+          moved: false,
+        };
+      }
+    } else if (hit.kind === "weld" || hit.kind === "holeCallout" || hit.kind === "holeTable" || hit.kind === "revisionTable") { // port-drawing-ext
+      let origPos: Vec2 | null = null;
+      if (hit.kind === "weld") origPos = this.sheet.welds?.find((w) => w.id === hit.id)?.pos ?? null;
+      else if (hit.kind === "holeCallout") origPos = this.sheet.holeCallouts?.find((h) => h.id === hit.id)?.textPos ?? null;
+      else if (hit.kind === "holeTable") origPos = this.sheet.holeTables?.find((h) => h.id === hit.id)?.pos ?? null;
+      else if (hit.kind === "revisionTable") origPos = this.sheet.revisionTables?.find((r) => r.id === hit.id)?.pos ?? null;
+      if (origPos) {
+        this.drag = {
+          mode: "annotation",
+          kind: hit.kind,
+          id: hit.id,
+          origPos: { ...origPos },
           startSheet: sheetPos,
           curDelta: { x: 0, y: 0 },
           moved: false,
@@ -1700,6 +2159,37 @@ export class DrawingCanvas {
     }
   }
 
+  // port-drawing-ext: two-point interactive annotation / view tools
+  private handleTwoPtAnnotationDown(
+    tool: "weld" | "holeCallout" | "centerline" | "holeTable" | "auxiliaryView" | "chamferDim" | "ordinateDim",
+    sheetPos: Vec2,
+  ) {
+    if (!this.sheet) return;
+    if (this.toolDraft?.kind === "twoPt" && this.toolDraft.tool === tool) {
+      const { viewId, p1 } = this.toolDraft;
+      const snap2 = this.findSnap(sheetPos, false);
+      const p2 = snap2 ? { x: round2(snap2.pos.x), y: round2(snap2.pos.y) } : { x: round2(sheetPos.x), y: round2(sheetPos.y) };
+      this.toolDraft = null;
+      this.renderInteractiveOverlay();
+      if (tool === "weld") this.callbacks.onCreateWeld?.(viewId, p1, p2);
+      else if (tool === "holeCallout") this.callbacks.onCreateHoleCallout?.(viewId, p1, p2);
+      else if (tool === "centerline") this.callbacks.onCreateCenterline?.(viewId, p1, p2);
+      else if (tool === "holeTable") this.callbacks.onCreateHoleTable?.(viewId, p1, p2);
+      else if (tool === "auxiliaryView") this.callbacks.onCreateAuxiliaryView?.(viewId, p1, p2);
+      else if (tool === "chamferDim") this.callbacks.onCreateChamferDim?.(viewId, p1, p2);
+      else if (tool === "ordinateDim") this.callbacks.onCreateOrdinateDim?.(viewId, p1, p2);
+      return;
+    }
+    const snap = this.findSnap(sheetPos, tool === "holeCallout");
+    const view = snap
+      ? this.sheet.views.find((v) => v.view.id === snap.viewId) ?? null
+      : this.findNearestView(sheetPos);
+    if (!view) return;
+    const p1 = snap ? { x: round2(snap.pos.x), y: round2(snap.pos.y) } : { x: round2(sheetPos.x), y: round2(sheetPos.y) };
+    this.toolDraft = { kind: "twoPt", tool, viewId: view.view.id, p1, cur: sheetPos };
+    this.renderInteractiveOverlay();
+  }
+
   private handlePointerMove(e: PointerEvent) {
     if (!this.sheet) return;
 
@@ -1749,6 +2239,8 @@ export class DrawingCanvas {
       } else if (this.toolDraft.kind === "dimCircle" || this.toolDraft.kind === "dimP1" || this.toolDraft.kind === "dimPlace") {
         this.toolDraft.cur = this.activeSnap && this.toolDraft.kind === "dimP1" ? this.activeSnap.pos : sheetPos;
       } else if (this.toolDraft.kind === "balloon") {
+        this.toolDraft.cur = sheetPos;
+      } else if (this.toolDraft.kind === "twoPt") { // port-drawing-ext
         this.toolDraft.cur = sheetPos;
       }
       this.renderInteractiveOverlay();
@@ -1804,6 +2296,11 @@ export class DrawingCanvas {
           { x: round2(b.elbow.x + d.curDelta.x), y: round2(b.elbow.y + d.curDelta.y) },
           { x: round2(b.textPos.x + d.curDelta.x), y: round2(b.textPos.y + d.curDelta.y) },
         );
+      } else if (d.mode === "annotation" && d.moved) { // port-drawing-ext
+        this.callbacks.onMoveAnnotation?.(d.kind, d.id, {
+          x: round2(d.origPos.x + d.curDelta.x),
+          y: round2(d.origPos.y + d.curDelta.y),
+        });
       }
       return;
     }

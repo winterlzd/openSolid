@@ -30,6 +30,7 @@ var (
 		{name: "CONTINUOUS", desc: "Solid line", length: 0},
 		{name: "DASHED", desc: "Dashed __ __ __", length: 4.0, dashes: []float64{2.5, -1.5}},
 		{name: "CENTER", desc: "Center ____ _ ____", length: 8.0, dashes: []float64{5.0, -1.0, 1.0, -1.0}},
+		{name: "PHANTOM", desc: "Phantom ____ _ _ ____", length: 10.6, dashes: []float64{6.0, -1.0, 0.8, -1.0, 0.8, -1.0}}, // port-drawing-ext
 	}
 	drawingDXFLayers = []dxfLayerSpec{
 		{"0", 7, "CONTINUOUS"},
@@ -45,6 +46,10 @@ var (
 		{"BALLOON", 4, "CONTINUOUS"},
 		{"BOM", 7, "CONTINUOUS"},
 		{"NOTES", 7, "CONTINUOUS"},
+		{"SYMBOL", 3, "CONTINUOUS"}, // port-drawing-ext
+		{"TABLE", 7, "CONTINUOUS"},  // port-drawing-ext
+		{"PHANTOM", 6, "PHANTOM"},   // port-drawing-ext
+		{"BREAK", 8, "CONTINUOUS"},  // port-drawing-ext
 	}
 )
 
@@ -712,7 +717,8 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 		for _, ln := range pv.HatchLines {
 			dw.Line("HATCH", ln.A, ln.B)
 		}
-		if v.Kind == "section" && v.SectionLine != nil {
+		writeDrawingViewExtDXF(pv, dw.Line, dw.Circle, dw.Text) // port-drawing-ext
+		if v.Kind == "section" && v.SectionLine != nil && SectionLineIsStraight(v.SectionLine) { // port-drawing-ext
 			dw.Line("SECTION", v.SectionLine.Start, v.SectionLine.End)
 			dw.Text("SECTION", v.SectionLine.Start, 3.5, v.SectionLine.Label)
 			dw.Text("SECTION", v.SectionLine.End, 3.5, v.SectionLine.Label)
@@ -795,6 +801,10 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 		}
 		dw.Text("NOTES", n.Pos, fs, n.Text)
 	}
+
+	// port-drawing-ext: Welds, Hole Callouts, Centerlines, Hole & Revision Tables, Extended Views/Detailing
+	writeDrawingExtAnnotationsDXF(sh, dw.Line, dw.Rect, dw.Circle, dw.Text)
+	writeDrawingSheetExtDXF(build, dw.Line, dw.Circle, dw.Text)
 
 	return dw.writeDocument(w)
 }

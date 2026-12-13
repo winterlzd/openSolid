@@ -3399,3 +3399,183 @@ func TestMCPPartAdvCurvesBodyMaterialAndDraft(t *testing.T) {
 		t.Fatalf("expected positive swept helix volume, got %v", sw)
 	}
 }
+
+// port-drawing-ext: End-to-end MCP regression for Advanced 2D Drawing Views, Detailing & Missing Annotations/Tables.
+func TestMCPDrawingViewsExtWorkflow(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+
+	// 1. Build a long part with holes
+	res := c.mustTool("build_part", map[string]any{
+		"newPart": true,
+		"title":   "细长连杆",
+		"ops": []any{
+			map[string]any{"type": "primitive", "params": map[string]any{"kind": "box", "plane": "Front", "width": 160, "height": 40, "depth": 20}},
+			map[string]any{"type": "feature", "params": map[string]any{
+				"kind": "hole", "plane": "Front", "offset": 20, "diameter": 12, "through": true,
+				"points": [][]float64{{-50, 0}, {50, 0}},
+			}},
+		},
+	})
+	partDocID := str(res["summary"].(map[string]any), "docId")
+
+	// 2. Create 2D Drawing from part
+	c.mustTool("drawing", map[string]any{"action": "create_from_doc", "sourceDocId": partDocID, "paperSize": "A3"})
+	drw0 := c.mustTool("drawing", map[string]any{"action": "inspect"})
+	views0 := drw0["views"].([]any)
+	frontID := views0[0].(map[string]any)["id"].(string)
+	frontPos := views0[0].(map[string]any)["pos"].([]any)
+	fx, fy := frontPos[0].(float64), frontPos[1].(float64)
+
+	// 3. Auxiliary view + Offset / Half / Aligned section views
+	c.mustTool("drawing", map[string]any{
+		"action": "auxiliary", "parentViewId": frontID, "pos": []float64{320, 240},
+		"annotation": map[string]any{
+			"label": "A",
+			"start": map[string]any{"x": fx - 15, "y": fy - 10},
+			"end":   map[string]any{"x": fx + 15, "y": fy + 10},
+		},
+	})
+	for _, tc := range []struct {
+		mode, lbl string
+		pts       []map[string]any
+		pos       []float64
+	}{
+		{"offset", "B", []map[string]any{{"x": fx - 12, "y": fy - 18}, {"x": fx - 12, "y": fy}, {"x": fx + 12, "y": fy}, {"x": fx + 12, "y": fy + 18}}, []float64{340, 180}},
+		{"half", "C", []map[string]any{{"x": fx, "y": fy - 18}, {"x": fx, "y": fy}, {"x": fx + 25, "y": fy}}, []float64{340, 120}},
+		{"aligned", "D", []map[string]any{{"x": fx, "y": fy - 18}, {"x": fx, "y": fy}, {"x": fx + 18, "y": fy + 16}}, []float64{260, 120}},
+	} {
+		c.mustTool("drawing", map[string]any{
+			"action": "add_view", "viewKind": "section", "parentViewId": frontID, "pos": tc.pos,
+			"sectionLine": map[string]any{
+				"label": tc.lbl, "mode": tc.mode,
+				"start": tc.pts[0], "end": tc.pts[len(tc.pts)-1], "points": tc.pts,
+			},
+		})
+	}
+
+	// 4. Break view, Broken-out section, Crop view (and clear), Alternate position, Tangent edges
+	c.mustTool("drawing", map[string]any{
+		"action": "break", "viewId": frontID,
+		"annotation": map[string]any{
+			"style": "zigzag", "gap": 5,
+			"cuts": []map[string]any{{"axis": "x", "from": -25, "to": 25}},
+		},
+	})
+	c.mustTool("drawing", map[string]any{
+		"action": "broken_out", "viewId": frontID,
+		"annotation": map[string]any{
+			"depth": 10, "spline": true,
+			"points": []map[string]any{{"x": -10, "y": -10}, {"x": 10, "y": -10}, {"x": 10, "y": 10}, {"x": -10, "y": 10}},
+		},
+	})
+	c.mustTool("drawing", map[string]any{
+		"action": "crop", "viewId": frontID,
+		"annotation": map[string]any{"shape": "circle", "center": map[string]any{"x": 0, "y": 0}, "radius": 70},
+	})
+	c.mustTool("drawing", map[string]any{
+		"action": "crop", "viewId": frontID,
+		"annotation": map[string]any{"clear": true},
+	})
+	c.mustTool("drawing", map[string]any{
+		"action": "alt_pos", "viewId": frontID,
+		"annotation": map[string]any{
+			"name": "极限位置", "offset": map[string]any{"x": 0, "y": 12, "z": 0},
+		},
+	})
+	c.mustTool("drawing", map[string]any{
+		"action": "tangent", "viewId": frontID, "displayStyle": "phantom",
+	})
+
+	// 5. Area Hatch, Ordinate Dim, Chamfer Dim, Model Items Import (with dedup)
+	hatRes := c.mustTool("drawing", map[string]any{
+		"action": "hatch", "viewId": frontID,
+		"annotation": map[string]any{
+			"pattern": "crosshatch", "scale": 1.0, "angle": 45,
+			"boundary": [][]map[string]any{{{"x": 40, "y": 40}, {"x": 65, "y": 40}, {"x": 65, "y": 55}, {"x": 40, "y": 55}}},
+		},
+	})
+	c.mustTool("drawing", map[string]any{
+		"action": "ordinate", "viewId": frontID,
+		"annotation": map[string]any{
+			"axis": "horizontal", "origin": map[string]any{"x": fx - 40, "y": fy - 20},
+			"points": []map[string]any{{"x": fx, "y": fy - 20}, {"x": fx + 40, "y": fy - 20}},
+		},
+	})
+	c.mustTool("drawing", map[string]any{
+		"action": "chamfer", "viewId": frontID,
+		"annotation": map[string]any{
+			"p1": map[string]any{"x": fx + 35, "y": fy + 18}, "p2": map[string]any{"x": fx + 37, "y": fy + 16},
+			"textPos": map[string]any{"x": fx + 48, "y": fy + 26}, "distance": 2, "angle": 45, "format": "dxa",
+		},
+	})
+	c.mustTool("drawing", map[string]any{"action": "import_items"})
+	imp2 := c.mustTool("drawing", map[string]any{"action": "import_items"})
+	if !strings.Contains(str(imp2, "message"), "0 项") {
+		t.Errorf("expected 0 duplicates on second import_items, got %q", str(imp2, "message"))
+	}
+
+	// 6. Weld Symbol, Auto Hole Callout, Auto + Manual Centerlines, Hole Table, Revision Table + Row (also test nested params!)
+	weldRes := c.mustTool("drawing", map[string]any{
+		"action": "add_weld",
+		"params": map[string]any{
+			"weld": map[string]any{
+				"viewId": frontID, "weldType": "fillet", "side": "arrow", "size": "5", "tailNote": "TIG",
+				"anchor": map[string]any{"x": fx + 30, "y": fy}, "pos": map[string]any{"x": fx + 65, "y": fy + 15},
+			},
+		},
+	})
+	c.mustTool("drawing", map[string]any{
+		"action": "add_hole_callout", "viewId": frontID, "pos": []float64{fx + 40, fy + 25},
+	})
+	c.mustTool("drawing", map[string]any{"action": "auto_centerlines", "viewId": frontID})
+	c.mustTool("drawing", map[string]any{
+		"action": "add_centerline",
+		"centerline": map[string]any{
+			"viewId": frontID, "p1": map[string]any{"x": fx, "y": fy - 25}, "p2": map[string]any{"x": fx, "y": fy + 25},
+		},
+	})
+	c.mustTool("drawing", map[string]any{
+		"action": "add_hole_table", "viewId": frontID, "pos": []float64{260, 270}, "tagPrefix": "A",
+	})
+	revRes := c.mustTool("drawing", map[string]any{
+		"action": "add_revision_table", "pos": []float64{260, 220},
+	})
+	c.mustTool("drawing", map[string]any{
+		"action": "add_revision_row", "id": str(revRes, "createdId"),
+		"revisionRow": map[string]any{"zone": "B2", "description": "倒角更新", "approved": "QA"},
+	})
+
+	// Inspect & verify compact payload (zero raw mesh arrays!)
+	insp, failed, rawTxt := c.callTool("drawing", map[string]any{"action": "inspect"})
+	if failed {
+		t.Fatalf("drawing inspect failed: %s", rawTxt)
+	}
+	if strings.Contains(rawTxt, "positions") || strings.Contains(rawTxt, "triangles") {
+		t.Fatalf("drawing inspect must never leak raw mesh arrays")
+	}
+	if num(insp, "hatchCount") != 1 || num(insp, "ordinateDimCount") != 1 || num(insp, "chamferDimCount") != 1 ||
+		num(insp, "weldCount") != 1 || num(insp, "holeCalloutCount") < 1 || num(insp, "holeTableCount") != 1 ||
+		num(insp, "revisionTableCount") != 1 || num(insp, "centerlineCount") < 1 {
+		t.Fatalf("unexpected drawing-ext counts: %+v", insp)
+	}
+
+	// Export parity: SVG, UTF-8 DXF, Vector PDF via MCP
+	tmpDir := t.TempDir()
+	for _, fmtExt := range []string{"svg", "dxf", "pdf"} {
+		outPath := filepath.Join(tmpDir, "drawing_ext_sheet."+fmtExt)
+		c.mustTool("export", map[string]any{"format": fmtExt, "path": outPath})
+		info, err := os.Stat(outPath)
+		if err != nil || info.Size() < 300 {
+			t.Fatalf("expected non-empty %s export at %s (err=%v)", fmtExt, outPath, err)
+		}
+	}
+
+	// Delete hatch & weld via unified delete_annotation
+	c.mustTool("drawing", map[string]any{"action": "delete_annotation", "id": str(hatRes, "createdId")})
+	c.mustTool("drawing", map[string]any{"action": "delete_annotation", "id": str(weldRes, "createdId")})
+	inspAfter := c.mustTool("drawing", map[string]any{"action": "inspect"})
+	if num(inspAfter, "hatchCount") != 0 || num(inspAfter, "weldCount") != 0 {
+		t.Fatalf("expected hatchCount=0 and weldCount=0 after delete_annotation, got %+v", inspAfter)
+	}
+}

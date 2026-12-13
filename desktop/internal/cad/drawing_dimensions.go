@@ -111,14 +111,19 @@ func (d *DrawingDimension) labelBase() Vec2 {
 	return d.P1.Add(d.P2).Scale(0.5)
 }
 
-func (d *DrawingDimension) localLink(v *DrawingView, scale float64) *DimensionLink {
+func (d *DrawingDimension) localLink(v *DrawingView, p *ProjectedViewResult, scale float64) *DimensionLink {
 	first := d.P1
 	if d.radial() {
 		first = d.Center
 	}
+	second := d.P2
+	if p != nil { // port-drawing-ext: store unbroken local coordinates so breaks preserve true model dims
+		first = p.UnbreakSheetPoint(first)
+		second = p.UnbreakSheetPoint(second)
+	}
 	return &DimensionLink{
 		Local1:      first.Sub(v.Pos).Scale(1 / scale),
-		Local2:      d.P2.Sub(v.Pos).Scale(1 / scale),
+		Local2:      second.Sub(v.Pos).Scale(1 / scale),
 		LocalRadius: d.Radius / scale,
 		LabelOffset: d.TextPos.Sub(d.labelBase()),
 	}
@@ -130,7 +135,7 @@ func (p *ProjectedViewResult) BindDimension(v *DrawingView, d *DrawingDimension)
 	if v == nil || p == nil || p.Error != "" || p.Scale <= 0 {
 		return fmt.Errorf("尺寸缺少有效视图")
 	}
-	l := d.localLink(v, p.Scale)
+	l := d.localLink(v, p, p.Scale)
 	switch d.Kind {
 	case "diameter", "radius":
 		if d.Radius <= 0 {
@@ -164,7 +169,7 @@ func (d *DrawingDimension) update(v *DrawingView, p *ProjectedViewResult) {
 	}
 	// v1 annotations lack provenance. Preserve their nominal values.
 	if d.Link == nil {
-		d.Link = d.localLink(v, p.Scale)
+		d.Link = d.localLink(v, p, p.Scale)
 	}
 	l := d.Link
 	if l.ModelID != "" {
@@ -172,6 +177,10 @@ func (d *DrawingDimension) update(v *DrawingView, p *ProjectedViewResult) {
 		return
 	}
 	a, b := v.Pos.Add(l.Local1.Scale(p.Scale)), v.Pos.Add(l.Local2.Scale(p.Scale))
+	if l.Ref1 == "" && l.Ref2 == "" { // port-drawing-ext: visually shorten local dims on broken views
+		a, _ = p.BreakSheetPoint(a)
+		b, _ = p.BreakSheetPoint(b)
+	}
 	radius := l.LocalRadius * p.Scale
 	if l.Ref1 != "" || l.Ref2 != "" {
 		first, ok := p.anchors[l.Ref1]
@@ -189,12 +198,14 @@ func (d *DrawingDimension) update(v *DrawingView, p *ProjectedViewResult) {
 			}
 			b = second.pos
 		}
-		value := a.Dist(b)
+		// port-drawing-ext: preserve true unshortened model dimensions across break gaps.
+		ua, ub := p.UnbreakSheetPoint(a), p.UnbreakSheetPoint(b)
+		value := ua.Dist(ub)
 		switch d.Kind {
 		case "horizontal":
-			value = math.Abs(a.X - b.X)
+			value = math.Abs(ua.X - ub.X)
 		case "vertical":
-			value = math.Abs(a.Y - b.Y)
+			value = math.Abs(ua.Y - ub.Y)
 		case "radius":
 			value = radius
 		case "diameter":
