@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"io/fs"
 	"math"
 	"net"
 	"net/http"
@@ -8,10 +10,246 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
+
+func smokeEnvWithOverrides(base []string, overrides map[string]string) []string {
+	fold := runtime.GOOS == "windows"
+	matchKey := func(k string) string {
+		if fold {
+			return strings.ToUpper(k)
+		}
+		return k
+	}
+	overrideKeys := make(map[string]struct{}, len(overrides))
+	keys := make([]string, 0, len(overrides))
+	for k := range overrides {
+		overrideKeys[matchKey(k)] = struct{}{}
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+
+	out := make([]string, 0, len(base)+len(overrides))
+	for _, entry := range base {
+		k, _, ok := strings.Cut(entry, "=")
+		if ok {
+			if _, replaced := overrideKeys[matchKey(k)]; replaced {
+				continue
+			}
+		}
+		out = append(out, entry)
+	}
+	for _, k := range keys {
+		out = append(out, k+"="+overrides[k])
+	}
+	return out
+}
+
+func isOpenSolidTempName(name string) bool {
+	return strings.HasPrefix(name, "opensolid-") || strings.HasPrefix(name, ".opensolid-")
+}
+
+func snapshotTempEntries(dir string) map[string]struct{} {
+	seen := make(map[string]struct{})
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return seen
+	}
+	for _, entry := range entries {
+		if isOpenSolidTempName(entry.Name()) {
+			seen[entry.Name()] = struct{}{}
+		}
+	}
+	return seen
+}
+
+func assertNoLeakedOpenSolidTempEntries(t *testing.T, work, appTmp, sysTmp string, preExisting map[string]struct{}) {
+	t.Helper()
+	for _, root := range []string{appTmp, work} {
+		if root == "" {
+			continue
+		}
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				if os.IsNotExist(err) {
+					return nil
+				}
+				return err
+			}
+			if path == root {
+				return nil
+			}
+			name := d.Name()
+			if strings.HasPrefix(name, "opensolid-exchange-") || (strings.HasPrefix(name, ".opensolid-") && strings.HasSuffix(name, ".tmp")) {
+				t.Errorf("leaked temporary entry after exit: %s", path)
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Errorf("scan temp dir %s: %v", root, err)
+		}
+	}
+
+	if sysTmp == "" {
+		return
+	}
+	entries, err := os.ReadDir(sysTmp)
+	if err != nil && !os.IsNotExist(err) {
+		t.Errorf("scan system temp dir %s: %v", sysTmp, err)
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !isOpenSolidTempName(name) {
+			continue
+		}
+		if _, existed := preExisting[name]; !existed {
+			t.Errorf("leaked openSolid temp entry in %s after exit: %s", sysTmp, filepath.Join(sysTmp, name))
+		}
+	}
+}
+
+func cleanupSmokeWorkDir(t *testing.T, work, profile string) {
+	t.Helper()
+	removeWithRetry := func(target, label string, timeout time.Duration) {
+		until := time.Now().Add(timeout)
+		for {
+			err := os.RemoveAll(target)
+			if err == nil {
+				if _, statErr := os.Stat(target); os.IsNotExist(statErr) {
+					return
+				}
+			}
+			if time.Now().After(until) {
+				if err != nil {
+					t.Errorf("%s cleanup: %v", label, err)
+				} else {
+					t.Errorf("%s still exists after host exit: %s", label, target)
+				}
+				return
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+	}
+
+	if runtime.GOOS == "windows" {
+		// WebView2 subprocesses can flush the temporary profile after the host
+		// exits. Retry this isolated directory before removing its parent.
+		removeWithRetry(profile, "WebView2 profile", 10*time.Second)
+		removeWithRetry(work, "smoke work dir", 5*time.Second)
+		return
+	}
+	if err := os.RemoveAll(work); err != nil {
+		t.Errorf("smoke work dir cleanup: %v", err)
+		return
+	}
+	if _, err := os.Stat(work); !os.IsNotExist(err) {
+		t.Errorf("smoke work dir still exists after cleanup: %s (err=%v)", work, err)
+	}
+}
+
+func assertPortReleased(t *testing.T, addr string) {
+	t.Helper()
+	if conn, err := net.DialTimeout("tcp", addr, 250*time.Millisecond); err == nil {
+		_ = conn.Close()
+		t.Errorf("MCP port %s still accepting connections after exit", addr)
+		return
+	}
+	deadline := time.Now()
+	if runtime.GOOS == "windows" {
+		deadline = deadline.Add(2 * time.Second)
+	}
+	for {
+		probe, err := net.Listen("tcp", addr)
+		if err == nil {
+			_ = probe.Close()
+			return
+		}
+		if !time.Now().Before(deadline) {
+			t.Errorf("MCP port not released: %v", err)
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func assertJSONFileVersion(t *testing.T, path string, want int) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var hdr struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &hdr); err != nil {
+		t.Fatalf("unmarshal %s: %v", path, err)
+	}
+	if hdr.Version != want {
+		t.Fatalf("%s version = %d, want %d", filepath.Base(path), hdr.Version, want)
+	}
+}
+
+func TestPackageSmokeHelpers(t *testing.T) {
+	env := smokeEnvWithOverrides(
+		[]string{"PATH=/usr/bin", "TMPDIR=/tmp/old", "OPEN_SOLID_OCCT_WORKER=/stale"},
+		map[string]string{"TMPDIR": "/tmp/new", "OPEN_SOLID_OCCT_WORKER": ""},
+	)
+	var tmpCount, workerCount int
+	for _, e := range env {
+		if e == "TMPDIR=/tmp/new" {
+			tmpCount++
+		}
+		if strings.HasPrefix(e, "TMPDIR=/tmp/old") {
+			t.Fatalf("stale TMPDIR not replaced: %v", env)
+		}
+		if e == "OPEN_SOLID_OCCT_WORKER=" {
+			workerCount++
+		}
+	}
+	if tmpCount != 1 || workerCount != 1 {
+		t.Fatalf("unexpected overridden env: %v", env)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	assertPortReleased(t, addr)
+
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	appTmp := filepath.Join(work, "tmp")
+	profile := filepath.Join(work, "webview")
+	if err := os.MkdirAll(appTmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(profile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sysTmp := filepath.Join(root, "systmp")
+	if err := os.MkdirAll(filepath.Join(sysTmp, "opensolid-preexisting"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pre := snapshotTempEntries(sysTmp)
+	assertNoLeakedOpenSolidTempEntries(t, work, appTmp, sysTmp, pre)
+	cleanupSmokeWorkDir(t, work, profile)
+
+	verPath := filepath.Join(root, "doc.osd")
+	if err := os.WriteFile(verPath, []byte(`{"version":17}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertJSONFileVersion(t, verPath, 17)
+}
 
 // Opt in after packaging. Run from outside the tree without a worker override:
 // this catches a missing/misplaced resource even if the CI build cache works.
@@ -32,45 +270,45 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	lnClosed := false
+	defer func() {
+		if !lnClosed {
+			_ = ln.Close()
+		}
+	}()
 	addr := ln.Addr().String()
 	work := t.TempDir()
 	profile := filepath.Join(work, "webview")
-	if runtime.GOOS == "windows" {
-		// WebView2 subprocesses can flush the temporary profile after the host
-		// exits. Retry only this isolated directory, after the port assertion
-		// and before TempDir removes its parent. Persistent errors still fail.
-		t.Cleanup(func() {
-			until := time.Now().Add(10 * time.Second)
-			for {
-				if err := os.RemoveAll(profile); err != nil {
-					if time.Now().After(until) {
-						t.Errorf("WebView2 profile cleanup: %v", err)
-						return
-					}
-				} else {
-					time.Sleep(150 * time.Millisecond)
-					if _, err := os.Stat(profile); os.IsNotExist(err) {
-						return
-					} else if time.Now().After(until) {
-						t.Errorf("WebView2 profile still active after host exit")
-						return
-					}
-				}
-				time.Sleep(150 * time.Millisecond)
-			}
-		})
+	appTmp := filepath.Join(work, "tmp")
+	if err := os.MkdirAll(appTmp, 0o700); err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { cleanupSmokeWorkDir(t, work, profile) })
+
 	cmd := exec.Command(filepath.Join(root, exe))
 	cmd.Dir = work
-	cmd.Env = append(os.Environ(), "OPEN_SOLID_MCP_DISABLED=0", "OPEN_SOLID_MCP_ADDR="+addr, "OPEN_SOLID_OCCT_WORKER=",
-		"XDG_CONFIG_HOME="+work, "XDG_CACHE_HOME="+work, "WEBVIEW2_USER_DATA_FOLDER="+profile)
+	cmd.Env = smokeEnvWithOverrides(os.Environ(), map[string]string{
+		"OPEN_SOLID_MCP_DISABLED":   "0",
+		"OPEN_SOLID_MCP_ADDR":       addr,
+		"OPEN_SOLID_OCCT_WORKER":    "",
+		"XDG_CONFIG_HOME":           work,
+		"XDG_CACHE_HOME":            work,
+		"WEBVIEW2_USER_DATA_FOLDER": profile,
+		"TMPDIR":                    appTmp,
+		"TMP":                       appTmp,
+		"TEMP":                      appTmp,
+	})
 	cmd.Stderr, cmd.Stdout = os.Stderr, os.Stdout
+	sysTempDir := os.TempDir()
+	preExistingTemp := snapshotTempEntries(sysTempDir)
 	if err := ln.Close(); err != nil {
 		t.Fatal(err)
 	}
+	lnClosed = true
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	client := &http.Client{Timeout: time.Second}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait(); close(done) }()
 	defer func() {
@@ -86,14 +324,11 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 			<-done
 			t.Error("application did not quit")
 		}
-		probe, err := net.Listen("tcp", addr)
-		if err != nil {
-			t.Errorf("MCP port not released: %v", err)
-		} else {
-			_ = probe.Close()
-		}
+		client.CloseIdleConnections()
+		http.DefaultClient.CloseIdleConnections()
+		assertPortReleased(t, addr)
+		assertNoLeakedOpenSolidTempEntries(t, work, appTmp, sysTempDir, preExistingTemp)
 	}()
-	client := &http.Client{Timeout: time.Second}
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		resp, err := client.Get("http://" + addr + "/health")
@@ -246,7 +481,8 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	if got := num(iges["readback"].(map[string]any), "volume"); math.Abs(got-31615.6383355402) > .001 {
 		t.Fatal("installed IGES spline volume", got)
 	}
-	open("testdata/r7/compensated-bracket.osd")
+	assertJSONFileVersion(t, filepath.FromSlash("testdata/r7/compensated-bracket.osd"), 17)
+	bracketID := open("testdata/r7/compensated-bracket.osd")
 	checkBends := func(length float64, count int) {
 		t.Helper()
 		awaitFrame(1)
@@ -259,6 +495,12 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	c.mustTool("manage_feature", map[string]any{"action": "update", "featureId": "f2", "params": map[string]any{"sheet": map[string]any{"bendRules": []any{}}}})
 	checkBends(90+3.8*math.Pi, 0)
 	c.mustTool("workspace", map[string]any{"action": "undo"})
+	checkBends(101.8, 2)
+	compatPartPath := filepath.Join(work, "compat-v17.osd")
+	c.mustTool("workspace", map[string]any{"action": "save", "path": compatPartPath})
+	assertJSONFileVersion(t, compatPartPath, 17)
+	c.mustTool("workspace", map[string]any{"action": "close", "docId": bracketID})
+	c.mustTool("workspace", map[string]any{"action": "open", "path": compatPartPath})
 	checkBends(101.8, 2)
 	open("testdata/r3/fixture-frame.osd")
 	placed := func(depth float64) {
@@ -381,6 +623,9 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	if sleeve["material"] != "黄铜" || sleeve["color"] != "#d4a45f" || math.Abs(num(sleeve, "density")-8500) > 1e-5 {
 		t.Fatal("STEP assembly material and color", sleeve)
 	}
+	assertJSONFileVersion(t, filepath.FromSlash("testdata/r5/finish-plates.osa"), 2)
+	open("testdata/r5/finish-plates.osa")
+	awaitDisplay("assembly", "webgl2", map[string]int{"components": 3, "mates": 0})
 	for _, joint := range []struct {
 		file, action      string
 		mates             int
@@ -389,7 +634,9 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 		{"limited-slide", "move", 2, 20, 100, 40},
 		{"limited-hinge", "rotate", 3, 35, -100, 15},
 	} {
-		open("testdata/r5/" + joint.file + ".osa")
+		fixturePath := filepath.FromSlash("testdata/r5/" + joint.file + ".osa")
+		assertJSONFileVersion(t, fixturePath, 5)
+		jointID := open("testdata/r5/" + joint.file + ".osa")
 		check := func(value float64) {
 			t.Helper()
 			awaitDisplay("assembly", "webgl2", map[string]int{"components": 2, "mates": joint.mates})
@@ -404,6 +651,14 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 		check(joint.end)
 		c.mustTool("workspace", map[string]any{"action": "undo"})
 		check(joint.start)
+		if joint.file == "limited-slide" {
+			compatAsmPath := filepath.Join(work, "compat-v5.osa")
+			c.mustTool("workspace", map[string]any{"action": "save", "path": compatAsmPath})
+			assertJSONFileVersion(t, compatAsmPath, 5)
+			c.mustTool("workspace", map[string]any{"action": "close", "docId": jointID})
+			c.mustTool("workspace", map[string]any{"action": "open", "path": compatAsmPath})
+			check(joint.start)
+		}
 	}
 	gearID := open("testdata/r5/gear-pair.osa")
 	checkGears := func() { t.Helper(); awaitDisplay("assembly", "webgl2", map[string]int{"components": 2, "mates": 5}) }
@@ -413,6 +668,9 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 		t.Fatalf("unexpected gear drive: %v", drive)
 	}
 	checkGears()
+	assertJSONFileVersion(t, filepath.FromSlash("testdata/r1/plate.osdrw"), 2)
+	open("testdata/r1/plate.osdrw")
+	awaitDisplay("drawing", "svg", map[string]int{"views": 4, "dimensions": 2})
 	open("testdata/r6/plate-tolerances.osdrw")
 	awaitDisplay("drawing", "svg", map[string]int{"views": 4, "dimensions": 4})
 	open("testdata/r6/geometric-controls.osdrw")
@@ -425,7 +683,8 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	checkControls(5)
 	c.mustTool("workspace", map[string]any{"action": "undo"})
 	checkControls(6)
-	open("testdata/r6/surface-finish.osdrw")
+	assertJSONFileVersion(t, filepath.FromSlash("testdata/r6/surface-finish.osdrw"), 10)
+	finishID := open("testdata/r6/surface-finish.osdrw")
 	checkFinishes := func(n int) {
 		t.Helper()
 		awaitDisplay("drawing", "svg", map[string]int{"views": 4, "dimensions": 6, "controls": 6 + n, "finishes": n})
@@ -434,6 +693,12 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	c.mustTool("drawing", map[string]any{"action": "control", "control": map[string]any{"action": "delete", "id": "gdt19"}})
 	checkFinishes(3)
 	c.mustTool("workspace", map[string]any{"action": "undo"})
+	checkFinishes(4)
+	compatDrwPath := filepath.Join(work, "compat-v10.osdrw")
+	c.mustTool("workspace", map[string]any{"action": "save", "path": compatDrwPath})
+	assertJSONFileVersion(t, compatDrwPath, 10)
+	c.mustTool("workspace", map[string]any{"action": "close", "docId": finishID})
+	c.mustTool("workspace", map[string]any{"action": "open", "path": compatDrwPath})
 	checkFinishes(4)
 	c.mustTool("workspace", map[string]any{"action": "switch", "docId": gearID})
 	checkGears()

@@ -50,10 +50,14 @@ jobs:
       - name: 安装前端依赖
         run: bun install --frozen-lockfile
 
-      - name: 前端测试、类型检查与构建
-        run: |
-          bun test ./tests
-          bun run build:web
+      - name: 前端类型检查
+        run: bun run typecheck
+
+      - name: 前端单元测试
+        run: bun test ./tests
+
+      - name: 构建前端资源
+        run: bun run build:web
 
       - name: 恢复本平台 OCCT 7.9.3 与许可文件
         uses: actions/cache@v4
@@ -72,8 +76,10 @@ jobs:
         run: go test -count=1 ./...
 
       - name: 竞态检查
-        if: runner.os == 'macOS'
-        run: go test -race ./...
+        if: runner.os == 'Linux' || runner.os == 'macOS'
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -count=1 ./...
 
       - name: Go 静态检查
         run: go vet ./...
@@ -81,6 +87,7 @@ jobs:
       - name: 三个桌面平台交叉编译检查
         shell: bash
         run: |
+          set -euo pipefail
           GOOS=windows GOARCH=amd64 go build ./internal/... ./...
           GOOS=darwin  GOARCH=arm64 go build ./internal/... ./...
           GOOS=linux   GOARCH=amd64 go build ./internal/... ./...
@@ -90,14 +97,18 @@ jobs:
 
       - name: 准备 Linux 虚拟显示器和 WebKitGTK，解包 Debian 产物
         if: runner.os == 'Linux'
+        shell: bash
         run: |
+          set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends xvfb xauth dbus-x11 libwebkit2gtk-4.1-0 libgl1-mesa-dri libegl1
           dpkg-deb -x build/linux-amd64/*.deb "$RUNNER_TEMP/opensolid-deb"
 
       - name: 检查 macOS 应用签名和磁盘映像
         if: runner.os == 'macOS'
+        shell: bash
         run: |
+          set -euo pipefail
           codesign --verify --deep --strict build/darwin-arm64/openSolid.app
           hdiutil verify build/darwin-arm64/*.dmg
 
@@ -107,6 +118,7 @@ jobs:
         env:
           OPEN_SOLID_TEST_PACKAGED: "1"
         run: |
+          set -euo pipefail
           unset OPEN_SOLID_OCCT_WORKER
           native=()
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -114,7 +126,7 @@ jobs:
             export OPEN_SOLID_TEST_ROOT="$RUNNER_TEMP/opensolid-deb/opt/opensolid"
             native=(xvfb-run -a -s "-screen 0 1920x1160x24 +extension GLX" dbus-run-session --)
           fi
-          "${native[@]}" go test -count=1 -timeout 240s -v -run '^TestPackagedDesktopSmoke$' .
+          ${native[@]+"${native[@]}"} go test -count=1 -timeout 240s -v -run '^TestPackagedDesktopSmoke$' .
 
       - name: 收集产物
         uses: actions/upload-artifact@v4
