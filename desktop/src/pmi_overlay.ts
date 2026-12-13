@@ -83,10 +83,15 @@ export class PMIOverlay {
   private readonly samples=new WeakMap<BodyView,THREE.Vector3[]>();
   private readonly candidates=new WeakMap<ModelMeasurement,Endpoints[]>();
   private readonly labels = new Map<string,{el: HTMLButtonElement; path: SVGPathElement}>();
+  private readonly labelSizes = new Map<string,{w:number; h:number; sig:string}>();
   private readonly positions = new Map<string,Placement>();
   private lines?: SVGSVGElement;
   private pending?: { id:string; point:Vec2; initial:Placement; start:Vec2; moved:boolean };
   trial: ModelMeasurement[] = [];
+
+  invalidateSizes() {
+    this.labelSizes.clear();
+  }
 
   private makeLabel(id:string,host:HTMLElement,events:PMIEvents,refresh:()=>void) {
     if (!this.lines) {
@@ -98,6 +103,9 @@ export class PMIOverlay {
     this.lines.append(path);
     const el=document.createElement("button");
     el.type="button";
+    el.style.left="0px";
+    el.style.top="0px";
+    el.style.willChange="transform";
     el.dataset.pmi=id;
     el.title="双击编辑尺寸 · 拖动调整位置 · 右键更多选项";
     const cancel=()=>{if(this.pending?.id===id){this.pending=undefined;refresh();}};
@@ -152,8 +160,10 @@ export class PMIOverlay {
     const models=snap?.modelDimensions??[];
     const valid=snap?.docType==="part" && !snap.sketch && width>0 && height>0;
     const rows=valid ? [...(show ? models.filter(m=>!m.spec.hidden&&!trials.has(m.spec.id)) : []),...this.trial] : [];
+    if(rows.length===0 && this.labels.size===0) return;
+    const projectScratch=new THREE.Vector3();
     const project=(p:THREE.Vector3)=>{
-      const v=p.clone().project(camera);
+      const v=projectScratch.copy(p).project(camera);
       return {x:(1+v.x)*width/2,y:(1-v.y)*height/2,z:v.z};
     };
     const placements:{m:ModelMeasurement;id:string;a:Vec2;b:Vec2;base:Vec2;factor:number;radial:boolean;outer:boolean;origin:THREE.Vector3}[]=[];
@@ -182,20 +192,27 @@ export class PMIOverlay {
       const {el,path}=this.labels.get(id)??this.makeLabel(id,host,events,refresh);
       active.add(id);
       const trial=trials.has(id);
-      el.className="pmi-label"+(trial?" trial":"");
-      path.classList.toggle("trial",trial);
+      const nextCls="pmi-label"+(trial?" trial":"");
+      if(el.className!==nextCls) el.className=nextCls;
+      if(path.classList.contains("trial")!==trial) path.classList.toggle("trial",trial);
       if(el.textContent!==m.label) el.textContent=m.label;
       placements.push({m,id,a,b,base,factor,radial,outer,origin});
     }
     for(const [id,p] of this.labels){
       if(active.has(id))continue;
       if(this.pending?.id===id) this.pending=undefined;
-      p.path.remove();p.el.remove();this.labels.delete(id);
+      p.path.remove();p.el.remove();this.labels.delete(id);this.labelSizes.delete(id);
     }
-    // Measure all labels at once, before moving any DOM nodes.
-    const sizes=placements.map(({id})=>{
+    // Measure only uncached/changed labels once before moving any DOM nodes.
+    const sizes=placements.map(({id,m})=>{
       const el=this.labels.get(id)!.el;
-      return {w:el.offsetWidth,h:el.offsetHeight};
+      const sig=`${m.label}|${el.className}`;
+      let sz=this.labelSizes.get(id);
+      if(!sz || sz.sig!==sig || sz.w===0){
+        sz={w:el.offsetWidth,h:el.offsetHeight,sig};
+        this.labelSizes.set(id,sz);
+      }
+      return sz;
     });
     const outlines=new Map<number,Vec2[]>();
     const leaders:Leader[]=[];
@@ -212,8 +229,7 @@ export class PMIOverlay {
         ? labelAt(base,m.spec.offset,factor):autoLabel(a,b,radial,w,h,width,height,blocked,outer,outlines.get(m.bodyIndex),leaders);
       if(blocked.length<128)blocked.push({left:pos.x-w/2,right:pos.x+w/2,top:pos.y-h/2,bottom:pos.y+h/2});
       this.positions.set(id,{pos,base,factor,docId:snap!.docId,revision:snap!.revision});
-      el.style.left=pos.x+"px";
-      el.style.top=pos.y+"px";
+      el.style.transform=`translate3d(${pos.x.toFixed(1)}px,${pos.y.toFixed(1)}px,0) translate(-50%,-50%)`;
       if(radial && m.spec.classes[0]!=="arc"){
         // Intersect the desired radial direction with the actual circle plane.
         const axis=vec(m.axis);
@@ -224,7 +240,8 @@ export class PMIOverlay {
         if(dir.lengthSq()>1e-10) b=project(origin.clone().addScaledVector(dir.normalize(),vec(m.b).distanceTo(vec(m.a))));
       }
       if(checkLines)leaders.push(...leaderSegments(a,b,pos,radial));
-      path.setAttribute("d",dimensionLines(a,b,pos,radial));
+      const nextD=dimensionLines(a,b,pos,radial);
+      if(path.getAttribute("d")!==nextD) path.setAttribute("d",nextD);
     });
   }
 }

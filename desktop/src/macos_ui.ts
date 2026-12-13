@@ -13,6 +13,11 @@ export interface MacOSUIOptions {
    * lighting, plane/grid tints, edges, and sketch colors live.
    */
   onThemeChange?: (theme: "dark" | "light") => void;
+  /**
+   * Called on macOS whenever translucent vibrancy availability changes
+   * (enabled by default, disabled when Reduce Transparency or High Contrast is active).
+   */
+  onBackdropChange?: (enabled: boolean) => void;
 }
 
 let initialized = false;
@@ -133,16 +138,21 @@ export function initMacOSUI(options: MacOSUIOptions = {}): void {
 
   let mygoReduceTransparency = false;
   let mygoHighContrast = false;
+  let lastVibrancyState: boolean | null = null;
 
   const syncAccessibilityClasses = () => {
-    root.classList.toggle(
-      "mac-reduce-transparency",
-      mygoReduceTransparency || reduceTransparencyMQ.matches,
-    );
-    root.classList.toggle(
-      "mac-high-contrast",
-      mygoHighContrast || highContrastMQ.matches,
-    );
+    const reduceTransparency = mygoReduceTransparency || reduceTransparencyMQ.matches;
+    const highContrast = mygoHighContrast || highContrastMQ.matches;
+    const hasVibrancy = !reduceTransparency && !highContrast;
+
+    root.dataset.macVibrancy = hasVibrancy ? "sidebar" : "none";
+    root.classList.toggle("mac-reduce-transparency", reduceTransparency);
+    root.classList.toggle("mac-high-contrast", highContrast);
+
+    if (lastVibrancyState !== hasVibrancy) {
+      lastVibrancyState = hasVibrancy;
+      options.onBackdropChange?.(hasVibrancy);
+    }
   };
 
   const applyMyGoPrefs = (prefs: ThemePreferences | undefined) => {

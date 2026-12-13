@@ -53,7 +53,7 @@
   --mac-surface-2: rgba(246, 248, 251, 0.96);
   --mac-surface-card: rgba(255, 255, 255, 0.72);
   --mac-popover-bg: rgba(252, 253, 255, 0.97);
-  --mac-hud-bg: rgba(248, 249, 252, 0.80);
+  --mac-hud-bg: rgba(248, 250, 253, 0.94);
   --mac-input-bg: rgba(255, 255, 255, 0.88);
   --mac-input-border: rgba(0, 0, 0, 0.17);
   --mac-btn-bg: rgba(255, 255, 255, 0.78);
@@ -123,7 +123,7 @@
   --mac-surface-2: rgba(33, 35, 40, 0.97);
   --mac-surface-card: rgba(44, 47, 54, 0.68);
   --mac-popover-bg: rgba(42, 44, 50, 0.97);
-  --mac-hud-bg: rgba(34, 36, 42, 0.82);
+  --mac-hud-bg: rgba(34, 36, 42, 0.92);
   --mac-input-bg: rgba(24, 26, 31, 0.88);
   --mac-input-border: rgba(255, 255, 255, 0.18);
   --mac-btn-bg: rgba(58, 62, 72, 0.78);
@@ -177,8 +177,9 @@
   --ink-muted: rgba(255, 255, 255, 0.42);
 }
 
-/* ---- Reduce Transparency Fallback (Opaque Surfaces) ---- */
-:root[data-platform="darwin"].mac-reduce-transparency {
+/* ---- Reduce Transparency / Vibrancy-Off Fallback (Opaque Surfaces) ---- */
+:root[data-platform="darwin"].mac-reduce-transparency,
+:root[data-platform="darwin"][data-mac-vibrancy="none"] {
   --mac-titlebar-bg: #eceef2;
   --mac-doctabs-bg: #e4e7ec;
   --mac-commandbar-bg: #f0f2f5;
@@ -193,7 +194,8 @@
   --mac-surface-card: #ffffff;
   --mac-popover-bg: #ffffff;
 }
-:root[data-platform="darwin"][data-theme="dark"].mac-reduce-transparency {
+:root[data-platform="darwin"][data-theme="dark"].mac-reduce-transparency,
+:root[data-platform="darwin"][data-theme="dark"][data-mac-vibrancy="none"] {
   --mac-titlebar-bg: #25272b;
   --mac-doctabs-bg: #1e2024;
   --mac-commandbar-bg: #282a2f;
@@ -243,7 +245,9 @@ html[data-platform="darwin"] body {
   -webkit-font-smoothing: antialiased;
 }
 html[data-platform="darwin"].mac-reduce-transparency,
-html[data-platform="darwin"].mac-reduce-transparency body {
+html[data-platform="darwin"].mac-reduce-transparency body,
+html[data-platform="darwin"][data-mac-vibrancy="none"],
+html[data-platform="darwin"][data-mac-vibrancy="none"] body {
   background: var(--mac-sidebar-bg);
 }
 :root[data-platform="darwin"] #app {
@@ -1125,14 +1129,14 @@ html[data-platform="darwin"].mac-reduce-transparency body {
   color: var(--ink-muted);
 }
 
-/* ---- Floating Viewport HUD Pills (Lightweight Frosted Glass) ---- */
+/* ---- Floating Viewport HUD Pills (Avoid CABackdropLayer GPU readback over live WebGL) ---- */
 :root[data-platform="darwin"] .headsup-bar,
 :root[data-platform="darwin"] .breadcrumb,
 :root[data-platform="darwin"] .confirm-corner,
 :root[data-platform="darwin"] .quick-mate-bar {
   background: var(--mac-hud-bg);
-  backdrop-filter: blur(16px) saturate(1.6);
-  -webkit-backdrop-filter: blur(16px) saturate(1.6);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   border: 1px solid var(--mac-hairline-strong);
   border-radius: 8px;
   box-shadow: var(--mac-shadow-hud);
@@ -1477,6 +1481,8 @@ html[data-platform="darwin"].mac-reduce-transparency body {
 :root[data-platform="darwin"] .modal-back,
 :root[data-platform="darwin"] .nd-backdrop {
   background: rgba(0, 0, 0, 0.34);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 :root[data-platform="darwin"][data-theme="dark"] .modal-back,
 :root[data-platform="darwin"][data-theme="dark"] .nd-backdrop {

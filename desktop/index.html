@@ -27,6 +27,17 @@
         if (plat === "darwin" || plat === "win32") {
           doc.dataset.platform = plat;
         }
+        if (plat === "darwin") {
+          var reduced = false;
+          try {
+            reduced = !!(
+              (window.matchMedia && window.matchMedia("(prefers-reduced-transparency: reduce)").matches) ||
+              (window.matchMedia && window.matchMedia("(prefers-contrast: more)").matches)
+            );
+          } catch (_) {}
+          doc.dataset.macVibrancy = reduced ? "none" : "sidebar";
+          if (reduced) doc.classList.add("mac-reduce-transparency");
+        }
         if (plat === "win32") {
           doc.dataset.winVersion = "11";
           doc.dataset.winBackdrop = "mica";

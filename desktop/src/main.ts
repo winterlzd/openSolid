@@ -1693,6 +1693,9 @@ async function boot() {
     onThemeChange(theme) {
       vp.setNativeAppearance(theme);
     },
+    onBackdropChange(enabled) {
+      vp.setNativeVibrancy(enabled);
+    },
     onAutoScenePreset(preset) {
       scenePreset = preset;
       vp.setScenePreset(preset);

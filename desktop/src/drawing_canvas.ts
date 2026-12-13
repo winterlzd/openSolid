@@ -350,6 +350,7 @@ export class DrawingCanvas {
 
     this.resizeObserver = new ResizeObserver(() => {
       if (this.disposed) return;
+      this.cachedSvgRect = null;
       if (this.sheet && !this.hasFittedOnce && this.container.clientWidth > 20 && this.container.clientHeight > 20) {
         this.zoomToFit();
       }
@@ -446,13 +447,25 @@ export class DrawingCanvas {
 
   // ---- Coordinate & Camera Helpers ----
 
+  private cachedSvgRect: DOMRect | null = null;
+  private cachedSvgRectAt = 0;
+
+  private getSvgRect(): DOMRect {
+    const now = performance.now();
+    if (!this.cachedSvgRect || now - this.cachedSvgRectAt > 250) {
+      this.cachedSvgRect = this.svg.getBoundingClientRect();
+      this.cachedSvgRectAt = now;
+    }
+    return this.cachedSvgRect;
+  }
+
   private fy(sheetY: number): number {
     const sh = this.sheet?.height || 297;
     return sh - sheetY;
   }
 
   private clientToSheet(clientX: number, clientY: number): Vec2 {
-    const rect = this.svg.getBoundingClientRect();
+    const rect = this.getSvgRect();
     const sx = (clientX - rect.left - this.panX) / this.zoom;
     const sy = (clientY - rect.top - this.panY) / this.zoom;
     return { x: sx, y: (this.sheet?.height || 297) - sy };
@@ -496,12 +509,18 @@ export class DrawingCanvas {
     const sw = sh.width || 420;
     const shH = sh.height || 297;
 
-    // 1) Crisp white paper with drop shadow
+    // 1) Crisp white paper with lightweight vector shadow (avoids WebKit SVG feDropShadow offscreen rasterization on pan/zoom)
     const bgG = svgEl("g", { class: "drw-sheet-bg", "data-kind": "sheet", "data-id": sh.activeSheetId });
+    bgG.appendChild(svgEl("rect", {
+      x: 1.8, y: 2.4, width: sw, height: shH,
+      fill: "rgba(30, 41, 59, 0.16)",
+      "pointer-events": "none",
+    }));
     bgG.appendChild(svgEl("rect", {
       x: 0, y: 0, width: sw, height: shH,
       fill: "#ffffff",
-      filter: "url(#drw-sheet-shadow)",
+      stroke: "#94a3b8",
+      "stroke-width": 0.25,
       "data-kind": "sheet",
       "data-id": sh.activeSheetId,
     }));
@@ -1501,6 +1520,12 @@ export class DrawingCanvas {
   // ---- Interactive Tool Previews & Snap Highlights ----
 
   private renderInteractiveOverlay() {
+    if (!this.activeSnap && !this.toolDraft) {
+      if (this.interactiveLayer.childNodes.length > 0) {
+        this.interactiveLayer.innerHTML = "";
+      }
+      return;
+    }
     this.interactiveLayer.innerHTML = "";
     if (!this.sheet) return;
 
@@ -2205,16 +2230,17 @@ export class DrawingCanvas {
   private handlePointerMove(e: PointerEvent) {
     if (!this.sheet) return;
 
+    if (this.drag?.mode === "pan") {
+      this.panX = this.drag.startPanX + (e.clientX - this.drag.startClientX);
+      this.panY = this.drag.startPanY + (e.clientY - this.drag.startClientY);
+      this.applyCameraTransform();
+      return;
+    }
+
     const sheetPos = this.clientToSheet(e.clientX, e.clientY);
     this.callbacks.onCursorSheet?.({ x: round2(sheetPos.x), y: round2(sheetPos.y) });
 
     if (this.drag) {
-      if (this.drag.mode === "pan") {
-        this.panX = this.drag.startPanX + (e.clientX - this.drag.startClientX);
-        this.panY = this.drag.startPanY + (e.clientY - this.drag.startClientY);
-        this.applyCameraTransform();
-        return;
-      }
       const dx = sheetPos.x - this.drag.startSheet.x;
       const dy = sheetPos.y - this.drag.startSheet.y;
       if (!this.drag.moved && Math.hypot(dx, dy) > 0.8) {
@@ -2364,7 +2390,7 @@ export class DrawingCanvas {
 
   private handleWheel(e: WheelEvent) {
     e.preventDefault();
-    const rect = this.svg.getBoundingClientRect();
+    const rect = this.getSvgRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
 

@@ -1,6 +1,35 @@
 # openSolid 项目进展与缺陷记录
 
-更新日期：2026-12-12。开发、构建、缓存和平台约定继续以 [AGENTS.md](AGENTS.md) 为准；本文件记录当前能力、实际验证和剩余问题，不将规划视为已实现功能。
+更新日期：2026-12-13。开发、构建、缓存和平台约定继续以 [AGENTS.md](AGENTS.md) 为准；本文件记录当前能力、实际验证和剩余问题，不将规划视为已实现功能。
+
+## 2026-12-13 Phase 1/3/4 核心能力与生态建设（OSBM/OSW1/基准集、Command Registry/CLI/Python SDK、GLB/URDF/渲染/AI 面板）
+
+- 已实现 —
+  1. **Phase 1 Go 侧内核基建与 72 项基准集**：
+     - [osbm.go](desktop/internal/exchange/osbm.go)（含 `osbm_test.go`）：实现 `OSBM` v1 小端二进制网格 + 去重 UTF-8 字符串表 + `FaceGroupRecord`/`EdgeGroupRecord` 编解码（支持 `f32` GPU 与 `f64` 精确坐标模式）。
+     - [session.go](desktop/internal/exchange/session.go)（含 `session_test.go`）：实现 `OSW1`（`0x3157534F`）常驻会话客户端与 `SessionManager`（`OpenSession`/`CloseSession`/`SetBaseBRep`/`EvalHistory`/`CancelRevision`/`ExportSession`/`Shutdown`、进程崩溃自动重启、隔离临时工作目录清理，及对不支持 `--session` 的旧版 `opensolid-occt` 的单次调用平滑降级）。
+     - [topo_history.go](desktop/internal/cad/topo_history.go)（含 `topo_history_test.go`）：实现 `TopoHistoryDelta`（`Modified`/`Generated`/`Deleted`）、`ComposeDeltas`、`Tessellation.RemapRefs` 与 `RemapSupportRefs`（1-to-1 自动重映射、1-to-N `support_split` 候选、删除 `support_missing`）。
+     - [kernel_case_test.go](desktop/internal/exchange/kernel_case_test.go)：新增 72 项精确几何基准用例（66 个零件 + 6 个装配体，覆盖多实体、圆角、倒角、抽壳、管道、直纹放样、样条拉伸/旋转、钣金等），实连已暂存 OCCT 7.9.3 验证 STEP/IGES 往返体积相对误差 `< 1e-8` 及精确质量/质心一致。
+  2. **Phase 3 统一命令体系、无头 CLI 与 Python SDK**：
+     - [registry.go](desktop/internal/command/registry.go) 与 [builtin.go](desktop/internal/command/builtin.go)（含 `registry_test.go`）：实现统一 `CommandSpec` 注册表、参数校验、事务包装与 `ifRevision` 乐观并发检查，覆盖零件、草图、装配与工程图内置命令。
+     - [main.go](desktop/cmd/opensolid-cli/main.go) 与 [commands.go](desktop/cmd/opensolid-cli/commands.go)（含 `main_test.go`）：实现无头 `opensolid-cli`（`build`、`inspect`、`export` 含单/全配置批量及 `glb`/`urdf`、`check`、`drawing`、`commands`）。
+     - [sdk/python](sdk/python/opensolid/__init__.py)：零第三方依赖 Python SDK（`OpenSolidClient` 对接本地 `http://127.0.0.1:1206/mcp` 全 11 个工具并自动维护 `ifRevision`，`OpenSolidCLI` 封装无头 CLI 与配置变型批处理）。
+  3. **Phase 4 现代交换格式、切片直连、渲染工作区与 AI 面板**：
+     - [gltf.go](desktop/internal/exchange/gltf.go) 与 [urdf.go](desktop/internal/exchange/urdf.go)（含对应单测）：实现 glTF 2.0/GLB 二进制双向交换（保留节点层级、刚性变换与 PBR 材质）与 URDF 导出（`<link>` 质量/惯量/视觉/碰撞网格 + 树形拓扑无环 `<joint>` 映射），并接入 [service.go](desktop/service.go)、[service_exchange.go](desktop/service_exchange.go)（含 `SendToSlicer`/`ExportForSlicer` 3MF/STL 切片软件暂存与启动检测）、[ui.ts](desktop/src/ui.ts) 与 [main.ts](desktop/src/main.ts)。
+     - [sketch_import_repair.go](desktop/internal/cad/sketch_import_repair.go)（含单测）：实现 2D DXF/SVG 草图导入单位换算（`mm`/`cm`/`m`/`in`）、端点吸附自动闭合、去重与绕向归一化。
+     - [render_workspace.ts](desktop/src/render_workspace.ts)、[ai_panel.ts](desktop/src/ai_panel.ts)、[render_ai.css](desktop/src/render_ai.css)（含 [render_ai_panel.test.ts](desktop/tests/render_ai_panel.test.ts)）：实现独立 PBR 材质预设与工作室光照/地面接触阴影/1080p·4K 出图控制器，以及支持 OpenAI/Anthropic/Gemini/Ollama 并带 `ifRevision` MCP 桥接保护的内置 AI 助手面板原型。
+- 已验证 — 在 `dd65cf6` 上完成全量验证：`bun run generate` 一致；`bun run typecheck` 通过；`bun test ./tests` 11 个文件 48 项测试（490 个断言）全通过；`bun run build:web` 通过（57 模块）；`go vet ./...` 通过；`OPEN_SOLID_OCCT_WORKER="$PWD/resources/darwin-arm64/occt/opensolid-occt" go test -race -count=1 ./...` 全 7 个 Go 包全部通过（`desktop` 71.501s、`cmd/opensolid-cli` 5.420s、`internal/cad` 29.993s、`internal/command` 1.442s、`internal/exchange` 142.948s、`internal/formula` 1.296s、`internal/mcp` 1.409s）；`python3 -B -m unittest discover -s sdk/python/tests -v` 8/8 通过；`bun run build` 生成 `openSolid.app`（78.1 MB）与 `opensolid-0.6.0-arm64.dmg`（25.1 MB），通过 `codesign --verify --deep --strict`、`hdiutil verify`（`VALID`）及 `OPEN_SOLID_TEST_PACKAGED=1 TestPackagedDesktopSmoke`（19.32s）。
+- 边界与待办 — 本轮未修改 C++ `desktop/geometry/*.cpp`（本地 `/Volumes/Software2` OCCT 7.9.3 头文件盘未挂载），故 `opensolid-occt --session` 服务端、OCCT 精确 HLR（Phase 2）及 `BRepTools_History` C++ 端发射待挂载 OCCT 编译环境后实施；`render_workspace.ts` 与 `ai_panel.ts` 已作为独立模块完成实现与单测，待后续挂载主工作区入口并结合真实窗口人工验收；原有工作区未提交的前端文件（如 `viewport.ts` 等）保持原样未改动。
+
+## 2026-12-13 Phase 0 基线固化、双轨透明化与 CI 门禁（附 Phase 1 架构设计）
+
+- 已实现 —
+  1. **六模块样件与回归**：在 [desktop/testdata/phase0](desktop/testdata/phase0) 新增 6 个端到端样件（`sketch3d-pipe-frame.osd`、`sketch2d-adv-plate.osd`、`weldment-frame.osd`、`.osa` v5 `assembly-cut-fasteners.osa`、`.osdrw` v10 `drawing-adv-views.osdrw` 与 `drawing-weldment-cutlist.osdrw`），并在 [phase0_acceptance_test.go](desktop/phase0_acceptance_test.go) 与 [phase0_ui.test.ts](desktop/tests/phase0_ui.test.ts) 补齐六模块创建/撤销/重做/错误回滚及 `.osd` v1–v17、`.osa` v1–v5、`.osdrw` v1–v10 向后兼容（含篡改低版本拒绝）自动化回归。
+  2. **双轨特征提示与导出透明化**：新增 [exact_capability.go](desktop/internal/cad/exact_capability.go)（及 [exact_capability_test.go](desktop/internal/cad/exact_capability_test.go)）按真实 OCCT 能力将零件与装配特征分类为 `exact` / `mesh_only`，通过 [service.go](desktop/service.go) 与 [service_exchange.go](desktop/service_exchange.go) 透出 `ExactReadiness` 与特征级能力状态；前端 [ui.ts](desktop/src/ui.ts)、[main.ts](desktop/src/main.ts)、[style.css](desktop/src/style.css) 在特征树与状态栏 `#stat-exact` 显示“OCCT B-Rep 就绪 / 含 N 个仅网格特征”标识，并在存在仅网格特征时于 STEP/IGES 导出前弹出非静默确认与阻断提示。
+  3. **跨平台 CI 与冒烟清理门禁**：升级 [.github/workflows/desktop.yml](.github/workflows/desktop.yml)（拆分 Windows/macOS/Linux 独立严格前端检查步骤、在 Linux 与 macOS 均开启 `CGO_ENABLED=1 go test -race -count=1 ./...`），并在 [package_smoke_test.go](desktop/package_smoke_test.go) 增加隔离临时目录泄漏检查、端口释放验证以及 `.osd` v17 / `.osa` v5 / `.osdrw` v10 往返校验。
+  4. **Phase 1 架构设计完成**：已产出常驻 `opensolid-occt --session` 协议（`OSW1` 二进制帧、按 `docRevision` + `feature_uuid` + `inputDigest` 缓存 `TopoDS_Shape` 与前缀增量重建、`Message_ProgressIndicator` 过期取消）、`OSBM` v1 二进制网格/TopoID 流与 `BRepTools_History` 谱系回写 `internal/cad/topo.go` 规格。
+- 已验证 — 合入 `main`（`aad2eb2`）后在 macOS arm64 完成全量验证：`YAML.load_file(".github/workflows/desktop.yml")` 通过；`bun run generate` 一致；`bun run typecheck` 通过；`bun test ./tests` 10 个文件 38 项测试（340 个断言）全通过；`bun run build:web` 通过；`go vet ./...` 通过；`TestMCPTokenEfficiencyAndBudgets` 通过（`tools/list=8005B <= 10240B`）；`OPEN_SOLID_OCCT_WORKER="$PWD/resources/darwin-arm64/occt/opensolid-occt" go test -race -count=1 ./...` 全 5 包（`desktop` 146.944s、`internal/cad` 65.747s、`internal/exchange` 149.372s、`internal/formula` 1.373s、`internal/mcp` 1.533s）全通过。
+- 仍待验收 — 原生窗口 `OPEN_SOLID_TEST_PACKAGED=1 TestPackagedDesktopSmoke` 及连续人工交互验收、Windows/Linux GitHub Actions 跑批，以及 Phase 1 常驻 OCCT 编码实现待下一阶段推进。
 
 ## 2026-12-12 Desktop 移植合入：草图原点投影/MCP 压缩、3D 草图、高级零件、工程图详图、装配标准件与焊件
 

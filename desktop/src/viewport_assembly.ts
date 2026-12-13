@@ -1151,9 +1151,10 @@ export class AssemblyViewportLayer {
     toNDC: (x: number, y: number) => THREE.Vector2,
     raycaster: THREE.Raycaster,
     cameraDistance: number,
+    visibleMeshes?: THREE.Mesh[],
   ): boolean {
     const camDist = camera.position.distanceTo(worldPos);
-    const meshes = this.getVisibleComponentMeshes();
+    const meshes = visibleMeshes ?? this.getVisibleComponentMeshes();
     if (meshes.length === 0) return true;
     raycaster.setFromCamera(toNDC(sx, sy), camera);
     const hits = raycaster.intersectObjects(meshes, false);
@@ -1161,6 +1162,10 @@ export class AssemblyViewportLayer {
     const tol = Math.max(0.6, cameraDistance * 0.004);
     return camDist <= hits[0]!.distance + tol;
   }
+
+  private readonly pickScratchA = new THREE.Vector3();
+  private readonly pickScratchB = new THREE.Vector3();
+  private readonly pickScratchPt = new THREE.Vector3();
 
   /**
    * Raycasts assembly components (vertices -> edges -> faces) and returns both world-space
@@ -1190,52 +1195,61 @@ export class AssemblyViewportLayer {
     const allowEdge = filter === "all" || filter === "edge";
     const allowFace = filter === "all" || filter === "face" || filter === "body";
 
+    const activeEntries: BuiltComponent[] = [];
+    for (const entry of this.components.values()) {
+      if (entry.comp.suppressed || entry.comp.hidden || !entry.group.visible) continue;
+      entry.group.updateMatrixWorld(true);
+      activeEntries.push(entry);
+    }
+    const visibleMeshes = opaque || allowFace ? this.getVisibleComponentMeshes() : [];
+
     // 1) Vertex pick
     if (allowVertex) {
       const tol = filter === "vertex" ? 11 : 7;
-      let best: {
+      const vCands: {
         entry: BuiltComponent;
         body: BuiltCompBody;
         vi: number;
         localV: Vec3;
-        worldV: THREE.Vector3;
+        wx: number;
+        wy: number;
+        wz: number;
+        px: number;
+        py: number;
         d: number;
-        camDist: number;
-      } | null = null;
+      }[] = [];
 
-      for (const entry of this.components.values()) {
-        if (entry.comp.suppressed || entry.comp.hidden || !entry.group.visible) continue;
-        entry.group.updateMatrixWorld(true);
+      for (const entry of activeEntries) {
+        const mw = entry.group.matrixWorld;
         for (const b of entry.bodies) {
           for (let vi = 0; vi < b.vertices.length; vi++) {
             const lv = b.vertices[vi]!;
-            const wv = new THREE.Vector3(lv.x, lv.y, lv.z).applyMatrix4(entry.group.matrixWorld);
+            const wv = this.pickScratchA.set(lv.x, lv.y, lv.z).applyMatrix4(mw);
             const sp = project(wv);
             if (sp.behind) continue;
             const d = Math.hypot(sp.x - x, sp.y - y);
             if (d >= tol) continue;
-            if (opaque && !this.isWorldPointVisible(sp.x, sp.y, wv, camera, toNDC, raycaster, cameraDistance)) continue;
-            const camDist = camera.position.distanceTo(wv);
-            if (!best || d < best.d) {
-              best = { entry, body: b, vi, localV: lv, worldV: wv, d, camDist };
-            }
+            vCands.push({ entry, body: b, vi, localV: lv, wx: wv.x, wy: wv.y, wz: wv.z, px: sp.x, py: sp.y, d });
           }
         }
       }
-      if (best) {
-        const wp = { x: best.worldV.x, y: best.worldV.y, z: best.worldV.z };
+      vCands.sort((a, b) => a.d - b.d);
+      for (const cand of vCands) {
+        const wv = this.pickScratchPt.set(cand.wx, cand.wy, cand.wz);
+        if (opaque && !this.isWorldPointVisible(cand.px, cand.py, wv, camera, toNDC, raycaster, cameraDistance, visibleMeshes)) continue;
+        const wp = { x: cand.wx, y: cand.wy, z: cand.wz };
         return {
           kind: "vertex",
-          id: `${best.entry.id}:${best.body.id}:v${best.vi}`,
-          componentId: best.entry.id,
-          componentName: best.entry.comp.name,
-          bodyId: best.body.id,
+          id: `${cand.entry.id}:${cand.body.id}:v${cand.vi}`,
+          componentId: cand.entry.id,
+          componentName: cand.entry.comp.name,
+          bodyId: cand.body.id,
           refKind: "vertex",
           point: wp,
           normal: { x: 0, y: 1, z: 0 },
-          localPoint: { ...best.localV },
+          localPoint: { ...cand.localV },
           vertex: wp,
-          distance: best.camDist,
+          distance: camera.position.distanceTo(wv),
         };
       }
     }
@@ -1243,6 +1257,46 @@ export class AssemblyViewportLayer {
     // 2) Edge pick (supports straight edges AND circular/arc edges with localAxis & radius!)
     if (allowEdge) {
       const tol = filter === "edge" ? 11 : 8;
+      const eCands: {
+        entry: BuiltComponent;
+        body: BuiltCompBody;
+        segIdx: number;
+        seg: BuiltLocalEdgeSeg;
+        ax: number; ay: number; az: number;
+        bx: number; by: number; bz: number;
+        hx: number; hy: number; hz: number;
+        px: number; py: number;
+        t: number;
+        d: number;
+      }[] = [];
+
+      for (const entry of activeEntries) {
+        const mw = entry.group.matrixWorld;
+        for (const b of entry.bodies) {
+          for (let si = 0; si < b.edgeSegments.length; si++) {
+            const seg = b.edgeSegments[si]!;
+            const wa = this.pickScratchA.set(seg.a.x, seg.a.y, seg.a.z).applyMatrix4(mw);
+            const pa = project(wa);
+            const wb = this.pickScratchB.set(seg.b.x, seg.b.y, seg.b.z).applyMatrix4(mw);
+            const pb = project(wb);
+            if (pa.behind && pb.behind) continue;
+            const res = segClosest2D({ x, y }, pa, pb);
+            if (res.d >= tol) continue;
+            eCands.push({
+              entry, body: b, segIdx: si, seg,
+              ax: wa.x, ay: wa.y, az: wa.z,
+              bx: wb.x, by: wb.y, bz: wb.z,
+              hx: wa.x + (wb.x - wa.x) * res.t,
+              hy: wa.y + (wb.y - wa.y) * res.t,
+              hz: wa.z + (wb.z - wa.z) * res.t,
+              px: res.cx, py: res.cy,
+              t: res.t, d: res.d,
+            });
+          }
+        }
+      }
+      eCands.sort((a, b) => a.d - b.d);
+
       let best: {
         entry: BuiltComponent;
         body: BuiltCompBody;
@@ -1256,32 +1310,27 @@ export class AssemblyViewportLayer {
         camDist: number;
       } | null = null;
 
-      for (const entry of this.components.values()) {
-        if (entry.comp.suppressed || entry.comp.hidden || !entry.group.visible) continue;
-        entry.group.updateMatrixWorld(true);
-        for (const b of entry.bodies) {
-          for (let si = 0; si < b.edgeSegments.length; si++) {
-            const seg = b.edgeSegments[si]!;
-            const wa = new THREE.Vector3(seg.a.x, seg.a.y, seg.a.z).applyMatrix4(entry.group.matrixWorld);
-            const wb = new THREE.Vector3(seg.b.x, seg.b.y, seg.b.z).applyMatrix4(entry.group.matrixWorld);
-            const pa = project(wa);
-            const pb = project(wb);
-            if (pa.behind && pb.behind) continue;
-            const res = segClosest2D({ x, y }, pa, pb);
-            if (res.d >= tol) continue;
-            const hitWorld = wa.clone().lerp(wb, res.t);
-            if (opaque && !this.isWorldPointVisible(res.cx, res.cy, hitWorld, camera, toNDC, raycaster, cameraDistance)) continue;
-            const camDist = camera.position.distanceTo(hitWorld);
-            if (!best || res.d < best.d) {
-              const hitLocal: Vec3 = {
-                x: seg.a.x + (seg.b.x - seg.a.x) * res.t,
-                y: seg.a.y + (seg.b.y - seg.a.y) * res.t,
-                z: seg.a.z + (seg.b.z - seg.a.z) * res.t,
-              };
-              best = { entry, body: b, segIdx: si, seg, worldA: wa, worldB: wb, hitWorld, hitLocal, d: res.d, camDist };
-            }
-          }
-        }
+      for (const cand of eCands) {
+        const hitWorld = this.pickScratchPt.set(cand.hx, cand.hy, cand.hz);
+        if (opaque && !this.isWorldPointVisible(cand.px, cand.py, hitWorld, camera, toNDC, raycaster, cameraDistance, visibleMeshes)) continue;
+        const seg = cand.seg;
+        best = {
+          entry: cand.entry,
+          body: cand.body,
+          segIdx: cand.segIdx,
+          seg,
+          worldA: new THREE.Vector3(cand.ax, cand.ay, cand.az),
+          worldB: new THREE.Vector3(cand.bx, cand.by, cand.bz),
+          hitWorld: hitWorld.clone(),
+          hitLocal: {
+            x: seg.a.x + (seg.b.x - seg.a.x) * cand.t,
+            y: seg.a.y + (seg.b.y - seg.a.y) * cand.t,
+            z: seg.a.z + (seg.b.z - seg.a.z) * cand.t,
+          },
+          d: cand.d,
+          camDist: camera.position.distanceTo(hitWorld),
+        };
+        break;
       }
 
       if (best) {
@@ -1357,7 +1406,7 @@ export class AssemblyViewportLayer {
 
     // 3) Face / Body pick via raycast
     if (allowFace) {
-      const meshes = this.getVisibleComponentMeshes();
+      const meshes = visibleMeshes;
       if (meshes.length === 0) return null;
       raycaster.setFromCamera(toNDC(x, y), camera);
       const hits = raycaster.intersectObjects(meshes, false);

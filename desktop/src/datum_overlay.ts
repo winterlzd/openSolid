@@ -41,17 +41,23 @@ export class DatumOverlay {
 
   update(host: HTMLElement, snap: Snapshot | null, camera: THREE.PerspectiveCamera, width: number, height: number,
     hidden: Set<string>, selected: SelectionItem[], choose: (item: SelectionItem, e: PointerEvent) => void) {
+    const hasDatums = !!(snap?.docType === "part" && !snap.sketch && ((snap.datums && snap.datums.length > 0) || this.preview));
+    if (!this.massPosition && this.witnesses.length !== 2 && !hasDatums && !this.massMarker && !this.segment && this.labels.size === 0) {
+      return;
+    }
     const center = this.massPosition && v(this.massPosition).project(camera);
     if (center && Math.abs(center.x) <= 1 && Math.abs(center.y) <= 1 && Math.abs(center.z) <= 1) {
       if (!this.massMarker) {
         this.massMarker = document.createElement("span");
         this.massMarker.className = "mass-marker";
+        this.massMarker.style.left = "0px";
+        this.massMarker.style.top = "0px";
+        this.massMarker.style.willChange = "transform";
         this.massMarker.setAttribute("role", "img");
         this.massMarker.setAttribute("aria-label", "质心");
         host.append(this.massMarker);
       }
-      this.massMarker.style.left = (1 + center.x) * width / 2 + "px";
-      this.massMarker.style.top = (1 - center.y) * height / 2 + "px";
+      this.massMarker.style.transform = `translate3d(${((1 + center.x) * width / 2).toFixed(1)}px,${((1 - center.y) * height / 2).toFixed(1)}px,0)`;
     } else if (this.massMarker) {
       this.massMarker.remove();
       this.massMarker = undefined;
@@ -86,14 +92,18 @@ export class DatumOverlay {
       if (!el) {
         el = document.createElement("button");
         el.type = "button";
+        el.style.left = "0px";
+        el.style.top = "0px";
+        el.style.willChange = "transform";
         el.innerHTML = '<i></i><span></span><svg width="108" height="108" viewBox="-54 -54 108 108"></svg>';
         host.append(el);
         this.labels.set(key, el);
       }
       keep.add(key);
-      el.dataset.datum = key;
-      el.className = ["datum-marker", frame ? "frame" : "point", trial ? "trial" : "",
+      if (el.dataset.datum !== key) el.dataset.datum = key;
+      const nextCls = ["datum-marker", frame ? "frame" : "point", trial ? "trial" : "",
         selected.some(i => i.kind === d.kind && i.id === d.id) ? "selected" : ""].join(" ");
+      if (el.className !== nextCls) el.className = nextCls;
       el.onpointerdown = e => {
         if (trial || e.button !== 0) return;
         e.stopPropagation();
@@ -101,7 +111,7 @@ export class DatumOverlay {
         choose(datumItem(d), e);
       };
       const label = el.querySelector("span")!;
-      label.textContent = d.name;
+      if (label.textContent !== d.name) label.textContent = d.name;
       const dx = x > width - 124 ? -1 : 1;
       let yLabel = y + (frame ? 38 : -22);
       if (yLabel > height - 20 || yLabel < 12) yLabel = y - (frame ? 42 : -22);
@@ -110,21 +120,27 @@ export class DatumOverlay {
       }
       positions.push({x, y:yLabel});
       label.style.transform = "translate(" + (dx === 1 ? "10px" : "calc(-100% - 10px)") + "," + (yLabel-y-8) + "px)";
-      el.style.left = x + "px";
-      el.style.top = y + "px";
+      el.style.transform = `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,0)`;
       const svg = el.querySelector("svg")!;
-      if (!frame) { svg.replaceChildren(); continue; }
+      if (!frame) {
+        if (svg.childNodes.length > 0) svg.replaceChildren();
+        continue;
+      }
       const u = v(d.xdir), w = v(d.ydir);
       const axes = [u, w, u.clone().cross(w)];
-      svg.innerHTML = axes.map((dir,i) => {
+      const nextMarkup = axes.map((dir,i) => {
         dir.transformDirection(camera.matrixWorldInverse);
-        const a = Math.atan2(-dir.y, dir.x) * 180/Math.PI;
+        const a = (Math.atan2(-dir.y, dir.x) * 180/Math.PI).toFixed(1);
         const length = 38 * Math.hypot(dir.x, dir.y);
         const color = ["#cc413c", "#218644", "#1d69ce"][i];
         if (length < 6) return "";
-        return `<g fill="${color}"><g transform="rotate(${a})"><path stroke="${color}" stroke-width="2" d="M0 0H${length}"/><path d="M${length} 0l-6 3v-6Z"/></g>
-          <text x="${46*dir.x}" y="${-46*dir.y+4}" text-anchor="middle">${"XYZ"[i]}</text></g>`;
+        return `<g fill="${color}"><g transform="rotate(${a})"><path stroke="${color}" stroke-width="2" d="M0 0H${length.toFixed(1)}"/><path d="M${length.toFixed(1)} 0l-6 3v-6Z"/></g>
+          <text x="${(46*dir.x).toFixed(1)}" y="${(-46*dir.y+4).toFixed(1)}" text-anchor="middle">${"XYZ"[i]}</text></g>`;
       }).join("");
+      if (svg.dataset.sig !== nextMarkup) {
+        svg.dataset.sig = nextMarkup;
+        svg.innerHTML = nextMarkup;
+      }
     }
     for (const [key, el] of this.labels) if (!keep.has(key)) { el.remove(); this.labels.delete(key); }
   }

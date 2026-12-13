@@ -321,6 +321,7 @@ interface BuiltBody {
   sharpEdges: LineSegments2 | null;
   hiddenEdges: THREE.LineSegments | null;
   silhouetteLines: THREE.LineSegments | null;
+  silhouetteAttr: THREE.BufferAttribute | null;
   faceGroups: BodyFaceGroup[];
   triToFace: Int32Array;
   edgeSegments: { a: Vec3; b: Vec3; topoId?: string }[];
@@ -473,9 +474,18 @@ export class Viewport {
 
   private labels: LabelSpec[] = [];
   private dimLabelEls: HTMLDivElement[] = [];
+  private dimLabelSizes: { w: number; h: number }[] = [];
+  private dimLabelSizesDirty = false;
   private planeLabelEls: Map<string, HTMLDivElement> = new Map();
+  private planeLabelSizes: Map<string, { w: number; h: number; sig: string }> = new Map();
+  private cachedObstacles: LabelObstacle[] | null = null;
+  private cachedObstaclesAt = 0;
   private relGlyphs: RelationGlyphSpec[] = [];
   private relGlyphEls: HTMLDivElement[] = [];
+  private triadDirty = true;
+  private lastTriadQuat = new THREE.Quaternion(NaN, NaN, NaN, NaN);
+  private lastTriadHover: string | null = "__init__";
+  private lastTriadDark: boolean | null = null;
   private bodyCache: BuiltBody[] = [];
   private lastBodyRev: number | null = null;
   private planeEntries: PlaneEntry[] = [];
@@ -598,6 +608,25 @@ export class Viewport {
   private orbitPivot = new THREE.Vector3();
   private boxDrag: { startX: number; startY: number; curX: number; curY: number; active: boolean; additive: boolean; zoomMode: boolean } | null = null;
   private rmbDrag: { startX: number; startY: number; curX: number; curY: number; active: boolean; hit: ViewportPick | null } | null = null;
+  private cssW = 0;
+  private cssH = 0;
+  private canvasRect: DOMRect | null = null;
+  private canvasRectAt = 0;
+  private lastCamTarget = new THREE.Vector3(NaN, NaN, NaN);
+  private lastCamQuat = new THREE.Quaternion(NaN, NaN, NaN, NaN);
+  private lastCamDist = NaN;
+  private lastCamAspect = NaN;
+  private readonly projScratch = new THREE.Vector3();
+  private readonly camFwdScratch = new THREE.Vector3();
+  private readonly camUpScratch = new THREE.Vector3();
+  private readonly pickVecA = new THREE.Vector3();
+  private readonly pickVecB = new THREE.Vector3();
+  private readonly pickVecPt = new THREE.Vector3();
+  private hoverRafId: number | null = null;
+  private pendingPointerMove: PointerEvent | null = null;
+  private lastHoverKey = "";
+  private cachedCursorPick: { x: number; y: number; hit: PickResult | null } | null = null;
+  private lastZoomAnchor: { x: number; y: number; at: number; world: THREE.Vector3 | null } | null = null;
   private dimDrag: { id: string; startX: number; startY: number; moved: boolean } | null = null;
   private zoomToAreaMode = false;
   private lastX = 0;
@@ -645,7 +674,9 @@ export class Viewport {
     const plat = document.documentElement.dataset.platform;
     this.nativeThemeEnabled = plat === "darwin" || plat === "win32";
     this.nativeVibrancy =
-      plat === "darwin" ||
+      (plat === "darwin" &&
+        !document.documentElement.classList.contains("mac-reduce-transparency") &&
+        document.documentElement.dataset.macVibrancy !== "none") ||
       (plat === "win32" && document.documentElement.dataset.winBackdrop !== "none");
     this.nativeDark = this.nativeThemeEnabled && (
       document.documentElement.dataset.theme === "dark" ||
@@ -683,8 +714,22 @@ export class Viewport {
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.autoClear = false;
-    onFontSettingsChange(() => this.drawTriad());
-    document.fonts?.ready.then(() => this.drawTriad());
+    onFontSettingsChange(() => {
+      this.dimLabelSizesDirty = true;
+      this.planeLabelSizes.clear();
+      this.pmi.invalidateSizes();
+      this.triadDirty = true;
+      this.drawTriad();
+      this.invalidate();
+    });
+    document.fonts?.ready.then(() => {
+      this.dimLabelSizesDirty = true;
+      this.planeLabelSizes.clear();
+      this.pmi.invalidateSizes();
+      this.triadDirty = true;
+      this.drawTriad();
+      this.invalidate();
+    });
     this.renderer.localClippingEnabled = false;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
@@ -914,11 +959,39 @@ export class Viewport {
 
     this.resizeObserver.observe(canvas.parentElement!);
     document.addEventListener("visibilitychange", this.onVisibilityChange);
+    window.addEventListener("scroll", this.invalidateCanvasRect, { passive: true, capture: true });
+    window.addEventListener("resize", this.invalidateCanvasRect, { passive: true });
   }
 
   private readonly onVisibilityChange = () => {
     if (!document.hidden) this.frames.request(true);
   };
+
+  private readonly invalidateCanvasRect = () => {
+    this.canvasRect = null;
+  };
+
+  private getCanvasSize(): { w: number; h: number } {
+    if (this.cssW > 0 && this.cssH > 0) {
+      return { w: this.cssW, h: this.cssH };
+    }
+    const w = this.canvas.clientWidth || 1;
+    const h = this.canvas.clientHeight || 1;
+    if (w > 1 && h > 1) {
+      this.cssW = w;
+      this.cssH = h;
+    }
+    return { w, h };
+  }
+
+  private getCanvasRect(): DOMRect {
+    const now = performance.now();
+    if (!this.canvasRect || now - this.canvasRectAt > 250) {
+      this.canvasRect = this.canvas.getBoundingClientRect();
+      this.canvasRectAt = now;
+    }
+    return this.canvasRect;
+  }
 
   private makeOverlayLayer(cls: string): HTMLDivElement {
     const el = document.createElement("div");
@@ -937,6 +1010,7 @@ export class Viewport {
       const next = hit?.axis ?? null;
       if (next !== this.triadHover) {
         this.triadHover = next;
+        this.triadDirty = true;
         canvas.title = next === "iso" ? "等轴测 (Ctrl+7)" : next ? `正视 ${next.toUpperCase()} 轴 (Shift 反向)` : "";
         this.drawTriad();
       }
@@ -944,6 +1018,7 @@ export class Viewport {
     canvas.addEventListener("pointerleave", () => {
       if (this.triadHover !== null) {
         this.triadHover = null;
+        this.triadDirty = true;
         this.drawTriad();
       }
     });
@@ -977,9 +1052,16 @@ export class Viewport {
   }
 
   dispose() {
+    if (this.hoverRafId !== null) {
+      window.cancelAnimationFrame(this.hoverRafId);
+      this.hoverRafId = null;
+    }
+    this.pendingPointerMove = null;
     this.frames.dispose();
     this.resizeObserver.disconnect();
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
+    window.removeEventListener("scroll", this.invalidateCanvasRect, true);
+    window.removeEventListener("resize", this.invalidateCanvasRect);
     this.assemblyLayer.dispose();
     this.renderer.dispose();
   }
@@ -1363,14 +1445,15 @@ export class Viewport {
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
     canvas.addEventListener("pointerdown", (e) => {
+      this.flushPendingPointerMove();
       canvas.setPointerCapture(e.pointerId);
-      const rect = canvas.getBoundingClientRect();
+      const rect = this.getCanvasRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
       this.lastX = e.clientX;
       this.lastY = e.clientY;
       this.moved = 0;
-      const ev = this.canvasEvent(e);
+      const ev = this.canvasEvent(e, x, y);
 
       // Middle mouse button OR Alt+LMB navigation
       if (e.button === 1 || (e.button === 0 && e.altKey && !this.snap?.sketch)) {
@@ -1535,7 +1618,7 @@ export class Viewport {
     });
 
     canvas.addEventListener("pointermove", (e) => {
-      const rect = canvas.getBoundingClientRect();
+      const rect = this.getCanvasRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
       const dx = e.clientX - this.lastX;
@@ -1544,17 +1627,18 @@ export class Viewport {
       this.lastY = e.clientY;
       this.moved += Math.abs(dx) + Math.abs(dy);
 
-      const ev = this.canvasEvent(e);
-      const worldPt = this.computeCursorWorld(x, y);
-      this.lastPointer = { x, y, clientX: e.clientX, clientY: e.clientY, world: worldPt, sketch: ev.sketch };
-      this.host.onCursor(ev.sketch, worldPt, ev);
-
       if (this.navMode !== "none") {
+        this.cancelPendingPointerMove();
+        this.lastPointer.x = x;
+        this.lastPointer.y = y;
+        this.lastPointer.clientX = e.clientX;
+        this.lastPointer.clientY = e.clientY;
         this.applyNavDrag(dx, dy, x, y);
         return;
       }
 
       if (this.rmbDrag) {
+        this.cancelPendingPointerMove();
         this.rmbDrag.curX = x;
         this.rmbDrag.curY = y;
         const d = Math.hypot(x - this.rmbDrag.startX, y - this.rmbDrag.startY);
@@ -1568,6 +1652,7 @@ export class Viewport {
       }
 
       if (this.triadDrag) {
+        this.cancelPendingPointerMove();
         const dist = this.computeTriadDragDistance(this.triadDrag, x, y);
         this.triadDrag.lastDist = dist;
         this.assemblyLayer.setTriadOffset(this.triadDrag.dir, dist);
@@ -1589,6 +1674,7 @@ export class Viewport {
           this.host.onComponentDragStart?.(this.compDrag.compId);
         }
         if (this.compDrag.active) {
+          this.cancelPendingPointerMove();
           this.raycaster.setFromCamera(this.toNDC(x, y), this.camera);
           const hitPt = new THREE.Vector3();
           if (this.raycaster.ray.intersectPlane(this.compDrag.dragPlane, hitPt)) {
@@ -1605,6 +1691,7 @@ export class Viewport {
       }
 
       if (this.sectionDrag) {
+        this.cancelPendingPointerMove();
         const sd = this.sectionDrag;
         if (!sd.active && Math.hypot(x - sd.startPointer.x, y - sd.startPointer.y) >= 4) {
           sd.active = true;
@@ -1625,6 +1712,7 @@ export class Viewport {
       }
 
       if (this.draggingHandle) {
+        this.cancelPendingPointerMove();
         const nextVal = this.computeHandleDragValue(this.draggingHandle, x, y);
         this.activeHandle = { ...this.draggingHandle.spec, value: nextVal };
         this.buildHandleVisual(this.activeHandle);
@@ -1641,25 +1729,34 @@ export class Viewport {
           this.boxDrag.active = true;
         }
         if (this.boxDrag.active) {
+          this.cancelPendingPointerMove();
           this.drawMarqueeRect(this.boxDrag.startX, this.boxDrag.startY, x, y, this.boxDrag.zoomMode);
           return;
         }
       }
 
-      this.updateHover(x, y, ev);
-      this.host.onCanvasMove(ev);
+      this.pendingPointerMove = e;
+      if (this.hoverRafId === null) {
+        this.hoverRafId = window.requestAnimationFrame(() => {
+          this.hoverRafId = null;
+          const evPending = this.pendingPointerMove;
+          this.pendingPointerMove = null;
+          if (evPending) this.processIdlePointerMove(evPending);
+        });
+      }
     });
 
     canvas.addEventListener("pointerup", (e) => {
+      this.flushPendingPointerMove();
       try {
         if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
       } catch {
         // Ignore if not captured
       }
-      const rect = canvas.getBoundingClientRect();
+      const rect = this.getCanvasRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
-      const ev = this.canvasEvent(e);
+      const ev = this.canvasEvent(e, x, y);
 
       if (this.navMode !== "none") {
         this.navMode = "none";
@@ -1764,6 +1861,7 @@ export class Viewport {
     });
 
     canvas.addEventListener("pointercancel", () => {
+      this.cancelPendingPointerMove();
       if (this.sectionDrag) {
         this.sectionDrag = null;
         this.handleCalloutEl.style.display = "none";
@@ -1774,6 +1872,7 @@ export class Viewport {
     });
 
     canvas.addEventListener("pointerleave", () => {
+      this.cancelPendingPointerMove();
       if (this.navMode === "none" && !this.draggingHandle && !this.sectionDrag) {
         this.clearHover();
         this.host.onHoverChange?.(null);
@@ -1787,7 +1886,7 @@ export class Viewport {
       (e) => {
         e.preventDefault();
         this.anim = null;
-        const rect = canvas.getBoundingClientRect();
+        const rect = this.getCanvasRect();
         const x = e.clientX - rect.left;
         const y = e.clientY - rect.top;
 
@@ -1819,6 +1918,42 @@ export class Viewport {
       },
       { passive: false },
     );
+  }
+
+  private cancelPendingPointerMove() {
+    if (this.hoverRafId !== null) {
+      window.cancelAnimationFrame(this.hoverRafId);
+      this.hoverRafId = null;
+    }
+    this.pendingPointerMove = null;
+  }
+
+  private flushPendingPointerMove() {
+    if (this.hoverRafId !== null) {
+      window.cancelAnimationFrame(this.hoverRafId);
+      this.hoverRafId = null;
+    }
+    const evPending = this.pendingPointerMove;
+    this.pendingPointerMove = null;
+    if (evPending) {
+      this.processIdlePointerMove(evPending);
+    }
+  }
+
+  private processIdlePointerMove(e: PointerEvent) {
+    const rect = this.getCanvasRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const ev = this.canvasEvent(e, x, y);
+    try {
+      const worldPt = this.computeCursorWorld(x, y, ev.sketch);
+      this.lastPointer = { x, y, clientX: e.clientX, clientY: e.clientY, world: worldPt, sketch: ev.sketch };
+      this.host.onCursor(ev.sketch, worldPt, ev);
+      this.updateHover(x, y, ev);
+      this.host.onCanvasMove(ev);
+    } finally {
+      this.cachedCursorPick = null;
+    }
   }
 
   private applyNavDrag(dx: number, dy: number, x: number, y: number) {
@@ -1861,9 +1996,9 @@ export class Viewport {
   }
 
   panByPixels(dx: number, dy: number) {
-    const h = Math.max(1, this.canvas.clientHeight);
+    const { h } = this.getCanvasSize();
     const fovRad = THREE.MathUtils.degToRad(this.camera.fov);
-    const worldPerPx = (2 * this.distance * Math.tan(fovRad / 2)) / h;
+    const worldPerPx = (2 * this.distance * Math.tan(fovRad / 2)) / Math.max(1, h);
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.quat);
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.quat);
     this.target.addScaledVector(right, -dx * worldPerPx).addScaledVector(up, dy * worldPerPx);
@@ -1878,14 +2013,13 @@ export class Viewport {
     if (Math.abs(actualFactor - 1) < 1e-6) return;
 
     this.updateCamera();
-    const w = Math.max(1, this.canvas.clientWidth);
-    const h = Math.max(1, this.canvas.clientHeight);
-    const ndc = new THREE.Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1);
+    const { w, h } = this.getCanvasSize();
+    const ndc = new THREE.Vector2((x / Math.max(1, w)) * 2 - 1, -(y / Math.max(1, h)) * 2 + 1);
     this.raycaster.setFromCamera(ndc, this.camera);
     const ray = this.raycaster.ray;
     const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.quat);
 
-    // Anchor depth on sketch plane if active, else body/plane hit, else focal plane at target
+    // Anchor depth on sketch plane if active, else cached/fresh body/plane hit, else focal plane at target
     let anchorWorld: THREE.Vector3 | null = null;
     let tHit = 0;
     if (this.sketchPlane) {
@@ -1896,10 +2030,22 @@ export class Viewport {
       }
     }
     if (!anchorWorld) {
-      const pick = this.raycastSolidOrPlane(x, y);
-      if (pick) {
-        anchorWorld = new THREE.Vector3(pick.point.x, pick.point.y, pick.point.z);
-        tHit = pick.distance;
+      const now = performance.now();
+      const cached = this.lastZoomAnchor;
+      if (cached && now - cached.at < 140 && Math.hypot(x - cached.x, y - cached.y) <= 2.5) {
+        if (cached.world) {
+          anchorWorld = cached.world;
+          tHit = anchorWorld.distanceTo(this.camera.position);
+        }
+        cached.at = now;
+      } else {
+        const pick = this.raycastSolidOrPlane(x, y);
+        const worldHit = pick ? new THREE.Vector3(pick.point.x, pick.point.y, pick.point.z) : null;
+        this.lastZoomAnchor = { x, y, at: now, world: worldHit };
+        if (worldHit && pick) {
+          anchorWorld = worldHit;
+          tHit = pick.distance;
+        }
       }
     }
     if (!anchorWorld) {
@@ -1927,8 +2073,9 @@ export class Viewport {
     const rw = Math.abs(x1 - x0);
     const rh = Math.abs(y1 - y0);
     if (rw < 8 || rh < 8) return;
-    const w = Math.max(1, this.canvas.clientWidth);
-    const h = Math.max(1, this.canvas.clientHeight);
+    const { w: rawW, h: rawH } = this.getCanvasSize();
+    const w = Math.max(1, rawW);
+    const h = Math.max(1, rawH);
     const cx = (x0 + x1) / 2;
     const cy = (y0 + y1) / 2;
     this.pushViewHistory();
@@ -2184,15 +2331,18 @@ export class Viewport {
   // ---- Coordinate & Picking Helpers ----
 
   private toNDC(x: number, y: number): THREE.Vector2 {
-    const w = Math.max(1, this.canvas.clientWidth);
-    const h = Math.max(1, this.canvas.clientHeight);
-    return new THREE.Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1);
+    const { w, h } = this.getCanvasSize();
+    return new THREE.Vector2((x / Math.max(1, w)) * 2 - 1, -(y / Math.max(1, h)) * 2 + 1);
   }
 
-  private canvasEvent(e: PointerEvent): CanvasEvent {
-    const rect = this.canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
+  private canvasEvent(e: PointerEvent, px?: number, py?: number): CanvasEvent {
+    let x = px;
+    let y = py;
+    if (x === undefined || y === undefined) {
+      const rect = this.getCanvasRect();
+      x = e.clientX - rect.left;
+      y = e.clientY - rect.top;
+    }
     return {
       x, y,
       sketch: this.sketchPoint(x, y),
@@ -2205,15 +2355,16 @@ export class Viewport {
     };
   }
 
-  private computeCursorWorld(x: number, y: number): Vec3 | null {
+  private computeCursorWorld(x: number, y: number, precomputedSketch?: Vec2 | null): Vec3 | null {
     if (this.sketchBasis && this.sketchPlane) {
-      const p = this.sketchPoint(x, y);
+      const p = precomputedSketch !== undefined ? precomputedSketch : this.sketchPoint(x, y);
       if (p) {
         const w = this.sketchBasis.origin.clone().addScaledVector(this.sketchBasis.x, p.x).addScaledVector(this.sketchBasis.y, p.y);
         return { x: w.x, y: w.y, z: w.z };
       }
     }
     const hit = this.pick(x, y);
+    this.cachedCursorPick = { x, y, hit };
     if (hit) return hit.point;
     const ndc = this.toNDC(x, y);
     this.raycaster.setFromCamera(ndc, this.camera);
@@ -2267,58 +2418,87 @@ export class Viewport {
   private pickEdgeDetailed(x: number, y: number, tol = 9): { edgeRef: EdgeRef; bodyId: string; id: string; topoId?: string; point: Vec3; distance: number } | null {
     if (this.bodyCache.length === 0) return null;
     const opaque = this.isOpaqueStyle();
-    let best: { edgeRef: EdgeRef; bodyId: string; id: string; topoId?: string; point: Vec3; distance: number; d: number } | null = null;
+    const candidates: {
+      seg: { a: Vec3; b: Vec3; topoId?: string };
+      bodyId: string;
+      id: string;
+      px: number;
+      py: number;
+      cx: number;
+      cy: number;
+      cz: number;
+      d: number;
+    }[] = [];
     for (const b of this.bodyCache) {
       if (b.surfaceId || b.hidden || this.visibility.hiddenIds.has(b.id) || !b.mesh.visible && this.style !== "wire") continue;
       for (let i = 0; i < b.edgeSegments.length; i++) {
         const seg = b.edgeSegments[i]!;
-        const va = new THREE.Vector3(seg.a.x, seg.a.y, seg.a.z);
-        const vb = new THREE.Vector3(seg.b.x, seg.b.y, seg.b.z);
+        const va = this.pickVecA.set(seg.a.x, seg.a.y, seg.a.z);
         const pa = this.project(va);
+        const vb = this.pickVecB.set(seg.b.x, seg.b.y, seg.b.z);
         const pb = this.project(vb);
         if (pa.behind && pb.behind) continue;
         const res = segClosest2D({ x, y }, pa, pb);
         if (res.d >= tol) continue;
-        const pt3 = va.clone().lerp(vb, res.t);
-        if (opaque && !this.isPointVisible(res.cx, res.cy, pt3)) continue;
-        if (!best || res.d < best.d) {
-          best = {
-            edgeRef: seg.topoId ? { a: seg.a, b: seg.b, topoId: seg.topoId } : { a: seg.a, b: seg.b },
-            bodyId: b.id,
-            id: seg.topoId || `${b.id}:e${i}`,
-            topoId: seg.topoId,
-            point: { x: pt3.x, y: pt3.y, z: pt3.z },
-            distance: this.camera.position.distanceTo(pt3),
-            d: res.d,
-          };
-        }
+        candidates.push({
+          seg,
+          bodyId: b.id,
+          id: seg.topoId || `${b.id}:e${i}`,
+          px: res.cx,
+          py: res.cy,
+          cx: seg.a.x + (seg.b.x - seg.a.x) * res.t,
+          cy: seg.a.y + (seg.b.y - seg.a.y) * res.t,
+          cz: seg.a.z + (seg.b.z - seg.a.z) * res.t,
+          d: res.d,
+        });
       }
     }
-    return best;
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => a.d - b.d);
+    for (const c of candidates) {
+      const pt3 = this.pickVecPt.set(c.cx, c.cy, c.cz);
+      if (opaque && !this.isPointVisible(c.px, c.py, pt3)) continue;
+      return {
+        edgeRef: c.seg.topoId ? { a: c.seg.a, b: c.seg.b, topoId: c.seg.topoId } : { a: c.seg.a, b: c.seg.b },
+        bodyId: c.bodyId,
+        id: c.id,
+        topoId: c.seg.topoId,
+        point: { x: c.cx, y: c.cy, z: c.cz },
+        distance: this.camera.position.distanceTo(pt3),
+      };
+    }
+    return null;
   }
 
   private pickVertexDetailed(x: number, y: number, tol = 9): { bodyId: string; id: string; point: Vec3; distance: number } | null {
     const opaque = this.isOpaqueStyle();
-    let best: { bodyId: string; id: string; point: Vec3; distance: number; d: number } | null = null;
+    const candidates: { bodyId: string; id: string; point: Vec3; px: number; py: number; d: number }[] = [];
     for (const b of this.bodyCache) {
       if (b.surfaceId || b.hidden || this.visibility.hiddenIds.has(b.id)) continue;
       for (let i = 0; i < b.vertices.length; i++) {
         const v = b.vertices[i]!;
-        const w = new THREE.Vector3(v.x, v.y, v.z);
+        const w = this.pickVecA.set(v.x, v.y, v.z);
         const p = this.project(w);
         if (p.behind) continue;
         const d = Math.hypot(p.x - x, p.y - y);
         if (d >= tol) continue;
-        if (opaque && !this.isPointVisible(p.x, p.y, w)) continue;
-        if (!best || d < best.d) {
-          best = { bodyId: b.id, id: `${b.id}:v${i}`, point: v, distance: this.camera.position.distanceTo(w), d };
-        }
+        candidates.push({ bodyId: b.id, id: `${b.id}:v${i}`, point: v, px: p.x, py: p.y, d });
       }
     }
-    return best;
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => a.d - b.d);
+    for (const c of candidates) {
+      const w = this.pickVecPt.set(c.point.x, c.point.y, c.point.z);
+      if (opaque && !this.isPointVisible(c.px, c.py, w)) continue;
+      return { bodyId: c.bodyId, id: c.id, point: c.point, distance: this.camera.position.distanceTo(w) };
+    }
+    return null;
   }
 
   pick(x: number, y: number): PickResult | null {
+    if (this.cachedCursorPick && this.cachedCursorPick.x === x && this.cachedCursorPick.y === y) {
+      return this.cachedCursorPick.hit;
+    }
     if (this.isAssemblyMode()) {
       const hit = this.assemblyLayer.pickComponent(
         x, y, "face", this.camera, this.distance,
@@ -2585,22 +2765,43 @@ export class Viewport {
   }
 
   private clearHover() {
+    const hadHover =
+      this.lastHoverKey !== "" ||
+      this.hoverFaceMesh.visible ||
+      this.hoverEdge.visible ||
+      this.hoverVertex.visible ||
+      this.hoverPlaneKey !== null ||
+      this.sectionFrameHovered ||
+      this.sectionDragArrow.visible ||
+      this.hoverSketchId !== null;
     this.lastHoverPick = null;
+    this.lastHoverKey = "";
     this.hoverFaceMesh.visible = false;
     this.hoverEdge.visible = false;
     this.hoverVertex.visible = false;
+    const hadPlane = this.hoverPlaneKey !== null;
     this.hoverPlaneKey = null;
     this.clearSectionHover();
     if (this.hoverSketchId !== null) {
       this.setHighlightSketchEntities(this.selectedSketchIds, null);
     }
-    this.syncPlaneAndAxisVisibility();
-    this.invalidate();
+    if (hadPlane) {
+      this.syncPlaneAndAxisVisibility();
+    }
+    if (hadHover) {
+      this.invalidate();
+    }
+  }
+
+  private hoverIdentityKey(hit: ViewportPick | null): string {
+    if (!hit) return "";
+    return `${hit.kind}|${hit.componentId ?? ""}|${hit.bodyId}|${hit.id}|${hit.faceId ?? ""}|${hit.planeKey ?? ""}|${hit.topoId ?? ""}`;
   }
 
   private updateHover(x: number, y: number, _ev: CanvasEvent) {
     if (this.snap?.sketch) {
       if (this.hoverFaceMesh.visible || this.hoverEdge.visible || this.hoverVertex.visible || this.hoverPlaneKey !== null) {
+        this.lastHoverKey = "";
         this.hoverFaceMesh.visible = false;
         this.hoverEdge.visible = false;
         this.hoverVertex.visible = false;
@@ -2622,6 +2823,7 @@ export class Viewport {
     if (this.sectionCfg?.enabled && !this.snap?.sketch) {
       const edgeHit = this.hitTestSectionFrameEdge(x, y);
       if (edgeHit) {
+        this.lastHoverKey = "__section_edge__";
         this.hoverFaceMesh.visible = false;
         this.hoverEdge.visible = false;
         this.hoverVertex.visible = false;
@@ -2633,6 +2835,8 @@ export class Viewport {
         return;
       }
       if (this.sectionCfg.editing && this.hitTestSectionPlaneInterior(x, y)) {
+        const changed = this.lastHoverKey !== "__section_interior__";
+        this.lastHoverKey = "__section_interior__";
         this.hoverFaceMesh.visible = false;
         this.hoverEdge.visible = false;
         this.hoverVertex.visible = false;
@@ -2640,10 +2844,11 @@ export class Viewport {
         this.setSectionFrameHighlight(true);
         this.sectionDragArrow.visible = false;
         this.canvas.style.cursor = "grab";
-        this.invalidate();
+        if (changed) this.invalidate();
         return;
       }
       if (this.sectionFrameHovered || this.sectionDragArrow.visible) {
+        this.lastHoverKey = "";
         this.clearSectionHover();
         this.invalidate();
       }
@@ -2652,9 +2857,9 @@ export class Viewport {
       this.raycaster.setFromCamera(this.toNDC(x, y), this.camera);
       const triadHit = this.assemblyLayer.hitTestTriad(this.raycaster);
       if (triadHit) {
-        this.assemblyLayer.setTriadHover(triadHit.axis);
+        const changed = this.assemblyLayer.setTriadHover(triadHit.axis);
         this.canvas.style.cursor = "grab";
-        this.invalidate();
+        if (changed) this.invalidate();
         return;
       }
       if (this.assemblyLayer.setTriadHover(null)) {
@@ -2668,6 +2873,11 @@ export class Viewport {
 
     const hit = this.pickAt(x, y);
     this.lastHoverPick = hit;
+    const nextKey = this.hoverIdentityKey(hit);
+    if (nextKey === this.lastHoverKey) {
+      return;
+    }
+    this.lastHoverKey = nextKey;
     this.host.onHoverChange?.(hit);
 
     this.hoverFaceMesh.visible = false;
@@ -3356,6 +3566,9 @@ export class Viewport {
       if (built.silhouetteLines) this.edges.add(built.silhouetteLines);
     }
     this.silhouetteDirty = true;
+    this.lastHoverKey = "";
+    this.cachedCursorPick = null;
+    this.lastZoomAnchor = null;
     this.applyStyle();
     this.applyEvalShading(); // port-part-adv
     this.rebuildDraftOverlay(); // port-part-adv
@@ -3437,9 +3650,14 @@ export class Viewport {
     }
 
     let silhouetteLines: THREE.LineSegments | null = null;
+    let silhouetteAttr: THREE.BufferAttribute | null = null;
     if (topo.smoothEdges.length > 0) {
       const sGeo = new THREE.BufferGeometry();
-      sGeo.setAttribute("position", new THREE.Float32BufferAttribute([], 3));
+      const sBuf = new Float32Array(topo.smoothEdges.length * 6);
+      silhouetteAttr = new THREE.BufferAttribute(sBuf, 3);
+      silhouetteAttr.setUsage(THREE.DynamicDrawUsage);
+      sGeo.setAttribute("position", silhouetteAttr);
+      sGeo.setDrawRange(0, 0);
       silhouetteLines = new THREE.LineSegments(
         sGeo,
         new THREE.LineBasicMaterial({ color: "#2c343d", transparent: true, opacity: 0.9 }),
@@ -3457,6 +3675,7 @@ export class Viewport {
       sharpEdges,
       hiddenEdges,
       silhouetteLines,
+      silhouetteAttr,
       faceGroups: topo.faceGroups,
       triToFace: topo.triToFace,
       edgeSegments: topo.edgeSegments,
@@ -3575,25 +3794,24 @@ export class Viewport {
     this.silhouetteDirty = false;
     const cam = this.camera.position;
     for (const b of this.bodyCache) {
-      if (!b.silhouetteLines || b.smoothEdges.length === 0) continue;
-      const arr: number[] = [];
+      if (!b.silhouetteLines || !b.silhouetteAttr || b.smoothEdges.length === 0) continue;
+      const buf = b.silhouetteAttr.array as Float32Array;
+      let idx = 0;
       for (const e of b.smoothEdges) {
         const vx = cam.x - e.ax, vy = cam.y - e.ay, vz = cam.z - e.az;
         const d1 = e.n1x * vx + e.n1y * vy + e.n1z * vz;
         const d2 = e.n2x * vx + e.n2y * vy + e.n2z * vz;
         if ((d1 >= 0) !== (d2 >= 0)) {
-          arr.push(e.ax, e.ay, e.az, e.bx, e.by, e.bz);
+          buf[idx++] = e.ax; buf[idx++] = e.ay; buf[idx++] = e.az;
+          buf[idx++] = e.bx; buf[idx++] = e.by; buf[idx++] = e.bz;
         }
       }
-      const g = new THREE.BufferGeometry();
-      if (arr.length >= 6) {
-        g.setAttribute("position", new THREE.Float32BufferAttribute(arr, 3));
-        b.silhouetteLines.geometry.dispose();
-        b.silhouetteLines.geometry = g;
-      } else {
-        b.silhouetteLines.geometry.dispose();
-        b.silhouetteLines.geometry = g;
+      b.silhouetteAttr.clearUpdateRanges();
+      if (idx > 0) {
+        b.silhouetteAttr.addUpdateRange(0, idx);
+        b.silhouetteAttr.needsUpdate = true;
       }
+      b.silhouetteLines.geometry.setDrawRange(0, idx / 3);
     }
   }
 
@@ -4269,9 +4487,8 @@ export class Viewport {
 
   project(p: THREE.Vector3): { x: number; y: number; behind: boolean; ndcZ: number } {
     this.updateCamera();
-    const v = p.clone().project(this.camera);
-    const w = this.canvas.clientWidth;
-    const h = this.canvas.clientHeight;
+    const v = this.projScratch.copy(p).project(this.camera);
+    const { w, h } = this.getCanvasSize();
     return { x: (v.x * 0.5 + 0.5) * w, y: (-v.y * 0.5 + 0.5) * h, behind: v.z > 1, ndcZ: v.z };
   }
 
@@ -4644,6 +4861,9 @@ export class Viewport {
     while (this.dimLabelEls.length < labels.length) {
       const el = document.createElement("div");
       el.className = "lbl";
+      el.style.left = "0px";
+      el.style.top = "0px";
+      el.style.willChange = "transform";
       el.style.pointerEvents = "auto";
       el.style.cursor = "pointer";
       el.addEventListener("pointerdown", (e) => {
@@ -4659,7 +4879,7 @@ export class Viewport {
               this.dimDrag.moved = true;
             }
             if (this.dimDrag.moved) {
-              const rect = this.canvas.getBoundingClientRect();
+              const rect = this.getCanvasRect();
               const skPt = this.sketchPoint(me.clientX - rect.left, me.clientY - rect.top);
               if (skPt) {
                 if (this.snap?.sketch) spec.pos.copy(this.toWorld(this.snap.sketch, skPt));
@@ -4675,7 +4895,7 @@ export class Viewport {
             const d = this.dimDrag;
             this.dimDrag = null;
             if (d.moved) {
-              const rect = this.canvas.getBoundingClientRect();
+              const rect = this.getCanvasRect();
               const skPt = this.sketchPoint(ue.clientX - rect.left, ue.clientY - rect.top);
               if (skPt) this.host.onLabelDrag?.(d.id, skPt, true);
             } else {
@@ -4696,16 +4916,18 @@ export class Viewport {
       const el = this.dimLabelEls[i]!;
       const spec = labels[i];
       if (!spec || (!this.visibility.dimensions && spec.cls.includes("dim"))) {
-        el.style.display = "none";
+        if (el.style.display !== "none") el.style.display = "none";
         continue;
       }
       el.dataset.idx = String(i);
-      el.textContent = spec.text;
-      el.className = `lbl ${spec.cls}${spec.selected ? " sel" : ""}${spec.conflicting ? " conflict" : ""}`;
+      if (el.textContent !== spec.text) el.textContent = spec.text;
+      const nextCls = `lbl ${spec.cls}${spec.selected ? " sel" : ""}${spec.conflicting ? " conflict" : ""}`;
+      if (el.className !== nextCls) el.className = nextCls;
       el.style.color = spec.conflicting ? "#b3261e" : spec.driven ? "#5e6a75" : "";
       el.style.borderColor = spec.conflicting ? "#e28078" : "";
-      el.style.display = "";
+      if (el.style.display !== "") el.style.display = "";
     }
+    this.dimLabelSizesDirty = true;
     this.updateDimLabelPositions();
     this.invalidate();
   }
@@ -4716,7 +4938,7 @@ export class Viewport {
       const el = document.createElement("div");
       el.className = "rel-glyph";
       el.style.cssText =
-        "position:absolute;transform:translate(-50%,-50%);width:15px;height:15px;border-radius:3px;" +
+        "position:absolute;left:0;top:0;will-change:transform;transform:translate(-50%,-50%);width:15px;height:15px;border-radius:3px;" +
         "display:flex;align-items:center;justify-content:center;font-size:9.5px;font-weight:700;" +
         "border:1px solid #1e7a3d;background:#e5f7ea;color:#146830;cursor:pointer;pointer-events:auto;" +
         "box-shadow:0 1px 2px rgba(0,0,0,.15);user-select:none;";
@@ -4734,16 +4956,16 @@ export class Viewport {
       const el = this.relGlyphEls[i]!;
       const g = glyphs[i];
       if (!g || !this.visibility.relations) {
-        el.style.display = "none";
+        if (el.style.display !== "none") el.style.display = "none";
         continue;
       }
       el.dataset.idx = String(i);
-      el.textContent = g.symbol;
-      el.title = g.title;
+      if (el.textContent !== g.symbol) el.textContent = g.symbol;
+      if (el.title !== g.title) el.title = g.title;
       el.style.background = g.conflicting ? "#fde8e8" : g.selected ? "#d7e7fb" : "#e5f7ea";
       el.style.borderColor = g.conflicting ? "#d93025" : g.selected ? "#1f74d1" : "#2e9e4b";
       el.style.color = g.conflicting ? "#a51b14" : g.selected ? "#144f94" : "#146830";
-      el.style.display = "flex";
+      if (el.style.display !== "flex") el.style.display = "flex";
     }
     this.updateRelGlyphPositions();
     this.invalidate();
@@ -4751,57 +4973,71 @@ export class Viewport {
 
   setCursorBadge(badge: CursorBadgeSpec | null) {
     if (!badge || (!badge.symbol && !badge.hint && !badge.readout)) {
-      this.cursorBadgeEl.style.display = "none";
+      if (this.cursorBadgeEl.style.display !== "none") this.cursorBadgeEl.style.display = "none";
       return;
     }
-    this.cursorBadgeEl.style.display = "block";
+    if (this.cursorBadgeEl.style.display !== "block") this.cursorBadgeEl.style.display = "block";
     const message = [badge.symbol, badge.hint, badge.readout].filter(Boolean).join(" · ");
     if (this.cursorBadgeEl.textContent !== message) this.cursorBadgeEl.textContent = message;
+    const { w: cw, h: ch } = this.getCanvasSize();
     const w = this.cursorBadgeEl.offsetWidth, h = this.cursorBadgeEl.offsetHeight;
-    const x = badge.x + 14 + w < this.canvas.clientWidth ? badge.x + 14 : badge.x - 14 - w;
-    const y = badge.y + 14 + h < this.canvas.clientHeight ? badge.y + 14 : badge.y - 14 - h;
-    this.cursorBadgeEl.style.left = `${Math.max(4, x)}px`;
-    this.cursorBadgeEl.style.top = `${Math.max(4, y)}px`;
+    const x = badge.x + 14 + w < cw ? badge.x + 14 : badge.x - 14 - w;
+    const y = badge.y + 14 + h < ch ? badge.y + 14 : badge.y - 14 - h;
+    this.cursorBadgeEl.style.left = "0px";
+    this.cursorBadgeEl.style.top = "0px";
+    this.cursorBadgeEl.style.transform = `translate3d(${Math.max(4, x)}px,${Math.max(4, y)}px,0)`;
   }
 
-  private screenObstacles(area: DOMRect): LabelObstacle[] {
-    const blocked: LabelObstacle[] = [];
-    for (const selector of ["#breadcrumb", "#headsup-bar", "#confirm-corner"]) {
-      const r = document.querySelector(selector)?.getBoundingClientRect();
-      if (r?.width && r.height) blocked.push({
-        left: r.left - area.left, right: r.right - area.left,
-        top: r.top - area.top, bottom: r.bottom - area.top,
-      });
+  private getScreenObstacles(): LabelObstacle[] {
+    const now = performance.now();
+    if (!this.cachedObstacles || now - this.cachedObstaclesAt > 180) {
+      const area = this.getCanvasRect();
+      const blocked: LabelObstacle[] = [];
+      for (const selector of ["#breadcrumb", "#headsup-bar", "#confirm-corner"]) {
+        const el = document.querySelector<HTMLElement>(selector);
+        if (!el || el.hidden) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width && r.height) blocked.push({
+          left: r.left - area.left, right: r.right - area.left,
+          top: r.top - area.top, bottom: r.bottom - area.top,
+        });
+      }
+      this.cachedObstacles = blocked;
+      this.cachedObstaclesAt = now;
     }
-    return blocked;
+    return this.cachedObstacles.slice();
   }
 
-  private updateDimLabelPositions() {
+  private updateDimLabelPositions(baseObstacles?: LabelObstacle[]) {
     if (!this.labels.length) return;
-    const area = this.canvas.getBoundingClientRect();
-    const blocked = this.snap?.sketch && this.visibility.dimensions ? this.screenObstacles(area) : [];
-    // Batch all layout reads before updating any label.
-    const sizes = this.labels.map((_, i) => {
-      const el = this.dimLabelEls[i];
-      return { w: el?.offsetWidth || 24, h: el?.offsetHeight || 18 };
-    });
+    const { w: areaW, h: areaH } = this.getCanvasSize();
+    const blocked = this.snap?.sketch && this.visibility.dimensions
+      ? (baseObstacles ? baseObstacles.slice() : this.getScreenObstacles())
+      : [];
+    if (this.dimLabelSizesDirty || this.dimLabelSizes.length < this.labels.length) {
+      this.dimLabelSizes = this.labels.map((_, i) => {
+        const el = this.dimLabelEls[i];
+        return { w: el?.offsetWidth || 24, h: el?.offsetHeight || 18 };
+      });
+      this.dimLabelSizesDirty = false;
+    }
     for (let i = 0; i < this.labels.length; i++) {
       const el = this.dimLabelEls[i];
       const spec = this.labels[i];
       if (!el || !spec) continue;
       if (!this.visibility.dimensions && spec.cls.includes("dim")) {
-        el.style.display = "none";
+        if (el.style.display !== "none") el.style.display = "none";
         continue;
       }
       const p = this.project(spec.pos);
       if (p.behind) {
-        el.style.display = "none";
+        if (el.style.display !== "none") el.style.display = "none";
         continue;
       }
-      const { w, h } = sizes[i]!;
-      const inside = p.x >= 0 && p.x <= area.width && p.y >= 0 && p.y <= area.height;
+      const { w, h } = this.dimLabelSizes[i] ?? { w: 24, h: 18 };
+      const inside = p.x >= 0 && p.x <= areaW && p.y >= 0 && p.y <= areaH;
       const adjust = !!this.snap?.sketch && spec.cls.includes("dim") && inside && !this.dimDrag;
-      const q = adjust ? placeSketchLabel(p, w, h, area.width, area.height, blocked) : p;
+      const q = adjust ? placeSketchLabel(p, w, h, areaW, areaH, blocked) : p;
       // Keep work bounded for dense sketches. The toolbar exclusions always apply.
       if (adjust && blocked.length < 96) blocked.push({
         left: q.x - w / 2, right: q.x + w / 2, top: q.y - h / 2, bottom: q.y + h / 2,
@@ -4809,43 +5045,53 @@ export class Viewport {
       const dx = p.x - q.x, dy = p.y - q.y;
       const length = Math.hypot(dx, dy);
       const inset = Math.min(Math.abs(w * length / (2 * dx)), Math.abs(h * length / (2 * dy)));
-      el.classList.toggle("displaced", length > 0 && length > inset);
-      if (length > inset) {
-        el.style.setProperty("--reach", `${length - inset}px`);
-        el.style.setProperty("--inset", `${inset}px`);
-        el.style.setProperty("--angle", `${Math.atan2(dy, dx)}rad`);
+      const displaced = length > 0 && length > inset;
+      if (el.classList.contains("displaced") !== displaced) {
+        el.classList.toggle("displaced", displaced);
       }
-      el.style.display = "";
-      el.style.left = `${q.x}px`;
-      el.style.top = `${q.y}px`;
+      if (displaced) {
+        el.style.setProperty("--reach", `${(length - inset).toFixed(1)}px`);
+        el.style.setProperty("--inset", `${inset.toFixed(1)}px`);
+        el.style.setProperty("--angle", `${Math.atan2(dy, dx).toFixed(4)}rad`);
+      }
+      if (el.style.display !== "") el.style.display = "";
+      el.style.transform = `translate3d(${q.x.toFixed(1)}px,${q.y.toFixed(1)}px,0) translate(-50%,-50%)`;
     }
   }
 
   private updateRelGlyphPositions() {
+    if (!this.relGlyphs.length) return;
     for (let i = 0; i < this.relGlyphs.length; i++) {
       const el = this.relGlyphEls[i];
       const g = this.relGlyphs[i];
       if (!el || !g) continue;
       if (!this.visibility.relations) {
-        el.style.display = "none";
+        if (el.style.display !== "none") el.style.display = "none";
         continue;
       }
       const p = this.project(g.pos);
       if (p.behind) {
-        el.style.display = "none";
+        if (el.style.display !== "none") el.style.display = "none";
         continue;
       }
-      el.style.display = "flex";
-      el.style.left = `${p.x}px`;
-      el.style.top = `${p.y}px`;
+      if (el.style.display !== "flex") el.style.display = "flex";
+      el.style.transform = `translate3d(${p.x.toFixed(1)}px,${p.y.toFixed(1)}px,0) translate(-50%,-50%)`;
     }
   }
 
-  private updatePlaneLabels() {
-    const area = this.canvas.getBoundingClientRect();
-    const blocked = this.planeEntries.some(p => p.mesh.visible) ? this.screenObstacles(area) : [];
-    const anchors: { el: HTMLDivElement; x: number; y: number }[] = [];
+  private updatePlaneLabels(baseObstacles?: LabelObstacle[]) {
+    const hasVisiblePlane = this.planeEntries.some(p => p.mesh.visible);
+    if (!hasVisiblePlane) {
+      for (const [, el] of this.planeLabelEls) {
+        if (el.style.display !== "none") el.style.display = "none";
+      }
+      return;
+    }
+    const { w: areaW, h: areaH } = this.getCanvasSize();
+    const blocked = baseObstacles ? baseObstacles.slice() : this.getScreenObstacles();
+    const anchors: { key: string; el: HTMLDivElement; x: number; y: number; sig: string }[] = [];
     const activeKeys = new Set<string>();
+    const localTop = new THREE.Vector3();
     for (const p of this.planeEntries) {
       if (!p.mesh.visible) continue;
       activeKeys.add(p.key);
@@ -4853,6 +5099,9 @@ export class Viewport {
       if (!el) {
         el = document.createElement("div");
         el.className = "lbl plane";
+        el.style.left = "0px";
+        el.style.top = "0px";
+        el.style.willChange = "transform";
         el.style.pointerEvents = "auto";
         el.style.cursor = "pointer";
         el.addEventListener("pointerdown", (e) => {
@@ -4867,38 +5116,67 @@ export class Viewport {
         this.planeLayer.appendChild(el);
         this.planeLabelEls.set(p.key, el);
       }
-      el.textContent = p.name;
-      el.className = `lbl plane${this.selectedPlaneKeys.has(p.key) ? " sel" : ""}`;
+      const nextCls = `lbl plane${this.selectedPlaneKeys.has(p.key) ? " sel" : ""}`;
+      if (el.textContent !== p.name) el.textContent = p.name;
+      if (el.className !== nextCls) el.className = nextCls;
       const half = p.size * 0.44;
-      const localTop = new THREE.Vector3(0, half, 0).applyQuaternion(p.mesh.quaternion).add(p.mesh.position);
+      localTop.set(0, half, 0).applyQuaternion(p.mesh.quaternion).add(p.mesh.position);
       const pr = this.project(localTop);
-      if (pr.behind || pr.x < 0 || pr.x > area.width || pr.y < 0 || pr.y > area.height) {
-        el.style.display = "none";
+      if (pr.behind || pr.x < 0 || pr.x > areaW || pr.y < 0 || pr.y > areaH) {
+        if (el.style.display !== "none") el.style.display = "none";
       } else {
-        el.style.display = "";
-        anchors.push({ el, x: pr.x, y: pr.y });
+        if (el.style.display !== "") el.style.display = "";
+        anchors.push({ key: p.key, el, x: pr.x, y: pr.y, sig: `${p.name}|${nextCls}` });
       }
     }
-    const layout = anchors.map(p => ({ ...p, w: p.el.offsetWidth, h: p.el.offsetHeight }));
-    for (const anchor of layout) {
-      const { el, w, h } = anchor;
-      const pos = placeSketchLabel(anchor, w, h, area.width, area.height, blocked);
+    // Measure only uncached/changed plane labels before any positional writes
+    for (const a of anchors) {
+      const cached = this.planeLabelSizes.get(a.key);
+      if (!cached || cached.sig !== a.sig || cached.w === 0) {
+        this.planeLabelSizes.set(a.key, {
+          w: a.el.offsetWidth || 56,
+          h: a.el.offsetHeight || 18,
+          sig: a.sig,
+        });
+      }
+    }
+    for (const anchor of anchors) {
+      const { el } = anchor;
+      const sz = this.planeLabelSizes.get(anchor.key)!;
+      const pos = placeSketchLabel(anchor, sz.w, sz.h, areaW, areaH, blocked);
       if (blocked.length < 96) blocked.push({
-        left: pos.x - w / 2, right: pos.x + w / 2, top: pos.y - h / 2, bottom: pos.y + h / 2,
+        left: pos.x - sz.w / 2, right: pos.x + sz.w / 2, top: pos.y - sz.h / 2, bottom: pos.y + sz.h / 2,
       });
-      el.style.left = `${pos.x}px`;
-      el.style.top = `${pos.y}px`;
+      el.style.transform = `translate3d(${pos.x.toFixed(1)}px,${pos.y.toFixed(1)}px,0) translate(-50%,-50%)`;
     }
     for (const [k, el] of this.planeLabelEls) {
-      if (!activeKeys.has(k)) el.style.display = "none";
+      if (!activeKeys.has(k) && el.style.display !== "none") el.style.display = "none";
     }
   }
 
   // ---- Camera Matrix, Resize & Render ----
 
   private updateCamera() {
-    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.quat);
-    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.quat);
+    if (
+      this.distance === this.lastCamDist &&
+      this.camera.aspect === this.lastCamAspect &&
+      this.target.x === this.lastCamTarget.x &&
+      this.target.y === this.lastCamTarget.y &&
+      this.target.z === this.lastCamTarget.z &&
+      this.quat.x === this.lastCamQuat.x &&
+      this.quat.y === this.lastCamQuat.y &&
+      this.quat.z === this.lastCamQuat.z &&
+      this.quat.w === this.lastCamQuat.w
+    ) {
+      return;
+    }
+    this.lastCamDist = this.distance;
+    this.lastCamAspect = this.camera.aspect;
+    this.lastCamTarget.copy(this.target);
+    this.lastCamQuat.copy(this.quat);
+
+    const fwd = this.camFwdScratch.set(0, 0, -1).applyQuaternion(this.quat);
+    const up = this.camUpScratch.set(0, 1, 0).applyQuaternion(this.quat);
     this.camera.quaternion.copy(this.quat);
     this.camera.up.copy(up);
     this.camera.position.copy(this.target).addScaledVector(fwd, -this.distance);
@@ -4908,9 +5186,8 @@ export class Viewport {
     this.camera.updateProjectionMatrix();
 
     // Keep az/el approximately synced for legacy inspectors
-    const back = fwd.clone().negate();
-    this.el = Math.asin(clamp(back.y, -1, 1));
-    this.az = Math.atan2(back.x, back.z);
+    this.el = Math.asin(clamp(-fwd.y, -1, 1));
+    this.az = Math.atan2(-fwd.x, -fwd.z);
   }
 
   private resize() {
@@ -4918,9 +5195,23 @@ export class Viewport {
     if (!parent) return;
     const w = parent.clientWidth, h = parent.clientHeight;
     if (w === 0 || h === 0) return;
+    this.cssW = w;
+    this.cssH = h;
+    this.canvasRect = null;
+    this.cachedObstacles = null;
+    this.triadDirty = true;
+    // Preserve full 2.0x Retina sharpness on standard viewports while capping total
+    // 4x-MSAA physical pixels (~4.2M px) on ultra-large 4K/5K displays to prevent fill-rate drops.
+    const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
+    const maxPhysicalPixels = 4_200_000;
+    const effectiveDpr = Math.max(1, Math.min(rawDpr, Math.sqrt(maxPhysicalPixels / Math.max(1, w * h))));
+    if (Math.abs(this.renderer.getPixelRatio() - effectiveDpr) > 0.02) {
+      this.renderer.setPixelRatio(effectiveDpr);
+    }
     this.renderer.setSize(w, h, false);
     this.resolution.set(w, h);
     this.camera.aspect = w / h;
+    this.lastCamAspect = NaN;
     this.camera.updateProjectionMatrix();
     this.invalidate();
   }
@@ -4948,15 +5239,37 @@ export class Viewport {
       this.assemblyLayer.updateTriadScale(this.distance);
     }
     this.updateSilhouettes();
-    this.updateDimLabelPositions();
+    const { w: cw, h: ch } = this.getCanvasSize();
+    const hasPmi = !!(this.pmi.trial.length || this.snap?.modelDimensions?.length);
+    const hasSketchDims = !!(this.labels.length && this.snap?.sketch && this.visibility.dimensions);
+    const hasVisPlanes = this.planeEntries.some(p => p.mesh.visible);
+    const baseObstacles = (hasPmi || hasSketchDims || hasVisPlanes) ? this.getScreenObstacles() : undefined;
+
+    this.updateDimLabelPositions(baseObstacles);
     this.updateRelGlyphPositions();
-    this.updatePlaneLabels();
-    const blocked = this.pmi.trial.length || this.snap?.modelDimensions?.length
-      ? this.screenObstacles(this.canvas.getBoundingClientRect()) : [];
-    this.pmi.update(this.planeLayer,this.snap,this.camera,this.canvas.clientWidth,this.canvas.clientHeight,
-      this.visibility.dimensions,this.visibility.hiddenIds,blocked,this.host,()=>this.invalidate());
-    this.datumOverlay.update(this.planeLayer, this.snap, this.camera, this.canvas.clientWidth, this.canvas.clientHeight,
-      this.visibility.hiddenIds, this.selectedItems, (item, e) => this.applySelectionUpdate([item], e.shiftKey || e.ctrlKey || e.metaKey));
+    this.updatePlaneLabels(baseObstacles);
+    this.pmi.update(
+      this.planeLayer,
+      this.snap,
+      this.camera,
+      cw,
+      ch,
+      this.visibility.dimensions,
+      this.visibility.hiddenIds,
+      hasPmi && baseObstacles ? baseObstacles.slice() : [],
+      this.host,
+      () => this.invalidate(),
+    );
+    this.datumOverlay.update(
+      this.planeLayer,
+      this.snap,
+      this.camera,
+      cw,
+      ch,
+      this.visibility.hiddenIds,
+      this.selectedItems,
+      (item, e) => this.applySelectionUpdate([item], e.shiftKey || e.ctrlKey || e.metaKey),
+    );
 
     this.renderer.clear(true, true, true);
     if (!this.nativeVibrancy) {
@@ -5133,9 +5446,26 @@ export class Viewport {
 
   private drawTriad() {
     if (!this.triadCanvas) return;
+    const nativeDark = this.isNativeDark();
+    if (
+      !this.triadDirty &&
+      this.triadHover === this.lastTriadHover &&
+      nativeDark === this.lastTriadDark &&
+      Math.abs(this.quat.x - this.lastTriadQuat.x) < 1e-6 &&
+      Math.abs(this.quat.y - this.lastTriadQuat.y) < 1e-6 &&
+      Math.abs(this.quat.z - this.lastTriadQuat.z) < 1e-6 &&
+      Math.abs(this.quat.w - this.lastTriadQuat.w) < 1e-6
+    ) {
+      return;
+    }
+    this.triadDirty = false;
+    this.lastTriadHover = this.triadHover;
+    this.lastTriadDark = nativeDark;
+    this.lastTriadQuat.copy(this.quat);
+
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const cssW = this.triadCanvas.clientWidth || 72;
-    const cssH = this.triadCanvas.clientHeight || 72;
+    const cssW = this.triadCanvas.clientWidth || 76;
+    const cssH = this.triadCanvas.clientHeight || 76;
     if (this.triadCanvas.width !== Math.round(cssW * dpr) || this.triadCanvas.height !== Math.round(cssH * dpr)) {
       this.triadCanvas.width = Math.round(cssW * dpr);
       this.triadCanvas.height = Math.round(cssH * dpr);
@@ -5151,7 +5481,6 @@ export class Viewport {
     const len = Math.min(cssW, cssH) * 0.34;
     const invQ = this.quat.clone().invert();
 
-    const nativeDark = this.isNativeDark();
     const triadColors = this.nativeThemeEnabled
       ? (nativeDark
         ? { x: "#ff6355", y: "#46d164", z: "#589dff", origin: "#d6dee8" }
@@ -5196,17 +5525,17 @@ export class Viewport {
 
       const lx = cx + a.v.x * (len + 9);
       const ly = cy - a.v.y * (len + 9);
-      ctx.save();
-      if (this.nativeThemeEnabled) {
-        ctx.shadowColor = nativeDark ? "rgba(0, 0, 0, 0.72)" : "rgba(255, 255, 255, 0.85)";
-        ctx.shadowBlur = 3;
-      }
-      ctx.fillStyle = hovered ? COLOR_HOVER : a.color;
       ctx.font = `${hovered ? "700 10.5px" : "600 10px"} ${getViewportFontFamily()}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
+      if (this.nativeThemeEnabled) {
+        ctx.lineWidth = 2.4;
+        ctx.lineJoin = "round";
+        ctx.strokeStyle = nativeDark ? "rgba(0, 0, 0, 0.72)" : "rgba(255, 255, 255, 0.88)";
+        ctx.strokeText(a.label, lx, ly);
+      }
+      ctx.fillStyle = hovered ? COLOR_HOVER : a.color;
       ctx.fillText(a.label, lx, ly);
-      ctx.restore();
 
       this.triadHitZones.push({ axis: a.key, x: lx, y: ly, r: 10 });
     }
