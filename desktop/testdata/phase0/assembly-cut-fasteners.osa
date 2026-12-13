@@ -1,0 +1,2331 @@
+{
+  "version": 5,
+  "docKind": "assembly",
+  "title": "assembly-cut-fasteners",
+  "units": "mm",
+  "components": [
+    {
+      "id": "c2",
+      "name": "零件1\u003c1\u003e",
+      "partName": "零件1",
+      "instanceNum": 1,
+      "sourceDocId": "doc-IZFBNYZK3LZKDFNTEQPTXPN5QV",
+      "embeddedPart": {
+        "version": 3,
+        "title": "零件1",
+        "units": "mm",
+        "sketches": [
+          {
+            "id": "sk2",
+            "name": "草图1",
+            "support": "前视基准面",
+            "supportRef": {
+              "kind": "standard",
+              "id": "Front"
+            },
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e3",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -40,
+                    "y": -30
+                  },
+                  {
+                    "x": 40,
+                    "y": -30
+                  }
+                ]
+              },
+              {
+                "id": "e4",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 40,
+                    "y": -30
+                  },
+                  {
+                    "x": 40,
+                    "y": 30
+                  }
+                ]
+              },
+              {
+                "id": "e5",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 40,
+                    "y": 30
+                  },
+                  {
+                    "x": -40,
+                    "y": 30
+                  }
+                ]
+              },
+              {
+                "id": "e6",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -40,
+                    "y": 30
+                  },
+                  {
+                    "x": -40,
+                    "y": -30
+                  }
+                ]
+              },
+              {
+                "id": "e15",
+                "kind": "circle",
+                "pts": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "radius": 10
+              }
+            ],
+            "constraints": [
+              {
+                "id": "k7",
+                "kind": "horizontal",
+                "a": {
+                  "entity": "",
+                  "point": 0
+                },
+                "b": {
+                  "entity": "",
+                  "point": 0
+                },
+                "refs": [
+                  "e3"
+                ],
+                "driving": true,
+                "pos": {
+                  "x": 0,
+                  "y": 0
+                }
+              },
+              {
+                "id": "k8",
+                "kind": "vertical",
+                "a": {
+                  "entity": "",
+                  "point": 0
+                },
+                "b": {
+                  "entity": "",
+                  "point": 0
+                },
+                "refs": [
+                  "e4"
+                ],
+                "driving": true,
+                "pos": {
+                  "x": 0,
+                  "y": 0
+                }
+              },
+              {
+                "id": "k9",
+                "kind": "horizontal",
+                "a": {
+                  "entity": "",
+                  "point": 0
+                },
+                "b": {
+                  "entity": "",
+                  "point": 0
+                },
+                "refs": [
+                  "e5"
+                ],
+                "driving": true,
+                "pos": {
+                  "x": 0,
+                  "y": 0
+                }
+              },
+              {
+                "id": "k10",
+                "kind": "vertical",
+                "a": {
+                  "entity": "",
+                  "point": 0
+                },
+                "b": {
+                  "entity": "",
+                  "point": 0
+                },
+                "refs": [
+                  "e6"
+                ],
+                "driving": true,
+                "pos": {
+                  "x": 0,
+                  "y": 0
+                }
+              },
+              {
+                "id": "k11",
+                "kind": "coincident",
+                "a": {
+                  "entity": "e3",
+                  "point": 1
+                },
+                "b": {
+                  "entity": "e4",
+                  "point": 0
+                },
+                "driving": true,
+                "pos": {
+                  "x": 0,
+                  "y": 0
+                }
+              },
+              {
+                "id": "k12",
+                "kind": "coincident",
+                "a": {
+                  "entity": "e4",
+                  "point": 1
+                },
+                "b": {
+                  "entity": "e5",
+                  "point": 0
+                },
+                "driving": true,
+                "pos": {
+                  "x": 0,
+                  "y": 0
+                }
+              },
+              {
+                "id": "k13",
+                "kind": "coincident",
+                "a": {
+                  "entity": "e5",
+                  "point": 1
+                },
+                "b": {
+                  "entity": "e6",
+                  "point": 0
+                },
+                "driving": true,
+                "pos": {
+                  "x": 0,
+                  "y": 0
+                }
+              },
+              {
+                "id": "k14",
+                "kind": "coincident",
+                "a": {
+                  "entity": "e6",
+                  "point": 1
+                },
+                "b": {
+                  "entity": "e3",
+                  "point": 0
+                },
+                "driving": true,
+                "pos": {
+                  "x": 0,
+                  "y": 0
+                }
+              }
+            ]
+          }
+        ],
+        "features": [
+          {
+            "id": "f16",
+            "name": "拉伸1",
+            "kind": "extrude",
+            "sketchId": "sk2",
+            "op": "boss",
+            "depth": 12,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": false,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "delta": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotOrigin": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "suppressed": false
+          }
+        ],
+        "nextId": 16,
+        "created": "2026-12-13T14:37:57.446299Z"
+      },
+      "pose": {
+        "pos": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rot": {
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "w": 1
+        }
+      },
+      "fixed": true,
+      "color": "#b7c3cf",
+      "material": "合金钢",
+      "density": 7850
+    },
+    {
+      "id": "c3",
+      "name": "上盖板\u003c1\u003e",
+      "partName": "上盖板",
+      "instanceNum": 1,
+      "sourceDocId": "doc-IZFBNYZK3LZKDFNTEQPTXPN5QV",
+      "embeddedPart": {
+        "version": 3,
+        "title": "上盖板",
+        "units": "mm",
+        "sketches": [
+          {
+            "id": "sk2",
+            "name": "草图1",
+            "support": "前视基准面",
+            "supportRef": {
+              "kind": "standard",
+              "id": "Front"
+            },
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e3",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -40,
+                    "y": -30
+                  },
+                  {
+                    "x": 40,
+                    "y": -30
+                  }
+                ]
+              },
+              {
+                "id": "e4",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 40,
+                    "y": -30
+                  },
+                  {
+                    "x": 40,
+                    "y": 30
+                  }
+                ]
+              },
+              {
+                "id": "e5",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 40,
+                    "y": 30
+                  },
+                  {
+                    "x": -40,
+                    "y": 30
+                  }
+                ]
+              },
+              {
+                "id": "e6",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -40,
+                    "y": 30
+                  },
+                  {
+                    "x": -40,
+                    "y": -30
+                  }
+                ]
+              },
+              {
+                "id": "e15",
+                "kind": "circle",
+                "pts": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "radius": 10
+              }
+            ],
+            "constraints": [
+              {
+                "id": "k7",
+                "kind": "horizontal",
+                "a": {
+                  "entity": "",
+                  "point": 0
+                },
+                "b": {
+                  "entity": "",
+                  "point": 0
+                },
+                "refs": [
+                  "e3"
+                ],
+                "driving": true,
+                "pos": {
+                  "x": 0,
+                  "y": 0
+                }
+              },
+              {
+                "id": "k8",
+                "kind": "vertical",
+                "a": {
+                  "entity": "",
+                  "point": 0
+                },
+                "b": {
+                  "entity": "",
+                  "point": 0
+                },
+                "refs": [
+                  "e4"
+                ],
+                "driving": true,
+                "pos": {
+                  "x": 0,
+                  "y": 0
+                }
+              },
+              {
+                "id": "k9",
+                "kind": "horizontal",
+                "a": {
+                  "entity": "",
+                  "point": 0
+                },
+                "b": {
+                  "entity": "",
+                  "point": 0
+                },
+                "refs": [
+                  "e5"
+                ],
+                "driving": true,
+                "pos": {
+                  "x": 0,
+                  "y": 0
+                }
+              },
+              {
+                "id": "k10",
+                "kind": "vertical",
+                "a": {
+                  "entity": "",
+                  "point": 0
+                },
+                "b": {
+                  "entity": "",
+                  "point": 0
+                },
+                "refs": [
+                  "e6"
+                ],
+                "driving": true,
+                "pos": {
+                  "x": 0,
+                  "y": 0
+                }
+              },
+              {
+                "id": "k11",
+                "kind": "coincident",
+                "a": {
+                  "entity": "e3",
+                  "point": 1
+                },
+                "b": {
+                  "entity": "e4",
+                  "point": 0
+                },
+                "driving": true,
+                "pos": {
+                  "x": 0,
+                  "y": 0
+                }
+              },
+              {
+                "id": "k12",
+                "kind": "coincident",
+                "a": {
+                  "entity": "e4",
+                  "point": 1
+                },
+                "b": {
+                  "entity": "e5",
+                  "point": 0
+                },
+                "driving": true,
+                "pos": {
+                  "x": 0,
+                  "y": 0
+                }
+              },
+              {
+                "id": "k13",
+                "kind": "coincident",
+                "a": {
+                  "entity": "e5",
+                  "point": 1
+                },
+                "b": {
+                  "entity": "e6",
+                  "point": 0
+                },
+                "driving": true,
+                "pos": {
+                  "x": 0,
+                  "y": 0
+                }
+              },
+              {
+                "id": "k14",
+                "kind": "coincident",
+                "a": {
+                  "entity": "e6",
+                  "point": 1
+                },
+                "b": {
+                  "entity": "e3",
+                  "point": 0
+                },
+                "driving": true,
+                "pos": {
+                  "x": 0,
+                  "y": 0
+                }
+              }
+            ]
+          }
+        ],
+        "features": [
+          {
+            "id": "f16",
+            "name": "拉伸1",
+            "kind": "extrude",
+            "sketchId": "sk2",
+            "op": "boss",
+            "depth": 12,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": false,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "delta": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotOrigin": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "suppressed": false
+          }
+        ],
+        "nextId": 16,
+        "created": "2026-12-13T14:37:57.446299Z"
+      },
+      "pose": {
+        "pos": {
+          "x": 0,
+          "y": 0,
+          "z": 12
+        },
+        "rot": {
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "w": 1
+        }
+      },
+      "fixed": false,
+      "color": "#d4b88c",
+      "material": "合金钢",
+      "density": 7850
+    },
+    {
+      "id": "tb7",
+      "name": "六角螺栓 M8×30\u003c1\u003e",
+      "partName": "六角螺栓 M8×30",
+      "instanceNum": 1,
+      "embeddedPart": {
+        "version": 3,
+        "title": "六角螺栓 M8×30",
+        "units": "mm",
+        "sketches": [
+          {
+            "id": "sk2",
+            "name": "六角头草图",
+            "support": "",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e3",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 7.505553499465135,
+                    "y": 0
+                  },
+                  {
+                    "x": 3.7527767497325684,
+                    "y": 6.5
+                  }
+                ]
+              },
+              {
+                "id": "e4",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 3.7527767497325684,
+                    "y": 6.5
+                  },
+                  {
+                    "x": -3.7527767497325657,
+                    "y": 6.500000000000001
+                  }
+                ]
+              },
+              {
+                "id": "e5",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -3.7527767497325657,
+                    "y": 6.500000000000001
+                  },
+                  {
+                    "x": -7.505553499465135,
+                    "y": 9.19165206894918e-16
+                  }
+                ]
+              },
+              {
+                "id": "e6",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -7.505553499465135,
+                    "y": 9.19165206894918e-16
+                  },
+                  {
+                    "x": -3.752776749732571,
+                    "y": -6.499999999999998
+                  }
+                ]
+              },
+              {
+                "id": "e7",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -3.752776749732571,
+                    "y": -6.499999999999998
+                  },
+                  {
+                    "x": 3.7527767497325675,
+                    "y": -6.5
+                  }
+                ]
+              },
+              {
+                "id": "e8",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 3.7527767497325675,
+                    "y": -6.5
+                  },
+                  {
+                    "x": 7.505553499465135,
+                    "y": 0
+                  }
+                ]
+              }
+            ],
+            "constraints": null
+          },
+          {
+            "id": "sk10",
+            "name": "螺杆草图",
+            "support": "",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e11",
+                "kind": "circle",
+                "pts": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "radius": 4
+              }
+            ],
+            "constraints": null
+          }
+        ],
+        "features": [
+          {
+            "id": "f9",
+            "name": "六角头",
+            "kind": "extrude",
+            "sketchId": "sk2",
+            "op": "boss",
+            "depth": 5.3,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": false,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "delta": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotOrigin": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "suppressed": false
+          },
+          {
+            "id": "f12",
+            "name": "螺杆",
+            "kind": "extrude",
+            "sketchId": "sk10",
+            "op": "boss",
+            "depth": 30,
+            "reverse": true,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": false,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "delta": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotOrigin": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "suppressed": false
+          }
+        ],
+        "nextId": 12,
+        "created": "2026-12-13T14:37:57.577041Z"
+      },
+      "pose": {
+        "pos": {
+          "x": 25,
+          "y": 0,
+          "z": 24
+        },
+        "rot": {
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "w": 1
+        }
+      },
+      "fixed": false,
+      "color": "#8f9aa6",
+      "material": "碳钢 8.8级",
+      "density": 7850,
+      "description": "GB/T 5782 / ISO 4014 M8×30 (s=13, k=5.3)",
+      "toolboxSpec": {
+        "kind": "hex_bolt",
+        "standard": "GB/T 5782 / ISO 4014",
+        "size": "M8",
+        "length": 30
+      }
+    },
+    {
+      "id": "tb8",
+      "name": "内六角螺钉 M6×25\u003c1\u003e",
+      "partName": "内六角螺钉 M6×25",
+      "instanceNum": 1,
+      "embeddedPart": {
+        "version": 3,
+        "title": "内六角螺钉 M6×25",
+        "units": "mm",
+        "sketches": [
+          {
+            "id": "sk2",
+            "name": "圆柱头草图",
+            "support": "",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e3",
+                "kind": "circle",
+                "pts": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "radius": 5
+              }
+            ],
+            "constraints": null
+          },
+          {
+            "id": "sk5",
+            "name": "螺杆草图",
+            "support": "",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e6",
+                "kind": "circle",
+                "pts": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "radius": 3
+              }
+            ],
+            "constraints": null
+          },
+          {
+            "id": "sk8",
+            "name": "内六角孔草图",
+            "support": "",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 6
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e9",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 2.886751345948129,
+                    "y": 0
+                  },
+                  {
+                    "x": 1.4433756729740648,
+                    "y": 2.5
+                  }
+                ]
+              },
+              {
+                "id": "e10",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 1.4433756729740648,
+                    "y": 2.5
+                  },
+                  {
+                    "x": -1.4433756729740639,
+                    "y": 2.500000000000001
+                  }
+                ]
+              },
+              {
+                "id": "e11",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -1.4433756729740639,
+                    "y": 2.500000000000001
+                  },
+                  {
+                    "x": -2.886751345948129,
+                    "y": 3.535250795749685e-16
+                  }
+                ]
+              },
+              {
+                "id": "e12",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -2.886751345948129,
+                    "y": 3.535250795749685e-16
+                  },
+                  {
+                    "x": -1.4433756729740659,
+                    "y": -2.4999999999999996
+                  }
+                ]
+              },
+              {
+                "id": "e13",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -1.4433756729740659,
+                    "y": -2.4999999999999996
+                  },
+                  {
+                    "x": 1.4433756729740645,
+                    "y": -2.5
+                  }
+                ]
+              },
+              {
+                "id": "e14",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 1.4433756729740645,
+                    "y": -2.5
+                  },
+                  {
+                    "x": 2.886751345948129,
+                    "y": 0
+                  }
+                ]
+              }
+            ],
+            "constraints": null
+          }
+        ],
+        "features": [
+          {
+            "id": "f4",
+            "name": "圆柱头",
+            "kind": "extrude",
+            "sketchId": "sk2",
+            "op": "boss",
+            "depth": 6,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": false,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "delta": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotOrigin": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "suppressed": false
+          },
+          {
+            "id": "f7",
+            "name": "螺杆",
+            "kind": "extrude",
+            "sketchId": "sk5",
+            "op": "boss",
+            "depth": 25,
+            "reverse": true,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": false,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "delta": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotOrigin": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "suppressed": false
+          },
+          {
+            "id": "f15",
+            "name": "内六角孔",
+            "kind": "extrude",
+            "sketchId": "sk8",
+            "op": "cut",
+            "depth": 3,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": false,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "delta": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotOrigin": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "suppressed": false
+          }
+        ],
+        "nextId": 15,
+        "created": "2026-12-13T14:37:57.671648Z"
+      },
+      "pose": {
+        "pos": {
+          "x": -25,
+          "y": 0,
+          "z": 24
+        },
+        "rot": {
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "w": 1
+        }
+      },
+      "fixed": false,
+      "color": "#8f9aa6",
+      "material": "碳钢 8.8级",
+      "density": 7850,
+      "description": "ISO 4762 / GB/T 70.1 M6×25 (dk=10, k=6, s=5)",
+      "toolboxSpec": {
+        "kind": "socket_cap_screw",
+        "standard": "ISO 4762 / GB/T 70.1",
+        "size": "M6",
+        "length": 25
+      }
+    },
+    {
+      "id": "tb9",
+      "name": "六角螺母 M8\u003c1\u003e",
+      "partName": "六角螺母 M8",
+      "instanceNum": 1,
+      "embeddedPart": {
+        "version": 3,
+        "title": "六角螺母 M8",
+        "units": "mm",
+        "sketches": [
+          {
+            "id": "sk2",
+            "name": "六角外形草图",
+            "support": "",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e3",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 7.505553499465135,
+                    "y": 0
+                  },
+                  {
+                    "x": 3.7527767497325684,
+                    "y": 6.5
+                  }
+                ]
+              },
+              {
+                "id": "e4",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 3.7527767497325684,
+                    "y": 6.5
+                  },
+                  {
+                    "x": -3.7527767497325657,
+                    "y": 6.500000000000001
+                  }
+                ]
+              },
+              {
+                "id": "e5",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -3.7527767497325657,
+                    "y": 6.500000000000001
+                  },
+                  {
+                    "x": -7.505553499465135,
+                    "y": 9.19165206894918e-16
+                  }
+                ]
+              },
+              {
+                "id": "e6",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -7.505553499465135,
+                    "y": 9.19165206894918e-16
+                  },
+                  {
+                    "x": -3.752776749732571,
+                    "y": -6.499999999999998
+                  }
+                ]
+              },
+              {
+                "id": "e7",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -3.752776749732571,
+                    "y": -6.499999999999998
+                  },
+                  {
+                    "x": 3.7527767497325675,
+                    "y": -6.5
+                  }
+                ]
+              },
+              {
+                "id": "e8",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 3.7527767497325675,
+                    "y": -6.5
+                  },
+                  {
+                    "x": 7.505553499465135,
+                    "y": 0
+                  }
+                ]
+              }
+            ],
+            "constraints": null
+          },
+          {
+            "id": "sk10",
+            "name": "螺纹底孔草图",
+            "support": "",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 6.8
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e11",
+                "kind": "circle",
+                "pts": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "radius": 3.4
+              }
+            ],
+            "constraints": null
+          }
+        ],
+        "features": [
+          {
+            "id": "f9",
+            "name": "螺母主体",
+            "kind": "extrude",
+            "sketchId": "sk2",
+            "op": "boss",
+            "depth": 6.8,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": false,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "delta": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotOrigin": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "suppressed": false
+          },
+          {
+            "id": "f12",
+            "name": "内孔切除",
+            "kind": "extrude",
+            "sketchId": "sk10",
+            "op": "cut",
+            "depth": 0,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": true,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "delta": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotOrigin": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "suppressed": false
+          }
+        ],
+        "nextId": 12,
+        "created": "2026-12-13T14:37:57.836875Z"
+      },
+      "pose": {
+        "pos": {
+          "x": 25,
+          "y": 0,
+          "z": -6
+        },
+        "rot": {
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "w": 1
+        }
+      },
+      "fixed": false,
+      "color": "#8f9aa6",
+      "material": "碳钢 8.8级",
+      "density": 7850,
+      "description": "ISO 4032 / GB/T 6170 M8 (s=13, m=6.8)",
+      "toolboxSpec": {
+        "kind": "hex_nut",
+        "standard": "ISO 4032 / GB/T 6170",
+        "size": "M8"
+      }
+    },
+    {
+      "id": "tb10",
+      "name": "平垫圈 M8\u003c1\u003e",
+      "partName": "平垫圈 M8",
+      "instanceNum": 1,
+      "embeddedPart": {
+        "version": 3,
+        "title": "平垫圈 M8",
+        "units": "mm",
+        "sketches": [
+          {
+            "id": "sk2",
+            "name": "外圆草图",
+            "support": "",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e3",
+                "kind": "circle",
+                "pts": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "radius": 8
+              }
+            ],
+            "constraints": null
+          },
+          {
+            "id": "sk5",
+            "name": "内孔草图",
+            "support": "",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 1.6
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e6",
+                "kind": "circle",
+                "pts": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "radius": 4.2
+              }
+            ],
+            "constraints": null
+          }
+        ],
+        "features": [
+          {
+            "id": "f4",
+            "name": "垫圈外径",
+            "kind": "extrude",
+            "sketchId": "sk2",
+            "op": "boss",
+            "depth": 1.6,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": false,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "delta": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotOrigin": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "suppressed": false
+          },
+          {
+            "id": "f7",
+            "name": "垫圈内孔",
+            "kind": "extrude",
+            "sketchId": "sk5",
+            "op": "cut",
+            "depth": 0,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": true,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "delta": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotOrigin": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "suppressed": false
+          }
+        ],
+        "nextId": 7,
+        "created": "2026-12-13T14:37:58.014875Z"
+      },
+      "pose": {
+        "pos": {
+          "x": 25,
+          "y": 0,
+          "z": 24
+        },
+        "rot": {
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "w": 1
+        }
+      },
+      "fixed": false,
+      "color": "#c7cfd8",
+      "material": "碳钢 8.8级",
+      "density": 7850,
+      "description": "ISO 7089 / GB/T 97.1 M8 (d1=8.4, d2=16, h=1.6)",
+      "toolboxSpec": {
+        "kind": "plain_washer",
+        "standard": "ISO 7089 / GB/T 97.1",
+        "size": "M8"
+      }
+    },
+    {
+      "id": "tb11",
+      "name": "深沟球轴承 6204\u003c1\u003e",
+      "partName": "深沟球轴承 6204",
+      "instanceNum": 1,
+      "embeddedPart": {
+        "version": 3,
+        "title": "深沟球轴承 6204",
+        "units": "mm",
+        "sketches": [
+          {
+            "id": "sk2",
+            "name": "外圈草图",
+            "support": "",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e3",
+                "kind": "circle",
+                "pts": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "radius": 23.5
+              }
+            ],
+            "constraints": null
+          },
+          {
+            "id": "sk5",
+            "name": "内圈孔草图",
+            "support": "",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 14
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e6",
+                "kind": "circle",
+                "pts": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "radius": 10
+              }
+            ],
+            "constraints": null
+          },
+          {
+            "id": "sk8",
+            "name": "顶面防尘槽草图",
+            "support": "",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 14
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e9",
+                "kind": "circle",
+                "pts": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "radius": 19.72
+              }
+            ],
+            "constraints": null
+          },
+          {
+            "id": "sk11",
+            "name": "内圈顶台草图",
+            "support": "",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 12.04
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e12",
+                "kind": "circle",
+                "pts": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "radius": 13.780000000000001
+              }
+            ],
+            "constraints": null
+          },
+          {
+            "id": "sk14",
+            "name": "精镗内孔草图",
+            "support": "",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 14
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e15",
+                "kind": "circle",
+                "pts": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "radius": 10
+              }
+            ],
+            "constraints": null
+          }
+        ],
+        "features": [
+          {
+            "id": "f4",
+            "name": "轴承外圈",
+            "kind": "extrude",
+            "sketchId": "sk2",
+            "op": "boss",
+            "depth": 14,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": false,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "delta": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotOrigin": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "suppressed": false
+          },
+          {
+            "id": "f7",
+            "name": "轴承内孔",
+            "kind": "extrude",
+            "sketchId": "sk5",
+            "op": "cut",
+            "depth": 0,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": true,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "delta": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotOrigin": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "suppressed": false
+          },
+          {
+            "id": "f10",
+            "name": "顶面凹槽",
+            "kind": "extrude",
+            "sketchId": "sk8",
+            "op": "cut",
+            "depth": 1.9600000000000002,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": false,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "delta": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotOrigin": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "suppressed": false
+          },
+          {
+            "id": "f13",
+            "name": "内圈端面",
+            "kind": "extrude",
+            "sketchId": "sk11",
+            "op": "boss",
+            "depth": 1.9600000000000002,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": false,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "delta": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotOrigin": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "suppressed": false
+          },
+          {
+            "id": "f16",
+            "name": "内孔精加工",
+            "kind": "extrude",
+            "sketchId": "sk14",
+            "op": "cut",
+            "depth": 0,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": true,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "delta": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotOrigin": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "suppressed": false
+          }
+        ],
+        "nextId": 16,
+        "created": "2026-12-13T14:37:58.270222Z"
+      },
+      "pose": {
+        "pos": {
+          "x": 80,
+          "y": 0,
+          "z": 6
+        },
+        "rot": {
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "w": 1
+        }
+      },
+      "fixed": false,
+      "color": "#b8c4d0",
+      "material": "轴承钢 GCr15",
+      "density": 7850,
+      "description": "ISO 15 / GB/T 276 6204 (d=20, D=47, B=14)",
+      "toolboxSpec": {
+        "kind": "ball_bearing",
+        "standard": "ISO 15 / GB/T 276",
+        "size": "6204"
+      }
+    }
+  ],
+  "mates": [
+    {
+      "id": "m4",
+      "name": "限位距离1",
+      "kind": "limitDistance",
+      "refA": {
+        "sourceClass": "face:plane",
+        "componentId": "c2",
+        "refKind": "face",
+        "topoId": "f16:cap_bot",
+        "localPoint": {
+          "x": -2.29412326396748e-15,
+          "y": 1.0837613061992339e-15,
+          "z": 0
+        },
+        "localNormal": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      "refB": {
+        "sourceClass": "face:plane",
+        "componentId": "c3",
+        "refKind": "face",
+        "topoId": "f16:cap_bot",
+        "localPoint": {
+          "x": -2.29412326396748e-15,
+          "y": 1.0837613061992339e-15,
+          "z": 0
+        },
+        "localNormal": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      "alignment": "aligned",
+      "min": 5,
+      "max": 30,
+      "flip": true
+    }
+  ],
+  "features": [
+    {
+      "id": "af5",
+      "name": "装配体联接孔系",
+      "kind": "hole_series",
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 24
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "center": {
+        "x": 0,
+        "y": 0
+      },
+      "depth": 30,
+      "through": true,
+      "reverse": true,
+      "holeCenters": [
+        {
+          "x": 25,
+          "y": 0
+        },
+        {
+          "x": -25,
+          "y": 0
+        }
+      ],
+      "holeDiameter": 9,
+      "autoSelect": true
+    },
+    {
+      "id": "af6",
+      "name": "装配体定位槽切除",
+      "kind": "extrude_cut",
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 24
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "profileKind": "rect",
+      "center": {
+        "x": 0,
+        "y": 22
+      },
+      "width": 24,
+      "height": 10,
+      "depth": 30,
+      "through": true,
+      "reverse": true,
+      "scopeCompIds": [
+        "c2",
+        "c3"
+      ]
+    }
+  ],
+  "nextId": 11,
+  "created": "2026-12-13T14:37:57.464194Z"
+}

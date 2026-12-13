@@ -1,0 +1,2582 @@
+{
+  "version": 10,
+  "docKind": "drawing",
+  "title": "drawing-weldment-cutlist",
+  "units": "mm",
+  "sheets": [
+    {
+      "id": "sh1",
+      "name": "图纸1",
+      "paperSize": "A3",
+      "orientation": "landscape",
+      "scale": 0.25,
+      "standard": "GB",
+      "projectionMethod": "firstAngle",
+      "titleBlock": {
+        "title": "零件1-工程图",
+        "drawingNo": "OS-001",
+        "scale": "1:4",
+        "drawnBy": "openSolid",
+        "date": "2026-12-13",
+        "revision": "B",
+        "standard": "GB",
+        "projectionMethod": "firstAngle"
+      },
+      "views": [
+        {
+          "id": "dv2",
+          "name": "主视图",
+          "kind": "standard",
+          "sourceKind": "part",
+          "sourceDocId": "doc-K6HNBAL3HKXNLQCDCA6DO4JO56",
+          "embeddedPart": {
+            "version": 17,
+            "title": "零件1",
+            "units": "mm",
+            "sketches": [
+              {
+                "id": "sk2",
+                "name": "草图1",
+                "support": "上视基准面",
+                "supportRef": {
+                  "kind": "standard",
+                  "id": "Top"
+                },
+                "plane": {
+                  "origin": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                  },
+                  "xdir": {
+                    "x": 1,
+                    "y": 0,
+                    "z": 0
+                  },
+                  "ydir": {
+                    "x": 0,
+                    "y": 0,
+                    "z": -1
+                  }
+                },
+                "entities": [
+                  {
+                    "id": "e3",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 0,
+                        "y": 0
+                      },
+                      {
+                        "x": 300,
+                        "y": 0
+                      }
+                    ]
+                  },
+                  {
+                    "id": "e4",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 300,
+                        "y": 0
+                      },
+                      {
+                        "x": 300,
+                        "y": 200
+                      }
+                    ]
+                  },
+                  {
+                    "id": "e5",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 300,
+                        "y": 200
+                      },
+                      {
+                        "x": 0,
+                        "y": 200
+                      }
+                    ]
+                  },
+                  {
+                    "id": "e6",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 0,
+                        "y": 200
+                      },
+                      {
+                        "x": 0,
+                        "y": 0
+                      }
+                    ]
+                  }
+                ],
+                "constraints": [
+                  {
+                    "id": "k7",
+                    "kind": "horizontal",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e3"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k8",
+                    "kind": "vertical",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e4"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k9",
+                    "kind": "horizontal",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e5"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k10",
+                    "kind": "vertical",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e6"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k11",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e3",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e4",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k12",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e4",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e5",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k13",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e5",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e6",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k14",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e6",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e3",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k15",
+                    "kind": "fixed",
+                    "a": {
+                      "entity": "e3",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  }
+                ]
+              }
+            ],
+            "features": [
+              {
+                "id": "f16",
+                "name": "结构构件1",
+                "kind": "structuralMember",
+                "sketchId": "sk2",
+                "op": "detail",
+                "depth": 0,
+                "reverse": false,
+                "midplane": false,
+                "both": false,
+                "angle": 0,
+                "axis": "",
+                "through": false,
+                "holeDiameter": 0,
+                "counterbore": 0,
+                "counterboreDepth": 0,
+                "countersink": 0,
+                "countersinkAngle": 0,
+                "sourceFeature": "",
+                "count": 0,
+                "spacing": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "spacing2": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "distance": 0,
+                "radius": 0,
+                "delta": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "rotOrigin": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "weldment": {
+                  "standard": "ISO",
+                  "profileType": "square_tube",
+                  "profileSize": "40×40×3",
+                  "cornerTreatment": "end_miter",
+                  "weldGap": 1,
+                  "locateOffset": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "material": "Q235B"
+                },
+                "suppressed": false
+              },
+              {
+                "id": "f19",
+                "name": "结构构件2",
+                "kind": "structuralMember",
+                "sketchId": "sk3d17",
+                "op": "detail",
+                "depth": 0,
+                "reverse": false,
+                "midplane": false,
+                "both": false,
+                "angle": 0,
+                "axis": "",
+                "through": false,
+                "holeDiameter": 0,
+                "counterbore": 0,
+                "counterboreDepth": 0,
+                "countersink": 0,
+                "countersinkAngle": 0,
+                "sourceFeature": "",
+                "count": 0,
+                "spacing": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "spacing2": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "distance": 0,
+                "radius": 0,
+                "delta": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "rotOrigin": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "weldment": {
+                  "standard": "ISO",
+                  "profileType": "square_tube",
+                  "profileSize": "40×40×3",
+                  "cornerTreatment": "end_miter",
+                  "locateOffset": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "material": "Q235B"
+                },
+                "suppressed": false
+              },
+              {
+                "id": "f20",
+                "name": "顶端盖1",
+                "kind": "endCap",
+                "sketchId": "",
+                "op": "detail",
+                "depth": 0,
+                "reverse": false,
+                "midplane": false,
+                "both": false,
+                "angle": 0,
+                "axis": "",
+                "through": false,
+                "holeDiameter": 0,
+                "counterbore": 0,
+                "counterboreDepth": 0,
+                "countersink": 0,
+                "countersinkAngle": 0,
+                "sourceFeature": "",
+                "count": 0,
+                "spacing": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "spacing2": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "distance": 0,
+                "radius": 0,
+                "thickness": 5,
+                "delta": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "rotOrigin": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "weldment": {
+                  "locateOffset": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "capBodyIdx": 4,
+                  "capEnd": "end",
+                  "capDirection": "outward",
+                  "capThickness": 5,
+                  "cornerTreatmentCap": "chamfer",
+                  "cornerSize": 3
+                },
+                "suppressed": false
+              }
+            ],
+            "sketches3d": [
+              {
+                "id": "sk3d17",
+                "name": "3D草图1",
+                "entities": [
+                  {
+                    "id": "e318",
+                    "kind": "3d_line",
+                    "pts": [
+                      {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                      },
+                      {
+                        "x": 0,
+                        "y": -160,
+                        "z": 0
+                      }
+                    ]
+                  }
+                ],
+                "constraints": []
+              }
+            ],
+            "nextId": 20,
+            "created": "2026-12-13T14:37:59.689455Z"
+          },
+          "orientation": "front",
+          "customDir": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "customUp": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "scale": 0,
+          "displayStyle": "hlr",
+          "pos": {
+            "x": 117.39999999999999,
+            "y": 242.67999999999998
+          },
+          "showLabel": true
+        },
+        {
+          "id": "dv3",
+          "name": "俯视图",
+          "kind": "projected",
+          "sourceKind": "part",
+          "sourceDocId": "doc-K6HNBAL3HKXNLQCDCA6DO4JO56",
+          "embeddedPart": {
+            "version": 17,
+            "title": "零件1",
+            "units": "mm",
+            "sketches": [
+              {
+                "id": "sk2",
+                "name": "草图1",
+                "support": "上视基准面",
+                "supportRef": {
+                  "kind": "standard",
+                  "id": "Top"
+                },
+                "plane": {
+                  "origin": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                  },
+                  "xdir": {
+                    "x": 1,
+                    "y": 0,
+                    "z": 0
+                  },
+                  "ydir": {
+                    "x": 0,
+                    "y": 0,
+                    "z": -1
+                  }
+                },
+                "entities": [
+                  {
+                    "id": "e3",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 0,
+                        "y": 0
+                      },
+                      {
+                        "x": 300,
+                        "y": 0
+                      }
+                    ]
+                  },
+                  {
+                    "id": "e4",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 300,
+                        "y": 0
+                      },
+                      {
+                        "x": 300,
+                        "y": 200
+                      }
+                    ]
+                  },
+                  {
+                    "id": "e5",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 300,
+                        "y": 200
+                      },
+                      {
+                        "x": 0,
+                        "y": 200
+                      }
+                    ]
+                  },
+                  {
+                    "id": "e6",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 0,
+                        "y": 200
+                      },
+                      {
+                        "x": 0,
+                        "y": 0
+                      }
+                    ]
+                  }
+                ],
+                "constraints": [
+                  {
+                    "id": "k7",
+                    "kind": "horizontal",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e3"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k8",
+                    "kind": "vertical",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e4"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k9",
+                    "kind": "horizontal",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e5"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k10",
+                    "kind": "vertical",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e6"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k11",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e3",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e4",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k12",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e4",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e5",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k13",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e5",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e6",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k14",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e6",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e3",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k15",
+                    "kind": "fixed",
+                    "a": {
+                      "entity": "e3",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  }
+                ]
+              }
+            ],
+            "features": [
+              {
+                "id": "f16",
+                "name": "结构构件1",
+                "kind": "structuralMember",
+                "sketchId": "sk2",
+                "op": "detail",
+                "depth": 0,
+                "reverse": false,
+                "midplane": false,
+                "both": false,
+                "angle": 0,
+                "axis": "",
+                "through": false,
+                "holeDiameter": 0,
+                "counterbore": 0,
+                "counterboreDepth": 0,
+                "countersink": 0,
+                "countersinkAngle": 0,
+                "sourceFeature": "",
+                "count": 0,
+                "spacing": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "spacing2": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "distance": 0,
+                "radius": 0,
+                "delta": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "rotOrigin": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "weldment": {
+                  "standard": "ISO",
+                  "profileType": "square_tube",
+                  "profileSize": "40×40×3",
+                  "cornerTreatment": "end_miter",
+                  "weldGap": 1,
+                  "locateOffset": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "material": "Q235B"
+                },
+                "suppressed": false
+              },
+              {
+                "id": "f19",
+                "name": "结构构件2",
+                "kind": "structuralMember",
+                "sketchId": "sk3d17",
+                "op": "detail",
+                "depth": 0,
+                "reverse": false,
+                "midplane": false,
+                "both": false,
+                "angle": 0,
+                "axis": "",
+                "through": false,
+                "holeDiameter": 0,
+                "counterbore": 0,
+                "counterboreDepth": 0,
+                "countersink": 0,
+                "countersinkAngle": 0,
+                "sourceFeature": "",
+                "count": 0,
+                "spacing": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "spacing2": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "distance": 0,
+                "radius": 0,
+                "delta": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "rotOrigin": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "weldment": {
+                  "standard": "ISO",
+                  "profileType": "square_tube",
+                  "profileSize": "40×40×3",
+                  "cornerTreatment": "end_miter",
+                  "locateOffset": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "material": "Q235B"
+                },
+                "suppressed": false
+              },
+              {
+                "id": "f20",
+                "name": "顶端盖1",
+                "kind": "endCap",
+                "sketchId": "",
+                "op": "detail",
+                "depth": 0,
+                "reverse": false,
+                "midplane": false,
+                "both": false,
+                "angle": 0,
+                "axis": "",
+                "through": false,
+                "holeDiameter": 0,
+                "counterbore": 0,
+                "counterboreDepth": 0,
+                "countersink": 0,
+                "countersinkAngle": 0,
+                "sourceFeature": "",
+                "count": 0,
+                "spacing": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "spacing2": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "distance": 0,
+                "radius": 0,
+                "thickness": 5,
+                "delta": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "rotOrigin": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "weldment": {
+                  "locateOffset": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "capBodyIdx": 4,
+                  "capEnd": "end",
+                  "capDirection": "outward",
+                  "capThickness": 5,
+                  "cornerTreatmentCap": "chamfer",
+                  "cornerSize": 3
+                },
+                "suppressed": false
+              }
+            ],
+            "sketches3d": [
+              {
+                "id": "sk3d17",
+                "name": "3D草图1",
+                "entities": [
+                  {
+                    "id": "e318",
+                    "kind": "3d_line",
+                    "pts": [
+                      {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                      },
+                      {
+                        "x": 0,
+                        "y": -160,
+                        "z": 0
+                      }
+                    ]
+                  }
+                ],
+                "constraints": []
+              }
+            ],
+            "nextId": 20,
+            "created": "2026-12-13T14:37:59.689455Z"
+          },
+          "orientation": "top",
+          "customDir": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "customUp": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "scale": 0,
+          "displayStyle": "hlr",
+          "pos": {
+            "x": 117.39999999999999,
+            "y": 104.18
+          },
+          "parentViewId": "dv2",
+          "projectedDir": "bottom",
+          "showLabel": true
+        },
+        {
+          "id": "dv4",
+          "name": "左视图",
+          "kind": "projected",
+          "sourceKind": "part",
+          "sourceDocId": "doc-K6HNBAL3HKXNLQCDCA6DO4JO56",
+          "embeddedPart": {
+            "version": 17,
+            "title": "零件1",
+            "units": "mm",
+            "sketches": [
+              {
+                "id": "sk2",
+                "name": "草图1",
+                "support": "上视基准面",
+                "supportRef": {
+                  "kind": "standard",
+                  "id": "Top"
+                },
+                "plane": {
+                  "origin": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                  },
+                  "xdir": {
+                    "x": 1,
+                    "y": 0,
+                    "z": 0
+                  },
+                  "ydir": {
+                    "x": 0,
+                    "y": 0,
+                    "z": -1
+                  }
+                },
+                "entities": [
+                  {
+                    "id": "e3",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 0,
+                        "y": 0
+                      },
+                      {
+                        "x": 300,
+                        "y": 0
+                      }
+                    ]
+                  },
+                  {
+                    "id": "e4",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 300,
+                        "y": 0
+                      },
+                      {
+                        "x": 300,
+                        "y": 200
+                      }
+                    ]
+                  },
+                  {
+                    "id": "e5",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 300,
+                        "y": 200
+                      },
+                      {
+                        "x": 0,
+                        "y": 200
+                      }
+                    ]
+                  },
+                  {
+                    "id": "e6",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 0,
+                        "y": 200
+                      },
+                      {
+                        "x": 0,
+                        "y": 0
+                      }
+                    ]
+                  }
+                ],
+                "constraints": [
+                  {
+                    "id": "k7",
+                    "kind": "horizontal",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e3"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k8",
+                    "kind": "vertical",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e4"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k9",
+                    "kind": "horizontal",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e5"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k10",
+                    "kind": "vertical",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e6"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k11",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e3",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e4",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k12",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e4",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e5",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k13",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e5",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e6",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k14",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e6",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e3",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k15",
+                    "kind": "fixed",
+                    "a": {
+                      "entity": "e3",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  }
+                ]
+              }
+            ],
+            "features": [
+              {
+                "id": "f16",
+                "name": "结构构件1",
+                "kind": "structuralMember",
+                "sketchId": "sk2",
+                "op": "detail",
+                "depth": 0,
+                "reverse": false,
+                "midplane": false,
+                "both": false,
+                "angle": 0,
+                "axis": "",
+                "through": false,
+                "holeDiameter": 0,
+                "counterbore": 0,
+                "counterboreDepth": 0,
+                "countersink": 0,
+                "countersinkAngle": 0,
+                "sourceFeature": "",
+                "count": 0,
+                "spacing": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "spacing2": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "distance": 0,
+                "radius": 0,
+                "delta": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "rotOrigin": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "weldment": {
+                  "standard": "ISO",
+                  "profileType": "square_tube",
+                  "profileSize": "40×40×3",
+                  "cornerTreatment": "end_miter",
+                  "weldGap": 1,
+                  "locateOffset": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "material": "Q235B"
+                },
+                "suppressed": false
+              },
+              {
+                "id": "f19",
+                "name": "结构构件2",
+                "kind": "structuralMember",
+                "sketchId": "sk3d17",
+                "op": "detail",
+                "depth": 0,
+                "reverse": false,
+                "midplane": false,
+                "both": false,
+                "angle": 0,
+                "axis": "",
+                "through": false,
+                "holeDiameter": 0,
+                "counterbore": 0,
+                "counterboreDepth": 0,
+                "countersink": 0,
+                "countersinkAngle": 0,
+                "sourceFeature": "",
+                "count": 0,
+                "spacing": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "spacing2": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "distance": 0,
+                "radius": 0,
+                "delta": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "rotOrigin": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "weldment": {
+                  "standard": "ISO",
+                  "profileType": "square_tube",
+                  "profileSize": "40×40×3",
+                  "cornerTreatment": "end_miter",
+                  "locateOffset": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "material": "Q235B"
+                },
+                "suppressed": false
+              },
+              {
+                "id": "f20",
+                "name": "顶端盖1",
+                "kind": "endCap",
+                "sketchId": "",
+                "op": "detail",
+                "depth": 0,
+                "reverse": false,
+                "midplane": false,
+                "both": false,
+                "angle": 0,
+                "axis": "",
+                "through": false,
+                "holeDiameter": 0,
+                "counterbore": 0,
+                "counterboreDepth": 0,
+                "countersink": 0,
+                "countersinkAngle": 0,
+                "sourceFeature": "",
+                "count": 0,
+                "spacing": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "spacing2": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "distance": 0,
+                "radius": 0,
+                "thickness": 5,
+                "delta": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "rotOrigin": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "weldment": {
+                  "locateOffset": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "capBodyIdx": 4,
+                  "capEnd": "end",
+                  "capDirection": "outward",
+                  "capThickness": 5,
+                  "cornerTreatmentCap": "chamfer",
+                  "cornerSize": 3
+                },
+                "suppressed": false
+              }
+            ],
+            "sketches3d": [
+              {
+                "id": "sk3d17",
+                "name": "3D草图1",
+                "entities": [
+                  {
+                    "id": "e318",
+                    "kind": "3d_line",
+                    "pts": [
+                      {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                      },
+                      {
+                        "x": 0,
+                        "y": -160,
+                        "z": 0
+                      }
+                    ]
+                  }
+                ],
+                "constraints": []
+              }
+            ],
+            "nextId": 20,
+            "created": "2026-12-13T14:37:59.689455Z"
+          },
+          "orientation": "left",
+          "customDir": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "customUp": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "scale": 0,
+          "displayStyle": "hlr",
+          "pos": {
+            "x": 232.9,
+            "y": 242.67999999999998
+          },
+          "parentViewId": "dv2",
+          "projectedDir": "right",
+          "showLabel": true
+        },
+        {
+          "id": "dv5",
+          "name": "等轴测",
+          "kind": "iso",
+          "sourceKind": "part",
+          "sourceDocId": "doc-K6HNBAL3HKXNLQCDCA6DO4JO56",
+          "embeddedPart": {
+            "version": 17,
+            "title": "零件1",
+            "units": "mm",
+            "sketches": [
+              {
+                "id": "sk2",
+                "name": "草图1",
+                "support": "上视基准面",
+                "supportRef": {
+                  "kind": "standard",
+                  "id": "Top"
+                },
+                "plane": {
+                  "origin": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                  },
+                  "xdir": {
+                    "x": 1,
+                    "y": 0,
+                    "z": 0
+                  },
+                  "ydir": {
+                    "x": 0,
+                    "y": 0,
+                    "z": -1
+                  }
+                },
+                "entities": [
+                  {
+                    "id": "e3",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 0,
+                        "y": 0
+                      },
+                      {
+                        "x": 300,
+                        "y": 0
+                      }
+                    ]
+                  },
+                  {
+                    "id": "e4",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 300,
+                        "y": 0
+                      },
+                      {
+                        "x": 300,
+                        "y": 200
+                      }
+                    ]
+                  },
+                  {
+                    "id": "e5",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 300,
+                        "y": 200
+                      },
+                      {
+                        "x": 0,
+                        "y": 200
+                      }
+                    ]
+                  },
+                  {
+                    "id": "e6",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 0,
+                        "y": 200
+                      },
+                      {
+                        "x": 0,
+                        "y": 0
+                      }
+                    ]
+                  }
+                ],
+                "constraints": [
+                  {
+                    "id": "k7",
+                    "kind": "horizontal",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e3"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k8",
+                    "kind": "vertical",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e4"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k9",
+                    "kind": "horizontal",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e5"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k10",
+                    "kind": "vertical",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e6"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k11",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e3",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e4",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k12",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e4",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e5",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k13",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e5",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e6",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k14",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e6",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e3",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k15",
+                    "kind": "fixed",
+                    "a": {
+                      "entity": "e3",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  }
+                ]
+              }
+            ],
+            "features": [
+              {
+                "id": "f16",
+                "name": "结构构件1",
+                "kind": "structuralMember",
+                "sketchId": "sk2",
+                "op": "detail",
+                "depth": 0,
+                "reverse": false,
+                "midplane": false,
+                "both": false,
+                "angle": 0,
+                "axis": "",
+                "through": false,
+                "holeDiameter": 0,
+                "counterbore": 0,
+                "counterboreDepth": 0,
+                "countersink": 0,
+                "countersinkAngle": 0,
+                "sourceFeature": "",
+                "count": 0,
+                "spacing": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "spacing2": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "distance": 0,
+                "radius": 0,
+                "delta": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "rotOrigin": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "weldment": {
+                  "standard": "ISO",
+                  "profileType": "square_tube",
+                  "profileSize": "40×40×3",
+                  "cornerTreatment": "end_miter",
+                  "weldGap": 1,
+                  "locateOffset": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "material": "Q235B"
+                },
+                "suppressed": false
+              },
+              {
+                "id": "f19",
+                "name": "结构构件2",
+                "kind": "structuralMember",
+                "sketchId": "sk3d17",
+                "op": "detail",
+                "depth": 0,
+                "reverse": false,
+                "midplane": false,
+                "both": false,
+                "angle": 0,
+                "axis": "",
+                "through": false,
+                "holeDiameter": 0,
+                "counterbore": 0,
+                "counterboreDepth": 0,
+                "countersink": 0,
+                "countersinkAngle": 0,
+                "sourceFeature": "",
+                "count": 0,
+                "spacing": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "spacing2": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "distance": 0,
+                "radius": 0,
+                "delta": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "rotOrigin": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "weldment": {
+                  "standard": "ISO",
+                  "profileType": "square_tube",
+                  "profileSize": "40×40×3",
+                  "cornerTreatment": "end_miter",
+                  "locateOffset": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "material": "Q235B"
+                },
+                "suppressed": false
+              },
+              {
+                "id": "f20",
+                "name": "顶端盖1",
+                "kind": "endCap",
+                "sketchId": "",
+                "op": "detail",
+                "depth": 0,
+                "reverse": false,
+                "midplane": false,
+                "both": false,
+                "angle": 0,
+                "axis": "",
+                "through": false,
+                "holeDiameter": 0,
+                "counterbore": 0,
+                "counterboreDepth": 0,
+                "countersink": 0,
+                "countersinkAngle": 0,
+                "sourceFeature": "",
+                "count": 0,
+                "spacing": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "spacing2": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "distance": 0,
+                "radius": 0,
+                "thickness": 5,
+                "delta": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "rotOrigin": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "weldment": {
+                  "locateOffset": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "capBodyIdx": 4,
+                  "capEnd": "end",
+                  "capDirection": "outward",
+                  "capThickness": 5,
+                  "cornerTreatmentCap": "chamfer",
+                  "cornerSize": 3
+                },
+                "suppressed": false
+              }
+            ],
+            "sketches3d": [
+              {
+                "id": "sk3d17",
+                "name": "3D草图1",
+                "entities": [
+                  {
+                    "id": "e318",
+                    "kind": "3d_line",
+                    "pts": [
+                      {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                      },
+                      {
+                        "x": 0,
+                        "y": -160,
+                        "z": 0
+                      }
+                    ]
+                  }
+                ],
+                "constraints": []
+              }
+            ],
+            "nextId": 20,
+            "created": "2026-12-13T14:37:59.689455Z"
+          },
+          "orientation": "iso",
+          "customDir": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "customUp": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "scale": 0,
+          "displayStyle": "shadedEdges",
+          "pos": {
+            "x": 232.9,
+            "y": 136.035
+          },
+          "showLabel": true
+        },
+        {
+          "id": "dv7",
+          "name": "辅助视图 A",
+          "kind": "auxiliary",
+          "sourceKind": "part",
+          "sourceDocId": "doc-K6HNBAL3HKXNLQCDCA6DO4JO56",
+          "embeddedPart": {
+            "version": 17,
+            "title": "零件1",
+            "units": "mm",
+            "sketches": [
+              {
+                "id": "sk2",
+                "name": "草图1",
+                "support": "上视基准面",
+                "supportRef": {
+                  "kind": "standard",
+                  "id": "Top"
+                },
+                "plane": {
+                  "origin": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                  },
+                  "xdir": {
+                    "x": 1,
+                    "y": 0,
+                    "z": 0
+                  },
+                  "ydir": {
+                    "x": 0,
+                    "y": 0,
+                    "z": -1
+                  }
+                },
+                "entities": [
+                  {
+                    "id": "e3",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 0,
+                        "y": 0
+                      },
+                      {
+                        "x": 300,
+                        "y": 0
+                      }
+                    ]
+                  },
+                  {
+                    "id": "e4",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 300,
+                        "y": 0
+                      },
+                      {
+                        "x": 300,
+                        "y": 200
+                      }
+                    ]
+                  },
+                  {
+                    "id": "e5",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 300,
+                        "y": 200
+                      },
+                      {
+                        "x": 0,
+                        "y": 200
+                      }
+                    ]
+                  },
+                  {
+                    "id": "e6",
+                    "kind": "line",
+                    "pts": [
+                      {
+                        "x": 0,
+                        "y": 200
+                      },
+                      {
+                        "x": 0,
+                        "y": 0
+                      }
+                    ]
+                  }
+                ],
+                "constraints": [
+                  {
+                    "id": "k7",
+                    "kind": "horizontal",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e3"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k8",
+                    "kind": "vertical",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e4"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k9",
+                    "kind": "horizontal",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e5"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k10",
+                    "kind": "vertical",
+                    "a": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "refs": [
+                      "e6"
+                    ],
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k11",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e3",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e4",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k12",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e4",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e5",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k13",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e5",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e6",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k14",
+                    "kind": "coincident",
+                    "a": {
+                      "entity": "e6",
+                      "point": 1
+                    },
+                    "b": {
+                      "entity": "e3",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  },
+                  {
+                    "id": "k15",
+                    "kind": "fixed",
+                    "a": {
+                      "entity": "e3",
+                      "point": 0
+                    },
+                    "b": {
+                      "entity": "",
+                      "point": 0
+                    },
+                    "driving": true,
+                    "pos": {
+                      "x": 0,
+                      "y": 0
+                    }
+                  }
+                ]
+              }
+            ],
+            "features": [
+              {
+                "id": "f16",
+                "name": "结构构件1",
+                "kind": "structuralMember",
+                "sketchId": "sk2",
+                "op": "detail",
+                "depth": 0,
+                "reverse": false,
+                "midplane": false,
+                "both": false,
+                "angle": 0,
+                "axis": "",
+                "through": false,
+                "holeDiameter": 0,
+                "counterbore": 0,
+                "counterboreDepth": 0,
+                "countersink": 0,
+                "countersinkAngle": 0,
+                "sourceFeature": "",
+                "count": 0,
+                "spacing": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "spacing2": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "distance": 0,
+                "radius": 0,
+                "delta": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "rotOrigin": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "weldment": {
+                  "standard": "ISO",
+                  "profileType": "square_tube",
+                  "profileSize": "40×40×3",
+                  "cornerTreatment": "end_miter",
+                  "weldGap": 1,
+                  "locateOffset": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "material": "Q235B"
+                },
+                "suppressed": false
+              },
+              {
+                "id": "f19",
+                "name": "结构构件2",
+                "kind": "structuralMember",
+                "sketchId": "sk3d17",
+                "op": "detail",
+                "depth": 0,
+                "reverse": false,
+                "midplane": false,
+                "both": false,
+                "angle": 0,
+                "axis": "",
+                "through": false,
+                "holeDiameter": 0,
+                "counterbore": 0,
+                "counterboreDepth": 0,
+                "countersink": 0,
+                "countersinkAngle": 0,
+                "sourceFeature": "",
+                "count": 0,
+                "spacing": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "spacing2": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "distance": 0,
+                "radius": 0,
+                "delta": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "rotOrigin": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "weldment": {
+                  "standard": "ISO",
+                  "profileType": "square_tube",
+                  "profileSize": "40×40×3",
+                  "cornerTreatment": "end_miter",
+                  "locateOffset": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "material": "Q235B"
+                },
+                "suppressed": false
+              },
+              {
+                "id": "f20",
+                "name": "顶端盖1",
+                "kind": "endCap",
+                "sketchId": "",
+                "op": "detail",
+                "depth": 0,
+                "reverse": false,
+                "midplane": false,
+                "both": false,
+                "angle": 0,
+                "axis": "",
+                "through": false,
+                "holeDiameter": 0,
+                "counterbore": 0,
+                "counterboreDepth": 0,
+                "countersink": 0,
+                "countersinkAngle": 0,
+                "sourceFeature": "",
+                "count": 0,
+                "spacing": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "spacing2": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "distance": 0,
+                "radius": 0,
+                "thickness": 5,
+                "delta": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "rotOrigin": {
+                  "x": 0,
+                  "y": 0,
+                  "z": 0
+                },
+                "weldment": {
+                  "locateOffset": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "capBodyIdx": 4,
+                  "capEnd": "end",
+                  "capDirection": "outward",
+                  "capThickness": 5,
+                  "cornerTreatmentCap": "chamfer",
+                  "cornerSize": 3
+                },
+                "suppressed": false
+              }
+            ],
+            "sketches3d": [
+              {
+                "id": "sk3d17",
+                "name": "3D草图1",
+                "entities": [
+                  {
+                    "id": "e318",
+                    "kind": "3d_line",
+                    "pts": [
+                      {
+                        "x": 0,
+                        "y": 0,
+                        "z": 0
+                      },
+                      {
+                        "x": 0,
+                        "y": -160,
+                        "z": 0
+                      }
+                    ]
+                  }
+                ],
+                "constraints": []
+              }
+            ],
+            "nextId": 20,
+            "created": "2026-12-13T14:37:59.689455Z"
+          },
+          "orientation": "custom",
+          "customDir": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "customUp": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "scale": 1,
+          "displayStyle": "hlr",
+          "pos": {
+            "x": 310,
+            "y": 190
+          },
+          "parentViewId": "dv2",
+          "showLabel": true,
+          "ext": {
+            "auxiliary": {
+              "label": "A",
+              "start": {
+                "x": 70,
+                "y": 120
+              },
+              "end": {
+                "x": 120,
+                "y": 150
+              }
+            }
+          }
+        }
+      ],
+      "bomTables": [],
+      "balloons": [],
+      "controls": [
+        {
+          "id": "gdt10",
+          "viewId": "dv2",
+          "finish": {
+            "removal": "required",
+            "parameter": "Ra",
+            "value": 3.2,
+            "precision": 1
+          },
+          "target": {
+            "key": "\"part\"/line/[\"f16:wm1:cap_end\" \"f16:wm1:side:0:3\"]",
+            "fraction": 0.49999999999999856
+          },
+          "anchor": {
+            "x": 159.72322330470337,
+            "y": 260.80499999999995
+          },
+          "pos": {
+            "x": 179.72322330470337,
+            "y": 280.80499999999995
+          },
+          "offset": {
+            "x": 20,
+            "y": 20
+          }
+        }
+      ],
+      "dimensions": [],
+      "notes": [],
+      "centermarks": [],
+      "welds": [
+        {
+          "id": "wld8",
+          "weldType": "fillet",
+          "side": "arrow",
+          "size": "4",
+          "allAround": true,
+          "anchor": {
+            "x": 110,
+            "y": 120
+          },
+          "elbow": {
+            "x": 122,
+            "y": 132
+          },
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        }
+      ],
+      "revisionTables": [
+        {
+          "id": "revtbl9",
+          "pos": {
+            "x": 235,
+            "y": 270
+          },
+          "showHeader": true,
+          "rows": [
+            {
+              "zone": "A1",
+              "rev": "A",
+              "description": "初始发布",
+              "date": "2026-12-13",
+              "approved": "openSolid"
+            },
+            {
+              "rev": "B",
+              "description": "焊件结构与切割清单发布",
+              "date": "2026-12-13",
+              "approved": "QA"
+            }
+          ]
+        }
+      ],
+      "cutListTables": [
+        {
+          "id": "cltbl6",
+          "viewId": "dv2",
+          "pos": {
+            "x": 235,
+            "y": 220
+          },
+          "showHeader": true,
+          "rows": [
+            {
+              "itemNo": 1,
+              "quantity": 2,
+              "description": "ISO 方管 40×40×3",
+              "lengthMm": 338.6,
+              "angle1Deg": 45,
+              "angle2Deg": 45,
+              "material": "Q235B",
+              "massKg": 2.082
+            },
+            {
+              "itemNo": 2,
+              "quantity": 2,
+              "description": "ISO 方管 40×40×3",
+              "lengthMm": 238.6,
+              "angle1Deg": 45,
+              "angle2Deg": 45,
+              "material": "Q235B",
+              "massKg": 1.384
+            },
+            {
+              "itemNo": 3,
+              "quantity": 1,
+              "description": "ISO 方管 40×40×3",
+              "lengthMm": 160,
+              "angle1Deg": 0,
+              "angle2Deg": 0,
+              "material": "Q235B",
+              "massKg": 0.558
+            },
+            {
+              "itemNo": 4,
+              "quantity": 1,
+              "description": "顶端盖 40×40×5.0",
+              "lengthMm": 40,
+              "angle1Deg": 0,
+              "angle2Deg": 0,
+              "material": "Q235B",
+              "massKg": 0.062
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "activeSheetId": "sh1",
+  "nextId": 10,
+  "created": "2026-12-13T14:37:59.72299Z"
+}

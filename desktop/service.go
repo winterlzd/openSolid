@@ -316,10 +316,11 @@ type SketchSupportInput struct {
 
 // FeatureDetail carries full editable parameters and lineage for a feature.
 type FeatureDetail struct {
-	ID       string       `json:"id"`
-	Params   FeatureInput `json:"params"`
-	Parents  []string     `json:"parents,omitempty"`
-	Children []string     `json:"children,omitempty"`
+	ID              string                      `json:"id"`
+	Params          FeatureInput                `json:"params"`
+	Parents         []string                    `json:"parents,omitempty"`
+	Children        []string                    `json:"children,omitempty"`
+	ExactCapability *cad.ExactFeatureCapability `json:"exactCapability,omitempty"`
 }
 
 // FeaturePreview is the non-mutating live preview mesh for PropertyManager.
@@ -395,7 +396,9 @@ type Snapshot struct {
 	Rebuild         *cad.RebuildStats      `json:"rebuild,omitempty"`
 	Design          *cad.DesignState       `json:"design,omitempty"`
 	Imported        *ImportedView          `json:"imported,omitempty"`
-	ExactAvailable  bool                   `json:"exactAvailable,omitempty"`
+	ExactAvailable      bool                         `json:"exactAvailable,omitempty"`
+	ExactReadiness      *cad.ExactReadinessSummary   `json:"exactReadiness,omitempty"`
+	FeatureCapabilities []cad.ExactFeatureCapability `json:"featureCapabilities,omitempty"`
 	Revision        int                    `json:"revision"`
 	BodyRev         int                    `json:"bodyRev"`
 	SketchRev       int                    `json:"sketchRev"`
@@ -813,6 +816,12 @@ func (s *Solid) ExportFileInFrame(format, frameID string) (string, error) {
 	case DocKindPart:
 		hasBodies = t.partBuild != nil && (len(t.partBuild.Bodies) > 0 || (format == "step-exact" || format == "iges") && len(t.partBuild.Surfaces) > 0)
 		title = strings.TrimSuffix(title, ".osd")
+		if (format == "step-exact" || format == "iges") && t.partDoc != nil {
+			if summary, _ := t.partDoc.ExactReadiness(t.partBuild); summary.MeshOnlyCount > 0 {
+				s.mu.Unlock()
+				return "", fmt.Errorf("%s", summary.Warning)
+			}
+		}
 		if frameID != "" {
 			if _, err := t.partDoc.ResolveFrame(t.partBuild, frameID); err != nil {
 				s.mu.Unlock()
@@ -824,6 +833,12 @@ func (s *Solid) ExportFileInFrame(format, frameID string) (string, error) {
 		if format == "iges" {
 			s.mu.Unlock()
 			return "", fmt.Errorf("装配精确交换请选择 STEP")
+		}
+		if format == "step-exact" && t.asmDoc != nil {
+			if summary, _ := t.asmDoc.ExactReadiness(t.asmBuild); summary.MeshOnlyCount > 0 || summary.HasOpenSurface {
+				s.mu.Unlock()
+				return "", fmt.Errorf("%s", summary.Warning)
+			}
 		}
 		hasBodies = t.asmBuild != nil && len(t.asmBuild.Components) > 0
 		title = strings.TrimSuffix(title, ".osa")
@@ -969,6 +984,19 @@ func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 		return err
 	}
 	t.last = "已导出 " + filepath.Base(path)
+	if ext == "step" || ext == "stp" {
+		var summary cad.ExactReadinessSummary
+		if kind == DocKindAssembly && t.asmDoc != nil {
+			summary, _ = t.asmDoc.ExactReadiness(t.asmBuild)
+		} else if kind == DocKindPart && t.partDoc != nil {
+			summary, _ = t.partDoc.ExactReadiness(t.partBuild)
+		}
+		if summary.MeshOnlyCount > 0 {
+			t.last = fmt.Sprintf("已按网格 STEP 导出 %s（含 %d 个仅网格特征，非 OCCT 精确 B-Rep）", filepath.Base(path), summary.MeshOnlyCount)
+		} else {
+			t.last = fmt.Sprintf("已按网格 STEP 导出 %s（AP214 三角网格）", filepath.Base(path))
+		}
+	}
 	t.rev++
 	s.unlockAndNotify(true)
 	return nil
@@ -3812,7 +3840,11 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	t := s.ws.activeTab()
 	switch t.kind {
 	case DocKindAssembly:
-		return s.assemblySnapshotLocked(t, omitBodies)
+		p := s.assemblySnapshotLocked(t, omitBodies)
+		summary, caps := t.asmDoc.ExactReadiness(t.asmBuild)
+		p.ExactReadiness = &summary
+		p.FeatureCapabilities = caps
+		return p
 	case DocKindDrawing:
 		p := s.drawingSnapshotLocked(t)
 		p.ExactAvailable = exchange.Available()
@@ -3963,7 +3995,10 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	design := t.partDoc.DesignState()
 	p.Design = &design
 	p.Features = t.partDoc.Summary(t.partBuild)
-	p.FeatureDetails = s.buildFeatureDetails(t, p.Features)
+	readiness, caps := t.partDoc.ExactReadiness(t.partBuild)
+	p.ExactReadiness = &readiness
+	p.FeatureCapabilities = caps
+	p.FeatureDetails = s.buildFeatureDetails(t, p.Features, caps)
 	p.Weldment = buildWeldmentView(t.partDoc, t.partBuild) // port-weldments
 	// port-sketch3d: Populate 3D sketches and sketch blocks
 	populateSnapshotSketchAdv(t, consumed, &p)
@@ -3987,19 +4022,29 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	return p
 }
 
-func (s *Solid) buildFeatureDetails(t *docTab, summaries []cad.FeatureSummary) []FeatureDetail {
+func (s *Solid) buildFeatureDetails(t *docTab, summaries []cad.FeatureSummary, caps []cad.ExactFeatureCapability) []FeatureDetail {
 	sumByID := make(map[string]cad.FeatureSummary, len(summaries))
 	for _, sm := range summaries {
 		sumByID[sm.ID] = sm
 	}
+	capByID := make(map[string]cad.ExactFeatureCapability, len(caps))
+	for _, c := range caps {
+		capByID[c.FeatureID] = c
+	}
 	out := make([]FeatureDetail, 0, len(t.partDoc.Features))
 	for _, f := range t.partDoc.Features {
 		sm := sumByID[f.ID]
+		var capPtr *cad.ExactFeatureCapability
+		if c, ok := capByID[f.ID]; ok {
+			cc := c
+			capPtr = &cc
+		}
 		out = append(out, FeatureDetail{
-			ID:       f.ID,
-			Params:   featureToInput(f),
-			Parents:  sm.Parents,
-			Children: sm.Children,
+			ID:              f.ID,
+			Params:          featureToInput(f),
+			Parents:         sm.Parents,
+			Children:        sm.Children,
+			ExactCapability: capPtr,
 		})
 	}
 	return out

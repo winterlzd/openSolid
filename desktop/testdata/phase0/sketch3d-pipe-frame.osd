@@ -1,0 +1,336 @@
+{
+  "version": 3,
+  "title": "sketch3d-pipe-frame",
+  "units": "mm",
+  "sketches": [
+    {
+      "id": "sk7",
+      "name": "草图1",
+      "support": "右视基准面",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Right"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e8",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "radius": 4
+        }
+      ],
+      "constraints": null
+    }
+  ],
+  "features": [
+    {
+      "id": "f9",
+      "name": "扫描1",
+      "kind": "sweep",
+      "sketchId": "sk7",
+      "op": "boss",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "pathSketchId": "sk3d2",
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    }
+  ],
+  "sketches3d": [
+    {
+      "id": "sk3d2",
+      "name": "3D草图1",
+      "entities": [
+        {
+          "id": "e33",
+          "kind": "3d_line",
+          "pts": [
+            {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            {
+              "x": 40,
+              "y": 0,
+              "z": 0
+            }
+          ]
+        },
+        {
+          "id": "e36",
+          "kind": "3d_line",
+          "pts": [
+            {
+              "x": 40,
+              "y": 0,
+              "z": 0
+            },
+            {
+              "x": 40,
+              "y": 30,
+              "z": 20
+            }
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k34",
+          "kind": "coincident_3d",
+          "a": {
+            "entity": "e33",
+            "point": 0
+          },
+          "b": {
+            "entity": "__origin__",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          }
+        },
+        {
+          "id": "k35",
+          "kind": "along_x",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e33"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "sk3d10",
+      "name": "3D草图2",
+      "entities": [
+        {
+          "id": "e311",
+          "kind": "3d_line",
+          "pts": [
+            {
+              "x": 0,
+              "y": 0,
+              "z": 10
+            },
+            {
+              "x": 50,
+              "y": 0,
+              "z": 10
+            }
+          ]
+        },
+        {
+          "id": "e314",
+          "kind": "3d_centerline",
+          "pts": [
+            {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            {
+              "x": 0,
+              "y": 40,
+              "z": 0
+            }
+          ],
+          "construction": true
+        },
+        {
+          "id": "e315",
+          "kind": "3d_arc",
+          "pts": [
+            {
+              "x": 50,
+              "y": 0,
+              "z": 10
+            },
+            {
+              "x": 60,
+              "y": 10,
+              "z": 15
+            },
+            {
+              "x": 50,
+              "y": 20,
+              "z": 20
+            }
+          ]
+        },
+        {
+          "id": "e317",
+          "kind": "3d_spline",
+          "pts": [
+            {
+              "x": 50,
+              "y": 20,
+              "z": 20
+            },
+            {
+              "x": 30,
+              "y": 35,
+              "z": 30
+            },
+            {
+              "x": 10,
+              "y": 25,
+              "z": 40
+            }
+          ]
+        },
+        {
+          "id": "e318",
+          "kind": "3d_point",
+          "pts": [
+            {
+              "x": 10,
+              "y": 25,
+              "z": 40
+            }
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k312",
+          "kind": "along_x",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e311"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          }
+        },
+        {
+          "id": "k313",
+          "kind": "distance_3d",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e311"
+          ],
+          "value": 50,
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          }
+        },
+        {
+          "id": "k316",
+          "kind": "radius_3d",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e315"
+          ],
+          "value": 11.25,
+          "driving": false,
+          "pos": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          }
+        }
+      ]
+    }
+  ],
+  "nextId": 18,
+  "created": "2026-12-13T14:37:57.15917Z"
+}

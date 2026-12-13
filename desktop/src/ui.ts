@@ -4,6 +4,7 @@ import { renderSheetFields } from "./ui_sheet";
 import type {
   SheetSpec, Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
   RefPlaneView, RefAxisView, FeatureDetail, HoleStandardSpec, ProfileReport, ProfileIssue,
+  ExactFeatureCapability, ExactReadinessSummary,
 } from "./mygo";
 import { entitiesOf, constraintsOf } from "./doc";
 import type { SectionPresetPlane } from "./section_math";
@@ -52,6 +53,7 @@ export interface FeatureSummaryEx extends FeatureSummary {
   children?: string[];
   bodyIds?: string[];
   params?: Partial<FeatureDraft>;
+  exactCapability?: ExactFeatureCapability;
 }
 
 export type SketchViewEx = SketchView;
@@ -1305,7 +1307,34 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
         }
         if (it.id === "export:step-exact" || it.id === "export:iges") {
           const reason = exactUnavailable(latestTopBar.snapshot, it.id === "export:iges");
-          return { ...it, disabled: !!reason, reason };
+          if (reason) return { ...it, disabled: true, reason };
+          const r = latestTopBar.snapshot.exactReadiness;
+          if (r && r.meshOnlyCount > 0) {
+            return {
+              ...it,
+              label: `${it.label} (含 ${r.meshOnlyCount} 个仅网格特征)`,
+              reason: r.warning || "包含仅网格特征，点击查看受限详情与替代导出方式",
+            };
+          }
+          if (r && latestTopBar.snapshot.docType === "assembly" && r.hasOpenSurface) {
+            return {
+              ...it,
+              label: `${it.label} (含开放曲面)`,
+              reason: r.warning || "装配体包含开放曲面，仅支持封闭实体",
+            };
+          }
+          return it;
+        }
+        if (it.id === "export:step") {
+          const r = latestTopBar.snapshot.exactReadiness;
+          if (r && r.meshOnlyCount > 0) {
+            return {
+              ...it,
+              label: `${it.label} (网格近似)`,
+              reason: "当前模型包含仅网格特征，将以 AP214 三角网格导出",
+            };
+          }
+          return it;
         }
         if (it.id?.startsWith("style:")) {
           return { ...it, checked: it.id === `style:${latestTopBar.displayStyle}` };
@@ -1994,6 +2023,15 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
   }
   // 5. Chronological Features with Nested Consumed Sketches & Rollback Bar
   const detailMap = new Map((snap.featureDetails ?? []).map((d) => [d.id, d]));
+  const capById = new Map<string, ExactFeatureCapability>();
+  for (const c of snap.featureCapabilities ?? []) {
+    if (c.featureId) capById.set(c.featureId, c);
+  }
+  for (const d of snap.featureDetails ?? []) {
+    if (d.exactCapability && !capById.has(d.id)) {
+      capById.set(d.id, d.exactCapability);
+    }
+  }
   const consumedSketchIds = new Set<string>();
   const featureChildSketchIds = new Map<string, string[]>();
   for (const f of snap.features) {
@@ -2036,13 +2074,33 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     if (matchF) {
       const fKey = `feature:${f.id}`;
       const isExpanded = expanded.has(fKey);
+      const cap = capById.get(f.id) ?? (f as FeatureSummaryEx).exactCapability;
+      let fBadge = "";
+      let fBadgeClass = "";
+      let fTooltip = f.error || "";
+      if (f.error) {
+        fBadge = "!";
+        fBadgeClass = "err";
+        if (cap?.reason) fTooltip = `${f.error}\n${cap.reason}`;
+      } else if (f.suppressed) {
+        fBadge = cap?.tier === "mesh_only" ? "压缩 · 仅网格" : "压缩";
+        fTooltip = cap?.reason || "";
+      } else if (cap?.tier === "mesh_only") {
+        fBadge = "仅网格";
+        fBadgeClass = "mesh-only";
+        fTooltip = `${cap.reason}（仅支持显示与网格导出，不支持 OCCT 精确 B-Rep 导出）`;
+      } else if (cap?.tier === "exact") {
+        fBadge = "B-Rep";
+        fBadgeClass = "exact";
+        fTooltip = `${cap.reason}（支持 OCCT 精确 STEP/IGES 导出）`;
+      }
       addTreeNode(root, {
         depth: 1,
         iconName: featureIconName(f.kind, f.op),
         label: f.name,
-        badge: f.error ? "!" : f.suppressed ? "压缩" : "",
-        badgeClass: f.error ? "err" : "",
-        tooltip: f.error || undefined,
+        badge: fBadge,
+        badgeClass: fBadgeClass,
+        tooltip: fTooltip || undefined,
         key: fKey,
         expandable: childSketches.length > 0,
         isExpanded,
@@ -2545,6 +2603,7 @@ export interface StatusBarState {
 export interface StatusBarHandlers {
   onUnitChange?(u: UnitSystem): void;
   onRebuild?(): void;
+  onExactStatusClick?(): void;
 }
 
 export function renderStatus(root: HTMLElement[], snap: Snapshot) {
@@ -2625,6 +2684,41 @@ export function renderStatusBar(state: StatusBarState, handlers: StatusBarHandle
   const unitPop = document.querySelector<HTMLElement>("#unit-popup");
   const plat = document.querySelector<HTMLElement>("#stat-platform");
 
+  let exactBtn = document.querySelector<HTMLButtonElement>("#stat-exact");
+  if (!exactBtn && vol?.parentElement) {
+    exactBtn = document.createElement("button");
+    exactBtn.type = "button";
+    exactBtn.id = "stat-exact";
+    exactBtn.className = "stat stat-btn stat-exact";
+    vol.parentElement.insertBefore(exactBtn, vol);
+  }
+  if (exactBtn) {
+    const docType = state.snapshot.docType || "part";
+    const r = state.snapshot.exactReadiness;
+    if (docType === "drawing") {
+      exactBtn.hidden = true;
+    } else {
+      exactBtn.hidden = false;
+      if (r && r.meshOnlyCount > 0) {
+        exactBtn.textContent = `⚠ 含 ${r.meshOnlyCount} 个仅网格特征`;
+        exactBtn.className = "stat stat-btn stat-exact mesh-only";
+        exactBtn.title = r.warning || r.summary;
+      } else if (docType === "assembly" && r?.hasOpenSurface) {
+        exactBtn.textContent = "⚠ 含开放曲面(仅网格导出)";
+        exactBtn.className = "stat stat-btn stat-exact mesh-only";
+        exactBtn.title = r.warning || r.summary;
+      } else if (r?.ready) {
+        exactBtn.textContent = state.snapshot.exactAvailable ? "✓ OCCT B-Rep 就绪" : "✓ B-Rep 历史就绪";
+        exactBtn.className = "stat stat-btn stat-exact ready";
+        exactBtn.title = r.summary;
+      } else {
+        exactBtn.textContent = "B-Rep: 待建模";
+        exactBtn.className = "stat stat-btn stat-exact neutral";
+        exactBtn.title = r?.summary || "添加特征后可检查 OCCT 精确 B-Rep 导出就绪状态";
+      }
+    }
+  }
+
   if (mode && sk && msg && vol && plat) {
     renderStatus([mode, sk, rebuild ?? msg, msg, vol, plat], state.snapshot);
   }
@@ -2652,6 +2746,7 @@ export function renderStatusBar(state: StatusBarState, handlers: StatusBarHandle
   statusBarInit = true;
 
   rebuild?.addEventListener("click", () => handlers.onRebuild?.());
+  exactBtn?.addEventListener("click", () => handlers.onExactStatusClick?.());
   unitBtn?.addEventListener("click", (e) => {
     e.stopPropagation();
     if (!unitPop) return;
@@ -5026,4 +5121,187 @@ export function toast(root: HTMLElement, text: string, warn = false) {
 
 export function escapeHTML(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+}
+
+/**
+ * Annotates assembly feature tree nodes (rendered by ui_assembly.ts) with
+ * dual-track exact vs mesh-only badges and tooltips.
+ */
+export function annotateAssemblyTreeCapabilities(root: HTMLElement, snap: SnapshotEx) {
+  const capById = new Map<string, ExactFeatureCapability>();
+  for (const c of snap.featureCapabilities ?? []) {
+    if (c.featureId) capById.set(c.featureId, c);
+  }
+  const meshOnlyByCompPrefix = new Map<string, ExactFeatureCapability[]>();
+  for (const mf of snap.exactReadiness?.meshOnlyFeatures ?? []) {
+    const slash = mf.name.indexOf(" / ");
+    if (slash > 0) {
+      const compName = mf.name.slice(0, slash);
+      const list = meshOnlyByCompPrefix.get(compName) ?? [];
+      list.push(mf);
+      meshOnlyByCompPrefix.set(compName, list);
+    }
+  }
+
+  const upsertBadge = (row: HTMLElement, text: string, cls: string, tooltip: string) => {
+    const existing = row.querySelector<HTMLElement>(".badge");
+    if (existing) {
+      if (existing.classList.contains("err")) {
+        row.title = row.title ? `${row.title}\n${tooltip}` : tooltip;
+        return;
+      }
+      if (!existing.textContent?.includes(text)) {
+        existing.textContent = existing.textContent ? `${existing.textContent} · ${text}` : text;
+      }
+      if (cls && !existing.classList.contains(cls)) existing.classList.add(cls);
+    } else {
+      const b = document.createElement("span");
+      b.className = `badge ${cls}`;
+      b.textContent = text;
+      const dpCols = row.querySelector(".dp-row-cols");
+      if (dpCols) row.insertBefore(b, dpCols);
+      else row.appendChild(b);
+    }
+    row.title = tooltip;
+  };
+
+  root.querySelectorAll<HTMLElement>('.node[data-kind="asmFeature"]').forEach((row) => {
+    const id = row.dataset.id ?? "";
+    const cap = capById.get(id);
+    const reason = cap?.reason || "装配体特征当前仅支持显示网格，不支持 OCCT 精确 STEP 导出";
+    upsertBadge(row, "仅网格", "mesh-only", `${reason}（仅支持网格 STEP / STL）`);
+  });
+
+  if (meshOnlyByCompPrefix.size > 0) {
+    root.querySelectorAll<HTMLElement>('.node[data-kind="component"]').forEach((row) => {
+      const label = row.querySelector<HTMLElement>(".label")?.textContent?.trim() ?? "";
+      const list = meshOnlyByCompPrefix.get(label);
+      if (!list?.length) return;
+      const summary = list.map((m) => `${m.name.slice(label.length + 3)}：${m.reason}`).join("\n");
+      upsertBadge(row, "含仅网格", "mesh-only", `零件包含仅网格特征，阻塞装配精确 STEP：\n${summary}`);
+    });
+  }
+}
+
+export type ExactExportDecision = "proceed" | "mesh-step" | "cancel";
+
+function formatMeshOnlyListHTML(r: ExactReadinessSummary): string {
+  const items = r.meshOnlyFeatures ?? [];
+  if (items.length === 0 && r.hasOpenSurface) {
+    return `<ul class="exact-warn-list"><li><strong>开放曲面</strong><span>装配体精确 STEP 导出仅支持封闭实体，请先加厚曲面。</span></li></ul>`;
+  }
+  return `<ul class="exact-warn-list">${items
+    .map(
+      (f) =>
+        `<li><strong>${escapeHTML(f.name || f.kind)}</strong> <span class="exact-warn-kind">${escapeHTML(f.kind)}</span><div>${escapeHTML(f.reason)}</div></li>`,
+    )
+    .join("")}</ul>`;
+}
+
+/**
+ * Displays a non-silent warning dialog before STEP/IGES export whenever
+ * mesh-only features (or assembly open surfaces) are present.
+ */
+export function confirmStepIgesExport(snap: SnapshotEx, format: string): Promise<ExactExportDecision> {
+  const r = snap.exactReadiness;
+  if (!r) return Promise.resolve("proceed");
+  const isExact = format === "step-exact" || format === "iges";
+  const isMeshStep = format === "step" || format === "stp";
+  const blockedExact = isExact && (r.meshOnlyCount > 0 || (snap.docType === "assembly" && r.hasOpenSurface));
+  const warnMeshStep = isMeshStep && r.meshOnlyCount > 0;
+  if (!blockedExact && !warnMeshStep) {
+    return Promise.resolve("proceed");
+  }
+
+  return new Promise((resolve) => {
+    const back = document.createElement("div");
+    back.className = "modal-back";
+    const title = blockedExact
+      ? `无法精确导出 ${format === "iges" ? "IGES" : "STEP"}（存在仅网格特征）`
+      : "网格 STEP (AP214) 近似导出提示";
+    const intro = blockedExact
+      ? r.warning || "当前模型包含仅在显示网格轨道生成的特征。为避免静默丢失几何，OCCT 精确 B-Rep 导出已拦截。"
+      : `当前模型包含 ${r.meshOnlyCount} 个仅网格特征（${r.exactCount} 个精确特征）。网格 STEP (AP214) 将按三角网格近似保留全部可见几何，不包含 OCCT 精确解析曲面。`;
+
+    const canOfferMeshStep = blockedExact && !(snap.docType === "assembly" && r.hasOpenSurface && r.meshOnlyCount === 0);
+    const primaryLabel = blockedExact
+      ? canOfferMeshStep
+        ? "改用网格 STEP (AP214)…"
+        : ""
+      : "继续导出网格 STEP…";
+
+    back.innerHTML = `
+      <div class="modal modal-wide" role="dialog" aria-modal="true">
+        <h3>${escapeHTML(title)}</h3>
+        <div class="exact-warn-banner">${escapeHTML(intro)}</div>
+        ${formatMeshOnlyListHTML(r)}
+        <div class="pm-note">提示：压缩或替换上述“仅网格”特征后，即可恢复 OCCT 精确 B-Rep 导出。</div>
+        <div class="row">
+          <button type="button" id="ex-cancel">取消</button>
+          ${primaryLabel ? `<button type="button" class="primary" id="ex-primary">${escapeHTML(primaryLabel)}</button>` : ""}
+        </div>
+      </div>`;
+    document.body.appendChild(back);
+
+    const finish = (decision: ExactExportDecision) => {
+      window.removeEventListener("keydown", onKey);
+      back.remove();
+      resolve(decision);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") finish("cancel");
+    };
+    window.addEventListener("keydown", onKey);
+    back.querySelector("#ex-cancel")?.addEventListener("click", () => finish("cancel"));
+    back.querySelector("#ex-primary")?.addEventListener("click", () => {
+      finish(blockedExact ? "mesh-step" : "proceed");
+    });
+    back.addEventListener("pointerdown", (e) => {
+      if (e.target === back) finish("cancel");
+    });
+  });
+}
+
+/**
+ * Displays the dual-track exact B-Rep vs mesh-only readiness summary when the
+ * user clicks the status bar exact-capability indicator.
+ */
+export function showExactReadinessDialog(snap: SnapshotEx, onExportMeshStep?: () => void) {
+  const r = snap.exactReadiness;
+  if (!r) return;
+  const back = document.createElement("div");
+  back.className = "modal-back";
+  const hasIssues = r.meshOnlyCount > 0 || (snap.docType === "assembly" && !!r.hasOpenSurface);
+  back.innerHTML = `
+    <div class="modal modal-wide" role="dialog" aria-modal="true">
+      <h3>OCCT 精确 B-Rep / 网格双轨状态</h3>
+      <div class="${hasIssues ? "exact-warn-banner" : "pm-msg-box info"}">${escapeHTML(r.warning || r.summary)}</div>
+      <div class="pm-dims">
+        <span>精确特征数</span><span>${r.exactCount}</span>
+        <span>仅网格特征数</span><span>${r.meshOnlyCount}</span>
+        ${r.suppressedMeshCount ? `<span>已压缩/回退的仅网格特征</span><span>${r.suppressedMeshCount}</span>` : ""}
+      </div>
+      ${hasIssues ? formatMeshOnlyListHTML(r) : ""}
+      <div class="row">
+        ${hasIssues && onExportMeshStep ? `<button type="button" id="ex-mesh">导出网格 STEP (AP214)…</button>` : ""}
+        <button type="button" class="primary" id="ex-close">关闭</button>
+      </div>
+    </div>`;
+  document.body.appendChild(back);
+  const close = () => {
+    window.removeEventListener("keydown", onKey);
+    back.remove();
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") close();
+  };
+  window.addEventListener("keydown", onKey);
+  back.querySelector("#ex-close")?.addEventListener("click", close);
+  back.querySelector("#ex-mesh")?.addEventListener("click", () => {
+    close();
+    onExportMeshStep?.();
+  });
+  back.addEventListener("pointerdown", (e) => {
+    if (e.target === back) close();
+  });
 }

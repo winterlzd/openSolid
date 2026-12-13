@@ -94,8 +94,16 @@ func (s *Solid) exactPlan(target exportTarget) (exactJob, error) {
 	j := exactJob{tab: t, rev: t.rev}
 	var err error
 	if t.kind == DocKindAssembly {
+		summary, _ := t.asmDoc.ExactReadiness(t.asmBuild)
+		if summary.MeshOnlyCount > 0 {
+			return exactJob{}, fmt.Errorf("%s", summary.Warning)
+		}
 		j.assembly, err = t.asmDoc.ExactAssembly(t.asmBuild)
 		return j, err
+	}
+	summary, _ := t.partDoc.ExactReadiness(t.partBuild)
+	if summary.MeshOnlyCount > 0 {
+		return exactJob{}, fmt.Errorf("%s", summary.Warning)
 	}
 	j.part, err = t.partDoc.ExactHistory(t.partBuild)
 	if err == nil && target.frameID != "" {
@@ -106,6 +114,28 @@ func (s *Solid) exactPlan(target exportTarget) (exactJob, error) {
 		j.part.OutputInFrame(frame)
 	}
 	return j, err
+}
+
+// ExactReadiness returns OCCT exact B-Rep readiness for the active part or assembly.
+func (s *Solid) ExactReadiness() (cad.ExactReadinessSummary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.ws.activeTab()
+	if t == nil || (t.kind != DocKindPart && t.kind != DocKindAssembly) {
+		return cad.ExactReadinessSummary{}, fmt.Errorf("精确几何就绪检查仅适用于零件或装配体文档")
+	}
+	if t.kind == DocKindAssembly {
+		if t.asmBuild == nil {
+			s.rebuildTabLocked(t)
+		}
+		summary, _ := t.asmDoc.ExactReadiness(t.asmBuild)
+		return summary, nil
+	}
+	if t.partBuild == nil {
+		s.rebuildTabLocked(t)
+	}
+	summary, _ := t.partDoc.ExactReadiness(t.partBuild)
+	return summary, nil
 }
 
 func (j exactJob) evaluate(format string, w io.Writer) (exchange.Report, error) {
