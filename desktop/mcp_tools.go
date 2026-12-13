@@ -2120,8 +2120,40 @@ type mcpAssemblyArgs struct {
 	ExplodeName        string                `json:"explodeName,omitempty"`
 	ExplodeViewID      string                `json:"explodeViewId,omitempty"`
 	ExplodeFactor      *float64              `json:"explodeFactor,omitempty"`
-	ExplodeStep        *cad.ExplodeStep      `json:"explodeStep,omitempty"`
-	IncludeCoincidence bool                  `json:"includeCoincidence,omitempty"`
+	ExplodeStep        *cad.ExplodeStep `json:"explodeStep,omitempty"`
+	IncludeCoincidence bool             `json:"includeCoincidence,omitempty"`
+	// port-assembly-ext
+	MinValue        float64                     `json:"minValue,omitempty"`
+	MaxValue        float64                     `json:"maxValue,omitempty"`
+	Ratio           float64                     `json:"ratio,omitempty"`
+	RatioA          float64                     `json:"ratioA,omitempty"`
+	RatioB          float64                     `json:"ratioB,omitempty"`
+	Reverse         bool                        `json:"reverse,omitempty"`
+	SlotLength      float64                     `json:"slotLength,omitempty"`
+	SlotMode        string                      `json:"slotMode,omitempty"`
+	UseAngleLimits  bool                        `json:"useAngleLimits,omitempty"`
+	MateParams      *MateInput                  `json:"mateParams,omitempty"`
+	Mirror          *cad.MirrorComponentOptions `json:"mirror,omitempty"`
+	ReattachMates   bool                        `json:"reattachMates,omitempty"`
+	CopyWithMates   *cad.CopyWithMatesOptions   `json:"copyWithMates,omitempty"`
+	AssemblyFeature *AssemblyFeatureInput       `json:"assemblyFeature,omitempty"`
+	FeatureID       string                      `json:"featureId,omitempty"`
+	MinClearance    float64                     `json:"minClearance,omitempty"`
+	IgnoreTouching  bool                        `json:"ignoreTouching,omitempty"`
+	MaxDeviation    float64                     `json:"maxDeviation,omitempty"`
+	AlignedTol      float64                     `json:"alignedTol,omitempty"`
+	AngleTolDeg     float64                     `json:"angleTolDeg,omitempty"`
+	CheckOpts       *mcpAssemblyCheckOpts       `json:"checkOpts,omitempty"`
+	Toolbox         *cad.ToolboxSpec            `json:"toolbox,omitempty"`
+}
+
+// port-assembly-ext
+type mcpAssemblyCheckOpts struct {
+	MinClearance   float64 `json:"minClearance,omitempty"`
+	IgnoreTouching bool    `json:"ignoreTouching,omitempty"`
+	MaxDeviation   float64 `json:"maxDeviation,omitempty"`
+	AlignedTol     float64 `json:"alignedTol,omitempty"`
+	AngleTolDeg    float64 `json:"angleTolDeg,omitempty"`
 }
 
 func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
@@ -2351,6 +2383,288 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 			"boundsMax":      vec3Arr(mp.BoundsMax),
 		}), nil
 
+	// port-assembly-ext
+	case "mirror":
+		opts := args.Mirror
+		if opts == nil && len(args.Params) > 0 {
+			var pOpts cad.MirrorComponentOptions
+			if err := json.Unmarshal(args.Params, &pOpts); err == nil && len(pOpts.SourceCompIDs) > 0 {
+				opts = &pOpts
+			}
+		}
+		if opts == nil {
+			return nil, mcp.InvalidParamsError("mirror options are required")
+		}
+		snap, err := a.svc.MirrorComponent(*opts)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+
+	case "replace":
+		in := ReplaceComponentInput{
+			CompID:        args.ComponentID,
+			SourceDocID:   args.SourceDocID,
+			SourcePath:    args.SourcePath,
+			PresetKind:    args.PresetKind,
+			ToolboxSpec:   args.Toolbox,
+			Name:          args.Name,
+			ReattachMates: args.ReattachMates,
+		}
+		if args.ConfigurationID != nil {
+			in.ConfigurationID = *args.ConfigurationID
+		}
+		if len(args.Params) > 0 {
+			var pIn ReplaceComponentInput
+			if err := json.Unmarshal(args.Params, &pIn); err == nil {
+				if in.CompID == "" {
+					in.CompID = pIn.CompID
+				}
+				if in.SourceDocID == "" {
+					in.SourceDocID = pIn.SourceDocID
+				}
+				if in.SourcePath == "" {
+					in.SourcePath = pIn.SourcePath
+				}
+				if in.PresetKind == "" {
+					in.PresetKind = pIn.PresetKind
+				}
+				if in.ToolboxSpec == nil {
+					in.ToolboxSpec = pIn.ToolboxSpec
+				}
+				if in.Name == "" {
+					in.Name = pIn.Name
+				}
+				if in.ConfigurationID == "" {
+					in.ConfigurationID = pIn.ConfigurationID
+				}
+				if !in.ReattachMates {
+					in.ReattachMates = pIn.ReattachMates
+				}
+			}
+		}
+		res, err := a.svc.ReplaceComponent(in)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(map[string]any{
+			"componentId":      res.CompID,
+			"preservedMateIds": res.PreservedMateIDs,
+			"repairedMateIds":  res.RepairedMateIDs,
+			"brokenMateIds":    res.BrokenMateIDs,
+		}), nil
+
+	case "copy_with_mates":
+		opts := args.CopyWithMates
+		if opts == nil && len(args.Params) > 0 {
+			var pOpts cad.CopyWithMatesOptions
+			if err := json.Unmarshal(args.Params, &pOpts); err == nil && pOpts.SourceCompID != "" {
+				opts = &pOpts
+			}
+		}
+		if opts == nil {
+			return nil, mcp.InvalidParamsError("copyWithMates options are required")
+		}
+		snap, err := a.svc.CopyWithMates(*opts)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+
+	case "assembly_cut", "assembly_hole_series":
+		af := args.AssemblyFeature
+		if af == nil && len(args.Params) > 0 {
+			var pFeat AssemblyFeatureInput
+			if err := json.Unmarshal(args.Params, &pFeat); err == nil {
+				af = &pFeat
+			}
+		}
+		if af == nil {
+			return nil, mcp.InvalidParamsError("assemblyFeature is required")
+		}
+		in := *af
+		if strings.TrimSpace(in.Kind) == "" {
+			if strings.EqualFold(strings.TrimSpace(args.Action), "assembly_hole_series") {
+				in.Kind = string(cad.AsmFeatHoleSeries)
+			} else {
+				in.Kind = string(cad.AsmFeatExtrudeCut)
+			}
+		}
+		snap, err := a.svc.AddAssemblyFeature(in)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+
+	case "delete_assembly_feature":
+		fid := args.FeatureID
+		if fid == "" && len(args.Params) > 0 {
+			var p struct {
+				FeatureID string `json:"featureId"`
+			}
+			if err := json.Unmarshal(args.Params, &p); err == nil {
+				fid = p.FeatureID
+			}
+		}
+		if _, err := a.svc.DeleteAssemblyFeature(fid); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
+	case "suppress_assembly_feature":
+		fid := args.FeatureID
+		if fid == "" && len(args.Params) > 0 {
+			var p struct {
+				FeatureID string `json:"featureId"`
+			}
+			if err := json.Unmarshal(args.Params, &p); err == nil {
+				fid = p.FeatureID
+			}
+		}
+		if _, err := a.svc.ToggleAssemblyFeatureSuppress(fid); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(fid)), nil
+
+	case "clearance":
+		cOpts := cad.ClearanceOptions{
+			MinClearance:   args.MinClearance,
+			IgnoreTouching: args.IgnoreTouching,
+		}
+		if args.CheckOpts != nil {
+			if args.CheckOpts.MinClearance > 0 {
+				cOpts.MinClearance = args.CheckOpts.MinClearance
+			}
+			if args.CheckOpts.IgnoreTouching {
+				cOpts.IgnoreTouching = true
+			}
+		}
+		if len(args.Params) > 0 {
+			var pOpts cad.ClearanceOptions
+			if err := json.Unmarshal(args.Params, &pOpts); err == nil {
+				if pOpts.MinClearance > 0 {
+					cOpts.MinClearance = pOpts.MinClearance
+				}
+				if pOpts.IgnoreTouching {
+					cOpts.IgnoreTouching = true
+				}
+				if len(pOpts.ComponentIDs) > 0 {
+					cOpts.ComponentIDs = pOpts.ComponentIDs
+				}
+			}
+		}
+		res, err := a.svc.CheckAssemblyClearance(cOpts)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		pairs := make([]map[string]any, 0, len(res.Pairs))
+		for _, p := range res.Pairs {
+			pairs = append(pairs, map[string]any{
+				"compA":    p.CompA,
+				"compB":    p.CompB,
+				"nameA":    p.NameA,
+				"nameB":    p.NameB,
+				"distance": round4(p.Distance),
+				"pointA":   vec3Arr(p.PointA),
+				"pointB":   vec3Arr(p.PointB),
+				"status":   p.Status,
+			})
+		}
+		return mcp.JSONResult(map[string]any{
+			"threshold":      round4(res.Threshold),
+			"minDistance":    round4(res.MinDistance),
+			"violationCount": res.ViolationCount,
+			"pairs":          pairs,
+			"summary":        res.Summary,
+		}), nil
+
+	case "hole_alignment":
+		hOpts := cad.HoleAlignmentOptions{
+			MaxDeviation: args.MaxDeviation,
+			AlignedTol:   args.AlignedTol,
+			AngleTolDeg:  args.AngleTolDeg,
+		}
+		if args.CheckOpts != nil {
+			if args.CheckOpts.MaxDeviation > 0 {
+				hOpts.MaxDeviation = args.CheckOpts.MaxDeviation
+			}
+			if args.CheckOpts.AlignedTol > 0 {
+				hOpts.AlignedTol = args.CheckOpts.AlignedTol
+			}
+			if args.CheckOpts.AngleTolDeg > 0 {
+				hOpts.AngleTolDeg = args.CheckOpts.AngleTolDeg
+			}
+		}
+		if len(args.Params) > 0 {
+			var pOpts cad.HoleAlignmentOptions
+			if err := json.Unmarshal(args.Params, &pOpts); err == nil {
+				if pOpts.MaxDeviation > 0 {
+					hOpts.MaxDeviation = pOpts.MaxDeviation
+				}
+				if pOpts.AlignedTol > 0 {
+					hOpts.AlignedTol = pOpts.AlignedTol
+				}
+				if pOpts.AngleTolDeg > 0 {
+					hOpts.AngleTolDeg = pOpts.AngleTolDeg
+				}
+			}
+		}
+		res, err := a.svc.CheckHoleAlignment(hOpts)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		pairs := make([]map[string]any, 0, len(res.Pairs))
+		for _, p := range res.Pairs {
+			pairs = append(pairs, map[string]any{
+				"compA":        p.CompA,
+				"compB":        p.CompB,
+				"nameA":        p.NameA,
+				"nameB":        p.NameB,
+				"diameterA":    round4(p.DiameterA),
+				"diameterB":    round4(p.DiameterB),
+				"misalignment": round4(p.Misalignment),
+				"angleDiffDeg": round4(p.AngleDiffDeg),
+				"pointA":       vec3Arr(p.PointA),
+				"pointB":       vec3Arr(p.PointB),
+				"status":       p.Status,
+			})
+		}
+		return mcp.JSONResult(map[string]any{
+			"maxDeviation":    round4(res.MaxDeviation),
+			"alignedCount":    res.AlignedCount,
+			"misalignedCount": res.MisalignedCount,
+			"pairs":           pairs,
+			"summary":         res.Summary,
+		}), nil
+
+	case "toolbox_catalog":
+		return mcp.JSONResult(map[string]any{
+			"catalog": a.svc.ToolboxCatalog(),
+		}), nil
+
+	case "insert_toolbox":
+		tb := args.Toolbox
+		if tb == nil && len(args.Params) > 0 {
+			var pSpec cad.ToolboxSpec
+			if err := json.Unmarshal(args.Params, &pSpec); err == nil && pSpec.Kind != "" {
+				tb = &pSpec
+			}
+		}
+		if tb == nil {
+			return nil, mcp.InvalidParamsError("toolbox spec is required")
+		}
+		snap, err := a.svc.InsertToolboxComponent(InsertToolboxInput{
+			Spec:   *tb,
+			Pos:    parseVec3(args.Pos),
+			HasPos: len(args.Pos) == 3,
+			Fixed:  args.Fixed,
+			Name:   args.Name,
+		})
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+
 	case "inspect":
 		a.svc.mu.Lock()
 		t, rerr := a.svc.requireAssemblyTab()
@@ -2406,6 +2720,14 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 		addAssemblyStyle(item, c, false)
 		if c.EmbeddedAssembly != nil {
 			item["rigid"], item["leafCount"] = true, counts[c.ID]
+		}
+		// port-assembly-ext
+		if c.Mirrored {
+			item["mirrored"] = true
+		}
+		if c.ToolboxSpec != nil {
+			tbCopy := *c.ToolboxSpec
+			item["toolbox"] = tbCopy
 		}
 		if t.asmBuild != nil {
 			if bc, ok := t.asmBuild.ByID[c.ID]; ok && bc != nil {
@@ -2464,11 +2786,29 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 		}
 		mates = append(mates, item)
 	}
+	// port-assembly-ext
+	features := make([]map[string]any, 0, len(t.asmDoc.Features))
+	for _, f := range t.asmDoc.Features {
+		if f == nil {
+			continue
+		}
+		fItem := map[string]any{
+			"id":         f.ID,
+			"name":       f.Name,
+			"kind":       string(f.Kind),
+			"suppressed": f.Suppressed,
+		}
+		if f.Error != "" {
+			fItem["error"] = f.Error
+		}
+		features = append(features, fItem)
+	}
 	out := map[string]any{
 		"docId":      t.id,
 		"title":      t.asmDoc.Title,
 		"components": comps,
 		"mates":      mates,
+		"features":   features,
 	}
 	out["revision"] = t.rev
 	if len(instances) > 0 {

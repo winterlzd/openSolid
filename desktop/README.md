@@ -12,6 +12,7 @@ desktop/
 ├── service.go               # Solid Go RPC 服务（零件建模/评估/导出、文件与对话框操作）
 ├── service_workspace.go     # 多文档工作区管理（.osd/.osa/.osdrw 标签页、独立撤销栈、关联刷新）
 ├── service_assembly.go      # 装配体 RPC 服务（插件、配合预览/求解、软拖动、阵列、爆炸、干涉、质量、剖面、导出）
+├── service_assembly_ext.go  # 装配体扩展 RPC（镜像/替换/随配合复制、装配体切除/孔系列、间隙/孔对齐与 ISO/GB 标准件库）
 ├── service_drawing.go       # 工程图 RPC 服务（多图纸、视图、BOM、序号、中心符号线、尺寸/注释、PDF/SVG/DXF 导出）
 ├── service_drawing_ext.go   # 工程图高级视图、详图与制造注释/表格 RPC/MCP（辅助、断开、局部剖、剪裁、交替位置、阶梯/半剖/旋转剖、相切边、区域剖面线、坐标/倒角尺寸、模型项目导入、焊接符号、孔标注、中心线、孔表与修订表）
 ├── mcp_server.go            # 本地 MCP Server 装配（默认 127.0.0.1:1206、11 个高杠杆工具、3 资源、1 提示词）
@@ -58,6 +59,9 @@ desktop/
 │   ├── document.go          # .osd JSON 文档序列化（兼容读取 v1–v17，普通零件仍写 v3）
 │   ├── assembly.go          # .osa 装配体文档模型、零部件解析、线性/圆周阵列、爆炸位姿与内置预设件
 │   ├── assembly_solver.go   # SE(3) 刚体配合求解器（标准、限位与传动配合，LM 迭代、QR 自由度分析与软拖动）
+│   ├── assembly_mates_ext.go # 扩展高级/机械配合（轮廓中心、槽口、铰链、线性耦合）
+│   ├── assembly_features.go # 镜像/替换/随配合复制、特征驱动阵列、装配体切除/孔系列、间隙与孔对齐评估
+│   ├── toolbox.go           # ISO/GB 标准件参数化生成器（GB/T 5782 螺栓、ISO 4762 螺钉、ISO 4032 螺母、ISO 7089 垫圈、608/6000–6206 轴承）
 │   ├── assembly_eval.go     # 装配体干涉检查（含同轴柱面弦差过滤）、质量属性、剖面与多实体导出
 │   ├── drawing.go           # .osdrw 工程图文档模型、图纸规格（A4–A0）、标题栏、标准三视图、BOM 与自动序号
 │   ├── drawing_hlr.go       # 纯 Go 2D HLR/HLV 消隐与轮廓线投影、剖面线生成与局部视图裁剪

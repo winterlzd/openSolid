@@ -81,6 +81,10 @@ func prepareAssemblyForMarshal(a *AssemblyDoc) *AssemblyDoc {
 	if cp.Patterns == nil {
 		cp.Patterns = []*ComponentPattern{}
 	}
+	// port-assembly-ext
+	if cp.Features == nil {
+		cp.Features = []*AssemblyFeature{}
+	}
 	if cp.ExplodedViews == nil {
 		cp.ExplodedViews = []*ExplodedView{}
 	}
@@ -122,6 +126,10 @@ func (a *AssemblyDoc) normalizeLoaded() error {
 	}
 	if a.Patterns == nil {
 		a.Patterns = []*ComponentPattern{}
+	}
+	// port-assembly-ext
+	if a.Features == nil {
+		a.Features = []*AssemblyFeature{}
 	}
 	if a.ExplodedViews == nil {
 		a.ExplodedViews = []*ExplodedView{}
@@ -310,6 +318,10 @@ func checkAssemblyNode(doc *AssemblyDoc, depth int, nested bool, ancestors map[*
 
 func patternExtraCopies(pat *ComponentPattern) (int, bool) {
 	if pat == nil || pat.Suppressed || len(pat.SourceIDs) == 0 {
+		return 0, true
+	}
+	// port-assembly-ext
+	if pat.Kind == "pattern_driven" {
 		return 0, true
 	}
 	if pat.Kind == "circular" {

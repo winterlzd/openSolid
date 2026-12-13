@@ -3579,3 +3579,141 @@ func TestMCPDrawingViewsExtWorkflow(t *testing.T) {
 		t.Fatalf("expected hatchCount=0 and weldCount=0 after delete_annotation, got %+v", inspAfter)
 	}
 }
+
+// port-assembly-ext
+func TestMCPAssemblyExtAndUndoRedo(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+
+	// 1. Create an assembly, query Toolbox catalog, and insert an ISO M8 hex bolt.
+	c.mustTool("workspace", map[string]any{"action": "new", "docKind": "assembly"})
+	cat := c.mustTool("assembly", map[string]any{"action": "toolbox_catalog"})
+	catList, _ := cat["catalog"].([]any)
+	if len(catList) != 5 {
+		t.Fatalf("expected 5 toolbox families via MCP, got %d", len(catList))
+	}
+	boltRes := c.mustTool("assembly", map[string]any{
+		"action":  "insert_toolbox",
+		"toolbox": map[string]any{"kind": "hex_bolt", "size": "M8", "length": 30},
+		"pos":     []float64{120, 0, 0},
+		"fixed":   true,
+	})
+	if str(boltRes, "createdId") == "" {
+		t.Fatalf("expected createdId for insert_toolbox")
+	}
+
+	// 2. Insert two plates and add a Profile Center mate with 15 mm offset!
+	p1 := c.mustTool("assembly", map[string]any{"action": "insert", "presetKind": "plate", "pos": []float64{0, 0, 0}, "fixed": true})
+	c1ID := str(p1, "createdId")
+	p2 := c.mustTool("assembly", map[string]any{"action": "insert", "presetKind": "plate", "pos": []float64{30, -15, 60}, "fixed": false})
+	c2ID := str(p2, "createdId")
+
+	c.mustTool("assembly", map[string]any{
+		"action":   "mate",
+		"mateKind": "profile_center",
+		"refA":     map[string]any{"componentId": c1ID, "refKind": "plane", "localPoint": map[string]any{"x": 0, "y": 0, "z": 12}, "localNormal": map[string]any{"x": 0, "y": 0, "z": 1}},
+		"refB":     map[string]any{"componentId": c2ID, "refKind": "plane", "localPoint": map[string]any{"x": 0, "y": 0, "z": 0}, "localNormal": map[string]any{"x": 0, "y": 0, "z": 1}},
+		"value":    15,
+		"params":   map[string]any{"alignment": "aligned", "lockRotation": true},
+	})
+
+	// 3. Check hole alignment between the two stacked plates (both have central Ø20 hole at X=0, Y=0!).
+	ha := c.mustTool("assembly", map[string]any{
+		"action": "hole_alignment",
+		"params": map[string]any{"maxDeviation": 5, "alignedTol": 0.05},
+	})
+	if num(ha, "alignedCount") < 1 {
+		t.Fatalf("expected >=1 aligned hole pair between stacked plates, got %+v", ha)
+	}
+
+	// 4. Check clearance (gap is 15 mm, threshold 20 mm => violation; threshold 10 mm => pass).
+	clr := c.mustTool("assembly", map[string]any{
+		"action": "clearance",
+		"params": map[string]any{"minClearance": 20},
+	})
+	if num(clr, "violationCount") < 1 {
+		t.Fatalf("expected clearance violation below 20 mm, got %+v", clr)
+	}
+
+	// 5. Add Assembly Extruded Cut across c1 & verify volume drops and Undo/Redo restores!
+	beforeInsp := c.mustTool("assembly", map[string]any{"action": "inspect"})
+	volBefore := num(beforeInsp, "totalVolume")
+	cutRes := c.mustTool("assembly", map[string]any{
+		"action": "assembly_cut",
+		"params": map[string]any{
+			"kind":          "extrude_cut",
+			"standardPlane": "Front",
+			"planeOrigin":   map[string]any{"x": 0, "y": 0, "z": 12},
+			"profileKind":   "rect",
+			"center":        map[string]any{"x": 20, "y": 0},
+			"width":         10,
+			"height":        10,
+			"through":       true,
+			"scopeCompIds":  []string{c1ID},
+		},
+	})
+	cutID := str(cutRes, "createdId")
+	if cutID == "" {
+		t.Fatalf("expected createdId for assembly_cut")
+	}
+	afterCut := c.mustTool("assembly", map[string]any{"action": "inspect"})
+	volAfter := num(afterCut, "totalVolume")
+	if volAfter >= volBefore-500 {
+		t.Fatalf("expected assembly cut to reduce volume: before=%.2f after=%.2f", volBefore, volAfter)
+	}
+
+	// 6. Mirror opposite-hand, then Undo twice (undo mirror + undo assembly_cut) and Redo!
+	mirRes := c.mustTool("assembly", map[string]any{
+		"action": "mirror",
+		"params": map[string]any{
+			"sourceCompIds":      []string{c1ID},
+			"standardPlane":      "Right",
+			"createOppositeHand": true,
+		},
+	})
+	if str(mirRes, "createdId") == "" {
+		t.Fatalf("expected createdId for mirror")
+	}
+	c.mustTool("workspace", map[string]any{"action": "undo"}) // undo mirror
+	c.mustTool("workspace", map[string]any{"action": "undo"}) // undo assembly_cut
+	afterUndo := c.mustTool("assembly", map[string]any{"action": "inspect"})
+	if math.Abs(num(afterUndo, "totalVolume")-volBefore) > 5.0 {
+		t.Fatalf("expected undo to restore volume %.2f, got %.2f", volBefore, num(afterUndo, "totalVolume"))
+	}
+	c.mustTool("workspace", map[string]any{"action": "redo"}) // redo assembly_cut
+	afterRedo := c.mustTool("assembly", map[string]any{"action": "inspect"})
+	if math.Abs(num(afterRedo, "totalVolume")-volAfter) > 5.0 {
+		t.Fatalf("expected redo to restore cut volume %.2f, got %.2f", volAfter, num(afterRedo, "totalVolume"))
+	}
+
+	// Suppress & delete assembly feature.
+	c.mustTool("assembly", map[string]any{"action": "suppress_assembly_feature", "featureId": cutID})
+	c.mustTool("assembly", map[string]any{"action": "delete_assembly_feature", "featureId": cutID})
+
+	// 7. Copy with mates & Replace component.
+	cwmRes := c.mustTool("assembly", map[string]any{
+		"action": "copy_with_mates",
+		"params": map[string]any{"sourceCompId": c2ID, "offset": map[string]any{"x": 90, "y": 0, "z": 0}},
+	})
+	copiedID := str(cwmRes, "createdId")
+	if copiedID == "" {
+		t.Fatalf("expected createdId for copy_with_mates")
+	}
+	repRes := c.mustTool("assembly", map[string]any{
+		"action":        "replace",
+		"componentId":   copiedID,
+		"presetKind":    "block",
+		"reattachMates": true,
+	})
+	if str(repRes, "componentId") != copiedID {
+		t.Fatalf("unexpected replace result: %+v", repRes)
+	}
+
+	// 8. Verify MCP inspect payload contains no raw vertex/triangle mesh arrays!
+	rawInspect, _ := json.Marshal(afterRedo)
+	for _, forbidden := range []string{"positions", "normals", "indices", "verts"} {
+		if strings.Contains(strings.ToLower(string(rawInspect)), `"`+forbidden+`"`) {
+			t.Fatalf("MCP inspect leaked raw mesh field %q", forbidden)
+		}
+	}
+}

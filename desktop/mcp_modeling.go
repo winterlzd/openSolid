@@ -3035,6 +3035,71 @@ func (args mcpAssemblyArgs) mateInput() (MateInput, error) {
 	if args.Value != nil {
 		in.Value = *args.Value
 	}
+	// port-assembly-ext
+	kind := cad.MateKind(strings.TrimSpace(in.Kind))
+	if cad.IsExtendedMateKind(kind) {
+		in.MinValue = args.MinValue
+		in.MaxValue = args.MaxValue
+		in.Ratio = args.Ratio
+		in.RatioA = args.RatioA
+		in.RatioB = args.RatioB
+		in.Reverse = args.Reverse
+		in.SlotLength = args.SlotLength
+		in.SlotMode = args.SlotMode
+		in.UseAngleLimits = args.UseAngleLimits
+		applyMP := func(mp *MateInput) {
+			if mp == nil {
+				return
+			}
+			if mp.Alignment != "" {
+				in.Alignment = mp.Alignment
+			}
+			if mp.Value != 0 {
+				in.Value = mp.Value
+			}
+			if mp.Flip {
+				in.Flip = true
+			}
+			if mp.LockRotation {
+				in.LockRotation = true
+			}
+			if mp.MinValue != 0 {
+				in.MinValue = mp.MinValue
+			}
+			if mp.MaxValue != 0 {
+				in.MaxValue = mp.MaxValue
+			}
+			if mp.Ratio != 0 {
+				in.Ratio = mp.Ratio
+			}
+			if mp.RatioA != 0 {
+				in.RatioA = mp.RatioA
+			}
+			if mp.RatioB != 0 {
+				in.RatioB = mp.RatioB
+			}
+			if mp.Reverse {
+				in.Reverse = true
+			}
+			if mp.SlotLength != 0 {
+				in.SlotLength = mp.SlotLength
+			}
+			if mp.SlotMode != "" {
+				in.SlotMode = mp.SlotMode
+			}
+			if mp.UseAngleLimits {
+				in.UseAngleLimits = true
+			}
+		}
+		applyMP(args.MateParams)
+		if len(args.Params) > 0 {
+			var mp MateInput
+			if err := json.Unmarshal(args.Params, &mp); err == nil {
+				applyMP(&mp)
+			}
+		}
+		return in, nil
+	}
 	if len(args.Params) > 0 && strings.TrimSpace(string(args.Params)) != "null" {
 		var rawMap map[string]json.RawMessage
 		if err := json.Unmarshal(args.Params, &rawMap); err != nil {
@@ -3050,7 +3115,7 @@ func (args mcpAssemblyArgs) mateInput() (MateInput, error) {
 				return MateInput{}, mcp.InvalidParamsError("mate params require numeric min and max")
 			}
 		}
-		if hasBoundKey || cad.MateKind(strings.TrimSpace(in.Kind)).IsLimit() {
+		if hasBoundKey || kind.IsLimit() {
 			var bounds struct {
 				Min *float64 `json:"min"`
 				Max *float64 `json:"max"`
@@ -3060,7 +3125,7 @@ func (args mcpAssemblyArgs) mateInput() (MateInput, error) {
 			}
 			in.Min, in.Max = bounds.Min, bounds.Max
 		}
-	} else if cad.MateKind(strings.TrimSpace(in.Kind)).IsLimit() {
+	} else if kind.IsLimit() {
 		return MateInput{}, mcp.InvalidParamsError("limit mates require params.min and params.max")
 	}
 	return in, nil

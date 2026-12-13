@@ -78,25 +78,39 @@ import {
   type DocKind,
 } from "./ui_tabs";
 import {
+  // port-assembly-ext
+  assemblyFeatureDraftToInput,
   axisCodeToVec,
   formatMateRefLabel,
   hideQuickMatesBar,
   patternDraftToInput,
+  renderAssemblyFeaturePM,
   renderAssemblyMassPM,
   renderAssemblyTree,
+  renderClearancePM,
   renderComponentPatternPM,
+  renderCopyWithMatesPM,
   renderExplodedViewPM,
+  renderHoleAlignmentPM,
   renderInsertComponentPM,
+  renderMirrorComponentPM,
+  renderReplaceComponentPM,
+  renderToolboxBrowser,
   showComponentConfiguration,
   renderInterferencePM,
   renderMatePM,
   renderMoveRotateComponentPM,
   showQuickMatesBar,
+  type AssemblyFeatureDraft,
   type ComponentPatternDraft,
+  type CopyWithMatesDraft,
   type ExplodeDraft,
   type InsertComponentDraft,
   type MateDraft,
+  type MirrorComponentDraft,
   type MoveRotateDraft,
+  type ReplaceComponentDraft,
+  type ToolboxDraft,
 } from "./ui_assembly";
 import {
   makeDrawingViewInput,
@@ -281,8 +295,88 @@ let currentViewName = "等轴测";
 let lastDocId = "";
 let lastDocType: DocKind = "part";
 
-type AsmPanelMode = null | "insert" | "mate" | "move" | "explode" | "pattern" | "interference" | "asmMass";
+// port-assembly-ext
+type AsmPanelMode =
+  | null
+  | "insert"
+  | "mate"
+  | "move"
+  | "explode"
+  | "pattern"
+  | "interference"
+  | "asmMass"
+  | "mirror"
+  | "replace"
+  | "copyWithMates"
+  | "asmFeature"
+  | "clearance"
+  | "holeAlignment"
+  | "toolbox";
 let asmPanel: AsmPanelMode = null;
+
+let mirrorDraft: MirrorComponentDraft = {
+  sourceCompIds: [],
+  standardPlane: "Right",
+  createOppositeHand: false,
+};
+
+let replaceDraft: ReplaceComponentDraft = {
+  compId: "",
+  mode: "preset",
+  sourceDocId: "",
+  presetKind: "block",
+  reattachMates: true,
+  lastResult: null,
+};
+
+let copyWithMatesDraft: CopyWithMatesDraft = {
+  sourceCompId: "",
+  mateIds: [],
+  offset: { x: 40, y: 0, z: 0 },
+};
+
+let asmFeatureDraft: AssemblyFeatureDraft = {
+  kind: "extrude_cut",
+  standardPlane: "Front",
+  planeOffset: 0,
+  profileKind: "circle",
+  centerX: 0,
+  centerY: 0,
+  width: 20,
+  height: 20,
+  radius: 8,
+  depth: 40,
+  through: true,
+  midplane: false,
+  holeStandard: "ISO",
+  holeSize: "M8",
+  holeType: "hole",
+  holeDiameter: 9,
+  autoSelect: true,
+  scopeCompIds: [],
+};
+
+let clearanceMin = 2.0;
+let clearanceIgnoreTouching = true;
+let clearanceRunning = false;
+let clearanceResult: Awaited<ReturnType<typeof Solid.checkAssemblyClearance>> | null = null;
+
+let holeAlignMaxDev = 5.0;
+let holeAlignRunning = false;
+let holeAlignResult: Awaited<ReturnType<typeof Solid.checkHoleAlignment>> | null = null;
+
+let toolboxCatalogCache: Awaited<ReturnType<typeof Solid.toolboxCatalog>> = [];
+let toolboxDraft: ToolboxDraft = { kind: "hex_bolt", size: "M8", length: 30 };
+
+async function ensureToolboxCatalog() {
+  if (toolboxCatalogCache.length > 0) return toolboxCatalogCache;
+  try {
+    toolboxCatalogCache = await Solid.toolboxCatalog();
+  } catch {
+    toolboxCatalogCache = [];
+  }
+  return toolboxCatalogCache;
+}
 
 let insertDraft: InsertComponentDraft = {
   mode: "preset",
@@ -1861,6 +1955,35 @@ function render() {
       ? (body: HTMLElement) => renderDrawingViewPaletteInto(body)
       : undefined;
 
+  // port-assembly-ext: ISO/GB Toolbox browser inside Task Pane Library tab when editing an assembly
+  const customLibraryRenderer =
+    docType === "assembly"
+      ? (body: HTMLElement) => {
+          const draw = () => {
+            renderToolboxBrowser(body, toolboxCatalogCache, toolboxDraft, {
+              update(patch) {
+                toolboxDraft = { ...toolboxDraft, ...patch };
+                draw();
+              },
+              async insert(spec) {
+                try {
+                  const res = await Solid.insertToolboxComponent({ spec, pos: { x: 0, y: 0, z: 0 }, hasPos: false, fixed: false });
+                  apply(res);
+                  vp.fit();
+                } catch (err) {
+                  showToast(err, true);
+                }
+              },
+            });
+          };
+          if (toolboxCatalogCache.length === 0) {
+            void ensureToolboxCatalog().then(draw);
+          } else {
+            draw();
+          }
+        }
+      : undefined;
+
   renderTaskPane(
     {
       activeTab: taskPaneTab,
@@ -1877,6 +2000,7 @@ function render() {
         void runCommand(cmd);
       },
       customViewsRenderer,
+      customLibraryRenderer,
     },
   );
 
@@ -2186,6 +2310,25 @@ function renderTreePanel() {
         },
         openInsertPM() {
           void runCommand("asm:insert");
+        },
+        // port-assembly-ext
+        mirrorComponent(compId) {
+          selectedAsmCompIds = [compId];
+          void runCommand("asm:mirror");
+        },
+        replaceComponent(compId) {
+          selectedAsmCompIds = [compId];
+          void runCommand("asm:replace");
+        },
+        copyWithMates(compId) {
+          selectedAsmCompIds = [compId];
+          void runCommand("asm:copyWithMates");
+        },
+        toggleAsmFeatureSuppress(featId) {
+          void Solid.toggleAssemblyFeatureSuppress(featId).then(apply).catch((err) => showToast(err, true));
+        },
+        deleteAsmFeature(featId) {
+          void Solid.deleteAssemblyFeature(featId).then(apply).catch((err) => showToast(err, true));
         },
       },
     );
@@ -5515,9 +5658,19 @@ function buildMateInputFromDraft(): MateInput | null {
     refC: mateDraft.refs[2]?.ref,
     refD: mateDraft.refs[3]?.ref,
     alignment: mateDraft.alignment,
-    value: mateDraft.kind === "distance" || mateDraft.kind === "angle" || isMechanical(mateDraft.kind) ? mateDraft.value : 0,
+    value: mateDraft.kind === "distance" || mateDraft.kind === "angle" || isMechanical(mateDraft.kind) || mateDraft.kind === "profile_center" || mateDraft.kind === "slot" ? mateDraft.value : 0,
     flip: mateDraft.flip && (!isLimit(mateDraft.kind) || canFlipLimit(mateDraft.kind, mateDraft.refs.map(r => r.ref))),
-    lockRotation: mateDraft.kind === "concentric" ? mateDraft.lockRotation : false,
+    lockRotation: mateDraft.kind === "concentric" || mateDraft.kind === "profile_center" ? mateDraft.lockRotation : false,
+    // port-assembly-ext
+    minValue: mateDraft.minValue ?? 0,
+    maxValue: mateDraft.maxValue ?? 0,
+    ratio: mateDraft.ratio ?? 0,
+    ratioA: mateDraft.ratioA ?? 0,
+    ratioB: mateDraft.ratioB ?? 0,
+    reverse: mateDraft.reverse ?? false,
+    slotLength: mateDraft.slotLength ?? 0,
+    slotMode: mateDraft.slotMode ?? "",
+    useAngleLimits: mateDraft.useAngleLimits ?? false,
   };
 }
 
@@ -5603,11 +5756,21 @@ function openEditMatePM(m: MateView) {
     previewError: m.error,
     refs,
     kind: m.kind,
-    availableKinds: ["coincident", "parallel", "perpendicular", "tangent", "concentric", "lock", "distance", "angle", "limitDistance", "limitAngle", "symmetric", "width"],
+    // port-assembly-ext
+    availableKinds: ["coincident", "parallel", "perpendicular", "tangent", "concentric", "lock", "distance", "angle", "limitDistance", "limitAngle", "symmetric", "width", "profile_center", "gear", "rack", "screw", "slot", "hinge", "linear_coupler"],
     alignment: m.alignment === "aligned" ? "aligned" : "antiAligned",
     value: m.value || 0,
     flip: !!m.flip,
     lockRotation: !!m.lockRotation,
+    minValue: m.minValue,
+    maxValue: m.maxValue,
+    ratio: m.ratio,
+    ratioA: m.ratioA,
+    ratioB: m.ratioB,
+    reverse: !!m.reverse,
+    slotLength: m.slotLength,
+    slotMode: (m.slotMode as MateDraft["slotMode"]) || "free",
+    useAngleLimits: !!m.useAngleLimits,
   };
   asmPanel = "mate";
   managerTab = "props";
@@ -5797,16 +5960,94 @@ async function handleAssemblyCommand(id: string) {
     return;
   }
 
-  if (id === "asm:linearPattern" || id === "asm:circularPattern") {
+  // port-assembly-ext
+  if (id === "asm:linearPattern" || id === "asm:circularPattern" || id === "asm:drivenPattern") {
+    const topComps = asm.components.filter((c) => !c.patternId);
     const defaultSrc = selectedAsmCompIds.length
       ? [...selectedAsmCompIds]
-      : asm.components[0] ? [asm.components[0].id] : [];
+      : topComps[0] ? [topComps[0].id] : [];
+    const hostId = topComps.find((c) => !c.rigid && !defaultSrc.includes(c.id))?.id ?? topComps.find((c) => !c.rigid)?.id ?? "";
     patternDraft = {
       ...patternDraft,
-      kind: id === "asm:circularPattern" ? "circular" : "linear",
+      kind: id === "asm:circularPattern" ? "circular" : id === "asm:drivenPattern" ? "pattern_driven" : "linear",
       sourceIds: defaultSrc,
+      hostCompId: patternDraft.hostCompId || hostId,
     };
     asmPanel = "pattern";
+    managerTab = "props";
+    render();
+    return;
+  }
+
+  if (id === "asm:mirror") {
+    const topComps = asm.components.filter((c) => !c.patternId && !c.rigid);
+    mirrorDraft = {
+      ...mirrorDraft,
+      sourceCompIds: selectedAsmCompIds.length ? [...selectedAsmCompIds] : (topComps[0] ? [topComps[0].id] : []),
+    };
+    asmPanel = "mirror";
+    managerTab = "props";
+    render();
+    return;
+  }
+
+  if (id === "asm:replace") {
+    const topComps = asm.components.filter((c) => !c.patternId && !c.rigid);
+    const openParts = (snap.tabs ?? []).filter((t) => t.kind === "part");
+    replaceDraft = {
+      ...replaceDraft,
+      compId: selectedAsmCompIds[0] || topComps[0]?.id || "",
+      mode: openParts.length > 0 ? "openDoc" : "preset",
+      sourceDocId: openParts[0]?.id ?? "",
+      lastResult: null,
+    };
+    asmPanel = "replace";
+    managerTab = "props";
+    render();
+    return;
+  }
+
+  if (id === "asm:copyWithMates") {
+    const topComps = asm.components.filter((c) => !c.patternId);
+    copyWithMatesDraft = {
+      ...copyWithMatesDraft,
+      sourceCompId: selectedAsmCompIds[0] || topComps[0]?.id || "",
+      mateIds: [],
+    };
+    asmPanel = "copyWithMates";
+    managerTab = "props";
+    render();
+    return;
+  }
+
+  if (id === "asm:extrudeCut" || id === "asm:holeSeries") {
+    asmFeatureDraft = {
+      ...asmFeatureDraft,
+      kind: id === "asm:holeSeries" ? "hole_series" : "extrude_cut",
+    };
+    asmPanel = "asmFeature";
+    managerTab = "props";
+    render();
+    return;
+  }
+
+  if (id === "asm:clearance") {
+    asmPanel = "clearance";
+    managerTab = "props";
+    render();
+    return;
+  }
+
+  if (id === "asm:holeAlignment") {
+    asmPanel = "holeAlignment";
+    managerTab = "props";
+    render();
+    return;
+  }
+
+  if (id === "asm:toolbox") {
+    await ensureToolboxCatalog();
+    asmPanel = "toolbox";
     managerTab = "props";
     render();
     return;
@@ -5889,6 +6130,10 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
         } catch (err) {
           showToast(err, true);
         }
+      },
+      // port-assembly-ext
+      openToolbox() {
+        void runCommand("asm:toolbox");
       },
       close() {
         closeAssemblyPanel(false);
@@ -6173,6 +6418,206 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
     managerTab = "props";
     renderManagerTabsOnly();
     renderAssemblyMassPM(panel, asmMassResult, units, () => closeAssemblyPanel(false));
+    return true;
+  }
+
+  // port-assembly-ext
+  if (asmPanel === "mirror") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderMirrorComponentPM(panel, asm.components, mirrorDraft, {
+      update(patch) {
+        mirrorDraft = { ...mirrorDraft, ...patch };
+        renderProps();
+      },
+      async commit() {
+        try {
+          const res = await Solid.mirrorComponent({
+            sourceCompIds: mirrorDraft.sourceCompIds,
+            planeOrigin: { x: 0, y: 0, z: 0 },
+            planeNormal: { x: 0, y: 0, z: 0 },
+            standardPlane: mirrorDraft.standardPlane,
+            createOppositeHand: mirrorDraft.createOppositeHand,
+          });
+          asmPanel = null;
+          managerTab = "tree";
+          apply(res);
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      cancel() {
+        closeAssemblyPanel(false);
+      },
+    });
+    return true;
+  }
+
+  if (asmPanel === "replace") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    const openParts = (snap?.tabs ?? []).filter((t) => t.kind === "part");
+    renderReplaceComponentPM(panel, asm.components, openParts, replaceDraft, {
+      update(patch) {
+        replaceDraft = { ...replaceDraft, ...patch };
+        renderProps();
+      },
+      async commit() {
+        try {
+          const res = await Solid.replaceComponent({
+            compId: replaceDraft.compId,
+            sourceDocId: replaceDraft.mode === "openDoc" ? replaceDraft.sourceDocId : "",
+            presetKind: replaceDraft.mode === "preset" ? replaceDraft.presetKind : "",
+            reattachMates: replaceDraft.reattachMates,
+          });
+          replaceDraft = { ...replaceDraft, lastResult: res };
+          apply(await Solid.stateFor(0));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      cancel() {
+        closeAssemblyPanel(false);
+      },
+    });
+    return true;
+  }
+
+  if (asmPanel === "copyWithMates") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderCopyWithMatesPM(panel, asm, copyWithMatesDraft, units, {
+      update(patch) {
+        copyWithMatesDraft = { ...copyWithMatesDraft, ...patch };
+        renderProps();
+      },
+      async commit() {
+        try {
+          const res = await Solid.copyWithMates({
+            sourceCompId: copyWithMatesDraft.sourceCompId,
+            mateIds: copyWithMatesDraft.mateIds,
+            offset: copyWithMatesDraft.offset,
+          });
+          asmPanel = null;
+          managerTab = "tree";
+          apply(res);
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      cancel() {
+        closeAssemblyPanel(false);
+      },
+    });
+    return true;
+  }
+
+  if (asmPanel === "asmFeature") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderAssemblyFeaturePM(panel, asm.components, asmFeatureDraft, units, {
+      update(patch) {
+        asmFeatureDraft = { ...asmFeatureDraft, ...patch };
+        renderProps();
+      },
+      async commit() {
+        try {
+          const res = await Solid.addAssemblyFeature(assemblyFeatureDraftToInput(asmFeatureDraft));
+          asmPanel = null;
+          managerTab = "tree";
+          apply(res);
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      cancel() {
+        closeAssemblyPanel(false);
+      },
+    });
+    return true;
+  }
+
+  if (asmPanel === "clearance") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderClearancePM(panel, clearanceResult, { minClearance: clearanceMin, ignoreTouching: clearanceIgnoreTouching, running: clearanceRunning }, units, {
+      setMinClearance(v) {
+        clearanceMin = v;
+        renderProps();
+      },
+      setIgnoreTouching(v) {
+        clearanceIgnoreTouching = v;
+        renderProps();
+      },
+      async calculate() {
+        clearanceRunning = true;
+        renderProps();
+        try {
+          clearanceResult = await Solid.checkAssemblyClearance({ minClearance: clearanceMin, ignoreTouching: clearanceIgnoreTouching });
+          showToast(clearanceResult.summary, clearanceResult.violationCount > 0);
+        } catch (err) {
+          showToast(err, true);
+        } finally {
+          clearanceRunning = false;
+          renderProps();
+        }
+      },
+      close() {
+        closeAssemblyPanel(false);
+      },
+    });
+    return true;
+  }
+
+  if (asmPanel === "holeAlignment") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderHoleAlignmentPM(panel, holeAlignResult, { maxDeviation: holeAlignMaxDev, running: holeAlignRunning }, units, {
+      setMaxDeviation(v) {
+        holeAlignMaxDev = v;
+        renderProps();
+      },
+      async calculate() {
+        holeAlignRunning = true;
+        renderProps();
+        try {
+          holeAlignResult = await Solid.checkHoleAlignment({ maxDeviation: holeAlignMaxDev, alignedTol: 0.01, angleTolDeg: 2.0 });
+          showToast(holeAlignResult.summary, holeAlignResult.misalignedCount > 0);
+        } catch (err) {
+          showToast(err, true);
+        } finally {
+          holeAlignRunning = false;
+          renderProps();
+        }
+      },
+      close() {
+        closeAssemblyPanel(false);
+      },
+    });
+    return true;
+  }
+
+  if (asmPanel === "toolbox") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderToolboxBrowser(panel, toolboxCatalogCache, toolboxDraft, {
+      update(patch) {
+        toolboxDraft = { ...toolboxDraft, ...patch };
+        renderProps();
+      },
+      async insert(spec) {
+        try {
+          const res = await Solid.insertToolboxComponent({ spec, pos: { x: 0, y: 0, z: 0 }, hasPos: false, fixed: false });
+          apply(res);
+          vp.fit();
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      close() {
+        closeAssemblyPanel(false);
+      },
+    });
     return true;
   }
 

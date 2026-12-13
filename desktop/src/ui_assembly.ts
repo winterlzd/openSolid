@@ -1,15 +1,22 @@
 import type {
+  // port-assembly-ext
+  AssemblyFeatureInput,
   AssemblyMassResult,
   AssemblyView,
+  ClearanceResult,
   ComponentPattern,
   ComponentView,
   DocTabSummary,
+  HoleAlignmentResult,
   InterferenceView,
   LimitReading,
   MateInferenceView,
   MateInput,
   MateRef,
   MateView,
+  ReplaceComponentResult,
+  ToolboxCatalogItem,
+  ToolboxSpec,
   Vec3,
 } from "./mygo";
 import {
@@ -47,6 +54,11 @@ export const MATE_LABELS: Record<string, { label: string; glyph: string; hint?: 
   rack: { label: "齿轮齿条", glyph: "⇆", hint: "A 为旋转轴，B 为直线或平面法向" },
   screw: { label: "螺旋", glyph: "↻", hint: "两根共轴的旋转参考，每圈行程为导程" },
   width: { label: "宽度", glyph: "⫿", hint: "将凸耳居中于凹槽两面" },
+  // port-assembly-ext
+  profile_center: { label: "轮廓中心", glyph: "⊞", hint: "自动将两矩形/圆形面居中对齐" },
+  slot: { label: "槽口", glyph: "▭", hint: "约束销轴中心沿槽口轴线在长度范围内滑动" },
+  hinge: { label: "铰链", glyph: "⏛", hint: "组合同轴心+重合+可选角度限制" },
+  linear_coupler: { label: "线性耦合", glyph: "⇄", hint: "按比例耦合两零部件沿各自轴线的平动" },
 };
 
 export const PRESET_PARTS: { kind: string; name: string; desc: string }[] = [
@@ -135,6 +147,12 @@ export interface AssemblyTreeHandlers {
   openExplodePM(viewId?: string): void;
   deleteExplodedView(viewId: string): void;
   openInsertPM(): void;
+  // port-assembly-ext
+  mirrorComponent?(compId: string): void;
+  replaceComponent?(compId: string): void;
+  copyWithMates?(compId: string): void;
+  toggleAsmFeatureSuppress?(featId: string): void;
+  deleteAsmFeature?(featId: string): void;
 }
 
 export function renderAssemblyTree(
@@ -392,7 +410,7 @@ export function renderAssemblyTree(
       label: comp.name + (comp.configurationName ? "  [" + comp.configurationName + "]" : ""),
       prefix,
       prefixClass,
-      badge: comp.configurationError ? (comp.rigid ? "重建失效" : "配置失效") : comp.suppressed ? "压缩" : comp.hidden ? "隐藏" : comp.transparent ? "透明" : comp.rigid ? `刚性 · ${leaves.length}` : "",
+      badge: comp.configurationError ? (comp.rigid ? "重建失效" : "配置失效") : comp.suppressed ? "压缩" : comp.hidden ? "隐藏" : comp.transparent ? "透明" : comp.rigid ? `刚性 · ${leaves.length}` : comp.mirrored ? "镜像" : "",
       expandable: true,
       expanded: isExp,
       suppressed: comp.suppressed,
@@ -411,6 +429,12 @@ export function renderAssemblyTree(
           { id: "isolate", label: "孤立", icon: "hideShow" },
           { separator: true },
           { id: "openPart", label: comp.rigid ? "打开源装配体" : "打开零件", icon: comp.rigid ? "assemblyDoc" : "logo", disabled: offline, reason: "仅有内嵌快照" },
+          // port-assembly-ext
+          ...(!comp.rigid ? [
+            { id: "mirror", label: "镜像零部件…", icon: "mirror" },
+            { id: "replace", label: "替换零部件…", icon: "rebuild" },
+            { id: "copyWithMates", label: "随配合复制…", icon: "mate" },
+          ] : []),
           comp.rigid ? { id: "refresh", label: "更新子装配", icon: "rebuild",
             disabled: comp.suppressed || offline, reason: comp.suppressed ? "请先解除压缩" : "仅有内嵌快照" } :
           { id: "configure", label: "引用配置…", icon: "properties",
@@ -429,6 +453,10 @@ export function renderAssemblyTree(
           else if (act === "suppress") handlers.toggleSuppress(comp.id);
           else if (act === "isolate") handlers.isolateComponent(comp.id);
           else if (act === "openPart") handlers.openPart(comp.id);
+          // port-assembly-ext
+          else if (act === "mirror") handlers.mirrorComponent?.(comp.id);
+          else if (act === "replace") handlers.replaceComponent?.(comp.id);
+          else if (act === "copyWithMates") handlers.copyWithMates?.(comp.id);
           else if (act === "refresh") handlers.refreshSubassembly(comp.id);
           else if (act === "configure") handlers.configure(comp);
           else if (act === "properties") handlers.properties(comp);
@@ -597,6 +625,54 @@ export function renderAssemblyTree(
     }
   }
 
+  // 5b. Assembly Features Folder (Assembly Extruded Cut / Hole Series) — port-assembly-ext
+  const asmFeats = asm.features ?? [];
+  if (asmFeats.length > 0) {
+    const featFolderKey = "folder:asmFeatures";
+    const featExp = opts.expandedKeys.has(featFolderKey) || !opts.expandedKeys.has("__af_collapsed__");
+    addRow({
+      depth: 1,
+      key: featFolderKey,
+      kind: "folder",
+      id: "asmFeatures",
+      iconName: "extrudeCut",
+      label: `装配体特征 (${asmFeats.length})`,
+      expandable: true,
+      expanded: featExp,
+    });
+    if (featExp) {
+      for (const af of asmFeats) {
+        addRow({
+          depth: 2,
+          key: `asmFeat:${af.id}`,
+          kind: "asmFeature",
+          id: af.id,
+          iconName: af.kind === "hole_series" ? "hole" : "extrudeCut",
+          label: af.name || (af.kind === "hole_series" ? "装配体孔系列" : "装配体切除"),
+          badge: af.suppressed ? "压缩" : af.error ? "!" : "",
+          badgeClass: af.error ? "err" : "",
+          suppressed: af.suppressed,
+          error: !!af.error,
+          tooltip: af.error || `${af.name}（仅作用于装配体，不修改源零件）`,
+          onContext(x, y) {
+            showContextMenu(
+              [
+                { id: "suppress", label: af.suppressed ? "解除压缩" : "压缩", icon: "cancel" },
+                { id: "delete", label: "删除装配体特征", icon: "trash", danger: true },
+              ],
+              x,
+              y,
+              (act) => {
+                if (act === "suppress") handlers.toggleAsmFeatureSuppress?.(af.id);
+                else if (act === "delete") handlers.deleteAsmFeature?.(af.id);
+              },
+            );
+          },
+        });
+      }
+    }
+  }
+
   // 6. Exploded Views Folder
   const expFolderKey = "folder:exploded";
   const expOpen = opts.expandedKeys.has(expFolderKey) || asm.explodedViews.length > 0;
@@ -685,6 +761,8 @@ export function renderInsertComponentPM(
     update(patch: Partial<InsertComponentDraft>): void;
     insert(): void;
     browseFile(): void;
+    // port-assembly-ext
+    openToolbox?(): void;
     close(): void;
   },
 ) {
@@ -719,6 +797,7 @@ export function renderInsertComponentPM(
           ${source?.kind === "assembly" ? `<div class="pm-note">子装配以刚性快照插入。源装配修改后，可在树中右键选择“更新子装配”。</div>` : ""}
           ${available?.length ? `<label class="component-config">引用配置<select id="ic-configuration">${configurationOptions(available,draft.configurationId)}</select></label>` : ""}
           <button type="button" class="relbtn" id="ic-browse" style="width:100%;justify-content:center;margin-top:4px">${icon("open")} 浏览 .osd / .osa 文件…</button>
+          ${handlers.openToolbox ? `<button type="button" class="relbtn" id="ic-toolbox" style="width:100%;justify-content:center;margin-top:4px">${icon("library")} 打开 ISO/GB 标准件库 (Toolbox)…</button>` : ""}
         </div>
       </div>
 
@@ -757,6 +836,7 @@ export function renderInsertComponentPM(
   wrap.querySelector("#ic-insert-btn")?.addEventListener("click", handlers.insert);
   wrap.querySelector("#pm-cancel")?.addEventListener("click", handlers.close);
   wrap.querySelector("#ic-browse")?.addEventListener("click", handlers.browseFile);
+  wrap.querySelector("#ic-toolbox")?.addEventListener("click", () => handlers.openToolbox?.());
   wrap.querySelector<HTMLSelectElement>("#ic-configuration")?.addEventListener("change", e => {
     handlers.update({ configurationId: (e.target as HTMLSelectElement).value });
   });
@@ -811,6 +891,16 @@ export interface MateDraft {
   value: number;
   flip: boolean;
   lockRotation: boolean;
+  // port-assembly-ext
+  minValue?: number;
+  maxValue?: number;
+  ratio?: number;
+  ratioA?: number;
+  ratioB?: number;
+  reverse?: boolean;
+  slotLength?: number;
+  slotMode?: "free" | "center" | "distance" | "percent";
+  useAngleLimits?: boolean;
   previewError?: string;
 }
 
@@ -830,7 +920,8 @@ export function renderMatePM(
   host.replaceChildren();
   const u = unitLabel(units);
   const stdKinds = ["coincident", "parallel", "perpendicular", "tangent", "concentric", "lock", "distance", "angle"];
-  const advKinds = ["limitDistance", "limitAngle", "symmetric", "width"];
+  const advKinds = ["limitDistance", "limitAngle", "symmetric", "width", "profile_center"];
+  const mechKinds = ["gear", "rack", "screw", "slot", "hinge", "linear_coupler"];
   const limited = isLimit(draft.kind);
   const mechanical = isMechanical(draft.kind);
   const availSet = new Set(draft.availableKinds.length ? draft.availableKinds : stdKinds);
@@ -926,7 +1017,7 @@ export function renderMatePM(
         <div class="pm-group-hd">机械配合</div>
         <div class="pm-group-body">
           <div class="mate-kind-grid">
-            ${["gear","rack","screw"].map(k => {
+            ${mechKinds.map(k => {
               const meta = MATE_LABELS[k]!;
               return `<button type="button" class="mate-kind-btn ${draft.kind===k ? "active" : ""}" data-kind="${k}" title="${meta.hint}">
                 <span class="mate-glyph">${meta.glyph}</span><span>${meta.label}</span></button>`;
@@ -939,6 +1030,32 @@ export function renderMatePM(
             </div>
             <label class="pm-check"><input type="checkbox" id="mate-reverse" ${draft.flip ? "checked":""}/>反转传动方向</label>
             <div class="pm-note">${MATE_LABELS[draft.kind]!.hint}。轴向需保持不变。确定后可右键配合进行驱动。${draft.editId ? "修改后按当前姿态重新计数。" : ""}</div>` : ""}
+          ${draft.kind === "slot" ? `
+            <div class="pm-row" style="margin-top:6px"><label>槽口长度</label><input type="number" id="mate-slot-len" step="2" min="1" value="${toUserUnit(draft.slotLength ?? 40, units)}"/><span class="unit">${u}</span></div>
+            <div class="pm-row" style="margin-top:4px"><label>约束模式</label>
+              <select id="mate-slot-mode">
+                <option value="free" ${(draft.slotMode ?? "free") === "free" ? "selected" : ""}>自由滑动</option>
+                <option value="center" ${draft.slotMode === "center" ? "selected" : ""}>居中于槽口</option>
+                <option value="distance" ${draft.slotMode === "distance" ? "selected" : ""}>指定距离</option>
+                <option value="percent" ${draft.slotMode === "percent" ? "selected" : ""}>百分比位置</option>
+              </select>
+            </div>
+            ${draft.slotMode === "distance" || draft.slotMode === "percent" ? `
+              <div class="pm-row" style="margin-top:4px"><label>${draft.slotMode === "percent" ? "百分比" : "距离"}</label><input type="number" id="mate-val" step="1" value="${draft.slotMode === "percent" ? Number((draft.value || 50).toFixed(1)) : toUserUnit(draft.value, units)}"/><span class="unit">${draft.slotMode === "percent" ? "%" : u}</span></div>
+            ` : ""}
+          ` : ""}
+          ${draft.kind === "hinge" ? `
+            <label class="pm-check" style="margin-top:6px"><input type="checkbox" id="mate-use-anglim" ${draft.useAngleLimits ? "checked" : ""}/>启用铰链角度限制</label>
+            ${draft.useAngleLimits ? `
+              <div class="pm-row" style="margin-top:4px"><label>最小角</label><input type="number" id="mate-min-ang" step="5" value="${Number((draft.minValue ?? 0).toFixed(1))}"/><span class="unit">°</span></div>
+              <div class="pm-row" style="margin-top:4px"><label>最大角</label><input type="number" id="mate-max-ang" step="5" value="${Number((draft.maxValue ?? 90).toFixed(1))}"/><span class="unit">°</span></div>
+            ` : ""}
+            <div class="pm-note" style="margin-top:4px">依次选择同轴圆柱面 A/B，可选追加重合端面 C/D。</div>
+          ` : ""}
+          ${draft.kind === "linear_coupler" ? `
+            <div class="pm-row" style="margin-top:6px"><label>位移比 B/A</label><input type="number" id="mate-ratio" step="0.1" value="${Number((draft.ratio || 2).toFixed(3))}"/></div>
+            <label class="pm-check" style="margin-top:4px"><input type="checkbox" id="mate-ext-rev" ${draft.reverse ? "checked" : ""}/>反向耦合</label>
+          ` : ""}
         </div>
       </div>
 
@@ -957,6 +1074,10 @@ export function renderMatePM(
           ${limitFields(draft, units)}
           ${draft.kind === "symmetric" ? `<div class="pm-note" style="margin-top:4px">依次选择 2 个对称实体 + 第 3 个对称平面。</div>` : ""}
           ${draft.kind === "width" ? `<div class="pm-note" style="margin-top:4px">依次选择凹槽 2 个边界平面 + 凸耳 1~2 个面。</div>` : ""}
+          ${draft.kind === "profile_center" ? `
+            <div class="pm-row" style="margin-top:6px"><label>偏置距离</label><input type="number" id="mate-val" step="1" value="${toUserUnit(draft.value, units)}"/><span class="unit">${u}</span></div>
+            <label class="pm-check" style="margin-top:4px"><input type="checkbox" id="mate-lockrot" ${draft.lockRotation ? "checked" : ""}/>锁定旋转</label>
+          ` : ""}
         </div>
       </div>
 
@@ -996,7 +1117,12 @@ export function renderMatePM(
       } else if (isMechanical(nextKind)) {
         handlers.update({ kind: nextKind, value: nextKind === "gear" ? 1 : nextKind === "screw" ? 2 : 20,
           flip:false, lockRotation:false, refs:draft.refs.slice(0,2) });
-      } else handlers.update({ kind: nextKind, value: nextVal, flip: false });
+      } else {
+        const patch: Partial<MateDraft> = { kind: nextKind, value: nextVal, flip: false };
+        if (nextKind === "slot" && !draft.slotLength) { patch.slotLength = 40; patch.slotMode = "free"; }
+        else if (nextKind === "linear_coupler" && !draft.ratio) { patch.ratio = 2; }
+        handlers.update(patch);
+      }
     });
   });
   wrap.querySelectorAll<HTMLButtonElement>("[data-align]").forEach((b) => {
@@ -1005,7 +1131,7 @@ export function renderMatePM(
   wrap.querySelector<HTMLInputElement>("#mate-val")?.addEventListener("change", (e) => {
     const raw = Number((e.target as HTMLInputElement).value);
     if (!Number.isFinite(raw)) return;
-    const val = draft.kind === "angle" || draft.kind === "gear" ? raw : fromUserUnit(raw, units);
+    const val = draft.kind === "angle" || draft.kind === "gear" || draft.slotMode === "percent" ? raw : fromUserUnit(raw, units);
     handlers.update({ value: val });
   });
   wrap.querySelector<HTMLInputElement>("#mate-reverse")?.addEventListener("change", e =>
@@ -1013,6 +1139,28 @@ export function renderMatePM(
   wrap.querySelector("#mate-flip")?.addEventListener("click", () => handlers.update({ flip: !draft.flip }));
   wrap.querySelector<HTMLInputElement>("#mate-lockrot")?.addEventListener("change", (e) => {
     handlers.update({ lockRotation: (e.target as HTMLInputElement).checked });
+  });
+  // port-assembly-ext
+  wrap.querySelector<HTMLInputElement>("#mate-min-ang")?.addEventListener("change", (e) => {
+    handlers.update({ minValue: Number((e.target as HTMLInputElement).value) || 0 });
+  });
+  wrap.querySelector<HTMLInputElement>("#mate-max-ang")?.addEventListener("change", (e) => {
+    handlers.update({ maxValue: Number((e.target as HTMLInputElement).value) || 0 });
+  });
+  wrap.querySelector<HTMLInputElement>("#mate-ratio")?.addEventListener("change", (e) => {
+    handlers.update({ ratio: Number((e.target as HTMLInputElement).value) || 1 });
+  });
+  wrap.querySelector<HTMLInputElement>("#mate-ext-rev")?.addEventListener("change", (e) => {
+    handlers.update({ reverse: (e.target as HTMLInputElement).checked });
+  });
+  wrap.querySelector<HTMLInputElement>("#mate-slot-len")?.addEventListener("change", (e) => {
+    handlers.update({ slotLength: fromUserUnit(Number((e.target as HTMLInputElement).value) || 40, units) });
+  });
+  wrap.querySelector<HTMLSelectElement>("#mate-slot-mode")?.addEventListener("change", (e) => {
+    handlers.update({ slotMode: (e.target as HTMLSelectElement).value as "free" | "center" | "distance" | "percent" });
+  });
+  wrap.querySelector<HTMLInputElement>("#mate-use-anglim")?.addEventListener("change", (e) => {
+    handlers.update({ useAngleLimits: (e.target as HTMLInputElement).checked });
   });
 }
 
@@ -1447,7 +1595,8 @@ export function renderExplodedViewPM(
 // ---- Component Pattern PropertyManager (Linear / Circular) ----------------
 
 export interface ComponentPatternDraft {
-  kind: "linear" | "circular";
+  // port-assembly-ext
+  kind: "linear" | "circular" | "pattern_driven";
   sourceIds: string[];
   dir1Axis: "X" | "Y" | "Z";
   spacing1: number;
@@ -1460,11 +1609,23 @@ export interface ComponentPatternDraft {
   axisOrigin: Vec3;
   angleDeg: number;
   equalSpacing: boolean;
+  hostCompId?: string;
+  hostFeatureId?: string;
 }
 
 export function patternDraftToInput(d: ComponentPatternDraft): ComponentPattern {
   const axisVec = (ax: "X" | "Y" | "Z"): Vec3 =>
     ax === "X" ? { x: 1, y: 0, z: 0 } : ax === "Y" ? { x: 0, y: 1, z: 0 } : { x: 0, y: 0, z: 1 };
+  if (d.kind === "pattern_driven") {
+    return {
+      id: "",
+      name: "",
+      kind: "pattern_driven",
+      sourceIds: d.sourceIds,
+      hostCompId: d.hostCompId || "",
+      hostFeatureId: d.hostFeatureId || "",
+    };
+  }
   if (d.kind === "circular") {
     return {
       id: "",
@@ -1522,6 +1683,7 @@ export function renderComponentPatternPM(
       <div class="pm-seg">
         <button type="button" data-pk="linear" class="${draft.kind === "linear" ? "on" : ""}">线性阵列</button>
         <button type="button" data-pk="circular" class="${draft.kind === "circular" ? "on" : ""}">圆周阵列</button>
+        <button type="button" data-pk="pattern_driven" class="${draft.kind === "pattern_driven" ? "on" : ""}">特征驱动</button>
       </div>
 
       <div class="pm-group">
@@ -1565,6 +1727,19 @@ export function renderComponentPatternPM(
             ` : ""}
           </div>
         </div>
+      ` : draft.kind === "pattern_driven" ? `
+        <div class="pm-group">
+          <div class="pm-group-hd">驱动特征所在宿主零件</div>
+          <div class="pm-group-body">
+            <div class="pm-row"><label>宿主零件</label>
+              <select id="pat-host">
+                ${topComps.filter((c) => !c.rigid).map((c) => `<option value="${escapeHTML(c.id)}" ${c.id === draft.hostCompId ? "selected" : ""}>${escapeHTML(c.name)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="pm-row"><label>特征 ID</label><input type="text" id="pat-host-feat" placeholder="留空自动取首个孔/阵列特征" value="${escapeHTML(draft.hostFeatureId ?? "")}"/></div>
+            <div class="pm-note">自动读取宿主零件上的异型孔或阵列特征位置生成零部件实例。</div>
+          </div>
+        </div>
       ` : `
         <div class="pm-group">
           <div class="pm-group-hd">圆周阵列参数</div>
@@ -1586,7 +1761,13 @@ export function renderComponentPatternPM(
   wrap.querySelector("#pm-ok")?.addEventListener("click", handlers.commit);
   wrap.querySelector("#pm-cancel")?.addEventListener("click", handlers.cancel);
   wrap.querySelectorAll<HTMLButtonElement>("[data-pk]").forEach((b) => {
-    b.addEventListener("click", () => handlers.update({ kind: b.dataset.pk as "linear" | "circular" }));
+    b.addEventListener("click", () => handlers.update({ kind: b.dataset.pk as "linear" | "circular" | "pattern_driven" }));
+  });
+  wrap.querySelector<HTMLSelectElement>("#pat-host")?.addEventListener("change", (e) => {
+    handlers.update({ hostCompId: (e.target as HTMLSelectElement).value });
+  });
+  wrap.querySelector<HTMLInputElement>("#pat-host-feat")?.addEventListener("change", (e) => {
+    handlers.update({ hostFeatureId: (e.target as HTMLInputElement).value.trim() });
   });
   wrap.querySelectorAll<HTMLInputElement>("[data-pat-src]").forEach((cb) => {
     cb.addEventListener("change", () => {
@@ -1797,4 +1978,665 @@ export function showComponentConfiguration(comp: ComponentView, submit: (id:stri
   dialog.onclose = () => dialog.remove();
   document.body.appendChild(dialog);
   dialog.showModal();
+}
+
+// ---- port-assembly-ext: Mirror Components PropertyManager -----------------
+
+export interface MirrorComponentDraft {
+  sourceCompIds: string[];
+  standardPlane: "Front" | "Top" | "Right";
+  createOppositeHand: boolean;
+}
+
+export function renderMirrorComponentPM(
+  host: HTMLElement,
+  comps: ComponentView[],
+  draft: MirrorComponentDraft,
+  handlers: {
+    update(patch: Partial<MirrorComponentDraft>): void;
+    commit(): void;
+    cancel(): void;
+  },
+) {
+  host.replaceChildren();
+  const topComps = comps.filter((c) => !c.patternId && !c.rigid && !c.suppressed);
+  const wrap = document.createElement("div");
+  wrap.className = "property";
+  wrap.innerHTML = `
+    <div class="pm-head">
+      <div class="pm-title-row">
+        <strong>${icon("mirror")} 镜像零部件</strong>
+        <div class="pm-actions">
+          <button type="button" class="iconbtn ok" id="pm-ok" title="执行镜像 (Enter)">✓</button>
+          <button type="button" class="iconbtn cancel" id="pm-cancel" title="取消 (Esc)">✕</button>
+        </div>
+      </div>
+      <div class="pm-note">选择镜像基准面与要镜像的零部件，可选择镜像放置或生成反向镜像副本。</div>
+    </div>
+    <div class="pm-body">
+      <div class="pm-group">
+        <div class="pm-group-hd">镜像基准面</div>
+        <div class="pm-group-body">
+          <div class="pm-seg">
+            ${(["Right", "Front", "Top"] as const).map((p) => `<button type="button" data-mp="${p}" class="${draft.standardPlane === p ? "on" : ""}">${planeName(p)}</button>`).join("")}
+          </div>
+        </div>
+      </div>
+      <div class="pm-group">
+        <div class="pm-group-hd">要镜像的零部件 (${draft.sourceCompIds.length})</div>
+        <div class="pm-group-body">
+          <div class="asm-check-list">
+            ${topComps.map((c) => `
+              <label class="pm-check">
+                <input type="checkbox" data-mir-comp="${escapeHTML(c.id)}" ${draft.sourceCompIds.includes(c.id) ? "checked" : ""}/>
+                <span>${escapeHTML(c.name)}</span>
+              </label>`).join("")}
+          </div>
+          <label class="pm-check" style="margin-top:6px"><input type="checkbox" id="mir-opp" ${draft.createOppositeHand ? "checked" : ""}/>生成相反方位版本（独立镜像零件副本）</label>
+        </div>
+      </div>
+      <button type="button" class="pm-primary-btn" id="mir-go" ${draft.sourceCompIds.length === 0 ? "disabled" : ""}>创建镜像零部件</button>
+    </div>`;
+  host.appendChild(wrap);
+  wrap.querySelector("#pm-ok")?.addEventListener("click", handlers.commit);
+  wrap.querySelector("#mir-go")?.addEventListener("click", handlers.commit);
+  wrap.querySelector("#pm-cancel")?.addEventListener("click", handlers.cancel);
+  wrap.querySelectorAll<HTMLButtonElement>("[data-mp]").forEach((b) => {
+    b.addEventListener("click", () => handlers.update({ standardPlane: b.dataset.mp as "Front" | "Top" | "Right" }));
+  });
+  wrap.querySelectorAll<HTMLInputElement>("[data-mir-comp]").forEach((cb) => {
+    cb.addEventListener("change", () => {
+      const id = cb.dataset.mirComp!;
+      const next = cb.checked
+        ? Array.from(new Set([...draft.sourceCompIds, id]))
+        : draft.sourceCompIds.filter((x) => x !== id);
+      handlers.update({ sourceCompIds: next });
+    });
+  });
+  wrap.querySelector<HTMLInputElement>("#mir-opp")?.addEventListener("change", (e) => {
+    handlers.update({ createOppositeHand: (e.target as HTMLInputElement).checked });
+  });
+}
+
+// ---- Replace Component PropertyManager ------------------------------------
+
+export interface ReplaceComponentDraft {
+  compId: string;
+  mode: "openDoc" | "preset";
+  sourceDocId: string;
+  presetKind: string;
+  reattachMates: boolean;
+  lastResult?: ReplaceComponentResult | null;
+}
+
+export function renderReplaceComponentPM(
+  host: HTMLElement,
+  comps: ComponentView[],
+  openParts: DocTabSummary[],
+  draft: ReplaceComponentDraft,
+  handlers: {
+    update(patch: Partial<ReplaceComponentDraft>): void;
+    commit(): void;
+    cancel(): void;
+  },
+) {
+  host.replaceChildren();
+  const topComps = comps.filter((c) => !c.patternId && !c.rigid);
+  const wrap = document.createElement("div");
+  wrap.className = "property";
+  wrap.innerHTML = `
+    <div class="pm-head">
+      <div class="pm-title-row">
+        <strong>${icon("rebuild")} 替换零部件</strong>
+        <div class="pm-actions">
+          <button type="button" class="iconbtn ok" id="pm-ok" title="执行替换 (Enter)">✓</button>
+          <button type="button" class="iconbtn cancel" id="pm-cancel" title="关闭 (Esc)">✕</button>
+        </div>
+      </div>
+      <div class="pm-note">替换源零件时自动保留兼容的配合参考，失效配合将高亮提示以便修复。</div>
+    </div>
+    <div class="pm-body">
+      <div class="pm-group">
+        <div class="pm-group-hd">待替换零部件</div>
+        <div class="pm-group-body">
+          <select id="rep-comp">
+            ${topComps.map((c) => `<option value="${escapeHTML(c.id)}" ${c.id === draft.compId ? "selected" : ""}>${escapeHTML(c.name)}</option>`).join("")}
+          </select>
+        </div>
+      </div>
+      <div class="pm-group">
+        <div class="pm-group-hd">替换为</div>
+        <div class="pm-group-body">
+          <div class="pm-seg" style="margin-bottom:6px">
+            <button type="button" data-rm="openDoc" class="${draft.mode === "openDoc" ? "on" : ""}">打开的零件</button>
+            <button type="button" data-rm="preset" class="${draft.mode === "preset" ? "on" : ""}">预设标准件</button>
+          </div>
+          ${draft.mode === "openDoc"
+            ? `<select id="rep-doc">${openParts.map((p) => `<option value="${escapeHTML(p.id)}" ${p.id === draft.sourceDocId ? "selected" : ""}>${escapeHTML(p.title)}</option>`).join("") || `<option value="">（无打开的零件）</option>`}</select>`
+            : `<select id="rep-preset">${PRESET_PARTS.map((p) => `<option value="${p.kind}" ${p.kind === draft.presetKind ? "selected" : ""}>${escapeHTML(p.name)}</option>`).join("")}</select>`}
+          <label class="pm-check" style="margin-top:6px"><input type="checkbox" id="rep-reattach" ${draft.reattachMates ? "checked" : ""}/>自动重新附加配合</label>
+        </div>
+      </div>
+      ${draft.lastResult ? `
+        <div class="int-banner ${draft.lastResult.brokenMateIds.length > 0 ? "has-err" : "ok"}">
+          <strong>替换完成</strong>
+          <div>保留 ${draft.lastResult.preservedMateIds.length} · 自动修复 ${draft.lastResult.repairedMateIds.length} · 失效 ${draft.lastResult.brokenMateIds.length}</div>
+        </div>
+      ` : ""}
+      <button type="button" class="pm-primary-btn" id="rep-go">执行替换</button>
+    </div>`;
+  host.appendChild(wrap);
+  wrap.querySelector("#pm-ok")?.addEventListener("click", handlers.commit);
+  wrap.querySelector("#rep-go")?.addEventListener("click", handlers.commit);
+  wrap.querySelector("#pm-cancel")?.addEventListener("click", handlers.cancel);
+  wrap.querySelector<HTMLSelectElement>("#rep-comp")?.addEventListener("change", (e) => handlers.update({ compId: (e.target as HTMLSelectElement).value }));
+  wrap.querySelectorAll<HTMLButtonElement>("[data-rm]").forEach((b) => {
+    b.addEventListener("click", () => handlers.update({ mode: b.dataset.rm as "openDoc" | "preset" }));
+  });
+  wrap.querySelector<HTMLSelectElement>("#rep-doc")?.addEventListener("change", (e) => handlers.update({ sourceDocId: (e.target as HTMLSelectElement).value }));
+  wrap.querySelector<HTMLSelectElement>("#rep-preset")?.addEventListener("change", (e) => handlers.update({ presetKind: (e.target as HTMLSelectElement).value }));
+  wrap.querySelector<HTMLInputElement>("#rep-reattach")?.addEventListener("change", (e) => handlers.update({ reattachMates: (e.target as HTMLInputElement).checked }));
+}
+
+// ---- Copy with Mates PropertyManager --------------------------------------
+
+export interface CopyWithMatesDraft {
+  sourceCompId: string;
+  mateIds: string[];
+  offset: Vec3;
+}
+
+export function renderCopyWithMatesPM(
+  host: HTMLElement,
+  asm: AssemblyView,
+  draft: CopyWithMatesDraft,
+  units: UnitSystem,
+  handlers: {
+    update(patch: Partial<CopyWithMatesDraft>): void;
+    commit(): void;
+    cancel(): void;
+  },
+) {
+  host.replaceChildren();
+  const u = unitLabel(units);
+  const topComps = asm.components.filter((c) => !c.patternId);
+  const relatedMates = asm.mates.filter(
+    (m) => !m.suppressed && (m.refA.componentId === draft.sourceCompId || m.refB.componentId === draft.sourceCompId),
+  );
+  const wrap = document.createElement("div");
+  wrap.className = "property";
+  wrap.innerHTML = `
+    <div class="pm-head">
+      <div class="pm-title-row">
+        <strong>${icon("mate")} 随配合复制零部件</strong>
+        <div class="pm-actions">
+          <button type="button" class="iconbtn ok" id="pm-ok" title="执行复制 (Enter)">✓</button>
+          <button type="button" class="iconbtn cancel" id="pm-cancel" title="取消 (Esc)">✕</button>
+        </div>
+      </div>
+    </div>
+    <div class="pm-body">
+      <div class="pm-group">
+        <div class="pm-group-hd">源零部件</div>
+        <div class="pm-group-body">
+          <select id="cwm-comp">
+            ${topComps.map((c) => `<option value="${escapeHTML(c.id)}" ${c.id === draft.sourceCompId ? "selected" : ""}>${escapeHTML(c.name)}</option>`).join("")}
+          </select>
+        </div>
+      </div>
+      <div class="pm-group">
+        <div class="pm-group-hd">要复制的配合 (${relatedMates.length})</div>
+        <div class="pm-group-body">
+          ${relatedMates.length === 0
+            ? `<div class="pm-note">该零部件当前无活动配合，将直接复制实例。</div>`
+            : `<div class="asm-check-list">${relatedMates.map((m) => `
+                <label class="pm-check">
+                  <input type="checkbox" data-cwm-mate="${escapeHTML(m.id)}" ${draft.mateIds.length === 0 || draft.mateIds.includes(m.id) ? "checked" : ""}/>
+                  <span>${escapeHTML(m.name)} (${MATE_LABELS[m.kind]?.label ?? m.kind})</span>
+                </label>`).join("")}</div>`}
+        </div>
+      </div>
+      <div class="pm-group">
+        <div class="pm-group-hd">初始放置偏移</div>
+        <div class="pm-group-body">
+          <div class="pm-row"><label>ΔX</label><input type="number" id="cwm-x" step="5" value="${toUserUnit(draft.offset.x, units)}"/><span class="unit">${u}</span></div>
+          <div class="pm-row"><label>ΔY</label><input type="number" id="cwm-y" step="5" value="${toUserUnit(draft.offset.y, units)}"/><span class="unit">${u}</span></div>
+          <div class="pm-row"><label>ΔZ</label><input type="number" id="cwm-z" step="5" value="${toUserUnit(draft.offset.z, units)}"/><span class="unit">${u}</span></div>
+        </div>
+      </div>
+      <button type="button" class="pm-primary-btn" id="cwm-go">复制零部件及配合</button>
+    </div>`;
+  host.appendChild(wrap);
+  wrap.querySelector("#pm-ok")?.addEventListener("click", handlers.commit);
+  wrap.querySelector("#cwm-go")?.addEventListener("click", handlers.commit);
+  wrap.querySelector("#pm-cancel")?.addEventListener("click", handlers.cancel);
+  wrap.querySelector<HTMLSelectElement>("#cwm-comp")?.addEventListener("change", (e) => {
+    handlers.update({ sourceCompId: (e.target as HTMLSelectElement).value, mateIds: [] });
+  });
+  wrap.querySelectorAll<HTMLInputElement>("[data-cwm-mate]").forEach((cb) => {
+    cb.addEventListener("change", () => {
+      const checked = Array.from(wrap.querySelectorAll<HTMLInputElement>("[data-cwm-mate]:checked")).map((el) => el.dataset.cwmMate!);
+      handlers.update({ mateIds: checked });
+    });
+  });
+  const bindOff = (sel: string, axis: "x" | "y" | "z") => {
+    wrap.querySelector<HTMLInputElement>(sel)?.addEventListener("change", (e) => {
+      handlers.update({ offset: { ...draft.offset, [axis]: fromUserUnit(Number((e.target as HTMLInputElement).value) || 0, units) } });
+    });
+  };
+  bindOff("#cwm-x", "x");
+  bindOff("#cwm-y", "y");
+  bindOff("#cwm-z", "z");
+}
+
+// ---- Assembly Feature (Extruded Cut & Hole Series) PropertyManager --------
+
+export interface AssemblyFeatureDraft {
+  kind: "extrude_cut" | "hole_series";
+  standardPlane: "Front" | "Top" | "Right";
+  planeOffset: number;
+  profileKind: "circle" | "rect";
+  centerX: number;
+  centerY: number;
+  width: number;
+  height: number;
+  radius: number;
+  depth: number;
+  through: boolean;
+  midplane: boolean;
+  holeStandard: "ISO" | "ANSI";
+  holeSize: string;
+  holeType: "hole" | "counterbore" | "countersink" | "tap";
+  holeDiameter: number;
+  autoSelect: boolean;
+  scopeCompIds: string[];
+}
+
+export function assemblyFeatureDraftToInput(d: AssemblyFeatureDraft): AssemblyFeatureInput {
+  const origin =
+    d.standardPlane === "Top"
+      ? { x: 0, y: d.planeOffset, z: 0 }
+      : d.standardPlane === "Right"
+        ? { x: d.planeOffset, y: 0, z: 0 }
+        : { x: 0, y: 0, z: d.planeOffset };
+  const normal =
+    d.standardPlane === "Top"
+      ? { x: 0, y: 1, z: 0 }
+      : d.standardPlane === "Right"
+        ? { x: 1, y: 0, z: 0 }
+        : { x: 0, y: 0, z: 1 };
+  return {
+    kind: d.kind,
+    standardPlane: d.standardPlane,
+    planeOrigin: origin,
+    planeNormal: normal,
+    profileKind: d.profileKind,
+    center: { x: d.centerX, y: d.centerY },
+    width: d.width,
+    height: d.height,
+    radius: d.radius,
+    depth: d.depth,
+    through: d.through,
+    midplane: d.midplane,
+    holeCenters: [{ x: d.centerX, y: d.centerY }],
+    holeStandard: d.holeStandard,
+    holeSize: d.holeSize,
+    holeType: d.holeType,
+    holeDiameter: d.holeDiameter,
+    autoSelect: d.autoSelect,
+    scopeCompIds: d.autoSelect ? [] : d.scopeCompIds,
+    propagateToParts: false,
+  };
+}
+
+export function renderAssemblyFeaturePM(
+  host: HTMLElement,
+  comps: ComponentView[],
+  draft: AssemblyFeatureDraft,
+  units: UnitSystem,
+  handlers: {
+    update(patch: Partial<AssemblyFeatureDraft>): void;
+    commit(): void;
+    cancel(): void;
+  },
+) {
+  host.replaceChildren();
+  const u = unitLabel(units);
+  const topComps = comps.filter((c) => !c.patternId && !c.suppressed);
+  const wrap = document.createElement("div");
+  wrap.className = "property";
+  wrap.innerHTML = `
+    <div class="pm-head">
+      <div class="pm-title-row">
+        <strong>${icon(draft.kind === "hole_series" ? "hole" : "extrudeCut")} ${draft.kind === "hole_series" ? "装配体孔系列" : "装配体拉伸切除"}</strong>
+        <div class="pm-actions">
+          <button type="button" class="iconbtn ok" id="pm-ok" title="创建特征 (Enter)">✓</button>
+          <button type="button" class="iconbtn cancel" id="pm-cancel" title="取消 (Esc)">✕</button>
+        </div>
+      </div>
+      <div class="pm-note">跨所选零部件执行装配体级切除，默认不修改源 .osd 零件文件，零部件移动后自动重建。</div>
+    </div>
+    <div class="pm-body">
+      <div class="pm-group">
+        <div class="pm-group-hd">切除平面与位置</div>
+        <div class="pm-group-body">
+          <div class="pm-seg" style="margin-bottom:6px">
+            ${(["Front", "Top", "Right"] as const).map((p) => `<button type="button" data-afp="${p}" class="${draft.standardPlane === p ? "on" : ""}">${planeName(p)}</button>`).join("")}
+          </div>
+          <div class="pm-row"><label>平面偏移</label><input type="number" id="af-off" step="2" value="${toUserUnit(draft.planeOffset, units)}"/><span class="unit">${u}</span></div>
+          <div class="pm-row"><label>中心 U</label><input type="number" id="af-cx" step="2" value="${toUserUnit(draft.centerX, units)}"/><span class="unit">${u}</span></div>
+          <div class="pm-row"><label>中心 V</label><input type="number" id="af-cy" step="2" value="${toUserUnit(draft.centerY, units)}"/><span class="unit">${u}</span></div>
+        </div>
+      </div>
+
+      ${draft.kind === "hole_series" ? `
+        <div class="pm-group">
+          <div class="pm-group-hd">孔系列规范</div>
+          <div class="pm-group-body">
+            <div class="pm-row"><label>标准</label>
+              <select id="af-hstd">
+                <option value="ISO" ${draft.holeStandard === "ISO" ? "selected" : ""}>ISO 公制</option>
+                <option value="ANSI" ${draft.holeStandard === "ANSI" ? "selected" : ""}>ANSI 英制</option>
+              </select>
+            </div>
+            <div class="pm-row"><label>规格</label>
+              <select id="af-hsize">
+                ${["M3", "M4", "M5", "M6", "M8", "M10", "M12", "M16", "M20"].map((s) => `<option value="${s}" ${draft.holeSize === s ? "selected" : ""}>${s}</option>`).join("")}
+              </select>
+            </div>
+            <div class="pm-row"><label>孔类型</label>
+              <select id="af-htype">
+                <option value="hole" ${draft.holeType === "hole" ? "selected" : ""}>通孔/直孔</option>
+                <option value="counterbore" ${draft.holeType === "counterbore" ? "selected" : ""}>柱形沉头孔</option>
+                <option value="countersink" ${draft.holeType === "countersink" ? "selected" : ""}>锥形沉头孔</option>
+                <option value="tap" ${draft.holeType === "tap" ? "selected" : ""}>螺纹底孔</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      ` : `
+        <div class="pm-group">
+          <div class="pm-group-hd">切除轮廓</div>
+          <div class="pm-group-body">
+            <div class="pm-seg" style="margin-bottom:6px">
+              <button type="button" data-afpk="circle" class="${draft.profileKind === "circle" ? "on" : ""}">圆形</button>
+              <button type="button" data-afpk="rect" class="${draft.profileKind === "rect" ? "on" : ""}">矩形</button>
+            </div>
+            ${draft.profileKind === "circle"
+              ? `<div class="pm-row"><label>半径</label><input type="number" id="af-r" step="1" min="0.5" value="${toUserUnit(draft.radius, units)}"/><span class="unit">${u}</span></div>`
+              : `<div class="pm-row"><label>宽度</label><input type="number" id="af-w" step="2" min="1" value="${toUserUnit(draft.width, units)}"/><span class="unit">${u}</span></div>
+                 <div class="pm-row"><label>高度</label><input type="number" id="af-h" step="2" min="1" value="${toUserUnit(draft.height, units)}"/><span class="unit">${u}</span></div>`}
+          </div>
+        </div>
+      `}
+
+      <div class="pm-group">
+        <div class="pm-group-hd">深度与特征范围</div>
+        <div class="pm-group-body">
+          <label class="pm-check"><input type="checkbox" id="af-thru" ${draft.through ? "checked" : ""}/>完全贯穿</label>
+          <label class="pm-check"><input type="checkbox" id="af-mid" ${draft.midplane ? "checked" : ""}/>两侧对称</label>
+          ${!draft.through ? `<div class="pm-row"><label>深度</label><input type="number" id="af-depth" step="5" min="1" value="${toUserUnit(draft.depth, units)}"/><span class="unit">${u}</span></div>` : ""}
+          <label class="pm-check" style="margin-top:6px"><input type="checkbox" id="af-auto" ${draft.autoSelect ? "checked" : ""}/>自动选择受影响零部件</label>
+          ${!draft.autoSelect ? `
+            <div class="asm-check-list">
+              ${topComps.map((c) => `
+                <label class="pm-check">
+                  <input type="checkbox" data-af-sc="${escapeHTML(c.id)}" ${draft.scopeCompIds.includes(c.id) ? "checked" : ""}/>
+                  <span>${escapeHTML(c.name)}</span>
+                </label>`).join("")}
+            </div>
+          ` : ""}
+        </div>
+      </div>
+
+      <button type="button" class="pm-primary-btn" id="af-go">应用装配体特征</button>
+    </div>`;
+  host.appendChild(wrap);
+  wrap.querySelector("#pm-ok")?.addEventListener("click", handlers.commit);
+  wrap.querySelector("#af-go")?.addEventListener("click", handlers.commit);
+  wrap.querySelector("#pm-cancel")?.addEventListener("click", handlers.cancel);
+  wrap.querySelectorAll<HTMLButtonElement>("[data-afp]").forEach((b) => {
+    b.addEventListener("click", () => handlers.update({ standardPlane: b.dataset.afp as "Front" | "Top" | "Right" }));
+  });
+  wrap.querySelectorAll<HTMLButtonElement>("[data-afpk]").forEach((b) => {
+    b.addEventListener("click", () => handlers.update({ profileKind: b.dataset.afpk as "circle" | "rect" }));
+  });
+  const bindLen = (sel: string, key: keyof AssemblyFeatureDraft) => {
+    wrap.querySelector<HTMLInputElement>(sel)?.addEventListener("change", (e) => {
+      handlers.update({ [key]: fromUserUnit(Number((e.target as HTMLInputElement).value) || 0, units) } as Partial<AssemblyFeatureDraft>);
+    });
+  };
+  bindLen("#af-off", "planeOffset");
+  bindLen("#af-cx", "centerX");
+  bindLen("#af-cy", "centerY");
+  bindLen("#af-r", "radius");
+  bindLen("#af-w", "width");
+  bindLen("#af-h", "height");
+  bindLen("#af-depth", "depth");
+  wrap.querySelector<HTMLInputElement>("#af-thru")?.addEventListener("change", (e) => handlers.update({ through: (e.target as HTMLInputElement).checked }));
+  wrap.querySelector<HTMLInputElement>("#af-mid")?.addEventListener("change", (e) => handlers.update({ midplane: (e.target as HTMLInputElement).checked }));
+  wrap.querySelector<HTMLInputElement>("#af-auto")?.addEventListener("change", (e) => handlers.update({ autoSelect: (e.target as HTMLInputElement).checked }));
+  wrap.querySelector<HTMLSelectElement>("#af-hstd")?.addEventListener("change", (e) => handlers.update({ holeStandard: (e.target as HTMLSelectElement).value as "ISO" | "ANSI" }));
+  wrap.querySelector<HTMLSelectElement>("#af-hsize")?.addEventListener("change", (e) => handlers.update({ holeSize: (e.target as HTMLSelectElement).value }));
+  wrap.querySelector<HTMLSelectElement>("#af-htype")?.addEventListener("change", (e) => handlers.update({ holeType: (e.target as HTMLSelectElement).value as "hole" | "counterbore" | "countersink" | "tap" }));
+  wrap.querySelectorAll<HTMLInputElement>("[data-af-sc]").forEach((cb) => {
+    cb.addEventListener("change", () => {
+      const id = cb.dataset.afSc!;
+      const next = cb.checked ? Array.from(new Set([...draft.scopeCompIds, id])) : draft.scopeCompIds.filter((x) => x !== id);
+      handlers.update({ scopeCompIds: next });
+    });
+  });
+}
+
+// ---- Clearance Verification PropertyManager -------------------------------
+
+export function renderClearancePM(
+  host: HTMLElement,
+  result: ClearanceResult | null,
+  opts: { minClearance: number; ignoreTouching: boolean; running?: boolean },
+  units: UnitSystem,
+  handlers: {
+    setMinClearance(v: number): void;
+    setIgnoreTouching(v: boolean): void;
+    calculate(): void;
+    close(): void;
+  },
+) {
+  host.replaceChildren();
+  const u = unitLabel(units);
+  const wrap = document.createElement("div");
+  wrap.className = "property";
+  wrap.innerHTML = `
+    <div class="pm-head">
+      <div class="pm-title-row">
+        <strong>${icon("measure")} 间隙验证</strong>
+        <div class="pm-actions"><button type="button" class="iconbtn cancel" id="pm-cancel" title="关闭 (Esc)">✕</button></div>
+      </div>
+    </div>
+    <div class="pm-body">
+      <div class="pm-group">
+        <div class="pm-group-hd">检查参数</div>
+        <div class="pm-group-body">
+          <div class="pm-row"><label>最小间隙阈值</label><input type="number" id="clr-min" step="0.5" min="0.01" value="${toUserUnit(opts.minClearance, units)}"/><span class="unit">${u}</span></div>
+          <label class="pm-check" style="margin-top:4px"><input type="checkbox" id="clr-touch" ${opts.ignoreTouching ? "checked" : ""}/>忽略恰好接触的配合面</label>
+          <button type="button" class="pm-primary-btn" id="clr-calc" style="margin-top:6px" ${opts.running ? "disabled" : ""}>${opts.running ? "计算中…" : "计算间隙"}</button>
+        </div>
+      </div>
+      ${result ? `
+        <div class="int-banner ${result.violationCount > 0 ? "has-err" : "ok"}">
+          <strong>${escapeHTML(result.summary)}</strong>
+        </div>
+        <div class="pm-group">
+          <div class="pm-group-hd">间隙不足项 (${result.pairs.length})</div>
+          <div class="pm-group-body">
+            ${result.pairs.length === 0
+              ? `<div class="pm-note">全部零部件满足最小间隙要求。</div>`
+              : `<div class="int-list">${result.pairs.map((p, idx) => `
+                  <div class="int-item">
+                    <span class="int-item-title">${p.status === "interference" ? "干涉" : p.status === "contact" ? "接触" : `间隙 ${idx + 1}`} — ${toUserUnit(p.distance, units)} ${u}</span>
+                    <span class="int-item-sub">${escapeHTML(p.nameA)} ↔ ${escapeHTML(p.nameB)}</span>
+                  </div>`).join("")}</div>`}
+          </div>
+        </div>
+      ` : `<div class="pm-note">设定最小允许间隙阈值并点击“计算间隙”，检查所有小于阈值的零部件对。</div>`}
+    </div>`;
+  host.appendChild(wrap);
+  wrap.querySelector("#pm-cancel")?.addEventListener("click", handlers.close);
+  wrap.querySelector<HTMLInputElement>("#clr-min")?.addEventListener("change", (e) => {
+    handlers.setMinClearance(Math.max(0.01, fromUserUnit(Number((e.target as HTMLInputElement).value) || 2, units)));
+  });
+  wrap.querySelector<HTMLInputElement>("#clr-touch")?.addEventListener("change", (e) => {
+    handlers.setIgnoreTouching((e.target as HTMLInputElement).checked);
+  });
+  wrap.querySelector("#clr-calc")?.addEventListener("click", handlers.calculate);
+}
+
+// ---- Hole Alignment PropertyManager ---------------------------------------
+
+export function renderHoleAlignmentPM(
+  host: HTMLElement,
+  result: HoleAlignmentResult | null,
+  opts: { maxDeviation: number; running?: boolean },
+  units: UnitSystem,
+  handlers: {
+    setMaxDeviation(v: number): void;
+    calculate(): void;
+    close(): void;
+  },
+) {
+  host.replaceChildren();
+  const u = unitLabel(units);
+  const wrap = document.createElement("div");
+  wrap.className = "property";
+  wrap.innerHTML = `
+    <div class="pm-head">
+      <div class="pm-title-row">
+        <strong>${icon("hole")} 孔对齐检查</strong>
+        <div class="pm-actions"><button type="button" class="iconbtn cancel" id="pm-cancel" title="关闭 (Esc)">✕</button></div>
+      </div>
+    </div>
+    <div class="pm-body">
+      <div class="pm-group">
+        <div class="pm-group-hd">检查范围</div>
+        <div class="pm-group-body">
+          <div class="pm-row"><label>最大偏心搜索</label><input type="number" id="ha-dev" step="1" min="0.1" value="${toUserUnit(opts.maxDeviation, units)}"/><span class="unit">${u}</span></div>
+          <button type="button" class="pm-primary-btn" id="ha-calc" style="margin-top:6px" ${opts.running ? "disabled" : ""}>${opts.running ? "计算中…" : "检查孔对齐"}</button>
+        </div>
+      </div>
+      ${result ? `
+        <div class="int-banner ${result.misalignedCount > 0 ? "has-err" : "ok"}">
+          <strong>${escapeHTML(result.summary)}</strong>
+        </div>
+        <div class="pm-group">
+          <div class="pm-group-hd">检查结果 (${result.pairs.length})</div>
+          <div class="pm-group-body">
+            ${result.pairs.length === 0
+              ? `<div class="pm-note">未在搜索范围内检测到成对配合孔。</div>`
+              : `<div class="int-list">${result.pairs.map((p) => `
+                  <div class="int-item">
+                    <span class="int-item-title">${p.status === "aligned" ? "✓ 已对齐" : "⚠ 偏心"} — ${toUserUnit(p.misalignment, units)} ${u}</span>
+                    <span class="int-item-sub">${escapeHTML(p.nameA)} (Ø${p.diameterA.toFixed(1)}) ↔ ${escapeHTML(p.nameB)} (Ø${p.diameterB.toFixed(1)})</span>
+                  </div>`).join("")}</div>`}
+          </div>
+        </div>
+      ` : `<div class="pm-note">自动扫描跨零部件的配合圆柱孔，报告同轴偏心距与轴线倾角误差。</div>`}
+    </div>`;
+  host.appendChild(wrap);
+  wrap.querySelector("#pm-cancel")?.addEventListener("click", handlers.close);
+  wrap.querySelector<HTMLInputElement>("#ha-dev")?.addEventListener("change", (e) => {
+    handlers.setMaxDeviation(Math.max(0.1, fromUserUnit(Number((e.target as HTMLInputElement).value) || 5, units)));
+  });
+  wrap.querySelector("#ha-calc")?.addEventListener("click", handlers.calculate);
+}
+
+// ---- ISO/GB Standard Toolbox Fasteners Browser ----------------------------
+
+export interface ToolboxDraft {
+  kind: string;
+  size: string;
+  length: number;
+}
+
+export function renderToolboxBrowser(
+  host: HTMLElement,
+  catalog: ToolboxCatalogItem[],
+  draft: ToolboxDraft,
+  handlers: {
+    update(patch: Partial<ToolboxDraft>): void;
+    insert(spec: ToolboxSpec): void;
+    close?(): void;
+  },
+) {
+  host.replaceChildren();
+  const active = catalog.find((c) => c.kind === draft.kind) ?? catalog[0];
+  const wrap = document.createElement("div");
+  wrap.className = "property";
+  wrap.innerHTML = `
+    <div class="pm-head">
+      <div class="pm-title-row">
+        <strong>${icon("library")} ISO/GB 标准件库 (Toolbox)</strong>
+        ${handlers.close ? `<div class="pm-actions"><button type="button" class="iconbtn cancel" id="pm-cancel" title="关闭">✕</button></div>` : ""}
+      </div>
+      <div class="pm-note">一键参数化生成国标/ISO 紧固件与深沟球轴承并插入当前装配体。</div>
+    </div>
+    <div class="pm-body">
+      <div class="pm-group">
+        <div class="pm-group-hd">标准件类型</div>
+        <div class="pm-group-body">
+          <div class="asm-preset-list">
+            ${catalog.map((item) => `
+              <button type="button" class="asm-preset-btn ${active?.kind === item.kind ? "active" : ""}" data-tb-kind="${escapeHTML(item.kind)}">
+                <strong>${escapeHTML(item.name)}</strong>
+                <span>${escapeHTML(item.standard)}</span>
+              </button>`).join("")}
+          </div>
+        </div>
+      </div>
+      ${active ? `
+        <div class="pm-group">
+          <div class="pm-group-hd">规格参数 — ${escapeHTML(active.name)}</div>
+          <div class="pm-group-body">
+            <div class="pm-row"><label>规格</label>
+              <select id="tb-size">
+                ${active.sizes.map((s) => `<option value="${escapeHTML(s)}" ${(draft.size || active.defaultSize) === s ? "selected" : ""}>${escapeHTML(s)}</option>`).join("")}
+              </select>
+            </div>
+            ${active.hasLength ? `
+              <div class="pm-row" style="margin-top:4px"><label>长度</label>
+                <input type="number" id="tb-len" step="5" min="6" max="200" value="${draft.length || active.defaultLength || 30}"/>
+                <span class="unit">mm</span>
+              </div>
+            ` : ""}
+            <button type="button" class="pm-primary-btn" id="tb-insert" style="margin-top:8px">一键插入到装配体</button>
+          </div>
+        </div>
+      ` : ""}
+    </div>`;
+  host.appendChild(wrap);
+  wrap.querySelector("#pm-cancel")?.addEventListener("click", () => handlers.close?.());
+  wrap.querySelectorAll<HTMLButtonElement>("[data-tb-kind]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const item = catalog.find((c) => c.kind === b.dataset.tbKind);
+      handlers.update({
+        kind: b.dataset.tbKind!,
+        size: item?.defaultSize ?? "M8",
+        length: item?.defaultLength ?? 30,
+      });
+    });
+  });
+  wrap.querySelector<HTMLSelectElement>("#tb-size")?.addEventListener("change", (e) => {
+    handlers.update({ size: (e.target as HTMLSelectElement).value });
+  });
+  wrap.querySelector<HTMLInputElement>("#tb-len")?.addEventListener("change", (e) => {
+    handlers.update({ length: Math.max(6, Number((e.target as HTMLInputElement).value) || 30) });
+  });
+  wrap.querySelector("#tb-insert")?.addEventListener("click", () => {
+    if (!active) return;
+    handlers.insert({
+      kind: active.kind,
+      standard: active.standard,
+      size: draft.size || active.defaultSize,
+      length: active.hasLength ? (draft.length || active.defaultLength || 30) : 0,
+    });
+  });
 }

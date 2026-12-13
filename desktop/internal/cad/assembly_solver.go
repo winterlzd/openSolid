@@ -656,6 +656,10 @@ func (s *asmSolver) prepareMates() {
 				continue
 			}
 		}
+		// port-assembly-ext
+		if s.prepareExtMate(m) {
+			continue
+		}
 		// Initialize LockRelPose for MateLock or Concentric with LockRotation.
 		if (m.Kind == MateLock || (m.Kind == MateConcentric && m.LockRotation)) && m.LockRelPose == nil {
 			pA, _, okA := s.poseOf(m.RefA.ComponentID)
@@ -722,6 +726,10 @@ func (s *asmSolver) escapeSaddles() {
 		}
 		if m.Kind.IsLimit() {
 			s.escapeLimitSaddle(m, rA, rB)
+			continue
+		}
+		// port-assembly-ext
+		if s.escapeExtSaddle(m, rA, rB) {
 			continue
 		}
 		if rA.u.Len() < 0.5 || rB.u.Len() < 0.5 {
@@ -1436,6 +1444,20 @@ func (s *asmSolver) assemble(includeDrag bool, opts AssemblySolveOptions, forDOF
 					emitSymAlign(rB.t1)
 					emitSymAlign(rB.t2)
 				}
+			}
+		// port-assembly-ext
+		default:
+			if IsExtendedMateKind(m.Kind) {
+				s.assembleExtMate(m, rA, rB, sign, forDOF, extEmitHooks{
+					emit:               emit,
+					newRow:             newRow,
+					addGradPoint:       addGradPoint,
+					addGradDir:         addGradDir,
+					emitP1:             emitP1,
+					emitP2:             emitP2,
+					emitParallel:       emitParallel,
+					emitAxisRadialDist: emitAxisRadialDist,
+				})
 			}
 		}
 

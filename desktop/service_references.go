@@ -128,12 +128,12 @@ func updateMateFields(m *cad.Mate, in MateInput) {
 	if in.RefB != (cad.MateRef{}) {
 		m.RefB = in.RefB
 	}
-	if m.Kind != cad.MateWidth && m.Kind != cad.MateSymmetric {
+	if m.Kind != cad.MateWidth && m.Kind != cad.MateSymmetric && m.Kind != cad.MateHinge {
 		m.RefC = nil
 	} else if in.RefC != nil {
 		m.RefC = cloneMateRefPtr(in.RefC)
 	}
-	if m.Kind != cad.MateWidth {
+	if m.Kind != cad.MateWidth && m.Kind != cad.MateHinge {
 		m.RefD = nil
 	} else if in.RefD != nil {
 		m.RefD = cloneMateRefPtr(in.RefD)
@@ -143,6 +143,8 @@ func updateMateFields(m *cad.Mate, in MateInput) {
 	}
 	m.Value, m.Flip, m.LockRotation = in.Value, in.Flip, in.LockRotation
 	m.LockRelPose = nil
+	// port-assembly-ext
+	applyExtMateInput(m, in)
 }
 
 func trialSketchSupport(t *docTab, id string, in SketchSupportInput) (*cad.Document, *cad.BuildResult, error) {
