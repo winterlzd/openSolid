@@ -48,6 +48,7 @@ type DrawingSheetView struct {
 	Standard         string                   `json:"standard"`
 	ProjectionMethod string                   `json:"projectionMethod"`
 	TitleBlock       cad.TitleBlock           `json:"titleBlock"`
+	Frame            cad.SheetFrameLayout     `json:"frame"`
 	Views            []DrawingViewSummary     `json:"views"`
 	BOMTables        []cad.BOMTable           `json:"bomTables"`
 	BOMLayouts       map[string]cad.BOMLayout `json:"bomLayouts"`
@@ -61,6 +62,8 @@ type DrawingSheetView struct {
 
 // DrawingSheetInput updates sheet format, projection method, scale, or title block metadata.
 type DrawingSheetInput struct {
+	DocID            string          `json:"docId,omitempty"`
+	Revision         int             `json:"revision,omitempty"`
 	SheetID          string          `json:"sheetId,omitempty"`
 	Name             string          `json:"name,omitempty"`
 	PaperSize        string          `json:"paperSize,omitempty"`
@@ -196,6 +199,12 @@ func (s *Solid) SwitchDrawingSheet(sheetID string) (Snapshot, error) {
 
 // UpdateDrawingSheet updates paper size, orientation, scale, standard, projection method, or title block.
 func (s *Solid) UpdateDrawingSheet(in DrawingSheetInput) (Snapshot, error) {
+	return s.updateDrawingSheet(in, nil)
+}
+
+// A partial title edit is resolved against the target sheet under the same
+// lock as the revision check and undo checkpoint.
+func (s *Solid) updateDrawingSheet(in DrawingSheetInput, fields map[string]*string) (Snapshot, error) {
 	s.mu.Lock()
 	t, sh, err := s.requireDrawingTab()
 	if err != nil {
@@ -203,10 +212,30 @@ func (s *Solid) UpdateDrawingSheet(in DrawingSheetInput) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, err
 	}
+	reject := func(err error) (Snapshot, error) {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	if in.DocID != "" && t.id != in.DocID || in.Revision != 0 && t.rev != in.Revision {
+		return reject(fmt.Errorf("图纸已更改，请重新打开图纸属性"))
+	}
 	if in.SheetID != "" {
-		if target := t.drwDoc.Sheet(in.SheetID); target != nil {
-			sh = target
+		sh = t.drwDoc.Sheet(in.SheetID)
+		if sh == nil {
+			return reject(fmt.Errorf("未找到图纸 %s", in.SheetID))
 		}
+	}
+	if fields != nil {
+		tb := sh.TitleBlock
+		dest := map[string]*string{"title": &tb.Title, "drawingNo": &tb.DrawingNo, "partNo": &tb.PartNo, "material": &tb.Material, "drawnBy": &tb.DrawnBy, "checkedBy": &tb.CheckedBy, "date": &tb.Date, "company": &tb.Company, "revision": &tb.Revision}
+		for name, value := range fields {
+			if dest[name] == nil || value == nil {
+				return reject(fmt.Errorf("不支持的标题栏字段或空值 %s", name))
+			}
+			*dest[name] = *value
+		}
+		in.TitleBlock = &tb
 	}
 	t.pushUndo("更新图纸属性")
 	if strings.TrimSpace(in.Name) != "" {
@@ -232,13 +261,13 @@ func (s *Solid) UpdateDrawingSheet(in DrawingSheetInput) (Snapshot, error) {
 	}
 	if in.TitleBlock != nil {
 		tb := *in.TitleBlock
-		if tb.Scale == "" {
+		if tb.Scale == "" || in.Scale > 0 {
 			tb.Scale = cad.FormatScaleLabel(sh.Scale)
 		}
-		if tb.Standard == "" {
+		if tb.Standard == "" || strings.TrimSpace(in.Standard) != "" {
 			tb.Standard = sh.Standard
 		}
-		if tb.ProjectionMethod == "" {
+		if tb.ProjectionMethod == "" || strings.TrimSpace(in.ProjectionMethod) != "" {
 			tb.ProjectionMethod = sh.ProjectionMethod
 		}
 		sh.TitleBlock = tb
@@ -1547,6 +1576,7 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 			Standard:         sh.Standard,
 			ProjectionMethod: sh.ProjectionMethod,
 			TitleBlock:       sh.TitleBlock,
+			Frame:            sh.LayoutFrame(),
 			Views:            views,
 			BOMTables:        boms,
 			BOMLayouts:       layouts,

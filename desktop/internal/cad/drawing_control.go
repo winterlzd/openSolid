@@ -8,13 +8,15 @@ import (
 )
 
 // A datum has a Label. A single-row geometric tolerance has a Spec whose
-// datum references are IDs on this sheet. A cached paper position lets a
+// datum references are IDs on this sheet. A surface finish has Finish only.
+// A cached paper position lets a
 // detached item remain visible for explicit repair, never for export.
 type DrawingControl struct {
 	ID     string        `json:"id"`
 	ViewID string        `json:"viewId"`
 	Label  string        `json:"label,omitempty"`
 	Spec   *ControlSpec  `json:"spec,omitempty"`
+	Finish *FinishSpec   `json:"finish,omitempty"`
 	Target ControlTarget `json:"target"`
 	Anchor Vec2          `json:"anchor"`
 	Pos    Vec2          `json:"pos"`
@@ -22,9 +24,10 @@ type DrawingControl struct {
 }
 
 type ControlView struct {
-	Item   DrawingControl `json:"item"`
-	Layout ControlLayout  `json:"layout"`
-	Error  string         `json:"error,omitempty"`
+	Item    DrawingControl `json:"item"`
+	Layout  ControlLayout  `json:"layout"`
+	Error   string         `json:"error,omitempty"`
+	Caption string         `json:"caption,omitempty"`
 }
 
 // ControlSnapshot separates document-backed spec and layout slices from the UI.
@@ -35,6 +38,7 @@ func (b *DrawingBuildResult) ControlSnapshot() []ControlView {
 	}
 	for _, v := range b.Controls {
 		v.Item.Spec = v.Item.Spec.copy()
+		v.Item.Finish = v.Item.Finish.copy()
 		v.Layout.Lines = slices.Clone(v.Layout.Lines)
 		v.Layout.Texts = slices.Clone(v.Layout.Texts)
 		v.Layout.Triangle = slices.Clone(v.Layout.Triangle)
@@ -55,6 +59,7 @@ type ControlEdit struct {
 	Pos    *Vec2        `json:"pos,omitempty"`
 	Label  string       `json:"label,omitempty"`
 	Spec   *ControlSpec `json:"spec,omitempty"`
+	Finish *FinishSpec  `json:"finish,omitempty"`
 }
 
 const maxSheetControls = 512
@@ -70,7 +75,7 @@ func (s *ControlSpec) copy() *ControlSpec {
 
 func validateControls(items []DrawingControl) error {
 	if len(items) > maxSheetControls {
-		return fmt.Errorf("每张图纸最多放置 %d 个基准或形位公差框", maxSheetControls)
+		return fmt.Errorf("每张图纸最多放置 %d 个基准、形位公差或表面粗糙度标注", maxSheetControls)
 	}
 	ids, labels := map[string]bool{}, map[string]bool{}
 	for _, c := range items {
@@ -83,7 +88,14 @@ func validateControls(items []DrawingControl) error {
 			c.Target.Fraction < 0 || c.Target.Fraction > 1 || math.Abs(c.Target.Angle) > 2*math.Pi+1e-9 {
 			return fmt.Errorf("标注 %s 的坐标或引线参数无效", c.ID)
 		}
-		if c.Spec != nil {
+		if c.Finish != nil {
+			if c.Label != "" || c.Spec != nil {
+				return fmt.Errorf("表面粗糙度不能兼作基准或形位公差")
+			}
+			if err := c.Finish.Validate(); err != nil {
+				return err
+			}
+		} else if c.Spec != nil {
 			if c.Label != "" {
 				return fmt.Errorf("公差框和基准标签不能同时设置")
 			}
@@ -134,6 +146,7 @@ func (sh *DrawingSheet) controlViews(b *DrawingBuildResult) []ControlView {
 	for i, c := range sh.Controls {
 		v := &out[i]
 		c.Spec = c.Spec.copy()
+		c.Finish = c.Finish.copy()
 		var p *ProjectedViewResult
 		if b != nil {
 			p = b.Views[c.ViewID]
@@ -148,7 +161,7 @@ func (sh *DrawingSheet) controlViews(b *DrawingBuildResult) []ControlView {
 			c.Pos = anchor.Add(c.Offset)
 		}
 		v.Item = c
-		if c.Spec != nil {
+		if c.Spec != nil || c.Finish != nil {
 			continue
 		}
 		var normal Vec2
@@ -174,6 +187,12 @@ func (sh *DrawingSheet) controlViews(b *DrawingBuildResult) []ControlView {
 	for i := range out {
 		v := &out[i]
 		c := v.Item
+		if c.Finish != nil {
+			v.Caption = c.Finish.Label()
+			v.Layout = finishLayout(c.Pos, c.Anchor, *c.Finish)
+			v.checkLeader("粗糙度符号", w, h)
+			continue
+		}
 		s := c.Spec
 		if s == nil {
 			continue
@@ -190,21 +209,27 @@ func (sh *DrawingSheet) controlViews(b *DrawingBuildResult) []ControlView {
 			refs = append(refs, label)
 		}
 		v.Layout = controlFrameLayout(c.Pos, c.Anchor, s.Kind, s.ValueText(), s.Diameter, s.Modifier, refs)
-		if v.Error != "" {
-			continue
-		}
-		if v.Layout.Arrow == nil {
-			v.Error = "请将公差框移到引线起点之外"
-		} else {
-			a := *v.Layout.Arrow
-			p, q := arrowCorners(a)
-			v.Layout.Triangle = []Vec2{a.B, p, q}
-			if !v.onSheet(w, h) {
-				v.Error = "形位公差框或引线超出图纸"
-			}
-		}
+		v.checkLeader("形位公差框", w, h)
 	}
 	return out
+}
+
+// Derive the arrow once so the live preview and every export have identical
+// corners. Detached symbols keep their last paper anchor for repair.
+func (v *ControlView) checkLeader(name string, w, h float64) {
+	if v.Error != "" {
+		return
+	}
+	if v.Layout.Arrow == nil {
+		v.Error = "请将" + name + "移到引线起点之外"
+		return
+	}
+	a := *v.Layout.Arrow
+	p, q := arrowCorners(a)
+	v.Layout.Triangle = []Vec2{a.B, p, q}
+	if !v.onSheet(w, h) {
+		v.Error = name + "或引线超出图纸"
+	}
 }
 
 func (b *DrawingBuildResult) refreshControls(sh *DrawingSheet) {
@@ -246,7 +271,7 @@ func (sh *DrawingSheet) TrialControl(b *DrawingBuildResult, in ControlEdit, newI
 		return nil, empty, fmt.Errorf("未找到标注 %s", in.ID)
 	}
 	if in.Action == "delete" {
-		if in.Anchor != nil || in.Pos != nil || in.Label != "" || in.Spec != nil || in.ViewID != "" {
+		if in.Anchor != nil || in.Pos != nil || in.Label != "" || in.Spec != nil || in.Finish != nil || in.ViewID != "" {
 			return nil, empty, fmt.Errorf("删除标注仅需 ID")
 		}
 		if i < 0 {
@@ -270,17 +295,18 @@ func (sh *DrawingSheet) TrialControl(b *DrawingBuildResult, in ControlEdit, newI
 	c := &cp.Controls[i]
 	switch in.Action {
 	case "set":
-		if !newItem && (in.Spec == nil) != (c.Spec == nil) {
-			return nil, empty, fmt.Errorf("不能互换基准与公差框")
+		if !newItem && ((in.Spec == nil) != (c.Spec == nil) || (in.Finish == nil) != (c.Finish == nil)) {
+			return nil, empty, fmt.Errorf("不能互换基准、形位公差与表面粗糙度")
 		}
 		c.Label = strings.TrimSpace(in.Label)
 		c.Spec = in.Spec.copy()
+		c.Finish = in.Finish.copy()
 	case "move":
-		if in.Pos == nil || in.Anchor != nil || in.ViewID != "" || in.Label != "" || in.Spec != nil {
+		if in.Pos == nil || in.Anchor != nil || in.ViewID != "" || in.Label != "" || in.Spec != nil || in.Finish != nil {
 			return nil, empty, fmt.Errorf("移动标注仅需 ID 和框中心位置")
 		}
 	case "reattach":
-		if in.Anchor == nil || in.Spec != nil || in.Label != "" {
+		if in.Anchor == nil || in.Spec != nil || in.Finish != nil || in.Label != "" {
 			return nil, empty, fmt.Errorf("重新关联时请只指定新的引线和可选的框位置")
 		}
 	default:
@@ -330,7 +356,7 @@ func (sh *DrawingSheet) TrialControl(b *DrawingBuildResult, in ControlEdit, newI
 // in another view before making that change.
 func (sh *DrawingSheet) CanRemoveControlView(id string) error {
 	for _, datum := range sh.Controls {
-		if datum.Spec != nil || datum.ViewID != id {
+		if datum.Spec != nil || datum.Finish != nil || datum.ViewID != id {
 			continue
 		}
 		for _, c := range sh.Controls {

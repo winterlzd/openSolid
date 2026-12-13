@@ -3,7 +3,7 @@ import { renderExactPanel } from "./ui_exact";
 import { showComponentProperties } from "./ui_component";
 import { showSketchRepair } from "./ui_sketch_repair";
 import { isSketchDimension } from "./ui";
-import { ControlEditor, controlMenu } from "./ui_control";
+import { ControlEditor, controlMenu, type ControlMode } from "./ui_control";
 import { ModelItemsEditor, ModelDimensionEditor, appendSizeManager, sizeMenu, type SizeActions } from "./ui_pmi";
 import { DatumEditor, addFrameSelector, selectOutputFrame } from "./ui_datum";
 import { datumItem } from "./datum_overlay";
@@ -330,7 +330,7 @@ let asmMatePreviewSeq = 0;
 let drawingCanvas: DrawingCanvas | null = null;
 let modelItems: ModelItemsEditor | null=null;
 let controlEditor: ControlEditor | null = null;
-type DrwPanelMode = null | "geometric" | "datumTag" | "modelItems" | "sheetFormat" | "standard3" | "modelView" | "editView" | "bom" | "tool";
+type DrwPanelMode = null | ControlMode | "modelItems" | "sheetFormat" | "standard3" | "modelView" | "editView" | "bom" | "tool";
 let drwPanel: DrwPanelMode = null;
 let drwTool: DrawingTool = "select";
 let drwSelected: { kind: string; id: string } | null = null;
@@ -1640,7 +1640,7 @@ function currentUIOptions() {
 
 function render() {
   if (!snap) return;
-  if (drwPanel !== "geometric" && drwPanel !== "datumTag" && controlEditor) {
+  if (drwPanel !== "geometric" && drwPanel !== "datumTag" && drwPanel !== "surfaceFinish" && controlEditor) {
     controlEditor.dispose();
     controlEditor = null;
     if (drwTool === "control") drwTool = "select";
@@ -5672,17 +5672,17 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
 
 // ---- Drawing Canvas & PropertyManager Orchestration -----------------------
 
-function openDrawingControl(datum: boolean, id?: string, reattach = false) {
+function openDrawingControl(mode: ControlMode, id?: string, reattach = false) {
   if (!snap?.drawing) return;
   const old = snap.drawing.controls.find(c => c.item.id === id)?.item;
   if (id && !old) return;
   controlEditor?.dispose();
-  if (old) datum = !!old.label;
-  drwPanel = datum ? "datumTag" : "geometric";
+  if (old) mode = old.finish ? "surfaceFinish" : old.label ? "datumTag" : "geometric";
+  drwPanel = mode;
   drwTool = "control";
   drwSelected = null;
   managerTab = "props";
-  controlEditor = new ControlEditor(snap, datum, old, reattach, (v,mark) => drawingCanvas?.previewControl(v, mark), next => {
+  controlEditor = new ControlEditor(snap, mode, old, reattach, (v,mark) => drawingCanvas?.previewControl(v, mark), next => {
     drwPanel = null;
     drwTool = "select";
     managerTab = "tree";
@@ -5693,7 +5693,7 @@ function openDrawingControl(datum: boolean, id?: string, reattach = false) {
 }
 
 const drawingControlActions = {
-  editControl(id: string, reattach = false) { openDrawingControl(false, id, reattach); },
+  editControl(id: string, reattach = false) { openDrawingControl("geometric", id, reattach); },
   deleteControl(id: string) {
     if (!snap?.drawing) return;
     void Solid.applyDrawingControl({action:"delete",id},snap.docId,snap.revision).then(s => {
@@ -6220,8 +6220,8 @@ async function handleDrawingCommand(id: string, repairId?: string) {
   const openModels = (snap.tabs ?? []).filter((t) => t.kind === "part" || t.kind === "assembly");
   const defaultSrc = drwPaletteSourceId || openModels.find((m) => m.kind === "assembly")?.id || openModels[0]?.id || "";
 
-  if (id === "drw:datumTag" || id === "drw:geometric") {
-    openDrawingControl(id === "drw:datumTag");
+  if (id === "drw:datumTag" || id === "drw:geometric" || id === "drw:surfaceFinish") {
+    openDrawingControl(id === "drw:surfaceFinish" ? "surfaceFinish" : id === "drw:datumTag" ? "datumTag" : "geometric");
     return;
   }
   if(id==="drw:modelItems"){
@@ -6327,7 +6327,7 @@ async function handleDrawingCommand(id: string, repairId?: string) {
 }
 
 function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["drawing"]>): boolean {
-  if (controlEditor && (drwPanel === "geometric" || drwPanel === "datumTag")) {
+  if (controlEditor && (drwPanel === "geometric" || drwPanel === "datumTag" || drwPanel === "surfaceFinish")) {
     managerTab = "props";
     renderManagerTabsOnly();
     controlEditor.mount(panel);
@@ -6342,10 +6342,11 @@ function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["
   if (drwPanel === "sheetFormat") {
     managerTab = "props";
     renderManagerTabsOnly();
+    const docId = snap!.docId, revision = snap!.revision;
     renderSheetFormatPM(panel, drw, {
       async apply(input: DrawingSheetInput) {
         try {
-          const res = await Solid.updateDrawingSheet(input);
+          const res = await Solid.updateDrawingSheet({ ...input, docId, revision });
           drwPanel = null;
           managerTab = "tree";
           apply(res);

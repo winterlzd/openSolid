@@ -2964,7 +2964,7 @@ dialog.drive-dialog {
 #sf-result b { text-align: right; color: #285969; font-weight: 500; }
 #sf-result .sf-warning { grid-column: 1 / -1; line-height: 1.5; color: #974821; }
 
-.gdt-editor .pm-group[hidden] { display:none; }
+.gdt-editor .pm-group[hidden], .gdt-editor .pm-row[hidden] { display:none; }
 .gdt-editor .pm-seg { display:flex; gap:4px; margin-top:6px; }
 .gdt-editor .pm-seg button { flex:1; white-space:normal; }
 .gdt-editor #gdt-info { line-height:1.45; overflow-wrap:anywhere; }

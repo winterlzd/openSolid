@@ -381,12 +381,12 @@ export function renderDrawingTree(
             onContext(x, y) { dimensionMenu(dm.id, x, y, handlers); },
           });
         }
-        for (const {item, error} of drw.controls) {
+        for (const {item, error, caption} of drw.controls) {
           const {id, label, spec} = item;
-          const name = spec ? `${controlNames[spec.kind]} ${spec.diameter ? "Ø" : ""}${spec.value.toFixed(spec.precision)}` : "基准 " + label;
+          const name = item.finish ? (caption ?? "表面粗糙度") : spec ? `${controlNames[spec.kind]} ${spec.diameter ? "Ø" : ""}${spec.value.toFixed(spec.precision)}` : "基准 " + label;
           addRow({
             depth: 3, key: `control:${id}`, kind: "control", id,
-            iconName: spec ? "geometric" : "datumTag", label: error ? "⚠ " + name + " · " + error : name,
+            iconName: item.finish ? "surfaceFinish" : spec ? "geometric" : "datumTag", label: error ? "⚠ " + name + " · " + error : name,
             selected: opts.selectedKind === "control" && opts.selectedId === id,
             onDblClick() { handlers.editControl(id); },
             onContext(x, y) { controlMenu(id, x, y, handlers); },
@@ -608,6 +608,7 @@ export function renderSheetFormatPM(
           <div class="pm-row">
             <label>图纸比例</label>
             <select id="sf-scale">
+              ${[1, .5, .2, .1, 2, 5].includes(scale) ? "" : `<option selected value="${scale}">${escapeHTML(tb.scale || formatScaleRatio(scale))}</option>`}
               ${[
                 [1, "1:1"],
                 [0.5, "1:2"],
@@ -615,7 +616,7 @@ export function renderSheetFormatPM(
                 [0.1, "1:10"],
                 [2, "2:1"],
                 [5, "5:1"],
-              ].map(([val, lbl]) => `<option value="${val}" ${Math.abs(Number(val) - scale) < 1e-4 ? "selected" : ""}>${lbl}</option>`).join("")}
+              ].map(([val, lbl]) => `<option value="${val}" ${Number(val) === scale ? "selected" : ""}>${lbl}</option>`).join("")}
             </select>
           </div>
           <div class="pm-row">
@@ -661,7 +662,7 @@ export function renderSheetFormatPM(
       drawingNo: wrap.querySelector<HTMLInputElement>("#tb-dno")?.value ?? tb.drawingNo,
       partNo: wrap.querySelector<HTMLInputElement>("#tb-pno")?.value ?? tb.partNo,
       material: wrap.querySelector<HTMLInputElement>("#tb-mat")?.value ?? tb.material,
-      scale: formatScaleRatio(scale),
+      scale: "", // The service formats the actual sheet scale.
       drawnBy: wrap.querySelector<HTMLInputElement>("#tb-drawn")?.value ?? tb.drawnBy,
       checkedBy: wrap.querySelector<HTMLInputElement>("#tb-checked")?.value ?? tb.checkedBy,
       date: wrap.querySelector<HTMLInputElement>("#tb-date")?.value ?? tb.date,
@@ -708,6 +709,15 @@ export function renderSheetFormatPM(
 
   wrap.querySelector("#pm-ok")?.addEventListener("click", commit);
   wrap.querySelector("#sf-apply")?.addEventListener("click", commit);
+  wrap.onkeydown = e => {
+    if (e.isComposing || !(e.target instanceof HTMLInputElement)) return;
+    if (e.key === "Escape" || e.key === "Enter") {
+      e.stopPropagation();
+      e.preventDefault();
+      if (e.key === "Escape") handlers.close();
+      else commit();
+    }
+  };
   wrap.querySelector("#pm-cancel")?.addEventListener("click", handlers.close);
 }
 

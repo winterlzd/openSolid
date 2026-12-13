@@ -229,7 +229,7 @@ func TestToleranceDrawingSample(t *testing.T) {
 				t.Fatal(ext, label)
 			}
 		}
-		if ext == "dxf" && (bytes.Count(b, []byte("SOLID\n8\nDIMENSION")) != 8 || !bytes.Contains(b, []byte("\n50\n90.000000\n72\n1\n"))) {
+		if ext == "dxf" && (bytes.Count(b, []byte("8\nDIMENSION\n100\nAcDbTrace\n")) != 8 || !bytes.Contains(b, []byte("\n50\n90.000000\n72\n1\n"))) {
 			t.Fatal("DXF arrows, rotation or alignment")
 		}
 	}

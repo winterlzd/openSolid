@@ -22,9 +22,9 @@ var (
 	reSVGLine = regexp.MustCompile(`<line x1="([0-9.-]+)" y1="([0-9.-]+)" x2="([0-9.-]+)" y2="([0-9.-]+)"/>`)
 	reSVGPoly = regexp.MustCompile(`<polygon points="([0-9.-]+),([0-9.-]+) ([0-9.-]+),([0-9.-]+) ([0-9.-]+),([0-9.-]+)" fill="#111111" stroke="none"/>`)
 	reSVGText = regexp.MustCompile(`<text x="([0-9.-]+)" y="([0-9.-]+)" text-anchor="middle" font-size="[^"]+" fill="#111111" stroke="none">([^<]+)</text>`)
-	reDXFLine = regexp.MustCompile(`(?m)^0\nLINE\n8\nGDT\n10\n([0-9.-]+)\n20\n([0-9.-]+)\n11\n([0-9.-]+)\n21\n([0-9.-]+)$`)
-	reDXFTri  = regexp.MustCompile(`(?m)^0\nSOLID\n8\nGDT\n10\n([0-9.-]+)\n20\n([0-9.-]+)\n11\n([0-9.-]+)\n21\n([0-9.-]+)\n12\n([0-9.-]+)\n22\n([0-9.-]+)\n13\n[0-9.-]+\n23\n[0-9.-]+$`)
-	reDXFText = regexp.MustCompile(`(?m)^0\nTEXT\n8\nGDT\n10\n[0-9.-]+\n20\n[0-9.-]+\n40\n[0-9.-]+\n1\n([^\n]+)\n72\n1\n11\n([0-9.-]+)\n21\n([0-9.-]+)\n73\n2$`)
+	reDXFLine = regexp.MustCompile(`(?m)^0\nLINE\n5\n[0-9A-F]+\n330\n[0-9A-F]+\n100\nAcDbEntity\n8\nGDT\n100\nAcDbLine\n10\n([0-9.-]+)\n20\n([0-9.-]+)\n30\n[0-9.-]+\n11\n([0-9.-]+)\n21\n([0-9.-]+)\n31\n[0-9.-]+$`)
+	reDXFTri  = regexp.MustCompile(`(?m)^0\nSOLID\n5\n[0-9A-F]+\n330\n[0-9A-F]+\n100\nAcDbEntity\n8\nGDT\n100\nAcDbTrace\n10\n([0-9.-]+)\n20\n([0-9.-]+)\n30\n[0-9.-]+\n11\n([0-9.-]+)\n21\n([0-9.-]+)\n31\n[0-9.-]+\n12\n([0-9.-]+)\n22\n([0-9.-]+)\n32\n[0-9.-]+\n13\n[0-9.-]+\n23\n[0-9.-]+\n33\n[0-9.-]+$`)
+	reDXFText = regexp.MustCompile(`(?m)^0\nTEXT\n5\n[0-9A-F]+\n330\n[0-9A-F]+\n100\nAcDbEntity\n8\nGDT\n100\nAcDbText\n10\n[0-9.-]+\n20\n[0-9.-]+\n30\n[0-9.-]+\n40\n[0-9.-]+\n1\n([^\n]+)\n72\n1\n11\n([0-9.-]+)\n21\n([0-9.-]+)\n31\n[0-9.-]+\n100\nAcDbText\n73\n2$`)
 	rePDFLine = regexp.MustCompile(`(?m)^([0-9.-]+) ([0-9.-]+) m ([0-9.-]+) ([0-9.-]+) l S$`)
 	rePDFTri  = regexp.MustCompile(`(?m)^([0-9.-]+) ([0-9.-]+) m ([0-9.-]+) ([0-9.-]+) l ([0-9.-]+) ([0-9.-]+) l h f$`)
 	rePDFText = regexp.MustCompile(`BT 1 0 0 1 ([0-9.-]+) ([0-9.-]+) Tm /F1 [0-9.-]+ Tf \(([^)]*)\) Tj ET`)
@@ -45,7 +45,7 @@ func newControlExportFixture(t *testing.T) (*DrawingDoc, *DrawingSheet, *Drawing
 		"e-circle": {kind: "circle", a: V2(180, 170), radius: 15},
 	}}}}
 	var err error
-	if sh.Controls, _, err = sh.TrialControl(build, ControlEdit{Action: "set", ViewID: "v1", Anchor: &Vec2{X: 120, Y: 120}, Pos: &Vec2{X: 120, Y: 104}, Label: "A"}, "d1"); err != nil {
+	if sh.Controls, _, err = sh.TrialControl(build, ControlEdit{Action: "set", ViewID: "v1", Anchor: &Vec2{X: 120, Y: 120}, Pos: &Vec2{X: 120, Y: 104}, Label: "K"}, "d1"); err != nil {
 		t.Fatalf("add datum: %v", err)
 	}
 	if sh.Controls, _, err = sh.TrialControl(build, ControlEdit{Action: "set", ViewID: "v1", Anchor: &Vec2{X: 195, Y: 170}, Pos: &Vec2{X: 240, Y: 190}, Spec: &ControlSpec{Kind: "position", Value: 0.05, Precision: 2, Diameter: true, Modifier: "M", Datums: []string{"d1"}}}, "t1"); err != nil {
@@ -170,10 +170,11 @@ func TestDrawingControlVectorExports(t *testing.T) {
 	}
 	verify("")
 	var err error
-	if sh.Controls, _, err = sh.TrialControl(build, ControlEdit{Action: "set", ID: "d1", Label: "B"}, ""); err != nil {
+	if sh.Controls, _, err = sh.TrialControl(build, ControlEdit{Action: "set", ID: "d1", Label: "L"}, ""); err != nil {
 		t.Fatalf("rename datum: %v", err)
 	}
-	verify("A")
+	// Zone letters A–F are independent of the datum lettering.
+	verify("K")
 	for _, key := range []string{"e-line", "e-circle"} {
 		t.Run("reject_missing_"+key, func(t *testing.T) {
 			doc, sh, build := newControlExportFixture(t)

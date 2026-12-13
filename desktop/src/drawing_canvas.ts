@@ -10,7 +10,7 @@ import type {
   DrawingSheetView,
   DrawingViewSummary,
   ProjectedCircle,
-  TitleBlock,
+  SheetFrameGroup,
   Vec2,
 } from "./mygo";
 
@@ -104,17 +104,6 @@ function clamp(v: number, lo: number, hi: number): number {
 
 function round2(v: number): number {
   return Math.round(v * 100) / 100;
-}
-
-function formatScaleLabel(scale: number): string {
-  if (!scale || scale <= 0) return "1:1";
-  if (Math.abs(scale - 1) < 1e-4) return "1:1";
-  if (scale < 1) {
-    const inv = Number((1 / scale).toPrecision(6));
-    return `1:${inv % 1 === 0 ? inv.toFixed(0) : inv}`;
-  }
-  const s = Number(scale.toPrecision(6));
-  return `${s % 1 === 0 ? s.toFixed(0) : s}:1`;
 }
 
 function arrowPointsSvg(fromX: number, fromY: number, tipX: number, tipY: number, length = 2.8, halfW = 0.95): string | null {
@@ -476,11 +465,9 @@ export class DrawingCanvas {
     }));
     this.sheetLayer.appendChild(bgG);
 
-    // 2) Standard GB/ISO double border + alphanumeric zone grid
-    this.renderBorderAndZones(sw, shH);
-
-    // 3) Bottom-right GB/T 10609 / ISO Title Block
-    this.renderTitleBlock(sw, shH, sh.titleBlock, sh);
+    // 2–3) Shared zone grid and title block in sheet millimetres
+    this.renderFrame("drw-border", sh.frame.border);
+    this.renderFrame("drw-title-block", sh.frame.title);
 
     // 4) Drawing Views (shaded, hatch, hidden, visible, bounding frame, caption)
     const viewsG = svgEl("g", { class: "drw-views" });
@@ -559,170 +546,32 @@ export class DrawingCanvas {
     }));
   }
 
-  private renderBorderAndZones(sw: number, shH: number) {
-    const mLeft = 25;
-    const mRight = 10;
-    const mTop = 10;
-    const mBot = 10;
-    const innerW = Math.max(20, sw - mLeft - mRight);
-    const innerH = Math.max(20, shH - mTop - mBot);
-
-    const g = svgEl("g", { class: "drw-border", fill: "none", "pointer-events": "none" });
-    // Outer trim line
-    g.appendChild(svgEl("rect", { x: 0, y: 0, width: sw, height: shH, stroke: "#334155", "stroke-width": 0.25 }));
-    // Zone margin outer guide (5mm outside inner frame)
-    g.appendChild(svgEl("rect", {
-      x: mLeft - 5, y: mTop - 5, width: innerW + 10, height: innerH + 10,
-      stroke: "#94a3b8", "stroke-width": 0.18,
-    }));
-    // Inner drawing frame (GB/ISO thick solid)
-    g.appendChild(svgEl("rect", {
-      x: mLeft, y: mTop, width: innerW, height: innerH,
-      stroke: COLOR_INK, "stroke-width": 0.7,
-    }));
-
-    // Alphanumeric zone grid ticks & labels (1..8 horizontally on A3+, 1..6 on A4; A..F vertically on A2+, A..D on A3/A4)
-    const hZones = sw >= 380 ? 8 : 6;
-    const vZones = shH >= 400 ? 6 : 4;
-    const letters = "ABCDEFGH";
-
-    for (let i = 0; i < hZones; i++) {
-      const x0 = mLeft + (innerW * i) / hZones;
-      const x1 = mLeft + (innerW * (i + 1)) / hZones;
-      const xm = (x0 + x1) * 0.5;
-      const label = String(i + 1);
-
-      if (i > 0) {
-        g.appendChild(svgEl("line", { x1: x0, y1: mTop - 5, x2: x0, y2: mTop, stroke: "#475569", "stroke-width": 0.25 }));
-        g.appendChild(svgEl("line", { x1: x0, y1: shH - mBot, x2: x0, y2: shH - mBot + 5, stroke: "#475569", "stroke-width": 0.25 }));
-      }
-      g.appendChild(svgEl("text", {
-        x: xm, y: mTop - 1.5, fill: "#475569", "font-size": 2.6, "text-anchor": "middle",
-      }, label));
-      g.appendChild(svgEl("text", {
-        x: xm, y: shH - mBot + 3.6, fill: "#475569", "font-size": 2.6, "text-anchor": "middle",
-      }, label));
+  private renderFrame(name: string, group: SheetFrameGroup) {
+    const g = svgEl("g", { class: name, fill: "none", stroke: COLOR_INK, "pointer-events": "none" });
+    for (const r of group.rects) {
+      g.appendChild(svgEl("rect", {
+        x: r.min.x, y: this.fy(r.max.y), width: r.max.x - r.min.x, height: r.max.y - r.min.y,
+        "stroke-width": r.weight,
+      }));
     }
-
-    for (let i = 0; i < vZones; i++) {
-      const y0 = mTop + (innerH * i) / vZones;
-      const y1 = mTop + (innerH * (i + 1)) / vZones;
-      const ym = (y0 + y1) * 0.5;
-      const label = letters[i] ?? String(i + 1);
-
-      if (i > 0) {
-        g.appendChild(svgEl("line", { x1: mLeft - 5, y1: y0, x2: mLeft, y2: y0, stroke: "#475569", "stroke-width": 0.25 }));
-        g.appendChild(svgEl("line", { x1: sw - mRight, y1: y0, x2: sw - mRight + 5, y2: y0, stroke: "#475569", "stroke-width": 0.25 }));
-      }
-      g.appendChild(svgEl("text", {
-        x: mLeft - 2.5, y: ym + 0.9, fill: "#475569", "font-size": 2.6, "text-anchor": "middle",
-      }, label));
-      g.appendChild(svgEl("text", {
-        x: sw - mRight + 2.5, y: ym + 0.9, fill: "#475569", "font-size": 2.6, "text-anchor": "middle",
-      }, label));
+    for (const line of group.lines) {
+      g.appendChild(svgEl("line", {
+        x1: line.a.x, y1: this.fy(line.a.y), x2: line.b.x, y2: this.fy(line.b.y),
+        "stroke-width": line.weight,
+        ...(line.center ? { stroke: COLOR_CENTER, "stroke-dasharray": "3 1 0.8 1" } : {}),
+      }));
     }
-
-    // Centering marks (ISO 5457)
-    const cx = mLeft + innerW * 0.5;
-    const cy = mTop + innerH * 0.5;
-    g.appendChild(svgEl("line", { x1: cx, y1: mTop - 3, x2: cx, y2: mTop + 4, stroke: COLOR_INK, "stroke-width": 0.45 }));
-    g.appendChild(svgEl("line", { x1: cx, y1: shH - mBot - 4, x2: cx, y2: shH - mBot + 3, stroke: COLOR_INK, "stroke-width": 0.45 }));
-    g.appendChild(svgEl("line", { x1: mLeft - 3, y1: cy, x2: mLeft + 4, y2: cy, stroke: COLOR_INK, "stroke-width": 0.45 }));
-    g.appendChild(svgEl("line", { x1: sw - mRight - 4, y1: cy, x2: sw - mRight + 3, y2: cy, stroke: COLOR_INK, "stroke-width": 0.45 }));
-
-    this.sheetLayer.appendChild(g);
-  }
-
-  private renderTitleBlock(sw: number, shH: number, rawTb: TitleBlock, sh: DrawingSheetView) {
-    const mLeft = 25;
-    const mRight = 10;
-    const mBot = 10;
-    const innerW = Math.max(20, sw - mLeft - mRight);
-
-    const tbW = Math.min(180, innerW - 4);
-    const scale = tbW / 180;
-    const tbH = 56 * Math.max(0.78, scale);
-    const tbX = sw - mRight - tbW;
-    const tbY = shH - mBot - tbH;
-
-    const tb: TitleBlock = {
-      ...rawTb,
-      scale: rawTb.scale || formatScaleLabel(sh.scale),
-      projectionMethod: rawTb.projectionMethod || sh.projectionMethod || "firstAngle",
-      standard: rawTb.standard || sh.standard || "GB",
-    };
-
-    const g = svgEl("g", { class: "drw-title-block", fill: "none", stroke: COLOR_INK, "pointer-events": "none" });
-    g.appendChild(svgEl("rect", {
-      x: tbX, y: tbY, width: tbW, height: tbH,
-      fill: "#ffffff", "stroke-width": 0.7,
-    }));
-
-    const rowH = tbH / 4;
-    for (let r = 1; r <= 3; r++) {
-      const ry = tbY + rowH * r;
-      g.appendChild(svgEl("line", { x1: tbX, y1: ry, x2: tbX + tbW, y2: ry, "stroke-width": 0.35 }));
+    for (const c of group.circles ?? []) {
+      g.appendChild(svgEl("circle", {
+        cx: c.center.x, cy: this.fy(c.center.y), r: c.radius, "stroke-width": 0.35,
+      }));
     }
-
-    const col1 = tbX + tbW * 0.38;
-    const col2 = tbX + tbW * 0.70;
-    g.appendChild(svgEl("line", { x1: col1, y1: tbY, x2: col1, y2: tbY + tbH, "stroke-width": 0.35 }));
-    g.appendChild(svgEl("line", { x1: col2, y1: tbY, x2: col2, y2: tbY + tbH, "stroke-width": 0.35 }));
-
-    const fs = (base: number) => round2(base * Math.max(0.76, scale));
-    const emitText = (x: number, y: number, size: number, weight: string, anchor: string, text: string, fill = COLOR_INK) => {
+    for (const cell of group.cells) {
       g.appendChild(svgEl("text", {
-        x: round2(x), y: round2(y), fill, stroke: "none",
-        "font-size": fs(size), "font-weight": weight, "text-anchor": anchor,
-      }, text));
-    };
-
-    // Left column: Drawn / Checked / Date / Standard & Rev
-    emitText(tbX + 3.5 * scale, tbY + rowH * 0.68, 3.1, "normal", "start", `设计: ${tb.drawnBy || "—"}`);
-    emitText(tbX + 3.5 * scale, tbY + rowH * 1.68, 3.1, "normal", "start", `审核: ${tb.checkedBy || "—"}`);
-    emitText(tbX + 3.5 * scale, tbY + rowH * 2.68, 3.1, "normal", "start", `日期: ${tb.date || "—"}`);
-    emitText(tbX + 3.5 * scale, tbY + rowH * 3.68, 3.0, "normal", "start", `标准: ${tb.standard}${tb.revision ? `  版本 ${tb.revision}` : ""}`);
-
-    // Center column: Title / Drawing No / Material / Company
-    const midC = (col1 + col2) * 0.5;
-    emitText(midC, tbY + rowH * 0.72, 4.8, "bold", "middle", tb.title || sh.name || "未命名图样");
-    emitText(midC, tbY + rowH * 1.68, 3.3, "normal", "middle", `代号: ${tb.drawingNo || tb.partNo || "—"}`);
-    emitText(midC, tbY + rowH * 2.68, 3.1, "normal", "middle", `材料: ${tb.material || "—"}`);
-    emitText(midC, tbY + rowH * 3.68, 3.1, "normal", "middle", tb.company || "openSolid CAD");
-
-    // Right column: Scale / Projection Cone Symbol / Projection Label
-    const midR = (col2 + tbX + tbW) * 0.5;
-    emitText(midR, tbY + rowH * 0.68, 3.4, "bold", "middle", `比例  ${tb.scale}`);
-
-    const isThird = tb.projectionMethod.toLowerCase() === "thirdangle";
-    emitText(midR, tbY + rowH * 3.68, 2.9, "normal", "middle", isThird ? "第三视角 (ANSI)" : "第一视角 (GB/ISO)", "#334155");
-
-    // Authentic ISO 128 First-Angle / Third-Angle projection cone symbol in middle 2 rows
-    const symCx = midR;
-    const symCy = tbY + rowH * 2.0;
-    const symScale = Math.max(0.72, scale);
-    const coneX = isThird ? symCx + 9.0 * symScale : symCx - 9.5 * symScale;
-    const circX = isThird ? symCx - 9.5 * symScale : symCx + 9.0 * symScale;
-    const rBig = 5.6 * symScale;
-    const rSmall = 3.2 * symScale;
-    const halfLen = 5.8 * symScale;
-
-    // Truncated cone trapezoid (small face toward left, big face toward right)
-    const trapPts = `${(coneX - halfLen).toFixed(2)},${(symCy - rSmall).toFixed(2)} ${(coneX + halfLen).toFixed(2)},${(symCy - rBig).toFixed(2)} ${(coneX + halfLen).toFixed(2)},${(symCy + rBig).toFixed(2)} ${(coneX - halfLen).toFixed(2)},${(symCy + rSmall).toFixed(2)}`;
-
-    g.appendChild(svgEl("polygon", { points: trapPts, "stroke-width": 0.35 }));
-    g.appendChild(svgEl("circle", { cx: circX, cy: symCy, r: rBig, "stroke-width": 0.35 }));
-    g.appendChild(svgEl("circle", { cx: circX, cy: symCy, r: rSmall, "stroke-width": 0.35 }));
-    // Centerlines
-    g.appendChild(svgEl("line", {
-      x1: symCx - 18 * symScale, y1: symCy, x2: symCx + 18 * symScale, y2: symCy,
-      stroke: COLOR_CENTER, "stroke-width": 0.18, "stroke-dasharray": "3 1 0.8 1",
-    }));
-    g.appendChild(svgEl("line", {
-      x1: circX, y1: symCy - 8 * symScale, x2: circX, y2: symCy + 8 * symScale,
-      stroke: COLOR_CENTER, "stroke-width": 0.18, "stroke-dasharray": "3 1 0.8 1",
-    }));
-
+        x: cell.pos.x, y: this.fy(cell.pos.y), stroke: "none", fill: COLOR_INK,
+        "font-size": cell.size, "font-weight": cell.bold ? "bold" : "normal", "text-anchor": cell.anchor,
+      }, cell.text));
+    }
     this.sheetLayer.appendChild(g);
   }
 
@@ -1143,7 +992,8 @@ export class DrawingCanvas {
       ? { class: "drw-control-preview", "pointer-events": "none" }
       : { class: "drw-control", "data-kind": "control", "data-id": item.id,
           opacity: this.controlPreview?.item.id === item.id ? .16 : 1, cursor: error ? "help" : "move" });
-    g.appendChild(svgEl("title", {}, error ?? "拖动标注框，双击编辑，右键重新关联引线"));
+    if (item.finish) g.setAttribute("data-finish",item.finish.parameter);
+    g.appendChild(svgEl("title", {}, error ?? (v.caption ? v.caption+" · " : "")+"拖动标注，双击编辑，右键重新关联引线"));
     const xy = (p: Vec2) => `${round2(p.x)} ${round2(this.fy(p.y))}`;
     const path = layout.lines.map(({a, b}) => `M${xy(a)}L${xy(b)}`).join("");
     g.appendChild(svgEl("path", { d: path, stroke: color, "stroke-width": selected || preview ? .34 : .25, fill: "none" }));

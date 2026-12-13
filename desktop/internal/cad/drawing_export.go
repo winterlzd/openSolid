@@ -45,96 +45,34 @@ func WriteDrawingSVG(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 	// 1. Sheet background
 	fmt.Fprintf(bw, "  <g id=\"sheet-bg\">\n    <rect x=\"0\" y=\"0\" width=\"%.2f\" height=\"%.2f\" fill=\"#ffffff\"/>\n  </g>\n", sw, shH)
 
-	// 2. Border (outer trim line + GB/ISO inner frame: left 25mm, top/right/bottom 10mm + zone ticks)
-	mLeft, mRight, mTop, mBot := 25.0, 10.0, 10.0, 10.0
-	innerW := sw - mLeft - mRight
-	innerH := shH - mTop - mBot
-	fmt.Fprintln(bw, `  <g id="border" fill="none" stroke="#111111">`)
-	fmt.Fprintf(bw, "    <rect x=\"0\" y=\"0\" width=\"%.2f\" height=\"%.2f\" stroke-width=\"0.25\"/>\n", sw, shH)
-	fmt.Fprintf(bw, "    <rect x=\"%.2f\" y=\"%.2f\" width=\"%.2f\" height=\"%.2f\" stroke-width=\"0.7\"/>\n", mLeft, mTop, innerW, innerH)
-	// Zone ticks along horizontal (6 zones) and vertical (4 zones).
-	hZones := 6
-	for i := 1; i < hZones; i++ {
-		zx := mLeft + innerW*float64(i)/float64(hZones)
-		fmt.Fprintf(bw, "    <line x1=\"%.2f\" y1=\"%.2f\" x2=\"%.2f\" y2=\"%.2f\" stroke-width=\"0.25\"/>\n", zx, mTop-4, zx, mTop)
-		fmt.Fprintf(bw, "    <line x1=\"%.2f\" y1=\"%.2f\" x2=\"%.2f\" y2=\"%.2f\" stroke-width=\"0.25\"/>\n", zx, shH-mBot, zx, shH-mBot+4)
+	// 2–3. Sheet frame and title
+	frame := sh.LayoutFrame()
+	writeFrame := func(id string, g SheetFrameGroup) {
+		fmt.Fprintf(bw, `  <g id="%s" fill="none" stroke="#111111">`+"\n", id)
+		for _, r := range g.Rects {
+			fmt.Fprintf(bw, `    <rect x="%.3f" y="%.3f" width="%.3f" height="%.3f" stroke-width="%g"/>`+"\n", r.Min.X, fy(r.Max.Y), r.Max.X-r.Min.X, r.Max.Y-r.Min.Y, r.Weight)
+		}
+		for _, l := range g.Lines {
+			dash := ""
+			if l.Center {
+				dash = ` stroke-dasharray="3 1 0.8 1"`
+			}
+			fmt.Fprintf(bw, `    <line x1="%.3f" y1="%.3f" x2="%.3f" y2="%.3f" stroke-width="%g"%s/>`+"\n", l.A.X, fy(l.A.Y), l.B.X, fy(l.B.Y), l.Weight, dash)
+		}
+		for _, circle := range g.Circles {
+			fmt.Fprintf(bw, `    <circle cx="%.3f" cy="%.3f" r="%g" stroke-width="0.35"/>`+"\n", circle.Center.X, fy(circle.Center.Y), circle.Radius)
+		}
+		for _, v := range g.Cells {
+			weight := "normal"
+			if v.Bold {
+				weight = "bold"
+			}
+			fmt.Fprintf(bw, `    <text x="%.3f" y="%.3f" fill="#111111" stroke="none" font-size="%.4f" font-weight="%s" text-anchor="%s">%s</text>`+"\n", v.Pos.X, fy(v.Pos.Y), v.Size, weight, v.Anchor, xmlEscapeText(v.Text))
+		}
+		fmt.Fprintln(bw, "  </g>")
 	}
-	vZones := 4
-	for i := 1; i < vZones; i++ {
-		zy := mTop + innerH*float64(i)/float64(vZones)
-		fmt.Fprintf(bw, "    <line x1=\"%.2f\" y1=\"%.2f\" x2=\"%.2f\" y2=\"%.2f\" stroke-width=\"0.25\"/>\n", mLeft-4, zy, mLeft, zy)
-		fmt.Fprintf(bw, "    <line x1=\"%.2f\" y1=\"%.2f\" x2=\"%.2f\" y2=\"%.2f\" stroke-width=\"0.25\"/>\n", sw-mRight, zy, sw-mRight+4, zy)
-	}
-	fmt.Fprintln(bw, "  </g>")
-
-	// 3. Title block (bottom-right GB/T 10609-style 180 x 56 mm, clamped for narrow portrait sheets)
-	tbW := math.Min(180.0, innerW-4)
-	tbH := 56.0
-	tbX := sw - mRight - tbW
-	tbY := shH - mBot - tbH // top edge in SVG Y
-	tb := sh.TitleBlock
-	if tb.Scale == "" {
-		tb.Scale = FormatScaleLabel(sh.Scale)
-	}
-	if tb.ProjectionMethod == "" {
-		tb.ProjectionMethod = sh.ProjectionMethod
-	}
-	if tb.Standard == "" {
-		tb.Standard = sh.Standard
-	}
-	fmt.Fprintln(bw, `  <g id="title-block" fill="none" stroke="#111111">`)
-	fmt.Fprintf(bw, "    <rect x=\"%.2f\" y=\"%.2f\" width=\"%.2f\" height=\"%.2f\" fill=\"#ffffff\" stroke-width=\"0.7\"/>\n", tbX, tbY, tbW, tbH)
-	// Horizontal grid dividers (rows: 14, 14, 14, 14 mm).
-	for r := 1; r <= 3; r++ {
-		ry := tbY + float64(r)*14.0
-		fmt.Fprintf(bw, "    <line x1=\"%.2f\" y1=\"%.2f\" x2=\"%.2f\" y2=\"%.2f\" stroke-width=\"0.35\"/>\n", tbX, ry, tbX+tbW, ry)
-	}
-	// Vertical dividers.
-	col1 := tbX + tbW*0.38
-	col2 := tbX + tbW*0.70
-	fmt.Fprintf(bw, "    <line x1=\"%.2f\" y1=\"%.2f\" x2=\"%.2f\" y2=\"%.2f\" stroke-width=\"0.35\"/>\n", col1, tbY, col1, tbY+tbH)
-	fmt.Fprintf(bw, "    <line x1=\"%.2f\" y1=\"%.2f\" x2=\"%.2f\" y2=\"%.2f\" stroke-width=\"0.35\"/>\n", col2, tbY, col2, tbY+tbH)
-
-	emitText := func(x, y, size float64, weight, anchor, text string) {
-		fmt.Fprintf(bw, "    <text x=\"%.2f\" y=\"%.2f\" fill=\"#111111\" stroke=\"none\" font-size=\"%.2f\" font-weight=\"%s\" text-anchor=\"%s\">%s</text>\n",
-			x, y, size, weight, anchor, xmlEscapeText(text))
-	}
-	emitText(tbX+4, tbY+9.5, 3.2, "normal", "start", "设计: "+tb.DrawnBy)
-	emitText(tbX+4, tbY+23.5, 3.2, "normal", "start", "审核: "+tb.CheckedBy)
-	emitText(tbX+4, tbY+37.5, 3.2, "normal", "start", "日期: "+tb.Date)
-	emitText(tbX+4, tbY+51.5, 3.2, "normal", "start", fmt.Sprintf("标准: %s  版本: %s", tb.Standard, tb.Revision))
-
-	emitText((col1+col2)/2, tbY+10.5, 5.0, "bold", "middle", tb.Title)
-	emitText((col1+col2)/2, tbY+23.5, 3.4, "normal", "middle", "图号: "+tb.DrawingNo)
-	emitText((col1+col2)/2, tbY+37.5, 3.2, "normal", "middle", "材料: "+tb.Material)
-	emitText((col1+col2)/2, tbY+51.5, 3.2, "normal", "middle", tb.Company)
-
-	emitText((col2+tbX+tbW)/2, tbY+10.0, 3.5, "bold", "middle", "比例 "+tb.Scale)
-	projLabel := "第一视角"
-	if strings.EqualFold(tb.ProjectionMethod, "thirdAngle") {
-		projLabel = "第三视角"
-	}
-	emitText((col2+tbX+tbW)/2, tbY+51.5, 3.0, "normal", "middle", projLabel)
-
-	// ISO 128 Projection Cone Symbol inside right middle box (col2..tbX+tbW, tbY+14..tbY+42).
-	symCx := (col2 + tbX + tbW) * 0.5
-	symCy := tbY + 28.0
-	coneX, circX := symCx-10.0, symCx+9.0
-	if strings.EqualFold(tb.ProjectionMethod, "thirdAngle") {
-		circX, coneX = symCx-10.0, symCx+9.0
-	}
-	// Truncated cone trapezoid
-	fmt.Fprintf(bw, "    <polygon points=\"%.2f,%.2f %.2f,%.2f %.2f,%.2f %.2f,%.2f\" stroke-width=\"0.35\"/>\n",
-		coneX-6, symCy-3.5, coneX+6, symCy-6.0, coneX+6, symCy+6.0, coneX-6, symCy+3.5)
-	// Concentric circles
-	fmt.Fprintf(bw, "    <circle cx=\"%.2f\" cy=\"%.2f\" r=\"6.0\" stroke-width=\"0.35\"/>\n", circX, symCy)
-	fmt.Fprintf(bw, "    <circle cx=\"%.2f\" cy=\"%.2f\" r=\"3.5\" stroke-width=\"0.35\"/>\n", circX, symCy)
-	// Centerlines through symbol
-	fmt.Fprintf(bw, "    <line x1=\"%.2f\" y1=\"%.2f\" x2=\"%.2f\" y2=\"%.2f\" stroke-width=\"0.18\" stroke-dasharray=\"3 1 0.8 1\"/>\n",
-		symCx-19, symCy, symCx+18, symCy)
-	fmt.Fprintf(bw, "    <line x1=\"%.2f\" y1=\"%.2f\" x2=\"%.2f\" y2=\"%.2f\" stroke-width=\"0.18\" stroke-dasharray=\"3 1 0.8 1\"/>\n",
-		circX, symCy-8.5, circX, symCy+8.5)
-	fmt.Fprintln(bw, "  </g>")
+	writeFrame("border", frame.Border)
+	writeFrame("title-block", frame.Title)
 
 	// 4. Views (shaded fills, hatch lines, hidden lines, visible lines, section lines, detail circles, labels)
 	fmt.Fprintln(bw, `  <g id="views">`)
@@ -439,211 +377,6 @@ func bomCellText(row BOMRow, col string) string {
 
 func formatDimensionText(dim *DrawingDimension) string {
 	return dim.DimensionLabel()
-}
-
-// WriteDrawingDXF exports a full engineering drawing sheet as a valid ASCII R12/2000 DXF
-// with HEADER ($INSUNITS=4 mm), LTYPE & LAYER tables, and ENTITIES in exact sheet mm coordinates.
-func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *DrawingBuildResult) error {
-	if doc == nil {
-		return fmt.Errorf("工程图为空")
-	}
-	sh := doc.Sheet(sheetID)
-	if sh == nil {
-		sh = doc.ActiveSheet()
-	}
-	if sh == nil {
-		return fmt.Errorf("未找到图纸")
-	}
-	ensureSheetNonNil(sh)
-	if build == nil {
-		build = doc.Rebuild(sh.ID, nil)
-	}
-	if err := sh.CheckExport(build); err != nil {
-		return err
-	}
-
-	sw, shH := PaperDimensions(sh.PaperSize, sh.Orientation)
-	bw := bufio.NewWriter(w)
-
-	// HEADER section
-	fmt.Fprintln(bw, "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n9\n$INSUNITS\n70\n4\n0\nENDSEC")
-
-	// TABLES section (LTYPE + LAYER)
-	fmt.Fprintln(bw, "0\nSECTION\n2\nTABLES")
-	fmt.Fprintln(bw, "0\nTABLE\n2\nLTYPE\n70\n3")
-	fmt.Fprintln(bw, "0\nLTYPE\n2\nCONTINUOUS\n70\n0\n3\nSolid line\n72\n65\n73\n0\n40\n0.0")
-	fmt.Fprintln(bw, "0\nLTYPE\n2\nDASHED\n70\n0\n3\nDashed __ __ __\n72\n65\n73\n2\n40\n4.0\n49\n2.5\n49\n-1.5")
-	fmt.Fprintln(bw, "0\nLTYPE\n2\nCENTER\n70\n0\n3\nCenter ____ _ ____\n72\n65\n73\n4\n40\n8.0\n49\n5.0\n49\n-1.0\n49\n1.0\n49\n-1.0")
-	fmt.Fprintln(bw, "0\nENDTAB")
-
-	type layerSpec struct {
-		name  string
-		color int
-		ltype string
-	}
-	layers := []layerSpec{
-		{"BORDER", 7, "CONTINUOUS"},
-		{"TITLEBLOCK", 7, "CONTINUOUS"},
-		{"VISIBLE", 7, "CONTINUOUS"},
-		{"HIDDEN", 8, "DASHED"},
-		{"HATCH", 9, "CONTINUOUS"},
-		{"CENTER", 1, "CENTER"},
-		{"SECTION", 3, "CENTER"},
-		{"DIMENSION", 5, "CONTINUOUS"},
-		{"GDT", 7, "CONTINUOUS"},
-		{"BALLOON", 4, "CONTINUOUS"},
-		{"BOM", 7, "CONTINUOUS"},
-		{"NOTES", 7, "CONTINUOUS"},
-	}
-	fmt.Fprintf(bw, "0\nTABLE\n2\nLAYER\n70\n%d\n", len(layers))
-	for _, ly := range layers {
-		fmt.Fprintf(bw, "0\nLAYER\n2\n%s\n70\n0\n62\n%d\n6\n%s\n", ly.name, ly.color, ly.ltype)
-	}
-	fmt.Fprintln(bw, "0\nENDTAB\n0\nENDSEC")
-
-	// ENTITIES section
-	fmt.Fprintln(bw, "0\nSECTION\n2\nENTITIES")
-	dxfLine := func(layer string, a, b Vec2) {
-		fmt.Fprintf(bw, "0\nLINE\n8\n%s\n10\n%.6f\n20\n%.6f\n11\n%.6f\n21\n%.6f\n",
-			layer, a.X, a.Y, b.X, b.Y)
-	}
-	dxfRect := func(layer string, x0, y0, x1, y1 float64) {
-		dxfLine(layer, V2(x0, y0), V2(x1, y0))
-		dxfLine(layer, V2(x1, y0), V2(x1, y1))
-		dxfLine(layer, V2(x1, y1), V2(x0, y1))
-		dxfLine(layer, V2(x0, y1), V2(x0, y0))
-	}
-	dxfCircle := func(layer string, c Vec2, r float64) {
-		fmt.Fprintf(bw, "0\nCIRCLE\n8\n%s\n10\n%.6f\n20\n%.6f\n40\n%.6f\n",
-			layer, c.X, c.Y, r)
-	}
-	dxfText := func(layer string, p Vec2, h float64, txt string) {
-		clean := strings.ReplaceAll(strings.ReplaceAll(txt, "\r", ""), "\n", " ")
-		fmt.Fprintf(bw, "0\nTEXT\n8\n%s\n10\n%.6f\n20\n%.6f\n40\n%.3f\n1\n%s\n",
-			layer, p.X, p.Y, h, clean)
-	}
-
-	// Border
-	dxfRect("BORDER", 0, 0, sw, shH)
-	dxfRect("BORDER", 25, 10, sw-10, shH-10)
-
-	// Title block
-	tbW := math.Min(180.0, sw-39)
-	tbH := 56.0
-	tbX0 := sw - 10 - tbW
-	tbY0 := 10.0
-	dxfRect("TITLEBLOCK", tbX0, tbY0, tbX0+tbW, tbY0+tbH)
-	for r := 1; r <= 3; r++ {
-		ry := tbY0 + float64(r)*14.0
-		dxfLine("TITLEBLOCK", V2(tbX0, ry), V2(tbX0+tbW, ry))
-	}
-	dxfLine("TITLEBLOCK", V2(tbX0+tbW*0.38, tbY0), V2(tbX0+tbW*0.38, tbY0+tbH))
-	dxfLine("TITLEBLOCK", V2(tbX0+tbW*0.70, tbY0), V2(tbX0+tbW*0.70, tbY0+tbH))
-	dxfText("TITLEBLOCK", V2(tbX0+tbW*0.42, tbY0+45), 4.5, sh.TitleBlock.Title)
-	dxfText("TITLEBLOCK", V2(tbX0+tbW*0.42, tbY0+31), 3.0, sh.TitleBlock.DrawingNo)
-	dxfText("TITLEBLOCK", V2(tbX0+tbW*0.74, tbY0+45), 3.0, sh.TitleBlock.Scale)
-
-	// Views
-	for _, v := range sh.Views {
-		pv := build.Views[v.ID]
-		if pv == nil {
-			continue
-		}
-		for _, ln := range pv.VisibleLines {
-			dxfLine("VISIBLE", ln.A, ln.B)
-		}
-		for _, ln := range pv.HiddenLines {
-			dxfLine("HIDDEN", ln.A, ln.B)
-		}
-		for _, ln := range pv.HatchLines {
-			dxfLine("HATCH", ln.A, ln.B)
-		}
-		if v.Kind == "section" && v.SectionLine != nil {
-			dxfLine("SECTION", v.SectionLine.Start, v.SectionLine.End)
-			dxfText("SECTION", v.SectionLine.Start, 3.5, v.SectionLine.Label)
-			dxfText("SECTION", v.SectionLine.End, 3.5, v.SectionLine.Label)
-		}
-		if v.Kind == "detail" && v.DetailCircle != nil {
-			dxfCircle("SECTION", v.DetailCircle.Center, v.DetailCircle.Radius)
-		}
-		if v.ShowLabel {
-			pos := projectionCaptionPosition(sh, v, pv)
-			text := projectionCaption(v, pv)
-			pos.X -= estimateTextWidthMM(text, 3.5, false) / 2
-			dxfText("NOTES", pos, 3.5, text)
-		}
-	}
-
-	// Centermarks
-	for _, cm := range sh.Centermarks {
-		ext := math.Max(cm.Radius+2.5, 4.0)
-		dxfLine("CENTER", V2(cm.Center.X-ext, cm.Center.Y), V2(cm.Center.X+ext, cm.Center.Y))
-		dxfLine("CENTER", V2(cm.Center.X, cm.Center.Y-ext), V2(cm.Center.X, cm.Center.Y+ext))
-	}
-
-	// BOM tables. Horizontal alignment 1 locates each text at its centre.
-	for _, bom := range sh.BOMTables {
-		table := bom.Layout()
-		x, y := bom.Pos.X, bom.Pos.Y
-		dxfRect("BOM", x, y-table.Height, x+table.Width, y)
-		for _, l := range table.Lines {
-			dxfLine("BOM", V2(x+l.A.X, y-l.A.Y), V2(x+l.B.X, y-l.B.Y))
-		}
-		for _, v := range table.Labels {
-			fmt.Fprintf(bw, "0\nTEXT\n8\nBOM\n10\n%.6f\n20\n%.6f\n40\n%.3f\n1\n%s\n72\n1\n11\n%.6f\n21\n%.6f\n", x+v.X, y-v.Y, v.Size, v.Text, x+v.X, y-v.Y)
-		}
-	}
-
-	// Balloons
-	for _, b := range sh.Balloons {
-		dxfLine("BALLOON", b.Anchor, b.Elbow)
-		dxfLine("BALLOON", b.Elbow, b.TextPos)
-		dxfCircle("BALLOON", b.TextPos, 4.5)
-		dxfText("BALLOON", b.TextPos.Sub(V2(1.5, 1.5)), 3.2, fmt.Sprintf("%d", b.ItemNo))
-	}
-
-	// Dimensions use centred TEXT and filled SOLID arrowheads on the same
-	// layer as their leaders. The alignment point (11/21) is in sheet mm.
-	for _, dim := range sh.Dimensions {
-		l := sh.LayoutDimension(dim, build)
-		for _, e := range l.Lines {
-			dxfLine("DIMENSION", e.A, e.B)
-		}
-		for _, a := range l.Arrows {
-			p, q := arrowCorners(a)
-			fmt.Fprintf(bw, "0\nSOLID\n8\nDIMENSION\n10\n%.6f\n20\n%.6f\n11\n%.6f\n21\n%.6f\n12\n%.6f\n22\n%.6f\n13\n%.6f\n23\n%.6f\n", a.B.X, a.B.Y, p.X, p.Y, q.X, q.Y, q.X, q.Y)
-		}
-		text := strings.NewReplacer("\r", "", "\n", " ").Replace(formatDimensionText(dim))
-		fmt.Fprintf(bw, "0\nTEXT\n8\nDIMENSION\n10\n%.6f\n20\n%.6f\n40\n%.3f\n1\n%s\n50\n%.6f\n72\n1\n11\n%.6f\n21\n%.6f\n", l.TextPos.X, l.TextPos.Y, dimensionFontMM, text, l.Angle, l.TextPos.X, l.TextPos.Y)
-	}
-
-	for _, v := range sh.controlViews(build) {
-		l := v.Layout
-		for _, e := range l.Lines {
-			dxfLine("GDT", e.A, e.B)
-		}
-		if a := l.Triangle; len(a) == 3 {
-			fmt.Fprintf(bw, "0\nSOLID\n8\nGDT\n10\n%.6f\n20\n%.6f\n11\n%.6f\n21\n%.6f\n12\n%.6f\n22\n%.6f\n13\n%.6f\n23\n%.6f\n", a[0].X, a[0].Y, a[1].X, a[1].Y, a[2].X, a[2].Y, a[2].X, a[2].Y)
-		}
-		for _, t := range l.Texts {
-			fmt.Fprintf(bw, "0\nTEXT\n8\nGDT\n10\n%.6f\n20\n%.6f\n40\n%.3f\n1\n%s\n72\n1\n11\n%.6f\n21\n%.6f\n73\n2\n", t.Pos.X, t.Pos.Y, controlTextHeightMM, t.Text, t.Pos.X, t.Pos.Y)
-		}
-	}
-
-	// Notes
-	for _, n := range sh.Notes {
-		fs := n.FontSize
-		if fs <= 0 {
-			fs = 3.5
-		}
-		if n.HasLeader {
-			dxfLine("NOTES", n.Pos, n.LeaderTarget)
-		}
-		dxfText("NOTES", n.Pos, fs, n.Text)
-	}
-
-	fmt.Fprintln(bw, "0\nENDSEC\n0\nEOF")
-	return bw.Flush()
 }
 
 func estimateTextWidthMM(s string, sizeMM float64, bold bool) float64 {

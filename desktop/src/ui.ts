@@ -214,6 +214,7 @@ const ICON_SVG: Record<string, string> = {
   ellipse: `<ellipse cx="12" cy="12" rx="8.5" ry="5" fill="#5cb2f7" fill-opacity="0.16" stroke="#5cb2f7" stroke-width="1.8"/><circle cx="12" cy="12" r="1.7" fill="#f3c752"/>`,
   spline: `<path d="M4 17C7 5 12 20 20 6" fill="none" stroke="#5cb2f7" stroke-width="2"/><circle cx="4" cy="17" r="1.8" fill="#f3c752"/><circle cx="11" cy="11" r="1.8" fill="#47c976"/><circle cx="20" cy="6" r="1.8" fill="#f3c752"/>`,
   point: `<path d="M12 5v14M5 12h14" stroke="#5cb2f7" stroke-width="1.6" stroke-linecap="round"/><circle cx="12" cy="12" r="2.2" fill="#47c976"/>`,
+  surfaceFinish: `<path d="M2.5 12l5 8L17 4h5" fill="none" stroke="#5cb2f7" stroke-width="1.8" stroke-linejoin="round"/><path d="M2.5 12h10" stroke="#f3c752" stroke-width="1.8"/><path d="M16 9h5m-5 4h3" stroke="#b7cde4" stroke-width="1.3"/>`,
   datumTag: `<path d="M3 21h18M12 12v6" stroke="#5cb2f7" stroke-width="1.5"/><path d="M12 16l-3.5 5h7Z" fill="#f3c752"/><rect x="6.5" y="2" width="11" height="11" stroke="#5cb2f7" stroke-width="1.5" fill="none"/><path d="M9.5 11L12 4.5l2.5 6.5M10 9h4" fill="none" stroke="#47c976" stroke-width="1.4"/>`,
   geometric: `<rect x="1.5" y="4" width="21" height="10" fill="none" stroke="#5cb2f7" stroke-width="1.4"/><path d="M11 4v10m7-10v10M17 14l-7 6H4" fill="none" stroke="#5cb2f7" stroke-width="1.3"/><circle cx="6.25" cy="9" r="2.4" stroke="#47c976" fill="none"/><path d="M2.7 9h7M6.25 5.5v7M13 9h3" stroke="#47c976" stroke-width="1.2"/><path d="M2 20l5-2v4Z" fill="#f3c752"/>`,
   dimension: `<path d="M5 4v14M19 4v14M5 11h14" stroke="#47c976" stroke-width="1.6" stroke-linecap="round"/><path d="M8 8.5L5 11l3 2.5M16 8.5L19 11l-3 2.5" fill="none" stroke="#47c976" stroke-width="1.4" stroke-linejoin="round"/><rect x="8.5" y="14" width="7" height="5" rx="1" fill="#5cb2f7"/>`,
@@ -745,6 +746,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       items: [
         { id: "drw:datumTag", label: "基准特征符号", icon: "datumTag", keywords: "datum feature symbol 基准字母" },
         { id: "drw:geometric", label: "形位公差", icon: "geometric", keywords: "geometric tolerance GD&T 公差框 位置度" },
+        { id: "drw:surfaceFinish", label: "表面粗糙度", icon: "surfaceFinish", keywords: "surface finish roughness Ra Rz Rq Rt 纹理 加工余量" },
       ],
     },
     {
@@ -1335,7 +1337,7 @@ export function renderCommandBar(
 }
 
 function resolveCommandDisabled(spec: CommandSpec, opts: UIOptions): { disabled: boolean; reason?: string } {
-  if (spec.id === "drw:datumTag" || spec.id === "drw:geometric") {
+  if (spec.id === "drw:datumTag" || spec.id === "drw:geometric" || spec.id === "drw:surfaceFinish") {
     const ready = opts.snapshot.drawing?.views.some(v => !["section", "detail"].includes(v.view.kind));
     return { disabled: !ready, reason: ready ? "" : "请先添加普通投影视图" };
   }

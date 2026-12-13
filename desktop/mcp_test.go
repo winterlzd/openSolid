@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -3095,5 +3096,77 @@ func TestMCPSplineChainAndRoundTrip(t *testing.T) {
 	c.mustTool("manage_feature", obj{"action": "update", "featureId": feature["id"], "params": obj{"angle": .01, "both": false, "midplane": true}})
 	if exchange.Available() {
 		c.mustTool("inspect", obj{"what": "exact"})
+	}
+}
+
+func TestMCPDrawingFinishPreviewAndSheetMetadata(t *testing.T) {
+	type obj = map[string]any
+	s, st := openControlSheet(t)
+	c := referenceClient(t, s)
+	inspect := func() obj { return c.mustTool("drawing", obj{"action": "inspect", "viewId": "dv3"}) }
+	reject := func(args obj) {
+		t.Helper()
+		before := s.State()
+		if _, failed, msg := c.callTool("drawing", args); !failed {
+			t.Fatalf("accepted %#v => %s", args, msg)
+		}
+		after := s.State()
+		if before.Revision != after.Revision || !reflect.DeepEqual(before.Drawing, after.Drawing) {
+			t.Fatal("rejected input changed sheet")
+		}
+	}
+	fields := obj{"material": "45 钢", "partNo": "P-017", "revision": "C"}
+	update := obj{"action": "update_sheet", "titleBlock": fields, "docId": st.DocID, "revision": st.Revision}
+	reject(obj{"action": "update_sheet", "sheetId": "missing", "titleBlock": fields})
+	reject(obj{"action": "update_sheet", "titleBlock": obj{"material": "skip", "notAKey": "bad"}})
+	reject(obj{"action": "update_sheet", "titleBlock": obj{"revision": nil}})
+	c.mustTool("drawing", update)
+	changed := inspect()
+	tb := changed["titleBlock"].(obj)
+	if tb["material"] != "45 钢" || tb["revision"] != "C" || tb["partNo"] != "P-017" || tb["drawingNo"] != st.Drawing.TitleBlock.DrawingNo || tb["title"] != st.Drawing.TitleBlock.Title {
+		t.Fatal(tb)
+	}
+	reject(update)
+	rev := s.State().Revision
+	f := obj{"parameter": "Ra", "value": 1.6, "lower": .8, "precision": 1, "removal": "required", "process": "精磨", "allowance": .3, "allAround": true, "lay": "perpendicular"}
+	ed := obj{"action": "set", "viewId": "dv3", "anchor": obj{"x": 126, "y": 110.18}, "pos": obj{"x": 136, "y": 142}, "finish": f, "preview": true, "docId": st.DocID, "revision": rev}
+	op := obj{"action": "control", "control": ed}
+	preview := c.mustTool("drawing", op)
+	item := preview["control"].(obj)
+	if preview["preview"] != true || item["id"] != nil || item["min"] == nil || item["max"] == nil || item["layout"] != nil || item["target"] != nil || !strings.Contains(str(item, "caption"), "0.8-1.6 µm") || s.State().Revision != rev || num(inspect(), "finishCount") != 0 {
+		t.Fatal(preview)
+	}
+	ed["preview"] = false
+	f["removal"] = "prohibited"
+	reject(op)
+	f["removal"] = "required"
+	f["process"] = "line\nbreak"
+	reject(op)
+	f["process"] = "精磨"
+	f["value"] = 1.64
+	reject(op)
+	f["value"] = 1.6
+	ed["label"] = "F"
+	reject(op)
+	delete(ed, "label")
+	id := str(c.mustTool("drawing", op), "createdId")
+	reject(op)
+	out := inspect()
+	rows := out["controls"].([]any)
+	got := rows[len(rows)-1].(obj)
+	if id != "gdt18" || got["id"] != id || num(out, "controlCount") != 7 || num(out, "finishCount") != 1 || got["finish"].(obj)["lower"] != .8 || got["spec"] != nil || got["target"] != nil || got["layout"] != nil {
+		t.Fatal(out)
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	if num(inspect(), "finishCount") != 0 {
+		t.Fatal("undo retained finish")
+	}
+	c.mustTool("workspace", obj{"action": "redo"})
+	if num(inspect(), "finishCount") != 1 {
+		t.Fatal("redo lost finish")
+	}
+	c.mustTool("drawing", obj{"action": "control", "control": obj{"action": "delete", "id": id}})
+	if num(inspect(), "finishCount") != 0 {
+		t.Fatal("delete retained finish")
 	}
 }

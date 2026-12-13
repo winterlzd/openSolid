@@ -1,6 +1,9 @@
 import { Solid, type ControlEdit, type ControlView, type DrawingControl, type Snapshot, type Vec2 } from "./mygo";
 import { escapeHTML as esc, icon, showContextMenu } from "./ui";
 
+import { finishFields, finishInput, updateFinishFields } from "./ui_finish";
+
+export type ControlMode = "datumTag"|"geometric"|"surfaceFinish";
 export const controlNames: Record<string,string> = {
   straightness:"直线度",flatness:"平面度",circularity:"圆度",cylindricity:"圆柱度",
   lineProfile:"线轮廓度",surfaceProfile:"面轮廓度",angularity:"倾斜度",perpendicularity:"垂直度",
@@ -44,24 +47,25 @@ export class ControlEditor {
   private readonly message:HTMLElement;
   private readonly prompt:HTMLElement;
   private readonly place:HTMLButtonElement;
-  constructor(private snap:Snapshot,private datum:boolean, private old:DrawingControl|undefined,
+  constructor(private snap:Snapshot,private mode:ControlMode, private old:DrawingControl|undefined,
     reattach:boolean, private draw:(v?:ControlView,mark?:Vec2)=>void,private finish:(s?:Snapshot)=>void){
     const items=snap.drawing!.controls.filter(x=>!!x.item.label).map(x=>x.item);
     const next=[..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].find(c=>!items.some(t=>t.label===c))??"";
     const spec=old?.spec;
-    const title=datum?"基准特征符号":"形位公差";
+    const datum=mode==="datumTag", surface=mode==="surfaceFinish";
+    const title=datum?"基准特征符号":surface?"表面粗糙度":"形位公差";
     this.root.className="property pmi-editor gdt-editor";
     this.root.innerHTML=`<div class="pm-head"><div class="pm-title-row">
-      <strong>${icon(datum?"datumTag":"geometric")} ${title}</strong><div class="pm-actions">
+      <strong>${icon(mode)} ${title}</strong><div class="pm-actions">
       <button class="iconbtn ok" id="pm-ok" title="确定 (Enter)" disabled>✓</button>
       <button class="iconbtn cancel" id="pm-cancel" title="取消 (Esc)">✕</button></div></div></div>
       <div class="pm-body">
         <div class="pm-group"><div class="pm-group-hd">引线与放置</div>
         <div class="pm-group-body"><p id="gdt-prompt" class="pm-note"></p>
-          <div class="pm-seg"><button id="gdt-edge">重选边线</button><button id="gdt-place">移动标注框</button></div>
+          <div class="pm-seg"><button id="gdt-edge">重选边线</button><button id="gdt-place">移动标注</button></div>
         </div></div>
-        <div class="pm-group"><div class="pm-group-hd">${datum?"基准标识":"公差框"}</div><div class="pm-group-body">
-        ${datum?`<div class="pm-row"><label for="gdt-label">基准字母</label><input type="text" id="gdt-label" maxlength="1" value="${esc(old?.label??next)}"></div>
+        <div class="pm-group"><div class="pm-group-hd">${datum?"基准标识":surface?"表面要求":"公差框"}</div><div class="pm-group-body">
+        ${surface?finishFields(old?.finish):datum?`<div class="pm-row"><label for="gdt-label">基准字母</label><input type="text" id="gdt-label" maxlength="1" value="${esc(old?.label??next)}"></div>
          <p class="pm-note">同页字母唯一。重命名时，引用这个基准的公差框会同步更新。</p>`:
           `<div class="pm-row"><label for="gdt-kind">公差特征</label><select id="gdt-kind">${Object.entries(controlNames).map(([k,v])=>option(k,v,spec?.kind??"position")).join("")}</select></div>
            <div class="pm-row"><label for="gdt-value">公差值</label><input type="number" id="gdt-value" required min="0" step="any" value="${spec?.value??.05}"><span class="unit">mm</span></div>
@@ -69,7 +73,7 @@ export class ControlEditor {
            <label class="pm-check"><input type="checkbox" id="gdt-diameter" ${(spec?.diameter??!old)?"checked":""}>直径符号 Ø</label>
            <div class="pm-row"><label for="gdt-modifier">修饰符</label><select id="gdt-modifier">${option("","无",spec?.modifier)}${option("M","最大实体 Ⓜ",spec?.modifier)}${option("L","最小实体 Ⓛ",spec?.modifier)}</select></div>`}
         </div></div>
-        ${datum?"":`<div class="pm-group" id="gdt-datums"><div class="pm-group-hd">基准顺序</div><div class="pm-group-body">
+        ${datum||surface?"":`<div class="pm-group" id="gdt-datums"><div class="pm-group-hd">基准顺序</div><div class="pm-group-body">
          ${["第一基准","第二基准","第三基准"].map((label,i)=>{
            const id=spec?.datums?.[i];
            const missing=id && !items.some(d=>d.id===id);
@@ -90,6 +94,16 @@ export class ControlEditor {
     this.root.querySelector<HTMLButtonElement>("#gdt-edge")!.onclick=()=>this.resetEdge();
     this.place.onclick=()=>{this.phase="place";this.refresh();};
     this.root.oninput=()=>{this.options();this.refresh();};
+    this.root.onkeydown=e=>{
+      if(e.isComposing || e.keyCode===229 || this.saving || this.closed)return;
+      if(e.key==="Escape"){
+        e.preventDefault();e.stopPropagation();this.finish();
+      }else if(e.key==="Enter" && e.target instanceof HTMLInputElement){
+        // A just-entered value can still have a pending preview. The service
+        // validates this exact edit again as one revision-guarded operation.
+        e.preventDefault();e.stopPropagation();void this.accept(true);
+      }
+    };
     if(old){
       this.pos=old.pos;
       this.viewId=old.viewId;
@@ -101,7 +115,8 @@ export class ControlEditor {
 
   private field(id:string){return this.root.querySelector<HTMLInputElement>("#gdt-"+id)!;}
   private options(){
-    if(this.datum)return;
+    if(this.mode==="datumTag")return;
+    if(this.mode==="surfaceFinish")return updateFinishFields(this.root);
     const kind=this.field("kind").value;
     this.field("diameter").disabled=["flatness","circularity","cylindricity","lineProfile","surfaceProfile","symmetry","runout","totalRunout"].includes(kind);
     this.field("modifier").disabled=!["position","parallelism","perpendicularity","angularity","straightness","flatness"].includes(kind);
@@ -109,7 +124,8 @@ export class ControlEditor {
   }
   private value():ControlEdit {
     const in_:ControlEdit={action:"set",id:this.old?.id,viewId:this.viewId,pos:this.pos,anchor:this.bound?this.anchor:undefined};
-    if(this.datum){in_.label=this.field("label").value.trim().toUpperCase();return in_;}
+    if(this.mode==="surfaceFinish"){in_.finish=finishInput(this.root);return in_;}
+    if(this.mode==="datumTag"){in_.label=this.field("label").value.trim().toUpperCase();return in_;}
     const val=this.field("value").valueAsNumber;
     if(!Number.isFinite(val) || val<=0)throw new Error("请输入大于 0 的公差值");
     const refs=this.root.querySelector<HTMLElement>("#gdt-datums")!.hidden ? [] : [0,1,2].map(i=>this.field("ref-"+i).value);
@@ -161,14 +177,14 @@ export class ControlEditor {
     this.place.disabled=!this.anchor;
     const view=this.snap.drawing!.views.find(v=>v.view.id===this.viewId)?.view.name??"";
     this.prompt.textContent=this.phase==="edge"?"选择投影视图的直线或整圆，避开相交点。":
-      this.phase==="place"?`${view} · 移动光标预览，单击放置标注框。`:`${view} · 单击可调整位置，确认后写入图纸。`;
-    if(!this.anchor || !this.pos){this.draw(undefined,this.anchor);this.feedback(this.anchor?"等待放置标注框":"等待选择边线");return;}
+      this.phase==="place"?`${view} · 移动光标预览，单击放置标注。`:`${view} · 单击可调整位置，确认后写入图纸。`;
+    if(!this.anchor || !this.pos){this.draw(undefined,this.anchor);this.feedback(this.anchor?"等待放置标注":"等待选择边线");return;}
     const run=async()=>{
       try{
         const result=await Solid.previewDrawingControl(this.value(),this.snap.docId,this.snap.revision);
         if(this.closed || seq!==this.request)return;
         this.draw(result);
-        this.feedback(`引线起点 ${result.item.anchor.x.toFixed(2)}, ${result.item.anchor.y.toFixed(2)} mm`);
+        this.feedback(`${result.caption ? result.caption+" · " : ""}引线起点 ${result.item.anchor.x.toFixed(2)}, ${result.item.anchor.y.toFixed(2)} mm`);
         this.valid=this.phase==="ready";
         this.ok.disabled=!this.valid;
       }catch(err){
@@ -178,13 +194,14 @@ export class ControlEditor {
     };
     this.timer=setTimeout(()=>{this.timer=undefined;void run();},moving?24:0);
   }
-  async accept(){
-    if(!this.valid || this.saving || this.closed)return;
+  async accept(fromInput=false){
+    if(this.phase!=="ready" || (!fromInput && !this.valid) || this.saving || this.closed)return;
+    clearTimeout(this.timer);++this.request;
     this.saving=true;this.ok.disabled=true;
     try{
       const st=await Solid.applyDrawingControl(this.value(),this.snap.docId,this.snap.revision);
       if(!this.closed)this.finish(st);
-    }catch(e){this.feedback(String(e),true);this.saving=false;this.ok.disabled=false;}
+    }catch(e){this.feedback(String(e),true);this.saving=false;this.ok.disabled=!this.valid;}
   }
   mount(panel:HTMLElement){panel.replaceChildren(this.root);}
   dispose(){this.closed=true;++this.request;clearTimeout(this.timer);this.draw();}

@@ -425,6 +425,16 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	checkControls(5)
 	c.mustTool("workspace", map[string]any{"action": "undo"})
 	checkControls(6)
+	open("testdata/r6/surface-finish.osdrw")
+	checkFinishes := func(n int) {
+		t.Helper()
+		awaitDisplay("drawing", "svg", map[string]int{"views": 4, "dimensions": 6, "controls": 6 + n, "finishes": n})
+	}
+	checkFinishes(4)
+	c.mustTool("drawing", map[string]any{"action": "control", "control": map[string]any{"action": "delete", "id": "gdt19"}})
+	checkFinishes(3)
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	checkFinishes(4)
 	c.mustTool("workspace", map[string]any{"action": "switch", "docId": gearID})
 	checkGears()
 	c.mustTool("workspace", map[string]any{"action": "undo"})

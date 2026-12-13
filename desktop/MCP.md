@@ -276,9 +276,25 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"action":"control","control":{"action":"set","viewId":"dv2","anchor":{"x":127.4,"y":242.68},"pos":{"x":199,"y":220},"spec":{"kind":"position","value":0.025,"precision":3,"diameter":true,"modifier":"M","datums":["gdt18","gdt12"]}}}
 ```
 
-- `drawing.inspect` 返回全页 `controlCount` 与最多 64 条 `controls`，可用 `viewId` 限定视图。读取 `id`、`viewId`、`anchor`、`pos`、`label` 或 `spec`，留意 `error`。返回坐标为二元数组，写入时传 `{x,y}`。`anchor` 在 1.5 mm 内吸附普通投影视图中的直线或正对的整圆。重合边优先前方，同深度歧义时拒绝。`pos` 是标注框中心。
-- `set` 不给 `id` 时新建。更改已有项需带 `id` 和完整的 `label`（同页唯一 A–Z）或 `spec`。`move` 只需 `id` 和 `pos`。`reattach` 传 `id`、`anchor` 及可选的 `viewId`、`pos`。`delete` 只传 `id`。引用中的基准需先从公差框移除。每次提交可单独撤销。
+- `drawing.inspect` 返回全页 `controlCount` 与最多 64 条 `controls`，可用 `viewId` 限定视图。读取 `id`、`viewId`、`anchor`、`pos` 及 `label`、`spec` 或 `finish`，留意 `error`。返回坐标为二元数组，写入时传 `{x,y}`。`anchor` 在 1.5 mm 内吸附普通投影视图中的直线或正对的整圆。重合边优先前方，同深度歧义时拒绝。`pos` 是标注框中心。
+- `set` 不给 `id` 时新建。更改已有项需带 `id` 和完整的 `label`（同页唯一 A–Z）、`spec` 或 `finish`，不能改变标注类型。`move` 只需 `id` 和 `pos`。`reattach` 传 `id`、`anchor` 及可选的 `viewId`、`pos`。`delete` 只传 `id`。引用中的基准需先从公差框移除。每次提交可单独撤销。
 - `spec.kind` 支持 `straightness`、`flatness`、`circularity`、`cylindricity`、`lineProfile`、`surfaceProfile`、`angularity`、`perpendicularity`、`parallelism`、`position`、`concentricity`、`symmetry`、`runout`、`totalRunout`。`value` 为正值，必须能由 `precision`（0 至 6）准确表达。`datums` 按主次顺序给出本页基准 ID，最多三个。可按类型传 `diameter:true`、`modifier:"M"` 或 `"L"`。仅做参数和引用检查，不能据此断定图纸符合某一标准。
+
+#### 表面粗糙度和标题栏
+
+对新打开的[检验板](testdata/r6/geometric-controls.osdrw)调用 `drawing` 预览精磨要求。去掉 `preview` 后用相同参数提交。已有标注样图见[安装板表面要求](testdata/r6/surface-finish.osdrw)。
+
+```json
+{"action":"control","control":{"action":"set","preview":true,"viewId":"dv3","anchor":{"x":126,"y":110.18},"pos":{"x":136,"y":142},"finish":{"removal":"required","parameter":"Ra","lower":0.8,"value":1.6,"precision":1,"process":"精磨","lay":"perpendicular","allowance":0.3}}}
+```
+
+- `removal` 取 `any`、`required`、`prohibited`，`parameter` 取 `Ra`、`Rz`、`Rq`、`Rt`。上限 `value` 和可选下限 `lower` 单位为 µm，必须能用 `precision` 的 0–4 位小数准确表达。可选 `process` 最多 20 个常用汉字、英文或支持的工程字符，`allAround` 表示全周。仅 `required` 可有 `allowance`，单位 mm，最多四位小数。可选 `lay` 取 `parallel`、`perpendicular`、`crossed`、`multi`、`circular`、`radial` 或 `particulate`。
+- 所有 `control` 编辑都可附 `docId`、`revision` 校验操作上下文。传 `preview:true` 时不改文档也不占用 ID，成功时非删除操作返回 `control` 及 `min`、`max` 纸面范围。检查 `drawing.inspect` 的全页 `finishCount`、`controls[].finish`、`caption` 或 `error`。原生窗口 `inspect.what=runtime` 另有 `finishes` 计数。粗糙度仅用于二维图纸，未关联的标注阻止导出。
+- `drawing.inspect` 返回当前图纸的 `titleBlock`。`update_sheet` 可以按字段更新标题栏，未提供的内容保持不变，传空字符串可清空。可用 `title`、`drawingNo`、`partNo`、`material`、`drawnBy`、`checkedBy`、`date`、`company`、`revision`。外层 `docId` 和数字 `revision` 是可选文档保护条件，标题栏内的字符串 `revision` 是图样版本。图纸比例、制图标准和投影视角用外层 `scale`、`standard`、`projectionMethod`。图纸 `export.format=dxf` 使用毫米和 UTF-8 R2007，保留中文及标题栏投影符号。
+
+```json
+{"action":"update_sheet","titleBlock":{"material":"45 钢","partNo":"P-017","revision":"C"}}
+```
 
 #### 圆角、倒角、切线延伸与抽壳
 

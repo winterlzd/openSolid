@@ -88,108 +88,35 @@ func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
 	c.setFillHex("#ffffff")
 	c.rectFill(0, 0, sw, shH)
 
-	// 2. Border (outer trim line + GB/ISO inner frame: left 25mm, top/right/bottom 10mm + zone ticks)
-	mLeft, mRight, mTop, mBot := 25.0, 10.0, 10.0, 10.0
-	innerW := sw - mLeft - mRight
-	innerH := shH - mTop - mBot
+	// 2–3. Sheet frame and title
+	frame := sh.LayoutFrame()
 	c.save()
 	c.setStrokeHex("#111111")
-	c.setLineWidth(0.25)
-	c.rectStroke(0, 0, sw, shH)
-	c.setLineWidth(0.7)
-	c.rectStroke(mLeft, mBot, innerW, innerH)
-
-	// Zone ticks along horizontal (6 zones) and vertical (4 zones).
-	c.setLineWidth(0.25)
-	const hZones = 6
-	for i := 1; i < hZones; i++ {
-		zx := mLeft + innerW*float64(i)/float64(hZones)
-		c.line(zx, shH-mTop, zx, shH-mTop+4)
-		c.line(zx, mBot-4, zx, mBot)
-	}
-	const vZones = 4
-	for i := 1; i < vZones; i++ {
-		zy := mBot + innerH*float64(i)/float64(vZones)
-		c.line(mLeft-4, zy, mLeft, zy)
-		c.line(sw-mRight, zy, sw-mRight+4, zy)
-	}
-	c.restore()
-
-	// 3. Title block (bottom-right GB/T 10609-style 180 x 56 mm, clamped for narrow portrait sheets)
-	tbW := math.Min(180.0, innerW-4)
-	tbH := 56.0
-	tbX := sw - mRight - tbW
-	tbYBot := mBot
-	tbYTop := mBot + tbH
-	tb := sh.TitleBlock
-	if tb.Scale == "" {
-		tb.Scale = FormatScaleLabel(sh.Scale)
-	}
-	if tb.ProjectionMethod == "" {
-		tb.ProjectionMethod = sh.ProjectionMethod
-	}
-	if tb.Standard == "" {
-		tb.Standard = sh.Standard
-	}
-	c.save()
-	c.setFillHex("#ffffff")
-	c.setStrokeHex("#111111")
-	c.setLineWidth(0.7)
-	c.rectFillStroke(tbX, tbYBot, tbW, tbH)
-	// Leave the projection-symbol cell spanning the two central rows.
-	col1 := tbX + tbW*0.38
-	col2 := tbX + tbW*0.70
-	c.setLineWidth(0.35)
-	for r := 1; r <= 3; r++ {
-		ry := tbYTop - float64(r)*14.0
-		right := tbX + tbW
-		if r == 2 {
-			right = col2
-		}
-		c.line(tbX, ry, right, ry)
-	}
-	// Vertical dividers.
-	c.line(col1, tbYBot, col1, tbYTop)
-	c.line(col2, tbYBot, col2, tbYTop)
-
 	c.setFillHex("#111111")
-	c.cell(col1-tbX-8, tbX+4, tbYTop-9.5, 3.2, false, "start", "设计: "+tb.DrawnBy)
-	c.cell(col1-tbX-8, tbX+4, tbYTop-23.5, 3.2, false, "start", "审核: "+tb.CheckedBy)
-	c.cell(col1-tbX-8, tbX+4, tbYTop-37.5, 3.2, false, "start", "日期: "+tb.Date)
-	c.cell(col1-tbX-8, tbX+4, tbYTop-51.5, 3.2, false, "start", fmt.Sprintf("标准: %s  版本: %s", tb.Standard, tb.Revision))
-
-	c.cell(col2-col1-5, (col1+col2)/2, tbYTop-10.5, 5.0, true, "middle", tb.Title)
-	c.cell(col2-col1-5, (col1+col2)/2, tbYTop-23.5, 3.4, false, "middle", "图号: "+tb.DrawingNo)
-	c.cell(col2-col1-5, (col1+col2)/2, tbYTop-37.5, 3.2, false, "middle", "材料: "+tb.Material)
-	c.cell(col2-col1-5, (col1+col2)/2, tbYTop-51.5, 3.2, false, "middle", tb.Company)
-
-	c.text((col2+tbX+tbW)/2, tbYTop-10.0, 3.5, true, "middle", "比例 "+tb.Scale)
-	projLabel := "第一视角"
-	if strings.EqualFold(tb.ProjectionMethod, "thirdAngle") {
-		projLabel = "第三视角"
+	for _, g := range []SheetFrameGroup{frame.Border, frame.Title} {
+		for _, r := range g.Rects {
+			c.setLineWidth(r.Weight)
+			c.rectStroke(r.Min.X, r.Min.Y, r.Max.X-r.Min.X, r.Max.Y-r.Min.Y)
+		}
+		for _, l := range g.Lines {
+			c.setLineWidth(l.Weight)
+			if l.Center {
+				c.save()
+				c.setDash(3, 1, .8, 1)
+			}
+			c.line(l.A.X, l.A.Y, l.B.X, l.B.Y)
+			if l.Center {
+				c.restore()
+			}
+		}
+		for _, circle := range g.Circles {
+			c.setLineWidth(.35)
+			c.circleStroke(circle.Center.X, circle.Center.Y, circle.Radius)
+		}
+		for _, v := range g.Cells {
+			c.text(v.Pos.X, v.Pos.Y, v.Size, v.Bold, v.Anchor, v.Text)
+		}
 	}
-	c.text((col2+tbX+tbW)/2, tbYTop-51.5, 3.0, false, "middle", projLabel)
-
-	// ISO 128 Projection Cone Symbol inside right middle box.
-	symCx := (col2 + tbX + tbW) * 0.5
-	symCy := tbYTop - 28.0
-	coneX, circX := symCx-10.0, symCx+9.0
-	if strings.EqualFold(tb.ProjectionMethod, "thirdAngle") {
-		circX, coneX = symCx-10.0, symCx+9.0
-	}
-	c.setLineWidth(0.35)
-	c.polygonStroke([]Vec2{
-		V2(coneX-6, symCy-3.5),
-		V2(coneX+6, symCy-6.0),
-		V2(coneX+6, symCy+6.0),
-		V2(coneX-6, symCy+3.5),
-	})
-	c.circleStroke(circX, symCy, 6.0)
-	c.circleStroke(circX, symCy, 3.5)
-	c.setLineWidth(0.18)
-	c.setDash(3, 1, 0.8, 1)
-	c.line(symCx-19, symCy, symCx+18, symCy)
-	c.line(circX, symCy-8.5, circX, symCy+8.5)
 	c.restore()
 
 	// 4. Views (shaded fills, hatch lines, hidden lines, visible lines, labels)

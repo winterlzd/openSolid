@@ -14,7 +14,8 @@ import (
 const (
 	nestedDrawingVersion = 8
 	limitDrawingVersion  = 9
-	DrawingVersion       = limitDrawingVersion
+	finishDrawingVersion = 10
+	DrawingVersion       = finishDrawingVersion
 )
 
 // PaperDimensions returns the ISO/GB sheet width and height in millimetres.
@@ -336,6 +337,12 @@ func MarshalDrawing(d *DrawingDoc) ([]byte, error) {
 		}
 		if len(sh.Controls) > 0 {
 			cp.Version = max(cp.Version, 7)
+			for _, c := range sh.Controls {
+				if c.Finish != nil {
+					cp.Version = max(cp.Version, finishDrawingVersion)
+					break
+				}
+			}
 		}
 		var viewsCopy []*DrawingView
 		for j, view := range sh.Views {
@@ -423,6 +430,13 @@ func UnmarshalDrawing(data []byte) (*DrawingDoc, error) {
 	for _, sh := range d.Sheets {
 		if sh == nil || containsNil(sh.Views) || containsNil(sh.BOMTables) || containsNil(sh.Balloons) || containsNil(sh.Dimensions) || containsNil(sh.Notes) || containsNil(sh.Centermarks) {
 			return nil, fmt.Errorf("工程图包含空图纸、视图或标注")
+		}
+		if loadedVer < finishDrawingVersion {
+			for _, c := range sh.Controls {
+				if c.Finish != nil {
+					return nil, fmt.Errorf("图纸 %s 的表面粗糙度标注需要工程图版本 %d", sh.Name, finishDrawingVersion)
+				}
+			}
 		}
 		if err := validateControls(sh.Controls); err != nil {
 			return nil, fmt.Errorf("图纸 %s，%w", sh.Name, err)

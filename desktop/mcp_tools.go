@@ -1999,14 +1999,22 @@ func assemblyTotalVolume(b *cad.AssemblyBuildResult) float64 {
 // --- 11. drawing ---
 
 type mcpDrawingArgs struct {
-	BOM *struct {
+	TitleBlock map[string]*string `json:"titleBlock,omitempty"`
+	DocID      string             `json:"docId,omitempty"`
+	Revision   int                `json:"revision,omitempty"`
+	BOM        *struct {
 		ID          string  `json:"id"`
 		Item        int     `json:"item"`
 		Description *string `json:"description"`
 		DocID       string  `json:"docId"`
 		Revision    int     `json:"revision"`
 	} `json:"bom,omitempty"`
-	Control          *cad.ControlEdit        `json:"control,omitempty"`
+	Control *struct {
+		cad.ControlEdit
+		Preview  bool   `json:"preview,omitempty"`
+		DocID    string `json:"docId,omitempty"`
+		Revision int    `json:"revision,omitempty"`
+	} `json:"control,omitempty"`
 	DimensionID      string                  `json:"dimensionId,omitempty"`
 	Action           string                  `json:"action"`
 	SourceDocID      string                  `json:"sourceDocId,omitempty"`
@@ -2082,7 +2090,8 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 		return mcp.JSONResult(a.mutationSummary(args.SheetID)), nil
 
 	case "update_sheet":
-		if _, err := a.svc.UpdateDrawingSheet(DrawingSheetInput{
+		if _, err := a.svc.updateDrawingSheet(DrawingSheetInput{
+			DocID: args.DocID, Revision: args.Revision,
 			SheetID:          args.SheetID,
 			Name:             args.Name,
 			PaperSize:        args.PaperSize,
@@ -2090,7 +2099,7 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 			Scale:            args.Scale,
 			Standard:         args.Standard,
 			ProjectionMethod: normalizeProjectionMethodArg(args.ProjectionMethod),
-		}); err != nil {
+		}, args.TitleBlock); err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
@@ -2141,14 +2150,27 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 		if args.Control == nil {
 			return nil, mcp.InvalidParamsError("drawing.control requires control")
 		}
-		if args.Control.Action == "probe" {
-			v, err := a.svc.PreviewDrawingControl(*args.Control, "", 0)
+		in := args.Control
+		if in.Action == "probe" || in.Preview {
+			v, err := a.svc.PreviewDrawingControl(in.ControlEdit, in.DocID, in.Revision)
 			if err != nil {
 				return mcp.ErrorResult(err.Error()), nil
 			}
-			return mcp.JSONResult(map[string]any{"anchor": vec2Arr(v.Item.Anchor), "viewId": v.Item.ViewID}), nil
+			if in.Action == "probe" {
+				return mcp.JSONResult(map[string]any{"anchor": vec2Arr(v.Item.Anchor), "viewId": v.Item.ViewID}), nil
+			}
+			result := map[string]any{"preview": true}
+			if in.Action != "delete" {
+				item := compactControl(v)
+				if in.ID == "" {
+					delete(item, "id")
+				}
+				item["min"], item["max"] = vec2Arr(v.Layout.Min), vec2Arr(v.Layout.Max)
+				result["control"] = item
+			}
+			return mcp.JSONResult(result), nil
 		}
-		snap, err := a.svc.ApplyDrawingControl(*args.Control, "", 0)
+		snap, err := a.svc.ApplyDrawingControl(in.ControlEdit, in.DocID, in.Revision)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
@@ -2317,7 +2339,15 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 			}
 		}
 		out["views"] = views
+		out["titleBlock"] = sh.TitleBlock
 		out["controlCount"] = len(sh.Controls)
+		finishes := 0
+		for _, c := range sh.Controls {
+			if c.Finish != nil {
+				finishes++
+			}
+		}
+		out["finishCount"] = finishes
 		out["dimensionCount"] = len(sh.Dimensions)
 		if err := sh.CheckDimensionLinks(); err != nil {
 			out["dimensionError"] = err.Error()

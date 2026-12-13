@@ -2112,7 +2112,7 @@ func compactRuntimeInfo(info map[string]any) map[string]any {
 	keys := []string{"platform", "arch", "occt", "viewport", "boot", "visible", "width", "height", "revision", "docId", "docType"}
 	switch info["docType"] {
 	case "drawing":
-		keys = append(keys, "views", "dimensions", "controls")
+		keys = append(keys, "views", "dimensions", "controls", "finishes")
 	case "assembly":
 		keys = append(keys, "components", "assemblyLeaves", "mates")
 	case "part":
@@ -2552,6 +2552,25 @@ func describeSurface(item map[string]any, f *cad.Feature) {
 }
 
 // Do not include leader geometry, symbol strokes or topology keys.
+func compactControl(v cad.ControlView) map[string]any {
+	c := v.Item
+	item := map[string]any{"id": c.ID, "viewId": c.ViewID, "anchor": vec2Arr(c.Anchor), "pos": vec2Arr(c.Pos)}
+	switch {
+	case c.Finish != nil:
+		item["finish"], item["caption"] = *c.Finish, v.Caption
+	case c.Spec != nil:
+		spec := *c.Spec
+		spec.Datums = slices.Clone(spec.Datums)
+		item["spec"] = spec
+	default:
+		item["label"] = c.Label
+	}
+	if v.Error != "" {
+		item["error"] = v.Error
+	}
+	return item
+}
+
 func compactControls(build *cad.DrawingBuildResult, viewID string) []map[string]any {
 	out := []map[string]any{}
 	if build == nil {
@@ -2562,18 +2581,7 @@ func compactControls(build *cad.DrawingBuildResult, viewID string) []map[string]
 		if viewID != "" && c.ViewID != viewID {
 			continue
 		}
-		item := map[string]any{"id": c.ID, "viewId": c.ViewID, "anchor": vec2Arr(c.Anchor), "pos": vec2Arr(c.Pos)}
-		if c.Spec != nil {
-			spec := *c.Spec
-			spec.Datums = slices.Clone(spec.Datums)
-			item["spec"] = spec
-		} else {
-			item["label"] = c.Label
-		}
-		if v.Error != "" {
-			item["error"] = v.Error
-		}
-		out = append(out, item)
+		out = append(out, compactControl(v))
 		if len(out) >= 64 {
 			break
 		}

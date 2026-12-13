@@ -343,6 +343,7 @@ export interface ControlEdit {
   pos?: Vec2;
   label?: string;
   spec?: ControlSpec;
+  finish?: FinishSpec;
 }
 
 /**
@@ -388,6 +389,7 @@ export interface ControlView {
   item: DrawingControl;
   layout: ControlLayout;
   error?: string;
+  caption?: string;
 }
 
 /**
@@ -610,7 +612,8 @@ export interface DrawingCentermark {
 
 /**
  * A datum has a Label. A single-row geometric tolerance has a Spec whose
- * datum references are IDs on this sheet. A cached paper position lets a
+ * datum references are IDs on this sheet. A surface finish has Finish only.
+ * A cached paper position lets a
  * detached item remain visible for explicit repair, never for export.
  */
 export interface DrawingControl {
@@ -618,6 +621,7 @@ export interface DrawingControl {
   viewId: string;
   label?: string;
   spec?: ControlSpec;
+  finish?: FinishSpec;
   target: ControlTarget;
   anchor: Vec2;
   pos: Vec2;
@@ -671,6 +675,8 @@ export interface DrawingNote {
 
 /** DrawingSheetInput updates sheet format, projection method, scale, or title block metadata. */
 export interface DrawingSheetInput {
+  docId?: string;
+  revision?: number;
   sheetId?: string;
   name?: string;
   paperSize?: string;
@@ -703,6 +709,7 @@ export interface DrawingSheetView {
   standard: string;
   projectionMethod: string;
   titleBlock: TitleBlock;
+  frame: SheetFrameLayout;
   views: DrawingViewSummary[];
   bomTables: BOMTable[];
   bomLayouts: Record<string, BOMLayout>;
@@ -1119,6 +1126,23 @@ export interface FeatureSummary {
   children?: string[];
 }
 
+/**
+ * FinishSpec holds surface finish (roughness) callout data for drawings.
+ * Value and Lower are in µm; Allowance is in mm.
+ * Validate only enforces this product's data rules, not full standard checking.
+ */
+export interface FinishSpec {
+  removal: string;
+  parameter: string;
+  value: number;
+  lower?: number;
+  precision: number;
+  process?: string;
+  lay?: string;
+  allowance?: number;
+  allAround?: boolean;
+}
+
 export interface FlatHole {
   segment: number;
   x: number;
@@ -1132,6 +1156,24 @@ export interface FlatPattern {
   width: number;
   thickness: number;
   bends: BendLine[];
+}
+
+export interface FrameCircle {
+  center: Vec2;
+  radius: number;
+}
+
+export interface FrameRect {
+  min: Vec2;
+  max: Vec2;
+  weight: number;
+}
+
+export interface FrameStroke {
+  a: Vec2;
+  b: Vec2;
+  weight: number;
+  center?: boolean;
 }
 
 /** FrameText is a centred label inside a feature control frame or datum tag. */
@@ -1783,6 +1825,22 @@ export interface ShadedPath {
   path: string;
 }
 
+export interface SheetFrameGroup {
+  rects: FrameRect[];
+  lines: FrameStroke[];
+  cells: SheetText[];
+  circles?: FrameCircle[];
+}
+
+/**
+ * SheetFrameLayout is derived from the sheet, in paper millimetres (+Y up).
+ * All renderers consume the same cells, projection symbol and zone partitions.
+ */
+export interface SheetFrameLayout {
+  border: SheetFrameGroup;
+  title: SheetFrameGroup;
+}
+
 /**
  * SheetHole belongs to a straight panel. Segment is one-based. Offset is
  * measured along its tangent from the first tangent point, Across from z=0.
@@ -1808,6 +1866,14 @@ export interface SheetSpec {
   kFactor: number;
   lengths: number[];
   angles: number[];
+}
+
+export interface SheetText {
+  pos: Vec2;
+  text: string;
+  size: number;
+  bold?: boolean;
+  anchor: string;
 }
 
 /**

@@ -64,7 +64,18 @@ func (s *Solid) ApplyDrawingControl(in cad.ControlEdit, docID string, revision i
 	} else if in.Action == "reattach" {
 		action = "重新关联"
 	}
-	t.pushUndo(action + "基准或形位公差")
+	name := "工程图标注"
+	if v.Item.Finish != nil {
+		name = "表面粗糙度"
+	} else if in.Action == "delete" {
+		for _, c := range sh.Controls {
+			if c.ID == in.ID && c.Finish != nil {
+				name = "表面粗糙度"
+				break
+			}
+		}
+	}
+	t.pushUndo(action + name)
 	if in.ID == "" {
 		t.drwDoc.NewID("gdt")
 	}
@@ -73,6 +84,6 @@ func (s *Solid) ApplyDrawingControl(in cad.ControlEdit, docID string, revision i
 	s.rebuildTabLocked(t)
 	t.syncDirty()
 	t.rev++
-	t.last = "已" + action + "工程图标注"
+	t.last = "已" + action + name
 	return s.unlockAndNotify(false), nil
 }

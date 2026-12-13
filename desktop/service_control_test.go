@@ -112,3 +112,49 @@ func TestDrawingControlRevisionSnapshotHistory(t *testing.T) {
 		t.Fatal("save/reopen changed controls")
 	}
 }
+
+func TestSurfaceFinishSampleRevisionUndoAndIsolation(t *testing.T) {
+	s := newSolid()
+	st, err := s.OpenPath(filepath.Join("testdata", "r6", "surface-finish.osdrw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := s.State()
+	if st.Drawing == nil || len(st.Drawing.Controls) != 10 || len(st.Drawing.Views) != 4 || len(st.Drawing.Dimensions) != 6 || len(st.Drawing.Frame.Border.Cells) != 24 {
+		t.Fatal("unexpected sheet contents")
+	}
+	for _, v := range st.Drawing.Controls[6:] {
+		if v.Error != "" || v.Item.Finish == nil || len(v.Layout.Lines) < 4 || v.Layout.Arrow == nil || v.Caption == "" {
+			t.Fatal("invalid finish", v.Item, v.Error)
+		}
+	}
+	st.Drawing.Frame.Title.Cells[0].Text = "changed"
+	item := st.Drawing.Controls[6].Item
+	*item.Finish.Lower = .4
+	*item.Finish.Allowance = .5
+	if !reflect.DeepEqual(s.State().Drawing, before.Drawing) {
+		t.Fatal("finish or title block aliases document")
+	}
+	ed := cad.ControlEdit{Action: "set", ID: item.ID, Finish: item.Finish}
+	preview, err := s.PreviewDrawingControl(ed, st.DocID, st.Revision)
+	if err != nil || *preview.Item.Finish.Allowance != .5 || s.State().Revision != st.Revision {
+		t.Fatal("preview", err)
+	}
+	updated, err := s.ApplyDrawingControl(ed, st.DocID, st.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	*item.Finish.Lower = .1
+	if *s.State().Drawing.Controls[6].Item.Finish.Lower != .4 {
+		t.Fatal("applied edit aliases caller")
+	}
+	if _, err = s.UpdateDrawingSheet(DrawingSheetInput{DocID: st.DocID, Revision: st.Revision, Name: "stale"}); err == nil {
+		t.Fatal("stale title accepted")
+	}
+	if _, err = s.PreviewDrawingControl(ed, st.DocID, st.Revision); err == nil {
+		t.Fatal("stale finish preview")
+	}
+	if !reflect.DeepEqual(s.Undo().Drawing, before.Drawing) || !reflect.DeepEqual(s.Redo().Drawing, updated.Drawing) {
+		t.Fatal("history")
+	}
+}
