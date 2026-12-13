@@ -17,7 +17,10 @@ constexpr int independentExtrude = 12;
 constexpr int independentRevolve = 13;
 constexpr int ruledBody = 14;
 constexpr int pipeBody = 15;
-constexpr int lastKind = pipeBody;
+constexpr int splineBody = 16;
+constexpr int lastKind = splineBody;
+
+TopoDS_Shape splineSolid(const TopoDS_Shape &base, const std::vector<double> &parameters);
 
 TopoDS_Shape pipeSolid(const std::vector<double> &parameters);
 

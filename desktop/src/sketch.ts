@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { sampleSpline } from "./spline";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
@@ -63,11 +64,16 @@ export interface AskDimensionRequest {
   driving?: boolean;
 }
 
+type EntityOptions = {
+  radius?: number; rx?: number; ry?: number; rotation?: number;
+  construction?: boolean; cw?: boolean; ccw?: boolean; closed?: boolean;
+};
+
 export interface SketchHost {
   addEntity(
     kind: string,
     pts: Vec2[],
-    extra?: { radius?: number; rx?: number; ry?: number; rotation?: number; construction?: boolean; ccw?: boolean; cw?: boolean },
+    extra?: EntityOptions,
   ): Promise<void>;
   addRectangle(a: Vec2, b: Vec2): Promise<void>;
   addSlot(a: Vec2, b: Vec2, width: number): Promise<void>;
@@ -88,7 +94,7 @@ export interface SketchHost {
   addEntityWithRelations?(
     kind: string,
     pts: Vec2[],
-    extra: { radius?: number; rx?: number; ry?: number; rotation?: number; construction?: boolean; ccw?: boolean; cw?: boolean },
+    extra: EntityOptions,
     inferred: InferredConstraintSpec[],
   ): Promise<void>;
   addRectangleMode?(mode: "corner" | "center" | "threePt" | "threePtCenter" | "parallelogram", pts: Vec2[], construction: boolean): Promise<void>;
@@ -488,6 +494,10 @@ export class SketchController {
     const anchor = this.pending.length > 0 ? this.pending[this.pending.length - 1]! : null;
     const guidelines: SnapGuideline[] = [];
     const inferred: InferredConstraintSpec[] = [];
+
+    if (this.tool === "spline" && this.pending.length >= 3 && dist2(this.pending[0]!, p) < (wpp * 7) ** 2) {
+      return { p: this.pending[0]!, hint: "闭合样条", symbol: "◎", guidelines, inferred };
+    }
 
     // 1. Origin (0,0) highest priority
     if (Math.hypot(p.x, p.y) < ptTol) {
@@ -1539,8 +1549,9 @@ export class SketchController {
       case "spline": {
         const closedToStart = this.pending.length >= 3 && dist2(this.pending[0]!, p) < Math.pow(this.worldPerPixel(sk) * 7, 2);
         if ((dbl && this.pending.length >= 2) || closedToStart) {
-          const pts = closedToStart ? [...this.pending, this.pending[0]!] : [...this.pending];
-          void this.commitEntity("spline", pts, { construction: this.construction }, []);
+          void this.commitEntity("spline", this.pending.slice(), {
+            construction: this.construction, closed: closedToStart,
+          }, []);
           this.pending = [];
           break;
         }
@@ -1590,7 +1601,7 @@ export class SketchController {
   private async commitEntity(
     kind: string,
     pts: Vec2[],
-    extra: { radius?: number; rx?: number; ry?: number; rotation?: number; construction?: boolean; ccw?: boolean; cw?: boolean },
+    extra: EntityOptions,
     inferred: InferredConstraintSpec[],
   ) {
     if (this.host.addEntityWithRelations) {
@@ -2232,9 +2243,11 @@ export class SketchController {
         }
 
         case "spline": {
-          const pts = [...this.pending, cur];
-          addPolyline(sampleSplinePts(pts), color, this.construction, 2.2);
-          addPolyline(pts, "#9cb0c4", true, 1.0);
+          const closed = this.pending.length >= 3 && dist2(this.pending[0]!, cur) < (this.worldPerPixel(sk) * 7) ** 2;
+          const pts = closed || dist2(this.pending[this.pending.length - 1]!, cur) < 1e-18
+            ? this.pending : [...this.pending, cur];
+          addPolyline(sampleSpline(pts, closed), color, this.construction, 2.2);
+          addPolyline(closed ? [...pts, pts[0]!] : pts, "#9cb0c4", true, 1.0);
           break;
         }
 
@@ -2318,7 +2331,7 @@ export function sampleEntity(e: Entity): Vec2[] {
     case "ellipse":
       return p[0] ? sampleEllipsePts(p[0], e.rx ?? 0, e.ry ?? 0, e.rotation ?? 0, 48) : [];
     case "spline":
-      return sampleSplinePts(p);
+      return sampleSpline(p, e.closed);
     case "point":
       return p.length ? [p[0]!] : [];
     default:
@@ -2361,29 +2374,6 @@ function sampleEllipsePts(c: Vec2, rx: number, ry: number, rot = 0, n = 64): Vec
     const lx = Math.cos(a) * rx, ly = Math.sin(a) * ry;
     out.push({ x: c.x + lx * cs - ly * sn, y: c.y + lx * sn + ly * cs });
   }
-  return out;
-}
-
-function sampleSplinePts(p: Vec2[]): Vec2[] {
-  if (p.length < 2) return p;
-  if (p.length === 2) return [p[0]!, p[1]!];
-  const ext: Vec2[] = [
-    { x: 2 * p[0]!.x - p[1]!.x, y: 2 * p[0]!.y - p[1]!.y },
-    ...p,
-    { x: 2 * p[p.length - 1]!.x - p[p.length - 2]!.x, y: 2 * p[p.length - 1]!.y - p[p.length - 2]!.y },
-  ];
-  const out: Vec2[] = [];
-  for (let i = 0; i + 3 < ext.length; i++) {
-    const [p0, p1, p2, p3] = [ext[i]!, ext[i + 1]!, ext[i + 2]!, ext[i + 3]!];
-    for (let k = 0; k < 10; k++) {
-      const t = k / 10, tt = t * t, ttt = tt * t;
-      out.push({
-        x: 0.5 * (2 * p1.x + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * tt + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * ttt),
-        y: 0.5 * (2 * p1.y + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * tt + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * ttt),
-      });
-    }
-  }
-  out.push(p[p.length - 1]!);
   return out;
 }
 

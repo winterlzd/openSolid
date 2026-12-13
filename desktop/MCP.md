@@ -479,6 +479,23 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"format":"step-exact","path":"cylinder.step"}
 ```
 
+#### 样条与混合截面
+
+`create_feature` 与 `build_part` 的 `feature` 均可用 `profile.kind:"spline"`，`points` 为毫米坐标对。`closed:true` 至少三点，允许末尾重复一次首点。开放样条至少两点。混合截面用 `kind:"chain"`，在 `segments` 中放入 `line`（`a,b`）、`arc`（`center,start,end,cw`）、开放 `spline` 或开放 `polyline`。外环与每个孔各自闭合，`holes` 放在轮廓层。示例用于 `build_part`。
+
+```json
+{"ops":[{"type":"feature","params":{"kind":"extrude","depth":6,
+  "profile":{"kind":"chain","segments":[
+    {"kind":"arc","center":[0,0],"start":[0,10],"end":[0,-10]},
+    {"kind":"polyline","points":[[0,-10],[30,-10],[30,10]]},
+    {"kind":"spline","points":[[30,10],[20,18],[10,16],[0,10]]}
+  ],"holes":[{"kind":"spline","closed":true,"points":[[18,0],[15,-3],[12,0],[15,3]]}]}
+}}]}
+```
+
+- `inspect.what:"sketches"` 的样条含 `closed`、`pointCount` 及最多 64 个拟合点，超过时标记 `pointsTruncated`。`inspect.what:"profile"` 或 `sketch.action:"check_profile"` 的 `exact` 含 `eligible` 和失败原因 `error`，成功时提供净面积 `area`（mm²）、`loops`、非零的 `lines/arcs/cubics/ellipses` 段数及接合前的 `maxJoinGap`（mm）。精确判断使用曲线，采样轮廓仍以 `extrudable` 判断。`inspect.what:"exact"` 另验整件。
+- `revolve` 支持 `axis:"x"|"y"` 或 `axisEntityId` 引用同一草图直线，`angle` 单位为度。可用 `reverse:true`、`midplane:true`，或 `both:true,angle2:50` 双向旋转。各方向输入至少 0.01°，合计不超过 360°。`manage_feature.update` 可修改方向和角度。实体样条切除、精确导出与限制见[桌面说明](README.md#样条截面与旋转)。
+
 #### 草图诊断与批量校验
 
 - `inspect` 传 `{"what":"profile","sketchId":"sk2","limit":12}`。省略 `sketchId` 时检查正在编辑的草图。返回普通轮廓提取结果 `extrudable`、`closedProfiles`、`holeCount` 及问题的类型、级别、图元 ID、局部锚点。请检查 `truncated`。曲线交点按采样段计算，文字只统计轮廓。

@@ -125,9 +125,10 @@ TopoDS_Shape inFrame(const TopoDS_Shape &base, const std::vector<double> &p) {
 } // namespace
 
 TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double> &p) {
-    check(!base.IsNull() || kind==ruledBody || kind==pipeBody, "特征缺少基体");
+    check(!base.IsNull() || kind==ruledBody || kind==pipeBody || kind==splineBody, "特征缺少基体");
     TopoDS_Shape result;
     switch (kind) {
+    case splineBody: result = combine(base,splineSolid(base,p),p.at(1)); break;
     case pipeBody: result = combine(base,pipeSolid(p),p.at(0)); break;
     case ruledBody: result = combine(base,ruledSolid(p),p.at(3)); break;
     case blindHoles: result = drill(base, p); break;

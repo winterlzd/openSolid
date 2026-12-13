@@ -1,0 +1,525 @@
+{
+  "design": {
+    "activeId": "default",
+    "rows": [
+      {
+        "id": "default",
+        "name": "轻薄型",
+        "variables": {},
+        "parameters": {
+          "f1.depth": "10",
+          "sk1.d_end": "16",
+          "sk1.r_hole": "4.5"
+        },
+        "suppressed": {
+          "f1": false
+        }
+      },
+      {
+        "id": "cfg31",
+        "name": "加宽加厚型",
+        "variables": {},
+        "parameters": {
+          "f1.depth": "14",
+          "sk1.d_end": "22",
+          "sk1.r_hole": "5.5"
+        },
+        "suppressed": {
+          "f1": false
+        }
+      }
+    ]
+  },
+  "version": 5,
+  "title": "光滑手柄",
+  "units": "mm",
+  "sketches": [
+    {
+      "id": "sk1",
+      "name": "手柄轮廓",
+      "support": "Front",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Front"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "l_left",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 0,
+              "y": 11
+            },
+            {
+              "x": 0,
+              "y": -11
+            }
+          ]
+        },
+        {
+          "id": "sp_bot",
+          "kind": "spline",
+          "pts": [
+            {
+              "x": 0,
+              "y": -11
+            },
+            {
+              "x": 28,
+              "y": -14
+            },
+            {
+              "x": 58,
+              "y": -10
+            },
+            {
+              "x": 88,
+              "y": -12.5
+            },
+            {
+              "x": 115,
+              "y": -8.000000000000005
+            }
+          ]
+        },
+        {
+          "id": "l_right",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 115,
+              "y": -8.000000000000002
+            },
+            {
+              "x": 115,
+              "y": 8.000000000000002
+            }
+          ]
+        },
+        {
+          "id": "sp_top",
+          "kind": "spline",
+          "pts": [
+            {
+              "x": 115,
+              "y": 8.000000000000005
+            },
+            {
+              "x": 88,
+              "y": 13.5
+            },
+            {
+              "x": 58,
+              "y": 16
+            },
+            {
+              "x": 28,
+              "y": 12.5
+            },
+            {
+              "x": 0,
+              "y": 11
+            }
+          ]
+        },
+        {
+          "id": "pt_right_mid",
+          "kind": "point",
+          "pts": [
+            {
+              "x": 115,
+              "y": 0
+            }
+          ],
+          "construction": true
+        },
+        {
+          "id": "c_hole",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": 14,
+              "y": 0
+            }
+          ],
+          "radius": 4.5
+        }
+      ],
+      "constraints": [
+        {
+          "id": "fx_l0",
+          "kind": "fixed",
+          "a": {
+            "entity": "l_left",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "fx_l1",
+          "kind": "fixed",
+          "a": {
+            "entity": "l_left",
+            "point": 1
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "fx_rmid",
+          "kind": "fixed",
+          "a": {
+            "entity": "pt_right_mid",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "v_right",
+          "kind": "vertical",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "l_right"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "mid_right",
+          "kind": "midpoint",
+          "a": {
+            "entity": "pt_right_mid",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "l_right"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "d_end",
+          "kind": "distance",
+          "a": {
+            "entity": "l_right",
+            "point": 0
+          },
+          "b": {
+            "entity": "l_right",
+            "point": 1
+          },
+          "value": 16,
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "co_bl",
+          "kind": "coincident",
+          "a": {
+            "entity": "sp_bot",
+            "point": 0
+          },
+          "b": {
+            "entity": "l_left",
+            "point": 1
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "co_br",
+          "kind": "coincident",
+          "a": {
+            "entity": "sp_bot",
+            "point": 4
+          },
+          "b": {
+            "entity": "l_right",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "co_tr",
+          "kind": "coincident",
+          "a": {
+            "entity": "sp_top",
+            "point": 0
+          },
+          "b": {
+            "entity": "l_right",
+            "point": 1
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "co_tl",
+          "kind": "coincident",
+          "a": {
+            "entity": "sp_top",
+            "point": 4
+          },
+          "b": {
+            "entity": "l_left",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "fx_b1",
+          "kind": "fixed",
+          "a": {
+            "entity": "sp_bot",
+            "point": 1
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "fx_b2",
+          "kind": "fixed",
+          "a": {
+            "entity": "sp_bot",
+            "point": 2
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "fx_b3",
+          "kind": "fixed",
+          "a": {
+            "entity": "sp_bot",
+            "point": 3
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "fx_t1",
+          "kind": "fixed",
+          "a": {
+            "entity": "sp_top",
+            "point": 1
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "fx_t2",
+          "kind": "fixed",
+          "a": {
+            "entity": "sp_top",
+            "point": 2
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "fx_t3",
+          "kind": "fixed",
+          "a": {
+            "entity": "sp_top",
+            "point": 3
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "fx_hole",
+          "kind": "fixed",
+          "a": {
+            "entity": "c_hole",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "r_hole",
+          "kind": "radius",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "c_hole"
+          ],
+          "value": 4.5,
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        }
+      ]
+    }
+  ],
+  "features": [
+    {
+      "id": "f1",
+      "name": "手柄拉伸",
+      "kind": "extrude",
+      "sketchId": "sk1",
+      "op": "boss",
+      "depth": 10,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "suppressed": false
+    }
+  ],
+  "nextId": 31,
+  "created": "2026-12-13T00:14:24.848749Z"
+}

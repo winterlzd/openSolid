@@ -3040,7 +3040,6 @@ export interface FeatureDraft {
   thinThickness?: number;
   thinType?: string;
   angle2?: number;
-  revolveDir2?: boolean;
   dir2Count?: number;
   dir2Spacing?: { x: number; y: number; z: number };
   chamferType?: "equal" | "distanceDistance" | "angleDistance";
@@ -3084,7 +3083,7 @@ export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snap
     both: false,
     through: false,
     angle: 360,
-    axis: "z",
+    axis: normalizedKind === "revolve" ? "y" : "z",
     diameter: 10,
     counterbore: 0,
     counterboreDepth: 0,
@@ -3112,7 +3111,6 @@ export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snap
     thinThickness: 2,
     thinType: "oneDir",
     angle2: 90,
-    revolveDir2: false,
     dir2Count: 1,
     dir2Spacing: { x: 0, y: 30, z: 0 },
     chamferType: "equal",
@@ -3357,16 +3355,28 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       <div class="pm-row"><label>壁厚</label><input type="number" id="f-thin-t" value="${thinVal}" step="0.5" min="0.05" ${!draft.thin ? "disabled" : ""}/><span class="unit">${u}</span></div>
     `));
   } else if (draft.kind === "revolve") {
+    const axes = (snap.sketches.find(s => s.id === draft.sketchId)?.entities ?? []).flatMap(e => {
+      if (!e || (e.kind !== "line" && e.kind !== "centerline") || e.pts.length < 2) return [];
+      const coords = e.pts.slice(0, 2).map(p => `(${toUserUnit(p.x, units).toFixed(2)}, ${toUserUnit(p.y, units).toFixed(2)})`);
+      return [`<option value="${escapeHTML(e.id)}" ${draft.axisEntityId === e.id ? "selected" : ""}>${e.construction || e.kind === "centerline" ? "中心线" : "直线"} ${escapeHTML(e.id)} · ${coords.join(" → ")} ${u}</option>`];
+    });
     body.appendChild(makeGroupBox("f-rev", "旋转参数", `
       <div class="pm-row"><label>草图轮廓</label><select id="f-sketch">${sketchOptions || `<option value="">（无草图）</option>`}</select></div>
       <div class="pm-row"><label>旋转轴</label>
         <div class="pm-seg">
-          <button type="button" data-axis="y" class="${draft.axis === "y" ? "on" : ""}">竖直 Y</button>
-          <button type="button" data-axis="x" class="${draft.axis === "x" ? "on" : ""}">水平 X</button>
+          <button type="button" data-axis="y" class="${!draft.axisEntityId && draft.axis === "y" ? "on" : ""}">竖直 Y</button>
+          <button type="button" data-axis="x" class="${!draft.axisEntityId && draft.axis === "x" ? "on" : ""}">水平 X</button>
         </div>
         <button type="button" class="pm-flip ${draft.reverse ? "on" : ""}" id="f-reverse-btn" title="反向">⇄</button>
       </div>
-      <div class="pm-row"><label>方向 1 角度</label><input type="number" id="f-angle" value="${draft.angle}" step="5" min="1" max="360"/><span class="unit">°</span></div>
+      ${axes.length ? `<div class="pm-row"><label>草图轴线</label><select id="f-axis-line"><option value="">使用 X / Y 轴</option>${axes.join("")}</select></div>` : ""}
+      <div class="pm-row"><label>终止条件</label><select id="f-rev-mode">
+        <option value="blind" ${!draft.midplane && !draft.both ? "selected" : ""}>单向</option>
+        <option value="midplane" ${draft.midplane ? "selected" : ""}>两侧对称</option>
+        <option value="both" ${draft.both ? "selected" : ""}>双向</option>
+      </select></div>
+      <div class="pm-row"><label>${draft.midplane ? "总角度" : "方向 1 角度"}</label><input type="number" id="f-angle" value="${draft.angle}" step="any" min="0.01" max="360"/><span class="unit">°</span></div>
+      ${draft.both ? `<div class="pm-row"><label>方向 2 角度</label><input type="number" id="f-angle2" value="${draft.angle2 ?? 90}" step="any" min="0.01" max="360"/><span class="unit">°</span></div><p class="pm-note">两个方向各至少 0.01°，合计不超过 360°。</p>` : ""}
       <label class="pm-check"><input type="checkbox" id="f-merge" ${draft.merge ? "checked" : ""}/>合并结果</label>
       <label class="pm-check"><input type="checkbox" id="f-thin-en" ${draft.thin ? "checked" : ""}/>薄壁特征</label>
     `));
@@ -3556,8 +3566,12 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
           body.querySelector("#f-hsize")?.closest(".pm-row")?.remove();
         }
       }
+      // An omitted angle defaults to a full revolution in legacy files.
+      // A cleared field in the editor must instead fail validation.
+      if (draft.kind === "revolve" && (key === "angle" || key === "angle2") && value <= 0)
+        Object.assign(patch, { [key]: -1 });
       if ((key === "chamferAngle" || key === "distance2") && value <= 0) Object.assign(patch, { [key]: -1 });
-      handlers.update(patch, ["hole","fillet","chamfer","shell"].includes(draft.kind));
+      handlers.update(patch, ["hole","fillet","chamfer","shell","revolve"].includes(draft.kind));
     });
   };
   const bindLinear = (id: string, key: keyof FeatureDraft) => bindNumeric(id, key, true);
@@ -3577,6 +3591,15 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   bindLinear("f-cs", "countersink");
   bindLinear("f-thick", "thickness");
   bindRaw("f-angle", "angle");
+  bindRaw("f-angle2", "angle2");
+  body.querySelector<HTMLSelectElement>("#f-rev-mode")?.addEventListener("change", e => {
+    const mode = (e.target as HTMLSelectElement).value;
+    const splitFull = mode === "both" && draft.angle === 360;
+    handlers.update({endCondition:mode, midplane:mode==="midplane", both:mode==="both",
+      angle:splitFull ? 180 : draft.angle, angle2:splitFull ? 180 : draft.angle2 || 90});
+  });
+  body.querySelector<HTMLSelectElement>("#f-axis-line")?.addEventListener("change", e =>
+    handlers.update({axisEntityId:(e.target as HTMLSelectElement).value}));
   bindRaw("f-csa", "countersinkAngle");
   bindRaw("f-cang", "chamferAngle");
   bindRaw("f-count", "count");
@@ -3640,7 +3663,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     });
   });
 
-  body.querySelector<HTMLSelectElement>("#f-sketch")?.addEventListener("change", (e) => handlers.update({ sketchId: (e.target as HTMLSelectElement).value }));
+  body.querySelector<HTMLSelectElement>("#f-sketch")?.addEventListener("change", (e) => handlers.update({ sketchId: (e.target as HTMLSelectElement).value, axisEntityId: "" }));
   body.querySelector<HTMLSelectElement>("#f-src")?.addEventListener("change", (e) => handlers.update({ sourceFeature: (e.target as HTMLSelectElement).value }));
   body.querySelector<HTMLSelectElement>("#f-path")?.addEventListener("change", (e) => handlers.update({ pathSketchId: (e.target as HTMLSelectElement).value }));
 
@@ -3648,7 +3671,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     b.addEventListener("click", () => handlers.update({ op: b.dataset.op as "boss" | "cut" }));
   });
   body.querySelectorAll<HTMLButtonElement>("[data-axis]").forEach((b) => {
-    b.addEventListener("click", () => handlers.update({ axis: b.dataset.axis as "x" | "y" | "z" }));
+    b.addEventListener("click", () => handlers.update({ axis: b.dataset.axis as "x" | "y" | "z", axisEntityId: "" }));
   });
   body.querySelectorAll<HTMLButtonElement>("[data-mirror]").forEach((b) => {
     b.addEventListener("click", () => handlers.update({ mirrorPlane: b.dataset.mirror as "Front" | "Top" | "Right" }));
@@ -3844,12 +3867,22 @@ export interface CheckGeometryResultUI {
 export function renderProfileReport(host: HTMLElement, report: ProfileReport,
   onSelect: (issue: ProfileIssue) => void, onClose: () => void) {
   const issues = report.issues ?? [];
+  const exact = report.exact;
   host.innerHTML = `<div class="property">
     <div class="pm-head"><div class="pm-title-row"><strong>检查草图</strong>
       <button type="button" class="iconbtn cancel" id="pm-cancel" title="关闭 (Esc)">✕</button></div></div>
     <div class="pm-body">
       <div class="pm-msg-box ${report.extrudable && !issues.length ? "info" : ""}">${escapeHTML(report.summary)}</div>
-      <p class="pm-note">按普通拉伸的轮廓提取规则检查，曲线按采样线段判断。构造线和孤立点不参与检查。</p>
+      <p class="pm-note">普通拉伸按采样轮廓检查，忽略构造线和孤立点。</p>
+      ${exact ? `<div id="profile-exact" class="pm-msg-box ${exact.eligible ? "info" : ""}">
+        <strong>精确截面 · ${exact.eligible ? "可构面" : "不可构面"}</strong>
+        ${exact.eligible ? `<div class="pm-dims">
+          <span>净面积</span><span>${Number((exact.area ?? 0).toPrecision(9))} mm²</span>
+          <span>闭合环</span><span>${exact.loops ?? 0}</span>
+          ${exact.cubics ? `<span>三次曲线段</span><span>${exact.cubics}</span>` : ""}
+          </div>${exact.maxJoinGap ? `<small>构面时将接合端点，最大间隙 ${Number(exact.maxJoinGap.toPrecision(4))} mm。草图坐标保留。</small>` : ""}` :
+          `<p>${escapeHTML(exact.error ?? "")}</p>`}
+      </div><p class="pm-note">只检查截面。完整零件可用“精确几何”验证。</p>` : ""}
       ${issues.some(i => i.entityIds?.length) ? '<p class="pm-note">单击问题可编辑草图并选中相关图元。</p>' : ""}
       <div class="profile-issues">${issues.map((issue, i) => `
         <button type="button" data-issue="${i}" class="${issue.severity === "error" ? "error" : "warning"}"

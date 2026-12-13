@@ -236,6 +236,16 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	checkPipe(21490.557610)
 	c.mustTool("workspace", map[string]any{"action": "undo"})
 	checkPipe(18258.552079)
+	open("testdata/r2/cam_disc_spline.osd")
+	awaitFrame(1)
+	cam := c.mustTool("inspect", map[string]any{"what": "profile", "sketchId": "sk1"})["exact"].(map[string]any)
+	if num(cam, "cubics") != 8 || num(cam, "loops") != 3 || math.Abs(num(cam, "area")-2634.63652796168) > .0001 {
+		t.Fatal("lost closed spline profile", cam)
+	}
+	iges := c.mustTool("export", map[string]any{"format": "iges", "path": filepath.Join(work, "样条验证.iges")})["exact"].(map[string]any)
+	if got := num(iges["readback"].(map[string]any), "volume"); math.Abs(got-31615.6383355402) > .001 {
+		t.Fatal("installed IGES spline volume", got)
+	}
 	open("testdata/r7/compensated-bracket.osd")
 	checkBends := func(length float64, count int) {
 		t.Helper()

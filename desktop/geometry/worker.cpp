@@ -186,16 +186,8 @@ struct History {
     }
 
     void save(const TopoDS_Shape &shape, bool iges, const char *path) const {
-        if (!iges) {
-            opensolid_desktop::savePartSTEP(shape, path);
-            return;
-        }
-        const auto bytes = serialize(shape);
-        const auto *data = reinterpret_cast<const uint8_t *>(bytes.data());
-        const size_t length = bytes.size();
-        char error[1024]{};
-        const int status = os_geometry_export_iges(nullptr, 0, &data, &length, baseID, 1, path, error, sizeof error);
-        require(status == 0, error);
+        if (iges) opensolid_desktop::savePartIGES(shape, path);
+        else opensolid_desktop::savePartSTEP(shape, path);
     }
 };
 
@@ -344,14 +336,12 @@ Metrics describe(const TopoDS_Shape &shape, std::ostream &out, bool header=true,
     if (m.solids) {
         TopoDS_Shape solid = shape;
         opensolid_desktop::splitFreeSheets(solid);
-        if (mass) {
-            mass->push_back(moments(solid));
-            m.volume = mass->back()[0];
-        } else {
-            GProp_GProps volume;
-            BRepGProp::VolumeProperties(solid, volume, 1e-9, Standard_True);
-            m.volume = std::abs(volume.Mass());
-        }
+        // Inspection, import and readback must use the same integration
+        // rule. VolumeProperties alone can miss a complete revolution's
+        // contribution even at a requested relative tolerance of 1e-9.
+        const auto props = moments(solid);
+        m.volume = props[0];
+        if (mass) mass->push_back(props);
     }
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
         ++m.faces;

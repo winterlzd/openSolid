@@ -399,6 +399,15 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			if f.Angle != 0 {
 				item["angle"] = round4(f.Angle)
 			}
+			if f.Kind == cad.FeatRevolve {
+				item["axis"], item["midplane"], item["reverse"] = f.Axis, f.Midplane, f.Reverse
+				if f.Both {
+					item["both"], item["angle2"] = true, round4(f.Angle2)
+				}
+				if f.AxisEntityID != "" {
+					item["axisEntityId"] = f.AxisEntityID
+				}
+			}
 			if f.Radius != 0 {
 				item["radius"] = round4(f.Radius)
 			}
@@ -476,9 +485,19 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 				if e.Kind == cad.EntityEllipse {
 					item["rx"], item["ry"], item["rotation"] = sketchScalar(e.Rx), sketchScalar(e.Ry), e.Rotation
 				}
+				if e.Kind == cad.EntitySpline {
+					item["closed"], item["pointCount"] = e.Closed, len(e.Pts)
+				}
+				if e.Kind == cad.EntityArc {
+					item["cw"] = e.CW
+				}
 				if len(e.Pts) > 0 {
-					pts := make([][2]float64, len(e.Pts))
-					for i, p := range e.Pts {
+					n := min(len(e.Pts), 64)
+					if n < len(e.Pts) {
+						item["pointsTruncated"] = true
+					}
+					pts := make([][2]float64, n)
+					for i, p := range e.Pts[:n] {
 						pts[i] = [2]float64{sketchScalar(p.X), sketchScalar(p.Y)}
 					}
 					item["pts"] = pts

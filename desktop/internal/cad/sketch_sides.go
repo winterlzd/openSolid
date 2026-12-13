@@ -16,6 +16,15 @@ func spanCell(p Vec2) [2]int64 {
 	return [2]int64{int64(math.Floor(p.X / profileVertexTol)), int64(math.Floor(p.Y / profileVertexTol))}
 }
 
+func (s *Sketch) hasProfileSpline() bool {
+	for _, e := range s.Entities {
+		if e != nil && !e.Construction && e.Kind == EntitySpline {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Sketch) cornerSpans() spanIndex {
 	index := spanIndex{}
 	add := func(a, b Vec2, e *Entity) {
@@ -23,7 +32,7 @@ func (s *Sketch) cornerSpans() spanIndex {
 		index[bucket] = append(index[bucket], profileSpan{a, b, e})
 	}
 	for _, e := range s.Entities {
-		if e.Construction || e.Kind != EntityLine && e.Kind != EntityArc && e.Kind != EntityCircle {
+		if e == nil || e.Construction || e.Kind != EntityLine && e.Kind != EntityArc && e.Kind != EntityCircle && e.Kind != EntitySpline {
 			continue
 		}
 		p := s.profilePolyline(e)

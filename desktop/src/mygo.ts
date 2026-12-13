@@ -882,6 +882,25 @@ export interface ExactMetrics {
   surfaceArea?: number;
 }
 
+/**
+ * ExactProfileInfo describes the section accepted by the analytic encoder.
+ * It is independent of mesh extrudability and does not claim the rest of a
+ * part's feature history, boolean operations or file translation will succeed.
+ */
+export interface ExactProfileInfo {
+  eligible: boolean;
+  error?: string;
+  /** net mm² */
+  area?: number;
+  loops?: number;
+  lines?: number;
+  arcs?: number;
+  cubics?: number;
+  ellipses?: number;
+  /** mm, after matching, before joining */
+  maxJoinGap?: number;
+}
+
 /** ExplodeStep defines one translational displacement step in an exploded view. */
 export interface ExplodeStep {
   id: string;
@@ -1511,6 +1530,7 @@ export type ProfileIssueKind = "empty_sketch" | "no_closed_profile" | "open_endp
 
 /** ProfileReport 是 Sketch.CheckProfile 返回的只读轮廓诊断报告，适用于交互界面与 MCP。 */
 export interface ProfileReport {
+  exact?: ExactProfileInfo;
   sketchId?: string;
   closedProfiles: number;
   holeCount: number;

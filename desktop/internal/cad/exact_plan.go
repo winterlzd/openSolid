@@ -13,6 +13,7 @@ const (
 	exactShell      int32 = 9
 	exactNewExtrude int32 = 12
 	exactNewRevolve int32 = 13
+	exactSplineBody int32 = 16
 )
 
 // ExactPlan is independent of tessellation. Kinds 0–5 use the Geometry ABI,
@@ -94,7 +95,8 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 			// The native array operator duplicates a complete part. Desktop arrays
 			// repeat only the original feature, so copy its analytic input frame.
 			src, ok := sources[f.SourceFeature]
-			if !ok || src.Kind != 2 && src.Kind != 3 && src.Kind != 4 && src.Kind != exactBlindHoles {
+			isSplineCut := src.Kind == exactSplineBody && len(src.Values) > 1 && src.Values[1] == 2
+			if !ok || src.Kind != 2 && src.Kind != 3 && src.Kind != 4 && src.Kind != exactBlindHoles && !isSplineCut {
 				return nil, fmt.Errorf("%s：精确阵列需要已有的切除或孔特征", f.Name)
 			}
 			copies, e := d.exactPattern(f, src)
@@ -152,17 +154,12 @@ func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
 	if s == nil {
 		return step, fmt.Errorf("缺少草图")
 	}
-	if f.Kind == FeatRevolve && f.AxisEntityID != "" {
+	if f.Kind == FeatRevolve && (f.AxisEntityID != "" || f.Axis == "entity") {
 		// Express any sketch axis as the local +X axis. Transform the analytically
 		// defined entities, keeping the underlying document in its original frame.
-		axis := s.Entity(f.AxisEntityID)
-		if axis == nil || len(axis.Pts) < 2 {
-			return step, fmt.Errorf("找不到旋转轴")
-		}
-		origin := axis.Pts[0]
-		u := axis.Pts[1].Sub(origin).Unit()
-		if u.Len() < 0.5 {
-			return step, fmt.Errorf("旋转轴退化")
+		origin, u, err := revolveLine(s, f.AxisEntityID)
+		if err != nil {
+			return step, err
 		}
 		pl := s.Plane
 		s = s.Clone()
@@ -183,11 +180,15 @@ func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
 	if err != nil {
 		return step, err
 	}
+	isSpline := p[2] == osProfileSplineLoop
 	setExactFrame(p, s.Plane)
 	if f.Reverse {
 		p[11] = 1
 	}
-	if f.Op == "cut" {
+	if isSpline {
+		step.Kind = exactSplineBody
+		p[1] = f.solidMode()
+	} else if f.Op == "cut" {
 		step.Kind = 2
 	}
 	if f.Kind == FeatExtrude {
@@ -212,15 +213,26 @@ func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
 			}
 		}
 	} else {
-		step.Kind++
-		// GeometryBridge builds in local (u, n, v) order, then maps that
-		// left-handed frame onto desktop's right-handed (u, v, n). Under
-		// that reflection an axial rotation changes sign, for either axis.
-		// Keep the two angular spans in place; only the direction flips.
-		p[11] = 1 - p[11]
+		if !isSpline {
+			step.Kind++
+			// GeometryBridge builds in local (u, n, v) order, then maps that
+			// left-handed frame onto desktop's right-handed (u, v, n). Under
+			// that reflection an axial rotation changes sign, for either axis.
+			// Keep the two angular spans in place; only the direction flips.
+			p[11] = 1 - p[11]
+		}
 		p[0] = 1
 		if f.AxisEntityID == "" && f.Axis != "x" {
 			p[13] = 1
+		}
+		if isSpline {
+			index := 5
+			if p[13] == 1 {
+				index = 4
+			}
+			if p[index] <= 1e-7 && p[index+2] >= -1e-7 {
+				return ExactStep{}, fmt.Errorf("样条轮廓不能穿过或接触旋转轴")
+			}
 		}
 		p[14] = f.Angle
 		if p[14] == 0 {

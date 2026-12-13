@@ -800,6 +800,7 @@ const sketch = new SketchController(vp, {
       ry: extra?.ry ?? 0,
       rotation: extra?.rotation ?? 0,
       cw: extra?.cw ?? false,
+      closed: extra?.closed ?? false,
       sides: 0,
       inscribed: false,
       construction: extra?.construction ?? false,
@@ -817,6 +818,7 @@ const sketch = new SketchController(vp, {
         ry: extra?.ry ?? 0,
         rotation: extra?.rotation ?? 0,
         cw: extra?.cw ?? false,
+        closed: extra?.closed ?? false,
         sides: 0,
         inscribed: false,
         construction: extra?.construction ?? false,
@@ -3221,7 +3223,7 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
     draftOutward: d.draftOutward,
     angle: d.angle,
     angle2: d.angle2,
-    axis: d.axis,
+    axis: d.kind === "revolve" && d.axisEntityId ? "entity" : d.axis,
     axisEntityId: d.axisEntityId,
     diameter: d.diameter,
     counterbore: d.counterbore,
@@ -3385,7 +3387,7 @@ export async function openEditFeature(featureId: string) {
       chamferAngle: params.chamferAngle || 45,
       editingFeatureId: featureId,
       op: (params.op === "cut" ? "cut" : "boss") as "boss" | "cut",
-      axis: (params.axis === "x" || params.axis === "y" || params.axis === "z" ? params.axis : "z") as "x" | "y" | "z",
+      axis: (params.axis === "x" || params.axis === "y" || params.axis === "z" ? params.axis : params.kind === "revolve" ? "y" : "z") as "x" | "y" | "z",
       mirrorPlane: (params.mirrorPlane === "Top" || params.mirrorPlane === "Right" ? params.mirrorPlane : "Front") as
         | "Front"
         | "Top"

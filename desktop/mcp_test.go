@@ -3016,3 +3016,84 @@ func TestMCPTravelBoundsAndAtomicEdit(t *testing.T) {
 		check(locked, unit, "locked", 0)
 	}
 }
+
+func TestMCPSplineChainAndRoundTrip(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	top := obj{"kind": "spline", "points": [][]float64{{30, 10}, {20, 18}, {10, 16}, {0, 10}}}
+	left := obj{"kind": "arc", "center": []int{0, 0}, "start": []int{0, 10}, "end": []int{0, -10}}
+	base := obj{"kind": "polyline", "points": [][]float64{{0, -10}, {30, -10}, {30, 10}}}
+	segs := []obj{left, base, top}
+	hole := obj{"kind": "spline", "closed": true, "points": [][]int{{18, 0}, {15, -3}, {12, 0}, {15, 3}, {18, 0}}}
+	prof := obj{"kind": "chain", "segments": segs, "holes": []obj{hole}}
+	extrude := func(p obj) obj { return obj{"kind": "extrude", "depth": 6, "profile": p} }
+	unchangedSketch(t, s, func() {
+		for _, bad := range []obj{
+			top, {"kind": "spline", "closed": true, "points": [][]int{{1, 2}, {2}, {3, 4}}},
+			{"kind": "spline", "closed": true, "points": [][]int{{1, 2}, {2, 3}, {1, 2}}},
+			{"kind": "chain", "segments": []obj{top, left}},
+			{"kind": "chain", "segments": []obj{top, prof}},
+			{"kind": "chain", "segments": []obj{left, base, hole}},
+			{"kind": "chain", "segments": segs, "holes": []obj{{"kind": "circle", "radius": 100}}},
+			{"kind": "chain", "segments": segs, "holes": []obj{{"kind": "circle", "radius": 2, "center": []int{31, -5}}}},
+			{"kind": "chain", "segments": []obj{top, left, {"kind": "line", "a": []int{0, 1}, "b": []int{0}}}},
+		} {
+			if _, fail, _ := c.callTool("create_feature", extrude(bad)); !fail {
+				t.Fatal("bad chain accepted", bad)
+			}
+		}
+		if _, fail, _ := c.callTool("build_part", obj{"ops": []obj{
+			{"type": "feature", "params": extrude(prof)}, {"type": "feature", "params": extrude(top)},
+		}}); !fail {
+			t.Fatal("open spline was committed")
+		}
+	})
+	c.mustTool("build_part", obj{"ops": []obj{{"type": "feature", "params": extrude(prof)}}})
+	snap := s.State()
+	if len(snap.Sketches) != 1 || len(snap.Bodies) != 1 {
+		t.Fatal(snap.Warnings)
+	}
+	id := snap.Sketches[0].ID
+	info := c.mustTool("sketch", obj{"action": "check_profile", "sketchId": id})["exact"].(obj)
+	if info["eligible"] != true || num(info, "loops") != 2 || num(info, "cubics") != 7 || num(info, "arcs") != 1 || num(info, "lines") != 2 {
+		t.Fatal(info)
+	}
+	list := c.mustTool("inspect", obj{"what": "sketches", "sketchId": id})["sketches"].([]any)[0].(obj)
+	entities := list["entities"].([]any)
+	if len(entities) != 5 || entities[3].(obj)["closed"] != false || entities[4].(obj)["closed"] != true || num(entities[4].(obj), "pointCount") != 4 {
+		t.Fatal(list)
+	}
+	if exchange.Available() {
+		model := c.mustTool("inspect", obj{"what": "exact"})["model"].(obj)
+		if math.Abs(num(model, "volume")-6*num(info, "area")) > 1e-5 {
+			t.Fatal(info, model)
+		}
+		for format, ext := range map[string]string{"step-exact": "step", "iges": "iges"} {
+			path := filepath.Join(t.TempDir(), "样条截面."+ext)
+			c.mustTool("export", obj{"format": format, "path": path})
+			body, err := exchange.Import(path, ext)
+			if err != nil || body == nil {
+				t.Fatalf("%s: %v", format, err)
+			}
+		}
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	if len(s.State().Sketches) != 0 {
+		t.Fatal("spline history did not undo")
+	}
+	c.mustTool("create_feature", obj{"kind": "revolve", "axis": "y", "profile": hole, "reverse": true, "angle": 70, "both": true, "angle2": 50})
+	feature := c.mustTool("inspect", obj{"what": "features"})["features"].([]any)[0].(obj)
+	if feature["both"] != true || num(feature, "angle2") != 50 || feature["reverse"] != true || feature["axis"] != "y" {
+		t.Fatal(feature)
+	}
+	unchangedSketch(t, s, func() {
+		if _, fail, _ := c.callTool("manage_feature", obj{"action": "update", "featureId": feature["id"], "params": obj{"angle2": 300}}); !fail {
+			t.Fatal("over-rotation accepted")
+		}
+	})
+	c.mustTool("manage_feature", obj{"action": "update", "featureId": feature["id"], "params": obj{"angle": .01, "both": false, "midplane": true}})
+	if exchange.Available() {
+		c.mustTool("inspect", obj{"what": "exact"})
+	}
+}

@@ -51,16 +51,17 @@ type ProfileIssue struct {
 
 // ProfileReport 是 Sketch.CheckProfile 返回的只读轮廓诊断报告，适用于交互界面与 MCP。
 type ProfileReport struct {
-	SketchID       string         `json:"sketchId,omitempty"`
-	ClosedProfiles int            `json:"closedProfiles"`
-	HoleCount      int            `json:"holeCount"`
-	Extrudable     bool           `json:"extrudable"`
-	Summary        string         `json:"summary"`
-	ErrorCount     int            `json:"errorCount"`
-	WarningCount   int            `json:"warningCount"`
-	Issues         []ProfileIssue `json:"issues,omitempty"`
-	Truncated      bool           `json:"truncated,omitempty"`
-	TruncatedCount int            `json:"truncatedCount,omitempty"`
+	Exact          *ExactProfileInfo `json:"exact,omitempty"`
+	SketchID       string            `json:"sketchId,omitempty"`
+	ClosedProfiles int               `json:"closedProfiles"`
+	HoleCount      int               `json:"holeCount"`
+	Extrudable     bool              `json:"extrudable"`
+	Summary        string            `json:"summary"`
+	ErrorCount     int               `json:"errorCount"`
+	WarningCount   int               `json:"warningCount"`
+	Issues         []ProfileIssue    `json:"issues,omitempty"`
+	Truncated      bool              `json:"truncated,omitempty"`
+	TruncatedCount int               `json:"truncatedCount,omitempty"`
 }
 
 const (

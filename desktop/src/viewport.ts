@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { sampleSpline } from "./spline";
 import { boundaryVertices } from "./selection_topology";
 import { placeSketchLabel, type LabelObstacle } from "./sketch_labels";
 import { PMIOverlay, type PMIEvents } from "./pmi_overlay";
@@ -3399,7 +3400,7 @@ export class Viewport {
         return out;
       }
       case "spline":
-        return sampleCatmullRom(p);
+        return sampleSpline(p, e.closed);
       case "point":
         return [];
       default:
@@ -4497,30 +4498,6 @@ function computeFallbackClosedLoopTris(sk: SketchView): number[] {
       }
     }
   }
-  return out;
-}
-
-function sampleCatmullRom(p: Vec2[]): Vec2[] {
-  if (p.length < 2) return [];
-  if (p.length === 2) return [p[0]!, p[1]!];
-  // Phantom endpoints for 3+ point Catmull-Rom so ALL spans render smoothly
-  const ext: Vec2[] = [
-    { x: 2 * p[0]!.x - p[1]!.x, y: 2 * p[0]!.y - p[1]!.y },
-    ...p,
-    { x: 2 * p[p.length - 1]!.x - p[p.length - 2]!.x, y: 2 * p[p.length - 1]!.y - p[p.length - 2]!.y },
-  ];
-  const out: Vec2[] = [];
-  for (let i = 0; i + 3 < ext.length; i++) {
-    const [p0, p1, p2, p3] = [ext[i]!, ext[i + 1]!, ext[i + 2]!, ext[i + 3]!];
-    for (let k = 0; k < 12; k++) {
-      const t = k / 12, tt = t * t, ttt = tt * t;
-      out.push({
-        x: 0.5 * (2 * p1.x + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * tt + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * ttt),
-        y: 0.5 * (2 * p1.y + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * tt + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * ttt),
-      });
-    }
-  }
-  out.push(p[p.length - 1]!);
   return out;
 }
 

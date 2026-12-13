@@ -27,7 +27,7 @@ type mcpPlaneSpec struct {
 }
 
 type mcpProfileSpec struct {
-	Kind      string           `json:"kind"` // rect|circle|polygon|slot|ellipse|polyline|arc|spline
+	Kind      string           `json:"kind"` // rect|circle|polygon|slot|ellipse|polyline|line|arc|spline|chain
 	Center    []float64        `json:"center,omitempty"`
 	Width     float64          `json:"width,omitempty"`
 	Height    float64          `json:"height,omitempty"`
@@ -52,6 +52,7 @@ type mcpProfileSpec struct {
 	CW        bool             `json:"cw,omitempty"`
 	Closed    *bool            `json:"closed,omitempty"`
 	Holes     []mcpProfileSpec `json:"holes,omitempty"`
+	Segments  []mcpProfileSpec `json:"segments,omitempty"`
 }
 
 type mcpLoftSectionSpec struct {
@@ -714,8 +715,41 @@ func createHiddenSketch(doc *cad.Document, name, support string, supRef *cad.Sup
 func populateProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error {
 	kind := strings.ToLower(strings.TrimSpace(p.Kind))
 	center := parseVec2(p.Center)
+	first := len(sk.Entities)
+	pair := func(v []float64) bool {
+		return len(v) == 2 && !math.IsNaN(v[0]) && !math.IsInf(v[0], 0) && !math.IsNaN(v[1]) && !math.IsInf(v[1], 0)
+	}
+	if kind != "chain" && len(p.Segments) > 0 {
+		return fmt.Errorf("segments 仅适用于 chain 轮廓")
+	}
 
 	switch kind {
+	case "chain":
+		if len(p.Segments) < 2 || len(p.Segments) > 2048 || (p.Closed != nil && !*p.Closed) {
+			return fmt.Errorf("chain 需要 2 到 2048 个图元组成闭合轮廓")
+		}
+		for i, seg := range p.Segments {
+			switch strings.ToLower(strings.TrimSpace(seg.Kind)) {
+			case "line", "arc", "polyline", "spline":
+			default:
+				return fmt.Errorf("segments[%d] 仅支持 line、arc、polyline 或 spline", i)
+			}
+			if len(seg.Holes) > 0 || (seg.Closed != nil && *seg.Closed) {
+				return fmt.Errorf("segments[%d] 必须为开放图元，孔请放在外层 holes", i)
+			}
+			open := false
+			seg.Closed = &open
+			if err := populateProfile(doc, sk, seg); err != nil {
+				return fmt.Errorf("segments[%d]: %w", i, err)
+			}
+		}
+	case "line":
+		if !pair(p.A) || !pair(p.B) || parseVec2(p.A).Dist(parseVec2(p.B)) < 1e-7 {
+			return fmt.Errorf("line 需要两个不同的二维端点 a 和 b")
+		}
+		sk.Entities = append(sk.Entities, &cad.Entity{ID: doc.NewID("e"), Kind: cad.EntityLine,
+			Pts: []cad.Vec2{parseVec2(p.A), parseVec2(p.B)}})
+
 	case "rect", "rectangle":
 		var a, b cad.Vec2
 		if p.X1 != nil && p.Y1 != nil && p.X2 != nil && p.Y2 != nil {
@@ -828,6 +862,9 @@ func populateProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error 
 		}
 		pts := make([]cad.Vec2, len(p.Points))
 		for i, rawPt := range p.Points {
+			if !pair(rawPt) {
+				return fmt.Errorf("polyline.points[%d] 需要二维坐标", i)
+			}
 			pts[i] = parseVec2(rawPt)
 		}
 		closed := len(pts) >= 3
@@ -857,7 +894,7 @@ func populateProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error 
 		}
 
 	case "arc":
-		if len(p.Center) < 2 || len(p.Start) < 2 || len(p.End) < 2 {
+		if !pair(p.Center) || !pair(p.Start) || !pair(p.End) {
 			return fmt.Errorf("arc profile requires center, start, and end")
 		}
 		sk.Entities = append(sk.Entities, &cad.Entity{
@@ -873,11 +910,17 @@ func populateProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error 
 		}
 		pts := make([]cad.Vec2, len(p.Points))
 		for i, rawPt := range p.Points {
+			if !pair(rawPt) {
+				return fmt.Errorf("spline.points[%d] 需要二维坐标", i)
+			}
 			pts[i] = parseVec2(rawPt)
 		}
-		closed := false
-		if p.Closed != nil {
-			closed = *p.Closed
+		closed := p.Closed != nil && *p.Closed
+		if closed && pts[0] == pts[len(pts)-1] {
+			pts = pts[:len(pts)-1]
+		}
+		if _, err := cad.SplineBezierSpans(pts, closed); err != nil {
+			return err
 		}
 		sk.Entities = append(sk.Entities, &cad.Entity{
 			ID:     doc.NewID("e"),
@@ -887,12 +930,42 @@ func populateProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error 
 		})
 
 	default:
-		return fmt.Errorf("unsupported profile kind %q (expected rect|circle|polygon|slot|ellipse|polyline|arc|spline)", p.Kind)
+		return fmt.Errorf("unsupported profile kind %q (expected rect|circle|polygon|slot|ellipse|polyline|line|arc|spline|chain)", p.Kind)
 	}
 
+	checkLoop := kind == "chain" || (kind == "spline" && p.Closed != nil && *p.Closed)
+	// Inline holes have declared ownership. A surrounding "hole" must
+	// never silently swap places with the intended outside contour.
+	for _, h := range p.Holes {
+		if strings.EqualFold(strings.TrimSpace(h.Kind), "spline") || strings.EqualFold(strings.TrimSpace(h.Kind), "chain") {
+			checkLoop = true
+		}
+	}
+	var outerArea float64
+	if checkLoop {
+		section := cad.Sketch{Entities: sk.Entities[first:]}
+		info := section.ExactProfile()
+		outerArea = info.Area
+		if !info.Eligible || info.Loops != 1 {
+			return fmt.Errorf("%s 需要一个无自交的闭合环 %s", kind, info.Error)
+		}
+	}
 	for i, h := range p.Holes {
+		start := len(sk.Entities)
 		if err := populateProfile(doc, sk, h); err != nil {
 			return fmt.Errorf("hole[%d]: %w", i, err)
+		}
+		if checkLoop {
+			hole := cad.Sketch{Entities: sk.Entities[start:]}
+			if info := hole.ExactProfile(); !info.Eligible || info.Loops != 1 || info.Area >= outerArea {
+				return fmt.Errorf("hole[%d] 需要位于外环内的单个闭合孔 %s", i, info.Error)
+			}
+		}
+	}
+	if checkLoop && len(p.Holes) > 0 {
+		section := cad.Sketch{Entities: sk.Entities[first:]}
+		if info := section.ExactProfile(); !info.Eligible || info.Loops != 1+len(p.Holes) {
+			return fmt.Errorf("%s 内孔需要各自闭合且互不相交 %s", kind, info.Error)
 		}
 	}
 	return nil
@@ -1219,6 +1292,25 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 		cur.Sheet.BendRules = rules
 		return nil
 	}
+	if cur.Kind == string(cad.FeatRevolve) {
+		// GetFeature returns both the mode and its derived flags. A sparse
+		// edit must not reactivate the previous mode from the unedited copy.
+		switch {
+		case fields["endCondition"] != nil:
+			cur.Both, cur.Midplane = false, false
+		case fields["midplane"] != nil || fields["both"] != nil:
+			cur.EndCondition = ""
+			if string(fields["midplane"]) == "true" {
+				cur.Both = false
+			}
+			if string(fields["both"]) == "true" {
+				cur.Midplane = false
+			}
+		}
+		if fields["axis"] != nil && fields["axisEntityId"] == nil {
+			cur.AxisEntityID = ""
+		}
+	}
 	return json.Unmarshal(raw, cur)
 }
 
@@ -1270,6 +1362,16 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		}
 		if err := populateProfile(doc, sk, cp); err != nil {
 			return "", err
+		}
+		if (kind == cad.FeatExtrude || kind == cad.FeatRevolve) && !args.Thin {
+			for _, e := range sk.Entities {
+				if e.Kind == cad.EntitySpline {
+					if info := sk.ExactProfile(); !info.Eligible {
+						return "", fmt.Errorf("样条截面无效 %s", info.Error)
+					}
+					break
+				}
+			}
 		}
 		return sk.ID, nil
 	}

@@ -1382,8 +1382,8 @@ func buildEntity(doc *cad.Document, in EntityInput) (*cad.Entity, error) {
 		e.Pts = []cad.Vec2{in.Pts[0]}
 		e.Rx, e.Ry, e.Rotation = in.Rx, in.Ry, in.Rotation
 	case cad.EntitySpline:
-		if len(in.Pts) < 2 {
-			return nil, fmt.Errorf("样条至少需要两个控制点")
+		if _, err := cad.SplineBezierSpans(in.Pts, in.Closed); err != nil {
+			return nil, err
 		}
 		e.Pts = append([]cad.Vec2{}, in.Pts...)
 	case cad.EntityText:

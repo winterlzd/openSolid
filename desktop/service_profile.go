@@ -29,7 +29,10 @@ func (s *Solid) CheckSketchProfile(id string) (cad.ProfileReport, error) {
 		}
 	}
 	s.mu.Unlock()
-	return copy.CheckProfile(), nil
+	report := copy.CheckProfile()
+	exact := copy.ExactProfile()
+	report.Exact = &exact
+	return report, nil
 }
 
 func constructionSelection(sk *cad.Sketch, ids []string) ([]*cad.Entity, error) {

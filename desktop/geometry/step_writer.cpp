@@ -1,6 +1,12 @@
 #include "step_writer.hpp"
 
 #include <APIHeaderSection_MakeHeader.hxx>
+#include <IGESControl_Controller.hxx>
+#include <IGESControl_Writer.hxx>
+#include <IGESData_IGESModel.hxx>
+#include <IGESData_IGESWriter.hxx>
+#include <IGESData_Protocol.hxx>
+#include <IGESSelect_WorkLibrary.hxx>
 #include <Interface_Static.hxx>
 #include <STEPControl_Writer.hxx>
 #include <StepData_Protocol.hxx>
@@ -42,5 +48,30 @@ void savePartSTEP(const TopoDS_Shape &shape, const char *path) {
     if (writer.Transfer(shape, STEPControl_AsIs) != IFSelect_RetDone)
         throw std::runtime_error("STEP transfer failed");
     writeModelSTEP(writer, path);
+}
+
+void savePartIGES(const TopoDS_Shape &shape, const char *path) {
+    IGESControl_Controller::Init();
+    Interface_Static::SetCVal("xstep.cascade.unit", "MM");
+    Interface_Static::SetCVal("write.iges.unit", "MM");
+    // Prefer manifold solid B-Rep, retaining the face transfer fallback.
+    for (int mode : {1, 0}) {
+        IGESControl_Writer writer("MM", mode);
+        if (!writer.AddShape(shape)) continue;
+        writer.ComputeModel();
+        const auto model = writer.Model();
+        if (model.IsNull() || !model->NbEntities()) continue;
+        IGESData_IGESWriter stream(model);
+        // Default IGES rounding can move neighbouring Bezier poles apart
+        // at large coordinates. This writer has the same 24-byte bound.
+        stream.FloatWriter().SetFormat("%#.16G");
+        stream.SendModel(IGESSelect_WorkLibrary::DefineProtocol());
+        std::ofstream out(path, std::ios::binary);
+        out.exceptions(std::ios::failbit | std::ios::badbit);
+        if (!stream.Print(out)) throw std::runtime_error("Could not write IGES model");
+        out.close();
+        return;
+    }
+    throw std::runtime_error("IGES transfer failed");
 }
 } // namespace opensolid_desktop
