@@ -246,10 +246,8 @@ func buildAppMenu(svc *Solid) *mygo.Menu {
 	})
 }
 
-func openWindow(svc *Solid, initialCommand string) *mygo.Window {
-	snap := svc.State()
-	title := windowTitle(snap)
-	w := mygo.NewWindow(mygo.WindowOptions{
+func defaultWindowOptions(title string) mygo.WindowOptions {
+	return mygo.WindowOptions{
 		Title:           title,
 		Width:           1440,
 		Height:          840,
@@ -258,7 +256,14 @@ func openWindow(svc *Solid, initialCommand string) *mygo.Window {
 		BackgroundColor: "#f4f5f7",
 		URL:             "/",
 		StateKey:        "main",
-	})
+	}
+}
+
+func openWindow(svc *Solid, initialCommand string) *mygo.Window {
+	snap := svc.State()
+	title := windowTitle(snap)
+	w := mygo.NewWindow(platformWindowOptions(title))
+	configurePlatformWindow(w)
 	w.SetDocumentEdited(snap.Dirty)
 	if snap.Path != "" {
 		w.SetRepresentedFile(snap.Path)

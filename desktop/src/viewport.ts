@@ -572,10 +572,20 @@ export class Viewport {
     lastDist: number;
   } | null = null;
 
-  // Background gradient scene
+  // Background gradient scene (skipped on macOS where native NSVisualEffectView provides frosted glass)
+  private readonly macVibrancy: boolean;
+  private macDark = false;
   private bgScene = new THREE.Scene();
   private bgCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private bgMat: THREE.ShaderMaterial;
+  private hemiLight!: THREE.HemisphereLight;
+  private keyLight!: THREE.DirectionalLight;
+  private fillLight!: THREE.DirectionalLight;
+  private rimLight!: THREE.DirectionalLight;
+  private gridMinorMat!: THREE.LineBasicMaterial;
+  private gridMajorMat!: THREE.LineBasicMaterial;
+  private originDotMat!: THREE.MeshBasicMaterial;
+  private originAxisMats: THREE.LineBasicMaterial[] = [];
 
   // Triad
   private triadCanvas: HTMLCanvasElement | null = null;
@@ -631,6 +641,12 @@ export class Viewport {
     this.camera = new THREE.PerspectiveCamera(36, 1, 0.2, 50000);
     this.camera.up.set(0, 1, 0);
 
+    this.macVibrancy = document.documentElement.dataset.platform === "darwin";
+    this.macDark = this.macVibrancy && (
+      document.documentElement.dataset.theme === "dark" ||
+      !!window.matchMedia?.("(prefers-color-scheme: dark)").matches
+    );
+
     const message = document.createElement("div");
     message.className = "viewport-failure";
     message.setAttribute("role", "alert");
@@ -640,10 +656,18 @@ export class Viewport {
       if (!message.isConnected) canvas.parentElement?.appendChild(message);
     };
     try {
-      this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, stencil: true, powerPreference: "high-performance" });
+      this.renderer = new THREE.WebGLRenderer(
+        this.macVibrancy
+          ? { canvas, antialias: true, alpha: true, premultipliedAlpha: true, stencil: true, powerPreference: "high-performance" }
+          : { canvas, antialias: true, alpha: false, stencil: true, powerPreference: "high-performance" },
+      );
     } catch (error) {
       unavailable("三维视口未能启动。请检查系统 WebView 和 WebGL 2 图形支持后重新打开 openSolid。", "unavailable");
       throw error;
+    }
+    if (this.macVibrancy) {
+      this.renderer.setClearColor(0x000000, 0);
+      this.scene.background = null;
     }
     canvas.addEventListener("webglcontextlost", () => {
       unavailable("图形设备连接中断，正在等待视口恢复。", "lost");
@@ -690,17 +714,17 @@ export class Viewport {
     );
 
     // 3-point CAD studio lighting
-    const hemi = new THREE.HemisphereLight("#ffffff", "#74818e", 1.85);
-    this.scene.add(hemi);
-    const key = new THREE.DirectionalLight("#ffffff", 1.75);
-    key.position.set(1.1, 1.6, 1.4).multiplyScalar(150);
-    this.scene.add(key);
-    const fill = new THREE.DirectionalLight("#dbe8f8", 0.95);
-    fill.position.set(-1.3, 0.6, 0.9).multiplyScalar(150);
-    this.scene.add(fill);
-    const rim = new THREE.DirectionalLight("#eef4ff", 0.55);
-    rim.position.set(0.2, -1.0, -1.2).multiplyScalar(150);
-    this.scene.add(rim);
+    this.hemiLight = new THREE.HemisphereLight("#ffffff", "#74818e", 1.85);
+    this.scene.add(this.hemiLight);
+    this.keyLight = new THREE.DirectionalLight("#ffffff", 1.75);
+    this.keyLight.position.set(1.1, 1.6, 1.4).multiplyScalar(150);
+    this.scene.add(this.keyLight);
+    this.fillLight = new THREE.DirectionalLight("#dbe8f8", 0.95);
+    this.fillLight.position.set(-1.3, 0.6, 0.9).multiplyScalar(150);
+    this.scene.add(this.fillLight);
+    this.rimLight = new THREE.DirectionalLight("#eef4ff", 0.55);
+    this.rimLight.position.set(0.2, -1.0, -1.2).multiplyScalar(150);
+    this.scene.add(this.rimLight);
 
     // Overlay DOM layers
     this.planeLayer = this.makeOverlayLayer("vp-planes");
@@ -875,6 +899,9 @@ export class Viewport {
 
     this.buildStandardPlanes();
     this.buildOrigin();
+    if (this.macVibrancy) {
+      this.applyMacAppearance();
+    }
     this.setStandardView("iso", false);
     this.attach(canvas);
     this.resize();
@@ -1020,8 +1047,124 @@ export class Viewport {
     const theme = SCENE_THEMES[resolveSceneThemeKey(preset)];
     this.bgMat.uniforms.uTop!.value.set(theme.top);
     this.bgMat.uniforms.uBottom!.value.set(theme.bottom);
+    if (this.macVibrancy) {
+      this.scene.background = null;
+      this.renderer.setClearColor(0x000000, 0);
+    }
     this.applyStyle();
     this.invalidate();
+  }
+
+  /**
+   * Adapts the macOS translucent frosted-glass 3D canvas (lighting, datum planes,
+   * grid, origin, body/edge contrast, sketch colors, triad) to Light or Dark mode.
+   * No-op on non-macOS platforms.
+   */
+  setMacAppearance(theme: "light" | "dark") {
+    if (!this.macVibrancy) return;
+    const nextDark = theme === "dark";
+    this.macDark = nextDark;
+    this.applyMacAppearance();
+  }
+
+  private isMacDark(): boolean {
+    return this.macVibrancy && this.macDark;
+  }
+
+  private applyMacAppearance() {
+    if (!this.macVibrancy) return;
+    const dark = this.macDark;
+    this.scene.background = null;
+    this.renderer.setClearColor(0x000000, 0);
+
+    // 1. Lighting tuned for translucent frosted glass in Light vs Dark mode
+    if (dark) {
+      this.hemiLight.color.set("#eef4ff");
+      this.hemiLight.groundColor.set("#3b4656");
+      this.hemiLight.intensity = 1.65;
+      this.keyLight.color.set("#ffffff");
+      this.keyLight.intensity = 1.95;
+      this.fillLight.color.set("#a8c7ea");
+      this.fillLight.intensity = 1.05;
+      this.rimLight.color.set("#c7ddff");
+      this.rimLight.intensity = 0.95;
+    } else {
+      this.hemiLight.color.set("#ffffff");
+      this.hemiLight.groundColor.set("#6c7a89");
+      this.hemiLight.intensity = 1.85;
+      this.keyLight.color.set("#ffffff");
+      this.keyLight.intensity = 1.8;
+      this.fillLight.color.set("#dbe8f8");
+      this.fillLight.intensity = 0.95;
+      this.rimLight.color.set("#eef4ff");
+      this.rimLight.intensity = 0.6;
+    }
+
+    // 2. Sketch grid lines
+    if (this.gridMinorMat && this.gridMajorMat) {
+      if (dark) {
+        this.gridMinorMat.color.set("#8fa4bc");
+        this.gridMinorMat.opacity = 0.26;
+        this.gridMajorMat.color.set("#b4c8de");
+        this.gridMajorMat.opacity = 0.48;
+      } else {
+        this.gridMinorMat.color.set("#6e8296");
+        this.gridMinorMat.opacity = 0.32;
+        this.gridMajorMat.color.set("#4c637a");
+        this.gridMajorMat.opacity = 0.55;
+      }
+    }
+
+    // 3. Origin axes & center dot
+    const axisColors = dark
+      ? ["#ff6355", "#46d164", "#589dff"]
+      : ["#d0432d", "#2d8a40", "#2460c4"];
+    for (let i = 0; i < this.originAxisMats.length; i++) {
+      const m = this.originAxisMats[i];
+      if (!m) continue;
+      m.color.set(axisColors[i] ?? AXIS_COLORS.x);
+      m.opacity = dark ? 0.95 : 0.92;
+    }
+    if (this.originDotMat) {
+      this.originDotMat.color.set(dark ? "#e4eaf2" : "#232930");
+    }
+
+    // 4. Datum planes, bodies/edges, sketches & triad
+    this.syncPlaneAndAxisVisibility();
+    this.applyStyle();
+    if (this.snap) {
+      this.rebuildSketch(this.snap);
+    }
+    this.drawTriad();
+    this.invalidate();
+  }
+
+  private getSketchPalette() {
+    if (!this.macVibrancy) {
+      return {
+        under: COLOR_SKETCH_UNDER,
+        fully: COLOR_SKETCH_FULLY,
+        over: COLOR_SKETCH_OVER,
+        construction: COLOR_SKETCH_CONST,
+        inactive: COLOR_SKETCH_INACTIVE,
+      };
+    }
+    if (this.macDark) {
+      return {
+        under: "#52a8ff",
+        fully: "#eef3f8",
+        over: "#ff5f56",
+        construction: "#9aa8b8",
+        inactive: "#95a4b5",
+      };
+    }
+    return {
+      under: COLOR_SKETCH_UNDER,
+      fully: COLOR_SKETCH_FULLY,
+      over: COLOR_SKETCH_OVER,
+      construction: "#6b7785",
+      inactive: "#687684",
+    };
   }
 
   setVisibility(patch: Partial<ViewportVisibility>) {
@@ -1058,12 +1201,14 @@ export class Viewport {
       arr.push(-size / 2, i, 0, size / 2, i, 0);
       arr.push(i, -size / 2, 0, i, size / 2, 0);
     }
-    const mk = (arr: number[], color: string, opacity: number) => {
+    const mk = (arr: number[], mat: THREE.LineBasicMaterial) => {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.Float32BufferAttribute(arr, 3));
-      return new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity }));
+      return new THREE.LineSegments(geo, mat);
     };
-    g.add(mk(minor, "#9fb0bf", 0.35), mk(major, "#7e95aa", 0.58));
+    this.gridMinorMat = new THREE.LineBasicMaterial({ color: "#9fb0bf", transparent: true, opacity: 0.35 });
+    this.gridMajorMat = new THREE.LineBasicMaterial({ color: "#7e95aa", transparent: true, opacity: 0.58 });
+    g.add(mk(minor, this.gridMinorMat), mk(major, this.gridMajorMat));
     return g;
   }
 
@@ -1136,6 +1281,18 @@ export class Viewport {
         meshMat.opacity = 0.14;
         lineMat.color.set(COLOR_HOVER);
         lineMat.opacity = 0.92;
+      } else if (this.macVibrancy) {
+        if (this.macDark) {
+          meshMat.color.set("#5fa8ff");
+          meshMat.opacity = 0.11;
+          lineMat.color.set("#74b8ff");
+          lineMat.opacity = 0.78;
+        } else {
+          meshMat.color.set("#3b82d6");
+          meshMat.opacity = 0.08;
+          lineMat.color.set("#2e72c4");
+          lineMat.opacity = 0.68;
+        }
       } else {
         meshMat.color.set("#6b9ed2");
         meshMat.opacity = 0.06;
@@ -1155,15 +1312,19 @@ export class Viewport {
       { dir: new THREE.Vector3(0, 1, 0), color: AXIS_COLORS.y },
       { dir: new THREE.Vector3(0, 0, 1), color: AXIS_COLORS.z },
     ];
+    this.originAxisMats = [];
     for (const a of axes) {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.Float32BufferAttribute([0, 0, 0, a.dir.x * len, a.dir.y * len, a.dir.z * len], 3));
-      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: a.color, transparent: true, opacity: 0.88 }));
+      const mat = new THREE.LineBasicMaterial({ color: a.color, transparent: true, opacity: 0.88 });
+      this.originAxisMats.push(mat);
+      const line = new THREE.Line(geo, mat);
       this.originGroup.add(line);
     }
+    this.originDotMat = new THREE.MeshBasicMaterial({ color: "#2d333b" });
     const dot = new THREE.Mesh(
       new THREE.SphereGeometry(1.15, 14, 10),
-      new THREE.MeshBasicMaterial({ color: "#2d333b" }),
+      this.originDotMat,
     );
     this.originGroup.add(dot);
     this.helpers.add(this.originGroup);
@@ -3285,6 +3446,12 @@ export class Viewport {
 
   private applyStyle() {
     const theme = SCENE_THEMES[resolveSceneThemeKey(this.scenePreset)];
+    const macDark = this.isMacDark();
+    const hlvFillColor = this.macVibrancy ? (macDark ? "#252a33" : "#f2f5f9") : theme.hlvFill;
+    const defaultBodyColor = this.macVibrancy ? (macDark ? "#a6b7c8" : "#c5cfd8") : theme.bodyColor;
+    const wireEdgeColor = this.macVibrancy ? (macDark ? "#d8e4f0" : "#1c232b") : "#1e252c";
+    const shadedEdgeColor = this.macVibrancy ? (macDark ? "#222a33" : "#2b343e") : "#2f3842";
+    const hiddenEdgeColor = this.macVibrancy ? (macDark ? "#8ea2b8" : "#6b7785") : "#74808c";
     const clipPlanes = this.sectionCfg?.enabled ? [this.sectionClipPlane] : null;
     this.renderer.localClippingEnabled = !!clipPlanes;
 
@@ -3312,15 +3479,15 @@ export class Viewport {
 
       if (this.style === "hlv" || this.style === "hidden") {
         // Pure paper-white fill (no light shading) so HLV/Hidden look like crisp CAD drawings
-        mat.color.set(theme.hlvFill);
-        mat.emissive.set(theme.hlvFill);
+        mat.color.set(hlvFillColor);
+        mat.emissive.set(hlvFillColor);
         mat.emissiveIntensity = 0.72;
         mat.metalness = 0;
         mat.roughness = 1;
         mat.transparent = false;
         mat.opacity = 1;
       } else {
-        mat.color.set(app?.color ?? theme.bodyColor);
+        mat.color.set(app?.color ?? defaultBodyColor);
         mat.emissive.set("#000000");
         mat.emissiveIntensity = 0;
         mat.metalness = b.appearance?.metalness ?? 0.22;
@@ -3335,7 +3502,7 @@ export class Viewport {
       if (b.sharpEdges) {
         const wasClipped = !!b.sharpEdges.material.clippingPlanes;
         b.sharpEdges.visible = !isHidden && this.style !== "shaded";
-        b.sharpEdges.material.color.set(this.style === "wire" || this.style === "hlv" || this.style === "hidden" ? "#1e252c" : "#2f3842");
+        b.sharpEdges.material.color.set(this.style === "wire" || this.style === "hlv" || this.style === "hidden" ? wireEdgeColor : shadedEdgeColor);
         b.sharpEdges.material.linewidth = this.style === "wire" ? 1.35 : 1.55;
         b.sharpEdges.material.clippingPlanes = clipPlanes;
         if (wasClipped !== !!clipPlanes) b.sharpEdges.material.needsUpdate = true;
@@ -3344,6 +3511,7 @@ export class Viewport {
         const hmat = b.hiddenEdges.material as THREE.LineDashedMaterial;
         const wasClipped = !!hmat.clippingPlanes;
         b.hiddenEdges.visible = !isHidden && this.style === "hidden";
+        hmat.color.set(hiddenEdgeColor);
         hmat.clippingPlanes = clipPlanes;
         if (wasClipped !== !!clipPlanes) hmat.needsUpdate = true;
       }
@@ -3351,7 +3519,7 @@ export class Viewport {
         b.silhouetteLines.visible = !isHidden && this.style !== "shaded";
         const smat = b.silhouetteLines.material as THREE.LineBasicMaterial;
         const wasClipped = !!smat.clippingPlanes;
-        smat.color.set(this.style === "wire" || this.style === "hlv" || this.style === "hidden" ? "#1e252c" : "#2f3842");
+        smat.color.set(this.style === "wire" || this.style === "hlv" || this.style === "hidden" ? wireEdgeColor : shadedEdgeColor);
         smat.clippingPlanes = clipPlanes;
         if (wasClipped !== !!clipPlanes) smat.needsUpdate = true;
       }
@@ -3369,7 +3537,7 @@ export class Viewport {
     this.sectionCapMesh.visible = !!clipPlanes && this.style !== "wire" && !this.isAssemblyMode();
     this.sectionFrameLines.visible = !!clipPlanes;
     if (this.isAssemblyMode()) {
-      this.assemblyLayer.setStyle(this.style, theme.hlvFill, clipPlanes);
+      this.assemblyLayer.setStyle(this.style, hlvFillColor, clipPlanes);
     }
   }
 
@@ -3930,12 +4098,13 @@ export class Viewport {
         this.sketchGroup.add(l);
       };
 
-      emitSegs(buckets.inactive, COLOR_SKETCH_INACTIVE, 1.5, false, 0.55);
-      emitSegs(buckets.construction, COLOR_SKETCH_CONST, 1.5, true, editing ? 0.9 : 0.45);
-      emitSegs(buckets.under, COLOR_SKETCH_UNDER, 2.2, false, 1);
-      emitSegs(buckets.fully, COLOR_SKETCH_FULLY, 2.2, false, 1);
-      emitSegs(buckets.over, COLOR_SKETCH_OVER, 2.4, false, 1);
-      emitSegs(pointCrosses, editing ? COLOR_SKETCH_UNDER : COLOR_SKETCH_INACTIVE, 1.6, false, editing ? 0.95 : 0.55);
+      const skPal = this.getSketchPalette();
+      emitSegs(buckets.inactive, skPal.inactive, 1.5, false, 0.55);
+      emitSegs(buckets.construction, skPal.construction, 1.5, true, editing ? 0.9 : 0.45);
+      emitSegs(buckets.under, skPal.under, 2.2, false, 1);
+      emitSegs(buckets.fully, skPal.fully, 2.2, false, 1);
+      emitSegs(buckets.over, skPal.over, 2.4, false, 1);
+      emitSegs(pointCrosses, editing ? skPal.under : skPal.inactive, 1.6, false, editing ? 0.95 : 0.55);
 
       if (editing) {
         const emitPts = (arr: number[], color: string) => {
@@ -3946,9 +4115,9 @@ export class Viewport {
           ptsMesh.renderOrder = 9;
           this.sketchGroup.add(ptsMesh);
         };
-        emitPts(editPtsUnder, COLOR_SKETCH_UNDER);
-        emitPts(editPtsFully, COLOR_SKETCH_FULLY);
-        emitPts(editPtsOver, COLOR_SKETCH_OVER);
+        emitPts(editPtsUnder, skPal.under);
+        emitPts(editPtsFully, skPal.fully);
+        emitPts(editPtsOver, skPal.over);
 
         // Sketch origin marker (SolidWorks-style red projected origin + 2D X/Y arrows)
         const ow = this.toWorld(s, { x: 0, y: 0 });
@@ -4761,8 +4930,10 @@ export class Viewport {
       this.visibility.hiddenIds, this.selectedItems, (item, e) => this.applySelectionUpdate([item], e.shiftKey || e.ctrlKey || e.metaKey));
 
     this.renderer.clear(true, true, true);
-    this.renderer.render(this.bgScene, this.bgCamera);
-    this.renderer.clearDepth();
+    if (!this.macVibrancy) {
+      this.renderer.render(this.bgScene, this.bgCamera);
+      this.renderer.clearDepth();
+    }
     this.renderer.render(this.scene, this.camera);
     // Report the frame submitted to WebGL, not the last snapshot requested.
     if (this.snap && !this.renderer.getContext().isContextLost()) {
@@ -4809,7 +4980,19 @@ export class Viewport {
     if (!ctx) {
       throw new Error("2D canvas context unavailable for viewport capture");
     }
-    ctx.fillStyle = "#e8edf2";
+    if (this.macVibrancy) {
+      const grad = ctx.createLinearGradient(0, 0, 0, height);
+      if (this.macDark) {
+        grad.addColorStop(0, "#252a33");
+        grad.addColorStop(1, "#171a20");
+      } else {
+        grad.addColorStop(0, "#eef2f7");
+        grad.addColorStop(1, "#d5dee8");
+      }
+      ctx.fillStyle = grad;
+    } else {
+      ctx.fillStyle = "#e8edf2";
+    }
     ctx.fillRect(0, 0, width, height);
 
     const blitCanvas = (dx: number, dy: number, dw: number, dh: number) => {
@@ -4939,10 +5122,17 @@ export class Viewport {
     const len = Math.min(cssW, cssH) * 0.34;
     const invQ = this.quat.clone().invert();
 
+    const macDark = this.isMacDark();
+    const triadColors = this.macVibrancy
+      ? (macDark
+        ? { x: "#ff6355", y: "#46d164", z: "#589dff", origin: "#d6dee8" }
+        : { x: "#c93824", y: "#268038", z: "#2059b8", origin: "#333b44" })
+      : { ...AXIS_COLORS, origin: "#4a535d" };
+
     const axes: { key: "x" | "y" | "z"; label: string; v: THREE.Vector3; color: string }[] = [
-      { key: "x", label: "X", v: new THREE.Vector3(1, 0, 0).applyQuaternion(invQ), color: AXIS_COLORS.x },
-      { key: "y", label: "Y", v: new THREE.Vector3(0, 1, 0).applyQuaternion(invQ), color: AXIS_COLORS.y },
-      { key: "z", label: "Z", v: new THREE.Vector3(0, 0, 1).applyQuaternion(invQ), color: AXIS_COLORS.z },
+      { key: "x", label: "X", v: new THREE.Vector3(1, 0, 0).applyQuaternion(invQ), color: triadColors.x },
+      { key: "y", label: "Y", v: new THREE.Vector3(0, 1, 0).applyQuaternion(invQ), color: triadColors.y },
+      { key: "z", label: "Z", v: new THREE.Vector3(0, 0, 1).applyQuaternion(invQ), color: triadColors.z },
     ];
     // Sort back-to-front by Z so nearer axis overlaps cleanly
     axes.sort((a, b) => a.v.z - b.v.z);
@@ -4977,17 +5167,23 @@ export class Viewport {
 
       const lx = cx + a.v.x * (len + 9);
       const ly = cy - a.v.y * (len + 9);
+      ctx.save();
+      if (this.macVibrancy) {
+        ctx.shadowColor = macDark ? "rgba(0, 0, 0, 0.72)" : "rgba(255, 255, 255, 0.85)";
+        ctx.shadowBlur = 3;
+      }
       ctx.fillStyle = hovered ? COLOR_HOVER : a.color;
       ctx.font = `${hovered ? "700 10.5px" : "600 10px"} ${getViewportFontFamily()}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(a.label, lx, ly);
+      ctx.restore();
 
       this.triadHitZones.push({ axis: a.key, x: lx, y: ly, r: 10 });
     }
 
     // Center origin sphere
-    ctx.fillStyle = this.triadHover === "iso" ? COLOR_HOVER : "#4a535d";
+    ctx.fillStyle = this.triadHover === "iso" ? COLOR_HOVER : triadColors.origin;
     ctx.beginPath();
     ctx.arc(cx, cy, 3.2, 0, Math.PI * 2);
     ctx.fill();

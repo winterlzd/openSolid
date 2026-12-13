@@ -1,0 +1,154 @@
+//go:build darwin
+
+package main
+
+import (
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/egoist/mygo"
+)
+
+const (
+	macOSBackgroundColor     = "light-dark(#eceef2, #1c1e22)"
+	macOSRevealFallbackDelay = 1200 * time.Millisecond
+)
+
+func macOSTrafficLightPosition() *mygo.Point {
+	return &mygo.Point{X: 14, Y: 12}
+}
+
+func macOSVibrancy(reduceTransparency bool) mygo.Vibrancy {
+	if reduceTransparency {
+		return mygo.VibrancyNone
+	}
+	return mygo.VibrancySidebar
+}
+
+func platformWindowOptionsForPrefs(title string, reduceTransparency bool) mygo.WindowOptions {
+	opts := defaultWindowOptions(title)
+	opts.Hidden = true
+	opts.TitleBarStyle = mygo.TitleBarHiddenInset
+	opts.TrafficLightPosition = macOSTrafficLightPosition()
+	opts.Vibrancy = macOSVibrancy(reduceTransparency)
+	if reduceTransparency {
+		opts.Transparent = false
+		opts.BackgroundColor = macOSBackgroundColor
+	} else {
+		// Transparent + empty BackgroundColor is required on macOS so mygo
+		// does not call WKWebView.setUnderPageBackgroundColor: with an opaque
+		// color, which would paint over the NSVisualEffectView behind it.
+		opts.Transparent = true
+		opts.BackgroundColor = ""
+	}
+	opts.ConsumeActivationClick = true
+	return opts
+}
+
+func platformWindowOptions(title string) mygo.WindowOptions {
+	return platformWindowOptionsForPrefs(title, mygo.Theme.Preferences().ReduceTransparency)
+}
+
+type platformWindowLifecycle struct {
+	isDestroyed        func() bool
+	show               func()
+	setVibrancy        func(mygo.Vibrancy)
+	onReadyToShow      func(func()) func()
+	onClosed           func(func()) func()
+	onThemeUpdated     func(func()) func()
+	reduceTransparency func() bool
+	fallbackDelay      time.Duration
+}
+
+func attachPlatformWindowLifecycle(lc platformWindowLifecycle) {
+	var (
+		showOnce      sync.Once
+		cleanupOnce   sync.Once
+		revealed      atomic.Bool
+		timerMu       sync.Mutex
+		fallbackTimer *time.Timer
+	)
+
+	stopFallback := func() {
+		timerMu.Lock()
+		if fallbackTimer != nil {
+			fallbackTimer.Stop()
+			fallbackTimer = nil
+		}
+		timerMu.Unlock()
+	}
+
+	reveal := func() {
+		showOnce.Do(func() {
+			revealed.Store(true)
+			stopFallback()
+			if !lc.isDestroyed() {
+				lc.show()
+			}
+		})
+	}
+
+	offReady := lc.onReadyToShow(reveal)
+
+	delay := lc.fallbackDelay
+	if delay <= 0 {
+		delay = macOSRevealFallbackDelay
+	}
+	if !revealed.Load() {
+		timerMu.Lock()
+		if !revealed.Load() {
+			fallbackTimer = time.AfterFunc(delay, reveal)
+		}
+		timerMu.Unlock()
+	}
+
+	lastVibrancy := macOSVibrancy(lc.reduceTransparency())
+	var vibMu sync.Mutex
+	offTheme := lc.onThemeUpdated(func() {
+		if lc.isDestroyed() {
+			return
+		}
+		next := macOSVibrancy(lc.reduceTransparency())
+		vibMu.Lock()
+		changed := next != lastVibrancy
+		if changed {
+			lastVibrancy = next
+		}
+		vibMu.Unlock()
+		if changed {
+			lc.setVibrancy(next)
+		}
+	})
+
+	lc.onClosed(func() {
+		cleanupOnce.Do(func() {
+			showOnce.Do(func() {
+				revealed.Store(true)
+			})
+			stopFallback()
+			if offReady != nil {
+				offReady()
+			}
+			if offTheme != nil {
+				offTheme()
+			}
+		})
+	})
+}
+
+func configurePlatformWindow(w *mygo.Window) {
+	if w == nil {
+		return
+	}
+	attachPlatformWindowLifecycle(platformWindowLifecycle{
+		isDestroyed:        w.IsDestroyed,
+		show:               w.Show,
+		setVibrancy:        w.SetVibrancy,
+		onReadyToShow:      w.OnReadyToShow,
+		onClosed:           w.OnClosed,
+		onThemeUpdated:     mygo.Theme.OnUpdated,
+		reduceTransparency: func() bool { return mygo.Theme.Preferences().ReduceTransparency },
+		fallbackDelay:      macOSRevealFallbackDelay,
+	})
+}

@@ -1,3 +1,5 @@
+import "./macos.css";
+import { dismissLaunchSplash, initMacOSUI, markUserScenePresetOverride } from "./macos_ui";
 import { measurementFields, measurementRows, sameMeasureTarget, worldPoint, worldWitnesses, type MeasureChoice } from "./measurement";
 import { renderExactPanel } from "./ui_exact";
 import { showComponentProperties } from "./ui_component";
@@ -1682,6 +1684,19 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
 // ---- Boot & Snapshot Application ------------------------------------------
 
 async function boot() {
+  initMacOSUI({
+    onThemeChange(theme) {
+      vp.setMacAppearance(theme);
+    },
+    onAutoScenePreset(preset) {
+      scenePreset = preset;
+      vp.setScenePreset(preset);
+      if (snap) {
+        renderHeadsUp();
+        renderLeftPanels();
+      }
+    },
+  });
   applyFontSettings();
   initManagerResizer();
   bindChrome();
@@ -1699,6 +1714,7 @@ async function boot() {
   cachedSurfaces = snap.surfaces ?? [];
   lastBodyRev = snap.bodyRev || 1;
   render();
+  dismissLaunchSplash();
 
   events.command.on((cmd) => void runCommand(cmd));
 
@@ -4500,6 +4516,7 @@ async function runCommand(id: string) {
       return;
     }
     if (id.startsWith("scene:")) {
+      markUserScenePresetOverride();
       scenePreset = id.slice("scene:".length) as ScenePreset;
       vp.setScenePreset(scenePreset);
       renderHeadsUp();
@@ -8247,6 +8264,7 @@ async function commitWeldmentDraft() {
 }
 
 boot().catch((err) => {
+  dismissLaunchSplash();
   document.documentElement.dataset.boot = "error";
   document.body.insertAdjacentHTML(
     "beforeend",
