@@ -1,3 +1,15 @@
+<p align="center">
+  <img src="docs/images/opensolid-logo.png" alt="openSolid" height="72" />
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://github.com/egoist/mygo">
+    <img src="https://github.com/user-attachments/assets/c3eee9bc-5f22-4032-95b6-776e8381910a" alt="MyGo!!!!!" height="72" />
+  </a>
+</p>
+
+<p align="center">
+  <strong>简体中文</strong> · <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a>
+</p>
+
 # openSolid
 
 openSolid 是一款跨平台参数化 CAD 原型，保留了 **SolidWorks 的草图、特征树和视口操作习惯**。桌面版内置 **MCP（Model Context Protocol）服务**，让 AI 助手和你在同一份文档上工作。你可以让助手先建出零件，再双击特征改尺寸、撤销某一步，或从零件生成工程图。
@@ -103,7 +115,7 @@ MCP 共提供 11 个工具、3 个只读资源和 1 个内置提示词 `model_pa
 
 ![法兰座的 A3 工程图，包含主视图、俯视图、左视图、等轴测图和尺寸标注](docs/images/flange-drawing.png)
 
-改模型后可用 `drawing` 的 `inspect` 操作检查尺寸关联。图中的 **40 mm** 总高为 `local`，只随视图移动，改高度后需重新核对。其余四处尺寸为 `linked`，可随识别到的几何更新。
+改模型后可用 `drawing` 的 `inspect` 操作检查尺寸关联。其中 `local` 尺寸随视图移动，修改模型后需重新核对；`linked` 尺寸可随识别到的几何自动更新。
 
 ## 运行与项目结构
 

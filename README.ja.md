@@ -1,0 +1,134 @@
+<p align="center">
+  <img src="docs/images/opensolid-logo.png" alt="openSolid" height="72" />
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://github.com/egoist/mygo">
+    <img src="https://github.com/user-attachments/assets/c3eee9bc-5f22-4032-95b6-776e8381910a" alt="MyGo!!!!!" height="72" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="README.md">简体中文</a> · <a href="README.en.md">English</a> · <strong>日本語</strong>
+</p>
+
+# openSolid
+
+openSolid は、**SolidWorks のスケッチ・フィーチャーツリー・ビューポート操作感**を受け継いだクロスプラットフォームのパラメトリック CAD プロトタイプです。デスクトップ版には **MCP（Model Context Protocol）サーバー** が内蔵されており、AI アシスタントと同じドキュメント上で協調作業ができます。アシスタントに部品を作成させたあと、フィーチャーをダブルクリックして寸法を変更したり、手順を元に戻したり、部品から図面を生成したりできます。
+
+[フランジサンプル](docs/examples/flange.osd) · [MCP 連携とツールリファレンス](desktop/MCP.md) · [実行方法とプロジェクト構成](#実行方法とプロジェクト構成)
+
+![openSolid Desktop で MCP により作成されたフランジ。左側のフィーチャーツリーに押し出し、フィレット、カット、穴ウィザードが並ぶ](docs/images/flange-workspace.png)
+
+## ローカル MCP への接続
+
+[openSolid Desktop](desktop/) を起動し、ウィンドウを開いたままにします。MCP サーバーはアプリ起動時に自動で立ち上がり、終了時に停止します。ターミナルで以下を実行し、`"status":"ok"` が返ることを確認できます。
+
+```bash
+curl -fsS http://127.0.0.1:1206/health
+```
+
+同じマシン上の MCP クライアントで **Streamable HTTP** を選択し、`http://127.0.0.1:1206/mcp` を指定してください。`mcpServers` 形式の設定ファイルを使う場合は、以下の項目を追加します。
+
+```json
+{
+  "mcpServers": {
+    "openSolid": {
+      "url": "http://127.0.0.1:1206/mcp"
+    }
+  }
+}
+```
+
+サーバーはローカルループバックアドレスのみをリッスンします。接続されたクライアントはドキュメントの変更やファイル書き込みが可能なため、信頼できるクライアントのみ接続してください。起動前に `OPEN_SOLID_MCP_DISABLED=1` を設定するとサーバーを無効化でき、`OPEN_SOLID_MCP_ADDR=127.0.0.1:1207` でポートを変更できます。
+
+## アシスタントにフランジを作らせてみる
+
+接続済みのアシスタントに以下の指示を送るか、[flange.osd](docs/examples/flange.osd) をダウンロードしてデスクトップ版の「ファイル → 開く」から直接確認できます。
+
+> openSolid の `build_part` を使い、新しいタブでフランジを段階的に作成してください（単位: mm）。平面（Top Plane）の原点を中心に、110 × 80 × 12 のベースプレートを作成し、4 本の垂直エッジに R10 のフィレットを付けます。その上に同心円状の 2 段ボスを積み上げます（下段 Ø60・高さ 10、上段 Ø46・高さ 18）。中心に Ø28 の貫通穴を開け、穴ウィザードで四隅に ISO M8 のざぐり貫通穴を 4 つ（中心間距離 84 × 56、原点対称）配置します。完了後、ソリッド数・開いたエッジ数・全高を確認してください。
+
+| ステップ 2 · ベースとフィレット | ステップ 4 · 2 段ボス | ステップ 6 · 中心穴と取付穴 |
+| :---: | :---: | :---: |
+| ![四隅にフィレットを付けたベースプレート](docs/images/flange-step-2.jpg) | ![ベース上に同心円柱ボスを配置](docs/images/flange-step-4.jpg) | ![中心貫通穴と 4 つのざぐり取付穴](docs/images/flange-step-6.jpg) |
+
+上記 3 枚の画像は MCP の `inspect` ツール（`{"what":"snapshot"}`）で取得したものです。アシスタントは必要なときだけ現在の 3D ビューポートを確認でき、テキスト照会時には生メッシュを送信しません。`{"what":"check"}` でジオメトリ検証、`{"what":"summary"}` でフィーチャー数とバウンディングボックスを確認できます。このサンプルは **6 フィーチャー・1 閉ソリッド・開いたエッジ 0 本・全高 40 mm** です。
+
+<details>
+<summary>スクリーンショット作成に使用した build_part 引数を表示</summary>
+
+以下の JSON を `build_part` の `arguments` として渡します。`offset` は平面（Top Plane）基準のため、2 つのボスはそれぞれ 12 mm と 22 mm の位置から開始します。中心穴は全高 40 mm を貫通するよう 42 mm カットしています。
+
+```json
+{
+  "newPart": true,
+  "title": "法兰座",
+  "mode": "live",
+  "ops": [
+    {"type": "primitive", "params": {
+      "kind": "box", "plane": "top", "width": 110, "height": 80, "depth": 12
+    }},
+    {"type": "feature", "params": {
+      "kind": "fillet", "radius": 10, "edgeFilter": "vertical"
+    }},
+    {"type": "primitive", "params": {
+      "kind": "cylinder", "plane": "top", "offset": 12, "radius": 30, "depth": 10
+    }},
+    {"type": "primitive", "params": {
+      "kind": "cylinder", "plane": "top", "offset": 22, "radius": 23, "depth": 18
+    }},
+    {"type": "primitive", "params": {
+      "kind": "cylinder", "plane": "top", "op": "cut", "radius": 14, "depth": 42
+    }},
+    {"type": "feature", "params": {
+      "kind": "hole", "plane": "top", "offset": 12, "standard": "ISO",
+      "size": "M8", "holeType": "counterbore", "through": true,
+      "points": [[-42, -28], [42, -28], [42, 28], [-42, 28]]
+    }}
+  ]
+}
+```
+
+</details>
+
+### アシスタントの編集を制御する
+
+- **ステップごとの確認** · `build_part` の `live` モードは各ステップでビューポートを更新し、段階的な元に戻す（Undo）にも対応します。途中で失敗しても確定済みの手順は保持されるため、`inspect` で状態を確認してから再開できます。
+- **一括コミット** · `mode` を省略すると `atomic` モードになり、いずれかのステップが失敗すると全体をロールバックします。確定済みの変更をまとめて適用したい場合に適しています。
+- **手動編集の上書き防止** · 事前に `inspect` でアクティブドキュメントと `revision` を取得し、そのリビジョン番号を `manage_feature` の `update` 呼び出し時に `ifRevision` として渡します。途中でドキュメントを切り替えたりモデルを変更したりした場合、古い書き込みは拒否されます。
+
+MCP では 11 個のツール、3 つの読み取り専用リソース、1 つの組み込みプロンプト（`model_part`）を提供しています。スケッチや参照ジオメトリの操作、面・エッジの照会、アセンブリ管理、図面への寸法記入、ファイルエクスポートも可能です。詳細は [MCP マニュアル](desktop/MCP.md) をご覧ください。
+
+## SolidWorks に準じた操作感
+
+MCP のスケッチレスモデリングでは、アシスタントが直方体や円柱のパラメータを渡すだけで、openSolid が編集可能なスケッチとフィーチャーを自動生成します。フランジサンプルを開き、左側のデザインツリーで **「拉伸3」** をダブルクリックすると上段ボスの深さ（**18 mm**）が表示されます。これを **14 mm** に変更して確定すると、部品の全高は **36 mm** になります。1 回元に戻すと元の高さに戻ります。
+
+| やりたいこと | デスクトップ版の操作 |
+| --- | --- |
+| スケッチから始める | 基準面または平面を選択してスケッチに入り、`L` で直線、`R` で矩形、`C` で円を描画します。スマート寸法を付けたあと、「フィーチャー」タブで押し出しやカットを行います。 |
+| 回転・平行移動・ズーム | マウス中ボタンドラッグで回転、`Ctrl`（macOS は `⌘` も可）＋中ボタンドラッグで平行移動、ホイールでカーソル中心にズームします。中ボタンダブルクリックまたは `F` で画面にフィットします。 |
+| 表示方向の切り替え | `Space` でビュー方向メニューを開きます。`Ctrl/⌘ + 7` で等角投影、`Ctrl/⌘ + 8` で選択平面に垂直表示します。 |
+| ボックス選択 | 左から右へのドラッグで枠内に完全に含まれる要素を選択、右から左へのドラッグで枠に交差する要素を選択します。 |
+| クイックコマンド | `S` でカーソル横にショートカットバーを表示、`W` でコマンド検索、`Enter` でフィーチャー確定、`Esc` でプレビューをキャンセルします。 |
+
+### 部品から図面へ
+
+「フィーチャー」タブの「部品から図面を作成」を選ぶか、アシスタントに `drawing` の `create_from_doc` を呼び出させます。下図は同じフランジを A3 用紙・第一角法で標準三面図と等角図として配置し、MCP で中心マークと寸法を追加した例です。
+
+![フランジの A3 図面。正面図・平面図・左側面図・等角図と寸法を含む](docs/images/flange-drawing.png)
+
+モデル変更後は `drawing` の `inspect` で寸法の関連付けを確認できます。`local` 寸法はビューの移動のみに追従するためモデル変更後に再確認が必要ですが、`linked` 寸法は認識されたジオメトリに応じて自動更新されます。
+
+## 実行方法とプロジェクト構成
+
+本ページの MCP・スクリーンショット・ショートカットはすべて **[openSolid Desktop](desktop/README.md)**（macOS / Windows / Linux 対応）に基づいています。Go、mygo、TypeScript、Three.js で構築されており、部品（`.osd`）、アセンブリ（`.osa`）、図面（`.osdrw`）を扱えます。
+
+macOS では Go 1.27.4 と Bun 1.4.x を用意し、リポジトリルートから開発版を起動できます。
+
+```bash
+cd desktop
+bun install
+bun run dev
+```
+
+`desktop/` 内で `bun run build` を実行すると macOS アプリをパッケージングできます。Windows 版と Linux 版は [GitHub Actions](.github/workflows/desktop.yml) でビルドされます。
+
+**互換性について** · openSolid は現時点で SolidWorks ネイティブの `.sldprt`、`.sldasm`、`.slddrw` ファイルの読み書きには対応していません。通常のモデリングにはハイブリッドメッシュカーネルを使用し、精密な STEP / IGES 交換には OCCT 7.9.3 コンポーネントを利用します（対応フィーチャーの範囲は [デスクトップ版説明書](desktop/README.md#精确交换与图纸交付) を参照してください）。
