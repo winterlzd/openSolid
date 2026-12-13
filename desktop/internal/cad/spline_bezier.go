@@ -67,16 +67,12 @@ func (c CubicBezier2) Reverse() CubicBezier2 {
 // Shifting by a local origin (such as a loop's first vertex) avoids
 // catastrophic cancellation when the geometry is far from the world origin.
 func (c CubicBezier2) SignedArea(origin Vec2) float64 {
-	q0 := c.P0.Sub(origin)
-	q1 := c.P1.Sub(origin)
-	q2 := c.P2.Sub(origin)
-	q3 := c.P3.Sub(origin)
-	return (6*q0.Cross(q1) +
-		3*q0.Cross(q2) +
-		q0.Cross(q3) +
-		3*q1.Cross(q2) +
-		3*q1.Cross(q3) +
-		6*q2.Cross(q3)) / 20.0
+	// Integrate the bulge relative to the first pole, then add the
+	// triangle from origin to the chord. Taking cross products of poles
+	// translated by a distant origin loses area to O(distance²) roundoff.
+	u, v, chord := c.P1.Sub(c.P0), c.P2.Sub(c.P0), c.P3.Sub(c.P0)
+	bulge := (3*u.Cross(v) + 3*u.Cross(chord) + 6*v.Cross(chord)) / 20
+	return bulge + .5*c.P0.Sub(origin).Cross(chord)
 }
 
 // Bounds returns the exact axis-aligned bounding box of the cubic Bézier segment.

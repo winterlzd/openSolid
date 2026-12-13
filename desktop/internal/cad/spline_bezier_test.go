@@ -420,6 +420,15 @@ func TestSplineBezierSignedArea(t *testing.T) {
 		t.Fatalf("parabola SignedArea error %.3e", err)
 	}
 
+	// Moving the origin along the chord does not change the sector at
+	// all. The small bulge must survive even when pole coordinates would
+	// round off completely if expressed relative to that origin.
+	for _, offset := range []float64{1e7, -1e10, 1e18} {
+		if err := math.Abs(parabola.SignedArea(V2(offset, offset)) - 1.0/6); err > 1e-15 {
+			t.Fatalf("lost parabolic area at %g: %.3e", offset, err)
+		}
+	}
+
 	// 2. Closed CCW spline: verify analytic area vs 4-point Gauss-Legendre,
 	// origin independence, and convergence of dense polygon shoelace area.
 	ccwPts := []Vec2{
