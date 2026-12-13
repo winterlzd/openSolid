@@ -1,0 +1,86 @@
+# openSolid Python SDK
+
+Zero-dependency Python SDK (standard library only) for **openSolid** parametric 3D CAD:
+
+- `OpenSolidClient`: connects to openSolid Desktop's local MCP Streamable HTTP server (`http://127.0.0.1:1206/mcp`), handles `initialize` / `Mcp-Session-Id` / `tools/list` / `tools/call` / `resources/read`, tracks `docId` and `revision` with automatic `ifRevision` optimistic concurrency, and provides typed wrappers for all 11 openSolid MCP tools.
+- `OpenSolidCLI`: subprocess wrapper around the headless `opensolid-cli` binary for CI/CD automation (`build`, `inspect`, `export`, `check`, `drawing`, `commands`, `batch_variants`).
+
+## Installation
+
+Add `sdk/python` to `PYTHONPATH` or install in editable mode:
+
+```bash
+pip install -e sdk/python
+```
+
+Requires Python 3.10+ with **no external runtime dependencies**.
+
+## Quick Start: MCP Client (`OpenSolidClient`)
+
+Start openSolid Desktop (which exposes `http://127.0.0.1:1206/mcp`), then run:
+
+```python
+from opensolid import OpenSolidClient, RevisionConflictError
+
+with OpenSolidClient() as cad:
+    cad.workspace("new", doc_kind="part", title="Flange")
+
+    base = cad.create_primitive(
+        "box", plane="front", width=100, height=80, depth=12
+    )
+    print("Revision:", cad.revision, "Volume:", base.volume)
+
+    # Subsequent in-document mutations automatically include ifRevision=<current>
+    cad.create_feature(
+        "hole",
+        plane="front",
+        offset=12,
+        standard="ISO",
+        size="M6",
+        holeType="counterbore",
+        through=True,
+        points=[[-35, -25], [35, -25], [35, 25], [-35, 25]],
+    )
+    cad.create_feature("chamfer", distance=1.5, edge_filter="top")
+
+    # Inspect & export
+    mass = cad.inspect("mass")
+    snap = cad.snapshot(view="iso")
+    snap.save("flange-iso.jpg")
+    cad.export("step-exact", "flange.step")
+```
+
+### Optimistic Concurrency (`ifRevision`)
+
+`OpenSolidClient` automatically records `docId` and `revision` from every tool response and attaches `ifRevision` to subsequent in-document mutations (plus `docId` / `revision` guards on `assembly` and `drawing` mutations). If the document was modified externally, the client raises `RevisionConflictError`. You can also pass `if_revision=...` explicitly or `if_revision=None` to skip for a single call.
+
+## Quick Start: Headless CLI (`OpenSolidCLI`)
+
+```python
+from opensolid import OpenSolidCLI
+
+cli = OpenSolidCLI("opensolid-cli")
+
+# Rebuild with parameter overrides and check geometry health
+cli.build("part.osd", params={"width": 120, "depth": 15}, out="part-wide.osd")
+check = cli.check("part-wide.osd", strict_exact=True)
+assert check.passed
+
+# Batch generate parametric variants and export STEP files
+results = cli.batch_variants(
+    "part.osd",
+    variants=[
+        {"name": "small", "params": {"width": 60}},
+        {"name": "large", "params": {"width": 140}},
+    ],
+    out_dir="dist/variants",
+    export_format="step",
+    check=True,
+)
+```
+
+## Running Tests
+
+```bash
+python3 -m unittest discover -s sdk/python/tests -v
+```
