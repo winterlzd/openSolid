@@ -41,6 +41,15 @@ type Entity struct {
 	Text         string         `json:"text,omitempty"`
 	TextHeight   float64        `json:"textHeight,omitempty"`
 	Font         string         `json:"font,omitempty"`
+	// port-sketch3d: Advanced 2D entity, text styling & block membership fields
+	Rho             float64 `json:"rho,omitempty"`
+	Width           float64 `json:"width,omitempty"`
+	TextSpacing     float64 `json:"textSpacing,omitempty"`
+	TextBold        bool    `json:"textBold,omitempty"`
+	TextItalic      bool    `json:"textItalic,omitempty"`
+	TextCurveID     string  `json:"textCurveId,omitempty"`
+	BlockID         string  `json:"blockId,omitempty"`
+	BlockInstanceID string  `json:"blockInstanceId,omitempty"`
 }
 
 func (e *Entity) Clone() *Entity {
@@ -213,6 +222,9 @@ func (e *Entity) polyline(arcMin int) []Vec2 {
 		if len(e.Pts) > 0 {
 			return []Vec2{e.Pts[0]}
 		}
+	// port-sketch3d: Parabola, Conic, Partial Ellipse, Centerpoint Arc Slot
+	case EntityParabola, EntityConic, EntityPartialEllipse, EntityCenterpointArcSlot:
+		return advancedEntityPolyline(e)
 	}
 	return nil
 }
@@ -305,6 +317,10 @@ func (e *Entity) IsClosed() bool {
 	if e.Kind == EntitySpline && e.Closed {
 		return true
 	}
+	// port-sketch3d
+	if e.Kind == EntityCenterpointArcSlot {
+		return true
+	}
 	return false
 }
 
@@ -335,7 +351,8 @@ func (s *Sketch) Region() ([]LoopSet, error) {
 			continue
 		}
 		if e.Kind == EntityText {
-			for _, lp := range e.TextLoops() {
+			// port-sketch3d: support spacing, bold, italic, and curve-aligned sketch text
+			for _, lp := range TextLoopsInSketch(s, e) {
 				if len(lp) >= 3 && math.Abs(SignedArea(lp)) > 1e-6 {
 					textLoops = append(textLoops, lp)
 				}

@@ -155,7 +155,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"what"},
 			"properties": map[string]any{
-				"what":       map[string]any{"enum": []string{"summary", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
+				"what":       map[string]any{"enum": []string{"summary", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "sketches3d", "mass", "check", "measure", "section", "hole_standards"}},
 				"id":         strT,
 				"sketchId":   strT,
 				"featureId":  strT,
@@ -291,7 +291,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":     map[string]any{"enum": []string{"begin", "edit", "reattach", "check_profile", "toggle_construction", "convert", "rebind", "detach", "finish", "cancel", "delete", "add_entities", "add_relation", "add_dimension", "update_dimension", "diagnose", "repair", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities"}},
+				"action":     map[string]any{"enum": []string{"begin", "edit", "reattach", "check_profile", "toggle_construction", "convert", "rebind", "detach", "finish", "cancel", "delete", "add_entities", "add_relation", "add_dimension", "update_dimension", "diagnose", "repair", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities", "add_text", "split", "dynamic_mirror", "transform", "block", "fully_define", "sketch3d"}},
 				"sketchId":   strT,
 				"plane":      strT,
 				"faceTopoId": strT,

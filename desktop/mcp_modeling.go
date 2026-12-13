@@ -116,6 +116,7 @@ type mcpFeatureArgs struct {
 	Profiles         []mcpLoftSectionSpec `json:"profiles,omitempty"`
 	Ruled            bool                 `json:"ruled,omitempty"`
 	ProfileSketchIDs []string             `json:"profileSketchIds,omitempty"`
+	GuideSketchIDs   []string             `json:"guideSketchIds,omitempty"` // port-sketch3d
 	SecondSketchID   string               `json:"secondSketchId,omitempty"`
 	BendRadius       float64              `json:"bendRadius,omitempty"`
 	PathSketchID     string               `json:"pathSketchId,omitempty"`
@@ -1438,6 +1439,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		SecondSketchID:   args.SecondSketchID,
 		Ruled:            args.Ruled,
 		ProfileSketchIDs: append([]string{}, args.ProfileSketchIDs...),
+		GuideSketchIDs:   append([]string{}, args.GuideSketchIDs...), // port-sketch3d
 		TwistDeg:         args.TwistDeg,
 		MirrorPlane:      normalizePlaneArg(args.MirrorPlane),
 		Merge:            merge,
@@ -2066,6 +2068,11 @@ func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessag
 	ids := make([]string, 0, len(sk.Entities)-start)
 	for _, e := range sk.Entities[start:] {
 		ids = append(ids, e.ID)
+	}
+	// port-sketch3d: Apply Dynamic Mirror if active on sketch
+	if sk.DynamicMirrorAxisID != "" && len(ids) > 0 {
+		mirrored := cad.ApplyDynamicMirror(sk, ids, doc.NewID)
+		ids = append(ids, mirrored...)
 	}
 	if len(ids) == 0 {
 		return nil, fmt.Errorf("未生成有效的草图实体")

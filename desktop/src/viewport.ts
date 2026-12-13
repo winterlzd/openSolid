@@ -28,6 +28,7 @@ import type {
 } from "./mygo";
 import { entitiesOf } from "./doc";
 import { AssemblyViewportLayer, type AssemblyPickResult } from "./viewport_assembly";
+import { renderSketches3DToGroup, sampleAdvanced2DEntity } from "./sketch3d"; // port-sketch3d
 
 export type DisplayStyle = "shadedEdges" | "shaded" | "hlv" | "hidden" | "wire";
 export type StandardView =
@@ -1857,6 +1858,16 @@ export class Viewport {
     return { x: d.dot(this.sketchBasis.x), y: d.dot(this.sketchBasis.y) };
   }
 
+  // port-sketch3d: Project screen coordinates onto an arbitrary 3D working plane (for 3D Sketch Tab-plane cycling)
+  rayOnWorldPlane(x: number, y: number, plane: THREE.Plane): Vec3 | null {
+    this.updateCamera();
+    const ndc = this.toNDC(x, y);
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const hit = new THREE.Vector3();
+    if (!this.raycaster.ray.intersectPlane(plane, hit)) return null;
+    return { x: hit.x, y: hit.y, z: hit.z };
+  }
+
   private isOpaqueStyle(): boolean {
     return this.style === "shadedEdges" || this.style === "shaded" || this.style === "hlv";
   }
@@ -3352,6 +3363,9 @@ export class Viewport {
       }
     }
 
+    // port-sketch3d: Render all visible 3D sketches (with status coloring & dashed centerlines)
+    renderSketches3DToGroup(this.sketchGroup, snap, this.resolution, this.visibility.hiddenIds);
+
     // Reapply highlight if any sketch entities are selected/hovered
     if (this.selectedSketchIds.length > 0 || this.hoverSketchId) {
       this.setHighlightSketchEntities(this.selectedSketchIds, this.hoverSketchId);
@@ -3415,6 +3429,13 @@ export class Viewport {
       }
       case "spline":
         return sampleSpline(p, e.closed);
+      // port-sketch3d: Parabola, Conic, Partial Ellipse, Centerpoint Arc Slot, Sketch Text
+      case "parabola":
+      case "conic":
+      case "partial_ellipse":
+      case "centerpoint_arc_slot":
+      case "text":
+        return sampleAdvanced2DEntity(e);
       case "point":
         return [];
       default:

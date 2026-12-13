@@ -69,6 +69,10 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 	for _, s := range d.Sketches {
 		add("sketch", s.ID, s.Name, build.SupportErrors[s.ID])
 	}
+	// port-sketch3d: Register 3D sketches in dependency graph
+	for _, s3 := range d.Sketches3D {
+		add("sketch3d", s3.ID, s3.Name, "")
+	}
 	for _, f := range d.Features {
 		add("feature", f.ID, f.Name, f.Error)
 		if node := g.find(f.ID); node != nil {
@@ -269,6 +273,7 @@ func (d *Document) ApplyHistory(in HistoryChange, previous *BuildResult) (*Docum
 			remove[node.ID] = true
 		}
 		cp.Sketches = slices.DeleteFunc(cp.Sketches, func(s *Sketch) bool { return remove[s.ID] })
+		cp.Sketches3D = slices.DeleteFunc(cp.Sketches3D, func(s *Sketch3D) bool { return remove[s.ID] }) // port-sketch3d
 		cp.Features = slices.DeleteFunc(cp.Features, func(f *Feature) bool { return remove[f.ID] })
 		cp.RefPlanes = slices.DeleteFunc(cp.RefPlanes, func(r *RefPlane) bool { return remove[r.ID] })
 		cp.RefAxes = slices.DeleteFunc(cp.RefAxes, func(r *RefAxis) bool { return remove[r.ID] })

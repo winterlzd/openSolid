@@ -79,10 +79,11 @@ func (d *Document) featureDigest(f *Feature) ([32]byte, error) {
 	feature := *f
 	feature.Name, feature.Error, feature.Hidden = "", "", false
 	input := struct {
-		Feature  Feature
-		Sketches []Sketch
-		Planes   []*RefPlane
-		Axes     []*RefAxis
+		Feature    Feature
+		Sketches   []Sketch
+		Sketches3D []Sketch3D // port-sketch3d
+		Planes     []*RefPlane
+		Axes       []*RefAxis
 	}{Feature: feature, Planes: d.RefPlanes, Axes: d.RefAxes}
 	for _, id := range f.sketchIDs() {
 		if id == "" {
@@ -92,6 +93,10 @@ func (d *Document) featureDigest(f *Feature) ([32]byte, error) {
 			s := *sk
 			s.Name, s.Hidden = "", false
 			input.Sketches = append(input.Sketches, s)
+		} else if sk3 := d.Sketch3D(id); sk3 != nil { // port-sketch3d
+			s := *sk3
+			s.Name, s.Hidden = "", false
+			input.Sketches3D = append(input.Sketches3D, s)
 		}
 	}
 	data, err := json.Marshal(input)

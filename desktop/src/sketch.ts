@@ -13,6 +13,7 @@ import {
   type SelectionItem,
   type SketchViewEx,
 } from "./viewport";
+import { sampleParabola2D, sampleConic2D, samplePartialEllipse2D, sampleCenterpointArcSlot2D } from "./sketch3d"; // port-sketch3d
 
 export type Tool =
   | "select"
@@ -43,7 +44,13 @@ export type Tool =
   | "convert"
   | "mirror"
   | "fillet"
-  | "chamfer";
+  | "chamfer"
+  // port-sketch3d: New 2D entities & split tool
+  | "parabola"
+  | "conic"
+  | "partialEllipse"
+  | "centerpointArcSlot"
+  | "split";
 
 export interface InferredConstraintSpec {
   kind: string;
@@ -67,6 +74,7 @@ export interface AskDimensionRequest {
 type EntityOptions = {
   radius?: number; rx?: number; ry?: number; rotation?: number;
   construction?: boolean; cw?: boolean; ccw?: boolean; closed?: boolean;
+  rho?: number; startAngle?: number; endAngle?: number; width?: number; // port-sketch3d
 };
 
 export interface SketchHost {
@@ -110,6 +118,7 @@ export interface SketchHost {
   offsetEntities?(ids: string[], distance: number, bothSides: boolean, capEnds: boolean): Promise<void>;
   convertEntities?(edges: EdgeRef[], faces: FaceRef[]): Promise<void>;
   mirrorEntities?(ids: string[], axisId: string, copy: boolean): Promise<void>;
+  splitEntity?(entityId: string, pt: Vec2): Promise<void>; // port-sketch3d
   previewCorner(input: SketchCornerInput): Promise<SketchCornerPreview>;
   applyCorner(input: SketchCornerInput): Promise<void>;
   reportError(error: unknown): void;
@@ -187,6 +196,7 @@ export class SketchController {
   chamferDistance = 3;
   chamferSecond = 3;
   chamferEqual = true;
+  conicRho = 0.5; // port-sketch3d
 
   private vp: Viewport;
   private host: SketchHost;
@@ -1563,6 +1573,73 @@ export class SketchController {
         void this.commitEntity("point", [p], {}, snapped.inferred);
         break;
 
+      // port-sketch3d: Parabola (focus, apex, start, end)
+      case "parabola":
+        this.pending.push(p);
+        if (this.pending.length === 4) {
+          const pts = this.pending.slice();
+          this.pending = [];
+          void this.commitEntity("parabola", pts, { construction: this.construction }, []);
+        }
+        break;
+
+      // port-sketch3d: Conic (start, end, top vertex, rho)
+      case "conic":
+        this.pending.push(p);
+        if (this.pending.length === 3) {
+          const pts = this.pending.slice();
+          this.pending = [];
+          void this.commitEntity("conic", pts, { rho: this.conicRho, construction: this.construction }, []);
+        }
+        break;
+
+      // port-sketch3d: Partial Ellipse (center, major axis pt, minor/start pt, end pt)
+      case "partialEllipse":
+        this.pending.push(p);
+        if (this.pending.length === 4) {
+          const [c, majorPt, startPt, endPt] = this.pending as [Vec2, Vec2, Vec2, Vec2];
+          this.pending = [];
+          const rx = Math.hypot(majorPt.x - c.x, majorPt.y - c.y);
+          const rot = Math.atan2(majorPt.y - c.y, majorPt.x - c.x);
+          const cs = Math.cos(rot), sn = Math.sin(rot);
+          const ry = Math.max(0.5, Math.abs(-(startPt.x - c.x) * sn + (startPt.y - c.y) * cs));
+          const toAng = (q: Vec2) => Math.atan2((-(q.x - c.x) * sn + (q.y - c.y) * cs) / ry, ((q.x - c.x) * cs + (q.y - c.y) * sn) / rx);
+          if (rx > 0.05 && ry > 0.05) {
+            void this.commitEntity("partial_ellipse", [c], {
+              rx, ry, rotation: rot, startAngle: toAng(startPt), endAngle: toAng(endPt), construction: this.construction,
+            }, []);
+          }
+        }
+        break;
+
+      // port-sketch3d: Centerpoint Arc Slot (arc center, start pt, end pt)
+      case "centerpointArcSlot":
+        this.pending.push(p);
+        if (this.pending.length === 3) {
+          const [c, sPt, ePt] = this.pending as [Vec2, Vec2, Vec2];
+          this.pending = [];
+          const r = Math.hypot(sPt.x - c.x, sPt.y - c.y);
+          if (r > this.slotWidth / 2 + 0.1) {
+            void this.commitEntity("centerpoint_arc_slot", [c], {
+              radius: r,
+              startAngle: Math.atan2(sPt.y - c.y, sPt.x - c.x),
+              endAngle: Math.atan2(ePt.y - c.y, ePt.x - c.x),
+              width: this.slotWidth,
+              construction: this.construction,
+            }, []);
+          }
+        }
+        break;
+
+      // port-sketch3d: Split Entities
+      case "split": {
+        const hit = this.pickEntity(sk, this.cursorScreen.x, this.cursorScreen.y, 9);
+        if (hit) {
+          void this.host.splitEntity?.(hit, p);
+        }
+        break;
+      }
+
       case "extend": {
         const hit = this.pickEntity(sk, this.cursorScreen.x, this.cursorScreen.y, 9);
         if (!hit) break;
@@ -2248,6 +2325,62 @@ export class SketchController {
             ? this.pending : [...this.pending, cur];
           addPolyline(sampleSpline(pts, closed), color, this.construction, 2.2);
           addPolyline(closed ? [...pts, pts[0]!] : pts, "#9cb0c4", true, 1.0);
+          break;
+        }
+
+        // port-sketch3d: Live previews for Parabola, Conic, Partial Ellipse, Centerpoint Arc Slot
+        case "parabola": {
+          if (this.pending.length === 3) {
+            addPolyline(sampleParabola2D([this.pending[0]!, this.pending[1]!, this.pending[2]!, cur]), color, this.construction, 2.2);
+          } else {
+            addPolyline([...this.pending, cur], "#8a9bb0", true, 1.4);
+          }
+          break;
+        }
+
+        case "conic": {
+          if (this.pending.length === 2) {
+            addPolyline(sampleConic2D([this.pending[0]!, this.pending[1]!, cur], this.conicRho), color, this.construction, 2.2);
+            addPolyline([this.pending[0]!, cur, this.pending[1]!], "#8a9bb0", true, 1.1);
+          } else {
+            addPolyline([p0, cur], "#8a9bb0", true, 1.4);
+          }
+          break;
+        }
+
+        case "partialEllipse": {
+          if (this.pending.length === 3) {
+            const [c, majorPt, startPt] = this.pending as [Vec2, Vec2, Vec2];
+            const rx = Math.hypot(majorPt.x - c.x, majorPt.y - c.y);
+            const rot = Math.atan2(majorPt.y - c.y, majorPt.x - c.x);
+            const cs = Math.cos(rot), sn = Math.sin(rot);
+            const ry = Math.max(0.5, Math.abs(-(startPt.x - c.x) * sn + (startPt.y - c.y) * cs));
+            const toAng = (q: Vec2) => Math.atan2((-(q.x - c.x) * sn + (q.y - c.y) * cs) / ry, ((q.x - c.x) * cs + (q.y - c.y) * sn) / rx);
+            addPolyline(samplePartialEllipse2D({
+              id: "", kind: "partial_ellipse", pts: [c], rx, ry, rotation: rot, startAngle: toAng(startPt), endAngle: toAng(cur),
+            }), color, this.construction, 2.2);
+          } else {
+            addPolyline([...this.pending, cur], "#8a9bb0", true, 1.4);
+          }
+          break;
+        }
+
+        case "centerpointArcSlot": {
+          if (this.pending.length === 2) {
+            const c = this.pending[0]!;
+            const sPt = this.pending[1]!;
+            const r = Math.hypot(sPt.x - c.x, sPt.y - c.y);
+            if (r > this.slotWidth / 2 + 0.1) {
+              addPolyline(sampleCenterpointArcSlot2D({
+                id: "", kind: "centerpoint_arc_slot", pts: [c], radius: r,
+                startAngle: Math.atan2(sPt.y - c.y, sPt.x - c.x),
+                endAngle: Math.atan2(cur.y - c.y, cur.x - c.x),
+                width: this.slotWidth,
+              }), color, this.construction, 2.2);
+            }
+          } else {
+            addPolyline([p0, cur], "#8a9bb0", true, 1.4);
+          }
           break;
         }
 

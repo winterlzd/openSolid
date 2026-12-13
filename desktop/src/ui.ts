@@ -413,7 +413,16 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       id: "sg-session",
       label: "草图",
       items: [
-        { id: "sketch:new", label: "草图绘制", icon: "sketch", keywords: "sketch new edit" },
+        {
+          id: "sketch:new",
+          label: "草图绘制",
+          icon: "sketch",
+          keywords: "sketch new edit 3d",
+          flyout: [
+            { id: "sketch:new", label: "2D 草图绘制", icon: "sketch" },
+            { id: "sketch:new3d", label: "3D 草图", icon: "sketch" }, // port-sketch3d
+          ],
+        },
         { id: "sketch:dimension", label: "智能尺寸", icon: "dimension", hint: "D / 工具栏", keywords: "smart dimension size" },
       ],
     },
@@ -478,18 +487,31 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
             { id: "sketch:slot", label: "直槽口", icon: "slot" },
             { id: "sketch:slotCenter", label: "中心点直槽口", icon: "slot" },
             { id: "sketch:slotArc", label: "三点圆弧槽口", icon: "slotArc" },
+            { id: "sketch:slotCenterArc", label: "中心点圆弧槽口", icon: "slotArc" }, // port-sketch3d
           ],
         },
         {
           stack: [
             { id: "sketch:polygon", label: "多边形", icon: "polygon", size: "small" },
-            { id: "sketch:ellipse", label: "椭圆", icon: "ellipse", size: "small" },
+            {
+              id: "sketch:ellipse",
+              label: "椭圆",
+              icon: "ellipse",
+              size: "small",
+              flyout: [
+                { id: "sketch:ellipse", label: "椭圆", icon: "ellipse" },
+                { id: "sketch:partialEllipse", label: "部分椭圆", icon: "ellipse" }, // port-sketch3d
+                { id: "sketch:parabola", label: "抛物线", icon: "spline" }, // port-sketch3d
+                { id: "sketch:conic", label: "圆锥曲线 (Rho)", icon: "spline" }, // port-sketch3d
+              ],
+            },
           ],
         },
         {
           stack: [
             { id: "sketch:spline", label: "样条曲线", icon: "spline", size: "small" },
             { id: "sketch:point", label: "点", icon: "point", size: "small" },
+            { id: "sketch:text", label: "草图文字", icon: "note", size: "small", keywords: "sketch text font 3d" }, // port-sketch3d
           ],
         },
       ],
@@ -498,29 +520,65 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       id: "sg-modify",
       label: "修改与关系",
       items: [
-        { id: "sketch:trim", label: "剪裁实体", icon: "trim", disabled: true, reason: "强力剪裁正在接入内核", keywords: "power trim" },
+        {
+          id: "sketch:trim",
+          label: "剪裁实体",
+          icon: "trim",
+          disabled: true,
+          reason: "强力剪裁正在接入内核",
+          keywords: "power trim split",
+          flyout: [
+            { id: "sketch:trim", label: "强力剪裁", icon: "trim" },
+            { id: "sketch:split", label: "分割实体", icon: "trim" }, // port-sketch3d
+          ],
+        },
         {
           stack: [
             { id: "sketch:extend", label: "延伸实体", icon: "extend", size: "small", disabled: true, reason: "延伸正在接入内核" },
             { id: "sketch:offset", label: "等距实体", icon: "offset", size: "small", disabled: true, reason: "等距正在接入内核" },
+            { id: "sketch:transform", label: "移动/复制/旋转/缩放", icon: "move", size: "small", keywords: "move copy rotate scale" }, // port-sketch3d
           ],
         },
         {
           stack: [
             { id: "sketch:convert", label: "转换实体引用", icon: "convert", size: "small", keywords: "关联 投影 外部引用 convert entities" },
-            { id: "sketch:mirror", label: "镜像实体", icon: "mirror", size: "small", disabled: true, reason: "草图镜像正在接入内核" },
+            {
+              id: "sketch:mirror",
+              label: "镜像实体",
+              icon: "mirror",
+              size: "small",
+              disabled: true,
+              reason: "草图镜像正在接入内核",
+              flyout: [
+                { id: "sketch:mirror", label: "镜像实体", icon: "mirror" },
+                { id: "sketch:dynamicMirror", label: "动态镜像实体", icon: "mirror" }, // port-sketch3d
+              ],
+            },
+            {
+              id: "sketch:linearPattern",
+              label: "线性草图阵列",
+              icon: "pattern",
+              size: "small",
+              keywords: "linear circular sketch pattern",
+              flyout: [
+                { id: "sketch:linearPattern", label: "线性草图阵列", icon: "pattern" }, // port-sketch3d
+                { id: "sketch:circularPattern", label: "圆周草图阵列", icon: "circularPattern" }, // port-sketch3d
+              ],
+            },
           ],
         },
         {
           stack: [
             { id: "sketch:fillet", label: "绘制圆角", icon: "sketchFillet", size: "small" },
             { id: "sketch:chamfer", label: "绘制倒角", icon: "sketchChamfer", size: "small" },
+            { id: "sketch:block", label: "草图块", icon: "bodies", size: "small", keywords: "block make insert explode" }, // port-sketch3d
           ],
         },
         {
           stack: [
             { id: "sketch:construction", label: "构造几何线", icon: "construction", size: "small" },
             { id: "sketch:checkProfile", label: "检查草图", icon: "check", size: "small", keywords: "闭合 自交 轮廓 端点 profile" },
+            { id: "sketch:fullyDefine", label: "完全定义草图", icon: "relations", size: "small", keywords: "fully define sketch relations dimensions" }, // port-sketch3d
             { id: "sketch:relations", label: "显示/删除关系", icon: "relations", size: "small" },
           ],
         },
@@ -1860,6 +1918,26 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     }, opts, handlers);
   }
 
+  // 6b. port-sketch3d: 3D Sketches in FeatureManager Design Tree
+  for (const s3 of snap.sketches3d ?? []) {
+    if (filter && !s3.name.toLowerCase().includes(filter)) continue;
+    const isEdit3 = snap.sketch3d?.id === s3.id;
+    const prefix = s3.status === "fully" ? "" : s3.status === "conflict" ? "(!) " : "(-) ";
+    addTreeNode(root, {
+      depth: 1,
+      iconName: "sketch",
+      label: `${prefix}${s3.name}`,
+      badge: s3.visible === false || hidden.has(`sketch3d:${s3.id}`) ? "隐藏" : isEdit3 ? "编辑中" : "3D",
+      badgeClass: isEdit3 ? "edit" : "",
+      key: `sketch3d:${s3.id}`,
+      rolledBack: pastRollback,
+      selected: isSel(`sketch3d:${s3.id}`, s3.id),
+      dpOpen,
+      hiddenIds: hidden,
+      expanded,
+    }, opts, handlers);
+  }
+
   // Default Rollback Bar at bottom when not rolled above a feature
   if (snap.features.length > 0 && !rollbackInserted) {
     insertRollbackBar();
@@ -2321,9 +2399,14 @@ export function renderStatus(root: HTMLElement[], snap: Snapshot) {
     return;
   }
 
-  mode.textContent = snap.mode === "sketch" ? "正在编辑 草图" : "正在编辑 零件";
+  mode.textContent = snap.mode === "sketch" ? "正在编辑 草图" : snap.mode === "sketch3d" ? "正在编辑 3D 草图 (Tab 切换平面)" : "正在编辑 零件"; // port-sketch3d
   const skEx = snap.sketch as SketchViewEx | null;
-  if (skEx) {
+  if (snap.sketch3d) { // port-sketch3d
+    const s3 = snap.sketch3d;
+    const label = s3.status === "fully" ? "完全定义" : s3.status === "under" ? `欠定义 (${s3.dof} 自由度)` : "约束冲突";
+    sk.textContent = `${s3.name} · ${label}`;
+    sk.className = `stat ${s3.status}`;
+  } else if (skEx) {
     const st = skEx.status ?? (skEx.solved ? (skEx.dof === 0 ? "fully" : "under") : "over");
     const label = st === "fully" ? "完全定义" : st === "under" ? `欠定义 (${skEx.dof} 自由度)` : st === "conflict" ? "约束冲突" : "过定义";
     sk.textContent = `${skEx.name} · ${label}`;
@@ -2514,6 +2597,14 @@ export function renderSketchPanel(
   wrap.querySelector("#pm-finish")!.addEventListener("click", () => handlers.finish());
   wrap.querySelector("#pm-cancel")!.addEventListener("click", () => handlers.cancel());
   const body = wrap.querySelector<HTMLElement>("#pm-sk-body")!;
+
+  // port-sketch3d: Show active Dynamic Mirror banner when enabled
+  if (sk.dynamicMirrorAxisId) {
+    const dmNote = document.createElement("div");
+    dmNote.className = "pm-msg-box";
+    dmNote.textContent = `动态镜像已开启（镜像轴：${sk.dynamicMirrorAxisId}）— 新绘制实体将自动对称镜像`;
+    body.appendChild(dmNote);
+  }
 
   if (constraints.length && handlers.diagnose) {
     const open = document.createElement("button");
@@ -2776,9 +2867,11 @@ function toolDisplayName(tool: string): string {
   const names: Record<string, string> = {
     rect: "矩形", rectCenter: "中心矩形", rect3pt: "3点矩形", parallelogram: "平行四边形",
     circle: "圆", circle3pt: "周边圆", arc: "圆弧", arcTangent: "切线弧", arc3pt: "3点圆弧",
-    slot: "直槽口", slotCenter: "中心槽口", slotArc: "圆弧槽口",
+    slot: "直槽口", slotCenter: "中心槽口", slotArc: "圆弧槽口", slotCenterArc: "中心点圆弧槽口", // port-sketch3d
     polygon: "多边形", offset: "等距实体", fillet: "草图圆角", chamfer: "草图倒角",
     line: "直线", centerline: "中心线", midpointLine: "中点线",
+    // port-sketch3d
+    parabola: "抛物线", conic: "圆锥曲线", partialEllipse: "部分椭圆", centerpointArcSlot: "中心点圆弧槽口", split: "分割实体",
   };
   return names[tool] ?? tool;
 }
@@ -2872,7 +2965,8 @@ function bindSketchToolOptionEvents(container: HTMLElement, handlers: SketchPane
 }
 
 function entityKindLabel(kind: string): string {
-  return ({ line: "直线", centerline: "中心线", circle: "圆", arc: "圆弧", point: "点", ellipse: "椭圆", spline: "样条曲线" } as Record<string, string>)[kind] ?? kind;
+  // port-sketch3d: Added parabola, conic, partial_ellipse, centerpoint_arc_slot, text
+  return ({ line: "直线", centerline: "中心线", circle: "圆", arc: "圆弧", point: "点", ellipse: "椭圆", spline: "样条曲线", text: "文字", parabola: "抛物线", conic: "圆锥曲线", partial_ellipse: "部分椭圆", centerpoint_arc_slot: "中心点圆弧槽口" } as Record<string, string>)[kind] ?? kind;
 }
 
 function buildEntityParamsHTML(e: Entity, units: UnitSystem): string {
@@ -3142,7 +3236,7 @@ export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snap
   base.sketchId = unused[0]?.id ?? snap.sketches[0]?.id ?? "";
   base.sourceFeature = snap.features[0]?.id ?? "";
   if (normalizedKind === "sweep") {
-    base.pathSketchId = unused[1]?.id ?? snap.sketches.find((s) => s.id !== base.sketchId)?.id ?? "";
+    base.pathSketchId = (snap.sketches3d ?? [])[0]?.id ?? unused[1]?.id ?? snap.sketches.find((s) => s.id !== base.sketchId)?.id ?? ""; // port-sketch3d
   }
   if (normalizedKind === "loft") {
     base.secondSketchId = unused[1]?.id ?? snap.sketches.find((s) => s.id !== base.sketchId)?.id ?? "";
@@ -3247,7 +3341,11 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   } as Record<string, string>)[draft.kind] ?? draft.kind;
 
   const sketchOptions = snap.sketches.map((s) => `<option value="${s.id}" ${s.id === draft.sketchId ? "selected" : ""}>${escapeHTML(s.name)}（${escapeHTML(s.support)}）</option>`).join("");
-  const pathOptions = snap.sketches.map((s) => `<option value="${s.id}" ${s.id === draft.pathSketchId ? "selected" : ""}>${escapeHTML(s.name)}</option>`).join("");
+  // port-sketch3d: Allow both 2D sketches and 3D sketches as Sweep path options
+  const pathOptions = [
+    ...snap.sketches.map((s) => `<option value="${s.id}" ${s.id === draft.pathSketchId ? "selected" : ""}>${escapeHTML(s.name)}</option>`),
+    ...(draft.kind === "pipe" ? [] : (snap.sketches3d ?? []).map((s3) => `<option value="${s3.id}" ${s3.id === draft.pathSketchId ? "selected" : ""}>${escapeHTML(s3.name)} (3D)</option>`)),
+  ].join("");
   const featureOptions = snap.features.map((f) => `<option value="${f.id}" ${f.id === draft.sourceFeature ? "selected" : ""}>${escapeHTML(f.name)}</option>`).join("");
   const activeSlot = draft.activeSlot ?? "sketch";
   const previewOn = draft.previewVisible ?? true;

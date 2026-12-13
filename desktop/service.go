@@ -40,6 +40,13 @@ type EntityInput struct {
 	Text         string     `json:"text,omitempty"`
 	TextHeight   float64    `json:"textHeight,omitempty"`
 	Font         string     `json:"font,omitempty"`
+	// port-sketch3d: Advanced 2D entity & text options
+	Rho         float64 `json:"rho,omitempty"`
+	Width       float64 `json:"width,omitempty"`
+	TextSpacing float64 `json:"textSpacing,omitempty"`
+	TextBold    bool    `json:"textBold,omitempty"`
+	TextItalic  bool    `json:"textItalic,omitempty"`
+	TextCurveID string  `json:"textCurveId,omitempty"`
 }
 
 // RelationInput adds a geometric relation between sketch items.
@@ -203,6 +210,9 @@ type SketchView struct {
 	EntityStates   map[string]string  `json:"entityStates,omitempty"`
 	RegionTris     []float64          `json:"regionTris,omitempty"`
 	Message        string             `json:"message"`
+	// port-sketch3d: Dynamic Mirror & Sketch Block instances
+	DynamicMirrorAxisID string                     `json:"dynamicMirrorAxisId,omitempty"`
+	BlockInstances      []*cad.SketchBlockInstance `json:"blockInstances,omitempty"`
 }
 
 // RefPlaneView describes a user-created reference plane.
@@ -391,15 +401,22 @@ type Snapshot struct {
 	Tabs            []DocTabSummary        `json:"tabs"`
 	Assembly        *AssemblyView          `json:"assembly,omitempty"`
 	Drawing         *DrawingSheetView      `json:"drawing,omitempty"`
+	// port-sketch3d: 3D Sketch & Sketch Blocks state
+	Sketch3DID   string                `json:"sketch3dId,omitempty"`
+	Sketch3D     *Sketch3DView         `json:"sketch3d,omitempty"`
+	Sketches3D   []Sketch3DView        `json:"sketches3d,omitempty"`
+	SketchBlocks []*cad.SketchBlockDef `json:"sketchBlocks,omitempty"`
 }
 
 type undoFrame struct {
-	sketchSession *sketchSession
-	docJSON       string
-	label         string
-	editID        string
-	hiddenIDs     map[string]bool
-	activeSheetID string
+	sketchSession   *sketchSession
+	sketch3DSession *sketchSession // port-sketch3d
+	docJSON         string
+	label           string
+	editID          string
+	edit3DID        string // port-sketch3d
+	hiddenIDs       map[string]bool
+	activeSheetID   string
 }
 
 type sketchSession struct {
@@ -1323,6 +1340,10 @@ func (s *Solid) AddEntityEx(in EntityInput, rels []RelationInput) (Snapshot, err
 		}
 		sk.Constraints = append(sk.Constraints, buildRelationConstraint(t.partDoc, e.ID, r))
 	}
+	// port-sketch3d: Dynamic Mirror auto-mirrors newly created entity across active mirror axis
+	if sk.DynamicMirrorAxisID != "" {
+		cad.ApplyDynamicMirror(sk, []string{e.ID}, t.partDoc.NewID)
+	}
 	res := cad.Solve(sk, cad.SolveOptions{})
 	if !res.Solved && len(sk.Corners) > 0 {
 		t.loadDocJSON(string(beforeRaw))
@@ -1351,6 +1372,13 @@ func buildEntity(doc *cad.Document, in EntityInput) (*cad.Entity, error) {
 		Text:         in.Text,
 		TextHeight:   in.TextHeight,
 		Font:         in.Font,
+		// port-sketch3d
+		Rho:         in.Rho,
+		Width:       in.Width,
+		TextSpacing: in.TextSpacing,
+		TextBold:    in.TextBold,
+		TextItalic:  in.TextItalic,
+		TextCurveID: in.TextCurveID,
 	}
 	switch cad.EntityKind(in.Kind) {
 	case cad.EntityLine, cad.EntityCenterline:
@@ -1399,6 +1427,33 @@ func buildEntity(doc *cad.Document, in EntityInput) (*cad.Entity, error) {
 		if e.TextHeight <= 0 {
 			e.TextHeight = 10
 		}
+	// port-sketch3d: New 2D sketch entities (parabola, conic, partial_ellipse, centerpoint_arc_slot)
+	case cad.EntityParabola:
+		if len(in.Pts) < 4 {
+			return nil, fmt.Errorf("抛物线需要焦点、顶点、起点和终点（4个点）")
+		}
+		e.Pts = []cad.Vec2{in.Pts[0], in.Pts[1], in.Pts[2], in.Pts[3]}
+	case cad.EntityConic:
+		if len(in.Pts) < 3 {
+			return nil, fmt.Errorf("圆锥曲线需要起点、终点和顶点（3个点）")
+		}
+		e.Pts = []cad.Vec2{in.Pts[0], in.Pts[1], in.Pts[2]}
+		if e.Rho <= 0.01 || e.Rho >= 0.99 {
+			e.Rho = 0.5
+		}
+	case cad.EntityPartialEllipse:
+		if len(in.Pts) < 1 || in.Rx <= 0 || in.Ry <= 0 {
+			return nil, fmt.Errorf("部分椭圆需要圆心、长短半轴和起止角度")
+		}
+		e.Pts = append([]cad.Vec2{}, in.Pts...)
+		e.Rx, e.Ry, e.Rotation = in.Rx, in.Ry, in.Rotation
+	case cad.EntityCenterpointArcSlot:
+		if len(in.Pts) < 1 || in.Radius <= 0 || in.Width <= 0 {
+			return nil, fmt.Errorf("中心点圆弧槽口需要圆心、半径、起止角度和槽宽")
+		}
+		e.Pts = []cad.Vec2{in.Pts[0]}
+		e.Radius = in.Radius
+		e.Width = in.Width
 	default:
 		return nil, fmt.Errorf("未知的草图实体类型")
 	}
@@ -1492,6 +1547,14 @@ func (s *Solid) AddRectangleEx(mode string, pts []cad.Vec2, construction bool) (
 	}
 	sk.Entities = append(sk.Entities, ents...)
 	sk.Constraints = append(sk.Constraints, cons...)
+	// port-sketch3d: Dynamic Mirror for rectangles
+	if sk.DynamicMirrorAxisID != "" {
+		ids := make([]string, 0, len(ents))
+		for _, ne := range ents {
+			ids = append(ids, ne.ID)
+		}
+		cad.ApplyDynamicMirror(sk, ids, t.partDoc.NewID)
+	}
 	t.solve = cad.Solve(sk, cad.SolveOptions{})
 	t.syncDirty()
 	if len(ents) > 0 {
@@ -1586,6 +1649,14 @@ func (s *Solid) AddPolygon(center cad.Vec2, radius float64, sides int, inscribed
 	}
 	sk.Entities = append(sk.Entities, ents...)
 	sk.Constraints = append(sk.Constraints, cons...)
+	// port-sketch3d: Dynamic Mirror for polygons
+	if sk.DynamicMirrorAxisID != "" {
+		ids := make([]string, 0, len(ents))
+		for _, ne := range ents {
+			ids = append(ids, ne.ID)
+		}
+		cad.ApplyDynamicMirror(sk, ids, t.partDoc.NewID)
+	}
 	t.solve = cad.Solve(sk, cad.SolveOptions{})
 	t.syncDirty()
 	if len(ents) > 0 {
@@ -1626,6 +1697,13 @@ func (s *Solid) AddSlotEx(mode string, pts []cad.Vec2, width float64) (Snapshot,
 	var ents []*cad.Entity
 	var cons []*cad.Constraint
 	switch mode {
+	case "centerpointArc": // port-sketch3d
+		if len(pts) < 3 {
+			snap := s.snapshot(true)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("中心点圆弧槽口需要圆心、起点与终点")
+		}
+		ents, cons = cad.BuildArcSlot(t.partDoc.NewID, pts[0], pts[1], pts[2], width, false, false)
 	case "3ptArc", "centerArc", "arc":
 		if len(pts) < 3 {
 			snap := s.snapshot(true)
@@ -1669,6 +1747,14 @@ func (s *Solid) AddSlotEx(mode string, pts []cad.Vec2, width float64) (Snapshot,
 	}
 	sk.Entities = append(sk.Entities, ents...)
 	sk.Constraints = append(sk.Constraints, cons...)
+	// port-sketch3d: Dynamic Mirror for slots
+	if sk.DynamicMirrorAxisID != "" {
+		ids := make([]string, 0, len(ents))
+		for _, ne := range ents {
+			ids = append(ids, ne.ID)
+		}
+		cad.ApplyDynamicMirror(sk, ids, t.partDoc.NewID)
+	}
 	t.solve = cad.Solve(sk, cad.SolveOptions{})
 	t.syncDirty()
 	t.created = ents[0].ID
@@ -3045,6 +3131,20 @@ func (s *Solid) RenameItem(kind, id, name string) (Snapshot, error) {
 		}
 		t.pushUndo("重命名特征")
 		f.Name = trimmed
+	case "sketch3d": // port-sketch3d
+		if t.kind != DocKindPart || t.partDoc == nil {
+			snap := s.snapshot(true)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("当前活动文档不是零件")
+		}
+		sk3 := t.partDoc.Sketch3D(id)
+		if sk3 == nil {
+			snap := s.snapshot(true)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("3D 草图不存在")
+		}
+		t.pushUndo("重命名 3D 草图")
+		sk3.Name = trimmed
 	case "refPoint", "refFrame":
 		if t.kind != DocKindPart {
 			s.mu.Unlock()
@@ -3105,6 +3205,10 @@ func (s *Solid) SetVisible(kind, id string, visible bool) Snapshot {
 		case "sketch":
 			if sk := t.partDoc.Sketch(id); sk != nil {
 				sk.Hidden = !visible
+			}
+		case "sketch3d": // port-sketch3d
+			if sk3 := t.partDoc.Sketch3D(id); sk3 != nil {
+				sk3.Hidden = !visible
 			}
 		case "feature", "surface":
 			if id == "import" && t.partDoc.Imported != nil && t.partBuild.Surface(id) != nil {
@@ -3786,6 +3890,8 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	p.Design = &design
 	p.Features = t.partDoc.Summary(t.partBuild)
 	p.FeatureDetails = s.buildFeatureDetails(t, p.Features)
+	// port-sketch3d: Populate 3D sketches and sketch blocks
+	populateSnapshotSketchAdv(t, consumed, &p)
 	if !omitBodies {
 		if len(t.partBuild.BodyTess) > 0 {
 			p.Bodies = tessellationsToBodyViews(t.partBuild.BodyTess)
@@ -3963,6 +4069,15 @@ func buildSketchView(sk *cad.Sketch, solve cad.SolveResult, consumed, visible bo
 	if constraints == nil {
 		constraints = []*cad.Constraint{}
 	}
+	var blockInstances []*cad.SketchBlockInstance
+	if len(sk.BlockInstances) > 0 {
+		blockInstances = make([]*cad.SketchBlockInstance, 0, len(sk.BlockInstances))
+		for _, bi := range sk.BlockInstances {
+			if bi != nil {
+				blockInstances = append(blockInstances, bi.Clone())
+			}
+		}
+	}
 	return SketchView{
 		Corners:        sk.Corners,
 		ID:             sk.ID,
@@ -3979,8 +4094,10 @@ func buildSketchView(sk *cad.Sketch, solve cad.SolveResult, consumed, visible bo
 		ConflictingIDs: append([]string{}, solve.Conflicting...),
 		RedundantIDs:   append([]string{}, solve.Redundant...),
 		EntityStates:   entityStates,
-		RegionTris:     regionTris,
-		Message:        solve.Message,
+		RegionTris:          regionTris,
+		Message:             solve.Message,
+		DynamicMirrorAxisID: sk.DynamicMirrorAxisID, // port-sketch3d
+		BlockInstances:      blockInstances,         // port-sketch3d
 	}
 }
 
@@ -4125,6 +4242,15 @@ func kindLabel(kind string) string {
 		return "样条曲线"
 	case cad.EntityText:
 		return "文本"
+	// port-sketch3d
+	case cad.EntityParabola:
+		return "抛物线"
+	case cad.EntityConic:
+		return "圆锥曲线"
+	case cad.EntityPartialEllipse:
+		return "部分椭圆"
+	case cad.EntityCenterpointArcSlot:
+		return "中心点圆弧槽口"
 	}
 	return "实体"
 }

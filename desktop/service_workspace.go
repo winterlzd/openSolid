@@ -64,6 +64,10 @@ type docTab struct {
 	sketchSession *sketchSession
 	dragSession   *dragSession
 	solve         cad.SolveResult
+	// port-sketch3d: 3D Sketch active editing state
+	edit3DID        string
+	sketch3DSession *sketchSession
+	solve3D         cad.SolveResult
 
 	// Assembly state (kind == DocKindAssembly)
 	asmDoc           *cad.AssemblyDoc
@@ -411,12 +415,14 @@ func (t *docTab) frameWithDocument(docJSON, label string) undoFrame {
 		hiddenCopy[k] = v
 	}
 	return undoFrame{
-		docJSON:       docJSON,
-		sketchSession: t.sketchSession,
-		label:         label,
-		editID:        t.editID,
-		hiddenIDs:     hiddenCopy,
-		activeSheetID: t.activeSheetID,
+		docJSON:         docJSON,
+		sketchSession:   t.sketchSession,
+		sketch3DSession: t.sketch3DSession, // port-sketch3d
+		label:           label,
+		editID:          t.editID,
+		edit3DID:        t.edit3DID, // port-sketch3d
+		hiddenIDs:       hiddenCopy,
+		activeSheetID:   t.activeSheetID,
 	}
 }
 
@@ -759,6 +765,17 @@ func (s *Solid) applyFrameLocked(t *docTab, f undoFrame) {
 		t.sketchSession = nil
 		if f.sketchSession != nil && f.sketchSession.id == t.editID {
 			t.sketchSession = f.sketchSession
+		}
+		// port-sketch3d: Restore 3D sketch editing state on Undo/Redo
+		if f.edit3DID != "" && t.partDoc != nil && t.partDoc.Sketch3D(f.edit3DID) != nil {
+			t.edit3DID = f.edit3DID
+			t.solve3D = cad.Solve3D(t.partDoc.Sketch3D(f.edit3DID), cad.Solve3DOptions{})
+		} else {
+			t.edit3DID = ""
+		}
+		t.sketch3DSession = nil
+		if f.sketch3DSession != nil && f.sketch3DSession.id == t.edit3DID {
+			t.sketch3DSession = f.sketch3DSession
 		}
 		t.dragSession = nil
 	case DocKindAssembly:

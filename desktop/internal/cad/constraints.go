@@ -17,6 +17,9 @@ type Sketch struct {
 	Constraints []*Constraint  `json:"constraints"`
 	Hidden      bool           `json:"hidden,omitempty"`
 	Corners     []SketchCorner `json:"corners,omitempty"`
+	// port-sketch3d: Dynamic Mirror & Sketch Block instances
+	DynamicMirrorAxisID string                 `json:"dynamicMirrorAxisId,omitempty"`
+	BlockInstances      []*SketchBlockInstance `json:"blockInstances,omitempty"`
 }
 
 // SupportRef records persistent parametric support lineage for a sketch.
@@ -70,6 +73,13 @@ func (s *Sketch) Clone() *Sketch {
 		cc := *c
 		cc.Refs = slices.Clone(c.Refs)
 		cp.Constraints[i] = &cc
+	}
+	// port-sketch3d
+	if len(s.BlockInstances) > 0 {
+		cp.BlockInstances = make([]*SketchBlockInstance, len(s.BlockInstances))
+		for i, bi := range s.BlockInstances {
+			cp.BlockInstances[i] = bi.Clone()
+		}
 	}
 	return &cp
 }
@@ -290,7 +300,7 @@ func newSolver(s *Sketch) *solver {
 		switch e.Kind {
 		case EntityCircle:
 			addKey(varKey{e.ID, -1}, 1)
-		case EntityEllipse:
+		case EntityEllipse, EntityPartialEllipse: // port-sketch3d
 			addKey(varKey{e.ID, -2}, 1)
 			addKey(varKey{e.ID, -3}, 1)
 			addKey(varKey{e.ID, -4}, 1)
@@ -1211,7 +1221,7 @@ func (sol *solver) analyzeDOFAndStates(active []int, rHard []float64, spans []re
 				free = true
 			}
 		}
-		if !free && e.Kind == EntityEllipse {
+		if !free && (e.Kind == EntityEllipse || e.Kind == EntityPartialEllipse) { // port-sketch3d
 			for p := -4; p <= -2; p++ {
 				if varFree(sol.index[varKey{e.ID, p}]) {
 					free = true
