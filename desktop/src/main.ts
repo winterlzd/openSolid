@@ -1,5 +1,7 @@
 import "./macos.css";
+import "./windows.css";
 import { dismissLaunchSplash, initMacOSUI, markUserScenePresetOverride } from "./macos_ui";
+import { initWindowsUI } from "./windows_ui";
 import { measurementFields, measurementRows, sameMeasureTarget, worldPoint, worldWitnesses, type MeasureChoice } from "./measurement";
 import { renderExactPanel } from "./ui_exact";
 import { showComponentProperties } from "./ui_component";
@@ -1686,7 +1688,23 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
 async function boot() {
   initMacOSUI({
     onThemeChange(theme) {
-      vp.setMacAppearance(theme);
+      vp.setNativeAppearance(theme);
+    },
+    onAutoScenePreset(preset) {
+      scenePreset = preset;
+      vp.setScenePreset(preset);
+      if (snap) {
+        renderHeadsUp();
+        renderLeftPanels();
+      }
+    },
+  });
+  initWindowsUI({
+    onThemeChange(theme) {
+      vp.setNativeAppearance(theme);
+    },
+    onBackdropChange(enabled) {
+      vp.setNativeVibrancy(enabled);
     },
     onAutoScenePreset(preset) {
       scenePreset = preset;

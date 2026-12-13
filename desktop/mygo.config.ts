@@ -10,4 +10,7 @@ export default defineConfig({
   frontendDist: "dist",
   bindings: "src/mygo.ts",
   out: "build",
+  macos: {
+    icon: "AppIcon.icon",
+  },
 });

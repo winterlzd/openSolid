@@ -1,0 +1,1053 @@
+/* ==========================================================================
+   openSolid — Windows 10 & Windows 11 Native Fluent UI, Mica Backdrop & Dark Mode
+   Strictly scoped to :root[data-platform="win32"] so macOS & Linux remain
+   100% untouched.
+   ========================================================================== */
+
+:root[data-platform="win32"] {
+  color-scheme: light dark;
+
+  /* Native Windows Typography (Fluent 2 / Win11 Segoe UI Variable, Win10 Segoe UI) */
+  --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  --mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+
+  /* Fluent 2 Corner Radii (Windows 11 default; overridden to 2px/0px on Windows 10) */
+  --win-radius-control: 4px;
+  --win-radius-card: 6px;
+  --win-radius-overlay: 8px;
+
+  /* System Accent & Semantic Palette (Windows Light Mode) */
+  --win-accent: var(--mygo-accent, #0067c0);
+  --accent: var(--win-accent);
+  --accent-hi: color-mix(in srgb, var(--win-accent) 88%, #ffffff);
+  --accent-soft: color-mix(in srgb, var(--win-accent) 13%, transparent);
+  --select: var(--win-accent);
+
+  --ink: rgba(0, 0, 0, 0.8956);
+  --ink-muted: rgba(0, 0, 0, 0.6063);
+  --muted: rgba(0, 0, 0, 0.4458);
+  --panel: rgba(249, 249, 249, 0.44);
+  --panel-alt: rgba(0, 0, 0, 0.03);
+  --panel-line: rgba(0, 0, 0, 0.082);
+  --chrome: rgba(243, 243, 243, 0.46);
+  --chrome-hi: rgba(0, 0, 0, 0.042);
+  --chrome-active: rgba(0, 0, 0, 0.072);
+  --chrome-line: rgba(0, 0, 0, 0.088);
+  --chrome-text: rgba(0, 0, 0, 0.8956);
+
+  --sel-pink-bg: rgba(209, 52, 118, 0.12);
+  --sel-pink-border: #c239b3;
+  --sel-blue-bg: color-mix(in srgb, var(--win-accent) 13%, transparent);
+  --sel-blue-border: color-mix(in srgb, var(--win-accent) 56%, transparent);
+  --warn: #c42b1c;
+  --ok: #0f7b0f;
+  --gold: #9d5d00;
+
+  /* Translucent Chrome Tints over Windows 11 Native Mica Backdrop */
+  --win-titlebar-bg: rgba(243, 243, 243, 0.28);
+  --win-doctabs-bg: rgba(238, 240, 244, 0.30);
+  --win-commandbar-bg: rgba(249, 249, 249, 0.54);
+  --win-sidebar-bg: rgba(249, 249, 249, 0.40);
+  --win-sidebar-hd-bg: rgba(0, 0, 0, 0.028);
+  --win-taskpane-bg: rgba(249, 249, 249, 0.44);
+  --win-statusbar-bg: rgba(243, 243, 243, 0.48);
+  --win-viewport-bg: rgba(248, 250, 253, 0.08);
+
+  /* Fluent 2 Elevated Surfaces & Controls */
+  --win-surface: rgba(252, 252, 252, 0.97);
+  --win-surface-2: rgba(243, 243, 243, 0.97);
+  --win-surface-card: rgba(255, 255, 255, 0.72);
+  --win-popover-bg: rgba(252, 252, 252, 0.98);
+  --win-hud-bg: rgba(249, 249, 249, 0.84);
+  --win-input-bg: rgba(255, 255, 255, 0.76);
+  --win-input-border: rgba(0, 0, 0, 0.10);
+  --win-input-bottom: rgba(0, 0, 0, 0.44);
+  --win-btn-bg: rgba(255, 255, 255, 0.72);
+  --win-btn-border: rgba(0, 0, 0, 0.08);
+  --win-btn-bottom: rgba(0, 0, 0, 0.16);
+  --win-btn-hover: rgba(249, 249, 249, 0.88);
+  --win-btn-active: rgba(243, 243, 243, 0.92);
+  --win-hairline: rgba(0, 0, 0, 0.085);
+  --win-hairline-strong: rgba(0, 0, 0, 0.15);
+  --win-shadow-popover: 0 8px 20px rgba(0, 0, 0, 0.14), 0 0 0 1px rgba(0, 0, 0, 0.075);
+  --win-shadow-dialog: 0 24px 48px rgba(0, 0, 0, 0.22), 0 0 0 1px rgba(0, 0, 0, 0.08);
+  --win-shadow-hud: 0 4px 12px rgba(0, 0, 0, 0.10), 0 0 0 1px rgba(0, 0, 0, 0.06);
+  --win-scroll-thumb: rgba(0, 0, 0, 0.28);
+  --win-scroll-thumb-hover: rgba(0, 0, 0, 0.44);
+
+  /* Fluent Status / Semantic Tints */
+  --win-ok-bg: rgba(15, 123, 15, 0.10);
+  --win-ok-border: rgba(15, 123, 15, 0.34);
+  --win-ok-text: #0f7b0f;
+  --win-err-bg: rgba(196, 43, 28, 0.10);
+  --win-err-border: rgba(196, 43, 28, 0.34);
+  --win-err-text: #c42b1c;
+  --win-warn-bg: rgba(157, 93, 0, 0.11);
+  --win-warn-border: rgba(157, 93, 0, 0.36);
+  --win-warn-text: #7a4600;
+  --win-info-bg: color-mix(in srgb, var(--win-accent) 10%, transparent);
+  --win-info-border: color-mix(in srgb, var(--win-accent) 32%, transparent);
+  --win-info-text: #004e8c;
+}
+
+/* ---- Windows Dark Mode Tokens (Fluent 2 Dark) ---- */
+:root[data-platform="win32"][data-theme="dark"] {
+  --win-accent: var(--mygo-accent, #60cdff);
+  --accent: var(--win-accent);
+  --accent-hi: color-mix(in srgb, var(--win-accent) 88%, #ffffff);
+  --accent-soft: color-mix(in srgb, var(--win-accent) 20%, transparent);
+  --select: var(--win-accent);
+
+  --ink: rgba(255, 255, 255, 0.96);
+  --ink-muted: rgba(255, 255, 255, 0.786);
+  --muted: rgba(255, 255, 255, 0.5442);
+  --panel: rgba(32, 32, 32, 0.42);
+  --panel-alt: rgba(255, 255, 255, 0.042);
+  --panel-line: rgba(255, 255, 255, 0.088);
+  --chrome: rgba(36, 36, 36, 0.48);
+  --chrome-hi: rgba(255, 255, 255, 0.0605);
+  --chrome-active: rgba(255, 255, 255, 0.095);
+  --chrome-line: rgba(255, 255, 255, 0.088);
+  --chrome-text: rgba(255, 255, 255, 0.96);
+
+  --sel-pink-bg: rgba(244, 114, 182, 0.16);
+  --sel-pink-border: #f06d9d;
+  --sel-blue-bg: color-mix(in srgb, var(--win-accent) 18%, transparent);
+  --sel-blue-border: color-mix(in srgb, var(--win-accent) 62%, transparent);
+  --warn: #ff99a4;
+  --ok: #6ccb5f;
+  --gold: #fce100;
+
+  --win-titlebar-bg: rgba(32, 32, 32, 0.32);
+  --win-doctabs-bg: rgba(26, 26, 26, 0.38);
+  --win-commandbar-bg: rgba(40, 40, 40, 0.52);
+  --win-sidebar-bg: rgba(32, 32, 32, 0.38);
+  --win-sidebar-hd-bg: rgba(255, 255, 255, 0.036);
+  --win-taskpane-bg: rgba(32, 32, 32, 0.42);
+  --win-statusbar-bg: rgba(28, 28, 28, 0.50);
+  --win-viewport-bg: rgba(18, 20, 24, 0.16);
+
+  --win-surface: rgba(44, 44, 44, 0.98);
+  --win-surface-2: rgba(34, 34, 34, 0.98);
+  --win-surface-card: rgba(255, 255, 255, 0.0512);
+  --win-popover-bg: rgba(44, 44, 44, 0.98);
+  --win-hud-bg: rgba(42, 42, 42, 0.84);
+  --win-input-bg: rgba(255, 255, 255, 0.0605);
+  --win-input-border: rgba(255, 255, 255, 0.088);
+  --win-input-bottom: rgba(255, 255, 255, 0.5442);
+  --win-btn-bg: rgba(255, 255, 255, 0.0605);
+  --win-btn-border: rgba(255, 255, 255, 0.075);
+  --win-btn-bottom: rgba(255, 255, 255, 0.095);
+  --win-btn-hover: rgba(255, 255, 255, 0.0837);
+  --win-btn-active: rgba(255, 255, 255, 0.042);
+  --win-hairline: rgba(255, 255, 255, 0.088);
+  --win-hairline-strong: rgba(255, 255, 255, 0.16);
+  --win-shadow-popover: 0 10px 26px rgba(0, 0, 0, 0.44), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --win-shadow-dialog: 0 26px 56px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.10);
+  --win-shadow-hud: 0 6px 18px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --win-scroll-thumb: rgba(255, 255, 255, 0.26);
+  --win-scroll-thumb-hover: rgba(255, 255, 255, 0.42);
+
+  --win-ok-bg: rgba(108, 203, 95, 0.15);
+  --win-ok-border: rgba(108, 203, 95, 0.38);
+  --win-ok-text: #7ee072;
+  --win-err-bg: rgba(255, 153, 164, 0.16);
+  --win-err-border: rgba(255, 153, 164, 0.40);
+  --win-err-text: #ff99a4;
+  --win-warn-bg: rgba(252, 225, 0, 0.13);
+  --win-warn-border: rgba(252, 225, 0, 0.36);
+  --win-warn-text: #fce100;
+  --win-info-bg: rgba(96, 205, 255, 0.16);
+  --win-info-border: rgba(96, 205, 255, 0.38);
+  --win-info-text: #99ebff;
+}
+
+/* ---- Windows 10 Fluent 1 Geometry (Crisp 2px Corners) ---- */
+:root[data-platform="win32"][data-win-version="10"] {
+  --win-radius-control: 2px;
+  --win-radius-card: 2px;
+  --win-radius-overlay: 4px;
+}
+
+/* ---- Inactive Window State (Fluent Mica Inactive Fallback) ---- */
+:root[data-platform="win32"][data-mygo-window-inactive] {
+  --win-titlebar-bg: #f3f3f3;
+  --win-doctabs-bg: #ebebeb;
+  --win-commandbar-bg: #f6f6f6;
+  --win-sidebar-bg: #f3f3f3;
+  --win-sidebar-hd-bg: #ececec;
+  --win-taskpane-bg: #f3f3f3;
+  --win-statusbar-bg: #f0f0f0;
+}
+:root[data-platform="win32"][data-theme="dark"][data-mygo-window-inactive] {
+  --win-titlebar-bg: #202020;
+  --win-doctabs-bg: #1c1c1c;
+  --win-commandbar-bg: #262626;
+  --win-sidebar-bg: #202020;
+  --win-sidebar-hd-bg: #1d1d1d;
+  --win-taskpane-bg: #202020;
+  --win-statusbar-bg: #1e1e1e;
+}
+:root[data-platform="win32"][data-mygo-window-inactive] .titlebar .doc-title,
+:root[data-platform="win32"][data-mygo-window-inactive] .titlebar .brand-name {
+  opacity: 0.62;
+}
+
+/* ---- Windows 10 & Reduce Transparency Fallback (Opaque Fluent Surfaces) ---- */
+:root[data-platform="win32"][data-win-backdrop="none"],
+:root[data-platform="win32"].win-reduce-transparency {
+  --win-titlebar-bg: #f3f3f3;
+  --win-doctabs-bg: #e9ecf0;
+  --win-commandbar-bg: #f9f9f9;
+  --win-sidebar-bg: #f3f3f3;
+  --win-sidebar-hd-bg: #eaecef;
+  --win-taskpane-bg: #f3f3f3;
+  --win-statusbar-bg: #f0f0f0;
+  --win-viewport-bg: #eef1f5;
+  --win-hud-bg: #f9f9f9;
+  --win-popover-bg: #ffffff;
+  --win-surface: #ffffff;
+  --win-surface-2: #f3f3f3;
+}
+:root[data-platform="win32"][data-theme="dark"][data-win-backdrop="none"],
+:root[data-platform="win32"][data-theme="dark"].win-reduce-transparency {
+  --win-titlebar-bg: #202020;
+  --win-doctabs-bg: #1b1b1b;
+  --win-commandbar-bg: #282828;
+  --win-sidebar-bg: #202020;
+  --win-sidebar-hd-bg: #1d1d1d;
+  --win-taskpane-bg: #202020;
+  --win-statusbar-bg: #1c1c1c;
+  --win-viewport-bg: #1e2126;
+  --win-hud-bg: #2c2c2c;
+  --win-popover-bg: #2c2c2c;
+  --win-surface: #2c2c2c;
+  --win-surface-2: #222222;
+}
+:root[data-platform="win32"][data-win-backdrop="none"] body,
+:root[data-platform="win32"].win-reduce-transparency body {
+  background: #f3f3f3;
+}
+:root[data-platform="win32"][data-theme="dark"][data-win-backdrop="none"] body,
+:root[data-platform="win32"][data-theme="dark"].win-reduce-transparency body {
+  background: #202020;
+}
+
+/* ---- High Contrast Enhancement ---- */
+:root[data-platform="win32"].win-high-contrast {
+  --panel-line: rgba(0, 0, 0, 0.36);
+  --chrome-line: rgba(0, 0, 0, 0.36);
+  --win-hairline: rgba(0, 0, 0, 0.34);
+  --win-hairline-strong: rgba(0, 0, 0, 0.54);
+  --win-input-border: rgba(0, 0, 0, 0.44);
+}
+:root[data-platform="win32"][data-theme="dark"].win-high-contrast {
+  --panel-line: rgba(255, 255, 255, 0.36);
+  --chrome-line: rgba(255, 255, 255, 0.36);
+  --win-hairline: rgba(255, 255, 255, 0.34);
+  --win-hairline-strong: rgba(255, 255, 255, 0.56);
+  --win-input-border: rgba(255, 255, 255, 0.44);
+}
+
+/* ---- Transparent Root & App Grid ---- */
+html[data-platform="win32"],
+html[data-platform="win32"] body {
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+
+:root[data-platform="win32"] #app {
+  background: transparent;
+  grid-template-rows: var(--mygo-titlebar-height, 36px) 28px auto 1fr 24px;
+}
+
+:root[data-platform="win32"] #app[data-doctype="drawing"] {
+  grid-template-rows: var(--mygo-titlebar-height, 36px) 28px auto 1fr 24px;
+}
+
+/* ---- Integrated Windows Titlebar (Native Caption Buttons on Right, Drag Region) ---- */
+:root[data-platform="win32"] .titlebar {
+  --app-region: drag;
+  position: relative;
+  height: var(--mygo-titlebar-height, 36px);
+  padding-left: calc(var(--mygo-titlebar-inset-left, 0px) + 10px);
+  padding-right: calc(var(--mygo-titlebar-inset-right, 138px) + 8px);
+  background: var(--win-titlebar-bg);
+  color: var(--chrome-text);
+  border-bottom: 1px solid var(--win-hairline);
+  gap: 6px;
+}
+
+:root[data-platform="win32"] .titlebar button,
+:root[data-platform="win32"] .titlebar input,
+:root[data-platform="win32"] .titlebar a,
+:root[data-platform="win32"] .titlebar .brand,
+:root[data-platform="win32"] .titlebar .menubar,
+:root[data-platform="win32"] .titlebar .titlebar-tools,
+:root[data-platform="win32"] .titlebar .cmd-search-wrap,
+:root[data-platform="win32"] .titlebar .cmd-search-results {
+  --app-region: no-drag;
+}
+
+:root[data-platform="win32"] .titlebar .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px 0 0;
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: -0.01em;
+}
+
+:root[data-platform="win32"] .titlebar .menubar {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
+:root[data-platform="win32"] .titlebar .menubar .mb-btn {
+  height: 24px;
+  padding: 0 7px;
+  border-radius: var(--win-radius-control);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 400;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+:root[data-platform="win32"] .titlebar .menubar .mb-btn:hover,
+:root[data-platform="win32"] .titlebar .menubar .mb-btn.open {
+  background: var(--chrome-hi);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .titlebar .menubar .mb-btn:active {
+  background: var(--chrome-active);
+}
+
+:root[data-platform="win32"] .titlebar .titlebar-sep {
+  background: var(--win-hairline-strong);
+  height: 14px;
+  margin: 0 2px;
+}
+
+:root[data-platform="win32"] .titlebar .qat-sep {
+  background: var(--win-hairline-strong);
+  height: 14px;
+}
+
+:root[data-platform="win32"] .titlebar .tb {
+  width: 26px;
+  height: 24px;
+  border-radius: var(--win-radius-control);
+  color: var(--ink-muted);
+  transition: background 100ms ease, color 100ms ease;
+}
+
+:root[data-platform="win32"] .titlebar .tb:hover:not(:disabled) {
+  background: var(--chrome-hi);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .titlebar .tb:active:not(:disabled) {
+  background: var(--chrome-active);
+}
+
+:root[data-platform="win32"] .titlebar .tb.tb-rebuild {
+  color: var(--ok);
+}
+
+:root[data-platform="win32"] .titlebar .doc-title {
+  --app-region: drag;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  gap: 6px;
+}
+
+:root[data-platform="win32"] .titlebar .doc-mode-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: var(--win-radius-control);
+  background: var(--accent-soft);
+  color: var(--win-accent);
+  border: 1px solid color-mix(in srgb, var(--win-accent) 28%, transparent);
+}
+
+:root[data-platform="win32"] .titlebar .dirty {
+  color: var(--win-accent);
+}
+
+:root[data-platform="win32"] .titlebar .cmd-search-wrap {
+  position: relative;
+}
+
+:root[data-platform="win32"] .titlebar .cmd-search-icon {
+  color: var(--muted);
+}
+
+:root[data-platform="win32"] .titlebar #cmd-search {
+  width: 170px;
+  height: 24px;
+  border-radius: var(--win-radius-control);
+  border: 1px solid var(--win-input-border);
+  border-bottom-color: var(--win-input-bottom);
+  background: var(--win-input-bg);
+  color: var(--ink);
+  font-size: 11.5px;
+  transition: width 160ms ease, border-color 120ms ease, background 120ms ease;
+}
+
+:root[data-platform="win32"] .titlebar #cmd-search::placeholder {
+  color: var(--muted);
+}
+
+:root[data-platform="win32"] .titlebar #cmd-search:focus {
+  width: 215px;
+  background: var(--win-surface);
+  border-color: var(--win-input-border);
+  border-bottom: 2px solid var(--win-accent);
+  outline: none;
+}
+
+/* ---- Multi-Document Tab Bar ---- */
+:root[data-platform="win32"] .doc-tabs {
+  background: var(--win-doctabs-bg);
+  border-bottom: 1px solid var(--win-hairline);
+  padding: 0 8px;
+  gap: 2px;
+}
+
+:root[data-platform="win32"] .doc-tab {
+  position: relative;
+  height: 22px;
+  border-radius: var(--win-radius-control);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  padding: 0 8px;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+:root[data-platform="win32"] .doc-tab:hover {
+  background: var(--chrome-hi);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .doc-tab.active {
+  background: var(--win-surface-card);
+  border-color: var(--win-hairline);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+:root[data-platform="win32"] .doc-tab.active::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--win-accent);
+}
+
+:root[data-platform="win32"] .doc-tab-close {
+  border-radius: var(--win-radius-control);
+  color: var(--muted);
+}
+
+:root[data-platform="win32"] .doc-tab-close:hover {
+  background: var(--chrome-active);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .doc-tab-add {
+  border-radius: var(--win-radius-control);
+  color: var(--ink-muted);
+}
+
+:root[data-platform="win32"] .doc-tab-add:hover {
+  background: var(--chrome-hi);
+  color: var(--ink);
+}
+
+/* ---- CommandManager Ribbon ---- */
+:root[data-platform="win32"] .commandbar {
+  background: var(--win-commandbar-bg);
+  border-bottom: 1px solid var(--win-hairline);
+}
+
+:root[data-platform="win32"] .cm-tabs {
+  background: transparent;
+  border-bottom: 1px solid var(--win-hairline);
+  padding: 2px 10px 0;
+  gap: 2px;
+}
+
+:root[data-platform="win32"] .cm-tab {
+  position: relative;
+  border-radius: var(--win-radius-control) var(--win-radius-control) 0 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 4px 11px 5px;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+:root[data-platform="win32"] .cm-tab:hover {
+  background: var(--chrome-hi);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .cm-tab.active {
+  background: transparent;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+:root[data-platform="win32"] .cm-tab.active::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 2.5px;
+  border-radius: 2px;
+  background: var(--win-accent);
+}
+
+:root[data-platform="win32"] .cm-strip {
+  background: transparent;
+  padding: 4px 8px;
+  gap: 2px;
+}
+
+:root[data-platform="win32"] .cm-group {
+  border-right: 1px solid var(--win-hairline);
+  padding-right: 6px;
+  margin-right: 4px;
+}
+
+:root[data-platform="win32"] .cm-group:last-child {
+  border-right: none;
+}
+
+:root[data-platform="win32"] .cm-group-label {
+  color: var(--muted);
+  font-size: 9.5px;
+}
+
+:root[data-platform="win32"] .cm-btn,
+:root[data-platform="win32"] .cm-btn-sm {
+  border-radius: var(--win-radius-control);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink);
+  transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
+}
+
+:root[data-platform="win32"] .cm-btn:hover:not(:disabled),
+:root[data-platform="win32"] .cm-btn-sm:hover:not(:disabled) {
+  background: var(--chrome-hi);
+  border-color: var(--win-hairline);
+}
+
+:root[data-platform="win32"] .cm-btn:active:not(:disabled),
+:root[data-platform="win32"] .cm-btn-sm:active:not(:disabled) {
+  background: var(--chrome-active);
+}
+
+:root[data-platform="win32"] .cm-btn.active,
+:root[data-platform="win32"] .cm-btn-sm.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--win-accent) 42%, transparent);
+  color: var(--win-accent);
+}
+
+:root[data-platform="win32"] .cm-btn:disabled,
+:root[data-platform="win32"] .cm-btn-sm:disabled {
+  opacity: 0.38;
+}
+
+/* ---- Left Manager Pane (Translucent Fluent Sidebar over Mica) ---- */
+:root[data-platform="win32"] .workspace {
+  background: transparent;
+}
+
+:root[data-platform="win32"] .manager {
+  background: var(--win-sidebar-bg);
+  border-right: 1px solid var(--win-hairline);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .manager-tabs {
+  background: var(--win-sidebar-hd-bg);
+  border-bottom: 1px solid var(--win-hairline);
+  padding: 2px 4px;
+  gap: 2px;
+}
+
+:root[data-platform="win32"] .mgr-tab {
+  position: relative;
+  border-radius: var(--win-radius-control);
+  border: 1px solid transparent;
+  color: var(--ink-muted);
+  transition: background 100ms ease, color 100ms ease;
+}
+
+:root[data-platform="win32"] .mgr-tab:hover {
+  background: var(--chrome-hi);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .mgr-tab.active {
+  background: var(--win-surface-card);
+  border-color: var(--win-hairline);
+  color: var(--win-accent);
+}
+
+:root[data-platform="win32"] .mgr-filter {
+  background: transparent;
+  border-bottom: 1px solid var(--win-hairline);
+}
+
+:root[data-platform="win32"] .mgr-filter input,
+:root[data-platform="win32"] #tree-filter {
+  background: var(--win-input-bg);
+  border: 1px solid var(--win-input-border);
+  border-bottom-color: var(--win-input-bottom);
+  border-radius: var(--win-radius-control);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .mgr-filter input:focus,
+:root[data-platform="win32"] #tree-filter:focus {
+  background: var(--win-surface);
+  border-bottom: 2px solid var(--win-accent);
+  outline: none;
+}
+
+:root[data-platform="win32"] .tree-row,
+:root[data-platform="win32"] .tree-item,
+:root[data-platform="win32"] .config-row,
+:root[data-platform="win32"] .dim-row {
+  border-radius: var(--win-radius-control);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .tree-row:hover,
+:root[data-platform="win32"] .tree-item:hover,
+:root[data-platform="win32"] .config-row:hover {
+  background: var(--chrome-hi);
+}
+
+:root[data-platform="win32"] .tree-row.selected,
+:root[data-platform="win32"] .tree-item.selected,
+:root[data-platform="win32"] .tree-item.active,
+:root[data-platform="win32"] .config-row.active {
+  background: var(--accent-soft);
+  color: var(--ink);
+  box-shadow: inset 3px 0 0 var(--win-accent);
+}
+
+:root[data-platform="win32"] .tree-section-hd,
+:root[data-platform="win32"] .tree-group-title {
+  color: var(--muted);
+}
+
+:root[data-platform="win32"] .mgr-resizer {
+  background: transparent;
+}
+
+:root[data-platform="win32"] .mgr-resizer:hover,
+:root[data-platform="win32"] .mgr-resizer.dragging {
+  background: color-mix(in srgb, var(--win-accent) 45%, transparent);
+}
+
+/* ---- PropertyManager & Inspector Controls (Fluent 2 Controls) ---- */
+:root[data-platform="win32"] .pm-head,
+:root[data-platform="win32"] .pm-header {
+  background: var(--win-sidebar-hd-bg);
+  border-bottom: 1px solid var(--win-hairline);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .pm-section,
+:root[data-platform="win32"] .pm-box,
+:root[data-platform="win32"] .pm-card {
+  background: var(--win-surface-card);
+  border: 1px solid var(--win-hairline);
+  border-radius: var(--win-radius-card);
+}
+
+:root[data-platform="win32"] .pm-section-title,
+:root[data-platform="win32"] .pm-section > summary,
+:root[data-platform="win32"] .pm-box-title {
+  background: var(--win-sidebar-hd-bg);
+  color: var(--ink);
+  border-bottom: 1px solid var(--win-hairline);
+}
+
+:root[data-platform="win32"] .pm-body label,
+:root[data-platform="win32"] .pm-row label,
+:root[data-platform="win32"] .pm-label {
+  color: var(--ink-muted);
+}
+
+:root[data-platform="win32"] .pm-body input[type="text"],
+:root[data-platform="win32"] .pm-body input[type="number"],
+:root[data-platform="win32"] .pm-body input[type="search"],
+:root[data-platform="win32"] .pm-body select,
+:root[data-platform="win32"] .pm-body textarea,
+:root[data-platform="win32"] .pm-input,
+:root[data-platform="win32"] .pm-select,
+:root[data-platform="win32"] .inline-dim-input {
+  background: var(--win-input-bg);
+  border: 1px solid var(--win-input-border);
+  border-bottom-color: var(--win-input-bottom);
+  border-radius: var(--win-radius-control);
+  color: var(--ink);
+  font-family: var(--font);
+}
+
+:root[data-platform="win32"] .pm-body input:focus,
+:root[data-platform="win32"] .pm-body select:focus,
+:root[data-platform="win32"] .pm-body textarea:focus,
+:root[data-platform="win32"] .pm-input:focus,
+:root[data-platform="win32"] .pm-select:focus {
+  background: var(--win-surface);
+  border-color: var(--win-input-border);
+  border-bottom: 2px solid var(--win-accent);
+  outline: none;
+}
+
+:root[data-platform="win32"] .pm-body button,
+:root[data-platform="win32"] .pm-btn,
+:root[data-platform="win32"] .btn-secondary {
+  background: var(--win-btn-bg);
+  border: 1px solid var(--win-btn-border);
+  border-bottom-color: var(--win-btn-bottom);
+  border-radius: var(--win-radius-control);
+  color: var(--ink);
+  transition: background 100ms ease, border-color 100ms ease;
+}
+
+:root[data-platform="win32"] .pm-body button:hover:not(:disabled),
+:root[data-platform="win32"] .pm-btn:hover:not(:disabled),
+:root[data-platform="win32"] .btn-secondary:hover:not(:disabled) {
+  background: var(--win-btn-hover);
+}
+
+:root[data-platform="win32"] .pm-body button:active:not(:disabled),
+:root[data-platform="win32"] .pm-btn:active:not(:disabled) {
+  background: var(--win-btn-active);
+}
+
+:root[data-platform="win32"] .pm-ok,
+:root[data-platform="win32"] .btn-primary,
+:root[data-platform="win32"] button.primary {
+  background: var(--win-accent);
+  border-color: color-mix(in srgb, var(--win-accent) 82%, #000000);
+  color: #ffffff;
+}
+
+:root[data-platform="win32"][data-theme="dark"] .pm-ok,
+:root[data-platform="win32"][data-theme="dark"] .btn-primary,
+:root[data-platform="win32"][data-theme="dark"] button.primary {
+  color: #0b0f14;
+  font-weight: 600;
+}
+
+:root[data-platform="win32"] .pm-ok:hover:not(:disabled),
+:root[data-platform="win32"] .btn-primary:hover:not(:disabled),
+:root[data-platform="win32"] button.primary:hover:not(:disabled) {
+  background: var(--accent-hi);
+}
+
+:root[data-platform="win32"] .pm-cancel {
+  background: var(--win-btn-bg);
+  border: 1px solid var(--win-btn-border);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .pm-selection-box,
+:root[data-platform="win32"] .pm-list,
+:root[data-platform="win32"] .sel-box {
+  background: var(--win-input-bg);
+  border: 1px solid var(--win-input-border);
+  border-radius: var(--win-radius-control);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .pm-selection-box.active,
+:root[data-platform="win32"] .sel-box.active {
+  background: var(--sel-blue-bg);
+  border-color: var(--sel-blue-border);
+}
+
+:root[data-platform="win32"] .pm-note,
+:root[data-platform="win32"] .pm-hint,
+:root[data-platform="win32"] .pm-help {
+  background: var(--win-info-bg);
+  border: 1px solid var(--win-info-border);
+  border-radius: var(--win-radius-control);
+  color: var(--win-info-text);
+}
+
+:root[data-platform="win32"] .pm-warn {
+  background: var(--win-warn-bg);
+  border-color: var(--win-warn-border);
+  color: var(--win-warn-text);
+}
+
+:root[data-platform="win32"] .pm-err,
+:root[data-platform="win32"] .pm-error {
+  background: var(--win-err-bg);
+  border-color: var(--win-err-border);
+  color: var(--win-err-text);
+}
+
+:root[data-platform="win32"] .pm-success {
+  background: var(--win-ok-bg);
+  border-color: var(--win-ok-border);
+  color: var(--win-ok-text);
+}
+
+:root[data-platform="win32"] input[type="checkbox"],
+:root[data-platform="win32"] input[type="radio"],
+:root[data-platform="win32"] input[type="range"] {
+  accent-color: var(--win-accent);
+}
+
+/* ---- Translucent 3D Viewport (Win11 Mica) & 2D Drawing Stage ---- */
+:root[data-platform="win32"] .viewport-wrap {
+  background: var(--win-viewport-bg);
+}
+
+:root[data-platform="win32"][data-win-backdrop="mica"] .viewport-wrap #viewport,
+:root[data-platform="win32"][data-win-backdrop="mica"] #viewport {
+  background: transparent;
+}
+
+:root[data-platform="win32"] .drawing-stage {
+  background: var(--win-surface-2);
+}
+
+/* ---- Floating Viewport HUD Pills (Fluent Acrylic-like Frosted Surface) ---- */
+:root[data-platform="win32"] .hud,
+:root[data-platform="win32"] .headsup,
+:root[data-platform="win32"] .vp-hud,
+:root[data-platform="win32"] .confirm-corner,
+:root[data-platform="win32"] .quick-mates-bar,
+:root[data-platform="win32"] .vp-badge,
+:root[data-platform="win32"] .sketch-status-pill {
+  background: var(--win-hud-bg);
+  border: 1px solid var(--win-hairline);
+  border-radius: var(--win-radius-card);
+  box-shadow: var(--win-shadow-hud);
+  color: var(--ink);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+}
+
+:root[data-platform="win32"] .hud button,
+:root[data-platform="win32"] .headsup button,
+:root[data-platform="win32"] .vp-hud button {
+  border-radius: var(--win-radius-control);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .hud button:hover,
+:root[data-platform="win32"] .headsup button:hover,
+:root[data-platform="win32"] .vp-hud button:hover {
+  background: var(--chrome-hi);
+}
+
+:root[data-platform="win32"] .hud button.active,
+:root[data-platform="win32"] .headsup button.active,
+:root[data-platform="win32"] .vp-hud button.active {
+  background: var(--accent-soft);
+  color: var(--win-accent);
+}
+
+:root[data-platform="win32"] .triad-label,
+:root[data-platform="win32"] .view-label {
+  color: var(--ink-muted);
+}
+
+/* ---- High-Opacity Elevated Popovers, Menus & Context Toolbars ---- */
+:root[data-platform="win32"] .menu-popup,
+:root[data-platform="win32"] .ctx-menu,
+:root[data-platform="win32"] .dropdown-menu,
+:root[data-platform="win32"] .popover,
+:root[data-platform="win32"] .cmd-search-results,
+:root[data-platform="win32"] .flyout,
+:root[data-platform="win32"] .view-orient-popup {
+  background: var(--win-popover-bg);
+  border: 1px solid var(--win-hairline);
+  border-radius: var(--win-radius-overlay);
+  box-shadow: var(--win-shadow-popover);
+  color: var(--ink);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+}
+
+:root[data-platform="win32"] .menu-item,
+:root[data-platform="win32"] .ctx-item,
+:root[data-platform="win32"] .cmd-search-item {
+  border-radius: var(--win-radius-control);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .menu-item:hover:not(:disabled),
+:root[data-platform="win32"] .ctx-item:hover:not(:disabled),
+:root[data-platform="win32"] .cmd-search-item:hover,
+:root[data-platform="win32"] .cmd-search-item.active {
+  background: var(--chrome-hi);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .menu-sep,
+:root[data-platform="win32"] .ctx-sep {
+  background: var(--win-hairline);
+}
+
+:root[data-platform="win32"] .menu-accel,
+:root[data-platform="win32"] .cmd-search-cat {
+  color: var(--muted);
+}
+
+/* ---- Right Collapsible Task Pane ---- */
+:root[data-platform="win32"] .taskpane,
+:root[data-platform="win32"] .taskpane-rail {
+  background: var(--win-taskpane-bg);
+  border-left: 1px solid var(--win-hairline);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .tp-tab,
+:root[data-platform="win32"] .taskpane-tab {
+  border-radius: var(--win-radius-control);
+  color: var(--ink-muted);
+}
+
+:root[data-platform="win32"] .tp-tab:hover,
+:root[data-platform="win32"] .taskpane-tab:hover {
+  background: var(--chrome-hi);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .tp-tab.active,
+:root[data-platform="win32"] .taskpane-tab.active {
+  background: var(--accent-soft);
+  color: var(--win-accent);
+}
+
+/* ---- Bottom Status Bar ---- */
+:root[data-platform="win32"] .statusbar {
+  background: var(--win-statusbar-bg);
+  border-top: 1px solid var(--win-hairline);
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+:root[data-platform="win32"] .statusbar .sb-pill,
+:root[data-platform="win32"] .statusbar button {
+  border-radius: var(--win-radius-control);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .statusbar button:hover {
+  background: var(--chrome-hi);
+}
+
+/* ---- Toast Notification ---- */
+:root[data-platform="win32"] .toast {
+  background: var(--win-popover-bg);
+  border: 1px solid var(--win-hairline);
+  border-radius: var(--win-radius-overlay);
+  box-shadow: var(--win-shadow-popover);
+  color: var(--ink);
+}
+
+/* ---- Modals & Native-Feeling Dialogs (Fluent 2 ContentDialog) ---- */
+:root[data-platform="win32"] .modal-backdrop,
+:root[data-platform="win32"] .dialog-backdrop {
+  background: rgba(0, 0, 0, 0.34);
+}
+
+:root[data-platform="win32"] .modal,
+:root[data-platform="win32"] .dialog,
+:root[data-platform="win32"] .settings-modal,
+:root[data-platform="win32"] .new-doc-dialog {
+  background: var(--win-surface);
+  border: 1px solid var(--win-hairline);
+  border-radius: var(--win-radius-overlay);
+  box-shadow: var(--win-shadow-dialog);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .modal-hd,
+:root[data-platform="win32"] .dialog-hd {
+  background: transparent;
+  border-bottom: 1px solid var(--win-hairline);
+  color: var(--ink);
+}
+
+:root[data-platform="win32"] .modal-ft,
+:root[data-platform="win32"] .dialog-ft {
+  background: var(--win-surface-2);
+  border-top: 1px solid var(--win-hairline);
+}
+
+:root[data-platform="win32"] .new-doc-card {
+  background: var(--win-surface-card);
+  border: 1px solid var(--win-hairline);
+  border-radius: var(--win-radius-card);
+  color: var(--ink);
+  transition: border-color 120ms ease, background 120ms ease, transform 120ms ease;
+}
+
+:root[data-platform="win32"] .new-doc-card:hover {
+  background: var(--win-btn-hover);
+  border-color: var(--win-accent);
+}
+
+:root[data-platform="win32"] .new-doc-card.selected {
+  background: var(--accent-soft);
+  border-color: var(--win-accent);
+}
+
+/* ---- Windows Fluent Scrollbars ---- */
+:root[data-platform="win32"] ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+:root[data-platform="win32"] ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+:root[data-platform="win32"] ::-webkit-scrollbar-thumb {
+  background: var(--win-scroll-thumb);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+:root[data-platform="win32"] ::-webkit-scrollbar-thumb:hover {
+  background: var(--win-scroll-thumb-hover);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}

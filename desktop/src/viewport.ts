@@ -572,9 +572,10 @@ export class Viewport {
     lastDist: number;
   } | null = null;
 
-  // Background gradient scene (skipped on macOS where native NSVisualEffectView provides frosted glass)
-  private readonly macVibrancy: boolean;
-  private macDark = false;
+  // Background gradient scene (skipped when native vibrancy/Mica provides translucent glass)
+  private readonly nativeThemeEnabled: boolean;
+  private nativeVibrancy: boolean;
+  private nativeDark = false;
   private bgScene = new THREE.Scene();
   private bgCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private bgMat: THREE.ShaderMaterial;
@@ -641,8 +642,12 @@ export class Viewport {
     this.camera = new THREE.PerspectiveCamera(36, 1, 0.2, 50000);
     this.camera.up.set(0, 1, 0);
 
-    this.macVibrancy = document.documentElement.dataset.platform === "darwin";
-    this.macDark = this.macVibrancy && (
+    const plat = document.documentElement.dataset.platform;
+    this.nativeThemeEnabled = plat === "darwin" || plat === "win32";
+    this.nativeVibrancy =
+      plat === "darwin" ||
+      (plat === "win32" && document.documentElement.dataset.winBackdrop !== "none");
+    this.nativeDark = this.nativeThemeEnabled && (
       document.documentElement.dataset.theme === "dark" ||
       !!window.matchMedia?.("(prefers-color-scheme: dark)").matches
     );
@@ -657,7 +662,7 @@ export class Viewport {
     };
     try {
       this.renderer = new THREE.WebGLRenderer(
-        this.macVibrancy
+        this.nativeThemeEnabled
           ? { canvas, antialias: true, alpha: true, premultipliedAlpha: true, stencil: true, powerPreference: "high-performance" }
           : { canvas, antialias: true, alpha: false, stencil: true, powerPreference: "high-performance" },
       );
@@ -665,7 +670,7 @@ export class Viewport {
       unavailable("三维视口未能启动。请检查系统 WebView 和 WebGL 2 图形支持后重新打开 openSolid。", "unavailable");
       throw error;
     }
-    if (this.macVibrancy) {
+    if (this.nativeVibrancy) {
       this.renderer.setClearColor(0x000000, 0);
       this.scene.background = null;
     }
@@ -899,8 +904,8 @@ export class Viewport {
 
     this.buildStandardPlanes();
     this.buildOrigin();
-    if (this.macVibrancy) {
-      this.applyMacAppearance();
+    if (this.nativeThemeEnabled) {
+      this.applyNativeAppearance();
     }
     this.setStandardView("iso", false);
     this.attach(canvas);
@@ -1047,7 +1052,7 @@ export class Viewport {
     const theme = SCENE_THEMES[resolveSceneThemeKey(preset)];
     this.bgMat.uniforms.uTop!.value.set(theme.top);
     this.bgMat.uniforms.uBottom!.value.set(theme.bottom);
-    if (this.macVibrancy) {
+    if (this.nativeVibrancy) {
       this.scene.background = null;
       this.renderer.setClearColor(0x000000, 0);
     }
@@ -1056,26 +1061,50 @@ export class Viewport {
   }
 
   /**
-   * Adapts the macOS translucent frosted-glass 3D canvas (lighting, datum planes,
+   * Adapts the native macOS/Windows 3D canvas (lighting, datum planes,
    * grid, origin, body/edge contrast, sketch colors, triad) to Light or Dark mode.
-   * No-op on non-macOS platforms.
    */
+  setNativeAppearance(theme: "light" | "dark") {
+    if (!this.nativeThemeEnabled) return;
+    this.nativeDark = theme === "dark";
+    this.applyNativeAppearance();
+  }
+
+  /** Alias for setNativeAppearance kept for callers using the macOS helper name. */
   setMacAppearance(theme: "light" | "dark") {
-    if (!this.macVibrancy) return;
-    const nextDark = theme === "dark";
-    this.macDark = nextDark;
-    this.applyMacAppearance();
+    this.setNativeAppearance(theme);
   }
 
-  private isMacDark(): boolean {
-    return this.macVibrancy && this.macDark;
+  /**
+   * Toggles translucent WebGL canvas clearing (used on macOS vibrancy and
+   * Windows 11 22H2+ Mica; disabled on Windows 10 or Reduce Transparency).
+   */
+  setNativeVibrancy(enabled: boolean) {
+    if (!this.nativeThemeEnabled) return;
+    if (this.nativeVibrancy === enabled) return;
+    this.nativeVibrancy = enabled;
+    if (enabled) {
+      this.scene.background = null;
+      this.renderer.setClearColor(0x000000, 0);
+    } else {
+      this.renderer.setClearColor(0x000000, 1);
+    }
+    this.applyStyle();
+    this.drawTriad();
+    this.invalidate();
   }
 
-  private applyMacAppearance() {
-    if (!this.macVibrancy) return;
-    const dark = this.macDark;
-    this.scene.background = null;
-    this.renderer.setClearColor(0x000000, 0);
+  private isNativeDark(): boolean {
+    return this.nativeThemeEnabled && this.nativeDark;
+  }
+
+  private applyNativeAppearance() {
+    if (!this.nativeThemeEnabled) return;
+    const dark = this.nativeDark;
+    if (this.nativeVibrancy) {
+      this.scene.background = null;
+      this.renderer.setClearColor(0x000000, 0);
+    }
 
     // 1. Lighting tuned for translucent frosted glass in Light vs Dark mode
     if (dark) {
@@ -1140,7 +1169,7 @@ export class Viewport {
   }
 
   private getSketchPalette() {
-    if (!this.macVibrancy) {
+    if (!this.nativeThemeEnabled) {
       return {
         under: COLOR_SKETCH_UNDER,
         fully: COLOR_SKETCH_FULLY,
@@ -1149,7 +1178,7 @@ export class Viewport {
         inactive: COLOR_SKETCH_INACTIVE,
       };
     }
-    if (this.macDark) {
+    if (this.nativeDark) {
       return {
         under: "#52a8ff",
         fully: "#eef3f8",
@@ -1281,8 +1310,8 @@ export class Viewport {
         meshMat.opacity = 0.14;
         lineMat.color.set(COLOR_HOVER);
         lineMat.opacity = 0.92;
-      } else if (this.macVibrancy) {
-        if (this.macDark) {
+      } else if (this.nativeThemeEnabled) {
+        if (this.nativeDark) {
           meshMat.color.set("#5fa8ff");
           meshMat.opacity = 0.11;
           lineMat.color.set("#74b8ff");
@@ -3446,12 +3475,12 @@ export class Viewport {
 
   private applyStyle() {
     const theme = SCENE_THEMES[resolveSceneThemeKey(this.scenePreset)];
-    const macDark = this.isMacDark();
-    const hlvFillColor = this.macVibrancy ? (macDark ? "#252a33" : "#f2f5f9") : theme.hlvFill;
-    const defaultBodyColor = this.macVibrancy ? (macDark ? "#a6b7c8" : "#c5cfd8") : theme.bodyColor;
-    const wireEdgeColor = this.macVibrancy ? (macDark ? "#d8e4f0" : "#1c232b") : "#1e252c";
-    const shadedEdgeColor = this.macVibrancy ? (macDark ? "#222a33" : "#2b343e") : "#2f3842";
-    const hiddenEdgeColor = this.macVibrancy ? (macDark ? "#8ea2b8" : "#6b7785") : "#74808c";
+    const nativeDark = this.isNativeDark();
+    const hlvFillColor = this.nativeThemeEnabled ? (nativeDark ? "#252a33" : "#f2f5f9") : theme.hlvFill;
+    const defaultBodyColor = this.nativeThemeEnabled ? (nativeDark ? "#a6b7c8" : "#c5cfd8") : theme.bodyColor;
+    const wireEdgeColor = this.nativeThemeEnabled ? (nativeDark ? "#d8e4f0" : "#1c232b") : "#1e252c";
+    const shadedEdgeColor = this.nativeThemeEnabled ? (nativeDark ? "#222a33" : "#2b343e") : "#2f3842";
+    const hiddenEdgeColor = this.nativeThemeEnabled ? (nativeDark ? "#8ea2b8" : "#6b7785") : "#74808c";
     const clipPlanes = this.sectionCfg?.enabled ? [this.sectionClipPlane] : null;
     this.renderer.localClippingEnabled = !!clipPlanes;
 
@@ -4930,7 +4959,7 @@ export class Viewport {
       this.visibility.hiddenIds, this.selectedItems, (item, e) => this.applySelectionUpdate([item], e.shiftKey || e.ctrlKey || e.metaKey));
 
     this.renderer.clear(true, true, true);
-    if (!this.macVibrancy) {
+    if (!this.nativeVibrancy) {
       this.renderer.render(this.bgScene, this.bgCamera);
       this.renderer.clearDepth();
     }
@@ -4980,9 +5009,9 @@ export class Viewport {
     if (!ctx) {
       throw new Error("2D canvas context unavailable for viewport capture");
     }
-    if (this.macVibrancy) {
+    if (this.nativeVibrancy) {
       const grad = ctx.createLinearGradient(0, 0, 0, height);
-      if (this.macDark) {
+      if (this.nativeDark) {
         grad.addColorStop(0, "#252a33");
         grad.addColorStop(1, "#171a20");
       } else {
@@ -5122,9 +5151,9 @@ export class Viewport {
     const len = Math.min(cssW, cssH) * 0.34;
     const invQ = this.quat.clone().invert();
 
-    const macDark = this.isMacDark();
-    const triadColors = this.macVibrancy
-      ? (macDark
+    const nativeDark = this.isNativeDark();
+    const triadColors = this.nativeThemeEnabled
+      ? (nativeDark
         ? { x: "#ff6355", y: "#46d164", z: "#589dff", origin: "#d6dee8" }
         : { x: "#c93824", y: "#268038", z: "#2059b8", origin: "#333b44" })
       : { ...AXIS_COLORS, origin: "#4a535d" };
@@ -5168,8 +5197,8 @@ export class Viewport {
       const lx = cx + a.v.x * (len + 9);
       const ly = cy - a.v.y * (len + 9);
       ctx.save();
-      if (this.macVibrancy) {
-        ctx.shadowColor = macDark ? "rgba(0, 0, 0, 0.72)" : "rgba(255, 255, 255, 0.85)";
+      if (this.nativeThemeEnabled) {
+        ctx.shadowColor = nativeDark ? "rgba(0, 0, 0, 0.72)" : "rgba(255, 255, 255, 0.85)";
         ctx.shadowBlur = 3;
       }
       ctx.fillStyle = hovered ? COLOR_HOVER : a.color;

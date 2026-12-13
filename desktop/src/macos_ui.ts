@@ -35,9 +35,14 @@ export function isMacOSPlatform(): boolean {
   return false;
 }
 
-/** Prevents automatic macOS Dark/Light changes from overriding a user's manual scene preset. */
+/** Prevents automatic Dark/Light changes from overriding a user's manual scene preset. */
 export function markUserScenePresetOverride(): void {
   userOverrodeScenePreset = true;
+}
+
+/** Reports whether the user has manually chosen a scene preset in this session. */
+export function isUserScenePresetOverridden(): boolean {
+  return userOverrodeScenePreset;
 }
 
 function dismissSplashNow(): void {
