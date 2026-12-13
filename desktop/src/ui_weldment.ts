@@ -469,12 +469,14 @@ export function renderWeldmentPropertyManager(
   }
 
   panel.innerHTML = `
-    <div class="pm-wrap">
-      <div class="pm-header">
-        <div class="pm-title">${escapeHTML(titles[draft.kind])}</div>
-        <div class="pm-actions">
-          ${draft.kind !== "cutList" ? `<button class="pm-btn pm-ok" id="wm-ok" title="确定">✓</button>` : ""}
-          <button class="pm-btn pm-cancel" id="wm-cancel" title="关闭">✕</button>
+    <div class="property">
+      <div class="pm-head">
+        <div class="pm-title-row">
+          <strong>${escapeHTML(titles[draft.kind])}</strong>
+          <div class="pm-actions">
+            ${draft.kind !== "cutList" ? `<button type="button" class="iconbtn ok" id="wm-ok" title="确定">✓</button>` : ""}
+            <button type="button" class="iconbtn cancel" id="wm-cancel" title="关闭">✕</button>
+          </div>
         </div>
       </div>
       <div class="pm-body">${bodyHTML}</div>
@@ -487,7 +489,13 @@ export function renderWeldmentPropertyManager(
   // Structural Member bindings
   panel.querySelector<HTMLSelectElement>("#wm-std")?.addEventListener("change", (e) => {
     const standard = (e.target as HTMLSelectElement).value;
-    handlers.update({ standard });
+    const forStd = catalog.filter((p) => p.standard === standard);
+    const nextType = forStd.some((p) => p.type === draft.profileType)
+      ? draft.profileType
+      : (forStd[0]?.type ?? draft.profileType);
+    const nextSize = forStd.find((p) => p.type === nextType)?.size
+      ?? (FALLBACK_PROFILE_TYPES.find((t) => t.type === nextType)?.sizes[0] ?? draft.profileSize);
+    handlers.update({ standard, profileType: nextType, profileSize: nextSize });
   });
   panel.querySelector<HTMLSelectElement>("#wm-type")?.addEventListener("change", (e) => {
     const profileType = (e.target as HTMLSelectElement).value;

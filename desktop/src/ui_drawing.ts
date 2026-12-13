@@ -1535,7 +1535,7 @@ export function renderDrawingViewsExtPM(
     <div class="pm-head">
       <div class="pm-title-row">
         <strong>${icon(meta.ico)} ${meta.title}</strong>
-        <div class="pm-actions"><button type="button" class="pm-cancel" id="w2e-close" title="关闭">✕</button></div>
+        <div class="pm-actions"><button type="button" class="iconbtn cancel" id="w2e-close" title="关闭">✕</button></div>
       </div>
     </div>
     <div class="pm-body">

@@ -661,12 +661,18 @@ export function renderCurve3DPanel(
     `));
     body.querySelector<HTMLSelectElement>("#c3d-hmode")?.addEventListener("change", (e) => handlers.update({ helixMode: (e.target as HTMLSelectElement).value as Curve3DDraft["helixMode"] }));
     body.querySelector<HTMLSelectElement>("#c3d-sk")?.addEventListener("change", (e) => handlers.update({ sketchId: (e.target as HTMLSelectElement).value }));
-    body.querySelector<HTMLInputElement>("#c3d-rad")?.addEventListener("change", (e) => handlers.update({ radius: Number((e.target as HTMLInputElement).value) }));
-    body.querySelector<HTMLInputElement>("#c3d-pitch")?.addEventListener("change", (e) => handlers.update({ pitch: Number((e.target as HTMLInputElement).value) }));
-    body.querySelector<HTMLInputElement>("#c3d-height")?.addEventListener("change", (e) => handlers.update({ height: Number((e.target as HTMLInputElement).value) }));
-    body.querySelector<HTMLInputElement>("#c3d-revs")?.addEventListener("change", (e) => handlers.update({ revolutions: Number((e.target as HTMLInputElement).value) }));
-    body.querySelector<HTMLInputElement>("#c3d-start")?.addEventListener("change", (e) => handlers.update({ startAngleDeg: Number((e.target as HTMLInputElement).value) }));
-    body.querySelector<HTMLInputElement>("#c3d-taper")?.addEventListener("change", (e) => handlers.update({ taperAngleDeg: Number((e.target as HTMLInputElement).value) }));
+    const syncNum = (sel: string, key: "radius" | "pitch" | "height" | "revolutions" | "startAngleDeg" | "taperAngleDeg") => {
+      body.querySelector<HTMLInputElement>(sel)?.addEventListener("input", (e) => {
+        const v = Number((e.target as HTMLInputElement).value);
+        if (Number.isFinite(v)) (curveDraft as unknown as Record<string, number>)[key] = v;
+      });
+    };
+    syncNum("#c3d-rad", "radius");
+    syncNum("#c3d-pitch", "pitch");
+    syncNum("#c3d-height", "height");
+    syncNum("#c3d-revs", "revolutions");
+    syncNum("#c3d-start", "startAngleDeg");
+    syncNum("#c3d-taper", "taperAngleDeg");
     body.querySelector<HTMLInputElement>("#c3d-ccw")?.addEventListener("change", (e) => handlers.update({ ccw: (e.target as HTMLInputElement).checked }));
     body.querySelector<HTMLInputElement>("#c3d-rev")?.addEventListener("change", (e) => handlers.update({ reverse: (e.target as HTMLInputElement).checked }));
   } else if (curveDraft.kind === "projected") {
@@ -879,7 +885,9 @@ export function renderDraftAnalysisPanel(
     });
   });
   body.querySelector<HTMLInputElement>("#da-ang")?.addEventListener("change", (e) => {
-    handlers.update(pullDir, Number((e.target as HTMLInputElement).value));
+    const raw = Number((e.target as HTMLInputElement).value);
+    const clamped = Number.isFinite(raw) ? Math.max(0.1, Math.min(45, raw)) : requiredAngle;
+    handlers.update(pullDir, clamped);
     handlers.run();
   });
   wrap.querySelector("#da-run")!.addEventListener("click", handlers.run);

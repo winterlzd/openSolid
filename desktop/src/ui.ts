@@ -1437,7 +1437,7 @@ export function renderCommandBar(
   onCommand?: (id: string) => void,
 ) {
   const docType = opts.snapshot.docType || "part";
-  const sketchOpen = docType === "part" && !!opts.snapshot.sketch;
+  const sketchOpen = docType === "part" && (!!opts.snapshot.sketch || !!opts.snapshot.sketch3d);
   const visibleTabs: Tab[] =
     docType === "assembly"
       ? ["assembly", "evaluate", "view"]
@@ -1458,9 +1458,11 @@ export function renderCommandBar(
 
   const tabsStatus = document.querySelector<HTMLElement>("#tabs-status");
   if (tabsStatus) {
-    if (sketchOpen && opts.snapshot.sketch) {
+    if (sketchOpen && (opts.snapshot.sketch || opts.snapshot.sketch3d)) {
+      const skName = opts.snapshot.sketch?.name ?? opts.snapshot.sketch3d?.name ?? "草图";
+      const exitLabel = opts.snapshot.sketch3d ? "退出 3D 草图" : "退出草图";
       tabsStatus.hidden = false;
-      tabsStatus.innerHTML = `<span class="sketch-live-pill">正在编辑 ${escapeHTML(opts.snapshot.sketch.name)} <button type="button" class="sketch-live-exit" data-command="sketch:finish">退出草图</button></span>`;
+      tabsStatus.innerHTML = `<span class="sketch-live-pill">正在编辑 ${escapeHTML(skName)} <button type="button" class="sketch-live-exit" data-command="sketch:finish">${exitLabel}</button></span>`;
       tabsStatus.querySelector<HTMLElement>(".sketch-live-exit")?.addEventListener("click", () => {
         onCommand?.("sketch:finish");
       });
@@ -1590,7 +1592,7 @@ function isCommandActive(spec: CommandSpec, opts: UIOptions): boolean {
   if (opts.propertyPanel && (spec.id === `feature:${opts.propertyPanel}` || spec.id === `asm:${opts.propertyPanel}` || spec.id === `drw:${opts.propertyPanel}` || spec.id === opts.propertyPanel)) return true;
   if (activeFlyoutVariant(spec, opts)) return true;
   if (opts.displayStyle && spec.id === `style:${opts.displayStyle}`) return true;
-  if (spec.id === "sketch:new" && !!opts.snapshot.sketch) return true;
+  if (spec.id === "sketch:new" && (!!opts.snapshot.sketch || !!opts.snapshot.sketch3d)) return true;
   if (spec.id === "asm:toggleExplode" && (opts.snapshot.assembly?.explodeFactor ?? 0) > 0.01) return true;
   if (opts.visibility && spec.id.startsWith("vis:")) {
     const k = spec.id.split(":")[1] as keyof VisibilityFlags;
@@ -1605,7 +1607,12 @@ function makeLargeCmdBtn(spec: CommandSpec, opts: UIOptions, onCommand?: (id: st
   const active = isCommandActive(spec, opts);
   const effectiveId = variant?.id ?? spec.id;
   const effectiveIcon = variant?.icon ?? spec.icon;
-  const effectiveLabel = spec.id === "sketch:new" && opts.snapshot.sketch ? "草图激活" : (variant?.label ?? spec.label);
+  const effectiveLabel =
+    spec.id === "sketch:new" && opts.snapshot.sketch3d
+      ? "3D 草图激活"
+      : spec.id === "sketch:new" && opts.snapshot.sketch
+        ? "草图激活"
+        : (variant?.label ?? spec.label);
   const wrap = document.createElement("div");
   wrap.className = `cmd-wrap ${active ? "active" : ""} ${disabled ? "disabled" : ""}`;
 

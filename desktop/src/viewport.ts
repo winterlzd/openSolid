@@ -36,6 +36,24 @@ export type DisplayStyle = "shadedEdges" | "shaded" | "hlv" | "hidden" | "wire";
 export type StandardView =
   | "front" | "back" | "left" | "right" | "top" | "bottom"
   | "iso" | "dimetric" | "trimetric";
+export type CaptureViewMode = "current" | "iso" | "front" | "top" | "right" | "back" | "left" | "bottom" | "multi";
+export interface CaptureViewportOptions {
+  view?: CaptureViewMode;
+  width?: number;
+  height?: number;
+  format?: "jpeg" | "png" | "webp";
+  quality?: number;
+  keepCamera?: boolean;
+  fit?: boolean;
+}
+export interface CaptureViewportResult {
+  dataUrl: string;
+  width: number;
+  height: number;
+  mimeType: string;
+  renderer: "webgl" | "svg";
+  view: CaptureViewMode;
+}
 export type ScenePreset = "studio" | "plain" | "dark" | "blueprint" | "plainWhite" | "threePoint";
 export type SelectionFilter = "all" | "face" | "edge" | "vertex" | "body" | "plane" | "sketch";
 export type SelectionKind =
@@ -4398,6 +4416,136 @@ export class Viewport {
         info.revision = rev;
       }
     }
+  }
+
+  /**
+   * Synchronously renders the WebGL viewport into an offscreen 2D canvas for
+   * MCP visual inspection (`preserveDrawingBuffer` is false, so we render
+   * immediately before blitting). Restores camera & display style cleanly.
+   */
+  captureSnapshot(opts: CaptureViewportOptions = {}): CaptureViewportResult {
+    const view: CaptureViewMode = opts.view ?? "iso";
+    const width = Math.max(64, Math.min(2048, Math.round(opts.width ?? 768)));
+    const height = Math.max(64, Math.min(2048, Math.round(opts.height ?? 576)));
+    const reqFormat = opts.format ?? "jpeg";
+    const quality = clamp(opts.quality ?? 0.82, 0.1, 1);
+    const keepCamera = opts.keepCamera ?? false;
+    const doFit = opts.fit ?? true;
+
+    const prevTarget = this.target.clone();
+    const prevQuat = this.quat.clone();
+    const prevDist = this.distance;
+    const prevViewName = this.viewName;
+    const prevAnim = this.anim;
+    const prevStyle = this.style;
+    const prevHistoryLen = this.viewHistory.length;
+
+    const out = document.createElement("canvas");
+    out.width = width;
+    out.height = height;
+    const ctx = out.getContext("2d");
+    if (!ctx) {
+      throw new Error("2D canvas context unavailable for viewport capture");
+    }
+    ctx.fillStyle = "#e8edf2";
+    ctx.fillRect(0, 0, width, height);
+
+    const blitCanvas = (dx: number, dy: number, dw: number, dh: number) => {
+      const sw = this.canvas.width;
+      const sh = this.canvas.height;
+      if (sw <= 0 || sh <= 0) return;
+      const srcAspect = sw / sh;
+      const dstAspect = dw / dh;
+      let sx = 0, sy = 0, cropW = sw, cropH = sh;
+      if (srcAspect > dstAspect) {
+        cropW = Math.round(sh * dstAspect);
+        sx = Math.round((sw - cropW) / 2);
+      } else if (srcAspect < dstAspect) {
+        cropH = Math.round(sw / dstAspect);
+        sy = Math.round((sh - cropH) / 2);
+      }
+      ctx.drawImage(this.canvas, sx, sy, cropW, cropH, dx, dy, dw, dh);
+    };
+
+    const renderSyncView = (v: Exclude<CaptureViewMode, "multi">) => {
+      if (v !== "current") {
+        this.setStandardView(v, false);
+      }
+      if (doFit) {
+        this.fit("all", false);
+      }
+      this.updateCamera();
+      this.silhouetteDirty = true;
+      this.render();
+    };
+
+    try {
+      this.anim = null;
+      if (this.style === "shaded") {
+        this.setDisplayStyle("shadedEdges");
+      }
+
+      if (view === "multi") {
+        const hw = Math.floor(width / 2);
+        const hh = Math.floor(height / 2);
+        const panels: { v: Exclude<CaptureViewMode, "multi">; label: string; x: number; y: number; w: number; h: number }[] = [
+          { v: "iso", label: "ISO", x: 0, y: 0, w: hw, h: hh },
+          { v: "front", label: "FRONT", x: hw, y: 0, w: width - hw, h: hh },
+          { v: "top", label: "TOP", x: 0, y: hh, w: hw, h: height - hh },
+          { v: "right", label: "RIGHT", x: hw, y: hh, w: width - hw, h: height - hh },
+        ];
+        for (const p of panels) {
+          renderSyncView(p.v);
+          blitCanvas(p.x, p.y, p.w, p.h);
+          ctx.save();
+          ctx.font = "600 11px -apple-system, BlinkMacSystemFont, sans-serif";
+          const tw = ctx.measureText(p.label).width;
+          ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+          ctx.fillRect(p.x + 6, p.y + 6, tw + 10, 18);
+          ctx.fillStyle = "#f8fafc";
+          ctx.textBaseline = "middle";
+          ctx.fillText(p.label, p.x + 11, p.y + 15);
+          ctx.restore();
+        }
+        ctx.save();
+        ctx.strokeStyle = "rgba(100, 116, 139, 0.55)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(hw + 0.5, 0);
+        ctx.lineTo(hw + 0.5, height);
+        ctx.moveTo(0, hh + 0.5);
+        ctx.lineTo(width, hh + 0.5);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        renderSyncView(view);
+        blitCanvas(0, 0, width, height);
+      }
+    } finally {
+      if (this.style !== prevStyle) {
+        this.setDisplayStyle(prevStyle);
+      }
+      if (!keepCamera || view === "multi") {
+        this.target.copy(prevTarget);
+        this.quat.copy(prevQuat);
+        this.distance = prevDist;
+        this.anim = prevAnim;
+        this.viewHistory.length = prevHistoryLen;
+        this.setViewName(prevViewName);
+      }
+      this.updateCamera();
+      this.silhouetteDirty = true;
+      this.render();
+    }
+
+    const reqMime = reqFormat === "png" ? "image/png" : reqFormat === "webp" ? "image/webp" : "image/jpeg";
+    let dataUrl = reqMime === "image/png" ? out.toDataURL("image/png") : out.toDataURL(reqMime, quality);
+    let mimeType = reqMime;
+    if (reqMime === "image/webp" && !dataUrl.startsWith("data:image/webp")) {
+      dataUrl = out.toDataURL("image/jpeg", quality);
+      mimeType = "image/jpeg";
+    }
+    return { dataUrl, width, height, mimeType, renderer: "webgl", view };
   }
 
   // ---- HiDPI Clickable Reference Triad ----

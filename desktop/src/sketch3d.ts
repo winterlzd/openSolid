@@ -948,6 +948,7 @@ export interface Sketch3DPanelHandlers {
   addConstraint(c: Constraint3DInput): void;
   updateDimension(id: string, value: number): void;
   deleteConstraint(id: string): void;
+  askNumber?(label: string, initial: number, unit?: string): Promise<number | null>;
   finish(): void;
   cancel(): void;
 }
@@ -1060,12 +1061,27 @@ export function renderSketch3DPanel(host: HTMLElement, sk3: Sketch3DView, h: Ske
       </div>
     </div>`;
   gRel.querySelectorAll<HTMLButtonElement>("[data-r3]").forEach((b) => {
-    b.addEventListener("click", () => {
+    b.addEventListener("click", async () => {
+      const kind = b.dataset.r3!;
+      let value: number | undefined;
+      if (kind === "distance_3d" || kind === "angle_3d" || kind === "radius_3d") {
+        const defVal = kind === "angle_3d" ? 90 : 20;
+        const unit = kind === "angle_3d" ? "°" : "mm";
+        const label = kind === "angle_3d" ? "3D 角度" : kind === "radius_3d" ? "3D 半径" : "3D 长度/距离";
+        if (h.askNumber) {
+          const picked = await h.askNumber(label, defVal, unit);
+          if (picked === null || !Number.isFinite(picked) || picked <= 0) return;
+          value = picked;
+        } else {
+          value = defVal;
+        }
+      }
       h.addConstraint({
-        kind: b.dataset.r3!,
+        kind,
         refs: h.selectedIds.slice(0, 2),
         a: { entity: "", point: 0 },
         b: { entity: "", point: 0 },
+        value,
       });
     });
   });
@@ -1089,10 +1105,13 @@ export function renderSketch3DPanel(host: HTMLElement, sk3: Sketch3DView, h: Ske
     const valStr = isDim ? ` = ${(c.value ?? 0).toFixed(2)}${c.kind === "angle_3d" ? "°" : " mm"}` : "";
     row.innerHTML = `<span class="label">${esc(c.kind)}${valStr}</span><div style="display:flex;gap:3px">${isDim ? `<button type="button" class="relbtn" data-ed="${c.id}">改</button>` : ""}<button type="button" class="relbtn" data-del="${c.id}">✕</button></div>`;
     row.querySelector(`[data-del="${c.id}"]`)?.addEventListener("click", () => h.deleteConstraint(c.id));
-    row.querySelector(`[data-ed="${c.id}"]`)?.addEventListener("click", () => {
-      const next = window.prompt(`修改 ${c.kind} 数值`, String(c.value ?? 10));
-      if (next !== null && Number.isFinite(Number(next)) && Number(next) > 0) {
-        h.updateDimension(c.id, Number(next));
+    row.querySelector(`[data-ed="${c.id}"]`)?.addEventListener("click", async () => {
+      const unit = c.kind === "angle_3d" ? "°" : "mm";
+      const next = h.askNumber
+        ? await h.askNumber(`修改 ${c.kind}`, c.value ?? 10, unit)
+        : null;
+      if (next !== null && Number.isFinite(next) && next > 0) {
+        h.updateDimension(c.id, next);
       }
     });
     clist.appendChild(row);
@@ -1162,6 +1181,11 @@ export function renderSketchAdvPM(
   wrap.querySelector("#pmadv-cancel")!.addEventListener("click", () => h.onClose());
   const body = wrap.querySelector<HTMLElement>("#pmadv-body")!;
   const ents = entitiesOf(sk);
+  const numVal = (sel: string, fb: number) => {
+    const raw = (body.querySelector(sel) as HTMLInputElement | null)?.value;
+    const n = raw !== undefined && raw !== "" ? Number(raw) : NaN;
+    return Number.isFinite(n) ? n : fb;
+  };
 
   if (kind === "text") {
     const existingText = ents.find((e) => h.selectedIds.includes(e.id) && e.kind === "text");
@@ -1374,16 +1398,16 @@ export function renderSketchAdvPM(
       </div>
       <div class="pm-note" style="padding:4px 8px">待阵列实体：${ids.length} 个</div>`;
     wrap.querySelector("#pmadv-ok")!.addEventListener("click", async () => {
-      const a1 = ((Number((body.querySelector("#lp-a1") as HTMLInputElement).value) || 0) * Math.PI) / 180;
-      const a2 = ((Number((body.querySelector("#lp-a2") as HTMLInputElement).value) || 90) * Math.PI) / 180;
+      const a1 = (numVal("#lp-a1", 0) * Math.PI) / 180;
+      const a2 = (numVal("#lp-a2", 90) * Math.PI) / 180;
       await h.onLinearPattern(
         ids,
         { x: Math.cos(a1), y: Math.sin(a1) },
-        Number((body.querySelector("#lp-c1") as HTMLInputElement).value) || 2,
-        Number((body.querySelector("#lp-s1") as HTMLInputElement).value) || 20,
+        Math.max(1, Math.round(numVal("#lp-c1", 2))),
+        numVal("#lp-s1", 20),
         { x: Math.cos(a2), y: Math.sin(a2) },
-        Number((body.querySelector("#lp-c2") as HTMLInputElement).value) || 1,
-        Number((body.querySelector("#lp-s2") as HTMLInputElement).value) || 20,
+        Math.max(1, Math.round(numVal("#lp-c2", 1))),
+        numVal("#lp-s2", 20),
       );
       h.onClose();
     });

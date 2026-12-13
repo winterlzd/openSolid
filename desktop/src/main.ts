@@ -65,6 +65,8 @@ import {
 import {
   Viewport,
   type CanvasEvent,
+  type CaptureViewportOptions,
+  type CaptureViewportResult,
   type DisplayStyle,
   type PickResult,
   type SectionViewConfig,
@@ -1669,10 +1671,97 @@ async function boot() {
   render();
 
   events.command.on((cmd) => void runCommand(cmd));
-  events.documentChanged.on(async (rev) => {
-    if (snap && rev <= snap.revision) return;
-    apply((await Solid.stateFor(lastBodyRev)) as SnapshotEx);
+
+  // Single-flight serialized sync for real-time MCP / external document updates.
+  // Never drop events when rev <= snap.revision (a document switch or undo can
+  // land on a lower revision), and refetch full state if a switched doc omitted bodies.
+  let docSyncRunning = false;
+  let docSyncQueued = false;
+  const syncDocumentFromBackend = async () => {
+    if (docSyncRunning) {
+      docSyncQueued = true;
+      return;
+    }
+    docSyncRunning = true;
+    try {
+      do {
+        docSyncQueued = false;
+        let next = (await Solid.stateFor(lastBodyRev)) as SnapshotEx;
+        if (
+          snap &&
+          next.docId === snap.docId &&
+          next.revision === snap.revision &&
+          (next.docType || "part") === (snap.docType || "part")
+        ) {
+          continue;
+        }
+        const switched = (next.docId || "") !== lastDocId || ((next.docType as DocKind) || "part") !== lastDocType;
+        if (switched && next.bodiesOmitted) {
+          next = (await Solid.state()) as SnapshotEx;
+        }
+        apply(next);
+      } while (docSyncQueued);
+    } finally {
+      docSyncRunning = false;
+    }
+  };
+  events.documentChanged.on(() => {
+    void syncDocumentFromBackend();
   });
+
+  // Expose live viewport/drawing visual capture hook for MCP `inspect(what="snapshot")`.
+  (window as unknown as {
+    __openSolidCapture?: (opts?: CaptureViewportOptions) => Promise<CaptureViewportResult>;
+  }).__openSolidCapture = async (opts: CaptureViewportOptions = {}) => {
+    const stage = document.getElementById("drawing-stage");
+    const svg = stage && !stage.hidden ? stage.querySelector<SVGSVGElement>("svg") : null;
+    if (svg) {
+      const width = Math.max(64, Math.min(2048, Math.round(opts.width ?? 768)));
+      const height = Math.max(64, Math.min(2048, Math.round(opts.height ?? 576)));
+      const reqFormat = opts.format ?? "jpeg";
+      const quality = Math.max(0.1, Math.min(1, opts.quality ?? 0.82));
+      const clone = svg.cloneNode(true) as SVGSVGElement;
+      if (!clone.getAttribute("xmlns")) clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+      const vb = svg.viewBox?.baseVal;
+      const srcW = vb && vb.width > 0 ? vb.width : svg.clientWidth || width;
+      const srcH = vb && vb.height > 0 ? vb.height : svg.clientHeight || height;
+      clone.setAttribute("width", String(srcW));
+      clone.setAttribute("height", String(srcH));
+      const svgXml = new XMLSerializer().serializeToString(clone);
+      const blob = new Blob([svgXml], { type: "image/svg+xml;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error("Failed to rasterize drawing SVG"));
+          el.src = url;
+        });
+        const out = document.createElement("canvas");
+        out.width = width;
+        out.height = height;
+        const ctx = out.getContext("2d");
+        if (!ctx) throw new Error("2D canvas context unavailable for drawing capture");
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, width, height);
+        const scale = Math.min(width / srcW, height / srcH);
+        const dw = Math.round(srcW * scale);
+        const dh = Math.round(srcH * scale);
+        ctx.drawImage(img, Math.round((width - dw) / 2), Math.round((height - dh) / 2), dw, dh);
+        const reqMime = reqFormat === "png" ? "image/png" : reqFormat === "webp" ? "image/webp" : "image/jpeg";
+        let dataUrl = reqMime === "image/png" ? out.toDataURL("image/png") : out.toDataURL(reqMime, quality);
+        let mimeType = reqMime;
+        if (reqMime === "image/webp" && !dataUrl.startsWith("data:image/webp")) {
+          dataUrl = out.toDataURL("image/jpeg", quality);
+          mimeType = "image/jpeg";
+        }
+        return { dataUrl, width, height, mimeType, renderer: "svg", view: opts.view ?? "current" };
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+    return vp.captureSnapshot(opts);
+  };
 
   document.documentElement.dataset.boot = "ready";
   const recovery = await Solid.listRecovery().catch(() => []);
@@ -1692,6 +1781,12 @@ function resetTransientWorkspaceState() {
   hideQuickMatesBar();
   draft = null;
   wmDraft = null; // port-weldments
+  activeSketchAdvPM = null;
+  curve3DDraft = null;
+  draftAnalysisResult = null;
+  evalShadingMode = "none";
+  clearanceResult = null;
+  holeAlignResult = null;
   editFeatureId = "";
   evalPanel = null;
   profileResult = null;
@@ -1710,6 +1805,8 @@ function resetTransientWorkspaceState() {
   interferenceSelectedPair = null;
   sectionCfg = { ...sectionCfg, enabled: false };
   vp.clearGhostPreview();
+  vp.setDraftAnalysis(null);
+  vp.setEvalShadingMode("none");
   vp.setSectionView(null);
   vp.setAssemblySection(null);
   vp.highlightInterferencePair(null);
@@ -3352,6 +3449,18 @@ function renderProps() {
       },
       deleteConstraint(id) {
         void Solid.deleteConstraint3D(id).then(apply).catch((err) => showToast(err, true));
+      },
+      async askNumber(label, initial, unit) {
+        const lp = vp.getLastPointer();
+        const res = await showInlineDimensionInput({
+          label,
+          value: unit === "°" ? initial : toUserUnit(initial, currentUnits()),
+          unit: unit ?? unitLabel(currentUnits()),
+          x: lp.clientX || window.innerWidth * 0.5,
+          y: lp.clientY || window.innerHeight * 0.45,
+        });
+        if (!res) return null;
+        return unit === "°" ? res.value : fromUserUnit(res.value, currentUnits());
       },
       finish() { void runCommand("sketch:finish"); },
       cancel() { void runCommand("sketch:cancel"); },
@@ -5376,8 +5485,18 @@ function onKey(e: KeyboardEvent) {
       return;
     }
     if (snap.docType === "drawing" && (drwPanel || drwTool !== "select")) {
+      modelItems?.dispose();
+      modelItems = null;
+      controlEditor?.dispose();
+      controlEditor = null;
       drwPanel = null;
       drwTool = "select";
+      managerTab = "tree";
+      render();
+      return;
+    }
+    if (wmDraft) {
+      wmDraft = null;
       managerTab = "tree";
       render();
       return;
@@ -5391,6 +5510,9 @@ function onKey(e: KeyboardEvent) {
         draftAnalysisResult = null;
         vp.setDraftAnalysis(null);
       }
+      if (evalPanel === "curve3d") {
+        curve3DDraft = null;
+      }
       if (evalPanel === "section") {
         sectionCfg = { ...sectionCfg, enabled: false };
         vp.setSectionView(null);
@@ -5403,6 +5525,11 @@ function onKey(e: KeyboardEvent) {
       return;
     }
     if (snap.sketch) {
+      if (activeSketchAdvPM) {
+        activeSketchAdvPM = null;
+        renderProps();
+        return;
+      }
       if (projectionPick) {
         projectionPick = "";
         activeTool = "select";
@@ -7022,6 +7149,7 @@ function ensureDrawingCanvas(): DrawingCanvas {
       void Solid.addDrawingHoleTable(viewId, origin, pos, "A").then((s) => {
         drwTool = "select";
         drwPanel = null;
+        managerTab = "tree";
         apply(s);
       }).catch((err) => showToast(err, true));
     },
@@ -7029,6 +7157,7 @@ function ensureDrawingCanvas(): DrawingCanvas {
       void Solid.addDrawingRevisionTable(pos).then((s) => {
         drwTool = "select";
         drwPanel = null;
+        managerTab = "tree";
         apply(s);
       }).catch((err) => showToast(err, true));
     },
@@ -7036,6 +7165,7 @@ function ensureDrawingCanvas(): DrawingCanvas {
       void Solid.addAuxiliaryView(parentViewId, { label: "", start, end }, { x: 0, y: 0 }, 0).then((s) => {
         drwTool = "select";
         drwPanel = null;
+        managerTab = "tree";
         apply(s);
       }).catch((err) => showToast(err, true));
     },
