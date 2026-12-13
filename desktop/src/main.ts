@@ -11,6 +11,13 @@ import {
   type RefCSYSSlot,
   type RefPointKind,
 } from "./ui_refgeom";
+import {
+  buildSheetMetalParamsFromDraft,
+  defaultSheetMetalDraft,
+  renderSheetMetalPropertyManager,
+  type SheetMetalCommandKind,
+  type SheetMetalDraft,
+} from "./ui_sheetmetal"; // Sheet Metal
 import * as THREE from "three";
 import {
   Solid,
@@ -222,6 +229,7 @@ let exactResult: ExactReport | null = null;
 let profileResult: ProfileReport | null = null;
 
 let draft: FeatureDraft | null = null;
+let smDraft: SheetMetalDraft | null = null; // Sheet Metal
 let editFeatureId = "";
 let confirmAtCursor: { x: number; y: number } | null = null;
 
@@ -1250,6 +1258,32 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
     return;
   }
 
+  if (smDraft) { // Sheet Metal
+    const edges = items
+      .filter((i) => i.kind === "edge" && i.edgeRef)
+      .map((i) => edgeRefWithTopo(i.edgeRef!, i.topoId));
+    const faces = items
+      .filter((i) => i.kind === "face" && i.faceRef)
+      .map((i) => ({ ...i.faceRef!, topoId: i.topoId }));
+    if (smDraft.kind === "edgeFlange" || smDraft.kind === "miterFlange" || smDraft.kind === "hem") {
+      if (edges.length > 0 || items.length === 0) {
+        smDraft = { ...smDraft, edges };
+        renderProps();
+      }
+    } else if (smDraft.kind === "closedCorner") {
+      if (faces.length > 0 || items.length === 0) {
+        smDraft = { ...smDraft, faces };
+        renderProps();
+      }
+    } else if (smDraft.kind === "jog" || smDraft.kind === "sketchedBend" || smDraft.kind === "unfold" || smDraft.kind === "fold") {
+      if (faces.length > 0) {
+        smDraft = { ...smDraft, fixedFace: faces[0] };
+        renderProps();
+      }
+    }
+    return;
+  }
+
   if (!draft) return;
   if (draft.kind === "fillet" || draft.kind === "chamfer") {
     const edges = items
@@ -1468,6 +1502,7 @@ function resetTransientWorkspaceState() {
   stopExplodeAnimation();
   hideQuickMatesBar();
   draft = null;
+  smDraft = null; // Sheet Metal
   editFeatureId = "";
   evalPanel = null;
   profileResult = null;
@@ -1490,6 +1525,7 @@ function resetTransientWorkspaceState() {
   vp.setAssemblySection(null);
   vp.highlightInterferencePair(null);
   vp.setExplodeTriad([], null);
+  vp.setBendLines(null); // Sheet Metal
   hideContextToolbar();
 }
 
@@ -1801,6 +1837,12 @@ function render() {
       vp.setAssemblySection(null);
     }
     renderDimLabels();
+    // Sheet Metal: display dashed 3D bend centerlines when flattened
+    if (docType === "part" && !snap.sketch && snap.sheetMetal?.flattened && snap.sheetMetal.flatPattern?.bendLines?.length) {
+      vp.setBendLines(snap.sheetMetal.flatPattern.bendLines);
+    } else {
+      vp.setBendLines(null);
+    }
   }
   $("#sketch-hud").hidden = true;
 }
@@ -2194,6 +2236,10 @@ function renderTreePanel() {
         openEditRefCSYS(id);
       } else if (kind === "plane" || kind === "refPlane") {
         void selectSketchPlane(planeSupport(id));
+      } else if (kind === "sheetMetal") { // Sheet Metal
+        openSheetMetalPM("params");
+      } else if (kind === "flatPattern") { // Sheet Metal
+        void runCommand("sheet:flatten");
       }
     },
     editSketch(id) {
@@ -2696,6 +2742,33 @@ function renderProps() {
         } catch (err) {
           showToast(err, true);
         }
+      },
+    });
+    return;
+  }
+
+  if (smDraft) { // Sheet Metal
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderSheetMetalPropertyManager(panel, snap, smDraft, units, {
+      update(patch) {
+        if (!smDraft) return;
+        smDraft = { ...smDraft, ...patch };
+        renderProps();
+      },
+      commit() {
+        void commitSheetMetalDraft();
+      },
+      cancel() {
+        smDraft = null;
+        managerTab = "tree";
+        render();
+      },
+      toggleFlatten() {
+        void runCommand("sheet:flatten");
+      },
+      exportFlatDxf() {
+        void runCommand("sheet:exportFlatDxf");
       },
     });
     return;
@@ -3490,6 +3563,51 @@ export async function openEditFeature(featureId: string) {
   if (!snap) return;
   try {
     const params = await Solid.getFeature(featureId);
+    // Sheet Metal: open dedicated Sheet Metal PropertyManager when editing a sheet metal feature.
+    const smKinds: SheetMetalCommandKind[] = [
+      "baseFlange", "edgeFlange", "miterFlange", "hem", "jog",
+      "sketchedBend", "closedCorner", "vent", "unfold", "fold",
+    ];
+    if (smKinds.includes(params.kind as SheetMetalCommandKind)) {
+      const base = defaultSheetMetalDraft(params.kind as SheetMetalCommandKind, snap, params.edges ?? [], params.faces ?? []);
+      const sm = params.sheetMetal;
+      smDraft = {
+        ...base,
+        editId: featureId,
+        sketchId: params.sketchId || base.sketchId,
+        fixedFace: sm?.fixedFace ?? base.fixedFace,
+        thickness: sm?.thickness || params.thickness || base.thickness,
+        bendRadius: sm?.bendRadius || params.radius || base.bendRadius,
+        useDefaultRad: sm?.useDefaultRad ?? base.useDefaultRad,
+        kFactor: sm?.kFactor || base.kFactor,
+        bendAllowanceMode: (sm?.bendAllowanceMode as SheetMetalDraft["bendAllowanceMode"]) || base.bendAllowanceMode,
+        bendAllowanceValue: sm?.bendAllowanceValue ?? base.bendAllowanceValue,
+        bendDeductionValue: sm?.bendDeductionValue ?? base.bendDeductionValue,
+        autoRelief: (sm?.autoRelief as SheetMetalDraft["autoRelief"]) || base.autoRelief,
+        reliefRatio: sm?.reliefRatio || base.reliefRatio,
+        angleDeg: sm?.angleDeg || params.angle || base.angleDeg,
+        length: sm?.length || params.depth || base.length,
+        position: (sm?.position as SheetMetalDraft["position"]) || base.position,
+        miterGap: sm?.miterGap || base.miterGap,
+        offset: sm?.offset ?? base.offset,
+        reverseDir: sm?.reverseDir ?? params.reverse ?? false,
+        hemType: (sm?.hemType as SheetMetalDraft["hemType"]) || base.hemType,
+        gap: sm?.gap || base.gap,
+        cornerType: (sm?.cornerType as SheetMetalDraft["cornerType"]) || base.cornerType,
+        cornerGap: sm?.cornerGap || base.cornerGap,
+        ribWidth: sm?.ribWidth || base.ribWidth,
+        sparWidth: sm?.sparWidth || base.sparWidth,
+        ribCount: sm?.ribCount || base.ribCount,
+        sparCount: sm?.sparCount || base.sparCount,
+        allBends: sm?.allBends ?? base.allBends,
+        bendIds: sm?.bendIds ?? [],
+      };
+      draft = null;
+      evalPanel = null;
+      managerTab = "props";
+      render();
+      return;
+    }
     if (params.kind === "hole" && !holeStandardsCache) {
       try {
         holeStandardsCache = await Solid.holeStandards();
@@ -3532,6 +3650,7 @@ export async function openEditFeature(featureId: string) {
 function cancelFeaturePM() {
   cancelPendingPreview();
   draft = null;
+  smDraft = null; // Sheet Metal
   editFeatureId = "";
   confirmAtCursor = null;
   vp.clearGhostPreview();
@@ -4584,6 +4703,43 @@ async function runCommand(id: string) {
       case "surface:thicken":
       case "surface:cut": {
         await openSurfaceFeaturePM(id.slice("surface:".length));
+        break;
+      }
+
+      // Sheet Metal commands
+      case "sheet:baseFlange":
+      case "sheet:edgeFlange":
+      case "sheet:miterFlange":
+      case "sheet:hem":
+      case "sheet:jog":
+      case "sheet:sketchedBend":
+      case "sheet:closedCorner":
+      case "sheet:vent":
+      case "sheet:unfold":
+      case "sheet:fold":
+      case "sheet:params": {
+        openSheetMetalPM(id.slice("sheet:".length) as SheetMetalCommandKind);
+        break;
+      }
+
+      case "sheet:flatten": {
+        const next = await Solid.toggleFlatten();
+        apply(next);
+        if (next.sheetMetal?.flattened) {
+          smDraft = defaultSheetMetalDraft("flatPattern", next, [], []);
+          managerTab = "props";
+          renderProps();
+        } else if (smDraft?.kind === "flatPattern") {
+          smDraft = null;
+          managerTab = "tree";
+          renderProps();
+        }
+        break;
+      }
+
+      case "sheet:exportFlatDxf": {
+        const path = await Solid.exportFlatPatternDXF();
+        if (path) showToast("已导出展平 DXF：" + path, false);
         break;
       }
 
@@ -7036,6 +7192,154 @@ async function handleDimXpertCommand(id: string) {
     dimXpertEditItem = undefined;
     managerTab = "props";
     render();
+  }
+}
+
+// Sheet Metal PropertyManager lifecycle helpers
+function openSheetMetalPM(kind: SheetMetalCommandKind) {
+  if (!snap) return;
+  const edges = vpSelection
+    .filter((i) => i.kind === "edge" && i.edgeRef)
+    .map((i) => edgeRefWithTopo(i.edgeRef!, i.topoId));
+  const faces = vpSelection
+    .filter((i) => i.kind === "face" && i.faceRef)
+    .map((i) => ({ ...i.faceRef!, topoId: i.topoId }));
+  draft = null;
+  evalPanel = null;
+  smDraft = defaultSheetMetalDraft(kind, snap, edges, faces);
+  managerTab = "props";
+  render();
+}
+
+async function commitSheetMetalDraft() {
+  if (!smDraft || !snap) return;
+  const d = smDraft;
+  try {
+    let next: Snapshot;
+    switch (d.kind) {
+      case "params":
+        next = await Solid.updateSheetMetalParams(buildSheetMetalParamsFromDraft(d, snap.sheetMetal?.params));
+        break;
+      case "baseFlange":
+        next = await Solid.baseFlange({
+          editId: d.editId,
+          sketchId: d.sketchId,
+          thickness: d.thickness,
+          bendRadius: d.bendRadius,
+          kFactor: d.kFactor,
+          bendAllowanceMode: d.bendAllowanceMode,
+          bendAllowanceValue: d.bendAllowanceValue,
+          bendDeductionValue: d.bendDeductionValue,
+          autoRelief: d.autoRelief,
+          reliefRatio: d.reliefRatio,
+          reverse: d.reverseDir,
+        });
+        break;
+      case "edgeFlange":
+        next = await Solid.edgeFlange({
+          editId: d.editId,
+          edges: d.edges,
+          angleDeg: d.angleDeg,
+          length: d.length,
+          bendRadius: d.bendRadius,
+          useDefaultRad: d.useDefaultRad,
+          position: d.position,
+          miterGap: d.miterGap,
+          offset: d.offset,
+          reverseDir: d.reverseDir,
+        });
+        break;
+      case "miterFlange":
+        next = await Solid.miterFlange({
+          editId: d.editId,
+          sketchId: d.sketchId,
+          edges: d.edges,
+          bendRadius: d.bendRadius,
+          useDefaultRad: d.useDefaultRad,
+          miterGap: d.miterGap,
+          position: d.position,
+          reverseDir: d.reverseDir,
+        });
+        break;
+      case "hem":
+        next = await Solid.hem({
+          editId: d.editId,
+          edges: d.edges,
+          hemType: d.hemType,
+          length: d.length,
+          gap: d.gap,
+          bendRadius: d.bendRadius,
+          angleDeg: d.angleDeg,
+          reverseDir: d.reverseDir,
+        });
+        break;
+      case "jog":
+        next = await Solid.jog({
+          editId: d.editId,
+          sketchId: d.sketchId,
+          fixedFace: d.fixedFace,
+          offset: d.offset,
+          angleDeg: d.angleDeg,
+          bendRadius: d.bendRadius,
+          useDefaultRad: d.useDefaultRad,
+          reverseDir: d.reverseDir,
+        });
+        break;
+      case "sketchedBend":
+        next = await Solid.sketchedBend({
+          editId: d.editId,
+          sketchId: d.sketchId,
+          fixedFace: d.fixedFace,
+          angleDeg: d.angleDeg,
+          bendRadius: d.bendRadius,
+          useDefaultRad: d.useDefaultRad,
+          position: d.position,
+          reverseDir: d.reverseDir,
+        });
+        break;
+      case "closedCorner":
+        next = await Solid.closedCorner({
+          editId: d.editId,
+          faces: d.faces,
+          cornerType: d.cornerType,
+          cornerGap: d.cornerGap,
+        });
+        break;
+      case "vent":
+        next = await Solid.vent({
+          editId: d.editId,
+          sketchId: d.sketchId,
+          faces: d.faces,
+          ribWidth: d.ribWidth,
+          sparWidth: d.sparWidth,
+          ribCount: d.ribCount,
+          sparCount: d.sparCount,
+        });
+        break;
+      case "unfold":
+        next = await Solid.unfold({
+          editId: d.editId,
+          fixedFace: d.fixedFace,
+          bendIds: d.bendIds,
+          allBends: d.allBends,
+        });
+        break;
+      case "fold":
+        next = await Solid.fold({
+          editId: d.editId,
+          fixedFace: d.fixedFace,
+          bendIds: d.bendIds,
+          allBends: d.allBends,
+        });
+        break;
+      default:
+        return;
+    }
+    smDraft = null;
+    managerTab = "tree";
+    apply(next);
+  } catch (err) {
+    showToast(err, true);
   }
 }
 

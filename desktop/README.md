@@ -222,6 +222,13 @@ OPEN_SOLID_E2E_PORT=0 go test -v -run TestE2EServe
 
 [安装板样例](testdata/r1/plate.osdrw) 内嵌 80 × 60 × 12 mm 零件，主视图孔径为 Ø20 mm，侧视图板厚为 12 mm。[引用失效样例](testdata/r1/missing-hole.osdrw) 人为断开了孔径引用，可重新选择主视图圆边修复。执行 `go test -run TestR1PortableDrawingSamples .` 可验证两个样例及其导出状态。
 
+### 钣金建模与展平 DXF
+
+零件工作区 CommandManager 新增 **钣金** 标签页，并在特征树中维护「钣金」参数文件夹（厚度、默认折弯半径、K 因子 / 折弯系数 / 折弯扣除、自动释放槽）与「平板型式」节点：
+
+- **支持特征**：基体法兰/薄片（`baseFlange`）、边线法兰（`edgeFlange`，支持折弯角度/长度/半径、材料在内/材料在外/折弯在外及多边自动斜接间隙）、斜接法兰（`miterFlange`）、褶边（`hem`：闭合/打开/泪滴形/卷边）、转折（`jog`）、绘制的折弯（`sketchedBend`）、闭合角（`closedCorner`：对接/重叠/下重叠）、通风口（`vent`）、展开（`unfold`）与折叠（`fold`）。
+- **实时展平与 2D DXF 导出**：点击「展平」或特征树「平板型式」可按 `BA = angle * (R + K * T)` 实时切换三维展平模型与虚线折弯中心线标注（向上/向下角度与半径），并支持按 `OUTER_PROFILE` / `INNER_CUTOUTS` / `BEND_UP` / `BEND_DOWN` / `BEND_NOTES` / `BOUNDING_BOX` 图层导出 2D DXF。
+
 ### 恢复未保存的工作
 
 桌面程序每分钟为有未保存修改的标签写入本地恢复副本，正在拖动草图或装配组件的标签跳过本轮。成功保存或关闭标签时清理该标签的自动副本。原路径再次保存时，按路径保留一份上次保存的文档快照。打开「文件 → 恢复文档…」选择副本，恢复结果会作为未保存的独立文档打开。恢复数据位于系统用户配置目录下的 `openSolid/Recovery`。首次定时写入前和两次写入之间的修改仍可能丢失。

@@ -100,7 +100,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Docs & config.",
+		Description: "Docs, config.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -120,7 +120,6 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "Query model.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -130,7 +129,7 @@ func (a *mcpAdapter) registerTools() {
 				"sketchId":   strT,
 				"frameStats": boolT,
 				"image":      boolT,
-				"what":       map[string]any{"type": "string", "enum": []string{"state", "summary", "runtime", "dependencies", "design", "dimxpert", "exact", "profile", "faces", "edges", "surfaces", "features", "sketches", "ref_geom", "mass", "check", "measure", "section", "hole_standards"}},
+				"what":       map[string]any{"type": "string", "enum": []string{"state", "summary", "runtime", "dependencies", "design", "dimxpert", "exact", "profile", "faces", "edges", "surfaces", "features", "sketches", "ref_geom", "mass", "check", "measure", "section", "hole_standards", "sheet_metal", "flat_pattern"}},
 				"bodyIndex":  intT,
 				"planarOnly": boolT,
 				"normal":     vecT,
@@ -189,7 +188,7 @@ func (a *mcpAdapter) registerTools() {
 			"required": []string{"kind"},
 			"properties": map[string]any{
 				"ifRevision":    intT,
-				"kind":          map[string]any{"type": "string", "enum": []string{"extrude", "revolve", "sweep", "loft", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "mirror", "scale", "combine", "surfaceExtrude", "surfaceRevolve", "surfaceSweep", "surfaceLoft", "surfacePlanar", "surfaceOffset", "surfaceTrim", "surfaceKnit", "surfaceThicken", "surfaceCut", "dimxpert"}},
+				"kind":          map[string]any{"type": "string", "enum": []string{"extrude", "revolve", "sweep", "loft", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "mirror", "scale", "combine", "surfaceExtrude", "surfaceRevolve", "surfaceSweep", "surfaceLoft", "surfacePlanar", "surfaceOffset", "surfaceTrim", "surfaceKnit", "surfaceThicken", "surfaceCut", "dimxpert", "baseFlange", "edgeFlange", "miterFlange", "hem", "jog", "sketchedBend", "closedCorner", "vent", "unfold", "fold"}},
 				"op":            map[string]any{"type": "string", "enum": []string{"boss", "cut", "surface"}},
 				"sketchId":      strT,
 				"plane":         strT,
@@ -226,6 +225,7 @@ func (a *mcpAdapter) registerTools() {
 				"merge":         boolT,
 				"scaleFactor":   numT,
 				"combineOp":     strT,
+				"sheetMetal":    objT, // Sheet Metal
 				"name":          strT,
 				"dimxpert":      objT,
 			},
@@ -270,7 +270,7 @@ func (a *mcpAdapter) registerTools() {
 			"properties": map[string]any{
 				"ifRevision": intT,
 				"cascade":    boolT,
-				"action":     map[string]any{"type": "string", "enum": []string{"get", "update", "delete", "suppress", "reorder", "rollback", "rename", "set_visible"}},
+				"action":     map[string]any{"type": "string", "enum": []string{"get", "update", "delete", "suppress", "reorder", "rollback", "rename", "set_visible", "set_flatten", "toggle_flatten"}}, // Sheet Metal
 				"featureId":  strT,
 				"beforeId":   strT,
 				"name":       strT,
@@ -283,7 +283,6 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
-		Description: "Ref geometry.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -315,7 +314,6 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
-		Description: "2D sketch.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -347,13 +345,12 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Description: "Export file.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"format", "path"},
 			"properties": map[string]any{
-				"format":   map[string]any{"type": "string", "enum": []string{"design-csv", "step-exact", "iges", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
+				"format":   map[string]any{"type": "string", "enum": []string{"design-csv", "step-exact", "iges", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf", "flat-dxf"}}, // Sheet Metal
 				"path":     strT,
 				"sketchId": strT,
 			},
@@ -362,7 +359,6 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "assembly",
-		Description: "Assembly.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -395,7 +391,6 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "drawing",
-		Description: "2D drawing.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -483,21 +478,21 @@ type mcpBounds struct {
 }
 
 type mcpMutationSummary struct {
-	Viewport     string            `json:"viewport,omitempty"`
-	Rebuild      *cad.RebuildStats `json:"rebuild,omitempty"`
-	DocID        string            `json:"docId"`
-	DocType      string            `json:"docType"`
-	Title        string            `json:"title,omitempty"`
-	Units        string            `json:"units,omitempty"`
-	Revision     int               `json:"revision"`
-	CreatedID    string            `json:"createdId,omitempty"`
+	Viewport         string            `json:"viewport,omitempty"`
+	Rebuild          *cad.RebuildStats `json:"rebuild,omitempty"`
+	DocID            string            `json:"docId"`
+	DocType          string            `json:"docType"`
+	Title            string            `json:"title,omitempty"`
+	Units            string            `json:"units,omitempty"`
+	Revision         int               `json:"revision"`
+	CreatedID        string            `json:"createdId,omitempty"`
 	FeatureCount     int               `json:"featureCount,omitempty"`
 	BodyCount        int               `json:"bodyCount"`
 	SurfaceBodyCount int               `json:"surfaceBodyCount,omitempty"`
 	Volume           float64           `json:"volume"`
-	Bounds       *mcpBounds        `json:"bounds,omitempty"`
-	Warnings     []string          `json:"warnings,omitempty"`
-	Message      string            `json:"message,omitempty"`
+	Bounds           *mcpBounds        `json:"bounds,omitempty"`
+	Warnings         []string          `json:"warnings,omitempty"`
+	Message          string            `json:"message,omitempty"`
 }
 
 func round4(v float64) float64 {

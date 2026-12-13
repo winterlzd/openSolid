@@ -177,7 +177,30 @@ type mcpFeatureArgs struct {
 	ThickenSide      string               `json:"thickenSide,omitempty"`
 	FlipCut          bool                 `json:"flipCut,omitempty"`
 	FlipOffset       bool                 `json:"flipOffset,omitempty"`
-	Name             string               `json:"name,omitempty"`
+	// Sheet Metal
+	SheetMetal         *cad.SheetMetalFeature `json:"sheetMetal,omitempty"`
+	KFactor            float64                `json:"kFactor,omitempty"`
+	BendRadius         float64                `json:"bendRadius,omitempty"`
+	BendAllowanceMode  string                 `json:"bendAllowanceMode,omitempty"`
+	BendAllowanceValue float64                `json:"bendAllowanceValue,omitempty"`
+	BendDeductionValue float64                `json:"bendDeductionValue,omitempty"`
+	AutoRelief         string                 `json:"autoRelief,omitempty"`
+	ReliefRatio        float64                `json:"reliefRatio,omitempty"`
+	Length             float64                `json:"length,omitempty"`
+	Position           string                 `json:"position,omitempty"`
+	MiterGap           float64                `json:"miterGap,omitempty"`
+	HemType            string                 `json:"hemType,omitempty"`
+	Gap                float64                `json:"gap,omitempty"`
+	CornerType         string                 `json:"cornerType,omitempty"`
+	CornerGap          float64                `json:"cornerGap,omitempty"`
+	RibWidth           float64                `json:"ribWidth,omitempty"`
+	SparWidth          float64                `json:"sparWidth,omitempty"`
+	RibCount           int                    `json:"ribCount,omitempty"`
+	SparCount          int                    `json:"sparCount,omitempty"`
+	BendIDs            []string               `json:"bendIds,omitempty"`
+	AllBends           bool                   `json:"allBends,omitempty"`
+	FixedFaceTopoID    string                 `json:"fixedFaceTopoId,omitempty"`
+	Name               string                 `json:"name,omitempty"`
 }
 
 type mcpBatchOp struct {
@@ -1699,6 +1722,13 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			in.TrimToolKind = "sketch"
 			in.TrimToolID = skID
 			in.SketchID = skID
+		}
+
+	// Sheet Metal
+	case cad.FeatBaseFlange, cad.FeatEdgeFlange, cad.FeatMiterFlange, cad.FeatHem, cad.FeatJog,
+		cad.FeatSketchedBend, cad.FeatClosedCorner, cad.FeatVent, cad.FeatUnfold, cad.FeatFold:
+		if err := a.prepareSheetMetalFeatureLocked(t, kind, args, planeSpec, bodyIdx, ensureSketch, &in); err != nil {
+			return "", err
 		}
 	}
 

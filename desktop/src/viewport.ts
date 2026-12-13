@@ -423,6 +423,7 @@ export class Viewport {
   previewGroup = new THREE.Group();
   sectionGroup = new THREE.Group();
   handleGroup = new THREE.Group();
+  bendLinesGroup = new THREE.Group(); // Sheet Metal
 
   // Kept public for Wave 1 main.ts compatibility (`vp.highlight.visible = false`)
   highlight: THREE.Mesh;
@@ -661,6 +662,7 @@ export class Viewport {
       this.helpers,
       this.previewGroup,
       this.handleGroup,
+      this.bendLinesGroup, // Sheet Metal
       this.overlayGroup,
     );
 
@@ -4169,6 +4171,47 @@ export class Viewport {
       this.distance = dist;
       this.invalidate();
     }
+  }
+
+  // Sheet Metal: render dashed 3D bend centerlines on flattened sheet metal parts.
+  setBendLines(lines: { worldStart: Vec3; worldEnd: Vec3; direction: string; label: string }[] | null) {
+    while (this.bendLinesGroup.children.length > 0) {
+      const ch = this.bendLinesGroup.children[0]!;
+      this.bendLinesGroup.remove(ch);
+      if (ch instanceof THREE.Line) {
+        ch.geometry.dispose();
+        (ch.material as THREE.Material).dispose();
+      }
+    }
+    if (!lines || lines.length === 0) {
+      this.invalidate();
+      return;
+    }
+    const labels: LabelSpec[] = [];
+    for (const bl of lines) {
+      const a = new THREE.Vector3(bl.worldStart.x, bl.worldStart.y, bl.worldStart.z);
+      const b = new THREE.Vector3(bl.worldEnd.x, bl.worldEnd.y, bl.worldEnd.z);
+      const geo = new THREE.BufferGeometry().setFromPoints([a, b]);
+      const mat = new THREE.LineDashedMaterial({
+        color: bl.direction === "DOWN" ? 0xe05828 : 0x1e78e6,
+        dashSize: 4,
+        gapSize: 2.5,
+        depthTest: false,
+      });
+      const lineObj = new THREE.Line(geo, mat);
+      lineObj.computeLineDistances();
+      lineObj.renderOrder = 18;
+      this.bendLinesGroup.add(lineObj);
+      labels.push({
+        text: bl.label,
+        pos: a.clone().add(b).multiplyScalar(0.5),
+        cls: bl.direction === "DOWN" ? "dim bend-down" : "dim bend-up",
+      });
+    }
+    if (!this.activeSketchId) {
+      this.setLabels(labels);
+    }
+    this.invalidate();
   }
 
   // ---- Labels & Relation Glyphs Overlay ----

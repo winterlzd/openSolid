@@ -3,6 +3,7 @@ import type {
   RefPlaneView, RefAxisView, RefPointView, RefCSYSView, FeatureDetail, HoleStandardSpec, ProfileReport, ProfileIssue,
 } from "./mygo";
 import { entitiesOf, constraintsOf } from "./doc";
+import { SHEET_METAL_COMMAND_GROUPS, SHEET_METAL_ICONS, sheetMetalFeatureIcon } from "./ui_sheetmetal"; // Sheet Metal
 
 export type { RefPlaneView, RefAxisView, RefPointView, RefCSYSView };
 
@@ -12,6 +13,7 @@ export type Tab =
   | "evaluate"
   | "dimxpert"
   | "surfaces"
+  | "sheetMetal" // Sheet Metal
   | "view"
   | "assembly"
   | "drawingLayout"
@@ -283,6 +285,7 @@ const ICON_SVG: Record<string, string> = {
   note: `<rect x="4" y="4" width="16" height="16" rx="1.5" fill="#fff8dc" stroke="#8c6d1f" stroke-width="1.3"/><path d="M7 9h10M7 13h10M7 17h6" stroke="#5c4914" stroke-width="1.4" stroke-linecap="round"/>`,
   centermark: `<circle cx="12" cy="12" r="6.5" fill="none" stroke="#536578" stroke-width="1.3"/><path d="M12 3v18M3 12h18" stroke="#2c7ad6" stroke-width="1.4" stroke-dasharray="3 1.5"/>`,
   sheetFormat: `<rect x="2.5" y="4" width="19" height="16" rx="1" fill="#f7f9fc" stroke="#47607a" stroke-width="1.3"/><rect x="4.5" y="6" width="15" height="12" fill="none" stroke="#2c7ad6" stroke-width="1"/><rect x="12" y="13.5" width="7.5" height="4.5" fill="#dceafa" stroke="#2c7ad6" stroke-width="1"/>`,
+  ...SHEET_METAL_ICONS, // Sheet Metal
 };
 
 export function icon(name: string): string {
@@ -298,6 +301,7 @@ export const TAB_LABELS: Record<Tab, string> = {
   evaluate: "评估",
   dimxpert: "MBD 尺寸",
   surfaces: "曲面",
+  sheetMetal: "钣金", // Sheet Metal
   view: "视图",
   assembly: "装配体",
   drawingLayout: "视图布局",
@@ -604,6 +608,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       ],
     },
   ],
+  sheetMetal: SHEET_METAL_COMMAND_GROUPS, // Sheet Metal
   view: [
     {
       id: "vg-orient",
@@ -811,6 +816,7 @@ export const COMMANDS: Record<Tab, CommandSpec[]> = {
   evaluate: flattenTab("evaluate"),
   dimxpert: flattenTab("dimxpert"),
   surfaces: flattenTab("surfaces"),
+  sheetMetal: flattenTab("sheetMetal"), // Sheet Metal
   view: flattenTab("view"),
   assembly: flattenTab("assembly"),
   drawingLayout: flattenTab("drawingLayout"),
@@ -1273,7 +1279,7 @@ export function renderCommandBar(
       ? ["assembly", "evaluate", "view"]
       : docType === "drawing"
         ? ["drawingLayout", "annotation", "sheetFormat"]
-        : ["features", "sketch", "evaluate", "dimxpert", "surfaces", "view"];
+        : ["features", "sketch", "sheetMetal", "evaluate", "dimxpert", "surfaces", "view"]; // Sheet Metal
 
   const preferredTab: Tab = opts.allowTabSwitchInSketch ? opts.tab : sketchOpen ? "sketch" : opts.tab;
   const activeTab: Tab = visibleTabs.includes(preferredTab) ? preferredTab : visibleTabs[0]!;
@@ -1300,6 +1306,12 @@ export function renderCommandBar(
       tabsStatus.innerHTML = `<span class="sketch-live-pill">爆炸状态 ${pct}% <button type="button" class="sketch-live-exit" data-command="asm:toggleExplode">解除爆炸</button></span>`;
       tabsStatus.querySelector<HTMLElement>(".sketch-live-exit")?.addEventListener("click", () => {
         onCommand?.("asm:toggleExplode");
+      });
+    } else if (docType === "part" && opts.snapshot.sheetMetal?.flattened) { // Sheet Metal
+      tabsStatus.hidden = false;
+      tabsStatus.innerHTML = `<span class="sketch-live-pill">平板型式（展平中） <button type="button" class="sketch-live-exit" data-command="sheet:flatten">退出展平</button></span>`;
+      tabsStatus.querySelector<HTMLElement>(".sketch-live-exit")?.addEventListener("click", () => {
+        onCommand?.("sheet:flatten");
       });
     } else {
       tabsStatus.hidden = true;
@@ -1765,6 +1777,23 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
       dpOpen, hiddenIds: hidden, expanded, selected: false,
     }, opts, handlers);
   }
+  // Sheet Metal folder (parameters summary)
+  if (snap.sheetMetal && !filter) {
+    const sm = snap.sheetMetal.params;
+    const smUnits = opts.units ?? "MMGS";
+    addTreeNode(root, {
+      depth: 1,
+      iconName: "sheetMetalFolder",
+      label: "钣金",
+      badge: `T=${toUserUnit(sm.thickness, smUnits)}${unitLabel(smUnits)} K=${sm.kFactor.toFixed(2)}`,
+      tooltip: `板厚 ${sm.thickness}mm · 默认折弯半径 ${sm.defaultBendRadius}mm · K因子 ${sm.kFactor}（双击编辑钣金参数）`,
+      key: "sheetMetal:params",
+      selected: isSel("sheetMetal:params", "params"),
+      dpOpen: false,
+      hiddenIds: hidden,
+      expanded,
+    }, opts, handlers);
+  }
   // 5. Chronological Features with Nested Consumed Sketches & Rollback Bar
   const detailMap = new Map((snap.featureDetails ?? []).map((d) => [d.id, d]));
   const consumedSketchIds = new Set<string>();
@@ -1875,6 +1904,28 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     }, opts, handlers);
   }
 
+  // Sheet Metal Flat-Pattern node at bottom of FeatureManager tree
+  if (snap.sheetMetal && (!filter || "平板型式展平flatpattern".includes(filter))) {
+    const fp = snap.sheetMetal.flatPattern;
+    const isFlat = !!snap.sheetMetal.flattened;
+    const fpUnits = opts.units ?? "MMGS";
+    addTreeNode(root, {
+      depth: 1,
+      iconName: "flatten",
+      label: "平板型式",
+      badge: isFlat ? "展平中" : "折叠",
+      badgeClass: isFlat ? "edit" : "",
+      tooltip: fp
+        ? `毛坯 ${toUserUnit(fp.width, fpUnits)} × ${toUserUnit(fp.height, fpUnits)} ${unitLabel(fpUnits)} · 折弯 ${fp.bendCount} 处（双击切换展平）`
+        : "双击切换展平状态",
+      key: "flatPattern:flat",
+      suppressed: !isFlat,
+      selected: isSel("flatPattern:flat", "flat"),
+      dpOpen: false,
+      hiddenIds: hidden,
+      expanded,
+    }, opts, handlers);
+  }
   // Default Rollback Bar at bottom when not rolled above a feature
   if (snap.features.length > 0 && !rollbackInserted) {
     insertRollbackBar();
@@ -2187,6 +2238,8 @@ function featureIconName(kind: string, op?: string): string {
   if (kind === "surfaceKnit") return "surfKnit";
   if (kind === "surfaceThicken") return "surfThicken";
   if (kind === "surfaceCut") return "surfCut";
+  const smIco = sheetMetalFeatureIcon(kind); // Sheet Metal
+  if (smIco) return smIco;
   return "body";
 }
 

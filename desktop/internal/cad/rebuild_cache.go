@@ -21,16 +21,18 @@ const maxRebuildCacheBytes = 32 << 20
 // Keep private copies. Preview, undo, another document and a failed MCP
 // transaction must not be able to mutate an earlier checkpoint.
 type featureCheckpoint struct {
-	hash     [32]byte
-	effect   *Mesh
-	bodies   []*Mesh
-	surfaces []*SurfaceBody
-	op       string
-	bytes    int64
+	hash       [32]byte
+	effect     *Mesh
+	bodies     []*Mesh
+	surfaces   []*SurfaceBody
+	op         string
+	bytes      int64
+	sheetMetal *SheetMetalBuildState // Sheet Metal
 }
 
 type rebuildCache struct {
 	imported       string
+	flattened      bool // Sheet Metal
 	entries        []*featureCheckpoint
 	display        []*Tessellation
 	surfaceDisplay []*Tessellation
@@ -79,11 +81,12 @@ func (d *Document) featureDigest(f *Feature) ([32]byte, error) {
 	feature := *f
 	feature.Name, feature.Error, feature.Hidden = "", "", false
 	input := struct {
-		Feature  Feature
-		Sketches []Sketch
-		Planes   []*RefPlane
-		Axes     []*RefAxis
-	}{Feature: feature, Planes: d.RefPlanes, Axes: d.RefAxes}
+		Feature    Feature
+		Sketches   []Sketch
+		Planes     []*RefPlane
+		Axes       []*RefAxis
+		SheetMetal *SheetMetalParams // Sheet Metal
+	}{Feature: feature, Planes: d.RefPlanes, Axes: d.RefAxes, SheetMetal: d.SheetMetal}
 	for _, id := range f.sketchIDs() {
 		if id == "" {
 			continue
@@ -118,6 +121,7 @@ func (cache *rebuildCache) remember(hash [32]byte, f *Feature, res *BuildResult)
 	cache.bytes += size
 	cache.entries = append(cache.entries, &featureCheckpoint{
 		hash: hash, bodies: copyBodies(res.Bodies), surfaces: copySurfaceBodies(res.SurfaceBodies), effect: res.Effects[f.ID].Clone(), op: res.Ops[f.ID], bytes: size,
+		sheetMetal: cloneSheetMetalState(res.SheetMetal), // Sheet Metal
 	})
 }
 
@@ -135,6 +139,7 @@ func (cache *rebuildCache) restore(previous *rebuildCache, hash [32]byte, f *Fea
 	res.SurfaceBodies = copySurfaceBodies(entry.surfaces)
 	res.Effects[f.ID] = entry.effect.Clone()
 	res.Ops[f.ID] = entry.op
+	res.SheetMetal = cloneSheetMetalState(entry.sheetMetal) // Sheet Metal
 	res.Stats.Reused++
 	return true
 }

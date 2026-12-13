@@ -575,6 +575,8 @@ export interface Document {
   design?: DesignTable;
   dimXpert?: DimXpertDoc;
   imported?: ImportedBody;
+  /** Sheet Metal */
+  sheetMetal?: SheetMetalParams;
   version: number;
   title: string;
   units: string;
@@ -1104,6 +1106,8 @@ export interface Feature {
   thickenSide?: string;
   flipCut?: boolean;
   flipOffset?: boolean;
+  /** Sheet Metal */
+  sheetMetal?: SheetMetalFeature;
   suppressed: boolean;
   hidden?: boolean;
   error?: string;
@@ -1172,6 +1176,8 @@ export interface FeatureInput {
   axisRef?: EdgeRef;
   tangentProp?: boolean;
   combineOp?: string;
+  /** Sheet Metal */
+  sheetMetal?: SheetMetalFeature;
   refPlaneId?: string;
   refAxisId?: string;
   capEnds?: boolean;
@@ -1191,7 +1197,7 @@ export interface FeatureInput {
 }
 
 /** FeatureKind names a history entry. */
-export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "draft" | "combine" | "surfaceExtrude" | "surfaceRevolve" | "surfaceSweep" | "surfaceLoft" | "surfacePlanar" | "surfaceOffset" | "surfaceTrim" | "surfaceKnit" | "surfaceThicken" | "surfaceCut";
+export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "draft" | "combine" | "baseFlange" | "edgeFlange" | "miterFlange" | "hem" | "jog" | "sketchedBend" | "closedCorner" | "vent" | "unfold" | "fold" | "surfaceExtrude" | "surfaceRevolve" | "surfaceSweep" | "surfaceLoft" | "surfacePlanar" | "surfaceOffset" | "surfaceTrim" | "surfaceKnit" | "surfaceThicken" | "surfaceCut";
 
 /** FeaturePreview is the non-mutating live preview mesh for PropertyManager. */
 export interface FeaturePreview {
@@ -1215,6 +1221,40 @@ export interface FeatureSummary {
   volume: number;
   parents?: string[];
   children?: string[];
+}
+
+/** FlatBendLine describes one bend centerline on the 2D & 3D flat pattern. */
+export interface FlatBendLine {
+  id: string;
+  featureId: string;
+  start: Vec2;
+  end: Vec2;
+  worldStart: Vec3;
+  worldEnd: Vec3;
+  /** "UP" | "DOWN" */
+  direction: string;
+  angleDeg: number;
+  bendRadius: number;
+  bendAllowance: number;
+  bendDeduction: number;
+  kFactor: number;
+  label: string;
+}
+
+/** FlatPatternInfo is the compact, mesh-free summary of the computed 2D flat blank. */
+export interface FlatPatternInfo {
+  thickness: number;
+  kFactor: number;
+  width: number;
+  height: number;
+  min: Vec2;
+  max: Vec2;
+  area: number;
+  bendCount: number;
+  outerLoopCount: number;
+  innerLoopCount: number;
+  bendLines: FlatBendLine[];
+  flattened: boolean;
 }
 
 export interface HistoryChange {
@@ -1931,6 +1971,201 @@ export interface SectionViewResult {
   sectionArea: number;
 }
 
+/** SheetBendRecord tracks a single physical bend created during parametric rebuild. */
+export interface SheetBendRecord {
+  id: string;
+  featureId: string;
+  label: string;
+  /** "edgeFlange" | "miterFlange" | "hem" | "jog1" | "jog2" | "sketchedBend" */
+  kind: string;
+  angleDeg: number;
+  bendRadius: number;
+  thickness: number;
+  kFactor: number;
+  bendAllowance: number;
+  bendDeduction: number;
+  /** "UP" | "DOWN" */
+  direction: string;
+  unfolded: boolean;
+  /** 3D bend frame on the sheet's outer face (z = 0..T along Normal toward bend center) */
+  origin: Vec3;
+  axisDir: Vec3;
+  outDir: Vec3;
+  normal: Vec3;
+  tMin: number;
+  tMax: number;
+  /** true for SketchedBend / Jog spanning full sheet */
+  globalSpan?: boolean;
+}
+
+export interface SheetMetalBaseFlangeInput {
+  editId?: string;
+  sketchId: string;
+  thickness: number;
+  bendRadius: number;
+  kFactor: number;
+  bendAllowanceMode?: string;
+  bendAllowanceValue?: number;
+  bendDeductionValue?: number;
+  autoRelief?: string;
+  reliefRatio?: number;
+  reverse?: boolean;
+}
+
+export interface SheetMetalBendOpInput {
+  editId?: string;
+  fixedFace?: FaceRef;
+  bendIds?: string[];
+  allBends?: boolean;
+}
+
+export interface SheetMetalClosedCornerInput {
+  editId?: string;
+  faces?: FaceRef[];
+  /** "butt"|"overlap"|"underlap" */
+  cornerType: string;
+  cornerGap?: number;
+}
+
+export interface SheetMetalEdgeFlangeInput {
+  editId?: string;
+  edges: EdgeRef[];
+  angleDeg: number;
+  length: number;
+  bendRadius?: number;
+  useDefaultRad?: boolean;
+  /** "material_inside"|"material_outside"|"bend_outside" */
+  position?: string;
+  miterGap?: number;
+  offset?: number;
+  reverseDir?: boolean;
+}
+
+/** SheetMetalFeature stores sheet-metal-specific parameters on a cad.Feature. */
+export interface SheetMetalFeature {
+  /** Part-level overrides (BaseFlange initializes/updates Document.SheetMetal) */
+  thickness?: number;
+  bendRadius?: number;
+  kFactor?: number;
+  bendAllowanceMode?: string;
+  bendAllowanceValue?: number;
+  bendDeductionValue?: number;
+  autoRelief?: string;
+  reliefRatio?: number;
+  /** EdgeFlange / MiterFlange / Hem / Jog / SketchedBend */
+  angleDeg?: number;
+  length?: number;
+  /** "material_inside" | "material_outside" | "bend_outside" | "bend_centerline" */
+  position?: string;
+  miterGap?: number;
+  useDefaultRad?: boolean;
+  reverseDir?: boolean;
+  offset?: number;
+  /** Hem */
+  hemType?: string;
+  gap?: number;
+  /** ClosedCorner */
+  cornerType?: string;
+  cornerGap?: number;
+  /** Vent */
+  ribWidth?: number;
+  sparWidth?: number;
+  ribCount?: number;
+  sparCount?: number;
+  boundaryOffset?: number;
+  /** Unfold / Fold / SketchedBend / Jog */
+  fixedFace?: FaceRef;
+  bendIds?: string[];
+  allBends?: boolean;
+}
+
+export interface SheetMetalHemInput {
+  editId?: string;
+  edges: EdgeRef[];
+  /** "closed"|"open"|"teardrop"|"rolled" */
+  hemType: string;
+  length: number;
+  gap?: number;
+  bendRadius?: number;
+  angleDeg?: number;
+  reverseDir?: boolean;
+}
+
+export interface SheetMetalJogInput {
+  editId?: string;
+  sketchId: string;
+  fixedFace?: FaceRef;
+  offset: number;
+  angleDeg: number;
+  bendRadius?: number;
+  useDefaultRad?: boolean;
+  reverseDir?: boolean;
+}
+
+export interface SheetMetalMiterFlangeInput {
+  editId?: string;
+  sketchId: string;
+  edges: EdgeRef[];
+  bendRadius?: number;
+  useDefaultRad?: boolean;
+  miterGap?: number;
+  position?: string;
+  reverseDir?: boolean;
+}
+
+/** SheetMetalParams holds part-level sheet metal parameters (SolidWorks Sheet-Metal folder). */
+export interface SheetMetalParams {
+  thickness: number;
+  defaultBendRadius: number;
+  kFactor: number;
+  /** "kfactor" | "bendAllowance" | "bendDeduction" */
+  bendAllowanceMode?: string;
+  /** explicit BA (mm) */
+  bendAllowanceValue?: number;
+  /** explicit BD (mm) */
+  bendDeductionValue?: number;
+  /** "rectangular" | "obround" | "tear" */
+  autoRelief?: string;
+  /** default 0.5 */
+  reliefRatio?: number;
+  /** live 3D flat-pattern toggle */
+  flattened?: boolean;
+  baseFeatureId?: string;
+}
+
+export interface SheetMetalSketchedBendInput {
+  editId?: string;
+  sketchId: string;
+  fixedFace?: FaceRef;
+  angleDeg: number;
+  bendRadius?: number;
+  useDefaultRad?: boolean;
+  position?: string;
+  reverseDir?: boolean;
+}
+
+export interface SheetMetalVentInput {
+  editId?: string;
+  sketchId: string;
+  faces?: FaceRef[];
+  ribWidth?: number;
+  sparWidth?: number;
+  ribCount?: number;
+  sparCount?: number;
+  boundaryOffset?: number;
+}
+
+/**
+ * SheetMetalView carries sheet metal parameters, bend list, and flat-pattern metadata
+ * inside Snapshot for the FeatureManager tree and 3D bend-line overlay.
+ */
+export interface SheetMetalView {
+  params: SheetMetalParams;
+  flattened: boolean;
+  bends: SheetBendRecord[];
+  flatPattern?: FlatPatternInfo;
+}
+
 /**
  * Sketch is a 2D profile on a support: entities and the constraints that
  * relate them. Its points are the solver's variables.
@@ -2024,6 +2259,8 @@ export interface Snapshot {
   tabs: DocTabSummary[];
   assembly?: AssemblyView;
   drawing?: DrawingSheetView;
+  /** Sheet Metal */
+  sheetMetal?: SheetMetalView;
 }
 
 /** SupportRef records persistent parametric support lineage for a sketch. */
@@ -2194,6 +2431,7 @@ export const Solid = {
   autoDimXpertScheme: bind<[DimXpertAutoInput], Snapshot>("Solid.AutoDimXpertScheme", (in_: DimXpertAutoInput) => [in_]),
   /** AutoDrawingCenterlines automatically detects cylindrical/symmetric parallel outlines and inserts centerlines. */
   autoDrawingCenterlines: bind<[string], Snapshot>("Solid.AutoDrawingCenterlines", (viewID: string) => [viewID]),
+  baseFlange: bind<[SheetMetalBaseFlangeInput], Snapshot>("Solid.BaseFlange", (in_: SheetMetalBaseFlangeInput) => [in_]),
   /** BeginComponentDrag starts a single-undo interactive drag transaction on compID. */
   beginComponentDrag: bind<[string], void>("Solid.BeginComponentDrag", (compID: string) => [compID]),
   /**
@@ -2235,6 +2473,7 @@ export const Solid = {
   clearInterference: bind<[], Snapshot>("Solid.ClearInterference", () => []),
   /** CloseTab closes the specified tab; if it was the last open tab, a fresh empty Part tab opens. */
   closeTab: bind<[string], Snapshot>("Solid.CloseTab", (docID: string) => [docID]),
+  closedCorner: bind<[SheetMetalClosedCornerInput], Snapshot>("Solid.ClosedCorner", (in_: SheetMetalClosedCornerInput) => [in_]),
   /**
    * Configure evaluates the complete table outside the workspace lock. Prevent
    * a late result from replacing a newer edit, even after switching documents.
@@ -2342,6 +2581,7 @@ export const Solid = {
    * using the K1 soft-objective solver without running 3D rebuilds mid-drag.
    */
   dragPoint: bind<[string, number, Vec2], Snapshot>("Solid.DragPoint", (entity: string, point: number, pos: Vec2) => [entity, point, pos]),
+  edgeFlange: bind<[SheetMetalEdgeFlangeInput], Snapshot>("Solid.EdgeFlange", (in_: SheetMetalEdgeFlangeInput) => [in_]),
   /**
    * EditProjection detaches one or more converted entities, or rebinds one
    * projected entity to a different edge without changing its ID.
@@ -2365,6 +2605,13 @@ export const Solid = {
   exportDrawingPath: bind<[string, string], void>("Solid.ExportDrawingPath", (format: string, path: string) => [format, path]),
   /** ExportFile asks for a path and exports the active part, assembly, or drawing in the requested format. */
   exportFile: bind<[string], string>("Solid.ExportFile", (format: string) => [format]),
+  /** ExportFlatPatternDXF opens a Save dialog (GUI) and exports the 2D flat pattern as layered DXF. */
+  exportFlatPatternDXF: bind<[], string>("Solid.ExportFlatPatternDXF", () => []),
+  /**
+   * ExportFlatPatternDXFPath writes the 2D flat pattern (outer contour, inner cutouts, bend lines & notes)
+   * to path as an AutoCAD R12 ASCII DXF file.
+   */
+  exportFlatPatternDXFPath: bind<[string], void>("Solid.ExportFlatPatternDXFPath", (path: string) => [path]),
   /** ExportPath exports the active part/assembly ("stl", "obj", "3mf", "step") or drawing ("pdf", "svg", "dxf") to path. */
   exportPath: bind<[string, string], void>("Solid.ExportPath", (format: string, path: string) => [format, path]),
   /** ExportSTL asks for a path and writes the bodies as binary STL. */
@@ -2384,8 +2631,12 @@ export const Solid = {
   finishSketch: bind<[], Snapshot>("Solid.FinishSketch", () => []),
   /** FlipMateAlignment toggles a mate between "aligned" and "antiAligned" and re-solves. */
   flipMateAlignment: bind<[string], Snapshot>("Solid.FlipMateAlignment", (mateID: string) => [mateID]),
+  fold: bind<[SheetMetalBendOpInput], Snapshot>("Solid.Fold", (in_: SheetMetalBendOpInput) => [in_]),
   /** GetFeature returns the current editable FeatureInput parameters for a feature. */
   getFeature: bind<[string], FeatureInput>("Solid.GetFeature", (id: string) => [id]),
+  /** GetFlatPatternInfo returns the computed 2D flat-pattern dimensions, area, and bend lines. */
+  getFlatPatternInfo: bind<[], FlatPatternInfo>("Solid.GetFlatPatternInfo", () => []),
+  hem: bind<[SheetMetalHemInput], Snapshot>("Solid.Hem", (in_: SheetMetalHemInput) => [in_]),
   /** Expose direct parents and downstream references before a tree operation. */
   historyImpact: bind<[string], HistoryImpact>("Solid.HistoryImpact", (id: string) => [id]),
   /** HoleStandards returns the kernel's ISO and ANSI Hole Wizard fastener tables. */
@@ -2403,6 +2654,7 @@ export const Solid = {
   inspectExact: bind<[], Report>("Solid.InspectExact", () => []),
   /** IsDirty reports whether the active document has unsaved edits. */
   isDirty: bind<[], boolean>("Solid.IsDirty", () => []),
+  jog: bind<[SheetMetalJogInput], Snapshot>("Solid.Jog", (in_: SheetMetalJogInput) => [in_]),
   /** LinearSketchPattern duplicates sketch entities in 1D or 2D grid directions. */
   linearSketchPattern: bind<[string[], Vec2, number, number, Vec2, number, number], Snapshot>("Solid.LinearSketchPattern", (entityIDs: string[], dir1: Vec2, count1: number, spacing1: number, dir2: Vec2, count2: number, spacing2: number) => [entityIDs, dir1, count1, spacing1, dir2, count2, spacing2]),
   /** ListOpenDocs returns summaries of all currently open document tabs. */
@@ -2425,6 +2677,7 @@ export const Solid = {
   measureInCSYS: bind<[MeasureRef[], string], MeasureResult>("Solid.MeasureInCSYS", (refs: MeasureRef[], csysID: string) => [refs, csysID]),
   /** MirrorSketch mirrors selected entities across a centerline/line axis. */
   mirrorSketch: bind<[string[], string, boolean], Snapshot>("Solid.MirrorSketch", (entityIDs: string[], axisID: string, copy: boolean) => [entityIDs, axisID, copy]),
+  miterFlange: bind<[SheetMetalMiterFlangeInput], Snapshot>("Solid.MiterFlange", (in_: SheetMetalMiterFlangeInput) => [in_]),
   /** MoveBOMTable moves a BOM table to pos (top-left corner in sheet mm). */
   moveBOMTable: bind<[string, Vec2], Snapshot>("Solid.MoveBOMTable", (bomID: string, pos: Vec2) => [bomID, pos]),
   /** MoveBalloon updates a balloon's anchor, elbow, and text positions in sheet mm. */
@@ -2535,6 +2788,8 @@ export const Solid = {
   setEntityPoints: bind<[string, Vec2[], number], Snapshot>("Solid.SetEntityPoints", (id: string, pts: Vec2[], radius: number) => [id, pts, radius]),
   /** SetExplodeFactor smoothly updates the explode slider factor [0, 1] with BodiesOmitted: true. */
   setExplodeFactor: bind<[number], Snapshot>("Solid.SetExplodeFactor", (factor: number) => [factor]),
+  /** SetFlatten explicitly sets live 3D Flat-Pattern state on the active sheet metal part. */
+  setFlatten: bind<[boolean], Snapshot>("Solid.SetFlatten", (flattened: boolean) => [flattened]),
   /** SetSurfaceBodyVisible toggles viewport visibility of a surface body under 曲面实体(N). */
   setSurfaceBodyVisible: bind<[string, boolean], Snapshot>("Solid.SetSurfaceBodyVisible", (surfaceID: string, visible: boolean) => [surfaceID, visible]),
   /** SetUnits changes the active document's display/working unit tag. */
@@ -2545,6 +2800,7 @@ export const Solid = {
   sketchChamfer: bind<[string, string, number, number], Snapshot>("Solid.SketchChamfer", (idA: string, idB: string, d1: number, d2: number) => [idA, idB, d1, d2]),
   /** SketchFillet adds a tangent corner arc between two intersecting lines. */
   sketchFillet: bind<[string, string, number], Snapshot>("Solid.SketchFillet", (idA: string, idB: string, radius: number) => [idA, idB, radius]),
+  sketchedBend: bind<[SheetMetalSketchedBendInput], Snapshot>("Solid.SketchedBend", (in_: SheetMetalSketchedBendInput) => [in_]),
   /** State returns the current snapshot. */
   state: bind<[], Snapshot>("Solid.State", () => []),
   /**
@@ -2562,6 +2818,8 @@ export const Solid = {
   toggleComponentSuppress: bind<[string], Snapshot>("Solid.ToggleComponentSuppress", (compID: string) => [compID]),
   /** ToggleConstruction flips construction mode on the given sketch entity IDs. */
   toggleConstruction: bind<[string[]], Snapshot>("Solid.ToggleConstruction", (ids: string[]) => [ids]),
+  /** ToggleFlatten toggles live 3D Flat-Pattern mode on the active sheet metal part. */
+  toggleFlatten: bind<[], Snapshot>("Solid.ToggleFlatten", () => []),
   /** ToggleMateSuppress toggles suppression of a mate constraint. */
   toggleMateSuppress: bind<[string], Snapshot>("Solid.ToggleMateSuppress", (mateID: string) => [mateID]),
   toggleSuppress: bind<[string], Snapshot>("Solid.ToggleSuppress", (id: string) => [id]),
@@ -2571,6 +2829,7 @@ export const Solid = {
   trimEntityAt: bind<[string, Vec2], Snapshot>("Solid.TrimEntityAt", (entityID: string, clickPt: Vec2) => [entityID, clickPt]),
   /** Undo reverts the last change on the active tab (part, assembly, or drawing). */
   undo: bind<[], Snapshot>("Solid.Undo", () => []),
+  unfold: bind<[SheetMetalBendOpInput], Snapshot>("Solid.Unfold", (in_: SheetMetalBendOpInput) => [in_]),
   /** UpdateBOMCell updates the description override for partName in a BOM table. */
   updateBOMCell: bind<[string, string, string], Snapshot>("Solid.UpdateBOMCell", (bomID: string, partName: string, description: string) => [bomID, partName, description]),
   /** UpdateComponentMeta updates material, density (kg/m^3), and BOM description of a component. */
@@ -2595,8 +2854,14 @@ export const Solid = {
   updateRefCSYS: bind<[string, RefCSYSInput], Snapshot>("Solid.UpdateRefCSYS", (id: string, in_: RefCSYSInput) => [id, in_]),
   /** UpdateRefPoint edits an existing reference point and rebuilds downstream dependents. */
   updateRefPoint: bind<[string, RefPointInput], Snapshot>("Solid.UpdateRefPoint", (id: string, in_: RefPointInput) => [id, in_]),
+  /**
+   * UpdateSheetMetalParams updates part-level sheet metal defaults (Thickness, DefaultBendRadius,
+   * KFactor, BendAllowanceMode, AutoRelief) and rebuilds the part with undo support.
+   */
+  updateSheetMetalParams: bind<[SheetMetalParams], Snapshot>("Solid.UpdateSheetMetalParams", (in_: SheetMetalParams) => [in_]),
   /** UpdateSurfaceFeature edits an existing surface feature and rebuilds history. */
   updateSurfaceFeature: bind<[string, FeatureInput], Snapshot>("Solid.UpdateSurfaceFeature", (id: string, in_: FeatureInput) => [id, in_]),
+  vent: bind<[SheetMetalVentInput], Snapshot>("Solid.Vent", (in_: SheetMetalVentInput) => [in_]),
 } as const;
 
 // ---- Events ----

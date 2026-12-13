@@ -203,6 +203,9 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 				link(f.ID, f.TrimToolID)
 			}
 		}
+		if f.SheetMetal != nil && f.SheetMetal.FixedFace != nil { // Sheet Metal
+			topo(f.ID, f.SheetMetal.FixedFace.TopoID)
+		}
 	}
 	return g
 }

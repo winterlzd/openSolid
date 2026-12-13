@@ -31,6 +31,17 @@ const (
 	FeatRib      FeatureKind = "rib"
 	FeatDraft    FeatureKind = "draft"
 	FeatCombine  FeatureKind = "combine"
+	// Sheet Metal
+	FeatBaseFlange   FeatureKind = "baseFlange"
+	FeatEdgeFlange   FeatureKind = "edgeFlange"
+	FeatMiterFlange  FeatureKind = "miterFlange"
+	FeatHem          FeatureKind = "hem"
+	FeatJog          FeatureKind = "jog"
+	FeatSketchedBend FeatureKind = "sketchedBend"
+	FeatClosedCorner FeatureKind = "closedCorner"
+	FeatVent         FeatureKind = "vent"
+	FeatUnfold       FeatureKind = "unfold"
+	FeatFold         FeatureKind = "fold"
 )
 
 // RefPlane is a user-created reference plane (offset, angle, midplane, 3-pt, etc.).
@@ -189,6 +200,7 @@ type Feature struct {
 	ThickenSide      string      `json:"thickenSide,omitempty"`
 	FlipCut          bool        `json:"flipCut,omitempty"`
 	FlipOffset       bool        `json:"flipOffset,omitempty"`
+	SheetMetal       *SheetMetalFeature `json:"sheetMetal,omitempty"` // Sheet Metal
 	Suppressed       bool        `json:"suppressed"`
 	Hidden           bool        `json:"hidden,omitempty"`
 	Error            string      `json:"error,omitempty"`
@@ -200,6 +212,7 @@ type Document struct {
 	Design        *DesignTable  `json:"design,omitempty"`
 	DimXpert      *DimXpertDoc  `json:"dimXpert,omitempty"`
 	Imported      *ImportedBody `json:"imported,omitempty"`
+	SheetMetal    *SheetMetalParams `json:"sheetMetal,omitempty"` // Sheet Metal
 	Version       int           `json:"version"`
 	Title         string        `json:"title"`
 	Units         string        `json:"units"`
@@ -346,6 +359,7 @@ type BuildResult struct {
 	Warnings        []string
 	Volume          float64
 	Error           string
+	SheetMetal      *SheetMetalBuildState // Sheet Metal
 }
 
 // Rebuild evaluates the history in order up to RollbackAfter: every feature sees
@@ -364,11 +378,11 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 
 	res.Stats.Forced = previous == nil
 	if keepCache {
-		res.cache = &rebuildCache{complete: true}
+		res.cache = &rebuildCache{complete: true, flattened: d.SheetMetal != nil && d.SheetMetal.Flattened}
 		if d.Imported != nil {
 			res.cache.imported = d.Imported.SHA256
 		}
-		if previous != nil && previous.imported != res.cache.imported {
+		if previous != nil && (previous.imported != res.cache.imported || previous.flattened != res.cache.flattened) {
 			previous = nil
 		}
 	}
@@ -423,9 +437,12 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		if res.Stats.FirstChanged == "" {
 			res.Stats.FirstChanged = f.ID
 		}
+		var smOp string
 		if err == nil {
 			if IsSurfaceFeature(f.Kind) {
 				err = d.applySurfaceFeature(f, res)
+			} else if IsSheetMetalFeature(f.Kind) { // Sheet Metal
+				mesh, smOp, err = d.buildSheetMetalFeature(f, res)
 			} else {
 				mesh, err = d.featureMesh(f, res)
 			}
@@ -447,6 +464,9 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			}
 			res.Effects[f.ID] = mesh
 			ops := f.Op
+			if smOp != "" { // Sheet Metal
+				ops = smOp
+			}
 			switch f.Kind {
 			case FeatPattern, FeatCircular:
 				srcOp := res.Ops[f.SourceFeature]
@@ -555,6 +575,19 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 	for _, n := range d.History(res) {
 		if len(n.Children) > 0 {
 			res.ParentChild[n.ID] = n.Children
+		}
+	}
+	// Sheet Metal: finalize flat pattern & apply live Flatten toggle when active.
+	if res.SheetMetal != nil && len(res.Bodies) > 0 {
+		if d.SheetMetal != nil {
+			res.SheetMetal.Params = NormalizeSheetMetalParams(*d.SheetMetal)
+			res.SheetMetal.Flattened = d.SheetMetal.Flattened
+		}
+		if fp, fpErr := ComputeFlatPattern(d, res); fpErr == nil {
+			res.SheetMetal.FlatPattern = fp
+			if res.SheetMetal.Flattened && fp.FlatMesh != nil && len(fp.FlatMesh.Tris) > 0 {
+				res.Bodies = []*Mesh{fp.FlatMesh}
+			}
 		}
 	}
 	// Drop bodies a cut removed entirely.
@@ -885,6 +918,9 @@ func (d *Document) Marshal() ([]byte, error) {
 	if d.DimXpert != nil && !d.DimXpert.HasAnnotations() && !d.DimXpert.ShowToleranceStatus {
 		cp.DimXpert = nil
 	} else if d.DimXpert != nil && d.DimXpert.HasAnnotations() {
+		cp.Version = DocumentVersion
+	}
+	if d.SheetMetal != nil { // Sheet Metal
 		cp.Version = DocumentVersion
 	}
 	return json.MarshalIndent(&cp, "", "  ")

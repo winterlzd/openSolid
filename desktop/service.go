@@ -64,75 +64,76 @@ type DimensionInput struct {
 
 // FeatureInput describes a feature to add, edit, or preview.
 type FeatureInput struct {
-	EditID           string        `json:"editId,omitempty"`
-	Kind             string        `json:"kind"`
-	SketchID         string        `json:"sketchId"`
-	Op               string        `json:"op"`
-	Depth            float64       `json:"depth"`
-	Depth2           float64       `json:"depth2,omitempty"`
-	Reverse          bool          `json:"reverse"`
-	Midplane         bool          `json:"midplane"`
-	Both             bool          `json:"both"`
-	Through          bool          `json:"through"`
-	EndCondition     string        `json:"endCondition,omitempty"`
-	Thin             bool          `json:"thin,omitempty"`
-	ThinType         string        `json:"thinType,omitempty"`
-	ThinThickness    float64       `json:"thinThickness,omitempty"`
-	DraftOutward     bool          `json:"draftOutward,omitempty"`
-	Angle            float64       `json:"angle"`
-	Angle2           float64       `json:"angle2,omitempty"`
-	Axis             string        `json:"axis"`
-	AxisEntityID     string        `json:"axisEntityId,omitempty"`
-	Diameter         float64       `json:"diameter"`
-	Counterbore      float64       `json:"counterbore"`
-	CounterboreDepth float64       `json:"counterboreDepth"`
-	Countersink      float64       `json:"countersink"`
-	CountersinkAngle float64       `json:"countersinkAngle"`
-	HoleType         string        `json:"holeType,omitempty"`
-	HoleStandard     string        `json:"holeStandard,omitempty"`
-	HoleSize         string        `json:"holeSize,omitempty"`
-	SourceFeature    string        `json:"sourceFeature"`
-	Count            int           `json:"count"`
-	Count2           int           `json:"count2,omitempty"`
-	Spacing          cad.Vec3      `json:"spacing"`
-	Spacing2         cad.Vec3      `json:"spacing2,omitempty"`
-	Distance         float64       `json:"distance"`
-	Distance2        float64       `json:"distance2,omitempty"`
-	Radius           float64       `json:"radius"`
-	Edges            []cad.EdgeRef `json:"edges"`
-	Draft            float64       `json:"draft"`
-	Draft2           float64       `json:"draft2,omitempty"`
-	Thickness        float64       `json:"thickness"`
-	Faces            []cad.FaceRef `json:"faces"`
-	TargetFaces      []cad.FaceRef `json:"targetFaces,omitempty"`
-	PathSketchID     string        `json:"pathSketchId"`
-	SecondSketchID   string        `json:"secondSketchId"`
-	ProfileSketchIDs []string      `json:"profileSketchIds,omitempty"`
-	GuideSketchIDs   []string      `json:"guideSketchIds,omitempty"`
-	TwistDeg         float64       `json:"twistDeg,omitempty"`
-	MirrorPlane      string        `json:"mirrorPlane"`
-	MirrorPlaneFace  *cad.FaceRef  `json:"mirrorPlaneFace,omitempty"`
-	Merge            bool          `json:"merge"`
-	ScaleFactor      float64       `json:"scaleFactor"`
-	AxisRef          *cad.EdgeRef  `json:"axisRef,omitempty"`
-	TangentProp      bool          `json:"tangentProp,omitempty"`
-	CombineOp        string        `json:"combineOp,omitempty"`
-	RefPlaneID       string        `json:"refPlaneId,omitempty"`
-	RefAxisID        string        `json:"refAxisId,omitempty"`
-	CapEnds          bool          `json:"capEnds,omitempty"`
-	SurfaceID        string        `json:"surfaceId,omitempty"`
-	SurfaceIDs       []string      `json:"surfaceIds,omitempty"`
-	TrimToolKind     string        `json:"trimToolKind,omitempty"`
-	TrimToolID       string        `json:"trimToolId,omitempty"`
-	TrimMode         string        `json:"trimMode,omitempty"`
-	TrimKeep         bool          `json:"trimKeep,omitempty"`
-	KeepPoints       []cad.Vec3    `json:"keepPoints,omitempty"`
-	TryFormSolid     bool          `json:"tryFormSolid,omitempty"`
-	MergeEntities    bool          `json:"mergeEntities,omitempty"`
-	KnitTolerance    float64       `json:"knitTolerance,omitempty"`
-	ThickenSide      string        `json:"thickenSide,omitempty"`
-	FlipCut          bool          `json:"flipCut,omitempty"`
-	FlipOffset       bool          `json:"flipOffset,omitempty"`
+	EditID           string                 `json:"editId,omitempty"`
+	Kind             string                 `json:"kind"`
+	SketchID         string                 `json:"sketchId"`
+	Op               string                 `json:"op"`
+	Depth            float64                `json:"depth"`
+	Depth2           float64                `json:"depth2,omitempty"`
+	Reverse          bool                   `json:"reverse"`
+	Midplane         bool                   `json:"midplane"`
+	Both             bool                   `json:"both"`
+	Through          bool                   `json:"through"`
+	EndCondition     string                 `json:"endCondition,omitempty"`
+	Thin             bool                   `json:"thin,omitempty"`
+	ThinType         string                 `json:"thinType,omitempty"`
+	ThinThickness    float64                `json:"thinThickness,omitempty"`
+	DraftOutward     bool                   `json:"draftOutward,omitempty"`
+	Angle            float64                `json:"angle"`
+	Angle2           float64                `json:"angle2,omitempty"`
+	Axis             string                 `json:"axis"`
+	AxisEntityID     string                 `json:"axisEntityId,omitempty"`
+	Diameter         float64                `json:"diameter"`
+	Counterbore      float64                `json:"counterbore"`
+	CounterboreDepth float64                `json:"counterboreDepth"`
+	Countersink      float64                `json:"countersink"`
+	CountersinkAngle float64                `json:"countersinkAngle"`
+	HoleType         string                 `json:"holeType,omitempty"`
+	HoleStandard     string                 `json:"holeStandard,omitempty"`
+	HoleSize         string                 `json:"holeSize,omitempty"`
+	SourceFeature    string                 `json:"sourceFeature"`
+	Count            int                    `json:"count"`
+	Count2           int                    `json:"count2,omitempty"`
+	Spacing          cad.Vec3               `json:"spacing"`
+	Spacing2         cad.Vec3               `json:"spacing2,omitempty"`
+	Distance         float64                `json:"distance"`
+	Distance2        float64                `json:"distance2,omitempty"`
+	Radius           float64                `json:"radius"`
+	Edges            []cad.EdgeRef          `json:"edges"`
+	Draft            float64                `json:"draft"`
+	Draft2           float64                `json:"draft2,omitempty"`
+	Thickness        float64                `json:"thickness"`
+	Faces            []cad.FaceRef          `json:"faces"`
+	TargetFaces      []cad.FaceRef          `json:"targetFaces,omitempty"`
+	PathSketchID     string                 `json:"pathSketchId"`
+	SecondSketchID   string                 `json:"secondSketchId"`
+	ProfileSketchIDs []string               `json:"profileSketchIds,omitempty"`
+	GuideSketchIDs   []string               `json:"guideSketchIds,omitempty"`
+	TwistDeg         float64                `json:"twistDeg,omitempty"`
+	MirrorPlane      string                 `json:"mirrorPlane"`
+	MirrorPlaneFace  *cad.FaceRef           `json:"mirrorPlaneFace,omitempty"`
+	Merge            bool                   `json:"merge"`
+	ScaleFactor      float64                `json:"scaleFactor"`
+	AxisRef          *cad.EdgeRef           `json:"axisRef,omitempty"`
+	TangentProp      bool                   `json:"tangentProp,omitempty"`
+	CombineOp        string                 `json:"combineOp,omitempty"`
+	SheetMetal       *cad.SheetMetalFeature `json:"sheetMetal,omitempty"` // Sheet Metal
+	RefPlaneID       string                 `json:"refPlaneId,omitempty"`
+	RefAxisID        string                 `json:"refAxisId,omitempty"`
+	CapEnds          bool                   `json:"capEnds,omitempty"`
+	SurfaceID        string                 `json:"surfaceId,omitempty"`
+	SurfaceIDs       []string               `json:"surfaceIds,omitempty"`
+	TrimToolKind     string                 `json:"trimToolKind,omitempty"`
+	TrimToolID       string                 `json:"trimToolId,omitempty"`
+	TrimMode         string                 `json:"trimMode,omitempty"`
+	TrimKeep         bool                   `json:"trimKeep,omitempty"`
+	KeepPoints       []cad.Vec3             `json:"keepPoints,omitempty"`
+	TryFormSolid     bool                   `json:"tryFormSolid,omitempty"`
+	MergeEntities    bool                   `json:"mergeEntities,omitempty"`
+	KnitTolerance    float64                `json:"knitTolerance,omitempty"`
+	ThickenSide      string                 `json:"thickenSide,omitempty"`
+	FlipCut          bool                   `json:"flipCut,omitempty"`
+	FlipOffset       bool                   `json:"flipOffset,omitempty"`
 }
 
 // FaceGroupView describes a logical B-Rep face group on a tessellated body.
@@ -394,6 +395,7 @@ type Snapshot struct {
 	Tabs           []DocTabSummary      `json:"tabs"`
 	Assembly       *AssemblyView        `json:"assembly,omitempty"`
 	Drawing        *DrawingSheetView    `json:"drawing,omitempty"`
+	SheetMetal     *SheetMetalView      `json:"sheetMetal,omitempty"` // Sheet Metal
 }
 
 type undoFrame struct {
@@ -2607,6 +2609,18 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		ThickenSide:      in.ThickenSide,
 		FlipCut:          in.FlipCut,
 		FlipOffset:       in.FlipOffset,
+		SheetMetal:       in.SheetMetal, // Sheet Metal
+	}
+	if in.SheetMetal != nil { // Sheet Metal
+		cp := *in.SheetMetal
+		if in.SheetMetal.FixedFace != nil {
+			ff := *in.SheetMetal.FixedFace
+			cp.FixedFace = &ff
+		}
+		if len(in.SheetMetal.BendIDs) > 0 {
+			cp.BendIDs = append([]string{}, in.SheetMetal.BendIDs...)
+		}
+		f.SheetMetal = &cp
 	}
 	if in.AxisRef != nil {
 		ref := *in.AxisRef
@@ -2776,7 +2790,13 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		}
 		f.Op = "replace"
 	default:
-		return nil, fmt.Errorf("未知特征类型")
+		if cad.IsSheetMetalFeature(f.Kind) { // Sheet Metal
+			if err := validateSheetMetalFeatureInput(t, f, in); err != nil {
+				return nil, err
+			}
+		} else {
+			return nil, fmt.Errorf("未知特征类型")
+		}
 	}
 	return f, nil
 }
@@ -3406,6 +3426,8 @@ func (s *Solid) featureName(t *docTab, f *cad.Feature) string {
 	default:
 		if sBase, ok := surfaceFeatureBaseName(f.Kind); ok {
 			base = sBase
+		} else if smName := sheetMetalFeatureBaseName(f.Kind); smName != "" { // Sheet Metal
+			base = smName
 		}
 	}
 	n := 1
@@ -3584,6 +3606,7 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	p.DimXpert = buildDimXpertView(t.partDoc, t.partBuild)
 	p.Features = t.partDoc.Summary(t.partBuild)
 	p.FeatureDetails = s.buildFeatureDetails(t, p.Features)
+	p.SheetMetal = buildSheetMetalView(t.partDoc, t.partBuild) // Sheet Metal
 	if !omitBodies {
 		if len(t.partBuild.BodyTess) > 0 {
 			p.Bodies = tessellationsToBodyViews(t.partBuild.BodyTess)
@@ -3701,6 +3724,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		ThickenSide:      f.ThickenSide,
 		FlipCut:          f.FlipCut,
 		FlipOffset:       f.FlipOffset,
+		SheetMetal:       f.SheetMetal, // Sheet Metal
 	}
 }
 

@@ -277,6 +277,10 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		}
 		return mcp.JSONResult(report), nil
 
+	// Sheet Metal
+	case "sheet_metal", "flat_pattern":
+		return a.inspectSheetMetal()
+
 	case "faces":
 		a.svc.mu.Lock()
 		t, rerr := a.svc.requirePartTab()
@@ -963,6 +967,30 @@ func (a *mcpAdapter) handleManageFeature(ctx context.Context, raw json.RawMessag
 		}
 		a.svc.SetVisible(kind, args.FeatureID, vis)
 		return mcp.JSONResult(a.mutationSummary(args.FeatureID)), nil
+
+	// Sheet Metal
+	case "set_flatten":
+		flat := true
+		if args.Visible != nil {
+			flat = *args.Visible
+		} else if len(args.Params) > 0 {
+			var p struct {
+				Flattened *bool `json:"flattened"`
+			}
+			if err := json.Unmarshal(args.Params, &p); err == nil && p.Flattened != nil {
+				flat = *p.Flattened
+			}
+		}
+		if _, err := a.svc.SetFlatten(flat); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
+	case "toggle_flatten":
+		if _, err := a.svc.ToggleFlatten(); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
 
 	default:
 		return nil, mcp.InvalidParamsError("unknown manage_feature action %q", args.Action)
@@ -1743,6 +1771,20 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		metrics = report
+	} else if format == "flat-dxf" { // Sheet Metal
+		if err := a.svc.ExportFlatPatternDXFPath(path); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		if info, err := a.svc.GetFlatPatternInfo(); err == nil {
+			metrics = map[string]any{
+				"width":          round4(info.Width),
+				"height":         round4(info.Height),
+				"area":           round4(info.Area),
+				"bendCount":      info.BendCount,
+				"outerLoopCount": info.OuterLoopCount,
+				"innerLoopCount": info.InnerLoopCount,
+			}
+		}
 	} else if format == "dxf" && kind == DocKindPart {
 		if sketchID == "" {
 			return mcp.ErrorResult("no sketch available to export as DXF"), nil

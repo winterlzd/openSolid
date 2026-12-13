@@ -1875,3 +1875,133 @@ func TestMCPDimXpertAndDrawingGDTWorkflow(t *testing.T) {
 		}
 	}
 }
+
+// Sheet Metal: end-to-end MCP regression covering BaseFlange, EdgeFlange, Vent,
+// Unfold/Cut/Fold, inspect(sheet_metal|flat_pattern) with zero mesh arrays,
+// toggle_flatten, flat-dxf export, and undo/redo.
+func TestMCPSheetMetalWorkflowAndFlatPatternDXF(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+
+	// 1. Create Base Flange (100x60x2 mm, R=2, K=0.5)
+	bf := c.mustTool("create_feature", map[string]any{
+		"kind":       "baseFlange",
+		"plane":      "Front",
+		"thickness":  2.0,
+		"bendRadius": 2.0,
+		"kFactor":    0.5,
+		"profile":    map[string]any{"kind": "rect", "width": 100, "height": 60},
+	})
+	if math.Abs(num(bf, "volume")-12000) > 5 {
+		t.Fatalf("baseFlange volume = %v, want 12000", bf["volume"])
+	}
+
+	// 2. Inspect edges and pick the +X top linear edge
+	edgesRes := c.mustTool("inspect", map[string]any{"what": "edges", "limit": 50})
+	edgesList, _ := edgesRes["edges"].([]any)
+	var rightEdgeID string
+	for _, rawE := range edgesList {
+		em, _ := rawE.(map[string]any)
+		a, _ := em["start"].([]any)
+		b, _ := em["end"].([]any)
+		if len(a) == 3 && len(b) == 3 {
+			ax, az := a[0].(float64), a[2].(float64)
+			bx, bz := b[0].(float64), b[2].(float64)
+			if math.Abs(ax-50) < 0.2 && math.Abs(bx-50) < 0.2 && math.Abs(az-2) < 0.2 && math.Abs(bz-2) < 0.2 {
+				rightEdgeID = str(em, "topoId")
+				break
+			}
+		}
+	}
+	if rightEdgeID == "" {
+		t.Fatalf("could not find +X top edge in inspect(edges): %+v", edgesRes)
+	}
+
+	// 3. Add 90° Edge Flange (30mm, material_inside)
+	ef := c.mustTool("create_feature", map[string]any{
+		"kind":        "edgeFlange",
+		"edgeTopoIds": []string{rightEdgeID},
+		"angle":       90,
+		"length":      30,
+		"position":    "material_inside",
+	})
+	if num(ef, "volume") <= num(bf, "volume") {
+		t.Fatalf("edgeFlange should increase volume: before=%v after=%v", bf["volume"], ef["volume"])
+	}
+
+	// 4. Inspect sheet_metal & flat_pattern (verify compact JSON & ZERO raw mesh arrays)
+	_, failed, rawText := c.callTool("inspect", map[string]any{"what": "flat_pattern"})
+	if failed {
+		t.Fatalf("inspect(flat_pattern) failed: %s", rawText)
+	}
+	for _, forbidden := range []string{`"positions"`, `"normals"`, `"verts"`, `"tris"`} {
+		if strings.Contains(rawText, forbidden) {
+			t.Fatalf("inspect(flat_pattern) leaked raw mesh field %s", forbidden)
+		}
+	}
+	smInfo := c.mustTool("inspect", map[string]any{"what": "sheet_metal"})
+	fpMap, _ := smInfo["flatPattern"].(map[string]any)
+	if fpMap == nil || num(fpMap, "bendCount") != 1 {
+		t.Fatalf("unexpected flatPattern: %+v", smInfo)
+	}
+	wantFlatW := 100.0 + 30.0 - cad.ComputeBendDeduction(cad.DefaultSheetMetalParams(), 2.0, 90.0)
+	if math.Abs(num(fpMap, "width")-wantFlatW) > 0.6 {
+		t.Fatalf("MCP flatPattern width = %.3f, want %.3f", num(fpMap, "width"), wantFlatW)
+	}
+
+	// 5. Toggle Flatten ON -> verify inspect(check) valid & Z thickness = 2mm -> Toggle OFF
+	c.mustTool("manage_feature", map[string]any{"action": "toggle_flatten"})
+	chkFlat := c.mustTool("inspect", map[string]any{"what": "check"})
+	if chkFlat["valid"] != true {
+		t.Fatalf("flattened sheet check failed: %+v", chkFlat)
+	}
+	smFlat := c.mustTool("inspect", map[string]any{"what": "sheet_metal"})
+	if smFlat["flattened"] != true {
+		t.Fatalf("expected flattened=true after toggle_flatten: %+v", smFlat)
+	}
+	c.mustTool("manage_feature", map[string]any{"action": "set_flatten", "visible": false})
+
+	// 6. Unfold -> Cut across bend -> Fold via build_part batch
+	c.mustTool("build_part", map[string]any{
+		"ops": []any{
+			map[string]any{"type": "feature", "params": map[string]any{"kind": "unfold", "allBends": true}},
+			map[string]any{"type": "feature", "params": map[string]any{
+				"kind": "extrude", "op": "cut", "plane": "Front", "depth": 10, "midplane": true,
+				"profile": map[string]any{"kind": "circle", "center": []float64{48, 0}, "radius": 6},
+			}},
+			map[string]any{"type": "feature", "params": map[string]any{"kind": "fold", "allBends": true}},
+		},
+	})
+	postCutMass := c.mustTool("inspect", map[string]any{"what": "mass"})
+	postCutVol := num(postCutMass, "volume")
+	if postCutVol >= num(ef, "volume")-100 {
+		t.Fatalf("unfold+cut+fold should reduce volume noticeably: before=%v after=%v", ef["volume"], postCutVol)
+	}
+
+	// 7. Export Flat Pattern 2D DXF
+	dxfPath := filepath.Join(t.TempDir(), "bracket-flat.dxf")
+	exp := c.mustTool("export", map[string]any{"format": "flat-dxf", "path": dxfPath})
+	if num(exp, "bytes") < 200 {
+		t.Fatalf("exported flat-dxf too small: %+v", exp)
+	}
+	dxfBytes, err := os.ReadFile(dxfPath)
+	if err != nil {
+		t.Fatalf("read exported flat-dxf: %v", err)
+	}
+	dxfStr := string(dxfBytes)
+	for _, tok := range []string{"OUTER_PROFILE", "INNER_CUTOUTS", "BEND_UP", "BEND_NOTES", "BOUNDING_BOX"} {
+		if !strings.Contains(dxfStr, tok) {
+			t.Errorf("exported flat-dxf missing %q", tok)
+		}
+	}
+
+	// 8. Undo & Redo
+	u := c.mustTool("workspace", map[string]any{"action": "undo"})
+	if num(u, "volume") <= postCutVol {
+		t.Fatalf("undo should restore pre-cut volume: undo=%v postCut=%v", u["volume"], postCutVol)
+	}
+	r := c.mustTool("workspace", map[string]any{"action": "redo"})
+	if math.Abs(num(r, "volume")-postCutVol) > 1.0 {
+		t.Fatalf("redo should restore post-cut volume: redo=%v postCut=%v", r["volume"], postCutVol)
+	}
+}
