@@ -119,3 +119,83 @@ func TestSolidSurfaceRPCUndoRedoSaveLoad(t *testing.T) {
 		t.Fatalf("reloaded part mismatch: solids=%d vol=%.2f", len(loaded.Bodies), loaded.Volume)
 	}
 }
+
+func TestSketchAndRefPlaneOnPlanarSurfaceFace(t *testing.T) {
+	s := newSolid()
+
+	// Create a planar surface at Z=15 (on an offset RefPlane of Front).
+	rpSnap, err := s.AddRefPlane(RefPlaneInput{
+		Kind:   "offset",
+		Base:   "Front",
+		Offset: 15,
+	})
+	if err != nil {
+		t.Fatalf("AddRefPlane(Front+15): %v", err)
+	}
+	rpID := rpSnap.RefPlanes[0].ID
+
+	if _, err := s.BeginSketchOnPlane(SketchSupportInput{Kind: "refPlane", ID: rpID}); err != nil {
+		t.Fatalf("BeginSketchOnPlane(refPlane): %v", err)
+	}
+	if _, err := s.AddRectangle(cad.V2(10, 10), cad.V2(50, 40)); err != nil {
+		t.Fatalf("AddRectangle: %v", err)
+	}
+	snap, err := s.FinishSketch()
+	if err != nil {
+		t.Fatalf("FinishSketch: %v", err)
+	}
+	skID := snap.Sketches[0].ID
+
+	snap, err = s.AddSurfaceFeature(FeatureInput{
+		Kind:     "surface:planar",
+		SketchID: skID,
+	})
+	if err != nil {
+		t.Fatalf("AddSurfaceFeature(planar): %v", err)
+	}
+	if len(snap.SurfaceBodies) != 1 || len(snap.SurfaceBodies[0].FaceGroups) == 0 {
+		t.Fatalf("expected 1 planar surface body with face groups")
+	}
+	surfFace := snap.SurfaceBodies[0].FaceGroups[0]
+	if surfFace.TopoID == "" {
+		t.Fatalf("surface face missing TopoID")
+	}
+
+	// 1. BeginSketchOnPlane directly on the planar surface face TopoID.
+	skSnap, err := s.BeginSketchOnPlane(SketchSupportInput{
+		Kind:   "face",
+		TopoID: surfFace.TopoID,
+		Origin: surfFace.Center,
+		Normal: surfFace.Normal,
+	})
+	if err != nil {
+		t.Fatalf("BeginSketchOnPlane on planar surface face failed: %v", err)
+	}
+	if len(skSnap.Sketches) < 2 {
+		t.Fatalf("expected new sketch on planar surface face")
+	}
+	skOrigin := skSnap.Sketches[len(skSnap.Sketches)-1].Plane.Origin
+	if math.Abs(skOrigin.X) > 1e-4 || math.Abs(skOrigin.Y) > 1e-4 || math.Abs(skOrigin.Z-15) > 1e-4 {
+		t.Fatalf("expected projected world origin (0,0,15), got %+v", skOrigin)
+	}
+	if _, err := s.FinishSketch(); err != nil {
+		t.Fatalf("FinishSketch on surface face: %v", err)
+	}
+
+	// 2. AddRefPlane offset from the planar surface face TopoID.
+	offSnap, err := s.AddRefPlane(RefPlaneInput{
+		Kind:     "offset",
+		BaseFace: &cad.FaceRef{TopoID: cad.TopoID(surfFace.TopoID), Point: surfFace.Center, Normal: surfFace.Normal},
+		Offset:   10,
+	})
+	if err != nil {
+		t.Fatalf("AddRefPlane on planar surface face failed: %v", err)
+	}
+	if len(offSnap.RefPlanes) < 2 {
+		t.Fatalf("expected 2 ref planes, got %d", len(offSnap.RefPlanes))
+	}
+	gotZ := offSnap.RefPlanes[len(offSnap.RefPlanes)-1].Origin.Z
+	if math.Abs(gotZ-25) > 1e-3 && math.Abs(gotZ-5) > 1e-3 {
+		t.Fatalf("expected offset RefPlane at Z=25 or Z=5, got Z=%.4f", gotZ)
+	}
+}

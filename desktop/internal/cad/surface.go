@@ -147,6 +147,11 @@ func isMeshClosed(m *Mesh) bool {
 	return true
 }
 
+// AllResultMeshes returns all solid and surface meshes currently alive in res.
+func AllResultMeshes(res *BuildResult) []*Mesh {
+	return allResultMeshes(res)
+}
+
 // allResultMeshes returns all solid and surface meshes currently alive in res.
 func allResultMeshes(res *BuildResult) []*Mesh {
 	if res == nil {

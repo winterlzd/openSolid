@@ -1032,7 +1032,7 @@ func (s *Solid) BeginSketchOnPlane(support SketchSupportInput) (Snapshot, error)
 			if t.partBuild == nil {
 				t.partBuild = t.partDoc.Rebuild()
 			}
-			sf, err := cad.ResolvePlanarFace(t.partBuild.Bodies, cad.TopoID(support.TopoID))
+			sf, err := cad.ResolvePlanarFace(cad.AllResultMeshes(t.partBuild), cad.TopoID(support.TopoID))
 			if err != nil {
 				s.mu.Unlock()
 				return Snapshot{}, err

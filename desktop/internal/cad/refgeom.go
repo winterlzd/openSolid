@@ -16,7 +16,7 @@ func BuildRefPlane(d *Document, res *BuildResult, rp *RefPlane) error {
 				if res == nil {
 					return Plane{}, fmt.Errorf("缺少支撑实体")
 				}
-				sf, err := ResolvePlanarFace(res.Bodies, rp.BaseFace.TopoID)
+				sf, err := ResolvePlanarFace(allResultMeshes(res), rp.BaseFace.TopoID)
 				if err != nil {
 					return Plane{}, err
 				}
