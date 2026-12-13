@@ -177,7 +177,7 @@ func (a *mcpAdapter) handleInspectSnapshot(ctx context.Context, args mcpInspectA
 
 	// 1. Try live WebGL / SVG viewport capture if GUI window is attached (except section or forced software).
 	if req.Source != "software" && req.View != "section" {
-		if live, ok := a.captureLiveViewport(ctx, req); ok {
+		if live, ok := a.captureLiveViewport(ctx, req, docID, rev); ok {
 			mimeType = live.MimeType
 			rawBytes = live.Raw
 			if live.Width > 0 {
@@ -238,7 +238,7 @@ type decodedLiveCapture struct {
 	View     string
 }
 
-func (a *mcpAdapter) captureLiveViewport(ctx context.Context, req snapshotRequest) (decodedLiveCapture, bool) {
+func (a *mcpAdapter) captureLiveViewport(ctx context.Context, req snapshotRequest, expectedDocID string, expectedRev int) (decodedLiveCapture, bool) {
 	appReg.mu.Lock()
 	attached := appReg.svc == a.svc && len(appReg.windows) > 0
 	appReg.mu.Unlock()
@@ -251,13 +251,15 @@ func (a *mcpAdapter) captureLiveViewport(ctx context.Context, req snapshotReques
 	}
 
 	optsJSON, err := json.Marshal(map[string]any{
-		"view":       req.View,
-		"width":      req.Width,
-		"height":     req.Height,
-		"format":     req.Format,
-		"quality":    float64(req.Quality) / 100.0,
-		"keepCamera": req.KeepCamera,
-		"fit":        req.View != "current",
+		"view":             req.View,
+		"width":            req.Width,
+		"height":           req.Height,
+		"format":           req.Format,
+		"quality":          float64(req.Quality) / 100.0,
+		"keepCamera":       req.KeepCamera,
+		"fit":              req.View != "current",
+		"expectedDocId":    expectedDocID,
+		"expectedRevision": expectedRev,
 	})
 	if err != nil {
 		return decodedLiveCapture{}, false
@@ -673,19 +675,24 @@ func render3DViewport(img *image.RGBA, rect image.Rectangle, meshes []snapMesh, 
 				continue
 			}
 			v0, v1, v2 := m.Verts[tri[0]], m.Verts[tri[1]], m.Verts[tri[2]]
-			if section {
-				// Skip triangles whose centroid is on the clipped (+normal) side.
-				c := v0.Add(v1).Add(v2).Scale(1.0 / 3.0)
-				if c.Sub(secOrigin).Dot(secNormal) > 0 {
-					continue
-				}
-			}
 			n := v1.Sub(v0).Cross(v2.Sub(v0))
 			nLen := n.Len()
 			if nLen < 1e-12 {
 				continue
 			}
 			n = n.Scale(1.0 / nLen)
+
+			// Exact Sutherland-Hodgman plane clipping in section view (keeps (p-origin)·normal <= 0).
+			var clipped [][3]cad.Vec3
+			if section {
+				clipped = clipTriToHalfSpace(v0, v1, v2, secOrigin, secNormal)
+				if len(clipped) == 0 {
+					continue
+				}
+			} else {
+				clipped = [][3]cad.Vec3{{v0, v1, v2}}
+			}
+
 			facing := n.Dot(viewDir)
 			col := sm.color
 			shadeN := n
@@ -711,10 +718,12 @@ func render3DViewport(img *image.RGBA, rect image.Rectangle, meshes []snapMesh, 
 			b := clampByte((col[2]*lit + spec) * 255)
 			triColor := color.RGBA{r, g, b, 255}
 
-			x0, y0, z0 := project(v0)
-			x1, y1, z1 := project(v1)
-			x2, y2, z2 := project(v2)
-			rasterTri(img, rect, zbuf, x0, y0, z0, x1, y1, z1, x2, y2, z2, triColor)
+			for _, ct := range clipped {
+				x0, y0, z0 := project(ct[0])
+				x1, y1, z1 := project(ct[1])
+				x2, y2, z2 := project(ct[2])
+				rasterTri(img, rect, zbuf, x0, y0, z0, x1, y1, z1, x2, y2, z2, triColor)
+			}
 
 			// Record dihedral crease edges when no explicit EdgeGroups are provided.
 			if len(sm.edges) == 0 {
@@ -744,8 +753,9 @@ func render3DViewport(img *image.RGBA, rect image.Rectangle, meshes []snapMesh, 
 				for i := 0; i+1 < len(poly); i++ {
 					p0, p1 := poly[i], poly[i+1]
 					if section {
-						mid := p0.Add(p1).Scale(0.5)
-						if mid.Sub(secOrigin).Dot(secNormal) > 0 {
+						var ok bool
+						p0, p1, ok = clipSegmentToHalfSpace(p0, p1, secOrigin, secNormal)
+						if !ok {
 							continue
 						}
 					}
@@ -758,13 +768,91 @@ func render3DViewport(img *image.RGBA, rect image.Rectangle, meshes []snapMesh, 
 			const creaseCos = 0.88 // ~28 deg
 			for k, ei := range creaseEdges {
 				if !ei.has1 || ei.n0.Dot(ei.n1) < creaseCos {
-					x0, y0, z0 := project(m.Verts[k.a])
-					x1, y1, z1 := project(m.Verts[k.b])
+					p0, p1 := m.Verts[k.a], m.Verts[k.b]
+					if section {
+						var ok bool
+						p0, p1, ok = clipSegmentToHalfSpace(p0, p1, secOrigin, secNormal)
+						if !ok {
+							continue
+						}
+					}
+					x0, y0, z0 := project(p0)
+					x1, y1, z1 := project(p1)
 					drawZLine(img, rect, zbuf, x0, y0, z0+zBias, x1, y1, z1+zBias, edgeCol)
 				}
 			}
 		}
 	}
+}
+
+func clipTriToHalfSpace(v0, v1, v2, origin, normal cad.Vec3) [][3]cad.Vec3 {
+	// Keeps the half-space where signed distance d = (p - origin)·normal <= 0.
+	in := [3]cad.Vec3{v0, v1, v2}
+	var out [4]cad.Vec3
+	nOut := 0
+	const eps = 1e-9
+	for i := 0; i < 3; i++ {
+		a := in[i]
+		b := in[(i+1)%3]
+		da := a.Sub(origin).Dot(normal)
+		db := b.Sub(origin).Dot(normal)
+		aIn := da <= eps
+		bIn := db <= eps
+		if aIn {
+			out[nOut] = a
+			nOut++
+		}
+		if aIn != bIn {
+			denom := da - db
+			if math.Abs(denom) > 1e-12 {
+				t := da / denom
+				if t < 0 {
+					t = 0
+				} else if t > 1 {
+					t = 1
+				}
+				out[nOut] = a.Add(b.Sub(a).Scale(t))
+				nOut++
+			}
+		}
+	}
+	if nOut < 3 {
+		return nil
+	}
+	if nOut == 3 {
+		return [][3]cad.Vec3{{out[0], out[1], out[2]}}
+	}
+	return [][3]cad.Vec3{
+		{out[0], out[1], out[2]},
+		{out[0], out[2], out[3]},
+	}
+}
+
+func clipSegmentToHalfSpace(a, b, origin, normal cad.Vec3) (cad.Vec3, cad.Vec3, bool) {
+	const eps = 1e-9
+	da := a.Sub(origin).Dot(normal)
+	db := b.Sub(origin).Dot(normal)
+	if da > eps && db > eps {
+		return cad.Vec3{}, cad.Vec3{}, false
+	}
+	if da <= eps && db <= eps {
+		return a, b, true
+	}
+	denom := da - db
+	if math.Abs(denom) <= 1e-12 {
+		return a, b, da <= eps
+	}
+	t := da / denom
+	if t < 0 {
+		t = 0
+	} else if t > 1 {
+		t = 1
+	}
+	p := a.Add(b.Sub(a).Scale(t))
+	if da > eps {
+		return p, b, true
+	}
+	return a, p, true
 }
 
 func rasterTri(img *image.RGBA, rect image.Rectangle, zbuf []float64,

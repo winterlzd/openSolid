@@ -3088,7 +3088,38 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 		if args.IncludeIso != nil {
 			incIso = *args.IncludeIso
 		}
-		snap, err := a.svc.CreateStandard3Views(args.SourceDocID, incIso)
+		srcID := strings.TrimSpace(args.SourceDocID)
+		// Infer sourceDocId from active drawing views (or workspace) if omitted, and
+		// avoid stacking duplicate standard views when the active sheet already has them.
+		a.svc.mu.Lock()
+		if dt := a.svc.ws.activeTab(); dt != nil && dt.kind == DocKindDrawing && dt.drwDoc != nil {
+			if sh := dt.drwDoc.Sheet(dt.activeSheetID); sh != nil {
+				if srcID == "" {
+					for _, v := range sh.Views {
+						if v.SourceDocID != "" {
+							srcID = v.SourceDocID
+							break
+						}
+					}
+				}
+				if len(sh.Views) >= 3 {
+					sameSrc := true
+					for _, v := range sh.Views {
+						if srcID != "" && v.SourceDocID != "" && v.SourceDocID != srcID {
+							sameSrc = false
+							break
+						}
+					}
+					if sameSrc {
+						summary := a.mutationSummaryLocked("")
+						a.svc.mu.Unlock()
+						return mcp.JSONResult(summary), nil
+					}
+				}
+			}
+		}
+		a.svc.mu.Unlock()
+		snap, err := a.svc.CreateStandard3Views(srcID, incIso)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
