@@ -2,6 +2,12 @@
 
 更新日期：2026-12-12。开发、构建、缓存和平台约定继续以 [AGENTS.md](AGENTS.md) 为准；本文件记录当前能力、实际验证和剩余问题，不将规划视为已实现功能。
 
+## 2026-12-12 Desktop 移植合入：草图原点投影/MCP 压缩、3D 草图、高级零件、工程图详图、装配标准件与焊件
+
+- 已实现 — 在保留 `version2`（`3e76760`）全部 OCCT 精确几何、制造、装配、工程图与交换能力的前提下，按序合入 6 个功能模块：`3c8d4b9`（实体与开放曲面平面草图全局原点投影及 `flattenMCPParams` 工具模式压缩）、`1257801`（3D 草图与 2D 草图抛物线/圆锥曲线/部分椭圆/中心点圆弧槽/文字/分割/动态镜像/变换/草图块/完全定义）、`57073a2`（螺旋/投影/组合 3D 曲线、边界/曲线阵列/草图阵列/分割线/螺纹/圆顶/包覆/多实体操作/非均匀缩放/变半径与完全圆角、12 种标准材质库、拔模/斑马纹/曲率评估，并统一 2D 草图、3D 草图与 3D 曲线作为扫描/放样路径与引导线）、`188cffe`（工程图辅助/断裂/剪裁/局部剖/交替位置视图、阶梯/半剖/旋转剖、切线模式、剖面线、纵坐标/倒角标注、模型项目导入、焊接/孔标注/中心线/孔表/修订表及 SVG/R2007 UTF-8 DXF/矢量 PDF 导出）、`c4433be`（ISO/GB 标准件库、装配体切除与孔系列、镜像/替换/随配合复制/特征驱动阵列、间隙与孔对齐检查及轮廓中心/槽口/铰链/线性耦合配合）、`c1c346c`（焊件结构构件型材库、修剪延伸、顶端盖、角撑板、切割清单与工程图切割清单表）。同时在服务快照与 MCP 检查路径补充锁内深拷贝，避免释放互斥锁后共享可变切片或指针。
+- 已验证 — macOS arm64 复用 OCCT 7.9.3 缓存重建暂存 `opensolid-occt` 及 27 个运行库；`cd desktop && bun run generate`、`OPEN_SOLID_OCCT_WORKER="$PWD/resources/darwin-arm64/occt/opensolid-occt" go test -race -count=1 ./...` 全 5 包（`desktop` 174.99 s、`internal/cad` 101.45 s、`internal/exchange` 184.07 s、`internal/formula` 1.44 s、`internal/mcp` 1.58 s）、`go vet ./...`、`bun run typecheck`、`bun run build:web` 均通过。MCP `tools/list` 保持 11 项、8,135 字节（约 2,033 tokens，低于 10,240 字节上限，零原始网格数组）。`bun run build` 生成 `openSolid.app`（67.5 MB）与 `opensolid-0.6.0-arm64.dmg`（17.5 MB），通过 `codesign --verify --deep --strict`、`hdiutil verify` 及 `OPEN_SOLID_TEST_PACKAGED=1` 的 `TestPackagedDesktopSmoke`（24.57 s，确认 `occt:true` 与 67 项原生视口状态检查）。
+- 仍待验收 — 六个新增移植模块的完整前端交互仍待真实桌面窗口人工逐项验收；新增网格类特征（如边界、圆顶、包覆、焊件结构构件、装配体切除）尚未接入 OCCT 精确 B-Rep 导出。Windows 与 Linux 仅在 GitHub Actions 验证。
+
 ## 2026-12-12 Desktop R6 表面粗糙度、图框与工程图 DXF
 
 - 已实现 — [安装板表面要求](desktop/testdata/r6/surface-finish.osdrw)展示四个二维关联粗糙度符号、六个既有基准及公差框和六个尺寸。普通投影视图支持 Ra/Rz/Rq/Rt、上下限、纹理、全周、工艺与余量。添加、编辑、拖动、改挂、删除和撤销均经服务端校验。仅含粗糙度时才需要相应的 v10 格式。标题栏、投影符号及图框分区共用纸面布局。图纸 DXF 调整为 R2007 UTF-8，补充图层表、实体所有者、文字方向与对齐、单位和完整标题栏。MCP 沿用 `drawing.control`、`inspect`、`update_sheet`，支持预览、过期保护和标题字段局部编辑。
