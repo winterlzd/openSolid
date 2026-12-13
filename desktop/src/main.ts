@@ -80,6 +80,7 @@ import {
 import { DrawingCanvas, type DrawingTool } from "./drawing_canvas";
 import { SketchController, toRelationInputs, type Tool } from "./sketch";
 import { constraintsOf, entitiesOf } from "./doc";
+import { sectionPlaneNormal, type SectionPresetPlane } from "./section_math";
 import {
   cycleDocTab,
   docKindLabel,
@@ -186,6 +187,7 @@ import {
   showViewOrientationPopup,
   startInlineTreeRename,
   toast,
+  formatUnitValue,
   toUserUnit,
   unitLabel,
   unitSystemToUnitTag,
@@ -285,7 +287,10 @@ let sectionCfg: SectionViewConfig = {
   normal: { x: 0, y: 0, z: 1 },
   offset: 0,
   flipped: false,
+  editing: false,
 };
+let asmSectionSeq = 0;
+let asmSectionDragPreviewing = false;
 let refPlaneDraft = { base: "Front", baseFace: undefined as FaceRef | undefined, offset: 20, flip: false, count: 1 };
 
 let datumEditor: DatumEditor | null = null;
@@ -863,6 +868,29 @@ const vp = new Viewport(canvas, overlay, {
     if (committed) {
       renderProps();
     }
+  },
+
+  onSectionOffsetDrag(offset, committed) {
+    if (!sectionCfg.enabled) return;
+    sectionCfg = { ...sectionCfg, offset };
+    const offEl = document.querySelector<HTMLInputElement>("#sec-off");
+    if (offEl) offEl.value = String(toUserUnit(offset, currentUnits()));
+    if (snap?.docType === "assembly") {
+      if (!committed) {
+        if (!asmSectionDragPreviewing) {
+          asmSectionDragPreviewing = true;
+          ++asmSectionSeq;
+          vp.setAssemblySection(null);
+        }
+      } else {
+        asmSectionDragPreviewing = false;
+        void applyAssemblySectionSlice();
+      }
+    }
+  },
+
+  formatSectionOffset(offsetMm) {
+    return formatUnitValue(offsetMm, currentUnits());
   },
 
   onViewChange({ name }) {
@@ -1833,7 +1861,9 @@ function resetTransientWorkspaceState() {
   selectedTreePrimary = "";
   confirmAtCursor = null;
   interferenceSelectedPair = null;
-  sectionCfg = { ...sectionCfg, enabled: false };
+  sectionCfg = { ...sectionCfg, enabled: false, editing: false };
+  asmSectionDragPreviewing = false;
+  ++asmSectionSeq;
   vp.clearGhostPreview();
   vp.setDraftAnalysis(null);
   vp.setEvalShadingMode("none");
@@ -2048,6 +2078,10 @@ function render() {
   if (evalPanel !== "pmi" && pmiEditor) closeSizeEditor();
   if (evalPanel !== "datum" && datumEditor) closeDatumEditor();
   if (evalPanel !== "measure") vp.setWitnesses([]);
+  if (sectionCfg.enabled && !!sectionCfg.editing !== (evalPanel === "section")) {
+    sectionCfg = { ...sectionCfg, editing: evalPanel === "section" };
+    vp.setSectionView(sectionCfg);
+  }
   const mass = evalPanel === "exact" ? exactResult?.massProperties :
     asmPanel === "asmMass" ? asmMassResult : evalPanel === "mass" ? massResult : null;
   const massFrame = evalPanel === "exact" ? exactResult?.frameId : measureFrameId;
@@ -2223,7 +2257,7 @@ function render() {
     sketch3d.sync(docType === "part" ? snap : null); // port-sketch3d
 
     if (docType === "assembly") {
-      const dragAllowed = evalPanel !== "measure" && (asmPanel === null || (asmPanel === "move" && moveDraft.freeDrag));
+      const dragAllowed = evalPanel !== "measure" && evalPanel !== "section" && (asmPanel === null || (asmPanel === "move" && moveDraft.freeDrag));
       vp.setAssemblyDragEnabled(dragAllowed);
       vp.highlightComponents(selectedAsmCompIds);
       vp.highlightInterferencePair(interferenceSelectedPair);
@@ -3325,14 +3359,18 @@ function renderProps() {
   if (evalPanel === "section") {
     managerTab = "props";
     renderManagerTabsOnly();
+    const presetPlane: SectionPresetPlane =
+      sectionCfg.plane === "Top" || sectionCfg.plane === "Right" || sectionCfg.plane === "Left"
+        ? sectionCfg.plane
+        : "Front";
     renderSectionPanel(
       panel,
-      { plane: sectionCfg.plane as "Front" | "Top" | "Right", offset: sectionCfg.offset, flip: sectionCfg.flipped },
+      { plane: presetPlane, offset: sectionCfg.offset, flip: sectionCfg.flipped },
       units,
       {
         update(patch) {
-          const pl = (patch.plane ?? sectionCfg.plane) as "Front" | "Top" | "Right";
-          const normal = pl === "Top" ? { x: 0, y: 1, z: 0 } : pl === "Right" ? { x: 1, y: 0, z: 0 } : { x: 0, y: 0, z: 1 };
+          const pl: SectionPresetPlane = patch.plane ?? presetPlane;
+          const normal = sectionPlaneNormal(pl);
           const nextOffset = patch.offset !== undefined
             ? patch.offset
             : pl !== sectionCfg.plane
@@ -3344,23 +3382,28 @@ function renderProps() {
             normal,
             offset: nextOffset,
             flipped: patch.flip ?? sectionCfg.flipped,
+            editing: true,
           };
+          asmSectionDragPreviewing = false;
+          vp.setSectionView(sectionCfg);
           if (snap?.docType === "assembly") {
             void applyAssemblySectionSlice();
-          } else {
-            vp.setSectionView(sectionCfg);
           }
           renderProps();
         },
         ok() {
           evalPanel = null;
+          sectionCfg = { ...sectionCfg, editing: false };
+          vp.setSectionView(sectionCfg);
           managerTab = "tree";
           confirmAtCursor = null;
           render();
         },
         cancel() {
           evalPanel = null;
-          sectionCfg = { ...sectionCfg, enabled: false };
+          sectionCfg = { ...sectionCfg, enabled: false, editing: false };
+          asmSectionDragPreviewing = false;
+          ++asmSectionSeq;
           vp.setSectionView(null);
           vp.setAssemblySection(null);
           managerTab = "tree";
@@ -3680,7 +3723,13 @@ function renderConfirmCornerOverlay() {
         confirmAtCursor = null;
         if (snap?.sketch || snap?.sketch3d) void runCommand("sketch:finish"); // port-sketch3d
         else if (draft) void commitFeature();
-        else if (evalPanel === "section") { evalPanel = null; managerTab = "tree"; render(); }
+        else if (evalPanel === "section") {
+          evalPanel = null;
+          sectionCfg = { ...sectionCfg, editing: false };
+          vp.setSectionView(sectionCfg);
+          managerTab = "tree";
+          render();
+        }
         else if (evalPanel === "refPlane") void commitRefPlanes();
         else if (evalPanel === "datum") void datumEditor?.accept();
         else if (evalPanel === "pmi") void pmiEditor?.accept();
@@ -3691,8 +3740,11 @@ function renderConfirmCornerOverlay() {
         else if (draft) cancelFeaturePM();
         else if (evalPanel === "section") {
           evalPanel = null;
-          sectionCfg = { ...sectionCfg, enabled: false };
+          sectionCfg = { ...sectionCfg, enabled: false, editing: false };
+          asmSectionDragPreviewing = false;
+          ++asmSectionSeq;
           vp.setSectionView(null);
+          vp.setAssemblySection(null);
           managerTab = "tree";
           render();
         } else if (evalPanel === "refPlane" || evalPanel === "datum" || evalPanel === "pmi") {
@@ -4514,17 +4566,19 @@ async function runCommand(id: string) {
       }
       if (sub === "section") {
         if (sectionCfg.enabled && evalPanel !== "section") {
-          sectionCfg = { ...sectionCfg, enabled: false };
+          sectionCfg = { ...sectionCfg, enabled: false, editing: false };
+          asmSectionDragPreviewing = false;
+          ++asmSectionSeq;
           vp.setSectionView(null);
           vp.setAssemblySection(null);
           renderHeadsUp();
         } else {
           const offset = sectionCfg.enabled ? sectionCfg.offset : computeDefaultSectionOffset(sectionCfg.normal);
-          sectionCfg = { ...sectionCfg, enabled: true, offset };
+          sectionCfg = { ...sectionCfg, enabled: true, offset, editing: true };
+          asmSectionDragPreviewing = false;
+          vp.setSectionView(sectionCfg);
           if (snap?.docType === "assembly") {
             void applyAssemblySectionSlice();
-          } else {
-            vp.setSectionView(sectionCfg);
           }
           evalPanel = "section";
           asmPanel = null;
@@ -5114,11 +5168,11 @@ async function runCommand(id: string) {
 
       case "evaluate:section": {
         const offset = sectionCfg.enabled ? sectionCfg.offset : computeDefaultSectionOffset(sectionCfg.normal);
-        sectionCfg = { ...sectionCfg, enabled: true, offset };
+        sectionCfg = { ...sectionCfg, enabled: true, offset, editing: true };
+        asmSectionDragPreviewing = false;
+        vp.setSectionView(sectionCfg);
         if (snap?.docType === "assembly") {
           void applyAssemblySectionSlice();
-        } else {
-          vp.setSectionView(sectionCfg);
         }
         evalPanel = "section";
         asmPanel = null;
@@ -5184,6 +5238,11 @@ async function runCommand(id: string) {
 }
 
 function computeDefaultSectionOffset(normal: { x: number; y: number; z: number }): number {
+  const n = new THREE.Vector3(normal.x, normal.y, normal.z).normalize();
+  const vpCenter = vp.getModelBoundsCenter();
+  if (vpCenter) {
+    return Number(new THREE.Vector3(vpCenter.x, vpCenter.y, vpCenter.z).dot(n).toFixed(2));
+  }
   const box = new THREE.Box3();
   let any = false;
   for (const b of cachedBodies) {
@@ -5194,7 +5253,6 @@ function computeDefaultSectionOffset(normal: { x: number; y: number; z: number }
   }
   if (!any || box.isEmpty()) return 0;
   const center = box.getCenter(new THREE.Vector3());
-  const n = new THREE.Vector3(normal.x, normal.y, normal.z).normalize();
   return Number(center.dot(n).toFixed(2));
 }
 
@@ -5549,7 +5607,9 @@ function onKey(e: KeyboardEvent) {
         curve3DDraft = null;
       }
       if (evalPanel === "section") {
-        sectionCfg = { ...sectionCfg, enabled: false };
+        sectionCfg = { ...sectionCfg, enabled: false, editing: false };
+        asmSectionDragPreviewing = false;
+        ++asmSectionSeq;
         vp.setSectionView(null);
         vp.setAssemblySection(null);
       }
@@ -5593,7 +5653,16 @@ function onKey(e: KeyboardEvent) {
     if (evalPanel === "pmi") { e.preventDefault(); void pmiEditor?.accept(); return; }
     if (evalPanel === "datum") { e.preventDefault(); void datumEditor?.accept(); return; }
     if (evalPanel === "refPlane") { e.preventDefault(); void commitRefPlanes(); return; }
-    if (evalPanel === "section") { e.preventDefault(); evalPanel = null; managerTab = "tree"; confirmAtCursor = null; render(); return; }
+    if (evalPanel === "section") {
+      e.preventDefault();
+      evalPanel = null;
+      sectionCfg = { ...sectionCfg, editing: false };
+      vp.setSectionView(sectionCfg);
+      managerTab = "tree";
+      confirmAtCursor = null;
+      render();
+      return;
+    }
   }
 
   if (e.key === "Delete" || e.key === "Backspace") {
@@ -6159,6 +6228,7 @@ async function toggleExplodeAnimation(viewId?: string) {
 
 async function applyAssemblySectionSlice() {
   if (!snap?.assembly) return;
+  const seq = ++asmSectionSeq;
   const n = sectionCfg.flipped
     ? { x: -sectionCfg.normal.x, y: -sectionCfg.normal.y, z: -sectionCfg.normal.z }
     : sectionCfg.normal;
@@ -6169,9 +6239,10 @@ async function applyAssemblySectionSlice() {
   };
   try {
     const res = await Solid.assemblySectionView(origin, n);
+    if (seq !== asmSectionSeq || !sectionCfg.enabled) return;
     vp.setAssemblySection(res);
   } catch (err) {
-    showToast(err, true);
+    if (seq === asmSectionSeq) showToast(err, true);
   }
 }
 

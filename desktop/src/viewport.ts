@@ -30,6 +30,13 @@ import type {
 } from "./mygo";
 import type { EvalShadingMode } from "./ui_part_adv"; // port-part-adv
 import { entitiesOf } from "./doc";
+import {
+  closestPointOnSegment2D,
+  computeRayAxisParam,
+  nearestPointOnSquareEdge,
+  snapSectionOffset,
+  type SectionPlaneKey,
+} from "./section_math";
 import { AssemblyViewportLayer, type AssemblyPickResult } from "./viewport_assembly";
 import { renderSketches3DToGroup, sampleAdvanced2DEntity } from "./sketch3d"; // port-sketch3d
 
@@ -192,10 +199,12 @@ export interface ViewportVisibility {
 
 export interface SectionViewConfig {
   enabled: boolean;
-  plane: "Front" | "Top" | "Right" | "custom";
+  plane: SectionPlaneKey;
   normal: Vec3;
   offset: number;
   flipped: boolean;
+  /** True while the Section PropertyManager is open; allows dragging on the section plane interior as well as the frame border. */
+  editing?: boolean;
 }
 
 export interface FeaturePreviewSpec {
@@ -275,6 +284,8 @@ export interface ViewportHost extends PMIEvents {
   onGestureDrag?(phase: "start" | "move" | "end" | "cancel", startX: number, startY: number, curX: number, curY: number): void;
   onGestureDirection?(direction: "up" | "down" | "left" | "right"): void;
   onFeatureHandleDrag?(handleId: string, value: number, committed: boolean): void;
+  onSectionOffsetDrag?(offset: number, committed: boolean): void;
+  formatSectionOffset?(offsetMm: number): string;
   onViewChange?(info: { name: string; canPrevious: boolean }): void;
   onTriadClick?(axis: "x" | "y" | "z" | "-x" | "-y" | "-z" | "iso", viewName: string): void;
   onZoomArea?(rect: { x: number; y: number; w: number; h: number } | null): void;
@@ -509,6 +520,25 @@ export class Viewport {
   private sectionClipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
   private sectionCapMesh: THREE.Mesh;
   private sectionFrameLines: THREE.LineSegments;
+  private sectionFrameMat: THREE.LineBasicMaterial;
+  private sectionDragArrow: THREE.Group;
+  private sectionDragArrowMat: THREE.MeshBasicMaterial;
+  private sectionFrameCenter = new THREE.Vector3();
+  private sectionFrameQuat = new THREE.Quaternion();
+  private sectionFrameSize = 120;
+  private sectionBaseNormal = new THREE.Vector3(0, 0, 1);
+  private sectionFrameHovered = false;
+  private sectionDrag: {
+    startOffset: number;
+    baseNormal: THREE.Vector3;
+    grabPoint: THREE.Vector3;
+    arrowOffsetFromCenter: THREE.Vector3;
+    startAxisT: number | null;
+    startPointer: { x: number; y: number };
+    active: boolean;
+    fromInterior: boolean;
+    lastOffset: number;
+  } | null = null;
   private sectionStencilGroup = new THREE.Group();
 
   // Feature ghost preview & Instant3D handle
@@ -812,12 +842,36 @@ export class Viewport {
     this.sectionGroup.add(this.sectionCapMesh);
 
     const frameGeo = new THREE.EdgesGeometry(new THREE.PlaneGeometry(1, 1));
-    this.sectionFrameLines = new THREE.LineSegments(
-      frameGeo,
-      new THREE.LineBasicMaterial({ color: "#2b7cff", transparent: true, opacity: 0.75 }),
-    );
+    this.sectionFrameMat = new THREE.LineBasicMaterial({ color: "#2b7cff", transparent: true, opacity: 0.72 });
+    this.sectionFrameLines = new THREE.LineSegments(frameGeo, this.sectionFrameMat);
     this.sectionFrameLines.visible = false;
     this.sectionGroup.add(this.sectionFrameLines);
+
+    // Compact hover/drag-only bidirectional arrow on the section frame edge (hidden while idle so it never blocks the view)
+    this.sectionDragArrowMat = new THREE.MeshBasicMaterial({
+      color: "#1f74d1",
+      depthTest: false,
+      transparent: true,
+      opacity: 0.86,
+    });
+    this.sectionDragArrow = new THREE.Group();
+    const secShaftGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.72, 10);
+    secShaftGeo.rotateX(Math.PI / 2);
+    const secShaft = new THREE.Mesh(secShaftGeo, this.sectionDragArrowMat);
+    secShaft.renderOrder = 22;
+    const secConePosGeo = new THREE.ConeGeometry(0.17, 0.34, 12);
+    secConePosGeo.rotateX(Math.PI / 2);
+    const secConePos = new THREE.Mesh(secConePosGeo, this.sectionDragArrowMat);
+    secConePos.position.set(0, 0, 0.5);
+    secConePos.renderOrder = 22;
+    const secConeNegGeo = new THREE.ConeGeometry(0.17, 0.34, 12);
+    secConeNegGeo.rotateX(-Math.PI / 2);
+    const secConeNeg = new THREE.Mesh(secConeNegGeo, this.sectionDragArrowMat);
+    secConeNeg.position.set(0, 0, -0.5);
+    secConeNeg.renderOrder = 22;
+    this.sectionDragArrow.add(secShaft, secConePos, secConeNeg);
+    this.sectionDragArrow.visible = false;
+    this.sectionGroup.add(this.sectionDragArrow);
 
     this.buildStandardPlanes();
     this.buildOrigin();
@@ -1184,6 +1238,54 @@ export class Viewport {
           this.updateHandleCallout(x, y, this.activeHandle);
           return;
         }
+        // 2.5) Section Plane Offset Drag (frame edge anytime; interior also while section panel is open)
+        if (this.sectionCfg?.enabled && !this.snap?.sketch && !ev.ctrl && !ev.shift && !ev.alt) {
+          const edgeHit = this.hitTestSectionFrameEdge(x, y);
+          if (edgeHit) {
+            const baseNormal = this.sectionBaseNormal.clone();
+            const arrowOffset = edgeHit.clone().sub(this.sectionFrameCenter);
+            const startAxisT = this.computeSectionRayParam(x, y, edgeHit, baseNormal);
+            this.sectionDrag = {
+              startOffset: this.sectionCfg.offset,
+              baseNormal,
+              grabPoint: edgeHit.clone(),
+              arrowOffsetFromCenter: arrowOffset,
+              startAxisT,
+              startPointer: { x, y },
+              active: true,
+              fromInterior: false,
+              lastOffset: this.sectionCfg.offset,
+            };
+            this.sectionFrameHovered = true;
+            this.setSectionFrameHighlight(true);
+            this.showSectionDragArrow(edgeHit, true);
+            this.canvas.style.cursor = "grabbing";
+            this.updateSectionCallout(x, y, this.sectionCfg.offset);
+            this.invalidate();
+            return;
+          }
+          if (this.sectionCfg.editing) {
+            const interiorHit = this.hitTestSectionPlaneInterior(x, y);
+            if (interiorHit) {
+              const baseNormal = this.sectionBaseNormal.clone();
+              const edgeAnchor = this.nearestPointOnSectionFrameEdge(interiorHit);
+              const arrowOffset = edgeAnchor.clone().sub(this.sectionFrameCenter);
+              const startAxisT = this.computeSectionRayParam(x, y, interiorHit, baseNormal);
+              this.sectionDrag = {
+                startOffset: this.sectionCfg.offset,
+                baseNormal,
+                grabPoint: interiorHit.clone(),
+                arrowOffsetFromCenter: arrowOffset,
+                startAxisT,
+                startPointer: { x, y },
+                active: false,
+                fromInterior: true,
+                lastOffset: this.sectionCfg.offset,
+              };
+              return;
+            }
+          }
+        }
         // 3) Assembly 3D Explode Triad Gizmo
         if (this.isAssemblyMode() && this.assemblyLayer.hasExplodeTriad()) {
           this.raycaster.setFromCamera(this.toNDC(x, y), this.camera);
@@ -1312,6 +1414,26 @@ export class Viewport {
         }
       }
 
+      if (this.sectionDrag) {
+        const sd = this.sectionDrag;
+        if (!sd.active && Math.hypot(x - sd.startPointer.x, y - sd.startPointer.y) >= 4) {
+          sd.active = true;
+        }
+        if (sd.active && this.sectionCfg) {
+          const nextOffset = this.computeSectionDragOffset(sd, x, y);
+          sd.lastOffset = nextOffset;
+          this.sectionCfg = { ...this.sectionCfg, offset: nextOffset };
+          this.updateSectionGeometry();
+          this.setSectionFrameHighlight(true);
+          this.showSectionDragArrow(this.sectionFrameCenter.clone().add(sd.arrowOffsetFromCenter), true);
+          this.canvas.style.cursor = "grabbing";
+          this.updateSectionCallout(x, y, nextOffset);
+          this.host.onSectionOffsetDrag?.(nextOffset, false);
+          this.invalidate();
+        }
+        return;
+      }
+
       if (this.draggingHandle) {
         const nextVal = this.computeHandleDragValue(this.draggingHandle, x, y);
         this.activeHandle = { ...this.draggingHandle.spec, value: nextVal };
@@ -1395,6 +1517,26 @@ export class Viewport {
         }
       }
 
+      if (this.sectionDrag) {
+        const sd = this.sectionDrag;
+        this.sectionDrag = null;
+        this.handleCalloutEl.style.display = "none";
+        this.canvas.style.cursor = "";
+        if (sd.active && this.sectionCfg) {
+          const finalOffset = this.computeSectionDragOffset(sd, x, y);
+          this.sectionCfg = { ...this.sectionCfg, offset: finalOffset };
+          this.updateSectionGeometry();
+          this.clearSectionHover();
+          this.host.onSectionOffsetDrag?.(finalOffset, true);
+          this.updateHover(x, y, ev);
+          this.invalidate();
+          return;
+        }
+        this.clearSectionHover();
+        this.invalidate();
+        return;
+      }
+
       if (this.draggingHandle) {
         const finalVal = this.computeHandleDragValue(this.draggingHandle, x, y);
         const id = this.draggingHandle.spec.id;
@@ -1431,8 +1573,18 @@ export class Viewport {
       this.host.onCanvasUp(ev);
     });
 
+    canvas.addEventListener("pointercancel", () => {
+      if (this.sectionDrag) {
+        this.sectionDrag = null;
+        this.handleCalloutEl.style.display = "none";
+        this.canvas.style.cursor = "";
+        this.clearSectionHover();
+        this.invalidate();
+      }
+    });
+
     canvas.addEventListener("pointerleave", () => {
-      if (this.navMode === "none" && !this.draggingHandle) {
+      if (this.navMode === "none" && !this.draggingHandle && !this.sectionDrag) {
         this.clearHover();
         this.host.onHoverChange?.(null);
       }
@@ -2248,6 +2400,7 @@ export class Viewport {
     this.hoverEdge.visible = false;
     this.hoverVertex.visible = false;
     this.hoverPlaneKey = null;
+    this.clearSectionHover();
     if (this.hoverSketchId !== null) {
       this.setHighlightSketchEntities(this.selectedSketchIds, null);
     }
@@ -2270,9 +2423,40 @@ export class Viewport {
 
     // Handle hover cursor
     if (this.activeHandle && this.hitTestFeatureHandle(x, y)) {
+      this.clearSectionHover();
       this.canvas.style.cursor = "ns-resize";
       if (this.handleVisualMat) this.handleVisualMat.color.set("#ff9f2e");
       return;
+    }
+    // Section plane frame hover (reveals compact arrow on frame edge only while hovering)
+    if (this.sectionCfg?.enabled && !this.snap?.sketch) {
+      const edgeHit = this.hitTestSectionFrameEdge(x, y);
+      if (edgeHit) {
+        this.hoverFaceMesh.visible = false;
+        this.hoverEdge.visible = false;
+        this.hoverVertex.visible = false;
+        this.sectionFrameHovered = true;
+        this.setSectionFrameHighlight(true);
+        this.showSectionDragArrow(edgeHit, false);
+        this.canvas.style.cursor = "grab";
+        this.invalidate();
+        return;
+      }
+      if (this.sectionCfg.editing && this.hitTestSectionPlaneInterior(x, y)) {
+        this.hoverFaceMesh.visible = false;
+        this.hoverEdge.visible = false;
+        this.hoverVertex.visible = false;
+        this.sectionFrameHovered = true;
+        this.setSectionFrameHighlight(true);
+        this.sectionDragArrow.visible = false;
+        this.canvas.style.cursor = "grab";
+        this.invalidate();
+        return;
+      }
+      if (this.sectionFrameHovered || this.sectionDragArrow.visible) {
+        this.clearSectionHover();
+        this.invalidate();
+      }
     }
     if (this.isAssemblyMode() && this.assemblyLayer.hasExplodeTriad()) {
       this.raycaster.setFromCamera(this.toNDC(x, y), this.camera);
@@ -3218,13 +3402,33 @@ export class Viewport {
 
   // ---- Section View ----
 
+  getModelBoundsCenter(): Vec3 | null {
+    const box = new THREE.Box3();
+    let any = false;
+    if (this.isAssemblyMode()) {
+      any = this.assemblyLayer.computeWorldBounds(box);
+    } else {
+      for (const b of this.bodyCache) {
+        if (!b.mesh.geometry.boundingBox) b.mesh.geometry.computeBoundingBox();
+        if (b.mesh.geometry.boundingBox && !b.mesh.geometry.boundingBox.isEmpty()) {
+          box.union(b.mesh.geometry.boundingBox);
+          any = true;
+        }
+      }
+    }
+    if (!any || box.isEmpty()) return null;
+    const c = box.getCenter(new THREE.Vector3());
+    return { x: c.x, y: c.y, z: c.z };
+  }
+
   private updateSectionGeometry() {
     if (!this.sectionCfg) return;
-    const n = new THREE.Vector3(this.sectionCfg.normal.x, this.sectionCfg.normal.y, this.sectionCfg.normal.z).normalize();
-    if (n.lengthSq() < 0.1) n.set(0, 0, 1);
-    if (this.sectionCfg.flipped) n.negate();
+    const baseN = new THREE.Vector3(this.sectionCfg.normal.x, this.sectionCfg.normal.y, this.sectionCfg.normal.z).normalize();
+    if (baseN.lengthSq() < 0.1) baseN.set(0, 0, 1);
+    this.sectionBaseNormal.copy(baseN);
+    const n = this.sectionCfg.flipped ? baseN.clone().negate() : baseN.clone();
     // Three.js clippingPlane keeps points where normal·p + constant >= 0
-    // We want to clip away the +n side beyond offset: normal = -n, constant = offset (or +offset if flipped)
+    // We want to clip away the +n side beyond offset: normal = -n, constant = offset (or -offset if flipped)
     const clipN = n.clone().negate();
     const signedOff = this.sectionCfg.flipped ? -this.sectionCfg.offset : this.sectionCfg.offset;
     this.sectionClipPlane.set(clipN, signedOff);
@@ -3249,6 +3453,10 @@ export class Viewport {
 
     const capSize = Math.max(frameSize * 2.5, 200);
     const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
+    this.sectionFrameCenter.copy(frameCenter);
+    this.sectionFrameQuat.copy(q);
+    this.sectionFrameSize = frameSize;
+
     this.sectionCapMesh.quaternion.copy(q);
     this.sectionCapMesh.position.copy(frameCenter);
     this.sectionCapMesh.scale.set(capSize, capSize, 1);
@@ -3257,10 +3465,159 @@ export class Viewport {
     this.sectionFrameLines.scale.set(frameSize, frameSize, 1);
   }
 
+  private setSectionFrameHighlight(highlighted: boolean) {
+    this.sectionFrameMat.color.set(highlighted ? "#ff9f2e" : "#2b7cff");
+    this.sectionFrameMat.opacity = highlighted ? 0.96 : 0.72;
+  }
+
+  private showSectionDragArrow(worldPos: THREE.Vector3, dragging: boolean) {
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), this.sectionBaseNormal);
+    const s = clamp(this.distance * 0.032, 3.2, 16);
+    this.sectionDragArrow.position.copy(worldPos);
+    this.sectionDragArrow.quaternion.copy(q);
+    this.sectionDragArrow.scale.setScalar(s);
+    this.sectionDragArrowMat.color.set(dragging ? "#ff9f2e" : "#1f74d1");
+    this.sectionDragArrowMat.opacity = dragging ? 0.92 : 0.85;
+    this.sectionDragArrow.visible = true;
+  }
+
+  private clearSectionHover() {
+    this.sectionFrameHovered = false;
+    this.sectionDragArrow.visible = false;
+    this.setSectionFrameHighlight(false);
+  }
+
+  private getSectionFrameBasis(): { right: THREE.Vector3; up: THREE.Vector3; half: number } {
+    return {
+      right: new THREE.Vector3(1, 0, 0).applyQuaternion(this.sectionFrameQuat),
+      up: new THREE.Vector3(0, 1, 0).applyQuaternion(this.sectionFrameQuat),
+      half: this.sectionFrameSize * 0.5,
+    };
+  }
+
+  private hitTestSectionFrameEdge(x: number, y: number): THREE.Vector3 | null {
+    if (!this.sectionCfg?.enabled || !this.sectionFrameLines.visible) return null;
+    this.updateCamera();
+    const { right, up, half } = this.getSectionFrameBasis();
+    const c = this.sectionFrameCenter;
+    const corners = [
+      c.clone().addScaledVector(right, -half).addScaledVector(up, -half),
+      c.clone().addScaledVector(right, half).addScaledVector(up, -half),
+      c.clone().addScaledVector(right, half).addScaledVector(up, half),
+      c.clone().addScaledVector(right, -half).addScaledVector(up, half),
+    ];
+
+    const w = this.canvas.clientWidth;
+    const h = this.canvas.clientHeight;
+    const nearClipZ = -Math.max(this.camera.near, 0.5);
+    const invView = this.camera.matrixWorldInverse;
+    const hitTolPx = 12;
+    let bestDist = hitTolPx;
+    let bestPoint: THREE.Vector3 | null = null;
+
+    for (let i = 0; i < 4; i++) {
+      let a = corners[i]!.clone();
+      let b = corners[(i + 1) % 4]!.clone();
+      const va = a.clone().applyMatrix4(invView);
+      const vb = b.clone().applyMatrix4(invView);
+      if (va.z > nearClipZ && vb.z > nearClipZ) continue;
+      if (va.z > nearClipZ) {
+        const t = (nearClipZ - va.z) / (vb.z - va.z);
+        a = a.clone().lerp(b, t);
+      } else if (vb.z > nearClipZ) {
+        const t = (nearClipZ - vb.z) / (va.z - vb.z);
+        b = b.clone().lerp(a, t);
+      }
+      const pa = a.clone().project(this.camera);
+      const pb = b.clone().project(this.camera);
+      const ax = (pa.x * 0.5 + 0.5) * w;
+      const ay = (-pa.y * 0.5 + 0.5) * h;
+      const bx = (pb.x * 0.5 + 0.5) * w;
+      const by = (-pb.y * 0.5 + 0.5) * h;
+      const hit = closestPointOnSegment2D(x, y, ax, ay, bx, by);
+      if (hit.dist <= bestDist) {
+        bestDist = hit.dist;
+        bestPoint = a.clone().lerp(b, hit.u);
+      }
+    }
+    return bestPoint;
+  }
+
+  private hitTestSectionPlaneInterior(x: number, y: number): THREE.Vector3 | null {
+    if (!this.sectionCfg?.enabled) return null;
+    this.updateCamera();
+    this.raycaster.setFromCamera(this.toNDC(x, y), this.camera);
+    if (Math.abs(this.raycaster.ray.direction.dot(this.sectionBaseNormal)) <= 0.08) return null;
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(this.sectionBaseNormal, this.sectionFrameCenter);
+    const hitPt = new THREE.Vector3();
+    if (!this.raycaster.ray.intersectPlane(plane, hitPt)) return null;
+    const { right, up, half } = this.getSectionFrameBasis();
+    const rel = hitPt.clone().sub(this.sectionFrameCenter);
+    const u = rel.dot(right);
+    const v = rel.dot(up);
+    if (Math.abs(u) <= half && Math.abs(v) <= half) return hitPt;
+    return null;
+  }
+
+  private nearestPointOnSectionFrameEdge(worldPt: THREE.Vector3): THREE.Vector3 {
+    const { right, up, half } = this.getSectionFrameBasis();
+    const rel = worldPt.clone().sub(this.sectionFrameCenter);
+    const edgeUV = nearestPointOnSquareEdge(rel.dot(right), rel.dot(up), half);
+    return this.sectionFrameCenter
+      .clone()
+      .addScaledVector(right, edgeUV.u)
+      .addScaledVector(up, edgeUV.v);
+  }
+
+  private computeSectionRayParam(x: number, y: number, lineOrigin: THREE.Vector3, lineDir: THREE.Vector3): number | null {
+    this.updateCamera();
+    this.raycaster.setFromCamera(this.toNDC(x, y), this.camera);
+    return computeRayAxisParam(
+      this.raycaster.ray.origin,
+      this.raycaster.ray.direction,
+      lineOrigin,
+      lineDir,
+      true,
+    );
+  }
+
+  private computeSectionDragOffset(
+    sd: { startOffset: number; baseNormal: THREE.Vector3; grabPoint: THREE.Vector3; startAxisT: number | null; startPointer: { x: number; y: number } },
+    x: number,
+    y: number,
+  ): number {
+    let deltaWorld: number;
+    const curT = this.computeSectionRayParam(x, y, sd.grabPoint, sd.baseNormal);
+    if (sd.startAxisT !== null && curT !== null) {
+      deltaWorld = curT - sd.startAxisT;
+    } else {
+      // Fallback when viewing almost straight down the section normal: vertical drag adjusts depth
+      deltaWorld = -(y - sd.startPointer.y) * clamp(this.distance * 0.0025, 0.05, 5);
+    }
+    return snapSectionOffset(sd.startOffset + deltaWorld, this.distance);
+  }
+
+  private updateSectionCallout(x: number, y: number, offsetMm: number) {
+    this.handleCalloutEl.style.display = "block";
+    this.handleCalloutEl.style.left = `${x}px`;
+    this.handleCalloutEl.style.top = `${y}px`;
+    const formatted = this.host.formatSectionOffset
+      ? this.host.formatSectionOffset(offsetMm)
+      : `${offsetMm.toFixed(1)} mm`;
+    this.handleCalloutEl.textContent = `偏移 = ${formatted}`;
+  }
+
   setSectionView(cfg: SectionViewConfig | null) {
     this.sectionCfg = cfg && cfg.enabled ? { ...cfg } : null;
     if (this.sectionCfg) {
       this.updateSectionGeometry();
+    } else {
+      if (this.sectionDrag) {
+        this.sectionDrag = null;
+        this.handleCalloutEl.style.display = "none";
+        this.canvas.style.cursor = "";
+      }
+      this.clearSectionHover();
     }
     this.applyStyle();
     this.invalidate();

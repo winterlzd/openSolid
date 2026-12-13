@@ -2,8 +2,6 @@
 
 跨平台（macOS / Windows / Linux）原生桌面参数化 CAD 原型，支持 **零件（`.osd`）、3D 装配体（`.osa`）与 2D 工程图（`.osdrw`）** 多文档工作区。应用使用 **Go + mygo (`v0.11.0`)** 作为原生窗口、菜单、文件对话框与 IPC 服务层，**TypeScript (`^7`) + Three.js (`^0.180.0`)** 构建工作区、草图交互、3D 零件/装配视口与 2D 工程图画布，并由自研 Go 混合几何内核 (`internal/cad`) 提供建模、2D/3D 约束求解、HLR 消隐投影、评估与多格式导出。
 
-> 仓库根目录保留原有的 macOS SwiftUI + Metal + OCCT 7.9.3 原生应用；`desktop/` 为独立的 Go + TypeScript + Three.js 跨平台桌面客户端（当前版本 `0.6.0`）。
-
 ## 目录结构
 
 ```text

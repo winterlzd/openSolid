@@ -117,6 +117,6 @@ bun install
 bun run dev
 ```
 
-在 `desktop/` 中运行 `bun run build` 打包 macOS 应用。Windows 和 Linux 由 [GitHub Actions](.github/workflows/desktop.yml) 构建。仓库另保留 [SwiftUI + Metal 原生 macOS 版](openSolid/)，使用根目录的 [build-dmg.sh](build-dmg.sh) 构建。
+在 `desktop/` 中运行 `bun run build` 打包 macOS 应用。Windows 和 Linux 由 [GitHub Actions](.github/workflows/desktop.yml) 构建。
 
 **兼容性** · openSolid 目前不能读写 SolidWorks 原生的 `.sldprt`、`.sldasm` 或 `.slddrw` 文件。桌面版日常建模使用混合网格内核。精确 STEP / IGES 交换依赖 OCCT 7.9.3 组件，支持的特征范围见[桌面版说明](desktop/README.md#精确交换与图纸交付)。

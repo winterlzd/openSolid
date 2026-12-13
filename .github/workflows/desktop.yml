@@ -5,12 +5,10 @@ on:
     branches: [main, master]
     paths:
       - "desktop/**"
-      - "Geometry/**"
       - ".github/workflows/desktop.yml"
   pull_request:
     paths:
       - "desktop/**"
-      - "Geometry/**"
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
 

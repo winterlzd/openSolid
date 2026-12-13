@@ -6,6 +6,7 @@ import type {
   RefPlaneView, RefAxisView, FeatureDetail, HoleStandardSpec, ProfileReport, ProfileIssue,
 } from "./mygo";
 import { entitiesOf, constraintsOf } from "./doc";
+import type { SectionPresetPlane } from "./section_math";
 // port-part-adv: advanced part feature & curve/material UI helpers
 import {
   PART_ADV_ICONS,
@@ -4223,9 +4224,9 @@ export function renderCheckGeometryPanel(host: HTMLElement, res: CheckGeometryRe
 
 export function renderSectionPanel(
   host: HTMLElement,
-  state: { plane: "Front" | "Top" | "Right"; offset: number; flip: boolean },
+  state: { plane: SectionPresetPlane; offset: number; flip: boolean },
   units: UnitSystem,
-  handlers: { update(patch: Partial<{ plane: "Front" | "Top" | "Right"; offset: number; flip: boolean }>): void; ok(): void; cancel(): void },
+  handlers: { update(patch: Partial<{ plane: SectionPresetPlane; offset: number; flip: boolean }>): void; ok(): void; cancel(): void },
 ) {
   host.replaceChildren();
   const u = unitLabel(units);
@@ -4247,6 +4248,7 @@ export function renderSectionPanel(
           <button type="button" data-sp="Front" class="${state.plane === "Front" ? "on" : ""}">前视</button>
           <button type="button" data-sp="Top" class="${state.plane === "Top" ? "on" : ""}">上视</button>
           <button type="button" data-sp="Right" class="${state.plane === "Right" ? "on" : ""}">右视</button>
+          <button type="button" data-sp="Left" class="${state.plane === "Left" ? "on" : ""}">左视</button>
         </div>
       </div>
       <div class="pm-row">
@@ -4255,12 +4257,13 @@ export function renderSectionPanel(
         <span class="unit">${u}</span>
         <button type="button" class="pm-flip ${state.flip ? "on" : ""}" id="sec-flip" title="反向">⇄</button>
       </div>
+      <div class="pm-note">提示：在视口中拖动剖面边框或在剖面上拖动即可实时调整偏移。</div>
     </div>`;
   host.appendChild(wrap);
   wrap.querySelector("#pm-ok")!.addEventListener("click", handlers.ok);
   wrap.querySelector("#pm-cancel")!.addEventListener("click", handlers.cancel);
   wrap.querySelectorAll<HTMLButtonElement>("[data-sp]").forEach((b) => {
-    b.addEventListener("click", () => handlers.update({ plane: b.dataset.sp as "Front" | "Top" | "Right" }));
+    b.addEventListener("click", () => handlers.update({ plane: b.dataset.sp as SectionPresetPlane }));
   });
   wrap.querySelector<HTMLInputElement>("#sec-off")!.addEventListener("change", (e) => {
     handlers.update({ offset: fromUserUnit(Number((e.target as HTMLInputElement).value), units) });
