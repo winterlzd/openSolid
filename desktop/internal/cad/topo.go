@@ -64,16 +64,22 @@ type EdgeGroup struct {
 	Radius    float64   `json:"radius,omitempty"`
 	Length    float64   `json:"length"`
 	Convex    bool      `json:"convex"`
+	Open      bool      `json:"open,omitempty"`
 	FaceIDs   [2]TopoID `json:"faceIds"`
 	ChainID   string    `json:"chainId,omitempty"`
 }
 
-// Tessellation is the render-ready, provenance-tagged output for one solid Body.
+// Tessellation is the render-ready, provenance-tagged output for one solid or surface Body.
 type Tessellation struct {
 	BodyID     string      `json:"bodyId"`
+	Name       string      `json:"name,omitempty"`
+	FeatureID  string      `json:"featureId,omitempty"`
+	IsSurface  bool        `json:"isSurface,omitempty"`
+	Closed     bool        `json:"closed,omitempty"`
 	Positions  []float64   `json:"positions"` // 9 floats per tri
 	Normals    []float64   `json:"normals"`   // 9 floats per tri (crease-aware smooth normals)
 	Edges      []float64   `json:"edges"`     // 6 floats per display line segment
+	OpenEdges  []float64   `json:"openEdges,omitempty"`
 	FaceGroups []FaceGroup `json:"faceGroups"`
 	EdgeGroups []EdgeGroup `json:"edgeGroups"`
 	Volume     float64     `json:"volume"`
@@ -504,7 +510,8 @@ func (m *Mesh) BuildTessellation(bodyID string) *Tessellation {
 	}
 
 	// Build Structural B-Rep edges between distinct faces (or sharp creases > 22°).
-	out.EdgeGroups, out.Edges = extractLogicalEdges(m, sortedTris, sortedFaceIDs)
+	out.EdgeGroups, out.Edges, out.OpenEdges = extractLogicalEdges(m, sortedTris, sortedFaceIDs)
+	out.Closed = len(out.OpenEdges) == 0 && len(sortedTris) >= 4
 	return out
 }
 
@@ -512,9 +519,10 @@ type rawSeg struct {
 	a, b   int
 	f1, f2 TopoID
 	convex bool
+	open   bool
 }
 
-func extractLogicalEdges(m *Mesh, tris []Tri, faceIDs []TopoID) ([]EdgeGroup, []float64) {
+func extractLogicalEdges(m *Mesh, tris []Tri, faceIDs []TopoID) ([]EdgeGroup, []float64, []float64) {
 	type eKey struct{ a, b int }
 	type eInc struct {
 		a, b int
@@ -551,14 +559,17 @@ func extractLogicalEdges(m *Mesh, tris []Tri, faceIDs []TopoID) ([]EdgeGroup, []
 
 	var segs []rawSeg
 	var flatEdges []float64
+	var openEdges []float64
 
 	for _, key := range edgeOrder {
 		inc := edgeMap[key]
 		include := false
+		isOpen := false
 		var f1, f2 TopoID
 		convex := true
 		if len(inc.tris) == 1 {
 			include = true
+			isOpen = true
 			f1 = faceIDs[inc.tris[0]]
 		} else {
 			t0, t1 := inc.tris[0], inc.tris[1]
@@ -592,19 +603,25 @@ func extractLogicalEdges(m *Mesh, tris []Tri, faceIDs []TopoID) ([]EdgeGroup, []
 		if include {
 			pa, pb := m.Verts[inc.a], m.Verts[inc.b]
 			flatEdges = append(flatEdges, pa.X, pa.Y, pa.Z, pb.X, pb.Y, pb.Z)
+			if isOpen {
+				openEdges = append(openEdges, pa.X, pa.Y, pa.Z, pb.X, pb.Y, pb.Z)
+			}
 			if f1 > f2 && f2 != "" {
 				f1, f2 = f2, f1
 			}
-			segs = append(segs, rawSeg{a: inc.a, b: inc.b, f1: f1, f2: f2, convex: convex})
+			segs = append(segs, rawSeg{a: inc.a, b: inc.b, f1: f1, f2: f2, convex: convex, open: isOpen})
 		}
 	}
 
-	// Group raw segments sharing the same (f1, f2) pair into contiguous EdgeGroup polylines!
-	type pairKey struct{ f1, f2 TopoID }
+	// Group raw segments sharing the same (f1, f2, open) key into contiguous EdgeGroup polylines!
+	type pairKey struct {
+		f1, f2 TopoID
+		open   bool
+	}
 	byPair := make(map[pairKey][]rawSeg)
 	var pairOrder []pairKey
 	for _, s := range segs {
-		pk := pairKey{s.f1, s.f2}
+		pk := pairKey{s.f1, s.f2, s.open}
 		if _, ok := byPair[pk]; !ok {
 			pairOrder = append(pairOrder, pk)
 		}
@@ -642,11 +659,12 @@ func extractLogicalEdges(m *Mesh, tris []Tri, faceIDs []TopoID) ([]EdgeGroup, []
 				Radius:    radius,
 				Length:    length,
 				Convex:    ch.convex,
+				Open:      pk.open,
 				FaceIDs:   [2]TopoID{pk.f1, pk.f2},
 			})
 		}
 	}
-	return groups, flatEdges
+	return groups, flatEdges, openEdges
 }
 
 func segmentConvex(m *Mesh, tris []Tri, va, vb, t0, t1 int, n0, n1 Vec3) bool {

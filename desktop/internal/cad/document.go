@@ -175,6 +175,20 @@ type Feature struct {
 	AxisRef          *EdgeRef    `json:"axisRef,omitempty"`
 	TangentProp      bool        `json:"tangentProp,omitempty"`
 	CombineOp        string      `json:"combineOp,omitempty"`
+	CapEnds          bool        `json:"capEnds,omitempty"`
+	SurfaceID        string      `json:"surfaceId,omitempty"`
+	SurfaceIDs       []string    `json:"surfaceIds,omitempty"`
+	TrimToolKind     string      `json:"trimToolKind,omitempty"`
+	TrimToolID       string      `json:"trimToolId,omitempty"`
+	TrimMode         string      `json:"trimMode,omitempty"`
+	TrimKeep         bool        `json:"trimKeep,omitempty"`
+	KeepPoints       []Vec3      `json:"keepPoints,omitempty"`
+	TryFormSolid     bool        `json:"tryFormSolid,omitempty"`
+	MergeEntities    bool        `json:"mergeEntities,omitempty"`
+	KnitTolerance    float64     `json:"knitTolerance,omitempty"`
+	ThickenSide      string      `json:"thickenSide,omitempty"`
+	FlipCut          bool        `json:"flipCut,omitempty"`
+	FlipOffset       bool        `json:"flipOffset,omitempty"`
 	Suppressed       bool        `json:"suppressed"`
 	Hidden           bool        `json:"hidden,omitempty"`
 	Error            string      `json:"error,omitempty"`
@@ -322,6 +336,8 @@ type BuildResult struct {
 	PlaneErrors     map[string]string
 	Bodies          []*Mesh
 	BodyTess        []*Tessellation
+	SurfaceBodies   []*SurfaceBody
+	SurfaceTess     []*Tessellation
 	Effects         map[string]*Mesh
 	Ops             map[string]string
 	RolledBack      map[string]bool
@@ -407,7 +423,11 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			res.Stats.FirstChanged = f.ID
 		}
 		if err == nil {
-			mesh, err = d.featureMesh(f, res)
+			if IsSurfaceFeature(f.Kind) {
+				err = d.applySurfaceFeature(f, res)
+			} else {
+				mesh, err = d.featureMesh(f, res)
+			}
 		}
 		if err != nil {
 			if res.cache != nil {
@@ -420,68 +440,70 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			}
 			continue
 		}
-		if mesh != nil {
-			mesh.StampFeature(f.ID)
-		}
-		res.Effects[f.ID] = mesh
-		ops := f.Op
-		switch f.Kind {
-		case FeatPattern, FeatCircular:
-			srcOp := res.Ops[f.SourceFeature]
-			if srcOp == "detail" {
-				ops = "cut"
-			} else if srcOp != "" {
-				ops = srcOp
+		if !IsSurfaceFeature(f.Kind) {
+			if mesh != nil {
+				mesh.StampFeature(f.ID)
 			}
-		case FeatChamfer, FeatFillet, FeatShell, FeatDraft, FeatCombine:
-			ops = "detail"
-		case FeatMirror:
-			if f.SourceFeature != "" && res.Ops[f.SourceFeature] == "cut" {
-				ops = "cut"
-			} else if f.Merge {
-				ops = "merge"
-			} else {
-				ops = "boss"
+			res.Effects[f.ID] = mesh
+			ops := f.Op
+			switch f.Kind {
+			case FeatPattern, FeatCircular:
+				srcOp := res.Ops[f.SourceFeature]
+				if srcOp == "detail" {
+					ops = "cut"
+				} else if srcOp != "" {
+					ops = srcOp
+				}
+			case FeatChamfer, FeatFillet, FeatShell, FeatDraft, FeatCombine:
+				ops = "detail"
+			case FeatMirror:
+				if f.SourceFeature != "" && res.Ops[f.SourceFeature] == "cut" {
+					ops = "cut"
+				} else if f.Merge {
+					ops = "merge"
+				} else {
+					ops = "boss"
+				}
+			case FeatScale:
+				ops = "replace"
 			}
-		case FeatScale:
-			ops = "replace"
-		}
-		res.Ops[f.ID] = ops
+			res.Ops[f.ID] = ops
 
-		switch ops {
-		case "cut":
-			for i := range res.Bodies {
-				res.Bodies[i] = Subtract(res.Bodies[i], mesh)
-			}
-		case "detail":
-			// already applied in place
-		case "merge":
-			if f.Kind == FeatMirror {
-				if len(res.Bodies) == 0 {
+			switch ops {
+			case "cut":
+				for i := range res.Bodies {
+					res.Bodies[i] = Subtract(res.Bodies[i], mesh)
+				}
+			case "detail":
+				// already applied in place
+			case "merge":
+				if f.Kind == FeatMirror {
+					if len(res.Bodies) == 0 {
+						res.Bodies = append(res.Bodies, mesh)
+						break
+					}
+					merged := mesh
+					for _, b := range res.Bodies {
+						merged = Union(b, merged)
+					}
+					res.Bodies = []*Mesh{merged}
+					break
+				}
+				res.Bodies = mergeBodyIntoList(res.Bodies, mesh)
+			case "replace":
+				if f.Kind != FeatScale {
 					res.Bodies = append(res.Bodies, mesh)
 					break
 				}
-				merged := mesh
-				for _, b := range res.Bodies {
-					merged = Union(b, merged)
+				for i := range res.Bodies {
+					res.Bodies[i] = ScaleMesh(res.Bodies[i], f.ScaleFactor, res.Bodies[i].Center())
 				}
-				res.Bodies = []*Mesh{merged}
-				break
-			}
-			res.Bodies = mergeBodyIntoList(res.Bodies, mesh)
-		case "replace":
-			if f.Kind != FeatScale {
-				res.Bodies = append(res.Bodies, mesh)
-				break
-			}
-			for i := range res.Bodies {
-				res.Bodies[i] = ScaleMesh(res.Bodies[i], f.ScaleFactor, res.Bodies[i].Center())
-			}
-		default:
-			if f.Merge && len(res.Bodies) > 0 && (f.Kind == FeatExtrude || f.Kind == FeatRevolve || f.Kind == FeatSweep || f.Kind == FeatLoft || f.Kind == FeatRib) {
-				res.Bodies = mergeBodyIntoList(res.Bodies, mesh)
-			} else {
-				res.Bodies = append(res.Bodies, mesh)
+			default:
+				if f.Merge && len(res.Bodies) > 0 && (f.Kind == FeatExtrude || f.Kind == FeatRevolve || f.Kind == FeatSweep || f.Kind == FeatLoft || f.Kind == FeatRib) {
+					res.Bodies = mergeBodyIntoList(res.Bodies, mesh)
+				} else {
+					res.Bodies = append(res.Bodies, mesh)
+				}
 			}
 		}
 
@@ -542,12 +564,24 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		}
 	}
 	res.Bodies = kept
-	if previous != nil && previous.complete && previous.display != nil && len(previous.entries) == len(res.cache.entries) && len(previous.display) == len(res.Bodies) {
+	keptSurf := res.SurfaceBodies[:0]
+	for _, sb := range res.SurfaceBodies {
+		if sb != nil && sb.Mesh != nil && len(sb.Mesh.Tris) > 0 && sb.Mesh.Area() > 1e-6 {
+			keptSurf = append(keptSurf, sb)
+		}
+	}
+	res.SurfaceBodies = keptSurf
+	if previous != nil && previous.complete && previous.display != nil && len(previous.entries) == len(res.cache.entries) && len(previous.display) == len(res.Bodies) && len(previous.surfaceDisplay) == len(res.SurfaceBodies) {
 		res.cache.display = previous.display
+		res.cache.surfaceDisplay = previous.surfaceDisplay
 		res.BodyTess = copyDisplay(previous.display)
+		res.SurfaceTess = copyDisplay(previous.surfaceDisplay)
 		for i, b := range res.Bodies {
 			b.EnsureTopology(res.BodyTess[i].BodyID)
 			res.Volume += b.Volume()
+		}
+		for i, sb := range res.SurfaceBodies {
+			sb.Mesh.EnsureTopology(res.SurfaceTess[i].BodyID)
 		}
 		res.Stats.ReusedDisplay = true
 	} else {
@@ -556,11 +590,20 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			res.Volume += b.Volume()
 			res.BodyTess[i] = b.BuildTessellation(fmt.Sprintf("body%d", i+1))
 		}
+		res.SurfaceTess = make([]*Tessellation, len(res.SurfaceBodies))
+		for i, sb := range res.SurfaceBodies {
+			t := sb.Mesh.BuildTessellation(sb.ID)
+			t.Name = sb.Name
+			t.FeatureID = sb.FeatureID
+			t.IsSurface = true
+			t.Closed = sb.Closed
+			res.SurfaceTess[i] = t
+		}
 		if res.cache != nil && res.cache.complete {
-			res.cache.rememberDisplay(res.BodyTess)
+			res.cache.rememberDisplay(res.BodyTess, res.SurfaceTess)
 		}
 	}
-	if len(res.Bodies) == 0 && len(d.Features) > 0 && d.RollbackAfter == "" {
+	if len(res.Bodies) == 0 && len(res.SurfaceBodies) == 0 && len(d.Features) > 0 && d.RollbackAfter == "" {
 		hasActive := false
 		for _, f := range d.Features {
 			if !f.Suppressed {

@@ -31,7 +31,7 @@ export type StandardView =
 export type ScenePreset = "studio" | "plain" | "dark" | "blueprint" | "plainWhite" | "threePoint";
 export type SelectionFilter = "all" | "face" | "edge" | "vertex" | "body" | "plane" | "sketch";
 export type SelectionKind =
-  | "face" | "edge" | "vertex" | "body" | "plane" | "axis" | "refPoint" | "refCsys" | "origin"
+  | "face" | "edge" | "vertex" | "body" | "surface" | "plane" | "axis" | "refPoint" | "refCsys" | "origin"
   | "sketchEntity" | "sketchPoint" | "dimension" | "relation"
   | "component" | "mate" | "drawingView" | "bom" | "balloon";
 export type PickKind = SelectionKind | "none" | "handle";
@@ -153,6 +153,7 @@ export interface SnapshotEx extends Snapshot {
   refPoints?: RefPointView[];
   refCsys?: RefCSYSView[];
   bodies: BodyViewEx[];
+  surfaceBodies?: BodyViewEx[];
   sketch: SketchViewEx | null;
   sketches: SketchViewEx[];
 }
@@ -179,8 +180,8 @@ export interface SectionViewConfig {
 }
 
 export interface FeaturePreviewSpec {
-  op: "boss" | "cut" | "detail";
-  bodies: { positions: number[]; normals?: number[]; edges?: number[] }[];
+  op: "boss" | "cut" | "detail" | "surface";
+  bodies: { positions: number[]; normals?: number[]; edges?: number[]; openEdges?: number[]; isSurface?: boolean }[];
   handle?: FeatureHandleSpec | null;
 }
 
@@ -285,10 +286,12 @@ interface SmoothEdgeRecord {
 
 interface BuiltBody {
   id: string;
+  isSurface?: boolean;
   mesh: THREE.Mesh;
   stencilBack?: THREE.Mesh;
   stencilFront?: THREE.Mesh;
   sharpEdges: LineSegments2 | null;
+  openBoundaryEdges?: LineSegments2 | null;
   hiddenEdges: THREE.LineSegments | null;
   silhouetteLines: THREE.LineSegments | null;
   faceGroups: BodyFaceGroup[];
@@ -2792,6 +2795,7 @@ export class Viewport {
     }
     const sameDocument = this.snap?.docId === snap.docId;
     const prevBodies = this.snap?.bodies;
+    const prevSurfaces = this.snap?.surfaceBodies;
     const prevDocType = this.lastDocType;
     const nextDocType = snap.docType || "part";
     this.lastHoverPick = null;
@@ -2858,7 +2862,9 @@ export class Viewport {
     }
     this.rebuildRefGeometry(snap);
     this.rebuildSketch(snap);
-    if (!skipBodies && (!sameDocument || !prevBodies?.length) && snap.bodies?.length && !snap.sketch) {
+    const hadAnyBodies = (prevBodies?.length ?? 0) + (prevSurfaces?.length ?? 0) > 0;
+    const hasAnyBodies = (snap.bodies?.length ?? 0) + (snap.surfaceBodies?.length ?? 0) > 0;
+    if (!skipBodies && (!sameDocument || !hadAnyBodies) && hasAnyBodies && !snap.sketch) {
       this.fit("all", false);
     }
     this.resizePlanesToScene();
@@ -2997,6 +3003,7 @@ export class Viewport {
       if (b.stencilBack) { b.stencilBack.geometry.dispose(); (b.stencilBack.material as THREE.Material).dispose(); }
       if (b.stencilFront) { b.stencilFront.geometry.dispose(); (b.stencilFront.material as THREE.Material).dispose(); }
       if (b.sharpEdges) { b.sharpEdges.geometry.dispose(); b.sharpEdges.material.dispose(); }
+      if (b.openBoundaryEdges) { b.openBoundaryEdges.geometry.dispose(); b.openBoundaryEdges.material.dispose(); }
       if (b.hiddenEdges) { b.hiddenEdges.geometry.dispose(); (b.hiddenEdges.material as THREE.Material).dispose(); }
       if (b.silhouetteLines) { b.silhouetteLines.geometry.dispose(); (b.silhouetteLines.material as THREE.Material).dispose(); }
     }
@@ -3005,13 +3012,18 @@ export class Viewport {
     this.edges.clear();
     this.sectionStencilGroup.clear();
 
-    for (const b of snap.bodies) {
+    const allBodies: BodyViewEx[] = [
+      ...(snap.bodies ?? []),
+      ...((snap.surfaceBodies ?? []).map((sb) => ({ ...sb, isSurface: true }))),
+    ];
+    for (const b of allBodies) {
       const built = this.buildBodyObject(b);
       this.bodyCache.push(built);
       this.bodies.add(built.mesh);
       if (built.stencilBack) this.sectionStencilGroup.add(built.stencilBack);
       if (built.stencilFront) this.sectionStencilGroup.add(built.stencilFront);
       if (built.sharpEdges) this.edges.add(built.sharpEdges);
+      if (built.openBoundaryEdges) this.edges.add(built.openBoundaryEdges);
       if (built.hiddenEdges) this.edges.add(built.hiddenEdges);
       if (built.silhouetteLines) this.edges.add(built.silhouetteLines);
     }
@@ -3027,10 +3039,14 @@ export class Viewport {
     geo.computeBoundingSphere();
     geo.computeBoundingBox();
 
+    const isSurface = !!b.isSurface;
     const mat = new THREE.MeshStandardMaterial({
-      color: b.appearance?.color ?? SCENE_THEMES[resolveSceneThemeKey(this.scenePreset)].bodyColor,
-      metalness: b.appearance?.metalness ?? 0.22,
-      roughness: b.appearance?.roughness ?? 0.42,
+      color: b.appearance?.color ?? (isSurface ? "#72b4d8" : SCENE_THEMES[resolveSceneThemeKey(this.scenePreset)].bodyColor),
+      metalness: b.appearance?.metalness ?? (isSurface ? 0.12 : 0.22),
+      roughness: b.appearance?.roughness ?? (isSurface ? 0.36 : 0.42),
+      transparent: isSurface || (b.appearance?.opacity ?? 1) < 0.99,
+      opacity: b.appearance?.opacity ?? (isSurface ? 0.72 : 1),
+      depthWrite: !isSurface,
       flatShading: false,
       side: THREE.DoubleSide,
       polygonOffset: true,
@@ -3039,39 +3055,46 @@ export class Viewport {
     });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.userData.bodyId = b.id;
+    mesh.userData.isSurface = isSurface;
+    if (isSurface) mesh.renderOrder = 4;
 
-    // Stencil meshes for real-time Section View solid caps (depthTest: false per Three.js clipping stencil)
-    const stencilBack = new THREE.Mesh(
-      geo,
-      new THREE.MeshBasicMaterial({
-        side: THREE.BackSide, colorWrite: false, depthWrite: false, depthTest: false,
-        stencilWrite: true, stencilRef: 0,
-        stencilFunc: THREE.AlwaysStencilFunc,
-        stencilZPass: THREE.IncrementWrapStencilOp,
-      }),
-    );
-    stencilBack.renderOrder = 1;
-    stencilBack.visible = false;
+    // Stencil meshes for real-time Section View solid caps (solids only; skip open surfaces)
+    let stencilBack: THREE.Mesh | undefined;
+    let stencilFront: THREE.Mesh | undefined;
+    if (!isSurface) {
+      stencilBack = new THREE.Mesh(
+        geo,
+        new THREE.MeshBasicMaterial({
+          side: THREE.BackSide, colorWrite: false, depthWrite: false, depthTest: false,
+          stencilWrite: true, stencilRef: 0,
+          stencilFunc: THREE.AlwaysStencilFunc,
+          stencilZPass: THREE.IncrementWrapStencilOp,
+        }),
+      );
+      stencilBack.renderOrder = 1;
+      stencilBack.visible = false;
 
-    const stencilFront = new THREE.Mesh(
-      geo,
-      new THREE.MeshBasicMaterial({
-        side: THREE.FrontSide, colorWrite: false, depthWrite: false, depthTest: false,
-        stencilWrite: true, stencilRef: 0,
-        stencilFunc: THREE.AlwaysStencilFunc,
-        stencilZPass: THREE.DecrementWrapStencilOp,
-      }),
-    );
-    stencilFront.renderOrder = 1;
-    stencilFront.visible = false;
+      stencilFront = new THREE.Mesh(
+        geo,
+        new THREE.MeshBasicMaterial({
+          side: THREE.FrontSide, colorWrite: false, depthWrite: false, depthTest: false,
+          stencilWrite: true, stencilRef: 0,
+          stencilFunc: THREE.AlwaysStencilFunc,
+          stencilZPass: THREE.DecrementWrapStencilOp,
+        }),
+      );
+      stencilFront.renderOrder = 1;
+      stencilFront.visible = false;
+    }
 
     let sharpEdges: LineSegments2 | null = null;
+    let openBoundaryEdges: LineSegments2 | null = null;
     let hiddenEdges: THREE.LineSegments | null = null;
     if (topo.sharpPositions.length >= 6) {
       const segGeo = new LineSegmentsGeometry();
       segGeo.setPositions(topo.sharpPositions);
       const segMat = new LineMaterial({
-        color: "#2c343d", linewidth: 1.5, transparent: true, opacity: 0.92, resolution: this.resolution,
+        color: isSurface ? "#3a6380" : "#2c343d", linewidth: isSurface ? 1.3 : 1.5, transparent: true, opacity: 0.92, resolution: this.resolution,
       });
       sharpEdges = new LineSegments2(segGeo, segMat);
       sharpEdges.renderOrder = 3;
@@ -3080,13 +3103,24 @@ export class Viewport {
       const hGeo = new THREE.BufferGeometry();
       hGeo.setAttribute("position", new THREE.Float32BufferAttribute(topo.sharpPositions, 3));
       const hMat = new THREE.LineDashedMaterial({
-        color: "#74808c", dashSize: 3.5, gapSize: 2.5, transparent: true, opacity: 0.65,
+        color: isSurface ? "#5f8eb0" : "#74808c", dashSize: 3.5, gapSize: 2.5, transparent: true, opacity: 0.65,
         depthFunc: THREE.GreaterDepth, depthWrite: false,
       });
       hiddenEdges = new THREE.LineSegments(hGeo, hMat);
       hiddenEdges.computeLineDistances();
       hiddenEdges.renderOrder = 3;
       hiddenEdges.visible = false;
+    }
+    // Highlight open sheet boundary edges in SolidWorks bright blue!
+    if (isSurface && b.openEdges && b.openEdges.length >= 6) {
+      const obGeo = new LineSegmentsGeometry();
+      obGeo.setPositions(b.openEdges);
+      const obMat = new LineMaterial({
+        color: "#0068e0", linewidth: 2.2, transparent: true, opacity: 0.98, resolution: this.resolution,
+      });
+      openBoundaryEdges = new LineSegments2(obGeo, obMat);
+      openBoundaryEdges.renderOrder = 5;
+      openBoundaryEdges.frustumCulled = false;
     }
 
     let silhouetteLines: THREE.LineSegments | null = null;
@@ -3105,10 +3139,12 @@ export class Viewport {
 
     return {
       id: b.id,
+      isSurface,
       mesh,
       stencilBack,
       stencilFront,
       sharpEdges,
+      openBoundaryEdges,
       hiddenEdges,
       silhouetteLines,
       faceGroups: topo.faceGroups,
@@ -3158,22 +3194,24 @@ export class Viewport {
 
       if (this.style === "hlv" || this.style === "hidden") {
         // Pure paper-white fill (no light shading) so HLV/Hidden look like crisp CAD drawings
-        mat.color.set(theme.hlvFill);
-        mat.emissive.set(theme.hlvFill);
-        mat.emissiveIntensity = 0.72;
+        mat.color.set(b.isSurface ? "#d4ebf7" : theme.hlvFill);
+        mat.emissive.set(b.isSurface ? "#d4ebf7" : theme.hlvFill);
+        mat.emissiveIntensity = b.isSurface ? 0.45 : 0.72;
         mat.metalness = 0;
         mat.roughness = 1;
-        mat.transparent = false;
-        mat.opacity = 1;
+        mat.transparent = !!b.isSurface;
+        mat.opacity = b.isSurface ? 0.55 : 1;
+        mat.depthWrite = !b.isSurface;
       } else {
-        mat.color.set(app?.color ?? theme.bodyColor);
+        mat.color.set(app?.color ?? (b.isSurface ? "#72b4d8" : theme.bodyColor));
         mat.emissive.set("#000000");
         mat.emissiveIntensity = 0;
-        mat.metalness = b.appearance?.metalness ?? 0.22;
-        mat.roughness = b.appearance?.roughness ?? 0.42;
-        const opacity = app?.opacity ?? 1;
+        mat.metalness = b.appearance?.metalness ?? (b.isSurface ? 0.12 : 0.22);
+        mat.roughness = b.appearance?.roughness ?? (b.isSurface ? 0.36 : 0.42);
+        const opacity = app?.opacity ?? (b.isSurface ? 0.72 : 1);
         mat.transparent = opacity < 0.99;
         mat.opacity = opacity;
+        mat.depthWrite = !b.isSurface && opacity >= 0.99;
       }
       mat.clippingPlanes = clipPlanes;
       if (wasClipped !== !!clipPlanes || wasTransparent !== mat.transparent) mat.needsUpdate = true;
@@ -3181,10 +3219,18 @@ export class Viewport {
       if (b.sharpEdges) {
         const wasClipped = !!b.sharpEdges.material.clippingPlanes;
         b.sharpEdges.visible = !isHidden && this.style !== "shaded";
-        b.sharpEdges.material.color.set(this.style === "wire" || this.style === "hlv" || this.style === "hidden" ? "#1e252c" : "#2f3842");
-        b.sharpEdges.material.linewidth = this.style === "wire" ? 1.35 : 1.55;
+        b.sharpEdges.material.color.set(
+          b.isSurface ? "#3a6380" : (this.style === "wire" || this.style === "hlv" || this.style === "hidden" ? "#1e252c" : "#2f3842"),
+        );
+        b.sharpEdges.material.linewidth = b.isSurface ? 1.3 : (this.style === "wire" ? 1.35 : 1.55);
         b.sharpEdges.material.clippingPlanes = clipPlanes;
         if (wasClipped !== !!clipPlanes) b.sharpEdges.material.needsUpdate = true;
+      }
+      if (b.openBoundaryEdges) {
+        const wasClipped = !!b.openBoundaryEdges.material.clippingPlanes;
+        b.openBoundaryEdges.visible = !isHidden && this.style !== "shaded";
+        b.openBoundaryEdges.material.clippingPlanes = clipPlanes;
+        if (wasClipped !== !!clipPlanes) b.openBoundaryEdges.material.needsUpdate = true;
       }
       if (b.hiddenEdges) {
         const hmat = b.hiddenEdges.material as THREE.LineDashedMaterial;
@@ -3320,10 +3366,14 @@ export class Viewport {
     this.setCursorBadge(null);
 
     const isCut = preview.op === "cut";
-    const fillColor = isCut ? "#e25d43" : "#f5bd1f";
-    const edgeColor = isCut ? "#a8331e" : "#b87f00";
+    const isSurfPreview = preview.op === "surface";
+    const fillColor = isCut ? "#e25d43" : isSurfPreview ? "#38a8e8" : "#f5bd1f";
+    const edgeColor = isCut ? "#a8331e" : isSurfPreview ? "#005ec4" : "#b87f00";
 
     for (const b of preview.bodies) {
+      const bSurf = isSurfPreview || !!b.isSurface;
+      const bFill = isCut ? "#e25d43" : bSurf ? "#38a8e8" : fillColor;
+      const bEdge = isCut ? "#a8331e" : bSurf ? "#005ec4" : edgeColor;
       if (b.positions.length >= 9) {
         const g = new THREE.BufferGeometry();
         g.setAttribute("position", new THREE.Float32BufferAttribute(b.positions, 3));
@@ -3333,9 +3383,9 @@ export class Viewport {
           g.computeVertexNormals();
         }
         const mat = new THREE.MeshStandardMaterial({
-          color: fillColor,
+          color: bFill,
           transparent: true,
-          opacity: 0.44,
+          opacity: bSurf ? 0.52 : 0.44,
           roughness: 0.4,
           metalness: 0.1,
           side: THREE.DoubleSide,
@@ -3350,7 +3400,7 @@ export class Viewport {
         eg.setAttribute("position", new THREE.Float32BufferAttribute(b.edges, 3));
         const lines = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({
           // The cutting tool is often completely inside the solid.
-          color: edgeColor, transparent: true, opacity: isCut ? 0.75 : 0.9,
+          color: bEdge, transparent: true, opacity: isCut ? 0.75 : 0.92,
           depthTest: !isCut, depthWrite: false,
         }));
         lines.renderOrder = 8;

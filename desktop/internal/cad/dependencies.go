@@ -189,6 +189,20 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 		if f.AxisRef != nil {
 			topo(f.ID, f.AxisRef.TopoID)
 		}
+		if f.SurfaceID != "" {
+			link(f.ID, SurfaceOwnerFeatureID(f.SurfaceID))
+		}
+		for _, sid := range f.SurfaceIDs {
+			link(f.ID, SurfaceOwnerFeatureID(sid))
+		}
+		if f.TrimToolID != "" {
+			switch f.TrimToolKind {
+			case "surface":
+				link(f.ID, SurfaceOwnerFeatureID(f.TrimToolID))
+			case "sketch", "plane":
+				link(f.ID, f.TrimToolID)
+			}
+		}
 	}
 	return g
 }

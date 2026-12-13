@@ -1643,3 +1643,118 @@ func TestMCPRefPointAndCSYSWorkflow(t *testing.T) {
 		t.Fatalf("expected 1 remaining refCsys, got %+v", rgAfter["refCsys"])
 	}
 }
+
+func TestMCPSurfaceModelingWorkflow(t *testing.T) {
+	c := referenceClient(t, newSolid())
+
+	// 1. Extrude open surface, planar caps, inspect surfaces (verify zero raw mesh arrays), knit to solid!
+	res := c.mustTool("build_part", map[string]any{
+		"newPart": true,
+		"title":   "SurfaceBox",
+		"ops": []any{
+			map[string]any{
+				"type": "feature", "kind": "surfaceExtrude", "plane": "front",
+				"profile": map[string]any{"kind": "rect", "width": 20, "height": 10},
+				"depth":   30, "capEnds": false,
+			},
+			map[string]any{
+				"type": "feature", "kind": "surfacePlanar", "plane": "front",
+				"profile": map[string]any{"kind": "rect", "width": 20, "height": 10},
+			},
+			map[string]any{
+				"type": "feature", "kind": "surfacePlanar", "plane": "front", "offset": 30,
+				"profile": map[string]any{"kind": "rect", "width": 20, "height": 10},
+			},
+		},
+	})
+	sum := res["summary"].(map[string]any)
+	if num(sum, "surfaceBodyCount") != 3 || num(sum, "bodyCount") != 0 {
+		t.Fatalf("expected 3 surface bodies & 0 solids, got %v", res)
+	}
+
+	// Inspect surfaces: verify compact metadata and NO raw mesh arrays!
+	rawSurf := c.rpc("tools/call", map[string]any{"name": "inspect", "arguments": map[string]any{"what": "surfaces"}})
+	if bytes.Contains(rawSurf.Result, []byte("positions")) || bytes.Contains(rawSurf.Result, []byte("normals")) {
+		t.Fatalf("inspect(surfaces) must never return raw mesh arrays: %s", string(rawSurf.Result))
+	}
+	surfInfo := c.mustTool("inspect", map[string]any{"what": "surfaces"})
+	if num(surfInfo, "count") != 3 {
+		t.Fatalf("expected 3 surfaces in inspect(surfaces), got %v", surfInfo)
+	}
+	surfList := surfInfo["surfaces"].([]any)
+	surfIDs := make([]string, 0, 3)
+	for _, item := range surfList {
+		m := item.(map[string]any)
+		surfIDs = append(surfIDs, str(m, "id"))
+	}
+
+	// Knit all 3 surfaces with tryFormSolid=true -> watertight solid of volume 6000 mm³!
+	knitted := c.mustTool("create_feature", map[string]any{
+		"kind":          "surfaceKnit",
+		"surfaceIds":    surfIDs,
+		"tryFormSolid":  true,
+		"knitTolerance": 0.05,
+	})
+	if num(knitted, "bodyCount") != 1 || num(knitted, "surfaceBodyCount") != 0 {
+		t.Fatalf("expected knit-to-solid -> 1 solid, 0 surfaces, got %v", knitted)
+	}
+	if math.Abs(num(knitted, "volume")-6000) > 1.0 {
+		t.Fatalf("knit-to-solid volume = %.2f, want 6000", num(knitted, "volume"))
+	}
+
+	// 2. Offset face (copy surface), plane trim, thicken -> solid volume check, and cut with surface!
+	faces := c.mustTool("inspect", map[string]any{"what": "faces", "planarOnly": true, "normal": []float64{0, 0, 1}})
+	faceList := faces["faces"].([]any)
+	if len(faceList) == 0 {
+		t.Fatalf("expected top +Z face on knitted solid")
+	}
+	topFaceID := str(faceList[0].(map[string]any), "topoId")
+
+	offRes := c.mustTool("create_feature", map[string]any{
+		"kind":        "surfaceOffset",
+		"faceTopoIds": []string{topFaceID},
+		"distance":    5,
+	})
+	if num(offRes, "surfaceBodyCount") != 1 {
+		t.Fatalf("expected 1 offset surface, got %v", offRes)
+	}
+	offSurfID := "surf_" + str(offRes, "createdId")
+
+	// Trim offset surface with Right plane (X=0) -> half area (100 mm²).
+	trimRes := c.mustTool("create_feature", map[string]any{
+		"kind":         "surfaceTrim",
+		"surfaceId":    offSurfID,
+		"trimMode":     "standard",
+		"trimToolKind": "plane",
+		"trimToolId":   "Right",
+		"trimKeep":     true,
+	})
+	trimSurfID := "surf_" + str(trimRes, "createdId")
+
+	// Thicken trimmed surface by 4mm -> adds 400 mm³ solid body (merge=false -> total volume 6400 mm³).
+	thkRes := c.mustTool("create_feature", map[string]any{
+		"kind":        "surfaceThicken",
+		"surfaceId":   trimSurfID,
+		"thickness":   4,
+		"thickenSide": "side1",
+		"merge":       false,
+	})
+	if num(thkRes, "bodyCount") != 2 || math.Abs(num(thkRes, "volume")-6400) > 5.0 {
+		t.Fatalf("expected 2 solids with total volume 6400, got %v", thkRes)
+	}
+
+	// Cut solids with a planar surface at Z=15 -> removes upper portion!
+	cutPlaneRes := c.mustTool("create_feature", map[string]any{
+		"kind": "surfacePlanar", "plane": "front", "offset": 15,
+		"profile": map[string]any{"kind": "rect", "width": 60, "height": 60},
+	})
+	cutSurfID := "surf_" + str(cutPlaneRes, "createdId")
+	cutRes := c.mustTool("create_feature", map[string]any{
+		"kind":      "surfaceCut",
+		"surfaceId": cutSurfID,
+		"flipCut":   false,
+	})
+	if math.Abs(num(cutRes, "volume")-3000) > 10.0 {
+		t.Fatalf("expected surfaceCut remaining volume ~3000, got %v", cutRes)
+	}
+}

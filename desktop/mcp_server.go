@@ -100,7 +100,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "configure params: action,id,name,variables,parameters,suppressed.",
+		Description: "Tabs, files, units, undo/redo, configure.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -120,7 +120,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "state: recent edits + bounds; image=true adds viewport JPEG. runtime: frameStats. Avoid IDs with problem.",
+		Description: "Query geometry/topology/eval. image=true adds JPEG.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -130,7 +130,7 @@ func (a *mcpAdapter) registerTools() {
 				"sketchId":   strT,
 				"frameStats": boolT,
 				"image":      boolT,
-				"what":       map[string]any{"type": "string", "enum": []string{"state", "summary", "runtime", "dependencies", "design", "exact", "profile", "faces", "edges", "features", "sketches", "ref_geom", "mass", "check", "measure", "section", "hole_standards"}},
+				"what":       map[string]any{"type": "string", "enum": []string{"state", "summary", "runtime", "dependencies", "design", "exact", "profile", "faces", "edges", "surfaces", "features", "sketches", "ref_geom", "mass", "check", "measure", "section", "hole_standards"}},
 				"bodyIndex":  intT,
 				"planarOnly": boolT,
 				"normal":     vecT,
@@ -148,7 +148,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_primitive",
-		Description: "One solid. Box width=u, height=v, depth=normal.",
+		Description: "Solid primitive (box/cyl/cone/sphere/prism/tube).",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -182,15 +182,15 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_feature",
-		Description: "One feature. profile.kind: rect|circle|polygon|slot|ellipse|polyline.",
+		Description: "Solid/surface feature.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
 				"ifRevision":    intT,
-				"kind":          map[string]any{"type": "string", "enum": []string{"extrude", "revolve", "sweep", "loft", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "mirror", "scale", "combine"}},
-				"op":            map[string]any{"type": "string", "enum": []string{"boss", "cut"}},
+				"kind":          map[string]any{"type": "string", "enum": []string{"extrude", "revolve", "sweep", "loft", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "mirror", "scale", "combine", "surfaceExtrude", "surfaceRevolve", "surfaceSweep", "surfaceLoft", "surfacePlanar", "surfaceOffset", "surfaceTrim", "surfaceKnit", "surfaceThicken", "surfaceCut"}},
+				"op":            map[string]any{"type": "string", "enum": []string{"boss", "cut", "surface"}},
 				"sketchId":      strT,
 				"plane":         strT,
 				"faceTopoId":    strT,
@@ -233,7 +233,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Description: "live: show/undo each step, stop on error. Default atomic.",
+		Description: "Batch ops (atomic default, or live).",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -261,7 +261,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "manage_feature",
-		Description: "update: params + optional ifRevision.",
+		Description: "Edit, query, reorder, or rollback history.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -282,7 +282,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
-		Description: "Planes, axes, points, CSYS. Pass point/csys options in params.",
+		Description: "Planes, axes, points, CSYS.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -314,7 +314,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
-		Description: "convert/rebind by edgeTopoId. detach by entityIds.",
+		Description: "2D sketch entities, relations, dims.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -413,7 +413,7 @@ func (a *mcpAdapter) registerTools() {
 				"viewKind":         strT,
 				"pos":              vecT,
 				"dimensionId":      strT,
-				"dimension":        map[string]any{"type": "object", "description": "viewId,kind,p1/p2 or center/radius,textPos. Points {x,y} mm."},
+				"dimension":        objT,
 				"note":             objT,
 			},
 		},
@@ -488,9 +488,10 @@ type mcpMutationSummary struct {
 	Units        string            `json:"units,omitempty"`
 	Revision     int               `json:"revision"`
 	CreatedID    string            `json:"createdId,omitempty"`
-	FeatureCount int               `json:"featureCount,omitempty"`
-	BodyCount    int               `json:"bodyCount"`
-	Volume       float64           `json:"volume"`
+	FeatureCount     int               `json:"featureCount,omitempty"`
+	BodyCount        int               `json:"bodyCount"`
+	SurfaceBodyCount int               `json:"surfaceBodyCount,omitempty"`
+	Volume           float64           `json:"volume"`
 	Bounds       *mcpBounds        `json:"bounds,omitempty"`
 	Warnings     []string          `json:"warnings,omitempty"`
 	Message      string            `json:"message,omitempty"`
@@ -608,8 +609,15 @@ func (a *mcpAdapter) mutationSummaryLocked(createdID string) mcpMutationSummary 
 		}
 		if t.partBuild != nil {
 			out.BodyCount = len(t.partBuild.Bodies)
+			out.SurfaceBodyCount = len(t.partBuild.SurfaceBodies)
 			out.Volume = round4(t.partBuild.Volume)
-			out.Bounds = computeBodiesBounds(t.partBuild.Bodies)
+			allMeshes := append([]*cad.Mesh{}, t.partBuild.Bodies...)
+			for _, sb := range t.partBuild.SurfaceBodies {
+				if sb != nil && sb.Mesh != nil {
+					allMeshes = append(allMeshes, sb.Mesh)
+				}
+			}
+			out.Bounds = computeBodiesBounds(allMeshes)
 			if len(t.partBuild.Warnings) > 0 {
 				out.Warnings = append([]string{}, t.partBuild.Warnings...)
 			}
@@ -825,7 +833,43 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 			out["bodyCount"] = len(bodies)
 			out["volume"] = round4(t.partBuild.Volume)
 			out["bodies"] = bodies
-			if b := computeBodiesBounds(t.partBuild.Bodies); b != nil {
+			if len(t.partBuild.SurfaceBodies) > 0 {
+				surfs := make([]map[string]any, 0, len(t.partBuild.SurfaceBodies))
+				for i, sb := range t.partBuild.SurfaceBodies {
+					if sb == nil || sb.Mesh == nil {
+						continue
+					}
+					var faceCnt, edgeCnt, openEdgeCnt int
+					if i < len(t.partBuild.SurfaceTess) && t.partBuild.SurfaceTess[i] != nil {
+						faceCnt = len(t.partBuild.SurfaceTess[i].FaceGroups)
+						edgeCnt = len(t.partBuild.SurfaceTess[i].EdgeGroups)
+						openEdgeCnt = len(t.partBuild.SurfaceTess[i].OpenEdges) / 6
+					}
+					bMin, bMax := sb.Mesh.Bounds()
+					surfs = append(surfs, map[string]any{
+						"index":     i,
+						"id":        sb.ID,
+						"name":      sb.Name,
+						"featureId": sb.FeatureID,
+						"closed":    sb.Closed,
+						"area":      round4(sb.Mesh.Area()),
+						"triangles": len(sb.Mesh.Tris),
+						"faces":     faceCnt,
+						"edges":     edgeCnt,
+						"openEdges": openEdgeCnt,
+						"bounds":    mcpBounds{Min: vec3Arr(bMin), Max: vec3Arr(bMax)},
+					})
+				}
+				out["surfaceBodyCount"] = len(surfs)
+				out["surfaceBodies"] = surfs
+			}
+			allMeshes := append([]*cad.Mesh{}, t.partBuild.Bodies...)
+			for _, sb := range t.partBuild.SurfaceBodies {
+				if sb != nil && sb.Mesh != nil {
+					allMeshes = append(allMeshes, sb.Mesh)
+				}
+			}
+			if b := computeBodiesBounds(allMeshes); b != nil {
 				out["bounds"] = b
 			}
 			if len(t.partBuild.Warnings) > 0 {

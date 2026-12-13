@@ -119,6 +119,20 @@ type FeatureInput struct {
 	CombineOp        string        `json:"combineOp,omitempty"`
 	RefPlaneID       string        `json:"refPlaneId,omitempty"`
 	RefAxisID        string        `json:"refAxisId,omitempty"`
+	CapEnds          bool          `json:"capEnds,omitempty"`
+	SurfaceID        string        `json:"surfaceId,omitempty"`
+	SurfaceIDs       []string      `json:"surfaceIds,omitempty"`
+	TrimToolKind     string        `json:"trimToolKind,omitempty"`
+	TrimToolID       string        `json:"trimToolId,omitempty"`
+	TrimMode         string        `json:"trimMode,omitempty"`
+	TrimKeep         bool          `json:"trimKeep,omitempty"`
+	KeepPoints       []cad.Vec3    `json:"keepPoints,omitempty"`
+	TryFormSolid     bool          `json:"tryFormSolid,omitempty"`
+	MergeEntities    bool          `json:"mergeEntities,omitempty"`
+	KnitTolerance    float64       `json:"knitTolerance,omitempty"`
+	ThickenSide      string        `json:"thickenSide,omitempty"`
+	FlipCut          bool          `json:"flipCut,omitempty"`
+	FlipOffset       bool          `json:"flipOffset,omitempty"`
 }
 
 // FaceGroupView describes a logical B-Rep face group on a tessellated body.
@@ -151,17 +165,21 @@ type EdgeGroupView struct {
 	Radius    float64    `json:"radius,omitempty"`
 	Length    float64    `json:"length,omitempty"`
 	Convex    bool       `json:"convex"`
+	Open      bool       `json:"open,omitempty"`
 	Closed    bool       `json:"closed,omitempty"`
 }
 
-// BodyView is one solid, tessellated with logical face/edge groups for the viewport.
+// BodyView is one solid or surface body, tessellated with logical face/edge groups for the viewport.
 type BodyView struct {
 	ID         string          `json:"id"`
 	Name       string          `json:"name,omitempty"`
 	FeatureID  string          `json:"featureId,omitempty"`
+	IsSurface  bool            `json:"isSurface,omitempty"`
+	Closed     bool            `json:"closed,omitempty"`
 	Positions  []float64       `json:"positions"`
 	Normals    []float64       `json:"normals"`
 	Edges      []float64       `json:"edges"`
+	OpenEdges  []float64       `json:"openEdges,omitempty"`
 	FaceGroups []FaceGroupView `json:"faceGroups,omitempty"`
 	EdgeGroups []EdgeGroupView `json:"edgeGroups,omitempty"`
 	Volume     float64         `json:"volume"`
@@ -355,6 +373,7 @@ type Snapshot struct {
 	Features       []cad.FeatureSummary `json:"features"`
 	FeatureDetails []FeatureDetail      `json:"featureDetails,omitempty"`
 	Bodies         []BodyView           `json:"bodies"`
+	SurfaceBodies  []BodyView           `json:"surfaceBodies,omitempty"`
 	RefPlanes      []RefPlaneView       `json:"refPlanes,omitempty"`
 	RefAxes        []RefAxisView        `json:"refAxes,omitempty"`
 	RefPoints      []RefPointView       `json:"refPoints,omitempty"`
@@ -2489,15 +2508,19 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 		}, nil
 	}
 	var bodies []BodyView
-	switch f.Kind {
-	case cad.FeatExtrude, cad.FeatRevolve, cad.FeatHole, cad.FeatPattern, cad.FeatCircular, cad.FeatSweep, cad.FeatLoft, cad.FeatMirror, cad.FeatRib:
-		if eff := res.Effects[f.ID]; eff != nil && len(eff.Tris) > 0 {
-			bodies = tessellationsToBodyViews([]*cad.Tessellation{eff.BuildTessellation("preview")})
-		} else {
+	if cad.IsSurfaceFeature(f.Kind) {
+		bodies = previewBodiesForSurface(f, res)
+	} else {
+		switch f.Kind {
+		case cad.FeatExtrude, cad.FeatRevolve, cad.FeatHole, cad.FeatPattern, cad.FeatCircular, cad.FeatSweep, cad.FeatLoft, cad.FeatMirror, cad.FeatRib:
+			if eff := res.Effects[f.ID]; eff != nil && len(eff.Tris) > 0 {
+				bodies = tessellationsToBodyViews([]*cad.Tessellation{eff.BuildTessellation("preview")})
+			} else {
+				bodies = tessellationsToBodyViews(res.BodyTess)
+			}
+		default:
 			bodies = tessellationsToBodyViews(res.BodyTess)
 		}
-	default:
-		bodies = tessellationsToBodyViews(res.BodyTess)
 	}
 	if bodies == nil {
 		bodies = []BodyView{}
@@ -2517,7 +2540,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 	}
 	f := &cad.Feature{
 		ID:               id,
-		Kind:             cad.FeatureKind(in.Kind),
+		Kind:             cad.NormalizeFeatureKind(in.Kind),
 		SketchID:         in.SketchID,
 		Op:               in.Op,
 		Depth:            in.Depth,
@@ -2569,6 +2592,20 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		AxisRef:          in.AxisRef,
 		TangentProp:      in.TangentProp,
 		CombineOp:        in.CombineOp,
+		CapEnds:          in.CapEnds,
+		SurfaceID:        in.SurfaceID,
+		SurfaceIDs:       append([]string{}, in.SurfaceIDs...),
+		TrimToolKind:     in.TrimToolKind,
+		TrimToolID:       in.TrimToolID,
+		TrimMode:         in.TrimMode,
+		TrimKeep:         in.TrimKeep,
+		KeepPoints:       append([]cad.Vec3{}, in.KeepPoints...),
+		TryFormSolid:     in.TryFormSolid,
+		MergeEntities:    in.MergeEntities,
+		KnitTolerance:    in.KnitTolerance,
+		ThickenSide:      in.ThickenSide,
+		FlipCut:          in.FlipCut,
+		FlipOffset:       in.FlipOffset,
 	}
 	if in.AxisRef != nil {
 		ref := *in.AxisRef
@@ -2588,6 +2625,12 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 	}
 	if f.Op == "" {
 		f.Op = "boss"
+	}
+	if cad.IsSurfaceFeature(f.Kind) {
+		if err := s.validateSurfaceFeatureInput(t, f); err != nil {
+			return nil, err
+		}
+		return f, nil
 	}
 	switch f.Kind {
 	case cad.FeatExtrude:
@@ -2946,7 +2989,7 @@ func (s *Solid) SetVisible(kind, id string, visible bool) Snapshot {
 			if cs := s.findRefCSYS(id); cs != nil {
 				cs.Hidden = !visible
 			}
-		case "body":
+		case "body", "surface":
 			t.bodyRev++
 			omitBodies = false
 		}
@@ -3359,6 +3402,10 @@ func (s *Solid) featureName(t *docTab, f *cad.Feature) string {
 		base = "拔模"
 	case cad.FeatCombine:
 		base = "组合"
+	default:
+		if sBase, ok := surfaceFeatureBaseName(f.Kind); ok {
+			base = sBase
+		}
 	}
 	n := 1
 	for _, other := range t.partDoc.Features {
@@ -3492,6 +3539,7 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		RefCSYS:       refCSYS,
 		Sketches:      make([]SketchView, 0, len(t.partDoc.Sketches)),
 		Bodies:        []BodyView{},
+		SurfaceBodies: []BodyView{},
 		Volume:        t.partBuild.Volume,
 		Warnings:      nonNilStrings(t.partBuild.Warnings),
 		Message:       t.last,
@@ -3542,6 +3590,13 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		}
 		for i := range p.Bodies {
 			p.Bodies[i].Hidden = t.hiddenIDs["body:"+p.Bodies[i].ID]
+		}
+		if len(t.partBuild.SurfaceTess) > 0 {
+			p.SurfaceBodies = tessellationsToBodyViews(t.partBuild.SurfaceTess)
+			for i := range p.SurfaceBodies {
+				p.SurfaceBodies[i].IsSurface = true
+				p.SurfaceBodies[i].Hidden = t.hiddenIDs["surface:"+p.SurfaceBodies[i].ID]
+			}
 		}
 	}
 	return p
@@ -3630,6 +3685,20 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		AxisRef:          f.AxisRef,
 		TangentProp:      f.TangentProp,
 		CombineOp:        f.CombineOp,
+		CapEnds:          f.CapEnds,
+		SurfaceID:        f.SurfaceID,
+		SurfaceIDs:       append([]string{}, f.SurfaceIDs...),
+		TrimToolKind:     f.TrimToolKind,
+		TrimToolID:       f.TrimToolID,
+		TrimMode:         f.TrimMode,
+		TrimKeep:         f.TrimKeep,
+		KeepPoints:       append([]cad.Vec3{}, f.KeepPoints...),
+		TryFormSolid:     f.TryFormSolid,
+		MergeEntities:    f.MergeEntities,
+		KnitTolerance:    f.KnitTolerance,
+		ThickenSide:      f.ThickenSide,
+		FlipCut:          f.FlipCut,
+		FlipOffset:       f.FlipOffset,
 	}
 }
 
@@ -3751,6 +3820,7 @@ func tessellationsToBodyViews(tess []*cad.Tessellation) []BodyView {
 				Radius:    eg.Radius,
 				Length:    eg.Length,
 				Convex:    eg.Convex,
+				Open:      eg.Open,
 				Closed:    len(eg.Points) > 2 && eg.Start.Dist(eg.End) < 1e-4,
 			}
 		}
@@ -3766,13 +3836,31 @@ func tessellationsToBodyViews(tess []*cad.Tessellation) []BodyView {
 		if edges == nil {
 			edges = []float64{}
 		}
+		openEdges := t.OpenEdges
+		if openEdges == nil {
+			openEdges = []float64{}
+		}
+		bodyName := t.Name
+		if bodyName == "" {
+			if t.IsSurface {
+				bodyName = fmt.Sprintf("曲面实体%d", idx+1)
+			} else {
+				bodyName = fmt.Sprintf("实体%d", idx+1)
+			}
+		}
+		if t.FeatureID != "" {
+			featID = t.FeatureID
+		}
 		out = append(out, BodyView{
 			ID:         t.BodyID,
-			Name:       fmt.Sprintf("实体%d", idx+1),
+			Name:       bodyName,
 			FeatureID:  featID,
+			IsSurface:  t.IsSurface,
+			Closed:     t.Closed,
 			Positions:  pos,
 			Normals:    norms,
 			Edges:      edges,
+			OpenEdges:  openEdges,
 			FaceGroups: fgs,
 			EdgeGroups: egs,
 			Volume:     t.Volume,

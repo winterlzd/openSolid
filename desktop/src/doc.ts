@@ -59,6 +59,7 @@ export type SelectionKind =
   | "sketch"
   | "feature"
   | "body"
+  | "surface"
   | "face"
   | "edge"
   | "vertex"
@@ -109,7 +110,10 @@ export type ActiveSelectionSlot =
   | "plane"
   | "sourceFeature"
   | "neutralPlane"
-  | "draftFaces";
+  | "draftFaces"
+  | "surface"
+  | "surfaces"
+  | "trimTool";
 
 export type InteractionMode =
   | { kind: "idle" }

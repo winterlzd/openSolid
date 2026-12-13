@@ -235,6 +235,17 @@ const ICON_SVG: Record<string, string> = {
   plane: `<polygon points="4,15 11,6 20,9 13,18" fill="#8bc7fa" fill-opacity="0.6" stroke="#2773bd" stroke-width="1.3"/>`,
   origin: `<path d="M12 12V4M12 12h8M12 12l-5 5" stroke="#2f7ad1" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="12" r="2.2" fill="#f0bf42" stroke="#6b4e09" stroke-width="1"/>`,
   body: `<polygon points="12,3 20,7.5 12,12 4,7.5" fill="#d9e4f0" stroke="#4c6075" stroke-width="1.2"/><polygon points="4,7.5 12,12 12,21 4,16.5" fill="#9fb2c7" stroke="#4c6075" stroke-width="1.2"/><polygon points="20,7.5 12,12 12,21 20,16.5" fill="#bccbd9" stroke="#4c6075" stroke-width="1.2"/>`,
+  surface: `<path d="M3 14c4-6 8-6 12-1s6 1 6-3v7c-2 4-5 3-8 0s-6-4-10 2Z" fill="#7ec8f0" fill-opacity="0.78" stroke="#0066cc" stroke-width="1.4" stroke-linejoin="round"/>`,
+  surfExtrude: `<path d="M4 17c3-4 7-4 10-1v-9c-3-3-7-3-10 1Z" fill="#7ec8f0" fill-opacity="0.75" stroke="#0066cc" stroke-width="1.35"/><path d="M18 15V6M15.5 8.5L18 6l2.5 2.5" fill="none" stroke="#18873c" stroke-width="1.6" stroke-linecap="round"/>`,
+  surfRevolve: `<path d="M12 4v16" stroke="#c7541c" stroke-width="1.3" stroke-dasharray="2 1.5"/><path d="M15 6c3 2 4 9 1 12" fill="none" stroke="#0066cc" stroke-width="1.6"/><ellipse cx="12" cy="12" rx="7" ry="4" fill="#7ec8f0" fill-opacity="0.55" stroke="#0066cc" stroke-width="1.2"/>`,
+  surfSweep: `<path d="M4 17c2-7 10-10 16-10" fill="none" stroke="#c7541c" stroke-width="1.4" stroke-dasharray="2 1.5"/><path d="M4 14c3-5 10-8 16-8v5c-5 0-11 3-13 8Z" fill="#7ec8f0" fill-opacity="0.75" stroke="#0066cc" stroke-width="1.3"/>`,
+  surfLoft: `<path d="M4 16c2-5 14-5 16-9v8c-3 4-13 4-16 1Z" fill="#7ec8f0" fill-opacity="0.75" stroke="#0066cc" stroke-width="1.35"/><path d="M4 16c2-5 14-5 16-9" fill="none" stroke="#1565c0" stroke-width="1.4"/>`,
+  surfPlanar: `<polygon points="4,15 10,6 20,8 14,17" fill="#7ec8f0" fill-opacity="0.75" stroke="#0066cc" stroke-width="1.4" stroke-linejoin="round"/>`,
+  surfOffset: `<polygon points="3,17 9,10 18,12 12,19" fill="#c9d7e3" stroke="#5a6c7d" stroke-width="1.15"/><polygon points="5,11 11,4 20,6 14,13" fill="#7ec8f0" fill-opacity="0.78" stroke="#0066cc" stroke-width="1.35"/><path d="M12 14V8" stroke="#18873c" stroke-width="1.5" stroke-linecap="round"/>`,
+  surfTrim: `<polygon points="3,15 11,6 20,8 13,17" fill="#7ec8f0" fill-opacity="0.75" stroke="#0066cc" stroke-width="1.3"/><path d="M7 4l10 16" stroke="#d9452b" stroke-width="1.7" stroke-linecap="round"/>`,
+  surfKnit: `<path d="M3 14l7-7 2 2-7 7Z" fill="#7ec8f0" fill-opacity="0.75" stroke="#0066cc" stroke-width="1.25"/><path d="M12 9l7 7-5 3-4-4Z" fill="#a0d8f7" fill-opacity="0.8" stroke="#0066cc" stroke-width="1.25"/><path d="M9 10l4 4" stroke="#18873c" stroke-width="2" stroke-linecap="round"/>`,
+  surfThicken: `<polygon points="4,14 11,7 19,9 12,16" fill="#7ec8f0" stroke="#0066cc" stroke-width="1.2"/><polygon points="4,14 12,16 12,20 4,18" fill="#ecc352" stroke="#855b0c" stroke-width="1.2"/><polygon points="12,16 19,9 19,13 12,20" fill="#d9a838" stroke="#855b0c" stroke-width="1.2"/>`,
+  surfCut: `<polygon points="4,12 12,8 20,12 20,19 12,22 4,19" fill="#d9e4f0" stroke="#4c6075" stroke-width="1.2"/><path d="M3 10c5-4 13-4 18 0" fill="none" stroke="#0066cc" stroke-width="1.8"/><path d="M12 5v6M9.5 8.5L12 11l2.5-2.5" fill="none" stroke="#d9452b" stroke-width="1.6" stroke-linecap="round"/>`,
   folder: `<path d="M3 7h6l2 2h10v10H3Z" fill="#f3cd6d" stroke="#8f6b1b" stroke-width="1.2" stroke-linejoin="round"/>`,
   material: `<circle cx="12" cy="12" r="7" fill="#c7d5e3" stroke="#53667a" stroke-width="1.3"/><path d="M8 9a5 5 0 0 1 7-1" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/>`,
   treeMgr: `<rect x="4" y="4" width="16" height="16" rx="2" fill="#edf4fb" stroke="#3c79b8" stroke-width="1.3"/><path d="M8 8h8M10 12h6M10 16h6" stroke="#3c79b8" stroke-width="1.6" stroke-linecap="round"/>`,
@@ -540,12 +551,31 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
   ],
   surfaces: [
     {
-      id: "sfg-surf",
-      label: "曲面（规划中）",
+      id: "sfg-create",
+      label: "生成曲面",
       items: [
-        { id: "surface:extrude", label: "拉伸曲面", icon: "extrude", disabled: true, reason: "片体/曲面特征尚未实现" },
-        { id: "surface:loft", label: "放样曲面", icon: "loft", disabled: true, reason: "片体/曲面特征尚未实现" },
-        { id: "surface:trim", label: "剪裁曲面", icon: "trim", disabled: true, reason: "片体/曲面特征尚未实现" },
+        { id: "surface:extrude", label: "拉伸曲面", icon: "surfExtrude", keywords: "surface extrude 拉伸曲面" },
+        { id: "surface:revolve", label: "旋转曲面", icon: "surfRevolve", keywords: "surface revolve 旋转曲面" },
+        { id: "surface:sweep", label: "扫描曲面", icon: "surfSweep", keywords: "surface sweep 扫描曲面" },
+        { id: "surface:loft", label: "放样曲面", icon: "surfLoft", keywords: "surface loft 放样曲面" },
+        { id: "surface:planar", label: "平面区域", icon: "surfPlanar", keywords: "planar surface 平面区域" },
+      ],
+    },
+    {
+      id: "sfg-edit",
+      label: "编辑曲面",
+      items: [
+        { id: "surface:offset", label: "等距曲面", icon: "surfOffset", keywords: "offset surface copy 等距曲面 复制曲面" },
+        { id: "surface:trim", label: "剪裁曲面", icon: "surfTrim", keywords: "trim surface mutual 剪裁曲面" },
+        { id: "surface:knit", label: "缝合曲面", icon: "surfKnit", keywords: "knit surface solid 缝合曲面 尝试形成实体" },
+      ],
+    },
+    {
+      id: "sfg-solid",
+      label: "实体转换",
+      items: [
+        { id: "surface:thicken", label: "加厚", icon: "surfThicken", keywords: "thicken surface 加厚" },
+        { id: "surface:cut", label: "使用曲面切除", icon: "surfCut", keywords: "cut with surface 使用曲面切除" },
       ],
     },
   ],
@@ -1642,6 +1672,42 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     }
   }
 
+  // 4b. Surface Bodies folder (曲面实体)
+  const surfaceBodies = snap.surfaceBodies ?? [];
+  if (surfaceBodies.length > 0 && !filter) {
+    const surfsOpen = expanded.has("surfaces");
+    addTreeNode(root, {
+      depth: 1,
+      iconName: "surface",
+      label: `曲面实体(${surfaceBodies.length})`,
+      key: "folder:surfaces",
+      expandable: true,
+      isExpanded: surfsOpen,
+      selected: isSel("folder:surfaces", "surfaces"),
+      dpOpen: false,
+      hiddenIds: hidden,
+      expanded,
+    }, opts, handlers);
+    if (surfsOpen) {
+      surfaceBodies.forEach((sb, idx) => {
+        const surfHidden = !!sb.hidden || hidden.has(`surface:${sb.id}`) || hidden.has(sb.id);
+        addTreeNode(root, {
+          depth: 2,
+          iconName: "surface",
+          label: sb.name || `曲面实体${idx + 1}`,
+          badge: surfHidden ? "隐藏" : (sb.closed ? "闭合" : ""),
+          badgeClass: surfHidden ? "hidden-flag" : "",
+          key: `surface:${sb.id}`,
+          selected: isSel(`surface:${sb.id}`, sb.id),
+          dpOpen,
+          bodyColor: opts.bodyAppearances?.[sb.id] ?? sb.color ?? "#72b4d8",
+          hiddenIds: surfHidden ? new Set([...hidden, `surface:${sb.id}`]) : hidden,
+          expanded,
+        }, opts, handlers);
+      });
+    }
+  }
+
   if (snap.imported && (!filter || snap.imported.name.toLowerCase().includes(filter))) {
     const { name, metrics, format } = snap.imported;
     addTreeNode(root, {
@@ -2063,6 +2129,16 @@ function featureIconName(kind: string, op?: string): string {
   if (kind === "draft") return "draft";
   if (kind === "rib") return "rib";
   if (kind === "scale") return "scale";
+  if (kind === "surfaceExtrude") return "surfExtrude";
+  if (kind === "surfaceRevolve") return "surfRevolve";
+  if (kind === "surfaceSweep") return "surfSweep";
+  if (kind === "surfaceLoft") return "surfLoft";
+  if (kind === "surfacePlanar") return "surfPlanar";
+  if (kind === "surfaceOffset") return "surfOffset";
+  if (kind === "surfaceTrim") return "surfTrim";
+  if (kind === "surfaceKnit") return "surfKnit";
+  if (kind === "surfaceThicken") return "surfThicken";
+  if (kind === "surfaceCut") return "surfCut";
   return "body";
 }
 
@@ -2785,7 +2861,7 @@ function relationChoicesForSelection(
 
 export interface FeatureDraft {
   kind: string;
-  op: "boss" | "cut";
+  op: "boss" | "cut" | "surface";
   sketchId: string;
   depth: number;
   reverse: boolean;
@@ -2850,6 +2926,20 @@ export interface FeatureDraft {
   combineOp?: string;
   refPlaneId?: string;
   refAxisId?: string;
+  // Surfaces suite parameters
+  capEnds?: boolean;
+  surfaceId?: string;
+  surfaceIds?: string[];
+  trimToolKind?: "plane" | "sketch" | "surface";
+  trimToolId?: string;
+  trimMode?: "standard" | "mutual";
+  trimKeep?: boolean;
+  tryFormSolid?: boolean;
+  mergeEntities?: boolean;
+  knitTolerance?: number;
+  thickenSide?: "side1" | "both" | "side2";
+  flipCut?: boolean;
+  flipOffset?: boolean;
 }
 
 export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snapshot): FeatureDraft {
@@ -2901,18 +2991,64 @@ export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snap
     chamferAngle: 45,
     tangentPropagation: true,
     shellOutward: false,
-    activeSlot: normalizedKind === "fillet" || normalizedKind === "chamfer" ? "edges" : normalizedKind === "shell" ? "faces" : "sketch",
+    activeSlot: normalizedKind === "fillet" || normalizedKind === "chamfer" || normalizedKind === "surfacePlanar"
+      ? "edges"
+      : normalizedKind === "shell" || normalizedKind === "surfaceOffset"
+        ? "faces"
+        : normalizedKind === "surfaceKnit"
+          ? "surfaces"
+          : normalizedKind === "surfaceTrim" || normalizedKind === "surfaceThicken" || normalizedKind === "surfaceCut"
+            ? "surface"
+            : "sketch",
     previewVisible: true,
     holeType: "straight",
+    capEnds: false,
+    surfaceId: "",
+    surfaceIds: [],
+    trimToolKind: "plane",
+    trimToolId: "Right",
+    trimMode: "standard",
+    trimKeep: true,
+    tryFormSolid: true,
+    mergeEntities: false,
+    knitTolerance: 0.05,
+    thickenSide: "side1",
+    flipCut: false,
+    flipOffset: false,
   };
   if (them) return { ...base, ...them };
   const unused = snap.sketches.filter((s) => !snap.features.some((f) => f.sketchId === s.id));
   base.sketchId = unused[0]?.id ?? snap.sketches[0]?.id ?? "";
   base.sourceFeature = snap.features[0]?.id ?? "";
-  if (normalizedKind === "sweep") {
+  const surfBodies = (snap as SnapshotEx).surfaceBodies ?? [];
+  base.surfaceId = surfBodies[0]?.id ?? "";
+  if (normalizedKind === "surfaceKnit") {
+    base.surfaceIds = surfBodies.map((sb) => sb.id);
+    base.op = "surface";
+  }
+  if (normalizedKind === "surfaceExtrude" || normalizedKind === "surfaceRevolve" || normalizedKind === "surfaceSweep" ||
+      normalizedKind === "surfaceLoft" || normalizedKind === "surfacePlanar" || normalizedKind === "surfaceOffset" ||
+      normalizedKind === "surfaceTrim") {
+    base.op = "surface";
+  }
+  if (normalizedKind === "surfaceRevolve") {
+    base.axis = "y";
+  }
+  if (normalizedKind === "surfaceOffset") {
+    base.distance = 0;
+  }
+  if (normalizedKind === "surfaceThicken") {
+    base.op = "boss";
+    base.thickness = 2;
+    base.merge = false;
+  }
+  if (normalizedKind === "surfaceCut") {
+    base.op = "cut";
+  }
+  if (normalizedKind === "sweep" || normalizedKind === "surfaceSweep") {
     base.pathSketchId = unused[1]?.id ?? snap.sketches.find((s) => s.id !== base.sketchId)?.id ?? "";
   }
-  if (normalizedKind === "loft") {
+  if (normalizedKind === "loft" || normalizedKind === "surfaceLoft") {
     base.secondSketchId = unused[1]?.id ?? snap.sketches.find((s) => s.id !== base.sketchId)?.id ?? "";
   }
   if (normalizedKind === "hole") {
@@ -3005,7 +3141,28 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     fillet: "圆角",
     shell: "抽壳",
     scale: "缩放",
+    surfaceExtrude: "拉伸曲面",
+    surfaceRevolve: "旋转曲面",
+    surfaceSweep: "扫描曲面",
+    surfaceLoft: "放样曲面",
+    surfacePlanar: "平面区域",
+    surfaceOffset: "等距曲面",
+    surfaceTrim: "剪裁曲面",
+    surfaceKnit: "缝合曲面",
+    surfaceThicken: "加厚",
+    surfaceCut: "使用曲面切除",
   } as Record<string, string>)[draft.kind] ?? draft.kind;
+
+  const surfBodies = (snap as SnapshotEx).surfaceBodies ?? [];
+  const surfaceOptions = surfBodies.map((sb) => `<option value="${sb.id}" ${sb.id === draft.surfaceId ? "selected" : ""}>${escapeHTML(sb.name || sb.id)}${sb.closed ? "（闭合）" : ""}</option>`).join("");
+  const trimToolSurfOptions = surfBodies.map((sb) => `<option value="${sb.id}" ${sb.id === draft.trimToolId ? "selected" : ""}>${escapeHTML(sb.name || sb.id)}</option>`).join("");
+  const trimToolSketchOptions = snap.sketches.map((s) => `<option value="${s.id}" ${s.id === draft.trimToolId ? "selected" : ""}>${escapeHTML(s.name)}</option>`).join("");
+  const refPlaneOptions = [
+    `<option value="Front" ${draft.trimToolId === "Front" ? "selected" : ""}>前视基准面</option>`,
+    `<option value="Top" ${draft.trimToolId === "Top" ? "selected" : ""}>上视基准面</option>`,
+    `<option value="Right" ${draft.trimToolId === "Right" ? "selected" : ""}>右视基准面</option>`,
+    ...((snap as SnapshotEx).refPlanes ?? []).map((rp) => `<option value="${rp.id}" ${rp.id === draft.trimToolId ? "selected" : ""}>${escapeHTML(rp.name)}</option>`),
+  ].join("");
 
   const sketchOptions = snap.sketches.map((s) => `<option value="${s.id}" ${s.id === draft.sketchId ? "selected" : ""}>${escapeHTML(s.name)}（${escapeHTML(s.support)}）</option>`).join("");
   const pathOptions = snap.sketches.map((s) => `<option value="${s.id}" ${s.id === draft.pathSketchId ? "selected" : ""}>${escapeHTML(s.name)}</option>`).join("");
@@ -3046,6 +3203,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     <button type="button" class="pm-group-hd" id="pm-fly-hd"><span>设计树 (${snap.title || "零件1"})</span><span>${flyOpen ? "▾" : "▸"}</span></button>
     <div class="pm-flyout-list" id="pm-fly-list" ${flyOpen ? "" : "hidden"}>
       ${snap.sketches.map((s) => `<div class="node ${draft.sketchId === s.id ? "selected" : ""}" data-pick-sketch="${s.id}" style="--depth:1"><span class="ico">${icon("sketch")}</span><span class="label">${escapeHTML(s.name)}</span></div>`).join("")}
+      ${surfBodies.map((sb) => `<div class="node ${draft.surfaceId === sb.id ? "selected" : ""}" data-pick-surf="${sb.id}" style="--depth:1"><span class="ico">${icon("surface")}</span><span class="label">${escapeHTML(sb.name || sb.id)}</span></div>`).join("")}
       ${snap.features.map((f) => `<div class="node ${draft.sourceFeature === f.id ? "selected" : ""}" data-pick-feat="${f.id}" style="--depth:1"><span class="ico">${icon(featureIconName(f.kind, f.op))}</span><span class="label">${escapeHTML(f.name)}</span></div>`).join("")}
     </div>`;
   body.appendChild(flyout);
@@ -3058,6 +3216,18 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   });
   flyout.querySelectorAll<HTMLElement>("[data-pick-sketch]").forEach((n) => {
     n.addEventListener("click", () => handlers.update({ sketchId: n.dataset.pickSketch! }));
+  });
+  flyout.querySelectorAll<HTMLElement>("[data-pick-surf]").forEach((n) => {
+    n.addEventListener("click", () => {
+      const sid = n.dataset.pickSurf!;
+      if (draft.kind === "surfaceKnit" || (draft.kind === "surfaceTrim" && draft.trimMode === "mutual")) {
+        const cur = draft.surfaceIds ?? [];
+        const next = cur.includes(sid) ? cur.filter((x) => x !== sid) : [...cur, sid];
+        handlers.update({ surfaceIds: next });
+      } else {
+        handlers.update({ surfaceId: sid });
+      }
+    });
   });
   flyout.querySelectorAll<HTMLElement>("[data-pick-feat]").forEach((n) => {
     n.addEventListener("click", () => handlers.update({ sourceFeature: n.dataset.pickFeat! }));
@@ -3261,6 +3431,155 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       <div class="pm-row"><label>厚度</label><input type="number" id="f-thick" value="${toUserUnit(draft.thickness, units)}" step="0.5" min="0.1"/><span class="unit">${u}</span></div>
       <label class="pm-check"><input type="checkbox" id="f-reverse" ${draft.reverse ? "checked" : ""}/>反转材料方向</label>
     `));
+  } else if (draft.kind === "surfaceExtrude") {
+    const ec = draft.endCondition || (draft.midplane ? "midplane" : draft.both ? "both" : "blind");
+    body.appendChild(makeGroupBox("f-sext-sk", "轮廓草图（开放或闭合）", `
+      <div class="pm-row"><label>草图</label><select id="f-sketch">${sketchOptions || `<option value="">（无草图）</option>`}</select></div>
+    `));
+    body.appendChild(makeGroupBox("f-sext-d1", "方向 1", `
+      <div class="pm-row"><label>终止条件</label>
+        <select id="f-endcond">
+          <option value="blind" ${ec === "blind" ? "selected" : ""}>给定深度</option>
+          <option value="midplane" ${ec === "midplane" ? "selected" : ""}>两侧对称</option>
+          <option value="both" ${ec === "both" || ec === "twoDir" ? "selected" : ""}>双向拉伸</option>
+        </select>
+        <button type="button" class="pm-rev-btn ${draft.reverse ? "on" : ""}" id="f-reverse-btn" title="反向">⇄</button>
+      </div>
+      <div class="pm-row"><label>深度 D1</label><div class="pm-spin"><input type="number" id="f-depth" value="${toUserUnit(draft.depth, units)}" step="1" min="0.01"/><div class="pm-spin-btns"><button type="button" data-step="f-depth:1">▲</button><button type="button" data-step="f-depth:-1">▼</button></div></div><span class="unit">${u}</span></div>
+      ${ec === "both" || ec === "twoDir" ? `<div class="pm-row"><label>深度 D2</label><input type="number" id="f-depth2" value="${toUserUnit(draft.depth2 ?? 10, units)}" step="1" min="0.01"/><span class="unit">${u}</span></div>` : ""}
+      <div class="pm-row"><label>拔模角度</label><input type="number" id="f-draft" value="${draft.draft}" step="1" min="-44" max="44"/><span class="unit">°</span></div>
+      <label class="pm-check"><input type="checkbox" id="f-cap-ends" ${draft.capEnds ? "checked" : ""}/>封端（仅闭合轮廓）</label>
+    `));
+  } else if (draft.kind === "surfaceRevolve") {
+    body.appendChild(makeGroupBox("f-srev", "旋转曲面参数", `
+      <div class="pm-row"><label>草图</label><select id="f-sketch">${sketchOptions || `<option value="">（无草图）</option>`}</select></div>
+      <div class="pm-row"><label>旋转轴</label>
+        <div class="pm-seg">
+          <button type="button" data-axis="x" class="${draft.axis === "x" ? "on" : ""}">水平轴 X</button>
+          <button type="button" data-axis="y" class="${draft.axis !== "x" ? "on" : ""}">竖直轴 Y</button>
+        </div>
+      </div>
+      <div class="pm-row"><label>旋转角度</label><div class="pm-spin"><input type="number" id="f-angle" value="${draft.angle}" step="15" min="1" max="360"/><div class="pm-spin-btns"><button type="button" data-step="f-angle:15">▲</button><button type="button" data-step="f-angle:-15">▼</button></div></div><span class="unit">°</span></div>
+      <label class="pm-check"><input type="checkbox" id="f-reverse" ${draft.reverse ? "checked" : ""}/>反向旋转</label>
+    `));
+  } else if (draft.kind === "surfaceSweep") {
+    body.appendChild(makeGroupBox("f-ssw", "扫描曲面轮廓与路径", `
+      <div class="pm-row"><label>轮廓草图</label><select id="f-sketch">${sketchOptions || `<option value="">（无）</option>`}</select></div>
+      <div class="pm-row"><label>路径草图</label><select id="f-path">${pathOptions || `<option value="">（无）</option>`}</select></div>
+      <div class="pm-row"><label>扭转角度</label><input type="number" id="f-twist" value="${draft.twistDeg ?? 0}" step="15"/><span class="unit">°</span></div>
+    `));
+  } else if (draft.kind === "surfaceLoft") {
+    body.appendChild(makeGroupBox("f-sloft", "放样曲面轮廓", `
+      <div class="pm-row"><label>轮廓 1</label><select id="f-sketch">${sketchOptions || `<option value="">（无）</option>`}</select></div>
+      <div class="pm-row"><label>轮廓 2</label><select id="f-second">${secondOptions || `<option value="">（无）</option>`}</select></div>
+      <div class="pm-note">支持开放曲线或闭合轮廓平滑放样生成片体</div>
+    `));
+  } else if (draft.kind === "surfacePlanar") {
+    const grp = makeGroupBox("f-splanar", "平面区域边界", `
+      <div class="pm-row"><label>闭合草图</label><select id="f-sketch"><option value="">（使用边线环）</option>${sketchOptions}</select></div>
+      <div class="pm-selbox ${activeSlot === "edges" ? "active" : ""} ${draft.edges.length ? "populated" : ""}" data-slot="edges">
+        <div class="pm-selbox-hd"><span>共面边线环 (${draft.edges.length})</span><button type="button" class="pm-selbox-clear" id="f-clear-edges">清除</button></div>
+        <div class="pm-chips">${draft.edges.map((_, i) => `<span class="pm-chip">边线 ${i + 1}</span>`).join("") || `<span class="pm-note">选择闭合草图或在视图中点选共面闭合边线</span>`}</div>
+      </div>
+    `);
+    body.appendChild(grp);
+    grp.querySelector("#f-clear-edges")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handlers.update({ edges: [] });
+    });
+  } else if (draft.kind === "surfaceOffset") {
+    const grp = makeGroupBox("f-soff", "等距曲面参数", `
+      <div class="pm-selbox ${activeSlot === "faces" ? "active" : ""} ${draft.faces.length ? "populated" : ""}" data-slot="faces">
+        <div class="pm-selbox-hd"><span>要等距的曲面/面 (${draft.faces.length})</span><button type="button" class="pm-selbox-clear" id="f-clear-faces">清除</button></div>
+        <div class="pm-chips">${draft.faces.map((_, i) => `<span class="pm-chip">面 ${i + 1}</span>`).join("") || `<span class="pm-note">在视图中单击实体面或曲面面（距离为 0 即复制曲面）</span>`}</div>
+      </div>
+      <div class="pm-row"><label>等距距离</label><div class="pm-spin"><input type="number" id="f-dist" value="${toUserUnit(draft.distance, units)}" step="1" min="0"/><div class="pm-spin-btns"><button type="button" data-step="f-dist:1">▲</button><button type="button" data-step="f-dist:-1">▼</button></div></div><span class="unit">${u}</span></div>
+      <label class="pm-check"><input type="checkbox" id="f-flip-off" ${draft.flipOffset ? "checked" : ""}/>反转等距方向</label>
+    `);
+    body.appendChild(grp);
+    grp.querySelector("#f-clear-faces")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handlers.update({ faces: [] });
+    });
+  } else if (draft.kind === "surfaceTrim") {
+    const mode = draft.trimMode ?? "standard";
+    const toolKind = draft.trimToolKind ?? "plane";
+    const keep = draft.trimKeep ?? true;
+    const selSurfs = draft.surfaceIds ?? [];
+    const grp = makeGroupBox("f-strim", "剪裁类型与选择", `
+      <div class="pm-row"><label>剪裁类型</label>
+        <div class="pm-seg">
+          <button type="button" data-trimmode="standard" class="${mode === "standard" ? "on" : ""}">标准</button>
+          <button type="button" data-trimmode="mutual" class="${mode === "mutual" ? "on" : ""}">相互</button>
+        </div>
+      </div>
+      ${mode === "standard" ? `
+        <div class="pm-row"><label>目标曲面</label><select id="f-surf-id">${surfaceOptions || `<option value="">（无曲面）</option>`}</select></div>
+        <div class="pm-row"><label>剪裁工具类型</label>
+          <div class="pm-seg">
+            <button type="button" data-trimtool="plane" class="${toolKind === "plane" ? "on" : ""}">基准面</button>
+            <button type="button" data-trimtool="sketch" class="${toolKind === "sketch" ? "on" : ""}">草图</button>
+            <button type="button" data-trimtool="surface" class="${toolKind === "surface" ? "on" : ""}">曲面</button>
+          </div>
+        </div>
+        <div class="pm-row"><label>剪裁工具</label>
+          <select id="f-trim-tool-id">
+            ${toolKind === "plane" ? refPlaneOptions : toolKind === "sketch" ? (trimToolSketchOptions || `<option value="">（无草图）</option>`) : (trimToolSurfOptions || `<option value="">（无曲面）</option>`)}
+          </select>
+        </div>
+      ` : `
+        <div class="pm-selbox ${activeSlot === "surfaces" ? "active" : ""} ${selSurfs.length ? "populated" : ""}" data-slot="surfaces">
+          <div class="pm-selbox-hd"><span>相互剪裁曲面 (${selSurfs.length})</span><button type="button" class="pm-selbox-clear" id="f-clear-surfs">清除</button></div>
+          <div class="pm-chips">${selSurfs.map((sid) => `<span class="pm-chip">${escapeHTML(surfBodies.find((b) => b.id === sid)?.name || sid)}</span>`).join("") || `<span class="pm-note">在视图或设计树中选择 2 个相交曲面</span>`}</div>
+        </div>
+      `}
+      <div class="pm-row"><label>保留/移除</label>
+        <div class="pm-seg">
+          <button type="button" data-trimkeep="keep" class="${keep ? "on" : ""}">保留选择</button>
+          <button type="button" data-trimkeep="remove" class="${!keep ? "on" : ""}">移除选择</button>
+        </div>
+      </div>
+    `);
+    body.appendChild(grp);
+    grp.querySelector("#f-clear-surfs")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handlers.update({ surfaceIds: [] });
+    });
+  } else if (draft.kind === "surfaceKnit") {
+    const selSurfs = draft.surfaceIds ?? [];
+    const grp = makeGroupBox("f-sknit", "缝合曲面选项", `
+      <div class="pm-selbox ${activeSlot === "surfaces" ? "active" : ""} ${selSurfs.length ? "populated" : ""}" data-slot="surfaces">
+        <div class="pm-selbox-hd"><span>要缝合的曲面 (${selSurfs.length})</span><button type="button" class="pm-selbox-clear" id="f-clear-surfs">清除</button></div>
+        <div class="pm-chips">${selSurfs.map((sid) => `<span class="pm-chip">${escapeHTML(surfBodies.find((b) => b.id === sid)?.name || sid)}</span>`).join("") || `<span class="pm-note">留空将缝合全部曲面，或在设计树/视图点选</span>`}</div>
+      </div>
+      <div class="pm-row"><label>缝合公差</label><input type="number" id="f-knit-tol" value="${draft.knitTolerance ?? 0.05}" step="0.01" min="0.001"/><span class="unit">${u}</span></div>
+      <label class="pm-check"><input type="checkbox" id="f-try-solid" ${draft.tryFormSolid ? "checked" : ""}/>尝试形成实体（闭合时自动生成实体）</label>
+      <label class="pm-check"><input type="checkbox" id="f-merge-ents" ${draft.mergeEntities ? "checked" : ""}/>合并共面实体</label>
+    `);
+    body.appendChild(grp);
+    grp.querySelector("#f-clear-surfs")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handlers.update({ surfaceIds: [] });
+    });
+  } else if (draft.kind === "surfaceThicken") {
+    const side = draft.thickenSide ?? "side1";
+    body.appendChild(makeGroupBox("f-sthk", "加厚参数", `
+      <div class="pm-row"><label>要加厚曲面</label><select id="f-surf-id">${surfaceOptions || `<option value="">（无曲面）</option>`}</select></div>
+      <div class="pm-row"><label>加厚侧</label>
+        <div class="pm-seg">
+          <button type="button" data-thkside="side1" class="${side === "side1" ? "on" : ""}">侧 1</button>
+          <button type="button" data-thkside="both" class="${side === "both" ? "on" : ""}">两侧</button>
+          <button type="button" data-thkside="side2" class="${side === "side2" ? "on" : ""}">侧 2</button>
+        </div>
+      </div>
+      <div class="pm-row"><label>厚度</label><div class="pm-spin"><input type="number" id="f-thick" value="${toUserUnit(draft.thickness, units)}" step="0.5" min="0.01"/><div class="pm-spin-btns"><button type="button" data-step="f-thick:0.5">▲</button><button type="button" data-step="f-thick:-0.5">▼</button></div></div><span class="unit">${u}</span></div>
+      <label class="pm-check"><input type="checkbox" id="f-merge" ${draft.merge ? "checked" : ""}/>合并结果到已有实体</label>
+    `));
+  } else if (draft.kind === "surfaceCut") {
+    body.appendChild(makeGroupBox("f-scut", "使用曲面切除参数", `
+      <div class="pm-row"><label>切除曲面</label><select id="f-surf-id">${surfaceOptions || `<option value="">（无曲面）</option>`}</select></div>
+      <label class="pm-check"><input type="checkbox" id="f-flip-cut" ${draft.flipCut ? "checked" : ""}/>反转切除侧</label>
+    `));
   }
 
   const errEl = document.createElement("div");
@@ -3302,6 +3621,8 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   bindRaw("f-count", "count");
   bindRaw("f-draft", "draft");
   bindRaw("f-scale", "scaleFactor");
+  bindRaw("f-twist", "twistDeg");
+  bindLinear("f-knit-tol", "knitTolerance");
 
   body.querySelectorAll<HTMLButtonElement>("[data-step]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -3338,6 +3659,39 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   checkbox("f-thin-en", "thin");
   checkbox("f-tanprop", "tangentPropagation");
   checkbox("f-shell-out", "shellOutward");
+  checkbox("f-cap-ends", "capEnds");
+  checkbox("f-flip-off", "flipOffset");
+  checkbox("f-try-solid", "tryFormSolid");
+  checkbox("f-merge-ents", "mergeEntities");
+  checkbox("f-flip-cut", "flipCut");
+
+  body.querySelector<HTMLSelectElement>("#f-surf-id")?.addEventListener("change", (e) => handlers.update({ surfaceId: (e.target as HTMLSelectElement).value }));
+  body.querySelector<HTMLSelectElement>("#f-trim-tool-id")?.addEventListener("change", (e) => handlers.update({ trimToolId: (e.target as HTMLSelectElement).value }));
+  body.querySelectorAll<HTMLButtonElement>("[data-trimmode]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const m = b.dataset.trimmode as "standard" | "mutual";
+      const patch: Partial<FeatureDraft> = { trimMode: m };
+      if (m === "mutual" && !(draft.surfaceIds?.length)) {
+        patch.surfaceIds = surfBodies.slice(0, 2).map((sb) => sb.id);
+      }
+      handlers.update(patch);
+    });
+  });
+  body.querySelectorAll<HTMLButtonElement>("[data-trimtool]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const tk = b.dataset.trimtool as "plane" | "sketch" | "surface";
+      let defaultId = "Right";
+      if (tk === "sketch") defaultId = snap.sketches[0]?.id ?? "";
+      if (tk === "surface") defaultId = surfBodies.find((sb) => sb.id !== draft.surfaceId)?.id ?? surfBodies[0]?.id ?? "";
+      handlers.update({ trimToolKind: tk, trimToolId: defaultId });
+    });
+  });
+  body.querySelectorAll<HTMLButtonElement>("[data-trimkeep]").forEach((b) => {
+    b.addEventListener("click", () => handlers.update({ trimKeep: b.dataset.trimkeep === "keep" }));
+  });
+  body.querySelectorAll<HTMLButtonElement>("[data-thkside]").forEach((b) => {
+    b.addEventListener("click", () => handlers.update({ thickenSide: b.dataset.thkside as "side1" | "both" | "side2" }));
+  });
 
   body.querySelector("#f-reverse-btn")?.addEventListener("click", () => handlers.update({ reverse: !draft.reverse }));
   body.querySelector<HTMLSelectElement>("#f-endcond")?.addEventListener("change", (e) => {

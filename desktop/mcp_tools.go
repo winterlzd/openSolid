@@ -280,7 +280,10 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		}
 		var tess []*cad.Tessellation
 		if t.partBuild != nil {
-			tess = t.partBuild.BodyTess
+			tess = append(tess, t.partBuild.BodyTess...)
+			if bodyIdx < 0 {
+				tess = append(tess, t.partBuild.SurfaceTess...)
+			}
 		}
 		faces := collectCompactFaces(tess, bodyIdx, args.PlanarOnly, normFilter, strings.TrimSpace(args.FeatureID), limit)
 		a.svc.mu.Unlock()
@@ -295,11 +298,59 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		}
 		var tess []*cad.Tessellation
 		if t.partBuild != nil {
-			tess = t.partBuild.BodyTess
+			tess = append(tess, t.partBuild.BodyTess...)
+			if bodyIdx < 0 {
+				tess = append(tess, t.partBuild.SurfaceTess...)
+			}
 		}
 		edges := collectCompactEdges(tess, bodyIdx, strings.TrimSpace(args.FeatureID), limit)
 		a.svc.mu.Unlock()
 		return mcp.JSONResult(map[string]any{"count": len(edges), "edges": edges}), nil
+
+	case "surfaces":
+		a.svc.mu.Lock()
+		t, rerr := a.svc.requirePartTab()
+		if rerr != nil {
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult(rerr.Error()), nil
+		}
+		surfs := []map[string]any{}
+		if t.partBuild != nil {
+			for i, sb := range t.partBuild.SurfaceBodies {
+				if sb == nil || sb.Mesh == nil {
+					continue
+				}
+				if args.FeatureID != "" && sb.FeatureID != args.FeatureID && sb.ID != args.FeatureID {
+					continue
+				}
+				if len(surfs) >= limit {
+					break
+				}
+				var faceCnt, edgeCnt, openEdgeCnt int
+				if i < len(t.partBuild.SurfaceTess) && t.partBuild.SurfaceTess[i] != nil {
+					faceCnt = len(t.partBuild.SurfaceTess[i].FaceGroups)
+					edgeCnt = len(t.partBuild.SurfaceTess[i].EdgeGroups)
+					openEdgeCnt = len(t.partBuild.SurfaceTess[i].OpenEdges) / 6
+				}
+				bMin, bMax := sb.Mesh.Bounds()
+				surfs = append(surfs, map[string]any{
+					"index":     i,
+					"id":        sb.ID,
+					"name":      sb.Name,
+					"featureId": sb.FeatureID,
+					"closed":    sb.Closed,
+					"area":      round4(sb.Mesh.Area()),
+					"triangles": len(sb.Mesh.Tris),
+					"faces":     faceCnt,
+					"edges":     edgeCnt,
+					"openEdges": openEdgeCnt,
+					"hidden":    t.hiddenIDs["surface:"+sb.ID],
+					"bounds":    mcpBounds{Min: vec3Arr(bMin), Max: vec3Arr(bMax)},
+				})
+			}
+		}
+		a.svc.mu.Unlock()
+		return mcp.JSONResult(map[string]any{"count": len(surfs), "surfaces": surfs}), nil
 
 	case "features":
 		a.svc.mu.Lock()
@@ -351,6 +402,24 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			if f.SourceFeature != "" {
 				item["sourceFeature"] = f.SourceFeature
 				item["count"] = f.Count
+			}
+			if f.SurfaceID != "" {
+				item["surfaceId"] = f.SurfaceID
+			}
+			if len(f.SurfaceIDs) > 0 {
+				item["surfaceIds"] = f.SurfaceIDs
+			}
+			if f.TrimMode != "" {
+				item["trimMode"] = f.TrimMode
+			}
+			if f.TryFormSolid {
+				item["tryFormSolid"] = true
+			}
+			if f.ThickenSide != "" {
+				item["thickenSide"] = f.ThickenSide
+			}
+			if f.CapEnds {
+				item["capEnds"] = true
 			}
 			if f.Error != "" {
 				item["error"] = f.Error

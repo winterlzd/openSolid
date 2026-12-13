@@ -137,14 +137,17 @@ export interface BOMTable {
   rows: BOMRow[];
 }
 
-/** BodyView is one solid, tessellated with logical face/edge groups for the viewport. */
+/** BodyView is one solid or surface body, tessellated with logical face/edge groups for the viewport. */
 export interface BodyView {
   id: string;
   name?: string;
   featureId?: string;
+  isSurface?: boolean;
+  closed?: boolean;
   positions: number[];
   normals: number[];
   edges: number[];
+  openEdges?: number[];
   faceGroups?: FaceGroupView[];
   edgeGroups?: EdgeGroupView[];
   volume: number;
@@ -574,6 +577,7 @@ export interface EdgeGroupView {
   radius?: number;
   length?: number;
   convex: boolean;
+  open?: boolean;
   closed?: boolean;
 }
 
@@ -745,6 +749,20 @@ export interface Feature {
   axisRef?: EdgeRef;
   tangentProp?: boolean;
   combineOp?: string;
+  capEnds?: boolean;
+  surfaceId?: string;
+  surfaceIds?: string[];
+  trimToolKind?: string;
+  trimToolId?: string;
+  trimMode?: string;
+  trimKeep?: boolean;
+  keepPoints?: Vec3[];
+  tryFormSolid?: boolean;
+  mergeEntities?: boolean;
+  knitTolerance?: number;
+  thickenSide?: string;
+  flipCut?: boolean;
+  flipOffset?: boolean;
   suppressed: boolean;
   hidden?: boolean;
   error?: string;
@@ -815,10 +833,24 @@ export interface FeatureInput {
   combineOp?: string;
   refPlaneId?: string;
   refAxisId?: string;
+  capEnds?: boolean;
+  surfaceId?: string;
+  surfaceIds?: string[];
+  trimToolKind?: string;
+  trimToolId?: string;
+  trimMode?: string;
+  trimKeep?: boolean;
+  keepPoints?: Vec3[];
+  tryFormSolid?: boolean;
+  mergeEntities?: boolean;
+  knitTolerance?: number;
+  thickenSide?: string;
+  flipCut?: boolean;
+  flipOffset?: boolean;
 }
 
 /** FeatureKind names a history entry. */
-export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "draft" | "combine";
+export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "draft" | "combine" | "surfaceExtrude" | "surfaceRevolve" | "surfaceSweep" | "surfaceLoft" | "surfacePlanar" | "surfaceOffset" | "surfaceTrim" | "surfaceKnit" | "surfaceThicken" | "surfaceCut";
 
 /** FeaturePreview is the non-mutating live preview mesh for PropertyManager. */
 export interface FeaturePreview {
@@ -1607,6 +1639,7 @@ export interface Snapshot {
   features: FeatureSummary[];
   featureDetails?: FeatureDetail[];
   bodies: BodyView[];
+  surfaceBodies?: BodyView[];
   refPlanes?: RefPlaneView[];
   refAxes?: RefAxisView[];
   refPoints?: RefPointView[];
@@ -1751,6 +1784,11 @@ export const Solid = {
   addSlot: bind<[Vec2, Vec2, number], Snapshot>("Solid.AddSlot", (a: Vec2, b: Vec2, width: number) => [a, b, width]),
   /** AddSlotEx draws a straight, centerpoint, or arc slot via kernel builders. */
   addSlotEx: bind<[string, Vec2[], number], Snapshot>("Solid.AddSlotEx", (mode: string, pts: Vec2[], width: number) => [mode, pts, width]),
+  /**
+   * AddSurfaceFeature creates a SolidWorks-style surface feature
+   * (extrude, revolve, sweep, loft, planar, offset, trim, knit, thicken, cut).
+   */
+  addSurfaceFeature: bind<[FeatureInput], Snapshot>("Solid.AddSurfaceFeature", (in_: FeatureInput) => [in_]),
   /** AssemblyMassProperties returns exact volume, area, mass, COM, inertia tensor, and per-component breakdown. */
   assemblyMassProperties: bind<[], AssemblyMassResult>("Solid.AssemblyMassProperties", () => []),
   /** AssemblySectionView slices all visible components in the assembly with a cutting plane. */
@@ -2006,6 +2044,8 @@ export const Solid = {
   previewRefCSYS: bind<[RefCSYSInput], RefCSYSPreview>("Solid.PreviewRefCSYS", (in_: RefCSYSInput) => [in_]),
   /** PreviewRefPoint evaluates a reference point definition without mutating the document. */
   previewRefPoint: bind<[RefPointInput], RefPointPreview>("Solid.PreviewRefPoint", (in_: RefPointInput) => [in_]),
+  /** PreviewSurfaceFeature evaluates a non-mutating live preview for a surface PropertyManager. */
+  previewSurfaceFeature: bind<[FeatureInput], FeaturePreview>("Solid.PreviewSurfaceFeature", (in_: FeatureInput) => [in_]),
   /** RaiseMessage shows a one-line result in the status bar. */
   raiseMessage: bind<[string], Snapshot>("Solid.RaiseMessage", (text: string) => [text]),
   /**
@@ -2074,6 +2114,8 @@ export const Solid = {
   setEntityPoints: bind<[string, Vec2[], number], Snapshot>("Solid.SetEntityPoints", (id: string, pts: Vec2[], radius: number) => [id, pts, radius]),
   /** SetExplodeFactor smoothly updates the explode slider factor [0, 1] with BodiesOmitted: true. */
   setExplodeFactor: bind<[number], Snapshot>("Solid.SetExplodeFactor", (factor: number) => [factor]),
+  /** SetSurfaceBodyVisible toggles viewport visibility of a surface body under 曲面实体(N). */
+  setSurfaceBodyVisible: bind<[string, boolean], Snapshot>("Solid.SetSurfaceBodyVisible", (surfaceID: string, visible: boolean) => [surfaceID, visible]),
   /** SetUnits changes the active document's display/working unit tag. */
   setUnits: bind<[string], Snapshot>("Solid.SetUnits", (unit: string) => [unit]),
   /** SetVisible toggles visibility for a plane, sketch, feature, body, or assembly component. */
@@ -2130,6 +2172,8 @@ export const Solid = {
   updateRefCSYS: bind<[string, RefCSYSInput], Snapshot>("Solid.UpdateRefCSYS", (id: string, in_: RefCSYSInput) => [id, in_]),
   /** UpdateRefPoint edits an existing reference point and rebuilds downstream dependents. */
   updateRefPoint: bind<[string, RefPointInput], Snapshot>("Solid.UpdateRefPoint", (id: string, in_: RefPointInput) => [id, in_]),
+  /** UpdateSurfaceFeature edits an existing surface feature and rebuilds history. */
+  updateSurfaceFeature: bind<[string, FeatureInput], Snapshot>("Solid.UpdateSurfaceFeature", (id: string, in_: FeatureInput) => [id, in_]),
 } as const;
 
 // ---- Events ----

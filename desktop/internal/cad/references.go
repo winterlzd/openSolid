@@ -113,7 +113,11 @@ func ResolvePlanarFace(bodies []*Mesh, id TopoID) (FaceSurface, error) {
 func (f *Feature) sketchIDs() []string {
 	ids := []string{f.SketchID, f.PathSketchID, f.SecondSketchID}
 	ids = append(ids, f.ProfileSketchIDs...)
-	return append(ids, f.GuideSketchIDs...)
+	ids = append(ids, f.GuideSketchIDs...)
+	if f.Kind == FeatSurfaceTrim && f.TrimToolKind == "sketch" && f.TrimToolID != "" {
+		ids = append(ids, f.TrimToolID)
+	}
+	return ids
 }
 
 func (d *Document) refreshSketchSupportPlanes(res *BuildResult, refreshed map[string]bool, f *Feature) error {
@@ -183,7 +187,7 @@ func (d *Document) refreshSupport(res *BuildResult, s *Sketch) error {
 		if ref.Face.TopoID == "" {
 			return nil
 		}
-		sf, err := ResolvePlanarFace(res.Bodies, ref.Face.TopoID)
+		sf, err := ResolvePlanarFace(allResultMeshes(res), ref.Face.TopoID)
 		if err != nil {
 			return err
 		}

@@ -200,7 +200,7 @@ let visibility: VisibilityFlags = {
 let bodyAppearances: Record<string, string> = {};
 const BODY_COLOR_SWATCHES = ["#c2cdd6", "#b7c3cf", "#d9e2ec", "#dfc068", "#4b8fd6", "#e57845", "#56a36c"];
 
-let expandedKeys = new Set<string>(["bodies"]);
+let expandedKeys = new Set<string>(["bodies", "surfaces"]);
 let selectedTreePrimary = "";
 let selectedTreeKeys: string[] = [];
 let vpSelection: SelectionItem[] = [];
@@ -350,6 +350,16 @@ const ENABLED_COMMANDS = new Set<string>([
   "feature:draft",
   "feature:rib",
   "feature:combine",
+  "surface:extrude",
+  "surface:revolve",
+  "surface:sweep",
+  "surface:loft",
+  "surface:planar",
+  "surface:offset",
+  "surface:trim",
+  "surface:knit",
+  "surface:thicken",
+  "surface:cut",
   "ref:plane",
   "ref:axis",
   "ref:point",
@@ -1199,12 +1209,52 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
       schedulePreview();
       renderProps();
     }
-  } else if (draft.kind === "shell") {
+  } else if (draft.kind === "shell" || draft.kind === "surfaceOffset") {
     const faces = items
       .filter((i) => i.kind === "face" && i.faceRef)
       .map((i) => ({ ...i.faceRef!, topoId: i.topoId }));
     if (faces.length > 0 || items.length === 0) {
       draft = { ...draft, faces };
+      schedulePreview();
+      renderProps();
+    }
+  } else if (draft.kind === "surfacePlanar") {
+    const edges = items
+      .filter((i) => i.kind === "edge" && i.edgeRef)
+      .map((i) => edgeRefWithTopo(i.edgeRef!, i.topoId));
+    if (edges.length > 0) {
+      draft = { ...draft, edges, sketchId: "" };
+      schedulePreview();
+      renderProps();
+    }
+  } else if (draft.kind === "surfaceKnit" || (draft.kind === "surfaceTrim" && draft.trimMode === "mutual")) {
+    const surfBodyIds = new Set((snap?.surfaceBodies ?? []).map((sb) => sb.id));
+    const pickedSurfs = Array.from(new Set(
+      items
+        .map((i) => i.bodyId || (i.kind === "surface" ? i.id : ""))
+        .filter((id) => !!id && surfBodyIds.has(id)),
+    ));
+    if (pickedSurfs.length > 0) {
+      draft = { ...draft, surfaceIds: pickedSurfs };
+      schedulePreview();
+      renderProps();
+    }
+  } else if (draft.kind === "surfaceTrim" || draft.kind === "surfaceThicken" || draft.kind === "surfaceCut") {
+    const surfBodyIds = new Set((snap?.surfaceBodies ?? []).map((sb) => sb.id));
+    const pickedSurf = items
+      .map((i) => i.bodyId || (i.kind === "surface" ? i.id : ""))
+      .find((id) => !!id && surfBodyIds.has(id));
+    const pickedPlane = items.find((i) => i.kind === "plane" && i.planeKey);
+    if (draft.kind === "surfaceTrim" && draft.trimToolKind === "plane" && pickedPlane?.planeKey) {
+      draft = { ...draft, trimToolId: pickedPlane.planeKey };
+      schedulePreview();
+      renderProps();
+    } else if (pickedSurf) {
+      if (draft.kind === "surfaceTrim" && draft.trimToolKind === "surface" && draft.surfaceId && pickedSurf !== draft.surfaceId) {
+        draft = { ...draft, trimToolId: pickedSurf };
+      } else {
+        draft = { ...draft, surfaceId: pickedSurf };
+      }
       schedulePreview();
       renderProps();
     }
@@ -1495,6 +1545,7 @@ function expandHiddenIdsForViewport(ids?: string[]): Set<string> {
   const out = new Set<string>(ids ?? []);
   for (const key of out) {
     if (key.startsWith("body:")) out.add(key.slice("body:".length));
+    else if (key.startsWith("surface:")) out.add(key.slice("surface:".length));
     else if (key.startsWith("refPlane:")) {
       const id = key.slice("refPlane:".length);
       out.add(id);
@@ -3060,8 +3111,8 @@ function applyRelation(kind: string) {
 function syncSelectionFilterToDraft(d: FeatureDraft | null) {
   let filter: SelectionFilter = "all";
   if (d) {
-    if (d.kind === "fillet" || d.kind === "chamfer") filter = "edge";
-    else if (d.kind === "shell" || d.kind === "draft") filter = "face";
+    if (d.kind === "fillet" || d.kind === "chamfer" || d.kind === "surfacePlanar") filter = "edge";
+    else if (d.kind === "shell" || d.kind === "draft" || d.kind === "surfaceOffset") filter = "face";
     else if (d.kind === "mirror") filter = "plane";
   }
   vp.setSelectionFilter(filter);
@@ -3124,11 +3175,24 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
     combineOp: d.combineOp,
     refPlaneId: d.refPlaneId,
     refAxisId: d.refAxisId,
+    capEnds: d.capEnds,
+    surfaceId: d.surfaceId,
+    surfaceIds: d.surfaceIds,
+    trimToolKind: d.trimToolKind,
+    trimToolId: d.trimToolId,
+    trimMode: d.trimMode,
+    trimKeep: d.trimKeep,
+    tryFormSolid: d.tryFormSolid,
+    mergeEntities: d.mergeEntities,
+    knitTolerance: d.knitTolerance,
+    thickenSide: d.thickenSide,
+    flipCut: d.flipCut,
+    flipOffset: d.flipOffset,
   };
 }
 
 function buildHandleForDraft(d: FeatureDraft, isToolMesh: boolean) {
-  if (!snap || d.kind !== "extrude" || d.through ||
+  if (!snap || (d.kind !== "extrude" && d.kind !== "surfaceExtrude") || d.through ||
       !["", "blind", "midplane", "twoDir", "both"].includes(d.endCondition ?? "")) return null;
   const symmetric = d.midplane || d.endCondition === "midplane";
   const twoDirections = d.both || d.endCondition === "twoDir" || d.endCondition === "both";
@@ -3189,11 +3253,17 @@ async function runLivePreview(dragging = false) {
     if (prev.bodies.length === 0 && prev.error) {
       if (!dragging) vp.clearGhostPreview();
     } else {
-      const op = prev.op === "cut" ? "cut" : prev.op === "detail" ? "detail" : "boss";
+      const op = prev.op === "cut" ? "cut" : prev.op === "detail" ? "detail" : prev.op === "surface" ? "surface" : "boss";
       vp.setGhostPreview({
         op,
-        bodies: prev.bodies.map((b) => ({ positions: b.positions, normals: b.normals, edges: b.edges })),
-        handle: buildHandleForDraft(current, prev.bodies.length === 1 && prev.bodies[0]?.id === "preview"),
+        bodies: prev.bodies.map((b) => ({
+          positions: b.positions,
+          normals: b.normals,
+          edges: b.edges,
+          openEdges: b.openEdges,
+          isSurface: b.isSurface,
+        })),
+        handle: buildHandleForDraft(current, prev.bodies.length === 1 && (prev.bodies[0]?.id === "preview" || prev.bodies[0]?.id === "preview_surface")),
       });
     }
     const pmHost = document.querySelector<HTMLElement>("#panel-props");
@@ -3227,7 +3297,7 @@ export async function openEditFeature(featureId: string) {
       ...defaultDraft(params.kind, null, snap),
       ...params,
       editingFeatureId: featureId,
-      op: (params.op === "cut" ? "cut" : "boss") as "boss" | "cut",
+      op: (params.op === "cut" ? "cut" : params.op === "surface" ? "surface" : "boss") as "boss" | "cut" | "surface",
       axis: (params.axis === "x" || params.axis === "y" || params.axis === "z" ? params.axis : "z") as "x" | "y" | "z",
       mirrorPlane: (params.mirrorPlane === "Top" || params.mirrorPlane === "Right" ? params.mirrorPlane : "Front") as
         | "Front"
@@ -3236,6 +3306,9 @@ export async function openEditFeature(featureId: string) {
       dir2Count: params.count2 ?? 1,
       dir2Spacing: params.spacing2 ?? { x: 0, y: 30, z: 0 },
       tangentPropagation: params.tangentProp ?? true,
+      trimToolKind: (params.trimToolKind === "sketch" || params.trimToolKind === "surface" ? params.trimToolKind : "plane") as "plane" | "sketch" | "surface",
+      trimMode: (params.trimMode === "mutual" ? "mutual" : "standard") as "standard" | "mutual",
+      thickenSide: (params.thickenSide === "both" || params.thickenSide === "side2" ? params.thickenSide : "side1") as "side1" | "both" | "side2",
     };
     managerTab = "props";
     syncSelectionFilterToDraft(draft);
@@ -4281,6 +4354,20 @@ async function runCommand(id: string) {
         break;
       }
 
+      case "surface:extrude":
+      case "surface:revolve":
+      case "surface:sweep":
+      case "surface:loft":
+      case "surface:planar":
+      case "surface:offset":
+      case "surface:trim":
+      case "surface:knit":
+      case "surface:thicken":
+      case "surface:cut": {
+        await openSurfaceFeaturePM(id.slice("surface:".length));
+        break;
+      }
+
       case "ref:plane":
         evalPanel = "refPlane";
         draft = null;
@@ -4580,6 +4667,90 @@ function openBodyFeaturePM(rawKind: string) {
   vpSelection = vpSelection.filter((s) => s.kind === "edge" || s.kind === "face");
   selectedTreeKeys = [];
   selectedTreePrimary = "";
+  hideContextToolbar();
+  managerTab = "props";
+  syncSelectionFilterToDraft(draft);
+  render();
+  schedulePreview();
+}
+
+async function openSurfaceFeaturePM(rawKind: string) {
+  if (!snap) return;
+  const kindMap: Record<string, string> = {
+    extrude: "surfaceExtrude",
+    revolve: "surfaceRevolve",
+    sweep: "surfaceSweep",
+    loft: "surfaceLoft",
+    planar: "surfacePlanar",
+    offset: "surfaceOffset",
+    trim: "surfaceTrim",
+    knit: "surfaceKnit",
+    thicken: "surfaceThicken",
+    cut: "surfaceCut",
+  };
+  const kind = kindMap[rawKind] ?? rawKind;
+  if (snap.sketch && ["surfaceExtrude", "surfaceRevolve", "surfaceSweep", "surfaceLoft", "surfacePlanar"].includes(kind)) {
+    const finished = await Solid.finishSketch();
+    apply(finished);
+  }
+  const surfBodies = snap.surfaceBodies ?? [];
+  if (["surfaceExtrude", "surfaceRevolve", "surfaceSweep", "surfaceLoft"].includes(kind) && snap.sketches.length === 0) {
+    showToast("请先创建草图后再生成曲面", true);
+    return;
+  }
+  if (kind === "surfacePlanar" && snap.sketches.length === 0 && selectedEdges.length === 0 && snap.bodies.length === 0 && surfBodies.length === 0) {
+    showToast("平面区域需要闭合草图或共面边线环", true);
+    return;
+  }
+  if (kind === "surfaceOffset" && snap.bodies.length === 0 && surfBodies.length === 0) {
+    showToast("请先创建实体或曲面后再等距曲面", true);
+    return;
+  }
+  if (["surfaceTrim", "surfaceKnit", "surfaceThicken"].includes(kind) && surfBodies.length === 0) {
+    showToast("当前没有曲面实体，请先生成曲面", true);
+    return;
+  }
+  if (kind === "surfaceCut") {
+    if (snap.bodies.length === 0) {
+      showToast("使用曲面切除需要已有实体", true);
+      return;
+    }
+    if (surfBodies.length === 0) {
+      showToast("当前没有可用于切除的曲面实体", true);
+      return;
+    }
+  }
+
+  editFeatureId = "";
+  evalPanel = null;
+  draft = defaultDraft(kind, null, snap);
+
+  // Auto-populate from current viewport / tree selection!
+  const selSurfId =
+    (selectedTreePrimary.startsWith("surface:") ? selectedTreePrimary.slice("surface:".length) : "") ||
+    vpSelection.map((i) => i.bodyId || "").find((id) => surfBodies.some((sb) => sb.id === id)) ||
+    "";
+  if (selSurfId) {
+    draft.surfaceId = selSurfId;
+  }
+  if (kind === "surfaceOffset") {
+    const pickedFaces = vpSelection
+      .filter((i) => i.kind === "face" && i.faceRef)
+      .map((i) => ({ ...i.faceRef!, topoId: i.topoId }));
+    if (pickedFaces.length > 0) draft.faces = pickedFaces;
+    else if (selectedFace) draft.faces = [{ topoId: selectedFace.topoId, point: selectedFace.point, normal: selectedFace.normal }];
+  }
+  if (kind === "surfacePlanar" && selectedEdges.length > 0) {
+    draft.edges = [...selectedEdges];
+    draft.sketchId = "";
+  }
+  if (kind === "surfaceKnit") {
+    const selSurfs = selectedTreeKeys
+      .filter((k) => k.startsWith("surface:"))
+      .map((k) => k.slice("surface:".length));
+    if (selSurfs.length > 0) draft.surfaceIds = selSurfs;
+  }
+
   hideContextToolbar();
   managerTab = "props";
   syncSelectionFilterToDraft(draft);

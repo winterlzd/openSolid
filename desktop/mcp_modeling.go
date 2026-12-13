@@ -163,6 +163,20 @@ type mcpFeatureArgs struct {
 	Merge            *bool                `json:"merge,omitempty"`
 	ScaleFactor      float64              `json:"scaleFactor,omitempty"`
 	CombineOp        string               `json:"combineOp,omitempty"`
+	CapEnds          bool                 `json:"capEnds,omitempty"`
+	SurfaceID        string               `json:"surfaceId,omitempty"`
+	SurfaceIDs       []string             `json:"surfaceIds,omitempty"`
+	TrimToolKind     string               `json:"trimToolKind,omitempty"`
+	TrimToolID       string               `json:"trimToolId,omitempty"`
+	TrimMode         string               `json:"trimMode,omitempty"`
+	TrimKeep         *bool                `json:"trimKeep,omitempty"`
+	KeepPoints       [][]float64          `json:"keepPoints,omitempty"`
+	TryFormSolid     bool                 `json:"tryFormSolid,omitempty"`
+	MergeEntities    bool                 `json:"mergeEntities,omitempty"`
+	KnitTolerance    float64              `json:"knitTolerance,omitempty"`
+	ThickenSide      string               `json:"thickenSide,omitempty"`
+	FlipCut          bool                 `json:"flipCut,omitempty"`
+	FlipOffset       bool                 `json:"flipOffset,omitempty"`
 	Name             string               `json:"name,omitempty"`
 }
 
@@ -1247,14 +1261,20 @@ func (a *mcpAdapter) execPrimitiveLocked(t *docTab, args mcpPrimitiveArgs) (stri
 
 func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, error) {
 	doc := t.partDoc
-	kind := cad.FeatureKind(strings.TrimSpace(args.Kind))
+	kind := cad.NormalizeFeatureKind(args.Kind)
 	op := strings.ToLower(strings.TrimSpace(args.Op))
 	if op == "" {
 		switch kind {
-		case cad.FeatHole, cad.FeatFillet, cad.FeatChamfer:
+		case cad.FeatHole, cad.FeatFillet, cad.FeatChamfer, cad.FeatSurfaceCut:
 			op = "cut"
-		default:
+		case cad.FeatSurfaceThicken:
 			op = "boss"
+		default:
+			if cad.IsSurfaceFeature(kind) {
+				op = "surface"
+			} else {
+				op = "boss"
+			}
 		}
 	}
 	merge := op == "boss"
@@ -1350,6 +1370,24 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		Merge:            merge,
 		ScaleFactor:      args.ScaleFactor,
 		CombineOp:        args.CombineOp,
+		CapEnds:          args.CapEnds,
+		SurfaceID:        args.SurfaceID,
+		SurfaceIDs:       append([]string{}, args.SurfaceIDs...),
+		TrimToolKind:     args.TrimToolKind,
+		TrimToolID:       args.TrimToolID,
+		TrimMode:         args.TrimMode,
+		TrimKeep:         args.TrimKeep == nil || *args.TrimKeep,
+		TryFormSolid:     args.TryFormSolid,
+		MergeEntities:    args.MergeEntities,
+		KnitTolerance:    args.KnitTolerance,
+		ThickenSide:      args.ThickenSide,
+		FlipCut:          args.FlipCut,
+		FlipOffset:       args.FlipOffset,
+	}
+	for _, rawPt := range args.KeepPoints {
+		if len(rawPt) >= 3 {
+			in.KeepPoints = append(in.KeepPoints, parseVec3(rawPt))
+		}
 	}
 
 	bodyIdx := -1
@@ -1537,6 +1575,126 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			}
 			in.MirrorPlaneFace = &cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal}
 		}
+
+	case cad.FeatSurfaceExtrude:
+		if in.EndCondition == "" {
+			if in.Midplane {
+				in.EndCondition = "midplane"
+			} else if in.Both {
+				in.EndCondition = "both"
+			}
+		}
+		skID, err := ensureSketch(args.Profile, args.Holes, planeSpec)
+		if err != nil {
+			return "", err
+		}
+		in.SketchID = skID
+
+	case cad.FeatSurfaceRevolve:
+		skID, err := ensureSketch(args.Profile, args.Holes, planeSpec)
+		if err != nil {
+			return "", err
+		}
+		in.SketchID = skID
+
+	case cad.FeatSurfaceSweep:
+		skID, err := ensureSketch(args.Profile, args.Holes, planeSpec)
+		if err != nil {
+			return "", err
+		}
+		in.SketchID = skID
+		if in.PathSketchID == "" {
+			if args.PathProfile == nil {
+				return "", fmt.Errorf("surfaceSweep requires pathSketchId or inline pathProfile")
+			}
+			pathPlaneName := args.PathPlane
+			if pathPlaneName == "" {
+				if strings.EqualFold(args.Plane, "front") {
+					pathPlaneName = "Right"
+				} else {
+					pathPlaneName = "Front"
+				}
+			}
+			ppl, psup, psupRef, err := a.resolvePlaneLocked(t, mcpPlaneSpec{Plane: pathPlaneName, Offset: args.PathOffset})
+			if err != nil {
+				return "", err
+			}
+			psk := createHiddenSketch(doc, "", psup, psupRef, ppl)
+			pathProf := *args.PathProfile
+			if pathProf.Closed == nil && strings.EqualFold(pathProf.Kind, "polyline") {
+				f := false
+				pathProf.Closed = &f
+			}
+			if err := populateProfile(doc, psk, pathProf); err != nil {
+				return "", fmt.Errorf("pathProfile: %w", err)
+			}
+			in.PathSketchID = psk.ID
+		}
+
+	case cad.FeatSurfaceLoft:
+		if len(in.ProfileSketchIDs) < 2 && (in.SketchID == "" || in.SecondSketchID == "") {
+			if len(args.Profiles) < 2 {
+				return "", fmt.Errorf("surfaceLoft requires at least 2 profileSketchIds or inline profiles")
+			}
+			ids := make([]string, 0, len(args.Profiles))
+			for i, sec := range args.Profiles {
+				pl, sup, supRef, err := a.resolvePlaneLocked(t, mcpPlaneSpec{
+					Plane:      sec.Plane,
+					FaceTopoID: sec.FaceTopoID,
+					FaceIndex:  sec.FaceIndex,
+					Offset:     sec.Offset,
+					Origin:     sec.Origin,
+					Normal:     sec.Normal,
+				})
+				if err != nil {
+					return "", fmt.Errorf("surfaceLoft profiles[%d]: %w", i, err)
+				}
+				sk := createHiddenSketch(doc, "", sup, supRef, pl)
+				if err := populateProfile(doc, sk, sec.Profile); err != nil {
+					return "", fmt.Errorf("surfaceLoft profiles[%d]: %w", i, err)
+				}
+				ids = append(ids, sk.ID)
+			}
+			in.ProfileSketchIDs = ids
+			in.SketchID = ids[0]
+			in.SecondSketchID = ids[1]
+		}
+
+	case cad.FeatSurfacePlanar:
+		if len(args.EdgeTopoIDs) > 0 {
+			edges, err := resolveEdgesLocked(t.partBuild, args.EdgeTopoIDs, args.EdgeFilter, bodyIdx)
+			if err != nil {
+				return "", err
+			}
+			in.Edges = edges
+		} else {
+			skID, err := ensureSketch(args.Profile, args.Holes, planeSpec)
+			if err != nil {
+				return "", err
+			}
+			in.SketchID = skID
+		}
+
+	case cad.FeatSurfaceOffset:
+		faces, err := resolveFacesLocked(t.partBuild, args.FaceTopoIDs, args.FaceFilter, bodyIdx)
+		if err != nil {
+			return "", err
+		}
+		in.Faces = faces
+
+	case cad.FeatSurfaceTrim:
+		if strings.EqualFold(in.TrimToolKind, "plane") && in.TrimToolID != "" {
+			in.TrimToolID = normalizePlaneArg(in.TrimToolID)
+		}
+		if (strings.EqualFold(in.TrimToolKind, "sketch") || (in.TrimToolKind == "" && args.Profile != nil)) && in.TrimToolID == "" && in.SketchID == "" && args.Profile != nil {
+			skID, err := ensureSketch(args.Profile, nil, planeSpec)
+			if err != nil {
+				return "", err
+			}
+			in.TrimToolKind = "sketch"
+			in.TrimToolID = skID
+			in.SketchID = skID
+		}
 	}
 
 	feat, err := a.svc.featureFromInput(t, "", in)
@@ -1592,6 +1750,21 @@ func findFaceByTopoID(build *cad.BuildResult, topoID string, bodyIdx int) (cad.F
 			}
 		}
 	}
+	if found.ID == "" && bodyIdx < 0 {
+		for _, tess := range build.SurfaceTess {
+			if tess == nil {
+				continue
+			}
+			for _, fg := range tess.FaceGroups {
+				if string(fg.ID) == topoID {
+					if found.ID != "" {
+						return cad.FaceGroup{}, false
+					}
+					found = fg
+				}
+			}
+		}
+	}
 	return found, found.ID != ""
 }
 
@@ -1625,8 +1798,8 @@ func findFaceByIndex(build *cad.BuildResult, faceIdx, bodyIdx int) (cad.FaceGrou
 }
 
 func resolveFacesLocked(build *cad.BuildResult, topoIDs []string, filter string, bodyIdx int) ([]cad.FaceRef, error) {
-	if build == nil || len(build.BodyTess) == 0 {
-		return nil, fmt.Errorf("no solid bodies available for face selection")
+	if build == nil || (len(build.BodyTess) == 0 && len(build.SurfaceTess) == 0) {
+		return nil, fmt.Errorf("no solid or surface bodies available for face selection")
 	}
 	var out []cad.FaceRef
 	seen := map[cad.TopoID]bool{}
@@ -1694,8 +1867,8 @@ func resolveFacesLocked(build *cad.BuildResult, topoIDs []string, filter string,
 }
 
 func resolveEdgesLocked(build *cad.BuildResult, topoIDs []string, filter string, bodyIdx int) ([]cad.EdgeRef, error) {
-	if build == nil || len(build.BodyTess) == 0 {
-		return nil, fmt.Errorf("no solid bodies available for edge selection")
+	if build == nil || (len(build.BodyTess) == 0 && len(build.SurfaceTess) == 0) {
+		return nil, fmt.Errorf("no solid or surface bodies available for edge selection")
 	}
 	var out []cad.EdgeRef
 	seen := map[cad.TopoID]bool{}
@@ -1718,6 +1891,26 @@ func resolveEdgesLocked(build *cad.BuildResult, topoIDs []string, filter string,
 			}
 			if found {
 				break
+			}
+		}
+		if !found && bodyIdx < 0 {
+			for _, tess := range build.SurfaceTess {
+				if tess == nil {
+					continue
+				}
+				for _, eg := range tess.EdgeGroups {
+					if string(eg.ID) == id {
+						if !seen[eg.ID] {
+							seen[eg.ID] = true
+							out = append(out, cad.EdgeRef{TopoID: eg.ID, A: eg.Start, B: eg.End})
+						}
+						found = true
+						break
+					}
+				}
+				if found {
+					break
+				}
 			}
 		}
 		if !found {

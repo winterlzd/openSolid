@@ -21,19 +21,21 @@ const maxRebuildCacheBytes = 32 << 20
 // Keep private copies. Preview, undo, another document and a failed MCP
 // transaction must not be able to mutate an earlier checkpoint.
 type featureCheckpoint struct {
-	hash   [32]byte
-	effect *Mesh
-	bodies []*Mesh
-	op     string
-	bytes  int64
+	hash     [32]byte
+	effect   *Mesh
+	bodies   []*Mesh
+	surfaces []*SurfaceBody
+	op       string
+	bytes    int64
 }
 
 type rebuildCache struct {
-	imported string
-	entries  []*featureCheckpoint
-	display  []*Tessellation
-	bytes    int64
-	complete bool
+	imported       string
+	entries        []*featureCheckpoint
+	display        []*Tessellation
+	surfaceDisplay []*Tessellation
+	bytes          int64
+	complete       bool
 }
 
 func meshBytes(m *Mesh) int64 {
@@ -59,6 +61,7 @@ func copyDisplay(src []*Tessellation) []*Tessellation {
 		c.Positions = slices.Clone(t.Positions)
 		c.Normals = slices.Clone(t.Normals)
 		c.Edges = slices.Clone(t.Edges)
+		c.OpenEdges = slices.Clone(t.OpenEdges)
 		c.FaceGroups = slices.Clone(t.FaceGroups)
 		c.EdgeGroups = slices.Clone(t.EdgeGroups)
 		for j, e := range t.EdgeGroups {
@@ -103,13 +106,18 @@ func (cache *rebuildCache) remember(hash [32]byte, f *Feature, res *BuildResult)
 	for _, m := range res.Bodies {
 		size += meshBytes(m)
 	}
+	for _, sb := range res.SurfaceBodies {
+		if sb != nil {
+			size += 128 + meshBytes(sb.Mesh)
+		}
+	}
 	if cache.bytes+size > maxRebuildCacheBytes {
 		cache.complete = false
 		return
 	}
 	cache.bytes += size
 	cache.entries = append(cache.entries, &featureCheckpoint{
-		hash: hash, bodies: copyBodies(res.Bodies), effect: res.Effects[f.ID].Clone(), op: res.Ops[f.ID], bytes: size,
+		hash: hash, bodies: copyBodies(res.Bodies), surfaces: copySurfaceBodies(res.SurfaceBodies), effect: res.Effects[f.ID].Clone(), op: res.Ops[f.ID], bytes: size,
 	})
 }
 
@@ -124,22 +132,28 @@ func (cache *rebuildCache) restore(previous *rebuildCache, hash [32]byte, f *Fea
 	cache.entries = append(cache.entries, entry)
 	cache.bytes += entry.bytes
 	res.Bodies = copyBodies(entry.bodies)
+	res.SurfaceBodies = copySurfaceBodies(entry.surfaces)
 	res.Effects[f.ID] = entry.effect.Clone()
 	res.Ops[f.ID] = entry.op
 	res.Stats.Reused++
 	return true
 }
 
-func (cache *rebuildCache) rememberDisplay(src []*Tessellation) {
+func (cache *rebuildCache) rememberDisplay(src, surfSrc []*Tessellation) {
 	size := cache.bytes
-	for _, t := range src {
-		size += 256 + int64(len(t.Positions)+len(t.Edges)+len(t.Normals))*8 + int64(len(t.FaceGroups))*176 + int64(len(t.EdgeGroups))*240
-		for _, e := range t.EdgeGroups {
-			size += int64(len(e.Points)) * 24
+	calc := func(list []*Tessellation) {
+		for _, t := range list {
+			size += 256 + int64(len(t.Positions)+len(t.Edges)+len(t.OpenEdges)+len(t.Normals))*8 + int64(len(t.FaceGroups))*176 + int64(len(t.EdgeGroups))*240
+			for _, e := range t.EdgeGroups {
+				size += int64(len(e.Points)) * 24
+			}
 		}
 	}
+	calc(src)
+	calc(surfSrc)
 	if size <= maxRebuildCacheBytes {
 		cache.display = copyDisplay(src)
+		cache.surfaceDisplay = copyDisplay(surfSrc)
 	}
 }
 

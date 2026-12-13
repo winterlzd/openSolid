@@ -277,7 +277,8 @@ DPR=2 node scripts/viewport-smoke.cjs
 1. **混合几何内核而非完整 NURBS B-Rep 内核**：`internal/cad` 基于三角网格 + 解析面/拓扑标签（`FaceSurface`、`TopoID`）实现布尔运算与细节特征，适合轻量级零件与装配体建模原型，不等同于工业级精确 NURBS 曲面内核。
 2. **原有网格 STEP 导出范围**：`WriteSTEP` / `WriteAssemblySTEP` 输出 AP214 文件时，仅在识别到圆柱面（`SurfaceCylinder`）时写入 `CYLINDRICAL_SURFACE`，其余面以平面（`PLANE`）或三角网格面片（faceted `ADVANCED_FACE`）回退导出，不是通用 NURBS B-Rep STEP 交换。
 3. **草图曲线离散近似**：`internal/cad` 与草图轮廓中的椭圆、样条（`sampleSpline` 向心 Catmull-Rom 采样）在参与建模时采用离散折线逼近，而非精确 NURBS 曲线。
-4. **未实现 / 禁用命令**：CommandManager 中 **参考点**（`ref:point`）、**参考坐标系**（`ref:csys`）、**DimXpert**（`dimxpert:size`、`dimxpert:auto`）与 **曲面**（`surface:extrude`、`surface:loft`、`surface:trim`）当前处于禁用占位状态（`disabled: true`）。
+4. **曲面建模（Surfaces）**：完整支持 10 项 SolidWorks 风格曲面特征——拉伸曲面（开放/闭合轮廓、拔模、封端）、旋转曲面、扫描曲面、放样曲面、平面区域（草图或共面边线环）、等距曲面（含 0 距离复制曲面）、剪裁曲面（标准/相互剪裁，基准面/草图/曲面工具）、缝合曲面（支持“尝试形成实体”闭合转实体）、加厚（单侧/双侧/反侧及合并实体）与使用曲面切除；曲面实体独立归档于特征树 `曲面实体(N)` 文件夹，在视口中以双面半透明青灰着色与蓝色开放边界高亮显示，并全量接入 MCP `create_feature` / `build_part` / `inspect(what="surfaces")`。
+5. **未实现 / 禁用命令**：CommandManager 中 **参考点**（`ref:point`）、**参考坐标系**（`ref:csys`）与 **DimXpert**（`dimxpert:size`、`dimxpert:auto`）当前处于禁用占位状态（`disabled: true`）。
 5. **装配体求解与功能边界**：网格混合内核下的配合约束仍以解析面/边组与网格几何为主，尚无子装配体柔性求解（Flexible Subassembly）、碰撞接触/运动仿真（Motion Simulation）、齿轮/凸轮等机械配合，亦不支持原生 SolidWorks `.sldprt` / `.sldasm` / `.slddrw` 二进制文件读写。
 6. **2D 工程图导出与标注边界**：工程图纸支持基于网格边线的 2D HLR/HLV 投影及完整图纸 SVG / ASCII DXF 导出，支持单页及整册矢量 PDF 导出。未包含完整形位公差（GD&T）、表面粗糙度或焊接符号编辑器。
 
