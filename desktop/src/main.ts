@@ -18,6 +18,7 @@ import {
   type SheetMetalCommandKind,
   type SheetMetalDraft,
 } from "./ui_sheetmetal"; // Sheet Metal
+import { Sketch3DController, renderSketch3DPanel, renderSketchAdvPM, type SketchAdvPMKind } from "./sketch3d"; // W2-C
 import * as THREE from "three";
 import {
   Solid,
@@ -508,6 +509,20 @@ const ENABLED_COMMANDS = new Set<string>([
   "sketch:mirror",
   "sketch:fillet",
   "sketch:chamfer",
+  // W2-C: 3D Sketch & 2D Sketch power commands
+  "sketch:new3d",
+  "sketch:slotCenterArc",
+  "sketch:partialEllipse",
+  "sketch:parabola",
+  "sketch:conic",
+  "sketch:text",
+  "sketch:split",
+  "sketch:dynamicMirror",
+  "sketch:transform",
+  "sketch:block",
+  "sketch:fullyDefine",
+  "sketch:linearPattern",
+  "sketch:circularPattern",
   "evaluate:section",
   "evaluate:check",
   // W2-B: unlock advanced part features, 3D curves & surface/material evaluate commands
@@ -591,6 +606,12 @@ const CMD_TO_SKETCH_TOOL: Record<string, Tool> = {
   mirror: "mirror",
   fillet: "fillet",
   chamfer: "chamfer",
+  // W2-C
+  parabola: "parabola",
+  conic: "conic",
+  partialEllipse: "partialEllipse",
+  slotCenterArc: "centerpointArcSlot",
+  split: "split",
 };
 
 const SKETCH_TOOL_TO_CMD: Record<Tool, string> = {
@@ -623,7 +644,15 @@ const SKETCH_TOOL_TO_CMD: Record<Tool, string> = {
   mirror: "mirror",
   fillet: "fillet",
   chamfer: "chamfer",
+  // W2-C
+  parabola: "parabola",
+  conic: "conic",
+  partialEllipse: "partialEllipse",
+  centerpointArcSlot: "slotCenterArc",
+  split: "split",
 };
+
+let activeSketchAdvPM: SketchAdvPMKind | null = null; // W2-C
 
 // ---- Viewport Initialization & Rich Callbacks ----------------------------
 
@@ -638,6 +667,11 @@ const vp = new Viewport(canvas, overlay, {
 
     if (snap.docType === "assembly") {
       void handleAssemblyCanvasDown(ev);
+      return;
+    }
+
+    if (snap.sketch3d) { // W2-C: 3D Sketch canvas interaction
+      void sketch3d.onPointerClick(ev.x, ev.y, ev.shift || ev.ctrl);
       return;
     }
 
@@ -665,6 +699,10 @@ const vp = new Viewport(canvas, overlay, {
 
   onCanvasMove(ev: CanvasEvent) {
     if (!snap) return;
+    if (snap.sketch3d) { // W2-C
+      sketch3d.onPointerMove(ev.x, ev.y);
+      return;
+    }
     if (snap.sketch) {
       sketch.onMove(ev, snap.sketch);
     }
@@ -980,6 +1018,10 @@ const sketch = new SketchController(vp, {
       rx: extra?.rx ?? 0,
       ry: extra?.ry ?? 0,
       rotation: extra?.rotation ?? 0,
+      startAngle: extra?.startAngle ?? 0, // W2-C
+      endAngle: extra?.endAngle ?? 0,     // W2-C
+      rho: extra?.rho ?? 0,               // W2-C
+      width: extra?.width ?? 0,           // W2-C
       cw: extra?.cw ?? false,
       sides: 0,
       inscribed: false,
@@ -997,6 +1039,10 @@ const sketch = new SketchController(vp, {
         rx: extra?.rx ?? 0,
         ry: extra?.ry ?? 0,
         rotation: extra?.rotation ?? 0,
+        startAngle: extra?.startAngle ?? 0, // W2-C
+        endAngle: extra?.endAngle ?? 0,     // W2-C
+        rho: extra?.rho ?? 0,               // W2-C
+        width: extra?.width ?? 0,           // W2-C
         cw: extra?.cw ?? false,
         sides: 0,
         inscribed: false,
@@ -1004,6 +1050,10 @@ const sketch = new SketchController(vp, {
       },
       rels,
     ));
+  },
+
+  async splitEntity(entityId, pt) { // W2-C
+    apply(await Solid.splitSketchEntity(entityId, pt));
   },
 
   async addRectangle(a, b) {
@@ -1158,6 +1208,36 @@ const sketch = new SketchController(vp, {
     renderTopCommandBar();
     renderProps();
   },
+});
+
+// W2-C: 3D Sketch Interactive Controller with Tab-plane cycling
+const sketch3d = new Sketch3DController(vp, {
+  async addEntity3D(input, cons) {
+    apply(await Solid.addEntity3D(input, cons ?? []));
+  },
+  async addConstraint3D(input) {
+    apply(await Solid.addConstraint3D(input));
+  },
+  async deleteEntities3D(ids) {
+    apply(await Solid.deleteEntities3D(ids));
+  },
+  async askNumber(_title, label, initial) {
+    const lp = vp.getLastPointer();
+    const res = await showInlineDimensionInput({
+      label,
+      value: initial,
+      unit: unitLabel(currentUnits()),
+      x: lp.clientX || window.innerWidth * 0.5,
+      y: lp.clientY || window.innerHeight * 0.45,
+    });
+    return res ? fromUserUnit(res.value, currentUnits()) : null;
+  },
+  onStateChange() {
+    renderProps();
+  },
+});
+canvas.addEventListener("dblclick", () => {
+  if (snap?.sketch3d) void sketch3d.finishPending();
 });
 
 function syncSketchSelectionToState() {
@@ -1687,7 +1767,9 @@ function apply(nextRaw: Snapshot) {
   }
   const docSwitched = (next.docId || "") !== lastDocId || ((next.docType as DocKind) || "part") !== lastDocType;
   const wasSketch = !docSwitched ? (snap?.sketch?.id ?? null) : null;
+  const wasSketch3D = !docSwitched ? (snap?.sketch3d?.id ?? null) : null; // W2-C
   if (docSwitched || !next.sketch?.entities?.some(e => e?.projection && e.id === projectionPick)) projectionPick = "";
+  if (docSwitched || !next.sketch) activeSketchAdvPM = null; // W2-C
 
   if (docSwitched) {
     resetTransientWorkspaceState();
@@ -1726,6 +1808,16 @@ function apply(nextRaw: Snapshot) {
     hideContextToolbar();
     managerTab = "props";
   } else if (wasSketch && !next.sketch && tab === "sketch") {
+    tab = "features";
+    if (!draft && !evalPanel) managerTab = "tree";
+  }
+  // W2-C: Switch manager tab on entering/exiting 3D Sketch
+  if (!wasSketch3D && next.sketch3d && lastDocType === "part") {
+    tab = "sketch";
+    evalPanel = null;
+    draft = null;
+    managerTab = "props";
+  } else if (wasSketch3D && !next.sketch3d && tab === "sketch") {
     tab = "features";
     if (!draft && !evalPanel) managerTab = "tree";
   }
@@ -1995,6 +2087,7 @@ function render() {
     vp.setDisplayStyle(displayStyle);
     vp.setSelection(vpSelection);
     vp.setSketchMode(docType === "part" ? (snap.sketch ?? null) : null, true);
+    sketch3d.sync(docType === "part" ? snap : null); // W2-C
 
     if (docType === "assembly") {
       const dragAllowed = asmPanel === null || (asmPanel === "move" && moveDraft.freeDrag);
@@ -2419,6 +2512,12 @@ function renderTreePanel() {
           selectedTreeKeys = [selectedTreePrimary];
           apply(s);
         }).catch((err) => showToast(err, true));
+      } else if (kind === "sketch3d") { // W2-C
+        void Solid.editSketch3D(id).then((s) => {
+          selectedTreePrimary = `sketch3d:${id}`;
+          selectedTreeKeys = [selectedTreePrimary];
+          apply(s);
+        }).catch((err) => showToast(err, true));
       } else if (kind === "feature") {
         void openEditFeature(id);
       } else if (kind === "refPoint") {
@@ -2671,6 +2770,17 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       { separator: true },
       { id: "tree:delete", label: "删除草图", icon: "trash", danger: true },
     );
+  } else if (kind === "sketch3d") { // W2-C: 3D Sketch tree context menu
+    const editingThis = snap?.sketch3d?.id === id;
+    items.push(
+      editingThis
+        ? { id: "sketch:finish", label: "退出并保存 3D 草图", icon: "exitSketch" }
+        : { id: "tree:edit", label: "编辑 3D 草图", icon: "sketch" },
+      { id: "tree:vis", label: isHidden ? "显示 3D 草图" : "隐藏 3D 草图", icon: "eye" },
+      { id: "tree:rename", label: "重命名", icon: "properties", shortcut: "F2" },
+      { separator: true },
+      { id: "tree:delete", label: "删除 3D 草图", icon: "trash", danger: true },
+    );
   } else if (kind === "feature") {
     const feat = snap?.features.find((f) => f.id === id);
     items.push(
@@ -2698,7 +2808,7 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       { id: "forceRebuild", label: "强制重建", icon: "rebuild", shortcut: "Ctrl+Q" },
     );
   }
-  if (["sketch", "feature", "refPlane", "refAxis", "refPoint", "refCsys"].includes(kind)) {
+  if (["sketch", "sketch3d", "feature", "refPlane", "refAxis", "refPoint", "refCsys", "curve3d"].includes(kind)) {
     items.splice(1, 0, { id: "tree:dependencies", label: "父子关系…", icon: "treeMgr" });
   }
   if (items.length === 0) return;
@@ -2724,6 +2834,7 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
     else if (act === "tree:delete") void deleteTreeNode(id, kind);
     else if (act === "tree:edit") {
       if (kind === "sketch") void Solid.editSketch(id).then(apply).catch((err) => showToast(err, true));
+      else if (kind === "sketch3d") void Solid.editSketch3D(id).then(apply).catch((err) => showToast(err, true)); // W2-C
       else if (kind === "feature") void openEditFeature(id);
       else if (kind === "refPoint") openEditRefPoint(id);
       else if (kind === "refCsys") openEditRefCSYS(id);
@@ -2749,6 +2860,7 @@ function currentLabelForNode(id: string, kind: string): string {
   if (kind === "component") return snap.assembly?.components.find((c) => c.id === id)?.name ?? id;
   if (kind === "sheet") return snap.drawing?.sheets.find((s) => s.id === id)?.name ?? id;
   if (kind === "sketch") return snap.sketches.find((s) => s.id === id)?.name ?? id;
+  if (kind === "sketch3d") return (snap.sketches3d ?? []).find((s) => s.id === id)?.name ?? id; // W2-C
   if (kind === "feature") return snap.features.find((f) => f.id === id)?.name ?? id;
   if (kind === "refPlane") return (snap.refPlanes ?? []).find((p) => p.id === id)?.name ?? id;
   if (kind === "refAxis") return (snap.refAxes ?? []).find((a) => a.id === id)?.name ?? id;
@@ -3371,9 +3483,58 @@ function renderProps() {
     return;
   }
 
+  // W2-C: 3D Sketch PropertyManager
+  if (snap.sketch3d) {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderSketch3DPanel(panel, snap.sketch3d, {
+      activeTool: sketch3d.tool,
+      activePlane: sketch3d.plane,
+      selectedIds: sketch3d.selection,
+      setTool(t) { sketch3d.setTool(t); },
+      setPlane(p) { sketch3d.setPlane(p); },
+      addPointXYZ(pt) {
+        void Solid.addEntity3D({ kind: "3d_point", pts: [pt] }, []).then(apply).catch((err) => showToast(err, true));
+      },
+      addConstraint(c) {
+        void Solid.addConstraint3D(c).then(apply).catch((err) => showToast(err, true));
+      },
+      updateDimension(id, value) {
+        void Solid.updateDimension3D(id, value).then(apply).catch((err) => showToast(err, true));
+      },
+      deleteConstraint(id) {
+        void Solid.deleteConstraint3D(id).then(apply).catch((err) => showToast(err, true));
+      },
+      finish() { void runCommand("sketch:finish"); },
+      cancel() { void runCommand("sketch:cancel"); },
+    });
+    return;
+  }
+
   if (snap.sketch) {
     managerTab = "props";
     renderManagerTabsOnly();
+    // W2-C: 2D Advanced Sketch PropertyManagers (Text / Transform / Block / FullyDefine / Patterns)
+    if (activeSketchAdvPM) {
+      renderSketchAdvPM(panel, activeSketchAdvPM, snap, snap.sketch, {
+        selectedIds: sketch.selection,
+        onClose() {
+          activeSketchAdvPM = null;
+          renderProps();
+        },
+        async onAddOrUpdateText(input) { apply(await Solid.addOrUpdateSketchText(input)); },
+        async onTransform(input) { apply(await Solid.transformSketchEntities(input)); },
+        async onBlockOp(input) { apply(await Solid.sketchBlockOp(input)); },
+        async onFullyDefine(opts) { apply(await Solid.fullyDefineSketch(opts)); },
+        async onLinearPattern(ids, d1, c1, s1, d2, c2, s2) {
+          apply(await Solid.linearSketchPattern(ids, d1, c1, s1, d2, c2, s2));
+        },
+        async onCircularPattern(ids, center, count, angleDeg) {
+          apply(await Solid.circularSketchPattern(ids, center, count, angleDeg));
+        },
+      });
+      return;
+    }
     renderSketchPanel(panel, snap, snap.sketch, {
       projectionPick,
       selectProjection(id) {
@@ -3497,7 +3658,7 @@ function renderHeadsUp() {
 }
 
 function renderConfirmCornerOverlay() {
-  const mode: "none" | "sketch" | "feature" = snap?.sketch
+  const mode: "none" | "sketch" | "feature" = snap?.sketch || snap?.sketch3d // W2-C
     ? "sketch"
     : draft || evalPanel === "section" || evalPanel === "refPlane" || evalPanel === "refPoint" || evalPanel === "refCsys"
       ? "feature"
@@ -3508,7 +3669,7 @@ function renderConfirmCornerOverlay() {
     {
       ok() {
         confirmAtCursor = null;
-        if (snap?.sketch) void runCommand("sketch:finish");
+        if (snap?.sketch || snap?.sketch3d) void runCommand("sketch:finish"); // W2-C
         else if (draft) void commitFeature();
         else if (evalPanel === "section") { evalPanel = null; managerTab = "tree"; render(); }
         else if (evalPanel === "refPlane") void commitRefPlanes();
@@ -3517,7 +3678,7 @@ function renderConfirmCornerOverlay() {
       },
       cancel() {
         confirmAtCursor = null;
-        if (snap?.sketch) void runCommand("sketch:cancel");
+        if (snap?.sketch || snap?.sketch3d) void runCommand("sketch:cancel"); // W2-C
         else if (draft) cancelFeaturePM();
         else if (evalPanel === "section") {
           evalPanel = null;
@@ -4896,21 +5057,97 @@ async function runCommand(id: string) {
         break;
       }
 
+      case "sketch:new3d": { // W2-C: Start a new 3D Sketch
+        if (snap?.sketch3d) {
+          showToast(`当前已在编辑 ${snap.sketch3d.name}`, false);
+          return;
+        }
+        if (snap?.sketch) {
+          await flushAndEndDrag(true);
+          apply(await Solid.finishSketch());
+        }
+        evalPanel = null;
+        draft = null;
+        editFeatureId = "";
+        sketch3d.setTool("3d_line");
+        apply(await Solid.beginSketch3D());
+        break;
+      }
+
       case "sketch:finish":
+        if (snap?.sketch3d) { // W2-C
+          confirmAtCursor = null;
+          apply(await Solid.finishSketch3D());
+          break;
+        }
         await flushAndEndDrag(true);
         confirmAtCursor = null;
+        activeSketchAdvPM = null;
         activeTool = "select";
         sketch.setTool("select");
         apply(await Solid.finishSketch());
         break;
 
       case "sketch:cancel":
+        if (snap?.sketch3d) { // W2-C
+          confirmAtCursor = null;
+          apply(await Solid.cancelSketch3D());
+          break;
+        }
         await flushAndEndDrag(false);
         confirmAtCursor = null;
+        activeSketchAdvPM = null;
         activeTool = "select";
         sketch.setTool("select");
         apply(await Solid.cancelSketch());
         break;
+
+      // W2-C: 2D Sketch Power Tools & PropertyManagers
+      case "sketch:text":
+      case "sketch:transform":
+      case "sketch:block":
+      case "sketch:fullyDefine":
+      case "sketch:linearPattern":
+      case "sketch:circularPattern": {
+        if (!snap?.sketch) {
+          showToast("请先开始或编辑 2D 草图", true);
+          return;
+        }
+        const pmMap: Record<string, SketchAdvPMKind> = {
+          "sketch:text": "text",
+          "sketch:transform": "transform",
+          "sketch:block": "block",
+          "sketch:fullyDefine": "fullyDefine",
+          "sketch:linearPattern": "linearPattern",
+          "sketch:circularPattern": "circularPattern",
+        };
+        activeSketchAdvPM = pmMap[id] ?? null;
+        managerTab = "props";
+        renderProps();
+        break;
+      }
+
+      case "sketch:dynamicMirror": {
+        if (!snap?.sketch) {
+          showToast("请先开始或编辑 2D 草图", true);
+          return;
+        }
+        if (snap.sketch.dynamicMirrorAxisId) {
+          apply(await Solid.setDynamicMirror(""));
+          break;
+        }
+        const skEnts = entitiesOf(snap.sketch);
+        const selAxis = sketch.selection.find((eid) => {
+          const ent = skEnts.find((x) => x.id === eid);
+          return ent && (ent.kind === "centerline" || ent.kind === "line");
+        }) ?? skEnts.find((x) => x.kind === "centerline")?.id;
+        if (!selAxis) {
+          showToast("请先绘制并选择一条中心线作为动态镜像轴", true);
+          return;
+        }
+        apply(await Solid.setDynamicMirror(selAxis));
+        break;
+      }
 
       case "sketch:checkProfile":
         await checkProfile(snap?.sketch?.id ?? (selectedTreePrimary.startsWith("sketch:") ? selectedTreePrimary.slice(7) : undefined));
@@ -5334,12 +5571,16 @@ async function openSketchBasedFeaturePM(rawKind: string) {
     await flushAndEndDrag(true);
     apply(await Solid.finishSketch());
   }
+  if (snap?.sketch3d) { // W2-C: auto-finish 3D sketch before starting Sweep/Loft
+    apply(await Solid.finishSketch3D());
+  }
   if (!snap || snap.sketches.length === 0) {
     showToast("还没有草图，无法创建特征", true);
     return;
   }
-  if ((kind === "sweep" || kind === "loft") && snap.sketches.length < 2) {
-    showToast(kind === "sweep" ? "扫描需要轮廓草图和一个路径草图" : "放样至少需要两个轮廓草图", true);
+  const totalPathSketches = snap.sketches.length + (snap.sketches3d?.length ?? 0); // W2-C
+  if ((kind === "sweep" && totalPathSketches < 2) || (kind === "loft" && snap.sketches.length < 2)) {
+    showToast(kind === "sweep" ? "扫描需要轮廓草图和一个 2D/3D 路径草图" : "放样至少需要两个轮廓草图", true);
     return;
   }
   if (kind === "pattern" && snap.features.length === 0) {
@@ -5661,6 +5902,13 @@ function onKey(e: KeyboardEvent) {
     if (viewKeys[key]) {
       e.preventDefault();
       void runCommand(viewKeys[key]!);
+      return;
+    }
+  }
+
+  if (snap.sketch3d) { // W2-C: 3D Sketch keyboard handling (Tab cycles XY/YZ/ZX plane!)
+    if (e.key === "Tab" || e.key === "Enter" || e.key === "Escape" || e.key === "Delete" || e.key === "Backspace") {
+      void sketch3d.onKeyDown(e);
       return;
     }
   }

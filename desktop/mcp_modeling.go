@@ -111,6 +111,7 @@ type mcpFeatureArgs struct {
 	Holes            []mcpProfileSpec     `json:"holes,omitempty"`
 	Profiles         []mcpLoftSectionSpec `json:"profiles,omitempty"`
 	ProfileSketchIDs []string             `json:"profileSketchIds,omitempty"`
+	GuideSketchIDs   []string             `json:"guideSketchIds,omitempty"` // W2-C
 	SecondSketchID   string               `json:"secondSketchId,omitempty"`
 	PathSketchID     string               `json:"pathSketchId,omitempty"`
 	PathPlane        string               `json:"pathPlane,omitempty"`
@@ -202,7 +203,6 @@ type mcpFeatureArgs struct {
 	FixedFaceTopoID    string                 `json:"fixedFaceTopoId,omitempty"`
 	// W2-B: advanced part feature & body op args
 	PathCurveID       string    `json:"pathCurveId,omitempty"`
-	GuideSketchIDs    []string  `json:"guideSketchIds,omitempty"`
 	FilletType        string    `json:"filletType,omitempty"`
 	RadiusStart       float64   `json:"radiusStart,omitempty"`
 	RadiusMid         float64   `json:"radiusMid,omitempty"`
@@ -1437,6 +1437,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		PathSketchID:     args.PathSketchID,
 		SecondSketchID:   args.SecondSketchID,
 		ProfileSketchIDs: append([]string{}, args.ProfileSketchIDs...),
+		GuideSketchIDs:   append([]string{}, args.GuideSketchIDs...), // W2-C
 		TwistDeg:         args.TwistDeg,
 		MirrorPlane:      normalizePlaneArg(args.MirrorPlane),
 		Merge:            merge,
@@ -1457,7 +1458,6 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		FlipOffset:    args.FlipOffset,
 		// W2-B: advanced part feature & body op inputs
 		PathCurveID:       args.PathCurveID,
-		GuideSketchIDs:    append([]string{}, args.GuideSketchIDs...),
 		FilletType:        args.FilletType,
 		RadiusStart:       args.RadiusStart,
 		RadiusMid:         args.RadiusMid,
@@ -2244,6 +2244,11 @@ func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessag
 	ids := make([]string, 0, len(sk.Entities)-start)
 	for _, e := range sk.Entities[start:] {
 		ids = append(ids, e.ID)
+	}
+	// W2-C: Apply Dynamic Mirror if active on sketch
+	if sk.DynamicMirrorAxisID != "" && len(ids) > 0 {
+		mirrored := cad.ApplyDynamicMirror(sk, ids, doc.NewID)
+		ids = append(ids, mirrored...)
 	}
 	if len(ids) == 0 {
 		return nil, fmt.Errorf("未生成有效的草图实体")

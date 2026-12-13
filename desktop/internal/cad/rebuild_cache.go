@@ -83,6 +83,7 @@ func (d *Document) featureDigest(f *Feature) ([32]byte, error) {
 	input := struct {
 		Feature    Feature
 		Sketches   []Sketch
+		Sketches3D []Sketch3D // W2-C
 		Planes     []*RefPlane
 		Axes       []*RefAxis
 		SheetMetal *SheetMetalParams // Sheet Metal
@@ -96,6 +97,10 @@ func (d *Document) featureDigest(f *Feature) ([32]byte, error) {
 			s := *sk
 			s.Name, s.Hidden = "", false
 			input.Sketches = append(input.Sketches, s)
+		} else if sk3 := d.Sketch3D(id); sk3 != nil { // W2-C
+			s := *sk3
+			s.Name, s.Hidden = "", false
+			input.Sketches3D = append(input.Sketches3D, s)
 		}
 	}
 	data, err := json.Marshal(input)

@@ -12,6 +12,7 @@ type SweepOptions struct {
 	Thin         bool      `json:"thin,omitempty"`
 	Thickness    float64   `json:"thickness,omitempty"`
 	Guides       []*Sketch `json:"-"`
+	Guides3D     [][]Vec3  `json:"-"` // W2-C: 3D guide curves from Sketch3D
 	FeatureID    string    `json:"-"`
 }
 
@@ -267,6 +268,19 @@ func SweepSketchEx(profile, path *Sketch, opts SweepOptions) (*Mesh, error) {
 				}
 			}
 		}
+	} else if len(opts.Guides3D) > 0 && len(opts.Guides3D[0]) >= 2 { // W2-C
+		gWorld := opts.Guides3D[0]
+		d0 := gWorld[0].Dist(world[0])
+		if d0 > 1e-5 {
+			for i := 0; i < n; i++ {
+				frac := cumLen[i] / totalLen
+				gPt := samplePolyline3D(gWorld, frac)
+				di := gPt.Dist(world[i])
+				if di > 1e-5 {
+					guideScale[i] = di / d0
+				}
+			}
+		}
 	}
 
 	// Account for profile center offset when profile origin is close to path start vs offset.
@@ -442,6 +456,7 @@ func rotateVec(v, axis Vec3, angle float64) Vec3 {
 type LoftOptions struct {
 	Closed    bool      `json:"closed,omitempty"`
 	Guides    []*Sketch `json:"-"`
+	Guides3D  [][]Vec3  `json:"-"` // W2-C: 3D guide curves from Sketch3D
 	FeatureID string    `json:"-"`
 }
 
@@ -574,6 +589,10 @@ func LoftSketchesEx(profiles []*Sketch, opts LoftOptions) (*Mesh, error) {
 	}
 
 	denseOuter := interpolateRings(outerRings)
+	// W2-C: modulate loft rings using 3D guide curves when provided
+	if len(opts.Guides3D) > 0 {
+		applyLoftGuideCurves3D(denseOuter, opts.Guides3D)
+	}
 	denseHoles := make([][][]Vec3, holeCount)
 	for hi := 0; hi < holeCount; hi++ {
 		denseHoles[hi] = interpolateRings(holeRingsList[hi])

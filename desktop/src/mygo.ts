@@ -420,6 +420,32 @@ export interface Constraint {
   pos?: Vec2;
 }
 
+/** Constraint3D relates 3D sketch points and entities. */
+export interface Constraint3D {
+  id: string;
+  kind: Constraint3DKind;
+  a: PointRef;
+  b: PointRef;
+  refs?: string[];
+  value?: number;
+  driving: boolean;
+  pos?: Vec3;
+}
+
+/** Constraint3DInput adds a 3D geometric relation or driving/reference dimension. */
+export interface Constraint3DInput {
+  kind: string;
+  refs?: string[];
+  a: PointRef;
+  b: PointRef;
+  value?: number;
+  reference?: boolean;
+  pos?: Vec3;
+}
+
+/** Constraint3DKind names a 3D sketch relation or driving dimension. */
+export type Constraint3DKind = "along_x" | "along_y" | "along_z" | "coincident_3d" | "perpendicular_3d" | "parallel_3d" | "equal_3d" | "fixed_3d" | "distance_3d" | "angle_3d" | "radius_3d";
+
 /** ConstraintKind names a geometric relation or a driving dimension. */
 export type ConstraintKind = "coincident" | "horizontal" | "vertical" | "parallel" | "perpendicular" | "tangent" | "concentric" | "coradial" | "equal" | "midpoint" | "pointOnLine" | "pointOnCircle" | "symmetric" | "fixed" | "distance" | "radius" | "diameter" | "angle" | "arcLength" | "equalRadius" | "collinear" | "pierce";
 
@@ -834,6 +860,9 @@ export interface Document {
   curves3d?: (Curve3D | null)[];
   materialId?: string;
   bodyMaterials?: Record<string, string>;
+  /** W2-C: 3D Sketches and reusable 2D Sketch Blocks (backward-compatible JSON) */
+  sketches3d?: (Sketch3D | null)[];
+  sketchBlocks?: (SketchBlockDef | null)[];
   rollbackAfter?: string;
   nextId: number;
   created: string;
@@ -1230,7 +1259,37 @@ export interface Entity {
   text?: string;
   textHeight?: number;
   font?: string;
+  /** W2-C: Advanced 2D entity, text styling & block membership fields */
+  rho?: number;
+  width?: number;
+  textSpacing?: number;
+  textBold?: boolean;
+  textItalic?: boolean;
+  textCurveId?: string;
+  blockId?: string;
+  blockInstanceId?: string;
 }
+
+/** Entity3D is one entity inside a 3D sketch, parameterized directly by 3D points. */
+export interface Entity3D {
+  id: string;
+  kind: Entity3DKind;
+  pts: Vec3[];
+  closed?: boolean;
+  construction?: boolean;
+}
+
+/** Entity3DInput describes a 3D sketch entity to create. */
+export interface Entity3DInput {
+  /** "3d_line"|"3d_arc"|"3d_spline"|"3d_point"|"3d_centerline" */
+  kind: string;
+  pts: Vec3[];
+  closed?: boolean;
+  construction?: boolean;
+}
+
+/** Entity3DKind names a 3D sketch entity's geometry. */
+export type Entity3DKind = "3d_line" | "3d_arc" | "3d_spline" | "3d_point" | "3d_centerline";
 
 /** EntityInput describes a sketch entity the page asks the kernel to create. */
 export interface EntityInput {
@@ -1250,10 +1309,17 @@ export interface EntityInput {
   text?: string;
   textHeight?: number;
   font?: string;
+  /** W2-C: Advanced 2D entity & text options */
+  rho?: number;
+  width?: number;
+  textSpacing?: number;
+  textBold?: boolean;
+  textItalic?: boolean;
+  textCurveId?: string;
 }
 
 /** EntityKind names a sketch entity's geometry. */
-export type EntityKind = "line" | "centerline" | "circle" | "arc" | "point" | "ellipse" | "spline" | "text";
+export type EntityKind = "line" | "centerline" | "circle" | "arc" | "point" | "ellipse" | "spline" | "text" | "parabola" | "conic" | "partial_ellipse" | "centerpoint_arc_slot";
 
 /**
  * ExactMetrics is measured on the analytic B-Rep by OCCT. Counts describe the
@@ -1595,6 +1661,19 @@ export interface FlatPatternInfo {
   innerLoopCount: number;
   bendLines: FlatBendLine[];
   flattened: boolean;
+}
+
+/** FullyDefineOptions configures SolidWorks-style automatic relation & dimension generation. */
+export interface FullyDefineOptions {
+  entityIds?: string[];
+  /** "baseline" | "ordinate" | "chain" */
+  scheme?: string;
+  datumX?: number;
+  datumY?: number;
+  datumXEntityId?: string;
+  datumYEntityId?: string;
+  skipRelations?: boolean;
+  skipDimensions?: boolean;
 }
 
 export interface HistoryChange {
@@ -2685,6 +2764,73 @@ export interface Sketch {
   entities: (Entity | null)[];
   constraints: (Constraint | null)[];
   hidden?: boolean;
+  /** W2-C: Dynamic Mirror & Sketch Block instances */
+  dynamicMirrorAxisId?: string;
+  blockInstances?: (SketchBlockInstance | null)[];
+}
+
+/**
+ * Sketch3D is a full 3D space sketch persisted in Document and usable as a Sweep
+ * path, Loft guide curve, or curve-driven pattern path.
+ */
+export interface Sketch3D {
+  id: string;
+  name: string;
+  entities: (Entity3D | null)[];
+  constraints: (Constraint3D | null)[];
+  hidden?: boolean;
+}
+
+/** Sketch3DView is a 3D sketch as the viewport and UI render and edit it. */
+export interface Sketch3DView {
+  id: string;
+  name: string;
+  entities: (Entity3D | null)[];
+  constraints: (Constraint3D | null)[];
+  solved: boolean;
+  dof: number;
+  status: string;
+  consumed: boolean;
+  visible: boolean;
+  conflictingIds?: string[];
+  redundantIds?: string[];
+  entityStates?: Record<string, string>;
+  message: string;
+}
+
+/** SketchBlockDef is a reusable rigid block definition stored on a Document. */
+export interface SketchBlockDef {
+  id: string;
+  name: string;
+  insertion: Vec2;
+  /** stored in block-local coordinates relative to (0,0) */
+  entities: (Entity | null)[];
+}
+
+/** SketchBlockInput performs Make / Insert / Edit / Explode operations on 2D Sketch Blocks. */
+export interface SketchBlockInput {
+  /** "make"|"insert"|"edit"|"explode" */
+  action: string;
+  name?: string;
+  blockId?: string;
+  instanceId?: string;
+  entityIds?: string[];
+  insertion?: Vec2;
+  rotationDeg?: number;
+  scale?: number;
+}
+
+/** SketchBlockInstance records one placed instance of a SketchBlockDef inside a Sketch. */
+export interface SketchBlockInstance {
+  id: string;
+  blockId: string;
+  name: string;
+  insertion: Vec2;
+  /** degrees */
+  rotation?: number;
+  /** default 1.0 */
+  scale?: number;
+  entityIds?: string[];
 }
 
 /** SketchSupportInput describes a plane or face support for starting a sketch. */
@@ -2696,6 +2842,34 @@ export interface SketchSupportInput {
   origin: Vec3;
   normal: Vec3;
   xHint?: Vec3;
+}
+
+/** SketchTextInput creates or updates a Sketch Text entity in the active 2D sketch. */
+export interface SketchTextInput {
+  entityId?: string;
+  text: string;
+  pos: Vec2;
+  height: number;
+  spacing?: number;
+  rotationDeg?: number;
+  bold?: boolean;
+  italic?: boolean;
+  curveId?: string;
+  font?: string;
+}
+
+/** SketchTransformInput specifies a SolidWorks Move/Copy/Rotate/Scale sketch operation. */
+export interface SketchTransformInput {
+  /** "move" | "copy" | "rotate" | "scale" */
+  mode: string;
+  entityIds: string[];
+  dx?: number;
+  dy?: number;
+  center?: Vec2;
+  angleDeg?: number;
+  scaleFactor?: number;
+  copies?: number;
+  keepRelations?: boolean;
 }
 
 /** SketchView is a sketch as the page draws and edits it. */
@@ -2718,6 +2892,9 @@ export interface SketchView {
   entityStates?: Record<string, string>;
   regionTris?: number[];
   message: string;
+  /** W2-C: Dynamic Mirror & Sketch Block instances */
+  dynamicMirrorAxisId?: string;
+  blockInstances?: (SketchBlockInstance | null)[];
 }
 
 /** Snapshot is everything the page needs to draw the whole window. */
@@ -2771,6 +2948,11 @@ export interface Snapshot {
   drawing?: DrawingSheetView;
   /** Sheet Metal */
   sheetMetal?: SheetMetalView;
+  /** W2-C: 3D Sketch & Sketch Blocks state */
+  sketch3dId?: string;
+  sketch3d?: Sketch3DView;
+  sketches3d?: Sketch3DView[];
+  sketchBlocks?: (SketchBlockDef | null)[];
 }
 
 /** SupportRef records persistent parametric support lineage for a sketch. */
@@ -2879,6 +3061,8 @@ export const Solid = {
   addComponentPattern: bind<[ComponentPattern], Snapshot>("Solid.AddComponentPattern", (in_: ComponentPattern) => [in_]),
   /** AddComposite draws a closed polyline as individual lines with coincident relations. */
   addComposite: bind<[Vec2[]], Snapshot>("Solid.AddComposite", (pts: Vec2[]) => [pts]),
+  /** AddConstraint3D adds a 3D sketch geometric relation or driving/reference dimension. */
+  addConstraint3D: bind<[Constraint3DInput], Snapshot>("Solid.AddConstraint3D", (in_: Constraint3DInput) => [in_]),
   /** AddCurve3D creates and evaluates a parametric 3D curve (Helix/Spiral, Projected, or Composite). */
   addCurve3D: bind<[Curve3DInput], Snapshot>("Solid.AddCurve3D", (in_: Curve3DInput) => [in_]),
   /** AddDimXpertDatum attaches a 3D MBD datum feature symbol (A/B/C) to a planar or cylindrical face. */
@@ -2923,6 +3107,11 @@ export const Solid = {
   /** AddEntity creates a line, circle, arc, point, ellipse, spline, or text entity. */
   addEntity: bind<[EntityInput], Snapshot>("Solid.AddEntity", (in_: EntityInput) => [in_]),
   /**
+   * AddEntity3D adds a 3D entity (3d_line, 3d_arc, 3d_spline, 3d_point, 3d_centerline)
+   * and optional inferred 3D constraints to the active 3D sketch.
+   */
+  addEntity3D: bind<[Entity3DInput, Constraint3DInput[]], Snapshot>("Solid.AddEntity3D", (in_: Entity3DInput, cons: Constraint3DInput[]) => [in_, cons]),
+  /**
    * AddEntityEx creates a sketch entity and atomically attaches inferred relations
    * ("__new__" entity refs bind to the created entity ID).
    */
@@ -2935,6 +3124,11 @@ export const Solid = {
   addFeature: bind<[FeatureInput], Snapshot>("Solid.AddFeature", (in_: FeatureInput) => [in_]),
   /** AddMate creates a new geometric mate constraint and solves the assembly. */
   addMate: bind<[MateInput], Snapshot>("Solid.AddMate", (in_: MateInput) => [in_]),
+  /**
+   * AddOrUpdateSketchText creates or edits a SolidWorks-style Sketch Text entity
+   * (text string, height, spacing, bold/italic, rotation, optional curve alignment).
+   */
+  addOrUpdateSketchText: bind<[SketchTextInput], Snapshot>("Solid.AddOrUpdateSketchText", (in_: SketchTextInput) => [in_]),
   /** AddPolygon draws a regular polygon, inscribed or circumscribed, using kernel BuildPolygon. */
   addPolygon: bind<[Vec2, number, number, boolean], Snapshot>("Solid.AddPolygon", (center: Vec2, radius: number, sides: number, inscribed: boolean) => [center, radius, sides, inscribed]),
   /** AddRectangle draws four lines with horizontal, vertical and coincident relations. */
@@ -2988,6 +3182,8 @@ export const Solid = {
    * ("Front", "Top", "Right") or a created reference plane ID.
    */
   beginSketch: bind<[string], Snapshot>("Solid.BeginSketch", (plane: string) => [plane]),
+  /** BeginSketch3D creates a new 3D sketch and enters 3D sketch editing mode. */
+  beginSketch3D: bind<[], Snapshot>("Solid.BeginSketch3D", () => []),
   /** BeginSketchDrag starts a single-undo drag transaction for smooth pointer dragging. */
   beginSketchDrag: bind<[], void>("Solid.BeginSketchDrag", () => []),
   /**
@@ -3002,6 +3198,8 @@ export const Solid = {
    * made during the current EditSketch session.
    */
   cancelSketch: bind<[], Snapshot>("Solid.CancelSketch", () => []),
+  /** CancelSketch3D discards all edits made during the current 3D sketch session. */
+  cancelSketch3D: bind<[], Snapshot>("Solid.CancelSketch3D", () => []),
   /**
    * ChangeHistory checks that a confirmation was made for the same revision.
    * Nothing is published to assemblies or drawings until trial rebuild succeeds.
@@ -3075,6 +3273,8 @@ export const Solid = {
   deleteComponentPattern: bind<[string], Snapshot>("Solid.DeleteComponentPattern", (patID: string) => [patID]),
   /** DeleteConstraint removes a relation or dimension. */
   deleteConstraint: bind<[string], Snapshot>("Solid.DeleteConstraint", (id: string) => [id]),
+  /** DeleteConstraint3D removes a 3D sketch constraint or dimension. */
+  deleteConstraint3D: bind<[string], Snapshot>("Solid.DeleteConstraint3D", (id: string) => [id]),
   /** DeleteCurve3D removes a 3D curve from the active part. */
   deleteCurve3D: bind<[string], Snapshot>("Solid.DeleteCurve3D", (id: string) => [id]),
   /** DeleteDimXpertItem removes a single datum, dimension, or GD&T annotation by kind and ID. */
@@ -3105,6 +3305,8 @@ export const Solid = {
   deleteDrawingWeld: bind<[string], Snapshot>("Solid.DeleteDrawingWeld", (id: string) => [id]),
   /** DeleteEntities removes the selected sketch entities. */
   deleteEntities: bind<[string[]], Snapshot>("Solid.DeleteEntities", (ids: string[]) => [ids]),
+  /** DeleteEntities3D deletes the given 3D entity IDs from the active 3D sketch. */
+  deleteEntities3D: bind<[string[]], Snapshot>("Solid.DeleteEntities3D", (ids: string[]) => [ids]),
   /** DeleteExplodeStep removes one step from an exploded view. */
   deleteExplodeStep: bind<[string, string], Snapshot>("Solid.DeleteExplodeStep", (viewID: string, stepID: string) => [viewID, stepID]),
   /** DeleteExplodedView removes an exploded view from the assembly. */
@@ -3121,6 +3323,8 @@ export const Solid = {
   deleteRefPoint: bind<[string], Snapshot>("Solid.DeleteRefPoint", (id: string) => [id]),
   /** DeleteSketch removes a sketch that has no dependent history. */
   deleteSketch: bind<[string], Snapshot>("Solid.DeleteSketch", (id: string) => [id]),
+  /** DeleteSketch3D removes a 3D sketch and any features that depend on it. */
+  deleteSketch3D: bind<[string], Snapshot>("Solid.DeleteSketch3D", (id: string) => [id]),
   /** DesignTableCSV exposes only configuration cells, never display geometry. */
   designTableCSV: bind<[], string>("Solid.DesignTableCSV", () => []),
   /**
@@ -3142,6 +3346,8 @@ export const Solid = {
    * using the K1 soft-objective solver without running 3D rebuilds mid-drag.
    */
   dragPoint: bind<[string, number, Vec2], Snapshot>("Solid.DragPoint", (entity: string, point: number, pos: Vec2) => [entity, point, pos]),
+  /** DragPoint3D drags a 3D entity control point softly under active 3D constraints. */
+  dragPoint3D: bind<[string, number, Vec3], Snapshot>("Solid.DragPoint3D", (entity: string, point: number, pos: Vec3) => [entity, point, pos]),
   edgeFlange: bind<[SheetMetalEdgeFlangeInput], Snapshot>("Solid.EdgeFlange", (in_: SheetMetalEdgeFlangeInput) => [in_]),
   /**
    * EditProjection detaches one or more converted entities, or rebinds one
@@ -3150,6 +3356,8 @@ export const Solid = {
   editProjection: bind<[string, string[], string], Snapshot>("Solid.EditProjection", (action: string, ids: string[], edgeID: string) => [action, ids, edgeID]),
   /** EditSketch opens an existing sketch for editing. */
   editSketch: bind<[string], Snapshot>("Solid.EditSketch", (id: string) => [id]),
+  /** EditSketch3D opens an existing 3D sketch for editing. */
+  editSketch3D: bind<[string], Snapshot>("Solid.EditSketch3D", (id: string) => [id]),
   /**
    * EndComponentDrag finishes an interactive drag transaction, committing one undo frame
    * (or reverting when commit==false) and running a full rebuild + QR DOF classification.
@@ -3190,9 +3398,16 @@ export const Solid = {
    * features. Failed edits stay open for repair or cancellation.
    */
   finishSketch: bind<[], Snapshot>("Solid.FinishSketch", () => []),
+  /** FinishSketch3D exits 3D sketch editing, collapses the session into one undo step, and rebuilds. */
+  finishSketch3D: bind<[], Snapshot>("Solid.FinishSketch3D", () => []),
   /** FlipMateAlignment toggles a mate between "aligned" and "antiAligned" and re-solves. */
   flipMateAlignment: bind<[string], Snapshot>("Solid.FlipMateAlignment", (mateID: string) => [mateID]),
   fold: bind<[SheetMetalBendOpInput], Snapshot>("Solid.Fold", (in_: SheetMetalBendOpInput) => [in_]),
+  /**
+   * FullyDefineSketch automatically adds missing geometric relations and dimensions
+   * so the active 2D sketch reaches 0 DOF.
+   */
+  fullyDefineSketch: bind<[FullyDefineOptions], Snapshot>("Solid.FullyDefineSketch", (opts: FullyDefineOptions) => [opts]),
   /** GetFeature returns the current editable FeatureInput parameters for a feature. */
   getFeature: bind<[string], FeatureInput>("Solid.GetFeature", (id: string) => [id]),
   /** GetFlatPatternInfo returns the computed 2D flat-pattern dimensions, area, and bend lines. */
@@ -3360,8 +3575,12 @@ export const Solid = {
   setComponentTransform: bind<[string, Vec3, Quat], Snapshot>("Solid.SetComponentTransform", (compID: string, pos: Vec3, rot: Quat) => [compID, pos, rot]),
   /** SetDimXpertDisplay toggles 3D PMI annotation visibility and Tolerance Status face coloring. */
   setDimXpertDisplay: bind<[boolean, boolean], Snapshot>("Solid.SetDimXpertDisplay", (showAnnotations: boolean, showToleranceStatus: boolean) => [showAnnotations, showToleranceStatus]),
+  /** SetDynamicMirror enables Dynamic Mirror across axisID (or disables it when axisID is empty). */
+  setDynamicMirror: bind<[string], Snapshot>("Solid.SetDynamicMirror", (axisID: string) => [axisID]),
   /** SetEntityPoints moves entity points directly, without dragging constraints. */
   setEntityPoints: bind<[string, Vec2[], number], Snapshot>("Solid.SetEntityPoints", (id: string, pts: Vec2[], radius: number) => [id, pts, radius]),
+  /** SetEntityPoints3D directly updates the 3D control points of an entity in the active 3D sketch. */
+  setEntityPoints3D: bind<[string, Vec3[]], Snapshot>("Solid.SetEntityPoints3D", (id: string, pts: Vec3[]) => [id, pts]),
   /** SetExplodeFactor smoothly updates the explode slider factor [0, 1] with BodiesOmitted: true. */
   setExplodeFactor: bind<[number], Snapshot>("Solid.SetExplodeFactor", (factor: number) => [factor]),
   /** SetFlatten explicitly sets live 3D Flat-Pattern state on the active sheet metal part. */
@@ -3377,11 +3596,15 @@ export const Solid = {
   setUnits: bind<[string], Snapshot>("Solid.SetUnits", (unit: string) => [unit]),
   /** SetVisible toggles visibility for a plane, sketch, feature, body, or assembly component. */
   setVisible: bind<[string, string, boolean], Snapshot>("Solid.SetVisible", (kind: string, id: string, visible: boolean) => [kind, id, visible]),
+  /** SketchBlockOp performs make, insert, edit, or explode on 2D Sketch Blocks. */
+  sketchBlockOp: bind<[SketchBlockInput], Snapshot>("Solid.SketchBlockOp", (in_: SketchBlockInput) => [in_]),
   /** SketchChamfer adds a chamfer line between two intersecting lines. */
   sketchChamfer: bind<[string, string, number, number], Snapshot>("Solid.SketchChamfer", (idA: string, idB: string, d1: number, d2: number) => [idA, idB, d1, d2]),
   /** SketchFillet adds a tangent corner arc between two intersecting lines. */
   sketchFillet: bind<[string, string, number], Snapshot>("Solid.SketchFillet", (idA: string, idB: string, radius: number) => [idA, idB, radius]),
   sketchedBend: bind<[SheetMetalSketchedBendInput], Snapshot>("Solid.SketchedBend", (in_: SheetMetalSketchedBendInput) => [in_]),
+  /** SplitSketchEntity splits a line, arc, circle, spline, or partial ellipse at pt. */
+  splitSketchEntity: bind<[string, Vec2], Snapshot>("Solid.SplitSketchEntity", (entityID: string, pt: Vec2) => [entityID, pt]),
   /** State returns the current snapshot. */
   state: bind<[], Snapshot>("Solid.State", () => []),
   /**
@@ -3408,6 +3631,8 @@ export const Solid = {
   toggleSuppress: bind<[string], Snapshot>("Solid.ToggleSuppress", (id: string) => [id]),
   /** ToolboxCatalog returns the built-in ISO/GB standard fastener & bearing catalog. */
   toolboxCatalog: bind<[], ToolboxCatalogItem[]>("Solid.ToolboxCatalog", () => []),
+  /** TransformSketchEntities moves, copies, rotates, or scales selected 2D sketch entities. */
+  transformSketchEntities: bind<[SketchTransformInput], Snapshot>("Solid.TransformSketchEntities", (in_: SketchTransformInput) => [in_]),
   /** TrimCorner trims/extends two intersecting lines to meet at their corner. */
   trimCorner: bind<[string, Vec2, string, Vec2], Snapshot>("Solid.TrimCorner", (idA: string, keepA: Vec2, idB: string, keepB: Vec2) => [idA, keepA, idB, keepB]),
   /** TrimEntityAt trims a single entity at clickPt. */
@@ -3423,6 +3648,8 @@ export const Solid = {
   updateDimXpertItem: bind<[DimXpertUpdateInput], Snapshot>("Solid.UpdateDimXpertItem", (in_: DimXpertUpdateInput) => [in_]),
   /** UpdateDimension sets a dimension's value and re-solves the sketch. */
   updateDimension: bind<[string, number], Snapshot>("Solid.UpdateDimension", (id: string, value: number) => [id, value]),
+  /** UpdateDimension3D edits a 3D driving dimension value and re-solves the 3D sketch. */
+  updateDimension3D: bind<[string, number], Snapshot>("Solid.UpdateDimension3D", (id: string, value: number) => [id, value]),
   /** UpdateDimensionPos moves a dimension annotation's label position in sketch space. */
   updateDimensionPos: bind<[string, Vec2], Snapshot>("Solid.UpdateDimensionPos", (id: string, pos: Vec2) => [id, pos]),
   /** UpdateDrawingNote edits a note's text and/or position on the active sheet. */

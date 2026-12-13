@@ -267,6 +267,9 @@ type Document struct {
 	Curves3D      []*Curve3D        `json:"curves3d,omitempty"`
 	MaterialID    string            `json:"materialId,omitempty"`
 	BodyMaterials map[string]string `json:"bodyMaterials,omitempty"`
+	// W2-C: 3D Sketches and reusable 2D Sketch Blocks (backward-compatible JSON)
+	Sketches3D    []*Sketch3D       `json:"sketches3d,omitempty"`
+	SketchBlocks  []*SketchBlockDef `json:"sketchBlocks,omitempty"`
 	RollbackAfter string        `json:"rollbackAfter,omitempty"`
 	NextID        int           `json:"nextId"`
 	Created       time.Time     `json:"created"`
@@ -297,6 +300,35 @@ func (d *Document) Sketch(id string) *Sketch {
 		}
 	}
 	return nil
+}
+
+// W2-C: Sketch3D returns a 3D sketch by id.
+func (d *Document) Sketch3D(id string) *Sketch3D {
+	for _, s := range d.Sketches3D {
+		if s != nil && s.ID == id {
+			return s
+		}
+	}
+	return nil
+}
+
+// W2-C: RemoveSketch3D deletes a 3D sketch and features referencing it as path.
+func (d *Document) RemoveSketch3D(id string) {
+	out := d.Sketches3D[:0]
+	for _, s := range d.Sketches3D {
+		if s != nil && s.ID != id {
+			out = append(out, s)
+		}
+	}
+	d.Sketches3D = out
+	kept := d.Features[:0]
+	for _, f := range d.Features {
+		if f.PathSketchID == id {
+			continue
+		}
+		kept = append(kept, f)
+	}
+	d.Features = kept
 }
 
 // Feature returns a feature by id.
@@ -838,18 +870,31 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			})
 		}
 		var guides []*Sketch
+		var guides3D [][]Vec3 // W2-C + W2-B: accept both 3D Sketches and 3D Curves as guides
 		for _, gid := range f.GuideSketchIDs {
 			if gs := d.Sketch(gid); gs != nil {
 				guides = append(guides, gs)
+			} else if g3d := d.Sketch3D(gid); g3d != nil { // W2-C
+				if pts, err := g3d.PathPolyline3D(); err == nil && len(pts) >= 2 {
+					guides3D = append(guides3D, pts)
+				}
+			} else if c3d := d.Curve3DByID(gid); c3d != nil && c3d.Error == "" && len(c3d.Points) >= 2 { // W2-B
+				guides3D = append(guides3D, append([]Vec3{}, c3d.Points...))
 			}
 		}
-		return SweepSketchEx(d.Sketch(f.SketchID), d.Sketch(f.PathSketchID), SweepOptions{
+		swOpts := SweepOptions{
 			TwistDeg:  f.TwistDeg,
 			Thin:      f.Thin,
 			Thickness: f.ThinThickness,
 			Guides:    guides,
+			Guides3D:  guides3D, // W2-C
 			FeatureID: f.ID,
-		})
+		}
+		// W2-C: Allow 3D Sketch directly as Sweep path (via PathSketchID or PathCurveID)
+		if p3d := d.Sketch3D(pathID); p3d != nil {
+			return SweepSketchWithPath3D(d.Sketch(f.SketchID), p3d, swOpts)
+		}
+		return SweepSketchEx(d.Sketch(f.SketchID), d.Sketch(f.PathSketchID), swOpts)
 	case FeatLoft:
 		var profs []*Sketch
 		if len(f.ProfileSketchIDs) >= 2 {
@@ -860,12 +905,19 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			profs = []*Sketch{d.Sketch(f.SketchID), d.Sketch(f.SecondSketchID)}
 		}
 		var guides []*Sketch
+		var guides3D [][]Vec3 // W2-C + W2-B: accept both 3D Sketches and 3D Curves as guides
 		for _, gid := range f.GuideSketchIDs {
 			if gs := d.Sketch(gid); gs != nil {
 				guides = append(guides, gs)
+			} else if g3d := d.Sketch3D(gid); g3d != nil { // W2-C
+				if pts, err := g3d.PathPolyline3D(); err == nil && len(pts) >= 2 {
+					guides3D = append(guides3D, pts)
+				}
+			} else if c3d := d.Curve3DByID(gid); c3d != nil && c3d.Error == "" && len(c3d.Points) >= 2 { // W2-B
+				guides3D = append(guides3D, append([]Vec3{}, c3d.Points...))
 			}
 		}
-		return LoftSketchesEx(profs, LoftOptions{Guides: guides, FeatureID: f.ID})
+		return LoftSketchesEx(profs, LoftOptions{Guides: guides, Guides3D: guides3D, FeatureID: f.ID})
 	case FeatMirror:
 		plane := d.resolveMirrorPlane(f)
 		if f.SourceFeature != "" {
@@ -1152,6 +1204,27 @@ func (d *Document) validateLoaded() error {
 			s.Plane = PlaneXY()
 		} else {
 			s.Plane = s.Plane.Orthonormalize()
+		}
+	}
+	// W2-C: Validate 3D sketches and sketch blocks
+	for _, s3 := range d.Sketches3D {
+		if s3 == nil {
+			return fmt.Errorf("零件包含空 3D 草图")
+		}
+		for _, e := range s3.Entities {
+			if e == nil {
+				return fmt.Errorf("3D 草图 %s 包含空图元", s3.Name)
+			}
+		}
+		for _, c := range s3.Constraints {
+			if c == nil {
+				return fmt.Errorf("3D 草图 %s 包含空约束", s3.Name)
+			}
+		}
+	}
+	for _, b := range d.SketchBlocks {
+		if b == nil {
+			return fmt.Errorf("零件包含空草图块")
 		}
 	}
 	if d.Design != nil {

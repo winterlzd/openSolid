@@ -356,7 +356,7 @@ func (d *Document) refreshFeatureReferences(f *Feature, res *BuildResult) error 
 		}
 	}
 	for _, skID := range f.sketchIDs() {
-		if skID != "" && d.Sketch(skID) == nil {
+		if skID != "" && d.Sketch(skID) == nil && d.Sketch3D(skID) == nil { // W2-C
 			return fmt.Errorf("找不到依赖草图 %s", skID)
 		}
 	}

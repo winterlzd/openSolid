@@ -17,6 +17,9 @@ type Sketch struct {
 	Entities    []*Entity     `json:"entities"`
 	Constraints []*Constraint `json:"constraints"`
 	Hidden      bool          `json:"hidden,omitempty"`
+	// W2-C: Dynamic Mirror & Sketch Block instances
+	DynamicMirrorAxisID string                 `json:"dynamicMirrorAxisId,omitempty"`
+	BlockInstances      []*SketchBlockInstance `json:"blockInstances,omitempty"`
 }
 
 // SupportRef records persistent parametric support lineage for a sketch.
@@ -64,6 +67,13 @@ func (s *Sketch) Clone() *Sketch {
 		cc := *c
 		cc.Refs = slices.Clone(c.Refs)
 		cp.Constraints[i] = &cc
+	}
+	// W2-C
+	if len(s.BlockInstances) > 0 {
+		cp.BlockInstances = make([]*SketchBlockInstance, len(s.BlockInstances))
+		for i, bi := range s.BlockInstances {
+			cp.BlockInstances[i] = bi.Clone()
+		}
 	}
 	return &cp
 }
@@ -233,7 +243,7 @@ func newSolver(s *Sketch) *solver {
 		switch e.Kind {
 		case EntityCircle:
 			addKey(varKey{e.ID, -1}, 1)
-		case EntityEllipse:
+		case EntityEllipse, EntityPartialEllipse: // W2-C
 			addKey(varKey{e.ID, -2}, 1)
 			addKey(varKey{e.ID, -3}, 1)
 			addKey(varKey{e.ID, -4}, 1)

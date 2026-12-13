@@ -677,6 +677,17 @@ func (d *Document) ResolvePathPoints3D(pathID string) ([]Vec3, bool, error) {
 		}
 		return pts, closed, nil
 	}
+	if sk3 := d.Sketch3D(pathID); sk3 != nil {
+		pts, err := sk3.PathPolyline3D()
+		if err != nil {
+			return nil, false, err
+		}
+		closed := len(pts) >= 4 && pts[0].Dist(pts[len(pts)-1]) < 1e-4
+		if closed {
+			pts = pts[:len(pts)-1]
+		}
+		return pts, closed, nil
+	}
 	if sk := d.Sketch(pathID); sk != nil {
 		p2, err := sk.PathPolyline()
 		if err != nil {

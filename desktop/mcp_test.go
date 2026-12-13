@@ -2233,3 +2233,158 @@ func TestMCPPartAdvCurvesBodyMaterialAndDraft(t *testing.T) {
 		t.Fatalf("expected positive swept helix volume, got %v", sw)
 	}
 }
+
+// W2-C: 3D Sketch + Sweep integration via MCP (compact responses, zero raw meshes)
+func TestMCPSketch3DAndSweep(t *testing.T) {
+	c := referenceClient(t, newSolid())
+
+	// 1. Create a 2D circular profile on Front plane
+	profRes := c.mustTool("sketch", map[string]any{"action": "begin", "plane": "Front"})
+	profID := str(profRes, "createdId")
+	c.mustTool("sketch", map[string]any{
+		"action": "add_entities",
+		"entities": []map[string]any{
+			{"kind": "circle", "pts": []map[string]float64{{"x": 0, "y": 0}}, "radius": 4},
+		},
+	})
+	c.mustTool("sketch", map[string]any{"action": "finish"})
+
+	// 2. Create a 3D Sketch path with 3d_line + 3d_arc + 3D constraints
+	sk3Res := c.mustTool("sketch", map[string]any{
+		"action": "sketch3d",
+		"params": map[string]any{"op": "begin"},
+	})
+	sk3ID := str(sk3Res, "createdId")
+	if sk3ID == "" {
+		t.Fatalf("expected sketch3d createdId, got %+v", sk3Res)
+	}
+	entRes := c.mustTool("sketch", map[string]any{
+		"action": "sketch3d",
+		"params": map[string]any{
+			"op": "add_entities",
+			"entities3d": []map[string]any{
+				{"kind": "3d_line", "pts": []map[string]float64{{"x": 0, "y": 0, "z": 0}, {"x": 0, "y": 0, "z": 25}}},
+				{"kind": "3d_spline", "pts": []map[string]float64{
+					{"x": 0, "y": 0, "z": 25}, {"x": 15, "y": 10, "z": 45}, {"x": 30, "y": 20, "z": 55},
+				}},
+			},
+		},
+	})
+	createdIDs, _ := entRes["createdIds"].([]any)
+	if len(createdIDs) != 2 {
+		t.Fatalf("expected 2 3D entities created, got %+v", entRes)
+	}
+	line3ID := createdIDs[0].(string)
+	c.mustTool("sketch", map[string]any{
+		"action": "sketch3d",
+		"params": map[string]any{
+			"op": "add_constraint",
+			"constraint3d": map[string]any{
+				"kind": "along_z",
+				"refs": []string{line3ID},
+			},
+		},
+	})
+	c.mustTool("sketch", map[string]any{
+		"action": "sketch3d",
+		"params": map[string]any{"op": "finish"},
+	})
+
+	// 3. Inspect 3D sketches compactly (must never include raw mesh arrays)
+	insp := c.mustTool("inspect", map[string]any{"what": "sketches3d"})
+	if num(insp, "count") != 1 {
+		t.Fatalf("expected 1 3D sketch in inspect, got %+v", insp)
+	}
+
+	// 4. Sweep the 2D profile directly along the 3D sketch path!
+	sw := c.mustTool("create_feature", map[string]any{
+		"kind":         "sweep",
+		"sketchId":     profID,
+		"pathSketchId": sk3ID,
+	})
+	if num(sw, "bodyCount") != 1 || num(sw, "volume") <= 1000 {
+		t.Fatalf("expected valid 3D sweep solid, got %+v", sw)
+	}
+}
+
+// W2-C: New 2D entity kinds, Sketch Text, Split, Dynamic Mirror, Transform, Blocks, Fully Define
+func TestMCPAdvanced2DSketchPowerTools(t *testing.T) {
+	c := referenceClient(t, newSolid())
+
+	// 1. Centerpoint arc slot + sketch text extrusion
+	skRes := c.mustTool("sketch", map[string]any{"action": "begin", "plane": "Front"})
+	skID := str(skRes, "createdId")
+	c.mustTool("sketch", map[string]any{
+		"action": "add_entities",
+		"entities": []map[string]any{
+			{"kind": "centerpoint_arc_slot", "pts": []map[string]float64{{"x": 0, "y": 0}}, "radius": 30, "startAngle": 0, "endAngle": 1.57, "width": 8},
+			{"kind": "parabola", "pts": []map[string]float64{{"x": 0, "y": 10}, {"x": 0, "y": 0}, {"x": -10, "y": 2.5}, {"x": 10, "y": 2.5}}, "construction": true},
+			{"kind": "conic", "pts": []map[string]float64{{"x": 0, "y": 0}, {"x": 20, "y": 0}, {"x": 10, "y": 15}}, "rho": 0.6, "construction": true},
+			{"kind": "partial_ellipse", "pts": []map[string]float64{{"x": 0, "y": 0}}, "rx": 20, "ry": 10, "startAngle": 0, "endAngle": 1.57, "construction": true},
+		},
+	})
+	c.mustTool("sketch", map[string]any{
+		"action": "add_text",
+		"params": map[string]any{
+			"text": map[string]any{"text": "SW", "pos": map[string]float64{"x": -40, "y": -20}, "height": 10, "spacing": 1.1, "bold": true, "italic": true},
+		},
+	})
+	c.mustTool("sketch", map[string]any{"action": "finish"})
+	ext := c.mustTool("create_feature", map[string]any{"kind": "extrude", "sketchId": skID, "depth": 5})
+	if num(ext, "bodyCount") < 1 || num(ext, "volume") <= 500 {
+		t.Fatalf("expected valid arc-slot + text extrude, got %+v", ext)
+	}
+
+	// 2. Power ops: Dynamic Mirror, Split, Transform, Block, Fully Define
+	c.mustTool("sketch", map[string]any{"action": "begin", "plane": "Top"})
+	clRes := c.mustTool("sketch", map[string]any{
+		"action": "add_entities",
+		"entities": []map[string]any{
+			{"kind": "centerline", "pts": []map[string]float64{{"x": 0, "y": -40}, {"x": 0, "y": 40}}},
+		},
+	})
+	clID := clRes["createdIds"].([]any)[0].(string)
+	c.mustTool("sketch", map[string]any{"action": "dynamic_mirror", "axisId": clID})
+	lineRes := c.mustTool("sketch", map[string]any{
+		"action": "add_entities",
+		"entities": []map[string]any{
+			{"kind": "line", "pts": []map[string]float64{{"x": 10, "y": 0}, {"x": 50, "y": 0}}},
+		},
+	})
+	if len(lineRes["createdIds"].([]any)) != 2 {
+		t.Fatalf("expected dynamic mirror to create 2 entities, got %+v", lineRes)
+	}
+	lineID := lineRes["createdIds"].([]any)[0].(string)
+	// Disable dynamic mirror, split line, transform copy, make/insert/explode block, fully define
+	c.mustTool("sketch", map[string]any{"action": "dynamic_mirror", "axisId": ""})
+	c.mustTool("sketch", map[string]any{
+		"action": "split",
+		"params": map[string]any{"entityId": lineID, "point": []float64{30, 0}},
+	})
+	c.mustTool("sketch", map[string]any{
+		"action": "transform",
+		"params": map[string]any{
+			"transform": map[string]any{"mode": "copy", "entityIds": []string{lineID}, "dx": 0, "dy": 20, "copies": 1},
+		},
+	})
+	c.mustTool("sketch", map[string]any{
+		"action": "block",
+		"params": map[string]any{
+			"block": map[string]any{"action": "make", "name": "B1", "entityIds": []string{lineID}, "insertion": map[string]float64{"x": 10, "y": 0}},
+		},
+	})
+	c.mustTool("sketch", map[string]any{
+		"action": "block",
+		"params": map[string]any{
+			"block": map[string]any{"action": "insert", "blockId": "B1", "insertion": map[string]float64{"x": 0, "y": 30}, "rotationDeg": 0, "scale": 1},
+		},
+	})
+	fd := c.mustTool("sketch", map[string]any{
+		"action": "fully_define",
+		"params": map[string]any{"fullyDefine": map[string]any{"scheme": "baseline"}},
+	})
+	if !strings.Contains(str(fd, "message"), "剩余自由度 0") {
+		t.Fatalf("expected fully_define to reach 0 DOF, got %+v", fd)
+	}
+	c.mustTool("sketch", map[string]any{"action": "finish"})
+}

@@ -26,6 +26,7 @@ import type { EvalShadingMode } from "./ui_part_adv"; // W2-B
 import { entitiesOf } from "./doc";
 import { AssemblyViewportLayer, type AssemblyPickResult } from "./viewport_assembly";
 import { DimXpertViewportLayer, type DimXpertViewportCallbacks } from "./viewport_dimxpert";
+import { renderSketches3DToGroup, sampleAdvanced2DEntity } from "./sketch3d"; // W2-C
 
 export type DisplayStyle = "shadedEdges" | "shaded" | "hlv" | "hidden" | "wire";
 export type StandardView =
@@ -2066,6 +2067,16 @@ export class Viewport {
     return { x: d.dot(this.sketchBasis.x), y: d.dot(this.sketchBasis.y) };
   }
 
+  // W2-C: Project screen coordinates onto an arbitrary 3D working plane (for 3D Sketch Tab-plane cycling)
+  rayOnWorldPlane(x: number, y: number, plane: THREE.Plane): Vec3 | null {
+    this.updateCamera();
+    const ndc = this.toNDC(x, y);
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const hit = new THREE.Vector3();
+    if (!this.raycaster.ray.intersectPlane(plane, hit)) return null;
+    return { x: hit.x, y: hit.y, z: hit.z };
+  }
+
   private isOpaqueStyle(): boolean {
     return this.style === "shadedEdges" || this.style === "shaded" || this.style === "hlv";
   }
@@ -3946,6 +3957,9 @@ export class Viewport {
       }
     }
 
+    // W2-C: Render all visible 3D sketches (with status coloring & dashed centerlines)
+    renderSketches3DToGroup(this.sketchGroup, snap, this.resolution, this.visibility.hiddenIds);
+
     // Reapply highlight if any sketch entities are selected/hovered
     if (this.selectedSketchIds.length > 0 || this.hoverSketchId) {
       this.setHighlightSketchEntities(this.selectedSketchIds, this.hoverSketchId);
@@ -4009,6 +4023,13 @@ export class Viewport {
       }
       case "spline":
         return sampleCatmullRom(p);
+      // W2-C: Parabola, Conic, Partial Ellipse, Centerpoint Arc Slot, Sketch Text
+      case "parabola":
+      case "conic":
+      case "partial_ellipse":
+      case "centerpoint_arc_slot":
+      case "text":
+        return sampleAdvanced2DEntity(e);
       case "point":
         return [];
       default:

@@ -508,10 +508,91 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			if t.partBuild != nil && t.partBuild.SupportErrors[sk.ID] != "" {
 				info["supportError"] = t.partBuild.SupportErrors[sk.ID]
 			}
+			// W2-C: Expose dynamic mirror axis & block instances compactly
+			if sk.DynamicMirrorAxisID != "" {
+				info["dynamicMirrorAxisId"] = sk.DynamicMirrorAxisID
+			}
+			if len(sk.BlockInstances) > 0 {
+				info["blockInstances"] = sk.BlockInstances
+			}
 			out = append(out, info)
 		}
+		// W2-C: Include compact summary of 3D sketches & sketch blocks if present
+		resMap := map[string]any{"count": len(out), "sketches": out}
+		if len(t.partDoc.Sketches3D) > 0 {
+			resMap["sketches3dCount"] = len(t.partDoc.Sketches3D)
+		}
+		if len(t.partDoc.SketchBlocks) > 0 {
+			blks := make([]map[string]any, 0, len(t.partDoc.SketchBlocks))
+			for _, b := range t.partDoc.SketchBlocks {
+				if b != nil {
+					blks = append(blks, map[string]any{"id": b.ID, "name": b.Name, "entityCount": len(b.Entities)})
+				}
+			}
+			resMap["sketchBlocks"] = blks
+		}
 		a.svc.mu.Unlock()
-		return mcp.JSONResult(map[string]any{"count": len(out), "sketches": out}), nil
+		return mcp.JSONResult(resMap), nil
+
+	case "sketches3d": // W2-C: Compact 3D sketches inspector (zero raw mesh arrays)
+		a.svc.mu.Lock()
+		t, rerr := a.svc.requirePartTab()
+		if rerr != nil {
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult(rerr.Error()), nil
+		}
+		out3d := make([]map[string]any, 0, len(t.partDoc.Sketches3D))
+		for _, sk3 := range t.partDoc.Sketches3D {
+			if sk3 == nil || (args.SketchID != "" && sk3.ID != args.SketchID) {
+				continue
+			}
+			solve := cad.Solve3D(sk3, cad.Solve3DOptions{})
+			ents := make([]map[string]any, 0, len(sk3.Entities))
+			for _, e := range sk3.Entities {
+				if e == nil {
+					continue
+				}
+				pts := make([][3]float64, len(e.Pts))
+				for i, p := range e.Pts {
+					pts[i] = vec3Arr(p)
+				}
+				item := map[string]any{"id": e.ID, "kind": string(e.Kind), "pts": pts}
+				if e.Construction {
+					item["construction"] = true
+				}
+				if e.Closed {
+					item["closed"] = true
+				}
+				ents = append(ents, item)
+			}
+			cons := make([]map[string]any, 0, len(sk3.Constraints))
+			for _, c := range sk3.Constraints {
+				if c == nil {
+					continue
+				}
+				item := map[string]any{"id": c.ID, "kind": string(c.Kind), "driving": c.Driving}
+				if len(c.Refs) > 0 {
+					item["refs"] = c.Refs
+				}
+				if c.Value != 0 {
+					item["value"] = round4(c.Value)
+				}
+				cons = append(cons, item)
+			}
+			out3d = append(out3d, map[string]any{
+				"id":              sk3.ID,
+				"name":            sk3.Name,
+				"entityCount":     len(sk3.Entities),
+				"constraintCount": len(sk3.Constraints),
+				"solved":          solve.Solved,
+				"dof":             solve.DOF,
+				"status":          solve.Status,
+				"entities":        ents,
+				"constraints":     cons,
+			})
+		}
+		a.svc.mu.Unlock()
+		return mcp.JSONResult(map[string]any{"count": len(out3d), "sketches3d": out3d}), nil
 
 	case "ref_geom":
 		a.svc.mu.Lock()
@@ -1708,6 +1789,18 @@ type mcpSketchArgs struct {
 	Center        []float64         `json:"center,omitempty"`
 	Count         int               `json:"count,omitempty"`
 	AngleDeg      float64           `json:"angleDeg,omitempty"`
+	// W2-C: 3D sketch & 2D power tool args (accepted top-level or nested under params)
+	Params       json.RawMessage           `json:"params,omitempty"`
+	Op           string                    `json:"op,omitempty"`
+	EntityID     string                    `json:"entityId,omitempty"`
+	ConstraintID string                    `json:"constraintId,omitempty"`
+	Point        []float64                 `json:"point,omitempty"`
+	Text         *SketchTextInput          `json:"text,omitempty"`
+	Transform    *cad.SketchTransformInput `json:"transform,omitempty"`
+	Block        *SketchBlockInput         `json:"block,omitempty"`
+	FullyDefine  *cad.FullyDefineOptions   `json:"fullyDefine,omitempty"`
+	Entities3D   []Entity3DInput           `json:"entities3d,omitempty"`
+	Constraint3D *Constraint3DInput        `json:"constraint3d,omitempty"`
 }
 
 func (a *mcpAdapter) inspectSketchProfile(id string, limit int) (*mcp.ToolResult, error) {
@@ -1728,7 +1821,20 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 	if err != nil {
 		return nil, err
 	}
-	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	// W2-C: Allow callers to pass W2-C fields either top-level or inside params:{...}
+	if len(args.Params) > 0 {
+		act := args.Action
+		_ = json.Unmarshal(args.Params, &args)
+		args.Action = act
+	}
+	action := strings.ToLower(strings.TrimSpace(args.Action))
+	if action == "sketch3d" && args.Op != "" {
+		action = strings.ToLower(strings.TrimSpace(args.Op))
+		if !strings.HasSuffix(action, "_3d") {
+			action += "_3d"
+		}
+	}
+	switch action {
 	case "check_profile":
 		return a.inspectSketchProfile(args.SketchID, 16)
 	case "convert":
@@ -1914,6 +2020,138 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 
 	case "delete_entities":
 		a.svc.DeleteEntities(args.EntityIDs)
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
+	// W2-C: 2D Sketch power tools
+	case "add_text":
+		if args.Text == nil {
+			return nil, mcp.InvalidParamsError("text object is required for action=add_text")
+		}
+		if _, err := a.svc.AddOrUpdateSketchText(*args.Text); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
+	case "split":
+		if args.EntityID == "" {
+			return nil, mcp.InvalidParamsError("entityId is required for action=split")
+		}
+		if _, err := a.svc.SplitSketchEntity(args.EntityID, parseVec2(args.Point)); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
+	case "dynamic_mirror":
+		if _, err := a.svc.SetDynamicMirror(args.AxisID); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
+	case "transform":
+		if args.Transform == nil {
+			return nil, mcp.InvalidParamsError("transform object is required for action=transform")
+		}
+		if _, err := a.svc.TransformSketchEntities(*args.Transform); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
+	case "block":
+		if args.Block == nil {
+			return nil, mcp.InvalidParamsError("block object is required for action=block")
+		}
+		if _, err := a.svc.SketchBlockOp(*args.Block); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
+	case "fully_define":
+		var opts cad.FullyDefineOptions
+		if args.FullyDefine != nil {
+			opts = *args.FullyDefine
+		}
+		if _, err := a.svc.FullyDefineSketch(opts); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
+	// W2-C: 3D Sketch actions
+	case "begin_3d":
+		snap, err := a.svc.BeginSketch3D()
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Sketch3DID)), nil
+
+	case "edit_3d":
+		if args.SketchID == "" {
+			return nil, mcp.InvalidParamsError("sketchId is required for action=edit_3d")
+		}
+		snap, err := a.svc.EditSketch3D(args.SketchID)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Sketch3DID)), nil
+
+	case "finish_3d":
+		if _, err := a.svc.FinishSketch3D(); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
+	case "cancel_3d":
+		a.svc.CancelSketch3D()
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
+	case "delete_3d":
+		if args.SketchID == "" {
+			return nil, mcp.InvalidParamsError("sketchId is required for action=delete_3d")
+		}
+		a.svc.DeleteSketch3D(args.SketchID)
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
+	case "add_entities_3d":
+		if len(args.Entities3D) == 0 {
+			return nil, mcp.InvalidParamsError("entities3d array is required for action=add_entities_3d")
+		}
+		created := make([]string, 0, len(args.Entities3D))
+		for _, ent := range args.Entities3D {
+			snap, err := a.svc.AddEntity3D(ent, nil)
+			if err != nil {
+				return mcp.ErrorResult(err.Error()), nil
+			}
+			created = append(created, snap.Created)
+		}
+		return mcp.JSONResult(map[string]any{"createdIds": created, "summary": a.mutationSummary("")}), nil
+
+	case "add_constraint_3d":
+		if args.Constraint3D == nil {
+			return nil, mcp.InvalidParamsError("constraint3d is required for action=add_constraint_3d")
+		}
+		snap, err := a.svc.AddConstraint3D(*args.Constraint3D)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+
+	case "update_dimension_3d":
+		if args.DimensionID == "" {
+			return nil, mcp.InvalidParamsError("dimensionId is required for action=update_dimension_3d")
+		}
+		if _, err := a.svc.UpdateDimension3D(args.DimensionID, args.Value); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(args.DimensionID)), nil
+
+	case "delete_entities_3d":
+		a.svc.DeleteEntities3D(args.EntityIDs)
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
+	case "delete_constraint_3d":
+		if args.ConstraintID == "" {
+			return nil, mcp.InvalidParamsError("constraintId is required for action=delete_constraint_3d")
+		}
+		a.svc.DeleteConstraint3D(args.ConstraintID)
 		return mcp.JSONResult(a.mutationSummary("")), nil
 
 	default:
