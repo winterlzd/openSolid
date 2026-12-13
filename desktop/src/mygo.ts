@@ -1500,6 +1500,19 @@ export interface EntityInput {
 /** EntityKind names a sketch entity's geometry. */
 export type EntityKind = "line" | "centerline" | "circle" | "arc" | "point" | "ellipse" | "spline" | "text" | "parabola" | "conic" | "partial_ellipse" | "centerpoint_arc_slot";
 
+/**
+ * ExactFeatureCapability describes the exact B-Rep export capability of one
+ * part feature or assembly-level feature.
+ */
+export interface ExactFeatureCapability {
+  featureId: string;
+  name: string;
+  kind: string;
+  tier: ExactSupportTier;
+  reason: string;
+  reasonEn: string;
+}
+
 /** ExactMass holds combined rigid-body mass properties in kg, kg/m³, mm, and kg·mm². */
 export interface ExactMass {
   mass: number;
@@ -1545,6 +1558,29 @@ export interface ExactProfileInfo {
   /** mm, after matching, before joining */
   maxJoinGap?: number;
 }
+
+/**
+ * ExactReadinessSummary summarizes OCCT exact B-Rep export readiness across a
+ * part or assembly document.
+ */
+export interface ExactReadinessSummary {
+  ready: boolean;
+  exactCount: number;
+  meshOnlyCount: number;
+  suppressedMeshCount?: number;
+  hasOpenSurface?: boolean;
+  meshOnlyFeatures?: ExactFeatureCapability[];
+  summary: string;
+  summaryEn: string;
+  warning?: string;
+  warningEn?: string;
+}
+
+/**
+ * ExactSupportTier classifies whether a feature participates in OCCT exact B-Rep
+ * export ("exact") or is currently evaluated only on the display-mesh track ("mesh_only").
+ */
+export type ExactSupportTier = "exact" | "mesh_only";
 
 /** ExplodeStep defines one translational displacement step in an exploded view. */
 export interface ExplodeStep {
@@ -1699,6 +1735,7 @@ export interface FeatureDetail {
   params: FeatureInput;
   parents?: string[];
   children?: string[];
+  exactCapability?: ExactFeatureCapability;
 }
 
 /** FeatureInput describes a feature to add, edit, or preview. */
@@ -2976,6 +3013,8 @@ export interface Snapshot {
   design?: DesignState;
   imported?: ImportedView;
   exactAvailable?: boolean;
+  exactReadiness?: ExactReadinessSummary;
+  featureCapabilities?: ExactFeatureCapability[];
   revision: number;
   bodyRev: number;
   sketchRev: number;
@@ -3698,6 +3737,8 @@ export const Solid = {
    * and pushing one undo frame if committed.
    */
   endSketchDrag: bind<[boolean], Snapshot>("Solid.EndSketchDrag", (commit: boolean) => [commit]),
+  /** ExactReadiness returns OCCT exact B-Rep readiness for the active part or assembly. */
+  exactReadiness: bind<[], ExactReadinessSummary>("Solid.ExactReadiness", () => []),
   /** ExportDrawingFile prompts for a destination file in GUI mode and exports the active sheet as PDF, SVG or DXF. */
   exportDrawingFile: bind<[string], string>("Solid.ExportDrawingFile", (format: string) => [format]),
   /** ExportDrawingPath exports the active drawing sheet to path in "pdf", "svg" or "dxf" format. Use "pdf-all" for every sheet. */

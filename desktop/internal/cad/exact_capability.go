@@ -1,0 +1,536 @@
+package cad
+
+import (
+	"fmt"
+	"strings"
+)
+
+// ExactSupportTier classifies whether a feature participates in OCCT exact B-Rep
+// export ("exact") or is currently evaluated only on the display-mesh track ("mesh_only").
+type ExactSupportTier string
+
+const (
+	ExactSupportExact    ExactSupportTier = "exact"
+	ExactSupportMeshOnly ExactSupportTier = "mesh_only"
+)
+
+// ExactFeatureCapability describes the exact B-Rep export capability of one
+// part feature or assembly-level feature.
+type ExactFeatureCapability struct {
+	FeatureID string           `json:"featureId"`
+	Name      string           `json:"name"`
+	Kind      string           `json:"kind"`
+	Tier      ExactSupportTier `json:"tier"`
+	Reason    string           `json:"reason"`
+	ReasonEN  string           `json:"reasonEn"`
+}
+
+// ExactReadinessSummary summarizes OCCT exact B-Rep export readiness across a
+// part or assembly document.
+type ExactReadinessSummary struct {
+	Ready               bool                     `json:"ready"`
+	ExactCount          int                      `json:"exactCount"`
+	MeshOnlyCount       int                      `json:"meshOnlyCount"`
+	SuppressedMeshCount int                      `json:"suppressedMeshCount,omitempty"`
+	HasOpenSurface      bool                     `json:"hasOpenSurface,omitempty"`
+	MeshOnlyFeatures    []ExactFeatureCapability `json:"meshOnlyFeatures,omitempty"`
+	Summary             string                   `json:"summary"`
+	SummaryEN           string                   `json:"summaryEn"`
+	Warning             string                   `json:"warning,omitempty"`
+	WarningEN           string                   `json:"warningEn,omitempty"`
+}
+
+// ClassifyFeatureKind returns the baseline exact B-Rep support tier and
+// bilingual reason for a part FeatureKind.
+func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
+	switch kind {
+	case FeatExtrude:
+		return ExactSupportExact,
+			"支持 OCCT 精确拉伸（常规与样条实体）",
+			"Supports OCCT exact B-Rep extrude (analytic and spline solids)"
+	case FeatRevolve:
+		return ExactSupportExact,
+			"支持 OCCT 精确旋转（常规与样条实体）",
+			"Supports OCCT exact B-Rep revolve (analytic and spline solids)"
+	case FeatHole:
+		return ExactSupportExact,
+			"支持 OCCT 精确异型孔（通孔/盲孔/沉头/锥孔）",
+			"Supports OCCT exact B-Rep hole wizard features"
+	case FeatFillet:
+		return ExactSupportExact,
+			"支持 OCCT 精确边线圆角",
+			"Supports OCCT exact B-Rep edge fillet"
+	case FeatChamfer:
+		return ExactSupportExact,
+			"支持 OCCT 精确边线倒角",
+			"Supports OCCT exact B-Rep edge chamfer"
+	case FeatShell:
+		return ExactSupportExact,
+			"支持 OCCT 精确抽壳（需平面开口）",
+			"Supports OCCT exact B-Rep shell (planar openings)"
+	case FeatPipe:
+		return ExactSupportExact,
+			"支持 OCCT 精确圆形扫描",
+			"Supports OCCT exact B-Rep circular pipe sweep"
+	case FeatLoft:
+		return ExactSupportExact,
+			"直纹放样支持 OCCT 精确导出；平滑放样仅支持网格",
+			"Ruled loft supports OCCT exact export; smooth loft is mesh-only"
+	case FeatSheet:
+		return ExactSupportExact,
+			"支持 OCCT 精确钣金基体与直段孔",
+			"Supports OCCT exact B-Rep sheet metal base and holes"
+	case FeatThicken:
+		return ExactSupportExact,
+			"支持 OCCT 精确曲面加厚实体",
+			"Supports OCCT exact B-Rep surface thicken"
+	case FeatPattern:
+		return ExactSupportExact,
+			"切除/孔的线性阵列支持 OCCT 精确导出；凸台或修饰阵列仅支持网格",
+			"Linear pattern of cut/hole features supports OCCT exact export; boss/detail pattern is mesh-only"
+	case FeatCircular:
+		return ExactSupportExact,
+			"切除/孔的圆周阵列支持 OCCT 精确导出；凸台或修饰阵列仅支持网格",
+			"Circular pattern of cut/hole features supports OCCT exact export; boss/detail pattern is mesh-only"
+	case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim:
+		return ExactSupportExact,
+			"解析截面开放曲面支持 OCCT 精确导出（装配体仅导出封闭实体）",
+			"Analytic open surfaces support OCCT exact export (assemblies require closed solids)"
+	case FeatSweep:
+		return ExactSupportMeshOnly,
+			"通用轮廓扫描当前仅支持网格建模，暂不支持 OCCT 精确导出（圆形截面请用圆形扫描）",
+			"General profile sweep is currently mesh-only and not supported by OCCT exact export (use pipe for circular sweep)"
+	case FeatBoundary:
+		return ExactSupportMeshOnly,
+			"边界特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Boundary feature is currently mesh-only and not supported by OCCT exact export"
+	case FeatDome:
+		return ExactSupportMeshOnly,
+			"圆顶特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Dome feature is currently mesh-only and not supported by OCCT exact export"
+	case FeatWrap:
+		return ExactSupportMeshOnly,
+			"包覆特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Wrap feature is currently mesh-only and not supported by OCCT exact export"
+	case FeatMirror:
+		return ExactSupportMeshOnly,
+			"镜像特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Mirror feature is currently mesh-only and not supported by OCCT exact export"
+	case FeatScale:
+		return ExactSupportMeshOnly,
+			"缩放特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Scale feature is currently mesh-only and not supported by OCCT exact export"
+	case FeatRib:
+		return ExactSupportMeshOnly,
+			"筋特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Rib feature is currently mesh-only and not supported by OCCT exact export"
+	case FeatDraft:
+		return ExactSupportMeshOnly,
+			"拔模特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Draft feature is currently mesh-only and not supported by OCCT exact export"
+	case FeatCombine:
+		return ExactSupportMeshOnly,
+			"实体组合特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Boolean combine feature is currently mesh-only and not supported by OCCT exact export"
+	case FeatSplitLine:
+		return ExactSupportMeshOnly,
+			"分割线特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Split line feature is currently mesh-only and not supported by OCCT exact export"
+	case FeatThread:
+		return ExactSupportMeshOnly,
+			"螺纹线特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Thread feature is currently mesh-only and not supported by OCCT exact export"
+	case FeatSplitBody:
+		return ExactSupportMeshOnly,
+			"分割实体特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Split body feature is currently mesh-only and not supported by OCCT exact export"
+	case FeatMoveCopyBody:
+		return ExactSupportMeshOnly,
+			"移动/复制实体特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Move/copy body feature is currently mesh-only and not supported by OCCT exact export"
+	case FeatDeleteKeepBody:
+		return ExactSupportMeshOnly,
+			"删除/保留实体特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Delete/keep body feature is currently mesh-only and not supported by OCCT exact export"
+	case FeatCurvePattern:
+		return ExactSupportMeshOnly,
+			"曲线驱动阵列当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Curve-driven pattern is currently mesh-only and not supported by OCCT exact export"
+	case FeatSketchPattern:
+		return ExactSupportMeshOnly,
+			"草图驱动阵列当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Sketch-driven pattern is currently mesh-only and not supported by OCCT exact export"
+	case FeatStructuralMember:
+		return ExactSupportMeshOnly,
+			"焊件结构构件当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Weldment structural member is currently mesh-only and not supported by OCCT exact export"
+	case FeatWeldmentTrim:
+		return ExactSupportMeshOnly,
+			"焊件剪裁/延伸当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Weldment trim/extend is currently mesh-only and not supported by OCCT exact export"
+	case FeatEndCap:
+		return ExactSupportMeshOnly,
+			"焊件顶端盖当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Weldment end cap is currently mesh-only and not supported by OCCT exact export"
+	case FeatGusset:
+		return ExactSupportMeshOnly,
+			"焊件角撑板当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Weldment gusset is currently mesh-only and not supported by OCCT exact export"
+	default:
+		return ExactSupportMeshOnly,
+			fmt.Sprintf("特征类型 %q 当前仅支持网格建模，暂不支持 OCCT 精确导出", kind),
+			fmt.Sprintf("Feature kind %q is currently mesh-only and not supported by OCCT exact export", kind)
+	}
+}
+
+// ClassifyAssemblyFeatureKind returns the exact B-Rep support tier and
+// bilingual reason for an AssemblyFeatureKind.
+func ClassifyAssemblyFeatureKind(kind AssemblyFeatureKind) (ExactSupportTier, string, string) {
+	switch kind {
+	case AsmFeatExtrudeCut:
+		return ExactSupportMeshOnly,
+			"装配体拉伸切除当前仅修改显示网格，不支持 OCCT 精确 STEP 导出",
+			"Assembly extruded cut is currently mesh-only and is not applied in OCCT exact STEP export"
+	case AsmFeatHoleSeries:
+		return ExactSupportMeshOnly,
+			"装配体孔系列当前仅修改显示网格，不支持 OCCT 精确 STEP 导出",
+			"Assembly hole series is currently mesh-only and is not applied in OCCT exact STEP export"
+	default:
+		return ExactSupportMeshOnly,
+			fmt.Sprintf("装配体特征 %q 当前仅支持网格建模，不支持 OCCT 精确 STEP 导出", kind),
+			fmt.Sprintf("Assembly feature %q is currently mesh-only and not supported by OCCT exact STEP export", kind)
+	}
+}
+
+func classifySweepSketch(sk *Sketch) (ExactSupportTier, string, string, bool) {
+	if sk == nil {
+		return "", "", "", false
+	}
+	ellipses := 0
+	others := 0
+	for _, e := range sk.Entities {
+		if e == nil || e.Construction || e.Kind == EntityCenterline || e.Kind == EntityPoint {
+			continue
+		}
+		switch e.Kind {
+		case EntityText:
+			return ExactSupportMeshOnly,
+				"草图包含文字轮廓，当前仅支持网格建模，暂不支持 OCCT 精确导出",
+				"Sketch contains text entities, which are currently mesh-only for OCCT exact export",
+				true
+		case EntityParabola, EntityConic, EntityPartialEllipse, EntityCenterpointArcSlot:
+			return ExactSupportMeshOnly,
+				fmt.Sprintf("草图包含高级曲线图元（%s），当前暂不支持 OCCT 精确导出", e.Kind),
+				fmt.Sprintf("Sketch contains unsupported curve entity (%s) for OCCT exact export", e.Kind),
+				true
+		case EntityEllipse:
+			if !e.IsClosed() {
+				return ExactSupportMeshOnly,
+					"草图包含未闭合椭圆弧，当前暂不支持 OCCT 精确导出",
+					"Sketch contains partial ellipse arc, which is currently mesh-only for OCCT exact export",
+					true
+			}
+			ellipses++
+		default:
+			others++
+		}
+	}
+	if ellipses > 0 && (ellipses > 1 || others > 0) {
+		return ExactSupportMeshOnly,
+			"精确轮廓暂不支持多个椭圆或椭圆与其他轮廓组合",
+			"Exact profile export does not support multiple ellipses or ellipses combined with other entities",
+			true
+	}
+	return "", "", "", false
+}
+
+// ClassifyFeature evaluates the exact B-Rep capability of a single part Feature
+// in context of its Document and BuildResult.
+func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEligible, hasPriorSolid bool) ExactFeatureCapability {
+	if f == nil {
+		return ExactFeatureCapability{
+			Tier:     ExactSupportMeshOnly,
+			Reason:   "无效特征",
+			ReasonEN: "Invalid feature",
+		}
+	}
+	tier, zh, en := ClassifyFeatureKind(f.Kind)
+	switch f.Kind {
+	case FeatExtrude, FeatRevolve:
+		if f.Thin || f.Draft != 0 || f.Draft2 != 0 {
+			tier = ExactSupportMeshOnly
+			zh = "薄壁或拔模轮廓当前仅支持网格建模，暂不支持 OCCT 精确导出"
+			en = "Thin or drafted sweep profile is currently mesh-only and not supported by OCCT exact export"
+		} else if f.Kind == FeatExtrude {
+			switch f.EndCondition {
+			case "", "blind", "twoDir", "midplane", "through":
+			default:
+				tier = ExactSupportMeshOnly
+				zh = fmt.Sprintf("终止条件 %q 当前仅支持网格建模，暂不支持 OCCT 精确导出", f.EndCondition)
+				en = fmt.Sprintf("End condition %q is currently mesh-only and not supported by OCCT exact export", f.EndCondition)
+			}
+			if tier == ExactSupportExact && (f.Through || f.EndCondition == "through") && (f.Op != "cut" || f.Midplane || f.Both) {
+				tier = ExactSupportMeshOnly
+				zh = "完全贯穿仅支持单向拉伸切除的 OCCT 精确导出"
+				en = "Through-all exact export only supports single-direction cut extrudes"
+			}
+		}
+		if tier == ExactSupportExact && d != nil {
+			if st, szh, sen, overridden := classifySweepSketch(d.Sketch(f.SketchID)); overridden {
+				tier, zh, en = st, szh, sen
+			}
+		}
+	case FeatLoft:
+		if !f.Ruled {
+			tier = ExactSupportMeshOnly
+			zh = "平滑放样当前仅支持网格建模，暂不支持 OCCT 精确导出（请改用直纹放样或网格导出）"
+			en = "Smooth loft is currently mesh-only and not supported by OCCT exact export (use ruled loft or mesh export)"
+		}
+	case FeatPattern, FeatCircular:
+		if !exactSourceEligible {
+			tier = ExactSupportMeshOnly
+			zh = "当前仅支持对精确切除或异型孔特征进行精确阵列；凸台/修饰/仅网格特征阵列仅支持网格导出"
+			en = "Exact pattern only supports cut or hole features; boss, detail, or mesh-only source patterns are mesh-only"
+		}
+	case FeatSheet:
+		if f.Sheet == nil || hasPriorSolid {
+			tier = ExactSupportMeshOnly
+			zh = "钣金基体需位于实体特征首位才支持 OCCT 精确导出"
+			en = "Sheet metal base must be the first active solid feature for OCCT exact export"
+		}
+	case FeatShell:
+		for _, face := range f.Faces {
+			if face.SurfaceKind != "" && face.SurfaceKind != SurfacePlane {
+				tier = ExactSupportMeshOnly
+				zh = "抽壳包含非平面开口，当前仅支持网格建模"
+				en = "Shell with non-planar opening face is currently mesh-only"
+				break
+			}
+		}
+	case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim:
+		if build != nil {
+			if info := build.Surface(f.ID); info != nil && info.ApproxInput {
+				tier = ExactSupportMeshOnly
+				zh = "曲面截面包含离散近似曲线，当前仅支持网格导出"
+				en = "Surface with approximate curves is currently mesh-only"
+			}
+		}
+	}
+	return ExactFeatureCapability{
+		FeatureID: f.ID,
+		Name:      f.Name,
+		Kind:      string(f.Kind),
+		Tier:      tier,
+		Reason:    zh,
+		ReasonEN:  en,
+	}
+}
+
+// ExactReadiness classifies every feature in a part Document and returns a
+// document-level OCCT exact export readiness summary plus per-feature capabilities.
+func (d *Document) ExactReadiness(build *BuildResult) (ExactReadinessSummary, []ExactFeatureCapability) {
+	if d == nil {
+		return ExactReadinessSummary{
+			Summary:   "无活动零件文档",
+			SummaryEN: "No active part document",
+		}, nil
+	}
+	caps := make([]ExactFeatureCapability, 0, len(d.Features))
+	var meshOnly []ExactFeatureCapability
+	hasPriorSolid := d.Imported != nil && (build == nil || build.ImportedMetrics == nil || build.ImportedMetrics.Solids > 0)
+	exactCutSources := make(map[string]bool)
+	var exactCount, meshOnlyCount, suppressedMesh int
+	hasFeatureError := false
+
+	for _, f := range d.Features {
+		if f == nil {
+			continue
+		}
+		active := !f.Suppressed && (build == nil || !build.RolledBack[f.ID])
+		cap := ClassifyFeature(d, build, f, exactCutSources[f.SourceFeature], hasPriorSolid)
+		caps = append(caps, cap)
+		if !active {
+			if cap.Tier == ExactSupportMeshOnly {
+				suppressedMesh++
+			}
+			continue
+		}
+		if f.Error != "" {
+			hasFeatureError = true
+		}
+		if cap.Tier == ExactSupportMeshOnly {
+			meshOnlyCount++
+			meshOnly = append(meshOnly, cap)
+		} else {
+			exactCount++
+			if !f.Kind.IsSurface() {
+				hasPriorSolid = true
+			}
+			if f.Kind == FeatHole || ((f.Kind == FeatExtrude || f.Kind == FeatRevolve) && f.Op == "cut") {
+				exactCutSources[f.ID] = true
+			}
+		}
+	}
+
+	openSurface := hasOpenSurface(build, nil)
+	if !openSurface {
+		for _, f := range d.Features {
+			if f == nil || f.Suppressed || (build != nil && build.RolledBack[f.ID]) {
+				continue
+			}
+			if f.Kind.IsSurface() {
+				openSurface = true
+				break
+			}
+		}
+	}
+
+	hasBuildErr := build != nil && build.Error != ""
+	hasModel := exactCount > 0 || d.Imported != nil
+	ready := meshOnlyCount == 0 && hasModel && !hasBuildErr && !hasFeatureError
+
+	summary := ExactReadinessSummary{
+		Ready:               ready,
+		ExactCount:          exactCount,
+		MeshOnlyCount:       meshOnlyCount,
+		SuppressedMeshCount: suppressedMesh,
+		HasOpenSurface:      openSurface,
+		MeshOnlyFeatures:    meshOnly,
+	}
+	populateReadinessMessages(&summary, false, hasModel, hasBuildErr || hasFeatureError)
+	return summary, caps
+}
+
+// ExactReadiness classifies assembly-level features and active component parts
+// to summarize OCCT exact STEP export readiness for an AssemblyDoc.
+func (a *AssemblyDoc) ExactReadiness(build *AssemblyBuildResult) (ExactReadinessSummary, []ExactFeatureCapability) {
+	if a == nil {
+		return ExactReadinessSummary{
+			Summary:   "无活动装配体文档",
+			SummaryEN: "No active assembly document",
+		}, nil
+	}
+	caps := make([]ExactFeatureCapability, 0, len(a.Features))
+	var meshOnly []ExactFeatureCapability
+	var exactCount, meshOnlyCount, suppressedMesh, activeComps int
+	hasOpenSurface := false
+	hasMissingPart := false
+
+	for _, af := range a.Features {
+		if af == nil {
+			continue
+		}
+		tier, zh, en := ClassifyAssemblyFeatureKind(af.Kind)
+		cap := ExactFeatureCapability{
+			FeatureID: af.ID,
+			Name:      af.Name,
+			Kind:      string(af.Kind),
+			Tier:      tier,
+			Reason:    zh,
+			ReasonEN:  en,
+		}
+		caps = append(caps, cap)
+		if af.Suppressed {
+			suppressedMesh++
+			continue
+		}
+		meshOnlyCount++
+		meshOnly = append(meshOnly, cap)
+	}
+
+	if build != nil {
+		for _, rc := range build.Components {
+			if rc == nil || rc.Comp == nil || rc.Comp.Suppressed {
+				continue
+			}
+			activeComps++
+			if rc.PartDoc == nil || rc.PartBuild == nil {
+				hasMissingPart = true
+				continue
+			}
+			partSummary, _ := rc.PartDoc.ExactReadiness(rc.PartBuild)
+			exactCount += partSummary.ExactCount
+			if partSummary.HasOpenSurface {
+				hasOpenSurface = true
+			}
+			if partSummary.MeshOnlyCount > 0 {
+				compName := rc.Comp.Name
+				if compName == "" {
+					compName = rc.Comp.PartName
+				}
+				if compName == "" {
+					compName = rc.Comp.ID
+				}
+				for _, mf := range partSummary.MeshOnlyFeatures {
+					mf.Name = compName + " / " + mf.Name
+					meshOnlyCount++
+					meshOnly = append(meshOnly, mf)
+				}
+			}
+		}
+	}
+
+	hasBuildErr := build != nil && (build.TreeError != "" || build.CheckConfigurations() != nil)
+	hasModel := activeComps > 0
+	ready := meshOnlyCount == 0 && !hasOpenSurface && !hasMissingPart && !hasBuildErr && hasModel
+
+	summary := ExactReadinessSummary{
+		Ready:               ready,
+		ExactCount:          exactCount,
+		MeshOnlyCount:       meshOnlyCount,
+		SuppressedMeshCount: suppressedMesh,
+		HasOpenSurface:      hasOpenSurface,
+		MeshOnlyFeatures:    meshOnly,
+	}
+	populateReadinessMessages(&summary, true, hasModel, hasBuildErr || hasMissingPart)
+	return summary, caps
+}
+
+func populateReadinessMessages(s *ExactReadinessSummary, isAssembly, hasModel, hasErrors bool) {
+	if s.MeshOnlyCount > 0 {
+		names := make([]string, 0, len(s.MeshOnlyFeatures))
+		for _, mf := range s.MeshOnlyFeatures {
+			label := mf.Name
+			if label == "" {
+				label = mf.Kind
+			}
+			names = append(names, label)
+		}
+		joined := strings.Join(names, "、")
+		joinedEN := strings.Join(names, ", ")
+		s.Summary = fmt.Sprintf("含 %d 个仅网格特征（%d 个精确特征），不可精确 B-Rep 导出", s.MeshOnlyCount, s.ExactCount)
+		s.SummaryEN = fmt.Sprintf("%d mesh-only feature(s) (%d exact); exact B-Rep export blocked", s.MeshOnlyCount, s.ExactCount)
+		if isAssembly {
+			s.Warning = fmt.Sprintf("当前装配体包含仅网格特征：%s。OCCT 精确 STEP 导出不支持上述特征且不会静默忽略，请改用网格 STEP (AP214)/STL，或先压缩相关特征。", joined)
+			s.WarningEN = fmt.Sprintf("Assembly contains mesh-only feature(s): %s. OCCT exact STEP export does not support these features and will not silently omit them; use mesh STEP (AP214)/STL or suppress them.", joinedEN)
+		} else {
+			s.Warning = fmt.Sprintf("当前零件包含仅网格特征：%s。OCCT 精确 STEP/IGES 导出不支持上述特征，请改用网格 STEP (AP214)/STL，或压缩/替换相关特征。", joined)
+			s.WarningEN = fmt.Sprintf("Part contains mesh-only feature(s): %s. OCCT exact STEP/IGES export does not support these features; use mesh STEP (AP214)/STL or suppress/replace them.", joinedEN)
+		}
+		return
+	}
+	if isAssembly && s.HasOpenSurface {
+		s.Summary = "含开放曲面零件，精确装配导出仅支持封闭实体"
+		s.SummaryEN = "Contains open-surface component; exact assembly export requires closed solids"
+		s.Warning = "装配体中包含未加厚的开放曲面零件，精确 STEP 导出仅支持封闭实体；请加厚曲面或改用网格导出。"
+		s.WarningEN = "Assembly contains unthickened open-surface component(s); exact STEP export requires closed solids."
+		return
+	}
+	if !hasModel {
+		s.Summary = "尚无精确建模特征"
+		s.SummaryEN = "No exact model features yet"
+		return
+	}
+	if hasErrors {
+		s.Summary = "存在重建错误或缺失零件数据，请先修复后再精确导出"
+		s.SummaryEN = "Model has rebuild errors or missing part data; repair before exact export"
+		return
+	}
+	if s.ExactCount > 0 {
+		s.Summary = fmt.Sprintf("OCCT 精确 B-Rep 就绪（%d 个精确特征）", s.ExactCount)
+		s.SummaryEN = fmt.Sprintf("OCCT exact B-Rep ready (%d exact feature(s))", s.ExactCount)
+	} else {
+		s.Summary = "OCCT 精确 B-Rep 就绪（导入实体）"
+		s.SummaryEN = "OCCT exact B-Rep ready (imported body)"
+	}
+}

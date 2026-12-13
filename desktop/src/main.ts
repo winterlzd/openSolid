@@ -153,6 +153,8 @@ import { activeFeatureCommand, canThicken, isSurfaceTool, refreshSurfacePreview,
 import { refreshSheetPreview, showFlatDialog } from "./ui_sheet";
 import { refreshHolePreview } from "./ui_hole";
 import {
+  annotateAssemblyTreeCapabilities,
+  confirmStepIgesExport,
   defaultDraft,
   escapeHTML,
   focusCommandSearch,
@@ -185,6 +187,7 @@ import {
   showContextMenu,
   showContextToolbar,
   showError,
+  showExactReadinessDialog,
   showInlineDimensionInput,
   showMouseGestureWheel,
   showShortcutBar,
@@ -2555,6 +2558,7 @@ function renderTreePanel() {
         },
       },
     );
+    annotateAssemblyTreeCapabilities($("#tree"), snap);
     return;
   }
 
@@ -3866,6 +3870,17 @@ function renderStatusBarUI(units: UnitSystem) {
       onRebuild() {
         void runCommand("rebuild");
       },
+      onExactStatusClick() {
+        if (!snap) return;
+        const r = snap.exactReadiness;
+        if (r?.ready && snap.exactAvailable && r.meshOnlyCount === 0) {
+          void inspectExact(0, "");
+          return;
+        }
+        showExactReadinessDialog(snap, () => {
+          void exportModelFile("step").catch((err) => showToast(err, true));
+        });
+      },
     },
   );
 }
@@ -4388,10 +4403,15 @@ function openDatumEditor(frame: boolean, id?: string, originId?: string) {
 async function exportModelFile(format:string, frameId?:string) {
   if (!snap) return "";
   const { docId,revision } = snap;
+  let exportFormat = format;
+  const decision = await confirmStepIgesExport(snap, format);
+  if (decision === "cancel") return "";
+  if (decision === "mesh-step") exportFormat = "step";
+  if (!snap || snap.docId !== docId || snap.revision !== revision) throw new Error("文档已更改，请重新导出");
   const output = frameId ?? await selectOutputFrame(snap);
   if (output === null) return "";
   if (snap.docId !== docId || snap.revision !== revision) throw new Error("文档已更改，请重新导出");
-  const path = await Solid.exportFileInFrame(format,output);
+  const path = await Solid.exportFileInFrame(exportFormat,output);
   if (path) apply(await Solid.stateFor(lastBodyRev));
   return path;
 }
