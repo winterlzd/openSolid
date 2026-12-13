@@ -711,6 +711,11 @@ func TransformSketchEntities(s *Sketch, in SketchTransformInput, newID func(stri
 	if len(in.EntityIDs) == 0 {
 		return nil, fmt.Errorf("请至少选择一个草图实体")
 	}
+	switch in.Mode {
+	case "move", "copy", "rotate", "scale":
+	default:
+		return nil, fmt.Errorf("未知的草图变换模式 %q", in.Mode)
+	}
 	if in.Mode == "scale" && in.ScaleFactor <= 0 {
 		return nil, fmt.Errorf("缩放比例必须大于 0")
 	}

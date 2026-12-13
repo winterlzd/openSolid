@@ -378,6 +378,7 @@ func (s *Solid) DeleteAssemblyFeature(featID string) (Snapshot, error) {
 	t.lastInterference = nil
 	t.syncDirty()
 	s.rebuildTabLocked(t)
+	s.propagateAssemblyUpdateLocked(t.id, t.path)
 	t.rev++
 	t.bodyRev++
 	t.last = "已删除 " + name
@@ -403,6 +404,7 @@ func (s *Solid) ToggleAssemblyFeatureSuppress(featID string) (Snapshot, error) {
 	t.lastInterference = nil
 	t.syncDirty()
 	s.rebuildTabLocked(t)
+	s.propagateAssemblyUpdateLocked(t.id, t.path)
 	t.rev++
 	t.bodyRev++
 	if f.Suppressed {

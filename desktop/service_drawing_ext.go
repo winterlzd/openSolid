@@ -181,10 +181,13 @@ func (s *Solid) ClearDrawingViewBreak(viewID string) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到工程视图：%s", viewID)
 	}
-	t.pushUndo("取消断开视图 " + v.Name)
-	if v.Ext != nil {
-		v.Ext.Break = nil
+	if v.Ext == nil || v.Ext.Break == nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, nil
 	}
+	t.pushUndo("取消断开视图 " + v.Name)
+	v.Ext.Break = nil
 	s.rebuildTabLocked(t)
 	t.syncDirty()
 	t.rev++
@@ -255,10 +258,13 @@ func (s *Solid) ClearDrawingViewCrop(viewID string) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到工程视图：%s", viewID)
 	}
-	t.pushUndo("移除剪裁 " + v.Name)
-	if v.Ext != nil {
-		v.Ext.Crop = nil
+	if v.Ext == nil || v.Ext.Crop == nil {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, nil
 	}
+	t.pushUndo("移除剪裁 " + v.Name)
+	v.Ext.Crop = nil
 	s.rebuildTabLocked(t)
 	t.syncDirty()
 	t.rev++
@@ -317,19 +323,36 @@ func (s *Solid) RemoveBrokenOutSection(viewID, id string) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到工程视图：%s", viewID)
 	}
-	t.pushUndo("移除局部剖视图")
-	if v.Ext != nil {
-		if id == "" {
-			v.Ext.BrokenOut = nil
-		} else {
-			kept := v.Ext.BrokenOut[:0]
-			for _, bo := range v.Ext.BrokenOut {
-				if bo != nil && bo.ID != id {
-					kept = append(kept, bo)
-				}
+	if v.Ext == nil || len(v.Ext.BrokenOut) == 0 {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, nil
+	}
+	if id != "" {
+		found := false
+		for _, bo := range v.Ext.BrokenOut {
+			if bo != nil && bo.ID == id {
+				found = true
+				break
 			}
-			v.Ext.BrokenOut = kept
 		}
+		if !found {
+			snap := s.snapshot(false)
+			s.mu.Unlock()
+			return snap, nil
+		}
+	}
+	t.pushUndo("移除局部剖视图")
+	if id == "" {
+		v.Ext.BrokenOut = nil
+	} else {
+		kept := v.Ext.BrokenOut[:0]
+		for _, bo := range v.Ext.BrokenOut {
+			if bo != nil && bo.ID != id {
+				kept = append(kept, bo)
+			}
+		}
+		v.Ext.BrokenOut = kept
 	}
 	s.rebuildTabLocked(t)
 	t.syncDirty()
@@ -393,19 +416,36 @@ func (s *Solid) RemoveAlternatePositionView(viewID, id string) (Snapshot, error)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到工程视图：%s", viewID)
 	}
-	t.pushUndo("移除交替位置视图")
-	if v.Ext != nil {
-		if id == "" {
-			v.Ext.AltPositions = nil
-		} else {
-			kept := v.Ext.AltPositions[:0]
-			for _, ap := range v.Ext.AltPositions {
-				if ap != nil && ap.ID != id {
-					kept = append(kept, ap)
-				}
+	if v.Ext == nil || len(v.Ext.AltPositions) == 0 {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, nil
+	}
+	if id != "" {
+		found := false
+		for _, ap := range v.Ext.AltPositions {
+			if ap != nil && ap.ID == id {
+				found = true
+				break
 			}
-			v.Ext.AltPositions = kept
 		}
+		if !found {
+			snap := s.snapshot(false)
+			s.mu.Unlock()
+			return snap, nil
+		}
+	}
+	t.pushUndo("移除交替位置视图")
+	if id == "" {
+		v.Ext.AltPositions = nil
+	} else {
+		kept := v.Ext.AltPositions[:0]
+		for _, ap := range v.Ext.AltPositions {
+			if ap != nil && ap.ID != id {
+				kept = append(kept, ap)
+			}
+		}
+		v.Ext.AltPositions = kept
 	}
 	s.rebuildTabLocked(t)
 	t.syncDirty()
@@ -457,6 +497,12 @@ func (s *Solid) AddDrawingHatch(in cad.DrawingHatch) (Snapshot, error) {
 	}
 	t.pushUndo("添加区域剖面线")
 	h := in
+	if len(in.Boundary) > 0 {
+		h.Boundary = make([][]cad.Vec2, len(in.Boundary))
+		for i, loop := range in.Boundary {
+			h.Boundary[i] = append([]cad.Vec2(nil), loop...)
+		}
+	}
 	h.ID = t.drwDoc.NewID("hat")
 	if strings.TrimSpace(h.Pattern) == "" {
 		h.Pattern = "steel"
@@ -637,6 +683,13 @@ func (s *Solid) ImportDrawingModelItems(viewID string) (Snapshot, error) {
 		snap := s.snapshot(false)
 		s.mu.Unlock()
 		return snap, err
+	}
+	if n == 0 {
+		if len(t.undo) > 0 {
+			t.undo = t.undo[:len(t.undo)-1]
+		}
+		t.last = "已导入 0 项模型尺寸与特征参数"
+		return s.unlockAndNotify(false), nil
 	}
 	s.rebuildTabLocked(t)
 	t.syncDirty()
@@ -1246,9 +1299,14 @@ func (s *Solid) AutoDrawingCenterlines(viewID string) (Snapshot, error) {
 	t.pushUndo("自动添加中心线")
 	created := cad.AutoGenerateCenterlines(t.drwDoc, sh, viewID, t.drwBuild)
 	t.created = ""
-	if len(created) > 0 {
-		t.created = created[0].ID
+	if len(created) == 0 {
+		if len(t.undo) > 0 {
+			t.undo = t.undo[:len(t.undo)-1]
+		}
+		t.last = "未检测到新的对称中心线"
+		return s.unlockAndNotify(false), nil
 	}
+	t.created = created[0].ID
 	t.syncDirty()
 	t.rev++
 	t.last = fmt.Sprintf("已自动生成 %d 条中心线", len(created))

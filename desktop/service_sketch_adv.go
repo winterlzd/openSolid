@@ -187,10 +187,10 @@ func (s *Solid) EditSketch3D(id string) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, err
 	}
-	if t.editID != "" {
+	if t.editID != "" || t.edit3DID != "" {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
-		return snap, fmt.Errorf("请先退出当前 2D 草图")
+		return snap, fmt.Errorf("请先完成或取消当前草图编辑")
 	}
 	sk3 := t.partDoc.Sketch3D(id)
 	if sk3 == nil {
@@ -407,6 +407,9 @@ func buildConstraint3D(doc *cad.Document, sk3 *cad.Sketch3D, newEntID string, in
 	b := cad.PointRef{Entity: bind(in.B.Entity), Point: in.B.Point}
 
 	val := in.Value
+	if val < 0 && (kind == cad.Distance3D || kind == cad.Radius3D) {
+		return nil, fmt.Errorf("3D 尺寸值必须大于 0")
+	}
 	if val == 0 {
 		switch kind {
 		case cad.Distance3D:
@@ -476,6 +479,18 @@ func (s *Solid) DeleteEntities3D(ids []string) Snapshot {
 	}
 	sk3 := t.partDoc.Sketch3D(t.edit3DID)
 	if sk3 == nil || len(ids) == 0 {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap
+	}
+	hasAny := false
+	for _, id := range ids {
+		if sk3.Entity(id) != nil {
+			hasAny = true
+			break
+		}
+	}
+	if !hasAny {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap
@@ -594,6 +609,18 @@ func (s *Solid) DeleteConstraint3D(id string) Snapshot {
 		s.mu.Unlock()
 		return snap
 	}
+	exists := false
+	for _, c := range sk3.Constraints {
+		if c != nil && c.ID == id {
+			exists = true
+			break
+		}
+	}
+	if !exists {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap
+	}
 	t.pushUndo("删除 3D 约束")
 	sk3 = t.partDoc.Sketch3D(t.edit3DID)
 	sk3.RemoveConstraint(id)
@@ -647,6 +674,18 @@ func (s *Solid) SetEntityPoints3D(id string, pts []cad.Vec3) Snapshot {
 	}
 	e := sk3.Entity(id)
 	if e == nil || len(pts) == 0 {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap
+	}
+	minPts := 1
+	switch e.Kind {
+	case cad.Entity3DLine, cad.Entity3DCenterline, cad.Entity3DSpline:
+		minPts = 2
+	case cad.Entity3DArc:
+		minPts = 3
+	}
+	if len(pts) < minPts {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap
