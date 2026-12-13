@@ -4126,14 +4126,36 @@ func TestMCPVisualSnapshotCapture(t *testing.T) {
 	}
 	t.Logf("PNG vs JPEG 640x480: PNG=%d bytes, JPEG=%d bytes", len(pngBytes), len(isoBytes))
 
-	// 5. Drawing snapshot
+	// 5. Drawing snapshot + standard_3views idempotency (with and without sourceDocId)
 	partID := str(c.mustTool("inspect", map[string]any{"what": "summary"}), "docId")
 	c.mustTool("drawing", map[string]any{"action": "create_from_doc", "sourceDocId": partID, "paperSize": "A3"})
 	c.mustTool("drawing", map[string]any{"action": "standard_3views", "sourceDocId": partID})
+	c.mustTool("drawing", map[string]any{"action": "standard_3views"})
+	drwInfo := c.mustTool("drawing", map[string]any{"action": "inspect"})
+	if views, _ := drwInfo["views"].([]any); len(views) != 4 {
+		t.Fatalf("expected standard_3views after create_from_doc to stay at 4 views (no duplicates), got %d", len(views))
+	}
 	_, drwImg, drwBytes, drwMeta := callSnapshot(map[string]any{"what": "snapshot", "width": 640, "height": 480})
 	assertHasRenderedGeometry(drwImg, "drawing")
 	if str(drwMeta, "renderer") != "software-2d" {
 		t.Fatalf("expected software-2d renderer for drawing, got %+v", drwMeta)
 	}
 	t.Logf("Drawing JPEG 640x480 snapshot: %d bytes", len(drwBytes))
+
+	// 6. Verify exact section half-space clipping leaves zero vertices on the +normal side
+	clipped := clipTriToHalfSpace(cad.V3(0, 0, -10), cad.V3(10, 0, -10), cad.V3(5, 10, 10), cad.V3(0, 0, 0), cad.V3(0, 0, 1))
+	if len(clipped) != 2 {
+		t.Fatalf("expected 2 clipped triangles for straddling tri (2 in, 1 out), got %d", len(clipped))
+	}
+	for _, tri := range clipped {
+		for _, v := range tri {
+			if v.Z > 1e-6 {
+				t.Fatalf("clipped triangle vertex leaked past section plane: %+v", v)
+			}
+		}
+	}
+	sa, sb, ok := clipSegmentToHalfSpace(cad.V3(0, 0, -10), cad.V3(0, 0, 10), cad.V3(0, 0, 0), cad.V3(0, 0, 1))
+	if !ok || sa.Z > 1e-6 || math.Abs(sb.Z) > 1e-6 {
+		t.Fatalf("unexpected clipped segment: ok=%v a=%+v b=%+v", ok, sa, sb)
+	}
 }

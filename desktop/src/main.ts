@@ -1675,35 +1675,37 @@ async function boot() {
   // Single-flight serialized sync for real-time MCP / external document updates.
   // Never drop events when rev <= snap.revision (a document switch or undo can
   // land on a lower revision), and refetch full state if a switched doc omitted bodies.
-  let docSyncRunning = false;
+  let docSyncPromise: Promise<void> | null = null;
   let docSyncQueued = false;
-  const syncDocumentFromBackend = async () => {
-    if (docSyncRunning) {
+  const syncDocumentFromBackend = (): Promise<void> => {
+    if (docSyncPromise) {
       docSyncQueued = true;
-      return;
+      return docSyncPromise;
     }
-    docSyncRunning = true;
-    try {
-      do {
-        docSyncQueued = false;
-        let next = (await Solid.stateFor(lastBodyRev)) as SnapshotEx;
-        if (
-          snap &&
-          next.docId === snap.docId &&
-          next.revision === snap.revision &&
-          (next.docType || "part") === (snap.docType || "part")
-        ) {
-          continue;
-        }
-        const switched = (next.docId || "") !== lastDocId || ((next.docType as DocKind) || "part") !== lastDocType;
-        if (switched && next.bodiesOmitted) {
-          next = (await Solid.state()) as SnapshotEx;
-        }
-        apply(next);
-      } while (docSyncQueued);
-    } finally {
-      docSyncRunning = false;
-    }
+    docSyncPromise = (async () => {
+      try {
+        do {
+          docSyncQueued = false;
+          let next = (await Solid.stateFor(lastBodyRev)) as SnapshotEx;
+          if (
+            snap &&
+            next.docId === snap.docId &&
+            next.revision === snap.revision &&
+            (next.docType || "part") === (snap.docType || "part")
+          ) {
+            continue;
+          }
+          const switched = (next.docId || "") !== lastDocId || ((next.docType as DocKind) || "part") !== lastDocType;
+          if (switched && next.bodiesOmitted) {
+            next = (await Solid.state()) as SnapshotEx;
+          }
+          apply(next);
+        } while (docSyncQueued);
+      } finally {
+        docSyncPromise = null;
+      }
+    })();
+    return docSyncPromise;
   };
   events.documentChanged.on(() => {
     void syncDocumentFromBackend();
@@ -1711,11 +1713,37 @@ async function boot() {
 
   // Expose live viewport/drawing visual capture hook for MCP `inspect(what="snapshot")`.
   (window as unknown as {
-    __openSolidCapture?: (opts?: CaptureViewportOptions) => Promise<CaptureViewportResult>;
+    __openSolidCapture?: (opts?: CaptureViewportOptions) => Promise<CaptureViewportResult | { error: string }>;
   }).__openSolidCapture = async (opts: CaptureViewportOptions = {}) => {
+    // Ensure the frontend has applied the exact document & revision requested by MCP
+    // before reading back the WebGL canvas or 2D drawing SVG (prevents stale-frame races).
+    const wantDoc = opts.expectedDocId || "";
+    const wantRev = opts.expectedRevision ?? 0;
+    const isSynced = () =>
+      !!snap &&
+      (!wantDoc || snap.docId === wantDoc) &&
+      (!wantRev || snap.revision >= wantRev);
+
+    let syncedNow = false;
+    if (docSyncPromise || docSyncQueued || !isSynced()) {
+      const deadline = performance.now() + 1500;
+      while (true) {
+        await syncDocumentFromBackend();
+        syncedNow = true;
+        if (isSynced() || performance.now() >= deadline) break;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    }
+    if ((wantDoc || wantRev) && !isSynced()) {
+      return { error: "stale" };
+    }
+
     const stage = document.getElementById("drawing-stage");
     const svg = stage && !stage.hidden ? stage.querySelector<SVGSVGElement>("svg") : null;
     if (svg) {
+      if (syncedNow) {
+        await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+      }
       const width = Math.max(64, Math.min(2048, Math.round(opts.width ?? 768)));
       const height = Math.max(64, Math.min(2048, Math.round(opts.height ?? 576)));
       const reqFormat = opts.format ?? "jpeg";
