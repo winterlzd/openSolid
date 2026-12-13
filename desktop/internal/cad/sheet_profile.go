@@ -230,6 +230,11 @@ type FlatPattern struct {
 // 180° - |angle| (exact in IEEE 754 by Sterbenz's lemma) via cot((180°-|angle|)/2)
 // avoids range-reduction ULP amplification near pi/2.
 func sheetBendOSSB2(rOut, absAngleDeg float64) float64 {
+	// At a right angle the setback equals the outer radius exactly. Avoid
+	// platform-dependent rounding of tan(pi/4) in shop tables.
+	if absAngleDeg == 90 {
+		return 2 * rOut
+	}
 	if absAngleDeg > 90 {
 		halfComp := (180.0 - absAngleDeg) * (math.Pi / 360.0)
 		return 2.0 * rOut / math.Tan(halfComp)

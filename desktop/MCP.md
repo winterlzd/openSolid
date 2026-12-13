@@ -337,7 +337,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 - `create_feature` 和 `build_part` 的 `feature` 操作可用 `sheet.bendRules`。省略或空数组沿用全局 K。提供数组时每个转角对应一个对象，`{}` 继承，`{"mode":"k","value":0}` 明确指定局部 K 为零。`allowance` 和 `deduction` 以毫米计，对应中性层弧长和外侧虚尖扣除。转角用度，正负决定折弯方向。有效 K 超出 0–1、内弧弦长退化或扣除精度不足时拒绝提交。
 - `manage_feature.update` 传 `params.sheet.bendRules` 整组替换，或单独传 `params.bendCSV`（完整 UTF-8 CSV 文本，最大 1 MiB）。`build_part` 中的 `manage_feature` 可用 `featureId:"$last"`。模式按折弯位置共用，配置参数按模式是 `f2.kFactor1`、`f2.allowance1` 或 `f2.deduction1`，全局 K 仍是 `f2.kFactor`。禁止换模式覆盖方程。
-- `inspect.what=flat` 增加 `overrideCount`，每道弯有 `mode`、`effectiveK`、`allowance`、`deduction` 与 `center`。继承全局 K 时 `mode` 为 `k` 且 `inherited:true`。`export.format=bend-csv` 导出折弯明细。仅修改 `rule_mode` 和 `rule_value` 两列。`global` 时值为空。导入时核对折弯编号和来源几何，按当前模型重算结果列。
+- `inspect.what=flat` 增加 `overrideCount`，每道弯有 `mode`、`effectiveK`、`allowance`、`deduction` 与 `center`。继承全局 K 时 `mode` 为 `k` 且 `inherited:true`。`export.format=bend-csv` 导出折弯明细。仅修改 `rule_mode` 和 `rule_value` 两列。`global` 时值为空。导入时核对折弯编号和来源几何，按当前模型重算结果列。±90° 时外侧切线退距等于外半径，导出时保留浮点数的往返精度。
 - 在[四孔支架](testdata/r7/bent-bracket.osd)上按顺序调用 `manage_feature` 和 `inspect`，展开长应为 101.8 mm。对照[样本 CSV](testdata/r7/compensated-bracket.csv)。
 
 ```jsonl

@@ -380,7 +380,8 @@ func TestSheetCompensationFilesAndEquivalentMode(t *testing.T) {
 	}
 	designEdit(t, s, cad.DesignChange{Action: "activate", ID: v.Design.Configurations[1].ID})
 	flat, err := s.SheetPattern()
-	if err != nil || flat.Bends[1].Angle != -90 || flat.Holes[2].X != 46.2 || flat.Holes[3].X != 77.8 || flat.Width != 60 || flat.Length != 101.8 {
+	if err != nil || len(flat.Bends) != 2 || len(flat.Holes) != 4 || flat.Bends[1].Angle != -90 || flat.Width != 60 ||
+		math.Abs(flat.Holes[2].X-46.2) > 1e-10 || math.Abs(flat.Holes[3].X-77.8) > 1e-10 || math.Abs(flat.Length-101.8) > 1e-10 {
 		t.Fatal(flat, err)
 	}
 	f, err = s.GetFeature(id)

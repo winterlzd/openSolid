@@ -976,3 +976,14 @@ func TestBendVersionsAndInheritedBOMIdentity(t *testing.T) {
 		t.Fatal("embedded revision lost or input mutated")
 	}
 }
+
+func TestRightAngleSetbackExact(t *testing.T) {
+	for _, outer := range []float64{.1, 2.2, 5, 12.875, 1e4} {
+		if got := sheetBendOSSB2(outer, 90); got != 2*outer {
+			t.Fatalf("quarter turn with radius %g gave %.17g", outer, got)
+		}
+	}
+	if sheetBendOSSB2(5, 89.999999) >= 10 || sheetBendOSSB2(5, 90.000001) <= 10 {
+		t.Fatal("near-right corners were snapped")
+	}
+}
