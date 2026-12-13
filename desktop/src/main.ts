@@ -616,14 +616,22 @@ const vp = new Viewport(canvas, overlay, {
     }
   },
 
+  onFeatureHandleStart() {
+    cancelPendingPreview();
+  },
+
   onFeatureHandleDrag(_handleId, value, committed) {
     if (!draft) return;
     draft = { ...draft, depth: Math.max(0.2, Number(value.toFixed(2))) };
     const depthEl = document.querySelector<HTMLInputElement>("#f-depth");
     if (depthEl) depthEl.value = String(toUserUnit(draft.depth, currentUnits()));
-    schedulePreview();
+    // The viewport has already moved the tool. Only the kernel can validate
+    // downstream features. Never let an older preview overwrite this drag.
     if (committed) {
-      renderProps();
+      cancelPendingPreview();
+      void runLivePreview();
+    } else if (draft.draft || draft.draft2) {
+      schedulePreview(true);
     }
   },
 
@@ -1323,6 +1331,7 @@ async function boot() {
 }
 
 function resetTransientWorkspaceState() {
+  cancelPendingPreview();
   stopExplodeAnimation();
   hideQuickMatesBar();
   draft = null;
@@ -2948,8 +2957,12 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
   };
 }
 
-function buildHandleForDraft(d: FeatureDraft) {
-  if (!snap || d.kind !== "extrude" || d.through) return null;
+function buildHandleForDraft(d: FeatureDraft, isToolMesh: boolean) {
+  if (!snap || d.kind !== "extrude" || d.through ||
+      !["", "blind", "midplane", "twoDir", "both"].includes(d.endCondition ?? "")) return null;
+  const symmetric = d.midplane || d.endCondition === "midplane";
+  const twoDirections = d.both || d.endCondition === "twoDir" || d.endCondition === "both";
+  const fixedDepth = !symmetric && twoDirections ? Math.max(0, d.depth2 ?? 0) : 0;
   const sk = snap.sketches.find((s) => s.id === d.sketchId);
   if (!sk) return null;
   const xb = new THREE.Vector3(sk.plane.xdir.x, sk.plane.xdir.y, sk.plane.xdir.z).normalize();
@@ -2965,6 +2978,7 @@ function buildHandleForDraft(d: FeatureDraft) {
   const worldOrig = vp.toWorld(sk, orig2);
   return {
     id: "extrude-depth",
+    fixedDepth: isToolMesh && !d.draft && !d.draft2 ? fixedDepth : undefined,
     origin: { x: worldOrig.x, y: worldOrig.y, z: worldOrig.z },
     dir: { x: nb.x, y: nb.y, z: nb.z },
     value: d.depth,
@@ -2975,40 +2989,48 @@ function buildHandleForDraft(d: FeatureDraft) {
   };
 }
 
-function schedulePreview() {
+function cancelPendingPreview() {
+  ++previewReqSeq;
+  if (previewTimer !== null) clearTimeout(previewTimer);
+  previewTimer = null;
+}
+
+function schedulePreview(dragging = false) {
+  cancelPendingPreview();
   if (!draft || draft.previewVisible === false) {
     vp.clearGhostPreview();
     return;
   }
-  if (previewTimer !== null) clearTimeout(previewTimer);
+  // A changed sketch/direction must not be draggable using the old mesh.
+  if (!dragging) vp.setFeatureHandle(null);
   previewTimer = window.setTimeout(() => {
     previewTimer = null;
-    void runLivePreview();
+    void runLivePreview(dragging);
   }, 45);
 }
 
-async function runLivePreview() {
+async function runLivePreview(dragging = false) {
   if (!draft || draft.previewVisible === false) return;
   const current = draft;
   const seq = ++previewReqSeq;
   try {
     const prev = await Solid.previewFeature(draftToFeatureInput(current));
-    if (seq !== previewReqSeq || !draft) return;
+    if (seq !== previewReqSeq || draft !== current) return;
     if (prev.bodies.length === 0 && prev.error) {
-      vp.clearGhostPreview();
+      if (!dragging) vp.clearGhostPreview();
     } else {
       const op = prev.op === "cut" ? "cut" : prev.op === "detail" ? "detail" : "boss";
       vp.setGhostPreview({
         op,
         bodies: prev.bodies.map((b) => ({ positions: b.positions, normals: b.normals, edges: b.edges })),
-        handle: buildHandleForDraft(current),
+        handle: buildHandleForDraft(current, prev.bodies.length === 1 && prev.bodies[0]?.id === "preview"),
       });
     }
     const pmHost = document.querySelector<HTMLElement>("#panel-props");
     if (pmHost) showError(pmHost, prev.error ?? "");
   } catch (err) {
-    if (seq !== previewReqSeq) return;
-    vp.clearGhostPreview();
+    if (seq !== previewReqSeq || draft !== current) return;
+    if (!dragging) vp.clearGhostPreview();
     const pmHost = document.querySelector<HTMLElement>("#panel-props");
     if (pmHost) showError(pmHost, err instanceof Error ? err.message : String(err));
   }
@@ -3055,6 +3077,7 @@ export async function openEditFeature(featureId: string) {
 }
 
 function cancelFeaturePM() {
+  cancelPendingPreview();
   draft = null;
   editFeatureId = "";
   confirmAtCursor = null;

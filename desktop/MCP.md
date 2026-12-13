@@ -8,8 +8,8 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 - **健康检查**：`GET http://127.0.0.1:1206/health`
 - **协议实现**：标准 MCP Streamable HTTP（`POST` / `GET` / `DELETE` / `OPTIONS /mcp`，JSON-RPC 2.0），并附带兼容旧客户端的 Legacy SSE 回退端点（`GET /sse` + `POST /message`）
 - **协议版本协商**：支持 `2025-06-18`（默认）、`2025-03-26`、`2024-11-05`，支持 `Mcp-Session-Id` 会话管理与 `MCP-Protocol-Version`
-- **服务标识**：`name: "openSolid"`，`version: "0.2.0"`
-- **实时 GUI 同步**：所有通过 MCP 执行的变更均写入参数化 `cad.Document`、进入标准撤销/重做栈，并经单调递增工作区修订号触发 `document:changed` 事件，打开的 openSolid 窗口会实时刷新 3D 模型与特征树，同时向已连接的 SSE 客户端推送 `notifications/resources/updated`。
+- **服务标识**：`name: "openSolid"`，`version: "0.3.0"`
+- **实时 GUI 同步**：所有通过 MCP 执行的变更均写入参数化 `cad.Document`、进入标准撤销/重做栈，并经单调递增工作区修订号触发 `document:changed` 事件，打开的 openSolid 窗口会实时刷新 3D 模型与特征树，同时向已连接的 SSE 客户端推送 `notifications/resources/updated`。Windows 关闭原生菜单栏后仍通过同一事件同步工作区。
 
 ### 环境变量配置
 
@@ -100,7 +100,7 @@ curl -s -X POST http://127.0.0.1:1206/mcp \
   -H "Mcp-Session-Id: $SESSION_ID" \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 
-# 5. 无草图一次调用构建带孔法兰盘（build_part）
+# 5. 逐步显示带孔法兰盘的构建过程（build_part）
 curl -s -X POST http://127.0.0.1:1206/mcp \
   -H 'Content-Type: application/json' \
   -H "Mcp-Session-Id: $SESSION_ID" \
@@ -109,7 +109,7 @@ curl -s -X POST http://127.0.0.1:1206/mcp \
     "params":{
       "name":"build_part",
       "arguments":{
-        "newPart":true,"title":"Flange",
+        "mode":"live","newPart":true,"title":"Flange",
         "ops":[
           {"type":"primitive","params":{"kind":"box","plane":"front","width":100,"height":80,"depth":12}},
           {"type":"primitive","params":{"kind":"cylinder","plane":"front","offset":12,"diameter":44,"depth":24}},
@@ -128,9 +128,48 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 ## 3. 核心设计原则：无草图建模与 Token 效率
 
+### 推荐流程：一步一调用
+
+1. 用 `inspect {"what":"state"}` 确认当前文档和 `revision`。要在独立标签建模可先调用 `workspace {"action":"new","docKind":"part"}`。
+2. 每次只创建或修改一个特征。把上一步返回的 `revision` 传给 `ifRevision`，直接复用 `createdId`、`volume` 和 `bounds`。这样通常不必重新读取整个特征树。
+3. 需要定位时用 `inspect` 查询特定 `featureId` 的面或边、指定 `sketchId` 的草图。结束前用 `inspect {"what":"check"}` 校验几何。
+
+以下各行分别是一次 `tools/call` 的 `params`。示例从空白零件开始，实际使用时替换修订号和特征 ID。前三次操作后可以根据文字结果或视口图像调整后续操作。
+
+```jsonl
+{"name":"inspect","arguments":{"what":"state"}}
+{"name":"create_primitive","arguments":{"ifRevision":1,"kind":"box","width":80,"height":60,"depth":12}}
+{"name":"create_primitive","arguments":{"ifRevision":2,"kind":"cylinder","offset":12,"radius":22,"depth":18}}
+{"name":"manage_feature","arguments":{"action":"update","ifRevision":3,"featureId":"f18","params":{"depth":20}}}
+{"name":"inspect","arguments":{"what":"state","limit":1,"image":true}}
+{"name":"inspect","arguments":{"what":"check"}}
+```
+
+- `ifRevision` 适用于 `create_primitive`、`create_feature`、`manage_feature(action=update)` 和 `build_part` 顶层。工作区切换或修改导致不匹配时，当前步骤不写入。重新读取 `state`，核对文档和目标后再继续。带修订号的单步创建和修改会等待窗口绘制，未确认时返回 `viewport` 状态。此时操作已提交，切勿直接重发。
+- `state` 返回活动文档及修订号、实体数、体积和零件包围盒。零件的 `recent` 默认列出末尾 4 个特征，`limit` 上限 16。能识别的单圆和顺序闭合的轴对齐矩形附带模型空间中心 `center`，矩形 `size` 为草图局部宽高。其他轮廓可按 `sketchId` 查询。正在编辑时还会返回草图 ID。警告最多 3 条。遇到 `truncated:true` 可按需获取 `summary`。查询 `features` 或 `sketches` 时可以显式传 `limit` 限制条数。
+- **图像完全按需**。只有支持视觉的 Agent 在确实需要看图时才传 `what:"state",image:true`。服务先返回文字，文档 ID 和修订号一致时另附标准 MCP `type:"image"` 块，`mimeType:"image/jpeg"`，长边最多 640 像素。只读取当前三维画布，沿用当前相机、隐藏和剖切状态，不截取桌面、菜单或其他窗口。无窗口、工程图、视口未就绪、上下文丢失或帧过期时，仅返回文字及 `imageStatus`。纯文字客户端省略 `image` 即可，不需要协商额外能力。
+- `state`、带修订号的单步创建/修改及 `live` 成功结果在 `content[0].text` 中提供单份紧凑 JSON。按标准 `isError` 判断工具错误。旧调用继续兼容 2025-06-18 的 `structuredContent`，更早协议仅发内容块。不要把图像数据拼进文本提示词。
+
+### 已知多步操作时使用 live
+
+`build_part` 传 `mode:"live"` 可减少往返。每一步独立提交、刷新窗口并进入撤销栈。窗口确认绘制对应修订后，中间帧保留约 250 ms。等待期间不持有文档锁。无窗口时继续逐步提交并跳过画面等待。响应只汇总 `executed`、已确认绘制数 `rendered`、`createdIds` 和最终 `summary`。若需根据每步结果决定下一步，用上面的单步调用。
+
+```json
+{"mode":"live","newPart":true,"ops":[
+  {"type":"primitive","params":{"kind":"box","width":80,"height":60,"depth":12}},
+  {"type":"primitive","params":{"kind":"cylinder","radius":22,"offset":12,"depth":18}},
+  {"type":"primitive","params":{"kind":"cylinder","op":"cut","radius":12,"depth":32}}
+]}
+```
+
+失败时停止后续操作。`step_failed` 的 `detail.opIndex` 从 0 开始，`detail.executed` 是已提交步数。第一步失败不会留下新标签。`frame_unconfirmed` 表示最后一步已提交但画面未确认。遇到这些错误或连接中断，先读取 `state` 再决定从哪一步继续。要回退已提交的步骤，逐次调用 `workspace {"action":"undo"}`。实时模式不接受 `rollbackOnError`。
+
+
+### 兼容与建模约定
+
 1. **无草图直建（Sketchless-First）**：外部 Agent 无需按 GUI 方式逐步“新建草图 → 画边 → 添加约束 → 退出草图 → 拉伸”。使用 `build_part`、`create_primitive` 与 `create_feature` 可直接声明 3D 基本体或内联 2D 轮廓（`rect`、`circle`、`polygon`、`slot`、`ellipse`、`polyline` + 可选 `holes` 内孔），适配器自动在 `cad.Document` 中生成结构化隐藏草图与参数化特征，保持完整特征历史、可撤销、可保存为 `.osd` 并可导出 STEP/STL/3MF/OBJ。
-2. **原子批处理（`build_part`）**：可在单次工具调用中顺序执行多步建模操作，默认 `rollbackOnError: true`（失败时完整回滚文档或清理新建的空白标签页，不留残留），并仅产生 1 条撤销记录，显著降低 Agent 往返轮次。
-3. **精简工具集与零原始网格泄漏**：仅暴露 **11 个高杠杆工具**、**3 个只读资源**与 **1 个建模提示词**；所有工具和资源输出严格禁止返回 `positions`、`normals`、`edges`、`regionTris`、`capPositions` 等原始网格顶点/三角数组，只返回体积、表面积、包围盒、特征列表与按需过滤的 `topoId` 面/边摘要。
+2. **兼容已有批处理**。省略 `mode` 或选 `atomic` 时整批只发布一次。默认失败回滚，`rollbackOnError:false` 可保留成功项。对已有零件的成功批处理可一次撤销。
+3. **控制输出**。维持 11 个工具、3 个资源和 1 个提示词。禁止通过工具、资源或图片元数据输出原始网格顶点、法线、索引和三角片数组。
 
 ### 坐标与基准面约定
 
@@ -150,10 +189,10 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | 工具名 | 作用 | 核心参数 |
 |---|---|---|
 | `workspace` | 多文档标签、文件读写、单位、撤销/重做与重建 | `action`: `status` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `configure`；可选 `docKind` (`part`\|`assembly`\|`drawing`)、`docId`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace` |
-| `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `runtime` \| `dependencies` \| `design` \| `profile` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`featureId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
+| `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `state`（可选 `image`） \| `summary` \| `runtime` \| `dependencies` \| `design` \| `profile` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`featureId`、`density`、`refs`、`standard`、`size`、`limit`（面和边默认 50） |
 | `create_primitive` | 无草图 3D 基本体（凸台或切除） | `kind`: `box` \| `cylinder` \| `cone` \| `sphere` \| `prism` \| `tube`；`op`: `boss`(默认) \| `cut`；支撑 `plane` / `faceTopoId` / `offset` / `center`；尺寸 `width`/`height`/`depth`/`radius`/`diameter`/`radius1`/`radius2`/`outerRadius`/`innerRadius`/`wall`/`sides`/`inscribed`/`midplane`/`reverse`/`merge`/`name` |
 | `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `extrude` \| `revolve` \| `sweep` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles`(放样)、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`；细节特征 `radius`/`distance`/`thickness`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
-| `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops`: `[{type: "primitive"\|"feature"\|"ref_geom"\|"manage_feature"\|"sketch"\|"configure", params: {...}}]`；可选 `newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
+| `build_part` | 多步建模，`mode` 可选 `live` 或 `atomic`（兼容默认） | `ops`: `[{type: "primitive"\|"feature"\|"ref_geom"\|"manage_feature"\|"sketch"\|"configure", params: {...}}]`；可选 `ifRevision`、`newPart`、`title`、`units`、原子模式 `rollbackOnError` |
 | `manage_feature` | 编辑、查询、删除或回退特征历史 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `rename` \| `set_visible`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
 | `ref_geom` | 创建或删除参考基准面与参考轴 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
 | `sketch` | 显式 2D 参数化草图与约束编辑（仅在需要时使用） | `action`: `begin` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities` \| `add_relation` \| `add_dimension` \| `update_dimension` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` |
@@ -170,11 +209,12 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 #### 视口与引用诊断
 
 - `inspect {"what":"runtime"}` 返回平台、架构、OCCT 组件可用状态和视口状态。原生三维视口完成一帧后返回 `viewport:"webgl2"`、像素宽高、对应的文档 ID 与修订号，以及树中当前显示的特征节点数。无窗口为 `headless`，等待就绪可能返回 `loading` 或 `pending`，图形上下文中断为 `lost`。工程图使用独立画布。
+- `inspect {"what":"runtime","frameStats":true}` 在三维视口就绪时附带 `frame`。其中 `frames` 为当前窗口视口累计提交帧数，`drawCalls` 为最近一帧主场景绘制调用数（不含渐变背景），`cpuMs` 为该帧从刷新回调开始到提交绘制的主线程耗时，单位毫秒。该值不包含等待下一帧的时间，也不能用于推算 GPU 完成时间或屏幕帧率。查询本身不触发重绘，缺少窗口或统计时省略此字段。
 - `inspect` 的 `faces`、`edges` 可带 `problem`（`ambiguous`、`missing`、`split`）。只选无错误的标识。实体细节特征不会将失效的边面 ID 转为近邻坐标搜索。创建、参数编辑和批处理对新出现的下游特征错误拒绝提交。
 
 #### 失效引用与精确交付
 
-- `inspect` 的 `what=sketches` 提供 `supportRef` 和失效时的 `supportError`。用 `sketch` 的 `action=reattach`、`sketchId` 和 `faceTopoId` 或 `plane` 重选。可作为 `build_part` 的 `sketch` 操作，整批成功后关联文档只刷新一次。
+- `inspect` 的 `what=sketches` 提供 `supportRef` 和失效时的 `supportError`。用 `sketch` 的 `action=reattach`、`sketchId` 和 `faceTopoId` 或 `plane` 重选。可作为 `build_part` 的 `sketch` 操作，原子模式整批成功后关联文档只刷新一次。
 - `assembly` 的 `action=inspect` 对失效配合返回 `status=dangling`、`brokenRefs`、错误和原参考。用 `action=repair_mate`、`mateId` 尝试唯一几何匹配。手动替换使用 `action=update_mate`，传入 `mateId`、完整 `refA`、`refB` 和相应的 `refC`、`refD`、`mateKind`、`value`、`alignment`、`flip`、`lockRotation`。失败不提交。
 - `workspace` 的 `action=open` 支持 STEP/STP 和 IGES/IGS，生成未保存的零件。用 `inspect` 的 `what=exact` 查询当前历史的精确量。精确功能需要 [OCCT 组件](README.md#精确交换与图纸交付)。`export` 的 `format=step-exact` 或 `iges` 在成功后返回 `exact.model` 和 `exact.readback`，均为精简几何量，不返回 B-Rep 或网格。旧 `format=step` 仍走网格 STEP。工程图用 `pdf` 导出当前页，`pdf-all` 逐页重建整册。
 
@@ -194,12 +234,12 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 - `inspect` 传 `{"what":"profile","sketchId":"sk2","limit":12}`。省略 `sketchId` 时检查正在编辑的草图。返回普通轮廓提取结果 `extrudable`、`closedProfiles`、`holeCount` 及问题的类型、级别、图元 ID、局部锚点。请检查 `truncated`。曲线交点按采样段计算，文字只统计轮廓。
 - `sketch` 的 `add_entities` 整组成功才写入，支持普通实体的 `pts` 和内联轮廓语法。可用 `toggle_construction` 和 `entityIds` 切换构造几何。独立调用 `check_profile` 返回诊断，至多显示 16 项。
-- `build_part` 中在 `sketch` 的 `add_entities` 和 `finish` 之间加入 `{"type":"sketch","params":{"action":"check_profile"}}` 可严格校验。遇到错误、警告、截断或缺少闭合区域会失败，默认回滚整批。普通建模允许选择混合轮廓中的可用区域。
+- `build_part` 中在 `sketch` 的 `add_entities` 和 `finish` 之间加入 `{"type":"sketch","params":{"action":"check_profile"}}` 可严格校验。遇到错误、警告、截断或缺少闭合区域会失败，原子模式默认回滚整批。普通建模允许选择混合轮廓中的可用区域。
 
 #### 草图转换引用
 
 - `sketch` 的 `convert` 操作接受 `edgeTopoId` 或 `faceTopoId`。面会转换整组边界。单独调用返回 `createdIds`。可用 `inspect {"what":"sketches"}` 查询图元来源。重选一条边用 `rebind` 和 `entityIds:[id]`、`edgeTopoId`。解除关联用 `detach` 和 `entityIds`。
-- `build_part` 可以按顺序执行 `sketch` 的 `begin`、`convert`、`check_profile`、`finish`，再执行 `feature`，其中 `sketchId:"$last"` 指向当前零件最后创建的草图。批处理失败按默认策略撤销整批。退出草图时如果重建失败，单独调用会保持编辑状态。
+- `build_part` 可以按顺序执行 `sketch` 的 `begin`、`convert`、`check_profile`、`finish`，再执行 `feature`，其中 `sketchId:"$last"` 指向当前零件最后创建的草图。原子模式失败按默认策略撤销整批。退出草图时如果重建失败，单独调用会保持编辑状态。
 - 不要在批处理中猜测拓扑标识。先用 `inspect` 选择已有的有效源边或面。
 
 #### 历史与依赖
@@ -252,6 +292,19 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ---
 
 ## 5. 已验证结果与 Token 效率指标
+
+2026-12-12 在 macOS arm64 打包应用上，使用 2025-06-18 会话建模。样件为 80 × 60 × 12 mm 底板、半径 22 mm 高 18 mm 的圆柱、半径 12 mm 的中心切孔和四个直径 6 mm 安装孔。底板使用带修订号的单步调用，其余三步使用 `live`，实测 `executed=3`、`rendered=3`、`watertight=true`、`openEdges=0`。原生窗口测试另验证修改深度后 JPEG 随修订变化、逐步撤销、STEP 回读和退出释放端口。
+
+| 调用 | JSON-RPC result 字节 | 仅文本 token | 整个 result token |
+|---|---:|---:|---:|
+| 创建底板，带 ifRevision | 286 | 83 | 98 |
+| live 追加三步 | 354 | 106 | 124 |
+| inspect summary | 2326 | 366 | 770 |
+| inspect state | 848 | 243 | 271 |
+| inspect state，limit=1 | 432 | 123 | 140 |
+
+使用 `js-tiktoken` 的 `o200k_base` 分别计数 `content[0].text` 和紧凑 UTF-8 JSON 的 `result`。客户端转发方式、文档 ID 和分词器会影响实际用量。图像未计入表中。11 个工具的 `tools/list` 实测 9958 字节。
+
 
 2026-12-12 在 macOS 使用包内 OCCT 组件通过了圆柱 MCP 建模、精确测量、STEP 导出与回读、草图及配合修复、批处理失败隔离、PDF 写入保护。配置和父子关系回归通过，工具数保持 11，工具清单由回归限制在 10240 字节内。
 

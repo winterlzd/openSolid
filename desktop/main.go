@@ -82,7 +82,7 @@ func main() {
 	}()
 
 	app.WhenReady(func() {
-		menu := buildAppMenu(svc)
+		menu := buildAppMenu(runtime.GOOS)
 		appReg.mu.Lock()
 		appReg.menu = menu
 		appReg.mu.Unlock()
@@ -126,7 +126,12 @@ func main() {
 	}
 }
 
-func buildAppMenu(svc *Solid) *mygo.Menu {
+func buildAppMenu(goos string) *mygo.Menu {
+	// The workspace already renders the Windows menu bar. SetMenu(nil)
+	// also prevents mygo from installing a default menu on new windows.
+	if goos == "windows" {
+		return nil
+	}
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{Role: mygo.RoleAppMenu},
 		{Label: "文件", Submenu: []*mygo.MenuItem{

@@ -14,8 +14,10 @@ import (
 	"github.com/winterlzd/openSolid/desktop/internal/mcp"
 )
 
+const modelingGuide = "mm. front=XY/+Z, top(default)=X(-Z)/+Y, right=(-Z)Y/+X. Start with inspect what=state. Edit one feature per call (create_primitive/create_feature/manage_feature), pass ifRevision on creates/updates for compact replies. For visible sequences use build_part mode=live. Omitting mode commits once. Request image=true on state only if vision is needed and supported. Verify with inspect what=check."
+
 const (
-	mcpServerVersion = "0.2.0"
+	mcpServerVersion = "0.3.0"
 
 	mcpResourceWorkspace = "opensolid://workspace"
 	mcpResourceActiveDoc = "opensolid://document/active"
@@ -35,7 +37,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 		Name:    "openSolid",
 		Version: mcpServerVersion,
 	})
-	srv.SetInstructions("openSolid parametric 3D CAD MCP server (mm default). Plane 2D (u,v)->world: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X. Primitive box: width=u, height=v, depth=extrude along normal; cylinder/cone/prism/tube accept depth or height as extrude length. Prefer build_part/create_primitive/create_feature over manual sketching; inspect faces/edges (supports featureId filter) and verify with inspect(what=check).")
+	srv.SetInstructions(modelingGuide)
 
 	a := &mcpAdapter{svc: svc, srv: srv}
 	a.registerTools()
@@ -84,7 +86,7 @@ func startMCPServer(svc *Solid) (*mcp.Server, func()) {
 func (a *mcpAdapter) registerTools() {
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: mcp.BoolPtr(true), OpenWorldHint: mcp.BoolPtr(false)}
 	mut := &mcp.ToolAnnotations{DestructiveHint: mcp.BoolPtr(false), OpenWorldHint: mcp.BoolPtr(false)}
-	dest := &mcp.ToolAnnotations{DestructiveHint: mcp.BoolPtr(true), OpenWorldHint: mcp.BoolPtr(false)}
+	dest := &mcp.ToolAnnotations{OpenWorldHint: mcp.BoolPtr(false)}
 
 	strT := map[string]any{"type": "string"}
 	numT := map[string]any{"type": "number"}
@@ -98,8 +100,8 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Documents, STEP/IGES, history. configure params:{action:create|set|rename|activate|delete|import_csv,id,name,variables,parameters,suppressed}.",
-		Annotations: mut,
+		Description: "configure params: action,id,name,variables,parameters,suppressed.",
+		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
@@ -118,7 +120,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "dependencies accepts id. Avoid faces/edges with problem.",
+		Description: "state: recent edits + bounds; image=true adds viewport JPEG. runtime: frameStats. Avoid IDs with problem.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -126,7 +128,9 @@ func (a *mcpAdapter) registerTools() {
 			"properties": map[string]any{
 				"id":         strT,
 				"sketchId":   strT,
-				"what":       map[string]any{"type": "string", "enum": []string{"summary", "runtime", "dependencies", "design", "exact", "profile", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
+				"frameStats": boolT,
+				"image":      boolT,
+				"what":       map[string]any{"type": "string", "enum": []string{"state", "summary", "runtime", "dependencies", "design", "exact", "profile", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
 				"bodyIndex":  intT,
 				"planarOnly": boolT,
 				"normal":     vecT,
@@ -143,12 +147,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_primitive",
-		Description: "Sketchless solid on plane/faceTopoId. Box width=u, height=v, depth=extrude. Others use depth or height.",
+		Description: "One solid. Box width=u, height=v, depth=normal.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
+				"ifRevision":  intT,
 				"kind":        map[string]any{"type": "string", "enum": []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}},
 				"op":          map[string]any{"type": "string", "enum": []string{"boss", "cut"}},
 				"plane":       strT,
@@ -159,6 +164,7 @@ func (a *mcpAdapter) registerTools() {
 				"height":      numT,
 				"depth":       numT,
 				"radius":      numT,
+				"diameter":    numT,
 				"radius1":     numT,
 				"radius2":     numT,
 				"outerRadius": numT,
@@ -175,12 +181,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_feature",
-		Description: "Sketch or inline profile {kind:rect|circle|polygon|slot|ellipse|polyline,...}. Loft: profiles. Sweep: pathPlane/pathProfile.",
+		Description: "One feature. profile.kind: rect|circle|polygon|slot|ellipse|polyline.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
+				"ifRevision":    intT,
 				"kind":          map[string]any{"type": "string", "enum": []string{"extrude", "revolve", "sweep", "loft", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "mirror", "scale", "combine"}},
 				"op":            map[string]any{"type": "string", "enum": []string{"boss", "cut"}},
 				"sketchId":      strT,
@@ -225,44 +232,56 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Description: "Atomic ops [{type:primitive|feature|sketch|configure|ref_geom|manage_feature,params:{...}}]. sketchId=$last uses latest sketch.",
-		Annotations: mut,
+		Description: "live: show/undo each step, stop on error. Default atomic.",
+		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"ops"},
 			"properties": map[string]any{
+				"mode":            map[string]any{"type": "string", "enum": []string{"live", "atomic"}},
+				"ifRevision":      intT,
 				"newPart":         boolT,
 				"title":           strT,
 				"units":           map[string]any{"type": "string", "enum": []string{"mm", "cm", "m", "in"}},
 				"rollbackOnError": boolT,
-				"ops":             objArr,
+				"ops": map[string]any{
+					"type": "array", "minItems": 1,
+					"items": map[string]any{
+						"type": "object", "required": []string{"type"},
+						"properties": map[string]any{
+							"type":   map[string]any{"type": "string", "enum": []string{"primitive", "feature", "sketch", "configure", "ref_geom", "manage_feature"}},
+							"params": objT,
+						},
+					},
+				},
 			},
 		},
 	}, a.handleBuildPart)
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "manage_feature",
-		Description: "History. update validates downstream features.",
+		Description: "update: params + optional ifRevision.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"cascade":   boolT,
-				"action":    map[string]any{"type": "string", "enum": []string{"get", "update", "delete", "suppress", "reorder", "rollback", "rename", "set_visible"}},
-				"featureId": strT,
-				"beforeId":  strT,
-				"name":      strT,
-				"visible":   boolT,
-				"kind":      strT,
-				"params":    objT,
+				"ifRevision": intT,
+				"cascade":    boolT,
+				"action":     map[string]any{"type": "string", "enum": []string{"get", "update", "delete", "suppress", "reorder", "rollback", "rename", "set_visible"}},
+				"featureId":  strT,
+				"beforeId":   strT,
+				"name":       strT,
+				"visible":    boolT,
+				"kind":       strT,
+				"params":     objT,
 			},
 		},
 	}, a.handleManageFeature)
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
-		Description: "Create or delete reference planes and axes.",
+		Description: "Planes and axes.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -325,7 +344,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Description: "Part: step-exact/iges (OCCT). Mesh: step/stl/obj/3mf. Drawing: pdf/pdf-all/svg/dxf. Sketch: dxf.",
+		Description: "step-exact/iges use OCCT.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -340,7 +359,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "assembly",
-		Description: "Components, mates, explode, interference and mass.",
+		Description: "Components and mates.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -373,7 +392,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "drawing",
-		Description: "Drawing sheets, views, annotations and BOM.",
+		Description: "Sheets and views.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -392,7 +411,7 @@ func (a *mcpAdapter) registerTools() {
 				"viewKind":         strT,
 				"pos":              vecT,
 				"dimensionId":      strT,
-				"dimension":        map[string]any{"type": "object", "description": "viewId, kind, p1/p2 or center/radius, textPos. Points are {x,y} in sheet mm. Reattach requires dimensionId and model snaps."},
+				"dimension":        map[string]any{"type": "object", "description": "viewId,kind,p1/p2 or center/radius,textPos. Points {x,y} mm."},
 				"note":             objT,
 			},
 		},
@@ -437,13 +456,7 @@ func (a *mcpAdapter) registerPrompts() {
 		},
 	}, func(_ context.Context, args map[string]string) (*mcp.PromptResult, error) {
 		goal := strings.TrimSpace(args["goal"])
-		text := "Model in openSolid (mm units, Y-up right-handed planes):\n" +
-			"- Plane 2D axes (u,v)->world & extrude normal: Front=(+X,+Y)/+Z, Top=(+X,-Z)/+Y, Right=(-Z,+Y)/+X.\n" +
-			"- Primitive box: width=plane u, height=plane v, depth=extrude along normal (e.g. on Top: width=X, height=Z, depth=Y). Cylinder/cone/prism/tube: depth (or height)=extrude along normal.\n" +
-			"1. Prefer build_part to construct multi-feature parts atomically in 1 call, or create_primitive / create_feature for incremental edits (no manual 2D sketching needed).\n" +
-			"2. Use inline profiles (rect, circle, polygon, slot, ellipse, polyline + holes) on plane=front|top|right, offset planes, or existing faceTopoId.\n" +
-			"3. Discover face/edge topoIds via inspect(what=\"faces\"|\"edges\", optional featureId) or use edgeFilter/faceFilter for fillet/chamfer/shell.\n" +
-			"4. Always verify finished geometry with inspect(what=\"check\") and inspect(what=\"mass\")."
+		text := modelingGuide + "\nUse sketchId=$last for the latest sketch. Query faces/edges by featureId and limit. Avoid IDs with problem. Live errors retain committed steps. Inspect state before retrying."
 		if goal != "" {
 			text += "\nTarget part: " + goal
 		}
@@ -465,6 +478,7 @@ type mcpBounds struct {
 }
 
 type mcpMutationSummary struct {
+	Viewport     string            `json:"viewport,omitempty"`
 	Rebuild      *cad.RebuildStats `json:"rebuild,omitempty"`
 	DocID        string            `json:"docId"`
 	DocType      string            `json:"docType"`

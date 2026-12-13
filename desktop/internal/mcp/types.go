@@ -323,14 +323,21 @@ func CompactJSON(v any) ([]byte, error) {
 // JSONResult serializes v into compact JSON inside a text content block
 // and also attaches v as StructuredContent for MCP 2025-06-18 clients.
 func JSONResult(v any) *ToolResult {
+	result := CompactResult(v)
+	if !result.IsError {
+		result.StructuredContent = v
+	}
+	return result
+}
+
+// CompactResult is for text-first tools without an outputSchema. Keep a
+// single machine-readable JSON copy even in clients that display both fields.
+func CompactResult(v any) *ToolResult {
 	b, err := CompactJSON(v)
 	if err != nil {
 		return ErrorResult(fmt.Sprintf("json encode error: %v", err))
 	}
-	return &ToolResult{
-		Content:           []ContentBlock{{Type: "text", Text: string(b)}},
-		StructuredContent: v,
-	}
+	return TextResult(string(b))
 }
 
 // TextResult creates a concise text ToolResult.

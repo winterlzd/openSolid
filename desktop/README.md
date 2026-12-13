@@ -14,7 +14,8 @@ desktop/
 ├── service_assembly.go      # 装配体 RPC 服务（插件、配合预览/求解、软拖动、阵列、爆炸、干涉、质量、剖面、导出）
 ├── service_drawing.go       # 工程图 RPC 服务（多图纸、视图、BOM、序号、中心符号线、尺寸/注释、PDF/SVG/DXF 导出）
 ├── mcp_server.go            # 本地 MCP Server 装配（默认 127.0.0.1:1206、11 个高杠杆工具、3 资源、1 提示词）
-├── mcp_modeling.go          # 无草图 3D 基本体、内联轮廓/拓扑过滤特征与 build_part 原子批处理执行器
+├── mcp_modeling.go          # 无草图 3D 基本体、内联轮廓/拓扑过滤特征与 build_part 逐步或原子执行器
+├── mcp_view.go              # 精简状态、视口修订确认和按需图像
 ├── mcp_tools.go             # MCP 工作区、几何检查、特征管理、参考几何、草图、导出、装配体与工程图工具
 ├── mcp_test.go              # MCP HTTP E2E、端口释放、无草图建模与零网格泄漏回归测试
 ├── MCP.md                   # 本地 MCP 协议接入指南、客户端配置、工具参考与持续维护规范
@@ -137,8 +138,11 @@ OPEN_SOLID_TEST_PACKAGED=1 go test -count=1 -timeout 240s -v -run '^TestPackaged
 
 ### 本地 MCP 服务（AI Agent 实时无草图建模）
 
-openSolid Desktop 启动时默认在 `http://127.0.0.1:1206/mcp` 开启标准 **MCP Streamable HTTP** 本地服务（健康检查 `http://127.0.0.1:1206/health`），退出应用时自动优雅关闭并立即释放 `1206` 端口。外部 AI Agent 可直接通过 **11 个精简高杠杆工具**进行**无草图（Sketchless）参数化 3D 建模**与原子批处理（`build_part`），变更实时刷新至当前打开的桌面视口。
+openSolid Desktop 启动时默认在 `http://127.0.0.1:1206/mcp` 开启标准 **MCP Streamable HTTP** 本地服务（健康检查 `http://127.0.0.1:1206/health`），退出应用时自动优雅关闭并立即释放 `1206` 端口。外部 AI Agent 可直接通过 **11 个精简高杠杆工具**进行**无草图（Sketchless）参数化 3D 建模**，变更实时刷新至当前打开的桌面视口。
 
+- **逐步编辑**。先用 `inspect {"what":"state"}` 读取当前零件，再把返回的 `revision` 作为 `ifRevision` 传给 `create_primitive`、`create_feature` 或 `manage_feature(action=update)`。复用返回的 ID、体积和包围盒，按需查询细节。
+- **观察过程**。已知多步操作时用 `build_part(mode=live)`，窗口逐步绘制，每步可单独撤销。失败保留已提交步骤。省略模式时兼容原有整批提交。
+- **按需看图**。仅在 `inspect {"what":"state","image":true}` 时请求当前三维画布的 JPEG。无可用画面时返回文字状态。纯文字 Agent 省略 `image`。
 - 环境变量：`OPEN_SOLID_MCP_ADDR`（覆盖回环监听地址，默认 `127.0.0.1:1206`）、`OPEN_SOLID_MCP_DISABLED=1`（禁用 MCP 服务）。
 - 客户端接入配置（Antigravity / Cursor / Claude Code / `curl`）、完整工具/资源参考及维护规范详见 [MCP.md](MCP.md)。
 
@@ -166,7 +170,7 @@ OPEN_SOLID_E2E_PORT=0 go test -v -run TestE2EServe
 | 3D 装配体（`.osa`） | 零部件插入（已打开零件 / `.osd` 文件 / 内置参数预设件：带孔底板、圆柱轴、套筒、L 型支架、方块）；SE(3) 刚体配合求解器（10 类标准/高级配合：重合、同轴心含锁定旋转、平行、垂直、相切、距离、角度、锁定、宽度、对称，支持 `PreviewMate` 实时预览与 `Tab` 对齐翻转）；`Ctrl/Cmd+点击` 快捷配合浮动栏；QR 自由度分析（`(f)`/`(-)`/`(+)`/`(!)`）；配合约束下实时软拖动与移动/旋转零部件；线性/圆周零部件阵列；爆炸视图（多步骤 + 3D 三重轴拖动 + 滑块与动画展开/解除）；干涉检查（体交集高亮与同轴柱面弦差过滤）；装配体质量属性/剖面视图，以及多实体二进制 STL / 3MF / OBJ / STEP AP214 导出。 |
 | 2D 工程图 / 装配图（`.osdrw`） | 多图纸管理（A4–A0 横/纵向、GB/ISO 图框与分区、GB/T 10609 可编辑标题栏、第一视角/第三视角投影规则）；视图调色板（Task Pane）；标准三视图、模型视图、投影视图、剖面视图（自动交替角度剖面线）、局部视图与爆炸等轴测视图；纯 Go 2D HLR/HLV 消隐与轮廓线投影；自动材料明细表（BOM）；自动与手动零件序号（Balloon）；自动/手动中心符号线；2D 智能尺寸与注释，以及完整图纸 SVG / ASCII DXF 导出。 |
 | 评估与导出 | 零件测量（`MeasureItems`）、体积/表面积/质量/质心/惯性张量质量属性（`ComputeMassProperties`）、几何检查（`CheckGeometry`）、实时剖面切片（`SectionSlice`）；实体与装配体导出二进制 STL / 3MF / OBJ / STEP AP214（`ExportPath`），草图导出 2D ASCII DXF（`ExportSketchDXFPath`），工程图导出 SVG / ASCII DXF（`ExportDrawingPath`）。 |
-| 本地 MCP 服务 | 启动默认监听 `127.0.0.1:1206`（Streamable HTTP `POST`/`GET`/`DELETE /mcp` + `/health` + Legacy `/sse`），支持 `2025-06-18`/`2025-03-26`/`2024-11-05` 协商、`Mcp-Session-Id` 与本机 `Host`/`Origin` 防护；提供 11 个精简工具、3 个只读资源与 1 个提示词，支持无草图 3D 基本体、内联轮廓/贴面特征与单次调用原子批处理（`build_part`），实时同步 GUI 视口，退出应用即时释放 1206 端口，且严格禁止输出原始网格顶点数组。 |
+| 本地 MCP 服务 | 启动默认监听 `127.0.0.1:1206`（Streamable HTTP `POST`/`GET`/`DELETE /mcp` + `/health` + Legacy `/sse`），支持 `2025-06-18`/`2025-03-26`/`2024-11-05` 协商、`Mcp-Session-Id` 与本机 `Host`/`Origin` 防护；提供 11 个精简工具、3 个只读资源与 1 个提示词，支持无草图 3D 基本体、内联轮廓/贴面特征、逐步提交和原子批处理（`build_part`）、按需获取三维视口图像，实时同步 GUI 视口，退出应用即时释放 1206 端口，且严格禁止输出原始网格顶点数组。 |
 | 工作区与状态同步 | 前后端统一走 Go 服务按标签页隔离的撤销/重做栈；新建/打开/保存/另存为及关闭前脏状态确认；Display Pane（显示/隐藏/线框/透明度）、Rollback Bar、5 个左侧管理器标签页、右侧任务窗格（含工程图视图调色板）与右下角单位切换。 |
 
 ## 重建与父子关系
@@ -224,6 +228,21 @@ OPEN_SOLID_E2E_PORT=0 go test -v -run TestE2EServe
 零件、装配体、工程图保存和工程图 PDF/SVG/DXF 导出都先写同目录临时文件，刷新并关闭后再替换目标文件。文件替换的原子性取决于操作系统和文件系统。跨会话解析源文档使用文件路径或内嵌副本，移动源文件后仍需核对来源。
 
 ## SolidWorks 风格快捷键与视口交互
+
+Windows 使用工作区主菜单和快捷键，启动时关闭 mygo 原生菜单栏。macOS 和 Linux 保留原生应用菜单。
+
+### 深度箭头与实时渲染
+
+拉伸凸台和拉伸切除的深度箭头随刷新帧移动，属性框同步显示深度。视线沿箭头方向时可上下拖动。普通无拔模拉伸直接变换内核返回的半透明工具网格，支持反向、两侧对称和固定第二方向深度。切除预览的轮廓可透过实体看到。松手立即请求内核校验，点击确定才提交。带拔模的实体预览仍需短暂停顿或松手后由内核重算。贯穿、到下一面和到指定面由终止条件决定，不提供深度箭头。
+
+三维视口按需绘制，合并窗口及侧栏的尺寸更新，并复用相机矩阵、曲面轮廓线缓冲区和箭头几何。可用 MCP 的 `inspect` 传入 `{"what":"runtime","frameStats":true}` 查看最近一帧的提交统计。数据含义见 [MCP.md](MCP.md)。
+
+在 Node 可加载 `playwright-core` 且已安装对应 Chromium 的环境中，先运行 `bun run dev:web`，再用另一终端执行以下回归。脚本用独立画布测试指针合并、松手与取消、反向双向拉伸、动画结束、窗口缩放和拾取，输出的时间仅用于同机比较。
+
+```bash
+node scripts/viewport-smoke.cjs
+DPR=2 node scripts/viewport-smoke.cjs
+```
 
 ### 视口导航与选择
 

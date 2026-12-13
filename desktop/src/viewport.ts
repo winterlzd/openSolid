@@ -1,3 +1,4 @@
+import { installMCPFrame } from "./mcpFrame";
 import * as THREE from "three";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
@@ -176,6 +177,9 @@ export interface FeatureHandleSpec {
   origin: Vec3;
   dir: Vec3;
   value: number;
+  // Fixed length behind the sketch plane for an affine extrusion preview.
+  // Undefined for previews requiring a fresh kernel result (e.g. draft).
+  fixedDepth?: number;
   unit?: string;
   label?: string;
   min?: number;
@@ -239,6 +243,7 @@ export interface ViewportHost {
   onContextClick?(hit: ViewportPick | null, clientX: number, clientY: number): void;
   onGestureDrag?(phase: "start" | "move" | "end" | "cancel", startX: number, startY: number, curX: number, curY: number): void;
   onGestureDirection?(direction: "up" | "down" | "left" | "right"): void;
+  onFeatureHandleStart?(): void;
   onFeatureHandleDrag?(handleId: string, value: number, committed: boolean): void;
   onViewChange?(info: { name: string; canPrevious: boolean }): void;
   onTriadClick?(axis: "x" | "y" | "z" | "-x" | "-y" | "-z" | "iso", viewName: string): void;
@@ -452,8 +457,13 @@ export class Viewport {
 
   // Feature ghost preview & Instant3D handle
   private activeHandle: FeatureHandleSpec | null = null;
-  private handleHitMesh: THREE.Mesh | null = null;
-  private handleVisualMat: THREE.MeshBasicMaterial | null = null;
+  private readonly handleShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 1, 10),
+    new THREE.MeshBasicMaterial({ color: "#1f74d1", depthTest: false, transparent: true, opacity: 0.95 }));
+  private readonly handleCone = new THREE.Mesh(new THREE.ConeGeometry(0.34, 0.9, 14), this.handleShaft.material);
+  private readonly handleHitMesh = new THREE.Mesh(new THREE.SphereGeometry(0.9, 10, 8), new THREE.MeshBasicMaterial({ visible: false }));
+  private previewDepth = 0;
+  private pendingHandleMove: PointerEvent | null = null;
+  private handleHovered = false;
   private draggingHandle: { spec: FeatureHandleSpec; startVal: number; startPointer: { x: number; y: number } } | null = null;
 
   // 3D Assembly layer, live component drag & explode triad gizmo
@@ -521,12 +531,25 @@ export class Viewport {
   private viewHistory: CameraPose[] = [];
   private activeSketchId: string | null = null;
   private snapshotHooks: ((snap: SnapshotEx) => void)[] = [];
-  private needsRender = true;
+  private frameId: number | null = null;
+  private readonly resizeObserver: ResizeObserver;
+  private readonly cameraTarget = new THREE.Vector3();
+  private cameraDistance = NaN;
+  private readonly viewProjection = new THREE.Matrix4();
+  private readonly projected = new THREE.Vector3();
+  private readonly triadRotation = new THREE.Quaternion();
+  private triadDirty = true;
+  private resizePending = false;
+  private pixelRatio = 0;
+  private readonly frameStats = { frames: 0, drawCalls: 0, cpuMs: 0 };
   private silhouetteDirty = true;
   private disposed = false;
 
   constructor(canvas: HTMLCanvasElement, overlay: HTMLElement, host: ViewportHost) {
     this.canvas = canvas;
+    installMCPFrame(canvas, () => this.invalidate());
+    // Read by inspect(runtime) on demand, without a DOM mutation on every frame.
+    Object.assign(canvas, { openSolidFrame: this.frameStats });
     this.overlay = overlay;
     this.host = host;
 
@@ -552,9 +575,12 @@ export class Viewport {
     });
     canvas.addEventListener("webglcontextrestored", () => {
       message.remove();
-      this.needsRender = true;
+      this.invalidate();
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.handleShaft.renderOrder = this.handleCone.renderOrder = 22;
+    this.handleGroup.add(this.handleShaft, this.handleCone, this.handleHitMesh);
+    this.handleGroup.visible = false;
+    this.previewGroup.matrixAutoUpdate = false;
     this.renderer.autoClear = false;
     this.renderer.localClippingEnabled = false;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -754,19 +780,9 @@ export class Viewport {
     this.resize();
     this.fit("all", false);
 
-    new ResizeObserver(() => this.resize()).observe(canvas.parentElement!);
-    const loop = (now: number) => {
-      if (this.disposed) return;
-      requestAnimationFrame(loop);
-      if (this.anim) this.stepAnim(now);
-      if (this.anim || this.needsRender) {
-        this.updateCamera();
-        this.render();
-        this.drawTriad();
-        this.needsRender = false;
-      }
-    };
-    requestAnimationFrame(loop);
+    this.resizeObserver = new ResizeObserver(this.resize);
+    this.resizeObserver.observe(canvas.parentElement!);
+    window.addEventListener("resize", this.resize);
   }
 
   private makeOverlayLayer(cls: string): HTMLDivElement {
@@ -822,11 +838,46 @@ export class Viewport {
   }
 
   invalidate() {
-    this.needsRender = true;
+    if (!this.disposed && this.frameId === null) this.frameId = requestAnimationFrame(this.drawFrame);
   }
+
+  private readonly drawFrame = (now: number) => {
+    const start = performance.now();
+    if (this.canvas.hidden) {
+      this.frameId = null;
+      this.anim = null;
+      return;
+    }
+    if (this.resizePending) {
+      this.renderer.setDrawingBufferSize(this.resolution.x, this.resolution.y, this.pixelRatio);
+      this.resizePending = false;
+    }
+    // Consume the most recent pointer sample before submitting this same frame.
+    if (this.pendingHandleMove) this.updateHandleDrag(this.pendingHandleMove, false);
+    this.frameId = null;
+    if (this.anim) this.stepAnim(now);
+    this.updateCamera();
+    if (this.triadDirty || !this.triadRotation.equals(this.quat)) {
+      this.triadDirty = false;
+      this.triadRotation.copy(this.quat);
+      this.drawTriad();
+    }
+    this.render();
+    this.frameStats.frames++;
+    this.frameStats.drawCalls = this.renderer.info.render.calls;
+    this.frameStats.cpuMs = Math.round((performance.now() - start) * 100) / 100;
+    if (this.anim) this.invalidate();
+  };
 
   dispose() {
     this.disposed = true;
+    this.resizeObserver.disconnect();
+    window.removeEventListener("resize", this.resize);
+    if (this.frameId !== null) cancelAnimationFrame(this.frameId);
+    this.clearGhostPreview();
+    for (const mesh of [this.handleShaft, this.handleCone, this.handleHitMesh]) mesh.geometry.dispose();
+    this.handleShaft.material.dispose();
+    this.handleHitMesh.material.dispose();
     this.assemblyLayer.dispose();
     this.renderer.dispose();
   }
@@ -904,6 +955,12 @@ export class Viewport {
   }
 
   setVisibility(patch: Partial<ViewportVisibility>) {
+    const ids = patch.hiddenIds;
+    const current = this.visibility.hiddenIds;
+    const idsChanged = ids && (ids.size !== current.size || [...ids].some(id => !current.has(id)));
+    const rebuild = idsChanged ||
+      (patch.sketches !== undefined && patch.sketches !== this.visibility.sketches) ||
+      (patch.shadedContours !== undefined && patch.shadedContours !== this.visibility.shadedContours);
     if (patch.hiddenIds !== undefined) {
       this.visibility.hiddenIds = new Set(patch.hiddenIds);
     }
@@ -913,7 +970,7 @@ export class Viewport {
     this.grid.visible = !!this.snap?.sketch && this.visibility.grid;
     this.originGroup.visible = this.visibility.origin;
     this.syncPlaneAndAxisVisibility();
-    if (this.snap) {
+    if (rebuild && this.snap && !this.isAssemblyMode()) {
       this.rebuildSketch(this.snap);
     }
     this.applyStyle();
@@ -1059,7 +1116,7 @@ export class Viewport {
       this.lastX = e.clientX;
       this.lastY = e.clientY;
       this.moved = 0;
-      const ev = this.canvasEvent(e);
+      const ev = this.canvasEvent(e, x, y);
 
       // Middle mouse button OR Alt+LMB navigation
       if (e.button === 1 || (e.button === 0 && e.altKey && !this.snap?.sketch)) {
@@ -1109,6 +1166,8 @@ export class Viewport {
         }
         // 2) Instant3D / Feature Drag Handle
         if (this.activeHandle && this.hitTestFeatureHandle(x, y)) {
+          this.anim = null;
+          this.host.onFeatureHandleStart?.();
           this.draggingHandle = {
             spec: this.activeHandle,
             startVal: this.activeHandle.value,
@@ -1175,6 +1234,11 @@ export class Viewport {
     });
 
     canvas.addEventListener("pointermove", (e) => {
+      if (this.draggingHandle) {
+        this.pendingHandleMove = e;
+        this.invalidate();
+        return;
+      }
       const rect = canvas.getBoundingClientRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
@@ -1183,11 +1247,6 @@ export class Viewport {
       this.lastX = e.clientX;
       this.lastY = e.clientY;
       this.moved += Math.abs(dx) + Math.abs(dy);
-
-      const ev = this.canvasEvent(e);
-      const worldPt = this.computeCursorWorld(x, y);
-      this.lastPointer = { x, y, clientX: e.clientX, clientY: e.clientY, world: worldPt, sketch: ev.sketch };
-      this.host.onCursor(ev.sketch, worldPt, ev);
 
       if (this.navMode !== "none") {
         this.applyNavDrag(dx, dy, x, y);
@@ -1212,6 +1271,7 @@ export class Viewport {
         this.triadDrag.lastDist = dist;
         this.assemblyLayer.setTriadOffset(this.triadDrag.dir, dist);
         this.handleCalloutEl.style.display = "block";
+        this.handleCalloutEl.style.transform = "translate(12px,-50%)";
         this.handleCalloutEl.style.left = `${x}px`;
         this.handleCalloutEl.style.top = `${y}px`;
         const sign = dist >= 0 ? "+" : "";
@@ -1244,16 +1304,6 @@ export class Viewport {
         }
       }
 
-      if (this.draggingHandle) {
-        const nextVal = this.computeHandleDragValue(this.draggingHandle, x, y);
-        this.activeHandle = { ...this.draggingHandle.spec, value: nextVal };
-        this.buildHandleVisual(this.activeHandle);
-        this.updateHandleCallout(x, y, this.activeHandle);
-        this.host.onFeatureHandleDrag?.(this.activeHandle.id, nextVal, false);
-        this.invalidate();
-        return;
-      }
-
       if (this.boxDrag) {
         this.boxDrag.curX = x;
         this.boxDrag.curY = y;
@@ -1266,7 +1316,14 @@ export class Viewport {
         }
       }
 
-      this.updateHover(x, y, ev);
+      const ev = this.canvasEvent(e, x, y);
+      // Reuse the same surface ray for the coordinate readout and face hover.
+      const surface = ev.sketch ? undefined : this.pick(x, y);
+      const worldPt = this.computeCursorWorld(x, y, ev.sketch, surface);
+      this.lastPointer = { x, y, clientX: e.clientX, clientY: e.clientY, world: worldPt, sketch: ev.sketch };
+      this.host.onCursor(ev.sketch, worldPt, ev);
+
+      this.updateHover(x, y, surface);
       this.host.onCanvasMove(ev);
     });
 
@@ -1276,10 +1333,14 @@ export class Viewport {
       } catch {
         // Ignore if not captured
       }
+      if (this.draggingHandle) {
+        this.updateHandleDrag(e, true);
+        return;
+      }
       const rect = canvas.getBoundingClientRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
-      const ev = this.canvasEvent(e);
+      const ev = this.canvasEvent(e, x, y);
 
       if (this.navMode !== "none") {
         this.navMode = "none";
@@ -1327,18 +1388,6 @@ export class Viewport {
         }
       }
 
-      if (this.draggingHandle) {
-        const finalVal = this.computeHandleDragValue(this.draggingHandle, x, y);
-        const id = this.draggingHandle.spec.id;
-        this.activeHandle = { ...this.draggingHandle.spec, value: finalVal };
-        this.draggingHandle = null;
-        this.handleCalloutEl.style.display = "none";
-        this.buildHandleVisual(this.activeHandle);
-        this.host.onFeatureHandleDrag?.(id, finalVal, true);
-        this.invalidate();
-        return;
-      }
-
       if (this.boxDrag) {
         const box = this.boxDrag;
         this.boxDrag = null;
@@ -1363,6 +1412,17 @@ export class Viewport {
       this.host.onCanvasUp(ev);
     });
 
+    const cancelHandle = () => {
+      const drag = this.draggingHandle;
+      if (!drag) return;
+      this.pendingHandleMove = this.draggingHandle = null;
+      this.handleCalloutEl.style.display = "none";
+      this.setFeatureHandle(drag.spec);
+      this.transformPreview(drag.spec);
+      this.host.onFeatureHandleDrag?.(drag.spec.id, drag.startVal, true);
+    };
+    canvas.addEventListener("pointercancel", cancelHandle);
+    canvas.addEventListener("lostpointercapture", cancelHandle);
     canvas.addEventListener("pointerleave", () => {
       if (this.navMode === "none" && !this.draggingHandle) {
         this.clearHover();
@@ -1376,6 +1436,7 @@ export class Viewport {
       "wheel",
       (e) => {
         e.preventDefault();
+        if (this.draggingHandle) return;
         this.anim = null;
         const rect = canvas.getBoundingClientRect();
         const x = e.clientX - rect.left;
@@ -1425,7 +1486,6 @@ export class Viewport {
       this.target.copy(this.orbitPivot).add(offset);
       this.quat.premultiply(qStep).normalize();
       this.orbitPivotMesh.position.copy(this.orbitPivot);
-      this.silhouetteDirty = true;
       this.invalidate();
       return;
     }
@@ -1445,19 +1505,17 @@ export class Viewport {
       const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.quat);
       const qRoll = new THREE.Quaternion().setFromAxisAngle(fwd, dx * 0.007);
       this.quat.premultiply(qRoll).normalize();
-      this.silhouetteDirty = true;
       this.invalidate();
     }
   }
 
   panByPixels(dx: number, dy: number) {
-    const h = Math.max(1, this.canvas.clientHeight);
+    const h = this.resolution.y;
     const fovRad = THREE.MathUtils.degToRad(this.camera.fov);
     const worldPerPx = (2 * this.distance * Math.tan(fovRad / 2)) / h;
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.quat);
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.quat);
     this.target.addScaledVector(right, -dx * worldPerPx).addScaledVector(up, dy * worldPerPx);
-    this.silhouetteDirty = true;
     this.invalidate();
   }
 
@@ -1468,8 +1526,8 @@ export class Viewport {
     if (Math.abs(actualFactor - 1) < 1e-6) return;
 
     this.updateCamera();
-    const w = Math.max(1, this.canvas.clientWidth);
-    const h = Math.max(1, this.canvas.clientHeight);
+    const w = this.resolution.x;
+    const h = this.resolution.y;
     const ndc = new THREE.Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1);
     this.raycaster.setFromCamera(ndc, this.camera);
     const ray = this.raycaster.ray;
@@ -1509,7 +1567,6 @@ export class Viewport {
       this.distance = newDist;
     }
 
-    this.silhouetteDirty = true;
     this.invalidate();
   }
 
@@ -1517,8 +1574,8 @@ export class Viewport {
     const rw = Math.abs(x1 - x0);
     const rh = Math.abs(y1 - y0);
     if (rw < 8 || rh < 8) return;
-    const w = Math.max(1, this.canvas.clientWidth);
-    const h = Math.max(1, this.canvas.clientHeight);
+    const w = this.resolution.x;
+    const h = this.resolution.y;
     const cx = (x0 + x1) / 2;
     const cy = (y0 + y1) / 2;
     this.pushViewHistory();
@@ -1758,15 +1815,13 @@ export class Viewport {
   // ---- Coordinate & Picking Helpers ----
 
   private toNDC(x: number, y: number): THREE.Vector2 {
-    const w = Math.max(1, this.canvas.clientWidth);
-    const h = Math.max(1, this.canvas.clientHeight);
+    this.updateCamera();
+    const w = this.resolution.x;
+    const h = this.resolution.y;
     return new THREE.Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1);
   }
 
-  private canvasEvent(e: PointerEvent): CanvasEvent {
-    const rect = this.canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
+  private canvasEvent(e: PointerEvent, x: number, y: number): CanvasEvent {
     return {
       x, y,
       sketch: this.sketchPoint(x, y),
@@ -1779,16 +1834,12 @@ export class Viewport {
     };
   }
 
-  private computeCursorWorld(x: number, y: number): Vec3 | null {
-    if (this.sketchBasis && this.sketchPlane) {
-      const p = this.sketchPoint(x, y);
-      if (p) {
-        const w = this.sketchBasis.origin.clone().addScaledVector(this.sketchBasis.x, p.x).addScaledVector(this.sketchBasis.y, p.y);
-        return { x: w.x, y: w.y, z: w.z };
-      }
+  private computeCursorWorld(x: number, y: number, p: Vec2 | null, surface?: PickResult | null): Vec3 | null {
+    if (this.sketchBasis && p) {
+      const w = this.sketchBasis.origin.clone().addScaledVector(this.sketchBasis.x, p.x).addScaledVector(this.sketchBasis.y, p.y);
+      return { x: w.x, y: w.y, z: w.z };
     }
-    const hit = this.pick(x, y);
-    if (hit) return hit.point;
+    if (surface) return surface.point;
     const ndc = this.toNDC(x, y);
     this.raycaster.setFromCamera(ndc, this.camera);
     const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(new THREE.Vector3(0, 0, -1).applyQuaternion(this.quat).negate(), this.target);
@@ -1842,7 +1893,7 @@ export class Viewport {
         const pb = this.project(vb);
         if (pa.behind && pb.behind) continue;
         const res = segClosest2D({ x, y }, pa, pb);
-        if (res.d >= tol) continue;
+        if (res.d >= tol || (best && res.d >= best.d)) continue;
         const pt3 = va.clone().lerp(vb, res.t);
         if (opaque && !this.isPointVisible(res.cx, res.cy, pt3)) continue;
         if (!best || res.d < best.d) {
@@ -1866,17 +1917,16 @@ export class Viewport {
     let best: { bodyId: string; id: string; point: Vec3; distance: number; d: number } | null = null;
     for (const b of this.bodyCache) {
       if (b.hidden || this.visibility.hiddenIds.has(b.id)) continue;
+      const w = new THREE.Vector3();
       for (let i = 0; i < b.vertices.length; i++) {
         const v = b.vertices[i]!;
-        const w = new THREE.Vector3(v.x, v.y, v.z);
+        w.copy(v);
         const p = this.project(w);
         if (p.behind) continue;
         const d = Math.hypot(p.x - x, p.y - y);
-        if (d >= tol) continue;
+        if (d >= tol || (best && d >= best.d)) continue;
         if (opaque && !this.isPointVisible(p.x, p.y, w)) continue;
-        if (!best || d < best.d) {
-          best = { bodyId: b.id, id: `${b.id}:v${i}`, point: v, distance: this.camera.position.distanceTo(w), d };
-        }
+        best = { bodyId: b.id, id: `${b.id}:v${i}`, point: v, distance: this.camera.position.distanceTo(w), d };
       }
     }
     return best;
@@ -1923,6 +1973,10 @@ export class Viewport {
   }
 
   pickAt(x: number, y: number, filter: SelectionFilter = this.selectionFilter): ViewportPick | null {
+    return this.resolvePick(x, y, filter);
+  }
+
+  private resolvePick(x: number, y: number, filter: SelectionFilter, surface?: PickResult | null): ViewportPick | null {
     const makeNone = (): ViewportPick | null => null;
     const allow = (k: SelectionKind) =>
       filter === "all" ||
@@ -2061,7 +2115,7 @@ export class Viewport {
       if (borderHit) return borderHit;
     }
     if (allow("face") || allow("body")) {
-      const f = this.pick(x, y);
+      const f = surface === undefined ? this.pick(x, y) : surface;
       if (f) {
         return {
           kind: filter === "body" ? "body" : "face",
@@ -2141,7 +2195,16 @@ export class Viewport {
     return null;
   }
 
+  private setHandleHovered(hovered: boolean) {
+    if (this.handleHovered === hovered) return;
+    this.handleHovered = hovered;
+    this.handleShaft.material.color.set(hovered ? "#ff9f2e" : "#1f74d1");
+    if (!this.zoomToAreaMode) this.canvas.style.cursor = hovered ? "ns-resize" : "";
+    this.invalidate();
+  }
+
   private clearHover() {
+    this.setHandleHovered(false);
     this.lastHoverPick = null;
     this.hoverFaceMesh.visible = false;
     this.hoverEdge.visible = false;
@@ -2154,7 +2217,7 @@ export class Viewport {
     this.invalidate();
   }
 
-  private updateHover(x: number, y: number, _ev: CanvasEvent) {
+  private updateHover(x: number, y: number, surface?: PickResult | null) {
     if (this.snap?.sketch) {
       if (this.hoverFaceMesh.visible || this.hoverEdge.visible || this.hoverVertex.visible || this.hoverPlaneKey !== null) {
         this.hoverFaceMesh.visible = false;
@@ -2169,8 +2232,7 @@ export class Viewport {
 
     // Handle hover cursor
     if (this.activeHandle && this.hitTestFeatureHandle(x, y)) {
-      this.canvas.style.cursor = "ns-resize";
-      if (this.handleVisualMat) this.handleVisualMat.color.set("#ff9f2e");
+      this.setHandleHovered(true);
       return;
     }
     if (this.isAssemblyMode() && this.assemblyLayer.hasExplodeTriad()) {
@@ -2189,11 +2251,17 @@ export class Viewport {
     if (!this.zoomToAreaMode && this.canvas.style.cursor !== "") {
       this.canvas.style.cursor = "";
     }
-    if (this.handleVisualMat) this.handleVisualMat.color.set("#1f74d1");
+    this.setHandleHovered(false);
 
-    const hit = this.pickAt(x, y);
+    const previous = this.lastHoverPick;
+    const hit = this.resolvePick(x, y, this.selectionFilter, surface);
     this.lastHoverPick = hit;
     this.host.onHoverChange?.(hit);
+    if (!hit && !this.hoverFaceMesh.visible && !this.hoverEdge.visible && !this.hoverVertex.visible && !this.hoverPlaneKey) return;
+    // Assembly poses can move under a stable ID. Only reuse part highlights.
+    if (!this.isAssemblyMode() && hit && previous?.kind === hit.kind &&
+        previous.bodyId === hit.bodyId && previous.id === hit.id && previous.faceId === hit.faceId &&
+        previous.vertex === hit.vertex && previous.edgeRef?.a === hit.edgeRef?.a) return;
 
     this.hoverFaceMesh.visible = false;
     this.hoverEdge.visible = false;
@@ -2486,9 +2554,15 @@ export class Viewport {
   }
 
   setSnapshot(snap: SnapshotEx) {
+    if (snap === this.snap) {
+      this.invalidate();
+      return;
+    }
+    const sameDocument = this.snap?.docId === snap.docId;
     const prevBodies = this.snap?.bodies;
     const prevDocType = this.lastDocType;
     const nextDocType = snap.docType || "part";
+    this.lastHoverPick = null;
     this.snap = snap;
     this.lastDocType = nextDocType;
 
@@ -2539,7 +2613,7 @@ export class Viewport {
 
     const switchedBackToPart = prevDocType !== "part";
     const skipBodies =
-      !switchedBackToPart &&
+      sameDocument && !switchedBackToPart &&
       (((snap.bodiesOmitted || snap.bodiesUnchanged) && prevBodies !== undefined) ||
         (snap.bodyRev !== undefined && snap.bodyRev === this.lastBodyRev && prevBodies !== undefined));
 
@@ -2552,6 +2626,9 @@ export class Viewport {
     }
     this.rebuildRefGeometry(snap);
     this.rebuildSketch(snap);
+    if (!skipBodies && (!sameDocument || !prevBodies?.length) && snap.bodies?.length && !snap.sketch) {
+      this.fit("all", false);
+    }
     this.resizePlanesToScene();
     this.syncPlaneAndAxisVisibility();
     for (const cb of this.snapshotHooks) cb(snap);
@@ -2732,7 +2809,9 @@ export class Viewport {
     let silhouetteLines: THREE.LineSegments | null = null;
     if (topo.smoothEdges.length > 0) {
       const sGeo = new THREE.BufferGeometry();
-      sGeo.setAttribute("position", new THREE.Float32BufferAttribute([], 3));
+      const positions = new THREE.BufferAttribute(new Float32Array(topo.smoothEdges.length * 6), 3);
+      sGeo.setAttribute("position", positions.setUsage(THREE.DynamicDrawUsage));
+      sGeo.setDrawRange(0, 0);
       silhouetteLines = new THREE.LineSegments(
         sGeo,
         new THREE.LineBasicMaterial({ color: "#2c343d", transparent: true, opacity: 0.9 }),
@@ -2760,6 +2839,7 @@ export class Viewport {
   }
 
   setDisplayStyle(style: DisplayStyle) {
+    if (this.style === style) return;
     this.style = style;
     this.applyStyle();
     this.invalidate();
@@ -2774,6 +2854,8 @@ export class Viewport {
       const app = this.bodyAppearances.get(b.id) ?? b.appearance;
       const isHidden = b.hidden || app?.visible === false || this.visibility.hiddenIds.has(b.id);
       const mat = b.mesh.material as THREE.MeshStandardMaterial;
+      const wasTransparent = mat.transparent;
+      const wasClipped = !!mat.clippingPlanes;
 
       b.mesh.visible = !isHidden && this.style !== "wire";
       if (b.stencilBack) {
@@ -2811,7 +2893,7 @@ export class Viewport {
         mat.opacity = opacity;
       }
       mat.clippingPlanes = clipPlanes;
-      mat.needsUpdate = true;
+      if (wasClipped !== !!clipPlanes || wasTransparent !== mat.transparent) mat.needsUpdate = true;
 
       if (b.sharpEdges) {
         const wasClipped = !!b.sharpEdges.material.clippingPlanes;
@@ -2829,6 +2911,7 @@ export class Viewport {
         if (wasClipped !== !!clipPlanes) hmat.needsUpdate = true;
       }
       if (b.silhouetteLines) {
+        if (!b.silhouetteLines.visible && !isHidden) this.silhouetteDirty = true;
         b.silhouetteLines.visible = !isHidden && this.style !== "shaded";
         const smat = b.silhouetteLines.material as THREE.LineBasicMaterial;
         const wasClipped = !!smat.clippingPlanes;
@@ -2855,28 +2938,28 @@ export class Viewport {
   }
 
   private updateSilhouettes() {
-    if (!this.silhouetteDirty || this.style === "shaded") return;
+    if (!this.silhouetteDirty || this.style === "shaded" || this.isAssemblyMode()) return;
     this.silhouetteDirty = false;
     const cam = this.camera.position;
     for (const b of this.bodyCache) {
-      if (!b.silhouetteLines || b.smoothEdges.length === 0) continue;
-      const arr: number[] = [];
+      if (!b.silhouetteLines?.visible) continue;
+      const geometry = b.silhouetteLines.geometry;
+      const positions = geometry.getAttribute("position") as THREE.BufferAttribute;
+      let count = 0;
       for (const e of b.smoothEdges) {
         const vx = cam.x - e.ax, vy = cam.y - e.ay, vz = cam.z - e.az;
         const d1 = e.n1x * vx + e.n1y * vy + e.n1z * vz;
         const d2 = e.n2x * vx + e.n2y * vy + e.n2z * vz;
         if ((d1 >= 0) !== (d2 >= 0)) {
-          arr.push(e.ax, e.ay, e.az, e.bx, e.by, e.bz);
+          positions.setXYZ(count++, e.ax, e.ay, e.az);
+          positions.setXYZ(count++, e.bx, e.by, e.bz);
         }
       }
-      const g = new THREE.BufferGeometry();
-      if (arr.length >= 6) {
-        g.setAttribute("position", new THREE.Float32BufferAttribute(arr, 3));
-        b.silhouetteLines.geometry.dispose();
-        b.silhouetteLines.geometry = g;
-      } else {
-        b.silhouetteLines.geometry.dispose();
-        b.silhouetteLines.geometry = g;
+      geometry.setDrawRange(0, count);
+      if (count > 0) {
+        positions.clearUpdateRanges();
+        positions.addUpdateRange(0, count * 3);
+        positions.needsUpdate = true;
       }
     }
   }
@@ -2934,6 +3017,9 @@ export class Viewport {
   // ---- Feature Translucent Ghost Preview & Instant3D Drag Handle ----
 
   setGhostPreview(preview: FeaturePreviewSpec | null) {
+    this.previewGroup.matrix.identity();
+    this.previewGroup.matrixWorldNeedsUpdate = true;
+    this.previewDepth = preview?.handle?.value ?? 0;
     for (const c of [...this.previewGroup.children]) {
       const obj = c as THREE.Mesh | THREE.LineSegments;
       obj.geometry?.dispose();
@@ -2979,7 +3065,11 @@ export class Viewport {
       if (b.edges && b.edges.length >= 6) {
         const eg = new THREE.BufferGeometry();
         eg.setAttribute("position", new THREE.Float32BufferAttribute(b.edges, 3));
-        const lines = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: edgeColor, transparent: true, opacity: 0.9 }));
+        const lines = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({
+          // The cutting tool is often completely inside the solid.
+          color: edgeColor, transparent: true, opacity: isCut ? 0.75 : 0.9,
+          depthTest: !isCut, depthWrite: false,
+        }));
         lines.renderOrder = 8;
         this.previewGroup.add(lines);
       }
@@ -2996,78 +3086,100 @@ export class Viewport {
 
   setFeatureHandle(handle: FeatureHandleSpec | null) {
     this.activeHandle = handle;
-    this.buildHandleVisual(handle);
+    this.handleGroup.visible = !!handle;
+    if (!handle) {
+      this.setHandleHovered(false);
+      this.pendingHandleMove = this.draggingHandle = null;
+      this.handleCalloutEl.style.display = "none";
+    } else {
+      this.positionHandle(handle);
+    }
     this.invalidate();
   }
 
-  private buildHandleVisual(handle: FeatureHandleSpec | null) {
-    for (const c of [...this.handleGroup.children]) {
-      const m = c as THREE.Mesh;
-      m.geometry?.dispose();
-    }
-    this.handleVisualMat?.dispose();
-    this.handleVisualMat = null;
-    this.handleHitMesh = null;
-    this.handleGroup.clear();
-
-    if (!handle) {
-      this.handleCalloutEl.style.display = "none";
-      return;
-    }
-
-    const origin = new THREE.Vector3(handle.origin.x, handle.origin.y, handle.origin.z);
-    const dir = new THREE.Vector3(handle.dir.x, handle.dir.y, handle.dir.z).normalize();
+  private positionHandle(handle: FeatureHandleSpec) {
+    const origin = new THREE.Vector3().copy(handle.origin);
+    const dir = new THREE.Vector3().copy(handle.dir).normalize();
     if (dir.lengthSq() < 0.1) dir.set(0, 0, 1);
-
-    const tip = origin.clone().addScaledVector(dir, handle.value);
     const scale = clamp(this.distance * 0.045, 4, 24);
-    const mat = new THREE.MeshBasicMaterial({ color: "#1f74d1", depthTest: false, transparent: true, opacity: 0.95 });
-    this.handleVisualMat = mat;
+    this.handleShaft.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+    this.handleShaft.position.copy(origin).addScaledVector(dir, handle.value * 0.5);
+    this.handleShaft.scale.set(scale, Math.abs(handle.value), scale);
+    this.handleCone.quaternion.copy(this.handleShaft.quaternion);
+    this.handleCone.position.copy(origin).addScaledVector(dir, handle.value + scale * 0.45);
+    this.handleCone.scale.setScalar(scale);
+    this.handleHitMesh.position.copy(this.handleCone.position);
+    this.handleHitMesh.scale.setScalar(scale);
+  }
 
-    // Arrow shaft
-    const shaftLen = Math.max(scale * 1.4, Math.abs(handle.value));
-    const shaftMid = origin.clone().addScaledVector(dir, Math.sign(handle.value || 1) * shaftLen * 0.5);
-    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(scale * 0.09, scale * 0.09, shaftLen, 10), mat);
-    shaft.quaternion.copy(q);
-    shaft.position.copy(shaftMid);
-    shaft.renderOrder = 22;
+  private updateHandleDrag(event: PointerEvent, done: boolean) {
+    this.pendingHandleMove = null;
+    const drag = this.draggingHandle;
+    if (!drag) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left, y = event.clientY - rect.top;
+    const value = this.computeHandleDragValue(drag, x, y);
+    const handle = { ...drag.spec, value };
+    const changed = value !== this.activeHandle?.value;
+    if (done) {
+      this.draggingHandle = null;
+      this.handleCalloutEl.style.display = "none";
+    } else {
+      this.updateHandleCallout(x, y, handle);
+    }
+    if (changed || done) {
+      this.setFeatureHandle(handle);
+      this.transformPreview(handle);
+      this.host.onFeatureHandleDrag?.(handle.id, value, done);
+    }
+  }
 
-    // Cone tip
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(scale * 0.34, scale * 0.9, 14), mat);
-    cone.quaternion.copy(q);
-    cone.position.copy(tip).addScaledVector(dir, scale * 0.45);
-    cone.renderOrder = 22;
-
-    // Invisible larger hit sphere around cone for easy grabbing
-    const hitSphere = new THREE.Mesh(
-      new THREE.SphereGeometry(scale * 0.9, 10, 8),
-      new THREE.MeshBasicMaterial({ visible: false }),
+  // Stretch only the kernel's extrusion tool along its world-space normal.
+  // Anchor the opposite cap for two directions, or the sketch for symmetric
+  // extrusions. Always use the original mesh depth, never accumulate deltas.
+  private transformPreview(handle: FeatureHandleSpec) {
+    if (handle.fixedDepth === undefined || this.previewDepth <= 0) return;
+    const n = new THREE.Vector3().copy(handle.dir).normalize();
+    const delta = (handle.value - this.previewDepth) / (this.previewDepth + handle.fixedDepth);
+    const offset = (handle.fixedDepth - n.dot(handle.origin)) * delta;
+    const { x, y, z } = n;
+    this.previewGroup.matrix.set(
+      1 + delta*x*x, delta*x*y, delta*x*z, offset*x,
+      delta*y*x, 1 + delta*y*y, delta*y*z, offset*y,
+      delta*z*x, delta*z*y, 1 + delta*z*z, offset*z,
+      0, 0, 0, 1,
     );
-    hitSphere.position.copy(cone.position);
-    this.handleHitMesh = hitSphere;
-
-    this.handleGroup.add(shaft, cone, hitSphere);
+    this.previewGroup.matrixWorldNeedsUpdate = true;
   }
 
   private hitTestFeatureHandle(x: number, y: number): boolean {
-    if (!this.handleHitMesh || !this.activeHandle) return false;
+    if (!this.activeHandle) return false;
     const ndc = this.toNDC(x, y);
+    this.handleHitMesh.updateWorldMatrix(true, false);
     this.raycaster.setFromCamera(ndc, this.camera);
     return this.raycaster.intersectObject(this.handleHitMesh, false).length > 0;
   }
 
   private computeHandleDragValue(drag: { spec: FeatureHandleSpec; startVal: number; startPointer: { x: number; y: number } }, x: number, y: number): number {
-    const o = new THREE.Vector3(drag.spec.origin.x, drag.spec.origin.y, drag.spec.origin.z);
-    const d = new THREE.Vector3(drag.spec.dir.x, drag.spec.dir.y, drag.spec.dir.z).normalize();
-    const p0 = this.project(o);
-    const p1 = this.project(o.clone().addScaledVector(d, 20));
-    const axisScreen = new THREE.Vector2(p1.x - p0.x, p1.y - p0.y);
-    const pxPer20 = axisScreen.length();
-    if (pxPer20 < 1) return drag.startVal;
-    const dir2 = axisScreen.normalize();
-    const deltaPx = (x - drag.startPointer.x) * dir2.x + (y - drag.startPointer.y) * dir2.y;
-    const deltaWorld = (deltaPx / pxPer20) * 20;
+    const dx = x - drag.startPointer.x, dy = y - drag.startPointer.y;
+    if (dx === 0 && dy === 0) return drag.startVal;
+    this.updateCamera();
+    // Invert the projected axis at the cone, preserving the grab offset.
+    // Perspective changes the screen distance per mm as the tip approaches us.
+    const axis = new THREE.Vector3().copy(drag.spec.dir).normalize();
+    const tip = new THREE.Vector3().copy(drag.spec.origin)
+      .addScaledVector(axis, drag.startVal + this.handleCone.scale.x * 0.45)
+      .applyMatrix4(this.camera.matrixWorldInverse);
+    axis.transformDirection(this.camera.matrixWorldInverse);
+    const focal = this.resolution.y * this.camera.projectionMatrix.elements[5]! / 2;
+    const z = Math.max(this.camera.near, -tip.z);
+    const sx = axis.x + tip.x * axis.z / z;
+    const sy = -axis.y - tip.y * axis.z / z;
+    const length = Math.hypot(sx, sy);
+    // When looking straight down the axis, use a vertical screen ruler.
+    const along = (dx * sx + dy * sy) / Math.max(length, 1e-6);
+    const deltaWorld = length < 0.05 ? -dy * z / focal
+      : along * z / Math.max(1e-6, focal * length + along * axis.z);
     const raw = Math.round((drag.startVal + deltaWorld) * 10) / 10;
     const min = drag.spec.min ?? 0.5;
     const max = drag.spec.max ?? 5000;
@@ -3076,10 +3188,12 @@ export class Viewport {
 
   private updateHandleCallout(x: number, y: number, spec: FeatureHandleSpec) {
     this.handleCalloutEl.style.display = "block";
-    this.handleCalloutEl.style.left = `${x}px`;
-    this.handleCalloutEl.style.top = `${y}px`;
+    this.handleCalloutEl.style.left = "0";
+    this.handleCalloutEl.style.top = "0";
+    this.handleCalloutEl.style.transform = `translate(${x + 12}px, ${y}px) translateY(-50%)`;
     const prefix = spec.label ? `${spec.label} = ` : "";
-    this.handleCalloutEl.textContent = `${prefix}${spec.value.toFixed(1)} ${spec.unit ?? "mm"}`;
+    const text = `${prefix}${spec.value.toFixed(1)} ${spec.unit ?? "mm"}`;
+    if (this.handleCalloutEl.textContent !== text) this.handleCalloutEl.textContent = text;
   }
 
   // ---- Sketch Rendering (Contoured regions, Status Colors, Dim Lines, Glyphs) ----
@@ -3322,9 +3436,8 @@ export class Viewport {
 
   project(p: THREE.Vector3): { x: number; y: number; behind: boolean; ndcZ: number } {
     this.updateCamera();
-    const v = p.clone().project(this.camera);
-    const w = this.canvas.clientWidth;
-    const h = this.canvas.clientHeight;
+    const v = this.projected.copy(p).applyMatrix4(this.viewProjection);
+    const { x: w, y: h } = this.resolution;
     return { x: (v.x * 0.5 + 0.5) * w, y: (-v.y * 0.5 + 0.5) * h, behind: v.z > 1, ndcZ: v.z };
   }
 
@@ -3465,6 +3578,7 @@ export class Viewport {
     if (animate) {
       this.animateTo(toTarget, toQuat, this.distance, "正视于", 260);
     } else {
+      this.anim = null;
       this.target.copy(toTarget);
       this.quat.copy(toQuat);
       this.setViewName("正视于");
@@ -3518,6 +3632,7 @@ export class Viewport {
     if (animate) {
       this.animateTo(this.target.clone(), toQuat, this.distance, label, 260);
     } else {
+      this.anim = null;
       this.quat.copy(toQuat);
       this.setViewName(label);
       this.invalidate();
@@ -3571,8 +3686,6 @@ export class Viewport {
     this.target.lerpVectors(this.anim.fromTarget, this.anim.toTarget, t);
     this.quat.slerpQuaternions(this.anim.fromQuat, this.anim.toQuat, t).normalize();
     this.distance = this.anim.fromDist + (this.anim.toDist - this.anim.fromDist) * t;
-    this.silhouetteDirty = true;
-    this.needsRender = true;
     if (raw >= 1) {
       this.anim = null;
     }
@@ -3685,6 +3798,7 @@ export class Viewport {
       this.pushViewHistory();
       this.animateTo(center, this.quat.clone(), dist, this.viewName, 240);
     } else {
+      this.anim = null;
       this.target.copy(center);
       this.distance = dist;
       this.invalidate();
@@ -3830,8 +3944,7 @@ export class Viewport {
         continue;
       }
       el.style.display = "";
-      el.style.left = `${p.x}px`;
-      el.style.top = `${p.y}px`;
+      el.style.translate = `${p.x}px ${p.y}px`;
     }
   }
 
@@ -3850,8 +3963,7 @@ export class Viewport {
         continue;
       }
       el.style.display = "flex";
-      el.style.left = `${p.x}px`;
-      el.style.top = `${p.y}px`;
+      el.style.translate = `${p.x}px ${p.y}px`;
     }
   }
 
@@ -3876,8 +3988,9 @@ export class Viewport {
         this.planeLayer.appendChild(el);
         this.planeLabelEls.set(p.key, el);
       }
-      el.textContent = p.name;
-      el.className = `lbl plane${this.selectedPlaneKeys.has(p.key) ? " sel" : ""}`;
+      if (el.textContent !== p.name) el.textContent = p.name;
+      const name = `lbl plane${this.selectedPlaneKeys.has(p.key) ? " sel" : ""}`;
+      if (el.className !== name) el.className = name;
       const half = p.size * 0.44;
       const localTop = new THREE.Vector3(0, half, 0).applyQuaternion(p.mesh.quaternion).add(p.mesh.position);
       const pr = this.project(localTop);
@@ -3885,8 +3998,7 @@ export class Viewport {
         el.style.display = "none";
       } else {
         el.style.display = "";
-        el.style.left = `${pr.x}px`;
-        el.style.top = `${pr.y}px`;
+        el.style.translate = `${pr.x}px ${pr.y}px`;
       }
     }
     for (const [k, el] of this.planeLabelEls) {
@@ -3897,6 +4009,13 @@ export class Viewport {
   // ---- Camera Matrix, Resize & Render ----
 
   private updateCamera() {
+    if (this.cameraDistance === this.distance && this.cameraTarget.equals(this.target)
+        && this.camera.quaternion.equals(this.quat)) return;
+    const distanceChanged = this.cameraDistance !== this.distance;
+    this.cameraTarget.copy(this.target);
+    this.cameraDistance = this.distance;
+    this.silhouetteDirty = true;
+    if (distanceChanged && this.activeHandle) this.positionHandle(this.activeHandle);
     const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.quat);
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.quat);
     this.camera.quaternion.copy(this.quat);
@@ -3905,7 +4024,8 @@ export class Viewport {
     this.camera.near = Math.max(0.1, this.distance * 0.002);
     this.camera.far = Math.max(20000, this.distance * 40);
     this.camera.updateMatrixWorld();
-    this.camera.updateProjectionMatrix();
+    if (distanceChanged) this.camera.updateProjectionMatrix();
+    this.viewProjection.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
 
     // Keep az/el approximately synced for legacy inspectors
     const back = fwd.clone().negate();
@@ -3913,17 +4033,23 @@ export class Viewport {
     this.az = Math.atan2(back.x, back.z);
   }
 
-  private resize() {
+  private readonly resize = () => {
     const parent = this.canvas.parentElement;
     if (!parent) return;
     const w = parent.clientWidth, h = parent.clientHeight;
     if (w === 0 || h === 0) return;
-    this.renderer.setSize(w, h, false);
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    if (this.resolution.x === w && this.resolution.y === h && this.pixelRatio === ratio) return;
+    this.pixelRatio = ratio;
+    // Resize the WebGL buffer only once, immediately before painting it.
+    this.resizePending = true;
+    this.triadDirty = true;
     this.resolution.set(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.viewProjection.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
     this.invalidate();
-  }
+  };
 
   private computeTriadDragDistance(
     drag: { center: Vec3; dir: Vec3; startPointer: { x: number; y: number } },
@@ -3954,7 +4080,6 @@ export class Viewport {
 
     this.renderer.clear(true, true, true);
     this.renderer.render(this.bgScene, this.bgCamera);
-    this.renderer.clearDepth();
     this.renderer.render(this.scene, this.camera);
     // Report the frame submitted to WebGL, not the last snapshot requested.
     if (this.snap && !this.renderer.getContext().isContextLost()) {
@@ -4060,7 +4185,6 @@ function buildBodyTopology(b: BodyViewEx) {
   const rawNormals = b.normals;
   const triCount = Math.floor(pos.length / 9);
   const triNormals: THREE.Vector3[] = new Array(triCount);
-  const faceNormalsFlat: number[] = new Array(pos.length);
 
   for (let t = 0; t < triCount; t++) {
     const i = t * 9;
@@ -4074,11 +4198,6 @@ function buildBodyTopology(b: BodyViewEx) {
     else if (rawNormals.length >= i + 3) n.set(rawNormals[i]!, rawNormals[i + 1]!, rawNormals[i + 2]!).normalize();
     else n.set(0, 1, 0);
     triNormals[t] = n;
-    for (let k = 0; k < 3; k++) {
-      faceNormalsFlat[i + k * 3] = n.x;
-      faceNormalsFlat[i + k * 3 + 1] = n.y;
-      faceNormalsFlat[i + k * 3 + 2] = n.z;
-    }
   }
 
   // Vertex welding map + edge adjacency
@@ -4130,7 +4249,8 @@ function buildBodyTopology(b: BodyViewEx) {
       if (n0.dot(n1) >= cosSmooth) {
         triNeighbors[t0]!.push(t1);
         triNeighbors[t1]!.push(t0);
-        smoothEdges.push({
+        // A shared normal can never straddle the silhouette.
+        if (!n0.equals(n1)) smoothEdges.push({
           ax: va.x, ay: va.y, az: va.z,
           bx: vb.x, by: vb.y, bz: vb.z,
           n1x: n0.x, n1y: n0.y, n1z: n0.z,

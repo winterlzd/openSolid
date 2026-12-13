@@ -156,6 +156,8 @@ type mcpMeasureRefArg struct {
 }
 
 type mcpInspectArgs struct {
+	Image      bool               `json:"image,omitempty"`
+	FrameStats bool               `json:"frameStats,omitempty"`
 	ID         string             `json:"id,omitempty"`
 	SketchID   string             `json:"sketchId,omitempty"`
 	What       string             `json:"what"`
@@ -185,11 +187,17 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		bodyIdx = *args.BodyIndex
 	}
 
-	switch strings.ToLower(strings.TrimSpace(args.What)) {
+	what := strings.ToLower(strings.TrimSpace(args.What))
+	if args.Image && what != "state" {
+		return nil, mcp.InvalidParamsError("image requires what=state")
+	}
+	switch what {
+	case "state":
+		return a.inspectState(ctx, args), nil
 	case "", "summary":
 		return mcp.JSONResult(a.compactActiveDoc()), nil
 	case "runtime":
-		return mcp.JSONResult(a.runtimeInfo(ctx)), nil
+		return mcp.JSONResult(a.runtimeInfo(ctx, args.FrameStats)), nil
 	case "dependencies":
 		id := args.ID
 		if id == "" {
@@ -298,10 +306,14 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			a.svc.mu.Unlock()
 			return mcp.ErrorResult(rerr.Error()), nil
 		}
-		out := make([]map[string]any, 0, len(t.partDoc.Features))
+		out := make([]map[string]any, 0, min(limit, len(t.partDoc.Features)))
 		for _, f := range t.partDoc.Features {
 			if args.FeatureID != "" && f.ID != args.FeatureID {
 				continue
+			}
+			if args.Limit > 0 && len(out) == limit {
+				a.svc.mu.Unlock()
+				return mcp.JSONResult(map[string]any{"count": limit, "features": out, "truncated": true}), nil
 			}
 			item := map[string]any{
 				"id":         f.ID,
@@ -353,8 +365,15 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			a.svc.mu.Unlock()
 			return mcp.ErrorResult(rerr.Error()), nil
 		}
-		out := make([]map[string]any, 0, len(t.partDoc.Sketches))
+		out := make([]map[string]any, 0, min(limit, len(t.partDoc.Sketches)))
 		for _, sk := range t.partDoc.Sketches {
+			if args.SketchID != "" && sk.ID != args.SketchID {
+				continue
+			}
+			if args.Limit > 0 && len(out) == limit {
+				a.svc.mu.Unlock()
+				return mcp.JSONResult(map[string]any{"count": limit, "sketches": out, "truncated": true}), nil
+			}
 			ents := make([]map[string]any, 0, len(sk.Entities))
 			for _, e := range sk.Entities {
 				item := map[string]any{"id": e.ID, "kind": string(e.Kind)}
@@ -665,22 +684,26 @@ func collectCompactEdges(tess []*cad.Tessellation, bodyIdx int, featureID string
 // --- 6. manage_feature ---
 
 type mcpManageFeatureArgs struct {
-	Cascade   bool            `json:"cascade,omitempty"`
-	Action    string          `json:"action"`
-	FeatureID string          `json:"featureId,omitempty"`
-	BeforeID  string          `json:"beforeId,omitempty"`
-	Name      string          `json:"name,omitempty"`
-	Visible   *bool           `json:"visible,omitempty"`
-	Kind      string          `json:"kind,omitempty"`
-	Params    json.RawMessage `json:"params,omitempty"`
+	IfRevision *int            `json:"ifRevision,omitempty"`
+	Cascade    bool            `json:"cascade,omitempty"`
+	Action     string          `json:"action"`
+	FeatureID  string          `json:"featureId,omitempty"`
+	BeforeID   string          `json:"beforeId,omitempty"`
+	Name       string          `json:"name,omitempty"`
+	Visible    *bool           `json:"visible,omitempty"`
+	Kind       string          `json:"kind,omitempty"`
+	Params     json.RawMessage `json:"params,omitempty"`
 }
 
-func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
+func (a *mcpAdapter) handleManageFeature(ctx context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
 	args, err := mcp.DecodeArgs[mcpManageFeatureArgs](raw)
 	if err != nil {
 		return nil, err
 	}
 	action := strings.ToLower(strings.TrimSpace(args.Action))
+	if args.IfRevision != nil && action != "update" {
+		return nil, mcp.InvalidParamsError("ifRevision requires action=update")
+	}
 	switch action {
 	case "get":
 		if args.FeatureID == "" {
@@ -696,19 +719,7 @@ func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage)
 		if args.FeatureID == "" {
 			return nil, mcp.InvalidParamsError("featureId is required for action=update")
 		}
-		cur, err := a.svc.GetFeature(args.FeatureID)
-		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
-		}
-		if len(args.Params) > 0 {
-			if err := json.Unmarshal(args.Params, &cur); err != nil {
-				return nil, mcp.InvalidParamsError("invalid params patch: %v", err)
-			}
-		}
-		if _, err := a.svc.UpdateFeature(args.FeatureID, cur); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
-		}
-		return mcp.JSONResult(a.mutationSummary(args.FeatureID)), nil
+		return a.singleStep(ctx, "manage_feature", raw, "修改特征 "+args.FeatureID, args.IfRevision), nil
 
 	case "delete":
 		if args.FeatureID == "" {

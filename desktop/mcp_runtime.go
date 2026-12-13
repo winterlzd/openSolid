@@ -11,7 +11,7 @@ import (
 // Diagnostics are opt-in, read-only and independent of the CAD model. Read
 // only presentation status from our own window. No script or selector comes
 // from an MCP argument. Never hold the workspace lock while awaiting the page.
-func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
+func (a *mcpAdapter) runtimeInfo(ctx context.Context, includeStats bool) map[string]any {
 	info := map[string]any{"platform": runtime.GOOS, "arch": runtime.GOARCH, "occt": exchange.Available(), "viewport": "headless"}
 	appReg.mu.Lock()
 	attached := appReg.svc == a.svc && len(appReg.windows) > 0
@@ -30,6 +30,7 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 			const canvas = document.getElementById("canvas");
 			return {
 				renderer: canvas?.dataset.renderer || "loading",
+				frame: canvas?.openSolidFrame || null,
 				width: canvas?.width || 0, height: canvas?.height || 0,
 				revision: Number(canvas?.dataset.revision || 0),
 				docId: canvas?.dataset.doc || "",
@@ -41,6 +42,11 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 		info["viewport"] = "pending"
 	} else if frame, ok := status.(map[string]any); ok {
 		info["viewport"] = frame["renderer"]
+		if includeStats && frame["renderer"] == "webgl2" {
+			if stats := compactFrameStats(frame["frame"]); stats != nil {
+				info["frame"] = stats
+			}
+		}
 		for _, key := range []string{"width", "height", "revision", "docId", "features"} {
 			info[key] = frame[key]
 		}

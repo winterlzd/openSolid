@@ -903,3 +903,28 @@ func TestBatchProtocolHeaderAndDeleteClosesSSE(t *testing.T) {
 	}
 }
 
+func TestToolContentNegotiation(t *testing.T) {
+	s := newTestServer(t)
+	s.AddTool(Tool{Name: "view", InputSchema: map[string]any{"type": "object"}}, func(_ context.Context, _ json.RawMessage) (*ToolResult, error) {
+		res := CompactResult(map[string]int{"revision": 3})
+		res.Content = append(res.Content, ContentBlock{Type: "image", Data: "YWJj", MimeType: "image/jpeg"})
+		return res, nil
+	})
+	url := startTestServer(t, s)
+	for _, version := range SupportedProtocolVersions {
+		resp, _ := postRPC(t, url, "", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": version}})
+		for _, name := range []string{"echo", "view"} {
+			_, raw := postRPC(t, url, resp.Header.Get(headerSessionID), map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": map[string]any{"name": name, "arguments": map[string]any{"msg": "a"}}})
+			var r struct {
+				Result ToolResult `json:"result"`
+			}
+			if json.Unmarshal(raw, &r) != nil || len(r.Result.Content) == 0 || (r.Result.StructuredContent != nil) != (name == "echo" && version == ProtocolVersion20250618) {
+				t.Fatal(string(raw))
+			}
+			blocks := r.Result.Content
+			if name == "view" && (len(blocks) != 2 || blocks[0].Text != `{"revision":3}` || blocks[1].Type != "image" || blocks[1].MimeType != "image/jpeg" || blocks[1].Data != "YWJj" || strings.Count(string(raw), "YWJj") != 1) {
+				t.Fatal(string(raw))
+			}
+		}
+	}
+}

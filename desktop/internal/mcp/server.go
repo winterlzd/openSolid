@@ -924,6 +924,13 @@ func (s *Server) dispatchRequest(ctx context.Context, req *JSONRPCRequest, sess 
 		if rpcErr != nil {
 			return errorResponse(id, rpcErr), nil
 		}
+		// Older protocols only define content blocks. Keep the original
+		// result immutable in case a handler caches it.
+		if sess != nil && sess.getProtocolVersion() != ProtocolVersion20250618 && res.StructuredContent != nil {
+			legacy := *res
+			legacy.StructuredContent = nil
+			res = &legacy
+		}
 		return resultResponse(id, res), nil
 
 	case "resources/list":

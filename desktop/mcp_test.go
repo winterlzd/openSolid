@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
@@ -672,6 +673,8 @@ func TestMCPAssemblyDrawingAndLiveGUISync(t *testing.T) {
 	var seenRevs []int
 	var seenBodyRevs = map[string]int{}
 	svc.enableGUI(func(snap Snapshot) {
+		// Exercise the Windows sync path without a native menu or an open window.
+		syncUI(snap, true)
 		mu.Lock()
 		seenRevs = append(seenRevs, snap.Revision)
 		seenBodyRevs[snap.DocID] = snap.BodyRev
@@ -1376,4 +1379,147 @@ func TestMCPComponentConfigurationsAndBOM(t *testing.T) {
 	if len(rows) != 2 || rows[1].(map[string]any)["configurationId"] != "cfg19" || num(drw, "balloonCount") != 2 {
 		t.Fatal("wrong drawing bill", drw)
 	}
+}
+
+func TestMCPFrameStats(t *testing.T) {
+	c := referenceClient(t, newSolid())
+	info := c.mustTool("inspect", map[string]any{"what": "runtime", "frameStats": true})
+	if info["viewport"] != "headless" || info["frame"] != nil {
+		t.Fatalf("headless server reported rendering: %v", info)
+	}
+	frame := map[string]any{"frames": 17.0, "drawCalls": 5.0, "cpuMs": 0.75, "positions": []int{1, 2, 3}}
+	stats := compactFrameStats(frame)
+	if len(stats) != 3 || stats["frames"] != 17 || stats["drawCalls"] != 5 || stats["cpuMs"] != 0.75 {
+		t.Fatalf("unexpected frame stats: %v", stats)
+	}
+	frame["frames"] = []int{1}
+	if compactFrameStats(frame) != nil {
+		t.Fatal("accepted non-numeric frame data")
+	}
+}
+
+func TestMCPLiveStepsAndCompactState(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	var revisions []int
+	var counts []int
+	var mu sync.Mutex
+	s.enableGUI(func(snap Snapshot) {
+		mu.Lock()
+		defer mu.Unlock()
+		revisions = append(revisions, snap.Revision)
+		counts = append(counts, len(snap.Features))
+	})
+	start := c.mustTool("inspect", map[string]any{"what": "state"})
+	box := map[string]any{"type": "primitive", "kind": "box", "width": 80, "height": 60, "depth": 12}
+	cut := map[string]any{"type": "primitive", "params": map[string]any{"kind": "cylinder", "radius": 8, "depth": 16, "op": "cut"}}
+	live := c.mustTool("build_part", map[string]any{"mode": "live", "newPart": true, "ifRevision": start["revision"], "ops": []any{box, cut}})
+	if num(live, "rendered") != 0 || num(live, "executed") != 2 || live["check"] != nil {
+		t.Fatal(live)
+	}
+	mu.Lock()
+	ok := len(counts) == 3 && counts[1] == 1 && counts[2] == 2 && revisions[1] < revisions[2]
+	mu.Unlock()
+	if !ok {
+		t.Fatalf("missing intermediate snapshot: %v %v", counts, revisions)
+	}
+	recent := c.mustTool("inspect", map[string]any{"what": "state"})["recent"].([]any)
+	rect := recent[0].(map[string]any)
+	if rect["profile"] != "rect" || fmt.Sprint(rect["size"]) != "[80 60]" || fmt.Sprint(rect["center"]) != "[0 0 0]" {
+		t.Fatal(rect)
+	}
+	id := live["createdIds"].([]any)[1]
+	state, failed, body := c.callTool("inspect", map[string]any{"what": "state", "limit": 1})
+	if failed || len(body) > 480 || state["truncated"] != true || state["imageStatus"] != nil || state["revision"] != live["summary"].(map[string]any)["revision"] {
+		t.Fatal(body)
+	}
+	last := state["recent"].([]any)[0].(map[string]any)
+	if last["id"] != id || last["op"] != "cut" || last["profile"] != "circle" || num(last, "radius") != 8 {
+		t.Fatal(last)
+	}
+	if res := c.mustTool("inspect", map[string]any{"what": "sketches", "sketchId": last["sketchId"]}); num(res, "count") != 1 {
+		t.Fatal(res)
+	}
+	if res := c.mustTool("inspect", map[string]any{"what": "features", "limit": 1}); res["truncated"] != true || num(res, "count") != 1 {
+		t.Fatal(res)
+	}
+	for _, image := range []bool{false, true} {
+		r := c.rpc("tools/call", map[string]any{"name": "inspect", "arguments": map[string]any{"what": "state", "image": image}})
+		var tr mcp.ToolResult
+		if json.Unmarshal(r.Result, &tr) != nil || tr.StructuredContent != nil || len(tr.Content) != 1 || tr.Content[0].Type != "text" || strings.Contains(tr.Content[0].Text, "headless") != image {
+			t.Fatal(string(r.Result))
+		}
+	}
+	undo := c.mustTool("workspace", map[string]any{"action": "undo"})
+	if num(undo, "volume") != 57600 || num(undo, "featureCount") != 1 {
+		t.Fatal(undo)
+	}
+	if _, bad, _ := c.callTool("create_primitive", map[string]any{"kind": "box", "size": 2, "ifRevision": state["revision"]}); !bad {
+		t.Fatal("accepted stale edit")
+	}
+	redo := c.mustTool("workspace", map[string]any{"action": "redo"})
+	if redo["volume"] != state["volume"] {
+		t.Fatal(redo)
+	}
+	change := map[string]any{"action": "update", "featureId": id, "params": map[string]any{"depth": 6}, "ifRevision": redo["revision"]}
+	next := c.mustTool("manage_feature", change)
+	if num(next, "volume") <= num(redo, "volume") {
+		t.Fatal(next)
+	}
+	if _, bad, _ := c.callTool("manage_feature", change); !bad {
+		t.Fatal("stale update succeeded")
+	}
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	empty := c.mustTool("workspace", map[string]any{"action": "undo"})
+	if num(empty, "volume") != 57600 {
+		t.Fatal(empty)
+	}
+	if first := c.mustTool("workspace", map[string]any{"action": "undo"}); num(first, "bodyCount") != 0 {
+		t.Fatal(first)
+	}
+}
+
+func TestMCPLiveFailuresKeepOnlyPublishedSteps(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	box := map[string]any{"type": "primitive", "kind": "box", "width": 10, "height": 10, "depth": 2}
+	bad := map[string]any{"type": "feature", "kind": "extrude", "profile": map[string]any{"kind": "circle", "radius": -1}}
+	initial := s.State()
+	for _, ops := range [][]any{{bad}, {box, bad, box}} {
+		res, failed, text := c.callTool("build_part", map[string]any{"mode": "live", "newPart": true, "ops": ops})
+		if !failed || str(res, "error") != "step_failed" {
+			t.Fatal(text)
+		}
+		after := s.State()
+		if len(ops) == 1 {
+			if after.DocID != initial.DocID || after.Revision != initial.Revision || len(after.Tabs) != len(initial.Tabs) {
+				t.Fatal("leaked failed tab")
+			}
+		} else if num(res["detail"].(map[string]any), "executed") != 1 || len(after.Features) != 1 || len(after.Sketches) != 1 || math.Abs(after.Volume-200) > 1e-6 {
+			t.Fatal(text)
+		}
+	}
+	// Simulate a GUI switch during notification, before the next operation.
+	var switched atomic.Bool
+	s.enableGUI(func(snap Snapshot) {
+		if len(snap.Features) == 2 && switched.CompareAndSwap(false, true) {
+			_, _ = s.SwitchTab(initial.DocID)
+		}
+	})
+	res, failed, text := c.callTool("build_part", map[string]any{"mode": "live", "ops": []any{
+		map[string]any{"type": "primitive", "kind": "cylinder", "radius": 2, "offset": 2, "depth": 2}, box,
+	}})
+	if !failed || !strings.Contains(text, "revision conflict") || num(res["detail"].(map[string]any), "executed") != 1 || len(s.State().Features) != 0 {
+		t.Fatal(text)
+	}
+}
+
+func TestMCPCompactEditWireBudget(t *testing.T) {
+	c := referenceClient(t, newSolid())
+	state := c.mustTool("inspect", map[string]any{"what": "state"})
+	r := c.rpc("tools/call", map[string]any{"name": "create_primitive", "arguments": map[string]any{"kind": "box", "ifRevision": state["revision"], "width": 80, "height": 60, "depth": 12}})
+	if len(r.Result) > 320 || bytes.Contains(r.Result, []byte("structuredContent")) || !bytes.Contains(r.Result, []byte("createdId")) {
+		t.Fatal(string(r.Result))
+	}
+	t.Logf("guarded box: %d bytes", len(r.Result))
 }

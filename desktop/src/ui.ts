@@ -1436,6 +1436,13 @@ export function initManagerResizer(
   let dragging = false;
   let startX = 0;
   let startW = 268;
+  let requestedWidth = 268;
+  let resizeFrame: number | null = null;
+  const applyWidth = () => {
+    resizeFrame = null;
+    managerEl.classList.remove("collapsed");
+    managerEl.style.width = `${requestedWidth}px`;
+  };
 
   resizerEl.addEventListener("pointerdown", (e) => {
     if (e.target === collapseBtn) return;
@@ -1448,12 +1455,16 @@ export function initManagerResizer(
   resizerEl.addEventListener("pointermove", (e) => {
     if (!dragging) return;
     const w = Math.max(210, Math.min(480, startW + (e.clientX - startX)));
-    managerEl.classList.remove("collapsed");
-    document.documentElement.style.setProperty("--manager-w", `${Math.round(w)}px`);
+    requestedWidth = Math.round(w);
+    if (resizeFrame === null) resizeFrame = requestAnimationFrame(applyWidth);
   });
   const endDrag = () => {
     if (!dragging) return;
     dragging = false;
+    if (resizeFrame !== null) {
+      cancelAnimationFrame(resizeFrame);
+      applyWidth();
+    }
     resizerEl.classList.remove("active");
   };
   resizerEl.addEventListener("pointerup", endDrag);
@@ -1461,7 +1472,7 @@ export function initManagerResizer(
   resizerEl.addEventListener("dblclick", (e) => {
     if (e.target === collapseBtn) return;
     managerEl.classList.remove("collapsed");
-    document.documentElement.style.setProperty("--manager-w", "268px");
+    managerEl.style.removeProperty("width");
   });
 
   collapseBtn?.addEventListener("click", (e) => {

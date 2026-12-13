@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 	"github.com/winterlzd/openSolid/desktop/internal/mcp"
@@ -172,6 +173,8 @@ type mcpBatchOp struct {
 }
 
 type mcpBuildPartArgs struct {
+	Mode            string            `json:"mode,omitempty"`
+	IfRevision      *int              `json:"ifRevision,omitempty"`
 	NewPart         bool              `json:"newPart,omitempty"`
 	Title           string            `json:"title,omitempty"`
 	Units           string            `json:"units,omitempty"`
@@ -184,8 +187,18 @@ type mcpBuildPartArgs struct {
 // Stage edits on an independent document under the workspace lock. During
 // a trial the regular rebuild path must not move components or overwrite
 // the linked drawing's embedded part. Only the final state is propagated.
-func beginPartTrial(t *docTab) (func(), error) {
-	doc := clonePartDoc(t.partDoc)
+func beginPartTrial(t *docTab, previous string) (func(), error) {
+	// Reuse the undo serialization instead of marshaling every step twice.
+	var doc *cad.Document
+	if previous == "" {
+		doc = clonePartDoc(t.partDoc)
+	} else {
+		var err error
+		doc, err = cad.UnmarshalDocument([]byte(previous))
+		if err != nil {
+			return nil, err
+		}
+	}
 	if doc == nil {
 		return nil, fmt.Errorf("无法创建零件试算")
 	}
@@ -201,81 +214,200 @@ func (a *mcpAdapter) commitPartTrial(t *docTab) {
 	a.svc.propagatePartUpdateLocked(t.id, t.path)
 }
 
-func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpPrimitiveArgs](raw)
+func (a *mcpAdapter) handleCreatePrimitive(ctx context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
+	return a.createStep(ctx, "primitive", raw)
+}
+
+func (a *mcpAdapter) handleCreateFeature(ctx context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
+	return a.createStep(ctx, "feature", raw)
+}
+
+func (a *mcpAdapter) createStep(ctx context.Context, typ string, raw json.RawMessage) (*mcp.ToolResult, error) {
+	args, err := mcp.DecodeArgs[struct {
+		Kind       string `json:"kind"`
+		IfRevision *int   `json:"ifRevision"`
+	}](raw)
 	if err != nil {
 		return nil, err
 	}
+	if args.Kind == "" {
+		return nil, mcp.InvalidParamsError("kind is required")
+	}
+	return a.singleStep(ctx, typ, raw, "创建"+args.Kind, args.IfRevision), nil
+}
+
+func (a *mcpAdapter) singleStep(ctx context.Context, typ string, raw json.RawMessage, label string, expected *int) *mcp.ToolResult {
+	summary, err := a.commitStep(ctx, mcpBuildPartArgs{IfRevision: expected}, typ, raw, label)
+	if err != nil {
+		return mcp.ErrorResult(err.Error())
+	}
+	if expected != nil {
+		status, _ := a.viewportFrame(ctx, summary, false)
+		if status != "ready" && status != "headless" {
+			summary.Viewport = status
+		}
+		return mcp.CompactResult(summary)
+	}
+	return mcp.JSONResult(summary)
+}
+
+// Check and commit under one lock. Never read the active tab again to infer
+// which revision was just published: the GUI may already be editing another.
+func (a *mcpAdapter) commitStep(ctx context.Context, args mcpBuildPartArgs, typ string, payload json.RawMessage, label string) (mcpMutationSummary, error) {
+	var summary mcpMutationSummary
 	a.svc.mu.Lock()
-	t, err := a.svc.requirePartTab()
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		a.svc.mu.Unlock()
-		return mcp.ErrorResult(err.Error()), nil
+		return summary, err
 	}
-	before := t.captureFrame("")
-	rollback, err := beginPartTrial(t)
+	t, discard, err := a.beginBuildLocked(args)
 	if err != nil {
 		a.svc.mu.Unlock()
-		return mcp.ErrorResult(err.Error()), nil
+		return summary, err
 	}
-	fid, err := a.execPrimitiveLocked(t, args)
+	before := t.captureFrame(label)
+	restore, err := beginPartTrial(t, before.docJSON)
 	if err != nil {
-		rollback()
+		discard()
 		a.svc.mu.Unlock()
-		return mcp.ErrorResult(err.Error()), nil
+		return summary, err
+	}
+	applyPartMetadata(t, args)
+	id, err := a.execBatchOpLocked(t, typ, payload)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		restore()
+		discard()
+		a.svc.mu.Unlock()
+		return summary, err
 	}
 	a.commitPartTrial(t)
-	before.label = "创建" + args.Kind
 	t.pushFrame(before)
 	t.syncDirty()
-	t.created = fid
+	t.created = id
+	t.last = label
 	t.rev++
 	t.bodyRev++
 	t.sketchRev++
-	summary := a.mutationSummaryLocked(fid)
-	a.svc.unlockAndNotify(false)
-	summary.Revision = a.currentRev()
-	return mcp.JSONResult(summary), nil
+	summary = a.mutationSummaryLocked(id)
+	summary.Message = ""
+	// The window requests geometry via StateFor after receiving the revision.
+	summary.Revision = a.svc.unlockAndNotify(true).Revision
+	return summary, nil
 }
 
-func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpFeatureArgs](raw)
-	if err != nil {
-		return nil, err
+// A new tab remains private under the lock until its first operation succeeds.
+func (a *mcpAdapter) beginBuildLocked(args mcpBuildPartArgs) (*docTab, func(), error) {
+	ws := a.svc.ws
+	if args.IfRevision != nil && ws.activeTab().rev != *args.IfRevision {
+		return nil, nil, fmt.Errorf("revision conflict: expected %d, current %d; inspect state", *args.IfRevision, ws.activeTab().rev)
 	}
-	a.svc.mu.Lock()
-	t, err := a.svc.requirePartTab()
-	if err != nil {
-		a.svc.mu.Unlock()
-		return mcp.ErrorResult(err.Error()), nil
+	if !args.NewPart {
+		t, err := a.svc.requirePartTab()
+		return t, func() {}, err
 	}
-	before := t.captureFrame("")
-	rollback, err := beginPartTrial(t)
-	if err != nil {
-		a.svc.mu.Unlock()
-		return mcp.ErrorResult(err.Error()), nil
+	previous := ws.activeID
+	doc := cad.NewDocument()
+	if title := strings.TrimSpace(args.Title); title != "" {
+		doc.Title = title
 	}
-	fid, err := a.execFeatureLocked(t, args)
-	if err != nil {
-		rollback()
-		a.svc.mu.Unlock()
-		return mcp.ErrorResult(err.Error()), nil
+	if units := strings.TrimSpace(args.Units); units != "" {
+		doc.Units = units
 	}
-	a.commitPartTrial(t)
-	before.label = "添加" + args.Kind
-	t.pushFrame(before)
-	t.syncDirty()
-	t.created = fid
-	t.rev++
-	t.bodyRev++
-	t.sketchRev++
-	summary := a.mutationSummaryLocked(fid)
-	a.svc.unlockAndNotify(false)
-	summary.Revision = a.currentRev()
-	return mcp.JSONResult(summary), nil
+	t := ws.createPartTab(doc, "")
+	ws.tabs = append(ws.tabs, t)
+	ws.activeID = t.id
+	return t, func() {
+		ws.tabs = ws.tabs[:len(ws.tabs)-1]
+		ws.activeID = previous
+	}, nil
 }
 
-func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
+func applyPartMetadata(t *docTab, args mcpBuildPartArgs) {
+	if args.NewPart {
+		return
+	}
+	if title := strings.TrimSpace(args.Title); title != "" {
+		t.partDoc.Title = title
+	}
+	if units := strings.TrimSpace(args.Units); units != "" {
+		t.partDoc.Units = units
+	}
+}
+
+func decodeBatchOp(raw json.RawMessage) (string, json.RawMessage, error) {
+	var op mcpBatchOp
+	if err := json.Unmarshal(raw, &op); err != nil {
+		return "", nil, err
+	}
+	typ := strings.ToLower(strings.TrimSpace(op.Type))
+	if typ == "" {
+		typ = strings.ToLower(strings.TrimSpace(op.OpType))
+	}
+	// A flat manage_feature update has its own nested params patch.
+	if len(op.Params) == 0 || string(op.Params) == "null" {
+		return typ, raw, nil
+	}
+	if typ == "manage_feature" {
+		var edit mcpManageFeatureArgs
+		if err := json.Unmarshal(raw, &edit); err != nil {
+			return "", nil, err
+		}
+		if edit.Action != "" {
+			return typ, raw, nil
+		}
+	}
+	return typ, op.Params, nil
+}
+
+func (a *mcpAdapter) buildLive(ctx context.Context, args mcpBuildPartArgs) *mcp.ToolResult {
+	var summary mcpMutationSummary
+	ids := []string{}
+	rendered := 0
+	for i, raw := range args.Ops {
+		typ, payload, err := decodeBatchOp(raw)
+		var next mcpMutationSummary
+		if err == nil {
+			next, err = a.commitStep(ctx, args, typ, payload, fmt.Sprintf("逐步建模 %d/%d · %s", i+1, len(args.Ops), typ))
+		}
+		if err != nil {
+			detail := map[string]any{"opIndex": i, "executed": i}
+			if i > 0 {
+				detail["summary"] = summary
+				detail["createdIds"] = ids
+			}
+			return mcp.JSONErrorResult("step_failed", err.Error(), detail)
+		}
+		summary = next
+		if summary.CreatedID != "" {
+			ids = append(ids, summary.CreatedID)
+		}
+		// The workspace revision is global across tabs, including switches.
+		args.IfRevision = &summary.Revision
+		args.NewPart = false
+		args.Title, args.Units = "", ""
+		status, _ := a.viewportFrame(ctx, summary, false)
+		if status == "ready" {
+			rendered++
+			// Leave the intermediate frame visible. No delay on a final
+			// step, a single edit, or a headless connection.
+			if i+1 < len(args.Ops) {
+				select {
+				case <-ctx.Done():
+				case <-time.After(250 * time.Millisecond):
+				}
+			}
+		} else if status != "headless" {
+			return mcp.JSONErrorResult("frame_unconfirmed", status, map[string]any{"executed": i + 1, "summary": summary, "createdIds": ids})
+		}
+	}
+	summary.CreatedID = ""
+	return mcp.CompactResult(map[string]any{"executed": len(args.Ops), "rendered": rendered, "createdIds": ids, "summary": summary})
+}
+
+func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
 	args, err := mcp.DecodeArgs[mcpBuildPartArgs](raw)
 	if err != nil {
 		return nil, err
@@ -283,74 +415,39 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 	if len(args.Ops) == 0 {
 		return nil, mcp.InvalidParamsError("ops must contain at least one operation")
 	}
-	rollbackOnErr := true
-	if args.RollbackOnError != nil {
-		rollbackOnErr = *args.RollbackOnError
+	switch args.Mode {
+	case "live":
+		if args.RollbackOnError != nil {
+			return nil, mcp.InvalidParamsError("rollbackOnError is for atomic mode only")
+		}
+		return a.buildLive(ctx, args), nil
+	case "", "atomic":
+	default:
+		return nil, mcp.InvalidParamsError("mode must be live or atomic")
 	}
-
+	rollbackOnErr := args.RollbackOnError == nil || *args.RollbackOnError
 	a.svc.mu.Lock()
-	prevActiveID := a.svc.ws.activeID
-	var t *docTab
-	if args.NewPart {
-		doc := cad.NewDocument()
-		if strings.TrimSpace(args.Title) != "" {
-			doc.Title = strings.TrimSpace(args.Title)
-		}
-		if u := strings.TrimSpace(args.Units); u != "" {
-			doc.Units = u
-		}
-		t = a.svc.ws.createPartTab(doc, "")
-		a.svc.ws.tabs = append(a.svc.ws.tabs, t)
-		a.svc.ws.activeID = t.id
-	} else {
-		var rerr error
-		t, rerr = a.svc.requirePartTab()
-		if rerr != nil {
-			a.svc.mu.Unlock()
-			return mcp.ErrorResult(rerr.Error()), nil
-		}
-	}
-
-	before := t.captureFrame("")
-	restore, err := beginPartTrial(t)
+	t, discard, err := a.beginBuildLocked(args)
 	if err != nil {
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
 	}
-	rollbackBatchLocked := func() {
-		if args.NewPart {
-			kept := a.svc.ws.tabs[:0]
-			for _, tab := range a.svc.ws.tabs {
-				if tab.id != t.id {
-					kept = append(kept, tab)
-				}
-			}
-			a.svc.ws.tabs = kept
-			if a.svc.ws.findTab(prevActiveID) != nil {
-				a.svc.ws.activeID = prevActiveID
-			} else if len(a.svc.ws.tabs) > 0 {
-				a.svc.ws.activeID = a.svc.ws.tabs[0].id
-			}
-			return
-		}
-		restore()
+	before := t.captureFrame("")
+	restore, err := beginPartTrial(t, before.docJSON)
+	if err != nil {
+		discard()
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(err.Error()), nil
 	}
-	if !args.NewPart {
-		if strings.TrimSpace(args.Title) != "" {
-			t.partDoc.Title = strings.TrimSpace(args.Title)
-		}
-		if u := strings.TrimSpace(args.Units); u != "" {
-			t.partDoc.Units = u
-		}
-	}
-
+	rollbackBatchLocked := func() { restore(); discard() }
+	applyPartMetadata(t, args)
 	createdIDs := make([]string, 0, len(args.Ops))
 	executed := 0
 	var opErrors []map[string]any
 
 	for idx, rawOp := range args.Ops {
-		var wrapper mcpBatchOp
-		if uerr := json.Unmarshal(rawOp, &wrapper); uerr != nil {
+		opType, payload, uerr := decodeBatchOp(rawOp)
+		if uerr != nil {
 			opErr := fmt.Errorf("op[%d]: invalid JSON: %w", idx, uerr)
 			if rollbackOnErr {
 				rollbackBatchLocked()
@@ -360,20 +457,11 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 			opErrors = append(opErrors, map[string]any{"index": idx, "error": opErr.Error()})
 			continue
 		}
-		opType := strings.ToLower(strings.TrimSpace(wrapper.Type))
-		if opType == "" {
-			opType = strings.ToLower(strings.TrimSpace(wrapper.OpType))
-		}
-		payload := wrapper.Params
-		if len(payload) == 0 || string(payload) == "null" {
-			payload = rawOp
-		}
-
 		// When retaining successful operations, discard any partial work
 		// performed by a failed operation (including generated sketches).
 		var undoOp func()
 		if !rollbackOnErr {
-			undoOp, err = beginPartTrial(t)
+			undoOp, err = beginPartTrial(t, "")
 			if err != nil {
 				rollbackBatchLocked()
 				a.svc.mu.Unlock()
@@ -415,8 +503,8 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 
 	summary := a.mutationSummaryLocked(t.created)
 	check := a.checkGeometryLocked(t)
-	a.svc.unlockAndNotify(false)
-	summary.Revision = a.currentRev()
+	// The window requests geometry via StateFor after receiving the revision.
+	summary.Revision = a.svc.unlockAndNotify(true).Revision
 
 	resp := map[string]any{
 		"ok":         len(opErrors) == 0,
@@ -527,15 +615,6 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 	default:
 		return "", fmt.Errorf("unknown batch op type %q (expected primitive|feature|ref_geom|manage_feature|sketch|configure)", opType)
 	}
-}
-
-func (a *mcpAdapter) currentRev() int {
-	a.svc.mu.Lock()
-	defer a.svc.mu.Unlock()
-	if t := a.svc.ws.activeTab(); t != nil {
-		return t.rev
-	}
-	return 0
 }
 
 // --- Plane & Profile Builders (called with a.svc.mu held) ---
@@ -1840,6 +1919,23 @@ func compactBOM(sh *cad.DrawingSheet) []map[string]any {
 			rows = append(rows, item)
 		}
 		out = append(out, map[string]any{"viewId": table.ViewID, "rows": rows})
+	}
+	return out
+}
+
+// Only expose presentation counters, never arbitrary page or mesh data.
+func compactFrameStats(raw any) map[string]float64 {
+	frame, ok := raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]float64, 3)
+	for _, key := range []string{"frames", "drawCalls", "cpuMs"} {
+		n, ok := frame[key].(float64)
+		if !ok || n < 0 || math.IsNaN(n) || math.IsInf(n, 0) {
+			return nil
+		}
+		out[key] = n
 	}
 	return out
 }
