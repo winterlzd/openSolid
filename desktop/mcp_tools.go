@@ -207,6 +207,19 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 	switch strings.ToLower(strings.TrimSpace(args.What)) {
 	case "", "summary":
 		return mcp.JSONResult(a.compactActiveDoc()), nil
+	case "cut_list": // port-weldments
+		cl, err := a.svc.GetWeldmentCutList()
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(cl), nil
+	case "weldment_profiles": // port-weldments
+		profiles := a.svc.GetWeldmentProfiles()
+		return mcp.JSONResult(map[string]any{
+			"standards": cad.WeldmentProfileStandards(),
+			"count":     len(profiles),
+			"profiles":  profiles,
+		}), nil
 	case "runtime":
 		return mcp.JSONResult(compactRuntimeInfo(a.runtimeInfo(ctx))), nil
 	case "surfaces":
@@ -3111,6 +3124,13 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 		}
 		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
 
+	case "cut_list_table", "add_cut_list_table": // port-weldments
+		snap, err := a.svc.AddDrawingCutListTable(args.ViewID, parseVec2(args.Pos))
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+
 	case "auto_balloon":
 		snap, err := a.svc.AutoBalloon(args.ViewID)
 		if err != nil {
@@ -3241,6 +3261,22 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 		out["balloonCount"] = len(sh.Balloons)
 		out["centermarkCount"] = len(sh.Centermarks)
 		appendDrawingExtInspect(out, sh) // port-drawing-ext
+		if len(sh.CutListTables) > 0 {   // port-weldments: deep-copy rows under lock
+			out["cutListTableCount"] = len(sh.CutListTables)
+			clts := make([]map[string]any, 0, len(sh.CutListTables))
+			for _, ct := range sh.CutListTables {
+				if ct != nil {
+					rows := append([]cad.DrawingCutListRow(nil), ct.Rows...)
+					clts = append(clts, map[string]any{
+						"id":     ct.ID,
+						"viewId": ct.ViewID,
+						"pos":    vec2Arr(ct.Pos),
+						"rows":   rows,
+					})
+				}
+			}
+			out["cutListTables"] = clts
+		}
 	}
 	return out
 }

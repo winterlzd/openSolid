@@ -18,6 +18,7 @@ import type {
   SheetFrameGroup,
   Vec2,
 } from "./mygo";
+import { buildCutListTableSVGGroup } from "./ui_weldment"; // port-weldments
 
 export type DrawingTool =
   | "select"
@@ -35,6 +36,7 @@ export type DrawingTool =
   | "centerline"
   | "holeTable"
   | "revisionTable"
+  | "cutListTable" // port-weldments
   | "auxiliaryView"
   | "chamferDim"
   | "ordinateDim";
@@ -44,7 +46,7 @@ export interface DrawingCanvasCallbacks {
   onMoveView?(viewId: string, pos: Vec2): void;
   onMoveBOM?(bomId: string, pos: Vec2): void;
   onMoveBalloon?(balloonId: string, anchor: Vec2, elbow: Vec2, textPos: Vec2): void;
-  onMoveAnnotation?(kind: "weld" | "holeCallout" | "holeTable" | "revisionTable", id: string, pos: Vec2): void; // port-drawing-ext
+  onMoveAnnotation?(kind: "weld" | "holeCallout" | "holeTable" | "revisionTable" | "cutListTable", id: string, pos: Vec2): void; // port-drawing-ext + port-weldments
   onCreateProjectedView?(parentViewId: string, dir: "top" | "bottom" | "left" | "right" | "iso", pos: Vec2): void;
   onCreateSectionLine?(parentViewId: string, start: Vec2, end: Vec2): void;
   onCreateDetailCircle?(parentViewId: string, center: Vec2, radius: number): void;
@@ -87,7 +89,8 @@ type SelectableKind =
   | "holeCallout"
   | "centerline"
   | "holeTable"
-  | "revisionTable";
+  | "revisionTable"
+  | "cutListTable"; // port-weldments
 
 type SnapHit =
   | { kind: "circle"; viewId: string; circle: ProjectedCircle; pos: Vec2; dist: number }
@@ -100,7 +103,7 @@ type DragState =
   | { mode: "control"; id: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean; preview?: ControlView; busy?: boolean }
   | { mode: "dimension"; id: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean; preview?: DimensionLayout; busy?: boolean }
   | { mode: "balloon"; balloon: DrawingBalloon; startSheet: Vec2; curDelta: Vec2; moved: boolean }
-  | { mode: "annotation"; kind: "weld" | "holeCallout" | "holeTable" | "revisionTable"; id: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean }; // port-drawing-ext
+  | { mode: "annotation"; kind: "weld" | "holeCallout" | "holeTable" | "revisionTable" | "cutListTable"; id: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean }; // port-drawing-ext + port-weldments
 
 type ToolDraft =
   | { kind: "projected"; parentViewId: string; startSheet: Vec2; curSheet: Vec2; dragging: boolean }
@@ -647,7 +650,7 @@ export class DrawingCanvas {
   // port-drawing-ext: render centerlines, welds, hole callouts, hole & revision tables
   private renderExtAnnotations(sh: DrawingSheetView): void {
     const fy = (y: number) => this.fy(y);
-    const dragOffset = (kind: "weld" | "holeCallout" | "holeTable" | "revisionTable", id: string): string | undefined => {
+    const dragOffset = (kind: "weld" | "holeCallout" | "holeTable" | "revisionTable" | "cutListTable", id: string): string | undefined => {
       if (this.drag?.mode === "annotation" && this.drag.kind === kind && this.drag.id === id) {
         return `translate(${this.drag.curDelta.x.toFixed(2)}, ${(-this.drag.curDelta.y).toFixed(2)})`;
       }
@@ -700,6 +703,14 @@ export class DrawingCanvas {
         rtg.appendChild(this.buildRevisionTableGroup(rt, this.selectedKind === "revisionTable" && this.selectedId === rt.id, dragOffset("revisionTable", rt.id)));
       }
       this.sheetLayer.appendChild(rtg);
+    }
+
+    if (sh.cutListTables?.length) { // port-weldments
+      const cltg = svgEl("g", { class: "drw-cut-list-tables" });
+      for (const ct of sh.cutListTables) {
+        cltg.appendChild(buildCutListTableSVGGroup(ct, fy, this.selectedKind === "cutListTable" && this.selectedId === ct.id, dragOffset("cutListTable", ct.id)));
+      }
+      this.sheetLayer.appendChild(cltg);
     }
   }
 
@@ -1934,12 +1945,13 @@ export class DrawingCanvas {
           moved: false,
         };
       }
-    } else if (hit.kind === "weld" || hit.kind === "holeCallout" || hit.kind === "holeTable" || hit.kind === "revisionTable") { // port-drawing-ext
+    } else if (hit.kind === "weld" || hit.kind === "holeCallout" || hit.kind === "holeTable" || hit.kind === "revisionTable" || hit.kind === "cutListTable") { // port-drawing-ext + port-weldments
       let origPos: Vec2 | null = null;
       if (hit.kind === "weld") origPos = this.sheet.welds?.find((w) => w.id === hit.id)?.pos ?? null;
       else if (hit.kind === "holeCallout") origPos = this.sheet.holeCallouts?.find((h) => h.id === hit.id)?.textPos ?? null;
       else if (hit.kind === "holeTable") origPos = this.sheet.holeTables?.find((h) => h.id === hit.id)?.pos ?? null;
       else if (hit.kind === "revisionTable") origPos = this.sheet.revisionTables?.find((r) => r.id === hit.id)?.pos ?? null;
+      else if (hit.kind === "cutListTable") origPos = this.sheet.cutListTables?.find((c) => c.id === hit.id)?.pos ?? null; // port-weldments
       if (origPos) {
         this.drag = {
           mode: "annotation",

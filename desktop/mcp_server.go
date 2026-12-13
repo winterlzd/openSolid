@@ -155,7 +155,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"what"},
 			"properties": map[string]any{
-				"what":       map[string]any{"enum": []string{"summary", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "sketches3d", "mass", "check", "measure", "section", "hole_standards", "curves", "materials", "draft_analysis"}},
+				"what":       map[string]any{"enum": []string{"summary", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "sketches3d", "mass", "check", "measure", "section", "hole_standards", "curves", "materials", "draft_analysis", "cut_list", "weldment_profiles"}}, // port-weldments
 				"id":         strT,
 				"sketchId":   strT,
 				"featureId":  strT,
@@ -206,7 +206,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
-				"kind":        map[string]any{"enum": []string{"extrude", "revolve", "sweep", "pipe", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "thicken"}},
+				"kind":        map[string]any{"enum": []string{"extrude", "revolve", "sweep", "pipe", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "thicken", "structuralMember", "weldmentTrim", "endCap", "gusset"}}, // port-weldments
 				"op":          map[string]any{"enum": []string{"boss", "cut", "surface"}},
 				"sketchId":    strT,
 				"plane":       strT,
@@ -352,7 +352,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":      map[string]any{"enum": []string{"create_from_doc", "add_sheet", "switch_sheet", "update_sheet", "standard_3views", "add_view", "move_view", "delete_view", "add_dimension", "reattach_dimension", "move_dimension", "import_pmi", "control", "set_tolerance", "delete_dimension", "add_note", "add_bom", "edit_bom", "auto_balloon", "auto_centermarks", "auxiliary", "break", "crop", "broken_out", "alt_pos", "tangent", "hatch", "ordinate", "chamfer", "import_items", "add_weld", "add_hole_callout", "add_centerline", "auto_centerlines", "add_hole_table", "add_revision_table", "add_revision_row", "delete_annotation", "inspect"}},
+				"action":      map[string]any{"enum": []string{"create_from_doc", "add_sheet", "switch_sheet", "update_sheet", "standard_3views", "add_view", "move_view", "delete_view", "add_dimension", "reattach_dimension", "move_dimension", "import_pmi", "control", "set_tolerance", "delete_dimension", "add_note", "add_bom", "edit_bom", "auto_balloon", "auto_centermarks", "auxiliary", "break", "crop", "broken_out", "alt_pos", "tangent", "hatch", "ordinate", "chamfer", "import_items", "add_weld", "add_hole_callout", "add_centerline", "auto_centerlines", "add_hole_table", "add_revision_table", "add_revision_row", "cut_list_table", "delete_annotation", "inspect"}}, // port-weldments
 				"id":          strT,
 				"sourceDocId": strT,
 				"sheetId":     strT,

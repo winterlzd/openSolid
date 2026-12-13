@@ -44,6 +44,11 @@ const (
 	FeatDeleteKeepBody FeatureKind = "deleteKeepBody"
 	FeatCurvePattern   FeatureKind = "curvePattern"
 	FeatSketchPattern  FeatureKind = "sketchPattern"
+	// port-weldments: SolidWorks Weldments (焊件)
+	FeatStructuralMember FeatureKind = "structuralMember"
+	FeatWeldmentTrim     FeatureKind = "weldmentTrim"
+	FeatEndCap           FeatureKind = "endCap"
+	FeatGusset           FeatureKind = "gusset"
 )
 
 // RefPlane is a user-created reference plane (offset, angle, midplane, 3-pt, etc.).
@@ -184,9 +189,10 @@ type Feature struct {
 	RotY              float64 `json:"rotY,omitempty"`
 	RotZ              float64 `json:"rotZ,omitempty"`
 	KeepBodies        bool    `json:"keepBodies,omitempty"`
-	EqualSpacing      bool    `json:"equalSpacing,omitempty"`
-	TangentAlign      bool    `json:"tangentAlign,omitempty"`
-	Suppressed       bool        `json:"suppressed"`
+	EqualSpacing      bool             `json:"equalSpacing,omitempty"`
+	TangentAlign      bool             `json:"tangentAlign,omitempty"`
+	Weldment          *WeldmentFeature `json:"weldment,omitempty"` // port-weldments
+	Suppressed        bool             `json:"suppressed"`
 	Hidden           bool        `json:"hidden,omitempty"`
 	Error            string      `json:"error,omitempty"`
 }
@@ -266,7 +272,7 @@ func (d *Document) RemoveSketch3D(id string) {
 	d.Sketches3D = out
 	kept := d.Features[:0]
 	for _, f := range d.Features {
-		if f.PathSketchID == id {
+		if f.PathSketchID == id || f.SketchID == id || (f.Weldment != nil && contains(f.Weldment.SketchIDs, id)) { // port-weldments
 			continue
 		}
 		kept = append(kept, f)
@@ -305,7 +311,7 @@ func (d *Document) RemoveSketch(id string) {
 	d.Sketches = out
 	kept := d.Features[:0]
 	for _, f := range d.Features {
-		if f.SketchID == id || f.PathSketchID == id || f.SecondSketchID == id || contains(f.ProfileSketchIDs, id) {
+		if f.SketchID == id || f.PathSketchID == id || f.SecondSketchID == id || contains(f.ProfileSketchIDs, id) || (f.Weldment != nil && contains(f.Weldment.SketchIDs, id)) { // port-weldments
 			continue
 		}
 		kept = append(kept, f)
@@ -351,6 +357,7 @@ type BuildResult struct {
 	Warnings        []string
 	Volume          float64
 	Error           string
+	Weldment        *WeldmentBuildState // port-weldments
 }
 
 // Rebuild evaluates the history in order up to RollbackAfter: every feature sees
@@ -456,6 +463,8 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 				mesh, surface, err = d.evaluateSurface(f, res)
 			case f.Kind == FeatThicken:
 				mesh, err = d.thickenMesh(f, res)
+			case IsWeldmentFeature(f.Kind): // port-weldments
+				mesh, err = d.applyWeldmentFeature(f, res)
 			case f.SourceFeature != "" && res.Surface(f.SourceFeature) != nil:
 				err = fmt.Errorf("实体特征不能使用未封闭的源曲面")
 			default:
@@ -501,7 +510,8 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 				ops = srcOp
 			}
 		case FeatChamfer, FeatFillet, FeatShell, FeatDraft, FeatCombine,
-			FeatSplitLine, FeatThread, FeatDome, FeatWrap, FeatSplitBody, FeatMoveCopyBody, FeatDeleteKeepBody: // port-part-adv
+			FeatSplitLine, FeatThread, FeatDome, FeatWrap, FeatSplitBody, FeatMoveCopyBody, FeatDeleteKeepBody, // port-part-adv
+			FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset: // port-weldments
 			ops = "detail"
 		case FeatMirror:
 			if f.SourceFeature != "" && res.Ops[f.SourceFeature] == "cut" {
@@ -617,6 +627,10 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		if len(n.Children) > 0 {
 			res.ParentChild[n.ID] = n.Children
 		}
+	}
+	// port-weldments: finalize Weldment Cut List after body list is built
+	if res.Weldment != nil {
+		res.Weldment.CutList = ComputeWeldmentCutList(d, res)
 	}
 	// Drop bodies a cut removed entirely.
 	kept := res.Bodies[:0]
@@ -1097,6 +1111,9 @@ func (d *Document) forStorage() *Document {
 		}
 		if f.Sheet != nil && f.Sheet.hasBendRules() {
 			cp.Version = max(cp.Version, 17)
+		}
+		if IsWeldmentFeature(f.Kind) { // port-weldments
+			cp.Version = max(cp.Version, DocumentVersion)
 		}
 	}
 	if d.Imported.hasSurfaces() {

@@ -201,10 +201,48 @@ type mcpFeatureArgs struct {
 	RotX              float64   `json:"rotX,omitempty"`
 	RotY              float64   `json:"rotY,omitempty"`
 	RotZ              float64   `json:"rotZ,omitempty"`
-	KeepBodies        bool      `json:"keepBodies,omitempty"`
-	EqualSpacing      bool      `json:"equalSpacing,omitempty"`
-	TangentAlign      bool      `json:"tangentAlign,omitempty"`
-	Name              string    `json:"name,omitempty"`
+	KeepBodies        bool    `json:"keepBodies,omitempty"`
+	EqualSpacing      bool    `json:"equalSpacing,omitempty"`
+	TangentAlign      bool    `json:"tangentAlign,omitempty"`
+	// port-weldments: Weldments (焊件) args
+	Weldment           *cad.WeldmentFeature `json:"weldment,omitempty"`
+	ProfileType        string               `json:"profileType,omitempty"`
+	ProfileSize        string               `json:"profileSize,omitempty"`
+	SketchIDs          []string             `json:"sketchIds,omitempty"`
+	SegmentIDs         []string             `json:"segmentIds,omitempty"`
+	CornerTreatment    string               `json:"cornerTreatment,omitempty"`
+	WeldGap            float64              `json:"weldGap,omitempty"`
+	RotationDeg        float64              `json:"rotationDeg,omitempty"`
+	MirrorProfile      bool                 `json:"mirrorProfile,omitempty"`
+	MirrorAxis         string               `json:"mirrorAxis,omitempty"`
+	LocateOffset       []float64            `json:"locateOffset,omitempty"`
+	Material           string               `json:"material,omitempty"`
+	TrimType           string               `json:"trimType,omitempty"`
+	TargetBodyIDs      []string             `json:"targetBodyIds,omitempty"`
+	TargetBodyIdxs     []int                `json:"targetBodyIdxs,omitempty"`
+	ToolBodyIDs        []string             `json:"toolBodyIds,omitempty"`
+	ToolBodyIdxs       []int                `json:"toolBodyIdxs,omitempty"`
+	ToolPlane          string               `json:"toolPlane,omitempty"`
+	AllowExtension     bool                 `json:"allowExtension,omitempty"`
+	KeepLonger         *bool                `json:"keepLonger,omitempty"`
+	CapDirection       string               `json:"capDirection,omitempty"`
+	CapThickness       float64              `json:"capThickness,omitempty"`
+	ThicknessRatio     float64              `json:"thicknessRatio,omitempty"`
+	UseThicknessRatio  bool                 `json:"useThicknessRatio,omitempty"`
+	InsetOffset        float64              `json:"insetOffset,omitempty"`
+	CornerTreatmentCap string               `json:"cornerTreatmentCap,omitempty"`
+	CornerSize         float64              `json:"cornerSize,omitempty"`
+	CapEnd             string               `json:"capEnd,omitempty"`
+	GussetProfile      string               `json:"gussetProfile,omitempty"`
+	D1                 float64              `json:"d1,omitempty"`
+	D2                 float64              `json:"d2,omitempty"`
+	D3                 float64              `json:"d3,omitempty"`
+	D4                 float64              `json:"d4,omitempty"`
+	GussetThickness    float64              `json:"gussetThickness,omitempty"`
+	ThicknessSide      string               `json:"thicknessSide,omitempty"`
+	Location           string               `json:"location,omitempty"`
+	LocationOffset     float64              `json:"locationOffset,omitempty"`
+	Name               string               `json:"name,omitempty"`
 }
 
 type mcpBatchOp struct {
@@ -1773,6 +1811,36 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			}
 			in.SketchID = skID
 		}
+
+	// port-weldments: Weldments features
+	case cad.FeatStructuralMember:
+		if in.SketchID == "" && args.Profile != nil {
+			skID, err := ensureSketch(args.Profile, nil, planeSpec)
+			if err != nil {
+				return "", err
+			}
+			in.SketchID = skID
+		} else if in.SketchID == "" || strings.EqualFold(in.SketchID, "$last") {
+			if len(t.partDoc.Sketches3D) > 0 && (len(t.partDoc.Sketches) == 0 || in.SketchID == "") {
+				in.SketchID = t.partDoc.Sketches3D[len(t.partDoc.Sketches3D)-1].ID
+			} else if len(t.partDoc.Sketches) > 0 {
+				in.SketchID = t.partDoc.Sketches[len(t.partDoc.Sketches)-1].ID
+			}
+		}
+		buildWeldmentFeatureFromMCP(kind, &args, &in)
+	case cad.FeatWeldmentTrim, cad.FeatEndCap, cad.FeatGusset:
+		if len(args.FaceTopoIDs) > 0 || args.FaceFilter != "" || args.FaceTopoID != "" {
+			ids := append([]string{}, args.FaceTopoIDs...)
+			if args.FaceTopoID != "" {
+				ids = append(ids, args.FaceTopoID)
+			}
+			faces, err := resolveFacesLocked(t.partBuild, ids, args.FaceFilter, bodyIdx)
+			if err != nil {
+				return "", err
+			}
+			in.Faces = faces
+		}
+		buildWeldmentFeatureFromMCP(kind, &args, &in)
 
 	// port-part-adv: face-based & sketch-based advanced features
 	case cad.FeatSplitLine, cad.FeatWrap:

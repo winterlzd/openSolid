@@ -86,6 +86,7 @@ export interface DrawingTreeHandlers {
   deleteDimension(id: string): void;
   deleteNote(id: string): void;
   deleteCentermark(id: string): void;
+  deleteCutListTable?(id: string): void; // port-weldments
   addSheet(): void;
   deleteSheet(sheetId: string): void;
   renameItem(kind: string, id: string): void;
@@ -338,6 +339,24 @@ export function renderDrawingTree(
               else if (act === "delete") handlers.deleteBOM(bom.id);
             },
           );
+        },
+      });
+    }
+
+    // port-weldments: Weldment Cut List Tables
+    for (const ct of drw.cutListTables ?? []) {
+      const lbl = `焊件切割清单 (${ct.rows.length} 项)`;
+      if (filter && !lbl.toLowerCase().includes(filter)) continue;
+      addRow({
+        depth: 2,
+        key: `cutListTable:${ct.id}`,
+        kind: "cutListTable",
+        id: ct.id,
+        iconName: "cutListTable",
+        label: lbl,
+        selected: opts.selectedKind === "cutListTable" && opts.selectedId === ct.id,
+        onContext(x, y) {
+          showContextMenu([{ id: "delete", label: "删除切割清单", icon: "trash", danger: true }], x, y, () => handlers.deleteCutListTable?.(ct.id));
         },
       });
     }

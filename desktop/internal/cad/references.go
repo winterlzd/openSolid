@@ -113,7 +113,11 @@ func ResolvePlanarFace(bodies []*Mesh, id TopoID) (FaceSurface, error) {
 func (f *Feature) sketchIDs() []string {
 	ids := []string{f.SketchID, f.PathSketchID, f.SecondSketchID}
 	ids = append(ids, f.ProfileSketchIDs...)
-	return append(ids, f.GuideSketchIDs...)
+	ids = append(ids, f.GuideSketchIDs...)
+	if f.Weldment != nil && len(f.Weldment.SketchIDs) > 0 { // port-weldments
+		ids = append(ids, f.Weldment.SketchIDs...)
+	}
+	return ids
 }
 
 func (d *Document) refreshSketchSupportPlanes(res *BuildResult, refreshed map[string]bool, f *Feature) error {

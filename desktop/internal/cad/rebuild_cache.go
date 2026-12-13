@@ -27,8 +27,9 @@ type featureCheckpoint struct {
 	hash    [32]byte
 	effect  *Mesh
 	bodies  []*Mesh
-	op      string
-	bytes   int64
+	op       string
+	bytes    int64
+	weldment *WeldmentBuildState // port-weldments
 }
 
 type rebuildCache struct {
@@ -122,9 +123,10 @@ func (cache *rebuildCache) remember(hash [32]byte, f *Feature, res *BuildResult)
 		surface = *s
 	}
 	cache.entries = append(cache.entries, &featureCheckpoint{
-		pipe:    res.pipes[f.ID],
-		surface: surface,
-		picks:   res.detailPicks[f.ID], hash: hash, bodies: copyBodies(res.Bodies), effect: res.Effects[f.ID].Clone(), op: res.Ops[f.ID], bytes: size,
+		pipe:     res.pipes[f.ID],
+		surface:  surface,
+		picks:    res.detailPicks[f.ID], hash: hash, bodies: copyBodies(res.Bodies), effect: res.Effects[f.ID].Clone(), op: res.Ops[f.ID], bytes: size,
+		weldment: cloneWeldmentState(res.Weldment), // port-weldments
 	})
 }
 
@@ -152,6 +154,7 @@ func (cache *rebuildCache) restore(previous *rebuildCache, hash [32]byte, f *Fea
 	if len(entry.picks) != 0 {
 		res.detailPicks[f.ID] = entry.picks
 	}
+	res.Weldment = cloneWeldmentState(entry.weldment) // port-weldments
 	res.Stats.Reused++
 	return true
 }

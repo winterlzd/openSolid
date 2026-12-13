@@ -14,6 +14,7 @@ import {
   renderPartAdvFeatureFields,
   type PartAdvDraftFields,
 } from "./ui_part_adv";
+import { WELDMENT_COMMAND_GROUPS, WELDMENT_ICONS, weldmentFeatureIcon } from "./ui_weldment"; // port-weldments
 
 export type { RefPlaneView, RefAxisView };
 
@@ -23,6 +24,7 @@ export type Tab =
   | "evaluate"
   | "dimxpert"
   | "sheetMetal"
+  | "weldments" // port-weldments
   | "surfaces"
   | "view"
   | "assembly"
@@ -296,6 +298,7 @@ const ICON_SVG: Record<string, string> = {
   revisionTable: `<rect x="3" y="4" width="18" height="16" rx="1" fill="#fff" stroke="#47607a" stroke-width="1.3"/><rect x="3" y="4" width="18" height="4.5" fill="#fae28c" stroke="#855b0c" stroke-width="1"/><line x1="9" y1="4" x2="9" y2="20" stroke="#47607a" stroke-width="1"/><line x1="3" y1="12.5" x2="21" y2="12.5" stroke="#47607a" stroke-width="0.9"/><line x1="3" y1="16.2" x2="21" y2="16.2" stroke="#47607a" stroke-width="0.9"/>`,
   sheetFormat: `<rect x="2.5" y="4" width="19" height="16" rx="1" fill="#f7f9fc" stroke="#47607a" stroke-width="1.3"/><rect x="4.5" y="6" width="15" height="12" fill="none" stroke="#2c7ad6" stroke-width="1"/><rect x="12" y="13.5" width="7.5" height="4.5" fill="#dceafa" stroke="#2c7ad6" stroke-width="1"/>`,
   ...PART_ADV_ICONS, // port-part-adv
+  ...WELDMENT_ICONS, // port-weldments
 };
 
 export function icon(name: string): string {
@@ -311,6 +314,7 @@ export const TAB_LABELS: Record<Tab, string> = {
   evaluate: "评估",
   dimxpert: "MBD 尺寸",
   sheetMetal: "钣金",
+  weldments: "焊件", // port-weldments
   surfaces: "曲面",
   view: "视图",
   assembly: "装配体",
@@ -692,6 +696,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       { id: "evaluate:exact", label: "精确几何", icon: "measure", keywords: "occt" },
     ] },
   ],
+  weldments: WELDMENT_COMMAND_GROUPS, // port-weldments
   surfaces: [
     {
       id: "sfg-surf",
@@ -939,6 +944,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
         { id: "drw:bom", label: "材料明细表", icon: "bomTable", keywords: "bom bill of materials table" },
         { id: "drw:holeTable", label: "孔表", icon: "holeTable", keywords: "hole table datum coordinates 孔表" }, // port-drawing-ext
         { id: "drw:revisionTable", label: "修订表", icon: "revisionTable", keywords: "revision table rev history 修订表" }, // port-drawing-ext
+        { id: "drw:cutListTable", label: "焊件切割清单", icon: "cutListTable", keywords: "weldment cut list table 焊件 切割清单" }, // port-weldments
       ],
     },
   ],
@@ -962,6 +968,7 @@ export const COMMANDS: Record<Tab, CommandSpec[]> = {
   evaluate: flattenTab("evaluate"),
   dimxpert: flattenTab("dimxpert"),
   sheetMetal: flattenTab("sheetMetal"),
+  weldments: flattenTab("weldments"), // port-weldments
   surfaces: flattenTab("surfaces"),
   view: flattenTab("view"),
   assembly: flattenTab("assembly"),
@@ -1436,7 +1443,7 @@ export function renderCommandBar(
       ? ["assembly", "evaluate", "view"]
       : docType === "drawing"
         ? ["drawingLayout", "annotation", "sheetFormat"]
-        : ["features", "sketch", "sheetMetal", "evaluate", "dimxpert", "surfaces", "view"];
+        : ["features", "sketch", "sheetMetal", "weldments", "evaluate", "dimxpert", "surfaces", "view"]; // port-weldments
 
   const preferredTab: Tab = opts.allowTabSwitchInSketch ? opts.tab : sketchOpen ? "sketch" : opts.tab;
   const activeTab: Tab = visibleTabs.includes(preferredTab) ? preferredTab : visibleTabs[0]!;
@@ -1936,6 +1943,43 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
       dpOpen, hiddenIds: hidden, expanded, selected: false,
     }, opts, handlers);
   }
+  // port-weldments: Weldment Cut List folder (切割清单(N))
+  if (snap.weldment && snap.weldment.cutList.items.length > 0 && (!filter || "切割清单焊件cutlist".includes(filter))) {
+    const cl = snap.weldment.cutList;
+    const clKey = "weldment:cutList";
+    const clExp = expanded.has(clKey);
+    addTreeNode(root, {
+      depth: 1,
+      iconName: "weldmentFolder",
+      label: `切割清单(${cl.items.length})`,
+      badge: `${cl.totalBodies} 实体 · ${cl.totalMassKg.toFixed(2)}kg`,
+      tooltip: `焊件切割清单 · 共 ${cl.items.length} 项 · 总长 ${cl.totalLengthMm.toFixed(1)}mm · 总重 ${cl.totalMassKg.toFixed(2)}kg（双击查看明细）`,
+      key: "weldment:cutList",
+      expandable: true,
+      isExpanded: clExp,
+      selected: isSel("weldment:cutList", "cutList"),
+      dpOpen: false,
+      hiddenIds: hidden,
+      expanded,
+    }, opts, handlers);
+    if (clExp) {
+      for (const it of cl.items) {
+        const angBadge = it.angle1Deg || it.angle2Deg ? ` ${it.angle1Deg}°/${it.angle2Deg}°` : "";
+        addTreeNode(root, {
+          depth: 2,
+          iconName: it.kind === "end_cap" ? "endCap" : it.kind === "gusset" ? "gusset" : "structuralMember",
+          label: `${it.folderName} (${it.quantity})`,
+          badge: `${it.description} · ${it.lengthMm.toFixed(1)}mm${angBadge}`,
+          tooltip: `${it.description} · 数量 ${it.quantity} · 长度 ${it.lengthMm.toFixed(1)}mm · 材质 ${it.material} · 总重 ${it.totalMassKg.toFixed(2)}kg`,
+          key: `weldment:item:${it.itemNo}`,
+          selected: isSel(`weldment:item:${it.itemNo}`, `item:${it.itemNo}`),
+          dpOpen: false,
+          hiddenIds: hidden,
+          expanded,
+        }, opts, handlers);
+      }
+    }
+  }
   // 5. Chronological Features with Nested Consumed Sketches & Rollback Bar
   const detailMap = new Map((snap.featureDetails ?? []).map((d) => [d.id, d]));
   const consumedSketchIds = new Set<string>();
@@ -2358,6 +2402,8 @@ function featureIconName(kind: string, op?: string): string {
   if (isSurfaceTool(kind)) return kind;
   const adv = partAdvFeatureIcon(kind, op); // port-part-adv
   if (adv) return adv;
+  const wmIco = weldmentFeatureIcon(kind); // port-weldments
+  if (wmIco) return wmIco;
   if (kind === "extrude") return op === "cut" ? "extrudeCut" : "extrude";
   if (kind === "revolve") return op === "cut" ? "revolveCut" : "revolve";
   if (kind === "hole") return "hole";

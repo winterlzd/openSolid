@@ -3828,6 +3828,7 @@ func writeDrawingExtAnnotationsSVG(bw *bufio.Writer, sh *DrawingSheet, fy func(f
 		}
 		fmt.Fprintln(bw, "  </g>")
 	}
+	writeCutListTablesSVG(bw, sh, fy) // port-weldments
 }
 
 func writeDrawingExtAnnotationsDXF(
@@ -3974,6 +3975,7 @@ func writeDrawingExtAnnotationsDXF(
 			}
 		}
 	}
+	writeCutListTablesDXF(sh, dxfLine, dxfRect, dxfText) // port-weldments
 }
 
 func renderPDFExtAnnotations(c *pdfCanvas, sh *DrawingSheet) {
@@ -4238,4 +4240,5 @@ func renderPDFExtAnnotations(c *pdfCanvas, sh *DrawingSheet) {
 		}
 		c.restore()
 	}
+	writeCutListTablesPDF(c, sh) // port-weldments
 }

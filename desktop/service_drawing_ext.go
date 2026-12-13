@@ -1003,6 +1003,8 @@ func (a *mcpAdapter) handleDrawingExtAction(args mcpDrawingArgs) (*mcp.ToolResul
 			_, derr = a.svc.DeleteDrawingHoleTable(id)
 		case strings.HasPrefix(id, "revtbl"):
 			_, derr = a.svc.DeleteDrawingRevisionTable(id)
+		case strings.HasPrefix(id, "cltbl"): // port-weldments
+			_, derr = a.svc.DeleteDrawingCutListTable(id)
 		default:
 			derr = fmt.Errorf("未识别的工程图标注 ID：%s", id)
 		}
@@ -1465,6 +1467,15 @@ func (s *Solid) MoveDrawingAnnotation(kind, id string, pos cad.Vec2) (Snapshot, 
 			if rt != nil && rt.ID == id {
 				t.pushUndo("移动修订表")
 				rt.Pos = pos
+				moved = true
+				break
+			}
+		}
+	case "cutListTable": // port-weldments
+		for _, ct := range sh.CutListTables {
+			if ct != nil && ct.ID == id {
+				t.pushUndo("移动焊件切割清单")
+				ct.Pos = pos
 				moved = true
 				break
 			}

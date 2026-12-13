@@ -42,7 +42,16 @@ import {
   // port-part-adv
   type DraftAnalysisResult,
   type MaterialSpec,
+  // port-weldments
+  type StructuralProfileSpec,
 } from "./mygo";
+// port-weldments: Weldments PropertyManager & helpers
+import {
+  defaultWeldmentDraft,
+  renderWeldmentPropertyManager,
+  type WeldmentCommandKind,
+  type WeldmentDraft,
+} from "./ui_weldment";
 // port-part-adv: advanced part feature, 3D curve, material & draft analysis UI module
 import {
   applyPartAdvDraftToInput,
@@ -262,6 +271,8 @@ let exactRequest = 0;
 let profileResult: ProfileReport | null = null;
 
 let draft: FeatureDraft | null = null;
+let wmDraft: WeldmentDraft | null = null; // port-weldments
+let weldmentCatalogCache: StructuralProfileSpec[] = []; // port-weldments
 let editFeatureId = "";
 let confirmAtCursor: { x: number; y: number } | null = null;
 
@@ -1422,6 +1433,22 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
   const pick = items.at(-1);
   if (pick && evalPanel === "pmi") { pmiEditor?.pick(pick); return; }
   if (pick && evalPanel === "datum") { datumEditor?.pick(pick); return; }
+  if (wmDraft) { // port-weldments: live face picking
+    const faces = items
+      .filter((i) => i.kind === "face" && i.faceRef)
+      .map((i) => ({ ...i.faceRef!, topoId: i.topoId }));
+    if (wmDraft.kind === "endCap" && (faces.length > 0 || items.length === 0)) {
+      wmDraft = { ...wmDraft, capFaces: faces };
+      renderProps();
+    } else if (wmDraft.kind === "gusset" && (faces.length > 0 || items.length === 0)) {
+      wmDraft = { ...wmDraft, gussetFaces: faces.slice(0, 2) };
+      renderProps();
+    } else if (wmDraft.kind === "weldmentTrim" && wmDraft.toolKind === "face" && (faces.length > 0 || items.length === 0)) {
+      wmDraft = { ...wmDraft, toolFaces: faces };
+      renderProps();
+    }
+    return;
+  }
   if ((pick?.kind === "refFrame" || pick?.kind === "plane") && (evalPanel === "pickPlane" || evalPanel === "relinkPlane")) {
     void selectSketchPlane(planeSupport(pick.planeKey ?? pick.id));
     return;
@@ -1664,6 +1691,7 @@ function resetTransientWorkspaceState() {
   stopExplodeAnimation();
   hideQuickMatesBar();
   draft = null;
+  wmDraft = null; // port-weldments
   editFeatureId = "";
   evalPanel = null;
   profileResult = null;
@@ -2405,6 +2433,9 @@ function renderTreePanel() {
         deleteCentermark(id) {
           void Solid.deleteCentermark(id).then(apply).catch((err) => showToast(err, true));
         },
+        deleteCutListTable(id) { // port-weldments
+          void Solid.deleteDrawingCutListTable(id).then(apply).catch((err) => showToast(err, true));
+        },
         addSheet() {
           void runCommand("drw:addSheet");
         },
@@ -2461,6 +2492,8 @@ function renderTreePanel() {
         openDatumEditor(kind === "refFrame", id);
       } else if (kind === "plane" || kind === "refPlane") {
         void selectSketchPlane(planeSupport(id));
+      } else if (kind === "weldment") { // port-weldments
+        void openWeldmentPM("cutList");
       }
     },
     editSketch(id) {
@@ -2904,6 +2937,27 @@ function renderProps() {
   }
   if (snap.docType === "drawing" && snap.drawing) {
     if (renderDrawingPropsPanel(panel, snap.drawing)) return;
+  }
+
+  if (wmDraft) { // port-weldments
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderWeldmentPropertyManager(panel, snap, wmDraft, weldmentCatalogCache, units, {
+      update(patch) {
+        if (!wmDraft) return;
+        wmDraft = { ...wmDraft, ...patch };
+        renderProps();
+      },
+      commit() {
+        void commitWeldmentDraft();
+      },
+      cancel() {
+        wmDraft = null;
+        managerTab = "tree";
+        render();
+      },
+    });
+    return;
   }
 
   if (evalPanel === "profile" && profileResult) {
@@ -3838,6 +3892,60 @@ export async function openEditFeature(featureId: string) {
   if (!snap) return;
   try {
     const params = await Solid.getFeature(featureId);
+    // port-weldments: Weldments edit PropertyManager
+    const wmKinds: WeldmentCommandKind[] = ["structuralMember", "weldmentTrim", "endCap", "gusset"];
+    if (wmKinds.includes(params.kind as WeldmentCommandKind)) {
+      if (weldmentCatalogCache.length === 0) {
+        try { weldmentCatalogCache = await Solid.getWeldmentProfiles(); } catch { /* fallback */ }
+      }
+      const base = defaultWeldmentDraft(params.kind as WeldmentCommandKind, snap, params.faces ?? []);
+      const wf = params.weldment;
+      wmDraft = {
+        ...base,
+        editId: featureId,
+        sketchId: params.sketchId || base.sketchId,
+        standard: wf?.standard || base.standard,
+        profileType: wf?.profileType || base.profileType,
+        profileSize: wf?.profileSize || base.profileSize,
+        cornerTreatment: (wf?.cornerTreatment as WeldmentDraft["cornerTreatment"]) || base.cornerTreatment,
+        weldGap: wf?.weldGap ?? base.weldGap,
+        rotationDeg: wf?.rotationDeg ?? base.rotationDeg,
+        mirrorProfile: wf?.mirrorProfile ?? base.mirrorProfile,
+        mirrorAxis: (wf?.mirrorAxis as WeldmentDraft["mirrorAxis"]) || base.mirrorAxis,
+        trimType: (wf?.trimType as WeldmentDraft["trimType"]) || base.trimType,
+        targetBodyIds: wf?.targetBodyIds ?? base.targetBodyIds,
+        toolBodyIds: wf?.toolBodyIds ?? base.toolBodyIds,
+        toolPlane: wf?.toolPlane || base.toolPlane,
+        toolFaces: wf?.toolFaces ?? base.toolFaces,
+        toolKind: (wf?.toolFaces?.length ? "face" : (wf?.toolPlane ? "plane" : "body")),
+        allowExtension: wf?.allowExtension ?? base.allowExtension,
+        capFaces: wf?.capFaces ?? base.capFaces,
+        capBodyIdx: wf?.capBodyIdx ?? base.capBodyIdx,
+        capEnd: (wf?.capEnd as WeldmentDraft["capEnd"]) || base.capEnd,
+        capDirection: (wf?.capDirection as WeldmentDraft["capDirection"]) || base.capDirection,
+        capThickness: wf?.capThickness || params.thickness || base.capThickness,
+        useThicknessRatio: wf?.useThicknessRatio ?? base.useThicknessRatio,
+        thicknessRatio: wf?.thicknessRatio ?? base.thicknessRatio,
+        insetOffset: wf?.insetOffset ?? base.insetOffset,
+        cornerTreatmentCap: (wf?.cornerTreatmentCap as WeldmentDraft["cornerTreatmentCap"]) || base.cornerTreatmentCap,
+        cornerSize: wf?.cornerSize ?? base.cornerSize,
+        gussetFaces: wf?.gussetFaces ?? base.gussetFaces,
+        gussetProfile: (wf?.gussetProfile as WeldmentDraft["gussetProfile"]) || base.gussetProfile,
+        d1: wf?.d1 || base.d1,
+        d2: wf?.d2 || base.d2,
+        d3: wf?.d3 || base.d3,
+        d4: wf?.d4 || base.d4,
+        gussetThickness: wf?.gussetThickness || params.thickness || base.gussetThickness,
+        thicknessSide: (wf?.thicknessSide as WeldmentDraft["thicknessSide"]) || base.thicknessSide,
+        location: (wf?.location as WeldmentDraft["location"]) || base.location,
+        locationOffset: wf?.locationOffset ?? base.locationOffset,
+      };
+      draft = null;
+      evalPanel = null;
+      managerTab = "props";
+      render();
+      return;
+    }
     if (params.kind === "hole" && !holeStandardsCache) {
       try {
         holeStandardsCache = await Solid.holeStandards();
@@ -3880,6 +3988,7 @@ export async function openEditFeature(featureId: string) {
 
 function cancelFeaturePM() {
   draft = null;
+  wmDraft = null; // port-weldments
   editFeatureId = "";
   confirmAtCursor = null;
   vp.clearGhostPreview();
@@ -4696,6 +4805,16 @@ async function runCommand(id: string) {
       case "feature:moveCopyBody": // port-part-adv
       case "feature:deleteKeepBody": { // port-part-adv
         openBodyFeaturePM(id.slice("feature:".length));
+        break;
+      }
+
+      // port-weldments: Weldments commands
+      case "weld:structuralMember":
+      case "weld:weldmentTrim":
+      case "weld:endCap":
+      case "weld:gusset":
+      case "weld:cutList": {
+        void openWeldmentPM(id.slice("weld:".length) as WeldmentCommandKind);
         break;
       }
 
@@ -7336,6 +7455,15 @@ async function handleDrawingCommand(id: string, repairId?: string) {
     "drw:holeTable": { tool: "holeTable", canvas: "holeTable" },
     "drw:revisionTable": { tool: "revisionTable", canvas: "revisionTable" },
   };
+  if (id === "drw:cutListTable") { // port-weldments: Drawing Cut List Table
+    try {
+      const vid = drwSelected?.kind === "view" ? drwSelected.id : (snap?.drawing?.views[0]?.view.id ?? "");
+      apply(await Solid.addDrawingCutListTable(vid, { x: 0, y: 0 }));
+    } catch (err) {
+      showToast(err, true);
+    }
+    return;
+  }
   if (viewsExtMap[id]) {
     drwViewsExtTool = viewsExtMap[id]!.tool;
     drwTool = viewsExtMap[id]!.canvas ?? "select";
@@ -7790,6 +7918,96 @@ function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["
   }
 
   return false;
+}
+
+// port-weldments: Weldments PropertyManager lifecycle helpers
+async function openWeldmentPM(kind: WeldmentCommandKind) {
+  if (!snap) return;
+  if (weldmentCatalogCache.length === 0) {
+    try { weldmentCatalogCache = await Solid.getWeldmentProfiles(); } catch { /* fallback */ }
+  }
+  const faces = vpSelection
+    .filter((i) => i.kind === "face" && i.faceRef)
+    .map((i) => ({ ...i.faceRef!, topoId: i.topoId }));
+  draft = null;
+  evalPanel = null;
+  wmDraft = defaultWeldmentDraft(kind, snap, faces);
+  managerTab = "props";
+  render();
+}
+
+async function commitWeldmentDraft() {
+  if (!wmDraft || !snap) return;
+  const d = wmDraft;
+  try {
+    let next: Snapshot;
+    switch (d.kind) {
+      case "structuralMember":
+        next = await Solid.addStructuralMember({
+          editId: d.editId,
+          sketchId: d.sketchId,
+          standard: d.standard,
+          profileType: d.profileType,
+          profileSize: d.profileSize,
+          cornerTreatment: d.cornerTreatment,
+          weldGap: d.weldGap,
+          rotationDeg: d.rotationDeg,
+          mirrorProfile: d.mirrorProfile,
+          mirrorAxis: d.mirrorAxis,
+          locateOffset: { x: d.locateOffsetX, y: d.locateOffsetY },
+        });
+        break;
+      case "weldmentTrim":
+        next = await Solid.addWeldmentTrim({
+          editId: d.editId,
+          trimType: d.trimType,
+          targetBodyIds: d.targetBodyIds,
+          toolBodyIds: d.toolKind === "body" ? d.toolBodyIds : undefined,
+          toolPlane: d.toolKind === "plane" ? d.toolPlane : undefined,
+          toolFaces: d.toolKind === "face" ? d.toolFaces : undefined,
+          allowExtension: d.allowExtension,
+          weldGap: d.weldGap,
+        });
+        break;
+      case "endCap":
+        next = await Solid.addEndCap({
+          editId: d.editId,
+          faces: d.capFaces,
+          capBodyIdx: d.capBodyIdx,
+          capEnd: d.capEnd,
+          capDirection: d.capDirection,
+          thickness: d.capThickness,
+          useThicknessRatio: d.useThicknessRatio,
+          thicknessRatio: d.thicknessRatio,
+          insetOffset: d.insetOffset,
+          cornerTreatmentCap: d.cornerTreatmentCap,
+          cornerSize: d.cornerSize,
+        });
+        break;
+      case "gusset":
+        next = await Solid.addGusset({
+          editId: d.editId,
+          faces: d.gussetFaces,
+          gussetProfile: d.gussetProfile,
+          d1: d.d1,
+          d2: d.d2,
+          d3: d.d3,
+          d4: d.d4,
+          thickness: d.gussetThickness,
+          thicknessSide: d.thicknessSide,
+          location: d.location,
+          locationOffset: d.locationOffset,
+        });
+        break;
+      default:
+        return;
+    }
+    wmDraft = null;
+    managerTab = "tree";
+    apply(next);
+  } catch (err) {
+    showToast(err, true);
+  }
 }
 
 boot().catch((err) => {

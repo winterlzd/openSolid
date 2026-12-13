@@ -717,6 +717,30 @@ export interface Curve3DView {
   error?: string;
 }
 
+/** CutListItem is one grouped row of a SolidWorks Weldment Cut List. */
+export interface CutListItem {
+  itemNo: number;
+  folderName: string;
+  /** "structural_member"|"end_cap"|"gusset" */
+  kind: string;
+  quantity: number;
+  standard?: string;
+  profileType?: string;
+  profileSize?: string;
+  description: string;
+  lengthMm: number;
+  angle1Deg: number;
+  angle2Deg: number;
+  material: string;
+  unitMassKg: number;
+  totalMassKg: number;
+  volumeMm3: number;
+  bodyIds: string[];
+  bodyIndices: number[];
+  memberIds: string[];
+  featureIds: string[];
+}
+
 /**
  * DatumInput replaces the complete definition on edits. ID is empty for a
  * new point or frame. A missing edge fraction defaults to the midpoint.
@@ -1032,6 +1056,28 @@ export interface DrawingControl {
   offset: Vec2;
 }
 
+/** DrawingCutListRow is one row rendered in a 2D Drawing Weldment Cut List table. */
+export interface DrawingCutListRow {
+  itemNo: number;
+  quantity: number;
+  description: string;
+  lengthMm: number;
+  angle1Deg: number;
+  angle2Deg: number;
+  material: string;
+  massKg: number;
+}
+
+/** DrawingCutListTable is a SolidWorks-style Weldment Cut List table placed on a DrawingSheet. */
+export interface DrawingCutListTable {
+  id: string;
+  viewId: string;
+  /** top-left corner in sheet mm */
+  pos: Vec2;
+  showHeader: boolean;
+  rows: DrawingCutListRow[];
+}
+
 /** DrawingDimension is a 2D engineering dimension annotation on a drawing view. */
 export interface DrawingDimension {
   link?: DimensionLink;
@@ -1212,6 +1258,8 @@ export interface DrawingSheetView {
   centerlines: DrawingCenterline[];
   holeTables: DrawingHoleTable[];
   revisionTables: DrawingRevisionTable[];
+  /** port-weldments */
+  cutListTables: DrawingCutListTable[];
   hatches: DrawingHatch[];
   ordinateDims: DrawingOrdinateDim[];
   chamferDims: DrawingChamferDim[];
@@ -1348,6 +1396,25 @@ export interface EdgeRef {
   topoId?: TopoID;
   a: Vec3;
   b: Vec3;
+}
+
+export interface EndCapInput {
+  editId?: string;
+  faces?: FaceRef[];
+  capBodyIdx?: number;
+  /** "start"|"end"|"both" */
+  capEnd?: string;
+  /** "outward"|"inward"|"internal" */
+  capDirection?: string;
+  /** mm */
+  thickness: number;
+  /** 0..1 */
+  thicknessRatio?: number;
+  useThicknessRatio?: boolean;
+  insetOffset?: number;
+  /** "none"|"chamfer"|"fillet" */
+  cornerTreatmentCap?: string;
+  cornerSize?: number;
 }
 
 /**
@@ -1619,6 +1686,8 @@ export interface Feature {
   keepBodies?: boolean;
   equalSpacing?: boolean;
   tangentAlign?: boolean;
+  /** port-weldments */
+  weldment?: WeldmentFeature;
   suppressed: boolean;
   hidden?: boolean;
   error?: string;
@@ -1695,6 +1764,8 @@ export interface FeatureInput {
   axisRef?: EdgeRef;
   tangentProp?: boolean;
   combineOp?: string;
+  /** port-weldments */
+  weldment?: WeldmentFeature;
   refPlaneId?: string;
   refAxisId?: string;
   /** port-part-adv: advanced part feature & body op parameters */
@@ -1730,7 +1801,7 @@ export interface FeatureInput {
 }
 
 /** FeatureKind names a history entry. */
-export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "pipe" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "sheet" | "draft" | "combine" | "boundary" | "splitLine" | "thread" | "dome" | "wrap" | "splitBody" | "moveCopyBody" | "deleteKeepBody" | "curvePattern" | "sketchPattern" | "surfaceExtrude" | "surfaceLoft" | "surfaceTrim" | "thicken";
+export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "pipe" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "sheet" | "draft" | "combine" | "boundary" | "splitLine" | "thread" | "dome" | "wrap" | "splitBody" | "moveCopyBody" | "deleteKeepBody" | "curvePattern" | "sketchPattern" | "structuralMember" | "weldmentTrim" | "endCap" | "gusset" | "surfaceExtrude" | "surfaceLoft" | "surfaceTrim" | "thicken";
 
 /** FeaturePreview is the non-mutating live preview mesh for PropertyManager. */
 export interface FeaturePreview {
@@ -1827,6 +1898,24 @@ export interface FullyDefineOptions {
   datumYEntityId?: string;
   skipRelations?: boolean;
   skipDimensions?: boolean;
+}
+
+export interface GussetInput {
+  editId?: string;
+  faces: FaceRef[];
+  /** "triangular"|"polygonal" */
+  gussetProfile?: string;
+  d1: number;
+  d2: number;
+  d3?: number;
+  d4?: number;
+  thickness: number;
+  /** "both"|"inner"|"outer" */
+  thicknessSide?: string;
+  /** "start"|"mid"|"end" */
+  location?: string;
+  locationOffset?: number;
+  material?: string;
 }
 
 export interface HistoryChange {
@@ -2928,6 +3017,8 @@ export interface Snapshot {
   tabs: DocTabSummary[];
   assembly?: AssemblyView;
   drawing?: DrawingSheetView;
+  /** port-weldments */
+  weldment?: WeldmentView;
   /** port-sketch3d: 3D Sketch & Sketch Blocks state */
   sketch3dId?: string;
   sketch3d?: Sketch3DView;
@@ -2948,6 +3039,56 @@ export interface SolveResult {
   conflicting?: string[];
   redundant?: string[];
   entityStates?: Record<string, string>;
+}
+
+export interface StructuralMemberInput {
+  editId?: string;
+  sketchId: string;
+  sketchIds?: string[];
+  segmentIds?: string[];
+  /** "ISO"|"GB"|"ANSI" */
+  standard: string;
+  /** "square_tube"|"rect_tube"|"round_pipe"|"angle_iron"|"c_channel"|"i_beam" */
+  profileType: string;
+  /** e.g. "40×40×3" */
+  profileSize: string;
+  /** "end_miter"|"end_butt1"|"end_butt2"|"none" */
+  cornerTreatment?: string;
+  weldGap?: number;
+  rotationDeg?: number;
+  mirrorProfile?: boolean;
+  mirrorAxis?: string;
+  locateOffset?: Vec2;
+  material?: string;
+}
+
+/** StructuralProfileSpec describes one standard structural cross-section. */
+export interface StructuralProfileSpec {
+  /** "ISO"|"GB"|"ANSI" */
+  standard: string;
+  /** "square_tube"|"rect_tube"|"round_pipe"|"angle_iron"|"c_channel"|"i_beam" */
+  type: string;
+  /** "方管"|"矩形管"|"圆管"|"等边角钢"|"槽钢"|"工字钢" */
+  typeZh: string;
+  /** e.g. "40×40×3", "DN25 (33.7×3.2)" */
+  size: string;
+  /** e.g. "ISO 方管 40×40×3" */
+  label: string;
+  /** mm (outer width or OD) */
+  width: number;
+  /** mm (outer height or OD) */
+  height: number;
+  /** mm (wall or web thickness) */
+  thickness: number;
+  /** mm (flange thickness for C-channel / I-beam / H-beam) */
+  flangeThickness?: number;
+  /** mm (round pipe OD) */
+  outerDiameter?: number;
+  hollow: boolean;
+  /** mm² */
+  crossSectionArea: number;
+  /** kg/m at 7850 kg/m³ */
+  linearMassSteelKg: number;
 }
 
 /** SupportRef records persistent parametric support lineage for a sketch. */
@@ -3057,6 +3198,170 @@ export interface ViewExtResult {
   prims?: DrawPrim[];
 }
 
+/** WeldmentCutList is the full auto-grouped cut list for a weldment part. */
+export interface WeldmentCutList {
+  items: CutListItem[];
+  totalBodies: number;
+  totalLengthMm: number;
+  totalMassKg: number;
+}
+
+/** WeldmentFeature holds parameters for Structural Member, Trim/Extend, End Cap, and Gusset features. */
+export interface WeldmentFeature {
+  /** Structural Member parameters */
+  standard?: string;
+  /** "square_tube"|"rect_tube"|"round_pipe"|"angle_iron"|"c_channel"|"i_beam" */
+  profileType?: string;
+  /** e.g. "40×40×3" */
+  profileSize?: string;
+  /** additional 2D or 3D sketch IDs */
+  sketchIds?: string[];
+  /** optional subset of entity IDs; empty = all non-construction segments */
+  segmentIds?: string[];
+  /** "end_miter"|"end_butt1"|"end_butt2"|"none" */
+  cornerTreatment?: string;
+  /** mm gap at corners / butt joints */
+  weldGap?: number;
+  /** profile rotation around segment axis (deg) */
+  rotationDeg?: number;
+  /** mirror cross-section */
+  mirrorProfile?: boolean;
+  /** "horizontal"|"vertical" */
+  mirrorAxis?: string;
+  /** optional pierce-point offset (u, v) in mm */
+  locateOffset?: Vec2;
+  /** optional material ID override */
+  material?: string;
+  /** Trim / Extend parameters */
+  trimType?: string;
+  /** member IDs or body IDs ("wm1", "body1") */
+  targetBodyIds?: string[];
+  /** 0-based body indices */
+  targetBodyIdxs?: number[];
+  /** bounding member IDs or body IDs */
+  toolBodyIds?: string[];
+  /** bounding 0-based body indices */
+  toolBodyIdxs?: number[];
+  /** bounding planar faces */
+  toolFaces?: FaceRef[];
+  /** "Front"|"Top"|"Right"|refPlaneId */
+  toolPlane?: string;
+  /** extend member to reach bounding plane/body */
+  allowExtension?: boolean;
+  /** default true on mid-span plane cut */
+  keepLonger?: boolean;
+  /** optional points on discarded side */
+  discardPoints?: Vec3[];
+  /** End Cap parameters */
+  capFaces?: FaceRef[];
+  /** optional fallback body index (0-based) */
+  capBodyIdx?: number;
+  /** "start"|"end"|"both" (for body index fallback) */
+  capEnd?: string;
+  /** "outward"|"inward"|"internal" */
+  capDirection?: string;
+  /** mm */
+  capThickness?: number;
+  /** 0..1 inset ratio relative to wall thickness */
+  thicknessRatio?: number;
+  /** true = use ThicknessRatio, false = use InsetOffset */
+  useThicknessRatio?: boolean;
+  /** mm inset from outer/inner wall */
+  insetOffset?: number;
+  /** "none"|"chamfer"|"fillet" */
+  cornerTreatmentCap?: string;
+  /** chamfer distance or fillet radius (mm) */
+  cornerSize?: number;
+  /** Gusset parameters */
+  gussetFaces?: FaceRef[];
+  /** "triangular"|"polygonal" */
+  gussetProfile?: string;
+  /** leg 1 length along face 1 (mm) */
+  d1?: number;
+  /** leg 2 length along face 2 (mm) */
+  d2?: number;
+  /** polygonal offset along face 2 at D1 tip (mm) */
+  d3?: number;
+  /** polygonal offset along face 1 at D2 tip (mm) */
+  d4?: number;
+  /** mm */
+  gussetThickness?: number;
+  /** "both"|"inner"|"outer" */
+  thicknessSide?: string;
+  /** "start"|"mid"|"end" */
+  location?: string;
+  /** mm offset along intersection edge */
+  locationOffset?: number;
+}
+
+/** WeldmentMemberRecord tracks one generated structural member, end cap, or gusset body. */
+export interface WeldmentMemberRecord {
+  id: string;
+  featureId: string;
+  bodyIndex: number;
+  bodyId: string;
+  /** "structural_member"|"end_cap"|"gusset" */
+  kind: string;
+  standard?: string;
+  profileType?: string;
+  profileSize?: string;
+  description: string;
+  /** mm */
+  cutLength: number;
+  /** deg (0 = square cut, 45 = 45° miter) */
+  angle1Deg: number;
+  /** deg */
+  angle2Deg: number;
+  thickness?: number;
+  material?: string;
+  volumeMm3: number;
+  massKg: number;
+  segmentId?: string;
+  straight?: boolean;
+  startPt?: Vec3;
+  endPt?: Vec3;
+  axisDir?: Vec3;
+  frameU?: Vec3;
+  frameV?: Vec3;
+  startPlaneO?: Vec3;
+  /** outward normal at start end (dot AxisDir < 0) */
+  startPlaneN?: Vec3;
+  endPlaneO?: Vec3;
+  /** outward normal at end (dot AxisDir > 0) */
+  endPlaneN?: Vec3;
+  rotationDeg?: number;
+  mirrorProfile?: boolean;
+  mirrorAxis?: string;
+  locateOffset?: Vec2;
+  wallThickness?: number;
+  outerWidth?: number;
+  outerHeight?: number;
+  outerRadius?: number;
+  innerRadius?: number;
+}
+
+export interface WeldmentTrimInput {
+  editId?: string;
+  /** "end_trim"|"end_miter"|"end_butt1"|"end_butt2" */
+  trimType: string;
+  targetBodyIds?: string[];
+  targetBodyIdxs?: number[];
+  toolBodyIds?: string[];
+  toolBodyIdxs?: number[];
+  toolFaces?: FaceRef[];
+  toolPlane?: string;
+  allowExtension?: boolean;
+  weldGap?: number;
+  keepLonger?: boolean;
+  discardPoints?: Vec3[];
+}
+
+/** WeldmentView carries structural member records and auto-grouped cut list inside Snapshot. */
+export interface WeldmentView {
+  members: WeldmentMemberRecord[];
+  cutList: WeldmentCutList;
+}
+
 // ---- Services ----
 
 /**
@@ -3106,6 +3411,8 @@ export const Solid = {
   addDrawingCenterline: bind<[DrawingCenterline], Snapshot>("Solid.AddDrawingCenterline", (in_: DrawingCenterline) => [in_]),
   /** AddDrawingChamferDim adds a formatted chamfer callout dimension onto a chamfered edge. */
   addDrawingChamferDim: bind<[DrawingChamferDim], Snapshot>("Solid.AddDrawingChamferDim", (in_: DrawingChamferDim) => [in_]),
+  /** AddDrawingCutListTable inserts a SolidWorks Weldment Cut List table onto the active drawing sheet. */
+  addDrawingCutListTable: bind<[string, Vec2], Snapshot>("Solid.AddDrawingCutListTable", (viewID: string, pos: Vec2) => [viewID, pos]),
   /** AddDrawingDimension adds a 2D engineering dimension on a drawing view (auto-computing true model value if <= 0). */
   addDrawingDimension: bind<[DrawingDimension], Snapshot>("Solid.AddDrawingDimension", (in_: DrawingDimension) => [in_]),
   /** AddDrawingHatch adds an area hatch or solid fill region to the active sheet. */
@@ -3131,6 +3438,8 @@ export const Solid = {
   addDrawingView: bind<[DrawingViewInput], Snapshot>("Solid.AddDrawingView", (in_: DrawingViewInput) => [in_]),
   /** AddDrawingWeld adds an ISO 2553 / AWS Weld Symbol to the sheet. */
   addDrawingWeld: bind<[DrawingWeld], Snapshot>("Solid.AddDrawingWeld", (in_: DrawingWeld) => [in_]),
+  /** AddEndCap adds or updates a SolidWorks End Cap weldment feature. */
+  addEndCap: bind<[EndCapInput], Snapshot>("Solid.AddEndCap", (in_: EndCapInput) => [in_]),
   /** AddEntity creates a line, circle, arc, point, ellipse, spline, or text entity. */
   addEntity: bind<[EntityInput], Snapshot>("Solid.AddEntity", (in_: EntityInput) => [in_]),
   /**
@@ -3149,6 +3458,8 @@ export const Solid = {
   addExplodedView: bind<[string], Snapshot>("Solid.AddExplodedView", (name: string) => [name]),
   /** AddFeature creates an extrude, revolve, hole, pattern, detail, or advanced feature. */
   addFeature: bind<[FeatureInput], Snapshot>("Solid.AddFeature", (in_: FeatureInput) => [in_]),
+  /** AddGusset adds or updates a SolidWorks Gusset stiffening rib weldment feature. */
+  addGusset: bind<[GussetInput], Snapshot>("Solid.AddGusset", (in_: GussetInput) => [in_]),
   /** AddMate creates a new geometric mate constraint and solves the assembly. */
   addMate: bind<[MateInput], Snapshot>("Solid.AddMate", (in_: MateInput) => [in_]),
   /**
@@ -3176,6 +3487,10 @@ export const Solid = {
   addSlot: bind<[Vec2, Vec2, number], Snapshot>("Solid.AddSlot", (a: Vec2, b: Vec2, width: number) => [a, b, width]),
   /** AddSlotEx draws a straight, centerpoint, or arc slot via kernel builders. */
   addSlotEx: bind<[string, Vec2[], number], Snapshot>("Solid.AddSlotEx", (mode: string, pts: Vec2[], width: number) => [mode, pts, width]),
+  /** AddStructuralMember adds or updates a SolidWorks Structural Member weldment feature. */
+  addStructuralMember: bind<[StructuralMemberInput], Snapshot>("Solid.AddStructuralMember", (in_: StructuralMemberInput) => [in_]),
+  /** AddWeldmentTrim adds or updates a SolidWorks Trim/Extend weldment feature. */
+  addWeldmentTrim: bind<[WeldmentTrimInput], Snapshot>("Solid.AddWeldmentTrim", (in_: WeldmentTrimInput) => [in_]),
   /** AnalyzeDraft runs SolidWorks-style draft angle analysis against pullDir and requiredAngleDeg. */
   analyzeDraft: bind<[Vec3, number], DraftAnalysisResult>("Solid.AnalyzeDraft", (pullDir: Vec3, requiredAngleDeg: number) => [pullDir, requiredAngleDeg]),
   applyDatum: bind<[DatumInput, string, number], Snapshot>("Solid.ApplyDatum", (in_: DatumInput, docID: string, revision: number) => [in_, docID, revision]),
@@ -3303,6 +3618,8 @@ export const Solid = {
   deleteDrawingCenterline: bind<[string], Snapshot>("Solid.DeleteDrawingCenterline", (id: string) => [id]),
   /** DeleteDrawingChamferDim removes a chamfer dimension by ID. */
   deleteDrawingChamferDim: bind<[string], Snapshot>("Solid.DeleteDrawingChamferDim", (id: string) => [id]),
+  /** DeleteDrawingCutListTable deletes a Weldment Cut List table from the active drawing sheet. */
+  deleteDrawingCutListTable: bind<[string], Snapshot>("Solid.DeleteDrawingCutListTable", (id: string) => [id]),
   /** DeleteDrawingDimension removes a 2D dimension from the active sheet. */
   deleteDrawingDimension: bind<[string], Snapshot>("Solid.DeleteDrawingDimension", (dimID: string) => [dimID]),
   /** DeleteDrawingHatch removes an area hatch by ID. */
@@ -3416,6 +3733,10 @@ export const Solid = {
   fullyDefineSketch: bind<[FullyDefineOptions], Snapshot>("Solid.FullyDefineSketch", (opts: FullyDefineOptions) => [opts]),
   /** GetFeature returns the current editable FeatureInput parameters for a feature. */
   getFeature: bind<[string], FeatureInput>("Solid.GetFeature", (id: string) => [id]),
+  /** GetWeldmentCutList returns the auto-grouped Weldment Cut List for the active part. */
+  getWeldmentCutList: bind<[], WeldmentCutList>("Solid.GetWeldmentCutList", () => []),
+  /** GetWeldmentProfiles returns the built-in ISO/GB/ANSI structural cross-section catalog. */
+  getWeldmentProfiles: bind<[], StructuralProfileSpec[]>("Solid.GetWeldmentProfiles", () => []),
   /** Expose direct parents and downstream references before a tree operation. */
   historyImpact: bind<[string], HistoryImpact>("Solid.HistoryImpact", (id: string) => [id]),
   /** HoleStandards returns the kernel's ISO and ANSI Hole Wizard fastener tables. */

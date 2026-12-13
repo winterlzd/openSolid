@@ -132,8 +132,9 @@ type FeatureInput struct {
 	ScaleFactor      float64        `json:"scaleFactor"`
 	AxisRef          *cad.EdgeRef   `json:"axisRef,omitempty"`
 	TangentProp      bool           `json:"tangentProp,omitempty"`
-	CombineOp        string         `json:"combineOp,omitempty"`
-	RefPlaneID       string         `json:"refPlaneId,omitempty"`
+	CombineOp        string               `json:"combineOp,omitempty"`
+	Weldment         *cad.WeldmentFeature `json:"weldment,omitempty"` // port-weldments
+	RefPlaneID       string               `json:"refPlaneId,omitempty"`
 	RefAxisID        string         `json:"refAxisId,omitempty"`
 	// port-part-adv: advanced part feature & body op parameters
 	PathCurveID       string   `json:"pathCurveId,omitempty"`
@@ -435,6 +436,7 @@ type Snapshot struct {
 	Tabs            []DocTabSummary        `json:"tabs"`
 	Assembly        *AssemblyView          `json:"assembly,omitempty"`
 	Drawing         *DrawingSheetView      `json:"drawing,omitempty"`
+	Weldment        *WeldmentView          `json:"weldment,omitempty"` // port-weldments
 	// port-sketch3d: 3D Sketch & Sketch Blocks state
 	Sketch3DID   string                `json:"sketch3dId,omitempty"`
 	Sketch3D     *Sketch3DView         `json:"sketch3d,omitempty"`
@@ -2801,6 +2803,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		AxisRef:          in.AxisRef,
 		TangentProp:      in.TangentProp,
 		CombineOp:        in.CombineOp,
+		Weldment:         cloneWeldmentFeature(in.Weldment), // port-weldments
 	}
 	applyPartAdvFeatureInput(f, in) // port-part-adv
 	if in.AxisRef != nil {
@@ -3042,7 +3045,11 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		}
 		f.Op = "replace"
 	default:
-		if handled, err := validatePartAdvFeature(t, f, in); handled { // port-part-adv
+		if cad.IsWeldmentFeature(f.Kind) { // port-weldments
+			if err := validateWeldmentFeatureInput(t, f, in); err != nil {
+				return nil, err
+			}
+		} else if handled, err := validatePartAdvFeature(t, f, in); handled { // port-part-adv
 			if err != nil {
 				return nil, err
 			}
@@ -3770,7 +3777,9 @@ func (s *Solid) featureName(t *docTab, f *cad.Feature) string {
 	case cad.FeatCombine:
 		base = "组合"
 	default:
-		if advName, ok := partAdvFeatureName(f); ok { // port-part-adv
+		if wmName := weldmentFeatureBaseName(f.Kind); wmName != "" { // port-weldments
+			base = wmName
+		} else if advName, ok := partAdvFeatureName(f); ok { // port-part-adv
 			base = advName
 		}
 	}
@@ -3854,6 +3863,11 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		}
 		for _, gid := range f.GuideSketchIDs {
 			consumed[gid] = true
+		}
+		if f.Weldment != nil { // port-weldments
+			for _, sid := range f.Weldment.SketchIDs {
+				consumed[sid] = true
+			}
 		}
 	}
 
@@ -3950,6 +3964,7 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	p.Design = &design
 	p.Features = t.partDoc.Summary(t.partBuild)
 	p.FeatureDetails = s.buildFeatureDetails(t, p.Features)
+	p.Weldment = buildWeldmentView(t.partDoc, t.partBuild) // port-weldments
 	// port-sketch3d: Populate 3D sketches and sketch blocks
 	populateSnapshotSketchAdv(t, consumed, &p)
 	if !omitBodies {
@@ -3961,6 +3976,7 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		for i := range p.Bodies {
 			p.Bodies[i].Hidden = t.hiddenIDs["body:"+p.Bodies[i].ID]
 		}
+		applyWeldmentBodyNames(p.Bodies, t.partBuild) // port-weldments
 		for _, info := range t.partBuild.Surfaces {
 			if info.ConsumedBy == "" {
 				p.Surfaces = append(p.Surfaces, surfaceView(t.partDoc, t.partBuild, info))
@@ -4082,6 +4098,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		AxisRef:          f.AxisRef,
 		TangentProp:      f.TangentProp,
 		CombineOp:        f.CombineOp,
+		Weldment:         cloneWeldmentFeature(f.Weldment), // port-weldments
 	}
 	populatePartAdvFeatureToInput(f, &out) // port-part-adv
 	return out

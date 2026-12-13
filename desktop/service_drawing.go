@@ -64,6 +64,7 @@ type DrawingSheetView struct {
 	Centerlines    []cad.DrawingCenterline    `json:"centerlines"`
 	HoleTables     []cad.DrawingHoleTable     `json:"holeTables"`
 	RevisionTables []cad.DrawingRevisionTable `json:"revisionTables"`
+	CutListTables  []cad.DrawingCutListTable  `json:"cutListTables"` // port-weldments
 	Hatches        []cad.DrawingHatch         `json:"hatches"`
 	OrdinateDims   []cad.DrawingOrdinateDim   `json:"ordinateDims"`
 	ChamferDims    []cad.DrawingChamferDim    `json:"chamferDims"`
@@ -1649,6 +1650,14 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 				rts = append(rts, cp)
 			}
 		}
+		clts := make([]cad.DrawingCutListTable, 0, len(sh.CutListTables)) // port-weldments: deep-copy Rows under lock
+		for _, ct := range sh.CutListTables {
+			if ct != nil {
+				cp := *ct
+				cp.Rows = append([]cad.DrawingCutListRow{}, ct.Rows...)
+				clts = append(clts, cp)
+			}
+		}
 		hatches := []cad.DrawingHatch{}
 		ordDims := []cad.DrawingOrdinateDim{}
 		chmDims := []cad.DrawingChamferDim{}
@@ -1704,6 +1713,7 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 			Centerlines:      cls,
 			HoleTables:       hts,
 			RevisionTables:   rts,
+			CutListTables:    clts, // port-weldments
 			Hatches:          hatches,
 			OrdinateDims:     ordDims,
 			ChamferDims:      chmDims,
