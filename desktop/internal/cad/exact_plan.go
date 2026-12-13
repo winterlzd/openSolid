@@ -6,8 +6,18 @@ import (
 	"math"
 )
 
-// ExactPlan is independent of tessellation. Values follow Geometry's existing
-// OSHistoryStep ABI. Neither derived triangles nor an approximation of an
+const (
+	exactBlindHoles int32 = 6
+	exactFillet     int32 = 7
+	exactChamfer    int32 = 8
+	exactShell      int32 = 9
+	exactNewExtrude int32 = 12
+	exactNewRevolve int32 = 13
+	exactSplineBody int32 = 16
+)
+
+// ExactPlan is independent of tessellation. Kinds 0–5 use the Geometry ABI,
+// later kinds are handled only by desktop. Neither triangles nor an approximation of an
 // unsupported feature may enter an exact export.
 type ExactPlan struct {
 	BRep  []byte
@@ -25,37 +35,68 @@ func stepID(id string) [16]byte {
 }
 
 func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
-	if err := d.CheckModel(build); err != nil {
+	if err := d.CheckGeometryHistory(build); err != nil {
 		return nil, err
 	}
 	plan := &ExactPlan{}
 	if d.Imported != nil {
-		_, _, raw, err := d.Imported.decode(false)
+		_, _, _, raw, err := d.Imported.decode(false)
 		if err != nil {
 			return nil, err
 		}
 		plan.BRep = raw
 	}
+	hasBase := len(plan.BRep) > 0 && build.ImportedMetrics != nil && build.ImportedMetrics.Solids > 0
 	sources := map[string]ExactStep{}
 	for _, f := range d.Features {
 		if build.RolledBack[f.ID] || f.Suppressed {
 			continue
 		}
 		var step ExactStep
+		var cuts []ExactStep
 		var err error
 		switch f.Kind {
-		case FeatExtrude, FeatRevolve:
-			if f.Op != "cut" && !f.Merge && len(plan.BRep)+len(plan.Steps) > 0 {
-				return nil, fmt.Errorf("%s：精确交换暂不支持独立追加实体，请使用合并结果或网格导出", f.Name)
+		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim:
+			// Package surviving open shells after the solid tree. The worker
+			// separates any imported free faces before evaluating booleans.
+			continue
+		case FeatSheet:
+			if f.Sheet == nil || len(plan.BRep)+len(plan.Steps) > 0 {
+				return nil, fmt.Errorf("钣金基体必须位于特征树首位")
 			}
+			var profile *Sketch
+			profile, err = f.Sheet.Profile(f.ID, PlaneXY())
+			if err == nil {
+				step, err = exactSweep(&Feature{Kind: FeatExtrude, Depth: f.Sheet.Width, Op: "boss"}, profile)
+				if err == nil {
+					cuts, err = f.Sheet.exactPanelHoles(f.ID, profile)
+				}
+			}
+		case FeatPipe:
+			step, err = d.exactPipe(f)
+		case FeatLoft:
+			step, err = d.exactRuled(f)
+		case FeatThicken:
+			var sweep *Feature
+			var profile *Sketch
+			sweep, profile, err = d.thickenProfile(f, build)
+			if err == nil {
+				step, err = exactSweep(sweep, profile)
+			}
+		case FeatExtrude, FeatRevolve:
 			step, err = exactSweep(f, d.Sketch(f.SketchID))
 		case FeatHole:
 			step, err = exactHoles(f, d.Sketch(f.SketchID))
+		case FeatShell:
+			step, err = exactHollow(f)
+		case FeatFillet, FeatChamfer:
+			step, err = exactDetail(f, build.detailPicks[f.ID])
 		case FeatPattern, FeatCircular:
 			// The native array operator duplicates a complete part. Desktop arrays
 			// repeat only the original feature, so copy its analytic input frame.
 			src, ok := sources[f.SourceFeature]
-			if !ok || src.Kind < 2 {
+			isSplineCut := src.Kind == exactSplineBody && len(src.Values) > 1 && src.Values[1] == 2
+			if !ok || src.Kind != 2 && src.Kind != 3 && src.Kind != 4 && src.Kind != exactBlindHoles && !isSplineCut {
 				return nil, fmt.Errorf("%s：精确阵列需要已有的切除或孔特征", f.Name)
 			}
 			copies, e := d.exactPattern(f, src)
@@ -70,8 +111,29 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s：%w", f.Name, err)
 		}
+		// Preserve independent bodies even when their faces are coincident.
+		// Only extrusion and revolution bosses use shared kinds 0 and 1.
+		if !f.Merge && (hasBase || len(plan.Steps) > 0) {
+			switch step.Kind {
+			case 0:
+				step.Kind = exactNewExtrude
+			case 1:
+				step.Kind = exactNewRevolve
+			}
+		}
 		step.ID = stepID(f.ID)
 		sources[f.ID] = step
+		plan.Steps = append(plan.Steps, step)
+		plan.Steps = append(plan.Steps, cuts...)
+	}
+	for _, info := range build.Surfaces {
+		if info.ConsumedBy != "" || info.ID == "import" {
+			continue
+		}
+		step, err := d.surfaceStep(build, info.ID)
+		if err != nil {
+			return nil, fmt.Errorf("曲面 %s，%w", info.ID, err)
+		}
 		plan.Steps = append(plan.Steps, step)
 	}
 	return plan, nil
@@ -92,17 +154,12 @@ func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
 	if s == nil {
 		return step, fmt.Errorf("缺少草图")
 	}
-	if f.Kind == FeatRevolve && f.AxisEntityID != "" {
+	if f.Kind == FeatRevolve && (f.AxisEntityID != "" || f.Axis == "entity") {
 		// Express any sketch axis as the local +X axis. Transform the analytically
 		// defined entities, keeping the underlying document in its original frame.
-		axis := s.Entity(f.AxisEntityID)
-		if axis == nil || len(axis.Pts) < 2 {
-			return step, fmt.Errorf("找不到旋转轴")
-		}
-		origin := axis.Pts[0]
-		u := axis.Pts[1].Sub(origin).Unit()
-		if u.Len() < 0.5 {
-			return step, fmt.Errorf("旋转轴退化")
+		origin, u, err := revolveLine(s, f.AxisEntityID)
+		if err != nil {
+			return step, err
 		}
 		pl := s.Plane
 		s = s.Clone()
@@ -123,11 +180,15 @@ func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
 	if err != nil {
 		return step, err
 	}
+	isSpline := p[2] == osProfileSplineLoop
 	setExactFrame(p, s.Plane)
 	if f.Reverse {
 		p[11] = 1
 	}
-	if f.Op == "cut" {
+	if isSpline {
+		step.Kind = exactSplineBody
+		p[1] = f.solidMode()
+	} else if f.Op == "cut" {
 		step.Kind = 2
 	}
 	if f.Kind == FeatExtrude {
@@ -152,10 +213,26 @@ func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
 			}
 		}
 	} else {
-		step.Kind++
+		if !isSpline {
+			step.Kind++
+			// GeometryBridge builds in local (u, n, v) order, then maps that
+			// left-handed frame onto desktop's right-handed (u, v, n). Under
+			// that reflection an axial rotation changes sign, for either axis.
+			// Keep the two angular spans in place; only the direction flips.
+			p[11] = 1 - p[11]
+		}
 		p[0] = 1
 		if f.AxisEntityID == "" && f.Axis != "x" {
 			p[13] = 1
+		}
+		if isSpline {
+			index := 5
+			if p[13] == 1 {
+				index = 4
+			}
+			if p[index] <= 1e-7 && p[index+2] >= -1e-7 {
+				return ExactStep{}, fmt.Errorf("样条轮廓不能穿过或接触旋转轴")
+			}
 		}
 		p[14] = f.Angle
 		if p[14] == 0 {
@@ -173,42 +250,46 @@ func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
 }
 
 func exactHoles(f *Feature, s *Sketch) (ExactStep, error) {
-	step := ExactStep{Kind: 4}
-	if s == nil {
-		return step, fmt.Errorf("缺少孔位草图")
+	var step ExactStep
+	h, err := f.HoleSection()
+	if err != nil {
+		return step, err
 	}
-	dia, cb, cbd, cs, csa := holeDimensions(f)
-	if dia <= 0 {
-		return step, fmt.Errorf("孔径无效")
+	sites, err := holeLocations(s, h)
+	if err != nil {
+		return step, err
 	}
-	through := f.Through || f.EndCondition == "through" || f.Depth <= 0
-	if !through && f.Depth > dia*0.3 {
-		return step, fmt.Errorf("盲孔的钻尖暂不支持精确交换")
+	if len(sites) > 2048 {
+		return step, fmt.Errorf("精确交换最多支持单个特征 2048 个孔位")
 	}
-	for _, e := range s.Entities {
-		if (e.Kind != EntityCircle && e.Kind != EntityPoint) || len(e.Pts) == 0 {
-			continue
+	if !h.Through {
+		// Desktop step 6: one workplane, a section shared by all holes and
+		// local UV points. A rectangular pattern can transform the whole frame.
+		p := make([]float64, osBaseParamCount)
+		setExactFrame(p, s.Plane)
+		nodes := h.stations(h.Depth)
+		p = append(p, float64(len(nodes)))
+		for _, n := range nodes {
+			p = append(p, n.X, n.Y)
 		}
-		c := e.Pts[0]
+		for _, site := range sites {
+			p = append(p, site.uv.X, site.uv.Y)
+		}
+		return ExactStep{Kind: exactBlindHoles, Values: p}, nil
+	}
+	step.Kind = 4
+	for _, site := range sites {
+		c := site.uv
 		hp := make([]float64, 37)
 		setExactFrame(hp, s.Plane)
-		hp[2], hp[4], hp[5], hp[6], hp[7] = osProfileCircle, c.X, c.Y, c.X+dia/2, c.Y
-		hp[8], hp[11] = f.Depth, 1
-		if through {
-			hp[8], hp[18] = 1, 1
-		}
-		if cs > dia {
-			if csa <= 0 || csa >= 180 {
-				csa = 82
-			}
-			hp[33], hp[34], hp[36] = 2, cs, csa
-		} else if cb > dia && cbd > 0 {
-			hp[33], hp[34], hp[35] = 1, cb, cbd
+		hp[2], hp[4], hp[5], hp[6], hp[7] = osProfileCircle, c.X, c.Y, c.X+h.Diameter/2, c.Y
+		hp[8], hp[11], hp[18] = 1, 1, 1
+		if h.HeadAngle > 0 {
+			hp[33], hp[34], hp[36] = 2, h.HeadDiameter, h.HeadAngle
+		} else if h.HeadDiameter > 0 {
+			hp[33], hp[34], hp[35] = 1, h.HeadDiameter, h.HeadDepth
 		}
 		step.Values = append(step.Values, hp...)
-	}
-	if len(step.Values) == 0 {
-		return step, fmt.Errorf("没有孔位")
 	}
 	return step, nil
 }
@@ -218,7 +299,7 @@ func (d *Document) exactPattern(f *Feature, src ExactStep) ([]ExactStep, error) 
 	if err != nil {
 		return nil, err
 	}
-	if len(items) > 2047 || len(src.Values) > 1<<20/len(items) {
+	if len(items) == 0 || len(items) > 2047 || len(src.Values) > 1<<20/len(items) {
 		return nil, fmt.Errorf("阵列超出精确交换容量")
 	}
 	var steps []ExactStep

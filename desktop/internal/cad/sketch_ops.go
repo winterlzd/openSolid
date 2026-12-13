@@ -232,7 +232,7 @@ func ToggleConstruction(s *Sketch, ids []string) int {
 	}
 	n := 0
 	for _, e := range s.Entities {
-		if set[e.ID] {
+		if set[e.ID] && !s.CornerMember(e.ID) {
 			e.Construction = !e.Construction
 			n++
 		}
@@ -295,6 +295,9 @@ func TrimEntityAt(s *Sketch, entityID string, clickPt Vec2, newID func(string) s
 }
 
 func trimEntityAtPoint(s *Sketch, e *Entity, hitPt Vec2, newID func(string) string) bool {
+	if s.CornerMember(e.ID) {
+		return false
+	}
 	switch e.Kind {
 	case EntityLine, EntityCenterline:
 		if len(e.Pts) < 2 {
@@ -496,6 +499,9 @@ func trimEntityAtPoint(s *Sketch, e *Entity, hitPt Vec2, newID func(string) stri
 
 // TrimCorner trims or extends two intersecting lines to meet at their intersection corner.
 func TrimCorner(s *Sketch, idA string, keepA Vec2, idB string, keepB Vec2) error {
+	if s.CornerMember(idA) || s.CornerMember(idB) {
+		return fmt.Errorf("请先删除关联的圆角或倒角")
+	}
 	ea, eb := s.Entity(idA), s.Entity(idB)
 	if ea == nil || eb == nil || len(ea.Pts) < 2 || len(eb.Pts) < 2 {
 		return fmt.Errorf("拐角裁剪需要两条有效直线")
@@ -518,6 +524,9 @@ func TrimCorner(s *Sketch, idA string, keepA Vec2, idB string, keepB Vec2) error
 
 // ExtendEntity extends a line from endIdx (0 or 1) to the nearest entity intersection.
 func ExtendEntity(s *Sketch, id string, endIdx int) error {
+	if s.CornerMember(id) {
+		return fmt.Errorf("请先删除关联的圆角或倒角")
+	}
 	e := s.Entity(id)
 	if e == nil || (e.Kind != EntityLine && e.Kind != EntityCenterline) || len(e.Pts) < 2 {
 		return fmt.Errorf("延伸只支持直线实体")
@@ -625,6 +634,13 @@ func OffsetSketch(s *Sketch, entityIDs []string, dist float64, bidirectional, ca
 
 // MirrorSketchEntities mirrors entities across axisID (adding Symmetric constraints when copy is true).
 func MirrorSketchEntities(s *Sketch, entityIDs []string, axisID string, copy bool, newID func(string) string) ([]string, error) {
+	if !copy {
+		for _, id := range entityIDs {
+			if id != axisID && s.CornerMember(id) {
+				return nil, fmt.Errorf("请先删除关联的圆角或倒角，或使用镜像复制")
+			}
+		}
+	}
 	ax := s.Entity(axisID)
 	if ax == nil || len(ax.Pts) < 2 {
 		return nil, fmt.Errorf("镜像需要选择一条中心线或直线作为对称轴")
@@ -762,101 +778,6 @@ func CircularSketchPattern(s *Sketch, entityIDs []string, center Vec2, count int
 		}
 	}
 	return created, nil
-}
-
-// SketchFillet rounds the corner between two intersecting lines idA and idB with radius r.
-func SketchFillet(s *Sketch, idA, idB string, r float64, newID func(string) string) (string, error) {
-	if r <= 0 {
-		return "", fmt.Errorf("草图圆角半径必须大于 0")
-	}
-	ea, eb := s.Entity(idA), s.Entity(idB)
-	if ea == nil || eb == nil || len(ea.Pts) < 2 || len(eb.Pts) < 2 {
-		return "", fmt.Errorf("草图圆角需要两条直线")
-	}
-	corner, ok := lineLineIntersectionUnbounded(ea.Pts[0], ea.Pts[1], eb.Pts[0], eb.Pts[1])
-	if !ok {
-		return "", fmt.Errorf("两条直线平行，无法倒圆角")
-	}
-	farPoint := func(e *Entity) (far Vec2, endAtCorner int) {
-		if e.Pts[0].Dist(corner) < e.Pts[1].Dist(corner) {
-			return e.Pts[1], 0
-		}
-		return e.Pts[0], 1
-	}
-	farA, idxA := farPoint(ea)
-	farB, idxB := farPoint(eb)
-	uA := farA.Sub(corner).Unit()
-	uB := farB.Sub(corner).Unit()
-	dot := math.Max(-0.999999, math.Min(0.999999, uA.Dot(uB)))
-	alpha := math.Acos(dot) / 2
-	if alpha < 1e-4 || alpha > math.Pi/2-1e-4 {
-		return "", fmt.Errorf("两直线夹角过大或过小，无法创建圆角")
-	}
-	dist := r / math.Tan(alpha)
-	if dist >= farA.Dist(corner)-1e-4 || dist >= farB.Dist(corner)-1e-4 {
-		return "", fmt.Errorf("圆角半径过大，超出直线长度")
-	}
-	tA := corner.Add(uA.Scale(dist))
-	tB := corner.Add(uB.Scale(dist))
-	bis := uA.Add(uB).Unit()
-	arcCenter := corner.Add(bis.Scale(r / math.Sin(alpha)))
-
-	// Trim lines back to tA and tB.
-	ea.Pts[idxA] = tA
-	eb.Pts[idxB] = tB
-
-	// Determine shortest-arc orientation from tA to tB around arcCenter.
-	cw := tA.Sub(arcCenter).Cross(tB.Sub(arcCenter)) < 0
-	arc := &Entity{
-		ID: newID("e"), Kind: EntityArc,
-		Pts: []Vec2{arcCenter, tA, tB}, CW: cw,
-	}
-	s.Entities = append(s.Entities, arc)
-	s.Constraints = append(s.Constraints,
-		&Constraint{ID: newID("k"), Kind: Coincident, A: PointRef{ea.ID, idxA}, B: PointRef{arc.ID, 1}, Driving: true},
-		&Constraint{ID: newID("k"), Kind: Coincident, A: PointRef{eb.ID, idxB}, B: PointRef{arc.ID, 2}, Driving: true},
-		&Constraint{ID: newID("k"), Kind: Tangent, Refs: []string{ea.ID, arc.ID}, Driving: true},
-		&Constraint{ID: newID("k"), Kind: Tangent, Refs: []string{eb.ID, arc.ID}, Driving: true},
-		&Constraint{ID: newID("d"), Kind: Radius, Refs: []string{arc.ID}, Value: r, Driving: true},
-	)
-	return arc.ID, nil
-}
-
-// SketchChamfer chamfers the corner between two lines idA and idB by distances d1, d2.
-func SketchChamfer(s *Sketch, idA, idB string, d1, d2 float64, newID func(string) string) (string, error) {
-	if d1 <= 0 || d2 <= 0 {
-		return "", fmt.Errorf("草图倒角距离必须大于 0")
-	}
-	ea, eb := s.Entity(idA), s.Entity(idB)
-	if ea == nil || eb == nil || len(ea.Pts) < 2 || len(eb.Pts) < 2 {
-		return "", fmt.Errorf("草图倒角需要两条直线")
-	}
-	corner, ok := lineLineIntersectionUnbounded(ea.Pts[0], ea.Pts[1], eb.Pts[0], eb.Pts[1])
-	if !ok {
-		return "", fmt.Errorf("两条直线平行，无法倒角")
-	}
-	farPoint := func(e *Entity) (far Vec2, endAtCorner int) {
-		if e.Pts[0].Dist(corner) < e.Pts[1].Dist(corner) {
-			return e.Pts[1], 0
-		}
-		return e.Pts[0], 1
-	}
-	farA, idxA := farPoint(ea)
-	farB, idxB := farPoint(eb)
-	if d1 >= farA.Dist(corner)-1e-4 || d2 >= farB.Dist(corner)-1e-4 {
-		return "", fmt.Errorf("倒角距离超出直线长度")
-	}
-	tA := corner.Add(farA.Sub(corner).Unit().Scale(d1))
-	tB := corner.Add(farB.Sub(corner).Unit().Scale(d2))
-	ea.Pts[idxA] = tA
-	eb.Pts[idxB] = tB
-	cham := &Entity{ID: newID("e"), Kind: EntityLine, Pts: []Vec2{tA, tB}}
-	s.Entities = append(s.Entities, cham)
-	s.Constraints = append(s.Constraints,
-		&Constraint{ID: newID("k"), Kind: Coincident, A: PointRef{ea.ID, idxA}, B: PointRef{cham.ID, 0}, Driving: true},
-		&Constraint{ID: newID("k"), Kind: Coincident, A: PointRef{eb.ID, idxB}, B: PointRef{cham.ID, 1}, Driving: true},
-	)
-	return cham.ID, nil
 }
 
 // --- 2D intersection helpers for Trim / Extend / Fillet ---

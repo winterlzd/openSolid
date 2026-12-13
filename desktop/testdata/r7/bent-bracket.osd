@@ -1,0 +1,152 @@
+{
+  "design": {
+    "activeId": "default",
+    "rows": [
+      {
+        "id": "default",
+        "name": "U 形托架",
+        "variables": {},
+        "parameters": {
+          "f2.bend1": "90",
+          "f2.bend2": "90",
+          "f2.hole1Across": "9",
+          "f2.hole1Diameter": "6",
+          "f2.hole1Offset": "10",
+          "f2.hole2Across": "36",
+          "f2.hole2Diameter": "6",
+          "f2.hole2Offset": "10",
+          "f2.hole3Across": "22.5",
+          "f2.hole3Diameter": "10",
+          "f2.hole3Offset": "10",
+          "f2.hole4Across": "22.5",
+          "f2.hole4Diameter": "8",
+          "f2.hole4Offset": "16",
+          "f2.insideRadius": "3",
+          "f2.kFactor": "0.4",
+          "f2.length1": "30",
+          "f2.length2": "20",
+          "f2.length3": "40",
+          "f2.thickness": "2",
+          "f2.width": "45"
+        },
+        "suppressed": {
+          "f2": false
+        }
+      },
+      {
+        "id": "cfg3",
+        "name": "Z 形连接板",
+        "variables": {},
+        "parameters": {
+          "f2.bend1": "90",
+          "f2.bend2": "-90",
+          "f2.hole1Across": "9",
+          "f2.hole1Diameter": "6",
+          "f2.hole1Offset": "10",
+          "f2.hole2Across": "36",
+          "f2.hole2Diameter": "6",
+          "f2.hole2Offset": "10",
+          "f2.hole3Across": "22.5",
+          "f2.hole3Diameter": "10",
+          "f2.hole3Offset": "10",
+          "f2.hole4Across": "22.5",
+          "f2.hole4Diameter": "10",
+          "f2.hole4Offset": "16",
+          "f2.insideRadius": "3",
+          "f2.kFactor": "0.4",
+          "f2.length1": "30",
+          "f2.length2": "20",
+          "f2.length3": "40",
+          "f2.thickness": "2",
+          "f2.width": "60"
+        },
+        "suppressed": {
+          "f2": false
+        }
+      }
+    ]
+  },
+  "version": 7,
+  "title": "bent-bracket",
+  "units": "mm",
+  "sketches": null,
+  "features": [
+    {
+      "sheet": {
+        "holes": [
+          {
+            "segment": 1,
+            "offset": 10,
+            "across": 9,
+            "diameter": 6
+          },
+          {
+            "segment": 1,
+            "offset": 10,
+            "across": 36,
+            "diameter": 6
+          },
+          {
+            "segment": 2,
+            "offset": 10,
+            "across": 22.5,
+            "diameter": 10
+          },
+          {
+            "segment": 3,
+            "offset": 16,
+            "across": 22.5,
+            "diameter": 8
+          }
+        ],
+        "width": 45,
+        "thickness": 2,
+        "insideRadius": 3,
+        "kFactor": 0.4,
+        "lengths": [
+          30,
+          20,
+          40
+        ],
+        "angles": [
+          90,
+          90
+        ]
+      },
+      "id": "f2",
+      "name": "钣金基体1",
+      "kind": "sheet",
+      "sketchId": "",
+      "op": "boss",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "suppressed": false
+    }
+  ],
+  "nextId": 3,
+  "created": "2026-12-12T15:57:17.05178Z"
+}

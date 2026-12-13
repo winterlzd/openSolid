@@ -11,7 +11,12 @@ import (
 )
 
 // DrawingVersion is the JSON format version for .osdrw engineering drawing files.
-const DrawingVersion = 3
+const (
+	nestedDrawingVersion = 8
+	limitDrawingVersion  = 9
+	finishDrawingVersion = 10
+	DrawingVersion       = finishDrawingVersion
+)
 
 // PaperDimensions returns the ISO/GB sheet width and height in millimetres.
 // Origin (0, 0) is bottom-left, +X right, +Y up.
@@ -92,6 +97,9 @@ type DrawingView struct {
 
 // BOMRow is one aggregated Bill of Materials line item for an assembly drawing.
 type BOMRow struct {
+	// Derived during rebuild. New edits always target the description-specific
+	// identity, even if a blank source currently occupies a single row.
+	editKey           string
 	RowKey            string   `json:"rowKey,omitempty"`
 	ConfigurationID   string   `json:"configurationId,omitempty"`
 	ConfigurationName string   `json:"configurationName,omitempty"`
@@ -131,20 +139,21 @@ type DrawingBalloon struct {
 
 // DrawingDimension is a 2D engineering dimension annotation on a drawing view.
 type DrawingDimension struct {
-	Link         *DimensionLink `json:"link,omitempty"`
-	Status       string         `json:"status,omitempty"` // linked, local, dangling
-	ID           string         `json:"id"`
-	ViewID       string         `json:"viewId"`
-	Kind         string         `json:"kind"` // "linear"|"horizontal"|"vertical"|"radius"|"diameter"|"angle"
-	P1           Vec2           `json:"p1"`   // sheet mm
-	P2           Vec2           `json:"p2"`   // sheet mm
-	Center       Vec2           `json:"center,omitempty"`
-	Radius       float64        `json:"radius,omitempty"`
-	TextPos      Vec2           `json:"textPos"`
-	Value        float64        `json:"value"` // true model mm (unscaled) or degrees
-	Prefix       string         `json:"prefix,omitempty"`
-	OverrideText string         `json:"overrideText,omitempty"`
-	Tolerance    string         `json:"tolerance,omitempty"`
+	Link         *DimensionLink      `json:"link,omitempty"`
+	Status       string              `json:"status,omitempty"` // linked, local, dangling
+	ID           string              `json:"id"`
+	ViewID       string              `json:"viewId"`
+	Kind         string              `json:"kind"` // "linear"|"horizontal"|"vertical"|"radius"|"diameter"|"angle"
+	P1           Vec2                `json:"p1"`   // sheet mm
+	P2           Vec2                `json:"p2"`   // sheet mm
+	Center       Vec2                `json:"center,omitempty"`
+	Radius       float64             `json:"radius,omitempty"`
+	TextPos      Vec2                `json:"textPos"`
+	Value        float64             `json:"value"` // true model mm (unscaled) or degrees
+	Prefix       string              `json:"prefix,omitempty"`
+	OverrideText string              `json:"overrideText,omitempty"`
+	Tolerance    string              `json:"tolerance,omitempty"` // v1–3 free-text suffix
+	Limits       *DimensionTolerance `json:"limits,omitempty"`
 }
 
 // DrawingNote is a text annotation (optionally with leader line) placed on a sheet.
@@ -181,6 +190,7 @@ type DrawingSheet struct {
 	Views            []*DrawingView       `json:"views"`
 	BOMTables        []*BOMTable          `json:"bomTables"`
 	Balloons         []*DrawingBalloon    `json:"balloons"`
+	Controls         []DrawingControl     `json:"controls,omitempty"`
 	Dimensions       []*DrawingDimension  `json:"dimensions"`
 	Notes            []*DrawingNote       `json:"notes"`
 	Centermarks      []*DrawingCentermark `json:"centermarks"`
@@ -317,10 +327,70 @@ func MarshalDrawing(d *DrawingDoc) ([]byte, error) {
 	}
 	cp := *d
 	cp.Version = 2
-	for _, sh := range d.Sheets {
-		for _, view := range sh.Views {
-			if view.EmbeddedAssembly != nil && view.EmbeddedAssembly.hasPins() {
-				cp.Version = DrawingVersion
+	if d.Sheets != nil {
+		cp.Sheets = make([]*DrawingSheet, len(d.Sheets))
+		copy(cp.Sheets, d.Sheets)
+	}
+	for i, sh := range cp.Sheets {
+		if sh == nil {
+			return nil, fmt.Errorf("工程图包含空图纸、视图或标注")
+		}
+		if len(sh.Controls) > 0 {
+			cp.Version = max(cp.Version, 7)
+			for _, c := range sh.Controls {
+				if c.Finish != nil {
+					cp.Version = max(cp.Version, finishDrawingVersion)
+					break
+				}
+			}
+		}
+		var viewsCopy []*DrawingView
+		for j, view := range sh.Views {
+			if view == nil {
+				return nil, fmt.Errorf("工程图包含空图纸、视图或标注")
+			}
+			if view.EmbeddedAssembly != nil {
+				if err := view.EmbeddedAssembly.ValidateStructure(); err != nil {
+					return nil, fmt.Errorf("视图 %s：%w", view.Name, err)
+				}
+				if view.EmbeddedAssembly.hasPins() {
+					cp.Version = max(cp.Version, 3)
+				}
+				if view.EmbeddedAssembly.hasTransmission() {
+					cp.Version = max(cp.Version, 5)
+				}
+				if view.EmbeddedAssembly.hasNested() {
+					cp.Version = max(cp.Version, nestedDrawingVersion)
+				}
+				if view.EmbeddedAssembly.hasLimits() {
+					cp.Version = max(cp.Version, limitDrawingVersion)
+				}
+			}
+			if view.EmbeddedAssembly == nil && view.EmbeddedPart == nil {
+				continue
+			}
+			if viewsCopy == nil {
+				shCopy := *sh
+				viewsCopy = make([]*DrawingView, len(sh.Views))
+				copy(viewsCopy, sh.Views)
+				shCopy.Views = viewsCopy
+				cp.Sheets[i] = &shCopy
+			}
+			vCopy := *view
+			if view.EmbeddedAssembly != nil {
+				vCopy.EmbeddedAssembly = prepareAssemblyForMarshal(view.EmbeddedAssembly)
+			}
+			if view.EmbeddedPart != nil {
+				vCopy.EmbeddedPart = view.EmbeddedPart.forStorage()
+			}
+			viewsCopy[j] = &vCopy
+		}
+		for _, dim := range sh.Dimensions {
+			if dim != nil && dim.Link != nil && dim.Link.ModelID != "" {
+				cp.Version = max(cp.Version, 6)
+			}
+			if dim != nil && (dim.Limits != nil || dim.Link != nil && dim.Link.Placed) {
+				cp.Version = max(cp.Version, 4)
 			}
 		}
 	}
@@ -343,6 +413,7 @@ func UnmarshalDrawing(data []byte) (*DrawingDoc, error) {
 	if err := json.Unmarshal(data, &d); err != nil {
 		return nil, fmt.Errorf("工程图格式无法识别: %w", err)
 	}
+	loadedVer := d.Version
 	if d.Version > DrawingVersion {
 		return nil, fmt.Errorf("工程图版本 %d 高于本程序支持的 %d", d.Version, DrawingVersion)
 	}
@@ -360,8 +431,29 @@ func UnmarshalDrawing(data []byte) (*DrawingDoc, error) {
 		if sh == nil || containsNil(sh.Views) || containsNil(sh.BOMTables) || containsNil(sh.Balloons) || containsNil(sh.Dimensions) || containsNil(sh.Notes) || containsNil(sh.Centermarks) {
 			return nil, fmt.Errorf("工程图包含空图纸、视图或标注")
 		}
+		if loadedVer < finishDrawingVersion {
+			for _, c := range sh.Controls {
+				if c.Finish != nil {
+					return nil, fmt.Errorf("图纸 %s 的表面粗糙度标注需要工程图版本 %d", sh.Name, finishDrawingVersion)
+				}
+			}
+		}
+		if err := validateControls(sh.Controls); err != nil {
+			return nil, fmt.Errorf("图纸 %s，%w", sh.Name, err)
+		}
+		for _, dim := range sh.Dimensions {
+			if err := dim.checkToleranceSpec(); err != nil {
+				return nil, fmt.Errorf("尺寸 %s：%w", dim.ID, err)
+			}
+		}
 		for _, v := range sh.Views {
 			if v.EmbeddedAssembly != nil {
+				if loadedVer >= 1 && loadedVer < nestedDrawingVersion && v.EmbeddedAssembly.hasNested() {
+					return nil, fmt.Errorf("视图 %s：工程图版本 %d 不支持子装配或子路径，需版本 %d", v.Name, loadedVer, nestedDrawingVersion)
+				}
+				if loadedVer < limitDrawingVersion && v.EmbeddedAssembly.hasLimits() {
+					return nil, fmt.Errorf("视图 %s：工程图版本 %d 不支持限位配合，需版本 %d", v.Name, loadedVer, limitDrawingVersion)
+				}
 				if err := v.EmbeddedAssembly.validateLoaded(); err != nil {
 					return nil, fmt.Errorf("视图 %s：%w", v.Name, err)
 				}
@@ -726,13 +818,30 @@ func fitStandard3ViewScale(
 
 // ComputeBOMTable aggregates active assembly components (including pattern-expanded instances)
 // by effective configuration and stock. The same resolved row groups pinned
-// and following instances together. A renamed row retains its description.
+// and following instances together. A renamed or parametrically edited sourced
+// row retains its description unless multiple revisions of the same source
+// coexist in the assembly.
 func ComputeBOMTable(asm *AssemblyDoc, build *AssemblyBuildResult, overrides map[string]string) []BOMRow {
 	rows := []BOMRow{}
 	if build == nil || build.CheckConfigurations() != nil {
 		return rows
 	}
-	index := make(map[string]int)
+	type bomCandidate struct {
+		rc          *ResolvedComponent
+		base        string
+		partName    string
+		mat         string
+		density     float64
+		legacyKey   string
+		description string
+		identity    bomRowIdentity
+	}
+	candidates := make([]bomCandidate, 0, len(build.Components))
+	fingerprints := map[*Document]string{}
+	firstDef := make(map[string]string)
+	multiDef := make(map[string]bool)
+	firstDesc := map[string]string{}
+	multiDesc := map[string]bool{}
 	for _, rc := range build.Components {
 		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed {
 			continue
@@ -749,34 +858,102 @@ func ComputeBOMTable(asm *AssemblyDoc, build *AssemblyBuildResult, overrides map
 				source = rc.SourcePart.Created.UTC().Format(time.RFC3339Nano)
 			}
 		}
-		mat := c.Material
+		mat := strings.TrimSpace(c.Material)
 		if mat == "" {
 			mat = "合金钢"
+			if rc.PartDoc != nil && rc.PartDoc.Imported != nil {
+				mat = "未指定材料"
+			}
 		}
-		density := c.Density
-		if density <= 0 {
-			density = 7850
+		density := effectiveDensity(c.Density)
+		// Preserve description overrides saved under the original grouping
+		// key. Display names alone do not establish part identity.
+		legacy, _ := json.Marshal([]any{base, source, rc.ResolvedID, mat, density})
+		legacyKey := fmt.Sprintf("row-%x", sha256.Sum256(legacy))
+		if c.PartName == "" {
+			base = stripBOMInstanceSuffix(base)
+			if base == "" && rc.PartDoc != nil {
+				base = rc.PartDoc.Title
+			}
 		}
 		partName := base
 		if rc.ConfigurationName != "" {
 			partName += " [" + rc.ConfigurationName + "]"
 		}
-		identity, _ := json.Marshal([]any{base, source, rc.ResolvedID, mat, density})
-		key := fmt.Sprintf("row-%x", sha256.Sum256(identity))
+		id := resolveBOMRowIdentity(rc, base, mat, density, fingerprints)
+		if id.sourced {
+			if prev, seen := firstDef[id.stableKey]; !seen {
+				firstDef[id.stableKey] = id.definition
+			} else if prev != id.definition {
+				multiDef[id.stableKey] = true
+			}
+		}
+		desc := strings.TrimSpace(c.Description)
+		if prev, seen := firstDesc[id.revKey]; !seen {
+			firstDesc[id.revKey] = desc
+		} else if prev != desc {
+			multiDesc[id.revKey] = true
+		}
+		candidates = append(candidates, bomCandidate{
+			description: desc,
+			rc:          rc,
+			base:        base,
+			partName:    partName,
+			mat:         mat,
+			density:     density,
+			legacyKey:   legacyKey,
+			identity:    id,
+		})
+	}
+
+	index := make(map[string]int, len(candidates))
+	for _, cand := range candidates {
+		rc := cand.rc
+		c := rc.Comp
+		key := cand.identity.revKey
+		var overrideKeys []string
+		if cand.identity.sourced && !multiDef[cand.identity.stableKey] {
+			key = cand.identity.stableKey
+			overrideKeys = []string{key, cand.identity.revKey, cand.legacyKey, cand.partName, cand.base}
+		} else if cand.identity.sourced {
+			// Multiple revisions of the same source+config+material coexist:
+			// split by revision and do not copy ambiguous unversioned overrides.
+			overrideKeys = []string{key}
+		} else {
+			overrideKeys = []string{key, cand.legacyKey, cand.partName, cand.base}
+		}
+		// Description denotes a distinct fabrication or purchase requirement.
+		// Keep old explicit group overrides (saved before descriptions split),
+		// but never broadcast a name-based override across different variants.
+		editKey := key
+		if strings.TrimSpace(overrides[key]) == "" {
+			editKey = bomDescriptionKey(key, cand.description)
+			revision := bomDescriptionKey(cand.identity.revKey, cand.description)
+			split := multiDesc[cand.identity.revKey]
+			if cand.description != "" || split {
+				key = editKey
+			}
+			// Keep per-revision notes after a merge, including those on a blank row.
+			if split {
+				overrideKeys = []string{editKey, revision}
+			} else {
+				overrideKeys = append([]string{editKey, revision}, overrideKeys...)
+			}
+		}
 		idx, exists := index[key]
 		if !exists {
-			desc := c.Description
-			for _, k := range []string{key, partName, base} {
-				if ov, ok := overrides[k]; ok {
-					desc = ov
+			desc := cand.description
+			for _, k := range overrideKeys {
+				if ov := strings.TrimSpace(overrides[k]); ov != "" {
+					desc, editKey = ov, k
 					break
 				}
 			}
 			idx = len(rows)
 			index[key] = idx
 			rows = append(rows, BOMRow{
-				ItemNo: idx + 1, RowKey: key, ConfigurationID: rc.ResolvedID, ConfigurationName: rc.ConfigurationName,
-				PartName: partName, Description: desc, Material: mat, MassKg: ComputeMassProperties(rc.LocalMeshes, density).Mass,
+				editKey: editKey, ItemNo: idx + 1, RowKey: key, ConfigurationID: rc.ResolvedID, ConfigurationName: rc.ConfigurationName,
+				PartName: cand.partName, Description: desc, Material: cand.mat, MassKg: ComputeMassProperties(rc.LocalMeshes, cand.density).Mass,
 			})
 		}
 		rows[idx].Quantity++
@@ -848,15 +1025,8 @@ func GenerateAutoBalloons(
 	if bom == nil && view.SourceKind == "assembly" {
 		asmDoc, asmBuild := resolveDrawingAssembly(view, resolver)
 		if asmBuild != nil {
-			w, h := PaperDimensions(sheet.PaperSize, sheet.Orientation)
-			bom = &BOMTable{
-				ID:         doc.NewID("bom"),
-				ViewID:     viewID,
-				Pos:        V2(math.Max(30, w-155), h-18),
-				ShowHeader: true,
-				Columns:    []string{"itemNo", "partName", "description", "quantity", "material", "mass"},
-				Rows:       ComputeBOMTable(asmDoc, asmBuild, nil),
-			}
+			bom = sheet.NewBOMTable(doc.NewID("bom"), viewID, Vec2{})
+			bom.Rows = ComputeBOMTable(asmDoc, asmBuild, nil)
 			sheet.BOMTables = append(sheet.BOMTables, bom)
 		}
 	}

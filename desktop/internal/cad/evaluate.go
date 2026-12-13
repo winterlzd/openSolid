@@ -26,19 +26,35 @@ func SectionSlice(bodies []*Mesh, plane Plane) SectionResult {
 	if n.Len() < 0.5 {
 		n = V3(0, 0, 1)
 	}
+	res.CapNormal = n
 	w := n.Dot(plane.Origin)
 
 	for i, body := range bodies {
 		if body == nil || len(body.Tris) == 0 {
 			continue
 		}
-		diag := body.diagonal()
-		extent := math.Max(diag*3, 100)
-		hs := halfSpaceBox(PlanarFace{Normal: n, W: w, Center: plane.Origin}, w, extent)
+		// A section is an infinite plane. Its origin may be far away from
+		// this instance both tangentially and along the normal. Do not cut
+		// a distant body with a side or the back of a finite clipping tool.
+		a, z := body.Bounds()
+		center := a.Add(z).Scale(0.5)
+		diagonal := z.Sub(a).Len()
+		signed := n.Dot(center) - w
+		if signed > diagonal/2 {
+			continue
+		}
+		if signed < -diagonal/2 {
+			retained := body.Clone()
+			res.Bodies = append(res.Bodies, retained)
+			res.BodyTess = append(res.BodyTess, retained.BuildTessellation(fmt.Sprintf("sec%d", i+1)))
+			continue
+		}
+		extent := math.Max(diagonal*3, 100)
+		hs := halfSpaceBox(PlanarFace{Normal: n, W: w, Center: center}, w, extent)
 		// Tag the top face (+n at plane w) of hs specifically as "sec:cap".
 		hs.FaceIDs = make([]TopoID, len(hs.Tris))
 		hs.Faces = map[TopoID]FaceSurface{
-			"sec:cap":   {ID: "sec:cap", Kind: SurfacePlane, Origin: plane.Origin, Normal: n, Planar: true},
+			"sec:cap":   {ID: "sec:cap", Kind: SurfacePlane, Origin: center.Sub(n.Scale(signed)), Normal: n, Planar: true},
 			"sec:other": {ID: "sec:other", Kind: SurfaceGeneral},
 		}
 		for ti, t := range hs.Tris {
@@ -92,12 +108,19 @@ type MassPropertiesResult struct {
 	InertiaOrig  InertiaTensor `json:"inertiaOrigin"`
 }
 
+// Keep legacy documents without a density usable. Validate new user input
+// before committing it; a non-finite value would also poison BOM row keys.
+func effectiveDensity(kgM3 float64) float64 {
+	if !isFinite(kgM3) || kgM3 <= 0 {
+		return 7850
+	}
+	return kgM3
+}
+
 // ComputeMassProperties evaluates exact tetrahedral volume, surface area,
 // mass, center of mass, and moments of inertia about both the origin and COM.
 func ComputeMassProperties(bodies []*Mesh, densityKgM3 float64) MassPropertiesResult {
-	if densityKgM3 <= 0 {
-		densityKgM3 = 7850 // default steel
-	}
+	densityKgM3 = effectiveDensity(densityKgM3)
 	out := MassPropertiesResult{Density: densityKgM3}
 	if len(bodies) == 0 {
 		return out
@@ -106,25 +129,35 @@ func ComputeMassProperties(bodies []*Mesh, densityKgM3 float64) MassPropertiesRe
 	bMin, bMax := unionBounds(bodies)
 	out.BoundsMin, out.BoundsMax = bMin, bMax
 
-	// Exact tetrahedral covariance integrals around origin (in mm^5).
+	type bodyMoments struct {
+		vol      float64
+		com      Vec3
+		geomICOM InertiaTensor // mm^5 about body's own COM
+	}
+	parts := make([]bodyMoments, 0, len(bodies))
 	var totalVol float64
-	var weightedSum Vec3
-	var cxx, cyy, czz, cxy, cxz, cyz float64
 
 	for _, b := range bodies {
 		if b == nil || len(b.Tris) == 0 {
 			continue
 		}
 		out.Area += b.Area()
-		sign := 1.0
-		if b.SignedVolume() < 0 {
-			sign = -1.0
-		}
+
+		// Evaluate tetrahedral integrals in each body's local frame centered at
+		// its AABB midpoint to avoid catastrophic cancellation at large translations.
+		minB, maxB := b.Bounds()
+		ref := minB.Add(maxB).Scale(0.5)
+
+		var bodyVol float64
+		var localWeighted Vec3
+		var cxx, cyy, czz, cxy, cxz, cyz float64
 		for _, t := range b.Tris {
-			p1, p2, p3 := b.Verts[t[0]], b.Verts[t[1]], b.Verts[t[2]]
-			v := sign * p1.Dot(p2.Cross(p3)) / 6.0
-			totalVol += v
-			weightedSum = weightedSum.Add(p1.Add(p2).Add(p3).Scale(v / 4.0))
+			p1 := b.Verts[t[0]].Sub(ref)
+			p2 := b.Verts[t[1]].Sub(ref)
+			p3 := b.Verts[t[2]].Sub(ref)
+			v := p1.Dot(p2.Cross(p3)) / 6.0
+			bodyVol += v
+			localWeighted = localWeighted.Add(p1.Add(p2).Add(p3).Scale(v / 4.0))
 
 			cov := func(a1, a2, a3, b1, b2, b3 float64) float64 {
 				return (v / 20.0) * (2*(a1*b1+a2*b2+a3*b3) +
@@ -137,59 +170,83 @@ func ComputeMassProperties(bodies []*Mesh, densityKgM3 float64) MassPropertiesRe
 			cxz += cov(p1.X, p2.X, p3.X, p1.Z, p2.Z, p3.Z)
 			cyz += cov(p1.Y, p2.Y, p3.Y, p1.Z, p2.Z, p3.Z)
 		}
+		if bodyVol < 0 {
+			bodyVol = -bodyVol
+			localWeighted = localWeighted.Scale(-1)
+			cxx, cyy, czz = -cxx, -cyy, -czz
+			cxy, cxz, cyz = -cxy, -cxz, -cyz
+		}
+		if bodyVol <= 1e-18 {
+			continue
+		}
+
+		localCOM := localWeighted.Scale(1.0 / bodyVol)
+		cx2 := cxx - bodyVol*localCOM.X*localCOM.X
+		cy2 := cyy - bodyVol*localCOM.Y*localCOM.Y
+		cz2 := czz - bodyVol*localCOM.Z*localCOM.Z
+		cxy2 := cxy - bodyVol*localCOM.X*localCOM.Y
+		cxz2 := cxz - bodyVol*localCOM.X*localCOM.Z
+		cyz2 := cyz - bodyVol*localCOM.Y*localCOM.Z
+		parts = append(parts, bodyMoments{
+			vol: bodyVol,
+			com: ref.Add(localCOM),
+			geomICOM: InertiaTensor{
+				Ixx: cy2 + cz2,
+				Iyy: cx2 + cz2,
+				Izz: cx2 + cy2,
+				Ixy: -cxy2,
+				Ixz: -cxz2,
+				Iyz: -cyz2,
+			},
+		})
+		totalVol += bodyVol
 	}
 
-	out.Volume = math.Abs(totalVol)
-	if out.Volume < 1e-12 {
+	out.Volume = totalVol
+	if out.Volume < 1e-12 || len(parts) == 0 {
 		return out
 	}
-	com := weightedSum.Scale(1.0 / totalVol)
+
+	// Compute combined COM relative to an anchor to preserve precision far from origin.
+	anchor := parts[0].com
+	var comOffset Vec3
+	for _, p := range parts {
+		comOffset = comOffset.Add(p.com.Sub(anchor).Scale(p.vol / totalVol))
+	}
+	com := anchor.Add(comOffset)
 	out.CenterOfMass = com
 
-	// Convert mm^5 * (density kg/m³ * 1e-9 kg/mm³) -> kg·mm².
+	// Convert mm^5 * (density kg/m³ * 1e-9 kg/mm³) -> kg·mm² and combine via parallel-axis theorem.
 	rhoMM := densityKgM3 * 1e-9
 	out.Mass = out.Volume * rhoMM
 
-	out.InertiaOrig = InertiaTensor{
-		Ixx: rhoMM * (cyy + czz),
-		Iyy: rhoMM * (cxx + czz),
-		Izz: rhoMM * (cxx + cyy),
-		Ixy: -rhoMM * cxy,
-		Ixz: -rhoMM * cxz,
-		Iyz: -rhoMM * cyz,
+	var iCOM InertiaTensor
+	for _, p := range parts {
+		bodyMass := p.vol * rhoMM
+		bodyI := scaleInertia(p.geomICOM, rhoMM)
+		iCOM = addInertia(iCOM, shiftInertia(bodyI, bodyMass, p.com.Sub(com)))
 	}
-
-	// Parallel axis shift to center of mass.
-	cx2 := cxx - totalVol*com.X*com.X
-	cy2 := cyy - totalVol*com.Y*com.Y
-	cz2 := czz - totalVol*com.Z*com.Z
-	cxy2 := cxy - totalVol*com.X*com.Y
-	cxz2 := cxz - totalVol*com.X*com.Z
-	cyz2 := cyz - totalVol*com.Y*com.Z
-	out.InertiaCOM = InertiaTensor{
-		Ixx: rhoMM * (cy2 + cz2),
-		Iyy: rhoMM * (cx2 + cz2),
-		Izz: rhoMM * (cx2 + cy2),
-		Ixy: -rhoMM * cxy2,
-		Ixz: -rhoMM * cxz2,
-		Iyz: -rhoMM * cyz2,
-	}
+	out.InertiaCOM = iCOM
+	out.InertiaOrig = shiftInertia(iCOM, out.Mass, com)
 	return out
 }
 
 // MeasureTarget identifies a picked point, vertex, edge, or face for measurement.
 type MeasureTarget struct {
-	Kind   string   `json:"kind"` // "point" | "vertex" | "edge" | "face"
-	Point  Vec3     `json:"point"`
-	Normal Vec3     `json:"normal,omitempty"`
-	Edge   EdgeRef  `json:"edge,omitempty"`
-	Face   FaceRef  `json:"face,omitempty"`
-	Area   float64  `json:"area,omitempty"`
-	Radius float64  `json:"radius,omitempty"`
+	curve     *EdgeGroup
+	nonplanar bool
+	Kind      string  `json:"kind"` // "point" | "vertex" | "edge" | "face" | "plane" | "axis"
+	Point     Vec3    `json:"point"`
+	Normal    Vec3    `json:"normal,omitempty"`
+	Edge      EdgeRef `json:"edge,omitempty"`
+	Face      FaceRef `json:"face,omitempty"`
+	Area      float64 `json:"area,omitempty"`
+	Radius    float64 `json:"radius,omitempty"`
 }
 
 // MeasureOutput reports exact geometric distance, deltas, angle, area, or radius.
 type MeasureOutput struct {
+	Closest     []Vec3  `json:"closest,omitempty"`
 	Kind        string  `json:"kind"`
 	Distance    float64 `json:"distance"`
 	MinDistance float64 `json:"minDistance"`
@@ -205,11 +262,19 @@ type MeasureOutput struct {
 
 // MeasureItems computes exact measurements for 1 or 2 selected geometric items.
 func MeasureItems(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
+	if a.Kind == "axis" || b != nil && b.Kind == "axis" {
+		return MeasureWithAxis(a, b)
+	}
 	if b == nil {
 		switch a.Kind {
 		case "edge":
 			l := a.Edge.Length()
-			if a.Radius > 0 {
+			if a.curve != nil {
+				var err error
+				l, err = CircularLength(*a.curve)
+				if err != nil {
+					return MeasureOutput{}, err
+				}
 				return MeasureOutput{
 					Kind: "arc", Radius: a.Radius, Length: l,
 					Label: fmt.Sprintf("半径 %.3f mm · 直径 %.3f mm · 长度 %.3f mm", a.Radius, 2*a.Radius, l),
@@ -217,19 +282,50 @@ func MeasureItems(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
 			}
 			return MeasureOutput{Kind: "edge", Length: l, Label: fmt.Sprintf("边长 %.3f mm", l)}, nil
 		case "face":
-			return MeasureOutput{Kind: "face", Area: a.Area, Label: fmt.Sprintf("面积 %.3f mm²", a.Area)}, nil
+			out := MeasureOutput{Kind: "face", Area: a.Area, Radius: a.Radius, Label: fmt.Sprintf("网格面积 %.3f mm²", a.Area)}
+			if a.Radius > 0 {
+				out.Label += fmt.Sprintf(" · 半径 %.3f mm", a.Radius)
+			}
+			return out, nil
+		case "plane":
+			return MeasureOutput{Kind: "plane", Label: fmt.Sprintf("平面法向 (%.4f, %.4f, %.4f)", a.Normal.X, a.Normal.Y, a.Normal.Z)}, nil
 		default:
 			return MeasureOutput{
 				Kind:  "point",
 				Dx:    a.Point.X,
 				Dy:    a.Point.Y,
 				Dz:    a.Point.Z,
-				Label: fmt.Sprintf("坐标 (%.3f, %.3f, %.3f) mm", a.Point.X, a.Point.Y, a.Point.Z),
+				Label: fmt.Sprintf("坐标 (%.3f, %.3f, %.3f) mm", displayCoordinate(a.Point.X), displayCoordinate(a.Point.Y), displayCoordinate(a.Point.Z)),
 			}, nil
 		}
 	}
 
-	// Two-entity measurement.
+	// Two-entity measurement. Normalize plane aliases on local copies.
+	other := *b
+	b = &other
+	for _, t := range []*MeasureTarget{&a, b} {
+		if t.Kind == "plane" {
+			t.Face = FaceRef{SurfaceKind: SurfacePlane, Point: t.Point, Normal: t.Normal}
+			t.Kind = "face"
+		}
+		if t.Kind == "face" {
+			if t.nonplanar {
+				return MeasureOutput{}, fmt.Errorf("距离测量仅支持平面，请选择圆边或参考点")
+			}
+			if t.Face.Normal.Len() < 0.5 {
+				t.Face.Normal = t.Normal.Unit()
+			}
+			if t.Face.Normal.Len() < 0.5 {
+				return MeasureOutput{}, fmt.Errorf("平面法线无效")
+			}
+		}
+	}
+	if a.curve != nil || b.curve != nil {
+		return curveMeasurement(a, *b)
+	}
+	if (a.Kind == "face" && b.Kind == "edge") || (a.Kind == "edge" && b.Kind == "face") {
+		return segmentPlaneMeasurement(a, *b), nil
+	}
 	if a.Kind == "face" && b.Kind == "face" {
 		n1 := a.Face.Normal.Unit()
 		n2 := b.Face.Normal.Unit()
@@ -239,32 +335,32 @@ func MeasureItems(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
 		if n2.Len() < 0.5 {
 			n2 = b.Normal.Unit()
 		}
-		dot := math.Max(-1, math.Min(1, n1.Dot(n2)))
-		ang := math.Acos(dot) * 180 / math.Pi
-		if math.Abs(dot) > 0.9995 {
+		sin := n1.Cross(n2).Len()
+		ang := math.Atan2(sin, n1.Dot(n2)) * 180 / math.Pi
+		if sin <= axisParallelSinTol {
 			dist := math.Abs(b.Face.Point.Sub(a.Face.Point).Dot(n1))
 			delta := n1.Scale(b.Face.Point.Sub(a.Face.Point).Dot(n1))
 			return MeasureOutput{
-				Kind: "face-face", Distance: dist, MinDistance: dist,
+				Kind: "face-face", Distance: dist, MinDistance: dist, Closest: []Vec3{a.Face.Point, a.Face.Point.Add(delta)},
 				Dx: math.Abs(delta.X), Dy: math.Abs(delta.Y), Dz: math.Abs(delta.Z),
 				AngleDeg: ang,
 				Label:    fmt.Sprintf("平行面距离 %.3f mm（ΔX %.3f, ΔY %.3f, ΔZ %.3f）", dist, math.Abs(delta.X), math.Abs(delta.Y), math.Abs(delta.Z)),
 			}, nil
 		}
 		return MeasureOutput{
-			Kind: "face-face", AngleDeg: ang,
+			Kind: "face-angle", AngleDeg: ang,
 			Label: fmt.Sprintf("面夹角 %.2f°", ang),
 		}, nil
 	}
 
 	if a.Kind == "edge" && b.Kind == "edge" {
 		d1, d2 := a.Edge.Dir(), b.Edge.Dir()
-		ang := math.Acos(math.Max(-1, math.Min(1, math.Abs(d1.Dot(d2))))) * 180 / math.Pi
+		ang := undirectedLineAngleDeg(d1, d2)
 		p1, p2 := closestPointsSegments(a.Edge.A, a.Edge.B, b.Edge.A, b.Edge.B)
 		dist := p1.Dist(p2)
 		delta := p2.Sub(p1)
 		return MeasureOutput{
-			Kind: "edge-edge", Distance: dist, MinDistance: dist,
+			Kind: "edge-edge", Distance: dist, MinDistance: dist, Closest: []Vec3{p1, p2},
 			Dx: math.Abs(delta.X), Dy: math.Abs(delta.Y), Dz: math.Abs(delta.Z),
 			AngleDeg: ang,
 			Label:    fmt.Sprintf("最短距离 %.3f mm · 夹角 %.2f°", dist, ang),
@@ -287,61 +383,53 @@ func MeasureItems(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
 	} else if b.Kind == "edge" && a.Kind != "edge" {
 		p2 = closestPointOnSegment(b.Edge.A, b.Edge.B, p1)
 	}
-	delta := p2.Sub(p1)
-	dist := delta.Len()
-	return MeasureOutput{
-		Kind: "distance", Distance: dist, MinDistance: dist,
-		Dx: math.Abs(delta.X), Dy: math.Abs(delta.Y), Dz: math.Abs(delta.Z),
-		Label: fmt.Sprintf("距离 %.3f mm（ΔX %.3f, ΔY %.3f, ΔZ %.3f）", dist, math.Abs(delta.X), math.Abs(delta.Y), math.Abs(delta.Z)),
-	}, nil
+	return measuredDistance("distance", p1, p2), nil
 }
 
 func closestPointOnSegment(a, b, p Vec3) Vec3 {
 	ab := b.Sub(a)
 	l2 := ab.Dot(ab)
-	if l2 < 1e-14 {
+	if l2 < axisEdgeMinLen*axisEdgeMinLen {
 		return a
 	}
-	t := math.Max(0, math.Min(1, p.Sub(a).Dot(ab)/l2))
+	t := p.Sub(a).Dot(ab) / l2
+	if t <= 0 {
+		return a
+	}
+	if t >= 1 {
+		return b
+	}
 	return a.Add(ab.Scale(t))
 }
 
 func closestPointsSegments(p1, q1, p2, q2 Vec3) (Vec3, Vec3) {
-	d1 := q1.Sub(p1)
-	d2 := q2.Sub(p2)
-	r := p1.Sub(p2)
-	a := d1.Dot(d1)
-	e := d2.Dot(d2)
-	f := d2.Dot(r)
-	var s, t float64
-	if a <= 1e-12 && e <= 1e-12 {
-		return p1, p2
-	}
-	if a <= 1e-12 {
-		s = 0
-		t = math.Max(0, math.Min(1, f/e))
-	} else {
-		c := d1.Dot(r)
-		if e <= 1e-12 {
-			t = 0
-			s = math.Max(0, math.Min(1, -c/a))
-		} else {
-			b := d1.Dot(d2)
-			denom := a*e - b*b
-			if denom != 0 {
-				s = math.Max(0, math.Min(1, (b*f-c*e)/denom))
-			}
-			t = (b*s + f) / e
-			if t < 0 {
-				t = 0
-				s = math.Max(0, math.Min(1, -c/a))
-			} else if t > 1 {
-				t = 1
-				s = math.Max(0, math.Min(1, (b-c)/a))
-			}
+	// For an interior minimum the joining segment is perpendicular to
+	// both lines. Cross products avoid cancellation in a*e - b*b.
+	d1, d2 := q1.Sub(p1), q2.Sub(p2)
+	cross := d1.Cross(d2)
+	denom := cross.Dot(cross)
+	if denom > axisParallelSinTol*axisParallelSinTol*d1.Dot(d1)*d2.Dot(d2) {
+		w := p2.Sub(p1)
+		s := w.Cross(d2).Dot(cross) / denom
+		t := w.Cross(d1).Dot(cross) / denom
+		if s > 0 && s < 1 && t > 0 && t < 1 {
+			return p1.Add(d1.Scale(s)), p2.Add(d2.Scale(t))
 		}
 	}
-	return p1.Add(d1.Scale(s)), p2.Add(d2.Scale(t))
+	// All remaining minima have an endpoint on at least one segment.
+	a, b := p1, closestPointOnSegment(p2, q2, p1)
+	delta := b.Sub(a)
+	best := delta.Dot(delta)
+	try := func(x, y Vec3) {
+		d := y.Sub(x)
+		if squared := d.Dot(d); squared < best {
+			a, b, best = x, y, squared
+		}
+	}
+	try(q1, closestPointOnSegment(p2, q2, q1))
+	try(closestPointOnSegment(p1, q1, p2), p2)
+	try(closestPointOnSegment(p1, q1, q2), q2)
+	return a, b
 }
 
 // CheckGeometryResult summarizes watertightness, orientation, and volume validity across bodies.

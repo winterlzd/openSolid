@@ -9,6 +9,12 @@ import (
 // Keep the previous file intact until the complete replacement has been
 // flushed and closed. Same-directory staging avoids cross-device renames.
 func replaceFile(path string, write func(*os.File) error) error {
+	return stageFile(path, write, os.Rename)
+}
+
+// A long-running export checks document identity under the same lock as
+// publication, after flushing the staging file outside the workspace lock.
+func stageFile(path string, write func(*os.File) error, publish func(temp, dst string) error) error {
 	mode := os.FileMode(0600)
 	info, err := os.Lstat(path)
 	if err == nil {
@@ -48,5 +54,5 @@ func replaceFile(path string, write func(*os.File) error) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(name, path)
+	return publish(name, path)
 }

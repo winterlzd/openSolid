@@ -1,0 +1,189 @@
+#include "operations.hpp"
+
+#include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
+#include <Bnd_Box.hxx>
+#include <Geom_BezierCurve.hxx>
+#include <Geom_Circle.hxx>
+#include <Precision.hxx>
+#include <TColgp_Array1OfPnt.hxx>
+#include <TopLoc_Location.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Vertex.hxx>
+#include <TopoDS_Wire.hxx>
+#include <gp_Ax1.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Trsf.hxx>
+#include <gp_Vec.hxx>
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace opensolid_desktop {
+namespace {
+constexpr double pi = 3.14159265358979323846;
+
+void check(bool ok, const char *message) {
+    if (!ok) throw std::invalid_argument(message);
+}
+
+size_t count(double value) {
+    check(value >= 1 && value <= 2048 && value == std::trunc(value), "样条轮廓数量超限");
+    return static_cast<size_t>(value);
+}
+
+// Mixed-loop format 9. Use one analytic edge per line, arc or cubic span.
+// The same vertex object closes adjacent spans, including the loop seam.
+TopoDS_Wire loopWire(const double *data, size_t n, bool &hasCubic) {
+    BRepBuilderAPI_MakeWire wire;
+    const gp_Pnt start(data[1], data[2], 0);
+    const TopoDS_Vertex first = BRepBuilderAPI_MakeVertex(start);
+    TopoDS_Vertex previous = first;
+    gp_Pnt from = start;
+    for (size_t i = 0; i < n; ++i, data += 9) {
+        check(from.Distance(gp_Pnt(data[1], data[2], 0)) <= Precision::Confusion(),
+              "样条轮廓相邻端点未重合");
+        gp_Pnt to(data[3], data[4], 0);
+        const bool last = i + 1 == n;
+        if (last) {
+            check(to.Distance(start) <= Precision::Confusion(), "样条轮廓未闭合");
+            to = start;
+        }
+        const double chord = from.Distance(to);
+        check(chord > Precision::Confusion(), "样条轮廓存在退化边");
+        const TopoDS_Vertex next = last ? first : BRepBuilderAPI_MakeVertex(to).Vertex();
+        BRepBuilderAPI_MakeEdge edge;
+        if (data[0] == 2) {
+            TColgp_Array1OfPnt poles(1, 4);
+            poles(1) = from;
+            poles(2) = gp_Pnt(data[5], data[6], 0);
+            poles(3) = gp_Pnt(data[7], data[8], 0);
+            poles(4) = to;
+            Handle(Geom_BezierCurve) curve = new Geom_BezierCurve(poles);
+            edge.Init(curve, previous, next, 0, 1);
+            hasCubic = true;
+        } else if (data[0] == 1) {
+            const double radius = data[5], sweep = data[6];
+            check(radius > 0 && std::abs(sweep) > 1e-10 && std::abs(sweep) < 2*pi &&
+                  std::abs(2*radius*std::sin(std::abs(sweep)/2)-chord) <= Precision::Confusion() &&
+                  data[7] == 0 && data[8] == 0, "样条轮廓的圆弧参数无效");
+            const gp_Vec d(from, to), left(-d.Y(), d.X(), 0);
+            const gp_Pnt center = from.Translated(d*0.5 + left*(0.5/std::tan(sweep/2)));
+            const gp_Ax2 axes(center, gp_Dir(0, 0, sweep > 0 ? 1 : -1), gp_Dir(gp_Vec(center, from)));
+            Handle(Geom_Circle) circle = new Geom_Circle(axes, radius);
+            edge.Init(circle, previous, next, 0, std::abs(sweep));
+        } else {
+            check(data[0] == 0 && data[5] == 0 && data[6] == 0 && data[7] == 0 && data[8] == 0,
+                  "样条轮廓边界类型无效");
+            edge = BRepBuilderAPI_MakeEdge(previous, next);
+        }
+        check(edge.IsDone(), "样条轮廓构边失败");
+        wire.Add(edge.Edge());
+        check(wire.IsDone(), "样条轮廓连接失败");
+        previous = next;
+        from = to;
+    }
+    check(wire.Wire().Closed(), "样条轮廓未形成闭合边界");
+    return wire.Wire();
+}
+
+TopoDS_Face profile(const std::vector<double> &p) {
+    const size_t loops = count(p[33]);
+    size_t at = 34, total = 0;
+    BRepBuilderAPI_MakeFace face;
+    bool hasCubic = false;
+    for (size_t i = 0; i < loops; ++i) {
+        check(at < p.size(), "样条环数据不完整");
+        const size_t n = count(p[at++]);
+        total += n;
+        check(n >= 2 && total <= 2048 && n*9 <= p.size()-at, "样条环段数无效");
+        const auto wire = loopWire(p.data()+at, n, hasCubic);
+        if (!i) face = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), wire, Standard_True);
+        else face.Add(wire);
+        check(face.IsDone(), "样条轮廓构面失败");
+        at += 9*n;
+    }
+    check(at == p.size() && hasCubic, "样条轮廓数据不匹配");
+    check(BRepCheck_Analyzer(face.Face(), Standard_True).IsValid(), "样条轮廓或内环拓扑无效");
+    return face.Face();
+}
+
+double throughDistance(const TopoDS_Shape &base, const gp_Pnt &origin, const gp_Vec &direction) {
+    check(!base.IsNull(), "贯穿切除缺少基体");
+    Bnd_Box bounds;
+    BRepBndLib::AddOptimal(base, bounds, Standard_False, Standard_False);
+    check(!bounds.IsVoid() && !bounds.IsOpen(), "贯穿切除基体范围无效");
+    double x0, y0, z0, x1, y1, z1;
+    bounds.Get(x0, y0, z0, x1, y1, z1);
+    double depth = 0;
+    for (double x : {x0, x1}) for (double y : {y0, y1}) for (double z : {z0, z1}) {
+        depth = std::max(depth, gp_Vec(origin, gp_Pnt(x, y, z)).Dot(direction));
+    }
+    check(depth > 0, "贯穿方向未与实体相交，请反向");
+    return depth + 1e-5;
+}
+} // namespace
+
+// Build in a right-handed, sketch-local frame. Translate the start face for
+// two-direction sweeps, then place the completed solid once in world space.
+TopoDS_Shape splineSolid(const TopoDS_Shape &base, const std::vector<double> &p) {
+    check(p.size() > 34 && p[2] == 9 && p[20] == 1 && (p[0] == 0 || p[0] == 1) &&
+          (p[11] == 0 || p[11] == 1) && p[4] < p[6] && p[5] < p[7], "样条特征参数无效");
+    const gp_Pnt origin(p[21], p[22], p[23]);
+    const gp_Vec u(p[24], p[25], p[26]), v(p[27], p[28], p[29]), normal(p[30], p[31], p[32]);
+    check(std::abs(u.Magnitude()-1) < 1e-8 && std::abs(v.Magnitude()-1) < 1e-8 &&
+          std::abs(u.Dot(v)) < 1e-8 && (u.Crossed(v)-normal).Magnitude() < 1e-8,
+          "样条轮廓支撑坐标系无效");
+    gp_Trsf placement;
+    placement.SetValues(p[24], p[27], p[30], p[21], p[25], p[28], p[31], p[22],
+                        p[26], p[29], p[32], p[23]);
+    const auto face = profile(p);
+    const double sign = p[11] == 0 ? 1 : -1;
+    TopoDS_Shape result;
+    gp_Trsf shift;
+    if (p[0] == 0) {
+        check(p[8] > 0 && p[9] >= 0 && (p[12] == 0 || p[12] == 1) && (p[18] == 0 || p[18] == 1),
+              "样条轮廓拉伸深度无效");
+        double start = p[12] == 0 ? -p[9] : -p[8]/2;
+        double end = p[12] == 0 ? p[8] : p[8]/2;
+        if (p[18] != 0) {
+            check(p[1] == 2 && start == 0, "完全贯穿仅支持单向切除");
+            start = -1e-5;
+            end = throughDistance(base, origin, normal*sign);
+        }
+        shift.SetTranslation(gp_Vec(0, 0, start*sign));
+        BRepPrimAPI_MakePrism prism(face.Moved(TopLoc_Location(shift)),
+                                    gp_Vec(0, 0, (end-start)*sign), Standard_True);
+        check(prism.IsDone(), "样条轮廓拉伸失败");
+        result = prism.Shape();
+    } else {
+        check((p[13] == 0 || p[13] == 1) && p[14] > 0 && p[15] >= 0 && p[14]+p[15] <= 360,
+              "样条轮廓旋转参数无效");
+        const bool vertical = p[13] == 1;
+        // Recompute tight bounds from the actual curves. Merely checking fit
+        // points misses cubic overshoot between them.
+        Bnd_Box box;
+        BRepBndLib::AddOptimal(face, box, Standard_False, Standard_False);
+        double x0, y0, z0, x1, y1, z1;
+        box.Get(x0, y0, z0, x1, y1, z1);
+        const double lo = vertical ? x0 : y0, hi = vertical ? x1 : y1;
+        check(lo > Precision::Confusion() || hi < -Precision::Confusion(),
+              "样条轮廓不能穿过或接触旋转轴");
+        const gp_Ax1 axis(gp_Pnt(0, 0, 0), vertical ? gp_Dir(0, 1, 0) : gp_Dir(1, 0, 0));
+        shift.SetRotation(axis, -sign*p[15]*pi/180);
+        BRepPrimAPI_MakeRevol revol(face.Moved(TopLoc_Location(shift)), axis,
+                                    sign*(p[14]+p[15])*pi/180, Standard_True);
+        check(revol.IsDone(), "样条轮廓旋转失败");
+        result = revol.Shape();
+    }
+    check(!result.IsNull() && BRepCheck_Analyzer(result, Standard_True).IsValid(), "样条特征未能形成有效实体");
+    return result.Moved(TopLoc_Location(placement));
+}
+} // namespace opensolid_desktop

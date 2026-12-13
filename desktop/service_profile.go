@@ -29,7 +29,10 @@ func (s *Solid) CheckSketchProfile(id string) (cad.ProfileReport, error) {
 		}
 	}
 	s.mu.Unlock()
-	return copy.CheckProfile(), nil
+	report := copy.CheckProfile()
+	exact := copy.ExactProfile()
+	report.Exact = &exact
+	return report, nil
 }
 
 func constructionSelection(sk *cad.Sketch, ids []string) ([]*cad.Entity, error) {
@@ -43,6 +46,9 @@ func constructionSelection(sk *cad.Sketch, ids []string) ([]*cad.Entity, error) 
 			continue
 		}
 		seen[id] = true
+		if sk.CornerMember(id) {
+			return nil, fmt.Errorf("请先删除关联的圆角或倒角，再切换构造几何体")
+		}
 		e := sk.Entity(id)
 		if e == nil {
 			return nil, fmt.Errorf("找不到草图实体 %q", id)

@@ -21,6 +21,8 @@ export interface AssemblyComponent {
   sourcePath?: string;
   /** portable/virtual part fallback */
   embeddedPart?: Document;
+  /** rigid sub-assembly snapshot */
+  embeddedAssembly?: AssemblyDoc;
   pose: Pose;
   fixed: boolean;
   suppressed?: boolean;
@@ -95,6 +97,7 @@ export interface AssemblySectionViewResult {
 
 /** AssemblyView is the complete viewport & tree payload for an assembly tab. */
 export interface AssemblyView {
+  leaves?: ComponentView[];
   components: ComponentView[];
   mates: MateView[];
   patterns: ComponentPattern[];
@@ -106,6 +109,27 @@ export interface AssemblyView {
   totalDof: number;
   solverMessage: string;
   interference?: InterferenceView;
+}
+
+export interface BOMLabel {
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  size: number;
+  header?: boolean;
+}
+
+/**
+ * Offsets are in sheet millimetres from the top left, positive downward.
+ * Layout is derived from BOM rows for display and export, never persisted.
+ */
+export interface BOMLayout {
+  width: number;
+  height: number;
+  headerHeight: number;
+  lines: Line2D[];
+  labels: BOMLabel[];
 }
 
 /** BOMRow is one aggregated Bill of Materials line item for an assembly drawing. */
@@ -135,8 +159,29 @@ export interface BOMTable {
   rows: BOMRow[];
 }
 
+export interface BendLine {
+  center: number;
+  angle: number;
+  allowance: number;
+  deduction: number;
+  effectiveK: number;
+  inherited?: boolean;
+  mode: string;
+}
+
+/**
+ * BendRule overrides the global KFactor for a single bend (matching Angles order).
+ * Mode may be "" (global KFactor), "k" (local K-factor), "allowance" (direct BA),
+ * or "deduction" (BD = 2*(InsideRadius+Thickness)*tan(|angle|/2) - BA).
+ */
+export interface BendRule {
+  mode: string;
+  value: number;
+}
+
 /** BodyView is one solid, tessellated with logical face/edge groups for the viewport. */
 export interface BodyView {
+  surface?: SurfaceInfo;
   id: string;
   name?: string;
   featureId?: string;
@@ -197,8 +242,23 @@ export interface ComponentPattern {
   suppressed?: boolean;
 }
 
+/**
+ * ComponentPropertyPatch updates only the supplied fields. Empty strings
+ * clear text and color. Density is always a finite positive value in kg/m³.
+ */
+export interface ComponentPropertyPatch {
+  description?: string;
+  material?: string;
+  density?: number;
+  color?: string;
+  transparent?: boolean;
+}
+
 /** ComponentView represents one real or pattern-expanded component instance in the viewport & tree. */
 export interface ComponentView {
+  rigid?: boolean;
+  ownerId?: string;
+  subPath?: string;
   configurationId?: string;
   configurationName?: string;
   resolvedId?: string;
@@ -219,10 +279,12 @@ export interface ComponentView {
   transparent: boolean;
   displayStyle?: string;
   color: string;
+  defaultColor?: boolean;
   material?: string;
   density: number;
   description?: string;
   patternId?: string;
+  patternSourceId?: string;
   /** "fixed"|"fully_defined"|"under_defined"|"over_defined"|"unsatisfied" */
   dofStatus: string;
   /** "(f)"|""|"(-)"|"(+)"|"(!)" */
@@ -262,6 +324,106 @@ export interface Constraint {
 
 /** ConstraintKind names a geometric relation or a driving dimension. */
 export type ConstraintKind = "coincident" | "horizontal" | "vertical" | "parallel" | "perpendicular" | "tangent" | "concentric" | "coradial" | "equal" | "midpoint" | "pointOnLine" | "pointOnCircle" | "symmetric" | "fixed" | "distance" | "radius" | "diameter" | "angle" | "arcLength" | "equalRadius" | "collinear" | "pierce";
+
+/**
+ * ConstraintRepair is applied to a sketch copy together with all the other
+ * selected changes. An ID denotes the existing relation or dimension.
+ */
+export interface ConstraintRepair {
+  id: string;
+  /** remove, reference, driving */
+  action: string;
+}
+
+export interface ControlEdit {
+  action: string;
+  id?: string;
+  viewId?: string;
+  anchor?: Vec2;
+  pos?: Vec2;
+  label?: string;
+  spec?: ControlSpec;
+  finish?: FinishSpec;
+}
+
+/**
+ * ControlLayout is the pure-vector paper-space layout (mm, +Y up) for a
+ * feature control frame or datum feature tag. Min and Max bound only the outer
+ * frame box for hit testing.
+ */
+export interface ControlLayout {
+  lines: Line2D[];
+  texts: FrameText[];
+  arrow?: Line2D;
+  triangle?: Vec2[];
+  min: Vec2;
+  max: Vec2;
+}
+
+/**
+ * ControlSpec holds geometric tolerance frame data for drawings.
+ * Value is in mm and Datums store persistent datum label IDs (not display letters).
+ * Validate only enforces this product's data rules, not full GD&T standard checking.
+ */
+export interface ControlSpec {
+  kind: string;
+  value: number;
+  precision: number;
+  diameter?: boolean;
+  modifier?: string;
+  datums?: string[];
+}
+
+/**
+ * ControlTarget stores a persistent projected-edge reference for GD&T and datum
+ * symbol leaders. Line targets store Fraction in [0, 1]; full-circle targets
+ * store Angle in radians around the projected center.
+ */
+export interface ControlTarget {
+  key: string;
+  fraction?: number;
+  angle?: number;
+}
+
+export interface ControlView {
+  item: DrawingControl;
+  layout: ControlLayout;
+  error?: string;
+  caption?: string;
+}
+
+/**
+ * DatumInput replaces the complete definition on edits. ID is empty for a
+ * new point or frame. A missing edge fraction defaults to the midpoint.
+ */
+export interface DatumInput {
+  id?: string;
+  name?: string;
+  kind: string;
+  pos: Vec3;
+  refs?: string[];
+  edgeId?: TopoID;
+  fraction?: number;
+  originId?: string;
+  xRef?: string;
+  yRef?: string;
+  flipX?: boolean;
+  flipY?: boolean;
+}
+
+/** Every view owns its input so opening a property editor cannot mutate history. */
+export interface DatumView {
+  id: string;
+  name: string;
+  kind: string;
+  hidden?: boolean;
+  error?: string;
+  afterId?: string;
+  pos: Vec3;
+  xdir: Vec3;
+  ydir: Vec3;
+  input: DatumInput;
+}
 
 export interface DesignChange {
   action: string;
@@ -339,16 +501,45 @@ export interface DimensionInput {
 }
 
 /**
+ * DimensionLayout is shared by the sheet canvas and every vector exporter.
+ * All coordinates are paper mm, +Y up. Angle is the text baseline in degrees.
+ */
+export interface DimensionLayout {
+  /** drag handle on the dimension line, or leader elbow */
+  anchor: Vec2;
+  textPos: Vec2;
+  angle: number;
+  lines: Line2D[];
+  /** A = base centre, B = tip */
+  arrows: Line2D[];
+}
+
+/**
  * DimensionLink keeps fallback coordinates in unscaled view space. Label offsets
  * stay in paper mm, so scaling a view does not enlarge the leader clearance.
  */
 export interface DimensionLink {
+  modelId?: string;
+  modelKind?: string;
+  modelSource?: string;
   ref1?: string;
   ref2?: string;
   local1: Vec2;
   local2: Vec2;
   localRadius?: number;
   labelOffset: Vec2;
+  placed?: boolean;
+}
+
+/**
+ * DimensionTolerance stores deviations from the nominal measurement, never
+ * absolute limits. Units are mm (or degrees for angular dimensions).
+ */
+export interface DimensionTolerance {
+  kind: string;
+  upper: number;
+  lower?: number;
+  precision?: number;
 }
 
 /** DocKind classifies an open workspace document tab. */
@@ -372,6 +563,7 @@ export interface DocTabSummary {
  * and rollback state; nothing that belongs to a window (camera, selection).
  */
 export interface Document {
+  modelDimensions?: ModelDimension[];
   design?: DesignTable;
   imported?: ImportedBody;
   version: number;
@@ -381,6 +573,7 @@ export interface Document {
   features: (Feature | null)[];
   refPlanes?: (RefPlane | null)[];
   refAxes?: (RefAxis | null)[];
+  refFrames?: (RefFrame | null)[];
   refPoints?: (RefPoint | null)[];
   rollbackAfter?: string;
   nextId: number;
@@ -417,6 +610,24 @@ export interface DrawingCentermark {
   extended?: boolean;
 }
 
+/**
+ * A datum has a Label. A single-row geometric tolerance has a Spec whose
+ * datum references are IDs on this sheet. A surface finish has Finish only.
+ * A cached paper position lets a
+ * detached item remain visible for explicit repair, never for export.
+ */
+export interface DrawingControl {
+  id: string;
+  viewId: string;
+  label?: string;
+  spec?: ControlSpec;
+  finish?: FinishSpec;
+  target: ControlTarget;
+  anchor: Vec2;
+  pos: Vec2;
+  offset: Vec2;
+}
+
 /** DrawingDimension is a 2D engineering dimension annotation on a drawing view. */
 export interface DrawingDimension {
   link?: DimensionLink;
@@ -437,7 +648,16 @@ export interface DrawingDimension {
   value: number;
   prefix?: string;
   overrideText?: string;
+  /** v1–3 free-text suffix */
   tolerance?: string;
+  limits?: DimensionTolerance;
+}
+
+/** DrawingLabel is derived, and is never saved as editable document data. */
+export interface DrawingLabel {
+  layout: DimensionLayout;
+  text: string;
+  error?: string;
 }
 
 /** DrawingNote is a text annotation (optionally with leader line) placed on a sheet. */
@@ -455,6 +675,8 @@ export interface DrawingNote {
 
 /** DrawingSheetInput updates sheet format, projection method, scale, or title block metadata. */
 export interface DrawingSheetInput {
+  docId?: string;
+  revision?: number;
   sheetId?: string;
   name?: string;
   paperSize?: string;
@@ -487,10 +709,14 @@ export interface DrawingSheetView {
   standard: string;
   projectionMethod: string;
   titleBlock: TitleBlock;
+  frame: SheetFrameLayout;
   views: DrawingViewSummary[];
   bomTables: BOMTable[];
+  bomLayouts: Record<string, BOMLayout>;
   balloons: DrawingBalloon[];
+  controls: ControlView[];
   dimensions: DrawingDimension[];
+  dimensionLabels: Record<string, DrawingLabel>;
   notes: DrawingNote[];
   centermarks: DrawingCentermark[];
 }
@@ -555,6 +781,14 @@ export interface DrawingViewInput {
 export interface DrawingViewSummary {
   view: DrawingView;
   projected: ProjectedViewResult;
+}
+
+export interface DriveReadout {
+  /** degrees */
+  angleA: number;
+  angleB: number;
+  /** rack B or relative screw travel (B-A), mm */
+  travel: number;
 }
 
 /** EdgeGroupView describes a logical CAD edge chain on a tessellated body. */
@@ -628,6 +862,15 @@ export interface EntityInput {
 /** EntityKind names a sketch entity's geometry. */
 export type EntityKind = "line" | "centerline" | "circle" | "arc" | "point" | "ellipse" | "spline" | "text";
 
+/** ExactMass holds combined rigid-body mass properties in kg, kg/m³, mm, and kg·mm². */
+export interface ExactMass {
+  mass: number;
+  density: number;
+  centerOfMass: Vec3;
+  inertiaCom: InertiaTensor;
+  inertiaOrigin: InertiaTensor;
+}
+
 /**
  * ExactMetrics is measured on the analytic B-Rep by OCCT. Counts describe the
  * source shape, independent of the deflection used to draw it.
@@ -642,6 +885,27 @@ export interface ExactMetrics {
   vertices: number;
   planes: number;
   cylinders: number;
+  surfaceFaces?: number;
+  surfaceArea?: number;
+}
+
+/**
+ * ExactProfileInfo describes the section accepted by the analytic encoder.
+ * It is independent of mesh extrudability and does not claim the rest of a
+ * part's feature history, boolean operations or file translation will succeed.
+ */
+export interface ExactProfileInfo {
+  eligible: boolean;
+  error?: string;
+  /** net mm² */
+  area?: number;
+  loops?: number;
+  lines?: number;
+  arcs?: number;
+  cubics?: number;
+  ellipses?: number;
+  /** mm, after matching, before joining */
+  maxJoinGap?: number;
 }
 
 /** ExplodeStep defines one translational displacement step in an exploded view. */
@@ -687,11 +951,14 @@ export interface FaceRef {
 
 /** Feature is one entry of the part's ordered history. */
 export interface Feature {
+  trimPlane?: string;
+  trimOffset?: number;
+  sheet?: SheetSpec;
   id: string;
   name: string;
   kind: FeatureKind;
   sketchId: string;
-  /** "boss" or "cut" */
+  /** "boss", "cut" or "surface" */
   op: string;
   depth: number;
   depth2?: number;
@@ -712,6 +979,8 @@ export interface Feature {
   counterboreDepth: number;
   countersink: number;
   countersinkAngle: number;
+  /** degrees. 0 = flat bottom, nil = legacy rule */
+  drillPointAngle?: number;
   holeStandard?: string;
   holeSize?: string;
   holeType?: string;
@@ -721,6 +990,8 @@ export interface Feature {
   spacing: Vec3;
   spacing2?: Vec3;
   distance: number;
+  chamferAngle?: number;
+  shellOutward?: boolean;
   distance2?: number;
   radius: number;
   edges?: EdgeRef[];
@@ -730,8 +1001,10 @@ export interface Feature {
   thickness?: number;
   faces?: FaceRef[];
   targetFaces?: FaceRef[];
+  bendRadius?: number;
   pathSketchId?: string;
   secondSketchId?: string;
+  ruled?: boolean;
   profileSketchIds?: string[];
   guideSketchIds?: string[];
   twistDeg?: number;
@@ -757,6 +1030,9 @@ export interface FeatureDetail {
 
 /** FeatureInput describes a feature to add, edit, or preview. */
 export interface FeatureInput {
+  trimPlane?: string;
+  trimOffset?: number;
+  sheet?: SheetSpec;
   editId?: string;
   kind: string;
   sketchId: string;
@@ -781,6 +1057,7 @@ export interface FeatureInput {
   counterboreDepth: number;
   countersink: number;
   countersinkAngle: number;
+  drillPointAngle?: number;
   holeType?: string;
   holeStandard?: string;
   holeSize?: string;
@@ -790,6 +1067,8 @@ export interface FeatureInput {
   spacing: Vec3;
   spacing2?: Vec3;
   distance: number;
+  chamferAngle?: number;
+  shellOutward?: boolean;
   distance2?: number;
   radius: number;
   edges: EdgeRef[];
@@ -798,8 +1077,10 @@ export interface FeatureInput {
   thickness: number;
   faces: FaceRef[];
   targetFaces?: FaceRef[];
+  bendRadius?: number;
   pathSketchId: string;
   secondSketchId: string;
+  ruled?: boolean;
   profileSketchIds?: string[];
   guideSketchIds?: string[];
   twistDeg?: number;
@@ -815,10 +1096,14 @@ export interface FeatureInput {
 }
 
 /** FeatureKind names a history entry. */
-export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "draft" | "combine";
+export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "pipe" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "sheet" | "draft" | "combine" | "surfaceExtrude" | "surfaceLoft" | "surfaceTrim" | "thicken";
 
 /** FeaturePreview is the non-mutating live preview mesh for PropertyManager. */
 export interface FeaturePreview {
+  pipe?: PipeInfo;
+  detailEdges?: number;
+  hole?: HoleSection;
+  flat?: FlatPattern;
   bodies: BodyView[];
   op: string;
   error?: string;
@@ -839,6 +1124,62 @@ export interface FeatureSummary {
   volume: number;
   parents?: string[];
   children?: string[];
+}
+
+/**
+ * FinishSpec holds surface finish (roughness) callout data for drawings.
+ * Value and Lower are in µm; Allowance is in mm.
+ * Validate only enforces this product's data rules, not full standard checking.
+ */
+export interface FinishSpec {
+  removal: string;
+  parameter: string;
+  value: number;
+  lower?: number;
+  precision: number;
+  process?: string;
+  lay?: string;
+  allowance?: number;
+  allAround?: boolean;
+}
+
+export interface FlatHole {
+  segment: number;
+  x: number;
+  y: number;
+  diameter: number;
+}
+
+export interface FlatPattern {
+  holes?: FlatHole[];
+  length: number;
+  width: number;
+  thickness: number;
+  bends: BendLine[];
+}
+
+export interface FrameCircle {
+  center: Vec2;
+  radius: number;
+}
+
+export interface FrameRect {
+  min: Vec2;
+  max: Vec2;
+  weight: number;
+}
+
+export interface FrameStroke {
+  a: Vec2;
+  b: Vec2;
+  weight: number;
+  center?: boolean;
+}
+
+/** FrameText is a centred label inside a feature control frame or datum tag. */
+export interface FrameText {
+  pos: Vec2;
+  text: string;
 }
 
 export interface HistoryChange {
@@ -869,6 +1210,23 @@ export interface HistoryNode {
   suppressed?: boolean;
 }
 
+/**
+ * HoleSection contains the effective dimensions after standard lookup.
+ * All depths are measured from the sketch support along its inward normal.
+ * The specified blind depth ends at the full-diameter shoulder, before the tip.
+ */
+export interface HoleSection {
+  diameter: number;
+  through: boolean;
+  depth?: number;
+  headDiameter?: number;
+  headDepth?: number;
+  headAngle?: number;
+  pointAngle?: number;
+  pointDepth?: number;
+  totalDepth?: number;
+}
+
 /** HoleStandardSpec defines a standard fastener hole from ISO or ANSI tables. */
 export interface HoleStandardSpec {
   /** "ISO" | "ANSI" */
@@ -891,6 +1249,7 @@ export interface HoleStandardSpec {
  * No path is followed and no native program is executed on document open.
  */
 export interface ImportedBody {
+  surfaceHidden?: boolean;
   name: string;
   format: string;
   archive: string;
@@ -945,6 +1304,25 @@ export interface InterferenceView {
   summary: string;
 }
 
+/**
+ * LimitReading is the read-only geometric readout of a MateLimitDistance or MateLimitAngle mate.
+ * Value, Min, Max, ToLower, and ToUpper share Unit ("mm" or "deg"), with:
+ *   - ToLower = Value - Min (>= 0 when on or above the lower bound; < 0 when below Min)
+ *   - ToUpper = Max - Value (>= 0 when on or below the upper bound; < 0 when above Max)
+ */
+export interface LimitReading {
+  value: number;
+  min: number;
+  max: number;
+  toLower: number;
+  toUpper: number;
+  unit: string;
+  status: LimitStatus;
+}
+
+/** LimitStatus classifies a limit mate's current value against its [Min, Max] interval. */
+export type LimitStatus = "lower" | "upper" | "inside" | "locked" | "outside";
+
 /** Line2D is one projected 2D vector segment in sheet millimetres. */
 export interface Line2D {
   a: Vec2;
@@ -970,6 +1348,7 @@ export interface MassResult {
 
 /** Mate defines a 3D geometric constraint between components or assembly reference geometry. */
 export interface Mate {
+  motion?: TransmissionReference;
   id: string;
   name: string;
   kind: MateKind;
@@ -981,8 +1360,12 @@ export interface Mate {
   refD?: MateRef;
   /** "aligned" | "antiAligned" | "auto" */
   alignment?: string;
-  /** mm for Distance, degrees for Angle */
+  /** distance mm, angle degrees, gear ratio A/B, rack/screw mm/rev */
   value?: number;
+  /** limit distance mm or limit angle degrees lower bound */
+  min: number;
+  /** limit distance mm or limit angle degrees upper bound */
+  max: number;
   flip?: boolean;
   /** Concentric lock-rotation option */
   lockRotation?: boolean;
@@ -1000,6 +1383,10 @@ export interface MateInferenceView {
 
 /** MateInput defines parameters for adding, editing, or previewing a mate. */
 export interface MateInput {
+  docId?: string;
+  revision?: number;
+  min?: number;
+  max?: number;
   editId?: string;
   kind: string;
   refA: MateRef;
@@ -1013,7 +1400,7 @@ export interface MateInput {
 }
 
 /** MateKind names an assembly mate constraint type. */
-export type MateKind = "coincident" | "concentric" | "parallel" | "perpendicular" | "tangent" | "distance" | "angle" | "lock" | "width" | "symmetric";
+export type MateKind = "coincident" | "concentric" | "parallel" | "perpendicular" | "tangent" | "distance" | "angle" | "lock" | "width" | "symmetric" | "gear" | "rack" | "screw" | "limitDistance" | "limitAngle";
 
 /** MateRef identifies a geometric entity on a component (or assembly reference plane/origin when ComponentID == ""). */
 export interface MateRef {
@@ -1021,6 +1408,8 @@ export interface MateRef {
   sourceClass?: string;
   /** "" = assembly ref ("Front"|"Top"|"Right"|"Origin") */
   componentId: string;
+  /** relative leaf path inside sub-assembly ("/" levels, ":" pattern) */
+  subPath?: string;
   /** "face"|"edge"|"axis"|"vertex"|"plane"|"origin" */
   refKind: string;
   topoId?: TopoID;
@@ -1032,6 +1421,10 @@ export interface MateRef {
 
 /** MateView describes one assembly mate constraint and its solved state. */
 export interface MateView {
+  min: number;
+  max: number;
+  limit?: LimitReading;
+  drive?: DriveReadout;
   brokenRefs?: string[];
   id: string;
   name: string;
@@ -1052,6 +1445,8 @@ export interface MateView {
 
 /** MeasureRef identifies a picked item for Evaluate -> Measure. */
 export interface MeasureRef {
+  componentId?: string;
+  mode?: string;
   kind: string;
   id?: string;
   point?: Vec3;
@@ -1064,6 +1459,7 @@ export interface MeasureRef {
 
 /** MeasureResult summarizes a measurement between 1 or 2 geometric entities. */
 export interface MeasureResult {
+  closest?: Vec3[];
   kind: string;
   distance?: number;
   dx?: number;
@@ -1075,6 +1471,69 @@ export interface MeasureResult {
   radius?: number;
   center?: Vec3;
   label: string;
+}
+
+/**
+ * ModelDimension is a reference measurement on the finished part. In contrast
+ * to a sketch driver its nominal value is never taken from the file or client.
+ * Offset is a displacement on the annotation plane (view right and up, mm).
+ */
+export interface ModelDimension {
+  id: string;
+  kind: string;
+  refs: TopoID[];
+  classes: string[];
+  limits?: DimensionTolerance;
+  offset?: Vec2;
+  hidden?: boolean;
+  auto?: boolean;
+}
+
+/**
+ * The preview and the commit use exactly the same inputs. IDs are assigned by
+ * the part only. An empty action never defaults to changing a model.
+ */
+export interface ModelDimensionEdit {
+  action: string;
+  id?: string;
+  kind?: string;
+  refs?: TopoID[];
+  limits?: DimensionTolerance;
+  offset?: Vec2;
+  bodyIndex?: number;
+  locations?: boolean;
+}
+
+export interface ModelItemView {
+  id: string;
+  label: string;
+  viewId: string;
+  viewName: string;
+  layout: DimensionLayout;
+}
+
+export interface ModelMeasurement {
+  spec: ModelDimension;
+  bodyIndex: number;
+  value: number;
+  label: string;
+  a: Vec3;
+  b: Vec3;
+  axis: Vec3;
+  error?: string;
+}
+
+/**
+ * PipeInfo describes the untrimmed sweep tool. Boolean operations can change
+ * the resulting part volume. Center length and wall area are analytic.
+ */
+export interface PipeInfo {
+  length: number;
+  volume: number;
+  area: number;
+  bends: number;
+  closed: boolean;
+  innerRadius: number;
 }
 
 /**
@@ -1113,6 +1572,7 @@ export type ProfileIssueKind = "empty_sketch" | "no_closed_profile" | "open_endp
 
 /** ProfileReport 是 Sketch.CheckProfile 返回的只读轮廓诊断报告，适用于交互界面与 MCP。 */
 export interface ProfileReport {
+  exact?: ExactProfileInfo;
   sketchId?: string;
   closedProfiles: number;
   holeCount: number;
@@ -1138,16 +1598,6 @@ export interface ProjectedCircle {
   compId?: string;
 }
 
-/** ProjectedTri is a Lambertian-shaded 2D triangle for shaded/shadedEdges drawing views. */
-export interface ProjectedTri {
-  a: Vec2;
-  b: Vec2;
-  c: Vec2;
-  color: string;
-  /** 0.3..1.0 lambertian shading factor */
-  shade: number;
-}
-
 /** ProjectedViewResult is the evaluated 2D vector + shaded geometry for one DrawingView. */
 export interface ProjectedViewResult {
   captionPos?: Vec2;
@@ -1157,7 +1607,8 @@ export interface ProjectedViewResult {
   visibleLines: Line2D[];
   hiddenLines: Line2D[];
   hatchLines?: Line2D[];
-  shadedTris?: ProjectedTri[];
+  shadedPaths?: ShadedPath[];
+  shadingApprox?: boolean;
   circles?: ProjectedCircle[];
   snapPoints?: Vec2[];
   boundsMin: Vec2;
@@ -1246,6 +1697,22 @@ export interface RefAxisView {
   hidden?: boolean;
 }
 
+/**
+ * RefFrame stores the sources as well as the last valid right-handed XY plane.
+ * A point used as an axis means the vector from the chosen origin to that point.
+ */
+export interface RefFrame {
+  id: string;
+  name: string;
+  originId?: string;
+  xRef: string;
+  yRef: string;
+  flipX?: boolean;
+  flipY?: boolean;
+  plane: Plane;
+  hidden?: boolean;
+}
+
 /** RefPlane is a user-created reference plane (offset, angle, midplane, 3-pt, etc.). */
 export interface RefPlane {
   id: string;
@@ -1295,6 +1762,14 @@ export interface RefPlaneView {
 
 /** RefPoint is a reference point in 3D model space. */
 export interface RefPoint {
+  /** xyz, edge, center, planes, axisPlane, axes */
+  kind?: string;
+  refs?: string[];
+  afterId?: string;
+  edgeId?: TopoID;
+  edgeKind?: string;
+  forward?: Vec3;
+  fraction?: number;
   id: string;
   name: string;
   pos: Vec3;
@@ -1311,6 +1786,11 @@ export interface RelationInput {
 }
 
 export interface Report {
+  frameId?: string;
+  massProperties?: ExactMass;
+  parts?: number;
+  instances?: number;
+  subassemblies?: number;
   kernel: string;
   model: ExactMetrics;
   readback?: ExactMetrics;
@@ -1336,6 +1816,67 @@ export interface SectionViewResult {
 }
 
 /**
+ * A single non-zero winding path for all coplanar same-colour triangles
+ * suppresses hairline cracks caused by independent antialiasing at each edge.
+ * All paths are in SVG paper coordinates and contain only numeric commands.
+ */
+export interface ShadedPath {
+  fill: string;
+  path: string;
+}
+
+export interface SheetFrameGroup {
+  rects: FrameRect[];
+  lines: FrameStroke[];
+  cells: SheetText[];
+  circles?: FrameCircle[];
+}
+
+/**
+ * SheetFrameLayout is derived from the sheet, in paper millimetres (+Y up).
+ * All renderers consume the same cells, projection symbol and zone partitions.
+ */
+export interface SheetFrameLayout {
+  border: SheetFrameGroup;
+  title: SheetFrameGroup;
+}
+
+/**
+ * SheetHole belongs to a straight panel. Segment is one-based. Offset is
+ * measured along its tangent from the first tangent point, Across from z=0.
+ */
+export interface SheetHole {
+  segment: number;
+  offset: number;
+  across: number;
+  diameter: number;
+}
+
+/**
+ * SheetSpec describes a constant-thickness bent sheet with parallel bend axes.
+ * Lengths are straight tangent-to-tangent lengths in mm; Angles are signed bend
+ * turn angles in degrees (0 < |angle| < 180), with len(Angles) == len(Lengths)-1.
+ */
+export interface SheetSpec {
+  holes?: SheetHole[];
+  bendRules?: BendRule[];
+  width: number;
+  thickness: number;
+  insideRadius: number;
+  kFactor: number;
+  lengths: number[];
+  angles: number[];
+}
+
+export interface SheetText {
+  pos: Vec2;
+  text: string;
+  size: number;
+  bold?: boolean;
+  anchor: string;
+}
+
+/**
  * Sketch is a 2D profile on a support: entities and the constraints that
  * relate them. Its points are the solver's variables.
  */
@@ -1348,6 +1889,43 @@ export interface Sketch {
   entities: (Entity | null)[];
   constraints: (Constraint | null)[];
   hidden?: boolean;
+  corners?: SketchCorner[];
+}
+
+/**
+ * SketchCorner keeps the untrimmed intersection as construction geometry.
+ * Dimensions and external point relations stay attached to that virtual sharp.
+ * The IDs are stable across edits, so restoring the sharp is also reversible.
+ */
+export interface SketchCorner {
+  blend: string;
+  vertex: string;
+  a: PointRef;
+  b: PointRef;
+  relations: string[];
+  dimensions: string[];
+  /** Relations originally attached to the second parent use B on restore. */
+  sideB?: string[];
+}
+
+/**
+ * SketchCornerInput uses ordered sides. D1 is along IDA; D2 is along IDB.
+ * DocID and Revision bind an interactive pick to its displayed sketch.
+ */
+export interface SketchCornerInput {
+  kind: string;
+  idA: string;
+  idB: string;
+  radius?: number;
+  d1?: number;
+  d2?: number;
+  docId?: string;
+  revision?: number;
+}
+
+export interface SketchCornerPreview {
+  blend: Entity | null;
+  vertex: Vec2;
 }
 
 /** SketchSupportInput describes a plane or face support for starting a sketch. */
@@ -1363,6 +1941,7 @@ export interface SketchSupportInput {
 
 /** SketchView is a sketch as the page draws and edits it. */
 export interface SketchView {
+  corners?: SketchCorner[];
   supportError?: string;
   supportRef?: SupportRef;
   id: string;
@@ -1385,6 +1964,7 @@ export interface SketchView {
 
 /** Snapshot is everything the page needs to draw the whole window. */
 export interface Snapshot {
+  surfaces?: BodyView[];
   rebuild?: RebuildStats;
   design?: DesignState;
   imported?: ImportedView;
@@ -1406,6 +1986,8 @@ export interface Snapshot {
   features: FeatureSummary[];
   featureDetails?: FeatureDetail[];
   bodies: BodyView[];
+  modelDimensions?: ModelMeasurement[];
+  datums?: DatumView[];
   refPlanes?: RefPlaneView[];
   refAxes?: RefAxisView[];
   hiddenIds?: string[];
@@ -1426,13 +2008,38 @@ export interface Snapshot {
   drawing?: DrawingSheetView;
 }
 
+/** SolveResult reports how a solve ended, including SolidWorks-style constraint states. */
+export interface SolveResult {
+  solved: boolean;
+  /** "under" | "fully" | "over" | "conflict" */
+  status: string;
+  degrees: number;
+  dof: number;
+  residual: number;
+  iterations: number;
+  message: string;
+  conflicting?: string[];
+  redundant?: string[];
+  entityStates?: Record<string, string>;
+}
+
 /** SupportRef records persistent parametric support lineage for a sketch. */
 export interface SupportRef {
-  /** "standard" | "refPlane" | "face" */
+  /** "standard" | "refPlane" | "refFrame" | "face" */
   kind: string;
-  /** "Front"|"Top"|"Right" or RefPlane.ID */
+  /** "Front"|"Top"|"Right" or RefPlane.ID / RefFrame.ID */
   id: string;
   face?: FaceRef;
+}
+
+/**
+ * Only snapshot.Surfaces can carry these display attributes. BodyCount,
+ * tessellations for topology picks and the solid mass calculation stay pure.
+ */
+export interface SurfaceInfo {
+  boundaryLoops: number;
+  boundaryLength: number;
+  approxInput?: boolean;
 }
 
 /** SurfaceKind describes the exact analytic geometry behind a B-Rep face. */
@@ -1463,6 +2070,18 @@ export interface TitleBlock {
  * across parametric rebuilds instead of relying solely on coordinates.
  */
 export type TopoID = string;
+
+/**
+ * TransmissionReference stores only the zero positions and continuous angles.
+ * Local axis geometry is still resolved through MateRef on every rebuild.
+ */
+export interface TransmissionReference {
+  zeroA: Pose;
+  zeroB: Pose;
+  /** radians, including whole revolutions */
+  angleA: number;
+  angleB: number;
+}
 
 /** Vec2 is a point or vector in a sketch's plane, in millimetres. */
 export interface Vec2 {
@@ -1544,6 +2163,12 @@ export const Solid = {
   addSlot: bind<[Vec2, Vec2, number], Snapshot>("Solid.AddSlot", (a: Vec2, b: Vec2, width: number) => [a, b, width]),
   /** AddSlotEx draws a straight, centerpoint, or arc slot via kernel builders. */
   addSlotEx: bind<[string, Vec2[], number], Snapshot>("Solid.AddSlotEx", (mode: string, pts: Vec2[], width: number) => [mode, pts, width]),
+  applyDatum: bind<[DatumInput, string, number], Snapshot>("Solid.ApplyDatum", (in_: DatumInput, docID: string, revision: number) => [in_, docID, revision]),
+  applyDrawingControl: bind<[ControlEdit, string, number], Snapshot>("Solid.ApplyDrawingControl", (in_: ControlEdit, docID: string, revision: number) => [in_, docID, revision]),
+  applyModelDimensions: bind<[ModelDimensionEdit, string, number], Snapshot>("Solid.ApplyModelDimensions", (in_: ModelDimensionEdit, docID: string, revision: number) => [in_, docID, revision]),
+  applySketchCorner: bind<[SketchCornerInput], Snapshot>("Solid.ApplySketchCorner", (in_: SketchCornerInput) => [in_]),
+  /** ApplySketchRepair applies the complete selection as one undoable change. */
+  applySketchRepair: bind<[ConstraintRepair[], string, number], Snapshot>("Solid.ApplySketchRepair", (changes: ConstraintRepair[], docID: string, sketchRev: number) => [changes, docID, sketchRev]),
   /** AssemblyMassProperties returns exact volume, area, mass, COM, inertia tensor, and per-component breakdown. */
   assemblyMassProperties: bind<[], AssemblyMassResult>("Solid.AssemblyMassProperties", () => []),
   /** AssemblySectionView slices all visible components in the assembly with a cutting plane. */
@@ -1573,6 +2198,8 @@ export const Solid = {
    * made during the current EditSketch session.
    */
   cancelSketch: bind<[], Snapshot>("Solid.CancelSketch", () => []),
+  /** ChangeBendMode converts one draft rule, leaving all committed history untouched. */
+  changeBendMode: bind<[SheetSpec, number, string], BendRule>("Solid.ChangeBendMode", (spec: SheetSpec, index: number, mode: string) => [spec, index, mode]),
   /**
    * ChangeHistory checks that a confirmation was made for the same revision.
    * Nothing is published to assemblies or drawings until trial rebuild succeeds.
@@ -1631,7 +2258,7 @@ export const Solid = {
   deleteCentermark: bind<[string], Snapshot>("Solid.DeleteCentermark", (cmID: string) => [cmID]),
   /** DeleteComponentPattern removes a component pattern and rebuilds the assembly. */
   deleteComponentPattern: bind<[string], Snapshot>("Solid.DeleteComponentPattern", (patID: string) => [patID]),
-  /** DeleteConstraint removes a relation or dimension. */
+  /** DeleteConstraint is the single-item shortcut for an atomic repair. */
   deleteConstraint: bind<[string], Snapshot>("Solid.DeleteConstraint", (id: string) => [id]),
   /** DeleteDrawingDimension removes a 2D dimension from the active sheet. */
   deleteDrawingDimension: bind<[string], Snapshot>("Solid.DeleteDrawingDimension", (dimID: string) => [dimID]),
@@ -1662,20 +2289,18 @@ export const Solid = {
    * and caches the visual overlap result on the assembly snapshot until cleared.
    */
   detectInterference: bind<[boolean], InterferenceView>("Solid.DetectInterference", (includeCoincidence: boolean) => [includeCoincidence]),
-  /** DragCircleRadius resizes a circle during a sketch drag transaction without pushing per-tick undo frames. */
+  /** DragCircleRadius resizes a free radius without changing a fixed or dimensioned one. */
   dragCircleRadius: bind<[string, number], Snapshot>("Solid.DragCircleRadius", (entity: string, radius: number) => [entity, radius]),
   /**
    * DragComponent runs a fast soft-target SE(3) solve (SkipDOF: true) and returns
    * a lightweight Snapshot (BodiesOmitted: true) with only updated component poses.
    */
   dragComponent: bind<[string, Vec3, Quat | null], Snapshot>("Solid.DragComponent", (compID: string, targetPos: Vec3, targetRot: Quat | null) => [compID, targetPos, targetRot]),
-  /** DragEntity translates all points of one sketch entity during a drag transaction and softly solves connected constraints. */
+  /** DragEntity pulls every movable point, using the original coordinate system. */
   dragEntity: bind<[string, Vec2], Snapshot>("Solid.DragEntity", (entity: string, delta: Vec2) => [entity, delta]),
-  /**
-   * DragPoint moves one sketch point (or circle radius when point == -1) smoothly
-   * using the K1 soft-objective solver without running 3D rebuilds mid-drag.
-   */
+  /** DragPoint moves one handle toward a target without altering a frozen point. */
   dragPoint: bind<[string, number, Vec2], Snapshot>("Solid.DragPoint", (entity: string, point: number, pos: Vec2) => [entity, point, pos]),
+  driveMate: bind<[string, string, number, string, number], Snapshot>("Solid.DriveMate", (id: string, driver: string, amount: number, docID: string, revision: number) => [id, driver, amount, docID, revision]),
   /**
    * EditProjection detaches one or more converted entities, or rebinds one
    * projected entity to a different edge without changing its ID.
@@ -1699,6 +2324,7 @@ export const Solid = {
   exportDrawingPath: bind<[string, string], void>("Solid.ExportDrawingPath", (format: string, path: string) => [format, path]),
   /** ExportFile asks for a path and exports the active part, assembly, or drawing in the requested format. */
   exportFile: bind<[string], string>("Solid.ExportFile", (format: string) => [format]),
+  exportFileInFrame: bind<[string, string], string>("Solid.ExportFileInFrame", (format: string, frameID: string) => [format, frameID]),
   /** ExportPath exports the active part/assembly ("stl", "obj", "3mf", "step") or drawing ("pdf", "svg", "dxf") to path. */
   exportPath: bind<[string, string], void>("Solid.ExportPath", (format: string, path: string) => [format, path]),
   /** ExportSTL asks for a path and writes the bodies as binary STL. */
@@ -1724,17 +2350,20 @@ export const Solid = {
   historyImpact: bind<[string], HistoryImpact>("Solid.HistoryImpact", (id: string) => [id]),
   /** HoleStandards returns the kernel's ISO and ANSI Hole Wizard fastener tables. */
   holeStandards: bind<[], HoleStandardSpec[]>("Solid.HoleStandards", () => []),
+  importModelItems: bind<[string, string, string, number], Snapshot>("Solid.ImportModelItems", (viewID: string, modelID: string, docID: string, revision: number) => [viewID, modelID, docID, revision]),
   /** InferMateKind returns the SolidWorks Quick Mates default mate kind and all valid kinds for (refA, refB). */
   inferMateKind: bind<[MateRef, MateRef], MateInferenceView>("Solid.InferMateKind", (refA: MateRef, refB: MateRef) => [refA, refB]),
-  /** InsertComponent inserts an open Part tab, disk .osd file, or built-in preset part into the active assembly. */
+  /** InsertComponent inserts a part, a preset or a rigid assembly snapshot. */
   insertComponent: bind<[InsertComponentInput], Snapshot>("Solid.InsertComponent", (in_: InsertComponentInput) => [in_]),
-  /** InsertComponentDialog opens a native .osd file picker in GUI mode and inserts the chosen part. */
+  /** InsertComponentDialog accepts both parts and rigid subassemblies. */
   insertComponentDialog: bind<[], Snapshot>("Solid.InsertComponentDialog", () => []),
-  /**
-   * InspectExact evaluates the active part with the OCCT process, with no change
-   * to the mesh renderer, saved file, document revision or undo stack.
-   */
+  /** InspectExact leaves the renderer, revision, saved file and undo stack intact. */
   inspectExact: bind<[], Report>("Solid.InspectExact", () => []),
+  /**
+   * InspectExactInFrame expresses part moments in an optional user frame.
+   * Assemblies always use the solved poses and their individual materials.
+   */
+  inspectExactInFrame: bind<[number, string], Report>("Solid.InspectExactInFrame", (density: number, frameID: string) => [density, frameID]),
   /** IsDirty reports whether the active document has unsaved edits. */
   isDirty: bind<[], boolean>("Solid.IsDirty", () => []),
   /** LinearSketchPattern duplicates sketch entities in 1D or 2D grid directions. */
@@ -1748,8 +2377,11 @@ export const Solid = {
    * for the active part (or assembly).
    */
   massProperties: bind<[number], MassResult>("Solid.MassProperties", (densityKgM3: number) => [densityKgM3]),
-  /** Measure evaluates exact distance, delta XYZ, angle, area, or radius for 1 or 2 items. */
+  massPropertiesInFrame: bind<[number, string], MassResult>("Solid.MassPropertiesInFrame", (densityKgM3: number, frameID: string) => [densityKgM3, frameID]),
+  /** Measure resolves topological references in the active part or assembled model. */
   measure: bind<[MeasureRef[]], MeasureResult>("Solid.Measure", (refs: MeasureRef[]) => [refs]),
+  /** Resolve reference points on the current revision, never from stale UI positions. */
+  measureInFrame: bind<[MeasureRef[], string], MeasureResult>("Solid.MeasureInFrame", (refs: MeasureRef[], frameID: string) => [refs, frameID]),
   /** MirrorSketch mirrors selected entities across a centerline/line axis. */
   mirrorSketch: bind<[string[], string, boolean], Snapshot>("Solid.MirrorSketch", (entityIDs: string[], axisID: string, copy: boolean) => [entityIDs, axisID, copy]),
   /** MoveBOMTable moves a BOM table to pos (top-left corner in sheet mm). */
@@ -1758,6 +2390,7 @@ export const Solid = {
   moveBalloon: bind<[string, Vec2, Vec2, Vec2], Snapshot>("Solid.MoveBalloon", (balloonID: string, anchor: Vec2, elbow: Vec2, textPos: Vec2) => [balloonID, anchor, elbow, textPos]),
   /** MoveComponentDelta translates a non-fixed component by (dx, dy, dz) in world mm and re-solves mates. */
   moveComponentDelta: bind<[string, number, number, number], Snapshot>("Solid.MoveComponentDelta", (compID: string, dx: number, dy: number, dz: number) => [compID, dx, dy, dz]),
+  moveDrawingDimension: bind<[string, Vec2, string, number], Snapshot>("Solid.MoveDrawingDimension", (id: string, pos: Vec2, docID: string, revision: number) => [id, pos, docID, revision]),
   /** MoveDrawingView translates a drawing view to pos (sheet mm). */
   moveDrawingView: bind<[string, Vec2], Snapshot>("Solid.MoveDrawingView", (viewID: string, pos: Vec2) => [viewID, pos]),
   /** New replaces the active tab with a fresh empty part (preserving legacy single-tab semantics). */
@@ -1775,8 +2408,22 @@ export const Solid = {
   openComponentPart: bind<[string], Snapshot>("Solid.OpenComponentPart", (compID: string) => [compID]),
   /** OpenPath loads a saved part (.osd), assembly (.osa), or drawing (.osdrw) auto-detecting its format. */
   openPath: bind<[string], Snapshot>("Solid.OpenPath", (path: string) => [path]),
+  /** OpenStepAssembly selects a self-contained STEP file for product-tree import. */
+  openStepAssembly: bind<[], Snapshot>("Solid.OpenStepAssembly", () => []),
+  /**
+   * OpenStepAssemblyPath imports the product tree as a new unsaved assembly.
+   * External references, placements and part data are checked before the tab
+   * is visible. No link to the neutral source is retained.
+   */
+  openStepAssemblyPath: bind<[string], Snapshot>("Solid.OpenStepAssemblyPath", (path: string) => [path]),
+  /** ParseBendTable returns a draft after checking the entire CSV against its geometry. */
+  parseBendTable: bind<[SheetSpec, string], BendRule[]>("Solid.ParseBendTable", (spec: SheetSpec, data: string) => [spec, data]),
   /** PowerTrim trims crossed sketch entities along the pointer trail. */
   powerTrim: bind<[Vec2[]], Snapshot>("Solid.PowerTrim", (trail: Vec2[]) => [trail]),
+  previewDatum: bind<[DatumInput, string, number], DatumView>("Solid.PreviewDatum", (in_: DatumInput, docID: string, revision: number) => [in_, docID, revision]),
+  previewDimensionPosition: bind<[string, Vec2, string, number], DimensionLayout>("Solid.PreviewDimensionPosition", (id: string, pos: Vec2, docID: string, revision: number) => [id, pos, docID, revision]),
+  previewDrawingControl: bind<[ControlEdit, string, number], ControlView>("Solid.PreviewDrawingControl", (in_: ControlEdit, docID: string, revision: number) => [in_, docID, revision]),
+  previewDrawingTolerance: bind<[string, DimensionTolerance, string, number], string>("Solid.PreviewDrawingTolerance", (id: string, limits: DimensionTolerance, docID: string, revision: number) => [id, limits, docID, revision]),
   /** PreviewFeature evaluates a non-mutating live preview for PropertyManager via kernel PreviewFeature. */
   previewFeature: bind<[FeatureInput], FeaturePreview>("Solid.PreviewFeature", (in_: FeatureInput) => [in_]),
   /**
@@ -1784,8 +2431,19 @@ export const Solid = {
    * a lightweight Snapshot (BodiesOmitted: true) with preview component poses.
    */
   previewMate: bind<[MateInput], Snapshot>("Solid.PreviewMate", (in_: MateInput) => [in_]),
+  previewMateDrive: bind<[string, string, number, string, number], Snapshot>("Solid.PreviewMateDrive", (id: string, driver: string, amount: number, docID: string, revision: number) => [id, driver, amount, docID, revision]),
+  previewModelDimensions: bind<[ModelDimensionEdit, string, number], ModelMeasurement[]>("Solid.PreviewModelDimensions", (in_: ModelDimensionEdit, docID: string, revision: number) => [in_, docID, revision]),
+  previewModelItems: bind<[string, string, string, number], ModelItemView[]>("Solid.PreviewModelItems", (viewID: string, modelID: string, docID: string, revision: number) => [viewID, modelID, docID, revision]),
+  previewSketchCorner: bind<[SketchCornerInput], SketchCornerPreview>("Solid.PreviewSketchCorner", (in_: SketchCornerInput) => [in_]),
+  /**
+   * PreviewSketchRepair previews a set of constraint removals and dimension
+   * mode changes. Pass an empty list to inspect the current sketch.
+   */
+  previewSketchRepair: bind<[ConstraintRepair[], string, number], SolveResult>("Solid.PreviewSketchRepair", (changes: ConstraintRepair[], docID: string, sketchRev: number) => [changes, docID, sketchRev]),
   /** RaiseMessage shows a one-line result in the status bar. */
   raiseMessage: bind<[string], Snapshot>("Solid.RaiseMessage", (text: string) => [text]),
+  /** ReadBendTable only reads the selected file. The feature editor confirms the draft. */
+  readBendTable: bind<[], string>("Solid.ReadBendTable", () => []),
   /**
    * ReadDesignTable opens a native file picker for the preview editor. The
    * document is unchanged until the user submits the table with Configure.
@@ -1807,6 +2465,11 @@ export const Solid = {
   recoverDocument: bind<[string], Snapshot>("Solid.RecoverDocument", (id: string) => [id]),
   /** Redo reapplies the change Undo reverted on the active tab. */
   redo: bind<[], Snapshot>("Solid.Redo", () => []),
+  /**
+   * RefreshSubassembly is an explicit revision-checked transaction. A failed
+   * external reference, broken child or lost parent mate leaves the old snapshot.
+   */
+  refreshSubassembly: bind<[string, string, number], Snapshot>("Solid.RefreshSubassembly", (compID: string, docID: string, revision: number) => [compID, docID, revision]),
   /** RemoveComponent deletes a component and cleans up mates/patterns/explode steps referencing it. */
   removeComponent: bind<[string], Snapshot>("Solid.RemoveComponent", (compID: string) => [compID]),
   /** RenameItem renames a part, assembly, drawing, component, sheet, sketch, feature, or reference geometry. */
@@ -1846,8 +2509,14 @@ export const Solid = {
    * of the undo stack, parts, linked drawings, and cached interference.
    */
   setComponentConfiguration: bind<[string, string, string, number], Snapshot>("Solid.SetComponentConfiguration", (compID: string, id: string, docID: string, revision: number) => [compID, id, docID, revision]),
+  /**
+   * SetComponentProperties commits a material, BOM and appearance edit as a
+   * single undo step. A delayed dialog must not write through to another tab.
+   */
+  setComponentProperties: bind<[string, ComponentPropertyPatch, string, number], Snapshot>("Solid.SetComponentProperties", (compID: string, patch: ComponentPropertyPatch, docID: string, revision: number) => [compID, patch, docID, revision]),
   /** SetComponentTransform directly sets a component's rigid pose (pos, rot) and re-solves the assembly. */
   setComponentTransform: bind<[string, Vec3, Quat], Snapshot>("Solid.SetComponentTransform", (compID: string, pos: Vec3, rot: Quat) => [compID, pos, rot]),
+  setDrawingTolerance: bind<[string, DimensionTolerance, string, number], Snapshot>("Solid.SetDrawingTolerance", (id: string, limits: DimensionTolerance, docID: string, revision: number) => [id, limits, docID, revision]),
   /** SetEntityPoints moves entity points directly, without dragging constraints. */
   setEntityPoints: bind<[string, Vec2[], number], Snapshot>("Solid.SetEntityPoints", (id: string, pts: Vec2[], radius: number) => [id, pts, radius]),
   /** SetExplodeFactor smoothly updates the explode slider factor [0, 1] with BodiesOmitted: true. */
@@ -1856,9 +2525,12 @@ export const Solid = {
   setUnits: bind<[string], Snapshot>("Solid.SetUnits", (unit: string) => [unit]),
   /** SetVisible toggles visibility for a plane, sketch, feature, body, or assembly component. */
   setVisible: bind<[string, string, boolean], Snapshot>("Solid.SetVisible", (kind: string, id: string, visible: boolean) => [kind, id, visible]),
-  /** SketchChamfer adds a chamfer line between two intersecting lines. */
+  /**
+   * SheetPattern returns the validated blank including the panel holes of the committed part.
+   * The viewport and DXF writer share the same bend allowance calculation.
+   */
+  sheetPattern: bind<[], FlatPattern | null>("Solid.SheetPattern", () => []),
   sketchChamfer: bind<[string, string, number, number], Snapshot>("Solid.SketchChamfer", (idA: string, idB: string, d1: number, d2: number) => [idA, idB, d1, d2]),
-  /** SketchFillet adds a tangent corner arc between two intersecting lines. */
   sketchFillet: bind<[string, string, number], Snapshot>("Solid.SketchFillet", (idA: string, idB: string, radius: number) => [idA, idB, radius]),
   /** State returns the current snapshot. */
   state: bind<[], Snapshot>("Solid.State", () => []),
@@ -1886,9 +2558,14 @@ export const Solid = {
   trimEntityAt: bind<[string, Vec2], Snapshot>("Solid.TrimEntityAt", (entityID: string, clickPt: Vec2) => [entityID, clickPt]),
   /** Undo reverts the last change on the active tab (part, assembly, or drawing). */
   undo: bind<[], Snapshot>("Solid.Undo", () => []),
-  /** UpdateBOMCell updates the description override for partName in a BOM table. */
+  /** UpdateBOMCell accepts a row key or a unique part name for older clients. */
   updateBOMCell: bind<[string, string, string], Snapshot>("Solid.UpdateBOMCell", (bomID: string, partName: string, description: string) => [bomID, partName, description]),
-  /** UpdateComponentMeta updates material, density (kg/m^3), and BOM description of a component. */
+  /** UpdateBOMItem guards the displayed item number against source changes and renumbering. */
+  updateBOMItem: bind<[string, number, string, string, number], Snapshot>("Solid.UpdateBOMItem", (bomID: string, item: number, description: string, docID: string, revision: number) => [bomID, item, description, docID, revision]),
+  /**
+   * UpdateComponentMeta retains the old "omit empty material and zero density"
+   * convention. The property dialog can explicitly clear a string instead.
+   */
   updateComponentMeta: bind<[string, string, number, string], Snapshot>("Solid.UpdateComponentMeta", (compID: string, material: string, density: number, description: string) => [compID, material, density, description]),
   /** UpdateDimension sets a dimension's value and re-solves the sketch. */
   updateDimension: bind<[string, number], Snapshot>("Solid.UpdateDimension", (id: string, value: number) => [id, value]),

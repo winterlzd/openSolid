@@ -21,11 +21,14 @@ const maxRebuildCacheBytes = 32 << 20
 // Keep private copies. Preview, undo, another document and a failed MCP
 // transaction must not be able to mutate an earlier checkpoint.
 type featureCheckpoint struct {
-	hash   [32]byte
-	effect *Mesh
-	bodies []*Mesh
-	op     string
-	bytes  int64
+	pipe    PipeInfo
+	surface SurfaceBody
+	picks   []detailPick // immutable selectors resolved at the input of this feature
+	hash    [32]byte
+	effect  *Mesh
+	bodies  []*Mesh
+	op      string
+	bytes   int64
 }
 
 type rebuildCache struct {
@@ -99,7 +102,7 @@ func (d *Document) featureDigest(f *Feature) ([32]byte, error) {
 }
 
 func (cache *rebuildCache) remember(hash [32]byte, f *Feature, res *BuildResult) {
-	size := int64(192) + meshBytes(res.Effects[f.ID])
+	size := int64(336+len(res.detailPicks[f.ID])*192) + meshBytes(res.Effects[f.ID])
 	for _, m := range res.Bodies {
 		size += meshBytes(m)
 	}
@@ -108,8 +111,14 @@ func (cache *rebuildCache) remember(hash [32]byte, f *Feature, res *BuildResult)
 		return
 	}
 	cache.bytes += size
+	var surface SurfaceBody
+	if s := res.Surface(f.ID); s != nil {
+		surface = *s
+	}
 	cache.entries = append(cache.entries, &featureCheckpoint{
-		hash: hash, bodies: copyBodies(res.Bodies), effect: res.Effects[f.ID].Clone(), op: res.Ops[f.ID], bytes: size,
+		pipe:    res.pipes[f.ID],
+		surface: surface,
+		picks:   res.detailPicks[f.ID], hash: hash, bodies: copyBodies(res.Bodies), effect: res.Effects[f.ID].Clone(), op: res.Ops[f.ID], bytes: size,
 	})
 }
 
@@ -126,6 +135,17 @@ func (cache *rebuildCache) restore(previous *rebuildCache, hash [32]byte, f *Fea
 	res.Bodies = copyBodies(entry.bodies)
 	res.Effects[f.ID] = entry.effect.Clone()
 	res.Ops[f.ID] = entry.op
+	if f.Kind == FeatPipe {
+		res.pipes[f.ID] = entry.pipe
+	}
+	if entry.op == "surface" {
+		res.registerSurface(f, entry.surface)
+	} else if f.Kind == FeatThicken {
+		res.Surface(f.SourceFeature).ConsumedBy = f.ID
+	}
+	if len(entry.picks) != 0 {
+		res.detailPicks[f.ID] = entry.picks
+	}
 	res.Stats.Reused++
 	return true
 }

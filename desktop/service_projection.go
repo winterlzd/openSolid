@@ -8,12 +8,6 @@ import (
 
 const projectionLocked = "转换图元由实体边线驱动，请先断开转换引用"
 
-func (s *Solid) rejectProjectedDrag() (Snapshot, error) {
-	snap := s.snapshot(true)
-	s.mu.Unlock()
-	return snap, fmt.Errorf("%s", projectionLocked)
-}
-
 // EditProjection detaches one or more converted entities, or rebinds one
 // projected entity to a different edge without changing its ID.
 func (s *Solid) EditProjection(action string, ids []string, edgeID string) (Snapshot, error) {
@@ -53,6 +47,9 @@ func stageFinishedSketch(t *docTab) error {
 		return fmt.Errorf("草图约束无法满足，%s", res.Message)
 	}
 	build := trial.RebuildFrom(t.partBuild)
+	if err := trial.CheckDatumChanges(t.partBuild, build); err != nil {
+		return err
+	}
 	if msg := build.SupportErrors[sk.ID]; msg != "" {
 		return fmt.Errorf("%s", msg)
 	}

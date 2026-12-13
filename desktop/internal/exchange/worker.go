@@ -23,9 +23,14 @@ import (
 const fileLimit = 224 << 20
 
 type Report struct {
-	Kernel   string            `json:"kernel"`
-	Model    cad.ExactMetrics  `json:"model"`
-	Readback *cad.ExactMetrics `json:"readback,omitempty"`
+	FrameID        string            `json:"frameId,omitempty"`
+	MassProperties *cad.ExactMass    `json:"massProperties,omitempty"`
+	Parts          int               `json:"parts,omitempty"`
+	Instances      int               `json:"instances,omitempty"`
+	Subassemblies  int               `json:"subassemblies,omitempty"`
+	Kernel         string            `json:"kernel"`
+	Model          cad.ExactMetrics  `json:"model"`
+	Readback       *cad.ExactMetrics `json:"readback,omitempty"`
 }
 
 func WorkerPath() (string, error) {
@@ -105,7 +110,11 @@ func run(mode string, prepare func(dir string) error, consume func(dir string, d
 	if err != nil {
 		return err
 	}
-	if len(data) < 48 || string(data[:4]) != "OSM1" {
+	if len(data) < 48 {
+		return fmt.Errorf("精确建模组件返回的数据过短")
+	}
+	header := string(data[:4])
+	if mode == "import-assembly" && header != "OSI1" || mode != "import-assembly" && header != "OSM1" && header != "OSM2" {
 		return fmt.Errorf("精确建模组件协议不匹配")
 	}
 	return consume(dir, data)
@@ -115,20 +124,41 @@ func Import(path, format string) (*cad.ImportedBody, error) {
 	if format != "step" && format != "iges" {
 		return nil, fmt.Errorf("不支持的交换格式 %q", format)
 	}
+	var body *cad.ImportedBody
+	err := importFile(path, format, "import-"+format, func(_ string, data []byte) error {
+		var e error
+		body, e = cad.NewImportedBody(filepath.Base(path), format, data)
+		return e
+	})
+	return body, err
+}
+
+// ImportAssembly preserves the STEP products and occurrences, with an
+// embedded B-Rep per definition. Normal STEP import remains a single part.
+func ImportAssembly(path string) (*cad.AssemblyDoc, error) {
+	var assembly *cad.AssemblyDoc
+	err := importFile(path, "step", "import-assembly", func(_ string, data []byte) error {
+		var e error
+		assembly, e = decodeAssembly(data)
+		return e
+	})
+	return assembly, err
+}
+
+func importFile(path, format, mode string, consume func(string, []byte) error) error {
 	src, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer src.Close()
 	st, err := src.Stat()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > 128<<20 {
-		return nil, fmt.Errorf("请选择 128 MiB 以内的非空 STEP 或 IGES 文件")
+		return fmt.Errorf("请选择 128 MiB 以内的非空 STEP 或 IGES 文件")
 	}
-	var body *cad.ImportedBody
-	err = run("import-"+format, func(dir string) error {
+	return run(mode, func(dir string) error {
 		f, err := os.Create(filepath.Join(dir, "input."+format))
 		if err != nil {
 			return err
@@ -142,18 +172,25 @@ func Import(path, format string) (*cad.ImportedBody, error) {
 			return fmt.Errorf("导入时源文件发生变化")
 		}
 		return closeErr
-	}, func(_ string, data []byte) error {
-		var e error
-		body, e = cad.NewImportedBody(filepath.Base(path), format, data)
-		return e
-	})
-	return body, err
+	}, consume)
 }
 
 // Evaluate reconstructs exact history. Export operations also read the written
 // file back into a new shape and validate it before exposing a single byte.
 func Evaluate(plan *cad.ExactPlan, format string, w io.Writer) (Report, error) {
+	return evaluatePart(plan, format, w, 0)
+}
+
+// InspectPart evaluates one material without altering part geometry or the document.
+func InspectPart(plan *cad.ExactPlan, density float64) (Report, error) {
+	return evaluatePart(plan, "", nil, density)
+}
+
+func evaluatePart(plan *cad.ExactPlan, format string, w io.Writer, density float64) (Report, error) {
 	var report Report
+	if density < 0 || !isFiniteFloat64(density) {
+		return report, fmt.Errorf("密度必须是有限正数，0 使用默认值")
+	}
 	if plan == nil {
 		return report, fmt.Errorf("缺少精确特征历史")
 	}
@@ -164,13 +201,41 @@ func Evaluate(plan *cad.ExactPlan, format string, w io.Writer) (Report, error) {
 		}
 		mode = "export-" + format
 	}
+	return evaluateRequest(mode, format, w, nil, density, func(f io.Writer) error { return writeRequest(f, plan) })
+}
+
+// EvaluateAssembly reconstructs each part once. The OCCT job applies rigid
+// placements without fusing solids and verifies the exported STEP assembly.
+func EvaluateAssembly(plan *cad.ExactAssemblyPlan, format string, w io.Writer) (Report, error) {
+	if plan == nil {
+		return Report{}, fmt.Errorf("缺少精确装配计划")
+	}
+	mode := "inspect-assembly"
+	if format != "" {
+		if format != "step" || w == nil {
+			return Report{}, fmt.Errorf("精确装配导出仅支持 STEP")
+		}
+		mode = "export-assembly"
+	}
+	report, err := evaluateRequest(mode, format, w, plan, 0, func(f io.Writer) error { return writeAssemblyRequest(f, plan) })
+	if err != nil {
+		return Report{}, err
+	}
+	report.Parts = len(plan.Parts)
+	report.Instances = len(plan.Instances)
+	report.Subassemblies = max(0, len(plan.Groups)-1)
+	return report, nil
+}
+
+func evaluateRequest(mode, format string, w io.Writer, assembly *cad.ExactAssemblyPlan, density float64, encode func(io.Writer) error) (Report, error) {
+	var report Report
 	err := run(mode, func(dir string) error {
 		f, err := os.Create(filepath.Join(dir, "request.bin"))
 		if err != nil {
 			return err
 		}
 		bw := bufio.NewWriter(f)
-		err = writeRequest(bw, plan)
+		err = encode(bw)
 		if err == nil {
 			err = bw.Flush()
 		}
@@ -182,19 +247,26 @@ func Evaluate(plan *cad.ExactPlan, format string, w io.Writer) (Report, error) {
 		r := bytes.NewReader(data[4:])
 		var err error
 		report.Kernel = "OCCT 7.9.3"
-		report.Model, err = cad.ReadExactMetrics(r)
+		extended := string(data[:4]) == "OSM2"
+		report.Model, err = cad.ReadShapeMetrics(r, extended)
 		if err != nil {
 			return err
 		}
 		if format != "" {
-			check, e := cad.ReadExactMetrics(r)
+			check, e := cad.ReadShapeMetrics(r, extended)
 			if e != nil {
 				return e
 			}
 			report.Readback = &check
 		}
-		if r.Len() != 0 {
-			return fmt.Errorf("精确建模组件返回未知数据")
+		if report.Model.Solids > 0 {
+			mass, err := readExactMass(data[len(data)-r.Len():], report.Model.Volume, assembly, density)
+			if err != nil {
+				return err
+			}
+			report.MassProperties = &mass
+		} else if r.Len() != 0 {
+			return fmt.Errorf("独立曲面不应包含实体质量")
 		}
 		if format == "" {
 			return nil
@@ -204,6 +276,13 @@ func Evaluate(plan *cad.ExactPlan, format string, w io.Writer) (Report, error) {
 			return err
 		}
 		defer f.Close()
+		st, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		if st.Size() > 128<<20 {
+			return fmt.Errorf("精确导出超过可回读的 128 MiB 限制")
+		}
 		n, err := io.Copy(w, f)
 		if err == nil && n == 0 {
 			return fmt.Errorf("精确导出文件为空")

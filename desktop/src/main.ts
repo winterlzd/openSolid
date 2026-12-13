@@ -1,3 +1,12 @@
+import { measurementFields, measurementRows, sameMeasureTarget, worldPoint, worldWitnesses, type MeasureChoice } from "./measurement";
+import { renderExactPanel } from "./ui_exact";
+import { showComponentProperties } from "./ui_component";
+import { showSketchRepair } from "./ui_sketch_repair";
+import { isSketchDimension } from "./ui";
+import { ControlEditor, controlMenu, type ControlMode } from "./ui_control";
+import { ModelItemsEditor, ModelDimensionEditor, appendSizeManager, sizeMenu, type SizeActions } from "./ui_pmi";
+import { DatumEditor, addFrameSelector, selectOutputFrame } from "./ui_datum";
+import { datumItem } from "./datum_overlay";
 import { showHistory } from "./ui_history";
 import { renderConfigPanel } from "./ui_design";
 import * as THREE from "three";
@@ -87,6 +96,13 @@ import {
   type DrawingToolPMOptions,
   type ModelViewDraft,
 } from "./ui_drawing";
+import { isMechanical, showDriveEditor } from "./ui_drive";
+import { canFlipLimit, isLimit, limitDefaults, refreshMoveLimits, renderTravel } from "./ui_limit";
+import { showToleranceEditor, dimensionMenu } from "./ui_tolerance";
+import { pipeInput, refreshPipePreview } from "./ui_pipe";
+import { activeFeatureCommand, canThicken, isSurfaceTool, refreshSurfacePreview, replacedSheet, surfaceDraft, surfaceInput } from "./ui_surface";
+import { refreshSheetPreview, showFlatDialog } from "./ui_sheet";
+import { refreshHolePreview } from "./ui_hole";
 import {
   defaultDraft,
   escapeHTML,
@@ -149,6 +165,7 @@ import {
 
 let snap: SnapshotEx | null = null;
 let cachedBodies: BodyView[] = [];
+let cachedSurfaces: BodyView[] = [];
 let lastBodyRev = 0;
 
 let tab: Tab = "features";
@@ -170,6 +187,8 @@ let sketchOpts: SketchToolOptions = {
   offsetBidirectional: false,
   filletRadius: 5,
   chamferDistance: 3,
+  chamferEqual: true,
+  chamferSecond: 3,
   construction: false,
 };
 
@@ -187,17 +206,18 @@ let visibility: VisibilityFlags = {
 let bodyAppearances: Record<string, string> = {};
 const BODY_COLOR_SWATCHES = ["#c2cdd6", "#b7c3cf", "#d9e2ec", "#dfc068", "#4b8fd6", "#e57845", "#56a36c"];
 
-let expandedKeys = new Set<string>(["bodies"]);
+let expandedKeys = new Set<string>(["bodies","surfaces"]);
 let selectedTreePrimary = "";
 let selectedTreeKeys: string[] = [];
 let vpSelection: SelectionItem[] = [];
 let selectedFace: PickResult | null = null;
 let selectedEdges: EdgeRef[] = [];
 
-type EvalPanelMode = null | "pickPlane" | "relinkPlane" | "measure" | "mass" | "section" | "refPlane" | "exact" | "check" | "profile";
+type EvalPanelMode = null | "pickPlane" | "relinkPlane" | "measure" | "mass" | "section" | "refPlane" | "datum" | "pmi" | "exact" | "check" | "profile";
 let evalPanel: EvalPanelMode = null;
 let relinkSketchID = "";
 let exactResult: ExactReport | null = null;
+let exactRequest = 0;
 let profileResult: ProfileReport | null = null;
 
 let draft: FeatureDraft | null = null;
@@ -213,7 +233,12 @@ let sectionCfg: SectionViewConfig = {
 };
 let refPlaneDraft = { base: "Front", baseFace: undefined as FaceRef | undefined, offset: 20, flip: false, count: 1 };
 
-let measureItems: { label: string; ref: MeasureRef }[] = [];
+let datumEditor: DatumEditor | null = null;
+let pmiEditor: ModelDimensionEditor | null = null;
+let measureFrameId = "";
+let measureVersion = 0;
+let measureItems: MeasureChoice[] = [];
+let measureError = "";
 let measureResult: MeasureResultUI | null = null;
 let massResult: MassResultUI | null = null;
 let checkResult: CheckGeometryResult | null = null;
@@ -295,13 +320,17 @@ let quickMateRefs: { ref: MateRef; label: string }[] = [];
 let selectedAsmCompIds: string[] = [];
 let explodeAnimTimer: number | null = null;
 let asmDragStarted = false;
+let positionRequest = 0;
+let pendingPosition: Promise<Snapshot> | null = null;
 let asmDragInFlight = false;
 let asmDragNextPos: { compId: string; pos: Vec3 } | null = null;
 let asmMatePreviewSeq = 0;
 
 // Drawing Workspace State
 let drawingCanvas: DrawingCanvas | null = null;
-type DrwPanelMode = null | "sheetFormat" | "standard3" | "modelView" | "editView" | "bom" | "tool";
+let modelItems: ModelItemsEditor | null=null;
+let controlEditor: ControlEditor | null = null;
+type DrwPanelMode = null | ControlMode | "modelItems" | "sheetFormat" | "standard3" | "modelView" | "editView" | "bom" | "tool";
 let drwPanel: DrwPanelMode = null;
 let drwTool: DrawingTool = "select";
 let drwSelected: { kind: string; id: string } | null = null;
@@ -336,6 +365,8 @@ const ENABLED_COMMANDS = new Set<string>([
   "feature:combine",
   "ref:plane",
   "ref:axis",
+  "ref:point",
+  "ref:csys",
   "sketch:trim",
   "sketch:extend",
   "sketch:offset",
@@ -360,6 +391,7 @@ let previewReqSeq = 0;
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 
 function fatal(msg: string) {
+  document.documentElement.dataset.boot = "error";
   const el = document.createElement("pre");
   el.style.cssText =
     "position:fixed;left:0;right:0;bottom:0;z-index:99;margin:0;padding:10px;background:#fff3f3;color:#a00;font-size:12px;white-space:pre-wrap";
@@ -534,6 +566,17 @@ const vp = new Viewport(canvas, overlay, {
     applyViewportSelection(items, false);
   },
 
+  onPMIEdit(id) { openSizeEditor(false,id); },
+  onPMIMenu(id,x,y) {
+    const m=snap?.modelDimensions?.find(row=>row.spec.id===id);
+    if (m && !pmiEditor) sizeMenu(m,x,y,sizeActions);
+  },
+  onPMIMove(id,offset,doc,rev) {
+    if (pmiEditor) { vp.invalidate(); return; }
+    void Solid.applyModelDimensions({action:"move",id,offset},doc,rev)
+      .then(apply).catch(err=>{vp.invalidate();showToast(err);});
+  },
+
   onLabelSelect(idOrText, clientX, clientY) {
     if (!snap?.sketch) return;
     const c = constraintsOf(snap.sketch).find((x) => x.id === idOrText);
@@ -619,7 +662,7 @@ const vp = new Viewport(canvas, overlay, {
   onFeatureHandleDrag(_handleId, value, committed) {
     if (!draft) return;
     draft = { ...draft, depth: Math.max(0.2, Number(value.toFixed(2))) };
-    const depthEl = document.querySelector<HTMLInputElement>("#f-depth");
+    const depthEl = document.querySelector<HTMLInputElement>("#f-depth, #sf-depth");
     if (depthEl) depthEl.value = String(toUserUnit(draft.depth, currentUnits()));
     schedulePreview();
     if (committed) {
@@ -650,6 +693,7 @@ const vp = new Viewport(canvas, overlay, {
       showToast("所选零部件已固定 (f)，无法移动。", true);
       return;
     }
+    ++positionRequest;
     asmDragStarted = true;
     void Solid.beginComponentDrag(compId).catch((err) => showToast(err, true));
   },
@@ -756,6 +800,7 @@ const sketch = new SketchController(vp, {
       ry: extra?.ry ?? 0,
       rotation: extra?.rotation ?? 0,
       cw: extra?.cw ?? false,
+      closed: extra?.closed ?? false,
       sides: 0,
       inscribed: false,
       construction: extra?.construction ?? false,
@@ -773,6 +818,7 @@ const sketch = new SketchController(vp, {
         ry: extra?.ry ?? 0,
         rotation: extra?.rotation ?? 0,
         cw: extra?.cw ?? false,
+        closed: extra?.closed ?? false,
         sides: 0,
         inscribed: false,
         construction: extra?.construction ?? false,
@@ -879,12 +925,16 @@ const sketch = new SketchController(vp, {
     apply(await Solid.mirrorSketch(ids, axisId, copy));
   },
 
-  async sketchFillet(a, b, radius) {
-    apply(await Solid.sketchFillet(a, b, radius));
+  previewCorner(input) {
+    return Solid.previewSketchCorner(input);
   },
 
-  async sketchChamfer(a, b, distance) {
-    apply(await Solid.sketchChamfer(a, b, distance, distance));
+  async applyCorner(input) {
+    apply(await Solid.applySketchCorner(input));
+  },
+
+  reportError(error) {
+    showToast(error, true);
   },
 
   async toggleConstruction(ids) {
@@ -950,6 +1000,10 @@ async function editDimensionInline(dimId: string, screenX: number, screenY: numb
   if (!snap?.sketch) return;
   const c = constraintsOf(snap.sketch).find((x) => x.id === dimId);
   if (!c) return;
+  if (!c.driving) {
+    showToast("参考尺寸随几何体更新，可拖动标注位置", false);
+    return;
+  }
   const units = currentUnits();
   const isAngle = c.kind === "angle";
   const curVal = c.value ?? 10;
@@ -1005,9 +1059,18 @@ function edgeRefWithTopo(edge: EdgeRef, topoId?: string): EdgeRef {
 
 function pickToSelectionItem(hit: ViewportPick): SelectionItem | null {
   if (!hit || hit.kind === "none" || hit.kind === "handle") return null;
+  if (hit.kind === "surface") {
+    const body = snap?.surfaces?.find(b=>b.featureId===hit.id);
+    return {kind:"surface",id:hit.id,bodyId:hit.bodyId,label:body?.name ?? "曲面"};
+  }
+  const instance = {componentId:hit.componentId, componentName:hit.componentName, localPoint:hit.localPoint};
   if (hit.kind === "edge") {
     const edgeRef = hit.edgeRef ? edgeRefWithTopo(hit.edgeRef, hit.topoId) : undefined;
+    if (edgeRef && !hit.componentId && hit.topoId) {
+      edgeRef.curveKind ??= snap?.bodies.find(b=>b.id===hit.bodyId)?.edgeGroups?.find(e=>e.topoId===hit.topoId)?.curveKind;
+    }
     return {
+      ...instance,
       kind: "edge",
       id: hit.id,
       bodyId: hit.bodyId,
@@ -1017,20 +1080,27 @@ function pickToSelectionItem(hit: ViewportPick): SelectionItem | null {
     };
   }
   if (hit.kind === "face") {
+    const face = hit.faceRef ? { ...hit.faceRef, topoId: hit.topoId } : undefined;
+    if (face && !hit.componentId && hit.topoId) {
+      const kind = snap?.bodies.find(b=>b.id===hit.bodyId)?.faceGroups?.find(f=>f.topoId===hit.topoId)?.surfaceKind;
+      if (kind === "cylinder" || kind === "cone") face.surfaceKind = kind;
+    }
     return {
+      ...instance,
       kind: "face",
       id: hit.id,
       bodyId: hit.bodyId,
       faceId: hit.faceId,
       topoId: hit.topoId,
-      faceRef: hit.faceRef ? { ...hit.faceRef, topoId: hit.topoId } : undefined,
+      faceRef: face,
       normal: hit.normal,
       point: hit.point,
       label: "实体面",
     };
   }
-  if (hit.kind === "vertex") {
+  if (hit.kind === "vertex" || hit.kind === "origin") {
     return {
+      ...instance,
       kind: "vertex",
       id: hit.id,
       bodyId: hit.bodyId,
@@ -1109,6 +1179,10 @@ function applyViewportSelection(items: SelectionItem[], syncViewport: boolean) {
     if (it.kind === "plane" && it.planeKey) {
       const isStd = it.planeKey === "Front" || it.planeKey === "Top" || it.planeKey === "Right";
       treeKeys.push(isStd ? `plane:${it.planeKey}` : `refPlane:${it.planeKey}`);
+    } else if (it.kind === "refPoint" || it.kind === "refFrame") {
+      treeKeys.push(it.kind + ":" + it.id);
+    } else if (it.kind === "surface") {
+      treeKeys.push("surface:" + it.id);
     } else if (it.kind === "body" && it.bodyId) {
       treeKeys.push(`body:${it.bodyId}`);
     }
@@ -1122,11 +1196,18 @@ function applyViewportSelection(items: SelectionItem[], syncViewport: boolean) {
 }
 
 function routeSelectionToActivePanel(items: SelectionItem[]) {
+  const pick = items.at(-1);
+  if (pick && evalPanel === "pmi") { pmiEditor?.pick(pick); return; }
+  if (pick && evalPanel === "datum") { datumEditor?.pick(pick); return; }
+  if ((pick?.kind === "refFrame" || pick?.kind === "plane") && (evalPanel === "pickPlane" || evalPanel === "relinkPlane")) {
+    void selectSketchPlane(planeSupport(pick.planeKey ?? pick.id));
+    return;
+  }
   if (evalPanel === "measure" && items.length > 0) {
     const last = items[items.length - 1]!;
     const mRef = selectionItemToMeasureRef(last);
     if (mRef) {
-      const dup = measureItems.some((x) => x.label === last.label && JSON.stringify(x.ref) === JSON.stringify(mRef));
+      const dup = measureItems.some(x => sameMeasureTarget(x.ref,mRef));
       if (!dup) {
         if (measureItems.length >= 2) measureItems = [measureItems[1]!, { label: measureItemLabel(last), ref: mRef }];
         else measureItems = [...measureItems, { label: measureItemLabel(last), ref: mRef }];
@@ -1150,7 +1231,15 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
   }
 
   if (!draft) return;
-  if (draft.kind === "fillet" || draft.kind === "chamfer") {
+  if (draft.kind === "surfaceTrim" || draft.kind === "thicken") {
+    if (pick?.kind === "surface" && pick.id !== draft.editingFeatureId) {
+      if (draft.kind === "thicken" && (!snap || !canThicken(snap,pick.id))) return;
+      draft = {...draft, sourceFeature:pick.id};
+    } else if (draft.kind === "surfaceTrim" && pick?.kind === "plane") draft = {...draft, trimPlane:pick.planeKey ?? pick.id};
+    else return;
+    schedulePreview();
+    renderProps();
+  } else if (draft.kind === "fillet" || draft.kind === "chamfer") {
     const edges = items
       .filter((i) => i.kind === "edge" && i.edgeRef)
       .map((i) => edgeRefWithTopo(i.edgeRef!, i.topoId));
@@ -1201,7 +1290,10 @@ function showPartSelectionToolbar(clientX: number, clientY: number) {
   const first = vpSelection[0];
   if (!first) return;
   const actions: ContextAction[] = [];
-  if (first.kind === "face") {
+  if (first.kind === "surface") {
+    actions.push({id:"surface:trim",label:"剪裁曲面",icon:"surfaceTrim"});
+    if (snap && canThicken(snap,first.id)) actions.push({id:"surface:thicken",label:"加厚",icon:"thicken"});
+  } else if (first.kind === "face") {
     actions.push(
       { id: "sketch:new", label: "草图绘制", icon: "sketch" },
       { id: "view:normalTo", label: "正视于", icon: "normalTo" },
@@ -1244,6 +1336,11 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
         { id: "edit:delete", label: "删除所选实体", icon: "trash", shortcut: "Del", danger: true },
       );
     }
+  } else if (hit?.kind === "surface") {
+    const picked = pickToSelectionItem(hit);
+    if (picked) applyViewportSelection([picked],true);
+    openTreeContextMenu(hit.id, "surface", clientX, clientY);
+    return;
   } else if (hit && hit.kind === "face") {
     const picked = pickToSelectionItem(hit);
     if (picked && !vpSelection.some((s) => s.kind === picked.kind && s.id === picked.id)) {
@@ -1266,6 +1363,7 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
       { id: "feature:fillet", label: "圆角…", icon: "fillet" },
       { id: "feature:chamfer", label: "倒角…", icon: "chamfer" },
       { id: "ref:axis", label: "以此边线建基准轴", icon: "refAxis" },
+      { id: "ref:point", label: "以此边线建参考点", icon: "refPoint" },
       { id: "evaluate:measure", label: "测量", icon: "measure" },
     );
   } else if (hit && hit.kind === "plane") {
@@ -1298,13 +1396,16 @@ async function boot() {
   bindChrome();
   window.addEventListener("keydown", onKey);
 
+  document.documentElement.dataset.boot = "state";
   snap = (await Solid.state()) as SnapshotEx;
+  document.documentElement.dataset.boot = "scene";
   lastDocId = snap.docId || "";
   lastDocType = (snap.docType as DocKind) || "part";
   if (lastDocType === "assembly") tab = "assembly";
   else if (lastDocType === "drawing") tab = "drawingLayout";
   else if (snap.sketch) { tab = "sketch"; managerTab = "props"; }
   cachedBodies = snap.bodies ?? [];
+  cachedSurfaces = snap.surfaces ?? [];
   lastBodyRev = snap.bodyRev || 1;
   render();
 
@@ -1314,15 +1415,20 @@ async function boot() {
     apply((await Solid.stateFor(lastBodyRev)) as SnapshotEx);
   });
 
+  document.documentElement.dataset.boot = "ready";
   const recovery = await Solid.listRecovery().catch(() => []);
   if (recovery.some((entry) => !entry.backup)) {
     showToast("发现自动恢复副本，可在「文件 → 恢复文档」中打开");
-  } else if (snap.docType === "part" && snap.sketches.length === 0) {
-    toast($("#toast"), "选择基准面并新建草图，然后拉伸生成实体", false);
+  } else if (snap.docType === "part" && snap.sketches.length === 0 && snap.features.length === 0 && snap.bodies.length === 0 && !snap.surfaces?.length) {
+    toast($("#toast"), "选择基准面绘制草图，或从「钣金」创建折弯件", false);
   }
 }
 
 function resetTransientWorkspaceState() {
+  closeSizeEditor();
+  closeDatumEditor();
+  measureFrameId = "";
+  measureVersion++;
   stopExplodeAnimation();
   hideQuickMatesBar();
   draft = null;
@@ -1358,10 +1464,32 @@ function apply(nextRaw: Snapshot) {
     evalPanel = null;
     managerTab = next.sketch ? "props" : "tree";
   }
-  if (evalPanel === "exact" && snap?.bodyRev !== next.bodyRev) {
+  const revised = snap?.docId !== next.docId || snap?.revision !== next.revision;
+  if (revised && (asmPanel === "asmMass" || evalPanel === "mass")) {
+    measureVersion++;
+    if (asmPanel === "asmMass") { asmMassResult = null; asmPanel = null; }
+    if (evalPanel === "mass") { massResult = null; evalPanel = null; }
+    managerTab = "tree";
+  }
+  if (evalPanel === "exact" && revised) {
+    exactRequest++;
     exactResult = null;
     evalPanel = null;
     managerTab = "tree";
+  }
+  if (evalPanel === "measure" && snap?.bodyRev !== next.bodyRev) {
+    // World picks, in particular vertices, cannot survive a geometry revision.
+    measureVersion++;
+    measureItems = [];
+    measureResult = null;
+    measureError = "";
+    vpSelection = [];
+    vp.setWitnesses([]);
+  }
+  if (measureFrameId && !next.datums?.some(d => d.id === measureFrameId && !d.error)) {
+    measureFrameId = "";
+    measureVersion++;
+    if (evalPanel === "mass" || evalPanel === "measure") { evalPanel = null; managerTab = "tree"; }
   }
   const docSwitched = (next.docId || "") !== lastDocId || ((next.docType as DocKind) || "part") !== lastDocType;
   const wasSketch = !docSwitched ? (snap?.sketch?.id ?? null) : null;
@@ -1383,11 +1511,18 @@ function apply(nextRaw: Snapshot) {
       managerTab = next.sketch ? "props" : "tree";
     }
     cachedBodies = next.bodies ?? [];
+    cachedSurfaces = next.surfaces ?? [];
     lastBodyRev = next.bodyRev || 1;
   } else if (next.bodiesOmitted) {
     next.bodies = cachedBodies;
+    next.surfaces = cachedSurfaces.map(s => {
+      const owner = next.features.find(f=>f.id===s.featureId);
+      return owner ? {...s,name:owner.name,hidden:owner.hidden} : s;
+    });
+    cachedSurfaces = next.surfaces;
   } else {
     cachedBodies = next.bodies ?? [];
+    cachedSurfaces = next.surfaces ?? [];
     lastBodyRev = next.bodyRev || lastBodyRev;
   }
 
@@ -1458,8 +1593,8 @@ function expandHiddenIdsForViewport(ids?: string[]): Set<string> {
       const id = key.slice("refPlane:".length);
       out.add(id);
       out.add(`plane:${id}`);
-    } else if (key.startsWith("refAxis:")) {
-      out.add(key.slice("refAxis:".length));
+    } else if (/^ref(Axis|Frame|Point):/.test(key)) {
+      out.add(key.slice(key.indexOf(":") + 1));
     } else if (key.startsWith("plane:")) {
       out.add(key.slice("plane:".length));
     } else if (key.startsWith("sketch:")) {
@@ -1480,7 +1615,7 @@ function currentUIOptions() {
       ? (asmPanel === "pattern" ? (patternDraft.kind === "circular" ? "circularPattern" : "linearPattern") : asmPanel ?? "")
       : docType === "drawing"
         ? (drwPanel === "sheetFormat" ? "sheetProps" : drwPanel === "tool" ? drwToolOpts.tool : drwPanel ?? "")
-        : (draft ? draft.kind : evalPanel ?? "");
+        : (draft ? activeFeatureCommand(draft.kind,draft.op) : evalPanel ?? "");
   return {
     snapshot: snap!,
     tab,
@@ -1505,6 +1640,21 @@ function currentUIOptions() {
 
 function render() {
   if (!snap) return;
+  if (drwPanel !== "geometric" && drwPanel !== "datumTag" && drwPanel !== "surfaceFinish" && controlEditor) {
+    controlEditor.dispose();
+    controlEditor = null;
+    if (drwTool === "control") drwTool = "select";
+  }
+  if (drwPanel !== "modelItems" && modelItems) { modelItems.dispose(); modelItems=null; }
+  if (evalPanel !== "pmi" && pmiEditor) closeSizeEditor();
+  if (evalPanel !== "datum" && datumEditor) closeDatumEditor();
+  if (evalPanel !== "measure") vp.setWitnesses([]);
+  const mass = evalPanel === "exact" ? exactResult?.massProperties :
+    asmPanel === "asmMass" ? asmMassResult : evalPanel === "mass" ? massResult : null;
+  const massFrame = evalPanel === "exact" ? exactResult?.frameId : measureFrameId;
+  const frame = massFrame ? snap.datums?.find(d => d.id === massFrame && !d.error) : undefined;
+  vp.setMassCenter(mass?.centerOfMass && mass.mass && (!massFrame || frame) && !snap.assembly?.explodeFactor
+    ? worldPoint(mass.centerOfMass, frame) : null);
   const units = currentUnits();
   const docType = snap.docType || "part";
 
@@ -1597,6 +1747,8 @@ function render() {
     dc.setSheet(snap.drawing ?? null);
     dc.setTool(drwTool);
     dc.setSelected(drwSelected?.kind ?? null, drwSelected?.id ?? null);
+    drwStage.dataset.doc = snap.docId;
+    drwStage.dataset.revision = String(snap.revision);
 
     if (snap.drawing) {
       renderSheetTabs(sheetTabsEl, snap.drawing, {
@@ -1641,7 +1793,7 @@ function render() {
     vp.setSketchMode(docType === "part" ? (snap.sketch ?? null) : null, true);
 
     if (docType === "assembly") {
-      const dragAllowed = asmPanel === null || (asmPanel === "move" && moveDraft.freeDrag);
+      const dragAllowed = evalPanel !== "measure" && (asmPanel === null || (asmPanel === "move" && moveDraft.freeDrag));
       vp.setAssemblyDragEnabled(dragAllowed);
       vp.highlightComponents(selectedAsmCompIds);
       vp.highlightInterferencePair(interferenceSelectedPair);
@@ -1694,6 +1846,7 @@ function renderLeftPanels() {
   renderDimXpertPanel($("#panel-dimxpert"), snap, (sketchId, dimId, val) => {
     void editDimFromDimXpert(sketchId, dimId, val);
   });
+  appendSizeManager($("#panel-dimxpert"),snap,sizeActions);
   renderDisplayPanel(
     $("#panel-display"),
     snap,
@@ -1723,6 +1876,7 @@ function renderTreePanel() {
       snap.title || "装配体1",
       snap.assembly,
       {
+        units: currentUnits(),
         filter,
         selectedKeys: selectedTreeKeys,
         expandedKeys,
@@ -1777,7 +1931,7 @@ function renderTreePanel() {
         toggleTransparent(compId, currentlyTransparent) {
           const c = snap?.assembly?.components.find((x) => x.id === compId);
           if (!c) return;
-          void Solid.setComponentAppearance(compId, c.color || "", !currentlyTransparent, c.hidden, c.displayStyle || "")
+          void Solid.setComponentAppearance(compId, "", !currentlyTransparent, c.hidden, c.displayStyle || "")
             .then(apply)
             .catch((err) => showToast(err, true));
         },
@@ -1804,12 +1958,25 @@ function renderTreePanel() {
             showToast(err, true);
           }
         },
+        properties(comp) {
+          if (!snap?.assembly || comp.rigid || comp.patternId) return;
+          const { docId, revision } = snap;
+          const copies = snap.assembly.components.filter(c => c.patternSourceId === comp.id).length;
+          showComponentProperties(comp, copies, async patch => {
+            apply(await Solid.setComponentProperties(comp.id, patch, docId, revision));
+          });
+        },
         configure(comp) {
           if (!snap) return;
           const { docId, revision } = snap;
           showComponentConfiguration(comp, async id => {
             apply(await Solid.setComponentConfiguration(comp.id, id, docId, revision));
           });
+        },
+        refreshSubassembly(compId) {
+          if (!snap?.assembly) return;
+          void Solid.refreshSubassembly(compId, snap.docId, snap.revision)
+            .then(apply).catch((err) => showToast(err, true));
         },
         openPart(compId) {
           void Solid.openComponentPart(compId).then(apply).catch((err) => showToast(err, true));
@@ -1822,6 +1989,20 @@ function renderTreePanel() {
         },
         editMate(m) {
           openEditMatePM(m);
+        },
+        driveMate(m) {
+          if (!snap?.assembly) return;
+          const {docId,revision,assembly}=snap;
+          if (asmPanel) closeAssemblyPanel(true);
+          showDriveEditor(m,assembly.components,currentUnits(),{
+            preview: (driver, degrees) => Solid.previewMateDrive(m.id,driver,degrees,docId,revision),
+            present(frame) {
+              if (snap?.docId!==docId || snap.revision!==revision) throw new Error("装配已更改，请重新打开配合");
+              applyFastAssemblyPose(frame);
+            },
+            async commit(driver,degrees) {apply(await Solid.driveMate(m.id,driver,degrees,docId,revision));},
+            restore() {if (snap?.docId===docId) vp.setSnapshot(snap);}
+          });
         },
         repairMate(mateId) {
           void Solid.repairMate(mateId).then(apply).catch((err) => showToast(err, true));
@@ -1922,12 +2103,8 @@ function renderTreePanel() {
         deleteBalloon(id) {
           void Solid.deleteBalloon(id).then(apply).catch((err) => showToast(err, true));
         },
-        reattachDimension(id) {
-          void handleDrawingCommand("drw:dimension", id);
-        },
-        deleteDimension(id) {
-          void Solid.deleteDrawingDimension(id).then(apply).catch((err) => showToast(err, true));
-        },
+        ...drawingDimensionActions,
+        ...drawingControlActions,
         deleteNote(id) {
           void Solid.deleteDrawingNote(id).then(apply).catch((err) => showToast(err, true));
         },
@@ -1978,8 +2155,10 @@ function renderTreePanel() {
           selectedTreeKeys = [selectedTreePrimary];
           apply(s);
         }).catch((err) => showToast(err, true));
-      } else if (kind === "feature") {
+      } else if (kind === "feature" || (kind === "surface" && id !== "import")) {
         void openEditFeature(id);
+      } else if (kind === "refPoint" || kind === "refFrame") {
+        openDatumEditor(kind === "refFrame", id);
       } else if (kind === "plane" || kind === "refPlane") {
         void selectSketchPlane(planeSupport(id));
       }
@@ -2009,7 +2188,8 @@ function renderTreePanel() {
     },
     toggleVisibility(id, kind) {
       const hidden = expandHiddenIdsForViewport(snap?.hiddenIds);
-      const isHidden = hidden.has(`${kind}:${id}`) || hidden.has(id);
+      const isHidden = hidden.has(`${kind}:${id}`) || hidden.has(id) ||
+        (kind==="surface" && !!snap?.surfaces?.find(s=>s.featureId===id)?.hidden);
       void Solid.setVisible(kind, id, isHidden).then(apply).catch((err) => showToast(err, true));
     },
     cycleAppearance(id) {
@@ -2044,18 +2224,41 @@ function resolvePlaneByKey(key: string) {
   if (key === "Front") return { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 1, y: 0, z: 0 }, ydir: { x: 0, y: 1, z: 0 } };
   if (key === "Top") return { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 1, y: 0, z: 0 }, ydir: { x: 0, y: 0, z: -1 } };
   if (key === "Right") return { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 0, y: 0, z: -1 }, ydir: { x: 0, y: 1, z: 0 } };
+  const frame = snap?.datums?.find(d => d.id === key && d.kind === "refFrame" && !d.error);
+  if (frame) return { origin: frame.pos, xdir: frame.xdir, ydir: frame.ydir };
   const rp = (snap?.refPlanes ?? []).find((p) => p.id === key);
   return rp ? { origin: rp.origin, xdir: rp.xdir, ydir: rp.ydir } : null;
 }
 
 function syncTreeSelectionToViewport(id: string, kind: string) {
+  if (kind === "surface" || (kind === "feature" && snap?.surfaces?.some(s=>s.featureId===id))) {
+    vpSelection = (snap?.surfaces ?? []).filter(s=>s.featureId && (selectedTreeKeys.includes("surface:"+s.featureId) ||
+      selectedTreeKeys.includes("feature:"+s.featureId))).map(s=>({kind:"surface",id:s.featureId!,bodyId:s.id,label:s.name}));
+    vp.setSelection(vpSelection);
+    selectedFace = null;
+    selectedEdges = [];
+    routeSelectionToActivePanel(vpSelection);
+    return;
+  }
+  if (kind === "refPoint" || kind === "refFrame") {
+    const datums = snap?.datums ?? [];
+    vpSelection = selectedTreeKeys.flatMap(k => {
+      const d = datums.find(v => v.kind + ":" + v.id === k && !v.error);
+      return d ? [datumItem(d)] : [];
+    });
+    vp.setSelection(vpSelection);
+    selectedFace = null;
+    selectedEdges = [];
+    routeSelectionToActivePanel(vpSelection);
+    return;
+  }
   if (kind === "plane" || kind === "refPlane") {
     const pl = resolvePlaneByKey(id);
     if (pl) {
       vpSelection = [{ kind: "plane", id, planeKey: id, plane: pl, label: planeLabelForKey(id) }];
       vp.setSelection(vpSelection);
       if (evalPanel === "pickPlane" || evalPanel === "relinkPlane") {
-        void Solid.beginSketch(id).then(apply).catch((err) => showToast(err, true));
+        void selectSketchPlane(planeSupport(id));
       }
       if (evalPanel === "refPlane") {
         refPlaneDraft = { ...refPlaneDraft, base: id, baseFace: undefined };
@@ -2114,7 +2317,8 @@ function showTreeSelectionToolbar(id: string, kind: string, x: number, y: number
 function openTreeContextMenu(id: string, kind: string, clientX: number, clientY: number) {
   const key = canonicalTreeKey(kind, id);
   const hidden = expandHiddenIdsForViewport(snap?.hiddenIds);
-  const isHidden = hidden.has(key) || hidden.has(id);
+  const surface = kind === "surface" || kind === "feature" ? snap?.surfaces?.find(s=>s.featureId===id) : undefined;
+  const isHidden = hidden.has(key) || hidden.has(id) || !!snap?.datums?.find(d => d.id === id)?.hidden || !!surface?.hidden;
   const items: ContextMenuItem[] = [];
 
   if (kind === "plane" || kind === "refPlane") {
@@ -2130,6 +2334,19 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
         { id: "tree:delete", label: "删除基准面", icon: "trash", danger: true },
       );
     }
+  } else if (kind === "refPoint" || kind === "refFrame") {
+    const frame = kind === "refFrame";
+    const name = frame ? "坐标系" : "参考点";
+    items.push({ id: "tree:datum", label: "编辑" + name + "…", icon: frame ? "refCsys" : "refPoint" });
+    if (frame) items.push(
+      { id: "tree:sketch", label: "在 XY 平面新建草图", icon: "sketch" },
+      { id: "tree:normalTo", label: "正视于 XY 平面", icon: "normalTo" },
+      { id: "tree:frameMass", label: "在此坐标系计算质量属性", icon: "mass" },
+      { id: "tree:frameExport", label: "导出局部坐标 STEP…", icon: "export", disabled: !snap?.exactAvailable });
+    else items.push({ id: "tree:newFrame", label: "以此点为原点建坐标系", icon: "refCsys" });
+    items.push({ id: "tree:vis", label: (isHidden ? "显示" : "隐藏") + name, icon: "eye" },
+      { id: "tree:rename", label: "重命名", icon: "properties", shortcut: "F2" },
+      { separator:true }, { id: "tree:delete", label:"删除" + name, icon:"trash", danger:true });
   } else if (kind === "refAxis") {
     items.push(
       { id: "tree:vis", label: isHidden ? "显示基准轴" : "隐藏基准轴", icon: "eye" },
@@ -2163,6 +2380,8 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       { separator: true },
       { id: "tree:delete", label: "删除特征", icon: "trash", danger: true },
     );
+  } else if (kind === "surface" && id !== "import") {
+    items.push({id:"tree:surfaceEdit",label:"编辑特征…",icon:"properties"});
   } else if (kind === "body") {
     items.push(
       { id: "tree:vis", label: isHidden ? "显示实体" : "隐藏实体", icon: "eye" },
@@ -2175,13 +2394,26 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       { id: "forceRebuild", label: "强制重建", icon: "rebuild", shortcut: "Ctrl+Q" },
     );
   }
-  if (["sketch", "feature", "refPlane", "refAxis"].includes(kind)) {
+  if (surface) {
+    items.unshift({id:"tree:vis",label:isHidden?"显示曲面":"隐藏曲面",icon:"eye"},
+      {id:"tree:surfaceTrim",label:"剪裁曲面…",icon:"surfaceTrim"});
+    if (snap && canThicken(snap,id)) items.splice(2,0,{id:"tree:thicken",label:"加厚…",icon:"thicken"});
+  }
+  if (["sketch", "feature", "refPlane", "refAxis", "refPoint", "refFrame"].includes(kind)) {
     items.splice(1, 0, { id: "tree:dependencies", label: "父子关系…", icon: "treeMgr" });
   }
   if (items.length === 0) return;
 
   showContextMenu(items, clientX, clientY, (act) => {
-    if (act === "tree:sketch") void Solid.beginSketch(id).then(apply).catch((err) => showToast(err, true));
+    if (act === "tree:surfaceEdit") void openEditFeature(id);
+    else if (act === "tree:surfaceTrim" || act === "tree:thicken") {
+      selectedTreeKeys = ["surface:"+id];
+      void runCommand(act === "tree:thicken" ? "surface:thicken" : "surface:trim");
+    } else if (act === "tree:sketch") void selectSketchPlane(planeSupport(id));
+    else if (act === "tree:datum") openDatumEditor(kind === "refFrame", id);
+    else if (act === "tree:newFrame") openDatumEditor(true, undefined, id);
+    else if (act === "tree:frameMass") { measureFrameId = id; void runCommand("evaluate:mass"); }
+    else if (act === "tree:frameExport") void exportModelFile("step-exact", id).catch(err => showToast(err,true));
     else if (act === "tree:normalTo") {
       const pl = resolvePlaneByKey(id);
       if (pl) vp.normalTo(pl, true);
@@ -2226,6 +2458,7 @@ function currentLabelForNode(id: string, kind: string): string {
   if (kind === "sketch") return snap.sketches.find((s) => s.id === id)?.name ?? id;
   if (kind === "feature") return snap.features.find((f) => f.id === id)?.name ?? id;
   if (kind === "refPlane") return (snap.refPlanes ?? []).find((p) => p.id === id)?.name ?? id;
+  if (kind === "refPoint" || kind === "refFrame") return snap.datums?.find(d => d.id === id)?.name ?? id;
   if (kind === "refAxis") return (snap.refAxes ?? []).find((a) => a.id === id)?.name ?? id;
   return id;
 }
@@ -2312,11 +2545,35 @@ async function selectProfileIssue(id: string, issue: ProfileIssue) {
   showToast(issue.message, issue.severity === "error");
 }
 
+async function inspectExact(density: number, frame: string) {
+  if (!snap) return;
+  const { docId, revision } = snap;
+  const request = ++exactRequest;
+  const before = evalPanel;
+  try {
+    const report = await Solid.inspectExactInFrame(density, frame);
+    if (request !== exactRequest || evalPanel !== before || snap?.docId !== docId || snap.revision !== revision) return;
+    exactResult = report;
+    asmPanel = null;
+    evalPanel = "exact";
+    draft = null;
+    managerTab = "props";
+    render();
+  } catch (err) {
+    if (request === exactRequest && snap?.docId === docId && evalPanel === before) {
+      if (before === "exact") renderProps();
+      showToast(err, true);
+    }
+  }
+}
+
 function renderProps() {
   if (!snap) return;
   const panel = $("#panel-props");
   const units = currentUnits();
 
+  vp.preferMateAxis = snap.docType === "assembly" && asmPanel === "mate" &&
+    (isMechanical(mateDraft.kind) || mateDraft.kind === "concentric");
   if (snap.docType === "assembly" && snap.assembly) {
     if (renderAssemblyPropsPanel(panel, snap.assembly, units)) return;
   }
@@ -2337,28 +2594,17 @@ function renderProps() {
     return;
   }
   if (evalPanel === "exact" && exactResult) {
-    const m = exactResult.model;
-    panel.innerHTML = `<div class="property">
-      <div class="pm-head"><div class="pm-title-row"><strong>精确几何</strong>
-      <button type="button" class="iconbtn cancel" id="pm-cancel" title="关闭 (Esc)">✕</button></div></div>
-      <div class="pm-body"><div class="pm-msg-box info">OCCT 7.9.3 已验证闭合实体</div>
-      <div class="pm-dims">
-        <span>体积</span><span>${m.volume.toFixed(4)} mm³</span>
-        <span>面积</span><span>${m.area.toFixed(4)} mm²</span>
-        <span>实体 / 壳</span><span>${m.solids} / ${m.shells}</span>
-        <span>面 / 边 / 顶点</span><span>${m.faces} / ${m.edges} / ${m.vertices}</span>
-        <span>平面 / 圆柱面</span><span>${m.planes} / ${m.cylinders}</span>
-      </div>
-      <p class="pm-note">当前零件按特征历史精确重建。常规质量属性仍按显示网格计算。</p>
-      <div class="pm-quick-planes"><button data-exact="step-exact">导出 STEP…</button><button data-exact="iges">导出 IGES…</button></div>
-      </div></div>`;
-    panel.querySelector("#pm-cancel")!.addEventListener("click", () => {
-      evalPanel = null;
-      managerTab = "tree";
-      render();
+    renderExactPanel(panel, snap, exactResult, {
+      inspect: inspectExact,
+      export: format => { void runCommand(`export:${format}`); },
+      close: () => {
+        exactRequest++;
+        exactResult = null;
+        evalPanel = null;
+        managerTab = "tree";
+        render();
+      },
     });
-    panel.querySelectorAll<HTMLButtonElement>("[data-exact]").forEach(b =>
-      b.addEventListener("click", () => void runCommand(`export:${b.dataset.exact}`)));
     return;
   }
 
@@ -2383,22 +2629,43 @@ function renderProps() {
     renderManagerTabsOnly();
     renderMeasurePanel(
       panel,
-      measureItems.map((m) => m.label),
+      measurementRows(measureItems),
       measureResult,
       units,
       {
         clear() {
           measureItems = [];
-          measureResult = null;
-          renderProps();
+          vp.setSelection([]);
+          vpSelection = [];
+          void runMeasureEvaluation();
+        },
+        changeMode(i,mode) {
+          const item = measureItems[i];
+          if (!item) return;
+          item.ref = {...item.ref, mode};
+          void runMeasureEvaluation();
+        },
+        remove(i) {
+          const removed = measureItems.splice(i,1)[0];
+          if (removed) vpSelection = vpSelection.filter(s => s.id !== removed.ref.id);
+          vp.setSelection(vpSelection);
+          void runMeasureEvaluation();
         },
         close() {
+          measureVersion++;
           evalPanel = null;
           managerTab = snap?.sketch ? "props" : "tree";
           render();
         },
       },
+      snap?.assembly ? (snap.assembly.explodeFactor > 0 ? "按未爆炸位置测量。收拢后显示测量线。" : "按装配坐标测量。") : "",
+      measureError,
     );
+    addFrameSelector(panel,snap,measureFrameId,id => {
+      measureFrameId = id;
+      measureResult = null;
+      void runMeasureEvaluation();
+    });
     return;
   }
 
@@ -2409,6 +2676,10 @@ function renderProps() {
       evalPanel = null;
       managerTab = snap?.sketch ? "props" : "tree";
       render();
+    });
+    addFrameSelector(panel,snap,measureFrameId,id => {
+      measureFrameId = id;
+      void runCommand("evaluate:mass");
     });
     return;
   }
@@ -2497,6 +2768,20 @@ function renderProps() {
     return;
   }
 
+  if (evalPanel === "pmi" && pmiEditor) {
+    managerTab="props";
+    renderManagerTabsOnly();
+    pmiEditor.mount(panel);
+    return;
+  }
+
+  if (evalPanel === "datum" && datumEditor) {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    datumEditor.mount(panel);
+    return;
+  }
+
   if (evalPanel === "refPlane") {
     managerTab = "props";
     renderManagerTabsOnly();
@@ -2536,11 +2821,17 @@ function renderProps() {
     const handlers: FeaturePanelHandlers & { holeStandards?: HoleStandardSpec[] } = {
       units,
       holeStandards: holeStandardsCache ?? [],
-      update(patch) {
+      update(patch, keepForm) {
         draft = { ...draft!, ...patch };
+        if (!keepForm && draft.surfaceInvalid && patch.previewVisible === undefined) draft.surfaceInvalid = false;
         syncSelectionFilterToDraft(draft);
+        if (patch.op) renderTopCommandBar();
         schedulePreview();
-        renderProps();
+        // Keep focus and ensure blur doesn't swallow OK on a numeric edit.
+        if (keepForm) return;
+        // A preview toggle must not rebuild the form while a field is midway through an edit.
+        if (patch.sheetInvalid === undefined && !(draft.kind === "sheet" && patch.previewVisible !== undefined) &&
+            !(draft.surfaceInvalid && patch.previewVisible !== undefined)) renderProps();
       },
       ok() {
         void commitFeature();
@@ -2592,6 +2883,13 @@ function renderProps() {
       selectedIds: sketch.selection,
       selectedPoints: sketch.selectedPoints,
       toolOptions: sketchOpts,
+      firstCornerSide: sketch.cornerFirst,
+      restoreCorner(id) {
+        sketch.selectedDimId = null;
+        sketch.selectedRelId = null;
+        sketch.setSelection([], []);
+        void Solid.deleteEntities([id]).then(apply).catch((err) => showToast(err, true));
+      },
       updateToolOptions(patch) {
         sketchOpts = { ...sketchOpts, ...patch };
         if (patch.construction !== undefined) sketch.setConstruction(patch.construction);
@@ -2602,6 +2900,9 @@ function renderProps() {
         if (patch.offsetBidirectional !== undefined) sketch.offsetBothSides = patch.offsetBidirectional;
         if (patch.filletRadius !== undefined) sketch.filletRadius = patch.filletRadius;
         if (patch.chamferDistance !== undefined) sketch.chamferDistance = patch.chamferDistance;
+        if (patch.chamferSecond !== undefined) sketch.chamferSecond = patch.chamferSecond;
+        if (patch.chamferEqual !== undefined) sketch.chamferEqual = patch.chamferEqual;
+        sketch.refreshCornerOptions();
         if (patch.rectMode) {
           const map: Record<string, Tool> = {
             corner: "rect",
@@ -2620,7 +2921,19 @@ function renderProps() {
         if (snap?.sketch) sketch.syncAnnotations(snap.sketch);
       },
       deleteRelation(id) {
-        void Solid.deleteConstraint(id).then(apply).catch((err) => showToast(err, true));
+        if (!snap?.sketch) return;
+        void Solid.applySketchRepair([{id,action:"remove"}],snap.docId,snap.sketchRev).then(apply).catch((err) => showToast(err, true));
+      },
+      diagnose(id) {
+        if (!snap?.sketch) return;
+        const active=snap.sketch.id;
+        const doc=snap.docId;
+        showSketchRepair(snap, currentUnits(), c=>{
+          if(snap?.docId!==doc || snap.sketch?.id!==active) return;
+          sketch.selectedRelId = c && !isSketchDimension(c) ? c.id : null;
+          sketch.selectedDimId = c && isSketchDimension(c) ? c.id : null;
+          sketch.syncAnnotations(snap.sketch);
+        }, apply, id);
       },
       editDimension(id, value) {
         void Solid.updateDimension(id, value).then(apply).catch((err) => showToast(err, true));
@@ -2691,7 +3004,7 @@ function renderHeadsUp() {
 function renderConfirmCornerOverlay() {
   const mode: "none" | "sketch" | "feature" = snap?.sketch
     ? "sketch"
-    : draft || evalPanel === "section" || evalPanel === "refPlane"
+    : draft || evalPanel === "section" || evalPanel === "refPlane" || evalPanel === "datum" || evalPanel === "pmi"
       ? "feature"
       : "none";
   renderConfirmationCorner(
@@ -2704,6 +3017,8 @@ function renderConfirmCornerOverlay() {
         else if (draft) void commitFeature();
         else if (evalPanel === "section") { evalPanel = null; managerTab = "tree"; render(); }
         else if (evalPanel === "refPlane") void commitRefPlanes();
+        else if (evalPanel === "datum") void datumEditor?.accept();
+        else if (evalPanel === "pmi") void pmiEditor?.accept();
       },
       cancel() {
         confirmAtCursor = null;
@@ -2715,7 +3030,7 @@ function renderConfirmCornerOverlay() {
           vp.setSectionView(null);
           managerTab = "tree";
           render();
-        } else if (evalPanel === "refPlane") {
+        } else if (evalPanel === "refPlane" || evalPanel === "datum" || evalPanel === "pmi") {
           evalPanel = null;
           managerTab = "tree";
           render();
@@ -2751,7 +3066,7 @@ function renderBreadcrumbBar() {
     ];
     if (selectedAsmCompIds[0]) {
       const comp = snap.assembly.components.find((c) => c.id === selectedAsmCompIds[0]);
-      if (comp) items.push({ id: comp.id, kind: "component", label: comp.name, icon: "logo" });
+      if (comp) items.push({ id: comp.id, kind: "component", label: comp.name, icon: comp.rigid ? "assemblyDoc" : "logo" });
     }
     renderBreadcrumb($("#breadcrumb"), items, (it) => {
       if (it.kind === "component") {
@@ -2889,14 +3204,15 @@ function syncSelectionFilterToDraft(d: FeatureDraft | null) {
 }
 
 function draftToFeatureInput(d: FeatureDraft): FeatureInput {
-  return {
+  const input: FeatureInput = {
+    sheet: d.sheet,
     editId: editFeatureId || d.editId || d.editingFeatureId || undefined,
     kind: d.kind,
     sketchId: d.sketchId,
     op: d.op,
     depth: d.depth,
     depth2: d.depth2,
-    reverse: d.reverse,
+    reverse: d.kind === "chamfer" && d.chamferType === "equal" ? false : d.reverse,
     midplane: d.midplane,
     both: d.both,
     through: d.through,
@@ -2907,13 +3223,14 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
     draftOutward: d.draftOutward,
     angle: d.angle,
     angle2: d.angle2,
-    axis: d.axis,
+    axis: d.kind === "revolve" && d.axisEntityId ? "entity" : d.axis,
     axisEntityId: d.axisEntityId,
     diameter: d.diameter,
     counterbore: d.counterbore,
     counterboreDepth: d.counterboreDepth,
     countersink: d.countersink,
     countersinkAngle: d.countersinkAngle,
+    drillPointAngle: d.kind === "hole" && !d.through ? d.drillPointAngle : undefined,
     holeType: d.holeType,
     holeStandard: d.holeStandard,
     holeSize: d.holeSize,
@@ -2923,7 +3240,9 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
     spacing: d.spacing,
     spacing2: d.spacing2 ?? d.dir2Spacing,
     distance: d.distance,
-    distance2: d.distance2,
+    distance2: d.kind === "chamfer" && d.chamferType === "distanceDistance" ? d.distance2 : undefined,
+    chamferAngle: d.kind === "chamfer" && d.chamferType === "angleDistance" ? d.chamferAngle : undefined,
+    shellOutward: d.kind === "shell" && d.shellOutward,
     radius: d.radius,
     edges: d.edges,
     draft: d.draft,
@@ -2934,6 +3253,7 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
     pathSketchId: d.pathSketchId,
     secondSketchId: d.secondSketchId,
     profileSketchIds: d.profileSketchIds,
+    ruled: d.ruled,
     guideSketchIds: d.guideSketchIds,
     twistDeg: d.twistDeg,
     mirrorPlane: d.mirrorPlane,
@@ -2941,15 +3261,22 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
     merge: d.merge,
     scaleFactor: d.scaleFactor,
     axisRef: d.axisRef,
-    tangentProp: d.tangentProp ?? d.tangentPropagation,
+    tangentProp: (d.kind === "fillet" || d.kind === "chamfer") && !!d.tangentPropagation,
     combineOp: d.combineOp,
     refPlaneId: d.refPlaneId,
     refAxisId: d.refAxisId,
   };
+  if (d.kind === "pipe") return pipeInput(d,input);
+  if (d.kind === "loft") {
+    const ids = d.profileSketchIds?.length ? d.profileSketchIds : [d.sketchId,d.secondSketchId];
+    return {...input, profileSketchIds:ids, sketchId:ids[0] ?? "", secondSketchId:ids[1] ?? "", sourceFeature:"",
+      depth:0, depth2:0, endCondition:undefined, merge:d.op!=="cut" && d.merge};
+  }
+  return isSurfaceTool(d.kind) ? surfaceInput(d,input) : input;
 }
 
 function buildHandleForDraft(d: FeatureDraft) {
-  if (!snap || d.kind !== "extrude" || d.through) return null;
+  if (!snap || (d.kind !== "extrude" && (d.kind !== "surfaceExtrude" || d.midplane)) || d.through) return null;
   const sk = snap.sketches.find((s) => s.id === d.sketchId);
   if (!sk) return null;
   const xb = new THREE.Vector3(sk.plane.xdir.x, sk.plane.xdir.y, sk.plane.xdir.z).normalize();
@@ -2976,7 +3303,13 @@ function buildHandleForDraft(d: FeatureDraft) {
 }
 
 function schedulePreview() {
-  if (!draft || draft.previewVisible === false) {
+  if (draft?.kind === "sheet" && !draft.sheetInvalid && draft.previewVisible === false) {
+    const summary = document.querySelector<HTMLElement>("#sheet-flat-summary");
+    if (summary) summary.textContent = "实时预览已关闭";
+  }
+  if (!draft || draft.sheetInvalid || draft.surfaceInvalid || draft.previewVisible === false) {
+    ++previewReqSeq;
+    if (previewTimer !== null) clearTimeout(previewTimer);
     vp.clearGhostPreview();
     return;
   }
@@ -2988,26 +3321,40 @@ function schedulePreview() {
 }
 
 async function runLivePreview() {
-  if (!draft || draft.previewVisible === false) return;
+  if (!draft || draft.sheetInvalid || draft.surfaceInvalid || draft.previewVisible === false) return;
   const current = draft;
   const seq = ++previewReqSeq;
   try {
     const prev = await Solid.previewFeature(draftToFeatureInput(current));
-    if (seq !== previewReqSeq || !draft) return;
+    if (seq !== previewReqSeq || current !== draft) return;
+    const count = document.querySelector<HTMLElement>("#detail-count");
+    if (count) count.textContent = prev.detailEdges ?
+      `已选 ${current.edges.length} 条，实际修饰 ${prev.detailEdges} 条边线` : "";
+    if (isSurfaceTool(current.kind) || current.kind === "loft") refreshSurfacePreview(prev.bodies[0], currentUnits(), prev.error ? "无有效预览" : undefined);
+    if (current.kind === "pipe") refreshPipePreview(prev.pipe, current, currentUnits());
+    if (current.kind === "sheet") refreshSheetPreview(prev.flat, currentUnits());
+    if (current.kind === "hole") refreshHolePreview(prev.hole, currentUnits());
     if (prev.bodies.length === 0 && prev.error) {
       vp.clearGhostPreview();
     } else {
-      const op = prev.op === "cut" ? "cut" : prev.op === "detail" ? "detail" : "boss";
+      const replaced = current.kind === "fillet" || current.kind === "chamfer" || current.kind === "shell";
+      const op = replaced ? "detail" : prev.op === "surface" ? "surface" : prev.op === "cut" ? "cut" : prev.op === "detail" ? "detail" : "boss";
       vp.setGhostPreview({
         op,
-        bodies: prev.bodies.map((b) => ({ positions: b.positions, normals: b.normals, edges: b.edges })),
+        replaceSurface: isSurfaceTool(current.kind) && snap ? replacedSheet(snap,current) : undefined,
+        detailId: replaced ? (editFeatureId || current.editId || current.editingFeatureId || "preview") : undefined,
+        bodies: prev.bodies,
         handle: buildHandleForDraft(current),
       });
     }
     const pmHost = document.querySelector<HTMLElement>("#panel-props");
     if (pmHost) showError(pmHost, prev.error ?? "");
   } catch (err) {
-    if (seq !== previewReqSeq) return;
+    if (seq !== previewReqSeq || current !== draft) return;
+    if (isSurfaceTool(current.kind) || current.kind === "loft") refreshSurfacePreview(undefined, currentUnits());
+    if (current.kind === "pipe") refreshPipePreview(undefined, current, currentUnits());
+    if (current.kind === "sheet") refreshSheetPreview(undefined, currentUnits());
+    if (current.kind === "hole") refreshHolePreview(undefined, currentUnits());
     vp.clearGhostPreview();
     const pmHost = document.querySelector<HTMLElement>("#panel-props");
     if (pmHost) showError(pmHost, err instanceof Error ? err.message : String(err));
@@ -3034,16 +3381,20 @@ export async function openEditFeature(featureId: string) {
     draft = {
       ...defaultDraft(params.kind, null, snap),
       ...params,
+      drillPointAngle: params.drillPointAngle,
+      chamferType: params.chamferAngle ? "angleDistance" : params.distance2 ? "distanceDistance" : "equal",
+      distance2: params.distance2 || params.distance,
+      chamferAngle: params.chamferAngle || 45,
       editingFeatureId: featureId,
       op: (params.op === "cut" ? "cut" : "boss") as "boss" | "cut",
-      axis: (params.axis === "x" || params.axis === "y" || params.axis === "z" ? params.axis : "z") as "x" | "y" | "z",
+      axis: (params.axis === "x" || params.axis === "y" || params.axis === "z" ? params.axis : params.kind === "revolve" ? "y" : "z") as "x" | "y" | "z",
       mirrorPlane: (params.mirrorPlane === "Top" || params.mirrorPlane === "Right" ? params.mirrorPlane : "Front") as
         | "Front"
         | "Top"
         | "Right",
       dir2Count: params.count2 ?? 1,
       dir2Spacing: params.spacing2 ?? { x: 0, y: 30, z: 0 },
-      tangentPropagation: params.tangentProp ?? true,
+      tangentPropagation: !!params.tangentProp,
     };
     managerTab = "props";
     syncSelectionFilterToDraft(draft);
@@ -3065,7 +3416,7 @@ function cancelFeaturePM() {
 }
 
 async function commitFeature() {
-  if (!draft) return;
+  if (!draft || draft.sheetInvalid || draft.surfaceInvalid) return;
   const input = draftToFeatureInput(draft);
   try {
     const next = editFeatureId
@@ -3083,13 +3434,15 @@ async function commitFeature() {
     vp.setSelection([]);
     managerTab = "tree";
     apply(next);
+    if ((input.kind === "sheet" || isSurfaceTool(input.kind)) && !input.editId) vp.fit();
     if (next.features.some((f) => f.error)) {
       showToast("特征重建失败，详见特征树", true);
     }
   } catch (err) {
-    showToast(err, true);
     const pmHost = document.querySelector<HTMLElement>("#panel-props");
-    if (pmHost) showError(pmHost, err instanceof Error ? err.message : String(err));
+    if (pmHost?.querySelector("#pm-error") && managerTab === "props") {
+      showError(pmHost, err instanceof Error ? err.message : String(err));
+    } else showToast(err, true);
   }
 }
 
@@ -3159,10 +3512,92 @@ async function createRefAxisFromSelection() {
 
 // ---- Measure & Mass Evaluation --------------------------------------------
 
+const sizeActions:SizeActions={
+  edit(id){openSizeEditor(false,id);},
+  change(edit) {
+    if(!snap || draft || pmiEditor) return;
+    void Solid.applyModelDimensions(edit,snap.docId,snap.revision).then(apply).catch(err=>showToast(err));
+  },
+};
+
+function closeSizeEditor(){
+  pmiEditor?.dispose();
+  pmiEditor=null;
+}
+
+function openSizeEditor(auto:boolean,id?:string){
+  if (!snap || snap.docType!=="part" || snap.sketch || draft) {
+    showToast("请先完成编辑并选择零件"); return;
+  }
+  const existing=snap.modelDimensions?.find(m=>m.spec.id===id);
+  if(id && !existing)return;
+  closeSizeEditor();
+  evalPanel="pmi";
+  managerTab="props";
+  pmiEditor=new ModelDimensionEditor(snap,auto,existing,vpSelection,rows=>vp.setSizePreview(rows),state=>{
+    closeSizeEditor();
+    evalPanel=null;
+    confirmAtCursor=null;
+    managerTab="dimxpert";
+    if(state){
+      vpSelection=[];selectedFace=null;selectedEdges=[];
+      vp.setSelection([]);
+      apply(state);
+    }else render();
+  });
+  render();
+}
+
+function closeDatumEditor() {
+  datumEditor?.dispose();
+  datumEditor = null;
+}
+
+function openDatumEditor(frame: boolean, id?: string, originId?: string) {
+  if (!snap || snap.docType !== "part" || snap.sketch || draft) {
+    showToast("请先完成当前编辑并选择零件文档",true);
+    return;
+  }
+  const existing = snap.datums?.find(d => d.id === id);
+  if (id && !existing) return;
+  closeDatumEditor();
+  evalPanel = "datum";
+  managerTab = "props";
+  const selection: SelectionItem[] = originId ? [{ kind:"refPoint", id:originId }] : vpSelection;
+  datumEditor = new DatumEditor(snap,frame,existing,selection,currentUnits(),d => vp.setDatumPreview(d), state => {
+    closeDatumEditor();
+    evalPanel = null;
+    confirmAtCursor = null;
+    managerTab = "tree";
+    if (state) {
+      const item = state.datums?.find(d => d.id === state.created);
+      apply(state);
+      if (item) applyViewportSelection([datumItem(item)], true);
+    } else render();
+  });
+  render();
+}
+
+async function exportModelFile(format:string, frameId?:string) {
+  if (!snap) return "";
+  const { docId,revision } = snap;
+  const output = frameId ?? await selectOutputFrame(snap);
+  if (output === null) return "";
+  if (snap.docId !== docId || snap.revision !== revision) throw new Error("文档已更改，请重新导出");
+  const path = await Solid.exportFileInFrame(format,output);
+  if (path) apply(await Solid.stateFor(lastBodyRev));
+  return path;
+}
+
 function selectionItemToMeasureRef(it: SelectionItem): MeasureRef | null {
-  if (it.kind === "edge" && it.edgeRef) return { kind: "edge", id: it.id, edge: edgeRefWithTopo(it.edgeRef, it.topoId) };
-  if (it.kind === "face" && it.faceRef) return { kind: "face", id: it.id, face: { ...it.faceRef, topoId: it.topoId } };
-  if (it.kind === "vertex" && it.point) return { kind: "point", id: it.id, point: it.point };
+  if (it.kind === "refPoint") return { kind: "refPoint", id:it.id };
+  if (it.kind === "edge" && it.edgeRef) return { kind: "edge", id: it.id, componentId:it.componentId, edge: edgeRefWithTopo(it.edgeRef, it.topoId) };
+  if (it.kind === "face" && it.faceRef) return { kind: "face", id: it.id, componentId:it.componentId, face: { ...it.faceRef, topoId: it.topoId } };
+  if (it.kind === "vertex" && it.point) return { kind: "point", id: it.id, componentId:it.componentId, point: it.componentId ? it.localPoint ?? it.point : it.point };
+  if (it.kind === "plane" && it.plane) {
+    const {origin,xdir:x,ydir:y} = it.plane;
+    return { kind: "plane", id:it.id, point:origin, normal:{ x:x.y*y.z-x.z*y.y, y:x.z*y.x-x.x*y.z, z:x.x*y.y-x.y*y.x } };
+  }
   if (it.kind === "plane" && it.normal && it.point) {
     return { kind: "plane", id: it.planeKey ?? it.id, point: it.point, normal: it.normal };
   }
@@ -3170,6 +3605,12 @@ function selectionItemToMeasureRef(it: SelectionItem): MeasureRef | null {
 }
 
 function measureItemLabel(it: SelectionItem): string {
+  if (it.componentId) {
+    const kind = it.kind === "edge" ? "边线" : it.kind === "vertex" ? "顶点" : "面";
+    const name = it.componentName?.split(" / ").at(-1) || it.componentId;
+    return `${kind} · ${name} (${it.componentId})`;
+  }
+  if (it.kind === "refPoint") return it.label ?? "参考点";
   if (it.kind === "edge") return "边线";
   if (it.kind === "face") return "面";
   if (it.kind === "vertex") return "顶点";
@@ -3178,28 +3619,25 @@ function measureItemLabel(it: SelectionItem): string {
 }
 
 async function runMeasureEvaluation() {
-  if (measureItems.length === 0) {
-    measureResult = null;
-    renderProps();
-    return;
-  }
+  const version = ++measureVersion;
+  measureError = "";
+  vp.setWitnesses([]);
+  measureResult = null;
+  renderProps();
+  if (measureItems.length === 0) return;
   try {
-    const res = await Solid.measure(measureItems.map((m) => m.ref));
-    measureResult = {
-      summary: res.label,
-      label: res.label,
-      distance: res.distance,
-      dx: res.dx,
-      dy: res.dy,
-      dz: res.dz,
-      angle: res.angle,
-      area: res.area,
-      length: res.length,
-      radius: res.radius,
-    };
+    const rows = measurementRows(measureItems);
+    const refs = measureItems.map((m,i) => ({...m.ref,mode:rows[i]!.mode}));
+    const res = measureFrameId ? await Solid.measureInFrame(refs,measureFrameId) : await Solid.measure(refs);
+    if (version !== measureVersion || evalPanel !== "measure") return;
+    measureResult = measurementFields(res);
+    if (!snap?.assembly?.explodeFactor) vp.setWitnesses(worldWitnesses(res.closest, snap?.datums?.find(d => d.id === measureFrameId)));
     renderProps();
   } catch (err) {
-    showToast(err, true);
+    if (version === measureVersion && evalPanel === "measure") {
+      measureError = err instanceof Error ? err.message : String(err);
+      renderProps();
+    }
   }
 }
 
@@ -3207,7 +3645,7 @@ async function runMeasureEvaluation() {
 
 function planeSupport(id: string): SketchSupportInput {
   return {
-    kind: ["Front", "Top", "Right"].includes(id) ? "standard" : "refPlane",
+    kind: ["Front", "Top", "Right"].includes(id) ? "standard" : snap?.datums?.some(d => d.id === id && d.kind === "refFrame") ? "refFrame" : "refPlane",
     id, origin: { x: 0, y: 0, z: 0 }, normal: { x: 0, y: 0, z: 0 },
   };
 }
@@ -3301,7 +3739,8 @@ async function runCommand(id: string) {
       const kind = sep >= 0 ? rest.slice(0, sep) : rest;
       const objId = sep >= 0 ? rest.slice(sep + 1) : rest;
       const hidden = expandHiddenIdsForViewport(snap?.hiddenIds);
-      const isHidden = hidden.has(`${kind}:${objId}`) || hidden.has(objId);
+      const isHidden = hidden.has(`${kind}:${objId}`) || hidden.has(objId) ||
+        (kind==="surface" && !!snap?.surfaces?.find(s=>s.featureId===objId)?.hidden);
       apply(await Solid.setVisible(kind, objId, isHidden));
       return;
     }
@@ -3408,6 +3847,16 @@ async function runCommand(id: string) {
         await showRecoveryDialog();
         break;
 
+      case "openStepAssembly": {
+        const source = snap?.docId;
+        const next = await Solid.openStepAssembly();
+        if (next.docId === source) break;
+        apply(next);
+        vp.fit();
+        showToast(next.message, false);
+        break;
+      }
+
       case "open":
         if (!(await Solid.confirmDiscard())) return;
         draft = null;
@@ -3435,36 +3884,31 @@ async function runCommand(id: string) {
         break;
 
       case "exportStl":
-        if (snap?.docType === "assembly") await Solid.exportFile("stl");
-        else await Solid.exportSTL();
-        apply(await Solid.stateFor(lastBodyRev));
+        await exportModelFile("stl");
         break;
 
       case "export:step-exact":
       case "export:iges":
-        if (snap?.docType !== "part") throw new Error("精确导出当前仅支持零件");
-        if (await Solid.exportFile(id.slice("export:".length))) {
-          apply(await Solid.stateFor(lastBodyRev));
+        if (!snap || snap.docType === "drawing") throw new Error("请切换至零件或装配体");
+        if (snap.docType === "assembly" && id === "export:iges") throw new Error("装配体精确交换请选择 STEP");
+        if (await exportModelFile(id.slice("export:".length))) {
           showToast(snap.message, false);
         }
         break;
 
       case "exportStep":
       case "export:step":
-        await Solid.exportFile("step");
-        apply(await Solid.stateFor(lastBodyRev));
+        await exportModelFile("step");
         break;
 
       case "export3mf":
       case "export:3mf":
-        await Solid.exportFile("3mf");
-        apply(await Solid.stateFor(lastBodyRev));
+        await exportModelFile("3mf");
         break;
 
       case "exportObj":
       case "export:obj":
-        await Solid.exportFile("obj");
-        apply(await Solid.stateFor(lastBodyRev));
+        await exportModelFile("obj");
         break;
 
       case "exportDxf":
@@ -3514,7 +3958,7 @@ async function runCommand(id: string) {
           return;
         }
         const selPlane = vpSelection.find((s) => s.kind === "plane" && s.planeKey);
-        if (selectedTreePrimary.startsWith("plane:") || selectedTreePrimary.startsWith("refPlane:")) {
+        if (selectedTreePrimary.startsWith("plane:") || selectedTreePrimary.startsWith("refPlane:") || selectedTreePrimary.startsWith("refFrame:")) {
           const pk = selectedTreePrimary.split(":")[1]!;
           evalPanel = null;
           apply(await Solid.beginSketch(pk));
@@ -3613,7 +4057,10 @@ async function runCommand(id: string) {
       case "feature:extrudeCut":
       case "feature:revolve":
       case "feature:revolveCut":
+      case "feature:pipe":
+      case "feature:pipeCut":
       case "feature:sweep":
+      case "feature:loftCut":
       case "feature:loft":
       case "feature:hole":
       case "feature:pattern":
@@ -3622,6 +4069,62 @@ async function runCommand(id: string) {
         break;
       }
 
+      case "surface:extrude":
+      case "surface:loft":
+      case "surface:thicken":
+      case "surface:trim": {
+        if (!snap) break;
+        const params = surfaceDraft(snap,id,selectedTreeKeys);
+        editFeatureId = "";
+        evalPanel = null;
+        draft = {...defaultDraft(params.kind!,null,snap),...params};
+        vp.clearGhostPreview();
+        applyViewportSelection([],true);
+        managerTab = "props";
+        syncSelectionFilterToDraft(draft);
+        render();
+        schedulePreview();
+        break;
+      }
+      case "feature:sheet": {
+        if (!snap || snap.docType !== "part" || snap.sketch || snap.features.length || snap.bodies.length || snap.imported) {
+          throw new Error("钣金基体需要没有实体特征的零件，请先退出草图");
+        }
+        editFeatureId = "";
+        evalPanel = null;
+        draft = defaultDraft("sheet", null, snap);
+        selectedTreeKeys = [];
+        selectedTreePrimary = "";
+        vpSelection = [];
+        managerTab = "props";
+        syncSelectionFilterToDraft(draft);
+        render();
+        schedulePreview();
+        break;
+      }
+      case "sheet:edit": {
+        if (!snap || snap.features[0]?.kind !== "sheet" || snap.sketch) throw new Error("请先退出草图并建立钣金基体");
+        await openEditFeature(snap.features[0].id);
+        break;
+      }
+      case "sheet:flat":
+      case "export:bend-csv":
+      case "export:flat-dxf": {
+        if (draft) throw new Error("请先确认或取消当前特征");
+        const docId = snap?.docId, revision = snap?.revision;
+        const save = async (format:"flat-dxf" | "bend-csv") => {
+          if (snap?.docId !== docId || snap?.revision !== revision) throw new Error("模型已更改，请重新生成展开图");
+          const path = await Solid.exportFile(format);
+          if (path) showToast("已导出 " + path);
+        };
+        if (id === "sheet:flat") {
+          const flat = await Solid.sheetPattern();
+          if (!flat) throw new Error("没有可用的钣金展开图");
+          if (snap?.docId !== docId || snap?.revision !== revision) throw new Error("模型已更改，请重新生成展开图");
+          showFlatDialog(flat, currentUnits(), save);
+        } else await save(id==="export:bend-csv"?"bend-csv":"flat-dxf");
+        break;
+      }
       case "feature:mirror":
       case "feature:shell":
       case "feature:scale":
@@ -3648,11 +4151,30 @@ async function runCommand(id: string) {
         render();
         break;
 
+      case "dimxpert:size":
+      case "dimxpert:auto":
+        openSizeEditor(id==="dimxpert:auto");
+        break;
+      case "dimxpert:manager":
+        if(!draft && !snap?.sketch) {evalPanel=null;managerTab="dimxpert";render();}
+        break;
+      case "dimxpert:csv": {
+        const path=await Solid.exportFile("pmi-csv");
+        if(path)showToast("已导出检验尺寸 "+path,false);
+        break;
+      }
+      case "ref:point":
+      case "ref:csys":
+        openDatumEditor(id === "ref:csys");
+        break;
+
       case "ref:axis":
         await createRefAxisFromSelection();
         break;
 
       case "evaluate:measure": {
+        asmPanel = null;
+        measureError = "";
         evalPanel = "measure";
         draft = null;
         managerTab = "props";
@@ -3667,8 +4189,12 @@ async function runCommand(id: string) {
       }
 
       case "evaluate:mass": {
-        if (snap?.docType === "assembly") {
-          asmMassResult = await Solid.assemblyMassProperties();
+        if (!snap) return;
+        const { docId, revision } = snap;
+        if (snap.docType === "assembly") {
+          const result = await Solid.assemblyMassProperties();
+          if (snap?.docId !== docId || snap.revision !== revision) return;
+          asmMassResult = result;
           asmPanel = "asmMass";
           evalPanel = null;
           draft = null;
@@ -3680,7 +4206,10 @@ async function runCommand(id: string) {
           showToast("还没有实体可计算质量属性", true);
           return;
         }
-        const mass = await Solid.massProperties(7850);
+        const version = ++measureVersion;
+        const mass = await Solid.massPropertiesInFrame(7850,measureFrameId);
+        if (version !== measureVersion || snap?.docId !== docId || snap.revision !== revision) return;
+        if (mass.error) throw new Error(mass.error);
         massResult = {
           volume: mass.volume,
           area: mass.area,
@@ -3712,15 +4241,7 @@ async function runCommand(id: string) {
       }
 
       case "evaluate:exact": {
-        const doc = snap?.docId;
-        const rev = snap?.bodyRev;
-        const report = await Solid.inspectExact();
-        if (!snap || snap.docId !== doc || snap.bodyRev !== rev) break;
-        exactResult = report;
-        evalPanel = "exact";
-        draft = null;
-        managerTab = "props";
-        render();
+        await inspectExact(0, "");
         break;
       }
       case "evaluate:check": {
@@ -3762,7 +4283,10 @@ async function runCommand(id: string) {
   } catch (err) {
     showToast(err, true);
     snap = (await Solid.stateFor(lastBodyRev)) as SnapshotEx;
-    if (snap.bodiesOmitted) snap.bodies = cachedBodies;
+    if (snap.bodiesOmitted) {
+      snap.bodies = cachedBodies;
+      snap.surfaces = cachedSurfaces;
+    }
     render();
   }
 }
@@ -3806,8 +4330,8 @@ function shouldReverseCutForSketch(sketchId: string): boolean {
 }
 
 async function openSketchBasedFeaturePM(rawKind: string) {
-  const isCut = rawKind === "extrudeCut" || rawKind === "revolveCut";
-  const kind = rawKind === "extrudeCut" ? "extrude" : rawKind === "revolveCut" ? "revolve" : rawKind;
+  const isCut = ["extrudeCut", "revolveCut", "loftCut", "pipeCut"].includes(rawKind);
+  const kind = isCut ? rawKind.slice(0,-3) : rawKind;
   if (snap?.sketch) {
     await flushAndEndDrag(true);
     apply(await Solid.finishSketch());
@@ -3831,6 +4355,7 @@ async function openSketchBasedFeaturePM(rawKind: string) {
       holeStandardsCache = [];
     }
   }
+  const pickedProfiles = kind==="loft" ? selectedTreeKeys.filter(k=>k.startsWith("sketch:")).map(k=>k.slice(7)) : [];
   const pickedSketchId = selectedTreePrimary.startsWith("sketch:") ? selectedTreePrimary.slice("sketch:".length) : "";
   editFeatureId = "";
   evalPanel = null;
@@ -3842,7 +4367,12 @@ async function openSketchBasedFeaturePM(rawKind: string) {
   hideContextToolbar();
   draft = defaultDraft(kind, null, snap);
   if (pickedSketchId) {
-    draft.sketchId = pickedSketchId;
+    if (kind==="pipe") draft.pathSketchId = pickedSketchId;
+    else draft.sketchId = pickedSketchId;
+  }
+  if (kind==="loft") {
+    const ids = Array.from(new Set([...pickedProfiles,draft.sketchId,draft.secondSketchId,...snap.sketches.map(s=>s.id)].filter(Boolean))).slice(0,Math.min(16,Math.max(pickedProfiles.length,2)));
+    draft = {...draft, ruled:true, activeSlot:"", sourceFeature:"", sketchId:ids[0]!, secondSketchId:ids[1]!, profileSketchIds:ids};
   }
   if (isCut) {
     draft.op = "cut";
@@ -3879,8 +4409,12 @@ function openBodyFeaturePM(rawKind: string) {
   editFeatureId = "";
   evalPanel = null;
   draft = defaultDraft(kind, null, snap);
-  if (kind === "shell" && selectedFace) {
-    draft.faces = [{ topoId: selectedFace.topoId, point: selectedFace.point, normal: selectedFace.normal }];
+  if (kind === "shell") {
+    draft.faces = vpSelection.filter(i => i.kind === "face" && i.faceRef)
+      .map(i => ({ ...i.faceRef!, topoId: i.topoId }));
+    if (!draft.faces.length && selectedFace) {
+      draft.faces = [{ topoId: selectedFace.topoId, point: selectedFace.point, normal: selectedFace.normal }];
+    }
   }
   if (kind === "draft") {
     const faces = vpSelection.filter((i) => i.kind === "face" && i.faceRef).map((i) => ({ ...i.faceRef!, topoId: i.topoId }));
@@ -3946,6 +4480,7 @@ async function handleDeleteAction() {
     if (kind === "view") apply(await Solid.deleteDrawingView(id));
     else if (kind === "bom") apply(await Solid.deleteBOMTable(id));
     else if (kind === "balloon") apply(await Solid.deleteBalloon(id));
+    else if (kind === "control") apply(await Solid.applyDrawingControl({action:"delete",id},snap.docId,snap.revision));
     else if (kind === "dimension") apply(await Solid.deleteDrawingDimension(id));
     else if (kind === "note") apply(await Solid.deleteDrawingNote(id));
     else if (kind === "centermark") apply(await Solid.deleteCentermark(id));
@@ -3976,7 +4511,7 @@ async function handleDeleteAction() {
     const idx = selectedTreePrimary.indexOf(":");
     const kind = selectedTreePrimary.slice(0, idx);
     const id = selectedTreePrimary.slice(idx + 1);
-    if (kind === "sketch" || kind === "feature" || kind === "refPlane" || kind === "refAxis") {
+    if (kind === "sketch" || kind === "feature" || kind === "refPlane" || kind === "refAxis" || kind === "refFrame" || kind === "refPoint") {
       selectedTreePrimary = "";
       selectedTreeKeys = [];
       await deleteTreeNode(id, kind);
@@ -4021,7 +4556,9 @@ function onKey(e: KeyboardEvent) {
     e.preventDefault();
     mateDraft = {
       ...mateDraft,
-      alignment: mateDraft.alignment === "aligned" ? "antiAligned" : "aligned",
+      ...(isMechanical(mateDraft.kind) || canFlipLimit(mateDraft.kind, mateDraft.refs.map(r => r.ref))
+        ? { flip: !mateDraft.flip }
+        : { alignment: mateDraft.alignment === "aligned" ? "antiAligned" : "aligned" }),
     };
     renderProps();
     void previewActiveMate();
@@ -4118,6 +4655,10 @@ function onKey(e: KeyboardEvent) {
 
   if (e.key === "Enter") {
     if (draft) { e.preventDefault(); void commitFeature(); return; }
+    if (controlEditor) {e.preventDefault();void controlEditor.accept();return;}
+    if (drwPanel==="modelItems") {e.preventDefault();void modelItems?.accept();return;}
+    if (evalPanel === "pmi") { e.preventDefault(); void pmiEditor?.accept(); return; }
+    if (evalPanel === "datum") { e.preventDefault(); void datumEditor?.accept(); return; }
     if (evalPanel === "refPlane") { e.preventDefault(); void commitRefPlanes(); return; }
     if (evalPanel === "section") { e.preventDefault(); evalPanel = null; managerTab = "tree"; confirmAtCursor = null; render(); return; }
   }
@@ -4132,7 +4673,7 @@ function onKey(e: KeyboardEvent) {
     const colon = selectedTreePrimary.indexOf(":");
     const kind = colon >= 0 ? selectedTreePrimary.slice(0, colon) : selectedTreePrimary;
     const id = colon >= 0 ? selectedTreePrimary.slice(colon + 1) : selectedTreePrimary;
-    if (kind === "part" || kind === "sketch" || kind === "feature" || kind === "refPlane" || kind === "refAxis") {
+    if (kind === "part" || kind === "sketch" || kind === "feature" || kind === "refPlane" || kind === "refAxis" || kind === "refFrame" || kind === "refPoint") {
       e.preventDefault();
       startInlineRenameForNode(id, kind);
     }
@@ -4168,7 +4709,7 @@ function onKey(e: KeyboardEvent) {
     return;
   }
   if (key === "d") {
-    const hasConfirm = !!(snap.sketch || draft || evalPanel === "section" || evalPanel === "refPlane");
+    const hasConfirm = !!(snap.sketch || draft || evalPanel === "section" || evalPanel === "refPlane" || evalPanel === "datum" || evalPanel === "pmi");
     if (hasConfirm) {
       e.preventDefault();
       const lp = vp.getLastPointer();
@@ -4250,9 +4791,20 @@ function pickToMateRef(hit: ViewportPick | null): { ref: MateRef; label: string 
     return { ref, label: formatMateRefLabel(ref, snap.assembly.components) };
   }
   if (hit.componentId) {
+    const leaf = snap.assembly.leaves?.find(c => c.id === hit.componentId);
+    const root = snap.assembly.components.find(c => c.id === (leaf?.ownerId ?? hit.componentId));
+    if (!root || root.patternId) {
+      showToast("阵列实例由源零部件驱动，请选择源零部件建立配合", true);
+      return null;
+    }
+    if (leaf && (!hit.topoId || hit.kind === "vertex")) {
+      showToast("子装配配合需要选择可追踪的面或边线", true);
+      return null;
+    }
     const rk = hit.refKind ?? (hit.kind === "edge" ? "edge" : hit.kind === "vertex" ? "vertex" : "face");
     const ref: MateRef = {
-      componentId: hit.componentId,
+      componentId: root.id,
+      subPath: leaf?.subPath,
       refKind: rk,
       topoId: hit.topoId,
       localPoint: hit.localPoint ?? hit.point,
@@ -4268,6 +4820,7 @@ function pickToMateRef(hit: ViewportPick | null): { ref: MateRef; label: string 
 async function handleAssemblyCanvasDown(ev: CanvasEvent) {
   if (!snap?.assembly) return;
   const hit = vp.pickAt(ev.x, ev.y);
+  const ownerId = hit?.componentId && (snap.assembly.leaves?.find(c => c.id === hit.componentId)?.ownerId ?? hit.componentId);
 
   if (asmPanel === "mate") {
     const picked = pickToMateRef(hit);
@@ -4275,19 +4828,23 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent) {
     const refs = [...mateDraft.refs];
     const idx = mateDraft.replaceIndex;
     if (idx !== undefined && idx >= 0 && idx < refs.length) refs[idx] = picked;
+    else if (refs.length >= 2 && (isMechanical(mateDraft.kind) || isLimit(mateDraft.kind))) refs[1] = picked;
     else refs.push(picked);
-    mateDraft = { ...mateDraft, refs, replaceIndex: undefined, previewError: undefined };
+    mateDraft = { ...mateDraft, refs, replaceIndex: undefined, previewError: undefined, limit: undefined };
+    const pickSeq = ++asmMatePreviewSeq;
     if (refs.length >= 2) {
       try {
         const inf = await Solid.inferMateKind(refs[0]!.ref, refs[1]!.ref);
+        if (pickSeq !== asmMatePreviewSeq || asmPanel !== "mate") return;
         mateDraft = {
           ...mateDraft,
-          kind: mateDraft.editId ? mateDraft.kind : (inf.defaultKind || mateDraft.kind),
+          kind: mateDraft.editId || isMechanical(mateDraft.kind) || isLimit(mateDraft.kind) ? mateDraft.kind : (inf.defaultKind || mateDraft.kind),
           availableKinds: inf.availableKinds.length ? inf.availableKinds : mateDraft.availableKinds,
         };
       } catch {
         // Keep current kinds
       }
+      if (pickSeq !== asmMatePreviewSeq || asmPanel !== "mate") return;
       void previewActiveMate();
     }
     renderProps();
@@ -4295,11 +4852,11 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent) {
   }
 
   if (asmPanel === "explode") {
-    if (hit?.componentId) {
-      const exists = explodeDraft.selectedCompIds.includes(hit.componentId);
+    if (ownerId) {
+      const exists = explodeDraft.selectedCompIds.includes(ownerId);
       const next = ev.ctrl || ev.shift
-        ? (exists ? explodeDraft.selectedCompIds.filter((id) => id !== hit.componentId) : [...explodeDraft.selectedCompIds, hit.componentId])
-        : [hit.componentId];
+        ? (exists ? explodeDraft.selectedCompIds.filter((id) => id !== ownerId) : [...explodeDraft.selectedCompIds, ownerId])
+        : [ownerId];
       explodeDraft = { ...explodeDraft, selectedCompIds: next };
       selectedAsmCompIds = next;
       vp.highlightComponents(next);
@@ -4349,6 +4906,8 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent) {
               mateDraft = {
                 refs: [a, b],
                 kind,
+                docId: snap?.docId, revision: snap?.revision,
+                ...(isLimit(kind) ? limitDefaults(kind) : {}),
                 availableKinds: inf.availableKinds,
                 alignment,
                 value,
@@ -4375,13 +4934,13 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent) {
     quickMateRefs = [];
   }
 
-  if (hit?.componentId) {
-    selectedAsmCompIds = [hit.componentId];
-    selectedTreePrimary = `component:${hit.componentId}`;
+  if (ownerId) {
+    selectedAsmCompIds = [ownerId];
+    selectedTreePrimary = `component:${ownerId}`;
     selectedTreeKeys = [selectedTreePrimary];
     vp.highlightComponents(selectedAsmCompIds);
     if (asmPanel === "move") {
-      moveDraft = { ...moveDraft, compId: hit.componentId };
+      moveDraft = { ...moveDraft, compId: ownerId };
       renderProps();
     }
     renderTreePanel();
@@ -4399,6 +4958,7 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent) {
 function applyFastAssemblyPose(previewSnap: Snapshot) {
   if (!previewSnap.assembly) return;
   vp.setSnapshot(previewSnap as SnapshotEx);
+  if (asmPanel === "move") refreshMoveLimits($("#panel-props"), previewSnap.assembly.mates, currentUnits());
 }
 
 async function drainAsmDragQueue() {
@@ -4439,35 +4999,51 @@ function buildMateInputFromDraft(): MateInput | null {
   return {
     editId: mateDraft.editId,
     kind: mateDraft.kind,
+    docId: mateDraft.docId, revision: mateDraft.revision,
+    ...(isLimit(mateDraft.kind) ? { min: mateDraft.min, max: mateDraft.max } : {}),
     refA: mateDraft.refs[0]!.ref,
     refB: mateDraft.refs[1]!.ref,
     refC: mateDraft.refs[2]?.ref,
     refD: mateDraft.refs[3]?.ref,
     alignment: mateDraft.alignment,
-    value: mateDraft.kind === "distance" || mateDraft.kind === "angle" ? mateDraft.value : 0,
-    flip: mateDraft.flip,
+    value: mateDraft.kind === "distance" || mateDraft.kind === "angle" || isMechanical(mateDraft.kind) ? mateDraft.value : 0,
+    flip: mateDraft.flip && (!isLimit(mateDraft.kind) || canFlipLimit(mateDraft.kind, mateDraft.refs.map(r => r.ref))),
     lockRotation: mateDraft.kind === "concentric" ? mateDraft.lockRotation : false,
   };
 }
 
 async function previewActiveMate() {
+  const seq = ++asmMatePreviewSeq;
   const input = buildMateInputFromDraft();
   if (!input) return;
-  const seq = ++asmMatePreviewSeq;
   try {
+    if (isLimit(input.kind) && (!Number.isFinite(input.min) || !Number.isFinite(input.max))) {
+      throw new Error("请同时输入下限和上限");
+    }
     const prev = await Solid.previewMate(input);
     if (seq !== asmMatePreviewSeq || asmPanel !== "mate") return;
-    mateDraft = { ...mateDraft, previewError: undefined };
+    const limit = prev.assembly?.mates.find(m => m.id === (input.editId ?? "preview_mate"))?.limit;
+    mateDraft = { ...mateDraft, previewError: undefined, limit };
+    const host = document.querySelector<HTMLElement>("#panel-props");
+    if (host) {
+      showError(host, "");
+      if (isLimit(input.kind)) renderTravel(host, limit, currentUnits());
+    }
     applyFastAssemblyPose(prev);
   } catch (err) {
-    if (seq !== asmMatePreviewSeq) return;
-    mateDraft = { ...mateDraft, previewError: err instanceof Error ? err.message : String(err) };
+    if (seq !== asmMatePreviewSeq || asmPanel!=="mate") return;
+    if (snap) vp.setSnapshot(snap);
+    mateDraft = { ...mateDraft, limit: undefined, previewError: err instanceof Error ? err.message : String(err) };
     const pmHost = document.querySelector<HTMLElement>("#panel-props");
-    if (pmHost) showError(pmHost, mateDraft.previewError ?? "");
+    if (pmHost) {
+      showError(pmHost, mateDraft.previewError ?? "");
+      if (isLimit(input.kind)) renderTravel(pmHost, undefined, currentUnits(), true);
+    }
   }
 }
 
 async function commitActiveMate(keepOpen: boolean) {
+  ++asmMatePreviewSeq;
   const input = buildMateInputFromDraft();
   if (!input) {
     if (!keepOpen) closeAssemblyPanel(false);
@@ -4475,6 +5051,8 @@ async function commitActiveMate(keepOpen: boolean) {
     return;
   }
   try {
+    ++asmMatePreviewSeq;
+    if (isLimit(input.kind) && (!Number.isFinite(input.min) || !Number.isFinite(input.max))) throw new Error("请同时输入下限和上限");
     const res = mateDraft.editId
       ? await Solid.updateMate(mateDraft.editId, input)
       : await Solid.addMate(input);
@@ -4482,7 +5060,8 @@ async function commitActiveMate(keepOpen: boolean) {
       mateDraft = {
         ...mateDraft,
         editId: undefined,
-        refs: [],
+        docId: res.docId, revision: res.revision,
+        refs: [], limit: undefined,
         previewError: undefined,
       };
       apply(res);
@@ -4509,11 +5088,13 @@ function openEditMatePM(m: MateView) {
   if (m.refD) refs.push({ ref: m.refD, label: formatMateRefLabel(m.refD, comps) });
   mateDraft = {
     editId: m.id,
+    docId: snap.docId, revision: snap.revision,
+    min: m.min, max: m.max, limit: m.limit,
     replaceIndex: m.brokenRefs?.length ? "ABCD".indexOf(m.brokenRefs[0]!) : undefined,
     previewError: m.error,
     refs,
     kind: m.kind,
-    availableKinds: ["coincident", "parallel", "perpendicular", "tangent", "concentric", "lock", "distance", "angle", "symmetric", "width"],
+    availableKinds: ["coincident", "parallel", "perpendicular", "tangent", "concentric", "lock", "distance", "angle", "limitDistance", "limitAngle", "symmetric", "width"],
     alignment: m.alignment === "aligned" ? "aligned" : "antiAligned",
     value: m.value || 0,
     flip: !!m.flip,
@@ -4644,12 +5225,15 @@ async function applyAssemblySectionSlice() {
 function closeAssemblyPanel(revertPreview: boolean) {
   stopExplodeAnimation();
   const wasMate = asmPanel === "mate";
+  const wasMove = asmPanel === "move";
+  ++positionRequest;
+  if (wasMate) ++asmMatePreviewSeq;
   asmPanel = null;
   managerTab = "tree";
   interferenceSelectedPair = null;
   vp.highlightInterferencePair(null);
   vp.setExplodeTriad([], null);
-  if (revertPreview && wasMate && snap) {
+  if (((revertPreview && wasMate) || wasMove) && snap) {
     vp.setSnapshot(snap);
   }
   render();
@@ -4661,7 +5245,7 @@ async function handleAssemblyCommand(id: string) {
   evalPanel = null;
 
   if (id === "asm:insert") {
-    const openParts = (snap.tabs ?? []).filter((t) => t.kind === "part");
+    const openParts = (snap.tabs ?? []).filter((t) => t.kind === "part" || t.kind === "assembly" && t.id !== snap?.docId);
     insertDraft = {
       ...insertDraft,
       mode: openParts.length > 0 ? "openDoc" : "preset",
@@ -4677,6 +5261,7 @@ async function handleAssemblyCommand(id: string) {
 
   if (id === "asm:mate") {
     mateDraft = {
+      docId: snap.docId, revision: snap.revision,
       refs: [],
       kind: "coincident",
       availableKinds: ["coincident", "parallel", "perpendicular", "tangent", "concentric", "lock", "distance", "angle"],
@@ -4753,7 +5338,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
   if (asmPanel === "insert") {
     managerTab = "props";
     renderManagerTabsOnly();
-    const openParts = (snap?.tabs ?? []).filter((t) => t.kind === "part");
+    const openParts = (snap?.tabs ?? []).filter((t) => t.kind === "part" || t.kind === "assembly" && t.id !== snap?.docId);
     renderInsertComponentPM(panel, openParts, insertDraft, units, asm.components.length === 0, {
       update(patch) {
         if (patch.sourceDocId && patch.sourceDocId !== insertDraft.sourceDocId) patch.configurationId = "";
@@ -4809,19 +5394,23 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
     renderMatePM(panel, mateDraft, units, {
       update(patch) {
         mateDraft = { ...mateDraft, ...patch };
-        renderProps();
+        // Replacing the form on a number input blur loses the following click.
+        if (patch.kind !== undefined || !("value" in patch || "min" in patch || "max" in patch)) renderProps();
         void previewActiveMate();
       },
       removeRef(index) {
+        ++asmMatePreviewSeq;
+        if (snap) vp.setSnapshot(snap);
         if (mateDraft.editId) {
           mateDraft = { ...mateDraft, replaceIndex: mateDraft.replaceIndex === index ? undefined : index };
         } else {
-          mateDraft = { ...mateDraft, refs: mateDraft.refs.filter((_, i) => i !== index) };
+          mateDraft = { ...mateDraft, limit: undefined, refs: mateDraft.refs.filter((_, i) => i !== index) };
         }
         renderProps();
       },
       clearRefs() {
-        mateDraft = { ...mateDraft, refs: [], replaceIndex: undefined, previewError: undefined };
+        ++asmMatePreviewSeq;
+        mateDraft = { ...mateDraft, refs: [], limit: undefined, replaceIndex: undefined, previewError: undefined };
         if (snap) vp.setSnapshot(snap);
         renderProps();
       },
@@ -4841,7 +5430,53 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
   if (asmPanel === "move") {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderMoveRotateComponentPM(panel, asm.components, moveDraft, units, {
+    const documentId = snap!.docId, revision = snap!.revision;
+    ++positionRequest;
+    renderMoveRotateComponentPM(panel, asm.components, asm.mates, moveDraft, units, {
+      async position(id, target, preview) {
+        if (asmDragStarted || asmPanel !== "move") return;
+        const ticket = ++positionRequest;
+        try {
+          if (preview) {
+            if (pendingPosition) return;
+            const trial = await Solid.previewMateDrive(id, "position", target, documentId, revision);
+            if (ticket === positionRequest && asmPanel === "move" && snap?.docId === documentId && snap.revision === revision) {
+              applyFastAssemblyPose(trial);
+            }
+            return;
+          }
+          // A second key press can arrive after a commit but before its
+          // snapshot. Chain actual writes, dropping only stale previews.
+          const previous = pendingPosition;
+          const commit = async () => {
+            const rev = previous ? (await previous).revision : revision;
+            if (asmPanel !== "move" || snap?.docId !== documentId || snap.revision !== rev || asmDragStarted) {
+              throw new Error("装配体已更改，请重新定位");
+            }
+            const next = await Solid.driveMate(id, "position", target, documentId, rev);
+            if (snap?.docId === documentId && snap.revision === rev) {
+              const focused = document.activeElement;
+              const field = focused instanceof HTMLInputElement && focused.closest<HTMLElement>("[data-joint]")?.dataset.joint === id
+                ? focused : undefined;
+              apply(next);
+              if (field) {
+                const replacement = panel.querySelector<HTMLInputElement>('[data-joint="' + CSS.escape(id) + '"] input[type="' + field.type + '"]');
+                if (replacement && field.type === "number" && field.dataset.edited === "yes") replacement.value = field.value;
+                replacement?.focus({ preventScroll: true });
+              }
+            }
+            return next;
+          };
+          const writing = commit();
+          pendingPosition = writing;
+          try { await writing; } finally { if (pendingPosition === writing) pendingPosition = null; }
+        } catch (err) {
+          if (preview && ticket !== positionRequest || asmPanel !== "move" || snap?.docId !== documentId) return;
+          vp.setSnapshot(snap);
+          refreshMoveLimits(panel, snap.assembly?.mates ?? [], units);
+          throw err;
+        }
+      },
       update(patch) {
         moveDraft = { ...moveDraft, ...patch };
         vp.setAssemblyDragEnabled(moveDraft.freeDrag);
@@ -5037,9 +5672,77 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
 
 // ---- Drawing Canvas & PropertyManager Orchestration -----------------------
 
+function openDrawingControl(mode: ControlMode, id?: string, reattach = false) {
+  if (!snap?.drawing) return;
+  const old = snap.drawing.controls.find(c => c.item.id === id)?.item;
+  if (id && !old) return;
+  controlEditor?.dispose();
+  if (old) mode = old.finish ? "surfaceFinish" : old.label ? "datumTag" : "geometric";
+  drwPanel = mode;
+  drwTool = "control";
+  drwSelected = null;
+  managerTab = "props";
+  controlEditor = new ControlEditor(snap, mode, old, reattach, (v,mark) => drawingCanvas?.previewControl(v, mark), next => {
+    drwPanel = null;
+    drwTool = "select";
+    managerTab = "tree";
+    if (next) apply(next);
+    else render();
+  });
+  render();
+}
+
+const drawingControlActions = {
+  editControl(id: string, reattach = false) { openDrawingControl("geometric", id, reattach); },
+  deleteControl(id: string) {
+    if (!snap?.drawing) return;
+    void Solid.applyDrawingControl({action:"delete",id},snap.docId,snap.revision).then(s => {
+      if (drwSelected?.id === id) drwSelected = null;
+      apply(s);
+    }).catch(err => showToast(err, true));
+  },
+};
+
+const drawingDimensionActions = {
+  editTolerance(id: string) {
+    const d = snap?.drawing?.dimensions.find(dim => dim.id === id);
+    if (!d || !snap) return;
+    const { docId, revision } = snap;
+    if(d.link?.modelId) {showToast("请在源零件的 MBD 尺寸中编辑 "+d.link.modelId+" 的公差",false);return;}
+    showToleranceEditor(d, rule => Solid.previewDrawingTolerance(id, rule, docId, revision),
+      async rule => { apply(await Solid.setDrawingTolerance(id, rule, docId, revision)); });
+  },
+  reattachDimension(id: string) {
+    void handleDrawingCommand("drw:dimension", id);
+  },
+  deleteDimension(id: string) {
+    void Solid.deleteDrawingDimension(id).then(apply).catch(err => showToast(err, true));
+  },
+};
+
 function ensureDrawingCanvas(): DrawingCanvas {
   if (drawingCanvas) return drawingCanvas;
   drawingCanvas = new DrawingCanvas($("#drawing-stage"), {
+    onControlPick(viewId, pos) { void controlEditor?.pick(viewId,pos); },
+    onControlHover(pos) { controlEditor?.hover(pos); },
+    onEditControl: drawingControlActions.editControl,
+    onControlMenu(id,x,y) { controlMenu(id,x,y,drawingControlActions); },
+    onPreviewControlMove(id, pos) {
+      return Solid.previewDrawingControl({action:"move",id,pos},snap!.docId,snap!.revision);
+    },
+    onMoveControl(id, pos) {
+      if (!snap?.drawing) return;
+      void Solid.applyDrawingControl({action:"move",id,pos},snap.docId,snap.revision).then(apply).catch(err => showToast(err,true));
+    },
+    onEditTolerance: drawingDimensionActions.editTolerance,
+    onPreviewDimension(id, pos) {
+      return Solid.previewDimensionPosition(id, pos, snap!.docId, snap!.revision);
+    },
+    onMoveDimension(id, pos) {
+      if (!snap) return;
+      void Solid.moveDrawingDimension(id, pos, snap.docId, snap.revision).then(apply).catch(err => showToast(err, true));
+    },
+    onDimensionMenu(id,x,y) { dimensionMenu(id,x,y,drawingDimensionActions); },
     onSelect(sel) {
       drwSelected = sel ? { kind: sel.kind, id: sel.id } : null;
       if (sel?.kind === "view" && drwTool === "select") {
@@ -5279,8 +5982,7 @@ function findFreeSheetPos(
 
   // Existing BOM tables (top-left anchor)
   for (const bom of drw.bomTables) {
-    const bw = 160;
-    const bh = 12 + Math.max(2, bom.rows.length) * 7.5;
+    const { width: bw, height: bh } = drw.bomLayouts[bom.id]!;
     occupied.push({
       x0: bom.pos.x - 6,
       y0: bom.pos.y - bh - 6,
@@ -5413,8 +6115,8 @@ async function deoverlapNewDrawingView(
   }
   if (!hitsOther) {
     for (const bom of drw.bomTables) {
-      const bh = 12 + Math.max(2, bom.rows.length) * 7.5;
-      const ox = Math.min(bmax.x, bom.pos.x + 166) - Math.max(bmin.x, bom.pos.x - 6);
+      const { width: bw, height: bh } = drw.bomLayouts[bom.id]!;
+      const ox = Math.min(bmax.x, bom.pos.x + bw + 6) - Math.max(bmin.x, bom.pos.x - 6);
       const oy = Math.min(bmax.y, bom.pos.y + 6) - Math.max(bmin.y, bom.pos.y - bh - 6);
       if (ox > 0 && oy > 0) {
         hitsOther = true;
@@ -5518,6 +6220,23 @@ async function handleDrawingCommand(id: string, repairId?: string) {
   const openModels = (snap.tabs ?? []).filter((t) => t.kind === "part" || t.kind === "assembly");
   const defaultSrc = drwPaletteSourceId || openModels.find((m) => m.kind === "assembly")?.id || openModels[0]?.id || "";
 
+  if (id === "drw:datumTag" || id === "drw:geometric" || id === "drw:surfaceFinish") {
+    openDrawingControl(id === "drw:surfaceFinish" ? "surfaceFinish" : id === "drw:datumTag" ? "datumTag" : "geometric");
+    return;
+  }
+  if(id==="drw:modelItems"){
+    modelItems?.dispose();
+    drwPanel="modelItems";
+    drwTool="select";
+    managerTab="props";
+    modelItems=new ModelItemsEditor(snap,rows=>drawingCanvas?.previewModelItems(rows),next=>{
+      drwPanel=null;
+      managerTab="tree";
+      if(next)apply(next);else render();
+    });
+    render();
+    return;
+  }
   if (id === "drw:fit") {
     drawingCanvas?.zoomToFit();
     return;
@@ -5608,13 +6327,26 @@ async function handleDrawingCommand(id: string, repairId?: string) {
 }
 
 function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["drawing"]>): boolean {
+  if (controlEditor && (drwPanel === "geometric" || drwPanel === "datumTag" || drwPanel === "surfaceFinish")) {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    controlEditor.mount(panel);
+    return true;
+  }
+  if(drwPanel==="modelItems" && modelItems){
+    managerTab="props";
+    renderManagerTabsOnly();
+    modelItems.mount(panel);
+    return true;
+  }
   if (drwPanel === "sheetFormat") {
     managerTab = "props";
     renderManagerTabsOnly();
+    const docId = snap!.docId, revision = snap!.revision;
     renderSheetFormatPM(panel, drw, {
       async apply(input: DrawingSheetInput) {
         try {
-          const res = await Solid.updateDrawingSheet(input);
+          const res = await Solid.updateDrawingSheet({ ...input, docId, revision });
           drwPanel = null;
           managerTab = "tree";
           apply(res);
@@ -5685,6 +6417,7 @@ function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["
   if (drwPanel === "bom") {
     managerTab = "props";
     renderManagerTabsOnly();
+    const { docId, revision } = snap!;
     renderBOMPM(panel, drw, drwSelected?.kind === "view" ? drwSelected.id : "", {
       async insertBOM(viewId) {
         try {
@@ -5701,10 +6434,12 @@ function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["
           showToast(err, true);
         }
       },
-      async updateCell(bomId, partName, description) {
+      async updateCell(bomId, item, description) {
         try {
-          apply(await Solid.updateBOMCell(bomId, partName, description));
+          apply(await Solid.updateBOMItem(bomId, item, description, docId, revision));
         } catch (err) {
+          // Repaint the actual row if numbering changed while the editor was open.
+          if (snap?.docId === docId) apply(await Solid.state());
           showToast(err, true);
         }
       },
@@ -5772,6 +6507,7 @@ function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["
 }
 
 boot().catch((err) => {
+  document.documentElement.dataset.boot = "error";
   document.body.insertAdjacentHTML(
     "beforeend",
     `<pre style="position:fixed;bottom:0;left:0;right:0;background:#fff;color:#a00;z-index:99;margin:0;padding:8px">${escapeHTML(String(err))}</pre>`,

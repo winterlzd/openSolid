@@ -34,10 +34,36 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	}
 	addr := ln.Addr().String()
 	work := t.TempDir()
+	profile := filepath.Join(work, "webview")
+	if runtime.GOOS == "windows" {
+		// WebView2 subprocesses can flush the temporary profile after the host
+		// exits. Retry only this isolated directory, after the port assertion
+		// and before TempDir removes its parent. Persistent errors still fail.
+		t.Cleanup(func() {
+			until := time.Now().Add(10 * time.Second)
+			for {
+				if err := os.RemoveAll(profile); err != nil {
+					if time.Now().After(until) {
+						t.Errorf("WebView2 profile cleanup: %v", err)
+						return
+					}
+				} else {
+					time.Sleep(150 * time.Millisecond)
+					if _, err := os.Stat(profile); os.IsNotExist(err) {
+						return
+					} else if time.Now().After(until) {
+						t.Errorf("WebView2 profile still active after host exit")
+						return
+					}
+				}
+				time.Sleep(150 * time.Millisecond)
+			}
+		})
+	}
 	cmd := exec.Command(filepath.Join(root, exe))
 	cmd.Dir = work
 	cmd.Env = append(os.Environ(), "OPEN_SOLID_MCP_DISABLED=0", "OPEN_SOLID_MCP_ADDR="+addr, "OPEN_SOLID_OCCT_WORKER=",
-		"XDG_CONFIG_HOME="+work, "XDG_CACHE_HOME="+work, "WEBVIEW2_USER_DATA_FOLDER="+filepath.Join(work, "webview"))
+		"XDG_CONFIG_HOME="+work, "XDG_CACHE_HOME="+work, "WEBVIEW2_USER_DATA_FOLDER="+profile)
 	cmd.Stderr, cmd.Stdout = os.Stderr, os.Stdout
 	if err := ln.Close(); err != nil {
 		t.Fatal(err)
@@ -87,7 +113,7 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 		}
 	}
 	c := newMCPTestClient(t, addr)
-	awaitFrame := func(count int) {
+	awaitDisplay := func(kind, renderer string, counts map[string]int) {
 		t.Helper()
 		doc := c.mustTool("inspect", map[string]any{"what": "summary"})
 		deadline := time.Now().Add(40 * time.Second)
@@ -96,17 +122,25 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 			if status["occt"] != true {
 				t.Fatalf("bundle does not include OCCT: %v", status)
 			}
-			if status["viewport"] == "webgl2" && status["docId"] == doc["docId"] && status["revision"] == doc["revision"] &&
-				num(status, "features") == float64(count) && num(status, "width") > 100 && num(status, "height") > 100 {
+			match := true
+			for key, n := range counts {
+				if status[key] == nil || num(status, key) != float64(n) {
+					match = false
+				}
+			}
+			if match && status["boot"] == "ready" && status["docType"] == kind && status["viewport"] == renderer &&
+				status["docId"] == doc["docId"] && status["revision"] == doc["revision"] &&
+				num(status, "width") > 100 && num(status, "height") > 100 {
 				t.Logf("native viewport %v", status)
 				return
 			}
-			if time.Now().After(deadline) || status["viewport"] == "unavailable" {
-				t.Fatalf("native view did not present revision %v with %d features: %v", doc["revision"], count, status)
+			if time.Now().After(deadline) || status["viewport"] == "unavailable" || status["boot"] == "error" {
+				t.Fatalf("native %s did not present revision %v with %v: %v", kind, doc["revision"], counts, status)
 			}
 			time.Sleep(200 * time.Millisecond)
 		}
 	}
+	awaitFrame := func(n int) { t.Helper(); awaitDisplay("part", "webgl2", map[string]int{"features": n}) }
 	awaitFrame(0)
 	result := c.mustTool("create_primitive", map[string]any{"kind": "cylinder", "radius": 10, "depth": 32})
 	awaitFrame(1)
@@ -125,4 +159,284 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	awaitFrame(1)
 	c.mustTool("workspace", map[string]any{"action": "undo"})
 	awaitFrame(0)
+
+	// Drive actual embedded parts, switch to the SVG surface and back. Copy the
+	// fixtures into the temporary workspace so the repo always stays untouched.
+	open := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.FromSlash(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(work, filepath.Base(name))
+		if err = os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		r := c.mustTool("workspace", map[string]any{"action": "open", "path": path})
+		return str(r, "docId")
+	}
+	// Exercise the installed TKFillet/TKOffset libraries and the private
+	// history operations used by desktop. Loading only a cylinder would not
+	// catch an installation missing a transitive modeling dependency.
+	open("testdata/r2/rounded-enclosure.osd")
+	awaitFrame(3)
+	c.mustTool("manage_feature", map[string]any{"action": "update", "featureId": "f17", "params": map[string]any{"shellOutward": true, "thickness": 3}})
+	awaitFrame(3)
+	e := c.mustTool("inspect", map[string]any{"what": "exact"})["model"].(map[string]any)
+	if math.Abs(num(e, "volume")-(roundedArea(86, 66, 9)*33-roundedArea(80, 60, 6)*30)) > .001 {
+		t.Fatalf("incorrect shell: %v", e)
+	}
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	awaitFrame(3)
+	open("testdata/r2/countersunk-plate.osd")
+	awaitFrame(2)
+	plate := c.mustTool("inspect", map[string]any{"what": "exact"})["model"].(map[string]any)
+	if math.Abs(num(plate, "volume")-drillFixtureVolume(12, 135)) > .001 {
+		t.Fatalf("incorrect drill: %v", plate)
+	}
+	open("testdata/r2/reducer-surface.osd")
+	sheetFrame := func(n int) {
+		t.Helper()
+		awaitDisplay("part", "webgl2", map[string]int{"features": 2, "visibleSurfaces": n})
+	}
+	sheetFrame(1)
+	sheet := c.mustTool("inspect", map[string]any{"what": "exact"})["model"].(map[string]any)
+	if num(sheet, "volume") != 0 || num(sheet, "solids") != 0 || math.Abs(num(sheet, "surfaceArea")-reducerSurfaceArea()) > 1e-4 {
+		t.Fatalf("incorrect open sheet: %v", sheet)
+	}
+	c.mustTool("manage_feature", map[string]any{"action": "set_visible", "featureId": "f9", "visible": false})
+	sheetFrame(0)
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	sheetFrame(1)
+	c.mustTool("create_feature", map[string]any{"kind": "thicken", "sourceFeature": "f9", "thickness": 2, "midplane": true})
+	awaitDisplay("part", "webgl2", map[string]int{"features": 3, "visibleSurfaces": 0})
+	wall := c.mustTool("inspect", map[string]any{"what": "exact"})["model"].(map[string]any)
+	if num(wall, "solids") != 1 || num(wall, "surfaceFaces") != 0 || math.Abs(num(wall, "volume")-8096.695861) > 1e-4 {
+		t.Fatalf("incorrect thickened shell: %v", wall)
+	}
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	sheetFrame(1)
+	open("testdata/r2/transition.osd")
+	awaitFrame(2)
+	coupler := c.mustTool("inspect", map[string]any{"what": "exact"})["model"].(map[string]any)
+	if num(coupler, "solids") != 1 || math.Abs(num(coupler, "volume")-36613.53946) > .02 {
+		t.Fatalf("incorrect loft and cut: %v", coupler)
+	}
+	open("testdata/r2/return-tube.osd")
+	checkPipe := func(volume float64) {
+		t.Helper()
+		awaitFrame(1)
+		tube := c.mustTool("inspect", map[string]any{"what": "exact"})["model"].(map[string]any)
+		if num(tube, "solids") != 1 || math.Abs(num(tube, "volume")-volume) > .001 {
+			t.Fatalf("incorrect return tube: %v", tube)
+		}
+	}
+	checkPipe(18258.552079)
+	c.mustTool("manage_feature", map[string]any{"action": "update", "featureId": "f10", "params": map[string]any{"bendRadius": 13, "thickness": 1.5}})
+	checkPipe(21490.557610)
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	checkPipe(18258.552079)
+	open("testdata/r2/cam_disc_spline.osd")
+	awaitFrame(1)
+	cam := c.mustTool("inspect", map[string]any{"what": "profile", "sketchId": "sk1"})["exact"].(map[string]any)
+	if num(cam, "cubics") != 8 || num(cam, "loops") != 3 || math.Abs(num(cam, "area")-2634.63652796168) > .0001 {
+		t.Fatal("lost closed spline profile", cam)
+	}
+	iges := c.mustTool("export", map[string]any{"format": "iges", "path": filepath.Join(work, "样条验证.iges")})["exact"].(map[string]any)
+	if got := num(iges["readback"].(map[string]any), "volume"); math.Abs(got-31615.6383355402) > .001 {
+		t.Fatal("installed IGES spline volume", got)
+	}
+	open("testdata/r7/compensated-bracket.osd")
+	checkBends := func(length float64, count int) {
+		t.Helper()
+		awaitFrame(1)
+		flat := c.mustTool("inspect", map[string]any{"what": "flat"})
+		if math.Abs(num(flat, "length")-length) > 1e-7 || int(num(flat, "overrideCount")) != count || num(flat, "holeCount") != 4 {
+			t.Fatal("bend compensation", flat)
+		}
+	}
+	checkBends(101.8, 2)
+	c.mustTool("manage_feature", map[string]any{"action": "update", "featureId": "f2", "params": map[string]any{"sheet": map[string]any{"bendRules": []any{}}}})
+	checkBends(90+3.8*math.Pi, 0)
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	checkBends(101.8, 2)
+	open("testdata/r3/fixture-frame.osd")
+	placed := func(depth float64) {
+		t.Helper()
+		awaitDisplay("part", "webgl2", map[string]int{"features": 2, "datumPoints": 2, "datumFrames": 1})
+		local := c.mustTool("inspect", map[string]any{"what": "mass", "frameId": "cs19"})
+		bounds := local["boundsMin"].([]any)
+		if math.Abs(bounds[2].(float64)+depth) > 1e-5 || math.Abs(bounds[1].(float64)+40) > 1e-5 {
+			t.Fatal("bad fixture orientation", bounds)
+		}
+	}
+	placed(12)
+	c.mustTool("manage_feature", map[string]any{"action": "update", "featureId": "f16", "params": map[string]any{"depth": 19}})
+	placed(19)
+	check := c.mustTool("export", map[string]any{"format": "step-exact", "frameId": "cs19", "path": filepath.Join(work, "fixture.step")})
+	inFixture := check["exact"].(map[string]any)["readback"].(map[string]any)
+	if math.Abs(num(inFixture, "volume")-((80*60-math.Pi*100)*19-288)) > .001 {
+		t.Fatal("fixture readback", inFixture)
+	}
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	placed(12)
+	c.mustTool("manage_feature", map[string]any{"action": "pmi", "params": map[string]any{"action": "auto", "limits": map[string]any{"kind": "symmetric", "upper": .1}}})
+	awaitDisplay("part", "webgl2", map[string]int{"modelDimensions": 4})
+	c.mustTool("drawing", map[string]any{"action": "create_from_doc", "paperSize": "A3"})
+	c.mustTool("drawing", map[string]any{"action": "import_pmi"})
+	awaitDisplay("drawing", "svg", map[string]int{"dimensions": 4})
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	awaitDisplay("drawing", "svg", map[string]int{"dimensions": 0})
+	open("testdata/r4/constraint-check.osd")
+	awaitFrame(1)
+	c.mustTool("sketch", map[string]any{"action": "edit", "sketchId": "sk2"})
+	checkRepairs := func(issues, dimensions int) {
+		t.Helper()
+		awaitDisplay("part", "webgl2", map[string]int{"sketchIssues": issues, "sketchDimensions": dimensions})
+	}
+	checkRepairs(2, 5)
+	edits := []map[string]any{{"id": "d24", "action": "reference"}, {"id": "d25", "action": "remove"}}
+	plan := c.mustTool("sketch", map[string]any{"action": "diagnose", "repairs": edits})
+	if plan["status"] != "fully" || plan["preview"] != true {
+		t.Fatal("constraint preview", plan)
+	}
+	c.mustTool("sketch", map[string]any{"action": "repair", "repairs": edits})
+	checkRepairs(0, 4)
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	checkRepairs(2, 5)
+	c.mustTool("workspace", map[string]any{"action": "redo"})
+	checkRepairs(0, 4)
+	c.mustTool("sketch", map[string]any{"action": "update_dimension", "dimensionId": "d23", "value": 7})
+	c.mustTool("sketch", map[string]any{"action": "finish"})
+	awaitFrame(1)
+	bored := c.mustTool("inspect", map[string]any{"what": "exact"})["model"].(map[string]any)
+	if math.Abs(num(bored, "volume")-(4000-98*math.Pi)*8) > .001 {
+		t.Fatal("incorrect adjusted holes", bored)
+	}
+	open("testdata/r4/dimensioned-corners.osd")
+	awaitFrame(1)
+	corners := c.mustTool("inspect", map[string]any{"what": "sketches"})["sketches"].([]any)[0].(map[string]any)
+	first := corners["corners"].([]any)[0].(map[string]any)
+	radiusID := first["dimensionIds"].([]any)[0]
+	c.mustTool("sketch", map[string]any{"action": "edit", "sketchId": corners["id"]})
+	cornerFrame := func() {
+		t.Helper()
+		awaitDisplay("part", "webgl2", map[string]int{"sketchCorners": 2, "cornerDimensions": 3})
+	}
+	cornerFrame()
+	c.mustTool("sketch", map[string]any{"action": "update_dimension", "dimensionId": radiusID, "value": 12})
+	cornerFrame()
+	c.mustTool("sketch", map[string]any{"action": "finish"})
+	awaitFrame(1)
+	machined := c.mustTool("inspect", map[string]any{"what": "exact"})["model"].(map[string]any)
+	if math.Abs(num(machined, "volume")-(80*50-14-144*(1-math.Pi/4)-25*math.Pi)*10) > .001 {
+		t.Fatal("incorrect corner plate", machined)
+	}
+	open("testdata/r5/rigid-guide.osa")
+	checkRigid := func(leaves int) {
+		t.Helper()
+		awaitDisplay("assembly", "webgl2", map[string]int{"components": 2, "assemblyLeaves": leaves, "mates": 2})
+	}
+	checkRigid(4)
+	guide := c.mustTool("export", map[string]any{"format": "step-exact", "path": filepath.Join(work, "装配验证.step")})["exact"].(map[string]any)
+	guideRead := guide["readback"].(map[string]any)
+	guideMass := guide["massProperties"].(map[string]any)
+	if math.Abs(num(guideMass, "mass")-1.3205181947475757) > 1e-9 || math.Abs(num(guideMass["centerOfMass"].(map[string]any), "z")-13.2131210582) > 1e-8 {
+		t.Fatal("packaged exact mass", guideMass)
+	}
+	if num(guide, "parts") != 3 || num(guide, "instances") != 6 || num(guide, "subassemblies") != 2 || num(guideRead, "solids") != 6 || math.Abs(num(guideRead, "volume")-(115200+16320*math.Pi)) > 1e-5 {
+		t.Fatal("packaged STEP assembly readback", guide)
+	}
+	checkRigid(4)
+	axis := func(id string) map[string]any {
+		return map[string]any{"componentId": id, "faceTopoId": "f3:side:0:0:0", "mode": "axis"}
+	}
+	spacing := c.mustTool("inspect", map[string]any{"what": "measure", "refs": []map[string]any{axis("c3/c2"), axis("pat6:c3:1:0/c2")}})
+	if spacing["kind"] != "axis-axis" || num(spacing, "distance") != 105 || num(spacing, "angle") != 0 {
+		t.Fatal("wrong spacing between assembly instances", spacing)
+	}
+	if n := num(c.mustTool("assembly", map[string]any{"action": "mass"}), "componentCount"); n != 6 {
+		t.Fatalf("expected six physical parts, got %v", n)
+	}
+	meta := c.mustTool("assembly", map[string]any{"action": "inspect"})
+	c.mustTool("assembly", map[string]any{"action": "properties", "componentId": "c2", "docId": meta["docId"], "revision": meta["revision"],
+		"params": map[string]any{"material": "铝合金", "density": 2700, "color": "#4b8fd6", "transparent": true}})
+	checkRigid(4)
+	aluminum := c.mustTool("inspect", map[string]any{"what": "exact"})["massProperties"].(map[string]any)
+	if math.Abs(num(aluminum, "mass")-.7660682799459446) > 1e-9 {
+		t.Fatal("pattern material propagation", aluminum)
+	}
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	checkRigid(4)
+	c.mustTool("assembly", map[string]any{"action": "suppress", "componentId": "c3"})
+	checkRigid(0)
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	checkRigid(4)
+	reopenedGuide := c.mustTool("workspace", map[string]any{"action": "open", "docKind": "assembly", "path": filepath.Join(work, "装配验证.step")})
+	if num(reopenedGuide, "rootCount") != 4 || num(reopenedGuide, "bodyCount") != 6 || reopenedGuide["fixed"] != true {
+		t.Fatal("STEP assembly import", reopenedGuide)
+	}
+	awaitDisplay("assembly", "webgl2", map[string]int{"components": 4, "assemblyLeaves": 4, "mates": 0})
+	sleeve := c.mustTool("assembly", map[string]any{"action": "inspect", "componentId": "c3/c3", "limit": 1})
+	if sleeve["material"] != "黄铜" || sleeve["color"] != "#d4a45f" || math.Abs(num(sleeve, "density")-8500) > 1e-5 {
+		t.Fatal("STEP assembly material and color", sleeve)
+	}
+	for _, joint := range []struct {
+		file, action      string
+		mates             int
+		start, delta, end float64
+	}{
+		{"limited-slide", "move", 2, 20, 100, 40},
+		{"limited-hinge", "rotate", 3, 35, -100, 15},
+	} {
+		open("testdata/r5/" + joint.file + ".osa")
+		check := func(value float64) {
+			t.Helper()
+			awaitDisplay("assembly", "webgl2", map[string]int{"components": 2, "mates": joint.mates})
+			meta := c.mustTool("assembly", map[string]any{"action": "inspect"})
+			m := meta["mates"].([]any)[joint.mates-1].(map[string]any)
+			if r := m["limit"].(map[string]any); math.Abs(num(r, "value")-value) > 1e-5 {
+				t.Fatal(joint.file, r)
+			}
+		}
+		check(joint.start)
+		c.mustTool("assembly", map[string]any{"action": joint.action, "componentId": "c3", "delta": []float64{0, 0, joint.delta}})
+		check(joint.end)
+		c.mustTool("workspace", map[string]any{"action": "undo"})
+		check(joint.start)
+	}
+	gearID := open("testdata/r5/gear-pair.osa")
+	checkGears := func() { t.Helper(); awaitDisplay("assembly", "webgl2", map[string]int{"components": 2, "mates": 5}) }
+	checkGears()
+	drive := c.mustTool("assembly", map[string]any{"action": "drive_mate", "mateId": "m8", "value": 450})
+	if d, ok := drive["drive"].(map[string]any); !ok || math.Abs(num(d, "angleB")+225) > 1e-5 {
+		t.Fatalf("unexpected gear drive: %v", drive)
+	}
+	checkGears()
+	open("testdata/r6/plate-tolerances.osdrw")
+	awaitDisplay("drawing", "svg", map[string]int{"views": 4, "dimensions": 4})
+	open("testdata/r6/geometric-controls.osdrw")
+	checkControls := func(n int) {
+		t.Helper()
+		awaitDisplay("drawing", "svg", map[string]int{"views": 4, "dimensions": 6, "controls": n})
+	}
+	checkControls(6)
+	c.mustTool("drawing", map[string]any{"action": "control", "control": map[string]any{"action": "delete", "id": "gdt17"}})
+	checkControls(5)
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	checkControls(6)
+	open("testdata/r6/surface-finish.osdrw")
+	checkFinishes := func(n int) {
+		t.Helper()
+		awaitDisplay("drawing", "svg", map[string]int{"views": 4, "dimensions": 6, "controls": 6 + n, "finishes": n})
+	}
+	checkFinishes(4)
+	c.mustTool("drawing", map[string]any{"action": "control", "control": map[string]any{"action": "delete", "id": "gdt19"}})
+	checkFinishes(3)
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	checkFinishes(4)
+	c.mustTool("workspace", map[string]any{"action": "switch", "docId": gearID})
+	checkGears()
+	c.mustTool("workspace", map[string]any{"action": "undo"})
+	checkGears()
 }

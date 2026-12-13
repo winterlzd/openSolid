@@ -35,6 +35,25 @@ func (p parameterBinding) validate(v float64) error {
 	if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > 1e9 {
 		return fmt.Errorf("%s 超出范围", p.Label)
 	}
+	if strings.HasSuffix(p.Key, ".trimOffset") {
+		return nil
+	}
+	if strings.HasSuffix(p.Key, ".drillPointAngle") {
+		return validateDrillPoint(v)
+	}
+	_, suffix, _ := strings.Cut(p.Key, ".")
+	if strings.HasPrefix(suffix, "kFactor") {
+		if v < 0 || v > 1 {
+			return fmt.Errorf("%s 必须在 0 和 1 之间", p.Label)
+		}
+		return nil
+	}
+	if p.Unit == "°" && strings.HasPrefix(suffix, "bend") {
+		if math.Abs(v) < sheetMinAngleDeg || math.Abs(v) >= sheetMaxAngleDeg {
+			return fmt.Errorf("%s 绝对值应大于等于 0.001° 且小于 180°", p.Label)
+		}
+		return nil
+	}
 	switch p.Unit {
 	case "个":
 		if math.Trunc(v) != v || v < 2 || v > 10000 {
@@ -82,7 +101,56 @@ func (d *Document) designBindings() []parameterBinding {
 			}
 		}
 		switch f.Kind {
-		case FeatExtrude:
+		case FeatSheet:
+			if sheet := f.Sheet; sheet != nil {
+				length("width", "板宽", &sheet.Width)
+				length("thickness", "板厚", &sheet.Thickness)
+				length("insideRadius", "折弯内半径", &sheet.InsideRadius)
+				add(f.ID+".kFactor", prefix+" · K 因子", "", sheet.KFactor, func(v float64) { sheet.KFactor = v }, nil)
+				for i := range sheet.Lengths {
+					num := strconv.Itoa(i + 1)
+					length("length"+num, "直段 "+num, &sheet.Lengths[i])
+				}
+				for i := range sheet.Holes {
+					num := strconv.Itoa(i + 1)
+					h := &sheet.Holes[i]
+					length("hole"+num+"Diameter", "安装孔 "+num+" 直径", &h.Diameter)
+					length("hole"+num+"Offset", "安装孔 "+num+" 段内距离", &h.Offset)
+					length("hole"+num+"Across", "安装孔 "+num+" 宽向距离", &h.Across)
+				}
+				for i, angle := range sheet.Angles {
+					num := strconv.Itoa(i + 1)
+					add(f.ID+".bend"+num, prefix+" · 折弯 "+num, "°", angle, func(v float64) { sheet.Angles[i] = v }, nil)
+					if i >= len(sheet.BendRules) {
+						continue
+					}
+					rule := &sheet.BendRules[i]
+					label := prefix + " · 折弯 " + num + " "
+					// Different units need different keys. Do not reinterpret
+					// an equation in millimetres as a dimensionless K value.
+					switch rule.Mode {
+					case "k":
+						add(f.ID+".kFactor"+num, label+"K 因子", "", rule.Value, func(v float64) { rule.Value = v }, nil)
+					case "allowance":
+						add(f.ID+".allowance"+num, label+"余量", "mm", rule.Value, func(v float64) { rule.Value = v }, nil)
+					case "deduction":
+						add(f.ID+".deduction"+num, label+"扣除", "mm", rule.Value, func(v float64) { rule.Value = v }, nil)
+					}
+				}
+			}
+		case FeatPipe:
+			length("radius", "扫描外半径", &f.Radius)
+			if f.Thickness > 0 {
+				length("thickness", "管壁厚度", &f.Thickness)
+			}
+			if f.BendRadius > 0 {
+				length("bendRadius", "中心线弯曲半径", &f.BendRadius)
+			}
+		case FeatThicken:
+			length("thickness", "加厚厚度", &f.Thickness)
+		case FeatSurfaceTrim:
+			add(f.ID+".trimOffset", prefix+" · 剪裁偏移", "mm", f.TrimOffset, func(v float64) { f.TrimOffset = v }, nil)
+		case FeatExtrude, FeatSurfaceExtrude:
 			switch f.EndCondition {
 			case "through", "upToNext", "upToSurface", "upToVertex", "offsetFromSurface":
 			default:
@@ -107,12 +175,18 @@ func (d *Document) designBindings() []parameterBinding {
 		case FeatHole:
 			if !f.Through && f.EndCondition != "through" {
 				length("depth", "孔深", &f.Depth)
+				if f.DrillPointAngle != nil {
+					add(f.ID+".drillPointAngle", prefix+" · 钻尖夹角", "°", *f.DrillPointAngle, func(v float64) { *f.DrillPointAngle = v }, nil)
+				}
 			}
 			if f.HoleStandard == "" || f.HoleSize == "" {
 				length("diameter", "孔径", &f.HoleDiameter)
 				length("counterbore", "沉孔直径", &f.Counterbore)
 				length("counterboreDepth", "沉孔深度", &f.CounterboreDepth)
 				length("countersink", "锥孔直径", &f.Countersink)
+				if f.Countersink > 0 {
+					field("countersinkAngle", "锥沉头夹角", "°", &f.CountersinkAngle)
+				}
 			}
 		case FeatPattern:
 			count("count", "数量", &f.Count)
@@ -127,6 +201,7 @@ func (d *Document) designBindings() []parameterBinding {
 		case FeatChamfer:
 			length("distance", "距离", &f.Distance)
 			length("distance2", "距离 2", &f.Distance2)
+			field("chamferAngle", "倒角角度", "°", &f.ChamferAngle)
 		case FeatFillet:
 			length("radius", "半径", &f.Radius)
 		case FeatScale:
@@ -140,6 +215,16 @@ func (d *Document) designBindings() []parameterBinding {
 		}
 	}
 	for _, s := range d.Sketches {
+		corners := map[string]string{}
+		for i, corner := range s.Corners {
+			for j, id := range corner.Dimensions {
+				if len(corner.Dimensions) == 1 {
+					corners[id] = fmt.Sprintf("拐角 %d 半径", i+1)
+				} else {
+					corners[id] = fmt.Sprintf("拐角 %d 距离 %d", i+1, j+1)
+				}
+			}
+		}
 		for _, c := range s.Constraints {
 			if !c.Driving || c.Value <= 0 {
 				continue
@@ -159,6 +244,9 @@ func (d *Document) designBindings() []parameterBinding {
 				name = "弧长"
 			default:
 				continue
+			}
+			if label := corners[c.ID]; label != "" {
+				name = label
 			}
 			add(s.ID+"."+c.ID, s.Name+" · "+name+" "+c.ID, unit, c.Value, func(v float64) { c.Value = v }, s)
 		}

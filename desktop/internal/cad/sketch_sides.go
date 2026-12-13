@@ -1,0 +1,101 @@
+package cad
+
+import "math"
+
+// A tangent join tells us nothing about which sketch entity generated the
+// wall. Trace unsplit region edges back to their input spans. This prevents
+// a short straight wall between two large corners becoming a curved face,
+// or the side ID drifting when an unrelated arc changes its chord count.
+type profileSpan struct {
+	a, b  Vec2
+	owner *Entity
+}
+type spanIndex map[[2]int64][]profileSpan
+
+func spanCell(p Vec2) [2]int64 {
+	return [2]int64{int64(math.Floor(p.X / profileVertexTol)), int64(math.Floor(p.Y / profileVertexTol))}
+}
+
+func (s *Sketch) hasProfileSpline() bool {
+	for _, e := range s.Entities {
+		if e != nil && !e.Construction && e.Kind == EntitySpline {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Sketch) cornerSpans() spanIndex {
+	index := spanIndex{}
+	add := func(a, b Vec2, e *Entity) {
+		bucket := spanCell(a)
+		index[bucket] = append(index[bucket], profileSpan{a, b, e})
+	}
+	for _, e := range s.Entities {
+		if e == nil || e.Construction || e.Kind != EntityLine && e.Kind != EntityArc && e.Kind != EntityCircle && e.Kind != EntitySpline {
+			continue
+		}
+		p := s.profilePolyline(e)
+		if e.IsClosed() && len(p) > 1 {
+			p = append(p, p[0])
+		}
+		for i := 1; i < len(p); i++ {
+			add(p[i-1], p[i], e)
+			add(p[i], p[i-1], e)
+		}
+	}
+	return index
+}
+
+func (index spanIndex) owner(a, b Vec2) *Entity {
+	key := spanCell(a)
+	var owner *Entity
+	for dx := int64(-1); dx <= 1; dx++ {
+		for dy := int64(-1); dy <= 1; dy++ {
+			for _, seg := range index[[2]int64{key[0] + dx, key[1] + dy}] {
+				if seg.a.Dist(a) > profileVertexTol || seg.b.Dist(b) > profileVertexTol {
+					continue
+				}
+				if owner != nil && owner != seg.owner {
+					return nil
+				}
+				owner = seg.owner
+			}
+		}
+	}
+	return owner
+}
+
+// Only fully traced simple loops get entity-based IDs. Ambiguous or split
+// boundaries retain the generic grouping and cannot inherit another ID.
+func (index spanIndex) groups(loop []Vec2) ([][]int, []*Entity) {
+	if len(index) == 0 {
+		return nil, nil
+	}
+	var groups [][]int
+	var sources []*Entity
+	for i, p := range loop {
+		src := index.owner(p, loop[(i+1)%len(loop)])
+		if src == nil {
+			return nil, nil
+		}
+		if n := len(groups); n == 0 || sources[n-1] != src {
+			groups = append(groups, []int{i})
+			sources = append(sources, src)
+		} else {
+			groups[n-1] = append(groups[n-1], i)
+		}
+	}
+	if n := len(groups); n > 1 && sources[0] == sources[n-1] {
+		groups[0] = append(groups[n-1], groups[0]...)
+		groups, sources = groups[:n-1], sources[:n-1]
+	}
+	seen := make(map[*Entity]bool)
+	for _, src := range sources {
+		if seen[src] {
+			return nil, nil
+		}
+		seen[src] = true
+	}
+	return groups, sources
+}

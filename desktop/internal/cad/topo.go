@@ -25,14 +25,18 @@ const (
 
 // FaceSurface carries analytic surface metadata and feature lineage for a FaceID.
 type FaceSurface struct {
-	ID        TopoID      `json:"id"`
-	FeatureID string      `json:"featureId"`
-	Kind      SurfaceKind `json:"kind"`
-	Origin    Vec3        `json:"origin"`
-	Normal    Vec3        `json:"normal"` // Plane normal, or Cylinder/Cone axis direction
-	Radius    float64     `json:"radius,omitempty"`
-	HalfAngle float64     `json:"halfAngle,omitempty"`
-	Planar    bool        `json:"planar"`
+	// Source markers on the generated mesh, retained through face splits.
+	// A sampled spline is never proven circular by a chord fit alone.
+	splineWall bool
+	profileCap bool
+	ID         TopoID      `json:"id"`
+	FeatureID  string      `json:"featureId"`
+	Kind       SurfaceKind `json:"kind"`
+	Origin     Vec3        `json:"origin"`
+	Normal     Vec3        `json:"normal"` // Plane normal, or Cylinder/Cone axis direction
+	Radius     float64     `json:"radius,omitempty"`
+	HalfAngle  float64     `json:"halfAngle,omitempty"`
+	Planar     bool        `json:"planar"`
 }
 
 // FaceGroup describes a contiguous range of triangles belonging to one logical B-Rep face.
@@ -626,6 +630,12 @@ func extractLogicalEdges(m *Mesh, tris []Tri, faceIDs []TopoID) ([]EdgeGroup, []
 				}
 			}
 			kind, center, norm, radius := classifyCurve(pts)
+			first, second := m.Faces[pk.f1], m.Faces[pk.f2]
+			if first.splineWall && second.profileCap || second.splineWall && first.profileCap {
+				kind, center, norm, radius = "polyline", Vec3{}, Vec3{}, 0
+			} else if k, c, axis, r, ok := cylinderRim(pts, first, second); ok {
+				kind, center, norm, radius = k, c, axis, r
+			}
 			var featID string
 			if sf, ok := m.Faces[pk.f1]; ok {
 				featID = sf.FeatureID

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -64,61 +65,69 @@ type DimensionInput struct {
 
 // FeatureInput describes a feature to add, edit, or preview.
 type FeatureInput struct {
-	EditID           string        `json:"editId,omitempty"`
-	Kind             string        `json:"kind"`
-	SketchID         string        `json:"sketchId"`
-	Op               string        `json:"op"`
-	Depth            float64       `json:"depth"`
-	Depth2           float64       `json:"depth2,omitempty"`
-	Reverse          bool          `json:"reverse"`
-	Midplane         bool          `json:"midplane"`
-	Both             bool          `json:"both"`
-	Through          bool          `json:"through"`
-	EndCondition     string        `json:"endCondition,omitempty"`
-	Thin             bool          `json:"thin,omitempty"`
-	ThinType         string        `json:"thinType,omitempty"`
-	ThinThickness    float64       `json:"thinThickness,omitempty"`
-	DraftOutward     bool          `json:"draftOutward,omitempty"`
-	Angle            float64       `json:"angle"`
-	Angle2           float64       `json:"angle2,omitempty"`
-	Axis             string        `json:"axis"`
-	AxisEntityID     string        `json:"axisEntityId,omitempty"`
-	Diameter         float64       `json:"diameter"`
-	Counterbore      float64       `json:"counterbore"`
-	CounterboreDepth float64       `json:"counterboreDepth"`
-	Countersink      float64       `json:"countersink"`
-	CountersinkAngle float64       `json:"countersinkAngle"`
-	HoleType         string        `json:"holeType,omitempty"`
-	HoleStandard     string        `json:"holeStandard,omitempty"`
-	HoleSize         string        `json:"holeSize,omitempty"`
-	SourceFeature    string        `json:"sourceFeature"`
-	Count            int           `json:"count"`
-	Count2           int           `json:"count2,omitempty"`
-	Spacing          cad.Vec3      `json:"spacing"`
-	Spacing2         cad.Vec3      `json:"spacing2,omitempty"`
-	Distance         float64       `json:"distance"`
-	Distance2        float64       `json:"distance2,omitempty"`
-	Radius           float64       `json:"radius"`
-	Edges            []cad.EdgeRef `json:"edges"`
-	Draft            float64       `json:"draft"`
-	Draft2           float64       `json:"draft2,omitempty"`
-	Thickness        float64       `json:"thickness"`
-	Faces            []cad.FaceRef `json:"faces"`
-	TargetFaces      []cad.FaceRef `json:"targetFaces,omitempty"`
-	PathSketchID     string        `json:"pathSketchId"`
-	SecondSketchID   string        `json:"secondSketchId"`
-	ProfileSketchIDs []string      `json:"profileSketchIds,omitempty"`
-	GuideSketchIDs   []string      `json:"guideSketchIds,omitempty"`
-	TwistDeg         float64       `json:"twistDeg,omitempty"`
-	MirrorPlane      string        `json:"mirrorPlane"`
-	MirrorPlaneFace  *cad.FaceRef  `json:"mirrorPlaneFace,omitempty"`
-	Merge            bool          `json:"merge"`
-	ScaleFactor      float64       `json:"scaleFactor"`
-	AxisRef          *cad.EdgeRef  `json:"axisRef,omitempty"`
-	TangentProp      bool          `json:"tangentProp,omitempty"`
-	CombineOp        string        `json:"combineOp,omitempty"`
-	RefPlaneID       string        `json:"refPlaneId,omitempty"`
-	RefAxisID        string        `json:"refAxisId,omitempty"`
+	TrimPlane        string         `json:"trimPlane,omitempty"`
+	TrimOffset       float64        `json:"trimOffset,omitempty"`
+	Sheet            *cad.SheetSpec `json:"sheet,omitempty"`
+	EditID           string         `json:"editId,omitempty"`
+	Kind             string         `json:"kind"`
+	SketchID         string         `json:"sketchId"`
+	Op               string         `json:"op"`
+	Depth            float64        `json:"depth"`
+	Depth2           float64        `json:"depth2,omitempty"`
+	Reverse          bool           `json:"reverse"`
+	Midplane         bool           `json:"midplane"`
+	Both             bool           `json:"both"`
+	Through          bool           `json:"through"`
+	EndCondition     string         `json:"endCondition,omitempty"`
+	Thin             bool           `json:"thin,omitempty"`
+	ThinType         string         `json:"thinType,omitempty"`
+	ThinThickness    float64        `json:"thinThickness,omitempty"`
+	DraftOutward     bool           `json:"draftOutward,omitempty"`
+	Angle            float64        `json:"angle"`
+	Angle2           float64        `json:"angle2,omitempty"`
+	Axis             string         `json:"axis"`
+	AxisEntityID     string         `json:"axisEntityId,omitempty"`
+	Diameter         float64        `json:"diameter"`
+	Counterbore      float64        `json:"counterbore"`
+	CounterboreDepth float64        `json:"counterboreDepth"`
+	Countersink      float64        `json:"countersink"`
+	CountersinkAngle float64        `json:"countersinkAngle"`
+	DrillPointAngle  *float64       `json:"drillPointAngle,omitempty"`
+	HoleType         string         `json:"holeType,omitempty"`
+	HoleStandard     string         `json:"holeStandard,omitempty"`
+	HoleSize         string         `json:"holeSize,omitempty"`
+	SourceFeature    string         `json:"sourceFeature"`
+	Count            int            `json:"count"`
+	Count2           int            `json:"count2,omitempty"`
+	Spacing          cad.Vec3       `json:"spacing"`
+	Spacing2         cad.Vec3       `json:"spacing2,omitempty"`
+	Distance         float64        `json:"distance"`
+	ChamferAngle     float64        `json:"chamferAngle,omitempty"`
+	ShellOutward     bool           `json:"shellOutward,omitempty"`
+	Distance2        float64        `json:"distance2,omitempty"`
+	Radius           float64        `json:"radius"`
+	Edges            []cad.EdgeRef  `json:"edges"`
+	Draft            float64        `json:"draft"`
+	Draft2           float64        `json:"draft2,omitempty"`
+	Thickness        float64        `json:"thickness"`
+	Faces            []cad.FaceRef  `json:"faces"`
+	TargetFaces      []cad.FaceRef  `json:"targetFaces,omitempty"`
+	BendRadius       float64        `json:"bendRadius,omitempty"`
+	PathSketchID     string         `json:"pathSketchId"`
+	SecondSketchID   string         `json:"secondSketchId"`
+	Ruled            bool           `json:"ruled,omitempty"`
+	ProfileSketchIDs []string       `json:"profileSketchIds,omitempty"`
+	GuideSketchIDs   []string       `json:"guideSketchIds,omitempty"`
+	TwistDeg         float64        `json:"twistDeg,omitempty"`
+	MirrorPlane      string         `json:"mirrorPlane"`
+	MirrorPlaneFace  *cad.FaceRef   `json:"mirrorPlaneFace,omitempty"`
+	Merge            bool           `json:"merge"`
+	ScaleFactor      float64        `json:"scaleFactor"`
+	AxisRef          *cad.EdgeRef   `json:"axisRef,omitempty"`
+	TangentProp      bool           `json:"tangentProp,omitempty"`
+	CombineOp        string         `json:"combineOp,omitempty"`
+	RefPlaneID       string         `json:"refPlaneId,omitempty"`
+	RefAxisID        string         `json:"refAxisId,omitempty"`
 }
 
 // FaceGroupView describes a logical B-Rep face group on a tessellated body.
@@ -156,6 +165,7 @@ type EdgeGroupView struct {
 
 // BodyView is one solid, tessellated with logical face/edge groups for the viewport.
 type BodyView struct {
+	Surface    *SurfaceInfo    `json:"surface,omitempty"`
 	ID         string          `json:"id"`
 	Name       string          `json:"name,omitempty"`
 	FeatureID  string          `json:"featureId,omitempty"`
@@ -174,24 +184,25 @@ type BodyView struct {
 
 // SketchView is a sketch as the page draws and edits it.
 type SketchView struct {
-	SupportError   string            `json:"supportError,omitempty"`
-	SupportRef     *cad.SupportRef   `json:"supportRef,omitempty"`
-	ID             string            `json:"id"`
-	Name           string            `json:"name"`
-	Support        string            `json:"support"`
-	Plane          cad.Plane         `json:"plane"`
-	Entities       []*cad.Entity     `json:"entities"`
-	Constraints    []*cad.Constraint `json:"constraints"`
-	Solved         bool              `json:"solved"`
-	Dof            int               `json:"dof"`
-	Status         string            `json:"status"`
-	Consumed       bool              `json:"consumed"`
-	Visible        bool              `json:"visible"`
-	ConflictingIDs []string          `json:"conflictingIds,omitempty"`
-	RedundantIDs   []string          `json:"redundantIds,omitempty"`
-	EntityStates   map[string]string `json:"entityStates,omitempty"`
-	RegionTris     []float64         `json:"regionTris,omitempty"`
-	Message        string            `json:"message"`
+	Corners        []cad.SketchCorner `json:"corners,omitempty"`
+	SupportError   string             `json:"supportError,omitempty"`
+	SupportRef     *cad.SupportRef    `json:"supportRef,omitempty"`
+	ID             string             `json:"id"`
+	Name           string             `json:"name"`
+	Support        string             `json:"support"`
+	Plane          cad.Plane          `json:"plane"`
+	Entities       []*cad.Entity      `json:"entities"`
+	Constraints    []*cad.Constraint  `json:"constraints"`
+	Solved         bool               `json:"solved"`
+	Dof            int                `json:"dof"`
+	Status         string             `json:"status"`
+	Consumed       bool               `json:"consumed"`
+	Visible        bool               `json:"visible"`
+	ConflictingIDs []string           `json:"conflictingIds,omitempty"`
+	RedundantIDs   []string           `json:"redundantIds,omitempty"`
+	EntityStates   map[string]string  `json:"entityStates,omitempty"`
+	RegionTris     []float64          `json:"regionTris,omitempty"`
+	Message        string             `json:"message"`
 }
 
 // RefPlaneView describes a user-created reference plane.
@@ -272,10 +283,14 @@ type FeatureDetail struct {
 
 // FeaturePreview is the non-mutating live preview mesh for PropertyManager.
 type FeaturePreview struct {
-	Bodies   []BodyView `json:"bodies"`
-	Op       string     `json:"op"`
-	Error    string     `json:"error,omitempty"`
-	Warnings []string   `json:"warnings,omitempty"`
+	Pipe        *cad.PipeInfo    `json:"pipe,omitempty"`
+	DetailEdges int              `json:"detailEdges,omitempty"`
+	Hole        *cad.HoleSection `json:"hole,omitempty"`
+	Flat        *cad.FlatPattern `json:"flat,omitempty"`
+	Bodies      []BodyView       `json:"bodies"`
+	Op          string           `json:"op"`
+	Error       string           `json:"error,omitempty"`
+	Warnings    []string         `json:"warnings,omitempty"`
 }
 
 // CheckGeometryResult reports solid B-Rep/mesh health across built bodies.
@@ -291,29 +306,32 @@ type CheckGeometryResult struct {
 
 // MeasureRef identifies a picked item for Evaluate -> Measure.
 type MeasureRef struct {
-	Kind   string      `json:"kind"`
-	ID     string      `json:"id,omitempty"`
-	Point  cad.Vec3    `json:"point,omitempty"`
-	Normal cad.Vec3    `json:"normal,omitempty"`
-	Edge   cad.EdgeRef `json:"edge,omitempty"`
-	Face   cad.FaceRef `json:"face,omitempty"`
-	Area   float64     `json:"area,omitempty"`
-	Radius float64     `json:"radius,omitempty"`
+	ComponentID string      `json:"componentId,omitempty"`
+	Mode        string      `json:"mode,omitempty"`
+	Kind        string      `json:"kind"`
+	ID          string      `json:"id,omitempty"`
+	Point       cad.Vec3    `json:"point,omitempty"`
+	Normal      cad.Vec3    `json:"normal,omitempty"`
+	Edge        cad.EdgeRef `json:"edge,omitempty"`
+	Face        cad.FaceRef `json:"face,omitempty"`
+	Area        float64     `json:"area,omitempty"`
+	Radius      float64     `json:"radius,omitempty"`
 }
 
 // MeasureResult summarizes a measurement between 1 or 2 geometric entities.
 type MeasureResult struct {
-	Kind     string   `json:"kind"`
-	Distance float64  `json:"distance,omitempty"`
-	Dx       float64  `json:"dx,omitempty"`
-	Dy       float64  `json:"dy,omitempty"`
-	Dz       float64  `json:"dz,omitempty"`
-	Angle    float64  `json:"angle,omitempty"`
-	Area     float64  `json:"area,omitempty"`
-	Length   float64  `json:"length,omitempty"`
-	Radius   float64  `json:"radius,omitempty"`
-	Center   cad.Vec3 `json:"center,omitempty"`
-	Label    string   `json:"label"`
+	Closest  []cad.Vec3 `json:"closest,omitempty"`
+	Kind     string     `json:"kind"`
+	Distance float64    `json:"distance,omitempty"`
+	Dx       float64    `json:"dx,omitempty"`
+	Dy       float64    `json:"dy,omitempty"`
+	Dz       float64    `json:"dz,omitempty"`
+	Angle    float64    `json:"angle,omitempty"`
+	Area     float64    `json:"area,omitempty"`
+	Length   float64    `json:"length,omitempty"`
+	Radius   float64    `json:"radius,omitempty"`
+	Center   cad.Vec3   `json:"center,omitempty"`
+	Label    string     `json:"label"`
 }
 
 // MassResult summarizes solid mass properties across all bodies.
@@ -332,44 +350,47 @@ type MassResult struct {
 
 // Snapshot is everything the page needs to draw the whole window.
 type Snapshot struct {
-	Rebuild        *cad.RebuildStats    `json:"rebuild,omitempty"`
-	Design         *cad.DesignState     `json:"design,omitempty"`
-	Imported       *ImportedView        `json:"imported,omitempty"`
-	ExactAvailable bool                 `json:"exactAvailable,omitempty"`
-	Revision       int                  `json:"revision"`
-	BodyRev        int                  `json:"bodyRev"`
-	SketchRev      int                  `json:"sketchRev"`
-	BodiesOmitted  bool                 `json:"bodiesOmitted,omitempty"`
-	Title          string               `json:"title"`
-	Path           string               `json:"path"`
-	Units          string               `json:"units"`
-	Dirty          bool                 `json:"dirty"`
-	CanUndo        bool                 `json:"canUndo"`
-	CanRedo        bool                 `json:"canRedo"`
-	Mode           string               `json:"mode"`
-	SketchID       string               `json:"sketchId"`
-	Sketch         *SketchView          `json:"sketch"`
-	Sketches       []SketchView         `json:"sketches"`
-	Features       []cad.FeatureSummary `json:"features"`
-	FeatureDetails []FeatureDetail      `json:"featureDetails,omitempty"`
-	Bodies         []BodyView           `json:"bodies"`
-	RefPlanes      []RefPlaneView       `json:"refPlanes,omitempty"`
-	RefAxes        []RefAxisView        `json:"refAxes,omitempty"`
-	HiddenIDs      []string             `json:"hiddenIds,omitempty"`
-	RollbackIndex  int                  `json:"rollbackIndex"`
-	RollbackAfter  string               `json:"rollbackAfter,omitempty"`
-	Volume         float64              `json:"volume"`
-	Warnings       []string             `json:"warnings"`
-	Message        string               `json:"message"`
-	Created        string               `json:"created"`
-	UndoLabel      string               `json:"undoLabel"`
-	RedoLabel      string               `json:"redoLabel"`
-	Platform       string               `json:"platform"`
-	DocID          string               `json:"docId"`
-	DocType        string               `json:"docType"` // "part" | "assembly" | "drawing"
-	Tabs           []DocTabSummary      `json:"tabs"`
-	Assembly       *AssemblyView        `json:"assembly,omitempty"`
-	Drawing        *DrawingSheetView    `json:"drawing,omitempty"`
+	Surfaces        []BodyView             `json:"surfaces,omitempty"`
+	Rebuild         *cad.RebuildStats      `json:"rebuild,omitempty"`
+	Design          *cad.DesignState       `json:"design,omitempty"`
+	Imported        *ImportedView          `json:"imported,omitempty"`
+	ExactAvailable  bool                   `json:"exactAvailable,omitempty"`
+	Revision        int                    `json:"revision"`
+	BodyRev         int                    `json:"bodyRev"`
+	SketchRev       int                    `json:"sketchRev"`
+	BodiesOmitted   bool                   `json:"bodiesOmitted,omitempty"`
+	Title           string                 `json:"title"`
+	Path            string                 `json:"path"`
+	Units           string                 `json:"units"`
+	Dirty           bool                   `json:"dirty"`
+	CanUndo         bool                   `json:"canUndo"`
+	CanRedo         bool                   `json:"canRedo"`
+	Mode            string                 `json:"mode"`
+	SketchID        string                 `json:"sketchId"`
+	Sketch          *SketchView            `json:"sketch"`
+	Sketches        []SketchView           `json:"sketches"`
+	Features        []cad.FeatureSummary   `json:"features"`
+	FeatureDetails  []FeatureDetail        `json:"featureDetails,omitempty"`
+	Bodies          []BodyView             `json:"bodies"`
+	ModelDimensions []cad.ModelMeasurement `json:"modelDimensions,omitempty"`
+	Datums          []DatumView            `json:"datums,omitempty"`
+	RefPlanes       []RefPlaneView         `json:"refPlanes,omitempty"`
+	RefAxes         []RefAxisView          `json:"refAxes,omitempty"`
+	HiddenIDs       []string               `json:"hiddenIds,omitempty"`
+	RollbackIndex   int                    `json:"rollbackIndex"`
+	RollbackAfter   string                 `json:"rollbackAfter,omitempty"`
+	Volume          float64                `json:"volume"`
+	Warnings        []string               `json:"warnings"`
+	Message         string                 `json:"message"`
+	Created         string                 `json:"created"`
+	UndoLabel       string                 `json:"undoLabel"`
+	RedoLabel       string                 `json:"redoLabel"`
+	Platform        string                 `json:"platform"`
+	DocID           string                 `json:"docId"`
+	DocType         string                 `json:"docType"` // "part" | "assembly" | "drawing"
+	Tabs            []DocTabSummary        `json:"tabs"`
+	Assembly        *AssemblyView          `json:"assembly,omitempty"`
+	Drawing         *DrawingSheetView      `json:"drawing,omitempty"`
 }
 
 type undoFrame struct {
@@ -637,6 +658,9 @@ func (s *Solid) SaveAs() (string, error) {
 
 // SavePath writes the active document (.osd, .osa, or .osdrw) to path.
 func (s *Solid) SavePath(path string) error {
+	if exchangeFormat(path) != "" {
+		return fmt.Errorf("请使用 openSolid 文档扩展名保存。写入 STEP 或 IGES 请使用导出")
+	}
 	s.mu.Lock()
 	t := s.ws.activeTab()
 	if other := s.ws.findTabByPath(path); other != nil && other != t {
@@ -676,9 +700,9 @@ func (s *Solid) SavePath(path string) error {
 	if !sameFilePath(previousPath, path) && (t.kind == DocKindPart || t.kind == DocKindAssembly) {
 		for _, other := range s.ws.tabs {
 			changed := false
-			if t.kind == DocKindPart && other.asmDoc != nil {
+			if other.asmDoc != nil && other != t {
 				for _, c := range other.asmDoc.Components {
-					if c.SourceDocID == t.id || sameFilePath(c.SourcePath, previousPath) {
+					if (c.EmbeddedAssembly != nil) == (t.kind == DocKindAssembly) && (c.SourceDocID == t.id || sameFilePath(c.SourcePath, previousPath)) {
 						c.SourceDocID, c.SourcePath = t.id, path
 						changed = true
 					}
@@ -687,9 +711,9 @@ func (s *Solid) SavePath(path string) error {
 			if other.drwDoc != nil {
 				for _, sh := range other.drwDoc.Sheets {
 					for _, v := range sh.Views {
-						if t.kind == DocKindPart && v.EmbeddedAssembly != nil {
+						if v.EmbeddedAssembly != nil {
 							for _, c := range v.EmbeddedAssembly.Components {
-								if c.SourceDocID == t.id || sameFilePath(c.SourcePath, previousPath) {
+								if (c.EmbeddedAssembly != nil) == (t.kind == DocKindAssembly) && (c.SourceDocID == t.id || sameFilePath(c.SourcePath, previousPath)) {
 									c.SourceDocID, c.SourcePath = t.id, path
 									changed = true
 								}
@@ -719,16 +743,35 @@ func (s *Solid) ExportSTL() (string, error) {
 
 // ExportFile asks for a path and exports the active part, assembly, or drawing in the requested format.
 func (s *Solid) ExportFile(format string) (string, error) {
+	return s.ExportFileInFrame(format, "")
+}
+func (s *Solid) ExportFileInFrame(format, frameID string) (string, error) {
 	s.mu.Lock()
 	t := s.ws.activeTab()
 	kind := t.kind
 	title := t.title()
+	target := exportTarget{frameID: frameID, id: t.id, rev: t.rev}
+	if err := target.validate(t); err != nil {
+		s.mu.Unlock()
+		return "", err
+	}
 	hasBodies := false
 	switch kind {
 	case DocKindPart:
-		hasBodies = t.partBuild != nil && len(t.partBuild.Bodies) > 0
+		hasBodies = t.partBuild != nil && (len(t.partBuild.Bodies) > 0 || (format == "step-exact" || format == "iges") && len(t.partBuild.Surfaces) > 0)
 		title = strings.TrimSuffix(title, ".osd")
+		if frameID != "" {
+			if _, err := t.partDoc.ResolveFrame(t.partBuild, frameID); err != nil {
+				s.mu.Unlock()
+				return "", err
+			}
+			title += "-" + frameID
+		}
 	case DocKindAssembly:
+		if format == "iges" {
+			s.mu.Unlock()
+			return "", fmt.Errorf("装配精确交换请选择 STEP")
+		}
 		hasBodies = t.asmBuild != nil && len(t.asmBuild.Components) > 0
 		title = strings.TrimSuffix(title, ".osa")
 	}
@@ -752,6 +795,18 @@ func (s *Solid) ExportFile(format string) (string, error) {
 		ext = "stl"
 	}
 	exportFormat := ext
+	if ext == "flat-dxf" {
+		ext = "dxf"
+		title += "-展开"
+	}
+	if ext == "bend-csv" {
+		ext = "csv"
+		title += "-折弯表"
+	}
+	if ext == "pmi-csv" {
+		ext = "csv"
+		title += "-检验尺寸"
+	}
 	if ext == "design-csv" {
 		ext = "csv"
 	}
@@ -768,7 +823,7 @@ func (s *Solid) ExportFile(format string) (string, error) {
 	if err != nil || path == "" {
 		return "", err
 	}
-	if err := s.ExportPath(exportFormat, path); err != nil {
+	if err := s.exportPathTo(exportFormat, path, target); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -781,7 +836,19 @@ func (s *Solid) ExportSTLPath(path string) error {
 
 // ExportPath exports the active part/assembly ("stl", "obj", "3mf", "step") or drawing ("pdf", "svg", "dxf") to path.
 func (s *Solid) ExportPath(format, path string) error {
+	return s.exportPathTo(format, path, exportTarget{})
+}
+func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 	ext := strings.ToLower(strings.TrimPrefix(format, "."))
+	if target.frameID != "" && (ext == "flat-dxf" || ext == "bend-csv" || ext == "design-csv" || ext == "pmi-csv") {
+		return fmt.Errorf("该格式不使用三维输出坐标系")
+	}
+	if ext == "flat-dxf" || ext == "bend-csv" {
+		return s.exportSheet(ext, path, target)
+	}
+	if ext == "pmi-csv" {
+		return s.exportInspection(path, target)
+	}
 	if ext == "design-csv" {
 		data, err := s.DesignTableCSV()
 		if err != nil {
@@ -790,12 +857,16 @@ func (s *Solid) ExportPath(format, path string) error {
 		return replaceFile(path, func(f *os.File) error { _, err := f.WriteString(data); return err })
 	}
 	if ext == "step-exact" || ext == "iges" {
-		_, err := s.exportExact(ext, path)
+		_, err := s.exportExactTo(ext, path, target)
 		return err
 	}
 	s.mu.Lock()
 	t := s.ws.activeTab()
 	kind := t.kind
+	if err := target.validate(t); err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	if kind == DocKindDrawing {
 		s.mu.Unlock()
 		return s.ExportDrawingPath(ext, path)
@@ -816,6 +887,13 @@ func (s *Solid) ExportPath(format, path string) error {
 			return err
 		}
 		bodies := t.partBuild.Bodies
+		if target.frameID != "" {
+			frame, err := t.partDoc.ResolveFrame(t.partBuild, target.frameID)
+			if err != nil {
+				return err
+			}
+			bodies = cad.BodiesInFrame(bodies, frame)
+		}
 		switch ext {
 		case "", "stl":
 			merged := &cad.Mesh{}
@@ -1002,7 +1080,18 @@ func (s *Solid) BeginSketchOnPlane(support SketchSupportInput) (Snapshot, error)
 	var pl cad.Plane
 	var supportName string
 	var supRef *cad.SupportRef
+	if support.Kind == "standard" && t.partDoc.RefFrameByID(support.ID) != nil {
+		support.Kind = "refFrame"
+	}
 	switch support.Kind {
+	case "refFrame":
+		pl, err = t.partDoc.ResolveFrame(t.partBuild, support.ID)
+		if err != nil {
+			s.mu.Unlock()
+			return Snapshot{}, err
+		}
+		supportName = t.partDoc.RefFrameByID(support.ID).Name + " · XY"
+		supRef = &cad.SupportRef{Kind: "refFrame", ID: support.ID}
 	case "face":
 		if support.TopoID != "" {
 			if t.partBuild == nil {
@@ -1221,8 +1310,6 @@ func (s *Solid) AddEntityEx(in EntityInput, rels []RelationInput) (Snapshot, err
 		s.mu.Unlock()
 		return snap, err
 	}
-	t.pushUndoRaw(string(beforeRaw), "绘制"+kindLabel(in.Kind))
-	sk = t.partDoc.Sketch(t.editID)
 	sk.Entities = append(sk.Entities, e)
 	for _, r := range rels {
 		kind := cad.ConstraintKind(r.Kind)
@@ -1231,7 +1318,15 @@ func (s *Solid) AddEntityEx(in EntityInput, rels []RelationInput) (Snapshot, err
 		}
 		sk.Constraints = append(sk.Constraints, buildRelationConstraint(t.partDoc, e.ID, r))
 	}
-	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	res := cad.Solve(sk, cad.SolveOptions{})
+	if !res.Solved && len(sk.Corners) > 0 {
+		t.loadDocJSON(string(beforeRaw))
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("自动关系与已有拐角冲突，%s", res.Message)
+	}
+	t.pushUndoRaw(string(beforeRaw), "绘制"+kindLabel(in.Kind))
+	t.solve = res
 	t.syncDirty()
 	t.created = e.ID
 	t.rev++
@@ -1287,8 +1382,8 @@ func buildEntity(doc *cad.Document, in EntityInput) (*cad.Entity, error) {
 		e.Pts = []cad.Vec2{in.Pts[0]}
 		e.Rx, e.Ry, e.Rotation = in.Rx, in.Ry, in.Rotation
 	case cad.EntitySpline:
-		if len(in.Pts) < 2 {
-			return nil, fmt.Errorf("样条至少需要两个控制点")
+		if _, err := cad.SplineBezierSpans(in.Pts, in.Closed); err != nil {
+			return nil, err
 		}
 		e.Pts = append([]cad.Vec2{}, in.Pts...)
 	case cad.EntityText:
@@ -1611,6 +1706,13 @@ func (s *Solid) changeSketch(label string, changesReferences bool, fn sketchMuta
 	if err == nil {
 		err = sk.ValidateProjectionEdit(protected)
 	}
+	var res cad.SolveResult
+	if err == nil {
+		res = cad.Solve(sk, cad.SolveOptions{})
+		if !res.Solved && len(sk.Corners) > 0 {
+			err = fmt.Errorf("修改与拐角约束冲突，%s", res.Message)
+		}
+	}
 	if err != nil {
 		t.loadDocJSON(string(beforeRaw))
 		snap := s.snapshot(true)
@@ -1618,8 +1720,7 @@ func (s *Solid) changeSketch(label string, changesReferences bool, fn sketchMuta
 		return snap, err
 	}
 	t.pushUndoRaw(string(beforeRaw), label)
-	sk = t.partDoc.Sketch(t.editID)
-	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	t.solve = res
 	t.syncDirty()
 	t.rev++
 	t.sketchRev++
@@ -1702,26 +1803,6 @@ func (s *Solid) MirrorSketch(entityIDs []string, axisID string, copy bool) (Snap
 			return "", err
 		}
 		return fmt.Sprintf("已镜像 %d 个实体", len(ids)), nil
-	})
-}
-
-// SketchFillet adds a tangent corner arc between two intersecting lines.
-func (s *Solid) SketchFillet(idA, idB string, radius float64) (Snapshot, error) {
-	return s.mutateActiveSketch("草图圆角", func(doc *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
-		if _, err := cad.SketchFillet(sk, idA, idB, radius, doc.NewID); err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("已创建草图圆角 R%.2f", radius), nil
-	})
-}
-
-// SketchChamfer adds a chamfer line between two intersecting lines.
-func (s *Solid) SketchChamfer(idA, idB string, d1, d2 float64) (Snapshot, error) {
-	return s.mutateActiveSketch("草图倒角", func(doc *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
-		if _, err := cad.SketchChamfer(sk, idA, idB, d1, d2, doc.NewID); err != nil {
-			return "", err
-		}
-		return "已创建草图倒角", nil
 	})
 }
 
@@ -1844,68 +1925,46 @@ func (s *Solid) DeleteEntities(ids []string) Snapshot {
 		s.mu.Unlock()
 		return snap
 	}
-	t.pushUndo("删除草图实体")
+	trial := sk.Clone()
 	removed := 0
 	for _, id := range ids {
-		if sk.RemoveEntity(id) {
+		if trial.RemoveEntity(id) {
 			removed++
 		}
 	}
 	if removed == 0 {
-		t.undo = t.undo[:len(t.undo)-1]
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap
 	}
-	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	res := cad.Solve(trial, cad.SolveOptions{})
+	if !res.Solved && len(sk.Corners) > 0 {
+		snap := s.snapshot(true)
+		snap.Message = "删除后无法恢复拐角，" + res.Message
+		s.mu.Unlock()
+		return snap
+	}
+	t.pushUndo("删除草图实体")
+	restored := len(sk.Corners) - len(trial.Corners)
+	*sk, t.solve = *trial, res
 	t.syncDirty()
 	t.rev++
 	t.sketchRev++
 	t.last = fmt.Sprintf("已删除 %d 个草图实体", removed)
+	if restored > 0 {
+		t.last += fmt.Sprintf("，已还原 %d 处拐角", restored)
+	}
 	return s.unlockAndNotify(true)
 }
 
-// DeleteConstraint removes a relation or dimension.
+// DeleteConstraint is the single-item shortcut for an atomic repair.
 func (s *Solid) DeleteConstraint(id string) Snapshot {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
+	snap, err := s.ApplySketchRepair([]cad.ConstraintRepair{{ID: id, Action: "remove"}}, "", 0)
 	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap
+		snap = s.State()
+		snap.Message = err.Error()
 	}
-	sk := t.partDoc.Sketch(t.editID)
-	if sk == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap
-	}
-	found := false
-	for _, c := range sk.Constraints {
-		if c.ID == id {
-			found = true
-			break
-		}
-	}
-	if !found {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap
-	}
-	t.pushUndo("删除约束")
-	kept := sk.Constraints[:0]
-	for _, c := range sk.Constraints {
-		if c.ID != id {
-			kept = append(kept, c)
-		}
-	}
-	sk.Constraints = kept
-	t.solve = cad.Solve(sk, cad.SolveOptions{})
-	t.syncDirty()
-	t.rev++
-	t.sketchRev++
-	t.last = "已删除约束"
-	return s.unlockAndNotify(true)
+	return snap
 }
 
 // AddRelation adds a geometric relation between selected sketch items.
@@ -1931,20 +1990,22 @@ func (s *Solid) AddRelation(in RelationInput) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("不支持的几何关系")
 	}
-	beforeSk, _ := json.Marshal(sk)
-	t.pushUndo("添加" + relationLabel(kind) + "关系")
-	c := buildRelationConstraint(t.partDoc, "", in)
-	sk.Constraints = append(sk.Constraints, c)
-	res := cad.Solve(sk, cad.SolveOptions{})
+	trial, seq := sk.Clone(), cad.Document{NextID: t.partDoc.NextID}
+	c := buildRelationConstraint(&seq, "", in)
+	trial.Constraints = append(trial.Constraints, c)
+	res := cad.Solve(trial, cad.SolveOptions{})
 	if !res.Solved {
-		_ = json.Unmarshal(beforeSk, sk)
-		t.undo = t.undo[:len(t.undo)-1]
-		t.solve = cad.Solve(sk, cad.SolveOptions{})
-		t.last = "该关系与现有约束冲突"
 		snap := s.snapshot(true)
 		s.mu.Unlock()
-		return snap, fmt.Errorf("该关系与现有约束冲突")
+		return snap, fmt.Errorf("该关系与现有约束冲突，%s", res.Message)
 	}
+	if err := sk.CheckCornerProfile(trial); err != nil {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, err
+	}
+	t.pushUndo("添加" + relationLabel(kind) + "关系")
+	*sk, t.partDoc.NextID, t.created = *trial, seq.NextID, c.ID
 	t.solve = res
 	t.syncDirty()
 	t.rev++
@@ -2002,47 +2063,115 @@ func (s *Solid) AddDimension(in DimensionInput) (Snapshot, error) {
 		return snap, err
 	}
 	sk := t.partDoc.Sketch(t.editID)
-	if sk == nil {
+	trial, seq := sk.Clone(), cad.Document{NextID: t.partDoc.NextID}
+	c, res, err := addSketchDimension(&seq, trial, in)
+	if err == nil {
+		err = sk.CheckCornerProfile(trial)
+	}
+	if err != nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
-		return snap, fmt.Errorf("请先开始或编辑草图")
+		return snap, err
+	}
+	t.pushUndo("添加尺寸")
+	*sk, t.solve, t.created, t.partDoc.NextID = *trial, res, c.ID, seq.NextID
+	t.syncDirty()
+	t.rev++
+	t.sketchRev++
+	t.last = "已添加尺寸 " + formatDimension(c.Kind, in.Value)
+	return s.unlockAndNotify(true), nil
+}
+
+func addSketchDimension(d *cad.Document, sk *cad.Sketch, in DimensionInput) (*cad.Constraint, cad.SolveResult, error) {
+	var empty cad.SolveResult
+	if sk == nil {
+		return nil, empty, fmt.Errorf("请先开始或编辑草图")
 	}
 	kind := cad.ConstraintKind(in.Kind)
 	switch kind {
 	case cad.Distance, cad.Radius, cad.Diameter, cad.AngleRel, cad.ArcLength:
 	default:
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("不支持的尺寸类型")
+		return nil, empty, fmt.Errorf("不支持的尺寸类型")
 	}
-	if in.Value <= 0 {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("尺寸值必须大于 0")
+	if in.Value <= 0 || math.IsNaN(in.Value) || math.IsInf(in.Value, 0) {
+		return nil, empty, fmt.Errorf("尺寸值必须为大于 0 的有限数")
 	}
-	t.pushUndo("添加尺寸")
-	c := &cad.Constraint{
-		ID:      t.partDoc.NewID("d"),
-		Kind:    kind,
-		Refs:    in.Refs,
-		A:       in.A,
-		B:       in.B,
-		Value:   in.Value,
-		Dir:     in.Dir,
-		Pos:     in.Pos,
-		Driving: !in.Reference,
+	for _, ref := range []cad.PointRef{in.A, in.B} {
+		if ref.Entity == "" {
+			continue
+		}
+		if e := sk.Entity(ref.Entity); e == nil || ref.Point < 0 || ref.Point >= len(e.Pts) {
+			return nil, empty, fmt.Errorf("尺寸端点无效")
+		}
 	}
+	for _, id := range in.Refs {
+		if sk.Entity(id) == nil {
+			return nil, empty, fmt.Errorf("尺寸引用的图元不存在")
+		}
+	}
+	switch kind {
+	case cad.Distance:
+		if len(in.Refs) > 2 || len(in.Refs) == 0 && in.A.Entity == "" && in.B.Entity == "" {
+			return nil, empty, fmt.Errorf("距离尺寸需要两个对象")
+		}
+		for _, id := range in.Refs {
+			e := sk.Entity(id)
+			if (e.Kind != cad.EntityLine && e.Kind != cad.EntityCenterline) || len(e.Pts) != 2 || e.Pts[1].Dist(e.Pts[0]) < 1e-6 {
+				return nil, empty, fmt.Errorf("距离尺寸需要有效直线")
+			}
+		}
+		if len(in.Refs) == 1 {
+			if in.A.Entity == "" {
+				in.A = in.B
+			}
+			in.B = cad.PointRef{}
+		}
+		if len(in.Refs) == 2 {
+			// A pair of lines measures normal separation, not the diagonal
+			// joining their first endpoints. Keep the parallelism if free.
+			in.A, in.B = cad.PointRef{}, cad.PointRef{}
+			a, b := sk.Entity(in.Refs[0]), sk.Entity(in.Refs[1])
+			if a == b || math.Abs(a.Pts[1].Sub(a.Pts[0]).Unit().Cross(b.Pts[1].Sub(b.Pts[0]).Unit())) > 1e-6 {
+				return nil, empty, fmt.Errorf("两条直线必须平行")
+			}
+			if !in.Reference {
+				before := cad.Solve(sk, cad.SolveOptions{})
+				rel := &cad.Constraint{ID: "@parallel", Kind: cad.Parallel, Refs: in.Refs, Driving: true}
+				sk.Constraints = append(sk.Constraints, rel)
+				after := cad.Solve(sk, cad.SolveOptions{})
+				if after.Solved && after.DOF < before.DOF {
+					rel.ID = d.NewID("k")
+				} else {
+					sk.Constraints = sk.Constraints[:len(sk.Constraints)-1]
+				}
+			}
+		}
+	case cad.AngleRel:
+		if len(in.Refs) != 2 {
+			return nil, empty, fmt.Errorf("角度尺寸需要两条直线")
+		}
+		for _, id := range in.Refs {
+			e := sk.Entity(id)
+			if e.Kind != cad.EntityLine && e.Kind != cad.EntityCenterline {
+				return nil, empty, fmt.Errorf("角度尺寸需要两条直线")
+			}
+		}
+	case cad.Radius, cad.Diameter, cad.ArcLength:
+		if len(in.Refs) != 1 {
+			return nil, empty, fmt.Errorf("请选择一个圆或圆弧")
+		}
+		e := sk.Entity(in.Refs[0])
+		if e.Kind != cad.EntityArc && (kind == cad.ArcLength || e.Kind != cad.EntityCircle && e.Kind != cad.EntityEllipse) {
+			return nil, empty, fmt.Errorf("所选对象不支持该尺寸")
+		}
+	}
+	c := &cad.Constraint{ID: d.NewID("d"), Kind: kind, Refs: in.Refs, A: in.A, B: in.B, Value: in.Value, Dir: in.Dir, Pos: in.Pos, Driving: !in.Reference}
 	sk.Constraints = append(sk.Constraints, c)
-	t.solve = cad.Solve(sk, cad.SolveOptions{})
-	t.syncDirty()
-	t.created = c.ID
-	t.rev++
-	t.sketchRev++
-	t.last = "已添加尺寸 " + formatDimension(kind, in.Value)
-	if !t.solve.Solved {
-		t.last = "尺寸与现有约束冲突：" + t.solve.Message
+	res := cad.Solve(sk, cad.SolveOptions{})
+	if !res.Solved {
+		return nil, empty, fmt.Errorf("尺寸与现有约束冲突，%s", res.Message)
 	}
-	return s.unlockAndNotify(true), nil
+	return c, res, nil
 }
 
 // UpdateDimension sets a dimension's value and re-solves the sketch.
@@ -2055,36 +2184,19 @@ func (s *Solid) UpdateDimension(id string, value float64) (Snapshot, error) {
 		return snap, err
 	}
 	sk := t.partDoc.Sketch(t.editID)
-	if sk == nil {
+	trial, res, kind, err := trialSketchDimension(t.partDoc, sk, id, value)
+	if err != nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
-		return snap, fmt.Errorf("请先开始或编辑草图")
+		return snap, err
 	}
-	if value <= 0 {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("尺寸值必须大于 0")
-	}
-	for _, c := range sk.Constraints {
-		if c.ID == id {
-			if err := t.partDoc.CheckParameterEdit(sk.ID+"."+id, c.Value, value); err != nil {
-				snap := s.snapshot(true)
-				s.mu.Unlock()
-				return snap, err
-			}
-			t.pushUndo("修改尺寸")
-			c.Value = value
-			t.solve = cad.Solve(sk, cad.SolveOptions{})
-			t.syncDirty()
-			t.rev++
-			t.sketchRev++
-			t.last = "尺寸已改为 " + formatDimension(c.Kind, value)
-			return s.unlockAndNotify(true), nil
-		}
-	}
-	snap := s.snapshot(true)
-	s.mu.Unlock()
-	return snap, fmt.Errorf("尺寸不存在")
+	t.pushUndo("修改尺寸")
+	*sk, t.solve = *trial, res
+	t.syncDirty()
+	t.rev++
+	t.sketchRev++
+	t.last = "尺寸已改为 " + formatDimension(kind, value)
+	return s.unlockAndNotify(true), nil
 }
 
 // UpdateDimensionPos moves a dimension annotation's label position in sketch space.
@@ -2145,14 +2257,41 @@ func (s *Solid) SetEntityPoints(id string, pts []cad.Vec2, radius float64) Snaps
 		s.mu.Unlock()
 		return snap
 	}
+	if sk.CornerMember(id) {
+		snap := s.snapshot(true)
+		snap.Message = "请通过驱动尺寸调整圆角、倒角及其邻边"
+		s.mu.Unlock()
+		return snap
+	}
+	if !sk.CanSetCoordinates(id, pts, radius) {
+		snap := s.snapshot(true)
+		snap.Message = "参数无效或包含固定的坐标与半径"
+		s.mu.Unlock()
+		return snap
+	}
+	trial := sk.Clone()
+	edited := trial.Entity(id)
+	if len(pts) == len(edited.Pts) {
+		edited.Pts = append([]cad.Vec2{}, pts...)
+	}
+	if radius > 0 && edited.Kind == cad.EntityCircle {
+		edited.Radius = radius
+	}
+	result := cad.Solve(trial, cad.SolveOptions{})
+	if !result.Solved {
+		snap := s.snapshot(true)
+		snap.Message = "参数与现有约束冲突，已保留原几何"
+		s.mu.Unlock()
+		return snap
+	}
+	if !sketchGeometryChanged(sk, trial) {
+		snap := s.snapshot(true)
+		snap.Message = "参数未改变，请检查固定关系或驱动尺寸"
+		s.mu.Unlock()
+		return snap
+	}
 	t.pushUndo("调整实体参数")
-	if len(pts) == len(e.Pts) {
-		e.Pts = append([]cad.Vec2{}, pts...)
-	}
-	if radius > 0 && (e.Kind == cad.EntityCircle || e.Kind == cad.EntityArc) {
-		e.Radius = radius
-	}
-	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	*sk, t.solve = *trial, result
 	t.syncDirty()
 	t.rev++
 	t.sketchRev++
@@ -2171,57 +2310,16 @@ func (s *Solid) BeginSketchDrag() {
 	if sk == nil {
 		return
 	}
+	if t.dragSession != nil {
+		return
+	}
 	raw, _ := t.partDoc.Marshal()
 	t.dragSession = &dragSession{sketchID: sk.ID, beforeJSON: string(raw)}
 }
 
-// DragPoint moves one sketch point (or circle radius when point == -1) smoothly
-// using the K1 soft-objective solver without running 3D rebuilds mid-drag.
+// DragPoint moves one handle toward a target without altering a frozen point.
 func (s *Solid) DragPoint(entity string, point int, pos cad.Vec2) (Snapshot, error) {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
-	}
-	sk := t.partDoc.Sketch(t.editID)
-	if sk == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("请先开始或编辑草图")
-	}
-	if sk.Entity(entity) == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("草图实体不存在")
-	}
-	if sk.Entity(entity).Projection != nil {
-		return s.rejectProjectedDrag()
-	}
-	before, _ := json.Marshal(sk)
-	res := cad.Solve(sk, cad.SolveOptions{
-		Drag:            &cad.PointRef{Entity: entity, Point: point},
-		Target:          pos,
-		SkipDiagnostics: true,
-	})
-	if !res.Solved {
-		_ = json.Unmarshal(before, sk)
-		t.solve = cad.Solve(sk, cad.SolveOptions{})
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("拖动会使约束无法满足")
-	}
-	t.solve = res
-	if t.dragSession != nil && t.dragSession.sketchID == sk.ID {
-		t.dragSession.moved = true
-	}
-	t.syncDirty()
-	t.rev++
-	t.sketchRev++
-	snap := s.snapshot(true)
-	s.mu.Unlock()
-	return snap, nil
+	return s.dragSketch(entity, cad.SolveOptions{Drag: &cad.PointRef{Entity: entity, Point: point}, Target: pos})
 }
 
 // EndSketchDrag finishes a drag transaction, running full constraint diagnostics
@@ -2236,14 +2334,14 @@ func (s *Solid) EndSketchDrag(commit bool) Snapshot {
 	}
 	ds := t.dragSession
 	t.dragSession = nil
-	if ds == nil {
+	if ds == nil || !ds.moved || ds.beforeJSON == "" || ds.sketchID != t.editID {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap
 	}
-	if !commit && ds.beforeJSON != "" {
+	if !commit {
 		t.loadDocJSON(ds.beforeJSON)
-	} else if commit && ds.moved && ds.beforeJSON != "" {
+	} else {
 		t.pushUndoRaw(ds.beforeJSON, "拖动草图")
 	}
 	if sk := t.partDoc.Sketch(t.editID); sk != nil {
@@ -2255,107 +2353,86 @@ func (s *Solid) EndSketchDrag(commit bool) Snapshot {
 	return s.unlockAndNotify(true)
 }
 
-// DragCircleRadius resizes a circle during a sketch drag transaction without pushing per-tick undo frames.
+// DragCircleRadius resizes a free radius without changing a fixed or dimensioned one.
 func (s *Solid) DragCircleRadius(entity string, radius float64) (Snapshot, error) {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
-	}
-	sk := t.partDoc.Sketch(t.editID)
-	if sk == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("请先开始或编辑草图")
-	}
-	e := sk.Entity(entity)
-	if e == nil || e.Kind != cad.EntityCircle {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("草图圆不存在")
-	}
-	if e.Projection != nil {
-		return s.rejectProjectedDrag()
-	}
-	before, _ := json.Marshal(sk)
-	e.Radius = math.Max(0.2, radius)
-	res := cad.Solve(sk, cad.SolveOptions{SkipDiagnostics: true})
-	if !res.Solved {
-		_ = json.Unmarshal(before, sk)
-		t.solve = cad.Solve(sk, cad.SolveOptions{})
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("调整半径会使约束无法满足")
-	}
-	t.solve = res
-	if t.dragSession != nil && t.dragSession.sketchID == sk.ID {
-		t.dragSession.moved = true
-	}
-	t.syncDirty()
-	t.rev++
-	t.sketchRev++
-	snap := s.snapshot(true)
-	s.mu.Unlock()
-	return snap, nil
+	return s.dragSketch(entity, cad.SolveOptions{ResizeCircle: entity, Radius: radius})
 }
 
-// DragEntity translates all points of one sketch entity during a drag transaction and softly solves connected constraints.
+// DragEntity pulls every movable point, using the original coordinate system.
 func (s *Solid) DragEntity(entity string, delta cad.Vec2) (Snapshot, error) {
+	return s.dragSketch(entity, cad.SolveOptions{TranslateEntity: entity, Delta: delta})
+}
+
+func sketchGeometryChanged(a, b *cad.Sketch) bool {
+	for i, e := range a.Entities {
+		f := b.Entities[i]
+		for j, p := range e.Pts {
+			if p.Dist(f.Pts[j]) > 1e-10 {
+				return true
+			}
+		}
+		if math.Abs(e.Radius-f.Radius) > 1e-10 || math.Abs(e.Rx-f.Rx) > 1e-10 || math.Abs(e.Ry-f.Ry) > 1e-10 || math.Abs(e.Rotation-f.Rotation) > 1e-10 {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Solid) dragSketch(id string, options cad.SolveOptions) (Snapshot, error) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	t, err := s.requirePartTab()
 	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
+		return s.snapshot(true), err
 	}
 	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("请先开始或编辑草图")
+		return s.snapshot(true), fmt.Errorf("请先开始或编辑草图")
 	}
-	e := sk.Entity(entity)
-	if e == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("草图实体不存在")
-	}
-	if len(e.Pts) == 0 {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, nil
+	e := sk.Entity(id)
+	if e == nil || id == "" {
+		return s.snapshot(true), fmt.Errorf("草图实体不存在")
 	}
 	if e.Projection != nil {
-		return s.rejectProjectedDrag()
+		return s.snapshot(true), fmt.Errorf("%s", projectionLocked)
 	}
-	before, _ := json.Marshal(sk)
-	for i := range e.Pts {
-		e.Pts[i] = cad.V2(e.Pts[i].X+delta.X, e.Pts[i].Y+delta.Y)
+	if p := options.Drag; p != nil && (p.Point < 0 || p.Point >= len(e.Pts)) {
+		return s.snapshot(true), fmt.Errorf("草图控制点不存在")
 	}
-	res := cad.Solve(sk, cad.SolveOptions{
-		Drag:            &cad.PointRef{Entity: entity, Point: 0},
-		Target:          e.Pts[0],
-		SkipDiagnostics: true,
-	})
-	if !res.Solved {
-		_ = json.Unmarshal(before, sk)
-		t.solve = cad.Solve(sk, cad.SolveOptions{})
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("拖动实体会使约束无法满足")
+	if options.ResizeCircle != "" && (e.Kind != cad.EntityCircle || options.Radius <= 0) {
+		return s.snapshot(true), fmt.Errorf("请选择圆并指定正半径")
 	}
-	t.solve = res
-	if t.dragSession != nil && t.dragSession.sketchID == sk.ID {
+	for _, v := range []float64{options.Delta.X, options.Delta.Y, options.Target.X, options.Target.Y, options.Radius} {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return s.snapshot(true), fmt.Errorf("拖动参数无效")
+		}
+	}
+	if t.solve.Solved && (t.solve.EntityStates[id] == "fully" || t.solve.DOF == 0 && len(t.solve.EntityStates) > 0) {
+		return s.snapshot(true), nil
+	}
+	dragging := t.dragSession != nil && t.dragSession.sketchID == sk.ID
+	options.SkipDiagnostics = dragging
+	trial := sk.Clone()
+	result := cad.Solve(trial, options)
+	if !result.Solved {
+		return s.snapshot(true), fmt.Errorf("拖动会使约束无法满足，%s", result.Message)
+	}
+	if !sketchGeometryChanged(sk, trial) {
+		return s.snapshot(true), nil
+	}
+	if dragging {
+		// Preserve the last full status during a gesture. Recompute the
+		// complete rank and per-entity diagnostics once on release.
 		t.dragSession.moved = true
+	} else {
+		t.pushUndo("拖动草图")
+		t.solve = result
 	}
+	*sk = *trial
 	t.syncDirty()
 	t.rev++
 	t.sketchRev++
-	snap := s.snapshot(true)
-	s.mu.Unlock()
-	return snap, nil
+	return s.snapshot(true), nil
 }
 
 // AddFeature creates an extrude, revolve, hole, pattern, detail, or advanced feature.
@@ -2481,7 +2558,13 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 	}
 	var bodies []BodyView
 	switch f.Kind {
-	case cad.FeatExtrude, cad.FeatRevolve, cad.FeatHole, cad.FeatPattern, cad.FeatCircular, cad.FeatSweep, cad.FeatLoft, cad.FeatMirror, cad.FeatRib:
+	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim:
+		if info := res.Surface(f.ID); info != nil {
+			view := surfaceView(nil, res, *info)
+			view.Hidden = false
+			bodies = []BodyView{view}
+		}
+	case cad.FeatExtrude, cad.FeatRevolve, cad.FeatHole, cad.FeatPattern, cad.FeatCircular, cad.FeatSweep, cad.FeatPipe, cad.FeatLoft, cad.FeatMirror, cad.FeatRib, cad.FeatThicken:
 		if eff := res.Effects[f.ID]; eff != nil && len(eff.Tris) > 0 {
 			bodies = tessellationsToBodyViews([]*cad.Tessellation{eff.BuildTessellation("preview")})
 		} else {
@@ -2493,12 +2576,39 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 	if bodies == nil {
 		bodies = []BodyView{}
 	}
+	var hole *cad.HoleSection
+	if f.Kind == cad.FeatHole {
+		section, e := f.HoleSection()
+		if e != nil {
+			return FeaturePreview{Error: e.Error(), Bodies: []BodyView{}, Warnings: []string{}}, nil
+		}
+		hole = &section
+	}
+	var flat *cad.FlatPattern
+	if f.Kind == cad.FeatSheet {
+		flat, err = f.Sheet.FlatPattern()
+		if err != nil {
+			return FeaturePreview{Error: err.Error(), Bodies: []BodyView{}, Warnings: []string{}}, nil
+		}
+	}
 	return FeaturePreview{
-		Bodies:   bodies,
-		Op:       f.Op,
-		Error:    res.Error,
-		Warnings: nonNilStrings(res.Warnings),
+		Pipe:        res.Pipe(f.ID),
+		DetailEdges: res.DetailEdgeCount(f.ID),
+		Hole:        hole,
+		Flat:        flat,
+		Bodies:      bodies,
+		Op:          f.Op,
+		Error:       res.Error,
+		Warnings:    nonNilStrings(res.Warnings),
 	}, nil
+}
+
+func copyDrillAngle(angle *float64) *float64 {
+	if angle == nil {
+		return nil
+	}
+	value := *angle
+	return &value
 }
 
 func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) (*cad.Feature, error) {
@@ -2507,8 +2617,9 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		id = t.partDoc.NewID("f")
 	}
 	f := &cad.Feature{
-		ID:               id,
-		Kind:             cad.FeatureKind(in.Kind),
+		ID:        id,
+		Kind:      cad.FeatureKind(in.Kind),
+		TrimPlane: in.TrimPlane, TrimOffset: in.TrimOffset,
 		SketchID:         in.SketchID,
 		Op:               in.Op,
 		Depth:            in.Depth,
@@ -2530,6 +2641,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		CounterboreDepth: in.CounterboreDepth,
 		Countersink:      in.Countersink,
 		CountersinkAngle: in.CountersinkAngle,
+		DrillPointAngle:  copyDrillAngle(in.DrillPointAngle),
 		HoleStandard:     in.HoleStandard,
 		HoleSize:         in.HoleSize,
 		HoleType:         in.HoleType,
@@ -2540,6 +2652,8 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		Spacing2:         in.Spacing2,
 		Distance:         in.Distance,
 		Distance2:        in.Distance2,
+		ChamferAngle:     in.ChamferAngle,
+		ShellOutward:     in.ShellOutward,
 		Radius:           in.Radius,
 		Edges:            append([]cad.EdgeRef{}, in.Edges...),
 		Draft:            in.Draft,
@@ -2548,8 +2662,10 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		Thickness:        in.Thickness,
 		Faces:            append([]cad.FaceRef{}, in.Faces...),
 		TargetFaces:      append([]cad.FaceRef{}, in.TargetFaces...),
+		BendRadius:       in.BendRadius,
 		PathSketchID:     in.PathSketchID,
 		SecondSketchID:   in.SecondSketchID,
+		Ruled:            in.Ruled,
 		ProfileSketchIDs: append([]string{}, in.ProfileSketchIDs...),
 		GuideSketchIDs:   append([]string{}, in.GuideSketchIDs...),
 		TwistDeg:         in.TwistDeg,
@@ -2577,10 +2693,29 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 	case "both", "twoDir":
 		f.Both = true
 	}
+	if f.Ruled && f.Kind != cad.FeatLoft {
+		return nil, fmt.Errorf("直纹模式只能用于放样实体")
+	}
+	if f.DrillPointAngle != nil && f.Kind != cad.FeatHole {
+		return nil, fmt.Errorf("钻尖夹角只适用于孔向导")
+	}
 	if f.Op == "" {
 		f.Op = "boss"
 	}
 	switch f.Kind {
+	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim, cad.FeatThicken:
+		if err := surfaceInput(t, f, in); err != nil {
+			return nil, err
+		}
+	case cad.FeatSheet:
+		if t.editID != "" {
+			return nil, fmt.Errorf("请先退出草图，钣金基体直接使用直段和角度")
+		}
+		if in.Sheet == nil || in.SketchID != "" || f.Op != "boss" || in.Reverse || in.Midplane || in.Both || in.Through || in.Thin || in.Depth != 0 {
+			return nil, fmt.Errorf("钣金基体需要宽度、厚度、内半径、K 因子、直段和折弯角")
+		}
+		f = &cad.Feature{ID: id, Kind: cad.FeatSheet, Op: "boss", Sheet: in.Sheet.Copy()}
+		f.Sheet.NormalizeBendRules()
 	case cad.FeatExtrude:
 		if in.SketchID == "" {
 			return nil, fmt.Errorf("请选择草图")
@@ -2616,8 +2751,33 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		if in.SketchID == "" {
 			return nil, fmt.Errorf("请选择包含孔位点的草图")
 		}
+		switch f.HoleType {
+		case "", "straight":
+			switch {
+			case f.Counterbore > 0:
+				f.HoleType = "counterbore"
+			case f.Countersink > 0:
+				f.HoleType = "countersink"
+			default:
+				f.HoleType = "hole"
+			}
+		case "hole", "tap", "counterbore", "countersink":
+		default:
+			return nil, fmt.Errorf("未知孔类型 %q", f.HoleType)
+		}
+		if (f.HoleType == "tap" || f.HoleType == "hole") && (f.Counterbore != 0 || f.Countersink != 0) {
+			return nil, fmt.Errorf("直孔和螺纹底孔不能同时指定沉头")
+		}
+		if f.HoleStandard != "" || f.HoleSize != "" {
+			if _, ok := cad.LookupHoleStandard(f.HoleStandard, f.HoleSize, f.HoleType); !ok {
+				return nil, fmt.Errorf("找不到对应的孔标准和规格")
+			}
+		}
 		if in.Diameter <= 0 && (in.HoleStandard == "" || in.HoleSize == "") {
 			return nil, fmt.Errorf("孔径必须大于 0 或选择标准紧固件规格")
+		}
+		if _, err := f.HoleSection(); err != nil {
+			return nil, err
 		}
 		f.Op = "cut"
 	case cad.FeatPattern:
@@ -2651,6 +2811,13 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 			return nil, fmt.Errorf("圆周阵列数量至少为 2")
 		}
 		f.Op = "boss"
+	case cad.FeatPipe:
+		if t.editID != "" {
+			return nil, fmt.Errorf("请先完成路径草图，再进行圆形扫描")
+		}
+		if f.Op == "cut" {
+			f.Merge = false
+		}
 	case cad.FeatSweep:
 		if in.SketchID == "" || in.PathSketchID == "" {
 			return nil, fmt.Errorf("扫描需要轮廓草图和路径草图")
@@ -2659,6 +2826,21 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 			return nil, fmt.Errorf("扫描的轮廓和路径必须是两个不同的草图")
 		}
 	case cad.FeatLoft:
+		if t.editID != "" {
+			return nil, fmt.Errorf("请先完成当前草图，再进行放样")
+		}
+		if len(in.ProfileSketchIDs) == 1 {
+			return nil, fmt.Errorf("放样需要至少两个轮廓草图")
+		}
+		if len(in.ProfileSketchIDs) >= 2 {
+			f.SketchID, f.SecondSketchID = in.ProfileSketchIDs[0], in.ProfileSketchIDs[1]
+		}
+		if f.Ruled {
+			f.EndCondition = ""
+			if f.Op == "cut" {
+				f.Merge = false
+			}
+		}
 		if len(in.ProfileSketchIDs) < 2 && (in.SketchID == "" || in.SecondSketchID == "") {
 			return nil, fmt.Errorf("放样需要至少两个轮廓草图")
 		}
@@ -2858,6 +3040,26 @@ func (s *Solid) RenameItem(kind, id, name string) (Snapshot, error) {
 		}
 		t.pushUndo("重命名特征")
 		f.Name = trimmed
+	case "refPoint", "refFrame":
+		if t.kind != DocKindPart {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("请选择零件的参考几何体")
+		}
+		if p := t.partDoc.RefPointByID(id); kind == "refPoint" && p != nil {
+			t.pushUndo("重命名参考点")
+			p.Name = trimmed
+		} else if f := t.partDoc.RefFrameByID(id); kind == "refFrame" && f != nil {
+			t.pushUndo("重命名坐标系")
+			f.Name = trimmed
+			for _, sk := range t.partDoc.Sketches {
+				if ref := sk.SupportRef; ref != nil && ref.Kind == "refFrame" && ref.ID == id {
+					sk.Support = trimmed + " · XY"
+				}
+			}
+		} else {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("参考几何体不存在")
+		}
 	case "refPlane":
 		rp := s.findRefPlane(id)
 		if rp == nil {
@@ -2899,8 +3101,35 @@ func (s *Solid) SetVisible(kind, id string, visible bool) Snapshot {
 			if sk := t.partDoc.Sketch(id); sk != nil {
 				sk.Hidden = !visible
 			}
-		case "feature":
-			if f := t.partDoc.Feature(id); f != nil {
+		case "feature", "surface":
+			if id == "import" && t.partDoc.Imported != nil && t.partBuild.Surface(id) != nil {
+				kind = "surface"
+				if t.partDoc.Imported.SurfaceHidden == visible {
+					t.pushUndo("导入曲面显示状态")
+					t.partDoc.Imported.SurfaceHidden = !visible
+				}
+				t.bodyRev++
+				omitBodies = false
+			} else if f := t.partDoc.Feature(id); f != nil {
+				if f.Kind.IsSurface() {
+					// Folder and history tree address the same visible sheet.
+					kind = "surface"
+					if f.Hidden == visible {
+						t.pushUndo("曲面显示状态")
+					}
+					t.bodyRev++
+					omitBodies = false
+				}
+				f.Hidden = !visible
+			}
+		case "refPoint":
+			if p := t.partDoc.RefPointByID(id); p != nil && p.Hidden == visible {
+				t.pushUndo("参考点显示状态")
+				p.Hidden = !visible
+			}
+		case "refFrame":
+			if f := t.partDoc.RefFrameByID(id); f != nil && f.Hidden == visible {
+				t.pushUndo("坐标系显示状态")
 				f.Hidden = !visible
 			}
 		case "refPlane":
@@ -2917,12 +3146,19 @@ func (s *Solid) SetVisible(kind, id string, visible bool) Snapshot {
 		}
 	case DocKindAssembly:
 		if kind == "component" {
-			if c := t.asmDoc.Component(id); c != nil {
+			if c := t.asmDoc.Component(id); c != nil && c.Hidden == visible {
+				t.pushUndo("零部件显示状态 " + c.Name)
 				c.Hidden = !visible
+				// Descendants and generated instances have composed copies of
+				// the source appearance. Recompute them before notifying views.
+				s.rebuildTabLocked(t)
 				t.bodyRev++
-				omitBodies = false
-				s.propagateAssemblyUpdateLocked(t.id, t.path)
+				t.syncDirty()
+				t.rev++
+				t.last = map[bool]string{true: "已显示 ", false: "已隐藏 "}[visible] + c.Name
+				return s.unlockAndNotify(false)
 			}
+			return s.unlockAndNotify(true)
 		}
 	}
 	key := id
@@ -3138,9 +3374,15 @@ func (s *Solid) rebuildWorkspace(force bool) Snapshot {
 // MassProperties computes exact polyhedral volume, area, COM, bounds, and inertia
 // for the active part (or assembly).
 func (s *Solid) MassProperties(densityKgM3 float64) MassResult {
+	return s.MassPropertiesInFrame(densityKgM3, "")
+}
+func (s *Solid) MassPropertiesInFrame(densityKgM3 float64, frameID string) MassResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t := s.ws.activeTab()
+	if frameID != "" && t.kind != DocKindPart {
+		return MassResult{Error: "局部坐标系仅适用于零件"}
+	}
 	if t.kind == DocKindAssembly && t.asmDoc != nil {
 		if t.asmBuild == nil {
 			t.asmBuild = t.asmDoc.Rebuild(s.ws)
@@ -3164,7 +3406,18 @@ func (s *Solid) MassProperties(densityKgM3 float64) MassResult {
 	if t.kind != DocKindPart || t.partBuild == nil {
 		return MassResult{Density: densityKgM3}
 	}
-	mp := cad.ComputeMassProperties(t.partBuild.Bodies, densityKgM3)
+	if t.partBuild.OnlySurfaces() {
+		return MassResult{Error: "当前仅含开放曲面，计算质量需要封闭实体"}
+	}
+	bodies := t.partBuild.Bodies
+	if frameID != "" {
+		frame, err := t.partDoc.ResolveFrame(t.partBuild, frameID)
+		if err != nil {
+			return MassResult{Error: err.Error()}
+		}
+		bodies = cad.BodiesInFrame(bodies, frame)
+	}
+	mp := cad.ComputeMassProperties(bodies, densityKgM3)
 	return MassResult{
 		Volume:       mp.Volume,
 		Area:         mp.Area,
@@ -3178,40 +3431,52 @@ func (s *Solid) MassProperties(densityKgM3 float64) MassResult {
 	}
 }
 
-// Measure evaluates exact distance, delta XYZ, angle, area, or radius for 1 or 2 items.
+// Measure resolves topological references in the active part or assembled model.
 func (s *Solid) Measure(refs []MeasureRef) (MeasureResult, error) {
-	if len(refs) == 0 {
-		return MeasureResult{}, fmt.Errorf("请选择要测量的点、边线或面")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.measureInFrameLocked(refs, "")
+}
+
+func measureRefs(refs []MeasureRef, build *cad.BuildResult, assembly *cad.AssemblyBuildResult, m cad.Mat4) (MeasureResult, error) {
+	if len(refs) < 1 || len(refs) > 2 {
+		return MeasureResult{}, fmt.Errorf("请选择一个或两个要测量的点、边线或面")
 	}
-	toTarget := func(r MeasureRef) cad.MeasureTarget {
-		return cad.MeasureTarget{
-			Kind:   r.Kind,
-			Point:  r.Point,
-			Normal: r.Normal,
-			Edge:   r.Edge,
-			Face:   r.Face,
-			Area:   r.Area,
-			Radius: r.Radius,
+	var targets [2]cad.MeasureTarget
+	for i, r := range refs {
+		item := cad.MeasureTarget{Kind: r.Kind, Point: r.Point, Normal: r.Normal, Edge: r.Edge, Face: r.Face, Area: r.Area, Radius: r.Radius}
+		var target cad.MeasureTarget
+		var err error
+		switch {
+		case r.ComponentID != "" && assembly == nil:
+			return MeasureResult{}, fmt.Errorf("零件内测量不能引用装配实例")
+		case r.ComponentID != "":
+			target, err = assembly.ResolveMeasurement(r.ComponentID, item)
+		case assembly != nil && (r.Edge.TopoID != "" || r.Face.TopoID != ""):
+			return MeasureResult{}, fmt.Errorf("装配面或边需要指定零件路径")
+		default:
+			target, err = item.Resolve(build, m)
 		}
+		if err == nil {
+			target, err = target.AsReference(r.Mode)
+		}
+		if err != nil {
+			return MeasureResult{}, fmt.Errorf("测量对象 %d：%w", i+1, err)
+		}
+		targets[i] = target
 	}
-	a := toTarget(refs[0])
 	var b *cad.MeasureTarget
-	if len(refs) >= 2 {
-		bt := toTarget(refs[1])
-		b = &bt
+	if len(refs) == 2 {
+		b = &targets[1]
 	}
-	out, err := cad.MeasureItems(a, b)
+	out, err := cad.MeasureItems(targets[0], b)
 	if err != nil {
 		return MeasureResult{}, err
 	}
-	center := a.Point
-	if a.Kind == "edge" {
-		center = a.Edge.Mid()
-	} else if a.Kind == "face" {
-		center = a.Face.Point
-	}
+	center := targets[0].Center()
 	return MeasureResult{
 		Kind:     out.Kind,
+		Closest:  out.Closest,
 		Distance: out.Distance,
 		Dx:       out.Dx,
 		Dy:       out.Dy,
@@ -3302,6 +3567,11 @@ func (s *Solid) featureName(t *docTab, f *cad.Feature) string {
 		base = "圆角"
 	case cad.FeatCircular:
 		base = "圆周阵列"
+	case cad.FeatPipe:
+		base = "圆形扫描"
+		if f.Op == "cut" {
+			base = "切除-圆形扫描"
+		}
 	case cad.FeatSweep:
 		base = "扫描"
 		if f.Op == "cut" {
@@ -3318,6 +3588,16 @@ func (s *Solid) featureName(t *docTab, f *cad.Feature) string {
 		base = "缩放"
 	case cad.FeatShell:
 		base = "抽壳"
+	case cad.FeatSheet:
+		base = "钣金基体"
+	case cad.FeatSurfaceExtrude:
+		base = "拉伸曲面"
+	case cad.FeatSurfaceLoft:
+		base = "放样曲面"
+	case cad.FeatSurfaceTrim:
+		base = "剪裁曲面"
+	case cad.FeatThicken:
+		base = "加厚"
 	case cad.FeatRib:
 		base = "筋"
 	case cad.FeatDraft:
@@ -3356,7 +3636,9 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	case DocKindAssembly:
 		return s.assemblySnapshotLocked(t, omitBodies)
 	case DocKindDrawing:
-		return s.drawingSnapshotLocked(t)
+		p := s.drawingSnapshotLocked(t)
+		p.ExactAvailable = exchange.Available()
+		return p
 	}
 	if t.partBuild == nil {
 		s.rebuildTabLocked(t)
@@ -3372,6 +3654,16 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	for k, v := range t.hiddenIDs {
 		if v {
 			hidden = append(hidden, k)
+		}
+	}
+	for _, p := range t.partDoc.RefPoints {
+		if key := "refPoint:" + p.ID; p.Hidden && !t.hiddenIDs[key] {
+			hidden = append(hidden, key)
+		}
+	}
+	for _, f := range t.partDoc.RefFrames {
+		if key := "refFrame:" + f.ID; f.Hidden && !t.hiddenIDs[key] {
+			hidden = append(hidden, key)
 		}
 	}
 	consumed := map[string]bool{}
@@ -3421,45 +3713,50 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	}
 
 	p := Snapshot{
-		DocID:         t.id,
-		DocType:       string(DocKindPart),
-		Tabs:          s.ws.summaries(),
-		Revision:      t.rev,
-		BodyRev:       t.bodyRev,
-		SketchRev:     t.sketchRev,
-		BodiesOmitted: omitBodies,
-		Title:         t.partDoc.Title,
-		Path:          t.path,
-		Units:         t.partDoc.Units,
-		Dirty:         t.dirty,
-		CanUndo:       len(t.undo) > 0,
-		CanRedo:       len(t.redo) > 0,
-		Mode:          "part",
-		RollbackIndex: s.rollbackIndexLocked(t),
-		RollbackAfter: t.partDoc.RollbackAfter,
-		HiddenIDs:     hidden,
-		RefPlanes:     refPlanes,
-		RefAxes:       refAxes,
-		Sketches:      make([]SketchView, 0, len(t.partDoc.Sketches)),
-		Bodies:        []BodyView{},
-		Volume:        t.partBuild.Volume,
-		Warnings:      nonNilStrings(t.partBuild.Warnings),
-		Message:       t.last,
-		Created:       t.created,
-		UndoLabel:     undoLabel,
-		RedoLabel:     redoLabel,
-		Platform:      platformName(),
+		DocID:           t.id,
+		DocType:         string(DocKindPart),
+		Tabs:            s.ws.summaries(),
+		Revision:        t.rev,
+		BodyRev:         t.bodyRev,
+		SketchRev:       t.sketchRev,
+		BodiesOmitted:   omitBodies,
+		Title:           t.partDoc.Title,
+		Path:            t.path,
+		Units:           t.partDoc.Units,
+		Dirty:           t.dirty,
+		CanUndo:         len(t.undo) > 0,
+		CanRedo:         len(t.redo) > 0,
+		Mode:            "part",
+		RollbackIndex:   s.rollbackIndexLocked(t),
+		RollbackAfter:   t.partDoc.RollbackAfter,
+		HiddenIDs:       hidden,
+		Datums:          datumViews(t.partDoc, t.partBuild),
+		ModelDimensions: t.partDoc.Measurements(t.partBuild),
+		RefPlanes:       refPlanes,
+		RefAxes:         refAxes,
+		Sketches:        make([]SketchView, 0, len(t.partDoc.Sketches)),
+		Bodies:          []BodyView{},
+		Volume:          t.partBuild.Volume,
+		Message:         t.last,
+		Created:         t.created,
+		UndoLabel:       undoLabel,
+		RedoLabel:       redoLabel,
+		Platform:        platformName(),
 	}
+	p.Warnings = modelWarnings(t, p.ModelDimensions)
 	p.ExactAvailable = exchange.Available()
 	if imp := t.partDoc.Imported; imp != nil && t.partBuild.ImportedMetrics != nil {
 		p.Imported = &ImportedView{Name: imp.Name, Format: imp.Format, Metrics: *t.partBuild.ImportedMetrics}
 	}
-	for _, sk := range t.partDoc.Sketches {
+	for _, stored := range t.partDoc.Sketches {
+		// A snapshot must neither solve into the document nor expose it via
+		// shared point arrays while the UI is applying another revision.
+		sk := stored.Clone()
 		isEdit := t.editID != "" && t.editID == sk.ID
 		var solve cad.SolveResult
 		if isEdit {
 			solve = t.solve
-			if solve.Message == "" || len(solve.EntityStates) == 0 {
+			if solve.Message == "" || t.dragSession == nil && len(solve.EntityStates) == 0 {
 				solve = cad.Solve(sk, cad.SolveOptions{})
 				t.solve = solve
 			}
@@ -3493,6 +3790,11 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		for i := range p.Bodies {
 			p.Bodies[i].Hidden = t.hiddenIDs["body:"+p.Bodies[i].ID]
 		}
+		for _, info := range t.partBuild.Surfaces {
+			if info.ConsumedBy == "" {
+				p.Surfaces = append(p.Surfaces, surfaceView(t.partDoc, t.partBuild, info))
+			}
+		}
 	}
 	return p
 }
@@ -3516,8 +3818,29 @@ func (s *Solid) buildFeatureDetails(t *docTab, summaries []cad.FeatureSummary) [
 }
 
 func featureToInput(f *cad.Feature) FeatureInput {
+	// When an older document supplies only a standard and size, show the
+	// resolved dimensions without materializing them in the saved feature.
+	if f.Kind == cad.FeatHole {
+		if h, err := f.HoleSection(); err == nil {
+			resolved := *f
+			resolved.Through = h.Through
+			resolved.HoleDiameter = h.Diameter
+			resolved.EndCondition = "blind"
+			if h.Through {
+				resolved.EndCondition = "through"
+			}
+			if h.HeadAngle > 0 {
+				resolved.HoleType = "countersink"
+				resolved.Countersink, resolved.CountersinkAngle = h.HeadDiameter, h.HeadAngle
+			} else if h.HeadDiameter > 0 {
+				resolved.HoleType = "counterbore"
+				resolved.Counterbore, resolved.CounterboreDepth = h.HeadDiameter, h.HeadDepth
+			}
+			f = &resolved
+		}
+	}
 	endCond := f.EndCondition
-	if endCond == "" {
+	if endCond == "" && f.Kind != cad.FeatSurfaceTrim && f.Kind != cad.FeatSurfaceLoft && f.Kind != cad.FeatThicken && f.Kind != cad.FeatPipe && !f.Ruled {
 		endCond = "blind"
 		if f.Through {
 			endCond = "through"
@@ -3528,6 +3851,8 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		}
 	}
 	return FeatureInput{
+		Sheet:     f.Sheet.Copy(),
+		TrimPlane: f.TrimPlane, TrimOffset: f.TrimOffset,
 		Kind:             string(f.Kind),
 		SketchID:         f.SketchID,
 		Op:               f.Op,
@@ -3550,6 +3875,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		CounterboreDepth: f.CounterboreDepth,
 		Countersink:      f.Countersink,
 		CountersinkAngle: f.CountersinkAngle,
+		DrillPointAngle:  copyDrillAngle(f.DrillPointAngle),
 		HoleStandard:     f.HoleStandard,
 		HoleSize:         f.HoleSize,
 		HoleType:         f.HoleType,
@@ -3560,6 +3886,8 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		Spacing2:         f.Spacing2,
 		Distance:         f.Distance,
 		Distance2:        f.Distance2,
+		ChamferAngle:     f.ChamferAngle,
+		ShellOutward:     f.ShellOutward,
 		Radius:           f.Radius,
 		Edges:            append([]cad.EdgeRef{}, f.Edges...),
 		Draft:            f.Draft,
@@ -3568,8 +3896,10 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		Thickness:        f.Thickness,
 		Faces:            append([]cad.FaceRef{}, f.Faces...),
 		TargetFaces:      append([]cad.FaceRef{}, f.TargetFaces...),
+		BendRadius:       f.BendRadius,
 		PathSketchID:     f.PathSketchID,
 		SecondSketchID:   f.SecondSketchID,
+		Ruled:            f.Ruled,
 		ProfileSketchIDs: append([]string{}, f.ProfileSketchIDs...),
 		GuideSketchIDs:   append([]string{}, f.GuideSketchIDs...),
 		TwistDeg:         f.TwistDeg,
@@ -3596,7 +3926,7 @@ func buildSketchView(sk *cad.Sketch, solve cad.SolveResult, consumed, visible bo
 			status = "under"
 		}
 	}
-	entityStates := solve.EntityStates
+	entityStates := maps.Clone(solve.EntityStates)
 	if len(entityStates) == 0 && len(sk.Entities) > 0 {
 		entityStates = make(map[string]string, len(sk.Entities))
 		for _, e := range sk.Entities {
@@ -3629,6 +3959,7 @@ func buildSketchView(sk *cad.Sketch, solve cad.SolveResult, consumed, visible bo
 		constraints = []*cad.Constraint{}
 	}
 	return SketchView{
+		Corners:        sk.Corners,
 		ID:             sk.ID,
 		Name:           sk.Name,
 		Support:        sk.Support,

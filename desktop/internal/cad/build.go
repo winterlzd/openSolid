@@ -104,11 +104,15 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 	capTopID := makeFaceID(featureID, "cap_top")
 	m := &Mesh{
 		Faces: map[TopoID]FaceSurface{
-			capBotID: {ID: capBotID, FeatureID: featureID, Kind: SurfacePlane, Origin: at(V2(0, 0), z0), Normal: n.Scale(-1), Planar: true},
-			capTopID: {ID: capTopID, FeatureID: featureID, Kind: SurfacePlane, Origin: at(V2(0, 0), z1), Normal: n, Planar: true},
+			capBotID: {profileCap: true, ID: capBotID, FeatureID: featureID, Kind: SurfacePlane, Origin: at(V2(0, 0), z0), Normal: n.Scale(-1), Planar: true},
+			capTopID: {profileCap: true, ID: capTopID, FeatureID: featureID, Kind: SurfacePlane, Origin: at(V2(0, 0), z1), Normal: n, Planar: true},
 		},
 	}
 
+	var sideSources spanIndex
+	if (len(s.Corners) > 0 || s.hasProfileSpline()) && !opts.Thin && math.Abs(tanDraft) < 1e-12 {
+		sideSources = s.cornerSpans()
+	}
 	for ri, reg := range regions {
 		loops := append([][]Vec2{reg.Outer}, reg.Holes...)
 		loops0 := loopsAt(loops, z0)
@@ -138,9 +142,24 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 			}
 			// Group contiguous smooth G1 edges (circles, arcs, splines) under a shared
 			// curved FaceID so cylinder walls shade smoothly with zero facet stripes!
-			segGroups := groupSmoothLoopSegments(l0)
+			segGroups, sources := sideSources.groups(l0)
+			if len(segGroups) == 0 {
+				segGroups = groupSmoothLoopSegments(l0)
+			}
 			for gi, segIdxs := range segGroups {
 				sideID := makeFaceID(featureID, fmt.Sprintf("side:%d:%d:%d", ri, li, gi))
+				if len(sources) > 0 {
+					src := sources[gi]
+					if src.ID != "" {
+						sideID = makeFaceID(featureID, "side:entity:"+src.ID)
+					}
+					if src.Kind == EntitySpline && len(src.Pts) > 2 {
+						m.Faces[sideID] = FaceSurface{ID: sideID, FeatureID: featureID, Kind: SurfaceGeneral, splineWall: true, Origin: at(src.Pts[0], z0), Normal: n}
+					}
+					if src.Kind == EntityArc || src.Kind == EntityCircle {
+						m.Faces[sideID] = FaceSurface{ID: sideID, FeatureID: featureID, Kind: SurfaceCylinder, Origin: at(src.Pts[0], z0), Normal: n, Radius: src.RadiusAt()}
+					}
+				}
 				// Classify the group as Plane, Cylinder, or General curved surface.
 				if _, ok := m.Faces[sideID]; !ok {
 					m.Faces[sideID] = classifySideGroup(l0, segIdxs, at, z0, z1, n, featureID, sideID)
@@ -443,6 +462,23 @@ func RevolveSketch(s *Sketch, opts RevolveOptions) (*Mesh, error) {
 	return RevolveSketchTagged(s, opts, "")
 }
 
+// Both the display solid and the exact history use the same sketch axis.
+// In particular, never substitute the default Y axis for a lost reference.
+func revolveLine(s *Sketch, id string) (Vec2, Vec2, error) {
+	if id == "" {
+		return Vec2{}, Vec2{}, fmt.Errorf("缺少指定的旋转轴线")
+	}
+	e := s.Entity(id)
+	if e == nil || (e.Kind != EntityLine && e.Kind != EntityCenterline) || len(e.Pts) != 2 {
+		return Vec2{}, Vec2{}, fmt.Errorf("旋转轴须为草图直线或中心线")
+	}
+	o, d := e.Pts[0], e.Pts[1].Sub(e.Pts[0])
+	if !isFiniteVec2(o) || !isFiniteVec2(d) || !isFinite(d.Len()) || d.Len() <= 1e-9 {
+		return Vec2{}, Vec2{}, fmt.Errorf("旋转轴方向无效或退化")
+	}
+	return o, d.Unit(), nil
+}
+
 // RevolveSketchTagged builds a revolved solid with deterministic B-Rep FaceIDs.
 func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mesh, error) {
 	if s == nil {
@@ -471,20 +507,22 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 	if angle == 0 {
 		angle = 360
 	}
-	if angle < 1 || angle > 360 {
-		return nil, fmt.Errorf("旋转角度需在 1° 到 360° 之间")
+	if !isFinite(angle) || angle < 0.01 || angle > 360 {
+		return nil, fmt.Errorf("旋转角度需在 0.01° 到 360° 之间")
+	}
+	if opts.Both && (!isFinite(opts.Angle2Deg) || opts.Angle2Deg < 0.01 || opts.Midplane || angle+opts.Angle2Deg > 360+1e-10) {
+		return nil, fmt.Errorf("双向旋转的方向 2 至少为 0.01°，合计不超过 360°，且不能同时启用中面")
 	}
 
 	// Determine 2D axis origin and unit direction in sketch coordinates.
 	axOrigin := V2(0, 0)
 	var axDir Vec2
-	if opts.AxisEntityID != "" {
-		ae := s.Entity(opts.AxisEntityID)
-		if ae == nil || len(ae.Pts) < 2 {
-			return nil, fmt.Errorf("找不到指定的旋转轴线")
+	if opts.AxisEntityID != "" || opts.Axis == "entity" {
+		var err error
+		axOrigin, axDir, err = revolveLine(s, opts.AxisEntityID)
+		if err != nil {
+			return nil, err
 		}
-		axOrigin = ae.Pts[0]
-		axDir = ae.Pts[1].Sub(ae.Pts[0]).Unit()
 	} else if opts.Axis == "x" {
 		axDir = V2(1, 0)
 	} else {
@@ -492,6 +530,9 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 	}
 	if axDir.Len() < 0.5 {
 		return nil, fmt.Errorf("旋转轴方向无效")
+	}
+	if err := checkSplineRevolve(s, axOrigin, axDir); err != nil {
+		return nil, err
 	}
 	axPerp := axDir.Perp()
 	axWorldOrigin := s.Plane.ToWorld(axOrigin)
@@ -520,7 +561,7 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 	if totalDeg > 360 {
 		totalDeg = 360
 	}
-	full := totalDeg >= 359.99
+	full := totalDeg >= 360-1e-10
 	radStart := aStart * math.Pi / 180
 	radSpan := totalDeg * math.Pi / 180
 	segs := int(math.Max(32, math.Ceil(totalDeg/7.5)))
@@ -560,10 +601,17 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 	}
 
 	m := &Mesh{Faces: make(map[TopoID]FaceSurface)}
+	var sideSources spanIndex
+	if s.hasProfileSpline() && !opts.Thin {
+		sideSources = s.cornerSpans()
+	}
 	for ri, reg := range regions {
 		loops := append([][]Vec2{reg.Outer}, reg.Holes...)
 		for li, loop := range loops {
-			segGroups := groupSmoothLoopSegments(loop)
+			segGroups, sources := sideSources.groups(loop)
+			if len(segGroups) == 0 {
+				segGroups = groupSmoothLoopSegments(loop)
+			}
 			for gi, segIdxs := range segGroups {
 				// Filter out zero-radius axis segments cleanly.
 				var activeIdxs []int
@@ -587,7 +635,9 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 					Normal:    axWorldDir,
 					Planar:    false,
 				}
-				if len(activeIdxs) == 1 {
+				if len(sources) > 0 && sources[gi].Kind == EntitySpline && len(sources[gi].Pts) > 2 {
+					fs.splineWall = true
+				} else if len(activeIdxs) == 1 {
 					i := activeIdxs[0]
 					a, b := loop[i], loop[(i+1)%len(loop)]
 					alongA := a.Sub(axOrigin).Dot(axDir)
@@ -654,8 +704,8 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 			cap1ID := makeFaceID(featureID, fmt.Sprintf("rev_cap1:%d", ri))
 			p0, _ := place(reg.Outer[0], theta(0))
 			p1, _ := place(reg.Outer[0], theta(segs))
-			m.Faces[cap0ID] = FaceSurface{ID: cap0ID, FeatureID: featureID, Kind: SurfacePlane, Origin: p0, Normal: axWorldNormal.Scale(-1), Planar: true}
-			m.Faces[cap1ID] = FaceSurface{ID: cap1ID, FeatureID: featureID, Kind: SurfacePlane, Origin: p1, Normal: axWorldNormal, Planar: true}
+			m.Faces[cap0ID] = FaceSurface{profileCap: true, ID: cap0ID, FeatureID: featureID, Kind: SurfacePlane, Origin: p0, Normal: axWorldNormal.Scale(-1), Planar: true}
+			m.Faces[cap1ID] = FaceSurface{profileCap: true, ID: cap1ID, FeatureID: featureID, Kind: SurfacePlane, Origin: p1, Normal: axWorldNormal, Planar: true}
 
 			caps := triangulateLoops(loops)
 			for _, t := range caps {
@@ -698,7 +748,7 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 			}
 		}
 	}
-	if out.Volume() < 1e-9 {
+	if volume := out.Volume(); !isFinite(volume) || volume < 1e-9 {
 		return nil, fmt.Errorf("旋转轮廓无法生成有效实体（轮廓可能穿过旋转轴）")
 	}
 	return out, nil

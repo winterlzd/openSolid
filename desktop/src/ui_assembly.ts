@@ -5,6 +5,7 @@ import type {
   ComponentView,
   DocTabSummary,
   InterferenceView,
+  LimitReading,
   MateInferenceView,
   MateInput,
   MateRef,
@@ -24,6 +25,10 @@ import {
   type UnitSystem,
 } from "./ui";
 
+import { driveRatio, isMechanical } from "./ui_drive";
+import { bindLimitFields, canFlipLimit, isLimit, limitDefaults, limitFields, mountMoveLimits, travelLabel } from "./ui_limit";
+import { COMP_COLOR_SWATCHES } from "./ui_component";
+
 // ---- Helpers & Labels -----------------------------------------------------
 
 export const MATE_LABELS: Record<string, { label: string; glyph: string; hint?: string }> = {
@@ -34,20 +39,25 @@ export const MATE_LABELS: Record<string, { label: string; glyph: string; hint?: 
   concentric: { label: "同轴心", glyph: "◎", hint: "圆柱/圆弧共轴" },
   lock: { label: "锁定", glyph: "🔒", hint: "锁定相对位姿 (6 DOF)" },
   distance: { label: "距离", glyph: "↔", hint: "指定平面/点间距" },
+  limitDistance: { label: "限位距离", glyph: "↤", hint: "允许在上下限之间移动" },
+  limitAngle: { label: "限位角度", glyph: "⦟", hint: "限制两法向或轴线的夹角" },
   angle: { label: "角度", glyph: "∠", hint: "指定平面/轴夹角" },
   symmetric: { label: "对称", glyph: "⇋", hint: "两实体关于对称面对称" },
+  gear: { label: "齿轮", glyph: "⚙", hint: "两个平行旋转轴，齿数比 A/B" },
+  rack: { label: "齿轮齿条", glyph: "⇆", hint: "A 为旋转轴，B 为直线或平面法向" },
+  screw: { label: "螺旋", glyph: "↻", hint: "两根共轴的旋转参考，每圈行程为导程" },
   width: { label: "宽度", glyph: "⫿", hint: "将凸耳居中于凹槽两面" },
 };
 
 export const PRESET_PARTS: { kind: string; name: string; desc: string }[] = [
-  { kind: "plate", name: "带孔底板 Plate", desc: "100×80×12 mm 带通孔底板" },
+  { kind: "plate", name: "带孔底板 Plate", desc: "80×60×12 mm 带通孔底板" },
   { kind: "shaft", name: "圆柱轴 Shaft", desc: "Ø20×60 mm 标准轴" },
-  { kind: "collar", name: "套筒 Collar", desc: "Ø34/Ø20×24 mm 轴套" },
+  { kind: "collar", name: "套筒 Collar", desc: "Ø36/Ø20×15 mm 轴套" },
   { kind: "bracket", name: "L型支架 Bracket", desc: "L型安装支架" },
-  { kind: "block", name: "方块 Block", desc: "40×40×40 mm 基准块" },
+  { kind: "block", name: "方块 Block", desc: "40×40×30 mm 基准块" },
+  { kind: "gear20", name: "20 齿直齿轮", desc: "模数 2 · Ø12 轴孔 · 演示齿形" },
+  { kind: "gear40", name: "40 齿直齿轮", desc: "模数 2 · Ø20 轴孔 · 演示齿形" },
 ];
-
-const COMP_COLOR_SWATCHES = ["#b7c3cf", "#dfc068", "#4b8fd6", "#e57845", "#56a36c", "#9b7bd4", "#d9e2ec"];
 
 export function assemblyStatusText(status: string, totalDof: number): { text: string; cls: string } {
   if (status === "fully_defined") return { text: "完全定义", cls: "fully" };
@@ -62,7 +72,7 @@ export function formatMateRefLabel(ref: MateRef, comps: ComponentView[]): string
     return planeName(ref.topoId || "Front");
   }
   const comp = comps.find((c) => c.id === ref.componentId);
-  const cname = comp?.name ?? ref.componentId;
+  const cname = (comp?.name ?? ref.componentId) + (ref.subPath ? "/" + ref.subPath : "");
   const rk =
     ref.refKind === "face"
       ? (ref.radius && ref.radius > 0 ? "圆柱面" : "面")
@@ -78,10 +88,11 @@ export function formatMateRefLabel(ref: MateRef, comps: ComponentView[]): string
   return `${rk}@${cname}`;
 }
 
-function mateSummaryText(m: MateView, comps: ComponentView[]): string {
+function mateSummaryText(m: MateView, comps: ComponentView[], units: UnitSystem): string {
   const base = m.name || (MATE_LABELS[m.kind]?.label ?? m.kind);
   const compA = m.refA.componentId ? (comps.find((c) => c.id === m.refA.componentId)?.name ?? m.refA.componentId) : planeName(m.refA.topoId || "基准面");
   const compB = m.refB.componentId ? (comps.find((c) => c.id === m.refB.componentId)?.name ?? m.refB.componentId) : planeName(m.refB.topoId || "基准面");
+  const targets = [compA + (m.refA.subPath ? "/" + m.refA.subPath : ""), compB + (m.refB.subPath ? "/" + m.refB.subPath : "")].join(", ");
   const extra =
     m.kind === "distance"
       ? ` [${m.value.toFixed(1)} mm]`
@@ -90,7 +101,9 @@ function mateSummaryText(m: MateView, comps: ComponentView[]): string {
         : m.kind === "concentric" && m.lockRotation
           ? " [锁转]"
           : "";
-  return `${base} (${compA}, ${compB})${extra}`;
+  if (isLimit(m.kind)) return `${base} · ${travelLabel(m, units)} (${targets})`;
+  if (isMechanical(m.kind)) return `${base} [${driveRatio(m)}] (${targets})`;
+  return `${base} (${targets})${extra}`;
 }
 
 // ---- Assembly FeatureManager Tree -----------------------------------------
@@ -105,10 +118,13 @@ export interface AssemblyTreeHandlers {
   cycleColor(compId: string, nextColor: string): void;
   isolateComponent(compId: string): void;
   openPart(compId: string): void;
+  refreshSubassembly(compId: string): void;
   configure(comp: ComponentView): void;
+  properties(comp: ComponentView): void;
   removeComponent(compId: string): void;
   renameItem(kind: string, id: string): void;
   editMate(mate: MateView): void;
+  driveMate(mate: MateView): void;
   repairMate(mateId: string): void;
   flipMate(mateId: string): void;
   toggleMateSuppress(mateId: string): void;
@@ -126,6 +142,7 @@ export function renderAssemblyTree(
   title: string,
   asm: AssemblyView,
   opts: {
+    units: UnitSystem;
     filter: string;
     selectedKeys: string[];
     expandedKeys: Set<string>;
@@ -235,7 +252,10 @@ export function renderAssemblyTree(
       colorBtn.type = "button";
       colorBtn.className = "dp-cell";
       colorBtn.title = "切换实例颜色";
-      colorBtn.innerHTML = `<span class="dp-swatch" style="background:${comp.color || "#b7c3cf"}"></span>`;
+      const swatch = document.createElement("span");
+      swatch.className = "dp-swatch";
+      swatch.style.backgroundColor = comp.color || "#b7c3cf";
+      colorBtn.appendChild(swatch);
       colorBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         const curIdx = COMP_COLOR_SWATCHES.indexOf((comp.color || "").toLowerCase());
@@ -246,7 +266,7 @@ export function renderAssemblyTree(
       const transBtn = document.createElement("button");
       transBtn.type = "button";
       transBtn.className = `dp-cell ${comp.transparent ? "active" : ""}`;
-      transBtn.title = comp.transparent ? "取消透明" : "设为半透明 (75%)";
+      transBtn.title = comp.transparent ? "取消透明" : "设为半透明 (35% 不透明度)";
       transBtn.textContent = comp.transparent ? "◨" : "◧";
       transBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -320,12 +340,39 @@ export function renderAssemblyTree(
     addRow({ depth: 1, key: "origin", kind: "origin", id: "origin", iconName: "origin", label: "原点" });
   }
 
+  // Keep child paths available for inspection without making a leaf a
+  // second editable instance in the parent document.
+  const children = new Map<string, ComponentView[]>();
+  for (const leaf of asm.leaves ?? []) {
+    if (!leaf.ownerId) continue;
+    if (!children.has(leaf.ownerId)) children.set(leaf.ownerId, []);
+    children.get(leaf.ownerId)!.push(leaf);
+  }
+  const materialInfo = (c: ComponentView) => c.rigid ? "刚性快照" :
+    [c.material || "未指定材料", `${Number((c.density || 7850).toPrecision(10))} kg/m³`, c.defaultColor ? "" : c.color, c.description].filter(Boolean).join(" · ");
+  const showLeaves = (parent: ComponentView, depth: number) => {
+    for (const leaf of children.get(parent.id) ?? []) {
+      const name = leaf.name.startsWith(parent.name + " / ") ? leaf.name.slice(parent.name.length + 3) : leaf.name;
+      addRow({
+        depth, key: `leaf:${leaf.id}`, kind: "assemblyLeaf", id: leaf.id,
+        iconName: "logo",
+        label: name + (leaf.configurationName ? ` [${leaf.configurationName}]` : ""),
+        badge: leaf.hidden ? "隐藏" : leaf.material,
+        tooltip: `${leaf.name} · ${leaf.id} · ${materialInfo(leaf)} · ${leaf.volume.toFixed(1)} mm³ · 随子装配整体移动`,
+        onClick: (additive) => handlers.select(parent.id, "component", additive),
+      });
+    }
+  };
   // 3. Components (non-pattern top-level components first)
   const topComps = asm.components.filter((c) => !c.patternId);
   for (const comp of topComps) {
-    if (filter && !comp.name.toLowerCase().includes(filter) && !comp.partName.toLowerCase().includes(filter) && !comp.configurationName?.toLowerCase().includes(filter)) continue;
+    const leaves = children.get(comp.id) ?? [];
+    const leafMatch = !!filter && leaves.some(l => [l.name,l.id,l.material,l.description,l.configurationName].some(v => v?.toLowerCase().includes(filter)));
+    if (filter && !leafMatch && ![comp.name,comp.partName,comp.material,comp.description,comp.configurationName]
+      .some(v => v?.toLowerCase().includes(filter))) continue;
     const key = `component:${comp.id}`;
-    const isExp = opts.expandedKeys.has(key);
+    const isExp = opts.expandedKeys.has(key) || leafMatch;
+    const offline = comp.rigid && !comp.sourceDocId && !comp.sourcePath;
     const prefix = comp.dofPrefix || (comp.fixed ? "(f)" : comp.dofStatus === "under_defined" ? "(-)" : comp.dofStatus === "over_defined" ? "(+)" : comp.dofStatus === "unsatisfied" ? "(!)" : "");
     const prefixClass =
       prefix === "(f)"
@@ -341,19 +388,19 @@ export function renderAssemblyTree(
       key,
       kind: "component",
       id: comp.id,
-      iconName: "logo",
+      iconName: comp.rigid ? "assemblyDoc" : "logo",
       label: comp.name + (comp.configurationName ? "  [" + comp.configurationName + "]" : ""),
       prefix,
       prefixClass,
-      badge: comp.configurationError ? "配置失效" : comp.suppressed ? "压缩" : comp.hidden ? "隐藏" : comp.transparent ? "透明" : "",
+      badge: comp.configurationError ? (comp.rigid ? "重建失效" : "配置失效") : comp.suppressed ? "压缩" : comp.hidden ? "隐藏" : comp.transparent ? "透明" : comp.rigid ? `刚性 · ${leaves.length}` : "",
       expandable: true,
       expanded: isExp,
       suppressed: comp.suppressed,
       error: !!comp.configurationError || comp.dofStatus === "unsatisfied" || comp.dofStatus === "over_defined",
-      tooltip: comp.configurationError || `${comp.name}${comp.configurationName ? ` · ${comp.configurationId ? "指定" : "跟随"} ${comp.configurationName}` : ""} · ${comp.fixed ? "固定" : `剩余 ${comp.remainingDof} 自由度`} · 体积 ${comp.volume.toFixed(1)} mm³`,
+      tooltip: comp.configurationError || `${comp.name}${comp.configurationName ? ` · ${comp.configurationId ? "指定" : "跟随"} ${comp.configurationName}` : ""} · ${comp.fixed ? "固定" : `剩余 ${comp.remainingDof} 自由度`} · ${materialInfo(comp)} · 体积 ${comp.volume.toFixed(1)} mm³`,
       comp,
       onDblClick() {
-        handlers.openPart(comp.id);
+        if (!offline) handlers.openPart(comp.id);
       },
       onContext(x, y) {
         const items: ContextMenuItem[] = [
@@ -363,10 +410,14 @@ export function renderAssemblyTree(
           { id: "suppress", label: comp.suppressed ? "解除压缩" : "压缩", icon: "cancel" },
           { id: "isolate", label: "孤立", icon: "hideShow" },
           { separator: true },
-          { id: "openPart", label: "打开零件", icon: "logo" },
+          { id: "openPart", label: comp.rigid ? "打开源装配体" : "打开零件", icon: comp.rigid ? "assemblyDoc" : "logo", disabled: offline, reason: "仅有内嵌快照" },
+          comp.rigid ? { id: "refresh", label: "更新子装配", icon: "rebuild",
+            disabled: comp.suppressed || offline, reason: comp.suppressed ? "请先解除压缩" : "仅有内嵌快照" } :
           { id: "configure", label: "引用配置…", icon: "properties",
             disabled: comp.suppressed || !(comp.configurationId || comp.configurations?.length),
             reason: comp.suppressed ? "请先解除压缩" : comp.configurationId || comp.configurations?.length ? "" : "在源零件的配置管理器中添加配置" },
+          { id: "properties", label: "零部件属性…", icon: "material", disabled: comp.rigid,
+            reason: "请在源装配中编辑零件属性后更新快照" },
           { id: "rename", label: "重命名", icon: "properties", shortcut: "F2" },
           { separator: true },
           { id: "delete", label: "删除零部件", icon: "trash", danger: true },
@@ -378,7 +429,9 @@ export function renderAssemblyTree(
           else if (act === "suppress") handlers.toggleSuppress(comp.id);
           else if (act === "isolate") handlers.isolateComponent(comp.id);
           else if (act === "openPart") handlers.openPart(comp.id);
+          else if (act === "refresh") handlers.refreshSubassembly(comp.id);
           else if (act === "configure") handlers.configure(comp);
+          else if (act === "properties") handlers.properties(comp);
           else if (act === "rename") handlers.renameItem("component", comp.id);
           else if (act === "delete") handlers.removeComponent(comp.id);
         });
@@ -392,15 +445,27 @@ export function renderAssemblyTree(
         kind: "componentMeta",
         id: comp.id,
         iconName: "material",
-        label: `${comp.material || "合金钢"} · ${comp.volume.toFixed(1)} mm³`,
+        tooltip: materialInfo(comp),
+        onDblClick() { if (!comp.rigid) handlers.properties(comp); },
+        label: `${comp.rigid ? "刚性快照" : comp.material || "未指定材料"} · ${comp.volume.toFixed(1)} mm³`,
       });
+      if (comp.rigid) {
+        showLeaves(comp, 2);
+        if (offline) continue;
+        if (!comp.suppressed) addRow({
+          depth: 2, key: `component-refresh:${comp.id}`, kind: "componentAction",
+          id: comp.id, iconName: "rebuild", label: "更新子装配",
+          tooltip: "重新读取源装配。配合失效时保留原快照，可撤销。",
+          onClick: () => handlers.refreshSubassembly(comp.id),
+        });
+      }
       addRow({
         depth: 2,
         key: `component-open:${comp.id}`,
         kind: "componentAction",
         id: comp.id,
         iconName: "open",
-        label: "打开源零件…",
+        label: comp.rigid ? "打开源装配体…" : "打开源零件…",
         onClick() {
           handlers.openPart(comp.id);
         },
@@ -411,7 +476,7 @@ export function renderAssemblyTree(
   // 4. Mates Folder
   const matesKey = "folder:mates";
   const matesExp = opts.expandedKeys.has(matesKey) || asm.mates.length > 0 && !opts.expandedKeys.has("__mates_collapsed__");
-  const visibleMates = asm.mates.filter((m) => !filter || mateSummaryText(m, asm.components).toLowerCase().includes(filter));
+  const visibleMates = asm.mates.filter((m) => !filter || mateSummaryText(m, asm.components, opts.units).toLowerCase().includes(filter));
   addRow({
     depth: 1,
     key: matesKey,
@@ -440,21 +505,23 @@ export function renderAssemblyTree(
         kind: "mate",
         id: m.id,
         iconName: "mate",
-        label: mateSummaryText(m, asm.components),
+        label: mateSummaryText(m, asm.components, opts.units),
         badge: statusBadge,
         badgeClass: m.status === "unsatisfied" || m.status === "dangling" ? "err" : "",
         suppressed: m.suppressed,
         error: m.status === "unsatisfied" || m.status === "dangling",
-        tooltip: m.error || `${MATE_LABELS[m.kind]?.label ?? m.kind} · ${m.alignment || "auto"}`,
+        tooltip: m.error || (isLimit(m.kind) ? mateSummaryText(m, asm.components, opts.units) : m.drive ? `${driveRatio(m)} · 右键驱动配合` : `${MATE_LABELS[m.kind]?.label ?? m.kind} · ${m.alignment || "auto"}`),
         onDblClick() {
           handlers.editMate(m);
         },
         onContext(x, y) {
           showContextMenu(
             [
+              ...(m.drive ? [{ id: "drive", label: "驱动配合…", icon: "rotateComponent" }] : []),
               { id: "edit", label: "编辑配合", icon: "mate" },
               ...(m.status === "dangling" ? [{ id: "repair", label: "自动修复引用", icon: "rebuild" }] : []),
-              { id: "flip", label: "反转配合对齐", icon: "normalTo" },
+              ...(!isLimit(m.kind) || canFlipLimit(m.kind, [m.refA, m.refB]) ?
+                [{ id: "flip", label: isMechanical(m.kind) ? "反转传动方向并重新计数" : isLimit(m.kind) ? "反转限位方向" : "反转配合对齐", icon: "normalTo" }] : []),
               { id: "suppress", label: m.suppressed ? "解除压缩" : "压缩", icon: "cancel" },
               { separator: true },
               { id: "delete", label: "删除配合", icon: "trash", danger: true },
@@ -462,7 +529,8 @@ export function renderAssemblyTree(
             x,
             y,
             (act) => {
-              if (act === "edit") handlers.editMate(m);
+              if (act === "drive") handlers.driveMate(m);
+              else if (act === "edit") handlers.editMate(m);
               else if (act === "repair") handlers.repairMate(m.id);
               else if (act === "flip") handlers.flipMate(m.id);
               else if (act === "suppress") handlers.toggleMateSuppress(m.id);
@@ -498,6 +566,8 @@ export function renderAssemblyTree(
           id: p.id,
           iconName: p.kind === "circular" ? "circular" : "pattern",
           label: `${p.name} (${insts.length + p.sourceIds.length} 实例)`,
+          expandable: insts.length > 0,
+          expanded: opts.expandedKeys.has(`pattern:${p.id}`),
           suppressed: p.suppressed,
           onContext(x, y) {
             showContextMenu(
@@ -510,6 +580,19 @@ export function renderAssemblyTree(
             );
           },
         });
+        if (opts.expandedKeys.has(`pattern:${p.id}`)) {
+          for (const inst of insts) {
+            const key = `component:${inst.id}`;
+            addRow({
+              depth: 3, key, kind: "component", id: inst.id,
+              iconName: inst.rigid ? "assemblyDoc" : "logo",
+              label: inst.name, badge: "阵列",
+              expandable: !!inst.rigid, expanded: opts.expandedKeys.has(key),
+              tooltip: inst.id + " · 由阵列源驱动",
+            });
+            if (inst.rigid && opts.expandedKeys.has(key)) showLeaves(inst, 4);
+          }
+        }
       }
     }
   }
@@ -607,7 +690,8 @@ export function renderInsertComponentPM(
 ) {
   host.replaceChildren();
   const u = unitLabel(units);
-  const available = draft.mode === "openDoc" ? openParts.find(p => p.id === draft.sourceDocId)?.configurations : undefined;
+  const source = draft.mode === "openDoc" ? openParts.find(p => p.id === draft.sourceDocId) : undefined;
+  const available = source?.configurations;
   const wrap = document.createElement("div");
   wrap.className = "property";
   wrap.innerHTML = `
@@ -620,20 +704,21 @@ export function renderInsertComponentPM(
           <button type="button" class="iconbtn cancel" id="pm-cancel" title="关闭 (Esc)">✕</button>
         </div>
       </div>
-      <div class="pm-note">${isFirstComponent ? "首个插入的零部件将默认在原点固定 (f)。" : "选择打开的零件、从磁盘浏览或快速插入预设件。"}</div>
+      <div class="pm-note">${isFirstComponent ? "首个插入的零部件将默认在原点固定 (f)。" : "选择零件或装配体，也可以从磁盘或预设件插入。"}</div>
     </div>
     <div class="pm-body">
       <div class="pm-group">
-        <div class="pm-group-hd">打开的零件文档 (${openParts.length})</div>
+        <div class="pm-group-hd">已打开的零件和装配体 (${openParts.length})</div>
         <div class="pm-group-body">
           ${openParts.length === 0
-            ? `<div class="pm-note">当前无已打开的零件标签页。</div>`
+            ? `<div class="pm-note">未打开其他零件或装配体。</div>`
             : `<div class="asm-pick-list">${openParts.map((p) => `
                 <button type="button" class="asm-pick-item ${draft.mode === "openDoc" && draft.sourceDocId === p.id ? "active" : ""}" data-doc-id="${escapeHTML(p.id)}">
-                  ${icon("logo")}<span>${escapeHTML(p.title)}</span>
+                  ${icon(p.kind === "assembly" ? "assemblyDoc" : "logo")}<span>${escapeHTML(p.title)}${p.kind === "assembly" ? " [刚性装配]" : ""}</span>
                 </button>`).join("")}</div>`}
+          ${source?.kind === "assembly" ? `<div class="pm-note">子装配以刚性快照插入。源装配修改后，可在树中右键选择“更新子装配”。</div>` : ""}
           ${available?.length ? `<label class="component-config">引用配置<select id="ic-configuration">${configurationOptions(available,draft.configurationId)}</select></label>` : ""}
-          <button type="button" class="relbtn" id="ic-browse" style="width:100%;justify-content:center;margin-top:4px">${icon("open")} 浏览 .osd 零件文件…</button>
+          <button type="button" class="relbtn" id="ic-browse" style="width:100%;justify-content:center;margin-top:4px">${icon("open")} 浏览 .osd / .osa 文件…</button>
         </div>
       </div>
 
@@ -712,6 +797,11 @@ export function renderInsertComponentPM(
 // ---- Mate PropertyManager -------------------------------------------------
 
 export interface MateDraft {
+  min?: number;
+  max?: number;
+  limit?: LimitReading;
+  docId?: string;
+  revision?: number;
   replaceIndex?: number;
   editId?: string;
   refs: { ref: MateRef; label: string }[];
@@ -740,7 +830,9 @@ export function renderMatePM(
   host.replaceChildren();
   const u = unitLabel(units);
   const stdKinds = ["coincident", "parallel", "perpendicular", "tangent", "concentric", "lock", "distance", "angle"];
-  const advKinds = ["symmetric", "width"];
+  const advKinds = ["limitDistance", "limitAngle", "symmetric", "width"];
+  const limited = isLimit(draft.kind);
+  const mechanical = isMechanical(draft.kind);
   const availSet = new Set(draft.availableKinds.length ? draft.availableKinds : stdKinds);
   const ready =
     draft.kind === "symmetric"
@@ -760,7 +852,7 @@ export function renderMatePM(
           <button type="button" class="iconbtn cancel" id="pm-cancel" title="取消 (Esc)">✕</button>
         </div>
       </div>
-      <div class="pm-note">在 3D 视口依次点击不同零部件的面、边、轴或顶点。按 <strong>Tab</strong> 实时翻转对齐方向。</div>
+      <div class="pm-note">在 3D 视口依次点击不同零部件的面、边、轴或顶点。按 <strong>Tab</strong> 翻转${mechanical ? "传动" : limited ? "测量" : "对齐"}方向。</div>
     </div>
     <div class="pm-body">
       <div class="pm-selbox ${draft.refs.length < 2 ? "active" : "populated"}">
@@ -780,7 +872,7 @@ export function renderMatePM(
       </div>
 
       ${draft.replaceIndex !== undefined ? `<div class="pm-msg-box">请在视口中重新选择参考 ${"ABCD"[draft.replaceIndex]}，其余参考将保留。</div>` : ""}
-      ${ready ? `
+      ${ready && !draft.editId ? `
         <div class="mate-subconfirm">
           <button type="button" class="pm-primary-btn" id="mate-add-next">✓ 添加配合并继续</button>
         </div>
@@ -820,7 +912,7 @@ export function renderMatePM(
             <label class="pm-check" style="margin-top:6px"><input type="checkbox" id="mate-lockrot" ${draft.lockRotation ? "checked" : ""}/>锁定旋转</label>
           ` : ""}
 
-          <div class="pm-row" style="margin-top:6px">
+          <div class="pm-row" style="margin-top:6px;${mechanical || draft.kind === "limitAngle" ? "display:none" : ""}">
             <label>配合对齐</label>
             <div class="pm-seg">
               <button type="button" data-align="aligned" class="${draft.alignment === "aligned" ? "on" : ""}" title="法向/轴向同向">同向对齐</button>
@@ -831,17 +923,38 @@ export function renderMatePM(
       </div>
 
       <div class="pm-group">
+        <div class="pm-group-hd">机械配合</div>
+        <div class="pm-group-body">
+          <div class="mate-kind-grid">
+            ${["gear","rack","screw"].map(k => {
+              const meta = MATE_LABELS[k]!;
+              return `<button type="button" class="mate-kind-btn ${draft.kind===k ? "active" : ""}" data-kind="${k}" title="${meta.hint}">
+                <span class="mate-glyph">${meta.glyph}</span><span>${meta.label}</span></button>`;
+            }).join("")}
+          </div>
+          ${mechanical ? `
+            <div class="pm-row drive-ratio"><label for="mate-val">${draft.kind==="gear" ? "齿数比 A/B" : "每转行程"}</label>
+              <input type="number" id="mate-val" step="any" value="${draft.kind==="gear" ? draft.value : Number((draft.value/fromUserUnit(1,units)).toPrecision(10))}"/>
+              ${draft.kind==="gear" ? "" : `<span class="unit">${u}</span>`}
+            </div>
+            <label class="pm-check"><input type="checkbox" id="mate-reverse" ${draft.flip ? "checked":""}/>反转传动方向</label>
+            <div class="pm-note">${MATE_LABELS[draft.kind]!.hint}。轴向需保持不变。确定后可右键配合进行驱动。${draft.editId ? "修改后按当前姿态重新计数。" : ""}</div>` : ""}
+        </div>
+      </div>
+
+      <div class="pm-group">
         <div class="pm-group-hd">高级配合</div>
         <div class="pm-group-body">
           <div class="mate-kind-grid">
             ${advKinds.map((k) => {
               const meta = MATE_LABELS[k]!;
-              return `<button type="button" class="mate-kind-btn ${draft.kind === k ? "active" : ""}" data-kind="${k}" title="${escapeHTML(meta.hint ?? meta.label)}">
+              return `<button type="button" class="mate-kind-btn ${draft.kind === k ? "active" : ""}" data-kind="${k}" ${isLimit(k) && ready && !availSet.has(k) ? "disabled" : ""} title="${escapeHTML(meta.hint ?? meta.label)}">
                 <span class="mate-glyph">${meta.glyph}</span>
                 <span>${meta.label}</span>
               </button>`;
             }).join("")}
           </div>
+          ${limitFields(draft, units)}
           ${draft.kind === "symmetric" ? `<div class="pm-note" style="margin-top:4px">依次选择 2 个对称实体 + 第 3 个对称平面。</div>` : ""}
           ${draft.kind === "width" ? `<div class="pm-note" style="margin-top:4px">依次选择凹槽 2 个边界平面 + 凸耳 1~2 个面。</div>` : ""}
         </div>
@@ -851,6 +964,11 @@ export function renderMatePM(
     </div>`;
 
   host.appendChild(wrap);
+  if (limited) {
+    bindLimitFields(wrap, draft, units, handlers.update);
+    wrap.querySelector(".mate-limits")?.scrollIntoView({ block: "nearest" });
+  }
+  if (mechanical) wrap.querySelector(".drive-ratio")?.scrollIntoView({ block: "nearest" });
   wrap.querySelector("#pm-ok")?.addEventListener("click", handlers.commitAndClose);
   wrap.querySelector("#pm-cancel")?.addEventListener("click", handlers.cancel);
   wrap.querySelector("#mate-add-next")?.addEventListener("click", handlers.commitAndContinue);
@@ -871,7 +989,14 @@ export function renderMatePM(
           : nextKind === "angle" && draft.value === 0
             ? 45
             : draft.value;
-      handlers.update({ kind: nextKind, value: nextVal });
+      if (nextKind === draft.kind) return;
+      if (isLimit(nextKind)) {
+        handlers.update({ kind: nextKind, ...limitDefaults(nextKind), limit: undefined,
+          flip: false, lockRotation: false, refs: draft.refs.slice(0, 2) });
+      } else if (isMechanical(nextKind)) {
+        handlers.update({ kind: nextKind, value: nextKind === "gear" ? 1 : nextKind === "screw" ? 2 : 20,
+          flip:false, lockRotation:false, refs:draft.refs.slice(0,2) });
+      } else handlers.update({ kind: nextKind, value: nextVal, flip: false });
     });
   });
   wrap.querySelectorAll<HTMLButtonElement>("[data-align]").forEach((b) => {
@@ -880,9 +1005,11 @@ export function renderMatePM(
   wrap.querySelector<HTMLInputElement>("#mate-val")?.addEventListener("change", (e) => {
     const raw = Number((e.target as HTMLInputElement).value);
     if (!Number.isFinite(raw)) return;
-    const val = draft.kind === "angle" ? raw : fromUserUnit(raw, units);
+    const val = draft.kind === "angle" || draft.kind === "gear" ? raw : fromUserUnit(raw, units);
     handlers.update({ value: val });
   });
+  wrap.querySelector<HTMLInputElement>("#mate-reverse")?.addEventListener("change", e =>
+    handlers.update({flip:(e.target as HTMLInputElement).checked}));
   wrap.querySelector("#mate-flip")?.addEventListener("click", () => handlers.update({ flip: !draft.flip }));
   wrap.querySelector<HTMLInputElement>("#mate-lockrot")?.addEventListener("change", (e) => {
     handlers.update({ lockRotation: (e.target as HTMLInputElement).checked });
@@ -970,6 +1097,11 @@ export function showQuickMatesBar(opts: {
       b.addEventListener("click", (e) => {
         e.stopPropagation();
         selectedKind = b.dataset.qm!;
+        if (isLimit(selectedKind)) {
+          hideQuickMatesBar();
+          opts.onOpenFullPM(selectedKind, alignment, 0, false, false);
+          return;
+        }
         if (selectedKind === "angle" && value === 10) value = 45;
         renderBar();
         opts.onPreview(buildInput());
@@ -1056,10 +1188,12 @@ export interface MoveRotateDraft {
 export function renderMoveRotateComponentPM(
   host: HTMLElement,
   comps: ComponentView[],
+  mates: MateView[],
   draft: MoveRotateDraft,
   units: UnitSystem,
   handlers: {
     update(patch: Partial<MoveRotateDraft>): void;
+    position(id: string, target: number, preview: boolean): Promise<void>;
     applyMove(): void;
     applyRotate(): void;
     close(): void;
@@ -1119,6 +1253,7 @@ export function renderMoveRotateComponentPM(
     </div>`;
 
   host.appendChild(wrap);
+  if (activeComp && !activeComp.fixed) mountMoveLimits(wrap, mates, activeComp.id, units, handlers.position);
   wrap.querySelector("#pm-ok")?.addEventListener("click", handlers.close);
   wrap.querySelector("#pm-cancel")?.addEventListener("click", handlers.close);
   wrap.querySelector<HTMLSelectElement>("#mr-comp")?.addEventListener("change", (e) => {

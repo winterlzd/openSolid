@@ -14,6 +14,9 @@ import {
   type ContextMenuItem,
 } from "./ui";
 
+import { controlMenu, controlNames } from "./ui_control";
+import { dimensionMenu } from "./ui_tolerance";
+
 // ---- Labels & Formatting --------------------------------------------------
 
 export const VIEW_ORIENT_LABELS: Record<string, string> = {
@@ -71,6 +74,9 @@ export interface DrawingTreeHandlers {
   editBOM(bomId: string): void;
   deleteBOM(bomId: string): void;
   deleteBalloon(id: string): void;
+  editControl(id: string, reattach?: boolean): void;
+  deleteControl(id: string): void;
+  editTolerance(id: string): void;
   reattachDimension(id: string): void;
   deleteDimension(id: string): void;
   deleteNote(id: string): void;
@@ -332,7 +338,7 @@ export function renderDrawingTree(
     }
 
     // Annotations Folder
-    const annCount = drw.balloons.length + drw.dimensions.length + drw.notes.length + drw.centermarks.length;
+    const annCount = drw.controls.length + drw.balloons.length + drw.dimensions.length + drw.notes.length + drw.centermarks.length;
     const annKey = `folder:drw-ann:${s.id}`;
     const annExp = opts.expandedKeys.has(annKey);
     if (!filter || annCount > 0) {
@@ -362,20 +368,28 @@ export function renderDrawingTree(
           });
         }
         for (const dm of drw.dimensions) {
+          const label = drw.dimensionLabels[dm.id];
           addRow({
             depth: 3,
             key: `dimension:${dm.id}`,
             kind: "dimension",
             id: dm.id,
             iconName: "dimension",
-            label: `${dm.status === "dangling" ? "⚠ 引用失效" : dm.status === "local" ? "仅视图" : "尺寸"} ${dm.overrideText || `${dm.prefix ?? ""}${dm.value.toFixed(1)}`}`,
+            label: `${dm.status === "dangling" ? "⚠ 引用失效" : label?.error ? "⚠" : dm.status === "local" ? "仅视图" : "尺寸"} ${label?.text ?? ""}`,
             selected: opts.selectedKind === "dimension" && opts.selectedId === dm.id,
-            onContext(x, y) {
-              showContextMenu([
-                { id: "reattach", label: "重新关联尺寸…", icon: "dimension" },
-                { id: "delete", label: "删除尺寸", icon: "trash", danger: true },
-              ], x, y, (action) => action === "reattach" ? handlers.reattachDimension(dm.id) : handlers.deleteDimension(dm.id));
-            },
+            onDblClick() { handlers.editTolerance(dm.id); },
+            onContext(x, y) { dimensionMenu(dm.id, x, y, handlers); },
+          });
+        }
+        for (const {item, error, caption} of drw.controls) {
+          const {id, label, spec} = item;
+          const name = item.finish ? (caption ?? "表面粗糙度") : spec ? `${controlNames[spec.kind]} ${spec.diameter ? "Ø" : ""}${spec.value.toFixed(spec.precision)}` : "基准 " + label;
+          addRow({
+            depth: 3, key: `control:${id}`, kind: "control", id,
+            iconName: item.finish ? "surfaceFinish" : spec ? "geometric" : "datumTag", label: error ? "⚠ " + name + " · " + error : name,
+            selected: opts.selectedKind === "control" && opts.selectedId === id,
+            onDblClick() { handlers.editControl(id); },
+            onContext(x, y) { controlMenu(id, x, y, handlers); },
           });
         }
         for (const nt of drw.notes) {
@@ -594,6 +608,7 @@ export function renderSheetFormatPM(
           <div class="pm-row">
             <label>图纸比例</label>
             <select id="sf-scale">
+              ${[1, .5, .2, .1, 2, 5].includes(scale) ? "" : `<option selected value="${scale}">${escapeHTML(tb.scale || formatScaleRatio(scale))}</option>`}
               ${[
                 [1, "1:1"],
                 [0.5, "1:2"],
@@ -601,7 +616,7 @@ export function renderSheetFormatPM(
                 [0.1, "1:10"],
                 [2, "2:1"],
                 [5, "5:1"],
-              ].map(([val, lbl]) => `<option value="${val}" ${Math.abs(Number(val) - scale) < 1e-4 ? "selected" : ""}>${lbl}</option>`).join("")}
+              ].map(([val, lbl]) => `<option value="${val}" ${Number(val) === scale ? "selected" : ""}>${lbl}</option>`).join("")}
             </select>
           </div>
           <div class="pm-row">
@@ -647,7 +662,7 @@ export function renderSheetFormatPM(
       drawingNo: wrap.querySelector<HTMLInputElement>("#tb-dno")?.value ?? tb.drawingNo,
       partNo: wrap.querySelector<HTMLInputElement>("#tb-pno")?.value ?? tb.partNo,
       material: wrap.querySelector<HTMLInputElement>("#tb-mat")?.value ?? tb.material,
-      scale: formatScaleRatio(scale),
+      scale: "", // The service formats the actual sheet scale.
       drawnBy: wrap.querySelector<HTMLInputElement>("#tb-drawn")?.value ?? tb.drawnBy,
       checkedBy: wrap.querySelector<HTMLInputElement>("#tb-checked")?.value ?? tb.checkedBy,
       date: wrap.querySelector<HTMLInputElement>("#tb-date")?.value ?? tb.date,
@@ -694,6 +709,15 @@ export function renderSheetFormatPM(
 
   wrap.querySelector("#pm-ok")?.addEventListener("click", commit);
   wrap.querySelector("#sf-apply")?.addEventListener("click", commit);
+  wrap.onkeydown = e => {
+    if (e.isComposing || !(e.target instanceof HTMLInputElement)) return;
+    if (e.key === "Escape" || e.key === "Enter") {
+      e.stopPropagation();
+      e.preventDefault();
+      if (e.key === "Escape") handlers.close();
+      else commit();
+    }
+  };
   wrap.querySelector("#pm-cancel")?.addEventListener("click", handlers.close);
 }
 
@@ -872,7 +896,7 @@ export function renderBOMPM(
   selectedViewId: string,
   handlers: {
     insertBOM(viewId: string): void;
-    updateCell(bomId: string, partName: string, description: string): void;
+    updateCell(bomId: string, item: number, description: string): void;
     deleteBOM(bomId: string): void;
     close(): void;
   },
@@ -924,7 +948,7 @@ export function renderBOMPM(
                     <td>${r.itemNo}</td>
                     <td title="${escapeHTML(r.material || "")} · ${r.massKg.toFixed(3)} kg">${escapeHTML(r.partName)}</td>
                     <td class="tabular">${r.quantity}</td>
-                    <td><input type="text" class="bom-desc-in" data-bom-id="${escapeHTML(bom.id)}" data-part="${escapeHTML(r.rowKey || r.partName)}" value="${escapeHTML(r.description || "")}" placeholder="输入规格说明…"/></td>
+                    <td><input type="text" class="bom-desc-in" data-bom-id="${escapeHTML(bom.id)}" data-item="${r.itemNo}" title="清空以恢复零件说明" value="${escapeHTML(r.description || "")}" placeholder="输入规格说明…"/></td>
                   </tr>`).join("")}
               </tbody>
             </table>
@@ -948,7 +972,7 @@ export function renderBOMPM(
   });
   wrap.querySelectorAll<HTMLInputElement>(".bom-desc-in").forEach((inp) => {
     inp.addEventListener("change", () => {
-      handlers.updateCell(inp.dataset.bomId!, inp.dataset.part!, inp.value);
+      handlers.updateCell(inp.dataset.bomId!, Number(inp.dataset.item), inp.value);
     });
   });
 }

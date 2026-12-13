@@ -1,0 +1,184 @@
+package cad
+
+import (
+	"fmt"
+	"math"
+)
+
+// Open sheets share the ordered feature history and sketch references with
+// solids. They never enter Bodies, booleans, mass properties or solid exports.
+const (
+	FeatSurfaceExtrude FeatureKind = "surfaceExtrude"
+	FeatSurfaceLoft    FeatureKind = "surfaceLoft"
+	FeatSurfaceTrim    FeatureKind = "surfaceTrim"
+)
+
+func (k FeatureKind) IsSurface() bool {
+	return k == FeatSurfaceExtrude || k == FeatSurfaceLoft || k == FeatSurfaceTrim
+}
+
+// Mesh data lives once in Effects[ID]. A trim consumes its input without
+// mutating the original, so rollback and preview can still use that input.
+type SurfaceBody struct {
+	ID                   string
+	ConsumedBy           string
+	BoundaryLoops        int
+	BoundaryLength       float64
+	Area                 float64
+	ApproxInput          bool
+	CutOrigin, CutNormal Vec3
+}
+
+// OnlySurfaces distinguishes valid open geometry from a blank part.
+func (b *BuildResult) OnlySurfaces() bool {
+	return b != nil && len(b.Surfaces) > 0 && len(b.Bodies) == 0
+}
+
+func (b *BuildResult) Surface(id string) *SurfaceBody {
+	if b != nil {
+		for i := range b.Surfaces {
+			if b.Surfaces[i].ID == id {
+				return &b.Surfaces[i]
+			}
+		}
+	}
+	return nil
+}
+
+func (b *BuildResult) registerSurface(f *Feature, s SurfaceBody) {
+	if f.Kind == FeatSurfaceTrim {
+		if source := b.Surface(f.SourceFeature); source != nil {
+			source.ConsumedBy = f.ID
+		}
+	}
+	b.Surfaces = append(b.Surfaces, s)
+}
+
+// SurfaceDisplay deliberately does not expose the signed volume of an
+// unclosed mesh, which depends on the arbitrary location of the origin.
+func (b *BuildResult) SurfaceDisplay(id string) *Tessellation {
+	if b.Surface(id) == nil {
+		return nil
+	}
+	m := b.Effects[id]
+	t := m.BuildTessellation("surface:" + id)
+	t.Volume = 0
+	t.Center = m.Center()
+	return t
+}
+
+func (f *Feature) validateFeatureOptions() error {
+	if f.Kind == FeatPipe {
+		return f.validatePipe()
+	}
+	if f.BendRadius != 0 {
+		return fmt.Errorf("中心线弯曲半径仅适用于管路扫描")
+	}
+	if f.Ruled {
+		return f.validateRuled()
+	}
+	if f.Kind == FeatThicken {
+		return f.validateThicken()
+	}
+	if !f.Kind.IsSurface() {
+		if f.Op == "surface" || f.TrimPlane != "" || f.TrimOffset != 0 {
+			return fmt.Errorf("曲面参数仅适用于曲面特征")
+		}
+		return nil
+	}
+	if f.Op != "" && f.Op != "surface" || f.Thin || f.Merge || f.Through || f.Draft != 0 || f.Draft2 != 0 || f.TwistDeg != 0 || f.PathSketchID != "" || len(f.GuideSketchIDs) > 0 {
+		return fmt.Errorf("开放曲面不支持实体布尔、薄壁、拔模、扭转或引导线")
+	}
+	if f.Kind != FeatSurfaceTrim && (f.SourceFeature != "" || f.TrimPlane != "" || f.TrimOffset != 0) {
+		return fmt.Errorf("曲面剪裁参数只能用于剪裁")
+	}
+	if f.Kind != FeatSurfaceExtrude && (f.Depth != 0 || f.Both || f.Midplane || f.Depth2 != 0 || f.EndCondition != "") {
+		return fmt.Errorf("仅拉伸曲面支持指定深度")
+	}
+	if f.Kind != FeatSurfaceLoft && (len(f.ProfileSketchIDs) != 0 || f.SecondSketchID != "") {
+		return fmt.Errorf("只有放样曲面可以使用多截面")
+	}
+	switch f.Kind {
+	case FeatSurfaceExtrude:
+		if f.SketchID == "" {
+			return fmt.Errorf("请选择截面草图")
+		}
+		if !isFinite(f.Depth) || f.Depth <= 1e-6 || f.Depth > 1e7 || f.Both && (!isFinite(f.Depth2) || f.Depth2 <= 1e-6 || f.Depth2 > 1e7) {
+			return fmt.Errorf("拉伸曲面每个方向的深度需大于 0 且不超过 10⁷ mm")
+		}
+		if !f.Both && f.Depth2 != 0 || f.EndCondition == "midplane" && !f.Midplane || (f.EndCondition == "both" || f.EndCondition == "twoDir") && !f.Both {
+			return fmt.Errorf("拉伸方向与深度选项不匹配")
+		}
+		if f.Both && f.Midplane {
+			return fmt.Errorf("中面与双向拉伸不能同时使用")
+		}
+		switch f.EndCondition {
+		case "", "blind", "midplane", "both", "twoDir":
+		default:
+			return fmt.Errorf("拉伸曲面仅支持给定深度、中面和双向")
+		}
+	case FeatSurfaceLoft:
+		if f.Reverse {
+			return fmt.Errorf("请通过调整截面顺序改变放样方向")
+		}
+		if len(f.ProfileSketchIDs) == 0 && f.SketchID != "" && f.SecondSketchID != "" {
+			return nil
+		}
+		if len(f.ProfileSketchIDs) < 2 || len(f.ProfileSketchIDs) > maxSurfaceProfiles {
+			return fmt.Errorf("放样曲面需要 2 到 %d 个截面", maxSurfaceProfiles)
+		}
+		if f.SketchID != "" && f.SketchID != f.ProfileSketchIDs[0] || f.SecondSketchID != "" && f.SecondSketchID != f.ProfileSketchIDs[1] {
+			return fmt.Errorf("放样截面顺序与草图引用不一致")
+		}
+	case FeatSurfaceTrim:
+		if f.SketchID != "" || f.SourceFeature == "" || f.TrimPlane == "" || !isFinite(f.TrimOffset) || math.Abs(f.TrimOffset) > 1e7 {
+			return fmt.Errorf("剪裁曲面需指定源曲面、基准面和有效偏移")
+		}
+	}
+	return nil
+}
+
+func (d *Document) evaluateSurface(f *Feature, res *BuildResult) (*Mesh, SurfaceBody, error) {
+	info := SurfaceBody{ID: f.ID}
+	if err := f.validateFeatureOptions(); err != nil {
+		return nil, info, err
+	}
+	var mesh *Mesh
+	var err error
+	if f.Kind == FeatSurfaceTrim {
+		src := res.Surface(f.SourceFeature)
+		if src == nil || src.ConsumedBy != "" {
+			return nil, info, fmt.Errorf("源曲面 %q 已失效、被消耗或位于剪裁之后", f.SourceFeature)
+		}
+		pl, e := d.datumPlane(res, f.TrimPlane)
+		if e != nil {
+			return nil, info, e
+		}
+		info.ApproxInput = src.ApproxInput
+		info.CutNormal = pl.Normal()
+		info.CutOrigin = pl.Origin.Add(info.CutNormal.Scale(f.TrimOffset))
+		if f.Reverse {
+			info.CutNormal = info.CutNormal.Scale(-1)
+		}
+		mesh, err = clipSurfaceMesh(res.Effects[f.SourceFeature], info.CutOrigin, info.CutNormal, true)
+	} else {
+		loft, e := d.surfaceSections(f)
+		if e != nil {
+			return nil, info, e
+		}
+		info.ApproxInput = loft.approx
+		mesh, err = loft.mesh(f.ID)
+	}
+	if err != nil {
+		return nil, info, err
+	}
+	info.BoundaryLoops, info.BoundaryLength, err = surfaceBoundary(mesh)
+	if err != nil {
+		return nil, info, fmt.Errorf("片体拓扑失败，%w", err)
+	}
+	info.Area = mesh.Area()
+	if info.BoundaryLoops < 1 || !isFinite(info.Area) || info.Area <= 1e-8 {
+		return nil, info, fmt.Errorf("无有效曲面边界或面积过小")
+	}
+	return mesh, info, nil
+}

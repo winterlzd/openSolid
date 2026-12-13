@@ -94,6 +94,11 @@ func (r *ResolvedComponent) resolvePart(resolver PartResolver, cache configurati
 		}
 		return err
 	}
+	if build.OnlySurfaces() {
+		err := fmt.Errorf("零件 %q 仅含开放曲面，装配需要封闭实体", doc.Title)
+		r.ConfigurationError = err.Error()
+		return err
+	}
 	if doc.Design != nil {
 		row := doc.Design.active()
 		r.ResolvedID, r.ConfigurationName = row.ID, row.Name
@@ -115,7 +120,14 @@ func (b *AssemblyBuildResult) CheckConfigurations() error {
 	if b == nil {
 		return fmt.Errorf("装配体尚未重建")
 	}
-	for _, rc := range b.Components {
+	if b.TreeError != "" {
+		return fmt.Errorf("%s", b.TreeError)
+	}
+	instances := b.Roots
+	if instances == nil {
+		instances = b.Components
+	}
+	for _, rc := range instances {
 		if rc != nil && rc.Comp != nil && !rc.Comp.Suppressed && rc.ConfigurationError != "" {
 			return fmt.Errorf("%s：%s", rc.Comp.Name, rc.ConfigurationError)
 		}

@@ -23,6 +23,8 @@ type StructuralEdge struct {
 	N1, N2 Vec3 // outward normals of the two adjacent faces
 	O1, O2 Vec3 // opposite triangle vertices on face 1 and face 2 (used for exact dihedral orientation)
 	Convex bool
+	// Used to order the two setback distances deterministically.
+	first, second TopoID
 }
 
 // StructuralEdges lists the mesh edges a chamfer or fillet can act on (both convex and concave).
@@ -42,7 +44,12 @@ func (m *Mesh) StructuralEdges(angleDeg float64) []StructuralEdge {
 		a, b := m.Verts[e.A], m.Verts[e.B]
 		o1, o2 := m.oppositeVerts(e)
 		convex := n1.Dot(o2.Sub(a)) < -1e-6 && n2.Dot(o1.Sub(a)) < -1e-6
+		var first, second TopoID
+		if len(m.FaceIDs) == len(m.Tris) {
+			first, second = m.FaceIDs[e.Faces[0]], m.FaceIDs[e.Faces[1]]
+		}
 		out = append(out, StructuralEdge{
+			first: first, second: second,
 			Ref:    EdgeRef{A: a, B: b},
 			N1:     n1,
 			N2:     n2,
@@ -179,13 +186,17 @@ func ChamferCutterAsym(e StructuralEdge, d1, d2 float64) *Mesh {
 	}
 	totalLen := e.Ref.Length() + 2*margin
 	d := dir.Unit()
+	normal := section[2].Sub(section[1]).Cross(d).Unit()
+	if normal.Dot(e.N1.Add(e.N2)) < 0 {
+		normal = normal.Scale(-1)
+	}
 	bevelID := TopoID("chamfer:bevel")
 	s1ID := TopoID("chamfer:s1")
 	s2ID := TopoID("chamfer:s2")
 	capBotID := TopoID("chamfer:cap_bot")
 	capTopID := TopoID("chamfer:cap_top")
 	faces := map[TopoID]FaceSurface{
-		bevelID:  {ID: bevelID, Kind: SurfacePlane, Origin: section[1].Add(section[2]).Scale(0.5), Normal: e.N1.Add(e.N2).Unit(), Planar: true},
+		bevelID:  {ID: bevelID, Kind: SurfacePlane, Origin: section[1].Add(section[2]).Scale(0.5), Normal: normal, Planar: true},
 		s1ID:     {ID: s1ID, Kind: SurfacePlane, Origin: section[1], Normal: e.N1, Planar: true},
 		s2ID:     {ID: s2ID, Kind: SurfacePlane, Origin: section[2], Normal: e.N2, Planar: true},
 		capBotID: {ID: capBotID, Kind: SurfacePlane, Origin: start, Normal: d.Scale(-1), Planar: true},
@@ -233,7 +244,7 @@ func FilletCutter(e StructuralEdge, r float64) *Mesh {
 	u1 := t1.Sub(center).Unit()
 	u2 := t2.Sub(center).Unit()
 	arcAng := math.Acos(math.Max(-1, math.Min(1, u1.Dot(u2))))
-	steps := int(math.Ceil(arcAng / (7.5 * math.Pi / 180.0)))
+	steps := int(math.Ceil(arcAng/(math.Pi/48) - 1e-7))
 	if steps < 12 {
 		steps = 12
 	}

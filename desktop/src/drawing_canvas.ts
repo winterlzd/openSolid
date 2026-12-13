@@ -1,14 +1,16 @@
 import type {
-  BOMRow,
+  ControlView,
   BOMTable,
   DrawingBalloon,
   DrawingCentermark,
   DrawingDimension,
+  DimensionLayout,
+  ModelItemView,
   DrawingNote,
   DrawingSheetView,
   DrawingViewSummary,
   ProjectedCircle,
-  TitleBlock,
+  SheetFrameGroup,
   Vec2,
 } from "./mygo";
 
@@ -18,18 +20,29 @@ export type DrawingTool =
   | "sectionLine"
   | "detailCircle"
   | "dimension"
+  | "control"
   | "balloon"
   | "note"
   | "centermark";
 
 export interface DrawingCanvasCallbacks {
-  onSelect?(sel: { kind: "sheet" | "view" | "bom" | "balloon" | "dimension" | "note" | "centermark"; id: string } | null): void;
+  onSelect?(sel: { kind: SelectableKind; id: string } | null): void;
   onMoveView?(viewId: string, pos: Vec2): void;
   onMoveBOM?(bomId: string, pos: Vec2): void;
   onMoveBalloon?(balloonId: string, anchor: Vec2, elbow: Vec2, textPos: Vec2): void;
   onCreateProjectedView?(parentViewId: string, dir: "top" | "bottom" | "left" | "right" | "iso", pos: Vec2): void;
   onCreateSectionLine?(parentViewId: string, start: Vec2, end: Vec2): void;
   onCreateDetailCircle?(parentViewId: string, center: Vec2, radius: number): void;
+  onControlPick?(viewId: string, pos: Vec2): void;
+  onControlHover?(pos: Vec2): void;
+  onControlMenu?(id: string, x: number, y: number): void;
+  onEditControl?(id: string): void;
+  onPreviewControlMove?(id: string, pos: Vec2): Promise<ControlView>;
+  onMoveControl?(id: string, pos: Vec2): void;
+  onEditTolerance?(id: string): void;
+  onPreviewDimension?(id: string, anchor: Vec2): Promise<DimensionLayout>;
+  onMoveDimension?(id: string, anchor: Vec2): void;
+  onDimensionMenu?(id: string, x: number, y: number): void;
   onCreateDimension?(viewId: string, p1: Vec2, p2: Vec2, textPos: Vec2, kind: string, circle?: { center: Vec2; radius: number }): void;
   onCreateBalloon?(viewId: string, anchor: Vec2, elbow: Vec2, textPos: Vec2): void;
   onCreateNote?(pos: Vec2): void;
@@ -37,7 +50,7 @@ export interface DrawingCanvasCallbacks {
   onCursorSheet?(pos: Vec2 | null): void;
 }
 
-type SelectableKind = "sheet" | "view" | "bom" | "balloon" | "dimension" | "note" | "centermark";
+type SelectableKind = "control" | "sheet" | "view" | "bom" | "balloon" | "dimension" | "note" | "centermark";
 
 type SnapHit =
   | { kind: "circle"; viewId: string; circle: ProjectedCircle; pos: Vec2; dist: number }
@@ -47,6 +60,8 @@ type DragState =
   | { mode: "pan"; startClientX: number; startClientY: number; startPanX: number; startPanY: number }
   | { mode: "view"; viewId: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean }
   | { mode: "bom"; bomId: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean }
+  | { mode: "control"; id: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean; preview?: ControlView; busy?: boolean }
+  | { mode: "dimension"; id: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean; preview?: DimensionLayout; busy?: boolean }
   | { mode: "balloon"; balloon: DrawingBalloon; startSheet: Vec2; curDelta: Vec2; moved: boolean };
 
 type ToolDraft =
@@ -89,81 +104,6 @@ function clamp(v: number, lo: number, hi: number): number {
 
 function round2(v: number): number {
   return Math.round(v * 100) / 100;
-}
-
-function shadeHexColor(hex: string | undefined, shade: number): string {
-  const raw = (hex ?? "").trim().replace(/^#/, "");
-  let r = 183, g = 195, b = 207;
-  if (raw.length === 6) {
-    const n = Number.parseInt(raw, 16);
-    if (!Number.isNaN(n)) {
-      r = (n >> 16) & 0xff;
-      g = (n >> 8) & 0xff;
-      b = n & 0xff;
-    }
-  }
-  const ch = (v: number) => clamp(Math.round(v * shade), 0, 255).toString(16).padStart(2, "0");
-  return `#${ch(r)}${ch(g)}${ch(b)}`;
-}
-
-function formatScaleLabel(scale: number): string {
-  if (!scale || scale <= 0) return "1:1";
-  if (Math.abs(scale - 1) < 1e-4) return "1:1";
-  if (scale < 1) {
-    const inv = Number((1 / scale).toPrecision(6));
-    return `1:${inv % 1 === 0 ? inv.toFixed(0) : inv}`;
-  }
-  const s = Number(scale.toPrecision(6));
-  return `${s % 1 === 0 ? s.toFixed(0) : s}:1`;
-}
-
-function bomColWidth(col: string): number {
-  switch (col) {
-    case "itemNo": return 14;
-    case "partName": return 34;
-    case "description": return 40;
-    case "quantity": return 14;
-    case "material": return 24;
-    case "mass": return 20;
-    default: return 24;
-  }
-}
-
-function bomColHeader(col: string): string {
-  switch (col) {
-    case "itemNo": return "项目号";
-    case "partName": return "零件号";
-    case "description": return "说明";
-    case "quantity": return "数量";
-    case "material": return "材料";
-    case "mass": return "质量(kg)";
-    default: return col;
-  }
-}
-
-function bomCellText(row: BOMRow, col: string): string {
-  switch (col) {
-    case "itemNo": return String(row.itemNo);
-    case "partName": return row.partName;
-    case "description": return row.description;
-    case "quantity": return String(row.quantity);
-    case "material": return row.material;
-    case "mass": return row.massKg.toFixed(3);
-    default: return "";
-  }
-}
-
-function formatDimensionText(dim: Pick<DrawingDimension, "kind" | "value" | "prefix" | "overrideText" | "tolerance">): string {
-  if (dim.overrideText) return dim.overrideText;
-  let pref = dim.prefix ?? "";
-  if (!pref) {
-    if (dim.kind === "radius") pref = "R";
-    else if (dim.kind === "diameter") pref = "Ø";
-  }
-  const suffix = dim.kind === "angle" ? "°" : "";
-  const rounded = Math.round(dim.value * 100) / 100;
-  const valStr = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/\.?0+$/, "");
-  return dim.tolerance ? `${pref}${valStr}${suffix} ${dim.tolerance}` : `${pref}${valStr}${suffix}`;
 }
 
 function arrowPointsSvg(fromX: number, fromY: number, tipX: number, tipY: number, length = 2.8, halfW = 0.95): string | null {
@@ -257,6 +197,22 @@ export class DrawingCanvas {
   private readonly resizeObserver: ResizeObserver;
 
   private sheet: DrawingSheetView | null = null;
+  private modelItems: ModelItemView[] = [];
+
+  private readonly controlLayer = svgEl("g", {class:"drw-controls"});
+  private controlPreview?: ControlView;
+  private controlMark?: Vec2;
+
+  previewControl(view?: ControlView, mark?: Vec2) {
+    this.controlPreview = view;
+    this.controlMark = mark;
+    this.renderControls();
+  }
+
+  previewModelItems(items:ModelItemView[]) {
+    this.modelItems=items;
+    if(this.sheet)this.renderSheet();
+  }
   private tool: DrawingTool = "select";
   private selectedKind: string | null = null;
   private selectedId: string | null = null;
@@ -275,6 +231,7 @@ export class DrawingCanvas {
   private toolDraft: ToolDraft | null = null;
   private activeSnap: SnapHit | null = null;
   private lastMMBDownAt = 0;
+  private lastDimClick: { id: string; at: number; x: number; y: number } | null = null;
   private trackpadPanUntil = 0;
   private disposed = false;
 
@@ -332,7 +289,12 @@ export class DrawingCanvas {
     this.onPointerUpBound = (e) => this.handlePointerUp(e);
     this.onPointerLeaveBound = () => this.handlePointerLeave();
     this.onWheelBound = (e) => this.handleWheel(e);
-    this.onContextMenuBound = (e) => e.preventDefault();
+    this.onContextMenuBound = (e) => {
+      e.preventDefault();
+      const hit = this.findTargetFromEvent(e);
+      if (this.tool === "select" && hit?.kind === "control") this.callbacks.onControlMenu?.(hit.id,e.clientX,e.clientY);
+      if (this.tool === "select" && hit?.kind === "dimension") this.callbacks.onDimensionMenu?.(hit.id,e.clientX,e.clientY);
+    };
 
     this.svg.addEventListener("pointerdown", this.onPointerDownBound);
     this.svg.addEventListener("pointermove", this.onPointerMoveBound);
@@ -340,6 +302,7 @@ export class DrawingCanvas {
     this.svg.addEventListener("pointerleave", this.onPointerLeaveBound);
     this.svg.addEventListener("wheel", this.onWheelBound, { passive: false });
     this.svg.addEventListener("contextmenu", this.onContextMenuBound);
+    this.svg.addEventListener("pointercancel", this.cancelDrag);
     window.addEventListener("keydown", this.onKeyDownBound);
     window.addEventListener("keyup", this.onKeyUpBound);
 
@@ -433,6 +396,7 @@ export class DrawingCanvas {
     this.svg.removeEventListener("pointerleave", this.onPointerLeaveBound);
     this.svg.removeEventListener("wheel", this.onWheelBound);
     this.svg.removeEventListener("contextmenu", this.onContextMenuBound);
+    this.svg.removeEventListener("pointercancel", this.cancelDrag);
     window.removeEventListener("keydown", this.onKeyDownBound);
     window.removeEventListener("keyup", this.onKeyUpBound);
     this.svg.remove();
@@ -501,11 +465,9 @@ export class DrawingCanvas {
     }));
     this.sheetLayer.appendChild(bgG);
 
-    // 2) Standard GB/ISO double border + alphanumeric zone grid
-    this.renderBorderAndZones(sw, shH);
-
-    // 3) Bottom-right GB/T 10609 / ISO Title Block
-    this.renderTitleBlock(sw, shH, sh.titleBlock, sh);
+    // 2–3) Shared zone grid and title block in sheet millimetres
+    this.renderFrame("drw-border", sh.frame.border);
+    this.renderFrame("drw-title-block", sh.frame.title);
 
     // 4) Drawing Views (shaded, hatch, hidden, visible, bounding frame, caption)
     const viewsG = svgEl("g", { class: "drw-views" });
@@ -553,7 +515,14 @@ export class DrawingCanvas {
     for (const d of sh.dimensions ?? []) {
       dimG.appendChild(this.buildDimensionGroup(d));
     }
+    for(const item of this.modelItems){
+      const g=svgEl("g",{class:"drw-model-preview","pointer-events":"none"});
+      this.drawDimension(g,item.layout,item.label,"#0873cd",false);
+      dimG.appendChild(g);
+    }
     this.sheetLayer.appendChild(dimG);
+    this.sheetLayer.appendChild(this.controlLayer);
+    this.renderControls();
 
     // 10) Notes
     const noteG = svgEl("g", { class: "drw-notes" });
@@ -563,170 +532,46 @@ export class DrawingCanvas {
     this.sheetLayer.appendChild(noteG);
   }
 
-  private renderBorderAndZones(sw: number, shH: number) {
-    const mLeft = 25;
-    const mRight = 10;
-    const mTop = 10;
-    const mBot = 10;
-    const innerW = Math.max(20, sw - mLeft - mRight);
-    const innerH = Math.max(20, shH - mTop - mBot);
-
-    const g = svgEl("g", { class: "drw-border", fill: "none", "pointer-events": "none" });
-    // Outer trim line
-    g.appendChild(svgEl("rect", { x: 0, y: 0, width: sw, height: shH, stroke: "#334155", "stroke-width": 0.25 }));
-    // Zone margin outer guide (5mm outside inner frame)
-    g.appendChild(svgEl("rect", {
-      x: mLeft - 5, y: mTop - 5, width: innerW + 10, height: innerH + 10,
-      stroke: "#94a3b8", "stroke-width": 0.18,
-    }));
-    // Inner drawing frame (GB/ISO thick solid)
-    g.appendChild(svgEl("rect", {
-      x: mLeft, y: mTop, width: innerW, height: innerH,
-      stroke: COLOR_INK, "stroke-width": 0.7,
-    }));
-
-    // Alphanumeric zone grid ticks & labels (1..8 horizontally on A3+, 1..6 on A4; A..F vertically on A2+, A..D on A3/A4)
-    const hZones = sw >= 380 ? 8 : 6;
-    const vZones = shH >= 400 ? 6 : 4;
-    const letters = "ABCDEFGH";
-
-    for (let i = 0; i < hZones; i++) {
-      const x0 = mLeft + (innerW * i) / hZones;
-      const x1 = mLeft + (innerW * (i + 1)) / hZones;
-      const xm = (x0 + x1) * 0.5;
-      const label = String(i + 1);
-
-      if (i > 0) {
-        g.appendChild(svgEl("line", { x1: x0, y1: mTop - 5, x2: x0, y2: mTop, stroke: "#475569", "stroke-width": 0.25 }));
-        g.appendChild(svgEl("line", { x1: x0, y1: shH - mBot, x2: x0, y2: shH - mBot + 5, stroke: "#475569", "stroke-width": 0.25 }));
-      }
-      g.appendChild(svgEl("text", {
-        x: xm, y: mTop - 1.5, fill: "#475569", "font-size": 2.6, "text-anchor": "middle",
-      }, label));
-      g.appendChild(svgEl("text", {
-        x: xm, y: shH - mBot + 3.6, fill: "#475569", "font-size": 2.6, "text-anchor": "middle",
-      }, label));
+  // Updating a leader while the pointer moves should not redraw the model views.
+  private renderControls() {
+    this.controlLayer.replaceChildren();
+    if (!this.sheet) return;
+    for (const c of this.sheet.controls ?? []) {
+      const drag = this.drag?.mode === "control" && this.drag.id === c.item.id ? this.drag.preview : undefined;
+      this.controlLayer.appendChild(this.controlGroup(drag ?? c));
     }
-
-    for (let i = 0; i < vZones; i++) {
-      const y0 = mTop + (innerH * i) / vZones;
-      const y1 = mTop + (innerH * (i + 1)) / vZones;
-      const ym = (y0 + y1) * 0.5;
-      const label = letters[i] ?? String(i + 1);
-
-      if (i > 0) {
-        g.appendChild(svgEl("line", { x1: mLeft - 5, y1: y0, x2: mLeft, y2: y0, stroke: "#475569", "stroke-width": 0.25 }));
-        g.appendChild(svgEl("line", { x1: sw - mRight, y1: y0, x2: sw - mRight + 5, y2: y0, stroke: "#475569", "stroke-width": 0.25 }));
-      }
-      g.appendChild(svgEl("text", {
-        x: mLeft - 2.5, y: ym + 0.9, fill: "#475569", "font-size": 2.6, "text-anchor": "middle",
-      }, label));
-      g.appendChild(svgEl("text", {
-        x: sw - mRight + 2.5, y: ym + 0.9, fill: "#475569", "font-size": 2.6, "text-anchor": "middle",
-      }, label));
-    }
-
-    // Centering marks (ISO 5457)
-    const cx = mLeft + innerW * 0.5;
-    const cy = mTop + innerH * 0.5;
-    g.appendChild(svgEl("line", { x1: cx, y1: mTop - 3, x2: cx, y2: mTop + 4, stroke: COLOR_INK, "stroke-width": 0.45 }));
-    g.appendChild(svgEl("line", { x1: cx, y1: shH - mBot - 4, x2: cx, y2: shH - mBot + 3, stroke: COLOR_INK, "stroke-width": 0.45 }));
-    g.appendChild(svgEl("line", { x1: mLeft - 3, y1: cy, x2: mLeft + 4, y2: cy, stroke: COLOR_INK, "stroke-width": 0.45 }));
-    g.appendChild(svgEl("line", { x1: sw - mRight - 4, y1: cy, x2: sw - mRight + 3, y2: cy, stroke: COLOR_INK, "stroke-width": 0.45 }));
-
-    this.sheetLayer.appendChild(g);
+    if (this.controlPreview) this.controlLayer.appendChild(this.controlGroup(this.controlPreview, true));
+    if (this.controlMark) this.controlLayer.appendChild(svgEl("circle", {
+      cx: this.controlMark.x, cy: this.fy(this.controlMark.y), r: 1.25, fill: COLOR_SNAP, "pointer-events": "none",
+    }));
   }
 
-  private renderTitleBlock(sw: number, shH: number, rawTb: TitleBlock, sh: DrawingSheetView) {
-    const mLeft = 25;
-    const mRight = 10;
-    const mBot = 10;
-    const innerW = Math.max(20, sw - mLeft - mRight);
-
-    const tbW = Math.min(180, innerW - 4);
-    const scale = tbW / 180;
-    const tbH = 56 * Math.max(0.78, scale);
-    const tbX = sw - mRight - tbW;
-    const tbY = shH - mBot - tbH;
-
-    const tb: TitleBlock = {
-      ...rawTb,
-      scale: rawTb.scale || formatScaleLabel(sh.scale),
-      projectionMethod: rawTb.projectionMethod || sh.projectionMethod || "firstAngle",
-      standard: rawTb.standard || sh.standard || "GB",
-    };
-
-    const g = svgEl("g", { class: "drw-title-block", fill: "none", stroke: COLOR_INK, "pointer-events": "none" });
-    g.appendChild(svgEl("rect", {
-      x: tbX, y: tbY, width: tbW, height: tbH,
-      fill: "#ffffff", "stroke-width": 0.7,
-    }));
-
-    const rowH = tbH / 4;
-    for (let r = 1; r <= 3; r++) {
-      const ry = tbY + rowH * r;
-      g.appendChild(svgEl("line", { x1: tbX, y1: ry, x2: tbX + tbW, y2: ry, "stroke-width": 0.35 }));
+  private renderFrame(name: string, group: SheetFrameGroup) {
+    const g = svgEl("g", { class: name, fill: "none", stroke: COLOR_INK, "pointer-events": "none" });
+    for (const r of group.rects) {
+      g.appendChild(svgEl("rect", {
+        x: r.min.x, y: this.fy(r.max.y), width: r.max.x - r.min.x, height: r.max.y - r.min.y,
+        "stroke-width": r.weight,
+      }));
     }
-
-    const col1 = tbX + tbW * 0.38;
-    const col2 = tbX + tbW * 0.70;
-    g.appendChild(svgEl("line", { x1: col1, y1: tbY, x2: col1, y2: tbY + tbH, "stroke-width": 0.35 }));
-    g.appendChild(svgEl("line", { x1: col2, y1: tbY, x2: col2, y2: tbY + tbH, "stroke-width": 0.35 }));
-
-    const fs = (base: number) => round2(base * Math.max(0.76, scale));
-    const emitText = (x: number, y: number, size: number, weight: string, anchor: string, text: string, fill = COLOR_INK) => {
+    for (const line of group.lines) {
+      g.appendChild(svgEl("line", {
+        x1: line.a.x, y1: this.fy(line.a.y), x2: line.b.x, y2: this.fy(line.b.y),
+        "stroke-width": line.weight,
+        ...(line.center ? { stroke: COLOR_CENTER, "stroke-dasharray": "3 1 0.8 1" } : {}),
+      }));
+    }
+    for (const c of group.circles ?? []) {
+      g.appendChild(svgEl("circle", {
+        cx: c.center.x, cy: this.fy(c.center.y), r: c.radius, "stroke-width": 0.35,
+      }));
+    }
+    for (const cell of group.cells) {
       g.appendChild(svgEl("text", {
-        x: round2(x), y: round2(y), fill, stroke: "none",
-        "font-size": fs(size), "font-weight": weight, "text-anchor": anchor,
-      }, text));
-    };
-
-    // Left column: Drawn / Checked / Date / Standard & Rev
-    emitText(tbX + 3.5 * scale, tbY + rowH * 0.68, 3.1, "normal", "start", `设计: ${tb.drawnBy || "—"}`);
-    emitText(tbX + 3.5 * scale, tbY + rowH * 1.68, 3.1, "normal", "start", `审核: ${tb.checkedBy || "—"}`);
-    emitText(tbX + 3.5 * scale, tbY + rowH * 2.68, 3.1, "normal", "start", `日期: ${tb.date || "—"}`);
-    emitText(tbX + 3.5 * scale, tbY + rowH * 3.68, 3.0, "normal", "start", `标准: ${tb.standard}${tb.revision ? `  版本 ${tb.revision}` : ""}`);
-
-    // Center column: Title / Drawing No / Material / Company
-    const midC = (col1 + col2) * 0.5;
-    emitText(midC, tbY + rowH * 0.72, 4.8, "bold", "middle", tb.title || sh.name || "未命名图样");
-    emitText(midC, tbY + rowH * 1.68, 3.3, "normal", "middle", `代号: ${tb.drawingNo || tb.partNo || "—"}`);
-    emitText(midC, tbY + rowH * 2.68, 3.1, "normal", "middle", `材料: ${tb.material || "—"}`);
-    emitText(midC, tbY + rowH * 3.68, 3.1, "normal", "middle", tb.company || "openSolid CAD");
-
-    // Right column: Scale / Projection Cone Symbol / Projection Label
-    const midR = (col2 + tbX + tbW) * 0.5;
-    emitText(midR, tbY + rowH * 0.68, 3.4, "bold", "middle", `比例  ${tb.scale}`);
-
-    const isThird = tb.projectionMethod.toLowerCase() === "thirdangle";
-    emitText(midR, tbY + rowH * 3.68, 2.9, "normal", "middle", isThird ? "第三视角 (ANSI)" : "第一视角 (GB/ISO)", "#334155");
-
-    // Authentic ISO 128 First-Angle / Third-Angle projection cone symbol in middle 2 rows
-    const symCx = midR;
-    const symCy = tbY + rowH * 2.0;
-    const symScale = Math.max(0.72, scale);
-    const coneX = isThird ? symCx + 9.0 * symScale : symCx - 9.5 * symScale;
-    const circX = isThird ? symCx - 9.5 * symScale : symCx + 9.0 * symScale;
-    const rBig = 5.6 * symScale;
-    const rSmall = 3.2 * symScale;
-    const halfLen = 5.8 * symScale;
-
-    // Truncated cone trapezoid (small face toward left, big face toward right)
-    const trapPts = `${(coneX - halfLen).toFixed(2)},${(symCy - rSmall).toFixed(2)} ${(coneX + halfLen).toFixed(2)},${(symCy - rBig).toFixed(2)} ${(coneX + halfLen).toFixed(2)},${(symCy + rBig).toFixed(2)} ${(coneX - halfLen).toFixed(2)},${(symCy + rSmall).toFixed(2)}`;
-
-    g.appendChild(svgEl("polygon", { points: trapPts, "stroke-width": 0.35 }));
-    g.appendChild(svgEl("circle", { cx: circX, cy: symCy, r: rBig, "stroke-width": 0.35 }));
-    g.appendChild(svgEl("circle", { cx: circX, cy: symCy, r: rSmall, "stroke-width": 0.35 }));
-    // Centerlines
-    g.appendChild(svgEl("line", {
-      x1: symCx - 18 * symScale, y1: symCy, x2: symCx + 18 * symScale, y2: symCy,
-      stroke: COLOR_CENTER, "stroke-width": 0.18, "stroke-dasharray": "3 1 0.8 1",
-    }));
-    g.appendChild(svgEl("line", {
-      x1: circX, y1: symCy - 8 * symScale, x2: circX, y2: symCy + 8 * symScale,
-      stroke: COLOR_CENTER, "stroke-width": 0.18, "stroke-dasharray": "3 1 0.8 1",
-    }));
-
+        x: cell.pos.x, y: this.fy(cell.pos.y), stroke: "none", fill: COLOR_INK,
+        "font-size": cell.size, "font-weight": cell.bold ? "bold" : "normal", "text-anchor": cell.anchor,
+      }, cell.text));
+    }
     this.sheetLayer.appendChild(g);
   }
 
@@ -797,14 +642,12 @@ export class DrawingCanvas {
 
     // 1) Shaded triangle fills (when shaded/shadedEdges or triangles emitted)
     const showShaded =
-      (pv.shadedTris?.length ?? 0) > 0 &&
+      (pv.shadedPaths?.length ?? 0) > 0 &&
       (v.displayStyle === "shaded" || v.displayStyle === "shadedEdges" || v.displayStyle === "");
-    if (showShaded && pv.shadedTris) {
-      const sg = svgEl("g", { class: "drw-shaded", "pointer-events": "none" });
-      for (const tri of pv.shadedTris) {
-        const fill = shadeHexColor(tri.color, tri.shade);
-        const pts = `${tri.a.x.toFixed(2)},${this.fy(tri.a.y).toFixed(2)} ${tri.b.x.toFixed(2)},${this.fy(tri.b.y).toFixed(2)} ${tri.c.x.toFixed(2)},${this.fy(tri.c.y).toFixed(2)}`;
-        sg.appendChild(svgEl("polygon", { points: pts, fill, stroke: fill, "stroke-width": 0.06 }));
+    if (showShaded && pv.shadedPaths) {
+      const sg = svgEl("g", { class: "drw-shaded", "pointer-events":"none", "stroke-linejoin":"round" });
+      for(const {fill,path} of pv.shadedPaths) {
+        sg.appendChild(svgEl("path", {d:path,fill,stroke:fill,"stroke-width":0.55,"vector-effect":"non-scaling-stroke"}));
       }
       g.appendChild(sg);
     }
@@ -995,15 +838,8 @@ export class DrawingCanvas {
       dy = -this.drag.curDelta.y;
     }
 
-    const cols = bom.columns && bom.columns.length > 0
-      ? bom.columns
-      : ["itemNo", "partName", "description", "quantity", "material", "mass"];
-    const colWidths = cols.map(bomColWidth);
-    const totalW = colWidths.reduce((a, b) => a + b, 0);
-    const rowH = 7.0;
-    const rows = bom.rows ?? [];
-    const nRows = rows.length + (bom.showHeader ? 1 : 0);
-    const totalH = Math.max(rowH, nRows * rowH);
+    const table = this.sheet!.bomLayouts[bom.id]!;
+    const { width: totalW, height: totalH } = table;
     const leftX = bom.pos.x;
     const topY = this.fy(bom.pos.y);
 
@@ -1023,59 +859,25 @@ export class DrawingCanvas {
       "data-kind": "bom", "data-id": bom.id,
     }));
 
-    let curRow = 0;
-    if (bom.showHeader) {
+    if (table.headerHeight > 0) {
       g.appendChild(svgEl("rect", {
-        x: round2(leftX), y: round2(topY), width: round2(totalW), height: round2(rowH),
+        x: round2(leftX), y: round2(topY), width: round2(totalW), height: round2(table.headerHeight),
         fill: "#f1f5f9", stroke: "none", "pointer-events": "none",
       }));
-      let cx = leftX;
-      for (let i = 0; i < cols.length; i++) {
-        const w = colWidths[i]!;
-        g.appendChild(svgEl("text", {
-          x: round2(cx + w * 0.5), y: round2(topY + rowH * 0.68),
-          fill: COLOR_INK, "font-size": 2.9, "font-weight": "bold", "text-anchor": "middle",
-          "pointer-events": "none",
-        }, bomColHeader(cols[i]!)));
-        cx += w;
-      }
-      curRow++;
-      g.appendChild(svgEl("line", {
-        x1: round2(leftX), y1: round2(topY + rowH),
-        x2: round2(leftX + totalW), y2: round2(topY + rowH),
-        stroke: COLOR_INK, "stroke-width": 0.4, "pointer-events": "none",
-      }));
     }
-
-    for (const row of rows) {
-      const yText = topY + curRow * rowH + rowH * 0.68;
-      let cx = leftX;
-      for (let i = 0; i < cols.length; i++) {
-        const w = colWidths[i]!;
-        g.appendChild(svgEl("text", {
-          x: round2(cx + w * 0.5), y: round2(yText),
-          fill: COLOR_INK, "font-size": 2.75, "text-anchor": "middle", "pointer-events": "none",
-        }, bomCellText(row, cols[i]!)));
-        cx += w;
-      }
-      curRow++;
-      if (curRow < nRows) {
-        g.appendChild(svgEl("line", {
-          x1: round2(leftX), y1: round2(topY + curRow * rowH),
-          x2: round2(leftX + totalW), y2: round2(topY + curRow * rowH),
-          stroke: "#334155", "stroke-width": 0.22, "pointer-events": "none",
-        }));
-      }
-    }
-
-    // Vertical column dividers
-    let vx = leftX;
-    for (let i = 0; i + 1 < cols.length; i++) {
-      vx += colWidths[i]!;
+    for (const { a, b } of table.lines ?? []) {
       g.appendChild(svgEl("line", {
-        x1: round2(vx), y1: round2(topY), x2: round2(vx), y2: round2(topY + totalH),
+        x1: round2(leftX + a.x), y1: round2(topY + a.y),
+        x2: round2(leftX + b.x), y2: round2(topY + b.y),
         stroke: "#334155", "stroke-width": 0.22, "pointer-events": "none",
       }));
+    }
+    for (const label of table.labels ?? []) {
+      g.appendChild(svgEl("text", {
+        x: round2(leftX + label.x), y: round2(topY + label.y), fill: COLOR_INK,
+        "font-size": label.size, "font-weight": label.header ? "bold" : "normal",
+        "text-anchor": "middle", "pointer-events": "none",
+      }, label.text));
     }
 
     // Re-stroke outer frame on top for clean corners
@@ -1149,102 +951,91 @@ export class DrawingCanvas {
   private buildDimensionGroup(dim: DrawingDimension): SVGGElement {
     const isSel = this.selectedKind === "dimension" && this.selectedId === dim.id;
     const isHover = this.hoverTarget?.kind === "dimension" && this.hoverTarget.id === dim.id;
-    const broken = dim.status === "dangling";
+    const label = this.sheet?.dimensionLabels[dim.id];
+    const broken = !!label?.error || dim.status === "dangling";
     const stroke = broken ? "#be2828" : isSel ? COLOR_SELECT : isHover ? COLOR_HOVER : COLOR_INK;
-    const text = broken ? "⚠ 引用失效" : formatDimensionText(dim);
+    const text = dim.status === "dangling" ? "⚠ 引用失效" : label?.text ?? "";
 
     const g = svgEl("g", { class: "drw-dimension", "data-kind": "dimension", "data-id": dim.id });
 
-    if (dim.kind === "radius" || dim.kind === "diameter") {
-      const c = dim.center ?? dim.p1;
-      const cx = c.x, cy = this.fy(c.y);
-      const tx = dim.textPos.x, ty = this.fy(dim.textPos.y);
-      const dx = tx - cx;
-      const dy = ty - cy;
-      const len = Math.hypot(dx, dy);
-      const r = dim.radius ?? 0;
-      const rimX = len > 1e-4 && r > 0 ? cx + (dx / len) * r : cx;
-      const rimY = len > 1e-4 && r > 0 ? cy + (dy / len) * r : cy;
-
-      g.appendChild(svgEl("line", {
-        x1: round2(cx), y1: round2(cy), x2: round2(tx), y2: round2(ty),
-        stroke, "stroke-width": isSel ? 0.35 : 0.22,
-        "data-kind": "dimension", "data-id": dim.id,
-      }));
-      const ap = arrowPointsSvg(tx, ty, rimX, rimY, 2.6, 0.85);
-      if (ap) g.appendChild(svgEl("polygon", { points: ap, fill: stroke, "pointer-events": "none" }));
-
-      if (dim.kind === "diameter" && len > 1e-4 && r > 0) {
-        const oppX = cx - (dx / len) * r;
-        const oppY = cy - (dy / len) * r;
-        g.appendChild(svgEl("line", {
-          x1: round2(oppX), y1: round2(oppY), x2: round2(cx), y2: round2(cy),
-          stroke, "stroke-width": isSel ? 0.35 : 0.22, "pointer-events": "none",
-        }));
-        const ap2 = arrowPointsSvg(cx, cy, oppX, oppY, 2.6, 0.85);
-        if (ap2) g.appendChild(svgEl("polygon", { points: ap2, fill: stroke, "pointer-events": "none" }));
-      }
-
-      // Small horizontal landing tail & text
-      const tailDir = dx >= 0 ? 1 : -1;
-      g.appendChild(svgEl("line", {
-        x1: round2(tx), y1: round2(ty), x2: round2(tx + tailDir * 6), y2: round2(ty),
-        stroke, "stroke-width": 0.22, "pointer-events": "none",
-      }));
-      g.appendChild(svgEl("text", {
-        x: round2(tx + tailDir * 3), y: round2(ty - 1.1),
-        fill: stroke, "font-size": 3.2, "text-anchor": "middle",
-        "data-kind": "dimension", "data-id": dim.id,
-      }, text));
-      return g;
-    }
-
-    // Linear / Horizontal / Vertical
-    const { d1, d2, mid } = computeDimGeometry(dim.p1, dim.p2, dim.textPos, dim.kind);
-    const extLine = (p: Vec2, d: Vec2) => {
-      const ex = d.x - p.x;
-      const ey = d.y - p.y;
-      const l = Math.hypot(ex, ey);
-      const ux = l > 1e-4 ? ex / l : 0;
-      const uy = l > 1e-4 ? ey / l : 0;
-      const startGap = Math.min(1.0, l * 0.2);
-      const overshoot = 1.5;
-      g.appendChild(svgEl("line", {
-        x1: round2(p.x + ux * startGap), y1: round2(this.fy(p.y + uy * startGap)),
-        x2: round2(d.x + ux * overshoot), y2: round2(this.fy(d.y + uy * overshoot)),
-        stroke, "stroke-width": 0.18, "pointer-events": "none",
-      }));
-    };
-    extLine(dim.p1, d1);
-    extLine(dim.p2, d2);
-
-    const sx1 = d1.x, sy1 = this.fy(d1.y);
-    const sx2 = d2.x, sy2 = this.fy(d2.y);
-
-    // Wide invisible hit line for easy selection
-    g.appendChild(svgEl("line", {
-      x1: round2(sx1), y1: round2(sy1), x2: round2(sx2), y2: round2(sy2),
-      stroke: "rgba(0,0,0,0)", "stroke-width": 3.5,
-      "data-kind": "dimension", "data-id": dim.id,
-    }));
-    // Visible dimension line
-    g.appendChild(svgEl("line", {
-      x1: round2(sx1), y1: round2(sy1), x2: round2(sx2), y2: round2(sy2),
-      stroke, "stroke-width": isSel ? 0.35 : 0.22, "pointer-events": "none",
-    }));
-
-    const a1 = arrowPointsSvg(sx2, sy2, sx1, sy1, 2.8, 0.9);
-    const a2 = arrowPointsSvg(sx1, sy1, sx2, sy2, 2.8, 0.9);
-    if (a1) g.appendChild(svgEl("polygon", { points: a1, fill: stroke, "pointer-events": "none" }));
-    if (a2) g.appendChild(svgEl("polygon", { points: a2, fill: stroke, "pointer-events": "none" }));
-
-    g.appendChild(svgEl("text", {
-      x: round2(mid.x), y: round2(this.fy(mid.y) - 1.2),
-      fill: stroke, "font-size": 3.2, "font-weight": isSel ? "600" : "normal", "text-anchor": "middle",
-      "data-kind": "dimension", "data-id": dim.id,
-    }, text));
-
+    g.appendChild(svgEl("title", {}, label?.error ?? (dim.link?.modelId?"三维尺寸 "+dim.link.modelId+" · 公差随零件更新":"拖动调整标注，双击编辑公差与精度")));
+    const layout = this.drag?.mode === "dimension" && this.drag.id === dim.id
+      ? this.drag.preview ?? label?.layout : label?.layout;
+    if (layout) this.drawDimension(g,layout,text,stroke,isSel,dim,broken);
     return g;
+  }
+
+  private drawDimension(g:SVGGElement,layout:DimensionLayout,text:string,stroke:string,isSel:boolean,dim?:DrawingDimension,broken=false) {
+    for (const {a,b} of layout.lines) {
+      const endpoints = {x1:round2(a.x),y1:round2(this.fy(a.y)),x2:round2(b.x),y2:round2(this.fy(b.y))};
+      g.appendChild(svgEl("line",{...endpoints,stroke:"transparent","stroke-width":2.5}));
+      g.appendChild(svgEl("line",{...endpoints,stroke,"stroke-width":isSel ? 0.35 : 0.22,"pointer-events":"none"}));
+    }
+    for (const {a,b} of layout.arrows) {
+      const points = arrowPointsSvg(a.x,this.fy(a.y),b.x,this.fy(b.y),2.8,0.85);
+      if (points) g.appendChild(svgEl("polygon",{points,fill:stroke}));
+    }
+    const pos = layout.textPos;
+    g.appendChild(svgEl("text", {
+      transform: `translate(${round2(pos.x)} ${round2(this.fy(pos.y))}) rotate(${-layout.angle})`,
+      fill: stroke, "font-size": 3.2, "font-weight": isSel ? "600" : "normal", "text-anchor": "middle",
+      ...(dim?{"data-kind": "dimension", "data-id": dim.id, cursor: broken ? "default" : "move"}:{}),
+    }, text));
+  }
+
+  private controlGroup(v: ControlView, preview = false) {
+    const { item, layout, error } = v;
+    const selected = this.selectedKind === "control" && this.selectedId === item.id;
+    const hovered = this.hoverTarget?.kind === "control" && this.hoverTarget.id === item.id;
+    const color = error ? "#be2417" : preview || selected ? COLOR_SELECT : hovered ? COLOR_HOVER : COLOR_INK;
+    const g = svgEl("g", preview
+      ? { class: "drw-control-preview", "pointer-events": "none" }
+      : { class: "drw-control", "data-kind": "control", "data-id": item.id,
+          opacity: this.controlPreview?.item.id === item.id ? .16 : 1, cursor: error ? "help" : "move" });
+    if (item.finish) g.setAttribute("data-finish",item.finish.parameter);
+    g.appendChild(svgEl("title", {}, error ?? (v.caption ? v.caption+" · " : "")+"拖动标注，双击编辑，右键重新关联引线"));
+    const xy = (p: Vec2) => `${round2(p.x)} ${round2(this.fy(p.y))}`;
+    const path = layout.lines.map(({a, b}) => `M${xy(a)}L${xy(b)}`).join("");
+    g.appendChild(svgEl("path", { d: path, stroke: color, "stroke-width": selected || preview ? .34 : .25, fill: "none" }));
+    if (layout.triangle?.length) {
+      g.appendChild(svgEl("polygon", { points: layout.triangle.map(xy).join(" "), fill: color }));
+    }
+    for (const t of layout.texts) {
+      g.appendChild(svgEl("text", {
+        x: round2(t.pos.x), y: round2(this.fy(t.pos.y)+1.12), fill: color, "font-size": 3.2, "text-anchor": "middle",
+      }, t.text));
+    }
+    const { min, max } = layout;
+    g.appendChild(svgEl("rect", { class: "drw-control-box", x: min.x, y: this.fy(max.y),
+      width: max.x-min.x, height: max.y-min.y, fill: "transparent" }));
+    return g;
+  }
+
+  private dragAnchor(d: Extract<DragState, {mode: "dimension" | "control"}>): Vec2 {
+    return { x: round2(d.origPos.x + d.curDelta.x), y: round2(d.origPos.y + d.curDelta.y) };
+  }
+
+  // Coalesce pointer moves and discard late replies after release, cancellation
+  // or document changes. The kernel owns every layout, including previews.
+  private async previewDrag(d: Extract<DragState, {mode: "dimension" | "control"}>) {
+    if (d.busy) return;
+    d.busy = true;
+    const delta = d.curDelta;
+    try {
+      if (d.mode === "control") {
+        d.preview = await this.callbacks.onPreviewControlMove?.(d.id, this.dragAnchor(d));
+      } else {
+        d.preview = await this.callbacks.onPreviewDimension?.(d.id, this.dragAnchor(d));
+      }
+      if (this.drag !== d || this.disposed) return;
+      if (d.mode === "control") this.renderControls();
+      else this.renderSheet();
+    } catch {
+      // Keep the last valid preview. The final commit reports any invalid position.
+    } finally {
+      d.busy = false;
+      if (this.drag === d && !this.disposed && delta !== d.curDelta) void this.previewDrag(d);
+    }
   }
 
   private buildNoteGroup(n: DrawingNote): SVGGElement {
@@ -1456,7 +1247,7 @@ export class DrawingCanvas {
 
   // ---- Hit Testing & Snapping ----
 
-  private findTargetFromEvent(e: PointerEvent): { kind: SelectableKind; id: string } | null {
+  private findTargetFromEvent(e: MouseEvent): { kind: SelectableKind; id: string } | null {
     let el = e.target as Element | null;
     while (el && el !== this.svg) {
       const k = el.getAttribute("data-kind") as SelectableKind | null;
@@ -1530,7 +1321,19 @@ export class DrawingCanvas {
 
   // ---- Pointer & Keyboard Event Handlers ----
 
+  private cancelDrag = () => {
+    this.drag = null;
+    this.lastDimClick = null;
+    this.updateCursor();
+    if (this.sheet) this.renderSheet();
+  };
+
   private handleKeyDown(e: KeyboardEvent) {
+    if (document.querySelector("dialog[open]")) return;
+    if (e.key === "Escape" && (this.drag?.mode === "dimension" || this.drag?.mode === "control")) {
+      this.cancelDrag();
+      return;
+    }
     if (e.code === "Space" && !this.spaceDown) {
       const tag = (document.activeElement?.tagName ?? "").toLowerCase();
       if (tag !== "input" && tag !== "textarea") {
@@ -1551,7 +1354,7 @@ export class DrawingCanvas {
   }
 
   private handlePointerDown(e: PointerEvent) {
-    if (!this.sheet) return;
+    if (!this.sheet || e.button === 2) return;
     try {
       this.svg.setPointerCapture(e.pointerId);
     } catch {
@@ -1588,6 +1391,17 @@ export class DrawingCanvas {
     // Dispatch by active tool
     switch (this.tool) {
       case "select":
+        // The selection redraw replaces the DOM target between clicks.
+        if (hit?.kind === "dimension" || hit?.kind === "control") {
+          const last = this.lastDimClick, now = performance.now();
+          if (last?.id === hit.id && now - last.at < 420 && Math.hypot(e.clientX-last.x, e.clientY-last.y) < 5) {
+            this.lastDimClick = null;
+            if (hit.kind === "control") this.callbacks.onEditControl?.(hit.id);
+            else this.callbacks.onEditTolerance?.(hit.id);
+            return;
+          }
+          this.lastDimClick = {id:hit.id,at:now,x:e.clientX,y:e.clientY};
+        } else this.lastDimClick = null;
         this.handleSelectDown(sheetPos, hit);
         return;
       case "projectedView":
@@ -1598,6 +1412,9 @@ export class DrawingCanvas {
         return;
       case "detailCircle":
         this.handleDetailCircleDown(sheetPos);
+        return;
+      case "control":
+        this.callbacks.onControlPick?.(this.findViewAtSheetPos(sheetPos)?.view.id ?? "", sheetPos);
         return;
       case "dimension":
         this.handleDimensionDown(sheetPos);
@@ -1651,6 +1468,18 @@ export class DrawingCanvas {
           curDelta: { x: 0, y: 0 },
           moved: false,
         };
+      }
+    } else if (hit.kind === "control") {
+      const c = this.sheet.controls?.find(v => v.item.id === hit.id);
+      if (c && !c.error) {
+        this.drag = { mode: "control", id: hit.id, origPos: c.item.pos, startSheet: sheetPos,
+          curDelta: { x: 0, y: 0 }, moved: false };
+      }
+    } else if (hit.kind === "dimension") {
+      const label = this.sheet.dimensionLabels[hit.id];
+      if (label && !label.error) {
+        this.drag = { mode: "dimension", id: hit.id, origPos: label.layout.anchor, startSheet: sheetPos,
+          curDelta: { x: 0, y: 0 }, moved: false };
       }
     } else if (hit.kind === "balloon") {
       const bal = this.sheet.balloons.find((b) => b.id === hit.id);
@@ -1891,11 +1720,15 @@ export class DrawingCanvas {
       }
       if (this.drag.moved) {
         this.drag.curDelta = { x: dx, y: dy };
-        this.renderSheet();
+        if (this.drag.mode === "dimension" || this.drag.mode === "control") {
+          this.lastDimClick = null;
+          void this.previewDrag(this.drag);
+        } else this.renderSheet();
       }
       return;
     }
 
+    if (this.tool === "control") this.callbacks.onControlHover?.(sheetPos);
     // Update snap indicator for dimension / centermark tools
     if (this.tool === "dimension" && this.toolDraft?.kind !== "dimPlace" && this.toolDraft?.kind !== "dimCircle") {
       this.activeSnap = this.findSnap(sheetPos, false);
@@ -1947,7 +1780,13 @@ export class DrawingCanvas {
       this.drag = null;
       this.updateCursor();
 
-      if (d.mode === "view" && d.moved) {
+      if (d.mode === "control" && d.moved) {
+        this.renderSheet();
+        this.callbacks.onMoveControl?.(d.id, this.dragAnchor(d));
+      } else if (d.mode === "dimension" && d.moved) {
+        this.renderSheet();
+        this.callbacks.onMoveDimension?.(d.id, this.dragAnchor(d));
+      } else if (d.mode === "view" && d.moved) {
         this.callbacks.onMoveView?.(d.viewId, {
           x: round2(d.origPos.x + d.curDelta.x),
           y: round2(d.origPos.y + d.curDelta.y),

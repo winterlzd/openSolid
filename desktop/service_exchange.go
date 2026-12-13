@@ -2,10 +2,12 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/egoist/mygo"
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 )
@@ -38,69 +40,196 @@ func (s *Solid) importModel(path, format string) (Snapshot, error) {
 	// neutral source with openSolid JSON.
 	s.mu.Lock()
 	t := s.ws.createPartTab(doc, "")
-	if err := doc.CheckModel(t.partBuild); err != nil {
+	if err := doc.CheckGeometryHistory(t.partBuild); err != nil {
 		s.mu.Unlock()
 		return Snapshot{}, err
 	}
 	t.dirty = true
 	t.savedJSON = ""
 	info := t.partBuild.ImportedMetrics
-	t.last = fmt.Sprintf("已导入 %s · %d 个实体 · 精确体积 %.4f mm³", body.Name, info.Solids, info.Volume)
+	t.last = fmt.Sprintf("已导入 %s · %s", body.Name, exchangeSummary(*info))
 	s.attachOpenedTabLocked(t)
 	return s.unlockAndNotify(false), nil
 }
 
-func (s *Solid) exactPlan() (*docTab, int, *cad.ExactPlan, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		return nil, 0, nil, err
-	}
-	if t.editID != "" {
-		return nil, 0, nil, fmt.Errorf("请先完成或取消草图编辑")
-	}
-	if t.partBuild == nil {
-		s.rebuildTabLocked(t)
-	}
-	plan, err := t.partDoc.ExactHistory(t.partBuild)
-	return t, t.rev, plan, err
+type exportTarget struct {
+	frameID string
+	id      string
+	rev     int
 }
 
-// InspectExact evaluates the active part with the OCCT process, with no change
-// to the mesh renderer, saved file, document revision or undo stack.
+func (target exportTarget) validate(t *docTab) error {
+	if target.id != "" && (target.id != t.id || target.rev != t.rev) {
+		return fmt.Errorf("文档已更改，请重新导出")
+	}
+	if target.frameID != "" && t.kind != DocKindPart {
+		return fmt.Errorf("局部坐标系仅适用于零件")
+	}
+	return nil
+}
+
+type exactJob struct {
+	tab      *docTab
+	rev      int
+	part     *cad.ExactPlan
+	assembly *cad.ExactAssemblyPlan
+}
+
+func (s *Solid) exactPlan(target exportTarget) (exactJob, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.ws.activeTab()
+	if t == nil || t.kind != DocKindPart && t.kind != DocKindAssembly {
+		return exactJob{}, fmt.Errorf("精确几何需要零件或装配体文档")
+	}
+	if err := target.validate(t); err != nil {
+		return exactJob{}, err
+	}
+	if t.editID != "" || t.asmDrag != nil {
+		return exactJob{}, fmt.Errorf("请先结束草图编辑或零件拖动")
+	}
+	if (t.kind == DocKindPart && t.partBuild == nil) || (t.kind == DocKindAssembly && t.asmBuild == nil) {
+		s.rebuildTabLocked(t)
+	}
+	j := exactJob{tab: t, rev: t.rev}
+	var err error
+	if t.kind == DocKindAssembly {
+		j.assembly, err = t.asmDoc.ExactAssembly(t.asmBuild)
+		return j, err
+	}
+	j.part, err = t.partDoc.ExactHistory(t.partBuild)
+	if err == nil && target.frameID != "" {
+		frame, e := t.partDoc.ResolveFrame(t.partBuild, target.frameID)
+		if e != nil {
+			return exactJob{}, e
+		}
+		j.part.OutputInFrame(frame)
+	}
+	return j, err
+}
+
+func (j exactJob) evaluate(format string, w io.Writer) (exchange.Report, error) {
+	if j.assembly != nil {
+		return exchange.EvaluateAssembly(j.assembly, format, w)
+	}
+	return exchange.Evaluate(j.part, format, w)
+}
+
+// InspectExact leaves the renderer, revision, saved file and undo stack intact.
 func (s *Solid) InspectExact() (exchange.Report, error) {
-	_, _, plan, err := s.exactPlan()
+	return s.InspectExactInFrame(0, "")
+}
+
+// InspectExactInFrame expresses part moments in an optional user frame.
+// Assemblies always use the solved poses and their individual materials.
+func (s *Solid) InspectExactInFrame(density float64, frameID string) (exchange.Report, error) {
+	j, err := s.exactPlan(exportTarget{frameID: frameID})
 	if err != nil {
 		return exchange.Report{}, err
 	}
-	return exchange.Evaluate(plan, "", nil)
+	var report exchange.Report
+	if j.assembly != nil {
+		if density != 0 {
+			return report, fmt.Errorf("精确装配质量使用各零件密度，请省略统一密度")
+		}
+		report, err = j.evaluate("", nil)
+	} else {
+		report, err = exchange.InspectPart(j.part, density)
+	}
+	if err != nil {
+		return exchange.Report{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ws.activeTab() != j.tab || j.tab.rev != j.rev || j.tab.asmDrag != nil {
+		return exchange.Report{}, fmt.Errorf("文档已更改，请重新检查精确几何")
+	}
+	report.FrameID = frameID
+	return report, nil
 }
 
 func (s *Solid) exportExact(format, path string) (exchange.Report, error) {
+	return s.exportExactTo(format, path, exportTarget{})
+}
+
+func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchange.Report, error) {
 	var report exchange.Report
-	t, rev, plan, err := s.exactPlan()
+	j, err := s.exactPlan(target)
 	if err != nil {
 		return report, err
 	}
 	if format == "step-exact" {
 		format = "step"
 	}
-	err = replaceFile(path, func(out *os.File) error {
+	err = stageFile(path, func(out *os.File) error {
 		var e error
-		report, e = exchange.Evaluate(plan, format, out)
+		report, e = j.evaluate(format, out)
+		report.FrameID = target.frameID
 		return e
+	}, func(tmp, dst string) error {
+		return s.publishExact(j, tmp, dst, report)
+	})
+	return report, err
+}
+
+func (s *Solid) publishExact(j exactJob, tmp, dst string, report exchange.Report) error {
+	s.mu.Lock()
+	if s.ws.activeTab() != j.tab || j.tab.rev != j.rev || j.tab.asmDrag != nil {
+		s.mu.Unlock()
+		return fmt.Errorf("文档已更改，已保留原文件。请重新导出")
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	summary := exchangeSummary(report.Model)
+	if report.Instances > 0 {
+		summary = fmt.Sprintf("%d 个零件实例 · %s", report.Instances, summary)
+	}
+	j.tab.last = fmt.Sprintf("已导出并回读 %s · %s", filepath.Base(dst), summary)
+	s.unlockAndNotify(true)
+	return nil
+}
+
+// OpenStepAssembly selects a self-contained STEP file for product-tree import.
+func (s *Solid) OpenStepAssembly() (Snapshot, error) {
+	if !s.gui {
+		return Snapshot{}, fmt.Errorf("无头模式请使用 OpenStepAssemblyPath")
+	}
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:  mygo.FocusedWindow(),
+		Title:   "按装配体打开 STEP",
+		Filters: []mygo.FileFilter{{Name: "STEP 装配体", Extensions: []string{"step", "stp"}}},
 	})
 	if err != nil {
-		return report, err
+		return Snapshot{}, err
+	}
+	if len(paths) == 0 {
+		return s.State(), nil
+	}
+	return s.OpenStepAssemblyPath(paths[0])
+}
+
+// OpenStepAssemblyPath imports the product tree as a new unsaved assembly.
+// External references, placements and part data are checked before the tab
+// is visible. No link to the neutral source is retained.
+func (s *Solid) OpenStepAssemblyPath(path string) (Snapshot, error) {
+	if exchangeFormat(path) != "step" {
+		return Snapshot{}, fmt.Errorf("按装配体打开仅支持 STEP 或 STP 文件")
+	}
+	doc, err := exchange.ImportAssembly(path)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	build := doc.Rebuild(nil)
+	if err := doc.CheckModel(build); err != nil {
+		return Snapshot{}, fmt.Errorf("导入的装配体无效：%w", err)
 	}
 	s.mu.Lock()
-	if s.ws.findTab(t.id) != t || t.rev != rev {
-		s.mu.Unlock()
-		return report, nil
-	}
-	t.last = fmt.Sprintf("已导出并回读 %s · %d 个实体 · 精确体积 %.4f mm³", filepath.Base(path), report.Model.Solids, report.Model.Volume)
-	t.rev++
-	s.unlockAndNotify(true)
-	return report, nil
+	s.ws.asmSeq++
+	t := s.ws.assemblyTab(doc, "", "", build)
+	t.dirty = true
+	t.last = fmt.Sprintf("已导入 %s · %d 个零件实例固定在原位 · 未导入配合 · 缺少密度时按 7850 kg/m³ 估算", filepath.Base(path), len(build.Components))
+	s.attachOpenedTabLocked(t)
+	return s.unlockAndNotify(false), nil
 }

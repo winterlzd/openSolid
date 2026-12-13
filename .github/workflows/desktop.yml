@@ -52,8 +52,10 @@ jobs:
       - name: 安装前端依赖
         run: bun install --frozen-lockfile
 
-      - name: 前端类型检查与构建
-        run: bun run build:web
+      - name: 前端测试、类型检查与构建
+        run: |
+          bun test ./tests
+          bun run build:web
 
       - name: 恢复本平台 OCCT 7.9.3 与许可文件
         uses: actions/cache@v4
@@ -63,7 +65,7 @@ jobs:
             .openSolid-cache/OCCT/7.9.3/source/OCCT-7_9_3/LICENSE_LGPL_21.txt
             .openSolid-cache/OCCT/7.9.3/source/OCCT-7_9_3/OCCT_LGPL_EXCEPTION.txt
             .openSolid-cache/OCCT/7.9.3/source/OCCT-7_9_3/README.md
-          key: opensolid-occt-7.9.3-${{ runner.os }}-${{ runner.arch }}-v1
+          key: opensolid-occt-7.9.3-${{ runner.os }}-${{ runner.arch }}-v2
 
       - name: 构建并暂存本平台 OCCT 交换组件
         run: bun run build:occt
@@ -101,7 +103,7 @@ jobs:
           codesign --verify --deep --strict build/darwin-arm64/openSolid.app
           hdiutil verify build/darwin-arm64/*.dmg
 
-      - name: 启动已打包应用，验证原生视口、特征树、STEP 回读和撤销
+      - name: 启动已打包应用，验证零件、STEP、装配驱动和工程图视口
         timeout-minutes: 6
         shell: bash
         env:

@@ -88,108 +88,35 @@ func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
 	c.setFillHex("#ffffff")
 	c.rectFill(0, 0, sw, shH)
 
-	// 2. Border (outer trim line + GB/ISO inner frame: left 25mm, top/right/bottom 10mm + zone ticks)
-	mLeft, mRight, mTop, mBot := 25.0, 10.0, 10.0, 10.0
-	innerW := sw - mLeft - mRight
-	innerH := shH - mTop - mBot
+	// 2–3. Sheet frame and title
+	frame := sh.LayoutFrame()
 	c.save()
 	c.setStrokeHex("#111111")
-	c.setLineWidth(0.25)
-	c.rectStroke(0, 0, sw, shH)
-	c.setLineWidth(0.7)
-	c.rectStroke(mLeft, mBot, innerW, innerH)
-
-	// Zone ticks along horizontal (6 zones) and vertical (4 zones).
-	c.setLineWidth(0.25)
-	const hZones = 6
-	for i := 1; i < hZones; i++ {
-		zx := mLeft + innerW*float64(i)/float64(hZones)
-		c.line(zx, shH-mTop, zx, shH-mTop+4)
-		c.line(zx, mBot-4, zx, mBot)
-	}
-	const vZones = 4
-	for i := 1; i < vZones; i++ {
-		zy := mBot + innerH*float64(i)/float64(vZones)
-		c.line(mLeft-4, zy, mLeft, zy)
-		c.line(sw-mRight, zy, sw-mRight+4, zy)
-	}
-	c.restore()
-
-	// 3. Title block (bottom-right GB/T 10609-style 180 x 56 mm, clamped for narrow portrait sheets)
-	tbW := math.Min(180.0, innerW-4)
-	tbH := 56.0
-	tbX := sw - mRight - tbW
-	tbYBot := mBot
-	tbYTop := mBot + tbH
-	tb := sh.TitleBlock
-	if tb.Scale == "" {
-		tb.Scale = FormatScaleLabel(sh.Scale)
-	}
-	if tb.ProjectionMethod == "" {
-		tb.ProjectionMethod = sh.ProjectionMethod
-	}
-	if tb.Standard == "" {
-		tb.Standard = sh.Standard
-	}
-	c.save()
-	c.setFillHex("#ffffff")
-	c.setStrokeHex("#111111")
-	c.setLineWidth(0.7)
-	c.rectFillStroke(tbX, tbYBot, tbW, tbH)
-	// Leave the projection-symbol cell spanning the two central rows.
-	col1 := tbX + tbW*0.38
-	col2 := tbX + tbW*0.70
-	c.setLineWidth(0.35)
-	for r := 1; r <= 3; r++ {
-		ry := tbYTop - float64(r)*14.0
-		right := tbX + tbW
-		if r == 2 {
-			right = col2
-		}
-		c.line(tbX, ry, right, ry)
-	}
-	// Vertical dividers.
-	c.line(col1, tbYBot, col1, tbYTop)
-	c.line(col2, tbYBot, col2, tbYTop)
-
 	c.setFillHex("#111111")
-	c.cell(col1-tbX-8, tbX+4, tbYTop-9.5, 3.2, false, "start", "设计: "+tb.DrawnBy)
-	c.cell(col1-tbX-8, tbX+4, tbYTop-23.5, 3.2, false, "start", "审核: "+tb.CheckedBy)
-	c.cell(col1-tbX-8, tbX+4, tbYTop-37.5, 3.2, false, "start", "日期: "+tb.Date)
-	c.cell(col1-tbX-8, tbX+4, tbYTop-51.5, 3.2, false, "start", fmt.Sprintf("标准: %s  版本: %s", tb.Standard, tb.Revision))
-
-	c.cell(col2-col1-5, (col1+col2)/2, tbYTop-10.5, 5.0, true, "middle", tb.Title)
-	c.cell(col2-col1-5, (col1+col2)/2, tbYTop-23.5, 3.4, false, "middle", "图号: "+tb.DrawingNo)
-	c.cell(col2-col1-5, (col1+col2)/2, tbYTop-37.5, 3.2, false, "middle", "材料: "+tb.Material)
-	c.cell(col2-col1-5, (col1+col2)/2, tbYTop-51.5, 3.2, false, "middle", tb.Company)
-
-	c.text((col2+tbX+tbW)/2, tbYTop-10.0, 3.5, true, "middle", "比例 "+tb.Scale)
-	projLabel := "第一视角"
-	if strings.EqualFold(tb.ProjectionMethod, "thirdAngle") {
-		projLabel = "第三视角"
+	for _, g := range []SheetFrameGroup{frame.Border, frame.Title} {
+		for _, r := range g.Rects {
+			c.setLineWidth(r.Weight)
+			c.rectStroke(r.Min.X, r.Min.Y, r.Max.X-r.Min.X, r.Max.Y-r.Min.Y)
+		}
+		for _, l := range g.Lines {
+			c.setLineWidth(l.Weight)
+			if l.Center {
+				c.save()
+				c.setDash(3, 1, .8, 1)
+			}
+			c.line(l.A.X, l.A.Y, l.B.X, l.B.Y)
+			if l.Center {
+				c.restore()
+			}
+		}
+		for _, circle := range g.Circles {
+			c.setLineWidth(.35)
+			c.circleStroke(circle.Center.X, circle.Center.Y, circle.Radius)
+		}
+		for _, v := range g.Cells {
+			c.text(v.Pos.X, v.Pos.Y, v.Size, v.Bold, v.Anchor, v.Text)
+		}
 	}
-	c.text((col2+tbX+tbW)/2, tbYTop-51.5, 3.0, false, "middle", projLabel)
-
-	// ISO 128 Projection Cone Symbol inside right middle box.
-	symCx := (col2 + tbX + tbW) * 0.5
-	symCy := tbYTop - 28.0
-	coneX, circX := symCx-10.0, symCx+9.0
-	if strings.EqualFold(tb.ProjectionMethod, "thirdAngle") {
-		circX, coneX = symCx-10.0, symCx+9.0
-	}
-	c.setLineWidth(0.35)
-	c.polygonStroke([]Vec2{
-		V2(coneX-6, symCy-3.5),
-		V2(coneX+6, symCy-6.0),
-		V2(coneX+6, symCy+6.0),
-		V2(coneX-6, symCy+3.5),
-	})
-	c.circleStroke(circX, symCy, 6.0)
-	c.circleStroke(circX, symCy, 3.5)
-	c.setLineWidth(0.18)
-	c.setDash(3, 1, 0.8, 1)
-	c.line(symCx-19, symCy, symCx+18, symCy)
-	c.line(circX, symCy-8.5, circX, symCy+8.5)
 	c.restore()
 
 	// 4. Views (shaded fills, hatch lines, hidden lines, visible lines, labels)
@@ -206,12 +133,14 @@ func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
 			c.save()
 			c.setLineWidth(0.15)
 			c.buf.WriteString("1 j\n")
-			for _, tri := range pv.ShadedTris {
-				fill := shadeHexColor(tri.Color, tri.Shade)
+			pv.forShades(func(fill string, tris []ProjectedTri) {
 				c.setFillHex(fill)
 				c.setStrokeHex(fill)
-				c.polygonFillStroke([]Vec2{tri.A, tri.B, tri.C})
-			}
+				for _, tri := range tris {
+					c.polygonPath([]Vec2{tri.A, tri.B, tri.C})
+				}
+				c.buf.WriteString("B\n")
+			})
 			c.restore()
 		}
 		// Hatch lines
@@ -323,66 +252,20 @@ func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
 		if bom == nil {
 			continue
 		}
-		cols := bom.Columns
-		if len(cols) == 0 {
-			cols = []string{"itemNo", "partName", "description", "quantity", "material", "mass"}
-		}
-		colWidths := make([]float64, len(cols))
-		totalW := 0.0
-		for i, col := range cols {
-			colWidths[i] = bomColWidth(col)
-			totalW += colWidths[i]
-		}
-		rowH := 7.0
-		nRows := len(bom.Rows)
-		if bom.ShowHeader {
-			nRows++
-		}
-		if nRows == 0 {
-			continue
-		}
-		topY := bom.Pos.Y
-		leftX := bom.Pos.X
-		totalH := float64(nRows) * rowH
-		botY := topY - totalH
-
+		table := bom.Layout()
+		x, y := bom.Pos.X, bom.Pos.Y
 		c.save()
 		c.setFillHex("#ffffff")
 		c.setStrokeHex("#111111")
-		c.setLineWidth(0.5)
-		c.rectFillStroke(leftX, botY, totalW, totalH)
-
+		c.setLineWidth(.5)
+		c.rectFillStroke(x, y-table.Height, table.Width, table.Height)
+		c.setLineWidth(.25)
+		for _, l := range table.Lines {
+			c.line(x+l.A.X, y-l.A.Y, x+l.B.X, y-l.B.Y)
+		}
 		c.setFillHex("#111111")
-		curRow := 0
-		if bom.ShowHeader {
-			cx := leftX
-			for i, col := range cols {
-				c.cell(colWidths[i]-3, cx+colWidths[i]*0.5, topY-rowH*0.7, 3.0, true, "middle", bomColHeader(col))
-				cx += colWidths[i]
-			}
-			curRow++
-			c.setLineWidth(0.4)
-			ry := topY - float64(curRow)*rowH
-			c.line(leftX, ry, leftX+totalW, ry)
-		}
-		c.setLineWidth(0.25)
-		for _, row := range bom.Rows {
-			yText := topY - float64(curRow)*rowH - rowH*0.7
-			cx := leftX
-			for i, col := range cols {
-				c.cell(colWidths[i]-3, cx+colWidths[i]*0.5, yText, 2.8, false, "middle", bomCellText(row, col))
-				cx += colWidths[i]
-			}
-			curRow++
-			if curRow < nRows {
-				ry := topY - float64(curRow)*rowH
-				c.line(leftX, ry, leftX+totalW, ry)
-			}
-		}
-		cx := leftX
-		for i := 0; i+1 < len(cols); i++ {
-			cx += colWidths[i]
-			c.line(cx, botY, cx, topY)
+		for _, v := range table.Labels {
+			c.cell(v.Width, x+v.X, y-v.Y, v.Size, v.Header, "middle", v.Text)
 		}
 		c.restore()
 	}
@@ -424,64 +307,37 @@ func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
 		c.save()
 		c.setStrokeHex("#111111")
 		c.setFillHex("#111111")
+		c.setLineWidth(.22)
 		for _, dim := range sh.Dimensions {
-			if dim == nil {
-				continue
+			l := sh.LayoutDimension(dim, build)
+			for _, e := range l.Lines {
+				c.line(e.A.X, e.A.Y, e.B.X, e.B.Y)
 			}
-			text := formatDimensionText(dim)
-			switch dim.Kind {
-			case "radius", "diameter":
-				c.setLineWidth(0.22)
-				dir := dim.TextPos.Sub(dim.Center).Unit()
-				tip := dim.Center.Add(dir.Scale(dim.Radius))
-				c.line(dim.Center.X, dim.Center.Y, dim.TextPos.X, dim.TextPos.Y)
-				if dim.Radius > 0 {
-					if dim.TextPos.Dist(dim.Center) > dim.Radius+3 {
-						c.arrow(dim.TextPos, tip, 2.8, 0.9)
-					} else {
-						c.line(dim.Center.X, dim.Center.Y, tip.X, tip.Y)
-						c.arrow(dim.Center, tip, 2.8, 0.9)
-					}
-				}
-				c.text(dim.TextPos.X, dim.TextPos.Y+1.0, 3.2, false, "middle", text)
-			default:
-				p1, p2 := dim.P1, dim.P2
-				var d1, d2 Vec2
-				switch dim.Kind {
-				case "horizontal":
-					d1 = V2(p1.X, dim.TextPos.Y)
-					d2 = V2(p2.X, dim.TextPos.Y)
-				case "vertical":
-					d1 = V2(dim.TextPos.X, p1.Y)
-					d2 = V2(dim.TextPos.X, p2.Y)
-				default:
-					dir := p2.Sub(p1).Unit()
-					if dir.Len() < 0.5 {
-						dir = V2(1, 0)
-					}
-					nrm := dir.Perp()
-					off := dim.TextPos.Sub(p1).Dot(nrm)
-					d1 = p1.Add(nrm.Scale(off))
-					d2 = p2.Add(nrm.Scale(off))
-				}
-				// Extension lines
-				c.setLineWidth(0.18)
-				c.line(p1.X, p1.Y, d1.X, d1.Y)
-				c.line(p2.X, p2.Y, d2.X, d2.Y)
-				// Dimension line & arrowheads
-				c.setLineWidth(0.22)
-				c.line(d1.X, d1.Y, d2.X, d2.Y)
-				c.arrow(d2, d1, 2.8, 0.9)
-				c.arrow(d1, d2, 2.8, 0.9)
-				mid := d1.Add(d2).Scale(0.5)
-				if dim.Kind == "vertical" {
-					c.save()
-					fmt.Fprintf(&c.buf, "0 1 -1 0 %s %s cm\n", pdfNum(mid.X*pdfMMToPt), pdfNum(mid.Y*pdfMMToPt))
-					c.text(0, 1.2, 3.2, false, "middle", text)
-					c.restore()
-				} else {
-					c.text(mid.X, mid.Y+1.2, 3.2, false, "middle", text)
-				}
+			for _, a := range l.Arrows {
+				p, q := arrowCorners(a)
+				c.polygonFill([]Vec2{a.B, p, q})
+			}
+			c.save()
+			sn, cs := math.Sincos(l.Angle * math.Pi / 180)
+			fmt.Fprintf(&c.buf, "%.7f %.7f %.7f %.7f %s %s cm\n", cs, sn, -sn, cs, pdfNum(l.TextPos.X*pdfMMToPt), pdfNum(l.TextPos.Y*pdfMMToPt))
+			c.text(0, 0, dimensionFontMM, false, "middle", formatDimensionText(dim))
+			c.restore()
+		}
+		c.restore()
+	}
+
+	if len(sh.Controls) > 0 {
+		c.save()
+		c.setStrokeHex("#111111")
+		c.setFillHex("#111111")
+		c.setLineWidth(.25)
+		for _, v := range sh.controlViews(build) {
+			for _, e := range v.Layout.Lines {
+				c.line(e.A.X, e.A.Y, e.B.X, e.B.Y)
+			}
+			c.polygonFill(v.Layout.Triangle)
+			for _, t := range v.Layout.Texts {
+				c.text(t.Pos.X, t.Pos.Y-controlTextHeightMM*.35, controlTextHeightMM, false, "middle", t.Text)
 			}
 		}
 		c.restore()

@@ -174,20 +174,25 @@ func (wm *WorkspaceManager) createAssemblyTab(doc *cad.AssemblyDoc, path string)
 		doc.Title = fmt.Sprintf("装配体%d", wm.asmSeq)
 	}
 	raw, _ := doc.Marshal()
+	return wm.assemblyTab(doc, path, string(raw), doc.Rebuild(wm))
+}
+
+// Imported STEP trees are checked off the workspace lock. They have no
+// native file or saved baseline, and need not be serialized on arrival.
+func (wm *WorkspaceManager) assemblyTab(doc *cad.AssemblyDoc, path, saved string, build *cad.AssemblyBuildResult) *docTab {
 	id := wm.nextTabID()
-	t := &docTab{
+	return &docTab{
 		id:        id,
 		kind:      DocKindAssembly,
 		path:      path,
-		savedJSON: string(raw),
+		savedJSON: saved,
 		rev:       1,
 		bodyRev:   wm.initBodyRev(),
 		sketchRev: 1,
 		hiddenIDs: map[string]bool{},
 		asmDoc:    doc,
+		asmBuild:  build,
 	}
-	t.asmBuild = doc.Rebuild(wm)
-	return t
 }
 
 func (wm *WorkspaceManager) createDrawingTab(doc *cad.DrawingDoc, path string) *docTab {
@@ -439,7 +444,7 @@ func (t *docTab) isBlankUntouchedPart() bool {
 	}
 	return t.path == "" && !t.dirty && len(t.undo) == 0 &&
 		t.partDoc.Imported == nil && t.partDoc.Design == nil && len(t.partDoc.Sketches) == 0 && len(t.partDoc.Features) == 0 &&
-		len(t.partDoc.RefPlanes) == 0 && len(t.partDoc.RefAxes) == 0
+		len(t.partDoc.RefPlanes) == 0 && len(t.partDoc.RefAxes) == 0 && len(t.partDoc.RefPoints)+len(t.partDoc.RefFrames) == 0
 }
 
 // ResolvePart implements cad.PartResolver (open tab by ID -> open tab by path -> disk cache).
@@ -593,7 +598,7 @@ func (s *Solid) propagatePartUpdateLocked(partTabID, partPath string) {
 	// Evict its evaluated copy even when only the drawing remains open.
 	for path, entry := range s.ws.diskAsmCache {
 		for _, c := range entry.doc.Components {
-			if (partTabID != "" && c.SourceDocID == partTabID) || sameFilePath(c.SourcePath, partPath) {
+			if c.EmbeddedAssembly == nil && ((partTabID != "" && c.SourceDocID == partTabID) || sameFilePath(c.SourcePath, partPath)) {
 				delete(s.ws.diskAsmCache, path)
 				break
 			}
@@ -607,7 +612,7 @@ func (s *Solid) propagatePartUpdateLocked(partTabID, partPath string) {
 		}
 		matched := false
 		for _, c := range t.asmDoc.Components {
-			if (partTabID != "" && c.SourceDocID == partTabID) || sameFilePath(c.SourcePath, partPath) {
+			if c.EmbeddedAssembly == nil && ((partTabID != "" && c.SourceDocID == partTabID) || sameFilePath(c.SourcePath, partPath)) {
 				matched = true
 				if partTab != nil && partTab.partDoc != nil {
 					c.EmbeddedPart = clonePartDoc(partTab.partDoc)
@@ -646,7 +651,7 @@ func (s *Solid) propagatePartUpdateLocked(partTabID, partPath string) {
 				if v.SourceKind == "assembly" {
 					if v.EmbeddedAssembly != nil && partTab != nil && partTab.partDoc != nil {
 						for _, c := range v.EmbeddedAssembly.Components {
-							if (partTabID != "" && c.SourceDocID == partTabID) || sameFilePath(c.SourcePath, partPath) {
+							if c.EmbeddedAssembly == nil && ((partTabID != "" && c.SourceDocID == partTabID) || sameFilePath(c.SourcePath, partPath)) {
 								c.EmbeddedPart = clonePartDoc(partTab.partDoc)
 								matched = true
 							}
@@ -969,6 +974,13 @@ func (s *Solid) CreateAssemblyFromOpenParts(partDocIDs []string) (Snapshot, erro
 		}
 	}
 
+	for _, pt := range targets {
+		if pt.partBuild.OnlySurfaces() {
+			snap := s.snapshot(false)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("零件 %q 仅含开放曲面，装配需要封闭实体", pt.title())
+		}
+	}
 	asmTab := s.ws.createAssemblyTab(nil, "")
 	s.ws.tabs = append(s.ws.tabs, asmTab)
 	s.ws.activeID = asmTab.id
@@ -1030,6 +1042,11 @@ func (s *Solid) CreateDrawingFromDoc(sourceDocID string, paperSize string, stand
 		snap := s.snapshot(false)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到可生成工程图的零件或装配体")
+	}
+	if standardViews && src.partBuild.OnlySurfaces() {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("当前仅含开放曲面，生成工程视图需要封闭实体")
 	}
 	if strings.TrimSpace(paperSize) == "" {
 		paperSize = "A3"

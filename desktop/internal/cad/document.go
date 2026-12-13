@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 6
+const DocumentVersion = 17
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -23,12 +23,14 @@ const (
 	FeatChamfer  FeatureKind = "chamfer"
 	FeatFillet   FeatureKind = "fillet"
 	FeatCircular FeatureKind = "circularPattern"
+	FeatPipe     FeatureKind = "pipe"
 	FeatSweep    FeatureKind = "sweep"
 	FeatLoft     FeatureKind = "loft"
 	FeatMirror   FeatureKind = "mirror"
 	FeatScale    FeatureKind = "scale"
 	FeatShell    FeatureKind = "shell"
 	FeatRib      FeatureKind = "rib"
+	FeatSheet    FeatureKind = "sheet"
 	FeatDraft    FeatureKind = "draft"
 	FeatCombine  FeatureKind = "combine"
 )
@@ -66,19 +68,29 @@ type RefAxis struct {
 
 // RefPoint is a reference point in 3D model space.
 type RefPoint struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Pos    Vec3   `json:"pos"`
-	Hidden bool   `json:"hidden,omitempty"`
+	Kind     string   `json:"kind,omitempty"` // xyz, edge, center, planes, axisPlane, axes
+	Refs     []string `json:"refs,omitempty"`
+	AfterID  string   `json:"afterId,omitempty"`
+	EdgeID   TopoID   `json:"edgeId,omitempty"`
+	EdgeKind string   `json:"edgeKind,omitempty"`
+	Forward  *Vec3    `json:"forward,omitempty"`
+	Fraction float64  `json:"fraction,omitempty"`
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Pos      Vec3     `json:"pos"`
+	Hidden   bool     `json:"hidden,omitempty"`
 }
 
 // Feature is one entry of the part's ordered history.
 type Feature struct {
+	TrimPlane        string      `json:"trimPlane,omitempty"`
+	TrimOffset       float64     `json:"trimOffset,omitempty"`
+	Sheet            *SheetSpec  `json:"sheet,omitempty"`
 	ID               string      `json:"id"`
 	Name             string      `json:"name"`
 	Kind             FeatureKind `json:"kind"`
 	SketchID         string      `json:"sketchId"`
-	Op               string      `json:"op"` // "boss" or "cut"
+	Op               string      `json:"op"` // "boss", "cut" or "surface"
 	Depth            float64     `json:"depth"`
 	Depth2           float64     `json:"depth2,omitempty"`
 	EndCondition     string      `json:"endCondition,omitempty"`
@@ -98,6 +110,7 @@ type Feature struct {
 	CounterboreDepth float64     `json:"counterboreDepth"`
 	Countersink      float64     `json:"countersink"`
 	CountersinkAngle float64     `json:"countersinkAngle"`
+	DrillPointAngle  *float64    `json:"drillPointAngle,omitempty"` // degrees. 0 = flat bottom, nil = legacy rule
 	HoleStandard     string      `json:"holeStandard,omitempty"`
 	HoleSize         string      `json:"holeSize,omitempty"`
 	HoleType         string      `json:"holeType,omitempty"`
@@ -107,6 +120,8 @@ type Feature struct {
 	Spacing          Vec3        `json:"spacing"`
 	Spacing2         Vec3        `json:"spacing2,omitempty"`
 	Distance         float64     `json:"distance"`
+	ChamferAngle     float64     `json:"chamferAngle,omitempty"`
+	ShellOutward     bool        `json:"shellOutward,omitempty"`
 	Distance2        float64     `json:"distance2,omitempty"`
 	Radius           float64     `json:"radius"`
 	Edges            []EdgeRef   `json:"edges,omitempty"`
@@ -116,8 +131,10 @@ type Feature struct {
 	Thickness        float64     `json:"thickness,omitempty"`
 	Faces            []FaceRef   `json:"faces,omitempty"`
 	TargetFaces      []FaceRef   `json:"targetFaces,omitempty"`
+	BendRadius       float64     `json:"bendRadius,omitempty"`
 	PathSketchID     string      `json:"pathSketchId,omitempty"`
 	SecondSketchID   string      `json:"secondSketchId,omitempty"`
+	Ruled            bool        `json:"ruled,omitempty"`
 	ProfileSketchIDs []string    `json:"profileSketchIds,omitempty"`
 	GuideSketchIDs   []string    `json:"guideSketchIds,omitempty"`
 	TwistDeg         float64     `json:"twistDeg,omitempty"`
@@ -136,19 +153,21 @@ type Feature struct {
 // Document is a part: its sketches, reference geometry, ordered feature history
 // and rollback state; nothing that belongs to a window (camera, selection).
 type Document struct {
-	Design        *DesignTable  `json:"design,omitempty"`
-	Imported      *ImportedBody `json:"imported,omitempty"`
-	Version       int           `json:"version"`
-	Title         string        `json:"title"`
-	Units         string        `json:"units"`
-	Sketches      []*Sketch     `json:"sketches"`
-	Features      []*Feature    `json:"features"`
-	RefPlanes     []*RefPlane   `json:"refPlanes,omitempty"`
-	RefAxes       []*RefAxis    `json:"refAxes,omitempty"`
-	RefPoints     []*RefPoint   `json:"refPoints,omitempty"`
-	RollbackAfter string        `json:"rollbackAfter,omitempty"`
-	NextID        int           `json:"nextId"`
-	Created       time.Time     `json:"created"`
+	ModelDimensions []ModelDimension `json:"modelDimensions,omitempty"`
+	Design          *DesignTable     `json:"design,omitempty"`
+	Imported        *ImportedBody    `json:"imported,omitempty"`
+	Version         int              `json:"version"`
+	Title           string           `json:"title"`
+	Units           string           `json:"units"`
+	Sketches        []*Sketch        `json:"sketches"`
+	Features        []*Feature       `json:"features"`
+	RefPlanes       []*RefPlane      `json:"refPlanes,omitempty"`
+	RefAxes         []*RefAxis       `json:"refAxes,omitempty"`
+	RefFrames       []*RefFrame      `json:"refFrames,omitempty"`
+	RefPoints       []*RefPoint      `json:"refPoints,omitempty"`
+	RollbackAfter   string           `json:"rollbackAfter,omitempty"`
+	NextID          int              `json:"nextId"`
+	Created         time.Time        `json:"created"`
 }
 
 // NewDocument returns an empty part with a name.
@@ -234,7 +253,12 @@ func (d *Document) RemoveFeature(id string) {
 
 // BuildResult is the rebuilt geometry of a document.
 type BuildResult struct {
+	pipes           map[string]PipeInfo
+	Surfaces        []SurfaceBody
+	detailPicks     map[string][]detailPick
 	AxisErrors      map[string]string
+	PointErrors     map[string]string
+	FrameErrors     map[string]string
 	Stats           RebuildStats
 	cache           *rebuildCache
 	ImportedMetrics *ExactMetrics
@@ -258,6 +282,8 @@ func (d *Document) Rebuild() *BuildResult { return d.rebuild(nil, false) }
 
 func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult {
 	res := &BuildResult{
+		pipes:         map[string]PipeInfo{},
+		detailPicks:   map[string][]detailPick{},
 		SupportErrors: map[string]string{},
 		Effects:       map[string]*Mesh{},
 		Ops:           map[string]string{},
@@ -276,15 +302,31 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		}
 	}
 	if d.Imported != nil {
-		metrics, mesh, _, err := d.Imported.decode(true)
+		metrics, mesh, sheet, _, err := d.Imported.decode(true)
 		if err != nil {
 			res.Error = err.Error()
 			res.Warnings = append(res.Warnings, res.Error)
 			return res
 		}
 		res.ImportedMetrics = &metrics
-		res.Bodies = []*Mesh{mesh}
+		if mesh != nil {
+			res.Bodies = []*Mesh{mesh}
+		}
+		if sheet != nil {
+			loops, length, err := surfaceBoundary(sheet)
+			if err != nil || loops == 0 {
+				res.Error = "导入片体的开放边界或拓扑无效"
+				if err != nil {
+					res.Error += "，" + err.Error()
+				}
+				res.Warnings = append(res.Warnings, res.Error)
+				return res
+			}
+			res.Surfaces = []SurfaceBody{{ID: "import", BoundaryLoops: loops, BoundaryLength: length, Area: sheet.Area()}}
+			res.Effects["import"] = sheet
+		}
 	}
+	d.sampleEdgePoints(res, "import")
 	d.updateRefPlanes(res)
 
 	refreshedSketches := make(map[string]bool)
@@ -315,6 +357,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			if hashErr != nil {
 				res.cache.complete = false
 			} else if res.cache.restore(previous, digest, f, res) {
+				d.sampleEdgePoints(res, f.ID)
 				if d.RollbackAfter != "" && f.ID == d.RollbackAfter {
 					rolled = true
 				}
@@ -326,8 +369,24 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		if res.Stats.FirstChanged == "" {
 			res.Stats.FirstChanged = f.ID
 		}
+		var surface SurfaceBody
 		if err == nil {
-			mesh, err = d.featureMesh(f, res)
+			switch {
+			case f.Kind.IsSurface():
+				mesh, surface, err = d.evaluateSurface(f, res)
+			case f.Kind == FeatThicken:
+				mesh, err = d.thickenMesh(f, res)
+			case f.SourceFeature != "" && res.Surface(f.SourceFeature) != nil:
+				err = fmt.Errorf("实体特征不能使用未封闭的源曲面")
+			default:
+				mesh, err = d.featureMesh(f, res)
+			}
+		}
+		var cutBodies []*Mesh
+		if err == nil && f.Kind == FeatHole {
+			cutBodies, err = drillBodies(res.Bodies, mesh)
+		} else if err == nil && (f.Ruled || f.Kind == FeatPipe) && f.Op == "cut" {
+			cutBodies, err = checkedProfileCut(res.Bodies, mesh)
 		}
 		if err != nil {
 			if res.cache != nil {
@@ -346,6 +405,14 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		res.Effects[f.ID] = mesh
 		ops := f.Op
 		switch f.Kind {
+		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim:
+			ops = "surface"
+			res.registerSurface(f, surface)
+		case FeatThicken:
+			ops = "boss"
+			res.Surface(f.SourceFeature).ConsumedBy = f.ID
+		case FeatHole:
+			ops = "cut"
 		case FeatPattern, FeatCircular:
 			srcOp := res.Ops[f.SourceFeature]
 			if srcOp == "detail" {
@@ -369,7 +436,13 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		res.Ops[f.ID] = ops
 
 		switch ops {
+		case "surface":
+			// Open sheets are never part of the solid body stack.
 		case "cut":
+			if cutBodies != nil {
+				res.Bodies = cutBodies
+				break
+			}
 			for i := range res.Bodies {
 				res.Bodies[i] = Subtract(res.Bodies[i], mesh)
 			}
@@ -398,13 +471,14 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 				res.Bodies[i] = ScaleMesh(res.Bodies[i], f.ScaleFactor, res.Bodies[i].Center())
 			}
 		default:
-			if f.Merge && len(res.Bodies) > 0 && (f.Kind == FeatExtrude || f.Kind == FeatRevolve || f.Kind == FeatSweep || f.Kind == FeatLoft || f.Kind == FeatRib) {
+			if f.Merge && len(res.Bodies) > 0 && (f.Kind == FeatExtrude || f.Kind == FeatRevolve || f.Kind == FeatSweep || f.Kind == FeatPipe || f.Kind == FeatLoft || f.Kind == FeatRib || f.Kind == FeatThicken) {
 				res.Bodies = mergeBodyIntoList(res.Bodies, mesh)
 			} else {
 				res.Bodies = append(res.Bodies, mesh)
 			}
 		}
 
+		d.sampleEdgePoints(res, f.ID)
 		if res.cache != nil && res.cache.complete {
 			// Resolved selectors become part of the saved record. Capture
 			// their updated endpoints/classes in this checkpoint too.
@@ -440,6 +514,9 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		}
 	}
 	for _, n := range d.History(res) {
+		if (n.Kind == "refPoint" || n.Kind == "refFrame") && n.Problem != "" {
+			res.Warnings = append(res.Warnings, n.Name+"："+n.Problem)
+		}
 		if len(n.Children) > 0 {
 			res.ParentChild[n.ID] = n.Children
 		}
@@ -473,7 +550,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 	if len(res.Bodies) == 0 && len(d.Features) > 0 && d.RollbackAfter == "" {
 		hasActive := false
 		for _, f := range d.Features {
-			if !f.Suppressed {
+			if !f.Suppressed && !f.Kind.IsSurface() {
 				hasActive = true
 				break
 			}
@@ -528,6 +605,15 @@ func projectSketchPlaneOnto(cur Plane, targetOrigin, targetNormal Vec3) Plane {
 
 func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 	switch f.Kind {
+	case FeatSheet:
+		if f.Sheet == nil || d.Imported != nil || d.Features[0].ID != f.ID {
+			return nil, fmt.Errorf("缺少独立钣金基体")
+		}
+		profile, err := f.Sheet.Profile(f.ID, PlaneXY())
+		if err != nil {
+			return nil, err
+		}
+		return f.Sheet.foldedMesh(f.ID, profile)
 	case FeatExtrude, FeatRevolve:
 		s := d.Sketch(f.SketchID)
 		if s == nil {
@@ -578,6 +664,16 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		return d.detailMesh(f, res)
 	case FeatShell:
 		return d.shellFeature(f, res)
+	case FeatPipe:
+		path, err := d.pipePath(f)
+		if err != nil {
+			return nil, err
+		}
+		mesh, err := pipeMesh(path, f.Radius, f.pipeInnerRadius(), f.ID)
+		if err == nil {
+			res.pipes[f.ID] = f.pipeInfo(path)
+		}
+		return mesh, err
 	case FeatSweep:
 		var guides []*Sketch
 		for _, gid := range f.GuideSketchIDs {
@@ -593,6 +689,13 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			FeatureID: f.ID,
 		})
 	case FeatLoft:
+		if f.Ruled {
+			loft, err := d.ruledSections(f)
+			if err != nil {
+				return nil, err
+			}
+			return loft.cappedMesh(f.ID)
+		}
 		var profs []*Sketch
 		if len(f.ProfileSketchIDs) >= 2 {
 			for _, pid := range f.ProfileSketchIDs {
@@ -708,7 +811,23 @@ func (d *Document) throughDepth(res *BuildResult) float64 {
 
 // Marshal renders the document as the JSON this build reads.
 func (d *Document) Marshal() ([]byte, error) {
+	cp := d.forStorage()
+	return json.MarshalIndent(cp, "", "  ")
+}
+
+// Embedded parts use the same minimum readable version as a standalone part.
+// An assembly or drawing may embed a part immediately after editing a v7 sheet.
+func (d *Document) forStorage() *Document {
 	cp := *d
+	if len(d.Features) > 0 && d.Features[0] != nil {
+		base := d.Features[0]
+		if normalized := base.Sheet.forStorage(); normalized != base.Sheet {
+			f := *base
+			f.Sheet = normalized
+			cp.Features = append([]*Feature(nil), d.Features...)
+			cp.Features[0] = &f
+		}
+	}
 	cp.Version = 3
 	if d.Imported != nil {
 		cp.Version = 4
@@ -724,15 +843,57 @@ func (d *Document) Marshal() ([]byte, error) {
 		cp.Version = 5
 	}
 	for _, s := range d.Sketches {
+		if len(s.Corners) > 0 {
+			cp.Version = 10
+			break
+		}
 		if s.HasProjection() {
-			cp.Version = DocumentVersion
+			cp.Version = 6
+		}
+	}
+	for _, f := range d.Features {
+		if f.Kind == FeatSheet {
+			cp.Version = max(cp.Version, 7)
+		}
+		if f.Kind == FeatHole && f.DrillPointAngle != nil {
+			cp.Version = max(cp.Version, 8)
+		}
+		if (f.Kind == FeatChamfer && (f.ChamferAngle != 0 || f.Reverse || f.TangentProp)) ||
+			(f.Kind == FeatFillet && f.TangentProp) || (f.Kind == FeatShell && f.ShellOutward) {
+			cp.Version = max(cp.Version, 9)
 			break
 		}
 	}
-	return json.MarshalIndent(&cp, "", "  ")
+	if len(d.RefFrames) > 0 || len(d.RefPoints) > 0 {
+		cp.Version = 11
+	}
+	if len(d.ModelDimensions) > 0 {
+		cp.Version = 12
+	}
+	for _, f := range d.Features {
+		if f.Kind.IsSurface() {
+			cp.Version = max(cp.Version, 13)
+		}
+		if f.Kind == FeatThicken {
+			cp.Version = max(cp.Version, 14)
+		}
+		if f.Ruled {
+			cp.Version = max(cp.Version, 15)
+		}
+		if f.Kind == FeatPipe {
+			cp.Version = max(cp.Version, 16)
+		}
+		if f.Sheet != nil && f.Sheet.hasBendRules() {
+			cp.Version = max(cp.Version, 17)
+		}
+	}
+	if d.Imported.hasSurfaces() {
+		cp.Version = max(cp.Version, 13)
+	}
+	return &cp
 }
 
-// UnmarshalDocument reads v1–v6 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v17 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -748,6 +909,9 @@ func (d *Document) validateLoaded() error {
 	if d.Version > DocumentVersion {
 		return fmt.Errorf("文档版本 %d 高于本程序支持的 %d", d.Version, DocumentVersion)
 	}
+	if err := d.validateModelDimensions(); err != nil {
+		return err
+	}
 	if d.Version < 1 {
 		d.Version = 1
 	}
@@ -755,13 +919,33 @@ func (d *Document) validateLoaded() error {
 		d.Units = "mm"
 	}
 	if d.Imported != nil {
-		if _, _, _, err := d.Imported.decode(true); err != nil {
+		if _, _, _, _, err := d.Imported.decode(true); err != nil {
 			return err
 		}
 	}
-	for _, f := range d.Features {
+	for i, f := range d.Features {
 		if f == nil {
 			return fmt.Errorf("零件包含空特征")
+		}
+		// Older files recorded a UI default even though only the explicit
+		// selection was used. Loading one must not expand its edge list.
+		if d.Version < 9 && (f.Kind == FeatFillet || f.Kind == FeatChamfer) {
+			f.TangentProp = false
+			if f.Kind == FeatChamfer {
+				f.Reverse = false
+			}
+		}
+		if err := f.validateFeatureOptions(); err != nil {
+			return err
+		}
+		if f.Sheet != nil {
+			f.Sheet.NormalizeBendRules()
+		}
+		if d.Version < 17 && f.Sheet != nil && len(f.Sheet.BendRules) > 0 {
+			return fmt.Errorf("逐弯补偿需要零件文档版本 17 或更高")
+		}
+		if err := d.checkSheetFeature(i, f); err != nil {
+			return err
 		}
 	}
 	for _, p := range d.RefPlanes {
@@ -772,6 +956,11 @@ func (d *Document) validateLoaded() error {
 	for _, p := range d.RefAxes {
 		if p == nil {
 			return fmt.Errorf("零件包含空基准轴")
+		}
+	}
+	for _, f := range d.RefFrames {
+		if f == nil || f.ID == "" {
+			return fmt.Errorf("零件包含空坐标系或缺少标识")
 		}
 	}
 	for _, p := range d.RefPoints {
@@ -796,10 +985,18 @@ func (d *Document) validateLoaded() error {
 				return fmt.Errorf("草图 %s 包含空约束", s.Name)
 			}
 		}
+		if err := s.ValidateCorners(); err != nil {
+			return fmt.Errorf("草图 %s %w", s.Name, err)
+		}
 		if s.Plane.Normal().Len() < 0.5 {
 			s.Plane = PlaneXY()
 		} else {
 			s.Plane = s.Plane.Orthonormalize()
+		}
+	}
+	if len(d.RefPoints)+len(d.RefFrames) > 0 {
+		if err := d.validateDatumIDs(); err != nil {
+			return err
 		}
 	}
 	if d.Design != nil {
@@ -837,7 +1034,7 @@ func (d *Document) Summary(res *BuildResult) []FeatureSummary {
 	out := make([]FeatureSummary, 0, len(d.Features))
 	for _, f := range d.Features {
 		v := 0.0
-		if m := res.Effects[f.ID]; m != nil {
+		if m := res.Effects[f.ID]; m != nil && !f.Kind.IsSurface() {
 			v = m.Volume()
 		}
 		out = append(out, FeatureSummary{

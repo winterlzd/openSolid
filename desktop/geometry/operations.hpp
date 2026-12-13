@@ -1,0 +1,47 @@
+#pragma once
+
+#include <TopoDS_Shape.hxx>
+#include <vector>
+#include <TopoDS_Face.hxx>
+#include <gp_Pln.hxx>
+
+namespace opensolid_desktop {
+// Codes beyond OSHistoryStep's shared ABI are private to the desktop worker.
+constexpr int blindHoles = 6;
+constexpr int filletEdges = 7;
+constexpr int chamferEdges = 8;
+constexpr int hollowSolid = 9;
+constexpr int outputFrame = 10;
+constexpr int surfaceBody = 11;
+constexpr int independentExtrude = 12;
+constexpr int independentRevolve = 13;
+constexpr int ruledBody = 14;
+constexpr int pipeBody = 15;
+constexpr int splineBody = 16;
+constexpr int lastKind = splineBody;
+
+TopoDS_Shape splineSolid(const TopoDS_Shape &base, const std::vector<double> &parameters);
+
+TopoDS_Shape pipeSolid(const std::vector<double> &parameters);
+
+TopoDS_Shape ruledSolid(const std::vector<double> &parameters);
+
+// Uses the same pcurve integration as the STEP/IGES round trip.
+double sheetArea(const TopoDS_Shape &shape);
+TopoDS_Shape openSurface(const TopoDS_Shape &imported, const std::vector<double> &parameters);
+TopoDS_Shape group(const std::vector<TopoDS_Shape> &shapes);
+TopoDS_Shape splitFreeSheets(TopoDS_Shape &base);
+// A reflected placement can leave the plane axis opposite to dU x dV.
+// Factor in both the surface coordinate system and the face orientation.
+inline gp_Dir planeNormal(const gp_Pln &plane, const TopoDS_Face &face) {
+    auto n = plane.Axis().Direction();
+    if (!plane.Direct()) n.Reverse();
+    if (face.Orientation() == TopAbs_REVERSED) n.Reverse();
+    return n;
+}
+
+TopoDS_Shape hollow(const TopoDS_Shape &base, const std::vector<double> &parameters);
+
+TopoDS_Shape detail(const TopoDS_Shape &base, int kind, const std::vector<double> &parameters);
+TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double> &parameters);
+} // namespace opensolid_desktop

@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,29 +28,42 @@ type DrawingViewSummary struct {
 	Projected cad.ProjectedViewResult `json:"projected"`
 }
 
+// DrawingLabel is derived, and is never saved as editable document data.
+type DrawingLabel struct {
+	Layout cad.DimensionLayout `json:"layout"`
+	Text   string              `json:"text"`
+	Error  string              `json:"error,omitempty"`
+}
+
 // DrawingSheetView is the full 2D sheet payload sent to the frontend DrawingCanvas & tree.
 type DrawingSheetView struct {
-	Sheets           []DrawingSheetSummary   `json:"sheets"`
-	ActiveSheetID    string                  `json:"activeSheetId"`
-	Name             string                  `json:"name"`
-	PaperSize        string                  `json:"paperSize"`
-	Orientation      string                  `json:"orientation"`
-	Width            float64                 `json:"width"`
-	Height           float64                 `json:"height"`
-	Scale            float64                 `json:"scale"`
-	Standard         string                  `json:"standard"`
-	ProjectionMethod string                  `json:"projectionMethod"`
-	TitleBlock       cad.TitleBlock          `json:"titleBlock"`
-	Views            []DrawingViewSummary    `json:"views"`
-	BOMTables        []cad.BOMTable          `json:"bomTables"`
-	Balloons         []cad.DrawingBalloon    `json:"balloons"`
-	Dimensions       []cad.DrawingDimension  `json:"dimensions"`
-	Notes            []cad.DrawingNote       `json:"notes"`
-	Centermarks      []cad.DrawingCentermark `json:"centermarks"`
+	Sheets           []DrawingSheetSummary    `json:"sheets"`
+	ActiveSheetID    string                   `json:"activeSheetId"`
+	Name             string                   `json:"name"`
+	PaperSize        string                   `json:"paperSize"`
+	Orientation      string                   `json:"orientation"`
+	Width            float64                  `json:"width"`
+	Height           float64                  `json:"height"`
+	Scale            float64                  `json:"scale"`
+	Standard         string                   `json:"standard"`
+	ProjectionMethod string                   `json:"projectionMethod"`
+	TitleBlock       cad.TitleBlock           `json:"titleBlock"`
+	Frame            cad.SheetFrameLayout     `json:"frame"`
+	Views            []DrawingViewSummary     `json:"views"`
+	BOMTables        []cad.BOMTable           `json:"bomTables"`
+	BOMLayouts       map[string]cad.BOMLayout `json:"bomLayouts"`
+	Balloons         []cad.DrawingBalloon     `json:"balloons"`
+	Controls         []cad.ControlView        `json:"controls"`
+	Dimensions       []cad.DrawingDimension   `json:"dimensions"`
+	DimensionLabels  map[string]DrawingLabel  `json:"dimensionLabels"`
+	Notes            []cad.DrawingNote        `json:"notes"`
+	Centermarks      []cad.DrawingCentermark  `json:"centermarks"`
 }
 
 // DrawingSheetInput updates sheet format, projection method, scale, or title block metadata.
 type DrawingSheetInput struct {
+	DocID            string          `json:"docId,omitempty"`
+	Revision         int             `json:"revision,omitempty"`
 	SheetID          string          `json:"sheetId,omitempty"`
 	Name             string          `json:"name,omitempty"`
 	PaperSize        string          `json:"paperSize,omitempty"`
@@ -185,6 +199,12 @@ func (s *Solid) SwitchDrawingSheet(sheetID string) (Snapshot, error) {
 
 // UpdateDrawingSheet updates paper size, orientation, scale, standard, projection method, or title block.
 func (s *Solid) UpdateDrawingSheet(in DrawingSheetInput) (Snapshot, error) {
+	return s.updateDrawingSheet(in, nil)
+}
+
+// A partial title edit is resolved against the target sheet under the same
+// lock as the revision check and undo checkpoint.
+func (s *Solid) updateDrawingSheet(in DrawingSheetInput, fields map[string]*string) (Snapshot, error) {
 	s.mu.Lock()
 	t, sh, err := s.requireDrawingTab()
 	if err != nil {
@@ -192,10 +212,30 @@ func (s *Solid) UpdateDrawingSheet(in DrawingSheetInput) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, err
 	}
+	reject := func(err error) (Snapshot, error) {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, err
+	}
+	if in.DocID != "" && t.id != in.DocID || in.Revision != 0 && t.rev != in.Revision {
+		return reject(fmt.Errorf("图纸已更改，请重新打开图纸属性"))
+	}
 	if in.SheetID != "" {
-		if target := t.drwDoc.Sheet(in.SheetID); target != nil {
-			sh = target
+		sh = t.drwDoc.Sheet(in.SheetID)
+		if sh == nil {
+			return reject(fmt.Errorf("未找到图纸 %s", in.SheetID))
 		}
+	}
+	if fields != nil {
+		tb := sh.TitleBlock
+		dest := map[string]*string{"title": &tb.Title, "drawingNo": &tb.DrawingNo, "partNo": &tb.PartNo, "material": &tb.Material, "drawnBy": &tb.DrawnBy, "checkedBy": &tb.CheckedBy, "date": &tb.Date, "company": &tb.Company, "revision": &tb.Revision}
+		for name, value := range fields {
+			if dest[name] == nil || value == nil {
+				return reject(fmt.Errorf("不支持的标题栏字段或空值 %s", name))
+			}
+			*dest[name] = *value
+		}
+		in.TitleBlock = &tb
 	}
 	t.pushUndo("更新图纸属性")
 	if strings.TrimSpace(in.Name) != "" {
@@ -221,13 +261,13 @@ func (s *Solid) UpdateDrawingSheet(in DrawingSheetInput) (Snapshot, error) {
 	}
 	if in.TitleBlock != nil {
 		tb := *in.TitleBlock
-		if tb.Scale == "" {
+		if tb.Scale == "" || in.Scale > 0 {
 			tb.Scale = cad.FormatScaleLabel(sh.Scale)
 		}
-		if tb.Standard == "" {
+		if tb.Standard == "" || strings.TrimSpace(in.Standard) != "" {
 			tb.Standard = sh.Standard
 		}
-		if tb.ProjectionMethod == "" {
+		if tb.ProjectionMethod == "" || strings.TrimSpace(in.ProjectionMethod) != "" {
 			tb.ProjectionMethod = sh.ProjectionMethod
 		}
 		sh.TitleBlock = tb
@@ -333,6 +373,11 @@ func (s *Solid) AddDrawingView(in DrawingViewInput) (Snapshot, error) {
 			srcTab = s.ws.findTabByPath(srcPath)
 		}
 		if srcTab != nil {
+			if srcTab.partBuild.OnlySurfaces() {
+				snap := s.snapshot(false)
+				s.mu.Unlock()
+				return snap, fmt.Errorf("当前仅含开放曲面，生成工程视图需要封闭实体")
+			}
 			if srcKind == "" {
 				srcKind = string(srcTab.kind)
 			}
@@ -494,6 +539,11 @@ func (s *Solid) CreateStandard3Views(sourceDocID string, includeIso bool) (Snaps
 		return snap, fmt.Errorf("未找到可投影的零件或装配体文档")
 	}
 
+	if src.partBuild.OnlySurfaces() {
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("当前仅含开放曲面，生成工程视图需要封闭实体")
+	}
 	var embPart *cad.Document
 	var embAsm *cad.AssemblyDoc
 	if src.kind == DocKindPart {
@@ -626,7 +676,12 @@ func (s *Solid) DeleteDrawingView(viewID string) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到工程视图：%s", viewID)
 	}
+	if err := sh.CanRemoveControlView(viewID); err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
 	t.pushUndo("删除视图 " + name)
+	sh.Controls = slices.DeleteFunc(sh.Controls, func(c cad.DrawingControl) bool { return c.ViewID == viewID })
 	sh.Views = append(sh.Views[:idx], sh.Views[idx+1:]...)
 
 	keptBOM := sh.BOMTables[:0]
@@ -699,20 +754,8 @@ func (s *Solid) AddBOMTable(viewID string, pos cad.Vec2) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("材料明细表仅支持装配体视图")
 	}
-	if pos == (cad.Vec2{}) {
-		w, h := cad.PaperDimensions(sh.PaperSize, sh.Orientation)
-		pos = cad.V2(math.Max(30, w-160), h-16)
-	}
 	t.pushUndo("插入材料明细表")
-	bom := &cad.BOMTable{
-		ID:            t.drwDoc.NewID("bom"),
-		ViewID:        target.ID,
-		Pos:           pos,
-		ShowHeader:    true,
-		Columns:       []string{"itemNo", "partName", "description", "quantity", "material", "mass"},
-		DescOverrides: map[string]string{},
-		Rows:          []cad.BOMRow{},
-	}
+	bom := sh.NewBOMTable(t.drwDoc.NewID("bom"), target.ID, pos)
 	sh.BOMTables = append(sh.BOMTables, bom)
 	t.created = bom.ID
 	s.rebuildTabLocked(t)
@@ -722,14 +765,28 @@ func (s *Solid) AddBOMTable(viewID string, pos cad.Vec2) (Snapshot, error) {
 	return s.unlockAndNotify(false), nil
 }
 
-// UpdateBOMCell updates the description override for partName in a BOM table.
+// UpdateBOMCell accepts a row key or a unique part name for older clients.
 func (s *Solid) UpdateBOMCell(bomID string, partName string, description string) (Snapshot, error) {
+	return s.editBOMCell(bomID, 0, partName, description, "", 0)
+}
+
+// UpdateBOMItem guards the displayed item number against source changes and renumbering.
+func (s *Solid) UpdateBOMItem(bomID string, item int, description, docID string, revision int) (Snapshot, error) {
+	if docID == "" || revision <= 0 || item < 1 {
+		return Snapshot{}, fmt.Errorf("请提供当前工程图标识、修订号及明细表项目号")
+	}
+	return s.editBOMCell(bomID, item, "", description, docID, revision)
+}
+
+func (s *Solid) editBOMCell(bomID string, item int, key, description, docID string, revision int) (Snapshot, error) {
 	s.mu.Lock()
+	fail := func(err error) (Snapshot, error) { s.mu.Unlock(); return Snapshot{}, err }
 	t, sh, err := s.requireDrawingTab()
 	if err != nil {
-		snap := s.snapshot(false)
-		s.mu.Unlock()
-		return snap, err
+		return fail(err)
+	}
+	if docID != "" && (docID != t.id || revision != t.rev) {
+		return fail(fmt.Errorf("工程图已更改，请重新读取明细表"))
 	}
 	var bom *cad.BOMTable
 	for _, b := range sh.BOMTables {
@@ -739,20 +796,24 @@ func (s *Solid) UpdateBOMCell(bomID string, partName string, description string)
 		}
 	}
 	if bom == nil {
-		snap := s.snapshot(false)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("未找到材料明细表：%s", bomID)
+		return fail(fmt.Errorf("未找到材料明细表：%s", bomID))
 	}
-	t.pushUndo("编辑材料明细表")
-	if bom.DescOverrides == nil {
-		bom.DescOverrides = map[string]string{}
+	next, changed, err := bom.EditedDescriptions(item, key, description)
+	if err != nil {
+		return fail(err)
 	}
-	bom.DescOverrides[partName] = description
-	s.rebuildTabLocked(t)
-	t.syncDirty()
-	t.rev++
-	t.last = "已更新材料明细表说明"
-	return s.unlockAndNotify(false), nil
+	if changed {
+		t.pushUndo("编辑材料明细表")
+		bom.DescOverrides = next
+		s.rebuildTabLocked(t)
+		t.syncDirty()
+		t.rev++
+		t.last = "已更新材料明细表说明"
+		return s.unlockAndNotify(false), nil
+	}
+	snap := s.snapshot(false)
+	s.mu.Unlock()
+	return snap, nil
 }
 
 // MoveBOMTable moves a BOM table to pos (top-left corner in sheet mm).
@@ -963,6 +1024,7 @@ func (s *Solid) putDrawingDimension(id string, in cad.DrawingDimension) (Snapsho
 		if original.Kind == "radius" && d.Kind == "diameter" {
 			d.Kind = "radius"
 		}
+		d.Limits = original.Limits
 		d.Tolerance = original.Tolerance
 		d.OverrideText = original.OverrideText
 		if d.Kind == original.Kind {
@@ -1011,6 +1073,10 @@ func (s *Solid) putDrawingDimension(id string, in cad.DrawingDimension) (Snapsho
 	if err := t.drwBuild.Views[d.ViewID].BindDimension(sh.View(d.ViewID), &d); err != nil {
 		return fail(err)
 	}
+	if err := d.ValidateTolerance(); err != nil {
+		return fail(err)
+	}
+	d.Limits = d.Limits.Copy()
 	if original != nil {
 		if d.Status != "linked" {
 			return fail(fmt.Errorf("请捕捉同一视图中的两个可识别顶点或圆边，原尺寸已保留"))
@@ -1412,9 +1478,8 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 			if proj.HatchLines == nil {
 				proj.HatchLines = []cad.Line2D{}
 			}
-			if proj.ShadedTris == nil {
-				proj.ShadedTris = []cad.ProjectedTri{}
-			}
+			// Screen and SVG share paper-space paths. Keep mesh fragments in Go.
+			proj.ShadedTris = nil
 			if proj.Circles == nil {
 				proj.Circles = []cad.ProjectedCircle{}
 			}
@@ -1427,6 +1492,7 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 			})
 		}
 
+		layouts := make(map[string]cad.BOMLayout, len(sh.BOMTables))
 		boms := make([]cad.BOMTable, 0, len(sh.BOMTables))
 		for _, b := range sh.BOMTables {
 			if b != nil {
@@ -1446,6 +1512,11 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 						cp.Rows[i] = rcp
 					}
 				}
+				layout := b.Layout()
+				layouts[b.ID] = layout
+				if b.OutsideFrame(sh, layout) {
+					warnings = append(warnings, fmt.Sprintf("明细表 %s 超出图框，请移动表格或调整图幅", b.ID))
+				}
 				boms = append(boms, cp)
 			}
 		}
@@ -1458,10 +1529,25 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 		}
 
 		dims := make([]cad.DrawingDimension, 0, len(sh.Dimensions))
+		labels := make(map[string]DrawingLabel, len(sh.Dimensions))
 		for _, d := range sh.Dimensions {
-			if d != nil {
-				dims = append(dims, *d)
+			if d == nil {
+				continue
 			}
+			cp := *d
+			cp.Limits = d.Limits.Copy()
+			if d.Link != nil {
+				link := *d.Link
+				cp.Link = &link
+			}
+			dims = append(dims, cp)
+			label := DrawingLabel{Text: d.DimensionLabel(), Layout: sh.LayoutDimension(d, t.drwBuild)}
+			if d.Status == "dangling" {
+				label.Error = "引用失效，请重新关联尺寸"
+			} else if err := d.ValidateTolerance(); err != nil {
+				label.Error = err.Error()
+			}
+			labels[d.ID] = label
 		}
 
 		notes := make([]cad.DrawingNote, 0, len(sh.Notes))
@@ -1490,10 +1576,14 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 			Standard:         sh.Standard,
 			ProjectionMethod: sh.ProjectionMethod,
 			TitleBlock:       sh.TitleBlock,
+			Frame:            sh.LayoutFrame(),
 			Views:            views,
 			BOMTables:        boms,
+			BOMLayouts:       layouts,
 			Balloons:         balloons,
 			Dimensions:       dims,
+			Controls:         t.drwBuild.ControlSnapshot(),
+			DimensionLabels:  labels,
 			Notes:            notes,
 			Centermarks:      cms,
 		}

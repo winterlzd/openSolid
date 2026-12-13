@@ -1,0 +1,180 @@
+#include "operations.hpp"
+
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepFilletAPI_MakeChamfer.hxx>
+#include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRep_Tool.hxx>
+#include <ElCLib.hxx>
+#include <TopExp.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
+#include <TopoDS_Vertex.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Pln.hxx>
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+#include <string>
+
+namespace opensolid_desktop {
+namespace {
+constexpr double tolerance = 1.e-6;
+constexpr double turn = 6.28318530717958647692;
+constexpr size_t stride = 22; // internal/cad/detail_picks.go
+using EdgeMap = TopTools_IndexedDataMapOfShapeListOfShape;
+
+struct Pick {
+    size_t index;
+    const double *v;
+
+    void require(bool ok, const char *what) const {
+        if (!ok) throw std::invalid_argument("第 " + std::to_string(index+1) + " 条边线，" + what);
+    }
+    gp_Pnt point(int i) const { return gp_Pnt(v[i], v[i+1], v[i+2]); }
+    gp_Dir axis(int i) const { return gp_Dir(v[i], v[i+1], v[i+2]); }
+    bool endpoints(const BRepAdaptor_Curve &curve) const {
+        const auto a = curve.Value(curve.FirstParameter());
+        const auto b = curve.Value(curve.LastParameter());
+        return (a.Distance(point(4)) <= tolerance && b.Distance(point(7)) <= tolerance)
+            || (b.Distance(point(4)) <= tolerance && a.Distance(point(7)) <= tolerance);
+    }
+    bool matches(const BRepAdaptor_Curve &curve) const {
+        if (v[0] == 0) return curve.GetType() == GeomAbs_Line && endpoints(curve);
+        if (curve.GetType() != GeomAbs_Circle) return false;
+        const auto circle = curve.Circle();
+        if (std::abs(circle.Radius()-v[3]) > tolerance ||
+            circle.Location().Distance(point(10)) > tolerance ||
+            !circle.Axis().Direction().IsParallel(axis(13), 1.e-7)) return false;
+        if (v[0] == 1) return true;
+        // Two arcs on opposite sides of the chord share both endpoints.
+        if (!endpoints(curve) || circle.Distance(point(16)) > tolerance) return false;
+        double u = ElCLib::Parameter(circle, point(16));
+        u += turn * std::ceil((curve.FirstParameter()-u)/turn);
+        return u > curve.FirstParameter()+1.e-9 && u < curve.LastParameter()-1.e-9;
+    }
+    TopoDS_Face support(const TopTools_ListOfShape &faces) const {
+        TopoDS_Face result;
+        for (const auto &s : faces) {
+            const auto &face = TopoDS::Face(s);
+            BRepAdaptor_Surface surface(face);
+            if (surface.GetType() != GeomAbs_Plane) continue;
+            const auto normal = planeNormal(surface.Plane(), face);
+            if (!normal.IsEqual(axis(19), 1.e-7)) continue;
+            require(result.IsNull(), "倒角基准面不唯一");
+            result = face;
+        }
+        require(!result.IsNull(), "无法唯一匹配倒角的第一侧平面");
+        return result;
+    }
+};
+
+struct Selection {
+    int edge;
+    Pick pick;
+};
+
+// A circular rim may have several trimmed arcs including a seam. Their
+// total angle alone cannot distinguish an incomplete or overlapping chain.
+bool closedRim(const EdgeMap &all, const std::vector<int> &matches) {
+    if (matches.empty()) return false;
+    const auto &first = TopoDS::Edge(all.FindKey(matches.front()));
+    auto start = TopExp::FirstVertex(first);
+    auto end = TopExp::LastVertex(first);
+    if (start.IsNull() || end.IsNull()) return false;
+    std::vector<int> pending(matches.begin()+1, matches.end());
+    while (!pending.empty()) {
+        if (end.IsSame(start)) return false;
+        auto next = pending.end();
+        TopoDS_Vertex dest;
+        for (auto it = pending.begin(); it != pending.end(); ++it) {
+            const auto &e = TopoDS::Edge(all.FindKey(*it));
+            const auto a = TopExp::FirstVertex(e), b = TopExp::LastVertex(e);
+            if (!a.IsSame(end) && !b.IsSame(end)) continue;
+            if (next != pending.end()) return false;
+            next = it;
+            dest = a.IsSame(end) ? b : a;
+        }
+        if (next == pending.end()) return false;
+        end = dest;
+        pending.erase(next);
+    }
+    return end.IsSame(start);
+}
+
+template<typename Builder>
+TopoDS_Shape finish(Builder &builder, const TopTools_IndexedMapOfShape &requested) {
+    // OCCT propagates to tangent neighbors automatically. Reject any
+    // unselected neighbor, including a partial edge at a split.
+    for (int n=1; n<=builder.NbContours(); ++n) {
+        for (int j=1; j<=builder.NbEdges(n); ++j) {
+            if (!requested.Contains(builder.Edge(n, j)))
+                throw std::invalid_argument("精确修饰会延伸至未选择的相切边线，请选中完整的相切链");
+        }
+    }
+    builder.Build();
+    if (!builder.IsDone()) throw std::invalid_argument("精确修饰失败，请检查距离、半径及邻面尺寸");
+    return builder.Shape();
+}
+} // namespace
+
+TopoDS_Shape detail(const TopoDS_Shape &base, int kind, const std::vector<double> &p) {
+    if (p.empty() || p.size() % stride != 0 || p.size() / stride > 2048)
+        throw std::invalid_argument("精确修饰参数无效");
+    EdgeMap all;
+    TopExp::MapShapesAndUniqueAncestors(base, TopAbs_EDGE, TopAbs_FACE, all);
+    TopTools_IndexedMapOfShape requested;
+    std::vector<Selection> selected;
+    for (size_t offset=0; offset<p.size(); offset+=stride) {
+        Pick pick{offset/stride, p.data()+offset};
+        const double *v = pick.v;
+        pick.require((v[0] == 0 || v[0] == 1 || v[0] == 2)
+                     && v[1] > 0 && v[2] > 0 && (v[0] == 0 || v[3] > 0), "边线类型或尺寸无效");
+        std::vector<int> matches;
+        double radians = 0;
+        for (int i=1; i<=all.Extent(); ++i) {
+            const auto &edge = TopoDS::Edge(all.FindKey(i));
+            if (BRep_Tool::Degenerated(edge) || all.FindFromIndex(i).Extent() != 2) continue;
+            const BRepAdaptor_Curve curve(edge);
+            if (!pick.matches(curve)) continue;
+            matches.push_back(i);
+            if (v[0] == 1) radians += curve.LastParameter()-curve.FirstParameter();
+        }
+        if (v[0] == 1) {
+            pick.require(std::abs(radians-turn) < 1.e-7 && closedRim(all, matches),
+                         "精确圆边缺失、分裂或存在重合");
+        } else {
+            pick.require(matches.size() == 1, "没有唯一匹配的精确边线");
+        }
+        for (int i : matches) {
+            pick.require(!requested.Contains(all.FindKey(i)), "不能重复修饰同一条精确边");
+            requested.Add(all.FindKey(i));
+            selected.push_back({i, pick});
+        }
+    }
+    if (kind == filletEdges) {
+        BRepFilletAPI_MakeFillet maker(base);
+        for (auto sel : selected) {
+            const auto &e = TopoDS::Edge(all.FindKey(sel.edge));
+            if (!maker.Contour(e)) maker.Add(sel.pick.v[1], e);
+            sel.pick.require(maker.Contour(e) > 0, "无法添加圆角");
+        }
+        return finish(maker, requested);
+    }
+    BRepFilletAPI_MakeChamfer maker(base);
+    for (auto sel : selected) {
+        const auto &e = TopoDS::Edge(all.FindKey(sel.edge));
+        const double d1 = sel.pick.v[1], d2 = sel.pick.v[2];
+        if (!maker.Contour(e)) {
+            if (std::abs(d1-d2) <= 1.e-10) maker.Add(d1, e);
+            else maker.Add(d1, d2, e, sel.pick.support(all.FindFromIndex(sel.edge)));
+        }
+        sel.pick.require(maker.Contour(e) > 0, "无法添加倒角");
+    }
+    return finish(maker, requested);
+}
+} // namespace opensolid_desktop

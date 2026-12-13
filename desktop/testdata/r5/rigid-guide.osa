@@ -1,0 +1,582 @@
+{
+  "version": 4,
+  "docKind": "assembly",
+  "title": "双工位导向组件",
+  "units": "mm",
+  "components": [
+    {
+      "id": "c2",
+      "name": "安装板\u003c1\u003e",
+      "partName": "安装板",
+      "instanceNum": 1,
+      "embeddedPart": {
+        "version": 16,
+        "title": "安装板",
+        "units": "mm",
+        "sketches": [
+          {
+            "id": "sk2",
+            "name": "草图1",
+            "support": "Front",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e1",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -40,
+                    "y": -30
+                  },
+                  {
+                    "x": 40,
+                    "y": -30
+                  }
+                ]
+              },
+              {
+                "id": "e2",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 40,
+                    "y": -30
+                  },
+                  {
+                    "x": 40,
+                    "y": 30
+                  }
+                ]
+              },
+              {
+                "id": "e3",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 40,
+                    "y": 30
+                  },
+                  {
+                    "x": -40,
+                    "y": 30
+                  }
+                ]
+              },
+              {
+                "id": "e4",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -40,
+                    "y": 30
+                  },
+                  {
+                    "x": -40,
+                    "y": -30
+                  }
+                ]
+              },
+              {
+                "id": "e5",
+                "kind": "circle",
+                "pts": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "radius": 10
+              }
+            ],
+            "constraints": []
+          }
+        ],
+        "features": [
+          {
+            "id": "f3",
+            "name": "凸台-拉伸1",
+            "kind": "extrude",
+            "sketchId": "sk2",
+            "op": "boss",
+            "depth": 12,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": false,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "suppressed": false
+          }
+        ],
+        "nextId": 3,
+        "created": "2026-12-12T17:59:59Z"
+      },
+      "pose": {
+        "pos": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rot": {
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "w": 1
+        }
+      },
+      "fixed": true,
+      "color": "#829ab0",
+      "material": "合金钢",
+      "density": 7850,
+      "description": "80 × 60 × 12 · Ø20"
+    },
+    {
+      "id": "c3",
+      "name": "导向销组件\u003c1\u003e",
+      "partName": "导向销组件",
+      "instanceNum": 1,
+      "embeddedAssembly": {
+        "version": 1,
+        "docKind": "assembly",
+        "title": "导向销组件",
+        "units": "mm",
+        "components": [
+          {
+            "id": "c2",
+            "name": "销轴\u003c1\u003e",
+            "partName": "销轴",
+            "instanceNum": 1,
+            "embeddedPart": {
+              "version": 3,
+              "title": "销轴",
+              "units": "mm",
+              "sketches": [
+                {
+                  "id": "sk2",
+                  "name": "草图1",
+                  "support": "Front",
+                  "plane": {
+                    "origin": {
+                      "x": 0,
+                      "y": 0,
+                      "z": 0
+                    },
+                    "xdir": {
+                      "x": 1,
+                      "y": 0,
+                      "z": 0
+                    },
+                    "ydir": {
+                      "x": 0,
+                      "y": 1,
+                      "z": 0
+                    }
+                  },
+                  "entities": [
+                    {
+                      "id": "e1",
+                      "kind": "circle",
+                      "pts": [
+                        {
+                          "x": 0,
+                          "y": 0
+                        }
+                      ],
+                      "radius": 10
+                    }
+                  ],
+                  "constraints": []
+                }
+              ],
+              "features": [
+                {
+                  "id": "f3",
+                  "name": "凸台-拉伸1",
+                  "kind": "extrude",
+                  "sketchId": "sk2",
+                  "op": "boss",
+                  "depth": 60,
+                  "reverse": false,
+                  "midplane": false,
+                  "both": false,
+                  "angle": 0,
+                  "axis": "",
+                  "through": false,
+                  "holeDiameter": 0,
+                  "counterbore": 0,
+                  "counterboreDepth": 0,
+                  "countersink": 0,
+                  "countersinkAngle": 0,
+                  "sourceFeature": "",
+                  "count": 0,
+                  "spacing": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                  },
+                  "spacing2": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                  },
+                  "distance": 0,
+                  "radius": 0,
+                  "suppressed": false
+                }
+              ],
+              "nextId": 3,
+              "created": "2026-12-12T17:59:58Z"
+            },
+            "pose": {
+              "pos": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "rot": {
+                "x": 0,
+                "y": 0,
+                "z": 0,
+                "w": 1
+              }
+            },
+            "fixed": true,
+            "color": "#c9d3d8",
+            "material": "合金钢",
+            "density": 7850,
+            "description": "Ø20 × 60"
+          },
+          {
+            "id": "c3",
+            "name": "轴套\u003c1\u003e",
+            "partName": "轴套",
+            "instanceNum": 1,
+            "embeddedPart": {
+              "version": 3,
+              "title": "轴套",
+              "units": "mm",
+              "sketches": [
+                {
+                  "id": "sk2",
+                  "name": "草图1",
+                  "support": "Front",
+                  "plane": {
+                    "origin": {
+                      "x": 0,
+                      "y": 0,
+                      "z": 0
+                    },
+                    "xdir": {
+                      "x": 1,
+                      "y": 0,
+                      "z": 0
+                    },
+                    "ydir": {
+                      "x": 0,
+                      "y": 1,
+                      "z": 0
+                    }
+                  },
+                  "entities": [
+                    {
+                      "id": "e1",
+                      "kind": "circle",
+                      "pts": [
+                        {
+                          "x": 0,
+                          "y": 0
+                        }
+                      ],
+                      "radius": 18
+                    },
+                    {
+                      "id": "e2",
+                      "kind": "circle",
+                      "pts": [
+                        {
+                          "x": 0,
+                          "y": 0
+                        }
+                      ],
+                      "radius": 10
+                    }
+                  ],
+                  "constraints": []
+                }
+              ],
+              "features": [
+                {
+                  "id": "f3",
+                  "name": "凸台-拉伸1",
+                  "kind": "extrude",
+                  "sketchId": "sk2",
+                  "op": "boss",
+                  "depth": 15,
+                  "reverse": false,
+                  "midplane": false,
+                  "both": false,
+                  "angle": 0,
+                  "axis": "",
+                  "through": false,
+                  "holeDiameter": 0,
+                  "counterbore": 0,
+                  "counterboreDepth": 0,
+                  "countersink": 0,
+                  "countersinkAngle": 0,
+                  "sourceFeature": "",
+                  "count": 0,
+                  "spacing": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                  },
+                  "spacing2": {
+                    "x": 0,
+                    "y": 0,
+                    "z": 0
+                  },
+                  "distance": 0,
+                  "radius": 0,
+                  "suppressed": false
+                }
+              ],
+              "nextId": 3,
+              "created": "2026-12-12T17:59:57Z"
+            },
+            "pose": {
+              "pos": {
+                "x": 0,
+                "y": 0,
+                "z": 12
+              },
+              "rot": {
+                "x": 0,
+                "y": 0,
+                "z": 0,
+                "w": 1
+              }
+            },
+            "fixed": true,
+            "color": "#d4a45f",
+            "material": "黄铜",
+            "density": 8500,
+            "description": "Ø36 × Ø20 × 15"
+          }
+        ],
+        "mates": [],
+        "nextId": 3,
+        "created": "2026-12-12T18:00:01Z"
+      },
+      "pose": {
+        "pos": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rot": {
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "w": 1
+        }
+      },
+      "fixed": false,
+      "density": 7850
+    }
+  ],
+  "mates": [
+    {
+      "id": "m4",
+      "name": "同轴心1",
+      "kind": "concentric",
+      "refA": {
+        "sourceClass": "face:cylinder",
+        "componentId": "c2",
+        "refKind": "face",
+        "topoId": "f3:side:0:1:0",
+        "localPoint": {
+          "x": -1.3255763246989155e-15,
+          "y": -6.864360790451881e-17,
+          "z": 6.0000000000000036
+        },
+        "localNormal": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "radius": 10
+      },
+      "refB": {
+        "sourceClass": "face:cylinder",
+        "componentId": "c3",
+        "subPath": "c2",
+        "refKind": "face",
+        "topoId": "f3:side:0:0:0",
+        "localPoint": {
+          "x": -1.6829900210656467e-15,
+          "y": -1.8989200885878086e-16,
+          "z": 29.999999999999982
+        },
+        "localNormal": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "radius": 10.000000000000002
+      },
+      "alignment": "aligned"
+    },
+    {
+      "id": "m5",
+      "name": "重合1",
+      "kind": "coincident",
+      "refA": {
+        "sourceClass": "face:plane",
+        "componentId": "c2",
+        "refKind": "face",
+        "topoId": "f3:cap_top",
+        "localPoint": {
+          "x": -1.5410289724133566e-15,
+          "y": 2.1079579049254758e-16,
+          "z": 11.999999999999996
+        },
+        "localNormal": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      "refB": {
+        "sourceClass": "face:plane",
+        "componentId": "c3",
+        "subPath": "c3",
+        "refKind": "face",
+        "topoId": "f3:cap_bot",
+        "localPoint": {
+          "x": -2.6257634124627287e-16,
+          "y": 1.9847410618320443e-16,
+          "z": 12
+        },
+        "localNormal": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      "alignment": "antiAligned"
+    }
+  ],
+  "patterns": [
+    {
+      "id": "pat6",
+      "name": "双工位",
+      "kind": "linear",
+      "sourceIds": [
+        "c2",
+        "c3"
+      ],
+      "dir1": {
+        "x": 1,
+        "y": 0,
+        "z": 0
+      },
+      "spacing1": 105,
+      "count1": 2,
+      "dir2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "count2": 1,
+      "axisOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "axisDir": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      }
+    }
+  ],
+  "explodedViews": [
+    {
+      "id": "exp7",
+      "name": "拔出导向销",
+      "steps": [
+        {
+          "id": "es8",
+          "name": "整体拔出",
+          "componentIds": [
+            "c3"
+          ],
+          "direction": {
+            "x": 0,
+            "y": 0,
+            "z": 1
+          },
+          "distance": 42
+        }
+      ]
+    }
+  ],
+  "activeExplodeId": "exp7",
+  "nextId": 8,
+  "created": "2026-12-12T18:00:00Z"
+}

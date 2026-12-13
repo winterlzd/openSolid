@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -74,6 +75,19 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 		if strings.TrimSpace(args.Path) == "" {
 			return nil, mcp.InvalidParamsError("path is required for action=open")
 		}
+		if format := exchangeFormat(args.Path); format != "" {
+			switch strings.ToLower(strings.TrimSpace(args.DocKind)) {
+			case "assembly":
+				opened, err := a.svc.OpenStepAssemblyPath(args.Path)
+				if err != nil {
+					return mcp.ErrorResult(err.Error()), nil
+				}
+				return mcp.JSONResult(compactStepAssembly(opened)), nil
+			case "", "part":
+			default:
+				return mcp.ErrorResult("Neutral formats support docKind part or assembly (STEP only)"), nil
+			}
+		}
 		if _, err := a.svc.OpenPath(args.Path); err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
@@ -144,18 +158,22 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 // --- 2. inspect ---
 
 type mcpMeasureRefArg struct {
-	Kind       string    `json:"kind"` // point|face|edge
-	Point      []float64 `json:"point,omitempty"`
-	Normal     []float64 `json:"normal,omitempty"`
-	FaceTopoID string    `json:"faceTopoId,omitempty"`
-	EdgeTopoID string    `json:"edgeTopoId,omitempty"`
-	A          []float64 `json:"a,omitempty"`
-	B          []float64 `json:"b,omitempty"`
-	Area       float64   `json:"area,omitempty"`
-	Radius     float64   `json:"radius,omitempty"`
+	ComponentID string    `json:"componentId,omitempty"`
+	Mode        string    `json:"mode,omitempty"`
+	ID          string    `json:"id,omitempty"`
+	Kind        string    `json:"kind"` // point|face|edge
+	Point       []float64 `json:"point,omitempty"`
+	Normal      []float64 `json:"normal,omitempty"`
+	FaceTopoID  string    `json:"faceTopoId,omitempty"`
+	EdgeTopoID  string    `json:"edgeTopoId,omitempty"`
+	A           []float64 `json:"a,omitempty"`
+	B           []float64 `json:"b,omitempty"`
+	Area        float64   `json:"area,omitempty"`
+	Radius      float64   `json:"radius,omitempty"`
 }
 
 type mcpInspectArgs struct {
+	FrameID    string             `json:"frameId,omitempty"`
 	ID         string             `json:"id,omitempty"`
 	SketchID   string             `json:"sketchId,omitempty"`
 	What       string             `json:"what"`
@@ -189,7 +207,35 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 	case "", "summary":
 		return mcp.JSONResult(a.compactActiveDoc()), nil
 	case "runtime":
-		return mcp.JSONResult(a.runtimeInfo(ctx)), nil
+		return mcp.JSONResult(compactRuntimeInfo(a.runtimeInfo(ctx))), nil
+	case "surfaces":
+		a.svc.mu.Lock()
+		defer a.svc.mu.Unlock()
+		t, err := a.svc.requirePartTab()
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(compactSurfaces(t, args.ID, min(limit, 128))), nil
+	case "pmi":
+		a.svc.mu.Lock()
+		defer a.svc.mu.Unlock()
+		t, err := a.svc.requirePartTab()
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(compactModelDimensions(t, args.ID, args.BodyIndex, limit)), nil
+	case "references":
+		a.svc.mu.Lock()
+		defer a.svc.mu.Unlock()
+		t, err := a.svc.requirePartTab()
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		data, err := compactDatums(t, args.ID, args.FrameID, limit)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(data), nil
 	case "dependencies":
 		id := args.ID
 		if id == "" {
@@ -245,14 +291,27 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			"activeId": state.ActiveID, "configurations": state.Configurations, "parameters": state.Parameters[:min(limit, len(state.Parameters))], "variables": state.Variables[:min(limit, len(state.Variables))],
 			"truncated": len(state.Parameters) > limit || len(state.Variables) > limit,
 		}), nil
-	case "profile":
-		return a.inspectSketchProfile(args.SketchID, limit)
-	case "exact":
-		report, err := a.svc.InspectExact()
+	case "flat":
+		flat, err := a.svc.SheetPattern()
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		return mcp.JSONResult(report), nil
+		n := len(flat.Bends)
+		overrides := 0
+		for _, b := range flat.Bends {
+			if !b.Inherited {
+				overrides++
+			}
+		}
+		return mcp.JSONResult(map[string]any{"overrideCount": overrides, "width": flat.Width, "length": flat.Length, "thickness": flat.Thickness, "bendCount": n, "bends": flat.Bends[:min(n, limit)], "holeCount": len(flat.Holes), "holes": flat.Holes[:min(len(flat.Holes), limit)], "truncated": n > limit || len(flat.Holes) > limit}), nil
+	case "profile":
+		return a.inspectSketchProfile(args.SketchID, limit)
+	case "exact":
+		report, err := a.svc.InspectExactInFrame(args.Density, args.FrameID)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(compactExact(report)), nil
 
 	case "faces":
 		a.svc.mu.Lock()
@@ -311,11 +370,43 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 				"sketchId":   f.SketchID,
 				"suppressed": f.Suppressed,
 			}
+			if f.Kind == cad.FeatPipe || f.Kind == cad.FeatSweep {
+				item["pathSketchId"] = f.PathSketchID
+				if info := t.partBuild.Pipe(f.ID); info != nil {
+					item["pipe"] = info
+				}
+				if f.BendRadius != 0 {
+					item["bendRadius"] = round4(f.BendRadius)
+				}
+			}
+			if f.Kind == cad.FeatLoft {
+				item["ruled"] = f.Ruled
+				ids := f.ProfileSketchIDs
+				if len(ids) == 0 {
+					ids = []string{f.SketchID, f.SecondSketchID}
+				}
+				item["profileSketchIds"] = append([]string{}, ids...)
+			}
+			if f.Kind.IsSurface() || f.Kind == cad.FeatThicken {
+				describeSurface(item, f)
+			}
+			if f.Op == "boss" && (f.Kind == cad.FeatThicken || f.Kind == cad.FeatExtrude || f.Kind == cad.FeatRevolve || f.Kind == cad.FeatLoft || f.Kind == cad.FeatPipe) {
+				item["merge"] = f.Merge
+			}
 			if f.Depth != 0 {
 				item["depth"] = round4(f.Depth)
 			}
 			if f.Angle != 0 {
 				item["angle"] = round4(f.Angle)
+			}
+			if f.Kind == cad.FeatRevolve {
+				item["axis"], item["midplane"], item["reverse"] = f.Axis, f.Midplane, f.Reverse
+				if f.Both {
+					item["both"], item["angle2"] = true, round4(f.Angle2)
+				}
+				if f.AxisEntityID != "" {
+					item["axisEntityId"] = f.AxisEntityID
+				}
 			}
 			if f.Radius != 0 {
 				item["radius"] = round4(f.Radius)
@@ -323,11 +414,33 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			if f.Distance != 0 {
 				item["distance"] = round4(f.Distance)
 			}
+			if f.Kind == cad.FeatChamfer || f.Kind == cad.FeatFillet {
+				item["selectedEdges"] = len(f.Edges)
+				item["detailEdges"] = t.partBuild.DetailEdgeCount(f.ID)
+				item["tangentProp"] = f.TangentProp
+			}
+			if f.Kind == cad.FeatChamfer {
+				if f.Distance2 != 0 {
+					item["distance2"] = round4(f.Distance2)
+				}
+				if f.ChamferAngle != 0 {
+					item["chamferAngle"] = round4(f.ChamferAngle)
+				}
+				if f.Reverse {
+					item["reverse"] = true
+				}
+			}
+			if f.Kind == cad.FeatShell {
+				item["shellOutward"] = f.ShellOutward
+			}
 			if f.Thickness != 0 {
 				item["thickness"] = round4(f.Thickness)
 			}
-			if f.HoleDiameter != 0 {
-				item["diameter"] = round4(f.HoleDiameter)
+			if f.Kind == cad.FeatHole {
+				if h, err := f.HoleSection(); err == nil {
+					item["diameter"] = round4(h.Diameter)
+					item["hole"] = h
+				}
 			}
 			if f.HoleStandard != "" {
 				item["holeStandard"] = f.HoleStandard
@@ -336,7 +449,9 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			}
 			if f.SourceFeature != "" {
 				item["sourceFeature"] = f.SourceFeature
-				item["count"] = f.Count
+				if f.Count > 0 {
+					item["count"] = f.Count
+				}
 			}
 			if f.Error != "" {
 				item["error"] = f.Error
@@ -355,6 +470,9 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		}
 		out := make([]map[string]any, 0, len(t.partDoc.Sketches))
 		for _, sk := range t.partDoc.Sketches {
+			if args.SketchID != "" && sk.ID != args.SketchID {
+				continue
+			}
 			ents := make([]map[string]any, 0, len(sk.Entities))
 			for _, e := range sk.Entities {
 				item := map[string]any{"id": e.ID, "kind": string(e.Kind)}
@@ -365,17 +483,27 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 					}
 				}
 				if e.Kind == cad.EntityEllipse {
-					item["rx"], item["ry"], item["rotation"] = round4(e.Rx), round4(e.Ry), e.Rotation
+					item["rx"], item["ry"], item["rotation"] = sketchScalar(e.Rx), sketchScalar(e.Ry), e.Rotation
+				}
+				if e.Kind == cad.EntitySpline {
+					item["closed"], item["pointCount"] = e.Closed, len(e.Pts)
+				}
+				if e.Kind == cad.EntityArc {
+					item["cw"] = e.CW
 				}
 				if len(e.Pts) > 0 {
-					pts := make([][2]float64, len(e.Pts))
-					for i, p := range e.Pts {
-						pts[i] = vec2Arr(p)
+					n := min(len(e.Pts), 64)
+					if n < len(e.Pts) {
+						item["pointsTruncated"] = true
+					}
+					pts := make([][2]float64, n)
+					for i, p := range e.Pts[:n] {
+						pts[i] = [2]float64{sketchScalar(p.X), sketchScalar(p.Y)}
 					}
 					item["pts"] = pts
 				}
 				if e.Radius > 0 {
-					item["radius"] = round4(e.Radius)
+					item["radius"] = sketchScalar(e.Radius)
 				}
 				if e.Construction {
 					item["construction"] = true
@@ -394,6 +522,7 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 				"constraintCount": len(sk.Constraints),
 				"entities":        ents,
 			}
+			compactSketchConstraints(sk, info)
 			if sk.SupportRef != nil {
 				info["supportRef"] = sk.SupportRef.Clone()
 			}
@@ -410,19 +539,20 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		if density <= 0 {
 			density = 7850
 		}
-		mp := a.svc.MassProperties(density)
+		mp := a.svc.MassPropertiesInFrame(density, args.FrameID)
 		if mp.Error != "" {
 			return mcp.ErrorResult(mp.Error), nil
 		}
 		return mcp.JSONResult(map[string]any{
-			"volume":       round4(mp.Volume),
-			"area":         round4(mp.Area),
-			"mass":         round4(mp.Mass),
-			"density":      round4(mp.Density),
-			"centerOfMass": vec3Arr(mp.CenterOfMass),
-			"boundsMin":    vec3Arr(mp.BoundsMin),
-			"boundsMax":    vec3Arr(mp.BoundsMax),
-			"inertiaCom":   mp.InertiaCOM,
+			"volume":        round4(mp.Volume),
+			"area":          round4(mp.Area),
+			"mass":          round4(mp.Mass),
+			"density":       round4(mp.Density),
+			"centerOfMass":  vec3Arr(mp.CenterOfMass),
+			"boundsMin":     vec3Arr(mp.BoundsMin),
+			"boundsMax":     vec3Arr(mp.BoundsMax),
+			"inertiaCom":    mp.InertiaCOM,
+			"inertiaOrigin": mp.InertiaOrig, "frameId": args.FrameID,
 		}), nil
 
 	case "check":
@@ -433,55 +563,18 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		return mcp.JSONResult(res), nil
 
 	case "measure":
-		if len(args.Refs) == 0 {
+		if len(args.Refs) == 0 || len(args.Refs) > 2 {
 			return nil, mcp.InvalidParamsError("refs (1 or 2 targets) required for what=measure")
-		}
-		a.svc.mu.Lock()
-		t := a.svc.ws.activeTab()
-		var build *cad.BuildResult
-		if t != nil && t.kind == DocKindPart {
-			build = t.partBuild
 		}
 		mRefs := make([]MeasureRef, 0, len(args.Refs))
 		for _, r := range args.Refs {
-			mr := MeasureRef{
-				Kind:   strings.ToLower(strings.TrimSpace(r.Kind)),
-				Point:  parseVec3(r.Point),
-				Normal: parseVec3(r.Normal),
-				Area:   r.Area,
-				Radius: r.Radius,
+			ref, err := r.measureRef()
+			if err != nil {
+				return mcp.ErrorResult(err.Error()), nil
 			}
-			if r.FaceTopoID != "" {
-				fg, ok := findFaceByTopoID(build, r.FaceTopoID, -1)
-				if !ok {
-					a.svc.mu.Unlock()
-					return mcp.ErrorResult(fmt.Sprintf("faceTopoId %q not found", r.FaceTopoID)), nil
-				}
-				mr.Kind = "face"
-				mr.Point = fg.Origin
-				mr.Normal = fg.Normal
-				mr.Area = fg.Area
-				mr.Radius = fg.Radius
-				mr.Face = cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal}
-			} else if r.EdgeTopoID != "" {
-				edges, eerr := resolveEdgesLocked(build, []string{r.EdgeTopoID}, "", -1)
-				if eerr != nil {
-					a.svc.mu.Unlock()
-					return mcp.ErrorResult(eerr.Error()), nil
-				}
-				mr.Kind = "edge"
-				mr.Edge = edges[0]
-			} else if len(r.A) == 3 && len(r.B) == 3 {
-				mr.Kind = "edge"
-				mr.Edge = cad.EdgeRef{A: parseVec3(r.A), B: parseVec3(r.B)}
-			}
-			if mr.Kind == "" {
-				mr.Kind = "point"
-			}
-			mRefs = append(mRefs, mr)
+			mRefs = append(mRefs, ref)
 		}
-		a.svc.mu.Unlock()
-		mRes, merr := a.svc.Measure(mRefs)
+		mRes, merr := a.svc.MeasureInFrame(mRefs, args.FrameID)
 		if merr != nil {
 			return mcp.ErrorResult(merr.Error()), nil
 		}
@@ -496,7 +589,8 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			"length":   round4(mRes.Length),
 			"radius":   round4(mRes.Radius),
 			"center":   vec3Arr(mRes.Center),
-			"label":    mRes.Label,
+			"closest":  measureWitnesses(mRes.Closest), "frameId": args.FrameID,
+			"label": mRes.Label,
 		}), nil
 
 	case "section":
@@ -682,6 +776,16 @@ func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage)
 	}
 	action := strings.ToLower(strings.TrimSpace(args.Action))
 	switch action {
+	case "pmi":
+		var edit cad.ModelDimensionEdit
+		if err := json.Unmarshal(args.Params, &edit); err != nil {
+			return nil, mcp.InvalidParamsError("pmi requires params: %v", err)
+		}
+		snap, err := a.svc.ApplyModelDimensions(edit, "", 0)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
 	case "get":
 		if args.FeatureID == "" {
 			return nil, mcp.InvalidParamsError("featureId is required for action=get")
@@ -701,7 +805,7 @@ func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage)
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		if len(args.Params) > 0 {
-			if err := json.Unmarshal(args.Params, &cur); err != nil {
+			if err := patchFeatureParams(args.Params, &cur); err != nil {
 				return nil, mcp.InvalidParamsError("invalid params patch: %v", err)
 			}
 		}
@@ -771,6 +875,20 @@ func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage)
 func (a *mcpAdapter) execManageFeatureLocked(t *docTab, args mcpManageFeatureArgs) (string, error) {
 	action := strings.ToLower(strings.TrimSpace(args.Action))
 	switch action {
+	case "pmi":
+		var edit cad.ModelDimensionEdit
+		if err := json.Unmarshal(args.Params, &edit); err != nil {
+			return "", err
+		}
+		next, rows, err := trialModelDimensions(t, edit, "", 0)
+		if err != nil {
+			return "", err
+		}
+		t.partDoc = next
+		if len(rows) > 0 {
+			return rows[0].Spec.ID, nil
+		}
+		return "", nil
 	case "update":
 		existing := t.partDoc.Feature(args.FeatureID)
 		if existing == nil {
@@ -778,7 +896,7 @@ func (a *mcpAdapter) execManageFeatureLocked(t *docTab, args mcpManageFeatureArg
 		}
 		cur := featureToInput(existing)
 		if len(args.Params) > 0 {
-			if err := json.Unmarshal(args.Params, &cur); err != nil {
+			if err := patchFeatureParams(args.Params, &cur); err != nil {
 				return "", err
 			}
 		}
@@ -807,27 +925,37 @@ func (a *mcpAdapter) execManageFeatureLocked(t *docTab, args mcpManageFeatureArg
 
 // --- 7. ref_geom ---
 
+type mcpDatumSpec struct {
+	Refs     []string `json:"refs,omitempty"`
+	Fraction *float64 `json:"fraction,omitempty"`
+	OriginID string   `json:"originId,omitempty"`
+	XRef     string   `json:"xRef,omitempty"`
+	YRef     string   `json:"yRef,omitempty"`
+	FlipX    bool     `json:"flipX,omitempty"`
+	FlipY    bool     `json:"flipY,omitempty"`
+}
 type mcpRefGeomArgs struct {
-	EdgeTopoID string      `json:"edgeTopoId,omitempty"`
-	Cascade    bool        `json:"cascade,omitempty"`
-	Action     string      `json:"action"`
-	ID         string      `json:"id,omitempty"`
-	Name       string      `json:"name,omitempty"`
-	Kind       string      `json:"kind,omitempty"`
-	Base       string      `json:"base,omitempty"`
-	FaceTopoID string      `json:"faceTopoId,omitempty"`
-	SecondID   string      `json:"secondId,omitempty"`
-	Offset     float64     `json:"offset,omitempty"`
-	Angle      float64     `json:"angle,omitempty"`
-	Flip       bool        `json:"flip,omitempty"`
-	Points     [][]float64 `json:"points,omitempty"`
-	Origin     []float64   `json:"origin,omitempty"`
-	Normal     []float64   `json:"normal,omitempty"`
-	Dir        []float64   `json:"dir,omitempty"`
-	Plane1     string      `json:"plane1,omitempty"`
-	Plane2     string      `json:"plane2,omitempty"`
-	A          []float64   `json:"a,omitempty"`
-	B          []float64   `json:"b,omitempty"`
+	Datum      mcpDatumSpec `json:"datum,omitempty"`
+	EdgeTopoID string       `json:"edgeTopoId,omitempty"`
+	Cascade    bool         `json:"cascade,omitempty"`
+	Action     string       `json:"action"`
+	ID         string       `json:"id,omitempty"`
+	Name       string       `json:"name,omitempty"`
+	Kind       string       `json:"kind,omitempty"`
+	Base       string       `json:"base,omitempty"`
+	FaceTopoID string       `json:"faceTopoId,omitempty"`
+	SecondID   string       `json:"secondId,omitempty"`
+	Offset     float64      `json:"offset,omitempty"`
+	Angle      float64      `json:"angle,omitempty"`
+	Flip       bool         `json:"flip,omitempty"`
+	Points     [][]float64  `json:"points,omitempty"`
+	Origin     []float64    `json:"origin,omitempty"`
+	Normal     []float64    `json:"normal,omitempty"`
+	Dir        []float64    `json:"dir,omitempty"`
+	Plane1     string       `json:"plane1,omitempty"`
+	Plane2     string       `json:"plane2,omitempty"`
+	A          []float64    `json:"a,omitempty"`
+	B          []float64    `json:"b,omitempty"`
 }
 
 func (a *mcpAdapter) handleRefGeom(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
@@ -836,6 +964,31 @@ func (a *mcpAdapter) handleRefGeom(_ context.Context, raw json.RawMessage) (*mcp
 		return nil, err
 	}
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "point", "frame":
+		in, err := datumArgs(nil, args)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		snap, err := a.svc.ApplyDatum(in, "", 0)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+	case "delete_datum":
+		if args.ID == "" {
+			return nil, mcp.InvalidParamsError("id required")
+		}
+		impact, err := a.svc.HistoryImpact(args.ID)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		if impact.Node.Kind != "refFrame" && impact.Node.Kind != "refPoint" {
+			return mcp.ErrorResult("select a point or frame"), nil
+		}
+		if _, err := a.svc.ChangeHistory(cad.HistoryChange{Action: "delete", ID: args.ID, Kind: impact.Node.Kind, Cascade: args.Cascade}, "", 0); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
 	case "add_plane":
 		in, ierr := a.buildRefPlaneInput(args)
 		if ierr != nil {
@@ -924,6 +1077,20 @@ func (a *mcpAdapter) buildRefPlaneInput(args mcpRefGeomArgs) (RefPlaneInput, err
 
 func (a *mcpAdapter) execRefGeomLocked(t *docTab, args mcpRefGeomArgs) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "point", "frame":
+		if t.editID != "" {
+			return "", fmt.Errorf("请先退出草图编辑")
+		}
+		in, err := datumArgs(t.partDoc, args)
+		if err != nil {
+			return "", err
+		}
+		id, b, err := t.partDoc.StageDatum(in, t.partBuild)
+		if err != nil {
+			return "", err
+		}
+		t.partBuild = b
+		return id, nil
 	case "add_plane":
 		pts := make([]cad.Vec3, len(args.Points))
 		for i, p := range args.Points {
@@ -994,38 +1161,39 @@ func (a *mcpAdapter) execRefGeomLocked(t *docTab, args mcpRefGeomArgs) (string, 
 // --- 8. sketch ---
 
 type mcpSketchArgs struct {
-	EdgeTopoID    string            `json:"edgeTopoId,omitempty"`
-	Cascade       bool              `json:"cascade,omitempty"`
-	Action        string            `json:"action"`
-	SketchID      string            `json:"sketchId,omitempty"`
-	Plane         string            `json:"plane,omitempty"`
-	FaceTopoID    string            `json:"faceTopoId,omitempty"`
-	Offset        float64           `json:"offset,omitempty"`
-	Entities      []json.RawMessage `json:"entities,omitempty"`
-	EntityIDs     []string          `json:"entityIds,omitempty"`
-	Relation      *RelationInput    `json:"relation,omitempty"`
-	Dimension     *DimensionInput   `json:"dimension,omitempty"`
-	DimensionID   string            `json:"dimensionId,omitempty"`
-	Value         float64           `json:"value,omitempty"`
-	IDA           string            `json:"idA,omitempty"`
-	IDB           string            `json:"idB,omitempty"`
-	Radius        float64           `json:"radius,omitempty"`
-	D1            float64           `json:"d1,omitempty"`
-	D2            float64           `json:"d2,omitempty"`
-	Distance      float64           `json:"distance,omitempty"`
-	Bidirectional bool              `json:"bidirectional,omitempty"`
-	AxisID        string            `json:"axisId,omitempty"`
-	Copy          *bool             `json:"copy,omitempty"`
-	Trail         [][]float64       `json:"trail,omitempty"`
-	Dir1          []float64         `json:"dir1,omitempty"`
-	Count1        int               `json:"count1,omitempty"`
-	Spacing1      float64           `json:"spacing1,omitempty"`
-	Dir2          []float64         `json:"dir2,omitempty"`
-	Count2        int               `json:"count2,omitempty"`
-	Spacing2      float64           `json:"spacing2,omitempty"`
-	Center        []float64         `json:"center,omitempty"`
-	Count         int               `json:"count,omitempty"`
-	AngleDeg      float64           `json:"angleDeg,omitempty"`
+	Repairs       []cad.ConstraintRepair `json:"repairs,omitempty"`
+	EdgeTopoID    string                 `json:"edgeTopoId,omitempty"`
+	Cascade       bool                   `json:"cascade,omitempty"`
+	Action        string                 `json:"action"`
+	SketchID      string                 `json:"sketchId,omitempty"`
+	Plane         string                 `json:"plane,omitempty"`
+	FaceTopoID    string                 `json:"faceTopoId,omitempty"`
+	Offset        float64                `json:"offset,omitempty"`
+	Entities      []json.RawMessage      `json:"entities,omitempty"`
+	EntityIDs     []string               `json:"entityIds,omitempty"`
+	Relation      *RelationInput         `json:"relation,omitempty"`
+	Dimension     *DimensionInput        `json:"dimension,omitempty"`
+	DimensionID   string                 `json:"dimensionId,omitempty"`
+	Value         float64                `json:"value,omitempty"`
+	IDA           string                 `json:"idA,omitempty"`
+	IDB           string                 `json:"idB,omitempty"`
+	Radius        float64                `json:"radius,omitempty"`
+	D1            float64                `json:"d1,omitempty"`
+	D2            *float64               `json:"d2,omitempty"`
+	Distance      float64                `json:"distance,omitempty"`
+	Bidirectional bool                   `json:"bidirectional,omitempty"`
+	AxisID        string                 `json:"axisId,omitempty"`
+	Copy          *bool                  `json:"copy,omitempty"`
+	Trail         [][]float64            `json:"trail,omitempty"`
+	Dir1          []float64              `json:"dir1,omitempty"`
+	Count1        int                    `json:"count1,omitempty"`
+	Spacing1      float64                `json:"spacing1,omitempty"`
+	Dir2          []float64              `json:"dir2,omitempty"`
+	Count2        int                    `json:"count2,omitempty"`
+	Spacing2      float64                `json:"spacing2,omitempty"`
+	Center        []float64              `json:"center,omitempty"`
+	Count         int                    `json:"count,omitempty"`
+	AngleDeg      float64                `json:"angleDeg,omitempty"`
 }
 
 func (a *mcpAdapter) inspectSketchProfile(id string, limit int) (*mcp.ToolResult, error) {
@@ -1047,6 +1215,37 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 		return nil, err
 	}
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "diagnose":
+		a.svc.mu.Lock()
+		t, err := a.svc.requirePartTab()
+		var report map[string]any
+		if err == nil {
+			report, err = sketchDiagnostics(t, args)
+		}
+		a.svc.mu.Unlock()
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(report), nil
+	case "repair":
+		a.svc.mu.Lock()
+		t, err := a.svc.requirePartTab()
+		var docID string
+		var rev int
+		if err == nil {
+			docID, rev = t.id, t.sketchRev
+			if args.SketchID != "" && args.SketchID != t.editID {
+				err = fmt.Errorf("请先编辑指定的草图")
+			}
+		}
+		a.svc.mu.Unlock()
+		if err == nil {
+			_, err = a.svc.ApplySketchRepair(args.Repairs, docID, rev)
+		}
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
 	case "check_profile":
 		return a.inspectSketchProfile(args.SketchID, 16)
 	case "convert":
@@ -1176,21 +1375,24 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 		}
 		return mcp.JSONResult(a.mutationSummary(args.DimensionID)), nil
 
-	case "fillet":
-		if _, err := a.svc.SketchFillet(args.IDA, args.IDB, args.Radius); err != nil {
+	case "fillet", "chamfer":
+		a.svc.mu.Lock()
+		t, err := a.svc.requirePartTab()
+		var input SketchCornerInput
+		if err == nil {
+			err = resolveSketchArgs(t.partDoc.Sketch(t.editID), &args)
+			input = args.cornerInput()
+			input.DocID, input.Revision = t.id, t.rev
+		}
+		a.svc.mu.Unlock()
+		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
-
-	case "chamfer":
-		d2 := args.D2
-		if d2 <= 0 {
-			d2 = args.D1
-		}
-		if _, err := a.svc.SketchChamfer(args.IDA, args.IDB, args.D1, d2); err != nil {
+		snap, err := a.svc.ApplySketchCorner(input)
+		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
 
 	case "offset":
 		if _, err := a.svc.OffsetSketch(args.EntityIDs, args.Distance, args.Bidirectional, false, false); err != nil {
@@ -1241,6 +1443,8 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 
 func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "fillet", "chamfer", "add_dimension", "add_relation", "update_dimension", "repair":
+		return applySketchBatchEdit(t, args)
 	case "convert", "detach", "rebind":
 		var bodies []*cad.Mesh
 		if t.partBuild != nil {
@@ -1308,6 +1512,7 @@ func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, er
 // --- 9. export ---
 
 type mcpExportArgs struct {
+	FrameID  string `json:"frameId,omitempty"`
 	Format   string `json:"format"`
 	Path     string `json:"path"`
 	SketchID string `json:"sketchId,omitempty"`
@@ -1325,7 +1530,13 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 	}
 
 	a.svc.mu.Lock()
-	kind := a.svc.ws.activeTab().kind
+	active := a.svc.ws.activeTab()
+	target := exportTarget{frameID: args.FrameID, id: active.id, rev: active.rev}
+	kind := active.kind
+	if target.frameID != "" && (kind != DocKindPart || format == "dxf") {
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult("frameId requires a 3D part export"), nil
+	}
 	sketchID := strings.TrimSpace(args.SketchID)
 	if format == "dxf" && kind == DocKindPart && sketchID == "" {
 		t := a.svc.ws.activeTab()
@@ -1339,11 +1550,11 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 
 	var metrics any
 	if format == "step-exact" || format == "iges" {
-		report, err := a.svc.exportExact(format, path)
+		report, err := a.svc.exportExactTo(format, path, target)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		metrics = report
+		metrics = compactExact(report)
 	} else if format == "dxf" && kind == DocKindPart {
 		if sketchID == "" {
 			return mcp.ErrorResult("no sketch available to export as DXF"), nil
@@ -1352,7 +1563,7 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 			return mcp.ErrorResult(err.Error()), nil
 		}
 	} else {
-		if err := a.svc.ExportPath(format, path); err != nil {
+		if err := a.svc.exportPathTo(format, path, target); err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
 	}
@@ -1363,6 +1574,9 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 		size = fi.Size()
 	}
 	response := map[string]any{"path": path, "format": format, "bytes": size}
+	if args.FrameID != "" {
+		response["frameId"] = args.FrameID
+	}
 	if metrics != nil {
 		response["exact"] = metrics
 	}
@@ -1372,6 +1586,10 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 // --- 10. assembly ---
 
 type mcpAssemblyArgs struct {
+	Params             json.RawMessage       `json:"params,omitempty"`
+	DocID              string                `json:"docId,omitempty"`
+	Revision           int                   `json:"revision,omitempty"`
+	Limit              int                   `json:"limit,omitempty"`
 	ConfigurationID    *string               `json:"configurationId,omitempty"`
 	Action             string                `json:"action"`
 	PartDocIDs         []string              `json:"partDocIds,omitempty"`
@@ -1385,13 +1603,14 @@ type mcpAssemblyArgs struct {
 	Delta              []float64             `json:"delta,omitempty"`
 	Fixed              bool                  `json:"fixed,omitempty"`
 	MateID             string                `json:"mateId,omitempty"`
+	Driver             string                `json:"driver,omitempty"`
 	MateKind           string                `json:"mateKind,omitempty"`
 	RefA               *cad.MateRef          `json:"refA,omitempty"`
 	RefB               *cad.MateRef          `json:"refB,omitempty"`
 	RefC               *cad.MateRef          `json:"refC,omitempty"`
 	RefD               *cad.MateRef          `json:"refD,omitempty"`
 	Alignment          string                `json:"alignment,omitempty"`
-	Value              float64               `json:"value,omitempty"`
+	Value              *float64              `json:"value,omitempty"`
 	Flip               bool                  `json:"flip,omitempty"`
 	LockRotation       bool                  `json:"lockRotation,omitempty"`
 	Pattern            *cad.ComponentPattern `json:"pattern,omitempty"`
@@ -1433,6 +1652,28 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+
+	case "refresh":
+		if args.DocID == "" || args.Revision <= 0 {
+			return nil, mcp.InvalidParamsError("refresh requires docId and revision from assembly.inspect")
+		}
+		if _, err := a.svc.RefreshSubassembly(args.ComponentID, args.DocID, args.Revision); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(args.ComponentID)), nil
+
+	case "properties":
+		var patch cad.ComponentPropertyPatch
+		decoder := json.NewDecoder(bytes.NewReader(args.Params))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&patch); err != nil || patch.IsEmpty() {
+			return nil, mcp.InvalidParamsError("params requires material, density, description, color or transparent")
+		}
+		snap, err := a.svc.SetComponentProperties(args.ComponentID, patch, args.DocID, args.Revision)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(map[string]any{"docId": snap.DocID, "componentId": args.ComponentID, "revision": snap.Revision, "changed": snap.Revision != args.Revision}), nil
 
 	case "set_configuration":
 		if args.ConfigurationID == nil {
@@ -1494,16 +1735,26 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 		}
 		return mcp.JSONResult(a.mutationSummary(args.ComponentID)), nil
 
+	case "drive_mate":
+		if args.Value == nil {
+			return nil, mcp.InvalidParamsError("drive_mate requires value")
+		}
+		snap, err := a.svc.DriveMate(args.MateID, args.Driver, *args.Value, args.DocID, args.Revision)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(compactDriveResult(snap, args.MateID)), nil
+
 	case "repair_mate":
 		if _, err := a.svc.RepairMate(args.MateID); err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(a.mutationSummary(args.MateID)), nil
 	case "mate", "update_mate":
-		if args.RefA == nil || args.RefB == nil {
-			return nil, mcp.InvalidParamsError("refA and refB are required")
+		in, err := args.mateInput()
+		if err != nil {
+			return nil, err
 		}
-		in := MateInput{Kind: args.MateKind, RefA: *args.RefA, RefB: *args.RefB, RefC: args.RefC, RefD: args.RefD, Alignment: args.Alignment, Value: args.Value, Flip: args.Flip, LockRotation: args.LockRotation}
 		createdID := args.MateID
 		if strings.EqualFold(strings.TrimSpace(args.Action), "mate") {
 			var snap Snapshot
@@ -1588,12 +1839,13 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(map[string]any{
-			"volume":       round4(mp.Volume),
-			"area":         round4(mp.Area),
-			"mass":         round4(mp.Mass),
-			"centerOfMass": vec3Arr(mp.CenterOfMass),
-			"boundsMin":    vec3Arr(mp.BoundsMin),
-			"boundsMax":    vec3Arr(mp.BoundsMax),
+			"componentCount": mp.ComponentCount,
+			"volume":         round4(mp.Volume),
+			"area":           round4(mp.Area),
+			"mass":           round4(mp.Mass),
+			"centerOfMass":   vec3Arr(mp.CenterOfMass),
+			"boundsMin":      vec3Arr(mp.BoundsMin),
+			"boundsMax":      vec3Arr(mp.BoundsMax),
 		}), nil
 
 	case "inspect":
@@ -1602,6 +1854,14 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 		if rerr != nil {
 			a.svc.mu.Unlock()
 			return mcp.ErrorResult(rerr.Error()), nil
+		}
+		if args.ComponentID != "" {
+			out, err := compactAssemblyTarget(t, args.ComponentID, args.Limit)
+			a.svc.mu.Unlock()
+			if err != nil {
+				return mcp.ErrorResult(err.Error()), nil
+			}
+			return mcp.JSONResult(out), nil
 		}
 		out := a.compactAssemblyLocked(t)
 		a.svc.mu.Unlock()
@@ -1616,6 +1876,20 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 	if t == nil || t.asmDoc == nil {
 		return map[string]any{}
 	}
+	counts := map[string]int{}
+	var instances []string
+	if t.asmBuild != nil {
+		for _, l := range t.asmBuild.Components {
+			if l.OwnerID != "" {
+				counts[l.OwnerID]++
+			}
+		}
+		for _, root := range t.asmBuild.Roots {
+			if root.IsPattern && len(instances) < 32 {
+				instances = append(instances, root.Comp.ID)
+			}
+		}
+	}
 	comps := make([]map[string]any, 0, len(t.asmDoc.Components))
 	for _, c := range t.asmDoc.Components {
 		item := map[string]any{
@@ -1626,6 +1900,10 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 			"fixed":      c.Fixed,
 			"suppressed": c.Suppressed,
 		}
+		addAssemblyStyle(item, c, false)
+		if c.EmbeddedAssembly != nil {
+			item["rigid"], item["leafCount"] = true, counts[c.ID]
+		}
 		if t.asmBuild != nil {
 			if bc, ok := t.asmBuild.ByID[c.ID]; ok && bc != nil {
 				item["volume"] = round4(bc.Volume)
@@ -1633,6 +1911,7 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 			}
 			if dof, ok := t.asmBuild.Solve.CompDOF[c.ID]; ok {
 				item["dofStatus"] = dof.Status
+				item["remainingDof"] = dof.RemainingDOF
 			}
 		}
 		comps = append(comps, item)
@@ -1648,11 +1927,27 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 			"value":      round4(m.Value),
 			"suppressed": m.Suppressed,
 		}
+		if m.RefA.SubPath != "" {
+			item["subPathA"] = m.RefA.SubPath
+		}
+		if m.RefB.SubPath != "" {
+			item["subPathB"] = m.RefB.SubPath
+		}
 		if t.asmBuild != nil {
 			item["status"] = t.asmBuild.Solve.MateStates[m.ID].Status
 		}
 		if m.Error != "" {
 			item["error"] = m.Error
+		}
+		if m.Kind.IsLimit() {
+			addMateTravel(item, t.asmDoc, m)
+		}
+		if m.Kind.Mechanical() {
+			item["flip"] = m.Flip
+			item["value"] = m.Value
+			if readout := m.DriveReadout(t.asmDoc); readout != nil {
+				item["drive"] = readout
+			}
 		}
 		if len(m.BrokenRefs) > 0 {
 			item["brokenRefs"] = append([]string(nil), m.BrokenRefs...)
@@ -1671,6 +1966,10 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 		"title":      t.asmDoc.Title,
 		"components": comps,
 		"mates":      mates,
+	}
+	out["revision"] = t.rev
+	if len(instances) > 0 {
+		out["patternInstances"] = instances
 	}
 	if t.asmBuild != nil {
 		out["solverStatus"] = t.asmBuild.Solve.Status
@@ -1700,27 +1999,44 @@ func assemblyTotalVolume(b *cad.AssemblyBuildResult) float64 {
 // --- 11. drawing ---
 
 type mcpDrawingArgs struct {
-	DimensionID      string                `json:"dimensionId,omitempty"`
-	Action           string                `json:"action"`
-	SourceDocID      string                `json:"sourceDocId,omitempty"`
-	SourcePath       string                `json:"sourcePath,omitempty"`
-	SourceKind       string                `json:"sourceKind,omitempty"`
-	IncludeIso       *bool                 `json:"includeIso,omitempty"`
-	SheetID          string                `json:"sheetId,omitempty"`
-	Name             string                `json:"name,omitempty"`
-	PaperSize        string                `json:"paperSize,omitempty"`
-	Orientation      string                `json:"orientation,omitempty"`
-	Scale            float64               `json:"scale,omitempty"`
-	Standard         string                `json:"standard,omitempty"`
-	ProjectionMethod string                `json:"projectionMethod,omitempty"`
-	ViewID           string                `json:"viewId,omitempty"`
-	ViewKind         string                `json:"viewKind,omitempty"`
-	DisplayStyle     string                `json:"displayStyle,omitempty"`
-	ParentViewID     string                `json:"parentViewId,omitempty"`
-	ProjectedDir     string                `json:"projectedDir,omitempty"`
-	Pos              []float64             `json:"pos,omitempty"`
-	Dimension        *cad.DrawingDimension `json:"dimension,omitempty"`
-	Note             *cad.DrawingNote      `json:"note,omitempty"`
+	TitleBlock map[string]*string `json:"titleBlock,omitempty"`
+	DocID      string             `json:"docId,omitempty"`
+	Revision   int                `json:"revision,omitempty"`
+	BOM        *struct {
+		ID          string  `json:"id"`
+		Item        int     `json:"item"`
+		Description *string `json:"description"`
+		DocID       string  `json:"docId"`
+		Revision    int     `json:"revision"`
+	} `json:"bom,omitempty"`
+	Control *struct {
+		cad.ControlEdit
+		Preview  bool   `json:"preview,omitempty"`
+		DocID    string `json:"docId,omitempty"`
+		Revision int    `json:"revision,omitempty"`
+	} `json:"control,omitempty"`
+	DimensionID      string                  `json:"dimensionId,omitempty"`
+	Action           string                  `json:"action"`
+	SourceDocID      string                  `json:"sourceDocId,omitempty"`
+	SourcePath       string                  `json:"sourcePath,omitempty"`
+	SourceKind       string                  `json:"sourceKind,omitempty"`
+	IncludeIso       *bool                   `json:"includeIso,omitempty"`
+	SheetID          string                  `json:"sheetId,omitempty"`
+	Name             string                  `json:"name,omitempty"`
+	PaperSize        string                  `json:"paperSize,omitempty"`
+	Orientation      string                  `json:"orientation,omitempty"`
+	Scale            float64                 `json:"scale,omitempty"`
+	Standard         string                  `json:"standard,omitempty"`
+	ProjectionMethod string                  `json:"projectionMethod,omitempty"`
+	ViewID           string                  `json:"viewId,omitempty"`
+	ViewKind         string                  `json:"viewKind,omitempty"`
+	DisplayStyle     string                  `json:"displayStyle,omitempty"`
+	ParentViewID     string                  `json:"parentViewId,omitempty"`
+	ProjectedDir     string                  `json:"projectedDir,omitempty"`
+	Pos              []float64               `json:"pos,omitempty"`
+	Dimension        *cad.DrawingDimension   `json:"dimension,omitempty"`
+	Limits           *cad.DimensionTolerance `json:"limits,omitempty"`
+	Note             *cad.DrawingNote        `json:"note,omitempty"`
 }
 
 func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
@@ -1774,7 +2090,8 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 		return mcp.JSONResult(a.mutationSummary(args.SheetID)), nil
 
 	case "update_sheet":
-		if _, err := a.svc.UpdateDrawingSheet(DrawingSheetInput{
+		if _, err := a.svc.updateDrawingSheet(DrawingSheetInput{
+			DocID: args.DocID, Revision: args.Revision,
 			SheetID:          args.SheetID,
 			Name:             args.Name,
 			PaperSize:        args.PaperSize,
@@ -1782,7 +2099,7 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 			Scale:            args.Scale,
 			Standard:         args.Standard,
 			ProjectionMethod: normalizeProjectionMethodArg(args.ProjectionMethod),
-		}); err != nil {
+		}, args.TitleBlock); err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
@@ -1829,6 +2146,58 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
 
+	case "control":
+		if args.Control == nil {
+			return nil, mcp.InvalidParamsError("drawing.control requires control")
+		}
+		in := args.Control
+		if in.Action == "probe" || in.Preview {
+			v, err := a.svc.PreviewDrawingControl(in.ControlEdit, in.DocID, in.Revision)
+			if err != nil {
+				return mcp.ErrorResult(err.Error()), nil
+			}
+			if in.Action == "probe" {
+				return mcp.JSONResult(map[string]any{"anchor": vec2Arr(v.Item.Anchor), "viewId": v.Item.ViewID}), nil
+			}
+			result := map[string]any{"preview": true}
+			if in.Action != "delete" {
+				item := compactControl(v)
+				if in.ID == "" {
+					delete(item, "id")
+				}
+				item["min"], item["max"] = vec2Arr(v.Layout.Min), vec2Arr(v.Layout.Max)
+				result["control"] = item
+			}
+			return mcp.JSONResult(result), nil
+		}
+		snap, err := a.svc.ApplyDrawingControl(in.ControlEdit, in.DocID, in.Revision)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+	case "import_pmi":
+		snap, err := a.svc.ImportModelItems(args.ViewID, args.DimensionID, "", 0)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+	case "move_dimension":
+		if args.DimensionID == "" || len(args.Pos) != 2 {
+			return nil, mcp.InvalidParamsError("dimensionId and pos [x,y] are required")
+		}
+		if _, err := a.svc.MoveDrawingDimension(args.DimensionID, parseVec2(args.Pos), "", 0); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+	case "set_tolerance":
+		if args.DimensionID == "" || args.Limits == nil || args.Limits.Kind == "" {
+			return nil, mcp.InvalidParamsError("dimensionId and limits.kind are required")
+		}
+		if _, err := a.svc.SetDrawingTolerance(args.DimensionID, *args.Limits, "", 0); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
 	case "delete_dimension":
 		if args.DimensionID == "" {
 			return nil, mcp.InvalidParamsError("dimensionId is required")
@@ -1838,6 +2207,9 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
 	case "add_dimension", "reattach_dimension":
+		if args.Limits != nil {
+			return nil, mcp.InvalidParamsError("use dimension.limits when adding or set_tolerance to edit")
+		}
 		if args.Dimension == nil {
 			return nil, mcp.InvalidParamsError("dimension is required")
 		}
@@ -1862,6 +2234,16 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 		}
 		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
 
+	case "edit_bom":
+		edit := args.BOM
+		if edit == nil || edit.Description == nil || edit.ID == "" || edit.Item < 1 || edit.DocID == "" || edit.Revision <= 0 {
+			return nil, mcp.InvalidParamsError("edit_bom requires bom {id,item,description,docId,revision}")
+		}
+		snap, err := a.svc.UpdateBOMItem(edit.ID, edit.Item, *edit.Description, edit.DocID, edit.Revision)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(map[string]any{"docId": snap.DocID, "revision": snap.Revision, "changed": snap.Revision != edit.Revision}), nil
 	case "add_bom":
 		snap, err := a.svc.AddBOMTable(args.ViewID, parseVec2(args.Pos))
 		if err != nil {
@@ -1892,7 +2274,8 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 		}
 		out := a.compactDrawingLocked(t)
 		if sh := t.drwDoc.Sheet(t.activeSheetID); sh != nil {
-			out["dimensions"] = compactDimensions(sh, args.ViewID, args.DimensionID)
+			out["dimensions"] = compactDimensions(sh, t.drwBuild, args.ViewID, args.DimensionID)
+			out["controls"] = compactControls(t.drwBuild, args.ViewID)
 		}
 		a.svc.mu.Unlock()
 		return mcp.JSONResult(out), nil
@@ -1920,6 +2303,7 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 	out := map[string]any{
 		"docId":         t.id,
 		"title":         t.drwDoc.Title,
+		"revision":      t.rev,
 		"activeSheetId": t.activeSheetID,
 		"sheets":        sheets,
 	}
@@ -1944,8 +2328,26 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 				"displayStyle": v.DisplayStyle,
 				"pos":          vec2Arr(v.Pos),
 			})
+			if t.drwBuild != nil {
+				if pr := t.drwBuild.Views[v.ID]; pr != nil && len(pr.ShadedPaths) > 0 {
+					mode := "clipped"
+					if pr.ShadingApprox {
+						mode = "average-depth"
+					}
+					views[len(views)-1]["shading"] = mode
+				}
+			}
 		}
 		out["views"] = views
+		out["titleBlock"] = sh.TitleBlock
+		out["controlCount"] = len(sh.Controls)
+		finishes := 0
+		for _, c := range sh.Controls {
+			if c.Finish != nil {
+				finishes++
+			}
+		}
+		out["finishCount"] = finishes
 		out["dimensionCount"] = len(sh.Dimensions)
 		if err := sh.CheckDimensionLinks(); err != nil {
 			out["dimensionError"] = err.Error()

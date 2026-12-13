@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { boundaryVertices } from "./selection_topology";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
@@ -397,7 +398,7 @@ function buildLocalBodyTopology(b: BodyView) {
       }
     }
     if (kSharp.length >= 6) {
-      return { faceGroups, triToFace, sharpPositions: kSharp, edgeSegments: kSegs, vertices: uniqueVerts, smoothNormals };
+      return { faceGroups, triToFace, sharpPositions: kSharp, edgeSegments: kSegs, vertices: boundaryVertices(b.edgeGroups), smoothNormals };
     }
   }
 
@@ -457,6 +458,14 @@ export class AssemblyViewportLayer {
     return this.root.visible;
   }
 
+  visibleLeafCount(): number {
+    let count = 0;
+    for (const {comp, group, bodies} of this.components.values()) {
+      if (comp.ownerId && group.visible && bodies.length > 0) count++;
+    }
+    return count;
+  }
+
   getComponent(compId: string): ComponentView | null {
     return this.components.get(compId)?.comp ?? null;
   }
@@ -488,7 +497,7 @@ export class AssemblyViewportLayer {
     this.themeHlvFill = themeHlvFill;
     this.clipPlanes = clipPlanes;
 
-    const comps = asm.components ?? [];
+    const comps = [...asm.components, ...(asm.leaves ?? [])];
     const nextIds = new Set<string>();
     for (const c of comps) nextIds.add(c.id);
 
@@ -505,7 +514,7 @@ export class AssemblyViewportLayer {
     for (let idx = 0; idx < comps.length; idx++) {
       const comp = comps[idx]!;
       const existing = this.components.get(comp.id);
-      const canReuseGeometry = existing !== undefined && (bodiesOmitted || (comp.bodies.length === 0 && existing.bodies.length > 0));
+      const canReuseGeometry = existing !== undefined && bodiesOmitted;
 
       if (canReuseGeometry && existing) {
         // Fast-path pose & metadata update — zero BufferGeometry allocation!
@@ -800,7 +809,7 @@ export class AssemblyViewportLayer {
           ? comp.displayStyle
           : this.viewportStyle;
 
-      const isSelected = this.selectedCompIds.has(comp.id);
+      const isSelected = this.selectedCompIds.has(comp.id) || (!!comp.ownerId && this.selectedCompIds.has(comp.ownerId));
       const ghostNonInterfering = this.hasInterferenceOverlay && !this.isComponentInActiveInterference(comp.id);
       const semiInterfering = this.hasInterferenceOverlay && this.isComponentInActiveInterference(comp.id);
 
@@ -1166,11 +1175,18 @@ export class AssemblyViewportLayer {
     toNDC: (x: number, y: number) => THREE.Vector2,
     project: (p: THREE.Vector3) => { x: number; y: number; behind: boolean; ndcZ: number },
     raycaster: THREE.Raycaster,
+    preferMateAxis = false,
   ): AssemblyPickResult | null {
     if (!this.root.visible || this.components.size === 0) return null;
 
     const opaque = this.viewportStyle === "shadedEdges" || this.viewportStyle === "shaded" || this.viewportStyle === "hlv";
-    const allowVertex = filter === "all" || filter === "vertex";
+    // A narrow bore can put every tessellation vertex within the usual snap
+    // radius. Match a visible cylindrical surface first for axial mates.
+    if (preferMateAxis && filter === "all") {
+      const surface = this.pickComponent(x, y, "face", camera, cameraDistance, toNDC, project, raycaster);
+      if (surface?.localAxis && surface.radius) return surface;
+    }
+    const allowVertex = (filter === "all" && !preferMateAxis) || filter === "vertex";
     const allowEdge = filter === "all" || filter === "edge";
     const allowFace = filter === "all" || filter === "face" || filter === "body";
 
@@ -1329,6 +1345,7 @@ export class AssemblyViewportLayer {
           radius,
           edgeRef: {
             topoId: tid,
+            curveKind: eg?.curveKind,
             a: { x: best.worldA.x, y: best.worldA.y, z: best.worldA.z },
             b: { x: best.worldB.x, y: best.worldB.y, z: best.worldB.z },
           },
@@ -1424,6 +1441,7 @@ export class AssemblyViewportLayer {
         radius,
         faceRef: {
           topoId: tid,
+          surfaceKind: fg?.surfaceKind === "cylinder" || fg?.surfaceKind === "cone" ? fg.surfaceKind : undefined,
           point: worldPt,
           normal: worldN,
         },

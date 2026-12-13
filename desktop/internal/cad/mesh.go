@@ -104,14 +104,36 @@ func (m *Mesh) Transform(mat Mat4) *Mesh {
 func (m *Mesh) Translate(d Vec3) *Mesh { return m.Transform(Translate4(d)) }
 
 // SignedVolume returns the closed surface's volume, negative when the
-// triangles face inward.
+// triangles face inward. Integrate near the mesh. For an open patch the
+// residual oriented area gives the correction back to the origin cone.
+// Compensated summation avoids allocating a second edge map on every call.
 func (m *Mesh) SignedVolume() float64 {
-	var v float64
+	if m == nil || len(m.Tris) == 0 {
+		return 0
+	}
+	ref := m.Verts[m.Tris[0][0]]
+	var volume, volumeError, scale float64
+	var area, areaError Vec3
 	for _, t := range m.Tris {
 		a, b, c := m.Verts[t[0]], m.Verts[t[1]], m.Verts[t[2]]
-		v += a.Dot(b.Cross(c)) / 6
+		n := b.Sub(a).Cross(c.Sub(a))
+		delta := a.Sub(ref).Dot(n) - volumeError
+		next := volume + delta
+		volumeError = (next - volume) - delta
+		volume = next
+
+		net := n.Sub(areaError)
+		total := area.Add(net)
+		areaError = total.Sub(area).Sub(net)
+		area = total
+		scale += math.Abs(n.X) + math.Abs(n.Y) + math.Abs(n.Z)
 	}
-	return v
+	// A closed surface has zero net area. Never amplify roundoff by a
+	// potentially very large distance from the world origin.
+	if math.Abs(area.X)+math.Abs(area.Y)+math.Abs(area.Z) > scale*1.5e-14 {
+		volume += ref.Dot(area)
+	}
+	return volume / 6
 }
 
 // Orient flips every triangle when the surface faces inward, so that the
@@ -147,19 +169,23 @@ func (m *Mesh) CenterOfMass() Vec3 {
 	if len(m.Verts) == 0 {
 		return Vec3{}
 	}
+	bMin, bMax := m.Bounds()
+	ref := bMin.Add(bMax).Scale(0.5)
 	if len(m.Tris) == 0 {
 		var c Vec3
 		for _, v := range m.Verts {
-			c = c.Add(v)
+			c = c.Add(v.Sub(ref))
 		}
-		return c.Scale(1 / float64(len(m.Verts)))
+		return ref.Add(c.Scale(1 / float64(len(m.Verts))))
 	}
 	var vol6 float64
 	var weighted Vec3
 	var areaSum float64
 	var areaWeighted Vec3
 	for _, t := range m.Tris {
-		a, b, c := m.Verts[t[0]], m.Verts[t[1]], m.Verts[t[2]]
+		a := m.Verts[t[0]].Sub(ref)
+		b := m.Verts[t[1]].Sub(ref)
+		c := m.Verts[t[2]].Sub(ref)
 		v6 := a.Dot(b.Cross(c))
 		vol6 += v6
 		weighted = weighted.Add(a.Add(b).Add(c).Scale(v6 * 0.25))
@@ -168,16 +194,16 @@ func (m *Mesh) CenterOfMass() Vec3 {
 		areaWeighted = areaWeighted.Add(a.Add(b).Add(c).Scale(ar / 3.0))
 	}
 	if math.Abs(vol6) > 1e-9 {
-		return weighted.Scale(1.0 / vol6)
+		return ref.Add(weighted.Scale(1.0 / vol6))
 	}
 	if areaSum > 1e-9 {
-		return areaWeighted.Scale(1.0 / areaSum)
+		return ref.Add(areaWeighted.Scale(1.0 / areaSum))
 	}
 	var c Vec3
 	for _, v := range m.Verts {
-		c = c.Add(v)
+		c = c.Add(v.Sub(ref))
 	}
-	return c.Scale(1 / float64(len(m.Verts)))
+	return ref.Add(c.Scale(1 / float64(len(m.Verts))))
 }
 
 // Center returns the solid's volume-weighted center of mass.
@@ -211,11 +237,7 @@ type Diagnostics struct {
 // closed, which the kernel refuses to boolean against.
 func (m *Mesh) Diagnose() Diagnostics {
 	d := Diagnostics{Triangles: len(m.Tris), Area: m.Area()}
-	var v float64
-	for _, t := range m.Tris {
-		a, b, c := m.Verts[t[0]], m.Verts[t[1]], m.Verts[t[2]]
-		v += a.Dot(b.Cross(c)) / 6
-	}
+	v := m.SignedVolume()
 	d.Volume = math.Abs(v)
 	d.Inverted = v < -1e-9
 	if len(m.Tris) > 0 && len(m.edges()) > 0 {

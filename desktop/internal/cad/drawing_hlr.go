@@ -34,25 +34,31 @@ type ProjectedTri struct {
 
 // ProjectedViewResult is the evaluated 2D vector + shaded geometry for one DrawingView.
 type ProjectedViewResult struct {
-	CaptionPos   *Vec2  `json:"captionPos,omitempty"`
-	Caption      string `json:"caption,omitempty"`
-	anchors      map[string]dimensionAnchor
-	ViewID       string            `json:"viewId"`
-	Scale        float64           `json:"scale"`
-	VisibleLines []Line2D          `json:"visibleLines"`
-	HiddenLines  []Line2D          `json:"hiddenLines"`
-	HatchLines   []Line2D          `json:"hatchLines,omitempty"`
-	ShadedTris   []ProjectedTri    `json:"shadedTris,omitempty"`
-	Circles      []ProjectedCircle `json:"circles,omitempty"`
-	SnapPoints   []Vec2            `json:"snapPoints,omitempty"`
-	BoundsMin    Vec2              `json:"boundsMin"`
-	BoundsMax    Vec2              `json:"boundsMax"`
-	CompAnchors  map[string]Vec2   `json:"compAnchors,omitempty"`
-	Error        string            `json:"error,omitempty"`
+	modelDims     []projectedSize
+	CaptionPos    *Vec2  `json:"captionPos,omitempty"`
+	Caption       string `json:"caption,omitempty"`
+	anchors       map[string]dimensionAnchor
+	controlEdges  map[string]controlEdge
+	controlDepth  *controlDepthGrid
+	ViewID        string            `json:"viewId"`
+	Scale         float64           `json:"scale"`
+	VisibleLines  []Line2D          `json:"visibleLines"`
+	HiddenLines   []Line2D          `json:"hiddenLines"`
+	HatchLines    []Line2D          `json:"hatchLines,omitempty"`
+	ShadedTris    []ProjectedTri    `json:"-"`
+	ShadedPaths   []ShadedPath      `json:"shadedPaths,omitempty"`
+	ShadingApprox bool              `json:"shadingApprox,omitempty"`
+	Circles       []ProjectedCircle `json:"circles,omitempty"`
+	SnapPoints    []Vec2            `json:"snapPoints,omitempty"`
+	BoundsMin     Vec2              `json:"boundsMin"`
+	BoundsMax     Vec2              `json:"boundsMax"`
+	CompAnchors   map[string]Vec2   `json:"compAnchors,omitempty"`
+	Error         string            `json:"error,omitempty"`
 }
 
 // DrawingBuildResult holds the evaluated sheet dimensions and projected views for one sheet.
 type DrawingBuildResult struct {
+	Controls    []ControlView                   `json:"-"`
 	SheetWidth  float64                         `json:"sheetWidth"`
 	SheetHeight float64                         `json:"sheetHeight"`
 	Views       map[string]*ProjectedViewResult `json:"views"`
@@ -109,10 +115,12 @@ func viewFrame(orientation string, customDir, customUp Vec3) (right, up, viewDir
 }
 
 type projectedBody struct {
-	compID string
-	color  string
-	meshes []*Mesh
-	tess   []*Tessellation
+	sizes       []ModelMeasurement
+	modelSource string
+	compID      string
+	color       string
+	meshes      []*Mesh
+	tess        []*Tessellation
 }
 
 type viewEvalContext struct {
@@ -234,6 +242,7 @@ func resolveViewBodies(v *DrawingView, parent *DrawingView, resolver PartResolve
 	}
 	return []projectedBody{{
 		compID: "part",
+		sizes:  partDoc.Measurements(partBuild), modelSource: dimensionSourceKey(partDoc, src),
 		color:  "#b7c3cf",
 		meshes: partBuild.Bodies,
 		tess:   tess,
@@ -376,6 +385,15 @@ func (doc *DrawingDoc) Rebuild(sheetID string, resolver PartResolver) *DrawingBu
 			style = "hlr"
 		}
 		pRes := projectBodiesHLR(v.ID, bodies, right, up, vd, center, diag, v.Pos, scale, style)
+		if len(bodies) == 1 {
+			pRes.projectSizes(bodies[0], right, up, vd, center, v.Pos)
+		}
+		if pRes.ShadingApprox {
+			res.Warnings = append(res.Warnings, v.Name+"：着色超出可见片段计算上限，使用平均深度近似")
+		}
+		if len(pRes.ShadedTris) > 0 {
+			pRes.ShadedPaths = pRes.shadePaths(res.SheetHeight)
+		}
 		res.Views[v.ID] = pRes
 		ctxByView[v.ID] = &viewEvalContext{
 			right: right, up: up, viewDir: vd,
@@ -385,6 +403,7 @@ func (doc *DrawingDoc) Rebuild(sheetID string, resolver PartResolver) *DrawingBu
 	}
 
 	res.refreshDimensions(sh)
+	res.refreshControls(sh)
 	// Refresh all BOMTables on this sheet.
 	for _, bom := range sh.BOMTables {
 		if entry, ok := asmCache[bom.ViewID]; ok && entry.build != nil {
@@ -849,6 +868,7 @@ func projectBodiesHLR(
 				continue
 			}
 			out.indexDimensionAnchors(body.compID, tess, projPt, viewDir)
+			out.indexControlEdges(body.compID, tess, projPt, viewDir)
 			for _, eg := range tess.EdgeGroups {
 				if (eg.CurveKind == "circle" || eg.CurveKind == "arc") && eg.Radius > 1e-4 {
 					if math.Abs(eg.Normal.Unit().Dot(viewDir)) > 0.995 {
@@ -989,22 +1009,9 @@ func projectBodiesHLR(
 	// Deduplicate projected circles.
 	out.Circles = dedupProjectedCircles(out.Circles)
 
-	// Emit shaded triangles for shaded / shadedEdges styles (painter's order: back to front).
 	styleLower := strings.ToLower(strings.TrimSpace(displayStyle))
 	if styleLower == "shaded" || styleLower == "shadededges" {
-		order := make([]int, len(occTris))
-		for i := range order {
-			order[i] = i
-		}
-		sort.Slice(order, func(i, j int) bool { return occTris[order[i]].avgZ < occTris[order[j]].avgZ })
-		out.ShadedTris = make([]ProjectedTri, len(order))
-		for i, idx := range order {
-			t := occTris[idx]
-			out.ShadedTris[i] = ProjectedTri{
-				A: t.a, B: t.b, C: t.c,
-				Color: t.color, Shade: t.shade,
-			}
-		}
+		out.shadeProjection(occTris)
 	}
 
 	// Wireframe skips occlusion testing.
@@ -1021,7 +1028,7 @@ func projectBodiesHLR(
 	}
 
 	// Build 32 x 32 uniform 2D acceleration grid over occluding triangles.
-	const gridN = 32
+	const gridN = hlrGridSize
 	spanX := math.Max(bMax.X-bMin.X, 1e-3)
 	spanY := math.Max(bMax.Y-bMin.Y, 1e-3)
 	invCellX := float64(gridN) / spanX
@@ -1050,6 +1057,11 @@ func projectBodiesHLR(
 	}
 
 	epsZ := math.Max(1e-3, 1e-4*modelDiag)
+	// Hidden lines are intentionally pickable only if they are drawn. Keep
+	// the HLR index on the backend for exact leader-point depth queries.
+	if styleLower != "hlv" && len(out.controlEdges) > 0 && len(occTris) > 0 {
+		out.controlDepth = &controlDepthGrid{grid, occTris, bMin, invCellX, invCellY, epsZ}
+	}
 	stamp := make([]int, len(occTris))
 	curStamp := 0
 

@@ -120,26 +120,11 @@ func (d *Document) ResolveAxis(res *BuildResult, axis *RefAxis) error {
 		}
 		axis.Origin, axis.Dir, axis.EdgeKind = origin, dir, edge.CurveKind
 	case axis.Plane1 != "" || axis.Plane2 != "":
-		plane := func(id string) (Plane, error) {
-			switch id {
-			case "Front", "前视基准面":
-				return PlaneXY(), nil
-			case "Top", "上视基准面":
-				return PlaneXZ(), nil
-			case "Right", "右视基准面":
-				return PlaneYZ(), nil
-			}
-			ref := d.RefPlaneByID(id)
-			if ref == nil || res.PlaneErrors[id] != "" {
-				return Plane{}, fmt.Errorf("无法解析基准面 %q", id)
-			}
-			return ref.Plane, nil
-		}
-		p1, err := plane(axis.Plane1)
+		p1, err := d.datumPlane(res, axis.Plane1)
 		if err != nil {
 			return err
 		}
-		p2, err := plane(axis.Plane2)
+		p2, err := d.datumPlane(res, axis.Plane2)
 		if err != nil {
 			return err
 		}
@@ -161,6 +146,7 @@ func (d *Document) ResolveAxis(res *BuildResult, axis *RefAxis) error {
 func (d *Document) updateRefPlanes(res *BuildResult) {
 	res.PlaneErrors = map[string]string{}
 	res.AxisErrors = map[string]string{}
+	defer d.updateDatums(res)
 	if len(d.RefPlanes)+len(d.RefAxes) == 0 {
 		return
 	}

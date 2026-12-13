@@ -192,6 +192,19 @@ func (d *Document) validateDesign(bindings []parameterBinding, checkLive bool) e
 		if err != nil {
 			return fmt.Errorf("配置 %s，%w", r.Name, err)
 		}
+		// A new override column starts at the same value in every row.
+		// Validate it against each row's own angle, stock and bend radius.
+		if len(d.Features) > 0 && d.Features[0].Sheet != nil && len(d.Features[0].Sheet.BendRules) > 0 {
+			base := *d.Features[0]
+			base.Sheet = base.Sheet.Copy()
+			one := Document{Features: []*Feature{&base}}
+			for _, cell := range one.designBindings() {
+				cell.set(values[cell.Key])
+			}
+			if _, err := base.Sheet.FlatLength(); err != nil {
+				return fmt.Errorf("配置 %s，%w", r.Name, err)
+			}
+		}
 		if checkLive && r == table.active() {
 			for _, p := range bindings {
 				if !equalDesignValue(p.Value, values[p.Key]) {
@@ -322,30 +335,52 @@ func (d *Document) applyDesignRow(row *DesignRow) (*BuildResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	changed := map[*Sketch]bool{}
+	changed := map[*Sketch]*Sketch{}
 	for _, p := range bindings {
 		v := values[p.Key]
 		if v != p.Value {
-			p.set(v)
 			if p.sketch != nil {
-				changed[p.sketch] = true
+				if _, exists := changed[p.sketch]; !exists {
+					changed[p.sketch] = nil
+					if len(p.sketch.Corners) > 0 {
+						changed[p.sketch] = p.sketch.Clone()
+					}
+				}
 			}
+			p.set(v)
 		}
 	}
 	for _, f := range d.Features {
 		f.Suppressed = row.Suppressed[f.ID]
+		// Suppressed entries are skipped by Rebuild. Validate the persisted
+		// profile as well so it remains readable and can be unsuppressed.
+		if err := f.validateFeatureOptions(); err != nil {
+			return nil, err
+		}
+		if f.Kind == FeatSheet && f.Suppressed {
+			if _, err := f.Sheet.Profile(f.ID, PlaneXY()); err != nil {
+				return nil, err
+			}
+		}
 		if f.Kind == FeatRevolve && f.Both && f.Angle+f.Angle2 > 360+1e-8 {
 			return nil, fmt.Errorf("%s 双向旋转总角度超过 360°", f.Name)
 		}
-		if f.Kind == FeatHole && (f.Counterbore > 0 && f.Counterbore <= f.HoleDiameter || f.Countersink > 0 && f.Countersink <= f.HoleDiameter) {
-			return nil, fmt.Errorf("%s 的沉孔直径必须大于孔径", f.Name)
+		if f.Kind == FeatHole {
+			if _, err := f.HoleSection(); err != nil {
+				return nil, fmt.Errorf("%s：%w", f.Name, err)
+			}
 		}
 	}
 	for _, s := range d.Sketches {
-		if changed[s] {
+		if before, ok := changed[s]; ok {
 			result := Solve(s, SolveOptions{})
 			if !result.Solved {
 				return nil, fmt.Errorf("%s 尺寸求解失败，%s", s.Name, result.Message)
+			}
+			if before != nil {
+				if err := before.CheckCornerProfile(s); err != nil {
+					return nil, fmt.Errorf("%s %w", s.Name, err)
+				}
 			}
 		}
 	}
@@ -369,6 +404,9 @@ func (d *Document) applyDesignRow(row *DesignRow) (*BuildResult, error) {
 		if msg := build.AxisErrors[a.ID]; msg != "" {
 			return nil, fmt.Errorf("%s 失效，%s", a.Name, msg)
 		}
+	}
+	if err := d.CheckDatumChanges(nil, build); err != nil {
+		return nil, err
 	}
 	if build.Error != "" || math.IsNaN(build.Volume) || math.IsInf(build.Volume, 0) {
 		return nil, fmt.Errorf("重建失败，%s", build.Error)

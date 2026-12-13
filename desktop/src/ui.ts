@@ -1,5 +1,8 @@
+import { renderPipeFields } from "./ui_pipe";
+import { isSurfaceTool, renderSurfaceFields, surfaceUnavailable } from "./ui_surface";
+import { renderSheetFields } from "./ui_sheet";
 import type {
-  Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
+  SheetSpec, Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
   RefPlaneView, RefAxisView, FeatureDetail, HoleStandardSpec, ProfileReport, ProfileIssue,
 } from "./mygo";
 import { entitiesOf, constraintsOf } from "./doc";
@@ -11,6 +14,7 @@ export type Tab =
   | "sketch"
   | "evaluate"
   | "dimxpert"
+  | "sheetMetal"
   | "surfaces"
   | "view"
   | "assembly"
@@ -133,8 +137,10 @@ export function unitSystemToUnitTag(units: UnitSystem): "mm" | "cm" | "m" | "in"
 }
 
 export function toUserUnit(mm: number, units: UnitSystem): number {
-  const s = UNIT_SCALE_FROM_MM[units];
-  return Number((mm * s).toFixed(units === "MKS" ? 4 : units === "IPS" ? 3 : 2));
+  const value = mm * UNIT_SCALE_FROM_MM[units];
+  const digits = units === "MKS" ? 4 : units === "IPS" ? 3 : 2;
+  // Preserve small parameter values when a rounded field is edited again.
+  return Math.abs(value) < 10 ** (1 - digits) ? Number(value.toPrecision(7)) : Number(value.toFixed(digits));
 }
 
 export function fromUserUnit(val: number, units: UnitSystem): number {
@@ -161,6 +167,8 @@ const ICON_SVG: Record<string, string> = {
   extrudeCut: `<polygon points="4,9 12,5 20,9 12,13" fill="#cfd8e3" stroke="#536578" stroke-width="1.2"/><polygon points="4,9 12,13 12,21 4,17" fill="#9fb0c2" stroke="#536578" stroke-width="1.2"/><polygon points="20,9 12,13 12,21 20,17" fill="#b4c2d1" stroke="#536578" stroke-width="1.2"/><polygon points="9,8 12,6.5 15,8 12,9.5" fill="#eb6c5a" stroke="#9e2a1e" stroke-width="1"/><path d="M12 3v9M9.5 9.5L12 12l2.5-2.5" fill="none" stroke="#eb4e3d" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>`,
   revolve: `<line x1="6" y1="3" x2="6" y2="21" stroke="#5eb4f7" stroke-width="1.4" stroke-dasharray="2.5 2"/><path d="M9 6h6a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H9Z" fill="#f3c752" stroke="#8d6210" stroke-width="1.3"/><path d="M6 12h14" stroke="#8d6210" stroke-width="1" opacity="0.5"/>`,
   revolveCut: `<line x1="6" y1="3" x2="6" y2="21" stroke="#5eb4f7" stroke-width="1.4" stroke-dasharray="2.5 2"/><path d="M9 5h9v14H9Z" fill="#b8c6d4" stroke="#536578" stroke-width="1.2"/><path d="M11 8h5v8h-5Z" fill="#eb6a58" stroke="#9e2a1e" stroke-width="1.2"/>`,
+  pipe: `<path d="M3 20v-6A11 11 0 0 1 14 3h6v6h-6a5 5 0 0 0-5 5v6z" fill="#edc455" stroke="#81571a" stroke-width="1.2"/><ellipse cx="20" cy="6" rx="1.8" ry="3" fill="#fce9aa" stroke="#725213"/><ellipse cx="6" cy="20" rx="3" ry="1.6" fill="#575d64" stroke="#624116"/>`,
+  pipeCut: `<path d="M3 5L14 2L22 6V18L10 22L3 18Z" fill="#c8d2d6" stroke="#4a5e69"/><path d="M7 19V14Q7 8 14 8H21" stroke="#bd6215" stroke-width="6" fill="none"/><path d="M7 19V14Q7 8 14 8H21" stroke="#ffe0a3" stroke-width="3.5" fill="none"/><ellipse cx="7" cy="19" rx="2.8" ry="1.6" fill="#7a421e"/>`,
   sweep: `<path d="M5 19c0-7 6-9 13-9" fill="none" stroke="#5eb4f7" stroke-width="1.6" stroke-dasharray="2.5 1.5"/><path d="M4 17l4 4 9-8-4-4Z" fill="#f2c64d" stroke="#8d6210" stroke-width="1.2" stroke-linejoin="round"/><circle cx="18" cy="10" r="3" fill="#fae28c" stroke="#8d6210" stroke-width="1.2"/>`,
   loft: `<polygon points="4,16 10,14 14,17 8,20" fill="#d9a838" stroke="#7d580d" stroke-width="1.1"/><polygon points="9,5 16,3 20,6 13,8" fill="#fae28c" stroke="#7d580d" stroke-width="1.1"/><path d="M4 16L9 5M14 17l6-11M8 20l5-12" stroke="#7d580d" stroke-width="1.2"/>`,
   hole: `<polygon points="4,9 20,9 20,19 4,19" fill="#c1cedb" stroke="#506275" stroke-width="1.2"/><path d="M8 9h8v4h-2v6h-4v-6H8Z" fill="#e87a68" stroke="#8c2d21" stroke-width="1.1"/><path d="M12 3v6M10 7l2 2 2-2" fill="none" stroke="#3aa5f5" stroke-width="1.6" stroke-linecap="round"/>`,
@@ -171,6 +179,13 @@ const ICON_SVG: Record<string, string> = {
   chamfer: `<polygon points="5,20 5,11 11,5 20,5 20,20" fill="#c7d4e2" stroke="#4f6174" stroke-width="1.3"/><line x1="5" y1="11" x2="11" y2="5" stroke="#f0a830" stroke-width="2.5" stroke-linecap="round"/>`,
   shell: `<polygon points="4,6 16,6 20,10 20,20 8,20 4,16" fill="#c5d3e0" stroke="#4f6174" stroke-width="1.2"/><polygon points="7,9 15,9 17,11 17,17 9,17 7,15" fill="#eb7360" stroke="#962e20" stroke-width="1.1"/>`,
   draft: `<polygon points="6,19 8,5 16,5 18,19" fill="#c5d3e0" stroke="#4f6174" stroke-width="1.3"/><path d="M16 5l3 14" stroke="#f0a830" stroke-width="2"/>`,
+  surfaceExtrude: `<path d="M3 18C8 21 11 17 15 14L20 4C15 7 11 11 8 8Z" fill="#9ed8df" stroke="#285969" stroke-width="1.2"/><path d="M3 18C8 21 11 17 15 14" stroke="#aa6717" stroke-width="1.9" fill="none"/><path d="M13 15l4-8m-4 2 4-2 .5 4" stroke="#26525e" stroke-width="1.2" fill="none"/>`,
+  loftCut: `<path d="M4 17L13 21L21 17L18 5L10 3L6 5Z" fill="#d8dfe1" stroke="#445663" stroke-width="1.2"/><path d="M6 5L13 8L18 5M13 8V21" stroke="#526571" fill="none"/><path d="M5 6L10 3L18 5L13 8Z" fill="#876458"/><path d="M3 14H20" stroke="#bc531f" stroke-width="2" stroke-dasharray="3 2"/>`,
+  surfaceLoft: `<path d="M3 17Q12 25 21 17L17 5Q12 9 7 5Z" fill="#a4dbe1" stroke="#2e5866" stroke-width="1.3"/><path d="M3 17Q12 12 21 17M7 5Q12 1 17 5" fill="none" stroke="#305461" stroke-dasharray="2,1"/><path d="M3 17Q12 25 21 17M7 5Q12 9 17 5" stroke="#a26112" fill="none" stroke-width="1.6"/>`,
+  thicken: `<path d="M3 11L13 6L21 10V14L11 19L3 15Z" fill="#76afb6" stroke="#284658"/><path d="M3 11L11 15L21 10M11 15V19" fill="none" stroke="#30576a"/><path d="M6 2V9M4 5L6 2L8 5M18 14V21M16 18L18 21L20 18" fill="none" stroke="#bd741c" stroke-width="1.65"/>`,
+  surfaceTrim: `<path d="M2 9L15 4L22 14L9 19Z" fill="#a4dbe1" stroke="#315560"/><path d="M3 9L12 6L9 18Z" fill="#efe4cd"/><path d="M14 2L7 22" stroke="#ae6217" stroke-width="2"/><path d="M3 6l5 6m-5 0 5-6" stroke="#a64027" stroke-width="1.4"/>`,
+  sheetBase: `<path d="M2 7l7-4 6 3-7 4zM8 10l7-4v7l-7 4zM8 17l7-4 7 3-7 4z" fill="#c0d4e7" stroke="#425c75" stroke-linejoin="round"/><path d="M2 7l6 3v7l7 3" fill="none" stroke="#b06518" stroke-width="2.1" stroke-linejoin="round"/>`,
+  flat: `<path d="M2 6h20v12H2z" stroke="#405970" stroke-width="1.2" fill="#d3dfe9"/><path d="M8 4v16" stroke="#1b6eb2" stroke-width="1.7" stroke-dasharray="3 1.5"/><path d="M16 4v16" stroke="#bf6730" stroke-width="1.7" stroke-dasharray="3 1.5"/>`,
   rib: `<path d="M5 19V5h4v10h10v4Z" fill="#b7c6d6" stroke="#4f6174" stroke-width="1.2"/><polygon points="9,7 17,15 9,15" fill="#f2c64d" stroke="#8c6210" stroke-width="1.2"/>`,
   scale: `<rect x="4" y="10" width="8" height="8" fill="#9fb2c7" stroke="#4b5c6e" stroke-width="1.2"/><rect x="9" y="5" width="11" height="11" fill="none" stroke="#4ea8f5" stroke-width="1.5" stroke-dasharray="2 1.5"/><path d="M10 12l7-5" stroke="#f0bf42" stroke-width="1.6"/>`,
 
@@ -199,6 +214,9 @@ const ICON_SVG: Record<string, string> = {
   ellipse: `<ellipse cx="12" cy="12" rx="8.5" ry="5" fill="#5cb2f7" fill-opacity="0.16" stroke="#5cb2f7" stroke-width="1.8"/><circle cx="12" cy="12" r="1.7" fill="#f3c752"/>`,
   spline: `<path d="M4 17C7 5 12 20 20 6" fill="none" stroke="#5cb2f7" stroke-width="2"/><circle cx="4" cy="17" r="1.8" fill="#f3c752"/><circle cx="11" cy="11" r="1.8" fill="#47c976"/><circle cx="20" cy="6" r="1.8" fill="#f3c752"/>`,
   point: `<path d="M12 5v14M5 12h14" stroke="#5cb2f7" stroke-width="1.6" stroke-linecap="round"/><circle cx="12" cy="12" r="2.2" fill="#47c976"/>`,
+  surfaceFinish: `<path d="M2.5 12l5 8L17 4h5" fill="none" stroke="#5cb2f7" stroke-width="1.8" stroke-linejoin="round"/><path d="M2.5 12h10" stroke="#f3c752" stroke-width="1.8"/><path d="M16 9h5m-5 4h3" stroke="#b7cde4" stroke-width="1.3"/>`,
+  datumTag: `<path d="M3 21h18M12 12v6" stroke="#5cb2f7" stroke-width="1.5"/><path d="M12 16l-3.5 5h7Z" fill="#f3c752"/><rect x="6.5" y="2" width="11" height="11" stroke="#5cb2f7" stroke-width="1.5" fill="none"/><path d="M9.5 11L12 4.5l2.5 6.5M10 9h4" fill="none" stroke="#47c976" stroke-width="1.4"/>`,
+  geometric: `<rect x="1.5" y="4" width="21" height="10" fill="none" stroke="#5cb2f7" stroke-width="1.4"/><path d="M11 4v10m7-10v10M17 14l-7 6H4" fill="none" stroke="#5cb2f7" stroke-width="1.3"/><circle cx="6.25" cy="9" r="2.4" stroke="#47c976" fill="none"/><path d="M2.7 9h7M6.25 5.5v7M13 9h3" stroke="#47c976" stroke-width="1.2"/><path d="M2 20l5-2v4Z" fill="#f3c752"/>`,
   dimension: `<path d="M5 4v14M19 4v14M5 11h14" stroke="#47c976" stroke-width="1.6" stroke-linecap="round"/><path d="M8 8.5L5 11l3 2.5M16 8.5L19 11l-3 2.5" fill="none" stroke="#47c976" stroke-width="1.4" stroke-linejoin="round"/><rect x="8.5" y="14" width="7" height="5" rx="1" fill="#5cb2f7"/>`,
   trim: `<circle cx="7" cy="18" r="2.2" fill="none" stroke="#f3c752" stroke-width="1.5"/><circle cx="17" cy="18" r="2.2" fill="none" stroke="#f3c752" stroke-width="1.5"/><path d="M8.5 16L16 4M15.5 16L8 4" stroke="#e45d4a" stroke-width="1.7" stroke-linecap="round"/>`,
   extend: `<line x1="4" y1="16" x2="13" y2="16" stroke="#5cb2f7" stroke-width="1.8"/><line x1="13" y1="16" x2="19" y2="16" stroke="#47c976" stroke-width="1.8" stroke-dasharray="2 1.5"/><line x1="19" y1="6" x2="19" y2="20" stroke="#f3c752" stroke-width="1.8"/>`,
@@ -278,6 +296,7 @@ export const TAB_LABELS: Record<Tab, string> = {
   sketch: "草图",
   evaluate: "评估",
   dimxpert: "MBD 尺寸",
+  sheetMetal: "钣金",
   surfaces: "曲面",
   view: "视图",
   assembly: "装配体",
@@ -297,6 +316,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
         {
           stack: [
             { id: "feature:sweep", label: "扫描凸台", icon: "sweep", size: "small", keywords: "sweep" },
+            { id: "feature:pipe", label: "圆形扫描", icon: "pipe", size: "small", keywords: "pipe tube 弯管 圆棒 路径" },
             { id: "feature:loft", label: "放样凸台", icon: "loft", size: "small", keywords: "loft" },
           ],
         },
@@ -309,6 +329,10 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
         { id: "feature:extrudeCut", label: "拉伸切除", icon: "extrudeCut", keywords: "cut extrude pocket" },
         { id: "feature:revolveCut", label: "旋转切除", icon: "revolveCut", keywords: "revolve cut" },
         { id: "feature:hole", label: "异型孔向导", icon: "hole", keywords: "hole wizard counterbore countersink" },
+        { stack:[
+          { id:"feature:pipeCut", label:"圆形扫描切除", icon:"pipeCut", size:"small", keywords:"pipe cut 流道" },
+          { id:"feature:loftCut", label:"放样切除", icon:"loftCut", size:"small", keywords:"loft cut 直纹" },
+        ] },
       ],
     },
     {
@@ -489,8 +513,8 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
         },
         {
           stack: [
-            { id: "sketch:fillet", label: "绘制圆角", icon: "sketchFillet", size: "small", disabled: true, reason: "草图圆角正在接入内核" },
-            { id: "sketch:chamfer", label: "绘制倒角", icon: "sketchChamfer", size: "small", disabled: true, reason: "草图倒角正在接入内核" },
+            { id: "sketch:fillet", label: "绘制圆角", icon: "sketchFillet", size: "small" },
+            { id: "sketch:chamfer", label: "绘制倒角", icon: "sketchChamfer", size: "small" },
           ],
         },
         {
@@ -535,19 +559,37 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       id: "dg-mbd",
       label: "DimXpert / MBD",
       items: [
-        { id: "dimxpert:size", label: "尺寸", icon: "dimension", disabled: true, reason: "3D MBD 尺寸标注规划中" },
-        { id: "dimxpert:auto", label: "自动尺寸方案", icon: "dimxpert", disabled: true, reason: "自动公差方案规划中" },
+        { id: "dimxpert:size", label: "尺寸", icon: "dimension", keywords:"三维公差 PMI size" },
+        { id: "dimxpert:auto", label: "自动尺寸方案", icon: "dimxpert", keywords:"MBD 外形尺寸 孔径 孔距" },
+        { stack:[
+          {id:"dimxpert:manager",label:"管理尺寸",icon:"properties",size:"small"},
+          {id:"vis:dimensions",label:"显示尺寸",icon:"dimension",size:"small"},
+          {id:"dimxpert:csv",label:"检验表 CSV",icon:"export",size:"small"},
+        ] },
       ],
     },
+  ],
+  sheetMetal: [
+    { id: "sheet-base", label: "钣金", items: [
+      { id: "feature:sheet", label: "钣金基体", icon: "sheetBase", keywords: "sheet metal base flange 折弯 边线法兰" },
+      { id: "sheet:edit", label: "编辑折弯", icon: "properties", keywords: "bend k factor" },
+    ] },
+    { id: "sheet-output", label: "展开与交付", items: [
+      { id: "sheet:flat", label: "展开图", icon: "flat", keywords: "flat pattern 折弯余量" },
+      { id: "export:flat-dxf", label: "导出展开 DXF", icon: "save", keywords: "dxf blank 展开轮廓" },
+      { id: "export:bend-csv", label: "折弯表 CSV", icon: "bomTable", keywords: "导出 bend allowance deduction 折弯扣除" },
+      { id: "evaluate:exact", label: "精确几何", icon: "measure", keywords: "occt" },
+    ] },
   ],
   surfaces: [
     {
       id: "sfg-surf",
-      label: "曲面（规划中）",
+      label: "曲面特征",
       items: [
-        { id: "surface:extrude", label: "拉伸曲面", icon: "extrude", disabled: true, reason: "片体/曲面特征尚未实现" },
-        { id: "surface:loft", label: "放样曲面", icon: "loft", disabled: true, reason: "片体/曲面特征尚未实现" },
-        { id: "surface:trim", label: "剪裁曲面", icon: "trim", disabled: true, reason: "片体/曲面特征尚未实现" },
+        { id: "surface:extrude", label: "拉伸曲面", icon: "surfaceExtrude", keywords: "surface extrude 开口 曲线" },
+        { id: "surface:loft", label: "放样曲面", icon: "surfaceLoft", keywords: "surface loft 直纹 截面" },
+        { id: "surface:trim", label: "剪裁曲面", icon: "surfaceTrim", keywords: "surface trim 分割 平面" },
+        { id: "surface:thicken", label: "加厚", icon: "thicken", keywords: "thicken 曲面 实体 壁厚" },
       ],
     },
   ],
@@ -695,6 +737,16 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       label: "尺寸",
       items: [
         { id: "drw:dimension", label: "智能尺寸", icon: "dimension", keywords: "smart dimension 2d" },
+        { id: "drw:modelItems",label: "模型项目",icon:"dimxpert",keywords:"导入三维尺寸 Model Items PMI 公差" },
+      ],
+    },
+    {
+      id: "ann-gdt",
+      label: "基准与公差",
+      items: [
+        { id: "drw:datumTag", label: "基准特征符号", icon: "datumTag", keywords: "datum feature symbol 基准字母" },
+        { id: "drw:geometric", label: "形位公差", icon: "geometric", keywords: "geometric tolerance GD&T 公差框 位置度" },
+        { id: "drw:surfaceFinish", label: "表面粗糙度", icon: "surfaceFinish", keywords: "surface finish roughness Ra Rz Rq Rt 纹理 加工余量" },
       ],
     },
     {
@@ -734,6 +786,7 @@ export const COMMANDS: Record<Tab, CommandSpec[]> = {
   sketch: flattenTab("sketch"),
   evaluate: flattenTab("evaluate"),
   dimxpert: flattenTab("dimxpert"),
+  sheetMetal: flattenTab("sheetMetal"),
   surfaces: flattenTab("surfaces"),
   view: flattenTab("view"),
   assembly: flattenTab("assembly"),
@@ -868,6 +921,7 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
     items: [
       { id: "newDialog", label: "新建文件…", icon: "new", shortcut: "Ctrl+N" },
       { id: "open", label: "打开…", icon: "open", shortcut: "Ctrl+O" },
+      { id: "openStepAssembly", label: "按装配体打开 STEP…", icon: "assemblyDoc" },
       { id: "recover", label: "恢复文档…", icon: "open" },
       { separator: true },
       { id: "doc:makeAssembly", label: "从零件制作装配体", icon: "assemblyDoc" },
@@ -931,10 +985,13 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
       { id: "feature:extrude", label: "凸台/基体 → 拉伸", icon: "extrude" },
       { id: "feature:revolve", label: "凸台/基体 → 旋转", icon: "revolve" },
       { id: "feature:sweep", label: "凸台/基体 → 扫描", icon: "sweep" },
+      { id: "feature:pipe", label: "凸台/基体 → 圆形扫描", icon: "pipe" },
       { id: "feature:loft", label: "凸台/基体 → 放样", icon: "loft" },
       { separator: true },
       { id: "feature:extrudeCut", label: "切除 → 拉伸切除", icon: "extrudeCut" },
       { id: "feature:revolveCut", label: "切除 → 旋转切除", icon: "revolveCut" },
+      { id: "feature:pipeCut", label: "切除 → 圆形扫描切除", icon: "pipeCut" },
+      { id: "feature:loftCut", label: "切除 → 放样切除", icon: "loftCut" },
       { id: "feature:hole", label: "特征 → 异型孔向导", icon: "hole" },
       { separator: true },
       { id: "feature:fillet", label: "特征 → 圆角", icon: "fillet", shortcut: "Ctrl+Alt+F" },
@@ -981,11 +1038,15 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
 
 let topbarInitialized = false;
 let latestTopBar: TopBarState;
-function exactUnavailable(s: SnapshotEx): string {
-  if (s.docType !== "part") return "请切换至零件文档";
+function exactUnavailable(s: SnapshotEx, iges = false): string {
+  if (s.docType === "assembly" && iges) return "装配体精确交换请选择 STEP";
+  if (s.docType !== "part" && s.docType !== "assembly") return "请切换至零件或装配体文档";
   if (!s.exactAvailable) return "此安装未包含 OCCT 精确几何组件";
+  if (s.docType === "assembly") {
+    return s.assembly?.components.some(c => !c.suppressed) ? "" : "请插入或解除压缩至少一个零件";
+  }
   if (s.sketch) return "请先结束草图编辑";
-  if (!s.bodies.length) return "当前零件尚无实体";
+  if (!s.bodies.length && !s.surfaces?.length) return "当前零件尚无实体或曲面";
   return "";
 }
 
@@ -1052,8 +1113,11 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
       btn.classList.add("open");
       const r = btn.getBoundingClientRect();
       const items = m.items.map((it) => {
+        if (it.id === "openStepAssembly" && !latestTopBar.snapshot.exactAvailable) {
+          return { ...it, disabled: true, reason: "此安装未包含 OCCT 精确几何组件" };
+        }
         if (it.id === "export:step-exact" || it.id === "export:iges") {
-          const reason = exactUnavailable(latestTopBar.snapshot);
+          const reason = exactUnavailable(latestTopBar.snapshot, it.id === "export:iges");
           return { ...it, disabled: !!reason, reason };
         }
         if (it.id?.startsWith("style:")) {
@@ -1197,7 +1261,7 @@ export function renderCommandBar(
       ? ["assembly", "evaluate", "view"]
       : docType === "drawing"
         ? ["drawingLayout", "annotation", "sheetFormat"]
-        : ["features", "sketch", "evaluate", "dimxpert", "surfaces", "view"];
+        : ["features", "sketch", "sheetMetal", "evaluate", "dimxpert", "surfaces", "view"];
 
   const preferredTab: Tab = opts.allowTabSwitchInSketch ? opts.tab : sketchOpen ? "sketch" : opts.tab;
   const activeTab: Tab = visibleTabs.includes(preferredTab) ? preferredTab : visibleTabs[0]!;
@@ -1273,6 +1337,47 @@ export function renderCommandBar(
 }
 
 function resolveCommandDisabled(spec: CommandSpec, opts: UIOptions): { disabled: boolean; reason?: string } {
+  if (spec.id === "drw:datumTag" || spec.id === "drw:geometric" || spec.id === "drw:surfaceFinish") {
+    const ready = opts.snapshot.drawing?.views.some(v => !["section", "detail"].includes(v.view.kind));
+    return { disabled: !ready, reason: ready ? "" : "请先添加普通投影视图" };
+  }
+  if (spec.id.startsWith("dimxpert:")) {
+    const s=opts.snapshot;
+    const reason=s.docType!=="part" || s.sketch ? "请先退出草图并选择零件" :
+      spec.id==="dimxpert:manager" ? "" : !s.bodies.length ? "请先建立实体" :
+      spec.id==="dimxpert:csv" && !s.modelDimensions?.length ? "请先创建三维尺寸" : "";
+    return { disabled:!!reason,reason };
+  }
+  if (spec.id === "feature:pipe" || spec.id === "feature:pipeCut") {
+    const s = opts.snapshot;
+    const reason = s.docType !== "part" ? "请切换到零件" : spec.id === "feature:pipeCut" && !s.bodies.length ?
+      "请先创建要切除的实体" : !s.sketches.length ? "请先绘制路径草图" : "";
+    return { disabled:!!reason, reason };
+  }
+  if (spec.id === "feature:loft" || spec.id === "feature:loftCut") {
+    const s=opts.snapshot;
+    const reason=s.docType!=="part"?"请切换到零件":spec.id==="feature:loftCut"&&!s.bodies.length ? "请先创建要切除的实体" : s.sketches.length<2 ? "放样至少需要两个草图" : "";
+    return {disabled:!!reason,reason};
+  }
+  if (spec.id.startsWith("surface:")) {
+    const reason = surfaceUnavailable(opts.snapshot, spec.id);
+    return { disabled: !!reason, reason };
+  }
+  if (["feature:sheet","sheet:edit","sheet:flat","export:flat-dxf","export:bend-csv"].includes(spec.id)) {
+    const s = opts.snapshot;
+    const first = s.features?.[0];
+    let reason = "";
+    if (s.docType !== "part" || s.sketch) reason = "请切换至零件并退出草图";
+    else if (spec.id === "feature:sheet") {
+      if (first || s.bodies?.length || s.imported) reason = "钣金基体必须是第一个实体特征";
+    } else if (first?.kind !== "sheet") reason = "请先创建钣金基体";
+    else if (spec.id !== "sheet:edit") {
+      if (first.suppressed || first.error || first.rolledBack) reason = "请先恢复钣金基体";
+      else if (s.features.some(f => f.rolledBack)) reason = "请先将回退栏移到末尾";
+      else if (s.features.slice(1).some(f => !f.suppressed)) reason = "请先压缩钣金基体之后的特征";
+    }
+    return { disabled: !!reason, reason };
+  }
   if (spec.id === "sketch:convert") {
     const reason = !opts.snapshot?.sketch ? "请先编辑草图" : !opts.snapshot.bodies?.length ? "当前没有可转换的实体" : undefined;
     return { disabled: !!reason, reason };
@@ -1562,6 +1667,16 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     }, opts, handlers);
   }
 
+  for (const d of snap.datums ?? []) {
+    if (filter && !d.name.toLowerCase().includes(filter)) continue;
+    const key = d.kind + ":" + d.id;
+    addTreeNode(root, {
+      depth: 1, iconName: d.kind === "refFrame" ? "refCsys" : "refPoint", label: d.name, key,
+      error: !!d.error, badge: d.error ? "!" : "", badgeClass: "err", tooltip: d.error,
+      selected: isSel(key,d.id), dpOpen, hiddenIds: hidden, expanded,
+    }, opts, handlers);
+  }
+
   if (!filter) {
     addTreeNode(root, {
       depth: 1, iconName: "origin", label: "原点", key: "origin",
@@ -1605,12 +1720,32 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     }
   }
 
+  if (snap.surfaces?.length && !filter) {
+    const open = expanded.has("surfaces");
+    addTreeNode(root, {
+      depth: 1, iconName: "surfaceExtrude", label: `曲面实体(${snap.surfaces.length})`,
+      key:"folder:surfaces", expandable:true, isExpanded:open,
+      selected:isSel("folder:surfaces","surfaces"), dpOpen:false, hiddenIds:hidden, expanded,
+    }, opts, handlers);
+    if (open) for (const sheet of snap.surfaces) {
+      const id = sheet.featureId!;
+      const key = "surface:" + id;
+      addTreeNode(root, {
+        depth:2, iconName:"surfaceExtrude", label:sheet.name ?? id, key,
+        badge: sheet.hidden ? "隐藏" : "", badgeClass: "hidden-flag",
+        selected:isSel(key,id), dpOpen, expanded,
+        tooltip: `面积约 ${sheet.area.toFixed(3)} mm² · ${sheet.surface?.boundaryLoops} 个边界环`,
+        hiddenIds:sheet.hidden ? new Set([...hidden,key]) : hidden,
+      }, opts,handlers);
+    }
+  }
+
   if (snap.imported && (!filter || snap.imported.name.toLowerCase().includes(filter))) {
     const { name, metrics, format } = snap.imported;
     addTreeNode(root, {
       depth: 1, iconName: "body", key: "import:base", label: name,
       badge: format.toUpperCase(),
-      tooltip: `导入基体 · ${metrics.solids} 个实体 · 体积 ${metrics.volume.toFixed(4)} mm³ · 只读`,
+      tooltip: `导入基体 · ${metrics.solids} 个实体 · 体积 ${metrics.volume.toFixed(4)} mm³${metrics.surfaceFaces ? " · 曲面面积 " + metrics.surfaceArea?.toFixed(4) + " mm²" : ""} · 只读`,
       dpOpen, hiddenIds: hidden, expanded, selected: false,
     }, opts, handlers);
   }
@@ -1625,6 +1760,7 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
       f.sketchId,
       fEx.params?.pathSketchId ?? det?.params?.pathSketchId,
       fEx.params?.secondSketchId ?? det?.params?.secondSketchId,
+      ...(fEx.params?.profileSketchIds ?? det?.params?.profileSketchIds ?? []),
     ].filter((id): id is string => !!id);
     const uniq = Array.from(new Set(ids));
     featureChildSketchIds.set(f.id, uniq);
@@ -2012,18 +2148,21 @@ function sketchBadge(s: SketchViewEx, snap: SnapshotEx): string {
 }
 
 function featureIconName(kind: string, op?: string): string {
+  if (isSurfaceTool(kind)) return kind;
   if (kind === "extrude") return op === "cut" ? "extrudeCut" : "extrude";
   if (kind === "revolve") return op === "cut" ? "revolveCut" : "revolve";
   if (kind === "hole") return "hole";
   if (kind === "pattern") return "pattern";
   if (kind === "circularPattern") return "circular";
+  if (kind === "pipe") return op==="cut"?"pipeCut":"pipe";
   if (kind === "sweep") return "sweep";
-  if (kind === "loft") return "loft";
+  if (kind === "loft") return op === "cut" ? "loftCut" : "loft";
   if (kind === "mirror") return "mirror";
   if (kind === "fillet") return "fillet";
   if (kind === "chamfer") return "chamfer";
   if (kind === "shell") return "shell";
   if (kind === "draft") return "draft";
+  if (kind === "sheet") return "sheetBase";
   if (kind === "rib") return "rib";
   if (kind === "scale") return "scale";
   return "body";
@@ -2107,6 +2246,13 @@ export function renderDisplayPanel(
           ${snap.bodies.map((_, i) => `<div class="pm-note">实体${i + 1} · 默认金属外观</div>`).join("") || `<div class="pm-note">暂无实体</div>`}
         </div>
       </div>
+      ${snap.surfaces?.length ? `<div class="pm-group">
+        <div class="pm-group-hd">曲面实体 (${snap.surfaces.length})</div>
+        <div class="pm-group-body">
+          ${snap.surfaces.map(s=>`<button class="relbtn" data-cmd="vis:toggle:surface:${escapeHTML(s.featureId!)}">
+            ${s.hidden?"显示":"隐藏"} · ${escapeHTML(s.name ?? "曲面")}</button>`).join("")}
+        </div>
+      </div>` : ""}
     </div>`;
   host.appendChild(wrap);
   wrap.querySelectorAll<HTMLButtonElement>("[data-cmd]").forEach((b) => {
@@ -2156,7 +2302,8 @@ export function renderStatus(root: HTMLElement[], snap: Snapshot) {
     msg.textContent = snap.message || asm.solverMessage || snap.warnings.join("；");
     msg.className = "stat grow";
     const expStr = asm.explodeFactor > 0.01 ? ` · 爆炸 ${Math.round(asm.explodeFactor * 100)}%` : "";
-    vol.textContent = `${asm.components.length} 零部件 · ${asm.mates.length} 配合${expStr}`;
+    const partCount = asm.components.filter(c => !c.rigid && !c.suppressed).length + (asm.leaves?.length ?? 0);
+    vol.textContent = `${partCount} 零件 · ${asm.mates.length} 配合${expStr}`;
     plat.textContent = snap.platform;
     return;
   }
@@ -2178,7 +2325,7 @@ export function renderStatus(root: HTMLElement[], snap: Snapshot) {
   const skEx = snap.sketch as SketchViewEx | null;
   if (skEx) {
     const st = skEx.status ?? (skEx.solved ? (skEx.dof === 0 ? "fully" : "under") : "over");
-    const label = st === "fully" ? "完全定义" : st === "under" ? `欠定义 (${skEx.dof} 自由度)` : "过定义 / 冲突";
+    const label = st === "fully" ? "完全定义" : st === "under" ? `欠定义 (${skEx.dof} 自由度)` : st === "conflict" ? "约束冲突" : "过定义";
     sk.textContent = `${skEx.name} · ${label}`;
     sk.className = `stat ${st}`;
   } else {
@@ -2187,7 +2334,9 @@ export function renderStatus(root: HTMLElement[], snap: Snapshot) {
   }
   msg.textContent = snap.message || snap.warnings.join("；");
   msg.className = "stat grow";
-  vol.textContent = snap.bodies.length ? `体积 ${snap.volume.toFixed(2)} mm³ · ${snap.bodies.reduce((a, b) => a + b.triangles, 0)} 面片` : "";
+  const sheetArea = snap.surfaces?.length ? `曲面 ≈ ${snap.surfaces.reduce((sum,b) => sum + b.area,0).toFixed(2)} mm²` : "";
+  const solidInfo = snap.bodies.length ? `体积 ≈ ${snap.volume.toFixed(2)} mm³` : "";
+  vol.textContent = [solidInfo, sheetArea || (solidInfo && `${snap.bodies.reduce((a,b)=>a+b.triangles,0)} 面片`)].filter(Boolean).join(" · ");
   plat.textContent = snap.platform;
 }
 
@@ -2252,7 +2401,7 @@ export function renderStatusBar(state: StatusBarState, handlers: StatusBarHandle
 
 // ---- PropertyManager (Collapsible GroupBoxes, Selection Boxes, Spinboxes) --
 
-const collapsedGroups = new Set<string>();
+const collapsedGroups = new Set<string>(["pm-flyout"]);
 
 function makeGroupBox(id: string, title: string, bodyHTML: string): HTMLElement {
   const grp = document.createElement("div");
@@ -2289,10 +2438,14 @@ export interface SketchToolOptions {
   offsetBidirectional?: boolean;
   filletRadius?: number;
   chamferDistance?: number;
+  chamferSecond?: number;
+  chamferEqual?: boolean;
   construction?: boolean;
 }
 
 export interface SketchPanelHandlers {
+  firstCornerSide?: string | null;
+  restoreCorner?(blend: string): void;
   projectionPick?: string;
   selectProjection?(id: string): void;
   rebindProjection?(id: string): void;
@@ -2308,7 +2461,7 @@ export interface SketchPanelHandlers {
   selectedPoints?: { entity: string; point: number }[];
   hoverConstraint?(id: string | null): void;
   toggleConstruction?(ids: string[]): void;
-  toggleDimensionDriving?(id: string, driving: boolean): void;
+  diagnose?(id?: string): void;
   updateEntityPoints?(id: string, pts: Vec2[], radius: number): void;
   openInlineDimension?(id: string, value: number): void;
   toolOptions?: SketchToolOptions;
@@ -2333,13 +2486,13 @@ export function renderSketchPanel(
   const selectedEntities = entities.filter((e) => selectedIds.includes(e.id));
   const relations = relationChoicesForSelection(sk, selectedIds, selectedPts);
   const constraints = constraintsOf(sk);
-  const dims = constraints.filter((c) => ["distance", "diameter", "radius", "angle"].includes(c.kind));
-  const nonDimConstraints = constraints.filter((c) => !["distance", "diameter", "radius", "angle"].includes(c.kind));
+  const dims = constraints.filter(isSketchDimension);
+  const nonDimConstraints = constraints.filter(c => !isSketchDimension(c));
 
   const wrap = document.createElement("div");
   wrap.className = "property";
   const st = skEx.status ?? (skEx.solved ? (skEx.dof === 0 ? "fully" : "under") : "over");
-  const stText = st === "fully" ? "完全定义" : st === "under" ? `欠定义 (${skEx.dof})` : "过定义 / 冲突";
+  const stText = st === "fully" ? "完全定义" : st === "under" ? `欠定义 (${skEx.dof})` : st === "conflict" ? "约束冲突" : "过定义";
 
   wrap.innerHTML = `
     <div class="pm-head">
@@ -2362,12 +2515,67 @@ export function renderSketchPanel(
   wrap.querySelector("#pm-cancel")!.addEventListener("click", () => handlers.cancel());
   const body = wrap.querySelector<HTMLElement>("#pm-sk-body")!;
 
+  if (constraints.length && handlers.diagnose) {
+    const open = document.createElement("button");
+    open.id = "sk-diagnose";
+    open.className = "relbtn";
+    const count = (skEx.conflictingIds?.length ?? 0)+(skEx.redundantIds?.length ?? 0);
+    open.textContent = count ? `约束诊断 · ${count} 项待检查…` : "约束诊断…";
+    open.classList.toggle("has-issue", count>0);
+    open.dataset.issues = String(count);
+    open.onclick = () => handlers.diagnose?.();
+    body.appendChild(open);
+  }
+
   // Active Tool Options Group (when drawing/modifying)
   const toolOptsHtml = buildSketchToolOptionsHTML(handlers.activeTool ?? "", handlers.toolOptions ?? {}, units);
   if (toolOptsHtml) {
     const gTool = makeGroupBox("sk-tool", `工具参数 (${toolDisplayName(handlers.activeTool ?? "")})`, toolOptsHtml);
     body.appendChild(gTool);
     bindSketchToolOptionEvents(gTool, handlers, units);
+  }
+
+  const generatedRelations = new Set(sk.corners?.flatMap((corner) => corner.relations));
+  const generatedDimensions = new Set(sk.corners?.flatMap((corner) => corner.dimensions));
+  if (handlers.firstCornerSide) {
+    const sideHint = document.createElement("div");
+    sideHint.className = "pm-note sk-corner-pick";
+    sideHint.textContent = "已选第一条直线 " + handlers.firstCornerSide + "，请选择第二条直线。Esc 可取消第一次选择。";
+    body.appendChild(sideHint);
+  }
+  if (sk.corners?.length) {
+    const gCorners = makeGroupBox("sk-corners", `草图拐角 (${sk.corners.length})`, '<div class="sk-corner-list"></div>');
+    const list = gCorners.querySelector<HTMLElement>(".sk-corner-list")!;
+    for (const [index, c] of sk.corners.entries()) {
+      const row = document.createElement("div");
+      const round = c.dimensions.length === 1;
+      const title = document.createElement("span");
+      title.textContent = (round ? "圆角" : "倒角") + (index + 1);
+      title.title = `直线 ${c.a.entity}、${c.b.entity}，虚拟交点 ${c.vertex}`;
+      row.appendChild(title);
+      for (const [i, id] of c.dimensions.entries()) {
+        const d = dims.find((item) => item.id === id);
+        if (!d) continue;
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "relbtn";
+        b.dataset.cornerDimension = id;
+        b.textContent = (round ? "R" : "") + toUserUnit(d.value ?? 0, units);
+        b.title = (round ? "半径" : `距离 ${i + 1}`) + " · " + dimensionLabel(d, units);
+        b.onclick = () => handlers.openInlineDimension?.(id, d.value ?? 0);
+        row.appendChild(b);
+      }
+      const restore = document.createElement("button");
+      restore.type = "button";
+      restore.className = "relbtn";
+      restore.dataset.restoreCorner = c.blend;
+      restore.textContent = "还原尖角";
+      restore.title = "删除连接图元，恢复两条直线在虚拟交点的连接";
+      restore.onclick = () => handlers.restoreCorner?.(c.blend);
+      row.appendChild(restore);
+      list.appendChild(row);
+    }
+    body.appendChild(gCorners);
   }
 
   // Selected Entities Pink/Blue Selection Box
@@ -2441,7 +2649,12 @@ export function renderSketchPanel(
     gParam.querySelector<HTMLInputElement>("#sk-constr")?.addEventListener("change", () => {
       handlers.toggleConstruction?.([e.id]);
     });
-    if (e.projection) {
+    if (sk.corners?.some((c) => [c.a.entity, c.b.entity, c.blend, c.vertex].includes(e.id))) {
+      gParam.querySelectorAll<HTMLInputElement>("input").forEach(input => {
+        input.disabled = true;
+        input.title = "请通过驱动尺寸调整拐角";
+      });
+    } else if (e.projection) {
       gParam.querySelectorAll<HTMLInputElement>('input:not([type="checkbox"])').forEach(input => {
         input.readOnly = true;
         input.title = "由源边驱动，断开引用后可编辑";
@@ -2484,14 +2697,21 @@ export function renderSketchPanel(
     for (const c of nonDimConstraints) {
       const isConflict = skEx.conflictingIds?.includes(c.id);
       const row = document.createElement("div");
-      row.className = `node ${isConflict ? "error" : ""}`;
+      const isRedundant = skEx.redundantIds?.includes(c.id);
+      row.className = `node ${isConflict ? "error" : isRedundant ? "redundant" : ""}`;
       row.style.height = "21px";
       row.style.paddingLeft = "4px";
-      row.innerHTML = `<span class="rel-glyph">${relationGlyph(c.kind)}</span><span class="label">${escapeHTML(constraintLabel(c))}</span><button type="button" class="pm-selbox-clear" title="删除关系">✕</button>`;
+      row.innerHTML = `<span class="rel-glyph">${relationGlyph(c.kind)}</span><span class="label">${escapeHTML(constraintLabel(c))}${isConflict?" · 冲突":isRedundant?" · 冗余":""}</span><button type="button" class="pm-selbox-clear" title="删除关系">✕</button>`;
       row.addEventListener("pointerenter", () => handlers.hoverConstraint?.(c.id));
       row.addEventListener("pointerleave", () => handlers.hoverConstraint?.(null));
       row.addEventListener("click", () => handlers.selectRelation(c.id));
-      row.querySelector("button")!.addEventListener("click", (ev) => {
+      const remove = row.querySelector("button")!;
+      if (generatedRelations.has(c.id)) {
+        remove.disabled = true;
+        remove.textContent = "关联";
+        remove.title = "请在草图拐角中还原尖角";
+      }
+      remove.addEventListener("click", (ev) => {
         ev.stopPropagation();
         handlers.deleteRelation(c.id);
       });
@@ -2509,13 +2729,16 @@ export function renderSketchPanel(
     for (const d of dims) {
       const span = document.createElement("span");
       span.textContent = dimensionLabel(d, units);
+      if (skEx.conflictingIds?.includes(d.id)) { span.className="error"; span.textContent += " · 冲突"; }
+      else if (skEx.redundantIds?.includes(d.id)) { span.className="redundant"; span.textContent += " · 冗余"; }
       const actions = document.createElement("div");
       actions.style.display = "flex";
       actions.style.gap = "3px";
       const edit = document.createElement("button");
       edit.type = "button";
       edit.className = "relbtn";
-      edit.textContent = "改";
+      edit.textContent = d.driving ? "改" : "参考";
+      edit.disabled = !d.driving;
       edit.addEventListener("click", async () => {
         if (handlers.openInlineDimension) {
           handlers.openInlineDimension(d.id, d.value ?? 0);
@@ -2530,7 +2753,20 @@ export function renderSketchPanel(
       del.textContent = "✕";
       del.title = "删除尺寸";
       del.addEventListener("click", () => handlers.deleteRelation(d.id));
-      actions.append(edit, del);
+      actions.append(edit);
+      if (!generatedDimensions.has(d.id)) {
+        if(handlers.diagnose) {
+          const toggle=document.createElement("button");
+          toggle.type="button";
+          toggle.className="relbtn";
+          toggle.dataset.toggleDimension=d.id;
+          toggle.title=d.driving?"改为参考尺寸…":"改为驱动尺寸…";
+          toggle.textContent=d.driving?"转参考":"转驱动";
+          toggle.onclick=()=>handlers.diagnose?.(d.id);
+          actions.append(toggle);
+        }
+        actions.append(del);
+      }
       dimBox.append(span, actions);
     }
   }
@@ -2580,12 +2816,18 @@ function buildSketchToolOptionsHTML(tool: string, opts: SketchToolOptions, units
       <label class="pm-check"><input type="checkbox" id="tool-off-bi" ${opts.offsetBidirectional ? "checked" : ""}/>双向等距</label>`;
   }
   if (tool === "fillet") {
-    const r = toUserUnit(opts.filletRadius ?? 3, units);
-    return `<div class="pm-row"><label>圆角半径</label><input type="number" id="tool-fil-r" min="0.01" step="0.5" value="${r}"/><span class="unit">${u}</span></div>`;
+    const r = toUserUnit(opts.filletRadius ?? 5, units);
+    return `<p class="pm-note">单击拐点，或依次选择两条直线。保留原交点上的尺寸和关系。</p>
+      <div class="pm-row"><label for="tool-fil-r">圆角半径</label><input type="number" id="tool-fil-r" min="0.01" step="0.5" value="${r}"/><span class="unit">${u}</span></div>`;
   }
   if (tool === "chamfer") {
     const d = toUserUnit(opts.chamferDistance ?? 3, units);
-    return `<div class="pm-row"><label>倒角距离</label><input type="number" id="tool-cha-d" min="0.01" step="0.5" value="${d}"/><span class="unit">${u}</span></div>`;
+    const second = toUserUnit(opts.chamferSecond ?? 3, units);
+    const equal = opts.chamferEqual !== false;
+    return `<p class="pm-note">${equal ? "单击拐点，或依次选择两条直线。" : "按距离 1、距离 2 的顺序选择直线。单击拐点时按图元创建顺序分配距离。"}</p>
+      <label class="pm-check"><input type="checkbox" id="tool-cha-equal" ${equal ? "checked" : ""}/>创建等距倒角</label>
+      <div class="pm-row"><label for="tool-cha-d">${equal ? "倒角距离" : "距离 1"}</label><input type="number" id="tool-cha-d" min="0.01" step="0.5" value="${d}"/><span class="unit">${u}</span></div>
+      ${equal ? "" : `<div class="pm-row"><label for="tool-cha-d2">距离 2</label><input type="number" id="tool-cha-d2" min="0.01" step="0.5" value="${second}"/><span class="unit">${u}</span></div>`}`;
   }
   if (tool === "line" || tool === "circle" || tool === "circle3pt" || tool.startsWith("arc")) {
     return `<label class="pm-check"><input type="checkbox" id="tool-constr" ${opts.construction ? "checked" : ""}/>作为构造线</label>`;
@@ -2618,6 +2860,12 @@ function bindSketchToolOptionEvents(container: HTMLElement, handlers: SketchPane
   container.querySelector<HTMLInputElement>("#tool-fil-r")?.addEventListener("change", (e) => {
     handlers.updateToolOptions?.({ filletRadius: fromUserUnit(Number((e.target as HTMLInputElement).value), units) });
   });
+  container.querySelector<HTMLInputElement>("#tool-cha-equal")?.addEventListener("change", (e) => {
+    handlers.updateToolOptions?.({ chamferEqual: (e.target as HTMLInputElement).checked });
+  });
+  container.querySelector<HTMLInputElement>("#tool-cha-d2")?.addEventListener("change", (e) => {
+    handlers.updateToolOptions?.({ chamferSecond: fromUserUnit(Number((e.target as HTMLInputElement).value), units) });
+  });
   container.querySelector<HTMLInputElement>("#tool-cha-d")?.addEventListener("change", (e) => {
     handlers.updateToolOptions?.({ chamferDistance: fromUserUnit(Number((e.target as HTMLInputElement).value), units) });
   });
@@ -2641,18 +2889,20 @@ function buildEntityParamsHTML(e: Entity, units: UnitSystem): string {
       </div>`;
   } else if (e.kind === "circle") {
     const r = toUserUnit(e.radius ?? 0, units);
-    rows = `<div class="pm-row"><label>半径</label><input type="number" id="sk-ent-r" step="0.5" min="0.01" value="${r}"/><span class="unit">${u}</span></div>`;
+    rows = `<div class="pm-row"><label>半径</label><input type="number" id="sk-ent-r" step="any" min="0" value="${r}"/><span class="unit">${u}</span></div>`;
   } else if (e.kind === "point" && e.pts[0]) {
     rows = `<div class="pm-dims"><span>坐标</span><span>(${toUserUnit(e.pts[0].x, units)}, ${toUserUnit(e.pts[0].y, units)}) ${u}</span></div>`;
   }
   return `${rows}<label class="pm-check"><input type="checkbox" id="sk-constr" ${e.construction ? "checked" : ""}/>作为构造线</label>`;
 }
 
-function dimensionLabel(c: Constraint, units: UnitSystem = "MMGS"): string {
+export function isSketchDimension(c:Constraint) { return ["distance","diameter","radius","angle","arcLength"].includes(c.kind); }
+
+export function dimensionLabel(c: Constraint, units: UnitSystem = "MMGS"): string {
   const v = c.value ?? 0;
   if (c.kind === "diameter") return `⌀${toUserUnit(v, units)} ${unitLabel(units)}`;
   if (c.kind === "radius") return `R${toUserUnit(v, units)} ${unitLabel(units)}`;
-  if (c.kind === "angle") return `${Number(v.toFixed(2))}°`;
+  if (c.kind === "angle") return `${Math.abs(v) < 0.1 ? Number(v.toPrecision(7)) : Number(v.toFixed(2))}°`;
   return `${toUserUnit(v, units)} ${unitLabel(units)}`;
 }
 
@@ -2666,13 +2916,13 @@ function relationGlyph(kind: string): string {
   return g[kind] ?? "◇";
 }
 
-function constraintLabel(c: Constraint): string {
+export function constraintLabel(c: Constraint): string {
   const names: Record<string, string> = {
     coincident: "重合", horizontal: "水平", vertical: "竖直", parallel: "平行",
     perpendicular: "垂直", tangent: "相切", concentric: "同心", equal: "相等",
     equalRadius: "等半径", midpoint: "中点", pointOnLine: "点在线上",
     pointOnCircle: "点在圆上", symmetric: "对称", fixed: "固定", collinear: "共线",
-    distance: "距离", diameter: "直径", radius: "半径", angle: "角度",
+    distance: "距离", diameter: "直径", radius: "半径", angle: "角度", arcLength:"弧长", pierce:"穿透", coradial:"同心且等半径",
   };
   return names[c.kind] ?? c.kind;
 }
@@ -2747,6 +2997,11 @@ function relationChoicesForSelection(
 // ---- Feature PropertyManager ----------------------------------------------
 
 export interface FeatureDraft {
+  sheet?: SheetSpec;
+  sheetInvalid?: boolean;
+  surfaceInvalid?: boolean;
+  trimPlane?: string;
+  trimOffset?: number;
   kind: string;
   op: "boss" | "cut";
   sketchId: string;
@@ -2762,6 +3017,7 @@ export interface FeatureDraft {
   counterboreDepth: number;
   countersink: number;
   countersinkAngle: number;
+  drillPointAngle?: number;
   sourceFeature: string;
   count: number;
   spacing: { x: number; y: number; z: number };
@@ -2786,10 +3042,9 @@ export interface FeatureDraft {
   thinThickness?: number;
   thinType?: string;
   angle2?: number;
-  revolveDir2?: boolean;
   dir2Count?: number;
   dir2Spacing?: { x: number; y: number; z: number };
-  chamferType?: "distanceDistance" | "angleDistance";
+  chamferType?: "equal" | "distanceDistance" | "angleDistance";
   distance2?: number;
   chamferAngle?: number;
   tangentPropagation?: boolean;
@@ -2805,6 +3060,8 @@ export interface FeatureDraft {
   spacing2?: { x: number; y: number; z: number };
   targetFaces?: FaceRef[];
   profileSketchIds?: string[];
+  bendRadius?: number;
+  ruled?: boolean;
   guideSketchIds?: string[];
   twistDeg?: number;
   mirrorPlaneFace?: FaceRef;
@@ -2828,7 +3085,7 @@ export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snap
     both: false,
     through: false,
     angle: 360,
-    axis: "z",
+    axis: normalizedKind === "revolve" ? "y" : "z",
     diameter: 10,
     counterbore: 0,
     counterboreDepth: 0,
@@ -2856,10 +3113,9 @@ export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snap
     thinThickness: 2,
     thinType: "oneDir",
     angle2: 90,
-    revolveDir2: false,
     dir2Count: 1,
     dir2Spacing: { x: 0, y: 30, z: 0 },
-    chamferType: "distanceDistance",
+    chamferType: "equal",
     distance2: 2,
     chamferAngle: 45,
     tangentPropagation: true,
@@ -2868,6 +3124,19 @@ export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snap
     previewVisible: true,
     holeType: "straight",
   };
+  if (isSurfaceTool(normalizedKind)) return { ...base, merge:false, activeSlot:"", depth:0, endCondition:undefined, ...them };
+  if (normalizedKind === "pipe") {
+    const unused = snap.sketches.filter(s=>!snap.featureDetails?.some(f=>[f.params.sketchId,f.params.pathSketchId,...(f.params.profileSketchIds??[])].includes(s.id)));
+    return {...base, pathSketchId:unused.at(-1)?.id ?? snap.sketches.at(-1)?.id ?? "", depth:0, depth2:0,
+      endCondition:undefined, activeSlot:"", radius:4, thickness:0, merge:true, ...them};
+  }
+  if (normalizedKind === "sheet") {
+    base.sheet = {width: 45, thickness: 2, insideRadius: 3, kFactor: 0.4, lengths: [30,20,40], angles: [90,-90]};
+    base.depth = 0;
+    base.merge = false;
+    base.activeSlot = "";
+    return { ...base, ...them };
+  }
   if (them) return { ...base, ...them };
   const unused = snap.sketches.filter((s) => !snap.features.some((f) => f.sketchId === s.id));
   base.sketchId = unused[0]?.id ?? snap.sketches[0]?.id ?? "";
@@ -2881,6 +3150,7 @@ export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snap
   if (normalizedKind === "hole") {
     base.op = "cut";
     base.through = true;
+    base.drillPointAngle = 118;
   }
   if (normalizedKind === "circularPattern") {
     base.count = 4;
@@ -2891,7 +3161,7 @@ export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snap
 }
 
 export interface FeaturePanelHandlers {
-  update(patch: Partial<FeatureDraft>): void;
+  update(patch: Partial<FeatureDraft>, keepForm?: boolean): void;
   ok(): void;
   cancel(): void;
   pickSource(slot?: string): void;
@@ -2958,8 +3228,9 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   const kindLabel = ({
     extrude: draft.op === "cut" ? "切除-拉伸" : "凸台-拉伸",
     revolve: draft.op === "cut" ? "切除-旋转" : "凸台-旋转",
+    pipe: draft.op==="cut"?"圆形扫描切除":"圆形扫描",
     sweep: "扫描",
-    loft: "放样",
+    loft: draft.op === "cut" ? "放样切除" : "放样凸台",
     hole: "异型孔向导",
     pattern: "线性阵列",
     circularPattern: "圆周阵列",
@@ -2967,12 +3238,16 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     chamfer: "倒角",
     fillet: "圆角",
     shell: "抽壳",
+    sheet: "钣金基体",
+    surfaceExtrude: "拉伸曲面",
+    surfaceLoft: "放样曲面",
+    surfaceTrim: "剪裁曲面",
+    thicken: "加厚",
     scale: "缩放",
   } as Record<string, string>)[draft.kind] ?? draft.kind;
 
   const sketchOptions = snap.sketches.map((s) => `<option value="${s.id}" ${s.id === draft.sketchId ? "selected" : ""}>${escapeHTML(s.name)}（${escapeHTML(s.support)}）</option>`).join("");
   const pathOptions = snap.sketches.map((s) => `<option value="${s.id}" ${s.id === draft.pathSketchId ? "selected" : ""}>${escapeHTML(s.name)}</option>`).join("");
-  const secondOptions = snap.sketches.map((s) => `<option value="${s.id}" ${s.id === draft.secondSketchId ? "selected" : ""}>${escapeHTML(s.name)}</option>`).join("");
   const featureOptions = snap.features.map((f) => `<option value="${f.id}" ${f.id === draft.sourceFeature ? "selected" : ""}>${escapeHTML(f.name)}</option>`).join("");
   const activeSlot = draft.activeSlot ?? "sketch";
   const previewOn = draft.previewVisible ?? true;
@@ -2993,8 +3268,9 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
 
   wrap.querySelector("#pm-ok")!.addEventListener("click", () => handlers.ok());
   wrap.querySelector("#pm-cancel")!.addEventListener("click", () => handlers.cancel());
-  wrap.querySelector("#pm-preview")!.addEventListener("click", () => {
-    const next = !previewOn;
+  const previewButton = wrap.querySelector("#pm-preview")!;
+  previewButton.addEventListener("click", () => {
+    const next = previewButton.classList.toggle("on");
     handlers.update({ previewVisible: next });
     handlers.togglePreview?.(next);
   });
@@ -3006,12 +3282,13 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   flyout.className = "pm-flyout-tree";
   const flyOpen = !collapsedGroups.has("pm-flyout");
   flyout.innerHTML = `
-    <button type="button" class="pm-group-hd" id="pm-fly-hd"><span>设计树 (${snap.title || "零件1"})</span><span>${flyOpen ? "▾" : "▸"}</span></button>
+    <button type="button" class="pm-group-hd" id="pm-fly-hd"><span>设计树 (${escapeHTML(snap.title || "零件1")})</span><span>${flyOpen ? "▾" : "▸"}</span></button>
     <div class="pm-flyout-list" id="pm-fly-list" ${flyOpen ? "" : "hidden"}>
       ${snap.sketches.map((s) => `<div class="node ${draft.sketchId === s.id ? "selected" : ""}" data-pick-sketch="${s.id}" style="--depth:1"><span class="ico">${icon("sketch")}</span><span class="label">${escapeHTML(s.name)}</span></div>`).join("")}
       ${snap.features.map((f) => `<div class="node ${draft.sourceFeature === f.id ? "selected" : ""}" data-pick-feat="${f.id}" style="--depth:1"><span class="ico">${icon(featureIconName(f.kind, f.op))}</span><span class="label">${escapeHTML(f.name)}</span></div>`).join("")}
     </div>`;
-  body.appendChild(flyout);
+  if (isSurfaceTool(draft.kind)) renderSurfaceFields(body, snap, draft, units, handlers);
+  else if (draft.kind !== "sheet" && draft.kind !== "loft" && draft.kind !== "pipe") body.appendChild(flyout);
   flyout.querySelector("#pm-fly-hd")!.addEventListener("click", () => {
     if (collapsedGroups.has("pm-flyout")) collapsedGroups.delete("pm-flyout");
     else collapsedGroups.add("pm-flyout");
@@ -3026,7 +3303,8 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     n.addEventListener("click", () => handlers.update({ sourceFeature: n.dataset.pickFeat! }));
   });
 
-  if (draft.kind === "extrude" || draft.kind === "revolve") {
+  if (draft.kind === "sheet" && draft.sheet) renderSheetFields(body, draft.sheet, units, handlers);
+  if (draft.kind === "extrude" || draft.kind === "revolve" || draft.kind === "loft" || draft.kind === "pipe") {
     const opSeg = document.createElement("div");
     opSeg.className = "pm-row";
     opSeg.innerHTML = `
@@ -3079,16 +3357,28 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       <div class="pm-row"><label>壁厚</label><input type="number" id="f-thin-t" value="${thinVal}" step="0.5" min="0.05" ${!draft.thin ? "disabled" : ""}/><span class="unit">${u}</span></div>
     `));
   } else if (draft.kind === "revolve") {
+    const axes = (snap.sketches.find(s => s.id === draft.sketchId)?.entities ?? []).flatMap(e => {
+      if (!e || (e.kind !== "line" && e.kind !== "centerline") || e.pts.length < 2) return [];
+      const coords = e.pts.slice(0, 2).map(p => `(${toUserUnit(p.x, units).toFixed(2)}, ${toUserUnit(p.y, units).toFixed(2)})`);
+      return [`<option value="${escapeHTML(e.id)}" ${draft.axisEntityId === e.id ? "selected" : ""}>${e.construction || e.kind === "centerline" ? "中心线" : "直线"} ${escapeHTML(e.id)} · ${coords.join(" → ")} ${u}</option>`];
+    });
     body.appendChild(makeGroupBox("f-rev", "旋转参数", `
       <div class="pm-row"><label>草图轮廓</label><select id="f-sketch">${sketchOptions || `<option value="">（无草图）</option>`}</select></div>
       <div class="pm-row"><label>旋转轴</label>
         <div class="pm-seg">
-          <button type="button" data-axis="y" class="${draft.axis === "y" ? "on" : ""}">竖直 Y</button>
-          <button type="button" data-axis="x" class="${draft.axis === "x" ? "on" : ""}">水平 X</button>
+          <button type="button" data-axis="y" class="${!draft.axisEntityId && draft.axis === "y" ? "on" : ""}">竖直 Y</button>
+          <button type="button" data-axis="x" class="${!draft.axisEntityId && draft.axis === "x" ? "on" : ""}">水平 X</button>
         </div>
         <button type="button" class="pm-flip ${draft.reverse ? "on" : ""}" id="f-reverse-btn" title="反向">⇄</button>
       </div>
-      <div class="pm-row"><label>方向 1 角度</label><input type="number" id="f-angle" value="${draft.angle}" step="5" min="1" max="360"/><span class="unit">°</span></div>
+      ${axes.length ? `<div class="pm-row"><label>草图轴线</label><select id="f-axis-line"><option value="">使用 X / Y 轴</option>${axes.join("")}</select></div>` : ""}
+      <div class="pm-row"><label>终止条件</label><select id="f-rev-mode">
+        <option value="blind" ${!draft.midplane && !draft.both ? "selected" : ""}>单向</option>
+        <option value="midplane" ${draft.midplane ? "selected" : ""}>两侧对称</option>
+        <option value="both" ${draft.both ? "selected" : ""}>双向</option>
+      </select></div>
+      <div class="pm-row"><label>${draft.midplane ? "总角度" : "方向 1 角度"}</label><input type="number" id="f-angle" value="${draft.angle}" step="any" min="0.01" max="360"/><span class="unit">°</span></div>
+      ${draft.both ? `<div class="pm-row"><label>方向 2 角度</label><input type="number" id="f-angle2" value="${draft.angle2 ?? 90}" step="any" min="0.01" max="360"/><span class="unit">°</span></div><p class="pm-note">两个方向各至少 0.01°，合计不超过 360°。</p>` : ""}
       <label class="pm-check"><input type="checkbox" id="f-merge" ${draft.merge ? "checked" : ""}/>合并结果</label>
       <label class="pm-check"><input type="checkbox" id="f-thin-en" ${draft.thin ? "checked" : ""}/>薄壁特征</label>
     `));
@@ -3101,15 +3391,16 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       ? Array.from(new Set(stdTable.filter((s) => s.standard === holeStd && s.holeType === normHoleType).map((s) => s.size)))
       : [];
     const holeSize = holeStd && stdSizes.includes(draft.holeSize ?? "") ? (draft.holeSize ?? "") : (stdSizes[0] ?? "");
+    const bottom = draft.drillPointAngle == null ? "legacy" : draft.drillPointAngle === 0 ? "flat" : "point";
     const sizeOptions = stdSizes.map((sz) => `<option value="${escapeHTML(sz)}" ${sz === holeSize ? "selected" : ""}>${escapeHTML(sz)}</option>`).join("");
     body.appendChild(makeGroupBox("f-hole", "异型孔规格", `
       <div class="pm-row"><label>位置草图</label><select id="f-sketch">${sketchOptions || `<option value="">（无草图）</option>`}</select></div>
-      <div class="pm-row"><label>孔类型</label>
-        <div class="pm-seg">
+      <div class="pm-row">
+        <div class="pm-seg hole-types" role="group" aria-label="孔类型">
           <button type="button" data-hole="hole" class="${normHoleType === "hole" ? "on" : ""}">直孔</button>
           <button type="button" data-hole="counterbore" class="${normHoleType === "counterbore" ? "on" : ""}">柱沉头</button>
           <button type="button" data-hole="countersink" class="${normHoleType === "countersink" ? "on" : ""}">锥沉头</button>
-          <button type="button" data-hole="tap" class="${normHoleType === "tap" ? "on" : ""}">螺纹孔</button>
+          <button type="button" data-hole="tap" class="${normHoleType === "tap" ? "on" : ""}" title="按规格开底孔，未生成螺纹牙型">螺纹底孔</button>
         </div>
       </div>
       <div class="pm-row"><label>标准</label>
@@ -3119,19 +3410,30 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
           <option value="ANSI" ${holeStd === "ANSI" ? "selected" : ""}>ANSI 英制</option>
         </select>
       </div>
-      <div class="pm-row"><label>规格尺寸</label>
-        <select id="f-hsize" ${!holeStd ? "disabled" : ""}>${sizeOptions || `<option value="">（自定义尺寸）</option>`}</select>
-      </div>
+      ${holeStd ? `<div class="pm-row"><label>规格尺寸</label>
+        <select id="f-hsize">${sizeOptions}</select>
+      </div>` : ""}
       <div class="pm-row"><label>孔径</label><input type="number" id="f-dia" value="${toUserUnit(draft.diameter, units)}" step="0.5" min="0.1"/><span class="unit">${u}</span></div>
       <label class="pm-check"><input type="checkbox" id="f-through" ${draft.through ? "checked" : ""}/>完全贯穿</label>
-      <div class="pm-row"><label>盲孔深度</label><input type="number" id="f-depth" value="${toUserUnit(draft.depth, units)}" step="1" min="0.1" ${draft.through ? "disabled" : ""}/><span class="unit">${u}</span></div>
-      <div class="pm-row"><label>柱沉头径</label><input type="number" id="f-cb" value="${toUserUnit(draft.counterbore, units)}" step="0.5" min="0"/><span class="unit">${u}</span></div>
+      <div class="pm-row"><label title="从支撑面到直孔终点，不含钻尖">有效孔深</label><input type="number" id="f-depth" value="${toUserUnit(draft.depth, units)}" step="1" min="0.1" ${draft.through ? "disabled" : ""}/><span class="unit">${u}</span></div>
+      ${draft.through ? "" : `<div class="pm-row"><label for="f-bottom">孔底</label><select id="f-bottom">
+        <option value="point" ${bottom === "point" ? "selected" : ""}>钻尖</option>
+        <option value="flat" ${bottom === "flat" ? "selected" : ""}>平底</option>
+        <option value="legacy" ${bottom === "legacy" ? "selected" : ""}>自动（旧版）</option>
+      </select></div>
+      ${bottom === "point" ? `<div class="pm-row"><label for="f-tip">钻尖夹角</label><input type="number" id="f-tip" list="drill-points" min="1" max="179" step="any" value="${draft.drillPointAngle}"/><span class="unit">°</span></div>
+        <datalist id="drill-points"><option value="90"/><option value="118"/><option value="135"/></datalist>` : ""}
+      <div class="pm-note">${bottom === "legacy" ? "有效孔深超过孔径的 0.3 倍时使用 118° 钻尖，较浅的孔为平底。" : "有效孔深从支撑面量起，不含钻尖。"}</div>`}
+      ${normHoleType === "counterbore" ? `<div class="pm-row"><label>柱沉头径</label><input type="number" id="f-cb" value="${toUserUnit(draft.counterbore, units)}" step="0.5" min="0"/><span class="unit">${u}</span></div>
       <div class="pm-row"><label>沉头深度</label><input type="number" id="f-cbd" value="${toUserUnit(draft.counterboreDepth, units)}" step="0.5" min="0"/><span class="unit">${u}</span></div>
-      <div class="pm-row"><label>锥沉头径</label><input type="number" id="f-cs" value="${toUserUnit(draft.countersink, units)}" step="0.5" min="0"/><span class="unit">${u}</span></div>
-      <div class="pm-row"><label>锥沉头角</label><input type="number" id="f-csa" value="${draft.countersinkAngle}" step="1" min="1" max="179"/><span class="unit">°</span></div>
+      ` : ""}
+      ${normHoleType === "countersink" ? `<div class="pm-row"><label>锥沉头径</label><input type="number" id="f-cs" value="${toUserUnit(draft.countersink, units)}" step="0.5" min="0"/><span class="unit">${u}</span></div>
+      <div class="pm-row"><label>锥沉头角</label><input type="number" id="f-csa" value="${draft.countersinkAngle}" step="1" min="1" max="179"/><span class="unit">°</span></div>` : ""}
+      <div id="hole-preview" class="hole-preview" aria-live="polite"></div>
     `));
   } else if (draft.kind === "fillet" || draft.kind === "chamfer") {
     const isFillet = draft.kind === "fillet";
+    const chamferMode = draft.chamferType ?? "equal";
     const grp = makeGroupBox("f-edge", isFillet ? "圆角项目" : "倒角项目", `
       <div class="pm-selbox ${activeSlot === "edges" ? "active" : ""} ${draft.edges.length ? "populated" : ""}" data-slot="edges">
         <div class="pm-selbox-hd"><span>要${isFillet ? "圆角" : "倒角"}的边线 (${draft.edges.length})</span><button type="button" class="pm-selbox-clear" id="f-clear-edges">清除</button></div>
@@ -3139,11 +3441,20 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       </div>
       ${isFillet ? `
         <div class="pm-row"><label>半径</label><div class="pm-spin"><input type="number" id="f-rad" value="${toUserUnit(draft.radius, units)}" step="0.5" min="0.01"/><div class="pm-spin-btns"><button type="button" data-step="f-rad:0.5">▲</button><button type="button" data-step="f-rad:-0.5">▼</button></div></div><span class="unit">${u}</span></div>
-        <label class="pm-check"><input type="checkbox" id="f-tanprop" ${draft.tangentPropagation ?? true ? "checked" : ""}/>切线延伸</label>
       ` : `
-        <div class="pm-row"><label>距离</label><div class="pm-spin"><input type="number" id="f-dist" value="${toUserUnit(draft.distance, units)}" step="0.5" min="0.01"/><div class="pm-spin-btns"><button type="button" data-step="f-dist:0.5">▲</button><button type="button" data-step="f-dist:-0.5">▼</button></div></div><span class="unit">${u}</span></div>
-        <div class="pm-row"><label>角度</label><input type="number" id="f-cang" value="${draft.chamferAngle ?? 45}" step="5" min="1" max="89"/><span class="unit">°</span></div>
+        <div class="pm-row"><label for="f-cmode">倒角方式</label><select id="f-cmode">
+          <option value="equal" ${chamferMode === "equal" ? "selected" : ""}>等距</option>
+          <option value="angleDistance" ${chamferMode === "angleDistance" ? "selected" : ""}>距离-角度</option>
+          <option value="distanceDistance" ${chamferMode === "distanceDistance" ? "selected" : ""}>双距离</option>
+        </select></div>
+        <div class="pm-row"><label for="f-dist">${chamferMode === "distanceDistance" ? "距离 1" : "距离"}</label><div class="pm-spin"><input type="number" id="f-dist" value="${toUserUnit(draft.distance, units)}" step="0.5" min="0.01"/><div class="pm-spin-btns"><button type="button" data-step="f-dist:0.5">▲</button><button type="button" data-step="f-dist:-0.5">▼</button></div></div><span class="unit">${u}</span></div>
+        ${chamferMode === "angleDistance" ? `<div class="pm-row"><label for="f-cang">角度</label><input type="number" id="f-cang" value="${draft.chamferAngle ?? 45}" step="any" min="0" max="90"/><span class="unit">°</span></div>` : ""}
+        ${chamferMode === "distanceDistance" ? `<div class="pm-row"><label for="f-dist2">距离 2</label><input type="number" id="f-dist2" value="${toUserUnit(draft.distance2 ?? draft.distance,units)}" step="0.5" min="0.01"/><span class="unit">${u}</span></div>` : ""}
+        ${chamferMode !== "equal" ? `<label class="pm-check"><input type="checkbox" id="f-reverse" ${draft.reverse ? "checked" : ""}/>交换两侧</label>
+        <div class="pm-note">预览中高亮倒角面。整圈延伸时第一侧为端面，可交换两侧。</div>` : ""}
       `}
+      <label class="pm-check" title="对可识别的等截面圆角块或直槽，选一条端面边可处理完整相切外轮廓"><input type="checkbox" id="f-tanprop" ${draft.tangentPropagation ? "checked" : ""}/>切线延伸</label>
+      <div class="pm-note" id="detail-count" aria-live="polite"></div>
     `);
     body.appendChild(grp);
     grp.querySelector("#f-clear-edges")?.addEventListener("click", (e) => {
@@ -3185,16 +3496,15 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       <div class="pm-row"><label>间距 Y</label><input type="number" id="f-dy" value="${toUserUnit(draft.spacing.y, units)}" step="1"/><span class="unit">${u}</span></div>
       <div class="pm-row"><label>间距 Z</label><input type="number" id="f-dz" value="${toUserUnit(draft.spacing.z, units)}" step="1"/><span class="unit">${u}</span></div>
     `));
+  } else if (draft.kind === "pipe") {
+    renderPipeFields(body,snap,draft,units,handlers);
   } else if (draft.kind === "sweep") {
     body.appendChild(makeGroupBox("f-sweep", "轮廓与路径", `
       <div class="pm-row"><label>轮廓草图</label><select id="f-sketch">${sketchOptions || `<option value="">（无）</option>`}</select></div>
       <div class="pm-row"><label>路径草图</label><select id="f-path">${pathOptions || `<option value="">（无）</option>`}</select></div>
     `));
   } else if (draft.kind === "loft") {
-    body.appendChild(makeGroupBox("f-loft", "放样轮廓", `
-      <div class="pm-row"><label>轮廓 1</label><select id="f-sketch">${sketchOptions || `<option value="">（无）</option>`}</select></div>
-      <div class="pm-row"><label>轮廓 2</label><select id="f-second">${secondOptions || `<option value="">（无）</option>`}</select></div>
-    `));
+    renderSurfaceFields(body, snap, draft, units, handlers);
   } else if (draft.kind === "mirror") {
     body.appendChild(makeGroupBox("f-mirror", "镜像基准面与实体", `
       <div class="pm-row"><label>镜像面</label>
@@ -3241,18 +3551,41 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   });
 
   // Wire numeric inputs with unit conversion
-  const bindLinear = (id: string, key: keyof FeatureDraft) => {
+  const bindNumeric = (id: string, key: keyof FeatureDraft, linear = false) => {
     const el = body.querySelector<HTMLInputElement>(`#${id}`);
-    el?.addEventListener("change", () => handlers.update({ [key]: fromUserUnit(Number(el.value), units) } as Partial<FeatureDraft>));
+    el?.addEventListener("change", () => {
+      let value = Number(el.value);
+      if (linear) value = fromUserUnit(value, units);
+      const patch: Partial<FeatureDraft> = { [key]: value };
+      if (draft.kind === "hole" && key !== "depth") {
+        // Keep focus and the OK button in place even if change fires on blur.
+        if (value <= 0) Object.assign(patch, { [key]: -1 });
+        if (draft.holeStandard && draft[key] !== value) {
+          patch.holeStandard = "";
+          patch.holeSize = "";
+          const standard = body.querySelector<HTMLSelectElement>("#f-hstd");
+          if (standard) standard.value = "";
+          body.querySelector("#f-hsize")?.closest(".pm-row")?.remove();
+        }
+      }
+      // An omitted angle defaults to a full revolution in legacy files.
+      // A cleared field in the editor must instead fail validation.
+      if (draft.kind === "revolve" && (key === "angle" || key === "angle2") && value <= 0)
+        Object.assign(patch, { [key]: -1 });
+      if ((key === "chamferAngle" || key === "distance2") && value <= 0) Object.assign(patch, { [key]: -1 });
+      handlers.update(patch, ["hole","fillet","chamfer","shell","revolve"].includes(draft.kind));
+    });
   };
-  const bindRaw = (id: string, key: keyof FeatureDraft) => {
-    const el = body.querySelector<HTMLInputElement>(`#${id}`);
-    el?.addEventListener("change", () => handlers.update({ [key]: Number(el.value) } as Partial<FeatureDraft>));
-  };
+  const bindLinear = (id: string, key: keyof FeatureDraft) => bindNumeric(id, key, true);
+  const bindRaw = (id: string, key: keyof FeatureDraft) => bindNumeric(id, key);
   bindLinear("f-depth", "depth");
   bindLinear("f-depth2", "depth2");
   bindLinear("f-thin-t", "thinThickness");
+  body.querySelector<HTMLSelectElement>("#f-cmode")?.addEventListener("change", e => {
+    handlers.update({ chamferType: (e.target as HTMLSelectElement).value as FeatureDraft["chamferType"] });
+  });
   bindLinear("f-dist", "distance");
+  bindLinear("f-dist2", "distance2");
   bindLinear("f-rad", "radius");
   bindLinear("f-dia", "diameter");
   bindLinear("f-cb", "counterbore");
@@ -3260,6 +3593,15 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   bindLinear("f-cs", "countersink");
   bindLinear("f-thick", "thickness");
   bindRaw("f-angle", "angle");
+  bindRaw("f-angle2", "angle2");
+  body.querySelector<HTMLSelectElement>("#f-rev-mode")?.addEventListener("change", e => {
+    const mode = (e.target as HTMLSelectElement).value;
+    const splitFull = mode === "both" && draft.angle === 360;
+    handlers.update({endCondition:mode, midplane:mode==="midplane", both:mode==="both",
+      angle:splitFull ? 180 : draft.angle, angle2:splitFull ? 180 : draft.angle2 || 90});
+  });
+  body.querySelector<HTMLSelectElement>("#f-axis-line")?.addEventListener("change", e =>
+    handlers.update({axisEntityId:(e.target as HTMLSelectElement).value}));
   bindRaw("f-csa", "countersinkAngle");
   bindRaw("f-cang", "chamferAngle");
   bindRaw("f-count", "count");
@@ -3296,7 +3638,18 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   };
   checkbox("f-reverse", "reverse");
   checkbox("f-both", "both");
-  checkbox("f-through", "through");
+  body.querySelector<HTMLInputElement>("#f-through")?.addEventListener("change", e => {
+    const through = (e.target as HTMLInputElement).checked;
+    handlers.update({ through, endCondition: through ? "through" : "blind" });
+  });
+  body.querySelector<HTMLSelectElement>("#f-bottom")?.addEventListener("change", e => {
+    const mode = (e.target as HTMLSelectElement).value;
+    handlers.update({ drillPointAngle: mode === "legacy" ? undefined : mode === "flat" ? 0 : 118 });
+  });
+  body.querySelector<HTMLInputElement>("#f-tip")?.addEventListener("input", e => {
+    const tip = e.target as HTMLInputElement;
+    handlers.update({ drillPointAngle: tip.validity.valid && tip.value !== "" ? tip.valueAsNumber : -1 }, true);
+  });
   checkbox("f-merge", "merge");
   checkbox("f-thin-en", "thin");
   checkbox("f-tanprop", "tangentPropagation");
@@ -3312,16 +3665,15 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     });
   });
 
-  body.querySelector<HTMLSelectElement>("#f-sketch")?.addEventListener("change", (e) => handlers.update({ sketchId: (e.target as HTMLSelectElement).value }));
+  body.querySelector<HTMLSelectElement>("#f-sketch")?.addEventListener("change", (e) => handlers.update({ sketchId: (e.target as HTMLSelectElement).value, axisEntityId: "" }));
   body.querySelector<HTMLSelectElement>("#f-src")?.addEventListener("change", (e) => handlers.update({ sourceFeature: (e.target as HTMLSelectElement).value }));
   body.querySelector<HTMLSelectElement>("#f-path")?.addEventListener("change", (e) => handlers.update({ pathSketchId: (e.target as HTMLSelectElement).value }));
-  body.querySelector<HTMLSelectElement>("#f-second")?.addEventListener("change", (e) => handlers.update({ secondSketchId: (e.target as HTMLSelectElement).value }));
 
   body.querySelectorAll<HTMLButtonElement>("[data-op]").forEach((b) => {
     b.addEventListener("click", () => handlers.update({ op: b.dataset.op as "boss" | "cut" }));
   });
   body.querySelectorAll<HTMLButtonElement>("[data-axis]").forEach((b) => {
-    b.addEventListener("click", () => handlers.update({ axis: b.dataset.axis as "x" | "y" | "z" }));
+    b.addEventListener("click", () => handlers.update({ axis: b.dataset.axis as "x" | "y" | "z", axisEntityId: "" }));
   });
   body.querySelectorAll<HTMLButtonElement>("[data-mirror]").forEach((b) => {
     b.addEventListener("click", () => handlers.update({ mirrorPlane: b.dataset.mirror as "Front" | "Top" | "Right" }));
@@ -3394,6 +3746,8 @@ export function renderPlanePickPanel(host: HTMLElement, onPickPlane: (plane: "Fr
 }
 
 export interface MeasureResultUI {
+  position?: {x:number; y:number; z:number};
+  showCenter?: boolean;
   summary?: string;
   label?: string;
   distance?: number;
@@ -3408,14 +3762,17 @@ export interface MeasureResultUI {
 
 export function renderMeasurePanel(
   host: HTMLElement,
-  itemsLabel: string[],
+  rows: import("./measurement").MeasureRow[],
   result: MeasureResultUI | null,
   units: UnitSystem,
-  handlers: { clear(): void; close(): void },
+  handlers: { clear(): void; close(): void; changeMode(i:number, mode:string):void; remove(i:number):void },
+  notice = "",
+  error = "",
 ) {
   host.replaceChildren();
   const u = unitLabel(units);
   const summaryText = result?.summary ?? result?.label ?? "";
+  const area = result?.area === undefined ? undefined : result.area * UNIT_SCALE_FROM_MM[units] ** 2;
   const wrap = document.createElement("div");
   wrap.className = "property";
   wrap.innerHTML = `
@@ -3428,13 +3785,23 @@ export function renderMeasurePanel(
       </div>
     </div>
     <div class="pm-body">
-      <div class="pm-selbox ${itemsLabel.length < 2 ? "active" : "populated"}">
-        <div class="pm-selbox-hd"><span>测量选择 (${itemsLabel.length})</span><button type="button" class="pm-selbox-clear" id="m-clear">清除</button></div>
-        <div class="pm-chips">${itemsLabel.map((l) => `<span class="pm-chip">${escapeHTML(l)}</span>`).join("") || `<span class="pm-note">单击 1 个或 2 个面、边线、顶点或基准面</span>`}</div>
+      <div class="pm-selbox ${rows.length < 2 ? "active" : "populated"}">
+        <div class="pm-selbox-hd"><span>测量选择 (${rows.length})</span><button type="button" class="pm-selbox-clear" id="m-clear">清除</button></div>
+        ${rows.map(({label,mode,options}, i) => `
+          <div class="measure-row">
+            <span title="${escapeHTML(label)}">${escapeHTML(label)}</span>
+            ${options.length>1 ? `<select data-measure-mode="${i}" aria-label="对象 ${i+1} 的测量方式">
+              ${options.map(o => `<option value="${o.id}" ${mode === o.id ? "selected" : ""}>${o.label}</option>`).join("")}
+            </select>` : ""}
+            <button class="pm-selbox-clear" type="button" data-measure-remove="${i}" title="移除对象 ${i+1}">×</button>
+          </div>`).join("") || `<span class="pm-note">选择面、边线、顶点、参考点或基准面。</span>`}
       </div>
+      <div class="pm-note">${escapeHTML(notice)}平面、轴线和延长线按无限延伸计算。</div>
+      ${error ? `<div class="pm-msg-box" role="alert">${escapeHTML(error)}</div>` : ""}
       ${result ? `
         <div class="pm-msg-box info"><strong>${escapeHTML(summaryText)}</strong></div>
         <div class="pm-dims">
+          ${result.position ? (["x","y","z"] as const).map(k => `<span>${result.showCenter ? "圆心 " : ""}${k.toUpperCase()}</span><span>${toUserUnit(result.position![k],units)} ${u}</span>`).join("") : ""}
           ${result.distance !== undefined ? `<span>最短距离</span><span>${toUserUnit(result.distance, units)} ${u}</span>` : ""}
           ${result.dx !== undefined ? `<span>ΔX</span><span>${toUserUnit(result.dx, units)} ${u}</span>` : ""}
           ${result.dy !== undefined ? `<span>ΔY</span><span>${toUserUnit(result.dy, units)} ${u}</span>` : ""}
@@ -3442,12 +3809,16 @@ export function renderMeasurePanel(
           ${result.angle !== undefined ? `<span>夹角</span><span>${result.angle.toFixed(2)}°</span>` : ""}
           ${result.length !== undefined ? `<span>长度</span><span>${toUserUnit(result.length, units)} ${u}</span>` : ""}
           ${result.radius !== undefined ? `<span>半径</span><span>${toUserUnit(result.radius, units)} ${u}</span>` : ""}
-          ${result.area !== undefined ? `<span>面积</span><span>${result.area.toFixed(2)} mm²</span>` : ""}
+          ${result.area !== undefined ? `<span>网格面积</span><span>${Number(area!.toPrecision(7))} ${u}²</span>` : ""}
         </div>` : ""}
     </div>`;
   host.appendChild(wrap);
   wrap.querySelector("#pm-cancel")!.addEventListener("click", handlers.close);
   wrap.querySelector("#m-clear")!.addEventListener("click", handlers.clear);
+  wrap.querySelectorAll<HTMLSelectElement>("[data-measure-mode]").forEach(el =>
+    el.addEventListener("change", () => handlers.changeMode(Number(el.dataset.measureMode), el.value)));
+  wrap.querySelectorAll<HTMLButtonElement>("[data-measure-remove]").forEach(el =>
+    el.addEventListener("click", () => handlers.remove(Number(el.dataset.measureRemove))));
 }
 
 export interface MassResultUI {
@@ -3498,12 +3869,22 @@ export interface CheckGeometryResultUI {
 export function renderProfileReport(host: HTMLElement, report: ProfileReport,
   onSelect: (issue: ProfileIssue) => void, onClose: () => void) {
   const issues = report.issues ?? [];
+  const exact = report.exact;
   host.innerHTML = `<div class="property">
     <div class="pm-head"><div class="pm-title-row"><strong>检查草图</strong>
       <button type="button" class="iconbtn cancel" id="pm-cancel" title="关闭 (Esc)">✕</button></div></div>
     <div class="pm-body">
       <div class="pm-msg-box ${report.extrudable && !issues.length ? "info" : ""}">${escapeHTML(report.summary)}</div>
-      <p class="pm-note">按普通拉伸的轮廓提取规则检查，曲线按采样线段判断。构造线和孤立点不参与检查。</p>
+      <p class="pm-note">普通拉伸按采样轮廓检查，忽略构造线和孤立点。</p>
+      ${exact ? `<div id="profile-exact" class="pm-msg-box ${exact.eligible ? "info" : ""}">
+        <strong>精确截面 · ${exact.eligible ? "可构面" : "不可构面"}</strong>
+        ${exact.eligible ? `<div class="pm-dims">
+          <span>净面积</span><span>${Number((exact.area ?? 0).toPrecision(9))} mm²</span>
+          <span>闭合环</span><span>${exact.loops ?? 0}</span>
+          ${exact.cubics ? `<span>三次曲线段</span><span>${exact.cubics}</span>` : ""}
+          </div>${exact.maxJoinGap ? `<small>构面时将接合端点，最大间隙 ${Number(exact.maxJoinGap.toPrecision(4))} mm。草图坐标保留。</small>` : ""}` :
+          `<p>${escapeHTML(exact.error ?? "")}</p>`}
+      </div><p class="pm-note">只检查截面。完整零件可用“精确几何”验证。</p>` : ""}
       ${issues.some(i => i.entityIds?.length) ? '<p class="pm-note">单击问题可编辑草图并选中相关图元。</p>' : ""}
       <div class="profile-issues">${issues.map((issue, i) => `
         <button type="button" data-issue="${i}" class="${issue.severity === "error" ? "error" : "warning"}"

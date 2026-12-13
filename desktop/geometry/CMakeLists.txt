@@ -5,13 +5,24 @@ find_package(OpenCASCADE 7.9.3 EXACT CONFIG REQUIRED)
 set(bridge "${CMAKE_CURRENT_LIST_DIR}/../../Geometry")
 add_executable(opensolid-occt
     worker.cpp
+    step_writer.cpp
+    assembly.cpp
+    assembly_read.cpp
+    assembly_style.cpp
+    assembly_material.cpp
+    operations.cpp
+    detail.cpp
+    shell.cpp
+    surfaces.cpp
+    pipe.cpp
+    spline.cpp
     "${bridge}/src/GeometryBridge.cpp"
     "${bridge}/src/GeometryDataExchange.cpp")
 target_compile_features(opensolid-occt PRIVATE cxx_std_17)
 target_include_directories(opensolid-occt PRIVATE "${bridge}/include")
 target_include_directories(opensolid-occt SYSTEM PRIVATE "${OpenCASCADE_INCLUDE_DIR}")
-target_link_libraries(opensolid-occt PRIVATE TKDESTEP TKDEIGES TKXSBase TKDE TKBool TKBO
-    TKPrim TKMesh TKTopAlgo TKGeomAlgo TKShHealing TKBRep TKGeomBase TKG3d TKG2d TKMath TKernel)
+target_link_libraries(opensolid-occt PRIVATE TKDESTEP TKXCAF TKCAF TKLCAF TKCDF TKDEIGES TKXSBase TKDE TKBool TKBO
+    TKFillet TKOffset TKPrim TKMesh TKTopAlgo TKGeomAlgo TKShHealing TKBRep TKGeomBase TKG3d TKG2d TKMath TKernel)
 if(MSVC)
     target_compile_options(opensolid-occt PRIVATE /utf-8 /EHsc)
     target_compile_definitions(opensolid-occt PRIVATE NOMINMAX _USE_MATH_DEFINES)
@@ -19,7 +30,10 @@ else()
     target_compile_options(opensolid-occt PRIVATE -Wall -Wextra)
 endif()
 if(APPLE)
-    set_target_properties(opensolid-occt PROPERTIES INSTALL_RPATH "@loader_path")
+    # Link with the final rpath. Reinstalling a signed, already staged
+    # executable must not attempt to replace its old build paths again.
+    set_target_properties(opensolid-occt PROPERTIES
+        BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "@loader_path")
 elseif(UNIX)
     # The bundled OCCT libraries depend on siblings in this same directory.
     target_link_options(opensolid-occt PRIVATE "-Wl,--disable-new-dtags")

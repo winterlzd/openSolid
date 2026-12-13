@@ -28,12 +28,35 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 	status, err := w.Page().EvalContext(ctx, `
 		(() => {
 			const canvas = document.getElementById("canvas");
+			const stage = document.getElementById("drawing-stage");
+			const svg = stage && !stage.hidden && stage.querySelector("svg .drw-sheet-bg");
+			const state = svg ? stage.dataset : canvas?.dataset;
+			const count = selector => document.querySelectorAll(selector).length;
 			return {
-				renderer: canvas?.dataset.renderer || "loading",
-				width: canvas?.width || 0, height: canvas?.height || 0,
-				revision: Number(canvas?.dataset.revision || 0),
-				docId: canvas?.dataset.doc || "",
-				features: document.querySelectorAll('#panel-tree .node[data-kind="feature"]').length
+				renderer: svg ? "svg" : state?.renderer || "loading",
+				docType: svg ? "drawing" : state?.kind || "",
+				boot: document.documentElement.dataset.boot || "loading",
+				visible: !document.hidden,
+				width: svg ? stage.clientWidth : canvas?.width || 0,
+				height: svg ? stage.clientHeight : canvas?.height || 0,
+				revision: Number(state?.revision || 0),
+                visibleSurfaces: Number(state?.surfaces || 0),
+				docId: state?.doc || "",
+				features: count('#panel-tree .node[data-kind="feature"]'),
+				datumPoints: count('.datum-marker.point:not(.trial)'),
+                datumFrames: count('.datum-marker.frame:not(.trial)'),
+                modelDimensions: count('.pmi-label:not(.trial)'),
+                sketchCorners: count('#panel-props [data-restore-corner]'),
+                cornerDimensions: count('#panel-props [data-corner-dimension]'),
+                sketchIssues: Number(document.getElementById("sk-diagnose")?.dataset.issues || 0),
+                sketchDimensions: count('#panel-props [data-toggle-dimension]'),
+                components: count('#panel-tree .node[data-kind="component"]'),
+                assemblyLeaves: Number(state?.assemblyLeaves || 0),
+				mates: count('#panel-tree .node[data-kind="mate"]'),
+				views: count('#drawing-stage .drw-view'),
+				dimensions: count('#drawing-stage .drw-dimension'),
+				controls: count('#drawing-stage .drw-control'),
+				finishes: count('#drawing-stage .drw-control[data-finish]')
 			};
 		})()
 	`)
@@ -41,7 +64,7 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 		info["viewport"] = "pending"
 	} else if frame, ok := status.(map[string]any); ok {
 		info["viewport"] = frame["renderer"]
-		for _, key := range []string{"width", "height", "revision", "docId", "features"} {
+		for _, key := range []string{"width", "height", "revision", "docId", "docType", "visible", "boot", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions", "components", "assemblyLeaves", "mates", "views", "dimensions", "controls", "finishes"} {
 			info[key] = frame[key]
 		}
 	}

@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
+	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 	"github.com/winterlzd/openSolid/desktop/internal/mcp"
 )
 
@@ -24,7 +27,7 @@ type mcpPlaneSpec struct {
 }
 
 type mcpProfileSpec struct {
-	Kind      string           `json:"kind"` // rect|circle|polygon|slot|ellipse|polyline|arc|spline
+	Kind      string           `json:"kind"` // rect|circle|polygon|slot|ellipse|polyline|line|arc|spline|chain
 	Center    []float64        `json:"center,omitempty"`
 	Width     float64          `json:"width,omitempty"`
 	Height    float64          `json:"height,omitempty"`
@@ -49,6 +52,7 @@ type mcpProfileSpec struct {
 	CW        bool             `json:"cw,omitempty"`
 	Closed    *bool            `json:"closed,omitempty"`
 	Holes     []mcpProfileSpec `json:"holes,omitempty"`
+	Segments  []mcpProfileSpec `json:"segments,omitempty"`
 }
 
 type mcpLoftSectionSpec struct {
@@ -96,6 +100,7 @@ type mcpPrimitiveArgs struct {
 }
 
 type mcpFeatureArgs struct {
+	Sheet            *cad.SheetSpec       `json:"sheet,omitempty"`
 	Kind             string               `json:"kind"`
 	Op               string               `json:"op,omitempty"`
 	SketchID         string               `json:"sketchId,omitempty"`
@@ -109,8 +114,10 @@ type mcpFeatureArgs struct {
 	Profile          *mcpProfileSpec      `json:"profile,omitempty"`
 	Holes            []mcpProfileSpec     `json:"holes,omitempty"`
 	Profiles         []mcpLoftSectionSpec `json:"profiles,omitempty"`
+	Ruled            bool                 `json:"ruled,omitempty"`
 	ProfileSketchIDs []string             `json:"profileSketchIds,omitempty"`
 	SecondSketchID   string               `json:"secondSketchId,omitempty"`
+	BendRadius       float64              `json:"bendRadius,omitempty"`
 	PathSketchID     string               `json:"pathSketchId,omitempty"`
 	PathPlane        string               `json:"pathPlane,omitempty"`
 	PathOffset       float64              `json:"pathOffset,omitempty"`
@@ -143,8 +150,12 @@ type mcpFeatureArgs struct {
 	CounterboreDepth float64              `json:"counterboreDepth,omitempty"`
 	Countersink      float64              `json:"countersink,omitempty"`
 	CountersinkAngle float64              `json:"countersinkAngle,omitempty"`
+	DrillPointAngle  *float64             `json:"drillPointAngle,omitempty"`
 	Radius           float64              `json:"radius,omitempty"`
 	Distance         float64              `json:"distance,omitempty"`
+	TangentProp      bool                 `json:"tangentProp,omitempty"`
+	ChamferAngle     float64              `json:"chamferAngle,omitempty"`
+	ShellOutward     bool                 `json:"shellOutward,omitempty"`
 	Distance2        float64              `json:"distance2,omitempty"`
 	EdgeTopoIDs      []string             `json:"edgeTopoIds,omitempty"`
 	EdgeFilter       string               `json:"edgeFilter,omitempty"`
@@ -444,11 +455,23 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		if err := json.Unmarshal(payload, &f); err != nil {
 			return "", err
 		}
-		if f.SketchID == "$last" {
+		if f.SourceFeature == "$last" {
+			if len(t.partDoc.Features) == 0 {
+				return "", fmt.Errorf("没有可引用的前一特征")
+			}
+			f.SourceFeature = t.partDoc.Features[len(t.partDoc.Features)-1].ID
+		}
+		if f.SketchID == "$last" || f.PathSketchID == "$last" {
 			if len(t.partDoc.Sketches) == 0 {
 				return "", fmt.Errorf("没有可使用的最近草图")
 			}
-			f.SketchID = t.partDoc.Sketches[len(t.partDoc.Sketches)-1].ID
+			last := t.partDoc.Sketches[len(t.partDoc.Sketches)-1].ID
+			if f.SketchID == "$last" {
+				f.SketchID = last
+			}
+			if f.PathSketchID == "$last" {
+				f.PathSketchID = last
+			}
 		}
 		return a.execFeatureLocked(t, f)
 	case "ref_geom":
@@ -491,10 +514,15 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		}
 		t.partDoc, t.partBuild = doc, build
 		return doc.Design.ActiveID, nil
+	case "pmi":
+		return a.execManageFeatureLocked(t, mcpManageFeatureArgs{Action: "pmi", Params: payload})
 	case "manage_feature":
 		var m mcpManageFeatureArgs
 		if err := json.Unmarshal(payload, &m); err != nil {
 			return "", err
+		}
+		if m.FeatureID == "$last" && len(t.partDoc.Features) > 0 {
+			m.FeatureID = t.partDoc.Features[len(t.partDoc.Features)-1].ID
 		}
 		return a.execManageFeatureLocked(t, m)
 	case "sketch":
@@ -525,7 +553,7 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		}
 		return a.execSketchLocked(t, sk)
 	default:
-		return "", fmt.Errorf("unknown batch op type %q (expected primitive|feature|ref_geom|manage_feature|sketch|configure)", opType)
+		return "", fmt.Errorf("unknown batch op type %q (expected primitive|feature|ref_geom|manage_feature|pmi|sketch|configure)", opType)
 	}
 }
 
@@ -597,11 +625,21 @@ func (a *mcpAdapter) resolvePlaneLocked(t *docTab, spec mcpPlaneSpec) (cad.Plane
 	}
 
 	// 4. Named plane, refPlane, or faceTopoId passed in Plane field
-	pName := strings.TrimSpace(spec.Plane)
+	pName := datumAlias(t.partDoc, strings.TrimSpace(spec.Plane))
 	if pName == "" {
 		pName = "Top"
 	}
 
+	if f := t.partDoc.RefFrameByID(pName); f != nil {
+		pl, err := t.partDoc.ResolveFrame(t.partBuild, pName)
+		if err != nil {
+			return cad.Plane{}, "", nil, err
+		}
+		if len(spec.Origin) != 0 || spec.Offset != 0 {
+			return cad.Plane{}, "", nil, fmt.Errorf("坐标系草图使用其 XY 平面，不能同时指定 origin 或 offset")
+		}
+		return pl, f.Name + " · XY", &cad.SupportRef{Kind: "refFrame", ID: f.ID}, nil
+	}
 	if rp := a.svc.findRefPlane(pName); rp != nil {
 		pl := rp.Plane
 		sup := &cad.SupportRef{Kind: "refPlane", ID: rp.ID}
@@ -630,7 +668,7 @@ func (a *mcpAdapter) resolvePlaneLocked(t *docTab, spec mcpPlaneSpec) (cad.Plane
 	case "right", "yz", "右视基准面":
 		pl, stdID, label = cad.PlaneYZ(), "Right", "右视基准面"
 	default:
-		return cad.Plane{}, "", nil, fmt.Errorf("unknown plane %q (use front|top|right|<refPlaneId> or faceTopoId)", pName)
+		return cad.Plane{}, "", nil, fmt.Errorf("unknown plane %q (use front|top|right|<refPlaneId>|<frameId> or faceTopoId)", pName)
 	}
 	sup := &cad.SupportRef{Kind: "standard", ID: stdID}
 	pl = applyPlaneOverrides(pl, label, sup, spec)
@@ -677,8 +715,41 @@ func createHiddenSketch(doc *cad.Document, name, support string, supRef *cad.Sup
 func populateProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error {
 	kind := strings.ToLower(strings.TrimSpace(p.Kind))
 	center := parseVec2(p.Center)
+	first := len(sk.Entities)
+	pair := func(v []float64) bool {
+		return len(v) == 2 && !math.IsNaN(v[0]) && !math.IsInf(v[0], 0) && !math.IsNaN(v[1]) && !math.IsInf(v[1], 0)
+	}
+	if kind != "chain" && len(p.Segments) > 0 {
+		return fmt.Errorf("segments 仅适用于 chain 轮廓")
+	}
 
 	switch kind {
+	case "chain":
+		if len(p.Segments) < 2 || len(p.Segments) > 2048 || (p.Closed != nil && !*p.Closed) {
+			return fmt.Errorf("chain 需要 2 到 2048 个图元组成闭合轮廓")
+		}
+		for i, seg := range p.Segments {
+			switch strings.ToLower(strings.TrimSpace(seg.Kind)) {
+			case "line", "arc", "polyline", "spline":
+			default:
+				return fmt.Errorf("segments[%d] 仅支持 line、arc、polyline 或 spline", i)
+			}
+			if len(seg.Holes) > 0 || (seg.Closed != nil && *seg.Closed) {
+				return fmt.Errorf("segments[%d] 必须为开放图元，孔请放在外层 holes", i)
+			}
+			open := false
+			seg.Closed = &open
+			if err := populateProfile(doc, sk, seg); err != nil {
+				return fmt.Errorf("segments[%d]: %w", i, err)
+			}
+		}
+	case "line":
+		if !pair(p.A) || !pair(p.B) || parseVec2(p.A).Dist(parseVec2(p.B)) < 1e-7 {
+			return fmt.Errorf("line 需要两个不同的二维端点 a 和 b")
+		}
+		sk.Entities = append(sk.Entities, &cad.Entity{ID: doc.NewID("e"), Kind: cad.EntityLine,
+			Pts: []cad.Vec2{parseVec2(p.A), parseVec2(p.B)}})
+
 	case "rect", "rectangle":
 		var a, b cad.Vec2
 		if p.X1 != nil && p.Y1 != nil && p.X2 != nil && p.Y2 != nil {
@@ -791,6 +862,9 @@ func populateProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error 
 		}
 		pts := make([]cad.Vec2, len(p.Points))
 		for i, rawPt := range p.Points {
+			if !pair(rawPt) {
+				return fmt.Errorf("polyline.points[%d] 需要二维坐标", i)
+			}
 			pts[i] = parseVec2(rawPt)
 		}
 		closed := len(pts) >= 3
@@ -820,7 +894,7 @@ func populateProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error 
 		}
 
 	case "arc":
-		if len(p.Center) < 2 || len(p.Start) < 2 || len(p.End) < 2 {
+		if !pair(p.Center) || !pair(p.Start) || !pair(p.End) {
 			return fmt.Errorf("arc profile requires center, start, and end")
 		}
 		sk.Entities = append(sk.Entities, &cad.Entity{
@@ -836,11 +910,17 @@ func populateProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error 
 		}
 		pts := make([]cad.Vec2, len(p.Points))
 		for i, rawPt := range p.Points {
+			if !pair(rawPt) {
+				return fmt.Errorf("spline.points[%d] 需要二维坐标", i)
+			}
 			pts[i] = parseVec2(rawPt)
 		}
-		closed := false
-		if p.Closed != nil {
-			closed = *p.Closed
+		closed := p.Closed != nil && *p.Closed
+		if closed && pts[0] == pts[len(pts)-1] {
+			pts = pts[:len(pts)-1]
+		}
+		if _, err := cad.SplineBezierSpans(pts, closed); err != nil {
+			return err
 		}
 		sk.Entities = append(sk.Entities, &cad.Entity{
 			ID:     doc.NewID("e"),
@@ -850,12 +930,42 @@ func populateProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error 
 		})
 
 	default:
-		return fmt.Errorf("unsupported profile kind %q (expected rect|circle|polygon|slot|ellipse|polyline|arc|spline)", p.Kind)
+		return fmt.Errorf("unsupported profile kind %q (expected rect|circle|polygon|slot|ellipse|polyline|line|arc|spline|chain)", p.Kind)
 	}
 
+	checkLoop := kind == "chain" || (kind == "spline" && p.Closed != nil && *p.Closed)
+	// Inline holes have declared ownership. A surrounding "hole" must
+	// never silently swap places with the intended outside contour.
+	for _, h := range p.Holes {
+		if strings.EqualFold(strings.TrimSpace(h.Kind), "spline") || strings.EqualFold(strings.TrimSpace(h.Kind), "chain") {
+			checkLoop = true
+		}
+	}
+	var outerArea float64
+	if checkLoop {
+		section := cad.Sketch{Entities: sk.Entities[first:]}
+		info := section.ExactProfile()
+		outerArea = info.Area
+		if !info.Eligible || info.Loops != 1 {
+			return fmt.Errorf("%s 需要一个无自交的闭合环 %s", kind, info.Error)
+		}
+	}
 	for i, h := range p.Holes {
+		start := len(sk.Entities)
 		if err := populateProfile(doc, sk, h); err != nil {
 			return fmt.Errorf("hole[%d]: %w", i, err)
+		}
+		if checkLoop {
+			hole := cad.Sketch{Entities: sk.Entities[start:]}
+			if info := hole.ExactProfile(); !info.Eligible || info.Loops != 1 || info.Area >= outerArea {
+				return fmt.Errorf("hole[%d] 需要位于外环内的单个闭合孔 %s", i, info.Error)
+			}
+		}
+	}
+	if checkLoop && len(p.Holes) > 0 {
+		section := cad.Sketch{Entities: sk.Entities[first:]}
+		if info := section.ExactProfile(); !info.Eligible || info.Loops != 1+len(p.Holes) {
+			return fmt.Errorf("%s 内孔需要各自闭合且互不相交 %s", kind, info.Error)
 		}
 	}
 	return nil
@@ -1160,12 +1270,58 @@ func (a *mcpAdapter) execPrimitiveLocked(t *docTab, args mcpPrimitiveArgs) (stri
 
 // --- Sketchless / Parametric Feature Execution ---
 
+func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
+	// The table is an alternative to a field patch, never a server-side
+	// filename. The same validation applies inside an atomic build_part.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	if data, present := fields["bendCSV"]; present {
+		if len(fields) != 1 || cur.Sheet == nil {
+			return fmt.Errorf("bendCSV 只能单独用于更新钣金基体")
+		}
+		var text string
+		if err := json.Unmarshal(data, &text); err != nil {
+			return err
+		}
+		rules, err := cur.Sheet.ReadBendRulesCSV(strings.NewReader(text))
+		if err != nil {
+			return err
+		}
+		cur.Sheet.BendRules = rules
+		return nil
+	}
+	if cur.Kind == string(cad.FeatRevolve) {
+		// GetFeature returns both the mode and its derived flags. A sparse
+		// edit must not reactivate the previous mode from the unedited copy.
+		switch {
+		case fields["endCondition"] != nil:
+			cur.Both, cur.Midplane = false, false
+		case fields["midplane"] != nil || fields["both"] != nil:
+			cur.EndCondition = ""
+			if string(fields["midplane"]) == "true" {
+				cur.Both = false
+			}
+			if string(fields["both"]) == "true" {
+				cur.Midplane = false
+			}
+		}
+		if fields["axis"] != nil && fields["axisEntityId"] == nil {
+			cur.AxisEntityID = ""
+		}
+	}
+	return json.Unmarshal(raw, cur)
+}
+
 func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, error) {
 	doc := t.partDoc
 	kind := cad.FeatureKind(strings.TrimSpace(args.Kind))
 	op := strings.ToLower(strings.TrimSpace(args.Op))
 	if op == "" {
 		switch kind {
+		case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim:
+			op = "surface"
 		case cad.FeatHole, cad.FeatFillet, cad.FeatChamfer:
 			op = "cut"
 		default:
@@ -1207,6 +1363,16 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		if err := populateProfile(doc, sk, cp); err != nil {
 			return "", err
 		}
+		if (kind == cad.FeatExtrude || kind == cad.FeatRevolve) && !args.Thin {
+			for _, e := range sk.Entities {
+				if e.Kind == cad.EntitySpline {
+					if info := sk.ExactProfile(); !info.Eligible {
+						return "", fmt.Errorf("样条截面无效 %s", info.Error)
+					}
+					break
+				}
+			}
+		}
 		return sk.ID, nil
 	}
 
@@ -1245,6 +1411,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		CounterboreDepth: args.CounterboreDepth,
 		Countersink:      args.Countersink,
 		CountersinkAngle: args.CountersinkAngle,
+		DrillPointAngle:  args.DrillPointAngle,
 		HoleStandard:     args.Standard,
 		HoleSize:         args.Size,
 		HoleType:         args.HoleType,
@@ -1255,10 +1422,15 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		Spacing2:         parseVec3(args.Spacing2),
 		Distance:         args.Distance,
 		Distance2:        args.Distance2,
+		TangentProp:      args.TangentProp,
+		ChamferAngle:     args.ChamferAngle,
+		ShellOutward:     args.ShellOutward,
 		Radius:           args.Radius,
 		Thickness:        args.Thickness,
+		BendRadius:       args.BendRadius,
 		PathSketchID:     args.PathSketchID,
 		SecondSketchID:   args.SecondSketchID,
+		Ruled:            args.Ruled,
 		ProfileSketchIDs: append([]string{}, args.ProfileSketchIDs...),
 		TwistDeg:         args.TwistDeg,
 		MirrorPlane:      normalizePlaneArg(args.MirrorPlane),
@@ -1272,8 +1444,44 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		bodyIdx = *args.BodyIndex
 	}
 
+	if kind == cad.FeatThicken {
+		if args.Merge == nil {
+			in.Merge = false
+		}
+		if args.Profile != nil || args.PathProfile != nil || len(args.Profiles) > 0 || len(args.Holes) > 0 || args.Sheet != nil ||
+			args.FaceTopoID != "" || args.FaceIndex != nil || args.Plane != "" || args.Offset != 0 || len(args.Normal) != 0 || len(args.Origin) != 0 {
+			return "", fmt.Errorf("加厚请指定 sourceFeature 和 thickness，无需另建轮廓或基准面")
+		}
+	}
+	if kind.IsSurface() {
+		if len(args.Holes) != 0 || args.Sheet != nil || args.PathProfile != nil || args.Profile != nil && len(args.Profile.Holes) > 0 {
+			return "", fmt.Errorf("曲面每个截面需要一条连续草图曲线")
+		}
+		if kind == cad.FeatSurfaceLoft && args.Profile != nil || kind != cad.FeatSurfaceLoft && len(args.Profiles) > 0 ||
+			kind == cad.FeatSurfaceExtrude && args.Profile != nil && args.SketchID != "" {
+			return "", fmt.Errorf("请勿混用轮廓和多个截面")
+		}
+	}
 	switch kind {
-	case cad.FeatExtrude:
+	case cad.FeatThicken:
+		if in.SourceFeature == "" || in.Thickness <= 0 {
+			return "", fmt.Errorf("加厚需要源曲面和正厚度")
+		}
+	case cad.FeatSurfaceTrim:
+		if args.Profile != nil || args.FaceTopoID != "" || args.FaceIndex != nil || len(args.Normal) > 0 || len(args.Origin) > 0 {
+			return "", fmt.Errorf("请使用标准或自建基准面剪裁")
+		}
+		in.TrimPlane = datumAlias(doc, normalizePlaneArg(args.Plane))
+		in.TrimOffset = args.Offset
+	case cad.FeatSheet:
+		if args.Profile != nil || args.SketchID != "" || args.FaceTopoID != "" || args.Plane != "" && normalizePlaneArg(args.Plane) != "Front" || len(args.Origin) > 0 || len(args.Normal) > 0 || args.Offset != 0 || len(args.Holes) > 0 {
+			return "", fmt.Errorf("钣金基体直接使用前视面，不需要草图、偏移或额外轮廓")
+		}
+		in.Sheet = args.Sheet.Copy()
+	case cad.FeatExtrude, cad.FeatSurfaceExtrude:
+		if kind == cad.FeatSurfaceExtrude && in.Depth2 != 0 {
+			in.Both = true
+		}
 		if in.EndCondition == "" {
 			if in.Through {
 				in.EndCondition = "through"
@@ -1309,15 +1517,26 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		}
 		in.SketchID = skID
 
-	case cad.FeatSweep:
-		skID, err := ensureSketch(args.Profile, args.Holes, planeSpec)
-		if err != nil {
-			return "", err
+	case cad.FeatSweep, cad.FeatPipe:
+		if kind == cad.FeatSweep {
+			skID, err := ensureSketch(args.Profile, args.Holes, planeSpec)
+			if err != nil {
+				return "", err
+			}
+			in.SketchID = skID
+		} else {
+			if args.Profile != nil || len(args.Holes) > 0 || len(args.Profiles) > 0 || args.Sheet != nil || args.PathProfile != nil && len(args.PathProfile.Holes) > 0 ||
+				args.Plane != "" || args.Offset != 0 || args.FaceTopoID != "" || args.FaceIndex != nil || len(args.Origin) != 0 || len(args.Normal) != 0 ||
+				args.PathSketchID != "" && (args.PathProfile != nil || args.PathPlane != "" || args.PathOffset != 0) {
+				return "", fmt.Errorf("圆形扫描请指定 pathSketchId 或 pathProfile（可带 pathPlane、pathOffset），无需另选截面或基准面")
+			}
+			if args.Diameter != 0 {
+				return "", fmt.Errorf("请使用 radius 指定扫描外半径")
+			}
 		}
-		in.SketchID = skID
 		if in.PathSketchID == "" {
 			if args.PathProfile == nil {
-				return "", fmt.Errorf("sweep requires pathSketchId or inline pathProfile")
+				return "", fmt.Errorf("%s 需要 pathSketchId 或内联 pathProfile", kind)
 			}
 			pathPlaneName := args.PathPlane
 			if pathPlaneName == "" {
@@ -1347,7 +1566,13 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			in.PathSketchID = psk.ID
 		}
 
-	case cad.FeatLoft:
+	case cad.FeatLoft, cad.FeatSurfaceLoft:
+		if args.Ruled && (args.Profile != nil || args.PathProfile != nil || args.Sheet != nil || len(args.Holes) > 0) {
+			return "", fmt.Errorf("直纹实体放样需要 profiles 或有序 profileSketchIds")
+		}
+		if (kind == cad.FeatSurfaceLoft || args.Ruled) && len(args.Profiles) > 0 && (len(args.Profiles) > 16 || args.SketchID != "" || args.SecondSketchID != "" || len(args.ProfileSketchIDs) > 0) {
+			return "", fmt.Errorf("请提供 2 到 16 个内联截面或一组截面草图")
+		}
 		if len(in.ProfileSketchIDs) < 2 && (in.SketchID == "" || in.SecondSketchID == "") {
 			if len(args.Profiles) < 2 {
 				return "", fmt.Errorf("loft requires at least 2 profileSketchIds or inline profiles")
@@ -1740,15 +1965,27 @@ func buildBoundsForIdx(bodies []*cad.Mesh, bodyIdx int) (cad.Vec3, cad.Vec3) {
 
 // Return only the measured values and sheet references. Keep projection data,
 // geometric lineage and per-body tessellation internal to the modeling service.
-func compactDimensions(sh *cad.DrawingSheet, viewID, dimensionID string) []map[string]any {
+func compactDimensions(sh *cad.DrawingSheet, build *cad.DrawingBuildResult, viewID, dimensionID string) []map[string]any {
 	out := make([]map[string]any, 0)
 	for _, d := range sh.Dimensions {
 		if d == nil || (viewID != "" && d.ViewID != viewID) || (dimensionID != "" && d.ID != dimensionID) {
 			continue
 		}
 		info := map[string]any{"id": d.ID, "viewId": d.ViewID, "kind": d.Kind, "status": d.Status}
+		if d.Link != nil && d.Link.ModelID != "" {
+			info["modelId"] = d.Link.ModelID
+		}
+		if d.Limits != nil {
+			info["limits"] = d.Limits.Copy()
+		}
 		if d.Status != "dangling" {
 			info["value"] = round4(d.Value)
+			info["pos"] = vec2Arr(sh.LayoutDimension(d, build).Anchor)
+			if err := d.ValidateTolerance(); err != nil {
+				info["error"] = err.Error()
+			} else {
+				info["label"] = d.DimensionLabel()
+			}
 		}
 		out = append(out, info)
 	}
@@ -1833,13 +2070,819 @@ func compactBOM(sh *cad.DrawingSheet) []map[string]any {
 	for _, table := range sh.BOMTables {
 		rows := []map[string]any{}
 		for _, row := range table.Rows {
-			item := map[string]any{"item": row.ItemNo, "partName": row.PartName, "qty": row.Quantity, "kgEach": round4(row.MassKg), "material": row.Material}
+			item := map[string]any{"item": row.ItemNo, "partName": row.PartName, "qty": row.Quantity, "kgEach": round4(row.MassKg)}
+			addPropertyText(item, "material", row.Material, false)
+			addPropertyText(item, "description", row.Description, false)
 			if row.ConfigurationID != "" {
 				item["configurationId"] = row.ConfigurationID
 			}
 			rows = append(rows, item)
 		}
-		out = append(out, map[string]any{"viewId": table.ViewID, "rows": rows})
+		layout := table.Layout()
+		info := map[string]any{"id": table.ID, "viewId": table.ViewID, "rows": rows, "width": layout.Width, "height": layout.Height}
+		if table.OutsideFrame(sh, layout) {
+			info["outsideFrame"] = true
+		}
+		out = append(out, info)
 	}
 	return out
+}
+
+func compactDriveResult(snap Snapshot, id string) map[string]any {
+	out := map[string]any{"docId": snap.DocID, "revision": snap.Revision, "mateId": id}
+	if snap.Assembly != nil {
+		for _, m := range snap.Assembly.Mates {
+			if m.ID == id && m.Limit != nil {
+				out["limit"] = m.Limit
+				break
+			}
+			if m.ID == id && m.Drive != nil {
+				out["drive"] = m.Drive
+				break
+			}
+		}
+	}
+	return out
+}
+
+// Runtime diagnostics only cover the active surface. Do not report counters
+// from a hidden tree or a drawing that is still cached behind a part.
+func compactRuntimeInfo(info map[string]any) map[string]any {
+	out := make(map[string]any, 12)
+	keys := []string{"platform", "arch", "occt", "viewport", "boot", "visible", "width", "height", "revision", "docId", "docType"}
+	switch info["docType"] {
+	case "drawing":
+		keys = append(keys, "views", "dimensions", "controls", "finishes")
+	case "assembly":
+		keys = append(keys, "components", "assemblyLeaves", "mates")
+	case "part":
+		keys = append(keys, "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions")
+	}
+	for _, key := range keys {
+		if v, ok := info[key]; ok && v != nil {
+			out[key] = v
+		}
+	}
+	return out
+}
+
+// $1, $2, ... are positions in the active sketch, including construction
+// geometry. They let a single atomic batch address a freshly added profile.
+func resolveSketchArgs(sk *cad.Sketch, args *mcpSketchArgs) error {
+	if sk == nil {
+		return fmt.Errorf("请先编辑草图")
+	}
+	var ids []*string
+	addRefs := func(refs []string) {
+		for i := range refs {
+			ids = append(ids, &refs[i])
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "fillet", "chamfer":
+		ids = append(ids, &args.IDA, &args.IDB)
+	case "add_dimension":
+		if d := args.Dimension; d != nil {
+			ids = append(ids, &d.A.Entity, &d.B.Entity)
+			addRefs(d.Refs)
+		}
+	case "add_relation":
+		if r := args.Relation; r != nil {
+			ids = append(ids, &r.A.Entity, &r.B.Entity)
+			for i := range r.Points {
+				ids = append(ids, &r.Points[i].Entity)
+			}
+			addRefs(r.Refs)
+		}
+	}
+	for _, id := range ids {
+		if *id == "" {
+			continue
+		}
+		if index, ok := strings.CutPrefix(*id, "$"); ok {
+			n, err := strconv.Atoi(index)
+			if err != nil || n < 1 || n > len(sk.Entities) {
+				return fmt.Errorf("草图图元序号 %q 超出范围", *id)
+			}
+			*id = sk.Entities[n-1].ID
+		}
+		if sk.Entity(*id) == nil {
+			return fmt.Errorf("找不到草图图元 %q", *id)
+		}
+	}
+	return nil
+}
+
+func (args mcpSketchArgs) cornerInput() SketchCornerInput {
+	d2 := args.D1
+	if args.D2 != nil {
+		d2 = *args.D2
+	}
+	return SketchCornerInput{Kind: strings.ToLower(strings.TrimSpace(args.Action)), IDA: args.IDA, IDB: args.IDB, Radius: args.Radius, D1: args.D1, D2: d2}
+}
+
+// The batch owns the trial document. Failed operations are discarded by
+// handleBuildPart, including allocated IDs and the current editing session.
+func applySketchBatchEdit(t *docTab, args mcpSketchArgs) (string, error) {
+	sk := t.partDoc.Sketch(t.editID)
+	if err := resolveSketchArgs(sk, &args); err != nil {
+		return "", err
+	}
+	var id string
+	var err error
+	before := sk.Clone()
+	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "fillet", "chamfer":
+		id, err = args.cornerInput().build(t.partDoc, sk)
+	case "add_relation":
+		if args.Relation == nil || !knownRelation(cad.ConstraintKind(args.Relation.Kind)) {
+			return "", fmt.Errorf("请指定有效的草图关系")
+		}
+		k := buildRelationConstraint(t.partDoc, "", *args.Relation)
+		sk.Constraints = append(sk.Constraints, k)
+		id = k.ID
+	case "add_dimension":
+		if args.Dimension == nil {
+			return "", fmt.Errorf("缺少 dimension")
+		}
+		c, _, err := addSketchDimension(t.partDoc, sk, *args.Dimension)
+		if err != nil {
+			return "", err
+		}
+		id = c.ID
+	case "repair":
+		if len(args.Repairs) == 0 || args.SketchID != "" && args.SketchID != sk.ID {
+			return "", fmt.Errorf("请指定当前草图要调整的约束")
+		}
+		for i, edit := range args.Repairs {
+			if edit.ID == "$last" && len(sk.Constraints) > 0 {
+				args.Repairs[i].ID = sk.Constraints[len(sk.Constraints)-1].ID
+			}
+		}
+		trial, res, err := t.partDoc.TrialConstraintRepair(sk, args.Repairs)
+		if err != nil {
+			return "", err
+		}
+		if !res.Solved {
+			return "", fmt.Errorf("调整后仍有冲突，%s", res.Message)
+		}
+		*sk, t.solve = *trial, res
+		t.partDoc.SyncDesign()
+		return sk.ID, nil
+	case "update_dimension":
+		trial, _, _, err := trialSketchDimension(t.partDoc, sk, args.DimensionID, args.Value)
+		if err != nil {
+			return "", err
+		}
+		*sk = *trial
+		id = args.DimensionID
+	default:
+		return "", fmt.Errorf("未知草图编辑操作")
+	}
+	if err != nil {
+		return "", err
+	}
+	t.solve = cad.Solve(sk, cad.SolveOptions{})
+	if !t.solve.Solved {
+		return "", fmt.Errorf("草图约束冲突，%s", t.solve.Message)
+	}
+	if err := before.CheckCornerProfile(sk); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func compactSketchConstraints(sk *cad.Sketch, info map[string]any) {
+	if len(sk.Corners) > 0 {
+		corners := make([]map[string]any, 0, len(sk.Corners))
+		for _, c := range sk.Corners {
+			kind := "chamfer"
+			if len(c.Dimensions) == 1 {
+				kind = "fillet"
+			}
+			corners = append(corners, map[string]any{"kind": kind, "id": c.Blend, "vertex": c.Vertex, "idA": c.A.Entity, "idB": c.B.Entity, "dimensionIds": c.Dimensions})
+		}
+		info["corners"] = corners
+	}
+	var dims []map[string]any
+	for _, k := range sk.Constraints {
+		switch k.Kind {
+		case cad.Radius, cad.Diameter, cad.Distance, cad.AngleRel, cad.ArcLength:
+			entry := map[string]any{"id": k.ID, "kind": k.Kind, "value": sketchScalar(k.Value)}
+			if k.LinePairDistance() {
+				entry["parallelLines"] = k.Refs
+			}
+			if !k.Driving {
+				entry["reference"] = true
+			}
+			if k.Dir != "" {
+				entry["dir"] = k.Dir
+			}
+			dims = append(dims, entry)
+		}
+	}
+	if len(dims) > 0 {
+		info["dimensions"] = dims
+	}
+}
+
+// Document-relative datum indices make it possible to define a fixture and
+// use its XY plane in a single atomic build_part transaction.
+func datumAlias(d *cad.Document, id string) string {
+	if d == nil || !strings.HasPrefix(id, "$") || len(id) < 3 {
+		return id
+	}
+	lookup := func(n int, at func(int) string) string {
+		i := n
+		if len(id) > 3 {
+			var err error
+			i, err = strconv.Atoi(id[3:])
+			if err != nil {
+				return id
+			}
+		}
+		if i <= 0 || i > n {
+			return id
+		}
+		return at(i - 1)
+	}
+	switch id[:3] {
+	case "$pt":
+		return lookup(len(d.RefPoints), func(i int) string { return d.RefPoints[i].ID })
+	case "$cs":
+		return lookup(len(d.RefFrames), func(i int) string { return d.RefFrames[i].ID })
+	case "$rp":
+		return lookup(len(d.RefPlanes), func(i int) string { return d.RefPlanes[i].ID })
+	case "$ra":
+		return lookup(len(d.RefAxes), func(i int) string { return d.RefAxes[i].ID })
+	}
+	return id
+}
+
+func datumArgs(d *cad.Document, r mcpRefGeomArgs) (cad.DatumInput, error) {
+	args := r.Datum
+	in := cad.DatumInput{ID: datumAlias(d, r.ID), Name: r.Name, Kind: r.Kind, EdgeID: cad.TopoID(r.EdgeTopoID), Fraction: args.Fraction}
+	if strings.EqualFold(strings.TrimSpace(r.Action), "frame") {
+		if r.EdgeTopoID != "" || len(r.Origin) > 0 || len(args.Refs) > 0 || args.Fraction != nil {
+			return in, fmt.Errorf("frame uses datum.originId, xRef and yRef")
+		}
+		in.Kind = "frame"
+		in.OriginID, in.XRef, in.YRef = datumAlias(d, args.OriginID), datumAlias(d, args.XRef), datumAlias(d, args.YRef)
+		in.FlipX, in.FlipY = args.FlipX, args.FlipY
+		return in, nil
+	}
+	if in.Kind == "frame" || args.OriginID != "" || args.XRef != "" || args.YRef != "" || args.FlipX || args.FlipY {
+		return in, fmt.Errorf("use action=frame for a coordinate system")
+	}
+	if in.Kind == "" {
+		in.Kind = "xyz"
+	}
+	if (in.Kind == "xyz" && len(r.Origin) != 3) || (in.Kind != "xyz" && len(r.Origin) != 0) {
+		return in, fmt.Errorf("only xyz points take origin:[x,y,z]")
+	}
+	in.Pos = parseVec3(r.Origin)
+	for _, ref := range args.Refs {
+		in.Refs = append(in.Refs, datumAlias(d, normalizePlaneArg(ref)))
+	}
+	return in, nil
+}
+
+func compactDatums(t *docTab, id, frameID string, limit int) (map[string]any, error) {
+	if t.partBuild == nil {
+		return nil, fmt.Errorf("请先重建零件")
+	}
+	m := cad.Identity4()
+	if frameID != "" {
+		p, err := t.partDoc.ResolveFrame(t.partBuild, frameID)
+		if err != nil {
+			return nil, err
+		}
+		m = cad.WorldToFrame(p)
+	}
+	items := []map[string]any{}
+	count := 0
+	add := func(kind, key, name string, hidden bool, msg string, pos cad.Vec3) map[string]any {
+		row := map[string]any{}
+		if id != "" && id != key {
+			return row
+		}
+		count++
+		if len(items) >= limit {
+			return row
+		}
+		row["kind"], row["id"], row["name"] = kind, key, name
+		if msg != "" {
+			row["error"] = msg
+		} else {
+			row["origin"] = vec3Arr(m.Transform(pos))
+		}
+		if hidden {
+			row["hidden"] = true
+		}
+		items = append(items, row)
+		return row
+	}
+	frame := func(kind, key, name string, hidden bool, msg string, pl cad.Plane) map[string]any {
+		row := add(kind, key, name, hidden, msg, pl.Origin)
+		if msg == "" {
+			row["xdir"], row["ydir"], row["normal"] = vec3Arr(m.TransformDir(pl.XDir)), vec3Arr(m.TransformDir(pl.YDir)), vec3Arr(m.TransformDir(pl.Normal()))
+		}
+		return row
+	}
+	for _, p := range t.partDoc.RefPlanes {
+		frame("plane", p.ID, p.Name, p.Hidden, t.partBuild.PlaneErrors[p.ID], p.Plane)
+	}
+	for _, a := range t.partDoc.RefAxes {
+		msg := t.partBuild.AxisErrors[a.ID]
+		row := add("axis", a.ID, a.Name, a.Hidden, msg, a.Origin)
+		if msg == "" {
+			row["dir"] = vec3Arr(m.TransformDir(a.Dir))
+		}
+	}
+	for _, p := range t.partDoc.RefPoints {
+		row := add("point", p.ID, p.Name, p.Hidden, t.partBuild.PointErrors[p.ID], p.Pos)
+		if p.Kind != "" {
+			row["method"] = p.Kind
+		}
+		if len(p.Refs) > 0 {
+			row["refs"] = p.Refs
+		}
+		if p.EdgeID != "" {
+			row["edgeTopoId"], row["afterId"] = p.EdgeID, p.AfterID
+		}
+		if p.Kind == "edge" {
+			row["fraction"] = p.Fraction
+		}
+	}
+	for _, f := range t.partDoc.RefFrames {
+		row := frame("frame", f.ID, f.Name, f.Hidden, t.partBuild.FrameErrors[f.ID], f.Plane)
+		row["originId"], row["xRef"], row["yRef"] = f.OriginID, f.XRef, f.YRef
+		if f.FlipX {
+			row["flipX"] = true
+		}
+		if f.FlipY {
+			row["flipY"] = true
+		}
+	}
+	if id != "" && count == 0 {
+		return nil, fmt.Errorf("未找到参考几何体 %q", id)
+	}
+	return map[string]any{"references": items, "count": count, "truncated": count > len(items), "frameId": frameID}, nil
+}
+
+func measureWitnesses(points []cad.Vec3) []any {
+	out := make([]any, 0, len(points))
+	for _, p := range points {
+		out = append(out, vec3Arr(p))
+	}
+	return out
+}
+
+func compactModelDimensions(t *docTab, id string, body *int, limit int) map[string]any {
+	out := []map[string]any{}
+	count := 0
+	for _, row := range t.partDoc.Measurements(t.partBuild) {
+		s := row.Spec
+		if id != "" && s.ID != id || body != nil && *body != row.BodyIndex {
+			continue
+		}
+		count++
+		if len(out) >= limit {
+			continue
+		}
+		r := map[string]any{"id": s.ID, "kind": s.Kind, "refs": s.Refs}
+		if row.Error != "" {
+			r["error"] = row.Error
+		} else {
+			r["bodyIndex"] = row.BodyIndex
+			r["value"] = math.Round(row.Value*1e9) / 1e9
+			r["label"] = row.Label
+		}
+		if s.Auto {
+			r["auto"] = true
+		}
+		if s.Hidden {
+			r["hidden"] = true
+		}
+		if s.Limits != nil {
+			r["limits"] = s.Limits
+		}
+		if s.Offset != nil {
+			r["offset"] = s.Offset
+		}
+		out = append(out, r)
+	}
+	return map[string]any{"dimensions": out, "count": count, "truncated": count > len(out)}
+}
+
+func surfaceTotals(b *cad.BuildResult) (int, float64) {
+	count, area := 0, 0.
+	for _, s := range b.Surfaces {
+		if s.ConsumedBy == "" {
+			count++
+			area += s.Area
+		}
+	}
+	return count, area
+}
+
+func compactSurfaces(t *docTab, id string, limit int) map[string]any {
+	b := t.partBuild
+	count := 0
+	areas := 0.
+	rows := []map[string]any{}
+	if b == nil {
+		return map[string]any{"surfaces": rows, "count": 0, "area": 0, "truncated": false}
+	}
+	for _, s := range b.Surfaces {
+		if id != "" && s.ID != id || id == "" && s.ConsumedBy != "" {
+			continue
+		}
+		count++
+		areas += s.Area
+		if len(rows) >= limit {
+			continue
+		}
+		name, hidden := surfaceIdentity(t.partDoc, s.ID)
+		item := map[string]any{"id": s.ID, "name": name, "area": round4(s.Area), "boundaryLoops": s.BoundaryLoops, "boundaryLength": round4(s.BoundaryLength)}
+		if s.ApproxInput {
+			item["approxInput"] = true
+		}
+		if hidden {
+			item["hidden"] = true
+		}
+		if s.ConsumedBy != "" {
+			item["consumedBy"] = s.ConsumedBy
+		}
+		if f := t.partDoc.Feature(s.ID); f != nil {
+			item["kind"] = f.Kind
+			describeSurface(item, f)
+		} else {
+			item["kind"] = "import"
+		}
+		rows = append(rows, item)
+	}
+	return map[string]any{"surfaces": rows, "count": count, "area": round4(areas), "truncated": len(rows) < count}
+}
+
+func describeSurface(item map[string]any, f *cad.Feature) {
+	switch f.Kind {
+	case cad.FeatSurfaceExtrude:
+		item["sketchId"] = f.SketchID
+		item["depth"] = f.Depth
+		if f.Midplane {
+			item["midplane"] = true
+		}
+		if f.Both {
+			item["depth2"] = f.Depth2
+		}
+	case cad.FeatSurfaceLoft:
+		item["profileSketchIds"] = slices.Clone(f.ProfileSketchIDs)
+	case cad.FeatThicken:
+		item["sourceFeature"] = f.SourceFeature
+		item["midplane"] = f.Midplane
+	case cad.FeatSurfaceTrim:
+		item["sourceFeature"] = f.SourceFeature
+		item["trimPlane"] = f.TrimPlane
+		item["trimOffset"] = f.TrimOffset
+	}
+	if f.Reverse {
+		item["reverse"] = true
+	}
+}
+
+// Do not include leader geometry, symbol strokes or topology keys.
+func compactControl(v cad.ControlView) map[string]any {
+	c := v.Item
+	item := map[string]any{"id": c.ID, "viewId": c.ViewID, "anchor": vec2Arr(c.Anchor), "pos": vec2Arr(c.Pos)}
+	switch {
+	case c.Finish != nil:
+		item["finish"], item["caption"] = *c.Finish, v.Caption
+	case c.Spec != nil:
+		spec := *c.Spec
+		spec.Datums = slices.Clone(spec.Datums)
+		item["spec"] = spec
+	default:
+		item["label"] = c.Label
+	}
+	if v.Error != "" {
+		item["error"] = v.Error
+	}
+	return item
+}
+
+func compactControls(build *cad.DrawingBuildResult, viewID string) []map[string]any {
+	out := []map[string]any{}
+	if build == nil {
+		return out
+	}
+	for _, v := range build.Controls {
+		c := v.Item
+		if viewID != "" && c.ViewID != viewID {
+			continue
+		}
+		out = append(out, compactControl(v))
+		if len(out) >= 64 {
+			break
+		}
+	}
+	return out
+}
+
+// Four decimal places can round a valid small sketch radius to zero. Retain
+// significant digits independent of the magnitude, suppressing solver noise.
+func sketchScalar(v float64) float64 {
+	if v == 0 {
+		return 0
+	}
+	rounded, _ := strconv.ParseFloat(strconv.FormatFloat(v, 'g', 14, 64), 64)
+	return rounded
+}
+
+func sketchDiagnostics(t *docTab, args mcpSketchArgs) (map[string]any, error) {
+	id := args.SketchID
+	if id == "" {
+		id = t.editID
+	}
+	sk := t.partDoc.Sketch(id)
+	trial, res, err := t.partDoc.TrialConstraintRepair(sk, args.Repairs)
+	if err != nil {
+		return nil, err
+	}
+	summary := map[string]any{"sketchId": id, "solved": res.Solved, "status": res.Status, "dof": res.DOF, "residual": sketchScalar(res.Residual), "iterations": res.Iterations, "constraintCount": len(trial.Constraints)}
+	if len(args.Repairs) > 0 {
+		summary["preview"] = true
+	}
+	const limit = 64
+	if len(res.Conflicting) > limit || len(res.Redundant) > limit {
+		summary["truncated"] = true
+	}
+	if len(res.Conflicting) > 0 {
+		summary["conflicting"] = res.Conflicting[:min(limit, len(res.Conflicting))]
+	}
+	if len(res.Redundant) > 0 {
+		summary["redundant"] = res.Redundant[:min(limit, len(res.Redundant))]
+	}
+	var rows []map[string]any
+	affected := map[string]string{}
+	for _, c := range trial.Constraints {
+		if args.DimensionID != "" && args.DimensionID != c.ID {
+			continue
+		}
+		refs := append([]string{}, c.Refs...)
+		for _, p := range []cad.PointRef{c.A, c.B} {
+			if p.Entity != "" && !slices.Contains(refs, p.Entity) {
+				refs = append(refs, p.Entity)
+			}
+		}
+		if len(args.EntityIDs) > 0 && !slices.ContainsFunc(refs, func(s string) bool { return slices.Contains(args.EntityIDs, s) }) {
+			continue
+		}
+		if len(rows) == limit {
+			summary["truncated"] = true
+			break
+		}
+		item := map[string]any{"id": c.ID, "kind": c.Kind, "refs": refs}
+		if c.IsDimension() {
+			item["value"] = sketchScalar(c.Value)
+			item["driving"] = c.Driving
+			if c.LinePairDistance() {
+				item["requiresParallel"] = true
+			}
+		}
+		if trial.CornerConstraint(c.ID) {
+			item["corner"] = true
+		}
+		if slices.Contains(res.Redundant, c.ID) {
+			item["status"] = "over"
+		}
+		if slices.Contains(res.Conflicting, c.ID) {
+			item["status"] = "conflict"
+		}
+		for _, eid := range refs {
+			if len(affected) < limit {
+				affected[eid] = res.EntityStates[eid]
+			} else if _, listed := affected[eid]; !listed {
+				summary["truncated"] = true
+			}
+		}
+		rows = append(rows, item)
+	}
+	if len(rows) > 0 {
+		summary["constraints"] = rows
+	}
+	if len(args.EntityIDs) > 0 {
+		for _, eid := range args.EntityIDs {
+			if status, ok := res.EntityStates[eid]; ok {
+				if len(affected) < limit {
+					affected[eid] = status
+				} else if _, listed := affected[eid]; !listed {
+					summary["truncated"] = true
+				}
+			}
+		}
+	}
+	if len(affected) > 0 {
+		summary["entities"] = affected
+	}
+	return summary, nil
+}
+
+func addPropertyText(out map[string]any, key, value string, detail bool) {
+	if value == "" {
+		return
+	}
+	if r := []rune(value); !detail && len(r) > 48 {
+		out[key], out[key+"Truncated"] = string(r[:48]), true
+	} else {
+		out[key] = value
+	}
+}
+
+func addAssemblyStyle(out map[string]any, c *cad.AssemblyComponent, detail bool) {
+	if c.Transparent {
+		out["transparent"] = true
+	}
+	if c.Color != "" {
+		out["color"] = c.Color
+	}
+	if c.EmbeddedAssembly != nil {
+		return
+	}
+	addPropertyText(out, "material", c.Material, detail)
+	addPropertyText(out, "description", c.Description, detail)
+	if c.Density > 0 {
+		out["density"] = c.Density
+	}
+}
+
+// Keep the assembly overview small. Expand one rigid instance or inspect
+// local topology for a single physical part only when explicitly requested.
+func compactAssemblyTarget(t *docTab, id string, limit int) (map[string]any, error) {
+	if t.asmBuild == nil || t.asmBuild.TreeError != "" || t.asmDrag != nil {
+		return nil, fmt.Errorf("请先结束拖动并重建装配体")
+	}
+	rc := t.asmBuild.ByID[id]
+	if rc == nil || rc.Comp == nil || rc.Comp.Suppressed || rc.ConfigurationError != "" {
+		return nil, fmt.Errorf("零部件 %q 不存在、已压缩或失效", id)
+	}
+	if limit <= 0 {
+		limit = 12
+	}
+	limit = min(limit, 64)
+	out := map[string]any{"docId": t.id, "revision": t.rev, "id": id, "name": rc.Comp.Name, "pos": vec3Arr(rc.Comp.Pose.Pos), "rotation": rc.Comp.Pose.Rot, "volume": round4(rc.Volume)}
+	addAssemblyStyle(out, rc.Comp, true)
+	if rc.Comp.PatternID != "" {
+		out["patternId"] = rc.Comp.PatternID
+		out["patternSourceId"] = rc.SourceID
+	}
+	if rc.SubBuild != nil {
+		leaves := make([]map[string]any, 0)
+		count := 0
+		for _, l := range t.asmBuild.Components {
+			if l.OwnerID != id {
+				continue
+			}
+			count++
+			if len(leaves) >= limit {
+				continue
+			}
+			c := l.Comp
+			item := map[string]any{"id": c.ID, "subPath": strings.TrimPrefix(c.ID, id+"/"), "name": c.PartName, "pos": vec3Arr(c.Pose.Pos), "volume": round4(l.Volume)}
+			addAssemblyStyle(item, c, false)
+			if c.Hidden {
+				item["hidden"] = true
+			}
+			if l.ResolvedID != "" {
+				item["resolvedId"] = l.ResolvedID
+			}
+			leaves = append(leaves, item)
+		}
+		out["rigid"], out["leafCount"], out["leaves"] = true, count, leaves
+		return out, nil
+	}
+	if rc.OwnerID != "" {
+		out["componentId"] = rc.OwnerID
+		out["subPath"] = strings.TrimPrefix(id, rc.OwnerID+"/")
+	} else {
+		out["componentId"] = id
+	}
+	out["space"] = "part-local"
+	out["faces"] = collectCompactFaces(rc.LocalTess, -1, false, nil, "", limit)
+	out["edges"] = collectCompactEdges(rc.LocalTess, -1, "", limit)
+	if rc.ResolvedID != "" {
+		out["resolvedId"] = rc.ResolvedID
+	}
+	return out, nil
+}
+
+// Defer topology lookup to the same locked service path as the viewport.
+// Two instances can share every TopoID but have different world poses.
+func (r mcpMeasureRefArg) measureRef() (MeasureRef, error) {
+	m := MeasureRef{Kind: strings.ToLower(strings.TrimSpace(r.Kind)), Mode: strings.ToLower(strings.TrimSpace(r.Mode)), ComponentID: r.ComponentID, ID: r.ID}
+	if r.FaceTopoID != "" && r.EdgeTopoID != "" {
+		return m, fmt.Errorf("同一测量对象只能选择面或边之一")
+	}
+	switch {
+	case r.FaceTopoID != "":
+		m.Kind, m.Face.TopoID = "face", cad.TopoID(r.FaceTopoID)
+	case r.EdgeTopoID != "":
+		m.Kind, m.Edge.TopoID = "edge", cad.TopoID(r.EdgeTopoID)
+	case m.Kind == "refpoint":
+		m.Kind = "refPoint"
+	case len(r.A) != 0 || len(r.B) != 0:
+		if len(r.A) != 3 || len(r.B) != 3 {
+			return m, fmt.Errorf("直边需要两个三维端点")
+		}
+		m.Kind, m.Edge = "edge", cad.EdgeRef{A: parseVec3(r.A), B: parseVec3(r.B), CurveKind: "line"}
+	default:
+		if len(r.Point) != 3 {
+			return m, fmt.Errorf("需要三维坐标或有效的拓扑引用")
+		}
+		if m.Kind == "" {
+			m.Kind = "point"
+		}
+		m.Point, m.Normal = parseVec3(r.Point), parseVec3(r.Normal)
+		if m.Kind == "face" {
+			m.Face = cad.FaceRef{Point: m.Point, Normal: m.Normal}
+			m.Area, m.Radius = r.Area, r.Radius
+		}
+	}
+	return m, nil
+}
+
+// Keep assembly measurements unambiguous without sending occurrences,
+// transforms, B-Rep data or tessellations over MCP.
+func compactExact(r exchange.Report) any {
+	if r.Instances == 0 {
+		return r
+	}
+	return struct {
+		exchange.Report
+		Basis        string `json:"basis"`
+		Scope        string `json:"scope"`
+		DensityBasis string `json:"densityBasis"`
+	}{r, "assembled", "unsuppressed", "per-component"}
+}
+
+// The import result belongs to the tab just created even if another client
+// changes tabs while the STEP reader is running.
+func compactStepAssembly(s Snapshot) any {
+	a := s.Assembly
+	instances := len(a.Leaves)
+	for _, c := range a.Components {
+		if !c.Rigid {
+			instances++
+		}
+	}
+	return struct {
+		mcpMutationSummary
+		RootCount int  `json:"rootCount"`
+		Fixed     bool `json:"fixed"`
+	}{
+		mcpMutationSummary{DocID: s.DocID, DocType: s.DocType, Title: s.Title, Units: s.Units,
+			Revision: s.Revision, BodyCount: instances, Volume: round4(s.Volume), Message: s.Message},
+		len(a.Components), true,
+	}
+}
+
+// Reuse the assembly parameters object instead of widening every MCP call.
+// Preserve zero endpoints and reject misspelled keys before a trial starts.
+func (args mcpAssemblyArgs) mateInput() (MateInput, error) {
+	if args.RefA == nil || args.RefB == nil {
+		return MateInput{}, mcp.InvalidParamsError("refA and refB are required")
+	}
+	in := MateInput{DocID: args.DocID, Revision: args.Revision, Kind: args.MateKind, RefA: *args.RefA, RefB: *args.RefB, RefC: args.RefC, RefD: args.RefD,
+		Alignment: args.Alignment, Flip: args.Flip, LockRotation: args.LockRotation}
+	if args.Value != nil {
+		in.Value = *args.Value
+	}
+	if len(args.Params) > 0 {
+		var bounds struct {
+			Min *float64 `json:"min"`
+			Max *float64 `json:"max"`
+		}
+		dec := json.NewDecoder(strings.NewReader(string(args.Params)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&bounds); err != nil || bounds.Min == nil || bounds.Max == nil {
+			return MateInput{}, mcp.InvalidParamsError("mate params require numeric min and max")
+		}
+		in.Min, in.Max = bounds.Min, bounds.Max
+	} else if cad.MateKind(strings.TrimSpace(in.Kind)).IsLimit() {
+		return MateInput{}, mcp.InvalidParamsError("limit mates require params.min and params.max")
+	}
+	return in, nil
+}
+
+func addMateTravel(out map[string]any, doc *cad.AssemblyDoc, m *cad.Mate) {
+	delete(out, "value")
+	out["flip"], out["alignment"] = m.Flip, m.Alignment
+	if reading, err := m.LimitReadout(doc); err == nil {
+		out["limit"] = reading
+	} else {
+		out["min"], out["max"] = m.Min, m.Max
+		if !m.Suppressed && m.Error == "" {
+			out["error"] = err.Error()
+		}
+	}
 }

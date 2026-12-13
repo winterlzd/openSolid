@@ -13,6 +13,20 @@ func (d *Document) StageFeature(f *Feature, edit bool, previous *BuildResult) (*
 	if f == nil || f.ID == "" {
 		return nil, fmt.Errorf("缺少特征标识")
 	}
+	if err := f.validateFeatureOptions(); err != nil {
+		return nil, err
+	}
+	if f.Kind == FeatSheet {
+		if err := d.checkSheetFeature(0, f); err != nil {
+			return nil, err
+		}
+		if _, err := f.Sheet.Profile(f.ID, PlaneXY()); err != nil {
+			return nil, err
+		}
+		if !edit && len(d.Features) > 0 {
+			return nil, fmt.Errorf("新建钣金基体需要没有实体特征的零件")
+		}
+	}
 	broken := map[string]bool{}
 	for _, old := range d.Features {
 		if old.Error != "" {
@@ -74,6 +88,8 @@ func (d *Document) StageFeature(f *Feature, edit bool, previous *BuildResult) (*
 			{previous.SupportErrors, res.SupportErrors},
 			{previous.PlaneErrors, res.PlaneErrors},
 			{previous.AxisErrors, res.AxisErrors},
+			{previous.PointErrors, res.PointErrors},
+			{previous.FrameErrors, res.FrameErrors},
 		} {
 			for id, msg := range pair[1] {
 				if msg != "" && pair[0][id] == "" {
@@ -83,6 +99,11 @@ func (d *Document) StageFeature(f *Feature, edit bool, previous *BuildResult) (*
 		}
 	}
 	d.SyncDesign()
+	if f.Kind == FeatSheet && d.Design != nil {
+		if err := d.validateDesign(d.designBindings(), true); err != nil {
+			return res, err
+		}
+	}
 	return res, nil
 }
 

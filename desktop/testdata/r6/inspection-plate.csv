@@ -1,0 +1,7 @@
+id,kind,body,nominal_mm,lower_limit_mm,upper_limit_mm,label,reference_a,reference_b
+md20,width,1,80,79.9,80.1,80.0 ±0.1,f16:side:0:0:3,f16:side:0:0:1
+md21,width,1,60,59.9,60.1,60.0 ±0.1,f16:side:0:0:0,f16:side:0:0:2
+md22,width,1,12,11.99,12.02,11.99 - 12.02,f16:cap_bot,f16:cap_top
+md23,diameter,1,20,20,20.021,Ø20.000 +0.021/0.000,f16:side:0:1:0,
+md24,location,1,40,39.95,40.05,40 ±0.05,f16:side:0:0:3,f16:side:0:1:0
+md25,location,1,30,29.95,30.05,30 ±0.05,f16:side:0:0:0,f16:side:0:1:0

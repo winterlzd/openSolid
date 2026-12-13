@@ -88,6 +88,7 @@ func (m *Mesh) diagonal() float64 {
 
 // ShellOptions configures inward/outward and multi-thickness shelling.
 type ShellOptions struct {
+	FeatureID     string             `json:"featureId,omitempty"`
 	Thickness     float64            `json:"thickness"`
 	Outward       bool               `json:"outward,omitempty"`
 	RemovedFaces  []FaceRef          `json:"removedFaces,omitempty"`
@@ -108,12 +109,26 @@ type planeEq struct {
 	d float64
 }
 
+func appendUniquePlane(list []planeEq, eq planeEq) []planeEq {
+	for _, ex := range list {
+		if ex.n.Dot(eq.n) > 0.998 && math.Abs(ex.d-eq.d) < 1e-4 {
+			return list
+		}
+	}
+	return append(list, eq)
+}
+
 // ShellMeshEx hollows an arbitrary (convex or concave) closed body with support
 // for inward/outward direction and per-face multi-thickness overrides.
 func ShellMeshEx(body *Mesh, opts ShellOptions) (*Mesh, *Mesh, error) {
 	thickness := opts.Thickness
-	if thickness <= 0 {
+	if !isFinite(thickness) || thickness <= 0 {
 		return nil, nil, fmt.Errorf("壁厚必须大于 0")
+	}
+	for fid, custom := range opts.FaceThickness {
+		if !isFinite(custom) || custom < 0 {
+			return nil, nil, fmt.Errorf("面 %s 的自定义壁厚不能小于 0", fid)
+		}
 	}
 	if body == nil || len(body.Tris) == 0 {
 		return nil, nil, fmt.Errorf("抽壳需要已有实体")
@@ -174,19 +189,38 @@ func ShellMeshEx(body *Mesh, opts ShellOptions) (*Mesh, *Mesh, error) {
 			return nil, nil, fmt.Errorf("找不到要移除的面，模型可能已改变")
 		}
 	}
+	if len(removedMap) >= len(tess.FaceGroups) {
+		return nil, nil, fmt.Errorf("不能移除实体的所有表面")
+	}
 
 	// Build offset mesh directly by shifting each vertex via least-squares intersection
-	// of its incident face planes (kept faces move by -thickness, removed faces move +margin
-	// outward so boolean Subtraction cuts open ports cleanly!).
+	// of its incident face planes (kept faces move by ±thickness, removed faces move +margin
+	// outward on the cutter so boolean Subtraction cuts open ports cleanly!).
 	dirSign := -1.0
 	if opts.Outward {
 		dirSign = 1.0
 	}
-	margin := math.Max(0.05*thickness, 0.05)
+	maxTh := thickness
+	for fid, custom := range opts.FaceThickness {
+		if !removedMap[fid] && custom > maxTh {
+			maxTh = custom
+		}
+	}
+	margin := math.Max(0.05*maxTh, 0.05)
 
 	vertPlanes := make([][]planeEq, len(src.Verts))
-	cutterPlanes := make([][]planeEq, len(src.Verts))
+	var trueVertPlanes [][]planeEq
+	if !opts.Outward {
+		trueVertPlanes = make([][]planeEq, len(src.Verts))
+	}
+	var cutterPlanes [][]planeEq
+	if opts.Outward && len(removedMap) > 0 {
+		cutterPlanes = make([][]planeEq, len(src.Verts))
+	}
 	fNorms := src.faceNormals()
+	radialSigns := computeSurfaceRadialSigns(src, fNorms)
+	faceShifts := make(map[TopoID]float64, len(src.Faces))
+	trueFaceShifts := make(map[TopoID]float64, len(src.Faces))
 
 	for ti, t := range src.Tris {
 		fid := src.FaceIDs[ti]
@@ -195,13 +229,16 @@ func ShellMeshEx(body *Mesh, opts ShellOptions) (*Mesh, *Mesh, error) {
 			continue
 		}
 		var shift float64
+		var trueShift float64
 		var cutShift float64
 		if removedMap[fid] {
 			if opts.Outward {
 				shift = 0
+				trueShift = 0
 				cutShift = margin
 			} else {
 				shift = margin
+				trueShift = 0
 			}
 		} else {
 			th := thickness
@@ -209,68 +246,97 @@ func ShellMeshEx(body *Mesh, opts ShellOptions) (*Mesh, *Mesh, error) {
 				th = custom
 			}
 			shift = dirSign * th
+			trueShift = shift
 		}
+		faceShifts[fid] = shift
+		trueFaceShifts[fid] = trueShift
+
 		eq := planeEq{n: fn, d: shift}
+		teq := planeEq{n: fn, d: trueShift}
 		ceq := planeEq{n: fn, d: cutShift}
 		for k := 0; k < 3; k++ {
 			v := t[k]
-			dup := false
-			for _, ex := range vertPlanes[v] {
-				if ex.n.Dot(eq.n) > 0.998 && math.Abs(ex.d-eq.d) < 1e-4 {
-					dup = true
-					break
-				}
+			vertPlanes[v] = appendUniquePlane(vertPlanes[v], eq)
+			if trueVertPlanes != nil {
+				trueVertPlanes[v] = appendUniquePlane(trueVertPlanes[v], teq)
 			}
-			if !dup {
-				vertPlanes[v] = append(vertPlanes[v], eq)
-				cutterPlanes[v] = append(cutterPlanes[v], ceq)
+			if cutterPlanes != nil {
+				cutterPlanes[v] = appendUniquePlane(cutterPlanes[v], ceq)
 			}
 		}
 	}
 
 	offsetMesh := src.Clone()
-	innerSrc := src
-	if opts.Outward && len(removedMap) > 0 {
+	var trueVerts []Vec3
+	if !opts.Outward {
+		trueVerts = make([]Vec3, len(src.Verts))
+		copy(trueVerts, src.Verts)
+	}
+	var innerSrc *Mesh
+	if opts.Outward {
 		innerSrc = src.Clone()
 	}
-	maxStep := thickness * 3.5
+
+	maxStep := math.Max(maxTh, margin) * 3.5
+	clampDelta := func(delta Vec3) Vec3 {
+		if delta.Len() > maxStep {
+			return delta.Unit().Scale(maxStep)
+		}
+		return delta
+	}
+
 	for vi, p := range src.Verts {
 		eqs := vertPlanes[vi]
 		if len(eqs) == 0 {
 			continue
 		}
-		delta := solveVertexOffset(eqs)
-		if delta.Len() > maxStep {
-			delta = delta.Unit().Scale(maxStep)
+		offsetMesh.Verts[vi] = p.Add(clampDelta(solveVertexOffset(eqs)))
+		if trueVertPlanes != nil && len(trueVertPlanes[vi]) > 0 {
+			trueVerts[vi] = p.Add(clampDelta(solveVertexOffset(trueVertPlanes[vi])))
 		}
-		offsetMesh.Verts[vi] = p.Add(delta)
-		if opts.Outward && len(removedMap) > 0 {
-			cd := solveVertexOffset(cutterPlanes[vi])
-			innerSrc.Verts[vi] = p.Add(cd)
+		if cutterPlanes != nil && len(cutterPlanes[vi]) > 0 {
+			innerSrc.Verts[vi] = p.Add(clampDelta(solveVertexOffset(cutterPlanes[vi])))
 		}
 	}
+
+	checkVerts := offsetMesh.Verts
+	if !opts.Outward {
+		checkVerts = trueVerts
+	}
+	if err := validateShellOffset(src, fNorms, checkVerts, trueFaceShifts, radialSigns, removedMap, opts.Outward, thickness); err != nil {
+		return nil, nil, err
+	}
+
+	updateOffsetFaceSurfaces(offsetMesh, faceShifts, radialSigns)
 	offsetMesh = offsetMesh.Weld(1e-7)
 	if opts.Outward && len(removedMap) > 0 {
 		innerSrc = innerSrc.Weld(1e-7)
 	}
 
-	if offsetMesh.Volume() < 1e-6 || offsetMesh.Diagnose().Inverted {
+	if offsetMesh.SignedVolume() <= 1e-6 || offsetMesh.Diagnose().Inverted {
 		return nil, nil, fmt.Errorf("壁厚 %.2f mm 过大，无法生成有效抽壳", thickness)
 	}
 
 	var shell, removedMat *Mesh
 	if opts.Outward {
+		retagShellInnerFaces(innerSrc, opts.FeatureID)
 		shell = Subtract(offsetMesh, innerSrc)
-		if shell == nil || shell.Volume() < 1e-6 {
+		if shell == nil || shell.SignedVolume() <= 1e-6 || shell.Diagnose().Inverted {
 			return nil, nil, fmt.Errorf("向外抽壳无法生成有效实体")
 		}
+		reconcileShellFaces(shell)
 		return shell, &Mesh{}, nil
 	}
 
+	retagShellInnerFaces(offsetMesh, opts.FeatureID)
 	shell = Subtract(src, offsetMesh)
-	if shell == nil || shell.Volume() < 1e-6 {
+	if shell == nil || shell.SignedVolume() <= 1e-6 || shell.Diagnose().Inverted {
 		return nil, nil, fmt.Errorf("壁厚 %.2f mm 过大，抽壳后没有剩余实体", thickness)
 	}
+	if shell.Volume() >= src.Volume()-1e-6 {
+		return nil, nil, fmt.Errorf("壁厚 %.2f mm 过大，无法生成有效抽壳", thickness)
+	}
+	reconcileShellFaces(shell)
 	removedMat = Subtract(src, shell)
 	if removedMat == nil {
 		removedMat = &Mesh{}
@@ -295,11 +361,17 @@ func solveVertexOffset(eqs []planeEq) Vec3 {
 			}
 		}
 	}
-	// Small Tikhonov regularization handles rank-1 or rank-2 edges cleanly (minimum-norm!).
-	const reg = 1e-8
-	a[0][0] += reg
-	a[1][1] += reg
-	a[2][2] += reg
+	// Only add small Tikhonov regularization when the normal matrix is rank-deficient
+	// (rank-1 or rank-2 edges) so full-rank corners solve with zero bias.
+	det := a[0][0]*(a[1][1]*a[2][2]-a[1][2]*a[2][1]) -
+		a[0][1]*(a[1][0]*a[2][2]-a[1][2]*a[2][0]) +
+		a[0][2]*(a[1][0]*a[2][1]-a[1][1]*a[2][0])
+	if math.Abs(det) <= 1e-6 {
+		const reg = 1e-8
+		a[0][0] += reg
+		a[1][1] += reg
+		a[2][2] += reg
+	}
 
 	mat := [][]float64{
 		{a[0][0], a[0][1], a[0][2]},

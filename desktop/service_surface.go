@@ -1,0 +1,73 @@
+package main
+
+import (
+	"fmt"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+)
+
+// Only snapshot.Surfaces can carry these display attributes. BodyCount,
+// tessellations for topology picks and the solid mass calculation stay pure.
+type SurfaceInfo struct {
+	BoundaryLoops  int     `json:"boundaryLoops"`
+	BoundaryLength float64 `json:"boundaryLength"`
+	ApproxInput    bool    `json:"approxInput,omitempty"`
+}
+
+func surfaceIdentity(d *cad.Document, id string) (string, bool) {
+	if d == nil {
+		return id, false
+	}
+	if f := d.Feature(id); f != nil {
+		return f.Name, f.Hidden
+	}
+	if id == "import" && d.Imported != nil {
+		return "导入曲面 · " + d.Imported.Name, d.Imported.SurfaceHidden
+	}
+	return id, false
+}
+
+func surfaceView(d *cad.Document, b *cad.BuildResult, info cad.SurfaceBody) BodyView {
+	view := tessellationsToBodyViews([]*cad.Tessellation{b.SurfaceDisplay(info.ID)})[0]
+	view.Name, view.Hidden = surfaceIdentity(d, info.ID)
+	view.FeatureID = info.ID
+	view.Color = "#7bb7bd"
+	view.Surface = &SurfaceInfo{BoundaryLoops: info.BoundaryLoops, BoundaryLength: info.BoundaryLength, ApproxInput: info.ApproxInput}
+	return view
+}
+
+func surfaceInput(t *docTab, f *cad.Feature, in FeatureInput) error {
+	if t.editID != "" {
+		return fmt.Errorf("请先完成当前草图，再创建曲面")
+	}
+	if f.Kind == cad.FeatThicken {
+		if f.Op != "boss" || in.Sheet != nil {
+			return fmt.Errorf("加厚需要以曲面为源创建实体")
+		}
+		return nil
+	}
+	if in.Op != "" && in.Op != "surface" {
+		return fmt.Errorf("曲面是开放片体，不能作为凸台或切除")
+	}
+	f.Op = "surface"
+	if f.Kind == cad.FeatSurfaceLoft {
+		if len(f.ProfileSketchIDs) == 0 {
+			f.ProfileSketchIDs = []string{f.SketchID, f.SecondSketchID}
+		}
+		if len(f.ProfileSketchIDs) >= 2 {
+			f.SketchID, f.SecondSketchID = f.ProfileSketchIDs[0], f.ProfileSketchIDs[1]
+		}
+	}
+	return nil
+}
+
+func exchangeSummary(m cad.ExactMetrics) string {
+	if m.SurfaceFaces == 0 {
+		return fmt.Sprintf("%d 个实体 · 精确体积 %.4f mm³", m.Solids, m.Volume)
+	}
+	label := fmt.Sprintf("%d 个独立曲面面片 · 曲面面积 %.4f mm²", m.SurfaceFaces, m.SurfaceArea)
+	if m.Solids == 0 {
+		return label
+	}
+	return fmt.Sprintf("%d 个实体 · %.4f mm³ · %s", m.Solids, m.Volume, label)
+}

@@ -11,6 +11,7 @@ import (
 func resolvePickedFaces(bodies []*Mesh, refs []FaceRef, planar bool) ([][]FaceRef, []FaceRef, error) {
 	byBody := make([][]FaceRef, len(bodies))
 	updated := slices.Clone(refs)
+	seen := map[TopoID]bool{}
 	var set topologySet
 	for i, ref := range refs {
 		if ref.TopoID == "" {
@@ -22,6 +23,10 @@ func resolvePickedFaces(bodies []*Mesh, refs []FaceRef, planar bool) ([][]FaceRe
 		if set == nil {
 			set = sourceTopology(bodies)
 		}
+		if seen[ref.TopoID] {
+			return nil, nil, fmt.Errorf("面 %s 被重复选择", ref.TopoID)
+		}
+		seen[ref.TopoID] = true
 		fg, j, err := set.face(ref.TopoID)
 		if err != nil {
 			return nil, nil, err
@@ -51,7 +56,12 @@ func (d *Document) shellFeature(f *Feature, res *BuildResult) (*Mesh, error) {
 		if len(refs) > 0 && len(selected[i]) == 0 {
 			continue
 		}
-		shell, rem, err := ShellMesh(b, f.Thickness, selected[i])
+		shell, rem, err := smoothHollow(b, f, selected[i])
+		if err == nil && shell == nil {
+			shell, rem, err = ShellMeshEx(b, ShellOptions{
+				FeatureID: f.ID, Thickness: f.Thickness, Outward: f.ShellOutward, RemovedFaces: selected[i],
+			})
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -89,10 +99,11 @@ func structuralLine(edges []StructuralEdge, eg EdgeGroup) (StructuralEdge, bool)
 }
 
 type detailEdge struct {
-	index    int
-	body     int
-	straight StructuralEdge
-	curve    *EdgeGroup
+	rimNormal Vec3 // for a complete perpendicular rim, side 1 is the cap
+	index     int
+	body      int
+	straight  StructuralEdge
+	curve     *EdgeGroup
 }
 
 func resolveDetailEdges(bodies []*Mesh, refs []EdgeRef) ([]detailEdge, []EdgeRef, error) {
@@ -155,18 +166,25 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		return nil, fmt.Errorf("未选择边线")
 	}
 	fillet := f.Kind == FeatFillet
-	d1, d2 := f.Distance, f.Distance2
-	if fillet {
-		d1, d2 = f.Radius, f.Radius
-	}
-	if d1 <= 0 {
-		return nil, fmt.Errorf("圆角半径或倒角距离必须大于 0")
-	}
-	if d2 <= 0 {
-		d2 = d1
-	}
 	hits, refs, err := resolveDetailEdges(res.Bodies, f.Edges)
 	if err != nil {
+		return nil, err
+	}
+	if effect, handled, e := trySmoothRim(f, res, hits, refs); handled {
+		return effect, e
+	}
+	picks := make([]detailPick, len(hits))
+	for i := range hits {
+		if !fillet {
+			orientChamfer(&hits[i].straight)
+		}
+		pick, err := f.detailDimensions(hits[i])
+		if err != nil {
+			return nil, fmt.Errorf("第 %d 条边线，%w", i+1, err)
+		}
+		picks[i] = pick
+	}
+	if err := checkSetbacks(res.Bodies, hits, picks, fillet); err != nil {
 		return nil, err
 	}
 	bodies := slices.Clone(res.Bodies)
@@ -175,7 +193,7 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		if hit.curve == nil {
 			continue
 		}
-		b, tool, err := applyCurvedChainDetail(bodies[hit.body], *hit.curve, fillet, d1, d2, f.ID)
+		b, tool, err := applyCurvedChainDetail(bodies[hit.body], *hit.curve, fillet, picks[hit.index].d1, picks[hit.index].d2, f.ID)
 		if err != nil {
 			return nil, fmt.Errorf("边线 %s，%w", hit.curve.ID, err)
 		}
@@ -190,6 +208,7 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		if hit.curve != nil {
 			continue
 		}
+		d1, d2 := picks[hit.index].d1, picks[hit.index].d2
 		var tool *Mesh
 		if fillet {
 			tool = FilletCutter(hit.straight, d1)
@@ -208,9 +227,21 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		}
 		effect.Append(tool)
 	}
+	for i, b := range bodies {
+		if b == res.Bodies[i] {
+			continue
+		}
+		if b == nil || b.SignedVolume() < 1e-9 || b.Diagnose().OpenEdges > 0 {
+			return nil, fmt.Errorf("圆角或倒角使实体消失、翻转或产生开边，请减小尺寸或选择完整的边线链")
+		}
+	}
 	if effect.Volume() < 1e-9 {
 		return nil, fmt.Errorf("所选边线无法生成圆角或倒角")
 	}
+	if res.detailPicks == nil {
+		res.detailPicks = make(map[string][]detailPick)
+	}
+	res.detailPicks[f.ID] = picks
 	res.Bodies, f.Edges = bodies, refs
 	return effect, nil
 }

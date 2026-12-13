@@ -1,0 +1,379 @@
+{
+  "design": {
+    "activeId": "default",
+    "rows": [
+      {
+        "id": "default",
+        "name": "标准型",
+        "variables": {},
+        "parameters": {
+          "f1.depth": "12",
+          "sk1.r_main": "8",
+          "sk1.r_pin": "4"
+        },
+        "suppressed": {
+          "f1": false
+        }
+      },
+      {
+        "id": "cfg21",
+        "name": "加厚大孔型",
+        "variables": {},
+        "parameters": {
+          "f1.depth": "18",
+          "sk1.r_main": "10",
+          "sk1.r_pin": "5.5"
+        },
+        "suppressed": {
+          "f1": false
+        }
+      }
+    ]
+  },
+  "version": 5,
+  "title": "不对称凸轮盘",
+  "units": "mm",
+  "sketches": [
+    {
+      "id": "sk1",
+      "name": "凸轮轮廓",
+      "support": "Front",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Front"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "sp_outer",
+          "kind": "spline",
+          "pts": [
+            {
+              "x": 42,
+              "y": 4
+            },
+            {
+              "x": 28,
+              "y": 22
+            },
+            {
+              "x": 4,
+              "y": 28
+            },
+            {
+              "x": -20,
+              "y": 22
+            },
+            {
+              "x": -28,
+              "y": 0
+            },
+            {
+              "x": -20,
+              "y": -21
+            },
+            {
+              "x": 5,
+              "y": -24
+            },
+            {
+              "x": 28,
+              "y": -14
+            }
+          ],
+          "closed": true
+        },
+        {
+          "id": "c_main",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "radius": 8
+        },
+        {
+          "id": "c_pin",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": 22,
+              "y": 2
+            }
+          ],
+          "radius": 4
+        }
+      ],
+      "constraints": [
+        {
+          "id": "fx_main",
+          "kind": "fixed",
+          "a": {
+            "entity": "c_main",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "r_main",
+          "kind": "radius",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "c_main"
+          ],
+          "value": 8,
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "fx_pin",
+          "kind": "fixed",
+          "a": {
+            "entity": "c_pin",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "r_pin",
+          "kind": "radius",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "c_pin"
+          ],
+          "value": 4,
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "fx_sp_0",
+          "kind": "fixed",
+          "a": {
+            "entity": "sp_outer",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "fx_sp_1",
+          "kind": "fixed",
+          "a": {
+            "entity": "sp_outer",
+            "point": 1
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "fx_sp_2",
+          "kind": "fixed",
+          "a": {
+            "entity": "sp_outer",
+            "point": 2
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "fx_sp_3",
+          "kind": "fixed",
+          "a": {
+            "entity": "sp_outer",
+            "point": 3
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "fx_sp_4",
+          "kind": "fixed",
+          "a": {
+            "entity": "sp_outer",
+            "point": 4
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "fx_sp_5",
+          "kind": "fixed",
+          "a": {
+            "entity": "sp_outer",
+            "point": 5
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "fx_sp_6",
+          "kind": "fixed",
+          "a": {
+            "entity": "sp_outer",
+            "point": 6
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "fx_sp_7",
+          "kind": "fixed",
+          "a": {
+            "entity": "sp_outer",
+            "point": 7
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        }
+      ]
+    }
+  ],
+  "features": [
+    {
+      "id": "f1",
+      "name": "凸轮拉伸",
+      "kind": "extrude",
+      "sketchId": "sk1",
+      "op": "boss",
+      "depth": 12,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "suppressed": false
+    }
+  ],
+  "nextId": 21,
+  "created": "2026-12-13T00:14:24.823227Z"
+}

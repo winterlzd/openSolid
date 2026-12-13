@@ -451,19 +451,15 @@ func ComputeAssemblyMassProperties(asm *AssemblyDoc, res *AssemblyBuildResult) A
 	}
 
 	var totalVol, totalArea, totalMass float64
-	var weightedCOM Vec3
-	var iOrig InertiaTensor
 	hasBounds := false
 	var bMin, bMax Vec3
+	compMPs := make([]MassPropertiesResult, 0, len(res.Components))
 
 	for _, rc := range res.Components {
 		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed || len(rc.WorldMeshes) == 0 {
 			continue
 		}
-		dens := rc.Comp.Density
-		if dens <= 0 {
-			dens = 7850
-		}
+		dens := effectiveDensity(rc.Comp.Density)
 		mp := ComputeMassProperties(rc.WorldMeshes, dens)
 		out.Components = append(out.Components, ComponentMassItem{
 			ComponentID:  rc.Comp.ID,
@@ -479,15 +475,9 @@ func ComputeAssemblyMassProperties(asm *AssemblyDoc, res *AssemblyBuildResult) A
 		totalVol += mp.Volume
 		totalArea += mp.Area
 		totalMass += mp.Mass
-		weightedCOM = weightedCOM.Add(mp.CenterOfMass.Scale(mp.Mass))
-
-		// Inertia about the common world origin is strictly additive across components.
-		iOrig.Ixx += mp.InertiaOrig.Ixx
-		iOrig.Iyy += mp.InertiaOrig.Iyy
-		iOrig.Izz += mp.InertiaOrig.Izz
-		iOrig.Ixy += mp.InertiaOrig.Ixy
-		iOrig.Ixz += mp.InertiaOrig.Ixz
-		iOrig.Iyz += mp.InertiaOrig.Iyz
+		if mp.Mass > 0 {
+			compMPs = append(compMPs, mp)
+		}
 
 		if !hasBounds {
 			bMin, bMax = mp.BoundsMin, mp.BoundsMax
@@ -504,24 +494,28 @@ func ComputeAssemblyMassProperties(asm *AssemblyDoc, res *AssemblyBuildResult) A
 	out.Mass = totalMass
 	out.BoundsMin = bMin
 	out.BoundsMax = bMax
-	out.InertiaOrig = iOrig
 
 	if totalVol > 1e-12 {
 		out.Density = totalMass / (totalVol * 1e-9)
 	}
-	if totalMass > 1e-15 {
-		com := weightedCOM.Scale(1.0 / totalMass)
-		out.CenterOfMass = com
-		// Parallel-axis shift from world origin to assembly center of mass.
-		// Sign convention matches evaluate.go: Ixy = -sum(m*x*y) => Ixy_com = Ixy_orig + M*cx*cy.
-		out.InertiaCOM = InertiaTensor{
-			Ixx: iOrig.Ixx - totalMass*(com.Y*com.Y+com.Z*com.Z),
-			Iyy: iOrig.Iyy - totalMass*(com.X*com.X+com.Z*com.Z),
-			Izz: iOrig.Izz - totalMass*(com.X*com.X+com.Y*com.Y),
-			Ixy: iOrig.Ixy + totalMass*com.X*com.Y,
-			Ixz: iOrig.Ixz + totalMass*com.X*com.Z,
-			Iyz: iOrig.Iyz + totalMass*com.Y*com.Z,
+	if totalMass > 0 && len(compMPs) > 0 {
+		// Compute assembly COM relative to an anchor to preserve precision far from origin.
+		anchor := compMPs[0].CenterOfMass
+		var comOffset Vec3
+		for _, mp := range compMPs {
+			comOffset = comOffset.Add(mp.CenterOfMass.Sub(anchor).Scale(mp.Mass / totalMass))
 		}
+		com := anchor.Add(comOffset)
+		out.CenterOfMass = com
+
+		// Accumulate InertiaCOM directly via parallel-axis theorem without subtracting
+		// large world-origin second moments, then shift to world origin.
+		var iCOM InertiaTensor
+		for _, mp := range compMPs {
+			iCOM = addInertia(iCOM, shiftInertia(mp.InertiaCOM, mp.Mass, mp.CenterOfMass.Sub(com)))
+		}
+		out.InertiaCOM = iCOM
+		out.InertiaOrig = shiftInertia(iCOM, totalMass, com)
 	}
 	return out
 }

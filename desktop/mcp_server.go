@@ -35,7 +35,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 		Name:    "openSolid",
 		Version: mcpServerVersion,
 	})
-	srv.SetInstructions("openSolid parametric 3D CAD MCP server (mm default). Plane 2D (u,v)->world: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X. Primitive box: width=u, height=v, depth=extrude along normal; cylinder/cone/prism/tube accept depth or height as extrude length. Prefer build_part/create_primitive/create_feature over manual sketching; inspect faces/edges (supports featureId filter) and verify with inspect(what=check).")
+	srv.SetInstructions("drawing.update_sheet patches titleBlock {title,drawingNo,partNo,material,drawnBy,checkedBy,date,company,revision}, optional docId/revision guards. drawing.control accepts {action:set,viewId,anchor:{x,y},pos:{x,y},finish:{removal:any|required|prohibited,parameter:Ra|Rq|Rz|Rt,value,precision,lower?,process?,lay?,allowance?,allAround?}}. Roughness in micrometres, paper and machining allowance in mm. Optional control.preview, docId, revision. Profiles: spline {points:[[x,y],...],closed:true} or chain {segments:[line {a,b},arc {center,start,end,cw},spline {points},polyline {points}],holes:[...]}. sketch.check_profile returns exact eligibility, net mm2, cubic count and maxJoinGap. Revolve: angle 0.01..360 deg; midplane or both + angle2. assembly mate/update_mate accepts mateKind limitDistance (mm) or limitAngle (0..180 deg), two references and params {min,max}. A plane gives signed distance. flip reverses the sign or supplements an angle. drive_mate with driver position sets the absolute limit value, preserving bounds. assembly inspect returns mates[].limit with value, unit, remaining travel toLower/toUpper and status. drawing inspect lists bom dimensions in mm and flags outsideFrame. drawing edit_bom takes bom {docId,revision,id,item,description} from inspect. Empty description restores component text. workspace open on STEP defaults to a part. Use docKind assembly for an embedded fixed component tree (self-contained STEP only). assembly properties: supply componentId, docId and revision from assembly inspect and params with any of material, density (positive kg/m³), description, color (#rrggbb), transparent. Empty strings clear values. Direct parts only. assembly inspect returns component color (#rrggbb), material and density (kg/m³, default 7850). inspect exact and step-exact support assemblies at solved poses, including hidden parts, excluding suppressed ones. IGES is part-only. inspect exact returns massProperties for solids (kg, mm, kg·mm², inertiaCom and inertiaOrigin). Parts accept optional density (kg/m³, default 7850) and frameId. Assemblies use individual materials. Measure refs accept mode geometry, center (circle/arc) or axis. In assemblies use full componentId paths with edgeTopoId or faceTopoId. Positions are in the assembled model. Assembly: insert .osa as a rigid snapshot. Inspect componentId for children, full leaf path for local topology. Mate using parent componentId + relative subPath + topoId. Refresh via refresh with docId and revision. openSolid parametric 3D CAD MCP server (mm default). Plane 2D (u,v)->world: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X. Primitive box: width=u, height=v, depth=extrude along normal; cylinder/cone/prism/tube accept depth or height as extrude length. Prefer build_part/create_primitive/create_feature over manual sketching. Atomic build_part.ops items are {type:primitive|feature|sketch|configure|ref_geom|pmi|manage_feature,params}; inspect faces/edges (supports featureId filter) and verify with inspect(what=check). First feature kind=sheet takes sheet:{width,thickness,insideRadius,kFactor,lengths,angles} in mm and signed degrees. One fewer bend than straight lengths. Optional sheet.holes:[{segment (1-based),offset,across,diameter}] on straight runs. For per-bend rules supply sheet.bendRules (one per angle): {} inherits K, or {mode:k|allowance|deduction,value} in K or mm. Inspect what=flat (allowance, deduction, effectiveK) and export flat-dxf or bend-csv. manage_feature update uses params.sheet.bendRules, [] resets all, or params.bendCSV with the complete table as text. On drawing.add_dimension use dimension.limits or drawing.set_tolerance with dimensionId and limits:{kind:symmetric|deviation|limits|precision|none,upper,lower,precision}. Signed deviations in mm or degrees; 0..6 places. Use none to clear. move_dimension takes dimensionId and pos:[x,y], the label anchor or radial leader elbow on paper. Mechanical assembly mateKind gear: value = teeth A/B. rack/screw: mm/rev. flip reverses. drive_mate takes mateId, driver A or B (rack A), value in degrees. inspect gives cumulative angles and travel. hole: points in local UV, depth to shoulder; drillPointAngle in degrees (0 flat, 1..179 pointed, omitted legacy). Set counterbore + counterboreDepth or countersink + countersinkAngle. inspect.features returns resolved hole dimensions. Sketch fillet(idA,idB,radius) or chamfer(idA,idB,d1,d2=d1) preserves the virtual intersection. In build_part, sketch fillet/chamfer, add_dimension and add_relation accept $1, $2, ... as entity IDs in sketch order. inspect sketches returns corner dimensionIds for update_dimension. ref_geom point uses kind xyz (origin:[x,y,z]), center (edgeTopoId), edge (edgeTopoId, datum.fraction=0..1), axes|planes|axisPlane (datum.refs). frame takes datum:{originId,xRef,yRef,flipX,flipY}. xRef/yRef are X/Y/Z, axis or point IDs. Supply id to replace a definition. inspect references, measure with refs [{kind:refPoint,id}] or mass and 3D part export accept frameId. For build_part use $pt1/$cs1/$ra1/$rp1 for a document's first point/frame/axis/plane, omit the index for its latest. Set plane to a frame ID to sketch on XY. Part PMI: use build_part op type pmi or manage_feature(action=pmi) with params:{action:auto|set|move|hide|show|delete,id,refs:[topoIDs],kind,limits,offset:{x,y}}. Auto accepts optional bodyIndex and locations=true, set accepts 1-2 references (line, circle, arc, cylinder or two planes, axes or a plane and axis); omit kind to infer; set replaces tolerance, omit limits to clear. inspect what=pmi, export pmi-csv. Drawing import_pmi takes optional viewId and dimensionId (model item ID). Open sheets: surfaceExtrude(profile or sketchId, depth, optional reverse, midplane or depth2), surfaceLoft(profiles, 2-16 parallel sections), surfaceTrim(sourceFeature, plane, offset, reverse). Trim keeps positive side by default. In build_part use sourceFeature=$last for previous surface. inspect what=surfaces. Only step-exact and iges include sheets. thicken(sourceFeature,thickness) consumes an analytic extrusion or coaxial round loft. Optional reverse or midplane, merge defaults false. Independent bosses use merge=false to preserve contact faces on exact export. Closed loft with ruled=true supports exact boss/cut from 2–16 parallel, ordered, simple closed profiles (lines and arcs). Smooth loft remains mesh only. Use pipe with radius (outer), thickness (zero = solid), pathSketchId or pathProfile (open polyline by default, pathPlane=Front and pathOffset=0). For straight polylines use bendRadius>radius to insert tangent bends. Otherwise path segments must be tangent lines and arcs or a single circle. In build_part pathSketchId=$last uses the latest sketch. inspect.features pipe has path length, area and tool volume before Boolean operations. Sketch.diagnose optionally previews repairs:[{id,action:reference|driving|remove}], sketch.repair commits on active sketch; in build_part use $last for latest relation or dimension. Drawing.control takes control:{action:set|move|reattach|delete|probe,id,viewId,anchor:{x,y},pos:{x,y},label or spec:{kind,value,precision,diameter,modifier,datums:[IDs]}}. Set without id creates. Anchor snaps to straight edge or circle on the selected projection, pos is box center in paper mm, label A-Z identifies a datum. Use drawing.inspect for IDs. Drawing.add_dimension takes dimension:{viewId,kind,p1,p2,center,radius,textPos,limits}; points as {x,y} mm. For distances between lines retain parallelism when switching dimensions or deleting relations. For workspace.configure pass params:{action:create|set|rename|activate|delete|import_csv,id,name,variables,parameters,suppressed}.")
 
 	a := &mcpAdapter{svc: svc, srv: srv}
 	a.registerTools()
@@ -98,19 +98,18 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Documents, STEP/IGES, history. configure params:{action:create|set|rename|activate|delete|import_csv,id,name,variables,parameters,suppressed}.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":     map[string]any{"type": "string", "enum": []string{"status", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "configure"}},
+				"action":     map[string]any{"enum": []string{"status", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "configure"}},
 				"params":     objT,
-				"docKind":    map[string]any{"type": "string", "enum": []string{"part", "assembly", "drawing"}},
+				"docKind":    map[string]any{"enum": []string{"part", "assembly", "drawing"}},
 				"recoveryId": strT,
 				"docId":      strT,
 				"path":       strT,
-				"units":      map[string]any{"type": "string", "enum": []string{"mm", "cm", "m", "in"}},
+				"units":      map[string]any{"enum": []string{"mm", "cm", "m", "in"}},
 				"replace":    boolT,
 			},
 		},
@@ -118,15 +117,14 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "dependencies accepts id. Avoid faces/edges with problem.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"what"},
 			"properties": map[string]any{
-				"id":         strT,
+				"id": strT, "frameId": strT,
 				"sketchId":   strT,
-				"what":       map[string]any{"type": "string", "enum": []string{"summary", "runtime", "dependencies", "design", "exact", "profile", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
+				"what":       map[string]any{"enum": []string{"summary", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
 				"bodyIndex":  intT,
 				"planarOnly": boolT,
 				"normal":     vecT,
@@ -143,14 +141,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_primitive",
-		Description: "Sketchless solid on plane/faceTopoId. Box width=u, height=v, depth=extrude. Others use depth or height.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
-				"kind":        map[string]any{"type": "string", "enum": []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}},
-				"op":          map[string]any{"type": "string", "enum": []string{"boss", "cut"}},
+				"kind":        map[string]any{"enum": []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}},
+				"op":          map[string]any{"enum": []string{"boss", "cut"}},
 				"plane":       strT,
 				"faceTopoId":  strT,
 				"offset":      numT,
@@ -175,37 +172,38 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_feature",
-		Description: "Sketch or inline profile {kind:rect|circle|polygon|slot|ellipse|polyline,...}. Loft: profiles. Sweep: pathPlane/pathProfile.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
-				"kind":          map[string]any{"type": "string", "enum": []string{"extrude", "revolve", "sweep", "loft", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "mirror", "scale", "combine"}},
-				"op":            map[string]any{"type": "string", "enum": []string{"boss", "cut"}},
-				"sketchId":      strT,
-				"plane":         strT,
-				"faceTopoId":    strT,
-				"offset":        numT,
-				"profile":       objT,
-				"holes":         objArr,
-				"profiles":      objArr,
-				"pathPlane":     strT,
-				"pathProfile":   objT,
-				"depth":         numT,
-				"endCondition":  strT,
-				"through":       boolT,
-				"midplane":      boolT,
-				"reverse":       boolT,
-				"angle":         numT,
-				"axis":          strT,
-				"points":        ptsArr,
-				"standard":      strT,
-				"size":          strT,
-				"holeType":      strT,
-				"diameter":      numT,
-				"radius":        numT,
-				"distance":      numT,
+				"kind":       map[string]any{"enum": []string{"extrude", "revolve", "sweep", "pipe", "loft", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "mirror", "scale", "combine", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "thicken"}},
+				"op":         map[string]any{"enum": []string{"boss", "cut", "surface"}},
+				"sketchId":   strT,
+				"plane":      strT,
+				"faceTopoId": strT,
+				"offset":     numT,
+				"profile":    objT,
+				"sheet":      objT,
+				"holes":      objArr,
+				"profiles":   objArr, "profileSketchIds": strArr, "ruled": boolT,
+				"pathPlane":   strT,
+				"pathProfile": objT, "pathSketchId": strT, "pathOffset": numT, "bendRadius": numT,
+				"depth": numT, "depth2": numT,
+				"endCondition": strT,
+				"through":      boolT,
+				"midplane":     boolT,
+				"reverse":      boolT,
+				"angle":        numT, "angle2": numT, "both": boolT,
+				"axis":            strT,
+				"points":          ptsArr,
+				"standard":        strT,
+				"size":            strT,
+				"holeType":        strT,
+				"drillPointAngle": numT, "counterbore": numT, "counterboreDepth": numT, "countersink": numT, "countersinkAngle": numT,
+				"diameter": numT,
+				"radius":   numT,
+				"distance": numT, "distance2": numT, "chamferAngle": numT, "shellOutward": boolT, "tangentProp": boolT,
 				"edgeTopoIds":   strArr,
 				"edgeFilter":    strT,
 				"faceTopoIds":   strArr,
@@ -225,7 +223,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Description: "Atomic ops [{type:primitive|feature|sketch|configure|ref_geom|manage_feature,params:{...}}]. sketchId=$last uses latest sketch.",
+		Description: "Atomic ops.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -233,7 +231,7 @@ func (a *mcpAdapter) registerTools() {
 			"properties": map[string]any{
 				"newPart":         boolT,
 				"title":           strT,
-				"units":           map[string]any{"type": "string", "enum": []string{"mm", "cm", "m", "in"}},
+				"units":           map[string]any{"enum": []string{"mm", "cm", "m", "in"}},
 				"rollbackOnError": boolT,
 				"ops":             objArr,
 			},
@@ -242,14 +240,14 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "manage_feature",
-		Description: "History. update validates downstream features.",
+		Description: "History and PMI.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
 				"cascade":   boolT,
-				"action":    map[string]any{"type": "string", "enum": []string{"get", "update", "delete", "suppress", "reorder", "rollback", "rename", "set_visible"}},
+				"action":    map[string]any{"enum": []string{"get", "update", "pmi", "delete", "suppress", "reorder", "rollback", "rename", "set_visible"}},
 				"featureId": strT,
 				"beforeId":  strT,
 				"name":      strT,
@@ -262,14 +260,14 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
-		Description: "Create or delete reference planes and axes.",
+		Description: "Datums.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"cascade": boolT, "edgeTopoId": strT,
-				"action":     map[string]any{"type": "string", "enum": []string{"add_plane", "add_axis", "delete_plane", "delete_axis"}},
+				"cascade": boolT, "edgeTopoId": strT, "datum": objT,
+				"action":     map[string]any{"enum": []string{"add_plane", "add_axis", "delete_plane", "delete_axis", "point", "frame", "delete_datum"}},
 				"id":         strT,
 				"name":       strT,
 				"kind":       strT,
@@ -293,14 +291,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
-		Description: "convert/rebind by edgeTopoId. detach by entityIds.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
 				"cascade":     boolT,
-				"action":      map[string]any{"type": "string", "enum": []string{"begin", "edit", "reattach", "check_profile", "toggle_construction", "convert", "rebind", "detach", "finish", "cancel", "delete", "add_entities", "add_relation", "add_dimension", "update_dimension", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities"}},
+				"action":      map[string]any{"enum": []string{"begin", "edit", "reattach", "check_profile", "toggle_construction", "convert", "rebind", "detach", "finish", "cancel", "delete", "add_entities", "add_relation", "add_dimension", "update_dimension", "diagnose", "repair", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities"}},
 				"sketchId":    strT,
 				"plane":       strT,
 				"faceTopoId":  strT,
@@ -310,6 +307,7 @@ func (a *mcpAdapter) registerTools() {
 				"relation":    objT,
 				"dimension":   objT,
 				"dimensionId": strT,
+				"repairs":     objArr,
 				"value":       numT,
 				"idA":         strT,
 				"idB":         strT,
@@ -325,14 +323,14 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Description: "Part: step-exact/iges (OCCT). Mesh: step/stl/obj/3mf. Drawing: pdf/pdf-all/svg/dxf. Sketch: dxf.",
+		Description: "step-exact or mesh step.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"format", "path"},
 			"properties": map[string]any{
-				"format":   map[string]any{"type": "string", "enum": []string{"design-csv", "step-exact", "iges", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
-				"path":     strT,
+				"format": map[string]any{"enum": []string{"design-csv", "pmi-csv", "flat-dxf", "bend-csv", "step-exact", "iges", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
+				"path":   strT, "frameId": strT,
 				"sketchId": strT,
 			},
 		},
@@ -340,14 +338,15 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "assembly",
-		Description: "Components, mates, explode, interference and mass.",
+		Description: "Mates.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":          map[string]any{"type": "string", "enum": []string{"create_from_parts", "insert", "set_configuration", "remove", "transform", "move", "rotate", "fix", "suppress", "mate", "repair_mate", "update_mate", "delete_mate", "pattern", "explode", "interference", "mass", "inspect"}},
-				"partDocIds":      strArr,
+				"action":     map[string]any{"enum": []string{"create_from_parts", "insert", "refresh", "set_configuration", "properties", "remove", "transform", "move", "rotate", "fix", "suppress", "mate", "drive_mate", "repair_mate", "update_mate", "delete_mate", "pattern", "explode", "interference", "mass", "inspect"}},
+				"partDocIds": strArr, "params": objT,
+				"docId": strT, "revision": intT, "alignment": strT, "lockRotation": boolT, "limit": intT,
 				"sourceDocId":     strT,
 				"sourcePath":      strT,
 				"presetKind":      strT,
@@ -358,6 +357,8 @@ func (a *mcpAdapter) registerTools() {
 				"rotEulerDeg":     vecT,
 				"delta":           vecT,
 				"fixed":           boolT,
+				"driver":          strT,
+				"flip":            boolT,
 				"mateId":          strT,
 				"mateKind":        strT,
 				"refA":            objT,
@@ -373,16 +374,17 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "drawing",
-		Description: "Drawing sheets, views, annotations and BOM.",
+		Description: "Views, BOM, finish, GD&T.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":           map[string]any{"type": "string", "enum": []string{"create_from_doc", "add_sheet", "switch_sheet", "update_sheet", "standard_3views", "add_view", "move_view", "delete_view", "add_dimension", "reattach_dimension", "delete_dimension", "add_note", "add_bom", "auto_balloon", "auto_centermarks", "inspect"}},
-				"sourceDocId":      strT,
-				"includeIso":       boolT,
-				"sheetId":          strT,
+				"action":      map[string]any{"enum": []string{"create_from_doc", "add_sheet", "switch_sheet", "update_sheet", "standard_3views", "add_view", "move_view", "delete_view", "add_dimension", "reattach_dimension", "move_dimension", "import_pmi", "control", "set_tolerance", "delete_dimension", "add_note", "add_bom", "edit_bom", "auto_balloon", "auto_centermarks", "inspect"}},
+				"sourceDocId": strT,
+				"includeIso":  boolT,
+				"sheetId":     strT,
+				"titleBlock":  objT, "docId": strT, "revision": intT, "standard": strT,
 				"name":             strT,
 				"paperSize":        strT,
 				"orientation":      strT,
@@ -392,8 +394,9 @@ func (a *mcpAdapter) registerTools() {
 				"viewKind":         strT,
 				"pos":              vecT,
 				"dimensionId":      strT,
-				"dimension":        map[string]any{"type": "object", "description": "viewId, kind, p1/p2 or center/radius, textPos. Points are {x,y} in sheet mm. Reattach requires dimensionId and model snaps."},
-				"note":             objT,
+				"dimension":        objT, "control": objT,
+				"limits": objT,
+				"note":   objT, "bom": objT,
 			},
 		},
 	}, a.handleDrawing)
@@ -431,7 +434,7 @@ func (a *mcpAdapter) registerResources() {
 func (a *mcpAdapter) registerPrompts() {
 	a.srv.AddPrompt(mcp.Prompt{
 		Name:        "model_part",
-		Description: "Sketchless parametric modeling guidance for openSolid MCP",
+		Description: "Parametric modeling guidance for openSolid MCP",
 		Arguments: []mcp.PromptArg{
 			{Name: "goal", Description: "Part description to model", Required: false},
 		},
@@ -441,7 +444,7 @@ func (a *mcpAdapter) registerPrompts() {
 			"- Plane 2D axes (u,v)->world & extrude normal: Front=(+X,+Y)/+Z, Top=(+X,-Z)/+Y, Right=(-Z,+Y)/+X.\n" +
 			"- Primitive box: width=plane u, height=plane v, depth=extrude along normal (e.g. on Top: width=X, height=Z, depth=Y). Cylinder/cone/prism/tube: depth (or height)=extrude along normal.\n" +
 			"1. Prefer build_part to construct multi-feature parts atomically in 1 call, or create_primitive / create_feature for incremental edits (no manual 2D sketching needed).\n" +
-			"2. Use inline profiles (rect, circle, polygon, slot, ellipse, polyline + holes) on plane=front|top|right, offset planes, or existing faceTopoId.\n" +
+			"2. Use inline profiles (rect, circle, polygon, slot, ellipse, spline, mixed chain, polyline + holes) on plane=front|top|right, offset planes, or existing faceTopoId.\n" +
 			"3. Discover face/edge topoIds via inspect(what=\"faces\"|\"edges\", optional featureId) or use edgeFilter/faceFilter for fillet/chamfer/shell.\n" +
 			"4. Always verify finished geometry with inspect(what=\"check\") and inspect(what=\"mass\")."
 		if goal != "" {
@@ -465,6 +468,7 @@ type mcpBounds struct {
 }
 
 type mcpMutationSummary struct {
+	SurfaceCount int               `json:"surfaceCount,omitempty"`
 	Rebuild      *cad.RebuildStats `json:"rebuild,omitempty"`
 	DocID        string            `json:"docId"`
 	DocType      string            `json:"docType"`
@@ -592,11 +596,10 @@ func (a *mcpAdapter) mutationSummaryLocked(createdID string) mcpMutationSummary 
 		}
 		if t.partBuild != nil {
 			out.BodyCount = len(t.partBuild.Bodies)
+			out.SurfaceCount, _ = surfaceTotals(t.partBuild)
 			out.Volume = round4(t.partBuild.Volume)
 			out.Bounds = computeBodiesBounds(t.partBuild.Bodies)
-			if len(t.partBuild.Warnings) > 0 {
-				out.Warnings = append([]string{}, t.partBuild.Warnings...)
-			}
+			out.Warnings = modelWarnings(t, t.partDoc.Measurements(t.partBuild))
 		}
 	case DocKindAssembly:
 		if t.asmBuild != nil {
@@ -658,6 +661,9 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 	switch t.kind {
 	case DocKindPart:
 		if t.partDoc != nil {
+			if count := len(t.partDoc.ModelDimensions); count != 0 {
+				out["modelDimensionCount"] = count
+			}
 			if design := t.partDoc.Design; design != nil {
 				out["configurationId"] = design.ActiveID
 				out["configurationCount"] = len(design.Rows)
@@ -685,6 +691,9 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 					"name":        sk.Name,
 					"support":     sk.Support,
 					"entityCount": len(sk.Entities),
+				}
+				if len(sk.Corners) > 0 {
+					item["cornerCount"] = len(sk.Corners)
 				}
 				if sk.SupportRef != nil {
 					item["supportKind"] = sk.SupportRef.Kind
@@ -741,12 +750,16 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 			}
 			out["bodyCount"] = len(bodies)
 			out["volume"] = round4(t.partBuild.Volume)
+			if n, area := surfaceTotals(t.partBuild); n > 0 {
+				out["surfaceCount"] = n
+				out["surfaceArea"] = round4(area)
+			}
 			out["bodies"] = bodies
 			if b := computeBodiesBounds(t.partBuild.Bodies); b != nil {
 				out["bounds"] = b
 			}
-			if len(t.partBuild.Warnings) > 0 {
-				out["warnings"] = t.partBuild.Warnings
+			if w := modelWarnings(t, t.partDoc.Measurements(t.partBuild)); len(w) > 0 {
+				out["warnings"] = w
 			}
 		}
 	case DocKindAssembly:

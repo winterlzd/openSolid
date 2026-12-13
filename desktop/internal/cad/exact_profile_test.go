@@ -285,7 +285,7 @@ func TestExactProfileArcSlotAndCenterlineIgnored(t *testing.T) {
 		Entities: []*Entity{
 			{ID: "cl", Kind: EntityCenterline, Pts: []Vec2{V2(-30, 0), V2(30, 0)}},
 			{ID: "outer", Kind: EntityArc, Pts: []Vec2{V2(0, 0), V2(25, 0), V2(0, 25)}, CW: false},
-			{ID: "cap0", Kind: EntityArc, Pts: []Vec2{V2(20, 0), V2(25, 0), V2(15, 0)}, CW: true},   // 下端半圆（反向）
+			{ID: "cap0", Kind: EntityArc, Pts: []Vec2{V2(20, 0), V2(25, 0), V2(15, 0)}, CW: true},  // 下端半圆（反向）
 			{ID: "inner", Kind: EntityArc, Pts: []Vec2{V2(0, 0), V2(15, 0), V2(0, 15)}, CW: false}, // 内弧（反向）
 			{ID: "cap1", Kind: EntityArc, Pts: []Vec2{V2(0, 20), V2(0, 25), V2(0, 15)}, CW: false}, // 上端半圆
 		},
@@ -445,8 +445,8 @@ func TestExactProfileRejectsInvalidTopologiesAndUnsupportedEntities(t *testing.T
 			wantSub: "相交",
 		},
 		{
-			name:    "样条曲线",
-			sk:      &Sketch{Entities: []*Entity{{Kind: EntitySpline, Pts: []Vec2{V2(0, 0), V2(5, 5), V2(10, 0)}, Closed: true}}},
+			name:    "退化闭合样条（控制点不足）",
+			sk:      &Sketch{Entities: []*Entity{{Kind: EntitySpline, Pts: []Vec2{V2(0, 0), V2(10, 0)}, Closed: true}}},
 			wantSub: "样条",
 		},
 		{
