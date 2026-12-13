@@ -213,7 +213,7 @@ func (a *mcpAdapter) commitPartTrial(t *docTab) {
 }
 
 func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpPrimitiveArgs](raw)
+	args, err := mcp.DecodeArgs[mcpPrimitiveArgs](flattenMCPParams(raw))
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +250,7 @@ func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessag
 }
 
 func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpFeatureArgs](raw)
+	args, err := mcp.DecodeArgs[mcpFeatureArgs](flattenMCPParams(raw))
 	if err != nil {
 		return nil, err
 	}
@@ -446,13 +446,13 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 	switch opType {
 	case "primitive":
 		var p mcpPrimitiveArgs
-		if err := json.Unmarshal(payload, &p); err != nil {
+		if err := json.Unmarshal(flattenMCPParams(payload), &p); err != nil {
 			return "", err
 		}
 		return a.execPrimitiveLocked(t, p)
 	case "feature":
 		var f mcpFeatureArgs
-		if err := json.Unmarshal(payload, &f); err != nil {
+		if err := json.Unmarshal(flattenMCPParams(payload), &f); err != nil {
 			return "", err
 		}
 		if f.SourceFeature == "$last" {
@@ -476,7 +476,7 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		return a.execFeatureLocked(t, f)
 	case "ref_geom":
 		var r mcpRefGeomArgs
-		if err := json.Unmarshal(payload, &r); err != nil {
+		if err := json.Unmarshal(flattenMCPParams(payload), &r); err != nil {
 			return "", err
 		}
 		return a.execRefGeomLocked(t, r)
@@ -527,7 +527,7 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		return a.execManageFeatureLocked(t, m)
 	case "sketch":
 		var sk mcpSketchArgs
-		if err := json.Unmarshal(payload, &sk); err != nil {
+		if err := json.Unmarshal(flattenMCPParams(payload), &sk); err != nil {
 			return "", err
 		}
 		// Inside a batch, check_profile is an assertion. Reject partial checks
@@ -576,18 +576,20 @@ func (a *mcpAdapter) resolvePlaneLocked(t *docTab, spec mcpPlaneSpec) (cad.Plane
 
 	// 1. Explicit faceTopoId
 	if id := strings.TrimSpace(spec.FaceTopoID); id != "" {
-		fg, ok := findFaceByTopoID(t.partBuild, id, bodyIdx)
+		fg, ok := findFaceOnBodiesOrSurfaces(t.partBuild, id, bodyIdx)
 		if !ok {
 			return cad.Plane{}, "", nil, fmt.Errorf("faceTopoId %q not found", id)
 		}
 		if !fg.Planar {
 			return cad.Plane{}, "", nil, fmt.Errorf("face %q is not planar (kind=%s)", id, fg.SurfaceKind)
 		}
-		pl := cad.AxisAlignedPlane(fg.Origin, fg.Normal)
+		n := fg.Normal.Unit()
+		origin := cad.ProjectWorldOriginOntoPlane(fg.Origin, n)
+		pl := cad.AxisAlignedPlane(origin, n)
 		sup := &cad.SupportRef{
 			Kind: "face",
 			ID:   string(fg.ID),
-			Face: &cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal},
+			Face: &cad.FaceRef{TopoID: fg.ID, Point: origin, Normal: n},
 		}
 		return applyPlaneOverrides(pl, "实体平面", sup, spec), "实体平面", clearSupIfOffset(sup, spec), nil
 	}
@@ -601,11 +603,13 @@ func (a *mcpAdapter) resolvePlaneLocked(t *docTab, spec mcpPlaneSpec) (cad.Plane
 		if !fg.Planar {
 			return cad.Plane{}, "", nil, fmt.Errorf("faceIndex %d is not planar", *spec.FaceIndex)
 		}
-		pl := cad.AxisAlignedPlane(fg.Origin, fg.Normal)
+		n := fg.Normal.Unit()
+		origin := cad.ProjectWorldOriginOntoPlane(fg.Origin, n)
+		pl := cad.AxisAlignedPlane(origin, n)
 		sup := &cad.SupportRef{
 			Kind: "face",
 			ID:   string(fg.ID),
-			Face: &cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal},
+			Face: &cad.FaceRef{TopoID: fg.ID, Point: origin, Normal: n},
 		}
 		return applyPlaneOverrides(pl, "实体平面", sup, spec), "实体平面", clearSupIfOffset(sup, spec), nil
 	}
@@ -641,18 +645,20 @@ func (a *mcpAdapter) resolvePlaneLocked(t *docTab, spec mcpPlaneSpec) (cad.Plane
 		return pl, f.Name + " · XY", &cad.SupportRef{Kind: "refFrame", ID: f.ID}, nil
 	}
 	if rp := a.svc.findRefPlane(pName); rp != nil {
-		pl := rp.Plane
+		pl := rp.Plane.WithProjectedWorldOrigin()
 		sup := &cad.SupportRef{Kind: "refPlane", ID: rp.ID}
 		return applyPlaneOverrides(pl, rp.Name, sup, spec), rp.Name, clearSupIfOffset(sup, spec), nil
 	}
 
 	if strings.Contains(pName, ":") {
-		if fg, ok := findFaceByTopoID(t.partBuild, pName, bodyIdx); ok && fg.Planar {
-			pl := cad.AxisAlignedPlane(fg.Origin, fg.Normal)
+		if fg, ok := findFaceOnBodiesOrSurfaces(t.partBuild, pName, bodyIdx); ok && fg.Planar {
+			n := fg.Normal.Unit()
+			origin := cad.ProjectWorldOriginOntoPlane(fg.Origin, n)
+			pl := cad.AxisAlignedPlane(origin, n)
 			sup := &cad.SupportRef{
 				Kind: "face",
 				ID:   string(fg.ID),
-				Face: &cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal},
+				Face: &cad.FaceRef{TopoID: fg.ID, Point: origin, Normal: n},
 			}
 			return applyPlaneOverrides(pl, "实体平面", sup, spec), "实体平面", clearSupIfOffset(sup, spec), nil
 		}
@@ -1721,6 +1727,36 @@ func findFaceByTopoID(build *cad.BuildResult, topoID string, bodyIdx int) (cad.F
 	var found cad.FaceGroup
 	for bi, tess := range build.BodyTess {
 		if tess == nil || (bodyIdx >= 0 && bi != bodyIdx) {
+			continue
+		}
+		for _, fg := range tess.FaceGroups {
+			if string(fg.ID) == topoID {
+				if fg.Disconnected || found.ID != "" {
+					return cad.FaceGroup{}, false
+				}
+				found = fg
+			}
+		}
+	}
+	return found, found.ID != ""
+}
+
+// findFaceOnBodiesOrSurfaces looks up a face by topoID on solid bodies first,
+// falling back to active (unconsumed) surface bodies when bodyIdx < 0.
+func findFaceOnBodiesOrSurfaces(build *cad.BuildResult, topoID string, bodyIdx int) (cad.FaceGroup, bool) {
+	if fg, ok := findFaceByTopoID(build, topoID, bodyIdx); ok {
+		return fg, true
+	}
+	if build == nil || bodyIdx >= 0 {
+		return cad.FaceGroup{}, false
+	}
+	var found cad.FaceGroup
+	for _, s := range build.Surfaces {
+		if s.ConsumedBy != "" {
+			continue
+		}
+		tess := build.SurfaceDisplay(s.ID)
+		if tess == nil {
 			continue
 		}
 		for _, fg := range tess.FaceGroups {
@@ -2857,17 +2893,31 @@ func (args mcpAssemblyArgs) mateInput() (MateInput, error) {
 	if args.Value != nil {
 		in.Value = *args.Value
 	}
-	if len(args.Params) > 0 {
-		var bounds struct {
-			Min *float64 `json:"min"`
-			Max *float64 `json:"max"`
-		}
-		dec := json.NewDecoder(strings.NewReader(string(args.Params)))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&bounds); err != nil || bounds.Min == nil || bounds.Max == nil {
+	if len(args.Params) > 0 && strings.TrimSpace(string(args.Params)) != "null" {
+		var rawMap map[string]json.RawMessage
+		if err := json.Unmarshal(args.Params, &rawMap); err != nil {
 			return MateInput{}, mcp.InvalidParamsError("mate params require numeric min and max")
 		}
-		in.Min, in.Max = bounds.Min, bounds.Max
+		hasBoundKey := false
+		for k := range rawMap {
+			switch k {
+			case "min", "max":
+				hasBoundKey = true
+			case "docId", "revision", "mateId", "mateKind", "refA", "refB", "refC", "refD", "alignment", "value", "flip", "lockRotation":
+			default:
+				return MateInput{}, mcp.InvalidParamsError("mate params require numeric min and max")
+			}
+		}
+		if hasBoundKey || cad.MateKind(strings.TrimSpace(in.Kind)).IsLimit() {
+			var bounds struct {
+				Min *float64 `json:"min"`
+				Max *float64 `json:"max"`
+			}
+			if err := json.Unmarshal(args.Params, &bounds); err != nil || bounds.Min == nil || bounds.Max == nil {
+				return MateInput{}, mcp.InvalidParamsError("mate params require numeric min and max")
+			}
+			in.Min, in.Max = bounds.Min, bounds.Max
+		}
 	} else if cad.MateKind(strings.TrimSpace(in.Kind)).IsLimit() {
 		return MateInput{}, mcp.InvalidParamsError("limit mates require params.min and params.max")
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"math"
@@ -81,6 +82,37 @@ func startMCPServer(svc *Solid) (*mcp.Server, func()) {
 	return srv, stop
 }
 
+// flattenMCPParams merges keys from an optional nested "params" object into
+// top-level JSON fields (without overwriting explicit top-level keys) so callers
+// may pass action/feature options either top-level or inside "params".
+func flattenMCPParams(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return raw
+	}
+	pRaw, ok := top["params"]
+	if !ok || len(pRaw) == 0 {
+		return raw
+	}
+	var nested map[string]json.RawMessage
+	if err := json.Unmarshal(pRaw, &nested); err != nil || len(nested) == 0 {
+		return raw
+	}
+	for k, v := range nested {
+		if _, exists := top[k]; !exists {
+			top[k] = v
+		}
+	}
+	out, err := json.Marshal(top)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
 func (a *mcpAdapter) registerTools() {
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: mcp.BoolPtr(true), OpenWorldHint: mcp.BoolPtr(false)}
 	mut := &mcp.ToolAnnotations{DestructiveHint: mcp.BoolPtr(false), OpenWorldHint: mcp.BoolPtr(false)}
@@ -94,129 +126,101 @@ func (a *mcpAdapter) registerTools() {
 	vecT := map[string]any{"type": "array", "items": numT}
 	strArr := map[string]any{"type": "array", "items": strT}
 	objArr := map[string]any{"type": "array", "items": objT}
-	ptsArr := map[string]any{"type": "array", "items": vecT}
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
+		Description: "Tabs, files, units, undo/redo, configure.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
 				"action":     map[string]any{"enum": []string{"status", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "configure"}},
-				"params":     objT,
 				"docKind":    map[string]any{"enum": []string{"part", "assembly", "drawing"}},
-				"recoveryId": strT,
 				"docId":      strT,
 				"path":       strT,
 				"units":      map[string]any{"enum": []string{"mm", "cm", "m", "in"}},
+				"recoveryId": strT,
 				"replace":    boolT,
+				"params":     objT,
 			},
 		},
 	}, a.handleWorkspace)
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
+		Description: "Read-only model, topology, and eval queries.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"what"},
 			"properties": map[string]any{
-				"id": strT, "frameId": strT,
-				"sketchId":   strT,
 				"what":       map[string]any{"enum": []string{"summary", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "mass", "check", "measure", "section", "hole_standards"}},
+				"id":         strT,
+				"sketchId":   strT,
+				"featureId":  strT,
+				"frameId":    strT,
 				"bodyIndex":  intT,
 				"planarOnly": boolT,
 				"normal":     vecT,
 				"origin":     vecT,
-				"featureId":  strT,
 				"density":    numT,
 				"refs":       objArr,
-				"standard":   strT,
-				"size":       strT,
 				"limit":      intT,
+				"params":     objT,
 			},
 		},
 	}, a.handleInspect)
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_primitive",
+		Description: "Sketchless 3D solid primitive (boss/cut). Extra options top-level or in params.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
-				"kind":        map[string]any{"enum": []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}},
-				"op":          map[string]any{"enum": []string{"boss", "cut"}},
-				"plane":       strT,
-				"faceTopoId":  strT,
-				"offset":      numT,
-				"center":      vecT,
-				"width":       numT,
-				"height":      numT,
-				"depth":       numT,
-				"radius":      numT,
-				"radius1":     numT,
-				"radius2":     numT,
-				"outerRadius": numT,
-				"innerRadius": numT,
-				"wall":        numT,
-				"sides":       intT,
-				"midplane":    boolT,
-				"reverse":     boolT,
-				"merge":       boolT,
-				"name":        strT,
+				"kind":       map[string]any{"enum": []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}},
+				"op":         map[string]any{"enum": []string{"boss", "cut"}},
+				"plane":      strT,
+				"faceTopoId": strT,
+				"offset":     numT,
+				"center":     vecT,
+				"width":      numT,
+				"height":     numT,
+				"depth":      numT,
+				"radius":     numT,
+				"merge":      boolT,
+				"name":       strT,
+				"params":     objT,
 			},
 		},
 	}, a.handleCreatePrimitive)
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_feature",
+		Description: "Part feature (solid, surface, sheet). Extra options top-level or in params.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
-				"kind":       map[string]any{"enum": []string{"extrude", "revolve", "sweep", "pipe", "loft", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "mirror", "scale", "combine", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "thicken"}},
-				"op":         map[string]any{"enum": []string{"boss", "cut", "surface"}},
-				"sketchId":   strT,
-				"plane":      strT,
-				"faceTopoId": strT,
-				"offset":     numT,
-				"profile":    objT,
-				"sheet":      objT,
-				"holes":      objArr,
-				"profiles":   objArr, "profileSketchIds": strArr, "ruled": boolT,
-				"pathPlane":   strT,
-				"pathProfile": objT, "pathSketchId": strT, "pathOffset": numT, "bendRadius": numT,
-				"depth": numT, "depth2": numT,
-				"endCondition": strT,
-				"through":      boolT,
-				"midplane":     boolT,
-				"reverse":      boolT,
-				"angle":        numT, "angle2": numT, "both": boolT,
-				"axis":            strT,
-				"points":          ptsArr,
-				"standard":        strT,
-				"size":            strT,
-				"holeType":        strT,
-				"drillPointAngle": numT, "counterbore": numT, "counterboreDepth": numT, "countersink": numT, "countersinkAngle": numT,
-				"diameter": numT,
-				"radius":   numT,
-				"distance": numT, "distance2": numT, "chamferAngle": numT, "shellOutward": boolT, "tangentProp": boolT,
-				"edgeTopoIds":   strArr,
-				"edgeFilter":    strT,
-				"faceTopoIds":   strArr,
-				"faceFilter":    strT,
-				"thickness":     numT,
-				"sourceFeature": strT,
-				"count":         intT,
-				"spacing":       vecT,
-				"mirrorPlane":   strT,
-				"merge":         boolT,
-				"scaleFactor":   numT,
-				"combineOp":     strT,
-				"name":          strT,
+				"kind":        map[string]any{"enum": []string{"extrude", "revolve", "sweep", "pipe", "loft", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "mirror", "scale", "combine", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "thicken"}},
+				"op":          map[string]any{"enum": []string{"boss", "cut", "surface"}},
+				"sketchId":    strT,
+				"plane":       strT,
+				"faceTopoId":  strT,
+				"offset":      numT,
+				"profile":     objT,
+				"depth":       numT,
+				"radius":      numT,
+				"distance":    numT,
+				"thickness":   numT,
+				"edgeTopoIds": strArr,
+				"faceTopoIds": strArr,
+				"merge":       boolT,
+				"name":        strT,
+				"params":      objT,
 			},
 		},
 	}, a.handleCreateFeature)
@@ -260,63 +264,42 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
-		Description: "Datums.",
+		Description: "Datums (planes, axes, points, frames). Extra options top-level or in params.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"cascade": boolT, "edgeTopoId": strT, "datum": objT,
 				"action":     map[string]any{"enum": []string{"add_plane", "add_axis", "delete_plane", "delete_axis", "point", "frame", "delete_datum"}},
 				"id":         strT,
 				"name":       strT,
 				"kind":       strT,
 				"base":       strT,
 				"faceTopoId": strT,
-				"secondId":   strT,
-				"offset":     numT,
-				"angle":      numT,
-				"flip":       boolT,
-				"points":     ptsArr,
-				"origin":     vecT,
-				"normal":     vecT,
-				"dir":        vecT,
-				"plane1":     strT,
-				"plane2":     strT,
-				"a":          vecT,
-				"b":          vecT,
+				"edgeTopoId": strT,
+				"cascade":    boolT,
+				"params":     objT,
 			},
 		},
 	}, a.handleRefGeom)
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
+		Description: "2D sketch entities, relations, dims. Extra options top-level or in params.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"cascade":     boolT,
-				"action":      map[string]any{"enum": []string{"begin", "edit", "reattach", "check_profile", "toggle_construction", "convert", "rebind", "detach", "finish", "cancel", "delete", "add_entities", "add_relation", "add_dimension", "update_dimension", "diagnose", "repair", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities"}},
-				"sketchId":    strT,
-				"plane":       strT,
-				"faceTopoId":  strT,
-				"edgeTopoId":  strT,
-				"entities":    objArr,
-				"entityIds":   strArr,
-				"relation":    objT,
-				"dimension":   objT,
-				"dimensionId": strT,
-				"repairs":     objArr,
-				"value":       numT,
-				"idA":         strT,
-				"idB":         strT,
-				"radius":      numT,
-				"d1":          numT,
-				"d2":          numT,
-				"distance":    numT,
-				"axisId":      strT,
-				"trail":       ptsArr,
+				"action":     map[string]any{"enum": []string{"begin", "edit", "reattach", "check_profile", "toggle_construction", "convert", "rebind", "detach", "finish", "cancel", "delete", "add_entities", "add_relation", "add_dimension", "update_dimension", "diagnose", "repair", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities"}},
+				"sketchId":   strT,
+				"plane":      strT,
+				"faceTopoId": strT,
+				"edgeTopoId": strT,
+				"entities":   objArr,
+				"entityIds":  strArr,
+				"cascade":    boolT,
+				"params":     objT,
 			},
 		},
 	}, a.handleSketch)
@@ -329,8 +312,9 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"format", "path"},
 			"properties": map[string]any{
-				"format": map[string]any{"enum": []string{"design-csv", "pmi-csv", "flat-dxf", "bend-csv", "step-exact", "iges", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
-				"path":   strT, "frameId": strT,
+				"format":   map[string]any{"enum": []string{"design-csv", "pmi-csv", "flat-dxf", "bend-csv", "step-exact", "iges", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
+				"path":     strT,
+				"frameId":  strT,
 				"sketchId": strT,
 			},
 		},
@@ -338,43 +322,29 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "assembly",
-		Description: "Mates.",
+		Description: "Assembly components, mates, eval. Extra options top-level or in params.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":     map[string]any{"enum": []string{"create_from_parts", "insert", "refresh", "set_configuration", "properties", "remove", "transform", "move", "rotate", "fix", "suppress", "mate", "drive_mate", "repair_mate", "update_mate", "delete_mate", "pattern", "explode", "interference", "mass", "inspect"}},
-				"partDocIds": strArr, "params": objT,
-				"docId": strT, "revision": intT, "alignment": strT, "lockRotation": boolT, "limit": intT,
-				"sourceDocId":     strT,
-				"sourcePath":      strT,
-				"presetKind":      strT,
-				"name":            strT,
-				"componentId":     strT,
-				"configurationId": strT,
-				"pos":             vecT,
-				"rotEulerDeg":     vecT,
-				"delta":           vecT,
-				"fixed":           boolT,
-				"driver":          strT,
-				"flip":            boolT,
-				"mateId":          strT,
-				"mateKind":        strT,
-				"refA":            objT,
-				"refB":            objT,
-				"refC":            objT, "refD": objT,
-				"value":         numT,
-				"pattern":       objT,
-				"explodeViewId": strT,
-				"explodeFactor": numT,
+				"action":      map[string]any{"enum": []string{"create_from_parts", "insert", "refresh", "set_configuration", "properties", "remove", "transform", "move", "rotate", "fix", "suppress", "mate", "drive_mate", "repair_mate", "update_mate", "delete_mate", "pattern", "explode", "interference", "mass", "inspect"}},
+				"componentId": strT,
+				"mateId":      strT,
+				"mateKind":    strT,
+				"name":        strT,
+				"sourceDocId": strT,
+				"sourcePath":  strT,
+				"docId":       strT,
+				"revision":    intT,
+				"params":      objT,
 			},
 		},
 	}, a.handleAssembly)
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "drawing",
-		Description: "Views, BOM, finish, GD&T.",
+		Description: "Views, BOM, finish, GD&T. Extra options top-level or in params.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -382,21 +352,12 @@ func (a *mcpAdapter) registerTools() {
 			"properties": map[string]any{
 				"action":      map[string]any{"enum": []string{"create_from_doc", "add_sheet", "switch_sheet", "update_sheet", "standard_3views", "add_view", "move_view", "delete_view", "add_dimension", "reattach_dimension", "move_dimension", "import_pmi", "control", "set_tolerance", "delete_dimension", "add_note", "add_bom", "edit_bom", "auto_balloon", "auto_centermarks", "inspect"}},
 				"sourceDocId": strT,
-				"includeIso":  boolT,
 				"sheetId":     strT,
-				"titleBlock":  objT, "docId": strT, "revision": intT, "standard": strT,
-				"name":             strT,
-				"paperSize":        strT,
-				"orientation":      strT,
-				"scale":            numT,
-				"projectionMethod": strT,
-				"viewId":           strT,
-				"viewKind":         strT,
-				"pos":              vecT,
-				"dimensionId":      strT,
-				"dimension":        objT, "control": objT,
-				"limits": objT,
-				"note":   objT, "bom": objT,
+				"viewId":      strT,
+				"name":        strT,
+				"docId":       strT,
+				"revision":    intT,
+				"params":      objT,
 			},
 		},
 	}, a.handleDrawing)

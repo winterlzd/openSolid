@@ -190,7 +190,7 @@ type mcpInspectArgs struct {
 }
 
 func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpInspectArgs](raw)
+	args, err := mcp.DecodeArgs[mcpInspectArgs](flattenMCPParams(raw))
 	if err != nil {
 		return nil, err
 	}
@@ -959,7 +959,7 @@ type mcpRefGeomArgs struct {
 }
 
 func (a *mcpAdapter) handleRefGeom(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpRefGeomArgs](raw)
+	args, err := mcp.DecodeArgs[mcpRefGeomArgs](flattenMCPParams(raw))
 	if err != nil {
 		return nil, err
 	}
@@ -1065,7 +1065,7 @@ func (a *mcpAdapter) buildRefPlaneInput(args mcpRefGeomArgs) (RefPlaneInput, err
 		if t != nil {
 			build = t.partBuild
 		}
-		fg, ok := findFaceByTopoID(build, args.FaceTopoID, -1)
+		fg, ok := findFaceOnBodiesOrSurfaces(build, args.FaceTopoID, -1)
 		a.svc.mu.Unlock()
 		if !ok || !fg.Planar {
 			return RefPlaneInput{}, fmt.Errorf("faceTopoId %q not found or non-planar", args.FaceTopoID)
@@ -1113,7 +1113,7 @@ func (a *mcpAdapter) execRefGeomLocked(t *docTab, args mcpRefGeomArgs) (string, 
 		}
 		var baseFace *cad.FaceRef
 		if args.FaceTopoID != "" {
-			fg, ok := findFaceByTopoID(t.partBuild, args.FaceTopoID, -1)
+			fg, ok := findFaceOnBodiesOrSurfaces(t.partBuild, args.FaceTopoID, -1)
 			if !ok || !fg.Planar {
 				return "", fmt.Errorf("faceTopoId %q not found or non-planar", args.FaceTopoID)
 			}
@@ -1210,7 +1210,7 @@ func (a *mcpAdapter) inspectSketchProfile(id string, limit int) (*mcp.ToolResult
 }
 
 func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpSketchArgs](raw)
+	args, err := mcp.DecodeArgs[mcpSketchArgs](flattenMCPParams(raw))
 	if err != nil {
 		return nil, err
 	}
@@ -1284,7 +1284,7 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 			if t != nil {
 				build = t.partBuild
 			}
-			fg, ok := findFaceByTopoID(build, args.FaceTopoID, -1)
+			fg, ok := findFaceOnBodiesOrSurfaces(build, args.FaceTopoID, -1)
 			a.svc.mu.Unlock()
 			if !ok || !fg.Planar {
 				return mcp.ErrorResult(fmt.Sprintf("faceTopoId %q not found or non-planar", args.FaceTopoID)), nil
@@ -1622,7 +1622,7 @@ type mcpAssemblyArgs struct {
 }
 
 func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpAssemblyArgs](raw)
+	args, err := mcp.DecodeArgs[mcpAssemblyArgs](flattenMCPParams(raw))
 	if err != nil {
 		return nil, err
 	}
@@ -2040,7 +2040,7 @@ type mcpDrawingArgs struct {
 }
 
 func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpDrawingArgs](raw)
+	args, err := mcp.DecodeArgs[mcpDrawingArgs](flattenMCPParams(raw))
 	if err != nil {
 		return nil, err
 	}

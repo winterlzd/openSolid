@@ -190,7 +190,7 @@ func (d *Document) refreshSupport(res *BuildResult, s *Sketch) error {
 		if ref.Face.TopoID == "" {
 			return nil
 		}
-		sf, err := ResolvePlanarFace(res.Bodies, ref.Face.TopoID)
+		sf, err := ResolvePlanarFace(res.ActiveFaceMeshes(), ref.Face.TopoID)
 		if err != nil {
 			return err
 		}

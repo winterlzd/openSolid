@@ -45,6 +45,28 @@ func (b *BuildResult) Surface(id string) *SurfaceBody {
 	return nil
 }
 
+// ActiveFaceMeshes returns all solid body meshes followed by active (unconsumed)
+// surface body meshes so planar face supports work on both solids and surfaces.
+func (b *BuildResult) ActiveFaceMeshes() []*Mesh {
+	if b == nil {
+		return nil
+	}
+	if len(b.Surfaces) == 0 {
+		return b.Bodies
+	}
+	out := make([]*Mesh, 0, len(b.Bodies)+len(b.Surfaces))
+	out = append(out, b.Bodies...)
+	for _, s := range b.Surfaces {
+		if s.ConsumedBy != "" {
+			continue
+		}
+		if m := b.Effects[s.ID]; m != nil {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 func (b *BuildResult) registerSurface(f *Feature, s SurfaceBody) {
 	if f.Kind == FeatSurfaceTrim {
 		if source := b.Surface(f.SourceFeature); source != nil {

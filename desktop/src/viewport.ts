@@ -3329,8 +3329,22 @@ export class Viewport {
         emitPts(editPtsFully, COLOR_SKETCH_FULLY);
         emitPts(editPtsOver, COLOR_SKETCH_OVER);
 
-        // Sketch origin diamond marker
+        // Sketch origin marker (SolidWorks-style red projected origin + 2D X/Y arrows)
         const ow = this.toWorld(s, { x: 0, y: 0 });
+        const ox = this.toWorld(s, { x: 8, y: 0 });
+        const oy = this.toWorld(s, { x: 0, y: 8 });
+        const oxL = this.toWorld(s, { x: 6.2, y: 1.1 });
+        const oxR = this.toWorld(s, { x: 6.2, y: -1.1 });
+        const oyL = this.toWorld(s, { x: -1.1, y: 6.2 });
+        const oyR = this.toWorld(s, { x: 1.1, y: 6.2 });
+        emitSegs([
+          ow.x, ow.y, ow.z, ox.x, ox.y, ox.z,
+          ox.x, ox.y, ox.z, oxL.x, oxL.y, oxL.z,
+          ox.x, ox.y, ox.z, oxR.x, oxR.y, oxR.z,
+          ow.x, ow.y, ow.z, oy.x, oy.y, oy.z,
+          oy.x, oy.y, oy.z, oyL.x, oyL.y, oyL.z,
+          oy.x, oy.y, oy.z, oyR.x, oyR.y, oyR.z,
+        ], "#d0432d", 1.8, false, 0.95);
         const og = new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute([ow.x, ow.y, ow.z], 3));
         const oPts = new THREE.Points(og, new THREE.PointsMaterial({ color: "#d0432d", size: 8, sizeAttenuation: false, depthTest: false }));
         oPts.renderOrder = 9;
