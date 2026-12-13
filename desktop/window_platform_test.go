@@ -73,10 +73,30 @@ func TestPlatformWindowOptionsMatchRuntimeOS(t *testing.T) {
 		return
 	}
 
+	if runtime.GOOS == "windows" {
+		opts := platformWindowOptionsForPrefs("openSolid — 零件1", false)
+		if !opts.Hidden {
+			t.Fatalf("windows Hidden = false, want true")
+		}
+		if opts.TitleBarStyle != mygo.TitleBarHidden {
+			t.Fatalf("windows TitleBarStyle = %q, want %q", opts.TitleBarStyle, mygo.TitleBarHidden)
+		}
+		if opts.TitleBarHeight != 36 {
+			t.Fatalf("windows TitleBarHeight = %d, want 36", opts.TitleBarHeight)
+		}
+		if !opts.ConsumeActivationClick {
+			t.Fatalf("windows ConsumeActivationClick = false, want true")
+		}
+		if opts.BackgroundColor != "light-dark(#f3f3f3, #202020)" {
+			t.Fatalf("windows BackgroundColor = %q, want light-dark(#f3f3f3, #202020)", opts.BackgroundColor)
+		}
+		return
+	}
+
 	opts := platformWindowOptions("openSolid — 零件1")
 	want := defaultWindowOptions("openSolid — 零件1")
 	if !reflect.DeepEqual(opts, want) {
-		t.Fatalf("non-darwin platformWindowOptions = %+v, want %+v", opts, want)
+		t.Fatalf("non-darwin/non-windows platformWindowOptions = %+v, want %+v", opts, want)
 	}
 }
 
@@ -100,9 +120,19 @@ func TestPlatformWindowOptionsForPrefs(t *testing.T) {
 		return
 	}
 
+	if runtime.GOOS == "windows" {
+		if reduced.Vibrancy != mygo.VibrancyNone || reduced.Transparent {
+			t.Fatalf("windows reduced Vibrancy=%q Transparent=%v, want none and false", reduced.Vibrancy, reduced.Transparent)
+		}
+		if reduced.BackgroundColor != "light-dark(#f3f3f3, #202020)" {
+			t.Fatalf("windows reduced BackgroundColor = %q, want light-dark(#f3f3f3, #202020)", reduced.BackgroundColor)
+		}
+		return
+	}
+
 	want := defaultWindowOptions("t")
 	if !reflect.DeepEqual(normal, want) || !reflect.DeepEqual(reduced, want) {
-		t.Fatalf("non-darwin options must remain unchanged: normal=%+v reduced=%+v want=%+v", normal, reduced, want)
+		t.Fatalf("linux/other options must remain unchanged: normal=%+v reduced=%+v want=%+v", normal, reduced, want)
 	}
 }
 
