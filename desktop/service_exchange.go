@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -262,4 +263,145 @@ func (s *Solid) OpenStepAssemblyPath(path string) (Snapshot, error) {
 	t.last = fmt.Sprintf("已导入 %s · %d 个零件实例固定在原位 · 未导入配合 · 缺少密度时按 7850 kg/m³ 估算", filepath.Base(path), len(build.Components))
 	s.attachOpenedTabLocked(t)
 	return s.unlockAndNotify(false), nil
+}
+
+type exportFormatSpec struct {
+	ext         string
+	exportFmt   string
+	titleSuffix string
+	filterName  string
+	dialogTitle string
+}
+
+func normalizeExportFormat(format string) string {
+	ext := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(format, ".")))
+	if ext == "" {
+		return "stl"
+	}
+	return ext
+}
+
+func resolveExportFormatSpec(format string) exportFormatSpec {
+	ext := normalizeExportFormat(format)
+	spec := exportFormatSpec{
+		ext:       ext,
+		exportFmt: ext,
+	}
+	switch ext {
+	case "flat-dxf":
+		spec.ext = "dxf"
+		spec.titleSuffix = "-展开"
+	case "bend-csv":
+		spec.ext = "csv"
+		spec.titleSuffix = "-折弯表"
+	case "pmi-csv":
+		spec.ext = "csv"
+		spec.titleSuffix = "-检验尺寸"
+	case "design-csv":
+		spec.ext = "csv"
+	case "step-exact":
+		spec.ext = "step"
+	case "urdf-glb":
+		spec.ext = "urdf"
+	}
+	switch spec.ext {
+	case "glb":
+		spec.filterName = "GLB 模型文件"
+		spec.dialogTitle = "导出 GLB"
+	case "urdf":
+		spec.filterName = "URDF 机器人描述"
+		spec.dialogTitle = "导出 URDF"
+	default:
+		spec.filterName = strings.ToUpper(spec.ext) + " 文件"
+		spec.dialogTitle = "导出 " + strings.ToUpper(spec.ext)
+	}
+	return spec
+}
+
+// SupportedExportFormats lists the supported export format identifiers for a document kind.
+func SupportedExportFormats(kind DocKind) []string {
+	switch kind {
+	case DocKindPart:
+		return []string{"stl", "obj", "3mf", "glb", "step", "step-exact", "iges", "dxf", "flat-dxf", "bend-csv", "pmi-csv", "design-csv"}
+	case DocKindAssembly:
+		return []string{"stl", "obj", "3mf", "glb", "urdf", "step", "step-exact"}
+	case DocKindDrawing:
+		return []string{"pdf", "pdf-all", "svg", "dxf"}
+	default:
+		return nil
+	}
+}
+
+func exportDocumentGLB(doc *cad.Document, build *cad.BuildResult, frameID string, w io.Writer) error {
+	if doc == nil {
+		return fmt.Errorf("缺少零件文档")
+	}
+	if build == nil {
+		build = doc.Rebuild()
+	}
+	if frameID != "" {
+		frame, err := doc.ResolveFrame(build, frameID)
+		if err != nil {
+			return err
+		}
+		framed := *build
+		framed.Bodies = cad.BodiesInFrame(build.Bodies, frame)
+		build = &framed
+	}
+	return exchange.WriteDocumentGLB(w, doc, build)
+}
+
+func writeURDFBundleToPath(outPath string, asm *cad.AssemblyDoc, build *cad.AssemblyBuildResult, opts ...exchange.URDFExportOptions) (string, int64, error) {
+	clean := filepath.Clean(outPath)
+	if clean == "" || clean == "." {
+		return "", 0, fmt.Errorf("缺少 URDF 输出路径")
+	}
+	if strings.EqualFold(filepath.Ext(clean), ".urdf") {
+		bundle, err := exchange.ExportAssemblyURDF(asm, build, opts...)
+		if err != nil {
+			return "", 0, err
+		}
+		baseDir := filepath.Dir(clean)
+		if baseDir != "" && baseDir != "." {
+			if err := os.MkdirAll(baseDir, 0o755); err != nil {
+				return "", 0, err
+			}
+		}
+		if err := replaceFile(clean, func(f *os.File) error {
+			_, err := f.Write(bundle.URDFXML)
+			return err
+		}); err != nil {
+			return "", 0, err
+		}
+		totalBytes := int64(len(bundle.URDFXML))
+		relPaths := make([]string, 0, len(bundle.Meshes))
+		for rel := range bundle.Meshes {
+			relPaths = append(relPaths, rel)
+		}
+		sort.Strings(relPaths)
+		for _, rel := range relPaths {
+			payload := bundle.Meshes[rel]
+			dst := filepath.Join(baseDir, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				return "", 0, err
+			}
+			if err := replaceFile(dst, func(f *os.File) error {
+				_, err := f.Write(payload)
+				return err
+			}); err != nil {
+				return "", 0, err
+			}
+			totalBytes += int64(len(payload))
+		}
+		return clean, totalBytes, nil
+	}
+	bundle, err := exchange.WriteAssemblyURDF(clean, asm, build, opts...)
+	if err != nil {
+		return "", 0, err
+	}
+	totalBytes := int64(len(bundle.URDFXML))
+	for _, payload := range bundle.Meshes {
+		totalBytes += int64(len(payload))
+	}
+	return filepath.Join(clean, "robot.urdf"), totalBytes, nil
 }

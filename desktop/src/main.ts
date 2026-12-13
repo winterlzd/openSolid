@@ -6,7 +6,7 @@ import { measurementFields, measurementRows, sameMeasureTarget, worldPoint, worl
 import { renderExactPanel } from "./ui_exact";
 import { showComponentProperties } from "./ui_component";
 import { showSketchRepair } from "./ui_sketch_repair";
-import { isSketchDimension } from "./ui";
+import { chooseSlicerFormat, isSketchDimension } from "./ui";
 import { ControlEditor, controlMenu, type ControlMode } from "./ui_control";
 import { ModelItemsEditor, ModelDimensionEditor, appendSizeManager, sizeMenu, type SizeActions } from "./ui_pmi";
 import { DatumEditor, addFrameSelector, selectOutputFrame } from "./ui_datum";
@@ -4740,6 +4740,34 @@ async function runCommand(id: string) {
       case "export:obj":
         await exportModelFile("obj");
         break;
+
+      case "exportGlb":
+      case "export:glb":
+        if (!snap || snap.docType === "drawing") throw new Error("请切换至零件或装配体文档");
+        await exportModelFile("glb");
+        break;
+
+      case "exportUrdf":
+      case "export:urdf":
+        if (!snap || snap.docType !== "assembly") throw new Error("URDF 导出仅适用于装配体文档");
+        await exportModelFile("urdf");
+        break;
+
+      case "export:slicer":
+      case "export:slicer-3mf":
+      case "export:slicer-stl": {
+        if (!snap || snap.docType === "drawing") throw new Error("请切换至零件或装配体文档");
+        const fmt = id === "export:slicer-3mf"
+          ? "3mf"
+          : id === "export:slicer-stl"
+            ? "stl"
+            : await chooseSlicerFormat();
+        if (!fmt) break;
+        const res = await Solid.sendToSlicer(fmt);
+        apply(await Solid.stateFor(lastBodyRev));
+        showToast(res.message || `已导出切片文件：${res.path}`, false);
+        break;
+      }
 
       case "exportDxf":
       case "export:dxf": {

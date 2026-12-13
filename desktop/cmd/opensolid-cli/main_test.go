@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -343,6 +344,116 @@ func TestCLIExportPartBatchAndFormats(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestCLIExportGLBAndURDF(t *testing.T) {
+	tmp := t.TempDir()
+	partPath := testdataPath("r3/plate-family.osd")
+	asmPath := testdataPath("r5/rigid-guide.osa")
+
+	// 1. Part GLB export + ImportGLB verification.
+	partGLB := filepath.Join(tmp, "part.glb")
+	code, out, errOut := runCLI("export", partPath, "--format", "glb", "--out", partGLB, "--json")
+	if code != 0 {
+		t.Fatalf("export part glb failed (%d): %s", code, errOut)
+	}
+	var partRes map[string]any
+	if err := json.Unmarshal([]byte(out), &partRes); err != nil || partRes["format"] != "glb" {
+		t.Fatalf("unexpected part glb json: %v %s", err, out)
+	}
+	rawPartGLB, err := os.ReadFile(partGLB)
+	if err != nil || len(rawPartGLB) < 20 || binary.LittleEndian.Uint32(rawPartGLB[0:4]) != 0x46546C67 {
+		t.Fatalf("invalid part GLB output: err=%v len=%d", err, len(rawPartGLB))
+	}
+	partScene, err := exchange.ImportGLB(rawPartGLB)
+	if err != nil || len(partScene.WorldMeshes()) == 0 || partScene.WorldMeshes()[0].Volume() <= 0 {
+		t.Fatalf("ImportGLB part failed: err=%v meshes=%d", err, len(partScene.WorldMeshes()))
+	}
+
+	// 2. Part batch GLB export (--config all).
+	batchGLBDir := filepath.Join(tmp, "batch-glb")
+	code, out, errOut = runCLI("export", partPath, "--format", "glb", "--config", "all", "--out", batchGLBDir, "--json")
+	if code != 0 {
+		t.Fatalf("batch export glb failed (%d): %s", code, errOut)
+	}
+	var batchRes struct {
+		Exports []batchExportItem `json:"exports"`
+	}
+	if err := json.Unmarshal([]byte(out), &batchRes); err != nil || len(batchRes.Exports) != 3 {
+		t.Fatalf("unexpected batch glb result: %v %s", err, out)
+	}
+	for _, item := range batchRes.Exports {
+		raw, err := os.ReadFile(item.Path)
+		if err != nil {
+			t.Fatalf("read batch glb %s: %v", item.Path, err)
+		}
+		if _, err := exchange.ImportGLB(raw); err != nil {
+			t.Fatalf("invalid batch glb %s: %v", item.Path, err)
+		}
+	}
+
+	// 3. Assembly GLB export.
+	asmGLB := filepath.Join(tmp, "asm.glb")
+	code, _, errOut = runCLI("export", asmPath, "--format", "glb", "--out", asmGLB)
+	if code != 0 {
+		t.Fatalf("export assembly glb failed (%d): %s", code, errOut)
+	}
+	rawAsmGLB, err := os.ReadFile(asmGLB)
+	if err != nil {
+		t.Fatalf("read asm.glb: %v", err)
+	}
+	asmScene, err := exchange.ImportGLB(rawAsmGLB)
+	if err != nil || len(asmScene.WorldMeshes()) != 6 {
+		t.Fatalf("ImportGLB assembly failed: err=%v meshes=%d", err, len(asmScene.WorldMeshes()))
+	}
+
+	// 4. Assembly URDF export (package directory mode).
+	urdfDir := filepath.Join(tmp, "urdf-pkg")
+	code, out, errOut = runCLI("export", asmPath, "--format", "urdf", "--out", urdfDir, "--json")
+	if code != 0 {
+		t.Fatalf("export assembly urdf dir failed (%d): %s", code, errOut)
+	}
+	var urdfRes map[string]any
+	if err := json.Unmarshal([]byte(out), &urdfRes); err != nil || urdfRes["mode"] != "urdf" {
+		t.Fatalf("unexpected urdf dir json: %v %s", err, out)
+	}
+	if urdfRes["bytes"].(float64) <= 0 {
+		t.Fatalf("expected positive urdf package bytes: %v", urdfRes)
+	}
+	xmlBytes, err := os.ReadFile(filepath.Join(urdfDir, "robot.urdf"))
+	if err != nil {
+		t.Fatalf("missing robot.urdf: %v", err)
+	}
+	if err := exchange.ValidateURDF(xmlBytes); err != nil {
+		t.Fatalf("ValidateURDF failed: %v", err)
+	}
+	meshEntries, err := os.ReadDir(filepath.Join(urdfDir, "meshes"))
+	if err != nil || len(meshEntries) != 6 {
+		t.Fatalf("expected 6 URDF link meshes, got err=%v count=%d", err, len(meshEntries))
+	}
+
+	// 5. Assembly URDF export (.urdf file path mode).
+	urdfFile := filepath.Join(tmp, "urdf-file", "guide_robot.urdf")
+	code, _, errOut = runCLI("export", asmPath, "--format", "urdf", "--out", urdfFile)
+	if code != 0 {
+		t.Fatalf("export assembly urdf file failed (%d): %s", code, errOut)
+	}
+	xmlFileBytes, err := os.ReadFile(urdfFile)
+	if err != nil {
+		t.Fatalf("missing guide_robot.urdf: %v", err)
+	}
+	if err := exchange.ValidateURDF(xmlFileBytes); err != nil {
+		t.Fatalf("ValidateURDF file mode failed: %v", err)
+	}
+	meshFileEntries, err := os.ReadDir(filepath.Join(filepath.Dir(urdfFile), "meshes"))
+	if err != nil || len(meshFileEntries) != 6 {
+		t.Fatalf("expected 6 URDF meshes beside .urdf file, got err=%v count=%d", err, len(meshFileEntries))
+	}
+
+	// 6. Part URDF export must be rejected cleanly.
+	if code, _, _ := runCLI("export", partPath, "--format", "urdf", "--out", filepath.Join(tmp, "bad.urdf")); code == 0 {
+		t.Fatal("expected non-zero exit when exporting part as URDF")
+	}
 }
 
 func TestCLIDrawingExport(t *testing.T) {

@@ -3006,6 +3006,16 @@ export interface SketchView {
   blockInstances?: (SketchBlockInstance | null)[];
 }
 
+/** SlicerExportResult describes a staged 3MF/STL file and optional slicer launch status. */
+export interface SlicerExportResult {
+  path: string;
+  format: string;
+  slicerName?: string;
+  slicerPath?: string;
+  launched: boolean;
+  message: string;
+}
+
 /** Snapshot is everything the page needs to draw the whole window. */
 export interface Snapshot {
   surfaces?: BodyView[];
@@ -3746,6 +3756,8 @@ export const Solid = {
   /** ExportFile asks for a path and exports the active part, assembly, or drawing in the requested format. */
   exportFile: bind<[string], string>("Solid.ExportFile", (format: string) => [format]),
   exportFileInFrame: bind<[string, string], string>("Solid.ExportFileInFrame", (format: string, frameID: string) => [format, frameID]),
+  /** ExportForSlicer writes a high-precision 3MF (default) or STL file to a deterministic staging path. */
+  exportForSlicer: bind<[string], SlicerExportResult>("Solid.ExportForSlicer", (format: string) => [format]),
   /** ExportPath exports the active part/assembly ("stl", "obj", "3mf", "step") or drawing ("pdf", "svg", "dxf") to path. */
   exportPath: bind<[string, string], void>("Solid.ExportPath", (format: string, path: string) => [format, path]),
   /** ExportSTL asks for a path and writes the bodies as binary STL. */
@@ -3953,6 +3965,8 @@ export const Solid = {
    * clipped tessellations and watertight cross-section caps.
    */
   sectionView: bind<[Vec3, Vec3], SectionViewResult>("Solid.SectionView", (origin: Vec3, normal: Vec3) => [origin, normal]),
+  /** SendToSlicer stages a high-precision 3MF/STL file and launches a detected slicer when running in GUI mode. */
+  sendToSlicer: bind<[string], SlicerExportResult>("Solid.SendToSlicer", (format: string) => [format]),
   /** SetActiveExplodedView selects the active exploded view and sets the explode factor [0, 1]. */
   setActiveExplodedView: bind<[string, number], Snapshot>("Solid.SetActiveExplodedView", (viewID: string, factor: number) => [viewID, factor]),
   /** SetComponentAppearance updates color, transparency, visibility, and per-component display style. */

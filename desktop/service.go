@@ -6,7 +6,9 @@ import (
 	"maps"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -472,15 +474,21 @@ type dragSession struct {
 	moved      bool
 }
 
+var saveDialogFunc = mygo.Dialog.Save
+
 // Solid is the bound service: every method the page calls, and the single
 // owner of the multi-document workspace.
 type Solid struct {
-	recoveryDir string
-	mu          sync.Mutex
-	ws          *WorkspaceManager
-	gui         bool
-	onNotify    func(Snapshot)
-	onChange    func(Snapshot)
+	recoveryDir  string
+	slicerDir    string
+	saveDialog   func(mygo.SaveDialogOptions) (string, error)
+	slicerDetect func() []SlicerInfo
+	slicerLaunch func(SlicerInfo, string) error
+	mu           sync.Mutex
+	ws           *WorkspaceManager
+	gui          bool
+	onNotify     func(Snapshot)
+	onChange     func(Snapshot)
 }
 
 func newSolid() *Solid {
@@ -802,6 +810,7 @@ func (s *Solid) ExportFile(format string) (string, error) {
 	return s.ExportFileInFrame(format, "")
 }
 func (s *Solid) ExportFileInFrame(format, frameID string) (string, error) {
+	ext := normalizeExportFormat(format)
 	s.mu.Lock()
 	t := s.ws.activeTab()
 	kind := t.kind
@@ -814,9 +823,13 @@ func (s *Solid) ExportFileInFrame(format, frameID string) (string, error) {
 	hasBodies := false
 	switch kind {
 	case DocKindPart:
-		hasBodies = t.partBuild != nil && (len(t.partBuild.Bodies) > 0 || (format == "step-exact" || format == "iges") && len(t.partBuild.Surfaces) > 0)
+		if ext == "urdf" || ext == "urdf-glb" {
+			s.mu.Unlock()
+			return "", fmt.Errorf("URDF 导出仅适用于装配体文档")
+		}
+		hasBodies = t.partBuild != nil && (len(t.partBuild.Bodies) > 0 || (ext == "step-exact" || ext == "iges") && len(t.partBuild.Surfaces) > 0)
 		title = strings.TrimSuffix(title, ".osd")
-		if (format == "step-exact" || format == "iges") && t.partDoc != nil {
+		if (ext == "step-exact" || ext == "iges") && t.partDoc != nil {
 			if summary, _ := t.partDoc.ExactReadiness(t.partBuild); summary.MeshOnlyCount > 0 {
 				s.mu.Unlock()
 				return "", fmt.Errorf("%s", summary.Warning)
@@ -830,11 +843,11 @@ func (s *Solid) ExportFileInFrame(format, frameID string) (string, error) {
 			title += "-" + frameID
 		}
 	case DocKindAssembly:
-		if format == "iges" {
+		if ext == "iges" {
 			s.mu.Unlock()
 			return "", fmt.Errorf("装配精确交换请选择 STEP")
 		}
-		if format == "step-exact" && t.asmDoc != nil {
+		if ext == "step-exact" && t.asmDoc != nil {
 			if summary, _ := t.asmDoc.ExactReadiness(t.asmBuild); summary.MeshOnlyCount > 0 || summary.HasOpenSurface {
 				s.mu.Unlock()
 				return "", fmt.Errorf("%s", summary.Warning)
@@ -846,52 +859,34 @@ func (s *Solid) ExportFileInFrame(format, frameID string) (string, error) {
 	s.mu.Unlock()
 
 	if kind == DocKindDrawing {
-		switch format {
+		switch ext {
 		case "pdf", "pdf-all", "svg", "dxf":
-			return s.ExportDrawingFile(format)
+			return s.ExportDrawingFile(ext)
 		}
 		return "", fmt.Errorf("请使用工程图的 PDF、SVG 或 DXF 导出")
 	}
 	if !s.gui {
 		return "", fmt.Errorf("无头模式请使用 ExportPath")
 	}
-	if !hasBodies && format != "design-csv" {
+	if !hasBodies && ext != "design-csv" {
 		return "", fmt.Errorf("没有可导出的实体")
 	}
-	ext := strings.ToLower(strings.TrimPrefix(format, "."))
-	if ext == "" {
-		ext = "stl"
+	spec := resolveExportFormatSpec(ext)
+	title += spec.titleSuffix
+	saveFn := saveDialogFunc
+	if s.saveDialog != nil {
+		saveFn = s.saveDialog
 	}
-	exportFormat := ext
-	if ext == "flat-dxf" {
-		ext = "dxf"
-		title += "-展开"
-	}
-	if ext == "bend-csv" {
-		ext = "csv"
-		title += "-折弯表"
-	}
-	if ext == "pmi-csv" {
-		ext = "csv"
-		title += "-检验尺寸"
-	}
-	if ext == "design-csv" {
-		ext = "csv"
-	}
-	if ext == "step-exact" {
-		ext = "step"
-	}
-	filterName := strings.ToUpper(ext) + " 文件"
-	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+	path, err := saveFn(mygo.SaveDialogOptions{
 		Parent:      mygo.FocusedWindow(),
-		Title:       "导出 " + strings.ToUpper(ext),
-		DefaultPath: title + "." + ext,
-		Filters:     []mygo.FileFilter{{Name: filterName, Extensions: []string{ext}}},
+		Title:       spec.dialogTitle,
+		DefaultPath: title + "." + spec.ext,
+		Filters:     []mygo.FileFilter{{Name: spec.filterName, Extensions: []string{spec.ext}}},
 	})
 	if err != nil || path == "" {
 		return "", err
 	}
-	if err := s.exportPathTo(exportFormat, path, target); err != nil {
+	if err := s.exportPathTo(spec.exportFmt, path, target); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -928,6 +923,42 @@ func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 		_, err := s.exportExactTo(ext, path, target)
 		return err
 	}
+	if ext == "urdf" || ext == "urdf-glb" {
+		s.mu.Lock()
+		t := s.ws.activeTab()
+		if err := target.validate(t); err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		if t.kind == DocKindDrawing {
+			s.mu.Unlock()
+			return s.ExportDrawingPath(ext, path)
+		}
+		if t.kind != DocKindAssembly {
+			s.mu.Unlock()
+			return fmt.Errorf("URDF 导出仅适用于装配体文档")
+		}
+		if t.asmBuild == nil {
+			t.asmBuild = t.asmDoc.Rebuild(s.ws)
+		}
+		if err := t.asmDoc.CheckModel(t.asmBuild); err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		var opts []exchange.URDFExportOptions
+		if ext == "urdf-glb" {
+			opts = append(opts, exchange.URDFExportOptions{MeshFormat: exchange.URDFMeshGLB})
+		}
+		urdfPath, _, err := writeURDFBundleToPath(path, t.asmDoc, t.asmBuild, opts...)
+		if err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		t.last = "已导出 URDF " + filepath.Base(urdfPath)
+		t.rev++
+		s.unlockAndNotify(true)
+		return nil
+	}
 	s.mu.Lock()
 	t := s.ws.activeTab()
 	kind := t.kind
@@ -949,13 +980,16 @@ func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 			if err := t.asmDoc.CheckModel(t.asmBuild); err != nil {
 				return err
 			}
+			if ext == "glb" {
+				return exchange.WriteAssemblyGLB(f, t.asmDoc, t.asmBuild)
+			}
 			return writeAssemblyFile(ext, f, t.asmDoc, t.asmBuild, t.explodeFactor > 0.5)
 		}
 		if err := t.partDoc.CheckModel(t.partBuild); err != nil {
 			return err
 		}
 		bodies := t.partBuild.Bodies
-		if target.frameID != "" {
+		if target.frameID != "" && ext != "glb" {
 			frame, err := t.partDoc.ResolveFrame(t.partBuild, target.frameID)
 			if err != nil {
 				return err
@@ -973,10 +1007,12 @@ func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 			return cad.WriteOBJ(f, bodies)
 		case "3mf":
 			return cad.Write3MF(f, bodies)
+		case "glb":
+			return exportDocumentGLB(t.partDoc, t.partBuild, target.frameID, f)
 		case "step", "stp":
 			return cad.WriteSTEP(f, bodies)
 		default:
-			return fmt.Errorf("不支持导出 %s 格式（支持 STL/OBJ/3MF/STEP）", strings.ToUpper(ext))
+			return fmt.Errorf("不支持导出 %s 格式（支持 STL/OBJ/3MF/GLB/STEP）", strings.ToUpper(ext))
 		}
 	})
 	if err != nil {
@@ -1000,6 +1036,233 @@ func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 	t.rev++
 	s.unlockAndNotify(true)
 	return nil
+}
+
+// SlicerInfo describes a detected local 3D-printing slicer application.
+type SlicerInfo struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// SlicerExportResult describes a staged 3MF/STL file and optional slicer launch status.
+type SlicerExportResult struct {
+	Path       string `json:"path"`
+	Format     string `json:"format"`
+	SlicerName string `json:"slicerName,omitempty"`
+	SlicerPath string `json:"slicerPath,omitempty"`
+	Launched   bool   `json:"launched"`
+	Message    string `json:"message"`
+}
+
+func sanitizeSlicerStem(title string) string {
+	s := strings.TrimSpace(title)
+	s = strings.TrimSuffix(s, ".osd")
+	s = strings.TrimSuffix(s, ".osa")
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|', '\t', '\n', '\r':
+			b.WriteByte('_')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := strings.Trim(b.String(), " ._")
+	if out == "" {
+		return "opensolid-model"
+	}
+	return out
+}
+
+func detectSlicersForOS(goos string, homeDir string, env map[string]string, existsFn func(string) bool, lookPathFn func(string) (string, error)) []SlicerInfo {
+	type candidate struct {
+		name  string
+		paths []string
+		bins  []string
+	}
+	var candidates []candidate
+	switch goos {
+	case "darwin":
+		var bambu, orca, prusa []string
+		bambu = append(bambu, "/Applications/BambuStudio.app")
+		orca = append(orca, "/Applications/OrcaSlicer.app")
+		prusa = append(prusa, "/Applications/PrusaSlicer.app", "/Applications/Original Prusa Drivers/PrusaSlicer.app")
+		if homeDir != "" {
+			bambu = append(bambu, filepath.Join(homeDir, "Applications", "BambuStudio.app"))
+			orca = append(orca, filepath.Join(homeDir, "Applications", "OrcaSlicer.app"))
+			prusa = append(prusa, filepath.Join(homeDir, "Applications", "PrusaSlicer.app"))
+		}
+		candidates = []candidate{
+			{name: "Bambu Studio", paths: bambu, bins: []string{"bambu-studio"}},
+			{name: "OrcaSlicer", paths: orca, bins: []string{"orca-slicer"}},
+			{name: "PrusaSlicer", paths: prusa, bins: []string{"prusa-slicer"}},
+		}
+	case "windows":
+		roots := []string{env["ProgramFiles"], env["ProgramFiles(x86)"], env["LocalAppData"]}
+		joinRoots := func(rel string) []string {
+			var out []string
+			for _, r := range roots {
+				if strings.TrimSpace(r) != "" {
+					out = append(out, filepath.Join(r, rel))
+				}
+			}
+			return out
+		}
+		candidates = []candidate{
+			{name: "Bambu Studio", paths: joinRoots(`Bambu Studio\bambu-studio.exe`), bins: []string{"bambu-studio.exe"}},
+			{name: "OrcaSlicer", paths: joinRoots(`OrcaSlicer\orca-slicer.exe`), bins: []string{"orca-slicer.exe"}},
+			{name: "PrusaSlicer", paths: joinRoots(`Prusa3D\PrusaSlicer\prusa-slicer.exe`), bins: []string{"prusa-slicer.exe"}},
+		}
+	default: // linux and others
+		var bambu, orca, prusa []string
+		prefixes := []string{"/usr/bin", "/usr/local/bin"}
+		if homeDir != "" {
+			prefixes = append(prefixes, filepath.Join(homeDir, ".local", "bin"))
+		}
+		for _, p := range prefixes {
+			bambu = append(bambu, filepath.Join(p, "bambu-studio"), filepath.Join(p, "BambuStudio"))
+			orca = append(orca, filepath.Join(p, "orca-slicer"), filepath.Join(p, "OrcaSlicer"))
+			prusa = append(prusa, filepath.Join(p, "prusa-slicer"), filepath.Join(p, "PrusaSlicer"))
+		}
+		bambu = append(bambu, "/var/lib/flatpak/exports/bin/com.bambulab.BambuStudio")
+		orca = append(orca, "/var/lib/flatpak/exports/bin/io.github.softfever.OrcaSlicer")
+		prusa = append(prusa, "/var/lib/flatpak/exports/bin/com.prusa3d.PrusaSlicer")
+		candidates = []candidate{
+			{name: "Bambu Studio", paths: bambu, bins: []string{"bambu-studio", "BambuStudio"}},
+			{name: "OrcaSlicer", paths: orca, bins: []string{"orca-slicer", "OrcaSlicer"}},
+			{name: "PrusaSlicer", paths: prusa, bins: []string{"prusa-slicer", "PrusaSlicer"}},
+		}
+	}
+
+	var found []SlicerInfo
+	for _, c := range candidates {
+		matched := ""
+		for _, p := range c.paths {
+			if p != "" && existsFn(p) {
+				matched = p
+				break
+			}
+		}
+		if matched == "" && lookPathFn != nil {
+			for _, b := range c.bins {
+				if p, err := lookPathFn(b); err == nil && p != "" {
+					matched = p
+					break
+				}
+			}
+		}
+		if matched != "" {
+			found = append(found, SlicerInfo{Name: c.name, Path: matched})
+		}
+	}
+	return found
+}
+
+// DetectInstalledSlicers returns detected local Bambu Studio / OrcaSlicer / PrusaSlicer installations.
+func DetectInstalledSlicers() []SlicerInfo {
+	home, _ := os.UserHomeDir()
+	env := map[string]string{
+		"ProgramFiles":      os.Getenv("ProgramFiles"),
+		"ProgramFiles(x86)": os.Getenv("ProgramFiles(x86)"),
+		"LocalAppData":      os.Getenv("LocalAppData"),
+	}
+	exists := func(p string) bool {
+		_, err := os.Stat(p)
+		return err == nil
+	}
+	return detectSlicersForOS(runtime.GOOS, home, env, exists, exec.LookPath)
+}
+
+func launchSlicerApp(slicer SlicerInfo, stagedPath string) error {
+	var cmd *exec.Cmd
+	if runtime.GOOS == "darwin" && strings.HasSuffix(strings.ToLower(slicer.Path), ".app") {
+		cmd = exec.Command("open", "-a", slicer.Path, stagedPath)
+	} else {
+		cmd = exec.Command(slicer.Path, stagedPath)
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+// ExportForSlicer writes a high-precision 3MF (default) or STL file to a deterministic staging path.
+func (s *Solid) ExportForSlicer(format string) (SlicerExportResult, error) {
+	ext := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(format, ".")))
+	if ext == "" {
+		ext = "3mf"
+	}
+	if ext != "3mf" && ext != "stl" {
+		return SlicerExportResult{}, fmt.Errorf("切片导出仅支持 3MF 或 STL 格式（收到 %q）", format)
+	}
+
+	s.mu.Lock()
+	t := s.ws.activeTab()
+	if t == nil || (t.kind != DocKindPart && t.kind != DocKindAssembly) {
+		s.mu.Unlock()
+		return SlicerExportResult{}, fmt.Errorf("请切换至零件或装配体文档")
+	}
+	title := t.title()
+	stageDir := s.slicerDir
+	s.mu.Unlock()
+
+	if strings.TrimSpace(stageDir) == "" {
+		stageDir = filepath.Join(os.TempDir(), "openSolid", "slicer")
+	}
+	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+		return SlicerExportResult{}, err
+	}
+	stagedPath := filepath.Join(stageDir, sanitizeSlicerStem(title)+"."+ext)
+	if err := s.exportPathTo(ext, stagedPath, exportTarget{}); err != nil {
+		return SlicerExportResult{}, err
+	}
+	return SlicerExportResult{
+		Path:    stagedPath,
+		Format:  ext,
+		Message: fmt.Sprintf("已导出高精 %s 切片文件：%s", strings.ToUpper(ext), stagedPath),
+	}, nil
+}
+
+// SendToSlicer stages a high-precision 3MF/STL file and launches a detected slicer when running in GUI mode.
+func (s *Solid) SendToSlicer(format string) (SlicerExportResult, error) {
+	res, err := s.ExportForSlicer(format)
+	if err != nil {
+		return SlicerExportResult{}, err
+	}
+	detectFn := DetectInstalledSlicers
+	if s.slicerDetect != nil {
+		detectFn = s.slicerDetect
+	}
+	slicers := detectFn()
+	if len(slicers) == 0 {
+		res.Launched = false
+		res.Message = fmt.Sprintf("未检测到 Bambu Studio / OrcaSlicer / PrusaSlicer，已保存 %s 至：%s", strings.ToUpper(res.Format), res.Path)
+	} else {
+		chosen := slicers[0]
+		res.SlicerName = chosen.Name
+		res.SlicerPath = chosen.Path
+		if s.slicerLaunch != nil || s.gui {
+			launchFn := launchSlicerApp
+			if s.slicerLaunch != nil {
+				launchFn = s.slicerLaunch
+			}
+			if launchErr := launchFn(chosen, res.Path); launchErr != nil {
+				return res, fmt.Errorf("已导出切片文件 %s，但启动 %s 失败：%w", res.Path, chosen.Name, launchErr)
+			}
+			res.Launched = true
+			res.Message = fmt.Sprintf("已导出 %s 并发送到 %s：%s", strings.ToUpper(res.Format), chosen.Name, res.Path)
+		} else {
+			res.Launched = false
+			res.Message = fmt.Sprintf("已检测到 %s（无头模式未启动 GUI），切片文件已就绪：%s", chosen.Name, res.Path)
+		}
+	}
+	s.mu.Lock()
+	if t := s.ws.activeTab(); t != nil {
+		t.last = res.Message
+	}
+	s.unlockAndNotify(true)
+	return res, nil
 }
 
 // ExportSketchDXF asks for a path and writes the sketch as 2D DXF.
