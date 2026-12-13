@@ -388,6 +388,9 @@ func WriteDrawingSVG(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 	}
 	fmt.Fprintln(bw, "  </g>")
 
+	// 10. GD&T, Datums, Surface Finishes, Welds, Hole Callouts, Centerlines, Hole & Revision Tables
+	writeDrawingAnnotationsSVG(bw, sh, fy)
+
 	fmt.Fprintln(bw, "</svg>")
 	return bw.Flush()
 }
@@ -570,6 +573,10 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 		{"BALLOON", 4, "CONTINUOUS"},
 		{"BOM", 7, "CONTINUOUS"},
 		{"NOTES", 7, "CONTINUOUS"},
+		{"GDT", 5, "CONTINUOUS"},
+		{"DATUM", 5, "CONTINUOUS"},
+		{"SYMBOL", 3, "CONTINUOUS"},
+		{"TABLE", 7, "CONTINUOUS"},
 	}
 	fmt.Fprintf(bw, "0\nTABLE\n2\nLAYER\n70\n%d\n", len(layers))
 	for _, ly := range layers {
@@ -725,6 +732,9 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 		}
 		dxfText("NOTES", n.Pos, fs, n.Text)
 	}
+
+	// GD&T, Datums, Surface Finishes, Welds, Hole Callouts, Centerlines, Hole & Revision Tables
+	writeDrawingAnnotationsDXF(sh, dxfLine, dxfRect, dxfCircle, dxfText)
 
 	fmt.Fprintln(bw, "0\nENDSEC\n0\nEOF")
 	return bw.Flush()

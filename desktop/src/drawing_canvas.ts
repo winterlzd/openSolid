@@ -11,6 +11,7 @@ import type {
   TitleBlock,
   Vec2,
 } from "./mygo";
+import { renderExtraDrawingAnnotations } from "./drawing_canvas_annotations";
 
 export type DrawingTool =
   | "select"
@@ -20,13 +21,22 @@ export type DrawingTool =
   | "dimension"
   | "balloon"
   | "note"
-  | "centermark";
+  | "centermark"
+  | "gdt"
+  | "datum"
+  | "surfaceFinish"
+  | "weld"
+  | "holeCallout"
+  | "centerline"
+  | "holeTable"
+  | "revisionTable";
 
 export interface DrawingCanvasCallbacks {
-  onSelect?(sel: { kind: "sheet" | "view" | "bom" | "balloon" | "dimension" | "note" | "centermark"; id: string } | null): void;
+  onSelect?(sel: { kind: SelectableKind; id: string } | null): void;
   onMoveView?(viewId: string, pos: Vec2): void;
   onMoveBOM?(bomId: string, pos: Vec2): void;
   onMoveBalloon?(balloonId: string, anchor: Vec2, elbow: Vec2, textPos: Vec2): void;
+  onMoveAnnotation?(kind: string, id: string, pos: Vec2): void;
   onCreateProjectedView?(parentViewId: string, dir: "top" | "bottom" | "left" | "right" | "iso", pos: Vec2): void;
   onCreateSectionLine?(parentViewId: string, start: Vec2, end: Vec2): void;
   onCreateDetailCircle?(parentViewId: string, center: Vec2, radius: number): void;
@@ -34,10 +44,20 @@ export interface DrawingCanvasCallbacks {
   onCreateBalloon?(viewId: string, anchor: Vec2, elbow: Vec2, textPos: Vec2): void;
   onCreateNote?(pos: Vec2): void;
   onCreateCentermark?(viewId: string, center: Vec2, radius: number): void;
+  onCreateGDT?(viewId: string, anchor: Vec2, pos: Vec2): void;
+  onCreateDatum?(viewId: string, anchor: Vec2, pos: Vec2): void;
+  onCreateSurfaceFinish?(viewId: string, anchor: Vec2, pos: Vec2): void;
+  onCreateWeld?(viewId: string, anchor: Vec2, pos: Vec2): void;
+  onCreateHoleCallout?(viewId: string, anchor: Vec2, textPos: Vec2): void;
+  onCreateCenterline?(viewId: string, p1: Vec2, p2: Vec2): void;
+  onCreateHoleTable?(viewId: string, origin: Vec2, pos: Vec2): void;
+  onCreateRevisionTable?(pos: Vec2): void;
   onCursorSheet?(pos: Vec2 | null): void;
 }
 
-type SelectableKind = "sheet" | "view" | "bom" | "balloon" | "dimension" | "note" | "centermark";
+type SelectableKind =
+  | "sheet" | "view" | "bom" | "balloon" | "dimension" | "note" | "centermark"
+  | "gdt" | "datum" | "surfaceFinish" | "weld" | "holeCallout" | "centerline" | "holeTable" | "revisionTable";
 
 type SnapHit =
   | { kind: "circle"; viewId: string; circle: ProjectedCircle; pos: Vec2; dist: number }
@@ -47,7 +67,8 @@ type DragState =
   | { mode: "pan"; startClientX: number; startClientY: number; startPanX: number; startPanY: number }
   | { mode: "view"; viewId: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean }
   | { mode: "bom"; bomId: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean }
-  | { mode: "balloon"; balloon: DrawingBalloon; startSheet: Vec2; curDelta: Vec2; moved: boolean };
+  | { mode: "balloon"; balloon: DrawingBalloon; startSheet: Vec2; curDelta: Vec2; moved: boolean }
+  | { mode: "ann"; kind: string; id: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean };
 
 type ToolDraft =
   | { kind: "projected"; parentViewId: string; startSheet: Vec2; curSheet: Vec2; dragging: boolean }
@@ -56,7 +77,8 @@ type ToolDraft =
   | { kind: "dimCircle"; viewId: string; circle: ProjectedCircle; cur: Vec2 }
   | { kind: "dimP1"; viewId: string; p1: Vec2; cur: Vec2 }
   | { kind: "dimPlace"; viewId: string; p1: Vec2; p2: Vec2; cur: Vec2 }
-  | { kind: "balloon"; viewId: string; anchor: Vec2; cur: Vec2 };
+  | { kind: "balloon"; viewId: string; anchor: Vec2; cur: Vec2 }
+  | { kind: "twoPt"; tool: "gdt" | "datum" | "surfaceFinish" | "weld" | "holeCallout" | "centerline" | "holeTable"; viewId: string; p1: Vec2; cur: Vec2 };
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const DESK_BG = "#cfd6df";
@@ -561,6 +583,14 @@ export class DrawingCanvas {
       noteG.appendChild(this.buildNoteGroup(n));
     }
     this.sheetLayer.appendChild(noteG);
+
+    // 11) GD&T, Datums, Surface Finishes, Welds, Hole Callouts, Centerlines, Hole & Revision Tables
+    renderExtraDrawingAnnotations(
+      this.sheetLayer,
+      sh,
+      (y) => this.fy(y),
+      (kind, id) => this.selectedKind === kind && this.selectedId === id,
+    );
   }
 
   private renderBorderAndZones(sw: number, shH: number) {
@@ -1451,6 +1481,19 @@ export class DrawingCanvas {
         }));
         break;
       }
+      case "twoPt": {
+        const p1 = this.toolDraft.p1;
+        const p2 = this.toolDraft.cur;
+        this.interactiveLayer.appendChild(svgEl("line", {
+          x1: p1.x, y1: this.fy(p1.y), x2: p2.x, y2: this.fy(p2.y),
+          stroke: COLOR_SELECT, "stroke-width": 0.35,
+          "stroke-dasharray": this.toolDraft.tool === "centerline" ? "5 1.2 1 1.2" : "2 1",
+        }));
+        this.interactiveLayer.appendChild(svgEl("circle", {
+          cx: p1.x, cy: this.fy(p1.y), r: 1.2, fill: COLOR_SELECT,
+        }));
+        break;
+      }
     }
   }
 
@@ -1611,7 +1654,45 @@ export class DrawingCanvas {
       case "centermark":
         this.handleCentermarkDown(sheetPos);
         return;
+      case "revisionTable":
+        this.callbacks.onCreateRevisionTable?.({ x: round2(sheetPos.x), y: round2(sheetPos.y) });
+        return;
+      case "gdt":
+      case "datum":
+      case "surfaceFinish":
+      case "weld":
+      case "holeCallout":
+      case "centerline":
+      case "holeTable":
+        this.handleTwoPtAnnotationDown(this.tool, sheetPos);
+        return;
     }
+  }
+
+  private handleTwoPtAnnotationDown(
+    tool: "gdt" | "datum" | "surfaceFinish" | "weld" | "holeCallout" | "centerline" | "holeTable",
+    sheetPos: Vec2,
+  ) {
+    if (!this.sheet) return;
+    if (this.toolDraft?.kind === "twoPt" && this.toolDraft.tool === tool) {
+      const { viewId, p1 } = this.toolDraft;
+      const p2 = { x: round2(sheetPos.x), y: round2(sheetPos.y) };
+      this.toolDraft = null;
+      this.renderInteractiveOverlay();
+      if (tool === "gdt") this.callbacks.onCreateGDT?.(viewId, p1, p2);
+      else if (tool === "datum") this.callbacks.onCreateDatum?.(viewId, p1, p2);
+      else if (tool === "surfaceFinish") this.callbacks.onCreateSurfaceFinish?.(viewId, p1, p2);
+      else if (tool === "weld") this.callbacks.onCreateWeld?.(viewId, p1, p2);
+      else if (tool === "holeCallout") this.callbacks.onCreateHoleCallout?.(viewId, p1, p2);
+      else if (tool === "centerline") this.callbacks.onCreateCenterline?.(viewId, p1, p2);
+      else if (tool === "holeTable") this.callbacks.onCreateHoleTable?.(viewId, p1, p2);
+      return;
+    }
+    const snap = this.findSnap(sheetPos, tool === "holeCallout");
+    const p1 = snap ? { x: round2(snap.pos.x), y: round2(snap.pos.y) } : { x: round2(sheetPos.x), y: round2(sheetPos.y) };
+    const viewId = snap?.viewId ?? this.findNearestView(sheetPos)?.view.id ?? "";
+    this.toolDraft = { kind: "twoPt", tool, viewId, p1, cur: p1 };
+    this.renderInteractiveOverlay();
   }
 
   private handleSelectDown(sheetPos: Vec2, hit: { kind: SelectableKind; id: string } | null) {
@@ -1658,6 +1739,26 @@ export class DrawingCanvas {
         this.drag = {
           mode: "balloon",
           balloon: { ...bal, anchor: { ...bal.anchor }, elbow: { ...bal.elbow }, textPos: { ...bal.textPos } },
+          startSheet: sheetPos,
+          curDelta: { x: 0, y: 0 },
+          moved: false,
+        };
+      }
+    } else if (["gdt", "datum", "surfaceFinish", "weld", "holeCallout", "holeTable", "revisionTable"].includes(hit.kind)) {
+      let orig: Vec2 | null = null;
+      if (hit.kind === "gdt") orig = this.sheet.gdts?.find((x) => x.id === hit.id)?.pos ?? null;
+      else if (hit.kind === "datum") orig = this.sheet.datums?.find((x) => x.id === hit.id)?.pos ?? null;
+      else if (hit.kind === "surfaceFinish") orig = this.sheet.surfaceFinishes?.find((x) => x.id === hit.id)?.pos ?? null;
+      else if (hit.kind === "weld") orig = this.sheet.welds?.find((x) => x.id === hit.id)?.pos ?? null;
+      else if (hit.kind === "holeCallout") orig = this.sheet.holeCallouts?.find((x) => x.id === hit.id)?.textPos ?? null;
+      else if (hit.kind === "holeTable") orig = this.sheet.holeTables?.find((x) => x.id === hit.id)?.pos ?? null;
+      else if (hit.kind === "revisionTable") orig = this.sheet.revisionTables?.find((x) => x.id === hit.id)?.pos ?? null;
+      if (orig) {
+        this.drag = {
+          mode: "ann",
+          kind: hit.kind,
+          id: hit.id,
+          origPos: { ...orig },
           startSheet: sheetPos,
           curDelta: { x: 0, y: 0 },
           moved: false,
@@ -1899,8 +2000,10 @@ export class DrawingCanvas {
     // Update snap indicator for dimension / centermark tools
     if (this.tool === "dimension" && this.toolDraft?.kind !== "dimPlace" && this.toolDraft?.kind !== "dimCircle") {
       this.activeSnap = this.findSnap(sheetPos, false);
-    } else if (this.tool === "centermark") {
+    } else if (this.tool === "centermark" || (this.tool === "holeCallout" && !this.toolDraft)) {
       this.activeSnap = this.findSnap(sheetPos, true);
+    } else if (["gdt", "datum", "surfaceFinish", "weld", "centerline", "holeTable"].includes(this.tool) && !this.toolDraft) {
+      this.activeSnap = this.findSnap(sheetPos, false);
     } else {
       this.activeSnap = null;
     }
@@ -1915,7 +2018,7 @@ export class DrawingCanvas {
         this.toolDraft.cur = sheetPos;
       } else if (this.toolDraft.kind === "dimCircle" || this.toolDraft.kind === "dimP1" || this.toolDraft.kind === "dimPlace") {
         this.toolDraft.cur = this.activeSnap && this.toolDraft.kind === "dimP1" ? this.activeSnap.pos : sheetPos;
-      } else if (this.toolDraft.kind === "balloon") {
+      } else if (this.toolDraft.kind === "balloon" || this.toolDraft.kind === "twoPt") {
         this.toolDraft.cur = sheetPos;
       }
       this.renderInteractiveOverlay();
@@ -1965,6 +2068,11 @@ export class DrawingCanvas {
           { x: round2(b.elbow.x + d.curDelta.x), y: round2(b.elbow.y + d.curDelta.y) },
           { x: round2(b.textPos.x + d.curDelta.x), y: round2(b.textPos.y + d.curDelta.y) },
         );
+      } else if (d.mode === "ann" && d.moved) {
+        this.callbacks.onMoveAnnotation?.(d.kind, d.id, {
+          x: round2(d.origPos.x + d.curDelta.x),
+          y: round2(d.origPos.y + d.curDelta.y),
+        });
       }
       return;
     }

@@ -75,6 +75,14 @@ export interface DrawingTreeHandlers {
   deleteDimension(id: string): void;
   deleteNote(id: string): void;
   deleteCentermark(id: string): void;
+  deleteGDT?(id: string): void;
+  deleteDatum?(id: string): void;
+  deleteSurfaceFinish?(id: string): void;
+  deleteWeld?(id: string): void;
+  deleteHoleCallout?(id: string): void;
+  deleteCenterline?(id: string): void;
+  deleteHoleTable?(id: string): void;
+  deleteRevisionTable?(id: string): void;
   addSheet(): void;
   deleteSheet(sheetId: string): void;
   renameItem(kind: string, id: string): void;
@@ -331,8 +339,45 @@ export function renderDrawingTree(
       });
     }
 
+    // Hole Tables & Revision Tables
+    for (const ht of drw.holeTables ?? []) {
+      const lbl = `孔表 (${ht.rows.length} 孔)`;
+      if (filter && !lbl.toLowerCase().includes(filter)) continue;
+      addRow({
+        depth: 2,
+        key: `holeTable:${ht.id}`,
+        kind: "holeTable",
+        id: ht.id,
+        iconName: "holeTable",
+        label: lbl,
+        selected: opts.selectedKind === "holeTable" && opts.selectedId === ht.id,
+        onContext(x, y) {
+          showContextMenu([{ id: "delete", label: "删除孔表", icon: "trash", danger: true }], x, y, () => handlers.deleteHoleTable?.(ht.id));
+        },
+      });
+    }
+    for (const rt of drw.revisionTables ?? []) {
+      const lbl = `修订表 (${rt.rows.length} 条)`;
+      if (filter && !lbl.toLowerCase().includes(filter)) continue;
+      addRow({
+        depth: 2,
+        key: `revisionTable:${rt.id}`,
+        kind: "revisionTable",
+        id: rt.id,
+        iconName: "revisionTable",
+        label: lbl,
+        selected: opts.selectedKind === "revisionTable" && opts.selectedId === rt.id,
+        onContext(x, y) {
+          showContextMenu([{ id: "delete", label: "删除修订表", icon: "trash", danger: true }], x, y, () => handlers.deleteRevisionTable?.(rt.id));
+        },
+      });
+    }
+
     // Annotations Folder
-    const annCount = drw.balloons.length + drw.dimensions.length + drw.notes.length + drw.centermarks.length;
+    const annCount =
+      drw.balloons.length + drw.dimensions.length + drw.notes.length + drw.centermarks.length +
+      (drw.gdts?.length ?? 0) + (drw.datums?.length ?? 0) + (drw.surfaceFinishes?.length ?? 0) +
+      (drw.welds?.length ?? 0) + (drw.holeCallouts?.length ?? 0) + (drw.centerlines?.length ?? 0);
     const annKey = `folder:drw-ann:${s.id}`;
     const annExp = opts.expandedKeys.has(annKey);
     if (!filter || annCount > 0) {
@@ -403,6 +448,91 @@ export function renderDrawingTree(
             selected: opts.selectedKind === "centermark" && opts.selectedId === cm.id,
             onContext(x, y) {
               showContextMenu([{ id: "delete", label: "删除中心符号线", icon: "trash", danger: true }], x, y, () => handlers.deleteCentermark(cm.id));
+            },
+          });
+        }
+        for (const cl of drw.centerlines ?? []) {
+          addRow({
+            depth: 3,
+            key: `centerline:${cl.id}`,
+            kind: "centerline",
+            id: cl.id,
+            iconName: "centerline",
+            label: cl.auto ? "自动中心线" : "中心线",
+            selected: opts.selectedKind === "centerline" && opts.selectedId === cl.id,
+            onContext(x, y) {
+              showContextMenu([{ id: "delete", label: "删除中心线", icon: "trash", danger: true }], x, y, () => handlers.deleteCenterline?.(cl.id));
+            },
+          });
+        }
+        for (const g of drw.gdts ?? []) {
+          addRow({
+            depth: 3,
+            key: `gdt:${g.id}`,
+            kind: "gdt",
+            id: g.id,
+            iconName: "gdt",
+            label: `形位公差 ${g.characteristic} ${g.tolerance}`,
+            badge: g.datum1 || "",
+            selected: opts.selectedKind === "gdt" && opts.selectedId === g.id,
+            onContext(x, y) {
+              showContextMenu([{ id: "delete", label: "删除形位公差", icon: "trash", danger: true }], x, y, () => handlers.deleteGDT?.(g.id));
+            },
+          });
+        }
+        for (const dt of drw.datums ?? []) {
+          addRow({
+            depth: 3,
+            key: `datum:${dt.id}`,
+            kind: "datum",
+            id: dt.id,
+            iconName: "datumSym",
+            label: `基准特征 ${dt.label}`,
+            selected: opts.selectedKind === "datum" && opts.selectedId === dt.id,
+            onContext(x, y) {
+              showContextMenu([{ id: "delete", label: "删除基准特征", icon: "trash", danger: true }], x, y, () => handlers.deleteDatum?.(dt.id));
+            },
+          });
+        }
+        for (const sf of drw.surfaceFinishes ?? []) {
+          addRow({
+            depth: 3,
+            key: `surfaceFinish:${sf.id}`,
+            kind: "surfaceFinish",
+            id: sf.id,
+            iconName: "surfaceFinish",
+            label: `表面粗糙度 ${sf.ra ? `Ra ${sf.ra}` : sf.rz ? `Rz ${sf.rz}` : sf.kind}`,
+            selected: opts.selectedKind === "surfaceFinish" && opts.selectedId === sf.id,
+            onContext(x, y) {
+              showContextMenu([{ id: "delete", label: "删除表面粗糙度", icon: "trash", danger: true }], x, y, () => handlers.deleteSurfaceFinish?.(sf.id));
+            },
+          });
+        }
+        for (const w of drw.welds ?? []) {
+          addRow({
+            depth: 3,
+            key: `weld:${w.id}`,
+            kind: "weld",
+            id: w.id,
+            iconName: "weld",
+            label: `焊接符号 (${w.weldType}${w.size ? ` ${w.size}` : ""})`,
+            selected: opts.selectedKind === "weld" && opts.selectedId === w.id,
+            onContext(x, y) {
+              showContextMenu([{ id: "delete", label: "删除焊接符号", icon: "trash", danger: true }], x, y, () => handlers.deleteWeld?.(w.id));
+            },
+          });
+        }
+        for (const hc of drw.holeCallouts ?? []) {
+          addRow({
+            depth: 3,
+            key: `holeCallout:${hc.id}`,
+            kind: "holeCallout",
+            id: hc.id,
+            iconName: "holeCallout",
+            label: `孔标注: ${hc.overrideText || hc.text || `Ø${hc.diameter}`}`,
+            selected: opts.selectedKind === "holeCallout" && opts.selectedId === hc.id,
+            onContext(x, y) {
+              showContextMenu([{ id: "delete", label: "删除孔标注", icon: "trash", danger: true }], x, y, () => handlers.deleteHoleCallout?.(hc.id));
             },
           });
         }
@@ -1154,4 +1284,267 @@ export function makeDrawingViewInput(draft: ModelViewDraft, sourceKind: "part" |
     pos: { x: draft.posX, y: draft.posY },
     showLabel: draft.showLabel,
   };
+}
+
+// ---- Drawing GD&T / Manufacturing Symbols / Hole & Revision Table Props ----
+
+export interface DrawingExtraToolDraft {
+  gdtChar: string;
+  gdtTol: number;
+  gdtDia: boolean;
+  gdtMod: string;
+  gdtD1: string;
+  gdtD2: string;
+  gdtD3: string;
+  datumLabel: string;
+  datumFilled: boolean;
+  sfKind: string;
+  sfRa: string;
+  sfMethod: string;
+  sfLay: string;
+  weldType: string;
+  weldSide: string;
+  weldSize: string;
+  weldLength: string;
+  weldAllAround: boolean;
+  weldField: boolean;
+  weldTail: string;
+  holeTablePrefix: string;
+  revZone: string;
+  revCode: string;
+  revDesc: string;
+  revApproved: string;
+}
+
+export function defaultDrawingExtraToolDraft(): DrawingExtraToolDraft {
+  return {
+    gdtChar: "position",
+    gdtTol: 0.05,
+    gdtDia: true,
+    gdtMod: "MMC",
+    gdtD1: "A",
+    gdtD2: "B",
+    gdtD3: "",
+    datumLabel: "",
+    datumFilled: true,
+    sfKind: "machining",
+    sfRa: "1.6",
+    sfMethod: "",
+    sfLay: "",
+    weldType: "fillet",
+    weldSide: "arrow",
+    weldSize: "5",
+    weldLength: "",
+    weldAllAround: false,
+    weldField: false,
+    weldTail: "TIG",
+    holeTablePrefix: "A",
+    revZone: "A1",
+    revCode: "",
+    revDesc: "设计更新",
+    revApproved: "openSolid",
+  };
+}
+
+export function renderDrawingExtraToolProps(
+  host: HTMLElement,
+  drw: DrawingSheetView,
+  tool: "gdt" | "datum" | "surfaceFinish" | "weld" | "holeCallout" | "centerline" | "holeTable" | "revisionTable",
+  draft: DrawingExtraToolDraft,
+  handlers: {
+    update(patch: Partial<DrawingExtraToolDraft>): void;
+    close(): void;
+    runAutoCenterlines(viewId: string): void;
+    quickInsertHoleTable(viewId: string): void;
+    quickInsertRevisionTable(): void;
+    addRevisionRow(tableId: string, zone: string, rev: string, desc: string, approved: string): void;
+  },
+) {
+  host.replaceChildren();
+  const wrap = document.createElement("div");
+  wrap.className = "property";
+  const titles: Record<typeof tool, { label: string; ico: string; tip: string }> = {
+    gdt: { label: "形位公差框格 (GD&T)", ico: "gdt", tip: "在图纸视图上先点击引线箭头锚点，再点击放置公差框格位置。" },
+    datum: { label: "基准特征符号", ico: "datumSym", tip: "先点击基准依附边线，再点击放置基准方框位置。" },
+    surfaceFinish: { label: "表面粗糙度符号", ico: "surfaceFinish", tip: "先点击目标表面锚点，再点击放置粗糙度符号。" },
+    weld: { label: "焊接符号", ico: "weld", tip: "先点击焊缝锚点，再点击放置焊接基准线。" },
+    holeCallout: { label: "孔标注", ico: "holeCallout", tip: "先点击视图中的圆孔边线（自动识别直径/贯通/深度/沉头），再点击放置引出文字。" },
+    centerline: { label: "中心线", ico: "centerline", tip: "在视图上点击两点绘制中心线，或使用下方一键自动生成中心线。" },
+    holeTable: { label: "孔表", ico: "holeTable", tip: "在视图上先点击基准原点 (0,0)，再点击表格左上角位置；或直接一键插入。" },
+    revisionTable: { label: "修订表", ico: "revisionTable", tip: "点击图纸放置新修订表，或向现有修订表追加修订行。" },
+  };
+  const meta = titles[tool];
+  const views = drw.views ?? [];
+  const firstVid = views[0]?.view.id ?? "";
+
+  wrap.innerHTML = `
+    <div class="pm-head">
+      <div class="pm-title-row">
+        <strong>${icon(meta.ico)} ${meta.label}</strong>
+        <div class="pm-actions"><button type="button" class="pm-cancel" id="dxt-close" title="关闭">✕</button></div>
+      </div>
+    </div>
+    <div class="pm-body">
+      <div class="pm-note">${meta.tip}</div>
+      ${tool === "gdt" ? `
+        <div class="pm-group"><div class="pm-group-hd">公差框格设置</div><div class="pm-group-body">
+          <label class="pm-row"><span>几何符号</span>
+            <select id="dxt-gchar">
+              <option value="position" ${draft.gdtChar === "position" ? "selected" : ""}>⌖ 位置度</option>
+              <option value="flatness" ${draft.gdtChar === "flatness" ? "selected" : ""}>⏥ 平面度</option>
+              <option value="straightness" ${draft.gdtChar === "straightness" ? "selected" : ""}>⏤ 直线度</option>
+              <option value="circularity" ${draft.gdtChar === "circularity" ? "selected" : ""}>○ 圆度</option>
+              <option value="cylindricity" ${draft.gdtChar === "cylindricity" ? "selected" : ""}>⌭ 圆柱度</option>
+              <option value="profile_line" ${draft.gdtChar === "profile_line" ? "selected" : ""}>⌒ 线轮廓度</option>
+              <option value="profile_surface" ${draft.gdtChar === "profile_surface" ? "selected" : ""}>⌓ 面轮廓度</option>
+              <option value="parallelism" ${draft.gdtChar === "parallelism" ? "selected" : ""}>∥ 平行度</option>
+              <option value="perpendicularity" ${draft.gdtChar === "perpendicularity" ? "selected" : ""}>⊥ 垂直度</option>
+              <option value="angularity" ${draft.gdtChar === "angularity" ? "selected" : ""}>∠ 倾斜度</option>
+              <option value="concentricity" ${draft.gdtChar === "concentricity" ? "selected" : ""}>◎ 同心度</option>
+              <option value="symmetry" ${draft.gdtChar === "symmetry" ? "selected" : ""}>⌯ 对称度</option>
+              <option value="runout" ${draft.gdtChar === "runout" ? "selected" : ""}>↗ 圆跳动</option>
+              <option value="total_runout" ${draft.gdtChar === "total_runout" ? "selected" : ""}>⌰ 全跳动</option>
+            </select>
+          </label>
+          <label class="pm-row"><span>公差值</span><input id="dxt-gtol" type="number" step="0.01" value="${draft.gdtTol}"/></label>
+          <label class="pm-row"><span>直径 Ø</span><input id="dxt-gdia" type="checkbox" ${draft.gdtDia ? "checked" : ""}/></label>
+          <label class="pm-row"><span>实体状态</span>
+            <select id="dxt-gmod">
+              <option value="" ${!draft.gdtMod ? "selected" : ""}>无 (RFS)</option>
+              <option value="MMC" ${draft.gdtMod === "MMC" ? "selected" : ""}>Ⓜ MMC</option>
+              <option value="LMC" ${draft.gdtMod === "LMC" ? "selected" : ""}>Ⓛ LMC</option>
+            </select>
+          </label>
+          <label class="pm-row"><span>基准 1 / 2 / 3</span>
+            <div style="display:flex;gap:4px">
+              <input id="dxt-gd1" style="width:36px" maxlength="2" value="${escapeHTML(draft.gdtD1)}" placeholder="A"/>
+              <input id="dxt-gd2" style="width:36px" maxlength="2" value="${escapeHTML(draft.gdtD2)}" placeholder="B"/>
+              <input id="dxt-gd3" style="width:36px" maxlength="2" value="${escapeHTML(draft.gdtD3)}" placeholder="C"/>
+            </div>
+          </label>
+        </div></div>` : ""}
+
+      ${tool === "datum" ? `
+        <div class="pm-group"><div class="pm-group-hd">基准符号设置</div><div class="pm-group-body">
+          <label class="pm-row"><span>基准字母</span><input id="dxt-dlbl" maxlength="2" value="${escapeHTML(draft.datumLabel)}" placeholder="自动 (A/B/C)"/></label>
+          <label class="pm-row"><span>实心三角形</span><input id="dxt-dfill" type="checkbox" ${draft.datumFilled ? "checked" : ""}/></label>
+        </div></div>` : ""}
+
+      ${tool === "surfaceFinish" ? `
+        <div class="pm-group"><div class="pm-group-hd">表面粗糙度设置</div><div class="pm-group-body">
+          <label class="pm-row"><span>符号类型</span>
+            <select id="dxt-sfk">
+              <option value="machining" ${draft.sfKind === "machining" ? "selected" : ""}>必须去除材料 (三角)</option>
+              <option value="prohibited" ${draft.sfKind === "prohibited" ? "selected" : ""}>禁止去除材料 (圆圈)</option>
+              <option value="basic" ${draft.sfKind === "basic" ? "selected" : ""}>基本符号 (任意方法)</option>
+            </select>
+          </label>
+          <label class="pm-row"><span>Ra 值 (μm)</span><input id="dxt-sfra" value="${escapeHTML(draft.sfRa)}"/></label>
+          <label class="pm-row"><span>加工方法</span><input id="dxt-sfm" value="${escapeHTML(draft.sfMethod)}" placeholder="如 磨削 / CNC"/></label>
+          <label class="pm-row"><span>纹理方向</span>
+            <select id="dxt-sflay">
+              <option value="" ${!draft.sfLay ? "selected" : ""}>无</option>
+              <option value="=" ${draft.sfLay === "=" ? "selected" : ""}>= 平行</option>
+              <option value="⊥" ${draft.sfLay === "⊥" ? "selected" : ""}>⊥ 垂直</option>
+              <option value="X" ${draft.sfLay === "X" ? "selected" : ""}>X 交叉</option>
+              <option value="M" ${draft.sfLay === "M" ? "selected" : ""}>M 多方向</option>
+              <option value="C" ${draft.sfLay === "C" ? "selected" : ""}>C 同心圆</option>
+              <option value="R" ${draft.sfLay === "R" ? "selected" : ""}>R 放射状</option>
+            </select>
+          </label>
+        </div></div>` : ""}
+
+      ${tool === "weld" ? `
+        <div class="pm-group"><div class="pm-group-hd">焊接符号设置</div><div class="pm-group-body">
+          <label class="pm-row"><span>焊缝类型</span>
+            <select id="dxt-wt">
+              <option value="fillet" ${draft.weldType === "fillet" ? "selected" : ""}>角焊缝 (Fillet)</option>
+              <option value="v_groove" ${draft.weldType === "v_groove" ? "selected" : ""}>V 形坡口</option>
+              <option value="bevel" ${draft.weldType === "bevel" ? "selected" : ""}>单边 V 形坡口</option>
+              <option value="square" ${draft.weldType === "square" ? "selected" : ""}>I 形对接</option>
+              <option value="plug" ${draft.weldType === "plug" ? "selected" : ""}>塞焊 / 槽焊</option>
+              <option value="spot" ${draft.weldType === "spot" ? "selected" : ""}>点焊</option>
+            </select>
+          </label>
+          <label class="pm-row"><span>焊接侧</span>
+            <select id="dxt-ws">
+              <option value="arrow" ${draft.weldSide === "arrow" ? "selected" : ""}>箭头侧</option>
+              <option value="other" ${draft.weldSide === "other" ? "selected" : ""}>非箭头侧</option>
+              <option value="both" ${draft.weldSide === "both" ? "selected" : ""}>双侧</option>
+            </select>
+          </label>
+          <label class="pm-row"><span>焊脚尺寸</span><input id="dxt-wsz" value="${escapeHTML(draft.weldSize)}"/></label>
+          <label class="pm-row"><span>长度</span><input id="dxt-wlen" value="${escapeHTML(draft.weldLength)}" placeholder="可选"/></label>
+          <label class="pm-row"><span>周边焊 (○)</span><input id="dxt-waa" type="checkbox" ${draft.weldAllAround ? "checked" : ""}/></label>
+          <label class="pm-row"><span>现场焊 (⚑)</span><input id="dxt-wfl" type="checkbox" ${draft.weldField ? "checked" : ""}/></label>
+          <label class="pm-row"><span>尾部说明</span><input id="dxt-wtail" value="${escapeHTML(draft.weldTail)}" placeholder="如 TIG / CO2"/></label>
+        </div></div>` : ""}
+
+      ${tool === "centerline" ? `
+        <div class="pm-group"><div class="pm-group-hd">自动中心线</div><div class="pm-group-body">
+          <button type="button" class="pm-primary-btn" id="dxt-auto-cl">自动生成视图中心线</button>
+        </div></div>` : ""}
+
+      ${tool === "holeTable" ? `
+        <div class="pm-group"><div class="pm-group-hd">孔表选项</div><div class="pm-group-body">
+          <label class="pm-row"><span>目标视图</span>
+            <select id="dxt-ht-vid">${views.map((v) => `<option value="${escapeHTML(v.view.id)}">${escapeHTML(formatDrawingViewLabel(v.view))}</option>`).join("")}</select>
+          </label>
+          <label class="pm-row"><span>标签前缀</span><input id="dxt-ht-pfx" maxlength="1" value="${escapeHTML(draft.holeTablePrefix)}"/></label>
+          <button type="button" class="pm-primary-btn" id="dxt-quick-ht" style="margin-top:6px" ${views.length === 0 ? "disabled" : ""}>按视图左下角原点一键生成孔表</button>
+        </div></div>` : ""}
+
+      ${tool === "revisionTable" ? `
+        <div class="pm-group"><div class="pm-group-hd">修订表</div><div class="pm-group-body">
+          <button type="button" class="pm-primary-btn" id="dxt-quick-rt">在图纸右上角插入修订表</button>
+          ${(drw.revisionTables?.length ?? 0) > 0 ? `
+            <div style="margin-top:8px;border-top:1px solid #d5dbe3;padding-top:6px">
+              <label class="pm-row"><span>区域</span><input id="dxt-rv-z" value="${escapeHTML(draft.revZone)}"/></label>
+              <label class="pm-row"><span>版本号</span><input id="dxt-rv-c" value="${escapeHTML(draft.revCode)}" placeholder="自动递增 (B/C...)"/></label>
+              <label class="pm-row"><span>修订说明</span><input id="dxt-rv-d" value="${escapeHTML(draft.revDesc)}"/></label>
+              <label class="pm-row"><span>批准人</span><input id="dxt-rv-a" value="${escapeHTML(draft.revApproved)}"/></label>
+              <button type="button" class="pm-primary-btn" id="dxt-add-rvrow" style="margin-top:6px">追加修订行</button>
+            </div>` : ""}
+        </div></div>` : ""}
+    </div>`;
+
+  host.appendChild(wrap);
+  wrap.querySelector("#dxt-close")?.addEventListener("click", handlers.close);
+  wrap.querySelector<HTMLSelectElement>("#dxt-gchar")?.addEventListener("change", (e) => handlers.update({ gdtChar: (e.target as HTMLSelectElement).value }));
+  wrap.querySelector<HTMLInputElement>("#dxt-gtol")?.addEventListener("change", (e) => handlers.update({ gdtTol: parseFloat((e.target as HTMLInputElement).value) || 0.05 }));
+  wrap.querySelector<HTMLInputElement>("#dxt-gdia")?.addEventListener("change", (e) => handlers.update({ gdtDia: (e.target as HTMLInputElement).checked }));
+  wrap.querySelector<HTMLSelectElement>("#dxt-gmod")?.addEventListener("change", (e) => handlers.update({ gdtMod: (e.target as HTMLSelectElement).value }));
+  wrap.querySelector<HTMLInputElement>("#dxt-gd1")?.addEventListener("input", (e) => handlers.update({ gdtD1: (e.target as HTMLInputElement).value.trim().toUpperCase() }));
+  wrap.querySelector<HTMLInputElement>("#dxt-gd2")?.addEventListener("input", (e) => handlers.update({ gdtD2: (e.target as HTMLInputElement).value.trim().toUpperCase() }));
+  wrap.querySelector<HTMLInputElement>("#dxt-gd3")?.addEventListener("input", (e) => handlers.update({ gdtD3: (e.target as HTMLInputElement).value.trim().toUpperCase() }));
+  wrap.querySelector<HTMLInputElement>("#dxt-dlbl")?.addEventListener("input", (e) => handlers.update({ datumLabel: (e.target as HTMLInputElement).value.trim().toUpperCase() }));
+  wrap.querySelector<HTMLInputElement>("#dxt-dfill")?.addEventListener("change", (e) => handlers.update({ datumFilled: (e.target as HTMLInputElement).checked }));
+  wrap.querySelector<HTMLSelectElement>("#dxt-sfk")?.addEventListener("change", (e) => handlers.update({ sfKind: (e.target as HTMLSelectElement).value }));
+  wrap.querySelector<HTMLInputElement>("#dxt-sfra")?.addEventListener("input", (e) => handlers.update({ sfRa: (e.target as HTMLInputElement).value.trim() }));
+  wrap.querySelector<HTMLInputElement>("#dxt-sfm")?.addEventListener("input", (e) => handlers.update({ sfMethod: (e.target as HTMLInputElement).value.trim() }));
+  wrap.querySelector<HTMLSelectElement>("#dxt-sflay")?.addEventListener("change", (e) => handlers.update({ sfLay: (e.target as HTMLSelectElement).value }));
+  wrap.querySelector<HTMLSelectElement>("#dxt-wt")?.addEventListener("change", (e) => handlers.update({ weldType: (e.target as HTMLSelectElement).value }));
+  wrap.querySelector<HTMLSelectElement>("#dxt-ws")?.addEventListener("change", (e) => handlers.update({ weldSide: (e.target as HTMLSelectElement).value }));
+  wrap.querySelector<HTMLInputElement>("#dxt-wsz")?.addEventListener("input", (e) => handlers.update({ weldSize: (e.target as HTMLInputElement).value.trim() }));
+  wrap.querySelector<HTMLInputElement>("#dxt-wlen")?.addEventListener("input", (e) => handlers.update({ weldLength: (e.target as HTMLInputElement).value.trim() }));
+  wrap.querySelector<HTMLInputElement>("#dxt-waa")?.addEventListener("change", (e) => handlers.update({ weldAllAround: (e.target as HTMLInputElement).checked }));
+  wrap.querySelector<HTMLInputElement>("#dxt-wfl")?.addEventListener("change", (e) => handlers.update({ weldField: (e.target as HTMLInputElement).checked }));
+  wrap.querySelector<HTMLInputElement>("#dxt-wtail")?.addEventListener("input", (e) => handlers.update({ weldTail: (e.target as HTMLInputElement).value.trim() }));
+  wrap.querySelector<HTMLInputElement>("#dxt-ht-pfx")?.addEventListener("input", (e) => handlers.update({ holeTablePrefix: (e.target as HTMLInputElement).value.trim().toUpperCase() || "A" }));
+  wrap.querySelector("#dxt-auto-cl")?.addEventListener("click", () => handlers.runAutoCenterlines(""));
+  wrap.querySelector("#dxt-quick-ht")?.addEventListener("click", () => {
+    const vid = wrap.querySelector<HTMLSelectElement>("#dxt-ht-vid")?.value || firstVid;
+    if (vid) handlers.quickInsertHoleTable(vid);
+  });
+  wrap.querySelector("#dxt-quick-rt")?.addEventListener("click", () => handlers.quickInsertRevisionTable());
+  wrap.querySelector("#dxt-add-rvrow")?.addEventListener("click", () => {
+    const tid = drw.revisionTables?.[0]?.id ?? "";
+    handlers.addRevisionRow(
+      tid,
+      wrap.querySelector<HTMLInputElement>("#dxt-rv-z")?.value.trim() || "A1",
+      wrap.querySelector<HTMLInputElement>("#dxt-rv-c")?.value.trim() || "",
+      wrap.querySelector<HTMLInputElement>("#dxt-rv-d")?.value.trim() || "设计更新",
+      wrap.querySelector<HTMLInputElement>("#dxt-rv-a")?.value.trim() || "openSolid",
+    );
+  });
 }

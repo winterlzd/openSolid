@@ -182,8 +182,16 @@ type DrawingSheet struct {
 	BOMTables        []*BOMTable          `json:"bomTables"`
 	Balloons         []*DrawingBalloon    `json:"balloons"`
 	Dimensions       []*DrawingDimension  `json:"dimensions"`
-	Notes            []*DrawingNote       `json:"notes"`
-	Centermarks      []*DrawingCentermark `json:"centermarks"`
+	Notes            []*DrawingNote          `json:"notes"`
+	Centermarks      []*DrawingCentermark    `json:"centermarks"`
+	GDTs             []*DrawingGDT           `json:"gdts,omitempty"`
+	Datums           []*DrawingDatum         `json:"datums,omitempty"`
+	SurfaceFinishes  []*DrawingSurfaceFinish `json:"surfaceFinishes,omitempty"`
+	Welds            []*DrawingWeld          `json:"welds,omitempty"`
+	HoleCallouts     []*DrawingHoleCallout   `json:"holeCallouts,omitempty"`
+	Centerlines      []*DrawingCenterline    `json:"centerlines,omitempty"`
+	HoleTables       []*DrawingHoleTable     `json:"holeTables,omitempty"`
+	RevisionTables   []*DrawingRevisionTable `json:"revisionTables,omitempty"`
 }
 
 // DrawingDoc is the root persistent document for an openSolid 2D drawing (.osdrw).
@@ -357,7 +365,9 @@ func UnmarshalDrawing(data []byte) (*DrawingDoc, error) {
 		d.Sheets = []*DrawingSheet{}
 	}
 	for _, sh := range d.Sheets {
-		if sh == nil || containsNil(sh.Views) || containsNil(sh.BOMTables) || containsNil(sh.Balloons) || containsNil(sh.Dimensions) || containsNil(sh.Notes) || containsNil(sh.Centermarks) {
+		if sh == nil || containsNil(sh.Views) || containsNil(sh.BOMTables) || containsNil(sh.Balloons) || containsNil(sh.Dimensions) || containsNil(sh.Notes) || containsNil(sh.Centermarks) ||
+			containsNil(sh.GDTs) || containsNil(sh.Datums) || containsNil(sh.SurfaceFinishes) || containsNil(sh.Welds) ||
+			containsNil(sh.HoleCallouts) || containsNil(sh.Centerlines) || containsNil(sh.HoleTables) || containsNil(sh.RevisionTables) {
 			return nil, fmt.Errorf("工程图包含空图纸、视图或标注")
 		}
 		for _, v := range sh.Views {
@@ -427,6 +437,30 @@ func ensureSheetNonNil(sh *DrawingSheet) {
 	}
 	if sh.Centermarks == nil {
 		sh.Centermarks = []*DrawingCentermark{}
+	}
+	if sh.GDTs == nil {
+		sh.GDTs = []*DrawingGDT{}
+	}
+	if sh.Datums == nil {
+		sh.Datums = []*DrawingDatum{}
+	}
+	if sh.SurfaceFinishes == nil {
+		sh.SurfaceFinishes = []*DrawingSurfaceFinish{}
+	}
+	if sh.Welds == nil {
+		sh.Welds = []*DrawingWeld{}
+	}
+	if sh.HoleCallouts == nil {
+		sh.HoleCallouts = []*DrawingHoleCallout{}
+	}
+	if sh.Centerlines == nil {
+		sh.Centerlines = []*DrawingCenterline{}
+	}
+	if sh.HoleTables == nil {
+		sh.HoleTables = []*DrawingHoleTable{}
+	}
+	if sh.RevisionTables == nil {
+		sh.RevisionTables = []*DrawingRevisionTable{}
 	}
 }
 

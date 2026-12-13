@@ -514,6 +514,9 @@ func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
 		c.restore()
 	}
 
+	// 10. GD&T, Datums, Surface Finishes, Welds, Hole Callouts, Centerlines, Hole & Revision Tables
+	renderPDFAnnotations(c, sh)
+
 	return pdfPage{sw * pdfMMToPt, shH * pdfMMToPt, c}
 }
 

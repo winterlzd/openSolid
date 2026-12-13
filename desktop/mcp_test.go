@@ -1758,3 +1758,120 @@ func TestMCPSurfaceModelingWorkflow(t *testing.T) {
 		t.Fatalf("expected surfaceCut remaining volume ~3000, got %v", cutRes)
 	}
 }
+
+func TestMCPDimXpertAndDrawingGDTWorkflow(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+
+	// 1. Atomic build_part with a plate, 2 holes, AND DimXpert auto-scheme in one call
+	res := c.mustTool("build_part", map[string]any{
+		"newPart": true,
+		"title":   "MBD底板",
+		"ops": []any{
+			map[string]any{"type": "primitive", "params": map[string]any{"kind": "box", "plane": "Front", "width": 80, "height": 50, "depth": 12}},
+			map[string]any{"type": "feature", "params": map[string]any{
+				"kind": "hole", "plane": "Front", "offset": 12,
+				"diameter": 10, "through": true,
+				"points": [][]float64{{-20, 0}, {20, 0}},
+			}},
+			map[string]any{"type": "dimxpert", "params": map[string]any{
+				"action": "auto", "partType": "prismatic", "toleranceType": "geometric",
+			}},
+		},
+	})
+	summary, _ := res["summary"].(map[string]any)
+	partDocID := str(summary, "docId")
+	if partDocID == "" {
+		t.Fatalf("expected part docId, got %+v", res)
+	}
+
+	// 2. Inspect DimXpert via MCP (verify zero raw mesh arrays!)
+	dxOut, failed, rawTxt := c.callTool("inspect", map[string]any{"what": "dimxpert"})
+	if failed {
+		t.Fatalf("inspect dimxpert failed: %s", rawTxt)
+	}
+	if strings.Contains(rawTxt, "positions") || strings.Contains(rawTxt, "triangles") {
+		t.Fatalf("inspect dimxpert must never leak raw mesh arrays")
+	}
+	datums, _ := dxOut["datums"].([]any)
+	dims, _ := dxOut["dimensions"].([]any)
+	gdts, _ := dxOut["gdts"].([]any)
+	if len(datums) < 3 || len(dims) < 4 || len(gdts) < 4 {
+		t.Fatalf("expected >=3 datums, >=4 dims, >=4 gdts, got %d/%d/%d (%s)", len(datums), len(dims), len(gdts), rawTxt)
+	}
+
+	// Delete one DimXpert GDT via create_feature(kind="dimxpert", dimxpertAction="delete")
+	firstGDT := gdts[0].(map[string]any)["id"].(string)
+	c.mustTool("create_feature", map[string]any{"kind": "dimxpert", "dimxpertAction": "delete", "id": firstGDT})
+	dxAfter := c.mustTool("inspect", map[string]any{"what": "dimxpert"})
+	if len(dxAfter["gdts"].([]any)) != len(gdts)-1 {
+		t.Fatalf("expected gdt count %d after delete, got %d", len(gdts)-1, len(dxAfter["gdts"].([]any)))
+	}
+
+	// Toggle tolerance status display via MCP
+	c.mustTool("create_feature", map[string]any{"kind": "dimxpert", "dimxpertAction": "display", "showAnnotations": true, "showToleranceStatus": true})
+
+	// 3. Create 2D Drawing from part and add all GD&T / Manufacturing Symbols & Tables via MCP
+	c.mustTool("drawing", map[string]any{"action": "create_from_doc", "sourceDocId": partDocID, "paperSize": "A3"})
+	drwInspect := c.mustTool("drawing", map[string]any{"action": "inspect"})
+	views := drwInspect["views"].([]any)
+	if len(views) == 0 {
+		t.Fatalf("expected drawing views")
+	}
+	frontViewID := views[0].(map[string]any)["id"].(string)
+
+	c.mustTool("drawing", map[string]any{
+		"action": "add_gdt",
+		"gdt": map[string]any{
+			"viewId": frontViewID, "characteristic": "position", "diameterZone": true,
+			"tolerance": 0.05, "materialCondition": "MMC", "datum1": "A", "datum2": "B",
+			"anchor": map[string]any{"x": 120, "y": 180}, "pos": map[string]any{"x": 75, "y": 225}, "hasLeader": true,
+		},
+	})
+	c.mustTool("drawing", map[string]any{
+		"action": "add_datum",
+		"datum":  map[string]any{"viewId": frontViewID, "label": "A", "anchor": map[string]any{"x": 120, "y": 140}, "pos": map[string]any{"x": 120, "y": 125}, "filledTriangle": true},
+	})
+	c.mustTool("drawing", map[string]any{
+		"action":        "add_surface_finish",
+		"surfaceFinish": map[string]any{"viewId": frontViewID, "kind": "machining", "ra": "1.6", "method": "CNC", "lay": "=", "anchor": map[string]any{"x": 120, "y": 200}, "pos": map[string]any{"x": 120, "y": 204}},
+	})
+	c.mustTool("drawing", map[string]any{
+		"action": "add_weld",
+		"weld":   map[string]any{"viewId": frontViewID, "weldType": "fillet", "side": "arrow", "size": "5", "allAround": true, "fieldWeld": true, "tailNote": "TIG", "anchor": map[string]any{"x": 160, "y": 170}, "elbow": map[string]any{"x": 175, "y": 182}, "pos": map[string]any{"x": 195, "y": 182}},
+	})
+	c.mustTool("drawing", map[string]any{
+		"action": "add_hole_callout", "viewId": frontViewID, "pos": []float64{185, 205},
+	})
+	c.mustTool("drawing", map[string]any{
+		"action": "auto_centerlines", "viewId": frontViewID,
+	})
+	c.mustTool("drawing", map[string]any{
+		"action": "add_hole_table", "viewId": frontViewID, "pos": []float64{275, 265}, "tagPrefix": "A",
+	})
+	revRes := c.mustTool("drawing", map[string]any{
+		"action": "add_revision_table", "pos": []float64{275, 220},
+	})
+	c.mustTool("drawing", map[string]any{
+		"action": "add_revision_row", "id": str(revRes, "createdId"),
+		"revisionRow": map[string]any{"zone": "B1", "description": "增加位置度公差", "approved": "QA"},
+	})
+
+	drwFinal := c.mustTool("drawing", map[string]any{"action": "inspect"})
+	if num(drwFinal, "gdtCount") != 1 || num(drwFinal, "datumCount") != 1 || num(drwFinal, "surfaceFinishCount") != 1 ||
+		num(drwFinal, "weldCount") != 1 || num(drwFinal, "holeCalloutCount") != 1 || num(drwFinal, "centerlineCount") < 1 ||
+		num(drwFinal, "holeTableCount") != 1 || num(drwFinal, "revisionTableCount") != 1 {
+		t.Fatalf("unexpected drawing annotation counts: %+v", drwFinal)
+	}
+
+	// 4. Export drawing to SVG, DXF, and PDF via MCP
+	tmpDir := t.TempDir()
+	for _, fmtExt := range []string{"svg", "dxf", "pdf"} {
+		outPath := filepath.Join(tmpDir, "gdt_sheet."+fmtExt)
+		c.mustTool("export", map[string]any{"format": fmtExt, "path": outPath})
+		info, err := os.Stat(outPath)
+		if err != nil || info.Size() < 200 {
+			t.Fatalf("expected non-empty %s export at %s (err=%v)", fmtExt, outPath, err)
+		}
+	}
+}

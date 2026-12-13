@@ -546,6 +546,9 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		if err := json.Unmarshal(payload, &f); err != nil {
 			return "", err
 		}
+		if strings.EqualFold(strings.TrimSpace(f.Kind), "dimxpert") {
+			return a.execDimXpertLocked(t, payload)
+		}
 		if f.SketchID == "$last" {
 			if len(t.partDoc.Sketches) == 0 {
 				return "", fmt.Errorf("没有可使用的最近草图")
@@ -553,6 +556,8 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 			f.SketchID = t.partDoc.Sketches[len(t.partDoc.Sketches)-1].ID
 		}
 		return a.execFeatureLocked(t, f)
+	case "dimxpert":
+		return a.execDimXpertLocked(t, payload)
 	case "ref_geom":
 		var r mcpRefGeomArgs
 		if err := json.Unmarshal(payload, &r); err != nil {

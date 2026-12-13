@@ -23,6 +23,7 @@ import type {
 } from "./mygo";
 import { entitiesOf } from "./doc";
 import { AssemblyViewportLayer, type AssemblyPickResult } from "./viewport_assembly";
+import { DimXpertViewportLayer, type DimXpertViewportCallbacks } from "./viewport_dimxpert";
 
 export type DisplayStyle = "shadedEdges" | "shaded" | "hlv" | "hidden" | "wire";
 export type StandardView =
@@ -513,6 +514,7 @@ export class Viewport {
 
   // 3D Assembly layer, live component drag & explode triad gizmo
   private assemblyLayer: AssemblyViewportLayer;
+  private dimXpertLayer: DimXpertViewportLayer;
   private assemblyDragEnabled = true;
   private lastDocType = "part";
   private lastAsmDocId = "";
@@ -646,11 +648,13 @@ export class Viewport {
     this.bgScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.bgMat));
 
     this.assemblyLayer = new AssemblyViewportLayer(this.resolution);
+    this.dimXpertLayer = new DimXpertViewportLayer(this.overlay);
 
     this.scene.add(
       this.bodies,
       this.edges,
       this.assemblyLayer.root,
+      this.dimXpertLayer.root,
       this.sectionStencilGroup,
       this.sectionGroup,
       this.sketchGroup,
@@ -2788,6 +2792,15 @@ export class Viewport {
     this.snapshotHooks.push(cb);
   }
 
+  setDimXpertCallbacks(cb: DimXpertViewportCallbacks) {
+    this.dimXpertLayer.setCallbacks(cb);
+  }
+
+  setDimXpertSelectedId(id: string | null) {
+    this.dimXpertLayer.setSelectedId(id, this.bodyCache.map((b) => ({ visible: b.mesh.visible, faceGroups: b.faceGroups })));
+    this.invalidate();
+  }
+
   setSnapshot(snap: SnapshotEx) {
     if (snap === this.snap) {
       this.invalidate();
@@ -2812,6 +2825,7 @@ export class Viewport {
       this.sectionStencilGroup.visible = false;
       this.sketchGroup.visible = false;
       this.grid.visible = false;
+      this.dimXpertLayer.setVisible(false);
       this.assemblyLayer.setVisible(true);
 
       const theme = SCENE_THEMES[resolveSceneThemeKey(this.scenePreset)];
@@ -2862,6 +2876,11 @@ export class Viewport {
     }
     this.rebuildRefGeometry(snap);
     this.rebuildSketch(snap);
+    this.dimXpertLayer.setVisible(!snap.sketch);
+    this.dimXpertLayer.update(
+      snap.dimXpert,
+      this.bodyCache.map((b) => ({ visible: b.mesh.visible, faceGroups: b.faceGroups })),
+    );
     const hadAnyBodies = (prevBodies?.length ?? 0) + (prevSurfaces?.length ?? 0) > 0;
     const hasAnyBodies = (snap.bodies?.length ?? 0) + (snap.surfaceBodies?.length ?? 0) > 0;
     if (!skipBodies && (!sameDocument || !hadAnyBodies) && hasAnyBodies && !snap.sketch) {
@@ -4500,6 +4519,7 @@ export class Viewport {
     this.updateDimLabelPositions();
     this.updateRelGlyphPositions();
     this.updatePlaneLabels();
+    this.dimXpertLayer.updateScreenPositions(this.camera, this.canvas.clientWidth, this.canvas.clientHeight);
 
     this.renderer.clear(true, true, true);
     this.renderer.render(this.bgScene, this.bgCamera);

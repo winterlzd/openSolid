@@ -198,6 +198,7 @@ type Feature struct {
 // and rollback state; nothing that belongs to a window (camera, selection).
 type Document struct {
 	Design        *DesignTable  `json:"design,omitempty"`
+	DimXpert      *DimXpertDoc  `json:"dimXpert,omitempty"`
 	Imported      *ImportedBody `json:"imported,omitempty"`
 	Version       int           `json:"version"`
 	Title         string        `json:"title"`
@@ -880,6 +881,11 @@ func (d *Document) Marshal() ([]byte, error) {
 				break
 			}
 		}
+	}
+	if d.DimXpert != nil && !d.DimXpert.HasAnnotations() && !d.DimXpert.ShowToleranceStatus {
+		cp.DimXpert = nil
+	} else if d.DimXpert != nil && d.DimXpert.HasAnnotations() {
+		cp.Version = DocumentVersion
 	}
 	return json.MarshalIndent(&cp, "", "  ")
 }

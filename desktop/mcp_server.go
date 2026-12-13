@@ -100,7 +100,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Tabs, files, units, undo/redo, configure.",
+		Description: "Docs & config.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -120,7 +120,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "Query geometry/topology/eval. image=true adds JPEG.",
+		Description: "Query model.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -130,7 +130,7 @@ func (a *mcpAdapter) registerTools() {
 				"sketchId":   strT,
 				"frameStats": boolT,
 				"image":      boolT,
-				"what":       map[string]any{"type": "string", "enum": []string{"state", "summary", "runtime", "dependencies", "design", "exact", "profile", "faces", "edges", "surfaces", "features", "sketches", "ref_geom", "mass", "check", "measure", "section", "hole_standards"}},
+				"what":       map[string]any{"type": "string", "enum": []string{"state", "summary", "runtime", "dependencies", "design", "dimxpert", "exact", "profile", "faces", "edges", "surfaces", "features", "sketches", "ref_geom", "mass", "check", "measure", "section", "hole_standards"}},
 				"bodyIndex":  intT,
 				"planarOnly": boolT,
 				"normal":     vecT,
@@ -148,7 +148,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_primitive",
-		Description: "Solid primitive (box/cyl/cone/sphere/prism/tube).",
+		Description: "Solid primitive.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -182,14 +182,14 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_feature",
-		Description: "Solid/surface feature.",
+		Description: "Part feature.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
 				"ifRevision":    intT,
-				"kind":          map[string]any{"type": "string", "enum": []string{"extrude", "revolve", "sweep", "loft", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "mirror", "scale", "combine", "surfaceExtrude", "surfaceRevolve", "surfaceSweep", "surfaceLoft", "surfacePlanar", "surfaceOffset", "surfaceTrim", "surfaceKnit", "surfaceThicken", "surfaceCut"}},
+				"kind":          map[string]any{"type": "string", "enum": []string{"extrude", "revolve", "sweep", "loft", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "mirror", "scale", "combine", "surfaceExtrude", "surfaceRevolve", "surfaceSweep", "surfaceLoft", "surfacePlanar", "surfaceOffset", "surfaceTrim", "surfaceKnit", "surfaceThicken", "surfaceCut", "dimxpert"}},
 				"op":            map[string]any{"type": "string", "enum": []string{"boss", "cut", "surface"}},
 				"sketchId":      strT,
 				"plane":         strT,
@@ -227,13 +227,14 @@ func (a *mcpAdapter) registerTools() {
 				"scaleFactor":   numT,
 				"combineOp":     strT,
 				"name":          strT,
+				"dimxpert":      objT,
 			},
 		},
 	}, a.handleCreateFeature)
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Description: "Batch ops (atomic default, or live).",
+		Description: "Batch ops.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -250,7 +251,7 @@ func (a *mcpAdapter) registerTools() {
 					"items": map[string]any{
 						"type": "object", "required": []string{"type"},
 						"properties": map[string]any{
-							"type":   map[string]any{"type": "string", "enum": []string{"primitive", "feature", "sketch", "configure", "ref_geom", "manage_feature"}},
+							"type":   map[string]any{"type": "string", "enum": []string{"primitive", "feature", "sketch", "configure", "ref_geom", "manage_feature", "dimxpert"}},
 							"params": objT,
 						},
 					},
@@ -261,7 +262,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "manage_feature",
-		Description: "Edit, query, reorder, or rollback history.",
+		Description: "Edit history.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -282,7 +283,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
-		Description: "Planes, axes, points, CSYS.",
+		Description: "Ref geometry.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -314,7 +315,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
-		Description: "2D sketch entities, relations, dims.",
+		Description: "2D sketch.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -346,7 +347,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Description: "step-exact/iges use OCCT.",
+		Description: "Export file.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -361,7 +362,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "assembly",
-		Description: "Components and mates.",
+		Description: "Assembly.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -394,13 +395,14 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "drawing",
-		Description: "Sheets and views.",
+		Description: "2D drawing.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":           map[string]any{"type": "string", "enum": []string{"create_from_doc", "add_sheet", "switch_sheet", "update_sheet", "standard_3views", "add_view", "move_view", "delete_view", "add_dimension", "reattach_dimension", "delete_dimension", "add_note", "add_bom", "auto_balloon", "auto_centermarks", "inspect"}},
+				"action":           map[string]any{"type": "string", "enum": []string{"create_from_doc", "add_sheet", "switch_sheet", "update_sheet", "standard_3views", "add_view", "move_view", "delete_view", "add_dimension", "reattach_dimension", "delete_dimension", "add_note", "add_bom", "auto_balloon", "auto_centermarks", "add_gdt", "add_datum", "add_surface_finish", "add_weld", "add_hole_callout", "add_centerline", "auto_centerlines", "add_hole_table", "add_revision_table", "add_revision_row", "delete_annotation", "inspect"}},
+				"id":               strT,
 				"sourceDocId":      strT,
 				"includeIso":       boolT,
 				"sheetId":          strT,
@@ -415,6 +417,7 @@ func (a *mcpAdapter) registerTools() {
 				"dimensionId":      strT,
 				"dimension":        objT,
 				"note":             objT,
+				"annotation":       objT,
 			},
 		},
 	}, a.handleDrawing)

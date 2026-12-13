@@ -252,6 +252,14 @@ const ICON_SVG: Record<string, string> = {
   propMgr: `<rect x="4" y="4" width="16" height="16" rx="2" fill="#f7f9fc" stroke="#4d6075" stroke-width="1.3"/><path d="M7 9l2 2 3-3M14 9h3M7 15h10" stroke="#269450" stroke-width="1.5" stroke-linecap="round"/>`,
   config: `<circle cx="7" cy="6" r="2.2" fill="#4ea8f5"/><circle cx="17" cy="12" r="2.2" fill="#f3c752"/><circle cx="17" cy="18" r="2.2" fill="#47c976"/><path d="M7 8v10h8M7 12h8" fill="none" stroke="#536578" stroke-width="1.4"/>`,
   dimxpert: `<path d="M4 17h16M7 7l5 5 5-5" fill="none" stroke="#2c7ad6" stroke-width="1.6" stroke-linecap="round"/><rect x="8" y="13" width="8" height="4" rx="1" fill="#47c976"/>`,
+  gdt: `<rect x="2.5" y="7" width="19" height="10" rx="1" fill="#f7f9fc" stroke="#2c6eb5" stroke-width="1.3"/><line x1="9" y1="7" x2="9" y2="17" stroke="#2c6eb5" stroke-width="1.1"/><line x1="15.5" y1="7" x2="15.5" y2="17" stroke="#2c6eb5" stroke-width="1.1"/><circle cx="5.7" cy="12" r="2" fill="none" stroke="#1f5fa6" stroke-width="1.1"/><path d="M5.7 9v6M2.7 12h6" stroke="#1f5fa6" stroke-width="0.9"/><text x="12.2" y="14.2" font-size="5.8" text-anchor="middle" fill="#1e293b" font-family="sans-serif">.1</text><text x="18.3" y="14.2" font-size="6" text-anchor="middle" fill="#1e293b" font-weight="bold" font-family="sans-serif">A</text>`,
+  datumSym: `<polygon points="8,19 16,19 12,14" fill="#2c6eb5"/><line x1="12" y1="14" x2="12" y2="11" stroke="#2c6eb5" stroke-width="1.4"/><rect x="7.5" y="3.5" width="9" height="7.5" fill="#fff" stroke="#2c6eb5" stroke-width="1.3"/><text x="12" y="9.5" font-size="6.5" text-anchor="middle" fill="#1e293b" font-weight="bold" font-family="sans-serif">A</text>`,
+  surfaceFinish: `<polyline points="5,13 9,19 17,5 21,5" fill="none" stroke="#2c6eb5" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/><line x1="5" y1="13" x2="12.5" y2="13" stroke="#2c6eb5" stroke-width="1.4"/>`,
+  weld: `<polyline points="3,19 9,12 20,12" fill="none" stroke="#2c6eb5" stroke-width="1.5" stroke-linecap="round"/><polygon points="12,12 12,17 16.5,12" fill="none" stroke="#d97706" stroke-width="1.4"/><path d="M9 12V6l4 1.8-4 1.8" fill="#e55a47"/>`,
+  holeCallout: `<circle cx="8.5" cy="15.5" r="4.5" fill="#dceafa" stroke="#236bb5" stroke-width="1.4"/><polyline points="11.8,12.2 15.5,7 21,7" fill="none" stroke="#2c6eb5" stroke-width="1.4"/><text x="16.5" y="14" font-size="6.5" fill="#1e293b" font-weight="bold" font-family="sans-serif">Ø</text>`,
+  holeTable: `<rect x="3" y="4" width="18" height="16" rx="1" fill="#fff" stroke="#47607a" stroke-width="1.3"/><rect x="3" y="4" width="18" height="4.5" fill="#dceafa" stroke="#2c6eb5" stroke-width="1"/><line x1="8.5" y1="4" x2="8.5" y2="20" stroke="#47607a" stroke-width="1"/><line x1="14" y1="4" x2="14" y2="20" stroke="#47607a" stroke-width="1"/><line x1="3" y1="12.5" x2="21" y2="12.5" stroke="#47607a" stroke-width="0.9"/><line x1="3" y1="16.2" x2="21" y2="16.2" stroke="#47607a" stroke-width="0.9"/>`,
+  revisionTable: `<rect x="3" y="4" width="18" height="16" rx="1" fill="#fff" stroke="#47607a" stroke-width="1.3"/><rect x="3" y="4" width="18" height="4.5" fill="#fae28c" stroke="#855b0c" stroke-width="1"/><line x1="9" y1="4" x2="9" y2="20" stroke="#47607a" stroke-width="1"/><line x1="3" y1="12.5" x2="21" y2="12.5" stroke="#47607a" stroke-width="0.9"/><line x1="3" y1="16.2" x2="21" y2="16.2" stroke="#47607a" stroke-width="0.9"/>`,
+  tolStatus: `<polygon points="12,3 20,7.5 12,12 4,7.5" fill="#47c976" stroke="#1c6e3b" stroke-width="1.2"/><polygon points="4,7.5 12,12 12,21 4,16.5" fill="#f3c752" stroke="#8f6b1b" stroke-width="1.2"/><polygon points="20,7.5 12,12 12,21 20,16.5" fill="#47c976" stroke="#1c6e3b" stroke-width="1.2"/>`,
   displayMgr: `<circle cx="12" cy="12" r="7.5" fill="#f2c64d" stroke="#5c6c7d" stroke-width="1.3"/><path d="M12 4.5a7.5 7.5 0 0 1 0 15Z" fill="#5cb2f7"/>`,
   library: `<rect x="4" y="5" width="5" height="14" fill="#f3c752" stroke="#7d5910" stroke-width="1.1"/><rect x="10" y="4" width="5" height="15" fill="#6ab5f7" stroke="#245c96" stroke-width="1.1"/><rect x="16" y="7" width="4" height="12" fill="#9fb2c7" stroke="#4c6075" stroke-width="1.1"/>`,
   explorer: `<path d="M3 7h7l2 2h9v10H3Z" fill="#f3cd6d" stroke="#8f6b1b" stroke-width="1.2"/>`,
@@ -541,11 +549,28 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
   ],
   dimxpert: [
     {
-      id: "dg-mbd",
-      label: "DimXpert / MBD",
+      id: "dg-scheme",
+      label: "方案与公差",
       items: [
-        { id: "dimxpert:size", label: "尺寸", icon: "dimension", disabled: true, reason: "3D MBD 尺寸标注规划中" },
-        { id: "dimxpert:auto", label: "自动尺寸方案", icon: "dimxpert", disabled: true, reason: "自动公差方案规划中" },
+        { id: "dimxpert:auto", label: "自动尺寸方案", icon: "dimxpert", keywords: "auto dimension scheme mbd pmi 自动尺寸" },
+        { id: "dimxpert:size", label: "大小尺寸", icon: "dimension", keywords: "size diameter radius width thickness 大小尺寸" },
+        { id: "dimxpert:location", label: "位置尺寸", icon: "measure", keywords: "location distance angle 位置尺寸" },
+      ],
+    },
+    {
+      id: "dg-gdt",
+      label: "基准与形位公差",
+      items: [
+        { id: "dimxpert:datum", label: "基准", icon: "datumSym", keywords: "datum A B C 基准" },
+        { id: "dimxpert:gdt", label: "几何公差", icon: "gdt", keywords: "gdt tolerance flatness position 几何公差 形位公差" },
+      ],
+    },
+    {
+      id: "dg-display",
+      label: "状态与显示",
+      items: [
+        { id: "dimxpert:status", label: "显示公差状态", icon: "tolStatus", keywords: "tolerance status constrained 约束着色" },
+        { id: "dimxpert:toggle", label: "显隐 3D 标注", icon: "eye", keywords: "show hide 3d pmi annotations" },
       ],
     },
   ],
@@ -720,9 +745,20 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
   annotation: [
     {
       id: "ann-dim",
-      label: "尺寸",
+      label: "尺寸与孔标注",
       items: [
         { id: "drw:dimension", label: "智能尺寸", icon: "dimension", keywords: "smart dimension 2d" },
+        { id: "drw:holeCallout", label: "孔标注", icon: "holeCallout", keywords: "hole callout thru counterbore countersink 孔标注" },
+      ],
+    },
+    {
+      id: "ann-gdt",
+      label: "公差与制造符号",
+      items: [
+        { id: "drw:gdt", label: "形位公差", icon: "gdt", keywords: "gdt geometric tolerance frame 形位公差" },
+        { id: "drw:datum", label: "基准特征", icon: "datumSym", keywords: "datum feature symbol A B C 基准" },
+        { id: "drw:surfaceFinish", label: "表面粗糙度", icon: "surfaceFinish", keywords: "surface finish roughness Ra Rz 粗糙度" },
+        { id: "drw:weld", label: "焊接符号", icon: "weld", keywords: "weld symbol fillet groove 焊接" },
       ],
     },
     {
@@ -736,10 +772,22 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
     },
     {
       id: "ann-center",
-      label: "中心与表格",
+      label: "中心线与表格",
       items: [
         { id: "drw:centermark", label: "中心符号线", icon: "centermark", keywords: "centermark circle" },
+        {
+          id: "drw:centerline",
+          label: "中心线",
+          icon: "centerline",
+          keywords: "centerline axis 中心线",
+          flyout: [
+            { id: "drw:centerline", label: "手动中心线", icon: "centerline" },
+            { id: "drw:autoCenterline", label: "自动中心线", icon: "centerline" },
+          ],
+        },
         { id: "drw:bom", label: "材料明细表", icon: "bomTable", keywords: "bom bill of materials table" },
+        { id: "drw:holeTable", label: "孔表", icon: "holeTable", keywords: "hole table X Y coordinates 孔表" },
+        { id: "drw:revisionTable", label: "修订表", icon: "revisionTable", keywords: "revision table rev 修订表" },
       ],
     },
   ],

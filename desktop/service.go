@@ -354,6 +354,7 @@ type MassResult struct {
 type Snapshot struct {
 	Rebuild        *cad.RebuildStats    `json:"rebuild,omitempty"`
 	Design         *cad.DesignState     `json:"design,omitempty"`
+	DimXpert       *DimXpertView        `json:"dimXpert,omitempty"`
 	Imported       *ImportedView        `json:"imported,omitempty"`
 	ExactAvailable bool                 `json:"exactAvailable,omitempty"`
 	Revision       int                  `json:"revision"`
@@ -3580,6 +3581,7 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	p.Rebuild = &stats
 	design := t.partDoc.DesignState()
 	p.Design = &design
+	p.DimXpert = buildDimXpertView(t.partDoc, t.partBuild)
 	p.Features = t.partDoc.Summary(t.partBuild)
 	p.FeatureDetails = s.buildFeatureDetails(t, p.Features)
 	if !omitBodies {

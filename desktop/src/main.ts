@@ -89,17 +89,25 @@ import {
   type MoveRotateDraft,
 } from "./ui_assembly";
 import {
+  defaultDrawingExtraToolDraft,
   makeDrawingViewInput,
   renderBOMPM,
+  renderDrawingExtraToolProps,
   renderDrawingToolPM,
   renderDrawingTree,
   renderDrawingViewPM,
   renderSheetFormatPM,
   renderSheetTabs,
   renderViewPalette,
+  type DrawingExtraToolDraft,
   type DrawingToolPMOptions,
   type ModelViewDraft,
 } from "./ui_drawing";
+import {
+  renderDimXpertManagerPanel,
+  renderDimXpertPropertyPanel,
+  type DimXpertToolMode,
+} from "./ui_dimxpert";
 import {
   defaultDraft,
   escapeHTML,
@@ -317,9 +325,16 @@ let asmMatePreviewSeq = 0;
 
 // Drawing Workspace State
 let drawingCanvas: DrawingCanvas | null = null;
-type DrwPanelMode = null | "sheetFormat" | "standard3" | "modelView" | "editView" | "bom" | "tool";
+type DrwPanelMode = null | "sheetFormat" | "standard3" | "modelView" | "editView" | "bom" | "tool" | "extraTool";
 let drwPanel: DrwPanelMode = null;
 let drwTool: DrawingTool = "select";
+let drwExtraTool: "gdt" | "datum" | "surfaceFinish" | "weld" | "holeCallout" | "centerline" | "holeTable" | "revisionTable" = "gdt";
+let drwExtraDraft: DrawingExtraToolDraft = defaultDrawingExtraToolDraft();
+
+// DimXpert 3D PMI State
+let dimXpertMode: DimXpertToolMode | null = null;
+let dimXpertEditItem: { kind: "datum" | "dimension" | "gdt"; id: string } | undefined;
+let dimXpertSelectedId: string | null = null;
 let drwSelected: { kind: string; id: string } | null = null;
 let drwPaletteSourceId = "";
 let drwViewDraft: ModelViewDraft = {
@@ -649,7 +664,12 @@ const vp = new Viewport(canvas, overlay, {
   },
 
   onFeatureHandleDrag(_handleId, value, committed) {
-    if (!draft) return;
+    if (dimXpertMode) {
+    renderProps();
+    return;
+  }
+
+  if (!draft) return;
     draft = { ...draft, depth: Math.max(0.2, Number(value.toFixed(2))) };
     const depthEl = document.querySelector<HTMLInputElement>("#f-depth");
     if (depthEl) depthEl.value = String(toUserUnit(draft.depth, currentUnits()));
@@ -781,6 +801,32 @@ async function flushAndEndDrag(commit: boolean) {
     }
   }
 }
+
+vp.setDimXpertCallbacks({
+  onSelect(_kind, id) {
+    dimXpertSelectedId = id;
+    vp.setDimXpertSelectedId(id);
+    render();
+  },
+  onEdit(kind, id) {
+    dimXpertSelectedId = id;
+    dimXpertEditItem = { kind, id };
+    dimXpertMode = "dimxpert:edit";
+    managerTab = "props";
+    vp.setDimXpertSelectedId(id);
+    render();
+  },
+  onDelete(kind, id) {
+    void Solid.deleteDimXpertItem(kind, id).then((s) => {
+      if (dimXpertSelectedId === id) dimXpertSelectedId = null;
+      if (dimXpertEditItem?.id === id) {
+        dimXpertMode = null;
+        dimXpertEditItem = undefined;
+      }
+      apply(s);
+    }).catch((err) => showToast(err, true));
+  },
+});
 
 const sketch = new SketchController(vp, {
   async addEntity(kind, pts, extra) {
@@ -1196,6 +1242,11 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
 
   if (evalPanel === "refCsys" && items.length > 0) {
     applySelectionToRefCSYSDraft(items[items.length - 1]!);
+    return;
+  }
+
+  if (dimXpertMode) {
+    renderProps();
     return;
   }
 
@@ -1787,8 +1838,45 @@ function renderLeftPanels() {
       onError: err => showToast(err, true),
     }, !!draft || !!evalPanel);
   }
-  renderDimXpertPanel($("#panel-dimxpert"), snap, (sketchId, dimId, val) => {
-    void editDimFromDimXpert(sketchId, dimId, val);
+  renderDimXpertManagerPanel($("#panel-dimxpert"), snap, dimXpertSelectedId, {
+    onCommand: (cmd) => void runCommand(cmd),
+    onSelectItem(_kind, id) {
+      dimXpertSelectedId = id;
+      vp.setDimXpertSelectedId(id);
+      render();
+    },
+    onEditItem(kind, id) {
+      dimXpertSelectedId = id;
+      dimXpertEditItem = { kind, id };
+      dimXpertMode = "dimxpert:edit";
+      managerTab = "props";
+      vp.setDimXpertSelectedId(id);
+      render();
+    },
+    onDeleteItem(kind, id) {
+      void Solid.deleteDimXpertItem(kind, id).then((s) => {
+        if (dimXpertSelectedId === id) dimXpertSelectedId = null;
+        if (dimXpertEditItem?.id === id) {
+          dimXpertMode = null;
+          dimXpertEditItem = undefined;
+        }
+        apply(s);
+      }).catch((err) => showToast(err, true));
+    },
+    onToggleDisplay(showAnn, showStatus) {
+      void Solid.setDimXpertDisplay(showAnn, showStatus).then(apply).catch((err) => showToast(err, true));
+    },
+    onClear() {
+      void Solid.clearDimXpert().then((s) => {
+        dimXpertSelectedId = null;
+        dimXpertMode = null;
+        dimXpertEditItem = undefined;
+        apply(s);
+      }).catch((err) => showToast(err, true));
+    },
+    onEditSketchDim(sketchId, dimId, val) {
+      void editDimFromDimXpert(sketchId, dimId, val);
+    },
   });
   renderDisplayPanel(
     $("#panel-display"),
@@ -2029,6 +2117,30 @@ function renderTreePanel() {
         },
         deleteCentermark(id) {
           void Solid.deleteCentermark(id).then(apply).catch((err) => showToast(err, true));
+        },
+        deleteGDT(id) {
+          void Solid.deleteDrawingGDT(id).then(apply).catch((err) => showToast(err, true));
+        },
+        deleteDatum(id) {
+          void Solid.deleteDrawingDatum(id).then(apply).catch((err) => showToast(err, true));
+        },
+        deleteSurfaceFinish(id) {
+          void Solid.deleteDrawingSurfaceFinish(id).then(apply).catch((err) => showToast(err, true));
+        },
+        deleteWeld(id) {
+          void Solid.deleteDrawingWeld(id).then(apply).catch((err) => showToast(err, true));
+        },
+        deleteHoleCallout(id) {
+          void Solid.deleteDrawingHoleCallout(id).then(apply).catch((err) => showToast(err, true));
+        },
+        deleteCenterline(id) {
+          void Solid.deleteDrawingCenterline(id).then(apply).catch((err) => showToast(err, true));
+        },
+        deleteHoleTable(id) {
+          void Solid.deleteDrawingHoleTable(id).then(apply).catch((err) => showToast(err, true));
+        },
+        deleteRevisionTable(id) {
+          void Solid.deleteDrawingRevisionTable(id).then(apply).catch((err) => showToast(err, true));
         },
         addSheet() {
           void runCommand("drw:addSheet");
@@ -2496,6 +2608,99 @@ function renderProps() {
     if (renderDrawingPropsPanel(panel, snap.drawing)) return;
   }
 
+  if (dimXpertMode && snap.docType === "part") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    const pickedFaceIds = vpSelection
+      .filter((s) => s.kind === "face" && s.topoId)
+      .map((s) => s.topoId!);
+    if (pickedFaceIds.length === 0 && selectedFace?.topoId) {
+      pickedFaceIds.push(selectedFace.topoId);
+    }
+    const pickedEdgeIds = vpSelection
+      .filter((s) => s.kind === "edge" && s.topoId)
+      .map((s) => s.topoId!);
+    renderDimXpertPropertyPanel(panel, {
+      mode: dimXpertMode,
+      snap,
+      pickedFaceIds,
+      pickedEdgeIds,
+      editItem: dimXpertEditItem,
+      onClose() {
+        dimXpertMode = null;
+        dimXpertEditItem = undefined;
+        managerTab = "dimxpert";
+        render();
+      },
+      async onApplyAuto(input) {
+        try {
+          const s = await Solid.autoDimXpertScheme(input);
+          dimXpertMode = null;
+          managerTab = "dimxpert";
+          apply(s);
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async onApplyDatum(input) {
+        try {
+          const s = await Solid.addDimXpertDatum(input);
+          apply(s);
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async onApplySize(input) {
+        try {
+          const s = await Solid.addDimXpertSize(input);
+          apply(s);
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async onApplyLocation(input) {
+        try {
+          const s = await Solid.addDimXpertLocation(input);
+          apply(s);
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async onApplyGDT(input) {
+        try {
+          const s = await Solid.addDimXpertGDT(input);
+          apply(s);
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async onApplyUpdate(input) {
+        try {
+          const s = await Solid.updateDimXpertItem(input);
+          dimXpertMode = null;
+          dimXpertEditItem = undefined;
+          managerTab = "dimxpert";
+          apply(s);
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async onDeleteItem(kind, id) {
+        try {
+          const s = await Solid.deleteDimXpertItem(kind, id);
+          dimXpertMode = null;
+          dimXpertEditItem = undefined;
+          if (dimXpertSelectedId === id) dimXpertSelectedId = null;
+          managerTab = "dimxpert";
+          apply(s);
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+    });
+    return;
+  }
+
   if (evalPanel === "profile" && profileResult) {
     const id = profileResult.sketchId!;
     renderProfileReport(panel, profileResult,
@@ -2779,7 +2984,12 @@ function renderProps() {
         cancelFeaturePM();
       },
       pickSource(slot) {
-        if (!draft) return;
+        if (dimXpertMode) {
+    renderProps();
+    return;
+  }
+
+  if (!draft) return;
         draft = { ...draft, activeSlot: slot };
         syncSelectionFilterToDraft(draft);
         renderProps();
@@ -3331,6 +3541,11 @@ function cancelFeaturePM() {
 }
 
 async function commitFeature() {
+  if (dimXpertMode) {
+    renderProps();
+    return;
+  }
+
   if (!draft) return;
   const input = draftToFeatureInput(draft);
   try {
@@ -4103,6 +4318,10 @@ async function runCommand(id: string) {
     }
     if (id.startsWith("drw:")) {
       await handleDrawingCommand(id);
+      return;
+    }
+    if (id.startsWith("dimxpert:")) {
+      await handleDimXpertCommand(id);
       return;
     }
 
@@ -5922,6 +6141,9 @@ function ensureDrawingCanvas(): DrawingCanvas {
     onMoveBalloon(balloonId, anchor, elbow, textPos) {
       void Solid.moveBalloon(balloonId, anchor, elbow, textPos).then(apply).catch((err) => showToast(err, true));
     },
+    onMoveAnnotation(kind, id, pos) {
+      void Solid.moveDrawingAnnotation(kind, id, pos).then(apply).catch((err) => showToast(err, true));
+    },
     onCreateProjectedView(parentViewId, dir, pos) {
       void Solid.addDrawingView({
         kind: "projected",
@@ -6064,6 +6286,96 @@ function ensureDrawingCanvas(): DrawingCanvas {
     },
     onCreateCentermark(viewId, center, radius) {
       void Solid.addCentermark(viewId, center, radius).then(apply).catch((err) => showToast(err, true));
+    },
+    onCreateGDT(viewId, anchor, pos) {
+      void Solid.addDrawingGDT({
+        id: "",
+        viewId,
+        characteristic: drwExtraDraft.gdtChar,
+        diameterZone: drwExtraDraft.gdtDia,
+        tolerance: drwExtraDraft.gdtTol,
+        materialCondition: drwExtraDraft.gdtMod,
+        datum1: drwExtraDraft.gdtD1,
+        datum2: drwExtraDraft.gdtD2,
+        datum3: drwExtraDraft.gdtD3,
+        anchor,
+        pos,
+        hasLeader: true,
+      }).then(apply).catch((err) => showToast(err, true));
+    },
+    onCreateDatum(viewId, anchor, pos) {
+      void Solid.addDrawingDatum({
+        id: "",
+        viewId,
+        label: drwExtraDraft.datumLabel,
+        anchor,
+        pos,
+        filledTriangle: drwExtraDraft.datumFilled,
+      }).then(apply).catch((err) => showToast(err, true));
+    },
+    onCreateSurfaceFinish(viewId, anchor, pos) {
+      void Solid.addDrawingSurfaceFinish({
+        id: "",
+        viewId,
+        kind: drwExtraDraft.sfKind,
+        ra: drwExtraDraft.sfRa,
+        method: drwExtraDraft.sfMethod,
+        lay: drwExtraDraft.sfLay,
+        anchor,
+        pos,
+        hasLeader: Math.hypot(pos.x - anchor.x, pos.y - anchor.y) > 2,
+      }).then(apply).catch((err) => showToast(err, true));
+    },
+    onCreateWeld(viewId, anchor, pos) {
+      const elbow = { x: pos.x - 20, y: pos.y };
+      void Solid.addDrawingWeld({
+        id: "",
+        viewId,
+        weldType: drwExtraDraft.weldType,
+        side: drwExtraDraft.weldSide,
+        size: drwExtraDraft.weldSize,
+        length: drwExtraDraft.weldLength,
+        allAround: drwExtraDraft.weldAllAround,
+        fieldWeld: drwExtraDraft.weldField,
+        tailNote: drwExtraDraft.weldTail,
+        anchor,
+        elbow,
+        pos,
+      }).then(apply).catch((err) => showToast(err, true));
+    },
+    onCreateHoleCallout(viewId, anchor, textPos) {
+      void Solid.addDrawingHoleCallout({
+        id: "",
+        viewId,
+        center: anchor,
+        radius: 0,
+        anchor,
+        elbow: { x: textPos.x - 4, y: textPos.y },
+        textPos,
+        diameter: 0,
+      }).then(apply).catch((err) => showToast(err, true));
+    },
+    onCreateCenterline(viewId, p1, p2) {
+      void Solid.addDrawingCenterline({
+        id: "",
+        viewId,
+        p1,
+        p2,
+      }).then(apply).catch((err) => showToast(err, true));
+    },
+    onCreateHoleTable(viewId, origin, pos) {
+      void Solid.addDrawingHoleTable(viewId, origin, pos, drwExtraDraft.holeTablePrefix || "A").then((s) => {
+        drwTool = "select";
+        drwPanel = null;
+        apply(s);
+      }).catch((err) => showToast(err, true));
+    },
+    onCreateRevisionTable(pos) {
+      void Solid.addDrawingRevisionTable(pos).then((s) => {
+        drwTool = "select";
+        drwPanel = null;
+        apply(s);
+      }).catch((err) => showToast(err, true));
     },
     onCursorSheet(pos) {
       cursorSheet = pos;
@@ -6436,6 +6748,29 @@ async function handleDrawingCommand(id: string, repairId?: string) {
     return;
   }
 
+  if (id === "drw:autoCenterline") {
+    apply(await Solid.autoDrawingCenterlines(drwSelected?.kind === "view" ? drwSelected.id : ""));
+    return;
+  }
+  const extraTools: Record<string, typeof drwExtraTool> = {
+    "drw:gdt": "gdt",
+    "drw:datum": "datum",
+    "drw:surfaceFinish": "surfaceFinish",
+    "drw:weld": "weld",
+    "drw:holeCallout": "holeCallout",
+    "drw:centerline": "centerline",
+    "drw:holeTable": "holeTable",
+    "drw:revisionTable": "revisionTable",
+  };
+  if (extraTools[id]) {
+    drwExtraTool = extraTools[id]!;
+    drwTool = drwExtraTool;
+    drwPanel = "extraTool";
+    managerTab = "props";
+    render();
+    return;
+  }
+
   const toolMap: Record<string, { canvasTool: DrawingTool; pmTool: DrawingToolPMOptions["tool"] }> = {
     "drw:projected": { canvasTool: "projectedView", pmTool: "projectedView" },
     "drw:section": { canvasTool: "sectionLine", pmTool: "sectionLine" },
@@ -6628,7 +6963,80 @@ function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["
     return true;
   }
 
+  if (drwPanel === "extraTool") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    renderDrawingExtraToolProps(panel, drw, drwExtraTool, drwExtraDraft, {
+      update(patch) {
+        drwExtraDraft = { ...drwExtraDraft, ...patch };
+      },
+      close() {
+        drwTool = "select";
+        drwPanel = null;
+        managerTab = "tree";
+        render();
+      },
+      async runAutoCenterlines(viewId) {
+        try {
+          apply(await Solid.autoDrawingCenterlines(viewId));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async quickInsertHoleTable(viewId) {
+        try {
+          apply(await Solid.addDrawingHoleTable(viewId, { x: 0, y: 0 }, { x: 0, y: 0 }, drwExtraDraft.holeTablePrefix || "A"));
+          drwTool = "select";
+          drwPanel = null;
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async quickInsertRevisionTable() {
+        try {
+          apply(await Solid.addDrawingRevisionTable({ x: 0, y: 0 }));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+      async addRevisionRow(tableId, zone, rev, description, approved) {
+        try {
+          apply(await Solid.addDrawingRevisionRow(tableId, { zone, rev, description, date: "", approved }));
+        } catch (err) {
+          showToast(err, true);
+        }
+      },
+    });
+    return true;
+  }
+
   return false;
+}
+
+async function handleDimXpertCommand(id: string) {
+  if (!snap || snap.docType !== "part") {
+    showToast("DimXpert 仅适用于零件文档", true);
+    return;
+  }
+  const dx = snap.dimXpert;
+  if (id === "dimxpert:status") {
+    const showAnn = dx ? dx.showAnnotations : true;
+    const nextStatus = !(dx?.showToleranceStatus ?? false);
+    apply(await Solid.setDimXpertDisplay(showAnn, nextStatus));
+    return;
+  }
+  if (id === "dimxpert:toggle") {
+    const nextAnn = !(dx?.showAnnotations ?? true);
+    const showStatus = dx?.showToleranceStatus ?? false;
+    apply(await Solid.setDimXpertDisplay(nextAnn, showStatus));
+    return;
+  }
+  if (id === "dimxpert:auto" || id === "dimxpert:size" || id === "dimxpert:location" || id === "dimxpert:datum" || id === "dimxpert:gdt") {
+    dimXpertMode = id;
+    dimXpertEditItem = undefined;
+    managerTab = "props";
+    render();
+  }
 }
 
 boot().catch((err) => {

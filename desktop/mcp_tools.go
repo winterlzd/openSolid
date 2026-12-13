@@ -228,6 +228,19 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		nodes := t.partDoc.History(t.partBuild)
 		a.svc.mu.Unlock()
 		return mcp.JSONResult(map[string]any{"nodes": nodes[:min(len(nodes), limit)], "truncated": len(nodes) > limit}), nil
+	case "dimxpert":
+		a.svc.mu.Lock()
+		t, err := a.svc.requirePartTab()
+		if err != nil {
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		if t.partBuild == nil {
+			a.svc.rebuildTabLocked(t)
+		}
+		out := a.compactDimXpertLocked(t)
+		a.svc.mu.Unlock()
+		return mcp.JSONResult(out), nil
 	case "design":
 		a.svc.mu.Lock()
 		t, err := a.svc.requirePartTab()
@@ -2086,27 +2099,38 @@ func assemblyTotalVolume(b *cad.AssemblyBuildResult) float64 {
 // --- 11. drawing ---
 
 type mcpDrawingArgs struct {
-	DimensionID      string                `json:"dimensionId,omitempty"`
-	Action           string                `json:"action"`
-	SourceDocID      string                `json:"sourceDocId,omitempty"`
-	SourcePath       string                `json:"sourcePath,omitempty"`
-	SourceKind       string                `json:"sourceKind,omitempty"`
-	IncludeIso       *bool                 `json:"includeIso,omitempty"`
-	SheetID          string                `json:"sheetId,omitempty"`
-	Name             string                `json:"name,omitempty"`
-	PaperSize        string                `json:"paperSize,omitempty"`
-	Orientation      string                `json:"orientation,omitempty"`
-	Scale            float64               `json:"scale,omitempty"`
-	Standard         string                `json:"standard,omitempty"`
-	ProjectionMethod string                `json:"projectionMethod,omitempty"`
-	ViewID           string                `json:"viewId,omitempty"`
-	ViewKind         string                `json:"viewKind,omitempty"`
-	DisplayStyle     string                `json:"displayStyle,omitempty"`
-	ParentViewID     string                `json:"parentViewId,omitempty"`
-	ProjectedDir     string                `json:"projectedDir,omitempty"`
-	Pos              []float64             `json:"pos,omitempty"`
-	Dimension        *cad.DrawingDimension `json:"dimension,omitempty"`
-	Note             *cad.DrawingNote      `json:"note,omitempty"`
+	ID               string                    `json:"id,omitempty"`
+	DimensionID      string                    `json:"dimensionId,omitempty"`
+	Action           string                    `json:"action"`
+	SourceDocID      string                    `json:"sourceDocId,omitempty"`
+	SourcePath       string                    `json:"sourcePath,omitempty"`
+	SourceKind       string                    `json:"sourceKind,omitempty"`
+	IncludeIso       *bool                     `json:"includeIso,omitempty"`
+	SheetID          string                    `json:"sheetId,omitempty"`
+	Name             string                    `json:"name,omitempty"`
+	PaperSize        string                    `json:"paperSize,omitempty"`
+	Orientation      string                    `json:"orientation,omitempty"`
+	Scale            float64                   `json:"scale,omitempty"`
+	Standard         string                    `json:"standard,omitempty"`
+	ProjectionMethod string                    `json:"projectionMethod,omitempty"`
+	ViewID           string                    `json:"viewId,omitempty"`
+	ViewKind         string                    `json:"viewKind,omitempty"`
+	DisplayStyle     string                    `json:"displayStyle,omitempty"`
+	ParentViewID     string                    `json:"parentViewId,omitempty"`
+	ProjectedDir     string                    `json:"projectedDir,omitempty"`
+	Pos              []float64                 `json:"pos,omitempty"`
+	Origin           []float64                 `json:"origin,omitempty"`
+	TagPrefix        string                    `json:"tagPrefix,omitempty"`
+	Dimension        *cad.DrawingDimension     `json:"dimension,omitempty"`
+	Note             *cad.DrawingNote          `json:"note,omitempty"`
+	GDT              *cad.DrawingGDT           `json:"gdt,omitempty"`
+	Datum            *cad.DrawingDatum         `json:"datum,omitempty"`
+	SurfaceFinish    *cad.DrawingSurfaceFinish `json:"surfaceFinish,omitempty"`
+	Weld             *cad.DrawingWeld          `json:"weld,omitempty"`
+	HoleCallout      *cad.DrawingHoleCallout   `json:"holeCallout,omitempty"`
+	Centerline       *cad.DrawingCenterline    `json:"centerline,omitempty"`
+	RevisionRow      *cad.RevisionTableRow     `json:"revisionRow,omitempty"`
+	Annotation       json.RawMessage           `json:"annotation,omitempty"`
 }
 
 func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
@@ -2284,6 +2308,9 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 		return mcp.JSONResult(out), nil
 
 	default:
+		if res, handled, herr := a.handleDrawingAnnotationAction(args); handled {
+			return res, herr
+		}
 		return nil, mcp.InvalidParamsError("unknown drawing action %q", args.Action)
 	}
 }
@@ -2343,6 +2370,7 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 		}
 		out["balloonCount"] = len(sh.Balloons)
 		out["centermarkCount"] = len(sh.Centermarks)
+		appendDrawingAnnotationsInspect(out, sh)
 	}
 	return out
 }

@@ -44,8 +44,16 @@ type DrawingSheetView struct {
 	BOMTables        []cad.BOMTable          `json:"bomTables"`
 	Balloons         []cad.DrawingBalloon    `json:"balloons"`
 	Dimensions       []cad.DrawingDimension  `json:"dimensions"`
-	Notes            []cad.DrawingNote       `json:"notes"`
-	Centermarks      []cad.DrawingCentermark `json:"centermarks"`
+	Notes            []cad.DrawingNote          `json:"notes"`
+	Centermarks      []cad.DrawingCentermark    `json:"centermarks"`
+	GDTs             []cad.DrawingGDT           `json:"gdts"`
+	Datums           []cad.DrawingDatum         `json:"datums"`
+	SurfaceFinishes  []cad.DrawingSurfaceFinish `json:"surfaceFinishes"`
+	Welds            []cad.DrawingWeld          `json:"welds"`
+	HoleCallouts     []cad.DrawingHoleCallout   `json:"holeCallouts"`
+	Centerlines      []cad.DrawingCenterline    `json:"centerlines"`
+	HoleTables       []cad.DrawingHoleTable     `json:"holeTables"`
+	RevisionTables   []cad.DrawingRevisionTable `json:"revisionTables"`
 }
 
 // DrawingSheetInput updates sheet format, projection method, scale, or title block metadata.
@@ -1478,6 +1486,67 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 			}
 		}
 
+		gdts := make([]cad.DrawingGDT, 0, len(sh.GDTs))
+		for _, g := range sh.GDTs {
+			if g != nil {
+				gdts = append(gdts, *g)
+			}
+		}
+		datums := make([]cad.DrawingDatum, 0, len(sh.Datums))
+		for _, dt := range sh.Datums {
+			if dt != nil {
+				datums = append(datums, *dt)
+			}
+		}
+		sfs := make([]cad.DrawingSurfaceFinish, 0, len(sh.SurfaceFinishes))
+		for _, sf := range sh.SurfaceFinishes {
+			if sf != nil {
+				sfs = append(sfs, *sf)
+			}
+		}
+		welds := make([]cad.DrawingWeld, 0, len(sh.Welds))
+		for _, w := range sh.Welds {
+			if w != nil {
+				welds = append(welds, *w)
+			}
+		}
+		hcs := make([]cad.DrawingHoleCallout, 0, len(sh.HoleCallouts))
+		for _, hc := range sh.HoleCallouts {
+			if hc != nil {
+				cp := *hc
+				if cp.Text == "" {
+					cp.Text = cad.FormatHoleCalloutText(&cp)
+				}
+				hcs = append(hcs, cp)
+			}
+		}
+		cls := make([]cad.DrawingCenterline, 0, len(sh.Centerlines))
+		for _, cl := range sh.Centerlines {
+			if cl != nil {
+				cls = append(cls, *cl)
+			}
+		}
+		hts := make([]cad.DrawingHoleTable, 0, len(sh.HoleTables))
+		for _, ht := range sh.HoleTables {
+			if ht != nil {
+				cp := *ht
+				if cp.Rows == nil {
+					cp.Rows = []cad.HoleTableRow{}
+				}
+				hts = append(hts, cp)
+			}
+		}
+		rts := make([]cad.DrawingRevisionTable, 0, len(sh.RevisionTables))
+		for _, rt := range sh.RevisionTables {
+			if rt != nil {
+				cp := *rt
+				if cp.Rows == nil {
+					cp.Rows = []cad.RevisionTableRow{}
+				}
+				rts = append(rts, cp)
+			}
+		}
+
 		drwView = &DrawingSheetView{
 			Sheets:           sheetSummaries,
 			ActiveSheetID:    sh.ID,
@@ -1496,6 +1565,14 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 			Dimensions:       dims,
 			Notes:            notes,
 			Centermarks:      cms,
+			GDTs:             gdts,
+			Datums:           datums,
+			SurfaceFinishes:  sfs,
+			Welds:            welds,
+			HoleCallouts:     hcs,
+			Centerlines:      cls,
+			HoleTables:       hts,
+			RevisionTables:   rts,
 		}
 	}
 

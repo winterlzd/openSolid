@@ -862,6 +862,22 @@ func projectBodiesHLR(
 					}
 				}
 			}
+			// Also project cylindrical FaceGroups whose axis aligns with viewDir
+			// so multi-hole CSG features always yield exact circular centers even if seams split edge loops.
+			for _, fg := range tess.FaceGroups {
+				if fg.SurfaceKind == SurfaceCylinder && fg.Radius > 1e-4 && math.Abs(fg.Normal.Unit().Dot(viewDir)) > 0.995 {
+					baseC, _, _ := faceGroupBoundsAndCentroid(tess, fg)
+					for _, compC := range splitFaceGroupComponents(tess, fg, baseC) {
+						c2, _ := projPt(compC)
+						out.Circles = append(out.Circles, ProjectedCircle{
+							Center: c2,
+							Radius: fg.Radius * scale,
+							ModelR: fg.Radius,
+							CompID: body.compID,
+						})
+					}
+				}
+			}
 		}
 
 		for _, rawMesh := range body.meshes {

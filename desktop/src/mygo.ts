@@ -331,6 +331,201 @@ export interface DetailCircleSpec {
   radius: number;
 }
 
+/** DimXpertAutoInput configures the SolidWorks Auto Dimension Scheme generator. */
+export interface DimXpertAutoInput {
+  /** "prismatic" | "turned" */
+  partType?: string;
+  /** "geometric" | "plusMinus" */
+  toleranceType?: string;
+  defaultLinearTol?: number;
+  defaultAngularTol?: number;
+  defaultGdtTol?: number;
+}
+
+/** DimXpertDatum is a 3D MBD datum feature symbol (A, B, C, ...) attached to a B-Rep face via TopoID. */
+export interface DimXpertDatum {
+  id: string;
+  /** "A", "B", "C", ... */
+  label: string;
+  faceId: TopoID;
+  faceKind?: SurfaceKind;
+  origin: Vec3;
+  normal: Vec3;
+  anchor: Vec3;
+  leaderEnd: Vec3;
+  error?: string;
+}
+
+/** DimXpertDatumInput attaches a 3D datum symbol to a B-Rep face. */
+export interface DimXpertDatumInput {
+  faceTopoId: string;
+  label?: string;
+}
+
+/** DimXpertDimension is a 3D MBD size or location dimension with tolerances. */
+export interface DimXpertDimension {
+  id: string;
+  /** "size" | "location" */
+  kind: string;
+  /** size: "diameter"|"radius"|"width"|"depth"|"thickness"|"length"; location: "distance"|"angle" */
+  subKind?: string;
+  featureLabel?: string;
+  faceId?: TopoID;
+  faceId2?: TopoID;
+  edgeId?: TopoID;
+  /** optional datum label e.g. "A" */
+  datumRef?: string;
+  nominal: number;
+  tolerance?: DimXpertTolerance;
+  prefix?: string;
+  suffix?: string;
+  /** pattern instance count, e.g. 4 -> "4×" */
+  count?: number;
+  anchor: Vec3;
+  anchor2?: Vec3;
+  textPos: Vec3;
+  normal?: Vec3;
+  error?: string;
+}
+
+/** DimXpertDoc stores all persisted 3D MBD/PMI annotations on a part document. */
+export interface DimXpertDoc {
+  showAnnotations: boolean;
+  showToleranceStatus?: boolean;
+  scheme?: DimXpertSchemeSettings;
+  datums?: (DimXpertDatum | null)[];
+  dimensions?: (DimXpertDimension | null)[];
+  gdts?: (DimXpertGDT | null)[];
+}
+
+/** DimXpertFaceStatus reports the DimXpert tolerance constraint status of one B-Rep face. */
+export interface DimXpertFaceStatus {
+  faceId: TopoID;
+  /** "fully" | "under" | "over" */
+  status: string;
+  reason?: string;
+  dof: number;
+}
+
+/** DimXpertGDT is a 3D MBD Geometric Dimensioning & Tolerancing feature control frame. */
+export interface DimXpertGDT {
+  id: string;
+  /** "flatness"|"straightness"|"circularity"|"cylindricity"|"profile_line"|"profile_surface"|"parallelism"|"perpendicularity"|"angularity"|"position"|"concentricity"|"symmetry"|"runout"|"total_runout" */
+  characteristic: string;
+  faceId: TopoID;
+  diameterZone?: boolean;
+  tolerance: number;
+  /** ""|"MMC"|"LMC"|"RFS" */
+  materialCondition?: string;
+  datum1?: string;
+  datum1Mod?: string;
+  datum2?: string;
+  datum2Mod?: string;
+  datum3?: string;
+  datum3Mod?: string;
+  compositeNote?: string;
+  anchor: Vec3;
+  textPos: Vec3;
+  normal?: Vec3;
+  error?: string;
+}
+
+/** DimXpertGDTInput creates a 3D geometric tolerance feature control frame. */
+export interface DimXpertGDTInput {
+  faceTopoId: string;
+  characteristic: string;
+  diameterZone?: boolean;
+  tolerance: number;
+  /** ""|"MMC"|"LMC"|"RFS" */
+  materialCondition?: string;
+  datum1?: string;
+  datum1Mod?: string;
+  datum2?: string;
+  datum2Mod?: string;
+  datum3?: string;
+  datum3Mod?: string;
+  compositeNote?: string;
+}
+
+/** DimXpertLocationInput creates a 3D location dimension (distance or angle) between two faces/datums. */
+export interface DimXpertLocationInput {
+  faceTopoId1: string;
+  faceTopoId2?: string;
+  datumRef?: string;
+  /** "distance" | "angle" */
+  subKind?: string;
+  tolerance?: DimXpertTolerance;
+}
+
+/** DimXpertSchemeSettings configures the SolidWorks Auto Dimension Scheme generator. */
+export interface DimXpertSchemeSettings {
+  /** "prismatic" | "turned" */
+  partType?: string;
+  /** "plusMinus" | "geometric" */
+  toleranceType?: string;
+  defaultLinearTol?: number;
+  defaultAngularTol?: number;
+  defaultGdtTol?: number;
+}
+
+/** DimXpertSizeInput creates a 3D size dimension (diameter/radius/width/depth/thickness/length). */
+export interface DimXpertSizeInput {
+  faceTopoId?: string;
+  faceTopoId2?: string;
+  edgeTopoId?: string;
+  subKind?: string;
+  tolerance?: DimXpertTolerance;
+  count?: number;
+}
+
+/** DimXpertTolerance represents SolidWorks-style tolerance notation on a 3D PMI dimension. */
+export interface DimXpertTolerance {
+  /** "none"|"symmetric"|"bilateral"|"limit"|"fit" */
+  kind?: string;
+  /** upper deviation (mm or deg) */
+  plus?: number;
+  /** lower deviation (positive magnitude for symmetric/bilateral) */
+  minus?: number;
+  /** e.g. "H7", "g6" */
+  fitCode?: string;
+}
+
+/** DimXpertUpdateInput edits an existing 3D DimXpert datum, dimension, or GD&T annotation. */
+export interface DimXpertUpdateInput {
+  /** "datum" | "dimension" | "gdt" */
+  kind: string;
+  id: string;
+  label?: string;
+  tolerance?: DimXpertTolerance;
+  prefix?: string;
+  suffix?: string;
+  count?: number;
+  characteristic?: string;
+  gdtValue?: number;
+  diameterZone?: boolean;
+  materialCondition?: string;
+  datum1?: string;
+  datum2?: string;
+  datum3?: string;
+  textPos?: Vec3;
+}
+
+/** DimXpertView is the evaluated 3D MBD/PMI payload embedded in part Snapshots. */
+export interface DimXpertView {
+  showAnnotations: boolean;
+  showToleranceStatus: boolean;
+  scheme: DimXpertSchemeSettings;
+  datums: DimXpertDatum[];
+  dimensions: DimXpertDimension[];
+  gdts: DimXpertGDT[];
+  faceStatuses: DimXpertFaceStatus[];
+  fullyCount: number;
+  underCount: number;
+  overCount: number;
+  totalFaces: number;
+  warnings?: string[];
+}
+
 /** DimensionInput adds a driving or driven reference dimension. */
 export interface DimensionInput {
   kind: string;
@@ -378,6 +573,7 @@ export interface DocTabSummary {
  */
 export interface Document {
   design?: DesignTable;
+  dimXpert?: DimXpertDoc;
   imported?: ImportedBody;
   version: number;
   title: string;
@@ -412,6 +608,15 @@ export interface DrawingBalloon {
   style?: string;
 }
 
+/** DrawingCenterline is a 2D ISO centerline (long-dash dot) between parallel edges or cylindrical outlines. */
+export interface DrawingCenterline {
+  id: string;
+  viewId?: string;
+  p1: Vec2;
+  p2: Vec2;
+  auto?: boolean;
+}
+
 /** DrawingCentermark is a cross-hair centermark annotation placed on a projected circle/arc. */
 export interface DrawingCentermark {
   id: string;
@@ -421,6 +626,18 @@ export interface DrawingCentermark {
   /** sheet mm */
   radius: number;
   extended?: boolean;
+}
+
+/** DrawingDatum is a 2D Datum Feature Symbol (filled/open triangle + boxed letter A/B/C). */
+export interface DrawingDatum {
+  id: string;
+  viewId?: string;
+  /** "A", "B", "C"... */
+  label: string;
+  anchor: Vec2;
+  /** center of boxed datum letter in sheet mm */
+  pos: Vec2;
+  filledTriangle: boolean;
 }
 
 /** DrawingDimension is a 2D engineering dimension annotation on a drawing view. */
@@ -446,6 +663,71 @@ export interface DrawingDimension {
   tolerance?: string;
 }
 
+/** DrawingGDT is a 2D ISO 1101 / ASME Y14.5 Geometric Tolerance Feature Control Frame on a sheet. */
+export interface DrawingGDT {
+  id: string;
+  viewId?: string;
+  /** "position"|"flatness"|"straightness"|"circularity"|"cylindricity"|"profile_line"|"profile_surface"|"parallelism"|"perpendicularity"|"angularity"|"concentricity"|"symmetry"|"runout"|"total_runout" */
+  characteristic: string;
+  diameterZone?: boolean;
+  tolerance: number;
+  /** ""|"MMC"|"LMC"|"RFS" */
+  materialCondition?: string;
+  datum1?: string;
+  datum1Mod?: string;
+  datum2?: string;
+  datum2Mod?: string;
+  datum3?: string;
+  datum3Mod?: string;
+  anchor: Vec2;
+  elbow?: Vec2;
+  /** bottom-left of feature control frame in sheet mm */
+  pos: Vec2;
+  hasLeader?: boolean;
+  aboveText?: string;
+  belowText?: string;
+}
+
+/** DrawingHoleCallout is a SolidWorks-style Hole Callout auto-extracted from circular edges & hole features. */
+export interface DrawingHoleCallout {
+  id: string;
+  viewId?: string;
+  /** circle center in sheet mm */
+  center: Vec2;
+  /** circle radius in sheet mm */
+  radius: number;
+  /** arrow tip on circle perimeter */
+  anchor: Vec2;
+  elbow: Vec2;
+  textPos: Vec2;
+  /** unscaled model mm */
+  diameter: number;
+  depth?: number;
+  through?: boolean;
+  counterbore?: number;
+  counterboreDepth?: number;
+  countersink?: number;
+  countersinkAngle?: number;
+  /** e.g. 2 -> "2×" */
+  count?: number;
+  text?: string;
+  overrideText?: string;
+}
+
+/** DrawingHoleTable is an auto-generated SolidWorks Hole Table with datum origin and hole coordinate rows. */
+export interface DrawingHoleTable {
+  id: string;
+  viewId: string;
+  /** datum origin in sheet mm */
+  origin: Vec2;
+  originLabel?: string;
+  /** top-left of table in sheet mm */
+  pos: Vec2;
+  tagPrefix?: string;
+  showHeader: boolean;
+  rows: HoleTableRow[];
+}
+
 /** DrawingNote is a text annotation (optionally with leader line) placed on a sheet. */
 export interface DrawingNote {
   id: string;
@@ -457,6 +739,15 @@ export interface DrawingNote {
   bold?: boolean;
   hasLeader?: boolean;
   leaderTarget?: Vec2;
+}
+
+/** DrawingRevisionTable is a SolidWorks Revision Table placed on a drawing sheet. */
+export interface DrawingRevisionTable {
+  id: string;
+  /** top-left in sheet mm */
+  pos: Vec2;
+  showHeader: boolean;
+  rows: RevisionTableRow[];
 }
 
 /** DrawingSheetInput updates sheet format, projection method, scale, or title block metadata. */
@@ -499,6 +790,35 @@ export interface DrawingSheetView {
   dimensions: DrawingDimension[];
   notes: DrawingNote[];
   centermarks: DrawingCentermark[];
+  gdts: DrawingGDT[];
+  datums: DrawingDatum[];
+  surfaceFinishes: DrawingSurfaceFinish[];
+  welds: DrawingWeld[];
+  holeCallouts: DrawingHoleCallout[];
+  centerlines: DrawingCenterline[];
+  holeTables: DrawingHoleTable[];
+  revisionTables: DrawingRevisionTable[];
+}
+
+/** DrawingSurfaceFinish is a 2D ISO 1302 Surface Texture / Roughness symbol. */
+export interface DrawingSurfaceFinish {
+  id: string;
+  viewId?: string;
+  /** "basic"|"machining"|"prohibited" */
+  kind: string;
+  /** e.g. "1.6", "3.2" */
+  ra?: string;
+  /** e.g. "6.3" */
+  rz?: string;
+  /** e.g. "磨削", "精车", "CNC" */
+  method?: string;
+  /** ""|"="|"⊥"|"X"|"M"|"C"|"R" */
+  lay?: string;
+  anchor: Vec2;
+  /** vertex of the V checkmark in sheet mm */
+  pos: Vec2;
+  hasLeader?: boolean;
+  allAround?: boolean;
 }
 
 /** DrawingView defines one 2D orthographic, isometric, section, or detail view on a sheet. */
@@ -561,6 +881,27 @@ export interface DrawingViewInput {
 export interface DrawingViewSummary {
   view: DrawingView;
   projected: ProjectedViewResult;
+}
+
+/** DrawingWeld is a 2D ISO 2553 / AWS A2.4 Weld Symbol on a sheet. */
+export interface DrawingWeld {
+  id: string;
+  viewId?: string;
+  /** "fillet"|"square"|"v_groove"|"bevel"|"u_groove"|"plug"|"spot"|"seam" */
+  weldType: string;
+  /** "arrow"|"other"|"both" */
+  side: string;
+  size?: string;
+  length?: string;
+  pitch?: string;
+  allAround?: boolean;
+  fieldWeld?: boolean;
+  /** e.g. "TIG", "CO2" */
+  tailNote?: string;
+  anchor: Vec2;
+  elbow: Vec2;
+  /** reference line start/end in sheet mm */
+  pos: Vec2;
 }
 
 /** EdgeGroupView describes a logical CAD edge chain on a tessellated body. */
@@ -918,6 +1259,19 @@ export interface HoleStandardSpec {
   countersinkAngle?: number;
   tapDrill?: number;
   pitch?: number;
+}
+
+/** HoleTableRow is one row in a SolidWorks Hole Table. */
+export interface HoleTableRow {
+  /** "A1", "A2", "B1"... */
+  tag: string;
+  /** model mm from datum origin */
+  x: number;
+  /** model mm from datum origin */
+  y: number;
+  size: string;
+  /** sheet mm for tag callout on view */
+  centerSheet: Vec2;
 }
 
 /**
@@ -1549,6 +1903,15 @@ export interface Report {
   readback?: ExactMetrics;
 }
 
+/** RevisionTableRow is one revision history entry in a SolidWorks Revision Table. */
+export interface RevisionTableRow {
+  zone?: string;
+  rev: string;
+  description: string;
+  date: string;
+  approved?: string;
+}
+
 /** SectionLineSpec defines a cutting line placed on a parent view to derive a section view. */
 export interface SectionLineSpec {
   /** e.g. "A" -> "A-A" */
@@ -1620,6 +1983,7 @@ export interface SketchView {
 export interface Snapshot {
   rebuild?: RebuildStats;
   design?: DesignState;
+  dimXpert?: DimXpertView;
   imported?: ImportedView;
   exactAvailable?: boolean;
   revision: number;
@@ -1735,16 +2099,45 @@ export const Solid = {
   addComponentPattern: bind<[ComponentPattern], Snapshot>("Solid.AddComponentPattern", (in_: ComponentPattern) => [in_]),
   /** AddComposite draws a closed polyline as individual lines with coincident relations. */
   addComposite: bind<[Vec2[]], Snapshot>("Solid.AddComposite", (pts: Vec2[]) => [pts]),
+  /** AddDimXpertDatum attaches a 3D MBD datum feature symbol (A/B/C) to a planar or cylindrical face. */
+  addDimXpertDatum: bind<[DimXpertDatumInput], Snapshot>("Solid.AddDimXpertDatum", (in_: DimXpertDatumInput) => [in_]),
+  /** AddDimXpertGDT attaches a 3D MBD geometric tolerance frame to a B-Rep face. */
+  addDimXpertGDT: bind<[DimXpertGDTInput], Snapshot>("Solid.AddDimXpertGDT", (in_: DimXpertGDTInput) => [in_]),
+  /** AddDimXpertLocation adds a 3D MBD location dimension (distance or angle) between two faces/datums. */
+  addDimXpertLocation: bind<[DimXpertLocationInput], Snapshot>("Solid.AddDimXpertLocation", (in_: DimXpertLocationInput) => [in_]),
+  /** AddDimXpertSize adds a 3D MBD size dimension (diameter/radius/width/depth/thickness) with tolerance. */
+  addDimXpertSize: bind<[DimXpertSizeInput], Snapshot>("Solid.AddDimXpertSize", (in_: DimXpertSizeInput) => [in_]),
   /** AddDimension adds a driving or driven reference dimension. */
   addDimension: bind<[DimensionInput], Snapshot>("Solid.AddDimension", (in_: DimensionInput) => [in_]),
+  /** AddDrawingCenterline adds a manual 2D centerline segment to the sheet. */
+  addDrawingCenterline: bind<[DrawingCenterline], Snapshot>("Solid.AddDrawingCenterline", (in_: DrawingCenterline) => [in_]),
+  /** AddDrawingDatum adds a 2D Datum Feature Symbol (filled/open triangle + boxed letter) to the sheet. */
+  addDrawingDatum: bind<[DrawingDatum], Snapshot>("Solid.AddDrawingDatum", (in_: DrawingDatum) => [in_]),
   /** AddDrawingDimension adds a 2D engineering dimension on a drawing view (auto-computing true model value if <= 0). */
   addDrawingDimension: bind<[DrawingDimension], Snapshot>("Solid.AddDrawingDimension", (in_: DrawingDimension) => [in_]),
+  /** AddDrawingGDT adds a 2D ISO/ASME Geometric Tolerance Feature Control Frame to the active drawing sheet. */
+  addDrawingGDT: bind<[DrawingGDT], Snapshot>("Solid.AddDrawingGDT", (in_: DrawingGDT) => [in_]),
+  /**
+   * AddDrawingHoleCallout creates a SolidWorks Hole Callout. If Diameter <= 0 and OverrideText == "",
+   * it automatically snaps to the circular hole near in.Anchor (or in.Center) and extracts hole specs from the source part.
+   */
+  addDrawingHoleCallout: bind<[DrawingHoleCallout], Snapshot>("Solid.AddDrawingHoleCallout", (in_: DrawingHoleCallout) => [in_]),
+  /** AddDrawingHoleTable generates a SolidWorks Hole Table for viewID relative to datum origin. */
+  addDrawingHoleTable: bind<[string, Vec2, Vec2, string], Snapshot>("Solid.AddDrawingHoleTable", (viewID: string, origin: Vec2, pos: Vec2, tagPrefix: string) => [viewID, origin, pos, tagPrefix]),
   /** AddDrawingNote adds a text annotation (optionally with a leader) to the active sheet. */
   addDrawingNote: bind<[DrawingNote], Snapshot>("Solid.AddDrawingNote", (in_: DrawingNote) => [in_]),
+  /** AddDrawingRevisionRow appends a new revision row to tableID (or the first revision table on the sheet). */
+  addDrawingRevisionRow: bind<[string, RevisionTableRow], Snapshot>("Solid.AddDrawingRevisionRow", (tableID: string, row: RevisionTableRow) => [tableID, row]),
+  /** AddDrawingRevisionTable inserts a SolidWorks Revision Table on the active sheet. */
+  addDrawingRevisionTable: bind<[Vec2], Snapshot>("Solid.AddDrawingRevisionTable", (pos: Vec2) => [pos]),
   /** AddDrawingSheet appends a new sheet to the active drawing and switches to it. */
   addDrawingSheet: bind<[string, string, string, number], Snapshot>("Solid.AddDrawingSheet", (name: string, paperSize: string, orientation: string, scale: number) => [name, paperSize, orientation, scale]),
+  /** AddDrawingSurfaceFinish adds an ISO 1302 Surface Finish / Roughness symbol to the sheet. */
+  addDrawingSurfaceFinish: bind<[DrawingSurfaceFinish], Snapshot>("Solid.AddDrawingSurfaceFinish", (in_: DrawingSurfaceFinish) => [in_]),
   /** AddDrawingView adds a standard, model, projected, section, detail, or isometric view to the active sheet. */
   addDrawingView: bind<[DrawingViewInput], Snapshot>("Solid.AddDrawingView", (in_: DrawingViewInput) => [in_]),
+  /** AddDrawingWeld adds an ISO 2553 / AWS Weld Symbol to the sheet. */
+  addDrawingWeld: bind<[DrawingWeld], Snapshot>("Solid.AddDrawingWeld", (in_: DrawingWeld) => [in_]),
   /** AddEntity creates a line, circle, arc, point, ellipse, spline, or text entity. */
   addEntity: bind<[EntityInput], Snapshot>("Solid.AddEntity", (in_: EntityInput) => [in_]),
   /**
@@ -1797,6 +2190,10 @@ export const Solid = {
   autoBalloon: bind<[string], Snapshot>("Solid.AutoBalloon", (viewID: string) => [viewID]),
   /** AutoCentermarks generates centermarks for all projected circles on viewID (or all views on the active sheet). */
   autoCentermarks: bind<[string], Snapshot>("Solid.AutoCentermarks", (viewID: string) => [viewID]),
+  /** AutoDimXpertScheme automatically generates a complete prismatic or turned DimXpert scheme. */
+  autoDimXpertScheme: bind<[DimXpertAutoInput], Snapshot>("Solid.AutoDimXpertScheme", (in_: DimXpertAutoInput) => [in_]),
+  /** AutoDrawingCenterlines automatically detects cylindrical/symmetric parallel outlines and inserts centerlines. */
+  autoDrawingCenterlines: bind<[string], Snapshot>("Solid.AutoDrawingCenterlines", (viewID: string) => [viewID]),
   /** BeginComponentDrag starts a single-undo interactive drag transaction on compID. */
   beginComponentDrag: bind<[string], void>("Solid.BeginComponentDrag", (compID: string) => [compID]),
   /**
@@ -1832,6 +2229,8 @@ export const Solid = {
   checkSketchProfile: bind<[string], ProfileReport>("Solid.CheckSketchProfile", (id: string) => [id]),
   /** CircularSketchPattern duplicates sketch entities around center. */
   circularSketchPattern: bind<[string[], Vec2, number, number], Snapshot>("Solid.CircularSketchPattern", (entityIDs: string[], center: Vec2, count: number, angleDeg: number) => [entityIDs, center, count, angleDeg]),
+  /** ClearDimXpert removes all 3D DimXpert annotations from the active part. */
+  clearDimXpert: bind<[], Snapshot>("Solid.ClearDimXpert", () => []),
   /** ClearInterference removes cached interference highlight meshes from the active assembly. */
   clearInterference: bind<[], Snapshot>("Solid.ClearInterference", () => []),
   /** CloseTab closes the specified tab; if it was the last open tab, a fresh empty Part tab opens. */
@@ -1878,14 +2277,32 @@ export const Solid = {
   deleteComponentPattern: bind<[string], Snapshot>("Solid.DeleteComponentPattern", (patID: string) => [patID]),
   /** DeleteConstraint removes a relation or dimension. */
   deleteConstraint: bind<[string], Snapshot>("Solid.DeleteConstraint", (id: string) => [id]),
+  /** DeleteDimXpertItem removes a single datum, dimension, or GD&T annotation by kind and ID. */
+  deleteDimXpertItem: bind<[string, string], Snapshot>("Solid.DeleteDimXpertItem", (kind: string, id: string) => [kind, id]),
+  /** DeleteDrawingCenterline removes a centerline by ID. */
+  deleteDrawingCenterline: bind<[string], Snapshot>("Solid.DeleteDrawingCenterline", (id: string) => [id]),
+  /** DeleteDrawingDatum removes a 2D Datum Feature Symbol by ID. */
+  deleteDrawingDatum: bind<[string], Snapshot>("Solid.DeleteDrawingDatum", (id: string) => [id]),
   /** DeleteDrawingDimension removes a 2D dimension from the active sheet. */
   deleteDrawingDimension: bind<[string], Snapshot>("Solid.DeleteDrawingDimension", (dimID: string) => [dimID]),
+  /** DeleteDrawingGDT removes a GD&T feature control frame by ID. */
+  deleteDrawingGDT: bind<[string], Snapshot>("Solid.DeleteDrawingGDT", (id: string) => [id]),
+  /** DeleteDrawingHoleCallout removes a Hole Callout by ID. */
+  deleteDrawingHoleCallout: bind<[string], Snapshot>("Solid.DeleteDrawingHoleCallout", (id: string) => [id]),
+  /** DeleteDrawingHoleTable removes a Hole Table by ID. */
+  deleteDrawingHoleTable: bind<[string], Snapshot>("Solid.DeleteDrawingHoleTable", (id: string) => [id]),
   /** DeleteDrawingNote deletes a text note from the active sheet. */
   deleteDrawingNote: bind<[string], Snapshot>("Solid.DeleteDrawingNote", (noteID: string) => [noteID]),
+  /** DeleteDrawingRevisionTable removes a Revision Table by ID. */
+  deleteDrawingRevisionTable: bind<[string], Snapshot>("Solid.DeleteDrawingRevisionTable", (id: string) => [id]),
   /** DeleteDrawingSheet removes sheetID from the active drawing (requires at least 1 sheet remaining). */
   deleteDrawingSheet: bind<[string], Snapshot>("Solid.DeleteDrawingSheet", (sheetID: string) => [sheetID]),
+  /** DeleteDrawingSurfaceFinish removes a Surface Finish symbol by ID. */
+  deleteDrawingSurfaceFinish: bind<[string], Snapshot>("Solid.DeleteDrawingSurfaceFinish", (id: string) => [id]),
   /** DeleteDrawingView removes viewID and dependent BOMs/balloons/dimensions/centermarks on that view. */
   deleteDrawingView: bind<[string], Snapshot>("Solid.DeleteDrawingView", (viewID: string) => [viewID]),
+  /** DeleteDrawingWeld removes a Weld Symbol by ID. */
+  deleteDrawingWeld: bind<[string], Snapshot>("Solid.DeleteDrawingWeld", (id: string) => [id]),
   /** DeleteEntities removes the selected sketch entities. */
   deleteEntities: bind<[string[]], Snapshot>("Solid.DeleteEntities", (ids: string[]) => [ids]),
   /** DeleteExplodeStep removes one step from an exploded view. */
@@ -2014,6 +2431,8 @@ export const Solid = {
   moveBalloon: bind<[string, Vec2, Vec2, Vec2], Snapshot>("Solid.MoveBalloon", (balloonID: string, anchor: Vec2, elbow: Vec2, textPos: Vec2) => [balloonID, anchor, elbow, textPos]),
   /** MoveComponentDelta translates a non-fixed component by (dx, dy, dz) in world mm and re-solves mates. */
   moveComponentDelta: bind<[string, number, number, number], Snapshot>("Solid.MoveComponentDelta", (compID: string, dx: number, dy: number, dz: number) => [compID, dx, dy, dz]),
+  /** MoveDrawingAnnotation moves a 2D annotation or table to a new sheet coordinate. */
+  moveDrawingAnnotation: bind<[string, string, Vec2], Snapshot>("Solid.MoveDrawingAnnotation", (kind: string, id: string, pos: Vec2) => [kind, id, pos]),
   /** MoveDrawingView translates a drawing view to pos (sheet mm). */
   moveDrawingView: bind<[string, Vec2], Snapshot>("Solid.MoveDrawingView", (viewID: string, pos: Vec2) => [viewID, pos]),
   /** New replaces the active tab with a fresh empty part (preserving legacy single-tab semantics). */
@@ -2110,6 +2529,8 @@ export const Solid = {
   setComponentConfiguration: bind<[string, string, string, number], Snapshot>("Solid.SetComponentConfiguration", (compID: string, id: string, docID: string, revision: number) => [compID, id, docID, revision]),
   /** SetComponentTransform directly sets a component's rigid pose (pos, rot) and re-solves the assembly. */
   setComponentTransform: bind<[string, Vec3, Quat], Snapshot>("Solid.SetComponentTransform", (compID: string, pos: Vec3, rot: Quat) => [compID, pos, rot]),
+  /** SetDimXpertDisplay toggles 3D PMI annotation visibility and Tolerance Status face coloring. */
+  setDimXpertDisplay: bind<[boolean, boolean], Snapshot>("Solid.SetDimXpertDisplay", (showAnnotations: boolean, showToleranceStatus: boolean) => [showAnnotations, showToleranceStatus]),
   /** SetEntityPoints moves entity points directly, without dragging constraints. */
   setEntityPoints: bind<[string, Vec2[], number], Snapshot>("Solid.SetEntityPoints", (id: string, pts: Vec2[], radius: number) => [id, pts, radius]),
   /** SetExplodeFactor smoothly updates the explode slider factor [0, 1] with BodiesOmitted: true. */
@@ -2154,6 +2575,8 @@ export const Solid = {
   updateBOMCell: bind<[string, string, string], Snapshot>("Solid.UpdateBOMCell", (bomID: string, partName: string, description: string) => [bomID, partName, description]),
   /** UpdateComponentMeta updates material, density (kg/m^3), and BOM description of a component. */
   updateComponentMeta: bind<[string, string, number, string], Snapshot>("Solid.UpdateComponentMeta", (compID: string, material: string, density: number, description: string) => [compID, material, density, description]),
+  /** UpdateDimXpertItem modifies an existing DimXpert datum, dimension, or GD&T frame. */
+  updateDimXpertItem: bind<[DimXpertUpdateInput], Snapshot>("Solid.UpdateDimXpertItem", (in_: DimXpertUpdateInput) => [in_]),
   /** UpdateDimension sets a dimension's value and re-solves the sketch. */
   updateDimension: bind<[string, number], Snapshot>("Solid.UpdateDimension", (id: string, value: number) => [id, value]),
   /** UpdateDimensionPos moves a dimension annotation's label position in sketch space. */
