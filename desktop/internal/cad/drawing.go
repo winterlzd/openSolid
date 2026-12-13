@@ -768,7 +768,7 @@ func ComputeBOMTable(asm *AssemblyDoc, build *AssemblyBuildResult, overrides map
 	}
 	index := make(map[string]int)
 	for _, rc := range build.Components {
-		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed {
+		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed || rc.IsSubAssembly {
 			continue
 		}
 		c := rc.Comp

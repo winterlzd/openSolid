@@ -57,6 +57,10 @@ func refreshMateRef(ref *MateRef, byID map[string]*ResolvedComponent) error {
 	if ref.TopoID == "" {
 		return nil
 	}
+	// Rigid sub-assembly container: coordinate-based refs stay valid in sub-assembly local frame.
+	if rc.IsSubAssembly && len(rc.LocalTess) == 0 {
+		return nil
+	}
 	var match MateRef
 	count := 0
 	for _, t := range rc.LocalTess {

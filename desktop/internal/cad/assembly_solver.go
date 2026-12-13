@@ -606,6 +606,9 @@ func (s *asmSolver) prepareMates() {
 		if m.Suppressed || len(m.BrokenRefs) > 0 {
 			continue
 		}
+		if s.prepareExtMate(m) {
+			continue
+		}
 		// Initialize LockRelPose for MateLock or Concentric with LockRotation.
 		if (m.Kind == MateLock || (m.Kind == MateConcentric && m.LockRotation)) && m.LockRelPose == nil {
 			pA, _, okA := s.poseOf(m.RefA.ComponentID)
@@ -668,6 +671,9 @@ func (s *asmSolver) escapeSaddles() {
 		rA := s.evalRef(m.RefA)
 		rB := s.evalRef(m.RefB)
 		if !rA.valid || !rB.valid || rA.u.Len() < 0.5 || rB.u.Len() < 0.5 {
+			continue
+		}
+		if s.escapeExtSaddle(m, rA, rB) {
 			continue
 		}
 		switch m.Kind {
@@ -1218,6 +1224,20 @@ func (s *asmSolver) assemble(includeDrag bool, opts AssemblySolveOptions, withHe
 					emitSymAlign(rB.t1)
 					emitSymAlign(rB.t2)
 				}
+			}
+
+		default:
+			if IsExtendedMateKind(m.Kind) {
+				s.assembleExtMate(m, rA, rB, sign, extEmitHooks{
+					emit:               emit,
+					newRow:             newRow,
+					addGradPoint:       addGradPoint,
+					addGradDir:         addGradDir,
+					emitP1:             emitP1,
+					emitP2:             emitP2,
+					emitParallel:       emitParallel,
+					emitAxisRadialDist: emitAxisRadialDist,
+				})
 			}
 		}
 

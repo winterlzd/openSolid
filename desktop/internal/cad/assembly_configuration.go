@@ -99,12 +99,26 @@ func (r *ResolvedComponent) resolvePart(resolver PartResolver, cache configurati
 		r.ResolvedID, r.ConfigurationName = row.ID, row.Name
 	}
 	r.PartDoc, r.PartBuild = doc, build
-	r.LocalMeshes = build.Bodies
-	r.LocalTess = build.BodyTess
-	if len(r.LocalTess) != len(r.LocalMeshes) {
-		r.LocalTess = make([]*Tessellation, len(r.LocalMeshes))
-		for i, m := range r.LocalMeshes {
-			r.LocalTess[i] = m.BuildTessellation(fmt.Sprintf("%s_b%d", c.ID, i+1))
+	if c.Mirrored {
+		mirMeshes := make([]*Mesh, len(build.Bodies))
+		mirTess := make([]*Tessellation, len(build.Bodies))
+		for i, m := range build.Bodies {
+			mm := MirrorMeshX(m)
+			mirMeshes[i] = mm
+			if mm != nil {
+				mirTess[i] = mm.BuildTessellation(fmt.Sprintf("%s_b%d", c.ID, i+1))
+			}
+		}
+		r.LocalMeshes = mirMeshes
+		r.LocalTess = mirTess
+	} else {
+		r.LocalMeshes = build.Bodies
+		r.LocalTess = build.BodyTess
+		if len(r.LocalTess) != len(r.LocalMeshes) {
+			r.LocalTess = make([]*Tessellation, len(r.LocalMeshes))
+			for i, m := range r.LocalMeshes {
+				r.LocalTess[i] = m.BuildTessellation(fmt.Sprintf("%s_b%d", c.ID, i+1))
+			}
 		}
 	}
 	return nil

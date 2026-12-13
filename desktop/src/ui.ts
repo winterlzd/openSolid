@@ -675,8 +675,9 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       id: "ag-comp",
       label: "零部件",
       items: [
-        { id: "asm:insert", label: "插入零部件", icon: "insertComp", keywords: "insert component part" },
-        { id: "asm:mate", label: "配合", icon: "mate", keywords: "mate coincident concentric distance" },
+        { id: "asm:insert", label: "插入零部件", icon: "insertComp", keywords: "insert component part subassembly" },
+        { id: "asm:toolbox", label: "标准件库", icon: "library", keywords: "toolbox bolt screw nut washer bearing fastener iso gb" },
+        { id: "asm:mate", label: "配合", icon: "mate", keywords: "mate coincident concentric distance gear screw hinge slot limit" },
       ],
     },
     {
@@ -686,12 +687,32 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
         { id: "asm:move", label: "移动/旋转", icon: "moveComp", keywords: "move rotate component drag" },
         {
           id: "asm:linearPattern",
-          label: "线性阵列",
+          label: "零部件阵列",
           icon: "pattern",
-          keywords: "linear circular component pattern",
+          keywords: "linear circular driven component pattern",
           flyout: [
             { id: "asm:linearPattern", label: "线性零部件阵列", icon: "pattern" },
             { id: "asm:circularPattern", label: "圆周零部件阵列", icon: "circular" },
+            { id: "asm:drivenPattern", label: "特征驱动零部件阵列", icon: "pattern" },
+          ],
+        },
+        {
+          stack: [
+            { id: "asm:mirror", label: "镜像零部件", icon: "mirror", size: "small", keywords: "mirror component opposite hand" },
+            { id: "asm:replace", label: "替换零部件", icon: "rebuild", size: "small", keywords: "replace component" },
+            { id: "asm:copyWithMates", label: "随配合复制", icon: "mate", size: "small", keywords: "copy with mates" },
+          ],
+        },
+      ],
+    },
+    {
+      id: "ag-feat",
+      label: "装配体特征",
+      items: [
+        {
+          stack: [
+            { id: "asm:extrudeCut", label: "装配体切除", icon: "extrudeCut", size: "small", keywords: "assembly extrude cut feature" },
+            { id: "asm:holeSeries", label: "孔系列", icon: "hole", size: "small", keywords: "assembly hole series wizard" },
           ],
         },
       ],
@@ -709,6 +730,12 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       label: "检查与出图",
       items: [
         { id: "asm:interference", label: "干涉检查", icon: "interference", keywords: "interference clash collision" },
+        {
+          stack: [
+            { id: "asm:clearance", label: "间隙验证", icon: "measure", size: "small", keywords: "clearance verification gap" },
+            { id: "asm:holeAlignment", label: "孔对齐检查", icon: "hole", size: "small", keywords: "hole alignment concentricity" },
+          ],
+        },
         { id: "asm:makeDrawing", label: "生成工程图", icon: "drawingDoc", keywords: "make drawing from assembly" },
       ],
     },
@@ -4678,6 +4705,7 @@ export function renderTaskPane(
     onCommand(cmd: string): void;
     onApplyTemplate?(template: "plate" | "flange" | "bracket"): void;
     customViewsRenderer?(body: HTMLElement): void;
+    customLibraryRenderer?(body: HTMLElement): void;
   },
 ) {
   const rail = document.querySelector<HTMLElement>("#taskpane");
@@ -4787,6 +4815,10 @@ export function renderTaskPane(
         </div>
       </div>`;
   } else if (state.activeTab === "library") {
+    if (handlers.customLibraryRenderer) {
+      handlers.customLibraryRenderer(body);
+      return;
+    }
     body.innerHTML = `
       <div class="tp-card">
         <h4>快速建模起手式</h4>

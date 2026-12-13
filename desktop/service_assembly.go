@@ -17,6 +17,7 @@ type AssemblyView struct {
 	Components      []ComponentView        `json:"components"`
 	Mates           []MateView             `json:"mates"`
 	Patterns        []cad.ComponentPattern `json:"patterns"`
+	Features        []cad.AssemblyFeature  `json:"features"`
 	ExplodedViews   []cad.ExplodedView     `json:"explodedViews"`
 	ActiveExplodeID string                 `json:"activeExplodeId"`
 	ExplodeFactor   float64                `json:"explodeFactor"`
@@ -52,6 +53,10 @@ type ComponentView struct {
 	Density            float64                   `json:"density"`
 	Description        string                    `json:"description,omitempty"`
 	PatternID          string                    `json:"patternId,omitempty"`
+	IsSubAssembly      bool                      `json:"isSubAssembly,omitempty"`
+	ParentSubID        string                    `json:"parentSubId,omitempty"`
+	Mirrored           bool                      `json:"mirrored,omitempty"`
+	ToolboxSpec        *cad.ToolboxSpec          `json:"toolboxSpec,omitempty"`
 	DofStatus          string                    `json:"dofStatus"` // "fixed"|"fully_defined"|"under_defined"|"over_defined"|"unsatisfied"
 	DofPrefix          string                    `json:"dofPrefix"` // "(f)"|""|"(-)"|"(+)"|"(!)"
 	RemainingDOF       int                       `json:"remainingDof"`
@@ -71,9 +76,21 @@ type MateView struct {
 	RefD         *cad.MateRef `json:"refD,omitempty"`
 	Alignment    string       `json:"alignment"`
 	Value        float64      `json:"value"`
-	Flip         bool         `json:"flip"`
-	LockRotation bool         `json:"lockRotation,omitempty"`
-	Suppressed   bool         `json:"suppressed"`
+	Flip           bool         `json:"flip"`
+	LockRotation   bool         `json:"lockRotation,omitempty"`
+	MinValue       float64      `json:"minValue,omitempty"`
+	MaxValue       float64      `json:"maxValue,omitempty"`
+	Ratio          float64      `json:"ratio,omitempty"`
+	RatioA         float64      `json:"ratioA,omitempty"`
+	RatioB         float64      `json:"ratioB,omitempty"`
+	Pitch          float64      `json:"pitch,omitempty"`
+	PitchDiameter  float64      `json:"pitchDiameter,omitempty"`
+	PitchMode      string       `json:"pitchMode,omitempty"`
+	Reverse        bool         `json:"reverse,omitempty"`
+	SlotLength     float64      `json:"slotLength,omitempty"`
+	SlotMode       string       `json:"slotMode,omitempty"`
+	UseAngleLimits bool         `json:"useAngleLimits,omitempty"`
+	Suppressed     bool         `json:"suppressed"`
 	Status       string       `json:"status"` // "satisfied"|"redundant"|"unsatisfied"|"suppressed"
 	Error        string       `json:"error,omitempty"`
 }
@@ -126,8 +143,20 @@ type MateInput struct {
 	RefD         *cad.MateRef `json:"refD,omitempty"`
 	Alignment    string       `json:"alignment,omitempty"`
 	Value        float64      `json:"value,omitempty"`
-	Flip         bool         `json:"flip,omitempty"`
-	LockRotation bool         `json:"lockRotation,omitempty"`
+	Flip           bool         `json:"flip,omitempty"`
+	LockRotation   bool         `json:"lockRotation,omitempty"`
+	MinValue       float64      `json:"minValue,omitempty"`
+	MaxValue       float64      `json:"maxValue,omitempty"`
+	Ratio          float64      `json:"ratio,omitempty"`
+	RatioA         float64      `json:"ratioA,omitempty"`
+	RatioB         float64      `json:"ratioB,omitempty"`
+	Pitch          float64      `json:"pitch,omitempty"`
+	PitchDiameter  float64      `json:"pitchDiameter,omitempty"`
+	PitchMode      string       `json:"pitchMode,omitempty"`
+	Reverse        bool         `json:"reverse,omitempty"`
+	SlotLength     float64      `json:"slotLength,omitempty"`
+	SlotMode       string       `json:"slotMode,omitempty"`
+	UseAngleLimits bool         `json:"useAngleLimits,omitempty"`
 }
 
 // AssemblySectionComponentView holds one sliced component's clipped bodies and cap geometry.
@@ -218,6 +247,7 @@ func (s *Solid) PreviewMate(in MateInput) (Snapshot, error) {
 		targetMate.LockRotation = in.LockRotation
 		targetMate.Suppressed = false
 		targetMate.LockRelPose = nil
+		applyExtMateInput(targetMate, in)
 	} else {
 		targetMate = &cad.Mate{
 			ID:           "preview_mate",
@@ -232,6 +262,7 @@ func (s *Solid) PreviewMate(in MateInput) (Snapshot, error) {
 			Flip:         in.Flip,
 			LockRotation: in.LockRotation,
 		}
+		applyExtMateInput(targetMate, in)
 		trial.Mates = append(trial.Mates, targetMate)
 	}
 	for _, m := range trial.Mates {
@@ -842,6 +873,7 @@ func (s *Solid) AddMate(in MateInput) (Snapshot, error) {
 		Flip:         in.Flip,
 		LockRotation: in.LockRotation,
 	}
+	applyExtMateInput(m, in)
 	if t.asmBuild == nil {
 		t.asmBuild = t.asmDoc.Rebuild(s.ws)
 	}
@@ -1114,20 +1146,30 @@ func (s *Solid) AddComponentPattern(in cad.ComponentPattern) (Snapshot, error) {
 		}
 	}
 	pat := in
-	if pat.Kind != "circular" {
+	if pat.Kind != "circular" && pat.Kind != "pattern_driven" {
 		pat.Kind = "linear"
 	}
-	if pat.Count1 < 1 {
-		pat.Count1 = 2
-	}
-	if pat.Kind == "linear" && pat.Count2 < 1 {
-		pat.Count2 = 1
+	if pat.Kind == "pattern_driven" {
+		if strings.TrimSpace(pat.HostCompID) == "" || t.asmDoc.Component(pat.HostCompID) == nil {
+			snap := s.snapshot(true)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("特征驱动阵列需要指定有效的宿主零部件")
+		}
+	} else {
+		if pat.Count1 < 1 {
+			pat.Count1 = 2
+		}
+		if pat.Kind == "linear" && pat.Count2 < 1 {
+			pat.Count2 = 1
+		}
 	}
 	pat.ID = t.asmDoc.NewID("pat")
 	if strings.TrimSpace(pat.Name) == "" {
 		base := "线性阵列"
 		if pat.Kind == "circular" {
 			base = "圆周阵列"
+		} else if pat.Kind == "pattern_driven" {
+			base = "特征驱动阵列"
 		}
 		pat.Name = fmt.Sprintf("%s%d", base, len(t.asmDoc.Patterns)+1)
 	}
@@ -1558,7 +1600,7 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 				bodies[i].Opacity = opacity
 			}
 		}
-		if !comp.Suppressed {
+		if !comp.Suppressed && !rc.IsSubAssembly {
 			totalVol += rc.Volume
 		}
 		col := comp.Color
@@ -1590,6 +1632,10 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 			Density:            comp.Density,
 			Description:        comp.Description,
 			PatternID:          comp.PatternID,
+			IsSubAssembly:      rc.IsSubAssembly,
+			ParentSubID:        rc.ParentSubID,
+			Mirrored:           comp.Mirrored,
+			ToolboxSpec:        comp.ToolboxSpec,
 			DofStatus:          dofInfo.Status,
 			DofPrefix:          dofInfo.Prefix,
 			RemainingDOF:       dofInfo.RemainingDOF,
@@ -1610,7 +1656,7 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 				errMsg = ms.Error
 			}
 		}
-		mateViews = append(mateViews, MateView{
+		mv := MateView{
 			BrokenRefs:   append([]string{}, m.BrokenRefs...),
 			ID:           m.ID,
 			Name:         m.Name,
@@ -1626,7 +1672,9 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 			Suppressed:   m.Suppressed,
 			Status:       status,
 			Error:        errMsg,
-		})
+		}
+		populateExtMateView(&mv, m)
+		mateViews = append(mateViews, mv)
 	}
 
 	patterns := make([]cad.ComponentPattern, 0, len(doc.Patterns))
@@ -1637,6 +1685,23 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 				cp.SourceIDs = []string{}
 			}
 			patterns = append(patterns, cp)
+		}
+	}
+
+	asmFeatures := make([]cad.AssemblyFeature, 0, len(doc.Features))
+	for _, f := range doc.Features {
+		if f != nil {
+			cp := *f
+			if cp.ScopeCompIDs == nil {
+				cp.ScopeCompIDs = []string{}
+			}
+			if cp.HoleCenters == nil {
+				cp.HoleCenters = []cad.Vec2{}
+			}
+			if cp.Polygon == nil {
+				cp.Polygon = []cad.Vec2{}
+			}
+			asmFeatures = append(asmFeatures, cp)
 		}
 	}
 
@@ -1711,6 +1776,7 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 			Components:      compViews,
 			Mates:           mateViews,
 			Patterns:        patterns,
+			Features:        asmFeatures,
 			ExplodedViews:   expViews,
 			ActiveExplodeID: doc.ActiveExplodeID,
 			ExplodeFactor:   t.explodeFactor,
@@ -1758,39 +1824,11 @@ func interferenceToView(res *cad.InterferenceResult) InterferenceView {
 }
 
 func knownMateKind(k cad.MateKind) bool {
-	switch k {
-	case cad.MateCoincident, cad.MateConcentric, cad.MateParallel, cad.MatePerpendicular,
-		cad.MateTangent, cad.MateDistance, cad.MateAngle, cad.MateLock,
-		cad.MateWidth, cad.MateSymmetric:
-		return true
-	}
-	return false
+	return cad.IsKnownMateKind(k)
 }
 
 func mateKindLabel(k cad.MateKind) string {
-	switch k {
-	case cad.MateCoincident:
-		return "重合"
-	case cad.MateConcentric:
-		return "同轴心"
-	case cad.MateParallel:
-		return "平行"
-	case cad.MatePerpendicular:
-		return "垂直"
-	case cad.MateTangent:
-		return "相切"
-	case cad.MateDistance:
-		return "距离"
-	case cad.MateAngle:
-		return "角度"
-	case cad.MateLock:
-		return "锁定"
-	case cad.MateWidth:
-		return "宽度"
-	case cad.MateSymmetric:
-		return "对称"
-	}
-	return "配合"
+	return cad.MateKindLabel(k)
 }
 
 func nextMateName(a *cad.AssemblyDoc, kind cad.MateKind) string {

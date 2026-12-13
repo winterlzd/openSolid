@@ -260,6 +260,7 @@ func (a *mcpAdapter) handleCreateFeature(ctx context.Context, raw json.RawMessag
 }
 
 func (a *mcpAdapter) createStep(ctx context.Context, typ string, raw json.RawMessage) (*mcp.ToolResult, error) {
+	raw = flattenMCPParams(raw)
 	args, err := mcp.DecodeArgs[struct {
 		Kind       string `json:"kind"`
 		IfRevision *int   `json:"ifRevision"`

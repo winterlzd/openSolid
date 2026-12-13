@@ -176,7 +176,7 @@ type mcpInspectArgs struct {
 }
 
 func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpInspectArgs](raw)
+	args, err := mcp.DecodeArgs[mcpInspectArgs](flattenMCPParams(raw))
 	if err != nil {
 		return nil, err
 	}
@@ -1183,7 +1183,7 @@ func buildMCPRefCSYSInput(args mcpRefGeomArgs) RefCSYSInput {
 }
 
 func (a *mcpAdapter) handleRefGeom(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpRefGeomArgs](raw)
+	args, err := mcp.DecodeArgs[mcpRefGeomArgs](flattenMCPParams(raw))
 	if err != nil {
 		return nil, err
 	}
@@ -1469,7 +1469,7 @@ func (a *mcpAdapter) inspectSketchProfile(id string, limit int) (*mcp.ToolResult
 }
 
 func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpSketchArgs](raw)
+	args, err := mcp.DecodeArgs[mcpSketchArgs](flattenMCPParams(raw))
 	if err != nil {
 		return nil, err
 	}
@@ -1834,17 +1834,51 @@ type mcpAssemblyArgs struct {
 	Alignment          string                `json:"alignment,omitempty"`
 	Value              float64               `json:"value,omitempty"`
 	Flip               bool                  `json:"flip,omitempty"`
-	LockRotation       bool                  `json:"lockRotation,omitempty"`
-	Pattern            *cad.ComponentPattern `json:"pattern,omitempty"`
-	ExplodeName        string                `json:"explodeName,omitempty"`
-	ExplodeViewID      string                `json:"explodeViewId,omitempty"`
-	ExplodeFactor      *float64              `json:"explodeFactor,omitempty"`
-	ExplodeStep        *cad.ExplodeStep      `json:"explodeStep,omitempty"`
-	IncludeCoincidence bool                  `json:"includeCoincidence,omitempty"`
+	LockRotation       bool                       `json:"lockRotation,omitempty"`
+	MinValue           float64                    `json:"minValue,omitempty"`
+	MaxValue           float64                    `json:"maxValue,omitempty"`
+	Ratio              float64                    `json:"ratio,omitempty"`
+	RatioA             float64                    `json:"ratioA,omitempty"`
+	RatioB             float64                    `json:"ratioB,omitempty"`
+	Pitch              float64                    `json:"pitch,omitempty"`
+	PitchDiameter      float64                    `json:"pitchDiameter,omitempty"`
+	PitchMode          string                     `json:"pitchMode,omitempty"`
+	Reverse            bool                       `json:"reverse,omitempty"`
+	SlotLength         float64                    `json:"slotLength,omitempty"`
+	SlotMode           string                     `json:"slotMode,omitempty"`
+	UseAngleLimits     bool                       `json:"useAngleLimits,omitempty"`
+	Pattern            *cad.ComponentPattern      `json:"pattern,omitempty"`
+	ExplodeName        string                     `json:"explodeName,omitempty"`
+	ExplodeViewID      string                     `json:"explodeViewId,omitempty"`
+	ExplodeFactor      *float64                   `json:"explodeFactor,omitempty"`
+	ExplodeStep        *cad.ExplodeStep           `json:"explodeStep,omitempty"`
+	IncludeCoincidence bool                       `json:"includeCoincidence,omitempty"`
+	Mirror             *cad.MirrorComponentOptions `json:"mirror,omitempty"`
+	ReattachMates      bool                       `json:"reattachMates,omitempty"`
+	CopyWithMates      *cad.CopyWithMatesOptions  `json:"copyWithMates,omitempty"`
+	AssemblyFeature    *AssemblyFeatureInput      `json:"assemblyFeature,omitempty"`
+	FeatureID          string                     `json:"featureId,omitempty"`
+	MinClearance       float64                    `json:"minClearance,omitempty"`
+	IgnoreTouching     bool                       `json:"ignoreTouching,omitempty"`
+	MaxDeviation       float64                    `json:"maxDeviation,omitempty"`
+	AlignedTol         float64                    `json:"alignedTol,omitempty"`
+	AngleTolDeg        float64                    `json:"angleTolDeg,omitempty"`
+	MateParams         *MateInput                 `json:"mateParams,omitempty"`
+	CheckOpts          *mcpAssemblyCheckOpts      `json:"checkOpts,omitempty"`
+	BOMMode            string                     `json:"bomMode,omitempty"`
+	Toolbox            *cad.ToolboxSpec           `json:"toolbox,omitempty"`
+}
+
+type mcpAssemblyCheckOpts struct {
+	MinClearance   float64 `json:"minClearance,omitempty"`
+	IgnoreTouching bool    `json:"ignoreTouching,omitempty"`
+	MaxDeviation   float64 `json:"maxDeviation,omitempty"`
+	AlignedTol     float64 `json:"alignedTol,omitempty"`
+	AngleTolDeg    float64 `json:"angleTolDeg,omitempty"`
 }
 
 func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpAssemblyArgs](raw)
+	args, err := mcp.DecodeArgs[mcpAssemblyArgs](flattenMCPParams(raw))
 	if err != nil {
 		return nil, err
 	}
@@ -1944,7 +1978,79 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 		if args.RefA == nil || args.RefB == nil {
 			return nil, mcp.InvalidParamsError("refA and refB are required")
 		}
-		in := MateInput{Kind: args.MateKind, RefA: *args.RefA, RefB: *args.RefB, RefC: args.RefC, RefD: args.RefD, Alignment: args.Alignment, Value: args.Value, Flip: args.Flip, LockRotation: args.LockRotation}
+		in := MateInput{
+			Kind:           args.MateKind,
+			RefA:           *args.RefA,
+			RefB:           *args.RefB,
+			RefC:           args.RefC,
+			RefD:           args.RefD,
+			Alignment:      args.Alignment,
+			Value:          args.Value,
+			Flip:           args.Flip,
+			LockRotation:   args.LockRotation,
+			MinValue:       args.MinValue,
+			MaxValue:       args.MaxValue,
+			Ratio:          args.Ratio,
+			RatioA:         args.RatioA,
+			RatioB:         args.RatioB,
+			Pitch:          args.Pitch,
+			PitchDiameter:  args.PitchDiameter,
+			PitchMode:      args.PitchMode,
+			Reverse:        args.Reverse,
+			SlotLength:     args.SlotLength,
+			SlotMode:       args.SlotMode,
+			UseAngleLimits: args.UseAngleLimits,
+		}
+		if mp := args.MateParams; mp != nil {
+			if mp.Alignment != "" {
+				in.Alignment = mp.Alignment
+			}
+			if mp.Value != 0 {
+				in.Value = mp.Value
+			}
+			if mp.Flip {
+				in.Flip = true
+			}
+			if mp.LockRotation {
+				in.LockRotation = true
+			}
+			if mp.MinValue != 0 {
+				in.MinValue = mp.MinValue
+			}
+			if mp.MaxValue != 0 {
+				in.MaxValue = mp.MaxValue
+			}
+			if mp.Ratio != 0 {
+				in.Ratio = mp.Ratio
+			}
+			if mp.RatioA != 0 {
+				in.RatioA = mp.RatioA
+			}
+			if mp.RatioB != 0 {
+				in.RatioB = mp.RatioB
+			}
+			if mp.Pitch != 0 {
+				in.Pitch = mp.Pitch
+			}
+			if mp.PitchDiameter != 0 {
+				in.PitchDiameter = mp.PitchDiameter
+			}
+			if mp.PitchMode != "" {
+				in.PitchMode = mp.PitchMode
+			}
+			if mp.Reverse {
+				in.Reverse = true
+			}
+			if mp.SlotLength != 0 {
+				in.SlotLength = mp.SlotLength
+			}
+			if mp.SlotMode != "" {
+				in.SlotMode = mp.SlotMode
+			}
+			if mp.UseAngleLimits {
+				in.UseAngleLimits = true
+			}
+		}
 		createdID := args.MateID
 		if strings.EqualFold(strings.TrimSpace(args.Action), "mate") {
 			var snap Snapshot
@@ -2037,6 +2143,208 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 			"boundsMax":    vec3Arr(mp.BoundsMax),
 		}), nil
 
+	case "insert_subassembly":
+		snap, err := a.svc.InsertSubAssembly(InsertSubAssemblyInput{
+			SourceDocID: args.SourceDocID,
+			SourcePath:  args.SourcePath,
+			Name:        args.Name,
+			Pos:         parseVec3(args.Pos),
+			HasPos:      len(args.Pos) == 3,
+			Fixed:       args.Fixed,
+		})
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+
+	case "mirror":
+		if args.Mirror == nil {
+			return nil, mcp.InvalidParamsError("mirror options are required")
+		}
+		snap, err := a.svc.MirrorComponent(*args.Mirror)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+
+	case "replace":
+		in := ReplaceComponentInput{
+			CompID:        args.ComponentID,
+			SourceDocID:   args.SourceDocID,
+			SourcePath:    args.SourcePath,
+			PresetKind:    args.PresetKind,
+			ToolboxSpec:   args.Toolbox,
+			Name:          args.Name,
+			ReattachMates: args.ReattachMates,
+		}
+		if args.ConfigurationID != nil {
+			in.ConfigurationID = *args.ConfigurationID
+		}
+		res, err := a.svc.ReplaceComponent(in)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(map[string]any{
+			"componentId":      res.CompID,
+			"preservedMateIds": res.PreservedMateIDs,
+			"repairedMateIds":  res.RepairedMateIDs,
+			"brokenMateIds":    res.BrokenMateIDs,
+		}), nil
+
+	case "copy_with_mates":
+		if args.CopyWithMates == nil {
+			return nil, mcp.InvalidParamsError("copyWithMates options are required")
+		}
+		snap, err := a.svc.CopyWithMates(*args.CopyWithMates)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+
+	case "assembly_cut", "assembly_hole_series":
+		if args.AssemblyFeature == nil {
+			return nil, mcp.InvalidParamsError("assemblyFeature is required")
+		}
+		in := *args.AssemblyFeature
+		if strings.TrimSpace(in.Kind) == "" {
+			if strings.EqualFold(strings.TrimSpace(args.Action), "assembly_hole_series") {
+				in.Kind = string(cad.AsmFeatHoleSeries)
+			} else {
+				in.Kind = string(cad.AsmFeatExtrudeCut)
+			}
+		}
+		snap, err := a.svc.AddAssemblyFeature(in)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+
+	case "delete_assembly_feature":
+		if _, err := a.svc.DeleteAssemblyFeature(args.FeatureID); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary("")), nil
+
+	case "suppress_assembly_feature":
+		if _, err := a.svc.ToggleAssemblyFeatureSuppress(args.FeatureID); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(args.FeatureID)), nil
+
+	case "clearance":
+		cOpts := cad.ClearanceOptions{
+			MinClearance:   args.MinClearance,
+			IgnoreTouching: args.IgnoreTouching,
+		}
+		if args.CheckOpts != nil {
+			if args.CheckOpts.MinClearance > 0 {
+				cOpts.MinClearance = args.CheckOpts.MinClearance
+			}
+			if args.CheckOpts.IgnoreTouching {
+				cOpts.IgnoreTouching = true
+			}
+		}
+		res, err := a.svc.CheckAssemblyClearance(cOpts)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		pairs := make([]map[string]any, 0, len(res.Pairs))
+		for _, p := range res.Pairs {
+			pairs = append(pairs, map[string]any{
+				"compA":    p.CompA,
+				"compB":    p.CompB,
+				"nameA":    p.NameA,
+				"nameB":    p.NameB,
+				"distance": round4(p.Distance),
+				"pointA":   vec3Arr(p.PointA),
+				"pointB":   vec3Arr(p.PointB),
+				"status":   p.Status,
+			})
+		}
+		return mcp.JSONResult(map[string]any{
+			"threshold":      round4(res.Threshold),
+			"minDistance":    round4(res.MinDistance),
+			"violationCount": res.ViolationCount,
+			"pairs":          pairs,
+			"summary":        res.Summary,
+		}), nil
+
+	case "hole_alignment":
+		hOpts := cad.HoleAlignmentOptions{
+			MaxDeviation: args.MaxDeviation,
+			AlignedTol:   args.AlignedTol,
+			AngleTolDeg:  args.AngleTolDeg,
+		}
+		if args.CheckOpts != nil {
+			if args.CheckOpts.MaxDeviation > 0 {
+				hOpts.MaxDeviation = args.CheckOpts.MaxDeviation
+			}
+			if args.CheckOpts.AlignedTol > 0 {
+				hOpts.AlignedTol = args.CheckOpts.AlignedTol
+			}
+			if args.CheckOpts.AngleTolDeg > 0 {
+				hOpts.AngleTolDeg = args.CheckOpts.AngleTolDeg
+			}
+		}
+		res, err := a.svc.CheckHoleAlignment(hOpts)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		pairs := make([]map[string]any, 0, len(res.Pairs))
+		for _, p := range res.Pairs {
+			pairs = append(pairs, map[string]any{
+				"compA":        p.CompA,
+				"compB":        p.CompB,
+				"nameA":        p.NameA,
+				"nameB":        p.NameB,
+				"diameterA":    round4(p.DiameterA),
+				"diameterB":    round4(p.DiameterB),
+				"misalignment": round4(p.Misalignment),
+				"angleDiffDeg": round4(p.AngleDiffDeg),
+				"pointA":       vec3Arr(p.PointA),
+				"pointB":       vec3Arr(p.PointB),
+				"status":       p.Status,
+			})
+		}
+		return mcp.JSONResult(map[string]any{
+			"maxDeviation":    round4(res.MaxDeviation),
+			"alignedCount":    res.AlignedCount,
+			"misalignedCount": res.MisalignedCount,
+			"pairs":           pairs,
+			"summary":         res.Summary,
+		}), nil
+
+	case "bom":
+		rows, err := a.svc.AssemblyBOM(args.BOMMode)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(map[string]any{
+			"mode": args.BOMMode,
+			"rows": rows,
+		}), nil
+
+	case "toolbox_catalog":
+		return mcp.JSONResult(map[string]any{
+			"catalog": a.svc.ToolboxCatalog(),
+		}), nil
+
+	case "insert_toolbox":
+		if args.Toolbox == nil {
+			return nil, mcp.InvalidParamsError("toolbox spec is required")
+		}
+		snap, err := a.svc.InsertToolboxComponent(InsertToolboxInput{
+			Spec:   *args.Toolbox,
+			Pos:    parseVec3(args.Pos),
+			HasPos: len(args.Pos) == 3,
+			Fixed:  args.Fixed,
+			Name:   args.Name,
+		})
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+
 	case "inspect":
 		a.svc.mu.Lock()
 		t, rerr := a.svc.requireAssemblyTab()
@@ -2066,6 +2374,15 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 			"pos":        vec3Arr(c.Pose.Pos),
 			"fixed":      c.Fixed,
 			"suppressed": c.Suppressed,
+		}
+		if c.IsSubAssembly {
+			item["isSubAssembly"] = true
+		}
+		if c.Mirrored {
+			item["mirrored"] = true
+		}
+		if c.ToolboxSpec != nil {
+			item["toolbox"] = c.ToolboxSpec
 		}
 		if t.asmBuild != nil {
 			if bc, ok := t.asmBuild.ByID[c.ID]; ok && bc != nil {
@@ -2107,11 +2424,28 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 		}
 		mates = append(mates, item)
 	}
+	features := make([]map[string]any, 0, len(t.asmDoc.Features))
+	for _, f := range t.asmDoc.Features {
+		if f == nil {
+			continue
+		}
+		fItem := map[string]any{
+			"id":         f.ID,
+			"name":       f.Name,
+			"kind":       string(f.Kind),
+			"suppressed": f.Suppressed,
+		}
+		if f.Error != "" {
+			fItem["error"] = f.Error
+		}
+		features = append(features, fItem)
+	}
 	out := map[string]any{
 		"docId":      t.id,
 		"title":      t.asmDoc.Title,
 		"components": comps,
 		"mates":      mates,
+		"features":   features,
 	}
 	if t.asmBuild != nil {
 		out["solverStatus"] = t.asmBuild.Solve.Status
@@ -2131,7 +2465,7 @@ func assemblyTotalVolume(b *cad.AssemblyBuildResult) float64 {
 	}
 	var total float64
 	for _, c := range b.Components {
-		if c != nil {
+		if c != nil && !c.IsSubAssembly {
 			total += c.Volume
 		}
 	}
@@ -2176,7 +2510,7 @@ type mcpDrawingArgs struct {
 }
 
 func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpDrawingArgs](raw)
+	args, err := mcp.DecodeArgs[mcpDrawingArgs](flattenMCPParams(raw))
 	if err != nil {
 		return nil, err
 	}
