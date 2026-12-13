@@ -672,6 +672,23 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
         },
       ],
     },
+    {
+      id: "eg-export",
+      label: "导出与切片",
+      items: [
+        { id: "export:glb", label: "导出 GLB (.glb)", icon: "export", keywords: "glb gltf pbr 3d mesh export" },
+        {
+          id: "export:slicer",
+          label: "发送到切片软件 (3MF/STL)",
+          icon: "export",
+          keywords: "slicer bambu orca prusa 3mf stl 3d print 切片",
+          flyout: [
+            { id: "export:slicer-3mf", label: "发送 3MF 到切片软件", icon: "export" },
+            { id: "export:slicer-stl", label: "发送 STL 到切片软件", icon: "export" },
+          ],
+        },
+      ],
+    },
   ],
   dimxpert: [
     {
@@ -846,6 +863,13 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
           ],
         },
         { id: "asm:makeDrawing", label: "生成工程图", icon: "drawingDoc", keywords: "make drawing from assembly" },
+        {
+          stack: [
+            { id: "export:glb", label: "导出 GLB (.glb)", icon: "export", size: "small", keywords: "glb gltf assembly export" },
+            { id: "export:urdf", label: "导出 URDF (.urdf)", icon: "export", size: "small", keywords: "urdf ros robot assembly export" },
+            { id: "export:slicer", label: "发送到切片软件 (3MF/STL)", icon: "export", size: "small", keywords: "slicer bambu orca prusa 3mf stl 切片" },
+          ],
+        },
       ],
     },
   ],
@@ -1122,6 +1146,9 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
       { id: "export:step", label: "导出网格 STEP (AP214)…", icon: "export" },
       { id: "export:obj", label: "导出 OBJ…", icon: "export" },
       { id: "export:3mf", label: "导出 3MF…", icon: "export" },
+      { id: "export:glb", label: "导出 GLB (.glb)…", icon: "export" },
+      { id: "export:urdf", label: "导出 URDF (.urdf)…", icon: "export" },
+      { id: "export:slicer", label: "发送到切片软件 (3MF/STL)…", icon: "export" },
       { separator: true },
       { id: "drw:exportSvg", label: "导出工程图 SVG…", icon: "export" },
       { id: "drw:exportDxf", label: "导出工程图 DXF…", icon: "export" },
@@ -1335,6 +1362,19 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
             };
           }
           return it;
+        }
+        if (it.id === "export:urdf") {
+          if (latestTopBar.snapshot.docType !== "assembly") {
+            return { ...it, disabled: true, reason: "URDF 导出仅适用于装配体文档" };
+          }
+          const hasComp = latestTopBar.snapshot.assembly?.components.some((c) => !c.suppressed);
+          if (!hasComp) {
+            return { ...it, disabled: true, reason: "请插入或解除压缩至少一个零件" };
+          }
+          return it;
+        }
+        if ((it.id === "export:glb" || it.id === "export:slicer") && latestTopBar.snapshot.docType === "drawing") {
+          return { ...it, disabled: true, reason: "请切换至零件或装配体文档" };
         }
         if (it.id?.startsWith("style:")) {
           return { ...it, checked: it.id === `style:${latestTopBar.displayStyle}` };
@@ -1603,6 +1643,21 @@ function resolveCommandDisabled(spec: CommandSpec, opts: UIOptions): { disabled:
   if (spec.id === "evaluate:exact") {
     const reason = exactUnavailable(opts.snapshot);
     return { disabled: !!reason, reason };
+  }
+  if (spec.id === "export:urdf") {
+    if (opts.snapshot.docType !== "assembly") {
+      return { disabled: true, reason: "URDF 导出仅适用于装配体文档" };
+    }
+    const hasComp = opts.snapshot.assembly?.components.some((c) => !c.suppressed);
+    if (!hasComp) {
+      return { disabled: true, reason: "请插入或解除压缩至少一个零件" };
+    }
+    return { disabled: false };
+  }
+  if (spec.id === "export:glb" || spec.id === "export:slicer" || spec.id === "export:slicer-3mf" || spec.id === "export:slicer-stl") {
+    if (opts.snapshot.docType === "drawing") {
+      return { disabled: true, reason: "请切换至零件或装配体文档" };
+    }
   }
   if (opts.enabledCommands?.has(spec.id)) return { disabled: false };
   if (opts.disabledReasons && spec.id in opts.disabledReasons) {
@@ -5054,6 +5109,9 @@ export function renderTaskPane(
         <button type="button" class="tp-view-btn" data-cmd="open">${icon("open")}打开 .osd 零件…</button>
         <button type="button" class="tp-view-btn" data-cmd="save">${icon("save")}保存当前零件</button>
         <button type="button" class="tp-view-btn" data-cmd="exportStl">${icon("export")}导出 STL 网格…</button>
+        <button type="button" class="tp-view-btn" data-cmd="export:glb">${icon("export")}导出 GLB (.glb)…</button>
+        ${state.snapshot.docType === "assembly" ? `<button type="button" class="tp-view-btn" data-cmd="export:urdf">${icon("export")}导出 URDF (.urdf)…</button>` : ""}
+        <button type="button" class="tp-view-btn" data-cmd="export:slicer">${icon("export")}发送到切片软件 (3MF/STL)</button>
       </div>`;
   } else {
     body.innerHTML = `
@@ -5303,5 +5361,42 @@ export function showExactReadinessDialog(snap: SnapshotEx, onExportMeshStep?: ()
   });
   back.addEventListener("pointerdown", (e) => {
     if (e.target === back) close();
+  });
+}
+
+/**
+ * Prompts the user to pick 3MF or STL when sending the active model to a local 3D-printing slicer.
+ */
+export function chooseSlicerFormat(): Promise<"3mf" | "stl" | null> {
+  return new Promise((resolve) => {
+    const back = document.createElement("div");
+    back.className = "modal-back";
+    back.innerHTML = `
+      <div class="modal" role="dialog" aria-modal="true">
+        <h3>发送到切片软件 (3MF/STL)</h3>
+        <div class="pm-note">自动导出高精模型至临时目录并尝试启动 Bambu Studio / OrcaSlicer / PrusaSlicer：</div>
+        <div class="row">
+          <button type="button" id="sl-cancel">取消</button>
+          <button type="button" id="sl-stl">导出 STL 并发送</button>
+          <button type="button" class="primary" id="sl-3mf">导出 3MF 并发送 (推荐)</button>
+        </div>
+      </div>`;
+    document.body.appendChild(back);
+    const finish = (choice: "3mf" | "stl" | null) => {
+      window.removeEventListener("keydown", onKey);
+      back.remove();
+      resolve(choice);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") finish(null);
+      else if (e.key === "Enter") finish("3mf");
+    };
+    window.addEventListener("keydown", onKey);
+    back.querySelector("#sl-cancel")?.addEventListener("click", () => finish(null));
+    back.querySelector("#sl-stl")?.addEventListener("click", () => finish("stl"));
+    back.querySelector("#sl-3mf")?.addEventListener("click", () => finish("3mf"));
+    back.addEventListener("pointerdown", (e) => {
+      if (e.target === back) finish(null);
+    });
   });
 }

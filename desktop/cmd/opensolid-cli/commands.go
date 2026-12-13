@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
@@ -773,8 +774,8 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 func cmdExport(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("export", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	formatFlag := fs.String("format", "", "Export format: step|step-exact|iges|stl|obj|3mf|dxf|svg|pdf|pdf-all")
-	outFlag := fs.String("out", "", "Output file path (or directory/prefix for --config all)")
+	formatFlag := fs.String("format", "", "Export format: step|step-exact|iges|stl|obj|3mf|glb|urdf|dxf|svg|pdf|pdf-all")
+	outFlag := fs.String("out", "", "Output file path (or directory/prefix for --config all / urdf)")
 	configFlag := fs.String("config", "", "Configuration name/ID or 'all' for batch export")
 	sketchIDFlag := fs.String("sketch", "", "Sketch ID for part DXF export")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
@@ -784,7 +785,7 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if len(pos) != 1 || strings.TrimSpace(*formatFlag) == "" || strings.TrimSpace(*outFlag) == "" {
-		fmt.Fprintln(stderr, "usage: opensolid-cli export <file> --format step|iges|stl|obj|3mf|dxf|svg|pdf --out <path> [--config all|name]")
+		fmt.Fprintln(stderr, "usage: opensolid-cli export <file> --format step|step-exact|iges|stl|obj|3mf|glb|urdf|dxf|svg|pdf|pdf-all --out <path> [--config all|name]")
 		return 2
 	}
 	inPath := pos[0]
@@ -1050,6 +1051,15 @@ func exportPartSingle(doc *cad.Document, build *cad.BuildResult, format, outPath
 		if err := writeFileAtomic(outPath, func(f *os.File) error { return cad.Write3MF(f, build.Bodies) }); err != nil {
 			return "", 0, err
 		}
+	case "glb":
+		if err := doc.CheckModel(build); err != nil {
+			return "", 0, err
+		}
+		if err := writeFileAtomic(outPath, func(f *os.File) error { return exchange.WriteDocumentGLB(f, doc, build) }); err != nil {
+			return "", 0, err
+		}
+	case "urdf":
+		return "", 0, fmt.Errorf("URDF export is only supported for assembly (.osa) documents")
 	default:
 		return "", 0, fmt.Errorf("unsupported export format %q for part", format)
 	}
@@ -1111,6 +1121,57 @@ func exportAssemblySingle(asm *cad.AssemblyDoc, build *cad.AssemblyBuildResult, 
 		if err := writeFileAtomic(outPath, func(f *os.File) error { return cad.WriteAssembly3MF(f, asm, build, false) }); err != nil {
 			return "", 0, err
 		}
+	case "glb":
+		if err := writeFileAtomic(outPath, func(f *os.File) error { return exchange.WriteAssemblyGLB(f, asm, build) }); err != nil {
+			return "", 0, err
+		}
+	case "urdf", "urdf-glb":
+		mode = "urdf"
+		var opts []exchange.URDFExportOptions
+		if format == "urdf-glb" {
+			opts = append(opts, exchange.URDFExportOptions{MeshFormat: exchange.URDFMeshGLB})
+		}
+		clean := filepath.Clean(outPath)
+		if strings.EqualFold(filepath.Ext(clean), ".urdf") {
+			bundle, err := exchange.ExportAssemblyURDF(asm, build, opts...)
+			if err != nil {
+				return "", 0, err
+			}
+			if err := writeFileAtomic(clean, func(f *os.File) error {
+				_, e := f.Write(bundle.URDFXML)
+				return e
+			}); err != nil {
+				return "", 0, err
+			}
+			totalBytes := int64(len(bundle.URDFXML))
+			baseDir := filepath.Dir(clean)
+			relPaths := make([]string, 0, len(bundle.Meshes))
+			for rel := range bundle.Meshes {
+				relPaths = append(relPaths, rel)
+			}
+			sort.Strings(relPaths)
+			for _, rel := range relPaths {
+				payload := bundle.Meshes[rel]
+				dst := filepath.Join(baseDir, filepath.FromSlash(rel))
+				if err := writeFileAtomic(dst, func(f *os.File) error {
+					_, e := f.Write(payload)
+					return e
+				}); err != nil {
+					return "", 0, err
+				}
+				totalBytes += int64(len(payload))
+			}
+			return mode, totalBytes, nil
+		}
+		bundle, err := exchange.WriteAssemblyURDF(clean, asm, build, opts...)
+		if err != nil {
+			return "", 0, err
+		}
+		totalBytes := int64(len(bundle.URDFXML))
+		for _, payload := range bundle.Meshes {
+			totalBytes += int64(len(payload))
+		}
+		return mode, totalBytes, nil
 	default:
 		return "", 0, fmt.Errorf("unsupported export format %q for assembly", format)
 	}
