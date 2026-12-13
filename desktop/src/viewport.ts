@@ -45,6 +45,8 @@ export interface CaptureViewportOptions {
   quality?: number;
   keepCamera?: boolean;
   fit?: boolean;
+  expectedDocId?: string;
+  expectedRevision?: number;
 }
 export interface CaptureViewportResult {
   dataUrl: string;
