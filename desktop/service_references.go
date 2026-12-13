@@ -126,13 +126,16 @@ func trialSketchSupport(t *docTab, id string, in SketchSupportInput) (*cad.Docum
 			return fail(fmt.Errorf("请选取带拓扑标识的实体平面"))
 		}
 		sk.Support = "实体平面"
-		sk.SupportRef = &cad.SupportRef{Kind: "face", ID: in.TopoID, Face: &cad.FaceRef{TopoID: cad.TopoID(in.TopoID), Point: sk.Plane.Origin, Normal: sk.Plane.Normal()}}
+		// Reset plane so RebuildFrom resolves the face at its historical state
+		// with canonical AxisAlignedPlane axes and the projected world origin.
+		sk.Plane = cad.Plane{}
+		sk.SupportRef = &cad.SupportRef{Kind: "face", ID: in.TopoID, Face: &cad.FaceRef{TopoID: cad.TopoID(in.TopoID)}}
 	case "refPlane":
 		rp := trial.RefPlaneByID(in.ID)
 		if rp == nil {
 			return fail(fmt.Errorf("基准面不存在"))
 		}
-		sk.Support, sk.Plane = rp.Name, rp.Plane
+		sk.Support, sk.Plane = rp.Name, rp.Plane.WithProjectedWorldOrigin()
 		sk.SupportRef = &cad.SupportRef{Kind: "refPlane", ID: rp.ID}
 	case "standard":
 		switch in.ID {

@@ -137,7 +137,10 @@ func TestOCCTImportedPartSubsequentCut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.AddEntity(EntityInput{Kind: "circle", Pts: []cad.Vec2{cad.V2(0, 0)}, Radius: 4}); err != nil {
+	if n.Sketch.Plane.Origin.Dist(cad.V3(0, 0, 12)) > 1e-6 {
+		t.Fatalf("face sketch origin = %v, want projected world origin (0,0,12)", n.Sketch.Plane.Origin)
+	}
+	if _, err = s.AddEntity(EntityInput{Kind: "circle", Pts: []cad.Vec2{cad.V2(25, 0)}, Radius: 4}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.FinishSketch(); err != nil {

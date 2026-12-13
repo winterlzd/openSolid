@@ -634,11 +634,13 @@ func (a *mcpAdapter) resolvePlaneLocked(t *docTab, spec mcpPlaneSpec) (cad.Plane
 		if !fg.Planar {
 			return cad.Plane{}, "", nil, fmt.Errorf("face %q is not planar (kind=%s)", id, fg.SurfaceKind)
 		}
-		pl := cad.AxisAlignedPlane(fg.Origin, fg.Normal)
+		n := fg.Normal.Unit()
+		origin := cad.ProjectWorldOriginOntoPlane(fg.Origin, n)
+		pl := cad.AxisAlignedPlane(origin, n)
 		sup := &cad.SupportRef{
 			Kind: "face",
 			ID:   string(fg.ID),
-			Face: &cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal},
+			Face: &cad.FaceRef{TopoID: fg.ID, Point: origin, Normal: n},
 		}
 		return applyPlaneOverrides(pl, "实体平面", sup, spec), "实体平面", clearSupIfOffset(sup, spec), nil
 	}
@@ -652,11 +654,13 @@ func (a *mcpAdapter) resolvePlaneLocked(t *docTab, spec mcpPlaneSpec) (cad.Plane
 		if !fg.Planar {
 			return cad.Plane{}, "", nil, fmt.Errorf("faceIndex %d is not planar", *spec.FaceIndex)
 		}
-		pl := cad.AxisAlignedPlane(fg.Origin, fg.Normal)
+		n := fg.Normal.Unit()
+		origin := cad.ProjectWorldOriginOntoPlane(fg.Origin, n)
+		pl := cad.AxisAlignedPlane(origin, n)
 		sup := &cad.SupportRef{
 			Kind: "face",
 			ID:   string(fg.ID),
-			Face: &cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal},
+			Face: &cad.FaceRef{TopoID: fg.ID, Point: origin, Normal: n},
 		}
 		return applyPlaneOverrides(pl, "实体平面", sup, spec), "实体平面", clearSupIfOffset(sup, spec), nil
 	}
@@ -682,18 +686,20 @@ func (a *mcpAdapter) resolvePlaneLocked(t *docTab, spec mcpPlaneSpec) (cad.Plane
 	}
 
 	if rp := a.svc.findRefPlane(pName); rp != nil {
-		pl := rp.Plane
+		pl := rp.Plane.WithProjectedWorldOrigin()
 		sup := &cad.SupportRef{Kind: "refPlane", ID: rp.ID}
 		return applyPlaneOverrides(pl, rp.Name, sup, spec), rp.Name, clearSupIfOffset(sup, spec), nil
 	}
 
 	if strings.Contains(pName, ":") {
 		if fg, ok := findFaceByTopoID(t.partBuild, pName, bodyIdx); ok && fg.Planar {
-			pl := cad.AxisAlignedPlane(fg.Origin, fg.Normal)
+			n := fg.Normal.Unit()
+			origin := cad.ProjectWorldOriginOntoPlane(fg.Origin, n)
+			pl := cad.AxisAlignedPlane(origin, n)
 			sup := &cad.SupportRef{
 				Kind: "face",
 				ID:   string(fg.ID),
-				Face: &cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal},
+				Face: &cad.FaceRef{TopoID: fg.ID, Point: origin, Normal: n},
 			}
 			return applyPlaneOverrides(pl, "实体平面", sup, spec), "实体平面", clearSupIfOffset(sup, spec), nil
 		}

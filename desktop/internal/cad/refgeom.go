@@ -20,12 +20,10 @@ func BuildRefPlane(d *Document, res *BuildResult, rp *RefPlane) error {
 				if err != nil {
 					return Plane{}, err
 				}
-				pt := rp.BaseFace.Point
-				pt = pt.Add(sf.Normal.Scale(sf.Origin.Sub(pt).Dot(sf.Normal)))
-				return PlaneFromNormal(pt, sf.Normal), nil
+				return AxisAlignedPlane(ProjectWorldOriginOntoPlane(sf.Origin, sf.Normal), sf.Normal), nil
 			}
 			if rp.BaseFace.Normal.Len() > 0.5 {
-				return PlaneFromNormal(rp.BaseFace.Point, rp.BaseFace.Normal), nil
+				return AxisAlignedPlane(ProjectWorldOriginOntoPlane(rp.BaseFace.Point, rp.BaseFace.Normal), rp.BaseFace.Normal), nil
 			}
 		}
 		if rp.BaseRef != "" {

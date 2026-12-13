@@ -97,23 +97,44 @@ func PlaneXY() Plane { return Plane{V3(0, 0, 0), V3(1, 0, 0), V3(0, 1, 0)} }
 func PlaneYZ() Plane { return Plane{V3(0, 0, 0), V3(0, 0, -1), V3(0, 1, 0)} }
 func PlaneXZ() Plane { return Plane{V3(0, 0, 0), V3(1, 0, 0), V3(0, 0, -1)} }
 
+// ProjectWorldOriginOntoPlane returns the orthogonal projection of the 3D part
+// global origin (0,0,0) onto the plane passing through point with normal.
+func ProjectWorldOriginOntoPlane(point, normal Vec3) Vec3 {
+	n := normal.Unit()
+	if n.Len() < 0.5 {
+		return Vec3{}
+	}
+	return n.Scale(point.Dot(n))
+}
+
+// WithProjectedWorldOrigin returns a copy of p whose Origin is the orthogonal
+// projection of the 3D part global origin (0,0,0) onto p.
+func (p Plane) WithProjectedWorldOrigin() Plane {
+	n := p.Normal()
+	if n.Len() < 0.5 {
+		return p
+	}
+	p.Origin = ProjectWorldOriginOntoPlane(p.Origin, n)
+	return p
+}
+
 // AxisAlignedPlane builds a support from a model point and a normal.
 // For non-axis-aligned normals it delegates to PlaneFromNormal so arbitrary
 // angled planar faces are always supported cleanly.
 func AxisAlignedPlane(origin Vec3, normal Vec3) Plane {
 	n := normal.Unit()
 	switch {
-	case math.Abs(n.X) > 0.99:
+	case math.Abs(n.X) > 0.9999:
 		if n.X > 0 {
 			return Plane{origin, V3(0, 0, -1), V3(0, 1, 0)}
 		}
 		return Plane{origin, V3(0, 0, 1), V3(0, 1, 0)}
-	case math.Abs(n.Y) > 0.99:
+	case math.Abs(n.Y) > 0.9999:
 		if n.Y > 0 {
 			return Plane{origin, V3(1, 0, 0), V3(0, 0, -1)}
 		}
 		return Plane{origin, V3(1, 0, 0), V3(0, 0, 1)}
-	case math.Abs(n.Z) > 0.99:
+	case math.Abs(n.Z) > 0.9999:
 		if n.Z > 0 {
 			return Plane{origin, V3(1, 0, 0), V3(0, 1, 0)}
 		}

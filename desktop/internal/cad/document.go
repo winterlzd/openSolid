@@ -507,8 +507,11 @@ func mergeBodyIntoList(bodies []*Mesh, add *Mesh) []*Mesh {
 }
 
 // projectSketchPlaneOnto moves cur.Origin along targetNormal onto the plane
-// (targetOrigin, targetNormal), preserving in-plane X/Y offset and axes when
-// normals align (or minimally reorienting if the support face tilted).
+// (targetOrigin, targetNormal). When cur.Origin is already the orthogonal
+// projection of the 3D global origin (0,0,0) onto cur, the updated origin
+// remains the exact orthogonal projection of (0,0,0) even if the support face
+// tilts. Legacy sketches that stored a non-zero in-plane origin offset preserve
+// that offset along targetNormal for backward compatibility.
 func projectSketchPlaneOnto(cur Plane, targetOrigin, targetNormal Vec3) Plane {
 	n := targetNormal.Unit()
 	if n.Len() < 0.5 {
@@ -516,10 +519,16 @@ func projectSketchPlaneOnto(cur Plane, targetOrigin, targetNormal Vec3) Plane {
 	}
 	curN := cur.Normal()
 	if curN.Len() < 0.5 {
-		return PlaneFromNormal(targetOrigin, n)
+		return AxisAlignedPlane(ProjectWorldOriginOntoPlane(targetOrigin, n), n)
 	}
-	// Shift along targetNormal so cur.Origin stays centered where the user placed it.
-	projOrigin := cur.Origin.Add(n.Scale(targetOrigin.Sub(cur.Origin).Dot(n)))
+	inPlaneOffset := cur.Origin.Sub(curN.Scale(cur.Origin.Dot(curN)))
+	var projOrigin Vec3
+	if inPlaneOffset.Len() < 1e-6 {
+		projOrigin = ProjectWorldOriginOntoPlane(targetOrigin, n)
+	} else {
+		// Preserve legacy in-plane origin offset for previously saved sketches.
+		projOrigin = cur.Origin.Add(n.Scale(targetOrigin.Sub(cur.Origin).Dot(n)))
+	}
 	if curN.Dot(n) > 0.9999 {
 		return Plane{Origin: projOrigin, XDir: cur.XDir, YDir: cur.YDir}
 	}

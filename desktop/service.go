@@ -1004,6 +1004,7 @@ func (s *Solid) BeginSketchOnPlane(support SketchSupportInput) (Snapshot, error)
 	var supRef *cad.SupportRef
 	switch support.Kind {
 	case "face":
+		facePoint := support.Origin
 		if support.TopoID != "" {
 			if t.partBuild == nil {
 				t.partBuild = t.partDoc.Rebuild()
@@ -1014,7 +1015,7 @@ func (s *Solid) BeginSketchOnPlane(support SketchSupportInput) (Snapshot, error)
 				return Snapshot{}, err
 			}
 			support.Normal = sf.Normal
-			support.Origin = support.Origin.Add(sf.Normal.Scale(sf.Origin.Sub(support.Origin).Dot(sf.Normal)))
+			facePoint = sf.Origin
 		}
 		n := support.Normal.Unit()
 		if n.Len() < 0.5 {
@@ -1022,16 +1023,20 @@ func (s *Solid) BeginSketchOnPlane(support SketchSupportInput) (Snapshot, error)
 			s.mu.Unlock()
 			return snap, fmt.Errorf("所选面没有有效的法向")
 		}
+		// SolidWorks convention: a sketch on a planar face always places its
+		// origin (0,0) at the orthogonal projection of the 3D part global
+		// origin (0,0,0) onto that face plane, never at the click point or centroid.
+		origin := cad.ProjectWorldOriginOntoPlane(facePoint, n)
 		if support.XHint.Len() > 0.5 {
-			pl = cad.PlaneFromNormalHint(support.Origin, n, support.XHint)
+			pl = cad.PlaneFromNormalHint(origin, n, support.XHint)
 		} else {
-			pl = cad.AxisAlignedPlane(support.Origin, n)
+			pl = cad.AxisAlignedPlane(origin, n)
 		}
 		supportName = "实体平面"
 		supRef = &cad.SupportRef{
 			Kind: "face",
 			ID:   support.ID,
-			Face: &cad.FaceRef{TopoID: cad.TopoID(support.TopoID), Point: support.Origin, Normal: n},
+			Face: &cad.FaceRef{TopoID: cad.TopoID(support.TopoID), Point: origin, Normal: n},
 		}
 	case "refPlane":
 		rp := s.findRefPlane(support.ID)
@@ -1040,12 +1045,12 @@ func (s *Solid) BeginSketchOnPlane(support SketchSupportInput) (Snapshot, error)
 			s.mu.Unlock()
 			return snap, fmt.Errorf("参考基准面不存在")
 		}
-		pl = rp.Plane
+		pl = rp.Plane.WithProjectedWorldOrigin()
 		supportName = rp.Name
 		supRef = &cad.SupportRef{Kind: "refPlane", ID: rp.ID}
 	default:
 		if rp := s.findRefPlane(support.ID); rp != nil {
-			pl = rp.Plane
+			pl = rp.Plane.WithProjectedWorldOrigin()
 			supportName = rp.Name
 			supRef = &cad.SupportRef{Kind: "refPlane", ID: rp.ID}
 		} else {
