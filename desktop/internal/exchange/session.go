@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"os/exec"
 	"sync"
 	"sync/atomic"
@@ -858,8 +859,9 @@ func (s *syncErrorLog) String() string {
 }
 
 type oswWorkerProcess struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
+	cmd     *exec.Cmd
+	workDir string
+	stdin   io.WriteCloser
 	stdout io.ReadCloser
 	stderr syncErrorLog
 
@@ -873,18 +875,26 @@ type oswWorkerProcess struct {
 }
 
 func startOSWWorkerProcess(exe string, args []string) (*oswWorkerProcess, error) {
+	workDir, err := os.MkdirTemp("", "opensolid-osw-*")
+	if err != nil {
+		return nil, err
+	}
 	cmd := exec.Command(exe, args...)
+	cmd.Dir = workDir
 	configureWorker(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		_ = os.RemoveAll(workDir)
 		return nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		_ = os.RemoveAll(workDir)
 		return nil, err
 	}
 	p := &oswWorkerProcess{
 		cmd:     cmd,
+		workDir: workDir,
 		stdin:   stdin,
 		stdout:  stdout,
 		pending: make(map[uint64]chan oswFrame),
@@ -892,6 +902,7 @@ func startOSWWorkerProcess(exe string, args []string) (*oswWorkerProcess, error)
 	}
 	cmd.Stderr = &p.stderr
 	if err := cmd.Start(); err != nil {
+		_ = os.RemoveAll(workDir)
 		return nil, err
 	}
 	go p.readerLoop()
@@ -928,6 +939,9 @@ func (p *oswWorkerProcess) readerLoop() {
 		}
 	}
 	_ = p.cmd.Wait()
+	if p.workDir != "" {
+		_ = os.RemoveAll(p.workDir)
+	}
 	p.readErr = readErr
 	p.closeOnce.Do(func() {
 		close(p.doneCh)
