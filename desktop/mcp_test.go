@@ -2,8 +2,12 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"math"
 	"net"
@@ -3873,4 +3877,263 @@ func TestMCPWeldmentsEndToEnd(t *testing.T) {
 			t.Fatalf("expected valid %s export with cut list table: err=%v size=%d", ext, err, info.Size())
 		}
 	}
+}
+
+func TestMCPTokenEfficiencyAndBudgets(t *testing.T) {
+	c := referenceClient(t, newSolid())
+
+	// 1. Handshake budget: initialize + tools/list
+	initRes := c.rpc("initialize", map[string]any{
+		"protocolVersion": mcp.LatestProtocolVersion,
+		"clientInfo":      map[string]any{"name": "budget-test", "version": "1.0"},
+	})
+	if initRes.Error != nil {
+		t.Fatalf("initialize error: %+v", initRes.Error)
+	}
+	var initPayload struct {
+		Instructions string `json:"instructions"`
+	}
+	if err := json.Unmarshal(initRes.Result, &initPayload); err != nil {
+		t.Fatalf("unmarshal initialize: %v", err)
+	}
+	if len(initPayload.Instructions) > 1600 {
+		t.Fatalf("initialize instructions bloated: %d bytes (target <= 1600)", len(initPayload.Instructions))
+	}
+
+	toolsRes := c.rpc("tools/list", map[string]any{})
+	if toolsRes.Error != nil {
+		t.Fatalf("tools/list error: %+v", toolsRes.Error)
+	}
+	if len(toolsRes.Result) > 8500 {
+		t.Fatalf("tools/list too large: %d bytes (target <= 8500)", len(toolsRes.Result))
+	}
+	handshakeBytes := len(initRes.Result) + len(toolsRes.Result)
+	t.Logf("MCP handshake budget: initialize=%dB (instructions=%dB), tools/list=%dB, total=%dB (~%d tokens)",
+		len(initRes.Result), len(initPayload.Instructions), len(toolsRes.Result), handshakeBytes, handshakeBytes/4)
+	if handshakeBytes > 10500 {
+		t.Fatalf("total handshake too large: %d bytes (target <= 10500)", handshakeBytes)
+	}
+
+	// 2. Step-by-step response compactness (no 2x structuredContent duplication)
+	stepRes := c.rpc("tools/call", map[string]any{
+		"name":      "create_primitive",
+		"arguments": map[string]any{"kind": "box", "width": 80, "height": 50, "depth": 15},
+	})
+	if stepRes.Error != nil {
+		t.Fatalf("create_primitive error: %+v", stepRes.Error)
+	}
+	if strings.Contains(string(stepRes.Result), `"structuredContent"`) {
+		t.Fatalf("expected structuredContent omitted for token efficiency, got: %s", string(stepRes.Result))
+	}
+	t.Logf("create_primitive response size: %d bytes (~%d tokens)", len(stepRes.Result), len(stepRes.Result)/4)
+	if len(stepRes.Result) > 450 {
+		t.Fatalf("create_primitive response too large: %d bytes (target <= 450): %s", len(stepRes.Result), string(stepRes.Result))
+	}
+
+	// 3. Filtered catalog queries stay compact
+	wpAll := c.rpc("tools/call", map[string]any{
+		"name":      "inspect",
+		"arguments": map[string]any{"what": "weldment_profiles"},
+	})
+	wpFiltered := c.rpc("tools/call", map[string]any{
+		"name":      "inspect",
+		"arguments": map[string]any{"what": "weldment_profiles", "standard": "ISO", "limit": 5},
+	})
+	if len(wpFiltered.Result) >= len(wpAll.Result)/2 {
+		t.Fatalf("expected filtered weldment_profiles (%dB) << unfiltered (%dB)", len(wpFiltered.Result), len(wpAll.Result))
+	}
+	matFiltered := c.mustTool("inspect", map[string]any{"what": "materials", "category": "steel", "limit": 3})
+	if num(matFiltered, "count") > 3 {
+		t.Fatalf("expected materials limit<=3, got %v", matFiltered["count"])
+	}
+}
+
+func TestMCPWorkspaceTitleAndHoleTypeAliases(t *testing.T) {
+	c := referenceClient(t, newSolid())
+
+	// 1. workspace(action="new", title=...) sets document title for part, assembly, and drawing
+	p := c.mustTool("workspace", map[string]any{"action": "new", "docKind": "part", "title": "FlangedBearingHousing"})
+	if str(p, "title") != "FlangedBearingHousing" {
+		t.Fatalf("expected part title FlangedBearingHousing, got %q", str(p, "title"))
+	}
+	a := c.mustTool("workspace", map[string]any{"action": "new", "docKind": "assembly", "title": "MainAssembly"})
+	if str(a, "title") != "MainAssembly" {
+		t.Fatalf("expected assembly title MainAssembly, got %q", str(a, "title"))
+	}
+	d := c.mustTool("workspace", map[string]any{"action": "new", "docKind": "drawing", "title": "HousingSheet"})
+	if str(d, "title") != "HousingSheet" {
+		t.Fatalf("expected drawing title HousingSheet, got %q", str(d, "title"))
+	}
+
+	// Switch back to part and test holeType aliases ("simple", "drill") + helpful error on invalid value
+	c.mustTool("workspace", map[string]any{"action": "switch", "docId": str(p, "docId")})
+	c.mustTool("create_primitive", map[string]any{"kind": "box", "width": 80, "height": 60, "depth": 20})
+
+	for idx, alias := range []string{"simple", "drill"} {
+		res := c.mustTool("create_feature", map[string]any{
+			"kind":     "hole",
+			"plane":    "front",
+			"offset":   20,
+			"holeType": alias,
+			"diameter": 8,
+			"through":  true,
+			"points":   [][]float64{{float64(-15 + idx*30), 0}},
+		})
+		if str(res, "createdId") == "" {
+			t.Fatalf("holeType alias %q failed: %+v", alias, res)
+		}
+	}
+
+	_, isErr, rawErr := c.callTool("create_feature", map[string]any{
+		"kind":     "hole",
+		"plane":    "front",
+		"offset":   20,
+		"holeType": "bogus_hole",
+		"diameter": 8,
+		"through":  true,
+	})
+	if !isErr || !strings.Contains(rawErr, "straight") || !strings.Contains(rawErr, "counterbore") {
+		t.Fatalf("expected helpful holeType error listing valid values, got isErr=%v raw=%s", isErr, rawErr)
+	}
+}
+
+func TestMCPVisualSnapshotCapture(t *testing.T) {
+	svc := newSolid()
+	var guiRevs []int
+	var guiMu sync.Mutex
+	svc.enableGUI(func(snap Snapshot) {
+		guiMu.Lock()
+		guiRevs = append(guiRevs, snap.Revision)
+		guiMu.Unlock()
+	})
+	c := referenceClient(t, svc)
+
+	// Step-by-step incremental modeling (each step triggers live GUI refresh)
+	c.mustTool("workspace", map[string]any{"action": "new", "docKind": "part", "title": "SnapshotBracket"})
+	c.mustTool("create_primitive", map[string]any{"kind": "box", "plane": "top", "width": 100, "height": 60, "depth": 14})
+	c.mustTool("create_primitive", map[string]any{"kind": "cylinder", "plane": "top", "offset": 14, "radius": 20, "depth": 28})
+	c.mustTool("create_feature", map[string]any{
+		"kind": "hole", "plane": "top", "offset": 42, "holeType": "simple", "diameter": 16, "through": true, "points": [][]float64{{0, 0}},
+	})
+
+	guiMu.Lock()
+	revCount := len(guiRevs)
+	guiMu.Unlock()
+	if revCount < 4 {
+		t.Fatalf("expected live GUI notifications on every incremental step, got %d", revCount)
+	}
+
+	callSnapshot := func(args map[string]any) (mcp.ToolResult, image.Image, []byte, map[string]any) {
+		t.Helper()
+		rpcRes := c.rpc("tools/call", map[string]any{"name": "inspect", "arguments": args})
+		if rpcRes.Error != nil {
+			t.Fatalf("snapshot rpc error: %+v", rpcRes.Error)
+		}
+		var tr mcp.ToolResult
+		if err := json.Unmarshal(rpcRes.Result, &tr); err != nil {
+			t.Fatalf("unmarshal ToolResult: %v", err)
+		}
+		if tr.IsError {
+			t.Fatalf("snapshot returned tool error: %+v", tr.Content)
+		}
+		if tr.StructuredContent != nil {
+			t.Fatalf("snapshot must not duplicate data in structuredContent")
+		}
+		if len(tr.Content) < 1 || tr.Content[0].Type != "image" {
+			t.Fatalf("expected image content block, got %+v", tr.Content)
+		}
+		raw, err := base64.StdEncoding.DecodeString(tr.Content[0].Data)
+		if err != nil {
+			t.Fatalf("base64 decode snapshot: %v", err)
+		}
+		var img image.Image
+		switch tr.Content[0].MimeType {
+		case "image/jpeg":
+			img, err = jpeg.Decode(bytes.NewReader(raw))
+		case "image/png":
+			img, err = png.Decode(bytes.NewReader(raw))
+		default:
+			t.Fatalf("unexpected mimeType %q", tr.Content[0].MimeType)
+		}
+		if err != nil {
+			t.Fatalf("decode %s image: %v", tr.Content[0].MimeType, err)
+		}
+		var meta map[string]any
+		if len(tr.Content) > 1 && tr.Content[1].Type == "text" {
+			_ = json.Unmarshal([]byte(tr.Content[1].Text), &meta)
+		}
+		return tr, img, raw, meta
+	}
+
+	assertHasRenderedGeometry := func(img image.Image, name string) {
+		t.Helper()
+		b := img.Bounds()
+		var minLuma, maxLuma uint32 = 1 << 30, 0
+		for y := b.Min.Y; y < b.Max.Y; y += 4 {
+			for x := b.Min.X; x < b.Max.X; x += 4 {
+				r, g, bl, _ := img.At(x, y).RGBA()
+				luma := (r*299 + g*587 + bl*114) / 1000
+				if luma < minLuma {
+					minLuma = luma
+				}
+				if luma > maxLuma {
+					maxLuma = luma
+				}
+			}
+		}
+		if maxLuma-minLuma < 12000 {
+			t.Fatalf("%s snapshot appears blank/flat (luma range %d..%d)", name, minLuma, maxLuma)
+		}
+	}
+
+	// 1. Default ISO JPEG snapshot (640x480)
+	_, isoImg, isoBytes, isoMeta := callSnapshot(map[string]any{"what": "snapshot"})
+	if isoImg.Bounds().Dx() != 640 || isoImg.Bounds().Dy() != 480 {
+		t.Fatalf("expected 640x480 default iso snapshot, got %v", isoImg.Bounds())
+	}
+	if len(isoBytes) > 45*1024 {
+		t.Fatalf("iso JPEG snapshot too large: %d bytes (budget <= 45KB)", len(isoBytes))
+	}
+	assertHasRenderedGeometry(isoImg, "iso")
+	if str(isoMeta, "renderer") != "software-3d" || num(isoMeta, "bodyCount") < 1 {
+		t.Fatalf("unexpected snapshot meta: %+v", isoMeta)
+	}
+	t.Logf("ISO JPEG 640x480 snapshot: %d bytes (base64 %d chars)", len(isoBytes), base64.StdEncoding.EncodedLen(len(isoBytes)))
+
+	// 2. Multi-view 2x2 contact sheet (800x600 JPEG)
+	_, multiImg, multiBytes, multiMeta := callSnapshot(map[string]any{"what": "snapshot", "view": "multi"})
+	if multiImg.Bounds().Dx() != 800 || multiImg.Bounds().Dy() != 600 {
+		t.Fatalf("expected 800x600 multi snapshot, got %v", multiImg.Bounds())
+	}
+	if len(multiBytes) > 85*1024 {
+		t.Fatalf("multi JPEG snapshot too large: %d bytes (budget <= 85KB)", len(multiBytes))
+	}
+	assertHasRenderedGeometry(multiImg, "multi")
+	if str(multiMeta, "view") != "multi" {
+		t.Fatalf("expected view=multi in meta, got %+v", multiMeta)
+	}
+	t.Logf("Multi 2x2 JPEG 800x600 snapshot: %d bytes", len(multiBytes))
+
+	// 3. Section view snapshot
+	_, secImg, secBytes, _ := callSnapshot(map[string]any{"what": "snapshot", "view": "section", "normal": []float64{0, 0, 1}})
+	assertHasRenderedGeometry(secImg, "section")
+	t.Logf("Section JPEG 640x480 snapshot: %d bytes", len(secBytes))
+
+	// 4. PNG vs JPEG compression check at 640x480
+	_, pngImg, pngBytes, _ := callSnapshot(map[string]any{"what": "snapshot", "format": "png"})
+	if pngImg.Bounds().Dx() != 640 || pngImg.Bounds().Dy() != 480 {
+		t.Fatalf("expected 640x480 png snapshot, got %v", pngImg.Bounds())
+	}
+	t.Logf("PNG vs JPEG 640x480: PNG=%d bytes, JPEG=%d bytes", len(pngBytes), len(isoBytes))
+
+	// 5. Drawing snapshot
+	partID := str(c.mustTool("inspect", map[string]any{"what": "summary"}), "docId")
+	c.mustTool("drawing", map[string]any{"action": "create_from_doc", "sourceDocId": partID, "paperSize": "A3"})
+	c.mustTool("drawing", map[string]any{"action": "standard_3views", "sourceDocId": partID})
+	_, drwImg, drwBytes, drwMeta := callSnapshot(map[string]any{"what": "snapshot", "width": 640, "height": 480})
+	assertHasRenderedGeometry(drwImg, "drawing")
+	if str(drwMeta, "renderer") != "software-2d" {
+		t.Fatalf("expected software-2d renderer for drawing, got %+v", drwMeta)
+	}
+	t.Logf("Drawing JPEG 640x480 snapshot: %d bytes", len(drwBytes))
 }

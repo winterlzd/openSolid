@@ -21,13 +21,15 @@ type mcpWorkspaceArgs struct {
 	Action     string           `json:"action"`
 	DocKind    string           `json:"docKind,omitempty"`
 	DocID      string           `json:"docId,omitempty"`
+	Title      string           `json:"title,omitempty"`
+	Name       string           `json:"name,omitempty"`
 	Path       string           `json:"path,omitempty"`
 	Units      string           `json:"units,omitempty"`
 	Replace    bool             `json:"replace,omitempty"`
 }
 
 func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpWorkspaceArgs](raw)
+	args, err := mcp.DecodeArgs[mcpWorkspaceArgs](flattenMCPParams(raw))
 	if err != nil {
 		return nil, err
 	}
@@ -65,10 +67,15 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 		kind := strings.ToLower(strings.TrimSpace(args.DocKind))
 		if args.Replace && (kind == "" || kind == "part") {
 			a.svc.New()
-			return mcp.JSONResult(a.mutationSummary("")), nil
+		} else {
+			if _, err := a.svc.NewDoc(kind); err != nil {
+				return mcp.ErrorResult(err.Error()), nil
+			}
 		}
-		if _, err := a.svc.NewDoc(kind); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+		if title := strings.TrimSpace(args.Title); title != "" {
+			a.setActiveTitle(title)
+		} else if name := strings.TrimSpace(args.Name); name != "" {
+			a.setActiveTitle(name)
 		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
 	case "open":
@@ -173,21 +180,56 @@ type mcpMeasureRefArg struct {
 }
 
 type mcpInspectArgs struct {
-	FrameID    string             `json:"frameId,omitempty"`
-	ID         string             `json:"id,omitempty"`
-	SketchID   string             `json:"sketchId,omitempty"`
-	What       string             `json:"what"`
-	BodyIndex  *int               `json:"bodyIndex,omitempty"`
-	PlanarOnly bool               `json:"planarOnly,omitempty"`
-	Normal     []float64          `json:"normal,omitempty"`
-	Origin     []float64          `json:"origin,omitempty"`
-	FeatureID  string             `json:"featureId,omitempty"`
-	Density    float64            `json:"density,omitempty"`
-	Angle      float64            `json:"angle,omitempty"` // port-part-adv: draft_analysis required angle
-	Refs       []mcpMeasureRefArg `json:"refs,omitempty"`
-	Standard   string             `json:"standard,omitempty"`
-	Size       string             `json:"size,omitempty"`
-	Limit      int                `json:"limit,omitempty"`
+	FrameID     string             `json:"frameId,omitempty"`
+	ID          string             `json:"id,omitempty"`
+	SketchID    string             `json:"sketchId,omitempty"`
+	What        string             `json:"what"`
+	View        string             `json:"view,omitempty"`
+	Width       int                `json:"width,omitempty"`
+	Height      int                `json:"height,omitempty"`
+	Format      string             `json:"format,omitempty"`
+	Quality     int                `json:"quality,omitempty"`
+	KeepCamera  bool               `json:"keepCamera,omitempty"`
+	Source      string             `json:"source,omitempty"`
+	IncludeMeta *bool              `json:"includeMeta,omitempty"`
+	BodyIndex   *int               `json:"bodyIndex,omitempty"`
+	PlanarOnly  bool               `json:"planarOnly,omitempty"`
+	Normal      []float64          `json:"normal,omitempty"`
+	Origin      []float64          `json:"origin,omitempty"`
+	FeatureID   string             `json:"featureId,omitempty"`
+	Density     float64            `json:"density,omitempty"`
+	Angle       float64            `json:"angle,omitempty"` // port-part-adv: draft_analysis required angle
+	Refs        []mcpMeasureRefArg `json:"refs,omitempty"`
+	Standard    string             `json:"standard,omitempty"`
+	ProfileType string             `json:"profileType,omitempty"`
+	Category    string             `json:"category,omitempty"`
+	Size        string             `json:"size,omitempty"`
+	Limit       int                `json:"limit,omitempty"`
+}
+
+func (a *mcpAdapter) setActiveTitle(title string) {
+	a.svc.mu.Lock()
+	t := a.svc.ws.activeTab()
+	if t == nil {
+		a.svc.mu.Unlock()
+		return
+	}
+	switch t.kind {
+	case DocKindPart:
+		if t.partDoc != nil {
+			t.partDoc.Title = title
+		}
+	case DocKindAssembly:
+		if t.asmDoc != nil {
+			t.asmDoc.Title = title
+		}
+	case DocKindDrawing:
+		if t.drwDoc != nil {
+			t.drwDoc.Title = title
+		}
+	}
+	t.rev++
+	a.svc.unlockAndNotify(true)
 }
 
 func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
@@ -207,6 +249,8 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 	switch strings.ToLower(strings.TrimSpace(args.What)) {
 	case "", "summary":
 		return mcp.JSONResult(a.compactActiveDoc()), nil
+	case "snapshot", "screenshot", "image", "render":
+		return a.handleInspectSnapshot(ctx, args)
 	case "cut_list": // port-weldments
 		cl, err := a.svc.GetWeldmentCutList()
 		if err != nil {
@@ -214,12 +258,34 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		}
 		return mcp.JSONResult(cl), nil
 	case "weldment_profiles": // port-weldments
-		profiles := a.svc.GetWeldmentProfiles()
-		return mcp.JSONResult(map[string]any{
+		allProfiles := a.svc.GetWeldmentProfiles()
+		stdFilter := strings.ToUpper(strings.TrimSpace(args.Standard))
+		typeFilter := strings.ToLower(strings.TrimSpace(args.ProfileType))
+		filtered := make([]cad.StructuralProfileSpec, 0, len(allProfiles))
+		for _, p := range allProfiles {
+			if stdFilter != "" && strings.ToUpper(p.Standard) != stdFilter {
+				continue
+			}
+			if typeFilter != "" && strings.ToLower(string(p.Type)) != typeFilter {
+				continue
+			}
+			filtered = append(filtered, p)
+		}
+		truncated := false
+		if args.Limit > 0 && len(filtered) > args.Limit {
+			filtered = filtered[:args.Limit]
+			truncated = true
+		}
+		out := map[string]any{
 			"standards": cad.WeldmentProfileStandards(),
-			"count":     len(profiles),
-			"profiles":  profiles,
-		}), nil
+			"total":     len(allProfiles),
+			"count":     len(filtered),
+			"profiles":  filtered,
+		}
+		if truncated {
+			out["truncated"] = true
+		}
+		return mcp.JSONResult(out), nil
 	case "runtime":
 		return mcp.JSONResult(compactRuntimeInfo(a.runtimeInfo(ctx))), nil
 	case "surfaces":
@@ -377,12 +443,16 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 				continue
 			}
 			item := map[string]any{
-				"id":         f.ID,
-				"name":       f.Name,
-				"kind":       string(f.Kind),
-				"op":         f.Op,
-				"sketchId":   f.SketchID,
-				"suppressed": f.Suppressed,
+				"id":   f.ID,
+				"name": f.Name,
+				"kind": string(f.Kind),
+				"op":   f.Op,
+			}
+			if f.SketchID != "" {
+				item["sketchId"] = f.SketchID
+			}
+			if f.Suppressed {
+				item["suppressed"] = true
 			}
 			if f.Kind == cad.FeatPipe || f.Kind == cad.FeatSweep {
 				item["pathSketchId"] = f.PathSketchID
@@ -654,7 +724,9 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			"boundsMax":     vec3Arr(mp.BoundsMax),
 			"inertiaCom":    mp.InertiaCOM,
 			"inertiaOrigin": mp.InertiaOrig,
-			"frameId":       args.FrameID,
+		}
+		if args.FrameID != "" {
+			resMap["frameId"] = args.FrameID
 		}
 		a.svc.mu.Lock()
 		if t := a.svc.ws.activeTab(); t != nil && t.kind == DocKindPart && t.partDoc != nil && t.partDoc.MaterialID != "" {
@@ -682,7 +754,20 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		return mcp.JSONResult(map[string]any{"count": len(curves), "curves": curves}), nil
 
 	case "materials":
-		catalog := a.svc.ListMaterials()
+		allCatalog := a.svc.ListMaterials()
+		catFilter := strings.ToLower(strings.TrimSpace(args.Category))
+		catalog := make([]cad.MaterialSpec, 0, len(allCatalog))
+		for _, m := range allCatalog {
+			if catFilter != "" && !strings.Contains(strings.ToLower(m.Category), catFilter) && !strings.Contains(strings.ToLower(m.ID), catFilter) {
+				continue
+			}
+			catalog = append(catalog, m)
+		}
+		truncated := false
+		if args.Limit > 0 && len(catalog) > args.Limit {
+			catalog = catalog[:args.Limit]
+			truncated = true
+		}
 		var activeID string
 		var bodyMats map[string]string
 		a.svc.mu.Lock()
@@ -696,11 +781,20 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			}
 		}
 		a.svc.mu.Unlock()
-		return mcp.JSONResult(map[string]any{
-			"activeMaterialId": activeID,
-			"bodyMaterials":    bodyMats,
-			"materials":        catalog,
-		}), nil
+		res := map[string]any{
+			"count":     len(catalog),
+			"materials": catalog,
+		}
+		if activeID != "" {
+			res["activeMaterialId"] = activeID
+		}
+		if len(bodyMats) > 0 {
+			res["bodyMaterials"] = bodyMats
+		}
+		if truncated {
+			res["truncated"] = true
+		}
+		return mcp.JSONResult(res), nil
 
 	case "draft_analysis":
 		pull := parseVec3(args.Normal)
@@ -764,20 +858,36 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		if merr != nil {
 			return mcp.ErrorResult(merr.Error()), nil
 		}
-		return mcp.JSONResult(map[string]any{
+		res := map[string]any{
 			"kind":     mRes.Kind,
 			"distance": round4(mRes.Distance),
 			"dx":       round4(mRes.Dx),
 			"dy":       round4(mRes.Dy),
 			"dz":       round4(mRes.Dz),
-			"angle":    round4(mRes.Angle),
-			"area":     round4(mRes.Area),
-			"length":   round4(mRes.Length),
-			"radius":   round4(mRes.Radius),
-			"center":   vec3Arr(mRes.Center),
-			"closest":  measureWitnesses(mRes.Closest), "frameId": args.FrameID,
-			"label": mRes.Label,
-		}), nil
+			"label":    mRes.Label,
+		}
+		if mRes.Angle != 0 {
+			res["angle"] = round4(mRes.Angle)
+		}
+		if mRes.Area != 0 {
+			res["area"] = round4(mRes.Area)
+		}
+		if mRes.Length != 0 {
+			res["length"] = round4(mRes.Length)
+		}
+		if mRes.Radius != 0 {
+			res["radius"] = round4(mRes.Radius)
+		}
+		if mRes.Center != (cad.Vec3{}) {
+			res["center"] = vec3Arr(mRes.Center)
+		}
+		if w := measureWitnesses(mRes.Closest); len(w) > 0 {
+			res["closest"] = w
+		}
+		if args.FrameID != "" {
+			res["frameId"] = args.FrameID
+		}
+		return mcp.JSONResult(res), nil
 
 	case "section":
 		n := parseVec3(args.Normal)

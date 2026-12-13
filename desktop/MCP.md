@@ -674,6 +674,26 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 ---
 
+### 视觉快照（`inspect(what="snapshot")`）与 Token 效率优化（2026-12-13）
+
+- **推荐交互工作流**：默认推荐**逐步增量建模**（`create_primitive` / `create_feature` / `sketch`），每一步即时更新桌面端实时 3D 视口并可通过 `inspect(what="snapshot")` 进行视觉检验；仅在需要紧密耦合的原子事务时使用 `build_part`。
+- **视觉图像快照 `inspect(what="snapshot")`**（兼容别名 `screenshot` / `image` / `render`）：
+  - 返回标准 MCP `image` 内容块（Base64 编码）+ 可选紧凑文本元数据（`view`, `width`, `height`, `bytes`, `renderer`, `docId`, `docType`, `revision`, `bodyCount`, `volume`, `bounds`），绝不在 `structuredContent` 中重复编码图像数据。
+  - 参数（均支持顶层或 `params` 对象）：
+    - `view`：`iso`（默认）、`current`（实时视口当前视角）、`front`、`back`、`top`、`bottom`、`right`、`left`、`trimetric`、`multi`（2×2 四视图拼图：`ISO | FRONT / TOP | RIGHT`）、`section`（剖视图，可配 `normal` 与 `origin`）。
+    - `width` / `height`：默认单视图 `640×480`、四视图 `800×600`（范围 `[160, 1280]`）。
+    - `format`：`jpeg`（默认，约 14–30 KB）、`png`、`webp`（实时 WebGL 视口支持；无头模式自动回退 `jpeg`）；`quality`：`30..95`（默认 `80`）。
+    - `keepCamera`：实时 GUI 捕获后是否保留新视角（默认 `false`，捕获后自动恢复用户原相机姿态）。
+    - `source`：`auto`（默认：有桌面窗口时调用 `window.__openSolidCapture` 捕获实时 WebGL/SVG 视口，无头或未就绪时自动回退纯 Go 光栅化渲染器）、`live`、`software`。
+    - `includeMeta`：默认 `true`。
+- **Token 效率与易用性优化**：
+  - `initialize.instructions` 精简为紧凑结构化指令（`7,690B → 1,337B`，**-82.6%**）；握手总大小（`initialize` + `tools/list`）从 `16,112B` 降至 `9,554B`（**-40.7%**）。
+  - `mcp.JSONResult` 默认不再在 `structuredContent` 中重复输出整份 JSON（工具未声明 `outputSchema`），单步建模响应从 `~620–675B` 降至 `~319B`（**-51%**）。
+  - `inspect(what="weldment_profiles")` 支持 `standard` / `profileType` / `limit` 过滤；`inspect(what="materials")` 支持 `category` / `limit` 过滤；`inspect(what="features"|"mass"|"measure")` 省略无意义零值/空字段。
+  - `workspace(action="new")` 支持 `title` / `name` 自定义新建文档标题；`create_feature(kind="hole")` 的 `holeType` 兼容 `simple` / `drill` / `plain` / `cbore` / `csink` / `tapped` 等常见别名并在非法值报错中列出合法枚举。
+
+---
+
 ## 6. 持续维护规范（强制执行）
 
 **后续凡是对 openSolid Desktop 进行任何建模内核、服务接口或文档能力变更，都必须同步适配 MCP 层，避免桌面能力与 AI Agent 能力脱节：**

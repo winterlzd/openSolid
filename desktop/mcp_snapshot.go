@@ -1,0 +1,969 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+	"github.com/winterlzd/openSolid/desktop/internal/mcp"
+)
+
+type snapshotRequest struct {
+	View       string
+	Width      int
+	Height     int
+	Format     string
+	Quality    int
+	KeepCamera bool
+	Source     string
+	HasNormal  bool
+	Normal     cad.Vec3
+	HasOrigin  bool
+	Origin     cad.Vec3
+}
+
+type liveCaptureResult struct {
+	DataURL  string `json:"dataUrl"`
+	Width    int    `json:"width"`
+	Height   int    `json:"height"`
+	MimeType string `json:"mimeType"`
+	Renderer string `json:"renderer"`
+	View     string `json:"view"`
+	Error    string `json:"error"`
+}
+
+func normalizeSnapshotRequest(args mcpInspectArgs) (snapshotRequest, error) {
+	view := strings.ToLower(strings.TrimSpace(args.View))
+	if view == "" {
+		view = "iso"
+	}
+	switch view {
+	case "iso", "isometric":
+		view = "iso"
+	case "current", "front", "back", "top", "bottom", "right", "left", "trimetric", "multi", "quad", "section":
+		if view == "quad" {
+			view = "multi"
+		}
+	default:
+		return snapshotRequest{}, mcp.InvalidParamsError("unknown snapshot view %q (valid: iso, current, front, back, top, bottom, right, left, trimetric, multi, section)", view)
+	}
+
+	w, h := args.Width, args.Height
+	if view == "multi" {
+		if w <= 0 {
+			w = 800
+		}
+		if h <= 0 {
+			h = 600
+		}
+	} else {
+		if w <= 0 {
+			w = 640
+		}
+		if h <= 0 {
+			h = 480
+		}
+	}
+	w = max(160, min(w, 1280))
+	h = max(120, min(h, 1280))
+
+	format := strings.ToLower(strings.TrimSpace(args.Format))
+	if format == "" || format == "jpg" {
+		format = "jpeg"
+	}
+	switch format {
+	case "jpeg", "png", "webp":
+	default:
+		return snapshotRequest{}, mcp.InvalidParamsError("unknown snapshot format %q (valid: jpeg, png, webp)", format)
+	}
+
+	quality := args.Quality
+	if quality <= 0 {
+		quality = 80
+	}
+	quality = max(30, min(quality, 95))
+
+	source := strings.ToLower(strings.TrimSpace(args.Source))
+	if source == "" {
+		source = "auto"
+	}
+	switch source {
+	case "auto", "live", "software":
+	default:
+		return snapshotRequest{}, mcp.InvalidParamsError("unknown snapshot source %q (valid: auto, live, software)", source)
+	}
+
+	req := snapshotRequest{
+		View:       view,
+		Width:      w,
+		Height:     h,
+		Format:     format,
+		Quality:    quality,
+		KeepCamera: args.KeepCamera,
+		Source:     source,
+	}
+	if len(args.Normal) == 3 {
+		n := parseVec3(args.Normal).Unit()
+		if n.Len() > 0.5 {
+			req.HasNormal = true
+			req.Normal = n
+		}
+	}
+	if len(args.Origin) == 3 {
+		req.HasOrigin = true
+		req.Origin = parseVec3(args.Origin)
+	}
+	return req, nil
+}
+
+func (a *mcpAdapter) handleInspectSnapshot(ctx context.Context, args mcpInspectArgs) (*mcp.ToolResult, error) {
+	req, err := normalizeSnapshotRequest(args)
+	if err != nil {
+		return nil, err
+	}
+	includeMeta := true
+	if args.IncludeMeta != nil {
+		includeMeta = *args.IncludeMeta
+	}
+
+	// Capture compact document metadata under lock (never hold lock during page eval).
+	a.svc.mu.Lock()
+	t := a.svc.ws.activeTab()
+	if t == nil {
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult("no active document"), nil
+	}
+	docID := t.id
+	docType := string(t.kind)
+	rev := t.rev
+	var bodyCount int
+	var vol float64
+	var bounds *mcpBounds
+	switch t.kind {
+	case DocKindPart:
+		if t.partBuild != nil {
+			bodyCount = len(t.partBuild.Bodies)
+			vol = round4(t.partBuild.Volume)
+			bounds = computeBodiesBounds(t.partBuild.Bodies)
+		}
+	case DocKindAssembly:
+		if t.asmBuild != nil {
+			bodyCount = len(t.asmBuild.Components)
+			vol = round4(assemblyTotalVolume(t.asmBuild))
+			bounds = computeAssemblyBounds(t.asmBuild)
+		}
+	}
+	a.svc.mu.Unlock()
+
+	var (
+		mimeType string
+		rawBytes []byte
+		outW     = req.Width
+		outH     = req.Height
+		renderer string
+		viewUsed = req.View
+	)
+
+	// 1. Try live WebGL / SVG viewport capture if GUI window is attached (except section or forced software).
+	if req.Source != "software" && req.View != "section" {
+		if live, ok := a.captureLiveViewport(ctx, req); ok {
+			mimeType = live.MimeType
+			rawBytes = live.Raw
+			if live.Width > 0 {
+				outW = live.Width
+			}
+			if live.Height > 0 {
+				outH = live.Height
+			}
+			renderer = live.Renderer
+			if live.View != "" {
+				viewUsed = live.View
+			}
+		} else if req.Source == "live" {
+			return mcp.ErrorResult("live GUI viewport capture unavailable (headless or viewport not ready)"), nil
+		}
+	}
+
+	// 2. Fallback (or forced software / section view): fast pure-Go CAD rasterizer.
+	if len(rawBytes) == 0 {
+		var rerr error
+		mimeType, rawBytes, renderer, rerr = a.renderSoftwareSnapshot(req)
+		if rerr != nil {
+			return mcp.ErrorResult(rerr.Error()), nil
+		}
+	}
+
+	b64 := base64.StdEncoding.EncodeToString(rawBytes)
+	var meta map[string]any
+	if includeMeta {
+		meta = map[string]any{
+			"docId":     docID,
+			"docType":   docType,
+			"revision":  rev,
+			"view":      viewUsed,
+			"width":     outW,
+			"height":    outH,
+			"mimeType":  mimeType,
+			"bytes":     len(rawBytes),
+			"renderer":  renderer,
+			"bodyCount": bodyCount,
+		}
+		if vol > 0 {
+			meta["volume"] = vol
+		}
+		if bounds != nil {
+			meta["bounds"] = bounds
+		}
+	}
+	return mcp.ImageResult(mimeType, b64, meta), nil
+}
+
+type decodedLiveCapture struct {
+	Raw      []byte
+	MimeType string
+	Width    int
+	Height   int
+	Renderer string
+	View     string
+}
+
+func (a *mcpAdapter) captureLiveViewport(ctx context.Context, req snapshotRequest) (decodedLiveCapture, bool) {
+	appReg.mu.Lock()
+	attached := appReg.svc == a.svc && len(appReg.windows) > 0
+	appReg.mu.Unlock()
+	if !attached {
+		return decodedLiveCapture{}, false
+	}
+	w := activeWindow()
+	if w == nil {
+		return decodedLiveCapture{}, false
+	}
+
+	optsJSON, err := json.Marshal(map[string]any{
+		"view":       req.View,
+		"width":      req.Width,
+		"height":     req.Height,
+		"format":     req.Format,
+		"quality":    float64(req.Quality) / 100.0,
+		"keepCamera": req.KeepCamera,
+		"fit":        req.View != "current",
+	})
+	if err != nil {
+		return decodedLiveCapture{}, false
+	}
+
+	evalCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+
+	js := fmt.Sprintf(`(async () => {
+		if (typeof window.__openSolidCapture !== "function") return null;
+		try {
+			return await window.__openSolidCapture(%s);
+		} catch (e) {
+			return { error: String(e) };
+		}
+	})()`, string(optsJSON))
+
+	res, err := w.Page().EvalContext(evalCtx, js)
+	if err != nil || res == nil {
+		return decodedLiveCapture{}, false
+	}
+	rawJSON, err := json.Marshal(res)
+	if err != nil {
+		return decodedLiveCapture{}, false
+	}
+	var capRes liveCaptureResult
+	if err := json.Unmarshal(rawJSON, &capRes); err != nil || capRes.Error != "" || capRes.DataURL == "" {
+		return decodedLiveCapture{}, false
+	}
+
+	mimeType, b64, ok := parseDataURL(capRes.DataURL)
+	if !ok {
+		return decodedLiveCapture{}, false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || len(decoded) < 128 {
+		return decodedLiveCapture{}, false
+	}
+	if capRes.MimeType != "" {
+		mimeType = capRes.MimeType
+	}
+	rend := capRes.Renderer
+	if rend == "" {
+		rend = "webgl"
+	}
+	return decodedLiveCapture{
+		Raw:      decoded,
+		MimeType: mimeType,
+		Width:    capRes.Width,
+		Height:   capRes.Height,
+		Renderer: rend,
+		View:     capRes.View,
+	}, true
+}
+
+func parseDataURL(dataURL string) (mimeType, b64 string, ok bool) {
+	if !strings.HasPrefix(dataURL, "data:") {
+		return "", "", false
+	}
+	comma := strings.IndexByte(dataURL, ',')
+	if comma <= 5 {
+		return "", "", false
+	}
+	header := dataURL[5:comma]
+	if !strings.HasSuffix(header, ";base64") {
+		return "", "", false
+	}
+	mimeType = strings.TrimSuffix(header, ";base64")
+	b64 = dataURL[comma+1:]
+	return mimeType, b64, mimeType != "" && b64 != ""
+}
+
+func computeAssemblyBounds(ab *cad.AssemblyBuildResult) *mcpBounds {
+	if ab == nil || len(ab.Components) == 0 {
+		return nil
+	}
+	var mn, mx cad.Vec3
+	has := false
+	for _, c := range ab.Components {
+		if c == nil || len(c.WorldMeshes) == 0 {
+			continue
+		}
+		b := computeBodiesBounds(c.WorldMeshes)
+		if b == nil {
+			continue
+		}
+		bMin := cad.V3(b.Min[0], b.Min[1], b.Min[2])
+		bMax := cad.V3(b.Max[0], b.Max[1], b.Max[2])
+		if !has {
+			mn, mx = bMin, bMax
+			has = true
+		} else {
+			mn = cad.V3(math.Min(mn.X, bMin.X), math.Min(mn.Y, bMin.Y), math.Min(mn.Z, bMin.Z))
+			mx = cad.V3(math.Max(mx.X, bMax.X), math.Max(mx.Y, bMax.Y), math.Max(mx.Z, bMax.Z))
+		}
+	}
+	if !has {
+		return nil
+	}
+	return &mcpBounds{Min: vec3Arr(mn), Max: vec3Arr(mx)}
+}
+
+// --- Pure-Go 3D/2D Software CAD Snapshot Renderer ---
+
+type snapMesh struct {
+	mesh  *cad.Mesh
+	edges [][]cad.Vec3
+	color [3]float64
+}
+
+func (a *mcpAdapter) renderSoftwareSnapshot(req snapshotRequest) (mimeType string, raw []byte, renderer string, err error) {
+	a.svc.mu.Lock()
+	t := a.svc.ws.activeTab()
+	if t == nil {
+		a.svc.mu.Unlock()
+		return "", nil, "", fmt.Errorf("no active document")
+	}
+
+	var (
+		kind   = t.kind
+		meshes []snapMesh
+		drw    *cad.DrawingBuildResult
+	)
+
+	switch kind {
+	case DocKindPart:
+		if t.partBuild != nil {
+			baseCol := [3]float64{0.62, 0.72, 0.82}
+			for i, m := range t.partBuild.Bodies {
+				if m == nil || len(m.Tris) == 0 {
+					continue
+				}
+				var edgePolys [][]cad.Vec3
+				if i < len(t.partBuild.BodyTess) && t.partBuild.BodyTess[i] != nil {
+					for _, eg := range t.partBuild.BodyTess[i].EdgeGroups {
+						if len(eg.Points) >= 2 {
+							edgePolys = append(edgePolys, append([]cad.Vec3(nil), eg.Points...))
+						}
+					}
+				}
+				meshes = append(meshes, snapMesh{mesh: m.Clone(), edges: edgePolys, color: baseCol})
+			}
+		}
+	case DocKindAssembly:
+		if t.asmBuild != nil {
+			palette := [][3]float64{
+				{0.62, 0.72, 0.82},
+				{0.78, 0.67, 0.56},
+				{0.58, 0.76, 0.66},
+				{0.74, 0.64, 0.78},
+				{0.80, 0.76, 0.54},
+			}
+			for idx, c := range t.asmBuild.Components {
+				if c == nil || len(c.WorldMeshes) == 0 {
+					continue
+				}
+				col := palette[idx%len(palette)]
+				if c.Comp != nil && c.Comp.Color != "" {
+					if parsed, ok := parseHexRGB(c.Comp.Color); ok {
+						col = parsed
+					}
+				}
+				for _, m := range c.WorldMeshes {
+					if m != nil && len(m.Tris) > 0 {
+						meshes = append(meshes, snapMesh{mesh: m.Clone(), color: col})
+					}
+				}
+			}
+		}
+	case DocKindDrawing:
+		drw = t.drwBuild
+	}
+	a.svc.mu.Unlock()
+
+	var img *image.RGBA
+	if kind == DocKindDrawing {
+		img = renderDrawingSoftware(drw, req.Width, req.Height)
+		renderer = "software-2d"
+	} else {
+		img = render3DSoftware(meshes, req)
+		renderer = "software-3d"
+	}
+
+	var buf bytes.Buffer
+	switch req.Format {
+	case "png":
+		if err := png.Encode(&buf, img); err != nil {
+			return "", nil, "", err
+		}
+		mimeType = "image/png"
+	default:
+		// JPEG is default (and fallback for webp in pure-Go stdlib).
+		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: req.Quality}); err != nil {
+			return "", nil, "", err
+		}
+		mimeType = "image/jpeg"
+	}
+	return mimeType, buf.Bytes(), renderer, nil
+}
+
+func parseHexRGB(s string) ([3]float64, bool) {
+	s = strings.TrimPrefix(strings.TrimSpace(s), "#")
+	if len(s) != 6 {
+		return [3]float64{}, false
+	}
+	v, err := strconv.ParseUint(s, 16, 32)
+	if err != nil {
+		return [3]float64{}, false
+	}
+	return [3]float64{
+		float64((v>>16)&0xff) / 255.0,
+		float64((v>>8)&0xff) / 255.0,
+		float64(v&0xff) / 255.0,
+	}, true
+}
+
+func snapViewBasis(view string) (right, up, viewDir cad.Vec3) {
+	switch view {
+	case "front":
+		return cad.V3(1, 0, 0), cad.V3(0, 1, 0), cad.V3(0, 0, 1)
+	case "back":
+		return cad.V3(-1, 0, 0), cad.V3(0, 1, 0), cad.V3(0, 0, -1)
+	case "top":
+		return cad.V3(1, 0, 0), cad.V3(0, 0, -1), cad.V3(0, 1, 0)
+	case "bottom":
+		return cad.V3(1, 0, 0), cad.V3(0, 0, 1), cad.V3(0, -1, 0)
+	case "right":
+		return cad.V3(0, 0, -1), cad.V3(0, 1, 0), cad.V3(1, 0, 0)
+	case "left":
+		return cad.V3(0, 0, 1), cad.V3(0, 1, 0), cad.V3(-1, 0, 0)
+	case "trimetric":
+		vd := cad.V3(0.68, 0.45, 0.58).Unit()
+		r := cad.V3(0, 1, 0).Cross(vd).Unit()
+		u := vd.Cross(r).Unit()
+		return r, u, vd
+	default: // iso, current, section
+		vd := cad.V3(1, 1, 1).Unit()
+		r := cad.V3(0, 1, 0).Cross(vd).Unit()
+		u := vd.Cross(r).Unit()
+		return r, u, vd
+	}
+}
+
+func render3DSoftware(meshes []snapMesh, req snapshotRequest) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, req.Width, req.Height))
+	fillStudioGradient(img, image.Rect(0, 0, req.Width, req.Height))
+
+	if req.View == "multi" {
+		hw := req.Width / 2
+		hh := req.Height / 2
+		quads := []struct {
+			rect  image.Rectangle
+			view  string
+			label string
+		}{
+			{image.Rect(0, 0, hw, hh), "iso", "ISO"},
+			{image.Rect(hw, 0, req.Width, hh), "front", "FRONT"},
+			{image.Rect(0, hh, hw, req.Height), "top", "TOP"},
+			{image.Rect(hw, hh, req.Width, req.Height), "right", "RIGHT"},
+		}
+		for _, q := range quads {
+			render3DViewport(img, q.rect, meshes, q.view, false, cad.Vec3{}, cad.Vec3{})
+			drawBitmapLabel(img, q.rect.Min.X+8, q.rect.Min.Y+8, q.label, color.RGBA{45, 58, 74, 255})
+		}
+		// Hairline dividers
+		div := color.RGBA{185, 195, 208, 255}
+		for x := 0; x < req.Width; x++ {
+			img.SetRGBA(x, hh, div)
+		}
+		for y := 0; y < req.Height; y++ {
+			img.SetRGBA(hw, y, div)
+		}
+		return img
+	}
+
+	section := req.View == "section"
+	secOrigin := req.Origin
+	secNormal := req.Normal
+	if section {
+		if !req.HasNormal {
+			secNormal = cad.V3(0, 0, 1)
+		}
+		if !req.HasOrigin {
+			mn, mx, ok := snapMeshesBounds(meshes)
+			if ok {
+				secOrigin = mn.Add(mx).Scale(0.5)
+			}
+		}
+	}
+
+	render3DViewport(img, img.Bounds(), meshes, req.View, section, secOrigin, secNormal)
+	label := strings.ToUpper(req.View)
+	if label == "CURRENT" {
+		label = "ISO"
+	}
+	drawBitmapLabel(img, 10, 10, label, color.RGBA{45, 58, 74, 255})
+	return img
+}
+
+func fillStudioGradient(img *image.RGBA, r image.Rectangle) {
+	h := max(1, r.Dy()-1)
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		t := float64(y-r.Min.Y) / float64(h)
+		cr := uint8(230 + 16*t)
+		cg := uint8(236 + 13*t)
+		cb := uint8(244 + 8*t)
+		c := color.RGBA{cr, cg, cb, 255}
+		for x := r.Min.X; x < r.Max.X; x++ {
+			img.SetRGBA(x, y, c)
+		}
+	}
+}
+
+func snapMeshesBounds(meshes []snapMesh) (cad.Vec3, cad.Vec3, bool) {
+	var mn, mx cad.Vec3
+	has := false
+	for _, sm := range meshes {
+		if sm.mesh == nil || len(sm.mesh.Verts) == 0 {
+			continue
+		}
+		bMin, bMax := sm.mesh.Bounds()
+		if !has {
+			mn, mx = bMin, bMax
+			has = true
+		} else {
+			mn = cad.V3(math.Min(mn.X, bMin.X), math.Min(mn.Y, bMin.Y), math.Min(mn.Z, bMin.Z))
+			mx = cad.V3(math.Max(mx.X, bMax.X), math.Max(mx.Y, bMax.Y), math.Max(mx.Z, bMax.Z))
+		}
+	}
+	return mn, mx, has
+}
+
+func render3DViewport(img *image.RGBA, rect image.Rectangle, meshes []snapMesh, view string, section bool, secOrigin, secNormal cad.Vec3) {
+	if len(meshes) == 0 {
+		drawBitmapLabel(img, rect.Min.X+rect.Dx()/2-24, rect.Min.Y+rect.Dy()/2-4, "EMPTY", color.RGBA{120, 132, 148, 255})
+		return
+	}
+
+	right, up, viewDir := snapViewBasis(view)
+	// Compute projected 2D bounds to auto-frame the model cleanly.
+	minU, maxU := math.Inf(1), math.Inf(-1)
+	minV, maxV := math.Inf(1), math.Inf(-1)
+	minZ, maxZ := math.Inf(1), math.Inf(-1)
+	for _, sm := range meshes {
+		for _, v := range sm.mesh.Verts {
+			u := v.Dot(right)
+			vv := v.Dot(up)
+			z := v.Dot(viewDir)
+			if u < minU {
+				minU = u
+			}
+			if u > maxU {
+				maxU = u
+			}
+			if vv < minV {
+				minV = vv
+			}
+			if vv > maxV {
+				maxV = vv
+			}
+			if z < minZ {
+				minZ = z
+			}
+			if z > maxZ {
+				maxZ = z
+			}
+		}
+	}
+	if math.IsInf(minU, 1) {
+		return
+	}
+
+	spanU := math.Max(maxU-minU, 1e-3)
+	spanV := math.Max(maxV-minV, 1e-3)
+	spanZ := math.Max(maxZ-minZ, 1e-3)
+	margin := 0.82
+	scale := math.Min(float64(rect.Dx())*margin/spanU, float64(rect.Dy())*margin/spanV)
+	cx := float64(rect.Min.X) + float64(rect.Dx())*0.5
+	cy := float64(rect.Min.Y) + float64(rect.Dy())*0.5
+	midU := (minU + maxU) * 0.5
+	midV := (minV + maxV) * 0.5
+
+	project := func(p cad.Vec3) (x, y, z float64) {
+		x = cx + (p.Dot(right)-midU)*scale
+		y = cy - (p.Dot(up)-midV)*scale
+		z = p.Dot(viewDir)
+		return
+	}
+
+	w, h := rect.Dx(), rect.Dy()
+	zbuf := make([]float64, w*h)
+	for i := range zbuf {
+		zbuf[i] = math.Inf(-1)
+	}
+
+	// Two-light CAD studio rig in view space.
+	keyLight := right.Scale(-0.45).Add(up.Scale(0.55)).Add(viewDir.Scale(0.70)).Unit()
+	fillLight := right.Scale(0.60).Add(up.Scale(-0.20)).Add(viewDir.Scale(0.45)).Unit()
+	secInteriorCol := [3]float64{0.84, 0.50, 0.42}
+
+	type edgeKey struct{ a, b int }
+	type edgeInfo struct {
+		n0   cad.Vec3
+		has1 bool
+		n1   cad.Vec3
+	}
+
+	for _, sm := range meshes {
+		m := sm.mesh
+		creaseEdges := make(map[edgeKey]edgeInfo, len(m.Tris)*2)
+		for _, tri := range m.Tris {
+			if tri[0] >= len(m.Verts) || tri[1] >= len(m.Verts) || tri[2] >= len(m.Verts) {
+				continue
+			}
+			v0, v1, v2 := m.Verts[tri[0]], m.Verts[tri[1]], m.Verts[tri[2]]
+			if section {
+				// Skip triangles whose centroid is on the clipped (+normal) side.
+				c := v0.Add(v1).Add(v2).Scale(1.0 / 3.0)
+				if c.Sub(secOrigin).Dot(secNormal) > 0 {
+					continue
+				}
+			}
+			n := v1.Sub(v0).Cross(v2.Sub(v0))
+			nLen := n.Len()
+			if nLen < 1e-12 {
+				continue
+			}
+			n = n.Scale(1.0 / nLen)
+			facing := n.Dot(viewDir)
+			col := sm.color
+			shadeN := n
+			if facing < 0 {
+				if !section {
+					// Keep double-sided shading for open sheets or slightly inverted winding.
+					shadeN = n.Scale(-1)
+				} else {
+					col = secInteriorCol
+					shadeN = n.Scale(-1)
+				}
+			}
+
+			// Compute flat directional + ambient + subtle specular CAD shading.
+			ndKey := math.Max(0, shadeN.Dot(keyLight))
+			ndFill := math.Max(0, shadeN.Dot(fillLight))
+			lit := 0.28 + 0.58*ndKey + 0.22*ndFill
+			halfV := keyLight.Add(viewDir).Unit()
+			spec := math.Pow(math.Max(0, shadeN.Dot(halfV)), 24) * 0.16
+
+			r := clampByte((col[0]*lit + spec) * 255)
+			g := clampByte((col[1]*lit + spec) * 255)
+			b := clampByte((col[2]*lit + spec) * 255)
+			triColor := color.RGBA{r, g, b, 255}
+
+			x0, y0, z0 := project(v0)
+			x1, y1, z1 := project(v1)
+			x2, y2, z2 := project(v2)
+			rasterTri(img, rect, zbuf, x0, y0, z0, x1, y1, z1, x2, y2, z2, triColor)
+
+			// Record dihedral crease edges when no explicit EdgeGroups are provided.
+			if len(sm.edges) == 0 {
+				pairs := [3][2]int{{tri[0], tri[1]}, {tri[1], tri[2]}, {tri[2], tri[0]}}
+				for _, p := range pairs {
+					a, b := p[0], p[1]
+					if a > b {
+						a, b = b, a
+					}
+					k := edgeKey{a, b}
+					if ei, ok := creaseEdges[k]; !ok {
+						creaseEdges[k] = edgeInfo{n0: n}
+					} else if !ei.has1 {
+						ei.n1 = n
+						ei.has1 = true
+						creaseEdges[k] = ei
+					}
+				}
+			}
+		}
+
+		// Draw crisp dark feature edges with slight z-bias toward viewer.
+		edgeCol := color.RGBA{34, 42, 54, 255}
+		zBias := spanZ * 0.004
+		if len(sm.edges) > 0 {
+			for _, poly := range sm.edges {
+				for i := 0; i+1 < len(poly); i++ {
+					p0, p1 := poly[i], poly[i+1]
+					if section {
+						mid := p0.Add(p1).Scale(0.5)
+						if mid.Sub(secOrigin).Dot(secNormal) > 0 {
+							continue
+						}
+					}
+					x0, y0, z0 := project(p0)
+					x1, y1, z1 := project(p1)
+					drawZLine(img, rect, zbuf, x0, y0, z0+zBias, x1, y1, z1+zBias, edgeCol)
+				}
+			}
+		} else {
+			const creaseCos = 0.88 // ~28 deg
+			for k, ei := range creaseEdges {
+				if !ei.has1 || ei.n0.Dot(ei.n1) < creaseCos {
+					x0, y0, z0 := project(m.Verts[k.a])
+					x1, y1, z1 := project(m.Verts[k.b])
+					drawZLine(img, rect, zbuf, x0, y0, z0+zBias, x1, y1, z1+zBias, edgeCol)
+				}
+			}
+		}
+	}
+}
+
+func rasterTri(img *image.RGBA, rect image.Rectangle, zbuf []float64,
+	x0, y0, z0, x1, y1, z1, x2, y2, z2 float64, col color.RGBA) {
+	minX := max(rect.Min.X, int(math.Floor(math.Min(x0, math.Min(x1, x2)))))
+	maxX := min(rect.Max.X-1, int(math.Ceil(math.Max(x0, math.Max(x1, x2)))))
+	minY := max(rect.Min.Y, int(math.Floor(math.Min(y0, math.Min(y1, y2)))))
+	maxY := min(rect.Max.Y-1, int(math.Ceil(math.Max(y0, math.Max(y1, y2)))))
+	if minX > maxX || minY > maxY {
+		return
+	}
+	area := (x1-x0)*(y2-y0) - (y1-y0)*(x2-x0)
+	if math.Abs(area) < 1e-6 {
+		return
+	}
+	invArea := 1.0 / area
+	w := rect.Dx()
+	for y := minY; y <= maxY; y++ {
+		py := float64(y) + 0.5
+		rowOff := (y - rect.Min.Y) * w
+		for x := minX; x <= maxX; x++ {
+			px := float64(x) + 0.5
+			w0 := ((x1-px)*(y2-py) - (y1-py)*(x2-px)) * invArea
+			w1 := ((x2-px)*(y0-py) - (y2-py)*(x0-px)) * invArea
+			w2 := 1.0 - w0 - w1
+			if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+				continue
+			}
+			z := w0*z0 + w1*z1 + w2*z2
+			idx := rowOff + (x - rect.Min.X)
+			if z > zbuf[idx] {
+				zbuf[idx] = z
+				img.SetRGBA(x, y, col)
+			}
+		}
+	}
+}
+
+func drawZLine(img *image.RGBA, rect image.Rectangle, zbuf []float64,
+	x0, y0, z0, x1, y1, z1 float64, col color.RGBA) {
+	dx := x1 - x0
+	dy := y1 - y0
+	steps := int(math.Ceil(math.Max(math.Abs(dx), math.Abs(dy))))
+	if steps <= 0 {
+		return
+	}
+	w := rect.Dx()
+	for i := 0; i <= steps; i++ {
+		t := float64(i) / float64(steps)
+		x := int(math.Round(x0 + dx*t))
+		y := int(math.Round(y0 + dy*t))
+		if x < rect.Min.X || x >= rect.Max.X || y < rect.Min.Y || y >= rect.Max.Y {
+			continue
+		}
+		z := z0 + (z1-z0)*t
+		idx := (y-rect.Min.Y)*w + (x - rect.Min.X)
+		if z >= zbuf[idx] {
+			zbuf[idx] = z
+			img.SetRGBA(x, y, col)
+		}
+	}
+}
+
+func renderDrawingSoftware(drw *cad.DrawingBuildResult, width, height int) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	white := color.RGBA{252, 253, 255, 255}
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			img.SetRGBA(x, y, white)
+		}
+	}
+	if drw == nil || drw.SheetWidth <= 0 || drw.SheetHeight <= 0 {
+		drawBitmapLabel(img, width/2-30, height/2-4, "DRAWING", color.RGBA{90, 100, 115, 255})
+		return img
+	}
+	pad := 16.0
+	scale := math.Min((float64(width)-2*pad)/drw.SheetWidth, (float64(height)-2*pad)/drw.SheetHeight)
+	ox := (float64(width) - drw.SheetWidth*scale) * 0.5
+	oy := (float64(height) - drw.SheetHeight*scale) * 0.5
+	toPx := func(p cad.Vec2) (int, int) {
+		return int(math.Round(ox + p.X*scale)), int(math.Round(float64(height) - (oy + p.Y*scale)))
+	}
+
+	// Sheet border
+	x0, y0 := toPx(cad.V2(0, 0))
+	x1, y1 := toPx(cad.V2(drw.SheetWidth, drw.SheetHeight))
+	borderCol := color.RGBA{40, 48, 60, 255}
+	draw2DLine(img, x0, y0, x1, y0, borderCol)
+	draw2DLine(img, x1, y0, x1, y1, borderCol)
+	draw2DLine(img, x1, y1, x0, y1, borderCol)
+	draw2DLine(img, x0, y1, x0, y0, borderCol)
+
+	visCol := color.RGBA{20, 26, 36, 255}
+	hidCol := color.RGBA{130, 145, 165, 255}
+	hatchCol := color.RGBA{110, 125, 145, 255}
+	for _, v := range drw.Views {
+		if v == nil {
+			continue
+		}
+		for _, ln := range v.HiddenLines {
+			ax, ay := toPx(ln.A)
+			bx, by := toPx(ln.B)
+			draw2DLine(img, ax, ay, bx, by, hidCol)
+		}
+		for _, ln := range v.HatchLines {
+			ax, ay := toPx(ln.A)
+			bx, by := toPx(ln.B)
+			draw2DLine(img, ax, ay, bx, by, hatchCol)
+		}
+		for _, ln := range v.VisibleLines {
+			ax, ay := toPx(ln.A)
+			bx, by := toPx(ln.B)
+			draw2DLine(img, ax, ay, bx, by, visCol)
+		}
+	}
+	return img
+}
+
+func draw2DLine(img *image.RGBA, x0, y0, x1, y1 int, col color.RGBA) {
+	b := img.Bounds()
+	dx := x1 - x0
+	dy := y1 - y0
+	steps := max(absInt(dx), absInt(dy))
+	if steps == 0 {
+		if x0 >= b.Min.X && x0 < b.Max.X && y0 >= b.Min.Y && y0 < b.Max.Y {
+			img.SetRGBA(x0, y0, col)
+		}
+		return
+	}
+	for i := 0; i <= steps; i++ {
+		x := x0 + dx*i/steps
+		y := y0 + dy*i/steps
+		if x >= b.Min.X && x < b.Max.X && y >= b.Min.Y && y < b.Max.Y {
+			img.SetRGBA(x, y, col)
+		}
+	}
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func clampByte(v float64) uint8 {
+	if v < 0 {
+		return 0
+	}
+	if v > 255 {
+		return 255
+	}
+	return uint8(v)
+}
+
+// Tiny 5x7 uppercase ASCII bitmap font for view labels (ISO, FRONT, TOP, RIGHT, SECTION).
+var snapGlyphs = map[rune][7]uint8{
+	'A': {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11},
+	'B': {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E},
+	'C': {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E},
+	'D': {0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E},
+	'E': {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F},
+	'F': {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10},
+	'G': {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0E},
+	'H': {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11},
+	'I': {0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E},
+	'K': {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11},
+	'L': {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F},
+	'M': {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11},
+	'N': {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11},
+	'O': {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E},
+	'P': {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10},
+	'R': {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11},
+	'S': {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E},
+	'T': {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04},
+	'W': {0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11},
+	'Y': {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04},
+}
+
+func drawBitmapLabel(img *image.RGBA, x, y int, text string, col color.RGBA) {
+	b := img.Bounds()
+	cx := x
+	for _, ch := range strings.ToUpper(text) {
+		g, ok := snapGlyphs[ch]
+		if !ok {
+			cx += 6
+			continue
+		}
+		for row := 0; row < 7; row++ {
+			bits := g[row]
+			for bit := 0; bit < 5; bit++ {
+				if (bits>>(4-bit))&1 != 0 {
+					px, py := cx+bit, y+row
+					if px >= b.Min.X && px < b.Max.X && py >= b.Min.Y && py < b.Max.Y {
+						img.SetRGBA(px, py, col)
+					}
+				}
+			}
+		}
+		cx += 7
+	}
+}

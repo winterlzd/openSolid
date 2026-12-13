@@ -320,9 +320,22 @@ func CompactJSON(v any) ([]byte, error) {
 	return b, nil
 }
 
-// JSONResult serializes v into compact JSON inside a text content block
-// and also attaches v as StructuredContent for MCP 2025-06-18 clients.
+// JSONResult serializes v into compact JSON inside a single text content block.
+// It intentionally omits duplicate structuredContent (since tools do not declare
+// outputSchema) to cut wire and LLM token consumption in half (~50% savings).
 func JSONResult(v any) *ToolResult {
+	b, err := CompactJSON(v)
+	if err != nil {
+		return ErrorResult(fmt.Sprintf("json encode error: %v", err))
+	}
+	return &ToolResult{
+		Content: []ContentBlock{{Type: "text", Text: string(b)}},
+	}
+}
+
+// StructuredJSONResult serializes v into both text content and structuredContent
+// for callers that explicitly require MCP structuredContent.
+func StructuredJSONResult(v any) *ToolResult {
 	b, err := CompactJSON(v)
 	if err != nil {
 		return ErrorResult(fmt.Sprintf("json encode error: %v", err))
@@ -338,6 +351,22 @@ func TextResult(text string) *ToolResult {
 	return &ToolResult{
 		Content: []ContentBlock{{Type: "text", Text: text}},
 	}
+}
+
+// ImageResult returns a compact MCP image content block plus optional concise
+// text metadata. Base64 image data and metadata are never duplicated.
+func ImageResult(mimeType, base64Data string, meta map[string]any) *ToolResult {
+	blocks := []ContentBlock{{
+		Type:     "image",
+		Data:     base64Data,
+		MimeType: mimeType,
+	}}
+	if len(meta) > 0 {
+		if b, err := CompactJSON(meta); err == nil {
+			blocks = append(blocks, ContentBlock{Type: "text", Text: string(b)})
+		}
+	}
+	return &ToolResult{Content: blocks}
 }
 
 // ErrorResult creates a tool-level error ToolResult (isError: true).
@@ -367,9 +396,8 @@ func JSONErrorResult(code, message string, detail ...any) *ToolResult {
 		return ErrorResult(message)
 	}
 	return &ToolResult{
-		Content:           []ContentBlock{{Type: "text", Text: string(b)}},
-		StructuredContent: payload,
-		IsError:           true,
+		Content: []ContentBlock{{Type: "text", Text: string(b)}},
+		IsError: true,
 	}
 }
 
