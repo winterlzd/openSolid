@@ -157,7 +157,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"what"},
 			"properties": map[string]any{
-				"what":       map[string]any{"type": "string", "enum": []string{"state", "summary", "runtime", "dependencies", "design", "dimxpert", "exact", "profile", "faces", "edges", "surfaces", "features", "sketches", "sketches3d", "ref_geom", "curves", "materials", "draft_analysis", "mass", "check", "measure", "section", "hole_standards", "sheet_metal", "flat_pattern"}},
+				"what":       map[string]any{"type": "string", "enum": []string{"state", "summary", "runtime", "dependencies", "design", "dimxpert", "exact", "profile", "faces", "edges", "surfaces", "features", "sketches", "sketches3d", "ref_geom", "curves", "materials", "draft_analysis", "mass", "check", "measure", "section", "hole_standards", "sheet_metal", "flat_pattern", "cut_list", "weldment_profiles"}}, // W3-A
 				"id":         strT,
 				"sketchId":   strT,
 				"featureId":  strT,
@@ -213,7 +213,7 @@ func (a *mcpAdapter) registerTools() {
 			"required": []string{"kind"},
 			"properties": map[string]any{
 				"ifRevision":  intT,
-				"kind":        map[string]any{"type": "string", "enum": []string{"extrude", "revolve", "sweep", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "surfaceExtrude", "surfaceRevolve", "surfaceSweep", "surfaceLoft", "surfacePlanar", "surfaceOffset", "surfaceTrim", "surfaceKnit", "surfaceThicken", "surfaceCut", "dimxpert", "baseFlange", "edgeFlange", "miterFlange", "hem", "jog", "sketchedBend", "closedCorner", "vent", "unfold", "fold"}},
+				"kind":        map[string]any{"type": "string", "enum": []string{"extrude", "revolve", "sweep", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "surfaceExtrude", "surfaceRevolve", "surfaceSweep", "surfaceLoft", "surfacePlanar", "surfaceOffset", "surfaceTrim", "surfaceKnit", "surfaceThicken", "surfaceCut", "dimxpert", "baseFlange", "edgeFlange", "miterFlange", "hem", "jog", "sketchedBend", "closedCorner", "vent", "unfold", "fold", "structuralMember", "weldmentTrim", "endCap", "gusset"}}, // W3-A
 				"op":          map[string]any{"type": "string", "enum": []string{"boss", "cut", "surface"}},
 				"sketchId":    strT,
 				"plane":       strT,
@@ -375,7 +375,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":      map[string]any{"type": "string", "enum": []string{"create_from_doc", "add_sheet", "switch_sheet", "update_sheet", "standard_3views", "add_view", "move_view", "delete_view", "add_dimension", "reattach_dimension", "delete_dimension", "add_note", "add_bom", "auto_balloon", "auto_centermarks", "add_gdt", "add_datum", "add_surface_finish", "add_weld", "add_hole_callout", "add_centerline", "auto_centerlines", "add_hole_table", "add_revision_table", "add_revision_row", "delete_annotation", "auxiliary", "break", "crop", "broken_out", "alt_pos", "tangent", "hatch", "ordinate", "chamfer", "import_items", "inspect"}},
+				"action":      map[string]any{"type": "string", "enum": []string{"create_from_doc", "add_sheet", "switch_sheet", "update_sheet", "standard_3views", "add_view", "move_view", "delete_view", "add_dimension", "reattach_dimension", "delete_dimension", "add_note", "add_bom", "auto_balloon", "auto_centermarks", "add_gdt", "add_datum", "add_surface_finish", "add_weld", "add_hole_callout", "add_centerline", "auto_centerlines", "add_hole_table", "add_revision_table", "add_revision_row", "cut_list_table", "delete_annotation", "auxiliary", "break", "crop", "broken_out", "alt_pos", "tangent", "hatch", "ordinate", "chamfer", "import_items", "inspect"}}, // W3-A
 				"id":          strT,
 				"sourceDocId": strT,
 				"sheetId":     strT,

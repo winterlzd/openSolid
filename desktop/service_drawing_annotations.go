@@ -603,6 +603,15 @@ func (s *Solid) MoveDrawingAnnotation(kind, id string, pos cad.Vec2) (Snapshot, 
 				break
 			}
 		}
+	case "cutListTable": // W3-A: Weldments
+		for _, ct := range sh.CutListTables {
+			if ct != nil && ct.ID == id {
+				t.pushUndo("移动焊件切割清单")
+				ct.Pos = pos
+				moved = true
+				break
+			}
+		}
 	}
 	if !moved {
 		snap := s.snapshot(false)

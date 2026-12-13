@@ -237,6 +237,21 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 		if f.PathCurveID != "" {
 			link(f.ID, f.PathCurveID)
 		}
+		// W3-A: weldment dependencies
+		if f.Weldment != nil {
+			if f.Weldment.ToolPlane != "" {
+				link(f.ID, f.Weldment.ToolPlane)
+			}
+			for _, ref := range f.Weldment.ToolFaces {
+				topo(f.ID, ref.TopoID)
+			}
+			for _, ref := range f.Weldment.CapFaces {
+				topo(f.ID, ref.TopoID)
+			}
+			for _, ref := range f.Weldment.GussetFaces {
+				topo(f.ID, ref.TopoID)
+			}
+		}
 	}
 	return g
 }

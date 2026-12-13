@@ -88,6 +88,7 @@ export interface DrawingTreeHandlers {
   deleteCenterline?(id: string): void;
   deleteHoleTable?(id: string): void;
   deleteRevisionTable?(id: string): void;
+  deleteCutListTable?(id: string): void; // W3-A: Weldments
   addSheet(): void;
   deleteSheet(sheetId: string): void;
   renameItem(kind: string, id: string): void;
@@ -374,6 +375,23 @@ export function renderDrawingTree(
         selected: opts.selectedKind === "revisionTable" && opts.selectedId === rt.id,
         onContext(x, y) {
           showContextMenu([{ id: "delete", label: "删除修订表", icon: "trash", danger: true }], x, y, () => handlers.deleteRevisionTable?.(rt.id));
+        },
+      });
+    }
+    // W3-A: Weldment Cut List Tables
+    for (const ct of drw.cutListTables ?? []) {
+      const lbl = `焊件切割清单 (${ct.rows.length} 项)`;
+      if (filter && !lbl.toLowerCase().includes(filter)) continue;
+      addRow({
+        depth: 2,
+        key: `cutListTable:${ct.id}`,
+        kind: "cutListTable",
+        id: ct.id,
+        iconName: "cutListTable",
+        label: lbl,
+        selected: opts.selectedKind === "cutListTable" && opts.selectedId === ct.id,
+        onContext(x, y) {
+          showContextMenu([{ id: "delete", label: "删除切割清单", icon: "trash", danger: true }], x, y, () => handlers.deleteCutListTable?.(ct.id));
         },
       });
     }

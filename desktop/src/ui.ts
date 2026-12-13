@@ -4,6 +4,7 @@ import type {
 } from "./mygo";
 import { entitiesOf, constraintsOf } from "./doc";
 import { SHEET_METAL_COMMAND_GROUPS, SHEET_METAL_ICONS, sheetMetalFeatureIcon } from "./ui_sheetmetal"; // Sheet Metal
+import { WELDMENT_COMMAND_GROUPS, WELDMENT_ICONS, weldmentFeatureIcon } from "./ui_weldment"; // W3-A: Weldments
 // W2-B: advanced part feature & curve/material UI helpers
 import {
   PART_ADV_ICONS,
@@ -22,6 +23,7 @@ export type Tab =
   | "dimxpert"
   | "surfaces"
   | "sheetMetal" // Sheet Metal
+  | "weldments" // W3-A: Weldments
   | "view"
   | "assembly"
   | "drawingLayout"
@@ -294,6 +296,7 @@ const ICON_SVG: Record<string, string> = {
   centermark: `<circle cx="12" cy="12" r="6.5" fill="none" stroke="#536578" stroke-width="1.3"/><path d="M12 3v18M3 12h18" stroke="#2c7ad6" stroke-width="1.4" stroke-dasharray="3 1.5"/>`,
   sheetFormat: `<rect x="2.5" y="4" width="19" height="16" rx="1" fill="#f7f9fc" stroke="#47607a" stroke-width="1.3"/><rect x="4.5" y="6" width="15" height="12" fill="none" stroke="#2c7ad6" stroke-width="1"/><rect x="12" y="13.5" width="7.5" height="4.5" fill="#dceafa" stroke="#2c7ad6" stroke-width="1"/>`,
   ...SHEET_METAL_ICONS, // Sheet Metal
+  ...WELDMENT_ICONS, // W3-A: Weldments
   ...PART_ADV_ICONS, // W2-B
 };
 
@@ -311,6 +314,7 @@ export const TAB_LABELS: Record<Tab, string> = {
   dimxpert: "MBD 尺寸",
   surfaces: "曲面",
   sheetMetal: "钣金", // Sheet Metal
+  weldments: "焊件", // W3-A: Weldments
   view: "视图",
   assembly: "装配体",
   drawingLayout: "视图布局",
@@ -720,6 +724,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
     },
   ],
   sheetMetal: SHEET_METAL_COMMAND_GROUPS, // Sheet Metal
+  weldments: WELDMENT_COMMAND_GROUPS, // W3-A: Weldments
   view: [
     {
       id: "vg-orient",
@@ -958,6 +963,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
         { id: "drw:bom", label: "材料明细表", icon: "bomTable", keywords: "bom bill of materials table" },
         { id: "drw:holeTable", label: "孔表", icon: "holeTable", keywords: "hole table X Y coordinates 孔表" },
         { id: "drw:revisionTable", label: "修订表", icon: "revisionTable", keywords: "revision table rev 修订表" },
+        { id: "drw:cutListTable", label: "焊件切割清单", icon: "cutListTable", keywords: "weldment cut list table 焊件 切割清单" }, // W3-A
       ],
     },
   ],
@@ -982,6 +988,7 @@ export const COMMANDS: Record<Tab, CommandSpec[]> = {
   dimxpert: flattenTab("dimxpert"),
   surfaces: flattenTab("surfaces"),
   sheetMetal: flattenTab("sheetMetal"), // Sheet Metal
+  weldments: flattenTab("weldments"), // W3-A: Weldments
   view: flattenTab("view"),
   assembly: flattenTab("assembly"),
   drawingLayout: flattenTab("drawingLayout"),
@@ -1444,7 +1451,7 @@ export function renderCommandBar(
       ? ["assembly", "evaluate", "view"]
       : docType === "drawing"
         ? ["drawingLayout", "annotation", "sheetFormat"]
-        : ["features", "sketch", "sheetMetal", "evaluate", "dimxpert", "surfaces", "view"]; // Sheet Metal
+        : ["features", "sketch", "sheetMetal", "weldments", "evaluate", "dimxpert", "surfaces", "view"]; // Sheet Metal + W3-A
 
   const preferredTab: Tab = opts.allowTabSwitchInSketch ? opts.tab : sketchOpen ? "sketch" : opts.tab;
   const activeTab: Tab = visibleTabs.includes(preferredTab) ? preferredTab : visibleTabs[0]!;
@@ -1971,6 +1978,43 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
       expanded,
     }, opts, handlers);
   }
+  // W3-A: Weldment Cut List folder (切割清单(N))
+  if (snap.weldment && snap.weldment.cutList.items.length > 0 && (!filter || "切割清单焊件cutlist".includes(filter))) {
+    const cl = snap.weldment.cutList;
+    const clKey = "weldment:cutList";
+    const clExp = expanded.has(clKey);
+    addTreeNode(root, {
+      depth: 1,
+      iconName: "weldmentFolder",
+      label: `切割清单(${cl.items.length})`,
+      badge: `${cl.totalBodies} 实体 · ${cl.totalMassKg.toFixed(2)}kg`,
+      tooltip: `焊件切割清单 · 共 ${cl.items.length} 项 · 总长 ${cl.totalLengthMm.toFixed(1)}mm · 总重 ${cl.totalMassKg.toFixed(2)}kg（双击查看明细）`,
+      key: "weldment:cutList",
+      expandable: true,
+      isExpanded: clExp,
+      selected: isSel("weldment:cutList", "cutList"),
+      dpOpen: false,
+      hiddenIds: hidden,
+      expanded,
+    }, opts, handlers);
+    if (clExp) {
+      for (const it of cl.items) {
+        const angBadge = it.angle1Deg || it.angle2Deg ? ` ${it.angle1Deg}°/${it.angle2Deg}°` : "";
+        addTreeNode(root, {
+          depth: 2,
+          iconName: it.kind === "end_cap" ? "endCap" : it.kind === "gusset" ? "gusset" : "structuralMember",
+          label: `${it.folderName} (${it.quantity})`,
+          badge: `${it.description} · ${it.lengthMm.toFixed(1)}mm${angBadge}`,
+          tooltip: `${it.description} · 数量 ${it.quantity} · 长度 ${it.lengthMm.toFixed(1)}mm · 材质 ${it.material} · 总重 ${it.totalMassKg.toFixed(2)}kg`,
+          key: `weldment:item:${it.itemNo}`,
+          selected: isSel(`weldment:item:${it.itemNo}`, `item:${it.itemNo}`),
+          dpOpen: false,
+          hiddenIds: hidden,
+          expanded,
+        }, opts, handlers);
+      }
+    }
+  }
   // 5. Chronological Features with Nested Consumed Sketches & Rollback Bar
   const detailMap = new Map((snap.featureDetails ?? []).map((d) => [d.id, d]));
   const consumedSketchIds = new Set<string>();
@@ -2439,6 +2483,8 @@ function featureIconName(kind: string, op?: string): string {
   if (kind === "surfaceCut") return "surfCut";
   const smIco = sheetMetalFeatureIcon(kind); // Sheet Metal
   if (smIco) return smIco;
+  const wmIco = weldmentFeatureIcon(kind); // W3-A: Weldments
+  if (wmIco) return wmIco;
   return "body";
 }
 

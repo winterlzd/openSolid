@@ -54,6 +54,7 @@ type DrawingSheetView struct {
 	Centerlines      []cad.DrawingCenterline    `json:"centerlines"`
 	HoleTables       []cad.DrawingHoleTable     `json:"holeTables"`
 	RevisionTables   []cad.DrawingRevisionTable `json:"revisionTables"`
+	CutListTables    []cad.DrawingCutListTable  `json:"cutListTables"` // W3-A: Weldments
 	// W2-E: extended detailing annotations & evaluated vector primitives
 	Hatches      []cad.DrawingHatch       `json:"hatches"`
 	OrdinateDims []cad.DrawingOrdinateDim `json:"ordinateDims"`
@@ -1583,6 +1584,16 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 				rts = append(rts, cp)
 			}
 		}
+		clts := make([]cad.DrawingCutListTable, 0, len(sh.CutListTables)) // W3-A: Weldments
+		for _, ct := range sh.CutListTables {
+			if ct != nil {
+				cp := *ct
+				if cp.Rows == nil {
+					cp.Rows = []cad.DrawingCutListRow{}
+				}
+				clts = append(clts, cp)
+			}
+		}
 
 		// W2-E: extended sheet annotations & evaluated vector primitives
 		hatches := []cad.DrawingHatch{}
@@ -1636,6 +1647,7 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 			Centerlines:      cls,
 			HoleTables:       hts,
 			RevisionTables:   rts,
+			CutListTables:    clts, // W3-A: Weldments
 			Hatches:          hatches,
 			OrdinateDims:     ordDims,
 			ChamferDims:      chmDims,

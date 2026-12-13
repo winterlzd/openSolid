@@ -1,3 +1,4 @@
+import { buildCutListTableSVGGroup } from "./ui_weldment"; // W3-A: Weldments
 import type {
   DrawingCenterline,
   DrawingDatum,
@@ -115,6 +116,13 @@ export function renderExtraDrawingAnnotations(
     rtG.appendChild(buildRevisionTableGroup(rt, fy, isSelected("revisionTable", rt.id)));
   }
   layer.appendChild(rtG);
+
+  // 9. W3-A: Weldment Cut List Tables
+  const cltG = svgEl("g", { class: "drw-cut-list-tables" });
+  for (const ct of sh.cutListTables ?? []) {
+    cltG.appendChild(buildCutListTableSVGGroup(ct, fy, isSelected("cutListTable", ct.id)));
+  }
+  layer.appendChild(cltG);
 }
 
 function buildCenterlineGroup(cl: DrawingCenterline, fy: (y: number) => number, sel: boolean): SVGGElement {

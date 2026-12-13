@@ -125,6 +125,7 @@ type FeatureInput struct {
 	TangentProp      bool                   `json:"tangentProp,omitempty"`
 	CombineOp        string                 `json:"combineOp,omitempty"`
 	SheetMetal       *cad.SheetMetalFeature `json:"sheetMetal,omitempty"` // Sheet Metal
+	Weldment         *cad.WeldmentFeature   `json:"weldment,omitempty"`   // W3-A: Weldments
 	RefPlaneID       string                 `json:"refPlaneId,omitempty"`
 	RefAxisID        string                 `json:"refAxisId,omitempty"`
 	CapEnds          bool                   `json:"capEnds,omitempty"`
@@ -440,6 +441,7 @@ type Snapshot struct {
 	Assembly       *AssemblyView        `json:"assembly,omitempty"`
 	Drawing        *DrawingSheetView    `json:"drawing,omitempty"`
 	SheetMetal     *SheetMetalView      `json:"sheetMetal,omitempty"` // Sheet Metal
+	Weldment       *WeldmentView        `json:"weldment,omitempty"`   // W3-A: Weldments
 	// W2-C: 3D Sketch & Sketch Blocks state
 	Sketch3DID   string                `json:"sketch3dId,omitempty"`
 	Sketch3D     *Sketch3DView         `json:"sketch3d,omitempty"`
@@ -2730,6 +2732,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		FlipCut:          in.FlipCut,
 		FlipOffset:       in.FlipOffset,
 		SheetMetal:       in.SheetMetal, // Sheet Metal
+		Weldment:         cloneWeldmentFeature(in.Weldment), // W3-A: Weldments
 	}
 	if in.SheetMetal != nil { // Sheet Metal
 		cp := *in.SheetMetal
@@ -2924,6 +2927,10 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 	default:
 		if cad.IsSheetMetalFeature(f.Kind) { // Sheet Metal
 			if err := validateSheetMetalFeatureInput(t, f, in); err != nil {
+				return nil, err
+			}
+		} else if cad.IsWeldmentFeature(f.Kind) { // W3-A: Weldments
+			if err := validateWeldmentFeatureInput(t, f, in); err != nil {
 				return nil, err
 			}
 		} else if handled, err := validatePartAdvFeature(t, f, in); handled { // W2-B
@@ -3581,6 +3588,8 @@ func (s *Solid) featureName(t *docTab, f *cad.Feature) string {
 			base = sBase
 		} else if smName := sheetMetalFeatureBaseName(f.Kind); smName != "" { // Sheet Metal
 			base = smName
+		} else if wmName := weldmentFeatureBaseName(f.Kind); wmName != "" { // W3-A: Weldments
+			base = wmName
 		} else if advName, ok := partAdvFeatureName(f); ok { // W2-B
 			base = advName
 		}
@@ -3762,6 +3771,7 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	p.Features = t.partDoc.Summary(t.partBuild)
 	p.FeatureDetails = s.buildFeatureDetails(t, p.Features)
 	p.SheetMetal = buildSheetMetalView(t.partDoc, t.partBuild) // Sheet Metal
+	p.Weldment = buildWeldmentView(t.partDoc, t.partBuild)     // W3-A: Weldments
 	// W2-C: Populate 3D sketches and sketch blocks
 	populateSnapshotSketchAdv(t, consumed, &p)
 	if !omitBodies {
@@ -3773,6 +3783,7 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		for i := range p.Bodies {
 			p.Bodies[i].Hidden = t.hiddenIDs["body:"+p.Bodies[i].ID]
 		}
+		applyWeldmentBodyNames(p.Bodies, t.partBuild) // W3-A: Weldments
 		if len(t.partBuild.SurfaceTess) > 0 {
 			p.SurfaceBodies = tessellationsToBodyViews(t.partBuild.SurfaceTess)
 			for i := range p.SurfaceBodies {
@@ -3883,6 +3894,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		FlipCut:          f.FlipCut,
 		FlipOffset:       f.FlipOffset,
 		SheetMetal:       f.SheetMetal, // Sheet Metal
+		Weldment:         cloneWeldmentFeature(f.Weldment), // W3-A: Weldments
 	}
 	populatePartAdvFeatureToInput(f, &out) // W2-B
 	return out

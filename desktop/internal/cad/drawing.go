@@ -196,6 +196,7 @@ type DrawingSheet struct {
 	Centerlines      []*DrawingCenterline    `json:"centerlines,omitempty"`
 	HoleTables       []*DrawingHoleTable     `json:"holeTables,omitempty"`
 	RevisionTables   []*DrawingRevisionTable `json:"revisionTables,omitempty"`
+	CutListTables    []*DrawingCutListTable  `json:"cutListTables,omitempty"` // W3-A: Weldments
 	Ext              *DrawingSheetExt        `json:"ext,omitempty"` // W2-E
 }
 
@@ -373,6 +374,7 @@ func UnmarshalDrawing(data []byte) (*DrawingDoc, error) {
 		if sh == nil || containsNil(sh.Views) || containsNil(sh.BOMTables) || containsNil(sh.Balloons) || containsNil(sh.Dimensions) || containsNil(sh.Notes) || containsNil(sh.Centermarks) ||
 			containsNil(sh.GDTs) || containsNil(sh.Datums) || containsNil(sh.SurfaceFinishes) || containsNil(sh.Welds) ||
 			containsNil(sh.HoleCallouts) || containsNil(sh.Centerlines) || containsNil(sh.HoleTables) || containsNil(sh.RevisionTables) ||
+			containsNil(sh.CutListTables) || // W3-A: Weldments
 			sheetExtHasNil(sh) { // W2-E
 			return nil, fmt.Errorf("工程图包含空图纸、视图或标注")
 		}
@@ -467,6 +469,9 @@ func ensureSheetNonNil(sh *DrawingSheet) {
 	}
 	if sh.RevisionTables == nil {
 		sh.RevisionTables = []*DrawingRevisionTable{}
+	}
+	if sh.CutListTables == nil { // W3-A: Weldments
+		sh.CutListTables = []*DrawingCutListTable{}
 	}
 	ensureSheetExtNonNil(sh) // W2-E
 }

@@ -28,6 +28,7 @@ type featureCheckpoint struct {
 	op         string
 	bytes      int64
 	sheetMetal *SheetMetalBuildState // Sheet Metal
+	weldment   *WeldmentBuildState   // W3-A: Weldments
 }
 
 type rebuildCache struct {
@@ -128,6 +129,7 @@ func (cache *rebuildCache) remember(hash [32]byte, f *Feature, res *BuildResult)
 	cache.entries = append(cache.entries, &featureCheckpoint{
 		hash: hash, bodies: copyBodies(res.Bodies), surfaces: copySurfaceBodies(res.SurfaceBodies), effect: res.Effects[f.ID].Clone(), op: res.Ops[f.ID], bytes: size,
 		sheetMetal: cloneSheetMetalState(res.SheetMetal), // Sheet Metal
+		weldment:   cloneWeldmentState(res.Weldment),     // W3-A: Weldments
 	})
 }
 
@@ -146,6 +148,7 @@ func (cache *rebuildCache) restore(previous *rebuildCache, hash [32]byte, f *Fea
 	res.Effects[f.ID] = entry.effect.Clone()
 	res.Ops[f.ID] = entry.op
 	res.SheetMetal = cloneSheetMetalState(entry.sheetMetal) // Sheet Metal
+	res.Weldment = cloneWeldmentState(entry.weldment)       // W3-A: Weldments
 	res.Stats.Reused++
 	return true
 }

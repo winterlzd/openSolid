@@ -117,6 +117,9 @@ func (f *Feature) sketchIDs() []string {
 	if f.Kind == FeatSurfaceTrim && f.TrimToolKind == "sketch" && f.TrimToolID != "" {
 		ids = append(ids, f.TrimToolID)
 	}
+	if f.Weldment != nil && len(f.Weldment.SketchIDs) > 0 { // W3-A
+		ids = append(ids, f.Weldment.SketchIDs...)
+	}
 	return ids
 }
 

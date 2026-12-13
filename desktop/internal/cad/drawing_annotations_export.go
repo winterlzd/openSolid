@@ -459,6 +459,7 @@ func writeDrawingAnnotationsSVG(bw *bufio.Writer, sh *DrawingSheet, fy func(floa
 		}
 		fmt.Fprintln(bw, "  </g>")
 	}
+	writeCutListTablesSVG(bw, sh, fy) // W3-A: Weldments
 }
 
 // writeDrawingAnnotationsDXF emits all 8 new annotation types into ASCII DXF ENTITIES.
@@ -695,6 +696,7 @@ func writeDrawingAnnotationsDXF(
 			}
 		}
 	}
+	writeCutListTablesDXF(sh, dxfLine, dxfRect, dxfText) // W3-A: Weldments
 }
 
 // drawPDFGDTSymbol renders crisp, font-independent ISO 1101 geometric tolerance symbols
@@ -1181,4 +1183,5 @@ func renderPDFAnnotations(c *pdfCanvas, sh *DrawingSheet) {
 		}
 		c.restore()
 	}
+	writeCutListTablesPDF(c, sh) // W3-A: Weldments
 }

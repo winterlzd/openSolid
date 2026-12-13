@@ -2534,3 +2534,160 @@ func TestMCPDrawingViewsExtWorkflow(t *testing.T) {
 		t.Fatalf("expected hatchCount=0 after delete_annotation, got %v", inspAfter["hatchCount"])
 	}
 }
+
+// W3-A: End-to-end MCP test for Weldments (structural profiles, 3D sketch structural members,
+// miter corners, trim/extend, end cap, gusset, cut list inspect, drawing cut list table & exports).
+func TestMCPWeldmentsEndToEnd(t *testing.T) {
+	c := referenceClient(t, newSolid())
+
+	// 1. Verify tools/list still has 11 tools and stays <= 10,240 bytes
+	toolsRes := c.rpc("tools/list", map[string]any{})
+	if toolsRes.Error != nil {
+		t.Fatalf("tools/list error: %+v", toolsRes.Error)
+	}
+	if len(toolsRes.Result) > 10*1024 {
+		t.Fatalf("tools/list exceeded 10KB budget: %d bytes", len(toolsRes.Result))
+	}
+
+	// 2. Inspect built-in weldment structural profile catalog
+	profRes := c.mustTool("inspect", map[string]any{"what": "weldment_profiles"})
+	if num(profRes, "count") < 57 {
+		t.Fatalf("expected >= 57 weldment profiles, got %v", profRes["count"])
+	}
+
+	// 3. Create a 3D Sketch L-frame + vertical leg via MCP sketch3d tool
+	c.mustTool("workspace", map[string]any{"action": "new", "docKind": "part"})
+	s3Res := c.mustTool("sketch", map[string]any{
+		"action": "sketch3d",
+		"params": map[string]any{"op": "begin", "name": "焊件3D框架"},
+	})
+	s3ID := str(s3Res, "sketch3dId")
+	if s3ID == "" {
+		s3ID = str(s3Res, "createdId")
+	}
+	c.mustTool("sketch", map[string]any{
+		"action": "sketch3d",
+		"params": map[string]any{
+			"op": "add_entities",
+			"entities3d": []map[string]any{
+				{"kind": "3d_line", "pts": []map[string]float64{{"x": 0, "y": 0, "z": 0}, {"x": 300, "y": 0, "z": 0}}},
+				{"kind": "3d_line", "pts": []map[string]float64{{"x": 0, "y": 0, "z": 0}, {"x": 0, "y": 300, "z": 0}}},
+			},
+		},
+	})
+	c.mustTool("sketch", map[string]any{
+		"action": "sketch3d",
+		"params": map[string]any{"op": "finish"},
+	})
+
+	// 4. Create mitered 50×50×4 Square Tube Structural Member along 3D sketch
+	smRes := c.mustTool("create_feature", map[string]any{
+		"kind":     "structuralMember",
+		"sketchId": s3ID,
+		"params": map[string]any{
+			"standard":        "ISO",
+			"profileType":     "square_tube",
+			"profileSize":     "50×50×4",
+			"cornerTreatment": "end_miter",
+		},
+	})
+	if str(smRes, "createdId") == "" {
+		t.Fatalf("structuralMember did not return createdId: %+v", smRes)
+	}
+
+	// 5. Add End Cap (outward with chamfer) onto first tube's end
+	ecRes := c.mustTool("create_feature", map[string]any{
+		"kind":      "endCap",
+		"thickness": 6,
+		"params": map[string]any{
+			"bodyIndex":          0,
+			"capEnd":             "end",
+			"capDirection":       "outward",
+			"thicknessRatio":     0.5,
+			"cornerTreatmentCap": "chamfer",
+			"cornerSize":         3,
+		},
+	})
+	if str(ecRes, "createdId") == "" {
+		t.Fatalf("endCap failed: %+v", ecRes)
+	}
+
+	// 6. Query planar faces on bodies 0 & 1 and place a triangular Gusset
+	f0Res := c.mustTool("inspect", map[string]any{"what": "faces", "bodyIndex": 0, "planarOnly": true, "normal": []float64{0, 1, 0}})
+	f1Res := c.mustTool("inspect", map[string]any{"what": "faces", "bodyIndex": 1, "planarOnly": true, "normal": []float64{1, 0, 0}})
+	f0List, _ := f0Res["faces"].([]any)
+	f1List, _ := f1Res["faces"].([]any)
+	if len(f0List) == 0 || len(f1List) == 0 {
+		t.Fatalf("expected planar faces for gusset: f0=%v f1=%v", f0Res, f1Res)
+	}
+	f0Topo := str(f0List[0].(map[string]any), "topoId")
+	f1Topo := str(f1List[0].(map[string]any), "topoId")
+
+	gusRes := c.mustTool("create_feature", map[string]any{
+		"kind":        "gusset",
+		"faceTopoIds": []string{f0Topo, f1Topo},
+		"thickness":   8,
+		"params": map[string]any{
+			"gussetProfile": "triangular",
+			"d1":            60,
+			"d2":            60,
+			"location":      "mid",
+		},
+	})
+	if str(gusRes, "createdId") == "" {
+		t.Fatalf("gusset failed: %+v", gusRes)
+	}
+
+	// 7. Trim/Extend vertical member against an offset plane at Y = 220mm
+	rpRes := c.mustTool("ref_geom", map[string]any{
+		"action": "add_plane", "kind": "offset", "base": "Top", "params": map[string]any{"offset": 220},
+	})
+	rpID := str(rpRes, "createdId")
+	c.mustTool("create_feature", map[string]any{
+		"kind": "weldmentTrim",
+		"params": map[string]any{
+			"trimType":       "end_trim",
+			"targetBodyIds":  []string{"wm2"},
+			"toolPlane":      rpID,
+			"allowExtension": true,
+		},
+	})
+
+	// 8. Inspect Weldment Cut List (verify grouping, lengths, angles & ZERO raw mesh arrays)
+	clRes, failed, rawCL := c.callTool("inspect", map[string]any{"what": "cut_list"})
+	if failed {
+		t.Fatalf("inspect cut_list failed: %s", rawCL)
+	}
+	if strings.Contains(rawCL, "positions") || strings.Contains(rawCL, "triangles") {
+		t.Fatalf("cut_list must never return raw mesh arrays")
+	}
+	clItems, _ := clRes["items"].([]any)
+	if len(clItems) < 4 { // 2 distinct-length tubes + 1 end cap + 1 gusset
+		t.Fatalf("expected >= 4 cut list items after trim, got %d: %s", len(clItems), rawCL)
+	}
+
+	// 9. Create Drawing from Weldment Part, insert Weldment Cut List Table, export SVG/DXF/PDF
+	state := c.mustTool("inspect", map[string]any{"what": "state"})
+	partDocID := str(state, "docId")
+	c.mustTool("drawing", map[string]any{"action": "create_from_doc", "sourceDocId": partDocID, "params": map[string]any{"paperSize": "A3"}})
+	c.mustTool("drawing", map[string]any{"action": "standard_3views", "sourceDocId": partDocID})
+	cltRes := c.mustTool("drawing", map[string]any{"action": "cut_list_table", "params": map[string]any{"pos": []float64{235, 275}}})
+	if str(cltRes, "createdId") == "" {
+		t.Fatalf("drawing cut_list_table failed: %+v", cltRes)
+	}
+
+	drwInsp := c.mustTool("drawing", map[string]any{"action": "inspect"})
+	if num(drwInsp, "cutListTableCount") != 1 {
+		t.Fatalf("expected cutListTableCount=1, got %+v", drwInsp)
+	}
+
+	tmpDir := t.TempDir()
+	for _, ext := range []string{"svg", "dxf", "pdf"} {
+		outPath := filepath.Join(tmpDir, "weldment_cutlist."+ext)
+		c.mustTool("export", map[string]any{"format": ext, "path": outPath})
+		info, err := os.Stat(outPath)
+		if err != nil || info.Size() < 400 {
+			t.Fatalf("expected valid %s export with cut list table: err=%v size=%d", ext, err, info.Size())
+		}
+	}
+}

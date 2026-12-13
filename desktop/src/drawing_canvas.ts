@@ -31,6 +31,7 @@ export type DrawingTool =
   | "centerline"
   | "holeTable"
   | "revisionTable"
+  | "cutListTable" // W3-A: Weldments
   | "auxiliaryView" // W2-E
   | "chamferDim"
   | "ordinateDim";
@@ -64,7 +65,7 @@ export interface DrawingCanvasCallbacks {
 
 type SelectableKind =
   | "sheet" | "view" | "bom" | "balloon" | "dimension" | "note" | "centermark"
-  | "gdt" | "datum" | "surfaceFinish" | "weld" | "holeCallout" | "centerline" | "holeTable" | "revisionTable";
+  | "gdt" | "datum" | "surfaceFinish" | "weld" | "holeCallout" | "centerline" | "holeTable" | "revisionTable" | "cutListTable"; // W3-A
 
 type SnapHit =
   | { kind: "circle"; viewId: string; circle: ProjectedCircle; pos: Vec2; dist: number }
@@ -1843,7 +1844,7 @@ export class DrawingCanvas {
           moved: false,
         };
       }
-    } else if (["gdt", "datum", "surfaceFinish", "weld", "holeCallout", "holeTable", "revisionTable"].includes(hit.kind)) {
+    } else if (["gdt", "datum", "surfaceFinish", "weld", "holeCallout", "holeTable", "revisionTable", "cutListTable"].includes(hit.kind)) { // W3-A
       let orig: Vec2 | null = null;
       if (hit.kind === "gdt") orig = this.sheet.gdts?.find((x) => x.id === hit.id)?.pos ?? null;
       else if (hit.kind === "datum") orig = this.sheet.datums?.find((x) => x.id === hit.id)?.pos ?? null;
@@ -1852,6 +1853,7 @@ export class DrawingCanvas {
       else if (hit.kind === "holeCallout") orig = this.sheet.holeCallouts?.find((x) => x.id === hit.id)?.textPos ?? null;
       else if (hit.kind === "holeTable") orig = this.sheet.holeTables?.find((x) => x.id === hit.id)?.pos ?? null;
       else if (hit.kind === "revisionTable") orig = this.sheet.revisionTables?.find((x) => x.id === hit.id)?.pos ?? null;
+      else if (hit.kind === "cutListTable") orig = this.sheet.cutListTables?.find((x) => x.id === hit.id)?.pos ?? null; // W3-A
       if (orig) {
         this.drag = {
           mode: "ann",

@@ -53,6 +53,11 @@ const (
 	FeatDeleteKeepBody FeatureKind = "deleteKeepBody"
 	FeatCurvePattern   FeatureKind = "curvePattern"
 	FeatSketchPattern  FeatureKind = "sketchPattern"
+	// W3-A: Weldments (焊件)
+	FeatStructuralMember FeatureKind = "structuralMember"
+	FeatWeldmentTrim     FeatureKind = "weldmentTrim"
+	FeatEndCap           FeatureKind = "endCap"
+	FeatGusset           FeatureKind = "gusset"
 )
 
 // RefPlane is a user-created reference plane (offset, angle, midplane, 3-pt, etc.).
@@ -212,6 +217,7 @@ type Feature struct {
 	FlipCut          bool               `json:"flipCut,omitempty"`
 	FlipOffset       bool               `json:"flipOffset,omitempty"`
 	SheetMetal       *SheetMetalFeature `json:"sheetMetal,omitempty"` // Sheet Metal
+	Weldment         *WeldmentFeature   `json:"weldment,omitempty"`   // W3-A: Weldments
 	// W2-B: advanced part feature & body op parameters
 	PathCurveID       string  `json:"pathCurveId,omitempty"`
 	FilletType        string  `json:"filletType,omitempty"` // ""|"constant"|"variable"|"full_round"
@@ -323,7 +329,7 @@ func (d *Document) RemoveSketch3D(id string) {
 	d.Sketches3D = out
 	kept := d.Features[:0]
 	for _, f := range d.Features {
-		if f.PathSketchID == id {
+		if f.PathSketchID == id || f.SketchID == id || (f.Weldment != nil && contains(f.Weldment.SketchIDs, id)) { // W3-A
 			continue
 		}
 		kept = append(kept, f)
@@ -392,7 +398,7 @@ func (d *Document) RemoveSketch(id string) {
 	d.Sketches = out
 	kept := d.Features[:0]
 	for _, f := range d.Features {
-		if f.SketchID == id || f.PathSketchID == id || f.SecondSketchID == id || contains(f.ProfileSketchIDs, id) {
+		if f.SketchID == id || f.PathSketchID == id || f.SecondSketchID == id || contains(f.ProfileSketchIDs, id) || (f.Weldment != nil && contains(f.Weldment.SketchIDs, id)) { // W3-A
 			continue
 		}
 		kept = append(kept, f)
@@ -438,6 +444,7 @@ type BuildResult struct {
 	Volume          float64
 	Error           string
 	SheetMetal      *SheetMetalBuildState // Sheet Metal
+	Weldment        *WeldmentBuildState   // W3-A: Weldments
 }
 
 // Rebuild evaluates the history in order up to RollbackAfter: every feature sees
@@ -523,6 +530,9 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 				err = d.applySurfaceFeature(f, res)
 			} else if IsSheetMetalFeature(f.Kind) { // Sheet Metal
 				mesh, smOp, err = d.buildSheetMetalFeature(f, res)
+			} else if IsWeldmentFeature(f.Kind) { // W3-A: Weldments
+				mesh, err = d.applyWeldmentFeature(f, res)
+				smOp = "detail"
 			} else {
 				mesh, err = d.featureMesh(f, res)
 			}
@@ -686,6 +696,10 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 				res.Bodies = []*Mesh{fp.FlatMesh}
 			}
 		}
+	}
+	// W3-A: finalize Weldment Cut List after body list is built
+	if res.Weldment != nil {
+		res.Weldment.CutList = ComputeWeldmentCutList(d, res)
 	}
 	// Drop bodies a cut removed entirely.
 	kept := res.Bodies[:0]
@@ -1127,6 +1141,12 @@ func (d *Document) Marshal() ([]byte, error) {
 	}
 	if d.SheetMetal != nil { // Sheet Metal
 		cp.Version = DocumentVersion
+	}
+	for _, f := range d.Features { // W3-A: Weldments
+		if f != nil && IsWeldmentFeature(f.Kind) {
+			cp.Version = DocumentVersion
+			break
+		}
 	}
 	return json.MarshalIndent(&cp, "", "  ")
 }

@@ -354,6 +354,21 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 ---
 
+### W3-A 焊件（Weldments）、结构型材库与工程图切割清单（MCP 扩展）
+
+- **`create_feature` / `build_part`**（全部参数均支持顶层或 `params` 对象，`tools/list` 仍严格保持 11 个工具且 `<= 10,240` 字节）：
+  - **`structuralMember`（结构构件）**：沿 2D 草图或 3D 草图（`sketchId` / `sketchIds` / 可选 `segmentIds`）扫掠内置 ISO / GB / ANSI 标准型材（方管 `20×20×2`–`80×80×5`、矩形管 `40×20×2.5`–`80×40×4`、圆管 `DN15`–`DN50`、等边角钢 `L30`–`L50`、槽钢 `C80`/`C100`、工字钢/H型钢 `I100`/`H100`），生成独立结构实体并记录切割长度、斜接角度与材质；支持 `cornerTreatment: "end_miter"|"end_butt1"|"end_butt2"|"none"`、`weldGap`、`rotationDeg`、`mirrorProfile`、`mirrorAxis`、`locateOffset`。
+  - **`weldmentTrim`（剪裁/延伸）**：将 `targetBodyIds`/`targetBodyIdxs` 剪裁或延伸至 `toolPlane`、`faceTopoIds` 或 `toolBodyIds`/`toolBodyIdxs`（`trimType: "end_trim"|"end_miter"|"end_butt1"|"end_butt2"`，`allowExtension`、`weldGap`），自动更新构件切割长度与端面角度。
+  - **`endCap`（顶端盖）**：在管端面（`faceTopoIds` 或 `bodyIndex`+`capEnd`）添加 `capDirection: "outward"|"inward"|"internal"` 封盖板，支持 `thickness`、`thicknessRatio`（0–1）/ `insetOffset` 以及 `cornerTreatmentCap: "none"|"chamfer"|"fillet"` + `cornerSize`。
+  - **`gusset`（角撑板）**：在两个相邻结构平面（`faceTopoIds`）之间创建 `gussetProfile: "triangular"|"polygonal"` 加强筋板，支持 `d1`/`d2`/`d3`/`d4`、`thickness`、`thicknessSide: "both"|"inner"|"outer"` 与 `location: "start"|"mid"|"end"` + `locationOffset`。
+- **`inspect`（零原始网格输出）**：
+  - `what: "weldment_profiles"` 返回内置 ISO/GB/ANSI 标准结构型材目录（截面积与理论线重）；
+  - `what: "cut_list"` 返回自动按型材、精确切割长度、端面角度与材质分组的焊件切割清单（`itemNo`、`quantity`、`description`、`lengthMm`、`angle1Deg`、`angle2Deg`、`material`、`unitMassKg`、`totalMassKg`）。
+- **`drawing`**：
+  - `action: "cut_list_table"` 在 `.osdrw` 工程图上插入关联零件的**焊件切割清单表**（`viewId`, `pos`），支持完整 **SVG、ASCII DXF 与矢量 PDF** 导出。
+
+---
+
 ## 6. 持续维护规范（强制执行）
 
 **后续凡是对 openSolid Desktop 进行任何建模内核、服务接口或文档能力变更，都必须同步适配 MCP 层，避免桌面能力与 AI Agent 能力脱节：**
