@@ -7,6 +7,7 @@ import type { ModelMeasurement } from "./mygo";
 import { DatumOverlay } from "./datum_overlay";
 import type { DatumView } from "./mygo";
 import { FrameQueue } from "./frame_queue";
+import { getViewportFontFamily, onFontSettingsChange } from "./settings";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
@@ -623,6 +624,8 @@ export class Viewport {
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.autoClear = false;
+    onFontSettingsChange(() => this.drawTriad());
+    document.fonts?.ready.then(() => this.drawTriad());
     this.renderer.localClippingEnabled = false;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
@@ -4500,7 +4503,7 @@ export class Viewport {
           renderSyncView(p.v);
           blitCanvas(p.x, p.y, p.w, p.h);
           ctx.save();
-          ctx.font = "600 11px -apple-system, BlinkMacSystemFont, sans-serif";
+          ctx.font = `600 11px ${getViewportFontFamily()}`;
           const tw = ctx.measureText(p.label).width;
           ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
           ctx.fillRect(p.x + 6, p.y + 6, tw + 10, 18);
@@ -4618,7 +4621,7 @@ export class Viewport {
       const lx = cx + a.v.x * (len + 9);
       const ly = cy - a.v.y * (len + 9);
       ctx.fillStyle = hovered ? COLOR_HOVER : a.color;
-      ctx.font = hovered ? "700 10.5px system-ui, sans-serif" : "600 10px system-ui, sans-serif";
+      ctx.font = `${hovered ? "700 10.5px" : "600 10px"} ${getViewportFontFamily()}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(a.label, lx, ly);

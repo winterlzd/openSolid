@@ -227,6 +227,8 @@ func buildAppMenu(svc *Solid) *mygo.Menu {
 		{Label: "工具", Submenu: []*mygo.MenuItem{
 			{Label: "测量", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "evaluate:measure") }},
 			{Label: "质量属性", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "evaluate:mass") }},
+			mygo.Separator(),
+			{Label: "设置…", Accelerator: "CmdOrCtrl+,", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "app:settings") }},
 		}},
 		{Role: mygo.RoleWindowMenu},
 		{Label: "帮助", Submenu: []*mygo.MenuItem{

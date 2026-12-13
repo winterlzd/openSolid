@@ -9,6 +9,7 @@ import { DatumEditor, addFrameSelector, selectOutputFrame } from "./ui_datum";
 import { datumItem } from "./datum_overlay";
 import { showHistory } from "./ui_history";
 import { renderConfigPanel } from "./ui_design";
+import { applyFontSettings, openSettingsModal } from "./settings";
 import { Sketch3DController, renderSketch3DPanel, renderSketchAdvPM, type SketchAdvPMKind } from "./sketch3d"; // port-sketch3d
 import * as THREE from "three";
 import {
@@ -1653,6 +1654,7 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
 // ---- Boot & Snapshot Application ------------------------------------------
 
 async function boot() {
+  applyFontSettings();
   initManagerResizer();
   bindChrome();
   window.addEventListener("keydown", onKey);
@@ -5149,6 +5151,10 @@ async function runCommand(id: string) {
         showToast("openSolid 参数化 CAD 原型 · Go + mygo + TypeScript", false);
         break;
 
+      case "app:settings":
+        openSettingsModal();
+        break;
+
       default:
         if (id.startsWith("sketch:")) {
           const suffix = id.slice("sketch:".length);
@@ -5469,6 +5475,7 @@ function onKey(e: KeyboardEvent) {
   if (mod && key === "n") { e.preventDefault(); openNewDocModal(); return; }
   if (mod && key === "o") { e.preventDefault(); void runCommand("open"); return; }
   if (mod && key === "s") { e.preventDefault(); void runCommand(e.shiftKey ? "saveAs" : "save"); return; }
+  if (mod && e.key === ",") { e.preventDefault(); openSettingsModal(); return; }
   if (mod && e.altKey && key === "f") { e.preventDefault(); void runCommand("feature:fillet"); return; }
   if (mod && e.altKey && key === "c") { e.preventDefault(); void runCommand("feature:chamfer"); return; }
   if (mod && e.altKey && key === "r") { e.preventDefault(); void runCommand("feature:circular"); return; }

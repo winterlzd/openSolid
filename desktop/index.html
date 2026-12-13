@@ -45,6 +45,7 @@
             <input id="cmd-search" type="search" placeholder="搜索命令 (W)…" autocomplete="off" spellcheck="false" />
             <div class="cmd-search-results" id="cmd-search-results" hidden></div>
           </div>
+          <button id="tb-settings" class="tb" data-command="app:settings" title="设置 (Ctrl+,)"></button>
           <button id="tb-help" class="tb" data-command="help:shortcuts" title="快捷键与帮助 (?)">?</button>
         </div>
       </header>
@@ -166,6 +167,7 @@
     </div>
 
     <div id="new-doc-modal" class="new-doc-modal-host" hidden></div>
+    <div id="settings-modal" class="new-doc-modal-host" hidden></div>
 
     <script type="module" src="./src/main.ts"></script>
   </body>

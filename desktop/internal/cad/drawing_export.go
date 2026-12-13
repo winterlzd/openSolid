@@ -38,7 +38,7 @@ func WriteDrawingSVG(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 	fmt.Fprintf(bw, `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="%.2fmm" height="%.2fmm" viewBox="0 0 %.2f %.2f">
   <style>
-    text { font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", Arial, sans-serif; }
+    text { font-family: "Zhuque Fangsong", "FangSong", "STFangsong", "仿宋", "FangSong_GB2312", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", Arial, serif; }
   </style>
 `, sw, shH, sw, shH)
 

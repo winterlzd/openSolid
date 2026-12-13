@@ -308,7 +308,7 @@ export class DrawingCanvas {
 
     const styleEl = svgEl("style", undefined, `
       .drw-root text {
-        font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, Arial, sans-serif;
+        font-family: var(--drawing-font, "openSolidFangSong", "Zhuque Fangsong", "STFangsong", "FangSong", "仿宋", "FangSong_GB2312", serif);
         user-select: none;
       }
       .drw-view-frame { transition: stroke 0.08s ease; }

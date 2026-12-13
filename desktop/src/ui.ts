@@ -275,6 +275,7 @@ const ICON_SVG: Record<string, string> = {
   palette: `<rect x="4" y="4" width="7" height="7" fill="#d9e4f0" stroke="#4c6075" stroke-width="1.1"/><rect x="13" y="4" width="7" height="7" fill="#82c2f7" stroke="#245c96" stroke-width="1.1"/><rect x="4" y="13" width="7" height="7" fill="#f3c752" stroke="#7d5910" stroke-width="1.1"/><rect x="13" y="13" width="7" height="7" fill="#47c976" stroke="#1c6e3b" stroke-width="1.1"/>`,
   properties: `<rect x="5" y="4" width="14" height="16" rx="1.5" fill="#f7f9fc" stroke="#536578" stroke-width="1.3"/><path d="M8 9h8M8 13h8M8 17h5" stroke="#4c6075" stroke-width="1.4" stroke-linecap="round"/>`,
   help: `<circle cx="12" cy="12" r="8.5" fill="#edf4fb" stroke="#3c79b8" stroke-width="1.4"/><path d="M9.6 9.4a2.5 2.5 0 0 1 4.8.8c0 1.6-2.4 2-2.4 3.4M12 16.8v.2" fill="none" stroke="#1e5c9e" stroke-width="1.7" stroke-linecap="round"/>`,
+  settings: `<circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 3.2v2.2M12 18.6v2.2M4.8 7.6l1.9 1.1M17.3 15.3l1.9 1.1M4.8 16.4l1.9-1.1M17.3 8.7l1.9-1.1" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="12" cy="12" r="6.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="3.2 2.4"/>`,
   trash: `<path d="M5 7h14M9 7V5h6v2M7 7l1 13h8l1-13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>`,
   assemblyDoc: `<polygon points="9,3 16,6.5 9,10 2,6.5" fill="#fae28c" stroke="#855b0c" stroke-width="1.15" stroke-linejoin="round"/><polygon points="2,6.5 9,10 9,17 2,13.5" fill="#d9a838" stroke="#855b0c" stroke-width="1.15" stroke-linejoin="round"/><polygon points="16,6.5 9,10 9,17 16,13.5" fill="#ecc352" stroke="#855b0c" stroke-width="1.15" stroke-linejoin="round"/><polygon points="15,10 22,13.5 15,17 8,13.5" fill="#82c2f7" stroke="#1e538c" stroke-width="1.15" stroke-linejoin="round"/><polygon points="8,13.5 15,17 15,22 8,18.5" fill="#2c7ad6" stroke="#1e538c" stroke-width="1.15" stroke-linejoin="round"/><polygon points="22,13.5 15,17 15,22 22,18.5" fill="#529ee8" stroke="#1e538c" stroke-width="1.15" stroke-linejoin="round"/>`,
   drawingDoc: `<rect x="2.5" y="4" width="19" height="16" rx="1.2" fill="#fff" stroke="#47607a" stroke-width="1.3"/><rect x="5" y="7" width="5.5" height="4" fill="#dceafa" stroke="#2c6eb5" stroke-width="1"/><rect x="5" y="13" width="5.5" height="3.5" fill="none" stroke="#2c6eb5" stroke-width="1"/><rect x="13" y="7" width="5" height="4" fill="none" stroke="#2c6eb5" stroke-width="1"/><rect x="12.5" y="14.5" width="7" height="3.5" fill="#eef3f8" stroke="#536b84" stroke-width="0.9"/>`,
@@ -1197,6 +1198,8 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
       { id: "evaluate:measure", label: "评估 → 测量", icon: "measure" },
       { id: "evaluate:mass", label: "评估 → 质量属性", icon: "mass" },
       { id: "evaluate:section", label: "剖面视图", icon: "section" },
+      { separator: true },
+      { id: "app:settings", label: "设置…", icon: "settings", shortcut: "Ctrl+," },
     ],
   },
   {
@@ -1283,6 +1286,7 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
   const rebuildBtn = setBtnIcon("#tb-rebuild", "rebuild");
   if (rebuildBtn) rebuildBtn.classList.toggle("needs-rebuild", !!state.needsRebuild);
   setBtnIcon("#tb-export", "export");
+  setBtnIcon("#tb-settings", "settings");
 
   if (topbarInitialized) return;
   topbarInitialized = true;

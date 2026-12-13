@@ -1,3 +1,11 @@
+@font-face {
+  font-family: "openSolidFangSong";
+  src: url("./assets/fonts/ZhuqueFangsong-Regular.ttf") format("truetype");
+  font-weight: normal;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --chrome: #2f3338;
   --chrome-hi: #3c4148;
@@ -25,6 +33,8 @@
   --manager-w: 268px;
   --font: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+  --viewport-font: "openSolidFangSong", "Zhuque Fangsong", "STFangsong", "FangSong", "仿宋", "FangSong_GB2312", serif;
+  --drawing-font: "openSolidFangSong", "Zhuque Fangsong", "STFangsong", "FangSong", "仿宋", "FangSong_GB2312", serif;
 }
 
 * { box-sizing: border-box; }
@@ -1182,6 +1192,7 @@ html, body {
   pointer-events: none;
   overflow: hidden;
   z-index: 2;
+  font-family: var(--viewport-font);
 }
 .ui-overlays {
   position: absolute;
@@ -1347,6 +1358,7 @@ html, body {
 }
 .triad:hover { background: rgba(255, 255, 255, 0.26); }
 .view-name {
+  font-family: var(--viewport-font);
   font-size: 11px;
   color: #46525f;
   background: rgba(255, 255, 255, 0.78);
@@ -3113,3 +3125,109 @@ dialog.component-properties { width: min(420px, 95vw); }
 .position-mate .pm-row input { flex: 1; min-width: 0; }
 .position-mate .pm-row button { min-width: 44px; justify-content: center; }
 .position-mate + .position-mate { border-top: 1px solid #dbe2ec; }
+
+/* ---- Settings Modal ---- */
+.settings-dialog {
+  width: 480px;
+}
+.settings-body {
+  padding: 14px 16px;
+}
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.settings-section-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.settings-note {
+  margin: 0 0 4px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-muted);
+  background: #edf2f8;
+  border: 1px solid #d5dfec;
+  border-radius: 4px;
+  padding: 6px 8px;
+}
+.settings-field {
+  display: grid;
+  grid-template-columns: 92px 1fr;
+  align-items: center;
+  gap: 8px;
+}
+.settings-field label {
+  font-size: 11.5px;
+  color: var(--ink);
+  font-weight: 500;
+}
+.settings-field select,
+.settings-field input {
+  height: 27px;
+  padding: 0 8px;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid #c2cbd6;
+  border-radius: 4px;
+  outline: none;
+}
+.settings-field select:focus,
+.settings-field input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(31, 116, 209, 0.16);
+}
+.settings-preview {
+  padding: 7px 10px;
+  background: #fff;
+  border: 1px dashed #c8d2de;
+  border-radius: 4px;
+  font-size: 13px;
+  color: #164469;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.settings-divider {
+  height: 1px;
+  background: #dfe5ed;
+  margin: 4px 0;
+}
+.settings-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px 12px;
+  border-top: 1px solid #dfe5ed;
+  background: #eef2f6;
+}
+.settings-btn-primary,
+.settings-btn-secondary {
+  height: 28px;
+  padding: 0 12px;
+  font: inherit;
+  font-size: 11.5px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.settings-btn-secondary {
+  background: #fff;
+  color: var(--ink);
+  border: 1px solid #c2cbd6;
+}
+.settings-btn-secondary:hover {
+  background: #f5f7fa;
+}
+.settings-btn-primary {
+  background: var(--accent);
+  color: #fff;
+  border: 1px solid #1862b4;
+  font-weight: 500;
+}
+.settings-btn-primary:hover {
+  background: var(--accent-hi);
+}
