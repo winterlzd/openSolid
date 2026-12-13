@@ -7,6 +7,7 @@ import type {
   DrawingNote,
   DrawingSheetView,
   DrawingViewSummary,
+  DrawPrim, // W2-E
   ProjectedCircle,
   TitleBlock,
   Vec2,
@@ -29,7 +30,10 @@ export type DrawingTool =
   | "holeCallout"
   | "centerline"
   | "holeTable"
-  | "revisionTable";
+  | "revisionTable"
+  | "auxiliaryView" // W2-E
+  | "chamferDim"
+  | "ordinateDim";
 
 export interface DrawingCanvasCallbacks {
   onSelect?(sel: { kind: SelectableKind; id: string } | null): void;
@@ -52,6 +56,9 @@ export interface DrawingCanvasCallbacks {
   onCreateCenterline?(viewId: string, p1: Vec2, p2: Vec2): void;
   onCreateHoleTable?(viewId: string, origin: Vec2, pos: Vec2): void;
   onCreateRevisionTable?(pos: Vec2): void;
+  onCreateAuxiliaryView?(parentViewId: string, start: Vec2, end: Vec2): void; // W2-E
+  onCreateChamferDim?(viewId: string, p1: Vec2, p2: Vec2): void;
+  onCreateOrdinateDim?(viewId: string, origin: Vec2, pt: Vec2): void;
   onCursorSheet?(pos: Vec2 | null): void;
 }
 
@@ -78,7 +85,7 @@ type ToolDraft =
   | { kind: "dimP1"; viewId: string; p1: Vec2; cur: Vec2 }
   | { kind: "dimPlace"; viewId: string; p1: Vec2; p2: Vec2; cur: Vec2 }
   | { kind: "balloon"; viewId: string; anchor: Vec2; cur: Vec2 }
-  | { kind: "twoPt"; tool: "gdt" | "datum" | "surfaceFinish" | "weld" | "holeCallout" | "centerline" | "holeTable"; viewId: string; p1: Vec2; cur: Vec2 };
+  | { kind: "twoPt"; tool: "gdt" | "datum" | "surfaceFinish" | "weld" | "holeCallout" | "centerline" | "holeTable" | "auxiliaryView" | "chamferDim" | "ordinateDim"; viewId: string; p1: Vec2; cur: Vec2 };
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const DESK_BG = "#cfd6df";
@@ -540,7 +547,7 @@ export class DrawingCanvas {
     const cutsG = svgEl("g", { class: "drw-section-detail-markers" });
     for (const vs of sh.views ?? []) {
       const v = vs.view;
-      if (v.kind === "section" && v.sectionLine) {
+      if (v.kind === "section" && v.sectionLine && (!v.sectionLine.mode || v.sectionLine.mode === "straight")) { // W2-E
         cutsG.appendChild(this.buildSectionLineMarker(v.id, v.sectionLine));
       }
       if (v.kind === "detail" && v.detailCircle) {
@@ -591,6 +598,76 @@ export class DrawingCanvas {
       (y) => this.fy(y),
       (kind, id) => this.selectedKind === kind && this.selectedId === id,
     );
+
+    // 12) W2-E: Extended view markers (auxiliary arrows, offset/half/aligned section lines),
+    // area hatches/fills, ordinate dims & chamfer dims.
+    if (sh.extPrims && sh.extPrims.length > 0) {
+      const extG = svgEl("g", { class: "drw-views-ext", "pointer-events": "none" });
+      this.appendDrawPrims(extG, sh.extPrims);
+      this.sheetLayer.appendChild(extG);
+    }
+  }
+
+  // W2-E: unified renderer for DrawPrim (parity with SVG, DXF & PDF exporters)
+  private appendDrawPrims(parent: SVGGElement, prims: DrawPrim[]): void {
+    const styleSpec = (s: string): { width: number; dash?: string; color: string } => {
+      switch ((s || "").toLowerCase()) {
+        case "visible": return { width: 0.35, color: COLOR_INK };
+        case "thin":
+        case "break": return { width: 0.18, color: COLOR_INK };
+        case "hidden": return { width: 0.18, dash: "2.5 1.5", color: COLOR_HIDDEN };
+        case "phantom": return { width: 0.18, dash: "6 1 0.8 1 0.8 1", color: "#333344" };
+        case "center": return { width: 0.18, dash: "6 1.2 1.2 1.2", color: COLOR_CENTER };
+        case "hatch": return { width: 0.18, color: COLOR_HATCH };
+        case "section": return { width: 0.5, dash: "6 1.5 1.2 1.5", color: COLOR_INK };
+        case "section_thick": return { width: 0.65, color: COLOR_INK };
+        case "dim": return { width: 0.22, color: COLOR_INK };
+        default: return { width: 0.25, color: COLOR_INK };
+      }
+    };
+    for (const p of prims) {
+      const st = styleSpec(p.style);
+      const col = p.fill && p.kind !== "fill" ? p.fill : st.color;
+      const p0 = p.pts[0];
+      const p1 = p.pts[1];
+      if (p.kind === "line" && p0 && p1) {
+        parent.appendChild(svgEl("line", {
+          x1: round2(p0.x), y1: round2(this.fy(p0.y)),
+          x2: round2(p1.x), y2: round2(this.fy(p1.y)),
+          stroke: col, "stroke-width": st.width, "stroke-dasharray": st.dash, fill: "none",
+        }));
+      } else if (p.kind === "poly" && p.pts.length >= 2) {
+        const pts = p.pts.map((pt) => `${round2(pt.x)},${round2(this.fy(pt.y))}`).join(" ");
+        parent.appendChild(svgEl("polyline", {
+          points: pts, stroke: col, "stroke-width": st.width, "stroke-dasharray": st.dash, fill: "none",
+        }));
+      } else if (p.kind === "polygon" && p.pts.length >= 3) {
+        const pts = p.pts.map((pt) => `${round2(pt.x)},${round2(this.fy(pt.y))}`).join(" ");
+        parent.appendChild(svgEl("polygon", {
+          points: pts, stroke: col, "stroke-width": st.width, "stroke-dasharray": st.dash, fill: "none",
+        }));
+      } else if (p.kind === "fill" && p.pts.length >= 3) {
+        const pts = p.pts.map((pt) => `${round2(pt.x)},${round2(this.fy(pt.y))}`).join(" ");
+        parent.appendChild(svgEl("polygon", {
+          points: pts, fill: p.fill || "#cbd5e1", "fill-opacity": 0.65, stroke: "none",
+        }));
+      } else if (p.kind === "circle" && p0 && (p.r ?? 0) > 0) {
+        parent.appendChild(svgEl("circle", {
+          cx: round2(p0.x), cy: round2(this.fy(p0.y)), r: round2(p.r!),
+          stroke: col, "stroke-width": st.width, "stroke-dasharray": st.dash, fill: "none",
+        }));
+      } else if (p.kind === "arrow" && p0 && p1) {
+        const pts = arrowPointsSvg(p0.x, this.fy(p0.y), p1.x, this.fy(p1.y), 2.8, 0.95);
+        if (pts) parent.appendChild(svgEl("polygon", { points: pts, fill: col, stroke: "none" }));
+      } else if (p.kind === "text" && p0 && p.text) {
+        parent.appendChild(svgEl("text", {
+          x: round2(p0.x), y: round2(this.fy(p0.y)),
+          fill: col, stroke: "none", "font-size": p.size || 3.2,
+          "font-weight": p.style === "visible" || p.style === "section" ? "bold" : "normal",
+          "text-anchor": p.anchor || "start",
+        }, p.text));
+      }
+    }
   }
 
   private renderBorderAndZones(sw: number, shH: number) {
@@ -874,6 +951,22 @@ export class DrawingCanvas {
       g.appendChild(svgEl("path", {
         d, fill: "none", stroke: COLOR_INK, "stroke-width": 0.35, "stroke-linecap": "round", "pointer-events": "none",
       }));
+    }
+
+    // 4b) W2-E: Phantom lines (alternate position & phantom tangent edges) & per-view break/crop/broken-out prims
+    if (pv.ext?.phantomLines && pv.ext.phantomLines.length > 0) {
+      let d = "";
+      for (const ln of pv.ext.phantomLines) {
+        d += `M${ln.a.x.toFixed(2)} ${this.fy(ln.a.y).toFixed(2)}L${ln.b.x.toFixed(2)} ${this.fy(ln.b.y).toFixed(2)}`;
+      }
+      g.appendChild(svgEl("path", {
+        d, fill: "none", stroke: "#333344", "stroke-width": 0.18, "stroke-dasharray": "6 1 0.8 1 0.8 1", "pointer-events": "none",
+      }));
+    }
+    if (pv.ext?.prims && pv.ext.prims.length > 0) {
+      const vg = svgEl("g", { class: "drw-view-ext", "pointer-events": "none" });
+      this.appendDrawPrims(vg, pv.ext.prims);
+      g.appendChild(vg);
     }
 
     // Error indicator if HLR failed
@@ -1664,13 +1757,16 @@ export class DrawingCanvas {
       case "holeCallout":
       case "centerline":
       case "holeTable":
+      case "auxiliaryView": // W2-E
+      case "chamferDim":
+      case "ordinateDim":
         this.handleTwoPtAnnotationDown(this.tool, sheetPos);
         return;
     }
   }
 
   private handleTwoPtAnnotationDown(
-    tool: "gdt" | "datum" | "surfaceFinish" | "weld" | "holeCallout" | "centerline" | "holeTable",
+    tool: "gdt" | "datum" | "surfaceFinish" | "weld" | "holeCallout" | "centerline" | "holeTable" | "auxiliaryView" | "chamferDim" | "ordinateDim",
     sheetPos: Vec2,
   ) {
     if (!this.sheet) return;
@@ -1686,6 +1782,9 @@ export class DrawingCanvas {
       else if (tool === "holeCallout") this.callbacks.onCreateHoleCallout?.(viewId, p1, p2);
       else if (tool === "centerline") this.callbacks.onCreateCenterline?.(viewId, p1, p2);
       else if (tool === "holeTable") this.callbacks.onCreateHoleTable?.(viewId, p1, p2);
+      else if (tool === "auxiliaryView") this.callbacks.onCreateAuxiliaryView?.(viewId, p1, p2);
+      else if (tool === "chamferDim") this.callbacks.onCreateChamferDim?.(viewId, p1, p2);
+      else if (tool === "ordinateDim") this.callbacks.onCreateOrdinateDim?.(viewId, p1, p2);
       return;
     }
     const snap = this.findSnap(sheetPos, tool === "holeCallout");

@@ -246,6 +246,7 @@ func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
 			}
 			c.restore()
 		}
+		renderPDFViewExt(c, pv) // W2-E
 		// View label
 		if v.ShowLabel {
 			pos := projectionCaptionPosition(sh, v, pv)
@@ -261,7 +262,7 @@ func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
 		if v == nil {
 			continue
 		}
-		if v.Kind == "section" && v.SectionLine != nil {
+		if v.Kind == "section" && v.SectionLine != nil && SectionLineIsStraight(v.SectionLine) { // W2-E
 			sl := v.SectionLine
 			c.save()
 			c.setStrokeHex("#111111")
@@ -516,6 +517,7 @@ func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
 
 	// 10. GD&T, Datums, Surface Finishes, Welds, Hole Callouts, Centerlines, Hole & Revision Tables
 	renderPDFAnnotations(c, sh)
+	renderPDFSheetExt(c, build) // W2-E
 
 	return pdfPage{sw * pdfMMToPt, shH * pdfMMToPt, c}
 }

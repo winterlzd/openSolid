@@ -14,6 +14,7 @@ desktop/
 ├── service_assembly.go      # 装配体 RPC 服务（插件、配合预览/求解、软拖动、阵列、爆炸、干涉、质量、剖面、导出）
 ├── service_assembly_ext.go  # 装配体扩展 RPC（镜像/替换/随配合复制、嵌套子装配体、装配体切除/孔系列、间隙/孔对齐、BOM 与标准件库）
 ├── service_drawing.go       # 工程图 RPC 服务（多图纸、视图、BOM、序号、中心符号线、尺寸/注释、PDF/SVG/DXF 导出）
+├── service_drawing_ext.go   # 工程图高级视图与详图 RPC/MCP（辅助、断开、局部剖、剪裁、交替位置、阶梯/半剖/旋转剖、相切边、区域剖面线、坐标/倒角尺寸、模型项目导入）
 ├── mcp_server.go            # 本地 MCP Server 装配（默认 127.0.0.1:1206、11 个高杠杆工具、3 资源、1 提示词）
 ├── mcp_modeling.go          # 无草图 3D 基本体、内联轮廓/拓扑过滤特征与 build_part 逐步或原子执行器
 ├── mcp_view.go              # 精简状态、视口修订确认和按需图像
@@ -65,6 +66,7 @@ desktop/
 │   ├── assembly_eval.go     # 装配体干涉检查（含同轴柱面弦差过滤）、质量属性、剖面与多实体导出
 │   ├── drawing.go           # .osdrw 工程图文档模型、图纸规格（A4–A0）、标题栏、标准三视图、BOM 与自动序号
 │   ├── drawing_hlr.go       # 纯 Go 2D HLR/HLV 消隐与轮廓线投影、剖面线生成与局部视图裁剪
+│   ├── drawing_views_ext.go # 高级工程视图（辅助、断开、局部剖、剪裁、交替位置、阶梯/半剖/旋转剖、相切边）与详图注释（区域剖面线、坐标/倒角尺寸、模型项目导入）及 SVG/DXF/PDF 导出
 │   ├── drawing_export.go    # 完整工程图纸 SVG 与 ASCII DXF 导出
 │   └── *_test.go            # 内核单测（constraints, detail, features, geometry, k1, k2, assembly, drawing）
 └── src/                     # 前端工作区、草图交互、3D 视口、工程图画布与 IPC 绑定

@@ -181,6 +181,7 @@ func WriteDrawingSVG(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 			}
 			fmt.Fprintln(bw, "      </g>")
 		}
+		writeDrawingViewExtSVG(bw, pv, fy) // W2-E
 		// View label
 		if v.ShowLabel {
 			pos := projectionCaptionPosition(sh, v, pv)
@@ -194,7 +195,7 @@ func WriteDrawingSVG(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 
 	// Render section cutting lines and detail circles on parent views.
 	for _, v := range sh.Views {
-		if v.Kind == "section" && v.SectionLine != nil {
+		if v.Kind == "section" && v.SectionLine != nil && SectionLineIsStraight(v.SectionLine) { // W2-E
 			sl := v.SectionLine
 			fmt.Fprintln(bw, `    <g class="section-line" stroke="#111111" fill="none">`)
 			fmt.Fprintf(bw, "      <line x1=\"%.3f\" y1=\"%.3f\" x2=\"%.3f\" y2=\"%.3f\" stroke-width=\"0.5\" stroke-dasharray=\"6 1.5 1.2 1.5\"/>\n",
@@ -390,6 +391,7 @@ func WriteDrawingSVG(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 
 	// 10. GD&T, Datums, Surface Finishes, Welds, Hole Callouts, Centerlines, Hole & Revision Tables
 	writeDrawingAnnotationsSVG(bw, sh, fy)
+	writeDrawingSheetExtSVG(bw, build, fy) // W2-E
 
 	fmt.Fprintln(bw, "</svg>")
 	return bw.Flush()
@@ -550,10 +552,11 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 
 	// TABLES section (LTYPE + LAYER)
 	fmt.Fprintln(bw, "0\nSECTION\n2\nTABLES")
-	fmt.Fprintln(bw, "0\nTABLE\n2\nLTYPE\n70\n3")
+	fmt.Fprintln(bw, "0\nTABLE\n2\nLTYPE\n70\n4")
 	fmt.Fprintln(bw, "0\nLTYPE\n2\nCONTINUOUS\n70\n0\n3\nSolid line\n72\n65\n73\n0\n40\n0.0")
 	fmt.Fprintln(bw, "0\nLTYPE\n2\nDASHED\n70\n0\n3\nDashed __ __ __\n72\n65\n73\n2\n40\n4.0\n49\n2.5\n49\n-1.5")
 	fmt.Fprintln(bw, "0\nLTYPE\n2\nCENTER\n70\n0\n3\nCenter ____ _ ____\n72\n65\n73\n4\n40\n8.0\n49\n5.0\n49\n-1.0\n49\n1.0\n49\n-1.0")
+	fmt.Fprintln(bw, "0\nLTYPE\n2\nPHANTOM\n70\n0\n3\nPhantom ____ _ _ ____\n72\n65\n73\n6\n40\n10.6\n49\n6.0\n49\n-1.0\n49\n0.8\n49\n-1.0\n49\n0.8\n49\n-1.0") // W2-E
 	fmt.Fprintln(bw, "0\nENDTAB")
 
 	type layerSpec struct {
@@ -577,6 +580,8 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 		{"DATUM", 5, "CONTINUOUS"},
 		{"SYMBOL", 3, "CONTINUOUS"},
 		{"TABLE", 7, "CONTINUOUS"},
+		{"PHANTOM", 6, "PHANTOM"}, // W2-E
+		{"BREAK", 8, "CONTINUOUS"},
 	}
 	fmt.Fprintf(bw, "0\nTABLE\n2\nLAYER\n70\n%d\n", len(layers))
 	for _, ly := range layers {
@@ -641,7 +646,8 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 		for _, ln := range pv.HatchLines {
 			dxfLine("HATCH", ln.A, ln.B)
 		}
-		if v.Kind == "section" && v.SectionLine != nil {
+		writeDrawingViewExtDXF(pv, dxfLine, dxfCircle, dxfText) // W2-E
+		if v.Kind == "section" && v.SectionLine != nil && SectionLineIsStraight(v.SectionLine) { // W2-E
 			dxfLine("SECTION", v.SectionLine.Start, v.SectionLine.End)
 			dxfText("SECTION", v.SectionLine.Start, 3.5, v.SectionLine.Label)
 			dxfText("SECTION", v.SectionLine.End, 3.5, v.SectionLine.Label)
@@ -735,6 +741,7 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 
 	// GD&T, Datums, Surface Finishes, Welds, Hole Callouts, Centerlines, Hole & Revision Tables
 	writeDrawingAnnotationsDXF(sh, dxfLine, dxfRect, dxfCircle, dxfText)
+	writeDrawingSheetExtDXF(build, dxfLine, dxfCircle, dxfText) // W2-E
 
 	fmt.Fprintln(bw, "0\nENDSEC\n0\nEOF")
 	return bw.Flush()

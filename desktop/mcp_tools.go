@@ -3000,6 +3000,11 @@ type mcpDrawingArgs struct {
 	Centerline       *cad.DrawingCenterline    `json:"centerline,omitempty"`
 	RevisionRow      *cad.RevisionTableRow     `json:"revisionRow,omitempty"`
 	Annotation       json.RawMessage           `json:"annotation,omitempty"`
+	// W2-E: extended section / detail / auxiliary / tangent edge inputs for add_view
+	SectionLine  *cad.SectionLineSpec  `json:"sectionLine,omitempty"`
+	DetailCircle *cad.DetailCircleSpec `json:"detailCircle,omitempty"`
+	Auxiliary    *cad.AuxiliarySpec    `json:"auxiliary,omitempty"`
+	TangentEdges string                `json:"tangentEdges,omitempty"`
 }
 
 func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
@@ -3090,6 +3095,10 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 			Pos:          parseVec2(args.Pos),
 			ParentViewID: args.ParentViewID,
 			ProjectedDir: args.ProjectedDir,
+			SectionLine:  args.SectionLine,  // W2-E
+			DetailCircle: args.DetailCircle, // W2-E
+			Auxiliary:    args.Auxiliary,    // W2-E
+			TangentEdges: args.TangentEdges, // W2-E
 		})
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
@@ -3177,6 +3186,9 @@ func (a *mcpAdapter) handleDrawing(_ context.Context, raw json.RawMessage) (*mcp
 		return mcp.JSONResult(out), nil
 
 	default:
+		if res, handled, herr := a.handleDrawingExtAction(args); handled { // W2-E
+			return res, herr
+		}
 		if res, handled, herr := a.handleDrawingAnnotationAction(args); handled {
 			return res, herr
 		}
@@ -3216,7 +3228,7 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 					scale = pr.Scale
 				}
 			}
-			views = append(views, map[string]any{
+			entry := map[string]any{
 				"bounds":       bounds,
 				"id":           v.ID,
 				"name":         v.Name,
@@ -3225,7 +3237,25 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 				"scale":        round4(scale),
 				"displayStyle": v.DisplayStyle,
 				"pos":          vec2Arr(v.Pos),
-			})
+			}
+			if v.Ext != nil { // W2-E
+				if v.Ext.TangentEdges != "" {
+					entry["tangentEdges"] = v.Ext.TangentEdges
+				}
+				if v.Ext.Break != nil && len(v.Ext.Break.Cuts) > 0 {
+					entry["broken"] = true
+				}
+				if v.Ext.Crop != nil {
+					entry["cropped"] = true
+				}
+				if len(v.Ext.BrokenOut) > 0 {
+					entry["brokenOutCount"] = len(v.Ext.BrokenOut)
+				}
+				if len(v.Ext.AltPositions) > 0 {
+					entry["altPositionCount"] = len(v.Ext.AltPositions)
+				}
+			}
+			views = append(views, entry)
 		}
 		out["views"] = views
 		out["dimensionCount"] = len(sh.Dimensions)
@@ -3240,6 +3270,7 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 		out["balloonCount"] = len(sh.Balloons)
 		out["centermarkCount"] = len(sh.Centermarks)
 		appendDrawingAnnotationsInspect(out, sh)
+		appendDrawingExtInspect(out, sh) // W2-E
 	}
 	return out
 }

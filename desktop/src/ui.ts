@@ -865,8 +865,31 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       label: "派生视图",
       items: [
         { id: "drw:projected", label: "投影视图", icon: "projectedView", keywords: "projected view" },
-        { id: "drw:section", label: "剖面视图", icon: "section", keywords: "section view cut" },
+        { id: "drw:auxiliary", label: "辅助视图", icon: "projectedView", keywords: "auxiliary view angled edge 辅助视图" }, // W2-E
+        {
+          id: "drw:section",
+          label: "剖面视图",
+          icon: "section",
+          keywords: "section view cut offset half aligned 阶梯 半剖 旋转剖视",
+          flyout: [ // W2-E
+            { id: "drw:section", label: "直线剖面视图", icon: "section" },
+            { id: "drw:sectionOffset", label: "阶梯剖视图", icon: "section" },
+            { id: "drw:sectionHalf", label: "半剖视图", icon: "section" },
+            { id: "drw:sectionAligned", label: "旋转剖视图", icon: "section" },
+          ],
+        },
         { id: "drw:detail", label: "局部视图", icon: "zoomArea", keywords: "detail view zoom" },
+      ],
+    },
+    { // W2-E
+      id: "dlg-advanced",
+      label: "高级视图修饰",
+      items: [
+        { id: "drw:breakView", label: "断开视图", icon: "trim", keywords: "break view gap zigzag 断开视图" },
+        { id: "drw:brokenOut", label: "局部剖视图", icon: "section", keywords: "broken out section depth 局部剖视图" },
+        { id: "drw:cropView", label: "剪裁视图", icon: "zoomArea", keywords: "crop view clip 剪裁视图" },
+        { id: "drw:altPos", label: "交替位置视图", icon: "drawingView", keywords: "alternate position phantom 交替位置视图" },
+        { id: "drw:tangentEdges", label: "相切边显示", icon: "eye", keywords: "tangent edges visible phantom removed 相切边显示" },
       ],
     },
     {
@@ -891,7 +914,11 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       label: "尺寸与孔标注",
       items: [
         { id: "drw:dimension", label: "智能尺寸", icon: "dimension", keywords: "smart dimension 2d" },
+        { id: "drw:importModelItems", label: "模型项目", icon: "dimension", keywords: "model items import sketch feature 模型项目" }, // W2-E
+        { id: "drw:ordinateDim", label: "坐标尺寸", icon: "dimension", keywords: "ordinate dimension chain 尺寸链 坐标尺寸" }, // W2-E
+        { id: "drw:chamferDim", label: "倒角尺寸", icon: "chamfer", keywords: "chamfer dimension C2 45 倒角尺寸" }, // W2-E
         { id: "drw:holeCallout", label: "孔标注", icon: "holeCallout", keywords: "hole callout thru counterbore countersink 孔标注" },
+        { id: "drw:areaHatch", label: "区域剖面线", icon: "section", keywords: "area hatch fill solid steel aluminum crosshatch 区域剖面线" }, // W2-E
       ],
     },
     {

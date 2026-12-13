@@ -56,6 +56,9 @@ type SectionLineSpec struct {
 	Start   Vec2   `json:"start"` // sheet mm on parent view
 	End     Vec2   `json:"end"`   // sheet mm on parent view
 	FlipDir bool   `json:"flipDir,omitempty"`
+	// W2-E: extended section modes ("straight"|"offset"|"half"|"aligned") and polyline vertices
+	Mode   string `json:"mode,omitempty"`
+	Points []Vec2 `json:"points,omitempty"`
 }
 
 // DetailCircleSpec defines a circular zoom region placed on a parent view for a detail view.
@@ -88,6 +91,7 @@ type DrawingView struct {
 	SectionLine      *SectionLineSpec  `json:"sectionLine,omitempty"`
 	DetailCircle     *DetailCircleSpec `json:"detailCircle,omitempty"`
 	ShowLabel        bool              `json:"showLabel"`
+	Ext              *DrawingViewExt   `json:"ext,omitempty"` // W2-E
 }
 
 // BOMRow is one aggregated Bill of Materials line item for an assembly drawing.
@@ -192,6 +196,7 @@ type DrawingSheet struct {
 	Centerlines      []*DrawingCenterline    `json:"centerlines,omitempty"`
 	HoleTables       []*DrawingHoleTable     `json:"holeTables,omitempty"`
 	RevisionTables   []*DrawingRevisionTable `json:"revisionTables,omitempty"`
+	Ext              *DrawingSheetExt        `json:"ext,omitempty"` // W2-E
 }
 
 // DrawingDoc is the root persistent document for an openSolid 2D drawing (.osdrw).
@@ -367,7 +372,8 @@ func UnmarshalDrawing(data []byte) (*DrawingDoc, error) {
 	for _, sh := range d.Sheets {
 		if sh == nil || containsNil(sh.Views) || containsNil(sh.BOMTables) || containsNil(sh.Balloons) || containsNil(sh.Dimensions) || containsNil(sh.Notes) || containsNil(sh.Centermarks) ||
 			containsNil(sh.GDTs) || containsNil(sh.Datums) || containsNil(sh.SurfaceFinishes) || containsNil(sh.Welds) ||
-			containsNil(sh.HoleCallouts) || containsNil(sh.Centerlines) || containsNil(sh.HoleTables) || containsNil(sh.RevisionTables) {
+			containsNil(sh.HoleCallouts) || containsNil(sh.Centerlines) || containsNil(sh.HoleTables) || containsNil(sh.RevisionTables) ||
+			sheetExtHasNil(sh) { // W2-E
 			return nil, fmt.Errorf("工程图包含空图纸、视图或标注")
 		}
 		for _, v := range sh.Views {
@@ -462,6 +468,7 @@ func ensureSheetNonNil(sh *DrawingSheet) {
 	if sh.RevisionTables == nil {
 		sh.RevisionTables = []*DrawingRevisionTable{}
 	}
+	ensureSheetExtNonNil(sh) // W2-E
 }
 
 // ProjectedViewOrientation computes the derived standard view orientation when projecting
