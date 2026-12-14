@@ -105,12 +105,31 @@ func TestPlateRebuildThroughAssemblyDrawingAndExchange(t *testing.T) {
 	t.Run("ExactStep", func(t *testing.T) {
 		requireOCCT(t)
 		selectTestTab(t, s, asm.DocID)
-		report, err := s.exportExact("step", filepath.Join(dir, "plate-assembly.step"))
+		path := filepath.Join(dir, "plate-assembly.step")
+		report, err := s.exportExact("step", path)
 		if err != nil || report.Readback == nil || report.Instances != 2 {
 			t.Fatalf("exact assembly STEP: %+v, %v", report, err)
 		}
-		checkExactVolume(t, report.Model, (80*60-100*math.Pi)*(18+24))
-		checkExactVolume(t, *report.Readback, report.Model.Volume)
+		want := (80*60 - 100*math.Pi) * (18 + 24)
+		assertMetrics := func(stage string, m cad.ExactMetrics) {
+			t.Helper()
+			if math.IsNaN(m.Volume) || math.Abs(m.Volume-want) > want*1e-7 ||
+				m.Solids != 2 || m.Shells != 2 || m.Cylinders != 4 {
+				t.Fatalf("%s: want two perforated solids, volume %.10f; got %+v", stage, want, m)
+			}
+		}
+		assertMetrics("native model", report.Model)
+		assertMetrics("export readback", *report.Readback)
+
+		imported := newSolid()
+		snap, err := imported.OpenPath(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snap.Imported == nil {
+			t.Fatal("opening the exported STEP did not create an imported part")
+		}
+		assertMetrics("opened STEP", snap.Imported.Metrics)
 	})
 }
 
