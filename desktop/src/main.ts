@@ -1213,12 +1213,14 @@ const sketch = new SketchController(vp, {
     const units = currentUnits();
     const isAngle = req.kind === "angle";
     const initialDisplay = isAngle ? req.initial : toUserUnit(req.initial, units);
+    // Viewport.project returns canvas-local CSS pixels; body popovers use client coordinates.
+    const rect = canvas.getBoundingClientRect();
     const res = await showInlineDimensionInput({
       label: req.label,
       value: initialDisplay,
       unit: isAngle ? "°" : unitLabel(units),
-      x: req.screenX,
-      y: req.screenY,
+      x: rect.left + req.screenX,
+      y: rect.top + req.screenY,
       isAngle,
     });
     if (!res) return null;

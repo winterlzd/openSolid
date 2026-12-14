@@ -5,7 +5,7 @@ import { computeConstraintDimGeometry, dimensionText, SketchController, toRelati
 import { defaultStandardPlanesVisible } from "../src/doc";
 import { Viewport, type CanvasEvent } from "../src/viewport";
 import { coincidenceForSelection } from "../src/sketch_relations";
-import { dimensionLabel, fromUserUnit, isSketchDimension, toUserUnit } from "../src/ui";
+import { dimensionInputValue, dimensionLabel, fromUserUnit, isSketchDimension, toUserUnit } from "../src/ui";
 import type { Constraint, Entity, RelationInput, SketchView, Snapshot, Vec2 } from "../src/mygo";
 
 const dimension = (kind: string, value: number) => ({ id:"d", kind, value, driving:true }) as Constraint;
@@ -18,6 +18,10 @@ test("small nonzero radius survives sketch labels and unit field round trips", (
     const shown = toUserUnit(-0.000095, unit);
     expect(shown).toBeLessThan(0);
     expect(fromUserUnit(shown,unit)).toBeCloseTo(-0.000095, 9);
+    const initial = Number(dimensionInputValue(-shown));
+    const half = Number(dimensionInputValue(initial / 2));
+    expect(fromUserUnit(half, unit)).toBeCloseTo(0.0000475, 9);
+    expect(Number(dimensionInputValue(half * 2))).toBe(-shown);
   }
   expect(dimensionText(dimension("diameter",10))).toBe("⌀10");
   expect(dimensionLabel(dimension("angle", 0.0003))).toBe("0.0003°");
