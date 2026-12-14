@@ -30,3 +30,24 @@ export function placeSketchLabel(
   }
   return best;
 }
+
+// Relation icons stay about 15 CSS pixels from their entity as the camera
+// zooms. Never let the icon capture clicks meant for a dimension or endpoint.
+const glyphOffsets = [
+  [0,-15], [18,-15], [-18,-15], [0,15], [18,15], [-18,15], [18,0], [-18,0],
+] as const;
+export function placeRelationGlyph(
+  anchor: Vec2, slot: number, width: number, height: number, blocked: LabelObstacle[],
+): Vec2 {
+  for (let i = 0; i < glyphOffsets.length; i++) {
+    const [dx,dy] = glyphOffsets[(slot+i) % glyphOffsets.length]!;
+    const x = anchor.x+dx, y = anchor.y+dy;
+    if (x < 8 || y < 8 || x > width-8 || y > height-8) continue;
+    if (!blocked.some(b => x > b.left-9 && x < b.right+9 && y > b.top-9 && y < b.bottom+9)) {
+      return {x,y};
+    }
+  }
+  // In a dense cluster, maintain access to the relationship without placing
+  // it directly over its own endpoint.
+  return placeSketchLabel({x: anchor.x+slot*18, y: anchor.y-16},15,15,width,height,blocked);
+}

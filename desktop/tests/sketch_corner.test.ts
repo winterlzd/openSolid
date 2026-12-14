@@ -39,7 +39,7 @@ test("normal witness uses perpendicular distance, independent of the first verte
   expect(normalWitness([p(1,1),p(1,1)],p(0,1))).toBeNull();
 });
 
-import { placeSketchLabel } from "../src/sketch_labels";
+import { placeSketchLabel, placeRelationGlyph } from "../src/sketch_labels";
 
 test("dimension avoids floating controls without moving the document anchor", () => {
   const anchor = p(955,18);
@@ -49,4 +49,19 @@ test("dimension avoids floating controls without moving the document anchor", ()
   expect(displayed.x).toBeLessThanOrEqual(962);
   expect(anchor).toEqual(p(955,18));
   expect(placeSketchLabel(p(70,84),28,20,976,600,blocked)).toEqual(p(70,84));
+});
+
+test("relation icons leave a short line's dimensions and endpoints clickable", () => {
+  const anchor = p(80,60);
+  const label = { left:70, right:107, top:34, bottom:53 };
+  const a=placeRelationGlyph(anchor,0,350,280,[label]);
+  expect(a.y-7.5 >= label.bottom || a.x+7.5 <= label.left).toBeTrue();
+  expect(Math.hypot(a.x-anchor.x,a.y-anchor.y)).toBeGreaterThan(11);
+  const b=placeRelationGlyph(anchor,1,350,280,[label,{
+    left:a.x-7.5,right:a.x+7.5,top:a.y-7.5,bottom:a.y+7.5,
+  }]);
+  expect(a).not.toEqual(b);
+  const corner = placeRelationGlyph(p(1,1),0,350,280,[]);
+  expect(corner.x).toBeGreaterThan(7.5);
+  expect(corner.y).toBeGreaterThan(7.5);
 });

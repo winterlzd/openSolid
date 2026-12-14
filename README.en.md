@@ -52,6 +52,8 @@ Send the prompt below to your connected assistant, or download [flange.osd](docs
 
 These three images come from the MCP `inspect` tool (`{"what":"snapshot"}`), allowing the assistant to inspect the current 3D viewport on demand while text queries avoid sending raw meshes. Use `{"what":"check"}` to validate geometry and `{"what":"summary"}` to verify feature count and bounding box. This sample has **6 features, 1 closed solid, 0 open edges, and a total height of 40 mm**.
 
+**Text-only clients** can connect to `http://127.0.0.1:1206/mcp?profile=text`. Start with `inspect` and `{"what":"summary"}`. Use `views` for orthographic projections and thickness probes, `section_view` for cross sections and `pick` for visible faces. Preview a batch with `build_part` and `dryRun:true`. [Python example](sdk/python/README.md#numeric-views-and-isolated-previews).
+
 <details>
 <summary>View build_part arguments used for the screenshots</summary>
 
@@ -108,6 +110,10 @@ When using sketchless MCP modeling, the assistant only supplies box/cylinder par
 | Switch view orientation | Press `Space` for the orientation popup. `Ctrl/⌘ + 7` for Isometric, `Ctrl/⌘ + 8` for Normal To selected plane. |
 | Box selection | Drag left-to-right to select objects fully inside the box; drag right-to-left to select objects intersecting the box. |
 | Quick commands | `S` opens the shortcut bar at cursor, `W` searches commands, `Enter` confirms a feature, `Esc` cancels preview. |
+
+Press `L` to chain lines, double-click to end the chain, or press `A` to switch to a tangent arc. Enable on-screen numeric input in Settings to enter a length, press `Tab` for the angle and confirm with `Enter`. High-DPI navigation acceleration can be turned off in Settings.
+
+The standard side view defaults to Right and new sheets use third-angle projection. Enable the GB preference in Settings to switch the standard side view, sketch reference plane, `Ctrl/⌘ + 4` and MCP three-view queries to Left. New sheets then use first-angle projection. Existing references and saved views retain their orientation.
 
 ### From Part to Engineering Drawing
 

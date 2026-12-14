@@ -39,6 +39,8 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 				visible: !document.hidden,
 				width: svg ? stage.clientWidth : canvas?.width || 0,
 				height: svg ? stage.clientHeight : canvas?.height || 0,
+                dpr: window.devicePixelRatio || 1,
+                navigation: !svg && state?.navigation ? JSON.parse(state.navigation) : null,
 				revision: Number(state?.revision || 0),
                 visibleSurfaces: Number(state?.surfaces || 0),
 				docId: state?.doc || "",
@@ -64,9 +66,43 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 		info["viewport"] = "pending"
 	} else if frame, ok := status.(map[string]any); ok {
 		info["viewport"] = frame["renderer"]
-		for _, key := range []string{"width", "height", "revision", "docId", "docType", "visible", "boot", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions", "components", "assemblyLeaves", "mates", "views", "dimensions", "controls", "finishes"} {
+		for _, key := range []string{"width", "height", "dpr", "navigation", "revision", "docId", "docType", "visible", "boot", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions", "components", "assemblyLeaves", "mates", "views", "dimensions", "controls", "finishes"} {
 			info[key] = frame[key]
 		}
 	}
 	return info
+}
+
+// Only the packaged smoke test opts in. Exercise the actual WebView frame
+// queue with an even, reversible series of trackpad pans on its test part.
+// The public runtime query remains passive. No MCP-provided script is run.
+func (a *mcpAdapter) startNavigationProbe(ctx context.Context) bool {
+	appReg.mu.Lock()
+	attached := appReg.svc == a.svc && len(appReg.windows) > 0
+	appReg.mu.Unlock()
+	if !attached {
+		return false
+	}
+	w := activeWindow()
+	if w == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	ok, err := w.Page().EvalContext(ctx, `
+        (() => {
+            const canvas = document.getElementById("canvas");
+            if (!canvas || canvas.hidden || document.hidden) return false;
+            const revision = canvas.dataset.revision;
+            const deadline = performance.now() + 5000;
+            let n = 0;
+            const tick = () => {
+                if (revision !== canvas.dataset.revision || performance.now() > deadline) return;
+                canvas.dispatchEvent(new WheelEvent("wheel", {deltaX: n < 18 ? 2 : -2, shiftKey: true}));
+                if (++n < 36) requestAnimationFrame(tick);
+            };
+            requestAnimationFrame(tick);
+            return true;
+        })()`)
+	return err == nil && ok == true
 }

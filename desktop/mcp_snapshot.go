@@ -20,6 +20,7 @@ import (
 )
 
 type snapshotRequest struct {
+	SideView   string
 	View       string
 	Width      int
 	Height     int
@@ -139,6 +140,7 @@ func (a *mcpAdapter) handleInspectSnapshot(ctx context.Context, args mcpInspectA
 
 	// Capture compact document metadata under lock (never hold lock during page eval).
 	a.svc.mu.Lock()
+	req.SideView = strings.ToLower(a.svc.ws.sidePlane())
 	t := a.svc.ws.activeTab()
 	if t == nil {
 		a.svc.mu.Unlock()
@@ -219,6 +221,9 @@ func (a *mcpAdapter) handleInspectSnapshot(ctx context.Context, args mcpInspectA
 			"renderer":  renderer,
 			"bodyCount": bodyCount,
 		}
+		if viewUsed == "multi" {
+			meta["sideView"] = req.SideView
+		}
 		if vol > 0 {
 			meta["volume"] = vol
 		}
@@ -252,6 +257,7 @@ func (a *mcpAdapter) captureLiveViewport(ctx context.Context, req snapshotReques
 
 	optsJSON, err := json.Marshal(map[string]any{
 		"view":             req.View,
+		"sideView":         req.SideView,
 		"width":            req.Width,
 		"height":           req.Height,
 		"format":           req.Format,
@@ -510,6 +516,10 @@ func render3DSoftware(meshes []snapMesh, req snapshotRequest) *image.RGBA {
 	dimLabel := formatSnapshotDimensions(meshes)
 
 	if req.View == "multi" {
+		side := req.SideView
+		if side == "" {
+			side = "right"
+		}
 		hw := req.Width / 2
 		hh := req.Height / 2
 		quads := []struct {
@@ -520,7 +530,7 @@ func render3DSoftware(meshes []snapMesh, req snapshotRequest) *image.RGBA {
 			{image.Rect(0, 0, hw, hh), "iso", "ISO"},
 			{image.Rect(hw, 0, req.Width, hh), "front", "FRONT"},
 			{image.Rect(0, hh, hw, req.Height), "top", "TOP"},
-			{image.Rect(hw, hh, req.Width, req.Height), "right", "RIGHT"},
+			{image.Rect(hw, hh, req.Width, req.Height), side, strings.ToUpper(side)},
 		}
 		for _, q := range quads {
 			render3DViewport(img, q.rect, meshes, q.view, false, cad.Vec3{}, cad.Vec3{})

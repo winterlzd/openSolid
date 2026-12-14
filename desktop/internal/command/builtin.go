@@ -40,19 +40,14 @@ func decodeParams[T any](raw json.RawMessage) (T, error) {
 }
 
 func resolvePlane(name string, offset float64) (cad.Plane, string, string, error) {
-	norm := strings.ToLower(strings.TrimSpace(name))
-	var p cad.Plane
-	var id, label string
-	switch norm {
-	case "", "front", "xy":
-		p, id, label = cad.PlaneXY(), "Front", "前视基准面"
-	case "top", "xz":
-		p, id, label = cad.PlaneXZ(), "Top", "上视基准面"
-	case "right", "yz":
-		p, id, label = cad.PlaneYZ(), "Right", "右视基准面"
-	default:
-		return cad.Plane{}, "", "", fmt.Errorf("未知基准面 %q（支持 Front/Top/Right）", name)
+	if strings.TrimSpace(name) == "" {
+		name = "Front"
 	}
+	std, ok := cad.StandardPlane(name)
+	if !ok {
+		return cad.Plane{}, "", "", fmt.Errorf("未知基准面 %q（支持 Front/Top/Right/Left）", name)
+	}
+	p, id, label := std.Plane, std.ID, std.Label
 	if offset != 0 {
 		p.Origin = p.Origin.Add(p.Normal().Scale(offset))
 	}
@@ -88,7 +83,7 @@ func rebuildPartState(state *State) {
 
 func registerPartCommands(r *Registry) {
 	partKinds := []DocKind{DocPart}
-	planeEnum := []any{"Front", "Top", "Right", "front", "top", "right"}
+	planeEnum := []any{"Front", "Top", "Right", "Left", "front", "top", "right", "left"}
 	unitEnum := []any{"mm", "cm", "m", "in"}
 
 	r.MustRegister(CommandSpec{
@@ -1046,7 +1041,7 @@ func execRevolve(state *State, raw json.RawMessage, op string) (*HandlerResult, 
 
 func registerSketchCommands(r *Registry) {
 	partKinds := []DocKind{DocPart}
-	planeEnum := []any{"Front", "Top", "Right", "front", "top", "right"}
+	planeEnum := []any{"Front", "Top", "Right", "Left", "front", "top", "right", "left"}
 
 	r.MustRegister(CommandSpec{
 		ID:          "sketch:new",

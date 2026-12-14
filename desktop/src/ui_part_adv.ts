@@ -1,3 +1,4 @@
+import { sideLabel, sidePlane, type StandardPlaneID } from "./standard_planes";
 import type {
   Curve3DInput,
   DraftAnalysisResult,
@@ -482,14 +483,14 @@ export function renderPartAdvFeatureFields(
         <div class="pm-seg">
           <button type="button" data-sp="Front" class="${draft.mirrorPlane === "Front" ? "on" : ""}">前视</button>
           <button type="button" data-sp="Top" class="${draft.mirrorPlane === "Top" ? "on" : ""}">上视</button>
-          <button type="button" data-sp="Right" class="${draft.mirrorPlane === "Right" ? "on" : ""}">右视</button>
+          <button type="button" data-sp="${sidePlane()}" class="${draft.mirrorPlane === sidePlane() ? "on" : ""}">${sideLabel()}</button>
         </div>
       </div>
       <div class="pm-row"><label>或剪裁草图</label><select id="adv-sketch"><option value="">（使用基准面）</option>${sketchOpts(draft.sketchId)}</select></div>
       <label class="pm-check"><input type="checkbox" id="adv-consume" ${draft.consumeCut ? "checked" : ""}/>消耗切除的实体</label>
     `));
     body.querySelectorAll<HTMLButtonElement>("[data-sp]").forEach((b) =>
-      b.addEventListener("click", () => update({ mirrorPlane: b.dataset.sp as "Front" | "Top" | "Right", sketchId: "" })));
+      b.addEventListener("click", () => update({ mirrorPlane: b.dataset.sp as StandardPlaneID, sketchId: "" })));
     body.querySelector<HTMLSelectElement>("#adv-sketch")?.addEventListener("change", (e) => update({ sketchId: (e.target as HTMLSelectElement).value }));
     body.querySelector<HTMLInputElement>("#adv-consume")?.addEventListener("change", (e) => update({ consumeCut: (e.target as HTMLInputElement).checked }));
     return true;

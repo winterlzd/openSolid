@@ -580,7 +580,7 @@ type MirrorComponentOptions struct {
 	SourceCompIDs      []string `json:"sourceCompIds"`
 	PlaneOrigin        Vec3     `json:"planeOrigin"`
 	PlaneNormal        Vec3     `json:"planeNormal"`             // or standard plane name in StandardPlane
-	StandardPlane      string   `json:"standardPlane,omitempty"` // "Front"|"Top"|"Right"
+	StandardPlane      string   `json:"standardPlane,omitempty"` // "Front"|"Top"|"Right"|"Left"
 	CreateOppositeHand bool     `json:"createOppositeHand,omitempty"`
 }
 
@@ -601,13 +601,9 @@ func MirrorComponent(asm *AssemblyDoc, opts MirrorComponentOptions) (*MirrorComp
 	origin := opts.PlaneOrigin
 	normal := opts.PlaneNormal.Unit()
 	if normal.Len() < 0.5 {
-		switch strings.ToLower(strings.TrimSpace(opts.StandardPlane)) {
-		case "front", "xy":
-			normal = V3(0, 0, 1)
-		case "top", "xz":
-			normal = V3(0, 1, 0)
-		default: // "right", "yz"
-			normal = V3(1, 0, 0)
+		normal = V3(1, 0, 0)
+		if standard, ok := StandardPlane(opts.StandardPlane); ok {
+			normal = standard.Normal()
 		}
 	}
 

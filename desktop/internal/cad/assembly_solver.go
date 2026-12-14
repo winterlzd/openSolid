@@ -589,16 +589,7 @@ func mateWorldRef(ref MateRef, pose Pose, idx int) worldRef {
 			u = ref.LocalAxis.Unit()
 		}
 		if ref.RefKind == "plane" && u.Len() < 0.5 {
-			switch string(ref.TopoID) {
-			case "Front":
-				u = V3(0, 0, 1)
-			case "Top":
-				u = V3(0, 1, 0)
-			case "Right":
-				u = V3(1, 0, 0)
-			default:
-				u = V3(0, 0, 1)
-			}
+			u = mirrorSupport(string(ref.TopoID)).Normal()
 		}
 		pl := PlaneFromNormal(Vec3{}, u)
 		return worldRef{

@@ -1,3 +1,4 @@
+import { planeName, standardPlanes } from "./standard_planes";
 import type {
   DrawingCutListTable,
   FaceRef,
@@ -282,11 +283,11 @@ export function renderWeldmentPropertyManager(
       </div>
     `;
   } else if (draft.kind === "weldmentTrim") {
-    const refPlanes = ["Front", "Top", "Right", ...(snap.refPlanes ?? []).map((rp) => rp.id)];
+    const refPlanes = [...standardPlanes(), ...(snap.refPlanes ?? []).map((rp) => rp.id)];
     const planeLabel = (id: string) => {
       if (id === "Front") return "前视基准面";
       if (id === "Top") return "上视基准面";
-      if (id === "Right") return "右视基准面";
+      if (id === "Right" || id === "Left") return planeName(id);
       return snap.refPlanes?.find((rp) => rp.id === id)?.name ?? id;
     };
     bodyHTML = `

@@ -541,7 +541,9 @@ class OpenSolidClient:
         return True, False
 
     def _update_revision_from_payload(self, payload: Any) -> None:
-        if not isinstance(payload, Mapping):
+        # A build preview's summary is from an isolated workspace. Its
+        # synthetic docId and revision must never guard the next live edit.
+        if not isinstance(payload, Mapping) or payload.get("dryRun") is True:
             return
         candidates: list[Mapping[str, Any]] = [payload]
         summary = payload.get("summary")
@@ -760,6 +762,13 @@ class OpenSolidClient:
         what: str = "summary",
         *,
         view: str | None = None,
+        at: Sequence[float] | None = None,
+        probes: Sequence[Sequence[float]] | None = None,
+        offset: float | None = None,
+        map_width: int | None = None,
+        start: int | None = None,
+        doc_id: str | None = None,
+        if_revision: int | None = None,
         id: str | None = None,
         sketch_id: str | None = None,
         feature_id: str | None = None,
@@ -791,6 +800,13 @@ class OpenSolidClient:
             {
                 "what": what,
                 "view": view,
+                "at": list(at) if at is not None else None,
+                "probes": [list(p) for p in probes] if probes is not None else None,
+                "offset": offset,
+                "mapWidth": map_width,
+                "start": start,
+                "docId": doc_id,
+                "ifRevision": if_revision,
                 "id": id,
                 "sketchId": sketch_id,
                 "featureId": feature_id,
@@ -1025,17 +1041,27 @@ class OpenSolidClient:
         ops: Sequence[Mapping[str, Any]],
         *,
         new_part: bool | None = None,
+        dry_run: bool | None = None,
+        inspect: Mapping[str, Any] | None = None,
+        doc_id: str | None = None,
         title: str | None = None,
         units: str | None = None,
         rollback_on_error: bool | None = None,
         if_revision: int | None | object = _UNSET,
         **extra: Any,
     ) -> BuildPartResult:
-        """Call ``build_part`` tool (atomic multi-op modeling batch)."""
+        """Build a part, or try the same operations with dry_run=True.
+
+        Inspect the preview's check and inspection before replaying ops
+        with **preview.commit_guard. Preview IDs are never live IDs.
+        """
         args = _drop_none(
             {
                 "ops": [dict(op) for op in ops],
                 "newPart": new_part,
+                "dryRun": dry_run,
+                "inspect": dict(inspect) if inspect is not None else None,
+                "docId": doc_id,
                 "title": title,
                 "units": units,
                 "rollbackOnError": rollback_on_error,
@@ -1125,6 +1151,13 @@ class OpenSolidClient:
         edge_topo_id: str | None = None,
         entities: Sequence[Mapping[str, Any]] | None = None,
         entity_ids: Sequence[str] | None = None,
+        entity_id: str | None = None,
+        point_index: int | None = None,
+        point: Sequence[float] | None = None,
+        delta: Sequence[float] | None = None,
+        radius: float | None = None,
+        contacts: Sequence[Mapping[str, Any]] | None = None,
+        preview: bool | None = None,
         cascade: bool | None = None,
         params: Mapping[str, Any] | None = None,
         if_revision: int | None | object = _UNSET,
@@ -1140,6 +1173,13 @@ class OpenSolidClient:
                 "edgeTopoId": edge_topo_id,
                 "entities": [dict(e) for e in entities] if entities is not None else None,
                 "entityIds": list(entity_ids) if entity_ids is not None else None,
+                "entityId": entity_id,
+                "pointIndex": point_index,
+                "point": list(point) if point is not None else None,
+                "delta": list(delta) if delta is not None else None,
+                "radius": radius,
+                "contacts": [dict(c) for c in contacts] if contacts is not None else None,
+                "preview": preview,
                 "cascade": cascade,
                 "params": dict(params) if params is not None else None,
             }

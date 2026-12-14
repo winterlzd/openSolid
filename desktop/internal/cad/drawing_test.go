@@ -454,3 +454,36 @@ func TestStandard3ViewsA3SpacingAndTitleBlockClearance(t *testing.T) {
 		}
 	}
 }
+
+func TestStandard3ViewsThirdAngleFitsBothRows(t *testing.T) {
+	asm := NewAssemblyDoc("第三角画法")
+	asm.Components = []*AssemblyComponent{
+		{ID: "base", EmbeddedPart: NewPresetPart("plate"), Pose: IdentityPose(), Fixed: true},
+		{ID: "pin", EmbeddedPart: NewPresetPart("shaft"), Pose: Pose{Pos: V3(0, 0, 12), Rot: IdentityQuat()}, Fixed: true},
+	}
+	for _, paper := range []string{"A3", "A4"} {
+		for _, includeIso := range []bool{false, true} {
+			d := NewDrawingDoc("布置", paper, "landscape")
+			sh := d.ActiveSheet()
+			sh.ProjectionMethod = "thirdAngle"
+			views := CreateStandard3Views(d, sh, "assembly", "", "", nil, asm, includeIso)
+			if paper == "A3" && sh.Scale != 1 {
+				t.Fatalf("A3 should fit this assembly at full size, got %g", sh.Scale)
+			}
+			w, h := PaperDimensions(sh.PaperSize, sh.Orientation)
+			proj := d.Rebuild(sh.ID, nil).Views
+			for i, v := range views {
+				p := proj[v.ID]
+				if p.BoundsMin.X < 25 || p.BoundsMin.Y < 10 || p.BoundsMax.X > w-10 || p.BoundsMax.Y > h-10 {
+					t.Fatalf("%s, view %d outside frame: %v...%v", paper, i, p.BoundsMin, p.BoundsMax)
+				}
+				if p.BoundsMax.X > w-190 && p.BoundsMin.Y < 72 {
+					t.Fatalf("%s, view %d intersects title or its clearance: %v...%v", paper, i, p.BoundsMin, p.BoundsMax)
+				}
+				if (i == 1 || i == 3) && p.BoundsMin.Y-proj[views[i-1].ID].BoundsMax.Y < 19.999 {
+					t.Fatalf("%s, view %d too close to lower row", paper, i)
+				}
+			}
+		}
+	}
+}

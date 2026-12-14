@@ -1482,3 +1482,22 @@ function installMinimalDomStub(): () => void {
     }
   };
 }
+
+test("provider schemas include numeric CAD checks and support read-only move trials", () => {
+  const inspect = DEFAULT_PART_MCP_TOOLS.find(t => t.name === "inspect")!;
+  const props = inspect.inputSchema.properties as Record<string, { enum?: string[] }>;
+  expect(props.what?.enum).toContain("views");
+  expect(props.what?.enum).toContain("section_view");
+  expect(Object.keys(props)).toEqual(expect.arrayContaining(["at", "probes", "mapWidth", "offset", "view"]));
+  expect(isMutatingMCPTool("sketch", { action: "move", params: { preview: true } })).toBeFalse();
+  expect(isMutatingMCPTool("sketch", { action: "move" })).toBeTrue();
+  expect(isMutatingMCPTool("sketch", { action: "move", preview: false, params: { preview: true } })).toBeTrue();
+});
+
+test("a build_part trial is excluded from automatic undo accounting", () => {
+  expect(isMutatingMCPTool("build_part", { dryRun:true, newPart:true })).toBeFalse();
+  expect(isMutatingMCPTool("build_part", { params:{dryRun:true} })).toBeFalse();
+  expect(isMutatingMCPTool("build_part", { preview:true })).toBeFalse();
+  expect(isMutatingMCPTool("build_part", { dryRun:false, params:{dryRun:true} })).toBeTrue();
+  expect(isMutatingMCPTool("build_part", {})).toBeTrue();
+});

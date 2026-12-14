@@ -30,13 +30,8 @@ func BuildRefPlane(d *Document, res *BuildResult, rp *RefPlane) error {
 			if bp := d.RefPlaneByID(rp.BaseRef); bp != nil && bp.ID != rp.ID {
 				return bp.Plane, nil
 			}
-			switch rp.BaseRef {
-			case "Front", "前视基准面":
-				return PlaneXY(), nil
-			case "Top", "上视基准面":
-				return PlaneXZ(), nil
-			case "Right", "右视基准面":
-				return PlaneYZ(), nil
+			if standard, ok := StandardPlane(rp.BaseRef); ok {
+				return standard.Plane, nil
 			}
 		}
 		return Plane{}, fmt.Errorf("找不到参考平面")
@@ -100,7 +95,7 @@ func BuildRefPlane(d *Document, res *BuildResult, rp *RefPlane) error {
 		var p2 Plane
 		if bp := d.RefPlaneByID(rp.SecondID); bp != nil {
 			p2 = bp.Plane
-		} else if rp.SecondID == "Front" || rp.SecondID == "Top" || rp.SecondID == "Right" {
+		} else if IsStandardPlaneID(rp.SecondID) {
 			p2 = mirrorSupport(rp.SecondID)
 		} else if len(rp.Points) >= 2 {
 			p2 = PlaneFromNormal(rp.Points[0], rp.Points[1])

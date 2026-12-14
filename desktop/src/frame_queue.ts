@@ -6,13 +6,27 @@ export class FrameQueue {
   private deadline?: number;
   private disposed = false;
 
-  constructor(private readonly paint: (now: number) => void) {}
+  private dirty = false;
+  private preparing = false;
+
+  constructor(
+    private readonly paint: (now: number) => void,
+    private readonly prepare?: () => void,
+  ) {}
+
+  // Process pointer input before deciding to draw. A hover that changes
+  // nothing costs no render. A preview that changes appears in this same RAF.
+  requestInput() {
+    if (!this.disposed && !this.preparing && this.frame === undefined) {
+      this.frame = window.requestAnimationFrame(this.flush);
+    }
+  }
 
   request(documentChanged = false) {
     if (this.disposed) return;
-    if (this.frame === undefined) {
-      this.frame = window.requestAnimationFrame(this.flush);
-    }
+    this.dirty = true;
+    if (this.preparing) return;
+    this.requestInput();
     if (documentChanged && this.deadline === undefined) {
       this.deadline = window.setTimeout(() => {
         if (this.frame === undefined) return;
@@ -26,7 +40,17 @@ export class FrameQueue {
     this.frame = undefined;
     window.clearTimeout(this.deadline);
     this.deadline = undefined;
-    if (!this.disposed) this.paint(now);
+    if (this.disposed) return;
+    this.preparing = true;
+    try {
+      this.prepare?.();
+    } finally {
+      this.preparing = false;
+      if (this.dirty && !this.disposed) {
+        this.dirty = false;
+        this.paint(now);
+      }
+    }
   };
 
   dispose() {

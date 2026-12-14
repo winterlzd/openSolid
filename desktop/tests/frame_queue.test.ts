@@ -82,3 +82,63 @@ test("keep invalidation from inside a draw, cancel on dispose", () => {
   expect(frames.size).toBe(0);
   expect(timers.size).toBe(0);
 });
+
+test("an input burst produces its preview in the same RAF, unchanged hovers skip drawing", () => {
+  const events: string[] = [];
+  let changed = false;
+  const q = new FrameQueue(() => events.push("paint"), () => {
+    events.push("input");
+    if (changed) { q.request(); q.request(true); }
+  });
+  q.requestInput();
+  q.requestInput();
+  frame();
+  expect(events).toEqual(["input"]);
+  changed = true;
+  q.requestInput();
+  q.requestInput();
+  frame();
+  expect(events).toEqual(["input", "input", "paint"]);
+  expect(frames.size).toBe(0);
+  expect(timers.size).toBe(0);
+  q.requestInput();
+  q.request(true);
+  expect(timers.size).toBe(1);
+  frame();
+  expect(events.slice(3)).toEqual(["input", "paint"]);
+  expect(frames.size).toBe(0);
+  expect(timers.size).toBe(0);
+});
+
+import { NavigationMotion, viewportPixelRatio } from "../src/navigation";
+
+test("navigation preserves the CSS viewport, avoids small screens and caps Retina fill", () => {
+  expect(viewportPixelRatio(1200, 700, 2, false)).toBe(2);
+  expect(viewportPixelRatio(1200, 700, 2, true)).toBeLessThanOrEqual(1.4);
+  expect(viewportPixelRatio(400, 400, 2, true)).toBe(2);
+  expect(viewportPixelRatio(1200, 700, 1, true)).toBe(1);
+  expect(viewportPixelRatio(1600, 1000, 2, false) ** 2 * 1600000).toBeCloseTo(4200000);
+  expect(viewportPixelRatio(1600, 1000, 2, true) ** 2 * 1600000).toBeCloseTo(1650000);
+  expect(viewportPixelRatio(3000, 2400, 3, true)).toBe(1);
+});
+
+test("one wheel notch stays sharp, bursts settle once on release or inactivity", () => {
+  let restored = 0;
+  const motion = new NavigationMotion(() => restored++);
+  motion.moved(0);
+  motion.moved(300);
+  expect(motion.moving).toBe(false);
+  motion.moved(310);
+  motion.moved(330);
+  expect(timers.size).toBe(1);
+  expect(motion.moving).toBe(true);
+  [...timers.values()][0]!();
+  expect(motion.moving).toBe(false);
+  expect(restored).toBe(1);
+  motion.moved(610);
+  motion.moved(630);
+  motion.end();
+  motion.end();
+  expect(timers.size).toBe(0);
+  expect(restored).toBe(2);
+});

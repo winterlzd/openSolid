@@ -1007,14 +1007,10 @@ func (d *Document) resolveMirrorPlane(f *Feature) Plane {
 
 // mirrorSupport maps the mirror feature's named plane to a sketch support.
 func mirrorSupport(name string) Plane {
-	switch name {
-	case "Top":
-		return PlaneXZ()
-	case "Right":
-		return PlaneYZ()
-	default:
-		return PlaneXY()
+	if standard, ok := StandardPlane(name); ok {
+		return standard.Plane
 	}
+	return PlaneXY()
 }
 
 // holeMesh builds the cutter for a hole wizard feature via BuildHoleWizardCutter.

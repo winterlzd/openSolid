@@ -239,12 +239,26 @@ class BuildPartResult:
     raw: dict[str, Any] = field(default_factory=dict)
 
     @property
+    def dry_run(self) -> bool:
+        return self.raw.get("dryRun") is True
+
+    @property
+    def inspection(self) -> dict[str, Any] | None:
+        return self.raw.get("inspection")
+
+    @property
+    def commit_guard(self) -> dict[str, Any] | None:
+        """Fields to replay only after validating a successful preview."""
+        guard = self.raw.get("commitGuard")
+        return dict(guard) if isinstance(guard, dict) else None
+
+    @property
     def revision(self) -> int | None:
-        return self.summary.revision if self.summary is not None else None
+        return self.summary.revision if self.summary is not None and not self.dry_run else None
 
     @property
     def doc_id(self) -> str | None:
-        return self.summary.doc_id if self.summary is not None else None
+        return self.summary.doc_id if self.summary is not None and not self.dry_run else None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> BuildPartResult:

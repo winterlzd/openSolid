@@ -186,17 +186,12 @@ func trialSketchSupport(t *docTab, id string, in SketchSupportInput) (*cad.Docum
 		sk.Support, sk.Plane = rp.Name, rp.Plane.WithProjectedWorldOrigin()
 		sk.SupportRef = &cad.SupportRef{Kind: "refPlane", ID: rp.ID}
 	case "standard":
-		switch in.ID {
-		case "Front":
-			sk.Plane, sk.Support = cad.PlaneXY(), "前视基准面"
-		case "Top":
-			sk.Plane, sk.Support = cad.PlaneXZ(), "上视基准面"
-		case "Right":
-			sk.Plane, sk.Support = cad.PlaneYZ(), "右视基准面"
-		default:
+		std, ok := cad.StandardPlane(in.ID)
+		if !ok {
 			return fail(fmt.Errorf("未知标准基准面 %q", in.ID))
 		}
-		sk.SupportRef = &cad.SupportRef{Kind: "standard", ID: in.ID}
+		sk.Plane, sk.Support = std.Plane, std.Label
+		sk.SupportRef = &cad.SupportRef{Kind: "standard", ID: std.ID}
 	default:
 		return fail(fmt.Errorf("请指定实体平面或基准面"))
 	}

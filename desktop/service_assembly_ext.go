@@ -35,7 +35,7 @@ type AssemblyFeatureInput struct {
 	Kind             string     `json:"kind"` // "extrude_cut" | "hole_series"
 	PlaneOrigin      cad.Vec3   `json:"planeOrigin"`
 	PlaneNormal      cad.Vec3   `json:"planeNormal"`
-	StandardPlane    string     `json:"standardPlane,omitempty"` // "Front" | "Top" | "Right"
+	StandardPlane    string     `json:"standardPlane,omitempty"` // "Front" | "Top" | "Right" | "Left"
 	ProfileKind      string     `json:"profileKind,omitempty"`   // "circle" | "rect" | "polygon"
 	Center           cad.Vec2   `json:"center,omitempty"`
 	Width            float64    `json:"width,omitempty"`
@@ -278,17 +278,11 @@ func (s *Solid) AddAssemblyFeature(in AssemblyFeatureInput) (Snapshot, error) {
 	if in.PlaneNormal.Len() > 0.5 {
 		pl = cad.PlaneFromNormal(in.PlaneOrigin, in.PlaneNormal.Unit())
 	} else {
-		switch strings.ToLower(strings.TrimSpace(in.StandardPlane)) {
-		case "top", "xz":
-			pl = cad.PlaneXZ()
-			pl.Origin = in.PlaneOrigin
-		case "right", "yz":
-			pl = cad.PlaneYZ()
-			pl.Origin = in.PlaneOrigin
-		default: // "front", "xy"
-			pl = cad.PlaneXY()
-			pl.Origin = in.PlaneOrigin
+		pl = cad.PlaneXY()
+		if standard, ok := cad.StandardPlane(in.StandardPlane); ok {
+			pl = standard.Plane
 		}
+		pl.Origin = in.PlaneOrigin
 	}
 
 	trial := cloneAssemblyDoc(t.asmDoc)

@@ -54,6 +54,35 @@ with OpenSolidClient() as cad:
 
 `OpenSolidClient` automatically records `docId` and `revision` from every tool response and attaches `ifRevision` to subsequent in-document mutations (plus `docId` / `revision` guards on `assembly` and `drawing` mutations). If the document was modified externally, the client raises `RevisionConflictError`. You can also pass `if_revision=...` explicitly or `if_revision=None` to skip for a single call.
 
+## Numeric views and isolated previews
+
+For a text-only session, use `?profile=text` to list seven tools. This example previews a plate and checks the material thickness before creating the new part. The server reports millimetres. The thickness and section data come from the display tessellation.
+
+```python
+from opensolid import OpenSolidClient
+
+ops = [
+    {"type": "primitive", "params": {"kind": "box", "width": 40, "height": 30, "depth": 8}},
+    {"type": "feature", "params": {"kind": "hole", "attach": "top", "diameter": 8, "through": True}},
+]
+with OpenSolidClient("http://127.0.0.1:1206/mcp?profile=text") as client:
+    trial = client.build_part(ops, new_part=True, strict=True, dry_run=True, inspect={
+        "what": "views", "view": "top", "mapWidth": 0, "probes": [[0, 0], [10, 0]],
+    })
+    if not (trial.ok and trial.check.get("valid") and trial.inspection and trial.commit_guard):
+        raise ValueError(trial.raw)
+    probes = trial.inspection["views"][0]["probes"]
+    if [p.get("totalThickness") for p in probes] != [0, 8]:
+        raise ValueError(probes)
+    client.build_part(ops, new_part=True, strict=True, **trial.commit_guard)
+    section = client.inspect("section_view", view="top", offset=4, at=[0], map_width=0)
+    print(section["views"][0]["sectionArea"])
+    for args in client.inspect()["nextInspect"]:
+        print(client.inspect(**args))
+```
+
+A preview leaves the client's active document and revision unchanged. Re-read the summary after a revision conflict. `inspect("pick", view="top", probes=[(10, 0)])` returns an optional `hit` with `primitiveParams` for a planar part face. See [the integration test](tests/live_text_client.py) for placement, paging and `sketch("move", preview=True)`. To run it in an isolated temporary workspace, use `OPEN_SOLID_E2E_SDK=1 go test -count=1 -run '^TestPythonMCPInteractions$' .` from `desktop/`.
+
 ## Quick Start: Headless CLI (`OpenSolidCLI`)
 
 ```python

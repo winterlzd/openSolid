@@ -19,6 +19,21 @@ func BuildCenterRectangle(newID func(string) string, center, corner Vec2, constr
 	p3 := V2(center.X+dx, center.Y+dy)
 	p4 := V2(center.X-dx, center.Y+dy)
 	ents, cons := buildConstrainedQuad(newID, p1, p2, p3, p4, true, construction)
+	return addRectangleDiagonals(newID, ents, cons)
+}
+
+// Build3PtCenterRectangle uses the component normal to the half-axis, just
+// like the live preview. A cursor that runs past the axis cannot skew the base.
+func Build3PtCenterRectangle(newID func(string) string, center, axis, cursor Vec2, construction bool) ([]*Entity, []*Constraint) {
+	u := axis.Sub(center)
+	n := u.Perp().Unit()
+	v := n.Scale(cursor.Sub(axis).Dot(n))
+	ents, cons := buildConstrainedQuad(newID, center.Sub(u).Sub(v), axis.Sub(v), axis.Add(v), center.Sub(u).Add(v), false, construction)
+	return addRectangleDiagonals(newID, ents, cons)
+}
+
+func addRectangleDiagonals(newID func(string) string, ents []*Entity, cons []*Constraint) ([]*Entity, []*Constraint) {
+	p1, p2, p3, p4 := ents[0].Pts[0], ents[1].Pts[0], ents[2].Pts[0], ents[3].Pts[0]
 	d1 := &Entity{ID: newID("e"), Kind: EntityCenterline, Pts: []Vec2{p1, p3}, Construction: true}
 	d2 := &Entity{ID: newID("e"), Kind: EntityCenterline, Pts: []Vec2{p2, p4}, Construction: true}
 	ents = append(ents, d1, d2)
@@ -161,7 +176,9 @@ func BuildArcSlot(newID func(string) string, center, startPt, endPt Vec2, width 
 	spine := &Entity{ID: newID("e"), Kind: EntityArc, Pts: []Vec2{center, startPt, endOnArc}, CW: cw, Construction: true}
 
 	ents := []*Entity{outerArc, capEnd, innerArc, capStart, spine}
-	// 4 corner coincidences + concentricity already fix each cap's radius to (R_out - R_in)/2 to first order.
+	// Tangency at all four shared endpoints keeps both caps semicircular.
+	// The concentric spine starts at the first cap center. Parallel chords
+	// give it the same sweep without a redundant second radial equality.
 	cons := []*Constraint{
 		{ID: newID("k"), Kind: Concentric, Refs: []string{outerArc.ID, innerArc.ID}, Driving: true},
 		{ID: newID("k"), Kind: Concentric, Refs: []string{outerArc.ID, spine.ID}, Driving: true},
@@ -169,6 +186,12 @@ func BuildArcSlot(newID func(string) string, center, startPt, endPt Vec2, width 
 		{ID: newID("k"), Kind: Coincident, A: PointRef{capStart.ID, 1}, B: PointRef{innerArc.ID, 2}, Driving: true},
 		{ID: newID("k"), Kind: Coincident, A: PointRef{innerArc.ID, 1}, B: PointRef{capEnd.ID, 2}, Driving: true},
 		{ID: newID("k"), Kind: Coincident, A: PointRef{capEnd.ID, 1}, B: PointRef{outerArc.ID, 2}, Driving: true},
+		{ID: newID("k"), Kind: Tangent, Refs: []string{outerArc.ID, capEnd.ID}, Driving: true},
+		{ID: newID("k"), Kind: Tangent, Refs: []string{innerArc.ID, capEnd.ID}, Driving: true},
+		{ID: newID("k"), Kind: Tangent, Refs: []string{innerArc.ID, capStart.ID}, Driving: true},
+		{ID: newID("k"), Kind: Tangent, Refs: []string{outerArc.ID, capStart.ID}, Driving: true},
+		{ID: newID("k"), Kind: Coincident, A: PointRef{spine.ID, 1}, B: PointRef{capStart.ID, 0}, Driving: true},
+		{ID: newID("k"), Kind: Parallel, Refs: []string{outerArc.ID, spine.ID}, Driving: true},
 	}
 	return ents, cons
 }

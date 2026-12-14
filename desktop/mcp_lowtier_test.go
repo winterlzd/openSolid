@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -534,6 +535,93 @@ func TestMCPLowTierToolProfilesPromptAndSnapshotTriad(t *testing.T) {
 	if !hasRed || !hasGreen || !hasBlue {
 		t.Fatalf("right view snapshot lost perpendicular +X red dot or in-plane Y/Z axes (R=%v G=%v B=%v)", hasRed, hasGreen, hasBlue)
 	}
+	t.Run("text client can replay inspection suggestions without an image", func(t *testing.T) {
+		type obj = map[string]any
+		textID, _ := postProfile("/mcp?profile=text", "", "initialize", obj{"protocolVersion": mcp.LatestProtocolVersion})
+		textClient := &mcpTestClient{t: t, baseURL: "http://" + srv.Addr(), sessionID: textID, nextID: 2}
+		textClient.notify("notifications/initialized", obj{})
+		result := textClient.rpc("tools/list", obj{}).Result
+		var tools struct {
+			Tools []mcp.Tool `json:"tools"`
+		}
+		if err := json.Unmarshal(result, &tools); err != nil || len(tools.Tools) != 7 || len(result) > 6500 {
+			t.Fatalf("text profile tool count=%d size=%d error=%v", len(tools.Tools), len(result), err)
+		}
+		t.Logf("text profile tools/list %d bytes", len(result))
+		for _, tool := range tools.Tools {
+			if tool.Name == "inspect" {
+				if strings.Contains(string(result), `"snapshot"`) {
+					t.Fatal("text profile offered an image")
+				}
+				props := tool.InputSchema["properties"].(obj)
+				for _, key := range []string{"what", "view", "offset", "probes", "at", "mapWidth", "ifRevision", "docId", "start", "featureId", "sketchId", "planarOnly"} {
+					if props[key] == nil {
+						t.Fatal(key)
+					}
+				}
+			}
+		}
+		textClient.mustTool("workspace", obj{"action": "new", "docKind": "part"})
+		buildPlateInActivePart(t, svc, 12)
+		unchangedSketch(t, svc, func() {
+			summary := textClient.mustTool("inspect", obj{"what": "summary"})
+			if summary["bodyCount"] != 1.0 || summary["features"] != nil || summary["sketches"] != nil {
+				t.Fatal("text client should get counts first", summary)
+			}
+			next := summary["nextInspect"].([]any)
+			if len(next) != 3 {
+				t.Fatal(next)
+			}
+			for _, call := range next {
+				res := textClient.mustTool("inspect", call.(obj))
+				if res["docId"] != summary["docId"] || res["revision"] != summary["revision"] {
+					t.Fatal("unguarded summary follow-up", res)
+				}
+				if sketches, ok := res["sketches"].([]any); ok && sketches[0].(obj)["entities"] != nil {
+					t.Fatal("sketch list should not expand entities", res)
+				}
+			}
+			base := textClient.mustTool("inspect", obj{"what": "views", "bodyIndex": 0})
+			calls, ok := base["nextInspect"].([]any)
+			if !ok || len(calls) != 2 {
+				t.Fatal(base)
+			}
+			for _, raw := range calls {
+				args := raw.(obj)
+				if args["ifRevision"] != base["revision"] || args["docId"] != base["docId"] || args["bodyIndex"] != 0.0 {
+					t.Fatal(args)
+				}
+				res := textClient.mustTool("inspect", args)
+				view := res["views"].([]any)[0].(obj)
+				if res["nextInspect"] != nil || view["map"] != nil {
+					t.Fatal("expanding follow-up", res)
+				}
+				switch args["what"] {
+				case "views":
+					if view["view"] != "front" || view["probes"].([]any)[0].(obj)["totalThickness"] != 0.0 {
+						t.Fatal(view)
+					}
+				case "section_view":
+					// 80 mm plate, 20 mm cylindrical void, 12 mm thick. The
+					// section is taken on tessellated geometry (sagitta at -X).
+					const ideal = (80 - 20) * 12
+					spans := view["rows"].([]any)[0].(obj)["materialU"].([]any)
+					if view["view"] != "top" || view["loopCount"] != 2.0 ||
+						math.Abs(num(view, "sectionArea")-ideal) > ideal*0.0005 ||
+						len(spans) != 2 || math.Abs(spans[0].([]any)[1].(float64)+10) > 0.02 ||
+						math.Abs(spans[1].([]any)[0].(float64)-10) > 0.02 {
+						t.Fatal(view)
+					}
+				default:
+					t.Fatal(args)
+				}
+			}
+		})
+		if next := c.mustTool("inspect", obj{"what": "views"})["nextInspect"]; next != nil {
+			t.Fatal("profile leaked to other sessions")
+		}
+	})
+
 }
 
 func TestMCPLowTierReviewRegressions(t *testing.T) {
@@ -854,4 +942,50 @@ func containsSubstr(list []string, sub string) bool {
 		}
 	}
 	return false
+}
+
+func TestMCPTextWorkflowFromGuide(t *testing.T) {
+	type obj = map[string]any
+	doc, err := os.ReadFile("MCP.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, src, found := strings.Cut(string(doc), "<!-- text-workflow -->")
+	_, src, lang := strings.Cut(src, "```json")
+	src, _, closed := strings.Cut(src, "```")
+	if !found || !lang || !closed {
+		t.Fatal("missing text-workflow JSON in MCP.md")
+	}
+	var args obj
+	if err := json.Unmarshal([]byte(src), &args); err != nil {
+		t.Fatal(err)
+	}
+	s := newSolid()
+	c := referenceClient(t, s)
+	before := s.State()
+	preview := c.mustTool("build_part", args)
+	if preview["committed"] != false || preview["ok"] != true || preview["check"].(obj)["valid"] != true || s.State().Revision != before.Revision {
+		t.Fatal(preview)
+	}
+	view := preview["inspection"].(obj)["views"].([]any)[0].(obj)
+	probes := view["probes"].([]any)
+	if len(probes) != 2 || probes[0].(obj)["totalThickness"] != 0.0 || probes[1].(obj)["totalThickness"] != 8.0 {
+		t.Fatal(probes)
+	}
+	delete(args, "dryRun")
+	delete(args, "inspect")
+	for k, v := range preview["commitGuard"].(obj) {
+		args[k] = v
+	}
+	c.mustTool("build_part", args)
+	section := c.mustTool("inspect", obj{"what": "section_view", "view": "top", "offset": 4, "at": []int{0}})
+	cut := section["views"].([]any)[0].(obj)
+	if cut["loopCount"] != 2.0 || math.Abs(num(cut, "sectionArea")-(40*30-16*math.Pi)) > 1 {
+		t.Fatal(cut)
+	}
+	result := c.mustTool("inspect", obj{"what": "pick", "view": "top", "probes": [][]int{{10, 0}}})
+	hit := result["views"].([]any)[0].(obj)["probes"].([]any)[0].(obj)["hit"].(obj)
+	if hit["primitiveParams"] == nil {
+		t.Fatal(hit)
+	}
 }

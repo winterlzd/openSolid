@@ -255,7 +255,7 @@ func (d *Document) refreshFeatureReferences(f *Feature, res *BuildResult) error 
 			}
 		} else {
 			switch f.MirrorPlane {
-			case "", "Front", "Top", "Right":
+			case "", "Front", "Top", "Right", "Left":
 			default:
 				if d.RefPlaneByID(f.MirrorPlane) == nil || res.PlaneErrors[f.MirrorPlane] != "" {
 					return fmt.Errorf("基准面 %s 失效", f.MirrorPlane)

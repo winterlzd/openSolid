@@ -1,3 +1,4 @@
+import { sidePlane, standardPlanes } from "./standard_planes";
 import type { BodyView, FeatureInput, Snapshot } from "./mygo";
 import { escapeHTML, fromUserUnit, planeName, unitLabel, type FeatureDraft, type FeaturePanelHandlers, type UnitSystem } from "./ui";
 
@@ -48,7 +49,7 @@ export function surfaceDraft(snap: Snapshot, cmd: string, selected: string[]): P
     if (selectedId && !canThicken(snap,selectedId)) throw new Error("所选曲面没有可加厚的解析截面");
     return {...base, sourceFeature:selectedId ?? snap.surfaces?.find(s=>canThicken(snap,s.featureId))?.featureId, thickness:2};
   }
-  if (kind === "surfaceTrim") return {...base, sourceFeature:(sheet ?? snap.surfaces?.at(-1))?.featureId, trimPlane:plane ?? "Right", trimOffset:0};
+  if (kind === "surfaceTrim") return {...base, sourceFeature:(sheet ?? snap.surfaces?.at(-1))?.featureId, trimPlane:plane ?? sidePlane(), trimOffset:0};
   if (kind === "surfaceExtrude") return {...base, sketchId:ids[0], depth:20, endCondition:"blind"};
   return {...base, profileSketchIds:ids.slice(0,Math.min(16,Math.max(2,picked.length)))};
 }
@@ -163,7 +164,7 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
         <p class="pm-note">第一侧沿闭环外侧或开放链右侧。支持直线与相切圆弧拉伸、同轴圆截面直纹放样。加厚后将消耗源曲面。</p>`);
 
     } else area.innerHTML = group("剪裁工具",source + `<div class="pm-row"><label for="sf-plane">基准面</label><select id="sf-plane">
-        ${["Front","Top","Right"].map(k=>option(k,planeName(k),pl)).join("")}
+        ${standardPlanes().map(k=>option(k,planeName(k),pl)).join("")}
         ${(snap.refPlanes ?? []).map(p=>option(p.id,p.name,pl)).join("")}</select></div>
       ${field("trimOffset","偏移",d.trimOffset ?? 0)}${reverse("保留法向负侧")}
       <p class="pm-note">也可在视口选择曲面和基准面。偏移沿基准面法向，剪裁后保留一侧，不封口。</p>`);

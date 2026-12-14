@@ -157,7 +157,7 @@ func (s *Solid) AddDrawingSheet(name, paperSize, orientation string, scale float
 		Orientation:      strings.TrimSpace(orientation),
 		Scale:            scale,
 		Standard:         "GB",
-		ProjectionMethod: "firstAngle",
+		ProjectionMethod: s.ws.projectionMethod(),
 		TitleBlock: cad.TitleBlock{
 			Title:            t.drwDoc.Title,
 			DrawingNo:        fmt.Sprintf("OS-%03d", len(t.drwDoc.Sheets)+1),
@@ -166,7 +166,7 @@ func (s *Solid) AddDrawingSheet(name, paperSize, orientation string, scale float
 			Date:             time.Now().UTC().Format("2006-01-02"),
 			Revision:         "A",
 			Standard:         "GB",
-			ProjectionMethod: "firstAngle",
+			ProjectionMethod: s.ws.projectionMethod(),
 		},
 		Views:       []*cad.DrawingView{},
 		BOMTables:   []*cad.BOMTable{},

@@ -138,7 +138,7 @@ export interface AssemblyFeatureInput {
   kind: string;
   planeOrigin: Vec3;
   planeNormal: Vec3;
-  /** "Front" | "Top" | "Right" */
+  /** "Front" | "Top" | "Right" | "Left" */
   standardPlane?: string;
   /** "circle" | "rect" | "polygon" */
   profileKind?: string;
@@ -1474,6 +1474,13 @@ export type Entity3DKind = "3d_line" | "3d_arc" | "3d_spline" | "3d_point" | "3d
 
 /** EntityInput describes a sketch entity the page asks the kernel to create. */
 export interface EntityInput {
+  dimensions?: string[];
+  /** Compound tools submit construction geometry and external snaps as one edit. */
+  mode?: string;
+  square?: boolean;
+  anchors?: SketchAnchor[];
+  docId?: string;
+  sketchId?: string;
   kind: string;
   pts: Vec2[];
   radius: number;
@@ -2274,7 +2281,7 @@ export type MateKind = "coincident" | "concentric" | "parallel" | "perpendicular
 export interface MateRef {
   /** resolved face/edge class, retained when the source is lost */
   sourceClass?: string;
-  /** "" = assembly ref ("Front"|"Top"|"Right"|"Origin") */
+  /** "" = assembly ref ("Front"|"Top"|"Right"|"Left"|"Origin") */
   componentId: string;
   /** relative leaf path inside sub-assembly ("/" levels, ":" pattern) */
   subPath?: string;
@@ -2384,7 +2391,7 @@ export interface MirrorComponentOptions {
   planeOrigin: Vec3;
   /** or standard plane name in StandardPlane */
   planeNormal: Vec3;
-  /** "Front"|"Top"|"Right" */
+  /** "Front"|"Top"|"Right"|"Left" */
   standardPlane?: string;
   createOppositeHand?: boolean;
 }
@@ -2667,7 +2674,7 @@ export interface RefPlaneInput {
   name: string;
   /** "offset"|"angle"|"midplane"|"threePoint"|"normal" */
   kind?: string;
-  /** "Front", "Top", "Right", or refPlaneId */
+  /** "Front", "Top", "Right", "Left", or refPlaneId */
   base: string;
   baseFace?: FaceRef;
   secondId?: string;
@@ -2889,6 +2896,17 @@ export interface Sketch3DView {
   message: string;
 }
 
+/**
+ * SketchAnchor names an input point, not an ID guessed from a future snapshot.
+ * A compound tool and its contacts must occupy one undo frame.
+ */
+export interface SketchAnchor {
+  point: number;
+  kind: string;
+  targetEntity?: string;
+  targetPoint?: number;
+}
+
 /** SketchBlockDef is a reusable rigid block definition stored on a Document. */
 export interface SketchBlockDef {
   id: string;
@@ -2958,6 +2976,23 @@ export interface SketchCornerInput {
 export interface SketchCornerPreview {
   blend: Entity | null;
   vertex: Vec2;
+}
+
+/**
+ * SketchMoveInput describes an absolute drag relative to the indicated revision.
+ * A preview never modifies the document. The final drop is one undo operation.
+ */
+export interface SketchMoveInput {
+  docId: string;
+  sketchId: string;
+  revision: number;
+  entityId: string;
+  mode: string;
+  pointIndex: number;
+  target: Vec2;
+  delta: Vec2;
+  radius: number;
+  contacts?: RelationInput[];
 }
 
 /** SketchSupportInput describes a plane or face support for starting a sketch. */
@@ -3164,7 +3199,7 @@ export interface StructuralProfileSpec {
 export interface SupportRef {
   /** "standard" | "refPlane" | "refFrame" | "face" */
   kind: string;
-  /** "Front"|"Top"|"Right" or RefPlane.ID / RefFrame.ID */
+  /** "Front"|"Top"|"Right"|"Left" or RefPlane.ID / RefFrame.ID */
   id: string;
   face?: FaceRef;
 }
@@ -3313,7 +3348,7 @@ export interface WeldmentFeature {
   toolBodyIdxs?: number[];
   /** bounding planar faces */
   toolFaces?: FaceRef[];
-  /** "Front"|"Top"|"Right"|refPlaneId */
+  /** "Front"|"Top"|"Right"|"Left"|refPlaneId */
   toolPlane?: string;
   /** extend member to reach bounding plane/body */
   allowExtension?: boolean;
@@ -3582,7 +3617,7 @@ export const Solid = {
   beginComponentDrag: bind<[string], void>("Solid.BeginComponentDrag", (compID: string) => [compID]),
   /**
    * BeginSketch starts a new sketch on one of the three standard planes
-   * ("Front", "Top", "Right") or a created reference plane ID.
+   * ("Front", "Top", "Right", "Left") or a created reference plane ID.
    */
   beginSketch: bind<[string], Snapshot>("Solid.BeginSketch", (plane: string) => [plane]),
   /** BeginSketch3D creates a new 3D sketch and enters 3D sketch editing mode. */
@@ -3633,6 +3668,8 @@ export const Solid = {
   clearMaterial: bind<[string], Snapshot>("Solid.ClearMaterial", (bodyID: string) => [bodyID]),
   /** CloseTab closes the specified tab; if it was the last open tab, a fresh empty Part tab opens. */
   closeTab: bind<[string], Snapshot>("Solid.CloseTab", (docID: string) => [docID]),
+  /** CommitSketchMove applies a validated move and optional endpoint contact together. */
+  commitSketchMove: bind<[SketchMoveInput], Snapshot>("Solid.CommitSketchMove", (in_: SketchMoveInput) => [in_]),
   /**
    * Configure evaluates the complete table outside the workspace lock. Prevent
    * a late result from replacing a newer edit, even after switching documents.
@@ -3913,6 +3950,11 @@ export const Solid = {
   previewModelItems: bind<[string, string, string, number], ModelItemView[]>("Solid.PreviewModelItems", (viewID: string, modelID: string, docID: string, revision: number) => [viewID, modelID, docID, revision]),
   previewSketchCorner: bind<[SketchCornerInput], SketchCornerPreview>("Solid.PreviewSketchCorner", (in_: SketchCornerInput) => [in_]),
   /**
+   * PreviewSketchMove solves only the active sketch. It does not serialize the
+   * document, re-solve unrelated profiles, notify listeners or consume a revision.
+   */
+  previewSketchMove: bind<[SketchMoveInput], SketchView>("Solid.PreviewSketchMove", (in_: SketchMoveInput) => [in_]),
+  /**
    * PreviewSketchRepair previews a set of constraint removals and dimension
    * mode changes. Pass an empty list to inspect the current sketch.
    */
@@ -4022,6 +4064,11 @@ export const Solid = {
   setEntityPoints3D: bind<[string, Vec3[]], Snapshot>("Solid.SetEntityPoints3D", (id: string, pts: Vec3[]) => [id, pts]),
   /** SetExplodeFactor smoothly updates the explode slider factor [0, 1] with BodiesOmitted: true. */
   setExplodeFactor: bind<[number], Snapshot>("Solid.SetExplodeFactor", (factor: number) => [factor]),
+  /**
+   * SetGBViews synchronizes the desktop preference with native commands, new
+   * sheets and MCP. It does not open, modify, or rebuild a document.
+   */
+  setGBViews: bind<[boolean], void>("Solid.SetGBViews", (enabled: boolean) => [enabled]),
   /**
    * SetMaterial assigns a standard material to the entire part (bodyID=="") or a specific body,
    * updating default visual appearance and automatic MassProperties density.

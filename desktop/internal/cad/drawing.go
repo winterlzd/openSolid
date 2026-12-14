@@ -694,9 +694,15 @@ func CreateStandard3Views(
 	// so large models do not overflow the border or collide with the title block.
 	if len(sheet.Views) == 0 && math.Abs(sheet.Scale-1.0) < 1e-6 {
 		if dx, dy, dz, ok := sourceModelExtent(embPart, embAsm); ok {
-			if fitted := fitStandard3ViewScale(dx, dy, dz, w, h, frontPos, topPos, sidePos, isoPos, isThird, includeIso); fitted < 0.999 {
+			fitted := fitStandard3ViewScale(dx, dy, dz, w, h, frontPos, topPos, sidePos, isoPos, isThird, includeIso)
+			if fitted < 0.999 {
 				sheet.Scale = fitted
 				sheet.TitleBlock.Scale = FormatScaleLabel(fitted)
+			}
+			if isThird {
+				low, high, _ := thirdAngleRows(dx, dy, dz, h, fitted, includeIso)
+				frontPos.Y, sidePos.Y = low, low
+				topPos.Y, isoPos.Y = high, high
 			}
 		}
 	}
@@ -785,6 +791,21 @@ func sourceModelExtent(embPart *Document, embAsm *AssemblyDoc) (dx, dy, dz float
 	return dx, dy, dz, true
 }
 
+// In third-angle projection the isometric view shares the upper row with
+// the top view. Use its projected height as well, so the layout doesn't
+// reduce the scale just because the old fixed top row was too high.
+func thirdAngleRows(dx, dy, dz, paperH, scale float64, includeIso bool) (low, high float64, fits bool) {
+	const bottom = 10 + 56 + 10 // frame, title block, label clearance
+	const gap = 20
+	top := paperH - 18
+	lowerH, upperH := dy*scale, dz*scale
+	if includeIso {
+		upperH = math.Max(upperH, (dy*2+dx+dz)*scale/math.Sqrt(6))
+	}
+	spare := (top - bottom - lowerH - upperH - gap) / 3
+	return bottom + lowerH/2 + spare, top - upperH/2 - spare, spare >= 0
+}
+
 func fitStandard3ViewScale(
 	dx, dy, dz float64,
 	sheetW, sheetH float64,
@@ -802,10 +823,7 @@ func fitStandard3ViewScale(
 			return false
 		}
 		if isThird {
-			if topPos.Y+th/2 > sheetH-16 || frontPos.Y-fh/2 < 20 {
-				return false
-			}
-			if topPos.Y-th/2-(frontPos.Y+fh/2) < 18 {
+			if _, _, ok := thirdAngleRows(dx, dy, dz, sheetH, s, includeIso); !ok {
 				return false
 			}
 		} else {
@@ -825,11 +843,7 @@ func fitStandard3ViewScale(
 			if isoPos.X-isoW/2 < math.Max(frontPos.X+fw/2, topPos.X+tw/2)+10 {
 				return false
 			}
-			if isThird {
-				if isoPos.Y+isoH/2 > sheetH-16 || isoPos.Y-isoH/2-(sidePos.Y+sh/2) < 16 {
-					return false
-				}
-			} else {
+			if !isThird {
 				// Keep Iso cleanly above the 56 mm GB title block (y=10..66) + label clearance.
 				if isoPos.Y-isoH/2 < 72 || sidePos.Y-sh/2-(isoPos.Y+isoH/2) < 16 {
 					return false

@@ -1,3 +1,7 @@
+import type { LineSettings } from "./sketch_size";
+import { quickSnapNames, type QuickSnap } from "./sketch_snaps";
+import { gbViewsEnabled } from "./settings";
+import { planeName, sideLabel, sidePlane, sideView, standardPlanes, type StandardPlaneID } from "./standard_planes";
 import { coplanar, regionPatch, selectedCells } from "./extrude_regions";
 import { renderPipeFields } from "./ui_pipe";
 import { isSurfaceTool, renderSurfaceFields, surfaceUnavailable } from "./ui_surface";
@@ -506,6 +510,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
             { id: "sketch:rect", label: "边角矩形", icon: "rect", hint: "R" },
             { id: "sketch:rectCenter", label: "中心矩形", icon: "rectCenter" },
             { id: "sketch:rect3pt", label: "3点边角矩形", icon: "rect3pt" },
+            { id: "sketch:threePtCenterRect", label: "3点中心矩形", icon: "rect3pt" },
             { id: "sketch:parallelogram", label: "平行四边形", icon: "parallelogram" },
           ],
         },
@@ -754,7 +759,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
         {
           stack: [
             { id: "view:top", label: "上视", icon: "plane", size: "small", hint: "Ctrl+5" },
-            { id: "view:right", label: "右视", icon: "plane", size: "small", hint: "Ctrl+4" },
+            { get id() { return "view:" + sideView(); }, get label() { return sideLabel(); }, icon: "plane", size: "small", hint: "Ctrl+4" },
           ],
         },
       ],
@@ -1330,7 +1335,8 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
       hideAllPopups();
       btn.classList.add("open");
       const r = btn.getBoundingClientRect();
-      const items = m.items.map((it) => {
+      const items = m.items.filter(it => !gbViewsEnabled() || it.id !== "view:left").map((it) => {
+        if (it.id === "view:right") return { ...it, id: "view:" + sideView(), label: sideLabel() };
         if (it.id === "openStepAssembly" && !latestTopBar.snapshot.exactAvailable) {
           return { ...it, disabled: true, reason: "此安装未包含 OCCT 精确几何组件" };
         }
@@ -1406,7 +1412,7 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
     }
   }
 
-  for (const b of document.querySelectorAll<HTMLButtonElement>("#qat [data-command], #tb-help[data-command]")) {
+  for (const b of document.querySelectorAll<HTMLButtonElement>("#qat [data-command], .tb-right [data-command]")) {
     b.addEventListener("click", () => {
       if (!b.disabled && b.dataset.command) onCommand(b.dataset.command);
     });
@@ -1692,9 +1698,16 @@ function isCommandActive(spec: CommandSpec, opts: UIOptions): boolean {
   return false;
 }
 
+// Keep the last sketch variant without keeping its active highlight.
+const sketchFlyoutChoice = new Map<string,string>();
+
 function makeLargeCmdBtn(spec: CommandSpec, opts: UIOptions, onCommand?: (id: string) => void): HTMLElement {
   const { disabled, reason } = resolveCommandDisabled(spec, opts);
-  const variant = activeFlyoutVariant(spec, opts);
+  let variant = activeFlyoutVariant(spec, opts);
+  if (spec.flyout && ["sketch:line","sketch:circle","sketch:arc","sketch:rect","sketch:slot"].includes(spec.id)) {
+    if (variant) sketchFlyoutChoice.set(spec.id,variant.id);
+    else variant = spec.flyout.find(f=>f.id===sketchFlyoutChoice.get(spec.id)) ?? null;
+  }
   const active = isCommandActive(spec, opts);
   const effectiveId = variant?.id ?? spec.id;
   const effectiveIcon = variant?.icon ?? spec.icon;
@@ -1711,7 +1724,8 @@ function makeLargeCmdBtn(spec: CommandSpec, opts: UIOptions, onCommand?: (id: st
   b.className = `cmd ${active ? "active" : ""}`;
   if (disabled) b.disabled = true;
   b.dataset.command = effectiveId;
-  b.title = disabled ? `${effectiveLabel} — ${reason ?? "尚未实现"}` : spec.hint ? `${effectiveLabel} (${spec.hint})` : effectiveLabel;
+  const tip = variant ? variant.hint : spec.hint;
+  b.title = disabled ? `${effectiveLabel} — ${reason ?? "尚未实现"}` : tip ? `${effectiveLabel} (${tip})` : effectiveLabel;
   b.innerHTML = `${icon(effectiveIcon)}<span>${escapeHTML(effectiveLabel)}</span>`;
   wrap.appendChild(b);
 
@@ -1913,7 +1927,7 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
   }
 
   // 3. Standard Planes & Origin
-  for (const plane of ["Front", "Top", "Right"]) {
+  for (const plane of standardPlanes()) {
     const label = planeName(plane);
     if (filter && !label.toLowerCase().includes(filter)) continue;
     addTreeNode(root, {
@@ -2550,12 +2564,7 @@ function featureIconName(kind: string, op?: string): string {
   return "body";
 }
 
-export function planeName(key: string): string {
-  if (key === "Front") return "前视基准面";
-  if (key === "Top") return "上视基准面";
-  if (key === "Right") return "右视基准面";
-  return key;
-}
+export { planeName };
 
 // ---- Secondary Manager Panels (Config / DimXpert / Display) ----------------
 
@@ -2850,11 +2859,8 @@ function makeGroupBox(id: string, title: string, bodyHTML: string): HTMLElement 
   return grp;
 }
 
-export interface SketchToolOptions {
-  rectMode?: "corner" | "center" | "threePt" | "parallelogram";
-  circleMode?: "center" | "threePt";
-  arcMode?: "center" | "tangent" | "threePt";
-  slotMode?: "straight" | "center" | "arc";
+export interface SketchToolOptions extends LineSettings {
+  slotFixedWidth?: boolean;
   slotWidth?: number;
   polygonSides?: number;
   polygonInscribed?: boolean;
@@ -2868,6 +2874,10 @@ export interface SketchToolOptions {
 }
 
 export interface SketchPanelHandlers {
+  quickSnaps?: {
+    mode: QuickSnap | null; locked: boolean;
+    set(mode: QuickSnap | null, locked: boolean): void;
+  };
   firstCornerSide?: string | null;
   restoreCorner?(blend: string): void;
   projectionPick?: string;
@@ -2892,6 +2902,39 @@ export interface SketchPanelHandlers {
   updateToolOptions?(patch: Partial<SketchToolOptions>): void;
   activeTool?: string;
   units?: UnitSystem;
+}
+
+export function syncQuickSnapControls(mode: QuickSnap | null, locked: boolean, container: ParentNode = document) {
+  const details = container.querySelector<HTMLDetailsElement>(".sk-quick-snaps");
+  if (!details) return;
+  const badge = details.querySelector<HTMLElement>("summary span")!;
+  badge.textContent = mode ? quickSnapNames[mode] + (locked ? " · 连续" : " · 单次") : "自动";
+  for (const button of details.querySelectorAll<HTMLButtonElement>("button")) {
+    const active = button.dataset.snap === mode;
+    button.setAttribute("aria-pressed",String(active));
+    button.classList.toggle("locked",active && locked);
+  }
+}
+
+function makeQuickSnaps(snaps: NonNullable<SketchPanelHandlers["quickSnaps"]>) {
+  const details = document.createElement("details");
+  details.className = "sk-quick-snaps";
+  details.open = !!snaps.mode;
+  details.innerHTML = `<summary>快速捕捉 <span></span></summary><div role="toolbar" aria-label="快速捕捉"></div>
+    <p class="pm-note">单击仅用于当前图元，双击连续使用。再次单击取消。</p>`;
+  const toolbar = details.querySelector("div")!;
+  for (const id of Object.keys(quickSnapNames) as QuickSnap[]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.snap = id;
+    button.textContent = quickSnapNames[id];
+    button.addEventListener("click", e => {
+      const toggleOff = button.getAttribute("aria-pressed") === "true" && e.detail < 2;
+      snaps.set(toggleOff ? null : id,e.detail >= 2);
+    });
+    toolbar.appendChild(button);
+  }
+  return details;
 }
 
 export function renderSketchPanel(
@@ -2965,6 +3008,11 @@ export function renderSketchPanel(
     const gTool = makeGroupBox("sk-tool", `工具参数 (${toolDisplayName(handlers.activeTool ?? "")})`, toolOptsHtml);
     body.appendChild(gTool);
     bindSketchToolOptionEvents(gTool, handlers, units);
+  }
+
+  if (handlers.quickSnaps) {
+    body.appendChild(makeQuickSnaps(handlers.quickSnaps));
+    syncQuickSnapControls(handlers.quickSnaps.mode,handlers.quickSnaps.locked,body);
   }
 
   const generatedRelations = new Set(sk.corners?.flatMap((corner) => corner.relations));
@@ -3206,7 +3254,7 @@ export function renderSketchPanel(
 
 function toolDisplayName(tool: string): string {
   const names: Record<string, string> = {
-    rect: "矩形", rectCenter: "中心矩形", rect3pt: "3点矩形", parallelogram: "平行四边形",
+    rect: "矩形", rectCenter: "中心矩形", rect3pt: "3点边角矩形", threePtCenterRect: "3点中心矩形", parallelogram: "平行四边形",
     circle: "圆", circle3pt: "周边圆", arc: "圆弧", arcTangent: "切线弧", arc3pt: "3点圆弧",
     slot: "直槽口", slotCenter: "中心槽口", slotArc: "圆弧槽口", slotCenterArc: "中心点圆弧槽口", // port-sketch3d
     polygon: "多边形", offset: "等距实体", fillet: "草图圆角", chamfer: "草图倒角",
@@ -3219,15 +3267,23 @@ function toolDisplayName(tool: string): string {
 
 function buildSketchToolOptionsHTML(tool: string, opts: SketchToolOptions, units: UnitSystem): string {
   const u = unitLabel(units);
-  if (tool.startsWith("rect") || tool === "parallelogram") {
-    const m = opts.rectMode ?? (tool === "rectCenter" ? "center" : tool === "rect3pt" ? "threePt" : tool === "parallelogram" ? "parallelogram" : "corner");
-    return `
-      <div class="pm-seg">
-        <button type="button" data-rect-mode="corner" class="${m === "corner" ? "on" : ""}">边角</button>
-        <button type="button" data-rect-mode="center" class="${m === "center" ? "on" : ""}">中心</button>
-        <button type="button" data-rect-mode="threePt" class="${m === "threePt" ? "on" : ""}">3点</button>
-      </div>
-      <label class="pm-check"><input type="checkbox" id="tool-constr" ${opts.construction ? "checked" : ""}/>作为构造线</label>`;
+  const construction = `<label class="pm-check"><input type="checkbox" id="tool-constr" ${opts.construction ? "checked" : ""}/>作为构造线</label>`;
+  const modes = (entries: Record<string, string>) => `<div class="pm-seg">${Object.entries(entries).map(
+    ([id,label]) => `<button type="button" data-sketch-mode="${id}" class="${id === tool ? "on" : ""}" aria-pressed="${id === tool}">${label}</button>`
+  ).join("")}</div>`;
+  const steps: Record<string,string> = {
+    rect: "角点 → 对角点", rectCenter: "中心 → 角点", rect3pt: "起点 → 边长和方向 → 高度",
+    threePtCenterRect: "中心 → 第一条边的中点 → 角点", parallelogram: "第一角点 → 第二角点 → 第三角点",
+    slot: "起点 → 终点", slotCenter: "中心 → 端点", slotArc: "起点 → 终点 → 弧上点", slotCenterArc: "圆心 → 起点 → 终点",
+    arc: "圆心 → 起点 → 终点，移动鼠标指定旋转方向", arcTangent: "已有圆弧或直线的端点 → 终点", arc3pt: "起点 → 终点 → 弧上点",
+    circle: "圆心 → 圆周点", circle3pt: "依次指定圆周上的三个点",
+    midpointLine: "中点 → 端点，两端关于中点对称", centerline: "起点 → 终点，双击结束链",
+    line: "单击连续绘制，拖动绘制单段。双击结束链，Esc 退出。按 A 切换切线弧，Ctrl 暂停自动关系。",
+  };
+  if (tool.startsWith("rect") || tool === "threePtCenterRect" || tool === "parallelogram") {
+    return modes({ rect:"边角", rectCenter:"中心", parallelogram:"平行四边形" }) +
+      modes({ rect3pt:"3点边角", threePtCenterRect:"3点中心" }) +
+      `<p class="pm-note">${steps[tool]}${tool === "parallelogram" ? "" : "。按住 Shift 绘制正方形"}</p>` + construction;
   }
   if (tool === "polygon") {
     const sides = opts.polygonSides ?? 6;
@@ -3241,7 +3297,11 @@ function buildSketchToolOptionsHTML(tool: string, opts: SketchToolOptions, units
   }
   if (tool.startsWith("slot")) {
     const w = toUserUnit(opts.slotWidth ?? 10, units);
-    return `<div class="pm-row"><label>槽宽</label><input type="number" id="tool-slot-w" min="0.1" step="1" value="${w}"/><span class="unit">${u}</span></div>`;
+    return modes({ slot:"直槽口", slotCenter:"中心直槽口" }) +
+      modes({ slotArc:"3点圆弧", slotCenterArc:"中心点圆弧" }) +
+      `<p class="pm-note">${steps[tool]}${opts.slotFixedWidth ? "" : " → 槽宽"}</p>
+      <label class="pm-check"><input type="checkbox" id="tool-slot-fixed" ${opts.slotFixedWidth ? "checked" : ""}/>使用指定槽宽</label>
+      <div class="pm-row"><label for="tool-slot-w">槽宽</label><input type="number" id="tool-slot-w" min="0" step="any" value="${Number(w.toPrecision(8))}"/><span class="unit">${u}</span></div>` + construction;
   }
   if (tool === "offset") {
     const d = toUserUnit(opts.offsetDistance ?? 5, units);
@@ -3263,18 +3323,58 @@ function buildSketchToolOptionsHTML(tool: string, opts: SketchToolOptions, units
       <div class="pm-row"><label for="tool-cha-d">${equal ? "倒角距离" : "距离 1"}</label><input type="number" id="tool-cha-d" min="0.01" step="0.5" value="${d}"/><span class="unit">${u}</span></div>
       ${equal ? "" : `<div class="pm-row"><label for="tool-cha-d2">距离 2</label><input type="number" id="tool-cha-d2" min="0.01" step="0.5" value="${second}"/><span class="unit">${u}</span></div>`}`;
   }
-  if (tool === "line" || tool === "circle" || tool === "circle3pt" || tool.startsWith("arc")) {
-    return `<label class="pm-check"><input type="checkbox" id="tool-constr" ${opts.construction ? "checked" : ""}/>作为构造线</label>`;
+  if (steps[tool]) {
+    const group = tool.startsWith("arc") ? modes({ arc:"圆心", arcTangent:"相切", arc3pt:"3点" })
+      : tool.startsWith("circle") ? modes({ circle:"圆心", circle3pt:"周边" })
+      : modes({ line:"直线", centerline:"中心线", midpointLine:"中点线" });
+    let orientation = "";
+    if (["line","centerline","midpointLine"].includes(tool)) {
+      const mode = opts.lineOrientation ?? "free";
+      const length = opts.lineLength ? toUserUnit(opts.lineLength,units) : "";
+      orientation = `<div class="pm-row"><label for="tool-line-mode">方向</label>
+        <select id="tool-line-mode">${Object.entries({free:"按绘制方向",horizontal:"水平",vertical:"竖直",angle:"指定角度"})
+          .map(([key,label])=>`<option value="${key}" ${mode===key?"selected":""}>${label}</option>`).join("")}</select></div>`;
+      if (mode!=="free") {
+        orientation += `<div class="pm-row"><label for="tool-line-length">长度</label>
+          <input id="tool-line-length" type="number" min="0" step="any" placeholder="随指针" value="${length}"><span class="unit">${u}</span></div>`;
+        if (mode==="angle") orientation += `<div class="pm-row"><label for="tool-line-angle">角度</label>
+          <input id="tool-line-angle" type="number" min="-360" max="360" step="any" value="${opts.lineAngle ?? 45}"><span class="unit">°</span></div>`;
+        orientation += `<label class="pm-check"><input id="tool-line-dim" type="checkbox" ${opts.lineDimensions?"checked":""}/>添加尺寸</label>`;
+      }
+    }
+    return group + `<p class="pm-note">${steps[tool]}</p>` + orientation + (tool === "centerline" ? "" : construction);
   }
   return "";
 }
 
 function bindSketchToolOptionEvents(container: HTMLElement, handlers: SketchPanelHandlers, units: UnitSystem) {
-  container.querySelectorAll<HTMLButtonElement>("[data-rect-mode]").forEach((b) => {
-    b.addEventListener("click", () => handlers.updateToolOptions?.({ rectMode: b.dataset.rectMode as SketchToolOptions["rectMode"] }));
+  container.querySelectorAll<HTMLButtonElement>("[data-sketch-mode]").forEach(b => {
+    b.addEventListener("click", () => {
+      if (!b.classList.contains("on")) handlers.setTool?.(b.dataset.sketchMode!);
+    });
   });
   container.querySelectorAll<HTMLButtonElement>("[data-poly-ins]").forEach((b) => {
     b.addEventListener("click", () => handlers.updateToolOptions?.({ polygonInscribed: b.dataset.polyIns === "1" }));
+  });
+  container.querySelector<HTMLSelectElement>("#tool-line-mode")?.addEventListener("change", e => {
+    const lineOrientation = (e.target as HTMLSelectElement).value as LineSettings["lineOrientation"];
+    handlers.updateToolOptions?.({lineOrientation});
+  });
+  container.querySelector<HTMLInputElement>("#tool-line-length")?.addEventListener("change", e => {
+    const input = e.target as HTMLInputElement;
+    const v = fromUserUnit(input.valueAsNumber,units);
+    if (input.value==="") handlers.updateToolOptions?.({lineLength:undefined});
+    else if (Number.isFinite(v) && v>1e-6) handlers.updateToolOptions?.({lineLength:v});
+    else input.value = input.defaultValue;
+  });
+  container.querySelector<HTMLInputElement>("#tool-line-angle")?.addEventListener("change", e => {
+    const input = e.target as HTMLInputElement;
+    const v = input.valueAsNumber;
+    if (Number.isFinite(v) && Math.abs(v)<=360) handlers.updateToolOptions?.({lineAngle:v});
+    else input.value = input.defaultValue;
+  });
+  container.querySelector<HTMLInputElement>("#tool-line-dim")?.addEventListener("change", e => {
+    handlers.updateToolOptions?.({lineDimensions:(e.target as HTMLInputElement).checked});
   });
   container.querySelector<HTMLInputElement>("#tool-constr")?.addEventListener("change", (e) => {
     handlers.updateToolOptions?.({ construction: (e.target as HTMLInputElement).checked });
@@ -3282,8 +3382,14 @@ function bindSketchToolOptionEvents(container: HTMLElement, handlers: SketchPane
   container.querySelector<HTMLInputElement>("#tool-poly-sides")?.addEventListener("change", (e) => {
     handlers.updateToolOptions?.({ polygonSides: Math.max(3, Math.min(40, Number((e.target as HTMLInputElement).value))) });
   });
+  container.querySelector<HTMLInputElement>("#tool-slot-fixed")?.addEventListener("change", (e) => {
+    handlers.updateToolOptions?.({ slotFixedWidth: (e.target as HTMLInputElement).checked });
+  });
   container.querySelector<HTMLInputElement>("#tool-slot-w")?.addEventListener("change", (e) => {
-    handlers.updateToolOptions?.({ slotWidth: fromUserUnit(Number((e.target as HTMLInputElement).value), units) });
+    const input = e.target as HTMLInputElement;
+    const slotWidth = fromUserUnit(input.valueAsNumber, units);
+    if (Number.isFinite(slotWidth) && slotWidth > 1e-6) handlers.updateToolOptions?.({ slotWidth, slotFixedWidth: true });
+    else input.value = input.defaultValue;
   });
   container.querySelector<HTMLInputElement>("#tool-off-d")?.addEventListener("change", (e) => {
     handlers.updateToolOptions?.({ offsetDistance: fromUserUnit(Number((e.target as HTMLInputElement).value), units) });
@@ -3464,7 +3570,7 @@ export interface FeatureDraft extends PartAdvDraftFields { // port-part-adv
   faces: FaceRef[];
   pathSketchId: string;
   secondSketchId: string;
-  mirrorPlane: "Front" | "Top" | "Right";
+  mirrorPlane: StandardPlaneID;
   merge: boolean;
   scaleFactor: number;
   // Extended SolidWorks Wave 2 parameters (all optional with safe defaults)
@@ -3985,7 +4091,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
         <div class="pm-seg">
           <button type="button" data-mirror="Front" class="${draft.mirrorPlane === "Front" ? "on" : ""}">前视</button>
           <button type="button" data-mirror="Top" class="${draft.mirrorPlane === "Top" ? "on" : ""}">上视</button>
-          <button type="button" data-mirror="Right" class="${draft.mirrorPlane === "Right" ? "on" : ""}">右视</button>
+          <button type="button" data-mirror="${sidePlane()}" class="${draft.mirrorPlane === sidePlane() ? "on" : ""}">${sideLabel()}</button>
         </div>
       </div>
       <label class="pm-check"><input type="checkbox" id="f-merge" ${draft.merge ? "checked" : ""}/>合并实体</label>
@@ -4150,7 +4256,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     b.addEventListener("click", () => handlers.update({ axis: b.dataset.axis as "x" | "y" | "z", axisEntityId: "" }));
   });
   body.querySelectorAll<HTMLButtonElement>("[data-mirror]").forEach((b) => {
-    b.addEventListener("click", () => handlers.update({ mirrorPlane: b.dataset.mirror as "Front" | "Top" | "Right" }));
+    b.addEventListener("click", () => handlers.update({ mirrorPlane: b.dataset.mirror as StandardPlaneID }));
   });
   const applyHoleSpec = (standard: string, size: string, holeTypeRaw: string): Partial<FeatureDraft> => {
     const ht = normalizeHoleLookupType(holeTypeRaw);
@@ -4193,7 +4299,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   });
 }
 
-export function renderPlanePickPanel(host: HTMLElement, onPickPlane: (plane: "Front" | "Top" | "Right") => void, onCancel: () => void, relink = false) {
+export function renderPlanePickPanel(host: HTMLElement, onPickPlane: (plane: StandardPlaneID) => void, onCancel: () => void, relink = false) {
   host.replaceChildren();
   const wrap = document.createElement("div");
   wrap.className = "property";
@@ -4209,13 +4315,13 @@ export function renderPlanePickPanel(host: HTMLElement, onPickPlane: (plane: "Fr
       <div class="pm-quick-planes">
         <button type="button" data-p="Front">${icon("plane")}<span>前视基准面 (XY)</span></button>
         <button type="button" data-p="Top">${icon("plane")}<span>上视基准面 (XZ)</span></button>
-        <button type="button" data-p="Right">${icon("plane")}<span>右视基准面 (YZ)</span></button>
+        <button type="button" data-p="${sidePlane()}">${icon("plane")}<span>${planeName(sidePlane())} (YZ)</span></button>
       </div>
     </div>`;
   host.appendChild(wrap);
   wrap.querySelector("#pm-cancel")!.addEventListener("click", onCancel);
   wrap.querySelectorAll<HTMLButtonElement>("[data-p]").forEach((b) => {
-    b.addEventListener("click", () => onPickPlane(b.dataset.p as "Front" | "Top" | "Right"));
+    b.addEventListener("click", () => onPickPlane(b.dataset.p as StandardPlaneID));
   });
 }
 
@@ -4424,7 +4530,7 @@ export function renderSectionPanel(
         <div class="pm-seg">
           <button type="button" data-sp="Front" class="${state.plane === "Front" ? "on" : ""}">前视</button>
           <button type="button" data-sp="Top" class="${state.plane === "Top" ? "on" : ""}">上视</button>
-          <button type="button" data-sp="Right" class="${state.plane === "Right" ? "on" : ""}">右视</button>
+          ${gbViewsEnabled() ? "" : `<button type="button" data-sp="Right" class="${state.plane === "Right" ? "on" : ""}">右视</button>`}
           <button type="button" data-sp="Left" class="${state.plane === "Left" ? "on" : ""}">左视</button>
         </div>
       </div>
@@ -4555,8 +4661,8 @@ export function renderHeadsUpToolbar(
     { separator: true },
     { id: "view:front", label: "前视", icon: "plane", shortcut: "Ctrl+1" },
     { id: "view:back", label: "后视", icon: "plane", shortcut: "Ctrl+2" },
-    { id: "view:left", label: "左视", icon: "plane", shortcut: "Ctrl+3" },
-    { id: "view:right", label: "右视", icon: "plane", shortcut: "Ctrl+4" },
+    ...(gbViewsEnabled() ? [] : [{ id: "view:left", label: "左视", icon: "plane", shortcut: "Ctrl+3" }]),
+    { id: "view:" + sideView(), label: sideLabel(), icon: "plane", shortcut: "Ctrl+4" },
     { id: "view:top", label: "上视", icon: "plane", shortcut: "Ctrl+5" },
     { id: "view:bottom", label: "下视", icon: "plane", shortcut: "Ctrl+6" },
     { id: "view:iso", label: "等轴测", icon: "viewOrient", shortcut: "Ctrl+7" },
@@ -4728,6 +4834,7 @@ export interface InlineDimensionOpts {
   x: number;
   y: number;
   isAngle?: boolean;
+  axisAngle?: boolean;
   allowFlip?: boolean;
 }
 
@@ -4788,7 +4895,7 @@ export function showInlineDimensionInput(opts: InlineDimensionOpts): Promise<{ v
 
     const commit = () => {
       const v = Number(input.value);
-      if (Number.isFinite(v) && v > 0) finish({ value: v, flip: flipped });
+      if (input.value!=="" && Number.isFinite(v) && (opts.axisAngle ? Math.abs(v)<=360 : v>0)) finish({ value: v, flip: flipped });
       else finish(null);
     };
 
@@ -4910,10 +5017,10 @@ export function showViewOrientationPopup(opts: {
   const views: { id: string; label: string; icon: string; key: string }[] = [
     { id: "view:front", label: "前视", icon: "plane", key: "Ctrl+1" },
     { id: "view:top", label: "上视", icon: "plane", key: "Ctrl+5" },
-    { id: "view:right", label: "右视", icon: "plane", key: "Ctrl+4" },
+    { id: "view:" + sideView(), label: sideLabel(), icon: "plane", key: "Ctrl+4" },
     { id: "view:back", label: "后视", icon: "plane", key: "Ctrl+2" },
     { id: "view:bottom", label: "下视", icon: "plane", key: "Ctrl+6" },
-    { id: "view:left", label: "左视", icon: "plane", key: "Ctrl+3" },
+    ...(gbViewsEnabled() ? [] : [{ id: "view:left", label: "左视", icon: "plane", key: "Ctrl+3" }]),
     { id: "view:iso", label: "等轴测", icon: "viewOrient", key: "Ctrl+7" },
     { id: "view:normalTo", label: "正视于", icon: "normalTo", key: "Ctrl+8" },
     { id: "view:fit", label: "适合窗口", icon: "viewFit", key: "F" },
@@ -5101,7 +5208,7 @@ export function renderTaskPane(
           <button type="button" class="tp-view-btn" data-cmd="view:front">${icon("plane")}前视</button>
           <button type="button" class="tp-view-btn" data-cmd="view:back">${icon("plane")}后视</button>
           <button type="button" class="tp-view-btn" data-cmd="view:left">${icon("plane")}左视</button>
-          <button type="button" class="tp-view-btn" data-cmd="view:right">${icon("plane")}右视</button>
+          ${gbViewsEnabled() ? "" : `<button type="button" class="tp-view-btn" data-cmd="view:right">${icon("plane")}右视</button>`}
           <button type="button" class="tp-view-btn" data-cmd="view:top">${icon("plane")}上视</button>
           <button type="button" class="tp-view-btn" data-cmd="view:bottom">${icon("plane")}下视</button>
           <button type="button" class="tp-view-btn" data-cmd="view:iso">${icon("viewOrient")}等轴测</button>
@@ -5133,7 +5240,7 @@ export function renderTaskPane(
         <h4>快速建模起手式</h4>
         <button type="button" class="tp-view-btn" data-cmd="sketch:Front">${icon("sketch")}在前视基准面建草图</button>
         <button type="button" class="tp-view-btn" data-cmd="sketch:Top">${icon("sketch")}在上视基准面建草图</button>
-        <button type="button" class="tp-view-btn" data-cmd="sketch:Right">${icon("sketch")}在右视基准面建草图</button>
+        <button type="button" class="tp-view-btn" data-cmd="sketch:${sidePlane()}">${icon("sketch")}在${planeName(sidePlane())}建草图</button>
       </div>`;
   } else if (state.activeTab === "explorer") {
     body.innerHTML = `

@@ -126,9 +126,6 @@ func trialSketchDimension(doc *cad.Document, sk *cad.Sketch, id string, value fl
 	if sk == nil {
 		return nil, empty, "", fmt.Errorf("请先开始或编辑草图")
 	}
-	if value <= 0 || math.IsNaN(value) || math.IsInf(value, 0) {
-		return nil, empty, "", fmt.Errorf("尺寸值必须为大于 0 的有限数")
-	}
 	trial := sk.Clone()
 	for _, c := range trial.Constraints {
 		if c.ID != id {
@@ -138,6 +135,14 @@ func trialSketchDimension(doc *cad.Document, sk *cad.Sketch, id string, value fl
 		case cad.Distance, cad.Radius, cad.Diameter, cad.AngleRel, cad.ArcLength:
 		default:
 			return nil, empty, "", fmt.Errorf("所选关系不是尺寸")
+		}
+		if c.AxisAngle() {
+			if math.IsNaN(value) || math.Abs(value) > 360 {
+				return nil, empty, "", fmt.Errorf("请输入 -360° 到 360° 的方向角")
+			}
+			value = math.Mod(value+360, 360)
+		} else if value <= 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+			return nil, empty, "", fmt.Errorf("尺寸值必须为大于 0 的有限数")
 		}
 		if !c.Driving {
 			return nil, empty, "", fmt.Errorf("参考尺寸由几何体决定，不能直接修改")

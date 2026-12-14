@@ -38,11 +38,11 @@ func newMCPServer(svc *Solid) *mcp.Server {
 	})
 	srv.SetInstructions(
 		"openSolid parametric 3D CAD MCP (mm default, Y-up). " +
-			"Planes (u,v)/normal: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X. " +
-			"Primitive box: width=u, height=v, depth=normal; cylinder/cone/prism/tube accept depth or height. " +
+			"Planes (u,v)/normal: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X, left=(+Z,+Y)/-X. " +
+			"Default primitive plane=top. Box width=u, height=v, depth=normal; cylinder/cone/prism/tube accept depth or height. " +
 			"Workflow: model step-by-step with create_primitive, create_feature, and sketch so every step updates the live GUI; " +
-			"visually verify with inspect(what=snapshot, view=iso|front|top|right|multi|section) and check geometry via inspect(what=check|mass|faces|edges). " +
-			"Use build_part only for small atomic multi-op transactions (ops: primitive|feature|sketch|configure|ref_geom|pmi|manage_feature; refs: $last, $1..$n, $pt1/$cs1/$ra1/$rp1). " +
+			"Verify with inspect(what=views) for numeric front/top/side. Use what=section_view view=front offset=mm to slice, or what=pick view=top params={probes:[[0,0]]} for face and thickness. See what=schema kind=views. Use what=snapshot view=multi for images and what=check|mass|faces|edges. " +
+			"Use build_part for small atomic batches. Try dryRun:true with inspect:{what:views} before committing (ops: primitive|feature|sketch|configure|ref_geom|pmi|manage_feature; refs: $last, $1..$n, $pt1/$cs1/$ra1/$rp1). " +
 			"Extra tool options are accepted top-level or inside params. " +
 			"Inline profiles: rect, circle, polygon, slot, ellipse, spline {points,closed}, chain {segments:[line,arc,spline,polyline],holes}. " +
 			"Features: extrude/revolve/sweep/pipe/loft/boundary/hole/fillet/chamfer/shell/draft/rib/pattern/mirror/body ops, " +
@@ -155,7 +155,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Tabs, files, units, undo/redo, configure.",
+		Description: "Documents and history.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -176,13 +176,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "Model, topology, schema, eval, snapshot.",
+		Description: "Text views/section_view/pick or snapshot.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"what"},
 			"properties": map[string]any{
-				"what":       map[string]any{"enum": []string{"summary", "snapshot", "schema", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "sketches3d", "mass", "check", "measure", "section", "hole_standards", "curves", "materials", "draft_analysis", "cut_list", "weldment_profiles"}},
+				"what":       map[string]any{"enum": []string{"summary", "views", "section_view", "pick", "snapshot", "schema", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "sketches3d", "mass", "check", "measure", "section", "hole_standards", "curves", "materials", "draft_analysis", "cut_list", "weldment_profiles"}},
 				"kind":       strT,
 				"view":       strT,
 				"id":         strT,
@@ -192,6 +192,7 @@ func (a *mcpAdapter) registerTools() {
 				"bodyIndex":  intT,
 				"planarOnly": boolT,
 				"normal":     vecT,
+				"offset":     numT,
 				"origin":     vecT,
 				"density":    numT,
 				"angle":      numT,
@@ -263,15 +264,16 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Description: "Atomic ops [{type,params}]. strict rejects empty cuts/detached merges.",
+		Description: "Atomic [{type,params}]. inspect needs dryRun.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"ops"},
 			"properties": map[string]any{
-				"newPart":         boolT,
-				"title":           strT,
-				"units":           map[string]any{"enum": []string{"mm", "cm", "m", "in"}},
+				"newPart": boolT,
+				"title":   strT,
+				"units":   map[string]any{"enum": []string{"mm", "cm", "m", "in"}},
+				"dryRun":  boolT, "inspect": objT,
 				"rollbackOnError": boolT,
 				"strict":          boolT,
 				"ops":             objArr,
@@ -322,13 +324,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
-		Description: "Sketch. add_entities accepts inferred[] per entity.",
+		Description: "add_entities: inferred[], anchors[].",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":     map[string]any{"enum": []string{"begin", "edit", "reattach", "check_profile", "toggle_construction", "convert", "rebind", "detach", "finish", "cancel", "delete", "add_entities", "add_relation", "add_dimension", "update_dimension", "diagnose", "repair", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities", "add_text", "split", "dynamic_mirror", "transform", "block", "fully_define", "sketch3d"}},
+				"action":     map[string]any{"enum": []string{"begin", "edit", "reattach", "check_profile", "toggle_construction", "convert", "rebind", "detach", "finish", "cancel", "delete", "add_entities", "move", "add_relation", "add_dimension", "update_dimension", "diagnose", "repair", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities", "add_text", "split", "dynamic_mirror", "transform", "block", "fully_define", "sketch3d"}},
 				"sketchId":   strT,
 				"plane":      strT,
 				"faceTopoId": strT,
@@ -336,7 +338,7 @@ func (a *mcpAdapter) registerTools() {
 				"entities":   objArr,
 				"entityIds":  strArr,
 				"cascade":    boolT,
-				"relation":   map[string]any{"type": "object", "description": "Axis: refs or a/b. Snap: requireTouch, snapTolerance. Deduplicated."},
+				"relation":   map[string]any{"type": "object", "description": "Axis refs or a/b. Snap requireTouch, snapTolerance."},
 				"dimension":  map[string]any{"type": "object", "description": "Arc: radius, diameter, arcLength."},
 				"params":     objT,
 			},
@@ -361,7 +363,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "assembly",
-		Description: "Assembly components, toolbox, mates, eval.",
+		Description: "Components and mates.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -384,7 +386,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "drawing",
-		Description: "2D views, dims, GD&T, BOM, welds, tables.",
+		Description: "Views, GD&T, BOM.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -462,12 +464,13 @@ func (a *mcpAdapter) registerPrompts() {
 	}, func(_ context.Context, args map[string]string) (*mcp.PromptResult, error) {
 		goal := strings.TrimSpace(args["goal"])
 		text := "Model step-by-step in openSolid (mm units, Y-up right-handed planes):\n" +
-			"- Plane 2D axes (u,v)->world & extrude normal: Front=(+X,+Y)/+Z, Top=(+X,-Z)/+Y, Right=(-Z,+Y)/+X.\n" +
+			"- Plane 2D axes (u,v)->world & extrude normal: Front=(+X,+Y)/+Z, Top=(+X,-Z)/+Y, Right=(-Z,+Y)/+X, Left=(+Z,+Y)/-X.\n" +
 			"- Prefer semantic attach:\"top\"|\"front\"|{\"face\":\"top\",\"featureId\":\"$last\"} (auto-flips cuts inward) or world coordinates (box: worldCenter+size3 or min+max; cylinder/tube/cone: from+to) instead of manual plane offset math.\n" +
 			"- Use box.cornerRadius for rounded plates, and hole.boltCircle / hole.rectGrid for hole patterns.\n" +
 			"- Check deltaVolume, size, and warnings after each call; if unsure of parameters, call inspect(what=\"schema\", kind=\"...\").\n" +
 			"- For complex parts, split into 2-3 small stages (base -> cuts/holes -> fillets/chamfers) instead of one huge build_part.\n" +
-			"- Visually verify at major milestones with inspect(what=\"snapshot\", view=\"multi\", width=640, height=480, quality=70) and inspect(what=\"check\").\n" +
+			"- Verify geometry with inspect(what=check). For text-only models start with inspect(what=views), then request a planar slice or depth probes at the projected centers of suspected holes. Inspect the rows, not just the sampled map.\n" +
+			`  {"what":"section_view","view":"front","params":{"at":[0,5]}} or {"what":"views","view":"top","params":{"probes":[[0,0],[10,0]]}}. Use inspect(what=schema,kind=views) for axes. Vision models can request inspect(what=snapshot,view=multi).` + "\n" +
 			"Example build_part arguments (rounded plate, boss and six through holes):\n" +
 			`{"newPart":true,"strict":true,"ops":[{"type":"primitive","params":{"kind":"box","width":100,"height":80,"depth":12,"cornerRadius":8}},{"type":"primitive","params":{"kind":"cylinder","attach":"top","radius":22,"depth":18}},{"type":"feature","params":{"kind":"hole","attach":"top","diameter":6,"boltCircle":{"diameter":66,"count":6},"through":true}}]}`
 		if goal != "" {
@@ -681,15 +684,17 @@ func (a *mcpAdapter) compactActiveDoc() map[string]any {
 func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 	t := a.svc.ws.activeTab()
 	out := map[string]any{
-		"docId":    t.id,
-		"docType":  string(t.kind),
-		"title":    t.title(),
-		"path":     t.path,
-		"units":    t.units(),
-		"revision": t.rev,
-		"dirty":    t.dirty,
-		"canUndo":  len(t.undo) > 0,
-		"canRedo":  len(t.redo) > 0,
+		"sideView":           strings.ToLower(a.svc.ws.sidePlane()),
+		"newSheetProjection": a.svc.ws.projectionMethod(),
+		"docId":              t.id,
+		"docType":            string(t.kind),
+		"title":              t.title(),
+		"path":               t.path,
+		"units":              t.units(),
+		"revision":           t.rev,
+		"dirty":              t.dirty,
+		"canUndo":            len(t.undo) > 0,
+		"canRedo":            len(t.redo) > 0,
 	}
 	switch t.kind {
 	case DocKindPart:

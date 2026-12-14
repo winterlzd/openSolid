@@ -4424,6 +4424,20 @@ func TestMCPVisualSnapshotCapture(t *testing.T) {
 		t.Fatalf("expected view=multi in meta, got %+v", multiMeta)
 	}
 	t.Logf("Multi 2x2 JPEG 800x600 snapshot: %d bytes", len(multiBytes))
+	if str(multiMeta, "sideView") != "right" {
+		t.Fatal(multiMeta)
+	}
+	_, _, rightBefore, _ := callSnapshot(map[string]any{"what": "snapshot", "view": "right"})
+	svc.SetGBViews(true)
+	_, _, gbBytes, gbMeta := callSnapshot(map[string]any{"what": "snapshot", "view": "quad"})
+	_, _, rightAfter, rightMeta := callSnapshot(map[string]any{"what": "snapshot", "view": "right"})
+	svc.SetGBViews(false)
+	if str(gbMeta, "sideView") != "left" || bytes.Equal(multiBytes, gbBytes) {
+		t.Fatalf("multi screenshot did not follow the standard side preference: %+v", gbMeta)
+	}
+	if str(rightMeta, "view") != "right" || !bytes.Equal(rightBefore, rightAfter) {
+		t.Fatal("an explicit right view must preserve the requested basis")
+	}
 
 	// 3. Section view snapshot
 	_, secImg, secBytes, _ := callSnapshot(map[string]any{"what": "snapshot", "view": "section", "normal": []float64{0, 0, 1}})
@@ -4640,4 +4654,536 @@ func TestMCPCompoundLineSnap(t *testing.T) {
 	if len(info["inferredIds"].([]any)) != 3 {
 		t.Fatal(info)
 	}
+}
+
+func TestMCPNumericProjections(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	if _, bad, msg := c.callTool("inspect", obj{"what": "views"}); !bad || !strings.Contains(msg, "solid") {
+		t.Fatal("empty document", msg)
+	}
+	buildPlateInActivePart(t, s, 12)
+	get := func(args obj) obj {
+		t.Helper()
+		data, bad, text := c.callTool("inspect", args)
+		if bad {
+			t.Fatal(text)
+		}
+		if len(text) > 3600 || strings.Contains(text, "data:image") || strings.Contains(text, "\"triangles\":") || strings.Contains(text, "\"verts\":") {
+			t.Fatalf("unexpected projection payload %d: %s", len(text), text)
+		}
+		t.Logf("inspect(%v) %d bytes", args, len(text))
+		if data["units"] != "mm" || data["docId"] != s.State().DocID || int(num(data, "revision")) != s.State().Revision {
+			t.Fatal(data)
+		}
+		return data
+	}
+	unchangedSketch(t, s, func() {
+		def := get(obj{"what": "views"})
+		views := def["views"].([]any)
+		if len(views) != 3 || views[2].(obj)["view"] != "right" || def["projectionMethod"] != "thirdAngle" {
+			t.Fatal(def)
+		}
+		front := views[0].(obj)
+		if front["view"] != "front" || num(front, "circleCount") != 1 || num(front["circles"].([]any)[0].(obj), "diameter") != 20 {
+			t.Fatalf("rim missing %+v", front)
+		}
+		if top := views[1].(obj); top["view"] != "top" || top["modelMin"].([]any)[1] != -12.0 || len(top["map"].([]any)) == 0 {
+			t.Fatal(top)
+		}
+		q := obj{"what": "views", "view": "front", "params": obj{"mapWidth": 0, "probes": [][]float64{{0, 0}, {24, 15}}}}
+		one := get(q)["views"].([]any)[0].(obj)
+		probes := one["probes"].([]any)
+		if one["map"] != nil || len(probes[0].(obj)["materialDepth"].([]any)) != 0 || num(probes[1].(obj), "totalThickness") != 12 {
+			t.Fatal(one)
+		}
+		section := get(obj{"what": "section_view", "at": []float64{0, 15}})["views"].([]any)[0].(obj)
+		if num(section, "offset") != 6 || num(section, "loopCount") != 2 || math.Abs(num(section, "sectionArea")-(80*60-100*math.Pi)) > 1 ||
+			section["loops"].([]any)[1].(obj)["hole"] != true || len(section["rows"].([]any)[0].(obj)["materialU"].([]any)) != 2 {
+			t.Fatal(section)
+		}
+		empty := get(obj{"what": "section_view", "normal": []int{0, 0, 2}, "origin": []int{90, 30, 14}})["views"].([]any)[0].(obj)
+		if empty["empty"] != true || empty["offset"] != 14.0 {
+			t.Fatal(empty)
+		}
+		limited := get(obj{"what": "section", "view": "front", "limit": 1, "bodyIndex": 0})["views"].([]any)[0].(obj)
+		if limited["truncated"] != true || len(limited["loops"].([]any)) != 1 || limited["loopCount"] != 2.0 || limited["sectionArea"] != section["sectionArea"] {
+			t.Fatal(limited)
+		}
+		for _, badArgs := range []obj{
+			{"what": "section_view", "view": "multi"}, {"what": "views", "view": "multi", "normal": []int{0, 1, 0}},
+			{"what": "views", "bodyIndex": 4}, {"what": "views", "view": "iso"}, {"what": "views", "at": []float64{1}},
+			{"what": "section_view", "normal": []int{0, 0, 0}}, {"what": "section_view", "view": "top", "normal": []int{1, 0, 0}},
+			{"what": "section_view", "offset": 0, "origin": []int{1, 0, 0}}, {"what": "views", "mapWidth": 10000}, {"what": "views", "ifRevision": 0},
+		} {
+			if _, bad, msg := c.callTool("inspect", badArgs); !bad || msg == "" {
+				t.Fatal(badArgs, msg)
+			}
+		}
+		for _, kind := range []string{"views", "section_view"} {
+			sch := c.mustTool("inspect", obj{"what": "schema", "kind": kind})
+			var ex obj
+			if err := json.Unmarshal([]byte(str(sch, "example")), &ex); err != nil {
+				t.Fatal(err)
+			}
+			get(ex)
+		}
+		s.SetGBViews(true)
+		gb := get(obj{"what": "views"})
+		side := gb["views"].([]any)[2].(obj)
+		if side["view"] != "left" || gb["projectionMethod"] != "firstAngle" || side["modelMax"].([]any)[0] != 12.0 {
+			t.Fatal(gb)
+		}
+		if got := get(obj{"what": "views", "view": "right"})["views"].([]any)[0].(obj)["view"]; got != "right" {
+			t.Fatal(got)
+		}
+		if c.mustTool("inspect", obj{"what": "state"})["sideView"] != "left" {
+			t.Fatal("missing side preference")
+		}
+	})
+}
+
+func TestMCPProjectionAssemblyAndSavedDirection(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	s.SetGBViews(true)
+	box := c.mustTool("create_primitive", obj{"kind": "box", "plane": "left", "width": 20, "height": 30, "depth": 10, "center": []int{15, 20}})
+	bounds := box["bounds"].(obj)
+	if bounds["min"].([]any)[0] != -10.0 || bounds["max"].([]any)[2] != 25.0 {
+		t.Fatal(box)
+	}
+	c.mustTool("assembly", obj{"action": "create_from_parts", "partDocIds": []string{str(box, "docId")}})
+	c.mustTool("assembly", obj{"action": "insert", "presetKind": "shaft", "pos": []float64{100, 0, 0}})
+	all := c.mustTool("inspect", obj{"what": "views", "view": "side"})
+	if all["docType"] != "assembly" || num(all, "bodyCount") < 2 || all["componentByBody"] == nil {
+		t.Fatal(all)
+	}
+	pick := c.mustTool("inspect", obj{"what": "pick", "view": "side", "bodyIndex": 0, "probes": [][]float64{{14, 21}}})
+	hit := pick["views"].([]any)[0].(obj)["probes"].([]any)[0].(obj)["hit"].(obj)
+	if hit["componentId"] == nil || hit["faceTopoId"] == nil || hit["primitiveParams"] != nil || hit["point"].([]any)[0] != -10.0 {
+		t.Fatal("assembly hit", hit)
+	}
+	first := c.mustTool("inspect", obj{"what": "section_view", "view": "side", "bodyIndex": 0})
+	if v := first["views"].([]any)[0].(obj); v["view"] != "left" || v["sectionArea"] != 600.0 {
+		t.Fatal(v)
+	}
+	c.mustTool("drawing", obj{"action": "create_from_doc", "sourceDocId": str(box, "docId"), "includeIso": false})
+	if sk := s.State().Drawing; sk.ProjectionMethod != "firstAngle" || sk.Views[2].View.Orientation != "left" {
+		t.Fatal("missing GB projection")
+	}
+	c.mustTool("drawing", obj{"action": "create_from_doc", "sourceDocId": str(box, "docId"), "projectionMethod": "third"})
+	if sk := s.State().Drawing; sk.ProjectionMethod != "thirdAngle" || sk.Views[2].View.Orientation != "right" {
+		t.Fatal("lost explicit projection")
+	}
+}
+
+func TestMCPShapeAnchorsAndSketchBatch(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("sketch", obj{"action": "begin", "plane": "left"})
+	point := obj{"kind": "point", "pts": []cad.Vec2{cad.V2(18, 18)}}
+	rect := obj{"kind": "rect", "pts": []cad.Vec2{{}, cad.V2(18, 18)}, "square": true,
+		"anchors": []obj{{"point": 0, "kind": "fixed"}, {"point": 1, "kind": "coincident", "targetEntity": "$1"}}}
+	c.mustTool("sketch", obj{"action": "add_entities", "entities": []obj{point, rect}})
+	sk := s.State().Sketch
+	if sk.SupportRef.ID != "Left" || len(sk.Entities) != 5 || len(sk.Constraints) != 11 || !sk.Solved || len(sk.RedundantIDs) > 0 {
+		t.Fatalf("%+v", sk)
+	}
+	if len(s.Undo().Sketch.Entities) != 0 {
+		t.Fatal("shape undo split")
+	}
+	c.mustTool("sketch", obj{"action": "cancel"})
+	step := func(p obj) obj { return obj{"type": "sketch", "params": p} }
+	ops := []obj{step(obj{"action": "begin", "plane": "left"}), step(obj{"action": "add_entities", "entities": []obj{rect}}),
+		step(obj{"action": "finish"}), {"type": "feature", "params": obj{"kind": "extrude", "depth": 7, "sketchId": "$last"}}}
+	unchangedSketch(t, s, func() {
+		if _, bad, _ := c.callTool("build_part", obj{"ops": ops}); !bad {
+			t.Fatal("accepted dangling anchor")
+		}
+	})
+	rect["anchors"] = []obj{{"kind": "fixed", "point": 0}}
+	c.mustTool("build_part", obj{"ops": ops, "strict": true})
+	if got := num(c.mustTool("inspect", obj{"what": "summary"}), "volume"); math.Abs(got-18*18*7) > 1e-6 {
+		t.Fatal(got)
+	}
+}
+
+func TestMCPSketchMovePreviewAndBatch(t *testing.T) {
+	type obj = map[string]any
+	s, in, _ := moveFixture(t)
+	c := referenceClient(t, s)
+	params := obj{"entityId": "$1", "pointIndex": 1, "point": []int{30, 24}, "preview": true}
+	args := obj{"action": "move", "params": params, "docId": in.DocID, "ifRevision": in.Revision}
+	var preview obj
+	unchangedSketch(t, s, func() {
+		preview = c.mustTool("sketch", args)
+		if preview["preview"] != true || !reflect.DeepEqual(preview["solvedPoint"], []any{30.0, 24.0}) {
+			t.Fatal(preview)
+		}
+	})
+	params["preview"] = false
+	done := c.mustTool("sketch", args)
+	if done["preview"] != false || done["revision"] == preview["revision"] || !reflect.DeepEqual(done["pts"], preview["pts"]) {
+		t.Fatal(done)
+	}
+	unchangedSketch(t, s, func() {
+		if _, bad, _ := c.callTool("sketch", args); !bad {
+			t.Fatal("accepted stale move")
+		}
+		delete(args, "ifRevision")
+		params["delta"] = []int{2, 5}
+		if _, bad, _ := c.callTool("sketch", args); !bad {
+			t.Fatal("accepted ambiguous move")
+		}
+	})
+	c.mustTool("sketch", obj{"action": "cancel"})
+	step := func(a string, p obj) obj { p["action"] = a; return obj{"type": "sketch", "params": p} }
+	ops := []obj{
+		step("begin", obj{"plane": "front"}),
+		step("add_entities", obj{"entities": []obj{{"kind": "circle", "pts": []cad.Vec2{cad.V2(1, 2)}, "radius": 3}}}),
+		step("move", obj{"entityId": "$last", "delta": []int{5, 6}}),
+		step("move", obj{"entityId": "$1", "radius": 10}),
+		step("finish", obj{}),
+		{"type": "feature", "params": obj{"kind": "extrude", "depth": 5, "sketchId": "$last"}},
+	}
+	c.mustTool("build_part", obj{"ops": ops, "strict": true})
+	result := s.State()
+	circle := result.Sketches[0].Entities[0]
+	if math.Abs(circle.Radius-10) > 1e-6 || circle.Pts[0].Dist(cad.V2(6, 8)) > 1e-6 || len(result.Bodies) != 1 {
+		t.Fatalf("wrong move %+v", circle)
+	}
+}
+
+func TestMCPBuildPartDryRunWithInspection(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	s.SetGBViews(true)
+	events := 0
+	s.setChangeObserver(func(Snapshot) { events++ })
+	before := s.State()
+	numDocs, partSeq := s.ws.nextDocNum, s.ws.partSeq
+	var guard, summary obj
+	opts := obj{"ops": []obj{{"type": "primitive", "params": obj{"kind": "box", "width": 40, "height": 30, "depth": 8}}}, "strict": true, "dryRun": true}
+	unchangedSketch(t, s, func() {
+		for _, newPart := range []bool{true, false} {
+			opts["newPart"] = newPart
+			opts["inspect"] = obj{"what": "views", "mapWidth": 0}
+			trial := c.mustTool("build_part", opts)
+			guard = trial["commitGuard"].(obj)
+			summary = trial["summary"].(obj)
+			inspect := trial["inspection"].(obj)
+			views := inspect["views"].([]any)
+			if len(views) != 3 || views[2].(obj)["view"] != "left" || inspect["revision"] != nil || inspect["docId"] != nil || inspect["nextInspect"] != nil {
+				t.Fatal("trial view leaked transient ids", inspect)
+			}
+			if trial["committed"] != false || trial["dryRun"] != true || trial["createdIds"] != nil || !trial["check"].(obj)["valid"].(bool) || guard["docId"] != before.DocID || int(num(guard, "ifRevision")) != before.Revision || math.Abs(num(summary, "volume")-9600) > 1e-4 {
+				t.Fatalf("dry run %+v", trial)
+			}
+			opts["inspect"] = obj{"what": "section_view", "view": "top", "mapWidth": 0}
+			cut := c.mustTool("build_part", opts)["inspection"].(obj)["views"].([]any)[0].(obj)
+			if math.Abs(num(cut, "sectionArea")-1200) > 1e-4 {
+				t.Fatal(cut)
+			}
+		}
+		for _, a := range []obj{
+			{"action": "finish", "preview": true},
+			{"action": "add_entities", "params": obj{"preview": true}},
+		} {
+			if r := c.rpc("tools/call", obj{"name": "sketch", "arguments": a}); r.Error == nil || !strings.Contains(r.Error.Message, "preview") {
+				t.Fatalf("unrecognized preview must be rejected: %+v", r)
+			}
+		}
+		for _, a := range []obj{
+			{"ops": opts["ops"], "inspect": obj{"what": "views"}},
+			{"ops": opts["ops"], "dryRun": true, "inspect": obj{"what": "snapshot"}},
+			{"ops": opts["ops"], "dryRun": true, "inspect": obj{"what": "views", "mapWidth": 200}},
+		} {
+			if r := c.rpc("tools/call", obj{"name": "build_part", "arguments": a}); r.Error == nil {
+				t.Fatalf("bad inspect payload accepted: %+v", r)
+			}
+		}
+		if _, bad, _ := c.callTool("build_part", obj{"dryRun": true, "newPart": true, "ops": []obj{{"type": "bad"}}}); !bad {
+			t.Fatal("invalid trial succeeded")
+		}
+		partial := c.mustTool("build_part", obj{
+			"newPart": true, "dryRun": true, "rollbackOnError": false,
+			"ops": []obj{{"type": "primitive", "params": obj{"kind": "box", "width": 8, "height": 8, "depth": 2}}, {"type": "primitive", "params": obj{"kind": "invalid"}}},
+		})
+		if partial["commitGuard"] != nil || partial["ok"] != false || int(num(partial, "executed")) != 1 || partial["errors"] == nil {
+			t.Fatal("partial trial must report the failed op and avoid recommending a commit", partial)
+		}
+		if events != 0 || s.State().DocID != before.DocID || s.ws.nextDocNum != numDocs || s.ws.partSeq != partSeq || len(s.ws.tabs) != 1 {
+			t.Fatal("preview modified live documents, ids or observers")
+		}
+	})
+	delete(opts, "dryRun")
+	delete(opts, "inspect")
+	for k, v := range guard {
+		opts[k] = v
+	}
+	committed := c.mustTool("build_part", opts)
+	if events != 1 || num(committed["summary"].(obj), "volume") != num(summary, "volume") || committed["inspection"] != nil {
+		t.Fatal("trial vs commit", committed)
+	}
+	if _, bad, msg := c.callTool("build_part", opts); !bad || !strings.Contains(msg, "revision_conflict") {
+		t.Fatal("stale commit guard accepted", msg)
+	}
+	// A dry run on an existing solid must account for the existing volume, and must not clear redo history.
+	cut := obj{"type": "primitive", "params": obj{"kind": "cylinder", "op": "cut", "attach": "top", "radius": 4, "depth": 20}}
+	unchangedSketch(t, s, func() {
+		trial := c.mustTool("build_part", obj{"preview": true, "strict": true, "ops": []obj{cut}, "inspect": obj{"what": "views", "view": "top", "probes": [][]int{{0, 0}}, "mapWidth": 0}})
+		result := trial["summary"].(obj)
+		if num(result, "deltaVolume") >= 0 || num(result, "volume") >= 9600 || events != 1 {
+			t.Fatal(trial)
+		}
+	})
+}
+
+func TestMCPBuildPartDryRunSketchAndMidpoint(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("sketch", obj{"action": "begin", "plane": "front"})
+	entry := obj{"kind": "midpointline", "mode": "horizontal", "pts": []cad.Vec2{{}, cad.V2(20, 0)}, "anchors": []obj{{"kind": "fixed", "point": 0}}}
+	args := obj{"action": "add_entities", "entities": []obj{entry}}
+	unchangedSketch(t, s, func() {
+		r := c.mustTool("build_part", obj{"dryRun": true, "ops": []obj{{"type": "sketch", "params": args}}})
+		sk := r["sketch"].(obj)
+		if num(sk, "entities") != 2 || sk["solved"] != true || num(sk, "dof") != 1 || sk["extrudable"] != false {
+			t.Fatal(sk)
+		}
+		if _, bad, _ := c.callTool("build_part", obj{"ops": []obj{{"type": "sketch", "params": args}, {"type": "sketch", "action": "finish", "preview": true}}}); !bad {
+			t.Fatal("batch committed unsupported sketch preview")
+		}
+	})
+	c.mustTool("sketch", args)
+	sk := s.State().Sketch
+	if sk.Dof != 1 || len(sk.Entities) != 2 || sk.Entities[0].Pts[0] != cad.V2(-20, 0) {
+		t.Fatalf("midpoint line %+v", sk)
+	}
+}
+
+func TestMCPSketchMoveContacts(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("sketch", obj{"action": "begin", "plane": "front"})
+	c.mustTool("sketch", obj{"action": "add_entities", "entities": []obj{
+		{"kind": "line", "pts": []cad.Vec2{cad.V2(20, 130), cad.V2(230, 130)}},
+		{"kind": "circle", "pts": []cad.Vec2{cad.V2(100, 100)}, "radius": 50},
+		{"kind": "point", "pts": []cad.Vec2{cad.V2(260, 185)}},
+		{"kind": "arc", "cw": true, "pts": []cad.Vec2{{}, cad.V2(100, 0), cad.V2(0, 100)}},
+	}})
+	before := s.State()
+	enter := obj{"action": "move", "entityId": "$3", "point": []int{140, 130}, "preview": true, "contacts": []obj{
+		{"kind": "pointOnLine", "targetEntity": "$1"}, {"kind": "pointOnCircle", "targetEntity": "$2"},
+	}}
+	unchangedSketch(t, s, func() {
+		r := c.mustTool("sketch", enter)
+		if !reflect.DeepEqual(r["solvedPoint"], []any{140., 130.}) {
+			t.Fatal(r)
+		}
+	})
+	delete(enter, "preview")
+	c.mustTool("sketch", enter)
+	sk := s.State().Sketch
+	if !reflect.DeepEqual(sk.Entities[:2], before.Sketch.Entities[:2]) || len(sk.Constraints) != 2 ||
+		sk.Constraints[0].ID == sk.Constraints[1].ID || sk.Entities[2].Pts[0].Dist(cad.V2(140, 130)) > 1e-6 {
+		t.Fatalf("intersection did not attach atomically: %+v", sk)
+	}
+	if !reflect.DeepEqual(s.Undo().Sketch.Entities, before.Sketch.Entities) {
+		t.Fatal("undo left geometry")
+	}
+	unchangedSketch(t, s, func() {
+		enter["point"] = []int{130, 130}
+		if _, bad, _ := c.callTool("sketch", enter); !bad {
+			t.Fatal("second target off curve")
+		}
+	})
+	mid := -math.Sqrt(5000)
+	enter["point"] = []float64{mid, mid}
+	enter["contacts"] = []obj{{"kind": "midpoint", "targetEntity": "$4"}}
+	c.mustTool("sketch", enter)
+	sk = s.State().Sketch
+	if len(sk.Constraints) != 1 || sk.Constraints[0].Kind != cad.Midpoint || sk.Entities[2].Pts[0].Dist(cad.V2(mid, mid)) > 1e-6 {
+		t.Fatal("arc midpoint not preserved", sk)
+	}
+}
+
+func TestMCPPickVisibleFaceAndReplayParams(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	buildPlateInActivePart(t, s, 12)
+	pick := func(view string, points [][]float64) []any {
+		t.Helper()
+		data := c.mustTool("inspect", obj{"what": "pick", "view": view, "params": obj{"probes": points}})
+		v := data["views"].([]any)[0].(obj)
+		if v["map"] != nil || data["nextInspect"] != nil {
+			t.Fatal(data)
+		}
+		return v["probes"].([]any)
+	}
+	var params obj
+	unchangedSketch(t, s, func() {
+		front := pick("front", [][]float64{{0, 0}, {150, 120}, {15, 5}, {40, 7}})
+		if front[0].(obj)["hit"] != nil || front[1].(obj)["hit"] != nil {
+			t.Fatal("through hole or outside picked a face", front)
+		}
+		hit := front[2].(obj)["hit"].(obj)
+		if hit["planar"] != true || hit["faceTopoId"] == nil || hit["point"].([]any)[2] != 12.0 || hit["primitiveParams"] == nil {
+			t.Fatal(hit)
+		}
+		if edge := front[3].(obj)["hit"].(obj); edge["warning"] == nil || edge["primitiveParams"] != nil {
+			t.Fatal("unsafe boundary suggestion", edge)
+		}
+		back := pick("back", [][]float64{{-15, 5}})[0].(obj)["hit"].(obj)
+		if back["point"].([]any)[2] != 0.0 || back["faceTopoId"] == hit["faceTopoId"] {
+			t.Fatal(back)
+		}
+		params = back["primitiveParams"].(obj)
+		for _, bad := range []obj{{"what": "pick"}, {"what": "pick", "probes": [][]float64{{1}}}, {"what": "pick", "view": "multi", "probes": [][]float64{{1, 2}}}} {
+			if _, failure, _ := c.callTool("inspect", bad); !failure {
+				t.Fatal(bad)
+			}
+		}
+	})
+	params["kind"], params["radius"], params["depth"], params["strict"] = "cylinder", 2, 4, true
+	c.mustTool("create_primitive", params)
+	after := pick("front", [][]float64{{15, 5}, {-15, 5}})
+	if num(after[0].(obj), "totalThickness") != 16 || num(after[1].(obj), "totalThickness") != 12 {
+		t.Fatal("wrong side or local center", after, params)
+	}
+	if _, failure, msg := c.callTool("create_primitive", params); !failure || !strings.Contains(msg, "revision_conflict") {
+		t.Fatal("stale picked face accepted", msg)
+	}
+}
+
+func TestMCPGuardedListPages(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	sketchID, _ := buildPlateInActivePart(t, s, 12)
+	var pending obj
+	unchangedSketch(t, s, func() {
+		for _, kind := range []string{"sketches", "faces", "edges"} {
+			args := obj{"what": kind, "limit": 2, "start": 0}
+			if kind == "sketches" {
+				args["sketchId"] = sketchID
+			} else {
+				args["bodyIndex"] = 0
+			}
+			full := c.mustTool("inspect", obj{"what": kind, "limit": 50})[kind].([]any)
+			key := "topoId"
+			if kind == "sketches" {
+				full = full[0].(obj)["entities"].([]any)
+				key = "id"
+			}
+			total, constraints := 0, 0
+			for i := 0; i < 100; i++ {
+				res := c.mustTool("inspect", args)
+				rows := res[kind].([]any)
+				if kind == "sketches" {
+					detail := rows[0].(obj)
+					rows = detail["entities"].([]any)
+					rels := detail["constraints"].([]any)
+					if len(rels) > 2 {
+						t.Fatal(detail)
+					}
+					constraints += len(rels)
+				}
+				if len(rows) > 2 || res["start"] != float64(2*i) {
+					t.Fatal("page too long", res)
+				}
+				for _, row := range rows {
+					if total >= len(full) || row.(obj)[key] != full[total].(obj)[key] {
+						t.Fatal("order changed", row, full)
+					}
+					total++
+				}
+				if res["truncated"] != true {
+					break
+				}
+				args = res["nextInspect"].([]any)[0].(obj)
+				if args["ifRevision"] != res["revision"] || args["docId"] != res["docId"] {
+					t.Fatal("unguarded page", args)
+				}
+				pending = args
+			}
+			if total != len(full) || (kind == "sketches" && constraints != len(s.ws.activeTab().partDoc.Sketch(sketchID).Constraints)) {
+				t.Fatal("missing rows", total, constraints, full)
+			}
+		}
+		for _, args := range []obj{{"what": "features", "start": -1}, {"what": "sketches", "start": 0, "limit": 25}, {"what": "sketches", "start": 0, "sketchId": "invalid"}} {
+			if _, bad, _ := c.callTool("inspect", args); !bad {
+				t.Fatal("invalid page accepted", args)
+			}
+		}
+	})
+	c.mustTool("workspace", obj{"action": "new", "docKind": "part"})
+	if _, bad, msg := c.callTool("inspect", pending); !bad || !strings.Contains(msg, "revision_conflict") {
+		t.Fatal("stale page accepted", msg)
+	}
+}
+
+func TestMCPNumericSketchSizes(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("sketch", obj{"action": "begin", "plane": "front"})
+	rect := obj{"kind": "rect", "pts": []cad.Vec2{{}, cad.V2(25, 18)}, "dimensions": []string{"width", "height"}, "anchors": []obj{{"kind": "fixed", "point": 0}}}
+	args := obj{"action": "add_entities", "entities": []obj{rect}}
+	unchangedSketch(t, s, func() {
+		trial := c.mustTool("build_part", obj{"dryRun": true, "ops": []obj{{"type": "sketch", "params": args}}})
+		if trial["sketch"].(obj)["dof"] != 0.0 {
+			t.Fatal(trial)
+		}
+		if _, bad, _ := c.callTool("sketch", obj{"action": "add_entities", "entities": []obj{rect, {"kind": "circle", "radius": 3, "dimensions": []string{"length"}}}}); !bad {
+			t.Fatal("invalid dimension accepted")
+		}
+	})
+	c.mustTool("sketch", args)
+	c.mustTool("sketch", obj{"action": "add_entities", "entities": []obj{{"kind": "circle", "center": []int{8, 8}, "radius": 3, "dimensions": []string{"diameter"}}}})
+	sk := s.State().Sketch
+	if !sk.Solved || sk.Dof != 2 {
+		t.Fatal(sk)
+	}
+	detail := c.mustTool("inspect", obj{"what": "sketches", "start": 0, "limit": 20, "sketchId": sk.ID})["sketches"].([]any)[0].(obj)
+	values := []float64{}
+	for _, r := range detail["constraints"].([]any) {
+		c := r.(obj)
+		if c["driving"] == true {
+			values = append(values, num(c, "value"))
+		}
+	}
+	if len(values) != 3 || values[0] != 25 || values[1] != 18 || values[2] != 6 {
+		t.Fatal(values)
+	}
+}
+
+func TestMCPLineAngleFromSketchAxis(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("sketch", obj{"action": "begin", "plane": "left"})
+	c.mustTool("sketch", obj{"action": "add_entities", "entities": []obj{{
+		"kind": "line", "pts": []cad.Vec2{{}, cad.V2(6, -6)}, "dimensions": []string{"length", "angle"},
+		"anchors": []obj{{"kind": "fixed", "point": 0}},
+	}}})
+	sk := s.State().Sketch
+	if !sk.Solved || sk.Dof != 0 {
+		t.Fatal(sk)
+	}
+	detail := c.mustTool("inspect", obj{"what": "sketches", "start": 0, "sketchId": sk.ID})["sketches"].([]any)[0].(obj)
+	for _, raw := range detail["constraints"].([]any) {
+		r := raw.(obj)
+		if r["kind"] == "angle" && r["dir"] == "xAxis" && math.Abs(num(r, "value")-315) < 1e-8 && r["driving"] == true {
+			return
+		}
+	}
+	t.Fatalf("orientation in local sketch basis missing: %v", detail)
 }

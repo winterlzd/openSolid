@@ -347,6 +347,9 @@ type mcpBatchOp struct {
 
 type mcpBuildPartArgs struct {
 	mcpRevisionGuard
+	DryRun          bool              `json:"dryRun,omitempty"`
+	Preview         bool              `json:"preview,omitempty"`
+	Inspect         json.RawMessage   `json:"inspect,omitempty"`
 	Strict          bool              `json:"strict,omitempty"`
 	NewPart         bool              `json:"newPart,omitempty"`
 	Title           string            `json:"title,omitempty"`
@@ -560,7 +563,7 @@ func effectiveFeatureOp(args mcpFeatureArgs) string {
 	}
 }
 
-func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
+func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
 	args, report, err := mcp.DecodeArgsWithReport[mcpBuildPartArgs](flattenMCPParams(raw), mcp.DecodeOptions{IgnoreKeys: mcpEnvelopeIgnoreKeys})
 	if err != nil {
 		return nil, err
@@ -573,10 +576,28 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 		rollbackOnErr = *args.RollbackOnError
 	}
 
+	args.DryRun = args.DryRun || args.Preview
+	if len(args.Inspect) > 0 && !args.DryRun {
+		return nil, mcp.InvalidParamsError("build_part inspect requires dryRun:true. Inspect committed geometry separately.")
+	}
+	view, err := decodePreviewProjection(args.Inspect)
+	if err != nil {
+		return nil, err
+	}
+	var guard mcpRevisionGuard
+	if args.DryRun {
+		var failure *mcp.ToolResult
+		a, guard, failure = a.previewWorkspace(args)
+		if failure != nil {
+			return failure, nil
+		}
+	}
 	a.svc.mu.Lock()
-	if conflict := args.conflictLocked(a.svc.ws.activeTab()); conflict != nil {
-		a.svc.mu.Unlock()
-		return conflict, nil
+	if !args.DryRun {
+		if conflict := args.conflictLocked(a.svc.ws.activeTab()); conflict != nil {
+			a.svc.mu.Unlock()
+			return conflict, nil
+		}
 	}
 	prevActiveID := a.svc.ws.activeID
 	var t *docTab
@@ -600,13 +621,23 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 		}
 	}
 
-	before := t.captureFrame("")
-	restore, err := beginPartTrial(t)
-	if err != nil {
-		a.svc.mu.Unlock()
-		return mcp.ErrorResult(err.Error()), nil
+	var before undoFrame
+	var restore func()
+	if args.DryRun || args.NewPart {
+		// An isolated trial or a brand new tab already has its own document.
+		t.trialPart = true
+	} else {
+		before = t.captureFrame("")
+		restore, err = beginPartTrial(t)
+		if err != nil {
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult(err.Error()), nil
+		}
 	}
 	rollbackBatchLocked := func() {
+		if args.DryRun {
+			return
+		}
 		if args.NewPart {
 			kept := a.svc.ws.tabs[:0]
 			for _, tab := range a.svc.ws.tabs {
@@ -640,6 +671,11 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 	batchWarnings := report.Warnings
 
 	for idx, rawOp := range args.Ops {
+		if err := ctx.Err(); err != nil {
+			rollbackBatchLocked()
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult(err.Error()), nil
+		}
 		var wrapper mcpBatchOp
 		if uerr := json.Unmarshal(rawOp, &wrapper); uerr != nil {
 			opErr := fmt.Errorf("op[%d]: invalid JSON: %w", idx, uerr)
@@ -740,6 +776,14 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		rollbackBatchLocked()
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	if args.DryRun {
+		return a.finishDryRun(ctx, guard, view, executed, batchWarnings, opErrors, baseline.volume), nil
+	}
 	a.commitPartTrial(t)
 	if !args.NewPart && executed > 0 {
 		before.label = fmt.Sprintf("批量建模 (%d 项)", executed)
@@ -1080,18 +1124,11 @@ func (a *mcpAdapter) resolvePlaneLocked(t *docTab, spec mcpPlaneSpec) (cad.Plane
 		}
 	}
 
-	var pl cad.Plane
-	var stdID, label string
-	switch strings.ToLower(pName) {
-	case "front", "xy", "前视基准面":
-		pl, stdID, label = cad.PlaneXY(), "Front", "前视基准面"
-	case "top", "xz", "上视基准面":
-		pl, stdID, label = cad.PlaneXZ(), "Top", "上视基准面"
-	case "right", "yz", "右视基准面":
-		pl, stdID, label = cad.PlaneYZ(), "Right", "右视基准面"
-	default:
-		return cad.Plane{}, "", nil, fmt.Errorf("unknown plane %q (use front|top|right|<refPlaneId>|<frameId> or faceTopoId)", pName)
+	std, ok := cad.StandardPlane(pName)
+	if !ok {
+		return cad.Plane{}, "", nil, fmt.Errorf("unknown plane %q (use front|top|right|left|<refPlaneId>|<frameId> or faceTopoId)", pName)
 	}
+	pl, stdID, label := std.Plane, std.ID, std.Label
 	sup := &cad.SupportRef{Kind: "standard", ID: stdID}
 	pl = applyPlaneOverrides(pl, label, sup, spec)
 	sup = clearSupIfOffset(sup, spec)
@@ -2302,7 +2339,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			if pathPlaneName == "" {
 				// Pick orthogonal plane to profile plane by default.
 				if strings.EqualFold(args.Plane, "front") {
-					pathPlaneName = "Right"
+					pathPlaneName = a.svc.ws.sidePlane()
 				} else {
 					pathPlaneName = "Front"
 				}
@@ -2584,16 +2621,10 @@ func (a *mcpAdapter) appendAndRebuildFeatureLocked(t *docTab, f *cad.Feature) (s
 // --- Topology lookup & edge/face filter resolution ---
 
 func normalizePlaneArg(p string) string {
-	switch strings.ToLower(strings.TrimSpace(p)) {
-	case "front", "xy", "前视基准面":
-		return "Front"
-	case "top", "xz", "上视基准面":
-		return "Top"
-	case "right", "yz", "右视基准面":
-		return "Right"
-	default:
-		return strings.TrimSpace(p)
+	if std, ok := cad.StandardPlane(p); ok {
+		return std.ID
 	}
+	return strings.TrimSpace(p)
 }
 
 func findFaceByTopoID(build *cad.BuildResult, topoID string, bodyIdx int) (cad.FaceGroup, bool) {
@@ -2653,7 +2684,7 @@ func supportInput(args mcpSketchArgs) SketchSupportInput {
 	}
 	p := normalizePlaneArg(args.Plane)
 	kind := "refPlane"
-	if p == "Front" || p == "Top" || p == "Right" {
+	if cad.IsStandardPlaneID(p) {
 		kind = "standard"
 	}
 	return SketchSupportInput{Kind: kind, ID: p}
@@ -2922,8 +2953,8 @@ func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessag
 		in := entry.EntityInput
 		in.Kind = strings.ToLower(strings.TrimSpace(in.Kind))
 		if in.Pts == nil {
-			if len(entry.Inferred) > 0 {
-				return nil, fmt.Errorf("自动关系需要直接指定 pts")
+			if len(entry.Inferred) > 0 || len(in.Anchors) > 0 {
+				return nil, fmt.Errorf("entities[%d]: inferred 和 anchors 需要直接指定 pts", index)
 			}
 			var prof mcpProfileSpec
 			if err := json.Unmarshal(raw, &prof); err != nil {
@@ -2933,6 +2964,15 @@ func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessag
 			if err := populateProfile(doc, sk, prof); err != nil {
 				return nil, fmt.Errorf("entities[%d]: %w", index, err)
 			}
+			if in.Kind == "rectangle" {
+				in.Kind = "rect"
+			}
+			if len(in.Dimensions) > 0 && in.Kind == "rect" && prof.CornerRadius > 0 {
+				return nil, fmt.Errorf("entities[%d]: use a plain rect before dimensioning width or height", index)
+			}
+			if err := addInputSizes(doc, sk, sk.Entities[n:], in); err != nil {
+				return nil, fmt.Errorf("entities[%d]: %w", index, err)
+			}
 			if in.Construction {
 				for _, e := range sk.Entities[n:] {
 					e.Construction = true
@@ -2940,11 +2980,33 @@ func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessag
 			}
 			continue
 		}
+		for i := range in.Anchors {
+			if err := resolveEntityRef(sk, &in.Anchors[i].TargetEntity, ""); err != nil {
+				return nil, fmt.Errorf("entities[%d]: %w", index, err)
+			}
+		}
+		if isCompoundSketchEntity(in.Kind) {
+			if len(entry.Inferred) > 0 {
+				return nil, fmt.Errorf("entities[%d]: use anchors for compound shapes", index)
+			}
+			// Batch mirror is applied once, after all entities are present.
+			if err := appendSketchShape(doc, sk, in); err != nil {
+				return nil, fmt.Errorf("entities[%d]: %w", index, err)
+			}
+			continue
+		}
 		e, err := buildEntity(doc, in)
 		if err != nil {
 			return nil, fmt.Errorf("entities[%d]: %w", index, err)
 		}
+		anchors, err := simpleSketchAnchors(sk, e, in.Anchors)
+		if err != nil {
+			return nil, fmt.Errorf("entities[%d]: %w", index, err)
+		}
 		sk.Entities = append(sk.Entities, e)
+		if err := addInputSizes(doc, sk, []*cad.Entity{e}, in); err != nil {
+			return nil, fmt.Errorf("entities[%d]: %w", index, err)
+		}
 		for i := range entry.Inferred {
 			r := &entry.Inferred[i]
 			if !knownRelation(cad.ConstraintKind(r.Kind)) {
@@ -2956,11 +3018,11 @@ func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessag
 				return nil, err
 			}
 			if r.A.Entity != e.ID && r.B.Entity != e.ID && !slices.Contains(r.Refs, e.ID) && !slices.ContainsFunc(r.Points, func(p cad.PointRef) bool { return p.Entity == e.ID }) {
-				return nil, fmt.Errorf("自动关系必须引用新图元")
+				return nil, fmt.Errorf("entities[%d]: inferred 必须引用 __new__，固定起点可用 anchors:[{kind:fixed,point:0}]", index)
 			}
 		}
-		if len(entry.Inferred) > 0 {
-			attachSketchInferences(doc, sk, e.ID, entry.Inferred)
+		if len(anchors)+len(entry.Inferred) > 0 {
+			attachSketchInferences(doc, sk, e.ID, append(anchors, entry.Inferred...))
 		}
 	}
 	ids := make([]string, 0, len(sk.Entities)-start)
@@ -3050,7 +3112,7 @@ func compactDriveResult(snap Snapshot, id string) map[string]any {
 // from a hidden tree or a drawing that is still cached behind a part.
 func compactRuntimeInfo(info map[string]any) map[string]any {
 	out := make(map[string]any, 12)
-	keys := []string{"platform", "arch", "occt", "viewport", "boot", "visible", "width", "height", "revision", "docId", "docType"}
+	keys := []string{"platform", "arch", "occt", "viewport", "boot", "visible", "width", "height", "dpr", "navigation", "revision", "docId", "docType"}
 	switch info["docType"] {
 	case "drawing":
 		keys = append(keys, "views", "dimensions", "controls", "finishes")
@@ -3103,22 +3165,31 @@ func resolveSketchRefs(sk *cad.Sketch, args *mcpSketchArgs, newID string) error 
 		}
 	}
 	for _, id := range ids {
-		if *id == "__new__" && newID != "" {
-			*id = newID
+		if err := resolveEntityRef(sk, id, newID); err != nil {
+			return err
 		}
-		if *id == "" {
-			continue
+	}
+	return nil
+}
+
+func resolveEntityRef(sk *cad.Sketch, id *string, newID string) error {
+	if *id == "__new__" && newID != "" {
+		*id = newID
+	}
+	if *id == "" {
+		return nil
+	}
+	if *id == "$last" && len(sk.Entities) > 0 {
+		*id = sk.Entities[len(sk.Entities)-1].ID
+	} else if index, ok := strings.CutPrefix(*id, "$"); ok {
+		n, err := strconv.Atoi(index)
+		if err != nil || n < 1 || n > len(sk.Entities) {
+			return fmt.Errorf("草图图元序号 %q 超出范围", *id)
 		}
-		if index, ok := strings.CutPrefix(*id, "$"); ok {
-			n, err := strconv.Atoi(index)
-			if err != nil || n < 1 || n > len(sk.Entities) {
-				return fmt.Errorf("草图图元序号 %q 超出范围", *id)
-			}
-			*id = sk.Entities[n-1].ID
-		}
-		if sk.Entity(*id) == nil {
-			return fmt.Errorf("找不到草图图元 %q", *id)
-		}
+		*id = sk.Entities[n-1].ID
+	}
+	if sk.Entity(*id) == nil {
+		return fmt.Errorf("找不到草图图元 %q", *id)
 	}
 	return nil
 }
@@ -3129,6 +3200,73 @@ func (args mcpSketchArgs) cornerInput() SketchCornerInput {
 		d2 = *args.D2
 	}
 	return SketchCornerInput{Kind: strings.ToLower(strings.TrimSpace(args.Action)), IDA: args.IDA, IDB: args.IDB, Radius: args.Radius, D1: args.D1, D2: d2}
+}
+
+func (args mcpSketchArgs) moveInput(t *docTab) (SketchMoveInput, error) {
+	var in SketchMoveInput
+	if t.kind != DocKindPart || t.partDoc == nil || t.editID == "" || (args.SketchID != "" && t.editID != args.SketchID) {
+		return in, fmt.Errorf("请先编辑指定的草图")
+	}
+	if args.Relation != nil {
+		return in, fmt.Errorf("use add_relation as a separate step in build_part")
+	}
+	sk := t.partDoc.Sketch(t.editID)
+	if sk == nil || args.EntityID == "" {
+		return in, fmt.Errorf("entityId is required for move")
+	}
+	if err := resolveEntityRef(sk, &args.EntityID, ""); err != nil {
+		return in, err
+	}
+	in = SketchMoveInput{DocID: t.id, SketchID: t.editID, Revision: t.rev, EntityID: args.EntityID}
+	switch {
+	case len(args.Point) == 2 && len(args.Delta) == 0 && args.Radius == 0:
+		in.Mode, in.PointIndex, in.Target = "point", args.PointIndex, cad.V2(args.Point[0], args.Point[1])
+	case len(args.Delta) == 2 && len(args.Point) == 0 && args.Radius == 0 && args.PointIndex == 0:
+		in.Mode, in.Delta = "entity", cad.V2(args.Delta[0], args.Delta[1])
+	case args.Radius > 0 && len(args.Point) == 0 && len(args.Delta) == 0 && args.PointIndex == 0:
+		in.Mode, in.Radius = "circleRadius", args.Radius
+	default:
+		return in, fmt.Errorf("move needs exactly one of point:[x,y] with pointIndex (0-based), delta:[dx,dy] or radius > 0")
+	}
+	if len(args.Contacts) > 0 && (in.Mode != "point" || len(args.Contacts) > 2) {
+		return in, fmt.Errorf("contacts require a point move and up to two targets")
+	}
+	for _, anchor := range args.Contacts {
+		if err := resolveEntityRef(sk, &anchor.TargetEntity, ""); err != nil {
+			return in, err
+		}
+		r, err := sketchAnchorRelation(sk, anchor)
+		if err != nil {
+			return in, err
+		}
+		r.A = cad.PointRef{Entity: in.EntityID, Point: in.PointIndex}
+		r.RequireTouch = true
+		in.Contacts = append(in.Contacts, r)
+	}
+	return in, nil
+}
+
+// Send actual solved positions, including partial motion of constrained entities.
+func sketchMoveReport(in SketchMoveInput, e *cad.Entity, dof int, preview bool, warnings []string) map[string]any {
+	result := map[string]any{"docId": in.DocID, "revision": in.Revision, "sketchId": in.SketchID, "entityId": in.EntityID, "dof": dof, "preview": preview}
+	pts := make([][2]float64, 0, min(len(e.Pts), 8))
+	for _, p := range e.Pts[:min(len(e.Pts), 8)] {
+		pts = append(pts, vec2Arr(p))
+	}
+	result["pts"] = pts
+	if len(pts) < len(e.Pts) {
+		result["pointCount"] = len(e.Pts)
+	}
+	if in.Mode == "point" {
+		result["solvedPoint"] = vec2Arr(e.Pts[in.PointIndex])
+	}
+	if e.Kind == cad.EntityCircle {
+		result["radius"] = round4(e.Radius)
+	}
+	if len(warnings) > 0 {
+		result["warnings"] = warnings
+	}
+	return result
 }
 
 func (args mcpSketchArgs) trimPoints() ([]cad.Vec2, cad.Vec2, error) {

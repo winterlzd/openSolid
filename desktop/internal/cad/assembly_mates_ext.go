@@ -99,14 +99,7 @@ func localAxisOfRef(ref MateRef) Vec3 {
 		return ref.LocalNormal.Unit()
 	}
 	if ref.ComponentID == "" && ref.RefKind == "plane" {
-		switch string(ref.TopoID) {
-		case "Front":
-			return V3(0, 0, 1)
-		case "Top":
-			return V3(0, 1, 0)
-		case "Right":
-			return V3(1, 0, 0)
-		}
+		return mirrorSupport(string(ref.TopoID)).Normal()
 	}
 	return V3(0, 0, 1)
 }

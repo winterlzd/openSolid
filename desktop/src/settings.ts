@@ -84,7 +84,49 @@ export interface AppFontSetting {
   customFamily: string;
 }
 
+export interface SketchPreferences {
+  snapping: boolean;
+  relations: boolean;
+  gridSnap: boolean;
+  numericInput: boolean;
+}
+
+export function sketchPreferences(): Readonly<SketchPreferences> {
+  return cachedSettings.sketch;
+}
+
+export function gbViewsEnabled() {
+  return cachedSettings.gbViews;
+}
+
+export function adaptiveNavigationEnabled() {
+  return cachedSettings.adaptiveNavigation;
+}
+
+export interface ViewControls {
+  reverseWheel: boolean;
+  zoomAboutCenter: boolean;
+  arrowDegrees: number;
+}
+
+const angleSteps = [1, 5, 10, 15, 30, 45, 90];
+function sanitizeControls(raw?: Partial<ViewControls>): ViewControls {
+  return {
+    reverseWheel: raw?.reverseWheel === true,
+    zoomAboutCenter: raw?.zoomAboutCenter === true,
+    arrowDegrees: angleSteps.includes(raw?.arrowDegrees ?? -1) ? raw!.arrowDegrees! : 15,
+  };
+}
+
+export function viewControls(): Readonly<ViewControls> {
+  return cachedSettings.controls;
+}
+
 export interface AppSettings {
+  adaptiveNavigation: boolean;
+  controls: ViewControls;
+  gbViews: boolean;
+  sketch: SketchPreferences;
   viewportFont: AppFontSetting;
   drawingFont: AppFontSetting;
 }
@@ -93,6 +135,10 @@ const STORAGE_KEY = "openSolid.settings.v1";
 
 function defaultSettings(): AppSettings {
   return {
+    adaptiveNavigation: true,
+    controls: sanitizeControls(),
+    gbViews: false,
+    sketch: { snapping: true, relations: true, gridSnap: false, numericInput: false },
     viewportFont: { preset: "fangsong", customFamily: "" },
     drawingFont: { preset: "fangsong", customFamily: "" },
   };
@@ -155,6 +201,15 @@ function loadSettingsFromStorage(): AppSettings {
     if (!raw) return def;
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
     return {
+      adaptiveNavigation: parsed.adaptiveNavigation !== false,
+      controls: sanitizeControls(parsed.controls),
+      gbViews: parsed.gbViews === true,
+      sketch: {
+        snapping: parsed.sketch?.snapping !== false,
+        relations: parsed.sketch?.relations !== false,
+        gridSnap: parsed.sketch?.gridSnap === true,
+        numericInput: parsed.sketch?.numericInput === true,
+      },
       viewportFont: {
         preset: sanitizePreset(parsed.viewportFont?.preset),
         customFamily: typeof parsed.viewportFont?.customFamily === "string" ? parsed.viewportFont.customFamily : "",
@@ -179,6 +234,10 @@ function saveSettingsToStorage(s: AppSettings): void {
 
 export function getAppSettings(): AppSettings {
   return {
+    adaptiveNavigation: cachedSettings.adaptiveNavigation,
+    controls: { ...cachedSettings.controls },
+    gbViews: cachedSettings.gbViews,
+    sketch: { ...cachedSettings.sketch },
     viewportFont: { ...cachedSettings.viewportFont },
     drawingFont: { ...cachedSettings.drawingFont },
   };
@@ -192,9 +251,13 @@ export function getDrawingFontFamily(): string {
   return resolveFontFamily(cachedSettings.drawingFont);
 }
 
-export function applyFontSettings(next?: AppSettings): void {
+export function applyAppSettings(next?: AppSettings): void {
   if (next) {
     cachedSettings = {
+      adaptiveNavigation: next.adaptiveNavigation !== false,
+      controls: sanitizeControls(next.controls),
+      gbViews: next.gbViews === true,
+      sketch: { ...next.sketch },
       viewportFont: {
         preset: sanitizePreset(next.viewportFont.preset),
         customFamily: sanitizeCustomFamily(next.viewportFont.customFamily),
@@ -206,6 +269,7 @@ export function applyFontSettings(next?: AppSettings): void {
     };
     saveSettingsToStorage(cachedSettings);
   }
+  if (typeof document === "undefined") return;
   const root = document.documentElement;
   // Only 3D viewport and engineering drawing font variables are updated;
   // --font (UI chrome) stays on the system font and cannot be changed.
@@ -220,9 +284,17 @@ export function applyFontSettings(next?: AppSettings): void {
   }
 }
 
-export function onFontSettingsChange(fn: () => void): () => void {
+export function onAppSettingsChange(fn: () => void): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== STORAGE_KEY && event.key !== null) return;
+    cachedSettings = loadSettingsFromStorage();
+    applyAppSettings();
+  });
 }
 
 function escHTML(s: string): string {
@@ -246,6 +318,7 @@ export function closeSettingsModal(): void {
   if (host) {
     host.hidden = true;
     host.innerHTML = "";
+    window.removeEventListener("keydown", onSettingsKey, true);
   }
 }
 
@@ -268,6 +341,32 @@ export function openSettingsModal(): void {
           <button type="button" class="nd-close" data-settings-close title="关闭 (Esc)">✕</button>
         </div>
         <div class="nd-body settings-body">
+          <div class="settings-section">
+            <div class="settings-section-title">视图与投影</div>
+            <label class="settings-check"><input id="set-gb-views" type="checkbox" ${s.gbViews ? "checked" : ""}/>国标习惯（左视图 · 第一角法）</label>
+            <p class="settings-note" id="set-projection-note"></p>
+            <div class="settings-checks">
+              <label class="settings-check"><input id="set-reverse-wheel" type="checkbox" ${s.controls.reverseWheel ? "checked" : ""}/>反转滚轮缩放方向</label>
+              <label class="settings-check"><input id="set-zoom-center" type="checkbox" ${s.controls.zoomAboutCenter ? "checked" : ""}/>以屏幕中心缩放</label>
+            </div>
+            <div class="settings-field">
+              <label for="set-arrow-degrees">方向键旋转角度</label>
+              <select id="set-arrow-degrees">${angleSteps.map(step => `<option value="${step}" ${step===s.controls.arrowDegrees ? "selected" : ""}>${step}°</option>`).join("")}</select>
+            </div>
+            <label class="settings-check"><input id="set-adaptive-navigation" type="checkbox" ${s.adaptiveNavigation ? "checked" : ""}/>高分屏导航加速</label>
+            <p class="settings-note">连续旋转、平移或缩放时暂时降低三维视口分辨率。停止操作后恢复，捕捉精度和截图不受影响。</p>
+          </div>
+          <div class="settings-section">
+            <div class="settings-section-title">草图</div>
+            <div class="settings-checks">
+              <label class="settings-check"><input id="set-sketch-snaps" type="checkbox" ${s.sketch.snapping ? "checked" : ""}/>草图捕捉</label>
+              <label class="settings-check"><input id="set-sketch-relations" type="checkbox" ${s.sketch.relations ? "checked" : ""}/>自动几何关系</label>
+              <label class="settings-check"><input id="set-sketch-grid" type="checkbox" ${s.sketch.gridSnap ? "checked" : ""}/>捕捉到网格</label>
+            </div>
+            <label class="settings-check"><input id="set-sketch-numeric" type="checkbox" ${s.sketch.numericInput ? "checked" : ""}/>绘制时在屏幕上输入尺寸</label>
+            <p class="settings-note">放置起点后输入线长与角度、圆直径、圆弧半径或矩形宽高。Tab 切换，Enter 确认。只为输入的数值添加驱动尺寸。</p>
+            <p class="settings-note">绘制时按住 Ctrl（Mac 上也可用 ⌘）临时关闭捕捉。按住 Shift 可画正方形或按增量捕捉线长。</p>
+          </div>
           <div class="settings-section">
             <div class="settings-section-title">字体设置</div>
             <p class="settings-note">
@@ -304,13 +403,31 @@ export function openSettingsModal(): void {
           </div>
         </div>
         <div class="nd-footer settings-footer">
-          <button type="button" class="settings-btn-secondary" id="set-reset-btn">恢复默认（仿宋）</button>
+          <button type="button" class="settings-btn-secondary" id="set-reset-btn">恢复默认设置</button>
           <button type="button" class="settings-btn-primary" data-settings-close>完成</button>
         </div>
       </div>
     </div>
   `;
   host.hidden = false;
+
+  const gb = host.querySelector<HTMLInputElement>("#set-gb-views")!;
+  const reverse = host.querySelector<HTMLInputElement>("#set-reverse-wheel")!;
+  const center = host.querySelector<HTMLInputElement>("#set-zoom-center")!;
+  const angle = host.querySelector<HTMLSelectElement>("#set-arrow-degrees")!;
+  const adaptive = host.querySelector<HTMLInputElement>("#set-adaptive-navigation")!;
+  const snaps = host.querySelector<HTMLInputElement>("#set-sketch-snaps")!;
+  const relations = host.querySelector<HTMLInputElement>("#set-sketch-relations")!;
+  const grid = host.querySelector<HTMLInputElement>("#set-sketch-grid")!;
+  const numeric = host.querySelector<HTMLInputElement>("#set-sketch-numeric")!;
+  const updateOptions = () => {
+    host.querySelector("#set-projection-note")!.textContent = (gb.checked
+      ? "主视图下方放俯视图，右侧放左视图。"
+      : "默认在主视图上方放俯视图，右侧放右视图（第三角法）。") +
+      "适用于新图纸、标准侧视命令、基准面和 MCP 多视图。已有图纸和草图保持原方向。";
+    relations.disabled = grid.disabled = !snaps.checked;
+  };
+  updateOptions();
 
   const vpPresetEl = host.querySelector<HTMLSelectElement>("#set-vp-preset")!;
   const vpCustomRow = host.querySelector<HTMLElement>("#set-vp-custom-row")!;
@@ -324,6 +441,10 @@ export function openSettingsModal(): void {
 
   const syncFromUI = () => {
     const next: AppSettings = {
+      adaptiveNavigation: adaptive.checked,
+      controls: { reverseWheel: reverse.checked, zoomAboutCenter: center.checked, arrowDegrees: Number(angle.value) },
+      gbViews: gb.checked,
+      sketch: { snapping: snaps.checked, relations: relations.checked, gridSnap: grid.checked, numericInput: numeric.checked },
       viewportFont: {
         preset: sanitizePreset(vpPresetEl.value),
         customFamily: vpCustomEl.value,
@@ -337,9 +458,11 @@ export function openSettingsModal(): void {
     drwCustomRow.hidden = next.drawingFont.preset !== "custom";
     vpPreviewEl.style.fontFamily = resolveFontFamily(next.viewportFont);
     drwPreviewEl.style.fontFamily = resolveFontFamily(next.drawingFont);
-    applyFontSettings(next);
+    updateOptions();
+    applyAppSettings(next);
   };
 
+  for (const input of [gb, adaptive, reverse, center, angle, snaps, relations, grid, numeric]) input.addEventListener("change", syncFromUI);
   vpPresetEl.addEventListener("change", syncFromUI);
   vpCustomEl.addEventListener("input", syncFromUI);
   drwPresetEl.addEventListener("change", syncFromUI);
@@ -347,6 +470,15 @@ export function openSettingsModal(): void {
 
   host.querySelector("#set-reset-btn")?.addEventListener("click", () => {
     const def = defaultSettings();
+    gb.checked = def.gbViews;
+    adaptive.checked = def.adaptiveNavigation;
+    reverse.checked = def.controls.reverseWheel;
+    center.checked = def.controls.zoomAboutCenter;
+    angle.value = String(def.controls.arrowDegrees);
+    snaps.checked = def.sketch.snapping;
+    relations.checked = def.sketch.relations;
+    grid.checked = def.sketch.gridSnap;
+    numeric.checked = def.sketch.numericInput;
     vpPresetEl.value = def.viewportFont.preset;
     vpCustomEl.value = "";
     drwPresetEl.value = def.drawingFont.preset;
@@ -361,17 +493,14 @@ export function openSettingsModal(): void {
     if (e.target === e.currentTarget) closeSettingsModal();
   });
 
-  const onKey = (e: KeyboardEvent) => {
-    if (host.hidden) {
-      window.removeEventListener("keydown", onKey, true);
-      return;
-    }
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      closeSettingsModal();
-      window.removeEventListener("keydown", onKey, true);
-    }
-  };
-  window.addEventListener("keydown", onKey, true);
+  window.addEventListener("keydown", onSettingsKey, true);
+  gb.focus();
+}
+
+function onSettingsKey(e: KeyboardEvent) {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    closeSettingsModal();
+  }
 }

@@ -1,0 +1,132 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+	"github.com/winterlzd/openSolid/desktop/internal/mcp"
+)
+
+// A preview shares no histories, listeners, document IDs, rebuild caches or
+// linked documents with the live workspace. Only serialization holds its lock.
+func (a *mcpAdapter) previewWorkspace(args mcpBuildPartArgs) (*mcpAdapter, mcpRevisionGuard, *mcp.ToolResult) {
+	a.svc.mu.Lock()
+	src := a.svc.ws.activeTab()
+	if failure := args.conflictLocked(src); failure != nil {
+		a.svc.mu.Unlock()
+		return nil, mcpRevisionGuard{}, failure
+	}
+	revision := src.rev
+	guard := mcpRevisionGuard{DocID: src.id, IfRevision: &revision}
+	ws := &WorkspaceManager{gbViews: a.svc.ws.gbViews, partSeq: a.svc.ws.partSeq}
+	trial := &mcpAdapter{svc: &Solid{ws: ws}}
+	if args.NewPart {
+		a.svc.mu.Unlock()
+		return trial, guard, nil
+	}
+	if src.kind != DocKindPart || src.partDoc == nil || src.dragSession != nil {
+		a.svc.mu.Unlock()
+		return nil, guard, mcp.ErrorResult("Choose a part with no active drag, or use newPart:true.")
+	}
+	editID, edit3DID := src.editID, src.edit3DID
+	data, err := src.partDoc.Marshal()
+	a.svc.mu.Unlock()
+	if err != nil {
+		return nil, guard, mcp.ErrorResult(err.Error())
+	}
+	doc, err := cad.UnmarshalDocument(data)
+	if err != nil {
+		return nil, guard, mcp.ErrorResult(err.Error())
+	}
+	tab := &docTab{id: "preview", kind: DocKindPart, rev: revision, partDoc: doc, editID: editID, edit3DID: edit3DID, hiddenIDs: map[string]bool{}}
+	tab.partBuild = doc.RebuildFrom(nil)
+	if sk := doc.Sketch(editID); sk != nil {
+		tab.solve = cad.Solve(sk, cad.SolveOptions{})
+	}
+	ws.tabs = []*docTab{tab}
+	ws.activeID = tab.id
+	return trial, guard, nil
+}
+
+type previewProjection struct {
+	args  mcpInspectArgs
+	query cad.ProjectionQuery
+}
+
+func decodePreviewProjection(raw json.RawMessage) (*previewProjection, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	args, err := mcp.DecodeArgs[mcpInspectArgs](flattenMCPParams(raw))
+	if err != nil {
+		return nil, err
+	}
+	section := false
+	switch strings.ToLower(strings.TrimSpace(args.What)) {
+	case "", "views", "three_views", "projection", "projections":
+	case "section_view", "section_projection", "section":
+		section = true
+	default:
+		return nil, mcp.InvalidParamsError("dryRun inspect.what must be views or section_view")
+	}
+	if args.DocID != "" || args.IfRevision != nil {
+		return nil, mcp.InvalidParamsError("supply docId and ifRevision on build_part, outside inspect")
+	}
+	q, err := projectionQuery(args, section)
+	if err != nil {
+		return nil, mcp.InvalidParamsError("%s", err)
+	}
+	return &previewProjection{args, q}, nil
+}
+
+// Just like handleBuildPart, this function releases the adapter lock. It runs
+// only in an isolated workspace. IDs from the trial are intentionally omitted.
+func (a *mcpAdapter) finishDryRun(ctx context.Context, guard mcpRevisionGuard, view *previewProjection, executed int, warnings []string, failures []map[string]any, beforeVolume float64) *mcp.ToolResult {
+	t := a.svc.ws.activeTab()
+	summary := a.mutationSummaryLocked("")
+	if t.partBuild != nil {
+		delta := round4(t.partBuild.Volume - beforeVolume)
+		summary.DeltaVolume = &delta
+	}
+	summary.Warnings = append(summary.Warnings, warnings...)
+	summary.DocID, summary.Revision, summary.CreatedID, summary.Message = "preview", 0, "", ""
+	check := a.checkGeometryLocked(t)
+	reply := map[string]any{
+		"dryRun": true, "committed": false, "ok": len(failures) == 0, "executed": executed,
+		"summary": summary, "check": check,
+	}
+	switch {
+	case len(failures) > 0:
+		reply["errors"] = failures
+		reply["next"] = "Fix failed ops and retry dryRun. These results describe only the successful steps."
+	case t.partBuild != nil && len(t.partBuild.Bodies) > 0 && check["valid"] != true:
+		reply["next"] = "Check the reported geometry problems, adjust the operations and retry dryRun."
+	default:
+		reply["commitGuard"] = guard
+		reply["next"] = "To commit, repeat the same ops with commitGuard fields at top level and omit dryRun and inspect."
+	}
+	if sk := t.partDoc.Sketch(t.editID); sk != nil {
+		report := sk.CheckProfile()
+		reply["sketch"] = map[string]any{"entities": len(sk.Entities), "solved": t.solve.Solved, "dof": t.solve.DOF,
+			"extrudable": report.Extrudable, "profiles": report.ClosedProfiles, "holes": report.HoleCount, "summary": report.Summary}
+	}
+	a.svc.mu.Unlock()
+	if view != nil {
+		src, failure := a.projectionSource(ctx, view.args, view.query.Section)
+		if failure != nil {
+			if len(failures) > 0 {
+				reply["inspectionSkipped"] = true
+				return mcp.JSONResult(reply)
+			}
+			return failure
+		}
+		result, err := projectionReply(ctx, src, view.args, view.query, true)
+		if err != nil {
+			return mcp.ErrorResult(err.Error())
+		}
+		reply["inspection"] = result
+	}
+	return mcp.JSONResult(reply)
+}

@@ -61,6 +61,11 @@ func trialSketchRelation(sk *cad.Sketch, c *cad.Constraint, in RelationInput) (*
 	}
 	before := cad.Solve(sk.Clone(), cad.SolveOptions{})
 	trial := sk.Clone()
+	if c.Kind == cad.Midpoint && len(c.Refs) == 1 && in.RequireTouch {
+		trial.Constraints = slices.DeleteFunc(trial.Constraints, func(old *cad.Constraint) bool {
+			return old.Inferred && (old.Kind == cad.PointOnLine || old.Kind == cad.PointOnCircle) && old.A == c.A && slices.Equal(old.Refs, c.Refs)
+		})
+	}
 	if c.Kind == cad.Coincident {
 		trial.Constraints = slices.DeleteFunc(trial.Constraints, func(existing *cad.Constraint) bool {
 			return pointSupportImpliedByJoin(sk, existing, c.A, c.B) || pointSupportImpliedByJoin(sk, existing, c.B, c.A)
@@ -79,21 +84,34 @@ func trialSketchRelation(sk *cad.Sketch, c *cad.Constraint, in RelationInput) (*
 			return nil, empty, "", err
 		}
 		tolerance := math.Max(sketchContactTolerance, in.SnapTolerance)
-		if in.RequireTouch && sketchContactDistance(point, target) > tolerance {
-			return nil, empty, "", fmt.Errorf("端点未落在目标线段或曲线附近")
+		if in.RequireTouch && sketchContactDistance(point, target, c) > tolerance {
+			return nil, empty, "", fmt.Errorf("端点未落在目标附近")
 		}
-		for _, existing := range sk.Constraints {
-			if existing.A == c.A && len(existing.Refs) == 1 && existing.Refs[0] == target.ID &&
-				(existing.Kind == c.Kind || existing.Kind == cad.Midpoint) {
-				return nil, empty, existing.ID, nil
+		if existing := matchingRelation(sk, c); existing != "" {
+			return nil, empty, existing, nil
+		}
+		if target == nil {
+			// An origin snap fixes exactly the dropped point. Never shift a
+			// previously fixed handle to satisfy an inferred constraint.
+			if point.Len() > sketchContactTolerance {
+				return nil, empty, "", fmt.Errorf("现有约束使端点无法落在原点")
 			}
-		}
-		trial.Constraints = append(trial.Constraints, &cad.Constraint{Kind: cad.Fixed, Refs: c.Refs})
-		solved := cad.Solve(trial, cad.SolveOptions{SkipDiagnostics: true})
-		trial.Constraints = trial.Constraints[:len(trial.Constraints)-1]
-		finalPoint := trial.Entity(c.A.Entity).Pts[c.A.Point]
-		if !solved.Solved || in.RequireTouch && (finalPoint.Dist(point) > tolerance || sketchContactDistance(finalPoint, target) > sketchContactTolerance) {
-			return nil, empty, "", fmt.Errorf("现有约束使端点无法落在目标上")
+			trial.Entity(c.A.Entity).Pts[c.A.Point] = cad.Vec2{}
+		} else {
+			if c.Kind == cad.PointOnLine || c.Kind == cad.PointOnCircle {
+				mid := *c
+				mid.Kind = cad.Midpoint
+				if existing := matchingRelation(sk, &mid); existing != "" {
+					return nil, empty, existing, nil
+				}
+			}
+			trial.Constraints = append(trial.Constraints, &cad.Constraint{Kind: cad.Fixed, Refs: []string{target.ID}})
+			solved := cad.Solve(trial, cad.SolveOptions{SkipDiagnostics: true})
+			trial.Constraints = trial.Constraints[:len(trial.Constraints)-1]
+			finalPoint := trial.Entity(c.A.Entity).Pts[c.A.Point]
+			if !solved.Solved || in.RequireTouch && (finalPoint.Dist(point) > tolerance || sketchContactDistance(finalPoint, target, c) > sketchContactTolerance) {
+				return nil, empty, "", fmt.Errorf("现有约束使端点无法落在目标上")
+			}
 		}
 		options.Tolerance = 1e-8
 	}
@@ -104,7 +122,7 @@ func trialSketchRelation(sk *cad.Sketch, c *cad.Constraint, in RelationInput) (*
 	if before.Solved {
 		// An implied relation adds no independent equation. In particular, do
 		// not replace a pair of existing constraints with a weaker single one.
-		if res.DOF >= before.DOF && (contact || c.Kind == cad.Coincident || len(res.Redundant) > len(before.Redundant)) {
+		if res.DOF >= before.DOF && (in.RequireTouch || contact || c.Kind == cad.Coincident || len(res.Redundant) > len(before.Redundant)) {
 			return nil, empty, "", nil
 		}
 		// A stronger manual relation may subsume a snap (midpoint vs point-on-line,
@@ -161,22 +179,45 @@ func pointSupportImpliedByJoin(sk *cad.Sketch, rel *cad.Constraint, point, endpo
 }
 
 func sketchContactTargets(sk *cad.Sketch, c *cad.Constraint) (cad.Vec2, *cad.Entity, error) {
+	source := sk.Entity(c.A.Entity)
+	if source == nil || c.A.Point < 0 || c.A.Point >= len(source.Pts) || source.Projection != nil {
+		return cad.Vec2{}, nil, fmt.Errorf("请选择可编辑的草图点")
+	}
+	point := source.Pts[c.A.Point]
+	if c.Kind == cad.Fixed && len(c.Refs) == 0 {
+		return point, nil, nil
+	}
+	if c.Kind == cad.Coincident && c.B.Entity != c.A.Entity {
+		if target := sk.Entity(c.B.Entity); target != nil && c.B.Point >= 0 && c.B.Point < len(target.Pts) {
+			return point, target, nil
+		}
+	}
 	if len(c.Refs) == 1 && c.A.Entity != c.Refs[0] {
-		source, target := sk.Entity(c.A.Entity), sk.Entity(c.Refs[0])
-		if source != nil && c.A.Point >= 0 && c.A.Point < len(source.Pts) && target != nil {
-			line := c.Kind == cad.PointOnLine && (target.Kind == cad.EntityLine || target.Kind == cad.EntityCenterline) &&
+		if target := sk.Entity(c.Refs[0]); target != nil {
+			line := (c.Kind == cad.PointOnLine || c.Kind == cad.Midpoint) && (target.Kind == cad.EntityLine || target.Kind == cad.EntityCenterline) &&
 				len(target.Pts) == 2 && target.Pts[0].Dist(target.Pts[1]) > sketchContactTolerance
-			curve := c.Kind == cad.PointOnCircle && (target.Kind == cad.EntityCircle || target.Kind == cad.EntityArc) &&
+			curve := (c.Kind == cad.PointOnCircle || c.Kind == cad.Midpoint && target.Kind == cad.EntityArc) && (target.Kind == cad.EntityCircle || target.Kind == cad.EntityArc) &&
 				len(target.Pts) > 0 && (target.Kind != cad.EntityArc || len(target.Pts) >= 3) && target.RadiusAt() > sketchContactTolerance
 			if line || curve {
-				return source.Pts[c.A.Point], target, nil
+				return point, target, nil
 			}
 		}
 	}
-	return cad.Vec2{}, nil, fmt.Errorf("请选择有效的草图点和另一条直线、圆或圆弧")
+	return cad.Vec2{}, nil, fmt.Errorf("请选择有效的草图点和另一目标点、直线、圆或圆弧")
 }
 
-func sketchContactDistance(point cad.Vec2, target *cad.Entity) float64 {
+func sketchContactDistance(point cad.Vec2, target *cad.Entity, c *cad.Constraint) float64 {
+	switch c.Kind {
+	case cad.Fixed:
+		return point.Len()
+	case cad.Coincident:
+		return point.Dist(target.Pts[c.B.Point])
+	case cad.Midpoint:
+		if mid, ok := target.ArcMidpoint(); ok {
+			return point.Dist(mid)
+		}
+		return point.Dist(target.Pts[0].Add(target.Pts[1]).Scale(.5))
+	}
 	offset := point.Sub(target.Pts[0])
 	switch target.Kind {
 	case cad.EntityLine, cad.EntityCenterline:

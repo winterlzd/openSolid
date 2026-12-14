@@ -58,7 +58,7 @@ type WeldmentFeature struct {
 	ToolBodyIDs    []string  `json:"toolBodyIds,omitempty"`    // bounding member IDs or body IDs
 	ToolBodyIdxs   []int     `json:"toolBodyIdxs,omitempty"`   // bounding 0-based body indices
 	ToolFaces      []FaceRef `json:"toolFaces,omitempty"`      // bounding planar faces
-	ToolPlane      string    `json:"toolPlane,omitempty"`      // "Front"|"Top"|"Right"|refPlaneId
+	ToolPlane      string    `json:"toolPlane,omitempty"`      // "Front"|"Top"|"Right"|"Left"|refPlaneId
 	AllowExtension bool      `json:"allowExtension,omitempty"` // extend member to reach bounding plane/body
 	KeepLonger     *bool     `json:"keepLonger,omitempty"`     // default true on mid-span plane cut
 	DiscardPoints  []Vec3    `json:"discardPoints,omitempty"`  // optional points on discarded side

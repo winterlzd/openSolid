@@ -27,22 +27,29 @@ var Changed = mygo.NewEvent[int]("document:changed")
 
 // EntityInput describes a sketch entity the page asks the kernel to create.
 type EntityInput struct {
-	Kind         string     `json:"kind"`
-	Pts          []cad.Vec2 `json:"pts"`
-	Radius       float64    `json:"radius"`
-	Rx           float64    `json:"rx"`
-	Ry           float64    `json:"ry"`
-	Rotation     float64    `json:"rotation"`
-	StartAngle   float64    `json:"startAngle,omitempty"`
-	EndAngle     float64    `json:"endAngle,omitempty"`
-	CW           bool       `json:"cw,omitempty"`
-	Closed       bool       `json:"closed,omitempty"`
-	Sides        int        `json:"sides"`
-	Inscribed    bool       `json:"inscribed"`
-	Construction bool       `json:"construction"`
-	Text         string     `json:"text,omitempty"`
-	TextHeight   float64    `json:"textHeight,omitempty"`
-	Font         string     `json:"font,omitempty"`
+	Dimensions []string `json:"dimensions,omitempty"`
+	// Compound tools submit construction geometry and external snaps as one edit.
+	Mode         string         `json:"mode,omitempty"`
+	Square       bool           `json:"square,omitempty"`
+	Anchors      []SketchAnchor `json:"anchors,omitempty"`
+	DocID        string         `json:"docId,omitempty"`
+	SketchID     string         `json:"sketchId,omitempty"`
+	Kind         string         `json:"kind"`
+	Pts          []cad.Vec2     `json:"pts"`
+	Radius       float64        `json:"radius"`
+	Rx           float64        `json:"rx"`
+	Ry           float64        `json:"ry"`
+	Rotation     float64        `json:"rotation"`
+	StartAngle   float64        `json:"startAngle,omitempty"`
+	EndAngle     float64        `json:"endAngle,omitempty"`
+	CW           bool           `json:"cw,omitempty"`
+	Closed       bool           `json:"closed,omitempty"`
+	Sides        int            `json:"sides"`
+	Inscribed    bool           `json:"inscribed"`
+	Construction bool           `json:"construction"`
+	Text         string         `json:"text,omitempty"`
+	TextHeight   float64        `json:"textHeight,omitempty"`
+	Font         string         `json:"font,omitempty"`
 	// port-sketch3d: Advanced 2D entity & text options
 	Rho         float64 `json:"rho,omitempty"`
 	Width       float64 `json:"width,omitempty"`
@@ -278,7 +285,7 @@ type RefAxisView struct {
 type RefPlaneInput struct {
 	Name     string       `json:"name"`
 	Kind     string       `json:"kind,omitempty"` // "offset"|"angle"|"midplane"|"threePoint"|"normal"
-	Base     string       `json:"base"`           // "Front", "Top", "Right", or refPlaneId
+	Base     string       `json:"base"`           // "Front", "Top", "Right", "Left", or refPlaneId
 	BaseFace *cad.FaceRef `json:"baseFace,omitempty"`
 	SecondID string       `json:"secondId,omitempty"`
 	AxisRef  *cad.EdgeRef `json:"axisRef,omitempty"`
@@ -1415,7 +1422,7 @@ func (s *Solid) SetUnits(unit string) (Snapshot, error) {
 }
 
 // BeginSketch starts a new sketch on one of the three standard planes
-// ("Front", "Top", "Right") or a created reference plane ID.
+// ("Front", "Top", "Right", "Left") or a created reference plane ID.
 func (s *Solid) BeginSketch(plane string) (Snapshot, error) {
 	return s.BeginSketchOnPlane(SketchSupportInput{Kind: "standard", ID: plane})
 }
@@ -1501,16 +1508,12 @@ func (s *Solid) BeginSketchOnPlane(support SketchSupportInput) (Snapshot, error)
 			supportName = rp.Name
 			supRef = &cad.SupportRef{Kind: "refPlane", ID: rp.ID}
 		} else {
-			stdID := "Front"
-			switch support.ID {
-			case "Top":
-				pl, supportName, stdID = cad.PlaneXZ(), "上视基准面", "Top"
-			case "Right":
-				pl, supportName, stdID = cad.PlaneYZ(), "右视基准面", "Right"
-			default:
-				pl, supportName, stdID = cad.PlaneXY(), "前视基准面", "Front"
+			std, ok := cad.StandardPlane(support.ID)
+			if !ok {
+				std, _ = cad.StandardPlane("Front")
 			}
-			supRef = &cad.SupportRef{Kind: "standard", ID: stdID}
+			pl, supportName = std.Plane, std.Label
+			supRef = &cad.SupportRef{Kind: "standard", ID: std.ID}
 		}
 	}
 
@@ -1665,33 +1668,30 @@ func (s *Solid) AddEntityEx(in EntityInput, rels []RelationInput) (Snapshot, err
 		s.mu.Unlock()
 		return snap, fmt.Errorf("请先开始或编辑草图")
 	}
+	if (in.DocID != "" && in.DocID != t.id) || (in.SketchID != "" && in.SketchID != sk.ID) {
+		snap := s.snapshot(true)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("活动草图已切换，请在当前草图中重新绘制")
+	}
 	beforeRaw, _ := t.partDoc.Marshal()
-	e, err := buildEntity(t.partDoc, in)
+	id, err := appendSketchEntity(t.partDoc, sk, in, rels)
 	if err != nil {
 		t.loadDocJSON(string(beforeRaw))
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, err
 	}
-	sk.Entities = append(sk.Entities, e)
-	if len(rels) > 0 {
-		attachSketchInferences(t.partDoc, sk, e.ID, rels)
-	}
-	// port-sketch3d: Dynamic Mirror auto-mirrors newly created entity across active mirror axis
-	if sk.DynamicMirrorAxisID != "" {
-		cad.ApplyDynamicMirror(sk, []string{e.ID}, t.partDoc.NewID)
-	}
 	res := cad.Solve(sk, cad.SolveOptions{})
-	if !res.Solved && len(sk.Corners) > 0 {
+	if !res.Solved && (len(sk.Corners) > 0 || len(in.Dimensions) > 0 || isCompoundSketchEntity(in.Kind)) {
 		t.loadDocJSON(string(beforeRaw))
 		snap := s.snapshot(true)
 		s.mu.Unlock()
-		return snap, fmt.Errorf("自动关系与已有拐角冲突，%s", res.Message)
+		return snap, fmt.Errorf("绘制与已有约束冲突，%s", res.Message)
 	}
 	t.pushUndoRaw(string(beforeRaw), "绘制"+kindLabel(in.Kind))
 	t.solve = res
 	t.syncDirty()
-	t.created = e.ID
+	t.created = id
 	t.rev++
 	t.sketchRev++
 	t.last = "已绘制" + kindLabel(in.Kind)
@@ -1805,102 +1805,9 @@ func (s *Solid) AddRectangle(a, b cad.Vec2) (Snapshot, error) {
 
 // AddRectangleEx draws a corner, center, 3-point, or parallelogram rectangle using kernel builders.
 func (s *Solid) AddRectangleEx(mode string, pts []cad.Vec2, construction bool) (Snapshot, error) {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
-	}
-	sk := t.partDoc.Sketch(t.editID)
-	if sk == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("请先开始或编辑草图")
-	}
-
-	var ents []*cad.Entity
-	var cons []*cad.Constraint
-	beforeRaw, _ := t.partDoc.Marshal()
-	switch mode {
-	case "center":
-		if len(pts) < 2 || math.Abs(pts[1].X-pts[0].X) < 1e-6 || math.Abs(pts[1].Y-pts[0].Y) < 1e-6 {
-			snap := s.snapshot(true)
-			s.mu.Unlock()
-			return snap, fmt.Errorf("中心矩形需要非零宽高的中心点与角点")
-		}
-		ents, cons = cad.BuildCenterRectangle(t.partDoc.NewID, pts[0], pts[1], construction)
-	case "3pt", "3ptCorner", "threePt":
-		if len(pts) < 3 || pts[1].Dist(pts[0]) < 1e-6 {
-			snap := s.snapshot(true)
-			s.mu.Unlock()
-			return snap, fmt.Errorf("三点矩形需要三个有效点")
-		}
-		ents, cons = cad.Build3PtRectangle(t.partDoc.NewID, pts[0], pts[1], pts[2], construction)
-	case "parallelogram":
-		if len(pts) < 3 || pts[1].Dist(pts[0]) < 1e-6 || pts[2].Dist(pts[1]) < 1e-6 {
-			snap := s.snapshot(true)
-			s.mu.Unlock()
-			return snap, fmt.Errorf("平行四边形需要三个有效点")
-		}
-		ents, cons = cad.BuildParallelogram(t.partDoc.NewID, pts[0], pts[1], pts[2], construction)
-	default:
-		if len(pts) < 2 || math.Abs(pts[1].X-pts[0].X) < 1e-6 || math.Abs(pts[1].Y-pts[0].Y) < 1e-6 {
-			snap := s.snapshot(true)
-			s.mu.Unlock()
-			return snap, fmt.Errorf("矩形的宽和高不能为 0")
-		}
-		ents, cons = cad.BuildCornerRectangle(t.partDoc.NewID, pts[0], pts[1], construction)
-	}
-	t.pushUndoRaw(string(beforeRaw), "绘制矩形")
-	if isOrigin2D(pts[0]) {
-		switch mode {
-		case "center":
-			cp := &cad.Entity{ID: t.partDoc.NewID("e"), Kind: cad.EntityPoint, Pts: []cad.Vec2{pts[0]}, Construction: true}
-			ents = append(ents, cp)
-			if len(ents) >= 5 {
-				cons = append(cons, &cad.Constraint{
-					ID: t.partDoc.NewID("k"), Kind: cad.Midpoint,
-					A: cad.PointRef{Entity: cp.ID, Point: 0}, Refs: []string{ents[4].ID}, Driving: true,
-				})
-			}
-			cons = append(cons, &cad.Constraint{
-				ID: t.partDoc.NewID("k"), Kind: cad.Fixed,
-				A: cad.PointRef{Entity: cp.ID, Point: 0}, Driving: true,
-			})
-		default:
-			if len(ents) > 0 {
-				cons = append(cons, &cad.Constraint{
-					ID: t.partDoc.NewID("k"), Kind: cad.Fixed,
-					A: cad.PointRef{Entity: ents[0].ID, Point: 0}, Driving: true,
-				})
-			}
-		}
-	} else if mode != "center" && len(pts) > 1 && isOrigin2D(pts[1]) && len(ents) >= 3 {
-		cons = append(cons, &cad.Constraint{
-			ID: t.partDoc.NewID("k"), Kind: cad.Fixed,
-			A: cad.PointRef{Entity: ents[2].ID, Point: 0}, Driving: true,
-		})
-	}
-	sk.Entities = append(sk.Entities, ents...)
-	sk.Constraints = append(sk.Constraints, cons...)
-	// port-sketch3d: Dynamic Mirror for rectangles
-	if sk.DynamicMirrorAxisID != "" {
-		ids := make([]string, 0, len(ents))
-		for _, ne := range ents {
-			ids = append(ids, ne.ID)
-		}
-		cad.ApplyDynamicMirror(sk, ids, t.partDoc.NewID)
-	}
-	t.solve = cad.Solve(sk, cad.SolveOptions{})
-	t.syncDirty()
-	if len(ents) > 0 {
-		t.created = ents[0].ID
-	}
-	t.rev++
-	t.sketchRev++
-	t.last = "已绘制矩形"
-	return s.unlockAndNotify(true), nil
+	in := EntityInput{Kind: "rect", Mode: mode, Pts: pts, Construction: construction}
+	in.anchorOrigin(0, 1, 2)
+	return s.AddEntity(in)
 }
 
 // AddArcEx creates an arc in "center", "3pt", or "tangent" mode, preserving
@@ -1955,54 +1862,9 @@ func (s *Solid) AddArcEx(mode string, pts []cad.Vec2, construction bool) (Snapsh
 
 // AddPolygon draws a regular polygon, inscribed or circumscribed, using kernel BuildPolygon.
 func (s *Solid) AddPolygon(center cad.Vec2, radius float64, sides int, inscribed bool) (Snapshot, error) {
-	if sides < 3 || sides > 40 {
-		return s.State(), fmt.Errorf("多边形边数需在 3 到 40 之间")
-	}
-	if radius <= 0 {
-		return s.State(), fmt.Errorf("多边形外接（内切）圆半径必须大于 0")
-	}
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
-	}
-	sk := t.partDoc.Sketch(t.editID)
-	if sk == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("请先开始或编辑草图")
-	}
-	beforeRaw, _ := t.partDoc.Marshal()
-	ents, cons := cad.BuildPolygon(t.partDoc.NewID, center, radius, sides, inscribed, false)
-	t.pushUndoRaw(string(beforeRaw), "绘制多边形")
-	if isOrigin2D(center) && len(ents) > 0 {
-		circ := ents[len(ents)-1]
-		cons = append(cons, &cad.Constraint{
-			ID: t.partDoc.NewID("k"), Kind: cad.Fixed,
-			A: cad.PointRef{Entity: circ.ID, Point: 0}, Driving: true,
-		})
-	}
-	sk.Entities = append(sk.Entities, ents...)
-	sk.Constraints = append(sk.Constraints, cons...)
-	// port-sketch3d: Dynamic Mirror for polygons
-	if sk.DynamicMirrorAxisID != "" {
-		ids := make([]string, 0, len(ents))
-		for _, ne := range ents {
-			ids = append(ids, ne.ID)
-		}
-		cad.ApplyDynamicMirror(sk, ids, t.partDoc.NewID)
-	}
-	t.solve = cad.Solve(sk, cad.SolveOptions{})
-	t.syncDirty()
-	if len(ents) > 0 {
-		t.created = ents[0].ID
-	}
-	t.rev++
-	t.sketchRev++
-	t.last = "已绘制多边形"
-	return s.unlockAndNotify(true), nil
+	in := EntityInput{Kind: "polygon", Pts: []cad.Vec2{center}, Radius: radius, Sides: sides, Inscribed: inscribed}
+	in.anchorOrigin(0)
+	return s.AddEntity(in)
 }
 
 // AddSlot draws a straight slot: two lines and two outward semicircular arcs.
@@ -2012,93 +1874,11 @@ func (s *Solid) AddSlot(a, b cad.Vec2, width float64) (Snapshot, error) {
 
 // AddSlotEx draws a straight, centerpoint, or arc slot via kernel builders.
 func (s *Solid) AddSlotEx(mode string, pts []cad.Vec2, width float64) (Snapshot, error) {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
+	in := EntityInput{Kind: "slot", Mode: mode, Pts: pts, Width: width}
+	if mode == "straight" || mode == "centerStraight" {
+		in.anchorOrigin(0, 1)
 	}
-	sk := t.partDoc.Sketch(t.editID)
-	if sk == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("请先开始或编辑草图")
-	}
-	if width <= 0 {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("槽口宽度必须大于 0")
-	}
-	beforeRaw, _ := t.partDoc.Marshal()
-	var ents []*cad.Entity
-	var cons []*cad.Constraint
-	switch mode {
-	case "centerpointArc": // port-sketch3d
-		if len(pts) < 3 {
-			snap := s.snapshot(true)
-			s.mu.Unlock()
-			return snap, fmt.Errorf("中心点圆弧槽口需要圆心、起点与终点")
-		}
-		ents, cons = cad.BuildArcSlot(t.partDoc.NewID, pts[0], pts[1], pts[2], width, false, false)
-	case "3ptArc", "centerArc", "arc":
-		if len(pts) < 3 {
-			snap := s.snapshot(true)
-			s.mu.Unlock()
-			return snap, fmt.Errorf("圆弧槽口需要圆心、起点与终点")
-		}
-		ents, cons = cad.BuildArcSlot(t.partDoc.NewID, pts[0], pts[1], pts[2], width, false, false)
-	case "centerStraight":
-		if len(pts) < 2 || pts[1].Dist(pts[0]) < 1e-9 {
-			snap := s.snapshot(true)
-			s.mu.Unlock()
-			return snap, fmt.Errorf("槽口需要有效的中心与端点")
-		}
-		ents, cons = cad.BuildCenterSlot(t.partDoc.NewID, pts[0], pts[1], width, false)
-	default:
-		if len(pts) < 2 || pts[1].Dist(pts[0]) < 1e-9 {
-			snap := s.snapshot(true)
-			s.mu.Unlock()
-			return snap, fmt.Errorf("槽口需要两个不重合的端点")
-		}
-		ents, cons = cad.BuildStraightSlot(t.partDoc.NewID, pts[0], pts[1], width, false)
-	}
-	if len(ents) == 0 {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("无法构造槽口几何")
-	}
-	t.pushUndoRaw(string(beforeRaw), "绘制槽口")
-	if len(ents) >= 5 && ents[4].Kind == cad.EntityCenterline && len(ents[4].Pts) >= 2 {
-		if isOrigin2D(ents[4].Pts[0]) {
-			cons = append(cons, &cad.Constraint{
-				ID: t.partDoc.NewID("k"), Kind: cad.Fixed,
-				A: cad.PointRef{Entity: ents[4].ID, Point: 0}, Driving: true,
-			})
-		} else if isOrigin2D(ents[4].Pts[1]) {
-			cons = append(cons, &cad.Constraint{
-				ID: t.partDoc.NewID("k"), Kind: cad.Fixed,
-				A: cad.PointRef{Entity: ents[4].ID, Point: 1}, Driving: true,
-			})
-		}
-	}
-	sk.Entities = append(sk.Entities, ents...)
-	sk.Constraints = append(sk.Constraints, cons...)
-	// port-sketch3d: Dynamic Mirror for slots
-	if sk.DynamicMirrorAxisID != "" {
-		ids := make([]string, 0, len(ents))
-		for _, ne := range ents {
-			ids = append(ids, ne.ID)
-		}
-		cad.ApplyDynamicMirror(sk, ids, t.partDoc.NewID)
-	}
-	t.solve = cad.Solve(sk, cad.SolveOptions{})
-	t.syncDirty()
-	t.created = ents[0].ID
-	t.rev++
-	t.sketchRev++
-	t.last = "已绘制槽口"
-	return s.unlockAndNotify(true), nil
+	return s.AddEntity(in)
 }
 
 type sketchMutation func(doc *cad.Document, sk *cad.Sketch, bodies []*cad.Mesh) (string, error)
@@ -2518,7 +2298,13 @@ func addSketchDimension(d *cad.Document, sk *cad.Sketch, in DimensionInput) (*ca
 	default:
 		return nil, empty, fmt.Errorf("不支持的尺寸类型")
 	}
-	if in.Value <= 0 || math.IsNaN(in.Value) || math.IsInf(in.Value, 0) {
+	axisAngle := kind == cad.AngleRel && len(in.Refs) == 1 && in.Dir == "xAxis"
+	if axisAngle {
+		if math.IsNaN(in.Value) || math.Abs(in.Value) > 360 {
+			return nil, empty, fmt.Errorf("请输入 -360° 到 360° 的方向角")
+		}
+		in.Value = math.Mod(in.Value+360, 360)
+	} else if in.Value <= 0 || math.IsNaN(in.Value) || math.IsInf(in.Value, 0) {
 		return nil, empty, fmt.Errorf("尺寸值必须为大于 0 的有限数")
 	}
 	for _, ref := range []cad.PointRef{in.A, in.B} {
@@ -2572,7 +2358,7 @@ func addSketchDimension(d *cad.Document, sk *cad.Sketch, in DimensionInput) (*ca
 			}
 		}
 	case cad.AngleRel:
-		if len(in.Refs) != 2 {
+		if len(in.Refs) != 2 && !axisAngle {
 			return nil, empty, fmt.Errorf("角度尺寸需要两条直线")
 		}
 		for _, id := range in.Refs {
@@ -2788,15 +2574,24 @@ func (s *Solid) DragEntity(entity string, delta cad.Vec2) (Snapshot, error) {
 	return s.dragSketch(entity, cad.SolveOptions{TranslateEntity: entity, Delta: delta})
 }
 
-func sketchGeometryChanged(a, b *cad.Sketch) bool {
-	for i, e := range a.Entities {
-		f := b.Entities[i]
-		for j, p := range e.Pts {
-			if p.Dist(f.Pts[j]) > 1e-10 {
-				return true
-			}
+func entityGeometryChanged(a, b *cad.Entity) bool {
+	if a == nil || b == nil || len(a.Pts) != len(b.Pts) {
+		return true
+	}
+	for i, p := range a.Pts {
+		if p.Dist(b.Pts[i]) > 1e-10 {
+			return true
 		}
-		if math.Abs(e.Radius-f.Radius) > 1e-10 || math.Abs(e.Rx-f.Rx) > 1e-10 || math.Abs(e.Ry-f.Ry) > 1e-10 || math.Abs(e.Rotation-f.Rotation) > 1e-10 {
+	}
+	return math.Abs(a.Radius-b.Radius) > 1e-10 || math.Abs(a.Rx-b.Rx) > 1e-10 || math.Abs(a.Ry-b.Ry) > 1e-10 || math.Abs(a.Rotation-b.Rotation) > 1e-10
+}
+
+func sketchGeometryChanged(a, b *cad.Sketch) bool {
+	if len(a.Entities) != len(b.Entities) {
+		return true
+	}
+	for i, e := range a.Entities {
+		if entityGeometryChanged(e, b.Entities[i]) {
 			return true
 		}
 	}
@@ -2814,36 +2609,14 @@ func (s *Solid) dragSketch(id string, options cad.SolveOptions) (Snapshot, error
 	if sk == nil {
 		return s.snapshot(true), fmt.Errorf("请先开始或编辑草图")
 	}
-	e := sk.Entity(id)
-	if e == nil || id == "" {
-		return s.snapshot(true), fmt.Errorf("草图实体不存在")
-	}
-	if e.Projection != nil {
-		return s.snapshot(true), fmt.Errorf("%s", projectionLocked)
-	}
-	if p := options.Drag; p != nil && (p.Point < 0 || p.Point >= len(e.Pts)) {
-		return s.snapshot(true), fmt.Errorf("草图控制点不存在")
-	}
-	if options.ResizeCircle != "" && (e.Kind != cad.EntityCircle || options.Radius <= 0) {
-		return s.snapshot(true), fmt.Errorf("请选择圆并指定正半径")
-	}
-	for _, v := range []float64{options.Delta.X, options.Delta.Y, options.Target.X, options.Target.Y, options.Radius} {
-		if math.IsNaN(v) || math.IsInf(v, 0) {
-			return s.snapshot(true), fmt.Errorf("拖动参数无效")
-		}
-	}
-	if t.solve.Solved && (t.solve.EntityStates[id] == "fully" || t.solve.DOF == 0 && len(t.solve.EntityStates) > 0) {
-		return s.snapshot(true), nil
-	}
 	dragging := t.dragSession != nil && t.dragSession.sketchID == sk.ID
 	if dragging && options.Drag != nil {
 		t.dragSession.point = *options.Drag
 	}
 	options.SkipDiagnostics = dragging
-	trial := sk.Clone()
-	result := cad.Solve(trial, options)
-	if !result.Solved {
-		return s.snapshot(true), fmt.Errorf("拖动会使约束无法满足，%s", result.Message)
+	trial, result, err := solveSketchMove(sk, id, options, t.solve)
+	if err != nil {
+		return s.snapshot(true), err
 	}
 	if !sketchGeometryChanged(sk, trial) {
 		return s.snapshot(true), nil
@@ -3299,7 +3072,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		if f.MirrorPlane == "" && f.MirrorPlaneFace == nil {
 			f.MirrorPlane = "Front"
 		}
-		if f.MirrorPlaneFace == nil && f.MirrorPlane != "Front" && f.MirrorPlane != "Top" && f.MirrorPlane != "Right" && s.findRefPlane(f.MirrorPlane) == nil {
+		if f.MirrorPlaneFace == nil && !cad.IsStandardPlaneID(f.MirrorPlane) && s.findRefPlane(f.MirrorPlane) == nil {
 			return nil, fmt.Errorf("镜像只支持标准基准面、参考基准面或实体平面")
 		}
 	case cad.FeatScale:
@@ -4631,6 +4404,14 @@ func titleFromPath(path string) string {
 
 func kindLabel(kind string) string {
 	switch cad.EntityKind(kind) {
+	case "midpointline":
+		return "中点线"
+	case "polygon":
+		return "多边形"
+	case "slot":
+		return "槽口"
+	case "rect":
+		return "矩形"
 	case cad.EntityLine:
 		return "直线"
 	case cad.EntityCenterline:

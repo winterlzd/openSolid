@@ -1,0 +1,41 @@
+"""Run by TestPythonMCPInteractions against its isolated Go workspace."""
+
+import sys
+
+from opensolid import OpenSolidClient
+
+ops = [
+    {"type": "primitive", "params": {"kind": "box", "width": 40, "height": 30, "depth": 8}},
+    {"type": "feature", "params": {"kind": "hole", "attach": "top", "diameter": 8, "through": True}},
+]
+
+with OpenSolidClient(sys.argv[1]) as client:
+    assert len(client.list_tools()) == 7
+    start = client.inspect()
+    trial = client.build_part(ops, strict=True, dry_run=True, inspect={"what": "views", "mapWidth": 0})
+    assert trial.dry_run and trial.ok and trial.check["valid"] and trial.commit_guard
+    assert [v["view"] for v in trial.inspection["views"]] == ["front", "top", "right"]
+    assert (client.doc_id, client.revision) == (start["docId"], start["revision"])
+    built = client.build_part(ops, strict=True, **trial.commit_guard)
+    assert built.ok and built.summary.body_count == 1 and built.revision == client.revision
+
+    cut = client.inspect("section_view", view="top", offset=4, at=[0], map_width=0)["views"][0]
+    assert cut["loopCount"] == 2 and len(cut["rows"][0]["materialU"]) == 2
+    picked = client.inspect("pick", view="top", probes=[(0, 0), (10, 0)])["views"][0]["probes"]
+    assert picked[0]["hit"] is None and picked[1]["totalThickness"] == 8
+    client.create_primitive("cylinder", radius=2, depth=3, **picked[1]["hit"]["primitiveParams"])
+    v = client.inspect("views", view="top", probes=[(10, 0)], map_width=0)["views"][0]
+    assert v["probes"][0]["totalThickness"] == 11
+    page = client.inspect("features", start=0, limit=1)
+    assert len(client.inspect(**page["nextInspect"][0])["features"]) == 1
+
+    client.sketch("begin", plane="left")
+    client.sketch("add_entities", entities=[{
+        "kind": "line", "pts": [{"x": 0, "y": 0}, {"x": 6, "y": -6}],
+        "anchors": [{"kind": "fixed", "point": 0}],
+    }])
+    rev = client.revision
+    move = client.sketch("move", entity_id="$1", point_index=1, point=(4, 5), preview=True)
+    assert move["solvedPoint"] == [4, 5] and client.revision == rev
+    client.sketch("move", entity_id="$1", point_index=1, point=(4, 5))
+    assert client.revision == rev + 1

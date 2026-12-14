@@ -1,0 +1,90 @@
+# openSolid 与 SolidCraft 的工作流对照
+
+2026-12-14。对照范围是零件、草图、装配、工程图、交互性能与自动化。依据为 [SolidCraft 项目说明][sc]、[命令清单][commands]、[MCP 协议说明][scmcp]，以及 openSolid 的源码、回归测试和操作回放。SolidCraft 的公开资料说明了可用入口，无法证明每条命令在同一零件上的求解质量。本文没有在同一台 Mac 上对两款应用做帧率排名。
+
+## 哪些差距最影响工作
+
+| 场景 | SolidCraft 公开能力 | openSolid 当前能力和差距 |
+|---|---|---|
+| 让模型发现命令并验证结果 | `list_commands`、`describe_command`、`execute`、`batch`、紧凑输出和逐步增量。可独立无头运行或桥接应用。`view.pick` 支持世界射线，窗口连接后还能按像素拾取 | 桌面进程提供 11 个工具、按需参数指南和原子批处理。新增 7 工具纯文本配置，能从三视图定位、剖切、测厚、按投影坐标选面再核对。CLI 和 Python SDK 已有独立入口。通用无头 MCP 进程、所有命令共用的参数合同和面向整段操作的差异报告仍有差距 |
+| 手工草图 | 约束与自动约束、样条、切弧、曲率、编辑和诊断命令 | 回放发现连线起点附近的抖动曾误切圆弧，快速连续点击还可能丢失前段关联。现按有顺序的事件处理，附着实际图元 ID，并在抬起时提交一次。空间索引降低大草图选点代价。复杂曲率关系、全部切弧意图区和高密度重叠选择仍需扩展 |
+| 复杂零件 | 历史特征、曲面边界、填补、混接、缝合、自由形状，以及塑料件规则、卡扣与唇边 | 已有草图、拉伸、旋转、圆形扫描、直纹放样、有限裁剪与加厚，以及钣金和焊件。复杂边界曲面、自由形状和完整塑料件规则尚无同等覆盖。对关键步骤要检查修改后的几何和下游引用，不能只数按钮 |
+| 装配与图纸 | 零部件、关节、干涉、爆炸图、BOM、剖视、标注、标题栏和多种输出 | 可做刚性子装配、配合、BOM、工程图和关联检查。此次统一左右侧基准面、投影方向与新增图纸默认值。大装配中大量重复件的交互延迟、拓扑变化后的引用保持及复杂剖视表达仍需用同一批样件验收 |
+| 交换与扩展 | 官方列出 OpenUSD、FreeCAD、Rhino、URDF 等交换路径及 WebAssembly 插件 | openSolid 已有 OCCT 交换、STEP/IGES、网格与图纸导出。精确交换限受支持的几何和特征组合。进一步扩大精确回读验证和文件互操作，比在工具面板列出未实现选项更有价值 |
+| 浏览器与 Mac | 官方提供[浏览器版](https://solidcraft.io/app)和桌面版 | openSolid 在桌面 WebView 中执行 Three.js。此次减少高分屏连续导航时的填充量、重复拾取、轮廓和显示拓扑构造。用户报告的帧率差还需要同机、同窗、同模型的配对数据 |
+
+## 按官方教程验收
+
+| 参考操作 | 可重放步骤和判断依据 |
+|---|---|
+| [草图模式][modes]、[画线][line]、[相切圆弧自动切换][transition] | 在原点按 `L` 画第一段，在端点附近移动几像素再画第二段，应得到两条相连直线。先离开、回到端点、再移出，或按 `A`，应预览切弧。完成后恢复画线。双击结束链，按住拖出再释放只画一段 |
+| [自动关系][auto]、[捕捉][snap]、[快速捕捉][quick] | 网格捕捉默认关闭。按住 Ctrl 临时抑制自动关系。单击快捷捕捉只限定下一图元，双击工具栏按钮锁定。拖近端点、中点或曲线后释放，检查真实几何关系和单次撤销。无法求解的附加关系不应破坏原草图 |
+| [直线属性][linepm]、[草图选项][options] | 启用屏幕输入，点原点，输入 `32`、Tab、`30`、Enter。检查局部终点约为 (27.7128,16)，长度与角度都是驱动尺寸，自由度为 0。修改单线方向跨过 0° 或正好翻转 180° 后仍能求解。矩形按宽、高输入，圆按直径输入 |
+| [边角矩形][corner]、[三点中心矩形][center]、[直槽口][straight]、[圆心圆弧槽][arcslot]、[三点圆弧槽][three] | Shift 画正方形。三点中心矩形依次指定中心、半长方向和宽度。普通直槽最后一点确定宽度，圆弧槽则是第四点。检查顺逆时针、优弧、闭合、相切和拉伸。指定宽度可跳过最后一步 |
+| [中键][middle]、[视图旋转][rotate]、[平移][pan]、[滚转][roll]、[缩放][zoom]、[上一视图][prev] | 中键旋转，Ctrl + 中键平移，Shift + 中键缩放。方向键旋转，Shift 配合方向键转 90°，Alt 配合左右键滚转。Z 缩小，Shift + Z 放大。回到前一视图时检查定向与缩放。Mac 触控板捏合与合成滚轮事件不能算两次 |
+| [标准三视图][views]、[第一角与第三角投影][proj]、[剖视图][sections] | 用非对称零件检查切换前后的孔位、局部坐标、截面和侧视方向。切换后重新打开旧文件，确认支撑没有镜像。投影视图是正交表达，MCP 的数值查询不创建工程图，也不替代正式剖视标注 |
+
+快捷键与手势详见[桌面操作说明](../desktop/README.md#2d-草图交互)。已覆盖的路径见[浏览器回放](../desktop/scripts/verify-interactions.mjs)、[输入状态测试](../desktop/tests/sketch_input.test.ts)和[内核/服务端测试](../desktop/service_sketch_shape_test.go)。上述验收针对列出的操作，未覆盖 SolidWorks 所有工具和状态组合。
+
+## 国标习惯
+
+[GB/T 14692—2008《技术制图 投影法》][gbproj]、[GB/T 4458.1—2002《机械制图 图样画法 视图》][gbviews]、[GB/T 4458.6—2002《机械制图 图样画法 剖视图和断面图》][gbsections] 是相关标准。链接为国家标准公开信息页。此设置实现侧视偏好与第一角法默认布局，未做制图全条文符合性认证。
+
+| 设置 | 主视 | 俯视 | 右侧图位 | 草图局部 U、V 与法向 |
+|---|---|---|---|---|
+| 默认关闭，第三角法 | 左下 | 主视上方 | 右视 | −Z、+Y、+X |
+| 开启，第一角法 | 左上 | 主视下方 | 左视 | +Z、+Y、−X |
+
+更改的是新视图、侧基准面入口、标准快捷命令和新图纸的默认投影。旧文件中已明确指定的方向、图纸属性和自动化指令继续按原义解释。MCP 用 `side` 跟随偏好，用 `left` 或 `right` 指定物理方向。详见[非对称样件测试](../desktop/service_views_test.go)。
+
+## 可复测的性能结果
+
+以下 CPU 样本取自同一 Linux 工作区（AMD EPYC 9V74、Go 1.27.5、Bun 1.4.5）。基线为 [f310167](https://github.com/winterlzd/openSolid/commit/f310167cc8dc6c5ab715dd45cb4bc6522daeadd8) 的对应实现，射线和拖动也可以在新代码中直接对照。计时受运行环境影响，数值用于定位热点。
+
+| 样本与命令，在 `desktop/` 执行 | 基线 | 更新后 | 测量范围 |
+|---|---:|---:|---|
+| `bun scripts/bench-sketch.ts 4000`，画线 | 35.088 ms | 0.042 ms | 4,000 个分散图元，60 次移动的中位数，热索引，不含绘制与求解 |
+| 同上，选择 | 38.547 ms | 0.004 ms | 仅正对草图平面的同一组输入，密集重叠场景收益会降低 |
+| `bun scripts/bench-picking.ts`，160,000 面片 | 6.454 ms | 0.013 ms | 单射线中位数，两次累计均命中 208 次。该样件一次性建立 BVH 用时 84.8 ms，不能忽略首次载入代价 |
+| `bun scripts/bench-topology.ts`，25,600 面片 | 83.38 / 40.34 ms | 7.80 / 0.17 ms | 零件 / 装配体中位数。合成圆环提供分组、边及法线，装配体可跳过重算 |
+| `go test . -run '^$' -bench BenchmarkSketchMove -benchmem -benchtime=500ms` | 907 µs、21,136 B | 7.4 µs、394 B | 已有 10 张矩形草图，拖动活动草图的线段。平均服务时间和 JSON 体积，松开后仍完整提交 |
+
+`bun run test:interactions` 在 Chrome / Chromium 验证界面与 Go 服务。一个 2 倍像素比窗口回放用前视面半径 42 和 16 mm 的同心圆拉伸 40 mm，连续中键旋转。该次 Chromium 软件图形回放中，打开加速后缓冲区从 2,434 × 1,478 降至 1,648 × 1,000，停止后恢复。开关各 34 个帧间隔，关闭时平均 92.2 ms、P95 为 150.1 ms，开启时平均 65.7 ms、P95 为 116.7 ms。测试断言分辨率恢复、拾取坐标所用 CSS 边界和文档修订号，避免把虚拟机上的某次帧率写成通过条件。
+
+**Mac 同机验收。** 在同一台 Mac 上固定电源模式、屏幕刷新率、窗口像素比、几何和边线设置，预热后各做三轮旋转、平移和缩放。记录静止与操作分辨率、首次拾取、帧间隔中位数和 P95。对同一零件与装配分别比较浏览器 SolidCraft、openSolid 开关加速前后。打包烟测在可见 WKWebView 中可采样平移，MCP `inspect` 的 `what=runtime` 可读取最近一次导航数据。后台窗口会节流，不能作为真机对照。
+
+## 下一步优先级
+
+1. 用带孔板、相切槽、角度跨零连线和重叠投影做真实鼠标与触控板回放。对照 SolidWorks 的切弧意图区域、重叠对象循环选取、尺寸拖动和选择过滤，记录每步图元、关系、自由度和撤销结果。
+2. 在高分屏真机测首次大件导入和多实例装配。将建立空间索引的成本与连续导航拆开，验证复用、取消过期构造和内存峰值，保持面、边与图元标识不变。
+3. 以参数改型为目标拓展命令指南与试算报告，重点追踪孔、装配配合与工程图关联是否一起更新。对无视觉客户端优先提供异常的位置、差值和可重试参数。[带孔板流程和数值边界](../desktop/MCP.md#纯文本建模与验证)可作为回归基准。
+4. 扩充精确模型回读和复杂曲面基准，逐项验证体积、边界、面引用与图纸关联，再评估塑料件规则和额外交换格式。
+
+[sc]: https://github.com/tangency-labs/solidcraft/blob/79fe2616c310dbb2411522a83b8087ab635b4983/README.md
+[commands]: https://github.com/tangency-labs/solidcraft/blob/79fe2616c310dbb2411522a83b8087ab635b4983/docs/features.md
+[scmcp]: https://github.com/tangency-labs/solidcraft/blob/79fe2616c310dbb2411522a83b8087ab635b4983/docs/mcp.md
+[gbproj]: https://openstd.samr.gov.cn/bzgk/gb/newGbInfo?hcno=1072044E4F129FBC0423C354C2D6FE51
+[gbviews]: https://openstd.samr.gov.cn/bzgk/gb/newGbInfo?hcno=1B3AE836354647D640A592D775EDB683
+[gbsections]: https://openstd.samr.gov.cn/bzgk/gb/newGbInfo?hcno=98FC4489987C8309C89CC2816AFFCE9C
+[modes]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/c_Sketch_Modes.htm
+[line]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/t_Sketching_Lines.htm
+[transition]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/t_Autotransitioning.htm
+[auto]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/t_Using_Automatic_Relations.htm
+[snap]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/c_Sketch_Snaps.htm
+[quick]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/c_Quick_Snaps.htm
+[linepm]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/HIDD_DVE_SKETCH_LINE_CMD.htm
+[options]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/HIDD_OPTIONS_SKETCH.htm
+[corner]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/t_Sketching_Corner_Rectangles.htm
+[center]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/t_Sketching_3_Point_Center_Rectangles.htm
+[straight]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/t_Sketch_Creating_Straight_Slot.htm
+[arcslot]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/t_Sketch_Creating_Centerpoint_Arc_Slot.htm
+[three]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/t_Sketch_Creating_3_Point_Arc_Slot.htm
+[middle]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/r_Middle_Mouse_Button.htm
+[rotate]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/t_rotate_view.htm
+[pan]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/t_pan_fundamentals.htm
+[roll]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/t_roll_view.htm
+[zoom]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/t_zoom_in_out.htm
+[prev]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/t_previous_view.htm
+[views]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/c_Standard_3_View.htm
+[proj]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/c_First_Angle_and_Third_Angle_Projection.htm
+[sections]: https://help.solidworks.com/2025/english/SolidWorks/sldworks/c_Section_Views_in_Drawings.htm

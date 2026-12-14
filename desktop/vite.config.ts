@@ -8,6 +8,7 @@ export default defineConfig({
           groups: [
             { name: "three-core", test: /node_modules[\\/]three[\\/]build[\\/]three\.core/, priority: 30, minSize: 0 },
             { name: "three-module", test: /node_modules[\\/]three[\\/]build/, priority: 20, minSize: 0 },
+            { name: "three-picking", test: /node_modules[\\/]three-mesh-bvh[\\/]/, priority: 15, minSize: 0 },
             { name: "three-addons", test: /node_modules[\\/]three[\\/]examples/, priority: 10, minSize: 0 },
           ],
         },

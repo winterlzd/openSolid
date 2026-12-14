@@ -12,12 +12,14 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
 type windowRegistry struct {
@@ -126,6 +128,29 @@ func main() {
 	}
 }
 
+// SetGBViews synchronizes the desktop preference with native commands, new
+// sheets and MCP. It does not open, modify, or rebuild a document.
+func (s *Solid) SetGBViews(enabled bool) {
+	s.mu.Lock()
+	if s.ws.gbViews == enabled {
+		s.mu.Unlock()
+		return
+	}
+	s.ws.gbViews = enabled
+	side, _ := cad.StandardPlane(s.ws.sidePlane())
+	s.mu.Unlock()
+
+	appReg.mu.Lock()
+	menu := appReg.menu
+	appReg.mu.Unlock()
+	if menu != nil {
+		label := strings.TrimSuffix(side.Label, "基准面")
+		menu.ItemByID("view.left").SetVisible(!enabled)
+		menu.ItemByID("view.side").SetLabel(label)
+		menu.ItemByID("sketch.side").SetLabel("新建草图（" + label + "）")
+	}
+}
+
 func buildAppMenu(svc *Solid) *mygo.Menu {
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{Role: mygo.RoleAppMenu},
@@ -168,8 +193,8 @@ func buildAppMenu(svc *Solid) *mygo.Menu {
 		{Label: "视图", Submenu: []*mygo.MenuItem{
 			{Label: "前视", Accelerator: "CmdOrCtrl+1", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:front") }},
 			{Label: "后视", Accelerator: "CmdOrCtrl+2", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:back") }},
-			{Label: "左视", Accelerator: "CmdOrCtrl+3", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:left") }},
-			{Label: "右视", Accelerator: "CmdOrCtrl+4", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:right") }},
+			{ID: "view.left", Label: "左视", Accelerator: "CmdOrCtrl+3", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:left") }},
+			{ID: "view.side", Label: "右视", Accelerator: "CmdOrCtrl+4", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:side") }},
 			{Label: "上视", Accelerator: "CmdOrCtrl+5", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:top") }},
 			{Label: "下视", Accelerator: "CmdOrCtrl+6", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:bottom") }},
 			{Label: "等轴测", Accelerator: "CmdOrCtrl+7", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:iso") }},
@@ -188,7 +213,7 @@ func buildAppMenu(svc *Solid) *mygo.Menu {
 			{Label: "草图绘制", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "sketch:new") }},
 			{Label: "新建草图（前视）", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "sketch:Front") }},
 			{Label: "新建草图（上视）", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "sketch:Top") }},
-			{Label: "新建草图（右视）", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "sketch:Right") }},
+			{ID: "sketch.side", Label: "新建草图（右视）", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "sketch:Side") }},
 			mygo.Separator(),
 			{Label: "完成草图", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "sketch:finish") }},
 			{Label: "放弃草图修改", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "sketch:cancel") }},

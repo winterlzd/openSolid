@@ -1,3 +1,5 @@
+import { sectionPlaneNormal } from "./section_math";
+import { sidePlane, standardPlanes, type StandardPlaneID } from "./standard_planes";
 import type {
   // port-assembly-ext
   AssemblyFeatureInput,
@@ -349,7 +351,7 @@ export function renderAssemblyTree(
     addRow({ depth: 1, key: "folder:sensors", kind: "folder", id: "sensors", iconName: "folder", label: "传感器" });
     addRow({ depth: 1, key: "folder:annotations", kind: "folder", id: "annotations", iconName: "folder", label: "注解" });
   }
-  for (const p of ["Front", "Top", "Right"]) {
+  for (const p of standardPlanes()) {
     const label = planeName(p);
     if (filter && !label.toLowerCase().includes(filter)) continue;
     addRow({ depth: 1, key: `plane:${p}`, kind: "plane", id: p, iconName: "plane", label });
@@ -1984,7 +1986,7 @@ export function showComponentConfiguration(comp: ComponentView, submit: (id:stri
 
 export interface MirrorComponentDraft {
   sourceCompIds: string[];
-  standardPlane: "Front" | "Top" | "Right";
+  standardPlane: StandardPlaneID;
   createOppositeHand: boolean;
 }
 
@@ -2018,7 +2020,7 @@ export function renderMirrorComponentPM(
         <div class="pm-group-hd">镜像基准面</div>
         <div class="pm-group-body">
           <div class="pm-seg">
-            ${(["Right", "Front", "Top"] as const).map((p) => `<button type="button" data-mp="${p}" class="${draft.standardPlane === p ? "on" : ""}">${planeName(p)}</button>`).join("")}
+            ${([sidePlane(), "Front", "Top"] as const).map((p) => `<button type="button" data-mp="${p}" class="${draft.standardPlane === p ? "on" : ""}">${planeName(p)}</button>`).join("")}
           </div>
         </div>
       </div>
@@ -2042,7 +2044,7 @@ export function renderMirrorComponentPM(
   wrap.querySelector("#mir-go")?.addEventListener("click", handlers.commit);
   wrap.querySelector("#pm-cancel")?.addEventListener("click", handlers.cancel);
   wrap.querySelectorAll<HTMLButtonElement>("[data-mp]").forEach((b) => {
-    b.addEventListener("click", () => handlers.update({ standardPlane: b.dataset.mp as "Front" | "Top" | "Right" }));
+    b.addEventListener("click", () => handlers.update({ standardPlane: b.dataset.mp as StandardPlaneID }));
   });
   wrap.querySelectorAll<HTMLInputElement>("[data-mir-comp]").forEach((cb) => {
     cb.addEventListener("change", () => {
@@ -2233,7 +2235,7 @@ export function renderCopyWithMatesPM(
 
 export interface AssemblyFeatureDraft {
   kind: "extrude_cut" | "hole_series";
-  standardPlane: "Front" | "Top" | "Right";
+  standardPlane: StandardPlaneID;
   planeOffset: number;
   profileKind: "circle" | "rect";
   centerX: number;
@@ -2253,18 +2255,8 @@ export interface AssemblyFeatureDraft {
 }
 
 export function assemblyFeatureDraftToInput(d: AssemblyFeatureDraft): AssemblyFeatureInput {
-  const origin =
-    d.standardPlane === "Top"
-      ? { x: 0, y: d.planeOffset, z: 0 }
-      : d.standardPlane === "Right"
-        ? { x: d.planeOffset, y: 0, z: 0 }
-        : { x: 0, y: 0, z: d.planeOffset };
-  const normal =
-    d.standardPlane === "Top"
-      ? { x: 0, y: 1, z: 0 }
-      : d.standardPlane === "Right"
-        ? { x: 1, y: 0, z: 0 }
-        : { x: 0, y: 0, z: 1 };
+  const normal = sectionPlaneNormal(d.standardPlane);
+  const origin = { x: normal.x * d.planeOffset, y: normal.y * d.planeOffset, z: normal.z * d.planeOffset };
   return {
     kind: d.kind,
     standardPlane: d.standardPlane,
@@ -2321,7 +2313,7 @@ export function renderAssemblyFeaturePM(
         <div class="pm-group-hd">切除平面与位置</div>
         <div class="pm-group-body">
           <div class="pm-seg" style="margin-bottom:6px">
-            ${(["Front", "Top", "Right"] as const).map((p) => `<button type="button" data-afp="${p}" class="${draft.standardPlane === p ? "on" : ""}">${planeName(p)}</button>`).join("")}
+            ${standardPlanes().map((p) => `<button type="button" data-afp="${p}" class="${draft.standardPlane === p ? "on" : ""}">${planeName(p)}</button>`).join("")}
           </div>
           <div class="pm-row"><label>平面偏移</label><input type="number" id="af-off" step="2" value="${toUserUnit(draft.planeOffset, units)}"/><span class="unit">${u}</span></div>
           <div class="pm-row"><label>中心 U</label><input type="number" id="af-cx" step="2" value="${toUserUnit(draft.centerX, units)}"/><span class="unit">${u}</span></div>
@@ -2396,7 +2388,7 @@ export function renderAssemblyFeaturePM(
   wrap.querySelector("#af-go")?.addEventListener("click", handlers.commit);
   wrap.querySelector("#pm-cancel")?.addEventListener("click", handlers.cancel);
   wrap.querySelectorAll<HTMLButtonElement>("[data-afp]").forEach((b) => {
-    b.addEventListener("click", () => handlers.update({ standardPlane: b.dataset.afp as "Front" | "Top" | "Right" }));
+    b.addEventListener("click", () => handlers.update({ standardPlane: b.dataset.afp as StandardPlaneID }));
   });
   wrap.querySelectorAll<HTMLButtonElement>("[data-afpk]").forEach((b) => {
     b.addEventListener("click", () => handlers.update({ profileKind: b.dataset.afpk as "circle" | "rect" }));

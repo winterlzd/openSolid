@@ -100,6 +100,7 @@ type cachedDiskAsm struct {
 // for live cross-document associativity (Part -> Assembly -> Drawing).
 // All methods are called while Solid.mu is held.
 type WorkspaceManager struct {
+	gbViews       bool // Preference for NEW views only, never part of document history.
 	tabs          []*docTab
 	activeID      string
 	nextDocNum    int
@@ -199,10 +200,32 @@ func (wm *WorkspaceManager) assemblyTab(doc *cad.AssemblyDoc, path, saved string
 	}
 }
 
+func (wm *WorkspaceManager) sidePlane() string {
+	if wm.gbViews {
+		return "Left"
+	}
+	return "Right"
+}
+
+func (wm *WorkspaceManager) projectionMethod() string {
+	if wm.gbViews {
+		return "firstAngle"
+	}
+	return "thirdAngle"
+}
+
+func (wm *WorkspaceManager) newDrawing(title, paperSize string) *cad.DrawingDoc {
+	doc := cad.NewDrawingDoc(title, paperSize, "landscape")
+	sh := doc.ActiveSheet()
+	sh.ProjectionMethod = wm.projectionMethod()
+	sh.TitleBlock.ProjectionMethod = sh.ProjectionMethod
+	return doc
+}
+
 func (wm *WorkspaceManager) createDrawingTab(doc *cad.DrawingDoc, path string) *docTab {
 	wm.drwSeq++
 	if doc == nil {
-		doc = cad.NewDrawingDoc(fmt.Sprintf("工程图%d", wm.drwSeq), "A3", "landscape")
+		doc = wm.newDrawing(fmt.Sprintf("工程图%d", wm.drwSeq), "A3")
 	} else if strings.TrimSpace(doc.Title) == "" {
 		doc.Title = fmt.Sprintf("工程图%d", wm.drwSeq)
 	}
@@ -1069,7 +1092,7 @@ func (s *Solid) CreateDrawingFromDoc(sourceDocID string, paperSize string, stand
 		paperSize = "A3"
 	}
 	drwTitle := src.title() + "-工程图"
-	drwDoc := cad.NewDrawingDoc(drwTitle, paperSize, "landscape")
+	drwDoc := s.ws.newDrawing(drwTitle, paperSize)
 	drwTab := s.ws.createDrawingTab(drwDoc, "")
 	s.ws.tabs = append(s.ws.tabs, drwTab)
 	s.ws.activeID = drwTab.id

@@ -82,7 +82,7 @@ export const DEFAULT_PART_MCP_TOOLS: readonly MCPToolDefinition[] = [
       properties: {
         kind: { type: "string", enum: ["box", "cylinder", "cone", "sphere", "prism", "tube"] },
         op: { type: "string", enum: ["boss", "cut"] },
-        plane: { type: "string", enum: ["top", "front", "right"] },
+        plane: { type: "string", enum: ["top", "front", "right", "left"] },
         attach: { type: "string", description: "Semantic face: top|bottom|front|back|left|right" },
         offset: { type: "number" },
         center: { type: "array", items: { type: "number" } },
@@ -207,17 +207,23 @@ export const DEFAULT_PART_MCP_TOOLS: readonly MCPToolDefinition[] = [
   {
     name: "inspect",
     description:
-      "Inspect model summary, faces, edges, mass, check, visual snapshot, or exact feature parameter schema (what=\"schema\", kind=\"...\").",
+      "Read summary, numeric views, section_view, mass, faces or a schema example. Use probes [[u,v]] for thickness in one view.",
     inputSchema: {
       type: "object",
       required: ["what"],
       properties: {
         what: {
           type: "string",
-          enum: ["summary", "schema", "snapshot", "faces", "edges", "features", "mass", "check", "hole_standards"],
+          enum: ["summary", "schema", "views", "section_view", "snapshot", "faces", "edges", "features", "sketches", "mass", "check", "profile", "hole_standards", "runtime"],
         },
         kind: { type: "string" },
-        view: { type: "string" },
+        view: { type: "string", description: "front, top, side, right, left, back or bottom. Omit for three views." },
+        offset: { type: "number", description: "Plane coordinate along view normal in mm" },
+        normal: { type: "array", items: { type: "number" } },
+        at: { type: "array", items: { type: "number" } },
+        probes: { type: "array", items: { type: "array", items: { type: "number" } } },
+        mapWidth: { type: "integer", description: "Use 0 for numeric output only" },
+        bodyIndex: { type: "integer" },
         featureId: { type: "string" },
         planarOnly: { type: "boolean" },
         limit: { type: "integer" },
@@ -226,7 +232,7 @@ export const DEFAULT_PART_MCP_TOOLS: readonly MCPToolDefinition[] = [
   },
   {
     name: "sketch",
-    description: "Create or edit 2D/3D sketches (begin, add_entities, add_relation, add_dimension, finish).",
+    description: "Edit sketches (begin, add_entities, move, add_relation, add_dimension, finish). Try move with preview:true.",
     inputSchema: {
       type: "object",
       required: ["action"],
@@ -235,6 +241,12 @@ export const DEFAULT_PART_MCP_TOOLS: readonly MCPToolDefinition[] = [
         plane: { type: "string" },
         attach: { type: "string" },
         sketchId: { type: "string" },
+        entityId: { type: "string" },
+        pointIndex: { type: "integer" },
+        point: { type: "array", items: { type: "number" } },
+        delta: { type: "array", items: { type: "number" } },
+        radius: { type: "number" },
+        preview: { type: "boolean" },
         entities: {
           type: "array",
           items: {
@@ -276,7 +288,7 @@ export const DEFAULT_PART_MCP_TOOLS: readonly MCPToolDefinition[] = [
   },
   {
     name: "build_part",
-    description: "Atomic small multi-op modeling batch (prefer 2-5 ops per stage).",
+    description: "Atomic batch. Try dryRun:true with inspect:{what:'views'} before commit.",
     inputSchema: {
       type: "object",
       required: ["ops"],
@@ -284,6 +296,8 @@ export const DEFAULT_PART_MCP_TOOLS: readonly MCPToolDefinition[] = [
         newPart: { type: "boolean" },
         title: { type: "string" },
         rollbackOnError: { type: "boolean" },
+        dryRun: { type: "boolean" },
+        inspect: { type: "object", description: "With dryRun only. Same as numeric views or section_view." },
         strict: { type: "boolean", description: "Reject empty cuts and detached merges in every step" },
         ops: {
           type: "array",
@@ -356,9 +370,10 @@ export interface ParsedProviderResponse {
 }
 
 export const DEFAULT_CAD_SYSTEM_PROMPT =
-  "You are an openSolid parametric 3D CAD assistant (mm units, Y-up: Front=(+X,+Y)/+Z, Top=(+X,-Z)/+Y, Right=(-Z,+Y)/+X). " +
+  "You are an openSolid parametric 3D CAD assistant (mm units, Y-up: Front=(+X,+Y)/+Z, Top=(+X,-Z)/+Y, Right=(-Z,+Y)/+X, Left=(+Z,+Y)/-X). " +
   "Use the provided native tools (create_primitive, create_feature, inspect, sketch, manage_feature, build_part, workspace) to modify models; if native tools are unavailable, emit a ```json block with {\"actions\":[{\"name\":\"...\",\"arguments\":{...}}]}. " +
   "Prefer semantic attach:\"top\"|\"front\"|\"right\" (auto-flips cuts inward), world coords (box: worldCenter+size3 or min+max; cylinder/tube/cone: from+to), box.cornerRadius, and hole.boltCircle / hole.rectGrid. " +
+  "For numeric checks call inspect what=views, then section_view with a plane offset or views with one view and probes [[u,v]]. Read materialDepth for cuts. For unknown arguments use inspect what=schema with kind. " +
   "If a tool returns an error or warning (e.g. cut removed 0 volume, bodyCount increased, unknown field), immediately fix the parameters using the returned Example/bounds hint.";
 
 export function getDefaultProviderConfig(provider: AIProviderId): AIProviderConfig {
@@ -1574,9 +1589,14 @@ export function isMutatingMCPTool(toolName: string, args?: Record<string, unknow
   if (name === "manage_feature" && action === "get") {
     return false;
   }
+  const params = args?.params as Record<string, unknown> | undefined;
+  const preview = args?.preview === undefined ? params?.preview : args.preview;
+  const dryRun = args?.dryRun === undefined ? params?.dryRun : args.dryRun;
+  if (name === "build_part" && (dryRun === true || preview === true)) return false;
   if (
     name === "sketch" &&
-    (action === "diagnose" ||
+    ((action === "move" && preview === true) ||
+      action === "diagnose" ||
       action === "check_profile" ||
       action === "cancel" ||
       action === "cancel_3d")
@@ -1669,7 +1689,7 @@ export async function executeWithAutoRepair(params: {
     let undone = 0;
     if (committed.some((r) => r.docId !== last?.docId) ||
         currentActions.slice(0, outcome.results.length).some((a) =>
-          (a.name === "build_part" && a.arguments?.newPart === true) ||
+          (a.name === "build_part" && a.arguments?.newPart === true && isMutatingMCPTool(a.name,a.arguments)) ||
           (a.name === "workspace" && ["new", "open", "switch", "close", "undo", "redo"].includes(String(a.arguments?.action))),
         )) {
       return { allUndone: false, undone, lastRevision, error: "Cannot automatically undo across document or history changes" };

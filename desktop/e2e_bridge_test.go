@@ -9,7 +9,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"reflect"
@@ -208,5 +210,39 @@ func TestE2EServe(t *testing.T) {
 
 	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		t.Fatalf("serve error: %v", err)
+	}
+}
+
+// TestBrowserInteractions owns its server. Only loopback requests from the
+// isolated test browser are needed, with a fresh in-memory document per case.
+func TestBrowserInteractions(t *testing.T) {
+	if os.Getenv("OPEN_SOLID_E2E_BROWSER") != "1" {
+		t.Skip("run bun run test:interactions with Node and Chrome/Chromium installed")
+	}
+	server := httptest.NewServer(newE2EBridge().handler("dist"))
+	defer server.Close()
+	cmd := exec.CommandContext(t.Context(), "node", "scripts/verify-interactions.mjs", server.URL)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Test the zero-dependency SDK against a real server without touching a user's
+// desktop, the default port or an existing document.
+func TestPythonMCPInteractions(t *testing.T) {
+	if os.Getenv("OPEN_SOLID_E2E_SDK") != "1" {
+		t.Skip("set OPEN_SOLID_E2E_SDK=1 to run the Python MCP client")
+	}
+	t.Setenv("OPEN_SOLID_MCP_DISABLED", "")
+	t.Setenv("OPEN_SOLID_MCP_ADDR", "127.0.0.1:0")
+	srv, stop := startMCPServer(newSolid())
+	defer stop()
+	cmd := exec.CommandContext(t.Context(), "python3", "-B", "tests/live_text_client.py", "http://"+srv.Addr()+"/mcp?profile=text")
+	cmd.Dir = filepath.Join("..", "sdk", "python")
+	cmd.Env = append(os.Environ(), "PYTHONPATH=.", "PYTHONOPTIMIZE=0")
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
 	}
 }

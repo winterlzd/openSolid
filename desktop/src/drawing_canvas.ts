@@ -1,3 +1,5 @@
+import { viewKey, WheelNavigation, type NavigationDelta } from "./navigation";
+import { viewControls } from "./settings";
 import type {
   ControlView,
   BOMTable,
@@ -97,7 +99,7 @@ type SnapHit =
   | { kind: "point"; viewId: string; pos: Vec2; dist: number };
 
 type DragState =
-  | { mode: "pan"; startClientX: number; startClientY: number; startPanX: number; startPanY: number }
+  | { mode: "pan"; startClientX: number; startClientY: number; startPanX: number; startPanY: number; zoom?: boolean }
   | { mode: "view"; viewId: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean }
   | { mode: "bom"; bomId: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean }
   | { mode: "control"; id: string; origPos: Vec2; startSheet: Vec2; curDelta: Vec2; moved: boolean; preview?: ControlView; busy?: boolean }
@@ -274,7 +276,10 @@ export class DrawingCanvas {
   private activeSnap: SnapHit | null = null;
   private lastMMBDownAt = 0;
   private lastDimClick: { id: string; at: number; x: number; y: number } | null = null;
-  private trackpadPanUntil = 0;
+  private readonly wheel = new WheelNavigation();
+  private readonly disposePinch: () => void;
+  private lastMMBPos = { x:0, y:0 };
+  private resetWheel = () => this.wheel.reset();
   private disposed = false;
 
   // Bound event listeners for clean disposal
@@ -343,6 +348,8 @@ export class DrawingCanvas {
     this.svg.addEventListener("pointerup", this.onPointerUpBound);
     this.svg.addEventListener("pointerleave", this.onPointerLeaveBound);
     this.svg.addEventListener("wheel", this.onWheelBound, { passive: false });
+    this.disposePinch = this.wheel.bindPinch(this.svg, delta => this.applyNavigation(delta));
+    window.addEventListener("blur", this.resetWheel);
     this.svg.addEventListener("contextmenu", this.onContextMenuBound);
     this.svg.addEventListener("pointercancel", this.cancelDrag);
     window.addEventListener("keydown", this.onKeyDownBound);
@@ -438,6 +445,8 @@ export class DrawingCanvas {
     this.svg.removeEventListener("pointerup", this.onPointerUpBound);
     this.svg.removeEventListener("pointerleave", this.onPointerLeaveBound);
     this.svg.removeEventListener("wheel", this.onWheelBound);
+    this.disposePinch();
+    window.removeEventListener("blur", this.resetWheel);
     this.svg.removeEventListener("contextmenu", this.onContextMenuBound);
     this.svg.removeEventListener("pointercancel", this.cancelDrag);
     window.removeEventListener("keydown", this.onKeyDownBound);
@@ -1829,17 +1838,19 @@ export class DrawingCanvas {
 
     // Pan via MMB, Space+LMB, or Alt+LMB
     if (e.button === 1 || (e.button === 0 && (this.spaceDown || e.altKey))) {
-      if (e.button === 1) {
+      if (e.button === 1 && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
         const now = performance.now();
-        if (now - this.lastMMBDownAt < 340) {
+        if (now - this.lastMMBDownAt < 340 && Math.hypot(e.clientX-this.lastMMBPos.x,e.clientY-this.lastMMBPos.y)<6) {
           this.lastMMBDownAt = 0;
           this.zoomToFit();
           return;
         }
         this.lastMMBDownAt = now;
+        this.lastMMBPos = { x:e.clientX, y:e.clientY };
       }
       this.drag = {
         mode: "pan",
+        zoom: e.button===1 && e.shiftKey,
         startClientX: e.clientX,
         startClientY: e.clientY,
         startPanX: this.panX,
@@ -2231,6 +2242,14 @@ export class DrawingCanvas {
     if (!this.sheet) return;
 
     if (this.drag?.mode === "pan") {
+      this.lastMMBDownAt = 0;
+      if (this.drag.zoom) {
+        const rect = this.getSvgRect();
+        this.zoomAtContainerPoint(this.drag.startClientX-rect.left, this.drag.startClientY-rect.top,
+                                  Math.exp((this.drag.startClientY-e.clientY)*.008));
+        this.drag.startClientY = e.clientY;
+        return;
+      }
       this.panX = this.drag.startPanX + (e.clientX - this.drag.startClientX);
       this.panY = this.drag.startPanY + (e.clientY - this.drag.startClientY);
       this.applyCameraTransform();
@@ -2388,37 +2407,31 @@ export class DrawingCanvas {
     }
   }
 
+  handleViewKey(e: KeyboardEvent): boolean {
+    const {width,height} = this.getSvgRect();
+    const delta = viewKey(e, viewControls().arrowDegrees, width, height);
+    if (!delta || delta.kind==="rotate") return false;
+    this.applyNavigation(delta);
+    return true;
+  }
+
+  private applyNavigation(delta: NavigationDelta) {
+    if (delta.kind === "zoom") {
+      this.zoomAtContainerPoint(delta.x,delta.y,Math.exp(-delta.logDistance));
+    } else {
+      this.panX += delta.dx;
+      this.panY += delta.dy;
+      this.applyCameraTransform();
+    }
+  }
+
   private handleWheel(e: WheelEvent) {
     e.preventDefault();
     const rect = this.getSvgRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-
-    const mult = e.deltaMode === 1 ? 18 : e.deltaMode === 2 ? 280 : 1;
-    const dx = e.deltaX * mult;
-    const dy = e.deltaY * mult;
-
-    // Trackpad pinch (ctrlKey) -> smooth cursor-centered zoom
-    if (e.ctrlKey) {
-      const factor = Math.exp(-clamp(dy, -120, 120) * 0.0085);
-      this.zoomAtContainerPoint(x, y, factor);
-      return;
-    }
-
-    // Trackpad two-finger swipe / Shift -> smooth pan
-    const now = performance.now();
-    if (e.deltaMode === 0 && Math.abs(dx) >= 0.8) {
-      this.trackpadPanUntil = now + 150;
-    }
-    if (e.shiftKey || now < this.trackpadPanUntil || Math.abs(dx) > 0.5) {
-      this.panX -= dx;
-      this.panY -= dy;
-      this.applyCameraTransform();
-      return;
-    }
-
-    // Default mouse wheel -> cursor-centered zoom
-    const factor = Math.exp(-clamp(dy, -180, 180) * 0.0016);
-    this.zoomAtContainerPoint(x, y, factor);
+    const {reverseWheel,zoomAboutCenter} = viewControls();
+    const x = zoomAboutCenter && !e.ctrlKey ? rect.width/2 : e.clientX-rect.left;
+    const y = zoomAboutCenter && !e.ctrlKey ? rect.height/2 : e.clientY-rect.top;
+    const delta = this.wheel.wheel(e,performance.now(),x,y,reverseWheel);
+    if (delta) this.applyNavigation(delta);
   }
 }

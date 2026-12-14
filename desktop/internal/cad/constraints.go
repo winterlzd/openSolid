@@ -25,7 +25,7 @@ type Sketch struct {
 // SupportRef records persistent parametric support lineage for a sketch.
 type SupportRef struct {
 	Kind string   `json:"kind"` // "standard" | "refPlane" | "refFrame" | "face"
-	ID   string   `json:"id"`   // "Front"|"Top"|"Right" or RefPlane.ID / RefFrame.ID
+	ID   string   `json:"id"`   // "Front"|"Top"|"Right"|"Left" or RefPlane.ID / RefFrame.ID
 	Face *FaceRef `json:"face,omitempty"`
 }
 
@@ -181,6 +181,16 @@ type Constraint struct {
 	Pos      Vec2           `json:"pos,omitempty"`
 }
 
+// A single directed line uses the sketch X axis as the angular datum.
+// Existing two-line dimensions keep the original unsigned included angle.
+func (c *Constraint) AxisAngle() bool {
+	return c.Kind == AngleRel && len(c.Refs) == 1 && c.Dir == "xAxis"
+}
+
+func LineDegrees(delta Vec2) float64 {
+	return math.Mod(delta.Angle()*180/math.Pi+360, 360)
+}
+
 // Empty point IDs mean the sketch origin when no line is referenced.
 // Keep the established two-explicit-points interpretation for older files.
 func (c *Constraint) pointDistance() bool {
@@ -245,7 +255,8 @@ type solver struct {
 	frozen          map[varKey]bool
 	signs           map[string]float64 // initial signed branch choices to prevent flips
 	lineCircleJoint map[string]int
-	lineArcJoint    map[string]int // "lineID|arcID" -> shared arc endpoint index (1 or 2)
+	arcArcJoint     map[[2]string][2]int // shared arc endpoints, keyed by the ordered entity pair
+	lineArcJoint    map[string]int       // "lineID|arcID" -> shared arc endpoint index (1 or 2)
 	entities        map[string]*Entity
 	varEntity       []*Entity
 	varKind         []int
@@ -272,8 +283,17 @@ func newSolver(s *Sketch) *solver {
 		if c.Kind != Coincident || c.A.Entity == "" || c.B.Entity == "" {
 			continue
 		}
-		ea, eb := s.Entity(c.A.Entity), s.Entity(c.B.Entity)
+		ea, eb := sol.entity(c.A.Entity), sol.entity(c.B.Entity)
 		if ea == nil || eb == nil {
+			continue
+		}
+		if ea.Kind == EntityArc && eb.Kind == EntityArc && len(ea.Pts) >= 3 && len(eb.Pts) >= 3 &&
+			c.A.Point >= 1 && c.A.Point <= 2 && c.B.Point >= 1 && c.B.Point <= 2 {
+			if sol.arcArcJoint == nil {
+				sol.arcArcJoint = make(map[[2]string][2]int)
+			}
+			sol.arcArcJoint[[2]string{ea.ID, eb.ID}] = [2]int{c.A.Point, c.B.Point}
+			sol.arcArcJoint[[2]string{eb.ID, ea.ID}] = [2]int{c.B.Point, c.A.Point}
 			continue
 		}
 		if !isCurveCircle(ea) && eb.Kind == EntityArc && (c.B.Point == 1 || c.B.Point == 2) {
@@ -475,7 +495,14 @@ func (sol *solver) captureBranches() {
 				}
 			}
 		case AngleRel:
-			if len(c.Refs) >= 2 {
+			if c.AxisAngle() {
+				// Center the atan2 branch between the current and requested
+				// directions. A 180° edit otherwise splits the numerical
+				// Jacobian across -pi/+pi instead of moving the endpoint.
+				d := sol.dirOf(c.Refs[0]).Unit()
+				target := V2(1, 0).Rotate(c.Value * math.Pi / 180)
+				sol.signs[c.ID] = .5 * math.Atan2(target.Cross(d), target.Dot(d))
+			} else if len(c.Refs) >= 2 {
 				d1, d2 := sol.dirOf(c.Refs[0]).Unit(), sol.dirOf(c.Refs[1]).Unit()
 				ang := math.Atan2(d1.Cross(d2), d1.Dot(d2))
 				if ang < 0 {
@@ -588,6 +615,18 @@ func (sol *solver) residualsInto(includeDrag bool, out []float64, withSpans bool
 				continue
 			}
 			if isCurveCircle(e0) && isCurveCircle(e1) {
+				// With a shared endpoint, distance between centers has zero
+				// first derivative at tangency. Align the two radii instead.
+				// Keep the initial internal/external branch during the solve.
+				if pair, ok := sol.arcArcJoint[[2]string{e0.ID, e1.ID}]; ok {
+					a := e0.Pts[pair[0]].Sub(e0.Pts[0])
+					b := e1.Pts[pair[1]].Sub(e1.Pts[0])
+					branch := -sol.signs[c.ID+":tan"]
+					if a.Len() > 1e-12 && b.Len() > 1e-12 && branch != 0 {
+						emit(c.ID, math.Atan2(branch*a.Cross(b), branch*a.Dot(b)))
+						continue
+					}
+				}
 				d := e0.Pts[0].Dist(e1.Pts[0])
 				if sol.signs[c.ID+":tan"] < 0 {
 					emit(c.ID, d-math.Abs(e0.RadiusAt()-e1.RadiusAt()))
@@ -783,6 +822,13 @@ func (sol *solver) residualsInto(includeDrag bool, out []float64, withSpans bool
 				emit(c.ID, e.RadiusAt()*math.Abs(en-s)-c.Value)
 			}
 		case AngleRel:
+			if c.Driving && c.AxisAngle() {
+				d := sol.dirOf(c.Refs[0]).Unit()
+				bias := sol.signs[c.ID]
+				mid := V2(1, 0).Rotate(c.Value*math.Pi/180 + bias)
+				emit(c.ID, bias+math.Atan2(mid.Cross(d), mid.Dot(d)))
+				continue
+			}
 			if !c.Driving || len(c.Refs) < 2 {
 				continue
 			}
@@ -1119,7 +1165,9 @@ func updateDrivenDimensions(s *Sketch, sol *solver) {
 				c.Value = e.RadiusAt() * math.Abs(en-st)
 			}
 		case AngleRel:
-			if len(c.Refs) >= 2 {
+			if c.AxisAngle() {
+				c.Value = LineDegrees(sol.dirOf(c.Refs[0]))
+			} else if len(c.Refs) >= 2 {
 				d1, d2 := sol.dirOf(c.Refs[0]).Unit(), sol.dirOf(c.Refs[1]).Unit()
 				c.Value = math.Abs(math.Atan2(d1.Cross(d2), d1.Dot(d2))) * 180 / math.Pi
 			}

@@ -533,6 +533,14 @@ class _MockMCPHandler(BaseHTTPRequestHandler):
                 return self._json_tool_result(self._summary(f"f{state.feature_count}"))
 
             if name == "build_part":
+                if args.get("dryRun"):
+                    return self._json_tool_result({
+                        "ok": True, "committed": False, "dryRun": True,
+                        "executed": len(args["ops"]),
+                        "summary": {**self._summary(), "docId": "preview", "revision": 0},
+                        "inspection": {"views": [{"view": args["inspect"]["view"]}]},
+                        "commitGuard": {"docId": state.doc_id, "ifRevision": state.revision},
+                    })
                 if not args.get("newPart"):
                     conflict = self._check_if_revision(args)
                     if conflict:
@@ -577,6 +585,8 @@ class _MockMCPHandler(BaseHTTPRequestHandler):
 
             if name == "sketch":
                 action = args.get("action", "")
+                if action == "move" and args.get("preview"):
+                    return self._json_tool_result({"preview": True, "revision": state.revision})
                 if action in ("diagnose", "check_profile"):
                     return self._json_tool_result({"status": "fully", "extrudable": True})
                 conflict = self._check_if_revision(args)
@@ -651,6 +661,37 @@ class TestOpenSolidMCPClient(unittest.TestCase):
         self.httpd.shutdown()
         self.httpd.server_close()
         self.thread.join(timeout=2)
+
+    def test_numeric_views_and_preview_preserve_live_guard(self) -> None:
+        with OpenSolidClient(self.mcp_url) as client:
+            client.inspect()
+            params = {"view": "top", "at": [0], "probes": [[1, 2]], "mapWidth": 0}
+            client.inspect("views", view="top", at=(0,), probes=[(1, 2)], map_width=0,
+                           doc_id="doc-1", if_revision=1)
+            self.assertEqual(self.state.calls[-1]["arguments"], {
+                "what": "views", **params, "docId": "doc-1", "ifRevision": 1,
+            })
+            client.inspect("section_view", offset=0, normal=(1, 1, 0))
+            self.assertEqual(self.state.calls[-1]["arguments"]["offset"], 0)
+            client.inspect("faces", start=0)
+            self.assertEqual(self.state.calls[-1]["arguments"]["start"], 0)
+            client.sketch("move", entity_id="$1", point_index=0, point=(1, 2), preview=True)
+            self.assertEqual(self.state.calls[-1]["arguments"]["pointIndex"], 0)
+            self.assertEqual(self.state.calls[-1]["arguments"]["entityId"], "$1")
+            ops = [{"type": "primitive", "params": {"kind": "box", "size3": [4, 5, 6]}}]
+            trial = client.build_part(ops, dry_run=True, inspect={"what": "views", **params})
+            self.assertTrue(trial.dry_run)
+            self.assertIsNone(trial.doc_id)
+            self.assertIsNone(trial.revision)
+            self.assertEqual(trial.inspection, {"views": [{"view": "top"}]})
+            self.assertEqual(trial.commit_guard, {"docId": "doc-1", "ifRevision": 1})
+            self.assertEqual(client.doc_id, "doc-1")
+            self.assertEqual(client.revision, 1)
+            self.assertNotIn("preview", client.revisions_by_doc)
+            committed = client.build_part(ops, **trial.commit_guard)
+            self.assertEqual(self.state.calls[-1]["arguments"], {"ops": ops, **trial.commit_guard})
+            self.assertFalse(committed.dry_run)
+            self.assertEqual(client.revision, 2)
 
     def test_lifecycle_discovery_and_context_manager(self) -> None:
         with OpenSolidClient(self.mcp_url) as client:

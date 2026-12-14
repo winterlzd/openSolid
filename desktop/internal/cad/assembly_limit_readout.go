@@ -108,7 +108,7 @@ func evalLimitReadoutRef(lookup func(string) *AssemblyComponent, slot string, re
 			return worldRef{}, fmt.Errorf("限位配合参考 %s 装配体基准不允许包含子路径", slot)
 		}
 		if ref.RefKind == "plane" {
-			if ref.TopoID != "" && ref.TopoID != "Front" && ref.TopoID != "Top" && ref.TopoID != "Right" {
+			if ref.TopoID != "" && !IsStandardPlaneID(string(ref.TopoID)) {
 				return worldRef{}, fmt.Errorf("限位配合参考 %s 未知基准面 %s", slot, ref.TopoID)
 			}
 			if ref.TopoID == "" && ref.LocalNormal.Len() < 0.5 && ref.LocalAxis.Len() < 0.5 {

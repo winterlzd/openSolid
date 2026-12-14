@@ -288,6 +288,7 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	cmd := exec.Command(filepath.Join(root, exe))
 	cmd.Dir = work
 	cmd.Env = smokeEnvWithOverrides(os.Environ(), map[string]string{
+		"OPEN_SOLID_TEST_PACKAGED":  "1",
 		"OPEN_SOLID_MCP_DISABLED":   "0",
 		"OPEN_SOLID_MCP_ADDR":       addr,
 		"OPEN_SOLID_OCCT_WORKER":    "",
@@ -379,6 +380,27 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	awaitFrame(0)
 	result := c.mustTool("create_primitive", map[string]any{"kind": "cylinder", "radius": 10, "depth": 32})
 	awaitFrame(1)
+	if runtime.GOOS == "darwin" {
+		// A hosted runner can have a 1x virtual display or throttle RAF.
+		// Log submission intervals for comparisons, never gate on a target FPS.
+		probe := c.mustTool("inspect", map[string]any{"what": "runtime", "kind": "navigation_probe"})
+		if probe["started"] == true {
+			until := time.Now().Add(7 * time.Second)
+			for time.Now().Before(until) {
+				time.Sleep(300 * time.Millisecond)
+				status := c.mustTool("inspect", map[string]any{"what": "runtime"})
+				if nav, ok := status["navigation"].(map[string]any); ok {
+					t.Logf("WKWebView trackpad pan, DPR %v, idle %vx%v, moving %v", status["dpr"], status["width"], status["height"], nav)
+					if num(nav, "intervals") < 3 || num(nav, "width") > num(status, "width") || num(nav, "height") > num(status, "height") {
+						t.Fatalf("invalid navigation samples %v", status)
+					}
+					break
+				}
+			}
+		} else {
+			t.Log("WKWebView was not visible, skipping frame timing")
+		}
+	}
 	c.mustTool("manage_feature", map[string]any{"action": "update", "featureId": str(result, "createdId"), "params": map[string]any{"depth": 24}})
 	awaitFrame(1)
 	exact := c.mustTool("inspect", map[string]any{"what": "exact"})["model"].(map[string]any)

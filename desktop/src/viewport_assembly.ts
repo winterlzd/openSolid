@@ -1,5 +1,6 @@
+import { indexBodyForPicking } from "./body_picking";
 import * as THREE from "three";
-import { boundaryVertices } from "./selection_topology";
+import { buildBodyTopology, type DisplayFace as BuiltLocalFaceGroup, type DisplayEdge as BuiltLocalEdgeSeg } from "./body_topology";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
@@ -8,9 +9,7 @@ import type {
   AssemblyView,
   BodyView,
   ComponentView,
-  EdgeGroupView,
   EdgeRef,
-  FaceGroupView,
   FaceRef,
   InterferenceView,
   Pose,
@@ -45,25 +44,6 @@ export interface AssemblyPickResult {
 export interface ExplodeTriadHit {
   axis: "x" | "y" | "z";
   dir: Vec3;
-}
-
-interface BuiltLocalFaceGroup {
-  faceId: number;
-  topoId?: string;
-  surfaceKind?: string;
-  normal: THREE.Vector3;
-  origin: THREE.Vector3;
-  center: THREE.Vector3;
-  radius: number;
-  planar: boolean;
-  positions: Float32Array;
-}
-
-interface BuiltLocalEdgeSeg {
-  a: Vec3;
-  b: Vec3;
-  topoId?: string;
-  edgeGroup?: EdgeGroupView;
 }
 
 interface BuiltCompBody {
@@ -176,242 +156,6 @@ function disposeObject3D(obj: THREE.Object3D) {
       mat.dispose();
     }
   });
-}
-
-function buildLocalBodyTopology(b: BodyView) {
-  const pos = b.positions ?? [];
-  const rawNormals = b.normals ?? [];
-  const triCount = Math.floor(pos.length / 9);
-  const triNormals: THREE.Vector3[] = new Array(triCount);
-
-  for (let t = 0; t < triCount; t++) {
-    const i = t * 9;
-    const ax = pos[i]!, ay = pos[i + 1]!, az = pos[i + 2]!;
-    const bx = pos[i + 3]!, by = pos[i + 4]!, bz = pos[i + 5]!;
-    const cx = pos[i + 6]!, cy = pos[i + 7]!, cz = pos[i + 8]!;
-    const ux = bx - ax, uy = by - ay, uz = bz - az;
-    const vx = cx - ax, vy = cy - ay, vz = cz - az;
-    const n = new THREE.Vector3(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
-    if (n.lengthSq() > 1e-18) n.normalize();
-    else if (rawNormals.length >= i + 3) n.set(rawNormals[i]!, rawNormals[i + 1]!, rawNormals[i + 2]!).normalize();
-    else n.set(0, 1, 0);
-    triNormals[t] = n;
-  }
-
-  const vertKey = (x: number, y: number, z: number) =>
-    `${Math.round(x * 1e4)},${Math.round(y * 1e4)},${Math.round(z * 1e4)}`;
-  const vertMap = new Map<string, number>();
-  const uniqueVerts: Vec3[] = [];
-  const triVertIds = new Int32Array(triCount * 3);
-
-  for (let t = 0; t < triCount; t++) {
-    for (let k = 0; k < 3; k++) {
-      const idx = t * 9 + k * 3;
-      const x = pos[idx]!, y = pos[idx + 1]!, z = pos[idx + 2]!;
-      const key = vertKey(x, y, z);
-      let vid = vertMap.get(key);
-      if (vid === undefined) {
-        vid = uniqueVerts.length;
-        vertMap.set(key, vid);
-        uniqueVerts.push({ x, y, z });
-      }
-      triVertIds[t * 3 + k] = vid;
-    }
-  }
-
-  const edgeMap = new Map<string, { a: number; b: number; tris: number[] }>();
-  for (let t = 0; t < triCount; t++) {
-    for (let k = 0; k < 3; k++) {
-      const va = triVertIds[t * 3 + k]!;
-      const vb = triVertIds[t * 3 + ((k + 1) % 3)]!;
-      const lo = va < vb ? va : vb;
-      const hi = va < vb ? vb : va;
-      const ek = `${lo}:${hi}`;
-      let rec = edgeMap.get(ek);
-      if (!rec) {
-        rec = { a: lo, b: hi, tris: [] };
-        edgeMap.set(ek, rec);
-      }
-      rec.tris.push(t);
-    }
-  }
-
-  const triNeighbors: number[][] = Array.from({ length: triCount }, () => []);
-  const cosSmooth = Math.cos((22 * Math.PI) / 180);
-  const sharpPositions: number[] = [];
-  const edgeSegments: BuiltLocalEdgeSeg[] = [];
-
-  for (const rec of edgeMap.values()) {
-    const va = uniqueVerts[rec.a]!;
-    const vb = uniqueVerts[rec.b]!;
-    if (rec.tris.length >= 2) {
-      const t0 = rec.tris[0]!, t1 = rec.tris[1]!;
-      const n0 = triNormals[t0]!, n1 = triNormals[t1]!;
-      if (n0.dot(n1) >= cosSmooth) {
-        triNeighbors[t0]!.push(t1);
-        triNeighbors[t1]!.push(t0);
-      } else {
-        sharpPositions.push(va.x, va.y, va.z, vb.x, vb.y, vb.z);
-        edgeSegments.push({ a: va, b: vb });
-      }
-    } else {
-      sharpPositions.push(va.x, va.y, va.z, vb.x, vb.y, vb.z);
-      edgeSegments.push({ a: va, b: vb });
-    }
-  }
-
-  const triToFace = new Int32Array(triCount).fill(-1);
-  const faceGroups: BuiltLocalFaceGroup[] = [];
-
-  if (b.faceGroups && b.faceGroups.length > 0) {
-    for (let fi = 0; fi < b.faceGroups.length; fi++) {
-      const kfg: FaceGroupView = b.faceGroups[fi]!;
-      const fPos = new Float32Array(kfg.triCount * 9);
-      let actualTris = 0;
-      for (let k = 0; k < kfg.triCount; k++) {
-        const t = kfg.triStart + k;
-        if (t >= triCount) break;
-        triToFace[t] = fi;
-        const sIdx = t * 9;
-        for (let m = 0; m < 9; m++) fPos[k * 9 + m] = pos[sIdx + m]!;
-        actualTris++;
-      }
-      const nVec = new THREE.Vector3(kfg.normal.x, kfg.normal.y, kfg.normal.z);
-      if (nVec.lengthSq() > 1e-12) nVec.normalize();
-      else nVec.set(0, 1, 0);
-      const origPos = kfg.origin ?? kfg.center ?? { x: 0, y: 0, z: 0 };
-      const cenPos = kfg.center ?? kfg.origin ?? { x: 0, y: 0, z: 0 };
-      faceGroups.push({
-        faceId: kfg.faceId ?? fi,
-        topoId: kfg.topoId,
-        surfaceKind: kfg.surfaceKind,
-        normal: nVec,
-        origin: new THREE.Vector3(origPos.x, origPos.y, origPos.z),
-        center: new THREE.Vector3(cenPos.x, cenPos.y, cenPos.z),
-        radius: kfg.radius ?? 0,
-        planar: kfg.planar,
-        positions: actualTris === kfg.triCount ? fPos : fPos.slice(0, actualTris * 9),
-      });
-    }
-  } else {
-    for (let t = 0; t < triCount; t++) {
-      if (triToFace[t] !== -1) continue;
-      const fid = faceGroups.length;
-      const queue = [t];
-      triToFace[t] = fid;
-      const tris: number[] = [];
-      const sumN = new THREE.Vector3();
-      const sumC = new THREE.Vector3();
-      let totalArea = 0;
-
-      while (queue.length > 0) {
-        const cur = queue.pop()!;
-        tris.push(cur);
-        const i = cur * 9;
-        const ax = pos[i]!, ay = pos[i + 1]!, az = pos[i + 2]!;
-        const bx = pos[i + 3]!, by = pos[i + 4]!, bz = pos[i + 5]!;
-        const cx = pos[i + 6]!, cy = pos[i + 7]!, cz = pos[i + 8]!;
-        const cr = new THREE.Vector3(bx - ax, by - ay, bz - az).cross(new THREE.Vector3(cx - ax, cy - ay, cz - az));
-        const area = cr.length() * 0.5;
-        totalArea += area;
-        sumN.add(cr);
-        sumC.add(new THREE.Vector3((ax + bx + cx) / 3, (ay + by + cy) / 3, (az + bz + cz) / 3).multiplyScalar(area));
-
-        for (const nb of triNeighbors[cur]!) {
-          if (triToFace[nb] === -1) {
-            triToFace[nb] = fid;
-            queue.push(nb);
-          }
-        }
-      }
-
-      const fPos = new Float32Array(tris.length * 9);
-      for (let ti = 0; ti < tris.length; ti++) {
-        const sIdx = tris[ti]! * 9;
-        for (let m = 0; m < 9; m++) fPos[ti * 9 + m] = pos[sIdx + m]!;
-      }
-      const center = totalArea > 1e-12
-        ? sumC.divideScalar(totalArea)
-        : new THREE.Vector3(pos[t * 9]!, pos[t * 9 + 1]!, pos[t * 9 + 2]!);
-      const normal = sumN.lengthSq() > 1e-18 ? sumN.normalize() : triNormals[t]!.clone();
-      faceGroups.push({
-        faceId: fid,
-        normal,
-        origin: center.clone(),
-        center,
-        radius: 0,
-        planar: true,
-        positions: fPos,
-      });
-    }
-  }
-
-  // Smooth normals within each face group
-  let smoothNormals: number[];
-  if (rawNormals.length === pos.length) {
-    smoothNormals = rawNormals;
-  } else {
-    smoothNormals = new Array(pos.length);
-    const accum = new Map<string, THREE.Vector3>();
-    for (let t = 0; t < triCount; t++) {
-      const fid = triToFace[t]!;
-      const n = triNormals[t]!;
-      for (let k = 0; k < 3; k++) {
-        const gk = `${fid}:${triVertIds[t * 3 + k]}`;
-        let a = accum.get(gk);
-        if (!a) {
-          a = new THREE.Vector3();
-          accum.set(gk, a);
-        }
-        a.add(n);
-      }
-    }
-    for (let t = 0; t < triCount; t++) {
-      const fid = triToFace[t]!;
-      for (let k = 0; k < 3; k++) {
-        const gk = `${fid}:${triVertIds[t * 3 + k]}`;
-        const n = accum.get(gk)?.clone().normalize() ?? triNormals[t]!;
-        const idx = t * 9 + k * 3;
-        smoothNormals[idx] = n.x;
-        smoothNormals[idx + 1] = n.y;
-        smoothNormals[idx + 2] = n.z;
-      }
-    }
-  }
-
-  // Prefer kernel edgeGroups when present so circular/arc edges carry exact Center/Normal/Radius/TopoID
-  if (b.edgeGroups && b.edgeGroups.length > 0) {
-    const kSharp: number[] = [];
-    const kSegs: BuiltLocalEdgeSeg[] = [];
-    for (const eg of b.edgeGroups) {
-      const tid = eg.topoId;
-      if (eg.pts && eg.pts.length >= 2) {
-        for (let i = 0; i + 1 < eg.pts.length; i++) {
-          const a = eg.pts[i]!;
-          const c = eg.pts[i + 1]!;
-          kSharp.push(a.x, a.y, a.z, c.x, c.y, c.z);
-          kSegs.push({ a, b: c, topoId: tid, edgeGroup: eg });
-        }
-      } else if (eg.a && eg.b) {
-        kSharp.push(eg.a.x, eg.a.y, eg.a.z, eg.b.x, eg.b.y, eg.b.z);
-        kSegs.push({ a: eg.a, b: eg.b, topoId: tid, edgeGroup: eg });
-      }
-    }
-    if (kSharp.length >= 6) {
-      return { faceGroups, triToFace, sharpPositions: kSharp, edgeSegments: kSegs, vertices: boundaryVertices(b.edgeGroups), smoothNormals };
-    }
-  }
-
-  if (b.edges && b.edges.length >= 6 && edgeSegments.length === 0) {
-    for (let i = 0; i + 5 < b.edges.length; i += 6) {
-      const a = { x: b.edges[i]!, y: b.edges[i + 1]!, z: b.edges[i + 2]! };
-      const c = { x: b.edges[i + 3]!, y: b.edges[i + 4]!, z: b.edges[i + 5]! };
-      sharpPositions.push(a.x, a.y, a.z, c.x, c.y, c.z);
-      edgeSegments.push({ a, b: c });
-    }
-  }
-
-  return { faceGroups, triToFace, sharpPositions, edgeSegments, vertices: uniqueVerts, smoothNormals };
 }
 
 export class AssemblyViewportLayer {
@@ -579,10 +323,10 @@ export class AssemblyViewportLayer {
 
   private buildComponentBody(comp: ComponentView, b: BodyView, baseColor: string): BuiltCompBody | null {
     if (!b.positions || b.positions.length < 9) return null;
-    const topo = buildLocalBodyTopology(b);
+    const topo = buildBodyTopology(b, false);
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(b.positions, 3));
-    geo.setAttribute("normal", new THREE.Float32BufferAttribute(topo.smoothNormals, 3));
+    geo.setAttribute("position", new THREE.BufferAttribute(topo.positions, 3));
+    geo.setAttribute("normal", new THREE.BufferAttribute(topo.smoothNormals, 3));
     geo.computeBoundingSphere();
     geo.computeBoundingBox();
 
@@ -597,6 +341,7 @@ export class AssemblyViewportLayer {
       polygonOffsetUnits: 1,
     });
     const mesh = new THREE.Mesh(geo, mat);
+    indexBodyForPicking(mesh);
     mesh.userData = {
       componentId: comp.id,
       componentName: comp.name,

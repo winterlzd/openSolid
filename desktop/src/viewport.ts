@@ -1,13 +1,18 @@
+import type { SizeBadge } from "./sketch_size";
+import { indexBodyForPicking } from "./body_picking";
 import * as THREE from "three";
 import { sampleSpline } from "./spline";
-import { boundaryVertices } from "./selection_topology";
-import { placeSketchLabel, type LabelObstacle } from "./sketch_labels";
+import { buildBodyTopology, type DisplayFace as BodyFaceGroup } from "./body_topology";
+import { placeSketchLabel, placeRelationGlyph, type LabelObstacle } from "./sketch_labels";
 import { PMIOverlay, type PMIEvents } from "./pmi_overlay";
 import type { ModelMeasurement } from "./mygo";
 import { DatumOverlay } from "./datum_overlay";
 import type { DatumView } from "./mygo";
+import { Silhouette } from "./silhouette";
 import { FrameQueue } from "./frame_queue";
-import { getViewportFontFamily, onFontSettingsChange } from "./settings";
+import { planeName, sidePlane, sideView, standardPlane, standardPlanes } from "./standard_planes";
+import { viewportPixelRatio, NavigationMotion, NavigationStats, viewKey, WheelNavigation, mergeNavigation, type NavigationDelta } from "./navigation";
+import { adaptiveNavigationEnabled, viewControls, getViewportFontFamily, onAppSettingsChange } from "./settings";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
@@ -47,6 +52,7 @@ export type StandardView =
 export type CaptureViewMode = "current" | "iso" | "front" | "top" | "right" | "back" | "left" | "bottom" | "multi";
 export interface CaptureViewportOptions {
   view?: CaptureViewMode;
+  sideView?: "left" | "right";
   width?: number;
   height?: number;
   format?: "jpeg" | "png" | "webp";
@@ -229,6 +235,7 @@ export interface FeatureHandleSpec {
 
 export interface RelationGlyphSpec {
   id: string;
+  slot: number;
   symbol: string;
   title: string;
   pos: THREE.Vector3;
@@ -237,6 +244,7 @@ export interface RelationGlyphSpec {
 }
 
 export interface CursorBadgeSpec {
+  sizes?: SizeBadge[];
   symbol: string;
   hint: string;
   x: number;
@@ -272,6 +280,7 @@ export interface ViewportHost extends PMIEvents {
   onCanvasDown(ev: CanvasEvent): void;
   onCanvasMove(ev: CanvasEvent): void;
   onCanvasUp(ev: CanvasEvent): void;
+  onCanvasCancel?(): void;
   onPick(hit: PickResult | null): void;
   onCursor(p: Vec2 | null, world?: Vec3 | null, ev?: CanvasEvent): void;
   onLabelSelect?(idOrText: string, clientX?: number, clientY?: number): void;
@@ -295,22 +304,6 @@ export interface ViewportHost extends PMIEvents {
   onComponentDragEnd?(compId: string, commit: boolean): void;
   onExplodeTriadDrag?(compIds: string[], direction: Vec3, distance: number): void;
   onExplodeTriadEnd?(compIds: string[], direction: Vec3, distance: number): void;
-}
-
-interface BodyFaceGroup {
-  faceId: number;
-  topoId?: string;
-  normal: THREE.Vector3;
-  center: THREE.Vector3;
-  triIndices: number[];
-  positions: Float32Array;
-}
-
-interface SmoothEdgeRecord {
-  ax: number; ay: number; az: number;
-  bx: number; by: number; bz: number;
-  n1x: number; n1y: number; n1z: number;
-  n2x: number; n2y: number; n2z: number;
 }
 
 interface PickFrame {
@@ -339,7 +332,7 @@ interface BuiltBody {
   edgeSegments: { a: Vec3; b: Vec3; topoId?: string }[];
   vertices: Vec3[];
   projectionEdges: EdgeGroupView[];
-  smoothEdges: SmoothEdgeRecord[];
+  smoothEdges: Silhouette;
   appearance?: BodyViewEx["appearance"];
   hidden?: boolean;
 }
@@ -636,7 +629,7 @@ export class Viewport {
   private readonly camUpScratch = new THREE.Vector3();
   private pickFrame?: PickFrame;
   private readonly pickVecPt = new THREE.Vector3();
-  private hoverRafId: number | null = null;
+  private activePointer: number | null = null;
   private pendingPointerMove: PointerEvent | null = null;
   private lastHoverKey = "";
   private cachedCursorPick: { x: number; y: number; hit: PickResult | null } | null = null;
@@ -648,7 +641,11 @@ export class Viewport {
   private moved = 0;
   private lastMMBDownAt = 0;
   private lastMMBPos = { x: 0, y: 0 };
-  private trackpadPanUntil = 0;
+  private readonly wheel = new WheelNavigation();
+  private disposePinch?: () => void;
+  private pendingNavigation: NavigationDelta | null = null;
+  private wheelHistoryAt = -Infinity;
+  private dragHistory = false;
   private lastPointer = { x: 0, y: 0, clientX: 0, clientY: 0, world: null as Vec3 | null, sketch: null as Vec2 | null };
   private lastHoverPick: ViewportPick | null = null;
 
@@ -668,13 +665,24 @@ export class Viewport {
   private snapshotHooks: ((snap: SnapshotEx) => void)[] = [];
   private silhouetteDirty = true;
   private readonly resizeObserver = new ResizeObserver(() => this.resize());
+  private readonly navigationStats = new NavigationStats();
+  private readonly motion = new NavigationMotion(() => {
+    const result = this.navigationStats.finish();
+    if (result) this.canvas.dataset.navigation = JSON.stringify(result);
+    this.invalidate();
+  });
   private readonly frames = new FrameQueue(now => {
     if (this.renderer.getContext().isContextLost()) return;
     if (this.anim) this.stepAnim(now);
     this.updateCamera();
+    this.syncDrawingBuffer(adaptiveNavigationEnabled() && (this.motion.moving || !!this.anim));
     this.render();
+    if (this.motion.moving) this.navigationStats.record(now, this.canvas.width, this.canvas.height);
     this.drawTriad();
     if (this.anim) this.invalidate();
+  }, () => {
+    this.flushNavigation();
+    this.flushPendingPointerMove();
   });
 
   constructor(canvas: HTMLCanvasElement, overlay: HTMLElement, host: ViewportHost) {
@@ -726,9 +734,8 @@ export class Viewport {
       message.remove();
       this.frames.request(true);
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.autoClear = false;
-    onFontSettingsChange(() => {
+    onAppSettingsChange(() => {
       this.dimLabelSizesDirty = true;
       this.planeLabelSizes.clear();
       this.pmi.invalidateSizes();
@@ -1049,13 +1056,14 @@ export class Viewport {
       }
       const flip = e.shiftKey;
       const viewMap: Record<"x" | "y" | "z", [StandardView, StandardView]> = {
-        x: ["right", "left"],
+        x: sideView() === "left" ? ["left","right"] : ["right","left"],
         y: ["top", "bottom"],
         z: ["front", "back"],
       };
       const targetView = flip ? viewMap[hit.axis][1] : viewMap[hit.axis][0];
       this.setStandardView(targetView);
-      const axisArg = flip ? (`-${hit.axis}` as "-x" | "-y" | "-z") : hit.axis;
+      const negative = hit.axis === "x" ? targetView === "left" : flip;
+      const axisArg = negative ? (`-${hit.axis}` as "-x" | "-y" | "-z") : hit.axis;
       this.host.onTriadClick?.(axisArg, this.viewName);
     });
     this.drawTriad();
@@ -1066,12 +1074,11 @@ export class Viewport {
   }
 
   dispose() {
-    if (this.hoverRafId !== null) {
-      window.cancelAnimationFrame(this.hoverRafId);
-      this.hoverRafId = null;
-    }
+    window.removeEventListener("blur", this.cancelInteraction);
     this.pendingPointerMove = null;
+    this.disposePinch?.();
     this.frames.dispose();
+    this.motion.end();
     this.resizeObserver.disconnect();
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     window.removeEventListener("scroll", this.invalidateCanvasRect, true);
@@ -1293,6 +1300,11 @@ export class Viewport {
   }
 
   setVisibility(patch: Partial<ViewportVisibility>) {
+    const hidden = this.visibility.hiddenIds;
+    const rebuild =
+      (patch.sketches !== undefined && patch.sketches !== this.visibility.sketches) ||
+      (patch.shadedContours !== undefined && patch.shadedContours !== this.visibility.shadedContours) ||
+      (patch.hiddenIds && (hidden.size !== patch.hiddenIds.size || [...hidden].some(key => !patch.hiddenIds!.has(key))));
     if (patch.hiddenIds !== undefined) {
       this.visibility.hiddenIds = new Set(patch.hiddenIds);
     }
@@ -1302,9 +1314,7 @@ export class Viewport {
     this.grid.visible = !!this.snap?.sketch && this.visibility.grid;
     this.originGroup.visible = this.visibility.origin;
     this.syncPlaneAndAxisVisibility();
-    if (this.snap) {
-      this.rebuildSketch(this.snap);
-    }
+    if (this.snap && rebuild) this.rebuildSketch(this.snap);
     this.applyStyle();
     this.invalidate();
   }
@@ -1338,19 +1348,32 @@ export class Viewport {
   }
 
   private buildStandardPlanes() {
-    // SolidWorks Y-up convention matching desktop/internal/cad/vec.go:
-    // Front = XY (+Z normal), Top = XZ (+Y normal), Right = YZ (+X normal)
-    const defs: { key: string; name: string; plane: Plane }[] = [
-      { key: "Front", name: "前视基准面", plane: { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 1, y: 0, z: 0 }, ydir: { x: 0, y: 1, z: 0 } } },
-      { key: "Top", name: "上视基准面", plane: { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 1, y: 0, z: 0 }, ydir: { x: 0, y: 0, z: -1 } } },
-      { key: "Right", name: "右视基准面", plane: { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 0, y: 0, z: -1 }, ydir: { x: 0, y: 1, z: 0 } } },
-    ];
-    for (const d of defs) {
-      const entry = this.createPlaneEntry(d.key, d.name, d.plane, 140, true);
+    for (const key of standardPlanes()) {
+      const name = planeName(key);
+      const entry = this.createPlaneEntry(key, name, standardPlane(key), 140, true);
       this.planeEntries.push(entry);
       this.planes.push(entry.mesh);
-      this.planeLabels.push({ key: d.key, name: d.name, mesh: entry.mesh });
+      this.planeLabels.push({ key, name, mesh: entry.mesh });
     }
+  }
+
+  syncStandardSide() {
+    const side = this.planeEntries.find(p => p.isStandard && (p.key === "Left" || p.key === "Right"));
+    const key = sidePlane();
+    if (!side || side.key === key) return;
+    const old = side.key;
+    this.planeLabelEls.get(old)?.remove();
+    this.planeLabelEls.delete(old);
+    this.planeLabelSizes.delete(old);
+    side.key = key;
+    side.name = planeName(key);
+    side.plane = standardPlane(key);
+    side.mesh.userData = { plane:key, name:side.name };
+    this.positionPlaneEntry(side, side.size);
+    this.planeLabels = this.planeEntries.map(p => ({ key:p.key, name:p.name, mesh:p.mesh }));
+    this.syncPlaneAndAxisVisibility();
+    if (!this.snap?.sketch && this.viewName === planeName(old).replace("基准面","")) this.setStandardView(sideView());
+    this.invalidate();
   }
 
   private createPlaneEntry(key: string, name: string, plane: Plane, size: number, isStandard: boolean): PlaneEntry {
@@ -1455,12 +1478,66 @@ export class Viewport {
     this.helpers.add(this.originGroup);
   }
 
+  private cancelInteraction = () => {
+    this.wheel.reset();
+    this.wheelHistoryAt = -Infinity;
+    this.pendingNavigation = null;
+    this.cancelPendingPointerMove();
+    this.motion.end();
+    if (this.activePointer === null) return;
+    const id = this.activePointer;
+    this.activePointer = null;
+    if (this.canvas.hasPointerCapture(id)) this.canvas.releasePointerCapture(id);
+    this.navMode = "none";
+    this.orbitPivotMesh.visible = false;
+    this.boxDrag = null;
+    this.hideMarquee();
+    const rmb = this.rmbDrag;
+    if (rmb?.active) this.host.onGestureDrag?.("cancel", rmb.startX, rmb.startY, rmb.curX, rmb.curY);
+    this.rmbDrag = null;
+    if (this.compDrag?.active) this.host.onComponentDragEnd?.(this.compDrag.compId, false);
+    this.compDrag = null;
+    if (this.triadDrag) {
+      this.assemblyLayer.setTriadOffset(this.triadDrag.dir, 0);
+      this.assemblyLayer.setTriadHover(null);
+      this.triadDrag = null;
+    }
+    if (this.sectionDrag?.active && this.sectionCfg) {
+      this.sectionCfg = { ...this.sectionCfg, offset: this.sectionDrag.startOffset };
+      this.updateSectionGeometry();
+      this.host.onSectionOffsetDrag?.(this.sectionDrag.startOffset, true);
+    }
+    this.sectionDrag = null;
+    this.clearSectionHover();
+    if (this.draggingHandle) {
+      this.activeHandle = this.draggingHandle.spec;
+      this.draggingHandle = null;
+      this.buildHandleVisual(this.activeHandle);
+      this.host.onFeatureHandleDrag?.(this.activeHandle.id, this.activeHandle.value, true);
+    }
+    this.handleCalloutEl.style.display = "none";
+    this.canvas.style.cursor = "";
+    this.setCursorBadge(null);
+    this.host.onCanvasCancel?.();
+    this.invalidate();
+  };
+
   private attach(canvas: HTMLCanvasElement) {
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
     canvas.addEventListener("pointerdown", (e) => {
+      if (this.activePointer !== null || !e.isPrimary || e.button > 2) return;
+      this.flushNavigation();
+      // Complete Normal To before projecting a fast first click. Otherwise a
+      // second click at the same pixel lands at a different sketch point.
+      if (this.anim && this.snap?.sketch && e.button === 0) {
+        this.stepAnim(this.anim.startMs + this.anim.durationMs);
+        this.updateCamera();
+        this.invalidate();
+      }
       this.flushPendingPointerMove();
       canvas.setPointerCapture(e.pointerId);
+      this.activePointer = e.pointerId;
       const rect = this.getCanvasRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
@@ -1471,7 +1548,8 @@ export class Viewport {
 
       // Middle mouse button OR Alt+LMB navigation
       if (e.button === 1 || (e.button === 0 && e.altKey && !this.snap?.sketch)) {
-        if (e.button === 1) {
+        this.dragHistory = false;
+        if (e.button === 1 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
           const now = performance.now();
           if (now - this.lastMMBDownAt < 340 && Math.hypot(x - this.lastMMBPos.x, y - this.lastMMBPos.y) < 6) {
             this.lastMMBDownAt = 0;
@@ -1632,6 +1710,7 @@ export class Viewport {
     });
 
     canvas.addEventListener("pointermove", (e) => {
+      if (!e.isPrimary || (this.activePointer !== null && this.activePointer !== e.pointerId)) return;
       const rect = this.getCanvasRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
@@ -1647,7 +1726,15 @@ export class Viewport {
         this.lastPointer.y = y;
         this.lastPointer.clientX = e.clientX;
         this.lastPointer.clientY = e.clientY;
-        this.applyNavDrag(dx, dy, x, y);
+        if (dx || dy) {
+          if (!this.dragHistory) {
+            this.dragHistory = true;
+            this.lastMMBDownAt = 0;
+            this.pushViewHistory();
+          }
+          this.motion.moved(performance.now());
+          this.applyNavDrag(dx, dy, x, y);
+        }
         return;
       }
 
@@ -1750,17 +1837,19 @@ export class Viewport {
       }
 
       this.pendingPointerMove = e;
-      if (this.hoverRafId === null) {
-        this.hoverRafId = window.requestAnimationFrame(() => {
-          this.hoverRafId = null;
-          const evPending = this.pendingPointerMove;
-          this.pendingPointerMove = null;
-          if (evPending) this.processIdlePointerMove(evPending);
-        });
-      }
+      this.frames.requestInput();
     });
 
     canvas.addEventListener("pointerup", (e) => {
+      if (this.activePointer !== e.pointerId) return;
+      if (this.snap?.sketch && e.button === 0) {
+        const { left, right, top, bottom } = this.getCanvasRect();
+        if (e.clientX < left || e.clientX > right || e.clientY < top || e.clientY > bottom) {
+          this.cancelInteraction();
+          return;
+        }
+      }
+      this.activePointer = null;
       this.flushPendingPointerMove();
       try {
         if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
@@ -1773,9 +1862,10 @@ export class Viewport {
       const ev = this.canvasEvent(e, x, y);
 
       if (this.navMode !== "none") {
+        this.motion.end();
         this.navMode = "none";
         this.orbitPivotMesh.visible = false;
-        this.syncViewNameFromCamera();
+        if (this.dragHistory) this.syncViewNameFromCamera();
         this.invalidate();
         return;
       }
@@ -1874,18 +1964,15 @@ export class Viewport {
       this.host.onCanvasUp(ev);
     });
 
-    canvas.addEventListener("pointercancel", () => {
-      this.cancelPendingPointerMove();
-      if (this.sectionDrag) {
-        this.sectionDrag = null;
-        this.handleCalloutEl.style.display = "none";
-        this.canvas.style.cursor = "";
-        this.clearSectionHover();
-        this.invalidate();
-      }
-    });
+    const cancel = (e: PointerEvent) => {
+      if (this.activePointer === e.pointerId) this.cancelInteraction();
+    };
+    canvas.addEventListener("pointercancel", cancel);
+    canvas.addEventListener("lostpointercapture", cancel);
+    window.addEventListener("blur", this.cancelInteraction);
 
     canvas.addEventListener("pointerleave", () => {
+      if (this.activePointer !== null) return;
       this.cancelPendingPointerMove();
       if (this.navMode === "none" && !this.draggingHandle && !this.sectionDrag) {
         this.clearHover();
@@ -1895,58 +1982,62 @@ export class Viewport {
       this.host.onCursor(null, null);
     });
 
-    canvas.addEventListener(
-      "wheel",
-      (e) => {
-        e.preventDefault();
-        this.anim = null;
-        const rect = this.getCanvasRect();
-        const x = e.clientX - rect.left;
-        const y = e.clientY - rect.top;
+    this.disposePinch = this.wheel.bindPinch(canvas, delta => this.queueNavigation(delta));
+    canvas.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const rect = this.getCanvasRect();
+      const { reverseWheel, zoomAboutCenter } = viewControls();
+      const x = zoomAboutCenter && !e.ctrlKey ? rect.width/2 : e.clientX-rect.left;
+      const y = zoomAboutCenter && !e.ctrlKey ? rect.height/2 : e.clientY-rect.top;
+      const delta = this.wheel.wheel(e,performance.now(),x,y,reverseWheel);
+      if (delta) this.queueNavigation(delta);
+    }, { passive: false });
+  }
 
-        // Normalize wheel units across pixels / lines / pages
-        const mult = e.deltaMode === 1 ? 18 : e.deltaMode === 2 ? 280 : 1;
-        const dx = e.deltaX * mult;
-        const dy = e.deltaY * mult;
+  private queueNavigation(delta: NavigationDelta) {
+    const now = performance.now();
+    this.anim = null;
+    if (now - this.wheelHistoryAt > 300) this.pushViewHistory();
+    this.wheelHistoryAt = now;
+    this.motion.moved(now);
+    const combined = this.pendingNavigation && mergeNavigation(this.pendingNavigation,delta);
+    if (!combined) this.flushNavigation();
+    this.pendingNavigation = combined ?? delta;
+    this.frames.requestInput();
+  }
 
-        // macOS WKWebView trackpad pinch sends wheel with ctrlKey === true
-        if (e.ctrlKey) {
-          const factor = Math.exp(clamp(dy, -120, 120) * 0.0085);
-          this.zoomToCursor(x, y, factor);
-          return;
-        }
+  private flushNavigation() {
+    const delta = this.pendingNavigation;
+    if (!delta) return;
+    this.pendingNavigation = null;
+    if (delta.kind === "pan") this.panByPixels(delta.dx, delta.dy);
+    else this.zoomToCursor(delta.x, delta.y, Math.exp(delta.logDistance));
+    // A click arriving before the next paint must see the final transform.
+    this.updateCamera();
+  }
 
-        // Trackpad two-finger swipe (has deltaX or Shift held) -> smooth pixel pan with 150ms latch
-        const now = performance.now();
-        if (e.deltaMode === 0 && Math.abs(dx) >= 0.8) {
-          this.trackpadPanUntil = now + 150;
-        }
-        if (e.shiftKey || now < this.trackpadPanUntil || Math.abs(dx) > 0.5) {
-          this.panByPixels(-dx, -dy);
-          return;
-        }
-
-        // Default SolidWorks mouse wheel -> zoom toward cursor
-        const factor = Math.exp(clamp(dy, -180, 180) * 0.0014);
-        this.zoomToCursor(x, y, factor);
-      },
-      { passive: false },
-    );
+  handleViewKey(e: KeyboardEvent): boolean {
+    const { w,h } = this.getCanvasSize();
+    const delta = viewKey(e, viewControls().arrowDegrees, w, h);
+    if (!delta) return false;
+    if (this.anim) this.stepAnim(this.anim.startMs + this.anim.durationMs);
+    if (!e.repeat) this.pushViewHistory();
+    if (delta.kind === "pan") this.panByPixels(delta.dx, delta.dy);
+    if (delta.kind === "zoom") this.zoomToCursor(delta.x, delta.y, Math.exp(delta.logDistance));
+    if (delta.kind === "rotate") {
+      this.quat.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(delta.x, delta.y, delta.z))).normalize();
+      this.syncViewNameFromCamera();
+      this.invalidate();
+    }
+    this.updateCamera();
+    return true;
   }
 
   private cancelPendingPointerMove() {
-    if (this.hoverRafId !== null) {
-      window.cancelAnimationFrame(this.hoverRafId);
-      this.hoverRafId = null;
-    }
     this.pendingPointerMove = null;
   }
 
   private flushPendingPointerMove() {
-    if (this.hoverRafId !== null) {
-      window.cancelAnimationFrame(this.hoverRafId);
-      this.hoverRafId = null;
-    }
     const evPending = this.pendingPointerMove;
     this.pendingPointerMove = null;
     if (evPending) {
@@ -2010,6 +2101,7 @@ export class Viewport {
   }
 
   panByPixels(dx: number, dy: number) {
+    this.lastZoomAnchor = null;
     const { h } = this.getCanvasSize();
     const fovRad = THREE.MathUtils.degToRad(this.camera.fov);
     const worldPerPx = (2 * this.distance * Math.tan(fovRad / 2)) / Math.max(1, h);
@@ -2048,8 +2140,12 @@ export class Viewport {
       const cached = this.lastZoomAnchor;
       if (cached && now - cached.at < 140 && Math.hypot(x - cached.x, y - cached.y) <= 2.5) {
         if (cached.world) {
-          anchorWorld = cached.world;
-          tHit = anchorWorld.distanceTo(this.camera.position);
+          // Reuse the depth, not the pixel. Trackpad pinch centers drift.
+          const depth = cached.world.clone().sub(this.camera.position).dot(fwd);
+          if (depth > 0) {
+            tHit = depth / ray.direction.dot(fwd);
+            anchorWorld = ray.at(tHit, new THREE.Vector3());
+          }
         }
         cached.at = now;
       } else {
@@ -3198,10 +3294,9 @@ export class Viewport {
     return best;
   }
 
-  setHighlightSketchEntities(selectedIds: string[], hoverId: string | null) {
+  setHighlightSketchEntities(selectedIds: string[], hoverId: string | null, sk = this.snap?.sketch) {
     this.selectedSketchIds = selectedIds;
     this.hoverSketchId = hoverId;
-    const sk = this.snap?.sketch;
     if (!sk) {
       this.sketchSelectedLines.visible = false;
       this.sketchHoverLines.visible = false;
@@ -3279,6 +3374,14 @@ export class Viewport {
   }
 
   setSnapshot(snap: SnapshotEx) {
+    if (this.snap?.docId !== snap.docId) {
+      this.viewHistory.length = 0;
+      this.pendingNavigation = null;
+      this.wheelHistoryAt = -Infinity;
+      this.lastZoomAnchor = null;
+      this.anim = null;
+      this.motion.end();
+    }
     const prevBodies = this.snap?.docId === snap.docId ? this.snap?.bodies : undefined;
     const prevDocType = this.lastDocType;
     const nextDocType = snap.docType || "part";
@@ -3677,8 +3780,8 @@ export class Viewport {
   private buildBodyObject(b: BodyViewEx): BuiltBody {
     const topo = buildBodyTopology(b);
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(b.positions, 3));
-    geo.setAttribute("normal", new THREE.Float32BufferAttribute(topo.smoothNormals, 3));
+    geo.setAttribute("position", new THREE.BufferAttribute(topo.positions, 3));
+    geo.setAttribute("normal", new THREE.BufferAttribute(topo.smoothNormals, 3));
     geo.computeBoundingSphere();
     geo.computeBoundingBox();
 
@@ -3693,6 +3796,7 @@ export class Viewport {
       polygonOffsetUnits: 1,
     });
     const mesh = new THREE.Mesh(geo, mat);
+    indexBodyForPicking(mesh);
     this.baseBodyMats.set(mesh, mat); // port-part-adv
     mesh.userData.bodyId = b.id;
 
@@ -3788,6 +3892,7 @@ export class Viewport {
   }
 
   setDisplayStyle(style: DisplayStyle) {
+    if (this.style === style) return;
     this.style = style;
     this.applyStyle();
     this.invalidate();
@@ -3826,6 +3931,8 @@ export class Viewport {
         if (wasClipped !== !!clipPlanes) smat.needsUpdate = true;
       }
 
+      const wasTransparent = mat.transparent;
+      const wasClipped = !!mat.clippingPlanes;
       if (this.style === "hlv" || this.style === "hidden") {
         // Pure paper-white fill (no light shading) so HLV/Hidden look like crisp CAD drawings
         mat.color.set(hlvFillColor);
@@ -3846,7 +3953,7 @@ export class Viewport {
         mat.opacity = opacity;
       }
       mat.clippingPlanes = clipPlanes;
-      mat.needsUpdate = true;
+      if (wasTransparent !== mat.transparent || wasClipped !== !!clipPlanes) mat.needsUpdate = true;
 
       if (b.sharpEdges) {
         const wasClipped = !!b.sharpEdges.material.clippingPlanes;
@@ -3865,7 +3972,9 @@ export class Viewport {
         if (wasClipped !== !!clipPlanes) hmat.needsUpdate = true;
       }
       if (b.silhouetteLines) {
-        b.silhouetteLines.visible = !isHidden && this.style !== "shaded";
+        const visible = !isHidden && this.style !== "shaded";
+        if (visible && !b.silhouetteLines.visible) this.silhouetteDirty = true;
+        b.silhouetteLines.visible = visible;
         const smat = b.silhouetteLines.material as THREE.LineBasicMaterial;
         const wasClipped = !!smat.clippingPlanes;
         smat.color.set(this.style === "wire" || this.style === "hlv" || this.style === "hidden" ? wireEdgeColor : shadedEdgeColor);
@@ -3891,22 +4000,12 @@ export class Viewport {
   }
 
   private updateSilhouettes() {
-    if (!this.silhouetteDirty || this.style === "shaded") return;
+    if (!this.silhouetteDirty || this.style === "shaded" || !this.edges.visible) return;
     this.silhouetteDirty = false;
     const cam = this.camera.position;
     for (const b of this.bodyCache) {
-      if (!b.silhouetteLines || !b.silhouetteAttr || b.smoothEdges.length === 0) continue;
-      const buf = b.silhouetteAttr.array as Float32Array;
-      let idx = 0;
-      for (const e of b.smoothEdges) {
-        const vx = cam.x - e.ax, vy = cam.y - e.ay, vz = cam.z - e.az;
-        const d1 = e.n1x * vx + e.n1y * vy + e.n1z * vz;
-        const d2 = e.n2x * vx + e.n2y * vy + e.n2z * vz;
-        if ((d1 >= 0) !== (d2 >= 0)) {
-          buf[idx++] = e.ax; buf[idx++] = e.ay; buf[idx++] = e.az;
-          buf[idx++] = e.bx; buf[idx++] = e.by; buf[idx++] = e.bz;
-        }
-      }
+      if (!b.silhouetteLines?.visible || !b.silhouetteAttr) continue;
+      const idx = b.smoothEdges.write(cam, b.silhouetteAttr.array as Float32Array);
       b.silhouetteAttr.clearUpdateRanges();
       if (idx > 0) {
         b.silhouetteAttr.addUpdateRange(0, idx);
@@ -4333,6 +4432,14 @@ export class Viewport {
 
   // ---- Sketch Rendering (Contoured regions, Status Colors, Dim Lines, Glyphs) ----
 
+  // A drag is a detached trial. Keep picking and the document revision on
+  // the committed snapshot, and do not rebuild bodies, reference geometry or UI.
+  previewSketchMove(sketch: SketchViewEx) {
+    if (!this.snap || this.snap.sketch?.id !== sketch.id) return;
+    this.rebuildSketch({ ...this.snap, sketch });
+    this.invalidate();
+  }
+
   private rebuildSketch(snap: SnapshotEx) {
     for (const child of [...this.sketchGroup.children]) {
       const o = child as THREE.Mesh | LineSegments2 | THREE.Points | THREE.Line;
@@ -4502,8 +4609,8 @@ export class Viewport {
     renderSketches3DToGroup(this.sketchGroup, snap, this.resolution, this.visibility.hiddenIds);
 
     // Reapply highlight if any sketch entities are selected/hovered
-    if (this.selectedSketchIds.length > 0 || this.hoverSketchId) {
-      this.setHighlightSketchEntities(this.selectedSketchIds, this.hoverSketchId);
+    if (this.selectedSketchIds.length > 0 || this.hoverSketchId || this.selectedItems.some(i => i.kind === "sketchPoint")) {
+      this.setHighlightSketchEntities(this.selectedSketchIds, this.hoverSketchId, snap.sketch);
     }
   }
 
@@ -4798,18 +4905,24 @@ export class Viewport {
   }
 
   previousView() {
+    this.flushNavigation();
+    this.wheelHistoryAt = -Infinity;
+    this.lastZoomAnchor = null;
     const prev = this.viewHistory.pop();
     if (!prev) return;
     this.animateTo(prev.target, prev.quat, prev.distance, prev.viewName, 240);
   }
 
   private pushViewHistory() {
+    this.flushNavigation();
+    this.wheelHistoryAt = -Infinity;
+    this.lastZoomAnchor = null;
     const last = this.viewHistory[this.viewHistory.length - 1];
     if (
       last &&
-      last.target.distanceTo(this.target) < 0.5 &&
-      last.quat.angleTo(this.quat) < 0.02 &&
-      Math.abs(last.distance - this.distance) < 1
+      last.target.distanceTo(this.target) < 1e-7 &&
+      last.quat.angleTo(this.quat) < 1e-7 &&
+      Math.abs(last.distance - this.distance) < 1e-7
     ) {
       return;
     }
@@ -4819,7 +4932,7 @@ export class Viewport {
       distance: this.distance,
       viewName: this.viewName,
     });
-    if (this.viewHistory.length > 20) this.viewHistory.shift();
+    if (this.viewHistory.length > 10) this.viewHistory.shift();
   }
 
   private animateTo(toTarget: THREE.Vector3, toQuat: THREE.Quaternion, toDist: number, viewName: string, durationMs = 260) {
@@ -5037,7 +5150,6 @@ export class Viewport {
       if (el.style.display !== "") el.style.display = "";
     }
     this.dimLabelSizesDirty = true;
-    this.updateDimLabelPositions();
     this.invalidate();
   }
 
@@ -5076,18 +5188,34 @@ export class Viewport {
       el.style.color = g.conflicting ? "#a51b14" : g.selected ? "#144f94" : "#146830";
       if (el.style.display !== "flex") el.style.display = "flex";
     }
-    this.updateRelGlyphPositions();
     this.invalidate();
   }
 
   setCursorBadge(badge: CursorBadgeSpec | null) {
-    if (!badge || (!badge.symbol && !badge.hint && !badge.readout)) {
+    if (!badge || (!badge.symbol && !badge.hint && !badge.readout && !badge.sizes)) {
       if (this.cursorBadgeEl.style.display !== "none") this.cursorBadgeEl.style.display = "none";
       return;
     }
     if (this.cursorBadgeEl.style.display !== "block") this.cursorBadgeEl.style.display = "block";
     const message = [badge.symbol, badge.hint, badge.readout].filter(Boolean).join(" · ");
-    if (this.cursorBadgeEl.textContent !== message) this.cursorBadgeEl.textContent = message;
+    const el = this.cursorBadgeEl;
+    if (badge.sizes) {
+      if (el.childElementCount !== badge.sizes.length+1) {
+        el.replaceChildren(document.createElement("span"));
+        for (const _ of badge.sizes) el.appendChild(document.createElement("span"));
+      }
+      const hint = el.children[0]!;
+      if (hint.textContent!==message) hint.textContent = message;
+      badge.sizes.forEach((field,i) => {
+        const chip = el.children[i+1]!;
+        const cls = "sk-size" + (field.active ? " active" : "") + (field.locked ? " locked" : "");
+        if (chip.className!==cls) chip.className = cls;
+        const text = field.label + " " + field.value;
+        if (chip.textContent!==text) chip.textContent = text;
+      });
+    } else if (el.childElementCount || el.textContent!==message) {
+      el.textContent = message;
+    }
     const { w: cw, h: ch } = this.getCanvasSize();
     const w = this.cursorBadgeEl.offsetWidth, h = this.cursorBadgeEl.offsetHeight;
     const x = badge.x + 14 + w < cw ? badge.x + 14 : badge.x - 14 - w;
@@ -5117,8 +5245,8 @@ export class Viewport {
     return this.cachedObstacles.slice();
   }
 
-  private updateDimLabelPositions(baseObstacles?: LabelObstacle[]) {
-    if (!this.labels.length) return;
+  private updateDimLabelPositions(baseObstacles?: LabelObstacle[]): LabelObstacle[] {
+    if (!this.labels.length) return baseObstacles?.slice() ?? [];
     const { w: areaW, h: areaH } = this.getCanvasSize();
     const blocked = this.snap?.sketch && this.visibility.dimensions
       ? (baseObstacles ? baseObstacles.slice() : this.getScreenObstacles())
@@ -5166,10 +5294,12 @@ export class Viewport {
       if (el.style.display !== "") el.style.display = "";
       el.style.transform = `translate3d(${q.x.toFixed(1)}px,${q.y.toFixed(1)}px,0) translate(-50%,-50%)`;
     }
+    return blocked;
   }
 
-  private updateRelGlyphPositions() {
+  private updateRelGlyphPositions(blocked: LabelObstacle[]) {
     if (!this.relGlyphs.length) return;
+    const { w, h } = this.getCanvasSize();
     for (let i = 0; i < this.relGlyphs.length; i++) {
       const el = this.relGlyphEls[i];
       const g = this.relGlyphs[i];
@@ -5179,12 +5309,18 @@ export class Viewport {
         continue;
       }
       const p = this.project(g.pos);
-      if (p.behind) {
+      if (p.behind || p.x<0 || p.y<0 || p.x>w || p.y>h) {
         if (el.style.display !== "none") el.style.display = "none";
         continue;
       }
+      // Keep placement work bounded even when a sketch contains thousands
+      // of relationships. Dimensions and the toolbar have first priority.
+      const q = placeRelationGlyph(p,g.slot,w,h,blocked);
+      if (blocked.length < 128) blocked.push({
+        left:q.x-7.5, right:q.x+7.5, top:q.y-7.5, bottom:q.y+7.5,
+      });
       if (el.style.display !== "flex") el.style.display = "flex";
-      el.style.transform = `translate3d(${p.x.toFixed(1)}px,${p.y.toFixed(1)}px,0) translate(-50%,-50%)`;
+      el.style.transform = `translate3d(${q.x.toFixed(1)}px,${q.y.toFixed(1)}px,0) translate(-50%,-50%)`;
     }
   }
 
@@ -5279,6 +5415,7 @@ export class Viewport {
     ) {
       return;
     }
+    this.silhouetteDirty = true;
     this.lastCamDist = this.distance;
     this.lastCamAspect = this.camera.aspect;
     this.lastCamTarget.copy(this.target);
@@ -5309,20 +5446,22 @@ export class Viewport {
     this.canvasRect = null;
     this.cachedObstacles = null;
     this.triadDirty = true;
-    // Preserve full 2.0x Retina sharpness on standard viewports while capping total
-    // 4x-MSAA physical pixels (~4.2M px) on ultra-large 4K/5K displays to prevent fill-rate drops.
-    const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
-    const maxPhysicalPixels = 4_200_000;
-    const effectiveDpr = Math.max(1, Math.min(rawDpr, Math.sqrt(maxPhysicalPixels / Math.max(1, w * h))));
-    if (Math.abs(this.renderer.getPixelRatio() - effectiveDpr) > 0.02) {
-      this.renderer.setPixelRatio(effectiveDpr);
-    }
-    this.renderer.setSize(w, h, false);
+    this.syncDrawingBuffer(adaptiveNavigationEnabled() && (this.motion.moving || !!this.anim));
     this.resolution.set(w, h);
     this.camera.aspect = w / h;
     this.lastCamAspect = NaN;
     this.camera.updateProjectionMatrix();
     this.invalidate();
+  }
+
+  private syncDrawingBuffer(moving: boolean) {
+    const w = this.cssW, h = this.cssH;
+    if (!w || !h) return;
+    const ratio = viewportPixelRatio(w, h, window.devicePixelRatio, moving);
+    if (this.renderer.getPixelRatio() !== ratio ||
+        this.canvas.width !== Math.floor(w * ratio) || this.canvas.height !== Math.floor(h * ratio)) {
+      this.renderer.setDrawingBufferSize(w, h, ratio);
+    }
   }
 
   private computeTriadDragDistance(
@@ -5352,10 +5491,10 @@ export class Viewport {
     const hasPmi = !!(this.pmi.trial.length || this.snap?.modelDimensions?.length);
     const hasSketchDims = !!(this.labels.length && this.snap?.sketch && this.visibility.dimensions);
     const hasVisPlanes = this.planeEntries.some(p => p.mesh.visible);
-    const baseObstacles = (hasPmi || hasSketchDims || hasVisPlanes) ? this.getScreenObstacles() : undefined;
+    const baseObstacles = (hasPmi || hasSketchDims || hasVisPlanes || (this.relGlyphs.length && this.visibility.relations)) ? this.getScreenObstacles() : undefined;
 
-    this.updateDimLabelPositions(baseObstacles);
-    this.updateRelGlyphPositions();
+    const labelBoxes = this.updateDimLabelPositions(baseObstacles);
+    this.updateRelGlyphPositions(labelBoxes);
     this.updatePlaneLabels(baseObstacles);
     this.pmi.update(
       this.planeLayer,
@@ -5391,6 +5530,8 @@ export class Viewport {
       const info = this.canvas.dataset;
       const rev = String(this.snap.revision);
       if (info.revision !== rev || info.doc !== this.snap.docId || info.renderer !== "webgl2") {
+        this.navigationStats.reset();
+        delete info.navigation;
         info.renderer = "webgl2";
         info.doc = this.snap.docId;
         info.kind = this.snap.docType || "part";
@@ -5409,6 +5550,7 @@ export class Viewport {
    */
   captureSnapshot(opts: CaptureViewportOptions = {}): CaptureViewportResult {
     const view: CaptureViewMode = opts.view ?? "iso";
+    const side = opts.sideView ?? sideView();
     const width = Math.max(64, Math.min(2048, Math.round(opts.width ?? 768)));
     const height = Math.max(64, Math.min(2048, Math.round(opts.height ?? 576)));
     const reqFormat = opts.format ?? "jpeg";
@@ -5416,13 +5558,16 @@ export class Viewport {
     const keepCamera = opts.keepCamera ?? false;
     const doFit = opts.fit ?? true;
 
+    this.flushNavigation();
     const prevTarget = this.target.clone();
     const prevQuat = this.quat.clone();
     const prevDist = this.distance;
     const prevViewName = this.viewName;
     const prevAnim = this.anim;
     const prevStyle = this.style;
-    const prevHistoryLen = this.viewHistory.length;
+    const prevHistory = this.viewHistory.slice();
+    const prevWheelAt = this.wheelHistoryAt;
+    const prevZoomAnchor = this.lastZoomAnchor;
 
     const out = document.createElement("canvas");
     out.width = width;
@@ -5463,6 +5608,8 @@ export class Viewport {
       ctx.drawImage(this.canvas, sx, sy, cropW, cropH, dx, dy, dw, dh);
     };
 
+    // A concurrent MCP capture must never read a downsampled navigation frame.
+    this.syncDrawingBuffer(false);
     const renderSyncView = (v: Exclude<CaptureViewMode, "multi">) => {
       if (v !== "current") {
         this.setStandardView(v, false);
@@ -5488,7 +5635,7 @@ export class Viewport {
           { v: "iso", label: "ISO", x: 0, y: 0, w: hw, h: hh },
           { v: "front", label: "FRONT", x: hw, y: 0, w: width - hw, h: hh },
           { v: "top", label: "TOP", x: 0, y: hh, w: hw, h: height - hh },
-          { v: "right", label: "RIGHT", x: hw, y: hh, w: width - hw, h: height - hh },
+          { v: side, label: side.toUpperCase(), x: hw, y: hh, w: width - hw, h: height - hh },
         ];
         for (const p of panels) {
           renderSyncView(p.v);
@@ -5526,7 +5673,9 @@ export class Viewport {
         this.quat.copy(prevQuat);
         this.distance = prevDist;
         this.anim = prevAnim;
-        this.viewHistory.length = prevHistoryLen;
+        this.viewHistory = prevHistory;
+        this.wheelHistoryAt = prevWheelAt;
+        this.lastZoomAnchor = prevZoomAnchor;
         this.setViewName(prevViewName);
       }
       this.updateCamera();
@@ -5658,245 +5807,7 @@ export class Viewport {
   }
 }
 
-// ---- Topology, Normal Smoothing, Sampling & 2D Box Helpers ----
-
-function buildBodyTopology(b: BodyViewEx) {
-  const pos = b.positions;
-  const rawNormals = b.normals;
-  const triCount = Math.floor(pos.length / 9);
-  const triNormals: THREE.Vector3[] = new Array(triCount);
-  const faceNormalsFlat: number[] = new Array(pos.length);
-
-  for (let t = 0; t < triCount; t++) {
-    const i = t * 9;
-    const ax = pos[i]!, ay = pos[i + 1]!, az = pos[i + 2]!;
-    const bx = pos[i + 3]!, by = pos[i + 4]!, bz = pos[i + 5]!;
-    const cx = pos[i + 6]!, cy = pos[i + 7]!, cz = pos[i + 8]!;
-    const ux = bx - ax, uy = by - ay, uz = bz - az;
-    const vx = cx - ax, vy = cy - ay, vz = cz - az;
-    const n = new THREE.Vector3(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
-    if (n.lengthSq() > 1e-18) n.normalize();
-    else if (rawNormals.length >= i + 3) n.set(rawNormals[i]!, rawNormals[i + 1]!, rawNormals[i + 2]!).normalize();
-    else n.set(0, 1, 0);
-    triNormals[t] = n;
-    for (let k = 0; k < 3; k++) {
-      faceNormalsFlat[i + k * 3] = n.x;
-      faceNormalsFlat[i + k * 3 + 1] = n.y;
-      faceNormalsFlat[i + k * 3 + 2] = n.z;
-    }
-  }
-
-  // Vertex welding map + edge adjacency
-  const vertKey = (x: number, y: number, z: number) => `${Math.round(x * 1e4)},${Math.round(y * 1e4)},${Math.round(z * 1e4)}`;
-  const vertMap = new Map<string, number>();
-  const uniqueVerts: Vec3[] = [];
-  const triVertIds = new Int32Array(triCount * 3);
-
-  for (let t = 0; t < triCount; t++) {
-    for (let k = 0; k < 3; k++) {
-      const idx = t * 9 + k * 3;
-      const x = pos[idx]!, y = pos[idx + 1]!, z = pos[idx + 2]!;
-      const key = vertKey(x, y, z);
-      let vid = vertMap.get(key);
-      if (vid === undefined) {
-        vid = uniqueVerts.length;
-        vertMap.set(key, vid);
-        uniqueVerts.push({ x, y, z });
-      }
-      triVertIds[t * 3 + k] = vid;
-    }
-  }
-
-  const edgeMap = new Map<string, { a: number; b: number; tris: number[] }>();
-  for (let t = 0; t < triCount; t++) {
-    for (let k = 0; k < 3; k++) {
-      const va = triVertIds[t * 3 + k]!;
-      const vb = triVertIds[t * 3 + ((k + 1) % 3)]!;
-      const lo = va < vb ? va : vb;
-      const hi = va < vb ? vb : va;
-      const ek = `${lo}:${hi}`;
-      let rec = edgeMap.get(ek);
-      if (!rec) { rec = { a: lo, b: hi, tris: [] }; edgeMap.set(ek, rec); }
-      rec.tris.push(t);
-    }
-  }
-
-  const triNeighbors: number[][] = Array.from({ length: triCount }, () => []);
-  const cosSmooth = Math.cos((22 * Math.PI) / 180);
-  const smoothEdges: SmoothEdgeRecord[] = [];
-  const sharpPositions: number[] = [];
-  const edgeSegments: { a: Vec3; b: Vec3; topoId?: string }[] = [];
-
-  for (const rec of edgeMap.values()) {
-    const va = uniqueVerts[rec.a]!, vb = uniqueVerts[rec.b]!;
-    if (rec.tris.length >= 2) {
-      const t0 = rec.tris[0]!, t1 = rec.tris[1]!;
-      const n0 = triNormals[t0]!, n1 = triNormals[t1]!;
-      if (n0.dot(n1) >= cosSmooth) {
-        triNeighbors[t0]!.push(t1);
-        triNeighbors[t1]!.push(t0);
-        smoothEdges.push({
-          ax: va.x, ay: va.y, az: va.z,
-          bx: vb.x, by: vb.y, bz: vb.z,
-          n1x: n0.x, n1y: n0.y, n1z: n0.z,
-          n2x: n1.x, n2y: n1.y, n2z: n1.z,
-        });
-      } else {
-        sharpPositions.push(va.x, va.y, va.z, vb.x, vb.y, vb.z);
-        edgeSegments.push({ a: va, b: vb });
-      }
-    } else {
-      sharpPositions.push(va.x, va.y, va.z, vb.x, vb.y, vb.z);
-      edgeSegments.push({ a: va, b: vb });
-    }
-  }
-
-  // Build FaceGroups (prefer kernel faceGroups when present, else dihedral-connected clusters)
-  const triToFace = new Int32Array(triCount).fill(-1);
-  const faceGroups: BodyFaceGroup[] = [];
-
-  if (b.faceGroups && b.faceGroups.length > 0) {
-    for (let fi = 0; fi < b.faceGroups.length; fi++) {
-      const kfg: FaceGroupView = b.faceGroups[fi]!;
-      const tris: number[] = [];
-      const fPos = new Float32Array(kfg.triCount * 9);
-      for (let k = 0; k < kfg.triCount; k++) {
-        const t = kfg.triStart + k;
-        if (t >= triCount) break;
-        triToFace[t] = fi;
-        tris.push(t);
-        const sIdx = t * 9;
-        for (let m = 0; m < 9; m++) fPos[k * 9 + m] = pos[sIdx + m]!;
-      }
-      const cPos = kfg.center ?? kfg.origin ?? { x: 0, y: 0, z: 0 };
-      faceGroups.push({
-        faceId: kfg.faceId ?? fi,
-        topoId: kfg.topoId ?? kfg.id,
-        normal: new THREE.Vector3(kfg.normal.x, kfg.normal.y, kfg.normal.z).normalize(),
-        center: new THREE.Vector3(cPos.x, cPos.y, cPos.z),
-        triIndices: tris,
-        positions: fPos,
-      });
-    }
-  } else {
-    for (let t = 0; t < triCount; t++) {
-      if (triToFace[t] !== -1) continue;
-      const fid = faceGroups.length;
-      const queue = [t];
-      triToFace[t] = fid;
-      const tris: number[] = [];
-      const sumN = new THREE.Vector3();
-      const sumC = new THREE.Vector3();
-      let totalArea = 0;
-
-      while (queue.length > 0) {
-        const cur = queue.pop()!;
-        tris.push(cur);
-        const i = cur * 9;
-        const ax = pos[i]!, ay = pos[i + 1]!, az = pos[i + 2]!;
-        const bx = pos[i + 3]!, by = pos[i + 4]!, bz = pos[i + 5]!;
-        const cx = pos[i + 6]!, cy = pos[i + 7]!, cz = pos[i + 8]!;
-        const cr = new THREE.Vector3(bx - ax, by - ay, bz - az).cross(new THREE.Vector3(cx - ax, cy - ay, cz - az));
-        const area = cr.length() * 0.5;
-        totalArea += area;
-        sumN.add(cr);
-        sumC.add(new THREE.Vector3((ax + bx + cx) / 3, (ay + by + cy) / 3, (az + bz + cz) / 3).multiplyScalar(area));
-
-        for (const nb of triNeighbors[cur]!) {
-          if (triToFace[nb] === -1) {
-            triToFace[nb] = fid;
-            queue.push(nb);
-          }
-        }
-      }
-
-      const fPos = new Float32Array(tris.length * 9);
-      for (let ti = 0; ti < tris.length; ti++) {
-        const sIdx = tris[ti]! * 9;
-        for (let m = 0; m < 9; m++) fPos[ti * 9 + m] = pos[sIdx + m]!;
-      }
-      const center = totalArea > 1e-12 ? sumC.divideScalar(totalArea) : new THREE.Vector3(pos[t * 9]!, pos[t * 9 + 1]!, pos[t * 9 + 2]!);
-      const normal = sumN.lengthSq() > 1e-18 ? sumN.normalize() : triNormals[t]!.clone();
-      faceGroups.push({ faceId: fid, normal, center, triIndices: tris, positions: fPos });
-    }
-  }
-
-  // Smooth normals within each FaceGroup (smooth curved surfaces, sharp across creases)
-  let smoothNormals: number[];
-  if (b.smoothNormals && b.smoothNormals.length === pos.length) {
-    smoothNormals = b.smoothNormals;
-  } else {
-    smoothNormals = new Array(pos.length);
-    const accum = new Map<string, THREE.Vector3>();
-    for (let t = 0; t < triCount; t++) {
-      const fid = triToFace[t]!;
-      const n = triNormals[t]!;
-      for (let k = 0; k < 3; k++) {
-        const gk = `${fid}:${triVertIds[t * 3 + k]}`;
-        let a = accum.get(gk);
-        if (!a) { a = new THREE.Vector3(); accum.set(gk, a); }
-        a.add(n);
-      }
-    }
-    for (let t = 0; t < triCount; t++) {
-      const fid = triToFace[t]!;
-      for (let k = 0; k < 3; k++) {
-        const gk = `${fid}:${triVertIds[t * 3 + k]}`;
-        const n = accum.get(gk)?.clone().normalize() ?? triNormals[t]!;
-        const idx = t * 9 + k * 3;
-        smoothNormals[idx] = n.x;
-        smoothNormals[idx + 1] = n.y;
-        smoothNormals[idx + 2] = n.z;
-      }
-    }
-  }
-
-  // Prefer kernel edgeGroups/edges if available for picking & sharp lines
-  if (b.edgeGroups && b.edgeGroups.length > 0) {
-    const kSharp: number[] = [];
-    const kSegs: { a: Vec3; b: Vec3; topoId?: string }[] = [];
-    for (const eg of b.edgeGroups) {
-      const tid = eg.topoId ?? eg.id;
-      const vecPts = eg.pts ?? (Array.isArray(eg.points) && typeof eg.points[0] === "object" ? (eg.points as Vec3[]) : null);
-      if (vecPts && vecPts.length >= 2) {
-        for (let i = 0; i + 1 < vecPts.length; i++) {
-          const a = vecPts[i]!;
-          const c = vecPts[i + 1]!;
-          kSharp.push(a.x, a.y, a.z, c.x, c.y, c.z);
-          kSegs.push({ a, b: c, topoId: tid });
-        }
-      } else if (Array.isArray(eg.points) && eg.points.length >= 6 && typeof eg.points[0] === "number") {
-        const numPts = eg.points as number[];
-        for (let i = 0; i + 5 < numPts.length; i += 3) {
-          const a = { x: numPts[i]!, y: numPts[i + 1]!, z: numPts[i + 2]! };
-          const c = { x: numPts[i + 3]!, y: numPts[i + 4]!, z: numPts[i + 5]! };
-          kSharp.push(a.x, a.y, a.z, c.x, c.y, c.z);
-          kSegs.push({ a, b: c, topoId: tid });
-        }
-      } else {
-        const ea = eg.a ?? eg.start;
-        const eb = eg.b ?? eg.end;
-        if (ea && eb) {
-          kSharp.push(ea.x, ea.y, ea.z, eb.x, eb.y, eb.z);
-          kSegs.push({ a: ea, b: eb, topoId: tid });
-        }
-      }
-    }
-    if (kSharp.length >= 6) {
-      return { faceGroups, triToFace, sharpPositions: kSharp, edgeSegments: kSegs, vertices: boundaryVertices(b.edgeGroups), smoothEdges, smoothNormals };
-    }
-  }
-  if (b.edges && b.edges.length >= 6 && edgeSegments.length === 0) {
-    for (let i = 0; i + 5 < b.edges.length; i += 6) {
-      const a = { x: b.edges[i]!, y: b.edges[i + 1]!, z: b.edges[i + 2]! };
-      const c = { x: b.edges[i + 3]!, y: b.edges[i + 4]!, z: b.edges[i + 5]! };
-      sharpPositions.push(a.x, a.y, a.z, c.x, c.y, c.z);
-      edgeSegments.push({ a, b: c });
-    }
-  }
-
-  return { faceGroups, triToFace, sharpPositions, edgeSegments, vertices: uniqueVerts, smoothEdges, smoothNormals };
-}
+// ---- Sampling & 2D Box Helpers ----
 
 function resolveEntityStatus(s: SketchViewEx, e: Entity): "under" | "fully" | "over" {
   const raw = s.entityStates?.[e.id];

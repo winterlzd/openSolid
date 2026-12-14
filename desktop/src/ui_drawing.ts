@@ -1,3 +1,4 @@
+import { gbViewsEnabled } from "./settings";
 import type {
   BOMTable,
   DocTabSummary,
@@ -533,7 +534,7 @@ export function renderViewPalette(
     { orient: "top", label: "*上视", exploded: false, glyph: "▬" },
     { orient: "bottom", label: "*下视", exploded: false, glyph: "▬" },
     { orient: "left", label: "*左视", exploded: false, glyph: "▮" },
-    { orient: "right", label: "*右视", exploded: false, glyph: "▮" },
+    ...(gbViewsEnabled() ? [] : [{ orient: "right", label: "*右视", exploded: false, glyph: "▮" }]),
     { orient: "iso", label: "*等轴测", exploded: false, glyph: "⬡" },
   ];
   if (activeModel?.kind === "assembly") {
@@ -826,7 +827,7 @@ export function renderDrawingViewPM(
             <div class="pm-row">
               <label>方向</label>
               <select id="dv-ori">
-                ${Object.entries(VIEW_ORIENT_LABELS).map(([k, lbl]) => `<option value="${k}" ${k === draft.orientation ? "selected" : ""}>${lbl}</option>`).join("")}
+                ${Object.entries(VIEW_ORIENT_LABELS).filter(([key]) => key !== "right" || !gbViewsEnabled() || draft.orientation === "right").map(([k, lbl]) => `<option value="${k}" ${k === draft.orientation ? "selected" : ""}>${lbl}</option>`).join("")}
               </select>
             </div>
             <label class="pm-check"><input type="checkbox" id="dv-exploded" ${draft.exploded ? "checked" : ""}/>以爆炸状态显示</label>

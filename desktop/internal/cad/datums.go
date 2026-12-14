@@ -51,13 +51,8 @@ func (d *Document) ResolveFrame(res *BuildResult, id string) (Plane, error) {
 }
 
 func (d *Document) datumPlane(res *BuildResult, id string) (Plane, error) {
-	switch id {
-	case "Front", "前视基准面":
-		return PlaneXY(), nil
-	case "Top", "上视基准面":
-		return PlaneXZ(), nil
-	case "Right", "右视基准面":
-		return PlaneYZ(), nil
+	if standard, ok := StandardPlane(id); ok {
+		return standard.Plane, nil
 	}
 	r := d.RefPlaneByID(id)
 	if r == nil || res.PlaneErrors[id] != "" {
@@ -458,7 +453,7 @@ func (p *ExactPlan) OutputInFrame(frame Plane) {
 // resolve to the first object sharing a name. Keep legacy coordinate-only
 // points, but reject duplicate identifiers before applying history edits.
 func (d *Document) validateDatumIDs() error {
-	ids := map[string]bool{"": true, "X": true, "Y": true, "Z": true, "Front": true, "Top": true, "Right": true, "import": true}
+	ids := map[string]bool{"": true, "X": true, "Y": true, "Z": true, "Front": true, "Top": true, "Right": true, "Left": true, "import": true}
 	for _, a := range d.RefAxes {
 		ids[a.ID] = true
 	}

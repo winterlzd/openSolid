@@ -196,6 +196,12 @@ type mcpMeasureRefArg struct {
 }
 
 type mcpInspectArgs struct {
+	mcpRevisionGuard
+	Offset      *float64           `json:"offset,omitempty"`
+	At          []float64          `json:"at,omitempty"`
+	Probes      [][]float64        `json:"probes,omitempty"`
+	Start       *int               `json:"start,omitempty"`
+	MapWidth    *int               `json:"mapWidth,omitempty"`
 	FrameID     string             `json:"frameId,omitempty"`
 	ID          string             `json:"id,omitempty"`
 	Kind        string             `json:"kind,omitempty"`
@@ -263,9 +269,19 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		bodyIdx = *args.BodyIndex
 	}
 
+	if textToolProfile(ctx) || args.Start != nil {
+		switch what := strings.ToLower(strings.TrimSpace(args.What)); what {
+		case "", "summary", "state", "features", "sketches", "faces", "edges":
+			return a.inspectPage(args, what), nil
+		}
+	}
 	switch strings.ToLower(strings.TrimSpace(args.What)) {
-	case "", "summary":
+	case "", "summary", "state":
 		return mcp.JSONResult(a.compactActiveDoc()), nil
+	case "views", "three_views", "projection", "projections", "pick":
+		return a.handleProjection(ctx, args, false)
+	case "section_view", "section_projection":
+		return a.handleProjection(ctx, args, true)
 	case "schema":
 		k := strings.TrimSpace(args.Kind)
 		if k == "" {
@@ -316,6 +332,9 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		}
 		return mcp.JSONResult(out), nil
 	case "runtime":
+		if args.Kind == "navigation_probe" && os.Getenv("OPEN_SOLID_TEST_PACKAGED") == "1" {
+			return mcp.JSONResult(map[string]any{"started": a.startNavigationProbe(ctx)}), nil
+		}
 		return mcp.JSONResult(compactRuntimeInfo(a.runtimeInfo(ctx))), nil
 	case "surfaces":
 		a.svc.mu.Lock()
@@ -471,108 +490,7 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			if args.FeatureID != "" && f.ID != args.FeatureID {
 				continue
 			}
-			item := map[string]any{
-				"id":   f.ID,
-				"name": f.Name,
-				"kind": string(f.Kind),
-				"op":   f.Op,
-			}
-			if f.SketchID != "" {
-				item["sketchId"] = f.SketchID
-			}
-			if f.Suppressed {
-				item["suppressed"] = true
-			}
-			if f.Kind == cad.FeatPipe || f.Kind == cad.FeatSweep {
-				item["pathSketchId"] = f.PathSketchID
-				if info := t.partBuild.Pipe(f.ID); info != nil {
-					item["pipe"] = info
-				}
-				if f.BendRadius != 0 {
-					item["bendRadius"] = round4(f.BendRadius)
-				}
-			}
-			if f.Kind == cad.FeatLoft {
-				item["ruled"] = f.Ruled
-				ids := f.ProfileSketchIDs
-				if len(ids) == 0 {
-					ids = []string{f.SketchID, f.SecondSketchID}
-				}
-				item["profileSketchIds"] = append([]string{}, ids...)
-			}
-			if f.Kind.IsSurface() || f.Kind == cad.FeatThicken {
-				describeSurface(item, f)
-			}
-			if f.Op == "boss" && (f.Kind == cad.FeatThicken || f.Kind == cad.FeatExtrude || f.Kind == cad.FeatRevolve || f.Kind == cad.FeatLoft || f.Kind == cad.FeatPipe) {
-				item["merge"] = f.Merge
-			}
-			if f.Depth != 0 {
-				item["depth"] = round4(f.Depth)
-			}
-			if f.Angle != 0 {
-				item["angle"] = round4(f.Angle)
-			}
-			if f.Kind == cad.FeatRevolve {
-				item["axis"], item["midplane"], item["reverse"] = f.Axis, f.Midplane, f.Reverse
-				if f.Both {
-					item["both"], item["angle2"] = true, round4(f.Angle2)
-				}
-				if f.AxisEntityID != "" {
-					item["axisEntityId"] = f.AxisEntityID
-				}
-			}
-			if f.Radius != 0 {
-				item["radius"] = round4(f.Radius)
-			}
-			if f.Distance != 0 {
-				item["distance"] = round4(f.Distance)
-			}
-			if f.Kind == cad.FeatChamfer || f.Kind == cad.FeatFillet {
-				item["selectedEdges"] = len(f.Edges)
-				item["detailEdges"] = t.partBuild.DetailEdgeCount(f.ID)
-				item["tangentProp"] = f.TangentProp
-			}
-			if f.Kind == cad.FeatChamfer {
-				if f.Distance2 != 0 {
-					item["distance2"] = round4(f.Distance2)
-				}
-				if f.ChamferAngle != 0 {
-					item["chamferAngle"] = round4(f.ChamferAngle)
-				}
-				if f.Reverse {
-					item["reverse"] = true
-				}
-			}
-			if f.Kind == cad.FeatShell {
-				item["shellOutward"] = f.ShellOutward
-			}
-			if f.Thickness != 0 {
-				item["thickness"] = round4(f.Thickness)
-			}
-			if f.Kind == cad.FeatHole {
-				if h, err := f.HoleSection(); err == nil {
-					item["diameter"] = round4(h.Diameter)
-					item["hole"] = h
-				}
-			}
-			if len(f.ContourIDs) > 0 {
-				item["contourIds"] = f.ContourIDs
-				item["profileSketchIds"] = f.ProfileSketchIDs
-			}
-			if f.HoleStandard != "" {
-				item["holeStandard"] = f.HoleStandard
-				item["holeSize"] = f.HoleSize
-				item["holeType"] = f.HoleType
-			}
-			if f.SourceFeature != "" {
-				item["sourceFeature"] = f.SourceFeature
-				if f.Count > 0 {
-					item["count"] = f.Count
-				}
-			}
-			if f.Error != "" {
-				item["error"] = f.Error
-			}
+			item := describeFeature(t, f)
 			out = append(out, item)
 		}
 		a.svc.mu.Unlock()
@@ -592,42 +510,7 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			}
 			ents := make([]map[string]any, 0, len(sk.Entities))
 			for _, e := range sk.Entities {
-				item := map[string]any{"id": e.ID, "kind": string(e.Kind)}
-				if ref := e.Projection; ref != nil {
-					item["edgeTopoId"] = ref.EdgeID
-					if ref.Endpoint != "" {
-						item["edgeEndpoint"] = ref.Endpoint
-					}
-					if ref.FaceID != "" {
-						item["faceTopoId"] = ref.FaceID
-					}
-				}
-				if e.Kind == cad.EntityEllipse {
-					item["rx"], item["ry"], item["rotation"] = sketchScalar(e.Rx), sketchScalar(e.Ry), e.Rotation
-				}
-				if e.Kind == cad.EntitySpline {
-					item["closed"], item["pointCount"] = e.Closed, len(e.Pts)
-				}
-				if e.Kind == cad.EntityArc {
-					item["cw"] = e.CW
-				}
-				if len(e.Pts) > 0 {
-					n := min(len(e.Pts), 64)
-					if n < len(e.Pts) {
-						item["pointsTruncated"] = true
-					}
-					pts := make([][2]float64, n)
-					for i, p := range e.Pts[:n] {
-						pts[i] = [2]float64{sketchScalar(p.X), sketchScalar(p.Y)}
-					}
-					item["pts"] = pts
-				}
-				if e.Radius > 0 {
-					item["radius"] = sketchScalar(e.Radius)
-				}
-				if e.Construction {
-					item["construction"] = true
-				}
+				item := describeEntity(e)
 				ents = append(ents, item)
 			}
 			info := map[string]any{
@@ -942,6 +825,10 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		return mcp.JSONResult(res), nil
 
 	case "section":
+		// Keep the legacy cap summary unless a projection is requested.
+		if args.View != "" || args.Offset != nil || args.At != nil || args.Probes != nil || args.MapWidth != nil || args.BodyIndex != nil {
+			return a.handleProjection(ctx, args, true)
+		}
 		n := parseVec3(args.Normal)
 		if n.Len() < 0.5 {
 			n = cad.V3(0, 1, 0)
@@ -1023,7 +910,157 @@ func (a *mcpAdapter) checkGeometryLocked(t *docTab) map[string]any {
 	}
 }
 
+func describeFeature(t *docTab, f *cad.Feature) map[string]any {
+	item := map[string]any{
+		"id":   f.ID,
+		"name": f.Name,
+		"kind": string(f.Kind),
+		"op":   f.Op,
+	}
+	if f.SketchID != "" {
+		item["sketchId"] = f.SketchID
+	}
+	if f.Suppressed {
+		item["suppressed"] = true
+	}
+	if f.Kind == cad.FeatPipe || f.Kind == cad.FeatSweep {
+		item["pathSketchId"] = f.PathSketchID
+		if info := t.partBuild.Pipe(f.ID); info != nil {
+			item["pipe"] = info
+		}
+		if f.BendRadius != 0 {
+			item["bendRadius"] = round4(f.BendRadius)
+		}
+	}
+	if f.Kind == cad.FeatLoft {
+		item["ruled"] = f.Ruled
+		ids := f.ProfileSketchIDs
+		if len(ids) == 0 {
+			ids = []string{f.SketchID, f.SecondSketchID}
+		}
+		item["profileSketchIds"] = append([]string{}, ids...)
+	}
+	if f.Kind.IsSurface() || f.Kind == cad.FeatThicken {
+		describeSurface(item, f)
+	}
+	if f.Op == "boss" && (f.Kind == cad.FeatThicken || f.Kind == cad.FeatExtrude || f.Kind == cad.FeatRevolve || f.Kind == cad.FeatLoft || f.Kind == cad.FeatPipe) {
+		item["merge"] = f.Merge
+	}
+	if f.Depth != 0 {
+		item["depth"] = round4(f.Depth)
+	}
+	if f.Angle != 0 {
+		item["angle"] = round4(f.Angle)
+	}
+	if f.Kind == cad.FeatRevolve {
+		item["axis"], item["midplane"], item["reverse"] = f.Axis, f.Midplane, f.Reverse
+		if f.Both {
+			item["both"], item["angle2"] = true, round4(f.Angle2)
+		}
+		if f.AxisEntityID != "" {
+			item["axisEntityId"] = f.AxisEntityID
+		}
+	}
+	if f.Radius != 0 {
+		item["radius"] = round4(f.Radius)
+	}
+	if f.Distance != 0 {
+		item["distance"] = round4(f.Distance)
+	}
+	if f.Kind == cad.FeatChamfer || f.Kind == cad.FeatFillet {
+		item["selectedEdges"] = len(f.Edges)
+		item["detailEdges"] = t.partBuild.DetailEdgeCount(f.ID)
+		item["tangentProp"] = f.TangentProp
+	}
+	if f.Kind == cad.FeatChamfer {
+		if f.Distance2 != 0 {
+			item["distance2"] = round4(f.Distance2)
+		}
+		if f.ChamferAngle != 0 {
+			item["chamferAngle"] = round4(f.ChamferAngle)
+		}
+		if f.Reverse {
+			item["reverse"] = true
+		}
+	}
+	if f.Kind == cad.FeatShell {
+		item["shellOutward"] = f.ShellOutward
+	}
+	if f.Thickness != 0 {
+		item["thickness"] = round4(f.Thickness)
+	}
+	if f.Kind == cad.FeatHole {
+		if h, err := f.HoleSection(); err == nil {
+			item["diameter"] = round4(h.Diameter)
+			item["hole"] = h
+		}
+	}
+	if len(f.ContourIDs) > 0 {
+		item["contourIds"] = f.ContourIDs
+		item["profileSketchIds"] = f.ProfileSketchIDs
+	}
+	if f.HoleStandard != "" {
+		item["holeStandard"] = f.HoleStandard
+		item["holeSize"] = f.HoleSize
+		item["holeType"] = f.HoleType
+	}
+	if f.SourceFeature != "" {
+		item["sourceFeature"] = f.SourceFeature
+		if f.Count > 0 {
+			item["count"] = f.Count
+		}
+	}
+	if f.Error != "" {
+		item["error"] = f.Error
+	}
+	return item
+}
+
+func describeEntity(e *cad.Entity) map[string]any {
+	item := map[string]any{"id": e.ID, "kind": string(e.Kind)}
+	if ref := e.Projection; ref != nil {
+		item["edgeTopoId"] = ref.EdgeID
+		if ref.Endpoint != "" {
+			item["edgeEndpoint"] = ref.Endpoint
+		}
+		if ref.FaceID != "" {
+			item["faceTopoId"] = ref.FaceID
+		}
+	}
+	if e.Kind == cad.EntityEllipse {
+		item["rx"], item["ry"], item["rotation"] = sketchScalar(e.Rx), sketchScalar(e.Ry), e.Rotation
+	}
+	if e.Kind == cad.EntitySpline {
+		item["closed"], item["pointCount"] = e.Closed, len(e.Pts)
+	}
+	if e.Kind == cad.EntityArc {
+		item["cw"] = e.CW
+	}
+	if len(e.Pts) > 0 {
+		n := min(len(e.Pts), 64)
+		if n < len(e.Pts) {
+			item["pointsTruncated"] = true
+		}
+		pts := make([][2]float64, n)
+		for i, p := range e.Pts[:n] {
+			pts[i] = [2]float64{sketchScalar(p.X), sketchScalar(p.Y)}
+		}
+		item["pts"] = pts
+	}
+	if e.Radius > 0 {
+		item["radius"] = sketchScalar(e.Radius)
+	}
+	if e.Construction {
+		item["construction"] = true
+	}
+	return item
+}
+
 func collectCompactFaces(tess []*cad.Tessellation, bodyIdx int, planarOnly bool, normFilter *cad.Vec3, featureID string, limit int) []map[string]any {
+	return compactFacesPage(tess, bodyIdx, planarOnly, normFilter, featureID, 0, limit)
+}
+
+func compactFacesPage(tess []*cad.Tessellation, bodyIdx int, planarOnly bool, normFilter *cad.Vec3, featureID string, skip, limit int) []map[string]any {
 	out := []map[string]any{}
 	problems := cad.TopologyProblems(tess)
 	for bi, ts := range tess {
@@ -1038,6 +1075,10 @@ func collectCompactFaces(tess []*cad.Tessellation, bodyIdx int, planarOnly bool,
 				continue
 			}
 			if normFilter != nil && fg.Normal.Unit().Dot(*normFilter) < 0.9 {
+				continue
+			}
+			if skip > 0 {
+				skip--
 				continue
 			}
 			item := map[string]any{
@@ -1067,6 +1108,10 @@ func collectCompactFaces(tess []*cad.Tessellation, bodyIdx int, planarOnly bool,
 }
 
 func collectCompactEdges(tess []*cad.Tessellation, bodyIdx int, featureID string, limit int) []map[string]any {
+	return compactEdgesPage(tess, bodyIdx, featureID, 0, limit)
+}
+
+func compactEdgesPage(tess []*cad.Tessellation, bodyIdx int, featureID string, skip, limit int) []map[string]any {
 	out := []map[string]any{}
 	problems := cad.TopologyProblems(tess)
 	for bi, ts := range tess {
@@ -1075,6 +1120,10 @@ func collectCompactEdges(tess []*cad.Tessellation, bodyIdx int, featureID string
 		}
 		for ei, eg := range ts.EdgeGroups {
 			if featureID != "" && eg.FeatureID != featureID && !strings.Contains(string(eg.ID), featureID+":") {
+				continue
+			}
+			if skip > 0 {
+				skip--
 				continue
 			}
 			item := map[string]any{
@@ -1688,6 +1737,10 @@ func (a *mcpAdapter) buildCurve3DInputLocked(t *docTab, args mcpRefGeomArgs) (Cu
 // --- 8. sketch ---
 
 type mcpSketchArgs struct {
+	Contacts      []SketchAnchor         `json:"contacts,omitempty"`
+	PointIndex    int                    `json:"pointIndex,omitempty"`
+	Delta         []float64              `json:"delta,omitempty"`
+	Preview       bool                   `json:"preview,omitempty"`
 	EdgeEndpoint  string                 `json:"edgeEndpoint,omitempty"`
 	Repairs       []cad.ConstraintRepair `json:"repairs,omitempty"`
 	EdgeTopoID    string                 `json:"edgeTopoId,omitempty"`
@@ -1784,6 +1837,42 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 		return mcp.InvalidParamsError("%s", msg)
 	}
 	switch action {
+	case "move":
+		var guard mcpRevisionGuard
+		if err := json.Unmarshal(flattenMCPParams(raw), &guard); err != nil {
+			return nil, sketchInvalidParams("bad docId or ifRevision")
+		}
+		a.svc.mu.Lock()
+		t := a.svc.ws.activeTab()
+		if conflict := guard.conflictLocked(t); conflict != nil {
+			a.svc.mu.Unlock()
+			return conflict, nil
+		}
+		input, err := args.moveInput(t)
+		if err != nil {
+			a.svc.mu.Unlock()
+			return sketchErr(err), nil
+		}
+		if args.Preview {
+			move, err := trialSketchMove(t, input, false)
+			a.svc.mu.Unlock()
+			if err != nil {
+				return sketchErr(err), nil
+			}
+			return mcp.JSONResult(sketchMoveReport(input, move.sketch.Entity(input.EntityID), move.solve.DOF, true, decodeRep.Warnings)), nil
+		}
+		a.svc.mu.Unlock()
+		after, err := a.svc.CommitSketchMove(input)
+		if err != nil {
+			return sketchErr(err), nil
+		}
+		input.Revision = after.Revision
+		for _, ent := range after.Sketch.Entities {
+			if ent.ID == input.EntityID {
+				return mcp.JSONResult(sketchMoveReport(input, ent, after.Sketch.Dof, false, decodeRep.Warnings)), nil
+			}
+		}
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 	case "diagnose":
 		a.svc.mu.Lock()
 		t, err := a.svc.requirePartTab()
@@ -2184,6 +2273,20 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 
 func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "move":
+		if args.Preview {
+			return "", fmt.Errorf("preview moves with sketch(action=move) outside build_part")
+		}
+		input, err := args.moveInput(t)
+		if err != nil {
+			return "", err
+		}
+		move, err := trialSketchMove(t, input, false)
+		if err != nil {
+			return "", err
+		}
+		move.apply(t)
+		return input.EntityID, nil
 	case "fillet", "chamfer", "add_dimension", "add_relation", "update_dimension", "repair", "trim":
 		return applySketchBatchEdit(t, args)
 	case "convert", "detach", "rebind":

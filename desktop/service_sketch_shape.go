@@ -1,0 +1,366 @@
+package main
+
+import (
+	"fmt"
+	"math"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+)
+
+// SketchAnchor names an input point, not an ID guessed from a future snapshot.
+// A compound tool and its contacts must occupy one undo frame.
+type SketchAnchor struct {
+	Point        int    `json:"point"`
+	Kind         string `json:"kind"`
+	TargetEntity string `json:"targetEntity,omitempty"`
+	TargetPoint  int    `json:"targetPoint,omitempty"`
+}
+
+// The original RPC methods infer the origin without a pointer event. New
+// interactive clients pass explicit anchors, including none when Ctrl is down.
+func (in *EntityInput) anchorOrigin(indices ...int) {
+	for _, i := range indices {
+		if i < len(in.Pts) && isOrigin2D(in.Pts[i]) {
+			in.Anchors = []SketchAnchor{{Point: i, Kind: "fixed"}}
+			return
+		}
+	}
+}
+
+func isCompoundSketchEntity(kind string) bool {
+	return kind == "rect" || kind == "slot" || kind == "polygon" || kind == "midpointline"
+}
+
+func appendSketchEntity(doc *cad.Document, sk *cad.Sketch, in EntityInput, rels []RelationInput) (string, error) {
+	start := len(sk.Entities)
+	if isCompoundSketchEntity(in.Kind) {
+		if len(rels) != 0 {
+			return "", fmt.Errorf("组合图形请使用 anchors 指定吸附点")
+		}
+		if err := appendSketchShape(doc, sk, in); err != nil {
+			return "", err
+		}
+	} else {
+		e, err := buildEntity(doc, in)
+		if err != nil {
+			return "", err
+		}
+		anchors, err := simpleSketchAnchors(sk, e, in.Anchors)
+		if err != nil {
+			return "", err
+		}
+		rels = append(anchors, rels...)
+		sk.Entities = append(sk.Entities, e)
+		if err := addInputSizes(doc, sk, sk.Entities[start:], in); err != nil {
+			return "", err
+		}
+		if len(rels) != 0 {
+			attachSketchInferences(doc, sk, e.ID, rels)
+		}
+	}
+	first := sk.Entities[start].ID
+	if sk.DynamicMirrorAxisID != "" {
+		ids := make([]string, 0, len(sk.Entities)-start)
+		for _, e := range sk.Entities[start:] {
+			ids = append(ids, e.ID)
+		}
+		cad.ApplyDynamicMirror(sk, ids, doc.NewID)
+	}
+	return first, nil
+}
+
+func buildSketchShape(doc *cad.Document, in EntityInput) (ents []*cad.Entity, cons []*cad.Constraint, err error) {
+	p := in.Pts
+	for _, point := range p {
+		if math.IsNaN(point.Len()) || math.IsInf(point.Len(), 0) {
+			return nil, nil, fmt.Errorf("草图点无效")
+		}
+	}
+	c := in.Construction
+	switch in.Kind {
+	case "midpointline":
+		if len(p) != 2 || p[0].Dist(p[1]) < 1e-6 {
+			return nil, nil, fmt.Errorf("请指定中点和不同的端点")
+		}
+		line := &cad.Entity{ID: doc.NewID("e"), Kind: cad.EntityLine, Pts: []cad.Vec2{p[0].Scale(2).Sub(p[1]), p[1]}, Construction: c}
+		mid := &cad.Entity{ID: doc.NewID("e"), Kind: cad.EntityPoint, Pts: []cad.Vec2{p[0]}, Construction: true}
+		ents = []*cad.Entity{line, mid}
+		cons = []*cad.Constraint{{ID: doc.NewID("k"), Kind: cad.Midpoint, A: cad.PointRef{Entity: mid.ID}, Refs: []string{line.ID}, Driving: true}}
+		if in.Mode != "" {
+			if in.Mode != "horizontal" && in.Mode != "vertical" {
+				return nil, nil, fmt.Errorf("中点线方向无效")
+			}
+			cons = append(cons, &cad.Constraint{ID: doc.NewID("k"), Kind: cad.ConstraintKind(in.Mode), Refs: []string{line.ID}, Driving: true, Inferred: true})
+		}
+	case "rect":
+		switch in.Mode {
+		case "", "corner", "center":
+			if len(p) != 2 || math.Abs(p[1].X-p[0].X) < 1e-6 || math.Abs(p[1].Y-p[0].Y) < 1e-6 {
+				return nil, nil, fmt.Errorf("矩形需要非零宽高的两个点")
+			}
+			if in.Mode == "center" {
+				ents, cons = cad.BuildCenterRectangle(doc.NewID, p[0], p[1], c)
+			} else {
+				ents, cons = cad.BuildCornerRectangle(doc.NewID, p[0], p[1], c)
+			}
+		case "3pt", "3ptCorner", "threePt", "threePtCenter", "parallelogram":
+			if len(p) != 3 || p[1].Dist(p[0]) < 1e-6 || math.Abs(p[1].Sub(p[0]).Unit().Cross(p[2].Sub(p[1]))) < 1e-6 {
+				return nil, nil, fmt.Errorf("请指定三个不共线的点")
+			}
+			switch in.Mode {
+			case "threePtCenter":
+				ents, cons = cad.Build3PtCenterRectangle(doc.NewID, p[0], p[1], p[2], c)
+			case "parallelogram":
+				ents, cons = cad.BuildParallelogram(doc.NewID, p[0], p[1], p[2], c)
+			default:
+				ents, cons = cad.Build3PtRectangle(doc.NewID, p[0], p[1], p[2], c)
+			}
+		default:
+			return nil, nil, fmt.Errorf("未知矩形画法 %q", in.Mode)
+		}
+		if in.Square {
+			side := func(i int) float64 { return ents[i].Pts[0].Dist(ents[i].Pts[1]) }
+			if in.Mode == "parallelogram" || math.Abs(side(0)-side(1)) > 1e-7*math.Max(1, side(0)) {
+				return nil, nil, fmt.Errorf("正方形需使用相等的宽和高")
+			}
+			cons = append(cons, &cad.Constraint{ID: doc.NewID("k"), Kind: cad.Equal, Refs: []string{ents[0].ID, ents[1].ID}, Driving: true})
+		}
+	case "polygon":
+		if len(p) != 1 || in.Sides < 3 || in.Sides > 40 || !(in.Radius > 0) {
+			return nil, nil, fmt.Errorf("多边形需要中心点、正半径和 3–40 条边")
+		}
+		ents, cons = cad.BuildPolygon(doc.NewID, p[0], in.Radius, in.Sides, in.Inscribed, c)
+		if in.Rotation != 0 {
+			for _, e := range ents[:in.Sides] {
+				for j, v := range e.Pts {
+					e.Pts[j] = p[0].Add(v.Sub(p[0]).Rotate(in.Rotation))
+				}
+			}
+		}
+	case "slot":
+		if !(in.Width > 0) {
+			return nil, nil, fmt.Errorf("槽口宽度必须大于 0")
+		}
+		switch in.Mode {
+		case "3ptArc", "centerArc", "arc", "centerpointArc":
+			if len(p) != 3 || p[2].Dist(p[0]) < 1e-6 || p[1].Sub(p[0]).Unit().Dist(p[2].Sub(p[0]).Unit()) < 1e-8 {
+				return nil, nil, fmt.Errorf("圆弧槽口需要圆心、起点和不同的终点")
+			}
+			u, v := p[1].Sub(p[0]), p[2].Sub(p[0])
+			if (u.Cross(v) < 0) != in.CW && u.Unit().Dist(v.Unit())*u.Len() <= in.Width+1e-6 {
+				return nil, nil, fmt.Errorf("圆弧槽口的两个端盖重叠，请减小槽宽或弧长")
+			}
+			ents, cons = cad.BuildArcSlot(doc.NewID, p[0], p[1], p[2], in.Width, in.CW, c)
+		case "", "straight", "centerStraight":
+			if len(p) != 2 || p[0].Dist(p[1]) < 1e-6 {
+				return nil, nil, fmt.Errorf("槽口需要两个不重合的端点")
+			}
+			if in.Mode == "centerStraight" {
+				ents, cons = cad.BuildCenterSlot(doc.NewID, p[0], p[1], in.Width, c)
+			} else {
+				ents, cons = cad.BuildStraightSlot(doc.NewID, p[0], p[1], in.Width, c)
+			}
+		default:
+			return nil, nil, fmt.Errorf("未知槽口画法 %q", in.Mode)
+		}
+	}
+	if len(ents) == 0 {
+		return nil, nil, fmt.Errorf("无法创建图形，请检查半径和宽度")
+	}
+	return ents, cons, nil
+}
+
+func appendSketchShape(doc *cad.Document, sk *cad.Sketch, in EntityInput) error {
+	ents, cons, err := buildSketchShape(doc, in)
+	if err != nil {
+		return err
+	}
+	// Match only actual vertices of the new shape. A third click can be
+	// projected onto the normal of a rotated rectangle, away from its snap.
+	find := func(p cad.Vec2) (cad.PointRef, bool) {
+		for _, e := range ents {
+			for i, q := range e.Pts {
+				if q.Dist(p) < 1e-6 {
+					return cad.PointRef{Entity: e.ID, Point: i}, true
+				}
+			}
+		}
+		for _, e := range ents {
+			if e.Kind == cad.EntityCenterline && e.Pts[0].Add(e.Pts[1]).Scale(.5).Dist(p) < 1e-6 {
+				cp := &cad.Entity{ID: doc.NewID("e"), Kind: cad.EntityPoint, Pts: []cad.Vec2{p}, Construction: true}
+				ents = append(ents, cp)
+				ref := cad.PointRef{Entity: cp.ID}
+				cons = append(cons, &cad.Constraint{ID: doc.NewID("k"), Kind: cad.Midpoint, A: ref, Refs: []string{e.ID}, Driving: true})
+				return ref, true
+			}
+		}
+		return cad.PointRef{}, false
+	}
+	if len(in.Anchors) > 12 {
+		return fmt.Errorf("吸附点过多")
+	}
+	var rels []RelationInput
+	for _, a := range in.Anchors {
+		if a.Point < 0 || a.Point >= len(in.Pts) {
+			return fmt.Errorf("无效的吸附点编号 %d", a.Point)
+		}
+		r, err := sketchAnchorRelation(sk, a)
+		if err != nil {
+			return err
+		}
+		if point, ok := find(in.Pts[a.Point]); ok {
+			r.A = point
+			rels = append(rels, r)
+		}
+	}
+	sk.Entities = append(sk.Entities, ents...)
+	sk.Constraints = append(sk.Constraints, cons...)
+	if err := addInputSizes(doc, sk, ents, in); err != nil {
+		return err
+	}
+	if len(rels) > 0 {
+		attachSketchInferences(doc, sk, "", rels)
+	}
+	return nil
+}
+
+// Resolve contacts before appending the new entity, so an anchor can never
+// point back to itself. Simple tools keep the input point order.
+func simpleSketchAnchors(sk *cad.Sketch, e *cad.Entity, anchors []SketchAnchor) ([]RelationInput, error) {
+	if len(anchors) > 12 {
+		return nil, fmt.Errorf("吸附点过多")
+	}
+	var rels []RelationInput
+	for _, a := range anchors {
+		if a.Point < 0 || a.Point >= len(e.Pts) {
+			return nil, fmt.Errorf("无效的吸附点编号 %d", a.Point)
+		}
+		r, err := sketchAnchorRelation(sk, a)
+		if err != nil {
+			return nil, err
+		}
+		r.A = cad.PointRef{Entity: e.ID, Point: a.Point}
+		rels = append(rels, r)
+	}
+	return rels, nil
+}
+
+func sketchAnchorRelation(sk *cad.Sketch, a SketchAnchor) (RelationInput, error) {
+	r := RelationInput{Kind: a.Kind}
+	target := sk.Entity(a.TargetEntity)
+	switch cad.ConstraintKind(a.Kind) {
+	case cad.Fixed:
+		if a.TargetEntity != "" {
+			return r, fmt.Errorf("固定点无需指定其他图元")
+		}
+	case cad.Coincident:
+		if target == nil || a.TargetPoint < 0 || a.TargetPoint >= len(target.Pts) {
+			return r, fmt.Errorf("吸附目标点不存在")
+		}
+		r.B = cad.PointRef{Entity: target.ID, Point: a.TargetPoint}
+	case cad.Midpoint, cad.PointOnLine, cad.PointOnCircle:
+		if target == nil {
+			return r, fmt.Errorf("吸附目标不存在")
+		}
+		round := target.Kind == cad.EntityCircle || target.Kind == cad.EntityArc
+		line := target.Kind == cad.EntityLine || target.Kind == cad.EntityCenterline
+		if a.Kind == "pointOnCircle" && !round || a.Kind == "pointOnLine" && !line ||
+			a.Kind == "midpoint" && !line && target.Kind != cad.EntityArc {
+			return r, fmt.Errorf("目标类型与吸附关系不符")
+		}
+		r.Refs = []string{target.ID}
+	default:
+		return r, fmt.Errorf("不支持的吸附关系 %q", a.Kind)
+	}
+	return r, nil
+}
+
+// Size constraints reference the newly created geometry, never a matching
+// older edge. Their values are measured before any inferred contacts can move
+// an endpoint. Creation, relations and driving dimensions share one undo step.
+func addInputSizes(doc *cad.Document, sk *cad.Sketch, ents []*cad.Entity, in EntityInput) error {
+	if len(in.Dimensions) == 0 {
+		return nil
+	}
+	if len(ents) == 0 || len(in.Dimensions) > 2 {
+		return fmt.Errorf("请指定图元的有效尺寸")
+	}
+	var width, height, length, angle bool
+	for _, name := range in.Dimensions {
+		e := ents[0]
+		c := &cad.Constraint{ID: doc.NewID("d"), Driving: true}
+		bad := func() error {
+			return fmt.Errorf("图元 %s 不支持尺寸 %q，请使用 length/angle、width/height 或 diameter/radius", in.Kind, name)
+		}
+		switch in.Kind {
+		case "circle", "arc":
+			if len(in.Dimensions) != 1 || (name != "diameter" && name != "radius") ||
+				(e.Kind != cad.EntityCircle && e.Kind != cad.EntityArc) || len(e.Pts) < 1 {
+				return bad()
+			}
+			r := e.RadiusAt()
+			c.Kind, c.Value, c.Refs = cad.ConstraintKind(name), r, []string{e.ID}
+			if name == "diameter" {
+				c.Value = 2 * r
+			}
+			c.Pos = e.Pts[0].Add(cad.V2(.8*r+5, .8*r+5))
+		case "line", "centerline", "midpointline", "rect":
+			if in.Kind == "rect" {
+				switch name {
+				case "width":
+					if width {
+						return bad()
+					}
+					width = true
+				case "height":
+					if height || len(ents) < 2 {
+						return bad()
+					}
+					height = true
+					e = ents[1]
+				default:
+					return bad()
+				}
+				// Equal sides plus one distance already determine the square.
+				if in.Square && width && height {
+					continue
+				}
+			} else if name == "length" && !length {
+				length = true
+			} else if name == "angle" && !angle && !(in.Kind == "midpointline" && in.Mode != "") {
+				angle = true
+			} else {
+				return bad()
+			}
+			if (e.Kind != cad.EntityLine && e.Kind != cad.EntityCenterline) || len(e.Pts) != 2 {
+				return bad()
+			}
+			if name == "angle" {
+				d := e.Pts[1].Sub(e.Pts[0])
+				c.Kind, c.Dir, c.Refs, c.Value = cad.AngleRel, "xAxis", []string{e.ID}, cad.LineDegrees(d)
+				c.Pos = e.Pts[0].Add(cad.V2(math.Max(6, d.Len()*.4), 0).Rotate(c.Value * math.Pi / 360))
+				break
+			}
+			c.Kind = cad.Distance
+			c.A, c.B = cad.PointRef{Entity: e.ID}, cad.PointRef{Entity: e.ID, Point: 1}
+			p, q := e.Pts[0], e.Pts[1]
+			c.Value = p.Dist(q)
+			offset := q.Sub(p).Perp().Unit().Scale(math.Max(5, c.Value*.15))
+			if in.Kind == "rect" && len(ents) >= 4 && len(ents[2].Pts) > 0 {
+				// Keep the dimension outside, regardless of drag quadrant.
+				center := ents[0].Pts[0].Add(ents[2].Pts[0]).Scale(.5)
+				if offset.Dot(center.Sub(p)) > 0 {
+					offset = offset.Scale(-1)
+				}
+			}
+			c.Pos = p.Add(q).Scale(.5).Add(offset)
+		default:
+			return bad()
+		}
+		if math.IsNaN(c.Value) || math.IsInf(c.Value, 0) || c.Value <= 1e-6 && !c.AxisAngle() {
+			return bad()
+		}
+		sk.Constraints = append(sk.Constraints, c)
+	}
+	return nil
+}

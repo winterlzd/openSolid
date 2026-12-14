@@ -1,9 +1,9 @@
+import { standardPlanes, planeName } from "./standard_planes";
 import { Solid, type DatumInput, type DatumView, type Snapshot, type Vec3 } from "./mygo";
 import type { SelectionItem } from "./viewport";
 import { escapeHTML as esc, fromUserUnit, icon, toUserUnit, unitLabel, type UnitSystem } from "./ui";
 
 type Option = [string,string];
-const basePlanes: Option[] = [["Front","前视基准面"],["Top","上视基准面"],["Right","右视基准面"]];
 const baseAxes: Option[] = [["X","全局 X"],["Y","全局 Y"],["Z","全局 Z"]];
 const methods: Option[] = [["xyz","指定坐标"],["edge","沿直边"],["center","圆或圆弧中心"],["axisPlane","轴与平面交点"],["axes","两轴交点"],["planes","三平面交点"]];
 function options(list: Option[], current: string) {
@@ -84,13 +84,13 @@ export class DatumEditor {
     d.kind = kind;
     d.fraction = kind === "edge" ? 0.5 : undefined;
     d.edgeId = undefined;
-    d.refs = kind === "axes" ? ["X","Y"] : kind === "planes" ? ["Front","Top","Right"] : kind === "axisPlane" ? ["Z","Front"] : undefined;
+    d.refs = kind === "axes" ? ["X","Y"] : kind === "planes" ? standardPlanes() : kind === "axisPlane" ? ["Z","Front"] : undefined;
     this.draw();
   }
   private fields() {
     const d = this.input, units = this.units;
     const axes = [...baseAxes,...(this.snap.refAxes ?? []).filter(a => !a.error).map<Option>(a => [a.id,a.name])];
-    const planes = [...basePlanes,...(this.snap.refPlanes ?? []).filter(p => !p.error).map<Option>(p => [p.id,p.name])];
+    const planes = [...standardPlanes().map<Option>(p => [p,planeName(p)]),...(this.snap.refPlanes ?? []).filter(p => !p.error).map<Option>(p => [p.id,p.name])];
     if (this.frame) {
       const points = (this.snap.datums ?? []).filter(p => p.kind === "refPoint" && !p.error).map<Option>(p => [p.id,p.name]);
       const flip = (id:"flipX"|"flipY",axis:string) => `<button type="button" class="pm-flip ${d[id] ? "on" : ""}" aria-pressed="${!!d[id]}" data-flip="${id}" title="反转 ${axis} 轴">⇄</button>`;

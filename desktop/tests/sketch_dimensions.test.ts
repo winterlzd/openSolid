@@ -128,9 +128,13 @@ test("dragging an endpoint snaps to another segment instead of its own endpoint 
   ]);
   const events: unknown[] = [];
   const controller = new SketchController(controllerViewport(sk), {
-    dragPoint: async (_id, _point, p) => { events.push(p); },
-    addRelation: async (relation) => { events.push(relation); },
-    endDrag: async (commit) => { events.push(commit); },
+    previewDrag: async ({ target }) => { events.push(target); return sk; },
+    showDragPreview() {},
+    commitDrag: async ({ target, contacts }) => {
+      events.push(target);
+      if (contacts) events.push(...contacts);
+      events.push(true);
+    },
   } as SketchHost);
   const pointer = (x: number, y: number) => ({ x, y, sketch: { x, y }, shift: false, ctrl: false });
   controller.onDown(pointer(30, 20), sk);
@@ -163,8 +167,9 @@ test("a selected endpoint and arc body create point-on-arc contact for both coin
 
   const captured: RelationInput[] = [];
   const controller = new SketchController(controllerViewport(sk), {
-    dragPoint: async () => {},
-    addRelation: async (value) => { captured.push(value); },
+    previewDrag: async () => sk,
+    showDragPreview() {},
+    commitDrag: async ({ contacts }) => { if (contacts) captured.push(...contacts); },
   } as SketchHost);
   const pointer = (x: number, y: number) => ({ x, y, sketch: { x, y }, shift: false, ctrl: false });
   controller.onDown(pointer(81, 45), sk);
@@ -199,7 +204,7 @@ test("standard planes default to visible in an empty document and hidden while o
   expect(defaultStandardPlanesVisible({ ...empty, sketches: [sk] })).toBeFalse();
 });
 
-test("projected edges outrank alignment and a circle through a projected vertex saves the contact", () => {
+test("projected edges outrank alignment and a circle through a projected vertex saves the contact", async () => {
   const sk = sketchView([
     { id: "edge", kind: "line", pts: [{ x: 20, y: 40 }, { x: 140, y: 40 }], projection: { edgeTopoId: "f:e1", curveKind: "line" } },
     { id: "vertex", kind: "point", pts: [{ x: 110, y: 85 }], projection: { edgeTopoId: "f:e2", curveKind: "line", endpoint: "start" } },
@@ -214,15 +219,16 @@ test("projected edges outrank alignment and a circle through a projected vertex 
   controller.setTool("line");
   click(58, 20);
   click(58, 37);
-  // The first click is grid-snapped to x=60. The contact must stay on
-  // that vertical axis instead of projecting the raw cursor x=58.
-  expect(objects[0]?.pts[0]).toEqual({ x: 60, y: 20 });
-  expect(objects[0]?.pts[1]).toEqual({ x: 60, y: 40 });
+  // With grid snapping off by default, keep the exact x of the first
+  // click, intersecting that vertical with the projected edge.
+  expect(objects[0]?.pts[0]).toEqual({ x: 58, y: 20 });
+  expect(objects[0]?.pts[1]).toEqual({ x: 58, y: 40 });
   expect(objects[0]?.relations.some(r => r.kind === "vertical")).toBeTrue();
   expect(objects[0]?.relations.some((r) => r.kind === "pointOnLine" && r.refs[0] === "edge")).toBeTrue();
   controller.setTool("circle");
   click(110, 110);
   click(110, 85);
+  await controller.flushEdits();
   expect(objects[1]?.relations).toEqual([{
     kind: "pointOnCircle", refs: ["__new__"], a: { entity: "vertex", point: 0 }, b: { entity: "", point: 0 },
   }]);
@@ -257,6 +263,7 @@ function drawSnaps(entities: Entity[]) {
   const pointer = (x:number,y:number) => ({x,y,sketch:{x,y},shift:false,ctrl:false});
   return {
     lines,
+    flush: () => controller.flushEdits(),
     click: (x:number,y:number) => controller.onDown(pointer(x,y),sk),
     dragTo: async (x:number,y:number) => {
       controller.onMove(pointer(x,y),sk);
@@ -273,11 +280,12 @@ test("dragging a horizontal line ends at the exact intersection with a sloped se
   expect(d.lines[0]!.relations.map(r => r.kind).sort()).toEqual(["horizontal","pointOnLine"]);
 });
 
-test("a chain carries the shared point but never the preceding direction", () => {
+test("a chain carries the shared point but never the preceding direction", async () => {
   const d = drawSnaps([{id:"pt",kind:"point",pts:[{x:100,y:20}]}]);
   d.click(20,20);
   d.click(102,22);
   d.click(102,92);
+  await d.flush();
   expect(d.lines[0]!.relations.map(r=>r.kind).sort()).toEqual(["coincident","horizontal"]);
   expect(d.lines[1]!.relations.map(r=>r.kind).sort()).toEqual(["coincident","vertical"]);
   expect(d.lines[1]!.relations.find(r=>r.kind==="coincident")?.a.point).toBe(0);

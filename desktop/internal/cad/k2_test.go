@@ -460,7 +460,8 @@ func TestK2SlotConstraintRankAndDragAndDimensions(t *testing.T) {
 	assertFullRankUnder("CenterSlot", eC, cC, 5)
 
 	eA, cA := BuildArcSlot(gen, V2(0, 0), V2(20, 0), V2(0, 20), 6, false, false)
-	assertFullRankUnder("ArcSlot", eA, cA, 13)
+	// center (2), radius, start angle, sweep and width
+	assertFullRankUnder("ArcSlot", eA, cA, 6)
 
 	// 2. Origin-anchored StraightSlot (matches service.go AddSlotEx) stays under-defined,
 	// drags cleanly without arc blowup, and reaches fully-defined with Length + Width + Horizontal.

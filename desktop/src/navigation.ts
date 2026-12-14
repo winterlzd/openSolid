@@ -1,0 +1,189 @@
+// Only the WebGL backing buffer changes. All picking, HUD and camera math
+// continues to use CSS pixels. Do not downsample a 1x display.
+export function viewportPixelRatio(width: number, height: number, dpr: number, moving: boolean) {
+  const area = Math.max(1, width * height);
+  const full = Math.max(1, Math.min(dpr || 1, 2, Math.sqrt(4_200_000 / area)));
+  if (!moving || area * full * full < 1_200_000) return full;
+  const reduced = Math.max(1, Math.min(1.4, Math.sqrt(1_650_000 / area)));
+  // Buffer resize has a cost. Skip it when it would save <20% of the pixels.
+  return reduced < full * 0.89 ? reduced : full;
+}
+
+// A single wheel notch should not reallocate the drawing buffer twice.
+// Settle even if the pointer stops mid-drag or the OS ends trackpad inertia
+// without issuing a pointerup.
+export class NavigationMotion {
+  private last = -Infinity;
+  private timer?: number;
+
+  constructor(private readonly restore: () => void) {}
+
+  get moving() {
+    return this.timer !== undefined;
+  }
+
+  moved(now: number) {
+    const continuous = this.moving || now - this.last <= 140;
+    this.last = now;
+    if (!continuous) return;
+    window.clearTimeout(this.timer);
+    this.timer = window.setTimeout(() => this.end(), 190);
+  }
+
+  end() {
+    this.last = -Infinity;
+    if (this.timer === undefined) return;
+    window.clearTimeout(this.timer);
+    this.timer = undefined;
+    this.restore();
+  }
+}
+
+// Frame submission cadence, not GPU time or a physical display refresh rate.
+// Keep only the last 180 intervals of a continuous gesture. Do no work at idle.
+export class NavigationStats {
+  private readonly intervals = new Float64Array(180);
+  private count = 0;
+  private previous?: number;
+  private width = 0;
+  private height = 0;
+
+  reset() {
+    this.previous = undefined;
+    this.count = 0;
+  }
+
+  record(now: number, width: number, height: number) {
+    if (this.previous !== undefined && now > this.previous) {
+      this.intervals[this.count++ % this.intervals.length] = now - this.previous;
+    }
+    this.previous = now;
+    this.width = width;
+    this.height = height;
+  }
+
+  finish() {
+    const n = Math.min(this.count, this.intervals.length);
+    this.reset();
+    if (n < 3) return;
+    const dt = this.intervals.slice(0, n).sort();
+    const mean = dt.reduce((a, b) => a + b, 0) / n;
+    const tenth = (v: number) => Math.round(v * 10) / 10;
+    return {
+      intervals: n, width: this.width, height: this.height,
+      meanMs: tenth(mean), medianMs: tenth((dt[(n - 1) >> 1]! + dt[n >> 1]!) / 2),
+      p95Ms: tenth(dt[Math.ceil(0.95 * n) - 1]!), fps: tenth(1000 / mean),
+    };
+  }
+}
+
+export type NavigationDelta =
+  | { kind: "pan"; dx: number; dy: number }
+  | { kind: "zoom"; x: number; y: number; logDistance: number };
+
+export type NavigationKey = NavigationDelta | { kind: "rotate"; x: number; y: number; z: number };
+
+type Modifiers = Pick<KeyboardEvent,"key"|"ctrlKey"|"metaKey"|"altKey"|"shiftKey">;
+
+// Positive logDistance moves the perspective camera away from the object.
+// A sheet uses the reciprocal of the same factor for its SVG transform.
+export function viewKey(e: Modifiers, degrees: number, w: number, h: number): NavigationKey | null {
+  const ctrl = e.ctrlKey || e.metaKey;
+  if (e.key.toLowerCase() === "z" && !ctrl && !e.altKey) {
+    return { kind:"zoom", x:w/2, y:h/2, logDistance:(e.shiftKey ? -1 : 1) * Math.log(1.25) };
+  }
+  const dx = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+  const dy = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+  if (!dx && !dy) return null;
+  if (ctrl) {
+    if (e.shiftKey || e.altKey) return null;
+    return { kind:"pan", dx:dx*w*.05, dy:dy*h*.05 };
+  }
+  const step = (e.shiftKey ? 90 : degrees) * Math.PI/180;
+  if (e.altKey) return dx ? { kind:"rotate", x:0, y:0, z:dx*step } : null;
+  return { kind:"rotate", x:-dy*step, y:-dx*step, z:0 };
+}
+
+const limited = (v:number,max:number) => Math.max(-max,Math.min(v,max));
+
+export class WheelNavigation {
+  private panUntil = 0;
+  private lastScale: number | undefined;
+
+  wheel(e: Pick<WheelEvent,"deltaMode"|"deltaX"|"deltaY"|"ctrlKey"|"shiftKey">,
+        now: number, x: number, y: number, reverse: boolean): NavigationDelta | null {
+    if (this.lastScale !== undefined) return null; // don't count a native pinch twice
+    const unit = e.deltaMode === 1 ? 18 : e.deltaMode === 2 ? 280 : 1;
+    const dx = e.deltaX * unit, dy = e.deltaY * unit;
+    if (!dx && !dy) return null;
+    if (e.ctrlKey) {
+      return dy ? { kind:"zoom", x, y, logDistance:limited(dy,120)*.0085 } : null;
+    }
+    if (!e.shiftKey && e.deltaMode === 0 && Math.abs(dx)>=.8) this.panUntil = now + 150;
+    if (!e.shiftKey && (now<this.panUntil || Math.abs(dx)>.5)) return { kind:"pan", dx:-dx, dy:-dy };
+    // Some WebViews deliver Shift+wheel as deltaX only.
+    const amount = limited(dy || (e.shiftKey ? dx : 0),180);
+    if (!amount) return null;
+    return { kind:"zoom", x, y, logDistance:amount*(reverse ? -.0014 : .0014)*(e.shiftKey ? 3 : 1) };
+  }
+
+  beginPinch(scale: number) {
+    this.panUntil = 0;
+    this.lastScale = Number.isFinite(scale) && scale>0 ? scale : 1;
+  }
+
+  pinch(scale: number, x: number, y: number): NavigationDelta | null {
+    if (this.lastScale === undefined || !Number.isFinite(scale) || scale<=0) return null;
+    const logDistance = Math.log(this.lastScale/scale);
+    this.lastScale = scale;
+    return logDistance ? { kind:"zoom", x, y, logDistance } : null;
+  }
+
+  reset() {
+    this.lastScale = undefined;
+    this.panUntil = 0;
+  }
+
+  // WebKit exposes a cumulative GestureEvent.scale. The browser controls
+  // page zoom unless the listeners are explicitly non-passive.
+  bindPinch(element: Element, onChange: (delta: NavigationDelta) => void) {
+    type Gesture = MouseEvent & { scale: number };
+    const start = (event: Event) => {
+      event.preventDefault();
+      this.beginPinch((event as Gesture).scale);
+    };
+    const change = (event: Event) => {
+      event.preventDefault();
+      const e = event as Gesture;
+      const rect = element.getBoundingClientRect();
+      const x = e.clientX-rect.left, y = e.clientY-rect.top;
+      const delta = this.pinch(e.scale, x>=0 && x<rect.width ? x : rect.width/2,
+                                      y>=0 && y<rect.height ? y : rect.height/2);
+      if (delta) onChange(delta);
+    };
+    const end = (event: Event) => {
+      event.preventDefault();
+      this.reset();
+    };
+    element.addEventListener("gesturestart", start, { passive:false });
+    element.addEventListener("gesturechange", change, { passive:false });
+    element.addEventListener("gestureend", end, { passive:false });
+    return () => {
+      element.removeEventListener("gesturestart", start);
+      element.removeEventListener("gesturechange", change);
+      element.removeEventListener("gestureend", end);
+      this.reset();
+    };
+  }
+}
+
+// Sum events on the same anchor before raycasting. Never fold a pan into
+// a zoom or combine gestures with substantially different pointer positions.
+export function mergeNavigation(a: NavigationDelta, b: NavigationDelta): NavigationDelta | null {
+  if (a.kind==="pan" && b.kind==="pan") return { kind:"pan", dx:a.dx+b.dx, dy:a.dy+b.dy };
+  if (a.kind==="zoom" && b.kind==="zoom" && Math.abs(a.x-b.x)<1 && Math.abs(a.y-b.y)<1 &&
+      Math.sign(a.logDistance)===Math.sign(b.logDistance)) {
+    return { ...b, logDistance:a.logDistance+b.logDistance };
+  }
+  return null;
+}

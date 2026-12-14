@@ -14,7 +14,8 @@ import { DatumEditor, addFrameSelector, selectOutputFrame } from "./ui_datum";
 import { datumItem } from "./datum_overlay";
 import { showHistory } from "./ui_history";
 import { renderConfigPanel } from "./ui_design";
-import { applyFontSettings, openSettingsModal } from "./settings";
+import { applyAppSettings, getAppSettings, sketchPreferences, gbViewsEnabled, onAppSettingsChange, openSettingsModal } from "./settings";
+import { isStandardPlane, sideLabel, sidePlane, sideView, standardPlane } from "./standard_planes";
 import { Sketch3DController, renderSketch3DPanel, renderSketchAdvPM, type SketchAdvPMKind } from "./sketch3d"; // port-sketch3d
 import * as THREE from "three";
 import {
@@ -83,6 +84,7 @@ import {
   type ViewportPick,
 } from "./viewport";
 import { DrawingCanvas, type DrawingTool } from "./drawing_canvas";
+import { quickSnapNames, type QuickSnap } from "./sketch_snaps";
 import { SketchController, toRelationInputs, type Tool } from "./sketch";
 import { coincidenceForSelection } from "./sketch_relations";
 import { constraintsOf, defaultStandardPlanesVisible, entitiesOf } from "./doc";
@@ -181,6 +183,7 @@ import {
   renderRefPlanePanel,
   renderSectionPanel,
   renderSketchPanel,
+  syncQuickSnapControls,
   renderStatusBar,
   renderTaskPane,
   renderTopBar,
@@ -232,10 +235,6 @@ let activeTool: Tool = "select";
 let projectionPick = "";
 const planeVisibilityByDocument = new Map<string, boolean>();
 let sketchOpts: SketchToolOptions = {
-  rectMode: "corner",
-  circleMode: "center",
-  arcMode: "center",
-  slotMode: "straight",
   slotWidth: 10,
   polygonSides: 6,
   polygonInscribed: true,
@@ -345,7 +344,7 @@ let asmPanel: AsmPanelMode = null;
 
 let mirrorDraft: MirrorComponentDraft = {
   sourceCompIds: [],
-  standardPlane: "Right",
+  standardPlane: sidePlane(),
   createOppositeHand: false,
 };
 
@@ -565,12 +564,6 @@ const ENABLED_COMMANDS = new Set<string>([
   "evaluate:curvature",
 ]);
 
-// Serialized sketch drag queue
-let dragStarted = false;
-let dragInFlight = false;
-let dragQueueWaiters: (() => void)[] = [];
-let dragNextTask: (() => Promise<Snapshot>) | null = null;
-
 // Debounced live preview state
 let previewTimer: number | null = null;
 let previewReqSeq = 0;
@@ -698,10 +691,8 @@ const vp = new Viewport(canvas, overlay, {
         void handleViewportConvertPick(ev);
         return;
       }
+      // Selection changes are delivered through onSelectionChange.
       sketch.onDown(ev, snap.sketch);
-      syncSketchSelectionToState();
-      renderProps();
-      renderBreadcrumbBar();
       return;
     }
 
@@ -746,12 +737,16 @@ const vp = new Viewport(canvas, overlay, {
   onCanvasUp(ev: CanvasEvent) {
     if (!snap) return;
     if (snap.sketch) {
-      void sketch.onUp(ev);
+      void sketch.onUp(ev).catch(error => showToast(error, true));
       return;
     }
     if (!draft && !evalPanel && vpSelection.length > 0 && ev.button === 0) {
       showPartSelectionToolbar(ev.clientX, ev.clientY);
     }
+  },
+
+  onCanvasCancel() {
+    if (snap?.sketch) void sketch.cancelPointer().catch(error => showToast(error, true));
   },
 
   onPick() {},
@@ -841,6 +836,10 @@ const vp = new Viewport(canvas, overlay, {
   onContextClick(hit, clientX, clientY) {
     if (!snap) return;
     if (snap.sketch && sketch.cycleDimensionMode(snap.sketch)) return;
+    if (snap.sketch && sketch.tool==="perimeterCircle") {
+      const rect=canvas.getBoundingClientRect();
+      if (sketch.finishPerimeterCircle(clientX-rect.left,clientY-rect.top)) return;
+    }
     openViewportContextMenu(hit, clientX, clientY);
   },
 
@@ -868,7 +867,7 @@ const vp = new Viewport(canvas, overlay, {
         ]
       : [
           { label: "前视", icon: "plane" },
-          { label: "右视", icon: "plane" },
+          { label: sideLabel(), icon: "plane" },
           { label: "等轴测", icon: "viewOrient" },
           { label: "上视", icon: "plane" },
         ];
@@ -882,7 +881,7 @@ const vp = new Viewport(canvas, overlay, {
       const cmdMap = { up: "sketch:line", right: "sketch:circle", down: "sketch:rect", left: "sketch:dimension" };
       void runCommand(cmdMap[direction]);
     } else {
-      const cmdMap = { up: "view:front", right: "view:right", down: "view:iso", left: "view:top" };
+      const cmdMap = { up: "view:front", right: "view:side", down: "view:iso", left: "view:top" };
       void runCommand(cmdMap[direction]);
     }
   },
@@ -989,176 +988,52 @@ const vp = new Viewport(canvas, overlay, {
 
 vp.setTriadCanvas($<HTMLCanvasElement>("#triad-canvas"));
 
-// ---- SketchController & Serialized Drag Queue -----------------------------
-
-function pushSketchDragTask(task: () => Promise<Snapshot>): Promise<void> {
-  return new Promise((resolve) => {
-    dragNextTask = task;
-    dragQueueWaiters.push(resolve);
-    if (!dragInFlight) {
-      void drainSketchDragQueue();
-    }
-  });
-}
-
-async function drainSketchDragQueue() {
-  if (dragInFlight) return;
-  dragInFlight = true;
-  try {
-    while (dragNextTask) {
-      const run = dragNextTask;
-      dragNextTask = null;
-      const waiters = dragQueueWaiters.splice(0, dragQueueWaiters.length);
-      try {
-        if (!dragStarted) {
-          dragStarted = true;
-          await Solid.beginSketchDrag();
-        }
-        const res = await run();
-        apply(res);
-      } catch (err) {
-        showToast(err, true);
-      } finally {
-        for (const w of waiters) w();
-      }
-    }
-  } finally {
-    dragInFlight = false;
-  }
-}
-
-async function flushAndEndDrag(commit: boolean) {
-  while (dragInFlight || dragNextTask) {
-    await new Promise((r) => setTimeout(r, 10));
-  }
-  if (dragStarted) {
-    dragStarted = false;
-    try {
-      apply(await Solid.endSketchDrag(commit));
-    } catch (err) {
-      showToast(err, true);
-    }
-  }
-}
+// ---- SketchController ----------------------------------------------------
 
 const sketch = new SketchController(vp, {
+  lengthUnit() {
+    const units = currentUnits();
+    return { label:unitLabel(units), mm:fromUserUnit(1,units) };
+  },
   async addEntity(kind, pts, extra) {
     apply(await Solid.addEntity({
-      kind,
-      pts,
-      radius: extra?.radius ?? 0,
-      rx: extra?.rx ?? 0,
-      ry: extra?.ry ?? 0,
-      rotation: extra?.rotation ?? 0,
-      startAngle: extra?.startAngle ?? 0, // port-sketch3d
-      endAngle: extra?.endAngle ?? 0,     // port-sketch3d
-      rho: extra?.rho ?? 0,               // port-sketch3d
-      width: extra?.width ?? 0,           // port-sketch3d
-      cw: extra?.cw ?? false,
-      closed: extra?.closed ?? false,
-      sides: 0,
-      inscribed: false,
-      construction: extra?.construction ?? false,
+      radius:0, rx:0, ry:0, rotation:0, sides:0, inscribed:false, construction:false,
+      ...extra, kind, pts,
     }));
   },
 
   async addEntityWithRelations(kind, pts, extra, inferred) {
-    const rels = toRelationInputs(inferred);
-    apply(await Solid.addEntityEx(
-      {
-        kind,
-        pts,
-        radius: extra?.radius ?? 0,
-        rx: extra?.rx ?? 0,
-        ry: extra?.ry ?? 0,
-        rotation: extra?.rotation ?? 0,
-        startAngle: extra?.startAngle ?? 0, // port-sketch3d
-        endAngle: extra?.endAngle ?? 0,     // port-sketch3d
-        rho: extra?.rho ?? 0,               // port-sketch3d
-        width: extra?.width ?? 0,           // port-sketch3d
-        cw: extra?.cw ?? false,
-        closed: extra?.closed ?? false,
-        sides: 0,
-        inscribed: false,
-        construction: extra?.construction ?? false,
-      },
-      rels,
-    ));
+    const result = await Solid.addEntityEx({
+      radius:0, rx:0, ry:0, rotation:0, sides:0, inscribed:false, construction:false,
+      ...extra, kind, pts,
+    }, toRelationInputs(inferred));
+    apply(result);
+    return result.created;
   },
 
   async splitEntity(entityId, pt) { // port-sketch3d
     apply(await Solid.splitSketchEntity(entityId, pt));
   },
 
-  async addRectangle(a, b) {
-    apply(await Solid.addRectangle(a, b));
-  },
 
-  async addRectangleMode(mode, pts, construction) {
-    if (mode === "threePtCenter" && pts.length >= 3) {
-      const [c, m, p2] = pts as [{ x: number; y: number }, { x: number; y: number }, { x: number; y: number }];
-      const p1 = { x: 2 * m.x - p2.x, y: 2 * m.y - p2.y };
-      const c0 = { x: 2 * c.x - p2.x, y: 2 * c.y - p2.y };
-      apply(await Solid.addRectangleEx("3pt", [c0, p1, p2], construction));
-      return;
-    }
-    const mapped = mode === "threePt" ? "3pt" : mode;
-    apply(await Solid.addRectangleEx(mapped, pts, construction));
-  },
-
-  async addArcMode(_mode, pts, ccw, construction) {
-    // SketchController pre-computes [center, start, end] + ccw for center, tangent, and threePt modes.
-    apply(await Solid.addEntity({
-      kind: "arc",
-      pts,
-      radius: 0,
-      rx: 0,
-      ry: 0,
-      rotation: 0,
-      cw: !ccw,
-      sides: 0,
-      inscribed: false,
-      construction,
-    }));
-  },
-
-  async addSlot(a, b, width) {
-    apply(await Solid.addSlot(a, b, width));
-  },
-
-  async addSlotMode(mode, pts, width) {
-    // SketchController normalizes straight & center slots to [endA, endB], and arc slot to [center, p0, p1].
-    const mapped = mode === "arc" ? "centerArc" : "straight";
-    apply(await Solid.addSlotEx(mapped, pts, width));
-  },
-
-  async addPolygon(center, radius, sides, inscribed) {
-    apply(await Solid.addPolygon(center, radius, sides, inscribed));
-  },
 
   async addDimension(kind, refs, a, b, value, dir, pos) {
     const input: DimensionInput = { kind, refs, a, b, value, dir, pos };
     apply(await Solid.addDimension(input));
   },
 
-  async addRelation(rel) {
-    apply(await Solid.addRelation(rel));
+  previewDrag: input => Solid.previewSketchMove(input),
+
+  showDragPreview(view) {
+    const shown = view ?? snap?.sketch;
+    if (!shown || shown.id !== snap?.sketch?.id) return;
+    vp.previewSketchMove(shown);
+    sketch.syncAnnotations(shown);
+    vp.setLabels(sketch.buildDimensionLabels(shown));
   },
 
-  async endDrag(commit) {
-    await flushAndEndDrag(commit);
-  },
-
-  async dragPoint(entity, point, pos) {
-    await pushSketchDragTask(() => Solid.dragPoint(entity, point, pos));
-  },
-
-  async dragCircleRadius(entity, radius) {
-    await pushSketchDragTask(() => Solid.dragCircleRadius(entity, radius));
-  },
-
-  async dragEntity(entity, delta) {
-    await pushSketchDragTask(() => Solid.dragEntity(entity, delta));
+  async commitDrag(input) {
+    apply(await Solid.commitSketchMove(input));
   },
 
   async trimSketch(trail) {
@@ -1239,10 +1114,16 @@ const sketch = new SketchController(vp, {
     renderBreadcrumbBar();
   },
 
+  onQuickSnapChange(mode,locked) { syncQuickSnapControls(mode,locked); },
+
   onToolChange(t) {
     if (t !== "convert") projectionPick = "";
     vp.setProjectionPicking(t === "convert");
     activeTool = t;
+    if (t !== "select" && snap?.sketch) {
+      managerTab = "props";
+      renderManagerTabsOnly();
+    }
     renderTopCommandBar();
     renderProps();
   },
@@ -1308,7 +1189,7 @@ async function editDimensionInline(dimId: string, screenX: number, screenY: numb
     unit: isAngle ? "°" : unitLabel(units),
     x: screenX,
     y: screenY,
-    isAngle,
+    isAngle, axisAngle:c.dir==="xAxis",
   });
   if (!res) return;
   const mmVal = isAngle ? res.value : fromUserUnit(res.value, units);
@@ -1419,7 +1300,7 @@ function pickToSelectionItem(hit: ViewportPick): SelectionItem | null {
 }
 
 function planeLabelForKey(key: string): string {
-  if (key === "Front" || key === "Top" || key === "Right") return planeName(key);
+  if (isStandardPlane(key)) return planeName(key);
   const rp = (snap?.refPlanes ?? []).find((p) => p.id === key);
   return rp?.name ?? key;
 }
@@ -1472,7 +1353,7 @@ function applyViewportSelection(items: SelectionItem[], syncViewport: boolean) {
   const treeKeys: string[] = [];
   for (const it of items) {
     if (it.kind === "plane" && it.planeKey) {
-      const isStd = it.planeKey === "Front" || it.planeKey === "Top" || it.planeKey === "Right";
+      const isStd = isStandardPlane(it.planeKey);
       treeKeys.push(isStd ? `plane:${it.planeKey}` : `refPlane:${it.planeKey}`);
     } else if (it.kind === "refPoint" || it.kind === "refFrame") {
       treeKeys.push(it.kind + ":" + it.id);
@@ -1592,8 +1473,8 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
     if (pl?.planeKey) {
       draft = {
         ...draft,
-        mirrorPlane: (pl.planeKey === "Top" || pl.planeKey === "Right" ? pl.planeKey : "Front") as "Front" | "Top" | "Right",
-        refPlaneId: pl.planeKey !== "Front" && pl.planeKey !== "Top" && pl.planeKey !== "Right" ? pl.planeKey : undefined,
+        mirrorPlane: isStandardPlane(pl.planeKey) ? pl.planeKey : "Front",
+        refPlaneId: !isStandardPlane(pl.planeKey) ? pl.planeKey : undefined,
         mirrorPlaneFace: undefined,
       };
       schedulePreview();
@@ -1640,6 +1521,10 @@ function showPartSelectionToolbar(clientX: number, clientY: number) {
 function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clientY: number) {
   const items: ContextMenuItem[] = [];
   if (snap?.sketch) {
+    if (sketch.canQuickSnap) items.push({ id:"sketch:quickSnaps",label:"快速捕捉",shortcut:"›" });
+    items.push({ id:"sketch:numeric", label:"草图数字输入", checked:sketchPreferences().numericInput });
+    if (sketch.hasChain) items.push({ id: "sketch:endChain", label: "结束链", icon: "line" });
+    if (sketch.tool !== "select") items.push({ id:"sketch:select", label:"选择", icon:"select", shortcut:"Esc" }, {separator:true});
     items.push(
       { id: "sketch:finish", label: "退出并保存草图", icon: "exitSketch" },
       { id: "sketch:cancel", label: "放弃草图修改", icon: "cancel" },
@@ -1706,7 +1591,25 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
       { id: "style:wire", label: "线架图", icon: "wire", checked: displayStyle === "wire" },
     );
   }
-  showContextMenu(items, clientX, clientY, (cmd) => void runCommand(cmd));
+  showContextMenu(items, clientX, clientY, cmd => {
+    if (cmd === "sketch:numeric") {
+      const settings = getAppSettings();
+      settings.sketch.numericInput = !settings.sketch.numericInput;
+      applyAppSettings(settings);
+      return;
+    }
+    if (cmd !== "sketch:quickSnaps") { void runCommand(cmd); return; }
+    const choices: ContextMenuItem[] = Object.entries(quickSnapNames).map(([id,label]) => ({
+      id,label,checked:sketch.quickSnap === id,
+    }));
+    showContextMenu([
+      { id:"auto", label:"自动捕捉", checked:!sketch.quickSnap }, { separator:true },
+      ...choices, { separator:true }, {id:"app:settings",label:"几何关系和捕捉选项…"},
+    ],clientX,clientY,id => {
+      if (id === "app:settings") openSettingsModal();
+      else sketch.setQuickSnap(id === "auto" ? null : id as QuickSnap);
+    });
+  });
 }
 
 // ---- Boot & Snapshot Application ------------------------------------------
@@ -1744,10 +1647,44 @@ async function boot() {
       }
     },
   });
-  applyFontSettings();
+  applyAppSettings();
+  let preferredSide = sidePlane();
+  await Solid.setGBViews(gbViewsEnabled());
+  onAppSettingsChange(() => {
+    sketch.resetInputSize();
+    const next = sidePlane();
+    if (next === preferredSide) return;
+    const old = preferredSide;
+    preferredSide = next;
+    void Solid.setGBViews(gbViewsEnabled()).catch(error => showToast(error,true));
+    // Only update transient UI state. An existing sketch, feature or drawing
+    // can still refer to the other side and must keep its original basis.
+    if (mirrorDraft.standardPlane === old) mirrorDraft.standardPlane = next;
+    if (asmFeatureDraft.standardPlane === old) asmFeatureDraft.standardPlane = next;
+    if (sectionCfg.plane === old) {
+      sectionCfg = { ...sectionCfg, plane:next, normal:sectionPlaneNormal(next), offset:-sectionCfg.offset };
+      vp.setSectionView(sectionCfg);
+      if (sectionCfg.enabled && snap?.assembly) void applyAssemblySectionSlice();
+    }
+    if (vpSelection.some(it => it.planeKey === old)) {
+      vpSelection = vpSelection.filter(it => it.planeKey !== old);
+      vp.setSelection(vpSelection);
+    }
+    selectedTreeKeys = selectedTreeKeys.filter(key => key !== "plane:" + old);
+    if (selectedTreePrimary === "plane:" + old) selectedTreePrimary = selectedTreeKeys[0] ?? "";
+    vp.syncStandardSide();
+    render();
+  });
   initManagerResizer();
   bindChrome();
   window.addEventListener("keydown", onKey);
+  const modifiers = (e: KeyboardEvent) => {
+    if (snap?.sketch && ["Control","Meta","Shift"].includes(e.key)) {
+      sketch.updateModifiers(e.ctrlKey || e.metaKey, e.shiftKey);
+    }
+  };
+  window.addEventListener("keydown", modifiers);
+  window.addEventListener("keyup", modifiers);
 
   document.documentElement.dataset.boot = "state";
   snap = (await Solid.state()) as SnapshotEx;
@@ -2171,7 +2108,7 @@ function render() {
 
   renderDocTabs($("#doc-tabs"), snap.tabs ?? [], {
     onSwitch(docId) {
-      void Solid.switchTab(docId).then(apply).catch((err) => showToast(err, true));
+      void sketch.finishDrag(true).then(() => Solid.switchTab(docId)).then(apply).catch((err) => showToast(err, true));
     },
     async onClose(docId) {
       try {
@@ -2783,9 +2720,7 @@ function canonicalTreeKey(kind: string, id: string): string {
 }
 
 function resolvePlaneByKey(key: string) {
-  if (key === "Front") return { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 1, y: 0, z: 0 }, ydir: { x: 0, y: 1, z: 0 } };
-  if (key === "Top") return { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 1, y: 0, z: 0 }, ydir: { x: 0, y: 0, z: -1 } };
-  if (key === "Right") return { origin: { x: 0, y: 0, z: 0 }, xdir: { x: 0, y: 0, z: -1 }, ydir: { x: 0, y: 1, z: 0 } };
+  if (isStandardPlane(key)) return standardPlane(key);
   const frame = snap?.datums?.find(d => d.id === key && d.kind === "refFrame" && !d.error);
   if (frame) return { origin: frame.pos, xdir: frame.xdir, ydir: frame.ydir };
   const rp = (snap?.refPlanes ?? []).find((p) => p.id === key);
@@ -3097,7 +3032,7 @@ async function runHistoryAction(id: string, action: "inspect" | "suppress" | "de
 async function checkProfile(id?: string) {
   if (!snap || !id) throw new Error("请先编辑草图，或右键单击特征树中的草图");
   if (draft) throw new Error("请先完成或取消特征编辑");
-  await flushAndEndDrag(true);
+  await sketch.finishDrag(true);
   const { docId, sketchRev } = snap;
   const result = await Solid.checkSketchProfile(id);
   if (snap.docId !== docId || snap.sketchRev !== sketchRev) return;
@@ -3620,8 +3555,13 @@ function renderProps() {
   }
 
   if (snap.sketch) {
-    managerTab = "props";
-    renderManagerTabsOnly();
+    // Respect a manual switch to the design tree. The sketch and tool entry
+    // handlers already select the PropertyManager when it is needed.
+    if (managerTab !== "props" && !activeSketchAdvPM) return;
+    if (activeSketchAdvPM && managerTab !== "props") {
+      managerTab = "props";
+      renderManagerTabsOnly();
+    }
     // port-sketch3d: 2D Advanced Sketch PropertyManagers (Text / Transform / Block / FullyDefine / Patterns)
     if (activeSketchAdvPM) {
       renderSketchAdvPM(panel, activeSketchAdvPM, snap, snap.sketch, {
@@ -3644,6 +3584,10 @@ function renderProps() {
       return;
     }
     renderSketchPanel(panel, snap, snap.sketch, {
+      quickSnaps: sketch.canQuickSnap ? {
+        mode:sketch.quickSnap, locked:sketch.quickSnapLocked,
+        set: (mode,locked) => sketch.setQuickSnap(mode,locked),
+      } : undefined,
       projectionPick,
       selectProjection(id) {
         projectionPick = "";
@@ -3668,7 +3612,7 @@ function renderProps() {
       activeTool: SKETCH_TOOL_TO_CMD[activeTool] ?? activeTool,
       selectedIds: sketch.selection,
       selectedPoints: sketch.selectedPoints,
-      toolOptions: sketchOpts,
+      toolOptions: { ...sketchOpts, slotWidth: sketch.slotWidth },
       firstCornerSide: sketch.cornerFirst,
       restoreCorner(id) {
         sketch.selectedDimId = null;
@@ -3678,9 +3622,11 @@ function renderProps() {
       },
       updateToolOptions(patch) {
         sketchOpts = { ...sketchOpts, ...patch };
+        if (Object.keys(patch).some(k=>k.startsWith("line"))) sketch.setLineSettings(sketchOpts);
         if (patch.construction !== undefined) sketch.setConstruction(patch.construction);
         if (patch.polygonSides !== undefined) sketch.sides = patch.polygonSides;
         if (patch.polygonInscribed !== undefined) sketch.inscribed = patch.polygonInscribed;
+        if (patch.slotFixedWidth !== undefined) sketch.slotFixedWidth = patch.slotFixedWidth;
         if (patch.slotWidth !== undefined) sketch.slotWidth = patch.slotWidth;
         if (patch.offsetDistance !== undefined) sketch.offsetDistance = patch.offsetDistance;
         if (patch.offsetBidirectional !== undefined) sketch.offsetBothSides = patch.offsetBidirectional;
@@ -3689,17 +3635,6 @@ function renderProps() {
         if (patch.chamferSecond !== undefined) sketch.chamferSecond = patch.chamferSecond;
         if (patch.chamferEqual !== undefined) sketch.chamferEqual = patch.chamferEqual;
         sketch.refreshCornerOptions();
-        if (patch.rectMode) {
-          const map: Record<string, Tool> = {
-            corner: "rect",
-            center: "centerRect",
-            threePt: "threePtRect",
-            parallelogram: "parallelogram",
-          };
-          const nextTool = map[patch.rectMode] ?? "rect";
-          activeTool = nextTool;
-          sketch.setTool(nextTool);
-        }
         renderProps();
       },
       selectRelation(id) {
@@ -4273,10 +4208,7 @@ export async function openEditFeature(featureId: string) {
       editingFeatureId: featureId,
       op: (params.op === "cut" ? "cut" : "boss") as "boss" | "cut",
       axis: (params.axis === "x" || params.axis === "y" || params.axis === "z" ? params.axis : params.kind === "revolve" ? "y" : "z") as "x" | "y" | "z",
-      mirrorPlane: (params.mirrorPlane === "Top" || params.mirrorPlane === "Right" ? params.mirrorPlane : "Front") as
-        | "Front"
-        | "Top"
-        | "Right",
+      mirrorPlane: isStandardPlane(params.mirrorPlane) ? params.mirrorPlane : "Front",
       dir2Count: params.count2 ?? 1,
       dir2Spacing: params.spacing2 ?? { x: 0, y: 30, z: 0 },
       tangentPropagation: !!params.tangentProp,
@@ -4537,7 +4469,7 @@ async function runMeasureEvaluation() {
 
 function planeSupport(id: string): SketchSupportInput {
   return {
-    kind: ["Front", "Top", "Right"].includes(id) ? "standard" : snap?.datums?.some(d => d.id === id && d.kind === "refFrame") ? "refFrame" : "refPlane",
+    kind: isStandardPlane(id) ? "standard" : snap?.datums?.some(d => d.id === id && d.kind === "refFrame") ? "refFrame" : "refPlane",
     id, origin: { x: 0, y: 0, z: 0 }, normal: { x: 0, y: 0, z: 0 },
   };
 }
@@ -4608,7 +4540,10 @@ async function showRecoveryDialog() {
 }
 
 async function runCommand(id: string) {
+  if (id === "view:side" || id === "view:right") id = "view:" + sideView();
+  if (id === "sketch:Side" || id === "sketch:Right") id = "sketch:" + sidePlane();
   if (!snap && id !== "refresh") return;
+  if (snap?.sketch && !id.startsWith("view:")) await sketch.flushEdits();
   hideAllPopups();
   try {
     if (id.startsWith("style:")) {
@@ -4844,10 +4779,12 @@ async function runCommand(id: string) {
       }
 
       case "undo":
+        if (snap?.sketch) sketch.clearPending();
         apply(await Solid.undo());
         break;
 
       case "redo":
+        if (snap?.sketch) sketch.clearPending();
         apply(await Solid.redo());
         break;
 
@@ -4866,9 +4803,16 @@ async function runCommand(id: string) {
         await handleDeleteAction();
         break;
 
+      case "sketch:endChain":
+        sketch.endChain();
+        break;
+      case "sketch:select":
+        sketch.setTool("select");
+        break;
       case "sketch:Front":
       case "sketch:Top":
       case "sketch:Right":
+      case "sketch:Left":
         evalPanel = null;
         draft = null;
         editFeatureId = "";
@@ -4916,7 +4860,7 @@ async function runCommand(id: string) {
           return;
         }
         if (snap?.sketch) {
-          await flushAndEndDrag(true);
+          await sketch.finishDrag(true);
           apply(await Solid.finishSketch());
         }
         evalPanel = null;
@@ -4933,7 +4877,7 @@ async function runCommand(id: string) {
           apply(await Solid.finishSketch3D());
           break;
         }
-        await flushAndEndDrag(true);
+        await sketch.finishDrag(true);
         confirmAtCursor = null;
         activeSketchAdvPM = null; // port-sketch3d
         activeTool = "select";
@@ -4947,7 +4891,7 @@ async function runCommand(id: string) {
           apply(await Solid.cancelSketch3D());
           break;
         }
-        await flushAndEndDrag(false);
+        await sketch.finishDrag(false);
         confirmAtCursor = null;
         activeSketchAdvPM = null; // port-sketch3d
         activeTool = "select";
@@ -5368,10 +5312,7 @@ async function runCommand(id: string) {
             return;
           }
           evalPanel = null;
-          activeTool = mapped;
           sketch.setTool(mapped);
-          renderTopCommandBar();
-          renderProps();
         }
         break;
     }
@@ -5433,7 +5374,7 @@ async function openSketchBasedFeaturePM(rawKind: string) {
   const isCut = ["extrudeCut", "revolveCut", "loftCut", "pipeCut", "sweep_cut", "loft_cut", "boundary_cut"].includes(rawKind); // port-part-adv
   const kind = rawKind.endsWith("_cut") ? rawKind.slice(0, -4) : isCut ? rawKind.slice(0, -3) : rawKind; // port-part-adv
   if (snap?.sketch) {
-    await flushAndEndDrag(true);
+    await sketch.finishDrag(true);
     apply(await Solid.finishSketch());
   }
   if (snap?.sketch3d) { // port-sketch3d: auto-finish 3D sketch before starting Sweep/Loft
@@ -5653,11 +5594,16 @@ function dismissOpenPopups() {
 }
 
 function onKey(e: KeyboardEvent) {
-  if (!snap) return;
-  if (isNewDocDialogOpen() || document.querySelector(".recovery-dialog[open], .design-dialog[open]")) return;
+  if (!snap || e.defaultPrevented) return;
+  if (isNewDocDialogOpen() || document.querySelector("dialog[open], #settings-modal:not([hidden])")) return;
   if (isEditableElement(e.target)) return;
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
+
+  if (snap.sketch && !mod && !e.altKey && !e.isComposing && !hasOpenPopup() && sketch.handleSizeKey(e.key, e.shiftKey)) {
+    e.preventDefault();
+    return;
+  }
 
   // Ctrl+Tab cycles open document tabs (SolidWorks multi-doc workflow)
   if (e.ctrlKey && e.key === "Tab") {
@@ -5698,7 +5644,7 @@ function onKey(e: KeyboardEvent) {
       "1": "view:front",
       "2": "view:back",
       "3": "view:left",
-      "4": "view:right",
+      "4": "view:side",
       "5": "view:top",
       "6": "view:bottom",
       "7": "view:iso",
@@ -5820,6 +5766,17 @@ function onKey(e: KeyboardEvent) {
     }
   }
 
+  if (!hasOpenPopup() && (e.key.startsWith("Arrow") || key==="z")) {
+    const handled = snap.docType === "drawing" ? drawingCanvas?.handleViewKey(e) : vp.handleViewKey(e);
+    if (handled) { e.preventDefault(); return; }
+  }
+  if (e.key==="Enter" && !e.repeat && !mod && !e.altKey && !e.shiftKey &&
+      snap.sketch && !evalPanel && !hasOpenPopup() && !(e.target instanceof HTMLButtonElement) &&
+      sketch.repeatLastTool()) {
+    e.preventDefault();
+    return;
+  }
+
   if (e.key === "Delete" || e.key === "Backspace") {
     e.preventDefault();
     void handleDeleteAction();
@@ -5883,15 +5840,11 @@ function onKey(e: KeyboardEvent) {
   }
 
   if (!snap.sketch) return;
-  if (key === "a" && activeTool === "line") {
-    const midChain = ((sketch as unknown as { pending?: unknown[]; lastSegmentDir?: unknown }).pending?.length ?? 0) === 1
-      && !!(sketch as unknown as { lastSegmentDir?: unknown }).lastSegmentDir;
-    if (midChain) {
-      e.preventDefault();
-      sketch.toggleTangentArc();
-      return;
-    }
+  if (key === "a" && activeTool === "line" && (e.repeat || sketch.toggleTangentArc())) {
+    e.preventDefault();
+    return;
   }
+
   const sketchHotkeys: Record<string, string> = {
     l: "sketch:line",
     c: "sketch:circle",
@@ -5937,7 +5890,7 @@ function pickToMateRef(hit: ViewportPick | null): { ref: MateRef; label: string 
   if (hit.kind === "plane" && !hit.componentId) {
     const pk = hit.planeKey || hit.id || "Front";
     const pl = resolvePlaneByKey(pk);
-    const n = hit.normal ?? (pk === "Top" ? { x: 0, y: 1, z: 0 } : pk === "Right" ? { x: 1, y: 0, z: 0 } : { x: 0, y: 0, z: 1 });
+    const n = hit.normal ?? sectionPlaneNormal(isStandardPlane(pk) ? pk : "Front");
     const ref: MateRef = {
       componentId: "",
       refKind: "plane",

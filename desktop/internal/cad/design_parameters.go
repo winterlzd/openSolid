@@ -226,7 +226,7 @@ func (d *Document) designBindings() []parameterBinding {
 			}
 		}
 		for _, c := range s.Constraints {
-			if !c.Driving || c.Value <= 0 {
+			if !c.Driving || c.Value <= 0 && !c.AxisAngle() {
 				continue
 			}
 			name, unit := "", "mm"

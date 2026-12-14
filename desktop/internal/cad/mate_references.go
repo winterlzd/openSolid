@@ -41,7 +41,7 @@ func refreshMateRef(ref *MateRef, byID map[string]*ResolvedComponent) error {
 		if ref.SubPath != "" {
 			return fmt.Errorf("装配体参考不允许包含子路径")
 		}
-		if ref.RefKind == "plane" && ref.TopoID != "" && ref.TopoID != "Front" && ref.TopoID != "Top" && ref.TopoID != "Right" {
+		if ref.RefKind == "plane" && ref.TopoID != "" && !IsStandardPlaneID(string(ref.TopoID)) {
 			return fmt.Errorf("未知基准面 %s", ref.TopoID)
 		}
 		return nil

@@ -62,6 +62,20 @@ jobs:
       - name: 构建前端资源
         run: bun run build:web
 
+      - name: 验证 Python SDK 与临时 MCP 服务的纯文本建模流程
+        if: runner.os == 'Linux'
+        env:
+          OPEN_SOLID_E2E_SDK: "1"
+        run: |
+          (cd ../sdk/python && PYTHONPATH=. python3 -m unittest discover -s tests)
+          go test -count=1 -v -run '^TestPythonMCPInteractions$' .
+
+      - name: 在 Chrome 中验证草图、标准视图和高分屏导航
+        if: runner.os == 'Linux'
+        env:
+          OPEN_SOLID_E2E_BROWSER: "1"
+        run: go test -count=1 -timeout=180s -v -run '^TestBrowserInteractions$' .
+
       - name: 恢复本平台 OCCT 7.9.3 与许可文件
         uses: actions/cache@v4
         with:
