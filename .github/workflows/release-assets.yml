@@ -1,0 +1,124 @@
+name: Upload desktop packages to a draft
+
+# A manual release step only. Reuse the three tested archives without
+# rebuilding, checking out source or executing anything from the archives.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful desktop workflow run ID on main
+        required: true
+        type: string
+      tag:
+        description: Existing draft tag targeting the full build SHA (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: release-assets-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  attach:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Verify build, package digests and draft before attaching installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          TAG: ${{ inputs.tag }}
+        shell: python
+        run: |
+          import hashlib
+          import json
+          import os
+          import re
+          import shutil
+          import subprocess
+          import tempfile
+          import zipfile
+          from pathlib import Path, PurePosixPath
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          run_id = os.environ["RUN_ID"]
+          tag = os.environ["TAG"]
+          if not re.fullmatch(r"[1-9][0-9]*", run_id) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+              raise SystemExit("Expected a numeric run ID and a vX.Y.Z tag")
+          version = tag[1:]
+
+          def api(path):
+              return json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/{path}"]))
+
+          def digest(path):
+              with path.open("rb") as f:
+                  return "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
+
+          run = api(f"actions/runs/{run_id}")
+          if (run["path"] != ".github/workflows/desktop.yml" or run["head_branch"] != "main"
+                  or run["head_repository"]["full_name"] != repo or run["event"] not in ("push", "workflow_dispatch")
+                  or run["conclusion"] != "success"):
+              raise SystemExit("Only a successful main desktop build from this repository can supply packages")
+
+          drafts = [r for r in api("releases?per_page=100") if r["draft"] and r["tag_name"] == tag]
+          if len(drafts) != 1 or drafts[0]["target_commitish"] != run["head_sha"]:
+              raise SystemExit("The release draft must target the exact tested commit")
+          release_id = drafts[0]["id"]
+
+          def existing():
+              release = api(f"releases/{release_id}")
+              if not release["draft"] or release["tag_name"] != tag or release["target_commitish"] != run["head_sha"]:
+                  raise SystemExit("The release changed. Stopping without publishing")
+              return {a["name"]: a["digest"] for a in release["assets"]}
+
+          packages = {
+              "windows": [f"opensolid-setup-{version}-amd64.exe"],
+              "macos": [f"opensolid-{version}-arm64.dmg"],
+              "ubuntu": [f"opensolid_{version}_amd64.deb", f"opensolid-{version}-1.x86_64.rpm",
+                         f"opensolid-{version}-linux-amd64.tar.gz"],
+          }
+          artifacts = api(f"actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
+          with tempfile.TemporaryDirectory() as folder:
+              root = Path(folder)
+              files = {}
+              for platform, names in packages.items():
+                  selected = [a for a in artifacts if a["name"] == f"openSolid-{platform}-latest" and not a["expired"]]
+                  if len(selected) != 1:
+                      raise SystemExit(f"Missing or duplicate {platform} artifact")
+                  artifact = selected[0]
+                  archive = root / f"{platform}.zip"
+                  with archive.open("wb") as output:
+                      subprocess.run(["gh", "api", f"repos/{repo}/actions/artifacts/{artifact['id']}/zip"],
+                                     check=True, stdout=output)
+                  if digest(archive) != artifact["digest"]:
+                      raise SystemExit(f"Invalid {platform} archive digest")
+                  with zipfile.ZipFile(archive) as z:
+                      for name in names:
+                          matches = [entry for entry in z.infolist() if PurePosixPath(entry.filename).name == name]
+                          if len(matches) != 1 or matches[0].file_size <= 0:
+                              raise SystemExit(f"Expected one nonempty {name}")
+                          dest = root / name
+                          with z.open(matches[0]) as src, dest.open("xb") as dst:
+                              shutil.copyfileobj(src, dst)
+                          files[name] = digest(dest)
+
+              sums = root / "SHA256SUMS.txt"
+              sums.write_text("".join(f"{files[k][7:]}  {k}\n" for k in sorted(files)), encoding="ascii")
+              print(sums.read_text())
+              files[sums.name] = digest(sums)
+              remote = existing()
+              for name, sha in files.items():
+                  if name in remote and remote[name] != sha:
+                      raise SystemExit(f"Refusing to replace a different {name}")
+              pending = [root / name for name in files if name not in remote]
+              if pending:
+                  subprocess.run(["gh", "release", "upload", tag, "--repo", repo, *pending], check=True)
+              remote = existing()
+              if any(remote.get(name) != sha for name, sha in files.items()):
+                  raise SystemExit("Remote release asset verification failed")
+              print(f"Verified {len(files)} attachments on the {tag} draft at {run['head_sha']}")
