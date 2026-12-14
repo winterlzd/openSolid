@@ -37,7 +37,12 @@ const sketchView = (entities: Entity[]) => ({ id: "sk1", entities, constraints: 
 test("arc dimension witnesses follow the real sweep even when the label is inside or outside it", () => {
   const c = { ...dimension("radius", 100), refs: [arc.id], pos: { x: 15, y: 20 } };
   const sk = sketchView([arc]);
-  expect(computeConstraintDimGeometry(sk, c)).toEqual([{ a: origin, b: { x: 60, y: 80 } }]);
+  const radius = computeConstraintDimGeometry(sk, c)!;
+  expect(radius).toHaveLength(1);
+  expect(radius[0]!.a).toEqual(origin);
+  // atan2 followed by sin/cos can differ by one ULP across platforms.
+  expect(radius[0]!.b.x).toBeCloseTo(60, 10);
+  expect(radius[0]!.b.y).toBeCloseTo(80, 10);
   c.pos = { x: 40, y: -30 };
   expect(computeConstraintDimGeometry(sk, c)).toEqual([
     { a: origin, b: arc.pts[1] },
