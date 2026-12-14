@@ -7,6 +7,27 @@ import (
 	"testing"
 )
 
+func TestSketchMatrixScratchClearsReusedValues(t *testing.T) {
+	var scratch sketchMatrixScratch
+	for _, shape := range [][2]int{{3, 4}, {3, 4}, {2, 3}, {3, 4}, {2, 0}, {0, 4}, {5, 5}} {
+		matrix := scratch.reset(shape[0], shape[1])
+		if len(matrix) != shape[0] {
+			t.Fatalf("rows=%d, want %d", len(matrix), shape[0])
+		}
+		for r, row := range matrix {
+			if len(row) != shape[1] {
+				t.Fatalf("row %d: cols=%d, want %d", r, len(row), shape[1])
+			}
+			for c, v := range row {
+				if v != 0 {
+					t.Fatalf("shape %v: stale value at [%d][%d]: %g", shape, r, c, v)
+				}
+				row[c] = float64(1 + r*shape[1] + c)
+			}
+		}
+	}
+}
+
 func naiveJacobian(sol *solver, active []int, nrows int, drag bool) [][]float64 {
 	jac := make([][]float64, nrows)
 	for r := range jac {

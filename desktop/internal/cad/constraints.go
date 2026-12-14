@@ -913,6 +913,7 @@ func (sol *solver) runLM(active []int, includeDrag bool, maxIter int, tol float6
 		return 0, 0
 	}
 	lambda := 1e-5
+	var jacobianScratch, normalScratch sketchMatrixScratch
 	iters := 0
 	for iter := 0; iter < maxIter; iter++ {
 		iters = iter + 1
@@ -921,14 +922,14 @@ func (sol *solver) runLM(active []int, includeDrag bool, maxIter int, tol float6
 			return iters, cur
 		}
 		x := sol.readAll()
-		jac := sol.jacobian(active, r, includeDrag)
+		jac := sol.jacobianInto(active, r, includeDrag, &jacobianScratch)
 		hardRows := len(jac)
 		if includeDrag {
 			hardRows -= len(sol.pulls)
 		}
 		w := balanceSketchRows(jac, hardRows)
 		objective := weightedSketchNorm(r, w)
-		dx, ok := sketchNormalStep(jac, r, w, lambda)
+		dx, ok := sketchNormalStep(jac, r, w, lambda, &normalScratch)
 		if !ok {
 			lambda *= 10
 			if lambda > 1e10 {

@@ -87,7 +87,7 @@ desktop/
 
 ### 开发与构建命令
 
-本机仅构建与打包 macOS。Windows 和 Linux 的编译、交叉编译和打包只在 [GitHub Actions](../.github/workflows/desktop.yml) 执行。
+本机仅构建与打包 macOS。Windows 和 Linux 的编译、交叉编译和打包只在 [GitHub Actions](../.github/workflows/desktop.yml) 执行。 Linux x64 打包固定使用 Ubuntu 24.04，并按 runner 镜像区分 OCCT 缓存，避免滚动镜像将精确内核的 glibc 依赖抬高。产物仍沿用 `openSolid-ubuntu-latest` 名称；实际发行兼容性以打包后在目标系统的测试为准。
 
 在 `desktop/` 目录下执行：
 

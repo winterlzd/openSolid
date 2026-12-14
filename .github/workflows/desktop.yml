@@ -29,7 +29,10 @@ jobs:
             package: Windows x64（exe + 安装包）
           - os: macos-latest
             package: macOS arm64（.app + .dmg）
-          - os: ubuntu-latest
+          # Build on the oldest supported Linux runner: bundled OCCT must not
+          # inherit the newer glibc required by the rolling ubuntu-latest image.
+          - os: ubuntu-24.04
+            artifact_os: ubuntu-latest
             package: Linux x64（二进制 + 包）
     defaults:
       run:
@@ -67,7 +70,7 @@ jobs:
             .openSolid-cache/OCCT/7.9.3/source/OCCT-7_9_3/LICENSE_LGPL_21.txt
             .openSolid-cache/OCCT/7.9.3/source/OCCT-7_9_3/OCCT_LGPL_EXCEPTION.txt
             .openSolid-cache/OCCT/7.9.3/source/OCCT-7_9_3/README.md
-          key: opensolid-occt-7.9.3-${{ runner.os }}-${{ runner.arch }}-v2
+          key: opensolid-occt-7.9.3-${{ runner.os == 'Linux' && matrix.os || runner.os }}-${{ runner.arch }}-v2
 
       - name: 构建并暂存本平台 OCCT 交换组件
         run: bun run build:occt
@@ -131,7 +134,7 @@ jobs:
       - name: 收集产物
         uses: actions/upload-artifact@v4
         with:
-          name: openSolid-${{ matrix.os }}
+          name: openSolid-${{ matrix.artifact_os || matrix.os }}
           path: |
             desktop/build/**
             !desktop/build/exchange/**
