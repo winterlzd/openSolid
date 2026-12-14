@@ -115,6 +115,7 @@ type Feature struct {
 	Both             bool        `json:"both"`
 	Thin             bool        `json:"thin,omitempty"`
 	ThinType         string      `json:"thinType,omitempty"`
+	ContourIDs       []string    `json:"contourIds,omitempty"`
 	ThinThickness    float64     `json:"thinThickness,omitempty"`
 	Angle            float64     `json:"angle"`
 	Angle2           float64     `json:"angle2,omitempty"`
@@ -162,39 +163,39 @@ type Feature struct {
 	TangentProp      bool        `json:"tangentProp,omitempty"`
 	CombineOp        string      `json:"combineOp,omitempty"`
 	// port-part-adv: advanced part feature & body op parameters
-	PathCurveID       string  `json:"pathCurveId,omitempty"`
-	FilletType        string  `json:"filletType,omitempty"` // ""|"constant"|"variable"|"full_round"
-	RadiusStart       float64 `json:"radiusStart,omitempty"`
-	RadiusMid         float64 `json:"radiusMid,omitempty"`
-	RadiusEnd         float64 `json:"radiusEnd,omitempty"`
-	ScaleX            float64 `json:"scaleX,omitempty"`
-	ScaleY            float64 `json:"scaleY,omitempty"`
-	ScaleZ            float64 `json:"scaleZ,omitempty"`
-	ThreadOp          string  `json:"threadOp,omitempty"` // "cut"|"extrude"
-	ThreadStandard    string  `json:"threadStandard,omitempty"`
-	ThreadSize        string  `json:"threadSize,omitempty"`
-	ThreadPitch       float64 `json:"threadPitch,omitempty"`
-	ThreadStartOffset float64 `json:"threadStartOffset,omitempty"`
-	ThreadLeftHand    bool    `json:"threadLeftHand,omitempty"`
-	Elliptical        bool    `json:"elliptical,omitempty"`
-	ContinuousDome    bool    `json:"continuousDome,omitempty"`
-	WrapType          string  `json:"wrapType,omitempty"` // "emboss"|"deboss"|"scribe"
-	BodyIndices       []int   `json:"bodyIndices,omitempty"`
-	ConsumeBodies     []int   `json:"consumeBodies,omitempty"`
-	ConsumeCut        bool    `json:"consumeCut,omitempty"`
-	Copy              bool    `json:"copy,omitempty"`
-	Delta             Vec3    `json:"delta,omitempty"`
-	RotOrigin         Vec3    `json:"rotOrigin,omitempty"`
-	RotX              float64 `json:"rotX,omitempty"`
-	RotY              float64 `json:"rotY,omitempty"`
-	RotZ              float64 `json:"rotZ,omitempty"`
-	KeepBodies        bool    `json:"keepBodies,omitempty"`
+	PathCurveID       string           `json:"pathCurveId,omitempty"`
+	FilletType        string           `json:"filletType,omitempty"` // ""|"constant"|"variable"|"full_round"
+	RadiusStart       float64          `json:"radiusStart,omitempty"`
+	RadiusMid         float64          `json:"radiusMid,omitempty"`
+	RadiusEnd         float64          `json:"radiusEnd,omitempty"`
+	ScaleX            float64          `json:"scaleX,omitempty"`
+	ScaleY            float64          `json:"scaleY,omitempty"`
+	ScaleZ            float64          `json:"scaleZ,omitempty"`
+	ThreadOp          string           `json:"threadOp,omitempty"` // "cut"|"extrude"
+	ThreadStandard    string           `json:"threadStandard,omitempty"`
+	ThreadSize        string           `json:"threadSize,omitempty"`
+	ThreadPitch       float64          `json:"threadPitch,omitempty"`
+	ThreadStartOffset float64          `json:"threadStartOffset,omitempty"`
+	ThreadLeftHand    bool             `json:"threadLeftHand,omitempty"`
+	Elliptical        bool             `json:"elliptical,omitempty"`
+	ContinuousDome    bool             `json:"continuousDome,omitempty"`
+	WrapType          string           `json:"wrapType,omitempty"` // "emboss"|"deboss"|"scribe"
+	BodyIndices       []int            `json:"bodyIndices,omitempty"`
+	ConsumeBodies     []int            `json:"consumeBodies,omitempty"`
+	ConsumeCut        bool             `json:"consumeCut,omitempty"`
+	Copy              bool             `json:"copy,omitempty"`
+	Delta             Vec3             `json:"delta,omitempty"`
+	RotOrigin         Vec3             `json:"rotOrigin,omitempty"`
+	RotX              float64          `json:"rotX,omitempty"`
+	RotY              float64          `json:"rotY,omitempty"`
+	RotZ              float64          `json:"rotZ,omitempty"`
+	KeepBodies        bool             `json:"keepBodies,omitempty"`
 	EqualSpacing      bool             `json:"equalSpacing,omitempty"`
 	TangentAlign      bool             `json:"tangentAlign,omitempty"`
 	Weldment          *WeldmentFeature `json:"weldment,omitempty"` // port-weldments
 	Suppressed        bool             `json:"suppressed"`
-	Hidden           bool        `json:"hidden,omitempty"`
-	Error            string      `json:"error,omitempty"`
+	Hidden            bool             `json:"hidden,omitempty"`
+	Error             string           `json:"error,omitempty"`
 }
 
 // Document is a part: its sketches, reference geometry, ordered feature history
@@ -210,18 +211,18 @@ type Document struct {
 	Features        []*Feature       `json:"features"`
 	RefPlanes       []*RefPlane      `json:"refPlanes,omitempty"`
 	RefAxes         []*RefAxis       `json:"refAxes,omitempty"`
-	RefFrames       []*RefFrame       `json:"refFrames,omitempty"`
-	RefPoints       []*RefPoint       `json:"refPoints,omitempty"`
+	RefFrames       []*RefFrame      `json:"refFrames,omitempty"`
+	RefPoints       []*RefPoint      `json:"refPoints,omitempty"`
 	// port-sketch3d: 3D Sketches and reusable 2D Sketch Blocks (backward-compatible JSON)
-	Sketches3D      []*Sketch3D       `json:"sketches3d,omitempty"`
-	SketchBlocks    []*SketchBlockDef `json:"sketchBlocks,omitempty"`
+	Sketches3D   []*Sketch3D       `json:"sketches3d,omitempty"`
+	SketchBlocks []*SketchBlockDef `json:"sketchBlocks,omitempty"`
 	// port-part-adv: 3D curves & material library assignments
-	Curves3D        []*Curve3D        `json:"curves3d,omitempty"`
-	MaterialID      string            `json:"materialId,omitempty"`
-	BodyMaterials   map[string]string `json:"bodyMaterials,omitempty"`
-	RollbackAfter   string            `json:"rollbackAfter,omitempty"`
-	NextID          int              `json:"nextId"`
-	Created         time.Time        `json:"created"`
+	Curves3D      []*Curve3D        `json:"curves3d,omitempty"`
+	MaterialID    string            `json:"materialId,omitempty"`
+	BodyMaterials map[string]string `json:"bodyMaterials,omitempty"`
+	RollbackAfter string            `json:"rollbackAfter,omitempty"`
+	NextID        int               `json:"nextId"`
+	Created       time.Time         `json:"created"`
 }
 
 // NewDocument returns an empty part with a name.
@@ -740,15 +741,19 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			return nil, fmt.Errorf("缺少草图")
 		}
 		if f.Kind == FeatExtrude {
+			selected, err := d.extrudeSelection(f, s)
+			if err != nil {
+				return nil, err
+			}
 			if f.EndCondition == "upToNext" || f.EndCondition == "upToSurface" || f.EndCondition == "upToVertex" || f.EndCondition == "offsetFromSurface" {
-				return ResolveExtrudeToSurface(s, f, res.Bodies)
+				return resolveExtrudeToSurface(s, f, res.Bodies, selected)
 			}
 			depth := f.Depth
 			if f.EndCondition == "through" || f.Through {
 				depth = d.throughDepth(res)
 			}
 			return ExtrudeSketchTagged(s, ExtrudeOptions{
-				Depth: depth, Depth2: f.Depth2, Reverse: f.Reverse, Midplane: f.Midplane, Both: f.Both,
+				selected: selected, Depth: depth, Depth2: f.Depth2, Reverse: f.Reverse, Midplane: f.Midplane, Both: f.Both,
 				EndCondition: f.EndCondition, Thin: f.Thin, ThinType: f.ThinType, Thickness: f.ThinThickness,
 				Draft: f.Draft, Draft2: f.Draft2, DraftOutward: f.DraftOutward,
 			}, f.ID)
@@ -1205,7 +1210,8 @@ func (d *Document) validateLoaded() error {
 			if e == nil {
 				return fmt.Errorf("草图 %s 包含空图元", s.Name)
 			}
-			if ref := e.Projection; ref != nil && (ref.EdgeID == "" || ref.CurveKind == "" || (ref.FaceID != "") != (ref.Boundary != "")) {
+			if ref := e.Projection; ref != nil && (ref.EdgeID == "" || ref.CurveKind == "" || (ref.FaceID != "") != (ref.Boundary != "") ||
+				(ref.Endpoint != "" && (e.Kind != EntityPoint || ref.Endpoint != "start" && ref.Endpoint != "end"))) {
 				return fmt.Errorf("草图 %s 包含不完整的转换引用", s.Name)
 			}
 		}

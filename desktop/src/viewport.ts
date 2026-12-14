@@ -208,6 +208,7 @@ export interface SectionViewConfig {
 }
 
 export interface FeaturePreviewSpec {
+  contourSketches?: SketchView[];
   op: "boss" | "cut" | "detail" | "surface";
   replaceSurface?: string;
   detailId?: string;
@@ -326,6 +327,7 @@ interface BuiltBody {
   triToFace: Int32Array;
   edgeSegments: { a: Vec3; b: Vec3; topoId?: string }[];
   vertices: Vec3[];
+  projectionEdges: EdgeGroupView[];
   smoothEdges: SmoothEdgeRecord[];
   appearance?: BodyViewEx["appearance"];
   hidden?: boolean;
@@ -524,6 +526,8 @@ export class Viewport {
   private sketchHoverLines: LineSegments2;
   private sketchHoverPts: THREE.Points;
   private sketchSelectPts: THREE.Points;
+  private sketchCenterHint: string | null = null;
+  private projectionPicking = false;
 
   // Section view & stencil cap
   private sectionCfg: SectionViewConfig | null = null;
@@ -1375,7 +1379,7 @@ export class Viewport {
   private syncPlaneAndAxisVisibility() {
     for (const p of this.planeEntries) {
       const hidden = this.visibility.hiddenIds.has(p.key) || this.visibility.hiddenIds.has(`plane:${p.key}`);
-      const vis = !hidden && (p.isStandard ? this.visibility.planes : this.visibility.refPlanes) && !this.snap?.sketch;
+      const vis = !hidden && (p.isStandard ? this.visibility.planes : this.visibility.refPlanes);
       p.mesh.visible = vis;
       p.outline.visible = vis;
       const isSel = this.selectedPlaneKeys.has(p.key);
@@ -2400,19 +2404,49 @@ export class Viewport {
   }
 
   private isPointVisible(sx: number, sy: number, worldPos: THREE.Vector3): boolean {
-    const camDist = this.camera.position.distanceTo(worldPos);
     const ndc = this.toNDC(sx, sy);
     this.raycaster.setFromCamera(ndc, this.camera);
+    const { origin, direction } = this.raycaster.ray;
+    // Orthographic picking uses a different ray origin for each screen point.
+    const depth = (worldPos.x - origin.x) * direction.x +
+      (worldPos.y - origin.y) * direction.y + (worldPos.z - origin.z) * direction.z;
     const hits = this.raycaster.intersectObjects(this.bodies.children, false);
     const first = hits.find(h => h.object.visible && (!this.sectionCfg || this.sectionClipPlane.distanceToPoint(h.point) >= 0));
     if (!first) return true;
     const tol = Math.max(0.6, this.distance * 0.004);
-    return camDist <= first.distance + tol;
+    return depth <= first.distance + tol;
   }
 
   pickEdge(x: number, y: number, tol = 9): EdgeRef | null {
     const hit = this.pickEdgeDetailed(x, y, tol);
     return hit ? hit.edgeRef : null;
+  }
+
+  pickProjectionSource(x: number, y: number): ViewportPick | null {
+    const vertex = this.pickVertexDetailed(x, y, 7);
+    if (vertex) {
+      const body = this.bodyCache.find((b) => b.id === vertex.bodyId);
+      for (const edge of body?.projectionEdges ?? []) {
+        if (!edge.topoId || edge.closed || edge.curveKind === "circle") continue;
+        const { a, b } = edge;
+        const distance = (p: Vec3) => Math.hypot(p.x - vertex.point.x, p.y - vertex.point.y, p.z - vertex.point.z);
+        const endpoint = distance(a) < 1e-7 ? "start" : distance(b) < 1e-7 ? "end" : null;
+        if (endpoint) {
+          return {
+            kind: "vertex", id: vertex.id, point: vertex.point, vertex: vertex.point, bodyId: vertex.bodyId,
+            normal: { x: 0, y: 1, z: 0 }, distance: vertex.distance, screenX: x, screenY: y,
+            edgeRef: { a, b, topoId: edge.topoId, endpoint },
+          };
+        }
+      }
+    }
+    return this.pickAt(x, y, "edge") ?? this.pickAt(x, y, "face");
+  }
+
+  setProjectionPicking(active: boolean) {
+    if (this.projectionPicking === active) return;
+    this.projectionPicking = active;
+    this.clearHover();
   }
 
   private pickEdgeDetailed(x: number, y: number, tol = 9): { edgeRef: EdgeRef; bodyId: string; id: string; topoId?: string; point: Vec3; distance: number } | null {
@@ -2799,7 +2833,7 @@ export class Viewport {
   }
 
   private updateHover(x: number, y: number, _ev: CanvasEvent) {
-    if (this.snap?.sketch) {
+    if (this.snap?.sketch && !this.projectionPicking) {
       if (this.hoverFaceMesh.visible || this.hoverEdge.visible || this.hoverVertex.visible || this.hoverPlaneKey !== null) {
         this.lastHoverKey = "";
         this.hoverFaceMesh.visible = false;
@@ -2871,7 +2905,7 @@ export class Viewport {
     }
     if (this.handleVisualMat) this.handleVisualMat.color.set("#1f74d1");
 
-    const hit = this.pickAt(x, y);
+    const hit = this.snap?.sketch && this.projectionPicking ? this.pickProjectionSource(x, y) : this.pickAt(x, y);
     this.lastHoverPick = hit;
     const nextKey = this.hoverIdentityKey(hit);
     if (nextKey === this.lastHoverKey) {
@@ -3127,11 +3161,19 @@ export class Viewport {
       this.invalidate();
       return;
     }
-    const buildFor = (ids: string[], lineObj: LineSegments2, ptsObj: THREE.Points) => {
+    const buildFor = (ids: string[], lineObj: LineSegments2, ptsObj: THREE.Points, items: SelectionItem[] = []) => {
       const segs: number[] = [];
       const ptArr: number[] = [];
+      const entities = entitiesOf(sk);
+      for (const item of items) {
+        if (item.kind !== "sketchPoint" || item.sketchId !== sk.id || item.pointIndex === undefined) continue;
+        const p = entities.find((e) => e.id === item.entityId)?.pts[item.pointIndex];
+        if (!p) continue;
+        const w = this.toWorld(sk, p);
+        ptArr.push(w.x, w.y, w.z);
+      }
       for (const id of ids) {
-        const e = entitiesOf(sk).find((x) => x.id === id);
+        const e = entities.find((x) => x.id === id);
         if (!e) continue;
         if (e.kind === "point") {
           for (const p of e.pts) {
@@ -3167,9 +3209,18 @@ export class Viewport {
       }
     };
 
-    buildFor(selectedIds, this.sketchSelectedLines, this.sketchSelectPts);
-    buildFor(hoverId ? [hoverId] : [], this.sketchHoverLines, this.sketchHoverPts);
+    buildFor(selectedIds, this.sketchSelectedLines, this.sketchSelectPts, this.selectedItems);
+    const center = this.sketchCenterHint;
+    const centerItems: SelectionItem[] = center ? [{
+      kind: "sketchPoint", id: `${center}:0`, entityId: center, pointIndex: 0, sketchId: sk.id,
+    }] : [];
+    buildFor(hoverId ? [hoverId] : [], this.sketchHoverLines, this.sketchHoverPts, centerItems);
     this.invalidate();
+  }
+
+  setSketchCenterHint(id: string | null) {
+    this.sketchCenterHint = id;
+    this.setHighlightSketchEntities(this.selectedSketchIds, this.hoverSketchId);
   }
 
   // ---- Snapshot & Scene Rebuilding ----
@@ -3680,6 +3731,7 @@ export class Viewport {
       triToFace: topo.triToFace,
       edgeSegments: topo.edgeSegments,
       vertices: topo.vertices,
+      projectionEdges: b.edgeGroups ?? [],
       smoothEdges: topo.smoothEdges,
       appearance: b.appearance,
       hidden: b.hidden,
@@ -4124,6 +4176,14 @@ export class Viewport {
         this.previewGroup.add(lines);
       }
     }
+    for (const sk of preview.contourSketches ?? []) {
+      for (const cell of sk.contours ?? []) {
+        const loop = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(cell.outer.map(p => this.toWorld(sk,p))),
+          new THREE.LineBasicMaterial({color: 0x246eb4, transparent: true, opacity: 0.85, depthTest: false, depthWrite: false}));
+        loop.renderOrder = 9;
+        this.previewGroup.add(loop);
+      }
+    }
     if (preview.handle !== undefined) {
       this.setFeatureHandle(preview.handle);
     }
@@ -4320,7 +4380,7 @@ export class Viewport {
         if (editing) {
           const st = resolveEntityStatus(s, e);
           const targetPts = st === "fully" ? editPtsFully : st === "over" ? editPtsOver : editPtsUnder;
-          for (const p of e.pts) {
+          for (const p of e.kind === "circle" || e.kind === "arc" ? e.pts.slice(1) : e.pts) {
             const w = this.toWorld(s, p);
             targetPts.push(w.x, w.y, w.z);
           }
@@ -4503,7 +4563,7 @@ export class Viewport {
       this.grid.quaternion.identity();
       this.grid.position.set(0, 0, 0);
       this.selectedPlaneKeys.clear();
-      this.selectedItems = this.selectedItems.filter((i) => i.kind !== "sketchEntity" && i.kind !== "plane");
+      this.selectedItems = this.selectedItems.filter((i) => i.kind !== "sketchEntity" && i.kind !== "sketchPoint" && i.kind !== "plane");
       this.clearHover();
       this.setCursorBadge(null);
       this.updatePlaneLabels();

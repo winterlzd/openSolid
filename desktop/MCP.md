@@ -584,6 +584,11 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ```
 
 - `fillet` 与 `chamfer` 接受图元 ID，或按当前草图图元顺序计数的 `$1`、`$2` 等，含构造几何体。批处理的 `add_dimension` 与 `add_relation` 也可用这些序号。矩形先生成四条边。每次处理拐角会追加连接图元和虚拟交点。两条边必须为可修剪的有限直线，倒角的 `d1` 作用于 `idA`，`d2` 作用于 `idB`。省略 `d2` 会按等距创建，两个距离后续可独立修改。
+- `add_relation` 的 `horizontal` 和 `vertical` 可通过 `refs` 传入一条直线或中心线，约束其两个端点。对齐两个已知点时用 `a` 与 `b`。`add_dimension` 的圆弧尺寸使用 `radius`、`diameter` 或 `arcLength`，在 `refs` 传入一个圆弧 ID，`value` 以毫米计。`inspect` 的草图尺寸摘要通过 `arcId` 返回标注所引用的圆弧。
+- `add_relation` 用 `pointOnLine` 关联线段，用 `pointOnCircle` 关联圆或圆弧。用 `a` 指定点，在 `refs` 传入目标 ID。`requireTouch: true` 验证接触在所选线段或弧段范围内并保持目标位置，可用 `snapTolerance` 指定接触前允许的最大间隙和端点最大修正距离，单位为毫米。已有约束已确定接触关系时，重复操作不会新增关系。单步和 `build_part` 均适用，批处理可用 `$1` 等图元序号。
+- `trim` 接受 `trail`，也可用 `entityId` 和二维 `point` 剪裁指定实体上的一段。批处理中可用 `$1` 等图元序号。剪裁圆弧时保留仍存在的端点关联及半径尺寸。未命中或切口被现有约束恢复时返回错误，草图和撤销记录保持当前状态。
+- 剪裁切口上已有的点在线上或圆上关系会转为端点重合，沿用原关系 ID。显式添加相同的重合不会重复提交。两个端点的重合关系可替代已经涵盖的点曲线关系。
+- `convert` 可用 `edgeTopoId` 配合 `edgeEndpoint: "start" | "end"` 关联投影实体顶点。省略 `edgeEndpoint` 时转换整条边。可用 `faceTopoId` 转换面边界。单步和 `build_part` 均支持，`inspect` 的草图图元包含所引用的顶点端。
 - `inspect` 的 `what:"sketches"` 可按 `sketchId` 过滤。返回的 `corners` 含连接图元 `id`、虚拟交点 `vertex`、两条线及 `dimensionIds`。`dimensions` 给出尺寸类型、数值和可选参考标志。编辑草图时可单独或在批处理中使用 `update_dimension`，传入真实 `dimensionId` 和 `value`。单独调用 `delete_entities` 删除连接图元可还原尖角。关联尺寸会重新指向原直线。修剪冲突、尺寸过大和无效序号在默认批处理中整批回退。
 - `distance` 的 `a`、`b` 为点引用。没有 `refs` 时一个空点代表原点，`dir` 可选 `horizontal`、`vertical` 或 `aligned`。一个直线 `refs` 加 `a` 测垂距，两个平行直线 `refs` 测线间距。可传 `reference:true` 创建只读参考尺寸。零件窗口的 `inspect` 使用 `what:"runtime"` 时，`sketchCorners` 与 `cornerDimensions` 统计当前属性面板中的拐角和可编辑尺寸入口。
 
@@ -732,3 +737,30 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 3. **测试与文档同步更新**：
    - 在 `desktop/mcp_test.go`（以及协议变更时在 `desktop/internal/mcp/server_test.go`）补充对应自动化测试，确保 `go test -race ./...` 全部通过。
    - 同步更新本文件（`desktop/MCP.md`）中的工具参考与能力说明。
+
+### 拉伸选区
+
+`inspect({"what":"sketches"})` 的每个草图可含 `contours`，只列出区域的 `id`、嵌套层级 `depth` 和净面积 `area`（mm²）。`create_feature` 和 `build_part` 内的 feature 操作都接受非薄壁 extrude 的 `contourIds`。可传多个区域 ID，跨草图时将其他同平面草图的 ID 放入 `profileSketchIds`，只支持互不接触的独立选区。省略选区时沿用原填充规则，保留内联 profile 的 holes 语义。
+
+无草图调用可用 `inner` 选主草图第 1 层区域，用 `outer` 选第 0 层区域。以下参数在已有实体上切除中心圆，改为 `["outer"]` 可切除外环。
+
+```json
+{"kind":"extrude","op":"cut","attach":"top","depth":5,"profile":{"kind":"circle","radius":10},"holes":[{"kind":"circle","radius":4}],"contourIds":["inner"]}
+```
+
+### 画线组合吸附与关系去重
+
+`sketch` 和 `build_part` 的 sketch 操作都支持在 `add_entities` 的直接 `pts` 图元中传入 `inferred` 关系数组。`__new__` 指本次创建的图元，`$1` 指当前草图中第一个图元。服务先试算位置关系，再试算方向等关系，仅保留独立且能求解的候选。以下示例用于空草图。
+
+```json
+{"action":"add_entities","entities":[
+  {"kind":"line","pts":[{"x":40,"y":-10},{"x":40,"y":70}]},
+  {"kind":"line","pts":[{"x":0,"y":0},{"x":40,"y":0}],"inferred":[
+    {"kind":"horizontal","refs":["__new__"]},
+    {"kind":"pointOnLine","refs":["$1"],"a":{"entity":"__new__","point":1}},
+    {"kind":"fixed","a":{"entity":"__new__","point":0}}
+  ]}
+]}
+```
+
+`inspect` 的 `what=sketches` 返回已标记自动关系的 `inferredIds`。通过 `add_relation` 重复添加同一关系会复用原标识。整线水平／竖直与对应两端点的同向关系等价，交换重合点顺序也不会重复添加。

@@ -188,6 +188,9 @@ func BuildCombine(bodies []*Mesh, op string) ([]*Mesh, error) {
 // UpToNext / OffsetFromSurface targets so the boss or cut terminates cleanly on
 // angled or curved target geometry.
 func ResolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh) (*Mesh, error) {
+	return resolveExtrudeToSurface(s, f, bodies, nil)
+}
+func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []LoopSet) (*Mesh, error) {
 	if len(bodies) == 0 {
 		return nil, fmt.Errorf("终止条件需要已有目标实体")
 	}
@@ -199,7 +202,7 @@ func ResolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh) (*Mesh, erro
 	maxDepth := diag * 1.5
 
 	opts := ExtrudeOptions{
-		Depth:        maxDepth,
+		selected: selected, Depth: maxDepth,
 		Reverse:      f.Reverse,
 		Thin:         f.Thin,
 		ThinType:     f.ThinType,
@@ -262,7 +265,10 @@ func ResolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh) (*Mesh, erro
 	if f.Reverse {
 		sn = sn.Scale(-1)
 	}
-	regs, err := s.Region()
+	regs := selected
+	if regs == nil {
+		regs, err = s.Region()
+	}
 	if err == nil && len(regs) > 0 {
 		probe2 := loopInteriorProbe(regs[0].Outer)
 		probe3 := s.Plane.ToWorld(probe2).Add(sn.Scale(1e-3))

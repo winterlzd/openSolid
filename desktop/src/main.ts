@@ -1,4 +1,5 @@
 import "./macos.css";
+import { cellAt, defaultCut, pickableProfiles, regionPatch, selectedCells, sketchPlane } from "./extrude_regions";
 import "./windows.css";
 import { dismissLaunchSplash, initMacOSUI, markUserScenePresetOverride } from "./macos_ui";
 import { initWindowsUI } from "./windows_ui";
@@ -83,7 +84,8 @@ import {
 } from "./viewport";
 import { DrawingCanvas, type DrawingTool } from "./drawing_canvas";
 import { SketchController, toRelationInputs, type Tool } from "./sketch";
-import { constraintsOf, entitiesOf } from "./doc";
+import { coincidenceForSelection } from "./sketch_relations";
+import { constraintsOf, defaultStandardPlanesVisible, entitiesOf } from "./doc";
 import { sectionPlaneNormal, type SectionPresetPlane } from "./section_math";
 import {
   cycleDocTab,
@@ -228,6 +230,7 @@ let displayPaneOpen = false;
 
 let activeTool: Tool = "select";
 let projectionPick = "";
+const planeVisibilityByDocument = new Map<string, boolean>();
 let sketchOpts: SketchToolOptions = {
   rectMode: "corner",
   circleMode: "center",
@@ -702,6 +705,23 @@ const vp = new Viewport(canvas, overlay, {
       return;
     }
 
+    if (draft?.kind === "extrude" && !draft.thin && ev.button === 0 && draft.endCondition !== "upToSurface") {
+      const profiles = pickableProfiles(snap.sketches, draft.sketchId, draft.profileSketchIds);
+      const primary = profiles[0];
+      const hit = primary && vp.rayOnWorldPlane(ev.x, ev.y, sketchPlane(primary));
+      if (primary && hit) for (const sk of profiles) {
+        const point = vp.toSketch(sk, new THREE.Vector3().copy(hit));
+        const cell = cellAt(sk.contours ?? [], point);
+        if (cell) {
+          const ids = selectedCells(primary, draft.contourIds);
+          const next = ev.ctrl || ev.shift ? (ids.includes(cell.id) ? ids.filter(id => id !== cell.id) : [...ids,cell.id]) : [cell.id];
+          draft = {...draft, ...regionPatch(snap.sketches, primary.id, next)};
+          schedulePreview();
+          renderProps();
+          return;
+        }
+      }
+    }
     const hit = vp.pickAt(ev.x, ev.y);
     if (evalPanel === "pickPlane" || evalPanel === "relinkPlane") {
       if (hit && (hit.kind === "plane" || hit.kind === "face")) {
@@ -820,6 +840,7 @@ const vp = new Viewport(canvas, overlay, {
 
   onContextClick(hit, clientX, clientY) {
     if (!snap) return;
+    if (snap.sketch && sketch.cycleDimensionMode(snap.sketch)) return;
     openViewportContextMenu(hit, clientX, clientY);
   },
 
@@ -1124,13 +1145,6 @@ const sketch = new SketchController(vp, {
     apply(await Solid.addRelation(rel));
   },
 
-  async beginDrag() {
-    if (!dragStarted) {
-      dragStarted = true;
-      await Solid.beginSketchDrag();
-    }
-  },
-
   async endDrag(commit) {
     await flushAndEndDrag(commit);
   },
@@ -1149,6 +1163,10 @@ const sketch = new SketchController(vp, {
 
   async trimSketch(trail) {
     apply(await Solid.powerTrim(trail));
+  },
+
+  async trimEntity(entityId, point) {
+    apply(await Solid.trimEntityAt(entityId, point));
   },
 
   async extendEntity(entityId, endPoint) {
@@ -1221,6 +1239,7 @@ const sketch = new SketchController(vp, {
 
   onToolChange(t) {
     if (t !== "convert") projectionPick = "";
+    vp.setProjectionPicking(t === "convert");
     activeTool = t;
     renderTopCommandBar();
     renderProps();
@@ -1259,13 +1278,15 @@ canvas.addEventListener("dblclick", () => {
 
 function syncSketchSelectionToState() {
   if (!snap?.sketch) return;
-  vpSelection = sketch.selection.map((id) => ({
-    kind: "sketchEntity",
-    id,
-    sketchId: snap?.sketch?.id,
-    entityId: id,
-    label: id,
-  }));
+  const sketchId = snap.sketch.id;
+  vpSelection = [
+    ...sketch.selection.map((id): SelectionItem => ({
+      kind: "sketchEntity", id, sketchId, entityId: id, label: id,
+    })),
+    ...sketch.selectedPoints.map((pt): SelectionItem => ({
+      kind: "sketchPoint", id: `${pt.entity}:${pt.point}`, sketchId, entityId: pt.entity, pointIndex: pt.point,
+    })),
+  ];
 }
 
 async function editDimensionInline(dimId: string, screenX: number, screenY: number) {
@@ -1280,7 +1301,7 @@ async function editDimensionInline(dimId: string, screenX: number, screenY: numb
   const isAngle = c.kind === "angle";
   const curVal = c.value ?? 10;
   const res = await showInlineDimensionInput({
-    label: c.kind === "diameter" ? "直径" : c.kind === "radius" ? "半径" : isAngle ? "角度" : "尺寸",
+    label: c.kind === "diameter" ? "直径" : c.kind === "radius" ? "半径" : c.kind === "arcLength" ? "弧长" : isAngle ? "角度" : "尺寸",
     value: isAngle ? curVal : toUserUnit(curVal, units),
     unit: isAngle ? "°" : unitLabel(units),
     x: screenX,
@@ -1297,7 +1318,7 @@ async function editDimensionInline(dimId: string, screenX: number, screenY: numb
 }
 
 async function handleViewportConvertPick(ev: CanvasEvent) {
-  const hit = vp.pickAt(ev.x, ev.y, "edge") ?? (projectionPick ? null : vp.pickAt(ev.x, ev.y, "face"));
+  const hit = projectionPick ? vp.pickAt(ev.x, ev.y, "edge") : vp.pickProjectionSource(ev.x, ev.y);
   if (!hit || hit.kind === "none") return;
   if (projectionPick) {
     if (!hit.topoId) return showToast("请选择带拓扑标识的实体边线", true);
@@ -1313,7 +1334,7 @@ async function handleViewportConvertPick(ev: CanvasEvent) {
   }
   const edges: EdgeRef[] = [];
   const faces: FaceRef[] = [];
-  if (hit.kind === "edge" && hit.edgeRef) edges.push(edgeRefWithTopo(hit.edgeRef, hit.topoId));
+  if ((hit.kind === "edge" || hit.kind === "vertex") && hit.edgeRef) edges.push(edgeRefWithTopo(hit.edgeRef, hit.topoId));
   else if (hit.kind === "face" && hit.faceRef) faces.push({ ...hit.faceRef, topoId: hit.topoId });
   else return;
   try {
@@ -1985,6 +2006,10 @@ function apply(nextRaw: Snapshot) {
     lastBodyRev = next.bodyRev || lastBodyRev;
   }
 
+  visibility = {
+    ...visibility,
+    planes: planeVisibilityByDocument.get(next.docId) ?? defaultStandardPlanesVisible(next),
+  };
   snap = next;
   if (!wasSketch && next.sketch && lastDocType === "part") {
     tab = "sketch";
@@ -2279,8 +2304,8 @@ function render() {
 
     vp.setSnapshot(snap);
     vp.setVisibility({
-      planes: visibility.planes,
-      refPlanes: visibility.planes,
+      planes: evalPanel === "pickPlane" || evalPanel === "relinkPlane" || visibility.planes,
+      refPlanes: evalPanel === "pickPlane" || evalPanel === "relinkPlane" || (planeVisibilityByDocument.get(snap.docId) ?? !snap.sketch),
       axes: visibility.axes,
       origin: visibility.origin,
       sketches: visibility.sketches,
@@ -3510,7 +3535,15 @@ function renderProps() {
       units,
       holeStandards: holeStandardsCache ?? [],
       update(patch, keepForm) {
+        const resetRegions = draft?.kind === "extrude" &&
+          ((patch.sketchId !== undefined && patch.sketchId !== draft.sketchId) ||
+           (patch.op !== undefined && patch.op !== draft.op));
         draft = { ...draft!, ...patch };
+        if (resetRegions) {
+          draft.profileSketchIds = [];
+          draft.contourIds = draft.op === "cut" ? defaultCut(snap?.sketches.find(s => s.id === draft?.sketchId)?.contours ?? []) : undefined;
+          draft.reverse = draft.op === "cut" && shouldReverseCutForSketch(draft.sketchId);
+        }
         if (!keepForm && draft.surfaceInvalid && patch.previewVisible === undefined) draft.surfaceInvalid = false;
         syncSelectionFilterToDraft(draft);
         if (patch.op) renderTopCommandBar();
@@ -3538,7 +3571,9 @@ function renderProps() {
         else schedulePreview();
       },
     };
+    const scroll = panel.querySelector("#pm-f-body")?.scrollTop;
     renderFeaturePanel(panel, snap, draft, handlers);
+    if (draft.kind === "extrude" && scroll) panel.querySelector("#pm-f-body")?.scrollTo(0, scroll);
     return;
   }
 
@@ -3921,6 +3956,18 @@ function applyRelation(kind: string) {
   let a = pts[0] ?? { entity: selected[0] ?? "", point: kind === "coincident" ? 1 : 0 };
   let b = pts[1] ?? (selected[1] ? { entity: selected[1], point: 0 } : { entity: "", point: 0 });
   let points = pts;
+  if (kind === "horizontal" || kind === "vertical") {
+    if (pts.length >= 2) {
+      refs = [];
+    } else {
+      if (selected.length !== 1) {
+        showToast("请选择一条直线或两个草图点", true);
+        return;
+      }
+      a = b = { entity: "", point: 0 };
+      points = [];
+    }
+  }
   if (kind === "fixed") {
     if (pts.length > 0) {
       refs = [];
@@ -3945,13 +3992,18 @@ function applyRelation(kind: string) {
       }
     }
   }
-  const rel: RelationInput = {
+  const rel: RelationInput | null = kind === "coincident" && snap?.sketch
+    ? coincidenceForSelection(snap.sketch, selected, pts) : {
     kind,
     refs,
     a,
     b,
     points,
   };
+  if (!rel) {
+    showToast("请选择两个点，或一个点与一条直线、圆或圆弧", true);
+    return;
+  }
   Solid.addRelation(rel)
     .then((s) => {
       sketch.selection = [];
@@ -3989,6 +4041,7 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
     endCondition: d.endCondition,
     thin: d.thin,
     thinType: d.thinType,
+    contourIds: d.thin ? undefined : d.contourIds,
     thinThickness: d.thinThickness,
     draftOutward: d.draftOutward,
     angle: d.angle,
@@ -4022,7 +4075,7 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
     targetFaces: d.targetFaces,
     pathSketchId: d.pathSketchId,
     secondSketchId: d.secondSketchId,
-    profileSketchIds: d.profileSketchIds,
+    profileSketchIds: d.kind === "extrude" && d.thin ? undefined : d.profileSketchIds,
     ruled: d.ruled,
     guideSketchIds: d.guideSketchIds,
     twistDeg: d.twistDeg,
@@ -4072,12 +4125,16 @@ function buildHandleForDraft(d: FeatureDraft) {
   };
 }
 
+function missingRegion(d: FeatureDraft) {
+  return d.kind === "extrude" && !d.thin && d.contourIds?.length === 0;
+}
+
 function schedulePreview() {
   if (draft?.kind === "sheet" && !draft.sheetInvalid && draft.previewVisible === false) {
     const summary = document.querySelector<HTMLElement>("#sheet-flat-summary");
     if (summary) summary.textContent = "实时预览已关闭";
   }
-  if (!draft || draft.sheetInvalid || draft.surfaceInvalid || draft.previewVisible === false) {
+  if (!draft || missingRegion(draft) || draft.sheetInvalid || draft.surfaceInvalid || draft.previewVisible === false) {
     ++previewReqSeq;
     if (previewTimer !== null) clearTimeout(previewTimer);
     vp.clearGhostPreview();
@@ -4114,6 +4171,8 @@ async function runLivePreview() {
         replaceSurface: isSurfaceTool(current.kind) && snap ? replacedSheet(snap,current) : undefined,
         detailId: replaced ? (editFeatureId || current.editId || current.editingFeatureId || "preview") : undefined,
         bodies: prev.bodies,
+        contourSketches: current.kind === "extrude" && !current.thin && snap
+          ? pickableProfiles(snap.sketches, current.sketchId, current.profileSketchIds) : undefined,
         handle: buildHandleForDraft(current),
       });
     }
@@ -4242,6 +4301,7 @@ function cancelFeaturePM() {
 
 async function commitFeature() {
   if (!draft || draft.sheetInvalid || draft.surfaceInvalid) return;
+  if (missingRegion(draft)) { showToast("请至少选择一个封闭区域", true); return; }
   const input = draftToFeatureInput(draft);
   try {
     const next = editFeatureId
@@ -4579,6 +4639,7 @@ async function runCommand(id: string) {
       const k = id.slice("vis:".length) as keyof VisibilityFlags;
       if (k in visibility) {
         visibility = { ...visibility, [k]: !visibility[k] };
+        if (k === "planes" && snap) planeVisibilityByDocument.set(snap.docId, visibility.planes);
         render();
       }
       return;
@@ -4986,7 +5047,7 @@ async function runCommand(id: string) {
         sketch.setTool("convert");
         renderTopCommandBar();
         renderProps();
-        showToast("在视图中单击实体边线或面将其投影到当前草图", false);
+        showToast("单击实体顶点、边线或面，将其投影到当前草图", false);
         break;
       }
 
@@ -5366,6 +5427,7 @@ function shouldReverseCutForSketch(sketchId: string): boolean {
 }
 
 async function openSketchBasedFeaturePM(rawKind: string) {
+  const editingSketch = snap?.sketch?.id;
   const isCut = ["extrudeCut", "revolveCut", "loftCut", "pipeCut", "sweep_cut", "loft_cut", "boundary_cut"].includes(rawKind); // port-part-adv
   const kind = rawKind.endsWith("_cut") ? rawKind.slice(0, -4) : isCut ? rawKind.slice(0, -3) : rawKind; // port-part-adv
   if (snap?.sketch) {
@@ -5415,6 +5477,10 @@ async function openSketchBasedFeaturePM(rawKind: string) {
     if (kind==="pipe") draft.pathSketchId = pickedSketchId;
     else draft.sketchId = pickedSketchId;
   }
+  if (kind === "extrude") {
+    const closed = [...snap.sketches].reverse().filter(s => s.contours?.length);
+    draft.sketchId = editingSketch || pickedSketchId || closed.find(s => !s.consumed)?.id || closed[0]?.id || draft.sketchId;
+  }
   if (kind==="loft") {
     const ids = Array.from(new Set([...pickedProfiles,draft.sketchId,draft.secondSketchId,...snap.sketches.map(s=>s.id)].filter(Boolean))).slice(0,Math.min(16,Math.max(pickedProfiles.length,2)));
     draft = {...draft, ruled:true, activeSlot:"", sourceFeature:"", sketchId:ids[0]!, secondSketchId:ids[1]!, profileSketchIds:ids};
@@ -5422,6 +5488,7 @@ async function openSketchBasedFeaturePM(rawKind: string) {
   if (isCut) {
     draft.op = "cut";
     if (kind === "extrude") {
+      draft.contourIds = defaultCut(snap.sketches.find(s => s.id === draft?.sketchId)?.contours ?? []);
       draft.reverse = shouldReverseCutForSketch(draft.sketchId);
     }
   }

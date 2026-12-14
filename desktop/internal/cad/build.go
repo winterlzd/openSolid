@@ -7,6 +7,7 @@ import (
 
 // ExtrudeOptions are a boss or cut extrusion's parameters.
 type ExtrudeOptions struct {
+	selected     []LoopSet
 	Depth        float64 `json:"depth"`
 	Depth2       float64 `json:"depth2,omitempty"`
 	Reverse      bool    `json:"reverse"`
@@ -62,7 +63,9 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 	}
 
 	var regions []LoopSet
-	if opts.Thin {
+	if opts.selected != nil {
+		regions = opts.selected
+	} else if opts.Thin {
 		th := opts.Thickness
 		if th <= 0 {
 			th = 2.0

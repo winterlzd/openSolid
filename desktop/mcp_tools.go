@@ -555,6 +555,10 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 					item["hole"] = h
 				}
 			}
+			if len(f.ContourIDs) > 0 {
+				item["contourIds"] = f.ContourIDs
+				item["profileSketchIds"] = f.ProfileSketchIDs
+			}
 			if f.HoleStandard != "" {
 				item["holeStandard"] = f.HoleStandard
 				item["holeSize"] = f.HoleSize
@@ -591,6 +595,9 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 				item := map[string]any{"id": e.ID, "kind": string(e.Kind)}
 				if ref := e.Projection; ref != nil {
 					item["edgeTopoId"] = ref.EdgeID
+					if ref.Endpoint != "" {
+						item["edgeEndpoint"] = ref.Endpoint
+					}
 					if ref.FaceID != "" {
 						item["faceTopoId"] = ref.FaceID
 					}
@@ -634,6 +641,22 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 				"entityCount":     len(sk.Entities),
 				"constraintCount": len(sk.Constraints),
 				"entities":        ents,
+			}
+			var cells []map[string]any
+			for _, c := range sk.ProfileCells() {
+				cells = append(cells, map[string]any{"id": c.ID, "depth": c.Depth, "area": round4(c.Area)})
+			}
+			if len(cells) > 0 {
+				info["contours"] = cells
+			}
+			var inferred []string
+			for _, c := range sk.Constraints {
+				if c.Inferred {
+					inferred = append(inferred, c.ID)
+				}
+			}
+			if len(inferred) > 0 {
+				info["inferredIds"] = inferred
 			}
 			compactSketchConstraints(sk, info)
 			if sk.SupportRef != nil {
@@ -1665,6 +1688,7 @@ func (a *mcpAdapter) buildCurve3DInputLocked(t *docTab, args mcpRefGeomArgs) (Cu
 // --- 8. sketch ---
 
 type mcpSketchArgs struct {
+	EdgeEndpoint  string                 `json:"edgeEndpoint,omitempty"`
 	Repairs       []cad.ConstraintRepair `json:"repairs,omitempty"`
 	EdgeTopoID    string                 `json:"edgeTopoId,omitempty"`
 	Cascade       bool                   `json:"cascade,omitempty"`
@@ -1928,7 +1952,7 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 		return mcp.JSONResult(map[string]any{"createdIds": created, "summary": appendSketchWarns(a.mutationSummary(""))}), nil
 	case "add_relation":
 		if args.Relation == nil {
-			return nil, sketchInvalidParams("relation is required")
+			return nil, sketchInvalidParams("relation is required; use pointOnLine or pointOnCircle with requireTouch and an optional snapTolerance")
 		}
 		snap, err := a.svc.AddRelation(*args.Relation)
 		if err != nil {
@@ -1938,7 +1962,7 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 
 	case "add_dimension":
 		if args.Dimension == nil {
-			return nil, sketchInvalidParams("dimension is required")
+			return nil, sketchInvalidParams("dimension is required; arc dimensions use radius, diameter or arcLength with one arc ID in refs")
 		}
 		snap, err := a.svc.AddDimension(*args.Dimension)
 		if err != nil {
@@ -1991,11 +2015,16 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	case "trim":
-		trail := make([]cad.Vec2, len(args.Trail))
-		for i, p := range args.Trail {
-			trail[i] = parseVec2(p)
+		trail, point, err := args.trimPoints()
+		if err != nil {
+			return nil, sketchInvalidParams("%s", err)
 		}
-		if _, err := a.svc.PowerTrim(trail); err != nil {
+		if args.EntityID != "" {
+			_, err = a.svc.TrimEntityAt(args.EntityID, point)
+		} else {
+			_, err = a.svc.PowerTrim(trail)
+		}
+		if err != nil {
 			return sketchErr(err), nil
 		}
 		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
@@ -2155,7 +2184,7 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 
 func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
-	case "fillet", "chamfer", "add_dimension", "add_relation", "update_dimension", "repair":
+	case "fillet", "chamfer", "add_dimension", "add_relation", "update_dimension", "repair", "trim":
 		return applySketchBatchEdit(t, args)
 	case "convert", "detach", "rebind":
 		var bodies []*cad.Mesh

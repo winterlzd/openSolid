@@ -257,7 +257,7 @@ func PowerTrim(s *Sketch, trail []Vec2, newID func(string) string) int {
 		var hitPt Vec2
 		bestU := math.Inf(1)
 		for i, e := range s.Entities {
-			if e.Kind == EntityPoint {
+			if !canTrimEntity(s, e) {
 				continue
 			}
 			pts, ok := entitySegmentIntersections(e, a, b)
@@ -295,7 +295,7 @@ func TrimEntityAt(s *Sketch, entityID string, clickPt Vec2, newID func(string) s
 }
 
 func trimEntityAtPoint(s *Sketch, e *Entity, hitPt Vec2, newID func(string) string) bool {
-	if s.CornerMember(e.ID) {
+	if !canTrimEntity(s, e) {
 		return false
 	}
 	switch e.Kind {
@@ -343,11 +343,15 @@ func trimEntityAtPoint(s *Sketch, e *Entity, hitPt Vec2, newID func(string) stri
 		if k == 0 {
 			// Trim from start up to tR.
 			e.Pts[0] = p0.Add(d.Scale(tR))
+			remapTrimmedLineJoins(s, e.ID, nil, e)
+			s.bindTrimmedEnd(e.ID, e, 0, PointOnLine)
 			return true
 		}
 		if k == len(ts)-2 {
 			// Trim from tL to end.
 			e.Pts[1] = p0.Add(d.Scale(tL))
+			remapTrimmedLineJoins(s, e.ID, e, nil)
+			s.bindTrimmedEnd(e.ID, e, 1, PointOnLine)
 			return true
 		}
 		// Middle cut: shorten e to [0..tL] and spawn new line [tR..1].
@@ -359,6 +363,9 @@ func trimEntityAtPoint(s *Sketch, e *Entity, hitPt Vec2, newID func(string) stri
 			Construction: e.Construction,
 		}
 		s.Entities = append(s.Entities, rem)
+		remapTrimmedLineJoins(s, e.ID, e, rem)
+		s.bindTrimmedEnd(e.ID, e, 1, PointOnLine)
+		s.bindTrimmedEnd(e.ID, rem, 0, PointOnLine)
 		return true
 
 	case EntityCircle:
@@ -411,88 +418,7 @@ func trimEntityAtPoint(s *Sketch, e *Entity, hitPt Vec2, newID func(string) stri
 		return true
 
 	case EntityArc:
-		if len(e.Pts) < 3 {
-			return false
-		}
-		c, r := e.Pts[0], e.RadiusAt()
-		sAng, eAng := e.ArcAngles()
-		if e.CW {
-			sAng, eAng = eAng, sAng
-		}
-		// Normalize angles relative to sAng in [0, span].
-		span := eAng - sAng
-		for span <= 0 {
-			span += 2 * math.Pi
-		}
-		relAngle := func(a float64) float64 {
-			d := math.Mod(a-sAng, 2*math.Pi)
-			if d < 0 {
-				d += 2 * math.Pi
-			}
-			return d
-		}
-		ts := []float64{0, span}
-		for _, other := range s.Entities {
-			if other.ID == e.ID || other.Kind == EntityPoint {
-				continue
-			}
-			for _, ix := range entityCircleIntersections(other, c, r) {
-				ra := relAngle(ix.Sub(c).Angle())
-				if ra > 1e-4 && ra < span-1e-4 {
-					ts = append(ts, ra)
-				}
-			}
-		}
-		ts = sortFloatsUnique(ts, 1e-4)
-		if len(ts) <= 2 {
-			s.RemoveEntity(e.ID)
-			return true
-		}
-		tHit := relAngle(hitPt.Sub(c).Angle())
-		k := 0
-		for i := 0; i+1 < len(ts); i++ {
-			if tHit >= ts[i]-1e-4 && tHit <= ts[i+1]+1e-4 {
-				k = i
-				break
-			}
-		}
-		aNewStart := sAng + ts[k+1]
-		aNewEnd := sAng + ts[k]
-		if k == 0 {
-			p := c.Add(V2(math.Cos(aNewStart), math.Sin(aNewStart)).Scale(r))
-			if e.CW {
-				e.Pts[2] = p
-			} else {
-				e.Pts[1] = p
-			}
-			return true
-		}
-		if k == len(ts)-2 {
-			p := c.Add(V2(math.Cos(aNewEnd), math.Sin(aNewEnd)).Scale(r))
-			if e.CW {
-				e.Pts[1] = p
-			} else {
-				e.Pts[2] = p
-			}
-			return true
-		}
-		// Split arc into two arcs.
-		pL := c.Add(V2(math.Cos(sAng+ts[k]), math.Sin(sAng+ts[k])).Scale(r))
-		pR := c.Add(V2(math.Cos(sAng+ts[k+1]), math.Sin(sAng+ts[k+1])).Scale(r))
-		origEnd := e.Pts[2]
-		if e.CW {
-			origEnd = e.Pts[1]
-			e.Pts[1] = pL
-			s.Entities = append(s.Entities, &Entity{
-				ID: newID("e"), Kind: EntityArc, Pts: []Vec2{c, origEnd, pR}, CW: true, Construction: e.Construction,
-			})
-		} else {
-			e.Pts[2] = pL
-			s.Entities = append(s.Entities, &Entity{
-				ID: newID("e"), Kind: EntityArc, Pts: []Vec2{c, pR, origEnd}, CW: false, Construction: e.Construction,
-			})
-		}
-		return true
+		return trimArcAtPoint(s, e, hitPt, newID)
 	}
 	return false
 }
@@ -794,11 +720,27 @@ func lineLineIntersectionUnbounded(a, b, c, d Vec2) (Vec2, bool) {
 }
 
 func entitySegmentIntersections(e *Entity, a, b Vec2) ([]Vec2, bool) {
+	if e.Kind == EntityCircle || e.Kind == EntityArc {
+		if len(e.Pts) == 0 || e.Kind == EntityArc && len(e.Pts) < 3 || e.RadiusAt() <= 0 {
+			return nil, false
+		}
+		pts := segmentCircleIntersections(a, b, e.Pts[0], e.RadiusAt())
+		if e.Kind == EntityArc {
+			kept := pts[:0]
+			for _, p := range pts {
+				if pointOnArc(p, e) {
+					kept = append(kept, p)
+				}
+			}
+			pts = kept
+		}
+		return pts, len(pts) > 0
+	}
 	pl := e.Polyline()
 	if len(pl) < 2 {
 		return nil, false
 	}
-	if e.Kind == EntityCircle || e.Kind == EntityEllipse {
+	if e.Kind == EntityEllipse {
 		pl = append(append([]Vec2{}, pl...), pl[0])
 	}
 	var out []Vec2

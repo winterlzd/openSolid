@@ -342,6 +342,16 @@ type ContourRegion struct {
 
 // Region computes the sketch's closed regions, dropping open chains.
 func (s *Sketch) Region() ([]LoopSet, error) {
+	loops, _ := s.profileLoops()
+	sets := nestLoops(loops)
+	if len(sets) == 0 {
+		return nil, fmt.Errorf("草图中没有闭合轮廓")
+	}
+	return sets, nil
+}
+
+func (s *Sketch) profileLoops() ([][]Vec2, []string) {
+	var keys []string
 	var closedPolys [][]Vec2
 	var openChains [][]Vec2
 	var textLoops [][]Vec2
@@ -366,6 +376,7 @@ func (s *Sketch) Region() ([]LoopSet, error) {
 		if e.IsClosed() {
 			if len(pl) >= 3 && math.Abs(SignedArea(pl)) > 1e-6 {
 				closedPolys = append(closedPolys, pl)
+				keys = append(keys, e.ID)
 			}
 			continue
 		}
@@ -377,15 +388,7 @@ func (s *Sketch) Region() ([]LoopSet, error) {
 	loops = append(loops, textLoops...)
 	loops = append(loops, extractPlanarLoops(openChains)...)
 
-	if len(loops) == 0 {
-		return nil, fmt.Errorf("草图中没有闭合轮廓")
-	}
-	sets := nestLoops(loops)
-	if len(sets) == 0 {
-		return nil, fmt.Errorf("草图中没有闭合轮廓")
-	}
-
-	return sets, nil
+	return loops, keys
 }
 
 // Contours triangulates the same regions as Region only for callers that
@@ -395,6 +398,9 @@ func (s *Sketch) Contours() ([]ContourRegion, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.triangulatedContours(sets), nil
+}
+func (s *Sketch) triangulatedContours(sets []LoopSet) []ContourRegion {
 	regions := make([]ContourRegion, len(sets))
 	for i, set := range sets {
 		area := math.Abs(SignedArea(set.Outer))
@@ -411,7 +417,7 @@ func (s *Sketch) Contours() ([]ContourRegion, error) {
 			Triangles: tris,
 		}
 	}
-	return regions, nil
+	return regions
 }
 
 // extractPlanarLoops splits open chains at all pairwise segment intersections,
@@ -682,42 +688,16 @@ func simplifyCollinearLoop(loop []Vec2) []Vec2 {
 // contain, by depth of containment (testing an interior point so shared
 // boundary corners cannot invert containment).
 func nestLoops(loops [][]Vec2) []LoopSet {
-	type info struct {
-		loop  []Vec2
-		area  float64
-		probe Vec2
-		depth int
-	}
-	infos := make([]info, len(loops))
-	for i, l := range loops {
-		infos[i] = info{
-			loop:  l,
-			area:  math.Abs(SignedArea(l)),
-			probe: loopInteriorProbe(l),
-		}
-	}
-	for i := range infos {
-		for j := range infos {
-			if i == j || infos[j].area <= infos[i].area+1e-7 {
-				continue
-			}
-			if PointInLoop(infos[i].probe, infos[j].loop) {
-				infos[i].depth++
-			}
-		}
-	}
+	parents, depths := loopHierarchy(loops)
 	var out []LoopSet
-	for i, in := range infos {
-		if in.depth%2 != 0 {
+	for i, l := range loops {
+		if depths[i]%2 != 0 {
 			continue
 		}
-		set := LoopSet{Outer: normalized(in.loop, true)}
-		for j, other := range infos {
-			if i == j || other.depth != in.depth+1 {
-				continue
-			}
-			if PointInLoop(other.probe, in.loop) {
-				set.Holes = append(set.Holes, normalized(other.loop, false))
+		set := LoopSet{Outer: normalized(l, true)}
+		for j, p := range parents {
+			if p == i {
+				set.Holes = append(set.Holes, normalized(loops[j], false))
 			}
 		}
 		out = append(out, set)

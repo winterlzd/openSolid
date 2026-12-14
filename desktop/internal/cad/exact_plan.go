@@ -176,6 +176,10 @@ func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
 			}
 		}
 	}
+	s, err := selectedExactSketch(f, s)
+	if err != nil {
+		return step, err
+	}
 	p, err := exactProfileParams(s)
 	if err != nil {
 		return step, err

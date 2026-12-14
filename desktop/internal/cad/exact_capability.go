@@ -276,7 +276,10 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 			}
 		}
 		if tier == ExactSupportExact && d != nil {
-			if st, szh, sen, overridden := classifySweepSketch(d.Sketch(f.SketchID)); overridden {
+			sk, err := selectedExactSketch(f, d.Sketch(f.SketchID))
+			if err != nil {
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Selected contours require mesh modeling"
+			} else if st, szh, sen, overridden := classifySweepSketch(sk); overridden {
 				tier, zh, en = st, szh, sen
 			}
 		}

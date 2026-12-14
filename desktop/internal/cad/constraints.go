@@ -169,15 +169,16 @@ type PointRef struct {
 // Constraint relates points and entities. Driving constraints carry a value
 // that the solver must satisfy; driven ("reference") dimensions only measure.
 type Constraint struct {
-	ID      string         `json:"id"`
-	Kind    ConstraintKind `json:"kind"`
-	A       PointRef       `json:"a"`
-	B       PointRef       `json:"b"`
-	Refs    []string       `json:"refs,omitempty"`
-	Value   float64        `json:"value,omitempty"`
-	Dir     string         `json:"dir,omitempty"`
-	Driving bool           `json:"driving"`
-	Pos     Vec2           `json:"pos,omitempty"`
+	Inferred bool           `json:"inferred,omitempty"`
+	ID       string         `json:"id"`
+	Kind     ConstraintKind `json:"kind"`
+	A        PointRef       `json:"a"`
+	B        PointRef       `json:"b"`
+	Refs     []string       `json:"refs,omitempty"`
+	Value    float64        `json:"value,omitempty"`
+	Dir      string         `json:"dir,omitempty"`
+	Driving  bool           `json:"driving"`
+	Pos      Vec2           `json:"pos,omitempty"`
 }
 
 // Empty point IDs mean the sketch origin when no line is referenced.
@@ -822,6 +823,13 @@ func (sol *solver) length(e *Entity) float64 {
 }
 
 func (sol *solver) linePoints(c *Constraint) (Vec2, Vec2) {
+	// Older desktop sketches also stored A as the first endpoint when the
+	// whole line was selected. The single entity ref still identifies the line.
+	if len(c.Refs) == 1 && c.A == (PointRef{c.Refs[0], 0}) && c.B.Entity == "" {
+		if e := sol.entity(c.Refs[0]); e != nil && (e.Kind == EntityLine || e.Kind == EntityCenterline) && len(e.Pts) >= 2 {
+			return e.Pts[0], e.Pts[1]
+		}
+	}
 	if c.A.Entity != "" || c.B.Entity != "" {
 		return sol.point(c.A), sol.point(c.B)
 	}

@@ -26,6 +26,11 @@ export function sketchOf(snap: Snapshot | null | undefined): SketchView | null {
   return snap?.sketch ?? null;
 }
 
+export function defaultStandardPlanesVisible(snap: Snapshot): boolean {
+  return !snap.sketch && !snap.sketch3d && !snap.sketches?.length && !snap.sketches3d?.length &&
+    !snap.features?.length && !snap.bodies?.length;
+}
+
 // ---- Wave 2 Shared Cross-Layer Contracts -----------------------------------
 
 export type UnitSystem = "mm" | "cm" | "m" | "in";

@@ -1,3 +1,4 @@
+import { coplanar, regionPatch, selectedCells } from "./extrude_regions";
 import { renderPipeFields } from "./ui_pipe";
 import { isSurfaceTool, renderSurfaceFields, surfaceUnavailable } from "./ui_surface";
 import { renderSheetFields } from "./ui_sheet";
@@ -7,6 +8,7 @@ import type {
   ExactFeatureCapability, ExactReadinessSummary,
 } from "./mygo";
 import { entitiesOf, constraintsOf } from "./doc";
+import { coincidenceForSelection } from "./sketch_relations";
 import type { SectionPresetPlane } from "./section_math";
 // port-part-adv: advanced part feature & curve/material UI helpers
 import {
@@ -475,7 +477,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
             { id: "sketch:new3d", label: "3D 草图", icon: "sketch" }, // port-sketch3d
           ],
         },
-        { id: "sketch:dimension", label: "智能尺寸", icon: "dimension", hint: "D / 工具栏", keywords: "smart dimension size" },
+        { id: "sketch:dimension", label: "智能尺寸", icon: "dimension", hint: "D / 选中圆弧后右键切换半径、直径、弧长", keywords: "smart dimension size" },
       ],
     },
     {
@@ -3335,6 +3337,7 @@ export function dimensionLabel(c: Constraint, units: UnitSystem = "MMGS"): strin
   const v = c.value ?? 0;
   if (c.kind === "diameter") return `⌀${toUserUnit(v, units)} ${unitLabel(units)}`;
   if (c.kind === "radius") return `R${toUserUnit(v, units)} ${unitLabel(units)}`;
+  if (c.kind === "arcLength") return `⌒${toUserUnit(v, units)} ${unitLabel(units)}`;
   if (c.kind === "angle") return `${Math.abs(v) < 0.1 ? Number(v.toPrecision(7)) : Number(v.toFixed(2))}°`;
   return `${toUserUnit(v, units)} ${unitLabel(units)}`;
 }
@@ -3367,19 +3370,20 @@ function relationChoicesForSelection(
 ): { kind: string; label: string; glyph: string }[] {
   const entities = entitiesOf(sk);
   const picked = selectedIds.length ? entities.filter((e) => selectedIds.includes(e.id)) : [];
-  const kinds = new Set(picked.map((e) => e.kind));
   const out: { kind: string; label: string; glyph: string }[] = [];
   const add = (kind: string, label: string) => out.push({ kind, label, glyph: relationGlyph(kind) });
+  if (coincidenceForSelection(sk, selectedIds, selectedPts)) add("coincident", "重合");
 
   if (selectedPts.length >= 2 || (selectedPts.length === 1 && picked.length >= 1)) {
-    add("coincident", "重合");
-    add("horizontal", "水平对齐");
-    add("vertical", "竖直对齐");
+    if (selectedPts.length >= 2) {
+      add("horizontal", "水平对齐");
+      add("vertical", "竖直对齐");
+    }
     if (picked.some((e) => e.kind === "line" || e.kind === "centerline")) add("midpoint", "中点");
   }
   if (picked.length === 1) {
     const k = picked[0]!.kind;
-    if (k === "line" || k === "centerline") {
+    if (selectedPts.length < 2 && (k === "line" || k === "centerline")) {
       add("horizontal", "水平");
       add("vertical", "竖直");
     }
@@ -3401,7 +3405,6 @@ function relationChoicesForSelection(
       add("tangent", "相切");
       add("equalRadius", "等半径");
     }
-    if (kinds.has("point")) add("coincident", "重合");
     add("fixed", "固定");
     return out;
   }
@@ -3421,7 +3424,6 @@ function relationChoicesForSelection(
     add("concentric", "同心");
     add("equalRadius", "等半径");
   }
-  add("coincident", "重合");
   add("midpoint", "中点");
   add("fixed", "固定");
   return out;
@@ -3472,6 +3474,7 @@ export interface FeatureDraft extends PartAdvDraftFields { // port-part-adv
   draft2?: number;
   draftOutward?: boolean;
   thin?: boolean;
+  contourIds?: string[];
   thinThickness?: number;
   thinType?: string;
   angle2?: number;
@@ -3791,6 +3794,30 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       <label class="pm-check"><input type="checkbox" id="f-reverse" ${draft.reverse ? "checked" : ""}/>反方向</label>
       <label class="pm-check"><input type="checkbox" id="f-merge" ${draft.merge ? "checked" : ""}/>合并结果</label>
     `));
+
+    const primary = snap.sketches.find(s => s.id === draft.sketchId);
+    if (primary && !draft.thin) {
+      const selected = selectedCells(primary, draft.contourIds);
+      const rows = [primary, ...snap.sketches.filter(s => s !== primary && coplanar(primary,s))]
+        .flatMap(s => (s.contours ?? []).map((c,i) => ({s,c,i})));
+      if (rows.length) {
+        const labels = rows.map(({s,c,i},index) => {
+          const nested = s.contours?.some(r => r.depth > 0);
+          const name = c.depth ? "内部区域" : nested ? "外部区域" : "区域";
+          const area = (c.area * UNIT_SCALE_FROM_MM[units] ** 2).toLocaleString("zh-CN",{maximumSignificantDigits:5});
+          return `<label class="pm-check"><input type="checkbox" data-region="${index}" ${selected.includes(c.id) ? "checked" : ""}/>${escapeHTML(s.name)} · ${name} ${i+1}（${area} ${u}²）</label>`;
+        }).join("");
+        const group = makeGroupBox("f-regions", `所选轮廓（${selected.length}）`,
+          `<div class="pm-note">单击草图区域选择，按住 Control 或 ⌘ 可多选。也可勾选同平面草图。</div>${labels}`);
+        group.querySelectorAll<HTMLInputElement>("[data-region]").forEach(el => {
+          el.onchange = () => {
+            const id = rows[Number(el.dataset.region)]!.c.id;
+            handlers.update(regionPatch(snap.sketches, primary.id, el.checked ? [...selected,id] : selected.filter(v => v !== id)));
+          };
+        });
+        body.appendChild(group);
+      }
+    }
 
     const d2Val = toUserUnit(draft.depth2 ?? 10, units);
     body.appendChild(makeGroupBox("f-dir2", "方向 2", `

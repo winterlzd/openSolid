@@ -7,6 +7,7 @@ import (
 
 // EdgeRef names a model edge by its persistent TopoID and geometric endpoints.
 type EdgeRef struct {
+	Endpoint  string `json:"endpoint,omitempty"`
 	CurveKind string `json:"curveKind,omitempty"`
 	TopoID    TopoID `json:"topoId,omitempty"`
 	A         Vec3   `json:"a"`

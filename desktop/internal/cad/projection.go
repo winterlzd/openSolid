@@ -12,10 +12,12 @@ import (
 // face signature detects a changed boundary (e.g. a new inner loop) rather
 // than silently reusing the old, now incomplete set of projected edges.
 type ProjectionRef struct {
-	EdgeID    TopoID `json:"edgeTopoId"`
-	CurveKind string `json:"curveKind"`
-	FaceID    TopoID `json:"faceTopoId,omitempty"`
-	Boundary  string `json:"boundary,omitempty"`
+	Endpoint     string `json:"endpoint,omitempty"`
+	EndpointAxis *Vec3  `json:"endpointAxis,omitempty"`
+	EdgeID       TopoID `json:"edgeTopoId"`
+	CurveKind    string `json:"curveKind"`
+	FaceID       TopoID `json:"faceTopoId,omitempty"`
+	Boundary     string `json:"boundary,omitempty"`
 }
 
 func (s *Sketch) HasProjection() bool {
@@ -170,9 +172,26 @@ func reproject(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef) (*Enti
 	if ref.CurveKind != edge.CurveKind {
 		return nil, fmt.Errorf("源边 %s 的曲线类型已改变", ref.EdgeID)
 	}
-	e, err := projectCurve(s.Plane, edge)
-	if err != nil {
-		return nil, err
+	var e *Entity
+	if ref.Endpoint != "" {
+		axis := edge.End.Sub(edge.Start).Unit()
+		if (ref.Endpoint != "start" && ref.Endpoint != "end") || edge.CurveKind == "circle" || edge.Start.Dist(edge.End) < 1e-6 {
+			return nil, fmt.Errorf("边线 %s 没有可转换的顶点", ref.EdgeID)
+		}
+		if ref.EndpointAxis == nil {
+			ref.EndpointAxis = &axis
+		}
+		point := edge.Start
+		if (ref.Endpoint == "end") != (axis.Dot(*ref.EndpointAxis) < 0) {
+			point = edge.End
+		}
+		e = &Entity{Kind: EntityPoint, Pts: []Vec2{s.Plane.ToLocal(point)}, Construction: true}
+	} else {
+		var err error
+		e, err = projectCurve(s.Plane, edge)
+		if err != nil {
+			return nil, err
+		}
 	}
 	e.Projection = &ref
 	if old != nil {
@@ -263,26 +282,31 @@ func ConvertEntities(s *Sketch, body *Mesh, edges []EdgeRef, faces []FaceRef, ne
 
 func convertSelection(s *Sketch, set topologySet, edges []EdgeRef, faces []FaceRef, newID func(string) string) ([]string, error) {
 	var pending []*Entity
-	seen := map[TopoID]bool{}
+	type sourceKey struct {
+		id       TopoID
+		endpoint string
+	}
+	seen := map[sourceKey]bool{}
 	for _, e := range s.Entities {
 		if e.Projection != nil {
-			seen[e.Projection.EdgeID] = true
+			seen[sourceKey{e.Projection.EdgeID, e.Projection.Endpoint}] = true
 		}
 	}
-	add := func(id, face TopoID, signature string) error {
-		if seen[id] {
+	add := func(id, face TopoID, signature, endpoint string) error {
+		key := sourceKey{id, endpoint}
+		if seen[key] {
 			return nil
 		}
 		edge, _, err := set.edge(id)
 		if err != nil {
 			return err
 		}
-		e, err := reproject(s, nil, edge, ProjectionRef{EdgeID: id, CurveKind: edge.CurveKind, FaceID: face, Boundary: signature})
+		e, err := reproject(s, nil, edge, ProjectionRef{EdgeID: id, CurveKind: edge.CurveKind, FaceID: face, Boundary: signature, Endpoint: endpoint})
 		if err != nil {
 			return err
 		}
 		pending = append(pending, e)
-		seen[id] = true
+		seen[key] = true
 		return nil
 	}
 	for _, face := range faces {
@@ -291,16 +315,18 @@ func convertSelection(s *Sketch, set topologySet, edges []EdgeRef, faces []FaceR
 			return nil, err
 		}
 		for _, id := range ids {
-			if err := add(id, face.TopoID, signature); err != nil {
+			if err := add(id, face.TopoID, signature, ""); err != nil {
 				return nil, err
 			}
 		}
 	}
 	for _, edge := range edges {
 		if edge.TopoID != "" {
-			if err := add(edge.TopoID, "", ""); err != nil {
+			if err := add(edge.TopoID, "", "", edge.Endpoint); err != nil {
 				return nil, err
 			}
+		} else if edge.Endpoint != "" {
+			return nil, fmt.Errorf("转换顶点需要源边拓扑标识")
 		} else {
 			// Coordinate-only legacy selections have no persistent source.
 			e, err := projectCurve(s.Plane, EdgeGroup{Start: edge.A, End: edge.B, CurveKind: "line"})
@@ -311,7 +337,7 @@ func convertSelection(s *Sketch, set topologySet, edges []EdgeRef, faces []FaceR
 		}
 	}
 	if len(pending) == 0 {
-		return nil, fmt.Errorf("没有新的可转换边线，请检查是否已转换")
+		return nil, fmt.Errorf("没有新的可转换边线或顶点，请检查是否已转换")
 	}
 	if len(pending) > 2048 {
 		return nil, fmt.Errorf("一次最多转换 2048 条边线")
@@ -337,7 +363,7 @@ func (d *Document) RebindProjection(s *Sketch, bodies []*Mesh, id string, source
 		return fmt.Errorf("请选择一个转换图元")
 	}
 	for _, e := range s.Entities {
-		if e.ID != id && e.Projection != nil && e.Projection.EdgeID == source {
+		if e.ID != id && e.Projection != nil && e.Projection.EdgeID == source && e.Projection.Endpoint == old.Projection.Endpoint {
 			return fmt.Errorf("源边已被同一草图中的其他图元引用")
 		}
 	}
@@ -349,7 +375,7 @@ func (d *Document) RebindProjection(s *Sketch, bodies []*Mesh, id string, source
 	if err != nil {
 		return err
 	}
-	e, err := reproject(s, old, edge, ProjectionRef{EdgeID: source, CurveKind: edge.CurveKind})
+	e, err := reproject(s, old, edge, ProjectionRef{EdgeID: source, CurveKind: edge.CurveKind, Endpoint: old.Projection.Endpoint, EndpointAxis: old.Projection.EndpointAxis})
 	if err != nil {
 		return err
 	}

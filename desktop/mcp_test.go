@@ -1358,6 +1358,52 @@ func TestMCPProjectedEdgesAndBatch(t *testing.T) {
 	}
 }
 
+func TestMCPFaceSketchProjectsVertexAndSnapsDrawing(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("create_primitive", obj{"kind": "box", "plane": "Front", "width": 40, "height": 25, "depth": 12})
+	top := c.mustTool("inspect", obj{"what": "faces", "normal": []float64{0, 0, 1}})["faces"].([]any)[0].(obj)
+	c.mustTool("sketch", obj{"action": "begin", "faceTopoId": top["topoId"]})
+	c.mustTool("sketch", obj{"action": "convert", "faceTopoId": top["topoId"]})
+	converted := s.State().Sketch
+	e := converted.Entities[0]
+	edge := e.Projection.EdgeID
+	c.mustTool("sketch", obj{"action": "convert", "edgeTopoId": edge, "edgeEndpoint": "start"})
+	sk := s.State().Sketch
+	vertex := sk.Entities[4]
+	if vertex.Kind != cad.EntityPoint || vertex.Projection.Endpoint != "start" || !vertex.Construction ||
+		(vertex.Pts[0].Dist(e.Pts[0]) > 1e-7 && vertex.Pts[0].Dist(e.Pts[1]) > 1e-7) {
+		t.Fatalf("source vertex was not projected along with its edge: %+v", vertex)
+	}
+	picked := cad.PointRef{Entity: vertex.ID, Point: 0}
+	a, b := vertex.Pts[0], e.Pts[0].Add(e.Pts[1]).Scale(0.5)
+	n, err := s.AddEntityEx(EntityInput{Kind: "line", Pts: []cad.Vec2{a, b}}, []RelationInput{
+		{Kind: "coincident", A: cad.PointRef{Entity: "__new__", Point: 0}, B: picked},
+		{Kind: "midpoint", A: cad.PointRef{Entity: "__new__", Point: 1}, Refs: []string{e.ID}},
+	})
+	if err != nil || len(n.Sketch.RedundantIDs) != 0 || len(n.Sketch.Constraints) != 2 {
+		t.Fatalf("line snap failed: %v, %+v", err, n.Sketch)
+	}
+	center := a.Add(cad.V2(5, 0))
+	n, err = s.AddEntityEx(EntityInput{Kind: "circle", Pts: []cad.Vec2{center}, Radius: 5}, []RelationInput{
+		{Kind: "pointOnCircle", A: picked, Refs: []string{"__new__"}},
+	})
+	if err != nil || len(n.Sketch.Constraints) != 3 || len(n.Sketch.RedundantIDs) != 0 ||
+		math.Abs(n.Sketch.Entities[len(n.Sketch.Entities)-1].Radius-5) > 1e-8 {
+		t.Fatalf("circle snap failed: %v, %+v", err, n.Sketch)
+	}
+	c.mustTool("sketch", obj{"action": "finish"})
+	path := filepath.Join(t.TempDir(), "face-projection.osd")
+	if err := s.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := newSolid().OpenPath(path)
+	if err != nil || opened.Sketches[1].Entities[4].Projection.Endpoint != "start" {
+		t.Fatalf("vertex projection did not survive reopening: %v", err)
+	}
+}
+
 func TestMCPComponentConfigurationsAndBOM(t *testing.T) {
 	s := newSolid()
 	c := referenceClient(t, s)
@@ -2377,6 +2423,271 @@ func TestMCPSketchRepairBatchAndTinyDimension(t *testing.T) {
 	if math.Abs(num(circle, "radius")-.000095) > 1e-10 {
 		t.Fatal("compact precision", circle)
 	}
+}
+
+func TestMCPSketchAxisRelationsAndArcDimensions(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	step := func(p obj) obj { return obj{"type": "sketch", "params": p} }
+	c.mustTool("build_part", obj{"ops": []obj{
+		step(obj{"action": "begin", "plane": "front"}),
+		step(obj{"action": "add_entities", "entities": []obj{
+			{"kind": "line", "a": []float64{40, 20}, "b": []float64{90, 26}},
+			{"kind": "line", "a": []float64{25, 50}, "b": []float64{33, 90}},
+			{"kind": "arc", "center": []float64{55, 75}, "start": []float64{65, 75}, "end": []float64{55, 65}, "cw": true},
+		}}),
+		step(obj{"action": "add_relation", "relation": obj{"kind": "horizontal", "refs": []string{"$1"}, "a": obj{"entity": "$1", "point": 0}}}),
+		step(obj{"action": "add_relation", "relation": obj{"kind": "vertical", "refs": []string{"$2"}}}),
+		step(obj{"action": "add_dimension", "dimension": obj{"kind": "diameter", "refs": []string{"$3"}, "value": 20}}),
+		step(obj{"action": "finish"}),
+	}})
+	sk := s.State().Sketches[0]
+	h, v, arc := sk.Entities[0].Pts, sk.Entities[1].Pts, sk.Entities[2]
+	if math.Abs(h[0].Y-23) > 1e-7 || math.Abs(h[1].Y-23) > 1e-7 ||
+		math.Abs(v[0].X-29) > 1e-7 || math.Abs(v[1].X-29) > 1e-7 {
+		t.Fatalf("line relations moved away from the original midpoints: %v %v", h, v)
+	}
+	c.mustTool("sketch", obj{"action": "edit", "sketchId": sk.ID})
+	c.mustTool("sketch", obj{"action": "add_dimension", "dimension": obj{
+		"kind": "arcLength", "refs": []string{arc.ID}, "value": 10 * math.Pi / 3,
+	}})
+	report := c.mustTool("inspect", obj{"what": "sketches"})
+	dims := report["sketches"].([]any)[0].(obj)["dimensions"].([]any)
+	if len(dims) != 2 || dims[0].(obj)["arcId"] != arc.ID || dims[1].(obj)["arcId"] != arc.ID ||
+		dims[1].(obj)["kind"] != "arcLength" || math.Abs(num(dims[1].(obj), "value")-10*math.Pi/3) > 1e-4 {
+		t.Fatalf("unexpected arc dimension report: %v", dims)
+	}
+}
+
+func TestMCPSketchPointSnapChecksSegmentAndSharesDragUndo(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("sketch", obj{"action": "begin", "plane": "front"})
+	lines := []obj{
+		{"kind": "line", "a": []float64{10, 20}, "b": []float64{30, 20}},
+		{"kind": "line", "a": []float64{38, -20}, "b": []float64{38, 120}},
+	}
+	c.mustTool("sketch", obj{"action": "add_entities", "entities": lines})
+	before := s.State().Sketch
+	source, target := before.Entities[0].ID, before.Entities[1].ID
+	relation := obj{"action": "add_relation", "relation": obj{
+		"kind": "pointOnLine", "refs": []string{target}, "a": obj{"entity": source, "point": 1}, "requireTouch": true,
+	}}
+	unchangedSketch(t, s, func() {
+		if _, bad, _ := c.callTool("sketch", relation); !bad {
+			t.Fatal("attached a point before reaching the segment")
+		}
+	})
+	s.BeginSketchDrag()
+	drop := cad.Vec2{X: 38, Y: 45}
+	if _, err := s.DragPoint(source, 1, drop); err != nil {
+		t.Fatal(err)
+	}
+	c.mustTool("sketch", relation)
+	c.mustTool("sketch", relation)
+	after := s.EndSketchDrag(true).Sketch
+	if len(after.Constraints) != 1 || after.Entities[0].Pts[1].Dist(drop) > 1e-8 ||
+		!reflect.DeepEqual(before.Entities[1].Pts, after.Entities[1].Pts) {
+		t.Fatalf("drop did not attach once with the target in place: %+v", after)
+	}
+	s.Undo()
+	undone := s.State().Sketch
+	if undone == nil || len(undone.Constraints) != 0 || !reflect.DeepEqual(undone.Entities[0].Pts, before.Entities[0].Pts) {
+		t.Fatal("undo did not restore both geometry and relation")
+	}
+	s.Redo()
+	if got := s.State().Sketch; got == nil || len(got.Constraints) != 1 || got.Entities[0].Pts[1].Dist(drop) > 1e-8 {
+		t.Fatal("redo did not restore the snapped point")
+	}
+
+	step := func(params obj) obj { return obj{"type": "sketch", "params": params} }
+	batch := func(y float64) []obj {
+		return []obj{
+			step(obj{"action": "begin", "plane": "front"}),
+			step(obj{"action": "add_entities", "entities": []obj{
+				{"kind": "line", "a": []float64{10, 20}, "b": []float64{38, y}}, lines[1],
+			}}),
+			step(obj{"action": "add_relation", "relation": obj{
+				"kind": "pointOnLine", "refs": []string{"$2"}, "a": obj{"entity": "$1", "point": 1}, "requireTouch": true,
+			}}),
+			step(obj{"action": "finish"}),
+		}
+	}
+	unchangedSketch(t, s, func() {
+		if _, bad, _ := c.callTool("build_part", obj{"newPart": true, "ops": batch(150)}); !bad {
+			t.Fatal("attached a point to the extension of a segment")
+		}
+	})
+	c.mustTool("build_part", obj{"newPart": true, "ops": batch(45)})
+	if got := s.State().Sketches[0]; len(got.Constraints) != 1 || got.Constraints[0].Kind != cad.PointOnLine {
+		t.Fatalf("batch did not attach point: %+v", got)
+	}
+}
+
+func TestMCPSketchConstrainedArcSnapKeepsTargetAndExistingDiagnostics(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	step := func(p obj) obj { return obj{"type": "sketch", "params": p} }
+	relation := func(kind string, refs ...string) obj {
+		return step(obj{"action": "add_relation", "relation": obj{"kind": kind, "refs": refs}})
+	}
+	c.mustTool("build_part", obj{"ops": []obj{
+		step(obj{"action": "begin", "plane": "front"}),
+		step(obj{"action": "add_entities", "entities": []obj{
+			{"kind": "arc", "center": []float64{0, 0}, "start": []float64{0, 120}, "end": []float64{0, -120}},
+			{"kind": "line", "a": []float64{-96, 10}, "b": []float64{-118, 10}},
+			{"kind": "line", "a": []float64{-96, -10}, "b": []float64{-118, -10}},
+			{"kind": "line", "a": []float64{0, 0}, "b": []float64{0, 48}, "construction": true},
+			{"kind": "line", "a": []float64{0, 0}, "b": []float64{0, -48}, "construction": true},
+		}}),
+		relation("fixed", "$1"),
+		step(obj{"action": "add_relation", "relation": obj{"kind": "fixed", "a": obj{"entity": "$2", "point": 0}}}),
+		step(obj{"action": "add_relation", "relation": obj{"kind": "fixed", "a": obj{"entity": "$3", "point": 0}}}),
+		relation("horizontal", "$2"),
+		relation("horizontal", "$3"),
+		relation("fixed", "$4"),
+		relation("fixed", "$5"),
+		relation("collinear", "$4", "$5"),
+		step(obj{"action": "finish"}),
+	}})
+	sk := s.State().Sketches[0]
+	c.mustTool("sketch", obj{"action": "edit", "sketchId": sk.ID})
+	before := s.State().Sketch
+	target := before.Entities[0]
+	for index, source := range before.Entities[1:3] {
+		snap := index == 0
+		y := source.Pts[0].Y
+		if snap {
+			s.BeginSketchDrag()
+			if _, err := s.DragPoint(source.ID, 1, cad.Vec2{X: -119.55, Y: y + 0.12}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		input := obj{
+			"kind": "pointOnCircle", "refs": []string{target.ID}, "a": obj{"entity": source.ID, "point": 1},
+			"requireTouch": snap, "snapTolerance": 0.8,
+		}
+		c.mustTool("sketch", obj{"action": "add_relation", "relation": input})
+		if snap {
+			s.EndSketchDrag(true)
+		}
+		after := s.State().Sketch
+		end := after.Entities[index+1].Pts[1]
+		if math.Abs(end.X+math.Sqrt(120*120-y*y)) > 1e-7 || math.Abs(end.Y-y) > 1e-7 ||
+			!reflect.DeepEqual(after.Entities[0].Pts, target.Pts) ||
+			!reflect.DeepEqual(after.RedundantIDs, before.RedundantIDs) || after.Dof != before.Dof-index-1 {
+			t.Fatalf("snap=%v: endpoint=%v, DOF=%d, redundant=%v", snap, end, after.Dof, after.RedundantIDs)
+		}
+		c.mustTool("sketch", obj{"action": "add_relation", "relation": input})
+		if len(s.State().Sketch.Constraints) != len(before.Constraints)+index+1 {
+			t.Fatal("repeated arc attachment added redundant relations")
+		}
+	}
+}
+
+func TestMCPSketchArcTrimPreservesEndsAndRemovesDuplicateRemainder(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	step := func(p obj) obj { return obj{"type": "sketch", "params": p} }
+	outerX, cutX := -math.Sqrt(120*120-48*48), -math.Sqrt(120*120-10*10)
+	linesAndArcs := []obj{
+		{"kind": "arc", "center": []float64{0, 0}, "start": []float64{outerX, 48}, "end": []float64{outerX, -48}},
+		{"kind": "line", "a": []float64{outerX, 48}, "b": []float64{0, 48}},
+		{"kind": "line", "a": []float64{outerX, -48}, "b": []float64{0, -48}},
+		{"kind": "line", "a": []float64{cutX, 10}, "b": []float64{-96, 10}},
+		{"kind": "line", "a": []float64{cutX, -10}, "b": []float64{-96, -10}},
+		{"kind": "arc", "center": []float64{0, 0}, "start": []float64{cutX, -10}, "end": []float64{outerX, -48}},
+	}
+	ops := []obj{
+		step(obj{"action": "begin", "plane": "front"}),
+		step(obj{"action": "add_entities", "entities": linesAndArcs}),
+		step(obj{"action": "add_dimension", "dimension": obj{"kind": "radius", "refs": []string{"$1"}, "value": 120}}),
+	}
+	for i, id := range []string{"$2", "$3"} {
+		ops = append(ops, step(obj{"action": "add_relation", "relation": obj{
+			"kind": "coincident", "refs": []string{id, "$1"},
+			"a": obj{"entity": id, "point": 0}, "b": obj{"entity": "$1", "point": i + 1},
+		}}))
+	}
+	for _, id := range []string{"$4", "$5"} {
+		ops = append(ops, step(obj{"action": "add_relation", "relation": obj{
+			"kind": "pointOnCircle", "refs": []string{"$1"}, "a": obj{"entity": id, "point": 0},
+		}}))
+	}
+	finish := step(obj{"action": "finish"})
+	c.mustTool("build_part", obj{"ops": append(slices.Clone(ops), finish)})
+	before := s.State().Sketches[0]
+	c.mustTool("sketch", obj{"action": "edit", "sketchId": before.ID})
+	stroke := obj{"action": "trim", "trail": [][]float64{{-124, 0}, {-116, 0}}}
+	c.mustTool("sketch", stroke)
+	after := s.State().Sketch
+	if len(after.Entities) != len(linesAndArcs) || after.Entities[5].ID == before.Entities[5].ID {
+		t.Fatalf("duplicate arc remained after trim: %+v", after.Entities)
+	}
+	if after.Entities[0].Pts[2].Dist(cad.V2(cutX, 10)) > 1e-7 ||
+		after.Entities[5].Pts[1].Dist(cad.V2(cutX, -10)) > 1e-7 ||
+		after.Constraints[2].B.Entity != after.Entities[5].ID || after.Constraints[0].Value != 120 {
+		t.Fatalf("trim lost the cut, original end relation, or radius: %+v", after)
+	}
+	for i, keep := range []cad.PointRef{{Entity: after.Entities[0].ID, Point: 2}, {Entity: after.Entities[5].ID, Point: 1}} {
+		join := after.Constraints[3+i]
+		if join.ID != before.Constraints[3+i].ID || join.Kind != cad.Coincident || join.B != keep {
+			t.Fatalf("contact at the cut was not reused for coincidence: %+v", join)
+		}
+		unchangedSketch(t, s, func() {
+			c.mustTool("sketch", obj{"action": "add_relation", "relation": obj{"kind": "coincident", "a": join.B, "b": join.A}})
+		})
+	}
+	unchangedSketch(t, s, func() {
+		if _, bad, msg := c.callTool("sketch", stroke); !bad {
+			t.Fatal("reported a second cut through the gap", msg)
+		}
+	})
+	s.Undo()
+	if got := s.State().Sketch; !reflect.DeepEqual(got.Entities, before.Entities) {
+		t.Fatal("one undo did not restore the original arcs")
+	}
+	s.Redo()
+	if got := s.State().Sketch; !reflect.DeepEqual(got.Entities, after.Entities) {
+		t.Fatal("redo did not restore the cut")
+	}
+
+	click := step(obj{"action": "trim", "entityId": "$1", "point": []float64{-120, 0}})
+	c.mustTool("build_part", obj{"newPart": true, "ops": append(slices.Clone(ops), click, finish)})
+	batched := s.State().Sketches[0]
+	if len(batched.Entities) != len(linesAndArcs) || batched.Entities[0].Pts[2].Dist(cad.V2(cutX, 10)) > 1e-7 {
+		t.Fatal("batched click did not remove the selected arc span")
+	}
+}
+
+func TestMCPSketchTrimRejectsCutRestoredBySolver(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	step := func(p obj) obj { return obj{"type": "sketch", "params": p} }
+	c.mustTool("build_part", obj{"ops": []obj{
+		step(obj{"action": "begin", "plane": "front"}),
+		step(obj{"action": "add_entities", "entities": []obj{
+			{"kind": "line", "a": []float64{0, 0}, "b": []float64{20, 0}},
+			{"kind": "line", "a": []float64{10, -5}, "b": []float64{10, 5}},
+		}}),
+		step(obj{"action": "add_relation", "relation": obj{"kind": "fixed", "a": obj{"entity": "$1", "point": 0}}}),
+		step(obj{"action": "add_dimension", "dimension": obj{"kind": "distance", "dir": "horizontal", "value": 20,
+			"a": obj{"entity": "$1", "point": 0}, "b": obj{"entity": "$1", "point": 1}}}),
+		step(obj{"action": "finish"}),
+	}})
+	sk := s.State().Sketches[0]
+	c.mustTool("sketch", obj{"action": "edit", "sketchId": sk.ID})
+	unchangedSketch(t, s, func() {
+		if _, bad, msg := c.callTool("sketch", obj{"action": "trim", "entityId": sk.Entities[0].ID,
+			"point": []float64{16, 0}}); !bad || !strings.Contains(msg, "切口") {
+			t.Fatal("reported success despite restoring the old endpoint", msg)
+		}
+	})
 }
 
 func TestMCPDistanceRepairRetainsParallelism(t *testing.T) {
@@ -4240,5 +4551,93 @@ func TestMCPGuardAgainstStaleRepair(t *testing.T) {
 	undone := c.mustTool("workspace", map[string]any{"action": "undo", "docId": id, "ifRevision": boss["revision"]})
 	if num(undone, "volume") != num(base, "volume") || num(undone, "revision") <= num(boss, "revision") {
 		t.Fatalf("undo: %v", undone)
+	}
+}
+
+func TestMCPExtrudeSelectedContours(t *testing.T) {
+	type obj = map[string]any
+	t.Setenv("OPEN_SOLID_MCP_ADDR", "127.0.0.1:0")
+	svc := newSolid()
+	srv, stop := startMCPServer(svc)
+	defer stop()
+	c := newMCPTestClient(t, srv.Addr())
+	result := c.mustTool("build_part", obj{"newPart": true, "ops": []obj{
+		{"type": "primitive", "params": obj{"kind": "box", "plane": "top", "width": 40, "height": 40, "depth": 5}},
+		{"type": "feature", "params": obj{"kind": "extrude", "op": "cut", "plane": "top", "depth": 7, "offset": -1,
+			"profile": obj{"kind": "circle", "radius": 10}, "holes": []obj{{"kind": "circle", "radius": 4}}, "contourIds": []string{"inner"}}},
+	}})
+	vol := num(result["summary"].(obj), "volume")
+	if math.Abs(vol-(8000-80*math.Pi)) > 4 {
+		t.Fatalf("inner cut volume %v", vol)
+	}
+	data := c.mustTool("inspect", obj{"what": "sketches"})
+	raw, _ := json.Marshal(data)
+	if !bytes.Contains(raw, []byte(`"contours"`)) || bytes.Contains(raw, []byte(`"outer"`)) {
+		t.Fatalf("invalid contour summary %s", raw)
+	}
+
+	features := c.mustTool("inspect", obj{"what": "features"})["features"].([]any)
+	id := str(features[1].(obj), "id")
+	input, err := svc.GetFeature(id)
+	if err != nil || len(input.ContourIDs) != 1 {
+		t.Fatal("lost inner selection", err)
+	}
+	var ring string
+	for _, row := range data["sketches"].([]any) {
+		sk := row.(obj)
+		if str(sk, "id") != input.SketchID {
+			continue
+		}
+		for _, cell := range sk["contours"].([]any) {
+			if num(cell.(obj), "depth") == 0 {
+				ring = str(cell.(obj), "id")
+			}
+		}
+	}
+	input.EditID = id
+	input.ContourIDs = []string{ring}
+	preview, err := svc.PreviewFeature(input)
+	if err != nil || preview.Error != "" || len(preview.Bodies) == 0 {
+		t.Fatal("ring preview failed", err, preview.Error)
+	}
+	if got := num(c.mustTool("inspect", obj{"what": "summary"}), "volume"); math.Abs(got-vol) > 0.1 {
+		t.Fatal("preview mutated part")
+	}
+	updated, err := svc.UpdateFeature(id, input)
+	if err != nil || math.Abs(updated.Volume-(8000-420*math.Pi)) > 5 {
+		t.Fatalf("ring cut volume %v: %v", updated.Volume, err)
+	}
+	if math.Abs(svc.Undo().Volume-vol) > 0.1 || math.Abs(svc.Redo().Volume-updated.Volume) > 0.1 {
+		t.Fatal("contour edit history mismatch")
+	}
+}
+
+func TestMCPCompoundLineSnap(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	client := referenceClient(t, s)
+	client.mustTool("sketch", obj{"action": "begin", "plane": "Front"})
+	target := obj{"kind": "line", "pts": []obj{{"x": 40, "y": -10}, {"x": 40, "y": 70}}}
+	axis := obj{"kind": "horizontal", "refs": []string{"__new__"}}
+	line := obj{"kind": "line", "pts": []obj{{"x": 0, "y": 0}, {"x": 40, "y": 0}}, "inferred": []obj{
+		axis, {"kind": "pointOnLine", "refs": []string{"$1"}, "a": obj{"entity": "__new__", "point": 1}}, axis,
+		{"kind": "fixed", "a": obj{"entity": "__new__"}},
+	}}
+	client.mustTool("sketch", obj{"action": "add_entities", "entities": []obj{target, line}})
+	sk := s.State().Sketch
+	if len(sk.Constraints) != 3 || len(sk.RedundantIDs) != 0 || !sk.Solved {
+		t.Fatalf("compound snap failed %+v", sk)
+	}
+	id := sk.Entities[1].ID
+	for _, rel := range []obj{
+		{"kind": "horizontal", "refs": []string{id}},
+		{"kind": "horizontal", "a": obj{"entity": id, "point": 1}, "b": obj{"entity": id}},
+		{"kind": "pointOnLine", "refs": []string{sk.Entities[0].ID}, "a": obj{"entity": id, "point": 1}},
+	} {
+		unchangedSketch(t, s, func() { client.mustTool("sketch", obj{"action": "add_relation", "relation": rel}) })
+	}
+	info := client.mustTool("inspect", obj{"what": "sketches"})["sketches"].([]any)[0].(obj)
+	if len(info["inferredIds"].([]any)) != 3 {
+		t.Fatal(info)
 	}
 }

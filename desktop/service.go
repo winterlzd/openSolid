@@ -54,11 +54,13 @@ type EntityInput struct {
 
 // RelationInput adds a geometric relation between sketch items.
 type RelationInput struct {
-	Kind   string         `json:"kind"`
-	Refs   []string       `json:"refs"`
-	A      cad.PointRef   `json:"a"`
-	B      cad.PointRef   `json:"b"`
-	Points []cad.PointRef `json:"points,omitempty"`
+	Kind          string         `json:"kind"`
+	Refs          []string       `json:"refs"`
+	A             cad.PointRef   `json:"a"`
+	B             cad.PointRef   `json:"b"`
+	Points        []cad.PointRef `json:"points,omitempty"`
+	RequireTouch  bool           `json:"requireTouch,omitempty"`
+	SnapTolerance float64        `json:"snapTolerance,omitempty"`
 }
 
 // DimensionInput adds a driving or driven reference dimension.
@@ -91,6 +93,7 @@ type FeatureInput struct {
 	EndCondition     string               `json:"endCondition,omitempty"`
 	Thin             bool                 `json:"thin,omitempty"`
 	ThinType         string               `json:"thinType,omitempty"`
+	ContourIDs       []string             `json:"contourIds,omitempty"`
 	ThinThickness    float64              `json:"thinThickness,omitempty"`
 	DraftOutward     bool                 `json:"draftOutward,omitempty"`
 	Angle            float64              `json:"angle"`
@@ -242,6 +245,7 @@ type SketchView struct {
 	ConflictingIDs []string           `json:"conflictingIds,omitempty"`
 	RedundantIDs   []string           `json:"redundantIds,omitempty"`
 	EntityStates   map[string]string  `json:"entityStates,omitempty"`
+	Contours       []cad.ProfileCell  `json:"contours,omitempty"`
 	RegionTris     []float64          `json:"regionTris,omitempty"`
 	Message        string             `json:"message"`
 	// port-sketch3d: Dynamic Mirror & Sketch Block instances
@@ -470,6 +474,7 @@ type sketchSession struct {
 }
 
 type dragSession struct {
+	point      cad.PointRef
 	sketchID   string
 	beforeJSON string
 	moved      bool
@@ -1669,12 +1674,8 @@ func (s *Solid) AddEntityEx(in EntityInput, rels []RelationInput) (Snapshot, err
 		return snap, err
 	}
 	sk.Entities = append(sk.Entities, e)
-	for _, r := range rels {
-		kind := cad.ConstraintKind(r.Kind)
-		if !knownRelation(kind) {
-			continue
-		}
-		sk.Constraints = append(sk.Constraints, buildRelationConstraint(t.partDoc, e.ID, r))
+	if len(rels) > 0 {
+		attachSketchInferences(t.partDoc, sk, e.ID, rels)
 	}
 	// port-sketch3d: Dynamic Mirror auto-mirrors newly created entity across active mirror axis
 	if sk.DynamicMirrorAxisID != "" {
@@ -2165,18 +2166,16 @@ func (s *Solid) PowerTrim(trail []cad.Vec2) (Snapshot, error) {
 		if len(trail) < 2 {
 			return "", fmt.Errorf("剪裁轨迹至少需要两点")
 		}
-		n := cad.PowerTrim(sk, trail, doc.NewID)
-		return fmt.Sprintf("已剪裁 %d 段几何", n), nil
+		n, err := trimSketchGeometry(sk, doc.NewID, trail, "", cad.Vec2{})
+		return fmt.Sprintf("已剪裁 %d 段几何", n), err
 	})
 }
 
 // TrimEntityAt trims a single entity at clickPt.
 func (s *Solid) TrimEntityAt(entityID string, clickPt cad.Vec2) (Snapshot, error) {
 	return s.mutateActiveSketch("剪裁实体", func(doc *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
-		if !cad.TrimEntityAt(sk, entityID, clickPt, doc.NewID) {
-			return "", fmt.Errorf("未能剪裁所选实体")
-		}
-		return "已剪裁实体", nil
+		_, err := trimSketchGeometry(sk, doc.NewID, nil, entityID, clickPt)
+		return "已剪裁 1 段几何", err
 	})
 }
 
@@ -2417,21 +2416,20 @@ func (s *Solid) AddRelation(in RelationInput) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("不支持的几何关系")
 	}
-	trial, seq := sk.Clone(), cad.Document{NextID: t.partDoc.NextID}
+	seq := cad.Document{NextID: t.partDoc.NextID}
 	c := buildRelationConstraint(&seq, "", in)
-	trial.Constraints = append(trial.Constraints, c)
-	res := cad.Solve(trial, cad.SolveOptions{})
-	if !res.Solved {
+	trial, res, existing, err := trialSketchRelation(sk, c, in)
+	if err != nil || trial == nil {
 		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("该关系与现有约束冲突，%s", res.Message)
-	}
-	if err := sk.CheckCornerProfile(trial); err != nil {
-		snap := s.snapshot(true)
+		snap.Created = existing
 		s.mu.Unlock()
 		return snap, err
 	}
-	t.pushUndo("添加" + relationLabel(kind) + "关系")
+	if drag := t.dragSession; in.RequireTouch && drag != nil && drag.sketchID == sk.ID && drag.point == c.A {
+		drag.moved = true
+	} else {
+		t.pushUndo("添加" + relationLabel(kind) + "关系")
+	}
 	*sk, t.partDoc.NextID, t.created = *trial, seq.NextID, c.ID
 	t.solve = res
 	t.syncDirty()
@@ -2838,6 +2836,9 @@ func (s *Solid) dragSketch(id string, options cad.SolveOptions) (Snapshot, error
 		return s.snapshot(true), nil
 	}
 	dragging := t.dragSession != nil && t.dragSession.sketchID == sk.ID
+	if dragging && options.Drag != nil {
+		t.dragSession.point = *options.Drag
+	}
 	options.SkipDiagnostics = dragging
 	trial := sk.Clone()
 	result := cad.Solve(trial, options)
@@ -3057,6 +3058,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		Both:             in.Both,
 		Thin:             in.Thin,
 		ThinType:         in.ThinType,
+		ContourIDs:       append([]string(nil), in.ContourIDs...),
 		ThinThickness:    in.ThinThickness,
 		Angle:            in.Angle,
 		Angle2:           in.Angle2,
@@ -3146,6 +3148,9 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		f = &cad.Feature{ID: id, Kind: cad.FeatSheet, Op: "boss", Sheet: in.Sheet.Copy()}
 		f.Sheet.NormalizeBendRules()
 	case cad.FeatExtrude:
+		if f.Thin && len(f.ContourIDs) > 0 {
+			return nil, fmt.Errorf("薄壁特征不能选择封闭区域")
+		}
 		if in.SketchID == "" {
 			return nil, fmt.Errorf("请选择草图")
 		}
@@ -4370,6 +4375,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		EndCondition:     endCond,
 		Thin:             f.Thin,
 		ThinType:         f.ThinType,
+		ContourIDs:       append([]string(nil), f.ContourIDs...),
 		ThinThickness:    f.ThinThickness,
 		Angle:            f.Angle,
 		Angle2:           f.Angle2,
@@ -4451,7 +4457,8 @@ func buildSketchView(sk *cad.Sketch, solve cad.SolveResult, consumed, visible bo
 		}
 	}
 	var regionTris []float64
-	if contours, err := sk.Contours(); err == nil {
+	cells, contours := sk.DisplayContours()
+	if len(contours) > 0 {
 		for _, c := range contours {
 			for _, t := range c.Triangles {
 				regionTris = append(regionTris, t[0].X, t[0].Y, t[1].X, t[1].Y, t[2].X, t[2].Y)
@@ -4491,6 +4498,7 @@ func buildSketchView(sk *cad.Sketch, solve cad.SolveResult, consumed, visible bo
 		ConflictingIDs:      append([]string{}, solve.Conflicting...),
 		RedundantIDs:        append([]string{}, solve.Redundant...),
 		EntityStates:        entityStates,
+		Contours:            cells,
 		RegionTris:          regionTris,
 		Message:             solve.Message,
 		DynamicMirrorAxisID: sk.DynamicMirrorAxisID, // port-sketch3d

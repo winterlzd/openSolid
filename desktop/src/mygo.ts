@@ -509,6 +509,7 @@ export interface ConfigurationInfo {
  * that the solver must satisfy; driven ("reference") dimensions only measure.
  */
 export interface Constraint {
+  inferred?: boolean;
   id: string;
   kind: ConstraintKind;
   a: PointRef;
@@ -1392,6 +1393,7 @@ export interface EdgeGroupView {
 
 /** EdgeRef names a model edge by its persistent TopoID and geometric endpoints. */
 export interface EdgeRef {
+  endpoint?: string;
   curveKind?: string;
   topoId?: TopoID;
   a: Vec3;
@@ -1642,6 +1644,7 @@ export interface Feature {
   both: boolean;
   thin?: boolean;
   thinType?: string;
+  contourIds?: string[];
   thinThickness?: number;
   angle: number;
   angle2?: number;
@@ -1756,6 +1759,7 @@ export interface FeatureInput {
   endCondition?: string;
   thin?: boolean;
   thinType?: string;
+  contourIds?: string[];
   thinThickness?: number;
   draftOutward?: boolean;
   angle: number;
@@ -2470,6 +2474,17 @@ export interface Pose {
   rot: Quat;
 }
 
+/**
+ * ProfileCell occupies a loop minus its direct children, including odd-depth
+ * islands that would normally be holes. Outer stays in local sketch coordinates.
+ */
+export interface ProfileCell {
+  id: string;
+  depth: number;
+  area: number;
+  outer: Vec2[];
+}
+
 /** ProfileIssue 描述单条可定位的草图轮廓问题，不含点列，仅保留精简元数据与二维锚点。 */
 export interface ProfileIssue {
   kind: ProfileIssueKind;
@@ -2537,6 +2552,8 @@ export interface ProjectedViewResult {
  * than silently reusing the old, now incomplete set of projected edges.
  */
 export interface ProjectionRef {
+  endpoint?: string;
+  endpointAxis?: Vec3;
   edgeTopoId: TopoID;
   curveKind: string;
   faceTopoId?: TopoID;
@@ -2697,6 +2714,8 @@ export interface RelationInput {
   a: PointRef;
   b: PointRef;
   points?: PointRef[];
+  requireTouch?: boolean;
+  snapTolerance?: number;
 }
 
 /** ReplaceComponentInput specifies how to replace an existing assembly component's source part. */
@@ -2999,6 +3018,7 @@ export interface SketchView {
   conflictingIds?: string[];
   redundantIds?: string[];
   entityStates?: Record<string, string>;
+  contours?: ProfileCell[];
   regionTris?: number[];
   message: string;
   /** port-sketch3d: Dynamic Mirror & Sketch Block instances */

@@ -1,0 +1,239 @@
+package main
+
+import (
+	"fmt"
+	"math"
+	"slices"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+)
+
+const sketchContactTolerance = 1e-7
+
+func attachSketchInferences(doc *cad.Document, sk *cad.Sketch, entityID string, rels []RelationInput) {
+	ordered := slices.Clone(rels)
+	positional := func(r RelationInput) bool {
+		switch cad.ConstraintKind(r.Kind) {
+		case cad.Coincident, cad.Midpoint, cad.PointOnLine, cad.PointOnCircle, cad.Fixed:
+			return true
+		}
+		return false
+	}
+	slices.SortStableFunc(ordered, func(a, b RelationInput) int {
+		if positional(a) == positional(b) {
+			return 0
+		}
+		if positional(a) {
+			return -1
+		}
+		return 1
+	})
+	state := cad.Solve(sk, cad.SolveOptions{})
+	for _, r := range ordered {
+		if !knownRelation(cad.ConstraintKind(r.Kind)) {
+			continue
+		}
+		seq := cad.Document{NextID: doc.NextID}
+		trial := sk.Clone()
+		candidate := buildRelationConstraint(&seq, entityID, r)
+		candidate.Inferred = true
+		if matchingRelation(sk, candidate) != "" {
+			continue
+		}
+		trial.Constraints = append(trial.Constraints, candidate)
+		result := cad.Solve(trial, cad.SolveOptions{})
+		if result.Solved && result.DOF < state.DOF && len(result.Redundant) <= len(state.Redundant) {
+			*sk, state, doc.NextID = *trial, result, seq.NextID
+		}
+	}
+}
+
+// trialSketchRelation leaves the existing sketch intact on a failed or redundant
+// attachment. During a snap, the picked geometry serves as the fixed target.
+func trialSketchRelation(sk *cad.Sketch, c *cad.Constraint, in RelationInput) (*cad.Sketch, cad.SolveResult, string, error) {
+	var empty cad.SolveResult
+	if c.Kind == cad.Coincident && c.A == c.B {
+		return nil, empty, "", fmt.Errorf("请选择两个不同的草图点")
+	}
+	contact := c.Kind == cad.PointOnLine || c.Kind == cad.PointOnCircle
+	if existing := matchingRelation(sk, c); existing != "" && !in.RequireTouch {
+		return nil, empty, existing, nil
+	}
+	before := cad.Solve(sk.Clone(), cad.SolveOptions{})
+	trial := sk.Clone()
+	if c.Kind == cad.Coincident {
+		trial.Constraints = slices.DeleteFunc(trial.Constraints, func(existing *cad.Constraint) bool {
+			return pointSupportImpliedByJoin(sk, existing, c.A, c.B) || pointSupportImpliedByJoin(sk, existing, c.B, c.A)
+		})
+	}
+	c.Inferred = in.RequireTouch
+	trial.Constraints = append(trial.Constraints, c)
+	keepTarget := in.RequireTouch || contact && c.A.Entity != "" && len(c.Refs) == 1 && before.EntityStates[c.Refs[0]] == "fully"
+	options := cad.SolveOptions{}
+	if keepTarget {
+		if math.IsNaN(in.SnapTolerance) || math.IsInf(in.SnapTolerance, 0) || in.SnapTolerance < 0 {
+			return nil, empty, "", fmt.Errorf("吸附公差无效")
+		}
+		point, target, err := sketchContactTargets(trial, c)
+		if err != nil {
+			return nil, empty, "", err
+		}
+		tolerance := math.Max(sketchContactTolerance, in.SnapTolerance)
+		if in.RequireTouch && sketchContactDistance(point, target) > tolerance {
+			return nil, empty, "", fmt.Errorf("端点未落在目标线段或曲线附近")
+		}
+		for _, existing := range sk.Constraints {
+			if existing.A == c.A && len(existing.Refs) == 1 && existing.Refs[0] == target.ID &&
+				(existing.Kind == c.Kind || existing.Kind == cad.Midpoint) {
+				return nil, empty, existing.ID, nil
+			}
+		}
+		trial.Constraints = append(trial.Constraints, &cad.Constraint{Kind: cad.Fixed, Refs: c.Refs})
+		solved := cad.Solve(trial, cad.SolveOptions{SkipDiagnostics: true})
+		trial.Constraints = trial.Constraints[:len(trial.Constraints)-1]
+		finalPoint := trial.Entity(c.A.Entity).Pts[c.A.Point]
+		if !solved.Solved || in.RequireTouch && (finalPoint.Dist(point) > tolerance || sketchContactDistance(finalPoint, target) > sketchContactTolerance) {
+			return nil, empty, "", fmt.Errorf("现有约束使端点无法落在目标上")
+		}
+		options.Tolerance = 1e-8
+	}
+	res := cad.Solve(trial, options)
+	if !res.Solved {
+		return nil, empty, "", fmt.Errorf("该关系与现有约束冲突，%s", res.Message)
+	}
+	if before.Solved {
+		// An implied relation adds no independent equation. In particular, do
+		// not replace a pair of existing constraints with a weaker single one.
+		if res.DOF >= before.DOF && (contact || c.Kind == cad.Coincident || len(res.Redundant) > len(before.Redundant)) {
+			return nil, empty, "", nil
+		}
+		// A stronger manual relation may subsume a snap (midpoint vs point-on-line,
+		// collinear vs parallel). Only remove a whole inferred relation if doing so
+		// leaves the solved degrees of freedom unchanged and reduces redundancy.
+		if !c.Inferred && len(res.Redundant) > len(before.Redundant) {
+			for i := len(trial.Constraints) - 2; i >= 0 && len(res.Redundant) > len(before.Redundant); i-- {
+				old := trial.Constraints[i]
+				if !old.Inferred || old.IsDimension() || old.Kind == cad.Fixed {
+					continue
+				}
+				reduced := trial.Clone()
+				reduced.Constraints = slices.Delete(reduced.Constraints, i, i+1)
+				check := cad.Solve(reduced, cad.SolveOptions{})
+				if check.Solved && check.DOF == res.DOF && len(check.Redundant) < len(res.Redundant) {
+					trial, res = reduced, check
+				}
+			}
+		}
+		if len(res.Redundant) > len(before.Redundant) {
+			return nil, empty, "", fmt.Errorf("该关系会使草图增加冗余约束")
+		}
+	}
+	if err := sk.CheckCornerProfile(trial); err != nil {
+		return nil, empty, "", err
+	}
+	return trial, res, "", nil
+}
+
+func pointSupportImpliedByJoin(sk *cad.Sketch, rel *cad.Constraint, point, endpoint cad.PointRef) bool {
+	if rel.A != point || len(rel.Refs) != 1 {
+		return false
+	}
+	target := sk.Entity(endpoint.Entity)
+	if target == nil {
+		return false
+	}
+	if rel.Kind == cad.PointOnLine {
+		return rel.Refs[0] == target.ID && (target.Kind == cad.EntityLine || target.Kind == cad.EntityCenterline) &&
+			(endpoint.Point == 0 || endpoint.Point == 1)
+	}
+	if rel.Kind != cad.PointOnCircle || target.Kind != cad.EntityArc || (endpoint.Point != 1 && endpoint.Point != 2) {
+		return false
+	}
+	if rel.Refs[0] == target.ID {
+		return true
+	}
+	for _, c := range sk.Constraints {
+		if c.Kind == cad.Coradial && len(c.Refs) == 2 && slices.Contains(c.Refs, target.ID) && slices.Contains(c.Refs, rel.Refs[0]) {
+			return true
+		}
+	}
+	return false
+}
+
+func sketchContactTargets(sk *cad.Sketch, c *cad.Constraint) (cad.Vec2, *cad.Entity, error) {
+	if len(c.Refs) == 1 && c.A.Entity != c.Refs[0] {
+		source, target := sk.Entity(c.A.Entity), sk.Entity(c.Refs[0])
+		if source != nil && c.A.Point >= 0 && c.A.Point < len(source.Pts) && target != nil {
+			line := c.Kind == cad.PointOnLine && (target.Kind == cad.EntityLine || target.Kind == cad.EntityCenterline) &&
+				len(target.Pts) == 2 && target.Pts[0].Dist(target.Pts[1]) > sketchContactTolerance
+			curve := c.Kind == cad.PointOnCircle && (target.Kind == cad.EntityCircle || target.Kind == cad.EntityArc) &&
+				len(target.Pts) > 0 && (target.Kind != cad.EntityArc || len(target.Pts) >= 3) && target.RadiusAt() > sketchContactTolerance
+			if line || curve {
+				return source.Pts[c.A.Point], target, nil
+			}
+		}
+	}
+	return cad.Vec2{}, nil, fmt.Errorf("请选择有效的草图点和另一条直线、圆或圆弧")
+}
+
+func sketchContactDistance(point cad.Vec2, target *cad.Entity) float64 {
+	offset := point.Sub(target.Pts[0])
+	switch target.Kind {
+	case cad.EntityLine, cad.EntityCenterline:
+		axis := target.Pts[1].Sub(target.Pts[0])
+		fraction := math.Max(0, math.Min(1, offset.Dot(axis)/axis.Dot(axis)))
+		return offset.Sub(axis.Scale(fraction)).Len()
+	case cad.EntityArc:
+		start, end := target.ArcAngles()
+		delta := offset.Angle() - start
+		if end < start {
+			delta = -delta
+		}
+		delta = math.Mod(delta+4*math.Pi, 2*math.Pi)
+		if delta > math.Abs(end-start) {
+			return math.Min(point.Dist(target.Pts[1]), point.Dist(target.Pts[2]))
+		}
+	}
+	return math.Abs(offset.Len() - target.RadiusAt())
+}
+
+// Match the solver's operands, not incidental selection metadata. The
+// toolbar sends a whole line, while inference sends its two endpoints.
+func matchingRelation(sk *cad.Sketch, candidate *cad.Constraint) string {
+	axis := func(c *cad.Constraint) (cad.PointRef, cad.PointRef) {
+		if len(c.Refs) == 1 {
+			id := c.Refs[0]
+			if e := sk.Entity(id); e != nil && (e.Kind == cad.EntityLine || e.Kind == cad.EntityCenterline) &&
+				c.B.Entity == "" && (c.A.Entity == "" || c.A == (cad.PointRef{Entity: id})) {
+				return cad.PointRef{Entity: id}, cad.PointRef{Entity: id, Point: 1}
+			}
+		}
+		return c.A, c.B
+	}
+	samePair := func(a, b, x, y cad.PointRef) bool { return a == x && b == y || a == y && b == x }
+	for _, old := range sk.Constraints {
+		if old.Kind != candidate.Kind {
+			continue
+		}
+		same := false
+		switch candidate.Kind {
+		case cad.Horizontal, cad.Vertical:
+			a, b := axis(old)
+			x, y := axis(candidate)
+			same = samePair(a, b, x, y) && (a.Entity != "" || b.Entity != "" || slices.Equal(old.Refs, candidate.Refs))
+		case cad.Coincident:
+			same = samePair(old.A, old.B, candidate.A, candidate.B)
+		case cad.PointOnCircle, cad.PointOnLine, cad.Midpoint:
+			same = old.A == candidate.A && slices.Equal(old.Refs, candidate.Refs)
+		case cad.Parallel, cad.Perpendicular, cad.Tangent, cad.Colinear, cad.Concentric, cad.Coradial, cad.Equal, cad.EqualRadius:
+			a, b := old.Refs, candidate.Refs
+			same = len(a) == 2 && len(b) == 2 && (a[0] == b[0] && a[1] == b[1] || a[0] == b[1] && a[1] == b[0])
+		default:
+			same = old.A == candidate.A && old.B == candidate.B && slices.Equal(old.Refs, candidate.Refs)
+		}
+		if same {
+			return old.ID
+		}
+	}
+	return ""
+}

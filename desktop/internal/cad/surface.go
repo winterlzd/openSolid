@@ -90,6 +90,9 @@ func (b *BuildResult) SurfaceDisplay(id string) *Tessellation {
 }
 
 func (f *Feature) validateFeatureOptions() error {
+	if len(f.ContourIDs) > 0 && (f.Kind != FeatExtrude || f.Thin) {
+		return fmt.Errorf("封闭区域选择仅适用于非薄壁拉伸或切除")
+	}
 	if f.Kind == FeatPipe {
 		return f.validatePipe()
 	}

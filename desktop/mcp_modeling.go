@@ -221,6 +221,7 @@ type mcpFeatureArgs struct {
 	Through          bool                 `json:"through,omitempty"`
 	Thin             bool                 `json:"thin,omitempty"`
 	ThinType         string               `json:"thinType,omitempty"`
+	ContourIDs       []string             `json:"contourIds,omitempty"`
 	ThinThickness    float64              `json:"thinThickness,omitempty"`
 	Draft            float64              `json:"draft,omitempty"`
 	Draft2           float64              `json:"draft2,omitempty"`
@@ -2103,6 +2104,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		Through:          args.Through,
 		Thin:             args.Thin,
 		ThinType:         args.ThinType,
+		ContourIDs:       append([]string(nil), args.ContourIDs...),
 		ThinThickness:    args.ThinThickness,
 		Draft:            args.Draft,
 		Draft2:           args.Draft2,
@@ -2232,6 +2234,28 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			return "", err
 		}
 		in.SketchID = skID
+		if args.ContourIDs != nil {
+			if kind != cad.FeatExtrude || len(args.ContourIDs) == 0 {
+				return "", fmt.Errorf("请选择拉伸区域")
+			}
+			in.ContourIDs = nil
+			for _, id := range args.ContourIDs {
+				if id != "inner" && id != "outer" {
+					in.ContourIDs = append(in.ContourIDs, id)
+					continue
+				}
+				found := false
+				for _, c := range doc.Sketch(skID).ProfileCells() {
+					if (id == "inner" && c.Depth == 1) || (id == "outer" && c.Depth == 0) {
+						found = true
+						in.ContourIDs = append(in.ContourIDs, c.ID)
+					}
+				}
+				if !found {
+					return "", fmt.Errorf("找不到所选区域 %s", id)
+				}
+			}
+		}
 		// Also infer inward cut direction when using an existing sketch mounted on a solid face.
 		if args.Reverse == nil && op == "cut" && !in.Midplane && !in.Reverse {
 			if sk := doc.Sketch(skID); sk != nil && sk.SupportRef != nil && sk.SupportRef.Kind == "face" {
@@ -2888,12 +2912,19 @@ func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessag
 	}
 	start := len(sk.Entities)
 	for index, raw := range entities {
-		var in EntityInput
-		if err := json.Unmarshal(raw, &in); err != nil {
+		var entry struct {
+			EntityInput
+			Inferred []RelationInput `json:"inferred"`
+		}
+		if err := json.Unmarshal(raw, &entry); err != nil {
 			return nil, fmt.Errorf("entities[%d]: %w", index, err)
 		}
+		in := entry.EntityInput
 		in.Kind = strings.ToLower(strings.TrimSpace(in.Kind))
 		if in.Pts == nil {
+			if len(entry.Inferred) > 0 {
+				return nil, fmt.Errorf("自动关系需要直接指定 pts")
+			}
 			var prof mcpProfileSpec
 			if err := json.Unmarshal(raw, &prof); err != nil {
 				return nil, fmt.Errorf("entities[%d]: %w", index, err)
@@ -2914,6 +2945,23 @@ func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessag
 			return nil, fmt.Errorf("entities[%d]: %w", index, err)
 		}
 		sk.Entities = append(sk.Entities, e)
+		for i := range entry.Inferred {
+			r := &entry.Inferred[i]
+			if !knownRelation(cad.ConstraintKind(r.Kind)) {
+				return nil, fmt.Errorf("无效自动关系 %q", r.Kind)
+			}
+			// Resolve the new entity and any $n aliases before evaluating a batch.
+			args := mcpSketchArgs{Action: "add_relation", Relation: r}
+			if err := resolveSketchRefs(sk, &args, e.ID); err != nil {
+				return nil, err
+			}
+			if r.A.Entity != e.ID && r.B.Entity != e.ID && !slices.Contains(r.Refs, e.ID) && !slices.ContainsFunc(r.Points, func(p cad.PointRef) bool { return p.Entity == e.ID }) {
+				return nil, fmt.Errorf("自动关系必须引用新图元")
+			}
+		}
+		if len(entry.Inferred) > 0 {
+			attachSketchInferences(doc, sk, e.ID, entry.Inferred)
+		}
 	}
 	ids := make([]string, 0, len(sk.Entities)-start)
 	for _, e := range sk.Entities[start:] {
@@ -2931,8 +2979,8 @@ func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessag
 }
 
 func projectionSelection(args mcpSketchArgs) (edges []cad.EdgeRef, faces []cad.FaceRef) {
-	if id := strings.TrimSpace(args.EdgeTopoID); id != "" {
-		edges = []cad.EdgeRef{{TopoID: cad.TopoID(id)}}
+	if id := strings.TrimSpace(args.EdgeTopoID); id != "" || args.EdgeEndpoint != "" {
+		edges = []cad.EdgeRef{{TopoID: cad.TopoID(id), Endpoint: args.EdgeEndpoint}}
 	}
 	if id := strings.TrimSpace(args.FaceTopoID); id != "" {
 		faces = []cad.FaceRef{{TopoID: cad.TopoID(id)}}
@@ -3022,6 +3070,10 @@ func compactRuntimeInfo(info map[string]any) map[string]any {
 // $1, $2, ... are positions in the active sketch, including construction
 // geometry. They let a single atomic batch address a freshly added profile.
 func resolveSketchArgs(sk *cad.Sketch, args *mcpSketchArgs) error {
+	return resolveSketchRefs(sk, args, "")
+}
+
+func resolveSketchRefs(sk *cad.Sketch, args *mcpSketchArgs, newID string) error {
 	if sk == nil {
 		return fmt.Errorf("请先编辑草图")
 	}
@@ -3032,6 +3084,8 @@ func resolveSketchArgs(sk *cad.Sketch, args *mcpSketchArgs) error {
 		}
 	}
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "trim":
+		ids = append(ids, &args.EntityID)
 	case "fillet", "chamfer":
 		ids = append(ids, &args.IDA, &args.IDB)
 	case "add_dimension":
@@ -3049,6 +3103,9 @@ func resolveSketchArgs(sk *cad.Sketch, args *mcpSketchArgs) error {
 		}
 	}
 	for _, id := range ids {
+		if *id == "__new__" && newID != "" {
+			*id = newID
+		}
 		if *id == "" {
 			continue
 		}
@@ -3074,6 +3131,23 @@ func (args mcpSketchArgs) cornerInput() SketchCornerInput {
 	return SketchCornerInput{Kind: strings.ToLower(strings.TrimSpace(args.Action)), IDA: args.IDA, IDB: args.IDB, Radius: args.Radius, D1: args.D1, D2: d2}
 }
 
+func (args mcpSketchArgs) trimPoints() ([]cad.Vec2, cad.Vec2, error) {
+	if args.EntityID != "" && len(args.Point) == 2 && len(args.Trail) == 0 {
+		return nil, parseVec2(args.Point), nil
+	}
+	if args.EntityID != "" || len(args.Point) != 0 || len(args.Trail) < 2 {
+		return nil, cad.Vec2{}, fmt.Errorf("请指定 entityId 与二维 point，或至少两点的 trail")
+	}
+	trail := make([]cad.Vec2, len(args.Trail))
+	for i, p := range args.Trail {
+		if len(p) != 2 {
+			return nil, cad.Vec2{}, fmt.Errorf("剪裁轨迹点必须包含两个坐标")
+		}
+		trail[i] = parseVec2(p)
+	}
+	return trail, cad.Vec2{}, nil
+}
+
 // The batch owns the trial document. Failed operations are discarded by
 // handleBuildPart, including allocated IDs and the current editing session.
 func applySketchBatchEdit(t *docTab, args mcpSketchArgs) (string, error) {
@@ -3085,15 +3159,30 @@ func applySketchBatchEdit(t *docTab, args mcpSketchArgs) (string, error) {
 	var err error
 	before := sk.Clone()
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "trim":
+		trail, point, err := args.trimPoints()
+		if err != nil {
+			return "", err
+		}
+		if _, err := trimSketchGeometry(sk, t.partDoc.NewID, trail, args.EntityID, point); err != nil {
+			return "", err
+		}
+		id = sk.ID
 	case "fillet", "chamfer":
 		id, err = args.cornerInput().build(t.partDoc, sk)
 	case "add_relation":
 		if args.Relation == nil || !knownRelation(cad.ConstraintKind(args.Relation.Kind)) {
 			return "", fmt.Errorf("请指定有效的草图关系")
 		}
-		k := buildRelationConstraint(t.partDoc, "", *args.Relation)
-		sk.Constraints = append(sk.Constraints, k)
-		id = k.ID
+		seq := cad.Document{NextID: t.partDoc.NextID}
+		k := buildRelationConstraint(&seq, "", *args.Relation)
+		trial, res, existing, err := trialSketchRelation(sk, k, *args.Relation)
+		if err != nil || trial == nil {
+			return existing, err
+		}
+		t.partDoc.NextID = seq.NextID
+		*sk, t.solve = *trial, res
+		return k.ID, nil
 	case "add_dimension":
 		if args.Dimension == nil {
 			return "", fmt.Errorf("缺少 dimension")
@@ -3162,6 +3251,11 @@ func compactSketchConstraints(sk *cad.Sketch, info map[string]any) {
 		switch k.Kind {
 		case cad.Radius, cad.Diameter, cad.Distance, cad.AngleRel, cad.ArcLength:
 			entry := map[string]any{"id": k.ID, "kind": k.Kind, "value": sketchScalar(k.Value)}
+			if len(k.Refs) == 1 && (k.Kind == cad.Radius || k.Kind == cad.Diameter || k.Kind == cad.ArcLength) {
+				if e := sk.Entity(k.Refs[0]); e != nil && e.Kind == cad.EntityArc {
+					entry["arcId"] = e.ID
+				}
+			}
 			if k.LinePairDistance() {
 				entry["parallelLines"] = k.Refs
 			}

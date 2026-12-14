@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
-import { dimensionText } from "../src/sketch";
+import { Group, Points, Vector3 } from "three";
+import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
+import { computeConstraintDimGeometry, dimensionText, SketchController, toRelationInputs, type InferredConstraintSpec, type SketchHost } from "../src/sketch";
+import { defaultStandardPlanesVisible } from "../src/doc";
+import { Viewport, type CanvasEvent } from "../src/viewport";
+import { coincidenceForSelection } from "../src/sketch_relations";
 import { dimensionLabel, fromUserUnit, isSketchDimension, toUserUnit } from "../src/ui";
-import type { Constraint } from "../src/mygo";
+import type { Constraint, Entity, RelationInput, SketchView, Snapshot, Vec2 } from "../src/mygo";
 
 const dimension = (kind: string, value: number) => ({ id:"d", kind, value, driving:true }) as Constraint;
 
@@ -23,4 +28,277 @@ test("arc lengths participate in the repair list, geometric relations have no mo
     expect(isSketchDimension(dimension(kind,2))).toBeTrue();
   for (const kind of ["tangent","equalRadius","coincident","fixed"])
     expect(isSketchDimension(dimension(kind,0))).toBeFalse();
+});
+
+const origin = { x: 0, y: 0 };
+const arc: Entity = { id: "a1", kind: "arc", pts: [origin, { x: 100, y: 0 }, { x: 0, y: 100 }] };
+const sketchView = (entities: Entity[]) => ({ id: "sk1", entities, constraints: [] }) as unknown as SketchView;
+
+test("arc dimension witnesses follow the real sweep even when the label is inside or outside it", () => {
+  const c = { ...dimension("radius", 100), refs: [arc.id], pos: { x: 15, y: 20 } };
+  const sk = sketchView([arc]);
+  expect(computeConstraintDimGeometry(sk, c)).toEqual([{ a: origin, b: { x: 60, y: 80 } }]);
+  c.pos = { x: 40, y: -30 };
+  expect(computeConstraintDimGeometry(sk, c)).toEqual([
+    { a: origin, b: arc.pts[1] },
+    { a: arc.pts[1], b: c.pos },
+  ]);
+  const clockwise = sketchView([{ ...arc, cw: true }]);
+  const dia = computeConstraintDimGeometry(clockwise, { ...c, kind: "diameter" })![0]!;
+  expect(dia.b.x).toBeCloseTo(80);
+  expect(dia.b.y).toBeCloseTo(-60);
+  expect(Math.hypot(dia.b.x - dia.a.x, dia.b.y - dia.a.y)).toBeCloseTo(200);
+  const length = computeConstraintDimGeometry(clockwise, { ...c, kind: "arcLength", pos: { x: -120, y: 0 } })!;
+  expect(length[0]!.a).toEqual(arc.pts[1]);
+  expect(length[1]!.a.x).toBeCloseTo(0);
+  expect(length[1]!.a.y).toBeCloseTo(100);
+  expect(length.some(({ b }) => b.y < -119)).toBeTrue();
+});
+
+function controllerViewport(sk: SketchView, markers = new Points()): Viewport {
+  return Object.assign(Object.create(Viewport.prototype) as Viewport, {
+    scene: new Group(), snap: { sketch: sk }, sketchSelectPts: markers, sketchHoverPts: new Points(),
+    selectedSketchIds: [], selectedItems: [],
+    sketchSelectedLines: new LineSegments2(), sketchHoverLines: new LineSegments2(), selectedVertices: {}, selectedFaceMesh: {},
+    setLineOverlay() {}, syncPlaneAndAxisVisibility() {}, setCursorBadge() {}, onSnapshot() {}, invalidate() {},
+    isAssemblyMode: () => false,
+    toWorld: (_sk: SketchView, p: { x: number; y: number }) => new Vector3(p.x, p.y, 0),
+    project: (p: Vector3) => ({ x: p.x, y: p.y, behind: false }),
+    sketchPoint: (x: number, y: number) => ({ x, y }),
+  });
+}
+
+test("Smart Dimension cycles radius, diameter and arc length before placement", async () => {
+  const sk = sketchView([arc]);
+  let onPlace: (dimension: { kind: string; value: number }) => void;
+  const host = {
+    askDimensionValue: async ({ initial }: { initial: number }) => ({ value: initial }),
+    addDimension: async (kind: string, _refs: unknown, _a: unknown, _b: unknown, value: number) => { onPlace({ kind, value }); },
+    reportError: (error: unknown) => { throw error; },
+  } as SketchHost;
+  const controller = new SketchController(controllerViewport(sk), host);
+  controller.setTool("dimension");
+  const click = (x: number, y: number) =>
+    controller.onDown({ x, y, sketch: { x, y }, shift: false, ctrl: false }, sk);
+  for (const [index, kind] of ["radius", "diameter", "arcLength"].entries()) {
+    click(Math.SQRT1_2 * 100, Math.SQRT1_2 * 100);
+    for (let i = 0; i < index; i++) expect(controller.cycleDimensionMode(sk)).toBeTrue();
+    const placed = new Promise<{ kind: string; value: number }>((resolve) => { onPlace = resolve; });
+    click(130, 60);
+    const submitted = await placed;
+    expect(submitted.kind).toBe(kind);
+    expect(submitted.value).toBeCloseTo([100, 200, 50 * Math.PI][index]!);
+  }
+});
+
+test("Command-click adds and removes individual endpoint highlights in the viewport", async () => {
+  const sk = sketchView([{ id: "line", kind: "line", pts: [{ x: 10, y: 30 }, { x: 70, y: 40 }] }]);
+  const markers = new Points();
+  const viewport = controllerViewport(sk, markers);
+  const events = viewport as unknown as { canvasEvent(e: Partial<PointerEvent>, x: number, y: number): CanvasEvent };
+  const controller = new SketchController(viewport, {} as SketchHost);
+  const click = async (x: number, y: number, metaKey = false) => {
+    const ev = events.canvasEvent({ button: 0, metaKey, ctrlKey: false, shiftKey: false }, x, y);
+    controller.onDown(ev, sk);
+    await controller.onUp(ev);
+  };
+  await click(10, 30);
+  await click(70, 40, true);
+  expect(markers.visible).toBeTrue();
+  expect(Array.from(markers.geometry.getAttribute("position").array)).toEqual([10, 30, 0, 70, 40, 0]);
+  await click(10, 30, true);
+  expect(Array.from(markers.geometry.getAttribute("position").array)).toEqual([70, 40, 0]);
+  expect(controller.handleEscape()).toBeTrue();
+  expect(markers.visible).toBeFalse();
+});
+
+test("dragging an endpoint snaps to another segment instead of its own endpoint and attaches only on release", async () => {
+  const sk = sketchView([
+    { id: "source", kind: "line", pts: [{ x: 10, y: 20 }, { x: 30, y: 20 }] },
+    { id: "target", kind: "line", pts: [{ x: 38, y: -20 }, { x: 38, y: 120 }] },
+  ]);
+  const events: unknown[] = [];
+  const controller = new SketchController(controllerViewport(sk), {
+    dragPoint: async (_id, _point, p) => { events.push(p); },
+    addRelation: async (relation) => { events.push(relation); },
+    endDrag: async (commit) => { events.push(commit); },
+  } as SketchHost);
+  const pointer = (x: number, y: number) => ({ x, y, sketch: { x, y }, shift: false, ctrl: false });
+  controller.onDown(pointer(30, 20), sk);
+  controller.onMove(pointer(36, 24), sk);
+  expect(events).toEqual([{ x: 38, y: 24 }]);
+  await controller.onUp(pointer(37, 29));
+  expect(events).toEqual([
+    { x: 38, y: 24 }, { x: 38, y: 29 },
+    { kind: "pointOnLine", refs: ["target"], a: { entity: "source", point: 1 }, b: { entity: "", point: 0 }, requireTouch: true, snapTolerance: 8 },
+    true,
+  ]);
+
+  events.length = 0;
+  controller.onDown(pointer(30, 20), sk);
+  controller.onMove(pointer(36, 24), sk);
+  await controller.onUp(pointer(55, 29));
+  expect(events).toEqual([{ x: 38, y: 24 }, { x: 55, y: 29 }, true]);
+});
+
+test("a selected endpoint and arc body create point-on-arc contact for both coincidence and drag", async () => {
+  const sk = sketchView([
+    { id: "source", kind: "line", pts: [{ x: 65, y: 45 }, { x: 81, y: 45 }] },
+    arc,
+  ]);
+  const point = { entity: "source", point: 1 };
+  const relation = { kind: "pointOnCircle", refs: [arc.id], a: point, b: { entity: "", point: 0 } };
+  expect(coincidenceForSelection(sk, [arc.id], [point])).toEqual(relation);
+  expect(coincidenceForSelection(sk, ["source"], [point])).toBeNull();
+  expect(coincidenceForSelection(sk, [], [point, { entity: arc.id, point: 1 }])?.kind).toBe("coincident");
+
+  const captured: RelationInput[] = [];
+  const controller = new SketchController(controllerViewport(sk), {
+    dragPoint: async () => {},
+    addRelation: async (value) => { captured.push(value); },
+  } as SketchHost);
+  const pointer = (x: number, y: number) => ({ x, y, sketch: { x, y }, shift: false, ctrl: false });
+  controller.onDown(pointer(81, 45), sk);
+  controller.onMove(pointer(86, 47), sk);
+  await controller.onUp(pointer(86, 47));
+  expect(captured).toEqual([{ ...relation, requireTouch: true, snapTolerance: 8 }]);
+});
+
+test("Trim supports clicking the arc and uses the final pointer position for a short stroke", async () => {
+  const sk = sketchView([arc]);
+  const click = { x: Math.SQRT1_2 * 100, y: Math.SQRT1_2 * 100 };
+  const events: unknown[] = [];
+  const controller = new SketchController(controllerViewport(sk), {
+    trimEntity: async (entityId, point) => { events.push([entityId, point]); },
+    trimSketch: async (trail) => { events.push(trail); },
+  } as SketchHost);
+  const pointer = (p: { x: number; y: number }) => ({ ...p, sketch: p, shift: false, ctrl: false });
+  controller.setTool("trim");
+  controller.onDown(pointer(click), sk);
+  await controller.onUp(pointer(click));
+  const start = { x: 65, y: 65 }, end = { x: 76, y: 76 };
+  controller.onDown(pointer(start), sk);
+  await controller.onUp(pointer(end));
+  expect(events).toEqual([[arc.id, click], [start, end]]);
+});
+
+test("standard planes default to visible in an empty document and hidden while or after sketching", () => {
+  const empty = { docType: "part", sketches: [], features: [], bodies: [] } as unknown as Snapshot;
+  const sk = sketchView([]);
+  expect(defaultStandardPlanesVisible(empty)).toBeTrue();
+  expect(defaultStandardPlanesVisible({ ...empty, sketch: sk })).toBeFalse();
+  expect(defaultStandardPlanesVisible({ ...empty, sketches: [sk] })).toBeFalse();
+});
+
+test("projected edges outrank alignment and a circle through a projected vertex saves the contact", () => {
+  const sk = sketchView([
+    { id: "edge", kind: "line", pts: [{ x: 20, y: 40 }, { x: 140, y: 40 }], projection: { edgeTopoId: "f:e1", curveKind: "line" } },
+    { id: "vertex", kind: "point", pts: [{ x: 110, y: 85 }], projection: { edgeTopoId: "f:e2", curveKind: "line", endpoint: "start" } },
+  ]);
+  const objects: { pts: Vec2[]; relations: RelationInput[] }[] = [];
+  const controller = new SketchController(controllerViewport(sk), {
+    addEntityWithRelations: async (_kind: string, pts: Vec2[], _extra: unknown, inferred: InferredConstraintSpec[]) => {
+      objects.push({ pts, relations: toRelationInputs(inferred) });
+    },
+  } as SketchHost);
+  const click = (x: number, y: number) => controller.onDown({ x, y, sketch: { x, y }, shift: false, ctrl: false }, sk);
+  controller.setTool("line");
+  click(58, 20);
+  click(58, 37);
+  // The first click is grid-snapped to x=60. The contact must stay on
+  // that vertical axis instead of projecting the raw cursor x=58.
+  expect(objects[0]?.pts[0]).toEqual({ x: 60, y: 20 });
+  expect(objects[0]?.pts[1]).toEqual({ x: 60, y: 40 });
+  expect(objects[0]?.relations.some(r => r.kind === "vertical")).toBeTrue();
+  expect(objects[0]?.relations.some((r) => r.kind === "pointOnLine" && r.refs[0] === "edge")).toBeTrue();
+  controller.setTool("circle");
+  click(110, 110);
+  click(110, 85);
+  expect(objects[1]?.relations).toEqual([{
+    kind: "pointOnCircle", refs: ["__new__"], a: { entity: "vertex", point: 0 }, b: { entity: "", point: 0 },
+  }]);
+});
+
+test("circle and arc centers are pickable after hovering the rim, and stay visible when selected", async () => {
+  const sk = sketchView([arc, { id: "circle", kind: "circle", pts: [{ x: 180, y: 0 }], radius: 50 }]);
+  const controller = new SketchController(controllerViewport(sk), {} as SketchHost);
+  expect(controller.pickPoint(sk, 0, 0)).toBeNull();
+  const hover = (x: number, y: number) => controller.onMove({ x, y, sketch: { x, y } }, sk);
+  hover(Math.SQRT1_2 * 100, Math.SQRT1_2 * 100);
+  expect(controller.pickPoint(sk, 0, 0)).toEqual({ entity: arc.id, point: 0 });
+  hover(230, 0);
+  expect(controller.pickPoint(sk, 0, 0)).toBeNull();
+  expect(controller.pickPoint(sk, 180, 0)).toEqual({ entity: "circle", point: 0 });
+  const ev = { x: 180, y: 0, sketch: { x: 180, y: 0 }, shift: false, ctrl: false };
+  controller.onDown(ev, sk);
+  await controller.onUp(ev);
+  await Bun.sleep(1850);
+  expect(controller.pickPoint(sk, 180, 0)).toEqual({ entity: "circle", point: 0 });
+  expect(controller.handleEscape()).toBeTrue();
+  expect(controller.pickPoint(sk, 180, 0)).toBeNull();
+});
+
+function drawSnaps(entities: Entity[]) {
+  const sk = sketchView(entities);
+  const lines: {pts: Vec2[]; relations: RelationInput[]}[] = [];
+  const controller = new SketchController(controllerViewport(sk), {
+    addEntityWithRelations: async (_kind,pts,_extra,inferred) => { lines.push({pts,relations:toRelationInputs(inferred)}); },
+  } as SketchHost);
+  controller.setTool("line");
+  const pointer = (x:number,y:number) => ({x,y,sketch:{x,y},shift:false,ctrl:false});
+  return {
+    lines,
+    click: (x:number,y:number) => controller.onDown(pointer(x,y),sk),
+    dragTo: async (x:number,y:number) => {
+      controller.onMove(pointer(x,y),sk);
+      await controller.onUp(pointer(x,y));
+    },
+  };
+}
+
+test("dragging a horizontal line ends at the exact intersection with a sloped segment", async () => {
+  const d = drawSnaps([{id:"edge",kind:"line",pts:[{x:60,y:-20},{x:160,y:80}]}]);
+  d.click(20,10);
+  await d.dragTo(92,13);
+  expect(d.lines[0]!.pts).toEqual([{x:20,y:10},{x:90,y:10}]);
+  expect(d.lines[0]!.relations.map(r => r.kind).sort()).toEqual(["horizontal","pointOnLine"]);
+});
+
+test("a chain carries the shared point but never the preceding direction", () => {
+  const d = drawSnaps([{id:"pt",kind:"point",pts:[{x:100,y:20}]}]);
+  d.click(20,20);
+  d.click(102,22);
+  d.click(102,92);
+  expect(d.lines[0]!.relations.map(r=>r.kind).sort()).toEqual(["coincident","horizontal"]);
+  expect(d.lines[1]!.relations.map(r=>r.kind).sort()).toEqual(["coincident","vertical"]);
+  expect(d.lines[1]!.relations.find(r=>r.kind==="coincident")?.a.point).toBe(0);
+});
+
+test("a vertical stroke hits a circle at the nearer root and a line intersection keeps both contacts", () => {
+  const d = drawSnaps([{id:"rim",kind:"circle",pts:[{x:100,y:100}],radius:50}]);
+  d.click(70,10);
+  d.click(73,58);
+  expect(d.lines[0]!.pts[1]).toEqual({x:70,y:60});
+  expect(d.lines[0]!.relations.map(r=>r.kind).sort()).toEqual(["pointOnCircle","vertical"]);
+  const pair = drawSnaps([
+    {id:"a",kind:"line",pts:[{x:50,y:0},{x:150,y:100}]},
+    {id:"b",kind:"line",pts:[{x:50,y:60},{x:150,y:-40}]},
+  ]);
+  pair.click(20,30);
+  pair.click(81,32);
+  expect(pair.lines[0]!.relations.map(r=>r.kind).sort()).toEqual(["horizontal","pointOnLine","pointOnLine"]);
+});
+
+test("a nearby endpoint can align a free first click but never moves the origin", () => {
+  const target: Entity = {id:"pt",kind:"point",pts:[{x:100,y:22}]};
+  const d = drawSnaps([target]);
+  d.click(20,20);
+  d.click(100,20);
+  expect(d.lines[0]!.pts).toEqual([{x:20,y:22},{x:100,y:22}]);
+  expect(d.lines[0]!.relations.map(r=>r.kind).sort()).toEqual(["coincident","horizontal"]);
+  const anchored = drawSnaps([{...target,pts:[{x:100,y:2}]}]);
+  anchored.click(0,0);
+  anchored.click(100,0);
+  expect(anchored.lines[0]!.pts).toEqual([{x:0,y:0},{x:100,y:2}]);
+  expect(anchored.lines[0]!.relations.map(r=>r.kind).sort()).toEqual(["coincident","fixed"]);
 });

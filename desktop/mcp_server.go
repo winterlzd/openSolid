@@ -176,7 +176,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "Model, topology, schema, eval, and visual snapshot queries.",
+		Description: "Model, topology, schema, eval, snapshot.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -204,7 +204,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_primitive",
-		Description: "Sketchless 3D solid primitive (boss/cut).",
+		Description: "Sketchless boss/cut.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -231,37 +231,39 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_feature",
-		Description: "Part feature (solid, surface, sheet, weldment).",
+		Description: "Solid/surface/sheet/weldment.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
-				"kind":        map[string]any{"enum": []string{"extrude", "revolve", "sweep", "pipe", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "thicken", "structuralMember", "weldmentTrim", "endCap", "gusset"}},
-				"op":          map[string]any{"enum": []string{"boss", "cut", "surface"}},
-				"sketchId":    strT,
-				"plane":       strT,
-				"attach":      map[string]any{},
-				"faceTopoId":  strT,
-				"offset":      numT,
-				"profile":     objT,
-				"depth":       numT,
-				"radius":      numT,
-				"distance":    numT,
-				"thickness":   numT,
-				"edgeTopoIds": strArr,
-				"faceTopoIds": strArr,
-				"merge":       boolT,
-				"strict":      boolT,
-				"name":        strT,
-				"params":      objT,
+				"kind":             map[string]any{"enum": []string{"extrude", "revolve", "sweep", "pipe", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "thicken", "structuralMember", "weldmentTrim", "endCap", "gusset"}},
+				"op":               map[string]any{"enum": []string{"boss", "cut", "surface"}},
+				"contourIds":       strArr,
+				"profileSketchIds": strArr,
+				"sketchId":         strT,
+				"plane":            strT,
+				"attach":           map[string]any{},
+				"faceTopoId":       strT,
+				"offset":           numT,
+				"profile":          objT,
+				"depth":            numT,
+				"radius":           numT,
+				"distance":         numT,
+				"thickness":        numT,
+				"edgeTopoIds":      strArr,
+				"faceTopoIds":      strArr,
+				"merge":            boolT,
+				"strict":           boolT,
+				"name":             strT,
+				"params":           objT,
 			},
 		},
 	}, a.handleCreateFeature)
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Description: "Atomic batch. ops: [{type:primitive|feature|sketch|ref_geom|configure|manage_feature|pmi,params:{...}}]. strict rejects empty cuts/detached merges.",
+		Description: "Atomic ops [{type,params}]. strict rejects empty cuts/detached merges.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -320,7 +322,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
-		Description: "2D/3D sketch entities, relations, dims.",
+		Description: "Sketch. add_entities accepts inferred[] per entity.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -334,6 +336,8 @@ func (a *mcpAdapter) registerTools() {
 				"entities":   objArr,
 				"entityIds":  strArr,
 				"cascade":    boolT,
+				"relation":   map[string]any{"type": "object", "description": "Axis: refs or a/b. Snap: requireTouch, snapTolerance. Deduplicated."},
+				"dimension":  map[string]any{"type": "object", "description": "Arc: radius, diameter, arcLength."},
 				"params":     objT,
 			},
 		},
@@ -341,7 +345,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Description: "Export CAD/mesh/drawing files.",
+		Description: "CAD/mesh/drawing export.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
