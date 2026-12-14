@@ -466,6 +466,31 @@ html, body {
 .cmd-sm:disabled { opacity: 0.38; cursor: default; }
 .cmd-sm:disabled:hover { background: transparent; border-color: transparent; }
 
+/* Linux uses the dark command bar and light manager. Inset marks stay
+   inside the scrolling ribbon and tree without moving hit targets. */
+#app[data-platform="linux"] .tab.active {
+  box-shadow: inset 0 2px 0 #78bdff;
+}
+#app[data-platform="linux"] .cmd-group-label {
+  color: #b7c2cf;
+  font-size: 10.5px;
+}
+#app[data-platform="linux"] .cmd-wrap.active {
+  border-color: #85c6ff;
+}
+#app[data-platform="linux"] .cmd-wrap.active .cmd { color: white; }
+#app[data-platform="linux"] .node.selected {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+#app[data-platform="linux"] :is(.titlebar, .commandbar) button:focus-visible {
+  outline: 2px solid #afdaff;
+  outline-offset: -2px;
+}
+#app[data-platform="linux"] .manager button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 /* ---- Main Workspace ---- */
 .workspace {
   display: flex;

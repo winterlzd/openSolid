@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Group, Mesh, MeshBasicMaterial, OrthographicCamera, PlaneGeometry, Raycaster, Vector2, Vector3 } from "three";
+import { Group, Mesh, MeshBasicMaterial, OrthographicCamera, PlaneGeometry, Raycaster, Vector3 } from "three";
 import { boundaryVertices } from "../src/selection_topology";
 import { Viewport } from "../src/viewport";
 
@@ -20,12 +20,11 @@ test("a visible off-axis vertex on a normal-to-face sketch can be selected for p
   const a = { x: 80, y: 0, z: 0 }, b = { x: 80, y: 50, z: 0 };
   const vp = Object.assign(Object.create(Viewport.prototype) as Viewport, {
     camera, raycaster: new Raycaster(), bodies, distance: 100, style: "shadedEdges",
-    pickVecA: new Vector3(), pickVecPt: new Vector3(), visibility: { hiddenIds: new Set() },
+    projScratch: new Vector3(), pickVecPt: new Vector3(), visibility: { hiddenIds: new Set() },
     bodyCache: [{ id: "body", vertices: [a], projectionEdges: [{ a, b, topoId: "edge", curveKind: "line" }] }],
-    project: (p: Vector3) => ({ x: p.x, y: p.y, behind: false }),
-    toNDC: (x: number, y: number) => new Vector2(x / 100, y / 100),
+    cssW: 200, cssH: 200, updateCamera: () => {},
   });
-  expect(vp.pickProjectionSource(80, 0)?.edgeRef?.endpoint).toBe("start");
+  expect(vp.pickProjectionSource(180, 100)?.edgeRef?.endpoint).toBe("start");
   const visibility = vp as unknown as { isPointVisible(x: number, y: number, p: Vector3): boolean };
-  expect(visibility.isPointVisible(80, 0, new Vector3(80, 0, -8))).toBeFalse();
+  expect(visibility.isPointVisible(180, 100, new Vector3(80, 0, -8))).toBeFalse();
 });

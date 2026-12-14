@@ -4731,6 +4731,12 @@ export interface InlineDimensionOpts {
   allowFlip?: boolean;
 }
 
+// The unit conversion already controls display precision. A fixed decimal
+// cutoff here could turn a valid small value (especially in metres) into zero.
+export function dimensionInputValue(value: number): string {
+  return String(value);
+}
+
 export function showInlineDimensionInput(opts: InlineDimensionOpts): Promise<{ value: number; flip?: boolean } | null> {
   return new Promise((resolve) => {
     hideAllPopups();
@@ -4746,7 +4752,7 @@ export function showInlineDimensionInput(opts: InlineDimensionOpts): Promise<{ v
         </div>
       </div>
       <div class="dim-pop-row">
-        <input class="dim-pop-input" id="dp-val" type="number" step="0.01" value="${Number(opts.value.toFixed(3))}" />
+        <input class="dim-pop-input" id="dp-val" type="number" step="0.01" value="${dimensionInputValue(opts.value)}" />
         <span class="dim-pop-unit">${escapeHTML(opts.unit ?? (opts.isAngle ? "°" : "mm"))}</span>
       </div>
       <div class="dim-pop-tools">
@@ -4790,12 +4796,12 @@ export function showInlineDimensionInput(opts: InlineDimensionOpts): Promise<{ v
     box.querySelector("#dp-cancel")!.addEventListener("click", () => finish(null));
     box.querySelector("#dp-half")!.addEventListener("click", () => {
       const v = Number(input.value);
-      if (Number.isFinite(v) && v > 0) input.value = String(Number((v / 2).toFixed(3)));
+      if (Number.isFinite(v) && v > 0) input.value = dimensionInputValue(v / 2);
       input.focus();
     });
     box.querySelector("#dp-dbl")!.addEventListener("click", () => {
       const v = Number(input.value);
-      if (Number.isFinite(v) && v > 0) input.value = String(Number((v * 2).toFixed(3)));
+      if (Number.isFinite(v) && v > 0) input.value = dimensionInputValue(v * 2);
       input.focus();
     });
     box.querySelector("#dp-flip")?.addEventListener("click", () => {

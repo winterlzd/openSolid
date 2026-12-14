@@ -313,7 +313,18 @@ interface SmoothEdgeRecord {
   n2x: number; n2y: number; n2z: number;
 }
 
+interface PickFrame {
+  view: THREE.Matrix4;
+  projection: THREE.Matrix4;
+  w: number;
+  h: number;
+}
+
 interface BuiltBody {
+  // Topology is immutable until the body is rebuilt. Keep only the last
+  // projection of each kind, never visibility, hit results or cursor state.
+  pickEdges?: { frame: PickFrame; data: Float64Array };
+  pickVertices?: { frame: PickFrame; data: Float64Array };
   surfaceId?: string;
   id: string;
   mesh: THREE.Mesh;
@@ -623,8 +634,7 @@ export class Viewport {
   private readonly projScratch = new THREE.Vector3();
   private readonly camFwdScratch = new THREE.Vector3();
   private readonly camUpScratch = new THREE.Vector3();
-  private readonly pickVecA = new THREE.Vector3();
-  private readonly pickVecB = new THREE.Vector3();
+  private pickFrame?: PickFrame;
   private readonly pickVecPt = new THREE.Vector3();
   private hoverRafId: number | null = null;
   private pendingPointerMove: PointerEvent | null = null;
@@ -2449,8 +2459,45 @@ export class Viewport {
     this.clearHover();
   }
 
+  private currentPickFrame(): PickFrame {
+    this.updateCamera();
+    const { w, h } = this.getCanvasSize();
+    const { matrixWorldInverse: view, projectionMatrix: projection } = this.camera;
+    const last = this.pickFrame;
+    if (last && last.w === w && last.h === h && last.view.equals(view) && last.projection.equals(projection)) {
+      return last;
+    }
+    return this.pickFrame = { w, h, view: view.clone(), projection: projection.clone() };
+  }
+
+  private projectedPoints(b: BuiltBody, frame: PickFrame, kind: "pickEdges" | "pickVertices"): Float64Array {
+    const previous = b[kind];
+    if (previous?.frame === frame) return previous.data;
+    const edges = kind === "pickEdges";
+    const data = previous?.data ?? new Float64Array(edges ? b.edgeSegments.length * 6 : b.vertices.length * 3);
+    // Packed CSS x/y + NDC depth, at the same precision as project().
+    const write = (point: Vec3, offset: number) => {
+      const v = this.projScratch.set(point.x, point.y, point.z).project(this.camera);
+      data[offset] = (v.x * 0.5 + 0.5) * frame.w;
+      data[offset + 1] = (-v.y * 0.5 + 0.5) * frame.h;
+      data[offset + 2] = v.z;
+    };
+    if (edges) {
+      for (let i = 0; i < b.edgeSegments.length; i++) {
+        const seg = b.edgeSegments[i]!;
+        write(seg.a, i * 6);
+        write(seg.b, i * 6 + 3);
+      }
+    } else {
+      for (let i = 0; i < b.vertices.length; i++) write(b.vertices[i]!, i * 3);
+    }
+    b[kind] = { frame, data };
+    return data;
+  }
+
   private pickEdgeDetailed(x: number, y: number, tol = 9): { edgeRef: EdgeRef; bodyId: string; id: string; topoId?: string; point: Vec3; distance: number } | null {
     if (this.bodyCache.length === 0) return null;
+    const frame = this.currentPickFrame();
     const opaque = this.isOpaqueStyle();
     const candidates: {
       seg: { a: Vec3; b: Vec3; topoId?: string };
@@ -2465,14 +2512,16 @@ export class Viewport {
     }[] = [];
     for (const b of this.bodyCache) {
       if (b.surfaceId || b.hidden || this.visibility.hiddenIds.has(b.id) || !b.mesh.visible && this.style !== "wire") continue;
+      const points = this.projectedPoints(b, frame, "pickEdges");
       for (let i = 0; i < b.edgeSegments.length; i++) {
+        const off = i * 6;
+        const ax = points[off]!, bx = points[off + 3]!;
+        if (Math.max(ax, bx) < x - tol || Math.min(ax, bx) > x + tol) continue;
+        const ay = points[off + 1]!, by = points[off + 4]!;
+        if (Math.max(ay, by) < y - tol || Math.min(ay, by) > y + tol) continue;
+        if (points[off + 2]! > 1 && points[off + 5]! > 1) continue;
         const seg = b.edgeSegments[i]!;
-        const va = this.pickVecA.set(seg.a.x, seg.a.y, seg.a.z);
-        const pa = this.project(va);
-        const vb = this.pickVecB.set(seg.b.x, seg.b.y, seg.b.z);
-        const pb = this.project(vb);
-        if (pa.behind && pb.behind) continue;
-        const res = segClosest2D({ x, y }, pa, pb);
+        const res = segClosest2D({ x, y }, { x: ax, y: ay }, { x: bx, y: by });
         if (res.d >= tol) continue;
         candidates.push({
           seg,
@@ -2505,18 +2554,18 @@ export class Viewport {
   }
 
   private pickVertexDetailed(x: number, y: number, tol = 9): { bodyId: string; id: string; point: Vec3; distance: number } | null {
+    const frame = this.currentPickFrame();
     const opaque = this.isOpaqueStyle();
     const candidates: { bodyId: string; id: string; point: Vec3; px: number; py: number; d: number }[] = [];
     for (const b of this.bodyCache) {
       if (b.surfaceId || b.hidden || this.visibility.hiddenIds.has(b.id)) continue;
+      const points = this.projectedPoints(b, frame, "pickVertices");
       for (let i = 0; i < b.vertices.length; i++) {
-        const v = b.vertices[i]!;
-        const w = this.pickVecA.set(v.x, v.y, v.z);
-        const p = this.project(w);
-        if (p.behind) continue;
-        const d = Math.hypot(p.x - x, p.y - y);
+        const px = points[i * 3]!, py = points[i * 3 + 1]!;
+        if (Math.abs(px - x) >= tol || Math.abs(py - y) >= tol || points[i * 3 + 2]! > 1) continue;
+        const d = Math.hypot(px - x, py - y);
         if (d >= tol) continue;
-        candidates.push({ bodyId: b.id, id: `${b.id}:v${i}`, point: v, px: p.x, py: p.y, d });
+        candidates.push({ bodyId: b.id, id: `${b.id}:v${i}`, point: b.vertices[i]!, px, py, d });
       }
     }
     if (candidates.length === 0) return null;

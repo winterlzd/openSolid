@@ -184,109 +184,172 @@ func BuildCombine(bodies []*Mesh, op string) ([]*Mesh, error) {
 	return []*Mesh{acc}, nil
 }
 
-// ResolveExtrudeToSurface computes or trims an extrusion against UpToSurface /
-// UpToNext / OffsetFromSurface targets so the boss or cut terminates cleanly on
-// angled or curved target geometry.
+// ResolveExtrudeToSurface terminates a boss or cut on a plane, vertex or
+// next body. Never substitute a blind extrusion when a required target is lost.
 func ResolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh) (*Mesh, error) {
 	return resolveExtrudeToSurface(s, f, bodies, nil)
 }
+
 func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []LoopSet) (*Mesh, error) {
-	if len(bodies) == 0 {
-		return nil, fmt.Errorf("终止条件需要已有目标实体")
+	if s == nil || f == nil || len(bodies) == 0 {
+		return nil, fmt.Errorf("终止条件需要草图、特征和已有目标实体")
 	}
-	bMin, bMax := unionBounds(bodies)
-	diag := bMax.Sub(bMin).Len()
-	if diag < 1 {
-		diag = 100
-	}
-	maxDepth := diag * 1.5
-
-	opts := ExtrudeOptions{
-		selected: selected, Depth: maxDepth,
-		Reverse:      f.Reverse,
-		Thin:         f.Thin,
-		ThinType:     f.ThinType,
-		Thickness:    f.ThinThickness,
-		Draft:        f.Draft,
-		DraftOutward: f.DraftOutward,
-	}
-	raw, err := ExtrudeSketchTagged(s, opts, f.ID)
-	if err != nil {
-		return nil, err
-	}
-
-	if f.EndCondition == "upToSurface" || f.EndCondition == "offsetFromSurface" {
-		if len(f.TargetFaces) == 0 {
-			return nil, fmt.Errorf("到指定面终止需要选择目标面")
-		}
-		tf := f.TargetFaces[0]
-		tn := tf.Normal.Unit()
-		if tn.Len() < 0.5 {
-			return nil, fmt.Errorf("目标面法向无效")
-		}
-		sn := s.Plane.Normal()
-		if f.Reverse {
-			sn = sn.Scale(-1)
-		}
-		// Ensure half-space normal points away from sketch toward target.
-		if tn.Dot(sn) < 0 {
-			tn = tn.Scale(-1)
-		}
-		off := 0.0
-		if f.EndCondition == "offsetFromSurface" {
-			off = -f.Depth // offset back from target surface by f.Depth
-		}
-		targetOrigin := tf.Point.Add(tn.Scale(off))
-		// Build a clipping half-space box behind targetOrigin along tn.
-		clipPlane := PlaneFromNormal(targetOrigin, tn)
-		halfSpace := halfSpaceBox(PlanarFace{Normal: tn, Center: clipPlane.Origin, W: tn.Dot(clipPlane.Origin)}, tn.Dot(clipPlane.Origin), diag*4)
-		res := Intersect(raw, halfSpace)
-		if res == nil || res.Volume() < 1e-6 {
-			return nil, fmt.Errorf("拉伸与目标面不相交")
-		}
-		return res, nil
-	}
-
-	if f.EndCondition == "upToVertex" && len(f.TargetFaces) > 0 {
-		sn := s.Plane.Normal()
-		if f.Reverse {
-			sn = sn.Scale(-1)
-		}
-		d := math.Abs(f.TargetFaces[0].Point.Sub(s.Plane.Origin).Dot(sn))
-		if d < 1e-4 {
-			return nil, fmt.Errorf("顶点位于草图平面上，拉伸距离为 0")
-		}
-		opts.Depth = d
-		return ExtrudeSketchTagged(s, opts, f.ID)
-	}
-
-	// "upToNext": raycast from sketch region centroid along extrude direction to find hit depth on bodies.
+	opts := ExtrudeOptions{selected: selected, Reverse: f.Reverse, Thin: f.Thin, ThinType: f.ThinType, Thickness: f.ThinThickness, Draft: f.Draft, DraftOutward: f.DraftOutward}
 	sn := s.Plane.Normal()
 	if f.Reverse {
 		sn = sn.Scale(-1)
 	}
-	regs := selected
-	if regs == nil {
-		regs, err = s.Region()
-	}
-	if err == nil && len(regs) > 0 {
-		probe2 := loopInteriorProbe(regs[0].Outer)
-		probe3 := s.Plane.ToWorld(probe2).Add(sn.Scale(1e-3))
-		bestT := math.Inf(1)
-		for _, b := range bodies {
-			for _, tr := range b.Tris {
-				a, bb, c := b.Verts[tr[0]], b.Verts[tr[1]], b.Verts[tr[2]]
-				if t, ok := rayTriangleIntersect(probe3, sn, a, bb, c); ok && t > 1e-3 && t < bestT {
-					bestT = t
+	switch f.EndCondition {
+	case "upToSurface", "offsetFromSurface":
+		if len(f.TargetFaces) != 1 {
+			return nil, fmt.Errorf("到指定面终止需要选择一个目标面")
+		}
+		tf := f.TargetFaces[0]
+		if tf.SurfaceKind != "" && tf.SurfaceKind != SurfacePlane {
+			return nil, fmt.Errorf("拉伸终止面须为平面")
+		}
+		// Coordinates alone are authoritative only in legacy files with no ID.
+		if tf.TopoID != "" {
+			sf, err := ResolvePlanarFace(bodies, tf.TopoID)
+			if err != nil {
+				return nil, err
+			}
+			tf.Point, tf.Normal, tf.SurfaceKind = sf.Origin, sf.Normal, SurfacePlane
+		}
+		tn := tf.Normal.Unit()
+		if tn.Dot(sn) < 0 {
+			tn = tn.Scale(-1)
+		}
+		cos := tn.Dot(sn)
+		if !isFinite(cos) || cos < 1e-10 {
+			return nil, fmt.Errorf("目标面法向无效或拉伸方向平行于目标面")
+		}
+		target := tf.Point
+		if f.EndCondition == "offsetFromSurface" {
+			target = target.Sub(tn.Scale(f.Depth))
+		}
+		if tn.Cross(sn).Len() < 1e-12 {
+			// Direct construction retains the cap ID and avoids a costly CSG operation.
+			opts.Depth = target.Sub(s.Plane.Origin).Dot(tn) / cos
+		} else {
+			return extrudeToInclinedPlane(s, opts, f.ID, sn, tn, target)
+		}
+	case "upToVertex":
+		if len(f.TargetFaces) != 1 {
+			return nil, fmt.Errorf("到顶点终止需要选择一个顶点")
+		}
+		opts.Depth = f.TargetFaces[0].Point.Sub(s.Plane.Origin).Dot(sn)
+		if opts.Depth < 1e-4 {
+			return nil, fmt.Errorf("顶点不在拉伸方向前方或距离过小")
+		}
+	case "upToNext":
+		var err error
+		if opts.selected == nil {
+			if opts.Thin {
+				th := opts.Thickness
+				if th <= 0 {
+					th = 2
 				}
+				opts.selected, err = buildThinExtrudeRegions(s, th, opts.Thickness2, opts.ThinType)
+			} else {
+				opts.selected, err = s.Region()
+			}
+			if err != nil {
+				return nil, err
 			}
 		}
-		if !math.IsInf(bestT, 1) {
-			opts.Depth = bestT + 1e-3
-			return ExtrudeSketchTagged(s, opts, f.ID)
+		// Probe each region in material, not in a possible hole. A single-depth
+		// extrusion cannot represent different stops for separate contours.
+		for _, reg := range opts.selected {
+			tris := triangulateLoops(append([][]Vec2{reg.Outer}, reg.Holes...))
+			if len(tris) == 0 {
+				return nil, fmt.Errorf("无法确定拉伸轮廓内部点")
+			}
+			largest := tris[0]
+			area := 0.
+			for _, tri := range tris {
+				if a := math.Abs(tri[1].Sub(tri[0]).Cross(tri[2].Sub(tri[0]))); a > area {
+					largest, area = tri, a
+				}
+			}
+			probe := s.Plane.ToWorld(largest[0].Add(largest[1]).Add(largest[2]).Scale(1. / 3))
+			best := math.Inf(1)
+			for _, b := range bodies {
+				for _, tr := range b.Tris {
+					if t, ok := rayTriangleIntersect(probe, sn, b.Verts[tr[0]], b.Verts[tr[1]], b.Verts[tr[2]]); ok && t < best {
+						best = t
+					}
+				}
+			}
+			if !isFinite(best) {
+				return nil, fmt.Errorf("拉伸方向未找到下一个目标面")
+			}
+			if opts.Depth != 0 && math.Abs(opts.Depth-best) > 1e-6 {
+				return nil, fmt.Errorf("多个轮廓的终止深度不同，请分别拉伸")
+			}
+			opts.Depth = best
 		}
+	default:
+		return nil, fmt.Errorf("未知拉伸终止条件 %s", f.EndCondition)
 	}
-	return raw, nil
+	if !isFinite(opts.Depth) || opts.Depth <= 0 {
+		return nil, fmt.Errorf("目标不在拉伸方向前方")
+	}
+	return ExtrudeSketchTagged(s, opts, f.ID)
+}
+
+// Project the moving cap along each generator. Unlike clipping an oversized
+// prism this preserves face IDs and does not depend on the target body's size.
+func extrudeToInclinedPlane(s *Sketch, opts ExtrudeOptions, id string, sn, tn, target Vec3) (*Mesh, error) {
+	opts.Depth = 1
+	m, err := ExtrudeSketchTagged(s, opts, id)
+	if err != nil {
+		return nil, err
+	}
+	capID := makeFaceID(id, "cap_top")
+	if opts.Reverse {
+		capID = makeFaceID(id, "cap_bot")
+	}
+	// A drafted wall does not run parallel to the sketch normal. Recover the
+	// generator from each side quad's first triangle (base, next, next-top)
+	// and second triangle (base, next-top, top).
+	generators := map[int]Vec3{}
+	for i, tr := range m.Tris {
+		if m.FaceIDs[i] == capID {
+			continue
+		}
+		a, b, c := tr[0], tr[1], tr[2]
+		if math.Abs(m.Verts[a].Sub(m.Verts[c]).Dot(sn)) < 0.5 {
+			continue
+		}
+		if math.Abs(m.Verts[a].Sub(m.Verts[b]).Dot(sn)) < 0.5 {
+			a = b
+		}
+		if opts.Reverse {
+			a, c = c, a
+		}
+		generators[c] = m.Verts[a]
+	}
+	for i, p := range m.Verts {
+		if p.Sub(s.Plane.Origin).Dot(sn) < 0.5 {
+			continue
+		}
+		base, ok := generators[i]
+		if !ok {
+			return nil, fmt.Errorf("无法确定拉伸侧边")
+		}
+		v := p.Sub(base)
+		cos := v.Dot(tn)
+		depth := target.Sub(base).Dot(tn) / cos
+		if !isFinite(depth) || cos <= 0 || depth <= 0 {
+			return nil, fmt.Errorf("目标面未覆盖整个拉伸轮廓")
+		}
+		m.Verts[i] = base.Add(v.Scale(depth))
+	}
+	cap := m.Faces[capID]
+	cap.Origin, cap.Normal = target, tn
+	m.Faces[capID] = cap
+	return m, nil
 }
 
 func unionBounds(bodies []*Mesh) (min, max Vec3) {
