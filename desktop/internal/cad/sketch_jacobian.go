@@ -104,12 +104,31 @@ func sketchSteps(e *Entity, x float64, kind int) (float64, float64) {
 	return x + h, x - h
 }
 
-func (sol *solver) jacobian(active []int, rBase []float64, drag bool) [][]float64 {
-	jac := make([][]float64, len(rBase))
-	buf := make([]float64, len(active)*len(rBase))
-	for r := range jac {
-		jac[r] = buf[r*len(active) : (r+1)*len(active)]
+// A solve owns its scratch matrices. LM reuses the storage between
+// iterations; the next finite difference must start with zeroes, including
+// entries not written by the sparsity stencil.
+type sketchMatrixScratch struct {
+	rows [][]float64
+	data []float64
+}
+
+func (m *sketchMatrixScratch) reset(rows, cols int) [][]float64 {
+	m.data = slices.Grow(m.data[:0], rows*cols)[:rows*cols]
+	clear(m.data)
+	m.rows = slices.Grow(m.rows[:0], rows)[:rows]
+	for r := range m.rows {
+		m.rows[r] = m.data[r*cols : (r+1)*cols : (r+1)*cols]
 	}
+	return m.rows
+}
+
+func (sol *solver) jacobian(active []int, rBase []float64, drag bool) [][]float64 {
+	var scratch sketchMatrixScratch
+	return sol.jacobianInto(active, rBase, drag, &scratch)
+}
+
+func (sol *solver) jacobianInto(active []int, rBase []float64, drag bool, scratch *sketchMatrixScratch) [][]float64 {
+	jac := scratch.reset(len(rBase), len(active))
 	if len(active) == 0 || len(rBase) == 0 {
 		return jac
 	}
@@ -180,13 +199,9 @@ func weightedSketchNorm(r, w []float64) float64 {
 
 // Accumulate the normal equations row-wise. A point-to-point dimension
 // touches at most four scalar variables no matter how big the sketch is.
-func sketchNormalStep(jac [][]float64, r, w []float64, lambda float64) ([]float64, bool) {
+func sketchNormalStep(jac [][]float64, r, w []float64, lambda float64, scratch *sketchMatrixScratch) ([]float64, bool) {
 	n := len(jac[0])
-	a := make([][]float64, n)
-	buf := make([]float64, n*n)
-	for i := range a {
-		a[i] = buf[i*n : (i+1)*n]
-	}
+	a := scratch.reset(n, n)
 	b := make([]float64, n)
 	columns := make([]int, 0, n)
 	for k, row := range jac {
