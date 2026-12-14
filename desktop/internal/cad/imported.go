@@ -182,3 +182,10 @@ func (b *ImportedBody) decode(display bool) (ExactMetrics, *Mesh, *Mesh, []byte,
 	}
 	return m, solid, sheet, brep, nil
 }
+
+// ExchangeData returns the validated analytic geometry without allocating its
+// display mesh. The returned B-Rep aliases the read-only document archive.
+func (b *ImportedBody) ExchangeData() (ExactMetrics, []byte, error) {
+	m, _, _, raw, err := b.decode(false)
+	return m, raw, err
+}

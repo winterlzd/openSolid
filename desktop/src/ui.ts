@@ -1153,6 +1153,9 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
       { id: "exportStl", label: "导出 STL 网格…", icon: "export" },
       { id: "export:step-exact", label: "导出精确 STEP…", icon: "export" },
       { id: "export:iges", label: "导出精确 IGES…", icon: "export" },
+      { id: "export:fcstd", label: "导出 FreeCAD 零件 (.FCStd)…", icon: "export" },
+      { id: "export:f3d", label: "导出 Autodesk Fusion (.f3d，需加载项)…", icon: "export" },
+      { id: "export:sldprt", label: "导出 SOLIDWORKS 零件 (.sldprt，需 Windows)…", icon: "export" },
       { id: "export:step", label: "导出网格 STEP (AP214)…", icon: "export" },
       { id: "export:obj", label: "导出 OBJ…", icon: "export" },
       { id: "export:3mf", label: "导出 3MF…", icon: "export" },
@@ -1265,8 +1268,9 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
 
 let topbarInitialized = false;
 let latestTopBar: TopBarState;
-function exactUnavailable(s: SnapshotEx, iges = false): string {
-  if (s.docType === "assembly" && iges) return "装配体精确交换请选择 STEP";
+const exactExports = new Set(["step-exact", "iges", "fcstd", "sldprt", "f3d"]);
+function exactUnavailable(s: SnapshotEx, partOnly = false): string {
+  if (s.docType === "assembly" && partOnly) return "装配体精确交换请选择 STEP";
   if (s.docType !== "part" && s.docType !== "assembly") return "请切换至零件或装配体文档";
   if (!s.exactAvailable) return "此安装未包含 OCCT 精确几何组件";
   if (s.docType === "assembly") {
@@ -1347,8 +1351,12 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
         if (it.id === "openStepAssembly" && !latestTopBar.snapshot.exactAvailable) {
           return { ...it, disabled: true, reason: "此安装未包含 OCCT 精确几何组件" };
         }
-        if (it.id === "export:step-exact" || it.id === "export:iges") {
-          const reason = exactUnavailable(latestTopBar.snapshot, it.id === "export:iges");
+        if (it.id?.startsWith("export:") && exactExports.has(it.id.slice(7))) {
+          if (it.id === "export:sldprt" && !/^Win/i.test(navigator.platform))
+            return { ...it, disabled: true, reason: "需要 Windows 和 SOLIDWORKS，可改用精确 STEP" };
+          if (it.id === "export:f3d" && !/^(Win|Mac)/i.test(navigator.platform))
+            return { ...it, disabled: true, reason: "需要 macOS 或 Windows 上的 Autodesk Fusion，可改用精确 STEP" };
+          const reason = exactUnavailable(latestTopBar.snapshot, it.id !== "export:step-exact");
           if (reason) return { ...it, disabled: true, reason };
           const r = latestTopBar.snapshot.exactReadiness;
           if (r && r.meshOnlyCount > 0) {
@@ -5531,7 +5539,7 @@ function formatMeshOnlyListHTML(r: ExactReadinessSummary): string {
 export function confirmStepIgesExport(snap: SnapshotEx, format: string): Promise<ExactExportDecision> {
   const r = snap.exactReadiness;
   if (!r) return Promise.resolve("proceed");
-  const isExact = format === "step-exact" || format === "iges";
+  const isExact = exactExports.has(format);
   const isMeshStep = format === "step" || format === "stp";
   const blockedExact = isExact && (r.meshOnlyCount > 0 || (snap.docType === "assembly" && r.hasOpenSurface));
   const warnMeshStep = isMeshStep && r.meshOnlyCount > 0;
@@ -5543,7 +5551,7 @@ export function confirmStepIgesExport(snap: SnapshotEx, format: string): Promise
     const back = document.createElement("div");
     back.className = "modal-back";
     const title = blockedExact
-      ? `无法精确导出 ${format === "iges" ? "IGES" : "STEP"}（存在仅网格特征）`
+      ? `无法精确导出 ${format === "step-exact" ? "STEP" : format.toUpperCase()}（存在仅网格特征）`
       : "网格 STEP (AP214) 近似导出提示";
     const intro = blockedExact
       ? r.warning || "当前模型包含仅在显示网格轨道生成的特征。为避免静默丢失几何，OCCT 精确 B-Rep 导出已拦截。"

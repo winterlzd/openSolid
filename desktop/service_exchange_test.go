@@ -65,7 +65,7 @@ func TestOCCTPlateSTEPAndIGES(t *testing.T) {
 	if r.Model.Cylinders == 0 || r.Model.Planes < 6 {
 		t.Fatalf("missing analytic faces: %+v", r.Model)
 	}
-	for _, ext := range []string{"step", "iges"} {
+	for _, ext := range []string{"step", "iges", "fcstd"} {
 		t.Run(ext, func(t *testing.T) {
 			dst := filepath.Join(t.TempDir(), "带孔 安装板."+ext)
 			report, err := s.exportExact(ext, dst)
@@ -199,5 +199,72 @@ func TestAssemblyExactStaleSnapshotPreservesFile(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(filepath.Dir(out)); len(entries) != 1 {
 		t.Fatal("staging file left behind")
+	}
+}
+
+func TestForeignPartGuards(t *testing.T) {
+	s := newSolid()
+	buildPlateInActivePart(t, s, 12)
+	before := s.State()
+	t.Setenv("OPEN_SOLID_OCCT_WORKER", filepath.Join(t.TempDir(), "missing-worker"))
+	for _, format := range []string{"FCStd", "SLDPRT", "F3D"} {
+		path := filepath.Join(t.TempDir(), "Source."+format)
+		if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if exchangeFormat(path) != strings.ToLower(format) {
+			t.Fatal(format)
+		}
+		if err := s.SavePath(path); err == nil {
+			t.Fatal("saved native JSON to foreign file")
+		}
+		if _, err := s.OpenPath(path); err == nil {
+			t.Fatal("opened invalid file")
+		}
+		if err := s.ExportPath(format, path); err == nil {
+			t.Fatal("export without kernel")
+		}
+		if err := s.ExportPath("step", path); err == nil {
+			t.Fatal("renamed STEP")
+		}
+		if got, _ := os.ReadFile(path); string(got) != "original" {
+			t.Fatal("changed original")
+		}
+		if after := s.State(); after.DocID != before.DocID || after.Revision != before.Revision || len(after.Tabs) != len(before.Tabs) {
+			t.Fatal("changed workspace")
+		}
+	}
+}
+
+// Fixture saved in FreeCAD 26.3. The 25 x 11 x 3 mm box is rotated about
+// Z by 45 degrees, then translated to (32, 54, 90). Applying the XML placement
+// on top of the B-Rep location would move the center twice.
+func TestFreeCADPlacedBox(t *testing.T) {
+	requireOCCT(t)
+	src := filepath.Join("testdata", "exchange", "placed-box.FCStd")
+	dst := filepath.Join(t.TempDir(), "方块.FCStd")
+	for _, path := range []string{src, dst} {
+		s := newSolid()
+		snap, err := s.OpenPath(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snap.Imported == nil || snap.Imported.Format != "fcstd" {
+			t.Fatal("missing FreeCAD origin")
+		}
+		checkExactVolume(t, snap.Imported.Metrics, 825)
+		r, err := s.InspectExact()
+		if err != nil || r.MassProperties == nil {
+			t.Fatal("missing mass", err)
+		}
+		com := r.MassProperties.CenterOfMass
+		if math.Abs(com.X-(32+7/math.Sqrt2)) > 1e-7 || math.Abs(com.Y-(54+18/math.Sqrt2)) > 1e-7 || math.Abs(com.Z-91.5) > 1e-7 {
+			t.Fatalf("incorrect placement: %+v", com)
+		}
+		if path == src {
+			if err = s.ExportPath("fcstd", dst); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

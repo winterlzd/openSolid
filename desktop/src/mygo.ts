@@ -3846,7 +3846,7 @@ export const Solid = {
   exportFileInFrame: bind<[string, string], string>("Solid.ExportFileInFrame", (format: string, frameID: string) => [format, frameID]),
   /** ExportForSlicer writes a high-precision 3MF (default) or STL file to a deterministic staging path. */
   exportForSlicer: bind<[string], SlicerExportResult>("Solid.ExportForSlicer", (format: string) => [format]),
-  /** ExportPath exports the active part/assembly ("stl", "obj", "3mf", "step") or drawing ("pdf", "svg", "dxf") to path. */
+  /** ExportPath exports the active part, assembly or drawing to a separate file. */
   exportPath: bind<[string, string], void>("Solid.ExportPath", (format: string, path: string) => [format, path]),
   /** ExportSTL asks for a path and writes the bodies as binary STL. */
   exportSTL: bind<[], string>("Solid.ExportSTL", () => []),
@@ -3944,14 +3944,14 @@ export const Solid = {
   newDoc: bind<[string], Snapshot>("Solid.NewDoc", (kind: string) => [kind]),
   /** OffsetSketch creates offset copies of sketch entities. */
   offsetSketch: bind<[string[], number, boolean, boolean, boolean], Snapshot>("Solid.OffsetSketch", (entityIDs: string[], dist: number, bidirectional: boolean, capEnds: boolean, makeConstruction: boolean) => [entityIDs, dist, bidirectional, capEnds, makeConstruction]),
-  /** Open asks for a file (.osd, .osa, .osdrw) and loads it. */
+  /** Open loads a document or imports a CAD model into a new part. */
   open: bind<[], Snapshot>("Solid.Open", () => []),
   /**
    * OpenComponentPart opens or switches to the source Part tab of compID.
    * If the component only has an EmbeddedPart, it opens a new linked Part tab so edits propagate live back.
    */
   openComponentPart: bind<[string], Snapshot>("Solid.OpenComponentPart", (compID: string) => [compID]),
-  /** OpenPath loads a saved part (.osd), assembly (.osa), or drawing (.osdrw) auto-detecting its format. */
+  /** OpenPath loads a saved document or imports geometry by file extension. */
   openPath: bind<[string], Snapshot>("Solid.OpenPath", (path: string) => [path]),
   /** OpenStepAssembly selects a self-contained STEP file for product-tree import. */
   openStepAssembly: bind<[], Snapshot>("Solid.OpenStepAssembly", () => []),

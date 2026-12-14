@@ -1,0 +1,10 @@
+{
+  "autodeskProduct": "Fusion",
+  "type": "addin",
+  "id": "21c3125f-d500-4610-bbd2-2ac2647c5441",
+  "author": "openSolid",
+  "description": {"": "Exchange local F3D and STEP copies with openSolid."},
+  "version": "1.0.0",
+  "runOnStartup": false,
+  "supportedOS": "windows|mac"
+}

@@ -4974,9 +4974,12 @@ async function runCommand(id: string) {
         break;
 
       case "export:step-exact":
+      case "export:fcstd":
+      case "export:f3d":
+      case "export:sldprt":
       case "export:iges":
         if (!snap || snap.docType === "drawing") throw new Error("请切换至零件或装配体");
-        if (snap.docType === "assembly" && id === "export:iges") throw new Error("装配体精确交换请选择 STEP");
+        if (snap.docType === "assembly" && id !== "export:step-exact") throw new Error("装配体精确交换请选择 STEP");
         if (await exportModelFile(id.slice("export:".length))) {
           showToast(snap.message, false);
         }

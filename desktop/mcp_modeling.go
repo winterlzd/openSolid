@@ -3988,6 +3988,16 @@ func compactExact(r exchange.Report) any {
 	}{r, "assembled", "unsuppressed", "per-component"}
 }
 
+// Keep metrics tied to the newly opened tab even if another client switches
+// tabs during a vendor conversion. Never expose archives or display caches.
+func compactImportedPart(s Snapshot) any {
+	return struct {
+		mcpMutationSummary
+		Imported *ImportedView `json:"imported"`
+	}{mcpMutationSummary{DocID: s.DocID, DocType: s.DocType, Title: s.Title, Units: s.Units,
+		Revision: s.Revision, BodyCount: len(s.Bodies), SurfaceCount: len(s.Surfaces), Volume: round4(s.Imported.Metrics.Volume), Message: s.Message}, s.Imported}
+}
+
 // The import result belongs to the tab just created even if another client
 // changes tabs while the STEP reader is running.
 func compactStepAssembly(s Snapshot) any {

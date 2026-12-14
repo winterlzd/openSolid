@@ -140,4 +140,4 @@ bun run dev
 
 Run `bun run build` inside `desktop/` to package the macOS app. Windows and Linux builds are handled by [GitHub Actions](.github/workflows/desktop.yml).
 
-**Compatibility** · openSolid does not currently read or write native SolidWorks `.sldprt`, `.sldasm`, or `.slddrw` files. Everyday modeling uses a hybrid mesh kernel, while exact STEP / IGES exchange relies on OCCT 7.9.3 components (see [Desktop README](desktop/README.md#精确交换与图纸交付) for supported features).
+**Compatibility** · Desktop exchanges part geometry with FreeCAD `.FCStd`. Experimental `.sldprt` and `.f3d` conversion requires SOLIDWORKS on Windows and a Fusion add-in respectively. Both integrations await verification in the host applications. Native `.sldasm`, `.slddrw` and `.f3z` are unsupported. Everyday modeling uses a hybrid mesh kernel, while exact STEP / IGES exchange relies on OCCT 7.9.3 components (see [Desktop README](desktop/README.md#精确交换与图纸交付) for supported features).

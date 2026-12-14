@@ -2,6 +2,13 @@
 
 更新日期：2026-12-14。开发、构建、缓存和平台约定继续以 [AGENTS.md](AGENTS.md) 为准；本文件记录当前能力、实际验证和剩余问题，不将规划视为已实现功能。
 
+## 2026-12-14 Desktop 零件交换
+
+- 文件菜单、Go 服务和 MCP 的 `workspace.open` / `export` 接入 `fcstd`、`sldprt`、`f3d`。通过 OCCT 和临时精确 STEP 交换最终几何，导入产生独立零件，导出回读检查实体数量、体积、面积及独立曲面面积，原子替换前校验文档修订号。详见 [Desktop 说明](desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换)。
+- 已用 macOS arm64 安装包内的程序经 stdio 往返 FreeCAD 官方 PartDesignExample 和[偏置方块](desktop/testdata/exchange/placed-box.FCStd)。初版 ZIP 延后写入长度导致 FreeCAD 读到空形状，改写本地条目头并加入回归。FreeCAD 26.3 检查两例均为有效单实体，包围盒一致。前者体积约 531.732788 → 531.732819 mm³，方块保留 825 mm³，旋转 45° 和平移后重心回归通过。
+- 已通过常规和启用 OCCT 的 `go test -race ./...`（7 包）、偏置方块定向往返测试、`go vet ./...`、`bun run generate`、`bun run typecheck`、141 项前端测试和 `bun run build`。调整了超出 MCP 预算的说明。签名与 DMG 校验通过。首次打包应用测试遇到并行 OCCT 测试创建的临时目录，隔离测试临时目录后原生窗口与 stdio 均通过。缺少 actool，沿用传统图标。
+- 限制包括单个可见顶层 FreeCAD 结果，不恢复特征树、外链和约束。Fusion 仅通过加载项模拟接口与本地协议回归，Windows SOLIDWORKS 的 VBScript / COM 需实机验证。两项均为实验性集成，未实测原厂文件。未接入 SLDASM、SLDDRW 和 F3Z，装配继续使用精确 STEP。
+
 ## 2026-12-14 Desktop v2.4.0 选环、装配绘制和数值复核
 
 - 桌面打包配置、前端包及 MCP 服务版本同步到 2.4.0。MCP 协议版本、Python SDK 版本及文档格式保持原值。上批 [050008a 三平台打包和启动验证通过](https://github.com/winterlzd/openSolid/actions/runs/49291938889)。

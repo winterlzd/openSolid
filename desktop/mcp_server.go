@@ -170,7 +170,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Documents & undo.",
+		Description: "Files & undo.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -191,7 +191,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "Geometry & views.",
+		Description: "Views/geometry.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -340,7 +340,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
-		Description: "See schema kind=sketch.",
+		Description: "Schema kind=sketch.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -363,13 +363,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Description: "CAD, mesh or drawing.",
+		Description: "CAD/mesh/2D.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"format", "path"},
 			"properties": map[string]any{
-				"format":   map[string]any{"enum": []string{"design-csv", "pmi-csv", "flat-dxf", "bend-csv", "step-exact", "iges", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
+				"format":   map[string]any{"enum": []string{"design-csv", "pmi-csv", "flat-dxf", "bend-csv", "step-exact", "iges", "fcstd", "sldprt", "f3d", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
 				"path":     strT,
 				"frameId":  strT,
 				"sketchId": strT,

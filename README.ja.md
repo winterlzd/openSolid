@@ -140,4 +140,4 @@ bun run dev
 
 `desktop/` 内で `bun run build` を実行すると macOS アプリをパッケージングできます。Windows 版と Linux 版は [GitHub Actions](.github/workflows/desktop.yml) でビルドされます。
 
-**互換性について** · openSolid は現時点で SolidWorks ネイティブの `.sldprt`、`.sldasm`、`.slddrw` ファイルの読み書きには対応していません。通常のモデリングにはハイブリッドメッシュカーネルを使用し、精密な STEP / IGES 交換には OCCT 7.9.3 コンポーネントを利用します（対応フィーチャーの範囲は [デスクトップ版説明書](desktop/README.md#精确交换与图纸交付) を参照してください）。
+**互換性について** · デスクトップ版では FreeCAD の `.FCStd` 部品形状を読み書きできます。試験的な `.sldprt` と `.f3d` の変換にはそれぞれ Windows 版 SOLIDWORKS と Fusion アドインが必要で、実機検証は未完了です。`.sldasm`、`.slddrw`、`.f3z` は未対応です。通常のモデリングにはハイブリッドメッシュカーネルを使用し、精密な STEP / IGES 交換には OCCT 7.9.3 コンポーネントを利用します（対応フィーチャーの範囲は [デスクトップ版説明書](desktop/README.md#精确交换与图纸交付) を参照してください）。

@@ -121,6 +121,9 @@ func run(mode string, prepare func(dir string) error, consume func(dir string, d
 }
 
 func Import(path, format string) (*cad.ImportedBody, error) {
+	if IsPartFormat(format) {
+		return importForeignPart(path, format)
+	}
 	if format != "step" && format != "iges" {
 		return nil, fmt.Errorf("不支持的交换格式 %q", format)
 	}
@@ -178,6 +181,9 @@ func importFile(path, format, mode string, consume func(string, []byte) error) e
 // Evaluate reconstructs exact history. Export operations also read the written
 // file back into a new shape and validate it before exposing a single byte.
 func Evaluate(plan *cad.ExactPlan, format string, w io.Writer) (Report, error) {
+	if IsPartFormat(format) && w != nil {
+		return exportForeignPart(plan, format, w)
+	}
 	return evaluatePart(plan, format, w, 0)
 }
 

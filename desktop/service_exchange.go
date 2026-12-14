@@ -20,13 +20,42 @@ type ImportedView struct {
 }
 
 func exchangeFormat(path string) string {
-	switch strings.ToLower(filepath.Ext(path)) {
+	ext := strings.ToLower(filepath.Ext(path))
+	if exchange.IsPartFormat(strings.TrimPrefix(ext, ".")) {
+		return ext[1:]
+	}
+	switch ext {
 	case ".step", ".stp":
 		return "step"
 	case ".iges", ".igs":
 		return "iges"
 	}
 	return ""
+}
+
+func isExactFormat(format string) bool {
+	return format == "step-exact" || format == "iges" || exchange.IsPartFormat(format)
+}
+
+func unsupportedCADPath(path string) error {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".sldasm", ".f3z":
+		return fmt.Errorf("当前不支持此原生装配格式，请通过自包含的 STEP 装配体交换")
+	case ".slddrw":
+		return fmt.Errorf("当前不支持 SOLIDWORKS 工程图，请使用 PDF 或 DXF 导出图纸")
+	}
+	return nil
+}
+
+func validatePartExtension(format, path string) error {
+	if err := unsupportedCADPath(path); err != nil {
+		return err
+	}
+	ext := exchangeFormat(path)
+	if (exchange.IsPartFormat(ext) || exchange.IsPartFormat(format)) && format != ext {
+		return fmt.Errorf("导出格式 %s 与文件扩展名 %s 不一致", format, filepath.Ext(path))
+	}
+	return nil
 }
 
 func (s *Solid) importModel(path, format string) (Snapshot, error) {
@@ -185,6 +214,9 @@ func (s *Solid) exportExact(format, path string) (exchange.Report, error) {
 
 func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchange.Report, error) {
 	var report exchange.Report
+	if err := validatePartExtension(format, path); err != nil {
+		return report, err
+	}
 	j, err := s.exactPlan(target)
 	if err != nil {
 		return report, err
@@ -305,6 +337,15 @@ func resolveExportFormatSpec(format string) exportFormatSpec {
 		spec.ext = "urdf"
 	}
 	switch spec.ext {
+	case "fcstd":
+		spec.filterName = "FreeCAD 零件"
+		spec.dialogTitle = "导出 FreeCAD 零件"
+	case "sldprt":
+		spec.filterName = "SOLIDWORKS 零件"
+		spec.dialogTitle = "通过 SOLIDWORKS 导出零件"
+	case "f3d":
+		spec.filterName = "Autodesk Fusion 归档"
+		spec.dialogTitle = "通过 Fusion 加载项导出零件"
 	case "glb":
 		spec.filterName = "GLB 模型文件"
 		spec.dialogTitle = "导出 GLB"
@@ -322,7 +363,7 @@ func resolveExportFormatSpec(format string) exportFormatSpec {
 func SupportedExportFormats(kind DocKind) []string {
 	switch kind {
 	case DocKindPart:
-		return []string{"stl", "obj", "3mf", "glb", "step", "step-exact", "iges", "dxf", "flat-dxf", "bend-csv", "pmi-csv", "design-csv"}
+		return []string{"stl", "obj", "3mf", "glb", "step", "step-exact", "iges", "fcstd", "sldprt", "f3d", "dxf", "flat-dxf", "bend-csv", "pmi-csv", "design-csv"}
 	case DocKindAssembly:
 		return []string{"stl", "obj", "3mf", "glb", "urdf", "step", "step-exact"}
 	case DocKindDrawing:

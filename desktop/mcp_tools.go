@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
+	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 	"github.com/winterlzd/openSolid/desktop/internal/mcp"
 )
 
@@ -92,11 +93,15 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 				return mcp.JSONResult(compactStepAssembly(opened)), nil
 			case "", "part":
 			default:
-				return mcp.ErrorResult("Neutral formats support docKind part or assembly (STEP only)"), nil
+				return mcp.ErrorResult("CAD import supports docKind part or assembly (STEP only)"), nil
 			}
 		}
-		if _, err := a.svc.OpenPath(args.Path); err != nil {
+		opened, err := a.svc.OpenPath(args.Path)
+		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
+		}
+		if opened.Imported != nil && exchange.IsPartFormat(exchangeFormat(args.Path)) {
+			return mcp.JSONResult(compactImportedPart(opened)), nil
 		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
 	case "save":
@@ -2466,7 +2471,10 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 	a.svc.mu.Unlock()
 
 	var metrics any
-	if format == "step-exact" || format == "iges" {
+	if err := validatePartExtension(format, path); err != nil {
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	if isExactFormat(format) {
 		report, err := a.svc.exportExactTo(format, path, target)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil

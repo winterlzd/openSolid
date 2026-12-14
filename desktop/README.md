@@ -190,6 +190,22 @@ bun run build            # 打包桌面应用（mygo build）
 - [蛇形回弯管](testdata/r2/return-tube.osd) 外径 10 mm、壁厚 1.25 mm，6 个 R15 的 90° 弯头组成 3 处回弯。中心线长 531.371669 mm，OCCT 体积 18258.552079 mm³。把弯曲半径改成 13 mm、壁厚改成 1.5 mm，体积为 21490.557610 mm³。配置参数 `radius` 表示外半径，`thickness` 表示壁厚，`bendRadius` 表示自动弯曲的中心线半径。
 - 直管与弯头的精确交换分别使用圆柱面和圆环面。[交换回归](internal/exchange/pipe_robustness_test.go) 检查空腔、开口、倾斜平面及曲率换向。路径限 1024 段，视口单次扫描限制 20 万个三角形。暂不支持非共面路径、变截面、分支接头和样条路径。原有自定义截面扫描仍使用网格。
 
+### FreeCAD、SOLIDWORKS 与 Autodesk Fusion 零件交换
+
+在「文件 → 打开」选择零件。打开后生成一个未保存的零件标签，可另存为 `.osd` 并继续追加特征。向其他软件交付时，在「文件」菜单选择对应的导出命令。三个入口都通过随包 OCCT 7.9.3 和精确 STEP 交换最终几何。例外情况会中止导出，保留目标文件。
+
+| 文件 | 导入与导出条件 | 验证范围 |
+| --- | --- | --- |
+| FreeCAD `.FCStd` | 无需安装 FreeCAD。读取一个可见的顶层形状及其内嵌文本 B-Rep，导出单个静态 `Part::Feature`，可含多个实体。 | 已用 FreeCAD 26.3 回读官方 [PartDesignExample](https://github.com/FreeCAD/FreeCAD/blob/main/data/examples/PartDesignExample.FCStd) 和[旋转平移的方块](testdata/exchange/placed-box.FCStd)。 |
+| SOLIDWORKS `.sldprt` | 实验性。Windows 本机需有可通过 COM 调用的 SOLIDWORKS 和 Windows Script Host 的 VBScript 支持。请使用独立零件，关闭 3D Interconnect，设置 STEP 导入为零件，避免链接临时文件。 | 集成脚本已接入，尚未在 Windows SOLIDWORKS 实测。其他平台请使用精确 STEP。 |
+| Autodesk Fusion `.f3d` | 实验性。macOS 或 Windows 需要启动 Fusion 并运行 [OpenSolidExchange 加载项](integrations/OpenSolidExchange)。 | 已验证本地请求、模拟 API 调用和失败处理，尚未完成真实 Fusion 归档往返。 |
+
+在 Fusion 的「脚本和加载项」中添加本地加载项，选择包含同名 `.py` 和 `.manifest` 的 [OpenSolidExchange 目录](integrations/OpenSolidExchange)，运行后保持 Fusion 打开。默认不自启动。加载项仅处理用户主目录 `.opensolid-fusion` 下的临时副本，每次转换打开独立文档并在结束时关闭。openSolid 不向网络发送文件。每次调用限时两分钟，导出时会再调用一次以回读归档。仅打开可信来源的原厂文件。
+
+- 单文件上限 128 MiB。导出前检查精确特征，写入临时文件后实际回读，核对实体数、体积、面积和独立曲面面积。坐标按数值交换，导出可选局部坐标系。曲面重建和容差可能导致小量数值差异。
+- FreeCAD 仅使用已保存的形状，不运行宏或重算源文件。PartDesign 读取 Body 并跳过内部步骤和草图。多项可见结果、嵌套 App::Part、链接、二进制形状请先在 FreeCAD 导出自包含 STEP。文件结构参见 [FreeCAD 格式说明](https://github.com/FreeCAD/FreeCAD-documentation/blob/main/wiki/File_Format_FCStd.md)。
+- 这些入口不恢复原软件的特征历史、草图约束、参数、颜色、材料、外部引用或配合。尚不支持 `.sldasm`、`.slddrw`、`.f3z`。装配请选择下文的「按装配体打开 STEP」与「导出精确 STEP」。原厂接口见 [SOLIDWORKS LoadFile4](https://help.solidworks.com/2024/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ISldWorks~LoadFile4.html)、[Fusion 归档导入](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/core_ImportManager_createFusionArchiveImportOptions.htm) 和 [Fusion 导出示例](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/ExportToOtherFormats_Sample.htm)。
+
 ### 精确交换与图纸交付
 
 使用「文件 → 打开」导入 STEP/STP、IGES/IGS 闭合实体及开放曲面。源文件保持独立，保存新零件会把 OCCT B-Rep 和带校验的显示缓存写入 `.osd`，允许离线查看和追加特征。「评估 → 精确几何」可查看实际 B-Rep 的体积、面积与拓扑数量。普通编辑、实时视口和常规质量属性仍使用 Go 网格内核。
@@ -507,7 +523,7 @@ OPEN_SOLID_E2E_PORT=0 go test -v -run TestE2EServe
 2. **原有网格 STEP 导出范围**：`WriteSTEP` / `WriteAssemblySTEP` 输出 AP214 文件时，仅在识别到圆柱面（`SurfaceCylinder`）时写入 `CYLINDRICAL_SURFACE`，其余面以平面（`PLANE`）或三角网格面片（faceted `ADVANCED_FACE`）回退导出，不是通用 NURBS B-Rep STEP 交换。
 3. **显示与测量精度**　Go 工作网格仍采样椭圆和样条，状态栏体积、一般测量和网格文件会有离散误差。支持的实体截面可用「精确几何」及精确 STEP、IGES 获取按原曲线计算的结果。
 4. **开放曲面**仅支持单链截面及基准面剪裁。闭合轮廓拉伸后仍为侧壁，不能直接用作实体、草图支撑或装配配合参考。
-5. **装配体求解与功能边界**：网格混合内核下的配合约束仍以解析面/边组与网格几何为主，尚无子装配体柔性求解（Flexible Subassembly）、碰撞接触/运动仿真（Motion Simulation）、凸轮配合或传动受力分析，亦不支持原生 SolidWorks `.sldprt` / `.sldasm` / `.slddrw` 二进制文件读写。
+5. **装配体求解与功能边界**：网格混合内核下的配合约束仍以解析面/边组与网格几何为主，尚无子装配体柔性求解（Flexible Subassembly）、碰撞接触/运动仿真（Motion Simulation）、凸轮配合或传动受力分析，不支持原生 SOLIDWORKS 装配体和工程图。零件转换依赖 Windows 上的 SOLIDWORKS。
 6. **2D 工程图导出与标注边界**：工程图纸支持基于网格边线的 2D HLR/HLV 投影及完整图纸 SVG / DXF R2007 导出，支持单页及整册矢量 PDF 导出。形位公差限单行框和基准字母，表面粗糙度限单参数。尚无焊接符号编辑器。
 
 ### 高级零件特征、3D 曲线与表面/材质评估

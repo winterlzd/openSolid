@@ -655,7 +655,7 @@ func (s *Solid) New() Snapshot {
 	return s.unlockAndNotify(false)
 }
 
-// Open asks for a file (.osd, .osa, .osdrw) and loads it.
+// Open loads a document or imports a CAD model into a new part.
 func (s *Solid) Open() (Snapshot, error) {
 	if !s.gui {
 		return s.State(), fmt.Errorf("无头模式请使用 OpenPath")
@@ -664,7 +664,10 @@ func (s *Solid) Open() (Snapshot, error) {
 		Parent: mygo.FocusedWindow(),
 		Title:  "打开文档",
 		Filters: []mygo.FileFilter{
-			{Name: "所有支持的文档", Extensions: []string{"osd", "osa", "osdrw", "json", "step", "stp", "iges", "igs"}},
+			{Name: "所有支持的文档", Extensions: []string{"osd", "osa", "osdrw", "json", "step", "stp", "iges", "igs", "fcstd", "sldprt", "f3d"}},
+			{Name: "FreeCAD 零件", Extensions: []string{"fcstd"}},
+			{Name: "SOLIDWORKS 零件（需 Windows 和 SOLIDWORKS）", Extensions: []string{"sldprt"}},
+			{Name: "Autodesk Fusion（需 OpenSolidExchange 加载项）", Extensions: []string{"f3d"}},
 			{Name: "STEP / IGES 实体", Extensions: []string{"step", "stp", "iges", "igs"}},
 			{Name: "openSolid 零件", Extensions: []string{"osd", "json"}},
 			{Name: "openSolid 装配体", Extensions: []string{"osa"}},
@@ -680,8 +683,11 @@ func (s *Solid) Open() (Snapshot, error) {
 	return s.OpenPath(paths[0])
 }
 
-// OpenPath loads a saved part (.osd), assembly (.osa), or drawing (.osdrw) auto-detecting its format.
+// OpenPath loads a saved document or imports geometry by file extension.
 func (s *Solid) OpenPath(path string) (Snapshot, error) {
+	if err := unsupportedCADPath(path); err != nil {
+		return Snapshot{}, err
+	}
 	if format := exchangeFormat(path); format != "" {
 		return s.importModel(path, format)
 	}
@@ -737,8 +743,11 @@ func (s *Solid) SaveAs() (string, error) {
 
 // SavePath writes the active document (.osd, .osa, or .osdrw) to path.
 func (s *Solid) SavePath(path string) error {
+	if err := unsupportedCADPath(path); err != nil {
+		return err
+	}
 	if exchangeFormat(path) != "" {
-		return fmt.Errorf("请使用 openSolid 文档扩展名保存。写入 STEP 或 IGES 请使用导出")
+		return fmt.Errorf("请使用 openSolid 文档扩展名保存。写入其他 CAD 格式请使用导出")
 	}
 	s.mu.Lock()
 	t := s.ws.activeTab()
@@ -842,9 +851,9 @@ func (s *Solid) ExportFileInFrame(format, frameID string) (string, error) {
 			s.mu.Unlock()
 			return "", fmt.Errorf("URDF 导出仅适用于装配体文档")
 		}
-		hasBodies = t.partBuild != nil && (len(t.partBuild.Bodies) > 0 || (ext == "step-exact" || ext == "iges") && len(t.partBuild.Surfaces) > 0)
+		hasBodies = t.partBuild != nil && (len(t.partBuild.Bodies) > 0 || isExactFormat(ext) && len(t.partBuild.Surfaces) > 0)
 		title = strings.TrimSuffix(title, ".osd")
-		if (ext == "step-exact" || ext == "iges") && t.partDoc != nil {
+		if isExactFormat(ext) && t.partDoc != nil {
 			if summary, _ := t.partDoc.ExactReadiness(t.partBuild); summary.MeshOnlyCount > 0 {
 				s.mu.Unlock()
 				return "", fmt.Errorf("%s", summary.Warning)
@@ -858,7 +867,7 @@ func (s *Solid) ExportFileInFrame(format, frameID string) (string, error) {
 			title += "-" + frameID
 		}
 	case DocKindAssembly:
-		if ext == "iges" {
+		if isExactFormat(ext) && ext != "step-exact" {
 			s.mu.Unlock()
 			return "", fmt.Errorf("装配精确交换请选择 STEP")
 		}
@@ -886,6 +895,11 @@ func (s *Solid) ExportFileInFrame(format, frameID string) (string, error) {
 	if !hasBodies && ext != "design-csv" {
 		return "", fmt.Errorf("没有可导出的实体")
 	}
+	if exchange.IsPartFormat(ext) {
+		if err := exchange.CheckPartHost(ext); err != nil {
+			return "", err
+		}
+	}
 	spec := resolveExportFormatSpec(ext)
 	title += spec.titleSuffix
 	saveFn := saveDialogFunc
@@ -912,12 +926,15 @@ func (s *Solid) ExportSTLPath(path string) error {
 	return s.ExportPath("stl", path)
 }
 
-// ExportPath exports the active part/assembly ("stl", "obj", "3mf", "step") or drawing ("pdf", "svg", "dxf") to path.
+// ExportPath exports the active part, assembly or drawing to a separate file.
 func (s *Solid) ExportPath(format, path string) error {
 	return s.exportPathTo(format, path, exportTarget{})
 }
 func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
-	ext := strings.ToLower(strings.TrimPrefix(format, "."))
+	ext := normalizeExportFormat(format)
+	if err := validatePartExtension(ext, path); err != nil {
+		return err
+	}
 	if target.frameID != "" && (ext == "flat-dxf" || ext == "bend-csv" || ext == "design-csv" || ext == "pmi-csv") {
 		return fmt.Errorf("该格式不使用三维输出坐标系")
 	}
@@ -934,7 +951,7 @@ func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 		}
 		return replaceFile(path, func(f *os.File) error { _, err := f.WriteString(data); return err })
 	}
-	if ext == "step-exact" || ext == "iges" {
+	if isExactFormat(ext) {
 		_, err := s.exportExactTo(ext, path, target)
 		return err
 	}

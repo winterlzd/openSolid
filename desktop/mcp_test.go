@@ -5855,3 +5855,30 @@ func TestMCPHoleAxesIntentVsRemainingMaterial(t *testing.T) {
 		t.Fatal(after)
 	}
 }
+
+func TestMCPForeignPartExchange(t *testing.T) {
+	requireOCCT(t)
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("build_part", map[string]any{"ops": []any{map[string]any{"type": "primitive", "params": map[string]any{"kind": "cylinder", "radius": 5, "depth": 8}}}})
+	dst := filepath.Join(t.TempDir(), "零件.FCStd")
+	out := c.mustTool("export", map[string]any{"format": "fcstd", "path": dst})
+	if num(out, "bytes") <= 0 || out["exact"].(map[string]any)["readback"] == nil {
+		t.Fatal(out)
+	}
+	opened := c.mustTool("workspace", map[string]any{"action": "open", "path": dst})
+	raw, _ := json.Marshal(opened)
+	if opened["imported"].(map[string]any)["format"] != "fcstd" || math.Abs(num(opened, "volume")-200*math.Pi) > 1e-4 || len(raw) > 2048 || bytes.Contains(raw, []byte("archive")) {
+		t.Fatalf("unexpected import summary %s", raw)
+	}
+	for _, args := range []map[string]any{{"action": "save", "path": dst}, {"action": "open", "path": dst, "docKind": "assembly"}} {
+		if _, bad, _ := c.callTool("workspace", args); !bad {
+			t.Fatal("unsafe native file operation", args)
+		}
+	}
+	for _, format := range []string{"sldprt", "f3d", "step-exact", "obj"} {
+		if _, bad, _ := c.callTool("export", map[string]any{"format": format, "path": dst}); !bad {
+			t.Fatal("format mismatch accepted", format)
+		}
+	}
+}
