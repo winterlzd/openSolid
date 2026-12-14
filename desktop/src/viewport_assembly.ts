@@ -1,3 +1,4 @@
+import { AssemblyBatches, MIN_COPIES, type DrawCopy } from "./assembly_batches";
 import { nearbyEdges, nearbyVertices, type PickCache, type PickFrame } from "./screen_pick";
 import { indexBodyForPicking } from "./body_picking";
 import * as THREE from "three";
@@ -177,6 +178,7 @@ function disposeObject3D(obj: THREE.Object3D) {
 export class AssemblyViewportLayer {
   readonly root = new THREE.Group();
   private readonly componentsGroup = new THREE.Group();
+  private readonly batches = new AssemblyBatches();
   private readonly interferenceGroup = new THREE.Group();
   private readonly sectionGroup = new THREE.Group();
   private readonly triadGroup = new THREE.Group();
@@ -205,6 +207,7 @@ export class AssemblyViewportLayer {
   constructor(resolution: THREE.Vector2) {
     this.resolution = resolution;
     this.root.name = "assembly-layer";
+    this.componentsGroup.add(this.batches.root);
     this.root.visible = false;
     this.root.add(this.componentsGroup, this.sectionGroup, this.interferenceGroup, this.triadGroup);
     this.triadGroup.visible = false;
@@ -219,10 +222,15 @@ export class AssemblyViewportLayer {
     return this.root.visible;
   }
 
+  instancedCopies(): number {
+    return this.activeSection ? 0 : this.batches.copies;
+  }
+
   visibleLeafCount(): number {
     let count = 0;
-    for (const {comp, group, bodies} of this.components.values()) {
-      if (comp.ownerId && group.visible && bodies.length > 0) count++;
+    if (this.activeSection) return 0;
+    for (const {comp, bodies} of this.components.values()) {
+      if (comp.ownerId && !comp.hidden && !comp.suppressed && bodies.length > 0) count++;
     }
     return count;
   }
@@ -435,7 +443,9 @@ export class AssemblyViewportLayer {
   }
 
   highlightComponents(compIds: string[]) {
-    this.selectedCompIds = new Set(compIds);
+    const next = new Set(compIds);
+    if (next.size === this.selectedCompIds.size && compIds.every(id => this.selectedCompIds.has(id))) return;
+    this.selectedCompIds = next;
     this.applyAppearanceAndStyle();
   }
 
@@ -573,7 +583,6 @@ export class AssemblyViewportLayer {
     for (const entry of this.components.values()) {
       const comp = entry.comp;
       const visible = !comp.suppressed && !comp.hidden;
-      entry.group.visible = visible && !this.activeSection;
       if (!visible) continue;
 
       const style: AssemblyDisplayStyle =
@@ -658,12 +667,33 @@ export class AssemblyViewportLayer {
         }
       }
     }
+    this.refreshBatches();
+  }
+
+  refreshBatches() {
+    const groups = new Map<THREE.BufferGeometry, DrawCopy[]>();
+    for (const { group, comp, bodies } of this.components.values()) {
+      group.visible = !comp.hidden && !comp.suppressed && !this.activeSection;
+      if (!group.visible || bodies.length !== 1) continue;
+      const { mesh, geometry, sharpEdges, hiddenEdges } = bodies[0]!;
+      // Preserve individual display for temporary face masks, selections,
+      // hidden-line styles, interference, wireframe and transparency.
+      if (geometry.users < MIN_COPIES || mesh.geometry !== geometry.solid || !mesh.visible ||
+          mesh.material.transparent || mesh.material.emissiveIntensity || hiddenEdges?.visible) continue;
+      let copies = groups.get(geometry.solid);
+      if (!copies) groups.set(geometry.solid, copies = []);
+      copies.push({
+        group, mesh, edges:sharpEdges,
+        localEdges:geometry.hidden?.getAttribute("position").array,
+      });
+    }
+    this.batches.update(groups);
   }
 
   // ---- Assembly Section View ----
 
   setAssemblySection(result: AssemblySectionViewResult | null) {
-    this.activeSection = result;
+    this.activeSection = result?.components?.length ? result : null;
     for (const child of [...this.sectionGroup.children]) {
       this.sectionGroup.remove(child);
       disposeObject3D(child);
@@ -950,7 +980,7 @@ export class AssemblyViewportLayer {
     preferMateAxis = false,
     others?: AssemblyPickResult[],
   ): AssemblyPickResult | null {
-    if (!this.root.visible || this.components.size === 0) return null;
+    if (!this.root.visible || this.activeSection || this.components.size === 0) return null;
 
     const { camera } = frame;
     const opaque = this.viewportStyle === "shadedEdges" || this.viewportStyle === "shaded" || this.viewportStyle === "hlv";
@@ -967,7 +997,7 @@ export class AssemblyViewportLayer {
     const activeEntries: BuiltComponent[] = [];
     const visibleMeshes: THREE.Mesh[] = [];
     for (const entry of this.components.values()) {
-      if (entry.comp.suppressed || entry.comp.hidden || !entry.group.visible) continue;
+      if (entry.comp.suppressed || entry.comp.hidden) continue;
       // applyPoseToGroup updates all world matrices, even on omitted-body
       // updates. Occlusion still sees every visible mesh.
       if (allowVertex || allowEdge) activeEntries.push(entry);
@@ -1272,6 +1302,7 @@ export class AssemblyViewportLayer {
   }
 
   dispose() {
+    this.batches.dispose();
     for (const entry of this.components.values()) {
       disposeComponent(entry);
     }

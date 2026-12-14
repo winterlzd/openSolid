@@ -259,7 +259,7 @@ func exactHoles(f *Feature, s *Sketch) (ExactStep, error) {
 	if err != nil {
 		return step, err
 	}
-	sites, err := holeLocations(s, h)
+	sites, err := HoleLocations(s, h)
 	if err != nil {
 		return step, err
 	}
@@ -277,13 +277,13 @@ func exactHoles(f *Feature, s *Sketch) (ExactStep, error) {
 			p = append(p, n.X, n.Y)
 		}
 		for _, site := range sites {
-			p = append(p, site.uv.X, site.uv.Y)
+			p = append(p, site.UV.X, site.UV.Y)
 		}
 		return ExactStep{Kind: exactBlindHoles, Values: p}, nil
 	}
 	step.Kind = 4
 	for _, site := range sites {
-		c := site.uv
+		c := site.UV
 		hp := make([]float64, 37)
 		setExactFrame(hp, s.Plane)
 		hp[2], hp[4], hp[5], hp[6], hp[7] = osProfileCircle, c.X, c.Y, c.X+h.Diameter/2, c.Y

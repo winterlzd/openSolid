@@ -2,6 +2,13 @@
 
 更新日期：2026-12-14。开发、构建、缓存和平台约定继续以 [AGENTS.md](AGENTS.md) 为准；本文件记录当前能力、实际验证和剩余问题，不将规划视为已实现功能。
 
+## 2026-12-14 Desktop v2.4.0 选环、装配绘制和数值复核
+
+- 桌面打包配置、前端包及 MCP 服务版本同步到 2.4.0。MCP 协议版本、Python SDK 版本及文档格式保持原值。上批 [050008a 三平台打包和启动验证通过](https://github.com/winterlzd/openSolid/actions/runs/49291938889)。
+- 实现零件模型的选择环、切换相邻面、解析相切组和草图整组投影。修复快速切前视、适合窗口、右键取边时误用过渡姿态。世界射线、孔位与盲孔钻尖检查、成组投影可按需调用，支持试算查孔。参见 [MCP](desktop/MCP.md#从世界射线和孔位查找异常)。
+- 重复装配件合并绘制，选中、临时隐藏单面和剖切回归均检查绘制次数及图像差异。高分屏平移和触控板缩放在低帧率下推迟静止帧恢复，减少缓冲区反复切换。见[实测数据和复现方法](docs/solidcraft-gap.md#可复测的性能结果)。
+- Linux 已执行 `bun run generate`、`bun run typecheck`、`bun test ./tests`（141 项）、`OPEN_SOLID_ASSEMBLY_FRAMES=60 bun run test:interactions`、`go test -race -count=1 ./...`（7 包）、`go vet ./...`、Python SDK（9 项和真实 HTTP 工作区联调）及官方 MCP Python 1.29.0 的 stdio 和 HTTP 互操作检查。桌面包与本机视口在 Actions 验证。
+
 ## 2026-12-14 Desktop 连续圆弧、选择工具、正交导航与独立 MCP
 
 - 在 [d664a41](https://github.com/winterlzd/openSolid/commit/d664a412a3d2669b68f35d26e7793814cd960aa4) 后修正 macOS arm64 剖面测试。逐段检查有料区间的数量、顺序和两端坐标，允许 10⁻⁹ mm 浮点误差。原回归中 −4 和 −3.9999999999999996 被判为不同。

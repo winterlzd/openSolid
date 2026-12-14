@@ -2454,6 +2454,18 @@ export interface ModelMeasurement {
 }
 
 /**
+ * ModelSelection contains persistent IDs from one body in the current
+ * revision. The viewport can highlight them without copying any mesh data.
+ */
+export interface ModelSelection {
+  bodyIndex: number;
+  topoIds: TopoID[];
+  faceTopoId?: TopoID;
+  otherFaceTopoId?: TopoID;
+  closed: boolean;
+}
+
+/**
  * PipeInfo describes the untrimmed sweep tool. Boolean operations can change
  * the resulting part volume. Center length and wall area are analytic.
  */
@@ -4046,6 +4058,11 @@ export const Solid = {
    * clipped tessellations and watertight cross-section caps.
    */
   sectionView: bind<[Vec3, Vec3], SectionViewResult>("Solid.SectionView", (origin: Vec3, normal: Vec3) => [origin, normal]),
+  /**
+   * SelectConnected resolves the same logical part boundaries for the viewport,
+   * Convert Entities and text clients. Selection never changes history.
+   */
+  selectConnected: bind<[string, number, string, string, string], ModelSelection>("Solid.SelectConnected", (docID: string, revision: number, kind: string, id: string, faceID: string) => [docID, revision, kind, id, faceID]),
   /** SendToSlicer stages a high-precision 3MF/STL file and launches a detected slicer when running in GUI mode. */
   sendToSlicer: bind<[string], SlicerExportResult>("Solid.SendToSlicer", (format: string) => [format]),
   /** SetActiveExplodedView selects the active exploded view and sets the explode factor [0, 1]. */

@@ -1887,6 +1887,12 @@ func (s *Solid) mutateActiveSketch(label string, fn sketchMutation) (Snapshot, e
 
 func (s *Solid) changeSketch(label string, changesReferences bool, fn sketchMutation) (Snapshot, error) {
 	s.mu.Lock()
+	return s.changeSketchLocked(label, changesReferences, fn)
+}
+
+// Consumes s.mu on every path. A caller checking a document or sketch
+// revision must hold the lock through the edit, including undo history.
+func (s *Solid) changeSketchLocked(label string, changesReferences bool, fn sketchMutation) (Snapshot, error) {
 	t, err := s.requirePartTab()
 	if err != nil {
 		snap := s.snapshot(true)

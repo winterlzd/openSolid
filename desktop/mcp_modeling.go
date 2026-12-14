@@ -3063,6 +3063,21 @@ func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessag
 	return ids, nil
 }
 
+func (args mcpSketchArgs) projectSelection(doc *cad.Document, sk *cad.Sketch, bodies []*cad.Mesh) ([]string, error) {
+	kind := strings.ToLower(strings.TrimSpace(args.Selection))
+	if kind == "" {
+		edges, faces := projectionSelection(args)
+		return doc.ProjectEntities(sk, bodies, edges, faces)
+	}
+	if (kind != "loop" && kind != "tangent") || args.EdgeTopoID == "" || args.EdgeEndpoint != "" || (kind == "tangent" && args.FaceTopoID != "") {
+		return nil, fmt.Errorf("convert selection=loop|tangent needs edgeTopoId. Only loop takes a faceTopoId, omit edgeEndpoint")
+	}
+	if kind == "tangent" {
+		kind = "tangent_edges"
+	}
+	return doc.ProjectConnected(sk, bodies, kind, cad.TopoID(args.EdgeTopoID), cad.TopoID(args.FaceTopoID))
+}
+
 func projectionSelection(args mcpSketchArgs) (edges []cad.EdgeRef, faces []cad.FaceRef) {
 	if id := strings.TrimSpace(args.EdgeTopoID); id != "" || args.EdgeEndpoint != "" {
 		edges = []cad.EdgeRef{{TopoID: cad.TopoID(id), Endpoint: args.EdgeEndpoint}}
@@ -3140,7 +3155,7 @@ func compactRuntimeInfo(info map[string]any) map[string]any {
 	case "drawing":
 		keys = append(keys, "views", "dimensions", "controls", "finishes")
 	case "assembly":
-		keys = append(keys, "components", "assemblyLeaves", "mates", "projection", "selectionFilters")
+		keys = append(keys, "components", "assemblyLeaves", "instancedCopies", "mates", "projection", "selectionFilters")
 	case "part":
 		keys = append(keys, "projection", "selectionFilters", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions")
 	}

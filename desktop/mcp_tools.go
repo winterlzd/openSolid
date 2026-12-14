@@ -196,7 +196,9 @@ type mcpMeasureRefArg struct {
 }
 
 type mcpInspectArgs struct {
+	FaceTopoID string `json:"faceTopoId,omitempty"`
 	mcpRevisionGuard
+	Direction   []float64          `json:"direction,omitempty"`
 	Offset      *float64           `json:"offset,omitempty"`
 	At          []float64          `json:"at,omitempty"`
 	Probes      [][]float64        `json:"probes,omitempty"`
@@ -261,6 +263,19 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 	if err != nil {
 		return nil, err
 	}
+	if strings.EqualFold(strings.TrimSpace(args.What), "holes") {
+		out, failure := a.inspectHoles(ctx, args, false)
+		if failure != nil {
+			return failure, nil
+		}
+		return mcp.JSONResult(out), nil
+	}
+	if strings.EqualFold(strings.TrimSpace(args.What), "ray") {
+		return a.handleRay(ctx, args), nil
+	}
+	if args.Direction != nil {
+		return mcp.ErrorResult("Use what=ray for direction. Use normal for a projection or section."), nil
+	}
 	if args.Layers != nil && !strings.EqualFold(strings.TrimSpace(args.What), "pick") {
 		return mcp.ErrorResult("layers is only for what=pick. Specify view, probes:[[u,v]] and layers:2 for front and rear faces."), nil
 	}
@@ -273,6 +288,10 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		bodyIdx = *args.BodyIndex
 	}
 
+	what, kind := strings.ToLower(strings.TrimSpace(args.What)), strings.ToLower(strings.TrimSpace(args.Kind))
+	if (what == "edges" || what == "faces") && (kind == "loop" || kind == "tangent") {
+		return a.inspectConnected(args, what, kind), nil
+	}
 	if textToolProfile(ctx) || args.Start != nil || (strings.EqualFold(strings.TrimSpace(args.What), "sketches") && (args.Kind != "" || args.ID != "")) {
 		switch what := strings.ToLower(strings.TrimSpace(args.What)); what {
 		case "", "summary", "state", "features", "sketches", "faces", "edges":
@@ -337,7 +356,7 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		return mcp.JSONResult(out), nil
 	case "runtime":
 		if args.Kind == "navigation_probe" && os.Getenv("OPEN_SOLID_TEST_PACKAGED") == "1" {
-			return mcp.JSONResult(map[string]any{"started": a.startNavigationProbe(ctx)}), nil
+			return mcp.JSONResult(map[string]any{"started": a.startNavigationProbe(ctx, args.Source)}), nil
 		}
 		return mcp.JSONResult(compactRuntimeInfo(a.runtimeInfo(ctx))), nil
 	case "surfaces":
@@ -1744,6 +1763,7 @@ func (a *mcpAdapter) buildCurve3DInputLocked(t *docTab, args mcpRefGeomArgs) (Cu
 // --- 8. sketch ---
 
 type mcpSketchArgs struct {
+	Selection     string                 `json:"selection,omitempty"`
 	Start         int                    `json:"start,omitempty"`
 	Limit         int                    `json:"limit,omitempty"`
 	Contacts      []SketchAnchor         `json:"contacts,omitempty"`
@@ -1957,11 +1977,24 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 		}
 		return mcp.JSONResult(r), nil
 	case "convert":
-		edges, faces := projectionSelection(args)
+		var guard mcpRevisionGuard
+		if err := json.Unmarshal(flattenMCPParams(raw), &guard); err != nil {
+			return nil, sketchInvalidParams("bad docId or ifRevision")
+		}
+		a.svc.mu.Lock()
+		t := a.svc.ws.activeTab()
+		if conflict := guard.conflictLocked(t); conflict != nil {
+			a.svc.mu.Unlock()
+			return conflict, nil
+		}
+		if args.SketchID != "" && t.editID != args.SketchID {
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult("Active sketch changed. Inspect sketches before converting."), nil
+		}
 		var created []string
-		_, err := a.svc.mutateActiveSketch("转换实体引用", func(doc *cad.Document, sk *cad.Sketch, bodies []*cad.Mesh) (string, error) {
+		_, err := a.svc.changeSketchLocked("转换实体引用", false, func(doc *cad.Document, sk *cad.Sketch, bodies []*cad.Mesh) (string, error) {
 			var err error
-			created, err = doc.ProjectEntities(sk, bodies, edges, faces)
+			created, err = args.projectSelection(doc, sk, bodies)
 			return "", err
 		})
 		if err != nil {
@@ -2344,8 +2377,7 @@ func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, er
 		}
 		action := strings.ToLower(strings.TrimSpace(args.Action))
 		if action == "convert" {
-			edges, faces := projectionSelection(args)
-			_, err := t.partDoc.ProjectEntities(sk, bodies, edges, faces)
+			_, err := args.projectSelection(t.partDoc, sk, bodies)
 			return sk.ID, err
 		}
 		_, err := editProjection(t.partDoc, sk, bodies, action, args.EntityIDs, args.EdgeTopoID)

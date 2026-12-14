@@ -133,6 +133,7 @@ test("one wheel notch stays sharp, bursts settle once on release or inactivity",
   expect(timers.size).toBe(1);
   expect(motion.moving).toBe(true);
   [...timers.values()][0]!();
+  frame();
   expect(motion.moving).toBe(false);
   expect(restored).toBe(1);
   motion.moved(610);
@@ -158,4 +159,27 @@ test("a held middle button keeps resolution stable across a slow frame", () => {
   motion.end();
   expect(motion.moving).toBe(false);
   expect(restored).toBe(1);
+});
+
+test("slow trackpad input cancels a pending full-size restoration before the next draw", () => {
+  let restored = 0;
+  const motion = new NavigationMotion(() => restored++);
+  motion.moved(100,true);
+  expect(motion.moving).toBe(true);
+  for (let i=1;i<=6;i++) {
+    // A 500 ms frame can let the 190 ms timer expire before input
+    // arrives. Resizing back and forth at this point starves the renderer.
+    [...timers.values()][0]!();
+    expect(motion.moving).toBe(true);
+    expect(frames.size).toBe(1);
+    motion.moved(100+i*500);
+    frame();
+    expect(restored).toBe(0);
+    expect(motion.moving).toBe(true);
+  }
+  [...timers.values()][0]!();
+  frame();
+  expect(motion.moving).toBe(false);
+  expect(restored).toBe(1);
+  expect(timers.size + frames.size).toBe(0);
 });

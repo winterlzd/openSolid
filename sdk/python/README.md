@@ -94,6 +94,10 @@ with OpenSolidClient("http://127.0.0.1:1206/mcp?profile=text") as client:
     view = client.inspect("pick", view="top", probes=[(10, 0)], layers=2)["views"][0]
     probe = view["probes"][0]
     print(probe["hit"]["depth"], probe["behind"][0]["depth"])
+    ray = client.inspect("ray", origin=(10, 20, 0), direction=(0, -1, 0), layers=2)
+    print(ray["materialDistance"])  # [[12, 20]] in mm from the ray origin
+    site = client.inspect("holes")["holes"][0]
+    print(site["axisCheck"], site["sourceWall"])  # clear, True
     client.sketch("begin", plane="left")
     client.sketch("add_entities", entities=[
         {"kind": "line", "pts": [{"x": 0, "y": 0}, {"x": 6, "y": -6}]}

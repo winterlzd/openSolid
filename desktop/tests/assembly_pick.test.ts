@@ -159,3 +159,70 @@ test("Select Other masks one occurrence and preserves depth order, face IDs and 
     layer.dispose();
   }
 });
+
+test("batched instances remain independently selectable through masking, pose changes and owner deletion", () => {
+  const a = part("a",-10,[box(14)]);
+  const copies = [a,...Array.from({length:5},(_,i) => part("b"+i,i*4-6,[],"a"))];
+  copies[5]!.ownerId = "branch";
+  const {layer,mesh,update,pick} = model(copies);
+  const batch = () => layer.root.getObjectByName("assembly-instances") as THREE.InstancedMesh|undefined;
+  const original = batch()!;
+  const solid = mesh("a").geometry;
+  expect(original.count).toBe(6);
+  expect(layer.instancedCopies()).toBe(6);
+  expect(layer.visibleLeafCount()).toBe(1);
+  const m = new THREE.Matrix4();
+  const color = new THREE.Color();
+  for (const [i,source] of copies.entries()) {
+    original.getMatrixAt(i,m);
+    original.getColorAt(i,color);
+    expect(m.elements[12]).toBe(source.pose.pos.x);
+    expect(color.getHex()).toBe(mesh(source.id).material.color.getHex());
+    expect(pick(source.pose.pos.x,0,"face")?.componentId).toBe(source.id);
+    expect(pick(source.pose.pos.x+1,0,"edge")?.componentId).toBe(source.id);
+    expect(pick(source.pose.pos.x+1,1,"vertex")?.componentId).toBe(source.id);
+  }
+
+  layer.highlightComponents(["branch"]);
+  expect(batch()).toBe(original);
+  expect(original.count).toBe(5);
+  expect(mesh("b4").parent?.visible).toBe(true);
+  const hiddenFace = pick(-10,0,"face")!;
+  const masks = new OtherFaces();
+  expect(masks.hide(layer.faceTarget("a","body")!,hiddenFace.faceId!)).toBe(true);
+  layer.refreshBatches();
+  expect(layer.instancedCopies()).toBe(4);
+  expect(mesh("a").parent?.visible).toBe(true);
+  expect(pick(-10,0,"face")?.point.z).toBeCloseTo(-1);
+  expect(pick(-6,0,"face")?.point.z).toBeCloseTo(1);
+  masks.restore();
+  layer.refreshBatches();
+  expect(layer.instancedCopies()).toBe(5);
+  layer.highlightComponents([]);
+  expect(layer.instancedCopies()).toBe(6);
+
+  const withoutOwner = copies.slice(1);
+  withoutOwner[0] = {...withoutOwner[0]!, displayPose: {...a.pose,pos:{x:-15,y:1,z:1}}};
+  update(withoutOwner,true);
+  expect(batch()).toBe(original);
+  expect(original.count).toBe(5);
+  original.getMatrixAt(0,m);
+  expect(m.elements.slice(12,15)).toEqual([-15,1,1]);
+  expect(pick(-15,1,"face")?.componentId).toBe("b0");
+  expect(pick(-6,0,"face")).toBeNull();
+  expect(solid.boundsTree).toBeDefined();
+  let disposed = 0;
+  original.addEventListener("dispose", () => disposed++);
+  layer.setStyle("hidden","#ffaa00",null);
+  expect(batch()).toBeUndefined();
+  expect(disposed).toBe(1);
+  expect(solid.boundsTree).toBeDefined();
+  layer.setStyle("shaded","#ffaa00",null);
+  expect(batch()?.count).toBe(5);
+  update(withoutOwner.slice(0,3),true);
+  expect(batch()).toBeUndefined();
+  expect(layer.instancedCopies()).toBe(0);
+  expect(pick(-15,1,"face")?.componentId).toBe("b0");
+  layer.dispose();
+  expect(solid.boundsTree).toBeUndefined();
+});

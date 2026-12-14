@@ -63,16 +63,25 @@ func decodePreviewProjection(raw json.RawMessage) (*previewProjection, error) {
 	if err != nil {
 		return nil, err
 	}
+	if args.DocID != "" || args.IfRevision != nil {
+		return nil, mcp.InvalidParamsError("supply docId and ifRevision on build_part, outside inspect")
+	}
+	if args.Direction != nil {
+		return nil, mcp.InvalidParamsError("use normal for a projection or section, direction is only for inspect what=ray")
+	}
 	section := false
 	switch strings.ToLower(strings.TrimSpace(args.What)) {
 	case "", "views", "three_views", "projection", "projections":
+	case "holes":
+		if _, _, err := holePaging(args); err != nil {
+			return nil, mcp.InvalidParamsError("%s", err)
+		}
+		args.What = "holes"
+		return &previewProjection{args: args}, nil
 	case "section_view", "section_projection", "section":
 		section = true
 	default:
-		return nil, mcp.InvalidParamsError("dryRun inspect.what must be views or section_view")
-	}
-	if args.DocID != "" || args.IfRevision != nil {
-		return nil, mcp.InvalidParamsError("supply docId and ifRevision on build_part, outside inspect")
+		return nil, mcp.InvalidParamsError("dryRun inspect.what must be views, section_view or holes")
 	}
 	q, err := projectionQuery(args, section)
 	if err != nil {
@@ -113,7 +122,17 @@ func (a *mcpAdapter) finishDryRun(ctx context.Context, guard mcpRevisionGuard, v
 			"extrudable": report.Extrudable, "profiles": report.ClosedProfiles, "holes": report.HoleCount, "summary": report.Summary}
 	}
 	a.svc.mu.Unlock()
-	if view != nil {
+	if view != nil && view.args.What == "holes" {
+		result, failure := a.inspectHoles(ctx, view.args, true)
+		if failure != nil {
+			if len(failures) == 0 {
+				return failure
+			}
+			reply["inspectionSkipped"] = true
+		} else {
+			reply["inspection"] = result
+		}
+	} else if view != nil {
 		src, failure := a.projectionSource(ctx, view.args, view.query.Section)
 		if failure != nil {
 			if len(failures) > 0 {

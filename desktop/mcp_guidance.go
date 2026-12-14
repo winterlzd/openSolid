@@ -356,6 +356,9 @@ func decodeSketchArgs(raw json.RawMessage) (mcpSketchArgs, mcp.DecodeReport, err
 	if len(args.Contacts) > 0 && !strings.EqualFold(strings.TrimSpace(args.Action), "move") {
 		return args, rep, mcp.InvalidParamsError("contacts require action=move")
 	}
+	if args.Selection != "" && !strings.EqualFold(strings.TrimSpace(args.Action), "convert") {
+		return args, rep, mcp.InvalidParamsError("selection requires sketch action=convert")
+	}
 	if args.Preview && !strings.EqualFold(strings.TrimSpace(args.Action), "move") {
 		return args, rep, mcp.InvalidParamsError("sketch preview:true requires action=move. For atomic modeling trials use build_part with dryRun:true.")
 	}
@@ -378,7 +381,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"build_part": {
 		Tool: "build_part", Kind: "build_part", Summary: "Stage a part or trial against an isolated copy of the active part.",
 		Required: []string{"ops:[{type,params},...]"},
-		Optional: map[string]any{"newPart": "bool", "strict": "bool, check volume changes", "dryRun": "bool, do not commit", "inspect": "only with dryRun, {what:views|section_view,...}", "docId": "string", "ifRevision": "integer", "rollbackOnError": "default true"},
+		Optional: map[string]any{"newPart": "bool", "strict": "bool, check volume changes", "dryRun": "bool, do not commit", "inspect": "only with dryRun, {what:views|section_view|holes,...}", "docId": "string", "ifRevision": "integer", "rollbackOnError": "default true"},
 		Notes:    "Dry run returns predicted summary and geometry checks. To commit a good trial repeat ops with commitGuard.docId and commitGuard.ifRevision at top level, omit dryRun and inspect. Never reference preview IDs.",
 		Example:  `{"dryRun":true,"newPart":true,"strict":true,"ops":[{"type":"primitive","params":{"kind":"box","width":40,"height":30,"depth":8}}],"inspect":{"what":"section_view","view":"front","mapWidth":0}}`,
 	},
@@ -423,6 +426,34 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Optional: map[string]any{"view": "front (default)|top|side|left|right|back|bottom", "normal": "custom [x,y,z] instead of view", "bodyIndex": "zero based, omit for all", "params.layers": "1..8 nearest crossings, default 1, layers × probes <= 32"},
 		Notes:    "Use the same view as inspect what=views. Each probe reports materialDepth and hit. hit=null means no face. With layers>1, behind lists further faces by decreasing depth. If moreHits, increase layers or choose bodyIndex. At a shared edge or ambiguous boundary, move into the face. Copy primitiveParams from a planar part hit, add kind and sizes. Assembly hits name the component but cannot attach a part feature. Re-pick after edits.",
 		Example:  `{"what":"pick","view":"top","params":{"probes":[[5,3],[0,0]],"layers":2}}`,
+	},
+	"loop": {
+		Tool: "inspect", Kind: "loop", Summary: "Select exactly one closed boundary on a part face, including hidden edges.",
+		Required: []string{"what=edges", "kind=loop", "id=edge topoId from inspect edges"},
+		Optional: map[string]any{"params.faceTopoId": "one adjacent face, defaults to larger planar face", "start": "zero-based", "limit": "1..24"},
+		Notes:    "otherLoop switches to the adjacent face. nextInspect continues the same boundary. In an open sketch pass convertParams to sketch to project the entire loop, even if this page is truncated. Re-query after a revision change.",
+		Example:  `{"what":"edges","kind":"loop","id":"<edge topoId>","limit":8}`,
+	},
+	"tangent": {
+		Tool: "inspect", Kind: "tangent", Summary: "Connected analytic tangent edges or faces, including hidden ones.",
+		Required: []string{"what=edges|faces", "kind=tangent", "id=topoId from edges or faces"},
+		Optional: map[string]any{"start": "zero-based", "limit": "1..24"},
+		Notes:    "Edges follow straight lines and circular arcs. Faces follow planes and cylinders sharing a straight generator. A group may contain only the seed. Pass convertParams to sketch to project a tangent edge group into an active sketch.",
+		Example:  `{"what":"faces","kind":"tangent","id":"<face topoId>"}`,
+	},
+	"holes": {
+		Tool: "inspect", Kind: "holes", Summary: "Drill sites and final material along each axis. Also supported by build_part dryRun inspect.",
+		Required: []string{"what=holes"},
+		Optional: map[string]any{"featureId": "one Hole Wizard feature", "start": "zero-based", "limit": "1..24, default 8"},
+		Notes:    "Active Hole Wizard sites only. site is 1-based within a feature, reviewIndices are zero-based in the whole query. Through: clear or material_ahead. Blind: compare firstMaterial with design.totalDepth including pointDepth. before_tip, past_tip, no_bottom or ambiguous warrant review. sourceWall=false means original wall topology is absent. nextInspect gives more pages, an axis ray and a section through the first issue or site. Use views for other holes.",
+		Example:  `{"what":"holes","limit":4}`,
+	},
+	"ray": {
+		Tool: "inspect", Kind: "ray", Summary: "World XYZ half-line. Find faces and material ahead of a point.",
+		Required: []string{"what=ray", "origin [x,y,z] mm", "direction [dx,dy,dz] nonzero"},
+		Optional: map[string]any{"layers": "1..8 (default 1)", "bodyIndex": "zero based", "limit": "intervals 1..24", "ifRevision": "integer", "docId": "string"},
+		Notes:    "Distances are mm from origin along the normalized direction. Includes hits at zero. Starting inside clips the first material interval to zero. hit=null means no forward crossing. Only a planar part hit provides primitiveParams. Check warnings and moreHits. Do not combine with view, normal or probes.",
+		Example:  `{"what":"ray","origin":[10,20,0],"direction":[0,-1,0],"params":{"layers":2}}`,
 	},
 	"section_view": {
 		Tool: "inspect", Kind: "section_view",
@@ -773,7 +804,7 @@ func schemaIndexPayload() map[string]any {
 		"primitives": prims,
 		"features":   feats,
 		"profiles":   profs,
-		"inspection": []string{"views", "section_view", "pick"},
+		"inspection": []string{"views", "section_view", "pick", "ray", "holes", "loop", "tangent"},
 		"workflows":  []string{"build_part", "sketch", "sketches", "move", "select_chain"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,
@@ -1069,21 +1100,21 @@ func textProfileTool(t mcp.Tool) mcp.Tool {
 	}
 	num := map[string]any{"type": "number"}
 	vec := map[string]any{"type": "array", "items": num}
-	t.Description = "Start at summary. Follow nextInspect. views: front/top/side. probes [[u,v]] for depth, at [v] for spans (mm). section_view slices at mid-depth. pick + view + probes: face, primitiveParams, layers 2..8 for hidden faces. sketches + sketchId: kind=points|segments|dimensions|relations, id=$1 optional. schema + kind for examples."
+	t.Description = "summary then nextInspect. views: front/top/side. probes [[u,v]] depth, at [v] spans (mm). section_view: mid cut. pick + view + probes or ray + origin + direction (XYZ): faces, primitiveParams, layers 1..8. sketches + sketchId: kind=points|segments|dimensions|relations. edges: kind=loop|tangent + id. schema + kind for help."
 	t.InputSchema = map[string]any{
 		"type": "object", "required": []string{"what"},
 		"properties": map[string]any{
-			"what": map[string]any{"type": "string", "enum": []string{"summary", "views", "section_view", "pick", "schema", "check", "mass", "features", "sketches", "faces", "edges", "profile", "measure", "exact", "references", "runtime"}},
+			"what": map[string]any{"type": "string", "enum": []string{"summary", "views", "section_view", "pick", "ray", "holes", "schema", "check", "mass", "features", "sketches", "faces", "edges", "profile", "measure", "exact", "references", "runtime"}},
 			"view": map[string]any{"type": "string", "enum": []string{"front", "top", "side", "left", "right", "bottom", "back"}},
 			"kind": map[string]any{"type": "string"}, "id": map[string]any{"type": "string"},
 			"at": vec, "probes": map[string]any{"type": "array", "items": vec}, "layers": map[string]any{"type": "integer"},
-			"mapWidth":  map[string]any{"type": "integer", "description": "0 numeric only, max 64"},
+			"mapWidth":  map[string]any{"type": "integer", "description": "0..64, 0 no map"},
 			"start":     map[string]any{"type": "integer", "minimum": 0},
 			"featureId": map[string]any{"type": "string"}, "sketchId": map[string]any{"type": "string"},
 			"planarOnly": map[string]any{"type": "boolean"},
-			"bodyIndex":  map[string]any{"type": "integer", "description": "0-based, omit for all"},
-			"limit":      map[string]any{"type": "integer"}, "normal": vec, "origin": vec,
-			"offset": map[string]any{"type": "number", "description": "section along normal (mm)"},
+			"bodyIndex":  map[string]any{"type": "integer", "description": "0-based"},
+			"limit":      map[string]any{"type": "integer"}, "normal": vec, "origin": vec, "direction": vec,
+			"offset": map[string]any{"type": "number", "description": "cut depth (mm)"},
 			"docId":  map[string]any{"type": "string"}, "ifRevision": map[string]any{"type": "integer"},
 			"params": map[string]any{"type": "object"},
 		},

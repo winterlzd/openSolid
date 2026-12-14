@@ -2,7 +2,7 @@
   "name": "opensolid-desktop",
   "private": true,
   "type": "module",
-  "version": "0.6.0",
+  "version": "2.4.0",
   "description": "openSolid — cross-platform parametric CAD part modeler (Go + mygo)",
   "scripts": {
     "dev": "mygo dev",

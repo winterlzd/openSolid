@@ -8,7 +8,7 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 - **健康检查**：`GET http://127.0.0.1:1206/health`
 - **协议实现**：标准 MCP Streamable HTTP（`POST` / `GET` / `DELETE` / `OPTIONS /mcp`，JSON-RPC 2.0），并附带兼容旧客户端的 Legacy SSE 回退端点（`GET /sse` + `POST /message`）
 - **协议版本协商**：支持 `2025-06-18`（默认）、`2025-03-26`、`2024-11-05`，支持 `Mcp-Session-Id` 会话管理与 `MCP-Protocol-Version`
-- **服务标识**：`name: "openSolid"`，`version: "0.2.0"`
+- **服务标识**：`name: "openSolid"`，`version: "2.4.0"`
 - **实时 GUI 同步**：所有通过 MCP 执行的变更均写入参数化 `cad.Document`、进入标准撤销/重做栈，并经单调递增工作区修订号触发 `document:changed` 事件，打开的 openSolid 窗口会实时刷新 3D 模型与特征树，同时向已连接的 SSE 客户端推送 `notifications/resources/updated`。
 
 ### 启动独立建模进程
@@ -56,7 +56,7 @@ macOS 上可以使用以下客户端配置。Windows 改为安装目录里的 `o
 ]}
 ```
 
-成功后检查 `summary.deltaVolume`（整批体积变化）、`summary.size`（世界轴尺寸）和 `summary.warnings`。单步创建时直接读同名字段。切除体积变化绝对值小于 0.0001 或合并凸台后实体数增加时，默认返回警告。单步或整批设置 `strict:true` 会让异常步骤失败。该检查无法判断阵列中每个孔是否切到材料。默认整批回滚，`detail.opIndex` 从 0 开始，`succeededOps` 表示回滚前成功数，`boundsBeforeFailure` 为失败步骤之前的实体范围。仅在明确接受部分成功时用 `rollbackOnError:false`，并检查 `ok` 和 `errors`。
+成功后检查 `summary.deltaVolume`（整批体积变化）、`summary.size`（世界轴尺寸）和 `summary.warnings`。单步创建时直接读同名字段。切除体积变化绝对值小于 0.0001 或合并凸台后实体数增加时，默认返回警告。单步或整批设置 `strict:true` 会让异常步骤失败。体积差只能反映整体变化。孔向导的原始孔位可用 `inspect` 的 `holes` 复核，后续阵列生成的副本请单独用探针检查。默认整批回滚，`detail.opIndex` 从 0 开始，`succeededOps` 表示回滚前成功数，`boundsBeforeFailure` 为失败步骤之前的实体范围。仅在明确接受部分成功时用 `rollbackOnError:false`，并检查 `ok` 和 `errors`。
 
 复杂零件可分为基体、切除与孔、圆角与倒角三个小批。在主形体完成和交付时调用 `inspect`，传入 `{"what":"snapshot","source":"software","view":"multi","width":640,"height":480,"quality":70}` 查看带方向轴和尺寸的快照。需要防止覆盖并发修改时，对 `create_primitive`、`create_feature`、`build_part` 或 `workspace(action=undo)` 传入最近摘要里的 `docId` 及 `ifRevision`（取 `revision`）。出现 `revision_conflict` 时先重新读取摘要。
 
@@ -80,7 +80,7 @@ macOS 上可以使用以下客户端配置。Windows 改为安装目录里的 `o
 }
 ```
 
-`dryRun` 在隔离工作区重放，不改变当前模型、修订号或撤销栈。先看 `ok`、`check.valid`、`summary.warnings` 和 `inspection.views[0].probes`。试算只支持内嵌 `views` 或 `section_view`，不能和 `live` 一起使用。存在失败步骤时先修正操作。确认结果并取得 `commitGuard` 后，把其中的 `docId` 和 `ifRevision` 放回顶层，保留原 `ops`、`newPart`、`strict`，删掉 `dryRun` 和 `inspect`，再调用 `build_part`。提交时会重新构建，试算期间出现的临时标识不能用于后续编辑。
+`dryRun` 在隔离工作区重放，不改变当前模型、修订号或撤销栈。先看 `ok`、`check.valid`、`summary.warnings` 和 `inspection.views[0].probes`。试算支持内嵌 `views`、`section_view` 或 `holes`，不能和 `live` 一起使用。存在失败步骤时先修正操作。确认结果并取得 `commitGuard` 后，把其中的 `docId` 和 `ifRevision` 放回顶层，保留原 `ops`、`newPart`、`strict`，删掉 `dryRun` 和 `inspect`，再调用 `build_part`。提交时会重新构建，试算期间出现的临时标识不能用于后续编辑。
 
 **按问题选择 `inspect` 参数。** 查询在零件或装配体的世界坐标进行，`bodyIndex` 从 0 起，省略时检查全部实体。方向用 `front/top/side/left/right/back/bottom` 之一或非零 `normal:[x,y,z]`。`side` 跟随设置，明确的左右方向始终保持原义。
 
@@ -98,6 +98,31 @@ macOS 上可以使用以下客户端配置。Windows 改为安装目录里的 `o
 - `section_view` 默认切在模型沿 N 的中间。`offset` 是沿 N 的有符号坐标，`origin` 指切面经过的世界点，两者只能选一个。`loops[].hole` 区分内外环，`sectionArea` 为扣孔后的总面积（mm²）。不同实体重叠区按各实体分别计算。遇到开口或分叉会给出 `openContours` 并省略面积。数值来自离散几何，最多保留四位小数，不代表制造公差或精确 B-rep 测量。
 - `pick` 返回 `views[0].probes[i].hit`。未命中时为 `null`。命中零件平面时，可将 `hit.primitiveParams` 原样合入 `create_primitive`，再补 `kind` 和尺寸。其中的 `center` 已换算到该面的局部坐标，不要直接套用屏幕 UV。装配体返回零部件标识，曲面和装配面不给出可直接建模的参数。每次改模后重新拾取。
 - 图像客户端可另用 `{"what":"snapshot","view":"multi"}`。数值三视图和剖面不依赖截图或可见窗口，也不把网格数组发给模型。
+
+### 从世界射线和孔位查找异常
+
+对上面的带孔板，`inspect` 可直接接收下列参数。也可通过 `{"what":"schema","kind":"ray"}` 或 `kind:"holes"` 读取参数说明。
+
+| 要验证的结果 | 参数 | 预期 |
+|---|---|---|
+| 从世界点向下测厚 | `{"what":"ray","origin":[10,20,0],"direction":[0,-1,0],"layers":2}` | `materialDistance:[[12,20]]`，总厚度 8 mm。前后面分别距起点 12、20 mm |
+| 穿过中心通孔 | `{"what":"ray","origin":[0,20,0],"direction":[0,-1,0]}` | `hit:null`，没有有料区间 |
+| 孔向导设计与最终实体核对 | `{"what":"holes","limit":8}` | 第一个孔位 `axisCheck:"clear"`，`sourceWall:true` |
+
+`ray` 采用世界坐标 XYZ，方向会归一化，距离沿正向从起点算起。射线从实体内部出发时，第一个有料区间从 0 开始。命中平面时可复用 `hit.primitiveParams`。需要穿过多层时，按 `moreHits` 与 `nextInspect` 继续查询。恰好擦边或共面的结果可能不唯一。
+
+`holes` 只查当前零件中有效的孔向导孔位。可传 `featureId` 限定特征，`start` 从 0 开始，`limit` 默认 8，最大 24。每一行含孔在特征内的编号 `site`（从 1 开始）、`entry`、`axis`、`design`、原始孔壁是否保留 `sourceWall` 及沿轴线的剩余材料总厚度 `remainingThickness`。
+
+- 通孔的 `clear` 表示轴线上没有材料。`material_ahead` 表示前方仍有材料，可能来自另一个实体。
+- 盲孔比较 `firstMaterial` 和包含钻尖的 `design.totalDepth`。`at_tip` 表示差值在 0.0001 mm 内，`before_tip`、`past_tip`、`no_bottom` 分别表示提前、延后遇到材料和未找到孔底。`ambiguous` 表示区间不可靠。
+- `reviewIndices` 给出本页需复核的孔在本次查询中的零基序号。`nextInspect` 包含下一页（若有）、首个可疑孔或本页首孔的轴向射线与过轴剖面。直接复用参数即可保留版本保护。将 `build_part` 试算中的 `inspect` 改为 `{"what":"holes"}` 可在提交前检查，试算只返回位置与数值，不生成依赖临时标识的后续调用。
+- 结果基于离散几何。孔轴通畅不能证明孔径正确。阵列副本、导入件和其他切除请另用 `views`、`ray` 和 `section_view` 检查。
+
+### 选择单个环或相切组
+
+1. 在零件上用 `{"what":"edges"}` 获取边线的 `topoId`。将它填入 `{"what":"edges","kind":"loop","id":"<topoId>"}`，可加 `params.faceTopoId` 指定相邻面。
+2. `topoIds` 给出该闭环中的边，`nextInspect` 继续同一环，`otherLoop` 切换到另一侧的面。查相切链用 `kind:"tangent"`。相切面用 `what:"faces"` 和面的 `topoId`。每页最多 24 项。边链支持直线和圆弧，面组支持共享直母线的平面与圆柱面。
+3. 编辑草图时可把返回的 `convertParams` 直接传给 `sketch`。其中 `action:"convert"`、`params.selection` 和种子边指定整组投影，分页不会截短选择。超过 2,048 条边时不提供整组转换。文档发生变动后请重新取边和检查投影。
 
 ### 按深度与草图对象查询
 
@@ -125,7 +150,7 @@ macOS 上可以使用以下客户端配置。Windows 改为安装目录里的 `o
 
 ### 读出界面性能
 
-桌面模式中，`inspect` 的 `{"what":"runtime"}` 可读 `projection`、物理缓冲区 `width/height`、像素比 `dpr` 和生效中的 `selectionFilters`。连续中键或滚轮操作结束后，静止帧提交时才发布 `navigation`。它给出手势 `gesture`、运动中和静止时的宽高、`adaptive`、最后一帧场景绘制调用数 `calls`、帧间隔数量、均值、中位数及 P95（毫秒）。`fps` 来自平均提交间隔，`submitP95Ms` 是视口向 WebGL 提交绘制所花时间的 P95，包含可能的驱动等待。二者均不能直接测得 GPU 完成时间。至多保留 180 个间隔，少于 3 个时跳过。切换文档、修订号或视口投影后会清除上一次结果。
+桌面模式中，`inspect` 的 `{"what":"runtime"}` 可读 `projection`、物理缓冲区 `width/height`、像素比 `dpr` 和生效中的 `selectionFilters`。装配体的 `instancedCopies` 表示参与合并绘制的实例数。连续中键或滚轮操作结束后，静止帧提交时才发布 `navigation`。它给出手势 `gesture`、运动中和静止时的宽高、`adaptive`、最后一帧场景绘制调用数 `calls`、帧间隔数量、均值、中位数及 P95（毫秒）。`fps` 来自平均提交间隔，`submitP95Ms` 是视口向 WebGL 提交绘制所花时间的 P95，包含可能的驱动等待。二者均不能直接测得 GPU 完成时间。至多保留 180 个间隔，少于 3 个时跳过。切换文档、修订号或视口投影后会清除上一次结果。
 
 ### 环境变量配置
 
@@ -267,7 +292,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | 工具名 | 作用 | 核心参数 |
 |---|---|---|
 | `workspace` | 多文档标签、文件读写、单位、撤销/重做与重建 | `action`: `status` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `configure`；可选 `docKind` (`part`\|`assembly`\|`drawing`)、`docId`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace` |
-| `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `views` \| `section_view` \| `pick` \| `schema` \| `snapshot` \| `runtime` \| `dependencies` \| `references` \| `pmi` \| `surfaces` \| `design` \| `profile` \| `flat` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `sketches3d` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`featureId`、`id`、`frameId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
+| `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `views` \| `section_view` \| `pick` \| `ray` \| `holes` \| `schema` \| `snapshot` \| `runtime` \| `dependencies` \| `references` \| `pmi` \| `surfaces` \| `design` \| `profile` \| `flat` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `sketches3d` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`direction`、`featureId`、`id`、`frameId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
 | `create_primitive` | 无草图 3D 基本体（凸台或切除） | `kind`: `box` \| `cylinder` \| `cone` \| `sphere` \| `prism` \| `tube`；`op`: `boss`(默认) \| `cut`；支撑 `plane` / `faceTopoId` / `offset` / `center`；尺寸 `width`/`height`/`depth`/`radius`/`diameter`/`radius1`/`radius2`/`outerRadius`/`innerRadius`/`wall`/`sides`/`inscribed`/`midplane`/`reverse`/`merge`/`name` |
 | `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `surfaceExtrude` \| `surfaceLoft` \| `surfaceTrim` \| `thicken` \| `extrude` \| `revolve` \| `sweep` \| `pipe` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles` / `profileSketchIds` 和 `ruled`（放样）、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`/`drillPointAngle`；细节特征 `radius`/`distance`/`distance2`/`chamferAngle`/`tangentProp`/`thickness`/`shellOutward`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
 | `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops`: `[{type: "primitive"\|"feature"\|"ref_geom"\|"manage_feature"\|"sketch"\|"configure"\|"pmi", params: {...}}]`；可选 `dryRun`、`inspect`、`newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
@@ -742,7 +767,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 ## 5. 已验证结果与 Token 效率指标
 
-2026-12-14 本地 HTTP 回归中，默认 11 项工具清单为 8,460 B，含初始化的总开销为 10,215 B。纯文本配置 7 项工具清单为 6,457 B，初始化完整 JSON-RPC 响应为 1,033 B。`TestMCPTextWorkflowFromGuide` 直接读取上文 JSON，检查试算、版本保护下的正式提交、厚度、截面积与贴面拾取。
+2026-12-14 本地 HTTP 回归中，默认 11 项工具清单为 8,493 B，含初始化的总开销为 10,261 B。纯文本配置 7 项工具清单为 6,492 B，初始化完整 JSON-RPC 响应为 1,033 B。`TestMCPTextWorkflowFromGuide` 直接读取上文 JSON，检查试算、版本保护下的正式提交、厚度、截面积与贴面拾取。
 
 2026-12-12 在 macOS 使用包内 OCCT 组件通过了圆柱 MCP 建模、精确测量、STEP 导出与回读、草图及配合修复、批处理失败隔离、PDF 写入保护。配置和父子关系回归通过，工具数保持 11，工具清单由回归限制在 10240 字节内。
 

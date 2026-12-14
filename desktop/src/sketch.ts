@@ -130,6 +130,7 @@ export interface SketchHost {
   updateDimensionPos?(id: string, pos: Vec2): Promise<void>;
   askDimensionValue?(req: AskDimensionRequest): Promise<{ value: number; driving?: boolean } | null>;
   onSelectionChange?(items: SelectionItem[]): void;
+  onBlankSelectionDown?(): void;
   onHoverChange?(entityId: string | null, pointRef: { entity: string; point: number } | null): void;
   onCursorInfo?(info: { hint: string; symbol: string; pos: Vec2 | null; readout: string }): void;
   onToolChange?(tool: Tool): void;
@@ -1214,6 +1215,7 @@ export class SketchController {
         this.selectedRelId = null;
         this.syncViewportSelection();
       }
+      this.host.onBlankSelectionDown?.();
       this.vp.beginBoxSelection(ev.x, ev.y, ev.shift || ev.ctrl);
       return;
     }

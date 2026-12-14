@@ -69,6 +69,12 @@ func (a *mcpAdapter) inspectPage(args mcpInspectArgs, what string) *mcp.ToolResu
 			}
 			if s.FeatureCount > 0 {
 				suggest("features")
+				for _, f := range t.partDoc.Features {
+					if f.Kind == cad.FeatHole && !f.Suppressed && f.Error == "" {
+						suggest("holes")
+						break
+					}
+				}
 			}
 			if len(t.partDoc.Sketches) > 0 && t.editID == "" {
 				suggest("sketches")
@@ -359,4 +365,77 @@ func filteredSketchPage(sk *cad.Sketch, kind, id string, start, limit int) (map[
 		}
 	}
 	return map[string]any{"id": sk.ID, "support": sk.Support, "count": len(rows), kind: rows}, more, nil
+}
+
+// Return a bounded group of persistent IDs. A compact conversion recipe
+// always refers to the whole group, even when its ID list spans pages.
+func (a *mcpAdapter) inspectConnected(args mcpInspectArgs, what, kind string) *mcp.ToolResult {
+	start, limit := 0, args.Limit
+	if args.Start != nil {
+		start = *args.Start
+	}
+	if limit == 0 {
+		limit = 8
+	}
+	id, face := strings.TrimSpace(args.ID), strings.TrimSpace(args.FaceTopoID)
+	if id == "" || start < 0 || limit < 1 || limit > 24 {
+		return mcp.ErrorResult("Use id=<topoId> from inspect edges or faces. start is zero-based, limit 1..24.")
+	}
+	mode := kind
+	if kind == "tangent" {
+		mode += "_" + what
+	} else if what != "edges" {
+		return mcp.ErrorResult("Select one loop using what=edges, kind=loop, id=<edge topoId> and optional params.faceTopoId")
+	}
+	if args.Normal != nil || args.PlanarOnly || args.FeatureID != "" {
+		return mcp.ErrorResult("Connected selections require the whole boundary. Omit normal, planarOnly and featureId.")
+	}
+	a.svc.mu.Lock()
+	defer a.svc.mu.Unlock()
+	t := a.svc.ws.activeTab()
+	if conflict := args.conflictLocked(t); conflict != nil {
+		return conflict
+	}
+	if t.kind != DocKindPart || t.partBuild == nil {
+		return mcp.ErrorResult("Switch to a part with a solid first.")
+	}
+	group, err := cad.SelectConnected(t.partBuild.BodyTess, mode, cad.TopoID(id), cad.TopoID(face))
+	if err != nil {
+		return mcp.ErrorResult(err.Error())
+	}
+	if args.BodyIndex != nil && group.BodyIndex != *args.BodyIndex {
+		return mcp.ErrorResult("The selected topology is on another body. Inspect edges or faces first.")
+	}
+	total := len(group.TopoIDs)
+	start = min(start, total)
+	end := min(start+limit, total)
+	reply := map[string]any{"docId": t.id, "revision": t.rev, "bodyIndex": group.BodyIndex, "kind": kind, "total": total, "start": start, "count": end - start, "topoIds": group.TopoIDs[start:end]}
+	call := func(start int, face cad.TopoID) map[string]any {
+		args := map[string]any{"what": what, "kind": kind, "id": id, "bodyIndex": group.BodyIndex, "start": start, "limit": limit, "docId": t.id, "ifRevision": t.rev}
+		if face != "" {
+			args["params"] = map[string]any{"faceTopoId": face}
+		}
+		return args
+	}
+	if end < total {
+		reply["truncated"] = true
+		reply["nextInspect"] = []map[string]any{call(end, group.FaceID)}
+	}
+	if what == "edges" {
+		reply["closed"] = group.Closed
+		if group.FaceID != "" {
+			reply["faceTopoId"] = group.FaceID
+		}
+		if group.OtherFaceID != "" {
+			reply["otherLoop"] = call(0, group.OtherFaceID)
+		}
+		if t.editID != "" && total <= 2048 {
+			params := map[string]any{"edgeTopoId": id, "selection": kind, "sketchId": t.editID}
+			if group.FaceID != "" {
+				params["faceTopoId"] = group.FaceID
+			}
+			reply["convertParams"] = map[string]any{"action": "convert", "docId": t.id, "ifRevision": t.rev, "params": params}
+		}
+	}
+	return mcp.JSONResult(reply)
 }

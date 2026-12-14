@@ -677,6 +677,13 @@ export class Viewport {
   private wheelGesture: NavigationDelta["kind"] = "zoom";
   private completedGesture?: ReturnType<NavigationStats["finish"]>;
   private movingDrawCalls = 0;
+  // Test only. Simulate the same logical viewport and pixel workload on
+  // hosted 1x displays, without changing user settings or the screen DPR.
+  private probeBuffer?: "adaptive2x" | "fixed2x";
+
+  private get adaptiveMotion() {
+    return this.probeBuffer ? this.probeBuffer === "adaptive2x" : adaptiveNavigationEnabled();
+  }
   private readonly motion = new NavigationMotion(() => {
     this.completedGesture = this.navigationStats.finish();
     this.invalidate();
@@ -686,7 +693,7 @@ export class Viewport {
     const started = this.motion.moving ? performance.now() : 0;
     if (this.anim) this.stepAnim(now);
     this.updateCamera();
-    this.syncDrawingBuffer(adaptiveNavigationEnabled() && (this.motion.moving || !!this.anim));
+    this.syncDrawingBuffer(this.adaptiveMotion && (this.motion.moving || !!this.anim));
     this.render();
     if (this.motion.moving) {
       this.movingDrawCalls = this.renderer.info.render.calls;
@@ -697,7 +704,7 @@ export class Viewport {
       // resize runs on the next RAF, not synchronously on pointerup.
       this.canvas.dataset.navigation = JSON.stringify({
         ...this.completedGesture, idleWidth:this.canvas.width, idleHeight:this.canvas.height,
-        adaptive:adaptiveNavigationEnabled(), calls:this.movingDrawCalls,
+        adaptive:this.adaptiveMotion, calls:this.movingDrawCalls,
       });
       this.completedGesture = undefined;
     }
@@ -1016,7 +1023,8 @@ export class Viewport {
   }
 
   private readonly onVisibilityChange = () => {
-    if (!document.hidden) this.frames.request(true);
+    if (document.hidden) this.motion.end();
+    else this.frames.request(true);
   };
 
   private readonly invalidateCanvasRect = () => {
@@ -1561,14 +1569,23 @@ export class Viewport {
 
   private attach(canvas: HTMLCanvasElement) {
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+    canvas.addEventListener("opensolid-test-buffer", e => {
+      const mode = (e as CustomEvent).detail;
+      this.motion.end();
+      this.completedGesture = undefined;
+      this.navigationStats.reset();
+      delete canvas.dataset.navigation;
+      this.probeBuffer = mode === "fixed2x" || mode === "adaptive2x" ? mode : undefined;
+      this.resize();
+    });
 
     canvas.addEventListener("pointerdown", (e) => {
       if (this.activePointer !== null || !e.isPrimary || e.button > 2) return;
       this.flushNavigation();
-      // Complete Normal To before projecting a fast first click. Otherwise a
-      // second click at the same pixel lands at a different sketch point.
-      if (this.anim && this.snap?.sketch && e.button === 0) {
-        this.stepAnim(this.anim.startMs + this.anim.durationMs);
+      // Finish Normal To / Fit for both sketch input and the context menu.
+      // Otherwise a right-click can pick a different edge at the same pixel.
+      if (this.anim && this.snap?.sketch && (e.button === 0 || e.button === 2)) {
+        this.finishCameraAnimation();
         this.updateCamera();
         this.invalidate();
       }
@@ -2018,7 +2035,7 @@ export class Viewport {
       this.host.onCursor(null, null);
     });
 
-    this.disposePinch = this.wheel.bindPinch(canvas, delta => this.queueNavigation(delta));
+    this.disposePinch = this.wheel.bindPinch(canvas, delta => this.queueNavigation(delta,true));
     canvas.addEventListener("wheel", (e) => {
       e.preventDefault();
       const rect = this.getCanvasRect();
@@ -2026,17 +2043,17 @@ export class Viewport {
       const x = zoomAboutCenter && !e.ctrlKey ? rect.width/2 : e.clientX-rect.left;
       const y = zoomAboutCenter && !e.ctrlKey ? rect.height/2 : e.clientY-rect.top;
       const delta = this.wheel.wheel(e,performance.now(),x,y,reverseWheel);
-      if (delta) this.queueNavigation(delta);
+      if (delta) this.queueNavigation(delta, delta.kind === "pan" || (e.ctrlKey && e.deltaMode === 0));
     }, { passive: false });
   }
 
-  private queueNavigation(delta: NavigationDelta) {
+  private queueNavigation(delta: NavigationDelta, continuousInput: boolean) {
     const now = performance.now();
     this.anim = null;
-    if (now - this.wheelHistoryAt > 300) this.pushViewHistory();
+    if (!this.motion.moving && now - this.wheelHistoryAt > 300) this.pushViewHistory();
     this.wheelHistoryAt = now;
     this.wheelGesture = delta.kind;
-    this.motion.moved(now);
+    this.motion.moved(now,continuousInput);
     const combined = this.pendingNavigation && mergeNavigation(this.pendingNavigation,delta);
     if (!combined) this.flushNavigation();
     this.pendingNavigation = combined ?? delta;
@@ -2057,7 +2074,7 @@ export class Viewport {
     const { w,h } = this.getCanvasSize();
     const delta = viewKey(e, viewControls().arrowDegrees, w, h);
     if (!delta) return false;
-    if (this.anim) this.stepAnim(this.anim.startMs + this.anim.durationMs);
+    this.finishCameraAnimation();
     if (!e.repeat) this.pushViewHistory();
     if (delta.kind === "pan") this.panByPixels(delta.dx, delta.dy);
     if (delta.kind === "zoom") this.zoomToCursor(delta.x, delta.y, Math.exp(delta.logDistance));
@@ -3126,6 +3143,7 @@ export class Viewport {
     const body = hit.componentId ? this.assemblyLayer.faceTarget(hit.componentId, hit.bodyId)
       : this.bodyCache.find(b => b.id === hit.bodyId);
     if (!body || !this.otherFaces.hide(body, hit.faceId)) return false;
+    if (hit.componentId) this.assemblyLayer.refreshBatches();
     this.invalidate();
     return true;
   }
@@ -3133,7 +3151,7 @@ export class Viewport {
   /** Hidden faces need a depth-independent highlight in Select Other. */
   previewOther(hit: ViewportPick | null) {
     this.clearHover();
-    if (!hit) this.otherFaces.restore();
+    if (!hit && this.otherFaces.restore() && this.isAssemblyMode()) this.assemblyLayer.refreshBatches();
     (this.hoverFaceMesh.material as THREE.Material).depthTest = !hit;
     this.showHover(hit);
   }
@@ -5059,9 +5077,14 @@ export class Viewport {
     this.invalidate();
   }
 
+  private finishCameraAnimation() {
+    if (this.anim) this.stepAnim(this.anim.startMs + this.anim.durationMs);
+  }
+
   private stepAnim(now: number) {
     if (!this.anim) return;
-    const raw = clamp((now - this.anim.startMs) / this.anim.durationMs, 0, 1);
+    const { startMs, durationMs } = this.anim;
+    const raw = now >= startMs + durationMs ? 1 : clamp((now - startMs) / durationMs, 0, 1);
     const t = 1 - Math.pow(1 - raw, 3); // cubic ease-out
     this.target.lerpVectors(this.anim.fromTarget, this.anim.toTarget, t);
     this.quat.slerpQuaternions(this.anim.fromQuat, this.anim.toQuat, t).normalize();
@@ -5097,6 +5120,8 @@ export class Viewport {
   }
 
   fit(scope: "all" | "sketch" | "selection" = "all", animate = true) {
+    // Ctrl+1 then F should fit the requested view, even before its first paint.
+    if (animate) this.finishCameraAnimation();
     const box = new THREE.Box3();
     let any = false;
 
@@ -5567,14 +5592,15 @@ export class Viewport {
   private resize() {
     const parent = this.canvas.parentElement;
     if (!parent) return;
-    const w = parent.clientWidth, h = parent.clientHeight;
+    const w = this.probeBuffer ? 1200 : parent.clientWidth;
+    const h = this.probeBuffer ? 750 : parent.clientHeight;
     if (w === 0 || h === 0) return;
     this.cssW = w;
     this.cssH = h;
     this.canvasRect = null;
     this.cachedObstacles = null;
     this.triadDirty = true;
-    this.syncDrawingBuffer(adaptiveNavigationEnabled() && (this.motion.moving || !!this.anim));
+    this.syncDrawingBuffer(this.adaptiveMotion && (this.motion.moving || !!this.anim));
     this.resolution.set(w, h);
     if (this.camera instanceof THREE.PerspectiveCamera) this.camera.aspect = w / h;
     this.lastCamAspect = NaN;
@@ -5585,7 +5611,7 @@ export class Viewport {
   private syncDrawingBuffer(moving: boolean) {
     const w = this.cssW, h = this.cssH;
     if (!w || !h) return;
-    const ratio = viewportPixelRatio(w, h, window.devicePixelRatio, moving);
+    const ratio = viewportPixelRatio(w, h, this.probeBuffer ? 2 : window.devicePixelRatio, moving);
     if (this.renderer.getPixelRatio() !== ratio ||
         this.canvas.width !== Math.floor(w * ratio) || this.canvas.height !== Math.floor(h * ratio)) {
       this.renderer.setDrawingBufferSize(w, h, ratio);
@@ -5657,6 +5683,8 @@ export class Viewport {
     if (this.snap && !this.renderer.getContext().isContextLost()) {
       const info = this.canvas.dataset;
       const projection = this.camera instanceof THREE.OrthographicCamera ? "orthographic" : "perspective";
+      const copies = String(this.isAssemblyMode() ? this.assemblyLayer.instancedCopies() : 0);
+      if (info.instancedCopies !== copies) info.instancedCopies = copies;
       const rev = String(this.snap.revision);
       if (info.revision !== rev || info.doc !== this.snap.docId || info.renderer !== "webgl2" || info.projection !== projection) {
         info.projection = projection;

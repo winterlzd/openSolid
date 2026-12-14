@@ -35,7 +35,7 @@ func (a *mcpAdapter) projectionSource(ctx context.Context, args mcpInspectArgs, 
 		return projectionSource{}, conflict
 	}
 	src := projectionSource{docID: t.id, kind: string(t.kind), revision: t.rev, side: strings.ToLower(wm.sidePlane()), method: wm.projectionMethod()}
-	if strings.EqualFold(strings.TrimSpace(args.What), "pick") {
+	if strings.EqualFold(strings.TrimSpace(args.What), "pick") || strings.EqualFold(strings.TrimSpace(args.What), "ray") {
 		src.picks = make(map[int]projectionFaces)
 	}
 	index := 0
@@ -421,15 +421,20 @@ func projectionSummary(src projectionSource, q cad.ProjectionQuery, p cad.Projec
 // These can differ from screen UV (e.g. back and inclined views). Return
 // the exact same projected origin and basis as resolvePlaneLocked uses.
 func (src projectionSource) pickSummary(p cad.Projection, uv cad.Vec2, i int, h cad.ProjectionHit, layered bool) map[string]any {
-	hit := map[string]any{}
+	point := p.U.Scale(uv.X).Add(p.V.Scale(uv.Y)).Add(p.N.Scale(h.Depth))
+	hit := src.describeHit(point, h, p.Ambiguous[i])
 	if layered {
 		hit["depth"] = round4(h.Depth)
 	}
-	if h.Boundary || p.Ambiguous[i] {
+	return hit
+}
+
+func (src projectionSource) describeHit(point cad.Vec3, h cad.ProjectionHit, ambiguous bool) map[string]any {
+	hit := map[string]any{}
+	if h.Boundary || ambiguous {
 		hit["warning"] = "ambiguous boundary. Move the probe into a face or select one bodyIndex."
 		return hit
 	}
-	point := p.U.Scale(uv.X).Add(p.V.Scale(uv.Y)).Add(p.N.Scale(h.Depth))
 	set := src.picks[h.Body]
 	hit["bodyIndex"], hit["point"] = h.Body, vec3Arr(point)
 	if set.component != "" {
@@ -465,4 +470,91 @@ func (src projectionSource) pickSummary(p cad.Projection, uv cad.Vec2, i int, h 
 	}
 	hit["warning"] = "face no longer in topology"
 	return hit
+}
+
+func (a *mcpAdapter) handleRay(ctx context.Context, args mcpInspectArgs) *mcp.ToolResult {
+	if len(args.Direction) != 3 || len(args.Origin) != 3 {
+		return mcp.ErrorResult(`ray needs origin:[x,y,z] in mm and direction:[dx,dy,dz], e.g. {"what":"ray","origin":[10,20,0],"direction":[0,-1,0]}`)
+	}
+	if args.View != "" || args.Normal != nil || args.At != nil || args.Probes != nil || args.MapWidth != nil || args.Offset != nil {
+		return mcp.ErrorResult("ray takes world origin and direction only. Use pick for view + probes.")
+	}
+	layers := 1
+	if args.Layers != nil {
+		layers = *args.Layers
+	}
+	if layers < 1 || layers > 8 {
+		return mcp.ErrorResult("ray uses layers:1..8")
+	}
+	limit := args.Limit
+	if limit == 0 {
+		limit = 8
+	}
+	if limit < 1 || limit > 24 {
+		return mcp.ErrorResult("ray uses limit:1..24 for intervals")
+	}
+	origin, direction := parseVec3(args.Origin), parseVec3(args.Direction)
+	if direction == (cad.Vec3{}) {
+		return mcp.ErrorResult("ray needs a nonzero direction")
+	}
+	src, failure := a.projectionSource(ctx, args, false)
+	if failure != nil {
+		return failure
+	}
+	ray, err := cad.InspectRay(ctx, src.bodies, origin, direction, layers)
+	if err != nil {
+		return mcp.ErrorResult(err.Error())
+	}
+	reply := map[string]any{
+		"docId": src.docID, "docType": src.kind, "revision": src.revision, "units": "mm",
+		"precision": "tessellated approximation, distance from origin in mm",
+		"origin":    args.Origin, "direction": args.Direction, "hit": nil,
+	}
+	if ray.Ambiguous {
+		reply["warning"] = "unpaired depth crossings. Move the origin off a boundary or choose bodyIndex."
+	} else {
+		reply["materialDistance"] = roundedIntervals(ray.Material, limit)
+		var total float64
+		for _, span := range ray.Material {
+			total += span[1] - span[0]
+		}
+		reply["totalThickness"] = round4(total)
+		if len(ray.Material) > limit {
+			reply["truncated"] = true
+			reply["intervalCount"] = len(ray.Material)
+		}
+	}
+	behind := make([]map[string]any, 0, len(ray.Hits.Faces))
+	for i, h := range ray.Hits.Faces {
+		distance := max(0, -h.Depth)
+		point := origin.Add(ray.Direction.Scale(distance))
+		hit := src.describeHit(point, h, ray.Ambiguous)
+		hit["distance"] = round4(distance)
+		if i == 0 {
+			reply["hit"] = hit
+		} else {
+			behind = append(behind, hit)
+		}
+	}
+	if layers > 1 {
+		reply["behind"] = behind
+	}
+	if ray.Hits.More {
+		reply["moreHits"] = true
+	}
+	if textToolProfile(ctx) && ((ray.Hits.More && layers < 8) || (len(ray.Material) > limit && limit < 24)) {
+		next := map[string]any{"what": "ray", "origin": args.Origin, "direction": args.Direction, "docId": src.docID, "ifRevision": src.revision}
+		if ray.Hits.More {
+			layers = min(8, layers*2)
+		}
+		if len(ray.Material) > limit {
+			limit = min(24, len(ray.Material))
+		}
+		if args.BodyIndex != nil {
+			next["bodyIndex"] = *args.BodyIndex
+		}
+		next["layers"], next["limit"] = layers, limit
+		reply["nextInspect"] = []map[string]any{next}
+	}
+	return mcp.JSONResult(reply)
 }

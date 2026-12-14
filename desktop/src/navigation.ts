@@ -15,36 +15,52 @@ export function viewportPixelRatio(width: number, height: number, dpr: number, m
 export class NavigationMotion {
   private last = -Infinity;
   private timer?: number;
+  private settleFrame?: number;
   private dragging = false;
 
   constructor(private readonly restore: () => void) {}
 
   get moving() {
-    return this.dragging || this.timer !== undefined;
+    return this.dragging || this.timer !== undefined || this.settleFrame !== undefined;
+  }
+
+  private cancelSettle() {
+    window.clearTimeout(this.timer);
+    this.timer = undefined;
+    if (this.settleFrame !== undefined) window.cancelAnimationFrame(this.settleFrame);
+    this.settleFrame = undefined;
   }
 
   drag() {
     if (this.dragging) return;
-    window.clearTimeout(this.timer);
-    this.timer = undefined;
+    this.cancelSettle();
     this.dragging = true;
   }
 
-  moved(now: number) {
+  moved(now: number, continuousInput = false) {
     if (this.dragging) return;
-    const continuous = this.moving || now - this.last <= 140;
+    const continuous = continuousInput || this.moving || now - this.last <= 140;
     this.last = now;
     if (!continuous) return;
-    window.clearTimeout(this.timer);
-    this.timer = window.setTimeout(() => this.end(), 190);
+    this.cancelSettle();
+    this.timer = window.setTimeout(() => {
+      // An expensive submission can delay every wheel event past the idle
+      // timer. Let input for the next frame arrive before restoring. A new
+      // event cancels this callback, even if the renderer was blocked.
+      window.clearTimeout(this.timer);
+      this.timer = undefined;
+      const frame = window.requestAnimationFrame(() => {
+        if (frame === this.settleFrame) this.end();
+      });
+      this.settleFrame = frame;
+    }, 190);
   }
 
   end() {
     this.last = -Infinity;
     if (!this.moving) return;
     this.dragging = false;
-    window.clearTimeout(this.timer);
-    this.timer = undefined;
+    this.cancelSettle();
     this.restore();
   }
 }

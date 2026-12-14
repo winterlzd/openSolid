@@ -2,6 +2,7 @@
 // loopback-only in-memory Go workspace, distinct from the running application.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { chromium } from "playwright-core";
 
 const url = process.argv[2];
@@ -486,6 +487,66 @@ async function selectOther() {
   console.log("PASS Select Other, temporary hide, rear support, crossing, Ctrl + Select Chain and undo");
 }
 
+async function loops() {
+  await reset();
+  const { sketchId } = await rpc("BeginSketch", "Front");
+  await rpc("AddRectangle", {x:-40,y:-30}, {x:40,y:30});
+  await rpc("AddEntity", {kind:"circle",pts:[{x:0,y:0}],radius:10});
+  await rpc("FinishSketch");
+  await rpc("AddFeature", {kind:"extrude",sketchId,op:"boss",depth:18});
+  const source = await rpc("BeginSketch","Front");
+  const page = await open();
+  // From isometric, immediately fit and right-click the final front-view
+  // edge. This must work without a delay between camera commands.
+  await page.keyboard.press("Control+7");
+  await page.waitForTimeout(420);
+  await page.keyboard.press("Control+1");
+  await page.keyboard.press("f");
+  const bb = await page.locator("#canvas").boundingBox();
+  const x = bb.x+bb.width/2, y = bb.y+bb.height/2;
+  const s = Math.min(bb.width/80,bb.height/60)/1.28;
+  const convert = n => page.locator(".ct-btn", {hasText:"转换实体引用 ("+n+")"});
+  const switchFace = page.locator(".ct-btn", {hasText:"切换相邻面"});
+  const context = label => page.locator(".ctx-item",{hasText:label}).first();
+  await page.mouse.click(x+40*s,y+8*s,{button:"right"});
+  await context("选择环").click();
+  await convert(4).waitFor();
+  await switchFace.click();
+  await switchFace.waitFor();
+  await switchFace.click();
+  await convert(4).click();
+  const outer = await waitForDocument(page,d=>d.sketch.entities.length===4);
+  assert.equal(outer.revision,source.revision+1);
+  assert.ok(outer.sketch.entities.every(e=>e.kind==="line" && e.projection?.edgeTopoId));
+  await page.keyboard.press("Control+z");
+  await waitForDocument(page,d=>d.sketch.entities.length===0);
+  await page.mouse.click(x+22*s,y-5*s);
+  await convert(1).waitFor();
+  await page.keyboard.down("Control");
+  await page.mouse.click(x+10*s,y);
+  await page.keyboard.up("Control");
+  await switchFace.waitFor();
+  await convert(1).click();
+  const inner = await waitForDocument(page,d=>d.sketch.entities.length===1);
+  assert.equal(inner.sketch.entities[0].kind,"circle");
+  assert.ok(Math.abs(inner.sketch.entities[0].radius-10)<1e-6);
+  await page.keyboard.press("Control+z");
+  await waitForDocument(page,d=>d.sketch.entities.length===0);
+  await page.mouse.click(x-10*s,y,{button:"right"});
+  await context("选择相切").click();
+  await convert(1).click();
+  const single = await waitForDocument(page,d=>d.sketch.entities.length===1);
+  assert.equal(single.sketch.entities[0].kind,"circle");
+  await page.mouse.move(x+22*s,y-5*s);
+  await page.mouse.down();
+  await page.mouse.move(x-22*s,y+5*s,{steps:5});
+  await page.mouse.up();
+  assert.equal(await page.locator(".ct-btn").count(),0);
+  assert.equal((await state()).revision,single.revision);
+  console.log("PASS Select Loop, opposite face, Ctrl-edge inner rim, tangency, conversion and undo");
+  await page.close();
+}
+
 async function filters() {
   await reset();
   const page = await open();
@@ -570,6 +631,25 @@ async function filters() {
   console.log("PASS F5/F6, E/X/V, selection scopes, point-only marquee, Ctrl-append, safe Delete");
 }
 
+async function assemblyDraw() {
+  const page = await browser.newPage();
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
+  const content = execFileSync("bun", ["build","--target=browser","--format=iife","scripts/assembly-draw.ts"],
+    {encoding:"utf8",maxBuffer:6<<20});
+  await page.addScriptTag({content});
+  const frames = Math.min(90, Math.max(0, Number(process.env.OPEN_SOLID_ASSEMBLY_FRAMES) | 0));
+  const result = await page.evaluate(n => window.verifyAssemblyDraw(n),frames);
+  const [solid,mask,restored,mixed,clipped] = result.stats;
+  assert.deepEqual(solid.calls, [242,2]);
+  assert.deepEqual(mask.calls, [242,4]);
+  assert.deepEqual(restored.calls, solid.calls);
+  assert.equal(restored.foreground,solid.foreground);
+  assert.ok(mixed.calls[1] < 12 && clipped.calls[1] < 10);
+  console.log("PASS assembly instancing, colours, pose, selection, masking and clipping",JSON.stringify(result));
+  await page.close();
+}
+
 async function navigate() {
   await reset();
   const { sketchId } = await rpc("BeginSketch", "Front");
@@ -639,8 +719,10 @@ try {
   await sketch();
   await numericSketch();
   await selectOther();
+  await loops();
   await filters();
   await navigate();
+  await assemblyDraw();
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

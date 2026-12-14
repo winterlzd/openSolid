@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	mcpServerVersion = "0.2.0"
+	mcpServerVersion = "2.4.0"
 
 	mcpResourceWorkspace = "opensolid://workspace"
 	mcpResourceActiveDoc = "opensolid://document/active"
@@ -40,8 +40,8 @@ func newMCPServer(svc *Solid) *mcp.Server {
 		"openSolid parametric 3D CAD MCP (mm default, Y-up). " +
 			"Planes (u,v)/normal: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X, left=(+Z,+Y)/-X. " +
 			"Default primitive plane=top. Box width=u, height=v, depth=normal; cylinder/cone/prism/tube accept depth or height. " +
-			"Model with create_primitive, create_feature and sketch. Each step updates the active document. " +
-			"Verify with inspect(what=views) for numeric front/top/side. Use what=section_view view=front offset=mm to slice, or what=pick view=top params={probes:[[0,0]],layers:2} for faces and thickness. See what=schema kind=views. Use what=snapshot view=multi for images and what=check|mass|faces|edges. " +
+			"Edit the active document via create_primitive, create_feature and sketch. " +
+			"Inspect numeric front/top/side via inspect(what=views). Slice: what=section_view view=front offset=mm. Faces and thickness: what=pick view=top params={probes:[[0,0]],layers:2} or what=ray origin+direction (world XYZ). See what=schema kind=views|loop|tangent|holes. Images: what=snapshot view=multi. Also check|mass|faces|edges. " +
 			"Use build_part for small atomic batches. Try dryRun:true with inspect:{what:views} before committing (ops: primitive|feature|sketch|configure|ref_geom|pmi|manage_feature; refs: $last, $1..$n, $pt1/$cs1/$ra1/$rp1). " +
 			"Extra tool options are accepted top-level or inside params. " +
 			"Inline profiles: rect, circle, polygon, slot, ellipse, spline {points,closed}, chain {segments:[line,arc,spline,polyline],holes}. " +
@@ -191,13 +191,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "Text views, slices, picks or images.",
+		Description: "Geometry & views.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"what"},
 			"properties": map[string]any{
-				"what":       map[string]any{"enum": []string{"summary", "views", "section_view", "pick", "snapshot", "schema", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "sketches3d", "mass", "check", "measure", "section", "hole_standards", "curves", "materials", "draft_analysis", "cut_list", "weldment_profiles"}},
+				"what":       map[string]any{"enum": []string{"summary", "views", "section_view", "pick", "ray", "holes", "snapshot", "schema", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "sketches3d", "mass", "check", "measure", "section", "hole_standards", "curves", "materials", "draft_analysis", "cut_list", "weldment_profiles"}},
 				"kind":       strT,
 				"view":       strT,
 				"id":         strT,
@@ -209,6 +209,7 @@ func (a *mcpAdapter) registerTools() {
 				"normal":     vecT,
 				"offset":     numT,
 				"origin":     vecT,
+				"direction":  vecT,
 				"density":    numT,
 				"angle":      numT,
 				"refs":       objArr,
@@ -279,7 +280,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Description: "Atomic [{type,params}]. dryRun for inspect.",
+		Description: "Atomic [{type,params}], dryRun.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -318,7 +319,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
-		Description: "Datums, 3D curves, materials.",
+		Description: "Datums/curves/materials.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",

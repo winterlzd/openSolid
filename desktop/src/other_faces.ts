@@ -54,10 +54,12 @@ export class OtherFaces {
   }
 
   restore() {
+    if (this.masks.size === 0) return false;
     for (const [mesh, { original, geometry }] of this.masks) {
       if (mesh.geometry === geometry) mesh.geometry = original;
       releaseMask(geometry);
     }
     this.masks.clear();
+    return true;
   }
 }

@@ -399,31 +399,7 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	result := c.mustTool("create_primitive", map[string]any{"kind": "cylinder", "radius": 10, "depth": 32})
 	awaitFrame(1)
 	if runtime.GOOS == "darwin" {
-		// A hosted runner can have a 1x virtual display or throttle RAF.
-		// Log submission intervals for comparisons, never gate on a target FPS.
-		probe := c.mustTool("inspect", map[string]any{"what": "runtime", "kind": "navigation_probe"})
-		if probe["started"] == true {
-			until := time.Now().Add(7 * time.Second)
-			sampled := false
-			for time.Now().Before(until) {
-				time.Sleep(300 * time.Millisecond)
-				status := c.mustTool("inspect", map[string]any{"what": "runtime"})
-				if nav, ok := status["navigation"].(map[string]any); ok {
-					t.Logf("WKWebView trackpad pan, DPR %v, idle %vx%v, moving %v", status["dpr"], status["width"], status["height"], nav)
-					sampled = true
-					if nav["gesture"] != "pan" || num(nav, "idleWidth") != num(status, "width") || num(nav, "idleHeight") != num(status, "height") ||
-						num(nav, "calls") < 1 || num(nav, "p95Ms") <= 0 || num(nav, "intervals") < 3 || num(nav, "width") > num(status, "width") || num(nav, "height") > num(status, "height") {
-						t.Fatalf("invalid navigation samples %v", status)
-					}
-					break
-				}
-			}
-			if !sampled {
-				t.Log("WKWebView did not finish a continuous gesture before timeout. No frame interval result.")
-			}
-		} else {
-			t.Log("WKWebView was not visible, skipping frame timing")
-		}
+		sampleWebKitPan(t, c, "native")
 	}
 	c.mustTool("manage_feature", map[string]any{"action": "update", "featureId": str(result, "createdId"), "params": map[string]any{"depth": 24}})
 	awaitFrame(1)
@@ -750,4 +726,76 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	checkGears()
 	c.mustTool("workspace", map[string]any{"action": "undo"})
 	checkGears()
+	arrayID := prepareNavigationAssembly(t, c)
+	awaitFrame(1)
+	c.mustTool("workspace", map[string]any{"action": "switch", "docId": arrayID})
+	awaitDisplay("assembly", "webgl2", map[string]int{"instancedCopies": 64})
+	if runtime.GOOS == "darwin" {
+		// Simulate the same buffer workload on a virtual 1x display. Alternate
+		// trial order, allowing a fresh full-size frame after every gesture.
+		for _, mode := range []string{"fixed2x", "adaptive2x", "adaptive2x", "fixed2x", "fixed2x", "adaptive2x"} {
+			if !sampleWebKitPan(t, c, mode) {
+				break
+			}
+		}
+		c.mustTool("inspect", map[string]any{"what": "runtime", "kind": "navigation_probe", "source": "reset"})
+	}
+}
+
+// Exercise the same CLI and geometry references as a desktop client.
+// Re-enter the tab to fit the entire array rather than just the source.
+func prepareNavigationAssembly(t *testing.T, c *mcpTestClient) string {
+	t.Helper()
+	type obj = map[string]any
+	c.mustTool("workspace", obj{"action": "new", "docKind": "part"})
+	block := c.mustTool("create_primitive", obj{"kind": "cylinder", "radius": 10, "depth": 18})
+	assembly := c.mustTool("assembly", obj{"action": "create_from_parts", "partDocIds": []string{str(block, "docId")}})
+	info := c.mustTool("assembly", obj{"action": "inspect"})
+	source := info["components"].([]any)[0].(obj)
+	c.mustTool("assembly", obj{"action": "pattern", "pattern": obj{
+		"kind": "linear", "sourceIds": []string{str(source, "id")},
+		"count1": 8, "spacing1": 26, "dir1": obj{"x": 1},
+		"count2": 8, "spacing2": 26, "dir2": obj{"z": 1},
+	}})
+	if count := num(c.mustTool("assembly", obj{"action": "mass"}), "componentCount"); count != 64 {
+		t.Fatal("expected 64 instances", count)
+	}
+	c.mustTool("workspace", obj{"action": "switch", "docId": block["docId"]})
+	return str(assembly, "docId")
+}
+
+// Never gate on the refresh rate of a hosted runner. Assert only that
+// the idle frame and actual draw dimensions agree with the requested mode.
+func sampleWebKitPan(t *testing.T, c *mcpTestClient, mode string) bool {
+	t.Helper()
+	type obj = map[string]any
+	probe := c.mustTool("inspect", obj{"what": "runtime", "kind": "navigation_probe", "source": mode})
+	if probe["started"] != true {
+		t.Log("WKWebView was not visible, skipping frame timing")
+		return false
+	}
+	until := time.Now().Add(7 * time.Second)
+	for time.Now().Before(until) {
+		time.Sleep(250 * time.Millisecond)
+		status := c.mustTool("inspect", obj{"what": "runtime"})
+		nav, ok := status["navigation"].(obj)
+		if !ok {
+			continue
+		}
+		t.Logf("WKWebView trackpad pan, %s, physical DPR %v, idle %vx%v, moving %v", mode, status["dpr"], status["width"], status["height"], nav)
+		if nav["gesture"] != "pan" || num(nav, "idleWidth") != num(status, "width") || num(nav, "idleHeight") != num(status, "height") ||
+			num(nav, "calls") < 1 || num(nav, "p95Ms") <= 0 || num(nav, "intervals") < 3 || num(nav, "width") > num(status, "width") || num(nav, "height") > num(status, "height") {
+			t.Fatalf("invalid navigation samples %v", status)
+		}
+		if mode != "native" {
+			reduced := num(nav, "width") < 2400 && num(nav, "height") < 1500
+			if nav["adaptive"] != (mode == "adaptive2x") || reduced != (mode == "adaptive2x") ||
+				num(status, "width") != 2400 || num(status, "height") != 1500 || num(status, "instancedCopies") != 64 {
+				t.Fatal("failed simulated 2x buffer restoration or missing instances", mode, status)
+			}
+		}
+		return true
+	}
+	t.Log("WKWebView did not finish a continuous gesture before timeout. No frame interval result.")
+	return false
 }

@@ -177,3 +177,87 @@ func TestPlaneRepairStillNormalizesSkewedBasis(t *testing.T) {
 		t.Fatal("missing fallback for degenerate plane")
 	}
 }
+
+func TestInspectRayClipsBehindOriginBeforeLimiting(t *testing.T) {
+	bodies := []ProjectionBody{
+		{Index: 5, Mesh: BoxMesh(V3(-1, -1, -4), V3(1, 1, -2))},
+		{Index: 7, Mesh: BoxMesh(V3(-1, -1, 1), V3(1, 1, 3))},
+		{Index: 9, Mesh: BoxMesh(V3(-1, -1, 6), V3(1, 1, 7))},
+	}
+	for _, test := range []struct {
+		start, step float64
+		layers      int
+		ids         []int
+		distances   []float64
+		material    []Interval
+		more        bool
+	}{
+		{0, 2, 1, []int{7}, []float64{1}, []Interval{{1, 3}, {6, 7}}, true},
+		{0, 1e-26, 8, []int{7, 7, 9, 9}, []float64{1, 3, 6, 7}, []Interval{{1, 3}, {6, 7}}, false},
+		{2, 10, 3, []int{7, 9, 9}, []float64{1, 4, 5}, []Interval{{0, 1}, {4, 5}}, false},
+		{2, -5, 2, []int{7, 5}, []float64{1, 4}, []Interval{{0, 1}, {4, 6}}, true},
+		{3, 1, 2, []int{7, 9}, []float64{0, 3}, []Interval{{3, 4}}, true},
+		{0, -1e250, 8, []int{5, 5}, []float64{2, 4}, []Interval{{2, 4}}, false},
+		{-7, -1, 8, nil, nil, nil, false},
+	} {
+		result, err := InspectRay(t.Context(), bodies, V3(.1, .4, test.start), V3(0, 0, test.step), test.layers)
+		if err != nil || result.Ambiguous || result.Hits.More != test.more || len(result.Hits.Faces) != len(test.ids) || !sameMaterialIntervals(result.Material, test.material) {
+			t.Fatal(test, result, err)
+		}
+		for i, h := range result.Hits.Faces {
+			if h.Body != test.ids[i] || math.Abs(-h.Depth-test.distances[i]) > 1e-9 || h.Boundary {
+				t.Fatal(test, result)
+			}
+		}
+	}
+}
+
+func TestInspectRayObliqueAndValidation(t *testing.T) {
+	b := []ProjectionBody{{Mesh: BoxMesh(V3(-4, -2, -2), V3(4, 2, 2))}}
+	origin := V3(-6, .5, -2)
+	ray, err := InspectRay(t.Context(), b, origin, V3(3, 0, 1), 2)
+	d := math.Sqrt(10) / 3
+	if err != nil || len(ray.Hits.Faces) != 2 || !sameMaterialIntervals(ray.Material, []Interval{{2 * d, 10 * d}}) {
+		t.Fatal(ray, err)
+	}
+	for i, pt := range []Vec3{V3(-4, .5, -4.0/3), V3(4, .5, 4.0/3)} {
+		h := ray.Hits.Faces[i]
+		if origin.Sub(ray.Direction.Scale(h.Depth)).Dist(pt) > 1e-9 {
+			t.Fatal(ray)
+		}
+	}
+	for _, v := range []Vec3{Vec3{}, V3(1, math.Inf(1), 0), V3(0, math.NaN(), 0)} {
+		if _, err := InspectRay(t.Context(), b, origin, v, 2); err == nil {
+			t.Fatal(v)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := InspectRay(ctx, b, origin, V3(1, 0, 0), 1); err != context.Canceled {
+		t.Fatal(err)
+	}
+	if _, err := InspectRay(t.Context(), b, origin, V3(1, 0, 0), 9); err == nil {
+		t.Fatal("layers")
+	}
+}
+
+func TestInspectParallelRaysUsesIndividualOrigins(t *testing.T) {
+	boxes := []ProjectionBody{
+		{Index: 1, Mesh: BoxMesh(V3(1, -2, 0), V3(3, 2, 5))},
+		{Index: 2, Mesh: BoxMesh(V3(1, -2, 7), V3(3, 2, 9))},
+		{Index: 3, Mesh: BoxMesh(V3(-3, -2, 0), V3(-1, 2, 11))},
+	}
+	starts := []Vec3{V3(2, 1, 18), V3(1.2, .4, 3), V3(1.5, 1, 6), V3(-2, .1, 12), V3(5, .5, 10)}
+	direction := V3(0, 0, -1)
+	rays, err := InspectParallelRays(t.Context(), boxes, starts, direction, 1)
+	if err != nil || len(rays) != len(starts) {
+		t.Fatal(rays, err)
+	}
+	for i, p := range starts {
+		ref, err := InspectRay(t.Context(), boxes, p, direction, 1)
+		r := rays[i]
+		if err != nil || !sameMaterialIntervals(r.Material, ref.Material) || !slices.Equal(r.Hits.Faces, ref.Hits.Faces) || r.Hits.More != ref.Hits.More || r.Ambiguous != ref.Ambiguous {
+			t.Fatal(i, r, ref, err)
+		}
+	}
+}

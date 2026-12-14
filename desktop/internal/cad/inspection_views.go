@@ -143,6 +143,34 @@ func inspectionFrame(view string, normal Vec3) (Vec3, Vec3, Vec3, error) {
 	return Vec3{}, Vec3{}, Vec3{}, fmt.Errorf("use front, back, top, bottom, left, right or a nonzero normal")
 }
 
+func projectInspectionBody(ctx context.Context, body ProjectionBody, origin, u, v, n Vec3) (inspectionMesh, Vec3, Vec3, error) {
+	m := body.Mesh
+	inf := math.Inf(1)
+	low, high := V3(inf, inf, inf), V3(-inf, -inf, -inf)
+	projected := inspectionMesh{body: body.Index, points: make([]Vec3, len(m.Verts)), tris: m.Tris, faces: m.FaceIDs, near: inf, far: -inf}
+	for i, p := range m.Verts {
+		if i%16384 == 0 && ctx.Err() != nil {
+			return inspectionMesh{}, low, high, ctx.Err()
+		}
+		p = p.Sub(origin)
+		q := V3(p.Dot(u), p.Dot(v), p.Dot(n))
+		projected.points[i] = q
+		low = V3(min(low.X, q.X), min(low.Y, q.Y), min(low.Z, q.Z))
+		high = V3(max(high.X, q.X), max(high.Y, q.Y), max(high.Z, q.Z))
+		projected.near = min(projected.near, q.Z)
+		projected.far = max(projected.far, q.Z)
+	}
+	for i, t := range m.Tris {
+		if i%16384 == 0 && ctx.Err() != nil {
+			return inspectionMesh{}, low, high, ctx.Err()
+		}
+		if min(t[0], t[1], t[2]) < 0 || max(t[0], t[1], t[2]) >= len(m.Verts) {
+			return inspectionMesh{}, low, high, fmt.Errorf("invalid geometry in body %d", body.Index)
+		}
+	}
+	return projected, low, high, nil
+}
+
 // InspectProjection computes a material silhouette or true planar section.
 // It does not depend on a camera, hidden-line rendering, a sheet or a CSG cut.
 func InspectProjection(ctx context.Context, bodies []ProjectionBody, query ProjectionQuery) (Projection, error) {
@@ -172,26 +200,12 @@ func InspectProjection(ctx context.Context, bodies []ProjectionBody, query Proje
 		if err := ctx.Err(); err != nil {
 			return Projection{}, err
 		}
-		projected := inspectionMesh{body: body.Index, points: make([]Vec3, len(m.Verts)), tris: m.Tris, faces: m.FaceIDs, near: inf, far: -inf}
-		for i, p := range m.Verts {
-			if i%16384 == 0 && ctx.Err() != nil {
-				return Projection{}, ctx.Err()
-			}
-			q := V3(p.Dot(u), p.Dot(v), p.Dot(n))
-			projected.points[i] = q
-			out.Min = V3(min(out.Min.X, q.X), min(out.Min.Y, q.Y), min(out.Min.Z, q.Z))
-			out.Max = V3(max(out.Max.X, q.X), max(out.Max.Y, q.Y), max(out.Max.Z, q.Z))
-			projected.near = min(projected.near, q.Z)
-			projected.far = max(projected.far, q.Z)
+		projected, low, high, err := projectInspectionBody(ctx, body, Vec3{}, u, v, n)
+		if err != nil {
+			return Projection{}, err
 		}
-		for i, t := range m.Tris {
-			if i%16384 == 0 && ctx.Err() != nil {
-				return Projection{}, ctx.Err()
-			}
-			if min(t[0], t[1], t[2]) < 0 || max(t[0], t[1], t[2]) >= len(m.Verts) {
-				return Projection{}, fmt.Errorf("invalid geometry in body %d", body.Index)
-			}
-		}
+		out.Min = V3(min(out.Min.X, low.X), min(out.Min.Y, low.Y), min(out.Min.Z, low.Z))
+		out.Max = V3(max(out.Max.X, high.X), max(out.Max.Y, high.Y), max(out.Max.Z, high.Z))
 		meshes = append(meshes, projected)
 		if query.Section {
 			continue
@@ -272,7 +286,7 @@ func InspectProjection(ctx context.Context, bodies []ProjectionBody, query Proje
 		if query.Pick {
 			pick = &out.Hits[i]
 		}
-		depths, ambiguous, err := inspectionDepths(ctx, meshes, uv, eps, pick, max(1, query.Layers))
+		depths, ambiguous, err := inspectionDepths(ctx, meshes, uv, eps, pick, max(1, query.Layers), math.Inf(1))
 		if err != nil {
 			return Projection{}, err
 		}
@@ -441,7 +455,7 @@ func unionIntervals(spans []Interval, eps float64) []Interval {
 // Crossings on a shared edge can be reported by two triangles. Coalesce
 // matching depths and discard opposite-facing contacts (tangencies). Never
 // report a thickness for a ray with an unpaired crossing.
-func inspectionDepths(ctx context.Context, meshes []inspectionMesh, uv Vec2, eps float64, pick *ProjectionHits, layers int) ([]Interval, bool, error) {
+func inspectionDepths(ctx context.Context, meshes []inspectionMesh, uv Vec2, eps float64, pick *ProjectionHits, layers int, maxDepth float64) ([]Interval, bool, error) {
 	type hit struct {
 		z              float64
 		tri            int
@@ -486,7 +500,7 @@ func inspectionDepths(ctx context.Context, meshes []inspectionMesh, uv Vec2, eps
 			if !both {
 				depths = append(depths, hits[i].z)
 			}
-			if pick != nil {
+			if pick != nil && hits[i].z <= maxDepth+eps {
 				candidate := ProjectionHit{Body: m.body, Depth: hits[i].z, Boundary: both || hits[i].edge && j == i+1}
 				if len(m.faces) == len(m.tris) {
 					candidate.Face = m.faces[hits[i].tri]

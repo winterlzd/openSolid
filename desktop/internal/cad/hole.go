@@ -199,16 +199,18 @@ func (f *Feature) HoleSection() (HoleSection, error) {
 	return h, nil
 }
 
-type holeLocation struct {
-	key string
-	uv  Vec2
+// HoleLocation identifies a drilling site in the owning sketch.
+type HoleLocation struct {
+	Key string
+	UV  Vec2
 }
 
-func holeLocations(s *Sketch, h HoleSection) ([]holeLocation, error) {
+// HoleLocations keeps the sketch order used by the cutter and exact plan.
+func HoleLocations(s *Sketch, h HoleSection) ([]HoleLocation, error) {
 	if s == nil {
 		return nil, fmt.Errorf("缺少孔位草图")
 	}
-	var sites []holeLocation
+	var sites []HoleLocation
 	width := math.Max(h.Diameter, h.HeadDiameter)
 	for i, e := range s.Entities {
 		if e == nil || e.Kind != EntityPoint && e.Kind != EntityCircle || len(e.Pts) == 0 {
@@ -223,11 +225,11 @@ func holeLocations(s *Sketch, h HoleSection) ([]holeLocation, error) {
 			key = fmt.Sprintf("#%d", i)
 		}
 		for j, site := range sites {
-			if site.key == key || site.uv.Sub(center).Len() <= width+1e-7 {
+			if site.Key == key || site.UV.Sub(center).Len() <= width+1e-7 {
 				return nil, fmt.Errorf("第 %d 与第 %d 个孔位相切或重叠，请调整孔距", j+1, len(sites)+1)
 			}
 		}
-		sites = append(sites, holeLocation{key, center})
+		sites = append(sites, HoleLocation{key, center})
 	}
 	if len(sites) == 0 {
 		return nil, fmt.Errorf("孔位草图中没有点或圆")
@@ -264,7 +266,7 @@ func BuildHoleWizardCutter(f *Feature, s *Sketch, throughDepth float64) (*Mesh, 
 	if err != nil {
 		return nil, err
 	}
-	sites, err := holeLocations(s, h)
+	sites, err := HoleLocations(s, h)
 	if err != nil {
 		return nil, err
 	}
@@ -284,8 +286,8 @@ func BuildHoleWizardCutter(f *Feature, s *Sketch, throughDepth float64) (*Mesh, 
 	}
 	cutter := &Mesh{Faces: make(map[TopoID]FaceSurface)}
 	for _, site := range sites {
-		center := s.Plane.ToWorld(site.uv)
-		id := f.ID + ":hole:" + site.key
+		center := s.Plane.ToWorld(site.UV)
+		id := f.ID + ":hole:" + site.Key
 		cutter.appendBore(f.ID, id, center, axis, u, v, stations)
 	}
 	if cutter.Volume() < 1e-6 {

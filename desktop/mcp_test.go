@@ -4903,6 +4903,7 @@ func TestMCPBuildPartDryRunWithInspection(t *testing.T) {
 			{"ops": opts["ops"], "inspect": obj{"what": "views"}},
 			{"ops": opts["ops"], "dryRun": true, "inspect": obj{"what": "snapshot"}},
 			{"ops": opts["ops"], "dryRun": true, "inspect": obj{"what": "views", "mapWidth": 200}},
+			{"ops": opts["ops"], "dryRun": true, "inspect": obj{"what": "views", "direction": []int{1, 0, 0}}},
 		} {
 			if r := c.rpc("tools/call", obj{"name": "build_part", "arguments": a}); r.Error == nil {
 				t.Fatalf("bad inspect payload accepted: %+v", r)
@@ -5297,6 +5298,15 @@ func TestMCPProjectionOverlappingAssemblyDepths(t *testing.T) {
 		Kind: "linear", SourceIDs: []string{owner}, Count1: 3, Dir1: cad.V3(0, 0, 1), Spacing1: 20,
 	}})
 	parts := s.State().Assembly.Components
+	world := c.mustTool("inspect", obj{"what": "ray", "origin": []int{3, 1, 24}, "direction": []int{0, 0, 7}, "layers": 2, "limit": 1})
+	h := world["hit"].(obj)
+	rear := world["behind"].([]any)[0].(obj)
+	if h["componentId"] != parts[1].ID || h["distance"] != 4.0 || h["primitiveParams"] != nil ||
+		rear["componentId"] != parts[2].ID || rear["distance"] != 16.0 || world["moreHits"] != true ||
+		world["totalThickness"] != 12.0 || world["truncated"] != true || world["intervalCount"] != 2.0 {
+		t.Fatal("ray from inside a pattern", world)
+	}
+
 	probe := func(layers int) obj {
 		reply := c.mustTool("inspect", obj{"what": "pick", "view": "front", "probes": [][]int{{3, 1}}, "layers": layers})
 		return reply["views"].([]any)[0].(obj)["probes"].([]any)[0].(obj)
@@ -5585,5 +5595,263 @@ func TestMCPFilteredSketchInspection(t *testing.T) {
 	result := c.mustTool("inspect", obj{"what": "sketches", "kind": "dimensions", "sketchId": sk.ID})
 	if result["sketches"].([]any)[0].(obj)["count"] != 3.0 {
 		t.Fatal(result)
+	}
+}
+
+func TestMCPRayGuardedSupportAndHalfLine(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	buildPlateInActivePart(t, s, 12)
+	var params obj
+	ray := func(x, y, z, d int) obj {
+		return c.mustTool("inspect", obj{"what": "ray", "origin": []int{x, y, z}, "direction": []int{0, 0, d}, "params": obj{"layers": 2}})
+	}
+	unchangedSketch(t, s, func() {
+		if schema := c.mustTool("inspect", obj{"what": "schema", "kind": "ray"}); schema["kind"] != "ray" {
+			t.Fatal(schema)
+		}
+		for _, v := range []obj{ray(0, 0, 40, -1), ray(15, 5, 40, 1), ray(100, 0, 1, 1)} {
+			if v["hit"] != nil || num(v, "totalThickness") != 0 || len(v["behind"].([]any)) != 0 {
+				t.Fatal(v)
+			}
+		}
+		r := ray(15, 5, 40, -20)
+		hit := r["hit"].(obj)
+		rear := r["behind"].([]any)[0].(obj)
+		if hit["distance"] != 28.0 || rear["distance"] != 40.0 || r["totalThickness"] != 12.0 || r["moreHits"] != nil || hit["faceTopoId"] == rear["faceTopoId"] {
+			t.Fatal(r)
+		}
+		params = hit["primitiveParams"].(obj)
+		inside := ray(15, 5, 7, 1)
+		if inside["hit"].(obj)["faceTopoId"] != hit["faceTopoId"] || inside["totalThickness"] != 5.0 || len(inside["behind"].([]any)) > 0 {
+			t.Fatal(inside)
+		}
+		edge := ray(40, 7, 15, -2)["hit"].(obj)
+		if edge["warning"] == nil || edge["primitiveParams"] != nil {
+			t.Fatal(edge)
+		}
+		for _, bad := range []obj{
+			{"what": "ray"},
+			{"what": "ray", "origin": []int{0, 0, 5}, "direction": []int{0, 0, 0}},
+			{"what": "ray", "origin": []int{0, 0, 5}, "direction": []int{0, -1}},
+			{"what": "ray", "origin": []int{0, 0, 5}, "direction": []int{0, 0, 1}, "view": "top"},
+			{"what": "ray", "origin": []int{0, 0, 5}, "direction": []int{0, 0, 1}, "layers": 0},
+			{"what": "ray", "origin": []int{0, 0, 5}, "direction": []int{0, 0, 1}, "layers": 9},
+			{"what": "pick", "probes": [][]int{{0, 0}}, "direction": []int{0, -1, 0}},
+		} {
+			if _, failure, _ := c.callTool("inspect", bad); !failure {
+				t.Fatal(bad)
+			}
+		}
+	})
+	params["kind"], params["radius"], params["depth"], params["strict"] = "cylinder", 2, 4, true
+	c.mustTool("create_primitive", params)
+	if r := ray(15, 5, 40, -1); r["totalThickness"] != 16.0 || r["hit"].(obj)["distance"] != 24.0 {
+		t.Fatal(r)
+	}
+	if _, failure, msg := c.callTool("create_primitive", params); !failure || !strings.Contains(msg, "revision_conflict") {
+		t.Fatal(msg)
+	}
+}
+
+func TestMCPConnectedEdgeSelectionAndProjection(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("create_primitive", obj{"kind": "box", "width": 48, "height": 32, "depth": 8, "cornerRadius": 4})
+	edges := c.mustTool("inspect", obj{"what": "edges", "limit": 80})["edges"].([]any)
+	var seed string
+	for _, e := range edges {
+		v := e.(obj)
+		if v["kind"] == "arc" && v["start"].([]any)[1] == 8.0 {
+			seed = str(v, "topoId")
+			break
+		}
+	}
+	if seed == "" {
+		t.Fatal(edges)
+	}
+	for _, kind := range []string{"loop", "tangent"} {
+		if c.mustTool("inspect", obj{"what": "schema", "kind": kind})["kind"] != kind {
+			t.Fatal(kind)
+		}
+	}
+	info := s.State()
+	group, err := s.SelectConnected(info.DocID, info.Revision, "loop", seed, "")
+	if err != nil || len(group.TopoIDs) != 8 || !group.Closed || group.OtherFaceID == "" {
+		t.Fatal(group, err)
+	}
+	if _, err := s.SelectConnected(info.DocID, info.Revision-1, "loop", seed, ""); err == nil {
+		t.Fatal("stale")
+	}
+	c.mustTool("sketch", obj{"action": "begin", "plane": "top"})
+	var recipe obj
+	unchangedSketch(t, s, func() {
+		front := c.mustTool("inspect", obj{"what": "edges", "kind": "loop", "id": seed, "limit": 3})
+		if front["total"] != 8.0 || front["truncated"] != true || front["closed"] != true || front["faceTopoId"] != string(group.FaceID) {
+			t.Fatal(front)
+		}
+		recipe = front["convertParams"].(obj)
+		if recipe["params"].(obj)["selection"] != "loop" {
+			t.Fatal(recipe)
+		}
+		all := front["topoIds"].([]any)
+		for page := front; page["nextInspect"] != nil; {
+			page = c.mustTool("inspect", page["nextInspect"].([]any)[0].(obj))
+			all = append(all, page["topoIds"].([]any)...)
+		}
+		if len(all) != len(group.TopoIDs) {
+			t.Fatal(all, group)
+		}
+		for i, id := range all {
+			if id != string(group.TopoIDs[i]) {
+				t.Fatal(all, group)
+			}
+		}
+		side := c.mustTool("inspect", front["otherLoop"].(obj))
+		if side["total"] != 4.0 || side["faceTopoId"] != string(group.OtherFaceID) {
+			t.Fatal(side)
+		}
+		tangent := c.mustTool("inspect", obj{"what": "edges", "kind": "tangent", "id": seed})
+		if tangent["total"] != 8.0 || tangent["closed"] != true {
+			t.Fatal(tangent)
+		}
+		faces := c.mustTool("inspect", obj{"what": "faces", "kind": "tangent", "id": group.OtherFaceID})
+		if faces["total"] != 8.0 {
+			t.Fatal(faces)
+		}
+		for _, bad := range []obj{
+			{"what": "edges", "kind": "loop", "id": seed, "bodyIndex": 1},
+			{"what": "edges", "kind": "loop", "id": seed, "params": obj{"faceTopoId": "missing"}},
+			{"what": "faces", "kind": "loop", "id": group.FaceID},
+			{"what": "edges", "kind": "tangent"},
+		} {
+			if _, fail, _ := c.callTool("inspect", bad); !fail {
+				t.Fatal(bad)
+			}
+		}
+	})
+	before := s.State()
+	converted := c.mustTool("sketch", recipe)
+	if len(converted["createdIds"].([]any)) != 8 || s.State().Revision != before.Revision+1 {
+		t.Fatal(converted)
+	}
+	if _, failure, msg := c.callTool("sketch", recipe); !failure || !strings.Contains(msg, "revision_conflict") {
+		t.Fatal(msg)
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	if sk := s.State().Sketch; sk == nil || len(sk.Entities) != 0 {
+		t.Fatal("undo", sk)
+	}
+}
+
+func TestMCPNavigationAssemblyFixture(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	arrayID := prepareNavigationAssembly(t, c)
+	c.mustTool("workspace", map[string]any{"action": "switch", "docId": arrayID})
+	current := s.State()
+	if current.Assembly == nil || len(current.Assembly.Components) != 64 {
+		t.Fatal("component count")
+	}
+	copies, owners := 0, 0
+	for _, v := range current.Assembly.Components {
+		if v.GeometryOf != "" {
+			copies++
+		} else if len(v.Bodies) == 1 {
+			owners++
+		}
+	}
+	if copies != 63 || owners != 1 {
+		t.Fatal(copies, owners)
+	}
+	if num(compactRuntimeInfo(map[string]any{"docType": "assembly", "instancedCopies": 64.0}), "instancedCopies") != 64 {
+		t.Fatal("missing instance metric")
+	}
+	t.Setenv("OPEN_SOLID_TEST_PACKAGED", "")
+	report := c.mustTool("inspect", map[string]any{"what": "runtime", "kind": "navigation_probe", "source": "fixed2x"})
+	if report["started"] != nil || report["viewport"] != "headless" {
+		t.Fatal(report)
+	}
+}
+
+func TestMCPHoleAxesIntentVsRemainingMaterial(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	if out := c.mustTool("inspect", obj{"what": "holes"}); out["total"] != 0.0 || len(out["holes"].([]any)) != 0 {
+		t.Fatal(out)
+	}
+	hole := obj{"kind": "hole", "plane": "front", "offset": 24, "points": [][]int{{-12, 0}, {12, 0}}, "depth": 12, "diameter": 8, "countersink": 14, "countersinkAngle": 90, "drillPointAngle": 135}
+	ops := []obj{
+		{"type": "primitive", "params": obj{"kind": "box", "plane": "front", "width": 60, "height": 40, "depth": 24}},
+		{"type": "feature", "params": hole},
+	}
+	var trial obj
+	unchangedSketch(t, s, func() {
+		trial = c.mustTool("build_part", obj{"newPart": true, "dryRun": true, "ops": ops, "inspect": obj{"what": "holes", "limit": 1}})["inspection"].(obj)
+		if trial["docId"] != nil || trial["revision"] != nil || trial["nextInspect"] != nil || trial["truncated"] != true || trial["total"] != 2.0 {
+			t.Fatal(trial)
+		}
+		site := trial["holes"].([]any)[0].(obj)
+		if site["featureId"] != nil || site["axisCheck"] != "at_tip" || site["sourceWall"] != true || site["firstMaterial"] != 13.6569 || site["remainingThickness"] != 10.3431 {
+			t.Fatal(site)
+		}
+	})
+	c.mustTool("build_part", obj{"newPart": true, "ops": ops})
+	id := s.State().Features[1].ID
+	var next obj
+	unchangedSketch(t, s, func() {
+		first := c.mustTool("inspect", obj{"what": "holes", "featureId": id, "limit": 1})
+		if first["count"] != 1.0 || first["reviewIndices"] != nil || first["total"] != 2.0 {
+			t.Fatal(first)
+		}
+		calls := first["nextInspect"].([]any)
+		next = calls[0].(obj)
+		for _, call := range calls {
+			r := c.mustTool("inspect", call.(obj))
+			if r["docId"] != first["docId"] || r["revision"] != first["revision"] {
+				t.Fatal("stale", r)
+			}
+			switch call.(obj)["what"] {
+			case "holes":
+				row := r["holes"].([]any)[0].(obj)
+				if row["site"] != 2.0 || row["entry"].([]any)[0] != 12.0 || row["axisCheck"] != "at_tip" || row["depthDelta"] != 0.0 {
+					t.Fatal(r)
+				}
+			case "ray":
+				if r["totalThickness"] != 10.3431 {
+					t.Fatal(r)
+				}
+			case "section_view":
+				if r["views"] == nil {
+					t.Fatal(r)
+				}
+			default:
+				t.Fatal(call)
+			}
+		}
+		for _, bad := range []obj{{"what": "holes", "limit": 25}, {"what": "holes", "bodyIndex": 0}, {"what": "holes", "featureId": "absent"}, {"what": "holes", "view": "top"}} {
+			if _, failed, _ := c.callTool("inspect", bad); !failed {
+				t.Fatal(bad)
+			}
+		}
+	})
+	// A later larger through bore consumes one of the original blind holes.
+	c.mustTool("create_feature", obj{"kind": "hole", "plane": "front", "offset": 24, "points": [][]int{{12, 0}}, "diameter": 16, "through": true})
+	if _, failed, msg := c.callTool("inspect", next); !failed || !strings.Contains(msg, "revision_conflict") {
+		t.Fatal(msg)
+	}
+	after := c.mustTool("inspect", obj{"what": "holes"})
+	sites := after["holes"].([]any)
+	if len(sites) != 3 || sites[0].(obj)["axisCheck"] != "at_tip" || sites[1].(obj)["axisCheck"] != "no_bottom" || sites[1].(obj)["sourceWall"] != false || sites[2].(obj)["axisCheck"] != "clear" || sites[2].(obj)["sourceWall"] != true {
+		t.Fatal(after)
+	}
+	if indices := after["reviewIndices"].([]any); len(indices) != 1 || indices[0] != 1.0 {
+		t.Fatal(after)
+	}
+	if origin := after["nextInspect"].([]any)[0].(obj)["origin"].([]any); origin[0] != 12.0 {
+		t.Fatal(after)
 	}
 }

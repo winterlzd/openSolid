@@ -1,3 +1,4 @@
+import { connectedItems, mergeModelSelection, type ConnectedKind } from "./model_selection";
 import "./macos.css";
 import { filterKeys, renderFilterBar } from "./selection_filters";
 import { cellAt, defaultCut, pickableProfiles, regionPatch, selectedCells, sketchPlane } from "./extrude_regions";
@@ -268,6 +269,10 @@ let expandedKeys = new Set<string>(["bodies","surfaces"]);
 let selectedTreePrimary = "";
 let selectedTreeKeys: string[] = [];
 let vpSelection: SelectionItem[] = [];
+let groupRequest = 0;
+// A blank sketch click may be over a model edge or face. Wait for pointer
+// up so a crossing marquee can start on that same geometry.
+let modelClick: {docId:string; revision:number; sketchId:string} | null = null;
 let selectedFace: PickResult | null = null;
 let selectedEdges: EdgeRef[] = [];
 
@@ -676,6 +681,8 @@ const overlay = $("#overlay");
 let filterBarOpen = false;
 const vp = new Viewport(canvas, overlay, {
   onCanvasDown(ev: CanvasEvent) {
+    modelClick = null;
+    groupRequest++;
     if (!snap) return;
     hideAllPopups();
     hideQuickMatesBar();
@@ -741,6 +748,13 @@ const vp = new Viewport(canvas, overlay, {
   onCanvasUp(ev: CanvasEvent) {
     if (!snap) return;
     if (snap.sketch) {
+      const down = modelClick;
+      modelClick = null;
+      if (down?.docId === snap.docId && down.revision === snap.revision &&
+          down.sketchId === snap.sketch.id && sketch.tool === "select" && ev.button === 0) {
+        const hit = vp.pickAt(ev.x,ev.y,"edge") ?? vp.pickAt(ev.x,ev.y,"face");
+        if (hit?.topoId) selectSketchSource(hit,ev);
+      }
       void sketch.onUp(ev).catch(error => showToast(error, true));
       return;
     }
@@ -750,6 +764,7 @@ const vp = new Viewport(canvas, overlay, {
   },
 
   onCanvasCancel() {
+    modelClick = null;
     if (snap?.sketch) void sketch.cancelPointer().catch(error => showToast(error, true));
   },
 
@@ -781,6 +796,7 @@ const vp = new Viewport(canvas, overlay, {
   },
 
   onBoxSelect(items, crossing, additive) {
+    modelClick = null;
     // The viewport delivers the merged part selection via onSelectionChange.
     // Taking the raw box contents again would lose a Ctrl-additive selection.
     if (snap?.sketch) sketch.applyBoxSelection(items, crossing, additive);
@@ -1111,6 +1127,12 @@ const sketch = new SketchController(vp, {
     return Promise.resolve(null);
   },
 
+  onBlankSelectionDown() {
+    if (snap?.sketch && snap.bodies.length && !vp.sketchFilters.active) {
+      modelClick = {docId:snap.docId, revision:snap.revision, sketchId:snap.sketch.id};
+    }
+  },
+
   onSelectionChange() {
     syncSketchSelectionToState();
     renderProps();
@@ -1120,6 +1142,8 @@ const sketch = new SketchController(vp, {
   onQuickSnapChange(mode,locked) { syncQuickSnapControls(mode,locked); },
 
   onToolChange(t) {
+    modelClick = null;
+    groupRequest++;
     syncFilterBar();
     if (t !== "convert") projectionPick = "";
     vp.setProjectionPicking(t === "convert");
@@ -1309,9 +1333,90 @@ function planeLabelForKey(key: string): string {
   return rp?.name ?? key;
 }
 
+function showConnectedToolbar(x: number, y: number, total: number, alternate?: () => void) {
+  const actions: ContextAction[] = [];
+  if (alternate) actions.push({id:"flip",label:"切换相邻面",icon:"flipLoop"});
+  if (snap?.sketch) {
+    actions.push({id:"sketch:convert",label:"转换实体引用 (" + total + ")",icon:"convert"});
+  } else if (!draft && !evalPanel && vpSelection[0]?.kind === "edge") {
+    actions.push({id:"feature:fillet",label:"圆角",icon:"fillet"},
+      {id:"feature:chamfer",label:"倒角",icon:"chamfer"});
+  }
+  const selection = vpSelection;
+  const doc = snap;
+  if (actions.length) showContextToolbar(actions,x,y,id => {
+    if (selection !== vpSelection || snap?.docId !== doc?.docId || snap?.revision !== doc?.revision) return;
+    if (id === "flip") alternate?.();
+    else void runCommand(id);
+  });
+}
+
+function applyModelGroup(items: SelectionItem[]) {
+  if (!snap?.sketch) {applyViewportSelection(items,true);return;}
+  if (sketch.selection.length || sketch.selectedPoints.length || sketch.selectedDimId || sketch.selectedRelId) {
+    sketch.selectSegments([]);
+  }
+  vpSelection = items;
+  vp.setSelection(items);
+  renderBreadcrumbBar();
+}
+
+async function selectConnected(hit: ViewportPick, kind: ConnectedKind, x: number,y: number,
+    faceId = "", original: SelectionItem[] = [], fallback?: () => void) {
+  if (!snap || !hit.topoId) return;
+  const {docId,revision} = snap, sketchId = snap.sketch?.id;
+  const request = ++groupRequest;
+  const current = () => request === groupRequest && snap?.docId === docId &&
+    snap.revision === revision && snap.sketch?.id === sketchId;
+  try {
+    const result = await Solid.selectConnected(docId,revision,kind,hit.topoId,faceId);
+    if (!current()) return;
+    const body = snap.bodies.find(b => b.id === hit.bodyId);
+    if (!body) throw Error("未找到边线所属实体");
+    const members = connectedItems(body,kind,result);
+    const items = mergeModelSelection(original,members);
+    applyModelGroup(items);
+    const next = result.otherFaceTopoId;
+    const switchFace = next ? () => void selectConnected(hit,kind,x,y,next,original) : undefined;
+    showConnectedToolbar(x,y,items.length,switchFace);
+    if (kind !== "loop" && members.length === 1) showToast("未找到其他可确认相切的相邻几何",false);
+  } catch (err) {
+    if (!current()) return;
+    if (fallback) fallback();
+    else showToast(err,true);
+  }
+}
+
+// Face + Ctrl-edge narrows the conversion to one boundary. An unrelated edge
+// should retain ordinary additive selection, never replace an existing face.
+function selectFaceLoop(hit: ViewportPick,ev: CanvasEvent) {
+  const face = vpSelection[0];
+  if (!ev.ctrl || hit.kind!=="edge" || !hit.topoId || vpSelection.length!==1 ||
+      face?.kind!=="face" || !face.topoId || face.bodyId!==hit.bodyId) return false;
+  void selectConnected(hit,"loop",ev.clientX,ev.clientY,face.topoId,[],() => {
+    const edge = pickToSelectionItem(hit);
+    if (!edge) return;
+    applyModelGroup([face,edge]);
+    showConnectedToolbar(ev.clientX,ev.clientY,2);
+  });
+  return true;
+}
+
+function selectSketchSource(hit: ViewportPick, ev: CanvasEvent) {
+  if (selectFaceLoop(hit,ev)) return;
+  const item = pickToSelectionItem(hit);
+  if (!item) return;
+  const prior = ev.ctrl || ev.shift ? vpSelection.filter(i=>i.kind==="edge" || i.kind==="face") : [];
+  const items = prior.some(i=>i.kind===item.kind && i.id===item.id)
+    ? prior.filter(i=>i.kind!==item.kind || i.id!==item.id) : [...prior,item];
+  applyModelGroup(items);
+  if (items.length) showConnectedToolbar(ev.clientX,ev.clientY,items.length);
+}
+
 function handlePartViewportPick(hit: ViewportPick | null, ev: CanvasEvent) {
   const additive = ev.shift || ev.ctrl;
   const picked = hit ? pickToSelectionItem(hit) : null;
+  if (hit && !draft && !evalPanel && selectFaceLoop(hit,ev)) return;
   if (!picked) {
     if (!additive) {
       applyViewportSelection([], false);
@@ -1590,6 +1695,13 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
       items.push({ id:"select:chain", label:"选择链", icon:"line" });
     }
   }
+  const oldSelection = vpSelection.filter(i=>i.kind==="edge" || i.kind==="face");
+  const modelSeed = !seed && hit?.topoId && !hit.componentId && !source?.sketch3d &&
+    (!source?.sketch || (sketch.tool==="select" && !vp.sketchFilters.active)) ? hit : null;
+  if (modelSeed?.kind==="edge") items.push({id:"select:loop",label:"选择环",icon:"selectLoop"});
+  if (modelSeed?.kind==="edge" || modelSeed?.kind==="face") {
+    items.push({id:"select:tangent",label:"选择相切",icon:"selectTangent"});
+  }
   if (snap?.sketch ? sketch.tool === "select" : hit && ["face", "edge", "vertex", "body", "component"].includes(hit.kind)) {
     items.push({ id:"select:other", label:"选择其他…", icon:"select" }, {separator:true});
   }
@@ -1670,6 +1782,13 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
     );
   }
   showContextMenu(items, clientX, clientY, (cmd, e) => {
+    if (modelSeed && (cmd==="select:loop" || cmd==="select:tangent")) {
+      if (snap?.docId!==source?.docId || snap?.revision!==source?.revision) return;
+      const kind = cmd==="select:loop" ? "loop" : modelSeed.kind==="edge" ? "tangent_edges" : "tangent_faces";
+      const add = additive || e.ctrlKey || e.metaKey;
+      void selectConnected(modelSeed,kind,clientX,clientY,"",add ? oldSelection : []);
+      return;
+    }
     if (cmd === "select:chain" && source?.sketch && seed) {
       const add = additive || e.ctrlKey || e.metaKey;
       void Solid.sketchChain(source.docId, source.revision, source.sketch.id, seed).then(chain => {
@@ -5123,6 +5242,7 @@ async function runCommand(id: string) {
         const faces = vpSelection.filter((s) => s.kind === "face" && s.faceRef).map((s) => ({ ...s.faceRef!, topoId: s.topoId }));
         if (edges.length > 0 || faces.length > 0) {
           apply(await Solid.convertEntities(edges, faces));
+          sketch.setSelection([]);
           return;
         }
         activeTool = "convert";

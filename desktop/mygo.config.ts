@@ -3,7 +3,7 @@ import { defineConfig } from "mygo-cli";
 export default defineConfig({
   name: "openSolid",
   identifier: "dev.opensolid.desktop",
-  version: "0.6.0",
+  version: "2.4.0",
   devUrl: "http://localhost:5173",
   devCommand: "bun run dev:web",
   buildCommand: "bun run build:web",

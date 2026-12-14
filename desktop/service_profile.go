@@ -88,3 +88,18 @@ func (s *Solid) SketchChain(docID string, revision int, sketchID, entityID strin
 	}
 	return sk.SelectChain(entityID)
 }
+
+// SelectConnected resolves the same logical part boundaries for the viewport,
+// Convert Entities and text clients. Selection never changes history.
+func (s *Solid) SelectConnected(docID string, revision int, kind, id, faceID string) (cad.ModelSelection, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, err := s.requirePartTab()
+	if err != nil {
+		return cad.ModelSelection{}, err
+	}
+	if t.id != docID || t.rev != revision || t.partBuild == nil {
+		return cad.ModelSelection{}, fmt.Errorf("零件已切换或更改，请重新选择")
+	}
+	return cad.SelectConnected(t.partBuild.BodyTess, kind, cad.TopoID(id), cad.TopoID(faceID))
+}

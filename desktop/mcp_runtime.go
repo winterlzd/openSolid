@@ -56,6 +56,7 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
                 sketchDimensions: count('#panel-props [data-toggle-dimension]'),
                 components: count('#panel-tree .node[data-kind="component"]'),
                 assemblyLeaves: Number(state?.assemblyLeaves || 0),
+                instancedCopies: Number(state?.instancedCopies || 0),
 				mates: count('#panel-tree .node[data-kind="mate"]'),
 				views: count('#drawing-stage .drw-view'),
 				dimensions: count('#drawing-stage .drw-dimension'),
@@ -68,7 +69,7 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 		info["viewport"] = "pending"
 	} else if frame, ok := status.(map[string]any); ok {
 		info["viewport"] = frame["renderer"]
-		for _, key := range []string{"width", "height", "dpr", "projection", "selectionFilters", "navigation", "revision", "docId", "docType", "visible", "boot", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions", "components", "assemblyLeaves", "mates", "views", "dimensions", "controls", "finishes"} {
+		for _, key := range []string{"width", "height", "dpr", "projection", "selectionFilters", "navigation", "revision", "docId", "docType", "visible", "boot", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions", "components", "assemblyLeaves", "instancedCopies", "mates", "views", "dimensions", "controls", "finishes"} {
 			info[key] = frame[key]
 		}
 	}
@@ -78,7 +79,7 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 // Only the packaged smoke test opts in. Exercise the actual WebView frame
 // queue with an even, reversible series of trackpad pans on its test part.
 // The public runtime query remains passive. No MCP-provided script is run.
-func (a *mcpAdapter) startNavigationProbe(ctx context.Context) bool {
+func (a *mcpAdapter) startNavigationProbe(ctx context.Context, source string) bool {
 	appReg.mu.Lock()
 	attached := appReg.svc == a.svc && len(appReg.windows) > 0
 	appReg.mu.Unlock()
@@ -91,19 +92,43 @@ func (a *mcpAdapter) startNavigationProbe(ctx context.Context) bool {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	// Only literal constants enter the test script.
+	mode := `"native"`
+	switch source {
+	case "adaptive2x":
+		mode = `"adaptive2x"`
+	case "fixed2x":
+		mode = `"fixed2x"`
+	case "reset":
+		mode = `"reset"`
+	case "", "native":
+	default:
+		return false
+	}
 	ok, err := w.Page().EvalContext(ctx, `
         (() => {
             const canvas = document.getElementById("canvas");
-            if (!canvas || canvas.hidden || document.hidden) return false;
+            if (!canvas) return false;
+            const mode = `+mode+`;
+            canvas.dispatchEvent(new CustomEvent("opensolid-test-buffer", { detail: mode }));
+            if (mode === "reset") return true;
+            if (canvas.hidden || document.hidden) return false;
             delete canvas.dataset.navigation;
             const revision = canvas.dataset.revision;
             const deadline = performance.now() + 5000;
             let n = 0;
+            const pan = deltaX => canvas.dispatchEvent(new WheelEvent("wheel", {deltaX, deltaMode: 0}));
             const tick = () => {
-                if (revision !== canvas.dataset.revision || performance.now() > deadline) return;
+                if (revision !== canvas.dataset.revision) return;
+                if (performance.now() > deadline) {
+                    // Restore the exact initial position if a slow test
+                    // runner only delivered a prefix of the sequence.
+                    if (n > 0) pan(-2 * Math.min(n,36-n));
+                    return;
+                }
                 // Shift+wheel is accelerated zoom. A native two-finger
                 // pan is an unmodified horizontal pixel delta.
-                canvas.dispatchEvent(new WheelEvent("wheel", {deltaX: n < 18 ? 2 : -2, deltaMode: 0}));
+                pan(n < 18 ? 2 : -2);
                 if (++n < 36) requestAnimationFrame(tick);
             };
             requestAnimationFrame(tick);

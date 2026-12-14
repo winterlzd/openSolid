@@ -26,6 +26,16 @@ with OpenSolidClient(sys.argv[1]) as client:
     assert picked[0]["behind"] == []
     assert picked[1]["behind"][0]["depth"] == 0
     assert picked[1]["behind"][0]["normal"] == [0, -1, 0]
+    ray = client.inspect("ray", origin=(10, 20, 0), direction=(0, -2, 0))
+    assert ray["hit"]["distance"] == 12 and ray["moreHits"]
+    second = client.inspect(**ray["nextInspect"][0])
+    assert second["hit"]["primitiveParams"] == picked[1]["hit"]["primitiveParams"]
+    assert second["materialDistance"] == [[12, 20]]
+    assert second["behind"][0]["distance"] == 20 and second["totalThickness"] == 8
+    drilled = client.inspect("holes")
+    assert drilled["total"] == 1 and not drilled.get("reviewIndices")
+    site = drilled["holes"][0]
+    assert site["sourceWall"] and site["axisCheck"] == "clear" and site["remainingThickness"] == 0
     client.create_primitive("cylinder", radius=2, depth=3, **picked[1]["hit"]["primitiveParams"])
     v = client.inspect("views", view="top", probes=[(10, 0)], map_width=0)["views"][0]
     assert v["probes"][0]["totalThickness"] == 11

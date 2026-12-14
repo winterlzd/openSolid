@@ -173,6 +173,9 @@ export function formatUnitValue(mm: number, units: UnitSystem): string {
 // ---- Multi-Tone SolidWorks CAD SVG Icons ----------------------------------
 
 const ICON_SVG: Record<string, string> = {
+  selectLoop: `<path d="M3 9l10-5 8 4v9l-10 5-8-4Z" fill="#e5eef9" stroke="#647d92" stroke-width="1.3"/><path d="m3 9 8 4 10-5-8-4Z" fill="#c2dcf4" stroke="#1062ae" stroke-width="2"/><path d="M11 14v7" stroke="#647d92"/><path d="M12 1l3 3-3 3" stroke="#1062ae" stroke-width="1.7" fill="none"/>`,
+  selectTangent: `<path d="M3 4h6a11 11 0 0 1 11 11v6" stroke="#1062ae" stroke-width="2" fill="none"/><circle cx="9" cy="4" r="2.1" fill="#d98519"/><circle cx="20" cy="15" r="2.1" fill="#d98519"/>`,
+  flipLoop: `<path d="M3 10a9 9 0 0 1 16-4l2 4m0-6v6h-6M21 14a9 9 0 0 1-16 4l-2-4m0 6v-6h6" fill="none" stroke="#1062ae" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`,
   logo: `<polygon points="12,2 21,7 12,12 3,7" fill="#6ab5f7" stroke="#23558c" stroke-width="1.2" stroke-linejoin="round"/><polygon points="3,7 12,12 12,22 3,17" fill="#2c7ad6" stroke="#183f6b" stroke-width="1.2" stroke-linejoin="round"/><polygon points="21,7 12,12 12,22 21,17" fill="#f0bf42" stroke="#7d5c10" stroke-width="1.2" stroke-linejoin="round"/>`,
   new: `<path d="M6 3h8l4 4v14H6Z" fill="#f4f7fb" stroke="#60758c" stroke-width="1.4" stroke-linejoin="round"/><path d="M14 3v4h4" fill="#d3e0ee" stroke="#60758c" stroke-width="1.2"/><path d="M12 11v6M9 14h6" stroke="#2c84d8" stroke-width="1.7" stroke-linecap="round"/>`,
   open: `<path d="M3 7h6l2 2h10v10H3Z" fill="#f2c95d" stroke="#8c6718" stroke-width="1.3" stroke-linejoin="round"/><path d="M3 10h18l-2 9H3Z" fill="#fce18d" stroke="#8c6718" stroke-width="1.3" stroke-linejoin="round"/>`,
