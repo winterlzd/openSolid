@@ -11,6 +11,30 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 - **服务标识**：`name: "openSolid"`，`version: "0.2.0"`
 - **实时 GUI 同步**：所有通过 MCP 执行的变更均写入参数化 `cad.Document`、进入标准撤销/重做栈，并经单调递增工作区修订号触发 `document:changed` 事件，打开的 openSolid 窗口会实时刷新 3D 模型与特征树，同时向已连接的 SSE 客户端推送 `notifications/resources/updated`。
 
+### 小模型接入与参数纠错
+
+默认端点提供 11 个工具。零件建模建议连接 `http://127.0.0.1:1206/mcp?profile=part`，省略装配和工程图，并展开基本体、特征的常用参数。只需六个工具时用 `?profile=part_lite`，保留 `workspace`、`inspect`、`create_primitive`、`create_feature`、`build_part`、`manage_feature`。会话记住所选配置。配置仅裁剪 `tools/list`，不限制工具调用权限。
+
+- 用 `inspect({"what":"schema"})` 查看已有指南索引，加 `"kind":"hole"` 获取单项说明与示例，也可读 `opensolid://schema/hole`。指南覆盖常用种类，未列出的高级特征见下文工具参考。
+- 基本体、特征及草图支持顶层与 `params` 传参。可识别 `pos`、`dia`、`r`、`filletRadius` 等常见别名及下划线写法。未知字段可能被忽略，请检查 `warnings`。出错时优先参考对应的 `Example`。草图原生 `pts:[{x,y}]` 与轮廓 `points:[[u,v]]` 格式不同。
+- 世界坐标按 X、Y、Z 排列，Y 向上。长方体用 `worldCenter` 加 `size3` 或 `min` 加 `max`。圆柱、管、圆锥可用 `from` 和 `to`。局部 `center` 只传两项，默认上视面对应 X、−Z。
+- `attach` 支持 top、bottom、front、back、left、right，也可传 `{"face":"top","featureId":"$last"}`。按给定方向选择外侧平面，同位置优先大面。坐标原点为世界原点在平面上的投影。贴面切除默认朝内。多实体或复杂阶梯面建议指定 `bodyIndex` 或查面后用 `faceTopoId`。
+- `box.cornerRadius` 小于短边的一半。孔阵列用 `boltCircle` 或 `rectGrid`，例如 `{"center":[0,0],"nx":2,"ny":2,"dx":80,"dy":50}`。每个阵列最多 256 个孔，圆周起始角 `startAngleDeg` 以度为单位。
+
+以下是 `model_part` 提示词中的可执行 `build_part` 参数。在新零件上依次生成圆角底板、凸台和六个通孔。
+
+```json
+{"newPart":true,"strict":true,"ops":[
+  {"type":"primitive","params":{"kind":"box","width":100,"height":80,"depth":12,"cornerRadius":8}},
+  {"type":"primitive","params":{"kind":"cylinder","attach":"top","radius":22,"depth":18}},
+  {"type":"feature","params":{"kind":"hole","attach":"top","diameter":6,"boltCircle":{"diameter":66,"count":6},"through":true}}
+]}
+```
+
+成功后检查 `summary.deltaVolume`（整批体积变化）、`summary.size`（世界轴尺寸）和 `summary.warnings`。单步创建时直接读同名字段。切除体积变化绝对值小于 0.0001 或合并凸台后实体数增加时，默认返回警告。单步或整批设置 `strict:true` 会让异常步骤失败。该检查无法判断阵列中每个孔是否切到材料。默认整批回滚，`detail.opIndex` 从 0 开始，`succeededOps` 表示回滚前成功数，`boundsBeforeFailure` 为失败步骤之前的实体范围。仅在明确接受部分成功时用 `rollbackOnError:false`，并检查 `ok` 和 `errors`。
+
+复杂零件可分为基体、切除与孔、圆角与倒角三个小批。在主形体完成和交付时调用 `inspect`，传入 `{"what":"snapshot","source":"software","view":"multi","width":640,"height":480,"quality":70}` 查看带方向轴和尺寸的快照。需要防止覆盖并发修改时，对 `create_primitive`、`create_feature`、`build_part` 或 `workspace(action=undo)` 传入最近摘要里的 `docId` 及 `ifRevision`（取 `revision`）。出现 `revision_conflict` 时先重新读取摘要。
+
 ### 环境变量配置
 
 | 环境变量 | 默认值 | 说明 |
@@ -150,7 +174,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | 工具名 | 作用 | 核心参数 |
 |---|---|---|
 | `workspace` | 多文档标签、文件读写、单位、撤销/重做与重建 | `action`: `status` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `configure`；可选 `docKind` (`part`\|`assembly`\|`drawing`)、`docId`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace` |
-| `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `runtime` \| `dependencies` \| `references` \| `pmi` \| `surfaces` \| `design` \| `profile` \| `flat` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `sketches3d` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`featureId`、`id`、`frameId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
+| `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `schema` \| `snapshot` \| `runtime` \| `dependencies` \| `references` \| `pmi` \| `surfaces` \| `design` \| `profile` \| `flat` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `sketches3d` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`featureId`、`id`、`frameId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
 | `create_primitive` | 无草图 3D 基本体（凸台或切除） | `kind`: `box` \| `cylinder` \| `cone` \| `sphere` \| `prism` \| `tube`；`op`: `boss`(默认) \| `cut`；支撑 `plane` / `faceTopoId` / `offset` / `center`；尺寸 `width`/`height`/`depth`/`radius`/`diameter`/`radius1`/`radius2`/`outerRadius`/`innerRadius`/`wall`/`sides`/`inscribed`/`midplane`/`reverse`/`merge`/`name` |
 | `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `surfaceExtrude` \| `surfaceLoft` \| `surfaceTrim` \| `thicken` \| `extrude` \| `revolve` \| `sweep` \| `pipe` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles` / `profileSketchIds` 和 `ruled`（放样）、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`/`drillPointAngle`；细节特征 `radius`/`distance`/`distance2`/`chamferAngle`/`tangentProp`/`thickness`/`shellOutward`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
 | `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops`: `[{type: "primitive"\|"feature"\|"ref_geom"\|"manage_feature"\|"sketch"\|"configure"\|"pmi", params: {...}}]`；可选 `newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |

@@ -231,6 +231,8 @@ OPEN_SOLID_TEST_PACKAGED=1 go test -count=1 -timeout 240s -v -run '^TestPackaged
 
 openSolid Desktop 启动时默认在 `http://127.0.0.1:1206/mcp` 开启标准 **MCP Streamable HTTP** 本地服务（健康检查 `http://127.0.0.1:1206/health`），退出应用时自动优雅关闭并立即释放 `1206` 端口。外部 AI Agent 可直接通过 **11 个精简高杠杆工具**进行**无草图（Sketchless）参数化 3D 建模**与原子批处理（`build_part`），变更实时刷新至当前打开的桌面视口。
 
+- 小模型可连接 `/mcp?profile=part`（9 个工具）或 `/mcp?profile=part_lite`（6 个工具），通过 `inspect(what="schema",kind="hole")` 按需获取示例。支持语义贴面、世界坐标基本体、圆角底板和孔阵列。批处理可用 `strict:true` 拒绝切空及合并时意外分离，默认失败整批回滚。详见[小模型接入与参数纠错](MCP.md#小模型接入与参数纠错)。
+- `src/ai_panel.ts` 提供 OpenAI、Anthropic、Gemini 和 Ollama 的工具调用适配与纠错流程，默认最多纠错两轮，上限三轮。仅通过模拟请求回归，尚未接入桌面主界面或验证真实模型的成功率。
 - 环境变量：`OPEN_SOLID_MCP_ADDR`（覆盖回环监听地址，默认 `127.0.0.1:1206`）、`OPEN_SOLID_MCP_DISABLED=1`（禁用 MCP 服务）。
 - 客户端接入配置（Antigravity / Cursor / Claude Code / `curl`）、完整工具/资源参考及维护规范详见 [MCP.md](MCP.md)。
 

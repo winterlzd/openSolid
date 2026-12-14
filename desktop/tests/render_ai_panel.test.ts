@@ -21,8 +21,12 @@ import {
   buildProviderRequest,
   createAIPanel,
   DEFAULT_MCP_ENDPOINT,
+  DEFAULT_PART_MCP_TOOLS,
+  executeWithAutoRepair,
+  extractActionableWarnings,
   extractMCPActionsFromText,
   getDefaultProviderConfig,
+  isMutatingMCPTool,
   MCPBridgeClient,
   normalizeProviderEndpoint,
   parseDataUrlAttachment,
@@ -594,6 +598,813 @@ describe("Phase 4.3: AI Provider Adapters & Local MCP Bridge", () => {
     } finally {
       restoreDom();
     }
+  });
+
+  test("native function-calling tool schemas are emitted for all 4 providers and can be opted out", () => {
+    const turns = [{ role: "user" as const, text: "Create a flange with 6 bolt holes" }];
+
+    const openaiReq = buildProviderRequest(getDefaultProviderConfig("openai"), turns);
+    expect(Array.isArray(openaiReq.body.tools)).toBe(true);
+    expect((openaiReq.body.tools as unknown[]).length).toBe(DEFAULT_PART_MCP_TOOLS.length);
+    expect(openaiReq.body.tool_choice).toBe("auto");
+
+    const anthReq = buildProviderRequest(getDefaultProviderConfig("anthropic"), turns);
+    const anthTools = anthReq.body.tools as Array<Record<string, unknown>>;
+    expect(anthTools.length).toBe(DEFAULT_PART_MCP_TOOLS.length);
+    expect(anthTools[0]?.input_schema).toBeDefined();
+
+    const gemReq = buildProviderRequest(getDefaultProviderConfig("gemini"), turns);
+    const gemTools = gemReq.body.tools as Array<{ functionDeclarations: Array<Record<string, unknown>> }>;
+    expect(gemTools[0]?.functionDeclarations.length).toBe(DEFAULT_PART_MCP_TOOLS.length);
+
+    const ollamaReq = buildProviderRequest(getDefaultProviderConfig("ollama"), turns);
+    expect((ollamaReq.body.tools as unknown[]).length).toBe(DEFAULT_PART_MCP_TOOLS.length);
+
+    const noToolsReq = buildProviderRequest(getDefaultProviderConfig("openai"), turns, { tools: false });
+    expect(noToolsReq.body.tools).toBeUndefined();
+  });
+
+  test("MCPBridgeClient.listTools and executeWithAutoRepair self-correct tool errors and empty-cut warnings", async () => {
+    let rev = 1;
+    const mcpCalls: Array<{ method: string; name?: string; args?: Record<string, unknown> }> = [];
+    const providerPayloads: Array<Record<string, unknown>> = [];
+    let providerRound = 0;
+
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+
+      if (url === DEFAULT_MCP_ENDPOINT) {
+        const rpcMethod = String(body.method ?? "");
+        const params = (body.params ?? {}) as { name?: string; arguments?: Record<string, unknown> };
+        mcpCalls.push({ method: rpcMethod, name: params.name, args: params.arguments });
+
+        if (rpcMethod === "tools/list") {
+          return jsonResponse({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              tools: [
+                {
+                  name: "create_primitive",
+                  description: "3D solid primitive",
+                  inputSchema: { type: "object", required: ["kind"] },
+                },
+              ],
+            },
+          });
+        }
+
+        // Round 1 error: missing height/depth triggers JIT Example
+        if (params.name === "create_primitive" && params.arguments?.width === 50 && !params.arguments?.depth) {
+          return jsonResponse({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: 'box requires width>0, height>0, depth>0\nExample: {"kind":"box","plane":"top","width":100,"height":60,"depth":12}',
+                },
+              ],
+            },
+          });
+        }
+
+        // Round 1 warning: empty cut triggers undo + provider repair
+        if (params.name === "create_feature" && params.arguments?.offset === 99) {
+          rev += 1;
+          return jsonResponse({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    docId: "doc-1",
+                    revision: rev,
+                    volume: 12000,
+                    deltaVolume: 0,
+                    warnings: ["cut removed 0 volume: profile does not intersect solid"],
+                  }),
+                },
+              ],
+            },
+          });
+        }
+
+        // Undo or repaired call succeeds cleanly
+        rev += 1;
+        return jsonResponse({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  docId: "doc-1",
+                  revision: rev,
+                  volume: 10000,
+                  deltaVolume: -2000,
+                }),
+              },
+            ],
+          },
+        });
+      }
+
+      // OpenAI provider mock returning native tool_calls
+      providerPayloads.push(body);
+      providerRound += 1;
+      if (providerRound === 1) {
+        return jsonResponse({
+          model: "gpt-4.1-mini",
+          choices: [
+            {
+              finish_reason: "tool_calls",
+              message: {
+                content: "",
+                tool_calls: [
+                  {
+                    type: "function",
+                    function: {
+                      name: "create_primitive",
+                      arguments: JSON.stringify({ kind: "box", width: 50, height: 30, depth: 10 }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      }
+      return jsonResponse({
+        model: "gpt-4.1-mini",
+        choices: [
+          {
+            finish_reason: "tool_calls",
+            message: {
+              content: "",
+              tool_calls: [
+                {
+                  type: "function",
+                  function: {
+                    name: "create_feature",
+                    arguments: JSON.stringify({ kind: "hole", attach: "top", diameter: 8, through: true }),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      });
+    }) as unknown as typeof fetch;
+
+    const client = new MCPBridgeClient({ fetchImpl: mockFetch, initialDocId: "doc-1", initialRevision: 1 });
+    const listed = await client.listTools();
+    expect(listed.length).toBe(1);
+    expect(listed[0]?.name).toBe("create_primitive");
+
+    // 1. Error self-correction round
+    const errRepair = await executeWithAutoRepair({
+      config: { ...getDefaultProviderConfig("openai"), apiKey: "sk-test" },
+      mcp: client,
+      turns: [{ role: "user", text: "Make a 50x30x10 box" }],
+      actions: [{ name: "create_primitive", arguments: { kind: "box", width: 50 } }],
+      fetchImpl: mockFetch,
+    });
+    expect(errRepair.ok).toBe(true);
+    expect(errRepair.repaired).toBe(true);
+    expect(errRepair.roundsUsed).toBe(1);
+    expect(errRepair.finalActions[0]?.arguments.depth).toBe(10);
+    // Provider received native tools in the repair request
+    expect(Array.isArray(providerPayloads[0]?.tools)).toBe(true);
+
+    // 2. Geometric empty-cut warning triggers undo + repair
+    const warnRepair = await executeWithAutoRepair({
+      config: { ...getDefaultProviderConfig("openai"), apiKey: "sk-test" },
+      mcp: client,
+      turns: [{ role: "user", text: "Drill an 8mm through hole on top" }],
+      actions: [{ name: "create_feature", arguments: { kind: "hole", offset: 99, diameter: 8 } }],
+      fetchImpl: mockFetch,
+    });
+    expect(warnRepair.ok).toBe(true);
+    expect(warnRepair.repaired).toBe(true);
+    expect(warnRepair.roundsUsed).toBe(1);
+    expect(warnRepair.warnings).toEqual([]);
+    expect(mcpCalls.some((c) => c.name === "workspace" && c.args?.action === "undo")).toBe(true);
+    expect(warnRepair.finalActions[0]?.arguments.attach).toBe("top");
+
+    expect(
+      extractActionableWarnings([
+        {
+          ok: true,
+          conflict: false,
+          rolledBack: false,
+          expectedRevision: 1,
+          actualRevision: 2,
+          docId: "doc-1",
+          toolName: "create_primitive",
+          warnings: ["merge=true but bodyCount increased (1->2): new geometry does not touch existing solid"],
+        },
+      ]).length,
+    ).toBe(1);
+  });
+
+  test("executeWithAutoRepair undoes only mutating calls, handles partial batch failures, and does not undo if repair aborts", async () => {
+    expect(isMutatingMCPTool("inspect", { what: "summary" })).toBe(false);
+    expect(isMutatingMCPTool("workspace", { action: "status" })).toBe(false);
+    expect(isMutatingMCPTool("workspace", { action: "undo" })).toBe(true);
+    expect(isMutatingMCPTool("create_primitive", { kind: "box" })).toBe(true);
+
+    // Case A: Mixed batch [inspect, create_feature(empty cut)] -> undo called ONLY ONCE (not twice!)
+    let rev = 10;
+    const undoCallsA: Array<Record<string, unknown>> = [];
+    const mockFetchA = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      if (url === DEFAULT_MCP_ENDPOINT) {
+        const params = (body.params ?? {}) as { name?: string; arguments?: Record<string, unknown> };
+        if (params.name === "inspect") {
+          return jsonResponse({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { content: [{ type: "text", text: JSON.stringify({ docId: "doc-a", revision: rev }) }] },
+          });
+        }
+        if (params.name === "workspace" && params.arguments?.action === "undo") {
+          undoCallsA.push(params.arguments);
+          rev -= 1;
+          return jsonResponse({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { content: [{ type: "text", text: JSON.stringify({ docId: "doc-a", revision: rev }) }] },
+          });
+        }
+        if (params.name === "create_feature" && params.arguments?.offset === 99) {
+          rev += 1;
+          return jsonResponse({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    docId: "doc-a",
+                    revision: rev,
+                    warnings: ["cut removed 0 volume: profile does not intersect solid"],
+                  }),
+                },
+              ],
+            },
+          });
+        }
+        rev += 1;
+        return jsonResponse({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { content: [{ type: "text", text: JSON.stringify({ docId: "doc-a", revision: rev }) }] },
+        });
+      }
+      return jsonResponse({
+        model: "gpt-4.1-mini",
+        choices: [
+          {
+            finish_reason: "tool_calls",
+            message: {
+              content: "",
+              tool_calls: [
+                {
+                  type: "function",
+                  function: {
+                    name: "create_feature",
+                    arguments: JSON.stringify({ kind: "hole", attach: "top", diameter: 8, through: true }),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      });
+    }) as unknown as typeof fetch;
+
+    const clientA = new MCPBridgeClient({ fetchImpl: mockFetchA, initialDocId: "doc-a", initialRevision: 10 });
+    const mixedRes = await executeWithAutoRepair({
+      config: { ...getDefaultProviderConfig("openai"), apiKey: "sk-test" },
+      mcp: clientA,
+      turns: [{ role: "user", text: "Inspect then drill hole" }],
+      actions: [
+        { name: "inspect", arguments: { what: "summary" } },
+        { name: "create_feature", arguments: { kind: "hole", offset: 99, diameter: 8 } },
+      ],
+      fetchImpl: mockFetchA,
+    });
+    expect(mixedRes.ok).toBe(true);
+    expect(mixedRes.repaired).toBe(true);
+    expect(undoCallsA.length).toBe(1);
+    expect(undoCallsA[0]?.ifRevision).toBe(11);
+    expect(undoCallsA[0]?.docId).toBe("doc-a");
+
+    // Case B: Partial batch failure [create_primitive(ok), create_feature(fail)] -> undoes committed step 0 before re-applying
+    let revB = 1;
+    let undoCountB = 0;
+    const mockFetchB = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      if (url === DEFAULT_MCP_ENDPOINT) {
+        const params = (body.params ?? {}) as { name?: string; arguments?: Record<string, unknown> };
+        if (params.name === "workspace" && params.arguments?.action === "undo") {
+          undoCountB += 1;
+          revB -= 1;
+          return jsonResponse({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { content: [{ type: "text", text: JSON.stringify({ docId: "doc-b", revision: revB }) }] },
+          });
+        }
+        if (params.name === "create_feature" && params.arguments?.edgeFilter === "bad") {
+          return jsonResponse({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { isError: true, content: [{ type: "text", text: "no edges matched" }] },
+          });
+        }
+        revB += 1;
+        return jsonResponse({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { content: [{ type: "text", text: JSON.stringify({ docId: "doc-b", revision: revB }) }] },
+        });
+      }
+      return jsonResponse({
+        model: "gpt-4.1-mini",
+        choices: [
+          {
+            finish_reason: "tool_calls",
+            message: {
+              content: "",
+              tool_calls: [
+                {
+                  type: "function",
+                  function: {
+                    name: "create_primitive",
+                    arguments: JSON.stringify({ kind: "box", width: 50, height: 30, depth: 10 }),
+                  },
+                },
+                {
+                  type: "function",
+                  function: {
+                    name: "create_feature",
+                    arguments: JSON.stringify({ kind: "fillet", radius: 2, edgeFilter: "top" }),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      });
+    }) as unknown as typeof fetch;
+
+    const clientB = new MCPBridgeClient({ fetchImpl: mockFetchB, initialDocId: "doc-b", initialRevision: 1 });
+    const partialRes = await executeWithAutoRepair({
+      config: { ...getDefaultProviderConfig("openai"), apiKey: "sk-test" },
+      mcp: clientB,
+      turns: [{ role: "user", text: "Box + fillet" }],
+      actions: [
+        { name: "create_primitive", arguments: { kind: "box", width: 50, height: 30, depth: 10 } },
+        { name: "create_feature", arguments: { kind: "fillet", radius: 2, edgeFilter: "bad" } },
+      ],
+      fetchImpl: mockFetchB,
+    });
+    expect(partialRes.ok).toBe(true);
+    expect(partialRes.repaired).toBe(true);
+    expect(undoCountB).toBe(1);
+
+    // Case C: Geometric warning + provider returns no toolCalls -> must NOT undo applied action
+    let undoCountC = 0;
+    const mockFetchC = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      if (url === DEFAULT_MCP_ENDPOINT) {
+        const params = (body.params ?? {}) as { name?: string; arguments?: Record<string, unknown> };
+        if (params.name === "workspace" && params.arguments?.action === "undo") {
+          undoCountC += 1;
+        }
+        return jsonResponse({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  docId: "doc-c",
+                  revision: 2,
+                  warnings: ["cut removed 0 volume: profile does not intersect solid"],
+                }),
+              },
+            ],
+          },
+        });
+      }
+      return jsonResponse({
+        model: "gpt-4.1-mini",
+        choices: [{ finish_reason: "stop", message: { content: "Cannot repair" } }],
+      });
+    }) as unknown as typeof fetch;
+
+    const clientC = new MCPBridgeClient({ fetchImpl: mockFetchC, initialDocId: "doc-c", initialRevision: 1 });
+    const abortRes = await executeWithAutoRepair({
+      config: { ...getDefaultProviderConfig("openai"), apiKey: "sk-test" },
+      mcp: clientC,
+      turns: [{ role: "user", text: "Drill" }],
+      actions: [{ name: "create_feature", arguments: { kind: "hole", offset: 99, diameter: 8 } }],
+      fetchImpl: mockFetchC,
+    });
+    expect(undoCountC).toBe(0);
+    expect(abortRes.ok).toBe(true);
+    expect(abortRes.repaired).toBe(false);
+    expect(abortRes.warnings.length).toBe(1);
+  });
+
+  test("executeWithAutoRepair undoes partial server commits on maxRepairRounds=0, final repair round failure, and provider abort without double-undo", async () => {
+    const makePartialFailHarness = (providerMode: "fail_again" | "throw" | "no_tools") => {
+      let serverRev = 5;
+      let activeBodies = 0;
+      let undoCount = 0;
+
+      const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        if (url === DEFAULT_MCP_ENDPOINT) {
+          const params = (body.params ?? {}) as { name?: string; arguments?: Record<string, unknown> };
+          if (params.name === "workspace" && params.arguments?.action === "undo") {
+            undoCount += 1;
+            activeBodies -= 1;
+            // Real Go server increments t.rev on Undo(); verify actualRevision tracks post-undo rev.
+            serverRev += 1;
+            return jsonResponse({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: {
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({ docId: "doc-u", revision: serverRev, bodyCount: activeBodies }),
+                  },
+                ],
+              },
+            });
+          }
+          if (params.name === "create_feature") {
+            return jsonResponse({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { isError: true, content: [{ type: "text", text: "no edges matched" }] },
+            });
+          }
+          activeBodies += 1;
+          serverRev += 1;
+          return jsonResponse({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({ docId: "doc-u", revision: serverRev, bodyCount: activeBodies }),
+                },
+              ],
+            },
+          });
+        }
+
+        if (providerMode === "throw") {
+          return jsonResponse({ error: { message: "provider down" } }, 500);
+        }
+        if (providerMode === "no_tools") {
+          return jsonResponse({
+            model: "gpt-4.1-mini",
+            choices: [{ finish_reason: "stop", message: { content: "Unable to fix" } }],
+          });
+        }
+        return jsonResponse({
+          model: "gpt-4.1-mini",
+          choices: [
+            {
+              finish_reason: "tool_calls",
+              message: {
+                content: "",
+                tool_calls: [
+                  {
+                    type: "function",
+                    function: {
+                      name: "create_primitive",
+                      arguments: JSON.stringify({ kind: "box", width: 40, height: 20, depth: 10 }),
+                    },
+                  },
+                  {
+                    type: "function",
+                    function: {
+                      name: "create_feature",
+                      arguments: JSON.stringify({ kind: "fillet", radius: 2, edgeFilter: "still_bad" }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      }) as unknown as typeof fetch;
+
+      const client = new MCPBridgeClient({
+        fetchImpl: mockFetch,
+        initialDocId: "doc-u",
+        initialRevision: serverRev,
+      });
+      return {
+        mockFetch,
+        client,
+        getServerRev: () => serverRev,
+        getActiveBodies: () => activeBodies,
+        getUndoCount: () => undoCount,
+      };
+    };
+
+    const failingBatch = [
+      { name: "create_primitive", arguments: { kind: "box", width: 50, height: 30, depth: 10 } },
+      { name: "create_feature", arguments: { kind: "fillet", radius: 2, edgeFilter: "bad" } },
+    ];
+
+    // 1. maxRepairRounds === 0: initial partial batch commits step 0 then fails step 1 -> must undo step 0
+    const h0 = makePartialFailHarness("fail_again");
+    const res0 = await executeWithAutoRepair({
+      config: { ...getDefaultProviderConfig("openai"), apiKey: "sk-test" },
+      mcp: h0.client,
+      turns: [{ role: "user", text: "Box + fillet" }],
+      actions: failingBatch,
+      maxRepairRounds: 0,
+      fetchImpl: h0.mockFetch,
+    });
+    expect(res0.ok).toBe(false);
+    expect(res0.conflict).toBe(false);
+    expect(res0.roundsUsed).toBe(0);
+    expect(h0.getUndoCount()).toBe(1);
+    expect(h0.getActiveBodies()).toBe(0);
+    expect(res0.actualRevision).toBe(h0.getServerRev());
+    expect(h0.client.getState().revision).toBe(h0.getServerRev());
+
+    // 2. Final repair round (roundsUsed === maxRounds === 1) ends with partial failure -> undoes both round 0 and round 1
+    const h1 = makePartialFailHarness("fail_again");
+    const res1 = await executeWithAutoRepair({
+      config: { ...getDefaultProviderConfig("openai"), apiKey: "sk-test" },
+      mcp: h1.client,
+      turns: [{ role: "user", text: "Box + fillet" }],
+      actions: failingBatch,
+      maxRepairRounds: 1,
+      fetchImpl: h1.mockFetch,
+    });
+    expect(res1.ok).toBe(false);
+    expect(res1.conflict).toBe(false);
+    expect(res1.repaired).toBe(false);
+    expect(res1.roundsUsed).toBe(1);
+    expect(h1.getUndoCount()).toBe(2);
+    expect(h1.getActiveBodies()).toBe(0);
+    expect(res1.actualRevision).toBe(h1.getServerRev());
+    expect(h1.client.getState().revision).toBe(h1.getServerRev());
+
+    // 3. Provider throws after partial batch failure -> undo called ONCE (no double-undo)
+    const hThrow = makePartialFailHarness("throw");
+    const resThrow = await executeWithAutoRepair({
+      config: { ...getDefaultProviderConfig("openai"), apiKey: "sk-test" },
+      mcp: hThrow.client,
+      turns: [{ role: "user", text: "Box + fillet" }],
+      actions: failingBatch,
+      maxRepairRounds: 2,
+      fetchImpl: hThrow.mockFetch,
+    });
+    expect(resThrow.ok).toBe(false);
+    expect(hThrow.getUndoCount()).toBe(1);
+    expect(hThrow.getActiveBodies()).toBe(0);
+    expect(resThrow.actualRevision).toBe(hThrow.getServerRev());
+    expect(hThrow.client.getState().revision).toBe(hThrow.getServerRev());
+
+    // 4. Provider returns 0 tool calls after partial batch failure -> undo called ONCE (no double-undo)
+    const hNoTools = makePartialFailHarness("no_tools");
+    const resNoTools = await executeWithAutoRepair({
+      config: { ...getDefaultProviderConfig("openai"), apiKey: "sk-test" },
+      mcp: hNoTools.client,
+      turns: [{ role: "user", text: "Box + fillet" }],
+      actions: failingBatch,
+      maxRepairRounds: 2,
+      fetchImpl: hNoTools.mockFetch,
+    });
+    expect(resNoTools.ok).toBe(false);
+    expect(hNoTools.getUndoCount()).toBe(1);
+    expect(hNoTools.getActiveBodies()).toBe(0);
+    expect(resNoTools.actualRevision).toBe(hNoTools.getServerRev());
+    expect(hNoTools.client.getState().revision).toBe(hNoTools.getServerRev());
+  });
+
+  test("MCPBridgeClient tracks nested summary.revision/docId, excludes non-undoable actions, and reports rollback undo failures", async () => {
+    // 1. Nested summary.revision/docId (build_part / sketch add_entities) & workspace.status activeDocId
+    const sentIfRevisions: Array<number | undefined> = [];
+    const mockNestedFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        id: number;
+        params?: { name?: string; arguments?: Record<string, unknown> };
+      };
+      const toolName = body.params?.name;
+      const args = body.params?.arguments ?? {};
+      sentIfRevisions.push(typeof args.ifRevision === "number" ? args.ifRevision : undefined);
+      if (toolName === "workspace" && args.action === "status") {
+        return jsonResponse({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            content: [{ type: "text", text: JSON.stringify({ activeDocId: "doc-nested", revision: 4 }) }],
+          },
+        });
+      }
+      if (toolName === "build_part") {
+        return jsonResponse({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  ok: true,
+                  executed: 2,
+                  summary: { docId: "doc-nested", revision: 5, bodyCount: 1 },
+                }),
+              },
+            ],
+          },
+        });
+      }
+      return jsonResponse({
+        jsonrpc: "2.0",
+        id: body.id,
+        result: {
+          content: [{ type: "text", text: JSON.stringify({ docId: "doc-nested", revision: 6 }) }],
+        },
+      });
+    }) as unknown as typeof fetch;
+
+    const nestedClient = new MCPBridgeClient({ fetchImpl: mockNestedFetch });
+    const statusRes = await nestedClient.callTool("workspace", { action: "status" });
+    expect(statusRes.ok).toBe(true);
+    expect(nestedClient.getState().docId).toBe("doc-nested");
+    expect(nestedClient.getState().revision).toBe(4);
+
+    const batchApply = await nestedClient.applyActions([
+      { name: "build_part", arguments: { ops: [] } },
+      { name: "create_feature", arguments: { kind: "fillet", radius: 2, edgeFilter: "top" } },
+    ]);
+    expect(batchApply.ok).toBe(true);
+    expect(sentIfRevisions).toEqual([undefined, 4, 5]);
+    expect(nestedClient.getState().revision).toBe(6);
+
+    // 2. Non-undoable / read-only actions must not be counted as mutating undo-stack entries
+    expect(isMutatingMCPTool("workspace", { action: "save" })).toBe(false);
+    expect(isMutatingMCPTool("workspace", { action: "rebuild" })).toBe(false);
+    expect(isMutatingMCPTool("workspace", { action: "force_rebuild" })).toBe(false);
+    expect(isMutatingMCPTool("sketch", { action: "cancel" })).toBe(false);
+    expect(isMutatingMCPTool("sketch", { action: "cancel_3d" })).toBe(false);
+    expect(isMutatingMCPTool("assembly", { action: "inspect" })).toBe(false);
+    expect(isMutatingMCPTool("assembly", { action: "interference" })).toBe(false);
+    expect(isMutatingMCPTool("drawing", { action: "inspect" })).toBe(false);
+
+    // 3. If workspace(action="undo") fails during final rollback, rolledBack=false, revision stays synced, and error mentions rollback failure
+    let serverRevF = 10;
+    const mockUndoFailFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        id: number;
+        params?: { name?: string; arguments?: Record<string, unknown> };
+      };
+      if (url === DEFAULT_MCP_ENDPOINT) {
+        const name = body.params?.name;
+        const args = body.params?.arguments ?? {};
+        if (name === "workspace" && args.action === "undo") {
+          return jsonResponse({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { isError: true, content: [{ type: "text", text: "undo stack locked" }] },
+          });
+        }
+        if (name === "create_feature") {
+          return jsonResponse({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { isError: true, content: [{ type: "text", text: "no edges matched" }] },
+          });
+        }
+        serverRevF += 1;
+        return jsonResponse({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { content: [{ type: "text", text: JSON.stringify({ docId: "doc-f", revision: serverRevF }) }] },
+        });
+      }
+      return jsonResponse({
+        model: "gpt-4.1-mini",
+        choices: [
+          {
+            finish_reason: "tool_calls",
+            message: {
+              content: "",
+              tool_calls: [
+                {
+                  type: "function",
+                  function: {
+                    name: "create_primitive",
+                    arguments: JSON.stringify({ kind: "box", width: 20, height: 20, depth: 10 }),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      });
+    }) as unknown as typeof fetch;
+
+    const failClient = new MCPBridgeClient({
+      fetchImpl: mockUndoFailFetch,
+      initialDocId: "doc-f",
+      initialRevision: serverRevF,
+    });
+    const undoFailRes = await executeWithAutoRepair({
+      config: { ...getDefaultProviderConfig("openai"), apiKey: "sk-test" },
+      mcp: failClient,
+      turns: [{ role: "user", text: "Box + fillet" }],
+      actions: [
+        { name: "create_primitive", arguments: { kind: "box", width: 50, height: 30, depth: 10 } },
+        { name: "create_feature", arguments: { kind: "fillet", radius: 2, edgeFilter: "bad" } },
+      ],
+      maxRepairRounds: 1,
+      fetchImpl: mockUndoFailFetch,
+    });
+    expect(undoFailRes.ok).toBe(false);
+    expect(undoFailRes.rolledBack).toBe(false);
+    expect(undoFailRes.roundsUsed).toBe(0);
+    expect(undoFailRes.error).toContain("rollback undo failed");
+    expect(undoFailRes.actualRevision).toBe(serverRevF);
+    expect(failClient.getState().revision).toBe(serverRevF);
+  });
+
+  test("Gemini tool schema sanitizer enforces non-empty object properties, array items, and strips unsupported keys", () => {
+    const assertValidGeminiNode = (node: Record<string, unknown>, path: string) => {
+      expect(node.additionalProperties).toBeUndefined();
+      expect(node.$schema).toBeUndefined();
+      expect(node.const).toBeUndefined();
+      expect(typeof node.type).toBe("string");
+      if (node.type === "array") {
+        expect(node.items).toBeDefined();
+        assertValidGeminiNode(node.items as Record<string, unknown>, `${path}[]`);
+      }
+      if (node.type === "object") {
+        const props = node.properties as Record<string, Record<string, unknown>> | undefined;
+        expect(props && Object.keys(props).length > 0).toBe(true);
+        for (const [k, v] of Object.entries(props ?? {})) {
+          assertValidGeminiNode(v, `${path}.${k}`);
+        }
+      }
+    };
+
+    const gemDefault = buildProviderRequest(getDefaultProviderConfig("gemini"), [{ role: "user", text: "Hi" }]);
+    const decls = (gemDefault.body.tools as Array<{ functionDeclarations: Array<Record<string, unknown>> }>)[0]
+      ?.functionDeclarations ?? [];
+    for (const d of decls) {
+      assertValidGeminiNode(d.parameters as Record<string, unknown>, String(d.name));
+    }
+
+    const gemRaw = buildProviderRequest(getDefaultProviderConfig("gemini"), [{ role: "user", text: "Hi" }], {
+      tools: [
+        {
+          name: "raw_tool",
+          inputSchema: {
+            $schema: "https://json-schema.org/draft/2020-12/schema",
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              freeObj: { type: "object" },
+              rawArr: { type: "array" },
+              enumOnly: { enum: ["a", "b"] },
+            },
+          },
+        },
+      ],
+    });
+    const rawDecls = (gemRaw.body.tools as Array<{ functionDeclarations: Array<Record<string, unknown>> }>)[0]
+      ?.functionDeclarations ?? [];
+    assertValidGeminiNode(rawDecls[0]?.parameters as Record<string, unknown>, "raw_tool");
   });
 });
 

@@ -16,11 +16,11 @@ import (
 // --- 1. workspace ---
 
 type mcpWorkspaceArgs struct {
+	mcpRevisionGuard
 	Params     cad.DesignChange `json:"params,omitempty"`
 	RecoveryID string           `json:"recoveryId,omitempty"`
 	Action     string           `json:"action"`
 	DocKind    string           `json:"docKind,omitempty"`
-	DocID      string           `json:"docId,omitempty"`
 	Title      string           `json:"title,omitempty"`
 	Name       string           `json:"name,omitempty"`
 	Path       string           `json:"path,omitempty"`
@@ -142,8 +142,24 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
 	case "undo":
-		a.svc.Undo()
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		a.svc.mu.Lock()
+		t := a.svc.ws.activeTab()
+		if conflict := args.conflictLocked(t); conflict != nil {
+			a.svc.mu.Unlock()
+			return conflict, nil
+		}
+		if args.IfRevision != nil && len(t.undo) == 0 {
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult("no undoable change for this revision"), nil
+		}
+		changed := a.svc.undoLocked()
+		summary := a.mutationSummaryLocked("")
+		if changed {
+			summary.Revision = a.svc.unlockAndNotify(false).Revision
+		} else {
+			a.svc.mu.Unlock()
+		}
+		return mcp.JSONResult(summary), nil
 	case "redo":
 		a.svc.Redo()
 		return mcp.JSONResult(a.mutationSummary("")), nil
@@ -182,6 +198,7 @@ type mcpMeasureRefArg struct {
 type mcpInspectArgs struct {
 	FrameID     string             `json:"frameId,omitempty"`
 	ID          string             `json:"id,omitempty"`
+	Kind        string             `json:"kind,omitempty"`
 	SketchID    string             `json:"sketchId,omitempty"`
 	What        string             `json:"what"`
 	View        string             `json:"view,omitempty"`
@@ -249,6 +266,18 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 	switch strings.ToLower(strings.TrimSpace(args.What)) {
 	case "", "summary":
 		return mcp.JSONResult(a.compactActiveDoc()), nil
+	case "schema":
+		k := strings.TrimSpace(args.Kind)
+		if k == "" {
+			k = strings.TrimSpace(args.ID)
+		}
+		if k == "" {
+			return mcp.JSONResult(schemaIndexPayload()), nil
+		}
+		if s, ok := lookupKindSchema(k); ok {
+			return mcp.JSONResult(s), nil
+		}
+		return mcp.ErrorResult(fmt.Sprintf("unknown schema kind %q (available: %s)", k, strings.Join(allSchemaKinds(), ", "))), nil
 	case "snapshot", "screenshot", "image", "render":
 		return a.handleInspectSnapshot(ctx, args)
 	case "cut_list": // port-weldments
@@ -1642,6 +1671,7 @@ type mcpSketchArgs struct {
 	Action        string                 `json:"action"`
 	SketchID      string                 `json:"sketchId,omitempty"`
 	Plane         string                 `json:"plane,omitempty"`
+	Attach        *mcpAttachSpec         `json:"attach,omitempty"`
 	FaceTopoID    string                 `json:"faceTopoId,omitempty"`
 	Offset        float64                `json:"offset,omitempty"`
 	Entities      []json.RawMessage      `json:"entities,omitempty"`
@@ -1697,7 +1727,7 @@ func (a *mcpAdapter) inspectSketchProfile(id string, limit int) (*mcp.ToolResult
 }
 
 func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpSketchArgs](flattenMCPParams(raw))
+	args, decodeRep, err := decodeSketchArgs(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -1707,6 +1737,27 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 		if !strings.HasSuffix(action, "_3d") {
 			action += "_3d"
 		}
+	}
+	appendSketchWarns := func(res mcpMutationSummary) mcpMutationSummary {
+		if len(decodeRep.Warnings) > 0 {
+			res.Warnings = append(res.Warnings, decodeRep.Warnings...)
+		}
+		return res
+	}
+	sketchErr := func(err error) *mcp.ToolResult {
+		a.svc.mu.Lock()
+		t := a.svc.ws.activeTab()
+		msg := appendDecodeWarningsToError(formatGuidanceErrorLocked(t, "sketch", action, err), decodeRep.Warnings)
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(msg)
+	}
+	sketchInvalidParams := func(format string, a ...any) error {
+		msg := fmt.Sprintf(format, a...)
+		msg = appendDecodeWarningsToError(msg, decodeRep.Warnings)
+		if !strings.Contains(msg, "Example:") {
+			msg += "\nExample: " + sketchActionExample(action)
+		}
+		return mcp.InvalidParamsError("%s", msg)
 	}
 	switch action {
 	case "diagnose":
@@ -1718,7 +1769,10 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 		}
 		a.svc.mu.Unlock()
 		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
+		}
+		if len(decodeRep.Warnings) > 0 && report != nil {
+			report["warnings"] = decodeRep.Warnings
 		}
 		return mcp.JSONResult(report), nil
 	case "repair":
@@ -1737,11 +1791,29 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 			_, err = a.svc.ApplySketchRepair(args.Repairs, docID, rev)
 		}
 		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 	case "check_profile":
-		return a.inspectSketchProfile(args.SketchID, 16)
+		r, err := a.svc.CheckSketchProfile(args.SketchID)
+		if err != nil {
+			return sketchErr(err), nil
+		}
+		if len(r.Issues) > 16 {
+			r.Truncated = true
+			r.TruncatedCount += len(r.Issues) - 16
+			r.Issues = r.Issues[:16]
+		}
+		if len(decodeRep.Warnings) > 0 {
+			if rawBytes, mErr := json.Marshal(r); mErr == nil {
+				var out map[string]any
+				if uErr := json.Unmarshal(rawBytes, &out); uErr == nil && out != nil {
+					out["warnings"] = decodeRep.Warnings
+					return mcp.JSONResult(out), nil
+				}
+			}
+		}
+		return mcp.JSONResult(r), nil
 	case "convert":
 		edges, faces := projectionSelection(args)
 		var created []string
@@ -1751,27 +1823,41 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 			return "", err
 		})
 		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(map[string]any{"createdIds": created, "summary": a.mutationSummary("")}), nil
+		return mcp.JSONResult(map[string]any{"createdIds": created, "summary": appendSketchWarns(a.mutationSummary(""))}), nil
 	case "detach", "rebind":
 		if _, err := a.svc.EditProjection(strings.ToLower(strings.TrimSpace(args.Action)), args.EntityIDs, args.EdgeTopoID); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 	case "toggle_construction":
 		if _, err := a.svc.ToggleConstruction(args.EntityIDs); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 	case "reattach":
 		if _, err := a.svc.ReattachSketchSupport(args.SketchID, supportInput(args)); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary(args.SketchID)), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(args.SketchID))), nil
 	case "begin":
 		var sup SketchSupportInput
-		if args.FaceTopoID != "" {
+		if !args.Attach.IsEmpty() {
+			a.svc.mu.Lock()
+			t := a.svc.ws.activeTab()
+			var doc *cad.Document
+			var build *cad.BuildResult
+			if t != nil {
+				doc, build = t.partDoc, t.partBuild
+			}
+			fg, aerr := resolveAttachFaceLocked(doc, build, args.Attach, -1)
+			a.svc.mu.Unlock()
+			if aerr != nil {
+				return sketchErr(aerr), nil
+			}
+			sup = SketchSupportInput{Kind: "face", ID: string(fg.ID), TopoID: string(fg.ID), Origin: fg.Origin, Normal: fg.Normal}
+		} else if args.FaceTopoID != "" {
 			a.svc.mu.Lock()
 			t := a.svc.ws.activeTab()
 			var build *cad.BuildResult
@@ -1781,7 +1867,7 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 			fg, ok := findFaceOnBodiesOrSurfaces(build, args.FaceTopoID, -1)
 			a.svc.mu.Unlock()
 			if !ok || !fg.Planar {
-				return mcp.ErrorResult(fmt.Sprintf("faceTopoId %q not found or non-planar", args.FaceTopoID)), nil
+				return sketchErr(fmt.Errorf("faceTopoId %q not found or non-planar", args.FaceTopoID)), nil
 			}
 			sup = SketchSupportInput{Kind: "face", ID: string(fg.ID), TopoID: string(fg.ID), Origin: fg.Origin, Normal: fg.Normal}
 		} else {
@@ -1793,42 +1879,42 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 		}
 		snap, err := a.svc.BeginSketchOnPlane(sup)
 		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary(snap.SketchID)), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(snap.SketchID))), nil
 
 	case "edit":
 		if args.SketchID == "" {
-			return nil, mcp.InvalidParamsError("sketchId is required for action=edit")
+			return nil, sketchInvalidParams("sketchId is required for action=edit")
 		}
 		snap, err := a.svc.EditSketch(args.SketchID)
 		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary(snap.SketchID)), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(snap.SketchID))), nil
 
 	case "finish":
 		if _, err := a.svc.FinishSketch(); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	case "cancel":
 		a.svc.CancelSketch()
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	case "delete":
 		if args.SketchID == "" {
-			return nil, mcp.InvalidParamsError("sketchId is required for action=delete")
+			return nil, sketchInvalidParams("sketchId is required for action=delete")
 		}
 		if _, err := a.svc.ChangeHistory(cad.HistoryChange{Action: "delete", ID: args.SketchID, Kind: "sketch", Cascade: args.Cascade}, "", 0); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	case "add_entities":
 		if len(args.Entities) == 0 {
-			return nil, mcp.InvalidParamsError("entities array is required")
+			return nil, sketchInvalidParams("entities array is required")
 		}
 		var created []string
 		_, err := a.svc.mutateActiveSketch("添加草图实体", func(doc *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
@@ -1837,37 +1923,37 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 			return "", err
 		})
 		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(map[string]any{"createdIds": created, "summary": a.mutationSummary("")}), nil
+		return mcp.JSONResult(map[string]any{"createdIds": created, "summary": appendSketchWarns(a.mutationSummary(""))}), nil
 	case "add_relation":
 		if args.Relation == nil {
-			return nil, mcp.InvalidParamsError("relation is required")
+			return nil, sketchInvalidParams("relation is required")
 		}
 		snap, err := a.svc.AddRelation(*args.Relation)
 		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(snap.Created))), nil
 
 	case "add_dimension":
 		if args.Dimension == nil {
-			return nil, mcp.InvalidParamsError("dimension is required")
+			return nil, sketchInvalidParams("dimension is required")
 		}
 		snap, err := a.svc.AddDimension(*args.Dimension)
 		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(snap.Created))), nil
 
 	case "update_dimension":
 		if args.DimensionID == "" {
-			return nil, mcp.InvalidParamsError("dimensionId is required")
+			return nil, sketchInvalidParams("dimensionId is required")
 		}
 		if _, err := a.svc.UpdateDimension(args.DimensionID, args.Value); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary(args.DimensionID)), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(args.DimensionID))), nil
 
 	case "fillet", "chamfer":
 		a.svc.mu.Lock()
@@ -1880,19 +1966,19 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 		}
 		a.svc.mu.Unlock()
 		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
 		snap, err := a.svc.ApplySketchCorner(input)
 		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(snap.Created))), nil
 
 	case "offset":
 		if _, err := a.svc.OffsetSketch(args.EntityIDs, args.Distance, args.Bidirectional, false, false); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	case "mirror":
 		cp := true
@@ -1900,9 +1986,9 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 			cp = *args.Copy
 		}
 		if _, err := a.svc.MirrorSketch(args.EntityIDs, args.AxisID, cp); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	case "trim":
 		trail := make([]cad.Vec2, len(args.Trail))
@@ -1910,68 +1996,68 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 			trail[i] = parseVec2(p)
 		}
 		if _, err := a.svc.PowerTrim(trail); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	case "pattern":
 		if args.Count > 1 && args.AngleDeg != 0 {
 			if _, err := a.svc.CircularSketchPattern(args.EntityIDs, parseVec2(args.Center), args.Count, args.AngleDeg); err != nil {
-				return mcp.ErrorResult(err.Error()), nil
+				return sketchErr(err), nil
 			}
 		} else {
 			if _, err := a.svc.LinearSketchPattern(args.EntityIDs, parseVec2(args.Dir1), args.Count1, args.Spacing1, parseVec2(args.Dir2), args.Count2, args.Spacing2); err != nil {
-				return mcp.ErrorResult(err.Error()), nil
+				return sketchErr(err), nil
 			}
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	case "delete_entities":
 		a.svc.DeleteEntities(args.EntityIDs)
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	// port-sketch3d: 2D Sketch power tools
 	case "add_text":
 		if args.Text == nil {
-			return nil, mcp.InvalidParamsError("text object is required for action=add_text")
+			return nil, sketchInvalidParams("text object is required for action=add_text")
 		}
 		if _, err := a.svc.AddOrUpdateSketchText(*args.Text); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	case "split":
 		if args.EntityID == "" {
-			return nil, mcp.InvalidParamsError("entityId is required for action=split")
+			return nil, sketchInvalidParams("entityId is required for action=split")
 		}
 		if _, err := a.svc.SplitSketchEntity(args.EntityID, parseVec2(args.Point)); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	case "dynamic_mirror":
 		if _, err := a.svc.SetDynamicMirror(args.AxisID); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	case "transform":
 		if args.Transform == nil {
-			return nil, mcp.InvalidParamsError("transform object is required for action=transform")
+			return nil, sketchInvalidParams("transform object is required for action=transform")
 		}
 		if _, err := a.svc.TransformSketchEntities(*args.Transform); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	case "block":
 		if args.Block == nil {
-			return nil, mcp.InvalidParamsError("block object is required for action=block")
+			return nil, sketchInvalidParams("block object is required for action=block")
 		}
 		if _, err := a.svc.SketchBlockOp(*args.Block); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	case "fully_define":
 		var opts cad.FullyDefineOptions
@@ -1979,91 +2065,91 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 			opts = *args.FullyDefine
 		}
 		if _, err := a.svc.FullyDefineSketch(opts); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	// port-sketch3d: 3D Sketch actions
 	case "begin_3d":
 		snap, err := a.svc.BeginSketch3D()
 		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary(snap.Sketch3DID)), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(snap.Sketch3DID))), nil
 
 	case "edit_3d":
 		if args.SketchID == "" {
-			return nil, mcp.InvalidParamsError("sketchId is required for action=edit_3d")
+			return nil, sketchInvalidParams("sketchId is required for action=edit_3d")
 		}
 		snap, err := a.svc.EditSketch3D(args.SketchID)
 		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary(snap.Sketch3DID)), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(snap.Sketch3DID))), nil
 
 	case "finish_3d":
 		if _, err := a.svc.FinishSketch3D(); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	case "cancel_3d":
 		a.svc.CancelSketch3D()
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	case "delete_3d":
 		if args.SketchID == "" {
-			return nil, mcp.InvalidParamsError("sketchId is required for action=delete_3d")
+			return nil, sketchInvalidParams("sketchId is required for action=delete_3d")
 		}
 		a.svc.DeleteSketch3D(args.SketchID)
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	case "add_entities_3d":
 		if len(args.Entities3D) == 0 {
-			return nil, mcp.InvalidParamsError("entities3d array is required for action=add_entities_3d")
+			return nil, sketchInvalidParams("entities3d array is required for action=add_entities_3d")
 		}
 		created := make([]string, 0, len(args.Entities3D))
 		for _, ent := range args.Entities3D {
 			snap, err := a.svc.AddEntity3D(ent, nil)
 			if err != nil {
-				return mcp.ErrorResult(err.Error()), nil
+				return sketchErr(err), nil
 			}
 			created = append(created, snap.Created)
 		}
-		return mcp.JSONResult(map[string]any{"createdIds": created, "summary": a.mutationSummary("")}), nil
+		return mcp.JSONResult(map[string]any{"createdIds": created, "summary": appendSketchWarns(a.mutationSummary(""))}), nil
 
 	case "add_constraint_3d":
 		if args.Constraint3D == nil {
-			return nil, mcp.InvalidParamsError("constraint3d is required for action=add_constraint_3d")
+			return nil, sketchInvalidParams("constraint3d is required for action=add_constraint_3d")
 		}
 		snap, err := a.svc.AddConstraint3D(*args.Constraint3D)
 		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(snap.Created))), nil
 
 	case "update_dimension_3d":
 		if args.DimensionID == "" {
-			return nil, mcp.InvalidParamsError("dimensionId is required for action=update_dimension_3d")
+			return nil, sketchInvalidParams("dimensionId is required for action=update_dimension_3d")
 		}
 		if _, err := a.svc.UpdateDimension3D(args.DimensionID, args.Value); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(a.mutationSummary(args.DimensionID)), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(args.DimensionID))), nil
 
 	case "delete_entities_3d":
 		a.svc.DeleteEntities3D(args.EntityIDs)
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	case "delete_constraint_3d":
 		if args.ConstraintID == "" {
-			return nil, mcp.InvalidParamsError("constraintId is required for action=delete_constraint_3d")
+			return nil, sketchInvalidParams("constraintId is required for action=delete_constraint_3d")
 		}
 		a.svc.DeleteConstraint3D(args.ConstraintID)
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	default:
-		return nil, mcp.InvalidParamsError("unknown sketch action %q", args.Action)
+		return nil, sketchInvalidParams("unknown sketch action %q", args.Action)
 	}
 }
 
@@ -2106,7 +2192,7 @@ func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, er
 		if t.editID != "" {
 			return "", fmt.Errorf("请先结束当前草图")
 		}
-		pl, sup, supRef, err := a.resolvePlaneLocked(t, mcpPlaneSpec{Plane: args.Plane, FaceTopoID: args.FaceTopoID, Offset: args.Offset})
+		pl, sup, supRef, err := a.resolvePlaneLocked(t, mcpPlaneSpec{Plane: args.Plane, Attach: args.Attach, FaceTopoID: args.FaceTopoID, Offset: args.Offset})
 		if err != nil {
 			return "", err
 		}
@@ -2243,8 +2329,8 @@ type mcpAssemblyArgs struct {
 	ExplodeName        string                `json:"explodeName,omitempty"`
 	ExplodeViewID      string                `json:"explodeViewId,omitempty"`
 	ExplodeFactor      *float64              `json:"explodeFactor,omitempty"`
-	ExplodeStep        *cad.ExplodeStep `json:"explodeStep,omitempty"`
-	IncludeCoincidence bool             `json:"includeCoincidence,omitempty"`
+	ExplodeStep        *cad.ExplodeStep      `json:"explodeStep,omitempty"`
+	IncludeCoincidence bool                  `json:"includeCoincidence,omitempty"`
 	// port-assembly-ext
 	MinValue        float64                     `json:"minValue,omitempty"`
 	MaxValue        float64                     `json:"maxValue,omitempty"`

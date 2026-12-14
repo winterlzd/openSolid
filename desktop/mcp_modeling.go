@@ -16,47 +16,124 @@ import (
 
 // --- Shared sketchless plane & profile specs ---
 
+// mcpAttachSpec specifies semantic attachment to an existing planar face of the part
+// (e.g. "top" or {"face":"top","featureId":"$last","bodyIndex":0}).
+type mcpAttachSpec struct {
+	Face      string `json:"face,omitempty"`
+	FeatureID string `json:"featureId,omitempty"`
+	BodyIndex *int   `json:"bodyIndex,omitempty"`
+}
+
+func (s *mcpAttachSpec) IsEmpty() bool {
+	return s == nil || strings.TrimSpace(s.Face) == ""
+}
+
+func (s *mcpAttachSpec) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "\"") {
+		var face string
+		if err := json.Unmarshal(data, &face); err != nil {
+			return err
+		}
+		s.Face = strings.TrimSpace(face)
+		return nil
+	}
+	var obj struct {
+		Face         string `json:"face"`
+		Side         string `json:"side"`
+		Direction    string `json:"direction"`
+		FeatureID    string `json:"featureId"`
+		FeatureIDSnk string `json:"feature_id"`
+		BodyIndex    *int   `json:"bodyIndex"`
+		BodyIndexSnk *int   `json:"body_index"`
+	}
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return fmt.Errorf("attach must be a face name string (e.g. \"top\") or object {\"face\":\"top\",\"featureId\":\"$last\"}: %w", err)
+	}
+	face := strings.TrimSpace(obj.Face)
+	if face == "" {
+		face = strings.TrimSpace(obj.Side)
+	}
+	if face == "" {
+		face = strings.TrimSpace(obj.Direction)
+	}
+	featID := strings.TrimSpace(obj.FeatureID)
+	if featID == "" {
+		featID = strings.TrimSpace(obj.FeatureIDSnk)
+	}
+	bodyIdx := obj.BodyIndex
+	if bodyIdx == nil {
+		bodyIdx = obj.BodyIndexSnk
+	}
+	s.Face = face
+	s.FeatureID = featID
+	s.BodyIndex = bodyIdx
+	return nil
+}
+
+type mcpBoltCircleSpec struct {
+	Center        []float64 `json:"center,omitempty"`
+	Diameter      float64   `json:"diameter,omitempty"`
+	Radius        float64   `json:"radius,omitempty"`
+	Count         int       `json:"count"`
+	StartAngleDeg float64   `json:"startAngleDeg,omitempty"`
+}
+
+type mcpRectGridSpec struct {
+	Center []float64 `json:"center,omitempty"`
+	DX     float64   `json:"dx"`
+	DY     float64   `json:"dy"`
+	NX     int       `json:"nx"`
+	NY     int       `json:"ny"`
+}
+
 type mcpPlaneSpec struct {
-	Plane      string    `json:"plane,omitempty"`
-	FaceTopoID string    `json:"faceTopoId,omitempty"`
-	FaceIndex  *int      `json:"faceIndex,omitempty"`
-	BodyIndex  *int      `json:"bodyIndex,omitempty"`
-	Offset     float64   `json:"offset,omitempty"`
-	Origin     []float64 `json:"origin,omitempty"`
-	Normal     []float64 `json:"normal,omitempty"`
+	Plane      string         `json:"plane,omitempty"`
+	Attach     *mcpAttachSpec `json:"attach,omitempty"`
+	FaceTopoID string         `json:"faceTopoId,omitempty"`
+	FaceIndex  *int           `json:"faceIndex,omitempty"`
+	BodyIndex  *int           `json:"bodyIndex,omitempty"`
+	Offset     float64        `json:"offset,omitempty"`
+	Origin     []float64      `json:"origin,omitempty"`
+	Normal     []float64      `json:"normal,omitempty"`
 }
 
 type mcpProfileSpec struct {
-	Kind      string           `json:"kind"` // rect|circle|polygon|slot|ellipse|polyline|line|arc|spline|chain
-	Center    []float64        `json:"center,omitempty"`
-	Width     float64          `json:"width,omitempty"`
-	Height    float64          `json:"height,omitempty"`
-	Length    float64          `json:"length,omitempty"`
-	X1        *float64         `json:"x1,omitempty"`
-	Y1        *float64         `json:"y1,omitempty"`
-	X2        *float64         `json:"x2,omitempty"`
-	Y2        *float64         `json:"y2,omitempty"`
-	A         []float64        `json:"a,omitempty"`
-	B         []float64        `json:"b,omitempty"`
-	Radius    float64          `json:"radius,omitempty"`
-	Diameter  float64          `json:"diameter,omitempty"`
-	Rx        float64          `json:"rx,omitempty"`
-	Ry        float64          `json:"ry,omitempty"`
-	Rotation  float64          `json:"rotation,omitempty"`
-	AngleDeg  float64          `json:"angleDeg,omitempty"`
-	Sides     int              `json:"sides,omitempty"`
-	Inscribed bool             `json:"inscribed,omitempty"`
-	Points    [][]float64      `json:"points,omitempty"`
-	Start     []float64        `json:"start,omitempty"`
-	End       []float64        `json:"end,omitempty"`
-	CW        bool             `json:"cw,omitempty"`
-	Closed    *bool            `json:"closed,omitempty"`
-	Holes     []mcpProfileSpec `json:"holes,omitempty"`
-	Segments  []mcpProfileSpec `json:"segments,omitempty"`
+	Kind         string           `json:"kind"` // rect|circle|polygon|slot|ellipse|polyline|line|arc|spline|chain
+	Center       []float64        `json:"center,omitempty"`
+	Width        float64          `json:"width,omitempty"`
+	Height       float64          `json:"height,omitempty"`
+	Length       float64          `json:"length,omitempty"`
+	CornerRadius float64          `json:"cornerRadius,omitempty"`
+	X1           *float64         `json:"x1,omitempty"`
+	Y1           *float64         `json:"y1,omitempty"`
+	X2           *float64         `json:"x2,omitempty"`
+	Y2           *float64         `json:"y2,omitempty"`
+	A            []float64        `json:"a,omitempty"`
+	B            []float64        `json:"b,omitempty"`
+	Radius       float64          `json:"radius,omitempty"`
+	Diameter     float64          `json:"diameter,omitempty"`
+	Rx           float64          `json:"rx,omitempty"`
+	Ry           float64          `json:"ry,omitempty"`
+	Rotation     float64          `json:"rotation,omitempty"`
+	AngleDeg     float64          `json:"angleDeg,omitempty"`
+	Sides        int              `json:"sides,omitempty"`
+	Inscribed    bool             `json:"inscribed,omitempty"`
+	Points       [][]float64      `json:"points,omitempty"`
+	Start        []float64        `json:"start,omitempty"`
+	End          []float64        `json:"end,omitempty"`
+	CW           bool             `json:"cw,omitempty"`
+	Closed       *bool            `json:"closed,omitempty"`
+	Holes        []mcpProfileSpec `json:"holes,omitempty"`
+	Segments     []mcpProfileSpec `json:"segments,omitempty"`
 }
 
 type mcpLoftSectionSpec struct {
 	Plane      string         `json:"plane,omitempty"`
+	Attach     *mcpAttachSpec `json:"attach,omitempty"`
 	FaceTopoID string         `json:"faceTopoId,omitempty"`
 	FaceIndex  *int           `json:"faceIndex,omitempty"`
 	Offset     float64        `json:"offset,omitempty"`
@@ -66,45 +143,57 @@ type mcpLoftSectionSpec struct {
 }
 
 type mcpPrimitiveArgs struct {
-	Kind          string    `json:"kind"`
-	Op            string    `json:"op,omitempty"`
-	Plane         string    `json:"plane,omitempty"`
-	FaceTopoID    string    `json:"faceTopoId,omitempty"`
-	FaceIndex     *int      `json:"faceIndex,omitempty"`
-	BodyIndex     *int      `json:"bodyIndex,omitempty"`
-	Offset        float64   `json:"offset,omitempty"`
-	Origin        []float64 `json:"origin,omitempty"`
-	Normal        []float64 `json:"normal,omitempty"`
-	Center        []float64 `json:"center,omitempty"`
-	Width         float64   `json:"width,omitempty"`
-	Height        float64   `json:"height,omitempty"`
-	Depth         float64   `json:"depth,omitempty"`
-	Size          float64   `json:"size,omitempty"`
-	Radius        float64   `json:"radius,omitempty"`
-	Diameter      float64   `json:"diameter,omitempty"`
-	Radius1       float64   `json:"radius1,omitempty"`
-	Diameter1     float64   `json:"diameter1,omitempty"`
-	Radius2       float64   `json:"radius2,omitempty"`
-	Diameter2     float64   `json:"diameter2,omitempty"`
-	OuterRadius   float64   `json:"outerRadius,omitempty"`
-	OuterDiameter float64   `json:"outerDiameter,omitempty"`
-	InnerRadius   float64   `json:"innerRadius,omitempty"`
-	InnerDiameter float64   `json:"innerDiameter,omitempty"`
-	Wall          float64   `json:"wall,omitempty"`
-	Sides         int       `json:"sides,omitempty"`
-	Inscribed     bool      `json:"inscribed,omitempty"`
-	Midplane      bool      `json:"midplane,omitempty"`
-	Reverse       *bool     `json:"reverse,omitempty"`
-	Merge         *bool     `json:"merge,omitempty"`
-	Name          string    `json:"name,omitempty"`
+	mcpRevisionGuard
+	Kind          string         `json:"kind"`
+	Op            string         `json:"op,omitempty"`
+	Plane         string         `json:"plane,omitempty"`
+	Attach        *mcpAttachSpec `json:"attach,omitempty"`
+	FaceTopoID    string         `json:"faceTopoId,omitempty"`
+	FaceIndex     *int           `json:"faceIndex,omitempty"`
+	BodyIndex     *int           `json:"bodyIndex,omitempty"`
+	Offset        float64        `json:"offset,omitempty"`
+	Origin        []float64      `json:"origin,omitempty"`
+	Normal        []float64      `json:"normal,omitempty"`
+	Center        []float64      `json:"center,omitempty"`
+	WorldCenter   []float64      `json:"worldCenter,omitempty"`
+	Size3         []float64      `json:"size3,omitempty"`
+	Min           []float64      `json:"min,omitempty"`
+	Max           []float64      `json:"max,omitempty"`
+	From          []float64      `json:"from,omitempty"`
+	To            []float64      `json:"to,omitempty"`
+	Width         float64        `json:"width,omitempty"`
+	Height        float64        `json:"height,omitempty"`
+	Depth         float64        `json:"depth,omitempty"`
+	Size          float64        `json:"size,omitempty"`
+	CornerRadius  float64        `json:"cornerRadius,omitempty"`
+	Radius        float64        `json:"radius,omitempty"`
+	Diameter      float64        `json:"diameter,omitempty"`
+	Radius1       float64        `json:"radius1,omitempty"`
+	Diameter1     float64        `json:"diameter1,omitempty"`
+	Radius2       float64        `json:"radius2,omitempty"`
+	Diameter2     float64        `json:"diameter2,omitempty"`
+	OuterRadius   float64        `json:"outerRadius,omitempty"`
+	OuterDiameter float64        `json:"outerDiameter,omitempty"`
+	InnerRadius   float64        `json:"innerRadius,omitempty"`
+	InnerDiameter float64        `json:"innerDiameter,omitempty"`
+	Wall          float64        `json:"wall,omitempty"`
+	Sides         int            `json:"sides,omitempty"`
+	Inscribed     bool           `json:"inscribed,omitempty"`
+	Midplane      bool           `json:"midplane,omitempty"`
+	Reverse       *bool          `json:"reverse,omitempty"`
+	Merge         *bool          `json:"merge,omitempty"`
+	Strict        bool           `json:"strict,omitempty"`
+	Name          string         `json:"name,omitempty"`
 }
 
 type mcpFeatureArgs struct {
+	mcpRevisionGuard
 	Sheet            *cad.SheetSpec       `json:"sheet,omitempty"`
 	Kind             string               `json:"kind"`
 	Op               string               `json:"op,omitempty"`
 	SketchID         string               `json:"sketchId,omitempty"`
 	Plane            string               `json:"plane,omitempty"`
+	Attach           *mcpAttachSpec       `json:"attach,omitempty"`
 	FaceTopoID       string               `json:"faceTopoId,omitempty"`
 	FaceIndex        *int                 `json:"faceIndex,omitempty"`
 	BodyIndex        *int                 `json:"bodyIndex,omitempty"`
@@ -142,7 +231,10 @@ type mcpFeatureArgs struct {
 	AxisEntityID     string               `json:"axisEntityId,omitempty"`
 	AxisOrigin       []float64            `json:"axisOrigin,omitempty"`
 	AxisDir          []float64            `json:"axisDir,omitempty"`
+	Center           []float64            `json:"center,omitempty"`
 	Points           [][]float64          `json:"points,omitempty"`
+	BoltCircle       *mcpBoltCircleSpec   `json:"boltCircle,omitempty"`
+	RectGrid         *mcpRectGridSpec     `json:"rectGrid,omitempty"`
 	Standard         string               `json:"standard,omitempty"`
 	Size             string               `json:"size,omitempty"`
 	HoleType         string               `json:"holeType,omitempty"`
@@ -201,9 +293,9 @@ type mcpFeatureArgs struct {
 	RotX              float64   `json:"rotX,omitempty"`
 	RotY              float64   `json:"rotY,omitempty"`
 	RotZ              float64   `json:"rotZ,omitempty"`
-	KeepBodies        bool    `json:"keepBodies,omitempty"`
-	EqualSpacing      bool    `json:"equalSpacing,omitempty"`
-	TangentAlign      bool    `json:"tangentAlign,omitempty"`
+	KeepBodies        bool      `json:"keepBodies,omitempty"`
+	EqualSpacing      bool      `json:"equalSpacing,omitempty"`
+	TangentAlign      bool      `json:"tangentAlign,omitempty"`
 	// port-weldments: Weldments (焊件) args
 	Weldment           *cad.WeldmentFeature `json:"weldment,omitempty"`
 	ProfileType        string               `json:"profileType,omitempty"`
@@ -242,6 +334,7 @@ type mcpFeatureArgs struct {
 	ThicknessSide      string               `json:"thicknessSide,omitempty"`
 	Location           string               `json:"location,omitempty"`
 	LocationOffset     float64              `json:"locationOffset,omitempty"`
+	Strict             bool                 `json:"strict,omitempty"`
 	Name               string               `json:"name,omitempty"`
 }
 
@@ -252,6 +345,8 @@ type mcpBatchOp struct {
 }
 
 type mcpBuildPartArgs struct {
+	mcpRevisionGuard
+	Strict          bool              `json:"strict,omitempty"`
 	NewPart         bool              `json:"newPart,omitempty"`
 	Title           string            `json:"title,omitempty"`
 	Units           string            `json:"units,omitempty"`
@@ -282,16 +377,21 @@ func (a *mcpAdapter) commitPartTrial(t *docTab) {
 }
 
 func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpPrimitiveArgs](flattenMCPParams(raw))
+	args, decodeRep, err := decodePrimitiveArgs(raw)
 	if err != nil {
 		return nil, err
 	}
 	a.svc.mu.Lock()
+	if conflict := args.conflictLocked(a.svc.ws.activeTab()); conflict != nil {
+		a.svc.mu.Unlock()
+		return conflict, nil
+	}
 	t, err := a.svc.requirePartTab()
 	if err != nil {
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
 	}
+	baseline := capturePartBaselineLocked(t)
 	before := t.captureFrame("")
 	rollback, err := beginPartTrial(t)
 	if err != nil {
@@ -301,9 +401,27 @@ func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessag
 	fid, err := a.execPrimitiveLocked(t, args)
 	if err != nil {
 		rollback()
+		msg := appendDecodeWarningsToError(formatGuidanceErrorLocked(t, "create_primitive", args.Kind, err), decodeRep.Warnings)
 		a.svc.mu.Unlock()
-		return mcp.ErrorResult(err.Error()), nil
+		return mcp.ErrorResult(msg), nil
 	}
+
+	op := strings.ToLower(strings.TrimSpace(args.Op))
+	if op == "" {
+		op = "boss"
+	}
+	merge := op == "boss"
+	if args.Merge != nil {
+		merge = *args.Merge
+	}
+	deltaVol, anomalies := evaluateGeometricGuard(baseline, t.partBuild, op, merge)
+	if args.Strict && len(anomalies) > 0 {
+		rollback()
+		msg := appendDecodeWarningsToError(formatGuidanceErrorLocked(t, "create_primitive", args.Kind, fmt.Errorf("%s", strings.Join(anomalies, "; "))), decodeRep.Warnings)
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(msg), nil
+	}
+
 	a.commitPartTrial(t)
 	before.label = "创建" + args.Kind
 	t.pushFrame(before)
@@ -313,22 +431,34 @@ func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessag
 	t.bodyRev++
 	t.sketchRev++
 	summary := a.mutationSummaryLocked(fid)
-	a.svc.unlockAndNotify(false)
-	summary.Revision = a.currentRev()
+	summary.DeltaVolume = &deltaVol
+	summary.Warnings = append(summary.Warnings, primitiveArgsWarnings(args)...)
+	if len(decodeRep.Warnings) > 0 {
+		summary.Warnings = append(summary.Warnings, decodeRep.Warnings...)
+	}
+	if len(anomalies) > 0 {
+		summary.Warnings = append(summary.Warnings, anomalies...)
+	}
+	summary.Revision = a.svc.unlockAndNotify(false).Revision
 	return mcp.JSONResult(summary), nil
 }
 
 func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpFeatureArgs](flattenMCPParams(raw))
+	args, decodeRep, err := decodeFeatureArgs(raw)
 	if err != nil {
 		return nil, err
 	}
 	a.svc.mu.Lock()
+	if conflict := args.conflictLocked(a.svc.ws.activeTab()); conflict != nil {
+		a.svc.mu.Unlock()
+		return conflict, nil
+	}
 	t, err := a.svc.requirePartTab()
 	if err != nil {
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
 	}
+	baseline := capturePartBaselineLocked(t)
 	before := t.captureFrame("")
 	rollback, err := beginPartTrial(t)
 	if err != nil {
@@ -338,9 +468,24 @@ func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage)
 	fid, err := a.execFeatureLocked(t, args)
 	if err != nil {
 		rollback()
+		msg := appendDecodeWarningsToError(formatGuidanceErrorLocked(t, "create_feature", args.Kind, err), decodeRep.Warnings)
 		a.svc.mu.Unlock()
-		return mcp.ErrorResult(err.Error()), nil
+		return mcp.ErrorResult(msg), nil
 	}
+
+	effOp := effectiveFeatureOp(args)
+	effMerge := effOp == "boss"
+	if args.Merge != nil {
+		effMerge = *args.Merge
+	}
+	deltaVol, anomalies := evaluateGeometricGuard(baseline, t.partBuild, effOp, effMerge)
+	if args.Strict && len(anomalies) > 0 {
+		rollback()
+		msg := appendDecodeWarningsToError(formatGuidanceErrorLocked(t, "create_feature", args.Kind, fmt.Errorf("%s", strings.Join(anomalies, "; "))), decodeRep.Warnings)
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(msg), nil
+	}
+
 	a.commitPartTrial(t)
 	before.label = "添加" + args.Kind
 	t.pushFrame(before)
@@ -350,18 +495,77 @@ func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage)
 	t.bodyRev++
 	t.sketchRev++
 	summary := a.mutationSummaryLocked(fid)
-	a.svc.unlockAndNotify(false)
-	summary.Revision = a.currentRev()
+	summary.DeltaVolume = &deltaVol
+	summary.Warnings = append(summary.Warnings, featureArgsWarnings(args)...)
+	if len(decodeRep.Warnings) > 0 {
+		summary.Warnings = append(summary.Warnings, decodeRep.Warnings...)
+	}
+	if len(anomalies) > 0 {
+		summary.Warnings = append(summary.Warnings, anomalies...)
+	}
+	summary.Revision = a.svc.unlockAndNotify(false).Revision
 	return mcp.JSONResult(summary), nil
 }
 
+func primitiveArgsWarnings(args mcpPrimitiveArgs) []string {
+	var warns []string
+	if len(args.Center) == 3 && len(args.WorldCenter) == 0 {
+		warns = append(warns, "center expects 2D [u,v] plane coords (3rd value ignored; use worldCenter:[x,y,z] for 3D world coords)")
+	}
+	hasWorld := len(args.WorldCenter) > 0 || len(args.Size3) > 0 || len(args.Min) > 0 || len(args.Max) > 0 || len(args.From) > 0 || len(args.To) > 0
+	if hasWorld && !args.Attach.IsEmpty() {
+		warns = append(warns, "world-coordinate placement overrides attach")
+	}
+	return warns
+}
+
+func featureArgsWarnings(args mcpFeatureArgs) []string {
+	var warns []string
+	if len(args.Center) == 3 || (args.Profile != nil && len(args.Profile.Center) == 3) {
+		warns = append(warns, "center expects 2D [u,v] plane coords (3rd value ignored)")
+	}
+	if args.BoltCircle != nil && len(args.BoltCircle.Center) == 3 {
+		warns = append(warns, "boltCircle.center expects 2D [u,v] plane coords (3rd value ignored)")
+	}
+	if args.RectGrid != nil && len(args.RectGrid.Center) == 3 {
+		warns = append(warns, "rectGrid.center expects 2D [u,v] plane coords (3rd value ignored)")
+	}
+	return warns
+}
+
+func effectiveFeatureOp(args mcpFeatureArgs) string {
+	kind := cad.FeatureKind(strings.TrimSpace(args.Kind))
+	op := strings.ToLower(strings.TrimSpace(args.Op))
+	switch kind {
+	case "sweep_cut", "loft_cut", "boundary_cut":
+		return "cut"
+	}
+	if op != "" {
+		return op
+	}
+	switch kind {
+	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim:
+		return "surface"
+	case cad.FeatHole, cad.FeatFillet, cad.FeatChamfer:
+		return "cut"
+	case cad.FeatShell, cad.FeatDraft, cad.FeatScale, cad.FeatCombine,
+		cad.FeatSplitLine, cad.FeatSplitBody, cad.FeatMoveCopyBody, cad.FeatDeleteKeepBody,
+		cad.FeatPattern, cad.FeatCircular, cad.FeatCurvePattern, cad.FeatSketchPattern,
+		cad.FeatMirror, cad.FeatThread, cad.FeatDome, cad.FeatWrap,
+		cad.FeatWeldmentTrim, cad.FeatEndCap, cad.FeatGusset, cad.FeatStructuralMember, cad.FeatSheet:
+		return ""
+	default:
+		return "boss"
+	}
+}
+
 func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpBuildPartArgs](raw)
+	args, report, err := mcp.DecodeArgsWithReport[mcpBuildPartArgs](flattenMCPParams(raw), mcp.DecodeOptions{IgnoreKeys: mcpEnvelopeIgnoreKeys})
 	if err != nil {
 		return nil, err
 	}
 	if len(args.Ops) == 0 {
-		return nil, mcp.InvalidParamsError("ops must contain at least one operation")
+		return nil, mcp.InvalidParamsError("%s", appendDecodeWarningsToError("ops must contain at least one operation", report.Warnings))
 	}
 	rollbackOnErr := true
 	if args.RollbackOnError != nil {
@@ -369,6 +573,10 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 	}
 
 	a.svc.mu.Lock()
+	if conflict := args.conflictLocked(a.svc.ws.activeTab()); conflict != nil {
+		a.svc.mu.Unlock()
+		return conflict, nil
+	}
 	prevActiveID := a.svc.ws.activeID
 	var t *docTab
 	if args.NewPart {
@@ -424,18 +632,28 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 		}
 	}
 
+	baseline := capturePartBaselineLocked(t)
 	createdIDs := make([]string, 0, len(args.Ops))
 	executed := 0
 	var opErrors []map[string]any
+	batchWarnings := report.Warnings
 
 	for idx, rawOp := range args.Ops {
 		var wrapper mcpBatchOp
 		if uerr := json.Unmarshal(rawOp, &wrapper); uerr != nil {
 			opErr := fmt.Errorf("op[%d]: invalid JSON: %w", idx, uerr)
 			if rollbackOnErr {
+				var preBounds *mcpBounds
+				if t.partBuild != nil {
+					preBounds = computeBodiesBounds(t.partBuild.Bodies)
+				}
 				rollbackBatchLocked()
 				a.svc.mu.Unlock()
-				return mcp.JSONErrorResult("batch_failed", opErr.Error(), map[string]any{"opIndex": idx, "rolledBack": true}), nil
+				detail := map[string]any{"opIndex": idx, "succeededOps": executed, "rolledBack": true}
+				if preBounds != nil {
+					detail["boundsBeforeFailure"] = preBounds
+				}
+				return mcp.JSONErrorResult("batch_failed", opErr.Error(), detail), nil
 			}
 			opErrors = append(opErrors, map[string]any{"index": idx, "error": opErr.Error()})
 			continue
@@ -445,7 +663,9 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 			opType = strings.ToLower(strings.TrimSpace(wrapper.OpType))
 		}
 		payload := wrapper.Params
-		if len(payload) == 0 || string(payload) == "null" {
+		// Modeling tools accept mixed envelopes (e.g. kind beside params).
+		// Other operation types may have their own params semantics.
+		if opType == "primitive" || opType == "feature" || opType == "sketch" || len(payload) == 0 || string(payload) == "null" {
 			payload = rawOp
 		}
 
@@ -460,18 +680,58 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 				return mcp.ErrorResult(err.Error()), nil
 			}
 		}
-		id, oerr := a.execBatchOpLocked(t, opType, payload)
+		// Keep the previous immutable build for diagnostics without scanning
+		// every mesh on the successful path.
+		previousBuild := t.partBuild
+		id, opWarns, oerr := a.execBatchOpLocked(t, opType, payload, args.Strict)
 		if oerr != nil {
 			if undoOp != nil {
 				undoOp()
 			}
 			if rollbackOnErr {
+				t.partBuild = previousBuild
+				var preBounds *mcpBounds
+				if previousBuild != nil {
+					preBounds = computeBodiesBounds(previousBuild.Bodies)
+				}
+				opWarns = append(opWarns, report.Warnings...)
+				opTool := "create_" + opType
+				opKind := extractKindFromRaw(payload)
+				if opType == "sketch" {
+					opTool = "sketch"
+					opKind = extractActionFromRaw(payload)
+				}
+				guidanceMsg := appendDecodeWarningsToError(formatGuidanceErrorLocked(t, opTool, opKind, oerr), opWarns)
 				rollbackBatchLocked()
 				a.svc.mu.Unlock()
-				return mcp.JSONErrorResult("batch_failed", fmt.Sprintf("op[%d] (%s): %v", idx, opType, oerr), map[string]any{"opIndex": idx, "opType": opType, "rolledBack": true}), nil
+				detail := map[string]any{
+					"opIndex":      idx,
+					"opType":       opType,
+					"succeededOps": executed,
+					"rolledBack":   true,
+				}
+				if preBounds != nil {
+					detail["boundsBeforeFailure"] = preBounds
+				}
+				if len(opWarns) > 0 {
+					detail["warnings"] = opWarns
+				}
+				if opTool == "sketch" {
+					detail["example"] = sketchActionExample(opKind)
+				} else if s, ok := lookupKindSchema(opKind); ok {
+					detail["example"] = s.Example
+				}
+				return mcp.JSONErrorResult("batch_failed", fmt.Sprintf("op[%d] (%s): %s", idx, opType, guidanceMsg), detail), nil
 			}
-			opErrors = append(opErrors, map[string]any{"index": idx, "type": opType, "error": oerr.Error()})
+			errEntry := map[string]any{"index": idx, "type": opType, "error": appendDecodeWarningsToError(oerr.Error(), opWarns)}
+			if len(opWarns) > 0 {
+				errEntry["warnings"] = opWarns
+			}
+			opErrors = append(opErrors, errEntry)
 			continue
+		}
+		for _, w := range opWarns {
+			batchWarnings = append(batchWarnings, fmt.Sprintf("op[%d]: %s", idx, w))
 		}
 		executed++
 		if id != "" {
@@ -494,9 +754,17 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 	t.last = fmt.Sprintf("已完成批量建模（%d 项操作）", executed)
 
 	summary := a.mutationSummaryLocked(t.created)
+	afterVol := 0.0
+	if t.partBuild != nil {
+		afterVol = t.partBuild.Volume
+	}
+	deltaVol := round4(afterVol - baseline.volume)
+	summary.DeltaVolume = &deltaVol
+	if len(batchWarnings) > 0 {
+		summary.Warnings = append(summary.Warnings, batchWarnings...)
+	}
 	check := a.checkGeometryLocked(t)
-	a.svc.unlockAndNotify(false)
-	summary.Revision = a.currentRev()
+	summary.Revision = a.svc.unlockAndNotify(false).Revision
 
 	resp := map[string]any{
 		"ok":         len(opErrors) == 0,
@@ -511,28 +779,63 @@ func (a *mcpAdapter) handleBuildPart(_ context.Context, raw json.RawMessage) (*m
 	return mcp.JSONResult(resp), nil
 }
 
-func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.RawMessage) (string, error) {
+func extractKindFromRaw(raw json.RawMessage) string {
+	var m struct {
+		Kind string `json:"kind"`
+	}
+	_ = json.Unmarshal(flattenMCPParams(raw), &m)
+	return strings.TrimSpace(m.Kind)
+}
+
+func extractActionFromRaw(raw json.RawMessage) string {
+	var m struct {
+		Action string `json:"action"`
+	}
+	_ = json.Unmarshal(flattenMCPParams(raw), &m)
+	return strings.TrimSpace(m.Action)
+}
+
+func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.RawMessage, strict bool) (string, []string, error) {
 	switch opType {
 	case "primitive":
-		var p mcpPrimitiveArgs
-		if err := json.Unmarshal(flattenMCPParams(payload), &p); err != nil {
-			return "", err
+		p, rep, err := decodePrimitiveArgs(payload)
+		if err != nil {
+			return "", rep.Warnings, err
 		}
-		return a.execPrimitiveLocked(t, p)
+		base := capturePartBaselineLocked(t)
+		id, err := a.execPrimitiveLocked(t, p)
+		if err != nil {
+			return "", rep.Warnings, err
+		}
+		op := strings.ToLower(strings.TrimSpace(p.Op))
+		if op == "" {
+			op = "boss"
+		}
+		merge := op == "boss"
+		if p.Merge != nil {
+			merge = *p.Merge
+		}
+		_, anomalies := evaluateGeometricGuard(base, t.partBuild, op, merge)
+		if (strict || p.Strict) && len(anomalies) > 0 {
+			return "", rep.Warnings, fmt.Errorf("%s", strings.Join(anomalies, "; "))
+		}
+		warns := append(primitiveArgsWarnings(p), rep.Warnings...)
+		warns = append(warns, anomalies...)
+		return id, warns, nil
 	case "feature":
-		var f mcpFeatureArgs
-		if err := json.Unmarshal(flattenMCPParams(payload), &f); err != nil {
-			return "", err
+		f, rep, err := decodeFeatureArgs(payload)
+		if err != nil {
+			return "", rep.Warnings, err
 		}
 		if f.SourceFeature == "$last" {
 			if len(t.partDoc.Features) == 0 {
-				return "", fmt.Errorf("没有可引用的前一特征")
+				return "", rep.Warnings, fmt.Errorf("没有可引用的前一特征")
 			}
 			f.SourceFeature = t.partDoc.Features[len(t.partDoc.Features)-1].ID
 		}
 		if f.SketchID == "$last" || f.PathSketchID == "$last" {
 			if len(t.partDoc.Sketches) == 0 {
-				return "", fmt.Errorf("没有可使用的最近草图")
+				return "", rep.Warnings, fmt.Errorf("没有可使用的最近草图")
 			}
 			last := t.partDoc.Sketches[len(t.partDoc.Sketches)-1].ID
 			if f.SketchID == "$last" {
@@ -542,20 +845,37 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 				f.PathSketchID = last
 			}
 		}
-		return a.execFeatureLocked(t, f)
+		base := capturePartBaselineLocked(t)
+		id, err := a.execFeatureLocked(t, f)
+		if err != nil {
+			return "", rep.Warnings, err
+		}
+		effOp := effectiveFeatureOp(f)
+		effMerge := effOp == "boss"
+		if f.Merge != nil {
+			effMerge = *f.Merge
+		}
+		_, anomalies := evaluateGeometricGuard(base, t.partBuild, effOp, effMerge)
+		if (strict || f.Strict) && len(anomalies) > 0 {
+			return "", rep.Warnings, fmt.Errorf("%s", strings.Join(anomalies, "; "))
+		}
+		warns := append(featureArgsWarnings(f), rep.Warnings...)
+		warns = append(warns, anomalies...)
+		return id, warns, nil
 	case "ref_geom":
 		var r mcpRefGeomArgs
 		if err := json.Unmarshal(flattenMCPParams(payload), &r); err != nil {
-			return "", err
+			return "", nil, err
 		}
-		return a.execRefGeomLocked(t, r)
+		id, err := a.execRefGeomLocked(t, r)
+		return id, nil, err
 	case "configure":
 		if t.editID != "" {
-			return "", fmt.Errorf("请先结束草图编辑")
+			return "", nil, fmt.Errorf("请先结束草图编辑")
 		}
 		var change cad.DesignChange
 		if err := json.Unmarshal(payload, &change); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if n := len(t.partDoc.Features); n > 0 {
 			last := t.partDoc.Features[n-1].ID
@@ -563,7 +883,7 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 				if rest, ok := strings.CutPrefix(k, "$last."); ok {
 					key := last + "." + rest
 					if _, exists := change.Parameters[key]; exists {
-						return "", fmt.Errorf("重复指定参数 %s", key)
+						return "", nil, fmt.Errorf("重复指定参数 %s", key)
 					}
 					change.Parameters[key] = v
 					delete(change.Parameters, k)
@@ -571,7 +891,7 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 			}
 			if v, ok := change.Suppressed["$last"]; ok {
 				if _, exists := change.Suppressed[last]; exists {
-					return "", fmt.Errorf("重复指定特征 %s", last)
+					return "", nil, fmt.Errorf("重复指定特征 %s", last)
 				}
 				change.Suppressed[last] = v
 				delete(change.Suppressed, "$last")
@@ -579,25 +899,27 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		}
 		doc, build, err := t.partDoc.ApplyDesign(change)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		t.partDoc, t.partBuild = doc, build
-		return doc.Design.ActiveID, nil
+		return doc.Design.ActiveID, nil, nil
 	case "pmi":
-		return a.execManageFeatureLocked(t, mcpManageFeatureArgs{Action: "pmi", Params: payload})
+		id, err := a.execManageFeatureLocked(t, mcpManageFeatureArgs{Action: "pmi", Params: payload})
+		return id, nil, err
 	case "manage_feature":
 		var m mcpManageFeatureArgs
 		if err := json.Unmarshal(payload, &m); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if m.FeatureID == "$last" && len(t.partDoc.Features) > 0 {
 			m.FeatureID = t.partDoc.Features[len(t.partDoc.Features)-1].ID
 		}
-		return a.execManageFeatureLocked(t, m)
+		id, err := a.execManageFeatureLocked(t, m)
+		return id, nil, err
 	case "sketch":
-		var sk mcpSketchArgs
-		if err := json.Unmarshal(flattenMCPParams(payload), &sk); err != nil {
-			return "", err
+		sk, rep, err := decodeSketchArgs(payload)
+		if err != nil {
+			return "", rep.Warnings, err
 		}
 		// Inside a batch, check_profile is an assertion. Reject partial checks
 		// and warnings instead of silently extruding only a subset of the sketch.
@@ -608,7 +930,7 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 			}
 			profile := t.partDoc.Sketch(id)
 			if profile == nil {
-				return "", fmt.Errorf("请选择要检查的草图")
+				return "", rep.Warnings, fmt.Errorf("请选择要检查的草图")
 			}
 			report := profile.CheckProfile()
 			if !report.Extrudable || report.Truncated || len(report.Issues) > 0 {
@@ -616,23 +938,30 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 				if len(report.Issues) > 0 {
 					first = " · " + report.Issues[0].Message
 				}
-				return "", fmt.Errorf("%s%s", report.Summary, first)
+				return "", rep.Warnings, fmt.Errorf("%s%s", report.Summary, first)
 			}
-			return "", nil
+			return "", rep.Warnings, nil
 		}
-		return a.execSketchLocked(t, sk)
+		id, err := a.execSketchLocked(t, sk)
+		return id, rep.Warnings, err
 	default:
-		return "", fmt.Errorf("unknown batch op type %q (expected primitive|feature|ref_geom|manage_feature|pmi|sketch|configure)", opType)
+		return "", nil, fmt.Errorf("unknown batch op type %q (expected primitive|feature|ref_geom|manage_feature|pmi|sketch|configure)", opType)
 	}
 }
 
-func (a *mcpAdapter) currentRev() int {
-	a.svc.mu.Lock()
-	defer a.svc.mu.Unlock()
-	if t := a.svc.ws.activeTab(); t != nil {
-		return t.rev
+type mcpRevisionGuard struct {
+	DocID      string `json:"docId,omitempty"`
+	IfRevision *int   `json:"ifRevision,omitempty"`
+}
+
+func (g mcpRevisionGuard) conflictLocked(t *docTab) *mcp.ToolResult {
+	if t == nil {
+		return mcp.ErrorResult("revision conflict: no active document")
 	}
-	return 0
+	if (g.DocID != "" && t.id != g.DocID) || (g.IfRevision != nil && *g.IfRevision != t.rev) {
+		return mcp.JSONErrorResult("revision_conflict", "Active document or revision changed. Inspect summary before retrying.", map[string]any{"docId": t.id, "actualRevision": t.rev})
+	}
+	return nil
 }
 
 // --- Plane & Profile Builders (called with a.svc.mu held) ---
@@ -641,6 +970,23 @@ func (a *mcpAdapter) resolvePlaneLocked(t *docTab, spec mcpPlaneSpec) (cad.Plane
 	bodyIdx := -1
 	if spec.BodyIndex != nil {
 		bodyIdx = *spec.BodyIndex
+	}
+
+	// 0. Semantic face attachment: attach: "top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}
+	if !spec.Attach.IsEmpty() {
+		fg, err := resolveAttachFaceLocked(t.partDoc, t.partBuild, spec.Attach, bodyIdx)
+		if err != nil {
+			return cad.Plane{}, "", nil, err
+		}
+		n := fg.Normal.Unit()
+		origin := cad.ProjectWorldOriginOntoPlane(fg.Origin, n)
+		pl := cad.AxisAlignedPlane(origin, n)
+		sup := &cad.SupportRef{
+			Kind: "face",
+			ID:   string(fg.ID),
+			Face: &cad.FaceRef{TopoID: fg.ID, Point: origin, Normal: n},
+		}
+		return applyPlaneOverrides(pl, "实体平面", sup, spec), "实体平面", clearSupIfOffset(sup, spec), nil
 	}
 
 	// 1. Explicit faceTopoId
@@ -754,6 +1100,143 @@ func (a *mcpAdapter) resolvePlaneLocked(t *docTab, spec mcpPlaneSpec) (cad.Plane
 	return pl, label, sup, nil
 }
 
+func resolveAttachFaceLocked(doc *cad.Document, build *cad.BuildResult, att *mcpAttachSpec, defaultBodyIdx int) (cad.FaceGroup, error) {
+	if build == nil || len(build.BodyTess) == 0 {
+		return cad.FaceGroup{}, fmt.Errorf("attach %q requires an existing solid body", att.Face)
+	}
+	bodyIdx := defaultBodyIdx
+	if att.BodyIndex != nil {
+		bodyIdx = *att.BodyIndex
+	}
+	var dir cad.Vec3
+	switch strings.ToLower(strings.TrimSpace(att.Face)) {
+	case "top", "+y":
+		dir = cad.V3(0, 1, 0)
+	case "bottom", "-y":
+		dir = cad.V3(0, -1, 0)
+	case "front", "+z":
+		dir = cad.V3(0, 0, 1)
+	case "back", "-z":
+		dir = cad.V3(0, 0, -1)
+	case "right", "+x":
+		dir = cad.V3(1, 0, 0)
+	case "left", "-x":
+		dir = cad.V3(-1, 0, 0)
+	default:
+		return cad.FaceGroup{}, fmt.Errorf("unknown attach face %q (valid: top|bottom|front|back|left|right)", att.Face)
+	}
+
+	targetFeat := strings.TrimSpace(att.FeatureID)
+	if targetFeat == "$last" {
+		if doc == nil || len(doc.Features) == 0 {
+			return cad.FaceGroup{}, fmt.Errorf("attach featureId \"$last\": no features in part")
+		}
+		targetFeat = ""
+		for i := len(doc.Features) - 1; i >= 0; i-- {
+			if !doc.Features[i].Suppressed {
+				targetFeat = doc.Features[i].ID
+				break
+			}
+		}
+		if targetFeat == "" {
+			return cad.FaceGroup{}, fmt.Errorf("attach featureId \"$last\": all features are suppressed")
+		}
+	}
+
+	findBest := func(matchFeat func(cad.FaceGroup) bool) (cad.FaceGroup, bool) {
+		var best cad.FaceGroup
+		bestProj := math.Inf(-1)
+		found := false
+		for bi, tess := range build.BodyTess {
+			if tess == nil || (bodyIdx >= 0 && bi != bodyIdx) {
+				continue
+			}
+			for _, fg := range tess.FaceGroups {
+				if fg.Disconnected || !fg.Planar {
+					continue
+				}
+				if matchFeat != nil && !matchFeat(fg) {
+					continue
+				}
+				if fg.Normal.Unit().Dot(dir) <= 0.9 {
+					continue
+				}
+				proj := fg.Origin.Dot(dir)
+				if !found || proj > bestProj+1e-3 || (math.Abs(proj-bestProj) <= 1e-3 && fg.Area > best.Area) {
+					best = fg
+					bestProj = proj
+					found = true
+				}
+			}
+		}
+		return best, found
+	}
+
+	if targetFeat != "" {
+		if fg, ok := findBest(func(fg cad.FaceGroup) bool {
+			return fg.FeatureID == targetFeat || strings.HasPrefix(string(fg.ID), targetFeat+":")
+		}); ok {
+			return fg, nil
+		}
+		if fg, ok := findBest(func(fg cad.FaceGroup) bool {
+			return strings.Contains(string(fg.ID), "#"+targetFeat)
+		}); ok {
+			return fg, nil
+		}
+		return cad.FaceGroup{}, fmt.Errorf("attach face %q on feature %q not found", att.Face, targetFeat)
+	}
+
+	if fg, ok := findBest(nil); ok {
+		return fg, nil
+	}
+	return cad.FaceGroup{}, fmt.Errorf("attach face %q not found on solid", att.Face)
+}
+
+func expandBoltCirclePoints(bc *mcpBoltCircleSpec) ([][]float64, error) {
+	if bc == nil {
+		return nil, nil
+	}
+	r := bc.Diameter / 2
+	if r <= 0 && bc.Radius > 0 {
+		r = bc.Radius
+	}
+	if r <= 0 {
+		return nil, fmt.Errorf("boltCircle requires diameter>0 (or radius>0)")
+	}
+	if bc.Count < 1 || bc.Count > 256 {
+		return nil, fmt.Errorf("boltCircle count must be between 1 and 256")
+	}
+	c := parseVec2(bc.Center)
+	out := make([][]float64, 0, bc.Count)
+	for i := 0; i < bc.Count; i++ {
+		ang := (bc.StartAngleDeg + float64(i)*360.0/float64(bc.Count)) * math.Pi / 180.0
+		out = append(out, []float64{c.X + r*math.Cos(ang), c.Y + r*math.Sin(ang)})
+	}
+	return out, nil
+}
+
+func expandRectGridPoints(rg *mcpRectGridSpec) ([][]float64, error) {
+	if rg == nil {
+		return nil, nil
+	}
+	if rg.NX < 1 || rg.NY < 1 || rg.NX > 256/rg.NY {
+		return nil, fmt.Errorf("rectGrid requires nx>=1, ny>=1, and nx*ny<=256")
+	}
+	if (rg.NX > 1 && rg.DX <= 0) || (rg.NY > 1 && rg.DY <= 0) {
+		return nil, fmt.Errorf("rectGrid requires dx>0 when nx>1 and dy>0 when ny>1")
+	}
+	c := parseVec2(rg.Center)
+	startX := c.X - float64(rg.NX-1)*rg.DX/2.0
+	startY := c.Y - float64(rg.NY-1)*rg.DY/2.0
+	out := make([][]float64, 0, rg.NX*rg.NY)
+	for iy := 0; iy < rg.NY; iy++ {
+		for ix := 0; ix < rg.NX; ix++ {
+			out = append(out, []float64{startX + float64(ix)*rg.DX, startY + float64(iy)*rg.DY})
+		}
+	}
+	return out, nil
+}
+
 func applyPlaneOverrides(pl cad.Plane, _ string, _ *cad.SupportRef, spec mcpPlaneSpec) cad.Plane {
 	if len(spec.Origin) == 3 {
 		pl.Origin = parseVec3(spec.Origin)
@@ -841,9 +1324,33 @@ func populateProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error 
 		if math.Abs(b.X-a.X) < 1e-6 || math.Abs(b.Y-a.Y) < 1e-6 {
 			return fmt.Errorf("rect width and height must be non-zero")
 		}
-		ents, cons := cad.BuildCornerRectangle(doc.NewID, a, b, false)
-		sk.Entities = append(sk.Entities, ents...)
-		sk.Constraints = append(sk.Constraints, cons...)
+		if p.CornerRadius < 0 {
+			return fmt.Errorf("rect cornerRadius must be >= 0")
+		}
+		if p.CornerRadius > 0 {
+			x0, x1 := math.Min(a.X, b.X), math.Max(a.X, b.X)
+			y0, y1 := math.Min(a.Y, b.Y), math.Max(a.Y, b.Y)
+			rw, rh := x1-x0, y1-y0
+			cr := p.CornerRadius
+			if cr >= math.Min(rw, rh)/2-1e-4 {
+				return fmt.Errorf("cornerRadius (%.3f) must be less than half the smaller side (%.3f)", cr, math.Min(rw, rh)/2)
+			}
+			// Build CCW closed rounded rectangle: 4 lines + 4 quarter-circle arcs.
+			sk.Entities = append(sk.Entities,
+				&cad.Entity{ID: doc.NewID("e"), Kind: cad.EntityLine, Pts: []cad.Vec2{cad.V2(x0+cr, y0), cad.V2(x1-cr, y0)}},
+				&cad.Entity{ID: doc.NewID("e"), Kind: cad.EntityArc, Pts: []cad.Vec2{cad.V2(x1-cr, y0+cr), cad.V2(x1-cr, y0), cad.V2(x1, y0+cr)}, CW: false},
+				&cad.Entity{ID: doc.NewID("e"), Kind: cad.EntityLine, Pts: []cad.Vec2{cad.V2(x1, y0+cr), cad.V2(x1, y1-cr)}},
+				&cad.Entity{ID: doc.NewID("e"), Kind: cad.EntityArc, Pts: []cad.Vec2{cad.V2(x1-cr, y1-cr), cad.V2(x1, y1-cr), cad.V2(x1-cr, y1)}, CW: false},
+				&cad.Entity{ID: doc.NewID("e"), Kind: cad.EntityLine, Pts: []cad.Vec2{cad.V2(x1-cr, y1), cad.V2(x0+cr, y1)}},
+				&cad.Entity{ID: doc.NewID("e"), Kind: cad.EntityArc, Pts: []cad.Vec2{cad.V2(x0+cr, y1-cr), cad.V2(x0+cr, y1), cad.V2(x0, y1-cr)}, CW: false},
+				&cad.Entity{ID: doc.NewID("e"), Kind: cad.EntityLine, Pts: []cad.Vec2{cad.V2(x0, y1-cr), cad.V2(x0, y0+cr)}},
+				&cad.Entity{ID: doc.NewID("e"), Kind: cad.EntityArc, Pts: []cad.Vec2{cad.V2(x0+cr, y0+cr), cad.V2(x0, y0+cr), cad.V2(x0+cr, y0)}, CW: false},
+			)
+		} else {
+			ents, cons := cad.BuildCornerRectangle(doc.NewID, a, b, false)
+			sk.Entities = append(sk.Entities, ents...)
+			sk.Constraints = append(sk.Constraints, cons...)
+		}
 
 	case "circle":
 		r := p.Radius
@@ -1064,6 +1571,7 @@ func (a *mcpAdapter) execPrimitiveLocked(t *docTab, args mcpPrimitiveArgs) (stri
 
 	planeSpec := mcpPlaneSpec{
 		Plane:      args.Plane,
+		Attach:     args.Attach,
 		FaceTopoID: args.FaceTopoID,
 		FaceIndex:  args.FaceIndex,
 		BodyIndex:  args.BodyIndex,
@@ -1071,20 +1579,122 @@ func (a *mcpAdapter) execPrimitiveLocked(t *docTab, args mcpPrimitiveArgs) (stri
 		Origin:     args.Origin,
 		Normal:     args.Normal,
 	}
-	pl, supName, supRef, err := a.resolvePlaneLocked(t, planeSpec)
-	if err != nil {
-		return "", err
-	}
-	isFaceTarget := strings.TrimSpace(args.FaceTopoID) != "" || args.FaceIndex != nil || (supRef != nil && supRef.Kind == "face")
+
+	var pl cad.Plane
+	var supName string
+	var supRef *cad.SupportRef
+	var err error
+	center := parseVec2(args.Center)
 	reverse := false
-	if args.Reverse != nil {
-		reverse = *args.Reverse
-	} else if op == "cut" && isFaceTarget && !args.Midplane {
-		// Face normals point outward; cuts mounted on a solid face default inward.
-		reverse = true
+	worldMode := false
+
+	// Validate partial or malformed world-coordinate inputs explicitly instead of
+	// silently falling back to plane mode.
+	if len(args.Min) > 0 || len(args.Max) > 0 {
+		if kind != "box" {
+			return "", fmt.Errorf("min/max world bounds are only supported for kind=\"box\"")
+		}
+		if len(args.Min) != 3 || len(args.Max) != 3 {
+			return "", fmt.Errorf("box min and max must both be 3D [x,y,z] vectors")
+		}
+	}
+	if len(args.WorldCenter) > 0 && len(args.WorldCenter) != 3 {
+		return "", fmt.Errorf("worldCenter must be a 3D [x,y,z] vector")
+	}
+	if len(args.WorldCenter) > 0 && kind != "box" && kind != "sphere" {
+		return "", fmt.Errorf("worldCenter supports box or sphere; use from and to for %s", kind)
+	}
+	if len(args.Min) > 0 && (len(args.WorldCenter) > 0 || len(args.Size3) > 0) {
+		return "", fmt.Errorf("choose either min/max or worldCenter/size3")
+	}
+	if len(args.Size3) > 0 {
+		if kind != "box" {
+			return "", fmt.Errorf("size3 is only supported for kind=\"box\"")
+		}
+		if len(args.Size3) != 3 {
+			return "", fmt.Errorf("size3 must be a 3D [dx,dy,dz] vector")
+		}
+	}
+	if len(args.From) > 0 || len(args.To) > 0 {
+		if kind != "cylinder" && kind != "tube" && kind != "cone" && kind != "prism" {
+			return "", fmt.Errorf("from/to endpoints are only supported for cylinder, tube, cone, or prism")
+		}
+		if len(args.From) != 3 || len(args.To) != 3 {
+			return "", fmt.Errorf("%s from and to must both be 3D [x,y,z] vectors", kind)
+		}
+	}
+
+	// World-coordinate direct positioning bypasses 2D plane/offset mental math.
+	if kind == "box" && ((len(args.Min) == 3 && len(args.Max) == 3) || len(args.WorldCenter) == 3 || len(args.Size3) == 3) {
+		worldMode = true
+		var cx, y0, cz, dx, dy, dz float64
+		if len(args.Min) == 3 && len(args.Max) == 3 {
+			x0, x1 := args.Min[0], args.Max[0]
+			yMin, yMax := args.Min[1], args.Max[1]
+			z0, z1 := args.Min[2], args.Max[2]
+			if x1 <= x0 || yMax <= yMin || z1 <= z0 {
+				return "", fmt.Errorf("box min must be strictly less than max on all 3 axes")
+			}
+			dx, dy, dz = x1-x0, yMax-yMin, z1-z0
+			cx, y0, cz = (x0+x1)/2, yMin, (z0+z1)/2
+		} else {
+			if len(args.Size3) == 3 {
+				dx, dy, dz = args.Size3[0], args.Size3[1], args.Size3[2]
+			} else if args.Width > 0 || args.Height > 0 || args.Depth > 0 {
+				dx, dy, dz = args.Width, args.Height, args.Depth
+			} else if args.Size > 0 {
+				dx, dy, dz = args.Size, args.Size, args.Size
+			}
+			if dx <= 0 || dy <= 0 || dz <= 0 {
+				return "", fmt.Errorf("box with worldCenter requires size3:[dx,dy,dz] (all > 0)")
+			}
+			wc := parseVec3(args.WorldCenter)
+			cx, y0, cz = wc.X, wc.Y-dy/2, wc.Z
+		}
+		// Top-aligned plane (XDir=+X, YDir=-Z, Normal=+Y) at bottom Y face.
+		pl = cad.Plane{Origin: cad.V3(cx, y0, cz), XDir: cad.V3(1, 0, 0), YDir: cad.V3(0, 0, -1)}
+		supName = "世界坐标"
+		center = cad.V2(0, 0)
+		args.Width, args.Height, args.Depth = dx, dz, dy
+		args.Midplane = false
+		reverse = false
+	} else if (kind == "cylinder" || kind == "tube" || kind == "cone" || kind == "prism") && len(args.From) == 3 && len(args.To) == 3 {
+		worldMode = true
+		pFrom := parseVec3(args.From)
+		pTo := parseVec3(args.To)
+		delta := pTo.Sub(pFrom)
+		length := delta.Len()
+		if length < 1e-6 {
+			return "", fmt.Errorf("%s from and to must be distinct 3D points", kind)
+		}
+		pl = cad.AxisAlignedPlane(pFrom, delta.Unit())
+		supName = "世界坐标"
+		center = cad.V2(0, 0)
+		args.Depth = length
+		args.Height = length
+		args.Midplane = false
+		reverse = false
+	} else if kind == "sphere" && len(args.WorldCenter) == 3 {
+		worldMode = true
+		pl = cad.Plane{Origin: parseVec3(args.WorldCenter), XDir: cad.V3(1, 0, 0), YDir: cad.V3(0, 0, -1)}
+		supName = "世界坐标"
+		center = cad.V2(0, 0)
+	}
+
+	if !worldMode {
+		pl, supName, supRef, err = a.resolvePlaneLocked(t, planeSpec)
+		if err != nil {
+			return "", err
+		}
+		isFaceTarget := strings.TrimSpace(args.FaceTopoID) != "" || args.FaceIndex != nil || !args.Attach.IsEmpty() || (supRef != nil && supRef.Kind == "face")
+		if args.Reverse != nil {
+			reverse = *args.Reverse
+		} else if op == "cut" && isFaceTarget && !args.Midplane {
+			// Face normals point outward; cuts mounted on a solid face default inward.
+			reverse = true
+		}
 	}
 	doc := t.partDoc
-	center := parseVec2(args.Center)
 
 	var feat *cad.Feature
 
@@ -1107,10 +1717,11 @@ func (a *mcpAdapter) execPrimitiveLocked(t *docTab, args mcpPrimitiveArgs) (stri
 		}
 		sk := createHiddenSketch(doc, "", supName, supRef, pl)
 		if err := populateProfile(doc, sk, mcpProfileSpec{
-			Kind:   "rect",
-			Center: []float64{center.X, center.Y},
-			Width:  w,
-			Height: h,
+			Kind:         "rect",
+			Center:       []float64{center.X, center.Y},
+			Width:        w,
+			Height:       h,
+			CornerRadius: args.CornerRadius,
 		}); err != nil {
 			return "", err
 		}
@@ -1422,12 +2033,19 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 
 	planeSpec := mcpPlaneSpec{
 		Plane:      args.Plane,
+		Attach:     args.Attach,
 		FaceTopoID: args.FaceTopoID,
 		FaceIndex:  args.FaceIndex,
 		BodyIndex:  args.BodyIndex,
 		Offset:     args.Offset,
 		Origin:     args.Origin,
 		Normal:     args.Normal,
+	}
+
+	if args.Profile != nil && len(args.Profile.Center) == 0 && len(args.Center) >= 2 {
+		cp := *args.Profile
+		cp.Center = []float64{args.Center[0], args.Center[1]}
+		args.Profile = &cp
 	}
 
 	// Helper: build inline sketch when sketchId is omitted and profile is provided.
@@ -1463,7 +2081,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		return sk.ID, nil
 	}
 
-	isFaceTarget := strings.TrimSpace(args.FaceTopoID) != "" || args.FaceIndex != nil || strings.Contains(strings.TrimSpace(args.Plane), ":")
+	isFaceTarget := strings.TrimSpace(args.FaceTopoID) != "" || args.FaceIndex != nil || !args.Attach.IsEmpty() || strings.Contains(strings.TrimSpace(args.Plane), ":")
 	reverse := false
 	if args.Reverse != nil {
 		reverse = *args.Reverse
@@ -1699,6 +2317,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			for i, sec := range args.Profiles {
 				pl, sup, supRef, err := a.resolvePlaneLocked(t, mcpPlaneSpec{
 					Plane:      sec.Plane,
+					Attach:     sec.Attach,
 					FaceTopoID: sec.FaceTopoID,
 					FaceIndex:  sec.FaceIndex,
 					Offset:     sec.Offset,
@@ -1726,7 +2345,24 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 				return "", err
 			}
 			sk := createHiddenSketch(doc, "", sup, supRef, pl)
-			pts := args.Points
+			pts := append([][]float64{}, args.Points...)
+			if args.BoltCircle != nil {
+				bcPts, err := expandBoltCirclePoints(args.BoltCircle)
+				if err != nil {
+					return "", err
+				}
+				pts = append(pts, bcPts...)
+			}
+			if args.RectGrid != nil {
+				rgPts, err := expandRectGridPoints(args.RectGrid)
+				if err != nil {
+					return "", err
+				}
+				pts = append(pts, rgPts...)
+			}
+			if len(pts) == 0 && len(args.Center) >= 2 {
+				pts = [][]float64{{args.Center[0], args.Center[1]}}
+			}
 			if len(pts) == 0 {
 				pts = [][]float64{{0, 0}}
 			}

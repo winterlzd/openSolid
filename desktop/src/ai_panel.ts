@@ -65,6 +65,261 @@ export interface MCPToolActionProposal {
   description?: string;
 }
 
+export interface MCPToolDefinition {
+  name: string;
+  description?: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export const DEFAULT_PART_MCP_TOOLS: readonly MCPToolDefinition[] = [
+  {
+    name: "create_primitive",
+    description:
+      "Create 3D solid primitive (box|cylinder|cone|sphere|prism|tube, op=boss|cut). Prefer attach:\"top\"|\"front\" or world coords (worldCenter+size3, min+max, from+to).",
+    inputSchema: {
+      type: "object",
+      required: ["kind"],
+      properties: {
+        kind: { type: "string", enum: ["box", "cylinder", "cone", "sphere", "prism", "tube"] },
+        op: { type: "string", enum: ["boss", "cut"] },
+        plane: { type: "string", enum: ["top", "front", "right"] },
+        attach: { type: "string", description: "Semantic face: top|bottom|front|back|left|right" },
+        offset: { type: "number" },
+        center: { type: "array", items: { type: "number" } },
+        worldCenter: { type: "array", items: { type: "number" } },
+        size3: { type: "array", items: { type: "number" } },
+        min: { type: "array", items: { type: "number" } },
+        max: { type: "array", items: { type: "number" } },
+        from: { type: "array", items: { type: "number" } },
+        to: { type: "array", items: { type: "number" } },
+        width: { type: "number" },
+        height: { type: "number" },
+        depth: { type: "number" },
+        cornerRadius: { type: "number" },
+        radius: { type: "number" },
+        diameter: { type: "number" },
+        outerRadius: { type: "number" },
+        innerRadius: { type: "number" },
+        wall: { type: "number" },
+        sides: { type: "integer" },
+        merge: { type: "boolean" },
+        strict: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "create_feature",
+    description:
+      "Add parametric feature (extrude|revolve|hole|fillet|chamfer|shell|draft|loft|sweep|pipe|rib|pattern|circularPattern|mirror). Use attach, boltCircle/rectGrid, edgeFilter/faceFilter.",
+    inputSchema: {
+      type: "object",
+      required: ["kind"],
+      properties: {
+        kind: {
+          type: "string",
+          enum: [
+            "extrude",
+            "revolve",
+            "sweep",
+            "pipe",
+            "loft",
+            "boundary",
+            "hole",
+            "fillet",
+            "chamfer",
+            "shell",
+            "draft",
+            "rib",
+            "pattern",
+            "circularPattern",
+            "mirror",
+            "scale",
+            "combine",
+          ],
+        },
+        op: { type: "string", enum: ["boss", "cut", "surface"] },
+        plane: { type: "string" },
+        attach: { type: "string", description: "Semantic face: top|bottom|front|back|left|right" },
+        faceTopoId: { type: "string" },
+        offset: { type: "number" },
+        profile: {
+          type: "object",
+          properties: {
+            kind: { type: "string", enum: ["rect", "circle", "slot", "polygon", "ellipse", "polyline", "spline", "chain"] },
+            center: { type: "array", items: { type: "number" } },
+            width: { type: "number" },
+            height: { type: "number" },
+            length: { type: "number" },
+            cornerRadius: { type: "number" },
+            radius: { type: "number" },
+            diameter: { type: "number" },
+            sides: { type: "integer" },
+            points: { type: "array", items: { type: "array", items: { type: "number" } } },
+            closed: { type: "boolean" },
+          },
+        },
+        depth: { type: "number" },
+        through: { type: "boolean" },
+        diameter: { type: "number" },
+        standard: { type: "string" },
+        size: { type: "string" },
+        holeType: { type: "string", enum: ["hole", "counterbore", "countersink", "tap"] },
+        center: { type: "array", items: { type: "number" } },
+        points: { type: "array", items: { type: "array", items: { type: "number" } } },
+        boltCircle: {
+          type: "object",
+          properties: {
+            center: { type: "array", items: { type: "number" } },
+            diameter: { type: "number" },
+            radius: { type: "number" },
+            count: { type: "integer" },
+            startAngleDeg: { type: "number" },
+          },
+        },
+        rectGrid: {
+          type: "object",
+          properties: {
+            center: { type: "array", items: { type: "number" } },
+            dx: { type: "number" },
+            dy: { type: "number" },
+            nx: { type: "integer" },
+            ny: { type: "integer" },
+          },
+        },
+        radius: { type: "number" },
+        distance: { type: "number" },
+        thickness: { type: "number" },
+        edgeFilter: {
+          type: "string",
+          enum: ["all", "convex", "concave", "top", "bottom", "front", "back", "left", "right", "vertical"],
+        },
+        faceFilter: {
+          type: "string",
+          enum: ["top", "bottom", "front", "back", "left", "right", "side"],
+        },
+        edgeTopoIds: { type: "array", items: { type: "string" } },
+        faceTopoIds: { type: "array", items: { type: "string" } },
+        merge: { type: "boolean" },
+        strict: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "inspect",
+    description:
+      "Inspect model summary, faces, edges, mass, check, visual snapshot, or exact feature parameter schema (what=\"schema\", kind=\"...\").",
+    inputSchema: {
+      type: "object",
+      required: ["what"],
+      properties: {
+        what: {
+          type: "string",
+          enum: ["summary", "schema", "snapshot", "faces", "edges", "features", "mass", "check", "hole_standards"],
+        },
+        kind: { type: "string" },
+        view: { type: "string" },
+        featureId: { type: "string" },
+        planarOnly: { type: "boolean" },
+        limit: { type: "integer" },
+      },
+    },
+  },
+  {
+    name: "sketch",
+    description: "Create or edit 2D/3D sketches (begin, add_entities, add_relation, add_dimension, finish).",
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        action: { type: "string" },
+        plane: { type: "string" },
+        attach: { type: "string" },
+        sketchId: { type: "string" },
+        entities: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              kind: { type: "string" },
+              center: { type: "array", items: { type: "number" } },
+              width: { type: "number" },
+              height: { type: "number" },
+              radius: { type: "number" },
+            },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: "manage_feature",
+    description: "Inspect, update, suppress, reorder, rename, or delete existing features.",
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        action: { type: "string", enum: ["get", "update", "delete", "suppress", "reorder", "rollback", "rename"] },
+        featureId: { type: "string" },
+        name: { type: "string" },
+        params: {
+          type: "object",
+          properties: {
+            depth: { type: "number" },
+            radius: { type: "number" },
+            distance: { type: "number" },
+            thickness: { type: "number" },
+            diameter: { type: "number" },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: "build_part",
+    description: "Atomic small multi-op modeling batch (prefer 2-5 ops per stage).",
+    inputSchema: {
+      type: "object",
+      required: ["ops"],
+      properties: {
+        newPart: { type: "boolean" },
+        title: { type: "string" },
+        rollbackOnError: { type: "boolean" },
+        strict: { type: "boolean", description: "Reject empty cuts and detached merges in every step" },
+        ops: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              type: { type: "string", enum: ["primitive", "feature", "ref_geom", "manage_feature", "sketch"] },
+              kind: { type: "string" },
+              params: {
+                type: "object",
+                properties: {
+                  kind: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: "workspace",
+    description: "Workspace actions: status, new, undo, redo, set_units, rebuild.",
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        action: { type: "string", enum: ["status", "new", "undo", "redo", "set_units", "rebuild"] },
+        docKind: { type: "string", enum: ["part", "assembly", "drawing"] },
+        units: { type: "string", enum: ["mm", "cm", "m", "in"] },
+        replace: { type: "boolean" },
+      },
+    },
+  },
+];
+
 export interface AIChatMessage {
   id: string;
   role: "user" | "assistant" | "system";
@@ -101,7 +356,10 @@ export interface ParsedProviderResponse {
 }
 
 export const DEFAULT_CAD_SYSTEM_PROMPT =
-  "You are an openSolid parametric CAD assistant. When proposing model modifications, emit a ```json block containing {\"actions\": [{\"name\": \"...\", \"arguments\": {...}}]} using openSolid MCP tools (create_primitive, create_feature, sketch, inspect).";
+  "You are an openSolid parametric 3D CAD assistant (mm units, Y-up: Front=(+X,+Y)/+Z, Top=(+X,-Z)/+Y, Right=(-Z,+Y)/+X). " +
+  "Use the provided native tools (create_primitive, create_feature, inspect, sketch, manage_feature, build_part, workspace) to modify models; if native tools are unavailable, emit a ```json block with {\"actions\":[{\"name\":\"...\",\"arguments\":{...}}]}. " +
+  "Prefer semantic attach:\"top\"|\"front\"|\"right\" (auto-flips cuts inward), world coords (box: worldCenter+size3 or min+max; cylinder/tube/cone: from+to), box.cornerRadius, and hole.boltCircle / hole.rectGrid. " +
+  "If a tool returns an error or warning (e.g. cut removed 0 volume, bodyCount increased, unknown field), immediately fix the parameters using the returned Example/bounds hint.";
 
 export function getDefaultProviderConfig(provider: AIProviderId): AIProviderConfig {
   const spec = AI_PROVIDER_SPECS[provider];
@@ -194,16 +452,63 @@ export function parseDataUrlAttachment(
 
 export type ChatTurnInput = Pick<AIChatMessage, "role" | "text" | "attachment">;
 
+function sanitizeGeminiSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(schema)) {
+    if (k === "additionalProperties" || k === "$schema" || k === "const") {
+      continue;
+    }
+    if (k === "properties" && v && typeof v === "object" && !Array.isArray(v)) {
+      const cleanProps: Record<string, unknown> = {};
+      for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
+        if (pv && typeof pv === "object" && !Array.isArray(pv)) {
+          const propRec = sanitizeGeminiSchema(pv as Record<string, unknown>);
+          if (propRec.type === undefined) {
+            propRec.type = "string";
+          }
+          cleanProps[pk] = propRec;
+        }
+      }
+      out[k] = cleanProps;
+    } else if (k === "items" && v && typeof v === "object" && !Array.isArray(v)) {
+      const itemRec = sanitizeGeminiSchema(v as Record<string, unknown>);
+      if (itemRec.type === undefined) {
+        itemRec.type = "object";
+      }
+      out[k] = itemRec;
+    } else {
+      out[k] = v;
+    }
+  }
+  if (out.type === undefined && out.enum !== undefined) {
+    out.type = "string";
+  }
+  if (out.type === "array" && out.items === undefined) {
+    out.items = { type: "string" };
+  }
+  if (out.type === "object") {
+    const props = out.properties;
+    if (!props || typeof props !== "object" || Array.isArray(props) || Object.keys(props).length === 0) {
+      out.properties = {
+        value: { type: "string", description: "Free-form parameter value" },
+      };
+    }
+  }
+  return out;
+}
+
 export function buildProviderRequest(
   config: AIProviderConfig,
   messages: ChatTurnInput[],
-  options: { systemPrompt?: string } = {},
+  options: { systemPrompt?: string; tools?: readonly MCPToolDefinition[] | false } = {},
 ): NormalizedProviderRequest {
   const provider = config.provider;
   const spec = AI_PROVIDER_SPECS[provider];
   const model = (config.model || spec.defaultModel).trim();
   const apiKey = (config.apiKey ?? "").trim();
   const systemPrompt = (options.systemPrompt ?? config.systemPrompt ?? "").trim();
+  const activeTools: readonly MCPToolDefinition[] =
+    options.tools === false ? [] : (options.tools ?? DEFAULT_PART_MCP_TOOLS);
   const temperature =
     config.temperature !== undefined && Number.isFinite(config.temperature)
       ? Math.min(2, Math.max(0, config.temperature))
@@ -244,17 +549,29 @@ export function buildProviderRequest(
           apiMessages.push({ role: m.role, content: m.text });
         }
       }
+      const body: Record<string, unknown> = {
+        model,
+        messages: apiMessages,
+        temperature,
+        max_tokens: maxTokens,
+      };
+      if (activeTools.length > 0) {
+        body.tools = activeTools.map((t) => ({
+          type: "function",
+          function: {
+            name: t.name,
+            description: t.description ?? "",
+            parameters: t.inputSchema,
+          },
+        }));
+        body.tool_choice = "auto";
+      }
       return {
         provider,
         url,
         method: "POST",
         headers,
-        body: {
-          model,
-          messages: apiMessages,
-          temperature,
-          max_tokens: maxTokens,
-        },
+        body,
       };
     }
 
@@ -297,6 +614,13 @@ export function buildProviderRequest(
       };
       if (systemChunks.length > 0) {
         body.system = systemChunks.join("\n\n");
+      }
+      if (activeTools.length > 0) {
+        body.tools = activeTools.map((t) => ({
+          name: t.name,
+          description: t.description ?? "",
+          input_schema: t.inputSchema,
+        }));
       }
       return {
         provider,
@@ -347,6 +671,17 @@ export function buildProviderRequest(
           parts: [{ text: systemChunks.join("\n\n") }],
         };
       }
+      if (activeTools.length > 0) {
+        body.tools = [
+          {
+            functionDeclarations: activeTools.map((t) => ({
+              name: t.name,
+              description: t.description ?? "",
+              parameters: sanitizeGeminiSchema(t.inputSchema),
+            })),
+          },
+        ];
+      }
       return {
         provider,
         url,
@@ -371,20 +706,31 @@ export function buildProviderRequest(
         }
         apiMessages.push(entry);
       }
+      const body: Record<string, unknown> = {
+        model,
+        messages: apiMessages,
+        stream: false,
+        options: {
+          temperature,
+          num_predict: maxTokens,
+        },
+      };
+      if (activeTools.length > 0) {
+        body.tools = activeTools.map((t) => ({
+          type: "function",
+          function: {
+            name: t.name,
+            description: t.description ?? "",
+            parameters: t.inputSchema,
+          },
+        }));
+      }
       return {
         provider,
         url,
         method: "POST",
         headers,
-        body: {
-          model,
-          messages: apiMessages,
-          stream: false,
-          options: {
-            temperature,
-            num_predict: maxTokens,
-          },
-        },
+        body,
       };
     }
   }
@@ -650,13 +996,20 @@ export function parseProviderResponse(
 export async function sendProviderChat(
   config: AIProviderConfig,
   messages: ChatTurnInput[],
-  options: { fetchImpl?: typeof fetch; systemPrompt?: string } = {},
+  options: {
+    fetchImpl?: typeof fetch;
+    systemPrompt?: string;
+    tools?: readonly MCPToolDefinition[] | false;
+  } = {},
 ): Promise<ParsedProviderResponse> {
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
   if (!fetchFn) {
     throw new Error("fetch is not available in this environment");
   }
-  const req = buildProviderRequest(config, messages, { systemPrompt: options.systemPrompt });
+  const req = buildProviderRequest(config, messages, {
+    systemPrompt: options.systemPrompt,
+    tools: options.tools,
+  });
   const res = await fetchFn(req.url, {
     method: req.method,
     headers: req.headers,
@@ -694,6 +1047,7 @@ export interface MCPCallResult {
   docId: string | null;
   toolName: string;
   data?: unknown;
+  warnings?: string[];
   error?: string;
 }
 
@@ -722,20 +1076,33 @@ function extractRevisionAndDocId(data: unknown): {
   if (!rec) {
     return { revision: null, docId: null, actualRevision: null, conflict: false };
   }
-  const revision = typeof rec.revision === "number" ? rec.revision : null;
+  const summaryRec = asRecord(rec.summary);
+  const revision =
+    typeof rec.revision === "number"
+      ? rec.revision
+      : typeof summaryRec?.revision === "number"
+        ? summaryRec.revision
+        : null;
   const actualRevision =
     typeof rec.actualRevision === "number"
       ? rec.actualRevision
       : typeof rec.currentRevision === "number"
         ? rec.currentRevision
         : revision;
-  const docId = typeof rec.docId === "string" ? rec.docId : null;
-  const conflict = rec.conflict === true;
+  const docId =
+    typeof rec.docId === "string"
+      ? rec.docId
+      : typeof rec.activeDocId === "string"
+        ? rec.activeDocId
+        : typeof summaryRec?.docId === "string"
+          ? summaryRec.docId
+          : null;
+  const conflict = rec.conflict === true || rec.error === "revision_conflict";
   const message =
-    typeof rec.error === "string"
-      ? rec.error
-      : typeof rec.message === "string"
-        ? rec.message
+    typeof rec.message === "string"
+      ? rec.message
+      : typeof rec.error === "string"
+        ? rec.error
         : undefined;
   return { revision, docId, actualRevision, conflict, message };
 }
@@ -888,6 +1255,31 @@ export class MCPBridgeClient {
   }
 
   /**
+   * Lists available MCP tools from the connected server (e.g. `?profile=part`).
+   */
+  async listTools(): Promise<MCPToolDefinition[]> {
+    const resp = await this.postJsonRpc("tools/list", {});
+    if (resp.rpcError || resp.httpStatus >= 400) {
+      throw new Error(
+        resp.rpcError?.message ?? `MCP tools/list failed with HTTP ${resp.httpStatus}`,
+      );
+    }
+    const rec = asRecord(resp.rpcResult);
+    const rawTools = Array.isArray(rec?.tools) ? rec.tools : [];
+    const out: MCPToolDefinition[] = [];
+    for (const item of rawTools) {
+      const t = asRecord(item);
+      if (!t || typeof t.name !== "string" || !t.name.trim()) continue;
+      out.push({
+        name: t.name.trim(),
+        description: typeof t.description === "string" ? t.description : undefined,
+        inputSchema: asRecord(t.inputSchema) ?? { type: "object" },
+      });
+    }
+    return out;
+  }
+
+  /**
    * Queries `inspect(what="summary")` to synchronize tracked `docId` and `revision`.
    */
   async syncRevision(): Promise<{ docId: string | null; revision: number | null }> {
@@ -1028,6 +1420,14 @@ export class MCPBridgeClient {
       if (info.docId !== null) {
         this.state.docId = info.docId;
       }
+      const dataRec = asRecord(toolOut.data);
+      const summaryRec = asRecord(dataRec?.summary);
+      const rawWarns = Array.isArray(dataRec?.warnings)
+        ? dataRec.warnings
+        : Array.isArray(summaryRec?.warnings)
+          ? summaryRec.warnings
+          : [];
+      const warnings = rawWarns.filter((w): w is string => typeof w === "string" && w.length > 0);
 
       return {
         ok: true,
@@ -1038,6 +1438,7 @@ export class MCPBridgeClient {
         docId: this.state.docId,
         toolName: name,
         data: toolOut.data,
+        warnings: warnings.length > 0 ? warnings : undefined,
       };
     } catch (err) {
       this.rollbackTo(prevState);
@@ -1118,6 +1519,303 @@ export class MCPBridgeClient {
   }
 }
 
+export interface AutoRepairOutcome {
+  ok: boolean;
+  conflict: boolean;
+  rolledBack: boolean;
+  repaired: boolean;
+  roundsUsed: number;
+  finalActions: MCPToolActionProposal[];
+  results: MCPCallResult[];
+  warnings: string[];
+  expectedRevision: number | null;
+  actualRevision: number | null;
+  error?: string;
+}
+
+export function extractActionableWarnings(results: MCPCallResult[]): string[] {
+  const out: string[] = [];
+  for (const r of results) {
+    for (const w of r.warnings ?? []) {
+      const lower = w.toLowerCase();
+      if (
+        lower.includes("removed 0 volume") ||
+        lower.includes("bodycount increased") ||
+        lower.includes("unknown field") ||
+        lower.includes("does not intersect") ||
+        lower.includes("does not touch")
+      ) {
+        out.push(`${r.toolName}: ${w}`);
+      }
+    }
+  }
+  return out;
+}
+
+export function isMutatingMCPTool(toolName: string, args?: Record<string, unknown>): boolean {
+  const name = toolName.trim().toLowerCase();
+  if (name === "inspect" || name === "export") {
+    return false;
+  }
+  const action = typeof args?.action === "string" ? args.action.trim().toLowerCase() : "";
+  if (
+    name === "workspace" &&
+    (action === "" ||
+      action === "status" ||
+      action === "list_recovery" ||
+      action === "save" ||
+      action === "switch" ||
+      action === "close" ||
+      action === "rebuild" ||
+      action === "force_rebuild")
+  ) {
+    return false;
+  }
+  if (name === "manage_feature" && action === "get") {
+    return false;
+  }
+  if (
+    name === "sketch" &&
+    (action === "diagnose" ||
+      action === "check_profile" ||
+      action === "cancel" ||
+      action === "cancel_3d")
+  ) {
+    return false;
+  }
+  if (
+    name === "assembly" &&
+    (action === "inspect" ||
+      action === "toolbox_catalog" ||
+      action === "interference" ||
+      action === "clearance" ||
+      action === "hole_alignment" ||
+      action === "mass")
+  ) {
+    return false;
+  }
+  if (name === "drawing" && action === "inspect") {
+    return false;
+  }
+  return true;
+}
+
+function countCommittedMutations(
+  actions: MCPToolActionProposal[],
+  results: MCPCallResult[],
+): number {
+  let count = 0;
+  for (let i = 0; i < results.length; i++) {
+    const r = results[i];
+    const act = actions[i];
+    if (r?.ok && isMutatingMCPTool(act?.name ?? r.toolName, act?.arguments)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Executes proposed MCP tool actions and, on non-conflict tool errors or geometric
+ * anomaly warnings (empty cut / detached merge body / unknown field), feeds the
+ * diagnostic back to the AI provider with native tool definitions for up to
+ * `maxRepairRounds` (default 2) automatic correction rounds.
+ */
+export async function executeWithAutoRepair(params: {
+  config: AIProviderConfig;
+  mcp: MCPBridgeClient;
+  turns: ChatTurnInput[];
+  actions: MCPToolActionProposal[];
+  maxRepairRounds?: number;
+  tools?: readonly MCPToolDefinition[] | false;
+  fetchImpl?: typeof fetch;
+  preflightCheck?: boolean;
+}): Promise<AutoRepairOutcome> {
+  const maxRounds = Math.min(3, Math.max(0, params.maxRepairRounds ?? 2));
+  let currentActions = params.actions;
+  const repairTurns: ChatTurnInput[] = [...params.turns];
+
+  let outcome = await params.mcp.applyActions(currentActions, {
+    preflightCheck: params.preflightCheck,
+  });
+  let warnings = extractActionableWarnings(outcome.results);
+
+  if (outcome.conflict) {
+    return {
+      ok: false,
+      conflict: true,
+      rolledBack: outcome.rolledBack,
+      repaired: false,
+      roundsUsed: 0,
+      finalActions: currentActions,
+      results: outcome.results,
+      warnings,
+      expectedRevision: outcome.expectedRevision,
+      actualRevision: outcome.actualRevision,
+      error: outcome.error,
+    };
+  }
+
+  const undoCommitted = async (
+    count: number,
+  ): Promise<{ allUndone: boolean; undone: number; lastRevision: number | null; error?: string }> => {
+    // applyActions restores its client snapshot on failure. Anchor cleanup to
+    // the last confirmed mutation, never to a subsequently edited document.
+    const committed = outcome.results.filter((r, i) =>
+      r.ok && isMutatingMCPTool(r.toolName, currentActions[i]?.arguments),
+    );
+    const last = committed.at(-1);
+    let lastRevision: number | null = null;
+    let undone = 0;
+    if (committed.some((r) => r.docId !== last?.docId) ||
+        currentActions.slice(0, outcome.results.length).some((a) =>
+          (a.name === "build_part" && a.arguments?.newPart === true) ||
+          (a.name === "workspace" && ["new", "open", "switch", "close", "undo", "redo"].includes(String(a.arguments?.action))),
+        )) {
+      return { allUndone: false, undone, lastRevision, error: "Cannot automatically undo across document or history changes" };
+    }
+    for (let i = 0; i < count; i++) {
+      const undoRes = await params.mcp.callTool(
+        "workspace",
+        {
+          action: "undo",
+          ...(last?.docId ? { docId: last.docId } : {}),
+          ifRevision: lastRevision ?? last?.actualRevision ?? undefined,
+        },
+        { guardRevision: false },
+      );
+      if (!undoRes.ok) {
+        return {
+          allUndone: false,
+          undone,
+          lastRevision,
+          error: undoRes.error ?? "workspace undo failed",
+        };
+      }
+      undone += 1;
+      if (undoRes.actualRevision !== null) {
+        lastRevision = undoRes.actualRevision;
+      }
+    }
+    return { allUndone: true, undone, lastRevision };
+  };
+
+  let roundsUsed = 0;
+  let appliedRepair = false;
+  let undoCleanupFailed = false;
+  let undoCleanupError: string | undefined;
+  let lastKnownPostUndoRev: number | null = null;
+  while (roundsUsed < maxRounds && (!outcome.ok || warnings.length > 0)) {
+    const attemptNum = roundsUsed + 1;
+    const committedMutations = countCommittedMutations(currentActions, outcome.results);
+    const feedbackLines: string[] = [
+      `Tool execution feedback (attempt ${attemptNum}/${maxRounds}):`,
+      `Previous actions: ${JSON.stringify(currentActions)}`,
+    ];
+    if (!outcome.ok && outcome.error) {
+      feedbackLines.push(`Error: ${outcome.error}`);
+    }
+    if (warnings.length > 0) {
+      feedbackLines.push(`Geometry/parameter warnings: ${warnings.join(" | ")}`);
+    }
+    feedbackLines.push(
+      "Fix the parameters or positioning (prefer attach, worldCenter/from..to, boltCircle/rectGrid, or the Example hint above) and call the corrected tool(s).",
+    );
+
+    repairTurns.push({ role: "user", text: feedbackLines.join("\n") });
+    let repairedResp: ParsedProviderResponse;
+    try {
+      repairedResp = await sendProviderChat(params.config, repairTurns, {
+        fetchImpl: params.fetchImpl,
+        tools: params.tools,
+      });
+    } catch {
+      break;
+    }
+
+    if (repairedResp.toolCalls.length === 0) {
+      break;
+    }
+
+    // Undo only the mutating steps committed in the prior attempt before applying corrected actions.
+    if (committedMutations > 0) {
+      const undoRes = await undoCommitted(committedMutations);
+      if (!undoRes.allUndone) {
+        if (undoRes.lastRevision !== null) {
+          lastKnownPostUndoRev = undoRes.lastRevision;
+        }
+        undoCleanupFailed = true;
+        undoCleanupError = `rollback undo failed (${undoRes.undone}/${committedMutations} undone): ${undoRes.error ?? "unknown error"}`;
+        break;
+      }
+    }
+
+    roundsUsed = attemptNum;
+    appliedRepair = true;
+    repairTurns.push({
+      role: "assistant",
+      text: repairedResp.text || JSON.stringify(repairedResp.toolCalls),
+    });
+    currentActions = repairedResp.toolCalls;
+    outcome = await params.mcp.applyActions(currentActions, { preflightCheck: false });
+    warnings = extractActionableWarnings(outcome.results);
+
+    if (outcome.conflict) {
+      return {
+        ok: false,
+        conflict: true,
+        rolledBack: outcome.rolledBack,
+        repaired: false,
+        roundsUsed,
+        finalActions: currentActions,
+        results: outcome.results,
+        warnings,
+        expectedRevision: outcome.expectedRevision,
+        actualRevision: outcome.actualRevision,
+        error: outcome.error,
+      };
+    }
+  }
+
+  let finalActualRevision = lastKnownPostUndoRev ?? outcome.actualRevision;
+  let finalRolledBack = outcome.rolledBack;
+  let finalError = outcome.error;
+  if (!outcome.ok && !undoCleanupFailed) {
+    const remainingCommitted = countCommittedMutations(currentActions, outcome.results);
+    if (remainingCommitted > 0) {
+      const undoRes = await undoCommitted(remainingCommitted);
+      if (undoRes.lastRevision !== null) {
+        finalActualRevision = undoRes.lastRevision;
+      }
+      if (!undoRes.allUndone) {
+        undoCleanupFailed = true;
+        undoCleanupError = `rollback undo failed (${undoRes.undone}/${remainingCommitted} undone): ${undoRes.error ?? "unknown error"}`;
+      }
+    }
+  }
+  if (undoCleanupFailed) {
+    finalRolledBack = false;
+    if (finalActualRevision !== null) {
+      params.mcp.setRevision(finalActualRevision);
+    }
+    finalError = finalError ? `${finalError} (${undoCleanupError})` : undoCleanupError;
+  }
+
+  return {
+    ok: outcome.ok && !undoCleanupFailed,
+    conflict: false,
+    rolledBack: finalRolledBack,
+    repaired: outcome.ok && !undoCleanupFailed && appliedRepair,
+    roundsUsed,
+    finalActions: currentActions,
+    results: outcome.results,
+    warnings,
+    expectedRevision: outcome.expectedRevision,
+    actualRevision: finalActualRevision,
+    error: finalError,
+  };
+}
+
 // ---- Lightweight DOM Panel Renderer ----
 
 export type ViewportScreenshotHook = () =>
@@ -1133,6 +1831,8 @@ export interface AIPanelOptions {
   mcpEndpoint?: string;
   fetchImpl?: typeof fetch;
   captureViewportScreenshot?: ViewportScreenshotHook;
+  tools?: readonly MCPToolDefinition[] | false;
+  maxRepairRounds?: number;
   onAfterApply?: (results: MCPCallResult[]) => void;
   onClose?: () => void;
 }
@@ -1467,7 +2167,10 @@ export function createAIPanel(options: AIPanelOptions): AIPanelHandle {
       const turns = history
         .filter((m) => m.role === "user" || m.role === "assistant")
         .map((m) => ({ role: m.role, text: m.text, attachment: m.attachment }));
-      const parsed = await sendProviderChat(config, turns, { fetchImpl });
+      const parsed = await sendProviderChat(config, turns, {
+        fetchImpl,
+        tools: options.tools,
+      });
       const assistantMsg: AIChatMessage = {
         id: `msg-${seq++}`,
         role: "assistant",
@@ -1507,10 +2210,28 @@ export function createAIPanel(options: AIPanelOptions): AIPanelHandle {
     msg.applyMessage = "正在应用到 MCP…";
     renderHistory();
 
-    const outcome = await mcp.applyActions(msg.proposedActions, { preflightCheck: true });
+    const turns = history
+      .filter((m) => m.role === "user" || m.role === "assistant")
+      .map((m) => ({ role: m.role, text: m.text, attachment: m.attachment }));
+
+    const outcome = await executeWithAutoRepair({
+      config,
+      mcp,
+      turns,
+      actions: msg.proposedActions,
+      maxRepairRounds: options.maxRepairRounds ?? 2,
+      tools: options.tools,
+      fetchImpl,
+      preflightCheck: true,
+    });
+    if (outcome.repaired) {
+      msg.proposedActions = outcome.finalActions;
+    }
     if (outcome.ok) {
       msg.applyStatus = "applied";
-      msg.applyMessage = `已应用 ${outcome.results.length} 步操作 (r${outcome.actualRevision ?? "—"})`;
+      const repairTag = outcome.repaired ? `（自动纠错 ${outcome.roundsUsed} 轮）` : "";
+      const warnTag = outcome.warnings.length > 0 ? ` · 警告: ${outcome.warnings[0]}` : "";
+      msg.applyMessage = `已应用 ${outcome.results.length} 步操作${repairTag} (r${outcome.actualRevision ?? "—"})${warnTag}`;
       statusText = msg.applyMessage;
       options.onAfterApply?.(outcome.results);
     } else if (outcome.conflict) {

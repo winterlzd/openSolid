@@ -44,6 +44,30 @@ type registeredPrompt struct {
 	handler PromptHandler
 }
 
+type toolProfileCtxKey struct{}
+
+// WithToolProfile attaches a URL/session tool profile name to ctx.
+func WithToolProfile(ctx context.Context, profile string) context.Context {
+	p := strings.ToLower(strings.TrimSpace(profile))
+	if p == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, toolProfileCtxKey{}, p)
+}
+
+// ToolProfileFromContext returns the active tool profile from ctx, or "".
+func ToolProfileFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(toolProfileCtxKey{}).(string)
+	return v
+}
+
+// ToolListFilter customizes the tools returned by tools/list for a request context
+// (e.g., pruning tools or enriching schemas for ?profile=part).
+type ToolListFilter func(ctx context.Context, tools []Tool) []Tool
+
 // Server implements a standard MCP Streamable HTTP + JSON-RPC 2.0 server
 // (with legacy SSE /sse + /message fallback) bound strictly to loopback.
 type Server struct {
@@ -52,6 +76,7 @@ type Server struct {
 	keepAliveInterval time.Duration
 	requireSession    bool
 	logger            func(format string, args ...any)
+	toolListFilter    ToolListFilter
 
 	regMu             sync.RWMutex
 	toolOrder         []string
@@ -109,6 +134,13 @@ func (s *Server) SetInstructions(instructions string) {
 	s.srvMu.Lock()
 	s.info.Instructions = instructions
 	s.srvMu.Unlock()
+}
+
+// SetToolListFilter configures an optional request-scoped filter/transformer for tools/list.
+func (s *Server) SetToolListFilter(fn ToolListFilter) {
+	s.regMu.Lock()
+	s.toolListFilter = fn
+	s.regMu.Unlock()
 }
 
 // SetRequireSession configures whether non-initialize requests without a
@@ -556,8 +588,19 @@ func (s *Server) handleMCPPost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	resp, newSess := s.dispatchRequest(r.Context(), &req, sess)
+	profile := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("profile")))
+	if profile == "" && sess != nil {
+		profile = sess.getProfile()
+	} else if profile != "" && sess != nil {
+		sess.setProfile(profile)
+	}
+	reqCtx := WithToolProfile(r.Context(), profile)
+
+	resp, newSess := s.dispatchRequest(reqCtx, &req, sess)
 	if newSess != nil {
+		if profile != "" {
+			newSess.setProfile(profile)
+		}
 		w.Header().Set(headerSessionID, newSess.id)
 		w.Header().Set(headerProtocolVersion, newSess.getProtocolVersion())
 	} else if sess != nil {
@@ -604,6 +647,14 @@ func (s *Server) handleMCPPostBatch(w http.ResponseWriter, r *http.Request, body
 		}
 	}
 
+	profile := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("profile")))
+	if profile == "" && sess != nil {
+		profile = sess.getProfile()
+	} else if profile != "" && sess != nil {
+		sess.setProfile(profile)
+	}
+	reqCtx := WithToolProfile(r.Context(), profile)
+
 	responses := make([]*JSONRPCResponse, 0, len(rawItems))
 	var createdSess *session
 	reqSession := s.isSessionRequired()
@@ -627,8 +678,11 @@ func (s *Server) handleMCPPostBatch(w http.ResponseWriter, r *http.Request, body
 		if activeSess == nil {
 			activeSess = createdSess
 		}
-		resp, newSess := s.dispatchRequest(r.Context(), &req, activeSess)
+		resp, newSess := s.dispatchRequest(reqCtx, &req, activeSess)
 		if newSess != nil {
+			if profile != "" {
+				newSess.setProfile(profile)
+			}
 			createdSess = newSess
 		}
 		if resp != nil {
@@ -752,6 +806,9 @@ func (s *Server) handleLegacySSE(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to create session", http.StatusInternalServerError)
 		return
 	}
+	if p := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("profile"))); p != "" {
+		sess.setProfile(p)
+	}
 	defer s.sessions.delete(sess.id)
 
 	st, ok := sess.addStream(s.sessions.nextStreamID())
@@ -824,7 +881,13 @@ func (s *Server) handleLegacyMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, _ := s.dispatchRequest(r.Context(), &req, sess)
+	profile := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("profile")))
+	if profile == "" {
+		profile = sess.getProfile()
+	} else {
+		sess.setProfile(profile)
+	}
+	resp, _ := s.dispatchRequest(WithToolProfile(r.Context(), profile), &req, sess)
 	if resp != nil {
 		if b, err := CompactJSON(resp); err == nil {
 			sess.send(sseEvent{Event: "message", Data: b})
@@ -917,7 +980,7 @@ func (s *Server) dispatchRequest(ctx context.Context, req *JSONRPCRequest, sess 
 		return resultResponse(id, map[string]any{}), nil
 
 	case "tools/list":
-		return resultResponse(id, s.handleListTools()), nil
+		return resultResponse(id, s.handleListTools(ctx)), nil
 
 	case "tools/call":
 		res, rpcErr := s.handleCallTool(ctx, req.Params)
@@ -1006,14 +1069,18 @@ func (s *Server) handleInitialize(rawParams json.RawMessage, existingSess *sessi
 	return res, newSess, nil
 }
 
-func (s *Server) handleListTools() ListToolsResult {
+func (s *Server) handleListTools(ctx context.Context) ListToolsResult {
 	s.regMu.RLock()
-	defer s.regMu.RUnlock()
 	out := make([]Tool, 0, len(s.toolOrder))
 	for _, name := range s.toolOrder {
 		if rt, ok := s.tools[name]; ok {
 			out = append(out, rt.tool)
 		}
+	}
+	filter := s.toolListFilter
+	s.regMu.RUnlock()
+	if filter != nil {
+		out = filter(ctx, out)
 	}
 	return ListToolsResult{Tools: out}
 }

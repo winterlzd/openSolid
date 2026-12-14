@@ -4159,3 +4159,86 @@ func TestMCPVisualSnapshotCapture(t *testing.T) {
 		t.Fatalf("unexpected clipped segment: ok=%v a=%+v b=%+v", ok, sa, sb)
 	}
 }
+
+func TestMCPModelPartPromptAndBatchStrict(t *testing.T) {
+	t.Setenv("OPEN_SOLID_MCP_ADDR", "127.0.0.1:0")
+	srv, stop := startMCPServer(newSolid())
+	defer stop()
+	c := newMCPTestClient(t, srv.Addr())
+	reply := c.rpc("prompts/get", map[string]any{"name": "model_part"})
+	var prompt mcp.PromptResult
+	if err := json.Unmarshal(reply.Result, &prompt); err != nil || len(prompt.Messages) == 0 {
+		t.Fatalf("prompt: %s", reply.Result)
+	}
+	_, example, found := strings.Cut(prompt.Messages[0].Content.Text, "\n{")
+	var batch map[string]any
+	if !found || json.Unmarshal([]byte("{"+example), &batch) != nil {
+		t.Fatalf("missing executable example: %s", example)
+	}
+	result := c.mustTool("build_part", batch)
+	summary := result["summary"].(map[string]any)
+	want := (100*80-(4-math.Pi)*64)*12 + math.Pi*22*22*18 - 6*math.Pi*9*12
+	if num(result, "executed") != 3 || num(summary, "bodyCount") != 1 || math.Abs(num(summary, "volume")-want) > want*0.005 || len(stringSlice(summary["warnings"])) != 0 {
+		t.Fatalf("prompt geometry: %v", result)
+	}
+	failed, isErr, txt := c.callTool("build_part", map[string]any{
+		"strict": true, "ops": []any{map[string]any{"type": "primitive", "kind": "box", "params": map[string]any{"width": 10, "height": 10, "depth": 10, "offset": 100}}}})
+	detail, _ := failed["detail"].(map[string]any)
+	bounds, _ := detail["boundsBeforeFailure"].(map[string]any)
+	mx := floatSlice(bounds["max"])
+	if !isErr || !strings.Contains(txt, "bodyCount increased") || len(mx) != 3 || math.Abs(mx[1]-30) > 0.01 {
+		t.Fatalf("expected original bounds on strict rejection: %s", txt)
+	}
+	after := c.mustTool("inspect", map[string]any{"what": "summary"})
+	if num(after, "revision") != num(summary, "revision") {
+		t.Fatalf("revision changed: %v", after)
+	}
+
+	partial := c.mustTool("build_part", map[string]any{"strict": true, "rollbackOnError": false, "strcit": true, "ops": []any{
+		map[string]any{"type": "primitive", "params": map[string]any{"kind": "box", "width": 10, "height": 10, "depth": 10, "offset": 100}},
+		map[string]any{"type": "primitive", "params": map[string]any{"kind": "cylinder", "attach": "top", "radius": 8, "depth": 5}},
+	}})
+	ps := partial["summary"].(map[string]any)
+	if num(partial, "executed") != 1 || !containsSubstr(stringSlice(ps["warnings"]), "strcit") || num(ps, "bodyCount") != 1 || math.Abs(num(ps, "deltaVolume")-math.Pi*64*5) > 15 {
+		t.Fatalf("partial strict: %v", partial)
+	}
+}
+
+func TestMCPNestedAliasComposition(t *testing.T) {
+	hole, rep, err := decodeFeatureArgs(json.RawMessage(`{"kind":"hole","params":{"bolt_circle":{"pcd":32,"n":6,"start_angle":15,"coutn":5}}}`))
+	if err != nil || hole.BoltCircle == nil || hole.BoltCircle.Diameter != 32 || hole.BoltCircle.Count != 6 || hole.BoltCircle.StartAngleDeg != 15 || !containsSubstr(rep.Warnings, "boltCircle.unknown field") {
+		t.Fatalf("nested alias: %+v %v %v", hole.BoltCircle, rep, err)
+	}
+	sk, rep, err := decodeSketchArgs(json.RawMessage(`{"action":"add_entities","entities":[{"kind":"circle","pos":[4,5],"r":2,"raduis":3,"construction":true},{"kind":"line","pts":[{"x":0,"y":0},{"x":2,"y":2}]}]}`))
+	if err != nil || len(sk.Entities) != 2 || !bytes.Contains(sk.Entities[0], []byte(`"radius":2`)) || !bytes.Contains(sk.Entities[1], []byte(`"pts"`)) || len(rep.Warnings) != 1 || !containsSubstr(rep.Warnings, "entities[0].unknown field") {
+		t.Fatalf("sketch aliases: %s %v %v", sk.Entities, rep, err)
+	}
+	if _, err := expandRectGridPoints(&mcpRectGridSpec{NX: math.MaxInt, NY: 2, DX: 2, DY: 2}); err == nil {
+		t.Fatal("overflowing grid accepted")
+	}
+}
+
+func TestMCPGuardAgainstStaleRepair(t *testing.T) {
+	t.Setenv("OPEN_SOLID_MCP_ADDR", "127.0.0.1:0")
+	srv, stop := startMCPServer(newSolid())
+	defer stop()
+	c := newMCPTestClient(t, srv.Addr())
+	base := c.mustTool("create_primitive", map[string]any{"kind": "box", "size": 20})
+	rev := num(base, "revision")
+	id := str(base, "docId")
+	boss := c.mustTool("create_primitive", map[string]any{"kind": "cylinder", "attach": "top", "radius": 4, "depth": 5, "ifRevision": rev, "docId": id})
+	for _, tool := range []string{"workspace", "create_primitive", "create_feature", "build_part"} {
+		for _, guard := range []map[string]any{{"ifRevision": rev}, {"docId": "different"}} {
+			guard["action"] = "undo"
+			guard["ops"] = []any{map[string]any{"type": "primitive", "kind": "box", "size": 10}}
+			_, bad, msg := c.callTool(tool, guard)
+			if !bad || !strings.Contains(msg, "revision_conflict") {
+				t.Fatalf("%s stale request: %s", tool, msg)
+			}
+		}
+	}
+	undone := c.mustTool("workspace", map[string]any{"action": "undo", "docId": id, "ifRevision": boss["revision"]})
+	if num(undone, "volume") != num(base, "volume") || num(undone, "revision") <= num(boss, "revision") {
+		t.Fatalf("undo: %v", undone)
+	}
+}

@@ -2,6 +2,12 @@
 
 更新日期：2026-12-13。开发、构建、缓存和平台约定继续以 [AGENTS.md](AGENTS.md) 为准；本文件记录当前能力、实际验证和剩余问题，不将规划视为已实现功能。
 
+## 2026-12-13 Desktop MCP 小模型调用与纠错
+
+- 已实现常用字段别名、嵌套轮廓及孔阵列参数诊断、按需指南与错误示例、语义贴面、世界坐标基本体、圆角板和孔阵列。单步及整批可选严格检查，批处理失败报告此前的包围盒和成功步数。基本体、特征、批处理和撤销可核对文档及修订号。使用方法见 [MCP.md](desktop/MCP.md#小模型接入与参数纠错)。
+- 已验证 `go test -race ./...`、`bun run generate`、`bun run typecheck`、`bun test tests/render_ai_panel.test.ts`（16 项）和 macOS arm64 `bun run build`。HTTP 回归直接执行 `model_part` 三步示例，检查单实体、体积、严格回滚、部分保留和过期撤销拒绝。实测 `tools/list` 默认 11 项 8307 B，part 9 项 9834 B。应用签名和 DMG 校验通过。
+- 验收边界包括 AI 面板模块只做模拟 Provider 测试，未接入主界面，未测真实小模型成功率。几何告警依赖总体积和实体数量，无法逐孔判断命中。构建沿用暂存 OCCT，当前工具链缺少 actool，应用包保留 icns 图标。
+
 ## 2026-12-13 Phase 1/3/4 核心能力与生态建设（OSBM/OSW1/基准集、Command Registry/CLI/Python SDK、GLB/URDF/渲染/AI 面板）
 
 - 已实现 —

@@ -53,6 +53,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 	)
 
 	a := &mcpAdapter{svc: svc, srv: srv}
+	srv.SetToolListFilter(a.filterToolsByProfile)
 	a.registerTools()
 	a.registerResources()
 	a.registerPrompts()
@@ -115,6 +116,17 @@ func flattenMCPParams(raw json.RawMessage) json.RawMessage {
 	if err := json.Unmarshal(pRaw, &nested); err != nil || len(nested) == 0 {
 		return raw
 	}
+	// Preserve a second params layer inside an operation wrapper.
+	if inner, ok := nested["params"]; ok {
+		var extras map[string]json.RawMessage
+		if json.Unmarshal(inner, &extras) == nil {
+			for k, v := range extras {
+				if _, exists := nested[k]; !exists {
+					nested[k] = v
+				}
+			}
+		}
+	}
 	for k, v := range nested {
 		if _, exists := top[k]; !exists {
 			top[k] = v
@@ -152,6 +164,7 @@ func (a *mcpAdapter) registerTools() {
 				"action":     map[string]any{"enum": []string{"status", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "configure"}},
 				"docKind":    map[string]any{"enum": []string{"part", "assembly", "drawing"}},
 				"docId":      strT,
+				"ifRevision": intT,
 				"path":       strT,
 				"units":      map[string]any{"enum": []string{"mm", "cm", "m", "in"}},
 				"recoveryId": strT,
@@ -163,13 +176,14 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "Model, topology, eval, and visual snapshot queries.",
+		Description: "Model, topology, schema, eval, and visual snapshot queries.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"what"},
 			"properties": map[string]any{
-				"what":       map[string]any{"enum": []string{"summary", "snapshot", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "sketches3d", "mass", "check", "measure", "section", "hole_standards", "curves", "materials", "draft_analysis", "cut_list", "weldment_profiles"}},
+				"what":       map[string]any{"enum": []string{"summary", "snapshot", "schema", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "sketches3d", "mass", "check", "measure", "section", "hole_standards", "curves", "materials", "draft_analysis", "cut_list", "weldment_profiles"}},
+				"kind":       strT,
 				"view":       strT,
 				"id":         strT,
 				"sketchId":   strT,
@@ -199,6 +213,7 @@ func (a *mcpAdapter) registerTools() {
 				"kind":       map[string]any{"enum": []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}},
 				"op":         map[string]any{"enum": []string{"boss", "cut"}},
 				"plane":      strT,
+				"attach":     map[string]any{},
 				"faceTopoId": strT,
 				"offset":     numT,
 				"center":     vecT,
@@ -207,6 +222,7 @@ func (a *mcpAdapter) registerTools() {
 				"depth":      numT,
 				"radius":     numT,
 				"merge":      boolT,
+				"strict":     boolT,
 				"name":       strT,
 				"params":     objT,
 			},
@@ -225,6 +241,7 @@ func (a *mcpAdapter) registerTools() {
 				"op":          map[string]any{"enum": []string{"boss", "cut", "surface"}},
 				"sketchId":    strT,
 				"plane":       strT,
+				"attach":      map[string]any{},
 				"faceTopoId":  strT,
 				"offset":      numT,
 				"profile":     objT,
@@ -235,6 +252,7 @@ func (a *mcpAdapter) registerTools() {
 				"edgeTopoIds": strArr,
 				"faceTopoIds": strArr,
 				"merge":       boolT,
+				"strict":      boolT,
 				"name":        strT,
 				"params":      objT,
 			},
@@ -243,7 +261,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Description: "Atomic multi-op part batch.",
+		Description: "Atomic batch. ops: [{type:primitive|feature|sketch|ref_geom|configure|manage_feature|pmi,params:{...}}]. strict rejects empty cuts/detached merges.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -253,6 +271,7 @@ func (a *mcpAdapter) registerTools() {
 				"title":           strT,
 				"units":           map[string]any{"enum": []string{"mm", "cm", "m", "in"}},
 				"rollbackOnError": boolT,
+				"strict":          boolT,
 				"ops":             objArr,
 			},
 		},
@@ -408,6 +427,25 @@ func (a *mcpAdapter) registerResources() {
 	}, func(_ context.Context, uri string) (*mcp.ResourceContent, error) {
 		return mcp.JSONResourceContent(uri, a.compactTopology(50))
 	})
+
+	const schemaURIPrefix = "opensolid://schema/"
+	a.srv.AddResourceTemplate(mcp.ResourceTemplate{
+		URITemplate: "opensolid://schema/{kind}",
+		Name:        "kind_schema",
+		Description: "On-demand exact parameter schema and minimal JSON example for one primitive/feature/profile kind",
+		MimeType:    "application/json",
+	}, func(uri string) bool {
+		return strings.HasPrefix(uri, schemaURIPrefix) && len(uri) > len(schemaURIPrefix)
+	}, func(_ context.Context, uri string) (*mcp.ResourceContent, error) {
+		kind := strings.TrimPrefix(uri, schemaURIPrefix)
+		if kind == "index" || kind == "all" {
+			return mcp.JSONResourceContent(uri, schemaIndexPayload())
+		}
+		if s, ok := lookupKindSchema(kind); ok {
+			return mcp.JSONResourceContent(uri, s)
+		}
+		return nil, mcp.NewRPCError(mcp.ErrCodeResourceNotFound, fmt.Sprintf("unknown schema kind %q (available: %s)", kind, strings.Join(allSchemaKinds(), ", ")))
+	})
 }
 
 func (a *mcpAdapter) registerPrompts() {
@@ -421,11 +459,13 @@ func (a *mcpAdapter) registerPrompts() {
 		goal := strings.TrimSpace(args["goal"])
 		text := "Model step-by-step in openSolid (mm units, Y-up right-handed planes):\n" +
 			"- Plane 2D axes (u,v)->world & extrude normal: Front=(+X,+Y)/+Z, Top=(+X,-Z)/+Y, Right=(-Z,+Y)/+X.\n" +
-			"- Primitive box: width=plane u, height=plane v, depth=extrude along normal. Cylinder/cone/prism/tube: depth (or height)=extrude along normal.\n" +
-			"1. Prefer step-by-step incremental calls (create_primitive, create_feature, sketch) so each feature updates the live GUI and can be inspected immediately; use build_part only for small atomic batches.\n" +
-			"2. Use inline profiles (rect, circle, polygon, slot, ellipse, spline, chain + holes) on plane=front|top|right, offset planes, or existing faceTopoId.\n" +
-			"3. Discover face/edge topoIds via inspect(what=\"faces\"|\"edges\", optional featureId) or use edgeFilter/faceFilter for fillet/chamfer/shell.\n" +
-			"4. Visually check key intermediate and final states with inspect(what=\"snapshot\", view=\"iso\"|\"multi\"|\"section\") and verify with inspect(what=\"check\"|\"mass\")."
+			"- Prefer semantic attach:\"top\"|\"front\"|{\"face\":\"top\",\"featureId\":\"$last\"} (auto-flips cuts inward) or world coordinates (box: worldCenter+size3 or min+max; cylinder/tube/cone: from+to) instead of manual plane offset math.\n" +
+			"- Use box.cornerRadius for rounded plates, and hole.boltCircle / hole.rectGrid for hole patterns.\n" +
+			"- Check deltaVolume, size, and warnings after each call; if unsure of parameters, call inspect(what=\"schema\", kind=\"...\").\n" +
+			"- For complex parts, split into 2-3 small stages (base -> cuts/holes -> fillets/chamfers) instead of one huge build_part.\n" +
+			"- Visually verify at major milestones with inspect(what=\"snapshot\", view=\"multi\", width=640, height=480, quality=70) and inspect(what=\"check\").\n" +
+			"Example build_part arguments (rounded plate, boss and six through holes):\n" +
+			`{"newPart":true,"strict":true,"ops":[{"type":"primitive","params":{"kind":"box","width":100,"height":80,"depth":12,"cornerRadius":8}},{"type":"primitive","params":{"kind":"cylinder","attach":"top","radius":22,"depth":18}},{"type":"feature","params":{"kind":"hole","attach":"top","diameter":6,"boltCircle":{"diameter":66,"count":6},"through":true}}]}`
 		if goal != "" {
 			text += "\nTarget part: " + goal
 		}
@@ -458,6 +498,8 @@ type mcpMutationSummary struct {
 	FeatureCount int               `json:"featureCount,omitempty"`
 	BodyCount    int               `json:"bodyCount"`
 	Volume       float64           `json:"volume"`
+	DeltaVolume  *float64          `json:"deltaVolume,omitempty"`
+	Size         *[3]float64       `json:"size,omitempty"`
 	Bounds       *mcpBounds        `json:"bounds,omitempty"`
 	Warnings     []string          `json:"warnings,omitempty"`
 	Message      string            `json:"message,omitempty"`
@@ -578,6 +620,14 @@ func (a *mcpAdapter) mutationSummaryLocked(createdID string) mcpMutationSummary 
 			out.SurfaceCount, _ = surfaceTotals(t.partBuild)
 			out.Volume = round4(t.partBuild.Volume)
 			out.Bounds = computeBodiesBounds(t.partBuild.Bodies)
+			if out.Bounds != nil {
+				sz := [3]float64{
+					round4(out.Bounds.Max[0] - out.Bounds.Min[0]),
+					round4(out.Bounds.Max[1] - out.Bounds.Min[1]),
+					round4(out.Bounds.Max[2] - out.Bounds.Min[2]),
+				}
+				out.Size = &sz
+			}
 			out.Warnings = modelWarnings(t, t.partDoc.Measurements(t.partBuild))
 		}
 	case DocKindAssembly:

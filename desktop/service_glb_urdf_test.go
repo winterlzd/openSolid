@@ -335,7 +335,7 @@ func TestServiceGLBSendToSlicerAnd3MFStaging(t *testing.T) {
 	winFound := detectSlicersForOS("windows", "", map[string]string{
 		"ProgramFiles": `C:\Program Files`,
 	}, func(p string) bool {
-		return p == filepath.Join(`C:\Program Files`, `OrcaSlicer\orca-slicer.exe`)
+		return p == `C:\Program Files\OrcaSlicer\orca-slicer.exe`
 	}, nil)
 	if len(winFound) != 1 || winFound[0].Name != "OrcaSlicer" {
 		t.Fatalf("unexpected Windows detected slicers: %+v", winFound)

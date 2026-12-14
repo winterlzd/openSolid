@@ -21,6 +21,7 @@ type sseStream struct {
 type session struct {
 	id              string
 	protocolVersion string
+	profile         string
 	createdAt       time.Time
 	initialized     bool
 
@@ -95,6 +96,19 @@ func (s *session) getProtocolVersion() string {
 func (s *session) setProtocolVersion(v string) {
 	s.mu.Lock()
 	s.protocolVersion = v
+	s.mu.Unlock()
+}
+
+func (s *session) getProfile() string {
+	s.mu.Lock()
+	p := s.profile
+	s.mu.Unlock()
+	return p
+}
+
+func (s *session) setProfile(p string) {
+	s.mu.Lock()
+	s.profile = p
 	s.mu.Unlock()
 }
 

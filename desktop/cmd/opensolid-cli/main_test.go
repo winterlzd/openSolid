@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -528,7 +529,11 @@ func TestCLICheckHealthAndStrictExact(t *testing.T) {
 }
 
 func TestCLIBinaryExecutionSmoke(t *testing.T) {
-	binPath := filepath.Join(t.TempDir(), "opensolid-cli")
+	binName := "opensolid-cli"
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	binPath := filepath.Join(t.TempDir(), binName)
 	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build opensolid-cli failed: %v\n%s", err, string(out))

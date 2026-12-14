@@ -903,3 +903,16 @@ func TestBatchProtocolHeaderAndDeleteClosesSSE(t *testing.T) {
 	}
 }
 
+func TestResourceTemplateDiscoveryAndRead(t *testing.T) {
+	srv := newTestServer(t)
+	srv.AddResourceTemplate(ResourceTemplate{URITemplate: "opensolid://schema/{kind}", Name: "schema"}, func(uri string) bool { return strings.HasPrefix(uri, "opensolid://schema/") }, func(_ context.Context, uri string) (*ResourceContent, error) {
+		return JSONResourceContent(uri, map[string]string{"kind": strings.TrimPrefix(uri, "opensolid://schema/")})
+	})
+	base := startTestServer(t, srv)
+	for method, want := range map[string]string{"resources/templates/list": "opensolid://schema/{kind}", "resources/read": "opensolid://schema/box"} {
+		_, body := postRPC(t, base, "", map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": map[string]string{"uri": "opensolid://schema/box"}})
+		if !strings.Contains(string(body), want) || strings.Contains(string(body), `"error":`) {
+			t.Fatalf("%s: %s", method, body)
+		}
+	}
+}

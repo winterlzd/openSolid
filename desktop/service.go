@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -74,70 +75,70 @@ type DimensionInput struct {
 
 // FeatureInput describes a feature to add, edit, or preview.
 type FeatureInput struct {
-	TrimPlane        string         `json:"trimPlane,omitempty"`
-	TrimOffset       float64        `json:"trimOffset,omitempty"`
-	Sheet            *cad.SheetSpec `json:"sheet,omitempty"`
-	EditID           string         `json:"editId,omitempty"`
-	Kind             string         `json:"kind"`
-	SketchID         string         `json:"sketchId"`
-	Op               string         `json:"op"`
-	Depth            float64        `json:"depth"`
-	Depth2           float64        `json:"depth2,omitempty"`
-	Reverse          bool           `json:"reverse"`
-	Midplane         bool           `json:"midplane"`
-	Both             bool           `json:"both"`
-	Through          bool           `json:"through"`
-	EndCondition     string         `json:"endCondition,omitempty"`
-	Thin             bool           `json:"thin,omitempty"`
-	ThinType         string         `json:"thinType,omitempty"`
-	ThinThickness    float64        `json:"thinThickness,omitempty"`
-	DraftOutward     bool           `json:"draftOutward,omitempty"`
-	Angle            float64        `json:"angle"`
-	Angle2           float64        `json:"angle2,omitempty"`
-	Axis             string         `json:"axis"`
-	AxisEntityID     string         `json:"axisEntityId,omitempty"`
-	Diameter         float64        `json:"diameter"`
-	Counterbore      float64        `json:"counterbore"`
-	CounterboreDepth float64        `json:"counterboreDepth"`
-	Countersink      float64        `json:"countersink"`
-	CountersinkAngle float64        `json:"countersinkAngle"`
-	DrillPointAngle  *float64       `json:"drillPointAngle,omitempty"`
-	HoleType         string         `json:"holeType,omitempty"`
-	HoleStandard     string         `json:"holeStandard,omitempty"`
-	HoleSize         string         `json:"holeSize,omitempty"`
-	SourceFeature    string         `json:"sourceFeature"`
-	Count            int            `json:"count"`
-	Count2           int            `json:"count2,omitempty"`
-	Spacing          cad.Vec3       `json:"spacing"`
-	Spacing2         cad.Vec3       `json:"spacing2,omitempty"`
-	Distance         float64        `json:"distance"`
-	ChamferAngle     float64        `json:"chamferAngle,omitempty"`
-	ShellOutward     bool           `json:"shellOutward,omitempty"`
-	Distance2        float64        `json:"distance2,omitempty"`
-	Radius           float64        `json:"radius"`
-	Edges            []cad.EdgeRef  `json:"edges"`
-	Draft            float64        `json:"draft"`
-	Draft2           float64        `json:"draft2,omitempty"`
-	Thickness        float64        `json:"thickness"`
-	Faces            []cad.FaceRef  `json:"faces"`
-	TargetFaces      []cad.FaceRef  `json:"targetFaces,omitempty"`
-	BendRadius       float64        `json:"bendRadius,omitempty"`
-	PathSketchID     string         `json:"pathSketchId"`
-	SecondSketchID   string         `json:"secondSketchId"`
-	Ruled            bool           `json:"ruled,omitempty"`
-	ProfileSketchIDs []string       `json:"profileSketchIds,omitempty"`
-	GuideSketchIDs   []string       `json:"guideSketchIds,omitempty"`
-	TwistDeg         float64        `json:"twistDeg,omitempty"`
-	MirrorPlane      string         `json:"mirrorPlane"`
-	MirrorPlaneFace  *cad.FaceRef   `json:"mirrorPlaneFace,omitempty"`
-	Merge            bool           `json:"merge"`
-	ScaleFactor      float64        `json:"scaleFactor"`
-	AxisRef          *cad.EdgeRef   `json:"axisRef,omitempty"`
-	TangentProp      bool           `json:"tangentProp,omitempty"`
+	TrimPlane        string               `json:"trimPlane,omitempty"`
+	TrimOffset       float64              `json:"trimOffset,omitempty"`
+	Sheet            *cad.SheetSpec       `json:"sheet,omitempty"`
+	EditID           string               `json:"editId,omitempty"`
+	Kind             string               `json:"kind"`
+	SketchID         string               `json:"sketchId"`
+	Op               string               `json:"op"`
+	Depth            float64              `json:"depth"`
+	Depth2           float64              `json:"depth2,omitempty"`
+	Reverse          bool                 `json:"reverse"`
+	Midplane         bool                 `json:"midplane"`
+	Both             bool                 `json:"both"`
+	Through          bool                 `json:"through"`
+	EndCondition     string               `json:"endCondition,omitempty"`
+	Thin             bool                 `json:"thin,omitempty"`
+	ThinType         string               `json:"thinType,omitempty"`
+	ThinThickness    float64              `json:"thinThickness,omitempty"`
+	DraftOutward     bool                 `json:"draftOutward,omitempty"`
+	Angle            float64              `json:"angle"`
+	Angle2           float64              `json:"angle2,omitempty"`
+	Axis             string               `json:"axis"`
+	AxisEntityID     string               `json:"axisEntityId,omitempty"`
+	Diameter         float64              `json:"diameter"`
+	Counterbore      float64              `json:"counterbore"`
+	CounterboreDepth float64              `json:"counterboreDepth"`
+	Countersink      float64              `json:"countersink"`
+	CountersinkAngle float64              `json:"countersinkAngle"`
+	DrillPointAngle  *float64             `json:"drillPointAngle,omitempty"`
+	HoleType         string               `json:"holeType,omitempty"`
+	HoleStandard     string               `json:"holeStandard,omitempty"`
+	HoleSize         string               `json:"holeSize,omitempty"`
+	SourceFeature    string               `json:"sourceFeature"`
+	Count            int                  `json:"count"`
+	Count2           int                  `json:"count2,omitempty"`
+	Spacing          cad.Vec3             `json:"spacing"`
+	Spacing2         cad.Vec3             `json:"spacing2,omitempty"`
+	Distance         float64              `json:"distance"`
+	ChamferAngle     float64              `json:"chamferAngle,omitempty"`
+	ShellOutward     bool                 `json:"shellOutward,omitempty"`
+	Distance2        float64              `json:"distance2,omitempty"`
+	Radius           float64              `json:"radius"`
+	Edges            []cad.EdgeRef        `json:"edges"`
+	Draft            float64              `json:"draft"`
+	Draft2           float64              `json:"draft2,omitempty"`
+	Thickness        float64              `json:"thickness"`
+	Faces            []cad.FaceRef        `json:"faces"`
+	TargetFaces      []cad.FaceRef        `json:"targetFaces,omitempty"`
+	BendRadius       float64              `json:"bendRadius,omitempty"`
+	PathSketchID     string               `json:"pathSketchId"`
+	SecondSketchID   string               `json:"secondSketchId"`
+	Ruled            bool                 `json:"ruled,omitempty"`
+	ProfileSketchIDs []string             `json:"profileSketchIds,omitempty"`
+	GuideSketchIDs   []string             `json:"guideSketchIds,omitempty"`
+	TwistDeg         float64              `json:"twistDeg,omitempty"`
+	MirrorPlane      string               `json:"mirrorPlane"`
+	MirrorPlaneFace  *cad.FaceRef         `json:"mirrorPlaneFace,omitempty"`
+	Merge            bool                 `json:"merge"`
+	ScaleFactor      float64              `json:"scaleFactor"`
+	AxisRef          *cad.EdgeRef         `json:"axisRef,omitempty"`
+	TangentProp      bool                 `json:"tangentProp,omitempty"`
 	CombineOp        string               `json:"combineOp,omitempty"`
 	Weldment         *cad.WeldmentFeature `json:"weldment,omitempty"` // port-weldments
 	RefPlaneID       string               `json:"refPlaneId,omitempty"`
-	RefAxisID        string         `json:"refAxisId,omitempty"`
+	RefAxisID        string               `json:"refAxisId,omitempty"`
 	// port-part-adv: advanced part feature & body op parameters
 	PathCurveID       string   `json:"pathCurveId,omitempty"`
 	FilletType        string   `json:"filletType,omitempty"`
@@ -394,54 +395,54 @@ type MassResult struct {
 
 // Snapshot is everything the page needs to draw the whole window.
 type Snapshot struct {
-	Surfaces        []BodyView             `json:"surfaces,omitempty"`
-	Rebuild         *cad.RebuildStats      `json:"rebuild,omitempty"`
-	Design          *cad.DesignState       `json:"design,omitempty"`
-	Imported        *ImportedView          `json:"imported,omitempty"`
+	Surfaces            []BodyView                   `json:"surfaces,omitempty"`
+	Rebuild             *cad.RebuildStats            `json:"rebuild,omitempty"`
+	Design              *cad.DesignState             `json:"design,omitempty"`
+	Imported            *ImportedView                `json:"imported,omitempty"`
 	ExactAvailable      bool                         `json:"exactAvailable,omitempty"`
 	ExactReadiness      *cad.ExactReadinessSummary   `json:"exactReadiness,omitempty"`
 	FeatureCapabilities []cad.ExactFeatureCapability `json:"featureCapabilities,omitempty"`
-	Revision        int                    `json:"revision"`
-	BodyRev         int                    `json:"bodyRev"`
-	SketchRev       int                    `json:"sketchRev"`
-	BodiesOmitted   bool                   `json:"bodiesOmitted,omitempty"`
-	Title           string                 `json:"title"`
-	Path            string                 `json:"path"`
-	Units           string                 `json:"units"`
-	Dirty           bool                   `json:"dirty"`
-	CanUndo         bool                   `json:"canUndo"`
-	CanRedo         bool                   `json:"canRedo"`
-	Mode            string                 `json:"mode"`
-	SketchID        string                 `json:"sketchId"`
-	Sketch          *SketchView            `json:"sketch"`
-	Sketches        []SketchView           `json:"sketches"`
-	Features        []cad.FeatureSummary   `json:"features"`
-	FeatureDetails  []FeatureDetail        `json:"featureDetails,omitempty"`
-	Bodies          []BodyView             `json:"bodies"`
-	ModelDimensions []cad.ModelMeasurement `json:"modelDimensions,omitempty"`
-	Datums          []DatumView            `json:"datums,omitempty"`
-	RefPlanes       []RefPlaneView         `json:"refPlanes,omitempty"`
-	RefAxes         []RefAxisView          `json:"refAxes,omitempty"`
+	Revision            int                          `json:"revision"`
+	BodyRev             int                          `json:"bodyRev"`
+	SketchRev           int                          `json:"sketchRev"`
+	BodiesOmitted       bool                         `json:"bodiesOmitted,omitempty"`
+	Title               string                       `json:"title"`
+	Path                string                       `json:"path"`
+	Units               string                       `json:"units"`
+	Dirty               bool                         `json:"dirty"`
+	CanUndo             bool                         `json:"canUndo"`
+	CanRedo             bool                         `json:"canRedo"`
+	Mode                string                       `json:"mode"`
+	SketchID            string                       `json:"sketchId"`
+	Sketch              *SketchView                  `json:"sketch"`
+	Sketches            []SketchView                 `json:"sketches"`
+	Features            []cad.FeatureSummary         `json:"features"`
+	FeatureDetails      []FeatureDetail              `json:"featureDetails,omitempty"`
+	Bodies              []BodyView                   `json:"bodies"`
+	ModelDimensions     []cad.ModelMeasurement       `json:"modelDimensions,omitempty"`
+	Datums              []DatumView                  `json:"datums,omitempty"`
+	RefPlanes           []RefPlaneView               `json:"refPlanes,omitempty"`
+	RefAxes             []RefAxisView                `json:"refAxes,omitempty"`
 	// port-part-adv: 3D curves & assigned engineering materials
-	Curves3D        []Curve3DView          `json:"curves3d,omitempty"`
-	Material        *cad.MaterialSpec      `json:"material,omitempty"`
-	BodyMaterials   map[string]string      `json:"bodyMaterials,omitempty"`
-	HiddenIDs       []string               `json:"hiddenIds,omitempty"`
-	RollbackIndex   int                    `json:"rollbackIndex"`
-	RollbackAfter   string                 `json:"rollbackAfter,omitempty"`
-	Volume          float64                `json:"volume"`
-	Warnings        []string               `json:"warnings"`
-	Message         string                 `json:"message"`
-	Created         string                 `json:"created"`
-	UndoLabel       string                 `json:"undoLabel"`
-	RedoLabel       string                 `json:"redoLabel"`
-	Platform        string                 `json:"platform"`
-	DocID           string                 `json:"docId"`
-	DocType         string                 `json:"docType"` // "part" | "assembly" | "drawing"
-	Tabs            []DocTabSummary        `json:"tabs"`
-	Assembly        *AssemblyView          `json:"assembly,omitempty"`
-	Drawing         *DrawingSheetView      `json:"drawing,omitempty"`
-	Weldment        *WeldmentView          `json:"weldment,omitempty"` // port-weldments
+	Curves3D      []Curve3DView     `json:"curves3d,omitempty"`
+	Material      *cad.MaterialSpec `json:"material,omitempty"`
+	BodyMaterials map[string]string `json:"bodyMaterials,omitempty"`
+	HiddenIDs     []string          `json:"hiddenIds,omitempty"`
+	RollbackIndex int               `json:"rollbackIndex"`
+	RollbackAfter string            `json:"rollbackAfter,omitempty"`
+	Volume        float64           `json:"volume"`
+	Warnings      []string          `json:"warnings"`
+	Message       string            `json:"message"`
+	Created       string            `json:"created"`
+	UndoLabel     string            `json:"undoLabel"`
+	RedoLabel     string            `json:"redoLabel"`
+	Platform      string            `json:"platform"`
+	DocID         string            `json:"docId"`
+	DocType       string            `json:"docType"` // "part" | "assembly" | "drawing"
+	Tabs          []DocTabSummary   `json:"tabs"`
+	Assembly      *AssemblyView     `json:"assembly,omitempty"`
+	Drawing       *DrawingSheetView `json:"drawing,omitempty"`
+	Weldment      *WeldmentView     `json:"weldment,omitempty"` // port-weldments
 	// port-sketch3d: 3D Sketch & Sketch Blocks state
 	Sketch3DID   string                `json:"sketch3dId,omitempty"`
 	Sketch3D     *Sketch3DView         `json:"sketch3d,omitempty"`
@@ -1088,9 +1089,9 @@ func detectSlicersForOS(goos string, homeDir string, env map[string]string, exis
 		orca = append(orca, "/Applications/OrcaSlicer.app")
 		prusa = append(prusa, "/Applications/PrusaSlicer.app", "/Applications/Original Prusa Drivers/PrusaSlicer.app")
 		if homeDir != "" {
-			bambu = append(bambu, filepath.Join(homeDir, "Applications", "BambuStudio.app"))
-			orca = append(orca, filepath.Join(homeDir, "Applications", "OrcaSlicer.app"))
-			prusa = append(prusa, filepath.Join(homeDir, "Applications", "PrusaSlicer.app"))
+			bambu = append(bambu, path.Join(homeDir, "Applications", "BambuStudio.app"))
+			orca = append(orca, path.Join(homeDir, "Applications", "OrcaSlicer.app"))
+			prusa = append(prusa, path.Join(homeDir, "Applications", "PrusaSlicer.app"))
 		}
 		candidates = []candidate{
 			{name: "Bambu Studio", paths: bambu, bins: []string{"bambu-studio"}},
@@ -1102,8 +1103,8 @@ func detectSlicersForOS(goos string, homeDir string, env map[string]string, exis
 		joinRoots := func(rel string) []string {
 			var out []string
 			for _, r := range roots {
-				if strings.TrimSpace(r) != "" {
-					out = append(out, filepath.Join(r, rel))
+				if trimmed := strings.TrimSpace(r); trimmed != "" {
+					out = append(out, strings.TrimRight(trimmed, `\/`)+`\`+rel)
 				}
 			}
 			return out
@@ -1117,12 +1118,12 @@ func detectSlicersForOS(goos string, homeDir string, env map[string]string, exis
 		var bambu, orca, prusa []string
 		prefixes := []string{"/usr/bin", "/usr/local/bin"}
 		if homeDir != "" {
-			prefixes = append(prefixes, filepath.Join(homeDir, ".local", "bin"))
+			prefixes = append(prefixes, path.Join(homeDir, ".local", "bin"))
 		}
 		for _, p := range prefixes {
-			bambu = append(bambu, filepath.Join(p, "bambu-studio"), filepath.Join(p, "BambuStudio"))
-			orca = append(orca, filepath.Join(p, "orca-slicer"), filepath.Join(p, "OrcaSlicer"))
-			prusa = append(prusa, filepath.Join(p, "prusa-slicer"), filepath.Join(p, "PrusaSlicer"))
+			bambu = append(bambu, path.Join(p, "bambu-studio"), path.Join(p, "BambuStudio"))
+			orca = append(orca, path.Join(p, "orca-slicer"), path.Join(p, "OrcaSlicer"))
+			prusa = append(prusa, path.Join(p, "prusa-slicer"), path.Join(p, "PrusaSlicer"))
 		}
 		bambu = append(bambu, "/var/lib/flatpak/exports/bin/com.bambulab.BambuStudio")
 		orca = append(orca, "/var/lib/flatpak/exports/bin/io.github.softfever.OrcaSlicer")
@@ -1335,11 +1336,19 @@ func (s *Solid) ExportSketchDXFPath(sketchID, path string) error {
 // Undo reverts the last change on the active tab (part, assembly, or drawing).
 func (s *Solid) Undo() Snapshot {
 	s.mu.Lock()
+	if s.undoLocked() {
+		return s.unlockAndNotify(false)
+	}
+	snap := s.snapshot(false)
+	s.mu.Unlock()
+	return snap
+}
+
+// undoLocked keeps the lock so callers can capture the resulting summary.
+func (s *Solid) undoLocked() bool {
 	t := s.ws.activeTab()
 	if len(t.undo) == 0 {
-		snap := s.snapshot(false)
-		s.mu.Unlock()
-		return snap
+		return false
 	}
 	cur := t.captureFrame("")
 	top := t.undo[len(t.undo)-1]
@@ -1351,7 +1360,7 @@ func (s *Solid) Undo() Snapshot {
 	t.rev++
 	t.bodyRev++
 	t.sketchRev++
-	return s.unlockAndNotify(false)
+	return true
 }
 
 // Redo reapplies the change Undo reverted on the active tab.
@@ -4467,21 +4476,21 @@ func buildSketchView(sk *cad.Sketch, solve cad.SolveResult, consumed, visible bo
 		}
 	}
 	return SketchView{
-		Corners:        sk.Corners,
-		ID:             sk.ID,
-		Name:           sk.Name,
-		Support:        sk.Support,
-		Plane:          sk.Plane,
-		Entities:       entities,
-		Constraints:    constraints,
-		Solved:         solve.Solved,
-		Dof:            solve.DOF,
-		Status:         status,
-		Consumed:       consumed,
-		Visible:        visible,
-		ConflictingIDs: append([]string{}, solve.Conflicting...),
-		RedundantIDs:   append([]string{}, solve.Redundant...),
-		EntityStates:   entityStates,
+		Corners:             sk.Corners,
+		ID:                  sk.ID,
+		Name:                sk.Name,
+		Support:             sk.Support,
+		Plane:               sk.Plane,
+		Entities:            entities,
+		Constraints:         constraints,
+		Solved:              solve.Solved,
+		Dof:                 solve.DOF,
+		Status:              status,
+		Consumed:            consumed,
+		Visible:             visible,
+		ConflictingIDs:      append([]string{}, solve.Conflicting...),
+		RedundantIDs:        append([]string{}, solve.Redundant...),
+		EntityStates:        entityStates,
 		RegionTris:          regionTris,
 		Message:             solve.Message,
 		DynamicMirrorAxisID: sk.DynamicMirrorAxisID, // port-sketch3d

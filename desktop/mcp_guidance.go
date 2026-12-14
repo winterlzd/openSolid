@@ -1,0 +1,1064 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+	"github.com/winterlzd/openSolid/desktop/internal/mcp"
+)
+
+// Envelope keys that callers (e.g. MCPBridgeClient or batch ops) may attach
+// without triggering unknown-field warnings.
+var mcpEnvelopeIgnoreKeys = []string{
+	"params", "ifRevision", "docId", "type", "opType",
+}
+
+// High-frequency synonym aliases normalized transparently before decoding.
+var mcpPrimitiveAliases = map[string]string{
+	"pos":            "center",
+	"position":       "center",
+	"dia":            "diameter",
+	"diam":           "diameter",
+	"r":              "radius",
+	"r1":             "radius1",
+	"r2":             "radius2",
+	"d1":             "diameter1",
+	"d2":             "diameter2",
+	"outerr":         "outerRadius",
+	"outer_r":        "outerRadius",
+	"innerr":         "innerRadius",
+	"inner_r":        "innerRadius",
+	"od":             "outerDiameter",
+	"id":             "innerDiameter",
+	"wallthickness":  "wall",
+	"wall_thickness": "wall",
+	"length":         "depth",
+	"len":            "depth",
+	"filletradius":   "cornerRadius",
+	"cornerr":        "cornerRadius",
+	"world_center":   "worldCenter",
+	"worldcenter":    "worldCenter",
+	"start":          "from",
+	"end":            "to",
+	"p1":             "from",
+	"p2":             "to",
+	"attachface":     "attach",
+	"attach_face":    "attach",
+	"face":           "attach",
+}
+
+var mcpFeatureAliases = map[string]string{
+	"pos":               "center",
+	"position":          "center",
+	"dia":               "diameter",
+	"diam":              "diameter",
+	"r":                 "radius",
+	"filletradius":      "radius",
+	"fillet_radius":     "radius",
+	"chamferdistance":   "distance",
+	"chamfer_distance":  "distance",
+	"chamfersize":       "distance",
+	"chamfer_size":      "distance",
+	"dist":              "distance",
+	"hole_type":         "holeType",
+	"holetype":          "holeType",
+	"hole_size":         "size",
+	"holesize":          "size",
+	"hole_standard":     "standard",
+	"holestandard":      "standard",
+	"throughall":        "through",
+	"through_all":       "through",
+	"wallthickness":     "thickness",
+	"wall_thickness":    "thickness",
+	"shellthickness":    "thickness",
+	"shell_thickness":   "thickness",
+	"edge_filter":       "edgeFilter",
+	"face_filter":       "faceFilter",
+	"edge_topo_ids":     "edgeTopoIds",
+	"face_topo_ids":     "faceTopoIds",
+	"face_topo_id":      "faceTopoId",
+	"sketch_id":         "sketchId",
+	"source_feature":    "sourceFeature",
+	"sourcefeatureid":   "sourceFeature",
+	"source_feature_id": "sourceFeature",
+	"end_condition":     "endCondition",
+	"mirror_plane":      "mirrorPlane",
+	"neutral_plane":     "neutralPlane",
+	"bolt_circle":       "boltCircle",
+	"rect_grid":         "rectGrid",
+	"attachface":        "attach",
+	"attach_face":       "attach",
+	"length":            "depth",
+	"len":               "depth",
+}
+
+var mcpProfileAliases = map[string]string{
+	"pos":          "center",
+	"position":     "center",
+	"dia":          "diameter",
+	"diam":         "diameter",
+	"r":            "radius",
+	"cornerr":      "cornerRadius",
+	"filletradius": "cornerRadius",
+	"angle":        "angleDeg",
+	"w":            "width",
+	"h":            "height",
+	"pts":          "points",
+}
+
+var mcpSketchAliases = map[string]string{
+	"sketch_id":     "sketchId",
+	"face_topo_id":  "faceTopoId",
+	"edge_topo_id":  "edgeTopoId",
+	"entity_ids":    "entityIds",
+	"entity_id":     "entityId",
+	"dimension_id":  "dimensionId",
+	"constraint_id": "constraintId",
+	"axis_id":       "axisId",
+	"entities_3d":   "entities3d",
+	"constraint_3d": "constraint3d",
+	"fillet_radius": "radius",
+	"filletradius":  "radius",
+	"r":             "radius",
+	"dist":          "distance",
+	"attachface":    "attach",
+	"attach_face":   "attach",
+}
+
+var mcpProfileValidFields = []string{
+	"kind", "center", "width", "height", "length", "cornerRadius",
+	"x1", "y1", "x2", "y2", "a", "b", "radius", "diameter",
+	"rx", "ry", "rotation", "angleDeg", "sides", "inscribed",
+	"points", "start", "end", "cw", "closed", "holes", "segments",
+}
+
+var mcpBoltCircleValidFields = []string{"center", "diameter", "radius", "count", "startAngleDeg"}
+var mcpBoltCircleAliases = map[string]string{
+	"pos":         "center",
+	"position":    "center",
+	"dia":         "diameter",
+	"diam":        "diameter",
+	"pcd":         "diameter",
+	"bcd":         "diameter",
+	"r":           "radius",
+	"n":           "count",
+	"num":         "count",
+	"holes":       "count",
+	"angle":       "startAngleDeg",
+	"startangle":  "startAngleDeg",
+	"start_angle": "startAngleDeg",
+}
+
+var mcpRectGridValidFields = []string{"center", "dx", "dy", "nx", "ny"}
+var mcpRectGridAliases = map[string]string{
+	"pos":      "center",
+	"position": "center",
+	"spacingx": "dx",
+	"pitchx":   "dx",
+	"stepx":    "dx",
+	"spacingy": "dy",
+	"pitchy":   "dy",
+	"stepy":    "dy",
+	"countx":   "nx",
+	"cols":     "nx",
+	"columns":  "nx",
+	"county":   "ny",
+	"rows":     "ny",
+}
+
+var mcpAttachValidFields = []string{"face", "side", "direction", "featureId", "bodyIndex"}
+var mcpAttachAliases = map[string]string{
+	"target":     "face",
+	"feature_id": "featureId",
+	"body_index": "bodyIndex",
+}
+
+var mcpLoftSectionValidFields = []string{"plane", "attach", "faceTopoId", "faceIndex", "offset", "origin", "normal", "profile"}
+var mcpLoftSectionAliases = map[string]string{
+	"attachface":   "attach",
+	"attach_face":  "attach",
+	"face_topo_id": "faceTopoId",
+	"face_index":   "faceIndex",
+}
+
+// Normalize only fields present on this tool. Parent keys are already canonical,
+// so bolt_circle.pcd and boltCircle.diameter follow the same path.
+type nestedDecoder func(json.RawMessage) (json.RawMessage, mcp.DecodeReport)
+
+func objectDecoder(fields []string, aliases map[string]string, children func(map[string]json.RawMessage) ([]string, bool)) nestedDecoder {
+	return func(raw json.RawMessage) (json.RawMessage, mcp.DecodeReport) {
+		return mcp.NormalizeAndCheckObject(raw, fields, mcp.DecodeOptions{Aliases: aliases, NormalizeNested: children})
+	}
+}
+
+func arrayDecoder(item nestedDecoder) nestedDecoder {
+	return func(raw json.RawMessage) (json.RawMessage, mcp.DecodeReport) {
+		var items []json.RawMessage
+		var report mcp.DecodeReport
+		if json.Unmarshal(raw, &items) != nil {
+			return raw, report
+		}
+		changed := false
+		for i, v := range items {
+			next, rep := item(v)
+			for _, w := range rep.Warnings {
+				report.Warnings = append(report.Warnings, fmt.Sprintf("[%d].%s", i, w))
+			}
+			if !bytes.Equal(next, v) {
+				items[i] = next
+				changed = true
+			}
+		}
+		if changed {
+			if out, err := json.Marshal(items); err == nil {
+				return out, report
+			}
+		}
+		return raw, report
+	}
+}
+
+type nestedField struct {
+	key    string
+	decode nestedDecoder
+}
+
+func nestedFields(fields ...nestedField) func(map[string]json.RawMessage) ([]string, bool) {
+	return func(obj map[string]json.RawMessage) ([]string, bool) {
+		var warnings []string
+		changed := false
+		for _, f := range fields {
+			v, ok := obj[f.key]
+			if !ok {
+				continue
+			}
+			next, rep := f.decode(v)
+			for _, w := range rep.Warnings {
+				sep := "."
+				if strings.HasPrefix(w, "[") {
+					sep = ""
+				}
+				warnings = append(warnings, f.key+sep+w)
+			}
+			if !bytes.Equal(next, v) {
+				obj[f.key] = next
+				changed = true
+			}
+		}
+		return warnings, changed
+	}
+}
+
+func profileChildren(obj map[string]json.RawMessage) ([]string, bool) {
+	profiles := arrayDecoder(objectDecoder(mcpProfileValidFields, mcpProfileAliases, profileChildren))
+	return nestedFields(nestedField{"holes", profiles}, nestedField{"segments", profiles})(obj)
+}
+
+var attachField = nestedField{"attach", objectDecoder(mcpAttachValidFields, mcpAttachAliases, nil)}
+var profileDecoder = objectDecoder(mcpProfileValidFields, mcpProfileAliases, profileChildren)
+var profileField = nestedField{"profile", profileDecoder}
+var featureChildren = nestedFields(attachField, profileField,
+	nestedField{"pathProfile", profileDecoder},
+	nestedField{"holes", arrayDecoder(profileDecoder)},
+	nestedField{"profiles", arrayDecoder(objectDecoder(mcpLoftSectionValidFields, mcpLoftSectionAliases, nestedFields(attachField, profileField)))},
+	nestedField{"boltCircle", objectDecoder(mcpBoltCircleValidFields, mcpBoltCircleAliases, nil)},
+	nestedField{"rectGrid", objectDecoder(mcpRectGridValidFields, mcpRectGridAliases, nil)},
+)
+
+// Native EntityInput uses pts:[{x,y}], while inline profiles use points:[[u,v]].
+// Never rewrite native pts into profile points.
+func decodeSketchEntity(raw json.RawMessage) (json.RawMessage, mcp.DecodeReport) {
+	var probe struct {
+		Pts json.RawMessage `json:"pts"`
+	}
+	if json.Unmarshal(raw, &probe) == nil && len(probe.Pts) > 0 {
+		return mcp.NormalizeArgs[EntityInput](raw, mcp.DecodeOptions{Aliases: mcpProfileAliases})
+	}
+	return mcp.NormalizeAndCheckObject(raw, mcpProfileValidFields, mcp.DecodeOptions{Aliases: mcpProfileAliases, IgnoreKeys: []string{"construction"}, NormalizeNested: profileChildren})
+}
+
+var sketchChildren = nestedFields(attachField, nestedField{"entities", arrayDecoder(decodeSketchEntity)})
+
+func enrichDecodeError(tool, kind string, err error) error {
+	if err == nil {
+		return nil
+	}
+	hint := ""
+	if s, ok := lookupKindSchema(kind); ok {
+		hint = "Example: " + s.Example
+	} else if tool == "create_primitive" {
+		hint = `Example: {"kind":"box","plane":"top","width":80,"height":50,"depth":10}`
+	} else if tool == "sketch" {
+		hint = `Example: {"action":"begin","plane":"top"}`
+	}
+	if hint == "" {
+		return err
+	}
+	if rpcErr, ok := err.(*mcp.RPCError); ok {
+		return mcp.NewRPCError(rpcErr.Code, rpcErr.Message+"\n"+hint)
+	}
+	return mcp.InvalidParamsError("%v\n%s", err, hint)
+}
+
+func decodePrimitiveArgs(raw json.RawMessage) (mcpPrimitiveArgs, mcp.DecodeReport, error) {
+	flat := flattenMCPParams(raw)
+	kind := strings.ToLower(extractKindFromRaw(flat))
+	aliases := make(map[string]string, len(mcpPrimitiveAliases)+1)
+	for k, v := range mcpPrimitiveAliases {
+		aliases[k] = v
+	}
+	if kind == "tube" {
+		aliases["thickness"] = "wall"
+	} else {
+		aliases["thickness"] = "depth"
+	}
+	args, rep, err := mcp.DecodeArgsWithReport[mcpPrimitiveArgs](flat, mcp.DecodeOptions{
+		NormalizeNested: nestedFields(attachField),
+		Aliases:         aliases,
+		IgnoreKeys:      mcpEnvelopeIgnoreKeys,
+	})
+	if err != nil {
+		return args, rep, enrichDecodeError("create_primitive", kind, err)
+	}
+	return args, rep, nil
+}
+
+func decodeFeatureArgs(raw json.RawMessage) (mcpFeatureArgs, mcp.DecodeReport, error) {
+	flat := flattenMCPParams(raw)
+	kind := extractKindFromRaw(flat)
+	args, rep, err := mcp.DecodeArgsWithReport[mcpFeatureArgs](flat, mcp.DecodeOptions{
+		NormalizeNested: featureChildren,
+		Aliases:         mcpFeatureAliases,
+		IgnoreKeys:      mcpEnvelopeIgnoreKeys,
+	})
+	if err != nil {
+		return args, rep, enrichDecodeError("create_feature", kind, err)
+	}
+	return args, rep, nil
+}
+
+func decodeSketchArgs(raw json.RawMessage) (mcpSketchArgs, mcp.DecodeReport, error) {
+	flat := flattenMCPParams(raw)
+	args, rep, err := mcp.DecodeArgsWithReport[mcpSketchArgs](flat, mcp.DecodeOptions{
+		NormalizeNested: sketchChildren,
+		Aliases:         mcpSketchAliases,
+		IgnoreKeys:      mcpEnvelopeIgnoreKeys,
+	})
+	if err != nil {
+		return args, rep, enrichDecodeError("sketch", "sketch", err)
+	}
+	return args, rep, nil
+}
+
+// --- On-demand Schema & Just-in-Time Minimal Example Registry ---
+
+type mcpKindSchema struct {
+	Tool     string         `json:"tool"`
+	Kind     string         `json:"kind"`
+	Summary  string         `json:"summary"`
+	Required []string       `json:"required"`
+	Optional map[string]any `json:"optional,omitempty"`
+	Notes    string         `json:"notes,omitempty"`
+	Example  string         `json:"example"`
+}
+
+var mcpSchemaRegistry = map[string]mcpKindSchema{
+	// Primitives
+	"box": {
+		Tool:     "create_primitive",
+		Kind:     "box",
+		Summary:  "Rectangular solid (or rounded box via cornerRadius), plane-based or world-coordinate.",
+		Required: []string{"kind", "width+height+depth (or worldCenter+size3, or min+max)"},
+		Optional: map[string]any{
+			"op": "boss|cut", "plane": "top|front|right", "attach": "top|bottom|front|back|left|right or {face,featureId}",
+			"offset": "number", "center": "[u,v]", "cornerRadius": "number", "midplane": "bool", "merge": "bool",
+			"worldCenter": "[x,y,z]", "size3": "[dx,dy,dz]", "min": "[x1,y1,z1]", "max": "[x2,y2,z2]", "strict": "bool",
+		},
+		Notes:   "Plane mode: width=u, height=v, depth=normal. World mode: worldCenter+size3 or min+max avoids plane math.",
+		Example: `{"kind":"box","plane":"top","width":100,"height":60,"depth":12,"cornerRadius":5}`,
+	},
+	"cylinder": {
+		Tool:     "create_primitive",
+		Kind:     "cylinder",
+		Summary:  "Circular cylinder boss/cut via plane+radius+depth or 3D endpoints from..to.",
+		Required: []string{"kind", "radius|diameter", "depth|height (or from+to)"},
+		Optional: map[string]any{
+			"op": "boss|cut", "plane": "top|front|right", "attach": "top|front|...", "offset": "number",
+			"center": "[u,v]", "from": "[x1,y1,z1]", "to": "[x2,y2,z2]", "midplane": "bool", "merge": "bool", "strict": "bool",
+		},
+		Notes:   "Use attach:\"top\" to place on existing top face, or from/to in world coordinates.",
+		Example: `{"kind":"cylinder","attach":"top","radius":15,"depth":20,"merge":true}`,
+	},
+	"tube": {
+		Tool:     "create_primitive",
+		Kind:     "tube",
+		Summary:  "Hollow circular tube via outerRadius+(innerRadius|wall)+depth or from..to.",
+		Required: []string{"kind", "outerRadius|outerDiameter", "innerRadius|innerDiameter|wall", "depth|height (or from+to)"},
+		Optional: map[string]any{
+			"op": "boss|cut", "plane": "top|front|right", "attach": "top|...", "offset": "number",
+			"center": "[u,v]", "from": "[x1,y1,z1]", "to": "[x2,y2,z2]", "merge": "bool",
+		},
+		Example: `{"kind":"tube","plane":"top","outerRadius":20,"wall":4,"depth":30}`,
+	},
+	"cone": {
+		Tool:     "create_primitive",
+		Kind:     "cone",
+		Summary:  "Pointed cone or frustum via radius1/radius2 + height (or from..to).",
+		Required: []string{"kind", "radius1|radius", "height|depth (or from+to)"},
+		Optional: map[string]any{
+			"radius2": "number (0 for pointed)", "diameter1": "number", "diameter2": "number",
+			"plane": "top|front|right", "attach": "top|...", "from": "[x1,y1,z1]", "to": "[x2,y2,z2]", "merge": "bool",
+		},
+		Example: `{"kind":"cone","plane":"top","radius1":20,"radius2":8,"height":25}`,
+	},
+	"sphere": {
+		Tool:     "create_primitive",
+		Kind:     "sphere",
+		Summary:  "Solid sphere via radius|diameter and optional worldCenter or plane+center.",
+		Required: []string{"kind", "radius|diameter"},
+		Optional: map[string]any{"op": "boss|cut", "worldCenter": "[x,y,z]", "plane": "top|front|right", "center": "[u,v]", "merge": "bool"},
+		Example:  `{"kind":"sphere","worldCenter":[0,15,0],"radius":15}`,
+	},
+	"prism": {
+		Tool:     "create_primitive",
+		Kind:     "prism",
+		Summary:  "Regular N-sided polygonal prism (hex/oct/etc.).",
+		Required: []string{"kind", "radius|diameter", "depth|height (or from+to)"},
+		Optional: map[string]any{"sides": "int (3..40, default 6)", "inscribed": "bool", "plane": "top|front|right", "attach": "top|...", "from": "[x1,y1,z1]", "to": "[x2,y2,z2]"},
+		Example:  `{"kind":"prism","plane":"top","radius":15,"sides":6,"depth":10}`,
+	},
+
+	// Features
+	"extrude": {
+		Tool:     "create_feature",
+		Kind:     "extrude",
+		Summary:  "Extrude boss or cut from sketchId or inline profile.",
+		Required: []string{"kind", "sketchId|profile", "depth (or through:true)"},
+		Optional: map[string]any{
+			"op": "boss|cut", "plane": "top|front|right", "attach": "top|front|...", "faceTopoId": "string",
+			"offset": "number", "midplane": "bool", "both": "bool", "depth2": "number", "through": "bool",
+			"reverse": "bool", "draft": "deg", "thin": "bool", "thinThickness": "number", "holes": "profile[]", "merge": "bool", "strict": "bool",
+		},
+		Notes:   "profile kinds: rect, circle, polygon, slot, ellipse, polyline, spline, chain. attach auto-flips op=cut inward.",
+		Example: `{"kind":"extrude","op":"cut","attach":"top","profile":{"kind":"slot","width":12,"length":36},"through":true}`,
+	},
+	"revolve": {
+		Tool:     "create_feature",
+		Kind:     "revolve",
+		Summary:  "Revolve closed 2D profile around sketch axis (x|y) or centerline.",
+		Required: []string{"kind", "sketchId|profile"},
+		Optional: map[string]any{"op": "boss|cut", "plane": "front|right|top", "axis": "x|y", "angle": "deg (default 360)", "axisEntityId": "string", "merge": "bool"},
+		Notes:    "Profile must lie on one side of axis (e.g. x>=0 when axis=\"y\").",
+		Example:  `{"kind":"revolve","plane":"front","axis":"y","angle":360,"profile":{"kind":"polyline","points":[[5,0],[20,0],[20,10],[12,10],[12,25],[5,25]],"closed":true}}`,
+	},
+	"hole": {
+		Tool:     "create_feature",
+		Kind:     "hole",
+		Summary:  "Standard or custom drilled/counterbore/countersink/tapped holes.",
+		Required: []string{"kind", "diameter (or standard+size)"},
+		Optional: map[string]any{
+			"plane": "top|front|right", "attach": "top|front|...", "faceTopoId": "string", "offset": "number",
+			"points": "[[u,v],...]", "boltCircle": "{center,diameter,count,startAngleDeg}", "rectGrid": "{center,dx,dy,nx,ny}",
+			"standard": "ISO|ANSI", "size": "M6|M8|...", "holeType": "hole|counterbore|countersink|tap",
+			"depth": "number", "through": "bool", "counterbore": "dia", "counterboreDepth": "depth", "countersink": "dia", "strict": "bool",
+		},
+		Notes:   "Use boltCircle or rectGrid instead of manually computing trig/grid coordinates.",
+		Example: `{"kind":"hole","attach":"top","standard":"ISO","size":"M6","holeType":"counterbore","boltCircle":{"diameter":60,"count":6},"through":true}`,
+	},
+	"fillet": {
+		Tool:     "create_feature",
+		Kind:     "fillet",
+		Summary:  "Round solid edges by radius.",
+		Required: []string{"kind", "radius", "edgeFilter|edgeTopoIds"},
+		Optional: map[string]any{
+			"edgeFilter":  "all|convex|concave|top|bottom|front|back|left|right|vertical",
+			"edgeTopoIds": "string[]", "tangentProp": "bool", "bodyIndex": "int",
+			"filletType": "constant|variable|full_round", "faceTopoIds": "3 faces for full_round",
+		},
+		Example: `{"kind":"fillet","radius":2,"edgeFilter":"top"}`,
+	},
+	"chamfer": {
+		Tool:     "create_feature",
+		Kind:     "chamfer",
+		Summary:  "Bevel solid edges by distance.",
+		Required: []string{"kind", "distance", "edgeFilter|edgeTopoIds"},
+		Optional: map[string]any{
+			"edgeFilter":  "all|convex|concave|top|bottom|front|back|left|right|vertical",
+			"edgeTopoIds": "string[]", "distance2": "number", "chamferAngle": "deg", "bodyIndex": "int",
+		},
+		Example: `{"kind":"chamfer","distance":1.5,"edgeFilter":"top"}`,
+	},
+	"shell": {
+		Tool:     "create_feature",
+		Kind:     "shell",
+		Summary:  "Hollow out solid with wall thickness, optionally removing selected faces.",
+		Required: []string{"kind", "thickness"},
+		Optional: map[string]any{"faceFilter": "top|bottom|front|back|left|right|side", "faceTopoIds": "string[]", "shellOutward": "bool", "bodyIndex": "int"},
+		Example:  `{"kind":"shell","thickness":3,"faceFilter":"top"}`,
+	},
+	"draft": {
+		Tool:     "create_feature",
+		Kind:     "draft",
+		Summary:  "Apply draft angle to faces relative to neutralPlane.",
+		Required: []string{"kind", "draft|angle", "faceFilter|faceTopoIds"},
+		Optional: map[string]any{"neutralPlane": "top|front|right", "faceFilter": "side|front|back|left|right"},
+		Example:  `{"kind":"draft","draft":5,"neutralPlane":"top","faceFilter":"side"}`,
+	},
+	"sweep": {
+		Tool:     "create_feature",
+		Kind:     "sweep",
+		Summary:  "Sweep 2D profile along a path curve/sketch/pathProfile.",
+		Required: []string{"kind", "profile|sketchId", "pathProfile|pathSketchId|pathCurveId"},
+		Optional: map[string]any{"op": "boss|cut", "plane": "top|front|right", "pathPlane": "front|right|top", "twistDeg": "number", "merge": "bool"},
+		Example:  `{"kind":"sweep","plane":"top","profile":{"kind":"circle","radius":4},"pathPlane":"front","pathProfile":{"kind":"polyline","points":[[0,0],[0,20],[20,30]],"closed":false}}`,
+	},
+	"pipe": {
+		Tool:     "create_feature",
+		Kind:     "pipe",
+		Summary:  "Circular tube/rod swept along pathProfile or pathSketchId.",
+		Required: []string{"kind", "radius", "pathProfile|pathSketchId"},
+		Optional: map[string]any{"op": "boss|cut", "thickness": "wall (optional hollow)", "pathPlane": "front|top|right", "pathOffset": "number"},
+		Example:  `{"kind":"pipe","radius":6,"thickness":1.5,"pathPlane":"front","pathProfile":{"kind":"polyline","points":[[0,0],[0,30],[30,30]],"closed":false}}`,
+	},
+	"loft": {
+		Tool:     "create_feature",
+		Kind:     "loft",
+		Summary:  "Blend solid between 2+ cross-section profiles.",
+		Required: []string{"kind", "profiles (len>=2) or profileSketchIds"},
+		Optional: map[string]any{"op": "boss|cut", "ruled": "bool", "guideSketchIds": "string[]", "merge": "bool"},
+		Example:  `{"kind":"loft","profiles":[{"plane":"top","offset":0,"profile":{"kind":"rect","width":40,"height":40}},{"plane":"top","offset":30,"profile":{"kind":"circle","radius":12}}]}`,
+	},
+	"boundary": {
+		Tool:     "create_feature",
+		Kind:     "boundary",
+		Summary:  "Boundary boss/cut across 2+ section profiles.",
+		Required: []string{"kind", "profiles|profileSketchIds"},
+		Optional: map[string]any{"op": "boss|cut", "guideSketchIds": "string[]", "merge": "bool"},
+		Example:  `{"kind":"boundary","profiles":[{"plane":"top","offset":0,"profile":{"kind":"circle","radius":20}},{"plane":"top","offset":25,"profile":{"kind":"circle","radius":10}}]}`,
+	},
+	"rib": {
+		Tool:     "create_feature",
+		Kind:     "rib",
+		Summary:  "Structural rib extruded from an open sketch line/profile.",
+		Required: []string{"kind", "thickness", "profile|sketchId"},
+		Optional: map[string]any{"plane": "front|right|top", "offset": "number", "reverse": "bool"},
+		Example:  `{"kind":"rib","plane":"front","thickness":5,"profile":{"kind":"line","a":[-20,10],"b":[20,30]}}`,
+	},
+	"pattern": {
+		Tool:     "create_feature",
+		Kind:     "pattern",
+		Summary:  "Linear pattern of sourceFeature.",
+		Required: []string{"kind", "sourceFeature", "count", "spacing"},
+		Optional: map[string]any{"count2": "int", "spacing2": "[dx,dy,dz]"},
+		Example:  `{"kind":"pattern","sourceFeature":"f2","count":3,"spacing":[25,0,0]}`,
+	},
+	"circularPattern": {
+		Tool:     "create_feature",
+		Kind:     "circularPattern",
+		Summary:  "Circular pattern of sourceFeature around axis.",
+		Required: []string{"kind", "sourceFeature", "count"},
+		Optional: map[string]any{"angle": "deg (default 360)", "axis": "x|y|z", "axisOrigin": "[x,y,z]", "axisDir": "[dx,dy,dz]", "equalSpacing": "bool"},
+		Example:  `{"kind":"circularPattern","sourceFeature":"f2","count":6,"axis":"y","angle":360}`,
+	},
+	"mirror": {
+		Tool:     "create_feature",
+		Kind:     "mirror",
+		Summary:  "Mirror solid/feature across a standard plane or planar face.",
+		Required: []string{"kind", "mirrorPlane|faceTopoId"},
+		Optional: map[string]any{"sourceFeature": "featureId", "merge": "bool"},
+		Example:  `{"kind":"mirror","mirrorPlane":"right","merge":true}`,
+	},
+	"scale": {
+		Tool:     "create_feature",
+		Kind:     "scale",
+		Summary:  "Uniform or non-uniform scale of active solid.",
+		Required: []string{"kind", "scaleFactor (or scaleX+scaleY+scaleZ)"},
+		Example:  `{"kind":"scale","scaleFactor":1.2}`,
+	},
+	"combine": {
+		Tool:     "create_feature",
+		Kind:     "combine",
+		Summary:  "Boolean combine (add|subtract|common) across multiple bodies.",
+		Required: []string{"kind", "combineOp"},
+		Optional: map[string]any{"bodyIndices": "int[]"},
+		Example:  `{"kind":"combine","combineOp":"add"}`,
+	},
+	"sheet": {
+		Tool:     "create_feature",
+		Kind:     "sheet",
+		Summary:  "Sheet metal base flange with bends and flat-pattern support.",
+		Required: []string{"kind", "sheet"},
+		Example:  `{"kind":"sheet","sheet":{"width":80,"height":50,"thickness":2,"bendRadius":2}}`,
+	},
+	"sketch": {
+		Tool:     "sketch",
+		Kind:     "sketch",
+		Summary:  "Interactive 2D/3D sketch creation and editing.",
+		Required: []string{"action"},
+		Optional: map[string]any{"plane": "top|front|right", "attach": "top|...", "faceTopoId": "string", "sketchId": "string", "entities": "object[]"},
+		Example:  `{"action":"begin","plane":"top"}`,
+	},
+	// Inline profiles
+	"rect": {
+		Tool:     "profile",
+		Kind:     "rect",
+		Summary:  "2D rectangle profile (optionally rounded via cornerRadius).",
+		Required: []string{"kind", "width+height (or a+b or x1,y1,x2,y2)"},
+		Optional: map[string]any{"center": "[u,v]", "cornerRadius": "number", "holes": "profile[]"},
+		Example:  `{"kind":"rect","center":[0,0],"width":60,"height":40,"cornerRadius":4}`,
+	},
+	"circle": {
+		Tool:     "profile",
+		Kind:     "circle",
+		Summary:  "2D circle profile.",
+		Required: []string{"kind", "radius|diameter"},
+		Optional: map[string]any{"center": "[u,v]", "holes": "profile[]"},
+		Example:  `{"kind":"circle","center":[0,0],"radius":15}`,
+	},
+	"slot": {
+		Tool:     "profile",
+		Kind:     "slot",
+		Summary:  "2D straight stadium slot profile.",
+		Required: []string{"kind", "width", "length (or a+b)"},
+		Optional: map[string]any{"center": "[u,v]", "angleDeg": "number"},
+		Example:  `{"kind":"slot","center":[0,0],"width":10,"length":32,"angleDeg":0}`,
+	},
+	"polygon": {
+		Tool:     "profile",
+		Kind:     "polygon",
+		Summary:  "2D regular polygon profile (3..40 sides).",
+		Required: []string{"kind", "radius|diameter"},
+		Optional: map[string]any{"center": "[u,v]", "sides": "int (default 6)", "inscribed": "bool"},
+		Example:  `{"kind":"polygon","center":[0,0],"radius":15,"sides":6}`,
+	},
+	"ellipse": {
+		Tool:     "profile",
+		Kind:     "ellipse",
+		Summary:  "2D ellipse profile.",
+		Required: []string{"kind", "rx+ry (or width+height)"},
+		Optional: map[string]any{"center": "[u,v]", "angleDeg": "number"},
+		Example:  `{"kind":"ellipse","center":[0,0],"rx":25,"ry":12}`,
+	},
+	"polyline": {
+		Tool:     "profile",
+		Kind:     "polyline",
+		Summary:  "2D polyline/polygon from vertex list.",
+		Required: []string{"kind", "points"},
+		Optional: map[string]any{"closed": "bool (default true if >=3 pts)"},
+		Example:  `{"kind":"polyline","points":[[0,0],[40,0],[40,20],[15,20],[15,40],[0,40]],"closed":true}`,
+	},
+	"spline": {
+		Tool:     "profile",
+		Kind:     "spline",
+		Summary:  "2D smooth spline through points.",
+		Required: []string{"kind", "points"},
+		Optional: map[string]any{"closed": "bool"},
+		Example:  `{"kind":"spline","points":[[0,0],[15,10],[30,0],[15,-10]],"closed":true}`,
+	},
+	"chain": {
+		Tool:     "profile",
+		Kind:     "chain",
+		Summary:  "Closed contour composed of connected line/arc/polyline/spline segments.",
+		Required: []string{"kind", "segments (len>=2)"},
+		Optional: map[string]any{"holes": "profile[]"},
+		Example:  `{"kind":"chain","segments":[{"kind":"line","a":[0,0],"b":[30,0]},{"kind":"line","a":[30,0],"b":[30,20]},{"kind":"line","a":[30,20],"b":[0,20]},{"kind":"line","a":[0,20],"b":[0,0]}]}`,
+	},
+}
+
+func lookupKindSchema(kind string) (mcpKindSchema, bool) {
+	k := strings.TrimSpace(kind)
+	if k == "" {
+		return mcpKindSchema{}, false
+	}
+	if s, ok := mcpSchemaRegistry[k]; ok {
+		return s, true
+	}
+	kl := strings.ToLower(k)
+	if s, ok := mcpSchemaRegistry[kl]; ok {
+		return s, true
+	}
+	for key, s := range mcpSchemaRegistry {
+		if strings.ToLower(key) == kl {
+			return s, true
+		}
+	}
+	return mcpKindSchema{}, false
+}
+
+func schemaIndexPayload() map[string]any {
+	prims := []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}
+	feats := []string{
+		"extrude", "revolve", "hole", "fillet", "chamfer", "shell", "draft",
+		"sweep", "pipe", "loft", "boundary", "rib", "pattern", "circularPattern",
+		"mirror", "scale", "combine", "sheet",
+	}
+	profs := []string{"rect", "circle", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}
+	return map[string]any{
+		"usage":      "Call inspect(what=\"schema\", kind=\"<name>\") or read resource opensolid://schema/<name>.",
+		"primitives": prims,
+		"features":   feats,
+		"profiles":   profs,
+		"helpers": map[string]string{
+			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,
+			"worldBox":   `{"kind":"box","worldCenter":[0,6,0],"size3":[100,12,60]} or {"kind":"box","min":[-50,0,-30],"max":[50,12,30]}`,
+			"worldCyl":   `{"kind":"cylinder","from":[0,0,0],"to":[0,30,0],"radius":10}`,
+			"boltCircle": `{"center":[0,0],"diameter":60,"count":6,"startAngleDeg":0}`,
+			"rectGrid":   `{"center":[0,0],"dx":70,"dy":50,"nx":2,"ny":2}`,
+		},
+	}
+}
+
+// appendDecodeWarningsToError appends unknown-field decode diagnostics to an
+// error message so typos that caused a missing-field or validation failure are
+// never silently dropped.
+func appendDecodeWarningsToError(msg string, warns []string) string {
+	if len(warns) == 0 {
+		return msg
+	}
+	return msg + "\nWarnings: " + strings.Join(warns, "; ")
+}
+
+func sketchActionExample(action string) string {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "add_entities":
+		return `{"action":"add_entities","entities":[{"kind":"rect","width":60,"height":40}]}`
+	case "add_relation":
+		return `{"action":"add_relation","relation":{"kind":"horizontal","refs":["e1"]}}`
+	case "add_dimension":
+		return `{"action":"add_dimension","dimension":{"kind":"distance","refs":["e1"],"value":50}}`
+	case "update_dimension":
+		return `{"action":"update_dimension","dimensionId":"c1","value":60}`
+	case "fillet":
+		return `{"action":"fillet","idA":"e1","idB":"e2","radius":5}`
+	case "chamfer":
+		return `{"action":"chamfer","idA":"e1","idB":"e2","d1":3}`
+	case "offset":
+		return `{"action":"offset","entityIds":["e1"],"distance":5}`
+	case "mirror":
+		return `{"action":"mirror","entityIds":["e1"],"axisId":"e2","copy":true}`
+	case "trim":
+		return `{"action":"trim","trail":[[10,0],[10,5]]}`
+	case "pattern":
+		return `{"action":"pattern","entityIds":["e1"],"dir1":[1,0],"count1":3,"spacing1":20}`
+	case "edit", "delete", "check_profile", "reattach":
+		return fmt.Sprintf(`{"action":"%s","sketchId":"sk1"}`, strings.ToLower(strings.TrimSpace(action)))
+	case "begin_3d", "finish_3d", "cancel_3d":
+		return fmt.Sprintf(`{"action":"%s"}`, strings.ToLower(strings.TrimSpace(action)))
+	case "edit_3d", "delete_3d":
+		return fmt.Sprintf(`{"action":"%s","sketchId":"sk3d_1"}`, strings.ToLower(strings.TrimSpace(action)))
+	case "add_entities_3d":
+		return `{"action":"add_entities_3d","entities3d":[{"kind":"3d_line","pts":[{"x":0,"y":0,"z":0},{"x":20,"y":0,"z":0}]}]}`
+	case "add_constraint_3d":
+		return `{"action":"add_constraint_3d","constraint3d":{"kind":"along_x","entityIds":["e1"]}}`
+	case "update_dimension_3d":
+		return `{"action":"update_dimension_3d","dimensionId":"c1","value":25}`
+	case "delete_constraint_3d":
+		return `{"action":"delete_constraint_3d","constraintId":"c1"}`
+	default:
+		return `{"action":"begin","plane":"top"}`
+	}
+}
+
+// formatGuidanceErrorLocked enriches a modeling validation or topology error
+// with a compact just-in-time minimal valid JSON example and live candidate
+// topology hints (zero overhead on successful calls).
+func formatGuidanceErrorLocked(t *docTab, tool, kind string, err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	var hints []string
+
+	lower := strings.ToLower(msg)
+	if t != nil && t.partBuild != nil {
+		if strings.Contains(lower, "edge") && (strings.Contains(lower, "no edges") || strings.Contains(lower, "not found")) {
+			hints = append(hints, "Valid edgeFilter: all|convex|concave|top|bottom|front|back|left|right|vertical.")
+			if ids := sampleEdgeTopoIDs(t.partBuild, 4); len(ids) > 0 {
+				hints = append(hints, "Sample edgeTopoIds: "+strings.Join(ids, ", "))
+			}
+		} else if strings.Contains(lower, "face") && (strings.Contains(lower, "no faces") || strings.Contains(lower, "not found") || strings.Contains(lower, "attach")) {
+			hints = append(hints, "Valid faceFilter/attach: top|bottom|front|back|left|right|side.")
+			if ids := samplePlanarFaceTopoIDs(t.partBuild, 4); len(ids) > 0 {
+				hints = append(hints, "Sample faceTopoIds: "+strings.Join(ids, ", "))
+			}
+		}
+		if strings.Contains(lower, "does not intersect") || strings.Contains(lower, "does not touch") || strings.Contains(lower, "removed 0 volume") || strings.Contains(msg, "未切到实体") {
+			if b := computeBodiesBounds(t.partBuild.Bodies); b != nil {
+				hints = append(hints, fmt.Sprintf("Current bounds: min=%v max=%v", b.Min, b.Max))
+			}
+		}
+	}
+
+	if tool == "sketch" {
+		hints = append(hints, "Example: "+sketchActionExample(kind))
+	} else if s, ok := lookupKindSchema(kind); ok {
+		hints = append(hints, "Example: "+s.Example)
+	} else if tool == "create_primitive" {
+		hints = append(hints, `Example: {"kind":"box","plane":"top","width":80,"height":50,"depth":10}`)
+	} else if tool == "create_feature" {
+		hints = append(hints, `Tip: call inspect(what="schema", kind="<feature>") for exact parameters.`)
+	}
+
+	if len(hints) == 0 {
+		return msg
+	}
+	return msg + "\n" + strings.Join(hints, "\n")
+}
+
+func sampleEdgeTopoIDs(build *cad.BuildResult, maxCount int) []string {
+	if build == nil || maxCount <= 0 {
+		return nil
+	}
+	var out []string
+	for _, tess := range build.BodyTess {
+		if tess == nil {
+			continue
+		}
+		for _, eg := range tess.EdgeGroups {
+			if eg.ID == "" {
+				continue
+			}
+			out = append(out, string(eg.ID))
+			if len(out) >= maxCount {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+func samplePlanarFaceTopoIDs(build *cad.BuildResult, maxCount int) []string {
+	if build == nil || maxCount <= 0 {
+		return nil
+	}
+	var out []string
+	for _, tess := range build.BodyTess {
+		if tess == nil {
+			continue
+		}
+		for _, fg := range tess.FaceGroups {
+			if fg.ID == "" || !fg.Planar {
+				continue
+			}
+			out = append(out, string(fg.ID))
+			if len(out) >= maxCount {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+// --- Geometric Self-Check Guard Helpers ---
+
+type partMutationBaseline struct {
+	volume    float64
+	bodyCount int
+}
+
+func capturePartBaselineLocked(t *docTab) partMutationBaseline {
+	if t == nil || t.partBuild == nil {
+		return partMutationBaseline{}
+	}
+	return partMutationBaseline{
+		volume:    t.partBuild.Volume,
+		bodyCount: len(t.partBuild.Bodies),
+	}
+}
+
+// evaluateGeometricGuard compares pre/post build metrics and returns
+// high-SNR anomaly warnings (empty cut, detached merge body) plus deltaVolume.
+func evaluateGeometricGuard(base partMutationBaseline, after *cad.BuildResult, op string, merge bool) (deltaVol float64, anomalies []string) {
+	afterVol := 0.0
+	afterBodies := 0
+	if after != nil {
+		afterVol = after.Volume
+		afterBodies = len(after.Bodies)
+	}
+	deltaVol = round4(afterVol - base.volume)
+
+	if op == "cut" && base.bodyCount > 0 && absFloat(afterVol-base.volume) < 1e-4 {
+		anomalies = append(anomalies, "cut removed 0 volume: profile does not intersect solid")
+	}
+	if op == "boss" && merge && base.bodyCount > 0 && afterBodies > base.bodyCount {
+		anomalies = append(anomalies, fmt.Sprintf("merge=true but bodyCount increased (%d->%d): new geometry does not touch existing solid", base.bodyCount, afterBodies))
+	}
+	return deltaVol, anomalies
+}
+
+func absFloat(v float64) float64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// --- URL ?profile=... Tool Filtering & Enriched Core Schemas ---
+
+func (a *mcpAdapter) filterToolsByProfile(ctx context.Context, tools []mcp.Tool) []mcp.Tool {
+	profile := mcp.ToolProfileFromContext(ctx)
+	if profile == "" || profile == "full" || profile == "all" {
+		return tools
+	}
+
+	var allowed map[string]bool
+	enrichPart := false
+	switch profile {
+	case "part":
+		allowed = map[string]bool{
+			"workspace": true, "inspect": true, "create_primitive": true,
+			"create_feature": true, "build_part": true, "manage_feature": true,
+			"ref_geom": true, "sketch": true, "export": true,
+		}
+		enrichPart = true
+	case "part_lite", "basic", "compact":
+		allowed = map[string]bool{
+			"workspace": true, "inspect": true, "create_primitive": true,
+			"create_feature": true, "build_part": true, "manage_feature": true,
+		}
+		enrichPart = true
+	case "assembly":
+		allowed = map[string]bool{
+			"workspace": true, "inspect": true, "create_primitive": true,
+			"create_feature": true, "build_part": true, "manage_feature": true,
+			"ref_geom": true, "sketch": true, "export": true, "assembly": true,
+		}
+	case "drawing":
+		allowed = map[string]bool{
+			"workspace": true, "inspect": true, "create_primitive": true,
+			"create_feature": true, "build_part": true, "manage_feature": true,
+			"ref_geom": true, "sketch": true, "export": true, "drawing": true,
+		}
+	default:
+		return tools
+	}
+
+	enriched := make([]mcp.Tool, 0, len(tools))
+	for _, t := range tools {
+		if !allowed[t.Name] {
+			continue
+		}
+		if enrichPart {
+			t = enrichToolForPartProfile(t)
+		}
+		enriched = append(enriched, t)
+	}
+	return enriched
+}
+
+func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
+	strDesc := func(d string) map[string]any { return map[string]any{"type": "string", "description": d} }
+	numDesc := func(d string) map[string]any { return map[string]any{"type": "number", "description": d} }
+	boolDesc := func(d string) map[string]any { return map[string]any{"type": "boolean", "description": d} }
+	vecDesc := func(d string) map[string]any {
+		return map[string]any{"type": "array", "items": map[string]any{"type": "number"}, "description": d}
+	}
+	objDesc := func(d string) map[string]any { return map[string]any{"type": "object", "description": d} }
+
+	switch t.Name {
+	case "create_primitive":
+		t.Description = "3D solid primitive (boss/cut). Supports plane+center, attach:\"top\"|\"front\", or world coords (worldCenter+size3, min+max, from+to)."
+		t.InputSchema = map[string]any{
+			"type":     "object",
+			"required": []string{"kind"},
+			"properties": map[string]any{
+				"kind":         map[string]any{"type": "string", "enum": []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}},
+				"op":           map[string]any{"type": "string", "enum": []string{"boss", "cut"}, "description": "boss adds, cut removes (auto-flips inward on attach)"},
+				"plane":        strDesc("top|front|right"),
+				"attach":       map[string]any{"description": `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face","featureId"}`},
+				"faceTopoId":   strDesc("Planar face topoId"),
+				"offset":       numDesc("Normal offset (mm)"),
+				"center":       vecDesc("2D [u,v]"),
+				"worldCenter":  vecDesc("3D [x,y,z] box/sphere center"),
+				"size3":        vecDesc("3D [dx,dy,dz] box size"),
+				"min":          vecDesc("3D box min [x1,y1,z1]"),
+				"max":          vecDesc("3D box max [x2,y2,z2]"),
+				"from":         vecDesc("3D start [x1,y1,z1]"),
+				"to":           vecDesc("3D end [x2,y2,z2]"),
+				"width":        numDesc("Box u-width"),
+				"height":       numDesc("Box v-height / cone height"),
+				"depth":        numDesc("Extrude depth"),
+				"cornerRadius": numDesc("Box rounded corner radius"),
+				"radius":       numDesc("Radius"),
+				"diameter":     numDesc("Diameter"),
+				"outerRadius":  numDesc("Tube outer R"),
+				"innerRadius":  numDesc("Tube inner R"),
+				"wall":         numDesc("Tube wall"),
+				"sides":        map[string]any{"type": "integer", "description": "Prism sides (3..40)"},
+				"midplane":     boolDesc("Symmetric extrude"),
+				"merge":        boolDesc("Merge with solid"),
+				"strict":       boolDesc("Error on empty cut / detached body"),
+				"name":         strDesc("Feature name"),
+			},
+		}
+	case "create_feature":
+		t.Description = "Parametric feature (extrude/revolve/hole/fillet/chamfer/shell/loft/sweep/pattern/mirror). Use inspect(what=schema,kind=...) for details."
+		t.InputSchema = map[string]any{
+			"type":     "object",
+			"required": []string{"kind"},
+			"properties": map[string]any{
+				"kind":        map[string]any{"type": "string", "enum": []string{"extrude", "revolve", "sweep", "pipe", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "thicken", "structuralMember", "weldmentTrim", "endCap", "gusset"}},
+				"op":          map[string]any{"type": "string", "enum": []string{"boss", "cut", "surface"}},
+				"plane":       strDesc("top|front|right"),
+				"attach":      map[string]any{"description": `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face","featureId"}`},
+				"faceTopoId":  strDesc("Face topoId"),
+				"offset":      numDesc("Plane offset"),
+				"sketchId":    strDesc("Sketch ID"),
+				"profile":     objDesc("2D profile {kind:rect|circle|slot|polygon|ellipse|polyline|spline|chain,...}"),
+				"profiles":    map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "Loft sections"},
+				"depth":       numDesc("Extrude/hole depth"),
+				"through":     boolDesc("Through-all cut/hole"),
+				"diameter":    numDesc("Hole diameter"),
+				"standard":    strDesc("ISO|ANSI"),
+				"size":        strDesc("Hole size e.g. M6"),
+				"holeType":    map[string]any{"type": "string", "enum": []string{"hole", "counterbore", "countersink", "tap"}},
+				"center":      vecDesc("2D [u,v] hole/profile center"),
+				"points":      map[string]any{"type": "array", "items": map[string]any{"type": "array", "items": map[string]any{"type": "number"}}, "description": "2D [[u,v],...]"},
+				"boltCircle":  objDesc("{center,diameter,count,startAngleDeg}"),
+				"rectGrid":    objDesc("{center,dx,dy,nx,ny}"),
+				"radius":      numDesc("Fillet/pipe R"),
+				"distance":    numDesc("Chamfer dist"),
+				"thickness":   numDesc("Shell/rib wall"),
+				"edgeFilter":  map[string]any{"type": "string", "enum": []string{"all", "convex", "concave", "top", "bottom", "front", "back", "left", "right", "vertical"}},
+				"faceFilter":  map[string]any{"type": "string", "enum": []string{"top", "bottom", "front", "back", "left", "right", "side"}},
+				"edgeTopoIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"faceTopoIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"axis":        strDesc("x|y|z"),
+				"angle":       numDesc("Angle deg"),
+				"merge":       boolDesc("Merge solid"),
+				"strict":      boolDesc("Error on empty cut / detached body"),
+				"name":        strDesc("Name"),
+				"params":      objDesc("Extra options"),
+			},
+		}
+	case "inspect":
+		t.Description = "Query summary, visual snapshot, faces/edges, mass/check, or exact parameter schema (what=schema, kind=...)."
+		if props, ok := t.InputSchema["properties"].(map[string]any); ok {
+			cp := make(map[string]any, len(props)+1)
+			for k, v := range props {
+				cp[k] = v
+			}
+			cp["kind"] = strDesc("Feature/primitive/profile name for what=schema (e.g. box, hole, fillet, extrude)")
+			t.InputSchema = map[string]any{
+				"type":       "object",
+				"required":   []string{"what"},
+				"properties": cp,
+			}
+		}
+	}
+	return t
+}
+
+func allSchemaKinds() []string {
+	keys := make([]string, 0, len(mcpSchemaRegistry))
+	for k := range mcpSchemaRegistry {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}

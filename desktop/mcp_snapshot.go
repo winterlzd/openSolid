@@ -507,6 +507,8 @@ func render3DSoftware(meshes []snapMesh, req snapshotRequest) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, req.Width, req.Height))
 	fillStudioGradient(img, image.Rect(0, 0, req.Width, req.Height))
 
+	dimLabel := formatSnapshotDimensions(meshes)
+
 	if req.View == "multi" {
 		hw := req.Width / 2
 		hh := req.Height / 2
@@ -523,6 +525,14 @@ func render3DSoftware(meshes []snapMesh, req snapshotRequest) *image.RGBA {
 		for _, q := range quads {
 			render3DViewport(img, q.rect, meshes, q.view, false, cad.Vec3{}, cad.Vec3{})
 			drawBitmapLabel(img, q.rect.Min.X+8, q.rect.Min.Y+8, q.label, color.RGBA{45, 58, 74, 255})
+			drawAxisTriad(img, q.rect, q.view)
+		}
+		if dimLabel != "" {
+			// Place overall bounding dimensions top-right of the ISO quadrant.
+			lblW := bitmapLabelWidth(dimLabel)
+			lx := max(hw-lblW-8, 48)
+			blendOverlayRect(img, image.Rect(lx-3, 5, lx+lblW+3, 18), color.RGBA{244, 247, 251, 255}, 0.8)
+			drawBitmapLabel(img, lx, 8, dimLabel, color.RGBA{45, 58, 74, 255})
 		}
 		// Hairline dividers
 		div := color.RGBA{185, 195, 208, 255}
@@ -556,7 +566,129 @@ func render3DSoftware(meshes []snapMesh, req snapshotRequest) *image.RGBA {
 		label = "ISO"
 	}
 	drawBitmapLabel(img, 10, 10, label, color.RGBA{45, 58, 74, 255})
+	drawAxisTriad(img, img.Bounds(), req.View)
+	if dimLabel != "" {
+		lblW := bitmapLabelWidth(dimLabel)
+		lx := max(req.Width-lblW-10, 60)
+		blendOverlayRect(img, image.Rect(lx-3, 7, lx+lblW+3, 20), color.RGBA{244, 247, 251, 255}, 0.8)
+		drawBitmapLabel(img, lx, 10, dimLabel, color.RGBA{45, 58, 74, 255})
+	}
 	return img
+}
+
+func formatSnapshotDimensions(meshes []snapMesh) string {
+	mn, mx, ok := snapMeshesBounds(meshes)
+	if !ok {
+		return ""
+	}
+	fmtDim := func(v float64) string {
+		if v < 0 {
+			v = 0
+		}
+		r := math.Round(v*10) / 10
+		if math.Abs(r-math.Round(r)) < 1e-6 {
+			return fmt.Sprintf("%.0f", r)
+		}
+		return fmt.Sprintf("%.1f", r)
+	}
+	return fmt.Sprintf("%sX%sX%s MM", fmtDim(mx.X-mn.X), fmtDim(mx.Y-mn.Y), fmtDim(mx.Z-mn.Z))
+}
+
+func bitmapLabelWidth(text string) int {
+	n := len([]rune(text))
+	if n == 0 {
+		return 0
+	}
+	return n*7 - 2
+}
+
+// drawAxisTriad renders a compact RGB +X/+Y/+Z orientation indicator in the bottom-left
+// corner of rect using the viewport's orthographic basis.
+func drawAxisTriad(img *image.RGBA, rect image.Rectangle, view string) {
+	if rect.Dx() < 80 || rect.Dy() < 60 {
+		return
+	}
+	right, up, _ := snapViewBasis(view)
+	arm := 18.0
+	if rect.Dx() < 260 || rect.Dy() < 200 {
+		arm = 14.0
+	}
+	ox := float64(rect.Min.X) + arm + 10
+	oy := float64(rect.Max.Y) - arm - 12
+
+	// Subtle frosted backdrop keeps RGB axes legible even if geometry fills bottom-left.
+	pad := int(math.Ceil(arm)) + 9
+	pill := image.Rect(int(ox)-pad, int(oy)-pad, int(ox)+pad, int(oy)+pad).Intersect(rect)
+	blendOverlayRect(img, pill, color.RGBA{244, 247, 251, 255}, 0.72)
+
+	axes := []struct {
+		dir   cad.Vec3
+		label string
+		col   color.RGBA
+	}{
+		{cad.V3(1, 0, 0), "X", color.RGBA{214, 48, 49, 255}},
+		{cad.V3(0, 1, 0), "Y", color.RGBA{32, 152, 68, 255}},
+		{cad.V3(0, 0, 1), "Z", color.RGBA{38, 102, 220, 255}},
+	}
+
+	var perpDots []color.RGBA
+	// Pass 1: draw in-plane axis segments and tip labels.
+	for _, ax := range axes {
+		px := ax.dir.Dot(right) * arm
+		py := -ax.dir.Dot(up) * arm
+		if math.Hypot(px, py) < 2.5 {
+			perpDots = append(perpDots, ax.col)
+			continue
+		}
+		x0, y0 := int(math.Round(ox)), int(math.Round(oy))
+		x1, y1 := int(math.Round(ox+px)), int(math.Round(oy+py))
+		draw2DLine(img, x0, y0, x1, y1, ax.col)
+		// Subtle 2px thickness for legibility under JPEG compression.
+		if absInt(x1-x0) >= absInt(y1-y0) {
+			draw2DLine(img, x0, y0+1, x1, y1+1, ax.col)
+		} else {
+			draw2DLine(img, x0+1, y0, x1+1, y1, ax.col)
+		}
+		// Place single-letter axis label slightly beyond the arrow tip.
+		norm := math.Hypot(px, py)
+		lx := int(math.Round(ox+px+(px/norm)*5)) - 2
+		ly := int(math.Round(oy+py+(py/norm)*5)) - 3
+		lx = max(rect.Min.X+2, min(lx, rect.Max.X-7))
+		ly = max(rect.Min.Y+2, min(ly, rect.Max.Y-9))
+		drawBitmapLabel(img, lx, ly, ax.label, ax.col)
+	}
+	// Pass 2: draw perpendicular-to-screen axis dots on top so in-plane lines never overwrite them.
+	for _, col := range perpDots {
+		ix, iy := int(math.Round(ox)), int(math.Round(oy))
+		for dy := -2; dy <= 2; dy++ {
+			for dx := -2; dx <= 2; dx++ {
+				x, y := ix+dx, iy+dy
+				if x >= rect.Min.X && x < rect.Max.X && y >= rect.Min.Y && y < rect.Max.Y {
+					if absInt(dx) <= 1 && absInt(dy) <= 1 {
+						img.SetRGBA(x, y, col)
+					} else {
+						img.SetRGBA(x, y, color.RGBA{255, 255, 255, 255})
+					}
+				}
+			}
+		}
+	}
+}
+
+func blendOverlayRect(img *image.RGBA, r image.Rectangle, col color.RGBA, alpha float64) {
+	b := r.Intersect(img.Bounds())
+	inv := 1.0 - alpha
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			cur := img.RGBAAt(x, y)
+			img.SetRGBA(x, y, color.RGBA{
+				R: clampByte(float64(cur.R)*inv + float64(col.R)*alpha),
+				G: clampByte(float64(cur.G)*inv + float64(col.G)*alpha),
+				B: clampByte(float64(cur.B)*inv + float64(col.B)*alpha),
+				A: 255,
+			})
+		}
+	}
 }
 
 func fillStudioGradient(img *image.RGBA, r image.Rectangle) {
@@ -1028,8 +1160,27 @@ var snapGlyphs = map[rune][7]uint8{
 	'R': {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11},
 	'S': {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E},
 	'T': {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04},
+	'U': {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E},
+	'V': {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04},
 	'W': {0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11},
+	'X': {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11},
 	'Y': {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04},
+	'Z': {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F},
+	'0': {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E},
+	'1': {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E},
+	'2': {0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F},
+	'3': {0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E},
+	'4': {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02},
+	'5': {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E},
+	'6': {0x0E, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x0E},
+	'7': {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08},
+	'8': {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E},
+	'9': {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x0E},
+	'.': {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C},
+	'+': {0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00},
+	'-': {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00},
+	':': {0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00},
+	'/': {0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10},
 }
 
 func drawBitmapLabel(img *image.RGBA, x, y int, text string, col color.RGBA) {
