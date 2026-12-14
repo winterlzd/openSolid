@@ -21,7 +21,9 @@ export function indexBodyForPicking(mesh: Mesh) {
   if (count < 2048 * 3) return;
   // indirect is essential. Face groups and CAD topology IDs refer to the
   // original triangle order and the stencil meshes share this geometry.
-  geo.boundsTree = new MeshBVH(geo,{ indirect:true, setBoundingBox:false });
-  geo.addEventListener("dispose", () => { geo.boundsTree = undefined; });
+  if (!geo.boundsTree) {
+    geo.boundsTree = new MeshBVH(geo,{ indirect:true, setBoundingBox:false });
+    geo.addEventListener("dispose", () => { geo.boundsTree = undefined; });
+  }
   mesh.raycast = raycastBody;
 }

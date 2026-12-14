@@ -71,12 +71,13 @@ type ToolListFilter func(ctx context.Context, tools []Tool) []Tool
 // Server implements a standard MCP Streamable HTTP + JSON-RPC 2.0 server
 // (with legacy SSE /sse + /message fallback) bound strictly to loopback.
 type Server struct {
-	info              ServerInfo
-	maxBodyBytes      int64
-	keepAliveInterval time.Duration
-	requireSession    bool
-	logger            func(format string, args ...any)
-	toolListFilter    ToolListFilter
+	info                ServerInfo
+	maxBodyBytes        int64
+	keepAliveInterval   time.Duration
+	requireSession      bool
+	logger              func(format string, args ...any)
+	toolListFilter      ToolListFilter
+	profileInstructions map[string]string
 
 	regMu             sync.RWMutex
 	toolOrder         []string
@@ -134,6 +135,17 @@ func (s *Server) SetInstructions(instructions string) {
 	s.srvMu.Lock()
 	s.info.Instructions = instructions
 	s.srvMu.Unlock()
+}
+
+// SetProfileInstructions narrows the initialize guidance for clients with
+// a reduced tool catalog. The default instructions are untouched.
+func (s *Server) SetProfileInstructions(profile, instructions string) {
+	s.srvMu.Lock()
+	defer s.srvMu.Unlock()
+	if s.profileInstructions == nil {
+		s.profileInstructions = make(map[string]string)
+	}
+	s.profileInstructions[strings.ToLower(strings.TrimSpace(profile))] = instructions
 }
 
 // SetToolListFilter configures an optional request-scoped filter/transformer for tools/list.
@@ -974,6 +986,11 @@ func (s *Server) dispatchRequest(ctx context.Context, req *JSONRPCRequest, sess 
 		if rpcErr != nil {
 			return errorResponse(id, rpcErr), nil
 		}
+		s.srvMu.Lock()
+		if specific := s.profileInstructions[ToolProfileFromContext(ctx)]; specific != "" {
+			res.Instructions = specific
+		}
+		s.srvMu.Unlock()
 		return resultResponse(id, res), newSess
 
 	case "ping":

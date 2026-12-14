@@ -27,7 +27,9 @@ var Changed = mygo.NewEvent[int]("document:changed")
 
 // EntityInput describes a sketch entity the page asks the kernel to create.
 type EntityInput struct {
-	Dimensions []string `json:"dimensions,omitempty"`
+	From       *cad.PointRef `json:"from,omitempty"`
+	Reverse    bool          `json:"reverse,omitempty"`
+	Dimensions []string      `json:"dimensions,omitempty"`
 	// Compound tools submit construction geometry and external snaps as one edit.
 	Mode         string         `json:"mode,omitempty"`
 	Square       bool           `json:"square,omitempty"`
@@ -1673,23 +1675,19 @@ func (s *Solid) AddEntityEx(in EntityInput, rels []RelationInput) (Snapshot, err
 		s.mu.Unlock()
 		return snap, fmt.Errorf("活动草图已切换，请在当前草图中重新绘制")
 	}
-	beforeRaw, _ := t.partDoc.Marshal()
-	id, err := appendSketchEntity(t.partDoc, sk, in, rels)
+	var id string
+	trial, err := trialSketchAppend(t, func(ids *cad.Document, sketch *cad.Sketch) error {
+		var err error
+		id, err = appendSketchEntity(ids, sketch, in, rels)
+		return err
+	})
 	if err != nil {
-		t.loadDocJSON(string(beforeRaw))
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, err
 	}
-	res := cad.Solve(sk, cad.SolveOptions{})
-	if !res.Solved && (len(sk.Corners) > 0 || len(in.Dimensions) > 0 || isCompoundSketchEntity(in.Kind)) {
-		t.loadDocJSON(string(beforeRaw))
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("绘制与已有约束冲突，%s", res.Message)
-	}
-	t.pushUndoRaw(string(beforeRaw), "绘制"+kindLabel(in.Kind))
-	t.solve = res
+	t.pushUndo("绘制" + kindLabel(in.Kind))
+	trial.apply(t)
 	t.syncDirty()
 	t.created = id
 	t.rev++
@@ -4404,8 +4402,12 @@ func titleFromPath(path string) string {
 
 func kindLabel(kind string) string {
 	switch cad.EntityKind(kind) {
-	case "midpointline":
+	case "midpointline", "midpointLine":
 		return "中点线"
+	case "tangentarc", "tangentArc":
+		return "切线弧"
+	case "normalarc", "normalArc":
+		return "法向弧"
 	case "polygon":
 		return "多边形"
 	case "slot":

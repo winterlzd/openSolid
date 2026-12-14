@@ -537,7 +537,12 @@ func TestMCPLowTierToolProfilesPromptAndSnapshotTriad(t *testing.T) {
 	}
 	t.Run("text client can replay inspection suggestions without an image", func(t *testing.T) {
 		type obj = map[string]any
-		textID, _ := postProfile("/mcp?profile=text", "", "initialize", obj{"protocolVersion": mcp.LatestProtocolVersion})
+		textID, initRaw := postProfile("/mcp?profile=text", "", "initialize", obj{"protocolVersion": mcp.LatestProtocolVersion})
+		var initReply struct{ Result mcp.InitializeResult }
+		if err := json.Unmarshal(initRaw, &initReply); err != nil || len(initRaw) > 1200 || !strings.Contains(initReply.Result.Instructions, "nextInspect") || strings.Contains(initReply.Result.Instructions, "snapshot") {
+			t.Fatalf("text profile initialization %d bytes: %s, %v", len(initRaw), initRaw, err)
+		}
+		t.Logf("text profile initialize %d bytes", len(initRaw))
 		textClient := &mcpTestClient{t: t, baseURL: "http://" + srv.Addr(), sessionID: textID, nextID: 2}
 		textClient.notify("notifications/initialized", obj{})
 		result := textClient.rpc("tools/list", obj{}).Result
@@ -549,12 +554,19 @@ func TestMCPLowTierToolProfilesPromptAndSnapshotTriad(t *testing.T) {
 		}
 		t.Logf("text profile tools/list %d bytes", len(result))
 		for _, tool := range tools.Tools {
+			switch tool.Name {
+			case "create_primitive", "sketch", "build_part":
+				props := tool.InputSchema["properties"].(obj)
+				if props["docId"] == nil || props["ifRevision"] == nil {
+					t.Fatal("missing trial guards", tool.Name)
+				}
+			}
 			if tool.Name == "inspect" {
 				if strings.Contains(string(result), `"snapshot"`) {
 					t.Fatal("text profile offered an image")
 				}
 				props := tool.InputSchema["properties"].(obj)
-				for _, key := range []string{"what", "view", "offset", "probes", "at", "mapWidth", "ifRevision", "docId", "start", "featureId", "sketchId", "planarOnly"} {
+				for _, key := range []string{"what", "view", "offset", "probes", "layers", "at", "mapWidth", "ifRevision", "docId", "start", "featureId", "sketchId", "planarOnly"} {
 					if props[key] == nil {
 						t.Fatal(key)
 					}

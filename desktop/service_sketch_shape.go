@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"math"
+	"slices"
+	"strings"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
@@ -31,6 +33,32 @@ func isCompoundSketchEntity(kind string) bool {
 	return kind == "rect" || kind == "slot" || kind == "polygon" || kind == "midpointline"
 }
 
+// Adding entities only changes the active sketch and the ID sequence.
+// Solving on detached values avoids normalizing unrelated planes or losing
+// unsaved document state when a later entity in the request is invalid.
+func trialSketchAppend(t *docTab, appendEntities func(*cad.Document, *cad.Sketch) error) (*sketchEditTrial, error) {
+	if t.kind != DocKindPart || t.partDoc == nil || t.editID == "" || t.dragSession != nil {
+		return nil, fmt.Errorf("请先结束拖动并进入草图编辑")
+	}
+	before := t.partDoc.Sketch(t.editID)
+	if before == nil {
+		return nil, fmt.Errorf("请先开始或编辑草图")
+	}
+	trial := before.Clone()
+	ids := &cad.Document{NextID: t.partDoc.NextID}
+	if err := appendEntities(ids, trial); err != nil {
+		return nil, err
+	}
+	res := cad.Solve(trial, cad.SolveOptions{})
+	if !res.Solved && (t.solve.Solved || len(before.Entities) == 0 || len(trial.Corners) > 0) {
+		return nil, fmt.Errorf("绘制与已有约束冲突，%s", res.Message)
+	}
+	if err := trial.ValidateProjectionEdit(before); err != nil {
+		return nil, err
+	}
+	return &sketchEditTrial{trial, res, ids.NextID, true}, nil
+}
+
 func appendSketchEntity(doc *cad.Document, sk *cad.Sketch, in EntityInput, rels []RelationInput) (string, error) {
 	start := len(sk.Entities)
 	if isCompoundSketchEntity(in.Kind) {
@@ -41,6 +69,11 @@ func appendSketchEntity(doc *cad.Document, sk *cad.Sketch, in EntityInput, rels 
 			return "", err
 		}
 	} else {
+		joint, err := expandContinuation(sk, &in)
+		if err != nil {
+			return "", err
+		}
+		rels = append(joint, rels...)
 		e, err := buildEntity(doc, in)
 		if err != nil {
 			return "", err
@@ -222,6 +255,51 @@ func appendSketchShape(doc *cad.Document, sk *cad.Sketch, in EntityInput) error 
 		attachSketchInferences(doc, sk, "", rels)
 	}
 	return nil
+}
+
+// Expand the single endpoint supplied to a continuation into the standard
+// three arc points. Persist ordinary geometry and relations so reopening,
+// editing, exporting and undo work exactly as for a hand-drawn arc.
+func expandContinuation(sk *cad.Sketch, in *EntityInput) ([]RelationInput, error) {
+	kind := strings.ToLower(in.Kind)
+	if kind != "tangentarc" && kind != "normalarc" {
+		return nil, nil
+	}
+	if len(in.Pts) != 1 || len(sk.Entities) == 0 {
+		return nil, fmt.Errorf("续弧需要已有图元和一个终点 pts:[{x,y}]")
+	}
+	var src *cad.Entity
+	var point int
+	if in.From == nil {
+		src = sk.Entities[len(sk.Entities)-1]
+		point = len(src.Pts) - 1
+	} else {
+		src = sk.Entity(in.From.Entity)
+		point = in.From.Point
+	}
+	normal := kind == "normalarc"
+	end := in.Pts[0]
+	center, cw, err := cad.ContinueArc(src, point, end, normal, in.Reverse)
+	if err != nil {
+		return nil, err
+	}
+	in.Kind, in.Pts, in.CW = "arc", []cad.Vec2{center, src.Pts[point], end}, cw
+	// Only the end point belongs to the caller's original pts.
+	in.Anchors = slices.Clone(in.Anchors)
+	for i := range in.Anchors {
+		if in.Anchors[i].Point != 0 {
+			return nil, fmt.Errorf("续弧的终点编号为 0")
+		}
+		in.Anchors[i].Point = 2
+	}
+	join := RelationInput{Kind: "coincident", A: cad.PointRef{Entity: "__new__", Point: 1}, B: cad.PointRef{Entity: src.ID, Point: point}}
+	direction := join
+	direction.Kind = "tangent"
+	if normal {
+		direction.Kind = "perpendicular"
+	}
+	direction.Refs = []string{"__new__", src.ID}
+	return []RelationInput{join, direction}, nil
 }
 
 // Resolve contacts before appending the new entity, so an anchor can never

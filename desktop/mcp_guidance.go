@@ -382,6 +382,20 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Notes:    "Dry run returns predicted summary and geometry checks. To commit a good trial repeat ops with commitGuard.docId and commitGuard.ifRevision at top level, omit dryRun and inspect. Never reference preview IDs.",
 		Example:  `{"dryRun":true,"newPart":true,"strict":true,"ops":[{"type":"primitive","params":{"kind":"box","width":40,"height":30,"depth":8}}],"inspect":{"what":"section_view","view":"front","mapWidth":0}}`,
 	},
+	"sketches": {
+		Tool: "inspect", Kind: "sketches", Summary: "Read one sketch or look up specific geometry, points, dimensions or relations.",
+		Required: []string{"what=sketches"},
+		Optional: map[string]any{"sketchId": "defaults to active sketch with filters", "kind": "entities|segments|points|dimensions|relations", "id": "entityId ($1 or $last allowed), or constraint ID for dimensions/relations", "limit": "1..24, default 8", "start": "0-based"},
+		Notes:    "Omit filters to list sketches. Supply sketchId plus kind for a filtered list. id narrows dimensions/relations to those on this entity. Point rows give entityId, pointIndex and point for sketch move. Sketch coordinates in mm, angles in degrees unless marked Rad. Follow nextInspect to read more.",
+		Example:  `{"what":"sketches","kind":"points","id":"$1"}`,
+	},
+	"select_chain": {
+		Tool: "sketch", Kind: "select_chain", Summary: "Read a connected chain in either direction up to branches. No changes.",
+		Required: []string{"params.entityId"},
+		Optional: map[string]any{"sketchId": "defaults to active sketch", "params.start": "0-based", "params.limit": "1..256 (default 64)"},
+		Notes:    "Includes construction segments. Returns ordered entityIds, closed, ends and branches in sketch mm. Repeat nextSketch until absent. A closed chain may use construction geometry. Run check_profile before extrusion.",
+		Example:  `{"action":"select_chain","params":{"entityId":"$1"}}`,
+	},
 	"move": {
 		Tool: "sketch", Kind: "move", Summary: "Move a sketch point, translate an entity or resize a circle. Return solved positions in mm.",
 		Required: []string{"action=move", "entityId"},
@@ -404,11 +418,11 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	},
 	"pick": {
 		Tool: "inspect", Kind: "pick",
-		Summary:  "Pick visible faces using orthographic UV coordinates in mm, independent of the live camera.",
+		Summary:  "Pick visible or hidden faces using orthographic UV coordinates in mm, independent of the live camera.",
 		Required: []string{"what=pick", "params.probes: 1..16 [u,v] pairs"},
-		Optional: map[string]any{"view": "front (default)|top|side|left|right|back|bottom", "normal": "custom [x,y,z] instead of view", "bodyIndex": "zero based, omit for all"},
-		Notes:    "Use the same view as inspect what=views. Each probe reports materialDepth and hit. hit=null means no face. At a shared edge or ambiguous boundary, move into the face. Copy primitiveParams from a planar part hit, add kind and sizes. Assembly hits name the component but cannot attach a part feature. Re-pick after edits.",
-		Example:  `{"what":"pick","view":"top","params":{"probes":[[5,3],[0,0]]}}`,
+		Optional: map[string]any{"view": "front (default)|top|side|left|right|back|bottom", "normal": "custom [x,y,z] instead of view", "bodyIndex": "zero based, omit for all", "params.layers": "1..8 nearest crossings, default 1, layers × probes <= 32"},
+		Notes:    "Use the same view as inspect what=views. Each probe reports materialDepth and hit. hit=null means no face. With layers>1, behind lists further faces by decreasing depth. If moreHits, increase layers or choose bodyIndex. At a shared edge or ambiguous boundary, move into the face. Copy primitiveParams from a planar part hit, add kind and sizes. Assembly hits name the component but cannot attach a part feature. Re-pick after edits.",
+		Example:  `{"what":"pick","view":"top","params":{"probes":[[5,3],[0,0]],"layers":2}}`,
 	},
 	"section_view": {
 		Tool: "inspect", Kind: "section_view",
@@ -654,7 +668,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool:     "sketch",
 		Kind:     "sketch",
 		Summary:  "Interactive 2D/3D sketch creation and editing.",
-		Notes:    "add_entities: pts are [{x,y},...]. Optional dimensions locks sizes atomically: [length,angle] for line/centerline/midpointline (angle from sketch +X, degrees), [diameter] or [radius] for circle/arc, [width,height] for rect. midpointline [midpoint,end] optional mode horizontal|vertical. rect mode corner|center|threePt|threePtCenter|parallelogram, square optional. slot mode straight|centerStraight|arc (center,start,end and cw) + width. polygon center in pts, sides/radius/rotation radians. All direct pts entities accept anchors:[{point:0,kind:fixed}] or coincident + targetEntity,targetPoint. For midpoint (line/arc), pointOnLine or pointOnCircle specify targetEntity. Numeric $1 etc reference earlier entities. Simple entities also accept inferred[] referencing __new__.",
+		Notes:    "add_entities: pts are [{x,y},...]. Optional dimensions locks sizes atomically: [length,angle] for line/centerline/midpointline (angle from sketch +X, degrees), [diameter] or [radius] for circle/arc, [width,height] for rect. midpointline [midpoint,end] optional mode horizontal|vertical. rect mode corner|center|threePt|threePtCenter|parallelogram, square optional. slot mode straight|centerStraight|arc (center,start,end and cw) + width. polygon center in pts, sides/radius/rotation radians. All direct pts entities accept anchors:[{point:0,kind:fixed}] or coincident + targetEntity,targetPoint. For midpoint (line/arc), pointOnLine or pointOnCircle specify targetEntity. Numeric $1 etc reference earlier entities. Simple entities also accept inferred[] referencing __new__. tangentArc or normalArc needs just pts:[{x,y}] for the end. Starts at the previous end, or supply from:{entity:$1,point:1}. reverse:true selects the other sweep.",
 		Required: []string{"action"},
 		Optional: map[string]any{"plane": "top|front|right|left", "attach": "top|...", "faceTopoId": "string", "sketchId": "string", "entities": "object[]"},
 		Example:  `{"action":"begin","plane":"top"}`,
@@ -760,7 +774,7 @@ func schemaIndexPayload() map[string]any {
 		"features":   feats,
 		"profiles":   profs,
 		"inspection": []string{"views", "section_view", "pick"},
-		"workflows":  []string{"build_part", "sketch", "move"},
+		"workflows":  []string{"build_part", "sketch", "sketches", "move", "select_chain"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,
 			"worldBox":   `{"kind":"box","worldCenter":[0,6,0],"size3":[100,12,60]} or {"kind":"box","min":[-50,0,-30],"max":[50,12,30]}`,
@@ -783,8 +797,8 @@ func appendDecodeWarningsToError(msg string, warns []string) string {
 
 func sketchActionExample(action string) string {
 	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "move":
-		return mcpSchemaRegistry["move"].Example
+	case "move", "select_chain":
+		return mcpSchemaRegistry[action].Example
 	case "add_entities":
 		return `{"action":"add_entities","entities":[{"kind":"rect","width":60,"height":40}]}`
 	case "add_relation":
@@ -1027,21 +1041,27 @@ func textToolProfile(ctx context.Context) bool {
 // declaration small and make the probe format explicit for strict clients.
 func textProfileTool(t mcp.Tool) mcp.Tool {
 	if t.Name != "inspect" {
+		// Allow strict clients to replay picks, trial builds and edits with
+		// guards. Cloning keeps the registered schemas shared by other sessions
+		// unchanged.
 		switch t.Name {
-		case "create_primitive":
-			// The registered schema is shared between sessions. A strict
-			// text client must be able to replay pick.primitiveParams.
+		case "create_primitive", "build_part", "sketch":
 			t.InputSchema = maps.Clone(t.InputSchema)
 			props := maps.Clone(t.InputSchema["properties"].(map[string]any))
 			props["docId"] = map[string]any{"type": "string"}
 			props["ifRevision"] = map[string]any{"type": "integer"}
-			props["bodyIndex"] = map[string]any{"type": "integer"}
+			if t.Name == "create_primitive" {
+				props["bodyIndex"] = map[string]any{"type": "integer"}
+			}
 			t.InputSchema["properties"] = props
+		}
+		switch t.Name {
+		case "create_primitive":
 			t.Description = "Box on top: width X, height Z, depth +Y (mm). For a cut set op=cut, attach=top, strict=true."
 		case "create_feature":
-			t.Description = "For arguments call inspect what=schema kind=<feature>."
+			t.Description = "Args via inspect what=schema kind=<feature>."
 		case "sketch":
-			t.Description = "Use params for move {entityId,pointIndex,point:[x,y],preview:true}. $1 = first entity."
+			t.Description = "schema kind=sketch, move or select_chain. For move: params {entityId:$1,pointIndex,point:[x,y],preview:true}."
 		case "build_part":
 			t.Description = "Try dryRun:true + inspect:{what:views} on ops [{type:primitive|feature|sketch,params:{kind,...}}]."
 		}
@@ -1049,21 +1069,21 @@ func textProfileTool(t mcp.Tool) mcp.Tool {
 	}
 	num := map[string]any{"type": "number"}
 	vec := map[string]any{"type": "array", "items": num}
-	t.Description = "Start with summary. Reuse nextInspect for details and pages. views gives front, top, side. One view accepts probes [[u,v]] for depth and at [v] for spans in mm. section_view cuts at mid-depth. pick + view + probes gives a face and primitiveParams. sketches + sketchId returns geometry. schema + kind gives examples."
+	t.Description = "Start at summary. Follow nextInspect. views: front/top/side. probes [[u,v]] for depth, at [v] for spans (mm). section_view slices at mid-depth. pick + view + probes: face, primitiveParams, layers 2..8 for hidden faces. sketches + sketchId: kind=points|segments|dimensions|relations, id=$1 optional. schema + kind for examples."
 	t.InputSchema = map[string]any{
 		"type": "object", "required": []string{"what"},
 		"properties": map[string]any{
 			"what": map[string]any{"type": "string", "enum": []string{"summary", "views", "section_view", "pick", "schema", "check", "mass", "features", "sketches", "faces", "edges", "profile", "measure", "exact", "references", "runtime"}},
 			"view": map[string]any{"type": "string", "enum": []string{"front", "top", "side", "left", "right", "bottom", "back"}},
-			"kind": map[string]any{"type": "string"},
-			"at":   vec, "probes": map[string]any{"type": "array", "items": vec},
-			"mapWidth":  map[string]any{"type": "integer", "description": "0 for numbers only, default 20, max 64"},
+			"kind": map[string]any{"type": "string"}, "id": map[string]any{"type": "string"},
+			"at": vec, "probes": map[string]any{"type": "array", "items": vec}, "layers": map[string]any{"type": "integer"},
+			"mapWidth":  map[string]any{"type": "integer", "description": "0 numeric only, max 64"},
 			"start":     map[string]any{"type": "integer", "minimum": 0},
 			"featureId": map[string]any{"type": "string"}, "sketchId": map[string]any{"type": "string"},
 			"planarOnly": map[string]any{"type": "boolean"},
 			"bodyIndex":  map[string]any{"type": "integer", "description": "0-based, omit for all"},
 			"limit":      map[string]any{"type": "integer"}, "normal": vec, "origin": vec,
-			"offset": map[string]any{"type": "number", "description": "section plane coordinate along view normal, mm"},
+			"offset": map[string]any{"type": "number", "description": "section along normal (mm)"},
 			"docId":  map[string]any{"type": "string"}, "ifRevision": map[string]any{"type": "integer"},
 			"params": map[string]any{"type": "object"},
 		},

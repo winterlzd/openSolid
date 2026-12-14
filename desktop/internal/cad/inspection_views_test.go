@@ -16,6 +16,14 @@ func inspectTestBody(t *testing.T, mesh *Mesh, q ProjectionQuery) Projection {
 	return out
 }
 
+// A fused multiply-add may change the final bit of an interpolated crossing
+// on arm64. Check each endpoint in order within 1e-9 mm.
+func sameMaterialIntervals(got, want []Interval) bool {
+	return slices.EqualFunc(got, want, func(a, b Interval) bool {
+		return math.Abs(a[0]-b[0]) <= 1e-9 && math.Abs(a[1]-b[1]) <= 1e-9
+	})
+}
+
 func TestInspectSideViewBasisAndDepth(t *testing.T) {
 	mesh := BoxMesh(V3(3, 10, 20), V3(23, 40, 30))
 	for _, test := range []struct {
@@ -31,7 +39,7 @@ func TestInspectSideViewBasisAndDepth(t *testing.T) {
 		if v.Min != test.low || v.Max != test.high || v.U.Cross(v.V) != v.N {
 			t.Fatal(test.name, v)
 		}
-		if !slices.Equal(v.Depths[0], []Interval{{test.low.Z, test.high.Z}}) || v.Ambiguous[0] || v.Map[0] != "##########" {
+		if !sameMaterialIntervals(v.Depths[0], []Interval{{test.low.Z, test.high.Z}}) || v.Ambiguous[0] || v.Map[0] != "##########" {
 			t.Fatal(test.name, v)
 		}
 	}
@@ -44,10 +52,10 @@ func TestInspectProjectionThroughAndBlindCut(t *testing.T) {
 	mesh := Subtract(Subtract(base, through), blind)
 	q := ProjectionQuery{View: "front", Probes: []Vec2{V2(-6, 0), V2(6, 0), V2(0, 0)}, At: []float64{0, 6, 16}, MapWidth: 20}
 	p := inspectTestBody(t, mesh, q)
-	if len(p.Depths[0]) != 0 || !slices.Equal(p.Depths[1], []Interval{{0, 7}}) || !slices.Equal(p.Depths[2], []Interval{{0, 10}}) || slices.Contains(p.Ambiguous, true) {
+	if len(p.Depths[0]) != 0 || !sameMaterialIntervals(p.Depths[1], []Interval{{0, 7}}) || !sameMaterialIntervals(p.Depths[2], []Interval{{0, 10}}) || slices.Contains(p.Ambiguous, true) {
 		t.Fatal(p.Depths, p.Ambiguous)
 	}
-	if !slices.Equal(p.Spans[0], []Interval{{-20, -8}, {-4, 20}}) || !slices.Equal(p.Spans[1], []Interval{{-20, 20}}) || len(p.Spans[2]) != 0 {
+	if !sameMaterialIntervals(p.Spans[0], []Interval{{-20, -8}, {-4, 20}}) || !sameMaterialIntervals(p.Spans[1], []Interval{{-20, 20}}) || len(p.Spans[2]) != 0 {
 		t.Fatal(p.Spans)
 	}
 	q.Section = true
@@ -65,7 +73,7 @@ func TestInspectProjectionThroughAndBlindCut(t *testing.T) {
 		if test.count > 0 && (p.Loops[0].Hole || !p.Loops[1].Hole || math.Abs(p.Loops[1].Perimeter-24) > 1e-8 || p.Loops[1].Body != 3) {
 			t.Fatal(p.Loops)
 		}
-		if test.count == 3 && !slices.Equal(p.Spans[0], []Interval{{-20, -8}, {-4, 4}, {8, 20}}) {
+		if test.count == 3 && !sameMaterialIntervals(p.Spans[0], []Interval{{-20, -8}, {-4, 4}, {8, 20}}) {
 			t.Fatal(p.Spans)
 		}
 	}
@@ -84,10 +92,10 @@ func TestInspectNestedHolesAndDisconnectedSolids(t *testing.T) {
 	m.Append(BoxMesh(V3(-4, -4, -1), V3(4, 4, 1)))
 	m.Append(BoxMesh(V3(20, -10, -1), V3(30, 10, 1)))
 	p := inspectTestBody(t, m, ProjectionQuery{View: "front", Section: true})
-	if len(p.Loops) != 4 || !p.Loops[1].Hole || p.Loops[3].Hole || p.SectionArea != 408 {
+	if len(p.Loops) != 4 || !p.Loops[1].Hole || p.Loops[3].Hole || math.Abs(p.SectionArea-408) > 1e-7 {
 		t.Fatal(p)
 	}
-	if !slices.Equal(p.Spans[0], []Interval{{-10, -8}, {-4, 4}, {8, 10}, {20, 30}}) {
+	if !sameMaterialIntervals(p.Spans[0], []Interval{{-10, -8}, {-4, 4}, {8, 10}, {20, 30}}) {
 		t.Fatal(p.Spans)
 	}
 }
@@ -157,5 +165,15 @@ func TestInspectMapMatchesUnsortedNumericRows(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestPlaneRepairStillNormalizesSkewedBasis(t *testing.T) {
+	bad := Plane{Origin: V3(3, 4, 5), XDir: V3(0, 0, 3), YDir: V3(0, 0.99, 0.1)}
+	if repaired := bad.Orthonormalize(); repaired != AxisAlignedPlane(bad.Origin, V3(-1, 0, 0)) {
+		t.Fatal(repaired)
+	}
+	if (Plane{}).Orthonormalize() != PlaneXY() {
+		t.Fatal("missing fallback for degenerate plane")
 	}
 }

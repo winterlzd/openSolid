@@ -1,4 +1,5 @@
 import "./macos.css";
+import { filterKeys, renderFilterBar } from "./selection_filters";
 import { cellAt, defaultCut, pickableProfiles, regionPatch, selectedCells, sketchPlane } from "./extrude_regions";
 import "./windows.css";
 import { dismissLaunchSplash, initMacOSUI, markUserScenePresetOverride } from "./macos_ui";
@@ -190,6 +191,8 @@ import {
   renderTree,
   setBoxSelectionMarquee,
   showContextMenu,
+  showSelectOther,
+  entityKindLabel,
   showContextToolbar,
   showError,
   showExactReadinessDialog,
@@ -670,6 +673,7 @@ let activeSketchAdvPM: SketchAdvPMKind | null = null; // port-sketch3d
 const canvas = $<HTMLCanvasElement>("#canvas");
 const overlay = $("#overlay");
 
+let filterBarOpen = false;
 const vp = new Viewport(canvas, overlay, {
   onCanvasDown(ev: CanvasEvent) {
     if (!snap) return;
@@ -777,15 +781,9 @@ const vp = new Viewport(canvas, overlay, {
   },
 
   onBoxSelect(items, crossing, additive) {
-    if (!snap) return;
-    if (snap.sketch) {
-      sketch.applyBoxSelection(items, crossing, additive);
-      syncSketchSelectionToState();
-      renderProps();
-      renderBreadcrumbBar();
-      return;
-    }
-    applyViewportSelection(items, false);
+    // The viewport delivers the merged part selection via onSelectionChange.
+    // Taking the raw box contents again would lose a Ctrl-additive selection.
+    if (snap?.sketch) sketch.applyBoxSelection(items, crossing, additive);
   },
 
   onPMIEdit(id) { openSizeEditor(false,id); },
@@ -803,6 +801,8 @@ const vp = new Viewport(canvas, overlay, {
     if (!snap?.sketch) return;
     const c = constraintsOf(snap.sketch).find((x) => x.id === idOrText);
     if (!c) return;
+    sketch.setSelection([]);
+    sketch.selectedRelId = null;
     sketch.selectedDimId = c.id;
     sketch.syncAnnotations(snap.sketch);
     renderDimLabels();
@@ -817,8 +817,11 @@ const vp = new Viewport(canvas, overlay, {
 
   onRelationSelect(id, clientX, clientY) {
     if (!snap?.sketch) return;
+    sketch.setSelection([]);
+    sketch.selectedDimId = null;
     sketch.selectedRelId = id;
     sketch.syncAnnotations(snap.sketch);
+    renderDimLabels();
     renderProps();
     showContextToolbar(
       [{ id: `rel:delete:${id}`, label: "删除几何关系", icon: "trash", danger: true }],
@@ -833,14 +836,14 @@ const vp = new Viewport(canvas, overlay, {
     );
   },
 
-  onContextClick(hit, clientX, clientY) {
+  onContextClick(hit, clientX, clientY, additive) {
     if (!snap) return;
     if (snap.sketch && sketch.cycleDimensionMode(snap.sketch)) return;
     if (snap.sketch && sketch.tool==="perimeterCircle") {
       const rect=canvas.getBoundingClientRect();
       if (sketch.finishPerimeterCircle(clientX-rect.left,clientY-rect.top)) return;
     }
-    openViewportContextMenu(hit, clientX, clientY);
+    openViewportContextMenu(hit, clientX, clientY, additive);
   },
 
   onGestureDrag(phase, startX, startY, curX, curY) {
@@ -1117,6 +1120,7 @@ const sketch = new SketchController(vp, {
   onQuickSnapChange(mode,locked) { syncQuickSnapControls(mode,locked); },
 
   onToolChange(t) {
+    syncFilterBar();
     if (t !== "convert") projectionPick = "";
     vp.setProjectionPicking(t === "convert");
     activeTool = t;
@@ -1518,8 +1522,77 @@ function showPartSelectionToolbar(clientX: number, clientY: number) {
   }
 }
 
-function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clientY: number) {
+function openSelectOther(clientX: number, clientY: number) {
+  if (!snap) return;
+  const {docId, revision} = snap;
+  const valid = () => snap?.docId === docId && snap.revision === revision;
+  const rect = canvas.getBoundingClientRect();
+  const x = clientX-rect.left, y = clientY-rect.top;
+  if (snap.sketch) {
+    const sk = snap.sketch;
+    const candidates = sketch.pickOthers(sk,x,y);
+    if (!candidates.length) { showToast("指针下没有草图线段或端点",false); return; }
+    const choices = candidates.map(({entity:e,point}) => ({
+      label: entityKindLabel(e.kind) + (point === undefined ? "" : " · 点 " + (point+1)),
+      icon: point === undefined ? e.kind : "point",
+      detail: (e.construction ? "构造 · " : "") + e.id,
+    }));
+    showSelectOther(choices,canvas,clientX,clientY,{
+      preview(i) {
+        const c = candidates[i]!;
+        vp.setHighlightSketchEntities(sketch.selection,c.entity.id,sk,c.point);
+      },
+      select(i,add) { if (valid()) sketch.selectOther(candidates[i]!,add); },
+      close() { vp.setHighlightSketchEntities(sketch.selection,null); },
+    });
+    return;
+  }
+
+  const candidates = vp.pickOthers(x,y);
+  if (!candidates.length) { showToast("指针下没有符合当前选择过滤器的几何体",false); return; }
+  const units = currentUnits();
+  const choices = candidates.map(hit => {
+    const {x,y,z} = hit.point;
+    const detail = [x,y,z].map(n => +toUserUnit(n,units).toFixed(3)).join(", ") + " " + unitLabel(units);
+    const name = hit.componentName ?? snap?.bodies?.find(b => b.id === hit.bodyId)?.name ?? hit.bodyId;
+    const kind = hit.kind === "face" ? "面 " + ((hit.faceId ?? 0)+1) :
+      hit.kind === "edge" ? "边线" : hit.kind === "vertex" ? "顶点" : hit.kind === "surface" ? "曲面" : "实体";
+    return {
+      label: name ? kind + " · " + name : kind,
+      icon: hit.kind === "edge" ? "line" : hit.kind === "vertex" ? "point" : hit.kind === "face" ? "plane" : "body",
+      detail, face: hit.kind === "face",
+    };
+  });
+  showSelectOther(choices,canvas,clientX,clientY,{
+    preview(i) { vp.previewOther(candidates[i]!); },
+    hide(i) { return valid() && vp.hideOtherFace(candidates[i]!); },
+    select(i,add) {
+      if (!valid()) return;
+      const hit = candidates[i]!;
+      const ev: CanvasEvent = {x,y,clientX,clientY,button:0,ctrl:add,shift:false,alt:false,sketch:null};
+      if (snap?.docType === "assembly") void handleAssemblyCanvasDown(ev,hit);
+      else if ((evalPanel === "pickPlane" || evalPanel === "relinkPlane") && hit.kind === "face") void startSketchFromPick(hit);
+      else handlePartViewportPick(hit,ev);
+    },
+    close() { vp.previewOther(null); },
+  });
+}
+
+function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clientY: number, additive = false) {
   const items: ContextMenuItem[] = [];
+  const source = snap;
+  let seed: string | null = null;
+  if (source?.sketch && sketch.tool === "select") {
+    const r = canvas.getBoundingClientRect();
+    seed = sketch.pickEntity(source.sketch, clientX-r.left, clientY-r.top);
+    const entity = seed && source.sketch.entities.find(e => e?.id === seed);
+    if (entity && entity.kind !== "point" && entity.kind !== "text") {
+      items.push({ id:"select:chain", label:"选择链", icon:"line" });
+    }
+  }
+  if (snap?.sketch ? sketch.tool === "select" : hit && ["face", "edge", "vertex", "body", "component"].includes(hit.kind)) {
+    items.push({ id:"select:other", label:"选择其他…", icon:"select" }, {separator:true});
+  }
   if (snap?.sketch) {
     if (sketch.canQuickSnap) items.push({ id:"sketch:quickSnaps",label:"快速捕捉",shortcut:"›" });
     items.push({ id:"sketch:numeric", label:"草图数字输入", checked:sketchPreferences().numericInput });
@@ -1541,6 +1614,11 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
         { id: "edit:delete", label: "删除所选实体", icon: "trash", shortcut: "Del", danger: true },
       );
     }
+  } else if (snap?.docType === "assembly" && hit?.componentId) {
+    items.push(
+      {id:"view:fit",label:"适合窗口",icon:"viewFit",shortcut:"F"},
+      {id:"evaluate:measure",label:"测量",icon:"measure"},
+    );
   } else if (hit?.kind === "surface") {
     const picked = pickToSelectionItem(hit);
     if (picked) applyViewportSelection([picked],true);
@@ -1548,7 +1626,7 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
     return;
   } else if (hit && hit.kind === "face") {
     const picked = pickToSelectionItem(hit);
-    if (picked && !vpSelection.some((s) => s.kind === picked.kind && s.id === picked.id)) {
+    if (!draft && !evalPanel && picked && !vpSelection.some((s) => s.kind === picked.kind && s.id === picked.id)) {
       applyViewportSelection([picked], true);
     }
     items.push(
@@ -1561,7 +1639,7 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
     );
   } else if (hit && hit.kind === "edge") {
     const picked = pickToSelectionItem(hit);
-    if (picked && !vpSelection.some((s) => s.kind === picked.kind && s.id === picked.id)) {
+    if (!draft && !evalPanel && picked && !vpSelection.some((s) => s.kind === picked.kind && s.id === picked.id)) {
       applyViewportSelection([picked], true);
     }
     items.push(
@@ -1591,7 +1669,18 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
       { id: "style:wire", label: "线架图", icon: "wire", checked: displayStyle === "wire" },
     );
   }
-  showContextMenu(items, clientX, clientY, cmd => {
+  showContextMenu(items, clientX, clientY, (cmd, e) => {
+    if (cmd === "select:chain" && source?.sketch && seed) {
+      const add = additive || e.ctrlKey || e.metaKey;
+      void Solid.sketchChain(source.docId, source.revision, source.sketch.id, seed).then(chain => {
+        if (sketch.tool !== "select" || snap?.docId !== source.docId ||
+          snap.revision !== source.revision || snap.sketch?.id !== source.sketch?.id) return;
+        sketch.selectSegments(chain.entityIds,add);
+        if (chain.branches?.length) showToast("已选至分支点，可按住 Ctrl 继续选择",false);
+      }).catch(err => showToast(err,true));
+      return;
+    }
+    if (cmd === "select:other") { openSelectOther(clientX,clientY); return; }
     if (cmd === "sketch:numeric") {
       const settings = getAppSettings();
       settings.sketch.numericInput = !settings.sketch.numericInput;
@@ -1875,6 +1964,7 @@ function resetTransientWorkspaceState() {
 }
 
 function apply(nextRaw: Snapshot) {
+  if (document.querySelector(".other-menu")) hideAllPopups();
   const next = nextRaw as SnapshotEx;
   if (evalPanel === "profile" && snap?.sketchRev !== next.sketchRev) {
     profileResult = null;
@@ -3708,7 +3798,38 @@ function renderManagerTabsOnly() {
   });
 }
 
+function activeFilterSet() {
+  if (!snap || snap.docType === "drawing" || snap.sketch3d) return null;
+  return snap.sketch ? vp.sketchFilters : vp.modelFilters;
+}
+
+function syncFilterBar() {
+  const filters = activeFilterSet();
+  const suspended = snap?.sketch ? sketch.tool !== "select" : vp.selectionFilter !== "all";
+  const on = !!filters?.active && !suspended;
+  const stage = $("#viewport");
+  stage.classList.toggle("skip-sketch-dims",on && !filters?.allows("dimension"));
+  stage.classList.toggle("skip-sketch-rels",on && !filters?.allows("relation"));
+  stage.classList.toggle("skip-planes",on && !filters?.allows("plane"));
+  canvas.classList.toggle("filtering",on);
+  if (on) canvas.dataset.filters = filters!.chosen.join(" ");
+  else delete canvas.dataset.filters;
+  renderFilterBar($("#filter-bar"),filters,filterBarOpen,suspended,
+    () => { filterBarOpen = !filterBarOpen; }, refreshFilters);
+}
+
+function refreshFilters() {
+  hideAllPopups();
+  vp.clearFilterHover();
+  if (snap?.sketch) {
+    sketch.hoverPoint = sketch.hoverEntity = null;
+    vp.setHighlightSketchEntities(sketch.selection,null);
+  }
+  syncFilterBar();
+}
+
 function renderHeadsUp() {
+  syncFilterBar();
   renderHeadsUpToolbar(
     $("#headsup-bar"),
     {
@@ -3960,6 +4081,7 @@ function syncSelectionFilterToDraft(d: FeatureDraft | null) {
     else if (d.kind === "mirror" || d.kind === "splitBody") filter = "plane"; // port-part-adv
   }
   vp.setSelectionFilter(filter);
+  syncFilterBar();
 }
 
 function draftToFeatureInput(d: FeatureDraft): FeatureInput {
@@ -4611,6 +4733,20 @@ async function runCommand(id: string) {
       if (sub === "fit") {
         if (snap?.docType === "drawing") drawingCanvas?.zoomToFit();
         else vp.fit();
+        return;
+      }
+      if (sub === "filters") {
+        if (!activeFilterSet()) { showToast("可在零件、装配体或二维草图中使用选择过滤器",false); return; }
+        filterBarOpen = !filterBarOpen;
+        syncFilterBar();
+        return;
+      }
+      if (sub === "perspective") {
+        if (snap?.docType === "drawing") return;
+        const settings = getAppSettings();
+        settings.controls.perspective = !settings.controls.perspective;
+        applyAppSettings(settings);
+        renderHeadsUp();
         return;
       }
       if (sub === "prev") { vp.previousView(); renderHeadsUp(); return; }
@@ -5563,6 +5699,18 @@ async function handleDeleteAction() {
       apply(await Solid.deleteEntities(ids));
       return;
     }
+    // A selected endpoint belongs to its segment. Never fall through to
+    // a stale FeatureManager node when deleting in sketch edit mode.
+    if (sketch.selectedPoints.length) {
+      const points = sketch.selectedPoints.filter(pt => snap?.sketch?.entities.some(e => e?.id === pt.entity && e.kind === "point"));
+      if (points.length !== sketch.selectedPoints.length) {
+        showToast("端点不能单独删除，请选择所属草图线段",false);
+        return;
+      }
+      sketch.setSelection([]);
+      apply(await Solid.deleteEntities(points.map(pt => pt.entity)));
+    }
+    return;
   }
   if (selectedTreePrimary.includes(":")) {
     const idx = selectedTreePrimary.indexOf(":");
@@ -5603,6 +5751,21 @@ function onKey(e: KeyboardEvent) {
   if (snap.sketch && !mod && !e.altKey && !e.isComposing && !hasOpenPopup() && sketch.handleSizeKey(e.key, e.shiftKey)) {
     e.preventDefault();
     return;
+  }
+
+  if (!mod && !e.altKey && !e.shiftKey && !e.isComposing && !hasOpenPopup()) {
+    const filters = activeFilterSet();
+    const kind = !snap.sketch && Object.hasOwn(filterKeys,key) ? filterKeys[key as keyof typeof filterKeys] : null;
+    if (filters && (kind || key === "f5" || key === "f6")) {
+      e.preventDefault();
+      if (e.repeat) return;
+      if (kind) filters.toggle(kind);
+      else if (key === "f5") filterBarOpen = !filterBarOpen;
+      else if (filters.size) filters.toggleEnabled();
+      else filterBarOpen = true;
+      refreshFilters();
+      return;
+    }
   }
 
   // Ctrl+Tab cycles open document tabs (SolidWorks multi-doc workflow)
@@ -5927,9 +6090,9 @@ function pickToMateRef(hit: ViewportPick | null): { ref: MateRef; label: string 
   return null;
 }
 
-async function handleAssemblyCanvasDown(ev: CanvasEvent) {
+async function handleAssemblyCanvasDown(ev: CanvasEvent, chosen?: ViewportPick) {
   if (!snap?.assembly) return;
-  const hit = vp.pickAt(ev.x, ev.y);
+  const hit = chosen ?? vp.pickAt(ev.x, ev.y);
   const ownerId = hit?.componentId && (snap.assembly.leaves?.find(c => c.id === hit.componentId)?.ownerId ?? hit.componentId);
 
   if (asmPanel === "mate") {

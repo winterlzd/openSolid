@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
@@ -141,6 +142,13 @@ func (a *mcpAdapter) inspectPage(args mcpInspectArgs, what string) *mcp.ToolResu
 		}
 		out[what], out["count"] = rows, len(rows)
 	case "sketches":
+		filtered := args.Kind != "" || args.ID != ""
+		if filtered && args.SketchID == "" {
+			args.SketchID = t.editID
+			if args.SketchID == "" {
+				return mcp.ErrorResult("Specify sketchId from inspect what=sketches or edit a sketch first.")
+			}
+		}
 		if args.SketchID == "" {
 			sketches := t.partDoc.Sketches
 			n := min(start, len(sketches))
@@ -159,7 +167,15 @@ func (a *mcpAdapter) inspectPage(args mcpInspectArgs, what string) *mcp.ToolResu
 				return mcp.ErrorResult("Unknown sketchId. Call inspect what=sketches without sketchId.")
 			}
 			var detail map[string]any
-			detail, more = sketchPage(sk, start, limit)
+			if filtered {
+				var err error
+				detail, more, err = filteredSketchPage(sk, args.Kind, args.ID, start, limit)
+				if err != nil {
+					return mcp.ErrorResult(err.Error())
+				}
+			} else {
+				detail, more = sketchPage(sk, start, limit)
+			}
 			if sk.ID == t.editID {
 				detail["solved"], detail["dof"], detail["status"] = t.solve.Solved, t.solve.DOF, t.solve.Status
 			}
@@ -171,6 +187,14 @@ func (a *mcpAdapter) inspectPage(args mcpInspectArgs, what string) *mcp.ToolResu
 		next["start"], next["limit"] = start+limit, limit
 		if args.SketchID != "" {
 			next["sketchId"] = args.SketchID
+			if what == "sketches" {
+				if args.Kind != "" {
+					next["kind"] = args.Kind
+				}
+				if args.ID != "" {
+					next["id"] = args.ID
+				}
+			}
 		}
 		if args.FeatureID != "" {
 			next["featureId"] = args.FeatureID
@@ -200,27 +224,7 @@ func sketchPage(sk *cad.Sketch, start, limit int) (map[string]any, bool) {
 	}
 	rels := make([]map[string]any, 0, endC-m)
 	for _, c := range sk.Constraints[m:endC] {
-		r := map[string]any{"id": c.ID, "kind": c.Kind}
-		if c.A.Entity != "" {
-			r["a"] = c.A
-		}
-		if c.B.Entity != "" {
-			r["b"] = c.B
-		}
-		if len(c.Refs) > 0 {
-			r["refs"] = c.Refs
-		}
-		if c.Inferred {
-			r["inferred"] = true
-		}
-		if c.Dir != "" {
-			r["dir"] = c.Dir
-		}
-		switch c.Kind {
-		case cad.Distance, cad.Radius, cad.Diameter, cad.ArcLength, cad.AngleRel:
-			r["value"], r["driving"] = sketchScalar(c.Value), c.Driving
-		}
-		rels = append(rels, r)
+		rels = append(rels, describeConstraint(c))
 	}
 	detail := map[string]any{
 		"id": sk.ID, "support": sk.Support, "name": sk.Name, "planeOrigin": vec3Arr(sk.Plane.Origin),
@@ -228,4 +232,131 @@ func sketchPage(sk *cad.Sketch, start, limit int) (map[string]any, bool) {
 		"entityCount": len(sk.Entities), "constraintCount": len(sk.Constraints), "entities": ents, "constraints": rels,
 	}
 	return detail, endE < len(sk.Entities) || endC < len(sk.Constraints)
+}
+
+func describeConstraint(c *cad.Constraint) map[string]any {
+	r := map[string]any{"id": c.ID, "kind": c.Kind}
+	if c.A.Entity != "" {
+		r["a"] = c.A
+	}
+	if c.B.Entity != "" {
+		r["b"] = c.B
+	}
+	if len(c.Refs) > 0 {
+		r["refs"] = c.Refs
+	}
+	if c.Inferred {
+		r["inferred"] = true
+	}
+	if c.Dir != "" {
+		r["dir"] = c.Dir
+	}
+	switch c.Kind {
+	case cad.Distance, cad.Radius, cad.Diameter, cad.ArcLength, cad.AngleRel:
+		r["value"], r["driving"] = sketchScalar(c.Value), c.Driving
+	}
+	return r
+}
+
+// A segment filter never guesses at screen-space hits. Addresses stay
+// valid in the original sketch, independent of the filter or page offset.
+func filteredSketchPage(sk *cad.Sketch, kind, id string, start, limit int) (map[string]any, bool, error) {
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	if kind == "" {
+		kind = "entities"
+	}
+	switch kind {
+	case "entities", "segments", "points", "relations", "dimensions":
+	default:
+		return nil, false, fmt.Errorf("sketches kind must be entities, segments, points, dimensions or relations")
+	}
+	constraints := kind == "dimensions" || kind == "relations"
+	if id != "" {
+		if err := resolveEntityRef(sk, &id, ""); err != nil {
+			if !constraints || !slices.ContainsFunc(sk.Constraints, func(c *cad.Constraint) bool { return c != nil && c.ID == id }) {
+				return nil, false, err
+			}
+		}
+	}
+	rows := make([]map[string]any, 0, limit)
+	skip := start
+	more := false
+	take := func() bool {
+		if skip > 0 {
+			skip--
+			return false
+		}
+		if len(rows) >= limit {
+			more = true
+			return false
+		}
+		return true
+	}
+	if constraints {
+		for _, c := range sk.Constraints {
+			if c == nil || c.IsDimension() != (kind == "dimensions") {
+				continue
+			}
+			if id != "" && c.ID != id && c.A.Entity != id && c.B.Entity != id && !slices.Contains(c.Refs, id) {
+				continue
+			}
+			if !take() {
+				if more {
+					break
+				}
+				continue
+			}
+			item := describeConstraint(c)
+			if c.IsDimension() {
+				unit := "mm"
+				if c.Kind == cad.AngleRel {
+					unit = "deg"
+				}
+				item["unit"] = unit
+				if c.Pos != (cad.Vec2{}) {
+					item["pos"] = [2]float64{sketchScalar(c.Pos.X), sketchScalar(c.Pos.Y)}
+				}
+			}
+			rows = append(rows, item)
+		}
+	} else {
+		for _, e := range sk.Entities {
+			if e == nil || id != "" && e.ID != id {
+				continue
+			}
+			if kind == "segments" && (e.Kind == cad.EntityPoint || e.Kind == cad.EntityText) {
+				continue
+			}
+			if kind == "points" {
+				if skip >= len(e.Pts) {
+					skip -= len(e.Pts)
+					continue
+				}
+				for i, pt := range e.Pts {
+					if !take() {
+						if more {
+							break
+						}
+						continue
+					}
+					row := map[string]any{"entityId": e.ID, "pointIndex": i, "point": [2]float64{sketchScalar(pt.X), sketchScalar(pt.Y)}, "kind": e.Kind}
+					if e.Construction {
+						row["construction"] = true
+					}
+					if e.Projection != nil {
+						row["projected"] = true
+					}
+					rows = append(rows, row)
+				}
+				if more {
+					break
+				}
+			} else if take() {
+				rows = append(rows, describeEntity(e))
+			} else if more {
+				break
+			}
+		}
+	}
+	return map[string]any{"id": sk.ID, "support": sk.Support, "count": len(rows), kind: rows}, more, nil
 }

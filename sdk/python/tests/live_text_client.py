@@ -21,8 +21,11 @@ with OpenSolidClient(sys.argv[1]) as client:
 
     cut = client.inspect("section_view", view="top", offset=4, at=[0], map_width=0)["views"][0]
     assert cut["loopCount"] == 2 and len(cut["rows"][0]["materialU"]) == 2
-    picked = client.inspect("pick", view="top", probes=[(0, 0), (10, 0)])["views"][0]["probes"]
+    picked = client.inspect("pick", view="top", probes=[(0, 0), (10, 0)], layers=2)["views"][0]["probes"]
     assert picked[0]["hit"] is None and picked[1]["totalThickness"] == 8
+    assert picked[0]["behind"] == []
+    assert picked[1]["behind"][0]["depth"] == 0
+    assert picked[1]["behind"][0]["normal"] == [0, -1, 0]
     client.create_primitive("cylinder", radius=2, depth=3, **picked[1]["hit"]["primitiveParams"])
     v = client.inspect("views", view="top", probes=[(10, 0)], map_width=0)["views"][0]
     assert v["probes"][0]["totalThickness"] == 11
@@ -35,7 +38,13 @@ with OpenSolidClient(sys.argv[1]) as client:
         "anchors": [{"kind": "fixed", "point": 0}],
     }])
     rev = client.revision
-    move = client.sketch("move", entity_id="$1", point_index=1, point=(4, 5), preview=True)
+    first = client.inspect("sketches", kind="points", id="$1", limit=1)
+    endpoint = client.inspect(**first["nextInspect"][0])["sketches"][0]["points"][0]
+    assert endpoint["pointIndex"] == 1 and endpoint["point"] == [6, -6]
+    info = client.sketch("select_chain", entity_id=endpoint["entityId"])
+    assert info["entityIds"] == [endpoint["entityId"]] and not info["closed"]
+    move = client.sketch("move", entity_id=endpoint["entityId"], point_index=endpoint["pointIndex"],
+                         point=(4, 5), preview=True)
     assert move["solvedPoint"] == [4, 5] and client.revision == rev
     client.sketch("move", entity_id="$1", point_index=1, point=(4, 5))
     assert client.revision == rev + 1

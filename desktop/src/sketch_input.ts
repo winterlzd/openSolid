@@ -48,3 +48,30 @@ export function squareThird(a: Vec2, b: Vec2, cursor: Vec2): Vec2 {
   const sign = dx * (cursor.y - b.y) - dy * (cursor.x - b.x) < 0 ? -1 : 1;
   return { x: b.x - sign * dy, y: b.y + sign * dx };
 }
+
+// Capture the *initial* departure from an endpoint, before snapping. Crossing
+// a quadrant later in the stroke must not flip a major arc to its minor arc.
+export class ArcIntent {
+  private departure?: Vec2;
+  normal = false;
+
+  reset() {
+    this.departure = undefined;
+    this.normal = false;
+  }
+
+  move(a: Vec2, p: Vec2, tangent: Vec2, pixels: number) {
+    if (pixels < 6) this.reset();
+    if (pixels < 10 || this.departure) return;
+    const dx = p.x-a.x, dy = p.y-a.y;
+    const along = dx*tangent.x + dy*tangent.y;
+    const across = dy*tangent.x - dx*tangent.y;
+    this.normal = Math.abs(across) > Math.abs(along);
+    const sign = (this.normal ? across : along) < 0 ? -1 : 1;
+    this.departure = this.normal
+      ? {x:-sign*tangent.y, y:sign*tangent.x}
+      : {x:sign*tangent.x, y:sign*tangent.y};
+  }
+
+  direction(fallback: Vec2) { return this.departure ?? fallback; }
+}

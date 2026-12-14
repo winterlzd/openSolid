@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io/fs"
 	"math"
@@ -302,6 +303,20 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	cmd.Stderr, cmd.Stdout = os.Stderr, os.Stdout
 	sysTempDir := os.TempDir()
 	preExistingTemp := snapshotTempEntries(sysTempDir)
+	// With the HTTP port deliberately occupied, the packaged application
+	// must be usable by a standard stdio client without creating a window.
+	t.Run("stdio", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		cli := exec.CommandContext(ctx, cmd.Path, "--mcp-stdio", "--profile=text", "--gb-views")
+		cli.Dir, cli.Env = cmd.Dir, cmd.Env
+		cli.Stdin, cli.Stderr = strings.NewReader(headlessScript), os.Stderr
+		out, err := cli.Output()
+		if err != nil {
+			t.Fatalf("stdio: %v (%v)", err, ctx.Err())
+		}
+		assertHeadlessResponses(t, out, true)
+	})
 	if err := ln.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -378,6 +393,9 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	}
 	awaitFrame := func(n int) { t.Helper(); awaitDisplay("part", "webgl2", map[string]int{"features": n}) }
 	awaitFrame(0)
+	if projection := c.mustTool("inspect", map[string]any{"what": "runtime"})["projection"]; projection != "orthographic" && projection != "perspective" {
+		t.Fatalf("missing viewport projection: %v", projection)
+	}
 	result := c.mustTool("create_primitive", map[string]any{"kind": "cylinder", "radius": 10, "depth": 32})
 	awaitFrame(1)
 	if runtime.GOOS == "darwin" {
@@ -386,16 +404,22 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 		probe := c.mustTool("inspect", map[string]any{"what": "runtime", "kind": "navigation_probe"})
 		if probe["started"] == true {
 			until := time.Now().Add(7 * time.Second)
+			sampled := false
 			for time.Now().Before(until) {
 				time.Sleep(300 * time.Millisecond)
 				status := c.mustTool("inspect", map[string]any{"what": "runtime"})
 				if nav, ok := status["navigation"].(map[string]any); ok {
 					t.Logf("WKWebView trackpad pan, DPR %v, idle %vx%v, moving %v", status["dpr"], status["width"], status["height"], nav)
-					if num(nav, "intervals") < 3 || num(nav, "width") > num(status, "width") || num(nav, "height") > num(status, "height") {
+					sampled = true
+					if nav["gesture"] != "pan" || num(nav, "idleWidth") != num(status, "width") || num(nav, "idleHeight") != num(status, "height") ||
+						num(nav, "calls") < 1 || num(nav, "p95Ms") <= 0 || num(nav, "intervals") < 3 || num(nav, "width") > num(status, "width") || num(nav, "height") > num(status, "height") {
 						t.Fatalf("invalid navigation samples %v", status)
 					}
 					break
 				}
+			}
+			if !sampled {
+				t.Log("WKWebView did not finish a continuous gesture before timeout. No frame interval result.")
 			}
 		} else {
 			t.Log("WKWebView was not visible, skipping frame timing")

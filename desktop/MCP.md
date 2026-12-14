@@ -11,6 +11,31 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 - **服务标识**：`name: "openSolid"`，`version: "0.2.0"`
 - **实时 GUI 同步**：所有通过 MCP 执行的变更均写入参数化 `cad.Document`、进入标准撤销/重做栈，并经单调递增工作区修订号触发 `document:changed` 事件，打开的 openSolid 窗口会实时刷新 3D 模型与特征树，同时向已连接的 SSE 客户端推送 `notifications/resources/updated`。
 
+### 启动独立建模进程
+
+要让桌面与模型共用同一文档，请连接已打开窗口的 HTTP 服务。希望客户端按需启动一份独立工作区时，可以直接调用桌面包中的可执行文件。两种独立模式均不打开窗口、不自动恢复上一次会话。每次启动都有新工作区。需要保留结果时，请先用 `workspace` 的 `save` 操作显式保存再退出。进程仍有当前用户权限，建议只接入可信客户端。
+
+| 客户端 | 启动方式 | 生命周期 |
+|---|---|---|
+| 支持本地命令的 MCP 客户端 | `--mcp-stdio --profile=text` | [标准输入输出传输](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)。不监听端口，按顺序处理请求。每行一个 UTF-8 JSON-RPC 对象，每个请求至多 4 MiB。关闭输入流后退出 |
+| 浏览器外的 HTTP 客户端或 Python SDK | `--mcp-http` | 复用回环地址和协议协商，各客户端用 URL 查询串选择工具集。绑定失败会退出。发送中断信号或 SIGTERM 关闭服务 |
+| 需要控制已打开的桌面 | 正常启动应用，连接 `/mcp` | 同步到活动文档。退出应用时释放监听端口 |
+
+macOS 上可以使用以下客户端配置。Windows 改为安装目录里的 `openSolid.exe`，Linux 用安装的 `opensolid` 路径。省略 `--profile` 时列出完整的 11 个工具。两个独立模式都支持追加 `--gb-views`，采用左视图与第一角法。省略该参数时默认用右视图与第三角法，不读取桌面偏好。`OPEN_SOLID_MCP_DISABLED=1` 同样会禁用这两种模式。
+
+```json
+{
+  "mcpServers": {
+    "openSolid": {
+      "command": "/Applications/openSolid.app/Contents/MacOS/openSolid",
+      "args": ["--mcp-stdio", "--profile=text", "--gb-views"]
+    }
+  }
+}
+```
+
+独立进程的 `inspect` 查询 `{"what":"runtime"}` 会返回 `"viewport":"headless"`。数值投影可直接使用。需要图片时选择软件快照。
+
 ### 小模型接入与参数纠错
 
 默认端点提供 11 个工具。零件建模建议连接 `http://127.0.0.1:1206/mcp?profile=part`，省略装配和工程图，并展开基本体、特征的常用参数。只需六个工具时用 `?profile=part_lite`，保留 `workspace`、`inspect`、`create_primitive`、`create_feature`、`build_part`、`manage_feature`。会话记住所选配置。配置仅裁剪 `tools/list`，不限制工具调用权限。
@@ -74,6 +99,34 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 - `pick` 返回 `views[0].probes[i].hit`。未命中时为 `null`。命中零件平面时，可将 `hit.primitiveParams` 原样合入 `create_primitive`，再补 `kind` 和尺寸。其中的 `center` 已换算到该面的局部坐标，不要直接套用屏幕 UV。装配体返回零部件标识，曲面和装配面不给出可直接建模的参数。每次改模后重新拾取。
 - 图像客户端可另用 `{"what":"snapshot","view":"multi"}`。数值三视图和剖面不依赖截图或可见窗口，也不把网格数组发给模型。
 
+### 按深度与草图对象查询
+
+在带孔板例子里，按下表选取参数。数值投影保持正交，独立于界面已启用的透视效果和选择过滤器。
+
+| 目的 | 工具 | 参数 |
+|---|---|---|
+| 从同一位置获取前后面 | `inspect` | `{"what":"pick","view":"top","probes":[[10,0],[0,0]],"layers":2}` |
+| 查询当前草图第一条线的可寻址点 | `inspect` | `{"what":"sketches","kind":"points","id":"$1"}` |
+| 查最后一个图元的驱动和参考尺寸 | `inspect` | `{"what":"sketches","kind":"dimensions","id":"$last"}` |
+| 从第一段向两端追踪线链 | `sketch` | `{"action":"select_chain","params":{"entityId":"$1"}}` |
+
+- `pick` 默认只给最近的 `hit`。`layers` 为 2 至 8 时，`behind` 依次给出射线穿过的其他表面。总层数包含首个命中，每次探针数乘层数不得超过 32。`depth` 是点沿观察轴的有符号坐标，越大越靠近观察者。`moreHits:true` 表示仍有未列出的更深命中。装配的 `componentId` 区分同一零件的不同实例。附着前请看命中本身的 `warning` 和 `primitiveParams`。
+- `sketches` 传 `kind` 或 `id` 时默认查询正在编辑的草图。已退出编辑时传 `sketchId`。可选 `entities`、`segments`、`points`、`dimensions`、`relations`，结果在 `sketches[0]` 的同名字段。`id` 支持实际图元 ID、`$1` 或 `$last`。尺寸和关系也可按其自身 ID 查。点记录里的 `entityId`、从零开始的 `pointIndex` 与 `point` 可用于构造 `sketch` 的 `move` 试算。`nextInspect` 延续原筛选和版本。用 `inspect` 的 `{"what":"schema","kind":"sketches"}` 查看示例。
+- `select_chain` 是只读查询。`entityIds` 是有序 ID，`ends` 给出开口位置，`branches` 标明停止扩展的分支点。`closed` 为真也可能含构造线，拉伸前可执行 `check_profile`。默认每次 64 段，`params.limit` 最大 256。若有 `nextSketch`，原样交给 `sketch` 读取下一页。
+- 编辑草图时，`add_entities` 可附 `docId`、`ifRevision`、`sketchId`。同一批任一段或约束无效，整批回滚。下例可在空草图试用，第二段接上一段终点，第三段指定第一段起点。`tangentArc` 与 `normalArc` 各传一个终点，可从直线、圆弧和开放样条的端点起弧。`reverse` 选择相反起弧方向。保存为普通圆弧及其重合、相切或垂直关系。
+
+```json
+{"action":"add_entities","entities":[
+  {"kind":"line","pts":[{"x":-40,"y":0},{"x":0,"y":0}]},
+  {"kind":"tangentArc","pts":[{"x":20,"y":20}]},
+  {"kind":"normalArc","from":{"entity":"$1","point":0},"reverse":true,"pts":[{"x":-50,"y":-10}]}
+]}
+```
+
+### 读出界面性能
+
+桌面模式中，`inspect` 的 `{"what":"runtime"}` 可读 `projection`、物理缓冲区 `width/height`、像素比 `dpr` 和生效中的 `selectionFilters`。连续中键或滚轮操作结束后，静止帧提交时才发布 `navigation`。它给出手势 `gesture`、运动中和静止时的宽高、`adaptive`、最后一帧场景绘制调用数 `calls`、帧间隔数量、均值、中位数及 P95（毫秒）。`fps` 来自平均提交间隔，`submitP95Ms` 是视口向 WebGL 提交绘制所花时间的 P95，包含可能的驱动等待。二者均不能直接测得 GPU 完成时间。至多保留 180 个间隔，少于 3 个时跳过。切换文档、修订号或视口投影后会清除上一次结果。
+
 ### 环境变量配置
 
 | 环境变量 | 默认值 | 说明 |
@@ -91,7 +144,7 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 
 ## 2. 客户端接入配置
 
-先启动 openSolid Desktop，确认 `http://127.0.0.1:1206/health` 返回 `{"status":"ok",...}`。
+下面的 HTTP 示例可连接正常窗口或 `--mcp-http`。先启动服务，确认 `http://127.0.0.1:1206/health` 返回 `{"status":"ok",...}`。
 
 ### Antigravity / 通用 Streamable HTTP MCP 客户端
 
@@ -125,7 +178,7 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 claude mcp add --transport http openSolid http://127.0.0.1:1206/mcp
 ```
 
-若使用仅支持 stdio 桥接的旧版 Claude Desktop，可通过 `mcp-remote` 转发到本地端点：
+独立建模可用[原生 stdio 配置](#启动独立建模进程)。若仅支持 stdio 的客户端需要共享桌面窗口的工作区，可用 `mcp-remote` 转发到该窗口的 HTTP 端点。
 
 ```json
 {
@@ -220,7 +273,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops`: `[{type: "primitive"\|"feature"\|"ref_geom"\|"manage_feature"\|"sketch"\|"configure"\|"pmi", params: {...}}]`；可选 `dryRun`、`inspect`、`newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
 | `manage_feature` | 编辑、查询、删除或回退特征历史 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `rename` \| `set_visible` \| `pmi`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
 | `ref_geom` | 基准面、参考轴、点与坐标系 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis` \| `point` \| `frame` \| `delete_datum`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
-| `sketch` | 显式 2D/3D 参数化草图与高级工具 | `action`: `begin` \| `move` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities`（含 `parabola`/`conic`/`partial_ellipse`/`centerpoint_arc_slot`） \| `add_relation` \| `add_dimension` \| `update_dimension` \| `diagnose` \| `repair` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` \| `add_text` \| `split` \| `dynamic_mirror` \| `transform` \| `block` \| `fully_define` \| `sketch3d`（通过 `params.op`: `begin`/`edit`/`finish`/`cancel`/`delete`/`add_entities`/`add_constraint`/`update_dimension`/`delete_entities`/`delete_constraint`） |
+| `sketch` | 显式 2D/3D 参数化草图与高级工具 | `action`: `begin` \| `move` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `select_chain` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities`（含 `parabola`/`conic`/`partial_ellipse`/`centerpoint_arc_slot`） \| `add_relation` \| `add_dimension` \| `update_dimension` \| `diagnose` \| `repair` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` \| `add_text` \| `split` \| `dynamic_mirror` \| `transform` \| `block` \| `fully_define` \| `sketch3d`（通过 `params.op`: `begin`/`edit`/`finish`/`cancel`/`delete`/`add_entities`/`add_constraint`/`update_dimension`/`delete_entities`/`delete_constraint`） |
 | `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `pmi-csv` \| `flat-dxf` \| `bend-csv` \| `step-exact` \| `iges` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `svg` \| `dxf`；`path`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId` |
 | `assembly` | 3D 装配体创建、配合、阵列、爆炸、装配体特征、标准件库、干涉/间隙/孔对齐与质量评估 | `action`: `create_from_parts` \| `insert` \| `insert_toolbox` \| `toolbox_catalog` \| `refresh` \| `set_configuration` \| `properties` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mirror` \| `replace` \| `copy_with_mates` \| `mate` \| `drive_mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `assembly_cut` \| `assembly_hole_series` \| `delete_assembly_feature` \| `suppress_assembly_feature` \| `interference` \| `clearance` \| `hole_alignment` \| `mass` \| `inspect` |
 | `drawing` | 2D 工程图创建、高级视图、BOM、序号、GD&T/粗糙度、焊接/孔标/中心线/详图与表格 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view`（支持 `sectionLine.mode=straight\|offset\|half\|aligned`） \| `move_view` \| `delete_view` \| `auxiliary` \| `break` \| `crop` \| `broken_out` \| `alt_pos` \| `tangent` \| `hatch` \| `ordinate` \| `chamfer` \| `import_items` \| `import_pmi` \| `control` \| `add_dimension` \| `reattach_dimension` \| `move_dimension` \| `set_tolerance` \| `delete_dimension` \| `add_note` \| `add_bom` \| `edit_bom` \| `auto_balloon` \| `auto_centermarks` \| `add_weld` \| `add_hole_callout` \| `add_centerline` \| `auto_centerlines` \| `add_hole_table` \| `add_revision_table` \| `add_revision_row` \| `delete_annotation` \| `inspect`（支持顶层或 `params` 传参） |
@@ -689,7 +742,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 ## 5. 已验证结果与 Token 效率指标
 
-2026-12-14 本地 HTTP 回归中，默认 11 项工具清单为 8,490 B，含初始化的总开销为 10,255 B。纯文本配置 7 项工具清单为 6,303 B。`TestMCPTextWorkflowFromGuide` 直接读取上文 JSON，检查试算、版本保护下的正式提交、厚度、截面积与贴面拾取。
+2026-12-14 本地 HTTP 回归中，默认 11 项工具清单为 8,460 B，含初始化的总开销为 10,215 B。纯文本配置 7 项工具清单为 6,457 B，初始化完整 JSON-RPC 响应为 1,033 B。`TestMCPTextWorkflowFromGuide` 直接读取上文 JSON，检查试算、版本保护下的正式提交、厚度、截面积与贴面拾取。
 
 2026-12-12 在 macOS 使用包内 OCCT 组件通过了圆柱 MCP 建模、精确测量、STEP 导出与回读、草图及配合修复、批处理失败隔离、PDF 写入保护。配置和父子关系回归通过，工具数保持 11，工具清单由回归限制在 10240 字节内。
 
@@ -751,7 +804,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - **视觉图像快照 `inspect(what="snapshot")`**（兼容别名 `screenshot` / `image` / `render`）：
   - 返回标准 MCP `image` 内容块（Base64 编码）+ 可选紧凑文本元数据（`view`, `width`, `height`, `bytes`, `renderer`, `docId`, `docType`, `revision`, `bodyCount`, `volume`, `bounds`），绝不在 `structuredContent` 中重复编码图像数据。
   - 参数（均支持顶层或 `params` 对象）：
-    - `view`：`iso`（默认）、`current`（实时视口当前视角）、`front`、`back`、`top`、`bottom`、`right`、`left`、`trimetric`、`multi`（2×2 四视图拼图：`ISO | FRONT / TOP | RIGHT`）、`section`（剖视图，可配 `normal` 与 `origin`）。
+    - `view`：`iso`（默认）、`current`（实时视口当前视角）、`front`、`back`、`top`、`bottom`、`right`、`left`、`trimetric`、`multi`（2×2 四视图拼图，默认 `ISO | FRONT / TOP | RIGHT`，开启国标习惯时侧视为 `LEFT`）、`section`（剖视图，可配 `normal` 与 `origin`）。
     - `width` / `height`：默认单视图 `640×480`、四视图 `800×600`（范围 `[160, 1280]`）。
     - `format`：`jpeg`（默认，约 14–30 KB）、`png`、`webp`（实时 WebGL 视口支持；无头模式自动回退 `jpeg`）；`quality`：`30..95`（默认 `80`）。
     - `keepCamera`：实时 GUI 捕获后是否保留新视角（默认 `false`，捕获后自动恢复用户原相机姿态）。

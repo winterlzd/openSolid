@@ -83,6 +83,29 @@ with OpenSolidClient("http://127.0.0.1:1206/mcp?profile=text") as client:
 
 A preview leaves the client's active document and revision unchanged. Re-read the summary after a revision conflict. `inspect("pick", view="top", probes=[(10, 0)])` returns an optional `hit` with `primitiveParams` for a planar part face. See [the integration test](tests/live_text_client.py) for placement, paging and `sketch("move", preview=True)`. To run it in an isolated temporary workspace, use `OPEN_SOLID_E2E_SDK=1 go test -count=1 -run '^TestPythonMCPInteractions$' .` from `desktop/`.
 
+### Headless HTTP and filtered sketch queries
+
+The SDK connects over HTTP. To use it without an open window, launch the desktop executable with `--mcp-http`. Add `--gb-views` for the left side and first-angle projection. This starts a fresh independent workspace. Save any documents you want to keep before stopping the process. For clients supporting the standard input/output transport, see [the separate stdio instructions](../../desktop/MCP.md#启动独立建模进程).
+
+Run the following with the plate from the example above. `layers` includes the front hit. Rear faces are listed in `behind`. Section and pick data are expressed in world coordinates and millimetres. The sketch edit uses local coordinates in its support plane.
+
+```python
+with OpenSolidClient("http://127.0.0.1:1206/mcp?profile=text") as client:
+    view = client.inspect("pick", view="top", probes=[(10, 0)], layers=2)["views"][0]
+    probe = view["probes"][0]
+    print(probe["hit"]["depth"], probe["behind"][0]["depth"])
+    client.sketch("begin", plane="left")
+    client.sketch("add_entities", entities=[
+        {"kind": "line", "pts": [{"x": 0, "y": 0}, {"x": 6, "y": -6}]}
+    ])
+    points = client.inspect("sketches", kind="points", id="$1")["sketches"][0]["points"]
+    target = points[1]
+    print(client.sketch("select_chain", entity_id=target["entityId"]))
+    print(client.sketch("move", entity_id=target["entityId"],
+                        point_index=target["pointIndex"], point=(4, 5), preview=True))
+    client.sketch("cancel")
+```
+
 ## Quick Start: Headless CLI (`OpenSolidCLI`)
 
 ```python

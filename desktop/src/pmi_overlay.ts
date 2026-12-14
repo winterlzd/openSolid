@@ -152,7 +152,7 @@ export class PMIOverlay {
     return entry;
   }
 
-  update(host:HTMLElement,snap:Snapshot|null,camera:THREE.PerspectiveCamera,width:number,height:number,
+  update(host:HTMLElement,snap:Snapshot|null,camera:THREE.Camera,width:number,height:number,
     show:boolean,hidden:Set<string>,blocked:LabelObstacle[],events:PMIEvents,refresh:()=>void) {
     const active=new Set<string>();
     this.positions.clear();
@@ -186,7 +186,7 @@ export class PMIOverlay {
       }
       const outer=m.spec.kind==="width" && Number.isFinite(best);
       if(Math.abs(a.z)>1 || Math.abs(b.z)>1 || base.x<0 || base.y<0 || base.x>width || base.y>height) continue;
-      const depth=-(radial?wa:wa.lerp(wb,.5)).applyMatrix4(camera.matrixWorldInverse).z;
+      const depth=camera instanceof THREE.OrthographicCamera ? 1 : -(radial?wa:wa.lerp(wb,.5)).applyMatrix4(camera.matrixWorldInverse).z;
       const factor=2*depth/(height*camera.projectionMatrix.elements[5]!);
       if (!(factor>0 && Number.isFinite(factor))) continue;
       const {el,path}=this.labels.get(id)??this.makeLabel(id,host,events,refresh);
@@ -234,7 +234,9 @@ export class PMIOverlay {
         // Intersect the desired radial direction with the actual circle plane.
         const axis=vec(m.axis);
         const dir=new THREE.Vector3(pos.x-a.x,a.y-pos.y,0).applyQuaternion(camera.quaternion);
-        const ray=origin.clone().sub(camera.position).normalize(), cos=ray.dot(axis);
+        const ray=camera instanceof THREE.OrthographicCamera
+          ? camera.getWorldDirection(new THREE.Vector3()) : origin.clone().sub(camera.position).normalize();
+        const cos=ray.dot(axis);
         if(Math.abs(cos)>.08)dir.addScaledVector(ray,-dir.dot(axis)/cos);
         else dir.addScaledVector(axis,-dir.dot(axis));
         if(dir.lengthSq()>1e-10) b=project(origin.clone().addScaledVector(dir.normalize(),vec(m.b).distanceTo(vec(m.a))));

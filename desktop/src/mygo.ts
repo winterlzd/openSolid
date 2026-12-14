@@ -488,6 +488,11 @@ export interface ComponentView {
   /** "(f)"|""|"(-)"|"(+)"|"(!)" */
   dofPrefix: string;
   remainingDof: number;
+  /**
+   * GeometryOf names a component in this same snapshot with identical
+   * local bodies. Appearance, transform and references stay per instance.
+   */
+  geometryOf?: string;
   bodies: BodyView[];
   volume: number;
 }
@@ -1474,6 +1479,8 @@ export type Entity3DKind = "3d_line" | "3d_arc" | "3d_spline" | "3d_point" | "3d
 
 /** EntityInput describes a sketch entity the page asks the kernel to create. */
 export interface EntityInput {
+  from?: PointRef;
+  reverse?: boolean;
   dimensions?: string[];
   /** Compound tools submit construction geometry and external snaps as one edit. */
   mode?: string;
@@ -2943,6 +2950,18 @@ export interface SketchBlockInstance {
 }
 
 /**
+ * SketchChain describes connected segments in traversal order without
+ * selecting or editing anything in the document. Coordinates are in sketch mm.
+ */
+export interface SketchChain {
+  entityIds: string[];
+  closed: boolean;
+  ends?: Vec2[];
+  branches?: Vec2[];
+  constructionCount?: number;
+}
+
+/**
  * SketchCorner keeps the untrimmed intersection as construction geometry.
  * Dimensions and external point relations stay attached to that virtual sharp.
  * The IDs are stable across edits, so restoring the sharp is also reversible.
@@ -4085,6 +4104,11 @@ export const Solid = {
   sheetPattern: bind<[], FlatPattern | null>("Solid.SheetPattern", () => []),
   /** SketchBlockOp performs make, insert, edit, or explode on 2D Sketch Blocks. */
   sketchBlockOp: bind<[SketchBlockInput], Snapshot>("Solid.SketchBlockOp", (in_: SketchBlockInput) => [in_]),
+  /**
+   * SketchChain resolves a segment selection in the already active sketch.
+   * Selecting connected geometry must not create an undo step or trigger a solve.
+   */
+  sketchChain: bind<[string, number, string, string], SketchChain>("Solid.SketchChain", (docID: string, revision: number, sketchID: string, entityID: string) => [docID, revision, sketchID, entityID]),
   sketchChamfer: bind<[string, string, number, number], Snapshot>("Solid.SketchChamfer", (idA: string, idB: string, d1: number, d2: number) => [idA, idB, d1, d2]),
   sketchFillet: bind<[string, string, number], Snapshot>("Solid.SketchFillet", (idA: string, idB: string, radius: number) => [idA, idB, radius]),
   /** SplitSketchEntity splits a line, arc, circle, spline, or partial ellipse at pt. */

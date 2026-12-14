@@ -40,6 +40,8 @@ In an MCP client on the same machine, choose **Streamable HTTP** and enter `http
 
 The server listens only on the local loopback address. Connected clients can modify documents and write files, so only connect trusted clients. Set `OPEN_SOLID_MCP_DISABLED=1` before launch to disable the server, or `OPEN_SOLID_MCP_ADDR=127.0.0.1:1207` to bind a different port.
 
+For an independent workspace, let the client start the desktop executable with `--mcp-stdio --profile=text`. It opens no window or port. For the Python SDK, start just the loopback server with `--mcp-http`. Both modes start fresh. Save before exiting. Add `--gb-views` for Left and first-angle projection. [Configuration and lifecycle](desktop/MCP.md#启动独立建模进程)
+
 ## Try Building a Flange with an Assistant
 
 Send the prompt below to your connected assistant, or download [flange.osd](docs/examples/flange.osd) and open it directly in Desktop via **File → Open**.

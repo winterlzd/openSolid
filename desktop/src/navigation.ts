@@ -10,19 +10,28 @@ export function viewportPixelRatio(width: number, height: number, dpr: number, m
 }
 
 // A single wheel notch should not reallocate the drawing buffer twice.
-// Settle even if the pointer stops mid-drag or the OS ends trackpad inertia
-// without issuing a pointerup.
+// Wheel inertia has no pointerup. A captured navigation drag does: only
+// restore on release/cancel so one slow frame cannot resize twice.
 export class NavigationMotion {
   private last = -Infinity;
   private timer?: number;
+  private dragging = false;
 
   constructor(private readonly restore: () => void) {}
 
   get moving() {
-    return this.timer !== undefined;
+    return this.dragging || this.timer !== undefined;
+  }
+
+  drag() {
+    if (this.dragging) return;
+    window.clearTimeout(this.timer);
+    this.timer = undefined;
+    this.dragging = true;
   }
 
   moved(now: number) {
+    if (this.dragging) return;
     const continuous = this.moving || now - this.last <= 140;
     this.last = now;
     if (!continuous) return;
@@ -32,12 +41,15 @@ export class NavigationMotion {
 
   end() {
     this.last = -Infinity;
-    if (this.timer === undefined) return;
+    if (!this.moving) return;
+    this.dragging = false;
     window.clearTimeout(this.timer);
     this.timer = undefined;
     this.restore();
   }
 }
+
+export type NavigationGesture = "orbit" | "roll" | "zoom" | "pan";
 
 // Frame submission cadence, not GPU time or a physical display refresh rate.
 // Keep only the last 180 intervals of a continuous gesture. Do no work at idle.
@@ -47,13 +59,20 @@ export class NavigationStats {
   private previous?: number;
   private width = 0;
   private height = 0;
+  private gesture?: NavigationGesture | "mixed";
+  private readonly submit = new Float64Array(180);
+  private submitted = 0;
 
   reset() {
     this.previous = undefined;
     this.count = 0;
+    this.gesture = undefined;
+    this.submitted = 0;
   }
 
-  record(now: number, width: number, height: number) {
+  record(now: number, width: number, height: number, gesture?: NavigationGesture, submitMs?: number) {
+    if (gesture) this.gesture = !this.gesture || gesture === this.gesture ? gesture : "mixed";
+    if (submitMs !== undefined) this.submit[this.submitted++ % this.submit.length] = submitMs;
     if (this.previous !== undefined && now > this.previous) {
       this.intervals[this.count++ % this.intervals.length] = now - this.previous;
     }
@@ -64,12 +83,17 @@ export class NavigationStats {
 
   finish() {
     const n = Math.min(this.count, this.intervals.length);
+    const gesture = this.gesture;
+    const submitted = Math.min(this.submitted,this.submit.length);
     this.reset();
     if (n < 3) return;
     const dt = this.intervals.slice(0, n).sort();
     const mean = dt.reduce((a, b) => a + b, 0) / n;
     const tenth = (v: number) => Math.round(v * 10) / 10;
+    const work = this.submit.slice(0,submitted).sort();
     return {
+      ...(gesture ? {gesture} : {}),
+      ...(submitted ? {submitP95Ms:tenth(work[Math.ceil(.95 * submitted)-1]!)} : {}),
       intervals: n, width: this.width, height: this.height,
       meanMs: tenth(mean), medianMs: tenth((dt[(n - 1) >> 1]! + dt[n >> 1]!) / 2),
       p95Ms: tenth(dt[Math.ceil(0.95 * n) - 1]!), fps: tenth(1000 / mean),

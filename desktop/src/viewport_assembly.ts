@@ -1,3 +1,4 @@
+import { nearbyEdges, nearbyVertices, type PickCache, type PickFrame } from "./screen_pick";
 import { indexBodyForPicking } from "./body_picking";
 import * as THREE from "three";
 import { buildBodyTopology, type DisplayFace as BuiltLocalFaceGroup, type DisplayEdge as BuiltLocalEdgeSeg } from "./body_topology";
@@ -37,8 +38,6 @@ export interface AssemblyPickResult {
   faceRef?: FaceRef;
   vertex?: Vec3;
   distance: number;
-  worldFacePositions?: Float32Array;
-  worldEdgeSegments?: number[];
 }
 
 export interface ExplodeTriadHit {
@@ -46,16 +45,44 @@ export interface ExplodeTriadHit {
   dir: Vec3;
 }
 
-interface BuiltCompBody {
-  id: string;
-  mesh: THREE.Mesh;
-  sharpEdges: LineSegments2 | null;
-  hiddenEdges: THREE.LineSegments | null;
+interface ComponentTopology {
   faceGroups: BuiltLocalFaceGroup[];
   triToFace: Int32Array;
   edgeSegments: BuiltLocalEdgeSeg[];
   vertices: Vec3[];
   localBox: THREE.Box3;
+}
+
+interface ComponentGeometry extends ComponentTopology {
+  solid: THREE.BufferGeometry;
+  sharp?: LineSegmentsGeometry;
+  hidden?: THREE.BufferGeometry;
+  users: number;
+}
+
+interface BuiltCompBody extends ComponentTopology {
+  pickCache?: PickCache;
+  id: string;
+  geometry: ComponentGeometry;
+  mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+  sharpEdges: LineSegments2 | null;
+  hiddenEdges: THREE.LineSegments<THREE.BufferGeometry, THREE.LineDashedMaterial> | null;
+}
+
+// Every instance owns its materials and pick cache. Release shared buffers
+// only after the last instance, even if the original is removed first.
+function disposeComponent(entry: BuiltComponent) {
+  for (const body of entry.bodies) {
+    body.mesh.material.dispose();
+    body.sharpEdges?.material.dispose();
+    body.hiddenEdges?.material.dispose();
+    const g = body.geometry;
+    if (--g.users === 0) {
+      g.solid.dispose();
+      g.sharp?.dispose();
+      g.hidden?.dispose();
+    }
+  }
 }
 
 interface BuiltComponent {
@@ -132,17 +159,6 @@ function clampVal(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-function segClosest2D(p: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }) {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const len = dx * dx + dy * dy;
-  if (len < 1e-9) return { d: Math.hypot(p.x - a.x, p.y - a.y), t: 0, cx: a.x, cy: a.y };
-  const t = clampVal(((p.x - a.x) * dx + (p.y - a.y) * dy) / len, 0, 1);
-  const cx = a.x + t * dx;
-  const cy = a.y + t * dy;
-  return { d: Math.hypot(p.x - cx, p.y - cy), t, cx, cy };
-}
-
 function disposeObject3D(obj: THREE.Object3D) {
   obj.traverse((child) => {
     const anyChild = child as THREE.Mesh | THREE.LineSegments | LineSegments2;
@@ -167,6 +183,7 @@ export class AssemblyViewportLayer {
 
   private readonly resolution: THREE.Vector2;
   private components = new Map<string, BuiltComponent>();
+  private readonly geometry = new WeakMap<BodyView, ComponentGeometry>();
   private interferencePairs: BuiltInterferencePair[] = [];
   private lastInterferenceKey = "";
   private selectedCompIds = new Set<string>();
@@ -228,7 +245,7 @@ export class AssemblyViewportLayer {
   /**
    * Synchronizes the assembly 3D scene with `AssemblyView`.
    * Fast-path: when `bodiesOmitted` is true, updates ONLY component poses & appearance
-   * without rebuilding any BufferGeometry (60fps live drag & explode slider).
+   * without rebuilding any BufferGeometry during drag or explode.
    */
   update(
     asm: AssemblyView,
@@ -242,14 +259,15 @@ export class AssemblyViewportLayer {
     this.clipPlanes = clipPlanes;
 
     const comps = [...asm.components, ...(asm.leaves ?? [])];
-    const nextIds = new Set<string>();
-    for (const c of comps) nextIds.add(c.id);
+    // References are scoped to this immutable snapshot (including rigid
+    // leaves), and never resolved by part name or against a previous tab.
+    const sources = new Map(comps.map(c => [c.id, c]));
 
     // Remove deleted components
     for (const [id, built] of this.components) {
-      if (!nextIds.has(id)) {
+      if (!sources.has(id)) {
         this.componentsGroup.remove(built.group);
-        disposeObject3D(built.group);
+        disposeComponent(built);
         this.components.delete(id);
       }
     }
@@ -258,19 +276,21 @@ export class AssemblyViewportLayer {
     for (let idx = 0; idx < comps.length; idx++) {
       const comp = comps[idx]!;
       const existing = this.components.get(comp.id);
-      const canReuseGeometry = existing !== undefined && bodiesOmitted;
-
-      if (canReuseGeometry && existing) {
-        // Fast-path pose & metadata update — zero BufferGeometry allocation!
+      const source = comp.geometryOf ? sources.get(comp.geometryOf) : comp;
+      const local = source?.bodies ?? [];
+      // A new configuration can replace the owner while an instance
+      // retains its own ComponentView. Compare the resolved shapes.
+      if (existing && (bodiesOmitted || (existing.bodies.length === local.length &&
+        existing.bodies.every((body, i) => this.geometry.get(local[i]!) === body.geometry)))) {
         existing.comp = comp;
         existing.baseColor = comp.color?.trim() || COMP_PALETTE[existing.paletteIndex % COMP_PALETTE.length]!;
         this.applyPoseToGroup(existing.group, comp.displayPose ?? comp.pose);
       } else {
         if (existing) {
           this.componentsGroup.remove(existing.group);
-          disposeObject3D(existing.group);
+          disposeComponent(existing);
         }
-        const built = this.buildComponent(comp, idx);
+        const built = this.buildComponent(comp, idx, local);
         this.components.set(comp.id, built);
         this.componentsGroup.add(built.group);
       }
@@ -291,7 +311,7 @@ export class AssemblyViewportLayer {
     group.updateMatrixWorld(true);
   }
 
-  private buildComponent(comp: ComponentView, fallbackIdx: number): BuiltComponent {
+  private buildComponent(comp: ComponentView, fallbackIdx: number, local: BodyView[]): BuiltComponent {
     const group = new THREE.Group();
     group.name = `comp:${comp.id}`;
     group.userData = { componentId: comp.id, componentName: comp.name };
@@ -299,7 +319,7 @@ export class AssemblyViewportLayer {
     const baseColor = comp.color?.trim() || COMP_PALETTE[paletteIndex % COMP_PALETTE.length]!;
 
     const bodies: BuiltCompBody[] = [];
-    for (const b of comp.bodies ?? []) {
+    for (const b of local) {
       const builtBody = this.buildComponentBody(comp, b, baseColor);
       if (builtBody) {
         bodies.push(builtBody);
@@ -321,14 +341,36 @@ export class AssemblyViewportLayer {
     };
   }
 
+  private componentGeometry(b: BodyView): ComponentGeometry {
+    const cached = this.geometry.get(b);
+    if (cached && cached.users > 0) return cached;
+
+    const topo = buildBodyTopology(b, false);
+    const solid = new THREE.BufferGeometry();
+    solid.setAttribute("position", new THREE.BufferAttribute(topo.positions, 3));
+    solid.setAttribute("normal", new THREE.BufferAttribute(topo.smoothNormals, 3));
+    solid.computeBoundingSphere();
+    solid.computeBoundingBox();
+
+    const g: ComponentGeometry = {
+      users: 0, solid,
+      faceGroups: topo.faceGroups, triToFace: topo.triToFace,
+      edgeSegments: topo.edgeSegments, vertices: topo.vertices,
+      localBox: solid.boundingBox!,
+    };
+    if (topo.sharpPositions.length >= 6) {
+      g.sharp = new LineSegmentsGeometry().setPositions(topo.sharpPositions);
+      g.hidden = new THREE.BufferGeometry();
+      g.hidden.setAttribute("position", new THREE.Float32BufferAttribute(topo.sharpPositions, 3));
+    }
+    this.geometry.set(b, g);
+    return g;
+  }
+
   private buildComponentBody(comp: ComponentView, b: BodyView, baseColor: string): BuiltCompBody | null {
     if (!b.positions || b.positions.length < 9) return null;
-    const topo = buildBodyTopology(b, false);
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.BufferAttribute(topo.positions, 3));
-    geo.setAttribute("normal", new THREE.BufferAttribute(topo.smoothNormals, 3));
-    geo.computeBoundingSphere();
-    geo.computeBoundingBox();
+    const geometry = this.componentGeometry(b);
+    geometry.users++;
 
     const mat = new THREE.MeshStandardMaterial({
       color: b.color || baseColor,
@@ -340,7 +382,7 @@ export class AssemblyViewportLayer {
       polygonOffsetFactor: 1,
       polygonOffsetUnits: 1,
     });
-    const mesh = new THREE.Mesh(geo, mat);
+    const mesh = new THREE.Mesh(geometry.solid, mat);
     indexBodyForPicking(mesh);
     mesh.userData = {
       componentId: comp.id,
@@ -349,10 +391,8 @@ export class AssemblyViewportLayer {
     };
 
     let sharpEdges: LineSegments2 | null = null;
-    let hiddenEdges: THREE.LineSegments | null = null;
-    if (topo.sharpPositions.length >= 6) {
-      const segGeo = new LineSegmentsGeometry();
-      segGeo.setPositions(topo.sharpPositions);
+    let hiddenEdges: BuiltCompBody["hiddenEdges"] = null;
+    if (geometry.sharp && geometry.hidden) {
       const segMat = new LineMaterial({
         color: "#2c343d",
         linewidth: 1.45,
@@ -360,12 +400,10 @@ export class AssemblyViewportLayer {
         opacity: 0.92,
         resolution: this.resolution,
       });
-      sharpEdges = new LineSegments2(segGeo, segMat);
+      sharpEdges = new LineSegments2(geometry.sharp, segMat);
       sharpEdges.renderOrder = 3;
       sharpEdges.frustumCulled = false;
 
-      const hGeo = new THREE.BufferGeometry();
-      hGeo.setAttribute("position", new THREE.Float32BufferAttribute(topo.sharpPositions, 3));
       const hMat = new THREE.LineDashedMaterial({
         color: "#74808c",
         dashSize: 3.5,
@@ -375,24 +413,17 @@ export class AssemblyViewportLayer {
         depthFunc: THREE.GreaterDepth,
         depthWrite: false,
       });
-      hiddenEdges = new THREE.LineSegments(hGeo, hMat);
-      hiddenEdges.computeLineDistances();
+      hiddenEdges = new THREE.LineSegments(geometry.hidden, hMat);
+      if (geometry.users === 1) hiddenEdges.computeLineDistances();
       hiddenEdges.renderOrder = 3;
       hiddenEdges.visible = false;
     }
 
-    const localBox = geo.boundingBox ? geo.boundingBox.clone() : new THREE.Box3();
-
     return {
-      id: b.id,
-      mesh,
-      sharpEdges,
-      hiddenEdges,
-      faceGroups: topo.faceGroups,
-      triToFace: topo.triToFace,
-      edgeSegments: topo.edgeSegments,
-      vertices: topo.vertices,
-      localBox,
+      id: b.id, geometry, mesh, sharpEdges, hiddenEdges,
+      faceGroups: geometry.faceGroups, triToFace: geometry.triToFace,
+      edgeSegments: geometry.edgeSegments, vertices: geometry.vertices,
+      localBox: geometry.localBox,
     };
   }
 
@@ -861,14 +892,13 @@ export class AssemblyViewportLayer {
   // ---- Bounds Calculation ----
 
   computeWorldBounds(outBox: THREE.Box3): boolean {
+    const bounds = new THREE.Box3();
     let any = false;
     for (const entry of this.components.values()) {
       if (entry.comp.suppressed || entry.comp.hidden) continue;
-      entry.group.updateMatrixWorld(true);
       for (const b of entry.bodies) {
         if (b.localBox.isEmpty()) continue;
-        const wb = b.localBox.clone().applyMatrix4(entry.group.matrixWorld);
-        outBox.union(wb);
+        outBox.union(bounds.copy(b.localBox).applyMatrix4(entry.group.matrixWorld));
         any = true;
       }
     }
@@ -877,15 +907,8 @@ export class AssemblyViewportLayer {
 
   // ---- Picking (Faces / Cylindrical Axes / Edges / Vertices) ----
 
-  private getVisibleComponentMeshes(): THREE.Mesh[] {
-    const meshes: THREE.Mesh[] = [];
-    for (const entry of this.components.values()) {
-      if (entry.comp.suppressed || entry.comp.hidden || !entry.group.visible) continue;
-      for (const b of entry.bodies) {
-        if (b.mesh.visible) meshes.push(b.mesh);
-      }
-    }
-    return meshes;
+  private isClipped(point: THREE.Vector3) {
+    return !!this.clipPlanes?.some(plane => plane.distanceToPoint(point) < 0);
   }
 
   private isWorldPointVisible(
@@ -896,16 +919,16 @@ export class AssemblyViewportLayer {
     toNDC: (x: number, y: number) => THREE.Vector2,
     raycaster: THREE.Raycaster,
     cameraDistance: number,
-    visibleMeshes?: THREE.Mesh[],
+    meshes: THREE.Mesh[],
   ): boolean {
-    const camDist = camera.position.distanceTo(worldPos);
-    const meshes = visibleMeshes ?? this.getVisibleComponentMeshes();
     if (meshes.length === 0) return true;
     raycaster.setFromCamera(toNDC(sx, sy), camera);
-    const hits = raycaster.intersectObjects(meshes, false);
-    if (hits.length === 0) return true;
-    const tol = Math.max(0.6, cameraDistance * 0.004);
-    return camDist <= hits[0]!.distance + tol;
+    const { origin, direction } = raycaster.ray;
+    // Orthographic rays originate at the pointer, not at the camera.
+    const depth = (worldPos.x - origin.x) * direction.x +
+      (worldPos.y - origin.y) * direction.y + (worldPos.z - origin.z) * direction.z;
+    const first = raycaster.intersectObjects(meshes, false).find(h => !this.isClipped(h.point));
+    return !first || depth <= first.distance + Math.max(0.6, cameraDistance * 0.004);
   }
 
   private readonly pickScratchA = new THREE.Vector3();
@@ -920,20 +943,21 @@ export class AssemblyViewportLayer {
     x: number,
     y: number,
     filter: "all" | "face" | "edge" | "vertex" | "body" | "plane" | "sketch",
-    camera: THREE.Camera,
+    frame: PickFrame,
     cameraDistance: number,
     toNDC: (x: number, y: number) => THREE.Vector2,
-    project: (p: THREE.Vector3) => { x: number; y: number; behind: boolean; ndcZ: number },
     raycaster: THREE.Raycaster,
     preferMateAxis = false,
+    others?: AssemblyPickResult[],
   ): AssemblyPickResult | null {
     if (!this.root.visible || this.components.size === 0) return null;
 
+    const { camera } = frame;
     const opaque = this.viewportStyle === "shadedEdges" || this.viewportStyle === "shaded" || this.viewportStyle === "hlv";
     // A narrow bore can put every tessellation vertex within the usual snap
     // radius. Match a visible cylindrical surface first for axial mates.
-    if (preferMateAxis && filter === "all") {
-      const surface = this.pickComponent(x, y, "face", camera, cameraDistance, toNDC, project, raycaster);
+    if (!others && preferMateAxis && filter === "all") {
+      const surface = this.pickComponent(x, y, "face", frame, cameraDistance, toNDC, raycaster);
       if (surface?.localAxis && surface.radius) return surface;
     }
     const allowVertex = (filter === "all" && !preferMateAxis) || filter === "vertex";
@@ -941,12 +965,16 @@ export class AssemblyViewportLayer {
     const allowFace = filter === "all" || filter === "face" || filter === "body";
 
     const activeEntries: BuiltComponent[] = [];
+    const visibleMeshes: THREE.Mesh[] = [];
     for (const entry of this.components.values()) {
       if (entry.comp.suppressed || entry.comp.hidden || !entry.group.visible) continue;
-      entry.group.updateMatrixWorld(true);
-      activeEntries.push(entry);
+      // applyPoseToGroup updates all world matrices, even on omitted-body
+      // updates. Occlusion still sees every visible mesh.
+      if (allowVertex || allowEdge) activeEntries.push(entry);
+      if (opaque || allowFace) {
+        for (const b of entry.bodies) if (b.mesh.visible) visibleMeshes.push(b.mesh);
+      }
     }
-    const visibleMeshes = opaque || allowFace ? this.getVisibleComponentMeshes() : [];
 
     // 1) Vertex pick
     if (allowVertex) {
@@ -967,23 +995,20 @@ export class AssemblyViewportLayer {
       for (const entry of activeEntries) {
         const mw = entry.group.matrixWorld;
         for (const b of entry.bodies) {
-          for (let vi = 0; vi < b.vertices.length; vi++) {
+          nearbyVertices(b, frame, mw, x, y, tol, (vi, px, py, d) => {
             const lv = b.vertices[vi]!;
             const wv = this.pickScratchA.set(lv.x, lv.y, lv.z).applyMatrix4(mw);
-            const sp = project(wv);
-            if (sp.behind) continue;
-            const d = Math.hypot(sp.x - x, sp.y - y);
-            if (d >= tol) continue;
-            vCands.push({ entry, body: b, vi, localV: lv, wx: wv.x, wy: wv.y, wz: wv.z, px: sp.x, py: sp.y, d });
-          }
+            vCands.push({ entry, body: b, vi, localV: lv, wx: wv.x, wy: wv.y, wz: wv.z, px, py, d });
+          });
         }
       }
       vCands.sort((a, b) => a.d - b.d);
       for (const cand of vCands) {
         const wv = this.pickScratchPt.set(cand.wx, cand.wy, cand.wz);
-        if (opaque && !this.isWorldPointVisible(cand.px, cand.py, wv, camera, toNDC, raycaster, cameraDistance, visibleMeshes)) continue;
+        if (this.isClipped(wv)) continue;
+        if (!others && opaque && !this.isWorldPointVisible(cand.px, cand.py, wv, camera, toNDC, raycaster, cameraDistance, visibleMeshes)) continue;
         const wp = { x: cand.wx, y: cand.wy, z: cand.wz };
-        return {
+        const picked: AssemblyPickResult = {
           kind: "vertex",
           id: `${cand.entry.id}:${cand.body.id}:v${cand.vi}`,
           componentId: cand.entry.id,
@@ -996,6 +1021,8 @@ export class AssemblyViewportLayer {
           vertex: wp,
           distance: camera.position.distanceTo(wv),
         };
+        if (!others) return picked;
+        others.push(picked);
       }
     }
 
@@ -1018,15 +1045,10 @@ export class AssemblyViewportLayer {
       for (const entry of activeEntries) {
         const mw = entry.group.matrixWorld;
         for (const b of entry.bodies) {
-          for (let si = 0; si < b.edgeSegments.length; si++) {
+          nearbyEdges(b, frame, mw, x, y, tol, (si, res) => {
             const seg = b.edgeSegments[si]!;
             const wa = this.pickScratchA.set(seg.a.x, seg.a.y, seg.a.z).applyMatrix4(mw);
-            const pa = project(wa);
             const wb = this.pickScratchB.set(seg.b.x, seg.b.y, seg.b.z).applyMatrix4(mw);
-            const pb = project(wb);
-            if (pa.behind && pb.behind) continue;
-            const res = segClosest2D({ x, y }, pa, pb);
-            if (res.d >= tol) continue;
             eCands.push({
               entry, body: b, segIdx: si, seg,
               ax: wa.x, ay: wa.y, az: wa.z,
@@ -1037,29 +1059,17 @@ export class AssemblyViewportLayer {
               px: res.cx, py: res.cy,
               t: res.t, d: res.d,
             });
-          }
+          });
         }
       }
       eCands.sort((a, b) => a.d - b.d);
 
-      let best: {
-        entry: BuiltComponent;
-        body: BuiltCompBody;
-        segIdx: number;
-        seg: BuiltLocalEdgeSeg;
-        worldA: THREE.Vector3;
-        worldB: THREE.Vector3;
-        hitWorld: THREE.Vector3;
-        hitLocal: Vec3;
-        d: number;
-        camDist: number;
-      } | null = null;
-
       for (const cand of eCands) {
         const hitWorld = this.pickScratchPt.set(cand.hx, cand.hy, cand.hz);
-        if (opaque && !this.isWorldPointVisible(cand.px, cand.py, hitWorld, camera, toNDC, raycaster, cameraDistance, visibleMeshes)) continue;
+        if (this.isClipped(hitWorld)) continue;
+        if (!others && opaque && !this.isWorldPointVisible(cand.px, cand.py, hitWorld, camera, toNDC, raycaster, cameraDistance, visibleMeshes)) continue;
         const seg = cand.seg;
-        best = {
+        const best = {
           entry: cand.entry,
           body: cand.body,
           segIdx: cand.segIdx,
@@ -1067,18 +1077,8 @@ export class AssemblyViewportLayer {
           worldA: new THREE.Vector3(cand.ax, cand.ay, cand.az),
           worldB: new THREE.Vector3(cand.bx, cand.by, cand.bz),
           hitWorld: hitWorld.clone(),
-          hitLocal: {
-            x: seg.a.x + (seg.b.x - seg.a.x) * cand.t,
-            y: seg.a.y + (seg.b.y - seg.a.y) * cand.t,
-            z: seg.a.z + (seg.b.z - seg.a.z) * cand.t,
-          },
-          d: cand.d,
           camDist: camera.position.distanceTo(hitWorld),
         };
-        break;
-      }
-
-      if (best) {
         const eg = best.seg.edgeGroup;
         const tid = best.seg.topoId;
         let localPoint: Vec3;
@@ -1102,28 +1102,11 @@ export class AssemblyViewportLayer {
           }
         }
 
-        // Gather all world segments of matching topoId for clean edge hover highlight
-        const worldEdgeSegments: number[] = [];
-        if (tid) {
-          for (const s of best.body.edgeSegments) {
-            if (s.topoId !== tid) continue;
-            const wa = new THREE.Vector3(s.a.x, s.a.y, s.a.z).applyMatrix4(best.entry.group.matrixWorld);
-            const wb = new THREE.Vector3(s.b.x, s.b.y, s.b.z).applyMatrix4(best.entry.group.matrixWorld);
-            worldEdgeSegments.push(wa.x, wa.y, wa.z, wb.x, wb.y, wb.z);
-          }
-        }
-        if (worldEdgeSegments.length < 6) {
-          worldEdgeSegments.push(
-            best.worldA.x, best.worldA.y, best.worldA.z,
-            best.worldB.x, best.worldB.y, best.worldB.z,
-          );
-        }
-
         const worldNormal = localNormal
           ? new THREE.Vector3(localNormal.x, localNormal.y, localNormal.z).applyQuaternion(best.entry.group.quaternion).normalize()
           : new THREE.Vector3(0, 1, 0);
 
-        return {
+        const picked: AssemblyPickResult = {
           kind: "edge",
           id: tid ? `${best.entry.id}:${tid}` : `${best.entry.id}:${best.body.id}:e${best.segIdx}`,
           componentId: best.entry.id,
@@ -1144,8 +1127,9 @@ export class AssemblyViewportLayer {
             b: { x: best.worldB.x, y: best.worldB.y, z: best.worldB.z },
           },
           distance: best.camDist,
-          worldEdgeSegments,
         };
+        if (!others) return picked;
+        others.push(picked);
       }
     }
 
@@ -1154,97 +1138,92 @@ export class AssemblyViewportLayer {
       const meshes = visibleMeshes;
       if (meshes.length === 0) return null;
       raycaster.setFromCamera(toNDC(x, y), camera);
-      const hits = raycaster.intersectObjects(meshes, false);
-      const h = hits[0];
-      if (!h || !h.face) return null;
-
-      const compId = h.object.userData?.componentId as string | undefined;
-      const bodyId = h.object.userData?.bodyId as string | undefined;
-      const entry = compId ? this.components.get(compId) : undefined;
-      const body = entry?.bodies.find((b) => b.mesh === h.object || b.id === bodyId);
-      if (!entry || !body) return null;
-
-      entry.group.updateMatrixWorld(true);
-      const triIdx = h.faceIndex ?? -1;
-      const faceIdx = triIdx >= 0 && triIdx < body.triToFace.length ? body.triToFace[triIdx]! : -1;
-      const fg = faceIdx >= 0 ? body.faceGroups[faceIdx] : undefined;
-
-      // Compute inverse pose to transform world hit point into component local space
-      const invMat = entry.group.matrixWorld.clone().invert();
-      const hitLocalVec = h.point.clone().applyMatrix4(invMat);
-
-      let localPoint: Vec3;
-      let localNormal: Vec3;
-      let localAxis: Vec3 | undefined;
-      let radius: number | undefined;
-      let worldNormalVec: THREE.Vector3;
-
-      const isCyl = fg && (fg.surfaceKind === "cylinder" || fg.surfaceKind === "cone");
-
-      if (fg && isCyl) {
-        // Cylindrical / conical face: fg.origin lies on the axis, fg.normal is axis direction
-        localPoint = { x: fg.origin.x, y: fg.origin.y, z: fg.origin.z };
-        const ax = unitVec3({ x: fg.normal.x, y: fg.normal.y, z: fg.normal.z }, { x: 0, y: 0, z: 1 });
-        localAxis = ax;
-        localNormal = ax;
-        radius = fg.radius > 0 ? fg.radius : hitLocalVec.clone().sub(fg.origin).cross(fg.normal).length();
-        worldNormalVec = h.face.normal.clone().transformDirection(h.object.matrixWorld).normalize();
-      } else if (fg) {
-        localPoint = { x: fg.origin.x, y: fg.origin.y, z: fg.origin.z };
-        localNormal = unitVec3({ x: fg.normal.x, y: fg.normal.y, z: fg.normal.z });
-        radius = fg.radius > 0 ? fg.radius : undefined;
-        worldNormalVec = fg.normal.clone().applyQuaternion(entry.group.quaternion).normalize();
-      } else {
-        localPoint = { x: hitLocalVec.x, y: hitLocalVec.y, z: hitLocalVec.z };
-        const nLocal = h.face.normal.clone().normalize();
-        localNormal = { x: nLocal.x, y: nLocal.y, z: nLocal.z };
-        worldNormalVec = nLocal.clone().applyQuaternion(entry.group.quaternion).normalize();
+      for (const h of raycaster.intersectObjects(meshes, false)) {
+        if (this.isClipped(h.point)) continue;
+        const picked = this.componentFace(h, filter === "body");
+        if (!picked) continue;
+        if (!others) return picked;
+        others.push(picked);
       }
+    }
+    return null;
+  }
 
-      // Transform matched FaceGroup triangles to world space for Viewport hover/selection highlight
-      let worldFacePositions: Float32Array | undefined;
-      if (fg && fg.positions.length >= 9) {
-        worldFacePositions = new Float32Array(fg.positions.length);
-        const tmp = new THREE.Vector3();
-        for (let i = 0; i + 2 < fg.positions.length; i += 3) {
-          tmp.set(fg.positions[i]!, fg.positions[i + 1]!, fg.positions[i + 2]!).applyMatrix4(entry.group.matrixWorld);
-          worldFacePositions[i] = tmp.x;
-          worldFacePositions[i + 1] = tmp.y;
-          worldFacePositions[i + 2] = tmp.z;
-        }
-      }
+  private componentFace(h: THREE.Intersection, bodyOnly: boolean): AssemblyPickResult | null {
+    if (!h.face) return null;
+    const compId = h.object.userData?.componentId as string | undefined;
+    const bodyId = h.object.userData?.bodyId as string | undefined;
+    const entry = compId ? this.components.get(compId) : undefined;
+    const body = entry?.bodies.find((b) => b.mesh === h.object || b.id === bodyId);
+    if (!entry || !body) return null;
 
-      const worldPt: Vec3 = { x: h.point.x, y: h.point.y, z: h.point.z };
-      const worldN: Vec3 = { x: worldNormalVec.x, y: worldNormalVec.y, z: worldNormalVec.z };
-      const tid = fg?.topoId;
+    const triIdx = h.faceIndex ?? -1;
+    const faceIdx = triIdx >= 0 && triIdx < body.triToFace.length ? body.triToFace[triIdx]! : -1;
+    const fg = faceIdx >= 0 ? body.faceGroups[faceIdx] : undefined;
 
-      return {
-        kind: filter === "body" ? "component" : "face",
-        id: tid ? `${entry.id}:${tid}` : `${entry.id}:${body.id}:f${fg?.faceId ?? 0}`,
-        componentId: entry.id,
-        componentName: entry.comp.name,
-        bodyId: body.id,
-        faceId: fg?.faceId,
-        topoId: tid,
-        refKind: "face",
-        point: worldPt,
-        normal: worldN,
-        localPoint,
-        localNormal,
-        localAxis,
-        radius,
-        faceRef: {
-          topoId: tid,
-          surfaceKind: fg?.surfaceKind === "cylinder" || fg?.surfaceKind === "cone" ? fg.surfaceKind : undefined,
-          point: worldPt,
-          normal: worldN,
-        },
-        distance: h.distance,
-        worldFacePositions,
-      };
+    // Compute inverse pose to transform world hit point into component local space
+    const invMat = entry.group.matrixWorld.clone().invert();
+    const hitLocalVec = h.point.clone().applyMatrix4(invMat);
+
+    let localPoint: Vec3;
+    let localNormal: Vec3;
+    let localAxis: Vec3 | undefined;
+    let radius: number | undefined;
+    let worldNormalVec: THREE.Vector3;
+
+    const isCyl = fg && (fg.surfaceKind === "cylinder" || fg.surfaceKind === "cone");
+
+    if (fg && isCyl) {
+      // Cylindrical / conical face: fg.origin lies on the axis, fg.normal is axis direction
+      localPoint = { x: fg.origin.x, y: fg.origin.y, z: fg.origin.z };
+      const ax = unitVec3({ x: fg.normal.x, y: fg.normal.y, z: fg.normal.z }, { x: 0, y: 0, z: 1 });
+      localAxis = ax;
+      localNormal = ax;
+      radius = fg.radius > 0 ? fg.radius : hitLocalVec.clone().sub(fg.origin).cross(fg.normal).length();
+      worldNormalVec = h.face.normal.clone().transformDirection(h.object.matrixWorld).normalize();
+    } else if (fg) {
+      localPoint = { x: fg.origin.x, y: fg.origin.y, z: fg.origin.z };
+      localNormal = unitVec3({ x: fg.normal.x, y: fg.normal.y, z: fg.normal.z });
+      radius = fg.radius > 0 ? fg.radius : undefined;
+      worldNormalVec = fg.normal.clone().applyQuaternion(entry.group.quaternion).normalize();
+    } else {
+      localPoint = { x: hitLocalVec.x, y: hitLocalVec.y, z: hitLocalVec.z };
+      const nLocal = h.face.normal.clone().normalize();
+      localNormal = { x: nLocal.x, y: nLocal.y, z: nLocal.z };
+      worldNormalVec = nLocal.clone().applyQuaternion(entry.group.quaternion).normalize();
     }
 
-    return null;
+    const worldPt: Vec3 = { x: h.point.x, y: h.point.y, z: h.point.z };
+    const worldN: Vec3 = { x: worldNormalVec.x, y: worldNormalVec.y, z: worldNormalVec.z };
+    const tid = fg?.topoId;
+
+    return {
+      kind: bodyOnly ? "component" : "face",
+      id: tid ? `${entry.id}:${tid}` : `${entry.id}:${body.id}:f${fg?.faceId ?? 0}`,
+      componentId: entry.id,
+      componentName: entry.comp.name,
+      bodyId: body.id,
+      faceId: fg?.faceId,
+      topoId: tid,
+      refKind: "face",
+      point: worldPt,
+      normal: worldN,
+      localPoint,
+      localNormal,
+      localAxis,
+      radius,
+      faceRef: {
+        topoId: tid,
+        surfaceKind: fg?.surfaceKind === "cylinder" || fg?.surfaceKind === "cone" ? fg.surfaceKind : undefined,
+        point: worldPt,
+        normal: worldN,
+      },
+      distance: h.distance,
+    };
+  }
+
+  faceTarget(componentId: string, bodyId: string) {
+    return this.components.get(componentId)?.bodies.find(b => b.id === bodyId);
   }
 
   /** Returns world-transformed face triangle positions for a selected component face. */
@@ -1272,7 +1251,7 @@ export class AssemblyViewportLayer {
   }
 
   /** Returns world-transformed edge segments for a selected component edge topoId. */
-  getEdgeWorldSegments(componentId: string, topoId?: string): number[] {
+  getEdgeWorldSegments(componentId: string, topoId?: string, bodyId?: string): number[] {
     if (!topoId) return [];
     const entry = this.components.get(componentId);
     if (!entry || entry.comp.suppressed || entry.comp.hidden) return [];
@@ -1281,6 +1260,7 @@ export class AssemblyViewportLayer {
     const va = new THREE.Vector3();
     const vb = new THREE.Vector3();
     for (const b of entry.bodies) {
+      if (bodyId && b.id !== bodyId) continue;
       for (const s of b.edgeSegments) {
         if (s.topoId !== topoId) continue;
         va.set(s.a.x, s.a.y, s.a.z).applyMatrix4(entry.group.matrixWorld);
@@ -1293,7 +1273,7 @@ export class AssemblyViewportLayer {
 
   dispose() {
     for (const entry of this.components.values()) {
-      disposeObject3D(entry.group);
+      disposeComponent(entry);
     }
     this.components.clear();
     this.componentsGroup.clear();

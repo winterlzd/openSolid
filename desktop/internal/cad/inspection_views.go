@@ -34,7 +34,8 @@ type ProjectionQuery struct {
 	Through   *Vec3
 	At        []float64
 	Probes    []Vec2
-	Pick      bool // also resolve the nearest logical face for every probe
+	Pick      bool // also resolve logical faces at each probe
+	Layers    int  // include occluded crossings, nearest first (default 1)
 	MapWidth  int
 }
 
@@ -47,7 +48,7 @@ type Projection struct {
 	At           []float64
 	Depths       [][]Interval
 	Ambiguous    []bool
-	Hits         []ProjectionHit
+	Hits         []ProjectionHits
 	Map          []string
 	Circles      []ViewCircle
 	Cut          float64
@@ -57,13 +58,45 @@ type Projection struct {
 	Touches      int
 }
 
-// ProjectionHit names the visible face, never a transient triangle index.
+// ProjectionHit names a logical face, never a transient triangle index.
 // Refuse to pick between coincident faces or two sides of a silhouette.
 type ProjectionHit struct {
-	Found, Boundary bool
-	Body            int
-	Face            TopoID
-	Depth           float64
+	Boundary bool
+	Body     int
+	Face     TopoID
+	Depth    float64
+}
+
+// ProjectionHits holds a bounded prefix of the crossings, front to back.
+type ProjectionHits struct {
+	Faces []ProjectionHit
+	More  bool
+}
+
+// Merge coincident depths conservatively. A shared boundary cannot be used
+// as a feature support without disambiguating the body or moving the probe.
+func (p *ProjectionHits) insert(hit ProjectionHit, limit int, eps float64) {
+	i := 0
+	for ; i < len(p.Faces); i++ {
+		z := p.Faces[i].Depth
+		if math.Abs(z-hit.Depth) <= eps {
+			p.Faces[i].Boundary = true
+			return
+		}
+		if hit.Depth > z {
+			break
+		}
+	}
+	if len(p.Faces) < limit {
+		p.Faces = append(p.Faces, ProjectionHit{})
+	} else {
+		p.More = true
+		if i == limit {
+			return
+		}
+	}
+	copy(p.Faces[i+1:], p.Faces[i:])
+	p.Faces[i] = hit
 }
 
 type ViewCircle struct {
@@ -116,6 +149,9 @@ func InspectProjection(ctx context.Context, bodies []ProjectionBody, query Proje
 	u, v, n, err := inspectionFrame(query.View, query.Direction)
 	if err != nil {
 		return Projection{}, err
+	}
+	if query.Layers < 0 || query.Layers > 8 || query.Layers > 0 && !query.Pick {
+		return Projection{}, fmt.Errorf("layers requires pick, up to 8 faces per probe")
 	}
 	if query.MapWidth < 0 || query.MapWidth > 64 || len(query.At) > 16 || len(query.Probes) > 16 {
 		return Projection{}, fmt.Errorf("use at most 16 section rows, 16 probes and 64 map columns")
@@ -229,14 +265,14 @@ func InspectProjection(ctx context.Context, bodies []ProjectionBody, query Proje
 		return Projection{}, err
 	}
 	if query.Pick {
-		out.Hits = make([]ProjectionHit, len(query.Probes))
+		out.Hits = make([]ProjectionHits, len(query.Probes))
 	}
 	for i, uv := range query.Probes {
-		var pick *ProjectionHit
+		var pick *ProjectionHits
 		if query.Pick {
 			pick = &out.Hits[i]
 		}
-		depths, ambiguous, err := inspectionDepths(ctx, meshes, uv, eps, pick)
+		depths, ambiguous, err := inspectionDepths(ctx, meshes, uv, eps, pick, max(1, query.Layers))
 		if err != nil {
 			return Projection{}, err
 		}
@@ -405,7 +441,7 @@ func unionIntervals(spans []Interval, eps float64) []Interval {
 // Crossings on a shared edge can be reported by two triangles. Coalesce
 // matching depths and discard opposite-facing contacts (tangencies). Never
 // report a thickness for a ray with an unpaired crossing.
-func inspectionDepths(ctx context.Context, meshes []inspectionMesh, uv Vec2, eps float64, pick *ProjectionHit) ([]Interval, bool, error) {
+func inspectionDepths(ctx context.Context, meshes []inspectionMesh, uv Vec2, eps float64, pick *ProjectionHits, layers int) ([]Interval, bool, error) {
 	type hit struct {
 		z              float64
 		tri            int
@@ -450,22 +486,17 @@ func inspectionDepths(ctx context.Context, meshes []inspectionMesh, uv Vec2, eps
 			if !both {
 				depths = append(depths, hits[i].z)
 			}
-			if pick != nil && (!pick.Found || hits[i].z >= pick.Depth-eps) {
-				if pick.Found && math.Abs(hits[i].z-pick.Depth) <= eps {
-					// Coincident exterior faces on different bodies are not
-					// unambiguous, even when both instances have the same ID.
-					pick.Boundary = true
-				} else {
-					*pick = ProjectionHit{Found: true, Body: m.body, Depth: hits[i].z, Boundary: both || hits[i].edge && j == i+1}
-					if len(m.faces) == len(m.tris) {
-						pick.Face = m.faces[hits[i].tri]
-						for _, h := range hits[i+1 : j] {
-							if m.faces[h.tri] != pick.Face {
-								pick.Boundary = true
-							}
+			if pick != nil {
+				candidate := ProjectionHit{Body: m.body, Depth: hits[i].z, Boundary: both || hits[i].edge && j == i+1}
+				if len(m.faces) == len(m.tris) {
+					candidate.Face = m.faces[hits[i].tri]
+					for _, h := range hits[i+1 : j] {
+						if m.faces[h.tri] != candidate.Face {
+							candidate.Boundary = true
 						}
 					}
 				}
+				pick.insert(candidate, layers, eps)
 			}
 			i = j
 		}

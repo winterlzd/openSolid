@@ -2935,6 +2935,19 @@ func compactDimensions(sh *cad.DrawingSheet, build *cad.DrawingBuildResult, view
 	return out
 }
 
+func trialMCPEntities(t *docTab, args mcpSketchArgs) (*sketchEditTrial, []string, error) {
+	if args.SketchID != "" && args.SketchID != t.editID {
+		return nil, nil, fmt.Errorf("活动草图已切换，请 inspect 当前草图")
+	}
+	var created []string
+	trial, err := trialSketchAppend(t, func(ids *cad.Document, sk *cad.Sketch) error {
+		var err error
+		created, err = addMCPEntities(ids, sk, args.Entities)
+		return err
+	})
+	return trial, created, err
+}
+
 // A profile can produce multiple entities. Resolve the entire request against
 // one document and make it one undoable change for both sketch entry points.
 func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessage) ([]string, error) {
@@ -2995,6 +3008,16 @@ func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessag
 			}
 			continue
 		}
+		if in.From != nil {
+			if err := resolveEntityRef(sk, &in.From.Entity, ""); err != nil {
+				return nil, fmt.Errorf("entities[%d].from: %w", index, err)
+			}
+		}
+		joint, err := expandContinuation(sk, &in)
+		if err != nil {
+			return nil, fmt.Errorf("entities[%d]: %w", index, err)
+		}
+		entry.Inferred = append(joint, entry.Inferred...)
 		e, err := buildEntity(doc, in)
 		if err != nil {
 			return nil, fmt.Errorf("entities[%d]: %w", index, err)
@@ -3117,9 +3140,9 @@ func compactRuntimeInfo(info map[string]any) map[string]any {
 	case "drawing":
 		keys = append(keys, "views", "dimensions", "controls", "finishes")
 	case "assembly":
-		keys = append(keys, "components", "assemblyLeaves", "mates")
+		keys = append(keys, "components", "assemblyLeaves", "mates", "projection", "selectionFilters")
 	case "part":
-		keys = append(keys, "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions")
+		keys = append(keys, "projection", "selectionFilters", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions")
 	}
 	for _, key := range keys {
 		if v, ok := info[key]; ok && v != nil {
@@ -4089,4 +4112,59 @@ func addMateTravel(out map[string]any, doc *cad.AssemblyDoc, m *cad.Mate) {
 			out["error"] = err.Error()
 		}
 	}
+}
+
+// A long imported contour can contain thousands of segments. Page the
+// selection in traversal order and pin the next request to the same revision.
+func (args mcpSketchArgs) chainReport(t *docTab) (map[string]any, error) {
+	if t.kind != DocKindPart || t.partDoc == nil {
+		return nil, fmt.Errorf("请先打开零件")
+	}
+	if args.SketchID == "" {
+		args.SketchID = t.editID
+	}
+	sk := t.partDoc.Sketch(args.SketchID)
+	if sk == nil {
+		return nil, fmt.Errorf("请提供 sketchId 或先编辑草图")
+	}
+	if args.EntityID == "" {
+		return nil, fmt.Errorf("select_chain requires params.entityId")
+	}
+	if err := resolveEntityRef(sk, &args.EntityID, ""); err != nil {
+		return nil, err
+	}
+	if args.Limit == 0 {
+		args.Limit = 64
+	}
+	if args.Start < 0 || args.Limit < 1 || args.Limit > 256 {
+		return nil, fmt.Errorf("start >= 0, limit 1..256")
+	}
+	chain, err := sk.SelectChain(args.EntityID)
+	if err != nil {
+		return nil, err
+	}
+	total := len(chain.EntityIDs)
+	if args.Start >= total {
+		return nil, fmt.Errorf("start must be less than %d", total)
+	}
+	end := min(args.Start+args.Limit, total)
+	out := map[string]any{
+		"docId": t.id, "revision": t.rev, "sketchId": sk.ID, "closed": chain.Closed, "count": total,
+		"entityIds": chain.EntityIDs[args.Start:end], "start": args.Start,
+	}
+	if len(chain.Ends) > 0 {
+		out["ends"] = chain.Ends
+	}
+	if len(chain.Branches) > 0 {
+		out["branches"] = chain.Branches
+	}
+	if chain.ConstructionCount > 0 {
+		out["constructionCount"] = chain.ConstructionCount
+	}
+	if end < total {
+		out["nextSketch"] = map[string]any{"action": "select_chain", "sketchId": sk.ID, "params": map[string]any{
+			"entityId": args.EntityID, "start": end, "limit": args.Limit, "docId": t.id, "ifRevision": t.rev,
+		}}
+	}
+	return out, nil
 }

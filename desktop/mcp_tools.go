@@ -200,6 +200,7 @@ type mcpInspectArgs struct {
 	Offset      *float64           `json:"offset,omitempty"`
 	At          []float64          `json:"at,omitempty"`
 	Probes      [][]float64        `json:"probes,omitempty"`
+	Layers      *int               `json:"layers,omitempty"`
 	Start       *int               `json:"start,omitempty"`
 	MapWidth    *int               `json:"mapWidth,omitempty"`
 	FrameID     string             `json:"frameId,omitempty"`
@@ -260,6 +261,9 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 	if err != nil {
 		return nil, err
 	}
+	if args.Layers != nil && !strings.EqualFold(strings.TrimSpace(args.What), "pick") {
+		return mcp.ErrorResult("layers is only for what=pick. Specify view, probes:[[u,v]] and layers:2 for front and rear faces."), nil
+	}
 	limit := args.Limit
 	if limit <= 0 {
 		limit = 50
@@ -269,7 +273,7 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		bodyIdx = *args.BodyIndex
 	}
 
-	if textToolProfile(ctx) || args.Start != nil {
+	if textToolProfile(ctx) || args.Start != nil || (strings.EqualFold(strings.TrimSpace(args.What), "sketches") && (args.Kind != "" || args.ID != "")) {
 		switch what := strings.ToLower(strings.TrimSpace(args.What)); what {
 		case "", "summary", "state", "features", "sketches", "faces", "edges":
 			return a.inspectPage(args, what), nil
@@ -1027,8 +1031,11 @@ func describeEntity(e *cad.Entity) map[string]any {
 			item["faceTopoId"] = ref.FaceID
 		}
 	}
-	if e.Kind == cad.EntityEllipse {
+	if e.Kind == cad.EntityEllipse || e.Kind == cad.EntityPartialEllipse {
 		item["rx"], item["ry"], item["rotation"] = sketchScalar(e.Rx), sketchScalar(e.Ry), e.Rotation
+	}
+	if e.Kind == cad.EntityPartialEllipse || e.Kind == cad.EntityEllipse && !e.IsClosed() {
+		item["startAngleRad"], item["endAngleRad"], item["cw"] = e.StartAngle, e.EndAngle, e.CW
 	}
 	if e.Kind == cad.EntitySpline {
 		item["closed"], item["pointCount"] = e.Closed, len(e.Pts)
@@ -1737,6 +1744,8 @@ func (a *mcpAdapter) buildCurve3DInputLocked(t *docTab, args mcpRefGeomArgs) (Cu
 // --- 8. sketch ---
 
 type mcpSketchArgs struct {
+	Start         int                    `json:"start,omitempty"`
+	Limit         int                    `json:"limit,omitempty"`
 	Contacts      []SketchAnchor         `json:"contacts,omitempty"`
 	PointIndex    int                    `json:"pointIndex,omitempty"`
 	Delta         []float64              `json:"delta,omitempty"`
@@ -1837,6 +1846,26 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 		return mcp.InvalidParamsError("%s", msg)
 	}
 	switch action {
+	case "select_chain":
+		var guard mcpRevisionGuard
+		if err := json.Unmarshal(flattenMCPParams(raw), &guard); err != nil {
+			return nil, sketchInvalidParams("bad docId or ifRevision")
+		}
+		a.svc.mu.Lock()
+		t := a.svc.ws.activeTab()
+		if conflict := guard.conflictLocked(t); conflict != nil {
+			a.svc.mu.Unlock()
+			return conflict, nil
+		}
+		report, err := args.chainReport(t)
+		a.svc.mu.Unlock()
+		if err != nil {
+			return sketchErr(err), nil
+		}
+		if len(decodeRep.Warnings) > 0 {
+			report["warnings"] = decodeRep.Warnings
+		}
+		return mcp.JSONResult(report), nil
 	case "move":
 		var guard mcpRevisionGuard
 		if err := json.Unmarshal(flattenMCPParams(raw), &guard); err != nil {
@@ -2027,18 +2056,33 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 
 	case "add_entities":
 		if len(args.Entities) == 0 {
-			return nil, sketchInvalidParams("entities array is required")
+			return nil, sketchInvalidParams("entities array is required. Use inspect what=schema kind=sketch for pts, tangentArc and anchors.")
 		}
-		var created []string
-		_, err := a.svc.mutateActiveSketch("添加草图实体", func(doc *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
-			var err error
-			created, err = addMCPEntities(doc, sk, args.Entities)
-			return "", err
-		})
+		var guard mcpRevisionGuard
+		if err := json.Unmarshal(flattenMCPParams(raw), &guard); err != nil {
+			return nil, sketchInvalidParams("bad docId or ifRevision")
+		}
+		a.svc.mu.Lock()
+		t := a.svc.ws.activeTab()
+		if conflict := guard.conflictLocked(t); conflict != nil {
+			a.svc.mu.Unlock()
+			return conflict, nil
+		}
+		trial, created, err := trialMCPEntities(t, args)
 		if err != nil {
+			a.svc.mu.Unlock()
 			return sketchErr(err), nil
 		}
-		return mcp.JSONResult(map[string]any{"createdIds": created, "summary": appendSketchWarns(a.mutationSummary(""))}), nil
+		t.pushUndo("添加草图实体")
+		trial.apply(t)
+		t.rev++
+		t.sketchRev++
+		t.syncDirty()
+		t.last = "添加草图实体"
+		summary := appendSketchWarns(a.mutationSummaryLocked(""))
+		after := a.svc.unlockAndNotify(true)
+		summary.Revision = after.Revision
+		return mcp.JSONResult(map[string]any{"createdIds": created, "summary": summary, "dof": trial.solve.DOF, "solved": trial.solve.Solved}), nil
 	case "add_relation":
 		if args.Relation == nil {
 			return nil, sketchInvalidParams("relation is required; use pointOnLine or pointOnCircle with requireTouch and an optional snapTolerance")
@@ -2334,15 +2378,12 @@ func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, er
 		t.sketchSession = &sketchSession{id: sk.ID, isNew: true, beforeUndoLen: len(t.undo)}
 		return sk.ID, nil
 	case "add_entities":
-		sk := t.partDoc.Sketch(t.editID)
-		if sk == nil {
-			return "", fmt.Errorf("no active sketch")
-		}
-		if _, err := addMCPEntities(t.partDoc, sk, args.Entities); err != nil {
+		trial, _, err := trialMCPEntities(t, args)
+		if err != nil {
 			return "", err
 		}
-		t.solve = cad.Solve(sk, cad.SolveOptions{})
-		return sk.ID, nil
+		trial.apply(t)
+		return trial.sketch.ID, nil
 	case "finish":
 		if t.editID == "" {
 			return "", fmt.Errorf("没有正在编辑的草图")

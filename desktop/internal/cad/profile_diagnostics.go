@@ -878,33 +878,7 @@ func analyzeOpenPlanarGraph(
 	extrudable bool,
 	col *issueCollector,
 ) {
-	// 与 extractPlanarLoops 相同的空间哈希顶点合并。
-	const vTol = profileVertexTol
-	inv := 1.0 / (vTol * 2)
-	buckets := make(map[[2]int64][]int, len(openSegs))
-	var verts []Vec2
-	intern := func(p Vec2) int {
-		cx, cy := int64(math.Floor(p.X*inv)), int64(math.Floor(p.Y*inv))
-		best, bestD2 := -1, vTol*vTol
-		for dx := int64(-1); dx <= 1; dx++ {
-			for dy := int64(-1); dy <= 1; dy++ {
-				for _, id := range buckets[[2]int64{cx + dx, cy + dy}] {
-					d := verts[id].Sub(p)
-					if d2 := d.Dot(d); d2 <= bestD2 {
-						bestD2 = d2
-						best = id
-					}
-				}
-			}
-		}
-		if best >= 0 {
-			return best
-		}
-		id := len(verts)
-		verts = append(verts, p)
-		buckets[[2]int64{cx, cy}] = append(buckets[[2]int64{cx, cy}], id)
-		return id
-	}
+	points := newProfileVertices(len(openSegs))
 
 	type uEdge struct{ a, b int }
 	edgeIndex := make(map[uEdge]int, len(openSegs))
@@ -912,7 +886,7 @@ func analyzeOpenPlanarGraph(
 	var edgeEntities [][]string
 
 	addSeg := func(p, q Vec2, entityID string) {
-		ia, ib := intern(p), intern(q)
+		ia, ib := points.intern(p), points.intern(q)
 		if ia == ib {
 			return
 		}
@@ -957,6 +931,7 @@ func analyzeOpenPlanarGraph(
 		return
 	}
 
+	verts := points.points
 	deg := make([]int, len(verts))
 	adjEdges := make([][]int, len(verts))
 	for ei, e := range edges {
@@ -1000,7 +975,7 @@ func analyzeOpenPlanarGraph(
 		} else if d >= 3 {
 			pt := verts[v]
 			// 若该位置已由交叉检测报告为跨图元相交，则不重复报告为分叉。
-			if nearAnyPoint(pt, crossingAnchors, vTol*2) {
+			if nearAnyPoint(pt, crossingAnchors, profileVertexTol*2) {
 				continue
 			}
 			ids := vertexEntityIDs(adjEdges[v], edgeEntities)

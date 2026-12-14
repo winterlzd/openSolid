@@ -312,3 +312,65 @@ func TestInputSizesDirectionAngle(t *testing.T) {
 		t.Fatal("bad angle accepted")
 	}
 }
+
+func TestContinueArcUsesEndpointTangentsAndSurvivesDrag(t *testing.T) {
+	for _, src := range []EntityInput{
+		{Kind: "line", Pts: []cad.Vec2{cad.V2(-35, 0), {}}},
+		{Kind: "arc", Pts: []cad.Vec2{cad.V2(0, 15), cad.V2(-15, 15), {}}},
+		{Kind: "arc", CW: true, Pts: []cad.Vec2{cad.V2(0, -15), cad.V2(-15, -15), {}}},
+		{Kind: "spline", Pts: []cad.Vec2{cad.V2(-30, -20), cad.V2(-15, 0), {}}},
+	} {
+		for _, kind := range []string{"tangentArc", "normalArc"} {
+			for _, reverse := range []bool{false, true} {
+				s := newSolid()
+				if _, err := s.BeginSketch("Front"); err != nil {
+					t.Fatal(err)
+				}
+				start, err := s.AddEntity(src)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before := start.Sketch.Dof
+				result, err := s.AddEntity(EntityInput{Kind: kind, Pts: []cad.Vec2{cad.V2(20, 20)}, Reverse: reverse})
+				if err != nil {
+					t.Fatal(src.Kind, kind, reverse, err)
+				}
+				check := func(sk *SketchView) {
+					t.Helper()
+					if !sk.Solved || len(sk.Entities) != 2 || sk.Dof != before+2 || len(sk.RedundantIDs) > 0 {
+						t.Fatalf("%s, %s reverse=%v, before=%d after=%+v", src.Kind, kind, reverse, before, sk)
+					}
+					a, b := sk.Entities[0], sk.Entities[1]
+					i := len(a.Pts) - 1
+					t1, ok1 := a.EndpointTangent(i)
+					t2, ok2 := b.EndpointTangent(1)
+					if !ok1 || !ok2 || a.Pts[i].Dist(b.Pts[1]) > 1e-6 {
+						t.Fatalf("detached %v %v", a, b)
+					}
+					errorAngle := t1.Cross(t2)
+					if kind == "normalArc" {
+						errorAngle = t1.Dot(t2)
+					}
+					if math.Abs(errorAngle) > 1e-6 {
+						t.Fatalf("wrong endpoint tangent %s/%s %v %v", src.Kind, kind, t1, t2)
+					}
+				}
+				check(result.Sketch)
+				if result.Sketch.Entities[1].CW != (reverse != (kind == "normalArc")) {
+					t.Fatal("wrong sweep", src.Kind, kind, reverse)
+				}
+				moved, err := s.CommitSketchMove(SketchMoveInput{DocID: result.DocID, SketchID: result.Sketch.ID, Revision: result.Revision,
+					Mode: "point", EntityID: result.Sketch.Entities[1].ID, PointIndex: 2, Target: cad.V2(22, 25)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				check(moved.Sketch)
+				check(s.Undo().Sketch)
+				if n := len(s.Undo().Sketch.Entities); n != 1 {
+					t.Fatal("more than one undo step", n)
+				}
+				check(s.Redo().Sketch)
+			}
+		}
+	}
+}

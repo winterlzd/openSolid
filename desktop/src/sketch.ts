@@ -1,6 +1,6 @@
 import { arcAngles, closestArcAngle, curveIntersections, isSnapLine, onSweep, quickSnapNames, radialPoint,
   sketchArc, tangentContacts, type QuickSnap } from "./sketch_snaps";
-import { ArcTransition, ArcSweep, squareCorner, squareThird, type SketchPointer } from "./sketch_input";
+import { ArcTransition, ArcSweep, ArcIntent, squareCorner, squareThird, type SketchPointer } from "./sketch_input";
 import { SketchSize, sizeFields, orientedLine, type LineSettings } from "./sketch_size";
 import { sketchPreferences } from "./settings";
 import { SketchIndex, pickWindow } from "./sketch_index";
@@ -73,6 +73,8 @@ export interface AskDimensionRequest {
   screenY: number;
   driving?: boolean;
 }
+
+interface SketchPick { entity: Entity; point?: number; d: number }
 
 type ChainLink = { id?: string; start: number; end: number };
 
@@ -230,6 +232,7 @@ export class SketchController {
   // Click-drag vs click-click & line->tangent arc state
   private pressState: { x: number; y: number; dragged: boolean } | null = null;
   private readonly transition = new ArcTransition();
+  private readonly arcIntent = new ArcIntent();
   private readonly sweep = new ArcSweep();
   private firstLink: ChainLink | null = null;
   private lastLink: ChainLink | null = null;
@@ -287,12 +290,18 @@ export class SketchController {
 
   applyBoxSelection(items: SelectionItem[], _crossing: boolean, additive: boolean) {
     const ids = items.filter((i) => i.kind === "sketchEntity" && i.entityId).map((i) => i.entityId!);
-    if (additive) {
-      const merged = new Set([...this.selection, ...ids]);
-      this.selection = [...merged];
-    } else {
-      this.selection = ids;
-    }
+    const pts = items.flatMap(i => i.kind === "sketchPoint" && i.entityId && i.pointIndex !== undefined
+      ? [{entity:i.entityId,point:i.pointIndex}] : []);
+    const joined = additive ? [...this.selectedPoints,...pts] : pts;
+    this.selectedDimId = this.selectedRelId = null;
+    this.selection = additive ? [...new Set([...this.selection,...ids])] : ids;
+    this.selectedPoints = [...new Map(joined.map(p => [p.entity+":"+p.point,p])).values()];
+    this.syncViewportSelection();
+  }
+
+  selectSegments(ids: string[], additive = false) {
+    this.selectedRelId = this.selectedDimId = null;
+    this.selection = additive ? [...new Set([...this.selection, ...ids])] : ids;
     this.selectedPoints = [];
     this.syncViewportSelection();
   }
@@ -341,6 +350,7 @@ export class SketchController {
     this.tangentArcMode = tool === "tangentArc";
     this.firstLink = this.lastLink = null;
     this.transition.reset();
+    this.arcIntent.reset();
     this.lastClick = null;
     this.dimPending = null;
     this.dimSecond = null;
@@ -431,6 +441,7 @@ export class SketchController {
     this.tangentArcMode = this.tool === "tangentArc";
     this.firstLink = this.lastLink = null;
     this.transition.reset();
+    this.arcIntent.reset();
     this.lastClick = null;
     this.dimPending = null;
     this.dimSecond = null;
@@ -971,8 +982,13 @@ export class SketchController {
   }
 
   private placement(sk: SketchView, p: Vec2, mods: Pick<SketchPointer, "ctrl" | "shift">): SnapResult {
-    const snap = this.automaticPlacement(sk,p,mods);
     const start = this.pending[0];
+    if (this.tool === "tangentArc" && start && this.lastSegmentDir) {
+      const a = this.vp.project(this.vp.toWorld(sk,start));
+      const b = this.vp.project(this.vp.toWorld(sk,p));
+      this.arcIntent.move(start,p,this.lastSegmentDir,Math.hypot(a.x-b.x,a.y-b.y));
+    }
+    const snap = this.automaticPlacement(sk,p,mods);
     const orientation = this.lineSettings.lineOrientation;
     if (start && !this.tangentArcMode && orientation && orientation!=="free" &&
         (this.tool==="line" || this.tool==="centerline" || this.tool==="midpointLine")) {
@@ -1077,7 +1093,17 @@ export class SketchController {
     if (this.pending.length > 0) {
       const a = this.lastSnap?.alignedStart ?? this.pending[this.pending.length - 1]!;
       const dist = Math.hypot(this.cursor.x - a.x, this.cursor.y - a.y);
-      if (this.tool === "circle" || this.tool === "perimeterCircle") {
+      if (this.tangentArcMode && this.lastSegmentDir) {
+        const standalone = this.tool === "tangentArc";
+        const t = standalone ? this.arcIntent.direction(this.lastSegmentDir) : this.lastSegmentDir;
+        const arc = solveTangentArc(a,t,this.cursor);
+        readout = standalone && this.arcIntent.normal ? "法向弧" : "相切弧";
+        if (arc) {
+          const [start,end] = arcAngles(arc.center,a,this.cursor,arc.ccw);
+          readout += "  R" + Math.sqrt(dist2(arc.center,a)).toFixed(2) + "  " +
+            (Math.abs(end-start)*180/Math.PI).toFixed(1) + "°";
+        }
+      } else if (this.tool === "circle" || this.tool === "perimeterCircle") {
         readout = `R${dist.toFixed(2)}`;
       } else if (this.tool === "rect" || this.tool === "centerRect") {
         const w = Math.abs(this.cursor.x - a.x) * (this.tool === "centerRect" ? 2 : 1);
@@ -1137,6 +1163,7 @@ export class SketchController {
 
     if (this.tool === "select") {
       this.clearCursorSnap();
+      this.selectedRelId = this.selectedDimId = null;
       // 1) Pick point (endpoints, arc centers, circle centers, spline points, sketch points)
       const nearPt = this.pickPoint(sk, ev.x, ev.y);
       if (nearPt) {
@@ -1591,19 +1618,19 @@ export class SketchController {
         const a = this.pending[0];
         if (!a) {
           const target = this.tangentEndpoint(sk, p);
-          if (!target) { this.host.reportError("请选择直线或圆弧的端点"); break; }
+          if (!target) { this.host.reportError("请选择直线、圆弧或开放样条的端点"); break; }
           this.pending = [target.p];
           this.lastSegmentDir = target.dir;
-          this.startInferred = [
-            {kind:"coincident",targetEntity:target.id,targetPoint:target.point,selfPoint:1},
-            {kind:"tangent",targetEntity:target.id},
-          ];
+          this.arcIntent.reset();
+          this.startInferred = [{kind:"coincident",targetEntity:target.id,targetPoint:target.point,selfPoint:1}];
           break;
         }
-        const solved = this.lastSegmentDir && solveTangentArc(a,this.lastSegmentDir,p);
-        if (!solved) { this.host.reportError("圆弧终点不能在切线上"); break; }
+        const solved = this.lastSegmentDir && solveTangentArc(a,this.arcIntent.direction(this.lastSegmentDir),p);
+        if (!solved) { this.host.reportError("请将终点移离起始切线，或返回端点重新起弧"); break; }
+        const joint = this.startInferred[0]!;
         this.commitEntity("arc", [solved.center,a,p], {construction:this.construction,cw:!solved.ccw},
-          [...this.startInferred,...snapped.inferred.map(r=>({...r,selfPoint:2}))]);
+          [joint, {...joint,kind:this.arcIntent.normal ? "perpendicular" : "tangent"},
+           ...snapped.inferred.map(r=>({...r,selfPoint:2}))]);
         this.clearPending();
         return;
       }
@@ -2148,25 +2175,57 @@ export class SketchController {
     return this.revealedCenter === id || this.selectedPoints.some((p) => p.entity === id && p.point === 0);
   }
 
-  pickPoint(sk: SketchView, x: number, y: number): { entity: string; point: number } | null {
+  pickOthers(sk: SketchView, x: number, y: number): SketchPick[] {
+    const points: SketchPick[] = [], segments: SketchPick[] = [];
+    this.pickPoint(sk,x,y,points);
+    this.pickEntity(sk,x,y,7,segments);
+    return [...points.sort((a,b)=>a.d-b.d), ...segments.sort((a,b)=>a.d-b.d)];
+  }
+
+  selectOther(pick: SketchPick, additive = false) {
+    if (!this.currentSketch || this.tool !== "select" ||
+        this.index(this.currentSketch).byId.get(pick.entity.id) !== pick.entity) return;
+    const id = pick.entity.id;
+    this.selectedRelId = this.selectedDimId = null;
+    if (!additive) {
+      this.selection = [];
+      this.selectedPoints = [];
+    }
+    if (pick.point !== undefined) {
+      this.selectedPoints = togglePoint(this.selectedPoints, { entity:id, point:pick.point });
+    } else {
+      this.selection = this.selection.includes(id) ? this.selection.filter(s => s !== id) : [...this.selection, id];
+    }
+    this.syncViewportSelection();
+  }
+
+  pickPoint(sk: SketchView, x: number, y: number, others?: SketchPick[]): { entity: string; point: number } | null {
+    if (this.tool === "select" && this.vp.sketchFilters?.allows("sketchPoint") === false) return null;
     let best: { entity: string; point: number; d: number } | null = null;
     for (const e of this.pickCandidates(sk,x,y,8)) {
       for (let i = 0; i < e.pts.length; i++) {
-        if (i === 0 && (e.kind === "circle" || e.kind === "arc") && !this.circleCenterVisible(e.id)) continue;
+        if (!others && i === 0 && (e.kind === "circle" || e.kind === "arc") && !this.circleCenterVisible(e.id) &&
+            !(this.tool === "select" && this.vp.sketchFilters?.active)) continue;
         const pr = this.vp.project(this.vp.toWorld(sk, e.pts[i]!));
         if (pr.behind) continue;
         const d = Math.hypot(pr.x - x, pr.y - y);
-        if (d < 8 && (!best || d < best.d)) best = { entity: e.id, point: i, d };
+        if (d < 8) {
+          others?.push({entity:e, point:i, d});
+          if (!best || d < best.d) best = {entity:e.id, point:i, d};
+        }
       }
     }
     return best ? { entity: best.entity, point: best.point } : null;
   }
 
-  pickEntity(sk: SketchView, x: number, y: number, tol = 7): string | null {
+  pickEntity(sk: SketchView, x: number, y: number, tol = 7, others?: SketchPick[]): string | null {
+    const filtered = this.tool === "select" && this.vp.sketchFilters?.active;
+    if (filtered && !this.vp.sketchFilters.has("sketchEntity")) return null;
     let best: { id: string; d: number } | null = null;
     const cursor = { x,y };
     for (const e of this.pickCandidates(sk,x,y,tol+2)) {
       if (e.kind === "point") {
+        if (filtered) continue;
         const pr = this.vp.project(this.vp.toWorld(sk, e.pts[0]!));
         if (pr.behind) continue;
         const d = Math.hypot(pr.x - x, pr.y - y);
@@ -2175,14 +2234,19 @@ export class SketchController {
       }
       const pts = this.index(sk).polyline(e);
       if (pts.length < 2) continue;
+      let nearest = tol;
       let a = this.vp.project(this.vp.toWorld(sk, pts[0]!));
       for (let i = 1; i < pts.length; i++) {
         const b = this.vp.project(this.vp.toWorld(sk, pts[i]!));
         if (!a.behind || !b.behind) {
           const d = pointSegDist(cursor,a,b);
-          if (d < tol && (!best || d < best.d)) best = { id: e.id, d };
+          if (d < nearest) nearest = d;
         }
         a = b;
+      }
+      if (nearest < tol) {
+        others?.push({entity:e, d:nearest});
+        if (!best || nearest < best.d) best = {id:e.id, d:nearest};
       }
     }
     return best?.id ?? null;
@@ -2328,7 +2392,7 @@ export class SketchController {
         }
 
         case "tangentArc": {
-          const solved = this.lastSegmentDir && solveTangentArc(p0, this.lastSegmentDir, cur);
+          const solved = this.lastSegmentDir && solveTangentArc(p0,this.arcIntent.direction(this.lastSegmentDir),cur);
           if (solved) addPolyline(sampleArcPts(solved.center, p0, cur, solved.ccw), color, this.construction, 2.2);
           break;
         }
@@ -2488,9 +2552,10 @@ export class SketchController {
     let tolerance = (this.worldPerPixel(sk)*11)**2;
     for (const e of this.index(sk).near(cursor,Math.sqrt(tolerance))) {
       const arc = e.kind === "arc";
-      if (!arc && e.kind !== "line" && e.kind !== "centerline") continue;
-      for (const point of arc ? [1,2] : [0,1]) {
-        const p = e.pts[point], q = e.pts[arc ? 0 : 1-point];
+      const spline = e.kind === "spline" && !e.closed;
+      if (!arc && !spline && e.kind !== "line" && e.kind !== "centerline") continue;
+      for (const point of arc ? [1,2] : [0,e.pts.length-1]) {
+        const p = e.pts[point], q = e.pts[arc ? 0 : point === 0 ? 1 : point-1];
         if (!p || !q || dist2(p,cursor) >= tolerance) continue;
         const dir = arc ? tangentAtArcEnd(q,p,point === 2 ? !e.cw : !!e.cw)
           : normalize2D({ x:p.x-q.x, y:p.y-q.y });
@@ -2750,14 +2815,14 @@ function computeSlotOutline(a: Vec2, b: Vec2, width: number): Vec2[] {
 function solveTangentArc(start: Vec2, startDir: Vec2, end: Vec2): { center: Vec2; ccw: boolean } | null {
   const dx = end.x - start.x, dy = end.y - start.y;
   const chordSq = dx * dx + dy * dy;
-  if (chordSq < 1e-6) return null;
+  if (chordSq < 1e-12) return null;
   const t = normalize2D(startDir);
   if (!t) return null;
   // Center lies on perpendicular through start AND perpendicular bisector of (start, end):
   // center = start + s * n, where (start + s*n - end)^2 = s^2 => s = |end-start|^2 / (2 * dot(end-start, n))
   const n = { x: -t.y, y: t.x };
   const denom = 2 * (dx * n.x + dy * n.y);
-  if (Math.abs(denom) < 1e-5) return null;
+  if (Math.abs(denom) < 2e-9 * Math.sqrt(chordSq)) return null;
   const s = chordSq / denom;
   const center = { x: start.x + n.x * s, y: start.y + n.y * s };
   // Determine CCW vs CW so start tangent matches +startDir
@@ -3135,8 +3200,8 @@ export function toRelationInputs(inferred: InferredConstraintSpec[]): RelationIn
         out.push({
           kind: r.kind,
           refs: ["__new__", r.targetEntity],
-          a: { entity: "__new__", point: 0 },
-          b: { entity: r.targetEntity, point: 0 },
+          a: { entity: "__new__", point: r.selfPoint ?? 0 },
+          b: { entity: r.targetEntity, point: r.targetPoint ?? 0 },
         });
       }
     }

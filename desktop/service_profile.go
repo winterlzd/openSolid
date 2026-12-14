@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
@@ -67,4 +68,23 @@ func toggleConstruction(entities []*cad.Entity) {
 			e.Construction = !e.Construction
 		}
 	}
+}
+
+// SketchChain resolves a segment selection in the already active sketch.
+// Selecting connected geometry must not create an undo step or trigger a solve.
+func (s *Solid) SketchChain(docID string, revision int, sketchID, entityID string) (cad.SketchChain, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, err := s.requirePartTab()
+	if err != nil {
+		return cad.SketchChain{}, err
+	}
+	if t.id != docID || t.rev != revision || t.editID == "" || t.editID != sketchID {
+		return cad.SketchChain{}, fmt.Errorf("草图已切换或更改，请重新选择")
+	}
+	sk := t.partDoc.Sketch(t.editID)
+	if sk == nil {
+		return cad.SketchChain{}, fmt.Errorf("请先编辑草图")
+	}
+	return sk.SelectChain(entityID)
 }

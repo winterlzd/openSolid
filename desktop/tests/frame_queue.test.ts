@@ -142,3 +142,20 @@ test("one wheel notch stays sharp, bursts settle once on release or inactivity",
   expect(timers.size).toBe(0);
   expect(restored).toBe(2);
 });
+
+test("a held middle button keeps resolution stable across a slow frame", () => {
+  let restored = 0;
+  const motion = new NavigationMotion(() => restored++);
+  motion.moved(0);
+  motion.moved(28);
+  motion.drag();
+  motion.moved(350);
+  motion.drag();
+  expect(timers.size).toBe(0);
+  expect(motion.moving).toBe(true);
+  expect(restored).toBe(0);
+  motion.end();
+  motion.end();
+  expect(motion.moving).toBe(false);
+  expect(restored).toBe(1);
+});

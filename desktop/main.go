@@ -8,6 +8,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"os"
 	"os/signal"
@@ -35,6 +36,18 @@ var (
 )
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "--mcp-stdio" || os.Args[1] == "--mcp-http") {
+		ctx := context.Background()
+		if os.Args[1] == "--mcp-http" {
+			var stop context.CancelFunc
+			ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+			defer stop()
+		}
+		if err := runHeadlessMCP(ctx, os.Args[1:], os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	app := mygo.App
 	app.SetName("openSolid")
 	app.SetOpenFileExtensions("osd", "osa", "osdrw")

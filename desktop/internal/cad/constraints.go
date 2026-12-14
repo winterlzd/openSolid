@@ -256,7 +256,7 @@ type solver struct {
 	signs           map[string]float64 // initial signed branch choices to prevent flips
 	lineCircleJoint map[string]int
 	arcArcJoint     map[[2]string][2]int // shared arc endpoints, keyed by the ordered entity pair
-	lineArcJoint    map[string]int       // "lineID|arcID" -> shared arc endpoint index (1 or 2)
+	lineArcJoint    map[string][2]int    // "lineID|arcID" -> line/spline and arc endpoint indices
 	entities        map[string]*Entity
 	varEntity       []*Entity
 	varKind         []int
@@ -271,7 +271,7 @@ func newSolver(s *Sketch) *solver {
 		index:        make(map[varKey]int),
 		frozen:       make(map[varKey]bool),
 		signs:        make(map[string]float64),
-		lineArcJoint: make(map[string]int),
+		lineArcJoint: make(map[string][2]int),
 		entities:     make(map[string]*Entity, len(s.Entities)),
 	}
 	for _, e := range s.Entities {
@@ -297,9 +297,9 @@ func newSolver(s *Sketch) *solver {
 			continue
 		}
 		if !isCurveCircle(ea) && eb.Kind == EntityArc && (c.B.Point == 1 || c.B.Point == 2) {
-			sol.lineArcJoint[ea.ID+"|"+eb.ID] = c.B.Point
+			sol.lineArcJoint[ea.ID+"|"+eb.ID] = [2]int{c.A.Point, c.B.Point}
 		} else if !isCurveCircle(eb) && ea.Kind == EntityArc && (c.A.Point == 1 || c.A.Point == 2) {
-			sol.lineArcJoint[eb.ID+"|"+ea.ID] = c.A.Point
+			sol.lineArcJoint[eb.ID+"|"+ea.ID] = [2]int{c.B.Point, c.A.Point}
 		}
 	}
 	n := 0
@@ -596,6 +596,10 @@ func (sol *solver) residualsInto(includeDrag bool, out []float64, withSpans bool
 			if len(c.Refs) < 2 {
 				continue
 			}
+			if residual, ok := sol.normalJoint(sol.entity(c.Refs[0]), sol.entity(c.Refs[1])); ok {
+				emit(c.ID, residual)
+				continue
+			}
 			d1, d2 := sol.dirOf(c.Refs[0]), sol.dirOf(c.Refs[1])
 			emit(c.ID, d1.Unit().Dot(d2.Unit()))
 		case Colinear:
@@ -645,8 +649,13 @@ func (sol *solver) residualsInto(includeDrag bool, out []float64, withSpans bool
 			a, b := lineE.Pts[0], lineE.Pts[1]
 			dir := b.Sub(a).Unit()
 			if circE.Kind == EntityArc && len(circE.Pts) >= 3 {
-				if ai := sol.lineArcJoint[lineE.ID+"|"+circE.ID]; ai == 1 || ai == 2 {
-					rad := circE.Pts[0].Sub(circE.Pts[ai]).Unit()
+				if joint, ok := sol.lineArcJoint[lineE.ID+"|"+circE.ID]; ok {
+					if lineE.Kind == EntitySpline {
+						if tail, valid := lineE.EndpointTangent(joint[0]); valid {
+							dir = tail
+						}
+					}
+					rad := circE.Pts[0].Sub(circE.Pts[joint[1]]).Unit()
 					emit(c.ID, dir.Dot(rad))
 					continue
 				}

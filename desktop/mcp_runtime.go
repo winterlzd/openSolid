@@ -39,6 +39,8 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 				visible: !document.hidden,
 				width: svg ? stage.clientWidth : canvas?.width || 0,
 				height: svg ? stage.clientHeight : canvas?.height || 0,
+                projection: svg ? null : state?.projection,
+                selectionFilters: !svg && state?.filters ? state.filters.split(" ") : null,
                 dpr: window.devicePixelRatio || 1,
                 navigation: !svg && state?.navigation ? JSON.parse(state.navigation) : null,
 				revision: Number(state?.revision || 0),
@@ -66,7 +68,7 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 		info["viewport"] = "pending"
 	} else if frame, ok := status.(map[string]any); ok {
 		info["viewport"] = frame["renderer"]
-		for _, key := range []string{"width", "height", "dpr", "navigation", "revision", "docId", "docType", "visible", "boot", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions", "components", "assemblyLeaves", "mates", "views", "dimensions", "controls", "finishes"} {
+		for _, key := range []string{"width", "height", "dpr", "projection", "selectionFilters", "navigation", "revision", "docId", "docType", "visible", "boot", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions", "components", "assemblyLeaves", "mates", "views", "dimensions", "controls", "finishes"} {
 			info[key] = frame[key]
 		}
 	}
@@ -93,12 +95,15 @@ func (a *mcpAdapter) startNavigationProbe(ctx context.Context) bool {
         (() => {
             const canvas = document.getElementById("canvas");
             if (!canvas || canvas.hidden || document.hidden) return false;
+            delete canvas.dataset.navigation;
             const revision = canvas.dataset.revision;
             const deadline = performance.now() + 5000;
             let n = 0;
             const tick = () => {
                 if (revision !== canvas.dataset.revision || performance.now() > deadline) return;
-                canvas.dispatchEvent(new WheelEvent("wheel", {deltaX: n < 18 ? 2 : -2, shiftKey: true}));
+                // Shift+wheel is accelerated zoom. A native two-finger
+                // pan is an unmodified horizontal pixel delta.
+                canvas.dispatchEvent(new WheelEvent("wheel", {deltaX: n < 18 ? 2 : -2, deltaMode: 0}));
                 if (++n < 36) requestAnimationFrame(tick);
             };
             requestAnimationFrame(tick);

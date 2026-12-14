@@ -167,6 +167,24 @@ async function sketch() {
   const undone = await waitForDocument(page, d => d.revision !== moved.revision);
   assert.deepEqual(undone.sketch.entities, corner.sketch.entities);
 
+  // Start rightwards from the vertical line. The initial direction selects
+  // a normal arc, even when the final point is closer to the tangent.
+  await page.evaluate(() => window.trigger("command", "sketch:arcTangent"));
+  await move(150, 100);
+  await page.mouse.down();
+  await move(180, 100, 2);
+  await move(210, 180, 3);
+  await page.mouse.up();
+  const normal = await count(3);
+  assert.equal(normal.sketch.entities[2].kind, "arc");
+  assert.equal(normal.sketch.solved, true);
+  assert.ok(normal.sketch.constraints.some(c => c.kind === "perpendicular"));
+  assert.equal(normal.sketch.constraints.filter(c => c.kind === "coincident").length, 2);
+  assert.ok(!normal.sketch.constraints.some(c => c.kind === "tangent"));
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+z");
+  await count(2);
+
   await page.keyboard.press("r");
   await page.keyboard.down("Shift");
   await move(-240, -90);
@@ -265,7 +283,7 @@ async function sketch() {
   assert.ok(Math.abs(zoomed.pts[1].x*2+corner.sketch.entities[0].pts[1].x)<.1);
   await page.close();
   console.log("PASS WebKit pinch, keyboard zoom and repeat tool");
-  console.log("PASS line jitter, tangent arc, undo, drag preview, final drop, Shift-square, rotated rectangle, arc/straight slots, quick snap filter and lock");
+  console.log("PASS line jitter, tangent and normal arcs, undo, drag preview, final drop, Shift-square, rotated rectangle, arc/straight slots, quick snap filter and lock");
 }
 
 async function numericSketch() {
@@ -327,7 +345,7 @@ async function numericSketch() {
   assert.ok(Math.abs(angle.value-30)<1e-6);
   assert.ok(Math.abs(line.sketch.entities[0].pts[1].y-16)<1e-6);
   await page.waitForFunction(() => {
-    const marker = document.querySelector(".rel-glyph");
+    const marker = [...document.querySelectorAll("#viewport .rel-glyph")].find(el => el.offsetWidth);
     const dims = [...document.querySelectorAll(".lbl.dim")].filter(el=>el.offsetWidth);
     if (!marker || !marker.offsetWidth || dims.length!==2) return false;
     const a = marker.getBoundingClientRect();
@@ -352,10 +370,204 @@ async function numericSketch() {
   assert.equal(vertical.sketch.dof,0);
   assert.ok(vertical.sketch.constraints.some(c=>c.kind==="vertical"));
   assert.ok(Math.abs(vertical.sketch.entities[0].pts[1].y-18)<1e-6);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("F5");
+  await page.locator('[data-filter="sketchEntity"]').click();
+  const hitStyle = selector => page.locator(selector).first().evaluate(el => getComputedStyle(el).pointerEvents);
+  assert.equal(await hitStyle(".lbl.dim"),"none");
+  assert.equal(await hitStyle("#viewport .rel-glyph"),"none");
+  await page.keyboard.press("F6");
+  assert.notEqual(await hitStyle(".lbl.dim"),"none");
   await page.setViewportSize({width:1920,height:1160});
   assert.ok(await fits());
   console.log("PASS numeric inputs, dimension hit areas, one undo, perimeter circle, split button and layout");
   await page.close();
+}
+
+async function selectOther() {
+  await reset();
+  const { sketchId } = await rpc("BeginSketch", "Front");
+  await rpc("AddRectangle", {x:-40,y:-30}, {x:40,y:30});
+  await rpc("FinishSketch");
+  const part = await rpc("AddFeature", { kind:"extrude", sketchId, op:"boss", depth:24 });
+  const page = await open();
+  await page.keyboard.press("Control+1");
+  await page.waitForTimeout(420);
+  const middle = async () => {
+    const bb = await page.locator("#canvas").boundingBox();
+    return [bb.x + bb.width/2, bb.y + bb.height/2];
+  };
+  let [x,y] = await middle();
+  const rows = page.locator(".other-list [role=option]");
+  const openAt = async (x,y) => {
+    await page.mouse.click(x,y,{button:"right"});
+    await page.locator(".ctx-item", {hasText:"选择其他"}).click();
+    await rows.first().waitFor();
+    assert.equal(await rows.count(), 2);
+  };
+  await openAt(x+45,y-28);
+  assert.match(await rows.nth(0).innerText(), /24 mm/);
+  assert.match(await rows.nth(1).innerText(), /, 0 mm/);
+  const xy = async row => (await row.locator("small").innerText()).split(", ").slice(0,2);
+  assert.deepEqual(await xy(rows.nth(0)), await xy(rows.nth(1)), "orthographic depth must preserve XY");
+  assert.equal(await page.locator("#canvas").getAttribute("data-projection"), "orthographic");
+  await page.mouse.click(x+45,y-28,{button:"right"});
+  assert.equal(await rows.nth(0).isDisabled(), true);
+  assert.equal(await rows.nth(1).getAttribute("aria-selected"), "true");
+  await page.keyboard.press("Escape");
+  await rows.first().waitFor({state:"detached"});
+  assert.equal((await state()).revision, part.revision);
+  await page.locator("#tb-settings").click();
+  await page.locator("#set-perspective").check();
+  await page.keyboard.press("Escape");
+  await page.locator('#canvas[data-projection="perspective"]').waitFor();
+  await openAt(x+45,y-28);
+  assert.notDeepEqual(await xy(rows.nth(0)),await xy(rows.nth(1)), "perspective should converge");
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.trigger("command","view:perspective"));
+  await page.locator('#canvas[data-projection="orthographic"]').waitFor();
+  await openAt(x+45,y-28);
+  assert.equal(await rows.nth(0).isDisabled(),false);
+  await page.keyboard.press("Tab");
+  assert.equal(await rows.nth(1).getAttribute("aria-selected"), "true");
+  await page.mouse.wheel(0,-100);
+  await page.locator('.other-list [aria-selected=true]',{hasText:"24 mm"}).waitFor();
+  await rows.nth(1).hover();
+  await rows.nth(1).click();
+  await page.evaluate(() => window.trigger("command", "sketch:new"));
+  const rear = await waitForDocument(page, d => !!d.sketch);
+  assert.ok(Math.abs(rear.sketch.plane.origin.z) < 1e-9);
+  assert.equal(rear.sketch.plane.xdir.x,-1);
+  await page.waitForTimeout(380);
+  [x,y] = await middle();
+  const segment = async (dx,dy,n) => {
+    await page.keyboard.press("l");
+    await page.mouse.move(x-dx,y-dy);
+    await page.mouse.down();
+    await page.mouse.move(x+dx,y+dy,{steps:4});
+    await page.mouse.up();
+    const doc = await waitForDocument(page,d=>d.sketch.entities.length===n);
+    await page.keyboard.press("Escape");
+    return doc.sketch.entities.at(-1).id;
+  };
+  const a = await segment(120,30,1);
+  const b = await segment(0,100,2);
+  await openAt(x,y);
+  await page.locator(".other-list [role=option]",{hasText:b}).click();
+  await page.keyboard.press("Delete");
+  const deleted = await waitForDocument(page,d=>d.sketch.entities.length===1);
+  assert.equal(deleted.sketch.entities[0].id, a);
+  await page.keyboard.press("Control+z");
+  const restored = await waitForDocument(page,d=>d.sketch.entities.length===2);
+  assert.equal(restored.sketch.entities[1].id, b);
+
+  // Start an independent two-line chain. The selected earlier diagonal
+  // crosses the vertical segment, without sharing its endpoints.
+  await page.keyboard.press("l");
+  for (const [dx,dy,n] of [[-110,-156,2], [72,-156,3], [72,-92,4]]) {
+    await page.mouse.click(x+dx,y+dy);
+    await waitForDocument(page,d=>d.sketch.entities.length===n);
+  }
+  await page.keyboard.press("Escape");
+  const chain = async (dx,dy,add,count) => {
+    await page.mouse.click(x+dx,y+dy,{button:"right"});
+    const menu = page.locator(".ctx-item",{hasText:"选择链"});
+    await menu.click({modifiers:add?["Control"]:[]});
+    await page.waitForFunction(n=>document.querySelectorAll("#sk-sel-chips .pm-chip").length===n,count);
+  };
+  await chain(-90,-156,false,2);
+  await chain(-80,-20,true,3);
+  await page.keyboard.press("Delete");
+  const remainder = await waitForDocument(page,d=>d.sketch.entities.length===1);
+  assert.equal(remainder.sketch.entities[0].id,b);
+  await page.keyboard.press("Control+z");
+  await waitForDocument(page,d=>d.sketch.entities.length===4);
+  await page.close();
+  console.log("PASS Select Other, temporary hide, rear support, crossing, Ctrl + Select Chain and undo");
+}
+
+async function filters() {
+  await reset();
+  const page = await open();
+  const bar = page.locator("#filter-bar"), canvas = page.locator("#canvas");
+  const active = () => canvas.getAttribute("data-filters");
+  const press = key => page.keyboard.press(key);
+  const filter = kind => bar.locator('[data-filter="'+kind+'"]').click();
+  const chips = page.locator("#sk-sel-chips .pm-chip");
+  const count = n => page.waitForFunction(n => document.querySelectorAll("#sk-sel-chips .pm-chip").length === n,n);
+
+  await press("x");
+  assert.equal(await active(),"face");
+  assert.equal(await bar.locator("button").count(),1);
+  await press("F5");
+  assert.ok(await bar.getByText("顶点 V").isVisible());
+  await press("e");
+  await press("v");
+  assert.equal(await active(),"vertex edge face");
+  await press("F6");
+  assert.equal(await active(),null);
+  assert.equal(await bar.locator("button[aria-pressed=true]").count(),3);
+  await press("F6");
+  assert.equal(await active(),"vertex edge face");
+  await filter("clear");
+  assert.equal(await active(),null);
+  await filter("plane");
+  await page.locator('[data-key="plane:Front"]').first().dblclick();
+  await waitForDocument(page,d => !!d.sketch);
+  await page.waitForTimeout(360);
+  assert.equal(await active(),null);
+  const box = await canvas.boundingBox();
+  const x = box.x+box.width/2, y = box.y+box.height/2;
+  await filter("sketchEntity");
+  await press("l");
+  assert.equal(await active(),null,"a drawing command uses its own snapping");
+  await page.mouse.click(x-108,y);
+  await page.mouse.click(x+108,y);
+  const line = await waitForDocument(page,d => d.sketch.entities.length === 1);
+  await press("Escape");
+  assert.equal(await active(),"sketchEntity");
+  await page.mouse.click(x-108,y);
+  await count(1);
+  assert.match(await chips.first().innerText(),/直线/);
+  await filter("clear");
+  await filter("sketchPoint");
+  await page.mouse.click(x+108,y);
+  await count(1);
+  assert.match(await chips.first().innerText(),/#1/);
+  await press("Delete");
+  await page.locator("#toast",{hasText:"端点不能单独删除"}).waitFor();
+  assert.equal((await state()).revision,line.revision);
+  const marquee = async (a,b,add) => {
+    if (add) await page.keyboard.down("Control");
+    await page.mouse.move(x+a-20,y-25);
+    await page.mouse.down();
+    await page.mouse.move(x+b+20,y+25,{steps:4});
+    await page.mouse.up();
+    if (add) await page.keyboard.up("Control");
+  };
+  await marquee(-108,-108,false);
+  await count(1);
+  assert.match(await chips.first().innerText(),/#0/);
+  await marquee(108,108,true);
+  await count(2);
+  await filter("clear");
+  await filter("dimension");
+  await page.mouse.click(x+64,y);
+  await count(0);
+  await filter("all");
+  assert.equal(await active(),"sketchPoint sketchEntity dimension relation");
+  await press("F5");
+  await press("F6");
+  assert.ok(!await bar.isVisible());
+  await press("F6");
+  assert.ok(await bar.isVisible());
+  await filter("show");
+  await filter("clear");
+  await page.evaluate(() => window.trigger("command","sketch:finish"));
+  await waitForDocument(page,d => !d.sketch);
+  assert.equal(await active(),"plane");
+  await page.close();
+  console.log("PASS F5/F6, E/X/V, selection scopes, point-only marquee, Ctrl-append, safe Delete");
 }
 
 async function navigate() {
@@ -369,6 +581,11 @@ async function navigate() {
   const bb = await canvas.boundingBox();
   const x = bb.x + bb.width / 2, y = bb.y + bb.height / 2;
   const run = async accelerated => {
+    // Start both trials from the same orientation and framing.
+    await page.keyboard.press("Control+7");
+    await page.waitForTimeout(400);
+    await page.keyboard.press("f");
+    await page.waitForTimeout(410);
     await page.mouse.move(x, y);
     const [width, height] = await canvas.evaluate(c => {
       delete c.dataset.navigation;
@@ -392,16 +609,27 @@ async function navigate() {
     }, [width, height]);
     const stats = await canvas.evaluate(c => JSON.parse(c.dataset.navigation));
     assert.equal(stats.width * stats.height < width * height, accelerated);
+    assert.equal(stats.gesture,"orbit");
+    assert.equal(stats.adaptive,accelerated);
+    assert.deepEqual([stats.idleWidth,stats.idleHeight],[width,height]);
+    assert.ok(stats.calls>0 && stats.submitP95Ms>=0);
+    assert.ok(stats.intervals >= 32, "one captured gesture should not split on slow frames");
     assert.deepEqual(await canvas.boundingBox(), bb);
     assert.equal((await state()).revision, doc.revision);
-    console.log("Navigation", { accelerated, width, height, stats });
+    console.log("Navigation", JSON.stringify(stats));
     await page.waitForTimeout(400);
   };
-  await run(true);
-  await page.locator("#tb-settings").click();
-  await page.locator("#set-adaptive-navigation").uncheck();
-  await page.keyboard.press("Escape");
-  await run(false);
+  const trials = Number(process.env.OPEN_SOLID_NAV_TRIALS ?? 1);
+  assert.ok(Number.isInteger(trials) && trials >= 1 && trials <= 5);
+  for (let i=0; i<trials; i++) {
+    // Alternate which mode runs first to reduce warm-up bias.
+    for (const accelerated of i%2 ? [false,true] : [true,false]) {
+      await page.locator("#tb-settings").click();
+      await page.locator("#set-adaptive-navigation").setChecked(accelerated);
+      await page.keyboard.press("Escape");
+      await run(accelerated);
+    }
+  }
   await page.close();
   console.log("PASS adaptive navigation at 2x, restore, CSS bounds and opt-out");
 }
@@ -410,6 +638,8 @@ try {
   await settings();
   await sketch();
   await numericSketch();
+  await selectOther();
+  await filters();
   await navigate();
   assert.deepEqual(errors, []);
 } finally {

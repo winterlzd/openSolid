@@ -1,3 +1,4 @@
+import { SelectionFilters, modelKinds, sketchKinds } from "../src/selection_filters";
 import { expect, test } from "bun:test";
 import * as THREE from "three";
 import { Viewport } from "../src/viewport";
@@ -13,6 +14,7 @@ function scene(count: number) {
   };
   const camera = new THREE.PerspectiveCamera(90, 2, 0.1, 20000);
   const view = Object.assign(Object.create(Viewport.prototype), {
+    modelFilters: new SelectionFilters(modelKinds), selectionFilter: "all",
     camera, distance: 100, quat: new THREE.Quaternion(), target: new THREE.Vector3(),
     lastCamTarget: new THREE.Vector3(), lastCamQuat: new THREE.Quaternion(),
     camFwdScratch: new THREE.Vector3(), camUpScratch: new THREE.Vector3(),
@@ -82,4 +84,83 @@ test("warm moves reuse projections without caching the hit or the tolerance", ()
   expect(view.pickEdge(440, 605, 4)).toBeNull();
   expect(view.pickEdge(440, 605, 6)?.topoId).toBe("edge10");
   expect(projections).toBe(cold);
+});
+
+test("parallel zoom holds the pointer anchor through rotations, resize and deep close-ups", () => {
+  const { state, view } = scene(0);
+  state.camera = new THREE.OrthographicCamera();
+  state.depthBounds = new THREE.Sphere(new THREE.Vector3(50, 100, -100), 2000);
+  state.invalidate = () => {};
+  // No raycaster or mesh is needed to anchor an orthographic zoom.
+  for (const width of [1600,900]) {
+    state.cssW = width;
+    state.distance = 200;
+    state.target.set(5, -10, 9);
+    state.quat.setFromEuler(new THREE.Euler(0.1,0.3,0.4));
+    const at = (depth:number) => new THREE.Vector3(12,13,depth).applyQuaternion(state.quat).add(state.target);
+    const a = at(-1600), b = at(1600);
+    const before = view.project(a);
+    for (const factor of [0.01, 2, 35, 0.75]) {
+      state.zoomToCursor(before.x,before.y,factor);
+      for (const point of [a,b]) {
+        const p = view.project(point);
+        expect(p.x).toBeCloseTo(before.x,6);
+        expect(p.y).toBeCloseTo(before.y,6);
+        expect(Math.abs(p.ndcZ)).toBeLessThan(1);
+      }
+    }
+    view.panByPixels(16, -20);
+    expect(view.project(a).x).toBeCloseTo(before.x+16,6);
+    expect(view.project(a).y).toBeCloseTo(before.y-20,6);
+  }
+});
+
+test("Select Other orders logical faces by depth and drops only hidden/clipped geometry", () => {
+  const {view,state} = scene(0);
+  state.raycaster = new THREE.Raycaster();
+  state.camera = new THREE.OrthographicCamera();
+  state.depthBounds = new THREE.Sphere(new THREE.Vector3(), 10);
+  state.style = "shadedEdges";
+  state.bodyCache = [0,10].map((z,i) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(10,10,6).toNonIndexed(),new THREE.MeshBasicMaterial({side: THREE.DoubleSide}));
+    mesh.position.z = z;
+    mesh.updateMatrixWorld();
+    return { id:"body"+i, mesh, triToFace: Int32Array.from({length:12}, (_,i)=> Math.floor(i/2)),
+      faceGroups:Array.from({length:6}, (_,i)=>({faceId:i,topoId:"face"+i,normal:new THREE.Vector3(0,0,1)})), edgeSegments:[], vertices:[] };
+  });
+  const results = () => view.pickOthers(800,400,"face").map(hit=>[hit.bodyId, Math.round(hit.point.z)]);
+  expect(results()).toEqual([["body1",13],["body1",7],["body0",3],["body0",-3]]);
+  state.sectionCfg = {enabled:true};
+  state.sectionClipPlane = new THREE.Plane(new THREE.Vector3(0,0,-1), 8);
+  expect(results()).toEqual([["body1",7],["body0",3],["body0",-3]]);
+  state.visibility.hiddenIds.add("body0");
+  expect(results()).toEqual([["body1",7]]);
+});
+
+test("filters apply in priority order, pause without clearing and yield to explicit command picks", () => {
+  const { view, state } = scene(20000);
+  const filters = view.modelFilters;
+  expect(filters.active).toBeFalse();
+  filters.toggle("sketchPoint");
+  expect(filters.active).toBeFalse();
+  filters.toggle("edge");
+  expect(view.pickAt(800,400)?.kind).toBe("edge");
+  expect(view.pickAt(800,400,"vertex")?.kind).toBe("vertex");
+  filters.toggle("vertex");
+  expect(filters.chosen).toEqual(["vertex","edge"]);
+  expect(view.pickAt(800,400)?.kind).toBe("vertex");
+  filters.toggleEnabled();
+  expect(filters.active).toBeFalse();
+  expect(filters.allows("face")).toBeTrue();
+  filters.toggleEnabled();
+  expect(filters.has("vertex")).toBeTrue();
+  filters.toggle("edge");
+  state.selectionFilter = "edge";
+  expect(view.pickAt(800,400)?.kind).toBe("edge");
+  filters.clear();
+  expect(filters.size).toBe(0);
+  filters.selectAll();
+  expect(filters.chosen).toEqual([...modelKinds]);
+  const sketch = new SelectionFilters(sketchKinds);
+  expect(sketch.active).toBeFalse();
 });

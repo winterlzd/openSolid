@@ -488,39 +488,13 @@ func extractPlanarLoops(chains [][]Vec2) [][]Vec2 {
 		}
 	}
 
-	// Intern vertices with 2D spatial hash.
-	const vTol = 1e-4
-	inv := 1.0 / (vTol * 2)
-	buckets := make(map[[2]int64][]int)
-	var verts []Vec2
-	intern := func(p Vec2) int {
-		cx, cy := int64(math.Floor(p.X*inv)), int64(math.Floor(p.Y*inv))
-		best, bestD2 := -1, vTol*vTol
-		for dx := int64(-1); dx <= 1; dx++ {
-			for dy := int64(-1); dy <= 1; dy++ {
-				for _, id := range buckets[[2]int64{cx + dx, cy + dy}] {
-					d := verts[id].Sub(p)
-					if d2 := d.Dot(d); d2 <= bestD2 {
-						bestD2 = d2
-						best = id
-					}
-				}
-			}
-		}
-		if best >= 0 {
-			return best
-		}
-		id := len(verts)
-		verts = append(verts, p)
-		buckets[[2]int64{cx, cy}] = append(buckets[[2]int64{cx, cy}], id)
-		return id
-	}
+	points := newProfileVertices(len(raw))
 
 	type uEdge struct{ a, b int }
 	edgeSet := make(map[uEdge]bool)
 	var edges []uEdge
 	addSeg := func(p, q Vec2) {
-		ia, ib := intern(p), intern(q)
+		ia, ib := points.intern(p), points.intern(q)
 		if ia == ib {
 			return
 		}
@@ -554,6 +528,7 @@ func extractPlanarLoops(chains [][]Vec2) [][]Vec2 {
 	}
 
 	// Iteratively prune degree-1 vertices (dangling whiskers) so open stubs don't disrupt face walks.
+	verts := points.points
 	deg := make([]int, len(verts))
 	adjEdges := make([][]int, len(verts))
 	for ei, e := range edges {

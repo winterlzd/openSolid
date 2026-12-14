@@ -761,9 +761,11 @@ class OpenSolidClient:
         self,
         what: str = "summary",
         *,
+        kind: str | None = None,
         view: str | None = None,
         at: Sequence[float] | None = None,
         probes: Sequence[Sequence[float]] | None = None,
+        layers: int | None = None,
         offset: float | None = None,
         map_width: int | None = None,
         start: int | None = None,
@@ -799,9 +801,11 @@ class OpenSolidClient:
         args = _drop_none(
             {
                 "what": what,
+                "kind": kind,
                 "view": view,
                 "at": list(at) if at is not None else None,
                 "probes": [list(p) for p in probes] if probes is not None else None,
+                "layers": layers,
                 "offset": offset,
                 "mapWidth": map_width,
                 "start": start,

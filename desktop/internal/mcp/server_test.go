@@ -916,3 +916,113 @@ func TestResourceTemplateDiscoveryAndRead(t *testing.T) {
 		}
 	}
 }
+
+func TestServeStdioLifecycle(t *testing.T) {
+	s := newTestServer(t)
+	s.SetProfileInstructions("Text", "Start here")
+	ctx := WithToolProfile(context.Background(), " TEXT ")
+	lines := []string{
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":"early","method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":-2,"method":"ping"}`,
+		`{"jsonrpc":"2.0","id":"hello","method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":"client","result":{"ok":true}}`,
+		`{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"echo","arguments":{"msg":"草图\n&<>"}}}`,
+		`{"jsonrpc":"2.0","id":18,"method":"not-a-method"}`,
+		`{"jsonrpc":"2.0","id":19,"method":"resources/read","params":{"uri":"opensolid://workspace"}}`,
+	}
+	var out bytes.Buffer
+	if err := s.ServeStdio(ctx, strings.NewReader(strings.Join(lines, "\r\n")), &out); err != nil {
+		t.Fatal(err)
+	}
+	if n := s.sessions.count(); n != 0 {
+		t.Fatalf("leaked %d stdio sessions", n)
+	}
+	want := []string{`"early"`, "-2", `"hello"`, "17", "18", "19"}
+	replies := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if len(replies) != len(want) {
+		t.Fatal(out.String())
+	}
+	for i, line := range replies {
+		var msg struct {
+			JSONRPC    string
+			ID, Result json.RawMessage
+			Error      *RPCError
+		}
+		if err := json.Unmarshal([]byte(line), &msg); err != nil || msg.JSONRPC != "2.0" || string(msg.ID) != want[i] {
+			t.Fatal(i, line, err)
+		}
+		switch i {
+		case 0, 4:
+			if msg.Error == nil || msg.Error.Code != []int{ErrCodeInvalidRequest, ErrCodeMethodNotFound}[i/4] {
+				t.Fatal(line)
+			}
+			continue
+		case 2:
+			var init InitializeResult
+			if err := json.Unmarshal(msg.Result, &init); err != nil || init.Instructions != "Start here" || init.ProtocolVersion != "2025-06-18" || init.Capabilities.Tools.ListChanged || init.Capabilities.Resources.ListChanged || init.Capabilities.Prompts.ListChanged {
+				t.Fatal(line, err)
+			}
+		case 3:
+			if !strings.Contains(line, "草图") {
+				t.Fatal(line)
+			}
+		case 5:
+			if !strings.Contains(line, "doc-1") {
+				t.Fatal(line)
+			}
+		}
+		if msg.Error != nil || len(msg.Result) == 0 {
+			t.Fatal(line)
+		}
+	}
+}
+
+func TestServeStdioRecoversMalformedMessages(t *testing.T) {
+	s := newTestServer(t)
+	const ping = `{"jsonrpc":"2.0","id":22,"method":"ping"}`
+	s.maxBodyBytes = 1 << 16
+	// An overlong message containing another valid request in its last
+	// fragment must be discarded in full. The next line remains readable.
+	input := strings.Join([]string{"", "\t", "{}", "[{}]", "{", "\xff", `{"jsonrpc":"2.0","id":null,"method":"ping"}`,
+		strings.Repeat(" ", 1<<17) + ping, ping + strings.Repeat(" ", 1<<16-len(ping))}, "\n")
+	var out bytes.Buffer
+	if err := s.ServeStdio(context.Background(), strings.NewReader(input), &out); err != nil {
+		t.Fatal(err)
+	}
+	expected := []int{ErrCodeInvalidRequest, ErrCodeInvalidRequest, ErrCodeParse, ErrCodeParse, ErrCodeInvalidRequest, ErrCodeInvalidRequest, 0}
+	replies := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if len(replies) != len(expected) {
+		t.Fatal(out.String())
+	}
+	for i, code := range expected {
+		var response JSONRPCResponse
+		if err := json.Unmarshal([]byte(replies[i]), &response); err != nil {
+			t.Fatal(err, replies[i])
+		}
+		if code == 0 {
+			if response.Error != nil || string(response.ID) != "22" {
+				t.Fatal(replies[i])
+			}
+		} else if response.Error == nil || response.Error.Code != code || string(response.ID) != "null" {
+			t.Fatal(replies[i])
+		}
+	}
+}
+
+func TestServeStdioDisconnect(t *testing.T) {
+	s := newTestServer(t)
+	const init = `{"jsonrpc":"2.0","id":1,"method":"initialize"}`
+	r, w := io.Pipe()
+	_ = r.Close()
+	defer w.Close()
+	if err := s.ServeStdio(context.Background(), strings.NewReader(init), w); !errors.Is(err, io.ErrClosedPipe) || s.sessions.count() != 0 {
+		t.Fatalf("write failure %v, sessions=%d", err, s.sessions.count())
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := s.ServeStdio(ctx, strings.NewReader(init), io.Discard); !errors.Is(err, context.Canceled) || s.sessions.count() != 0 {
+		t.Fatal(err)
+	}
+}

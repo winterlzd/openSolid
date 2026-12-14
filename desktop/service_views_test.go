@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
@@ -92,4 +93,35 @@ func TestNewSheetsFollowViewPreferenceWithoutChangingSavedSheets(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSheet(prev.Drawing, "thirdAngle", "right")
+}
+
+func TestPlaneUndoRestoresSavedBytes(t *testing.T) {
+	for _, side := range []string{"Front", "Top", "Right", "Left", "Tilted"} {
+		t.Run(side, func(t *testing.T) {
+			s := newSolid()
+			var err error
+			if side == "Tilted" {
+				_, err = s.BeginSketchOnFace(cad.V3(2, 6, 7), cad.V3(1, -2, 4))
+			} else {
+				_, err = s.BeginSketch(side)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SavePath(filepath.Join(t.TempDir(), "base.osd")); err != nil {
+				t.Fatal(err)
+			}
+			tab := s.ws.activeTab()
+			for i := 0; i < 3; i++ {
+				if _, err := s.AddRectangle(cad.V2(-4, 2), cad.V2(3, 6)); err != nil || !tab.dirty {
+					t.Fatalf("edit failed: %v", err)
+				}
+				s.Undo()
+				cur, _ := tab.marshalDoc()
+				if tab.dirty || string(cur) != tab.savedJSON {
+					t.Fatalf("original sketch changed on undo #%d", i)
+				}
+			}
+		})
+	}
 }

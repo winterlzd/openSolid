@@ -180,6 +180,13 @@ func PlaneFromNormalHint(origin, normal, xHint Vec3) Plane {
 
 // Orthonormalize returns a repaired copy of p with unit orthogonal XDir and YDir.
 func (p Plane) Orthonormalize() Plane {
+	// Undo, reload and dirty checks share a JSON snapshot. Even a signed zero
+	// introduced by a cross product (notably on Left) changes those bytes.
+	// Leave already orthonormal bases intact, including imported tilted ones.
+	const eps = 1e-14
+	if math.Abs(p.XDir.Dot(p.XDir)-1) <= eps && math.Abs(p.YDir.Dot(p.YDir)-1) <= eps && math.Abs(p.XDir.Dot(p.YDir)) <= eps {
+		return p
+	}
 	n := p.Normal()
 	if n.Len() < 0.5 {
 		return PlaneXY()

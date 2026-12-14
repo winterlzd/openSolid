@@ -52,14 +52,14 @@ func solveSketchMove(sk *cad.Sketch, id string, options cad.SolveOptions, previo
 	return trial, result, nil
 }
 
-type sketchMoveTrial struct {
+type sketchEditTrial struct {
 	sketch  *cad.Sketch
 	solve   cad.SolveResult
 	nextID  int
 	changed bool
 }
 
-func trialSketchMove(t *docTab, in SketchMoveInput, fast bool) (*sketchMoveTrial, error) {
+func trialSketchMove(t *docTab, in SketchMoveInput, fast bool) (*sketchEditTrial, error) {
 	if t.kind != DocKindPart || t.partDoc == nil || t.dragSession != nil || t.id != in.DocID ||
 		t.editID == "" || t.editID != in.SketchID || t.rev != in.Revision {
 		return nil, fmt.Errorf("文档或草图已更改，请重新选择拖动目标")
@@ -88,7 +88,7 @@ func trialSketchMove(t *docTab, in SketchMoveInput, fast bool) (*sketchMoveTrial
 		// Preserve full DOF and per-entity coloring until the mouse is released.
 		result = t.solve
 	}
-	move := &sketchMoveTrial{trial, result, t.partDoc.NextID, sketchGeometryChanged(sk, trial)}
+	move := &sketchEditTrial{trial, result, t.partDoc.NextID, sketchGeometryChanged(sk, trial)}
 	if len(in.Contacts) > 2 {
 		return nil, fmt.Errorf("拖动端点最多可捕捉两条相交曲线")
 	}
@@ -108,7 +108,7 @@ func trialSketchMove(t *docTab, in SketchMoveInput, fast bool) (*sketchMoveTrial
 			return nil, err
 		}
 		if attached != nil {
-			move = &sketchMoveTrial{attached, solved, seq.NextID, true}
+			move = &sketchEditTrial{attached, solved, seq.NextID, true}
 		}
 	}
 	if len(in.Contacts) == 2 {
@@ -124,7 +124,7 @@ func trialSketchMove(t *docTab, in SketchMoveInput, fast bool) (*sketchMoveTrial
 	return move, nil
 }
 
-func (move *sketchMoveTrial) apply(t *docTab) {
+func (move *sketchEditTrial) apply(t *docTab) {
 	*t.partDoc.Sketch(t.editID) = *move.sketch
 	t.solve, t.partDoc.NextID = move.solve, move.nextID
 }

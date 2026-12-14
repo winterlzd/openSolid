@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 	"github.com/winterlzd/openSolid/desktop/internal/exchange"
@@ -1549,15 +1551,15 @@ func TestMCPMechanicalMateDrive(t *testing.T) {
 }
 
 func TestMCPRuntimeOnlyActivePresentation(t *testing.T) {
-	for kind, keys := range map[string][]string{"part": {"features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions"}, "assembly": {"components", "assemblyLeaves", "mates"}, "drawing": {"views", "dimensions"}} {
-		raw := map[string]any{"docType": kind, "features": 1, "visibleSurfaces": 1, "components": 2, "assemblyLeaves": 6, "mates": 3, "views": 4, "dimensions": 5, "datumPoints": 2, "datumFrames": 1, "modelDimensions": 6, "sketchCorners": 2, "cornerDimensions": 3, "sketchIssues": 2, "sketchDimensions": 5,
+	for kind, keys := range map[string][]string{"part": {"projection", "selectionFilters", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions"}, "assembly": {"projection", "selectionFilters", "components", "assemblyLeaves", "mates"}, "drawing": {"views", "dimensions"}} {
+		raw := map[string]any{"docType": kind, "projection": "orthographic", "selectionFilters": []string{"edge", "face"}, "features": 1, "visibleSurfaces": 1, "components": 2, "assemblyLeaves": 6, "mates": 3, "views": 4, "dimensions": 5, "datumPoints": 2, "datumFrames": 1, "modelDimensions": 6, "sketchCorners": 2, "cornerDimensions": 3, "sketchIssues": 2, "sketchDimensions": 5,
 			"boot": "ready", "visible": false, "rawData": []int{1, 2}, "text": "private label"}
 		compact := compactRuntimeInfo(raw)
 		if len(compact) != 3+len(keys) || compact["boot"] != "ready" || compact["visible"] != false || compact["docType"] != kind {
 			t.Fatal(kind, compact)
 		}
 		for _, k := range keys {
-			if compact[k] != raw[k] {
+			if !reflect.DeepEqual(compact[k], raw[k]) {
 				t.Fatal(k, compact)
 			}
 		}
@@ -5045,8 +5047,22 @@ func TestMCPPickVisibleFaceAndReplayParams(t *testing.T) {
 		if back["point"].([]any)[2] != 0.0 || back["faceTopoId"] == hit["faceTopoId"] {
 			t.Fatal(back)
 		}
-		params = back["primitiveParams"].(obj)
-		for _, bad := range []obj{{"what": "pick"}, {"what": "pick", "probes": [][]float64{{1}}}, {"what": "pick", "view": "multi", "probes": [][]float64{{1, 2}}}} {
+		stack := c.mustTool("inspect", obj{"what": "pick", "view": "front", "params": obj{"probes": [][]float64{{15, 5}, {0, 0}}, "layers": 2}})
+		probes := stack["views"].([]any)[0].(obj)["probes"].([]any)
+		solid, hole := probes[0].(obj), probes[1].(obj)
+		hidden := solid["behind"].([]any)
+		if len(hidden) != 1 || hidden[0].(obj)["faceTopoId"] != back["faceTopoId"] ||
+			hidden[0].(obj)["depth"] != 0.0 || solid["hit"].(obj)["depth"] != 12.0 ||
+			solid["moreHits"] != nil || len(hole["behind"].([]any)) != 0 || hole["hit"] != nil || front[2].(obj)["behind"] != nil {
+			t.Fatal("wrong layered pick", probes)
+		}
+		params = hidden[0].(obj)["primitiveParams"].(obj)
+		for _, bad := range []obj{
+			{"what": "views", "layers": 2},
+			{"what": "pick", "layers": 9, "probes": [][]int{{0, 0}}},
+			{"what": "pick", "layers": 0, "probes": [][]int{{0, 0}}},
+			{"what": "pick", "layers": 8, "probes": [][]int{{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}}},
+			{"what": "pick"}, {"what": "pick", "probes": [][]float64{{1}}}, {"what": "pick", "view": "multi", "probes": [][]float64{{1, 2}}}} {
 			if _, failure, _ := c.callTool("inspect", bad); !failure {
 				t.Fatal(bad)
 			}
@@ -5186,4 +5202,388 @@ func TestMCPLineAngleFromSketchAxis(t *testing.T) {
 		}
 	}
 	t.Fatalf("orientation in local sketch basis missing: %v", detail)
+}
+
+func TestMCPSketchContinueArc(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("sketch", obj{"action": "begin", "plane": "Left"})
+	entities := []obj{
+		{"kind": "line", "pts": []cad.Vec2{cad.V2(-40, 0), {}}},
+		{"kind": "tangentArc", "pts": []cad.Vec2{cad.V2(20, 20)}},
+		{"kind": "normalArc", "from": obj{"entity": "$1", "point": 0}, "reverse": true, "pts": []cad.Vec2{cad.V2(-50, -10)}},
+	}
+	args := obj{"action": "add_entities", "entities": entities}
+	unchangedSketch(t, s, func() {
+		dry := c.mustTool("build_part", obj{"dryRun": true, "ops": []obj{{"type": "sketch", "params": args}}})
+		if num(dry["sketch"].(obj), "entities") != 3 || dry["sketch"].(obj)["solved"] != true {
+			t.Fatal(dry)
+		}
+		for _, bad := range []obj{
+			{"kind": "tangentArc", "pts": []cad.Vec2{cad.V2(30, 0)}},
+			{"kind": "normalArc", "from": obj{"entity": "$1", "point": 2}, "pts": []cad.Vec2{cad.V2(30, 20)}},
+			{"kind": "tangentArc", "from": obj{"entity": "$3", "point": 0}, "pts": []cad.Vec2{cad.V2(30, 20)}},
+			{"kind": "normalArc", "pts": []cad.Vec2{cad.V2(0, 40)}},
+		} {
+			if _, failed, _ := c.callTool("sketch", obj{"action": "add_entities", "entities": []obj{entities[0], bad}}); !failed {
+				t.Fatal("invalid continuation accepted", bad)
+			}
+		}
+		for key, bad := range (obj{"sketchId": "another-sketch", "docId": "another-doc", "ifRevision": s.State().Revision + 1}) {
+			if _, failed, _ := c.callTool("sketch", obj{"action": "add_entities", "entities": entities, key: bad}); !failed {
+				t.Fatal("accepted stale", key)
+			}
+		}
+	})
+	state := s.State()
+	args["docId"], args["ifRevision"], args["sketchId"] = state.DocID, state.Revision, state.Sketch.ID
+	added := c.mustTool("sketch", args)
+	if num(added, "dof") != 8 || added["solved"] != true || num(added["summary"].(obj), "revision") != float64(s.State().Revision) {
+		t.Fatal(added)
+	}
+	sk := s.State().Sketch
+	if !sk.Solved || len(sk.Entities) != 3 || sk.Dof != 8 {
+		t.Fatal(sk)
+	}
+	a, b := sk.Entities[1], sk.Entities[2]
+	if a.Pts[0].Dist(cad.V2(0, 20)) > 1e-8 || a.CW || b.Pts[0].Dist(cad.V2(-50, 0)) > 1e-8 || b.CW {
+		t.Fatal(a, b)
+	}
+	byType := map[cad.ConstraintKind]int{}
+	for _, r := range sk.Constraints {
+		byType[r.Kind]++
+	}
+	if byType[cad.Coincident] != 2 || byType[cad.Tangent] != 1 || byType[cad.Perpendicular] != 1 {
+		t.Fatal(byType)
+	}
+	if n := len(s.Undo().Sketch.Entities); n != 0 {
+		t.Fatal(n)
+	}
+}
+
+func TestMCPProjectionPicksEachPatternInstance(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	box := c.mustTool("create_primitive", obj{"kind": "box", "plane": "front", "width": 20, "height": 10, "depth": 8})
+	c.mustTool("assembly", obj{"action": "create_from_parts", "partDocIds": []string{str(box, "docId")}})
+	owner := s.State().Assembly.Components[0].ID
+	c.mustTool("assembly", obj{"action": "pattern", "pattern": cad.ComponentPattern{
+		Kind: "linear", SourceIDs: []string{owner}, Count1: 3, Dir1: cad.V3(1, 0, 0), Spacing1: 40,
+	}})
+	parts := s.State().Assembly.Components
+	if len(parts) != 3 || parts[2].GeometryOf != owner {
+		t.Fatal("expected shared display geometry")
+	}
+	view := c.mustTool("inspect", obj{"what": "pick", "view": "front", "probes": [][]int{{2, 1}, {42, 1}, {82, 1}}})
+	probes := view["views"].([]any)[0].(obj)["probes"].([]any)
+	for i, probe := range probes {
+		hit, ok := probe.(obj)["hit"].(obj)
+		if !ok || hit["componentId"] != parts[i].ID || hit["faceTopoId"] == nil || hit["primitiveParams"] != nil {
+			t.Fatal("wrong instance", i, hit)
+		}
+	}
+}
+
+func TestMCPProjectionOverlappingAssemblyDepths(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	box := c.mustTool("create_primitive", obj{"kind": "box", "plane": "front", "width": 24, "height": 12, "depth": 8})
+	c.mustTool("assembly", obj{"action": "create_from_parts", "partDocIds": []string{str(box, "docId")}})
+	owner := s.State().Assembly.Components[0].ID
+	c.mustTool("assembly", obj{"action": "pattern", "pattern": cad.ComponentPattern{
+		Kind: "linear", SourceIDs: []string{owner}, Count1: 3, Dir1: cad.V3(0, 0, 1), Spacing1: 20,
+	}})
+	parts := s.State().Assembly.Components
+	probe := func(layers int) obj {
+		reply := c.mustTool("inspect", obj{"what": "pick", "view": "front", "probes": [][]int{{3, 1}}, "layers": layers})
+		return reply["views"].([]any)[0].(obj)["probes"].([]any)[0].(obj)
+	}
+	small := probe(3)
+	if len(small["behind"].([]any)) != 2 || small["moreHits"] != true {
+		t.Fatal("limit and retry", small)
+	}
+	all := probe(8)
+	stack := append([]any{all["hit"]}, all["behind"].([]any)...)
+	if len(stack) != 6 || all["moreHits"] != nil || num(all, "totalThickness") != 24 {
+		t.Fatal("crossing count", all)
+	}
+	for i, z := range []float64{48, 40, 28, 20, 8, 0} {
+		hit := stack[i].(obj)
+		if hit["componentId"] != parts[2-i/2].ID || hit["depth"] != z || hit["primitiveParams"] != nil {
+			t.Fatal(i, hit)
+		}
+	}
+}
+
+// Shared with TestPackagedDesktopSmoke. Every response must be exactly one
+// JSON line, even when a tool returns instructions or payloads in Chinese.
+const headlessScript = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"openSolid测试","version":"1.0"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"create_primitive","arguments":{"kind":"box","plane":"front","width":20,"height":24,"depth":8}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"inspect","arguments":{"what":"views","mapWidth":0}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"inspect","arguments":{"what":"pick","view":"front","probes":[[2,1]],"layers":2}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"inspect","arguments":{"what":"runtime"}}}
+`
+
+func assertHeadlessResponses(t *testing.T, raw []byte, gb bool) {
+	t.Helper()
+	type obj = map[string]any
+	lines := bytes.Split(bytes.TrimSuffix(raw, []byte("\n")), []byte("\n"))
+	if len(lines) != 6 || !bytes.HasSuffix(raw, []byte("\n")) {
+		t.Fatalf("unexpected stdout, %d lines: %.300s", len(lines), raw)
+	}
+	for i, line := range lines {
+		var reply rpcResp
+		if err := json.Unmarshal(line, &reply); err != nil || reply.Error != nil || reply.JSONRPC != "2.0" || string(reply.ID) != fmt.Sprint(i+1) {
+			t.Fatal(i, string(line), err)
+		}
+		switch i + 1 {
+		case 1:
+			var init mcp.InitializeResult
+			if err := json.Unmarshal(reply.Result, &init); err != nil || !strings.Contains(init.Instructions, "nextInspect") || init.ServerInfo.Name != "openSolid" {
+				t.Fatal(string(line), err)
+			}
+		case 2:
+			var catalog mcp.ListToolsResult
+			if err := json.Unmarshal(reply.Result, &catalog); err != nil || len(catalog.Tools) != 7 || len(reply.Result) > 6500 {
+				t.Fatalf("tools=%d bytes=%d err=%v", len(catalog.Tools), len(reply.Result), err)
+			}
+		default:
+			var result mcp.ToolResult
+			if err := json.Unmarshal(reply.Result, &result); err != nil || result.IsError || len(result.Content) != 1 || result.Content[0].Type != "text" {
+				t.Fatal(string(line), err)
+			}
+			var data obj
+			if err := json.Unmarshal([]byte(result.Content[0].Text), &data); err != nil {
+				t.Fatal(string(line), err)
+			}
+			switch i + 1 {
+			case 4:
+				side, method := "right", "thirdAngle"
+				if gb {
+					side, method = "left", "firstAngle"
+				}
+				views := data["views"].([]any)
+				if len(views) != 3 || views[2].(obj)["view"] != side || data["projectionMethod"] != method {
+					t.Fatal(data)
+				}
+			case 5:
+				probe := data["views"].([]any)[0].(obj)["probes"].([]any)[0].(obj)
+				if probe["hit"].(obj)["depth"] != 8.0 || len(probe["behind"].([]any)) != 1 || probe["behind"].([]any)[0].(obj)["depth"] != 0.0 {
+					t.Fatal(data)
+				}
+			case 6:
+				if data["viewport"] != "headless" {
+					t.Fatal(data)
+				}
+			}
+		}
+	}
+}
+
+func TestHeadlessMCPStdio(t *testing.T) {
+	t.Setenv("OPEN_SOLID_MCP_DISABLED", "0")
+	t.Setenv("OPEN_SOLID_MCP_ADDR", "invalid")
+	for _, gb := range []bool{true, false} {
+		args := []string{"--mcp-stdio", "--profile=text"}
+		if gb {
+			args = append(args, "--gb-views")
+		}
+		var out bytes.Buffer
+		if err := runHeadlessMCP(context.Background(), args, strings.NewReader(headlessScript), &out); err != nil {
+			t.Fatal(err)
+		}
+		assertHeadlessResponses(t, out.Bytes(), gb)
+	}
+	for _, args := range [][]string{nil, {"--mcp-stdio", "--profile=typo"}, {"--mcp-stdio", "extra.osd"}, {"--mcp-http", "--profile=text"}, {"--mcp-http"}} {
+		if err := runHeadlessMCP(context.Background(), args, strings.NewReader(""), io.Discard); err == nil {
+			t.Fatal(args)
+		}
+	}
+	t.Setenv("OPEN_SOLID_MCP_DISABLED", "1")
+	for _, mode := range []string{"--mcp-stdio", "--mcp-http"} {
+		if err := runHeadlessMCP(context.Background(), []string{mode}, strings.NewReader(headlessScript), io.Discard); err == nil || !strings.Contains(err.Error(), "DISABLED") {
+			t.Fatal(mode, err)
+		}
+	}
+}
+
+func TestHeadlessMCPHTTP(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPEN_SOLID_MCP_DISABLED", "0")
+	t.Setenv("OPEN_SOLID_MCP_ADDR", addr)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	done := make(chan error, 1)
+	go func() {
+		done <- runHeadlessMCP(ctx, []string{"--mcp-http", "--gb-views"}, nil, io.Discard)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(4 * time.Second):
+			t.Error("MCP server still running after cancellation")
+		}
+		assertPortReleased(t, addr)
+	}()
+	for {
+		if conn, err := net.DialTimeout("tcp", addr, 80*time.Millisecond); err == nil {
+			_ = conn.Close()
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("MCP did not start: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	c := newMCPTestClient(t, addr)
+	if m := c.mustTool("inspect", map[string]any{"what": "state"}); m["sideView"] != "left" {
+		t.Fatal(m)
+	}
+	if m := c.mustTool("inspect", map[string]any{"what": "runtime"}); m["viewport"] != "headless" {
+		t.Fatal(m)
+	}
+}
+
+func TestMCPSketchSelectChain(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("sketch", obj{"action": "begin", "plane": "Front"})
+	c.mustTool("sketch", obj{"action": "add_entities", "entities": []obj{{"kind": "rect", "width": 50, "height": 30}}})
+	state := s.State()
+	id := state.Sketch.ID
+	entity := state.Sketch.Entities[0].ID
+	unchangedSketch(t, s, func() {
+		ui, err := s.SketchChain(state.DocID, state.Revision, id, entity)
+		if err != nil || !ui.Closed || len(ui.EntityIDs) != 4 {
+			t.Fatal(ui, err)
+		}
+		if _, err := s.SketchChain(state.DocID, state.Revision-1, id, entity); err == nil {
+			t.Fatal("stale chain accepted")
+		}
+		schema := c.mustTool("inspect", obj{"what": "schema", "kind": "select_chain"})
+		var args obj
+		if err := json.Unmarshal([]byte(schema["example"].(string)), &args); err != nil {
+			t.Fatal(err)
+		}
+		args["params"].(obj)["limit"] = 2
+		first := c.mustTool("sketch", args)
+		rest := c.mustTool("sketch", first["nextSketch"].(obj))
+		if first["closed"] != true || first["count"] != 4.0 || first["start"] != 0.0 || rest["start"] != 2.0 || rest["nextSketch"] != nil {
+			t.Fatal(first, rest)
+		}
+		ids := append(first["entityIds"].([]any), rest["entityIds"].([]any)...)
+		for i, v := range ui.EntityIDs {
+			if ids[i] != v {
+				t.Fatal(ids)
+			}
+		}
+		for key, value := range (obj{"start": 4, "limit": 257, "entityId": "$55", "docId": "stale", "ifRevision": 0, "sketchId": "wrong"}) {
+			bad := obj{"entityId": "$1", key: value}
+			if _, failed, _ := c.callTool("sketch", obj{"action": "select_chain", "params": bad}); !failed {
+				t.Fatal("accepted bad option", bad)
+			}
+		}
+	})
+	c.mustTool("sketch", obj{"action": "finish"})
+	if read := c.mustTool("sketch", obj{"action": "select_chain", "sketchId": id, "params": obj{"entityId": "$last"}}); read["closed"] != true || read["sketchId"] != id {
+		t.Fatal(read)
+	}
+}
+
+func TestMCPFilteredSketchInspection(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("sketch", obj{"action": "begin", "plane": "Left"})
+	c.mustTool("sketch", obj{"action": "add_entities", "entities": []obj{
+		{"kind": "line", "pts": []cad.Vec2{{}, cad.V2(6, -6)}, "dimensions": []string{"length", "angle"}, "anchors": []obj{{"kind": "fixed", "point": 0}}},
+		{"kind": "circle", "center": []int{-8, 10}, "radius": 3, "dimensions": []string{"diameter"}},
+	}})
+	sk := s.State().Sketch
+	var pending obj
+	unchangedSketch(t, s, func() {
+		sch := c.mustTool("inspect", obj{"what": "schema", "kind": "sketches"})
+		var args obj
+		if err := json.Unmarshal([]byte(sch["example"].(string)), &args); err != nil {
+			t.Fatal(err)
+		}
+		args["limit"] = 1
+		detail := func(args obj, key string) []any {
+			result := c.mustTool("inspect", args)
+			if calls, ok := result["nextInspect"].([]any); ok {
+				pending = calls[0].(obj)
+			}
+			d := result["sketches"].([]any)[0].(obj)
+			if d["id"] != sk.ID || d["constraints"] != nil || d["entityCount"] != nil || d["solved"] != true || d["entities"] != nil {
+				t.Fatal(d)
+			}
+			return d[key].([]any)
+		}
+		first := detail(args, "points")[0].(obj)
+		if first["pointIndex"] != 0.0 || pending["ifRevision"] != float64(s.State().Revision) || pending["kind"] != "points" || pending["id"] != "$1" || pending["sketchId"] != sk.ID {
+			t.Fatal(first, pending)
+		}
+		last := detail(pending, "points")[0].(obj)
+		if last["entityId"] != sk.Entities[0].ID || last["pointIndex"] != 1.0 || !reflect.DeepEqual(last["point"], []any{6.0, -6.0}) {
+			t.Fatal(last)
+		}
+		get := func(kind, id string) []any { return detail(obj{"what": "sketches", "kind": kind, "id": id}, kind) }
+		diameters := get("dimensions", "$last")
+		if len(diameters) != 1 {
+			t.Fatal(diameters)
+		}
+		dia := diameters[0].(obj)
+		if dia["value"] != 6.0 || dia["kind"] != "diameter" || dia["unit"] != "mm" || dia["driving"] != true {
+			t.Fatal(dia)
+		}
+		if vals := get("dimensions", str(dia, "id")); !reflect.DeepEqual(vals, diameters) {
+			t.Fatal(vals)
+		}
+		lines := get("dimensions", "$1")
+		if len(lines) != 2 || lines[1].(obj)["unit"] != "deg" || math.Abs(num(lines[1].(obj), "value")-315) > 1e-6 {
+			t.Fatal(lines)
+		}
+		if rels := get("relations", sk.Entities[0].ID); len(rels) != 1 || rels[0].(obj)["kind"] != "fixed" {
+			t.Fatal(rels)
+		}
+		if ents := get("segments", ""); len(ents) != 2 {
+			t.Fatal(ents)
+		}
+		for _, bad := range []obj{{"kind": "size"}, {"kind": "points", "id": "$3"}, {"kind": "entities", "id": "missing"}, {"kind": "points", "limit": -1}} {
+			if _, fail, _ := c.callTool("inspect", obj{"what": "sketches", "params": bad}); !fail {
+				t.Fatal(bad)
+			}
+		}
+	})
+	c.mustTool("sketch", obj{"action": "finish"})
+	if _, fail, msg := c.callTool("inspect", pending); !fail || !strings.Contains(msg, "revision") {
+		t.Fatal(msg)
+	}
+	if _, fail, _ := c.callTool("inspect", obj{"what": "sketches", "kind": "dimensions"}); !fail {
+		t.Fatal("no active sketch")
+	}
+	result := c.mustTool("inspect", obj{"what": "sketches", "kind": "dimensions", "sketchId": sk.ID})
+	if result["sketches"].([]any)[0].(obj)["count"] != 3.0 {
+		t.Fatal(result)
+	}
 }

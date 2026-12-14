@@ -48,11 +48,11 @@ export class Silhouette {
   }
 
   // Return the number of floats written, for BufferAttribute.addUpdateRange.
-  write(eye: Vec3, out: Float32Array): number {
+  write(eye: Vec3, out: Float32Array, parallel = false): number {
     const { planes, pairs, segments, sides } = this;
     const { x, y, z } = eye;
     for (let i = 0, plane = 0; i < sides.length; i++, plane += 4) {
-      sides[i] = planes[plane]! * x + planes[plane + 1]! * y + planes[plane + 2]! * z >= planes[plane + 3]! ? 1 : 0;
+      sides[i] = planes[plane]! * x + planes[plane + 1]! * y + planes[plane + 2]! * z >= (parallel ? 0 : planes[plane + 3]!) ? 1 : 0;
     }
     let end = 0;
     for (let i = 0; i < pairs.length; i += 2) {

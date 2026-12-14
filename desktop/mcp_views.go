@@ -112,6 +112,12 @@ func (a *mcpAdapter) projectionSource(ctx context.Context, args mcpInspectArgs, 
 func projectionQuery(args mcpInspectArgs, section bool) (cad.ProjectionQuery, error) {
 	q := cad.ProjectionQuery{View: strings.ToLower(strings.TrimSpace(args.View)), Section: section, Offset: args.Offset, At: args.At, MapWidth: 20}
 	q.Pick = strings.EqualFold(strings.TrimSpace(args.What), "pick")
+	if args.Layers != nil {
+		if !q.Pick || *args.Layers < 1 || *args.Layers > 8 || *args.Layers*len(args.Probes) > 32 {
+			return q, fmt.Errorf("layers is for pick only, 1..8 nearest faces, up to 32 total (layers × probes). Try fewer probes")
+		}
+		q.Layers = *args.Layers
+	}
 	if q.Pick {
 		if len(args.Probes) == 0 {
 			return q, fmt.Errorf("pick needs probes:[[u,v],...] in projected mm, e.g. view:top probes:[[0,0]]")
@@ -352,7 +358,21 @@ func projectionSummary(src projectionSource, q cad.ProjectionQuery, p cad.Projec
 				}
 			}
 			if q.Pick {
-				probe["hit"] = src.pickSummary(p, uv, i)
+				picks := p.Hits[i]
+				probe["hit"] = nil
+				if len(picks.Faces) != 0 {
+					probe["hit"] = src.pickSummary(p, uv, i, picks.Faces[0], q.Layers > 1)
+				}
+				if q.Layers > 1 {
+					behind := make([]map[string]any, 0, len(picks.Faces))
+					for j := 1; j < len(picks.Faces); j++ {
+						behind = append(behind, src.pickSummary(p, uv, i, picks.Faces[j], true))
+					}
+					probe["behind"] = behind
+					if picks.More {
+						probe["moreHits"] = true
+					}
+				}
 			}
 			probes[i] = probe
 		}
@@ -400,17 +420,18 @@ func projectionSummary(src projectionSource, q cad.ProjectionQuery, p cad.Projec
 // A part's planar attachment is defined in the support's own coordinates.
 // These can differ from screen UV (e.g. back and inclined views). Return
 // the exact same projected origin and basis as resolvePlaneLocked uses.
-func (src projectionSource) pickSummary(p cad.Projection, uv cad.Vec2, i int) any {
-	h := p.Hits[i]
-	if !h.Found {
-		return nil
+func (src projectionSource) pickSummary(p cad.Projection, uv cad.Vec2, i int, h cad.ProjectionHit, layered bool) map[string]any {
+	hit := map[string]any{}
+	if layered {
+		hit["depth"] = round4(h.Depth)
 	}
 	if h.Boundary || p.Ambiguous[i] {
-		return map[string]any{"warning": "ambiguous boundary. Move the probe into a face or select one bodyIndex."}
+		hit["warning"] = "ambiguous boundary. Move the probe into a face or select one bodyIndex."
+		return hit
 	}
 	point := p.U.Scale(uv.X).Add(p.V.Scale(uv.Y)).Add(p.N.Scale(h.Depth))
 	set := src.picks[h.Body]
-	hit := map[string]any{"bodyIndex": h.Body, "point": vec3Arr(point)}
+	hit["bodyIndex"], hit["point"] = h.Body, vec3Arr(point)
 	if set.component != "" {
 		hit["componentId"] = set.component
 	}

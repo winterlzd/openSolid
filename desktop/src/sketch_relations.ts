@@ -2,6 +2,7 @@ import { entitiesOf } from "./doc";
 import type { PointRef, RelationInput, SketchView } from "./mygo";
 
 export function coincidenceForSelection(sk: SketchView, ids: string[], points: PointRef[]): RelationInput | null {
+  if (points.length > 2 || ids.length > 2) return null;
   const picked = [...points];
   const entities = entitiesOf(sk).filter((e) => ids.includes(e.id));
   for (const entity of entities) {

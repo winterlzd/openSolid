@@ -104,6 +104,7 @@ export function adaptiveNavigationEnabled() {
 }
 
 export interface ViewControls {
+  perspective: boolean;
   reverseWheel: boolean;
   zoomAboutCenter: boolean;
   arrowDegrees: number;
@@ -112,6 +113,7 @@ export interface ViewControls {
 const angleSteps = [1, 5, 10, 15, 30, 45, 90];
 function sanitizeControls(raw?: Partial<ViewControls>): ViewControls {
   return {
+    perspective: raw?.perspective === true,
     reverseWheel: raw?.reverseWheel === true,
     zoomAboutCenter: raw?.zoomAboutCenter === true,
     arrowDegrees: angleSteps.includes(raw?.arrowDegrees ?? -1) ? raw!.arrowDegrees! : 15,
@@ -345,6 +347,7 @@ export function openSettingsModal(): void {
             <div class="settings-section-title">视图与投影</div>
             <label class="settings-check"><input id="set-gb-views" type="checkbox" ${s.gbViews ? "checked" : ""}/>国标习惯（左视图 · 第一角法）</label>
             <p class="settings-note" id="set-projection-note"></p>
+            <label class="settings-check"><input id="set-perspective" type="checkbox" ${s.controls.perspective ? "checked" : ""}/>透视图（默认使用正交投影）</label>
             <div class="settings-checks">
               <label class="settings-check"><input id="set-reverse-wheel" type="checkbox" ${s.controls.reverseWheel ? "checked" : ""}/>反转滚轮缩放方向</label>
               <label class="settings-check"><input id="set-zoom-center" type="checkbox" ${s.controls.zoomAboutCenter ? "checked" : ""}/>以屏幕中心缩放</label>
@@ -412,6 +415,7 @@ export function openSettingsModal(): void {
   host.hidden = false;
 
   const gb = host.querySelector<HTMLInputElement>("#set-gb-views")!;
+  const perspective = host.querySelector<HTMLInputElement>("#set-perspective")!;
   const reverse = host.querySelector<HTMLInputElement>("#set-reverse-wheel")!;
   const center = host.querySelector<HTMLInputElement>("#set-zoom-center")!;
   const angle = host.querySelector<HTMLSelectElement>("#set-arrow-degrees")!;
@@ -442,7 +446,7 @@ export function openSettingsModal(): void {
   const syncFromUI = () => {
     const next: AppSettings = {
       adaptiveNavigation: adaptive.checked,
-      controls: { reverseWheel: reverse.checked, zoomAboutCenter: center.checked, arrowDegrees: Number(angle.value) },
+      controls: { perspective: perspective.checked, reverseWheel: reverse.checked, zoomAboutCenter: center.checked, arrowDegrees: Number(angle.value) },
       gbViews: gb.checked,
       sketch: { snapping: snaps.checked, relations: relations.checked, gridSnap: grid.checked, numericInput: numeric.checked },
       viewportFont: {
@@ -462,7 +466,7 @@ export function openSettingsModal(): void {
     applyAppSettings(next);
   };
 
-  for (const input of [gb, adaptive, reverse, center, angle, snaps, relations, grid, numeric]) input.addEventListener("change", syncFromUI);
+  for (const input of [gb, adaptive, perspective, reverse, center, angle, snaps, relations, grid, numeric]) input.addEventListener("change", syncFromUI);
   vpPresetEl.addEventListener("change", syncFromUI);
   vpCustomEl.addEventListener("input", syncFromUI);
   drwPresetEl.addEventListener("change", syncFromUI);
@@ -472,6 +476,7 @@ export function openSettingsModal(): void {
     const def = defaultSettings();
     gb.checked = def.gbViews;
     adaptive.checked = def.adaptiveNavigation;
+    perspective.checked = def.controls.perspective;
     reverse.checked = def.controls.reverseWheel;
     center.checked = def.controls.zoomAboutCenter;
     angle.value = String(def.controls.arrowDegrees);

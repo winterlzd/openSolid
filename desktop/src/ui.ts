@@ -1,6 +1,6 @@
 import type { LineSettings } from "./sketch_size";
 import { quickSnapNames, type QuickSnap } from "./sketch_snaps";
-import { gbViewsEnabled } from "./settings";
+import { gbViewsEnabled, viewControls } from "./settings";
 import { planeName, sideLabel, sidePlane, sideView, standardPlanes, type StandardPlaneID } from "./standard_planes";
 import { coplanar, regionPatch, selectedCells } from "./extrude_regions";
 import { renderPipeFields } from "./ui_pipe";
@@ -1180,6 +1180,8 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
       { id: "view:orient", label: "视图定向…", icon: "viewOrient", shortcut: "Space" },
       { id: "view:fit", label: "适合窗口", icon: "viewFit", shortcut: "F" },
       { id: "view:normalTo", label: "正视于", icon: "normalTo", shortcut: "Ctrl+8" },
+      { id: "view:perspective", label: "透视图" },
+      { id: "view:filters", label: "选择过滤器", shortcut: "F5" },
       { separator: true },
       { id: "view:front", label: "前视", icon: "plane", shortcut: "Ctrl+1" },
       { id: "view:back", label: "后视", icon: "plane", shortcut: "Ctrl+2" },
@@ -1336,6 +1338,8 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
       btn.classList.add("open");
       const r = btn.getBoundingClientRect();
       const items = m.items.filter(it => !gbViewsEnabled() || it.id !== "view:left").map((it) => {
+        if (it.id === "view:perspective") return { ...it, checked:viewControls().perspective,
+          disabled:latestTopBar.snapshot.docType === "drawing", reason:"透视图适用于零件与装配体" };
         if (it.id === "view:right") return { ...it, id: "view:" + sideView(), label: sideLabel() };
         if (it.id === "openStepAssembly" && !latestTopBar.snapshot.exactAvailable) {
           return { ...it, disabled: true, reason: "此安装未包含 OCCT 精确几何组件" };
@@ -2950,7 +2954,8 @@ export function renderSketchPanel(
   const selectedPts = handlers.selectedPoints ?? [];
   const selCount = selectedIds.length + selectedPts.length;
   const entities = entitiesOf(sk);
-  const selectedEntities = entities.filter((e) => selectedIds.includes(e.id));
+  const entitySelection = new Set(selectedIds);
+  const selectedEntities = entities.filter(e => entitySelection.has(e.id));
   const relations = relationChoicesForSelection(sk, selectedIds, selectedPts);
   const constraints = constraintsOf(sk);
   const dims = constraints.filter(isSketchDimension);
@@ -3094,7 +3099,9 @@ export function renderSketchPanel(
     return [...new Set(names)].join(" / ");
   };
   if (projected.length || handlers.activeTool === "convert") {
-    const selected = projected.filter(e => selectedIds.includes(e.id) || selectedPts.some(p => p.entity === e.id));
+    const pointsOn = new Set(selectedPts.map(p => p.entity));
+    const selected = projected.filter(e => entitySelection.has(e.id) || pointsOn.has(e.id));
+    const picked = new Set(selected);
     const notice = handlers.projectionPick ? "单击新的源边，按 Esc 取消重选。" :
       handlers.activeTool === "convert" ? "选择实体边线或面，按 Esc 结束转换。" : "单击列表定位图元。断开引用后可独立编辑。";
     const g = makeGroupBox("sk-projections", `转换实体引用（${projected.length}）`,
@@ -3102,7 +3109,7 @@ export function renderSketchPanel(
       ${sk.supportError ? `<div class="pm-msg-box">${escapeHTML(sk.supportError)}</div>` : ""}
       <div class="sk-projection-list">
       ${projected.map(e => `<button type="button" data-projection-id="${escapeHTML(e.id)}"
-        title="${escapeHTML(e.projection!.edgeTopoId)}" aria-pressed="${selected.includes(e)}">
+        title="${escapeHTML(e.projection!.edgeTopoId)}" aria-pressed="${picked.has(e)}">
         <span>${entityKindLabel(e.kind)} · ${escapeHTML(e.id)}</span>
         <small>${escapeHTML(sourceName(e.projection!.edgeTopoId))}</small></button>`).join("")}
       </div>
@@ -3275,7 +3282,7 @@ function buildSketchToolOptionsHTML(tool: string, opts: SketchToolOptions, units
     rect: "角点 → 对角点", rectCenter: "中心 → 角点", rect3pt: "起点 → 边长和方向 → 高度",
     threePtCenterRect: "中心 → 第一条边的中点 → 角点", parallelogram: "第一角点 → 第二角点 → 第三角点",
     slot: "起点 → 终点", slotCenter: "中心 → 端点", slotArc: "起点 → 终点 → 弧上点", slotCenterArc: "圆心 → 起点 → 终点",
-    arc: "圆心 → 起点 → 终点，移动鼠标指定旋转方向", arcTangent: "已有圆弧或直线的端点 → 终点", arc3pt: "起点 → 终点 → 弧上点",
+    arc: "圆心 → 起点 → 终点，移动鼠标指定旋转方向", arcTangent: "点直线、圆弧或开放样条的端点。沿切线或法线起弧，返回端点可换方向", arc3pt: "起点 → 终点 → 弧上点",
     circle: "圆心 → 圆周点", circle3pt: "依次指定圆周上的三个点",
     midpointLine: "中点 → 端点，两端关于中点对称", centerline: "起点 → 终点，双击结束链",
     line: "单击连续绘制，拖动绘制单段。双击结束链，Esc 退出。按 A 切换切线弧，Ctrl 暂停自动关系。",
@@ -3411,7 +3418,7 @@ function bindSketchToolOptionEvents(container: HTMLElement, handlers: SketchPane
   });
 }
 
-function entityKindLabel(kind: string): string {
+export function entityKindLabel(kind: string): string {
   // port-sketch3d: Added parabola, conic, partial_ellipse, centerpoint_arc_slot, text
   return ({ line: "直线", centerline: "中心线", circle: "圆", arc: "圆弧", point: "点", ellipse: "椭圆", spline: "样条曲线", text: "文字", parabola: "抛物线", conic: "圆锥曲线", partial_ellipse: "部分椭圆", centerpoint_arc_slot: "中心点圆弧槽口" } as Record<string, string>)[kind] ?? kind;
 }
@@ -3475,7 +3482,8 @@ function relationChoicesForSelection(
   selectedPts: { entity: string; point: number }[],
 ): { kind: string; label: string; glyph: string }[] {
   const entities = entitiesOf(sk);
-  const picked = selectedIds.length ? entities.filter((e) => selectedIds.includes(e.id)) : [];
+  const selection = new Set(selectedIds);
+  const picked = selectedIds.length ? entities.filter(e => selection.has(e.id)) : [];
   const out: { kind: string; label: string; glyph: string }[] = [];
   const add = (kind: string, label: string) => out.push({ kind, label, glyph: relationGlyph(kind) });
   if (coincidenceForSelection(sk, selectedIds, selectedPts)) add("coincident", "重合");
@@ -4673,6 +4681,8 @@ export function renderHeadsUpToolbar(
     { id: "style:hlv", label: "消除隐藏线", icon: "hlv", checked: state.displayStyle === "hlv" },
     { id: "style:hidden", label: "隐藏线可见", icon: "hidden", checked: state.displayStyle === "hidden" },
     { id: "style:wire", label: "线架图", icon: "wire", checked: state.displayStyle === "wire" },
+    { separator:true },
+    { id:"view:perspective", label:"透视图", checked:viewControls().perspective },
   ]);
   addTool("vis:menu", "hideShow", "隐藏/显示项目", false, () => [
     { id: "vis:planes", label: "基准面", icon: "plane", checked: state.visibility.planes },
@@ -5070,11 +5080,126 @@ export function hideContextToolbar() {
   });
 }
 
+interface OtherChoice {
+  label: string;
+  detail: string;
+  icon: string;
+  face?: boolean;
+}
+
+/** Capture Tab, wheel and direct canvas confirmation only for the lifetime
+ * of the popup. Cleanup restores hidden faces on every dismissal path. */
+export function showSelectOther(choices: OtherChoice[], canvas: HTMLCanvasElement, x: number, y: number, handlers: {
+  preview(index: number): void;
+  select(index: number, additive: boolean): void;
+  hide?(index: number): boolean;
+  close(): void;
+}) {
+  hideAllPopups();
+  if (!choices.length) return;
+  const menu = document.createElement("div");
+  menu.className = "other-menu";
+  const controls = new AbortController();
+  const { signal } = controls;
+  const list = document.createElement("div");
+  list.className = "other-list";
+  list.role = "listbox";
+  list.setAttribute("aria-label", "选择其他");
+  const title = document.createElement("strong");
+  title.textContent = "选择其他";
+  const tip = document.createElement("small");
+  tip.textContent = "Tab / 滚轮切换 · 单击确认 · Esc 退出";
+  if (handlers.hide && choices.some(c => c.face)) tip.textContent += " · 右键隐藏面";
+  menu.append(title,list,tip);
+
+  let active = -1;
+  const rows = choices.map((choice,i) => {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.role = "option";
+    row.tabIndex = -1;
+    row.className = "ctx-item";
+    row.innerHTML = icon(choice.icon);
+    const label = document.createElement("span");
+    label.textContent = choice.label;
+    const detail = document.createElement("small");
+    detail.textContent = choice.detail;
+    row.title = choice.label + " · " + choice.detail;
+    row.append(label,detail);
+    // Scrolling rows under a stationary pointer must not undo Tab.
+    row.onpointermove = () => highlight(i);
+    row.onclick = e => choose(i,e);
+    row.oncontextmenu = e => { e.preventDefault(); hide(i); };
+    list.appendChild(row);
+    return row;
+  });
+
+  function highlight(index: number, scroll = false) {
+    if (!rows[index] || rows[index]!.disabled || index === active) return;
+    rows[active]?.setAttribute("aria-selected","false");
+    active = index;
+    const row = rows[active]!;
+    row.setAttribute("aria-selected","true");
+    if (scroll) row.scrollIntoView({block:"nearest"});
+    handlers.preview(active);
+  }
+  function cycle(step: number) {
+    for (let n = 1; n <= rows.length; n++) {
+      const i = (active + step*n + rows.length) % rows.length;
+      if (!rows[i]!.disabled) { highlight(i,true); return; }
+    }
+    hideAllPopups();
+  }
+  function choose(index: number, e: MouseEvent | KeyboardEvent) {
+    if (!rows[index] || rows[index]!.disabled) return;
+    hideAllPopups();
+    handlers.select(index, e.ctrlKey || e.metaKey || e.shiftKey);
+  }
+  function hide(index: number) {
+    if (index < 0 || rows[index]!.disabled || !choices[index]!.face || !handlers.hide?.(index)) return;
+    rows[index]!.disabled = true;
+    if (index === active) cycle(1);
+  }
+  const options = {capture:true, signal};
+  window.addEventListener("keydown", e => {
+    if (e.key === "Escape") hideAllPopups();
+    else if (e.key === "Enter" || e.key === " ") choose(active,e);
+    else if (e.key === "Tab" || e.key === "ArrowDown" || e.key === "ArrowUp") {
+      cycle(e.shiftKey || e.key === "ArrowUp" ? -1 : 1);
+    } else return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, options);
+  window.addEventListener("wheel", e => {
+    if (e.target !== canvas && !menu.contains(e.target as Node)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.deltaY) cycle(e.deltaY > 0 ? 1 : -1);
+  }, {...options,passive:false});
+  window.addEventListener("pointerdown", e => {
+    if (e.target !== canvas) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.button === 0) choose(active,e);
+    if (e.button === 2) hide(choices.findIndex((c,i) => c.face && !rows[i]!.disabled));
+  }, options);
+  window.addEventListener("pointermove", e => {
+    if (e.target === canvas) e.stopImmediatePropagation();
+  }, options);
+  window.addEventListener("blur", hideAllPopups, {signal});
+  mountPopup(menu,x+12,y+8,8,() => {
+    controls.abort();
+    menu.remove();
+    handlers.close();
+  });
+  highlight(0);
+}
+
 export function showContextMenu(
   items: ContextMenuItem[],
   x: number,
   y: number,
-  onAction: (id: string) => void,
+  onAction: (id: string, event: MouseEvent) => void,
   extraCls = "ctx-menu",
 ) {
   hideAllPopups();
@@ -5096,7 +5221,7 @@ export function showContextMenu(
     b.addEventListener("click", (e) => {
       e.stopPropagation();
       hideAllPopups();
-      if (it.id) onAction(it.id);
+      if (it.id) onAction(it.id, e);
     });
     menu.appendChild(b);
   }

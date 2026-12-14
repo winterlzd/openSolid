@@ -360,3 +360,64 @@ func TestPortableAssemblyConfigurations(t *testing.T) {
 		}
 	}
 }
+
+func TestAssemblySnapshotSharesOnlyIdenticalLocalGeometry(t *testing.T) {
+	s, _, asm, _ := configuredAssembly(t)
+	owner := asm.Assembly.Components[1].ID
+	pattern, err := s.AddComponentPattern(cad.ComponentPattern{
+		Kind: "linear", SourceIDs: []string{owner}, Count1: 24,
+		Spacing1: 85, Dir1: cad.V3(0, 1, 0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	instances := pattern.Assembly.Components
+	if len(instances) != 25 || len(instances[0].Bodies) != 1 || len(instances[1].Bodies) != 1 ||
+		instances[0].GeometryOf != "" || instances[1].GeometryOf != "" {
+		t.Fatal("two configurations of the same part must have separate geometry")
+	}
+	for i, instance := range instances[2:] {
+		if instance.GeometryOf != owner || len(instance.Bodies) != 0 || instance.DisplayPose.Pos.Y != float64(i+1)*85 {
+			t.Fatal(instance.ID, instance.GeometryOf, instance.DisplayPose)
+		}
+	}
+	delta := s.StateFor(pattern.BodyRev)
+	if !delta.BodiesOmitted {
+		t.Fatal("expected pose-only snapshot")
+	}
+	for _, instance := range delta.Assembly.Components {
+		if instance.GeometryOf != "" || len(instance.Bodies) != 0 {
+			t.Fatal("unexpected geometry in pose-only snapshot")
+		}
+	}
+	compact, err := json.Marshal(pattern)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 2; i < len(instances); i++ {
+		instances[i].Bodies = instances[1].Bodies
+		instances[i].GeometryOf = ""
+	}
+	expanded, err := json.Marshal(pattern)
+	if err != nil || len(expanded) < 5*len(compact) {
+		t.Fatal("geometry duplication", err, len(expanded), len(compact))
+	}
+	t.Logf("24 copies + base configuration: %d to %d bytes", len(expanded), len(compact))
+	if got := s.Undo(); len(got.Assembly.Components) != 2 {
+		t.Fatal("undo pattern")
+	}
+	if got := s.Redo(); got.Assembly.Components[2].GeometryOf != owner {
+		t.Fatal("lost source on redo")
+	}
+
+	// A downstream assembly feature can modify one body in a multi-body
+	// part without changing the first. The two instances must then diverge.
+	refs := make(snapshotGeometry)
+	a, b, cut := &cad.Tessellation{}, &cad.Tessellation{}, &cad.Tessellation{}
+	if refs.source("a", []*cad.Tessellation{a, b}) != "" ||
+		refs.source("b", []*cad.Tessellation{a, b}) != "a" ||
+		refs.source("c", []*cad.Tessellation{a, cut}) != "" ||
+		refs.source("d", []*cad.Tessellation{a}) != "" {
+		t.Fatal("aliased distinct multibody parts")
+	}
+}

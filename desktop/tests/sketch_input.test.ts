@@ -1,3 +1,4 @@
+import { SelectionFilters, sketchKinds } from "../src/selection_filters";
 import { expect, test } from "bun:test";
 import { Group, Vector3 } from "three";
 import { SketchController, type SketchHost, type Tool } from "../src/sketch";
@@ -7,7 +8,7 @@ import type { Viewport } from "../src/viewport";
 function fixture(tool: Tool, entities: Entity[] = [], override: Partial<SketchHost> = {}) {
   const sk = { id: "s1", entities, constraints: [] } as unknown as SketchView;
   const vp = {
-    scene: new Group(), onSnapshot() {}, setCursorBadge() {}, invalidate() {},
+    sketchFilters: new SelectionFilters(sketchKinds), scene: new Group(), onSnapshot() {}, setCursorBadge() {}, invalidate() {},
     setHighlightSketchEntities() {}, setSelection() {}, setSketchCenterHint() {},
     setRelationGlyphs() {}, beginBoxSelection() {},
     toWorld: (_: SketchView, p: Vec2) => new Vector3(p.x,p.y,0),
@@ -481,4 +482,65 @@ test("typed angles override inferencing and never shift a free start towards a r
   } finally {
     applyAppSettings(saved);
   }
+});
+
+test("tangent arc locks any of four initial directions, then sweeps to either side", async () => {
+  const line:Entity={id:"line",kind:"line",pts:[{x:-100,y:0},{x:0,y:0}]};
+  for (const [tx,ty] of [[1,0],[-1,0],[0,1],[0,-1]] as const) {
+    for (const side of [-1,1]) {
+      const f=fixture("tangentArc",[line]);
+      f.down(0,0);
+      f.move(4,1);
+      f.move(20*tx,20*ty);
+      // Cross the sector boundary before release. The initial direction wins.
+      const x=10*tx-40*side*ty,y=10*ty+40*side*tx;
+      f.move(x,y,{ctrl:true});
+      await f.up(x,y,{ctrl:true});
+      expect(f.errors).toHaveLength(0);
+      const [kind,pts,extra,rels]=f.edits[0]!;
+      expect(kind).toBe("arc");
+      expect(pts[0]!.x).toBeCloseTo(-ty*side*21.25);
+      expect(pts[0]!.y).toBeCloseTo(tx*side*21.25);
+      expect(pts[1]).toEqual({x:0,y:0});
+      expect(extra.cw).toBe(side<0);
+      expect(rels.map(r=>r.kind)).toEqual(["coincident",ty===0?"tangent":"perpendicular"]);
+    }
+  }
+});
+
+test("returning to a spline endpoint changes the departure from normal back to tangent", async () => {
+  const spline:Entity={id:"s",kind:"spline",pts:[{x:-80,y:-60},{x:0,y:-50},{x:0,y:0}]};
+  const f=fixture("tangentArc",[spline]);
+  await f.click(0,0);
+  f.move(22,0); f.move(2,0); f.move(0,30);
+  await f.click(-25,25);
+  expect(f.edits[0]![1][0]).toEqual({x:-25,y:0});
+  expect(f.edits[0]![3].map(r=>[r.kind,r.targetPoint])).toEqual([["coincident",2],["tangent",2]]);
+  const g=fixture("tangentArc",[{...spline,closed:true}]);
+  await g.click(0,0);
+  expect(g.errors).toHaveLength(1);
+  expect(g.edits).toHaveLength(0);
+});
+
+test("segment, point and annotation filters also apply to Select Other without changing drawing tools", () => {
+  const { ctrl, sk, vp } = fixture("select", [
+    {kind:"line", id:"line", pts:[{x:5,y:0},{x:90,y:0}]},
+    {kind:"point", id:"free", pts:[{x:5,y:0}]},
+    {kind:"circle", id:"ring", pts:[{x:120,y:90}],radius:50},
+  ] as Entity[]);
+  const filters = vp.sketchFilters;
+  filters.toggle("sketchEntity");
+  expect(ctrl.pickOthers(sk,5,0).map(p => [p.entity.id,p.point])).toEqual([["line",undefined]]);
+  expect(ctrl.pickPoint(sk,5,0)).toBeNull();
+  filters.clear();
+  filters.toggle("sketchPoint");
+  expect(ctrl.pickEntity(sk,55,0)).toBeNull();
+  expect(ctrl.pickPoint(sk,120,90)).toEqual({entity:"ring",point:0});
+  expect(ctrl.pickOthers(sk,5,0).map(p => p.entity.id)).toEqual(["line","free"]);
+  filters.clear();
+  filters.toggle("dimension");
+  expect(ctrl.pickOthers(sk,5,0)).toEqual([]);
+  ctrl.setTool("dimension");
+  expect(ctrl.pickEntity(sk,55,0)).toBe("line");
+  expect(ctrl.pickPoint(sk,5,0)?.entity).toBe("line");
 });

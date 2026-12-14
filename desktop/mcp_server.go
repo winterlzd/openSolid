@@ -40,8 +40,8 @@ func newMCPServer(svc *Solid) *mcp.Server {
 		"openSolid parametric 3D CAD MCP (mm default, Y-up). " +
 			"Planes (u,v)/normal: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X, left=(+Z,+Y)/-X. " +
 			"Default primitive plane=top. Box width=u, height=v, depth=normal; cylinder/cone/prism/tube accept depth or height. " +
-			"Workflow: model step-by-step with create_primitive, create_feature, and sketch so every step updates the live GUI; " +
-			"Verify with inspect(what=views) for numeric front/top/side. Use what=section_view view=front offset=mm to slice, or what=pick view=top params={probes:[[0,0]]} for face and thickness. See what=schema kind=views. Use what=snapshot view=multi for images and what=check|mass|faces|edges. " +
+			"Model with create_primitive, create_feature and sketch. Each step updates the active document. " +
+			"Verify with inspect(what=views) for numeric front/top/side. Use what=section_view view=front offset=mm to slice, or what=pick view=top params={probes:[[0,0]],layers:2} for faces and thickness. See what=schema kind=views. Use what=snapshot view=multi for images and what=check|mass|faces|edges. " +
 			"Use build_part for small atomic batches. Try dryRun:true with inspect:{what:views} before committing (ops: primitive|feature|sketch|configure|ref_geom|pmi|manage_feature; refs: $last, $1..$n, $pt1/$cs1/$ra1/$rp1). " +
 			"Extra tool options are accepted top-level or inside params. " +
 			"Inline profiles: rect, circle, polygon, slot, ellipse, spline {points,closed}, chain {segments:[line,arc,spline,polyline],holes}. " +
@@ -51,6 +51,17 @@ func newMCPServer(svc *Solid) *mcp.Server {
 			"weldments (sketch3d + structuralMember|weldmentTrim|endCap|gusset, inspect what=cut_list|weldment_profiles). " +
 			"Assembly & drawing mutations accept docId+revision guards from inspect; exact STEP/mass support assemblies and frameId.",
 	)
+
+	const textGuide = `openSolid CAD, mm, Y up. Start with inspect {"what":"summary"} and reuse nextInspect. ` +
+		`For arguments call inspect {"what":"schema","kind":"box"} (or sketch, move, views, pick, section_view, build_part). ` +
+		`Top (u,v,depth)=(X,-Z,Y), front=(X,Y,Z). "side" follows settings. ` +
+		`Try build_part {"dryRun":true,"ops":[{"type":"primitive","params":{"kind":"box","width":40,"height":20,"depth":8}}],"inspect":{"what":"views","mapWidth":0}}. ` +
+		`To commit, repeat ops with commitGuard.docId and ifRevision at top level. Omit dryRun and inspect. ` +
+		`Verify using inspect {"what":"pick","view":"top","probes":[[5,2]],"layers":2}. ` +
+		`[] materialDepth means void. Merge a planar hit's primitiveParams into create_primitive with kind and sizes. Re-pick after edits.`
+	for _, profile := range []string{"text", "no_vision"} {
+		srv.SetProfileInstructions(profile, textGuide)
+	}
 
 	a := &mcpAdapter{svc: svc, srv: srv}
 	srv.SetToolListFilter(a.filterToolsByProfile)
@@ -65,12 +76,16 @@ func newMCPServer(svc *Solid) *mcp.Server {
 	return srv
 }
 
+func mcpDisabled() bool {
+	dis := strings.ToLower(strings.TrimSpace(os.Getenv("OPEN_SOLID_MCP_DISABLED")))
+	return dis == "1" || dis == "true" || dis == "yes"
+}
+
 // startMCPServer starts the local MCP server unless OPEN_SOLID_MCP_DISABLED is set.
 // It returns the server (or nil if disabled/failed to bind) and an idempotent stop function.
 func startMCPServer(svc *Solid) (*mcp.Server, func()) {
-	dis := strings.ToLower(strings.TrimSpace(os.Getenv("OPEN_SOLID_MCP_DISABLED")))
-	if dis == "1" || dis == "true" || dis == "yes" {
-		log.Printf("mcp: disabled via OPEN_SOLID_MCP_DISABLED=%s", dis)
+	if mcpDisabled() {
+		log.Print("mcp: disabled via OPEN_SOLID_MCP_DISABLED")
 		return nil, func() {}
 	}
 	addr := strings.TrimSpace(os.Getenv("OPEN_SOLID_MCP_ADDR"))
@@ -155,7 +170,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Documents and history.",
+		Description: "Documents & undo.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -176,7 +191,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "Text views/section_view/pick or snapshot.",
+		Description: "Text views, slices, picks or images.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -264,7 +279,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Description: "Atomic [{type,params}]. inspect needs dryRun.",
+		Description: "Atomic [{type,params}]. dryRun for inspect.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -283,7 +298,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "manage_feature",
-		Description: "Feature history and PMI.",
+		Description: "History & PMI.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -324,13 +339,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
-		Description: "add_entities: inferred[], anchors[].",
+		Description: "See schema kind=sketch.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":     map[string]any{"enum": []string{"begin", "edit", "reattach", "check_profile", "toggle_construction", "convert", "rebind", "detach", "finish", "cancel", "delete", "add_entities", "move", "add_relation", "add_dimension", "update_dimension", "diagnose", "repair", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities", "add_text", "split", "dynamic_mirror", "transform", "block", "fully_define", "sketch3d"}},
+				"action":     map[string]any{"enum": []string{"begin", "edit", "reattach", "check_profile", "select_chain", "toggle_construction", "convert", "rebind", "detach", "finish", "cancel", "delete", "add_entities", "move", "add_relation", "add_dimension", "update_dimension", "diagnose", "repair", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities", "add_text", "split", "dynamic_mirror", "transform", "block", "fully_define", "sketch3d"}},
 				"sketchId":   strT,
 				"plane":      strT,
 				"faceTopoId": strT,
@@ -347,7 +362,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Description: "CAD/mesh/drawing export.",
+		Description: "CAD, mesh or drawing.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -363,7 +378,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "assembly",
-		Description: "Components and mates.",
+		Description: "Parts & mates.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",

@@ -39,7 +39,7 @@ export class DatumOverlay {
     return true;
   }
 
-  update(host: HTMLElement, snap: Snapshot | null, camera: THREE.PerspectiveCamera, width: number, height: number,
+  update(host: HTMLElement, snap: Snapshot | null, camera: THREE.Camera, width: number, height: number,
     hidden: Set<string>, selected: SelectionItem[], choose: (item: SelectionItem, e: PointerEvent) => void) {
     const hasDatums = !!(snap?.docType === "part" && !snap.sketch && ((snap.datums && snap.datums.length > 0) || this.preview));
     if (!this.massPosition && this.witnesses.length !== 2 && !hasDatums && !this.massMarker && !this.segment && this.labels.size === 0) {

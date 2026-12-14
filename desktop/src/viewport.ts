@@ -1,3 +1,6 @@
+import { modelKinds, sketchKinds, SelectionFilters } from "./selection_filters";
+import { OtherFaces } from "./other_faces";
+import { nearbyEdges, nearbyVertices, pickFrame, segClosest2D, type PickCache, type PickFrame } from "./screen_pick";
 import type { SizeBadge } from "./sketch_size";
 import { indexBodyForPicking } from "./body_picking";
 import * as THREE from "three";
@@ -290,7 +293,7 @@ export interface ViewportHost extends PMIEvents {
   onHoverChange?(hit: ViewportPick | null): void;
   onBoxMarquee?(rect: { x: number; y: number; w: number; h: number; crossing: boolean } | null): void;
   onBoxSelect?(items: SelectionItem[], crossing: boolean, additive: boolean): void;
-  onContextClick?(hit: ViewportPick | null, clientX: number, clientY: number): void;
+  onContextClick?(hit: ViewportPick | null, clientX: number, clientY: number, additive: boolean): void;
   onGestureDrag?(phase: "start" | "move" | "end" | "cancel", startX: number, startY: number, curX: number, curY: number): void;
   onGestureDirection?(direction: "up" | "down" | "left" | "right"): void;
   onFeatureHandleDrag?(handleId: string, value: number, committed: boolean): void;
@@ -306,18 +309,8 @@ export interface ViewportHost extends PMIEvents {
   onExplodeTriadEnd?(compIds: string[], direction: Vec3, distance: number): void;
 }
 
-interface PickFrame {
-  view: THREE.Matrix4;
-  projection: THREE.Matrix4;
-  w: number;
-  h: number;
-}
-
 interface BuiltBody {
-  // Topology is immutable until the body is rebuilt. Keep only the last
-  // projection of each kind, never visibility, hit results or cursor state.
-  pickEdges?: { frame: PickFrame; data: Float64Array };
-  pickVertices?: { frame: PickFrame; data: Float64Array };
+  pickCache?: PickCache;
   surfaceId?: string;
   id: string;
   mesh: THREE.Mesh;
@@ -333,6 +326,7 @@ interface BuiltBody {
   vertices: Vec3[];
   projectionEdges: EdgeGroupView[];
   smoothEdges: Silhouette;
+  silhouetteDirection?: THREE.Vector3;
   appearance?: BodyViewEx["appearance"];
   hidden?: boolean;
 }
@@ -408,9 +402,21 @@ function resolveSceneThemeKey(preset: ScenePreset): "studio" | "plain" | "dark" 
   return preset;
 }
 
+// Match the two projections' scale at the target plane. Zoom distance in
+// parallel projection is a scale parameter, independent of camera clipping.
+const verticalFOV = 36;
+const halfAngleTan = Math.tan(THREE.MathUtils.degToRad(verticalFOV) / 2);
+
+function createCamera(aspect: number) {
+  return viewControls().perspective ? new THREE.PerspectiveCamera(verticalFOV, aspect, 0.2, 50000)
+    : new THREE.OrthographicCamera(-aspect, aspect, 1, -1, 0.1, 50000);
+}
+
 export class Viewport {
   scene = new THREE.Scene();
-  camera: THREE.PerspectiveCamera;
+  camera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
+  private readonly depthBounds = new THREE.Sphere();
+  private readonly parallelEye = new THREE.Vector3();
   renderer: THREE.WebGLRenderer;
   host: ViewportHost;
 
@@ -462,6 +468,8 @@ export class Viewport {
   };
 
   selectionFilter: SelectionFilter = "all";
+  readonly modelFilters = new SelectionFilters(modelKinds);
+  readonly sketchFilters = new SelectionFilters(sketchKinds);
   preferMateAxis = false;
   boxSelectionEnabled = true;
 
@@ -521,6 +529,7 @@ export class Viewport {
   private zebraMaterial: THREE.ShaderMaterial | null = null;
 
   // Selection & hover visual meshes
+  private readonly otherFaces = new OtherFaces();
   private hoverFaceMesh: THREE.Mesh;
   private selectedFaceMesh: THREE.Mesh;
   private selectedVertices: THREE.Points;
@@ -571,7 +580,6 @@ export class Viewport {
   private lastDocType = "part";
   private lastAsmDocId = "";
   private lastAsmCompCount = 0;
-  private lastAsmPick: AssemblyPickResult | null = null;
   private compDrag: {
     compId: string;
     pickWorld: THREE.Vector3;
@@ -666,18 +674,33 @@ export class Viewport {
   private silhouetteDirty = true;
   private readonly resizeObserver = new ResizeObserver(() => this.resize());
   private readonly navigationStats = new NavigationStats();
+  private wheelGesture: NavigationDelta["kind"] = "zoom";
+  private completedGesture?: ReturnType<NavigationStats["finish"]>;
+  private movingDrawCalls = 0;
   private readonly motion = new NavigationMotion(() => {
-    const result = this.navigationStats.finish();
-    if (result) this.canvas.dataset.navigation = JSON.stringify(result);
+    this.completedGesture = this.navigationStats.finish();
     this.invalidate();
   });
   private readonly frames = new FrameQueue(now => {
     if (this.renderer.getContext().isContextLost()) return;
+    const started = this.motion.moving ? performance.now() : 0;
     if (this.anim) this.stepAnim(now);
     this.updateCamera();
     this.syncDrawingBuffer(adaptiveNavigationEnabled() && (this.motion.moving || !!this.anim));
     this.render();
-    if (this.motion.moving) this.navigationStats.record(now, this.canvas.width, this.canvas.height);
+    if (this.motion.moving) {
+      this.movingDrawCalls = this.renderer.info.render.calls;
+      this.navigationStats.record(now, this.canvas.width, this.canvas.height,
+        this.navMode === "none" ? this.wheelGesture : this.navMode, performance.now()-started);
+    } else if (this.completedGesture && !this.anim) {
+      // Publish after the high-resolution frame has been submitted. The
+      // resize runs on the next RAF, not synchronously on pointerup.
+      this.canvas.dataset.navigation = JSON.stringify({
+        ...this.completedGesture, idleWidth:this.canvas.width, idleHeight:this.canvas.height,
+        adaptive:adaptiveNavigationEnabled(), calls:this.movingDrawCalls,
+      });
+      this.completedGesture = undefined;
+    }
     this.drawTriad();
     if (this.anim) this.invalidate();
   }, () => {
@@ -690,7 +713,7 @@ export class Viewport {
     this.overlay = overlay;
     this.host = host;
 
-    this.camera = new THREE.PerspectiveCamera(36, 1, 0.2, 50000);
+    this.camera = createCamera(1);
     this.camera.up.set(0, 1, 0);
 
     const plat = document.documentElement.dataset.platform;
@@ -736,6 +759,14 @@ export class Viewport {
     });
     this.renderer.autoClear = false;
     onAppSettingsChange(() => {
+      if ((this.camera instanceof THREE.PerspectiveCamera) !== viewControls().perspective) {
+        this.camera = createCamera(this.cameraAspect());
+        this.lastCamAspect = NaN;
+        this.cachedCursorPick = null;
+        this.lastZoomAnchor = null;
+        this.updateCamera();
+        this.clearHover();
+      }
       this.dimLabelSizesDirty = true;
       this.planeLabelSizes.clear();
       this.pmi.invalidateSizes();
@@ -1138,7 +1169,13 @@ export class Viewport {
   }
 
   setSelectionFilter(filter: SelectionFilter) {
+    if (this.selectionFilter !== filter) this.clearHover();
     this.selectionFilter = filter;
+  }
+
+  clearFilterHover() {
+    this.clearHover();
+    this.host.onHoverChange?.(null);
   }
 
   setBoxSelectionEnabled(enabled: boolean) {
@@ -1672,11 +1709,10 @@ export class Viewport {
           }
         }
         // 4) Assembly Live Component Dragging (non-fixed components when enabled)
-        if (this.isAssemblyMode() && this.assemblyDragEnabled && !ev.ctrl && !ev.shift && !ev.alt) {
+        if (this.isAssemblyMode() && this.assemblyDragEnabled && !this.modelFilters.active && !ev.ctrl && !ev.shift && !ev.alt) {
           const compHit = this.assemblyLayer.pickComponent(
-            x, y, "face", this.camera, this.distance,
+            x, y, "face", this.currentPickFrame(), this.distance,
             (px, py) => this.toNDC(px, py),
-            (p) => this.project(p),
             this.raycaster,
           );
           if (compHit) {
@@ -1732,7 +1768,7 @@ export class Viewport {
             this.lastMMBDownAt = 0;
             this.pushViewHistory();
           }
-          this.motion.moved(performance.now());
+          this.motion.drag();
           this.applyNavDrag(dx, dy, x, y);
         }
         return;
@@ -1881,7 +1917,7 @@ export class Viewport {
             Math.abs(gdx) >= Math.abs(gdy) ? (gdx >= 0 ? "right" : "left") : (gdy >= 0 ? "down" : "up");
           this.host.onGestureDirection?.(dir);
         } else {
-          this.host.onContextClick?.(drag.hit, e.clientX, e.clientY);
+          this.host.onContextClick?.(drag.hit, e.clientX, e.clientY, e.ctrlKey || e.metaKey);
         }
         return;
       }
@@ -1999,6 +2035,7 @@ export class Viewport {
     this.anim = null;
     if (now - this.wheelHistoryAt > 300) this.pushViewHistory();
     this.wheelHistoryAt = now;
+    this.wheelGesture = delta.kind;
     this.motion.moved(now);
     const combined = this.pendingNavigation && mergeNavigation(this.pendingNavigation,delta);
     if (!combined) this.flushNavigation();
@@ -2103,8 +2140,7 @@ export class Viewport {
   panByPixels(dx: number, dy: number) {
     this.lastZoomAnchor = null;
     const { h } = this.getCanvasSize();
-    const fovRad = THREE.MathUtils.degToRad(this.camera.fov);
-    const worldPerPx = (2 * this.distance * Math.tan(fovRad / 2)) / Math.max(1, h);
+    const worldPerPx = (2 * this.distance * halfAngleTan) / Math.max(1, h);
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.quat);
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.quat);
     this.target.addScaledVector(right, -dx * worldPerPx).addScaledVector(up, dy * worldPerPx);
@@ -2121,6 +2157,16 @@ export class Viewport {
     this.updateCamera();
     const { w, h } = this.getCanvasSize();
     const ndc = new THREE.Vector2((x / Math.max(1, w)) * 2 - 1, -(y / Math.max(1, h)) * 2 + 1);
+    if (this.camera instanceof THREE.OrthographicCamera) {
+      // All points along a ray share the same pixel. No mesh pick or
+      // anchor-depth lookup is needed for wheel or trackpad zoom.
+      const span = (oldDist - newDist) * halfAngleTan;
+      const delta = new THREE.Vector3(ndc.x * span * this.cameraAspect(), ndc.y * span, 0);
+      this.target.add(delta.applyQuaternion(this.quat));
+      this.distance = newDist;
+      this.invalidate();
+      return;
+    }
     this.raycaster.setFromCamera(ndc, this.camera);
     const ray = this.raycaster.ray;
     const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.quat);
@@ -2190,8 +2236,7 @@ export class Viewport {
     const cy = (y0 + y1) / 2;
     this.pushViewHistory();
     const scale = Math.max(rw / w, rh / h);
-    const fovRad = THREE.MathUtils.degToRad(this.camera.fov);
-    const worldPerPx = (2 * this.distance * Math.tan(fovRad / 2)) / h;
+    const worldPerPx = (2 * this.distance * halfAngleTan) / h;
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.quat);
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.quat);
     const toTarget = this.target
@@ -2292,19 +2337,20 @@ export class Viewport {
   collectBoxSelection(x0: number, y0: number, x1: number, y1: number, crossing: boolean): SelectionItem[] {
     const rect = { minX: Math.min(x0, x1), minY: Math.min(y0, y1), maxX: Math.max(x0, x1), maxY: Math.max(y0, y1) };
     const out: SelectionItem[] = [];
-    const allow = (k: SelectionKind) =>
-      this.selectionFilter === "all" ||
-      (this.selectionFilter === "edge" && k === "edge") ||
-      (this.selectionFilter === "face" && k === "face") ||
-      (this.selectionFilter === "vertex" && k === "vertex") ||
-      (this.selectionFilter === "body" && k === "body") ||
-      (this.selectionFilter === "plane" && k === "plane") ||
-      (this.selectionFilter === "sketch" && (k === "sketchEntity" || k === "sketchPoint"));
-
-    // Sketch mode box select
-    if (this.snap?.sketch && allow("sketchEntity")) {
+    if (this.snap?.sketch) {
       const sk = this.snap.sketch;
       for (const e of entitiesOf(sk)) {
+        // With the point filter active a marquee selects explicit point
+        // references (including segment endpoints), not their parent curves.
+        if (this.sketchFilters.active && this.sketchFilters.has("sketchPoint")) {
+          e.pts.forEach((p, i) => {
+            const q = this.project(this.toWorld(sk, p));
+            if (!q.behind && pointInRect2D(q, rect)) out.push({
+              kind:"sketchPoint", id:e.id+":"+i, sketchId:sk.id, entityId:e.id, pointIndex:i,
+            });
+          });
+        }
+        if (!this.sketchFilters.allows("sketchEntity") || (e.kind === "point" && this.sketchFilters.active)) continue;
         const pts = this.entityPoints(sk, e);
         const screenPts = (e.kind === "point" ? e.pts : pts).map((p) => this.project(this.toWorld(sk, p)));
         if (screenPts.length === 0) continue;
@@ -2328,13 +2374,31 @@ export class Viewport {
       return out;
     }
 
-    // Part mode box select (edges or faces or vertices based on filter; default = edges in box)
+    // Default to edges. During a feature command, its required selection
+    // takes priority over the user's filters.
+    const filtered = this.selectionFilter === "all" && this.modelFilters.active;
+    const allow = (kind: typeof modelKinds[number]) => filtered ? this.modelFilters.has(kind) :
+      this.selectionFilter === kind || (kind === "edge" && this.selectionFilter === "all");
+    if (allow("plane")) {
+      for (const {mesh, key, name, plane} of this.planeEntries) {
+        if (!mesh.visible) continue;
+        mesh.updateWorldMatrix(true, false);
+        const q = [[-1,-1],[1,-1],[1,1],[-1,1]].map(([u,v]) =>
+          this.project(new THREE.Vector3(u!*0.5,v!*0.5,0).applyMatrix4(mesh.matrixWorld)));
+        if (q.some(p => p.behind)) continue;
+        const hit = crossing ? (triIntersectsRect2D(q[0]!,q[1]!,q[2]!,rect) ||
+          triIntersectsRect2D(q[2]!,q[3]!,q[0]!,rect)) : q.every(p => pointInRect2D(p,rect));
+        if (hit) out.push({kind:"plane",id:key,planeKey:key,plane,label:name});
+      }
+    }
+    // The part cache may still contain a previous tab while viewing an assembly.
+    if (this.isAssemblyMode()) return out;
     const opaque = this.isOpaqueStyle();
     for (const b of this.bodyCache) {
       if (b.hidden || this.visibility.hiddenIds.has(b.id) || !b.mesh.visible) continue;
       if (b.surfaceId) {
         // A sheet is one logical selection. Its display seams aren't solid edges.
-        if (this.selectionFilter !== "all") continue;
+        if (this.selectionFilter !== "all" || filtered) continue;
         let any = false;
         let all = true;
         for (const v of b.vertices) {
@@ -2348,7 +2412,7 @@ export class Viewport {
         if (any && (crossing || all)) out.push({kind:"surface",id:b.surfaceId,bodyId:b.id});
         continue;
       }
-      if (allow("edge") && (this.selectionFilter === "edge" || this.selectionFilter === "all")) {
+      if (allow("edge")) {
         const seenBoxEdgeTopos = new Set<string>();
         for (let ei = 0; ei < b.edgeSegments.length; ei++) {
           const edge = b.edgeSegments[ei]!;
@@ -2374,7 +2438,7 @@ export class Viewport {
           });
         }
       }
-      if (this.selectionFilter === "face") {
+      if (allow("face")) {
         for (const fg of b.faceGroups) {
           const pos = fg.positions;
           let hit = !crossing && pos.length > 0;
@@ -2412,7 +2476,7 @@ export class Viewport {
           }
         }
       }
-      if (this.selectionFilter === "vertex") {
+      if (allow("vertex")) {
         for (let vi = 0; vi < b.vertices.length; vi++) {
           const v = b.vertices[vi]!;
           const pv = this.project(new THREE.Vector3(v.x, v.y, v.z));
@@ -2428,8 +2492,10 @@ export class Viewport {
   private applySelectionUpdate(items: SelectionItem[], additive: boolean) {
     if (additive) {
       const merged = [...this.selectedItems];
+      const keys = new Set(merged.map(m => m.kind+":"+m.id));
       for (const item of items) {
-        if (!merged.some((m) => m.id === item.id && m.kind === item.kind)) merged.push(item);
+        const key = item.kind+":"+item.id;
+        if (!keys.has(key)) { merged.push(item); keys.add(key); }
       }
       this.setSelection(merged);
     } else {
@@ -2517,7 +2583,7 @@ export class Viewport {
     const depth = (worldPos.x - origin.x) * direction.x +
       (worldPos.y - origin.y) * direction.y + (worldPos.z - origin.z) * direction.z;
     const hits = this.raycaster.intersectObjects(this.bodies.children, false);
-    const first = hits.find(h => h.object.visible && (!this.sectionCfg || this.sectionClipPlane.distanceToPoint(h.point) >= 0));
+    const first = hits.find(h => h.object.visible && (!this.sectionCfg?.enabled || this.sectionClipPlane.distanceToPoint(h.point) >= 0));
     if (!first) return true;
     const tol = Math.max(0.6, this.distance * 0.004);
     return depth <= first.distance + tol;
@@ -2558,40 +2624,10 @@ export class Viewport {
   private currentPickFrame(): PickFrame {
     this.updateCamera();
     const { w, h } = this.getCanvasSize();
-    const { matrixWorldInverse: view, projectionMatrix: projection } = this.camera;
-    const last = this.pickFrame;
-    if (last && last.w === w && last.h === h && last.view.equals(view) && last.projection.equals(projection)) {
-      return last;
-    }
-    return this.pickFrame = { w, h, view: view.clone(), projection: projection.clone() };
+    return this.pickFrame = pickFrame(this.pickFrame, this.camera, w, h, this.projScratch);
   }
 
-  private projectedPoints(b: BuiltBody, frame: PickFrame, kind: "pickEdges" | "pickVertices"): Float64Array {
-    const previous = b[kind];
-    if (previous?.frame === frame) return previous.data;
-    const edges = kind === "pickEdges";
-    const data = previous?.data ?? new Float64Array(edges ? b.edgeSegments.length * 6 : b.vertices.length * 3);
-    // Packed CSS x/y + NDC depth, at the same precision as project().
-    const write = (point: Vec3, offset: number) => {
-      const v = this.projScratch.set(point.x, point.y, point.z).project(this.camera);
-      data[offset] = (v.x * 0.5 + 0.5) * frame.w;
-      data[offset + 1] = (-v.y * 0.5 + 0.5) * frame.h;
-      data[offset + 2] = v.z;
-    };
-    if (edges) {
-      for (let i = 0; i < b.edgeSegments.length; i++) {
-        const seg = b.edgeSegments[i]!;
-        write(seg.a, i * 6);
-        write(seg.b, i * 6 + 3);
-      }
-    } else {
-      for (let i = 0; i < b.vertices.length; i++) write(b.vertices[i]!, i * 3);
-    }
-    b[kind] = { frame, data };
-    return data;
-  }
-
-  private pickEdgeDetailed(x: number, y: number, tol = 9): { edgeRef: EdgeRef; bodyId: string; id: string; topoId?: string; point: Vec3; distance: number } | null {
+  private pickEdgeDetailed(x: number, y: number, tol = 9, others?: ViewportPick[]): { edgeRef: EdgeRef; bodyId: string; id: string; topoId?: string; point: Vec3; distance: number } | null {
     if (this.bodyCache.length === 0) return null;
     const frame = this.currentPickFrame();
     const opaque = this.isOpaqueStyle();
@@ -2608,17 +2644,8 @@ export class Viewport {
     }[] = [];
     for (const b of this.bodyCache) {
       if (b.surfaceId || b.hidden || this.visibility.hiddenIds.has(b.id) || !b.mesh.visible && this.style !== "wire") continue;
-      const points = this.projectedPoints(b, frame, "pickEdges");
-      for (let i = 0; i < b.edgeSegments.length; i++) {
-        const off = i * 6;
-        const ax = points[off]!, bx = points[off + 3]!;
-        if (Math.max(ax, bx) < x - tol || Math.min(ax, bx) > x + tol) continue;
-        const ay = points[off + 1]!, by = points[off + 4]!;
-        if (Math.max(ay, by) < y - tol || Math.min(ay, by) > y + tol) continue;
-        if (points[off + 2]! > 1 && points[off + 5]! > 1) continue;
+      nearbyEdges(b, frame, undefined, x, y, tol, (i, res) => {
         const seg = b.edgeSegments[i]!;
-        const res = segClosest2D({ x, y }, { x: ax, y: ay }, { x: bx, y: by });
-        if (res.d >= tol) continue;
         candidates.push({
           seg,
           bodyId: b.id,
@@ -2630,14 +2657,15 @@ export class Viewport {
           cz: seg.a.z + (seg.b.z - seg.a.z) * res.t,
           d: res.d,
         });
-      }
+      });
     }
     if (candidates.length === 0) return null;
     candidates.sort((a, b) => a.d - b.d);
     for (const c of candidates) {
       const pt3 = this.pickVecPt.set(c.cx, c.cy, c.cz);
-      if (opaque && !this.isPointVisible(c.px, c.py, pt3)) continue;
-      return {
+      if (this.sectionCfg?.enabled && this.sectionClipPlane.distanceToPoint(pt3) < 0) continue;
+      if (!others && opaque && !this.isPointVisible(c.px, c.py, pt3)) continue;
+      const edge = {
         edgeRef: c.seg.topoId ? { a: c.seg.a, b: c.seg.b, topoId: c.seg.topoId } : { a: c.seg.a, b: c.seg.b },
         bodyId: c.bodyId,
         id: c.id,
@@ -2645,31 +2673,31 @@ export class Viewport {
         point: { x: c.cx, y: c.cy, z: c.cz },
         distance: this.camera.position.distanceTo(pt3),
       };
+      if (!others) return edge;
+      others.push({ ...edge, kind: "edge", normal: {x:0,y:1,z:0}, screenX:x, screenY:y });
     }
     return null;
   }
 
-  private pickVertexDetailed(x: number, y: number, tol = 9): { bodyId: string; id: string; point: Vec3; distance: number } | null {
+  private pickVertexDetailed(x: number, y: number, tol = 9, others?: ViewportPick[]): { bodyId: string; id: string; point: Vec3; distance: number } | null {
     const frame = this.currentPickFrame();
     const opaque = this.isOpaqueStyle();
     const candidates: { bodyId: string; id: string; point: Vec3; px: number; py: number; d: number }[] = [];
     for (const b of this.bodyCache) {
       if (b.surfaceId || b.hidden || this.visibility.hiddenIds.has(b.id)) continue;
-      const points = this.projectedPoints(b, frame, "pickVertices");
-      for (let i = 0; i < b.vertices.length; i++) {
-        const px = points[i * 3]!, py = points[i * 3 + 1]!;
-        if (Math.abs(px - x) >= tol || Math.abs(py - y) >= tol || points[i * 3 + 2]! > 1) continue;
-        const d = Math.hypot(px - x, py - y);
-        if (d >= tol) continue;
+      nearbyVertices(b, frame, undefined, x, y, tol, (i, px, py, d) => {
         candidates.push({ bodyId: b.id, id: `${b.id}:v${i}`, point: b.vertices[i]!, px, py, d });
-      }
+      });
     }
     if (candidates.length === 0) return null;
     candidates.sort((a, b) => a.d - b.d);
     for (const c of candidates) {
       const w = this.pickVecPt.set(c.point.x, c.point.y, c.point.z);
-      if (opaque && !this.isPointVisible(c.px, c.py, w)) continue;
-      return { bodyId: c.bodyId, id: c.id, point: c.point, distance: this.camera.position.distanceTo(w) };
+      if (this.sectionCfg?.enabled && this.sectionClipPlane.distanceToPoint(w) < 0) continue;
+      if (!others && opaque && !this.isPointVisible(c.px, c.py, w)) continue;
+      const vertex = { bodyId: c.bodyId, id: c.id, point: c.point, distance: this.camera.position.distanceTo(w) };
+      if (!others) return vertex;
+      others.push({ ...vertex, vertex:c.point, kind:"vertex", normal:{x:0,y:1,z:0}, screenX:x, screenY:y });
     }
     return null;
   }
@@ -2680,9 +2708,8 @@ export class Viewport {
     }
     if (this.isAssemblyMode()) {
       const hit = this.assemblyLayer.pickComponent(
-        x, y, "face", this.camera, this.distance,
+        x, y, "face", this.currentPickFrame(), this.distance,
         (px, py) => this.toNDC(px, py),
-        (p) => this.project(p),
         this.raycaster,
       );
       if (!hit) return null;
@@ -2695,13 +2722,20 @@ export class Viewport {
         topoId: hit.topoId,
       };
     }
+    const h = this.partIntersections(x, y).find(hit => !this.sectionCfg?.enabled || this.sectionClipPlane.distanceToPoint(hit.point) >= 0);
+    return h ? this.partFace(h) : null;
+  }
+
+  private partIntersections(x: number, y: number) {
     const ndc = this.toNDC(x, y);
     this.raycaster.setFromCamera(ndc, this.camera);
     const meshes = this.bodyCache.filter((b) => !b.hidden && !this.visibility.hiddenIds.has(b.id) && b.mesh.visible).map((b) => b.mesh);
-    if (meshes.length === 0) return null;
-    const hits = this.raycaster.intersectObjects(meshes, false);
-    const h = hits.find(hit => !this.sectionCfg || this.sectionClipPlane.distanceToPoint(hit.point) >= 0);
-    if (!h || !h.face) return null;
+    if (meshes.length === 0) return [];
+    return this.raycaster.intersectObjects(meshes, false);
+  }
+
+  private partFace(h: THREE.Intersection): PickResult | null {
+    if (!h.face) return null;
     const body = this.bodyCache.find((b) => b.mesh === h.object);
     const triIdx = h.faceIndex ?? -1;
     const faceId = body && triIdx >= 0 ? body.triToFace[triIdx] : undefined;
@@ -2718,7 +2752,76 @@ export class Viewport {
     };
   }
 
+  private partFacePick(f: PickResult, x: number, y: number, filter: SelectionFilter): ViewportPick | null {
+    if (f.surfaceId) {
+      if (filter !== "all") return null;
+      return { kind: "surface", id: f.surfaceId, bodyId: f.bodyId, point: f.point,
+        normal: f.normal, distance: f.distance, screenX: x, screenY: y };
+    }
+    return {
+      kind: filter === "body" ? "body" : "face",
+      id: f.topoId || (f.faceId !== undefined ? `${f.bodyId}:f${f.faceId}` : f.bodyId),
+      point: f.point,
+      normal: f.normal,
+      bodyId: f.bodyId,
+      faceId: f.faceId,
+      topoId: f.topoId,
+      faceRef: f.topoId ? { topoId: f.topoId, point: f.point, normal: f.normal } : { point: f.point, normal: f.normal },
+      distance: f.distance,
+      screenX: x,
+      screenY: y,
+    };
+  }
+
+  /** Select Other is an explicit query. It includes occluded geometry but
+   * still respects hidden bodies, suppressed instances and section planes. */
+  pickOthers(x: number, y: number, filter: SelectionFilter = this.selectionFilter): ViewportPick[] {
+    const frame = this.currentPickFrame();
+    const results: ViewportPick[] = [];
+    if (filter === "all" && this.modelFilters.active && !this.snap?.sketch) {
+      for (const kind of modelKinds) {
+        if (this.modelFilters.has(kind)) results.push(...this.pickOthers(x,y,kind));
+      }
+    } else if (this.isAssemblyMode()) {
+      const hits: AssemblyPickResult[] = [];
+      this.assemblyLayer.pickComponent(x, y, filter, frame, this.distance,
+        (px, py) => this.toNDC(px, py), this.raycaster, false, hits);
+      for (const h of hits) results.push({ ...h, screenX:x, screenY:y });
+    } else {
+      if (filter === "vertex" || filter === "all") this.pickVertexDetailed(x, y, filter === "all" ? 7 : 11, results);
+      if (filter === "edge" || filter === "all") this.pickEdgeDetailed(x, y, filter === "all" ? 8 : 11, results);
+      if (filter === "face" || filter === "body" || filter === "all") {
+        for (const hit of this.partIntersections(x, y)) {
+          if (this.sectionCfg?.enabled && this.sectionClipPlane.distanceToPoint(hit.point) < 0) continue;
+          const f = this.partFace(hit);
+          const pick = f && this.partFacePick(f, x, y, filter);
+          if (pick) results.push(pick);
+        }
+      }
+    }
+    // Use depth along the view direction. Euclidean distance from the eye
+    // can reorder edge and vertex hits in off-axis orthographic projections.
+    const m = frame.view.elements;
+    const depth = ({point}: ViewportPick) => point.x*m[2] + point.y*m[6] + point.z*m[10];
+    results.sort((a,b) => depth(b) - depth(a));
+    const seen = new Set<string>();
+    return results.filter(hit => {
+      const key = this.hoverIdentityKey(hit);
+      if (seen.has(key)) return false; // multiple triangles of the same face
+      seen.add(key);
+      return true;
+    });
+  }
+
   pickAt(x: number, y: number, filter: SelectionFilter = this.selectionFilter): ViewportPick | null {
+    if (filter === "all" && this.modelFilters.active && !this.snap?.sketch) {
+      for (const kind of modelKinds) {
+        if (!this.modelFilters.has(kind)) continue;
+        const hit = this.pickAt(x,y,kind);
+        if (hit) return hit;
+      }
+      return null;
+    }
     const makeNone = (): ViewportPick | null => null;
     const allow = (k: SelectionKind) =>
       filter === "all" ||
@@ -2729,7 +2832,6 @@ export class Viewport {
       (filter === "plane" && k === "plane");
 
     if (this.isAssemblyMode()) {
-      this.lastAsmPick = null;
       // 1) Assembly Origin pick when visible
       if (this.visibility.origin && ((filter === "all" && !this.preferMateAxis) || filter === "vertex")) {
         const op = this.project(new THREE.Vector3(0, 0, 0));
@@ -2755,36 +2857,13 @@ export class Viewport {
       // 2) Assembly components (vertex -> edge -> face/cylinder -> body)
       if (filter !== "plane") {
         const asmHit = this.assemblyLayer.pickComponent(
-          x, y, filter, this.camera, this.distance,
+          x, y, filter, this.currentPickFrame(), this.distance,
           (px, py) => this.toNDC(px, py),
-          (p) => this.project(p),
           this.raycaster,
           this.preferMateAxis,
         );
         if (asmHit) {
-          this.lastAsmPick = asmHit;
-          return {
-            kind: asmHit.kind,
-            id: asmHit.id,
-            componentId: asmHit.componentId,
-            componentName: asmHit.componentName,
-            bodyId: asmHit.bodyId,
-            faceId: asmHit.faceId,
-            topoId: asmHit.topoId,
-            refKind: asmHit.refKind,
-            point: asmHit.point,
-            normal: asmHit.normal,
-            localPoint: asmHit.localPoint,
-            localNormal: asmHit.localNormal,
-            localAxis: asmHit.localAxis,
-            radius: asmHit.radius,
-            edgeRef: asmHit.edgeRef,
-            faceRef: asmHit.faceRef,
-            vertex: asmHit.vertex,
-            distance: asmHit.distance,
-            screenX: x,
-            screenY: y,
-          };
+          return { ...asmHit, screenX: x, screenY: y };
         }
       }
       // 3) Assembly reference planes (Front / Top / Right)
@@ -2859,26 +2938,7 @@ export class Viewport {
     }
     if (allow("face") || allow("body")) {
       const f = this.pick(x, y);
-      if (f?.surfaceId) {
-        if (filter !== "all") return null;
-        return { kind: "surface", id: f.surfaceId, bodyId: f.bodyId, point: f.point,
-          normal: f.normal, distance: f.distance, screenX: x, screenY: y };
-      }
-      if (f) {
-        return {
-          kind: filter === "body" ? "body" : "face",
-          id: f.topoId || (f.faceId !== undefined ? `${f.bodyId}:f${f.faceId}` : f.bodyId),
-          point: f.point,
-          normal: f.normal,
-          bodyId: f.bodyId,
-          faceId: f.faceId,
-          topoId: f.topoId,
-          faceRef: f.topoId ? { topoId: f.topoId, point: f.point, normal: f.normal } : { point: f.point, normal: f.normal },
-          distance: f.distance,
-          screenX: x,
-          screenY: y,
-        };
-      }
+      if (f) return this.partFacePick(f, x, y, filter);
     }
     if (allow("plane")) {
       const visPlanes = this.planeEntries.filter((p) => p.mesh.visible).map((p) => p.mesh);
@@ -3058,7 +3118,27 @@ export class Viewport {
     }
     this.lastHoverKey = nextKey;
     this.host.onHoverChange?.(hit);
+    this.showHover(hit);
+  }
 
+  hideOtherFace(hit: ViewportPick) {
+    if (hit.kind !== "face" || hit.faceId === undefined) return false;
+    const body = hit.componentId ? this.assemblyLayer.faceTarget(hit.componentId, hit.bodyId)
+      : this.bodyCache.find(b => b.id === hit.bodyId);
+    if (!body || !this.otherFaces.hide(body, hit.faceId)) return false;
+    this.invalidate();
+    return true;
+  }
+
+  /** Hidden faces need a depth-independent highlight in Select Other. */
+  previewOther(hit: ViewportPick | null) {
+    this.clearHover();
+    if (!hit) this.otherFaces.restore();
+    (this.hoverFaceMesh.material as THREE.Material).depthTest = !hit;
+    this.showHover(hit);
+  }
+
+  private showHover(hit: ViewportPick | null) {
     this.hoverFaceMesh.visible = false;
     this.hoverEdge.visible = false;
     this.hoverVertex.visible = false;
@@ -3069,10 +3149,14 @@ export class Viewport {
         this.hoverVertex.geometry.setAttribute("position", new THREE.Float32BufferAttribute([hit.vertex.x, hit.vertex.y, hit.vertex.z], 3));
         this.hoverVertex.visible = true;
       } else if (hit.kind === "edge" && hit.edgeRef) {
-        if (this.isAssemblyMode() && this.lastAsmPick?.worldEdgeSegments && this.lastAsmPick.worldEdgeSegments.length >= 6) {
+        if (this.isAssemblyMode() && hit.componentId) {
+          // Expand topology only on a hover identity change, never on each
+          // raycast over the same large cylinder or spline.
+          const segments = this.assemblyLayer.getEdgeWorldSegments(hit.componentId, hit.topoId, hit.bodyId);
+          const { a, b } = hit.edgeRef;
           this.hoverEdge.geometry.dispose();
           const g = new LineSegmentsGeometry();
-          g.setPositions(this.lastAsmPick.worldEdgeSegments);
+          g.setPositions(segments.length ? segments : [a.x, a.y, a.z, b.x, b.y, b.z]);
           this.hoverEdge.geometry = g;
           this.hoverEdge.visible = true;
         } else {
@@ -3082,8 +3166,9 @@ export class Viewport {
         const sheet = this.bodyCache.find(b => b.surfaceId === hit.id);
         if (sheet) this.setFaceHighlight(this.hoverFaceMesh, sheet.mesh.geometry.getAttribute("position").array as Float32Array);
       } else if (hit.kind === "face") {
-        if (this.isAssemblyMode() && this.lastAsmPick?.worldFacePositions && this.lastAsmPick.worldFacePositions.length >= 9) {
-          this.setFaceHighlight(this.hoverFaceMesh, this.lastAsmPick.worldFacePositions);
+        if (this.isAssemblyMode() && hit.componentId) {
+          const positions = this.assemblyLayer.getFaceWorldPositions(hit.componentId, hit.bodyId, hit.faceId, hit.topoId);
+          if (positions) this.setFaceHighlight(this.hoverFaceMesh, positions);
         } else if (hit.faceId !== undefined) {
           const body = this.bodyCache.find((b) => b.id === hit.bodyId);
           const fg = body?.faceGroups[hit.faceId];
@@ -3208,7 +3293,7 @@ export class Viewport {
         compIds.push(item.componentId ?? item.id);
       } else if (item.kind === "edge" && item.edgeRef) {
         if (this.isAssemblyMode() && item.componentId) {
-          const segs = this.assemblyLayer.getEdgeWorldSegments(item.componentId, item.topoId ?? item.edgeRef.topoId);
+          const segs = this.assemblyLayer.getEdgeWorldSegments(item.componentId, item.topoId ?? item.edgeRef.topoId, item.bodyId);
           if (segs.length >= 6) {
             for (let i = 0; i < segs.length; i++) asmEdgeSegs.push(segs[i]!);
           } else {
@@ -3294,7 +3379,7 @@ export class Viewport {
     return best;
   }
 
-  setHighlightSketchEntities(selectedIds: string[], hoverId: string | null, sk = this.snap?.sketch) {
+  setHighlightSketchEntities(selectedIds: string[], hoverId: string | null, sk = this.snap?.sketch, hoverPoint?: number) {
     this.selectedSketchIds = selectedIds;
     this.hoverSketchId = hoverId;
     if (!sk) {
@@ -3358,6 +3443,9 @@ export class Viewport {
     const centerItems: SelectionItem[] = center ? [{
       kind: "sketchPoint", id: `${center}:0`, entityId: center, pointIndex: 0, sketchId: sk.id,
     }] : [];
+    if (hoverId && hoverPoint !== undefined) {
+      centerItems.push({ kind: "sketchPoint", id:hoverId+":"+hoverPoint, entityId:hoverId, pointIndex:hoverPoint, sketchId:sk.id });
+    }
     buildFor(hoverId ? [hoverId] : [], this.sketchHoverLines, this.sketchHoverPts, centerItems);
     this.invalidate();
   }
@@ -3374,6 +3462,7 @@ export class Viewport {
   }
 
   setSnapshot(snap: SnapshotEx) {
+    this.otherFaces.restore();
     if (this.snap?.docId !== snap.docId) {
       this.viewHistory.length = 0;
       this.pendingNavigation = null;
@@ -3383,6 +3472,7 @@ export class Viewport {
       this.motion.end();
     }
     const prevBodies = this.snap?.docId === snap.docId ? this.snap?.bodies : undefined;
+    const prevAsm = this.snap?.assembly;
     const prevDocType = this.lastDocType;
     const nextDocType = snap.docType || "part";
     this.snap = snap;
@@ -3405,6 +3495,7 @@ export class Viewport {
       const asm = snap.assembly;
       if (asm) {
         this.assemblyLayer.update(asm, !!snap.bodiesOmitted, this.style, theme.hlvFill, clipPlanes);
+        if (asm !== prevAsm) this.refreshDepthBounds();
       }
 
       const compCount = asm?.components?.length ?? 0;
@@ -3441,6 +3532,7 @@ export class Viewport {
 
     if (!skipBodies) {
       this.rebuildBodies(snap);
+      this.refreshDepthBounds();
       this.lastBodyRev = snap.bodyRev ?? null;
       if (this.sectionCfg) this.updateSectionGeometry();
     } else {
@@ -4002,10 +4094,16 @@ export class Viewport {
   private updateSilhouettes() {
     if (!this.silhouetteDirty || this.style === "shaded" || !this.edges.visible) return;
     this.silhouetteDirty = false;
-    const cam = this.camera.position;
+    const parallel = this.camera instanceof THREE.OrthographicCamera;
+    const cam = parallel ? this.parallelEye.set(0,0,1).applyQuaternion(this.quat) : this.camera.position;
     for (const b of this.bodyCache) {
       if (!b.silhouetteLines?.visible || !b.silhouetteAttr) continue;
-      const idx = b.smoothEdges.write(cam, b.silhouetteAttr.array as Float32Array);
+      if (parallel) {
+        // Translation and zoom preserve silhouettes in parallel projection.
+        if (b.silhouetteDirection?.equals(cam)) continue;
+        (b.silhouetteDirection ??= new THREE.Vector3()).copy(cam);
+      } else b.silhouetteDirection = undefined;
+      const idx = b.smoothEdges.write(cam, b.silhouetteAttr.array as Float32Array, parallel);
       b.silhouetteAttr.clearUpdateRanges();
       if (idx > 0) {
         b.silhouetteAttr.addUpdateRange(0, idx);
@@ -4017,7 +4115,7 @@ export class Viewport {
 
   // ---- Section View ----
 
-  getModelBoundsCenter(): Vec3 | null {
+  private modelBounds(): THREE.Box3 | null {
     const box = new THREE.Box3();
     let any = false;
     if (this.isAssemblyMode()) {
@@ -4031,7 +4129,18 @@ export class Viewport {
         }
       }
     }
-    if (!any || box.isEmpty()) return null;
+    return any && !box.isEmpty() ? box : null;
+  }
+
+  private refreshDepthBounds() {
+    this.depthBounds.makeEmpty();
+    this.modelBounds()?.getBoundingSphere(this.depthBounds);
+    if (this.camera instanceof THREE.OrthographicCamera) this.lastCamDist = NaN;
+  }
+
+  getModelBoundsCenter(): Vec3 | null {
+    const box = this.modelBounds();
+    if (!box) return null;
     const c = box.getCenter(new THREE.Vector3());
     return { x: c.x, y: c.y, z: c.z };
   }
@@ -5061,10 +5170,9 @@ export class Viewport {
       maxD = Math.max(maxD, Math.abs(local.z));
     }
 
-    const fovV = THREE.MathUtils.degToRad(this.camera.fov);
-    const tanV = Math.tan(fovV / 2);
-    const tanH = tanV * Math.max(0.25, this.camera.aspect);
-    const dist = clamp(Math.max(maxH / tanV, maxW / tanH) * 1.28 + maxD, 35, 8000);
+    const tanH = halfAngleTan * Math.max(0.25, this.cameraAspect());
+    const extra = this.camera instanceof THREE.PerspectiveCamera ? maxD : 0;
+    const dist = clamp(Math.max(maxH / halfAngleTan, maxW / tanH) * 1.28 + extra, 35, 8000);
 
     if (animate) {
       this.pushViewHistory();
@@ -5401,10 +5509,15 @@ export class Viewport {
 
   // ---- Camera Matrix, Resize & Render ----
 
+  private cameraAspect() {
+    return this.cssW > 0 && this.cssH > 0 ? this.cssW / this.cssH : 1;
+  }
+
   private updateCamera() {
+    const aspect = this.camera instanceof THREE.PerspectiveCamera ? this.camera.aspect : this.cameraAspect();
     if (
       this.distance === this.lastCamDist &&
-      this.camera.aspect === this.lastCamAspect &&
+      aspect === this.lastCamAspect &&
       this.target.x === this.lastCamTarget.x &&
       this.target.y === this.lastCamTarget.y &&
       this.target.z === this.lastCamTarget.z &&
@@ -5417,7 +5530,7 @@ export class Viewport {
     }
     this.silhouetteDirty = true;
     this.lastCamDist = this.distance;
-    this.lastCamAspect = this.camera.aspect;
+    this.lastCamAspect = aspect;
     this.lastCamTarget.copy(this.target);
     this.lastCamQuat.copy(this.quat);
 
@@ -5425,9 +5538,24 @@ export class Viewport {
     const up = this.camUpScratch.set(0, 1, 0).applyQuaternion(this.quat);
     this.camera.quaternion.copy(this.quat);
     this.camera.up.copy(up);
-    this.camera.position.copy(this.target).addScaledVector(fwd, -this.distance);
-    this.camera.near = Math.max(0.1, this.distance * 0.002);
-    this.camera.far = Math.max(20000, this.distance * 40);
+    if (this.camera instanceof THREE.OrthographicCamera) {
+      const halfH = this.distance * halfAngleTan;
+      this.camera.left = -halfH * aspect;
+      this.camera.right = halfH * aspect;
+      this.camera.bottom = -halfH;
+      this.camera.top = halfH;
+      // Leave the eye outside the part even when zoomed in more than
+      // its depth. A close zoom must not silently section a deep body.
+      const extent = this.depthBounds.radius + this.depthBounds.center.distanceTo(this.target);
+      const eye = Math.max(500, this.distance, extent + 10);
+      this.camera.near = 0.1;
+      this.camera.far = 2 * eye;
+      this.camera.position.copy(this.target).addScaledVector(fwd, -eye);
+    } else {
+      this.camera.position.copy(this.target).addScaledVector(fwd, -this.distance);
+      this.camera.near = Math.max(0.1, this.distance * 0.002);
+      this.camera.far = Math.max(20000, this.distance * 40);
+    }
     this.camera.updateMatrixWorld();
     this.camera.updateProjectionMatrix();
 
@@ -5448,9 +5576,9 @@ export class Viewport {
     this.triadDirty = true;
     this.syncDrawingBuffer(adaptiveNavigationEnabled() && (this.motion.moving || !!this.anim));
     this.resolution.set(w, h);
-    this.camera.aspect = w / h;
+    if (this.camera instanceof THREE.PerspectiveCamera) this.camera.aspect = w / h;
     this.lastCamAspect = NaN;
-    this.camera.updateProjectionMatrix();
+    this.updateCamera();
     this.invalidate();
   }
 
@@ -5528,9 +5656,12 @@ export class Viewport {
     // Report the frame submitted to WebGL, not the last snapshot requested.
     if (this.snap && !this.renderer.getContext().isContextLost()) {
       const info = this.canvas.dataset;
+      const projection = this.camera instanceof THREE.OrthographicCamera ? "orthographic" : "perspective";
       const rev = String(this.snap.revision);
-      if (info.revision !== rev || info.doc !== this.snap.docId || info.renderer !== "webgl2") {
+      if (info.revision !== rev || info.doc !== this.snap.docId || info.renderer !== "webgl2" || info.projection !== projection) {
+        info.projection = projection;
         this.navigationStats.reset();
+        this.completedGesture = undefined;
         delete info.navigation;
         info.renderer = "webgl2";
         info.doc = this.snap.docId;
@@ -5848,15 +5979,6 @@ function computeFallbackClosedLoopTris(sk: SketchView): number[] {
     }
   }
   return out;
-}
-
-function segClosest2D(p: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }) {
-  const dx = b.x - a.x, dy = b.y - a.y;
-  const len = dx * dx + dy * dy;
-  if (len < 1e-9) return { d: Math.hypot(p.x - a.x, p.y - a.y), t: 0, cx: a.x, cy: a.y };
-  const t = clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len, 0, 1);
-  const cx = a.x + t * dx, cy = a.y + t * dy;
-  return { d: Math.hypot(p.x - cx, p.y - cy), t, cx, cy };
 }
 
 function pointInRect2D(p: { x: number; y: number }, r: { minX: number; minY: number; maxX: number; maxY: number }): boolean {

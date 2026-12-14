@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -15,19 +16,19 @@ import (
 
 // AssemblyView is the complete viewport & tree payload for an assembly tab.
 type AssemblyView struct {
-	Leaves          []ComponentView        `json:"leaves,omitempty"`
-	Components      []ComponentView        `json:"components"`
-	Mates           []MateView             `json:"mates"`
-	Patterns        []cad.ComponentPattern `json:"patterns"`
+	Leaves     []ComponentView        `json:"leaves,omitempty"`
+	Components []ComponentView        `json:"components"`
+	Mates      []MateView             `json:"mates"`
+	Patterns   []cad.ComponentPattern `json:"patterns"`
 	// port-assembly-ext
-	Features        []cad.AssemblyFeature  `json:"features"`
-	ExplodedViews   []cad.ExplodedView     `json:"explodedViews"`
-	ActiveExplodeID string                 `json:"activeExplodeId"`
-	ExplodeFactor   float64                `json:"explodeFactor"`
-	SolverStatus    string                 `json:"solverStatus"` // "fully_defined"|"under_defined"|"over_defined"|"unsatisfied"
-	TotalDOF        int                    `json:"totalDof"`
-	SolverMessage   string                 `json:"solverMessage"`
-	Interference    *InterferenceView      `json:"interference,omitempty"`
+	Features        []cad.AssemblyFeature `json:"features"`
+	ExplodedViews   []cad.ExplodedView    `json:"explodedViews"`
+	ActiveExplodeID string                `json:"activeExplodeId"`
+	ExplodeFactor   float64               `json:"explodeFactor"`
+	SolverStatus    string                `json:"solverStatus"` // "fully_defined"|"under_defined"|"over_defined"|"unsatisfied"
+	TotalDOF        int                   `json:"totalDof"`
+	SolverMessage   string                `json:"solverMessage"`
+	Interference    *InterferenceView     `json:"interference,omitempty"`
 }
 
 // ComponentView represents one real or pattern-expanded component instance in the viewport & tree.
@@ -62,13 +63,16 @@ type ComponentView struct {
 	PatternID          string                    `json:"patternId,omitempty"`
 	PatternSourceID    string                    `json:"patternSourceId,omitempty"`
 	// port-assembly-ext
-	Mirrored           bool                      `json:"mirrored,omitempty"`
-	ToolboxSpec        *cad.ToolboxSpec          `json:"toolboxSpec,omitempty"`
-	DofStatus          string                    `json:"dofStatus"` // "fixed"|"fully_defined"|"under_defined"|"over_defined"|"unsatisfied"
-	DofPrefix          string                    `json:"dofPrefix"` // "(f)"|""|"(-)"|"(+)"|"(!)"
-	RemainingDOF       int                       `json:"remainingDof"`
-	Bodies             []BodyView                `json:"bodies"`
-	Volume             float64                   `json:"volume"`
+	Mirrored     bool             `json:"mirrored,omitempty"`
+	ToolboxSpec  *cad.ToolboxSpec `json:"toolboxSpec,omitempty"`
+	DofStatus    string           `json:"dofStatus"` // "fixed"|"fully_defined"|"under_defined"|"over_defined"|"unsatisfied"
+	DofPrefix    string           `json:"dofPrefix"` // "(f)"|""|"(-)"|"(+)"|"(!)"
+	RemainingDOF int              `json:"remainingDof"`
+	// GeometryOf names a component in this same snapshot with identical
+	// local bodies. Appearance, transform and references stay per instance.
+	GeometryOf string     `json:"geometryOf,omitempty"`
+	Bodies     []BodyView `json:"bodies"`
+	Volume     float64    `json:"volume"`
 }
 
 // MateView describes one assembly mate constraint and its solved state.
@@ -100,8 +104,8 @@ type MateView struct {
 	SlotMode       string  `json:"slotMode,omitempty"`
 	UseAngleLimits bool    `json:"useAngleLimits,omitempty"`
 	Suppressed     bool    `json:"suppressed"`
-	Status       string            `json:"status"` // "satisfied"|"redundant"|"unsatisfied"|"suppressed"
-	Error        string            `json:"error,omitempty"`
+	Status         string  `json:"status"` // "satisfied"|"redundant"|"unsatisfied"|"suppressed"
+	Error          string  `json:"error,omitempty"`
 }
 
 // InterferencePairView describes one interfering or coincident pair with optional overlap geometry.
@@ -1704,6 +1708,26 @@ func (s *Solid) assemblySnapshotLocked(t *docTab, omitBodies bool) Snapshot {
 	return s.buildAssemblySnapshotWithOverrides(t, t.asmDoc, t.asmBuild.Solve, omitBodies)
 }
 
+// Share only immutable tessellations already shared by the kernel. A part
+// name or source ID cannot distinguish configurations or assembly cuts.
+type snapshotGeometry map[*cad.Tessellation]geometryOwner
+
+type geometryOwner struct {
+	id   string
+	tess []*cad.Tessellation
+}
+
+func (sources snapshotGeometry) source(id string, tess []*cad.Tessellation) string {
+	if len(tess) == 0 || tess[0] == nil {
+		return ""
+	}
+	if prev, ok := sources[tess[0]]; ok && slices.Equal(prev.tess, tess) {
+		return prev.id
+	}
+	sources[tess[0]] = geometryOwner{id, tess}
+	return ""
+}
+
 func (s *Solid) buildAssemblySnapshotWithOverrides(
 	t *docTab,
 	doc *cad.AssemblyDoc,
@@ -1755,6 +1779,7 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 	}
 	compViews := make([]ComponentView, 0, len(t.asmBuild.Roots))
 	var leaves []ComponentView
+	sources := make(snapshotGeometry)
 	for _, rc := range instances {
 		if rc == nil || rc.Comp == nil {
 			continue
@@ -1788,8 +1813,12 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 		}
 
 		bodies := []BodyView{}
+		geometryOf := ""
 		if !omitBodies && !comp.Suppressed {
-			bodies = tessellationsToBodyViews(rc.LocalTess)
+			geometryOf = sources.source(comp.ID, rc.LocalTess)
+			if geometryOf == "" {
+				bodies = tessellationsToBodyViews(rc.LocalTess)
+			}
 			opacity := 1.0
 			if comp.Transparent {
 				opacity = 0.35
@@ -1843,13 +1872,14 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 			PatternID:          comp.PatternID,
 			PatternSourceID:    rc.SourceID,
 			// port-assembly-ext
-			Mirrored:           comp.Mirrored,
-			ToolboxSpec:        tbSpec,
-			DofStatus:          dofInfo.Status,
-			DofPrefix:          dofInfo.Prefix,
-			RemainingDOF:       dofInfo.RemainingDOF,
-			Bodies:             bodies,
-			Volume:             rc.Volume,
+			Mirrored:     comp.Mirrored,
+			ToolboxSpec:  tbSpec,
+			DofStatus:    dofInfo.Status,
+			DofPrefix:    dofInfo.Prefix,
+			RemainingDOF: dofInfo.RemainingDOF,
+			GeometryOf:   geometryOf,
+			Bodies:       bodies,
+			Volume:       rc.Volume,
 		}
 		if rc.OwnerID != "" {
 			view.SubPath = strings.TrimPrefix(comp.ID, rc.OwnerID+"/")
@@ -1995,10 +2025,10 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 		RedoLabel:      redoLabel,
 		Platform:       platformName(),
 		Assembly: &AssemblyView{
-			Components:      compViews,
-			Leaves:          leaves,
-			Mates:           mateViews,
-			Patterns:        patterns,
+			Components: compViews,
+			Leaves:     leaves,
+			Mates:      mateViews,
+			Patterns:   patterns,
 			// port-assembly-ext
 			Features:        asmFeatures,
 			ExplodedViews:   expViews,

@@ -62,3 +62,27 @@ test("navigation metrics ignore isolated movement and reset at revision boundari
   expect(stats.finish()?.intervals).toBe(180);
   expect(stats.finish()).toBeUndefined();
 });
+
+test("parallel silhouettes depend on viewing direction alone", () => {
+  const vertices = [new Vector3(1,0,2000), new Vector3(4,0,2000)];
+  const normals = [new Vector3(0,0,1),new Vector3(0,.2,1).normalize()];
+  const silhouette = new Silhouette([0,1,0,1],vertices,normals);
+  const out = new Float32Array(6);
+  expect(silhouette.write(new Vector3(0,-1,.1),out,true)).toBe(6);
+  expect([...out]).toEqual([1,0,2000,4,0,2000]);
+  expect(silhouette.write(new Vector3(0,1,.1),out,true)).toBe(0);
+});
+
+test("navigation metrics identify the gesture and keep CPU submission timing separate", () => {
+  const stats = new NavigationStats();
+  for (let i = 0; i < 36; i++) stats.record(i*20,1200,800,"pan",i<34?2:8);
+  const pan = stats.finish()!;
+  expect(pan.intervals).toBe(35);
+  expect(pan.gesture).toBe("pan");
+  expect(pan.p95Ms).toBe(20);
+  expect(pan.submitP95Ms).toBe(8);
+  for (let i = 0; i < 10; i++) stats.record(i*10,1200,800,i<5?"orbit":"roll",1);
+  expect(stats.finish()?.gesture).toBe("mixed");
+  for (let i = 0; i < 10; i++) stats.record(i*10,1200,800,"zoom",1);
+  expect(stats.finish()?.gesture).toBe("zoom");
+});
