@@ -268,8 +268,6 @@ func (a *mcpAdapter) registerTools() {
 				"profile":          objT,
 				"depth":            numT,
 				"radius":           numT,
-				"filletType":       map[string]any{"enum": []string{"constant", "variable", "full_round"}},
-				"radiusStations":   map[string]any{"type": "array", "minItems": 2, "maxItems": 16, "items": map[string]any{"type": "number", "exclusiveMinimum": 0}},
 				"distance":         numT,
 				"thickness":        numT,
 				"edgeTopoIds":      strArr,
