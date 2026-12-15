@@ -4,6 +4,7 @@
 #include "operations.hpp"
 
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Check.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -24,6 +25,7 @@
 #include <BRep_Builder.hxx>
 #include <GC_MakeArcOfCircle.hxx>
 #include <Geom_TrimmedCurve.hxx>
+#include <ShapeAnalysis_FreeBounds.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
@@ -116,6 +118,53 @@ void checkOpen(const TopoDS_Shape &s) {
     check(!TopExp_Explorer(s, TopAbs_SOLID).More(), "曲面被意外封闭");
     check(BRepCheck_Analyzer(s, Standard_True).IsValid(), "开放片体拓扑无效");
 }
+size_t count(const TopoDS_Shape &shape, TopAbs_ShapeEnum kind) {
+    size_t n = 0;
+    for (TopExp_Explorer it(shape, kind); it.More(); it.Next()) ++n;
+    return n;
+}
+
+TopoDS_Shape knit(const std::vector<double> &p, size_t end, size_t inputs, size_t boundaryLoops) {
+    check(inputs >= 2 && inputs <= 16 && boundaryLoops > 0, "精确缝合片体数或开放边界无效");
+    BRepBuilderAPI_Sewing sewer(1e-6);
+    sewer.SetNonManifoldMode(Standard_False);
+    sewer.SetMaxTolerance(1e-6);
+    size_t index = 4, faces = 0;
+    double area = 0;
+    for (size_t i = 0; i < inputs; ++i) {
+        check(index < end, "精确缝合源片体缺失");
+        const auto raw = p[index++];
+        check(raw == std::trunc(raw) && raw >= 4 && raw <= static_cast<double>(end-index),
+              "精确缝合源片体参数越界");
+        const size_t size = static_cast<size_t>(raw);
+        check((p[index] == 1 || p[index] == 2 || p[index] == 3) && p[index+3] == 0,
+              "精确缝合源需要未裁剪的解析片体");
+        const auto shape = openSurface({}, std::vector<double>(p.begin()+index, p.begin()+index+size));
+        index += size;
+        faces += count(shape, TopAbs_FACE);
+        check(faces <= 512, "精确缝合最多允许 512 个解析面");
+        area += sheetArea(shape);
+        sewer.Add(shape);
+    }
+    check(index == end, "精确缝合参数有多余数据");
+    sewer.Perform();
+    const auto result = sewer.SewedShape();
+    check(!result.IsNull() && result.ShapeType() == TopAbs_SHELL &&
+          sewer.NbMultipleEdges() == 0 && sewer.NbDegeneratedShapes() == 0,
+          "缝合未得到单个开放片体，或存在多重边、退化边");
+    check(sewer.NbFreeEdges() > 0, "缝合变成了闭合壳；此操作不会自动生成实体");
+    checkOpen(result);
+    ShapeAnalysis_FreeBounds boundary(result, Standard_True, Standard_True, Standard_True);
+    check(!TopExp_Explorer(boundary.GetOpenWires(), TopAbs_WIRE).More() &&
+          count(boundary.GetClosedWires(), TopAbs_WIRE) == boundaryLoops,
+          "精确缝合的自由边界与模型不一致");
+    check(count(result, TopAbs_FACE) == faces &&
+          std::abs(sheetArea(result)-area) <= std::max(1e-7, area*1e-6),
+          "精确缝合改变了源片体面积或面数");
+    BRepAlgoAPI_Check selfCheck(result, Standard_False, Standard_True);
+    check(!selfCheck.HasErrors() && selfCheck.IsValid(), "精确缝合检测到片体自相交");
+    return result;
+}
 } // namespace
 
 TopoDS_Shape ruledSolid(const std::vector<double> &p) {
@@ -140,20 +189,26 @@ TopoDS_Shape openSurface(const TopoDS_Shape &imported, const std::vector<double>
         check(p[i]==std::trunc(p[i]) && p[i]>=0 && p[i]<=4096, "曲面数量字段无效");
     const size_t rows=static_cast<size_t>(p[1]), cols=static_cast<size_t>(p[2]);
     const size_t cuts=static_cast<size_t>(p[3]);
-    check(cuts<=64 && 4+10*rows*cols+6*cuts==p.size(), "曲面参数长度无效");
+    check(cuts<=64 && 4+6*cuts<=p.size(), "曲面裁剪参数长度无效");
+    const size_t end = p.size()-6*cuts;
     TopoDS_Shape result;
-    if (p[0]==0) {
-        check(!imported.IsNull() && rows==0 && cols==0 && cuts>0, "未找到导入曲面");
+    if (p[0]==4) {
+        result=knit(p,end,rows,cols);
+    } else if (p[0]==3) {
+        check(rows==1 && cols>=2 && cols<=1024 && end==4+10*cols, "精确填充截面参数无效");
+        result=cap(p.data()+4,cols);
+    } else if (p[0]==0) {
+        check(!imported.IsNull() && rows==0 && cols==0 && cuts>0 && end==4, "未找到导入曲面");
         result=imported;
     } else {
         check(((p[0]==1 && rows==2) || (p[0]==2 && rows>=2 && rows<=16)) &&
-              cols>0 && (rows-1)*cols<=4096, "曲面截面数量无效");
+              cols>0 && (rows-1)*cols<=4096 && end==4+10*rows*cols, "曲面截面数量或参数长度无效");
         result=buildSurface(p.data()+4,rows,cols,p[0]==1);
     }
     checkOpen(result);
     double priorArea = cuts ? sheetArea(result) : 0;
     for (size_t i=0;i<cuts;++i) {
-        const double *v=p.data()+4+10*rows*cols+6*i;
+        const double *v=p.data()+end+6*i;
         const gp_Pnt origin=point(v);
         const gp_Vec normal(v[3],v[4],v[5]);
         check(std::abs(normal.Magnitude()-1)<1e-7, "剪裁基准面法线无效");

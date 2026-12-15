@@ -192,8 +192,15 @@ func (d *Document) evaluateSurface(f *Feature, res *BuildResult) (*Mesh, Surface
 	}
 	var mesh *Mesh
 	var err error
-	if f.Kind.advancedSurface() {
-		info.ApproxInput = true
+	if f.Kind == FeatSurfaceFill {
+		section, e := makeSurfaceSection(d.Sketch(f.SketchID))
+		if e != nil {
+			return nil, info, e
+		}
+		info.ApproxInput = section.approx
+		mesh, err = fillSurface(f.ID, section)
+	} else if f.Kind.advancedSurface() {
+		info.ApproxInput = f.Kind != FeatSurfaceKnit || !d.exactKnitSources(f, res)
 		mesh, err = d.advancedSurfaceMesh(f, res)
 	} else if f.Kind == FeatSurfaceTrim {
 		src := res.Surface(f.SourceFeature)

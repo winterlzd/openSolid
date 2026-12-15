@@ -80,7 +80,15 @@ try {
   await page.locator("[data-knit]").first().check();
   const knit = await commit("surfaceKnit");
   assert.equal(knit.params.surfaceIds.length,2);
-  assert.equal((await rpc("State")).surfaces.length,1);
+  const knittedState = await rpc("State");
+  assert.equal(knittedState.surfaces.length,1);
+  if (process.env.OPEN_SOLID_OCCT_WORKER) {
+    assert.equal(knittedState.kernel?.source,"occt",knittedState.kernel?.reason);
+    assert.equal(knittedState.kernel.metrics.solids,0);
+    assert.equal(knittedState.kernel.metrics.shells,1);
+    assert.equal(knittedState.kernel.metrics.surfaceFaces,2);
+    assert.ok(Math.abs(knittedState.kernel.metrics.surfaceArea-32)<1e-7);
+  }
   await page.locator('[data-key="feature:'+knit.id+'"]').first().dispatchEvent("dblclick");
   await page.locator("#pm-ok").waitFor();
   assert.equal(await page.locator("[data-knit]:checked").count(),2);

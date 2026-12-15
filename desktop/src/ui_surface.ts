@@ -154,13 +154,13 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
       + (d.both ? group("方向 2",field("depth2","深度",d.depth2 ?? 10)) : "");
   } else if (d.kind === "surfaceFill") {
     area.innerHTML = group("平面轮廓",`<div class="pm-row"><select id="sf-sketch" aria-label="闭合草图">${sketchOptions(d.sketchId)}</select></div>
-      <p class="pm-note">选择一个闭合轮廓以填充平面区域。结果为网格曲面。</p>`);
+      <p class="pm-note">选择一个闭合轮廓以填充平面区域。直线、圆弧或圆组成的解析轮廓可精确导出。</p>`);
   } else if (d.kind === "surfaceKnit") {
     const ids = d.surfaceIds ?? [];
     const sources = [...knitSources(snap,d)];
     area.innerHTML = group(`要缝合的曲面（${ids.length}/16）`,sources.map(([id,name],i) =>
       `<label class="pm-check"><input type="checkbox" data-knit="${i}" ${ids.includes(id)?"checked":ids.length>=16?"disabled":""}/>${escapeHTML(name)}</label>`
-    ).join("") + `<p class="pm-note">选择 2–16 个共享完整边的相邻曲面。缝合会消耗选中的曲面，结果仍为网格曲面。</p>`);
+    ).join("") + `<p class="pm-note">选择 2–16 个共享完整边的相邻曲面。缝合只生成开放片体；解析填充、拉伸或直纹放样片体可精确导出。</p>`);
     area.querySelectorAll<HTMLInputElement>("[data-knit]").forEach((el,i) => {
       const id = sources[i]![0];
       el.addEventListener("change", () => h.update({surfaceIds:el.checked ? [...ids,id] : ids.filter(s=>s!==id)}));

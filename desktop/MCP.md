@@ -336,7 +336,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 - `$op1` 表示当前批次第 1 步返回的 ID，按原始步骤从 1 编号。可用于特征的 `surfaceIds`、`sourceFeature`、`sketchId`、`secondSketchId`、`profileSketchIds`、`guideSketchIds`、`pathSketchId`、`pathCurveId`，以及 `manage_feature` 的 `featureId` 和 `beforeId`。只允许引用已成功且有返回 ID 的先前步骤；`rollbackOnError:false` 也不重新编号。默认整批失败回滚。
 - 试算的 `inspection` 省略临时 ID，活动曲面默认最多 16 项，上限 128。纯曲面文档的 `check.scope` 为 `surfaceBoundaries`，`valid` 反映边界检查，`watertight:false` 表示片体开放。混合文档的 `check` 检查实体，另读 `summary.surfaceArea` 和 `surfaceCount`。提交时保留原操作，用返回的 `commitGuard` 字段并移除 `dryRun` 和 `inspect`。提交后用 `inspect {"what":"surfaces"}` 取得持久 ID。
-- `build_part` 顶层设 `requireExact:true` 可对 [fillet](testdata/advanced/fillet.json)、[shell](testdata/advanced/shell.json)、[loft](testdata/advanced/loft.json) 和 [sweep-linear](testdata/advanced/sweep-linear.json) 样件要求 OCCT 重建。精确变量圆角限单个实体、相互垂直的两平面之间凸直边；多厚度抽壳限单个全平面实体；法向或零曲率放样限两个不同高度的同轴单圆截面且无引导线。无扭转扫描限垂直于单个无孔闭合解析截面的一条 2D 直线。体积依次为 23949.9126、9024、4696.2390 和 1120 mm³。扭转变截面扫描和四种新曲面仍限网格，不能用 `strict:true` 的几何检查代替精确重建。保存使用 v19。示例均为 mm，[样件和校验值](README.md#高级实体和曲面样件) 可供回读比对。
+- `build_part` 顶层设 `requireExact:true` 可对 [fillet](testdata/advanced/fillet.json)、[shell](testdata/advanced/shell.json)、[loft](testdata/advanced/loft.json)、[sweep-linear](testdata/advanced/sweep-linear.json) 和 [knit-analytic](testdata/advanced/knit-analytic.json) 样件要求 OCCT 重建。精确变量圆角限单个实体、相互垂直的两平面之间凸直边；多厚度抽壳限单个全平面实体；法向或零曲率放样限两个不同高度的同轴单圆截面且无引导线。无扭转扫描限垂直于单个无孔闭合解析截面的一条 2D 直线。前四个样件体积依次为 23949.9126、9024、4696.2390 和 1120 mm³；折角缝合是开放片体，面积 500 mm²、体积 0，不参与质量计算。原 [knit](testdata/advanced/knit.json) 的 G2 混接、边界曲面及扭转变截面扫描仍限网格，不能用 `strict:true` 的几何检查代替精确重建。保存使用 v19。示例均为 mm，[样件和校验值](README.md#高级实体和曲面样件) 可供回读比对。
 
 | 特征 | 参数和边界 |
 | --- | --- |
@@ -347,7 +347,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `surfaceBoundary` | `profiles` 或 `profileSketchIds`，四个各含一条开放曲线的截面围成闭环，按周向排列。 |
 | `surfaceFill` | `profile` 或 `sketchId`，一个无孔平面闭环。 |
 | `surfaceBlend` | `profiles` 或 `profileSketchIds`，两个平行截面，开闭一致。`continuity` 为 G0、G1 或默认 G2。相切与零曲率条件以截面法向直拉延伸为参照。 |
-| `surfaceKnit` | `surfaceIds` 指向 2–16 个相邻活动片体。边界采样点和边段须匹配，结果仅限单张连通开放片体。 |
+| `surfaceKnit` | `surfaceIds` 指向 2–16 个相邻活动片体。边界采样点和边段须匹配，结果仅限单张连通开放片体。精确输入为未裁剪的解析平面填充、拉伸或直纹放样片体；不把缝合视为成实体。 |
 
 #### 开放曲面
 

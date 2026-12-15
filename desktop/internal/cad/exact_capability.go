@@ -92,10 +92,14 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 		return ExactSupportExact,
 			"拉伸、旋转、切除和孔的圆周阵列支持 OCCT 精确导出；修饰阵列仅支持网格",
 			"Circular pattern of extrudes, revolutions and holes supports OCCT exact export"
-	case FeatSurfaceBoundary, FeatSurfaceFill, FeatSurfaceBlend, FeatSurfaceKnit:
+	case FeatSurfaceBoundary, FeatSurfaceBlend:
 		return ExactSupportMeshOnly,
-			"边界、填充、混接与缝合曲面当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Boundary, filled, blended and knitted sheets are currently mesh-only"
+			"边界与混接曲面当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Boundary and blended sheets are currently mesh-only"
+	case FeatSurfaceFill, FeatSurfaceKnit:
+		return ExactSupportMeshOnly,
+			"精确填充与缝合需要可识别的解析片体输入",
+			"Exact filling and knitting require identifiable analytic sheet inputs"
 	case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim:
 		return ExactSupportExact,
 			"解析截面开放曲面支持 OCCT 精确导出（装配体仅导出封闭实体）",
@@ -358,6 +362,17 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 				break
 			}
 		}
+	case FeatSurfaceFill, FeatSurfaceKnit:
+		if build != nil {
+			if info := build.Surface(f.ID); info != nil && !info.ApproxInput {
+				tier = ExactSupportExact
+				if f.Kind == FeatSurfaceFill {
+					zh, en = "支持 OCCT 精确解析闭环平面填充", "Supports exact OCCT filling of a closed planar analytic wire"
+				} else {
+					zh, en = "支持 OCCT 精确缝合解析开放片体（不生成实体）", "Supports exact OCCT knitting of analytic open sheets (no solid)"
+				}
+			}
+		}
 	case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim:
 		if build != nil {
 			if info := build.Surface(f.ID); info != nil && info.ApproxInput {
@@ -554,6 +569,9 @@ func populateReadinessMessages(s *ExactReadinessSummary, isAssembly, hasModel, h
 		if isAssembly {
 			s.Warning = fmt.Sprintf("当前装配体包含仅网格特征：%s。OCCT 精确 STEP 导出不支持上述特征且不会静默忽略，请改用网格 STEP (AP214)/STL，或先压缩相关特征。", joined)
 			s.WarningEN = fmt.Sprintf("Assembly contains mesh-only feature(s): %s. OCCT exact STEP export does not support these features and will not silently omit them; use mesh STEP (AP214)/STL or suppress them.", joinedEN)
+		} else if s.HasOpenSurface {
+			s.Warning = fmt.Sprintf("当前零件包含仅网格特征：%s。网格 STEP/STL 不能保留开放片体；请压缩或替换不支持的特征，再导出精确 STEP/IGES。", joined)
+			s.WarningEN = fmt.Sprintf("Part contains mesh-only feature(s): %s. Mesh STEP/STL does not preserve open sheets; suppress or replace the unsupported features before exact STEP/IGES export.", joinedEN)
 		} else {
 			s.Warning = fmt.Sprintf("当前零件包含仅网格特征：%s。OCCT 精确 STEP/IGES 导出不支持上述特征，请改用网格 STEP (AP214)/STL，或压缩/替换相关特征。", joined)
 			s.WarningEN = fmt.Sprintf("Part contains mesh-only feature(s): %s. OCCT exact STEP/IGES export does not support these features; use mesh STEP (AP214)/STL or suppress/replace them.", joinedEN)

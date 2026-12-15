@@ -29,7 +29,7 @@ go run ./cmd/opensolid-cli inspect testdata/advanced/loft.osd --exact --json
 go test -count=1 -run 'Test(ExactStraightSweep|AnalyticStationFillet|AnalyticHollowBlock|MultiShell|ControlledCircularLoft|StrictAdvancedMCPExamples)' . ./internal/exchange
 ```
 
-[外壳服务测试](../desktop/service_detail_test.go)验证严格编辑、撤销重做、保存重开和 STEP / IGES 导回；[放样交换测试](../desktop/internal/exchange/loft_interop_test.go)还覆盖倾斜反向截面和放样切除。变截面扭转扫描和混接缝合样件仍应在严格模式下拒绝，不得将网格替作精确结果。另有 [无扭转直线扫描正例](../desktop/testdata/advanced/sweep-linear.json)：4×4 mm 方截面沿 30 mm 直线渐变为 8×8 mm，按比例积分是 16×30×(1+2+4)/3＝**1120 mm³**；实体保留六个真平面，末端倍率改 3 后为 **2080 mm³**。上述五件原始样件未改动。
+[外壳服务测试](../desktop/service_detail_test.go)验证严格编辑、撤销重做、保存重开和 STEP / IGES 导回；[放样交换测试](../desktop/internal/exchange/loft_interop_test.go)还覆盖倾斜反向截面和放样切除。变截面扭转扫描和混接缝合样件仍应在严格模式下拒绝，不得将网格替作精确结果。另有 [无扭转直线扫描正例](../desktop/testdata/advanced/sweep-linear.json)：4×4 mm 方截面沿 30 mm 直线渐变为 8×8 mm，按比例积分是 16×30×(1+2+4)/3＝**1120 mm³**；实体保留六个真平面，末端倍率改 3 后为 **2080 mm³**。上述五件原始样件未改动。另加[解析片体缝合正例](../desktop/testdata/advanced/knit-analytic.osd)：20×10 和 20×15 mm 的平面共用一条 20 mm 边，合为面积 **500 mm²** 的单个开放壳。STEP / IGES 回读均为 2 面、7 边、1 壳、0 实体。CLI `check --strict-exact --json` 用 `scope: "surfaceBoundaries"` 与 `watertight: false` 区分开放片体与封闭实体。原来的混接正例不能以网格替代精确输出。
 
 ## 哪些差距最影响工作
 

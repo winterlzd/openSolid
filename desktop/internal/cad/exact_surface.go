@@ -9,7 +9,8 @@ const exactSurface int32 = 11
 
 // Desktop extension of OSG1. Each emitted feature represents one surviving
 // open shell. Operation 0 starts from the imported sheets, 1 is an extrusion,
-// 2 a ruled loft. Curves are tagged lines or three-point arcs in model space.
+// 2 a ruled loft, 3 a planar fill, and 4 an open knit of analytic sheets.
+// Curves are tagged lines or three-point arcs in model space.
 // Clip origins and normals refer to the stage where each trim was evaluated.
 func (d *Document) surfaceStep(b *BuildResult, id string) (ExactStep, error) {
 	step := ExactStep{ID: stepID(id), Kind: exactSurface}
@@ -21,6 +22,9 @@ func (d *Document) surfaceStep(b *BuildResult, id string) (ExactStep, error) {
 			return step, fmt.Errorf("找不到源曲面")
 		}
 		if info.ApproxInput {
+			if f.Kind == FeatSurfaceKnit {
+				return step, fmt.Errorf("精确缝合只接受从解析草图生成的平面填充、拉伸或直纹放样片体")
+			}
 			return step, fmt.Errorf("此截面包含离散近似曲线，精确曲面交换仅支持直线、圆和圆弧")
 		}
 		if f.Kind != FeatSurfaceTrim {
@@ -36,15 +40,31 @@ func (d *Document) surfaceStep(b *BuildResult, id string) (ExactStep, error) {
 	appendVec := func(p Vec3) { data = append(data, p.X, p.Y, p.Z) }
 	if id != "import" {
 		f := d.Feature(id)
-		loft, err := d.surfaceSections(f)
-		if err != nil {
-			return step, err
+		var err error
+		switch f.Kind {
+		case FeatSurfaceFill:
+			section, e := makeSurfaceSection(d.Sketch(f.SketchID))
+			if e != nil {
+				return step, e
+			}
+			if section.approx || !section.closed {
+				return step, fmt.Errorf("精确平面填充需要单个解析闭合轮廓")
+			}
+			filled := &surfaceLoft{sections: []surfaceSection{section}, breaks: section.knots, closed: true}
+			data, err = filled.exactSections(3, float64(len(cuts)))
+		case FeatSurfaceKnit:
+			data, err = d.exactKnit(f, b, len(cuts))
+		default:
+			loft, e := d.surfaceSections(f)
+			if e != nil {
+				return step, e
+			}
+			op := 2.
+			if f.Kind == FeatSurfaceExtrude {
+				op = 1
+			}
+			data, err = loft.exactSections(op, float64(len(cuts)))
 		}
-		op := 2.
-		if f.Kind == FeatSurfaceExtrude {
-			op = 1
-		}
-		data, err = loft.exactSections(op, float64(len(cuts)))
 		if err != nil {
 			return step, err
 		}

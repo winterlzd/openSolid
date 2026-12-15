@@ -50,8 +50,6 @@ func (f *Feature) validateAdvancedSurface() error {
 
 func (d *Document) advancedSurfaceMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 	switch f.Kind {
-	case FeatSurfaceFill:
-		return fillSurface(f.ID, d.Sketch(f.SketchID))
 	case FeatSurfaceBoundary:
 		return d.coonsPatch(f)
 	case FeatSurfaceBlend:
@@ -80,11 +78,7 @@ func blendWeight(t float64, continuity string) float64 {
 	}
 }
 
-func fillSurface(id string, sketch *Sketch) (*Mesh, error) {
-	sec, err := makeSurfaceSection(sketch)
-	if err != nil {
-		return nil, err
-	}
+func fillSurface(id string, sec surfaceSection) (*Mesh, error) {
 	if !sec.closed {
 		return nil, fmt.Errorf("填充曲面需要闭合草图")
 	}

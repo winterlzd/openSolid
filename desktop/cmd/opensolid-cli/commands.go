@@ -1325,13 +1325,25 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 			failures = append(failures, fmt.Sprintf("curve %s: %s", id, msg))
 		}
 
+		surfaceCount, loops := 0, 0
+		for _, sheet := range build.Surfaces {
+			if sheet.ConsumedBy != "" {
+				continue
+			}
+			surfaceCount++
+			loops += sheet.BoundaryLoops
+			if sheet.BoundaryLoops == 0 {
+				failures = append(failures, fmt.Sprintf("surface %s has no open boundary", sheet.ID))
+			}
+		}
 		health := cad.CheckGeometry(build.Bodies)
-		if len(build.Bodies) == 0 {
-			failures = append(failures, "no solid bodies produced")
-		} else if !health.Valid {
+		onlySurfaces := len(build.Bodies) == 0 && surfaceCount > 0
+		if len(build.Bodies) == 0 && !onlySurfaces {
+			failures = append(failures, "no solid bodies or open surfaces produced")
+		} else if len(build.Bodies) > 0 && !health.Valid {
 			failures = append(failures, fmt.Sprintf("mesh not watertight (openEdges=%d, nonManifoldEdges=%d, inverted=%d)", health.OpenEdges, health.NonManifoldEdges, health.InvertedBodies))
 		}
-		if err := loaded.part.CheckModel(build); err != nil {
+		if err := loaded.part.CheckGeometryHistory(build); err != nil {
 			failures = append(failures, err.Error())
 		}
 
@@ -1352,6 +1364,9 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 					failures = append(failures, "strict-exact OCCT: "+err.Error())
 				} else if rep.Model.Solids == 0 && rep.Model.SurfaceFaces == 0 {
 					failures = append(failures, "strict-exact OCCT: empty B-Rep result")
+				} else if (rep.Model.Solids > 0) != (len(build.Bodies) > 0) ||
+					(rep.Model.SurfaceFaces > 0) != (surfaceCount > 0) {
+					failures = append(failures, "strict-exact OCCT: solid/sheet types changed during reconstruction")
 				} else {
 					ok := true
 					exactVerified = &ok
@@ -1364,13 +1379,25 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 			"file":             inPath,
 			"docKind":          "part",
 			"passed":           passed,
-			"watertight":       health.Valid,
+			"watertight":       len(build.Bodies) > 0 && health.Valid,
 			"bodyCount":        len(build.Bodies),
 			"openEdges":        health.OpenEdges,
 			"nonManifoldEdges": health.NonManifoldEdges,
 			"invertedBodies":   health.InvertedBodies,
 			"exactReadiness":   exactSummary,
 			"failures":         failures,
+		}
+		if surfaceCount > 0 {
+			payload["surfaceCount"] = surfaceCount
+			payload["surfaceBoundaryLoops"] = loops
+			if onlySurfaces {
+				payload["scope"] = "surfaceBoundaries"
+				// These metrics describe solid manifoldness only. An open
+				// sheet should not report zero open edges as a solid would.
+				delete(payload, "openEdges")
+				delete(payload, "nonManifoldEdges")
+				delete(payload, "invertedBodies")
+			}
 		}
 		if exactVerified != nil {
 			payload["exactVerified"] = *exactVerified
@@ -1473,7 +1500,11 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 	if *asJSON {
 		_ = writeJSON(stdout, payload)
 	} else if len(failures) == 0 {
-		fmt.Fprintf(stdout, "PASS: %s (%s)\n", inPath, loaded.kind)
+		if payload["scope"] == "surfaceBoundaries" {
+			fmt.Fprintf(stdout, "PASS: %s (%d open surface(s), no solid)\n", inPath, payload["surfaceCount"])
+		} else {
+			fmt.Fprintf(stdout, "PASS: %s (%s)\n", inPath, loaded.kind)
+		}
 	} else {
 		fmt.Fprintf(stderr, "FAIL: %s (%s)\n", inPath, loaded.kind)
 		for _, f := range failures {

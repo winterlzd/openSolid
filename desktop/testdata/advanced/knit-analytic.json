@@ -1,0 +1,11 @@
+{
+  "title": "两片折角缝合",
+  "newPart": true,
+  "strict": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"feature","kind":"surfaceFill","plane":"front","profile":{"kind":"rect","a":[0,0],"b":[20,10]}},
+    {"type":"feature","kind":"surfaceExtrude","plane":"front","profile":{"kind":"line","a":[0,0],"b":[20,0]},"depth":15},
+    {"type":"feature","kind":"surfaceKnit","surfaceIds":["$op1","$op2"]}
+  ]
+}

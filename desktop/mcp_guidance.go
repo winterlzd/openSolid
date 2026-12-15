@@ -603,7 +603,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Example:  `{"kind":"surfaceBoundary","profiles":[{"profile":{"kind":"line","a":[0,0],"b":[20,0]}},{"profile":{"kind":"line","a":[20,0],"b":[20,10]}},{"profile":{"kind":"line","a":[20,10],"b":[0,10]}},{"profile":{"kind":"line","a":[0,10],"b":[0,0]}}]}`,
 	},
 	"surfaceFill": {
-		Tool: "create_feature", Kind: "surfaceFill", Summary: "Planar patch from one closed loop, mesh only.",
+		Tool: "create_feature", Kind: "surfaceFill", Summary: "Planar patch from one closed loop; analytic line/arc/circle loops support exact export.",
 		Required: []string{"kind", "profile or sketchId"},
 		Optional: map[string]any{"plane": "top|front|right|left", "offset": "mm"},
 		Example:  `{"kind":"surfaceFill","plane":"front","profile":{"kind":"rect","width":20,"height":10}}`,
@@ -615,9 +615,9 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Example:  `{"kind":"surfaceBlend","continuity":"G2","profiles":[{"plane":"front","profile":{"kind":"circle","radius":10}},{"plane":"front","offset":25,"profile":{"kind":"circle","radius":5}}]}`,
 	},
 	"surfaceKnit": {
-		Tool: "create_feature", Kind: "surfaceKnit", Summary: "Join 2..16 active sheets with matching edge samples into one open mesh.",
+		Tool: "create_feature", Kind: "surfaceKnit", Summary: "Sew 2..16 active sheets with matching boundaries into one open sheet, not a solid.",
 		Required: []string{"kind", "surfaceIds:string[]"},
-		Notes:    "Use inspect what=surfaces for IDs. In build_part use $op1 for the first operation output.",
+		Notes:    "Use inspect what=surfaces for IDs (or $op1 etc. in build_part). For requireExact:true use untrimmed analytic planar fills, extruded sheets or ruled lofts. Blends and closed shells are not supported.",
 		Example:  `{"kind":"surfaceKnit","surfaceIds":["$op1","$op2"]}`,
 	},
 	"fillet": {

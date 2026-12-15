@@ -20,6 +20,21 @@ func requireMeshSurfaceOnly(t *testing.T, d *Document, b *BuildResult) {
 	}
 }
 
+func requireExactKnit(t *testing.T, d *Document, b *BuildResult, id string) {
+	t.Helper()
+	if b.Error != "" || len(b.Warnings) != 0 || !b.OnlySurfaces() || b.Volume != 0 {
+		t.Fatalf("open sheet rebuild failed: %v %v", b.Error, b.Warnings)
+	}
+	if summary, _ := d.ExactReadiness(b); !summary.Ready || summary.MeshOnlyCount != 0 || !summary.HasOpenSurface {
+		t.Fatalf("analytic sheets should be exact and open: %+v", summary)
+	}
+	plan, err := d.ExactHistory(b)
+	if err != nil || len(plan.Steps) != 1 || plan.Steps[0].Kind != exactSurface ||
+		plan.Steps[0].Owner != id || len(plan.Steps[0].Values) < 4 || plan.Steps[0].Values[0] != 4 {
+		t.Fatalf("plan duplicated consumed sources or did not encode the knit: %+v, %v", plan, err)
+	}
+}
+
 func TestSurfaceBoundaryCoons(t *testing.T) {
 	d := NewDocument()
 	// Twist one corner above the base plane and reverse the first and
@@ -69,7 +84,7 @@ func TestSurfaceFillAndKnitHistory(t *testing.T) {
 		f,
 	}
 	r := d.RebuildFrom(nil)
-	requireMeshSurfaceOnly(t, d, r)
+	requireExactKnit(t, d, r, "seam")
 	for i := range 2 {
 		s := requireSheet(t, d, r, 1, 32, 1e-9)
 		if s.BoundaryLength != 26 || r.Surface("left").ConsumedBy != "seam" || r.Surface("right").ConsumedBy != "seam" {
@@ -91,7 +106,9 @@ func TestSurfaceFillAndKnitHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireSheet(t, cp, cp.Rebuild(), 1, 32, 1e-9)
+	reopened := cp.Rebuild()
+	requireSheet(t, cp, reopened, 1, 32, 1e-9)
+	requireExactKnit(t, cp, reopened, "seam")
 	if _, err = UnmarshalDocument(bytes.Replace(data, []byte(`"version": 19`), []byte(`"version": 18`), 1)); err == nil {
 		t.Fatal("accepted unsupported version")
 	}
@@ -123,7 +140,7 @@ func TestSurfaceKnitReversedSeam(t *testing.T) {
 		{ID: "cup", Kind: FeatSurfaceKnit, Op: "surface", SurfaceIDs: []string{"wall", "floor"}},
 	}
 	b := d.RebuildFrom(nil)
-	requireMeshSurfaceOnly(t, d, b)
+	requireExactKnit(t, d, b, "cup")
 	requireSheet(t, d, b, 1, math.Pi*192, .25)
 	if b.Effects["floor"].Faces[makeFaceID("floor", "fill")].Normal.Z != 1 {
 		t.Fatal("source changed during knitting")

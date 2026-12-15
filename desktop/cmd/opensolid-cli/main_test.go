@@ -531,6 +531,24 @@ func TestCLICheckHealthAndStrictExact(t *testing.T) {
 	}
 }
 
+func TestCLICheckRecognizesOpenExactKnit(t *testing.T) {
+	code, out, stderr := runCLI("check", testdataPath("advanced/knit-analytic.osd"), "--strict-exact", "--json")
+	var report map[string]any
+	if code != 0 || json.Unmarshal([]byte(out), &report) != nil || report["passed"] != true ||
+		report["watertight"] != false || report["bodyCount"] != float64(0) ||
+		report["surfaceCount"] != float64(1) || report["surfaceBoundaryLoops"] != float64(1) ||
+		report["scope"] != "surfaceBoundaries" || report["openEdges"] != nil {
+		t.Fatalf("exact open sheet was misclassified: %d out=%s err=%s", code, out, stderr)
+	}
+	if code, _, _ := runCLI("check", testdataPath("advanced/knit.osd")); code != 0 {
+		t.Fatal("mesh preview of the original curve blend should pass its open boundary check")
+	}
+	code, out, _ = runCLI("check", testdataPath("advanced/knit.osd"), "--strict-exact", "--json")
+	if code == 0 || !strings.Contains(out, "Mesh STEP/STL does not preserve open sheets") {
+		t.Fatalf("strict check accepted a blend or suggested an incompatible export: %d %s", code, out)
+	}
+}
+
 func TestCLIBinaryExecutionSmoke(t *testing.T) {
 	binName := "opensolid-cli"
 	if runtime.GOOS == "windows" {
