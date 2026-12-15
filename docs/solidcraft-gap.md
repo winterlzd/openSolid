@@ -1,6 +1,33 @@
 # openSolid 与 SolidCraft 的工作流对照
 
-2026-12-14。对照范围是零件、草图、装配、工程图、交互性能与自动化。依据为 [SolidCraft 项目说明][sc]、[命令清单][commands]、[MCP 协议说明][scmcp]，以及 openSolid 的源码、回归测试和操作回放。SolidCraft 的公开资料说明了可用入口，无法证明每条命令在同一零件上的求解质量。本文没有在同一台 Mac 上对两款应用做帧率排名。
+2026-12-15。以 [SolidCraft v0.65.0][release] 为公开对照，范围是零件、草图、装配、工程图、交互性能与自动化，不含仿真和渲染。依据为 [SolidCraft 项目说明][sc]、[命令清单][commands]、[MCP 协议说明][scmcp]，以及 openSolid 的源码、回归测试和操作回放。SolidCraft 的公开资料说明了可用入口，无法证明每条命令在同一零件上的求解质量。本文没有在同一台 Mac 上对两款应用做帧率排名。
+
+## 先看能否改完尺寸再交付
+
+一条可复测的判断标准是：同一零件改尺寸后，选中的面仍是原来的面，体积、质心和剖面仍正确，保存重开后还能导出并读回精确 STEP。能在视口看到结果，只覆盖了这条流程的一部分。
+
+1. **特征重建。** [SolidCraft 本版记录][release]列出读回 STEP 后的分裂圆柱壁、带圆角和底部倒角的盒体抽壳，以及 G2 圆角的修复和加速。openSolid 已能在编辑时校验受支持的 OCCT 历史并复用未变前缀，但并非所有可选特征都能进入精确历史。本次优先补两个已有样件，见下表。下一组应覆盖圆角与孔相交、导入后分裂的圆柱壁、上游改变后重选面和关联尺寸。
+2. **大装配与下游引用。** SolidCraft 公布的 STEP 装配导入上限是 100,000 个实体；openSolid 的 [交换协议](../desktop/internal/exchange/assembly_request.go) 分别限制 4,096 个零件定义和 4,096 个实例，[导入](../desktop/internal/cad/assembly_import.go) 还检查三角形总量。实体、定义和实例不是同一单位，不能据此计算性能倍数。更有意义的对照是重复件与不同零件分开测首次载入、峰值内存、改孔距后的配合和剖视标注。
+3. **脚本与互操作。** SolidCraft 的 `model.select` 能按几何属性和邻接关系筛选，唯一匹配模式会报告歧义。openSolid 有拓扑 ID、拾取、剖切、测厚和试算，但尚缺统一的多条件选择与歧义报告。已有的 [FCStd、SLDPRT、F3D 路径](../desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换) 也不意味着能还原原厂草图、配合及特征历史。
+
+### v19 精确重建回归
+
+基线为 [bc8aee5](https://github.com/winterlzd/openSolid/commit/bc8aee5d54e8fac1e06c592faa85ecc7377dab8d)。下面两个样件此前均会被 `--strict-exact` 拒绝。数据来自 Linux x64、OCCT 7.9.3 的 openSolid 本地回归，不是两款软件的同机跑分。
+
+| 样件 | 解析基准和回读 | 适用边界 |
+|---|---|---|
+| [加厚底板外壳](../desktop/testdata/advanced/shell.osd) | 40×30×20，顶面开口、侧壁 2、底 4 mm。材料体积 = 40×30×20 − 36×26×16 = **9,024 mm³**。底改 5、总高改 26 后为 **11,544 mm³**。另用质心验证相对两侧的不等壁厚没有对调 | 多厚度限单个全平面实体。逐面检查生成面的实际偏移；分裂共面导致歧义、开口与保留面冲突或保留面消失时拒绝精确输出 |
+| [零曲率端部放样](../desktop/testdata/advanced/loft.osd) | 高 25，半径 10 → 5 mm，预览网格约 4,688.0019 mm³。令 `h(t)=10t³−15t⁴+6t⁵`，半径 `10−5h(t)`，积分体积 = 25π(50 + 25×181/462) = **4,696.2390 mm³**。端部换为法向时用三次曲线，体积为 **4,656.2891 mm³** | 两个平行截面、同轴单圆、无引导线。OCCT 旋转三次或五次 Bézier 母线，不以离散切片近似曲面。偏心、带孔或普通平滑放样不在此路径内 |
+
+在 `desktop/` 目录配置 `OPEN_SOLID_OCCT_WORKER` 指向本次构建的内核后运行：
+
+```sh
+go run ./cmd/opensolid-cli check testdata/advanced/shell.osd --strict-exact
+go run ./cmd/opensolid-cli inspect testdata/advanced/loft.osd --exact --json
+go test -count=1 -run 'Test(AnalyticHollowBlock|MultiShell|ControlledCircularLoft|StrictAdvancedMCPExamples)' . ./internal/exchange
+```
+
+[外壳服务测试](../desktop/service_detail_test.go)验证严格编辑、撤销重做、保存重开和 STEP / IGES 导回；[放样交换测试](../desktop/internal/exchange/loft_interop_test.go)还覆盖倾斜反向截面和放样切除。多点变半径圆角、变截面扭转扫描和混接缝合样件仍应在严格模式下拒绝，不得将网格替作精确结果。
 
 ## 哪些差距最影响工作
 
@@ -8,7 +35,7 @@
 |---|---|---|
 | 让模型发现命令并验证结果 | `list_commands`、`describe_command`、`execute`、`batch`、紧凑输出和逐步增量。可独立无头运行或桥接应用。`view.pick` 支持世界射线，窗口连接后还能按像素拾取 | 桌面进程提供 11 个工具、按需参数指南和原子批处理。新增 7 工具纯文本配置，能从三视图定位、剖切、测厚、按投影坐标选面再核对。桌面包可直接以 `--mcp-stdio` 或 `--mcp-http` 启动独立工作区，也可通过桌面 HTTP 操作活动文档。可按世界射线拾取与测厚，用孔向导设计记录和最终实体逐孔核对。部分命令尚无完整参数指南，按窗口像素拾取、跨文档差异报告与协作桥接仍有差距 |
 | 手工草图 | 约束与自动约束、样条、切弧、曲率、编辑和诊断命令 | 回放发现连线起点附近的抖动曾误切圆弧，快速连续点击还可能丢失前段关联。现按有顺序的事件处理，附着实际图元 ID，并在抬起时提交一次。空间索引降低大草图选点代价。能按初始方向选择相切或法向弧，分支前停止选链，按类型过滤并在重叠候选中循环选择。可切换相邻面的闭环、投影单个孔口和选取解析相切组。复杂曲率关系、自由曲面上的相切传播与更多输入设备仍需验证 |
-| 复杂零件 | 历史特征、曲面边界、填补、混接、缝合、自由形状，以及塑料件规则、卡扣与唇边 | 已有草图、拉伸、旋转、圆形扫描、直纹放样、有限裁剪与加厚，以及钣金和焊件。复杂边界曲面、自由形状和完整塑料件规则尚无同等覆盖。对关键步骤要检查修改后的几何和下游引用，不能只数按钮 |
+| 复杂零件 | 历史特征、曲面边界、填补、混接、缝合、自由形状，以及塑料件规则、卡扣与唇边 | 已有草图、拉伸、旋转、圆形扫描、直纹与部分端部受控放样、分面壁厚、有限裁剪与加厚，以及钣金和焊件。边界、填充、混接与缝合已有网格路径，精确自由曲面与完整塑料件规则仍有差距。对关键步骤要检查修改后的几何和下游引用，不能只数按钮 |
 | 装配与图纸 | 零部件、关节、干涉、爆炸图、BOM、剖视、标注、标题栏和多种输出 | 可做刚性子装配、配合、BOM、工程图和关联检查。左右侧基准面、数值投影与新图纸默认值一致。重复实例可共享局部几何、合并绘制，按姿态分别拾取和测量。大装配首屏、拓扑变化后的引用保持与复杂剖视表达仍需用同一批样件验收 |
 | 交换与扩展 | 官方列出 OpenUSD、FreeCAD、Rhino、URDF 等交换路径及 WebAssembly 插件 | openSolid 已有 OCCT 交换、STEP/IGES、网格与图纸导出。精确交换限受支持的几何和特征组合。进一步扩大精确回读验证和文件互操作，比在工具面板列出未实现选项更有价值 |
 | 浏览器与 Mac | 官方提供[浏览器版](https://solidcraft.io/app)和桌面版 | openSolid 在桌面 WebView 中执行 Three.js。此次减少高分屏连续导航时的填充量、重复拾取、轮廓和显示拓扑构造。用户报告的帧率差还需要同机、同窗、同模型的配对数据 |
@@ -95,9 +122,10 @@
 3. 以参数改型为目标拓展命令指南与试算报告，重点追踪孔、装配配合与工程图关联是否一起更新。对无视觉客户端优先提供异常的位置、差值和可重试参数。[带孔板流程和数值边界](../desktop/MCP.md#纯文本建模与验证)可作为回归基准。
 4. 扩充精确模型回读和复杂曲面基准，逐项验证体积、边界、面引用与图纸关联，再评估塑料件规则和额外交换格式。
 
-[sc]: https://github.com/tangency-labs/solidcraft/blob/79fe2616c310dbb2411522a83b8087ab635b4983/README.md
-[commands]: https://github.com/tangency-labs/solidcraft/blob/79fe2616c310dbb2411522a83b8087ab635b4983/docs/features.md
-[scmcp]: https://github.com/tangency-labs/solidcraft/blob/79fe2616c310dbb2411522a83b8087ab635b4983/docs/mcp.md
+[release]: https://github.com/tangency-labs/solidcraft/releases/tag/v0.65.0
+[sc]: https://github.com/tangency-labs/solidcraft/blob/v0.65.0/README.md
+[commands]: https://github.com/tangency-labs/solidcraft/blob/v0.65.0/docs/features.md
+[scmcp]: https://github.com/tangency-labs/solidcraft/blob/v0.65.0/docs/mcp.md
 [gbproj]: https://openstd.samr.gov.cn/bzgk/gb/newGbInfo?hcno=1072044E4F129FBC0423C354C2D6FE51
 [gbviews]: https://openstd.samr.gov.cn/bzgk/gb/newGbInfo?hcno=1B3AE836354647D640A592D775EDB683
 [gbsections]: https://openstd.samr.gov.cn/bzgk/gb/newGbInfo?hcno=98FC4489987C8309C89CC2816AFFCE9C

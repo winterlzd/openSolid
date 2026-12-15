@@ -185,20 +185,22 @@ TopoDS_Shape transformBodies(const TopoDS_Shape &base, int kind, const std::vect
 } // namespace
 
 TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double> &p) {
-    check(!base.IsNull() || kind==ruledBody || kind==pipeBody || kind==splineBody, "特征缺少基体");
+    check(!base.IsNull() || kind==ruledBody || kind==pipeBody || kind==splineBody || kind==circularLoftBody, "特征缺少基体");
     TopoDS_Shape result;
     switch (kind) {
     case scaleAll:
     case mirrorAll:
     case moveCopyAll:
     case combineAll: result = transformBodies(base, kind, p); break;
+    case circularLoftBody: result = combine(base,circularLoft(p),p.at(0)); break;
     case splineBody: result = combine(base,splineSolid(base,p),p.at(1)); break;
     case pipeBody: result = combine(base,pipeSolid(p),p.at(0)); break;
     case ruledBody: result = combine(base,ruledSolid(p),p.at(3)); break;
     case blindHoles: result = drill(base, p); break;
     case filletEdges:
     case chamferEdges: result = detail(base, kind, p); break;
-    case hollowSolid: result = hollow(base, p); break;
+    case hollowSolid:
+    case multiHollowSolid: result = hollow(base, kind, p); break;
     case outputFrame: result = inFrame(base, p); break;
     default: throw std::invalid_argument("未知的桌面几何特征");
     }

@@ -14,6 +14,7 @@ const (
 	exactNewExtrude int32 = 12
 	exactNewRevolve int32 = 13
 	exactSplineBody int32 = 16
+	exactMultiShell int32 = 21
 )
 
 // ExactPlan is independent of tessellation. Kinds 0–5 use the Geometry ABI,
@@ -76,7 +77,7 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 		case FeatPipe:
 			step, err = d.exactPipe(f)
 		case FeatLoft:
-			step, err = d.exactRuled(f)
+			step, err = d.exactLoft(f)
 		case FeatThicken:
 			var sweep *Feature
 			var profile *Sketch
@@ -91,7 +92,7 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 		case FeatScale, FeatMirror, FeatMoveCopyBody, FeatCombine:
 			step, err = d.exactBodies(f, build)
 		case FeatShell:
-			step, err = exactHollow(f)
+			step, err = exactHollow(f, build)
 		case FeatFillet, FeatChamfer:
 			step, err = exactDetail(f, build.detailPicks[f.ID])
 		case FeatPattern, FeatCircular:

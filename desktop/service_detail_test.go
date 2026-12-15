@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
@@ -347,5 +348,117 @@ func TestBevelRoundRimActualSetbacks(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkExactVolume(t, result.Model, want)
+	}
+}
+
+func TestMultiShellStrictEditAndExchange(t *testing.T) {
+	requireOCCT(t)
+	s := newSolid()
+	initial, err := s.OpenPath(filepath.Join("testdata", "advanced", "shell.osd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact := func(snap Snapshot, want float64) {
+		t.Helper()
+		if snap.Kernel == nil || !snap.Kernel.Required || snap.Kernel.Source != "occt" || snap.Kernel.Metrics == nil {
+			t.Fatalf("lost strict OCCT history: %+v", snap.Kernel)
+		}
+		checkExactVolume(t, *snap.Kernel.Metrics, want)
+		if snap.Kernel.Metrics.Planes != 11 || snap.Kernel.Metrics.Faces != 11 || math.Abs(snap.Volume-want) > 1e-5 {
+			t.Fatalf("unexpected shell: %+v, volume %g", *snap.Kernel.Metrics, snap.Volume)
+		}
+	}
+	strict, err := s.SetRequireExact(true, initial.DocID, initial.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact(strict, 9024)
+	in, err := s.GetFeature("f16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.FaceThickness = map[string]float64{"f15:cap_top": 5}
+	if _, err := s.UpdateFeature("f16", in); err == nil || s.State().Revision != strict.Revision {
+		t.Fatal("committed an override on the removed face")
+	}
+	in.FaceThickness = map[string]float64{"f15:cap_bot": 5}
+	changed, err := s.UpdateFeature("f16", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact(changed, 24000-36*26*15)
+	exact(s.Undo(), 9024)
+	exact(s.Redo(), 24000-36*26*15)
+	block, err := s.GetFeature("f15")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block.Depth = 26
+	resized, err := s.UpdateFeature("f15", block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = 40*30*26 - 36*26*21
+	exact(resized, want)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "多壁厚.osd")
+	if err = s.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	other := newSolid()
+	reopened, err := other.OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact(reopened, want)
+	for _, format := range []string{"step", "iges"} {
+		dst := filepath.Join(dir, "外壳."+format)
+		r, err := other.exportExact(format, dst)
+		if err != nil {
+			t.Fatal(format, err)
+		}
+		checkExactVolume(t, r.Model, want)
+		checkExactVolume(t, *r.Readback, want)
+		imported, err := newSolid().OpenPath(dst)
+		if err != nil || imported.Imported == nil {
+			t.Fatal(format, err)
+		}
+		checkExactVolume(t, imported.Imported.Metrics, want)
+		floor := findFaceGroup(t, imported.Bodies, func(f FaceGroupView) bool {
+			return f.Planar && f.Normal.Y > .999 && math.Abs(f.Origin.Y-5) < 1e-6
+		})
+		if math.Abs(floor.Area-36*26) > 1e-5 {
+			t.Fatalf("wrong retained floor: %+v", floor)
+		}
+	}
+}
+
+func TestStrictAdvancedMCPExamples(t *testing.T) {
+	requireOCCT(t)
+	for _, tc := range []struct {
+		name   string
+		volume float64
+	}{
+		{"shell", 9024}, {"loft", 25 * math.Pi * (50 + 25*181./462)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("testdata", "advanced", tc.name+".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var args map[string]any
+			if err = json.Unmarshal(raw, &args); err != nil {
+				t.Fatal(err)
+			}
+			args["requireExact"] = true
+			s := newSolid()
+			c := referenceClient(t, s)
+			c.mustTool("build_part", args)
+			k := s.State().Kernel
+			if k == nil || !k.Required || k.Source != "occt" || k.Metrics == nil {
+				t.Fatalf("MCP accepted a fallback: %+v", k)
+			}
+			checkExactVolume(t, *k.Metrics, tc.volume)
+		})
 	}
 }

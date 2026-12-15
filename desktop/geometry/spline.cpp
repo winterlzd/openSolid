@@ -186,4 +186,36 @@ TopoDS_Shape splineSolid(const TopoDS_Shape &base, const std::vector<double> &p)
     check(!result.IsNull() && BRepCheck_Analyzer(result, Standard_True).IsValid(), "样条特征未能形成有效实体");
     return result.Moved(TopLoc_Location(placement));
 }
+
+// The meridian uses the exact same smoothstep as controlledLoftRings.
+// A cubic with radii [a,a,b,b] has zero radial slope at both ends.
+// [a,a,a,b,b,b] also has zero second derivative. Equally spaced axial
+// poles keep height linear in t. No sampled ring becomes a B-Rep edge.
+TopoDS_Shape circularLoft(const std::vector<double> &p) {
+    check(p.size()==10 && (p[1]==3 || p[1]==5) && p[8]>Precision::Confusion() &&
+          p[9]>Precision::Confusion(), "圆截面放样参数无效");
+    const gp_Pnt a(p[2],p[3],p[4]), b(p[5],p[6],p[7]);
+    const gp_Vec span(a,b);
+    check(span.Magnitude()>Precision::Confusion(), "圆截面放样的两个中心重合");
+    const gp_Ax2 frame(a,gp_Dir(span));
+    const gp_Vec radial(frame.XDirection());
+    const int degree = static_cast<int>(p[1]);
+    TColgp_Array1OfPnt poles(1,degree+1);
+    for (int i=0; i<=degree; ++i) {
+        const auto center = i==degree ? b : a.Translated(span*(double(i)/degree));
+        poles(i+1) = center.Translated(radial*(i<=degree/2 ? p[8] : p[9]));
+    }
+    Handle(Geom_BezierCurve) curve = new Geom_BezierCurve(poles);
+    BRepBuilderAPI_MakeWire wire;
+    wire.Add(BRepBuilderAPI_MakeEdge(a,poles.First()));
+    wire.Add(BRepBuilderAPI_MakeEdge(curve));
+    wire.Add(BRepBuilderAPI_MakeEdge(poles.Last(),b));
+    wire.Add(BRepBuilderAPI_MakeEdge(b,a));
+    check(wire.IsDone(), "圆截面放样母线未闭合");
+    BRepBuilderAPI_MakeFace section(wire.Wire(),Standard_True);
+    check(section.IsDone(), "圆截面放样轴截面无效");
+    BRepPrimAPI_MakeRevol revol(section.Face(),frame.Axis(),Standard_True);
+    check(revol.IsDone(), "圆截面放样旋转失败");
+    return revol.Shape();
+}
 } // namespace opensolid_desktop

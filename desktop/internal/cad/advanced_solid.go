@@ -47,26 +47,46 @@ func (f *Feature) validateAdvancedSolidOptions() error {
 
 // Resolve overrides against the same prefix as the removed faces. Never
 // silently use the default thickness when an ID has been lost or split.
-func (f *Feature) shellOverrides(bodies []*Mesh, selected [][]FaceRef) ([]map[TopoID]float64, error) {
-	overrides := make([]map[TopoID]float64, len(bodies))
+func (f *Feature) shellOverrides(set topologySet, selected [][]FaceRef) ([]map[TopoID]float64, []FaceRef, error) {
+	overrides := make([]map[TopoID]float64, len(selected))
 	if len(f.FaceThickness) == 0 {
-		return overrides, nil
+		return overrides, nil, nil
 	}
-	set := sourceTopology(bodies)
+	// The OCCT path uses only oriented planes from one live input body.
+	// Other bodies still get their ordinary per-face mesh previews.
+	var walls []FaceRef
+	if len(set) == 1 && set[0] != nil && !slices.ContainsFunc(set[0].FaceGroups, func(fg FaceGroup) bool {
+		return !fg.Planar || fg.SurfaceKind != SurfacePlane
+	}) {
+		walls = make([]FaceRef, 0, len(f.FaceThickness))
+	}
 	for _, id := range f.thicknessFaceIDs() {
 		fg, i, err := set.face(TopoID(id))
 		if err != nil {
-			return nil, fmt.Errorf("自定义壁厚：%w", err)
+			return nil, nil, fmt.Errorf("自定义壁厚：%w", err)
 		}
 		if len(f.Faces) != 0 && len(selected[i]) == 0 {
-			return nil, fmt.Errorf("面 %s 所属实体未参与抽壳", id)
+			return nil, nil, fmt.Errorf("面 %s 所属实体未参与抽壳", id)
 		}
 		if overrides[i] == nil {
 			overrides[i] = make(map[TopoID]float64)
 		}
 		overrides[i][fg.ID] = f.FaceThickness[id]
+		if walls != nil {
+			walls = append(walls, FaceRef{TopoID: fg.ID, SurfaceKind: fg.SurfaceKind, Point: fg.Origin, Normal: fg.Normal})
+		}
 	}
-	return overrides, nil
+	return overrides, walls, nil
+}
+
+func (res *BuildResult) rememberWalls(id string, walls []FaceRef) {
+	if len(walls) == 0 {
+		return
+	}
+	if res.wallPicks == nil {
+		res.wallPicks = make(map[string][]FaceRef)
+	}
+	res.wallPicks[id] = walls
 }
 
 // Use a cubic Hermite interpolant with harmonic-mean slopes. On each

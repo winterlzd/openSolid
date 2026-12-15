@@ -360,6 +360,7 @@ type BuildResult struct {
 	pipes           map[string]PipeInfo
 	Surfaces        []SurfaceBody
 	detailPicks     map[string][]detailPick
+	wallPicks       map[string][]FaceRef
 	AxisErrors      map[string]string
 	PointErrors     map[string]string
 	FrameErrors     map[string]string
@@ -892,14 +893,7 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			}
 			return loft.cappedMesh(f.ID)
 		}
-		var profs []*Sketch
-		if len(f.ProfileSketchIDs) >= 2 {
-			for _, pid := range f.ProfileSketchIDs {
-				profs = append(profs, d.Sketch(pid))
-			}
-		} else {
-			profs = []*Sketch{d.Sketch(f.SketchID), d.Sketch(f.SecondSketchID)}
-		}
+		profs := d.loftProfiles(f)
 		var guides []*Sketch
 		var guides3D [][]Vec3 // port-sketch3d + port-part-adv: accept 2D Sketch, 3D Sketch, and 3D Curve guides
 		for _, gid := range f.GuideSketchIDs {

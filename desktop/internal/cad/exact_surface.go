@@ -94,9 +94,9 @@ func (f *Feature) solidMode() float64 {
 	return 0
 }
 
-func (d *Document) exactRuled(f *Feature) (ExactStep, error) {
+func (d *Document) exactLoft(f *Feature) (ExactStep, error) {
 	if !f.Ruled {
-		return ExactStep{}, fmt.Errorf("平滑放样暂不支持精确交换，请选直纹模式或使用网格导出")
+		return d.exactCircularLoft(f)
 	}
 	loft, err := d.ruledSections(f)
 	if err != nil {
@@ -104,4 +104,26 @@ func (d *Document) exactRuled(f *Feature) (ExactStep, error) {
 	}
 	values, err := loft.exactSections(2, f.solidMode())
 	return ExactStep{Kind: exactRuledSolid, Values: values}, err
+}
+
+const exactCircularLoft int32 = 22
+
+func (d *Document) exactCircularLoft(f *Feature) (ExactStep, error) {
+	// The ruled-loft checks also rule out unsupported path, thin-wall,
+	// twist, trim and draft options, plus conflicting profile aliases.
+	if d == nil || (f.LoftContinuity != "normal" && f.LoftContinuity != "curvature") ||
+		f.PathCurveID != "" || len(f.ProfileSketchIDs) > 2 || f.validateRuled() != nil {
+		return ExactStep{}, fmt.Errorf("精确平滑放样需要法向或零曲率端部、两个同轴圆截面且不能带引导线")
+	}
+	sections, ok := coaxialLoftCircles(d.loftProfiles(f))
+	if !ok {
+		return ExactStep{}, fmt.Errorf("精确端部控制放样需要两个平行、不同高度的同轴单圆截面")
+	}
+	degree := 3.
+	if f.LoftContinuity == "curvature" {
+		degree = 5
+	}
+	a, b := sections[0], sections[1]
+	return ExactStep{Kind: exactCircularLoft, Values: []float64{f.solidMode(), degree,
+		a.center.X, a.center.Y, a.center.Z, b.center.X, b.center.Y, b.center.Z, a.radius, b.radius}}, nil
 }

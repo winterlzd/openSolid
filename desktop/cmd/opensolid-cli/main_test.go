@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -495,6 +496,8 @@ func TestCLICheckHealthAndStrictExact(t *testing.T) {
 	// Passing part & assembly & drawing.
 	for _, f := range []string{
 		testdataPath("r2/countersunk-plate.osd"),
+		testdataPath("advanced/shell.osd"),
+		testdataPath("advanced/loft.osd"),
 		testdataPath("r3/plate-family.osd"),
 		testdataPath("r5/rigid-guide.osa"),
 		testdataPath("r1/plate.osdrw"),
@@ -546,5 +549,77 @@ func TestCLIBinaryExecutionSmoke(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "PASS:") {
 		t.Fatalf("unexpected binary output: %s", string(out))
+	}
+}
+
+func TestCLIExactInspectionUsesNativeMeasurements(t *testing.T) {
+	requireOCCTWorker(t)
+	for _, file := range []string{"advanced/loft.osd", "r5/rigid-guide.osa"} {
+		args := []string{"inspect", testdataPath(file), "--exact"}
+		if strings.HasSuffix(file, ".osd") {
+			args = append(args, "--density", "2700")
+		}
+		code, out, stderr := runCLI(append(args, "--json")...)
+		if code != 0 {
+			t.Fatal(stderr)
+		}
+		var data struct {
+			Volume, Area, Mass, Density float64
+			CenterOfMass                cad.Vec3
+			ExactReport                 exchange.Report
+		}
+		if err := json.Unmarshal([]byte(out), &data); err != nil {
+			t.Fatal(err)
+		}
+		mass := data.ExactReport.MassProperties
+		if mass == nil || data.Volume != data.ExactReport.Model.Volume || data.Area != data.ExactReport.Model.Area ||
+			data.Mass != mass.Mass || data.CenterOfMass != mass.CenterOfMass || data.Density != mass.Density {
+			t.Fatalf("%s: conflicting exact and preview totals: %+v", file, data)
+		}
+		if strings.HasSuffix(file, ".osd") {
+			want := 25 * math.Pi * (50 + 25*181./462)
+			if math.Abs(data.Volume-want) > 1e-6 || math.Abs(data.Mass-want*2700e-9) > 1e-9 {
+				t.Fatalf("wrong loft mass and volume: %+v", data)
+			}
+			if code, out, _ := runCLI(args...); code != 0 || !strings.Contains(out, "Volume: 4696.239") {
+				t.Fatalf("text summary retained preview: %s", out)
+			}
+		}
+	}
+}
+
+func TestCLIExactMixedBodyMassIsNotUniform(t *testing.T) {
+	requireOCCTWorker(t)
+	doc := cad.NewPresetPart("shaft")
+	other := *doc.Features[0]
+	other.ID, other.Reverse, other.Merge, other.Depth = doc.NewID("f"), true, false, 30
+	doc.Features = append(doc.Features, &other)
+	doc.MaterialID = "aluminum_6061_t6"
+	doc.BodyMaterials = map[string]string{"body2": "brass"}
+	path := filepath.Join(t.TempDir(), "materials.osd")
+	data, err := doc.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, stderr := runCLI("inspect", path, "--exact", "--json")
+	if code != 0 {
+		t.Fatal(stderr)
+	}
+	var result struct {
+		MassSource   string
+		Volume, Mass float64
+		ExactReport  exchange.Report
+	}
+	if err = json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.MassSource != "mesh_per_body" || result.ExactReport.MassProperties != nil || math.Abs(result.Volume-9000*math.Pi) > 1e-5 {
+		t.Fatalf("reported a uniform exact mass for mixed materials: %+v", result)
+	}
+	if density, uniform := inspectionDensity(doc, 2, 1200); !uniform || density != 1200 {
+		t.Fatal("override ignored")
 	}
 }

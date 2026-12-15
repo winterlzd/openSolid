@@ -315,3 +315,74 @@ func TestLoftInteropMixedProfiles(t *testing.T) {
 		})
 	}
 }
+
+// Integral of r(t)^2 for r(t)=a+(b-a)*h(t):
+// a*b+(b-a)^2*integral(h^2). h is the cubic or quintic smoothstep.
+// This reference does not depend on OCCT or the number of preview slices.
+func TestControlledCircularLoftInterop(t *testing.T) {
+	requireOCCT(t)
+	for _, tc := range []struct {
+		mode string
+		h2   float64
+	}{{"normal", 13. / 35}, {"curvature", 181. / 462}} {
+		t.Run(tc.mode, func(t *testing.T) {
+			d := cad.NewDocument()
+			a := addCircleSketch(d, "bottom", planeZ(0), 0, 0, 10)
+			b := addCircleSketch(d, "top", planeZ(25), 0, 0, 5)
+			f := &cad.Feature{ID: d.NewID("f"), Kind: cad.FeatLoft, Op: "boss", LoftContinuity: tc.mode, ProfileSketchIDs: []string{a.ID, b.ID}}
+			d.Features = append(d.Features, f)
+			vol := 25 * math.Pi * (50 + 25*tc.h2)
+			metrics := verifyLoftInterop(t, d, loftInteropExpect{solids: 1, min: cad.V3(-10, -10, 0), max: cad.V3(10, 10, 25), boundsTol: .04, goVolRelTol: .003, exactVol: vol})
+			if metrics.Planes != 2 || metrics.Faces != 3 {
+				t.Fatalf("expected two caps and a single revolved face, got %+v", metrics)
+			}
+
+			// An offset center in sketch coordinates and a rotated, reversed
+			// end frame still describe circles on one tilted world axis.
+			pl := cad.AxisAlignedPlane(cad.V3(12, -31, 7), cad.V3(-1, 2, 3))
+			a.Plane = pl
+			a.Entities[0].Pts[0] = cad.V2(2, -3)
+			b.Plane.Origin = pl.ToWorld(a.Entities[0].Pts[0]).Sub(pl.Normal().Scale(25))
+			b.Plane.XDir = pl.XDir.Scale(.8).Add(pl.YDir.Scale(.6))
+			b.Plane.YDir = pl.XDir.Scale(.6).Sub(pl.YDir.Scale(.8))
+			f.ProfileSketchIDs = nil
+			f.SketchID, f.SecondSketchID = a.ID, b.ID
+			build := d.Rebuild()
+			plan, err := d.ExactHistory(build)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep, err := InspectPart(plan, 2700)
+			if err != nil || rep.MassProperties == nil {
+				t.Fatal("missing exact properties", err)
+			}
+			assertRelNear(t, "tilted volume", rep.Model.Volume, vol, 1e-8)
+			assertRelNear(t, "tilted mesh volume", build.Volume, vol, .003)
+			delta := rep.MassProperties.CenterOfMass.Sub(b.Plane.Origin)
+			if delta.Cross(pl.Normal()).Len() > 1e-6 || delta.Dot(pl.Normal()) <= 12.5 {
+				t.Fatalf("centroid is not on the expected half-axis: %+v", delta)
+			}
+		})
+	}
+}
+
+func TestControlledCircularLoftCut(t *testing.T) {
+	requireOCCT(t)
+	d := cad.NewDocument()
+	detailBlock(d, cad.PlaneXY())
+	a := addCircleSketch(d, "bottom", planeZ(3), 0, 0, 10)
+	b := addCircleSketch(d, "top", planeZ(18), 0, 0, 5)
+	d.Features = append(d.Features, &cad.Feature{ID: d.NewID("f"), Kind: cad.FeatLoft, Op: "cut", LoftContinuity: "curvature", ProfileSketchIDs: []string{a.ID, b.ID}})
+	plan, err := d.ExactHistory(d.Rebuild())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data bytes.Buffer
+	rep, err := Evaluate(plan, "step", &data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := 60*40*18 - 15*math.Pi*(50+25*181./462)
+	assertRelNear(t, "loft cut", rep.Model.Volume, want, 1e-7)
+	assertRelNear(t, "STEP cut", rep.Readback.Volume, want, 1e-7)
+}

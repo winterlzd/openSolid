@@ -9,10 +9,15 @@ import (
 // Each ID must identify exactly one live source. Only pre-topology files
 // (no ID) may fall back to the original coordinate-based match.
 func resolvePickedFaces(bodies []*Mesh, refs []FaceRef, planar bool) ([][]FaceRef, []FaceRef, error) {
+	return resolveFacesOn(bodies, refs, planar, nil)
+}
+
+// Openings and custom wall selectors must see the same input topology. Do not
+// tessellate a second time for per-face overrides.
+func resolveFacesOn(bodies []*Mesh, refs []FaceRef, planar bool, set topologySet) ([][]FaceRef, []FaceRef, error) {
 	byBody := make([][]FaceRef, len(bodies))
 	updated := slices.Clone(refs)
 	seen := map[TopoID]bool{}
-	var set topologySet
 	for i, ref := range refs {
 		if ref.TopoID == "" {
 			for j := range bodies {
@@ -46,11 +51,15 @@ func (d *Document) shellFeature(f *Feature, res *BuildResult) (*Mesh, error) {
 	if len(res.Bodies) == 0 {
 		return nil, fmt.Errorf("抽壳需要已有实体")
 	}
-	selected, refs, err := resolvePickedFaces(res.Bodies, f.Faces, false)
+	var set topologySet
+	if len(f.FaceThickness) > 0 {
+		set = sourceTopology(res.Bodies)
+	}
+	selected, refs, err := resolveFacesOn(res.Bodies, f.Faces, false, set)
 	if err != nil {
 		return nil, err
 	}
-	overrides, err := f.shellOverrides(res.Bodies, selected)
+	overrides, walls, err := f.shellOverrides(set, selected)
 	if err != nil {
 		return nil, err
 	}
@@ -80,6 +89,7 @@ func (d *Document) shellFeature(f *Feature, res *BuildResult) (*Mesh, error) {
 		shells[i] = shell
 		removed.Append(rem)
 	}
+	res.rememberWalls(f.ID, walls)
 	res.Bodies, f.Faces = shells, refs
 	return removed, nil
 }

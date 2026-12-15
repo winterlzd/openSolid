@@ -74,8 +74,8 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 			"Supports OCCT exact B-Rep circular pipe sweep"
 	case FeatLoft:
 		return ExactSupportExact,
-			"直纹放样支持 OCCT 精确导出；平滑放样仅支持网格",
-			"Ruled loft supports OCCT exact export; smooth loft is mesh-only"
+			"支持 OCCT 精确直纹放样与部分同轴圆截面放样",
+			"OCCT supports ruled lofts and selected coaxial circular lofts"
 	case FeatSheet:
 		return ExactSupportExact,
 			"支持 OCCT 精确钣金基体与直段孔",
@@ -300,9 +300,11 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 		}
 	case FeatLoft:
 		if !f.Ruled {
-			tier = ExactSupportMeshOnly
-			zh = "平滑放样当前仅支持网格建模，暂不支持 OCCT 精确导出（请改用直纹放样或网格导出）"
-			en = "Smooth loft is currently mesh-only and not supported by OCCT exact export (use ruled loft or mesh export)"
+			if _, err := d.exactCircularLoft(f); err != nil {
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Exact smooth lofts require two coaxial sketch circles, normal or zero-curvature ends, and no guides"
+			} else {
+				zh, en = "支持 OCCT 精确同轴双圆端部控制放样", "Supports exact OCCT coaxial circular lofts with end conditions"
+			}
 		}
 	case FeatPattern, FeatCircular:
 		if !exactSourceEligible {
@@ -322,7 +324,11 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 		}
 	case FeatShell:
 		if len(f.FaceThickness) > 0 {
-			tier, zh, en = ExactSupportMeshOnly, "多厚度抽壳仅支持网格建模", "Multi-thickness shells are mesh-only"
+			if _, err := exactHollow(f, build); err != nil {
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Exact multi-thickness shells require a single planar-faced solid and resolved wall selections"
+			} else {
+				zh, en = "支持 OCCT 单个全平面实体多厚度抽壳", "Supports exact multi-thickness shelling of a single planar-faced solid"
+			}
 			break
 		}
 		for _, face := range f.Faces {

@@ -487,6 +487,58 @@ type LoftOptions struct {
 	FeatureID  string    `json:"-"`
 }
 
+func (d *Document) loftProfiles(f *Feature) []*Sketch {
+	if len(f.ProfileSketchIDs) < 2 {
+		return []*Sketch{d.Sketch(f.SketchID), d.Sketch(f.SecondSketchID)}
+	}
+	profiles := make([]*Sketch, len(f.ProfileSketchIDs))
+	for i, id := range f.ProfileSketchIDs {
+		profiles[i] = d.Sketch(id)
+	}
+	return profiles
+}
+
+type loftCircle struct {
+	center Vec3
+	radius float64
+}
+
+// A polygon that looks circular is not enough. Both profiles must be single
+// sketch circles, on rigid parallel planes, with a common axis in world space.
+func coaxialLoftCircles(profiles []*Sketch) ([2]loftCircle, bool) {
+	var circles [2]loftCircle
+	if len(profiles) != 2 {
+		return circles, false
+	}
+	for i, sk := range profiles {
+		if sk == nil {
+			return circles, false
+		}
+		u, v := sk.Plane.XDir, sk.Plane.YDir
+		if !isFiniteVec3(u) || !isFiniteVec3(v) || math.Abs(u.Len()-1) > 1e-9 || math.Abs(v.Len()-1) > 1e-9 || math.Abs(u.Dot(v)) > 1e-9 {
+			return circles, false
+		}
+		for _, e := range sk.Entities {
+			if e == nil {
+				return circles, false
+			}
+			if e.Construction {
+				continue
+			}
+			if circles[i].radius != 0 || e.Kind != EntityCircle || len(e.Pts) != 1 || !isFinite(e.Radius) || e.Radius <= 1e-7 {
+				return circles, false
+			}
+			circles[i] = loftCircle{sk.Plane.ToWorld(e.Pts[0]), e.Radius}
+		}
+		if circles[i].radius == 0 || !isFiniteVec3(circles[i].center) {
+			return circles, false
+		}
+	}
+	axis := circles[1].center.Sub(circles[0].center)
+	n := profiles[0].Plane.Normal()
+	return circles, axis.Len() >= 1e-5 && axis.Cross(n).Len() <= 1e-8 && n.Cross(profiles[1].Plane.Normal()).Len() <= 1e-9
+}
+
 // LoftSketches lofts smoothly across 2 or more profiles with automatic seam/twist
 // alignment, Catmull-Rom longitudinal smoothing for 3+ profiles, and hole support.
 func LoftSketches(profiles []*Sketch) (*Mesh, error) {
@@ -535,6 +587,7 @@ func LoftSketchesEx(profiles []*Sketch, opts LoftOptions) (*Mesh, error) {
 			}
 		}
 	}
+	var outerRings [][]Vec3
 	if opts.Continuity != "" {
 		if len(profiles) != 2 || opts.Closed || len(opts.Guides)+len(opts.Guides3D) != 0 || (opts.Continuity != "normal" && opts.Continuity != "curvature") {
 			return nil, fmt.Errorf("法向或零曲率端部放样需要两个截面且不支持引导线")
@@ -543,26 +596,37 @@ func LoftSketchesEx(profiles []*Sketch, opts LoftOptions) (*Mesh, error) {
 		if a.Normal().Cross(b.Normal()).Len() > 1e-9 || math.Abs(a.Normal().Dot(b.Origin.Sub(a.Origin))) < 1e-5 {
 			return nil, fmt.Errorf("端部控制放样需要两个平行且不重合的截面")
 		}
-		// A circle's ordinary tessellation depends on its radius. Sample
-		// circles directly at the shared angular resolution, never by
-		// interpolating their display chords.
-		for i, sk := range profiles {
-			if len(outerLoops[i]) == maxPoints || maxPoints > ruledMaxVertices {
-				continue
+		// Use a common physical seam, regardless of either sketch's local
+		// axes. This also avoids an O(n²) search for a discrete seam match.
+		if circles, ok := coaxialLoftCircles(profiles); ok && maxPoints <= ruledMaxVertices {
+			outerRings = [][]Vec3{make([]Vec3, maxPoints), make([]Vec3, maxPoints)}
+			for j := range maxPoints {
+				theta := 2 * math.Pi * float64(j) / float64(maxPoints)
+				radial := a.XDir.Scale(math.Cos(theta)).Add(a.YDir.Scale(math.Sin(theta)))
+				for i, circle := range circles {
+					outerRings[i][j] = circle.center.Add(radial.Scale(circle.radius))
+				}
 			}
-			for _, e := range sk.Entities {
-				if !e.Construction && e.Kind == EntityCircle && len(e.Pts) > 0 && holeCount == 0 {
-					ring := make([]Vec2, maxPoints)
-					for j := range ring {
-						t := 2 * math.Pi * float64(j) / float64(maxPoints)
-						ring[j] = e.Pts[0].Add(V2(math.Cos(t), math.Sin(t)).Scale(e.Radius))
+		} else {
+			// Mixed sections may still need a common angular resolution.
+			for i, sk := range profiles {
+				if len(outerLoops[i]) == maxPoints || maxPoints > ruledMaxVertices {
+					continue
+				}
+				for _, e := range sk.Entities {
+					if !e.Construction && e.Kind == EntityCircle && len(e.Pts) > 0 && holeCount == 0 {
+						ring := make([]Vec2, maxPoints)
+						for j := range ring {
+							t := 2 * math.Pi * float64(j) / float64(maxPoints)
+							ring[j] = e.Pts[0].Add(V2(math.Cos(t), math.Sin(t)).Scale(e.Radius))
+						}
+						outerLoops[i] = ring
+						break
 					}
-					outerLoops[i] = ring
-					break
 				}
 			}
 		}
-		if holeCount != 0 || len(outerLoops[0]) != len(outerLoops[1]) || maxPoints > ruledMaxVertices {
+		if holeCount != 0 || (outerRings == nil && len(outerLoops[0]) != len(outerLoops[1])) || maxPoints > ruledMaxVertices {
 			return nil, fmt.Errorf("端部控制放样需要两个无孔单环，采样顶点数相同且不超过 %d", ruledMaxVertices)
 		}
 	}
@@ -588,7 +652,9 @@ func LoftSketchesEx(profiles []*Sketch, opts LoftOptions) (*Mesh, error) {
 		return rings
 	}
 
-	outerRings := buildAlignedRings(outerLoops)
+	if outerRings == nil {
+		outerRings = buildAlignedRings(outerLoops)
+	}
 	holeRingsList := make([][][]Vec3, holeCount)
 	for hi := 0; hi < holeCount; hi++ {
 		hSrc := make([][]Vec2, len(profiles))

@@ -336,7 +336,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 - `$op1` 表示当前批次第 1 步返回的 ID，按原始步骤从 1 编号。可用于特征的 `surfaceIds`、`sourceFeature`、`sketchId`、`secondSketchId`、`profileSketchIds`、`guideSketchIds`、`pathSketchId`、`pathCurveId`，以及 `manage_feature` 的 `featureId` 和 `beforeId`。只允许引用已成功且有返回 ID 的先前步骤；`rollbackOnError:false` 也不重新编号。默认整批失败回滚。
 - 试算的 `inspection` 省略临时 ID，活动曲面默认最多 16 项，上限 128。纯曲面文档的 `check.scope` 为 `surfaceBoundaries`，`valid` 反映边界检查，`watertight:false` 表示片体开放。混合文档的 `check` 检查实体，另读 `summary.surfaceArea` 和 `surfaceCount`。提交时保留原操作，用返回的 `commitGuard` 字段并移除 `dryRun` 和 `inspect`。提交后用 `inspect {"what":"surfaces"}` 取得持久 ID。
-- 这些新增参数及四种新曲面仅支持网格重建，`requireExact:true` 将拒绝提交。保存使用 v19。示例均为 mm，[样件和校验值](README.md#高级实体和曲面样件) 可供回读比对。
+- `build_part` 顶层设 `requireExact:true` 可对 [shell](testdata/advanced/shell.json) 和 [loft](testdata/advanced/loft.json) 样件要求 OCCT 重建。多厚度抽壳限单个全平面实体；法向或零曲率放样限两个不同高度的同轴单圆截面且无引导线。体积应分别为 9024 和 4696.2390 mm³。其余新增参数和四种新曲面仍限网格，不能用 `strict:true` 的几何检查代替精确重建。保存使用 v19。示例均为 mm，[样件和校验值](README.md#高级实体和曲面样件) 可供回读比对。
 
 | 特征 | 参数和边界 |
 | --- | --- |

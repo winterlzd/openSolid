@@ -129,11 +129,8 @@ func exactDetail(f *Feature, picks []detailPick) (ExactStep, error) {
 	return step, nil
 }
 
-func exactHollow(f *Feature) (ExactStep, error) {
+func exactHollow(f *Feature, build *BuildResult) (ExactStep, error) {
 	var step ExactStep
-	if len(f.FaceThickness) > 0 {
-		return step, fmt.Errorf("多厚度抽壳暂不支持精确导出")
-	}
 	if !isFinite(f.Thickness) || f.Thickness <= 0 || len(f.Faces) > 2048 {
 		return step, fmt.Errorf("抽壳壁厚或移除面数量无效")
 	}
@@ -143,12 +140,31 @@ func exactHollow(f *Feature) (ExactStep, error) {
 	}
 	step.Kind = exactShell
 	step.Values = []float64{thickness}
+	var walls []FaceRef
+	if len(f.FaceThickness) > 0 {
+		if build == nil || len(build.wallPicks[f.ID]) != len(f.FaceThickness) || len(f.FaceThickness) > 2048 {
+			return step, fmt.Errorf("精确多厚度抽壳需要单个全平面实体和可识别的保留面")
+		}
+		// A distinct operation code keeps older workers from interpreting
+		// custom thicknesses as extra openings or ignoring them.
+		step.Kind = exactMultiShell
+		step.Values = append(step.Values, float64(len(f.Faces)))
+		walls = build.wallPicks[f.ID]
+	}
 	for i, face := range f.Faces {
 		if face.SurfaceKind != "" && face.SurfaceKind != SurfacePlane || face.Normal.Len() < 1e-6 {
 			return step, fmt.Errorf("第 %d 个开口需要可识别的平面", i+1)
 		}
 		n, p := face.Normal.Unit(), face.Point
 		step.Values = append(step.Values, p.X, p.Y, p.Z, n.X, n.Y, n.Z)
+	}
+	for _, face := range walls {
+		t := f.FaceThickness[string(face.TopoID)]
+		if !isFinite(t) || t <= 0 || face.Normal.Len() < 1e-6 {
+			return step, fmt.Errorf("无法解析保留面 %s 的自定义壁厚", face.TopoID)
+		}
+		n, p := face.Normal.Unit(), face.Point
+		step.Values = append(step.Values, p.X, p.Y, p.Z, n.X, n.Y, n.Z, t)
 	}
 	return step, nil
 }

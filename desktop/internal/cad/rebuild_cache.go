@@ -21,12 +21,13 @@ const maxRebuildCacheBytes = 32 << 20
 // Keep private copies. Preview, undo, another document and a failed MCP
 // transaction must not be able to mutate an earlier checkpoint.
 type featureCheckpoint struct {
-	pipe    PipeInfo
-	surface SurfaceBody
-	picks   []detailPick // immutable selectors resolved at the input of this feature
-	hash    [32]byte
-	effect  *Mesh
-	bodies  []*Mesh
+	pipe     PipeInfo
+	surface  SurfaceBody
+	picks    []detailPick // immutable selectors resolved at the input of this feature
+	walls    []FaceRef
+	hash     [32]byte
+	effect   *Mesh
+	bodies   []*Mesh
 	op       string
 	bytes    int64
 	weldment *WeldmentBuildState // port-weldments
@@ -109,7 +110,7 @@ func (d *Document) featureDigest(f *Feature) ([32]byte, error) {
 }
 
 func (cache *rebuildCache) remember(hash [32]byte, f *Feature, res *BuildResult) {
-	size := int64(336+len(res.detailPicks[f.ID])*192) + meshBytes(res.Effects[f.ID])
+	size := int64(360+len(res.detailPicks[f.ID])*192+len(res.wallPicks[f.ID])*80) + meshBytes(res.Effects[f.ID])
 	for _, m := range res.Bodies {
 		size += meshBytes(m)
 	}
@@ -125,7 +126,13 @@ func (cache *rebuildCache) remember(hash [32]byte, f *Feature, res *BuildResult)
 	cache.entries = append(cache.entries, &featureCheckpoint{
 		pipe:     res.pipes[f.ID],
 		surface:  surface,
-		picks:    res.detailPicks[f.ID], hash: hash, bodies: copyBodies(res.Bodies), effect: res.Effects[f.ID].Clone(), op: res.Ops[f.ID], bytes: size,
+		walls:    res.wallPicks[f.ID],
+		picks:    res.detailPicks[f.ID],
+		hash:     hash,
+		bodies:   copyBodies(res.Bodies),
+		effect:   res.Effects[f.ID].Clone(),
+		op:       res.Ops[f.ID],
+		bytes:    size,
 		weldment: cloneWeldmentState(res.Weldment), // port-weldments
 	})
 }
@@ -154,6 +161,7 @@ func (cache *rebuildCache) restore(previous *rebuildCache, hash [32]byte, f *Fea
 	if len(entry.picks) != 0 {
 		res.detailPicks[f.ID] = entry.picks
 	}
+	res.rememberWalls(f.ID, entry.walls)
 	res.Weldment = cloneWeldmentState(entry.weldment) // port-weldments
 	res.Stats.Reused++
 	return true

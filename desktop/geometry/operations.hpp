@@ -23,9 +23,13 @@ constexpr int scaleAll = 17;
 constexpr int mirrorAll = 18;
 constexpr int moveCopyAll = 19;
 constexpr int combineAll = 20;
-constexpr int lastKind = combineAll;
+constexpr int multiHollowSolid = 21;
+constexpr int circularLoftBody = 22;
+constexpr int lastKind = circularLoftBody;
 
 gp_Pnt exactCenter(const TopoDS_Shape &shape);
+
+TopoDS_Shape circularLoft(const std::vector<double> &parameters);
 
 TopoDS_Shape splineSolid(const TopoDS_Shape &base, const std::vector<double> &parameters);
 
@@ -47,7 +51,7 @@ inline gp_Dir planeNormal(const gp_Pln &plane, const TopoDS_Face &face) {
     return n;
 }
 
-TopoDS_Shape hollow(const TopoDS_Shape &base, const std::vector<double> &parameters);
+TopoDS_Shape hollow(const TopoDS_Shape &base, int kind, const std::vector<double> &parameters);
 
 TopoDS_Shape detail(const TopoDS_Shape &base, int kind, const std::vector<double> &parameters);
 TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double> &parameters);

@@ -107,11 +107,20 @@ try {
   await command("surface:blend");
   assert.equal(await page.inputValue("#sf-continuity"),"G2");
   await page.selectOption("#sf-continuity","G1");
-  assert.equal((await commit("surfaceBlend")).params.continuity,"G1");
+  const blend = await commit("surfaceBlend");
+  assert.equal(blend.params.continuity,"G1");
   await command("feature:loft");
   await page.selectOption("#sf-loft","smooth");
   await page.selectOption("#sf-end","curvature");
   assert.equal((await commit("loft")).params.loftContinuity,"curvature");
+  if (process.env.OPEN_SOLID_OCCT_WORKER) {
+    // The separate open sheet is mesh-only. The loft itself must not be.
+    const solid = await rpc("DeleteFeature",blend.id);
+    assert.equal(solid.kernel?.source,"occt",solid.kernel?.reason);
+    assert.ok(Math.abs(solid.kernel.metrics.volume - 25*Math.PI*(50+25*181/462))<1e-5);
+    await open();
+    await page.locator("#stat-volume").filter({hasText:"4696.24"}).waitFor({state:"attached"});
+  }
 
   await reset();
   await rectangle(-2,2);
@@ -172,7 +181,13 @@ try {
   const shell = await commit("shell");
   assert.equal(shell.params.faces[0].topoId,top);
   assert.deepEqual(shell.params.faceThickness,{[bottom]:4});
-  assert.equal(Math.round((await rpc("State")).volume),24000-36*26*16);
+  const state = await rpc("State");
+  assert.equal(Math.round(state.volume),24000-36*26*16);
+  if (process.env.OPEN_SOLID_OCCT_WORKER) {
+    assert.equal(state.kernel?.source,"occt",state.kernel?.reason);
+    assert.equal(state.kernel.metrics.planes,11);
+    await page.locator("#stat-volume").filter({hasText:"9024.00"}).waitFor({state:"attached"});
+  }
   assert.deepEqual(errors,[]);
 } catch (error) {
   console.error(errors,await page.locator("#panel-props,#toast").allTextContents());
