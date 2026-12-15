@@ -92,7 +92,11 @@ func bomDocumentFingerprint(doc *Document) string {
 		}
 		cp.Sketches = append(cp.Sketches, sk)
 	}
-	cp.Features = bomRecords(doc.Features, func(f *Feature) { f.Name, f.Error, f.Hidden = "", "", false; f.Sheet = f.Sheet.forStorage() })
+	cp.Features = bomRecords(doc.Features, func(f *Feature) {
+		f.ProfileNames, f.ReorderedProfile = nil, false
+		f.Name, f.Error, f.Hidden = "", "", false
+		f.Sheet = f.Sheet.forStorage()
+	})
 	cp.RefPlanes = bomRecords(doc.RefPlanes, func(p *RefPlane) { p.Name, p.Hidden = "", false })
 	cp.RefPoints = bomRecords(doc.RefPoints, func(p *RefPoint) { p.Name, p.Hidden = "", false })
 	cp.RefAxes = bomRecords(doc.RefAxes, func(p *RefAxis) { p.Name, p.Hidden = "", false })

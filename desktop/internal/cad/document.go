@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 17
+const DocumentVersion = 18
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -99,6 +99,10 @@ type RefPoint struct {
 
 // Feature is one entry of the part's ordered history.
 type Feature struct {
+	// A v18 reader is required only once historical names differ from traversal order.
+	ProfileNames     map[string]TopoID `json:"profileNames,omitempty"`
+	ReorderedProfile bool              `json:"reorderedProfile,omitempty"`
+
 	TrimPlane        string      `json:"trimPlane,omitempty"`
 	TrimOffset       float64     `json:"trimOffset,omitempty"`
 	Sheet            *SheetSpec  `json:"sheet,omitempty"`
@@ -201,6 +205,7 @@ type Feature struct {
 // Document is a part: its sketches, reference geometry, ordered feature history
 // and rollback state; nothing that belongs to a window (camera, selection).
 type Document struct {
+	RequireExact    bool             `json:"requireExact,omitempty"`
 	ModelDimensions []ModelDimension `json:"modelDimensions,omitempty"`
 	Design          *DesignTable     `json:"design,omitempty"`
 	Imported        *ImportedBody    `json:"imported,omitempty"`
@@ -337,6 +342,11 @@ func (d *Document) RemoveFeature(id string) {
 
 // BuildResult is the rebuilt geometry of a document.
 type BuildResult struct {
+	bodyInputs      map[string]int
+	Issues          []RebuildIssue
+	Retained        bool
+	Kernel          KernelStatus
+	checkpoint      *nativeCheckpoint
 	pipes           map[string]PipeInfo
 	Surfaces        []SurfaceBody
 	detailPicks     map[string][]detailPick
@@ -368,6 +378,7 @@ func (d *Document) Rebuild() *BuildResult { return d.rebuild(nil, false) }
 
 func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult {
 	res := &BuildResult{
+		bodyInputs:    map[string]int{},
 		pipes:         map[string]PipeInfo{},
 		detailPicks:   map[string][]detailPick{},
 		SupportErrors: map[string]string{},
@@ -377,6 +388,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		ParentChild:   map[string][]string{},
 	}
 
+	defer d.collectIssues(res)
 	res.Stats.Forced = previous == nil
 	if keepCache {
 		res.cache = &rebuildCache{complete: true}
@@ -418,6 +430,8 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 
 	refreshedSketches := make(map[string]bool)
 	rolled := d.RollbackAfter == "__start__"
+	blocked := map[string]string{}
+	var graph historyGraph
 	for _, f := range d.Features {
 		f.Error = ""
 		if rolled {
@@ -431,10 +445,16 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			continue
 		}
 
+		res.bodyInputs[f.ID] = len(res.Bodies)
 		d.updateRefPlanes(res)
 		d.updateCurves3D(res) // port-part-adv
 		var mesh *Mesh
-		err := d.refreshSketchSupportPlanes(res, refreshedSketches, f)
+		var err error
+		if parent := blocked[f.ID]; parent != "" {
+			err = fmt.Errorf("上游 %s 重建失败，已跳过依赖特征", parent)
+		} else {
+			err = d.refreshSketchSupportPlanes(res, refreshedSketches, f)
+		}
 		if err == nil {
 			err = d.refreshFeatureReferences(f, res)
 		}
@@ -472,6 +492,9 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 				mesh, err = d.featureMesh(f, res)
 			}
 		}
+		if err == nil {
+			err = f.bindProfileNames(mesh)
+		}
 		var cutBodies []*Mesh
 		if err == nil && f.Kind == FeatHole {
 			cutBodies, err = drillBodies(res.Bodies, mesh)
@@ -483,6 +506,12 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 				res.cache.complete = false
 			}
 			f.Error = err.Error()
+			if blocked[f.ID] == "" {
+				if graph.index == nil {
+					graph = d.historyGraph(res)
+				}
+				graph.blockChildren(f.ID, blocked)
+			}
 			res.Warnings = append(res.Warnings, fmt.Sprintf("%s：%s", f.Name, err))
 			if d.RollbackAfter != "" && f.ID == d.RollbackAfter {
 				rolled = true
@@ -590,7 +619,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			// Resolved selectors become part of the saved record. Capture
 			// their updated endpoints/classes in this checkpoint too.
 			switch f.Kind {
-			case FeatChamfer, FeatFillet, FeatShell, FeatDraft:
+			case FeatExtrude, FeatRevolve, FeatChamfer, FeatFillet, FeatShell, FeatDraft:
 				if current, err := d.featureDigest(f); err == nil {
 					digest = current
 				} else {
@@ -878,14 +907,18 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			if src == nil {
 				return nil, fmt.Errorf("找不到要镜像的源特征")
 			}
-			return MirrorMesh(src, plane), nil
+			mirrored := MirrorMesh(src, plane)
+			retagMeshFeature(mirrored, f.ID, "mirror")
+			return mirrored, nil
 		}
 		if len(res.Bodies) == 0 {
 			return nil, fmt.Errorf("镜像需要已有实体")
 		}
 		out := &Mesh{}
 		for _, b := range res.Bodies {
-			out.Append(MirrorMesh(b, plane))
+			mirrored := MirrorMesh(b, plane)
+			retagMeshFeature(mirrored, f.ID, "mirror")
+			out.Append(mirrored)
 		}
 		return out, nil
 	case FeatScale:
@@ -1114,8 +1147,14 @@ func (d *Document) forStorage() *Document {
 			cp.Version = max(cp.Version, 17)
 		}
 		if IsWeldmentFeature(f.Kind) { // port-weldments
-			cp.Version = max(cp.Version, DocumentVersion)
+			cp.Version = max(cp.Version, 17)
 		}
+		if f.ReorderedProfile {
+			cp.Version = max(cp.Version, 18)
+		}
+	}
+	if d.RequireExact {
+		cp.Version = max(cp.Version, 18)
 	}
 	if d.Imported.hasSurfaces() {
 		cp.Version = max(cp.Version, 13)
@@ -1123,7 +1162,7 @@ func (d *Document) forStorage() *Document {
 	return &cp
 }
 
-// UnmarshalDocument reads v1–v17 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v18 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -1136,6 +1175,9 @@ func UnmarshalDocument(data []byte) (*Document, error) {
 }
 
 func (d *Document) validateLoaded() error {
+	if d.RequireExact && d.Version < 18 {
+		return fmt.Errorf("严格精确重建需要版本 18 或更高的文档")
+	}
 	if d.Version > DocumentVersion {
 		return fmt.Errorf("文档版本 %d 高于本程序支持的 %d", d.Version, DocumentVersion)
 	}
@@ -1156,6 +1198,12 @@ func (d *Document) validateLoaded() error {
 	for i, f := range d.Features {
 		if f == nil {
 			return fmt.Errorf("零件包含空特征")
+		}
+		if f.ReorderedProfile && (d.Version < 18 || len(f.ProfileNames) == 0) {
+			return fmt.Errorf("重排后的轮廓需要 v18 面标识")
+		}
+		if err := f.validateProfileNames(); err != nil {
+			return err
 		}
 		// Older files recorded a UI default even though only the explicit
 		// selection was used. Loading one must not expand its edge list.
@@ -1245,6 +1293,16 @@ func (d *Document) validateLoaded() error {
 		if b == nil {
 			return fmt.Errorf("零件包含空草图块")
 		}
+	}
+	if d.RollbackAfter != "" && d.RollbackAfter != "__start__" && d.Feature(d.RollbackAfter) == nil {
+		return fmt.Errorf("文档回退位置 %s 不存在", d.RollbackAfter)
+	}
+	seenIDs := map[string]bool{}
+	for _, node := range d.History(nil) {
+		if seenIDs[node.ID] {
+			return fmt.Errorf("历史标识 %s 重复，无法唯一解析引用", node.ID)
+		}
+		seenIDs[node.ID] = true
 	}
 	if len(d.RefPoints)+len(d.RefFrames) > 0 {
 		if err := d.validateDatumIDs(); err != nil {

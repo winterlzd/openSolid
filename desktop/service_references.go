@@ -21,6 +21,12 @@ func (s *Solid) ReattachSketchSupport(id string, in SketchSupportInput) (Snapsho
 	if err != nil {
 		return fail(err)
 	}
+	if err = build.CheckRebuildChanges(t.partBuild); err != nil {
+		return fail(err)
+	}
+	if err = s.activateTrialLocked(t, trial, build, false); err != nil {
+		return fail(err)
+	}
 	t.pushUndo("重新选择草图平面")
 	t.partDoc, t.partBuild = trial, build
 	t.syncDirty()
@@ -231,4 +237,87 @@ func (in MateInput) applyMateBounds(t *docTab, m *cad.Mate) error {
 	}
 	m.Min, m.Max = *in.Min, *in.Max
 	return nil
+}
+
+// RepairOptions lists references in error order, then compatible targets from
+// the correct historical prefix. It does not expose a mesh or an undo frame.
+type RepairOptions struct {
+	DocID    string                 `json:"docId"`
+	Revision int                    `json:"revision"`
+	Bindings []cad.ReferenceBinding `json:"bindings,omitempty"`
+	Targets  []cad.ReferenceTarget  `json:"targets,omitempty"`
+}
+type RepairRequest struct {
+	DocID        string            `json:"docId"`
+	Revision     int               `json:"revision"`
+	Owner        string            `json:"owner"`
+	Replacements map[string]string `json:"replacements"`
+	Preview      bool              `json:"preview"`
+}
+type RepairReport struct {
+	DocID      string           `json:"docId"`
+	Revision   int              `json:"revision"`
+	Preview    bool             `json:"preview"`
+	Volume     float64          `json:"volume"`
+	Kernel     cad.KernelStatus `json:"kernel"`
+	Dependents int              `json:"dependents"`
+	Remaining  int              `json:"remaining"`
+}
+
+func (s *Solid) RepairOptions(owner, from string) (RepairOptions, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, err := s.requirePartTab()
+	if err != nil {
+		return RepairOptions{}, err
+	}
+	out := RepairOptions{DocID: t.id, Revision: t.rev}
+	if from == "" {
+		out.Bindings = t.partDoc.ReferenceBindings(owner, t.partBuild)
+	} else {
+		out.Targets, err = t.partDoc.ReferenceTargets(owner, cad.TopoID(from), t.partBuild)
+	}
+	return out, err
+}
+
+func (s *Solid) RepairReference(in RepairRequest) (RepairReport, error) {
+	s.mu.Lock()
+	fail := func(err error) (RepairReport, error) { s.mu.Unlock(); return RepairReport{}, err }
+	t, err := s.requirePartTab()
+	if err != nil {
+		return fail(err)
+	}
+	if t.id != in.DocID || t.rev != in.Revision {
+		return fail(fmt.Errorf("文档已更改，请重新获取引用"))
+	}
+	if t.editID != "" || t.edit3DID != "" || t.dragSession != nil {
+		return fail(fmt.Errorf("请先结束草图编辑"))
+	}
+	d, b, err := t.partDoc.TrialReferenceRepair(in.Owner, in.Replacements, t.partBuild)
+	if err != nil {
+		return fail(err)
+	}
+	if err = s.activateTrialLocked(t, d, b, false); err != nil {
+		return fail(err)
+	}
+	impact, err := d.Impact(in.Owner, b)
+	if err != nil {
+		return fail(err)
+	}
+	out := RepairReport{t.id, t.rev, in.Preview, b.ReportedVolume(), b.Kernel, len(impact.Dependents), len(b.Issues)}
+	if in.Preview {
+		s.mu.Unlock()
+		return out, nil
+	}
+	t.pushUndo("修复拓扑引用")
+	t.partDoc, t.partBuild = d, b
+	t.syncDirty()
+	t.rev++
+	t.sketchRev++
+	t.bodyRev++
+	t.last = "已修复 " + impact.Node.Name + " 的引用"
+	out.Revision = t.rev
+	s.propagatePartUpdateLocked(t.id, t.path)
+	s.unlockAndNotify(false)
+	return out, nil
 }

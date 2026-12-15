@@ -1176,6 +1176,8 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
       { separator: true },
       { id: "rebuild", label: "重建模型", icon: "rebuild", shortcut: "Ctrl+B" },
       { id: "forceRebuild", label: "强制重建", icon: "rebuild", shortcut: "Ctrl+Q" },
+      { id: "repairReference", label: "修复拓扑引用…", icon: "rebuild" },
+      { id: "requireExact", label: "仅允许精确重建", icon: "rebuild" },
       { id: "edit:delete", label: "删除所选", icon: "trash", shortcut: "Del", danger: true },
     ],
   },
@@ -1345,6 +1347,18 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
       btn.classList.add("open");
       const r = btn.getBoundingClientRect();
       const items = m.items.filter(it => !gbViewsEnabled() || it.id !== "view:left").map((it) => {
+        if (it.id === "repairReference") {
+          const s = latestTopBar.snapshot;
+          const reason = s.docType !== "part" ? "仅适用于零件" : s.sketch || s.sketch3d ? "请先完成草图" : "";
+          return {...it, disabled: !!reason, reason};
+        }
+        if (it.id === "requireExact") {
+          const s = latestTopBar.snapshot;
+          const required = !!s.kernel?.required;
+          const reason = s.docType !== "part" ? "仅适用于零件" :
+            s.sketch || s.sketch3d ? "请先完成草图" : !s.exactAvailable && !required ? "需要安装 OCCT 组件" : "";
+          return {...it, checked: required, disabled: !!reason, reason};
+        }
         if (it.id === "view:perspective") return { ...it, checked:viewControls().perspective,
           disabled:latestTopBar.snapshot.docType === "drawing", reason:"透视图适用于零件与装配体" };
         if (it.id === "view:right") return { ...it, id: "view:" + sideView(), label: sideLabel() };
@@ -2062,11 +2076,14 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
   }
 
   if (snap.imported && (!filter || snap.imported.name.toLowerCase().includes(filter))) {
-    const { name, metrics, format } = snap.imported;
+    const { name, metrics, format, parasolid } = snap.imported;
+    const source = parasolid ? " · Parasolid 最终实体" +
+      (parasolid.configuration ? " · 配置 " + parasolid.configuration : "") +
+      (parasolid.fitted ? " · " + parasolid.fitted + " 处拟合，采样最大偏差 " + parasolid.deviationMM.toPrecision(3) + " mm" : "") : "";
     addTreeNode(root, {
       depth: 1, iconName: "body", key: "import:base", label: name,
       badge: format.toUpperCase(),
-      tooltip: `导入基体 · ${metrics.solids} 个实体 · 体积 ${metrics.volume.toFixed(4)} mm³${metrics.surfaceFaces ? " · 曲面面积 " + metrics.surfaceArea?.toFixed(4) + " mm²" : ""} · 只读`,
+      tooltip: `导入基体 · ${metrics.solids} 个实体 · 体积 ${metrics.volume.toFixed(4)} mm³${metrics.surfaceFaces ? " · 曲面面积 " + metrics.surfaceArea?.toFixed(4) + " mm²" : ""}${source} · 只读`,
       dpOpen, hiddenIds: hidden, expanded, selected: false,
     }, opts, handlers);
   }
@@ -2747,7 +2764,9 @@ export function renderStatus(root: HTMLElement[], snap: Snapshot) {
   msg.textContent = snap.message || snap.warnings.join("；");
   msg.className = "stat grow";
   const sheetArea = snap.surfaces?.length ? `曲面 ≈ ${snap.surfaces.reduce((sum,b) => sum + b.area,0).toFixed(2)} mm²` : "";
-  const solidInfo = snap.bodies.length ? `体积 ≈ ${snap.volume.toFixed(2)} mm³` : "";
+  const metrics = snap.kernel?.metrics;
+  const solidInfo = snap.bodies.length ? metrics ? `体积 ${metrics.volume.toFixed(2)} mm³` :
+    `${snap.kernel?.source === "retained" ? "上次有效体积" : "体积"} ≈ ${snap.volume.toFixed(2)} mm³` : "";
   vol.textContent = [solidInfo, sheetArea || (solidInfo && `${snap.bodies.reduce((a,b)=>a+b.triangles,0)} 面片`)].filter(Boolean).join(" · ");
   plat.textContent = snap.platform;
 }
@@ -2780,10 +2799,28 @@ export function renderStatusBar(state: StatusBarState, handlers: StatusBarHandle
       exactBtn.hidden = true;
     } else {
       exactBtn.hidden = false;
-      if (r && r.meshOnlyCount > 0) {
+      const k = state.snapshot.kernel;
+      if (docType === "part" && k?.source === "occt") {
+        exactBtn.textContent = k.required ? "✓ 严格 B-Rep" : "✓ OCCT B-Rep";
+        exactBtn.className = "stat stat-btn stat-exact ready";
+        exactBtn.title = `精确重建 ${k.steps ?? 0} 步，复用 ${k.reusedSteps ?? 0} 步。体积与精确导出使用同一份 B-Rep。` +
+          (k.nativeDisplay ? "视口使用 OCCT 离散结果。" : "视口保留带拓扑标识的预览网格。");
+      } else if (docType === "part" && k?.source === "inspected") {
+        exactBtn.textContent = "OCCT 已测量";
+        exactBtn.title = "当前组件已验证精确体积，需更新组件以缓存 B-Rep";
+        exactBtn.className = "stat stat-btn stat-exact neutral";
+      } else if (docType === "part" && k?.source === "retained") {
+        exactBtn.textContent = "⚠ 上次有效模型";
+        exactBtn.className = "stat stat-btn stat-exact mesh-only";
+        exactBtn.title = k.reason || "重建失败";
+      } else if (r && r.meshOnlyCount > 0) {
         exactBtn.textContent = `⚠ 含 ${r.meshOnlyCount} 个仅网格特征`;
         exactBtn.className = "stat stat-btn stat-exact mesh-only";
         exactBtn.title = r.warning || r.summary;
+      } else if (docType === "part" && k?.source === "mesh") {
+        exactBtn.textContent = "⚠ 网格预览";
+        exactBtn.className = "stat stat-btn stat-exact mesh-only";
+        exactBtn.title = k.reason || "未获得可用的精确实体";
       } else if (docType === "assembly" && r?.hasOpenSurface) {
         exactBtn.textContent = "⚠ 含开放曲面(仅网格导出)";
         exactBtn.className = "stat stat-btn stat-exact mesh-only";
@@ -2804,8 +2841,10 @@ export function renderStatusBar(state: StatusBarState, handlers: StatusBarHandle
     renderStatus([mode, sk, rebuild ?? msg, msg, vol, plat], state.snapshot);
   }
   if (rebuild) {
-    rebuild.textContent = state.needsRebuild ? "🚦 需要重建" : "✓ 已重建";
-    rebuild.className = `stat stat-btn ${state.needsRebuild ? "warn" : "ok"}`;
+    const failed = state.snapshot.kernel?.source === "retained";
+    rebuild.textContent = failed ? "⚠ 重建失败" : state.needsRebuild ? "🚦 需要重建" : "✓ 已重建";
+    rebuild.title = state.snapshot.rebuildIssues?.map(i => `${i.name || i.id}　${i.message}${i.blockedBy ? "（依赖 " + i.blockedBy + "）" : ""}`).join("\n") || "重建模型";
+    rebuild.className = `stat stat-btn ${state.needsRebuild || failed ? "warn" : "ok"}`;
   }
   if (coords) {
     if (state.snapshot.docType === "drawing" && state.cursorSheet) {
@@ -3010,7 +3049,7 @@ export function renderSketchPanel(
     const open = document.createElement("button");
     open.id = "sk-diagnose";
     open.className = "relbtn";
-    const count = (skEx.conflictingIds?.length ?? 0)+(skEx.redundantIds?.length ?? 0);
+    const count = (skEx.conflictingIds?.length ?? 0)+(skEx.redundantIds?.length ?? 0)+(skEx.partialIds?.length ?? 0);
     open.textContent = count ? `约束诊断 · ${count} 项待检查…` : "约束诊断…";
     open.classList.toggle("has-issue", count>0);
     open.dataset.issues = String(count);
@@ -3196,10 +3235,11 @@ export function renderSketchPanel(
       const isConflict = skEx.conflictingIds?.includes(c.id);
       const row = document.createElement("div");
       const isRedundant = skEx.redundantIds?.includes(c.id);
+      const partial = skEx.partialIds?.includes(c.id);
       row.className = `node ${isConflict ? "error" : isRedundant ? "redundant" : ""}`;
       row.style.height = "21px";
       row.style.paddingLeft = "4px";
-      row.innerHTML = `<span class="rel-glyph">${relationGlyph(c.kind)}</span><span class="label">${escapeHTML(constraintLabel(c))}${isConflict?" · 冲突":isRedundant?" · 冗余":""}</span><button type="button" class="pm-selbox-clear" title="删除关系">✕</button>`;
+      row.innerHTML = `<span class="rel-glyph">${relationGlyph(c.kind)}</span><span class="label">${escapeHTML(constraintLabel(c))}${isConflict?" · 冲突":isRedundant?" · 冗余":partial?" · 部分相关":""}</span><button type="button" class="pm-selbox-clear" title="删除关系">✕</button>`;
       row.addEventListener("pointerenter", () => handlers.hoverConstraint?.(c.id));
       row.addEventListener("pointerleave", () => handlers.hoverConstraint?.(null));
       row.addEventListener("click", () => handlers.selectRelation(c.id));
@@ -5229,11 +5269,22 @@ export function showContextMenu(
     if (it.disabled) b.disabled = true;
     if (it.reason) b.title = it.reason;
     b.innerHTML = `${it.checked !== undefined ? `<span class="ctx-check">${it.checked ? "✓" : ""}</span>` : ""}${it.icon ? icon(it.icon) : ""}<span>${escapeHTML(it.label ?? "")}</span>${it.shortcut ? `<span class="ctx-key">${escapeHTML(it.shortcut)}</span>` : ""}`;
-    b.addEventListener("click", (e) => {
+    const choose = (e: MouseEvent) => {
+      if (b.disabled || !b.isConnected) return;
       e.stopPropagation();
       hideAllPopups();
       if (it.id) onAction(it.id, e);
-    });
+    };
+    b.addEventListener("click", choose);
+    // On macOS Ctrl + primary button sends contextmenu instead of click.
+    // Honor the additive selection gesture only on selection menu items.
+    if (it.id?.startsWith("select:")) {
+      b.addEventListener("contextmenu", e => {
+        if (e.button !== 0 || !e.ctrlKey) return;
+        e.preventDefault();
+        choose(e);
+      });
+    }
     menu.appendChild(b);
   }
   mountPopup(menu, x, y);
@@ -5361,8 +5412,8 @@ export function renderTaskPane(
           <span>单位制</span><span>${state.units}</span>
           <span>特征数</span><span>${state.snapshot.features.length}</span>
           <span>实体数</span><span>${state.snapshot.bodies.length}</span>
-          <span>总体积</span><span>${state.snapshot.volume.toFixed(2)} mm³</span>
-          <span>表面积</span><span>${b ? b.area.toFixed(2) : "0.00"} mm²</span>
+          <span>总体积</span><span>${(state.snapshot.kernel?.metrics?.volume ?? state.snapshot.volume).toFixed(2)} mm³</span>
+          <span>表面积</span><span>${(state.snapshot.kernel?.metrics?.area ?? state.snapshot.bodies.reduce((sum, item) => sum + item.area, 0)).toFixed(2)} mm²</span>
         </div>
       </div>`;
   } else if (state.activeTab === "library") {

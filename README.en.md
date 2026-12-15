@@ -140,4 +140,4 @@ bun run dev
 
 Run `bun run build` inside `desktop/` to package the macOS app. Windows and Linux builds are handled by [GitHub Actions](.github/workflows/desktop.yml).
 
-**Compatibility** · Desktop exchanges part geometry with FreeCAD `.FCStd`. Experimental `.sldprt` and `.f3d` conversion requires SOLIDWORKS on Windows and a Fusion add-in respectively. Both integrations await verification in the host applications. Native `.sldasm`, `.slddrw` and `.f3z` are unsupported. Everyday modeling uses a hybrid mesh kernel, while exact STEP / IGES exchange relies on OCCT 7.9.3 components (see [Desktop README](desktop/README.md#精确交换与图纸交付) for supported features).
+**Compatibility** · Desktop exchanges FreeCAD `.FCStd` geometry. macOS can directly import supported closed solids from `.sldprt` files offline. Windows `.sldprt` import and export and Fusion `.f3d` exchange still need their host applications and await in-app verification. Native `.sldasm`, `.slddrw` and `.f3z` are unsupported. OCCT 7.9.3 powers supported part rebuilds and exact STEP / IGES exchange. See the [Desktop README](desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换).

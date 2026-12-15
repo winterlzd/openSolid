@@ -12,14 +12,14 @@ import (
 
 // Curve3DView is the render-ready 3D curve transmitted in Snapshot.
 type Curve3DView struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	Kind       string     `json:"kind"`
-	Points     []cad.Vec3 `json:"points"`
-	Closed     bool       `json:"closed,omitempty"`
-	Length     float64    `json:"length"`
-	Hidden     bool       `json:"hidden,omitempty"`
-	Error      string     `json:"error,omitempty"`
+	ID     string     `json:"id"`
+	Name   string     `json:"name"`
+	Kind   string     `json:"kind"`
+	Points []cad.Vec3 `json:"points"`
+	Closed bool       `json:"closed,omitempty"`
+	Length float64    `json:"length"`
+	Hidden bool       `json:"hidden,omitempty"`
+	Error  string     `json:"error,omitempty"`
 }
 
 // Curve3DInput describes a Helix/Spiral, Projected Curve, or Composite Curve to create.
@@ -82,8 +82,13 @@ func (s *Solid) AddCurve3D(in Curve3DInput) (Snapshot, error) {
 		}
 		name = fmt.Sprintf("%s%d", baseName, n)
 	}
+	trial := clonePartDoc(t.partDoc)
+	if trial == nil {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("无法复制零件")
+	}
 	curve := &cad.Curve3D{
-		ID:               t.partDoc.NewID("c3d"),
+		ID:               trial.NewID("c3d"),
 		Name:             name,
 		Kind:             kind,
 		SketchID:         in.SketchID,
@@ -105,48 +110,25 @@ func (s *Solid) AddCurve3D(in Curve3DInput) (Snapshot, error) {
 		EdgeRefs:         append([]cad.EdgeRef{}, in.EdgeRefs...),
 		CurveIDs:         append([]string{}, in.CurveIDs...),
 	}
-	t.pushUndo("创建"+name)
-	t.partDoc.Curves3D = append(t.partDoc.Curves3D, curve)
-	s.rebuildTabLocked(t)
-	if curve.Error != "" {
-		// Roll back invalid curve so document stays clean.
-		t.partDoc.RemoveCurve3D(curve.ID)
-		if len(t.undo) > 0 {
-			t.undo = t.undo[:len(t.undo)-1]
-		}
-		s.rebuildTabLocked(t)
-		msg := curve.Error
+	trial.Curves3D = append(trial.Curves3D, curve)
+	build, err := s.checkedPartTrialLocked(t, trial)
+	if err != nil {
 		s.mu.Unlock()
-		return Snapshot{}, fmt.Errorf("%s", msg)
+		return Snapshot{}, err
 	}
+	t.pushUndo("创建" + name)
+	t.partDoc, t.partBuild = trial, build
 	t.created = curve.ID
 	t.last = "已创建 " + curve.Name
 	t.rev++
 	t.syncDirty()
+	s.propagatePartUpdateLocked(t.id, t.path)
 	return s.unlockAndNotify(true), nil
 }
 
 // DeleteCurve3D removes a 3D curve from the active part.
 func (s *Solid) DeleteCurve3D(id string) (Snapshot, error) {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		s.mu.Unlock()
-		return Snapshot{}, err
-	}
-	c := t.partDoc.Curve3DByID(id)
-	if c == nil {
-		s.mu.Unlock()
-		return Snapshot{}, fmt.Errorf("找不到 3D 曲线 %s", id)
-	}
-	t.pushUndo("删除"+c.Name)
-	t.partDoc.RemoveCurve3D(id)
-	s.rebuildTabLocked(t)
-	t.last = "已删除 " + c.Name
-	t.rev++
-	t.bodyRev++
-	t.syncDirty()
-	return s.unlockAndNotify(false), nil
+	return s.ChangeHistory(cad.HistoryChange{Action: "delete", Kind: "curve3d", ID: id}, "", 0)
 }
 
 // ListMaterials returns the standard SolidWorks-style engineering material library.
@@ -168,7 +150,7 @@ func (s *Solid) SetMaterial(materialID string, bodyID string) (Snapshot, error) 
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("未找到材质 %q", materialID)
 	}
-	t.pushUndo("指定材质 "+spec.NameZH)
+	t.pushUndo("指定材质 " + spec.NameZH)
 	if strings.TrimSpace(bodyID) == "" {
 		t.partDoc.MaterialID = spec.ID
 	} else {

@@ -31,6 +31,7 @@ func (a *mcpAdapter) previewWorkspace(args mcpBuildPartArgs) (*mcpAdapter, mcpRe
 		return nil, guard, mcp.ErrorResult("Choose a part with no active drag, or use newPart:true.")
 	}
 	editID, edit3DID := src.editID, src.edit3DID
+	originalKernel := src.partBuild.Kernel
 	data, err := src.partDoc.Marshal()
 	a.svc.mu.Unlock()
 	if err != nil {
@@ -42,6 +43,8 @@ func (a *mcpAdapter) previewWorkspace(args mcpBuildPartArgs) (*mcpAdapter, mcpRe
 	}
 	tab := &docTab{id: "preview", kind: DocKindPart, rev: revision, partDoc: doc, editID: editID, edit3DID: edit3DID, hiddenIDs: map[string]bool{}}
 	tab.partBuild = doc.RebuildFrom(nil)
+	// Use the original verified volume as the baseline, without sharing a geometry cache.
+	tab.partBuild.Kernel = originalKernel
 	if sk := doc.Sketch(editID); sk != nil {
 		tab.solve = cad.Solve(sk, cad.SolveOptions{})
 	}
@@ -96,7 +99,7 @@ func (a *mcpAdapter) finishDryRun(ctx context.Context, guard mcpRevisionGuard, v
 	t := a.svc.ws.activeTab()
 	summary := a.mutationSummaryLocked("")
 	if t.partBuild != nil {
-		delta := round4(t.partBuild.Volume - beforeVolume)
+		delta := round4(t.partBuild.ReportedVolume() - beforeVolume)
 		summary.DeltaVolume = &delta
 	}
 	summary.Warnings = append(summary.Warnings, warnings...)

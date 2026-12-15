@@ -112,9 +112,14 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 		},
 	}
 
-	var sideSources spanIndex
+	var spans, sideSources spanIndex
+	if !opts.Thin {
+		spans = s.cornerSpans()
+	} else if profile, err := analyticThin(s, opts.Thickness, opts.Thickness2, opts.ThinType); err == nil {
+		spans = profile.cornerSpans()
+	}
 	if (len(s.Corners) > 0 || s.hasProfileSpline()) && !opts.Thin && math.Abs(tanDraft) < 1e-12 {
-		sideSources = s.cornerSpans()
+		sideSources = spans
 	}
 	for ri, reg := range regions {
 		loops := append([][]Vec2{reg.Outer}, reg.Holes...)
@@ -167,6 +172,9 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 				if _, ok := m.Faces[sideID]; !ok {
 					m.Faces[sideID] = classifySideGroup(l0, segIdxs, at, z0, z1, n, featureID, sideID)
 				}
+				face := m.Faces[sideID]
+				face.profileSource = spans.wallSource(s, loops[li], segIdxs, opts.Thin)
+				m.Faces[sideID] = face
 				for _, i := range segIdxs {
 					j := (i + 1) % len(l0)
 					a0, b0 := l0[i], l0[j]
@@ -311,7 +319,7 @@ func fitCircularArcGroup(loop []Vec2, segIdxs []int) (Vec2, float64, bool) {
 	return c2, rad, true
 }
 
-func buildThinExtrudeRegions(s *Sketch, th, th2 float64, thinType string) ([]LoopSet, error) {
+func thinDistances(th, th2 float64, thinType string) (float64, float64) {
 	var dIn, dOut float64
 	switch thinType {
 	case "midplane":
@@ -326,7 +334,14 @@ func buildThinExtrudeRegions(s *Sketch, th, th2 float64, thinType string) ([]Loo
 	default:
 		dIn, dOut = 0, th
 	}
+	return dIn, dOut
+}
 
+func buildThinExtrudeRegions(s *Sketch, th, th2 float64, thinType string) ([]LoopSet, error) {
+	if profile, err := analyticThin(s, th, th2, thinType); err == nil {
+		return profile.Region()
+	}
+	dIn, dOut := thinDistances(th, th2, thinType)
 	// Prefer closed contours if any exist; otherwise thicken open chains.
 	if regions, err := s.Region(); err == nil && len(regions) > 0 {
 		var out []LoopSet
@@ -604,9 +619,14 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 	}
 
 	m := &Mesh{Faces: make(map[TopoID]FaceSurface)}
-	var sideSources spanIndex
+	var spans, sideSources spanIndex
+	if !opts.Thin {
+		spans = s.cornerSpans()
+	} else if profile, err := analyticThin(s, opts.Thickness, 0, opts.ThinType); err == nil {
+		spans = profile.cornerSpans()
+	}
 	if s.hasProfileSpline() && !opts.Thin {
-		sideSources = s.cornerSpans()
+		sideSources = spans
 	}
 	for ri, reg := range regions {
 		loops := append([][]Vec2{reg.Outer}, reg.Holes...)
@@ -631,12 +651,13 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 				}
 				wallID := makeFaceID(featureID, fmt.Sprintf("rev:%d:%d:%d", ri, li, gi))
 				fs := FaceSurface{
-					ID:        wallID,
-					FeatureID: featureID,
-					Kind:      SurfaceGeneral,
-					Origin:    axWorldOrigin,
-					Normal:    axWorldDir,
-					Planar:    false,
+					ID:            wallID,
+					profileSource: spans.wallSource(s, loop, segIdxs, opts.Thin),
+					FeatureID:     featureID,
+					Kind:          SurfaceGeneral,
+					Origin:        axWorldOrigin,
+					Normal:        axWorldDir,
+					Planar:        false,
 				}
 				if len(sources) > 0 && sources[gi].Kind == EntitySpline && len(sources[gi].Pts) > 2 {
 					fs.splineWall = true

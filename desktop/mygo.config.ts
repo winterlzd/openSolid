@@ -10,6 +10,14 @@ export default defineConfig({
   frontendDist: "dist",
   bindings: "src/mygo.ts",
   out: "build",
+  fileAssociations: process.platform === "darwin" ? [
+    { ext: ["osd"], name: "openSolid 零件" },
+    { ext: ["osa"], name: "openSolid 装配体" },
+    { ext: ["osdrw"], name: "openSolid 工程图" },
+    { ext: ["sldprt"], name: "SOLIDWORKS 零件", role: "Viewer" },
+    { ext: ["step", "stp"], name: "STEP 模型", role: "Viewer" },
+    { ext: ["iges", "igs"], name: "IGES 模型", role: "Viewer" },
+  ] : [],
   macos: {
     icon: "AppIcon.icon",
   },

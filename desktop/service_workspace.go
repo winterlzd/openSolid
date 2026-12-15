@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
+	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 )
 
 // DocKind classifies an open workspace document tab.
@@ -154,6 +155,10 @@ func (wm *WorkspaceManager) createPartTab(doc *cad.Document, path string) *docTa
 	if strings.TrimSpace(doc.Title) == "" || (path == "" && doc.Title == "零件1" && wm.partSeq > 1) {
 		doc.Title = fmt.Sprintf("零件%d", wm.partSeq)
 	}
+	build := doc.RebuildFrom(nil)
+	if err := exchange.ActivatePart(doc, build, nil); err != nil {
+		build.Warnings = append(build.Warnings, err.Error())
+	}
 	raw, _ := doc.Marshal()
 	id := wm.nextTabID()
 	t := &docTab{
@@ -167,7 +172,7 @@ func (wm *WorkspaceManager) createPartTab(doc *cad.Document, path string) *docTa
 		hiddenIDs: map[string]bool{},
 		partDoc:   doc,
 	}
-	t.partBuild = doc.RebuildFrom(nil)
+	t.partBuild = build
 	return t
 }
 
@@ -746,7 +751,15 @@ func (s *Solid) rebuildTabLocked(t *docTab) {
 		if t.partDoc == nil {
 			return
 		}
-		t.partBuild = t.partDoc.RebuildFrom(t.partBuild)
+		previous := t.partBuild
+		t.partBuild = t.partDoc.RebuildFrom(previous)
+		if !t.trialPart {
+			if err := exchange.ActivatePart(t.partDoc, t.partBuild, previous); err != nil {
+				t.partBuild.Warnings = append(t.partBuild.Warnings, err.Error())
+				t.last = err.Error()
+				return
+			}
+		}
 		if t.partBuild.Error != "" && t.last == "" {
 			t.last = t.partBuild.Error
 		}
@@ -771,36 +784,52 @@ func (s *Solid) rebuildTabLocked(t *docTab) {
 	}
 }
 
-func (s *Solid) applyFrameLocked(t *docTab, f undoFrame) {
-	t.loadDocJSON(f.docJSON)
+func (s *Solid) applyFrameLocked(t *docTab, f undoFrame) error {
+	if t.kind == DocKindPart {
+		d, err := cad.UnmarshalDocument([]byte(f.docJSON))
+		if err != nil {
+			return err
+		}
+		tmp := &docTab{}
+
+		if f.editID != "" && d != nil && d.Sketch(f.editID) != nil {
+			tmp.editID = f.editID
+			tmp.solve = cad.Solve(d.Sketch(f.editID), cad.SolveOptions{})
+		} else {
+			tmp.editID = ""
+		}
+		tmp.sketchSession = nil
+		if f.sketchSession != nil && f.sketchSession.id == tmp.editID {
+			tmp.sketchSession = f.sketchSession
+		}
+		// port-sketch3d: Restore 3D sketch editing state on Undo/Redo
+		if f.edit3DID != "" && d != nil && d.Sketch3D(f.edit3DID) != nil {
+			tmp.edit3DID = f.edit3DID
+			tmp.solve3D = cad.Solve3D(d.Sketch3D(f.edit3DID), cad.Solve3DOptions{})
+		} else {
+			tmp.edit3DID = ""
+		}
+		tmp.sketch3DSession = nil
+		if f.sketch3DSession != nil && f.sketch3DSession.id == tmp.edit3DID {
+			tmp.sketch3DSession = f.sketch3DSession
+		}
+
+		b := d.RebuildFrom(t.partBuild)
+		if err = s.activateTrialLocked(t, d, b, false); err != nil {
+			return err
+		}
+		t.partDoc, t.partBuild = d, b
+		t.editID, t.solve, t.sketchSession = tmp.editID, tmp.solve, tmp.sketchSession
+		t.edit3DID, t.solve3D, t.sketch3DSession = tmp.edit3DID, tmp.solve3D, tmp.sketch3DSession
+		t.dragSession = nil
+	} else {
+		t.loadDocJSON(f.docJSON)
+	}
 	t.hiddenIDs = make(map[string]bool, len(f.hiddenIDs))
 	for k, v := range f.hiddenIDs {
 		t.hiddenIDs[k] = v
 	}
 	switch t.kind {
-	case DocKindPart:
-		if f.editID != "" && t.partDoc != nil && t.partDoc.Sketch(f.editID) != nil {
-			t.editID = f.editID
-			t.solve = cad.Solve(t.partDoc.Sketch(f.editID), cad.SolveOptions{})
-		} else {
-			t.editID = ""
-		}
-		t.sketchSession = nil
-		if f.sketchSession != nil && f.sketchSession.id == t.editID {
-			t.sketchSession = f.sketchSession
-		}
-		// port-sketch3d: Restore 3D sketch editing state on Undo/Redo
-		if f.edit3DID != "" && t.partDoc != nil && t.partDoc.Sketch3D(f.edit3DID) != nil {
-			t.edit3DID = f.edit3DID
-			t.solve3D = cad.Solve3D(t.partDoc.Sketch3D(f.edit3DID), cad.Solve3DOptions{})
-		} else {
-			t.edit3DID = ""
-		}
-		t.sketch3DSession = nil
-		if f.sketch3DSession != nil && f.sketch3DSession.id == t.edit3DID {
-			t.sketch3DSession = f.sketch3DSession
-		}
-		t.dragSession = nil
 	case DocKindAssembly:
 		t.asmDrag = nil
 		t.lastInterference = nil
@@ -811,7 +840,15 @@ func (s *Solid) applyFrameLocked(t *docTab, f undoFrame) {
 		}
 	}
 	t.syncDirty()
-	s.rebuildTabLocked(t)
+
+	if t.kind == DocKindPart {
+		if t.partBuild.Error == "" {
+			s.propagatePartUpdateLocked(t.id, t.path)
+		}
+	} else {
+		s.rebuildTabLocked(t)
+	}
+	return nil
 }
 
 func detectDocKind(path string, data []byte) DocKind {

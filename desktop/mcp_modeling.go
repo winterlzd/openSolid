@@ -143,6 +143,7 @@ type mcpLoftSectionSpec struct {
 }
 
 type mcpPrimitiveArgs struct {
+	RequireExact bool `json:"requireExact,omitempty"`
 	mcpRevisionGuard
 	Kind          string         `json:"kind"`
 	Op            string         `json:"op,omitempty"`
@@ -187,6 +188,7 @@ type mcpPrimitiveArgs struct {
 }
 
 type mcpFeatureArgs struct {
+	RequireExact bool `json:"requireExact,omitempty"`
 	mcpRevisionGuard
 	Sheet            *cad.SheetSpec       `json:"sheet,omitempty"`
 	Kind             string               `json:"kind"`
@@ -346,6 +348,7 @@ type mcpBatchOp struct {
 }
 
 type mcpBuildPartArgs struct {
+	RequireExact bool `json:"requireExact,omitempty"`
 	mcpRevisionGuard
 	DryRun          bool              `json:"dryRun,omitempty"`
 	Preview         bool              `json:"preview,omitempty"`
@@ -375,6 +378,18 @@ func beginPartTrial(t *docTab) (func(), error) {
 	return func() { *t = old }, nil
 }
 
+// Run OCCT once for the completed batch, including previews, before any
+// undo frame, notification or linked-document update becomes observable.
+func validateMCPKernel(t *docTab, previous *cad.BuildResult, require bool) *mcp.ToolResult {
+	if require {
+		t.partDoc.RequireExact = true
+	}
+	if err := exchange.ActivatePart(t.partDoc, t.partBuild, previous); err != nil {
+		return mcp.JSONErrorResult("exact_rebuild_failed", err.Error(), map[string]any{"featureId": t.partBuild.Kernel.FeatureID, "rolledBack": true})
+	}
+	return nil
+}
+
 func (a *mcpAdapter) commitPartTrial(t *docTab) {
 	t.trialPart = false
 	a.svc.propagatePartUpdateLocked(t.id, t.path)
@@ -395,6 +410,7 @@ func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessag
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
 	}
+	previousBuild := t.partBuild
 	baseline := capturePartBaselineLocked(t)
 	before := t.captureFrame("")
 	rollback, err := beginPartTrial(t)
@@ -426,6 +442,12 @@ func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessag
 		return mcp.ErrorResult(msg), nil
 	}
 
+	if failure := validateMCPKernel(t, previousBuild, args.RequireExact); failure != nil {
+		rollback()
+		a.svc.mu.Unlock()
+		return failure, nil
+	}
+	deltaVol = round4(t.partBuild.ReportedVolume() - previousBuild.ReportedVolume())
 	a.commitPartTrial(t)
 	before.label = "创建" + args.Kind
 	t.pushFrame(before)
@@ -462,6 +484,7 @@ func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage)
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
 	}
+	previousBuild := t.partBuild
 	baseline := capturePartBaselineLocked(t)
 	before := t.captureFrame("")
 	rollback, err := beginPartTrial(t)
@@ -490,6 +513,12 @@ func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage)
 		return mcp.ErrorResult(msg), nil
 	}
 
+	if failure := validateMCPKernel(t, previousBuild, args.RequireExact); failure != nil {
+		rollback()
+		a.svc.mu.Unlock()
+		return failure, nil
+	}
+	deltaVol = round4(t.partBuild.ReportedVolume() - previousBuild.ReportedVolume())
 	a.commitPartTrial(t)
 	before.label = "添加" + args.Kind
 	t.pushFrame(before)
@@ -621,6 +650,7 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 		}
 	}
 
+	previousBuild := t.partBuild
 	var before undoFrame
 	var restore func()
 	if args.DryRun || args.NewPart {
@@ -664,7 +694,6 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 		}
 	}
 
-	baseline := capturePartBaselineLocked(t)
 	createdIDs := make([]string, 0, len(args.Ops))
 	executed := 0
 	var opErrors []map[string]any
@@ -781,8 +810,18 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
 	}
+	if failure := validateMCPKernel(t, previousBuild, args.RequireExact); failure != nil {
+		rollbackBatchLocked()
+		a.svc.mu.Unlock()
+		return failure, nil
+	}
+	if err := ctx.Err(); err != nil {
+		rollbackBatchLocked()
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(err.Error()), nil
+	}
 	if args.DryRun {
-		return a.finishDryRun(ctx, guard, view, executed, batchWarnings, opErrors, baseline.volume), nil
+		return a.finishDryRun(ctx, guard, view, executed, batchWarnings, opErrors, previousBuild.ReportedVolume()), nil
 	}
 	a.commitPartTrial(t)
 	if !args.NewPart && executed > 0 {
@@ -801,9 +840,9 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 	summary := a.mutationSummaryLocked(t.created)
 	afterVol := 0.0
 	if t.partBuild != nil {
-		afterVol = t.partBuild.Volume
+		afterVol = t.partBuild.ReportedVolume()
 	}
-	deltaVol := round4(afterVol - baseline.volume)
+	deltaVol := round4(afterVol - previousBuild.ReportedVolume())
 	summary.DeltaVolume = &deltaVol
 	if len(batchWarnings) > 0 {
 		summary.Warnings = append(summary.Warnings, batchWarnings...)
@@ -864,6 +903,9 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		if (strict || p.Strict) && len(anomalies) > 0 {
 			return "", rep.Warnings, fmt.Errorf("%s", strings.Join(anomalies, "; "))
 		}
+		if p.RequireExact {
+			t.partDoc.RequireExact = true
+		}
 		warns := append(primitiveArgsWarnings(p), rep.Warnings...)
 		warns = append(warns, anomalies...)
 		return id, warns, nil
@@ -903,6 +945,9 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		_, anomalies := evaluateGeometricGuard(base, t.partBuild, effOp, effMerge)
 		if (strict || f.Strict) && len(anomalies) > 0 {
 			return "", rep.Warnings, fmt.Errorf("%s", strings.Join(anomalies, "; "))
+		}
+		if f.RequireExact {
+			t.partDoc.RequireExact = true
 		}
 		warns := append(featureArgsWarnings(f), rep.Warnings...)
 		warns = append(warns, anomalies...)
@@ -3777,6 +3822,42 @@ func sketchDiagnostics(t *docTab, args mcpSketchArgs) (map[string]any, error) {
 		summary["preview"] = true
 	}
 	const limit = 64
+	if res.DiagnosticsLimited {
+		summary["diagnosticsLimited"] = true
+	}
+	if len(res.ConflictGroups) > 0 {
+		groups := [][]string{}
+		budget := limit
+		for _, g := range res.ConflictGroups {
+			if len(g) > budget {
+				summary["truncated"] = true
+				break
+			}
+			groups = append(groups, g)
+			budget -= len(g)
+		}
+		summary["conflictGroups"] = groups
+	}
+	if len(res.Partial) > 0 {
+		summary["partial"] = res.Partial[:min(limit, len(res.Partial))]
+		if len(res.Partial) > limit {
+			summary["truncated"] = true
+		}
+	}
+	var mobile []cad.SketchMobility
+	for _, m := range res.Mobility {
+		if len(args.EntityIDs) > 0 && !slices.Contains(args.EntityIDs, m.Entity) {
+			continue
+		}
+		if len(mobile) >= 16 {
+			summary["mobilityTruncated"] = true
+			break
+		}
+		mobile = append(mobile, m)
+	}
+	if len(mobile) > 0 {
+		summary["mobility"] = mobile
+	}
 	if len(res.Conflicting) > limit || len(res.Redundant) > limit {
 		summary["truncated"] = true
 	}
@@ -3815,6 +3896,9 @@ func sketchDiagnostics(t *docTab, args mcpSketchArgs) (map[string]any, error) {
 		}
 		if trial.CornerConstraint(c.ID) {
 			item["corner"] = true
+		}
+		if slices.Contains(res.Partial, c.ID) {
+			item["status"] = "partial"
 		}
 		if slices.Contains(res.Redundant, c.ID) {
 			item["status"] = "over"

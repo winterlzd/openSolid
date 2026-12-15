@@ -918,6 +918,7 @@ export interface DocTabSummary {
  * and rollback state; nothing that belongs to a window (camera, selection).
  */
 export interface Document {
+  requireExact?: boolean;
   modelDimensions?: ModelDimension[];
   design?: DesignTable;
   imported?: ImportedBody;
@@ -1641,6 +1642,9 @@ export interface FaceRef {
 
 /** Feature is one entry of the part's ordered history. */
 export interface Feature {
+  /** A v18 reader is required only once historical names differ from traversal order. */
+  profileNames?: Record<string, TopoID>;
+  reorderedProfile?: boolean;
   trimPlane?: string;
   trimOffset?: number;
   sheet?: SheetSpec;
@@ -2090,6 +2094,7 @@ export interface HoleTableRow {
  * No path is followed and no native program is executed on document open.
  */
 export interface ImportedBody {
+  parasolid?: ParasolidInfo;
   surfaceHidden?: boolean;
   name: string;
   format: string;
@@ -2098,6 +2103,7 @@ export interface ImportedBody {
 }
 
 export interface ImportedView {
+  parasolid?: ParasolidInfo;
   name: string;
   format: string;
   metrics: ExactMetrics;
@@ -2152,6 +2158,22 @@ export interface InterferenceView {
   totalVolume: number;
   pairs: InterferencePairView[];
   summary: string;
+}
+
+/**
+ * KernelStatus is safe to expose to the UI and MCP. Topology and B-Rep bytes
+ * never cross that boundary. Source "inspected" denotes an older helper that
+ * measured the exact model but did not return an editable checkpoint.
+ */
+export interface KernelStatus {
+  source: string;
+  required?: boolean;
+  metrics?: ExactMetrics;
+  nativeDisplay?: boolean;
+  steps?: number;
+  reusedSteps?: number;
+  featureId?: string;
+  reason?: string;
 }
 
 /**
@@ -2466,6 +2488,16 @@ export interface ModelSelection {
 }
 
 /**
+ * ParasolidInfo is provenance only. The stored, validated B-Rep remains
+ * self-contained and reopening a part never runs the SLDPRT translator.
+ */
+export interface ParasolidInfo {
+  configuration?: string;
+  fitted: number;
+  deviationMM: number;
+}
+
+/**
  * PipeInfo describes the untrimmed sweep tool. Boolean operations can change
  * the resulting part volume. Center length and wall area are analytic.
  */
@@ -2592,6 +2624,18 @@ export interface Quat {
   y: number;
   z: number;
   w: number;
+}
+
+/**
+ * RebuildIssue identifies both the broken node and its nearest broken parent.
+ * It deliberately contains no geometry. The caller can query Impact by ID.
+ */
+export interface RebuildIssue {
+  id: string;
+  kind: string;
+  name: string;
+  message: string;
+  blockedBy?: string;
 }
 
 /**
@@ -2733,6 +2777,27 @@ export interface RefPoint {
   hidden?: boolean;
 }
 
+/**
+ * A repair is scoped to one historical owner. Other consumers of the same
+ * face/edge may refer to a different generation of it and must not be changed.
+ */
+export interface ReferenceBinding {
+  owner: string;
+  name: string;
+  role: string;
+  kind: string;
+  from: TopoID;
+  geometry?: string;
+  problem?: string;
+}
+
+export interface ReferenceTarget {
+  id: TopoID;
+  geometry: string;
+  point: Vec3;
+  direction: Vec3;
+}
+
 /** RelationInput adds a geometric relation between sketch items. */
 export interface RelationInput {
   kind: string;
@@ -2742,6 +2807,35 @@ export interface RelationInput {
   points?: PointRef[];
   requireTouch?: boolean;
   snapTolerance?: number;
+}
+
+/**
+ * RepairOptions lists references in error order, then compatible targets from
+ * the correct historical prefix. It does not expose a mesh or an undo frame.
+ */
+export interface RepairOptions {
+  docId: string;
+  revision: number;
+  bindings?: ReferenceBinding[];
+  targets?: ReferenceTarget[];
+}
+
+export interface RepairReport {
+  docId: string;
+  revision: number;
+  preview: boolean;
+  volume: number;
+  kernel: KernelStatus;
+  dependents: number;
+  remaining: number;
+}
+
+export interface RepairRequest {
+  docId: string;
+  revision: number;
+  owner: string;
+  replacements: Record<string, string>;
+  preview: boolean;
 }
 
 /** ReplaceComponentInput specifies how to replace an existing assembly component's source part. */
@@ -3010,6 +3104,16 @@ export interface SketchCornerPreview {
 }
 
 /**
+ * Degrees of freedom are global. This local mobility list indicates which
+ * coordinates can move, even if several are coupled to the same degree.
+ */
+export interface SketchMobility {
+  entity: string;
+  point: number;
+  axes: string;
+}
+
+/**
  * SketchMoveInput describes an absolute drag relative to the indicated revision.
  * A preview never modifies the document. The final drop is one undo operation.
  */
@@ -3067,6 +3171,10 @@ export interface SketchTransformInput {
 
 /** SketchView is a sketch as the page draws and edits it. */
 export interface SketchView {
+  conflictGroups?: string[][];
+  diagnosticsLimited?: boolean;
+  partialIds?: string[];
+  mobility?: SketchMobility[];
   corners?: SketchCorner[];
   supportError?: string;
   supportRef?: SupportRef;
@@ -3104,6 +3212,8 @@ export interface SlicerExportResult {
 
 /** Snapshot is everything the page needs to draw the whole window. */
 export interface Snapshot {
+  kernel?: KernelStatus;
+  rebuildIssues?: RebuildIssue[];
   surfaces?: BodyView[];
   rebuild?: RebuildStats;
   design?: DesignState;
@@ -3163,6 +3273,10 @@ export interface Snapshot {
 
 /** SolveResult reports how a solve ended, including SolidWorks-style constraint states. */
 export interface SolveResult {
+  conflictGroups?: string[][];
+  diagnosticsLimited?: boolean;
+  partial?: string[];
+  mobility?: SketchMobility[];
   solved: boolean;
   /** "under" | "fully" | "over" | "conflict" */
   status: string;
@@ -4013,7 +4127,6 @@ export const Solid = {
   rebuildChanged: bind<[], Snapshot>("Solid.RebuildChanged", () => []),
   /** RecoverDocument always opens a separate, unsaved document. */
   recoverDocument: bind<[string], Snapshot>("Solid.RecoverDocument", (id: string) => [id]),
-  /** Redo reapplies the change Undo reverted on the active tab. */
   redo: bind<[], Snapshot>("Solid.Redo", () => []),
   /**
    * RefreshSubassembly is an explicit revision-checked transaction. A failed
@@ -4035,6 +4148,8 @@ export const Solid = {
    * components. UpdateMate is the manual alternative when no such match exists.
    */
   repairMate: bind<[string], Snapshot>("Solid.RepairMate", (id: string) => [id]),
+  repairOptions: bind<[string, string], RepairOptions>("Solid.RepairOptions", (owner: string, from: string) => [owner, from]),
+  repairReference: bind<[RepairRequest], RepairReport>("Solid.RepairReference", (in_: RepairRequest) => [in_]),
   /**
    * ReplaceComponent swaps a component's source part while preserving compatible mate references
    * and cleanly reporting any broken mates.
@@ -4110,6 +4225,7 @@ export const Solid = {
    * updating default visual appearance and automatic MassProperties density.
    */
   setMaterial: bind<[string, string], Snapshot>("Solid.SetMaterial", (materialID: string, bodyID: string) => [materialID, bodyID]),
+  setRequireExact: bind<[boolean, string, number], Snapshot>("Solid.SetRequireExact", (required: boolean, docID: string, revision: number) => [required, docID, revision]),
   /** SetUnits changes the active document's display/working unit tag. */
   setUnits: bind<[string], Snapshot>("Solid.SetUnits", (unit: string) => [unit]),
   /** SetVisible toggles visibility for a plane, sketch, feature, body, or assembly component. */
@@ -4160,7 +4276,10 @@ export const Solid = {
   trimCorner: bind<[string, Vec2, string, Vec2], Snapshot>("Solid.TrimCorner", (idA: string, keepA: Vec2, idB: string, keepB: Vec2) => [idA, keepA, idB, keepB]),
   /** TrimEntityAt trims a single entity at clickPt. */
   trimEntityAt: bind<[string, Vec2], Snapshot>("Solid.TrimEntityAt", (entityID: string, clickPt: Vec2) => [entityID, clickPt]),
-  /** Undo reverts the last change on the active tab (part, assembly, or drawing). */
+  /**
+   * Undo and redo prepare the target frame off the live document. A missing
+   * exact helper or a concurrent edit must leave both stacks untouched.
+   */
   undo: bind<[], Snapshot>("Solid.Undo", () => []),
   /** UpdateBOMCell accepts a row key or a unique part name for older clients. */
   updateBOMCell: bind<[string, string, string], Snapshot>("Solid.UpdateBOMCell", (bomID: string, partName: string, description: string) => [bomID, partName, description]),

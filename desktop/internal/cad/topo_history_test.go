@@ -243,3 +243,32 @@ func TestComposeDeltasMultiStepLineage(t *testing.T) {
 		t.Fatalf("unexpected composed Generated list: %v", composed.Generated)
 	}
 }
+
+func TestSplitSurvivesReusedNameAndPartialDeletion(t *testing.T) {
+	a := &TopoHistoryDelta{Modified: []TopoModifiedEntry{{OldTopoID: "top", NewTopoIDs: []TopoID{"top"}}, {OldTopoID: "top", NewTopoIDs: []TopoID{"other"}}}, Generated: []TopoID{"extra"}}
+	b := &TopoHistoryDelta{Deleted: []TopoID{"other", "extra", "side"}, Generated: []TopoID{"side"}}
+	merged := ComposeDeltas(a, b)
+	if got := merged.ResolveTopoID("top", map[TopoID]bool{"top": true}); got.Status != TopoRefSplit || !slices.Equal(got.Candidates, []TopoID{"top"}) {
+		t.Fatal(got)
+	}
+	if got := merged.ResolveTopoID("side", map[TopoID]bool{"side": true}); got.Status != TopoRefMissing {
+		t.Fatal(got)
+	}
+	if !slices.Equal(merged.Deleted, []TopoID{"side"}) {
+		t.Fatal(merged)
+	}
+}
+
+func TestSupportRejectsAmbiguousOrNonplanarReplacement(t *testing.T) {
+	delta := &TopoHistoryDelta{Modified: []TopoModifiedEntry{{OldTopoID: "old", NewTopoIDs: []TopoID{"new"}}}}
+	plane := FaceGroup{ID: "new", Planar: true, Normal: V3(0, 0, 1)}
+	for _, groups := range [][]FaceGroup{{plane, plane}, {{ID: "new", Planar: true, Normal: V3(0, 0, 1), Disconnected: true}}, {{ID: "new", SurfaceKind: SurfaceCylinder}}} {
+		ref := &FaceRef{TopoID: "old", Point: V3(0, 0, 2)}
+		sk := &Sketch{ID: "s", SupportRef: &SupportRef{Kind: "face", Face: ref}}
+		tr := &Tessellation{FaceGroups: groups}
+		report, errs := tr.RemapSupportRefs(delta, []*Sketch{sk})
+		if !report.HasConflicts() || errs["s"] == nil || ref.TopoID != "old" || ref.Point.Z != 2 {
+			t.Fatalf("%+v %+v", report, ref)
+		}
+	}
+}

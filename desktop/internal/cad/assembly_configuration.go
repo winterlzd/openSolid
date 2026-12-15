@@ -39,24 +39,29 @@ func (cache configurationCache) resolve(doc *Document, build *BuildResult, pin s
 	if doc == nil {
 		return nil, nil, fmt.Errorf("未找到引用的零件")
 	}
+	key := selectionKey{doc, pin}
+	if item, ok := cache[key]; ok {
+		return item.doc, item.build, item.err
+	}
 	if pin == "" {
 		if build == nil {
-			build = doc.Rebuild()
+			var err error
+			doc, build, err = doc.RebuildCopy(nil)
+			if err != nil {
+				return nil, nil, err
+			}
+			cache[key] = configuredPart{doc, build, nil}
 		}
 		return doc, build, nil
 	}
 	if doc.Design == nil || doc.Design.row(pin) == nil {
 		return nil, nil, fmt.Errorf("引用的配置 %q 不存在，请重新指定配置", pin)
 	}
-	key := selectionKey{doc, pin}
-	if item, ok := cache[key]; ok {
-		return item.doc, item.build, item.err
-	}
 	var err error
 	if pin != doc.Design.ActiveID {
 		doc, build, err = doc.ApplyDesign(DesignChange{Action: "activate", ID: pin})
 	} else if build == nil {
-		build = doc.Rebuild()
+		doc, build, err = doc.RebuildCopy(nil)
 	}
 	if err == nil {
 		err = doc.CheckModel(build)

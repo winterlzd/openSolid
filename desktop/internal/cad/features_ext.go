@@ -215,6 +215,7 @@ func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []L
 				return nil, err
 			}
 			tf.Point, tf.Normal, tf.SurfaceKind = sf.Origin, sf.Normal, SurfacePlane
+			f.TargetFaces[0] = tf
 		}
 		tn := tf.Normal.Unit()
 		if tn.Dot(sn) < 0 {

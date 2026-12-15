@@ -540,13 +540,12 @@ func TestExactSplineHistorySweepRevolveCutAndPattern(t *testing.T) {
 		assertNear(t, "pat origin.Z", sp.Values[23], 0, 1e-9)
 	}
 
-	// 2. 阵列源为样条凸台（非切除）必须被拒绝。
+	// A merged seed stays merged, but repeated positive features are independent.
 	doc.Features[3].SourceFeature = "f_boss"
-	badPatBuild := doc.Rebuild()
-	if _, err := doc.ExactHistory(badPatBuild); err == nil || !strings.Contains(err.Error(), "切除或孔") {
-		t.Fatalf("样条凸台不应允许精确阵列，实际 err=%v", err)
+	bossPlan, err := doc.ExactHistory(doc.Rebuild())
+	if err != nil || len(bossPlan.Steps) != 5 || bossPlan.Steps[1].Values[1] != 1 || bossPlan.Steps[3].Values[1] != 0 || bossPlan.Steps[4].Values[21] != 50 {
+		t.Fatalf("样条凸台阵列参数错误 %v", err)
 	}
-
 	// 3. 样条旋转：p[11] 与 Feature.Reverse 同向（无旧版 1-p[11] 翻转），校验 p[0]=1、p[13] 轴向及自定义轴。
 	skRev := &Sketch{ID: "sk_rev", Name: "旋转样条", Plane: PlaneXY(), Entities: []*Entity{
 		splineLoop(30, 10, 6),

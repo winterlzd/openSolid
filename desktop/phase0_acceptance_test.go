@@ -817,8 +817,8 @@ func TestPhase0LoadFixturesAndVerifyAllSixModules(t *testing.T) {
 	// 3) Module 3: Weldment Structural Members + Cut List (.osd v17)
 	{
 		path := filepath.Join(dir, "weldment-frame.osd")
-		if v := readJSONVersion(t, path); v != cad.DocumentVersion {
-			t.Fatalf("%s version = %d, want %d", path, v, cad.DocumentVersion)
+		if v := readJSONVersion(t, path); v != 17 {
+			t.Fatalf("%s version = %d, want 17", path, v)
 		}
 		s := newSolid()
 		snap, err := s.OpenPath(path)
@@ -1228,7 +1228,7 @@ func TestPhase0VersionBackwardCompatibility(t *testing.T) {
 			}
 		}
 
-		// Version 18 (> DocumentVersion=17) must be rejected
+		// Versions newer than this reader must be rejected
 		var tooNew map[string]any
 		_ = json.Unmarshal(rawBase, &tooNew)
 		tooNew["version"] = cad.DocumentVersion + 1

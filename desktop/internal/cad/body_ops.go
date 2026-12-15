@@ -241,16 +241,16 @@ func StandardThreadPitch(standard, size string) (diameterMM, pitchMM float64, ok
 		"M24": {24, 3.0},
 	}
 	unc := map[string][2]float64{
-		"#6-32":    {3.505, 0.794},
-		"#8-32":    {4.166, 0.794},
-		"#10-24":   {4.826, 1.058},
-		"1/4-20":   {6.35, 1.27},
-		"5/16-18":  {7.938, 1.411},
-		"3/8-16":   {9.525, 1.588},
-		"1/2-13":   {12.7, 1.954},
-		"5/8-11":   {15.875, 2.309},
-		"3/4-10":   {19.05, 2.54},
-		"1-8":      {25.4, 3.175},
+		"#6-32":   {3.505, 0.794},
+		"#8-32":   {4.166, 0.794},
+		"#10-24":  {4.826, 1.058},
+		"1/4-20":  {6.35, 1.27},
+		"5/16-18": {7.938, 1.411},
+		"3/8-16":  {9.525, 1.588},
+		"1/2-13":  {12.7, 1.954},
+		"5/8-11":  {15.875, 2.309},
+		"3/4-10":  {19.05, 2.54},
+		"1-8":     {25.4, 3.175},
 	}
 	if strings.Contains(std, "UN") || strings.Contains(std, "INCH") {
 		if v, found := unc[key]; found {
@@ -1312,6 +1312,29 @@ func tagHalfSpaceCutFace(hs *Mesh, n Vec3, w float64, cutID TopoID, featureID st
 
 // --- 6. Move / Copy Body (FeatMoveCopyBody) ---
 
+// Shared rigid placement for the preview and the exact worker.
+func bodyPlacement(f *Feature, mult float64) Mat4 {
+	// Rotation (Euler XYZ in degrees around RotOrigin, plus optional Axis+Angle).
+	rot := Identity4()
+	if math.Abs(f.RotX) > 1e-9 {
+		rot = RotateAxis4(V3(1, 0, 0), f.RotX*mult*math.Pi/180).Mul(rot)
+	}
+	if math.Abs(f.RotY) > 1e-9 {
+		rot = RotateAxis4(V3(0, 1, 0), f.RotY*mult*math.Pi/180).Mul(rot)
+	}
+	if math.Abs(f.RotZ) > 1e-9 {
+		rot = RotateAxis4(V3(0, 0, 1), f.RotZ*mult*math.Pi/180).Mul(rot)
+	}
+	if math.Abs(f.Angle) > 1e-9 && f.AxisRef != nil && f.AxisRef.Length() > 1e-6 {
+		axOrig, axDir := f.AxisRef.A, f.AxisRef.Dir()
+		axRot := Translate4(axOrig).Mul(RotateAxis4(axDir, f.Angle*mult*math.Pi/180)).Mul(Translate4(axOrig.Scale(-1)))
+		rot = axRot.Mul(rot)
+	}
+	pivot := f.RotOrigin
+	mat := Translate4(f.Delta.Scale(mult)).Mul(Translate4(pivot)).Mul(rot).Mul(Translate4(pivot.Scale(-1)))
+	return mat
+}
+
 // BuildMoveCopyBody translates and/or rotates selected solid body(ies), with optional copy count.
 func BuildMoveCopyBody(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, error) {
 	if len(bodies) == 0 {
@@ -1337,29 +1360,6 @@ func BuildMoveCopyBody(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, error) {
 	}
 	targetIdxs = deduped
 
-	// Build single-step rigid transform matrix.
-	stepMat := func(mult float64) Mat4 {
-		// Rotation (Euler XYZ in degrees around RotOrigin, plus optional Axis+Angle).
-		rot := Identity4()
-		if math.Abs(f.RotX) > 1e-9 {
-			rot = RotateAxis4(V3(1, 0, 0), f.RotX*mult*math.Pi/180).Mul(rot)
-		}
-		if math.Abs(f.RotY) > 1e-9 {
-			rot = RotateAxis4(V3(0, 1, 0), f.RotY*mult*math.Pi/180).Mul(rot)
-		}
-		if math.Abs(f.RotZ) > 1e-9 {
-			rot = RotateAxis4(V3(0, 0, 1), f.RotZ*mult*math.Pi/180).Mul(rot)
-		}
-		if math.Abs(f.Angle) > 1e-9 && f.AxisRef != nil && f.AxisRef.Length() > 1e-6 {
-			axOrig, axDir := f.AxisRef.A, f.AxisRef.Dir()
-			axRot := Translate4(axOrig).Mul(RotateAxis4(axDir, f.Angle*mult*math.Pi/180)).Mul(Translate4(axOrig.Scale(-1)))
-			rot = axRot.Mul(rot)
-		}
-		pivot := f.RotOrigin
-		mat := Translate4(f.Delta.Scale(mult)).Mul(Translate4(pivot)).Mul(rot).Mul(Translate4(pivot.Scale(-1)))
-		return mat
-	}
-
 	outBodies := slices.Clone(bodies)
 	effect := &Mesh{}
 
@@ -1372,7 +1372,7 @@ func BuildMoveCopyBody(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, error) {
 			return nil, nil, fmt.Errorf("复制实体数量不能超过 500")
 		}
 		for c := 1; c <= copies; c++ {
-			mat := stepMat(float64(c))
+			mat := bodyPlacement(f, float64(c))
 			for _, idx := range targetIdxs {
 				cp := bodies[idx].Transform(mat)
 				cp.renamePatternFaces(f.ID, fmt.Sprintf("copy%d_b%d", c, idx))
@@ -1381,7 +1381,7 @@ func BuildMoveCopyBody(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, error) {
 			}
 		}
 	} else {
-		mat := stepMat(1)
+		mat := bodyPlacement(f, 1)
 		for _, idx := range targetIdxs {
 			moved := bodies[idx].Transform(mat)
 			outBodies[idx] = moved

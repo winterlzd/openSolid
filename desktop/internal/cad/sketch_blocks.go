@@ -183,6 +183,10 @@ func solveSketchBlocks(s *Sketch, opts SolveOptions) SolveResult {
 		}
 		total.Conflicting = append(total.Conflicting, r.Conflicting...)
 		total.Redundant = append(total.Redundant, r.Redundant...)
+		total.ConflictGroups = append(total.ConflictGroups, r.ConflictGroups...)
+		total.DiagnosticsLimited = total.DiagnosticsLimited || r.DiagnosticsLimited
+		total.Partial = append(total.Partial, r.Partial...)
+		total.Mobility = append(total.Mobility, r.Mobility...)
 	}
 	for _, c := range s.Constraints {
 		if !c.Driving && c.IsDimension() {
@@ -203,7 +207,7 @@ func (res *SolveResult) updateStatus(skipDiagnostics bool) {
 	case skipDiagnostics:
 		res.Status = "under"
 		res.Message = "已求解"
-	case len(res.Redundant) > 0:
+	case len(res.Redundant) > 0 || len(res.Partial) > 0:
 		res.Status = "over"
 		res.Message = "过定义（存在冗余约束）"
 	case res.DOF == 0:

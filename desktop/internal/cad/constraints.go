@@ -230,16 +230,20 @@ type SolveOptions struct {
 
 // SolveResult reports how a solve ended, including SolidWorks-style constraint states.
 type SolveResult struct {
-	Solved       bool              `json:"solved"`
-	Status       string            `json:"status"` // "under" | "fully" | "over" | "conflict"
-	Degrees      int               `json:"degrees"`
-	DOF          int               `json:"dof"`
-	Residual     float64           `json:"residual"`
-	Iterations   int               `json:"iterations"`
-	Message      string            `json:"message"`
-	Conflicting  []string          `json:"conflicting,omitempty"`
-	Redundant    []string          `json:"redundant,omitempty"`
-	EntityStates map[string]string `json:"entityStates,omitempty"`
+	ConflictGroups     [][]string        `json:"conflictGroups,omitempty"`
+	DiagnosticsLimited bool              `json:"diagnosticsLimited,omitempty"`
+	Partial            []string          `json:"partial,omitempty"`
+	Mobility           []SketchMobility  `json:"mobility,omitempty"`
+	Solved             bool              `json:"solved"`
+	Status             string            `json:"status"` // "under" | "fully" | "over" | "conflict"
+	Degrees            int               `json:"degrees"`
+	DOF                int               `json:"dof"`
+	Residual           float64           `json:"residual"`
+	Iterations         int               `json:"iterations"`
+	Message            string            `json:"message"`
+	Conflicting        []string          `json:"conflicting,omitempty"`
+	Redundant          []string          `json:"redundant,omitempty"`
+	EntityStates       map[string]string `json:"entityStates,omitempty"`
 }
 
 type varKey struct {
@@ -770,7 +774,13 @@ func (sol *solver) residualsInto(includeDrag bool, out []float64, withSpans bool
 				case "vertical":
 					emit(c.ID, sgn*(a.Y-b.Y)-c.Value)
 				default:
-					emit(c.ID, a.Dist(b)-c.Value)
+					// A zero Euclidean dimension is coincidence. Its norm has no
+					// derivative at zero and otherwise falsely leaves two free axes.
+					if c.Value == 0 {
+						emit(c.ID, a.X-b.X, a.Y-b.Y)
+					} else {
+						emit(c.ID, a.Dist(b)-c.Value)
+					}
 				}
 			} else if len(c.Refs) == 1 {
 				if le := sol.entity(c.Refs[0]); le != nil && len(le.Pts) >= 2 {
@@ -928,7 +938,7 @@ func (sol *solver) fixedVars() {
 				if e.Kind == EntityCircle {
 					sol.frozen[varKey{e.ID, -1}] = true
 				}
-				if e.Kind == EntityEllipse {
+				if e.Kind == EntityEllipse || e.Kind == EntityPartialEllipse {
 					sol.frozen[varKey{e.ID, -2}] = true
 					sol.frozen[varKey{e.ID, -3}] = true
 					sol.frozen[varKey{e.ID, -4}] = true
@@ -1041,6 +1051,14 @@ func (sol *solver) runLM(active []int, includeDrag bool, maxIter int, tol float6
 // damped Levenberg–Marquardt, soft manifold dragging, QR DOF/nullspace status,
 // and bounded conflict isolation.
 func Solve(s *Sketch, opts SolveOptions) SolveResult {
+	if id, err := validateSolve(s, opts); err != nil {
+		r := SolveResult{Status: "conflict", Message: err.Error()}
+		if id != "" {
+			r.Conflicting = []string{id}
+		}
+		return r
+	}
+	original := saveSketchState(s)
 	var anchors map[string]Vec2
 	if len(s.Corners) > 0 {
 		anchors = make(map[string]Vec2, len(s.Corners)*2)
@@ -1072,6 +1090,9 @@ func Solve(s *Sketch, opts SolveOptions) SolveResult {
 			}
 		}
 	}
+	if !res.Solved {
+		original.restore(s)
+	}
 	return res
 }
 
@@ -1084,12 +1105,17 @@ func solveConstraints(s *Sketch, opts SolveOptions) SolveResult {
 	}
 	sol := newSolver(s)
 	sol.fixedVars()
+	sol.seedLengths()
 	sol.captureBranches()
 	active := sol.activeIndices()
 
 	var iters int
 	sol.dragGoals(opts)
-	if len(sol.pulls) > 0 && !sol.acceptFreePull(opts.Tolerance) {
+	free := len(sol.pulls) > 0 && sol.acceptFreePull(opts.Tolerance)
+	if !free && len(sol.pulls) > 0 {
+		sol.filterRigidPulls(active)
+	}
+	if !free && len(sol.pulls) > 0 {
 		original := sol.readAll()
 		it1, _ := sol.runLM(active, true, opts.MaxIter, opts.Tolerance)
 		it2, hard := sol.runLM(active, false, opts.MaxIter, opts.Tolerance)
@@ -1109,10 +1135,15 @@ func solveConstraints(s *Sketch, opts SolveOptions) SolveResult {
 
 	rHard, spans := sol.residuals(false)
 	hardNorm := norm(rHard)
-	solved := hardNorm <= sketchHardTolerance
+	solved := isFinite(hardNorm) && hardNorm <= sketchHardTolerance
+	if !isFinite(hardNorm) {
+		return SolveResult{Status: "conflict", Message: "求解过程超出有效数值范围"}
+	}
 
 	// Update driven (reference) dimensions to reflect current geometry.
-	updateDrivenDimensions(s, sol)
+	if solved {
+		updateDrivenDimensions(s, sol)
+	}
 
 	res := SolveResult{
 		Solved:     solved,
@@ -1200,28 +1231,72 @@ func (sol *solver) analyzeDOFAndStates(active []int, rHard []float64, spans []re
 	// Determine redundant constraints (when solved and len(rHard) > rank).
 	redundantSet := make(map[string]bool)
 	if res.Solved && len(rHard) > rank {
-		keptRows := make([]bool, len(rHard))
-		for i := 0; i < rank; i++ {
-			keptRows[rowOrder[i]] = true
-		}
+		keptRows := orderedIndependentRows(jac, rank, rowOrder)
 		for _, sp := range spans {
+			kept := 0
 			for r := sp.start; r < sp.start+sp.count; r++ {
-				if !keptRows[r] {
-					redundantSet[sp.id] = true
+				if keptRows[r] {
+					kept++
+				}
+			}
+			if kept == 0 {
+				redundantSet[sp.id] = true
+			} else if kept < sp.count {
+				res.Partial = append(res.Partial, sp.id)
+			}
+		}
+	}
+	// A duplicate fixed relation has no rows in the reduced Jacobian.
+	if res.Solved {
+		claimed := map[varKey]bool{}
+		claim := func(k varKey) bool {
+			fresh := !claimed[k]
+			claimed[k] = true
+			return fresh
+		}
+		for _, e := range sol.s.Entities {
+			if e.Projection != nil {
+				for i := range e.Pts {
+					claim(varKey{e.ID, i})
+				}
+				for i := -1; i >= -4; i-- {
+					claim(varKey{e.ID, i})
 				}
 			}
 		}
 		for _, c := range sol.s.Constraints {
+			if c.Kind == Fixed || c.Kind == Pierce {
+				fresh := false
+				for _, p := range []PointRef{c.A, c.B} {
+					if p.Entity != "" {
+						fresh = claim(varKey{p.Entity, p.Point}) || fresh
+					}
+				}
+				for _, id := range c.Refs {
+					e := sol.entity(id)
+					for i := range e.Pts {
+						fresh = claim(varKey{id, i}) || fresh
+					}
+					for i := -1; i >= -4; i-- {
+						k := varKey{id, i}
+						if _, ok := sol.index[k]; ok {
+							fresh = claim(k) || fresh
+						}
+					}
+				}
+				if !fresh && c.ID != "" {
+					redundantSet[c.ID] = true
+				}
+			}
 			if redundantSet[c.ID] {
 				res.Redundant = append(res.Redundant, c.ID)
 			}
 		}
 	}
-
 	// Report the violated constraints for this independent region.
 	conflictSet := make(map[string]bool)
 	if !res.Solved {
-		res.Conflicting = isolateConflicts(sol.s, rHard, spans)
+		isolateConflicts(sol.s, rHard, spans, res)
 		for _, id := range res.Conflicting {
 			conflictSet[id] = true
 		}
@@ -1270,79 +1345,33 @@ func (sol *solver) analyzeDOFAndStates(active []int, rHard []float64, spans []re
 
 	res.EntityStates = make(map[string]string, len(sol.s.Entities))
 	for _, e := range sol.s.Entities {
-		if st, bad := entityProblem[e.ID]; bad {
-			res.EntityStates[e.ID] = st
-			continue
-		}
-		free := false
+		begin := len(res.Mobility)
 		for i := range e.Pts {
 			base := sol.index[varKey{e.ID, i}]
-			if varFree(base) || varFree(base+1) {
-				free = true
-				break
+			axes := ""
+			if varFree(base) {
+				axes += "x"
+			}
+			if varFree(base + 1) {
+				axes += "y"
+			}
+			if axes != "" {
+				res.Mobility = append(res.Mobility, SketchMobility{e.ID, i, axes})
 			}
 		}
-		if !free && e.Kind == EntityCircle {
-			if varFree(sol.index[varKey{e.ID, -1}]) {
-				free = true
+		for i, label := range []string{"radius", "rx", "ry", "rotation"} {
+			if col, ok := sol.index[varKey{e.ID, -1 - i}]; ok && varFree(col) {
+				res.Mobility = append(res.Mobility, SketchMobility{e.ID, -1 - i, label})
 			}
 		}
-		if !free && (e.Kind == EntityEllipse || e.Kind == EntityPartialEllipse) { // port-sketch3d
-			for p := -4; p <= -2; p++ {
-				if varFree(sol.index[varKey{e.ID, p}]) {
-					free = true
-					break
-				}
-			}
-		}
-		if free {
+		if st, bad := entityProblem[e.ID]; bad {
+			res.EntityStates[e.ID] = st
+		} else if len(res.Mobility) > begin {
 			res.EntityStates[e.ID] = "under"
 		} else {
 			res.EntityStates[e.ID] = "fully"
 		}
 	}
-}
-
-// isolateConflicts checks which individual removals restore feasibility.
-// If there are multiple conflicts, return the violated rows for inspection.
-func isolateConflicts(s *Sketch, rHard []float64, spans []residualSpan) []string {
-	var nonzero []string
-	for _, sp := range spans {
-		var sq float64
-		for i := sp.start; i < sp.start+sp.count; i++ {
-			sq += rHard[i] * rHard[i]
-		}
-		if math.Sqrt(sq) > sketchHardTolerance/math.Sqrt(float64(len(rHard))) {
-			nonzero = append(nonzero, sp.id)
-		}
-	}
-	if len(nonzero) == 0 {
-		return nil
-	}
-	// Try dropping each candidate constraint one at a time on a clone to pinpoint root causes.
-	var essential []string
-	limit := len(nonzero)
-	if limit > 24 {
-		limit = 24
-	}
-	for _, cid := range nonzero[:limit] {
-		cp := s.Clone()
-		kept := make([]*Constraint, 0, len(cp.Constraints))
-		for _, c := range cp.Constraints {
-			if c.ID != cid {
-				kept = append(kept, c)
-			}
-		}
-		cp.Constraints = kept
-		r := Solve(cp, SolveOptions{MaxIter: 40, SkipDiagnostics: true})
-		if r.Solved {
-			essential = append(essential, cid)
-		}
-	}
-	if len(essential) > 0 {
-		return essential
-	}
-	return nonzero
 }
 
 // pivotedQRRowSpace orthonormalizes the rows of J (m x n) using modified Gram-Schmidt

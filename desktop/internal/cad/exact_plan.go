@@ -24,6 +24,7 @@ type ExactPlan struct {
 	Steps []ExactStep
 }
 type ExactStep struct {
+	Owner  string // parent feature, including expanded holes and array instances
 	ID     [16]byte
 	Kind   int32
 	Values []float64
@@ -87,6 +88,8 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 			step, err = exactSweep(f, d.Sketch(f.SketchID))
 		case FeatHole:
 			step, err = exactHoles(f, d.Sketch(f.SketchID))
+		case FeatScale, FeatMirror, FeatMoveCopyBody, FeatCombine:
+			step, err = d.exactBodies(f, build)
 		case FeatShell:
 			step, err = exactHollow(f)
 		case FeatFillet, FeatChamfer:
@@ -95,21 +98,32 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 			// The native array operator duplicates a complete part. Desktop arrays
 			// repeat only the original feature, so copy its analytic input frame.
 			src, ok := sources[f.SourceFeature]
-			isSplineCut := src.Kind == exactSplineBody && len(src.Values) > 1 && src.Values[1] == 2
-			if !ok || src.Kind != 2 && src.Kind != 3 && src.Kind != 4 && src.Kind != exactBlindHoles && !isSplineCut {
-				return nil, fmt.Errorf("%s：精确阵列需要已有的切除或孔特征", f.Name)
+			source := d.Feature(f.SourceFeature)
+			if !ok || source == nil || !canPatternExactly(source.Kind) {
+				return nil, &KernelError{FeatureID: f.ID, Reason: f.Name + " 的精确阵列需要拉伸、旋转、切除或孔特征"}
+			}
+			// The preview keeps copies of bosses as independent bodies,
+			// even when the original boss was merged into the base.
+			switch src.Kind {
+			case 0, 1:
+				src.Kind += exactNewExtrude
+			case exactSplineBody:
+				if src.Values[1] != 2 {
+					src.Values = append([]float64(nil), src.Values...)
+					src.Values[1] = 0
+				}
 			}
 			copies, e := d.exactPattern(f, src)
 			if e != nil {
-				return nil, fmt.Errorf("%s：%w", f.Name, e)
+				return nil, &KernelError{FeatureID: f.ID, Reason: fmt.Sprintf("%s，%v", f.Name, e)}
 			}
 			plan.Steps = append(plan.Steps, copies...)
 			continue
 		default:
-			return nil, fmt.Errorf("%s（%s）尚不支持精确交换，请使用网格导出", f.Name, f.Kind)
+			return nil, &KernelError{FeatureID: f.ID, Reason: fmt.Sprintf("%s（%s）尚不支持精确交换，请使用网格导出", f.Name, f.Kind)}
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%s：%w", f.Name, err)
+			return nil, &KernelError{FeatureID: f.ID, Reason: fmt.Sprintf("%s，%v", f.Name, err)}
 		}
 		// Preserve independent bodies even when their faces are coincident.
 		// Only extrusion and revolution bosses use shared kinds 0 and 1.
@@ -122,6 +136,10 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 			}
 		}
 		step.ID = stepID(f.ID)
+		step.Owner = f.ID
+		for i := range cuts {
+			cuts[i].Owner = f.ID
+		}
 		sources[f.ID] = step
 		plan.Steps = append(plan.Steps, step)
 		plan.Steps = append(plan.Steps, cuts...)
@@ -132,8 +150,9 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 		}
 		step, err := d.surfaceStep(build, info.ID)
 		if err != nil {
-			return nil, fmt.Errorf("曲面 %s，%w", info.ID, err)
+			return nil, &KernelError{FeatureID: info.ID, Reason: fmt.Sprintf("曲面 %s，%v", info.ID, err)}
 		}
+		step.Owner = info.ID
 		plan.Steps = append(plan.Steps, step)
 	}
 	return plan, nil
@@ -148,8 +167,8 @@ func setExactFrame(p []float64, pl Plane) {
 
 func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
 	var step ExactStep
-	if f.Thin || f.Draft != 0 || f.Draft2 != 0 {
-		return step, fmt.Errorf("薄壁或拔模轮廓尚不支持精确交换")
+	if f.Draft != 0 || f.Draft2 != 0 {
+		return step, fmt.Errorf("拔模轮廓尚不支持精确交换")
 	}
 	if s == nil {
 		return step, fmt.Errorf("缺少草图")
@@ -180,6 +199,15 @@ func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
 	if err != nil {
 		return step, err
 	}
+	if f.Thin {
+		if len(f.ContourIDs) > 0 {
+			return step, fmt.Errorf("薄壁选区暂不支持精确交换")
+		}
+		s, err = analyticThin(s, f.ThinThickness, 0, f.ThinType)
+		if err != nil {
+			return step, err
+		}
+	}
 	p, err := exactProfileParams(s)
 	if err != nil {
 		return step, err
@@ -199,6 +227,11 @@ func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
 		p[8] = f.Depth
 		switch f.EndCondition {
 		case "", "blind", "twoDir", "midplane", "through":
+		case "upToSurface", "offsetFromSurface", "upToVertex":
+			p[8], err = targetDepth(s, f)
+			if err != nil {
+				return step, err
+			}
 		default:
 			return step, fmt.Errorf("不支持终止条件 %q 的精确交换", f.EndCondition)
 		}
@@ -318,7 +351,7 @@ func (d *Document) exactPattern(f *Feature, src ExactStep) ([]ExactStep, error) 
 			v := func(j int) Vec3 { return V3(frame[j], frame[j+1], frame[j+2]) }
 			setExactFrame(frame, Plane{Origin: item.mat.Transform(v(21)), XDir: item.mat.TransformDir(v(24)), YDir: item.mat.TransformDir(v(27))})
 		}
-		steps = append(steps, ExactStep{ID: stepID(f.ID + "/" + item.key), Kind: src.Kind, Values: p})
+		steps = append(steps, ExactStep{Owner: f.ID, ID: stepID(f.ID + "/" + item.key), Kind: src.Kind, Values: p})
 	}
 	return steps, nil
 }

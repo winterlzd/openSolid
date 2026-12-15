@@ -55,15 +55,24 @@ func ReadShapeMetrics(r io.Reader, extended bool) (ExactMetrics, error) {
 
 func finiteLength(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
+// ParasolidInfo is provenance only. The stored, validated B-Rep remains
+// self-contained and reopening a part never runs the SLDPRT translator.
+type ParasolidInfo struct {
+	Configuration string  `json:"configuration,omitempty"`
+	Fitted        int     `json:"fitted"`
+	DeviationMM   float64 `json:"deviationMM"`
+}
+
 // ImportedBody is a read-only base feature. Archive carries the original OCCT
 // B-Rep plus a disposable display cache so a .osd remains viewable offline.
 // No path is followed and no native program is executed on document open.
 type ImportedBody struct {
-	SurfaceHidden bool   `json:"surfaceHidden,omitempty"`
-	Name          string `json:"name"`
-	Format        string `json:"format"`
-	Archive       []byte `json:"archive"`
-	SHA256        string `json:"sha256"`
+	Parasolid     *ParasolidInfo `json:"parasolid,omitempty"`
+	SurfaceHidden bool           `json:"surfaceHidden,omitempty"`
+	Name          string         `json:"name"`
+	Format        string         `json:"format"`
+	Archive       []byte         `json:"archive"`
+	SHA256        string         `json:"sha256"`
 }
 
 func NewImportedBody(name, format string, data []byte) (*ImportedBody, error) {

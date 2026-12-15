@@ -227,12 +227,22 @@ func (s *Solid) FinishSketch3D() (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("当前没有正在编辑的 3D 草图")
 	}
-	sk3 := t.partDoc.Sketch3D(t.edit3DID)
-	name := "3D草图"
-	if sk3 != nil {
-		name = sk3.Name
-		t.solve3D = cad.Solve3D(sk3, cad.Solve3DOptions{})
+	fail := func(err error) (Snapshot, error) { snap := s.snapshot(true); s.mu.Unlock(); return snap, err }
+	trial := clonePartDoc(t.partDoc)
+	if trial == nil || trial.Sketch3D(t.edit3DID) == nil {
+		return fail(fmt.Errorf("找不到正在编辑的 3D 草图"))
 	}
+	sk3 := trial.Sketch3D(t.edit3DID)
+	name := sk3.Name
+	result := cad.Solve3D(sk3, cad.Solve3DOptions{})
+	if !result.Solved {
+		return fail(fmt.Errorf("3D 草图约束无法满足，%s", result.Message))
+	}
+	build, err := s.checkedPartTrialLocked(t, trial)
+	if err != nil {
+		return fail(err)
+	}
+	t.partDoc, t.partBuild, t.solve3D = trial, build, result
 	sess := t.sketch3DSession
 	t.edit3DID = ""
 	t.sketch3DSession = nil
@@ -249,7 +259,7 @@ func (s *Solid) FinishSketch3D() (Snapshot, error) {
 			t.pushUndoRaw(sess.beforeJSON, label)
 		}
 	}
-	s.rebuildTabLocked(t)
+	s.propagatePartUpdateLocked(t.id, t.path)
 	t.syncDirty()
 	t.rev++
 	t.bodyRev++
@@ -288,26 +298,7 @@ func (s *Solid) CancelSketch3D() Snapshot {
 
 // DeleteSketch3D removes a 3D sketch and any features that depend on it.
 func (s *Solid) DeleteSketch3D(id string) Snapshot {
-	s.mu.Lock()
-	t := s.ws.activeTab()
-	if t.kind != DocKindPart || t.partDoc == nil || t.partDoc.Sketch3D(id) == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap
-	}
-	t.pushUndo("删除 3D 草图")
-	if t.edit3DID == id {
-		t.edit3DID = ""
-		t.sketch3DSession = nil
-	}
-	t.partDoc.RemoveSketch3D(id)
-	s.rebuildTabLocked(t)
-	t.syncDirty()
-	t.rev++
-	t.bodyRev++
-	t.sketchRev++
-	t.last = "已删除 3D 草图"
-	return s.unlockAndNotify(false)
+	return s.historyCommand(cad.HistoryChange{Action: "delete", Kind: "sketch3d", ID: id, Cascade: true})
 }
 
 // AddEntity3D adds a 3D entity (3d_line, 3d_arc, 3d_spline, 3d_point, 3d_centerline)

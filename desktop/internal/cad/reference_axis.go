@@ -77,6 +77,9 @@ func (set topologySet) face(id TopoID) (FaceGroup, int, error) {
 }
 
 func validateEdgeSource(tess *Tessellation, edge EdgeGroup) error {
+	if edge.Ambiguous {
+		return fmt.Errorf("边线 %s 的分支无法唯一追踪，请重新选择其他参考", edge.ID)
+	}
 	for _, face := range tess.FaceGroups {
 		if (face.ID == edge.FaceIDs[0] || face.ID == edge.FaceIDs[1]) && face.Disconnected {
 			return fmt.Errorf("边线 %s 的相邻面已分裂", edge.ID)
@@ -235,6 +238,9 @@ func updateEdgeAxis(res *BuildResult, axis *EdgeRef) error {
 func (d *Document) refreshFeatureReferences(f *Feature, res *BuildResult) error {
 	if (f.Op == "cut" || f.Kind == FeatHole) && len(res.Bodies) == 0 {
 		return fmt.Errorf("切除前没有可用实体")
+	}
+	if f.Kind == FeatMoveCopyBody && f.AxisRef != nil && f.AxisRef.TopoID != "" && f.Angle != 0 {
+		return updateEdgeAxis(res, f.AxisRef)
 	}
 	if f.Kind == FeatCircular {
 		if f.AxisRef != nil && f.AxisRef.TopoID != "" {

@@ -1163,14 +1163,16 @@ func FullyDefineSketch(doc *Document, s *Sketch, opts FullyDefineOptions) (Fully
 			return false
 		}
 		before := curSolve
+		original := saveSketchState(s)
 		s.Constraints = append(s.Constraints, c)
 		next := Solve(s, SolveOptions{})
-		if (!before.Solved || next.Solved) && len(next.Conflicting) <= len(before.Conflicting) && len(next.Redundant) <= len(before.Redundant) && next.DOF < before.DOF {
+		if next.Solved && len(next.Partial) <= len(before.Partial) && len(next.Conflicting) <= len(before.Conflicting) && len(next.Redundant) <= len(before.Redundant) && next.DOF < before.DOF {
 			curSolve = next
 			return true
 		}
 		// Roll back candidate constraint.
 		s.Constraints = s.Constraints[:len(s.Constraints)-1]
+		original.restore(s)
 		return false
 	}
 
@@ -1246,8 +1248,8 @@ func FullyDefineSketch(doc *Document, s *Sketch, opts FullyDefineOptions) (Fully
 	// 2. Add missing driving dimensions in baseline / ordinate / chain scheme.
 	if !opts.SkipDimensions && curSolve.DOF > 0 {
 		// Resolve datum reference PointRefs for X and Y.
-		datumXRef := PointRef{Entity: "__origin__", Point: 0}
-		datumYRef := PointRef{Entity: "__origin__", Point: 0}
+		datumXRef := PointRef{}
+		datumYRef := PointRef{}
 		datumXVal := 0.0
 		datumYVal := 0.0
 

@@ -8,12 +8,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -233,9 +235,8 @@ func EvaluateAssembly(plan *cad.ExactAssemblyPlan, format string, w io.Writer) (
 	return report, nil
 }
 
-func evaluateRequest(mode, format string, w io.Writer, assembly *cad.ExactAssemblyPlan, density float64, encode func(io.Writer) error) (Report, error) {
-	var report Report
-	err := run(mode, func(dir string) error {
+func prepareHistory(encode func(io.Writer) error) func(string) error {
+	return func(dir string) error {
 		f, err := os.Create(filepath.Join(dir, "request.bin"))
 		if err != nil {
 			return err
@@ -249,7 +250,41 @@ func evaluateRequest(mode, format string, w io.Writer, assembly *cad.ExactAssemb
 			err = ce
 		}
 		return err
-	}, func(dir string, data []byte) error {
+	}
+}
+
+// RebuildPart returns a validated B-Rep and tessellation of one native shape.
+// Older optional helpers may still inspect a model but cannot create checkpoints.
+func RebuildPart(plan *cad.ExactPlan) (*cad.ImportedBody, error) {
+	if plan == nil {
+		return nil, fmt.Errorf("缺少精确特征历史")
+	}
+	var body *cad.ImportedBody
+	err := run("rebuild-part", prepareHistory(func(w io.Writer) error { return writeRequest(w, plan) }), func(_ string, data []byte) error {
+		var err error
+		body, err = cad.NewImportedBody("rebuild", "brep", data)
+		return err
+	})
+	if err != nil {
+		if strings.HasSuffix(err.Error(), "Invalid command") {
+			return nil, ErrLegacyWorker
+		}
+		if _, rest, ok := strings.Cut(err.Error(), "[step="); ok {
+			idx, reason, found := strings.Cut(rest, "] ")
+			if i, parseErr := strconv.Atoi(idx); found && parseErr == nil && i >= 0 && i < len(plan.Steps) {
+				return nil, &cad.KernelError{FeatureID: plan.Steps[i].Owner, Reason: reason}
+			}
+		}
+		return nil, err
+	}
+	return body, nil
+}
+
+var ErrLegacyWorker = errors.New("当前 OCCT 组件仅支持检查，请更新精确几何组件")
+
+func evaluateRequest(mode, format string, w io.Writer, assembly *cad.ExactAssemblyPlan, density float64, encode func(io.Writer) error) (Report, error) {
+	var report Report
+	err := run(mode, prepareHistory(encode), func(dir string, data []byte) error {
 		r := bytes.NewReader(data[4:])
 		var err error
 		report.Kernel = "OCCT 7.9.3"
