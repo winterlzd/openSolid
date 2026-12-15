@@ -631,6 +631,10 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 	if err != nil {
 		return nil, err
 	}
+	args.Title = strings.TrimSpace(args.Title)
+	if args.Title == "*"+cad.DefaultPartTitle {
+		return nil, mcp.InvalidParamsError("omit title for an unnamed part")
+	}
 	if len(args.Ops) == 0 {
 		return nil, mcp.InvalidParamsError("%s", appendDecodeWarningsToError("ops must contain at least one operation", report.Warnings))
 	}
@@ -666,8 +670,8 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 	var t *docTab
 	if args.NewPart {
 		doc := cad.NewDocument()
-		if strings.TrimSpace(args.Title) != "" {
-			doc.Title = strings.TrimSpace(args.Title)
+		if args.Title != "" {
+			doc.Title = args.Title
 		}
 		if u := strings.TrimSpace(args.Units); u != "" {
 			doc.Units = u
@@ -720,8 +724,8 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 		restore()
 	}
 	if !args.NewPart {
-		if strings.TrimSpace(args.Title) != "" {
-			t.partDoc.Title = strings.TrimSpace(args.Title)
+		if args.Title != "" {
+			t.partDoc.Title = args.Title
 		}
 		if u := strings.TrimSpace(args.Units); u != "" {
 			t.partDoc.Units = u

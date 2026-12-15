@@ -20,7 +20,7 @@ func (a *mcpAdapter) previewWorkspace(args mcpBuildPartArgs) (*mcpAdapter, mcpRe
 	}
 	revision := src.rev
 	guard := mcpRevisionGuard{DocID: src.id, IfRevision: &revision}
-	ws := &WorkspaceManager{gbViews: a.svc.ws.gbViews, partSeq: a.svc.ws.partSeq}
+	ws := &WorkspaceManager{gbViews: a.svc.ws.gbViews}
 	trial := &mcpAdapter{svc: &Solid{ws: ws}}
 	if args.NewPart {
 		a.svc.mu.Unlock()

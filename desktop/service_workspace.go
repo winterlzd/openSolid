@@ -106,7 +106,6 @@ type WorkspaceManager struct {
 	activeID      string
 	nextDocNum    int
 	maxRev        int
-	partSeq       int
 	asmSeq        int
 	drwSeq        int
 	diskPartCache map[string]*cachedDiskPart
@@ -151,28 +150,42 @@ func (wm *WorkspaceManager) createPartTab(doc *cad.Document, path string) *docTa
 	if doc == nil {
 		doc = cad.NewDocument()
 	}
-	wm.partSeq++
-	if strings.TrimSpace(doc.Title) == "" || (path == "" && doc.Title == "零件1" && wm.partSeq > 1) {
-		doc.Title = fmt.Sprintf("零件%d", wm.partSeq)
+	t := preparePartTab(doc, path)
+	t.markPartBaseline()
+	return wm.attachPartIdentity(t)
+}
+
+// Native rebuilds can run an external kernel. Prepare the isolated document
+// without holding the workspace mutex, then allocate IDs at publication time.
+func preparePartTab(doc *cad.Document, path string) *docTab {
+	if strings.TrimSpace(doc.Title) == "" {
+		doc.Title = cad.DefaultPartTitle
 	}
 	build := doc.RebuildFrom(nil)
 	if err := exchange.ActivatePart(doc, build, nil); err != nil {
 		build.Warnings = append(build.Warnings, err.Error())
 	}
-	raw, _ := doc.Marshal()
-	id := wm.nextTabID()
-	t := &docTab{
-		id:        id,
+	return &docTab{
 		kind:      DocKindPart,
 		path:      path,
-		savedJSON: string(raw),
 		rev:       1,
-		bodyRev:   wm.initBodyRev(),
 		sketchRev: 1,
 		hiddenIDs: map[string]bool{},
 		partDoc:   doc,
+		partBuild: build,
 	}
-	t.partBuild = build
+}
+
+// Imports and recovery copies have no saved baseline. Avoid re-encoding
+// large embedded geometry just to immediately discard it.
+func (t *docTab) markPartBaseline() {
+	raw, _ := t.partDoc.Marshal()
+	t.savedJSON = string(raw)
+}
+
+func (wm *WorkspaceManager) attachPartIdentity(t *docTab) *docTab {
+	t.id = wm.nextTabID()
+	t.bodyRev = wm.initBodyRev()
 	return t
 }
 
@@ -300,7 +313,7 @@ func (wm *WorkspaceManager) summaries() []DocTabSummary {
 			Configurations: t.partDoc.ConfigurationChoices(),
 			ID:             t.id,
 			Kind:           string(t.kind),
-			Title:          t.title(),
+			Title:          t.displayTitle(),
 			Path:           t.path,
 			Dirty:          t.dirty,
 			Active:         t.id == wm.activeID,
@@ -310,13 +323,25 @@ func (wm *WorkspaceManager) summaries() []DocTabSummary {
 	return out
 }
 
+func (t *docTab) unnamedPart() bool {
+	return t.kind == DocKindPart && t.path == "" && t.title() == cad.DefaultPartTitle
+}
+
+// Keep the unsaved marker out of serialized names, exports and assembly links.
+func (t *docTab) displayTitle() string {
+	if t.unnamedPart() {
+		return "*" + cad.DefaultPartTitle
+	}
+	return t.title()
+}
+
 func (t *docTab) title() string {
 	switch t.kind {
 	case DocKindPart:
 		if t.partDoc != nil && strings.TrimSpace(t.partDoc.Title) != "" {
 			return t.partDoc.Title
 		}
-		return "零件1"
+		return cad.DefaultPartTitle
 	case DocKindAssembly:
 		if t.asmDoc != nil && strings.TrimSpace(t.asmDoc.Title) != "" {
 			return t.asmDoc.Title
@@ -790,6 +815,10 @@ func (s *Solid) applyFrameLocked(t *docTab, f undoFrame) error {
 		if err != nil {
 			return err
 		}
+		// Pre-save history must not restore the unnamed placeholder after Save As.
+		if t.path != "" && d.Title == cad.DefaultPartTitle {
+			d.Title = titleFromPath(t.path)
+		}
 		tmp := &docTab{}
 
 		if f.editID != "" && d != nil && d.Sketch(f.editID) != nil {
@@ -1171,38 +1200,41 @@ func (s *Solid) openDocumentData(path string, data []byte) (Snapshot, error) {
 	kind := detectDocKind(path, data)
 
 	var newTab *docTab
-	s.mu.Lock()
 	switch kind {
 	case DocKindAssembly:
 		asm, err := cad.UnmarshalAssembly(data)
 		if err != nil {
-			s.mu.Unlock()
 			return Snapshot{}, err
 		}
 		if strings.TrimSpace(asm.Title) == "" {
 			asm.Title = titleFromPath(path)
 		}
+		s.mu.Lock()
 		newTab = s.ws.createAssemblyTab(asm, path)
 	case DocKindDrawing:
 		drw, err := cad.UnmarshalDrawing(data)
 		if err != nil {
-			s.mu.Unlock()
 			return Snapshot{}, err
 		}
 		if strings.TrimSpace(drw.Title) == "" {
 			drw.Title = titleFromPath(path)
 		}
+		s.mu.Lock()
 		newTab = s.ws.createDrawingTab(drw, path)
 	default:
 		doc, err := cad.UnmarshalDocument(data)
 		if err != nil {
-			s.mu.Unlock()
 			return Snapshot{}, err
 		}
 		if strings.TrimSpace(doc.Title) == "" {
 			doc.Title = titleFromPath(path)
 		}
-		newTab = s.ws.createPartTab(doc, path)
+		newTab = preparePartTab(doc, path)
+		if path != "" {
+			newTab.markPartBaseline()
+		}
+		s.mu.Lock()
+		s.ws.attachPartIdentity(newTab)
 	}
 
 	if path == "" {

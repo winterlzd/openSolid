@@ -69,10 +69,8 @@ func (s *Solid) importModel(path, format string) (Snapshot, error) {
 	doc.Imported = body
 	// Imported parts have no native save path. Save must never overwrite the
 	// neutral source with openSolid JSON.
-	s.mu.Lock()
-	t := s.ws.createPartTab(doc, "")
+	t := preparePartTab(doc, "")
 	if err := doc.CheckGeometryHistory(t.partBuild); err != nil {
-		s.mu.Unlock()
 		return Snapshot{}, err
 	}
 	t.dirty = true
@@ -85,6 +83,8 @@ func (s *Solid) importModel(path, format string) (Snapshot, error) {
 			t.last += fmt.Sprintf(" · %d 处拟合，采样最大偏差 %.6g mm", p.Fitted, p.DeviationMM)
 		}
 	}
+	s.mu.Lock()
+	s.ws.attachPartIdentity(t)
 	s.attachOpenedTabLocked(t)
 	return s.unlockAndNotify(false), nil
 }

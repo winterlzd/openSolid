@@ -785,6 +785,7 @@ export class Viewport {
     });
     canvas.addEventListener("webglcontextrestored", () => {
       message.remove();
+      this.keyLight.shadow.needsUpdate = true;
       this.frames.request(true);
     });
     this.renderer.autoClear = false;
@@ -852,7 +853,15 @@ export class Viewport {
     this.scene.add(this.hemiLight);
     this.keyLight = new THREE.DirectionalLight("#ffffff", 1.75);
     this.keyLight.position.set(1.1, 1.6, 1.4).multiplyScalar(150);
-    this.scene.add(this.keyLight);
+    this.scene.add(this.keyLight, this.keyLight.target);
+    // Model-space shadows give recessed faces and surfaces behind a bore a
+    // depth cue without painting over the background or changing picking.
+    this.renderer.shadowMap.enabled = true;
+    const shadow = this.keyLight.shadow;
+    shadow.autoUpdate = false;
+    shadow.mapSize.set(2048, 2048);
+    shadow.radius = 2;
+    shadow.bias = -0.00015;
     this.fillLight = new THREE.DirectionalLight("#dbe8f8", 0.95);
     this.fillLight.position.set(-1.3, 0.6, 0.9).multiplyScalar(150);
     this.scene.add(this.fillLight);
@@ -1149,6 +1158,7 @@ export class Viewport {
     window.removeEventListener("resize", this.invalidateCanvasRect);
     window.clearTimeout(this.blurTimer);
     this.offSettings();
+    this.keyLight.shadow.dispose();
     this.motionBlur.dispose();
     this.assemblyLayer.dispose();
     this.renderer.dispose();
@@ -3539,6 +3549,7 @@ export class Viewport {
       this.sketchGroup.visible = false;
       this.grid.visible = false;
       this.assemblyLayer.setVisible(true);
+      this.keyLight.castShadow = false;
 
       const theme = SCENE_THEMES[resolveSceneThemeKey(this.scenePreset)];
       const clipPlanes = this.sectionCfg?.enabled ? [this.sectionClipPlane] : null;
@@ -3746,6 +3757,7 @@ export class Viewport {
   setEvalShadingMode(mode: EvalShadingMode) {
     if (this.evalShadingMode === mode) return;
     this.evalShadingMode = mode;
+    this.applyStyle();
     this.applyEvalShading();
     this.invalidate();
   }
@@ -3937,6 +3949,8 @@ export class Viewport {
       polygonOffsetFactor: 1,
       polygonOffsetUnits: 1,
     });
+    // Closed bodies cast from their back faces to avoid self-shadow speckle.
+    mat.shadowSide = THREE.BackSide;
     const mesh = new THREE.Mesh(geo, mat);
     indexBodyForPicking(mesh);
     this.baseBodyMats.set(mesh, mat); // port-part-adv
@@ -4050,6 +4064,9 @@ export class Viewport {
     const hiddenEdgeColor = this.nativeThemeEnabled ? (nativeDark ? "#8ea2b8" : "#6b7785") : "#74808c";
     const clipPlanes = this.sectionCfg?.enabled ? [this.sectionClipPlane] : null;
     this.renderer.localClippingEnabled = !!clipPlanes;
+    const shaded = !this.isAssemblyMode() && !clipPlanes && this.evalShadingMode === "none"
+      && (this.style === "shadedEdges" || this.style === "shaded");
+    let hasCaster = false;
 
     for (const b of this.bodyCache) {
       const app = this.bodyAppearances.get(b.id) ?? b.appearance;
@@ -4094,6 +4111,11 @@ export class Viewport {
         mat.transparent = opacity < 0.99;
         mat.opacity = opacity;
       }
+      const casts = shaded && b.mesh.visible && !b.surfaceId && !mat.transparent;
+      if (b.mesh.castShadow !== casts) this.keyLight.shadow.needsUpdate = true;
+      b.mesh.castShadow = b.mesh.receiveShadow = casts;
+      hasCaster ||= casts;
+
       mat.clippingPlanes = clipPlanes;
       if (wasTransparent !== mat.transparent || wasClipped !== !!clipPlanes) mat.needsUpdate = true;
 
@@ -4134,6 +4156,7 @@ export class Viewport {
       if (wasClipped !== !!clipPlanes) mat.needsUpdate = true;
     }
 
+    this.keyLight.castShadow = hasCaster;
     this.sectionCapMesh.visible = !!clipPlanes && this.style !== "wire" && !this.isAssemblyMode();
     this.sectionFrameLines.visible = !!clipPlanes;
     if (this.isAssemblyMode()) {
@@ -4194,6 +4217,19 @@ export class Viewport {
   private refreshDepthBounds() {
     this.depthBounds.makeEmpty();
     this.modelBounds()?.getBoundingSphere(this.depthBounds);
+    if (!this.isAssemblyMode() && this.depthBounds.radius > 0) {
+      // Fit even off-origin parts. Orbit, pan and zoom reuse the depth map.
+      const { center, radius } = this.depthBounds;
+      const light = this.keyLight;
+      light.target.position.copy(center);
+      light.position.set(1.1, 1.6, 1.4).setLength(2 * radius).add(center);
+      const shadow = light.shadow;
+      const r = radius * 1.02;
+      Object.assign(shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: radius * .9, far: radius * 3.1 });
+      shadow.camera.updateProjectionMatrix();
+      shadow.normalBias = 2 * r / shadow.mapSize.x;
+      shadow.needsUpdate = true;
+    }
     if (this.camera instanceof THREE.OrthographicCamera) this.lastCamDist = NaN;
   }
 

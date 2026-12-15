@@ -1320,9 +1320,9 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
             : "零件";
   }
   const docName = document.querySelector<HTMLElement>("#doc-name");
-  if (docName) docName.textContent = state.snapshot.title || (docType === "assembly" ? "装配体1" : docType === "drawing" ? "工程图1" : "零件1");
+  if (docName) docName.textContent = state.snapshot.title || (docType === "assembly" ? "装配体1" : docType === "drawing" ? "工程图1" : "*零件");
   const dirty = document.querySelector<HTMLElement>("#doc-dirty");
-  if (dirty) dirty.hidden = !state.snapshot.dirty;
+  if (dirty) dirty.hidden = !state.snapshot.dirty || state.snapshot.title === "*零件";
 
   const setBtnIcon = (sel: string, ic: string) => {
     const b = document.querySelector<HTMLButtonElement>(sel);
@@ -1945,7 +1945,7 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
   const isSel = (key: string, id: string) => selectedSet.has(key) || selectedSet.has(id);
 
   // 1. Root Part node (fixes literal "logo" bug using proper CAD SVG icon)
-  const title = snap.title || "零件1";
+  const title = snap.title || "*零件";
   addTreeNode(root, {
     depth: 0,
     iconName: "logo",
@@ -3914,7 +3914,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   flyout.className = "pm-flyout-tree";
   const flyOpen = !collapsedGroups.has("pm-flyout");
   flyout.innerHTML = `
-    <button type="button" class="pm-group-hd" id="pm-fly-hd"><span>设计树 (${escapeHTML(snap.title || "零件1")})</span><span>${flyOpen ? "▾" : "▸"}</span></button>
+    <button type="button" class="pm-group-hd" id="pm-fly-hd"><span>设计树 (${escapeHTML(snap.title || "*零件")})</span><span>${flyOpen ? "▾" : "▸"}</span></button>
     <div class="pm-flyout-list" id="pm-fly-list" ${flyOpen ? "" : "hidden"}>
       ${snap.sketches.map((s) => `<div class="node ${draft.sketchId === s.id ? "selected" : ""}" data-pick-sketch="${s.id}" style="--depth:1"><span class="ico">${icon("sketch")}</span><span class="label">${escapeHTML(s.name)}</span></div>`).join("")}
       ${snap.features.map((f) => `<div class="node ${draft.sourceFeature === f.id ? "selected" : ""}" data-pick-feat="${f.id}" style="--depth:1"><span class="ico">${icon(featureIconName(f.kind, f.op))}</span><span class="label">${escapeHTML(f.name)}</span></div>`).join("")}
@@ -5459,7 +5459,7 @@ export function renderTaskPane(
       <div class="tp-card">
         <h4>零件概要</h4>
         <div class="pm-dims">
-          <span>文档名</span><span>${escapeHTML(state.snapshot.title || "零件1")}</span>
+          <span>文档名</span><span>${escapeHTML(state.snapshot.title || "*零件")}</span>
           <span>单位制</span><span>${state.units}</span>
           <span>特征数</span><span>${state.snapshot.features.length}</span>
           <span>实体数</span><span>${state.snapshot.bodies.length}</span>

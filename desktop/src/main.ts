@@ -230,6 +230,14 @@ let snap: SnapshotEx | null = null;
 let cachedBodies: BodyView[] = [];
 let cachedSurfaces: BodyView[] = [];
 let lastBodyRev = 0;
+let openingDocument: Promise<void> | null = null;
+let externalOpens = 0;
+
+function showOpening() {
+  const busy = !!openingDocument || externalOpens > 0;
+  $("#document-opening").hidden = !busy;
+  $("#app").inert = busy;
+}
 
 let tab: Tab = "features";
 let managerTab: ManagerTab = "tree";
@@ -1956,8 +1964,16 @@ async function boot() {
     })();
     return docSyncPromise;
   };
-  events.documentChanged.on(() => {
-    void syncDocumentFromBackend();
+  events.documentOpening.on(async started => {
+    if (!started) await docSyncPromise?.catch(() => {});
+    externalOpens = Math.max(0, externalOpens + (started ? 1 : -1));
+    showOpening();
+  });
+  events.documentChanged.on(async revision => {
+    // OpenPath already returns the full mesh. Wait for its result before
+    // deciding whether a concurrent external edit still needs a fetch.
+    if (openingDocument) await openingDocument.catch(() => {});
+    if (revision !== snap?.revision) void syncDocumentFromBackend();
   });
 
   // Expose live viewport/drawing visual capture hook for MCP `inspect(what="snapshot")`.
@@ -4067,7 +4083,7 @@ function renderBreadcrumbBar() {
     });
     return;
   }
-  const items: BreadcrumbItem[] = [{ id: "part", kind: "part", label: snap.title || "零件1" }];
+  const items: BreadcrumbItem[] = [{ id: "part", kind: "part", label: snap.title || "*零件" }];
   if (snap.sketch) {
     items.push({ id: snap.sketch.id, kind: "sketch", label: snap.sketch.name });
   } else if (vpSelection.length > 0) {
@@ -4803,6 +4819,7 @@ async function showRecoveryDialog() {
 }
 
 async function runCommand(id: string) {
+  if (openingDocument || externalOpens) return;
   if (id === "view:side" || id === "view:right") id = "view:" + sideView();
   if (id === "sketch:Side" || id === "sketch:Right") id = "sketch:" + sidePlane();
   if (!snap && id !== "refresh") return;
@@ -4965,21 +4982,25 @@ async function runCommand(id: string) {
         break;
       }
 
-      case "open":
+      case "open": {
         if (!(await Solid.confirmDiscard())) return;
-        draft = null;
-        editFeatureId = "";
-        evalPanel = null;
-        vpSelection = [];
-        selectedTreeKeys = [];
-        selectedTreePrimary = "";
-        selectedEdges = [];
-        selectedFace = null;
-        confirmAtCursor = null;
-        vp.clearGhostPreview();
-        apply(await Solid.open());
-        vp.fit();
+        const path = await Solid.pickDocumentPath();
+        if (!path || openingDocument) return;
+        openingDocument = Solid.openPath(path).then(next => {
+          const sameTab = next.docId === snap?.docId;
+          if (sameTab) resetTransientWorkspaceState();
+          apply(next);
+          if (sameTab && next.docType === "part") vp.fit();
+        });
+        showOpening();
+        try {
+          await openingDocument;
+        } finally {
+          openingDocument = null;
+          showOpening();
+        }
         break;
+      }
 
       case "save":
         await Solid.save();
@@ -5900,6 +5921,7 @@ function dismissOpenPopups() {
 }
 
 function onKey(e: KeyboardEvent) {
+  if (openingDocument || externalOpens) return;
   if (!snap || e.defaultPrevented) return;
   if (isNewDocDialogOpen() || document.querySelector("dialog[open], #settings-modal:not([hidden])")) return;
   if (isEditableElement(e.target)) return;
@@ -6186,7 +6208,7 @@ function openNewDocModal() {
   const curType = ((snap?.docType as DocKind) || "part");
   showNewDocDialog({
     currentDocType: curType,
-    currentDocTitle: snap?.title || (curType === "assembly" ? "装配体1" : curType === "drawing" ? "工程图1" : "零件1"),
+    currentDocTitle: snap?.title || (curType === "assembly" ? "装配体1" : curType === "drawing" ? "工程图1" : "*零件"),
     onCreate(kind) {
       void Solid.newDoc(kind).then(apply).catch((err) => showToast(err, true));
     },

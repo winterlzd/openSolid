@@ -67,6 +67,13 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 		return mcp.JSONResult(a.mutationSummary("")), nil
 	case "new":
 		kind := strings.ToLower(strings.TrimSpace(args.DocKind))
+		title := strings.TrimSpace(args.Title)
+		if title == "" {
+			title = strings.TrimSpace(args.Name)
+		}
+		if (kind == "" || kind == "part") && title == "*"+cad.DefaultPartTitle {
+			return nil, mcp.InvalidParamsError("omit title for an unnamed part")
+		}
 		if args.Replace && (kind == "" || kind == "part") {
 			a.svc.New()
 		} else {
@@ -74,10 +81,8 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 				return mcp.ErrorResult(err.Error()), nil
 			}
 		}
-		if title := strings.TrimSpace(args.Title); title != "" {
+		if title != "" {
 			a.setActiveTitle(title)
-		} else if name := strings.TrimSpace(args.Name); name != "" {
-			a.setActiveTitle(name)
 		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
 	case "open":

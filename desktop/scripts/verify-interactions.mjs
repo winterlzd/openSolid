@@ -746,7 +746,105 @@ async function navigate() {
   console.log("PASS adaptive navigation at 2x, restore, CSS bounds and opt-out");
 }
 
+async function boreShadow() {
+  await reset();
+  const backing = await rpc("BeginSketch","Top");
+  await rpc("AddRectangle",{x:-60,y:-28},{x:-2,y:28});
+  await rpc("FinishSketch");
+  await rpc("AddFeature",{kind:"extrude",sketchId:backing.sketchId,op:"boss",reverse:true,depth:5});
+  const plate = await rpc("BeginSketch","Top");
+  await rpc("AddRectangle",{x:-60,y:-28},{x:60,y:28});
+  for (const x of [-30,30]) await rpc("AddEntity",{kind:"circle",pts:[{x,y:0}],radius:16});
+  await rpc("FinishSketch");
+  const doc = await rpc("AddFeature",{kind:"extrude",sketchId:plate.sketchId,op:"boss",depth:12,merge:false});
+  assert.equal(doc.bodies.length,2);
+  const page = await open("darwin");
+  await page.emulateMedia({colorScheme:"dark"});
+  await page.setViewportSize({width:1200,height:820});
+  for (const command of ["vis:planes","vis:origin","view:top","view:fit"]) {
+    await page.evaluate(command=>window.trigger("command",command),command);
+    if (command.startsWith("view:")) await page.waitForTimeout(650);
+  }
+  // Both bores pass through the plate. Only the left one has a body behind
+  // it. Sample inside each aperture, away from the antialiased rim.
+  const png = await page.locator("#canvas").screenshot();
+  const [lit, shadow, hole, background] = await page.evaluate(async data => {
+    const img = new Image();
+    img.src = "data:image/png;base64," + data;
+    await img.decode();
+    const ctx = new OffscreenCanvas(img.width,img.height).getContext("2d");
+    ctx.drawImage(img,0,0);
+    const sample = (u,v) => ctx.getImageData(img.width*u,img.height*v,1,1).data[1];
+    return [sample(.27,.45),sample(.34,.55),sample(.70,.50),sample(.05,.50)];
+  },png.toString("base64"));
+  assert.ok(lit > shadow + 15 && shadow > background + 20, JSON.stringify({lit,shadow,background}));
+  assert.ok(Math.abs(hole - background) <= 2, "empty bore should show the viewport background");
+  console.log("PASS top-view bore shadows", {lit,shadow,hole,background});
+  await page.close();
+}
+
+async function openPart() {
+  await reset();
+  const page = await open("darwin");
+  await page.emulateMedia({colorScheme:"dark"});
+  assert.equal(await page.locator("#doc-name").textContent(), "*零件");
+  await page.locator("#tb-settings").click();
+  const resetButton = page.locator("#set-reset-btn");
+  await resetButton.waitFor();
+  await page.waitForSelector('html[data-theme="dark"]');
+  for (const hover of [false, true]) {
+    if (hover) await resetButton.hover();
+    const contrast = await resetButton.evaluate(button => {
+      const rgb = css => css.match(/[\d.]+/g).map(Number);
+      const [r,g,b,a=1] = rgb(getComputedStyle(button).backgroundColor);
+      const footer = rgb(getComputedStyle(button.parentElement).backgroundColor);
+      const luminance = channels => channels.slice(0,3).reduce((sum,c,i) => {
+        const v = c / 255;
+        return sum + [0.2126,0.7152,0.0722][i] * (v <= .04045 ? v / 12.92 : ((v + .055) / 1.055)**2.4);
+      },0);
+      return (luminance(rgb(getComputedStyle(button).color)) + .05) /
+        (luminance([r,g,b].map((c,i)=>c*a+footer[i]*(1-a))) + .05);
+    });
+    assert.ok(contrast >= 4.5, "dark mode reset contrast " + contrast);
+  }
+  await page.keyboard.press("Escape");
+  // Emulate only the native path picker and the revision notification that
+  // normally races with the IPC result. Use the actual solver and WebGL view.
+  await page.evaluate(() => {
+    const call = window.mygo.callWith;
+    window.fetchCount = 0;
+    window.mygo.callWith = async (method,args) => {
+      if (method === "Solid.PickDocumentPath") return window.chosenPath;
+      if (method === "Solid.StateFor") window.fetchCount++;
+      const result = await call(method,args);
+      if (method === "Solid.OpenPath") {
+        window.trigger("document:changed",result.revision);
+        await new Promise(resolve => { window.finishOpen = resolve; });
+      }
+      return result;
+    };
+    window.chosenPath = "testdata/r2/countersunk-plate.osd";
+    window.trigger("command","open");
+  });
+  await page.waitForFunction(()=>window.finishOpen !== undefined);
+  assert.ok(await page.locator("#document-opening").isVisible());
+  await page.evaluate(()=>window.finishOpen());
+  await page.waitForFunction(()=>document.querySelector("#doc-name").textContent==="countersunk-plate" && !document.querySelector("#app").inert);
+  assert.equal(await page.evaluate(()=>window.fetchCount),0);
+  await page.evaluate(()=>{
+    window.chosenPath = "testdata/missing-document.osd";
+    window.trigger("command","open");
+  });
+  await page.locator("#toast").filter({hasText:"missing-document"}).waitFor();
+  assert.equal(await page.locator("#doc-name").textContent(),"countersunk-plate");
+  assert.ok(await page.locator("#document-opening").isHidden());
+  await page.close();
+  console.log("PASS unnamed part, dark reset contrast, open progress, single snapshot and error recovery");
+}
+
 try {
+  await openPart();
+  await boreShadow();
   await settings();
   await sketch();
   await numericSketch();

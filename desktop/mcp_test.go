@@ -4890,7 +4890,7 @@ func TestMCPBuildPartDryRunWithInspection(t *testing.T) {
 	events := 0
 	s.setChangeObserver(func(Snapshot) { events++ })
 	before := s.State()
-	numDocs, partSeq := s.ws.nextDocNum, s.ws.partSeq
+	numDocs := s.ws.nextDocNum
 	var guard, summary obj
 	opts := obj{"ops": []obj{{"type": "primitive", "params": obj{"kind": "box", "width": 40, "height": 30, "depth": 8}}}, "strict": true, "dryRun": true}
 	unchangedSketch(t, s, func() {
@@ -4942,7 +4942,7 @@ func TestMCPBuildPartDryRunWithInspection(t *testing.T) {
 		if partial["commitGuard"] != nil || partial["ok"] != false || int(num(partial, "executed")) != 1 || partial["errors"] == nil {
 			t.Fatal("partial trial must report the failed op and avoid recommending a commit", partial)
 		}
-		if events != 0 || s.State().DocID != before.DocID || s.ws.nextDocNum != numDocs || s.ws.partSeq != partSeq || len(s.ws.tabs) != 1 {
+		if events != 0 || s.State().DocID != before.DocID || s.ws.nextDocNum != numDocs || len(s.ws.tabs) != 1 {
 			t.Fatal("preview modified live documents, ids or observers")
 		}
 	})
@@ -6293,5 +6293,50 @@ func TestMCPMergeRejectsOverlappingBoundsWithoutContact(t *testing.T) {
 	other["strict"] = false
 	if got := c.mustTool("create_primitive", other); num(got, "bodyCount") != 2 || !containsSubstr(stringSlice(got["warnings"]), "merge=true") {
 		t.Fatal(got)
+	}
+}
+
+func TestMCPPartNamingAndSave(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	for i := 0; i < 3; i++ {
+		doc := c.mustTool("workspace", map[string]any{"action": "new", "docKind": "part"})
+		if doc["title"] != "*零件" || s.ws.activeTab().saveSuggestion() != "" || s.State().Dirty {
+			t.Fatalf("unexpected unnamed document: %v", doc)
+		}
+		c.mustTool("workspace", map[string]any{"action": "close", "docId": doc["docId"]})
+	}
+	if got := s.ListOpenDocs(); len(got) != 1 || got[0].Title != "*零件" {
+		t.Fatalf("initial tab: %v", got)
+	}
+	dir := t.TempDir()
+	for _, name := range []string{"*零件.osd", ".osd", "   .osd"} {
+		path := filepath.Join(dir, name)
+		if _, failed, _ := c.callTool("workspace", map[string]any{"action": "save", "path": path}); !failed {
+			t.Fatalf("accepted placeholder path %q", name)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) || s.State().Path != "" {
+			t.Fatalf("failed save changed disk or tab: %v", err)
+		}
+	}
+	c.mustTool("create_primitive", map[string]any{"kind": "box", "width": 8, "height": 10, "depth": 2})
+	path := filepath.Join(dir, "支板.osd")
+	c.mustTool("workspace", map[string]any{"action": "save", "path": path})
+	if s.Undo().Title != "支板" || s.Redo().Title != "支板" {
+		t.Fatal("history restored the unnamed placeholder")
+	}
+	c.mustTool("workspace", map[string]any{"action": "new", "replace": true, "title": "  零件1  "})
+	if got := s.ws.activeTab().saveSuggestion(); got != "零件1" {
+		t.Fatalf("explicit name lost: %q", got)
+	}
+	c.mustTool("build_part", map[string]any{"newPart": true, "title": "  套筒  ", "ops": []any{
+		map[string]any{"type": "primitive", "params": map[string]any{"kind": "cylinder", "radius": 5, "depth": 8}},
+	}})
+	if got := s.ws.activeTab().saveSuggestion(); got != "套筒" {
+		t.Fatalf("batch name lost: %q", got)
+	}
+	doc := c.mustTool("workspace", map[string]any{"action": "open", "path": path})
+	if doc["title"] != "支板" || s.State().Dirty || s.State().Volume != 160 {
+		t.Fatalf("saved part did not reopen correctly: %v", doc)
 	}
 }

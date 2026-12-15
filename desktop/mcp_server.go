@@ -178,6 +178,7 @@ func (a *mcpAdapter) registerTools() {
 			"required": []string{"action"},
 			"properties": map[string]any{
 				"action":       map[string]any{"enum": []string{"status", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "set_kernel", "configure"}},
+				"title":        strT,
 				"docKind":      map[string]any{"enum": []string{"part", "assembly", "drawing"}},
 				"docId":        strT,
 				"ifRevision":   intT,
@@ -250,7 +251,6 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_feature",
-		Description: "Part features",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -636,7 +636,7 @@ func (a *mcpAdapter) mutationSummaryLocked(createdID string) mcpMutationSummary 
 	out := mcpMutationSummary{
 		DocID:     t.id,
 		DocType:   string(t.kind),
-		Title:     t.title(),
+		Title:     t.displayTitle(),
 		Units:     t.units(),
 		Revision:  t.rev,
 		CreatedID: createdID,
@@ -695,7 +695,7 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 		"activeDocId":     t.id,
 		"localSolidWorks": exchange.CanReadSolidWorksLocally(),
 		"docType":         string(t.kind),
-		"title":           t.title(),
+		"title":           t.displayTitle(),
 		"units":           t.units(),
 		"revision":        t.rev,
 		"dirty":           t.dirty,
@@ -718,7 +718,7 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 		"newSheetProjection": a.svc.ws.projectionMethod(),
 		"docId":              t.id,
 		"docType":            string(t.kind),
-		"title":              t.title(),
+		"title":              t.displayTitle(),
 		"path":               t.path,
 		"units":              t.units(),
 		"revision":           t.rev,

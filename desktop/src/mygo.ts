@@ -4092,6 +4092,8 @@ export const Solid = {
   openStepAssemblyPath: bind<[string], Snapshot>("Solid.OpenStepAssemblyPath", (path: string) => [path]),
   /** ParseBendTable returns a draft after checking the entire CSV against its geometry. */
   parseBendTable: bind<[SheetSpec, string], BendRule[]>("Solid.ParseBendTable", (spec: SheetSpec, data: string) => [spec, data]),
+  /** PickDocumentPath lets the workspace show progress after the native picker closes. */
+  pickDocumentPath: bind<[], string>("Solid.PickDocumentPath", () => []),
   /** PowerTrim trims crossed sketch entities along the pointer trail. */
   powerTrim: bind<[Vec2[]], Snapshot>("Solid.PowerTrim", (trail: Vec2[]) => [trail]),
   previewDatum: bind<[DatumInput, string, number], DatumView>("Solid.PreviewDatum", (in_: DatumInput, docID: string, revision: number) => [in_, docID, revision]),
@@ -4331,4 +4333,6 @@ export const events = {
   command: event<string>("command"),
   /** Changed is sent after any document change, so every window can refresh. */
   documentChanged: event<number>("document:changed"),
+  /** Finder opens bypass the document picker in the webview. */
+  documentOpening: event<boolean>("document:opening"),
 } as const;

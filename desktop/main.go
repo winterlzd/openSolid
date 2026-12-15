@@ -119,16 +119,18 @@ func main() {
 			if !svc.confirmDiscardWithParent(w) {
 				return
 			}
-			snap, err := svc.OpenPath(path)
+			if w != nil {
+				_ = Opening.Emit(w, true)
+				defer Opening.Emit(w, false)
+			}
+			_, err := svc.OpenPath(path)
 			if err != nil {
 				_, _ = mygo.Dialog.Message(mygo.MessageOptions{Parent: w, Type: mygo.MessageWarning, Title: "打开零件", Message: "无法打开所选文档", Detail: err.Error(), Buttons: []string{"好"}})
 				return
 			}
 			if w == nil {
 				openWindow(svc, "")
-				return
 			}
-			syncUI(snap, true)
 		}()
 	})
 
@@ -368,7 +370,7 @@ func activeWindow() *mygo.Window {
 func windowTitle(snap Snapshot) string {
 	name := snap.Title
 	if name == "" {
-		name = "零件1"
+		name = "*零件"
 	}
 	return "openSolid — " + name
 }

@@ -26,6 +26,9 @@ var Command = mygo.NewEvent[string]("command")
 // Changed is sent after any document change, so every window can refresh.
 var Changed = mygo.NewEvent[int]("document:changed")
 
+// Finder opens bypass the document picker in the webview.
+var Opening = mygo.NewEvent[bool]("document:opening")
+
 // EntityInput describes a sketch entity the page asks the kernel to create.
 type EntityInput struct {
 	From       *cad.PointRef `json:"from,omitempty"`
@@ -673,8 +676,20 @@ func (s *Solid) New() Snapshot {
 
 // Open loads a document or imports a CAD model into a new part.
 func (s *Solid) Open() (Snapshot, error) {
+	path, err := s.PickDocumentPath()
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if path == "" {
+		return s.State(), nil
+	}
+	return s.OpenPath(path)
+}
+
+// PickDocumentPath lets the workspace show progress after the native picker closes.
+func (s *Solid) PickDocumentPath() (string, error) {
 	if !s.gui {
-		return s.State(), fmt.Errorf("无头模式请使用 OpenPath")
+		return "", fmt.Errorf("无头模式请使用 OpenPath")
 	}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent: mygo.FocusedWindow(),
@@ -690,13 +705,10 @@ func (s *Solid) Open() (Snapshot, error) {
 			{Name: "openSolid 工程图", Extensions: []string{"osdrw"}},
 		},
 	})
-	if err != nil {
-		return Snapshot{}, err
+	if err != nil || len(paths) == 0 {
+		return "", err
 	}
-	if len(paths) == 0 {
-		return s.State(), nil
-	}
-	return s.OpenPath(paths[0])
+	return paths[0], nil
 }
 
 // OpenPath loads a saved document or imports geometry by file extension.
@@ -721,6 +733,13 @@ func (s *Solid) Save() (string, error) {
 	return path, s.SavePath(path)
 }
 
+func (t *docTab) saveSuggestion() string {
+	if t.unnamedPart() {
+		return ""
+	}
+	return t.title()
+}
+
 // SaveAs asks for a path and writes the active document there (.osd, .osa, or .osdrw).
 func (s *Solid) SaveAs() (string, error) {
 	if !s.gui {
@@ -728,7 +747,7 @@ func (s *Solid) SaveAs() (string, error) {
 	}
 	s.mu.Lock()
 	t := s.ws.activeTab()
-	title := t.title()
+	title := t.saveSuggestion()
 	kind := t.kind
 	s.mu.Unlock()
 
@@ -742,10 +761,13 @@ func (s *Solid) SaveAs() (string, error) {
 		ext = "osdrw"
 		filterName = "openSolid 工程图"
 	}
+	if title != "" {
+		title += "." + ext
+	}
 	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 		Parent:      mygo.FocusedWindow(),
 		Title:       "另存为",
-		DefaultPath: title + "." + ext,
+		DefaultPath: title,
 		Filters:     []mygo.FileFilter{{Name: filterName, Extensions: []string{ext}}},
 	})
 	if err != nil {
@@ -767,6 +789,13 @@ func (s *Solid) SavePath(path string) error {
 	}
 	s.mu.Lock()
 	t := s.ws.activeTab()
+	if t.kind == DocKindPart && t.path == "" {
+		name := strings.TrimSpace(titleFromPath(path))
+		if name == "" || name == "*"+cad.DefaultPartTitle {
+			s.mu.Unlock()
+			return fmt.Errorf("请先输入零件名称")
+		}
+	}
 	if other := s.ws.findTabByPath(path); other != nil && other != t {
 		s.mu.Unlock()
 		return fmt.Errorf("目标文件已在其他标签中打开")
@@ -3257,6 +3286,11 @@ func (s *Solid) RenameItem(kind, id, name string) (Snapshot, error) {
 		t.pushUndo("重命名图纸")
 		sh.Name = trimmed
 	case "part":
+		if trimmed == "*"+cad.DefaultPartTitle {
+			snap := s.snapshot(true)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("请输入零件名称")
+		}
 		t.pushUndo("重命名文档")
 		t.setTitle(trimmed)
 	case "sketch":
@@ -3965,7 +3999,7 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		BodyRev:         t.bodyRev,
 		SketchRev:       t.sketchRev,
 		BodiesOmitted:   omitBodies,
-		Title:           t.partDoc.Title,
+		Title:           t.displayTitle(),
 		Path:            t.path,
 		Units:           t.partDoc.Units,
 		Dirty:           t.dirty,

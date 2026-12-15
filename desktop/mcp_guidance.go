@@ -407,7 +407,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"build_part": {
 		Tool: "build_part", Kind: "build_part", Summary: "Stage a part or trial against an isolated copy of the active part.",
 		Required: []string{"ops:[{type,params},...]"},
-		Optional: map[string]any{"newPart": "bool", "requireExact": "bool, require an OCCT B-Rep before commit and for later edits", "strict": "bool, reject empty cuts, detached merges and new open or non-manifold mesh edges", "dryRun": "bool, do not commit", "inspect": "only with dryRun, {what:views|section_view|holes|surfaces,...}", "docId": "string", "ifRevision": "integer", "rollbackOnError": "default true"},
+		Optional: map[string]any{"newPart": "bool", "title": "part name, omit for *零件 on a new part. Save using workspace save with a named path", "requireExact": "bool, require an OCCT B-Rep before commit and for later edits", "strict": "bool, reject empty cuts, detached merges and new open or non-manifold mesh edges", "dryRun": "bool, do not commit", "inspect": "only with dryRun, {what:views|section_view|holes|surfaces,...}", "docId": "string", "ifRevision": "integer", "rollbackOnError": "default true"},
 		Notes:    "Use $op1, $op2 for prior operation IDs in surfaceIds, sourceFeature, sketchId, profileSketchIds or manage_feature.featureId. Count from 1 including skipped slots. Dry run returns predicted summary and geometry checks. To commit a good trial repeat ops with commitGuard.docId and commitGuard.ifRevision at top level, omit dryRun and inspect. Never reference preview IDs.",
 		Example:  `{"dryRun":true,"newPart":true,"strict":true,"ops":[{"type":"primitive","params":{"kind":"box","width":40,"height":30,"depth":8}}],"inspect":{"what":"section_view","view":"front","mapWidth":0}}`,
 	},

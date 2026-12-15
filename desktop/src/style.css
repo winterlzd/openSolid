@@ -3322,8 +3322,8 @@ dialog.component-properties { width: min(420px, 95vw); }
   align-items: center;
   justify-content: space-between;
   padding: 10px 16px 12px;
-  border-top: 1px solid #dfe5ed;
-  background: #eef2f6;
+  border-top: 1px solid var(--panel-line);
+  background: var(--win-surface-2, #eef2f6);
 }
 .settings-btn-primary,
 .settings-btn-secondary {
@@ -3335,12 +3335,12 @@ dialog.component-properties { width: min(420px, 95vw); }
   cursor: pointer;
 }
 .settings-btn-secondary {
-  background: #fff;
+  background: var(--mac-btn-bg, var(--win-btn-bg, #fff));
   color: var(--ink);
-  border: 1px solid #c2cbd6;
+  border: 1px solid var(--mac-input-border, var(--win-btn-border, #c2cbd6));
 }
 .settings-btn-secondary:hover {
-  background: #f5f7fa;
+  background: var(--mac-btn-hover, var(--win-btn-hover, #f5f7fa));
 }
 .settings-btn-primary {
   background: var(--accent);
@@ -3421,3 +3421,40 @@ dialog.reference-repair {
 .repair-content output, .repair-problem, .repair-changes { white-space: pre-line; overflow-wrap: anywhere; line-height: 1.65; }
 .repair-changes { color: #265d99; margin: 10px 0; }
 .reference-repair button:disabled { opacity: .5; cursor: default; }
+
+#document-opening:not([hidden]) {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: grid;
+  place-items: center;
+  background: rgb(12 20 32 / 14%);
+  cursor: progress;
+  animation: opening-in 140ms ease-out;
+}
+#document-opening span {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 18px;
+  border-radius: 8px;
+  background: var(--mac-surface, var(--win-surface, var(--panel)));
+  color: var(--ink);
+  border: 1px solid var(--panel-line);
+  box-shadow: 0 4px 22px #0003;
+  font-size: 13px;
+}
+#document-opening span::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--panel-line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: opening-spin .75s linear infinite;
+}
+@keyframes opening-in { from { opacity: 0; } }
+@keyframes opening-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  #document-opening:not([hidden]), #document-opening span::before { animation: none; }
+}

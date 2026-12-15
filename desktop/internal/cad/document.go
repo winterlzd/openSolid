@@ -238,11 +238,13 @@ type Document struct {
 	Created       time.Time         `json:"created"`
 }
 
+const DefaultPartTitle = "零件"
+
 // NewDocument returns an empty part with a name.
 func NewDocument() *Document {
 	return &Document{
 		Version: DocumentVersion,
-		Title:   "零件1",
+		Title:   DefaultPartTitle,
 		Units:   "mm",
 		Created: time.Now().UTC(),
 		NextID:  1,

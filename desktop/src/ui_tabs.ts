@@ -81,7 +81,7 @@ export function renderDocTabs(root: HTMLElement, tabs: DocTabSummary[], handlers
 
     tabEl.append(ico, title);
 
-    if (t.dirty) {
+    if (t.dirty && t.title !== "*零件") {
       const dirty = document.createElement("span");
       dirty.className = "doc-tab-dirty";
       dirty.textContent = "*";
