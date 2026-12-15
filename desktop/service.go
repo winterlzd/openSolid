@@ -139,6 +139,12 @@ type FeatureInput struct {
 	PathSketchID     string               `json:"pathSketchId"`
 	SecondSketchID   string               `json:"secondSketchId"`
 	Ruled            bool                 `json:"ruled,omitempty"`
+	SurfaceIDs       []string             `json:"surfaceIds,omitempty"`
+	Continuity       string               `json:"continuity,omitempty"`
+	RadiusStations   []float64            `json:"radiusStations,omitempty"`
+	FaceThickness    map[string]float64   `json:"faceThickness,omitempty"`
+	EndScale         float64              `json:"endScale,omitempty"`
+	LoftContinuity   string               `json:"loftContinuity,omitempty"`
 	ProfileSketchIDs []string             `json:"profileSketchIds,omitempty"`
 	GuideSketchIDs   []string             `json:"guideSketchIds,omitempty"`
 	TwistDeg         float64              `json:"twistDeg,omitempty"`
@@ -2789,7 +2795,7 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 	}
 	var bodies []BodyView
 	switch f.Kind {
-	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim:
+	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim, cad.FeatSurfaceBoundary, cad.FeatSurfaceBlend, cad.FeatSurfaceFill, cad.FeatSurfaceKnit:
 		if info := res.Surface(f.ID); info != nil {
 			view := surfaceView(nil, res, *info)
 			view.Hidden = false
@@ -2898,6 +2904,12 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		PathSketchID:     in.PathSketchID,
 		SecondSketchID:   in.SecondSketchID,
 		Ruled:            in.Ruled,
+		SurfaceIDs:       slices.Clone(in.SurfaceIDs),
+		Continuity:       in.Continuity,
+		RadiusStations:   slices.Clone(in.RadiusStations),
+		FaceThickness:    maps.Clone(in.FaceThickness),
+		EndScale:         in.EndScale,
+		LoftContinuity:   in.LoftContinuity,
 		ProfileSketchIDs: append([]string{}, in.ProfileSketchIDs...),
 		GuideSketchIDs:   append([]string{}, in.GuideSketchIDs...),
 		TwistDeg:         in.TwistDeg,
@@ -2937,7 +2949,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		f.Op = "boss"
 	}
 	switch f.Kind {
-	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim, cad.FeatThicken:
+	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim, cad.FeatSurfaceBoundary, cad.FeatSurfaceBlend, cad.FeatSurfaceFill, cad.FeatSurfaceKnit, cad.FeatThicken:
 		if err := surfaceInput(t, f, in); err != nil {
 			return nil, err
 		}
@@ -3043,7 +3055,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 				return nil, fmt.Errorf("请先在视图中选择要圆角的边线")
 			}
 			if f.FilletType == "variable" {
-				if f.RadiusStart <= 0 && f.RadiusEnd <= 0 {
+				if len(f.RadiusStations) == 0 && f.RadiusStart <= 0 && f.RadiusEnd <= 0 {
 					return nil, fmt.Errorf("变量圆角起始或结束半径必须大于 0")
 				}
 			} else if in.Radius <= 0 {
@@ -3828,6 +3840,14 @@ func (s *Solid) featureName(t *docTab, f *cad.Feature) string {
 		base = "拉伸曲面"
 	case cad.FeatSurfaceLoft:
 		base = "放样曲面"
+	case cad.FeatSurfaceFill:
+		base = "填充曲面"
+	case cad.FeatSurfaceBoundary:
+		base = "边界曲面"
+	case cad.FeatSurfaceBlend:
+		base = "混接曲面"
+	case cad.FeatSurfaceKnit:
+		base = "缝合曲面"
 	case cad.FeatSurfaceTrim:
 		base = "剪裁曲面"
 	case cad.FeatThicken:
@@ -4114,7 +4134,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		}
 	}
 	endCond := f.EndCondition
-	if endCond == "" && f.Kind != cad.FeatSurfaceTrim && f.Kind != cad.FeatSurfaceLoft && f.Kind != cad.FeatThicken && f.Kind != cad.FeatPipe && !f.Ruled {
+	if endCond == "" && (!f.Kind.IsSurface() || f.Kind == cad.FeatSurfaceExtrude) && f.Kind != cad.FeatThicken && f.Kind != cad.FeatPipe && !f.Ruled {
 		endCond = "blind"
 		if f.Through {
 			endCond = "through"
@@ -4175,6 +4195,12 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		PathSketchID:     f.PathSketchID,
 		SecondSketchID:   f.SecondSketchID,
 		Ruled:            f.Ruled,
+		SurfaceIDs:       slices.Clone(f.SurfaceIDs),
+		Continuity:       f.Continuity,
+		RadiusStations:   slices.Clone(f.RadiusStations),
+		FaceThickness:    maps.Clone(f.FaceThickness),
+		EndScale:         f.EndScale,
+		LoftContinuity:   f.LoftContinuity,
 		ProfileSketchIDs: append([]string{}, f.ProfileSketchIDs...),
 		GuideSketchIDs:   append([]string{}, f.GuideSketchIDs...),
 		TwistDeg:         f.TwistDeg,

@@ -50,11 +50,17 @@ func surfaceInput(t *docTab, f *cad.Feature, in FeatureInput) error {
 		return fmt.Errorf("曲面是开放片体，不能作为凸台或切除")
 	}
 	f.Op = "surface"
-	if f.Kind == cad.FeatSurfaceLoft {
+	if f.Kind == cad.FeatSurfaceBlend && f.Continuity == "" {
+		f.Continuity = "G2"
+	}
+	if f.Kind == cad.FeatSurfaceLoft || f.Kind == cad.FeatSurfaceBoundary || f.Kind == cad.FeatSurfaceBlend {
 		if len(f.ProfileSketchIDs) == 0 {
 			f.ProfileSketchIDs = []string{f.SketchID, f.SecondSketchID}
 		}
 		if len(f.ProfileSketchIDs) >= 2 {
+			if f.Kind != cad.FeatSurfaceLoft && (f.SketchID != "" && f.SketchID != f.ProfileSketchIDs[0] || f.SecondSketchID != "" && f.SecondSketchID != f.ProfileSketchIDs[1]) {
+				return fmt.Errorf("截面顺序与草图引用不一致")
+			}
 			f.SketchID, f.SecondSketchID = f.ProfileSketchIDs[0], f.ProfileSketchIDs[1]
 		}
 	}

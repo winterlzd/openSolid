@@ -8,13 +8,21 @@ import (
 // Open sheets share the ordered feature history and sketch references with
 // solids. They never enter Bodies, booleans, mass properties or solid exports.
 const (
-	FeatSurfaceExtrude FeatureKind = "surfaceExtrude"
-	FeatSurfaceLoft    FeatureKind = "surfaceLoft"
-	FeatSurfaceTrim    FeatureKind = "surfaceTrim"
+	FeatSurfaceExtrude  FeatureKind = "surfaceExtrude"
+	FeatSurfaceLoft     FeatureKind = "surfaceLoft"
+	FeatSurfaceTrim     FeatureKind = "surfaceTrim"
+	FeatSurfaceBoundary FeatureKind = "surfaceBoundary"
+	FeatSurfaceFill     FeatureKind = "surfaceFill"
+	FeatSurfaceKnit     FeatureKind = "surfaceKnit"
+	FeatSurfaceBlend    FeatureKind = "surfaceBlend"
 )
 
+func (k FeatureKind) advancedSurface() bool {
+	return k == FeatSurfaceBoundary || k == FeatSurfaceBlend || k == FeatSurfaceFill || k == FeatSurfaceKnit
+}
+
 func (k FeatureKind) IsSurface() bool {
-	return k == FeatSurfaceExtrude || k == FeatSurfaceLoft || k == FeatSurfaceTrim
+	return k == FeatSurfaceExtrude || k == FeatSurfaceLoft || k == FeatSurfaceTrim || k.advancedSurface()
 }
 
 // Mesh data lives once in Effects[ID]. A trim consumes its input without
@@ -73,6 +81,11 @@ func (b *BuildResult) registerSurface(f *Feature, s SurfaceBody) {
 			source.ConsumedBy = f.ID
 		}
 	}
+	if f.Kind == FeatSurfaceKnit {
+		for _, id := range f.SurfaceIDs {
+			b.Surface(id).ConsumedBy = f.ID
+		}
+	}
 	b.Surfaces = append(b.Surfaces, s)
 }
 
@@ -90,6 +103,12 @@ func (b *BuildResult) SurfaceDisplay(id string) *Tessellation {
 }
 
 func (f *Feature) validateFeatureOptions() error {
+	if err := f.validateAdvancedSolidOptions(); err != nil {
+		return err
+	}
+	if f.Kind != FeatSurfaceKnit && len(f.SurfaceIDs) != 0 || f.Kind != FeatSurfaceBlend && f.Continuity != "" {
+		return fmt.Errorf("源曲面列表仅适用于缝合，连续性仅适用于混接曲面")
+	}
 	if len(f.ContourIDs) > 0 && (f.Kind != FeatExtrude || f.Thin) {
 		return fmt.Errorf("封闭区域选择仅适用于非薄壁拉伸或切除")
 	}
@@ -119,6 +138,9 @@ func (f *Feature) validateFeatureOptions() error {
 	}
 	if f.Kind != FeatSurfaceExtrude && (f.Depth != 0 || f.Both || f.Midplane || f.Depth2 != 0 || f.EndCondition != "") {
 		return fmt.Errorf("仅拉伸曲面支持指定深度")
+	}
+	if f.Kind.advancedSurface() {
+		return f.validateAdvancedSurface()
 	}
 	if f.Kind != FeatSurfaceLoft && (len(f.ProfileSketchIDs) != 0 || f.SecondSketchID != "") {
 		return fmt.Errorf("只有放样曲面可以使用多截面")
@@ -170,7 +192,10 @@ func (d *Document) evaluateSurface(f *Feature, res *BuildResult) (*Mesh, Surface
 	}
 	var mesh *Mesh
 	var err error
-	if f.Kind == FeatSurfaceTrim {
+	if f.Kind.advancedSurface() {
+		info.ApproxInput = true
+		mesh, err = d.advancedSurfaceMesh(f, res)
+	} else if f.Kind == FeatSurfaceTrim {
 		src := res.Surface(f.SourceFeature)
 		if src == nil || src.ConsumedBy != "" {
 			return nil, info, fmt.Errorf("源曲面 %q 已失效、被消耗或位于剪裁之后", f.SourceFeature)

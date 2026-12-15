@@ -205,6 +205,10 @@ const ICON_SVG: Record<string, string> = {
   loftCut: `<path d="M4 17L13 21L21 17L18 5L10 3L6 5Z" fill="#d8dfe1" stroke="#445663" stroke-width="1.2"/><path d="M6 5L13 8L18 5M13 8V21" stroke="#526571" fill="none"/><path d="M5 6L10 3L18 5L13 8Z" fill="#876458"/><path d="M3 14H20" stroke="#bc531f" stroke-width="2" stroke-dasharray="3 2"/>`,
   surfaceLoft: `<path d="M3 17Q12 25 21 17L17 5Q12 9 7 5Z" fill="#a4dbe1" stroke="#2e5866" stroke-width="1.3"/><path d="M3 17Q12 12 21 17M7 5Q12 1 17 5" fill="none" stroke="#305461" stroke-dasharray="2,1"/><path d="M3 17Q12 25 21 17M7 5Q12 9 17 5" stroke="#a26112" fill="none" stroke-width="1.6"/>`,
   thicken: `<path d="M3 11L13 6L21 10V14L11 19L3 15Z" fill="#76afb6" stroke="#284658"/><path d="M3 11L11 15L21 10M11 15V19" fill="none" stroke="#30576a"/><path d="M6 2V9M4 5L6 2L8 5M18 14V21M16 18L18 21L20 18" fill="none" stroke="#bd741c" stroke-width="1.65"/>`,
+  surfaceBoundary: `<path d="M3 18Q6 10 4 5Q13 8 21 3Q17 11 20 19Q11 15 3 18Z" fill="#a4dbe1" stroke="#315560" stroke-width="1.5"/><path d="M11 6Q14 10 11 17M4 12Q13 9 19 12" stroke="#315560" stroke-width="1" fill="none"/><path d="M3 18Q6 10 4 5Q13 8 21 3" stroke="#ae6217" stroke-width="2" fill="none"/>`,
+  surfaceFill: `<path d="M3 13Q6 2 13 4L21 9Q18 21 12 20L3 17Z" fill="#a4dbe1" stroke="#315560" stroke-width="1.4"/><path d="M4 13L12 5M5 17L16 6M10 19L20 9M14 19L19 14" fill="none" stroke="#2c7785" stroke-width="1"/><path d="M3 13Q6 2 13 4L21 9" fill="none" stroke="#ae6217" stroke-width="2"/>`,
+  surfaceBlend: `<path d="M2 16H6C13 16 10 6 18 6H22V12H18C11 12 14 22 6 22H2Z" fill="#a4dbe1" stroke="#315560" stroke-width="1.4"/><path d="M6 16V22M18 6V12" fill="none" stroke="#ae6217" stroke-width="2"/><path d="M2 10H10M14 2H22" stroke="#315560" stroke-dasharray="2 1" fill="none"/>`,
+  surfaceKnit: `<path d="M2 7L12 4L22 8V20L12 16L2 19Z" fill="#a4dbe1" stroke="#315560" stroke-width="1.3"/><path d="M12 4V16" stroke="#315560"/><path d="M9 7H15M9 10H15M9 13H15" stroke="#ae6217" stroke-width="1.7" fill="none"/>`,
   surfaceTrim: `<path d="M2 9L15 4L22 14L9 19Z" fill="#a4dbe1" stroke="#315560"/><path d="M3 9L12 6L9 18Z" fill="#efe4cd"/><path d="M14 2L7 22" stroke="#ae6217" stroke-width="2"/><path d="M3 6l5 6m-5 0 5-6" stroke="#a64027" stroke-width="1.4"/>`,
   sheetBase: `<path d="M2 7l7-4 6 3-7 4zM8 10l7-4v7l-7 4zM8 17l7-4 7 3-7 4z" fill="#c0d4e7" stroke="#425c75" stroke-linejoin="round"/><path d="M2 7l6 3v7l7 3" fill="none" stroke="#b06518" stroke-width="2.1" stroke-linejoin="round"/>`,
   flat: `<path d="M2 6h20v12H2z" stroke="#405970" stroke-width="1.2" fill="#d3dfe9"/><path d="M8 4v16" stroke="#1b6eb2" stroke-width="1.7" stroke-dasharray="3 1.5"/><path d="M16 4v16" stroke="#bf6730" stroke-width="1.7" stroke-dasharray="3 1.5"/>`,
@@ -735,6 +739,16 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       items: [
         { id: "surface:extrude", label: "拉伸曲面", icon: "surfaceExtrude", keywords: "surface extrude 开口 曲线" },
         { id: "surface:loft", label: "放样曲面", icon: "surfaceLoft", keywords: "surface loft 直纹 截面" },
+        { id: "surface:boundary", label: "边界曲面", icon: "surfaceBoundary", keywords: "surface boundary Coons 四边" },
+        { id: "surface:fill", label: "填充曲面", icon: "surfaceFill", keywords: "surface fill 闭合 平面" },
+        { id: "surface:blend", label: "混接曲面", icon: "surfaceBlend", keywords: "surface blend 曲率 连续 G0 G1 G2" },
+      ],
+    },
+    {
+      id: "sfg-edit",
+      label: "曲面处理",
+      items: [
+        { id: "surface:knit", label: "缝合曲面", icon: "surfaceKnit", keywords: "surface knit sew stitch 合并" },
         { id: "surface:trim", label: "剪裁曲面", icon: "surfaceTrim", keywords: "surface trim 分割 平面" },
         { id: "surface:thicken", label: "加厚", icon: "thicken", keywords: "thicken 曲面 实体 壁厚" },
       ],
@@ -2066,7 +2080,7 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
       const id = sheet.featureId!;
       const key = "surface:" + id;
       addTreeNode(root, {
-        depth:2, iconName:"surfaceExtrude", label:sheet.name ?? id, key,
+        depth:2, iconName:snap.features.find(f=>f.id===id)?.kind ?? "surfaceExtrude", label:sheet.name ?? id, key,
         badge: sheet.hidden ? "隐藏" : "", badgeClass: "hidden-flag",
         selected:isSel(key,id), dpOpen, expanded,
         tooltip: `面积约 ${sheet.area.toFixed(3)} mm² · ${sheet.surface?.boundaryLoops} 个边界环`,
@@ -3600,6 +3614,8 @@ export interface FeatureDraft extends PartAdvDraftFields { // port-part-adv
   sheet?: SheetSpec;
   sheetInvalid?: boolean;
   surfaceInvalid?: boolean;
+  surfaceIds?: string[];
+  continuity?: string;
   trimPlane?: string;
   trimOffset?: number;
   kind: string;
@@ -3749,7 +3765,8 @@ export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snap
   base.sketchId = unused[0]?.id ?? snap.sketches[0]?.id ?? "";
   base.sourceFeature = snap.features[0]?.id ?? "";
   if (normalizedKind === "sweep") {
-    base.pathSketchId = (snap.sketches3d ?? [])[0]?.id ?? unused[1]?.id ?? snap.sketches.find((s) => s.id !== base.sketchId)?.id ?? ""; // port-sketch3d
+    base.pathSketchId = (snap.sketches3d ?? [])[0]?.id ?? unused[1]?.id ?? snap.sketches.find((s) => s.id !== base.sketchId)?.id ?? "";
+    if (!base.pathSketchId) base.pathCurveId = snap.curves3d?.[0]?.id;
   }
   if (normalizedKind === "loft") {
     base.secondSketchId = unused[1]?.id ?? snap.sketches.find((s) => s.id !== base.sketchId)?.id ?? "";
@@ -3849,6 +3866,10 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     surfaceExtrude: "拉伸曲面",
     surfaceLoft: "放样曲面",
     surfaceTrim: "剪裁曲面",
+    surfaceBoundary: "边界曲面",
+    surfaceFill: "填充曲面",
+    surfaceBlend: "混接曲面",
+    surfaceKnit: "缝合曲面",
     thicken: "加厚",
     scale: "缩放",
   } as Record<string, string>)[draft.kind] ?? draft.kind;
@@ -3928,7 +3949,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   }
 
   // port-part-adv: delegate advanced & extended feature fields to exclusive ui_part_adv module
-  const renderedAdv = renderPartAdvFeatureFields(body, snap, draft, (patch) => handlers.update(patch), u);
+  const renderedAdv = renderPartAdvFeatureFields(body, snap, draft, (patch,keepForm) => handlers.update(patch,keepForm), u, units);
   if (renderedAdv) {
     // Wire selbox focus switching below
   } else if (draft.kind === "extrude") {
@@ -4101,8 +4122,10 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       handlers.update({ edges: [] });
     });
   } else if (draft.kind === "shell") {
+    const walls = {...draft.faceThickness};
+    const overrides = Object.entries(walls);
     const grp = makeGroupBox("f-shell", "抽壳参数", `
-      <div class="pm-row"><label>厚度</label><input type="number" id="f-thick" value="${toUserUnit(draft.thickness, units)}" step="0.5" min="0.01"/><span class="unit">${u}</span></div>
+      <div class="pm-row"><label>默认壁厚</label><input type="number" id="f-thick" value="${toUserUnit(draft.thickness, units)}" step="any" min="0"/><span class="unit">${u}</span></div>
       <label class="pm-check"><input type="checkbox" id="f-shell-out" ${draft.shellOutward ? "checked" : ""}/>向外抽壳</label>
       <div class="pm-selbox ${activeSlot === "faces" ? "active" : ""} ${draft.faces.length ? "populated" : ""}" data-slot="faces">
         <div class="pm-selbox-hd"><span>要移除的面 (${draft.faces.length})</span><button type="button" class="pm-selbox-clear" id="f-clear-faces">清除</button></div>
@@ -4110,6 +4133,32 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       </div>
     `);
     body.appendChild(grp);
+    const perFace = makeGroupBox("f-shell-walls", "多厚度设置", `
+      <div class="pm-selbox ${activeSlot === "walls" ? "active" : ""} ${overrides.length ? "populated" : ""}" data-slot="walls">
+        <div class="pm-selbox-hd"><span>指定壁厚的保留面 (${overrides.length})</span></div>
+        <div class="pm-note">点击此处后在视口逐个选取保留面。未指定的面使用默认壁厚。</div>
+      </div>
+      ${overrides.map(([id,value],i) => `<div class="pm-row">
+        <label for="wall-${i}" title="${escapeHTML(id)}">保留面 ${i+1}</label>
+        <input type="number" required min="0" step="any" id="wall-${i}" data-wall="${i}" value="${Number((value/fromUserUnit(1,units)).toPrecision(12))}" />
+        <span class="unit">${u}</span>
+        <button type="button" class="pm-selbox-clear" data-unset="${i}" title="恢复默认壁厚" aria-label="保留面 ${i+1} 恢复默认壁厚">×</button>
+      </div>`).join("")}
+      ${overrides.length ? '<div class="pm-note">多厚度抽壳使用网格，无法导出精确 STEP 或 IGES。</div>' : ""}
+    `);
+    body.appendChild(perFace);
+    perFace.querySelectorAll<HTMLInputElement>("[data-wall]").forEach((field,i) => {
+      field.addEventListener("input", () => {
+        walls[overrides[i]![0]] = field.valueAsNumber > 0 ? fromUserUnit(field.valueAsNumber,units) : -1;
+        handlers.update({faceThickness:{...walls}},true);
+      });
+    });
+    perFace.querySelectorAll("[data-unset]").forEach((button,i) => {
+      button.addEventListener("click", () => {
+        delete walls[overrides[i]![0]];
+        handlers.update({faceThickness:{...walls}});
+      });
+    });
     grp.querySelector("#f-clear-faces")?.addEventListener("click", (e) => {
       e.stopPropagation();
       handlers.update({ faces: [] });

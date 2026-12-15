@@ -1,0 +1,241 @@
+package cad
+
+import (
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+)
+
+func (f *Feature) thicknessFaceIDs() []string {
+	if len(f.FaceThickness) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(f.FaceThickness))
+}
+
+func (f *Feature) validateAdvancedSolidOptions() error {
+	if len(f.FaceThickness) != 0 {
+		if f.Kind != FeatShell || len(f.FaceThickness) > 2048 {
+			return fmt.Errorf("自定义面壁厚仅适用于抽壳，最多 2048 个面")
+		}
+		for _, id := range f.thicknessFaceIDs() {
+			if t := f.FaceThickness[id]; id == "" || !isFinite(t) || t <= 0 {
+				return fmt.Errorf("请指定保留面标识和大于 0 的自定义壁厚")
+			}
+		}
+	}
+	if n := len(f.RadiusStations); n != 0 {
+		if f.Kind != FeatFillet || f.FilletType != "variable" || n < 2 || n > 16 {
+			return fmt.Errorf("多点半径仅适用于变量圆角，需指定 2 至 16 个半径（含两端）")
+		}
+		for i, r := range f.RadiusStations {
+			if !isFinite(r) || r <= 0 {
+				return fmt.Errorf("变量圆角第 %d 个半径必须大于 0", i+1)
+			}
+		}
+	}
+	if f.EndScale != 0 && f.Kind != FeatSweep {
+		return fmt.Errorf("末端比例仅适用于轮廓扫描")
+	}
+	if f.LoftContinuity != "" && (f.Kind != FeatLoft || f.Ruled || len(f.GuideSketchIDs) != 0 ||
+		(f.LoftContinuity != "normal" && f.LoftContinuity != "curvature")) {
+		return fmt.Errorf("端部条件仅支持无引导线平滑放样的法向或零曲率模式")
+	}
+	return nil
+}
+
+// Resolve overrides against the same prefix as the removed faces. Never
+// silently use the default thickness when an ID has been lost or split.
+func (f *Feature) shellOverrides(bodies []*Mesh, selected [][]FaceRef) ([]map[TopoID]float64, error) {
+	overrides := make([]map[TopoID]float64, len(bodies))
+	if len(f.FaceThickness) == 0 {
+		return overrides, nil
+	}
+	set := sourceTopology(bodies)
+	for _, id := range f.thicknessFaceIDs() {
+		fg, i, err := set.face(TopoID(id))
+		if err != nil {
+			return nil, fmt.Errorf("自定义壁厚：%w", err)
+		}
+		if len(f.Faces) != 0 && len(selected[i]) == 0 {
+			return nil, fmt.Errorf("面 %s 所属实体未参与抽壳", id)
+		}
+		if overrides[i] == nil {
+			overrides[i] = make(map[TopoID]float64)
+		}
+		overrides[i][fg.ID] = f.FaceThickness[id]
+	}
+	return overrides, nil
+}
+
+// Use a cubic Hermite interpolant with harmonic-mean slopes. On each
+// interval the radius stays between its endpoint values; local extrema
+// have zero slope. Explicitly sample every control station and both caps.
+func stationRadii(stations []float64) []float64 {
+	slopes := make([]float64, len(stations))
+	last := len(stations) - 1
+	slopes[0] = stations[1] - stations[0]
+	slopes[last] = stations[last] - stations[last-1]
+	for i := 1; i < last; i++ {
+		a, b := stations[i]-stations[i-1], stations[i+1]-stations[i]
+		if a*b > 0 {
+			slopes[i] = 2 * a * b / (a + b)
+		}
+	}
+	const steps = 8
+	radii := make([]float64, 0, last*steps+1)
+	for i := 0; i < last; i++ {
+		for j := 0; j < steps; j++ {
+			t := float64(j) / steps
+			s := t * t * (3 - 2*t)
+			radii = append(radii, (1-s)*stations[i]+s*stations[i+1]+t*(1-t)*((1-t)*slopes[i]-t*slopes[i+1]))
+		}
+	}
+	return append(radii, stations[last])
+}
+
+// The selected logical edge runs Start to End. Structural edges may be
+// reversed to keep adjacent face normals in winding order.
+func applyStationFillet(f *Feature, res *BuildResult, hits []detailEdge, refs []EdgeRef) (*Mesh, error) {
+	picks := make([]detailPick, len(hits))
+	maxR := slices.Max(f.RadiusStations)
+	for i, h := range hits {
+		if h.curve != nil {
+			return nil, fmt.Errorf("多点变量圆角仅支持直边")
+		}
+		picks[i].d1 = maxR
+	}
+	if err := checkSetbacks(res.Bodies, hits, picks, true); err != nil {
+		return nil, err
+	}
+	bodies := slices.Clone(res.Bodies)
+	effect := &Mesh{}
+	for i, h := range hits {
+		radii := stationRadii(f.RadiusStations)
+		if refs[i].Dir().Dot(h.straight.Ref.Dir()) < 0 {
+			slices.Reverse(radii)
+		}
+		// Extend the cutter beyond the end planes at constant radius.
+		radii = append(append([]float64{radii[0]}, radii...), radii[len(radii)-1])
+		tool := variableFilletMesh(h.straight, radii, f.ID, true)
+		if !CheckGeometry([]*Mesh{tool}).Valid {
+			return nil, fmt.Errorf("第 %d 条边线无法生成变量圆角", i+1)
+		}
+		retagMeshFeature(tool, f.ID, fmt.Sprintf("e%d", i))
+		body := bodies[h.body]
+		var result *Mesh
+		if h.straight.Convex {
+			result = Subtract(body, tool)
+		} else {
+			result = Union(body, tool)
+		}
+		delta := body.Volume() - result.Volume()
+		if !h.straight.Convex {
+			delta = -delta
+		}
+		if check := CheckGeometry([]*Mesh{result}); !check.Valid || delta <= 1e-7 || delta > tool.Volume()+1e-6 {
+			return nil, fmt.Errorf("第 %d 条边线的变量圆角无效，请调整半径或选边", i+1)
+		}
+		bodies[h.body] = result
+		effect.Append(tool)
+	}
+	res.Bodies, f.Edges = bodies, refs
+	return effect, nil
+}
+
+// Sampling only the original path vertices turns a 360° twist along a
+// straight line into no twist at all. Keep each original vertex and limit
+// the twist between consecutive sections, including the closing interval.
+func sampledSweepPath(world []Vec3, closed bool, opts SweepOptions, regions []LoopSet) ([]Vec3, error) {
+	if len(world) < 2 {
+		return nil, fmt.Errorf("扫描路径太短")
+	}
+	if opts.EndScale != 0 && (!isFinite(opts.EndScale) || opts.EndScale < 0.01 || opts.EndScale > 100) {
+		return nil, fmt.Errorf("扫描末端比例需在 0.01 至 100 范围内")
+	}
+	if closed && opts.EndScale != 0 && opts.EndScale != 1 {
+		return nil, fmt.Errorf("变截面扫描需要开放路径")
+	}
+	twist := math.Abs(opts.TwistDeg)
+	if !isFinite(twist) || twist > 3600 {
+		return nil, fmt.Errorf("扫描扭转角需在 ±3600° 范围内")
+	}
+	if closed && math.Abs(math.Remainder(twist, 360)) > 1e-6 {
+		return nil, fmt.Errorf("闭合路径的扭转角必须为 360° 的整数倍")
+	}
+	if twist <= 1e-6 && opts.EndScale == 0 {
+		return world, nil
+	}
+	n := len(world) - 1
+	if closed {
+		n++
+	}
+	total := 0.
+	for i := 0; i < n; i++ {
+		d := world[i].Dist(world[(i+1)%len(world)])
+		if !isFinite(d) || d < 1e-7 {
+			return nil, fmt.Errorf("扫描路径含无效线段")
+		}
+		total += d
+	}
+	profileSize := 0
+	for _, region := range regions {
+		profileSize += len(region.Outer)
+		for _, hole := range region.Holes {
+			profileSize += len(hole)
+		}
+	}
+	const angleStep = 3.
+	if profileSize == 0 || len(world)+int(math.Ceil(twist/angleStep)) > 500000/profileSize {
+		return nil, fmt.Errorf("扫描网格过大，请简化轮廓或路径")
+	}
+	if twist <= angleStep {
+		return world, nil
+	}
+	out := make([]Vec3, 0, len(world)+int(math.Ceil(twist/angleStep)))
+	for i := 0; i < n; i++ {
+		a, b := world[i], world[(i+1)%len(world)]
+		steps := max(1, int(math.Ceil(twist/angleStep*a.Dist(b)/total)))
+		for j := 0; j < steps; j++ {
+			out = append(out, a.Add(b.Sub(a).Scale(float64(j)/float64(steps))))
+		}
+	}
+	if !closed {
+		out = append(out, world[n])
+	}
+	return out, nil
+}
+
+// Interpolate transverse offsets while advancing linearly along the section
+// normal. A cubic smoothstep gives zero transverse speed at both ends. Its
+// quintic counterpart also has zero acceleration, matching straight tangent
+// extensions with zero curvature. This is a sampled mesh, not an OCCT patch.
+func controlledLoftRings(a, b []Vec3, plane Plane, mode string) ([][]Vec3, error) {
+	lo, hi := make([]Vec2, len(a)), make([]Vec2, len(b))
+	for i := range a {
+		lo[i], hi[i] = plane.ToLocal(a[i]), plane.ToLocal(b[i])
+	}
+	// Smoothstep spans [0,1] monotonically, so the same strip guard
+	// detects intermediate transverse crossings for both modes.
+	if err := validateRuledStrip(lo, hi, true); err != nil {
+		return nil, fmt.Errorf("端部控制放样：%w", err)
+	}
+	const steps = 32
+	rings := make([][]Vec3, steps+1)
+	rings[0], rings[steps] = a, b
+	normal := plane.Normal()
+	axial := normal.Scale(b[0].Sub(a[0]).Dot(normal))
+	for j := 1; j < steps; j++ {
+		t := float64(j) / steps
+		s := t * t * (3 - 2*t)
+		if mode == "curvature" {
+			s = t * t * t * (10 + t*(-15+6*t))
+		}
+		rings[j] = make([]Vec3, len(a))
+		for i := range a {
+			rings[j][i] = a[i].Add(axial.Scale(t)).Add(b[i].Sub(a[i]).Sub(axial).Scale(s))
+		}
+	}
+	return rings, nil
+}

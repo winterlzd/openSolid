@@ -1,0 +1,182 @@
+// bun run build:web
+// OPEN_SOLID_E2E_PORT=0 go test -v -count=1 -run '^TestE2EServe$' .
+// node tests/advanced_interactions.mjs http://127.0.0.1:<printed port>
+import assert from "node:assert/strict";
+import { chromium } from "playwright-core";
+
+const url = process.argv[2];
+assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
+const browser = await chromium.launch({
+  executablePath:process.env.OPEN_SOLID_CHROME,
+  args:["--use-angle=swiftshader","--enable-unsafe-swiftshader"],
+});
+const page = await browser.newPage({viewport:{width:1140,height:760}});
+const errors = [];
+page.on("pageerror", e=>errors.push(e.message));
+page.setDefaultTimeout(18000);
+await page.addInitScript(()=>{
+  const events = {};
+  window.trigger = name => (events.command ?? []).forEach(fn=>fn(name));
+  window.mygo = {
+    platform:"darwin", locale:"zh-CN",
+    on(name, fn) { (events[name] ??= []).push(fn); return () => {}; },
+    call:(method,...args)=>window.mygo.callWith(method,args),
+    async callWith(method,args) {
+      const data = await (await fetch("/rpc/"+method,{method:"POST",body:JSON.stringify(args)})).json();
+      if (data.error) throw Error(data.error);
+      return data.result;
+    },
+  };
+});
+const rpc = async (method,...args) => {
+  const data = await (await fetch(url+"/rpc/Solid."+method,{method:"POST",body:JSON.stringify(args)})).json();
+  assert.ok(!data.error, data.error);
+  return data.result;
+};
+const reset = () => fetch(url+"/__e2e/reset",{method:"POST"});
+const open = async () => {
+  await page.goto(url,{waitUntil:"domcontentloaded"});
+  await page.waitForSelector("html[data-boot=ready] #canvas[data-renderer=webgl2]");
+};
+const command = async id => {
+  await page.evaluate(id=>window.trigger(id),id);
+  await page.locator("#pm-ok").waitFor();
+};
+const commit = async kind => {
+  await page.locator("#pm-ok").click();
+  await page.locator("#pm-ok").waitFor({state:"hidden"});
+  const doc = await rpc("State");
+  const last = doc.featureDetails.at(-1);
+  assert.equal(last.params.kind, kind);
+  assert.ok(!doc.features.at(-1).error);
+  console.log(kind, doc.surfaces?.length || 0, doc.volume);
+  return last;
+};
+const rectangle = async (x0,x1) => {
+  const {sketchId} = await rpc("BeginSketch","Front");
+  await rpc("AddRectangle",{x:x0,y:-2},{x:x1,y:2});
+  await rpc("FinishSketch");
+  return sketchId;
+};
+const line = async (plane,a,b) => {
+  await rpc("BeginSketch",plane);
+  await rpc("AddEntity",{kind:"line",pts:[a,b]});
+  await rpc("FinishSketch");
+};
+
+try {
+  await reset();
+  const a = await rectangle(-4,0);
+  const b = await rectangle(0,4);
+  await open();
+  await command("surface:fill");
+  assert.equal((await commit("surfaceFill")).params.sketchId,a);
+  await command("surface:fill");
+  await page.selectOption("#sf-sketch",b);
+  assert.equal((await commit("surfaceFill")).params.sketchId,b);
+  await command("surface:knit");
+  await page.locator("[data-knit]").first().uncheck();
+  await page.locator("#pm-error").waitFor();
+  await page.locator("[data-knit]").first().check();
+  const knit = await commit("surfaceKnit");
+  assert.equal(knit.params.surfaceIds.length,2);
+  assert.equal((await rpc("State")).surfaces.length,1);
+  await page.locator('[data-key="feature:'+knit.id+'"]').first().dispatchEvent("dblclick");
+  await page.locator("#pm-ok").waitFor();
+  assert.equal(await page.locator("[data-knit]:checked").count(),2);
+  await page.click("#pm-cancel");
+
+  await reset();
+  const pts = [{x:0,y:0},{x:20,y:0},{x:20,y:10},{x:0,y:10}];
+  for (let i=0;i<4;i++) await line("Front",pts[i],pts[(i+1)%4]);
+  await open();
+  await command("surface:boundary");
+  await page.locator('[data-order="down"]').first().click();
+  await page.locator("#pm-error").waitFor();
+  await page.locator('[data-order="down"]').first().click();
+  assert.equal((await commit("surfaceBoundary")).params.profileSketchIds.length,4);
+
+  await reset();
+  const offset = (await rpc("AddRefPlane",{kind:"offset",base:"Front",offset:25})).refPlanes[0].id;
+  for (const [plane,radius] of [["Front",10],[offset,5]]) {
+    await rpc("BeginSketch",plane);
+    await rpc("AddEntity",{kind:"circle",pts:[{x:0,y:0}],radius});
+    await rpc("FinishSketch");
+  }
+  await open();
+  await command("surface:blend");
+  assert.equal(await page.inputValue("#sf-continuity"),"G2");
+  await page.selectOption("#sf-continuity","G1");
+  assert.equal((await commit("surfaceBlend")).params.continuity,"G1");
+  await command("feature:loft");
+  await page.selectOption("#sf-loft","smooth");
+  await page.selectOption("#sf-end","curvature");
+  assert.equal((await commit("loft")).params.loftContinuity,"curvature");
+
+  await reset();
+  await rectangle(-2,2);
+  await line("Top",{x:0,y:0},{x:0,y:-30});
+  await open();
+  await command("feature:sweep");
+  await page.fill("#adv-end-scale","0");
+  await page.locator("#pm-error").waitFor();
+  await page.fill("#adv-end-scale","2");
+  await page.fill("#adv-twist","180");
+  await page.locator("#adv-twist").blur();
+  const sweep = await commit("sweep");
+  assert.equal(sweep.params.endScale,2);
+  assert.equal(sweep.params.twistDeg,180);
+  assert.ok(Math.abs((await rpc("State")).volume-1120)<1);
+  await reset();
+  const {sketchId} = await rpc("BeginSketch","Front");
+  await rpc("AddRectangle",{x:-20,y:-15},{x:20,y:15});
+  await rpc("FinishSketch");
+  const part = await rpc("AddFeature",{kind:"extrude",op:"boss",sketchId,depth:20});
+  const body = part.bodies[0];
+  const frontView = async () => {
+    await open();
+    await page.evaluate(()=>window.trigger("view:front"));
+    await page.evaluate(()=>window.trigger("view:fit"));
+    await page.waitForTimeout(550);
+    const bb = await page.locator("#canvas").boundingBox();
+    return {x:bb.x+bb.width/2,y:bb.y+bb.height/2,scale:Math.min(bb.width/40,bb.height/30)/1.28};
+  };
+  const front = await frontView();
+  await command("feature:fillet");
+  await page.waitForTimeout(900);
+  await page.mouse.click(front.x+24,front.y-15*front.scale);
+  await page.waitForTimeout(450);
+  assert.equal(await page.locator('[data-slot="edges"] .pm-chip').count(),1);
+  await page.click('[data-ft="variable"]');
+  await page.selectOption("#adv-stations","4");
+  await page.fill("#adv-radius-1","1.5");
+  await page.fill("#adv-radius-2","1.25");
+  await page.click("#adv-reverse");
+  const fillet = await commit("fillet");
+  assert.deepEqual(fillet.params.radiusStations,[1,1.25,1.5,2]);
+  assert.ok(fillet.params.edges[0].topoId);
+  await rpc("Undo");
+  const top = body.faceGroups.find(g=>g.normal.z>0.9).topoId;
+  const bottom = body.faceGroups.find(g=>g.normal.z< -0.9).topoId;
+  const {x,y} = await frontView();
+  await command("feature:shell");
+  await page.mouse.click(x+25,y-20);
+  await page.waitForTimeout(450);
+  assert.equal(await page.locator('[data-slot="faces"] .pm-chip').count(),1);
+  await page.click('[data-slot="walls"]');
+  await page.evaluate(()=>window.trigger("view:back"));
+  await page.waitForTimeout(500);
+  await page.mouse.click(x+25,y-20);
+  await page.waitForTimeout(450);
+  await page.fill("#wall-0","4");
+  const shell = await commit("shell");
+  assert.equal(shell.params.faces[0].topoId,top);
+  assert.deepEqual(shell.params.faceThickness,{[bottom]:4});
+  assert.equal(Math.round((await rpc("State")).volume),24000-36*26*16);
+  assert.deepEqual(errors,[]);
+} catch (error) {
+  console.error(errors,await page.locator("#panel-props,#toast").allTextContents());
+  throw error;
+} finally {
+  await browser.close();
+}

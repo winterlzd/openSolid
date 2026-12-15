@@ -156,7 +156,7 @@ import { isMechanical, showDriveEditor } from "./ui_drive";
 import { canFlipLimit, isLimit, limitDefaults, refreshMoveLimits, renderTravel } from "./ui_limit";
 import { showToleranceEditor, dimensionMenu } from "./ui_tolerance";
 import { pipeInput, refreshPipePreview } from "./ui_pipe";
-import { activeFeatureCommand, canThicken, isSurfaceTool, refreshSurfacePreview, replacedSheet, surfaceDraft, surfaceInput } from "./ui_surface";
+import { activeFeatureCommand, canThicken, isSurfaceTool, refreshSurfacePreview, replacedSheets, surfaceDraft, surfaceInput } from "./ui_surface";
 import { refreshSheetPreview, showFlatDialog } from "./ui_sheet";
 import { refreshHolePreview } from "./ui_hole";
 import {
@@ -1559,6 +1559,15 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
       schedulePreview();
       renderProps();
     }
+  } else if (draft.kind === "shell" && draft.activeSlot === "walls") {
+    if (pick?.kind !== "face") return;
+    const id = pick.topoId;
+    if (!id) return showToast("请选择具有拓扑标识的实体面", true);
+    if (draft.faces.some(f => f.topoId === id)) return showToast("移除面不能设置壁厚", true);
+    if (Object.hasOwn(draft.faceThickness ?? {},id)) return;
+    draft = { ...draft, faceThickness:{ ...draft.faceThickness, [id]:draft.thickness } };
+    schedulePreview();
+    renderProps();
   } else if (draft.kind === "shell") {
     const faces = items
       .filter((i) => i.kind === "face" && i.faceRef)
@@ -1603,6 +1612,7 @@ function showPartSelectionToolbar(clientX: number, clientY: number) {
   const actions: ContextAction[] = [];
   if (first.kind === "surface") {
     actions.push({id:"surface:trim",label:"剪裁曲面",icon:"surfaceTrim"});
+    if ((snap?.surfaces?.length ?? 0) > 1) actions.push({id:"surface:knit",label:"缝合曲面",icon:"surfaceKnit"});
     if (snap && canThicken(snap,first.id)) actions.push({id:"surface:thicken",label:"加厚",icon:"thicken"});
   } else if (first.kind === "face") {
     actions.push(
@@ -3127,6 +3137,7 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
   if (surface) {
     items.unshift({id:"tree:vis",label:isHidden?"显示曲面":"隐藏曲面",icon:"eye"},
       {id:"tree:surfaceTrim",label:"剪裁曲面…",icon:"surfaceTrim"});
+    if ((snap?.surfaces?.length ?? 0) > 1) items.splice(2,0,{id:"tree:surfaceKnit",label:"缝合曲面…",icon:"surfaceKnit"});
     if (snap && canThicken(snap,id)) items.splice(2,0,{id:"tree:thicken",label:"加厚…",icon:"thicken"});
   }
   if (["sketch", "sketch3d", "feature", "refPlane", "refAxis", "refPoint", "refFrame"].includes(kind)) { // port-sketch3d
@@ -3136,7 +3147,10 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
 
   showContextMenu(items, clientX, clientY, (act) => {
     if (act === "tree:surfaceEdit") void openEditFeature(id);
-    else if (act === "tree:surfaceTrim" || act === "tree:thicken") {
+    else if (act === "tree:surfaceKnit") {
+      if (!selectedTreeKeys.includes("surface:"+id) && !selectedTreeKeys.includes("feature:"+id)) selectedTreeKeys = ["surface:"+id];
+      void runCommand("surface:knit");
+    } else if (act === "tree:surfaceTrim" || act === "tree:thicken") {
       selectedTreeKeys = ["surface:"+id];
       void runCommand(act === "tree:thicken" ? "surface:thicken" : "surface:trim");
     } else if (act === "tree:sketch") void selectSketchPlane(planeSupport(id));
@@ -3685,6 +3699,12 @@ function renderProps() {
         const resetRegions = draft?.kind === "extrude" &&
           ((patch.sketchId !== undefined && patch.sketchId !== draft.sketchId) ||
            (patch.op !== undefined && patch.op !== draft.op));
+        if (draft?.kind === "shell" && patch.activeSlot && patch.activeSlot !== draft.activeSlot) {
+          // Face picks from the previous slot must never become removal faces.
+          vpSelection = [];
+          selectedFace = null;
+          vp.setSelection([]);
+        }
         draft = { ...draft!, ...patch };
         if (resetRegions) {
           draft.profileSketchIds = [];
@@ -4347,7 +4367,7 @@ async function runLivePreview() {
       const op = replaced ? "detail" : prev.op === "surface" ? "surface" : prev.op === "cut" ? "cut" : prev.op === "detail" ? "detail" : "boss";
       vp.setGhostPreview({
         op,
-        replaceSurface: isSurfaceTool(current.kind) && snap ? replacedSheet(snap,current) : undefined,
+        replaceSurfaces: isSurfaceTool(current.kind) && snap ? replacedSheets(snap,current) : undefined,
         detailId: replaced ? (editFeatureId || current.editId || current.editingFeatureId || "preview") : undefined,
         bodies: prev.bodies,
         contourSketches: current.kind === "extrude" && !current.thin && snap
@@ -5289,6 +5309,10 @@ async function runCommand(id: string) {
 
       case "surface:extrude":
       case "surface:loft":
+      case "surface:boundary":
+      case "surface:fill":
+      case "surface:blend":
+      case "surface:knit":
       case "surface:thicken":
       case "surface:trim": {
         if (!snap) break;
@@ -5685,6 +5709,9 @@ async function openSketchBasedFeaturePM(rawKind: string) {
   if (pickedSketchId) {
     if (kind==="pipe") draft.pathSketchId = pickedSketchId;
     else draft.sketchId = pickedSketchId;
+  }
+  if (kind === "sweep" && draft.sketchId === draft.pathSketchId) {
+    draft.pathSketchId = snap.sketches.find(s => s.id !== draft?.sketchId)?.id ?? "";
   }
   if (kind === "extrude") {
     const closed = [...snap.sketches].reverse().filter(s => s.contours?.length);

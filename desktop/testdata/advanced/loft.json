@@ -1,0 +1,11 @@
+{
+  "title": "零曲率端部放样",
+  "newPart": true,
+  "strict": true,
+  "ops": [
+    {"type":"feature","kind":"loft","loftContinuity":"curvature","profiles":[
+      {"plane":"front","profile":{"kind":"circle","radius":10}},
+      {"plane":"front","offset":25,"profile":{"kind":"circle","radius":5}}
+    ]}
+  ]
+}

@@ -37,7 +37,7 @@ func (d *Document) surfaceSections(f *Feature) (*surfaceLoft, error) {
 		lower.plane.Origin = pl.Origin.Add(pl.Normal().Scale(start))
 		upper.plane.Origin = pl.Origin.Add(pl.Normal().Scale(end))
 		sections = []surfaceSection{lower, upper}
-	case FeatSurfaceLoft, FeatLoft:
+	case FeatSurfaceLoft, FeatLoft, FeatSurfaceBlend:
 		ids := f.ProfileSketchIDs
 		if len(ids) == 0 {
 			ids = []string{f.SketchID, f.SecondSketchID}
@@ -156,6 +156,10 @@ func (loft *surfaceLoft) samples() ([]float64, []int, error) {
 func surfaceBlend(a, b Vec3, t float64) Vec3 { return a.Add(b.Sub(a).Scale(t)) }
 
 func (loft *surfaceLoft) mesh(id string) (*Mesh, error) {
+	return loft.meshWithContinuity(id, "G0")
+}
+
+func (loft *surfaceLoft) meshWithContinuity(id, continuity string) (*Mesh, error) {
 	u, strips, err := loft.samples()
 	if err != nil {
 		return nil, err
@@ -189,6 +193,9 @@ func (loft *surfaceLoft) mesh(id string) (*Mesh, error) {
 		prev := loft.sections[r-1]
 		faces := make([]TopoID, len(strips))
 		divisions := 1
+		if continuity != "G0" {
+			divisions = 32
+		}
 		for j, strip := range strips {
 			k := (j + 1) % cols
 			x, y := a[k].Sub(a[j]), b[k].Sub(b[j])
@@ -204,6 +211,12 @@ func (loft *surfaceLoft) mesh(id string) (*Mesh, error) {
 				continue
 			}
 			sf := FaceSurface{ID: fid, FeatureID: id, Kind: SurfaceGeneral, Origin: a[j]}
+			// Ruled-strip plane or cylinder metadata would misrepresent
+			// the intermediate rows of a cubic or quintic blend.
+			if continuity != "G0" {
+				mesh.Faces[fid] = sf
+				continue
+			}
 			mid := (loft.breaks[strip] + loft.breaks[strip+1]) / 2
 			p, q := prev.segs[prev.segment(mid)], s.segs[s.segment(mid)]
 			if !prev.smooth && !s.smooth && p.kind == 0 && q.kind == 0 && x.Cross(y).Len() <= 1e-8*x.Len()*y.Len() {
@@ -221,10 +234,18 @@ func (loft *surfaceLoft) mesh(id string) (*Mesh, error) {
 		if len(mesh.Tris)+2*divisions*len(strips) > 120000 {
 			return nil, fmt.Errorf("放样细分过多，请分段创建")
 		}
+		normal := base.Normal()
+		axial := normal.Scale(b[0].Sub(a[0]).Dot(normal))
 		for j := 1; j <= divisions; j++ {
 			off := len(mesh.Verts) - cols
+			t := float64(j) / float64(divisions)
+			h := blendWeight(t, continuity)
+			// Advance linearly along the section normal. Only the in-plane
+			// displacement eases in and out. The path visits the same
+			// cross-sections checked by validateRuledStrip in monotone order.
 			for i := range u {
-				mesh.Verts = append(mesh.Verts, surfaceBlend(a[i], b[i], float64(j)/float64(divisions)))
+				p := surfaceBlend(a[i], b[i], h).Add(axial.Scale(t - h))
+				mesh.Verts = append(mesh.Verts, p)
 			}
 			for i, fid := range faces {
 				n, m := off+i, off+(i+1)%cols

@@ -6048,3 +6048,181 @@ func TestMCPExactAndRepairRecipes(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPAdvancedSurfaceBatch(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	example := func(kind string) obj {
+		t.Helper()
+		schema := c.mustTool("inspect", obj{"what": "schema", "kind": kind})
+		var out obj
+		if err := json.Unmarshal([]byte(str(schema, "example")), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	a := example("surfaceBoundary")
+	b := obj{"kind": "surfaceFill", "plane": "top", "profile": obj{"kind": "rect", "a": []int{20, 0}, "b": []int{30, 10}}}
+	knit := example("surfaceKnit")
+	op := func(v obj) obj { return obj{"type": "feature", "params": v} }
+	ops := []obj{op(a), op(b), op(knit)}
+	unchangedSketch(t, s, func() {
+		for _, ids := range [][]string{{"$op1", "$op3"}, {"$op0", "$op1"}, {"$op1", "$op1"}} {
+			if _, err, _ := c.callTool("build_part", obj{"ops": []obj{op(a), op(b), op(obj{"kind": "surfaceKnit", "surfaceIds": ids})}}); !err {
+				t.Fatal(ids)
+			}
+		}
+		if _, err, _ := c.callTool("build_part", obj{"ops": ops, "requireExact": true}); !err {
+			t.Fatal("mesh-only surface accepted as exact")
+		}
+		trial := c.mustTool("build_part", obj{"dryRun": true, "ops": ops, "inspect": obj{"what": "surfaces"}})
+		report := trial["inspection"].(obj)
+		row := report["surfaces"].([]any)[0].(obj)
+		if trial["check"].(obj)["valid"] != true || trial["check"].(obj)["watertight"] != false || trial["commitGuard"] == nil || num(report, "area") != 300 || num(report, "count") != 1 || num(row, "boundaryLength") != 80 || row["id"] != nil || row["surfaceIds"] != nil {
+			t.Fatal(trial)
+		}
+		raw, _ := json.Marshal(trial)
+		if len(raw) > 1600 || bytes.Contains(raw, []byte("vertices")) || bytes.Contains(raw, []byte("indices")) || bytes.Contains(raw, []byte("triangles")) {
+			t.Fatal(string(raw))
+		}
+		t.Logf("surface batch trial + inspection %d bytes", len(raw))
+	})
+	result := c.mustTool("build_part", obj{"ops": ops})
+	ids := result["createdIds"].([]any)
+	if num(result["summary"].(obj), "surfaceArea") != 300 || num(result, "executed") != 3 {
+		t.Fatal(result)
+	}
+	read := func(id any) obj {
+		t.Helper()
+		return c.mustTool("inspect", obj{"what": "surfaces", "id": id})["surfaces"].([]any)[0].(obj)
+	}
+	if read(ids[0])["consumedBy"] != ids[2] || !reflect.DeepEqual(read(ids[2])["surfaceIds"], ids[:2]) {
+		t.Fatal(result)
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	if len(s.State().Features) != 0 || len(s.State().Sketches) != 0 {
+		t.Fatal("undo left geometry behind")
+	}
+	c.mustTool("workspace", obj{"action": "redo"})
+	if num(read(ids[2]), "area") != 300 {
+		t.Fatal("redo changed area")
+	}
+	blend := example("surfaceBlend")
+	out := c.mustTool("create_feature", blend)
+	id := str(out, "createdId")
+	before := read(id)
+	if before["continuity"] != "G2" || num(before, "boundaryLoops") != 2 {
+		t.Fatal(before)
+	}
+	c.mustTool("manage_feature", obj{"action": "update", "featureId": id, "params": obj{"continuity": "G0"}})
+	after := read(id)
+	if after["continuity"] != "G0" || num(after, "area") >= num(before, "area") {
+		t.Fatal(after, before)
+	}
+	unchangedSketch(t, s, func() {
+		if _, fail, _ := c.callTool("manage_feature", obj{"action": "update", "featureId": id, "params": obj{"continuity": "G3"}}); !fail {
+			t.Fatal("bad blend accepted")
+		}
+	})
+	// Failed op 1 must not alias op 2 in non-atomic mode.
+	partial := c.mustTool("build_part", obj{"newPart": true, "rollbackOnError": false, "ops": []obj{op(knit), op(a), op(b), op(knit), op(obj{"kind": "surfaceKnit", "surfaceIds": []string{"$op2", "$op3"}})}})
+	if num(partial, "executed") != 3 || len(partial["errors"].([]any)) != 2 || num(partial["summary"].(obj), "surfaceCount") != 1 {
+		t.Fatal(partial)
+	}
+}
+
+func TestMCPAdvancedSolidBatch(t *testing.T) {
+	type obj = map[string]any
+	box := obj{"type": "primitive", "kind": "box", "width": 40, "height": 30, "depth": 20}
+	for _, tc := range []struct {
+		name, key string
+		feature   obj
+		base      bool
+		invalid   any
+	}{
+		{"shell", "faceThickness", obj{"kind": "shell", "faceFilter": "top", "thickness": 2, "faceThickness": obj{"bottom": 4}}, true, obj{"missing": 2}},
+		{"fillet", "radiusStations", obj{"kind": "fillet", "filletType": "variable", "radiusStations": []int{1, 2, 1, 3}, "edgeFilter": "vertical"}, true, []int{1, -1}},
+		{"sweep", "endScale", obj{"kind": "sweep", "plane": "top", "profile": obj{"kind": "rect", "width": 4, "height": 4}, "pathPlane": "front", "pathProfile": obj{"kind": "line", "a": []int{0, 0}, "b": []int{0, 30}}, "twistDeg": 180, "endScale": 2}, false, -2},
+		{"loft", "loftContinuity", obj{"kind": "loft", "loftContinuity": "curvature", "profiles": []obj{{"plane": "front", "profile": obj{"kind": "circle", "radius": 10}}, {"plane": "front", "offset": 25, "profile": obj{"kind": "circle", "radius": 5}}}}, false, "other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSolid()
+			c := referenceClient(t, s)
+			schema := c.mustTool("inspect", obj{"what": "schema", "kind": tc.name})
+			if schema["optional"].(obj)[tc.key] == nil {
+				t.Fatal(schema)
+			}
+			ops := []obj{}
+			if tc.base {
+				ops = append(ops, box)
+			}
+			ops = append(ops, obj{"type": "feature", "params": tc.feature})
+			res := c.mustTool("build_part", obj{"ops": ops, "strict": true})
+			if res["check"].(obj)["valid"] != true {
+				t.Fatal(res)
+			}
+			volume := num(res["summary"].(obj), "volume")
+			t.Logf("%s volume %.4f", tc.name, volume)
+			if tc.name == "sweep" && math.Abs(volume-1120) > 1 {
+				t.Fatal("unexpected twisted frustum volume", volume)
+			}
+			if tc.name == "shell" && math.Abs(volume-(40*30*20-36*26*16)) > 1e-4 {
+				t.Fatal(volume)
+			}
+			id := res["createdIds"].([]any)[len(ops)-1]
+			get := func() obj { return c.mustTool("manage_feature", obj{"action": "get", "featureId": id})["params"].(obj) }
+			params := get()
+			if tc.name != "shell" {
+				want, _ := json.Marshal(tc.feature[tc.key])
+				got, _ := json.Marshal(params[tc.key])
+				if !bytes.Equal(got, want) {
+					t.Fatal(params)
+				}
+			} else if overrides := params[tc.key].(obj); len(overrides) != 1 || overrides["bottom"] != nil {
+				t.Fatal(params)
+			}
+			unchangedSketch(t, s, func() {
+				if _, fail, _ := c.callTool("manage_feature", obj{"action": "update", "featureId": id, "params": obj{tc.key: tc.invalid}}); !fail {
+					t.Fatal("invalid edit committed")
+				}
+			})
+			if tc.name == "shell" {
+				c.mustTool("manage_feature", obj{"action": "update", "featureId": id, "params": obj{"faceThickness": obj{}}})
+				if get()["faceThickness"] != nil {
+					t.Fatal("stale thickness override")
+				}
+				c.mustTool("workspace", obj{"action": "undo"})
+				if !reflect.DeepEqual(get()[tc.key], params[tc.key]) {
+					t.Fatal("undo lost override")
+				}
+			}
+		})
+	}
+}
+
+func TestMCPAdvancedHeadlessAndGUIResults(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	changes := make(chan Snapshot, 3)
+	s.setChangeObserver(func(snap Snapshot) { changes <- snap })
+	args := obj{"kind": "surfaceFill", "params": obj{"profile": obj{"kind": "circle", "radius": 5}}}
+	out := c.mustTool("create_feature", args)
+	change := <-changes
+	if !change.BodiesOmitted || len(change.Surfaces) != 0 || len(change.Sketches) != 0 || float64(change.Revision) != num(out, "revision") || change.DocID != out["docId"] {
+		t.Fatal("headless published display data or wrong revision")
+	}
+	// The headless path must not interfere with a subsequent GUI attachment.
+	live := make(chan Snapshot, 2)
+	s.enableGUI(func(snap Snapshot) { live <- snap })
+	if len((<-live).Surfaces) != 1 {
+		t.Fatal("missing initial surface")
+	}
+	args["offset"] = 10
+	out = c.mustTool("create_feature", args)
+	snap := <-live
+	if snap.BodiesOmitted || len(snap.Surfaces) != 2 || float64(snap.Revision) != num(out, "revision") || snap.Revision <= change.Revision {
+		t.Fatal("GUI missed full snapshot")
+	}
+}

@@ -50,20 +50,32 @@ func (d *Document) shellFeature(f *Feature, res *BuildResult) (*Mesh, error) {
 	if err != nil {
 		return nil, err
 	}
+	overrides, err := f.shellOverrides(res.Bodies, selected)
+	if err != nil {
+		return nil, err
+	}
 	shells := slices.Clone(res.Bodies)
 	removed := &Mesh{}
 	for i, b := range res.Bodies {
 		if len(refs) > 0 && len(selected[i]) == 0 {
 			continue
 		}
-		shell, rem, err := smoothHollow(b, f, selected[i])
+		var shell, rem *Mesh
+		if len(overrides[i]) == 0 {
+			shell, rem, err = smoothHollow(b, f, selected[i])
+		}
 		if err == nil && shell == nil {
 			shell, rem, err = ShellMeshEx(b, ShellOptions{
-				FeatureID: f.ID, Thickness: f.Thickness, Outward: f.ShellOutward, RemovedFaces: selected[i],
+				FeatureID: f.ID, Thickness: f.Thickness, Outward: f.ShellOutward, RemovedFaces: selected[i], FaceThickness: overrides[i],
 			})
 		}
 		if err != nil {
 			return nil, err
+		}
+		if len(overrides[i]) != 0 {
+			if check := CheckGeometry([]*Mesh{shell}); !check.Valid {
+				return nil, fmt.Errorf("多厚度抽壳无效：%s", check.Summary)
+			}
 		}
 		shells[i] = shell
 		removed.Append(rem)
@@ -176,6 +188,9 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		return nil, err
 	}
 	if isVarFillet { // port-part-adv: Variable-Radius Fillet
+		if len(f.RadiusStations) > 0 {
+			return applyStationFillet(f, res, hits, refs)
+		}
 		if f.RadiusStart <= 0 && f.RadiusEnd <= 0 {
 			return nil, fmt.Errorf("变量圆角起始或结束半径必须大于 0")
 		}

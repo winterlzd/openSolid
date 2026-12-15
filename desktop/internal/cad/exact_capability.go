@@ -92,6 +92,10 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 		return ExactSupportExact,
 			"拉伸、旋转、切除和孔的圆周阵列支持 OCCT 精确导出；修饰阵列仅支持网格",
 			"Circular pattern of extrudes, revolutions and holes supports OCCT exact export"
+	case FeatSurfaceBoundary, FeatSurfaceFill, FeatSurfaceBlend, FeatSurfaceKnit:
+		return ExactSupportMeshOnly,
+			"边界、填充、混接与缝合曲面当前仅支持网格建模，暂不支持 OCCT 精确导出",
+			"Boundary, filled, blended and knitted sheets are currently mesh-only"
 	case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim:
 		return ExactSupportExact,
 			"解析截面开放曲面支持 OCCT 精确导出（装配体仅导出封闭实体）",
@@ -312,7 +316,15 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 			zh = "钣金基体需位于实体特征首位才支持 OCCT 精确导出"
 			en = "Sheet metal base must be the first active solid feature for OCCT exact export"
 		}
+	case FeatFillet:
+		if f.FilletType == "variable" || f.FilletType == "full_round" {
+			tier, zh, en = ExactSupportMeshOnly, "变量半径和完整圆角仅支持网格建模", "Variable and full-round fillets are mesh-only"
+		}
 	case FeatShell:
+		if len(f.FaceThickness) > 0 {
+			tier, zh, en = ExactSupportMeshOnly, "多厚度抽壳仅支持网格建模", "Multi-thickness shells are mesh-only"
+			break
+		}
 		for _, face := range f.Faces {
 			if face.SurfaceKind != "" && face.SurfaceKind != SurfacePlane {
 				tier = ExactSupportMeshOnly

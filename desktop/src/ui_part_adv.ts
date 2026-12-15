@@ -7,7 +7,7 @@ import type {
   Snapshot,
   Vec3,
 } from "./mygo";
-import type { FeatureDraft } from "./ui";
+import { fromUserUnit, type FeatureDraft, type UnitSystem } from "./ui";
 
 // W2-B: Exclusive UI module for Advanced Part Features, 3D Curves,
 // Direct Body Editing, Material Library, and Surface/Draft Evaluation.
@@ -18,6 +18,10 @@ export interface PartAdvDraftFields {
   radiusStart?: number;
   radiusMid?: number;
   radiusEnd?: number;
+  radiusStations?: number[];
+  faceThickness?: Record<string, number>;
+  endScale?: number;
+  loftContinuity?: string;
   nonUniformScale?: boolean;
   scaleX?: number;
   scaleY?: number;
@@ -89,14 +93,33 @@ export function defaultCurve3DDraft(kind: "helix" | "projected" | "composite", s
   };
 }
 
+// Resample the editor values when changing the count, retaining both end radii.
+export function resizeRadiusStations(values: number[], count: number): number[] {
+  return Array.from({length:count}, (_, i) => {
+    const x = i * (values.length-1)/(count-1);
+    const j = Math.floor(x);
+    const a = values[j]!;
+    return a + ((values[j+1] ?? a)-a)*(x-j);
+  });
+}
+
 export function applyPartAdvDraftToInput(d: FeatureDraft & PartAdvDraftFields, out: FeatureInput): FeatureInput {
+  const variable = d.kind === "fillet" && d.filletType === "variable";
+  const stations = variable && d.radiusStations?.length ? d.radiusStations : undefined;
+  const legacy = variable && !stations;
   return {
     ...out,
     pathCurveId: d.pathCurveId,
     filletType: d.filletType,
-    radiusStart: d.radiusStart,
-    radiusMid: d.radiusMid,
-    radiusEnd: d.radiusEnd,
+    radiusStart: legacy ? d.radiusStart : undefined,
+    radiusMid: legacy ? d.radiusMid : undefined,
+    radiusEnd: legacy ? d.radiusEnd : undefined,
+    radiusStations: stations,
+    tangentProp: variable ? false : out.tangentProp,
+    faceThickness: d.kind === "shell" ? d.faceThickness : undefined,
+    endScale: d.kind === "sweep" && d.endScale !== 1 ? d.endScale : undefined,
+    loftContinuity: d.kind === "loft" && !d.ruled && !d.guideSketchIds?.length &&
+      (d.profileSketchIds?.length || 2) === 2 ? d.loftContinuity : undefined,
     scaleX: d.nonUniformScale ? d.scaleX : undefined,
     scaleY: d.nonUniformScale ? d.scaleY : undefined,
     scaleZ: d.nonUniformScale ? d.scaleZ : undefined,
@@ -202,8 +225,9 @@ export function renderPartAdvFeatureFields(
   body: HTMLElement,
   snap: Snapshot,
   draft: FeatureDraft & PartAdvDraftFields,
-  update: (patch: Partial<FeatureDraft & PartAdvDraftFields>) => void,
+  update: (patch: Partial<FeatureDraft & PartAdvDraftFields>, keepForm?: boolean) => void,
   unitStr: string,
+  units: UnitSystem,
 ): boolean {
   const sketchOpts = (selId: string) =>
     snap.sketches.map((s) => `<option value="${s.id}" ${s.id === selId ? "selected" : ""}>${esc(s.name)}（${esc(s.support)}）</option>`).join("") ||
@@ -235,6 +259,8 @@ export function renderPartAdvFeatureFields(
       </div>
       <div class="pm-row"><label>轮廓草图</label><select id="adv-sketch">${sketchOpts(draft.sketchId)}</select></div>
       <div class="pm-row"><label>路径</label><select id="adv-path">${curveAndSketchOpts(curPath)}</select></div>
+      <div class="pm-row"><label for="adv-end-scale">末端比例</label><input type="number" id="adv-end-scale" value="${draft.endScale || 1}" step="any" min="0.01" max="100" required/><span class="unit">×</span></div>
+      <div class="pm-note">沿开放路径按弧长从 1 倍过渡到指定比例，可同时扭转。等截面取 1。</div>
       <div class="pm-row"><label>扭转角度</label><input type="number" id="adv-twist" value="${draft.twistDeg ?? 0}" step="15"/><span class="unit">°</span></div>
       ${draft.op !== "cut" ? `<label class="pm-check"><input type="checkbox" id="adv-merge" ${draft.merge ? "checked" : ""}/>合并结果</label>` : ""}
     `));
@@ -248,7 +274,11 @@ export function renderPartAdvFeatureFields(
       update(isCurve ? { pathCurveId: val, pathSketchId: "" } : { pathSketchId: val, pathCurveId: "" });
     });
     body.querySelector<HTMLInputElement>("#adv-twist")?.addEventListener("change", (e) =>
-      update({ twistDeg: Number((e.target as HTMLInputElement).value) }));
+      update({ twistDeg: Number((e.target as HTMLInputElement).value) },true));
+    body.querySelector<HTMLInputElement>("#adv-end-scale")?.addEventListener("input", (e) => {
+      const field = e.target as HTMLInputElement;
+      update({ endScale: field.validity.valid ? field.valueAsNumber : -1 },true);
+    });
     body.querySelector<HTMLInputElement>("#adv-merge")?.addEventListener("change", (e) =>
       update({ merge: (e.target as HTMLInputElement).checked }));
     return true;
@@ -308,7 +338,13 @@ export function renderPartAdvFeatureFields(
 
   // 5. Extended Fillet (Constant / Variable-Radius / Full-Round)
   if (draft.kind === "fillet") {
-    const ft = draft.filletType ?? "constant";
+    const ft = draft.filletType || "constant";
+    const start = draft.radiusStart || draft.radiusEnd || draft.radius;
+    const end = draft.radiusEnd || draft.radiusStart || draft.radius * 0.5;
+    const legacy = [start,draft.radiusMid || (start+end)/2,end];
+    const multiple = !!draft.radiusStations?.length;
+    const radii = multiple ? [...draft.radiusStations!] : legacy;
+    const userLength = (mm:number) => Number((mm/fromUserUnit(1,units)).toPrecision(12));
     body.appendChild(makeAdvGroup("圆角类型与参数", `
       <div class="pm-row"><label>圆角类型</label>
         <div class="pm-seg">
@@ -329,24 +365,41 @@ export function renderPartAdvFeatureFields(
         </div>
       `}
       ${ft === "constant" ? `
-        <div class="pm-row"><label>半径</label><input type="number" id="adv-rad" value="${draft.radius}" step="0.5" min="0.01"/><span class="unit">${unitStr}</span></div>
+        <div class="pm-row"><label>半径</label><input type="number" id="adv-rad" value="${userLength(draft.radius)}" step="any" min="0"/><span class="unit">${unitStr}</span></div>
         <label class="pm-check" title="对可识别的等截面圆角块或直槽，选一条端面边可处理完整相切外轮廓"><input type="checkbox" id="f-tanprop" ${draft.tangentPropagation ? "checked" : ""}/>切线延伸</label>
         <div class="pm-note" id="detail-count" aria-live="polite"></div>
       ` : ft === "variable" ? `
-        <div class="pm-row"><label>起点半径</label><input type="number" id="adv-rstart" value="${draft.radiusStart ?? draft.radius}" step="0.5" min="0.01"/><span class="unit">${unitStr}</span></div>
-        <div class="pm-row"><label>中点半径</label><input type="number" id="adv-rmid" value="${draft.radiusMid ?? draft.radius}" step="0.5" min="0.01"/><span class="unit">${unitStr}</span></div>
-        <div class="pm-row"><label>终点半径</label><input type="number" id="adv-rend" value="${draft.radiusEnd ?? Math.max(0.5, draft.radius * 0.5)}" step="0.5" min="0.01"/><span class="unit">${unitStr}</span></div>
+        <div class="pm-row"><label for="adv-stations">控制点</label><select id="adv-stations">
+          ${!multiple ? '<option value="legacy" selected>原三点插值</option>' : ""}
+          ${Array.from({length:15},(_,i)=>`<option value="${i+2}" ${multiple && radii.length===i+2?"selected":""}>${i+2} 点 · 等距</option>`).join("")}
+        </select></div>
+        <div class="pm-note">${multiple ? "仅限直边，按边线方向依次设置半径。结果为网格。" : "原三点插值仅在直边变化，曲边取最大值。改选等距点可切换到多点插值。"}</div>
+        ${radii.map((r,i)=>`<div class="pm-row">
+          <label for="adv-radius-${i}">${i===0?"起点":i===radii.length-1?"终点":Number((100*i/(radii.length-1)).toFixed(2))+"%"}</label>
+          <input type="number" id="adv-radius-${i}" data-radius="${i}" value="${userLength(r)}" step="any" min="0" required/><span class="unit">${unitStr}</span>
+        </div>`).join("")}
+        ${multiple ? '<button type="button" class="relbtn" id="adv-reverse">反转半径顺序</button>' : ""}
       ` : ``}
     `));
     body.querySelectorAll<HTMLButtonElement>("[data-ft]").forEach((b) =>
-      b.addEventListener("click", () => update({ filletType: b.dataset.ft as PartAdvDraftFields["filletType"] })));
+      b.addEventListener("click", () => {
+        const filletType = b.dataset.ft;
+        const initialize = filletType === "variable" && !multiple && !draft.radiusStart && !draft.radiusEnd;
+        update({ filletType, ...(initialize ? {radiusStations:legacy} : {}) });
+      }));
     body.querySelector("#adv-clear-edges")?.addEventListener("click", (e) => { e.stopPropagation(); update({ edges: [] }); });
     body.querySelector("#adv-clear-faces")?.addEventListener("click", (e) => { e.stopPropagation(); update({ faces: [] }); });
-    body.querySelector<HTMLInputElement>("#adv-rad")?.addEventListener("change", (e) => update({ radius: Number((e.target as HTMLInputElement).value) }));
-    body.querySelector<HTMLInputElement>("#f-tanprop")?.addEventListener("change", (e) => update({ tangentPropagation: (e.target as HTMLInputElement).checked }));
-    body.querySelector<HTMLInputElement>("#adv-rstart")?.addEventListener("change", (e) => update({ radiusStart: Number((e.target as HTMLInputElement).value) }));
-    body.querySelector<HTMLInputElement>("#adv-rmid")?.addEventListener("change", (e) => update({ radiusMid: Number((e.target as HTMLInputElement).value) }));
-    body.querySelector<HTMLInputElement>("#adv-rend")?.addEventListener("change", (e) => update({ radiusEnd: Number((e.target as HTMLInputElement).value) }));
+    body.querySelector<HTMLInputElement>("#adv-rad")?.addEventListener("change", (e) =>
+      update({ radius: fromUserUnit(Number((e.target as HTMLInputElement).value),units) },true));
+    body.querySelector<HTMLSelectElement>("#adv-stations")?.addEventListener("change", e =>
+      update({radiusStations:resizeRadiusStations(radii,Number((e.target as HTMLSelectElement).value))}));
+    body.querySelector("#adv-reverse")?.addEventListener("click", () => update({radiusStations:[...radii].reverse()}));
+    body.querySelectorAll<HTMLInputElement>("[data-radius]").forEach((field,i) => {
+      field.addEventListener("input", () => {
+        radii[i] = field.valueAsNumber > 0 ? fromUserUnit(field.valueAsNumber,units) : -1;
+        update(multiple ? {radiusStations:[...radii]} : {radiusStart:radii[0],radiusMid:radii[1],radiusEnd:radii[2]},true);
+      });
+    });
     return true;
   }
 

@@ -1645,6 +1645,13 @@ export interface Feature {
   /** A v18 reader is required only once historical names differ from traversal order. */
   profileNames?: Record<string, TopoID>;
   reorderedProfile?: boolean;
+  /** Optional v19 controls. Omit on older documents to preserve their format. */
+  surfaceIds?: string[];
+  continuity?: string;
+  faceThickness?: Record<string, number>;
+  radiusStations?: number[];
+  endScale?: number;
+  loftContinuity?: string;
   trimPlane?: string;
   trimOffset?: number;
   sheet?: SheetSpec;
@@ -1813,6 +1820,12 @@ export interface FeatureInput {
   pathSketchId: string;
   secondSketchId: string;
   ruled?: boolean;
+  surfaceIds?: string[];
+  continuity?: string;
+  radiusStations?: number[];
+  faceThickness?: Record<string, number>;
+  endScale?: number;
+  loftContinuity?: string;
   profileSketchIds?: string[];
   guideSketchIds?: string[];
   twistDeg?: number;
@@ -1860,7 +1873,7 @@ export interface FeatureInput {
 }
 
 /** FeatureKind names a history entry. */
-export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "pipe" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "sheet" | "draft" | "combine" | "boundary" | "splitLine" | "thread" | "dome" | "wrap" | "splitBody" | "moveCopyBody" | "deleteKeepBody" | "curvePattern" | "sketchPattern" | "structuralMember" | "weldmentTrim" | "endCap" | "gusset" | "surfaceExtrude" | "surfaceLoft" | "surfaceTrim" | "thicken";
+export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "pipe" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "sheet" | "draft" | "combine" | "boundary" | "splitLine" | "thread" | "dome" | "wrap" | "splitBody" | "moveCopyBody" | "deleteKeepBody" | "curvePattern" | "sketchPattern" | "structuralMember" | "weldmentTrim" | "endCap" | "gusset" | "surfaceExtrude" | "surfaceLoft" | "surfaceTrim" | "surfaceBoundary" | "surfaceFill" | "surfaceKnit" | "surfaceBlend" | "thicken";
 
 /** FeaturePreview is the non-mutating live preview mesh for PropertyManager. */
 export interface FeaturePreview {

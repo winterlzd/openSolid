@@ -206,6 +206,12 @@ type mcpFeatureArgs struct {
 	Holes            []mcpProfileSpec     `json:"holes,omitempty"`
 	Profiles         []mcpLoftSectionSpec `json:"profiles,omitempty"`
 	Ruled            bool                 `json:"ruled,omitempty"`
+	SurfaceIDs       []string             `json:"surfaceIds,omitempty"`
+	Continuity       string               `json:"continuity,omitempty"`
+	RadiusStations   []float64            `json:"radiusStations,omitempty"`
+	FaceThickness    map[string]float64   `json:"faceThickness,omitempty"`
+	EndScale         float64              `json:"endScale,omitempty"`
+	LoftContinuity   string               `json:"loftContinuity,omitempty"`
 	ProfileSketchIDs []string             `json:"profileSketchIds,omitempty"`
 	GuideSketchIDs   []string             `json:"guideSketchIds,omitempty"` // port-sketch3d
 	SecondSketchID   string               `json:"secondSketchId,omitempty"`
@@ -395,6 +401,25 @@ func (a *mcpAdapter) commitPartTrial(t *docTab) {
 	a.svc.propagatePartUpdateLocked(t.id, t.path)
 }
 
+// The GUI needs a full snapshot for its viewport. The headless MCP server
+// only emits resource invalidations. Avoid solving all sketches again and
+// tessellating sheets for a snapshot that no client will display.
+func (a *mcpAdapter) publishMutationLocked() int {
+	s := a.svc
+	if s.gui || s.onNotify != nil {
+		return s.unlockAndNotify(false).Revision
+	}
+	t := s.ws.activeTab()
+	t.rev = s.ws.bumpGlobalRev(t.rev)
+	change := Snapshot{DocID: t.id, DocType: string(t.kind), Revision: t.rev, BodiesOmitted: true}
+	observer := s.onChange
+	s.mu.Unlock()
+	if observer != nil {
+		observer(change)
+	}
+	return change.Revision
+}
+
 func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
 	args, decodeRep, err := decodePrimitiveArgs(raw)
 	if err != nil {
@@ -465,7 +490,7 @@ func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessag
 	if len(anomalies) > 0 {
 		summary.Warnings = append(summary.Warnings, anomalies...)
 	}
-	summary.Revision = a.svc.unlockAndNotify(false).Revision
+	summary.Revision = a.publishMutationLocked()
 	return mcp.JSONResult(summary), nil
 }
 
@@ -536,7 +561,7 @@ func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage)
 	if len(anomalies) > 0 {
 		summary.Warnings = append(summary.Warnings, anomalies...)
 	}
-	summary.Revision = a.svc.unlockAndNotify(false).Revision
+	summary.Revision = a.publishMutationLocked()
 	return mcp.JSONResult(summary), nil
 }
 
@@ -577,7 +602,7 @@ func effectiveFeatureOp(args mcpFeatureArgs) string {
 		return op
 	}
 	switch kind {
-	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim:
+	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim, cad.FeatSurfaceBoundary, cad.FeatSurfaceBlend, cad.FeatSurfaceFill, cad.FeatSurfaceKnit:
 		return "surface"
 	case cad.FeatHole, cad.FeatFillet, cad.FeatChamfer:
 		return "cut"
@@ -695,6 +720,9 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 	}
 
 	createdIDs := make([]string, 0, len(args.Ops))
+	// Keep failed and non-creating slots empty. Positional references must
+	// never silently retarget when rollbackOnError is false.
+	opIDs := make([]string, len(args.Ops))
 	executed := 0
 	var opErrors []map[string]any
 	batchWarnings := report.Warnings
@@ -749,7 +777,7 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 		// Keep the previous immutable build for diagnostics without scanning
 		// every mesh on the successful path.
 		previousBuild := t.partBuild
-		id, opWarns, oerr := a.execBatchOpLocked(t, opType, payload, args.Strict)
+		id, opWarns, oerr := a.execBatchOpLocked(t, opType, payload, args.Strict, opIDs[:idx])
 		if oerr != nil {
 			if undoOp != nil {
 				undoOp()
@@ -801,6 +829,7 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 		}
 		executed++
 		if id != "" {
+			opIDs[idx] = id
 			createdIDs = append(createdIDs, id)
 		}
 	}
@@ -848,7 +877,7 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 		summary.Warnings = append(summary.Warnings, batchWarnings...)
 	}
 	check := a.checkGeometryLocked(t)
-	summary.Revision = a.svc.unlockAndNotify(false).Revision
+	summary.Revision = a.publishMutationLocked()
 
 	resp := map[string]any{
 		"ok":         len(opErrors) == 0,
@@ -879,7 +908,23 @@ func extractActionFromRaw(raw json.RawMessage) string {
 	return strings.TrimSpace(m.Action)
 }
 
-func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.RawMessage, strict bool) (string, []string, error) {
+// $op1 names the ID returned by the first operation in this request.
+func resolveBatchRefs(previous []string, ids ...*string) error {
+	for _, ref := range ids {
+		suffix, ok := strings.CutPrefix(*ref, "$op")
+		if !ok {
+			continue
+		}
+		n, err := strconv.Atoi(suffix)
+		if err != nil || n < 1 || n > len(previous) || strconv.Itoa(n) != suffix || previous[n-1] == "" {
+			return fmt.Errorf("引用 %q 无效，$op1 从 1 开始，只能引用本批次中已有结果的先前操作", *ref)
+		}
+		*ref = previous[n-1]
+	}
+	return nil
+}
+
+func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.RawMessage, strict bool, previous []string) (string, []string, error) {
 	switch opType {
 	case "primitive":
 		p, rep, err := decodePrimitiveArgs(payload)
@@ -913,6 +958,16 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		f, rep, err := decodeFeatureArgs(payload)
 		if err != nil {
 			return "", rep.Warnings, err
+		}
+		if err := resolveBatchRefs(previous, &f.SourceFeature, &f.SketchID, &f.SecondSketchID, &f.PathSketchID, &f.PathCurveID); err != nil {
+			return "", rep.Warnings, err
+		}
+		for _, group := range [][]string{f.SurfaceIDs, f.ProfileSketchIDs, f.GuideSketchIDs} {
+			for i := range group {
+				if err := resolveBatchRefs(previous, &group[i]); err != nil {
+					return "", rep.Warnings, err
+				}
+			}
 		}
 		if f.SourceFeature == "$last" {
 			if len(t.partDoc.Features) == 0 {
@@ -999,6 +1054,9 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 	case "manage_feature":
 		var m mcpManageFeatureArgs
 		if err := json.Unmarshal(payload, &m); err != nil {
+			return "", nil, err
+		}
+		if err := resolveBatchRefs(previous, &m.FeatureID, &m.BeforeID); err != nil {
 			return "", nil, err
 		}
 		if m.FeatureID == "$last" && len(t.partDoc.Features) > 0 {
@@ -2061,6 +2119,15 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 		cur.Sheet.BendRules = rules
 		return nil
 	}
+	if fields["profileSketchIds"] != nil && (cur.Kind == string(cad.FeatSurfaceBlend) || cur.Kind == string(cad.FeatSurfaceBoundary)) {
+		// Recompute the two compatibility aliases from the replacement list.
+		cur.SketchID, cur.SecondSketchID = "", ""
+	}
+	// A supplied thickness table replaces the old table, including when
+	// clearing all overrides with {}. json.Unmarshal otherwise merges maps.
+	if fields["faceThickness"] != nil {
+		cur.FaceThickness = nil
+	}
 	if cur.Kind == string(cad.FeatRevolve) {
 		// GetFeature returns both the mode and its derived flags. A sparse
 		// edit must not reactivate the previous mode from the unedited copy.
@@ -2101,7 +2168,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 	}
 	if op == "" {
 		switch kind {
-		case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim:
+		case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim, cad.FeatSurfaceBoundary, cad.FeatSurfaceBlend, cad.FeatSurfaceFill, cad.FeatSurfaceKnit:
 			op = "surface"
 		case cad.FeatHole, cad.FeatFillet, cad.FeatChamfer:
 			op = "cut"
@@ -2220,6 +2287,12 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		PathSketchID:     args.PathSketchID,
 		SecondSketchID:   args.SecondSketchID,
 		Ruled:            args.Ruled,
+		SurfaceIDs:       args.SurfaceIDs,
+		Continuity:       args.Continuity,
+		RadiusStations:   args.RadiusStations,
+		FaceThickness:    args.FaceThickness,
+		EndScale:         args.EndScale,
+		LoftContinuity:   args.LoftContinuity,
 		ProfileSketchIDs: append([]string{}, args.ProfileSketchIDs...),
 		GuideSketchIDs:   append([]string{}, args.GuideSketchIDs...), // port-sketch3d
 		TwistDeg:         args.TwistDeg,
@@ -2277,8 +2350,8 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		if len(args.Holes) != 0 || args.Sheet != nil || args.PathProfile != nil || args.Profile != nil && len(args.Profile.Holes) > 0 {
 			return "", fmt.Errorf("曲面每个截面需要一条连续草图曲线")
 		}
-		if kind == cad.FeatSurfaceLoft && args.Profile != nil || kind != cad.FeatSurfaceLoft && len(args.Profiles) > 0 ||
-			kind == cad.FeatSurfaceExtrude && args.Profile != nil && args.SketchID != "" {
+		multi := kind == cad.FeatSurfaceLoft || kind == cad.FeatSurfaceBoundary || kind == cad.FeatSurfaceBlend
+		if multi && args.Profile != nil || !multi && len(args.Profiles) > 0 || args.Profile != nil && args.SketchID != "" {
 			return "", fmt.Errorf("请勿混用轮廓和多个截面")
 		}
 	}
@@ -2287,6 +2360,16 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		if in.SourceFeature == "" || in.Thickness <= 0 {
 			return "", fmt.Errorf("加厚需要源曲面和正厚度")
 		}
+	case cad.FeatSurfaceKnit:
+		if args.Profile != nil || args.Plane != "" || args.Offset != 0 || args.FaceTopoID != "" || args.FaceIndex != nil || !args.Attach.IsEmpty() || len(args.Normal)+len(args.Origin) > 0 {
+			return "", fmt.Errorf("缝合曲面请通过 surfaceIds 指定源曲面，无需轮廓或基准面")
+		}
+	case cad.FeatSurfaceFill:
+		skID, err := ensureSketch(args.Profile, nil, planeSpec)
+		if err != nil {
+			return "", err
+		}
+		in.SketchID = skID
 	case cad.FeatSurfaceTrim:
 		if args.Profile != nil || args.FaceTopoID != "" || args.FaceIndex != nil || len(args.Normal) > 0 || len(args.Origin) > 0 {
 			return "", fmt.Errorf("请使用标准或自建基准面剪裁")
@@ -2408,12 +2491,18 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			in.PathSketchID = psk.ID
 		}
 
-	case cad.FeatLoft, cad.FeatSurfaceLoft, cad.FeatBoundary: // port-part-adv: Boundary shares multi-profile resolution with Loft
+	case cad.FeatLoft, cad.FeatSurfaceLoft, cad.FeatSurfaceBoundary, cad.FeatSurfaceBlend, cad.FeatBoundary: // port-part-adv: Boundary shares multi-profile resolution with Loft
 		if args.Ruled && (args.Profile != nil || args.PathProfile != nil || args.Sheet != nil || len(args.Holes) > 0) {
 			return "", fmt.Errorf("直纹实体放样需要 profiles 或有序 profileSketchIds")
 		}
-		if (kind == cad.FeatSurfaceLoft || args.Ruled) && len(args.Profiles) > 0 && (len(args.Profiles) > 16 || args.SketchID != "" || args.SecondSketchID != "" || len(args.ProfileSketchIDs) > 0) {
+		if (kind.IsSurface() || args.Ruled || args.LoftContinuity != "") && len(args.Profiles) > 0 && (len(args.Profiles) > 16 || args.SketchID != "" || args.SecondSketchID != "" || len(args.ProfileSketchIDs) > 0) {
 			return "", fmt.Errorf("请提供 2 到 16 个内联截面或一组截面草图")
+		}
+		if kind == cad.FeatSurfaceBoundary && len(args.Profiles) != 4 && len(in.ProfileSketchIDs) != 4 {
+			return "", fmt.Errorf("边界曲面需要按环顺序指定四条开放边界")
+		}
+		if kind == cad.FeatSurfaceBlend && len(args.Profiles) > 2 {
+			return "", fmt.Errorf("混接曲面需要两个平行截面")
 		}
 		if len(in.ProfileSketchIDs) < 2 && (in.SketchID == "" || in.SecondSketchID == "") {
 			if len(args.Profiles) < 2 {
@@ -2421,6 +2510,13 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			}
 			ids := make([]string, 0, len(args.Profiles))
 			for i, sec := range args.Profiles {
+				if kind.IsSurface() && len(sec.Profile.Holes) != 0 {
+					return "", fmt.Errorf("曲面截面 profiles[%d] 不支持内孔", i)
+				}
+				if kind == cad.FeatSurfaceBoundary && sec.Profile.Closed == nil && strings.EqualFold(sec.Profile.Kind, "polyline") {
+					closed := false
+					sec.Profile.Closed = &closed
+				}
 				pl, sup, supRef, err := a.resolvePlaneLocked(t, mcpPlaneSpec{
 					Plane:      sec.Plane,
 					Attach:     sec.Attach,
@@ -2519,6 +2615,28 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		}
 
 	case cad.FeatShell:
+		// Resolve semantic names once, then persist the actual topology keys.
+		if len(args.FaceThickness) > 2048 {
+			return "", fmt.Errorf("自定义壁厚最多支持 2048 个面")
+		}
+		if len(args.FaceThickness) > 0 {
+			in.FaceThickness = make(map[string]float64, len(args.FaceThickness))
+			for key, thickness := range args.FaceThickness {
+				id := key
+				switch key {
+				case "top", "bottom", "front", "back", "left", "right":
+					faces, err := resolveFacesLocked(t.partBuild, nil, key, bodyIdx)
+					if err != nil || len(faces) != 1 {
+						return "", fmt.Errorf("faceThickness[%q] 必须匹配一个保留面，请用 inspect faces 获取唯一 topoId", key)
+					}
+					id = string(faces[0].TopoID)
+				}
+				if _, exists := in.FaceThickness[id]; exists {
+					return "", fmt.Errorf("同一面重复指定壁厚")
+				}
+				in.FaceThickness[id] = thickness
+			}
+		}
 		if len(args.FaceTopoIDs) > 0 || args.FaceFilter != "" {
 			faces, err := resolveFacesLocked(t.partBuild, args.FaceTopoIDs, args.FaceFilter, bodyIdx)
 			if err != nil {
@@ -3708,6 +3826,11 @@ func surfaceTotals(b *cad.BuildResult) (int, float64) {
 }
 
 func compactSurfaces(t *docTab, id string, limit int) map[string]any {
+	return surfaceReport(t, id, limit, false)
+}
+
+// Trial reports use the same geometry metrics without publishing transient IDs.
+func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 	b := t.partBuild
 	count := 0
 	areas := 0.
@@ -3725,7 +3848,10 @@ func compactSurfaces(t *docTab, id string, limit int) map[string]any {
 			continue
 		}
 		name, hidden := surfaceIdentity(t.partDoc, s.ID)
-		item := map[string]any{"id": s.ID, "name": name, "area": round4(s.Area), "boundaryLoops": s.BoundaryLoops, "boundaryLength": round4(s.BoundaryLength)}
+		item := map[string]any{"area": round4(s.Area), "boundaryLoops": s.BoundaryLoops, "boundaryLength": round4(s.BoundaryLength)}
+		if !trial {
+			item["id"], item["name"] = s.ID, name
+		}
 		if s.ApproxInput {
 			item["approxInput"] = true
 		}
@@ -3737,7 +3863,11 @@ func compactSurfaces(t *docTab, id string, limit int) map[string]any {
 		}
 		if f := t.partDoc.Feature(s.ID); f != nil {
 			item["kind"] = f.Kind
-			describeSurface(item, f)
+			if !trial {
+				describeSurface(item, f)
+			} else if f.Continuity != "" {
+				item["continuity"] = f.Continuity
+			}
 		} else {
 			item["kind"] = "import"
 		}
@@ -3757,7 +3887,14 @@ func describeSurface(item map[string]any, f *cad.Feature) {
 		if f.Both {
 			item["depth2"] = f.Depth2
 		}
-	case cad.FeatSurfaceLoft:
+	case cad.FeatSurfaceFill:
+		item["sketchId"] = f.SketchID
+	case cad.FeatSurfaceKnit:
+		item["surfaceIds"] = slices.Clone(f.SurfaceIDs)
+	case cad.FeatSurfaceLoft, cad.FeatSurfaceBlend, cad.FeatSurfaceBoundary:
+		if f.Kind == cad.FeatSurfaceBlend {
+			item["continuity"] = f.Continuity
+		}
 		item["profileSketchIds"] = slices.Clone(f.ProfileSketchIDs)
 	case cad.FeatThicken:
 		item["sourceFeature"] = f.SourceFeature

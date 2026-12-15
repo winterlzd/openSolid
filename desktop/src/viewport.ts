@@ -219,7 +219,7 @@ export interface SectionViewConfig {
 export interface FeaturePreviewSpec {
   contourSketches?: SketchView[];
   op: "boss" | "cut" | "detail" | "surface";
-  replaceSurface?: string;
+  replaceSurfaces?: string[];
   detailId?: string;
   bodies: Pick<BodyView, "id" | "positions" | "normals" | "edges" | "faceGroups" | "hidden">[];
   handle?: FeatureHandleSpec | null;
@@ -435,7 +435,7 @@ export class Viewport {
   overlayGroup = new THREE.Group();
   previewGroup = new THREE.Group();
   private replacingBody = false;
-  private replacingSurface = "";
+  private replacingSurfaces = new Set<string>();
   sectionGroup = new THREE.Group();
   handleGroup = new THREE.Group();
 
@@ -4026,7 +4026,7 @@ export class Viewport {
 
     for (const b of this.bodyCache) {
       const app = this.bodyAppearances.get(b.id) ?? b.appearance;
-      const isHidden = b.hidden || app?.visible === false || this.visibility.hiddenIds.has(b.id) || b.surfaceId === this.replacingSurface;
+      const isHidden = b.hidden || app?.visible === false || this.visibility.hiddenIds.has(b.id) || (!!b.surfaceId && this.replacingSurfaces.has(b.surfaceId));
       const mat = (this.baseBodyMats.get(b.mesh) ?? b.mesh.material) as THREE.MeshStandardMaterial; // port-part-adv: safe when zebra/curvature active
       if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
 
@@ -4390,9 +4390,9 @@ export class Viewport {
       else m?.dispose();
     }
     this.previewGroup.clear();
-    const hideSheet = preview?.replaceSurface ?? "";
-    if (hideSheet !== this.replacingSurface) {
-      this.replacingSurface = hideSheet;
+    const hideSheets = preview?.replaceSurfaces ?? [];
+    if (hideSheets.length !== this.replacingSurfaces.size || hideSheets.some(id => !this.replacingSurfaces.has(id))) {
+      this.replacingSurfaces = new Set(hideSheets);
       this.applyStyle();
       this.setSelection(this.selectedItems);
     }

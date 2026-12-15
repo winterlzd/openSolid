@@ -166,7 +166,7 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 		}
 		summary := a.mutationSummaryLocked("")
 		if changed {
-			summary.Revision = a.svc.unlockAndNotify(false).Revision
+			summary.Revision = a.publishMutationLocked()
 		} else {
 			a.svc.mu.Unlock()
 		}
@@ -931,6 +931,19 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 }
 
 func (a *mcpAdapter) checkGeometryLocked(t *docTab) map[string]any {
+	// Open sheets have no solid volume or watertightness requirement. Report
+	// only the boundary checks actually performed during surface evaluation.
+	if t != nil && t.kind == DocKindPart && t.partBuild.OnlySurfaces() {
+		count, area := surfaceTotals(t.partBuild)
+		loops := 0
+		for _, s := range t.partBuild.Surfaces {
+			if s.ConsumedBy == "" {
+				loops += s.BoundaryLoops
+			}
+		}
+		return map[string]any{"scope": "surfaceBoundaries", "valid": count > 0 && area > 0 && loops >= count && t.partBuild.Error == "" && len(t.partBuild.Issues) == 0,
+			"watertight": false, "bodyCount": 0, "surfaceCount": count, "boundaryLoops": loops, "surfaceArea": round4(area)}
+	}
 	if t == nil || t.kind != DocKindPart || t.partBuild == nil || len(t.partBuild.Bodies) == 0 {
 		return map[string]any{
 			"valid":      false,
@@ -1000,7 +1013,21 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 			item["bendRadius"] = round4(f.BendRadius)
 		}
 	}
+	if f.Kind == cad.FeatSweep {
+		if f.EndScale != 0 {
+			item["endScale"] = f.EndScale
+		}
+		if f.TwistDeg != 0 {
+			item["twistDeg"] = f.TwistDeg
+		}
+		if f.PathCurveID != "" {
+			item["pathCurveId"] = f.PathCurveID
+		}
+	}
 	if f.Kind == cad.FeatLoft {
+		if f.LoftContinuity != "" {
+			item["loftContinuity"] = f.LoftContinuity
+		}
 		item["ruled"] = f.Ruled
 		ids := f.ProfileSketchIDs
 		if len(ids) == 0 {
@@ -1011,7 +1038,7 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 	if f.Kind.IsSurface() || f.Kind == cad.FeatThicken {
 		describeSurface(item, f)
 	}
-	if f.Op == "boss" && (f.Kind == cad.FeatThicken || f.Kind == cad.FeatExtrude || f.Kind == cad.FeatRevolve || f.Kind == cad.FeatLoft || f.Kind == cad.FeatPipe) {
+	if f.Op == "boss" && (f.Kind == cad.FeatThicken || f.Kind == cad.FeatExtrude || f.Kind == cad.FeatRevolve || f.Kind == cad.FeatLoft || f.Kind == cad.FeatSweep || f.Kind == cad.FeatPipe) {
 		item["merge"] = f.Merge
 	}
 	if f.Depth != 0 {
@@ -1051,7 +1078,19 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 			item["reverse"] = true
 		}
 	}
+	if f.Kind == cad.FeatFillet && f.FilletType != "" {
+		item["filletType"] = f.FilletType
+		if len(f.RadiusStations) > 0 {
+			item["radiusStations"] = f.RadiusStations
+		}
+	}
 	if f.Kind == cad.FeatShell {
+		if n := len(f.FaceThickness); n > 0 {
+			item["overrideCount"] = n
+			if n <= 8 {
+				item["faceThickness"] = f.FaceThickness
+			}
+		}
 		item["shellOutward"] = f.ShellOutward
 	}
 	if f.Thickness != 0 {

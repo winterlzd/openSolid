@@ -75,6 +75,12 @@ func decodePreviewProjection(raw json.RawMessage) (*previewProjection, error) {
 	section := false
 	switch strings.ToLower(strings.TrimSpace(args.What)) {
 	case "", "views", "three_views", "projection", "projections":
+	case "surfaces":
+		if args.ID != "" || args.Limit < 0 {
+			return nil, mcp.InvalidParamsError("dryRun surfaces accepts a nonnegative limit and reports active surfaces only")
+		}
+		args.What = "surfaces"
+		return &previewProjection{args: args}, nil
 	case "holes":
 		if _, _, err := holePaging(args); err != nil {
 			return nil, mcp.InvalidParamsError("%s", err)
@@ -84,7 +90,7 @@ func decodePreviewProjection(raw json.RawMessage) (*previewProjection, error) {
 	case "section_view", "section_projection", "section":
 		section = true
 	default:
-		return nil, mcp.InvalidParamsError("dryRun inspect.what must be views, section_view or holes")
+		return nil, mcp.InvalidParamsError("dryRun inspect.what must be views, section_view, holes or surfaces")
 	}
 	q, err := projectionQuery(args, section)
 	if err != nil {
@@ -123,6 +129,14 @@ func (a *mcpAdapter) finishDryRun(ctx context.Context, guard mcpRevisionGuard, v
 		report := sk.CheckProfile()
 		reply["sketch"] = map[string]any{"entities": len(sk.Entities), "solved": t.solve.Solved, "dof": t.solve.DOF,
 			"extrudable": report.Extrudable, "profiles": report.ClosedProfiles, "holes": report.HoleCount, "summary": report.Summary}
+	}
+	if view != nil && view.args.What == "surfaces" {
+		limit := min(view.args.Limit, 128)
+		if limit == 0 {
+			limit = 16
+		}
+		reply["inspection"] = surfaceReport(t, "", limit, true)
+		view = nil
 	}
 	a.svc.mu.Unlock()
 	if view != nil && view.args.What == "holes" {

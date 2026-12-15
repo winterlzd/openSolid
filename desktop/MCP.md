@@ -80,7 +80,7 @@ macOS 上可以使用以下客户端配置。Windows 改为安装目录里的 `o
 }
 ```
 
-`dryRun` 在隔离工作区重放，不改变当前模型、修订号或撤销栈。先看 `ok`、`check.valid`、`summary.warnings` 和 `inspection.views[0].probes`。试算支持内嵌 `views`、`section_view` 或 `holes`，不能和 `live` 一起使用。存在失败步骤时先修正操作。确认结果并取得 `commitGuard` 后，把其中的 `docId` 和 `ifRevision` 放回顶层，保留原 `ops`、`newPart`、`strict`，删掉 `dryRun` 和 `inspect`，再调用 `build_part`。提交时会重新构建，试算期间出现的临时标识不能用于后续编辑。
+`dryRun` 在隔离工作区重放，不改变当前模型、修订号或撤销栈。先看 `ok`、`check.valid`、`summary.warnings` 和 `inspection.views[0].probes`。试算支持内嵌 `views`、`section_view`、`holes` 或 `surfaces`，不能和 `live` 一起使用。存在失败步骤时先修正操作。确认结果并取得 `commitGuard` 后，把其中的 `docId` 和 `ifRevision` 放回顶层，保留原 `ops`、`newPart`、`strict`，删掉 `dryRun` 和 `inspect`，再调用 `build_part`。提交时会重新构建，试算期间出现的临时标识不能用于后续编辑。
 
 **按问题选择 `inspect` 参数。** 查询在零件或装配体的世界坐标进行，`bodyIndex` 从 0 起，省略时检查全部实体。方向用 `front/top/side/left/right/back/bottom` 之一或非零 `normal:[x,y,z]`。`side` 跟随设置，明确的左右方向始终保持原义。
 
@@ -296,7 +296,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `workspace` | 多文档标签、文件读写、单位、撤销/重做与重建 | `action`: `status` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `configure`；可选 `docKind` (`part`\|`assembly`\|`drawing`)、`docId`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace` |
 | `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `views` \| `section_view` \| `pick` \| `ray` \| `holes` \| `schema` \| `snapshot` \| `runtime` \| `dependencies` \| `references` \| `pmi` \| `surfaces` \| `design` \| `profile` \| `flat` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `sketches3d` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`direction`、`featureId`、`id`、`frameId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
 | `create_primitive` | 无草图 3D 基本体（凸台或切除） | `kind`: `box` \| `cylinder` \| `cone` \| `sphere` \| `prism` \| `tube`；`op`: `boss`(默认) \| `cut`；支撑 `plane` / `faceTopoId` / `offset` / `center`；尺寸 `width`/`height`/`depth`/`radius`/`diameter`/`radius1`/`radius2`/`outerRadius`/`innerRadius`/`wall`/`sides`/`inscribed`/`midplane`/`reverse`/`merge`/`name` |
-| `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `surfaceExtrude` \| `surfaceLoft` \| `surfaceTrim` \| `thicken` \| `extrude` \| `revolve` \| `sweep` \| `pipe` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles` / `profileSketchIds` 和 `ruled`（放样）、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`/`drillPointAngle`；细节特征 `radius`/`distance`/`distance2`/`chamferAngle`/`tangentProp`/`thickness`/`shellOutward`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
+| `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `surfaceExtrude` \| `surfaceLoft` \| `surfaceTrim` \| `surfaceBoundary` \| `surfaceFill` \| `surfaceBlend` \| `surfaceKnit` \| `thicken` \| `extrude` \| `revolve` \| `sweep` \| `pipe` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles` / `profileSketchIds` 和 `ruled`（放样）、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`/`drillPointAngle`；细节特征 `radius`/`distance`/`distance2`/`chamferAngle`/`tangentProp`/`thickness`/`shellOutward`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
 | `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops`: `[{type: "primitive"\|"feature"\|"ref_geom"\|"manage_feature"\|"sketch"\|"configure"\|"pmi", params: {...}}]`；可选 `dryRun`、`inspect`、`newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
 | `manage_feature` | 编辑、查询、删除或回退特征历史 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `rename` \| `set_visible` \| `pmi`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
 | `ref_geom` | 基准面、参考轴、点与坐标系 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis` \| `point` \| `frame` \| `delete_datum`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
@@ -304,6 +304,38 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `pmi-csv` \| `flat-dxf` \| `bend-csv` \| `step-exact` \| `iges` \| `fcstd` \| `sldprt` \| `f3d` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `svg` \| `dxf`；`path`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId` |
 | `assembly` | 3D 装配体创建、配合、阵列、爆炸、装配体特征、标准件库、干涉/间隙/孔对齐与质量评估 | `action`: `create_from_parts` \| `insert` \| `insert_toolbox` \| `toolbox_catalog` \| `refresh` \| `set_configuration` \| `properties` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mirror` \| `replace` \| `copy_with_mates` \| `mate` \| `drive_mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `assembly_cut` \| `assembly_hole_series` \| `delete_assembly_feature` \| `suppress_assembly_feature` \| `interference` \| `clearance` \| `hole_alignment` \| `mass` \| `inspect` |
 | `drawing` | 2D 工程图创建、高级视图、BOM、序号、GD&T/粗糙度、焊接/孔标/中心线/详图与表格 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view`（支持 `sectionLine.mode=straight\|offset\|half\|aligned`） \| `move_view` \| `delete_view` \| `auxiliary` \| `break` \| `crop` \| `broken_out` \| `alt_pos` \| `tangent` \| `hatch` \| `ordinate` \| `chamfer` \| `import_items` \| `import_pmi` \| `control` \| `add_dimension` \| `reattach_dimension` \| `move_dimension` \| `set_tolerance` \| `delete_dimension` \| `add_note` \| `add_bom` \| `edit_bom` \| `auto_balloon` \| `auto_centermarks` \| `add_weld` \| `add_hole_callout` \| `add_centerline` \| `auto_centerlines` \| `add_hole_table` \| `add_revision_table` \| `add_revision_row` \| `delete_annotation` \| `inspect`（支持顶层或 `params` 传参） |
+
+#### 高级实体和曲面批处理
+
+用 `inspect {"what":"schema","kind":"surfaceBlend"}` 按需查看参数和示例。单步使用 `create_feature`，客户端要求严格遵循工具字段时，将额外参数放在 `params`。多步使用 `build_part`，可直接传入[三片混接曲面](testdata/advanced/knit.json) 的完整 JSON。无窗口模式下，提交批次、创建基本体或特征、撤销及重做只发布修订通知，避免生成视口显示快照。连接桌面应用时仍刷新视口。
+
+下面的试算用一次调用生成两张相邻片体并缝合，同时核对面积和外边界。预期为一张 300 mm² 的开放片体，边界长 80 mm。
+
+```json
+{
+  "newPart":true, "dryRun":true, "inspect":{"what":"surfaces","limit":1},
+  "ops":[
+    {"type":"feature","kind":"surfaceFill","profile":{"kind":"rect","a":[0,0],"b":[20,10]}},
+    {"type":"feature","kind":"surfaceFill","profile":{"kind":"rect","a":[20,0],"b":[30,10]}},
+    {"type":"feature","kind":"surfaceKnit","surfaceIds":["$op1","$op2"]}
+  ]
+}
+```
+
+- `$op1` 表示当前批次第 1 步返回的 ID，按原始步骤从 1 编号。可用于特征的 `surfaceIds`、`sourceFeature`、`sketchId`、`secondSketchId`、`profileSketchIds`、`guideSketchIds`、`pathSketchId`、`pathCurveId`，以及 `manage_feature` 的 `featureId` 和 `beforeId`。只允许引用已成功且有返回 ID 的先前步骤；`rollbackOnError:false` 也不重新编号。默认整批失败回滚。
+- 试算的 `inspection` 省略临时 ID，活动曲面默认最多 16 项，上限 128。纯曲面文档的 `check.scope` 为 `surfaceBoundaries`，`valid` 反映边界检查，`watertight:false` 表示片体开放。混合文档的 `check` 检查实体，另读 `summary.surfaceArea` 和 `surfaceCount`。提交时保留原操作，用返回的 `commitGuard` 字段并移除 `dryRun` 和 `inspect`。提交后用 `inspect {"what":"surfaces"}` 取得持久 ID。
+- 这些新增参数及四种新曲面仅支持网格重建，`requireExact:true` 将拒绝提交。保存使用 v19。示例均为 mm，[样件和校验值](README.md#高级实体和曲面样件) 可供回读比对。
+
+| 特征 | 参数和边界 |
+| --- | --- |
+| [fillet](testdata/advanced/fillet.json) | `filletType:"variable"` 搭配 `radiusStations:[1,2,1,3]`，沿每条选中直边等距指定 2–16 个正半径，含两端。 |
+| [shell](testdata/advanced/shell.json) | `thickness:2,faceFilter:"top",faceThickness:{"bottom":4}`。创建时可用保留面拓扑 ID 或能唯一定位的 top、bottom、front、back、left、right。编辑用 `manage_feature` 的 `get` 读取真实 ID，再用 `update` 提交完整覆盖表，`{}` 清空。 |
+| [sweep](testdata/advanced/sweep.json) | `endScale:2,twistDeg:180`。倍率按弧长插值，变截面用开放路径，倍率 0.01–100，省略或 0 表示原比例。扭转角限 ±3600°。 |
+| [loft](testdata/advanced/loft.json) | `loftContinuity:"normal"` 或 `"curvature"`。两个平行无孔截面，采样点数匹配，圆可统一采样，不与直纹或引导线并用。 |
+| `surfaceBoundary` | `profiles` 或 `profileSketchIds`，四个各含一条开放曲线的截面围成闭环，按周向排列。 |
+| `surfaceFill` | `profile` 或 `sketchId`，一个无孔平面闭环。 |
+| `surfaceBlend` | `profiles` 或 `profileSketchIds`，两个平行截面，开闭一致。`continuity` 为 G0、G1 或默认 G2。相切与零曲率条件以截面法向直拉延伸为参照。 |
+| `surfaceKnit` | `surfaceIds` 指向 2–16 个相邻活动片体。边界采样点和边段须匹配，结果仅限单张连通开放片体。 |
 
 #### 开放曲面
 
@@ -323,7 +355,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `surfaceExtrude` 传 `sketchId` 或内联 `plane`、`profile` 与 `depth`。例如 `{"kind":"surfaceExtrude","plane":"Front","profile":{"kind":"polyline","closed":false,"points":[[-20,-10],[10,-10],[10,20]]},"depth":24,"depth2":6}` 生成双向开放片体。`depth2` 为另一侧长度，`midplane:true` 按总深度居中，两者互斥。省略 `plane` 时默认上视面。
 - `surfaceLoft` 传 `profiles` 或按顺序排列的 `profileSketchIds`，2–16 个平行截面必须单调排列且开闭一致。每个截面仅一条连续曲线，不能有内孔或分支。精确交换支持线和圆弧、整圆。`approxInput:true` 表示源曲线采用离散近似，不能输出精确 STEP / IGES。
 - `surfaceTrim` 传 `sourceFeature`、`plane`、可选 `offset`。默认保留法向正侧，`reverse:true` 反向。仅允许活动片体，每次剪裁必须去除一部分且仍留下有效开放面。导入自由面组的源 ID 为 `import`。修改时使用 `manage_feature` 的 `action:"update"`、`featureId` 和 `params:{"trimPlane":"Front","trimOffset":36,"reverse":false}`。
-- `inspect` 的 `what:"surfaces"` 返回活动片体数量、近似面积、边界总长与环数。传 `id` 可查看已消耗片体的 `consumedBy`。`summary` 分开统计 `surfaceCount` 与 `surfaceArea`，片体不贡献实体体积。上例仅有一个片体，`what:"exact"` 的 `model.surfaceArea` 应为 4048.6834 mm²，`model.volume` 为 0。开放曲面优先使用 `step-exact` 与 `iges`。
+- `inspect` 的 `what:"surfaces"` 返回活动片体数量、近似面积、边界总长与环数。传 `id` 可查看已消耗片体的 `consumedBy`。`summary` 分开统计 `surfaceCount` 与 `surfaceArea`，片体不贡献实体体积。上例仅有一个片体，`what:"exact"` 的 `model.surfaceArea` 应为 4048.6834 mm²，`model.volume` 为 0。受支持的解析曲面可用 `step-exact` 与 `iges`。
 
 #### 加厚与独立实体
 

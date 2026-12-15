@@ -7,13 +7,14 @@ import (
 
 // SweepOptions configures sweep orientation, twist, thin walls, and guides.
 type SweepOptions struct {
-	TwistDeg     float64   `json:"twistDeg,omitempty"`
-	KeepNormal   bool      `json:"keepNormal,omitempty"`
-	Thin         bool      `json:"thin,omitempty"`
-	Thickness    float64   `json:"thickness,omitempty"`
-	Guides       []*Sketch `json:"-"`
-	Guides3D     [][]Vec3  `json:"-"` // port-sketch3d: 3D guide curves from Sketch3D
-	FeatureID    string    `json:"-"`
+	EndScale   float64   `json:"endScale,omitempty"`
+	TwistDeg   float64   `json:"twistDeg,omitempty"`
+	KeepNormal bool      `json:"keepNormal,omitempty"`
+	Thin       bool      `json:"thin,omitempty"`
+	Thickness  float64   `json:"thickness,omitempty"`
+	Guides     []*Sketch `json:"-"`
+	Guides3D   [][]Vec3  `json:"-"` // port-sketch3d: 3D guide curves from Sketch3D
+	FeatureID  string    `json:"-"`
 }
 
 // PathPolyline assembles a sketch's open or closed continuous curve chain.
@@ -116,6 +117,27 @@ func SweepSketchEx(profile, path *Sketch, opts SweepOptions) (*Mesh, error) {
 	if profile == nil || path == nil {
 		return nil, fmt.Errorf("扫描需要轮廓草图和路径草图")
 	}
+	path2, err := path.PathPolyline()
+	if err != nil {
+		return nil, err
+	}
+	closed := len(path2) >= 4 && path2[0].Dist(path2[len(path2)-1]) < 1e-4
+	if closed {
+		path2 = path2[:len(path2)-1]
+	}
+	world := make([]Vec3, len(path2))
+	for i, p := range path2 {
+		world[i] = path.Plane.ToWorld(p)
+	}
+	return sweepProfileAlongPath(profile, world, closed, opts, "sw")
+}
+
+// Use one arc-length parameterization for sketches, 3D sketches and
+// reference curves. The topology prefix preserves existing named faces.
+func sweepProfileAlongPath(profile *Sketch, world []Vec3, closed bool, opts SweepOptions, prefix string) (*Mesh, error) {
+	if profile == nil {
+		return nil, fmt.Errorf("扫描需要轮廓草图")
+	}
 	var regions []LoopSet
 	if opts.Thin {
 		th := opts.Thickness
@@ -135,17 +157,10 @@ func SweepSketchEx(profile, path *Sketch, opts SweepOptions) (*Mesh, error) {
 		}
 	}
 
-	path2, err := path.PathPolyline()
+	var err error
+	world, err = sampledSweepPath(world, closed, opts, regions)
 	if err != nil {
 		return nil, err
-	}
-	closed := len(path2) >= 4 && path2[0].Dist(path2[len(path2)-1]) < 1e-4
-	if closed {
-		path2 = path2[:len(path2)-1]
-	}
-	world := make([]Vec3, len(path2))
-	for i, p := range path2 {
-		world[i] = path.Plane.ToWorld(p)
 	}
 	n := len(world)
 	if n < 2 {
@@ -237,12 +252,6 @@ func SweepSketchEx(profile, path *Sketch, opts SweepOptions) (*Mesh, error) {
 			uTw := rotateVec(frames[i][0], tan[i], tw)
 			frames[i] = [2]Vec3{uTw, tan[i].Cross(uTw).Unit()}
 		}
-		// Miter cross-section stretching across corners (1 / cos(halfAngle)) keeps constant tube width.
-		if closed || (i > 0 && i < n-1) {
-			prev := (i - 1 + n) % n
-			cosM := math.Max(0.35, tan[i].Dot(segTan[prev]))
-			_ = cosM // keep orthonormal section cleanly; miter scaling along bend plane is optional
-		}
 	}
 
 	// Optional guide curve radial scaling along sweep.
@@ -250,7 +259,7 @@ func SweepSketchEx(profile, path *Sketch, opts SweepOptions) (*Mesh, error) {
 	for i := range guideScale {
 		guideScale[i] = 1.0
 	}
-	if len(opts.Guides) > 0 && opts.Guides[0] != nil {
+	if len(opts.Guides) > 0 && opts.Guides[0] != nil && (prefix == "sw" || len(opts.Guides3D) == 0) {
 		if gPts2, err := opts.Guides[0].PathPolyline(); err == nil && len(gPts2) >= 2 {
 			gWorld := make([]Vec3, len(gPts2))
 			for i, p := range gPts2 {
@@ -283,6 +292,12 @@ func SweepSketchEx(profile, path *Sketch, opts SweepOptions) (*Mesh, error) {
 		}
 	}
 
+	if opts.EndScale != 0 {
+		for i := range guideScale {
+			guideScale[i] *= 1 + (opts.EndScale-1)*cumLen[i]/totalLen
+		}
+	}
+
 	// Account for profile center offset when profile origin is close to path start vs offset.
 	// If profile's 3D plane origin matches path start within tolerance, loop vertices already
 	// sit relative to path start; otherwise keep profile centered relative to profile.Plane.Origin.
@@ -311,8 +326,8 @@ func SweepSketchEx(profile, path *Sketch, opts SweepOptions) (*Mesh, error) {
 			segGroups := groupSmoothLoopSegments(loop)
 			for gi, segIdxs := range segGroups {
 				for pi, pathIdxs := range pathGroups {
-					wallID := makeFaceID(opts.FeatureID, fmt.Sprintf("sw:%d:%d:%d:%d", ri, li, gi, pi))
-					isStraight := straightPath(pathIdxs) && math.Abs(opts.TwistDeg) < 1e-6
+					wallID := makeFaceID(opts.FeatureID, fmt.Sprintf(prefix+":%d:%d:%d:%d", ri, li, gi, pi))
+					isStraight := prefix == "sw" && straightPath(pathIdxs) && math.Abs(opts.TwistDeg) < 1e-6
 					constScale := true
 					if len(pathIdxs) > 0 {
 						s0 := guideScale[pathIdxs[0]]
@@ -368,6 +383,17 @@ func SweepSketchEx(profile, path *Sketch, opts SweepOptions) (*Mesh, error) {
 							q0 := sweepPoint(world[inext], frames[inext], loop[k].Scale(guideScale[inext]))
 							base := len(m.Verts)
 							m.Verts = append(m.Verts, p0, p1, q1, q0)
+							if math.Abs(opts.TwistDeg) > 1e-6 {
+								// A fixed diagonal on twisted quads biases the volume
+								// in opposite directions for clockwise and CCW paths.
+								center := p0.Add(p1).Add(q0).Add(q1).Scale(0.25)
+								m.Verts = append(m.Verts, center)
+								for j := 0; j < 4; j++ {
+									m.Tris = append(m.Tris, Tri{base + j, base + (j+1)%4, base + 4})
+									m.FaceIDs = append(m.FaceIDs, wallID)
+								}
+								continue
+							}
 							m.Tris = append(m.Tris, Tri{base, base + 1, base + 2}, Tri{base, base + 2, base + 3})
 							m.FaceIDs = append(m.FaceIDs, wallID, wallID)
 						}
@@ -376,8 +402,8 @@ func SweepSketchEx(profile, path *Sketch, opts SweepOptions) (*Mesh, error) {
 			}
 		}
 		if !closed {
-			cap0ID := makeFaceID(opts.FeatureID, fmt.Sprintf("sw_cap0:%d", ri))
-			cap1ID := makeFaceID(opts.FeatureID, fmt.Sprintf("sw_cap1:%d", ri))
+			cap0ID := makeFaceID(opts.FeatureID, fmt.Sprintf(prefix+"_cap0:%d", ri))
+			cap1ID := makeFaceID(opts.FeatureID, fmt.Sprintf(prefix+"_cap1:%d", ri))
 			m.Faces[cap0ID] = FaceSurface{ID: cap0ID, FeatureID: opts.FeatureID, Kind: SurfacePlane, Origin: world[0], Normal: tan[0].Scale(-1), Planar: true}
 			m.Faces[cap1ID] = FaceSurface{ID: cap1ID, FeatureID: opts.FeatureID, Kind: SurfacePlane, Origin: world[n-1], Normal: tan[n-1], Planar: true}
 
@@ -403,7 +429,7 @@ func SweepSketchEx(profile, path *Sketch, opts SweepOptions) (*Mesh, error) {
 	}
 	out := m.Weld(1e-6)
 	out.Orient()
-	if out.Volume() < 1e-9 {
+	if out.Volume() < 1e-9 || opts.EndScale != 0 && !CheckGeometry([]*Mesh{out}).Valid {
 		return nil, fmt.Errorf("扫描无法生成有效实体")
 	}
 	return out, nil
@@ -454,10 +480,11 @@ func rotateVec(v, axis Vec3, angle float64) Vec3 {
 
 // LoftOptions configures multi-profile lofting, closed loft, guide curves, and tangency.
 type LoftOptions struct {
-	Closed    bool      `json:"closed,omitempty"`
-	Guides    []*Sketch `json:"-"`
-	Guides3D  [][]Vec3  `json:"-"` // port-sketch3d: 3D guide curves from Sketch3D
-	FeatureID string    `json:"-"`
+	Continuity string    `json:"continuity,omitempty"`
+	Closed     bool      `json:"closed,omitempty"`
+	Guides     []*Sketch `json:"-"`
+	Guides3D   [][]Vec3  `json:"-"` // port-sketch3d: 3D guide curves from Sketch3D
+	FeatureID  string    `json:"-"`
 }
 
 // LoftSketches lofts smoothly across 2 or more profiles with automatic seam/twist
@@ -506,6 +533,37 @@ func LoftSketchesEx(profiles []*Sketch, opts LoftOptions) (*Mesh, error) {
 			if len(h) > maxPoints {
 				maxPoints = len(h)
 			}
+		}
+	}
+	if opts.Continuity != "" {
+		if len(profiles) != 2 || opts.Closed || len(opts.Guides)+len(opts.Guides3D) != 0 || (opts.Continuity != "normal" && opts.Continuity != "curvature") {
+			return nil, fmt.Errorf("法向或零曲率端部放样需要两个截面且不支持引导线")
+		}
+		a, b := profiles[0].Plane, profiles[1].Plane
+		if a.Normal().Cross(b.Normal()).Len() > 1e-9 || math.Abs(a.Normal().Dot(b.Origin.Sub(a.Origin))) < 1e-5 {
+			return nil, fmt.Errorf("端部控制放样需要两个平行且不重合的截面")
+		}
+		// A circle's ordinary tessellation depends on its radius. Sample
+		// circles directly at the shared angular resolution, never by
+		// interpolating their display chords.
+		for i, sk := range profiles {
+			if len(outerLoops[i]) == maxPoints || maxPoints > ruledMaxVertices {
+				continue
+			}
+			for _, e := range sk.Entities {
+				if !e.Construction && e.Kind == EntityCircle && len(e.Pts) > 0 && holeCount == 0 {
+					ring := make([]Vec2, maxPoints)
+					for j := range ring {
+						t := 2 * math.Pi * float64(j) / float64(maxPoints)
+						ring[j] = e.Pts[0].Add(V2(math.Cos(t), math.Sin(t)).Scale(e.Radius))
+					}
+					outerLoops[i] = ring
+					break
+				}
+			}
+		}
+		if holeCount != 0 || len(outerLoops[0]) != len(outerLoops[1]) || maxPoints > ruledMaxVertices {
+			return nil, fmt.Errorf("端部控制放样需要两个无孔单环，采样顶点数相同且不超过 %d", ruledMaxVertices)
 		}
 	}
 	if maxPoints < 3 {
@@ -589,6 +647,13 @@ func LoftSketchesEx(profiles []*Sketch, opts LoftOptions) (*Mesh, error) {
 	}
 
 	denseOuter := interpolateRings(outerRings)
+	if opts.Continuity != "" {
+		var err error
+		denseOuter, err = controlledLoftRings(outerRings[0], outerRings[1], profiles[0].Plane, opts.Continuity)
+		if err != nil {
+			return nil, err
+		}
+	}
 	// port-sketch3d: modulate loft rings using 3D guide curves when provided
 	if len(opts.Guides3D) > 0 {
 		applyLoftGuideCurves3D(denseOuter, opts.Guides3D)
@@ -709,9 +774,23 @@ func LoftSketchesEx(profiles []*Sketch, opts LoftOptions) (*Mesh, error) {
 				}
 				loops2[1+hi] = h2
 			}
+			normal := sk.Plane.Normal()
+			if opts.Continuity != "" {
+				// The matched ring may be reversed relative to this sketch.
+				// Use its actual winding for the cap, and store the outward
+				// normal even when sections are supplied in descending order.
+				first := flip
+				if SignedArea(o2) < 0 {
+					flip = !flip
+				}
+				axis := profiles[1].Plane.Origin.Sub(profiles[0].Plane.Origin)
+				if (normal.Dot(axis) > 0) == first {
+					normal = normal.Scale(-1)
+				}
+			}
 			m.Faces[capID] = FaceSurface{
 				ID: capID, FeatureID: opts.FeatureID, Kind: SurfacePlane,
-				Origin: sk.Plane.Origin, Normal: sk.Plane.Normal(), Planar: true,
+				Origin: sk.Plane.Origin, Normal: normal, Planar: true,
 			}
 			tris := triangulateLoops(loops2)
 			for _, t := range tris {
@@ -737,7 +816,7 @@ func LoftSketchesEx(profiles []*Sketch, opts LoftOptions) (*Mesh, error) {
 
 	out := m.Weld(1e-6)
 	out.Orient()
-	if out.Volume() < 1e-9 {
+	if out.Volume() < 1e-9 || opts.Continuity != "" && !CheckGeometry([]*Mesh{out}).Valid {
 		return nil, fmt.Errorf("放样无法生成有效实体")
 	}
 	return out, nil

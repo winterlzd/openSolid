@@ -168,6 +168,9 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 			link(f.ID, id)
 		}
 		link(f.ID, f.SourceFeature)
+		for _, source := range f.SurfaceIDs {
+			link(f.ID, source)
+		}
 		link(f.ID, f.TrimPlane)
 		if f.Kind == FeatCircular {
 			link(f.ID, f.Axis)
@@ -182,6 +185,9 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 		}
 		for _, ref := range f.Faces {
 			topo(f.ID, ref.TopoID)
+		}
+		for _, id := range f.thicknessFaceIDs() {
+			topo(f.ID, TopoID(id))
 		}
 		for _, ref := range f.TargetFaces {
 			topo(f.ID, ref.TopoID)

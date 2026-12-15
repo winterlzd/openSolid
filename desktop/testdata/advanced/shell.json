@@ -1,0 +1,9 @@
+{
+  "title": "加厚底板外壳",
+  "newPart": true,
+  "strict": true,
+  "ops": [
+    {"type":"primitive","kind":"box","width":40,"height":30,"depth":20},
+    {"type":"feature","kind":"shell","thickness":2,"faceFilter":"top","faceThickness":{"bottom":4}}
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "title": "四棱变半径圆角",
+  "newPart": true,
+  "strict": true,
+  "ops": [
+    {"type":"primitive","kind":"box","width":40,"height":30,"depth":20},
+    {"type":"feature","kind":"fillet","edgeFilter":"vertical","filletType":"variable","radiusStations":[1,2,1,3]}
+  ]
+}

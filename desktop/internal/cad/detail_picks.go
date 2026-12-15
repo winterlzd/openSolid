@@ -97,6 +97,9 @@ func orientChamfer(e *StructuralEdge) {
 
 func exactDetail(f *Feature, picks []detailPick) (ExactStep, error) {
 	var step ExactStep
+	if f.FilletType == "variable" || f.FilletType == "full_round" {
+		return step, fmt.Errorf("变量半径和完整圆角暂不支持精确导出")
+	}
 	if len(picks) == 0 || len(picks) > 2048 {
 		return step, fmt.Errorf("精确修饰需要 1 至 2048 条已解析的边线")
 	}
@@ -128,6 +131,9 @@ func exactDetail(f *Feature, picks []detailPick) (ExactStep, error) {
 
 func exactHollow(f *Feature) (ExactStep, error) {
 	var step ExactStep
+	if len(f.FaceThickness) > 0 {
+		return step, fmt.Errorf("多厚度抽壳暂不支持精确导出")
+	}
 	if !isFinite(f.Thickness) || f.Thickness <= 0 || len(f.Faces) > 2048 {
 		return step, fmt.Errorf("抽壳壁厚或移除面数量无效")
 	}

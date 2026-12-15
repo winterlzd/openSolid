@@ -1444,6 +1444,25 @@ func VariableFilletCutter(e StructuralEdge, rStart, rMid, rEnd float64, featureI
 	if rMid <= 0 {
 		rMid = 0.5 * (rStart + rEnd)
 	}
+	// Quadratic Bezier interpolation of radius along u in [0, 1] hitting rStart, rMid (at u=0.5), rEnd.
+	// Control point P1 = 2*rMid - 0.5*(rStart + rEnd) ensures exact pass through rMid at u=0.5.
+	p1 := 2*rMid - 0.5*(rStart+rEnd)
+	radiusAt := func(u float64) float64 {
+		// Clamp u inside [0, 1] for margin extensions.
+		uc := math.Max(0, math.Min(1, u))
+		r := (1-uc)*(1-uc)*rStart + 2*(1-uc)*uc*p1 + uc*uc*rEnd
+		return math.Max(1e-3, r)
+	}
+
+	// Preserve the sampling and margin of legacy three-radius features.
+	radii := make([]float64, 21)
+	for i := range radii {
+		radii[i] = radiusAt(float64(i)*1.08/20 - 0.04)
+	}
+	return variableFilletMesh(e, radii, featureID, false)
+}
+
+func variableFilletMesh(e StructuralEdge, radii []float64, featureID string, exactEnds bool) *Mesh {
 	dir := e.Ref.Dir()
 	s1, s2 := edgeFaceTangents(e)
 	if s1.Len() < 0.5 || s2.Len() < 0.5 {
@@ -1459,25 +1478,15 @@ func VariableFilletCutter(e StructuralEdge, rStart, rMid, rEnd float64, featureI
 	startPt := e.Ref.A.Sub(dir.Scale(margin))
 	totalLen := edgeLen + 2*margin
 
-	const longSteps = 20
+	longSteps := len(radii) - 1
 	const arcSteps = 12
 
-	// Quadratic Bezier interpolation of radius along u in [0, 1] hitting rStart, rMid (at u=0.5), rEnd.
-	// Control point P1 = 2*rMid - 0.5*(rStart + rEnd) ensures exact pass through rMid at u=0.5.
-	p1 := 2*rMid - 0.5*(rStart+rEnd)
-	radiusAt := func(u float64) float64 {
-		// Clamp u inside [0, 1] for margin extensions.
-		uc := math.Max(0, math.Min(1, u))
-		r := (1-uc)*(1-uc)*rStart + 2*(1-uc)*uc*p1 + uc*uc*rEnd
-		return math.Max(1e-3, r)
-	}
-
 	rings := make([][]Vec3, longSteps+1)
-	for i := 0; i <= longSteps; i++ {
-		frac := float64(i) / float64(longSteps)
-		dist := frac * totalLen
-		uEdge := (dist - margin) / math.Max(edgeLen, 1e-6)
-		r := radiusAt(uEdge)
+	for i, r := range radii {
+		dist := float64(i) / float64(longSteps) * totalLen
+		if exactEnds && i != 0 && i != longSteps {
+			dist = margin + edgeLen*float64(i-1)/float64(longSteps-2)
+		}
 
 		pt := startPt.Add(dir.Scale(dist))
 		tLen := r * cotHalf
@@ -1544,6 +1553,13 @@ func VariableFilletCutter(e StructuralEdge, rStart, rMid, rEnd float64, featureI
 		}
 	}
 
+	// The cap triangulator enforces counterclockwise order when viewed
+	// along dir. Match the lateral winding for either edge orientation.
+	if s1.Cross(s2).Dot(dir) < 0 {
+		for i := range m.Tris {
+			m.Tris[i][1], m.Tris[i][2] = m.Tris[i][2], m.Tris[i][1]
+		}
+	}
 	capRing := func(ring []Vec3, normal Vec3, capID TopoID, flip bool) {
 		pl := PlaneFromNormal(ring[0], normal)
 		r2 := make([]Vec2, len(ring))

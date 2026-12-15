@@ -41,14 +41,13 @@ func newMCPServer(svc *Solid) *mcp.Server {
 		"openSolid parametric 3D CAD MCP (mm default, Y-up). " +
 			"Planes (u,v)/normal: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X, left=(+Z,+Y)/-X. " +
 			"Default primitive plane=top. Box width=u, height=v, depth=normal; cylinder/cone/prism/tube accept depth or height. " +
-			"Edit the active document via create_primitive, create_feature and sketch. " +
 			"Inspect numeric front/top/side via inspect(what=views). Slice: what=section_view view=front offset=mm. Faces and thickness: what=pick view=top params={probes:[[0,0]],layers:2} or what=ray origin+direction (world XYZ). See what=schema kind=views|loop|tangent|holes. Images: what=snapshot view=multi. Also check|mass|faces|edges. " +
-			"Use build_part for small atomic batches. Try dryRun:true with inspect:{what:views} before committing (ops: primitive|feature|sketch|configure|ref_geom|pmi|manage_feature; refs: $last, $1..$n, $pt1/$cs1/$ra1/$rp1). " +
-			"Extra tool options are accepted top-level or inside params. " +
+			"Atomic build_part: try dryRun:true with inspect:{what:views|surfaces} (ops: primitive|feature|sketch|configure|ref_geom|pmi|manage_feature; refs: $op1=first op result, $last, $1..$n, $pt1/$cs1/$ra1/$rp1). " +
+			"inspect what=schema kind=<feature> for extras in params. " +
 			"Inline profiles: rect, circle, polygon, slot, ellipse, spline {points,closed}, chain {segments:[line,arc,spline,polyline],holes}. " +
 			"Features: extrude/revolve/sweep/pipe/loft/boundary/hole/fillet/chamfer/shell/draft/rib/pattern/mirror/body ops, " +
 			"sheet metal (kind=sheet, inspect what=flat, export flat-dxf|bend-csv), " +
-			"surfaces (surfaceExtrude|surfaceLoft|surfaceTrim|thicken, inspect what=surfaces), " +
+			"surfaces (surfaceExtrude|surfaceLoft|surfaceTrim|surfaceFill|surfaceBoundary|surfaceBlend|surfaceKnit|thicken, inspect what=surfaces), " +
 			"weldments (sketch3d + structuralMember|weldmentTrim|endCap|gusset, inspect what=cut_list|weldment_profiles). " +
 			"Assembly & drawing mutations accept docId+revision guards from inspect; exact STEP/mass support assemblies and frameId.",
 	)
@@ -155,6 +154,8 @@ func flattenMCPParams(raw json.RawMessage) json.RawMessage {
 	return out
 }
 
+var mcpFeatureKinds = []string{"extrude", "revolve", "sweep", "pipe", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "surfaceFill", "surfaceBoundary", "surfaceBlend", "surfaceKnit", "thicken", "structuralMember", "weldmentTrim", "endCap", "gusset"}
+
 func (a *mcpAdapter) registerTools() {
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: mcp.BoolPtr(true), OpenWorldHint: mcp.BoolPtr(false)}
 	mut := &mcp.ToolAnnotations{DestructiveHint: mcp.BoolPtr(false), OpenWorldHint: mcp.BoolPtr(false)}
@@ -171,7 +172,6 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Documents",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -193,7 +193,6 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "Geometry",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -257,7 +256,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
-				"kind":             map[string]any{"enum": []string{"extrude", "revolve", "sweep", "pipe", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "thicken", "structuralMember", "weldmentTrim", "endCap", "gusset"}},
+				"kind":             map[string]any{"enum": mcpFeatureKinds},
 				"op":               map[string]any{"enum": []string{"boss", "cut", "surface"}},
 				"contourIds":       strArr,
 				"profileSketchIds": strArr,
@@ -345,7 +344,6 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
-		Description: "2D/3D",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -520,6 +518,7 @@ type mcpMutationSummary struct {
 	Kernel       string             `json:"kernel,omitempty"`
 	RequireExact bool               `json:"requireExact,omitempty"`
 	Issues       []cad.RebuildIssue `json:"issues,omitempty"`
+	SurfaceArea  float64            `json:"surfaceArea,omitempty"`
 	SurfaceCount int                `json:"surfaceCount,omitempty"`
 	Rebuild      *cad.RebuildStats  `json:"rebuild,omitempty"`
 	DocID        string             `json:"docId"`
@@ -650,7 +649,8 @@ func (a *mcpAdapter) mutationSummaryLocked(createdID string) mcpMutationSummary 
 		}
 		if t.partBuild != nil {
 			out.BodyCount = len(t.partBuild.Bodies)
-			out.SurfaceCount, _ = surfaceTotals(t.partBuild)
+			out.SurfaceCount, out.SurfaceArea = surfaceTotals(t.partBuild)
+			out.SurfaceArea = round4(out.SurfaceArea)
 			out.Volume = round4(t.partBuild.ReportedVolume())
 			out.Kernel = t.partBuild.Kernel.Source
 			out.RequireExact = t.partDoc.RequireExact

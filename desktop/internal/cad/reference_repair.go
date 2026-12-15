@@ -73,6 +73,9 @@ func (d *Document) repairSlots(owner string, b *BuildResult) []repairSlot {
 			edge(f.ID, "选定边", &f.Edges[i])
 		}
 		faces(f.ID, "选定面", f.Faces)
+		for _, id := range f.thicknessFaceIDs() {
+			face(f.ID, "自定义壁厚", &FaceRef{TopoID: TopoID(id)}, false, nil)
+		}
 		faces(f.ID, "目标面", f.TargetFaces)
 		face(f.ID, "参考平面", f.MirrorPlaneFace, true, nil)
 		edge(f.ID, "参考轴", f.AxisRef)
@@ -312,6 +315,21 @@ func (d *Document) TrialReferenceRepair(owner string, replacements map[string]st
 	}
 	if len(used) != len(replacements) {
 		return nil, nil, fmt.Errorf("原始拓扑引用已改变，请重新选择")
+	}
+	// Thickness keys are topology selectors too. Remap them simultaneously
+	// after validating every choice so a swap cannot overwrite one value.
+	if f := cp.Feature(owner); f != nil && len(f.FaceThickness) > 0 {
+		updated := make(map[string]float64, len(f.FaceThickness))
+		for id, thickness := range f.FaceThickness {
+			if to, ok := replacements[id]; ok {
+				id = to
+			}
+			if _, duplicate := updated[id]; duplicate {
+				return nil, nil, fmt.Errorf("面 %s 不能重复指定壁厚", id)
+			}
+			updated[id] = thickness
+		}
+		f.FaceThickness = updated
 	}
 	if err = cp.validateHistoryOrder(); err != nil {
 		return nil, nil, err

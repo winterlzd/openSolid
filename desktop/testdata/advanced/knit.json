@@ -1,0 +1,18 @@
+{
+  "title": "三片混接曲面",
+  "newPart": true,
+  "ops": [
+    {"type":"feature","kind":"surfaceBoundary","profiles":[
+      {"plane":"front","profile":{"kind":"line","a":[0,0],"b":[20,0]}},
+      {"plane":"front","profile":{"kind":"arc","start":[20,0],"end":[20,10],"center":[18,5]}},
+      {"plane":"front","profile":{"kind":"line","a":[20,10],"b":[0,10]}},
+      {"plane":"front","profile":{"kind":"line","a":[0,10],"b":[0,0]}}
+    ]},
+    {"type":"feature","kind":"surfaceFill","plane":"front","profile":{"kind":"rect","a":[0,-10],"b":[20,0]}},
+    {"type":"feature","kind":"surfaceBlend","continuity":"G2","profiles":[
+      {"plane":"front","profile":{"kind":"line","a":[0,10],"b":[20,10]}},
+      {"plane":"front","offset":15,"profile":{"kind":"line","a":[2,20],"b":[18,20]}}
+    ]},
+    {"type":"feature","kind":"surfaceKnit","surfaceIds":["$op1","$op2","$op3"]}
+  ]
+}

@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 18
+const DocumentVersion = 19
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -102,6 +102,14 @@ type Feature struct {
 	// A v18 reader is required only once historical names differ from traversal order.
 	ProfileNames     map[string]TopoID `json:"profileNames,omitempty"`
 	ReorderedProfile bool              `json:"reorderedProfile,omitempty"`
+
+	// Optional v19 controls. Omit on older documents to preserve their format.
+	SurfaceIDs     []string           `json:"surfaceIds,omitempty"`
+	Continuity     string             `json:"continuity,omitempty"`
+	FaceThickness  map[string]float64 `json:"faceThickness,omitempty"`
+	RadiusStations []float64          `json:"radiusStations,omitempty"`
+	EndScale       float64            `json:"endScale,omitempty"`
+	LoftContinuity string             `json:"loftContinuity,omitempty"`
 
 	TrimPlane        string      `json:"trimPlane,omitempty"`
 	TrimOffset       float64     `json:"trimOffset,omitempty"`
@@ -329,7 +337,7 @@ func (d *Document) RemoveSketch(id string) {
 func (d *Document) RemoveFeature(id string) {
 	out := d.Features[:0]
 	for _, f := range d.Features {
-		if f.ID == id || f.SourceFeature == id {
+		if f.ID == id || f.SourceFeature == id || contains(f.SurfaceIDs, id) {
 			continue
 		}
 		out = append(out, f)
@@ -456,6 +464,9 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			err = d.refreshSketchSupportPlanes(res, refreshedSketches, f)
 		}
 		if err == nil {
+			err = f.validateAdvancedSolidOptions()
+		}
+		if err == nil {
 			err = d.refreshFeatureReferences(f, res)
 		}
 		var digest [32]byte
@@ -498,7 +509,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		var cutBodies []*Mesh
 		if err == nil && f.Kind == FeatHole {
 			cutBodies, err = drillBodies(res.Bodies, mesh)
-		} else if err == nil && (f.Ruled || f.Kind == FeatPipe) && f.Op == "cut" {
+		} else if err == nil && (f.Ruled || f.Kind == FeatPipe || f.LoftContinuity != "" || f.EndScale != 0) && f.Op == "cut" {
 			cutBodies, err = checkedProfileCut(res.Bodies, mesh)
 		}
 		if err != nil {
@@ -524,7 +535,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		res.Effects[f.ID] = mesh
 		ops := f.Op
 		switch f.Kind {
-		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim:
+		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim, FeatSurfaceBoundary, FeatSurfaceKnit, FeatSurfaceFill, FeatSurfaceBlend:
 			ops = "surface"
 			res.registerSurface(f, surface)
 		case FeatThicken:
@@ -846,6 +857,7 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		}
 		swOpts := SweepOptions{
 			TwistDeg:  f.TwistDeg,
+			EndScale:  f.EndScale,
 			Thin:      f.Thin,
 			Thickness: f.ThinThickness,
 			Guides:    guides,
@@ -899,7 +911,7 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 				}
 			}
 		}
-		return LoftSketchesEx(profs, LoftOptions{Guides: guides, Guides3D: guides3D, FeatureID: f.ID})
+		return LoftSketchesEx(profs, LoftOptions{Continuity: f.LoftContinuity, Guides: guides, Guides3D: guides3D, FeatureID: f.ID})
 	case FeatMirror:
 		plane := d.resolveMirrorPlane(f)
 		if f.SourceFeature != "" {
@@ -1149,6 +1161,9 @@ func (d *Document) forStorage() *Document {
 		if IsWeldmentFeature(f.Kind) { // port-weldments
 			cp.Version = max(cp.Version, 17)
 		}
+		if f.requiresV19() {
+			cp.Version = max(cp.Version, 19)
+		}
 		if f.ReorderedProfile {
 			cp.Version = max(cp.Version, 18)
 		}
@@ -1162,7 +1177,7 @@ func (d *Document) forStorage() *Document {
 	return &cp
 }
 
-// UnmarshalDocument reads v1–v18 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v19 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -1172,6 +1187,10 @@ func UnmarshalDocument(data []byte) (*Document, error) {
 		return nil, err
 	}
 	return &d, nil
+}
+
+func (f *Feature) requiresV19() bool {
+	return f.Kind.advancedSurface() || len(f.RadiusStations) > 0 || len(f.FaceThickness) > 0 || f.EndScale != 0 || f.LoftContinuity != ""
 }
 
 func (d *Document) validateLoaded() error {
@@ -1198,6 +1217,9 @@ func (d *Document) validateLoaded() error {
 	for i, f := range d.Features {
 		if f == nil {
 			return fmt.Errorf("零件包含空特征")
+		}
+		if f.requiresV19() && d.Version < 19 {
+			return fmt.Errorf("高级实体或曲面特征需要零件文档版本 19 或更高")
 		}
 		if f.ReorderedProfile && (d.Version < 18 || len(f.ProfileNames) == 0) {
 			return fmt.Errorf("重排后的轮廓需要 v18 面标识")

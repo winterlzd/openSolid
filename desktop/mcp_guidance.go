@@ -407,8 +407,8 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"build_part": {
 		Tool: "build_part", Kind: "build_part", Summary: "Stage a part or trial against an isolated copy of the active part.",
 		Required: []string{"ops:[{type,params},...]"},
-		Optional: map[string]any{"newPart": "bool", "requireExact": "bool, require an OCCT B-Rep before commit and for later edits", "strict": "bool, check volume changes", "dryRun": "bool, do not commit", "inspect": "only with dryRun, {what:views|section_view|holes,...}", "docId": "string", "ifRevision": "integer", "rollbackOnError": "default true"},
-		Notes:    "Dry run returns predicted summary and geometry checks. To commit a good trial repeat ops with commitGuard.docId and commitGuard.ifRevision at top level, omit dryRun and inspect. Never reference preview IDs.",
+		Optional: map[string]any{"newPart": "bool", "requireExact": "bool, require an OCCT B-Rep before commit and for later edits", "strict": "bool, check volume changes", "dryRun": "bool, do not commit", "inspect": "only with dryRun, {what:views|section_view|holes|surfaces,...}", "docId": "string", "ifRevision": "integer", "rollbackOnError": "default true"},
+		Notes:    "Use $op1, $op2 for prior operation IDs in surfaceIds, sourceFeature, sketchId, profileSketchIds or manage_feature.featureId. Count from 1 including skipped slots. Dry run returns predicted summary and geometry checks. To commit a good trial repeat ops with commitGuard.docId and commitGuard.ifRevision at top level, omit dryRun and inspect. Never reference preview IDs.",
 		Example:  `{"dryRun":true,"newPart":true,"strict":true,"ops":[{"type":"primitive","params":{"kind":"box","width":40,"height":30,"depth":8}}],"inspect":{"what":"section_view","view":"front","mapWidth":0}}`,
 	},
 	"sketches": {
@@ -596,15 +596,39 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Notes:   "Use boltCircle or rectGrid instead of manually computing trig/grid coordinates.",
 		Example: `{"kind":"hole","attach":"top","standard":"ISO","size":"M6","holeType":"counterbore","boltCircle":{"diameter":60,"count":6},"through":true}`,
 	},
+	"surfaceBoundary": {
+		Tool: "create_feature", Kind: "surfaceBoundary", Summary: "Four-sided Coons patch, mesh only.",
+		Required: []string{"kind", "profiles or profileSketchIds: four open chains in perimeter order"},
+		Notes:    "Match corner endpoints in world space. Each section has its own plane.",
+		Example:  `{"kind":"surfaceBoundary","profiles":[{"profile":{"kind":"line","a":[0,0],"b":[20,0]}},{"profile":{"kind":"line","a":[20,0],"b":[20,10]}},{"profile":{"kind":"line","a":[20,10],"b":[0,10]}},{"profile":{"kind":"line","a":[0,10],"b":[0,0]}}]}`,
+	},
+	"surfaceFill": {
+		Tool: "create_feature", Kind: "surfaceFill", Summary: "Planar patch from one closed loop, mesh only.",
+		Required: []string{"kind", "profile or sketchId"},
+		Optional: map[string]any{"plane": "top|front|right|left", "offset": "mm"},
+		Example:  `{"kind":"surfaceFill","plane":"front","profile":{"kind":"rect","width":20,"height":10}}`,
+	},
+	"surfaceBlend": {
+		Tool: "create_feature", Kind: "surfaceBlend", Summary: "Blend two parallel profiles, mesh only.",
+		Required: []string{"kind", "profiles or profileSketchIds: two sections"},
+		Optional: map[string]any{"continuity": "G0 linear, G1 tangent or G2 zero end curvature (default), relative to straight normal extensions"},
+		Example:  `{"kind":"surfaceBlend","continuity":"G2","profiles":[{"plane":"front","profile":{"kind":"circle","radius":10}},{"plane":"front","offset":25,"profile":{"kind":"circle","radius":5}}]}`,
+	},
+	"surfaceKnit": {
+		Tool: "create_feature", Kind: "surfaceKnit", Summary: "Join 2..16 active sheets with matching edge samples into one open mesh.",
+		Required: []string{"kind", "surfaceIds:string[]"},
+		Notes:    "Use inspect what=surfaces for IDs. In build_part use $op1 for the first operation output.",
+		Example:  `{"kind":"surfaceKnit","surfaceIds":["$op1","$op2"]}`,
+	},
 	"fillet": {
 		Tool:     "create_feature",
 		Kind:     "fillet",
 		Summary:  "Round solid edges by radius.",
-		Required: []string{"kind", "radius", "edgeFilter|edgeTopoIds"},
+		Required: []string{"kind", "radius + edges, variable + radiusStations + edges, or full_round + 3 faces"},
 		Optional: map[string]any{
 			"edgeFilter":  "all|convex|concave|top|bottom|front|back|left|right|vertical",
 			"edgeTopoIds": "string[]", "tangentProp": "bool", "bodyIndex": "int",
-			"filletType": "constant|variable|full_round", "faceTopoIds": "3 faces for full_round",
+			"filletType": "constant|variable|full_round", "radiusStations": "2..16 positive radii, evenly spaced along straight edges", "faceTopoIds": "3 faces for full_round",
 		},
 		Example: `{"kind":"fillet","radius":2,"edgeFilter":"top"}`,
 	},
@@ -624,7 +648,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Kind:     "shell",
 		Summary:  "Hollow out solid with wall thickness, optionally removing selected faces.",
 		Required: []string{"kind", "thickness"},
-		Optional: map[string]any{"faceFilter": "top|bottom|front|back|left|right|side", "faceTopoIds": "string[]", "shellOutward": "bool", "bodyIndex": "int"},
+		Optional: map[string]any{"faceFilter": "top|bottom|front|back|left|right|side", "faceTopoIds": "string[]", "shellOutward": "bool", "faceThickness": "retained face topoId or unique side name to mm, e.g. {bottom:4}. Edit via topoId.", "bodyIndex": "int"},
 		Example:  `{"kind":"shell","thickness":3,"faceFilter":"top"}`,
 	},
 	"draft": {
@@ -640,7 +664,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Kind:     "sweep",
 		Summary:  "Sweep 2D profile along a path curve/sketch/pathProfile.",
 		Required: []string{"kind", "profile|sketchId", "pathProfile|pathSketchId|pathCurveId"},
-		Optional: map[string]any{"op": "boss|cut", "plane": "top|front|right|left", "pathPlane": "front|right|left|top", "twistDeg": "number", "merge": "bool"},
+		Optional: map[string]any{"op": "boss|cut", "plane": "top|front|right|left", "pathPlane": "front|right|left|top", "twistDeg": "number", "endScale": "0.01..100, linear by arc length on open paths", "merge": "bool"},
 		Example:  `{"kind":"sweep","plane":"top","profile":{"kind":"circle","radius":4},"pathPlane":"front","pathProfile":{"kind":"polyline","points":[[0,0],[0,20],[20,30]],"closed":false}}`,
 	},
 	"pipe": {
@@ -656,7 +680,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Kind:     "loft",
 		Summary:  "Blend solid between 2+ cross-section profiles.",
 		Required: []string{"kind", "profiles (len>=2) or profileSketchIds"},
-		Optional: map[string]any{"op": "boss|cut", "ruled": "bool", "guideSketchIds": "string[]", "merge": "bool"},
+		Optional: map[string]any{"op": "boss|cut", "ruled": "bool", "loftContinuity": "normal|curvature, two parallel sections, no guides or ruled", "guideSketchIds": "string[]", "merge": "bool"},
 		Example:  `{"kind":"loft","profiles":[{"plane":"top","offset":0,"profile":{"kind":"rect","width":40,"height":40}},{"plane":"top","offset":30,"profile":{"kind":"circle","radius":12}}]}`,
 	},
 	"boundary": {
@@ -822,7 +846,7 @@ func schemaIndexPayload() map[string]any {
 	feats := []string{
 		"extrude", "revolve", "hole", "fillet", "chamfer", "shell", "draft",
 		"sweep", "pipe", "loft", "boundary", "rib", "pattern", "circularPattern",
-		"mirror", "scale", "combine", "sheet",
+		"mirror", "scale", "combine", "sheet", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceKnit",
 	}
 	profs := []string{"rect", "circle", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}
 	return map[string]any{
@@ -1116,7 +1140,7 @@ func textProfileTool(t mcp.Tool) mcp.Tool {
 		case "create_primitive":
 			t.Description = "Box on top: width X, height Z, depth +Y (mm). For a cut set op=cut, attach=top, strict=true."
 		case "create_feature":
-			t.Description = "Args via inspect what=schema kind=<feature>."
+			t.Description = "inspect schema, extras in params"
 		case "sketch":
 			t.Description = "schema kind=sketch, move or select_chain. For move: params {entityId:$1,pointIndex,point:[x,y],preview:true}."
 		case "build_part":
@@ -1126,11 +1150,11 @@ func textProfileTool(t mcp.Tool) mcp.Tool {
 	}
 	num := map[string]any{"type": "number"}
 	vec := map[string]any{"type": "array", "items": num}
-	t.Description = "summary, nextInspect. probes [[u,v]], at [v] (mm). section_view: mid cut. pick + view + probes or ray + origin + direction (XYZ): faces, primitiveParams, layers 1..8. sketches + sketchId: kind=points|segments|dimensions|relations. edges: kind=loop|tangent + id. schema + kind for help."
+	t.Description = "summary + nextInspect. probes [[u,v]], at [v] mm. pick + view + probes or ray + origin + direction, layers 1..8. sketches + sketchId, edges + id (loop|tangent). schema + kind for help."
 	t.InputSchema = map[string]any{
 		"type": "object", "required": []string{"what"},
 		"properties": map[string]any{
-			"what": map[string]any{"type": "string", "enum": []string{"summary", "views", "section_view", "pick", "ray", "holes", "schema", "check", "mass", "features", "sketches", "faces", "edges", "profile", "measure", "exact", "references", "runtime"}},
+			"what": map[string]any{"type": "string", "enum": []string{"summary", "views", "section_view", "pick", "ray", "holes", "schema", "check", "mass", "features", "surfaces", "sketches", "faces", "edges", "profile", "measure", "exact", "references", "runtime"}},
 			"view": map[string]any{"type": "string", "enum": []string{"front", "top", "side", "left", "right", "bottom", "back"}},
 			"kind": map[string]any{"type": "string"}, "id": map[string]any{"type": "string"},
 			"at": vec, "probes": map[string]any{"type": "array", "items": vec}, "layers": map[string]any{"type": "integer"},
@@ -1200,7 +1224,7 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
-				"kind":             map[string]any{"type": "string", "enum": []string{"extrude", "revolve", "sweep", "pipe", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "thicken", "structuralMember", "weldmentTrim", "endCap", "gusset"}},
+				"kind":             map[string]any{"type": "string", "enum": mcpFeatureKinds},
 				"op":               map[string]any{"type": "string", "enum": []string{"boss", "cut", "surface"}},
 				"plane":            strDesc("top|front|right|left"),
 				"attach":           map[string]any{"description": `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face","featureId"}`},
@@ -1208,7 +1232,7 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 				"offset":           numDesc("Plane offset"),
 				"sketchId":         strDesc("Sketch ID"),
 				"contourIds":       map[string]any{"type": "array", "items": strDesc("Region ID or inner/outer")},
-				"profileSketchIds": map[string]any{"type": "array", "items": strDesc("Coplanar sketch ID")},
+				"profileSketchIds": map[string]any{"type": "array", "items": strDesc("Sketch ID")},
 				"profile":          objDesc("2D profile; inspect schema"),
 				"profiles":         map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "Loft sections"},
 				"depth":            numDesc("Extrude/hole depth"),
@@ -1234,7 +1258,7 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 				"strict":           boolDesc("Check volume"),
 				"requireExact":     map[string]any{"type": "boolean"},
 				"name":             strDesc("Name"),
-				"params":           objDesc("Extra options"),
+				"params":           objDesc("Extra options via inspect schema"),
 			},
 		}
 	case "inspect":

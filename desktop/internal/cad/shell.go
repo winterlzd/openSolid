@@ -126,8 +126,8 @@ func ShellMeshEx(body *Mesh, opts ShellOptions) (*Mesh, *Mesh, error) {
 		return nil, nil, fmt.Errorf("壁厚必须大于 0")
 	}
 	for fid, custom := range opts.FaceThickness {
-		if !isFinite(custom) || custom < 0 {
-			return nil, nil, fmt.Errorf("面 %s 的自定义壁厚不能小于 0", fid)
+		if !isFinite(custom) || custom <= 0 {
+			return nil, nil, fmt.Errorf("面 %s 的自定义壁厚必须大于 0", fid)
 		}
 	}
 	if body == nil || len(body.Tris) == 0 {
@@ -202,7 +202,13 @@ func ShellMeshEx(body *Mesh, opts ShellOptions) (*Mesh, *Mesh, error) {
 	}
 	maxTh := thickness
 	for fid, custom := range opts.FaceThickness {
-		if !removedMap[fid] && custom > maxTh {
+		if removedMap[fid] {
+			return nil, nil, fmt.Errorf("已移除的面 %s 不能指定壁厚", fid)
+		}
+		if _, ok := src.Faces[fid]; !ok {
+			return nil, nil, fmt.Errorf("找不到自定义壁厚的面 %s", fid)
+		}
+		if custom > maxTh {
 			maxTh = custom
 		}
 	}
