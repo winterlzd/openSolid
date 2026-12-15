@@ -152,6 +152,8 @@ macOS 上可以使用以下客户端配置。Windows 改为安装目录里的 `o
 
 桌面模式中，`inspect` 的 `{"what":"runtime"}` 可读 `projection`、物理缓冲区 `width/height`、像素比 `dpr` 和生效中的 `selectionFilters`。装配体的 `instancedCopies` 表示参与合并绘制的实例数。连续中键或滚轮操作结束后，静止帧提交时才发布 `navigation`。它给出手势 `gesture`、运动中和静止时的宽高、`adaptive`、最后一帧场景绘制调用数 `calls`、帧间隔数量、均值、中位数及 P95（毫秒）。`fps` 来自平均提交间隔，`submitP95Ms` 是视口向 WebGL 提交绘制所花时间的 P95，包含可能的驱动等待。二者均不能直接测得 GPU 完成时间。至多保留 180 个间隔，少于 3 个时跳过。切换文档、修订号或视口投影后会清除上一次结果。
 
+只查导航可用 `inspect {"what":"runtime","kind":"navigation"}`，仅返回 `viewport` 与 `navigation`，无样本时后者为 `null`。`over24Ms` 统计最近至多 180 个提交间隔中超过 24 ms 的次数，包含输入停顿，不能直接换算成丢帧数。`fallback` 表示本次手势有帧进入 macOS 持续慢帧降载模式。诊断不返回原始采样序列或网格。
+
 ### 环境变量配置
 
 | 环境变量 | 默认值 | 说明 |

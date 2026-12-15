@@ -1299,6 +1299,20 @@ func TestMCPDetailFailuresDoNotPublish(t *testing.T) {
 	}
 }
 
+func TestMCPNavigationSummary(t *testing.T) {
+	c := referenceClient(t, newSolid())
+	reply := c.mustTool("inspect", map[string]any{"what": "runtime", "kind": "navigation"})
+	if reply["viewport"] != "headless" || reply["navigation"] != nil || len(reply) != 2 {
+		t.Fatal(reply)
+	}
+	raw := map[string]any{"docType": "part", "navigation": map[string]any{
+		"fallback": true, "over24Ms": 3.0, "width": 1200.0, "positions": []float64{1, 2, 3}, "calls": []int{1},
+	}}
+	if !reflect.DeepEqual(compactRuntimeInfo(raw)["navigation"], map[string]any{"fallback": true, "over24Ms": 3.0, "width": 1200.0}) {
+		t.Fatal(compactRuntimeInfo(raw))
+	}
+}
+
 func TestMCPRuntimeWithoutGUI(t *testing.T) {
 	s := newSolid()
 	c := referenceClient(t, s)

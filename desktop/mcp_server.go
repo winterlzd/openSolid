@@ -200,7 +200,7 @@ func (a *mcpAdapter) registerTools() {
 			"required": []string{"what"},
 			"properties": map[string]any{
 				"what":       map[string]any{"enum": []string{"summary", "views", "section_view", "pick", "ray", "holes", "snapshot", "schema", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "sketches3d", "mass", "check", "measure", "section", "hole_standards", "curves", "materials", "draft_analysis", "cut_list", "weldment_profiles"}},
-				"kind":       strT,
+				"kind":       map[string]any{"type": "string", "description": "runtime: navigation"},
 				"view":       strT,
 				"id":         strT,
 				"sketchId":   strT,

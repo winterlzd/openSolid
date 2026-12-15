@@ -3195,7 +3195,7 @@ func compactDriveResult(snap Snapshot, id string) map[string]any {
 // from a hidden tree or a drawing that is still cached behind a part.
 func compactRuntimeInfo(info map[string]any) map[string]any {
 	out := make(map[string]any, 12)
-	keys := []string{"platform", "arch", "occt", "viewport", "boot", "visible", "width", "height", "dpr", "navigation", "revision", "docId", "docType"}
+	keys := []string{"platform", "arch", "occt", "viewport", "boot", "visible", "width", "height", "dpr", "revision", "docId", "docType"}
 	switch info["docType"] {
 	case "drawing":
 		keys = append(keys, "views", "dimensions", "controls", "finishes")
@@ -3207,6 +3207,19 @@ func compactRuntimeInfo(info map[string]any) map[string]any {
 	for _, key := range keys {
 		if v, ok := info[key]; ok && v != nil {
 			out[key] = v
+		}
+	}
+	// Keep diagnostics scalar even if the WebView later adds raw samples.
+	if nav, ok := info["navigation"].(map[string]any); ok && info["docType"] != "drawing" {
+		summary := map[string]any{}
+		for _, key := range []string{"gesture", "adaptive", "fallback", "width", "height", "idleWidth", "idleHeight", "calls", "intervals", "meanMs", "medianMs", "p95Ms", "submitP95Ms", "fps", "over24Ms"} {
+			switch v := nav[key].(type) {
+			case string, bool, float64, int, json.Number:
+				summary[key] = v
+			}
+		}
+		if len(summary) > 0 {
+			out["navigation"] = summary
 		}
 	}
 	return out

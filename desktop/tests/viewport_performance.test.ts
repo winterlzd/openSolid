@@ -56,7 +56,7 @@ test("navigation metrics ignore isolated movement and reset at revision boundari
   expect(stats.finish()).toBeUndefined();
   for (const t of [100, 110, 130, 150, 180]) stats.record(t, 1600, 1000);
   expect(stats.finish()).toEqual({
-    width: 1600, height: 1000, intervals: 4, meanMs: 20, medianMs: 20, p95Ms: 30, fps: 50,
+    width: 1600, height: 1000, intervals: 4, over24Ms: 1, meanMs: 20, medianMs: 20, p95Ms: 30, fps: 50,
   });
   for (let i = 0; i < 500; i++) stats.record(i * 10, 1000, 600);
   expect(stats.finish()?.intervals).toBe(180);
@@ -85,4 +85,20 @@ test("navigation metrics identify the gesture and keep CPU submission timing sep
   expect(stats.finish()?.gesture).toBe("mixed");
   for (let i = 0; i < 10; i++) stats.record(i*10,1200,800,"zoom",1);
   expect(stats.finish()?.gesture).toBe("zoom");
+});
+
+test("slow frames latch the Mac fallback only until the gesture ends", () => {
+  const stats = new NavigationStats();
+  for (const t of [0, 33, 50, 100, 116, 266]) stats.record(t, 1624, 1015);
+  expect(stats.underPressure).toBeFalse();
+  stats.record(416, 1624, 1015);
+  expect(stats.underPressure).toBeTrue();
+  for (let i = 1; i <= 200; i++) stats.record(416 + i * 16, 1200, 750);
+  expect(stats.underPressure).toBeTrue();
+  expect(stats.finish()?.over24Ms).toBe(0);
+  expect(stats.underPressure).toBeFalse();
+  for (const t of [0, 16, 32]) stats.record(t, 1200, 750, "orbit", 14);
+  expect(stats.underPressure).toBeTrue();
+  stats.reset();
+  expect(stats.underPressure).toBeFalse();
 });

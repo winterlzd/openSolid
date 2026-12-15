@@ -375,7 +375,11 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		if args.Kind == "navigation_probe" && os.Getenv("OPEN_SOLID_TEST_PACKAGED") == "1" {
 			return mcp.JSONResult(map[string]any{"started": a.startNavigationProbe(ctx, args.Source)}), nil
 		}
-		return mcp.JSONResult(compactRuntimeInfo(a.runtimeInfo(ctx))), nil
+		info := compactRuntimeInfo(a.runtimeInfo(ctx))
+		if args.Kind == "navigation" {
+			return mcp.JSONResult(map[string]any{"viewport": info["viewport"], "navigation": info["navigation"]}), nil
+		}
+		return mcp.JSONResult(info), nil
 	case "surfaces":
 		a.svc.mu.Lock()
 		defer a.svc.mu.Unlock()

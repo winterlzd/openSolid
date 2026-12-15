@@ -417,33 +417,12 @@ func (m *Mesh) BuildTessellation(bodyID string) *Tessellation {
 	}
 	sort.Slice(order, func(i, j int) bool { return order[i] < order[j] })
 
-	// Compute face normals once.
-	fNorms := m.faceNormals()
-
-	// Precompute per-(vertex, faceID) smooth normals so curved surfaces shade
-	// smoothly while sharp edges and planar/curved boundaries stay crisp.
-	type vfKey struct {
-		v   int
-		fid TopoID
-	}
-	vfNorm := make(map[vfKey]Vec3, len(m.Tris)*2)
-	for ti, t := range m.Tris {
-		fid := m.FaceIDs[ti]
-		p, q, r := m.Verts[t[0]], m.Verts[t[1]], m.Verts[t[2]]
-		// Area-weighted normal contribution.
-		wn := q.Sub(p).Cross(r.Sub(p))
-		for k := 0; k < 3; k++ {
-			key := vfKey{t[k], fid}
-			vfNorm[key] = vfNorm[key].Add(wn)
-		}
-	}
-	for k, n := range vfNorm {
-		u := n.Unit()
-		if u.Len() < 0.5 {
-			u = V3(0, 0, 1)
-		}
-		vfNorm[k] = u
-	}
+	// Faces are emitted contiguously. Reuse vertex accumulators across curved
+	// faces, resetting only touched entries. Planar faces need no smoothing.
+	var smooth []Vec3
+	var touched []int
+	var used []bool
+	normals := make([]Vec3, 0, len(m.Tris))
 
 	out.Positions = make([]float64, 0, len(m.Tris)*9)
 	out.Normals = make([]float64, 0, len(m.Tris)*9)
@@ -461,6 +440,31 @@ func (m *Mesh) BuildTessellation(bodyID string) *Tessellation {
 		if !ok {
 			sf = FaceSurface{ID: fid, Kind: SurfaceGeneral}
 		}
+		if !sf.Planar {
+			if smooth == nil {
+				smooth = make([]Vec3, len(m.Verts))
+				used = make([]bool, len(m.Verts))
+			}
+			for _, ti := range indices {
+				t := m.Tris[ti]
+				p, q, r := m.Verts[t[0]], m.Verts[t[1]], m.Verts[t[2]]
+				wn := q.Sub(p).Cross(r.Sub(p))
+				for _, v := range t {
+					if !used[v] {
+						touched = append(touched, v)
+						used[v] = true
+					}
+					smooth[v] = smooth[v].Add(wn)
+				}
+			}
+			for _, v := range touched {
+				u := smooth[v].Unit()
+				if u.Len() < 0.5 {
+					u = V3(0, 0, 1)
+				}
+				smooth[v] = u
+			}
+		}
 		triStart := len(sortedTris)
 		var areaSum float64
 		var centerSum, normSum Vec3
@@ -476,16 +480,22 @@ func (m *Mesh) BuildTessellation(bodyID string) *Tessellation {
 			normSum = normSum.Add(cr)
 
 			out.Positions = append(out.Positions, p.X, p.Y, p.Z, q.X, q.Y, q.Z, r.X, r.Y, r.Z)
+			fn := cr.Unit()
+			normals = append(normals, fn)
 			if sf.Planar {
-				fn := fNorms[ti]
 				out.Normals = append(out.Normals, fn.X, fn.Y, fn.Z, fn.X, fn.Y, fn.Z, fn.X, fn.Y, fn.Z)
 			} else {
 				for k := 0; k < 3; k++ {
-					vn := vfNorm[vfKey{t[k], fid}]
+					vn := smooth[t[k]]
 					out.Normals = append(out.Normals, vn.X, vn.Y, vn.Z)
 				}
 			}
 		}
+		for _, v := range touched {
+			smooth[v] = Vec3{}
+			used[v] = false
+		}
+		touched = touched[:0]
 		origin := sf.Origin
 		if areaSum > 1e-12 {
 			origin = centerSum.Scale(1.0 / areaSum)
@@ -514,7 +524,7 @@ func (m *Mesh) BuildTessellation(bodyID string) *Tessellation {
 	}
 
 	// Build Structural B-Rep edges between distinct faces (or sharp creases > 22°).
-	out.EdgeGroups, out.Edges = extractLogicalEdges(m, sortedTris, sortedFaceIDs)
+	out.EdgeGroups, out.Edges = extractLogicalEdges(m, sortedTris, sortedFaceIDs, normals)
 	return out
 }
 
@@ -524,14 +534,13 @@ type rawSeg struct {
 	convex bool
 }
 
-func extractLogicalEdges(m *Mesh, tris []Tri, faceIDs []TopoID) ([]EdgeGroup, []float64) {
+func extractLogicalEdges(m *Mesh, tris []Tri, faceIDs []TopoID, normals []Vec3) ([]EdgeGroup, []float64) {
 	type eKey struct{ a, b int }
-	type eInc struct {
-		a, b int
-		tris []int
-	}
-	edgeMap := make(map[eKey]*eInc, len(tris)*2)
-	var edgeOrder []eKey
+	// Preserve first-seen orientation and the first two adjacent triangles
+	// (also for non-manifold input), without allocating a slice per edge.
+	type eInc struct{ a, b, first, second int }
+	edgeMap := make(map[eKey]int, len(tris)*2)
+	incidences := make([]eInc, 0, len(tris)*3/2)
 
 	for ti, t := range tris {
 		for k := 0; k < 3; k++ {
@@ -541,19 +550,13 @@ func extractLogicalEdges(m *Mesh, tris []Tri, faceIDs []TopoID) ([]EdgeGroup, []
 				ka, kb = kb, ka
 			}
 			key := eKey{ka, kb}
-			inc, ok := edgeMap[key]
-			if !ok {
-				inc = &eInc{a: a, b: b}
-				edgeMap[key] = inc
-				edgeOrder = append(edgeOrder, key)
+			if idx, ok := edgeMap[key]; !ok {
+				edgeMap[key] = len(incidences)
+				incidences = append(incidences, eInc{a, b, ti, -1})
+			} else if incidences[idx].second < 0 {
+				incidences[idx].second = ti
 			}
-			inc.tris = append(inc.tris, ti)
 		}
-	}
-
-	normals := make([]Vec3, len(tris))
-	for i, t := range tris {
-		normals[i] = m.Verts[t[1]].Sub(m.Verts[t[0]]).Cross(m.Verts[t[2]].Sub(m.Verts[t[0]])).Unit()
 	}
 	cosSharp := math.Cos(22.0 * math.Pi / 180)
 	cosSmoothInternal := math.Cos(40.0 * math.Pi / 180)
@@ -562,16 +565,15 @@ func extractLogicalEdges(m *Mesh, tris []Tri, faceIDs []TopoID) ([]EdgeGroup, []
 	var segs []rawSeg
 	var flatEdges []float64
 
-	for _, key := range edgeOrder {
-		inc := edgeMap[key]
+	for _, inc := range incidences {
 		include := false
 		var f1, f2 TopoID
 		convex := true
-		if len(inc.tris) == 1 {
+		if inc.second < 0 {
 			include = true
-			f1 = faceIDs[inc.tris[0]]
+			f1 = faceIDs[inc.first]
 		} else {
-			t0, t1 := inc.tris[0], inc.tris[1]
+			t0, t1 := inc.first, inc.second
 			f1, f2 = faceIDs[t0], faceIDs[t1]
 			n0, n1 := normals[t0], normals[t1]
 			dot := n0.Dot(n1)

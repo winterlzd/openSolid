@@ -1,10 +1,10 @@
 // Only the WebGL backing buffer changes. All picking, HUD and camera math
 // continues to use CSS pixels. Do not downsample a 1x display.
-export function viewportPixelRatio(width: number, height: number, dpr: number, moving: boolean) {
+export function viewportPixelRatio(width: number, height: number, dpr: number, moving: boolean, constrained = false) {
   const area = Math.max(1, width * height);
   const full = Math.max(1, Math.min(dpr || 1, 2, Math.sqrt(4_200_000 / area)));
   if (!moving || area * full * full < 1_200_000) return full;
-  const reduced = Math.max(1, Math.min(1.4, Math.sqrt(1_650_000 / area)));
+  const reduced = constrained ? 1 : Math.max(1, Math.min(1.4, Math.sqrt(1_650_000 / area)));
   // Buffer resize has a cost. Skip it when it would save <20% of the pixels.
   return reduced < full * 0.89 ? reduced : full;
 }
@@ -78,19 +78,30 @@ export class NavigationStats {
   private gesture?: NavigationGesture | "mixed";
   private readonly submit = new Float64Array(180);
   private submitted = 0;
+  private slowStreak = 0;
+  private constrained = false;
+
+  // One resize or a pause in input is not sustained rendering pressure.
+  // Latch until release to avoid reallocating the WebGL buffer every frame.
+  get underPressure() { return this.constrained; }
 
   reset() {
     this.previous = undefined;
     this.count = 0;
     this.gesture = undefined;
     this.submitted = 0;
+    this.slowStreak = 0;
+    this.constrained = false;
   }
 
   record(now: number, width: number, height: number, gesture?: NavigationGesture, submitMs?: number) {
     if (gesture) this.gesture = !this.gesture || gesture === this.gesture ? gesture : "mixed";
     if (submitMs !== undefined) this.submit[this.submitted++ % this.submit.length] = submitMs;
     if (this.previous !== undefined && now > this.previous) {
-      this.intervals[this.count++ % this.intervals.length] = now - this.previous;
+      const dt = now - this.previous;
+      this.intervals[this.count++ % this.intervals.length] = dt;
+      this.slowStreak = dt > 24 || (submitMs ?? 0) > 12 ? this.slowStreak + 1 : 0;
+      if (this.slowStreak >= 2) this.constrained = true;
     }
     this.previous = now;
     this.width = width;
@@ -110,6 +121,7 @@ export class NavigationStats {
     return {
       ...(gesture ? {gesture} : {}),
       ...(submitted ? {submitP95Ms:tenth(work[Math.ceil(.95 * submitted)-1]!)} : {}),
+      over24Ms: dt.reduce((n, ms) => n + Number(ms > 24), 0),
       intervals: n, width: this.width, height: this.height,
       meanMs: tenth(mean), medianMs: tenth((dt[(n - 1) >> 1]! + dt[n >> 1]!) / 2),
       p95Ms: tenth(dt[Math.ceil(0.95 * n) - 1]!), fps: tenth(1000 / mean),

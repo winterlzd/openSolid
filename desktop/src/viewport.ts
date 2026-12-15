@@ -599,6 +599,7 @@ export class Viewport {
   } | null = null;
 
   // Background gradient scene (skipped when native vibrancy/Mica provides translucent glass)
+  private readonly macViewport: boolean;
   private readonly nativeThemeEnabled: boolean;
   private nativeVibrancy: boolean;
   private nativeDark = false;
@@ -684,6 +685,7 @@ export class Viewport {
   private get adaptiveMotion() {
     return this.probeBuffer ? this.probeBuffer === "adaptive2x" : adaptiveNavigationEnabled();
   }
+  private usedFallback = false;
   private readonly motion = new NavigationMotion(() => {
     this.completedGesture = this.navigationStats.finish();
     this.invalidate();
@@ -694,8 +696,9 @@ export class Viewport {
     if (this.anim) this.stepAnim(now);
     this.updateCamera();
     this.syncDrawingBuffer(this.adaptiveMotion && (this.motion.moving || !!this.anim));
-    this.render();
+    this.render(this.constrainedMotion);
     if (this.motion.moving) {
+      this.usedFallback ||= this.constrainedMotion;
       this.movingDrawCalls = this.renderer.info.render.calls;
       this.navigationStats.record(now, this.canvas.width, this.canvas.height,
         this.navMode === "none" ? this.wheelGesture : this.navMode, performance.now()-started);
@@ -704,10 +707,11 @@ export class Viewport {
       // resize runs on the next RAF, not synchronously on pointerup.
       this.canvas.dataset.navigation = JSON.stringify({
         ...this.completedGesture, idleWidth:this.canvas.width, idleHeight:this.canvas.height,
-        adaptive:this.adaptiveMotion, calls:this.movingDrawCalls,
+        adaptive:this.adaptiveMotion, fallback:this.usedFallback, calls:this.movingDrawCalls,
       });
       this.completedGesture = undefined;
     }
+    if (!this.motion.moving) this.usedFallback = false;
     this.drawTriad();
     if (this.anim) this.invalidate();
   }, () => {
@@ -724,6 +728,7 @@ export class Viewport {
     this.camera.up.set(0, 1, 0);
 
     const plat = document.documentElement.dataset.platform;
+    this.macViewport = plat === "darwin";
     this.nativeThemeEnabled = plat === "darwin" || plat === "win32";
     this.nativeVibrancy =
       (plat === "darwin" &&
@@ -4109,7 +4114,7 @@ export class Viewport {
     }
   }
 
-  private updateSilhouettes() {
+  private updateSilhouettes(constrained: boolean) {
     if (!this.silhouetteDirty || this.style === "shaded" || !this.edges.visible) return;
     this.silhouetteDirty = false;
     const parallel = this.camera instanceof THREE.OrthographicCamera;
@@ -4119,8 +4124,17 @@ export class Viewport {
       if (parallel) {
         // Translation and zoom preserve silhouettes in parallel projection.
         if (b.silhouetteDirection?.equals(cam)) continue;
-        (b.silhouetteDirection ??= new THREE.Vector3()).copy(cam);
-      } else b.silhouetteDirection = undefined;
+      }
+      // Never display the previous eye's contour. Keep structural edges and
+      // shaded faces, then regenerate dense contours on the idle/capture pass.
+      if (constrained && this.style === "shadedEdges" && b.smoothEdges.length >= 50000) {
+        b.silhouetteLines.geometry.setDrawRange(0, 0);
+        b.silhouetteDirection = undefined;
+        this.silhouetteDirty = true;
+        continue;
+      }
+      if (parallel) (b.silhouetteDirection ??= new THREE.Vector3()).copy(cam);
+      else b.silhouetteDirection = undefined;
       const idx = b.smoothEdges.write(cam, b.silhouetteAttr.array as Float32Array, parallel);
       b.silhouetteAttr.clearUpdateRanges();
       if (idx > 0) {
@@ -5608,10 +5622,14 @@ export class Viewport {
     this.invalidate();
   }
 
+  private get constrainedMotion() {
+    return this.macViewport && this.adaptiveMotion && this.motion.moving && this.navigationStats.underPressure;
+  }
+
   private syncDrawingBuffer(moving: boolean) {
     const w = this.cssW, h = this.cssH;
     if (!w || !h) return;
-    const ratio = viewportPixelRatio(w, h, this.probeBuffer ? 2 : window.devicePixelRatio, moving);
+    const ratio = viewportPixelRatio(w, h, this.probeBuffer ? 2 : window.devicePixelRatio, moving, this.constrainedMotion);
     if (this.renderer.getPixelRatio() !== ratio ||
         this.canvas.width !== Math.floor(w * ratio) || this.canvas.height !== Math.floor(h * ratio)) {
       this.renderer.setDrawingBufferSize(w, h, ratio);
@@ -5636,11 +5654,11 @@ export class Viewport {
     return Math.round(deltaWorld * 10) / 10;
   }
 
-  private render() {
+  private render(constrained = false) {
     if (this.isAssemblyMode() && this.assemblyLayer.hasExplodeTriad()) {
       this.assemblyLayer.updateTriadScale(this.distance);
     }
-    this.updateSilhouettes();
+    this.updateSilhouettes(constrained);
     const { w: cw, h: ch } = this.getCanvasSize();
     const hasPmi = !!(this.pmi.trial.length || this.snap?.modelDimensions?.length);
     const hasSketchDims = !!(this.labels.length && this.snap?.sketch && this.visibility.dimensions);
@@ -5689,6 +5707,7 @@ export class Viewport {
       if (info.revision !== rev || info.doc !== this.snap.docId || info.renderer !== "webgl2" || info.projection !== projection) {
         info.projection = projection;
         this.navigationStats.reset();
+        this.usedFallback = false;
         this.completedGesture = undefined;
         delete info.navigation;
         info.renderer = "webgl2";
