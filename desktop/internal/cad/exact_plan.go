@@ -7,14 +7,15 @@ import (
 )
 
 const (
-	exactBlindHoles int32 = 6
-	exactFillet     int32 = 7
-	exactChamfer    int32 = 8
-	exactShell      int32 = 9
-	exactNewExtrude int32 = 12
-	exactNewRevolve int32 = 13
-	exactSplineBody int32 = 16
-	exactMultiShell int32 = 21
+	exactBlindHoles    int32 = 6
+	exactFillet        int32 = 7
+	exactChamfer       int32 = 8
+	exactShell         int32 = 9
+	exactNewExtrude    int32 = 12
+	exactNewRevolve    int32 = 13
+	exactSplineBody    int32 = 16
+	exactMultiShell    int32 = 21
+	exactStationFillet int32 = 23
 )
 
 // ExactPlan is independent of tessellation. Kinds 0–5 use the Geometry ABI,

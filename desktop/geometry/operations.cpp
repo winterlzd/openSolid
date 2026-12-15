@@ -197,6 +197,7 @@ TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double>
     case pipeBody: result = combine(base,pipeSolid(p),p.at(0)); break;
     case ruledBody: result = combine(base,ruledSolid(p),p.at(3)); break;
     case blindHoles: result = drill(base, p); break;
+    case stationFilletEdges: result = stationFillet(base, p); break;
     case filletEdges:
     case chamferEdges: result = detail(base, kind, p); break;
     case hollowSolid:

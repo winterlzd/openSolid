@@ -319,8 +319,19 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 			en = "Sheet metal base must be the first active solid feature for OCCT exact export"
 		}
 	case FeatFillet:
-		if f.FilletType == "variable" || f.FilletType == "full_round" {
-			tier, zh, en = ExactSupportMeshOnly, "变量半径和完整圆角仅支持网格建模", "Variable and full-round fillets are mesh-only"
+		switch f.FilletType {
+		case "full_round":
+			tier, zh, en = ExactSupportMeshOnly, "完整圆角仅支持网格建模", "Full-round fillets are mesh-only"
+		case "variable":
+			var picks []detailPick
+			if build != nil {
+				picks = build.detailPicks[f.ID]
+			}
+			if _, err := exactStationDetail(f, picks); err != nil {
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Exact station fillets require 2–16 radii on identifiable convex straight edges between perpendicular planes on a single solid"
+			} else {
+				zh, en = "支持 OCCT 凸直边多点变量圆角", "Supports exact OCCT station fillets on convex straight edges"
+			}
 		}
 	case FeatShell:
 		if len(f.FaceThickness) > 0 {

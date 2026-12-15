@@ -25,7 +25,8 @@ constexpr int moveCopyAll = 19;
 constexpr int combineAll = 20;
 constexpr int multiHollowSolid = 21;
 constexpr int circularLoftBody = 22;
-constexpr int lastKind = circularLoftBody;
+constexpr int stationFilletEdges = 23;
+constexpr int lastKind = stationFilletEdges;
 
 gp_Pnt exactCenter(const TopoDS_Shape &shape);
 
@@ -53,6 +54,7 @@ inline gp_Dir planeNormal(const gp_Pln &plane, const TopoDS_Face &face) {
 
 TopoDS_Shape hollow(const TopoDS_Shape &base, int kind, const std::vector<double> &parameters);
 
+TopoDS_Shape stationFillet(const TopoDS_Shape &base, const std::vector<double> &parameters);
 TopoDS_Shape detail(const TopoDS_Shape &base, int kind, const std::vector<double> &parameters);
 TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double> &parameters);
 } // namespace opensolid_desktop

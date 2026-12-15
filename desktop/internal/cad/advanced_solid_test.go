@@ -131,7 +131,7 @@ func TestAdvancedSolidStationFillet(t *testing.T) {
 			t.Errorf("unexpected volume: %v tool %v edge %v", r.Volume, r.Effects[f.ID].Volume(), edge.ID)
 		}
 	}
-	checkAdvancedBody(t, d, d.RebuildFrom(b), -1)
+	checkAdvancedBody(t, d, d.RebuildFrom(b), exactStationFillet)
 	for _, bad := range [][]float64{{1}, {1, 0, 2}, {1, -1}, {1, 50}, make([]float64, 17)} {
 		f.RadiusStations = bad
 		r := d.RebuildFrom(b)
@@ -139,6 +139,44 @@ func TestAdvancedSolidStationFillet(t *testing.T) {
 			t.Fatalf("invalid radius law accepted: %v %v", bad, r.Warnings)
 		}
 	}
+}
+
+func TestStationFilletExactScope(t *testing.T) {
+	t.Run("non-perpendicular planar faces", func(t *testing.T) {
+		d := NewDocument()
+		s := &Sketch{ID: d.NewID("sk"), Plane: PlaneXY()}
+		pts := []Vec2{V2(0, 0), V2(30, 0), V2(18, 20)}
+		for i, a := range pts {
+			s.Entities = append(s.Entities, &Entity{
+				ID: d.NewID("e"), Kind: EntityLine, Pts: []Vec2{a, pts[(i+1)%len(pts)]},
+			})
+		}
+		d.Sketches = []*Sketch{s}
+		d.Features = []*Feature{{ID: d.NewID("f"), Kind: FeatExtrude, SketchID: s.ID, Op: "boss", Depth: 20}}
+		b := d.Rebuild()
+		for _, e := range b.BodyTess[0].EdgeGroups {
+			if math.Abs(e.End.Z-e.Start.Z) < 19.9 {
+				continue
+			}
+			d.Features = append(d.Features, &Feature{ID: d.NewID("f"), Kind: FeatFillet, FilletType: "variable",
+				RadiusStations: []float64{1, 1.5, 2}, Edges: []EdgeRef{{TopoID: e.ID}}})
+			checkAdvancedBody(t, d, d.RebuildFrom(b), -1)
+			return
+		}
+		t.Fatal("fixture has no vertical edge")
+	})
+	t.Run("legacy fillet parameters", func(t *testing.T) {
+		d, b := advancedSolidBlock(t)
+		e := b.BodyTess[0].EdgeGroups[0]
+		f := &Feature{ID: d.NewID("f"), Kind: FeatFillet, FilletType: "variable",
+			RadiusStart: 1, RadiusMid: 2, RadiusEnd: 3, Edges: []EdgeRef{{TopoID: e.ID}}}
+		d.Features = append(d.Features, f)
+		b = d.RebuildFrom(b)
+		summary, _ := d.ExactReadiness(b)
+		if f.Error != "" || summary.Ready || summary.MeshOnlyCount != 1 {
+			t.Fatalf("legacy support changed: %q %+v", f.Error, summary)
+		}
+	})
 }
 
 func TestAdvancedSolidSweep(t *testing.T) {

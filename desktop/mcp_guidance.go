@@ -630,6 +630,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 			"edgeTopoIds": "string[]", "tangentProp": "bool", "bodyIndex": "int",
 			"filletType": "constant|variable|full_round", "radiusStations": "2..16 positive radii, evenly spaced along straight edges", "faceTopoIds": "3 faces for full_round",
 		},
+		Notes:   "For requireExact:true with variable radii, choose convex straight edges between perpendicular plane faces on one solid. Use radiusStations rather than legacy start/mid/end fields. Radius order follows the edge orientation. Intersecting or clipped cuts are rejected.",
 		Example: `{"kind":"fillet","radius":2,"edgeFilter":"top"}`,
 	},
 	"chamfer": {

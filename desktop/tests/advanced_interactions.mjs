@@ -164,6 +164,14 @@ try {
   const fillet = await commit("fillet");
   assert.deepEqual(fillet.params.radiusStations,[1,1.25,1.5,2]);
   assert.ok(fillet.params.edges[0].topoId);
+  if (process.env.OPEN_SOLID_OCCT_WORKER) {
+    const state = await rpc("State");
+    assert.equal(state.kernel?.source,"occt",state.kernel?.reason);
+    assert.equal(state.kernel.metrics.planes,6);
+    assert.equal(state.kernel.metrics.faces,7);
+    assert.ok(state.kernel.metrics.volume < 24000);
+    await page.locator("#stat-volume").filter({hasText:state.kernel.metrics.volume.toFixed(2)}).waitFor({state:"attached"});
+  }
   await rpc("Undo");
   const top = body.faceGroups.find(g=>g.normal.z>0.9).topoId;
   const bottom = body.faceGroups.find(g=>g.normal.z< -0.9).topoId;

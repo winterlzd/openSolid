@@ -6,28 +6,30 @@
 
 一条可复测的判断标准是：同一零件改尺寸后，选中的面仍是原来的面，体积、质心和剖面仍正确，保存重开后还能导出并读回精确 STEP。能在视口看到结果，只覆盖了这条流程的一部分。
 
-1. **特征重建。** [SolidCraft 本版记录][release]列出读回 STEP 后的分裂圆柱壁、带圆角和底部倒角的盒体抽壳，以及 G2 圆角的修复和加速。openSolid 已能在编辑时校验受支持的 OCCT 历史并复用未变前缀，但并非所有可选特征都能进入精确历史。本次优先补两个已有样件，见下表。下一组应覆盖圆角与孔相交、导入后分裂的圆柱壁、上游改变后重选面和关联尺寸。
+1. **特征重建。** [SolidCraft 本版记录][release]列出读回 STEP 后的分裂圆柱壁、带圆角和底部倒角的盒体抽壳，以及 G2 圆角的修复和加速。openSolid 已能在编辑时校验受支持的 OCCT 历史并复用未变前缀，但并非所有可选特征都能进入精确历史。当前已补三个已有样件，见下表。下一组应覆盖圆角与孔相交、导入后分裂的圆柱壁、上游改变后重选面和关联尺寸。
 2. **大装配与下游引用。** SolidCraft 公布的 STEP 装配导入上限是 100,000 个实体；openSolid 的 [交换协议](../desktop/internal/exchange/assembly_request.go) 分别限制 4,096 个零件定义和 4,096 个实例，[导入](../desktop/internal/cad/assembly_import.go) 还检查三角形总量。实体、定义和实例不是同一单位，不能据此计算性能倍数。更有意义的对照是重复件与不同零件分开测首次载入、峰值内存、改孔距后的配合和剖视标注。
 3. **脚本与互操作。** SolidCraft 的 `model.select` 能按几何属性和邻接关系筛选，唯一匹配模式会报告歧义。openSolid 有拓扑 ID、拾取、剖切、测厚和试算，但尚缺统一的多条件选择与歧义报告。已有的 [FCStd、SLDPRT、F3D 路径](../desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换) 也不意味着能还原原厂草图、配合及特征历史。
 
 ### v19 精确重建回归
 
-基线为 [bc8aee5](https://github.com/winterlzd/openSolid/commit/bc8aee5d54e8fac1e06c592faa85ecc7377dab8d)。下面两个样件此前均会被 `--strict-exact` 拒绝。数据来自 Linux x64、OCCT 7.9.3 的 openSolid 本地回归，不是两款软件的同机跑分。
+基线为 [bc8aee5](https://github.com/winterlzd/openSolid/commit/bc8aee5d54e8fac1e06c592faa85ecc7377dab8d)。下面三个样件此前均会被 `--strict-exact` 拒绝。数据来自 Linux x64、OCCT 7.9.3 的 openSolid 本地回归，不是两款软件的同机跑分。
 
 | 样件 | 解析基准和回读 | 适用边界 |
 |---|---|---|
+| [四棱变半径圆角](../desktop/testdata/advanced/fillet.osd) | 40×30×20，四条竖棱的等距半径为 1、2、1、3 mm。保形三次半径律 `r(t)` 的平方积分为 919/315，材料体积为 24000 − 20(4 − π)×919/315 = **23949.9126 mm³**；方向另由质心和两个端面的面积验证 | 单个实体、两个相互垂直的平面之间的凸直边。保留同一半径律和边方向；若圆角交叠、切削超出材料或结果分裂，拒绝精确结果 |
 | [加厚底板外壳](../desktop/testdata/advanced/shell.osd) | 40×30×20，顶面开口、侧壁 2、底 4 mm。材料体积 = 40×30×20 − 36×26×16 = **9,024 mm³**。底改 5、总高改 26 后为 **11,544 mm³**。另用质心验证相对两侧的不等壁厚没有对调 | 多厚度限单个全平面实体。逐面检查生成面的实际偏移；分裂共面导致歧义、开口与保留面冲突或保留面消失时拒绝精确输出 |
 | [零曲率端部放样](../desktop/testdata/advanced/loft.osd) | 高 25，半径 10 → 5 mm，预览网格约 4,688.0019 mm³。令 `h(t)=10t³−15t⁴+6t⁵`，半径 `10−5h(t)`，积分体积 = 25π(50 + 25×181/462) = **4,696.2390 mm³**。端部换为法向时用三次曲线，体积为 **4,656.2891 mm³** | 两个平行截面、同轴单圆、无引导线。OCCT 旋转三次或五次 Bézier 母线，不以离散切片近似曲面。偏心、带孔或普通平滑放样不在此路径内 |
 
 在 `desktop/` 目录配置 `OPEN_SOLID_OCCT_WORKER` 指向本次构建的内核后运行：
 
 ```sh
+go run ./cmd/opensolid-cli check testdata/advanced/fillet.osd --strict-exact
 go run ./cmd/opensolid-cli check testdata/advanced/shell.osd --strict-exact
 go run ./cmd/opensolid-cli inspect testdata/advanced/loft.osd --exact --json
-go test -count=1 -run 'Test(AnalyticHollowBlock|MultiShell|ControlledCircularLoft|StrictAdvancedMCPExamples)' . ./internal/exchange
+go test -count=1 -run 'Test(AnalyticStationFillet|AnalyticHollowBlock|MultiShell|ControlledCircularLoft|StrictAdvancedMCPExamples)' . ./internal/exchange
 ```
 
-[外壳服务测试](../desktop/service_detail_test.go)验证严格编辑、撤销重做、保存重开和 STEP / IGES 导回；[放样交换测试](../desktop/internal/exchange/loft_interop_test.go)还覆盖倾斜反向截面和放样切除。多点变半径圆角、变截面扭转扫描和混接缝合样件仍应在严格模式下拒绝，不得将网格替作精确结果。
+[外壳服务测试](../desktop/service_detail_test.go)验证严格编辑、撤销重做、保存重开和 STEP / IGES 导回；[放样交换测试](../desktop/internal/exchange/loft_interop_test.go)还覆盖倾斜反向截面和放样切除。变截面扭转扫描和混接缝合样件仍应在严格模式下拒绝，不得将网格替作精确结果。
 
 ## 哪些差距最影响工作
 

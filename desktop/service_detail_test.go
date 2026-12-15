@@ -433,6 +433,110 @@ func TestMultiShellStrictEditAndExchange(t *testing.T) {
 	}
 }
 
+// The fixture has three edges running low-to-high and one running
+// high-to-low. Volume cannot detect a radius law applied backwards, so
+// also check its independently integrated centroid and both end profiles.
+func TestAnalyticStationFillet(t *testing.T) {
+	requireOCCT(t)
+	const volume = 20 * (1200 - (4-math.Pi)*919./315.)
+	const center = 9.998533142227208
+	s := newSolid()
+	initial, err := s.OpenPath(filepath.Join("testdata", "advanced", "fillet.osd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	strict, err := s.SetRequireExact(true, initial.DocID, initial.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact := func(workspace *Solid, snap Snapshot, wantVolume, wantCenter float64) {
+		t.Helper()
+		if snap.Kernel == nil || !snap.Kernel.Required || snap.Kernel.Source != "occt" || snap.Kernel.Metrics == nil {
+			t.Fatalf("exact station fillet not active: %+v", snap.Kernel)
+		}
+		checkExactVolume(t, *snap.Kernel.Metrics, wantVolume)
+		m, err := workspace.InspectExact()
+		if err != nil || m.MassProperties == nil {
+			t.Fatalf("mass report: %+v, %v", m, err)
+		}
+		if m.Model.Faces != 10 || m.Model.Planes != 6 ||
+			m.MassProperties.CenterOfMass.Dist(cad.V3(0, wantCenter, 0)) > 1e-6 {
+			t.Fatalf("station fillet reference direction or topology changed: %+v", m)
+		}
+	}
+	exact(s, strict, volume, center)
+	in, err := s.GetFeature("f16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicate := in
+	duplicate.Edges = append(append([]cad.EdgeRef(nil), in.Edges...), in.Edges[0])
+	if _, err := s.UpdateFeature("f16", duplicate); err == nil || s.State().Revision != strict.Revision {
+		t.Fatal("committed a duplicate edge")
+	}
+	in.RadiusStations = []float64{3, 1, 2, 1}
+	reversed, err := s.UpdateFeature("f16", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact(s, reversed, volume, 20-center)
+	exact(s, s.Undo(), volume, center)
+	exact(s, s.Redo(), volume, 20-center)
+	block, err := s.GetFeature("f15")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block.Depth = 28
+	resized, err := s.UpdateFeature("f15", block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wantVol, wantCenter = volume * 1.4, (20 - center) * 1.4
+	exact(s, resized, wantVol, wantCenter)
+
+	dir := t.TempDir()
+	file := filepath.Join(dir, "半径控制点.osd")
+	if err := s.SavePath(file); err != nil {
+		t.Fatal(err)
+	}
+	reopened := newSolid()
+	snap, err := reopened.OpenPath(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact(reopened, snap, wantVol, wantCenter)
+	for _, format := range []string{"step", "iges"} {
+		t.Run(format, func(t *testing.T) {
+			path := filepath.Join(dir, "圆角."+format)
+			roundTrip, err := reopened.exportExact(format, path)
+			if err != nil || roundTrip.Readback == nil {
+				t.Fatalf("export/readback: %+v %v", roundTrip, err)
+			}
+			checkExactVolume(t, roundTrip.Model, wantVol)
+			checkExactVolume(t, *roundTrip.Readback, wantVol)
+			reader := newSolid()
+			loaded, err := reader.OpenPath(path)
+			if err != nil || loaded.Imported == nil {
+				t.Fatalf("application reimport: %v", err)
+			}
+			checkExactVolume(t, loaded.Imported.Metrics, wantVol)
+			for _, cap := range []struct {
+				h, removedSquared float64
+			}{{0, 28}, {28, 12}} {
+				face := findFaceGroup(t, loaded.Bodies, func(f FaceGroupView) bool {
+					return f.Planar && math.Abs(f.Normal.Y) > .999 && math.Abs(f.Origin.Y-cap.h) < 1e-6
+				})
+				want := 1200 - cap.removedSquared*(1-math.Pi/4)
+				// Cap surface areas here are from the import visualization;
+				// the independently integrated native volume above is tighter.
+				if math.Abs(face.Area-want) > .10 {
+					t.Errorf("wrong radius at Y=%g: area %g, want %g", cap.h, face.Area, want)
+				}
+			}
+		})
+	}
+}
+
 func TestStrictAdvancedMCPExamples(t *testing.T) {
 	requireOCCT(t)
 	for _, tc := range []struct {
@@ -440,6 +544,7 @@ func TestStrictAdvancedMCPExamples(t *testing.T) {
 		volume float64
 	}{
 		{"shell", 9024}, {"loft", 25 * math.Pi * (50 + 25*181./462)},
+		{"fillet", 20 * (1200 - (4-math.Pi)*919./315.)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := os.ReadFile(filepath.Join("testdata", "advanced", tc.name+".json"))

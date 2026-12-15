@@ -97,8 +97,11 @@ func orientChamfer(e *StructuralEdge) {
 
 func exactDetail(f *Feature, picks []detailPick) (ExactStep, error) {
 	var step ExactStep
-	if f.FilletType == "variable" || f.FilletType == "full_round" {
-		return step, fmt.Errorf("变量半径和完整圆角暂不支持精确导出")
+	if f.FilletType == "full_round" {
+		return step, fmt.Errorf("完整圆角暂不支持精确导出")
+	}
+	if f.FilletType == "variable" {
+		return exactStationDetail(f, picks)
 	}
 	if len(picks) == 0 || len(picks) > 2048 {
 		return step, fmt.Errorf("精确修饰需要 1 至 2048 条已解析的边线")
@@ -125,6 +128,42 @@ func exactDetail(f *Feature, picks []detailPick) (ExactStep, error) {
 		for _, v := range []Vec3{p.a, p.b, p.center, p.axis, p.inside, p.normal} {
 			step.Values = append(step.Values, v.X, v.Y, v.Z)
 		}
+	}
+	return step, nil
+}
+
+// Each pair of inner poles around a station has the station value as
+// its midpoint. A cubic spline with these poles and double internal knots
+// represents the same Hermite law as the preview, without sampling it.
+func exactStationDetail(f *Feature, picks []detailPick) (ExactStep, error) {
+	stations := f.RadiusStations
+	if len(stations) < 2 {
+		return ExactStep{}, fmt.Errorf("精确变量圆角需要使用 2 至 16 个半径控制点")
+	}
+	if err := f.validateAdvancedSolidOptions(); err != nil {
+		return ExactStep{}, err
+	}
+	if len(picks) == 0 || len(picks) > 2048 {
+		return ExactStep{}, fmt.Errorf("精确变量圆角需要单个实体上两直角平面之间的可识别凸直边")
+	}
+	step := ExactStep{Kind: exactStationFillet, Values: make([]float64, 1, 1+2*len(stations)+6*len(picks))}
+	step.Values[0] = float64(len(stations))
+	slopes := stationSlopes(stations)
+	for i, r := range stations {
+		before, after := r, r
+		if i > 0 {
+			before -= slopes[i] / 3
+		}
+		if i < len(stations)-1 {
+			after += slopes[i] / 3
+		}
+		step.Values = append(step.Values, before, after)
+	}
+	for i, p := range picks {
+		if p.kind != "line" || p.a.Dist(p.b) < 1e-6 {
+			return ExactStep{}, fmt.Errorf("第 %d 条变量圆角边线必须是非退化直边", i+1)
+		}
+		step.Values = append(step.Values, p.a.X, p.a.Y, p.a.Z, p.b.X, p.b.Y, p.b.Z)
 	}
 	return step, nil
 }

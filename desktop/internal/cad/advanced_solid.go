@@ -89,20 +89,29 @@ func (res *BuildResult) rememberWalls(id string, walls []FaceRef) {
 	res.wallPicks[id] = walls
 }
 
-// Use a cubic Hermite interpolant with harmonic-mean slopes. On each
-// interval the radius stays between its endpoint values; local extrema
-// have zero slope. Explicitly sample every control station and both caps.
-func stationRadii(stations []float64) []float64 {
+// The shared cubic Hermite slopes are in units of one station interval.
+// On each interval the radius stays between its endpoint values; local
+// extrema have zero slope.
+func stationSlopes(stations []float64) []float64 {
 	slopes := make([]float64, len(stations))
 	last := len(stations) - 1
 	slopes[0] = stations[1] - stations[0]
 	slopes[last] = stations[last] - stations[last-1]
 	for i := 1; i < last; i++ {
 		a, b := stations[i]-stations[i-1], stations[i+1]-stations[i]
-		if a*b > 0 {
-			slopes[i] = 2 * a * b / (a + b)
+		if a > 0 && b > 0 || a < 0 && b < 0 {
+			if math.Abs(a) > math.Abs(b) {
+				a, b = b, a
+			}
+			slopes[i] = a / (0.5 + 0.5*a/b)
 		}
 	}
+	return slopes
+}
+
+func stationRadii(stations []float64) []float64 {
+	slopes := stationSlopes(stations)
+	last := len(stations) - 1
 	const steps = 8
 	radii := make([]float64, 0, last*steps+1)
 	for i := 0; i < last; i++ {
@@ -119,12 +128,18 @@ func stationRadii(stations []float64) []float64 {
 // reversed to keep adjacent face normals in winding order.
 func applyStationFillet(f *Feature, res *BuildResult, hits []detailEdge, refs []EdgeRef) (*Mesh, error) {
 	picks := make([]detailPick, len(hits))
+	exactable := len(res.Bodies) == 1
 	maxR := slices.Max(f.RadiusStations)
 	for i, h := range hits {
 		if h.curve != nil {
 			return nil, fmt.Errorf("多点变量圆角仅支持直边")
 		}
-		picks[i].d1 = maxR
+		e := h.straight
+		picks[i] = detailPick{kind: "line", a: refs[i].A, b: refs[i].B, d1: maxR}
+		if exactable {
+			a, b := res.Bodies[h.body].Faces[e.first], res.Bodies[h.body].Faces[e.second]
+			exactable = refs[i].TopoID != "" && e.Convex && a.Planar && b.Planar && math.Abs(e.N1.Dot(e.N2)) < 1e-7
+		}
 	}
 	if err := checkSetbacks(res.Bodies, hits, picks, true); err != nil {
 		return nil, err
@@ -161,6 +176,12 @@ func applyStationFillet(f *Feature, res *BuildResult, hits []detailEdge, refs []
 		effect.Append(tool)
 	}
 	res.Bodies, f.Edges = bodies, refs
+	if exactable {
+		if res.detailPicks == nil {
+			res.detailPicks = make(map[string][]detailPick)
+		}
+		res.detailPicks[f.ID] = picks
+	}
 	return effect, nil
 }
 
