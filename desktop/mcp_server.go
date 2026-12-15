@@ -819,6 +819,10 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 			out["bodyCount"] = len(bodies)
 			out["volume"] = round4(t.partBuild.ReportedVolume())
 			out["kernel"] = t.partBuild.Kernel
+			if h := t.partBuild.MeshEdgeHealth(); h.NonManifoldEdges > 0 {
+				out["nonManifoldEdges"] = h.NonManifoldEdges
+				out["nonManifoldNear"] = vec3Arr(h.FirstNonManifold)
+			}
 			if len(t.partBuild.Issues) > 0 {
 				out["issues"] = limitedIssues(t.partBuild.Issues)
 			}

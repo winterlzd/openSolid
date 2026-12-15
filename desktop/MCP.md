@@ -56,7 +56,13 @@ macOS 上可以使用以下客户端配置。Windows 改为安装目录里的 `o
 ]}
 ```
 
-成功后检查 `summary.deltaVolume`（整批体积变化）、`summary.size`（世界轴尺寸）和 `summary.warnings`。单步创建时直接读同名字段。切除体积变化绝对值小于 0.0001 或合并凸台后实体数增加时，默认返回警告。单步或整批设置 `strict:true` 会让异常步骤失败。体积差只能反映整体变化。孔向导的原始孔位可用 `inspect` 的 `holes` 复核，后续阵列生成的副本请单独用探针检查。默认整批回滚，`detail.opIndex` 从 0 开始，`succeededOps` 表示回滚前成功数，`boundsBeforeFailure` 为失败步骤之前的实体范围。仅在明确接受部分成功时用 `rollbackOnError:false`，并检查 `ok` 和 `errors`。
+成功后检查 `summary.deltaVolume`（整批体积变化）、`summary.size`（世界轴尺寸）和 `summary.warnings`。单步创建时直接读同名字段。切除体积变化绝对值小于 0.0001、合并凸台后实体数增加，或实体网格的开边、非流形边数量增加时，默认返回警告。单步或整批设置 `strict:true` 会让异常步骤失败。体积差只能反映整体变化。孔向导的原始孔位可用 `inspect` 的 `holes` 复核，后续阵列生成的副本请单独用探针检查。默认整批回滚，`detail.opIndex` 从 0 开始，`succeededOps` 表示回滚前成功数，`boundsBeforeFailure` 为失败步骤之前的实体范围。仅在明确接受部分成功时用 `rollbackOnError:false`，并检查 `ok` 和 `errors`。
+
+**合并与缺料检查**。凸台的 `merge:true` 需要材料相交或共用一片接触面。仅包围盒相交、点接触或棱接触的独立凸台会保留为不同实体。有意创建独立实体时用 `merge:false`。
+
+- `inspect({"what":"check"})` 和批处理的 `check` 对实体网格分别统计 `openEdges`（只有一个邻面的边段）和 `nonManifoldEdges`（超过两个邻面的边段）。后者非零时，`valid` 和 `watertight` 均为 false，`nonManifoldNear` 给出一个异常边段的中点，按世界 XYZ 排列，单位为 mm。边段数量随网格划分变化。即使 `bodyCount` 为 1 且没有开边，也可能存在零厚度连接。
+- 例如耳板底部已经并入底板，轮廓闭合线却只在一条棱上接触立柱。用 `views` 的 `probes` 查看接缝两侧的材料厚度，按设计修改闭合线，使耳板与立柱共面贴合或有体积重叠。顶层 `strict:true` 还会拒绝最终仍有开边或非流形边的实体网格。检查无法推断所有设计意图，合法的孔槽或没有接触的局部缺口仍需核对。
+- `inspect` 的 `faces` 和可解析的 `pick` 命中项可带 `planarRegion`。同一实体内、同一次重建中共享该值的来源面在视口中一起高亮。建立支撑引用继续使用实际命中的 `topoId` 或 `faceTopoId`。
 
 复杂零件可分为基体、切除与孔、圆角与倒角三个小批。在主形体完成和交付时调用 `inspect`，传入 `{"what":"snapshot","source":"software","view":"multi","width":640,"height":480,"quality":70}` 查看带方向轴和尺寸的快照。需要防止覆盖并发修改时，对 `create_primitive`、`create_feature`、`build_part` 或 `workspace(action=undo)` 传入最近摘要里的 `docId` 及 `ifRevision`（取 `revision`）。出现 `revision_conflict` 时先重新读取摘要。
 

@@ -4549,6 +4549,7 @@ export interface CheckGeometryResultUI {
   bodyCount: number;
   triangleCount: number;
   openEdges: number;
+  nonManifoldEdges: number;
   invertedBodies: number;
   minVolume: number;
   summary: string;
@@ -4605,6 +4606,7 @@ export function renderCheckGeometryPanel(host: HTMLElement, res: CheckGeometryRe
         <span>实体数量</span><span>${res.bodyCount}</span>
         <span>三角面片</span><span>${res.triangleCount}</span>
         <span>开放边界边</span><span>${res.openEdges}</span>
+        <span>非流形边</span><span>${res.nonManifoldEdges}</span>
         <span>反转实体</span><span>${res.invertedBodies}</span>
         <span>最小体积</span><span>${res.minVolume.toFixed(2)} mm³</span>
       </div>

@@ -16,22 +16,29 @@ const (
 // booleanOp performs a watertight co-refinement Boolean on two closed meshes,
 // preserving FaceIDs and FaceSurface metadata and eliminating T-junctions.
 func booleanOp(a, b *Mesh, op boolOp) *Mesh {
+	out, _ := refineBoolean(a, b, op)
+	return out
+}
+
+// The second result distinguishes a union with shared material or a common
+// face from two disjoint solids, even when their bounding boxes overlap.
+func refineBoolean(a, b *Mesh, op boolOp) (*Mesh, bool) {
 	emptyA := a == nil || len(a.Tris) == 0
 	emptyB := b == nil || len(b.Tris) == 0
 	if emptyA && emptyB {
-		return &Mesh{}
+		return &Mesh{}, false
 	}
 	if emptyA {
 		if op == boolUnion {
-			return b.Weld(1e-7)
+			return b.Weld(1e-7), false
 		}
-		return &Mesh{}
+		return &Mesh{}, false
 	}
 	if emptyB {
 		if op == boolIntersect {
-			return &Mesh{}
+			return &Mesh{}, false
 		}
-		return a.Weld(1e-7)
+		return a.Weld(1e-7), false
 	}
 
 	// Fast disjoint AABB check.
@@ -45,11 +52,11 @@ func booleanOp(a, b *Mesh, op boolOp) *Mesh {
 		case boolUnion:
 			out := a.Clone()
 			out.Append(b)
-			return out.Weld(1e-7)
+			return out.Weld(1e-7), false
 		case boolSubtract:
-			return a.Clone()
+			return a.Clone(), false
 		case boolIntersect:
-			return &Mesh{}
+			return &Mesh{}, false
 		}
 	}
 
@@ -64,11 +71,11 @@ func booleanOp(a, b *Mesh, op boolOp) *Mesh {
 	eng := newCorefineEngine(ma, mb)
 	eng.intersectAll()
 	subA, subB := eng.retriangulate()
-	out := eng.classifyAndAssemble(subA, subB, op)
+	out, contact := eng.classifyAndAssemble(subA, subB, op)
 	if out.Volume() < 1e-9 && op != boolUnion {
-		return &Mesh{}
+		return &Mesh{}, false
 	}
-	return out
+	return out, contact
 }
 
 // --- Vertex Pool with 27-neighbor spatial deduplication ---
@@ -975,7 +982,7 @@ const (
 	clsCoplanarOpp
 )
 
-func (e *corefineEngine) classifyAndAssemble(subA, subB []subTri, op boolOp) *Mesh {
+func (e *corefineEngine) classifyAndAssemble(subA, subB []subTri, op boolOp) (*Mesh, bool) {
 	// Mark edges shared across subA and subB as boundary seams.
 	edgesA := make(map[edgeKey]bool, len(subA)*2)
 	for _, t := range subA {
@@ -1025,8 +1032,10 @@ func (e *corefineEngine) classifyAndAssemble(subA, subB []subTri, op boolOp) *Me
 		out.FaceIDs = append(out.FaceIDs, t.faceID)
 	}
 
+	contact := false
 	for i, t := range subA {
 		c := clsA[i]
+		contact = contact || c != clsOutside
 		keep := false
 		switch op {
 		case boolUnion:
@@ -1042,6 +1051,7 @@ func (e *corefineEngine) classifyAndAssemble(subA, subB []subTri, op boolOp) *Me
 	}
 	for i, t := range subB {
 		c := clsB[i]
+		contact = contact || c != clsOutside
 		keep := false
 		flip := false
 		switch op {
@@ -1057,7 +1067,7 @@ func (e *corefineEngine) classifyAndAssemble(subA, subB []subTri, op boolOp) *Me
 			addTri(t, flip)
 		}
 	}
-	return compactMesh(out)
+	return compactMesh(out), contact
 }
 
 type triBox struct {

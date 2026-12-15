@@ -7,6 +7,7 @@
 - 默认侧视方向为右视。打开齿轮 → 视图与投影 → **国标习惯（左视图 · 第一角法）**，快捷键 `Ctrl/⌘ + 4`、标准视图菜单、右键笔势、基准面、装配体、工程图调色板和 MCP 的标准侧视改用左视。`Ctrl/⌘ + 3` 始终可显式切到左视。左视面法向为 −X，局部水平轴为 +Z。偏好随应用保存，切换不改已有模型的参考几何和历史。
 - 新图纸默认用第三角法，俯视在主视上方、右视在右侧。开启国标习惯后，新图纸按第一角法将俯视放在主视下方、左视放在右侧。已有图纸仍按其存储的投影法解释。接口明确指定的 `left` 或 `right` 不随偏好反转。
 - 无图像客户端可连接 `http://127.0.0.1:1206/mcp?profile=text`。从 `inspect` 的 `summary` 开始，直接重用 `nextInspect`。`views` 查三视图、材料区间与厚度，`section_view` 查切面和孔环，`pick` 返回可见面及局部贴面参数，`ray` 从任意世界坐标测厚，`holes` 核对孔向导的通孔、盲孔与原始孔壁。`build_part` 的 `dryRun:true` 支持先试算再带版本号提交。详见 [MCP 示例及数值精度](MCP.md#纯文本建模与验证) 与 [SolidCraft 对照、官方教程和测试数据](../docs/solidcraft-gap.md)。
+- 合并凸台时检查实际材料或面接触，包围盒重叠的分离实体可独立保留。视口把同一实体中共享边且连通的共面区域一起高亮，保留各特征原有的面引用。几何检查区分开边与非流形边，MCP 的 `strict:true` 会拦截此类网格异常。旧文档不会自动填补缺口。可按 [合并与缺料检查](MCP.md#小模型接入与参数纠错) 定位并修改轮廓。
 - 运行 `bun run test:interactions` 可用 Node、Chrome/Chromium 和临时 Go 工作区重放输入。非标准浏览器安装位置可用 `OPEN_SOLID_CHROME` 指定。运行 `bun scripts/bench-sketch.ts`、`bun scripts/bench-picking.ts`、`bun scripts/bench-topology.ts` 和 `bun scripts/bench-assembly.ts` 分别测局部吸附、射线拾取、显示拓扑准备和装配拾取。加 `OPEN_SOLID_NAV_TRIALS=3` 可在交互回放中交替测试三轮高分屏导航。
 - 在零件中右键单击边线，选 **选择环**，再用 **切换相邻面** 查看同一条边在另一侧的闭环。在草图中选中面，按住 Ctrl 再点该面的边线，可只选一个孔口或外环。点 **转换实体引用** 一次投影整环，一步撤销。**选择相切** 支持直线与圆弧组成的边链，以及有公共直母线的平面和圆柱面。自由曲面和装配体内的跨零件选环仍有限制。
 - 重复装配件共享局部几何并合并绘制，选中、临时遮面或透明件分别处理。`inspect` 的 `runtime` 可读 `instancedCopies` 和最近一次导航的帧间隔。运行 `OPEN_SOLID_ASSEMBLY_FRAMES=60 bun run test:interactions` 可核对 121 件样本的调用次数、提交时间和像素差异。

@@ -46,6 +46,7 @@ type FaceSurface struct {
 
 // FaceGroup describes a contiguous range of triangles belonging to one logical B-Rep face.
 type FaceGroup struct {
+	PlanarRegion TopoID      `json:"planarRegion,omitempty"`
 	Disconnected bool        `json:"disconnected,omitempty"`
 	ID           TopoID      `json:"id"`
 	FeatureID    string      `json:"featureId"`
@@ -80,6 +81,7 @@ type EdgeGroup struct {
 
 // Tessellation is the render-ready, provenance-tagged output for one solid Body.
 type Tessellation struct {
+	EdgeHealth EdgeHealth  `json:"-"`
 	BodyID     string      `json:"bodyId"`
 	Positions  []float64   `json:"positions"` // 9 floats per tri
 	Normals    []float64   `json:"normals"`   // 9 floats per tri (crease-aware smooth normals)
@@ -524,7 +526,7 @@ func (m *Mesh) BuildTessellation(bodyID string) *Tessellation {
 	}
 
 	// Build Structural B-Rep edges between distinct faces (or sharp creases > 22°).
-	out.EdgeGroups, out.Edges = extractLogicalEdges(m, sortedTris, sortedFaceIDs, normals)
+	out.EdgeGroups, out.Edges = extractLogicalEdges(out, m, sortedTris, sortedFaceIDs, normals)
 	return out
 }
 
@@ -534,33 +536,22 @@ type rawSeg struct {
 	convex bool
 }
 
-func extractLogicalEdges(m *Mesh, tris []Tri, faceIDs []TopoID, normals []Vec3) ([]EdgeGroup, []float64) {
-	type eKey struct{ a, b int }
-	// Preserve first-seen orientation and the first two adjacent triangles
-	// (also for non-manifold input), without allocating a slice per edge.
-	type eInc struct{ a, b, first, second int }
-	edgeMap := make(map[eKey]int, len(tris)*2)
-	incidences := make([]eInc, 0, len(tris)*3/2)
-
-	for ti, t := range tris {
-		for k := 0; k < 3; k++ {
-			a, b := t[k], t[(k+1)%3]
-			ka, kb := a, b
-			if ka > kb {
-				ka, kb = kb, ka
-			}
-			key := eKey{ka, kb}
-			if idx, ok := edgeMap[key]; !ok {
-				edgeMap[key] = len(incidences)
-				incidences = append(incidences, eInc{a, b, ti, -1})
-			} else if incidences[idx].second < 0 {
-				incidences[idx].second = ti
-			}
+func extractLogicalEdges(out *Tessellation, m *Mesh, tris []Tri, faceIDs []TopoID, normals []Vec3) ([]EdgeGroup, []float64) {
+	incidences := triangleEdges(tris)
+	out.EdgeHealth = edgeHealth(m.Verts, incidences)
+	regions := make([]int, len(tris))
+	for i := range regions {
+		regions[i] = i
+	}
+	root := func(i int) int {
+		for regions[i] != i {
+			regions[i] = regions[regions[i]]
+			i = regions[i]
 		}
+		return i
 	}
 	cosSharp := math.Cos(22.0 * math.Pi / 180)
 	cosSmoothInternal := math.Cos(40.0 * math.Pi / 180)
-	cosCoplanar := math.Cos(1.0 * math.Pi / 180)
 
 	var segs []rawSeg
 	var flatEdges []float64
@@ -583,20 +574,13 @@ func extractLogicalEdges(m *Mesh, tris []Tri, faceIDs []TopoID, normals []Vec3) 
 					thresh = cosSmoothInternal
 				}
 			}
+			// Join only through an actual manifold edge. A shallow bevel is
+			// still a real boundary, even for angles smaller than one degree.
+			if !inc.multiple && dot > 0 && n0.Cross(n1).Len() < 1e-7 && m.Faces[f1].Planar && m.Faces[f2].Planar {
+				regions[root(t1)] = root(t0)
+				continue
+			}
 			if f1 != f2 || dot < thresh {
-				// Avoid showing coplanar split-mesh internal edges on the same planar face.
-				if f1 == f2 && dot >= thresh {
-					continue
-				}
-				// Suppress redundant coplanar seams between two flush planar faces (e.g. fillet end-cap flush with top face),
-				// while preserving tangent boundaries between planar and curved faces.
-				if f1 != f2 && dot > cosCoplanar {
-					sf1, ok1 := m.Faces[f1]
-					sf2, ok2 := m.Faces[f2]
-					if ok1 && ok2 && sf1.Planar && sf2.Planar {
-						continue
-					}
-				}
 				include = true
 				convex = segmentConvex(m, tris, inc.a, inc.b, t0, t1, n0, n1)
 			}
@@ -608,6 +592,27 @@ func extractLogicalEdges(m *Mesh, tris []Tri, faceIDs []TopoID, normals []Vec3) 
 				f1, f2 = f2, f1
 			}
 			segs = append(segs, rawSeg{a: inc.a, b: inc.b, f1: f1, f2: f2, convex: convex})
+		}
+	}
+
+	// One feature ID can cover disconnected islands. Assign a shared
+	// highlight only if all triangles of that ID belong to one connected
+	// plane, including paths through other features. Keep all support IDs.
+	representatives := map[int]*FaceGroup{}
+	for i := range out.FaceGroups {
+		f := &out.FaceGroups[i]
+		if !f.Planar {
+			continue
+		}
+		r := root(f.TriStart)
+		if slices.ContainsFunc(regions[f.TriStart:f.TriStart+f.TriCount], func(p int) bool { return root(p) != r }) {
+			continue
+		}
+		if first := representatives[r]; first != nil {
+			first.PlanarRegion = first.ID
+			f.PlanarRegion = first.ID
+		} else {
+			representatives[r] = f
 		}
 	}
 

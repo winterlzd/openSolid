@@ -434,10 +434,11 @@ func closestPointsSegments(p1, q1, p2, q2 Vec3) (Vec3, Vec3) {
 
 // CheckGeometryResult summarizes watertightness, orientation, and volume validity across bodies.
 type CheckGeometryResult struct {
-	Valid          bool    `json:"valid"`
-	BodyCount      int     `json:"bodyCount"`
-	TriangleCount  int     `json:"triangleCount"`
-	OpenEdges      int     `json:"openEdges"`
+	Valid         bool `json:"valid"`
+	BodyCount     int  `json:"bodyCount"`
+	TriangleCount int  `json:"triangleCount"`
+	EdgeHealth
+	TotalVolume    float64 `json:"totalVolume"`
 	InvertedBodies int     `json:"invertedBodies"`
 	MinVolume      float64 `json:"minVolume"`
 	Summary        string  `json:"summary"`
@@ -454,7 +455,8 @@ func CheckGeometry(bodies []*Mesh) CheckGeometryResult {
 		out.BodyCount++
 		d := b.Diagnose()
 		out.TriangleCount += d.Triangles
-		out.OpenEdges += d.OpenEdges
+		out.EdgeHealth.add(d.EdgeHealth)
+		out.TotalVolume += d.Volume
 		if d.Inverted {
 			out.InvertedBodies++
 		}
@@ -467,13 +469,13 @@ func CheckGeometry(bodies []*Mesh) CheckGeometryResult {
 		out.Summary = "没有可检查的实体"
 		return out
 	}
-	out.Valid = out.TriangleCount > 0 && out.OpenEdges == 0 && out.InvertedBodies == 0 && out.MinVolume > 1e-6
+	out.Valid = out.TriangleCount > 0 && out.OpenEdges == 0 && out.NonManifoldEdges == 0 && out.InvertedBodies == 0 && out.MinVolume > 1e-6
 	if out.Valid {
 		out.Summary = fmt.Sprintf("检查通过：%d 个实体，%d 个三角面，0 开放边，最小体积 %.3f mm³",
 			out.BodyCount, out.TriangleCount, out.MinVolume)
 	} else {
-		out.Summary = fmt.Sprintf("检查异常：%d 个实体，%d 开放边，%d 法线翻转，最小体积 %.3f mm³",
-			out.BodyCount, out.OpenEdges, out.InvertedBodies, out.MinVolume)
+		out.Summary = fmt.Sprintf("检查异常：%d 个实体，%d 开放边，%d 非流形边，%d 法线翻转，最小体积 %.3f mm³",
+			out.BodyCount, out.OpenEdges, out.NonManifoldEdges, out.InvertedBodies, out.MinVolume)
 	}
 	return out
 }

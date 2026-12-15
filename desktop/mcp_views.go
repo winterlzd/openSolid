@@ -449,6 +449,9 @@ func (src projectionSource) describeHit(point cad.Vec3, h cad.ProjectionHit, amb
 			continue
 		}
 		hit["faceTopoId"] = string(h.Face)
+		if fg.PlanarRegion != "" {
+			hit["planarRegion"] = string(fg.PlanarRegion)
+		}
 		hit["planar"], hit["kind"] = fg.Planar, string(fg.SurfaceKind)
 		if fg.FeatureID != "" {
 			hit["featureId"] = fg.FeatureID

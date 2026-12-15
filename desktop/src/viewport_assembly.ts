@@ -1266,11 +1266,13 @@ export class AssemblyViewportLayer {
       let fg: BuiltLocalFaceGroup | undefined;
       if (topoId) fg = b.faceGroups.find((f) => f.topoId === topoId);
       if (!fg && faceId !== undefined) fg = b.faceGroups.find((f) => f.faceId === faceId);
-      if (!fg || fg.positions.length < 9) continue;
-      const out = new Float32Array(fg.positions.length);
+      if (!fg) continue;
+      const span = fg.regionPositions ?? fg.positions;
+      if (span.length < 9) continue;
+      const out = new Float32Array(span.length);
       const tmp = new THREE.Vector3();
-      for (let i = 0; i + 2 < fg.positions.length; i += 3) {
-        tmp.set(fg.positions[i]!, fg.positions[i + 1]!, fg.positions[i + 2]!).applyMatrix4(entry.group.matrixWorld);
+      for (let i = 0; i + 2 < span.length; i += 3) {
+        tmp.set(span[i]!, span[i + 1]!, span[i + 2]!).applyMatrix4(entry.group.matrixWorld);
         out[i] = tmp.x;
         out[i + 1] = tmp.y;
         out[i + 2] = tmp.z;

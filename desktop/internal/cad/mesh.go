@@ -224,12 +224,86 @@ func (m *Mesh) Bounds() (min, max Vec3) {
 	return
 }
 
+type edgeIncidence struct {
+	a, b, first, second int
+	multiple            bool
+}
+
+func triangleEdges(tris []Tri) []edgeIncidence {
+	// Preserve first-seen orientation and the first two adjacent triangles
+	// (also for non-manifold input), without allocating a slice per edge.
+	edgeMap := make(map[edgeKey]int, len(tris)*2)
+	incidences := make([]edgeIncidence, 0, len(tris)*3/2)
+
+	for ti, t := range tris {
+		for k := 0; k < 3; k++ {
+			a, b := t[k], t[(k+1)%3]
+			key := makeEdgeKey(a, b)
+			if idx, ok := edgeMap[key]; !ok {
+				edgeMap[key] = len(incidences)
+				incidences = append(incidences, edgeIncidence{a, b, ti, -1, false})
+			} else if incidences[idx].second < 0 {
+				incidences[idx].second = ti
+			} else {
+				incidences[idx].multiple = true
+			}
+		}
+	}
+
+	return incidences
+}
+
+// EdgeHealth distinguishes an open boundary from zero-thickness contact.
+// Keep a single midpoint for diagnostics without exporting any mesh data.
+type EdgeHealth struct {
+	OpenEdges        int  `json:"openEdges"`
+	NonManifoldEdges int  `json:"nonManifoldEdges"`
+	FirstNonManifold Vec3 `json:"-"`
+}
+
+func (h *EdgeHealth) add(d EdgeHealth) {
+	if h.NonManifoldEdges == 0 {
+		h.FirstNonManifold = d.FirstNonManifold
+	}
+	h.OpenEdges += d.OpenEdges
+	h.NonManifoldEdges += d.NonManifoldEdges
+}
+
+// MeshEdgeHealth reuses the incidence pass from tessellation for each
+// intermediate feature in an MCP batch.
+func (b *BuildResult) MeshEdgeHealth() (h EdgeHealth) {
+	if b != nil {
+		for _, t := range b.BodyTess {
+			if t != nil {
+				h.add(t.EdgeHealth)
+			}
+		}
+	}
+	return h
+}
+
+func edgeHealth(verts []Vec3, edges []edgeIncidence) EdgeHealth {
+	var h EdgeHealth
+	for _, e := range edges {
+		if e.second < 0 {
+			h.OpenEdges++
+		}
+		if e.multiple {
+			if h.NonManifoldEdges == 0 {
+				h.FirstNonManifold = verts[e.a].Add(verts[e.b]).Scale(.5)
+			}
+			h.NonManifoldEdges++
+		}
+	}
+	return h
+}
+
 // Diagnostics reports closedness and outward orientation of the mesh.
 type Diagnostics struct {
+	EdgeHealth
 	Triangles int     `json:"triangles"`
 	Volume    float64 `json:"volume"`
 	Area      float64 `json:"area"`
-	OpenEdges int     `json:"openEdges"`
 	Inverted  bool    `json:"inverted"`
 }
 
@@ -240,13 +314,7 @@ func (m *Mesh) Diagnose() Diagnostics {
 	v := m.SignedVolume()
 	d.Volume = math.Abs(v)
 	d.Inverted = v < -1e-9
-	if len(m.Tris) > 0 && len(m.edges()) > 0 {
-		for _, e := range m.edges() {
-			if !e.Shared {
-				d.OpenEdges++
-			}
-		}
-	}
+	d.EdgeHealth = edgeHealth(m.Verts, triangleEdges(m.Tris))
 	return d
 }
 

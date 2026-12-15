@@ -952,43 +952,19 @@ func (a *mcpAdapter) checkGeometryLocked(t *docTab) map[string]any {
 			"summary":    "没有实体可检查",
 		}
 	}
-	var triCount, openEdges, inverted int
-	var totalVol, minVol float64
-	first := true
-	for _, b := range t.partBuild.Bodies {
-		if b == nil {
-			continue
-		}
-		d := b.Diagnose()
-		triCount += d.Triangles
-		openEdges += d.OpenEdges
-		if d.Inverted {
-			inverted++
-		}
-		totalVol += d.Volume
-		if first || d.Volume < minVol {
-			minVol = d.Volume
-			first = false
-		}
+	c := cad.CheckGeometry(t.partBuild.Bodies)
+	result := map[string]any{
+		"valid":      c.Valid,
+		"watertight": c.TriangleCount > 0 && c.OpenEdges == 0 && c.NonManifoldEdges == 0 && c.InvertedBodies == 0,
+		"bodyCount":  c.BodyCount, "triangleCount": c.TriangleCount,
+		"openEdges": c.OpenEdges, "nonManifoldEdges": c.NonManifoldEdges,
+		"invertedBodies": c.InvertedBodies, "minVolume": round4(c.MinVolume),
+		"totalVolume": round4(c.TotalVolume), "summary": c.Summary,
 	}
-	bodyCount := len(t.partBuild.Bodies)
-	watertight := bodyCount > 0 && openEdges == 0 && inverted == 0
-	valid := watertight && minVol > 1e-6
-	summary := fmt.Sprintf("检查通过：%d 个实体有效 · %d 个三角面 · 0 条开边 · 体积 %.2f mm³", bodyCount, triCount, totalVol)
-	if !valid {
-		summary = fmt.Sprintf("几何存在问题：%d 条开边 · %d 个反向实体 · 最小体积 %.2f mm³", openEdges, inverted, minVol)
+	if c.NonManifoldEdges > 0 {
+		result["nonManifoldNear"] = vec3Arr(c.FirstNonManifold)
 	}
-	return map[string]any{
-		"valid":          valid,
-		"watertight":     watertight,
-		"bodyCount":      bodyCount,
-		"triangleCount":  triCount,
-		"openEdges":      openEdges,
-		"invertedBodies": inverted,
-		"minVolume":      round4(minVol),
-		"totalVolume":    round4(totalVol),
-		"summary":        summary,
-	}
+	return result
 }
 
 func describeFeature(t *docTab, f *cad.Feature) map[string]any {
@@ -1201,6 +1177,9 @@ func compactFacesPage(tess []*cad.Tessellation, bodyIdx int, planarOnly bool, no
 				"normal":    vec3Arr(fg.Normal),
 				"origin":    vec3Arr(fg.Origin),
 				"area":      round4(fg.Area),
+			}
+			if fg.PlanarRegion != "" {
+				item["planarRegion"] = string(fg.PlanarRegion)
 			}
 			if reason := problems[fg.ID]; reason != "" {
 				item["problem"] = reason

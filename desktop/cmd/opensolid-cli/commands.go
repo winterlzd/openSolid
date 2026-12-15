@@ -563,7 +563,7 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 		mp := cad.ComputeDocumentMassProperties(loaded.part, build.Bodies, *density)
 		feats := loaded.part.Summary(build)
 		ds := loaded.part.DesignState()
-		watertight, openEdges, inverted := inspectPartWatertight(build.Bodies)
+		health := cad.CheckGeometry(build.Bodies)
 
 		var exactReport *exchange.Report
 		if *exactFlag {
@@ -589,32 +589,33 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 		}
 
 		payload := map[string]any{
-			"file":           inPath,
-			"docKind":        "part",
-			"title":          loaded.part.Title,
-			"units":          loaded.part.Units,
-			"sketchCount":    len(loaded.part.Sketches),
-			"featureCount":   len(feats),
-			"features":       feats,
-			"bodyCount":      len(build.Bodies),
-			"surfaceCount":   len(build.Surfaces),
-			"watertight":     watertight,
-			"openEdges":      openEdges,
-			"invertedBodies": inverted,
-			"volume":         mp.Volume,
-			"area":           mp.Area,
-			"mass":           mp.Mass,
-			"density":        mp.Density,
-			"centerOfMass":   mp.CenterOfMass,
-			"boundsMin":      mp.BoundsMin,
-			"boundsMax":      mp.BoundsMax,
-			"configurations": ds.Configurations,
-			"parameters":     ds.Parameters,
-			"variables":      ds.Variables,
-			"exactReadiness": summary,
-			"capabilities":   caps,
-			"warnings":       build.Warnings,
-			"error":          build.Error,
+			"file":             inPath,
+			"docKind":          "part",
+			"title":            loaded.part.Title,
+			"units":            loaded.part.Units,
+			"sketchCount":      len(loaded.part.Sketches),
+			"featureCount":     len(feats),
+			"features":         feats,
+			"bodyCount":        len(build.Bodies),
+			"surfaceCount":     len(build.Surfaces),
+			"watertight":       health.Valid,
+			"openEdges":        health.OpenEdges,
+			"nonManifoldEdges": health.NonManifoldEdges,
+			"invertedBodies":   health.InvertedBodies,
+			"volume":           mp.Volume,
+			"area":             mp.Area,
+			"mass":             mp.Mass,
+			"density":          mp.Density,
+			"centerOfMass":     mp.CenterOfMass,
+			"boundsMin":        mp.BoundsMin,
+			"boundsMax":        mp.BoundsMax,
+			"configurations":   ds.Configurations,
+			"parameters":       ds.Parameters,
+			"variables":        ds.Variables,
+			"exactReadiness":   summary,
+			"capabilities":     caps,
+			"warnings":         build.Warnings,
+			"error":            build.Error,
 		}
 		if exactReport != nil {
 			payload["exactReport"] = exactReport
@@ -627,7 +628,7 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 				loaded.part.Units, len(loaded.part.Sketches), len(feats), len(build.Bodies), len(build.Surfaces))
 			fmt.Fprintf(stdout, "Volume: %.3f mm³ | Area: %.3f mm² | Mass: %.5f kg (density %.1f kg/m³)\n",
 				mp.Volume, mp.Area, mp.Mass, mp.Density)
-			fmt.Fprintf(stdout, "Watertight: %v (openEdges=%d, inverted=%d)\n", watertight, openEdges, inverted)
+			fmt.Fprintf(stdout, "Watertight: %v (openEdges=%d, nonManifoldEdges=%d, inverted=%d)\n", health.Valid, health.OpenEdges, health.NonManifoldEdges, health.InvertedBodies)
 			fmt.Fprintf(stdout, "Exact Readiness: ready=%v (%s)\n", summary.Ready, summary.SummaryEN)
 			if len(feats) > 0 {
 				fmt.Fprintln(stdout, "Features:")
@@ -1283,11 +1284,11 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 			failures = append(failures, fmt.Sprintf("curve %s: %s", id, msg))
 		}
 
-		watertight, openEdges, inverted := inspectPartWatertight(build.Bodies)
+		health := cad.CheckGeometry(build.Bodies)
 		if len(build.Bodies) == 0 {
 			failures = append(failures, "no solid bodies produced")
-		} else if !watertight {
-			failures = append(failures, fmt.Sprintf("mesh not watertight (openEdges=%d, inverted=%d)", openEdges, inverted))
+		} else if !health.Valid {
+			failures = append(failures, fmt.Sprintf("mesh not watertight (openEdges=%d, nonManifoldEdges=%d, inverted=%d)", health.OpenEdges, health.NonManifoldEdges, health.InvertedBodies))
 		}
 		if err := loaded.part.CheckModel(build); err != nil {
 			failures = append(failures, err.Error())
@@ -1319,15 +1320,16 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 
 		passed := len(failures) == 0
 		payload = map[string]any{
-			"file":           inPath,
-			"docKind":        "part",
-			"passed":         passed,
-			"watertight":     watertight,
-			"bodyCount":      len(build.Bodies),
-			"openEdges":      openEdges,
-			"invertedBodies": inverted,
-			"exactReadiness": exactSummary,
-			"failures":       failures,
+			"file":             inPath,
+			"docKind":          "part",
+			"passed":           passed,
+			"watertight":       health.Valid,
+			"bodyCount":        len(build.Bodies),
+			"openEdges":        health.OpenEdges,
+			"nonManifoldEdges": health.NonManifoldEdges,
+			"invertedBodies":   health.InvertedBodies,
+			"exactReadiness":   exactSummary,
+			"failures":         failures,
 		}
 		if exactVerified != nil {
 			payload["exactVerified"] = *exactVerified
@@ -1344,11 +1346,11 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 				compMeshes = append(compMeshes, rc.WorldMeshes...)
 			}
 		}
-		watertight, openEdges, inverted := inspectPartWatertight(compMeshes)
+		health := cad.CheckGeometry(compMeshes)
 		if len(compMeshes) == 0 {
 			failures = append(failures, "no active component meshes")
-		} else if !watertight {
-			failures = append(failures, fmt.Sprintf("assembly meshes not watertight (openEdges=%d, inverted=%d)", openEdges, inverted))
+		} else if !health.Valid {
+			failures = append(failures, fmt.Sprintf("assembly meshes not watertight (openEdges=%d, nonManifoldEdges=%d, inverted=%d)", health.OpenEdges, health.NonManifoldEdges, health.InvertedBodies))
 		}
 		exactSummary, _ := loaded.assembly.ExactReadiness(build)
 		if *strictExact {
@@ -1372,15 +1374,16 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 
 		passed := len(failures) == 0
 		payload = map[string]any{
-			"file":           inPath,
-			"docKind":        "assembly",
-			"passed":         passed,
-			"watertight":     watertight,
-			"openEdges":      openEdges,
-			"invertedBodies": inverted,
-			"solverStatus":   build.Solve.Status,
-			"exactReadiness": exactSummary,
-			"failures":       failures,
+			"file":             inPath,
+			"docKind":          "assembly",
+			"passed":           passed,
+			"watertight":       health.Valid,
+			"openEdges":        health.OpenEdges,
+			"nonManifoldEdges": health.NonManifoldEdges,
+			"invertedBodies":   health.InvertedBodies,
+			"solverStatus":     build.Solve.Status,
+			"exactReadiness":   exactSummary,
+			"failures":         failures,
 		}
 
 	case kindDrawing:
@@ -1519,30 +1522,6 @@ func cmdCommands(args []string, stdout, stderr io.Writer) int {
 }
 
 // --- helpers ---
-
-func inspectPartWatertight(bodies []*cad.Mesh) (watertight bool, openEdges, inverted int) {
-	if len(bodies) == 0 {
-		return false, 0, 0
-	}
-	var minVol float64
-	first := true
-	for _, b := range bodies {
-		if b == nil {
-			continue
-		}
-		d := b.Diagnose()
-		openEdges += d.OpenEdges
-		if d.Inverted {
-			inverted++
-		}
-		if first || d.Volume < minVol {
-			minVol = d.Volume
-			first = false
-		}
-	}
-	watertight = !first && openEdges == 0 && inverted == 0 && minVol > 1e-6
-	return watertight, openEdges, inverted
-}
 
 func formatFileExt(format string) string {
 	switch format {

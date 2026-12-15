@@ -360,6 +360,7 @@ export interface BrokenOutSpec {
 
 /** CheckGeometryResult reports solid B-Rep/mesh health across built bodies. */
 export interface CheckGeometryResult {
+  nonManifoldEdges: number;
   valid: boolean;
   bodyCount: number;
   triangleCount: number;
@@ -1618,6 +1619,7 @@ export interface ExplodedView {
 
 /** FaceGroupView describes a logical B-Rep face group on a tessellated body. */
 export interface FaceGroupView {
+  planarRegion?: string;
   faceId: number;
   topoId?: string;
   featureId?: string;

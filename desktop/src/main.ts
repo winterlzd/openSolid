@@ -3476,6 +3476,7 @@ function renderProps() {
           <span>实体数</span><span>${checkResult.bodyCount}</span>
           <span>三角面数</span><span>${checkResult.triangleCount}</span>
           <span>开边数</span><span>${checkResult.openEdges}</span>
+          <span>非流形边数</span><span>${checkResult.nonManifoldEdges}</span>
           <span>反向实体</span><span>${checkResult.invertedBodies}</span>
           <span>最小体积</span><span>${checkResult.minVolume.toFixed(2)} mm³</span>
         </div>

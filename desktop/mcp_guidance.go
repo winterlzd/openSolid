@@ -407,7 +407,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"build_part": {
 		Tool: "build_part", Kind: "build_part", Summary: "Stage a part or trial against an isolated copy of the active part.",
 		Required: []string{"ops:[{type,params},...]"},
-		Optional: map[string]any{"newPart": "bool", "requireExact": "bool, require an OCCT B-Rep before commit and for later edits", "strict": "bool, check volume changes", "dryRun": "bool, do not commit", "inspect": "only with dryRun, {what:views|section_view|holes|surfaces,...}", "docId": "string", "ifRevision": "integer", "rollbackOnError": "default true"},
+		Optional: map[string]any{"newPart": "bool", "requireExact": "bool, require an OCCT B-Rep before commit and for later edits", "strict": "bool, reject empty cuts, detached merges and new open or non-manifold mesh edges", "dryRun": "bool, do not commit", "inspect": "only with dryRun, {what:views|section_view|holes|surfaces,...}", "docId": "string", "ifRevision": "integer", "rollbackOnError": "default true"},
 		Notes:    "Use $op1, $op2 for prior operation IDs in surfaceIds, sourceFeature, sketchId, profileSketchIds or manage_feature.featureId. Count from 1 including skipped slots. Dry run returns predicted summary and geometry checks. To commit a good trial repeat ops with commitGuard.docId and commitGuard.ifRevision at top level, omit dryRun and inspect. Never reference preview IDs.",
 		Example:  `{"dryRun":true,"newPart":true,"strict":true,"ops":[{"type":"primitive","params":{"kind":"box","width":40,"height":30,"depth":8}}],"inspect":{"what":"section_view","view":"front","mapWidth":0}}`,
 	},
@@ -1014,6 +1014,7 @@ func samplePlanarFaceTopoIDs(build *cad.BuildResult, maxCount int) []string {
 type partMutationBaseline struct {
 	volume    float64
 	bodyCount int
+	edges     cad.EdgeHealth
 }
 
 func capturePartBaselineLocked(t *docTab) partMutationBaseline {
@@ -1023,6 +1024,7 @@ func capturePartBaselineLocked(t *docTab) partMutationBaseline {
 	return partMutationBaseline{
 		volume:    t.partBuild.Volume,
 		bodyCount: len(t.partBuild.Bodies),
+		edges:     t.partBuild.MeshEdgeHealth(),
 	}
 }
 
@@ -1042,6 +1044,13 @@ func evaluateGeometricGuard(base partMutationBaseline, after *cad.BuildResult, o
 	}
 	if op == "boss" && merge && base.bodyCount > 0 && afterBodies > base.bodyCount {
 		anomalies = append(anomalies, fmt.Sprintf("merge=true but bodyCount increased (%d->%d): new geometry does not touch existing solid", base.bodyCount, afterBodies))
+	}
+	health := after.MeshEdgeHealth()
+	if health.OpenEdges > base.edges.OpenEdges {
+		anomalies = append(anomalies, fmt.Sprintf("mesh has %d open edges. Check profile overlap and cut depth", health.OpenEdges))
+	}
+	if health.NonManifoldEdges > base.edges.NonManifoldEdges {
+		anomalies = append(anomalies, fmt.Sprintf("mesh has %d non-manifold edges near %v mm (XYZ). Check for zero-thickness contact or a gap. Extend the profile into the adjoining solid", health.NonManifoldEdges, vec3Arr(health.FirstNonManifold)))
 	}
 	return deltaVol, anomalies
 }

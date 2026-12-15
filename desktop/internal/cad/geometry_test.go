@@ -170,3 +170,58 @@ func TestSTLRoundTrip(t *testing.T) {
 		t.Fatalf("STL count = %d, want %d", n, len(m.Tris))
 	}
 }
+
+func TestMergeRequiresMaterialOrFaceContact(t *testing.T) {
+	base := BoxMesh(V3(0, 0, 0), V3(10, 10, 10))
+	for _, tc := range []struct {
+		name   string
+		lo, hi Vec3
+		count  int
+		volume float64
+	}{
+		{"vertex", V3(10, 10, 10), V3(12, 12, 12), 2, 1008},
+		{"edge", V3(10, 10, 0), V3(12, 12, 2), 2, 1008},
+		{"face", V3(10, 2, 2), V3(12, 4, 4), 1, 1008},
+		{"inside", V3(1, 1, 1), V3(2, 2, 2), 1, 1000},
+		{"coincident", V3(0, 0, 0), V3(10, 10, 10), 1, 1000},
+		{"crossing", V3(9, 2, 2), V3(11, 4, 4), 1, 1004},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bodies := mergeBodyIntoList([]*Mesh{base}, BoxMesh(tc.lo, tc.hi))
+			c := CheckGeometry(bodies)
+			if c.BodyCount != tc.count || !c.Valid || math.Abs(c.TotalVolume-tc.volume) > 1e-6 {
+				t.Fatal(c)
+			}
+		})
+	}
+}
+
+func TestPlanarRegionsRespectCreasesAndIslands(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		rise      float64
+		connected bool
+	}{
+		{"flush", 0, true}, {"shallow bevel", .001, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &Mesh{
+				Verts:   []Vec3{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, tc.rise}, {2, 0, 0}, {2, -1, 0}},
+				Tris:    []Tri{{0, 1, 2}, {2, 1, 3}, {1, 5, 4}},
+				FaceIDs: []TopoID{"a", "b", "c"},
+				Faces:   map[TopoID]FaceSurface{},
+			}
+			for _, id := range m.FaceIDs {
+				m.Faces[id] = FaceSurface{ID: id, Kind: SurfacePlane, Planar: true}
+			}
+			view := m.BuildTessellation("body")
+			a, b, c := view.FaceGroups[0], view.FaceGroups[1], view.FaceGroups[2]
+			if (a.PlanarRegion != "" && a.PlanarRegion == b.PlanarRegion) != tc.connected || c.PlanarRegion != "" {
+				t.Fatal(view.FaceGroups)
+			}
+			if got := len(view.Edges) / 6; got != 7 && tc.connected || got != 8 && !tc.connected {
+				t.Fatalf("got %d visible edges", got)
+			}
+		})
+	}
+}

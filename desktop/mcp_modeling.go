@@ -386,7 +386,16 @@ func beginPartTrial(t *docTab) (func(), error) {
 
 // Run OCCT once for the completed batch, including previews, before any
 // undo frame, notification or linked-document update becomes observable.
-func validateMCPKernel(t *docTab, previous *cad.BuildResult, require bool) *mcp.ToolResult {
+func validateMCPKernel(t *docTab, previous *cad.BuildResult, require, strict bool) *mcp.ToolResult {
+	// Batch steps such as configure and manage_feature can change geometry
+	// without passing the primitive/feature guard. Check the final trial too.
+	if health := t.partBuild.MeshEdgeHealth(); strict && (health.OpenEdges > 0 || health.NonManifoldEdges > 0) {
+		detail := map[string]any{"openEdges": health.OpenEdges, "nonManifoldEdges": health.NonManifoldEdges, "rolledBack": true}
+		if health.NonManifoldEdges > 0 {
+			detail["nonManifoldNear"] = vec3Arr(health.FirstNonManifold)
+		}
+		return mcp.JSONErrorResult("invalid_mesh", "Check profile overlap, zero-thickness contacts and cut depth", detail)
+	}
 	if require {
 		t.partDoc.RequireExact = true
 	}
@@ -467,7 +476,7 @@ func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessag
 		return mcp.ErrorResult(msg), nil
 	}
 
-	if failure := validateMCPKernel(t, previousBuild, args.RequireExact); failure != nil {
+	if failure := validateMCPKernel(t, previousBuild, args.RequireExact, args.Strict); failure != nil {
 		rollback()
 		a.svc.mu.Unlock()
 		return failure, nil
@@ -538,7 +547,7 @@ func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage)
 		return mcp.ErrorResult(msg), nil
 	}
 
-	if failure := validateMCPKernel(t, previousBuild, args.RequireExact); failure != nil {
+	if failure := validateMCPKernel(t, previousBuild, args.RequireExact, args.Strict); failure != nil {
 		rollback()
 		a.svc.mu.Unlock()
 		return failure, nil
@@ -839,7 +848,7 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
 	}
-	if failure := validateMCPKernel(t, previousBuild, args.RequireExact); failure != nil {
+	if failure := validateMCPKernel(t, previousBuild, args.RequireExact, args.Strict); failure != nil {
 		rollbackBatchLocked()
 		a.svc.mu.Unlock()
 		return failure, nil

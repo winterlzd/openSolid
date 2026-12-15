@@ -71,3 +71,20 @@ test("shallow dihedrals get a dynamic silhouette, sharp creases keep split norma
   expect(data.smoothNormals[11]).toBeCloseTo(1/Math.sqrt(3));
   expect(buildBodyTopology({...square(), positions:[]}).smoothNormals.length).toBe(0);
 });
+
+test("flush boss spans share one highlight but keep distinct support IDs and pick ranges", () => {
+  const body = square();
+  body.faceGroups = [0,1].map(t => ({
+    center:b, normal:up, origin:a, planar:true, triStart:t, triCount:1,
+    faceId:t, topoId:"face"+t, planarRegion:"face0",
+  }));
+  for (const part of [true,false]) {
+    const data = buildBodyTopology(body,part);
+    const [first,second] = data.faceGroups;
+    expect(Array.from(data.triToFace)).toEqual([0,1]);
+    expect(second?.topoId).toBe("face1");
+    expect(second?.positions.length).toBe(9);
+    expect(first?.regionPositions).toBe(second?.regionPositions);
+    expect(Array.from(first!.regionPositions!)).toEqual(body.positions);
+  }
+});

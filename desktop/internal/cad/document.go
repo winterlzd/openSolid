@@ -727,10 +727,12 @@ func mergeBodyIntoList(bodies []*Mesh, add *Mesh) []*Mesh {
 	for _, b := range bodies {
 		bMin, bMax := b.Bounds()
 		if aabbOverlap(bMin, bMax, addMin, addMax, 1e-4) {
-			merged = Union(b, merged)
-		} else {
-			untouched = append(untouched, b)
+			if joined, contact := refineBoolean(b, merged, boolUnion); contact {
+				merged = joined
+				continue
+			}
 		}
+		untouched = append(untouched, b)
 	}
 	return append(untouched, merged)
 }

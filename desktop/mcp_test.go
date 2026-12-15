@@ -6226,3 +6226,72 @@ func TestMCPAdvancedHeadlessAndGUIResults(t *testing.T) {
 		t.Fatal("GUI missed full snapshot")
 	}
 }
+
+func TestMCPMergedBossContactAndGaps(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	base := obj{"type": "primitive", "params": obj{"kind": "box", "min": []float64{0, 0, 0}, "max": []float64{20, 8, 10}}}
+	tower := obj{"type": "primitive", "params": obj{"kind": "box", "min": []float64{0, 8, 0}, "max": []float64{8, 20, 10}}}
+	// The closing segment joins the tower along one edge while the foot
+	// overlaps the base. The result is a single body with no open edges.
+	ear := obj{"kind": "extrude", "plane": "front", "depth": 10, "merge": true, "profile": obj{"kind": "polyline", "points": [][]float64{{8, 16}, {20, 12}, {20, 4}, {12, 4}}}}
+	args := obj{"newPart": true, "ops": []obj{base, tower, {"type": "feature", "params": ear}}}
+	before := c.mustTool("inspect", obj{"what": "summary"})
+	args["strict"] = true
+	if _, failed, msg := c.callTool("build_part", args); !failed || !strings.Contains(msg, "non-manifold") || !strings.Contains(msg, "op[2]") {
+		t.Fatalf("expected localized failure: %s", msg)
+	}
+	after := c.mustTool("inspect", obj{"what": "summary"})
+	if before["docId"] != after["docId"] || before["revision"] != after["revision"] {
+		t.Fatalf("strict batch changed document: %v", after)
+	}
+	args["strict"] = false
+	args["dryRun"] = true
+	trial := c.mustTool("build_part", args)
+	check := trial["check"].(obj)
+	if check["valid"] != false || check["watertight"] != false || num(check, "bodyCount") != 1 || num(check, "openEdges") != 0 || num(check, "nonManifoldEdges") < 1 || check["nonManifoldNear"] == nil || trial["commitGuard"] != nil {
+		t.Fatalf("unchecked zero thickness: %+v", trial)
+	}
+	if !containsSubstr(stringSlice(trial["summary"].(obj)["warnings"]), "non-manifold") {
+		t.Fatal(trial)
+	}
+	ear["profile"] = obj{"kind": "polyline", "points": [][]float64{{8, 16}, {20, 12}, {20, 4}, {8, 4}}}
+	args["strict"] = true
+	delete(args, "dryRun")
+	fixed := c.mustTool("build_part", args)
+	if fixed["check"].(obj)["valid"] != true || !s.CheckGeometry().Valid || math.Abs(num(fixed["summary"].(obj), "volume")-3280) > 1e-5 {
+		t.Fatal(fixed)
+	}
+	rows := c.mustTool("inspect", obj{"what": "faces", "normal": []float64{0, 0, 1}})["faces"].([]any)
+	ids := map[string]bool{}
+	region := ""
+	for _, r := range rows {
+		f := r.(obj)
+		if region == "" {
+			region = str(f, "planarRegion")
+		}
+		if region == "" || region != str(f, "planarRegion") {
+			t.Fatal(rows)
+		}
+		ids[str(f, "topoId")] = true
+	}
+	if len(ids) != 3 {
+		t.Fatalf("lost support provenance %v", rows)
+	}
+}
+
+func TestMCPMergeRejectsOverlappingBoundsWithoutContact(t *testing.T) {
+	type obj = map[string]any
+	c := referenceClient(t, newSolid())
+	c.mustTool("create_primitive", obj{"kind": "cylinder", "radius": 10, "depth": 12})
+	// The second cylinder is in the first one's bounding box corner.
+	other := obj{"kind": "cylinder", "radius": 1, "center": []float64{9, 9}, "depth": 12, "merge": true, "strict": true}
+	if _, failed, msg := c.callTool("create_primitive", other); !failed || !strings.Contains(msg, "bodyCount increased") {
+		t.Fatalf("false merge: %s", msg)
+	}
+	other["strict"] = false
+	if got := c.mustTool("create_primitive", other); num(got, "bodyCount") != 2 || !containsSubstr(stringSlice(got["warnings"]), "merge=true") {
+		t.Fatal(got)
+	}
+}

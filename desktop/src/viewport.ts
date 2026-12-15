@@ -3218,7 +3218,7 @@ export class Viewport {
         } else if (hit.faceId !== undefined) {
           const body = this.bodyCache.find((b) => b.id === hit.bodyId);
           const fg = body?.faceGroups[hit.faceId];
-          if (fg) this.setFaceHighlight(this.hoverFaceMesh, fg.positions);
+          if (fg) this.setFaceHighlight(this.hoverFaceMesh, fg.regionPositions ?? fg.positions);
         }
       } else if (hit.kind === "plane" && hit.planeKey) {
         nextHoverPlane = hit.planeKey;
@@ -3242,7 +3242,7 @@ export class Viewport {
     const body = this.bodyCache.find((b) => b.id === hit.bodyId);
     const fg = body && hit.faceId !== undefined ? body.faceGroups[hit.faceId] : undefined;
     if (fg) {
-      this.setFaceHighlight(this.hoverFaceMesh, fg.positions);
+      this.setFaceHighlight(this.hoverFaceMesh, fg.regionPositions ?? fg.positions);
     } else {
       this.hoverFaceMesh.visible = false;
     }
@@ -3329,6 +3329,7 @@ export class Viewport {
     const edges: { edgeRef: EdgeRef; bodyId?: string; topoId?: string }[] = [];
     const asmEdgeSegs: number[] = [];
     const facePositions: number[] = [];
+    const highlighted = new Set<Float32Array>();
     const verts: number[] = [];
     const planeKeys = new Set<string>();
     const sketchIds: string[] = [];
@@ -3371,7 +3372,10 @@ export class Viewport {
             fg = this.findMatchingFaceGroup(body, item.faceRef);
           }
           if (fg) {
-            for (let i = 0; i < fg.positions.length; i++) facePositions.push(fg.positions[i]!);
+            const span = fg.regionPositions ?? fg.positions;
+            if (highlighted.has(span)) continue;
+            highlighted.add(span);
+            for (let i = 0; i < span.length; i++) facePositions.push(span[i]!);
           }
         }
       } else if (item.kind === "plane" && item.planeKey) {

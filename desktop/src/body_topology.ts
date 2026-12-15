@@ -14,6 +14,7 @@ export interface DisplayFace {
   radius: number;
   planar: boolean;
   positions: Float32Array;
+  regionPositions?: Float32Array;
 }
 
 export interface DisplayEdge {
@@ -92,6 +93,7 @@ function neighbors(ids: Int32Array) {
 
 function suppliedFaces(b: BodyViewEx, positions: Float32Array, triToFace: Int32Array) {
   const faces: DisplayFace[] = [];
+  const regions = new Map<string, DisplayFace[]>();
   for (const f of b.faceGroups ?? []) {
     const start = Math.max(0,f.triStart), end = Math.min(f.triStart+f.triCount,triToFace.length);
     triToFace.fill(faces.length,start,end);
@@ -104,6 +106,23 @@ function suppliedFaces(b: BodyViewEx, positions: Float32Array, triToFace: Int32A
       normal, origin:new Vector3().copy(f.origin ?? center), center, radius:f.radius ?? 0,
       planar:f.planar, positions:positions.subarray(start*9,end*9),
     });
+    if (f.planar && f.planarRegion) {
+      const members = regions.get(f.planarRegion) ?? [];
+      members.push(faces[faces.length-1]!);
+      regions.set(f.planarRegion, members);
+    }
+  }
+  // Keep per-feature pick and reference spans intact. Only the overlay
+  // spans a connected plane, shared by all participating source faces.
+  for (const members of regions.values()) {
+    if (members.length < 2) continue;
+    const overlay = new Float32Array(members.reduce((n,f) => n + f.positions.length, 0));
+    let offset = 0;
+    for (const f of members) {
+      overlay.set(f.positions, offset);
+      offset += f.positions.length;
+      f.regionPositions = overlay;
+    }
   }
   return faces;
 }

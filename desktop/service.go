@@ -192,18 +192,19 @@ type FeatureInput struct {
 
 // FaceGroupView describes a logical B-Rep face group on a tessellated body.
 type FaceGroupView struct {
-	FaceID      int      `json:"faceId"`
-	TopoID      string   `json:"topoId,omitempty"`
-	FeatureID   string   `json:"featureId,omitempty"`
-	SurfaceKind string   `json:"surfaceKind,omitempty"`
-	Normal      cad.Vec3 `json:"normal"`
-	Center      cad.Vec3 `json:"center"`
-	Origin      cad.Vec3 `json:"origin"`
-	Radius      float64  `json:"radius,omitempty"`
-	Area        float64  `json:"area,omitempty"`
-	TriStart    int      `json:"triStart"`
-	TriCount    int      `json:"triCount"`
-	Planar      bool     `json:"planar"`
+	PlanarRegion string   `json:"planarRegion,omitempty"`
+	FaceID       int      `json:"faceId"`
+	TopoID       string   `json:"topoId,omitempty"`
+	FeatureID    string   `json:"featureId,omitempty"`
+	SurfaceKind  string   `json:"surfaceKind,omitempty"`
+	Normal       cad.Vec3 `json:"normal"`
+	Center       cad.Vec3 `json:"center"`
+	Origin       cad.Vec3 `json:"origin"`
+	Radius       float64  `json:"radius,omitempty"`
+	Area         float64  `json:"area,omitempty"`
+	TriStart     int      `json:"triStart"`
+	TriCount     int      `json:"triCount"`
+	Planar       bool     `json:"planar"`
 }
 
 // EdgeGroupView describes a logical CAD edge chain on a tessellated body.
@@ -364,13 +365,14 @@ type FeaturePreview struct {
 
 // CheckGeometryResult reports solid B-Rep/mesh health across built bodies.
 type CheckGeometryResult struct {
-	Valid          bool    `json:"valid"`
-	BodyCount      int     `json:"bodyCount"`
-	TriangleCount  int     `json:"triangleCount"`
-	OpenEdges      int     `json:"openEdges"`
-	InvertedBodies int     `json:"invertedBodies"`
-	MinVolume      float64 `json:"minVolume"`
-	Summary        string  `json:"summary"`
+	NonManifoldEdges int     `json:"nonManifoldEdges"`
+	Valid            bool    `json:"valid"`
+	BodyCount        int     `json:"bodyCount"`
+	TriangleCount    int     `json:"triangleCount"`
+	OpenEdges        int     `json:"openEdges"`
+	InvertedBodies   int     `json:"invertedBodies"`
+	MinVolume        float64 `json:"minVolume"`
+	Summary          string  `json:"summary"`
 }
 
 // MeasureRef identifies a picked item for Evaluate -> Measure.
@@ -3551,34 +3553,8 @@ func (s *Solid) CheckGeometry() CheckGeometryResult {
 			Summary: "没有实体可检查",
 		}
 	}
-	res := CheckGeometryResult{
-		BodyCount: len(t.partBuild.Bodies),
-	}
-	first := true
-	var totalVol float64
-	for _, b := range t.partBuild.Bodies {
-		if b == nil {
-			continue
-		}
-		d := b.Diagnose()
-		res.TriangleCount += d.Triangles
-		res.OpenEdges += d.OpenEdges
-		if d.Inverted {
-			res.InvertedBodies++
-		}
-		totalVol += d.Volume
-		if first || d.Volume < res.MinVolume {
-			res.MinVolume = d.Volume
-			first = false
-		}
-	}
-	res.Valid = res.BodyCount > 0 && res.OpenEdges == 0 && res.InvertedBodies == 0 && res.MinVolume > 1e-6
-	if res.Valid {
-		res.Summary = fmt.Sprintf("检查通过：%d 个实体有效 · %d 个三角面 · 0 条开边 · 体积 %.2f mm³", res.BodyCount, res.TriangleCount, totalVol)
-	} else {
-		res.Summary = fmt.Sprintf("几何存在问题：%d 条开边 · %d 个反向实体 · 最小体积 %.2f mm³", res.OpenEdges, res.InvertedBodies, res.MinVolume)
-	}
-	return res
+	c := cad.CheckGeometry(t.partBuild.Bodies)
+	return CheckGeometryResult{Valid: c.Valid, BodyCount: c.BodyCount, TriangleCount: c.TriangleCount, OpenEdges: c.OpenEdges, NonManifoldEdges: c.NonManifoldEdges, InvertedBodies: c.InvertedBodies, MinVolume: c.MinVolume, Summary: c.Summary}
 }
 
 // SectionView slices all current bodies against the specified plane and returns
@@ -4323,18 +4299,19 @@ func tessellationsToBodyViews(tess []*cad.Tessellation) []BodyView {
 				featID = fg.FeatureID
 			}
 			fgs[i] = FaceGroupView{
-				FaceID:      i,
-				TopoID:      string(fg.ID),
-				FeatureID:   fg.FeatureID,
-				SurfaceKind: string(fg.SurfaceKind),
-				Normal:      fg.Normal,
-				Center:      fg.Origin,
-				Origin:      fg.Origin,
-				Radius:      fg.Radius,
-				Area:        fg.Area,
-				TriStart:    fg.TriStart,
-				TriCount:    fg.TriCount,
-				Planar:      fg.Planar,
+				PlanarRegion: string(fg.PlanarRegion),
+				FaceID:       i,
+				TopoID:       string(fg.ID),
+				FeatureID:    fg.FeatureID,
+				SurfaceKind:  string(fg.SurfaceKind),
+				Normal:       fg.Normal,
+				Center:       fg.Origin,
+				Origin:       fg.Origin,
+				Radius:       fg.Radius,
+				Area:         fg.Area,
+				TriStart:     fg.TriStart,
+				TriCount:     fg.TriCount,
+				Planar:       fg.Planar,
 			}
 		}
 		egs := make([]EdgeGroupView, len(t.EdgeGroups))
