@@ -2,8 +2,8 @@ package cad
 
 import "fmt"
 
-// Knit coincident mesh edges only. Never synthesize bridging triangles,
-// trim overlapping inputs or silently turn a closed shell into a solid.
+// Join coincident preview edges without filling gaps or trimming overlaps.
+// The caller decides whether an open result or a strictly closed shell is legal.
 func knitSurface(f *Feature, res *BuildResult) (*Mesh, error) {
 	input := NewMesh()
 	for _, id := range f.SurfaceIDs {
@@ -103,4 +103,41 @@ func knitSurface(f *Feature, res *BuildResult) (*Mesh, error) {
 	}
 	m.Faces = faces
 	return m, nil
+}
+
+// A closed preview checks vertex fans and oriented edges, and is never the
+// authoritative source of the solid. Committing requires native evaluation.
+func (d *Document) knitSolidMesh(f *Feature, b *BuildResult) (*Mesh, error) {
+	if !d.RequireExact {
+		return nil, fmt.Errorf("缝合成实体需要先启用严格 B-Rep")
+	}
+	if !d.exactKnitSources(f, b) {
+		return nil, fmt.Errorf("缝合成实体只接受未裁剪的解析填充、拉伸或直纹放样片体")
+	}
+	mesh, err := knitSurface(f, b)
+	if err != nil {
+		return nil, err
+	}
+	topology, err := analyzeSurfaceTopology(mesh)
+	if err != nil {
+		return nil, err
+	}
+	if topology.loops != 0 || !topology.hasClosedComponent {
+		return nil, fmt.Errorf("缝合成实体需要完整闭壳，不能有开放边界")
+	}
+	v := mesh.SignedVolume()
+	if !isFinite(v) || v >= -1e-9 && v <= 1e-9 {
+		return nil, fmt.Errorf("缝合成实体需要有限的正体积")
+	}
+	if v < 0 {
+		mesh.Orient()
+		for id, face := range mesh.Faces {
+			// Planar face normals are oriented; cylinder axes are not.
+			if face.Planar {
+				face.Normal = face.Normal.Scale(-1)
+				mesh.Faces[id] = face
+			}
+		}
+	}
+	return mesh, nil
 }

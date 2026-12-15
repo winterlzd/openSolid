@@ -80,7 +80,8 @@ export function surfaceInput(d: FeatureDraft, base: FeatureInput): FeatureInput 
   const ids = ["surfaceLoft","surfaceBoundary","surfaceBlend"].includes(d.kind) ? d.profileSketchIds ?? [] : [];
   const trim = d.kind === "surfaceTrim";
   const wall = d.kind === "thicken";
-  return {...base, op:wall ? "boss" : "surface", merge:wall && d.merge, thickness:wall ? d.thickness : 0,
+  const solidKnit = d.kind === "surfaceKnit" && d.knitSolid;
+  return {...base, op:wall || solidKnit ? "boss" : "surface", merge:wall && d.merge, thickness:wall ? d.thickness : 0,
     sketchId: extrude || d.kind === "surfaceFill" ? d.sketchId : ids[0] ?? "", secondSketchId: ids[1] ?? "",
     continuity: d.kind === "surfaceBlend" ? d.continuity || "G2" : undefined,
     surfaceIds: d.kind === "surfaceKnit" ? d.surfaceIds : undefined,
@@ -160,7 +161,10 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
     const sources = [...knitSources(snap,d)];
     area.innerHTML = group(`要缝合的曲面（${ids.length}/16）`,sources.map(([id,name],i) =>
       `<label class="pm-check"><input type="checkbox" data-knit="${i}" ${ids.includes(id)?"checked":ids.length>=16?"disabled":""}/>${escapeHTML(name)}</label>`
-    ).join("") + `<p class="pm-note">选择 2–16 个共享完整边的相邻曲面。缝合只生成开放片体；解析填充、拉伸或直纹放样片体可精确导出。</p>`);
+    ).join("") + `<p class="pm-note">选择 2–16 个共享完整边的相邻曲面。默认结果是开放片体。</p>`
+      + `<label class="pm-check"><input id="sf-knit-solid" type="checkbox" ${d.knitSolid?"checked":""} ${snap.kernel?.required?"":"disabled"}/>闭壳成实体</label>
+      <p class="pm-note">${snap.kernel?.required?"仅对无缺口的解析闭壳生成独立实体，不自动封口或合并其它实体。":"先在“编辑”菜单开启“仅允许精确重建”。"}</p>`);
+    area.querySelector<HTMLInputElement>("#sf-knit-solid")?.addEventListener("change", e => h.update({knitSolid:(e.target as HTMLInputElement).checked}));
     area.querySelectorAll<HTMLInputElement>("[data-knit]").forEach((el,i) => {
       const id = sources[i]![0];
       el.addEventListener("change", () => h.update({surfaceIds:el.checked ? [...ids,id] : ids.filter(s=>s!==id)}));

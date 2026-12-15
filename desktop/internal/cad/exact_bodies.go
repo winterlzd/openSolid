@@ -44,7 +44,7 @@ func (d *Document) exactBodies(f *Feature, b *BuildResult) (ExactStep, error) {
 				if p.ID == f.ID {
 					break
 				}
-				if p.Suppressed || p.Kind.IsSurface() {
+				if p.Suppressed || p.IsOpenSurface() {
 					continue
 				}
 				if p.ID != f.SourceFeature || p.Op == "cut" {

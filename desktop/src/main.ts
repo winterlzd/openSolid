@@ -4485,6 +4485,7 @@ export async function openEditFeature(featureId: string) {
       distance2: params.distance2 || params.distance,
       chamferAngle: params.chamferAngle || 45,
       editingFeatureId: featureId,
+      knitSolid: params.kind === "surfaceKnit" && params.op === "boss",
       op: (params.op === "cut" ? "cut" : "boss") as "boss" | "cut",
       axis: (params.axis === "x" || params.axis === "y" || params.axis === "z" ? params.axis : params.kind === "revolve" ? "y" : "z") as "x" | "y" | "z",
       mirrorPlane: isStandardPlane(params.mirrorPlane) ? params.mirrorPlane : "Front",

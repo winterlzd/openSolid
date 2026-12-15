@@ -94,6 +94,51 @@ try {
   assert.equal(await page.locator("[data-knit]:checked").count(),2);
   await page.click("#pm-cancel");
 
+  if (process.env.OPEN_SOLID_OCCT_WORKER) {
+    await reset();
+    const circle = async plane => {
+      const {sketchId} = await rpc("BeginSketch",plane);
+      await rpc("AddEntity",{kind:"circle",pts:[{x:0,y:0}],radius:8});
+      await rpc("FinishSketch");
+      return sketchId;
+    };
+    const base = await circle("Front");
+    const raised = (await rpc("AddRefPlane",{kind:"offset",base:"Front",offset:10})).refPlanes[0].id;
+    const cap = await circle(raised);
+    await rpc("AddFeature",{kind:"surfaceExtrude",op:"surface",sketchId:base,depth:10});
+    await rpc("AddFeature",{kind:"surfaceFill",op:"surface",sketchId:base});
+    await rpc("AddFeature",{kind:"surfaceFill",op:"surface",sketchId:cap});
+    await open();
+    await command("surface:knit");
+    assert.ok(await page.locator("#sf-knit-solid").isDisabled());
+    await page.click("#pm-cancel");
+    await page.evaluate(()=>window.trigger("requireExact"));
+    await page.locator("#stat-exact").filter({hasText:"严格 B-Rep"}).waitFor();
+    await command("surface:knit");
+    assert.equal(await page.locator("#sf-knit-solid").isChecked(),false);
+    // Live preview must report the missing cap without committing anything.
+    assert.equal(await page.locator("[data-knit]:checked").count(),2);
+    await page.locator("#sf-knit-solid").check();
+    await page.locator("#pm-error").filter({hasText:"开放边界"}).waitFor();
+    assert.equal((await rpc("State")).surfaces.length,3);
+    const missing = await page.locator("[data-knit]:not(:checked)").getAttribute("data-knit");
+    await page.locator("[data-knit="+JSON.stringify(missing)+"]").check();
+    const solidKnit = await commit("surfaceKnit");
+    assert.equal(solidKnit.params.op,"boss");
+    const result = await rpc("State");
+    assert.equal(result.bodies.length,1);
+    assert.equal(result.surfaces?.length || 0,0);
+    assert.equal(result.kernel?.source,"occt",result.kernel?.reason);
+    assert.equal(result.kernel.metrics.solids,1);
+    assert.ok(Math.abs(result.kernel.metrics.volume - 640*Math.PI)<1e-6);
+    await page.locator("#stat-volume").filter({hasText:"2010.62"}).waitFor();
+    await page.locator('[data-key="feature:'+solidKnit.id+'"]').first().dispatchEvent("dblclick");
+    await page.locator("#pm-ok").waitFor();
+    assert.ok(await page.locator("#sf-knit-solid").isChecked());
+    assert.equal(await page.locator("[data-knit]:checked").count(),3);
+    await page.click("#pm-cancel");
+  }
+
   await reset();
   const pts = [{x:0,y:0},{x:20,y:0},{x:20,y:10},{x:0,y:10}];
   for (let i=0;i<4;i++) await line("Front",pts[i],pts[(i+1)%4]);

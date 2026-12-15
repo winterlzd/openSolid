@@ -16,6 +16,10 @@
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Wire.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepCheck_Shell.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 #include <BRepFill.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepBndLib.hxx>
@@ -124,8 +128,9 @@ size_t count(const TopoDS_Shape &shape, TopAbs_ShapeEnum kind) {
     return n;
 }
 
-TopoDS_Shape knit(const std::vector<double> &p, size_t end, size_t inputs, size_t boundaryLoops) {
-    check(inputs >= 2 && inputs <= 16 && boundaryLoops > 0, "精确缝合片体数或开放边界无效");
+TopoDS_Shell knit(const std::vector<double> &p, size_t end, size_t inputs, size_t boundaryLoops) {
+    check(inputs >= 2 && inputs <= 16, "精确缝合片体数无效");
+    const bool closed = boundaryLoops == 0;
     BRepBuilderAPI_Sewing sewer(1e-6);
     sewer.SetNonManifoldMode(Standard_False);
     sewer.SetMaxTolerance(1e-6);
@@ -151,21 +156,49 @@ TopoDS_Shape knit(const std::vector<double> &p, size_t end, size_t inputs, size_
     const auto result = sewer.SewedShape();
     check(!result.IsNull() && result.ShapeType() == TopAbs_SHELL &&
           sewer.NbMultipleEdges() == 0 && sewer.NbDegeneratedShapes() == 0,
-          "缝合未得到单个开放片体，或存在多重边、退化边");
-    check(sewer.NbFreeEdges() > 0, "缝合变成了闭合壳；此操作不会自动生成实体");
-    checkOpen(result);
-    ShapeAnalysis_FreeBounds boundary(result, Standard_True, Standard_True, Standard_True);
-    check(!TopExp_Explorer(boundary.GetOpenWires(), TopAbs_WIRE).More() &&
-          count(boundary.GetClosedWires(), TopAbs_WIRE) == boundaryLoops,
-          "精确缝合的自由边界与模型不一致");
+          "缝合未得到单个连通壳（开放片体或闭壳），或存在多重边、退化边");
+    const auto shell = TopoDS::Shell(result);
+    if (closed) {
+        check(sewer.NbFreeEdges() == 0, "缝合成实体需要完整闭壳，不能有开放边界");
+        BRepCheck_Shell topology(shell);
+        check(topology.Closed() == BRepCheck_NoError && topology.Orientation() == BRepCheck_NoError,
+              "解析壳未闭合，或边不满足流形定向");
+    } else {
+        check(sewer.NbFreeEdges() > 0, "缝合变成了闭合壳；此操作不会自动生成实体");
+        ShapeAnalysis_FreeBounds boundary(shell, Standard_True, Standard_True, Standard_True);
+        check(!TopExp_Explorer(boundary.GetOpenWires(), TopAbs_WIRE).More() &&
+              count(boundary.GetClosedWires(), TopAbs_WIRE) == boundaryLoops,
+              "精确缝合的自由边界与模型不一致");
+    }
+    checkOpen(shell);
     check(count(result, TopAbs_FACE) == faces &&
           std::abs(sheetArea(result)-area) <= std::max(1e-7, area*1e-6),
           "精确缝合改变了源片体面积或面数");
     BRepAlgoAPI_Check selfCheck(result, Standard_False, Standard_True);
     check(!selfCheck.HasErrors() && selfCheck.IsValid(), "精确缝合检测到片体自相交");
-    return result;
+    return shell;
 }
 } // namespace
+
+TopoDS_Shape knitSolid(const std::vector<double> &p) {
+    check(p.size() >= 4 && p[0] == 5 && p[1] >= 2 && p[1] <= 16 &&
+          p[1] == std::trunc(p[1]) && p[2] == 0 && p[3] == 0,
+          "缝合成实体参数无效");
+    auto shell = knit(p,p.size(),static_cast<size_t>(p[1]),0);
+    shell.Closed(Standard_True);
+    BRepBuilderAPI_MakeSolid make(shell);
+    check(make.IsDone(), "无法从解析闭壳生成实体");
+    auto solid = make.Solid();
+    check(BRepLib::OrientClosedSolid(solid) && BRepCheck_Analyzer(solid, Standard_True).IsValid(),
+          "缝合实体的外法向或拓扑无效");
+    BRepClass3d_SolidClassifier classifier(solid);
+    classifier.PerformInfinitePoint(1e-7);
+    check(classifier.State() == TopAbs_OUT, "缝合实体的无穷远点不在外部");
+    GProp_GProps volume;
+    BRepGProp::VolumeProperties(solid,volume,1e-9,Standard_True);
+    check(std::isfinite(volume.Mass()) && volume.Mass() > 1e-9, "缝合实体没有有限的正体积");
+    return solid;
+}
 
 TopoDS_Shape ruledSolid(const std::vector<double> &p) {
     check(p.size()>=4 && (p[0]==2 || ((p[0]==3 || p[0]==4) && p[1]==2)) &&
@@ -193,6 +226,7 @@ TopoDS_Shape openSurface(const TopoDS_Shape &imported, const std::vector<double>
     const size_t end = p.size()-6*cuts;
     TopoDS_Shape result;
     if (p[0]==4) {
+        check(cols>0, "精确开放缝合必须保留开放边界");
         result=knit(p,end,rows,cols);
     } else if (p[0]==3) {
         check(rows==1 && cols>=2 && cols<=1024 && end==4+10*cols, "精确填充截面参数无效");

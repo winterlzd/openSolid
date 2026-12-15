@@ -549,6 +549,18 @@ func TestCLICheckRecognizesOpenExactKnit(t *testing.T) {
 	}
 }
 
+func TestCLICheckRecognizesClosedExactKnit(t *testing.T) {
+	requireOCCTWorker(t)
+	code, out, stderr := runCLI("check", testdataPath("advanced/knit-solid.osd"), "--strict-exact", "--json")
+	var report map[string]any
+	if code != 0 || json.Unmarshal([]byte(out), &report) != nil || report["passed"] != true ||
+		report["exactVerified"] != true || report["watertight"] != true || report["bodyCount"] != float64(1) ||
+		report["surfaceCount"] != nil || report["openEdges"] != float64(0) ||
+		report["nonManifoldEdges"] != float64(0) || report["invertedBodies"] != float64(0) {
+		t.Fatalf("exact closed knit was misclassified: %d out=%s err=%s", code, out, stderr)
+	}
+}
+
 func TestCLIBinaryExecutionSmoke(t *testing.T) {
 	binName := "opensolid-cli"
 	if runtime.GOOS == "windows" {

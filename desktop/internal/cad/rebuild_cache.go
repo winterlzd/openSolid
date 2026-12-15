@@ -81,13 +81,14 @@ func (d *Document) featureDigest(f *Feature) ([32]byte, error) {
 	feature := *f
 	feature.Name, feature.Error, feature.Hidden = "", "", false
 	input := struct {
-		Feature    Feature
-		Sketches   []Sketch
-		Sketches3D []Sketch3D // port-sketch3d
-		Planes     []*RefPlane
-		Axes       []*RefAxis
-		Curves3D   []*Curve3D // port-part-adv
-	}{Feature: feature, Planes: d.RefPlanes, Axes: d.RefAxes, Curves3D: d.Curves3D}
+		Feature        Feature
+		SolidKnitExact bool `json:",omitempty"`
+		Sketches       []Sketch
+		Sketches3D     []Sketch3D // port-sketch3d
+		Planes         []*RefPlane
+		Axes           []*RefAxis
+		Curves3D       []*Curve3D // port-part-adv
+	}{Feature: feature, SolidKnitExact: f.KnitSolid() && d.RequireExact, Planes: d.RefPlanes, Axes: d.RefAxes, Curves3D: d.Curves3D}
 	for _, id := range f.sketchIDs() {
 		if id == "" {
 			continue
@@ -155,6 +156,8 @@ func (cache *rebuildCache) restore(previous *rebuildCache, hash [32]byte, f *Fea
 	}
 	if entry.op == "surface" {
 		res.registerSurface(f, entry.surface)
+	} else if f.KnitSolid() {
+		res.consumeKnitSources(f)
 	} else if f.Kind == FeatThicken {
 		res.Surface(f.SourceFeature).ConsumedBy = f.ID
 	}

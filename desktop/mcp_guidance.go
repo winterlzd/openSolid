@@ -615,9 +615,9 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Example:  `{"kind":"surfaceBlend","continuity":"G2","profiles":[{"plane":"front","profile":{"kind":"circle","radius":10}},{"plane":"front","offset":25,"profile":{"kind":"circle","radius":5}}]}`,
 	},
 	"surfaceKnit": {
-		Tool: "create_feature", Kind: "surfaceKnit", Summary: "Sew 2..16 active sheets with matching boundaries into one open sheet, not a solid.",
+		Tool: "create_feature", Kind: "surfaceKnit", Summary: "Sew 2..16 active sheets with matching boundaries. Default is one open sheet; op=boss explicitly requests one closed solid.",
 		Required: []string{"kind", "surfaceIds:string[]"},
-		Notes:    "Use inspect what=surfaces for IDs (or $op1 etc. in build_part). For requireExact:true use untrimmed analytic planar fills, extruded sheets or ruled lofts. Blends and closed shells are not supported.",
+		Notes:    "Use inspect what=surfaces or $opN references. Exact inputs are untrimmed analytic fills, extruded sheets or ruled lofts. For op=boss requireExact:true is mandatory: one closed orientable manifold with positive volume, without gap filling or merging other solids.",
 		Example:  `{"kind":"surfaceKnit","surfaceIds":["$op1","$op2"]}`,
 	},
 	"fillet": {

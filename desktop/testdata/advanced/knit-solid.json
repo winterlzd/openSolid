@@ -1,0 +1,12 @@
+{
+  "title": "圆筒闭壳缝合成实体",
+  "newPart": true,
+  "strict": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"feature","kind":"surfaceExtrude","plane":"front","profile":{"kind":"circle","radius":8},"depth":10},
+    {"type":"feature","kind":"surfaceFill","plane":"front","profile":{"kind":"circle","radius":8}},
+    {"type":"feature","kind":"surfaceFill","plane":"front","offset":10,"profile":{"kind":"circle","radius":8}},
+    {"type":"feature","kind":"surfaceKnit","op":"boss","surfaceIds":["$op3","$op1","$op2"]}
+  ]
+}

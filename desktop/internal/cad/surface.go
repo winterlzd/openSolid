@@ -25,6 +25,16 @@ func (k FeatureKind) IsSurface() bool {
 	return k == FeatSurfaceExtrude || k == FeatSurfaceLoft || k == FeatSurfaceTrim || k.advancedSurface()
 }
 
+// An explicit solid knit shares the edit command and source identifiers
+// with ordinary knitting, but its result is a separate solid body.
+func (f *Feature) KnitSolid() bool {
+	return f.Kind == FeatSurfaceKnit && f.Op == "boss"
+}
+
+func (f *Feature) IsOpenSurface() bool {
+	return f.Kind.IsSurface() && !f.KnitSolid()
+}
+
 // Mesh data lives once in Effects[ID]. A trim consumes its input without
 // mutating the original, so rollback and preview can still use that input.
 type SurfaceBody struct {
@@ -82,11 +92,15 @@ func (b *BuildResult) registerSurface(f *Feature, s SurfaceBody) {
 		}
 	}
 	if f.Kind == FeatSurfaceKnit {
-		for _, id := range f.SurfaceIDs {
-			b.Surface(id).ConsumedBy = f.ID
-		}
+		b.consumeKnitSources(f)
 	}
 	b.Surfaces = append(b.Surfaces, s)
+}
+
+func (b *BuildResult) consumeKnitSources(f *Feature) {
+	for _, id := range f.SurfaceIDs {
+		b.Surface(id).ConsumedBy = f.ID
+	}
 }
 
 // SurfaceDisplay deliberately does not expose the signed volume of an
@@ -130,7 +144,7 @@ func (f *Feature) validateFeatureOptions() error {
 		}
 		return nil
 	}
-	if f.Op != "" && f.Op != "surface" || f.Thin || f.Merge || f.Through || f.Draft != 0 || f.Draft2 != 0 || f.TwistDeg != 0 || f.PathSketchID != "" || len(f.GuideSketchIDs) > 0 {
+	if f.Op != "" && f.Op != "surface" && !f.KnitSolid() || f.Thin || f.Merge || f.Through || f.Draft != 0 || f.Draft2 != 0 || f.TwistDeg != 0 || f.PathSketchID != "" || len(f.GuideSketchIDs) > 0 {
 		return fmt.Errorf("开放曲面不支持实体布尔、薄壁、拔模、扭转或引导线")
 	}
 	if f.Kind != FeatSurfaceTrim && (f.SourceFeature != "" || f.TrimPlane != "" || f.TrimOffset != 0) {

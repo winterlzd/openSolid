@@ -2831,6 +2831,10 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 			view := surfaceView(nil, res, *info)
 			view.Hidden = false
 			bodies = []BodyView{view}
+		} else if f.KnitSolid() {
+			if m := res.Effects[f.ID]; m != nil {
+				bodies = tessellationsToBodyViews([]*cad.Tessellation{m.BuildTessellation("preview")})
+			}
 		}
 	case cad.FeatExtrude, cad.FeatRevolve, cad.FeatHole, cad.FeatPattern, cad.FeatCircular, cad.FeatSweep, cad.FeatPipe, cad.FeatLoft, cad.FeatBoundary, cad.FeatCurvePattern, cad.FeatSketchPattern, cad.FeatMirror, cad.FeatRib, cad.FeatThicken: // port-part-adv
 		if eff := res.Effects[f.ID]; eff != nil && len(eff.Tris) > 0 {
@@ -3410,7 +3414,7 @@ func (s *Solid) SetVisible(kind, id string, visible bool) Snapshot {
 				t.bodyRev++
 				omitBodies = false
 			} else if f := t.partDoc.Feature(id); f != nil {
-				if f.Kind.IsSurface() {
+				if f.IsOpenSurface() {
 					// Folder and history tree address the same visible sheet.
 					kind = "surface"
 					if f.Hidden == visible {
@@ -3858,6 +3862,9 @@ func (s *Solid) featureName(t *docTab, f *cad.Feature) string {
 		base = "混接曲面"
 	case cad.FeatSurfaceKnit:
 		base = "缝合曲面"
+		if f.KnitSolid() {
+			base = "缝合成实体"
+		}
 	case cad.FeatSurfaceTrim:
 		base = "剪裁曲面"
 	case cad.FeatThicken:

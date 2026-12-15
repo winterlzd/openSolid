@@ -18,7 +18,7 @@ func (d *Document) surfaceStep(b *BuildResult, id string) (ExactStep, error) {
 	for id != "import" {
 		f := d.Feature(id)
 		info := b.Surface(id)
-		if info == nil || f == nil || !f.Kind.IsSurface() {
+		if info == nil || f == nil || !f.IsOpenSurface() {
 			return step, fmt.Errorf("找不到源曲面")
 		}
 		if info.ApproxInput {

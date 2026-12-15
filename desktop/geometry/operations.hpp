@@ -26,7 +26,8 @@ constexpr int combineAll = 20;
 constexpr int multiHollowSolid = 21;
 constexpr int circularLoftBody = 22;
 constexpr int stationFilletEdges = 23;
-constexpr int lastKind = stationFilletEdges;
+constexpr int knitSolidBody = 24;
+constexpr int lastKind = knitSolidBody;
 
 gp_Pnt exactCenter(const TopoDS_Shape &shape);
 
@@ -41,6 +42,7 @@ TopoDS_Shape ruledSolid(const std::vector<double> &parameters);
 // Uses the same pcurve integration as the STEP/IGES round trip.
 double sheetArea(const TopoDS_Shape &shape);
 TopoDS_Shape openSurface(const TopoDS_Shape &imported, const std::vector<double> &parameters);
+TopoDS_Shape knitSolid(const std::vector<double> &parameters);
 TopoDS_Shape group(const std::vector<TopoDS_Shape> &shapes);
 TopoDS_Shape splitFreeSheets(TopoDS_Shape &base);
 // A reflected placement can leave the plane axis opposite to dU x dV.

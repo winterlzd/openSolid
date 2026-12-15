@@ -363,6 +363,12 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 			}
 		}
 	case FeatSurfaceFill, FeatSurfaceKnit:
+		if f.KnitSolid() {
+			if build != nil && d != nil && d.RequireExact && build.Effects[f.ID] != nil && d.exactKnitSources(f, build) {
+				tier, zh, en = ExactSupportExact, "支持 OCCT 严格验证解析闭壳成实体", "Supports closed analytic shell to solid, validated by OCCT"
+			}
+			break
+		}
 		if build != nil {
 			if info := build.Surface(f.ID); info != nil && !info.ApproxInput {
 				tier = ExactSupportExact
@@ -429,7 +435,7 @@ func (d *Document) ExactReadiness(build *BuildResult) (ExactReadinessSummary, []
 			meshOnly = append(meshOnly, cap)
 		} else {
 			exactCount++
-			if !f.Kind.IsSurface() {
+			if !f.IsOpenSurface() {
 				hasPriorSolid = true
 			}
 			if canPatternExactly(f.Kind) {
@@ -439,12 +445,12 @@ func (d *Document) ExactReadiness(build *BuildResult) (ExactReadinessSummary, []
 	}
 
 	openSurface := hasOpenSurface(build, nil)
-	if !openSurface {
+	if build == nil {
 		for _, f := range d.Features {
-			if f == nil || f.Suppressed || (build != nil && build.RolledBack[f.ID]) {
+			if f == nil || f.Suppressed {
 				continue
 			}
-			if f.Kind.IsSurface() {
+			if f.IsOpenSurface() {
 				openSurface = true
 				break
 			}

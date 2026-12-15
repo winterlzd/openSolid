@@ -3615,6 +3615,7 @@ export interface FeatureDraft extends PartAdvDraftFields { // port-part-adv
   sheetInvalid?: boolean;
   surfaceInvalid?: boolean;
   surfaceIds?: string[];
+  knitSolid?: boolean;
   continuity?: string;
   trimPlane?: string;
   trimOffset?: number;

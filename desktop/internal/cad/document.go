@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 19
+const DocumentVersion = 20
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -494,7 +494,9 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		var surface SurfaceBody
 		if err == nil {
 			switch {
-			case f.Kind.IsSurface():
+			case f.KnitSolid():
+				mesh, err = d.knitSolidMesh(f, res)
+			case f.IsOpenSurface():
 				mesh, surface, err = d.evaluateSurface(f, res)
 			case f.Kind == FeatThicken:
 				mesh, err = d.thickenMesh(f, res)
@@ -539,8 +541,13 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		ops := f.Op
 		switch f.Kind {
 		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim, FeatSurfaceBoundary, FeatSurfaceKnit, FeatSurfaceFill, FeatSurfaceBlend:
-			ops = "surface"
-			res.registerSurface(f, surface)
+			if f.KnitSolid() {
+				ops = "boss"
+				res.consumeKnitSources(f)
+			} else {
+				ops = "surface"
+				res.registerSurface(f, surface)
+			}
 		case FeatThicken:
 			ops = "boss"
 			res.Surface(f.SourceFeature).ConsumedBy = f.ID
@@ -705,7 +712,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 	if len(res.Bodies) == 0 && len(d.Features) > 0 && d.RollbackAfter == "" {
 		hasActive := false
 		for _, f := range d.Features {
-			if !f.Suppressed && !f.Kind.IsSurface() {
+			if !f.Suppressed && !f.IsOpenSurface() {
 				hasActive = true
 				break
 			}
@@ -1162,6 +1169,9 @@ func (d *Document) forStorage() *Document {
 		if f.requiresV19() {
 			cp.Version = max(cp.Version, 19)
 		}
+		if f.KnitSolid() {
+			cp.Version = max(cp.Version, 20)
+		}
 		if f.ReorderedProfile {
 			cp.Version = max(cp.Version, 18)
 		}
@@ -1175,7 +1185,7 @@ func (d *Document) forStorage() *Document {
 	return &cp
 }
 
-// UnmarshalDocument reads v1–v19 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v20 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -1215,6 +1225,9 @@ func (d *Document) validateLoaded() error {
 	for i, f := range d.Features {
 		if f == nil {
 			return fmt.Errorf("零件包含空特征")
+		}
+		if f.KnitSolid() && d.Version < 20 {
+			return fmt.Errorf("缝合成实体需要零件文档版本 20 或更高")
 		}
 		if f.requiresV19() && d.Version < 19 {
 			return fmt.Errorf("高级实体或曲面特征需要零件文档版本 19 或更高")
@@ -1364,7 +1377,7 @@ func (d *Document) Summary(res *BuildResult) []FeatureSummary {
 	out := make([]FeatureSummary, 0, len(d.Features))
 	for _, f := range d.Features {
 		v := 0.0
-		if m := res.Effects[f.ID]; m != nil && !f.Kind.IsSurface() {
+		if m := res.Effects[f.ID]; m != nil && !f.IsOpenSurface() {
 			v = m.Volume()
 		}
 		out = append(out, FeatureSummary{

@@ -185,7 +185,7 @@ TopoDS_Shape transformBodies(const TopoDS_Shape &base, int kind, const std::vect
 } // namespace
 
 TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double> &p) {
-    check(!base.IsNull() || kind==ruledBody || kind==pipeBody || kind==splineBody || kind==circularLoftBody, "特征缺少基体");
+    check(!base.IsNull() || kind==ruledBody || kind==pipeBody || kind==splineBody || kind==circularLoftBody || kind==knitSolidBody, "特征缺少基体");
     TopoDS_Shape result;
     switch (kind) {
     case scaleAll:
@@ -196,6 +196,7 @@ TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double>
     case splineBody: result = combine(base,splineSolid(base,p),p.at(1)); break;
     case pipeBody: result = combine(base,pipeSolid(p),p.at(0)); break;
     case ruledBody: result = combine(base,ruledSolid(p),p.at(3)); break;
+    case knitSolidBody: result = combine(base,knitSolid(p),0); break;
     case blindHoles: result = drill(base, p); break;
     case stationFilletEdges: result = stationFillet(base, p); break;
     case filletEdges:

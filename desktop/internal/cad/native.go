@@ -69,6 +69,13 @@ type NativeEvaluator func(*ExactPlan) (*ImportedBody, *ExactMetrics, error)
 func (b *BuildResult) ActivateNative(d *Document, previous *BuildResult, evaluate NativeEvaluator) error {
 	b.Kernel = KernelStatus{Source: "empty", Required: d.RequireExact}
 	b.checkpoint = nil
+	if !d.RequireExact {
+		for _, f := range d.Features {
+			if f.KnitSolid() && !f.Suppressed && !b.RolledBack[f.ID] {
+				return &KernelError{f.ID, "有活动的缝合实体时不能退出严格 B-Rep"}
+			}
+		}
+	}
 	fail := func(err error) error {
 		b.Kernel.Source = "mesh"
 		b.Kernel.Reason = err.Error()

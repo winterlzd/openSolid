@@ -59,9 +59,13 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 		var cuts []ExactStep
 		var err error
 		switch f.Kind {
-		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim, FeatSurfaceFill, FeatSurfaceKnit:
-			// Package surviving open shells after the solid tree. The worker
-			// separates any imported free faces before evaluating booleans.
+		case FeatSurfaceKnit:
+			if !f.KnitSolid() {
+				continue
+			}
+			step, err = d.exactSolidKnit(f, build)
+		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim, FeatSurfaceFill:
+			// Package surviving open shells after the solid tree.
 			continue
 		case FeatSheet:
 			if f.Sheet == nil || len(plan.BRep)+len(plan.Steps) > 0 {

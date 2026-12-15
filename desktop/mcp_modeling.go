@@ -526,6 +526,9 @@ func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage)
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
 	}
+	if args.RequireExact {
+		t.partDoc.RequireExact = true
+	}
 	fid, err := a.execFeatureLocked(t, args)
 	if err != nil {
 		rollback()
@@ -535,7 +538,7 @@ func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage)
 	}
 
 	effOp := effectiveFeatureOp(args)
-	effMerge := effOp == "boss"
+	effMerge := effOp == "boss" && strings.TrimSpace(args.Kind) != string(cad.FeatSurfaceKnit)
 	if args.Merge != nil {
 		effMerge = *args.Merge
 	}
@@ -732,6 +735,9 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 		}
 	}
 
+	if args.RequireExact {
+		t.partDoc.RequireExact = true
+	}
 	createdIDs := make([]string, 0, len(args.Ops))
 	// Keep failed and non-creating slots empty. Positional references must
 	// never silently retarget when rollbackOnError is false.
@@ -1001,21 +1007,21 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 			}
 		}
 		base := capturePartBaselineLocked(t)
+		if f.RequireExact {
+			t.partDoc.RequireExact = true
+		}
 		id, err := a.execFeatureLocked(t, f)
 		if err != nil {
 			return "", rep.Warnings, err
 		}
 		effOp := effectiveFeatureOp(f)
-		effMerge := effOp == "boss"
+		effMerge := effOp == "boss" && strings.TrimSpace(f.Kind) != string(cad.FeatSurfaceKnit)
 		if f.Merge != nil {
 			effMerge = *f.Merge
 		}
 		_, anomalies := evaluateGeometricGuard(base, t.partBuild, effOp, effMerge)
 		if (strict || f.Strict) && len(anomalies) > 0 {
 			return "", rep.Warnings, fmt.Errorf("%s", strings.Join(anomalies, "; "))
-		}
-		if f.RequireExact {
-			t.partDoc.RequireExact = true
 		}
 		warns := append(featureArgsWarnings(f), rep.Warnings...)
 		warns = append(warns, anomalies...)
@@ -2374,6 +2380,12 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			return "", fmt.Errorf("加厚需要源曲面和正厚度")
 		}
 	case cad.FeatSurfaceKnit:
+		if op == "boss" {
+			if args.Merge != nil && *args.Merge {
+				return "", fmt.Errorf("缝合成实体只生成独立实体，不执行布尔合并")
+			}
+			in.Merge = false
+		}
 		if args.Profile != nil || args.Plane != "" || args.Offset != 0 || args.FaceTopoID != "" || args.FaceIndex != nil || !args.Attach.IsEmpty() || len(args.Normal)+len(args.Origin) > 0 {
 			return "", fmt.Errorf("缝合曲面请通过 surfaceIds 指定源曲面，无需轮廓或基准面")
 		}

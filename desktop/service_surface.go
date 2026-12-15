@@ -46,6 +46,12 @@ func surfaceInput(t *docTab, f *cad.Feature, in FeatureInput) error {
 		}
 		return nil
 	}
+	if f.Kind == cad.FeatSurfaceKnit && in.Op == "boss" {
+		if f.Merge {
+			return fmt.Errorf("缝合成实体只生成独立实体，不执行布尔合并")
+		}
+		return nil
+	}
 	if in.Op != "" && in.Op != "surface" {
 		return fmt.Errorf("曲面是开放片体，不能作为凸台或切除")
 	}
