@@ -6315,8 +6315,14 @@ func TestMCPPartNamingAndSave(t *testing.T) {
 		if _, failed, _ := c.callTool("workspace", map[string]any{"action": "save", "path": path}); !failed {
 			t.Fatalf("accepted placeholder path %q", name)
 		}
-		if _, err := os.Stat(path); !os.IsNotExist(err) || s.State().Path != "" {
-			t.Fatalf("failed save changed disk or tab: %v", err)
+		// Windows rejects "*" in Stat itself. Inspect the valid parent
+		// directory to catch writes under the original or a sanitized name.
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := s.State().Path; len(entries) != 0 || got != "" {
+			t.Fatalf("rejected save %q left files %v or tab path %q", name, entries, got)
 		}
 	}
 	c.mustTool("create_primitive", map[string]any{"kind": "box", "width": 8, "height": 10, "depth": 2})
