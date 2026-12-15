@@ -8,6 +8,7 @@ import { initWindowsUI } from "./windows_ui";
 import { measurementFields, measurementRows, sameMeasureTarget, worldPoint, worldWitnesses, type MeasureChoice } from "./measurement";
 import { renderExactPanel } from "./ui_exact";
 import { showComponentProperties } from "./ui_component";
+import { showReferenceRepair } from "./ui_reference_repair";
 import { showSketchRepair } from "./ui_sketch_repair";
 import { chooseSlicerFormat, isSketchDimension } from "./ui";
 import { ControlEditor, controlMenu, type ControlMode } from "./ui_control";
@@ -5048,6 +5049,12 @@ async function runCommand(id: string) {
 
       case "rebuild":
         apply(await Solid.rebuildChanged());
+        break;
+      case "repairReference":
+        await showReferenceRepair(apply);
+        break;
+      case "requireExact":
+        if (snap?.docType === "part") apply(await Solid.setRequireExact(!snap.kernel?.required, snap.docId, snap.revision));
         break;
       case "forceRebuild":
         apply(await Solid.rebuildAll());

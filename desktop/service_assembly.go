@@ -1227,27 +1227,24 @@ func (s *Solid) DragComponent(compID string, targetPos cad.Vec3, targetRot *cad.
 		return snap, fmt.Errorf("所选零部件已固定，无法移动")
 	}
 
-	trial := t.asmDoc
 	if t.asmDrag != nil && t.asmDrag.compID != compID {
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("拖动对象已更改")
 	}
-	if requiresMotionTrial(trial) {
-		trial = t.asmDoc.MotionCopy()
-	}
+	// Even ordinary concentric/plane mates can become inconsistent after a
+	// topology change. Keep the last valid pose and undo frame on any failure.
+	trial := t.asmDoc.MotionCopy()
 	solveRes := cad.SolveAssembly(trial, cad.AssemblySolveOptions{
 		DragCompID:    compID,
 		DragTargetPos: &targetPos,
 		DragTargetRot: targetRot,
 		SkipDOF:       true,
 	})
-	if trial != t.asmDoc {
-		if !solveRes.Converged || solveRes.MaxResid > 1e-5 {
-			s.mu.Unlock()
-			return Snapshot{}, fmt.Errorf("拖动超出限位或传动配合允许的范围")
-		}
-		t.asmDoc.ApplyMotion(trial)
+	if !solveRes.Converged || !(solveRes.MaxResid <= 1e-5) {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("拖动无法满足配合，已保留原位置")
 	}
+	t.asmDoc.ApplyMotion(trial)
 	if t.asmBuild != nil {
 		t.asmBuild.Solve.Converged = solveRes.Converged
 		t.asmBuild.Solve.MaxResid = solveRes.MaxResid

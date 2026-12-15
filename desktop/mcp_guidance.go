@@ -378,10 +378,36 @@ type mcpKindSchema struct {
 }
 
 var mcpSchemaRegistry = map[string]mcpKindSchema{
+	"set_kernel": {
+		Tool: "workspace", Kind: "set_kernel", Summary: "Require a checked OCCT solid or sheet for part edits.",
+		Required: []string{"action=set_kernel", "requireExact:boolean"},
+		Optional: map[string]any{"docId": "current part ID", "ifRevision": "positive revision"},
+		Notes:    "Read inspect(what=summary).kernel for source, failure owner and reason. False restores automatic mode. New primitives, features and batches also accept requireExact:true. A retained display cannot be exported.",
+		Example:  `{"action":"set_kernel","requireExact":true}`,
+	},
+	"repair": {
+		Tool: "manage_feature", Kind: "repair", Summary: "Preview or commit simultaneous topology replacements on one owner.",
+		Required: []string{"action=repair", "featureId", "params:{docId,revision,replacements}"},
+		Optional: map[string]any{"params.preview": "boolean"},
+		Notes:    "List inspect(what=references,kind=repair) bindings. Add id=owner and source=from for targets. Use live IDs and revision. For build_part use the outer docId, ifRevision and dryRun, and only replacements inside params.",
+		Example:  `{"action":"repair","featureId":"sk2","params":{"docId":"p1","revision":5,"replacements":{"old":"new"},"preview":true}}`,
+	},
+	"sldprt": {
+		Tool: "workspace", Kind: "sldprt", Summary: "Import saved SOLIDWORKS part geometry.",
+		Required: []string{"action=open", "path"},
+		Notes:    "workspace status reports localSolidWorks for the macOS offline reader. Inspect imported.parasolid for fitting and configuration. Save as .osd or export step-exact. No native features, assemblies or drawings. Native export needs Windows SOLIDWORKS.",
+		Example:  `{"action":"open","path":"/path/to/part.SLDPRT"}`,
+	},
+	"diagnose": {
+		Tool: "sketch", Kind: "diagnose", Summary: "Inspect sketch freedom and locate conflicting groups.",
+		Required: []string{"action=diagnose"}, Optional: map[string]any{"sketchId": "active by default"},
+		Notes:   "Read dof, mobility, partial and conflictGroups. Coordinates may be coupled. Check diagnosticsLimited and mobilityTruncated. Use sketch repair for constraint edits.",
+		Example: `{"action":"diagnose","sketchId":"sk2"}`,
+	},
 	"build_part": {
 		Tool: "build_part", Kind: "build_part", Summary: "Stage a part or trial against an isolated copy of the active part.",
 		Required: []string{"ops:[{type,params},...]"},
-		Optional: map[string]any{"newPart": "bool", "strict": "bool, check volume changes", "dryRun": "bool, do not commit", "inspect": "only with dryRun, {what:views|section_view|holes,...}", "docId": "string", "ifRevision": "integer", "rollbackOnError": "default true"},
+		Optional: map[string]any{"newPart": "bool", "requireExact": "bool, require an OCCT B-Rep before commit and for later edits", "strict": "bool, check volume changes", "dryRun": "bool, do not commit", "inspect": "only with dryRun, {what:views|section_view|holes,...}", "docId": "string", "ifRevision": "integer", "rollbackOnError": "default true"},
 		Notes:    "Dry run returns predicted summary and geometry checks. To commit a good trial repeat ops with commitGuard.docId and commitGuard.ifRevision at top level, omit dryRun and inspect. Never reference preview IDs.",
 		Example:  `{"dryRun":true,"newPart":true,"strict":true,"ops":[{"type":"primitive","params":{"kind":"box","width":40,"height":30,"depth":8}}],"inspect":{"what":"section_view","view":"front","mapWidth":0}}`,
 	},
@@ -805,7 +831,7 @@ func schemaIndexPayload() map[string]any {
 		"features":   feats,
 		"profiles":   profs,
 		"inspection": []string{"views", "section_view", "pick", "ray", "holes", "loop", "tangent"},
-		"workflows":  []string{"build_part", "sketch", "sketches", "move", "select_chain"},
+		"workflows":  []string{"build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "repair", "diagnose", "sldprt"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,
 			"worldBox":   `{"kind":"box","worldCenter":[0,6,0],"size3":[100,12,60]} or {"kind":"box","min":[-50,0,-30],"max":[50,12,30]}`,
@@ -1094,13 +1120,13 @@ func textProfileTool(t mcp.Tool) mcp.Tool {
 		case "sketch":
 			t.Description = "schema kind=sketch, move or select_chain. For move: params {entityId:$1,pointIndex,point:[x,y],preview:true}."
 		case "build_part":
-			t.Description = "Try dryRun:true + inspect:{what:views} on ops [{type:primitive|feature|sketch,params:{kind,...}}]."
+			t.Description = "dryRun + inspect:{what:views}. ops [{type,params}]."
 		}
 		return t
 	}
 	num := map[string]any{"type": "number"}
 	vec := map[string]any{"type": "array", "items": num}
-	t.Description = "summary then nextInspect. views: front/top/side. probes [[u,v]] depth, at [v] spans (mm). section_view: mid cut. pick + view + probes or ray + origin + direction (XYZ): faces, primitiveParams, layers 1..8. sketches + sketchId: kind=points|segments|dimensions|relations. edges: kind=loop|tangent + id. schema + kind for help."
+	t.Description = "summary, nextInspect. probes [[u,v]], at [v] (mm). section_view: mid cut. pick + view + probes or ray + origin + direction (XYZ): faces, primitiveParams, layers 1..8. sketches + sketchId: kind=points|segments|dimensions|relations. edges: kind=loop|tangent + id. schema + kind for help."
 	t.InputSchema = map[string]any{
 		"type": "object", "required": []string{"what"},
 		"properties": map[string]any{
@@ -1133,13 +1159,13 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 
 	switch t.Name {
 	case "create_primitive":
-		t.Description = "Solid via plane+center, attach, worldCenter+size3, min+max or from+to."
+		t.Description = "Place by face or XYZ."
 		t.InputSchema = map[string]any{
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
 				"kind":         map[string]any{"type": "string", "enum": []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}},
-				"op":           map[string]any{"type": "string", "enum": []string{"boss", "cut"}, "description": "boss adds, cut removes (auto-flips inward on attach)"},
+				"op":           map[string]any{"type": "string", "enum": []string{"boss", "cut"}, "description": "cut points into attached face"},
 				"plane":        strDesc("top|front|right|left"),
 				"attach":       map[string]any{"description": `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face","featureId"}`},
 				"faceTopoId":   strDesc("Planar face topoId"),
@@ -1163,12 +1189,13 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 				"sides":        map[string]any{"type": "integer", "description": "Prism sides (3..40)"},
 				"midplane":     boolDesc("Symmetric extrude"),
 				"merge":        boolDesc("Merge with solid"),
-				"strict":       boolDesc("Error on empty cut / detached body"),
+				"strict":       boolDesc("Check volume"),
+				"requireExact": map[string]any{"type": "boolean"},
 				"name":         strDesc("Feature name"),
 			},
 		}
 	case "create_feature":
-		t.Description = "Feature. See inspect(what=schema,kind=...)."
+		t.Description = "Help via inspect schema."
 		t.InputSchema = map[string]any{
 			"type":     "object",
 			"required": []string{"kind"},
@@ -1182,7 +1209,7 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 				"sketchId":         strDesc("Sketch ID"),
 				"contourIds":       map[string]any{"type": "array", "items": strDesc("Region ID or inner/outer")},
 				"profileSketchIds": map[string]any{"type": "array", "items": strDesc("Coplanar sketch ID")},
-				"profile":          objDesc("2D profile {kind:rect|circle|slot|polygon|ellipse|polyline|spline|chain,...}"),
+				"profile":          objDesc("2D profile; inspect schema"),
 				"profiles":         map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "Loft sections"},
 				"depth":            numDesc("Extrude/hole depth"),
 				"through":          boolDesc("Through-all cut/hole"),
@@ -1204,7 +1231,8 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 				"axis":             strDesc("x|y|z"),
 				"angle":            numDesc("Angle deg"),
 				"merge":            boolDesc("Merge solid"),
-				"strict":           boolDesc("Error on empty cut / detached body"),
+				"strict":           boolDesc("Check volume"),
+				"requireExact":     map[string]any{"type": "boolean"},
 				"name":             strDesc("Name"),
 				"params":           objDesc("Extra options"),
 			},

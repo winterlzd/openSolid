@@ -42,7 +42,7 @@ func attachSketchInferences(doc *cad.Document, sk *cad.Sketch, entityID string, 
 		}
 		trial.Constraints = append(trial.Constraints, candidate)
 		result := cad.Solve(trial, cad.SolveOptions{})
-		if result.Solved && result.DOF < state.DOF && len(result.Redundant) <= len(state.Redundant) {
+		if result.Solved && result.DOF < state.DOF && dependentCount(result) <= dependentCount(state) {
 			*sk, state, doc.NextID = *trial, result, seq.NextID
 		}
 	}
@@ -122,14 +122,14 @@ func trialSketchRelation(sk *cad.Sketch, c *cad.Constraint, in RelationInput) (*
 	if before.Solved {
 		// An implied relation adds no independent equation. In particular, do
 		// not replace a pair of existing constraints with a weaker single one.
-		if res.DOF >= before.DOF && (in.RequireTouch || contact || c.Kind == cad.Coincident || len(res.Redundant) > len(before.Redundant)) {
+		if res.DOF >= before.DOF && (in.RequireTouch || contact || c.Kind == cad.Coincident || dependentCount(res) > dependentCount(before)) {
 			return nil, empty, "", nil
 		}
 		// A stronger manual relation may subsume a snap (midpoint vs point-on-line,
 		// collinear vs parallel). Only remove a whole inferred relation if doing so
 		// leaves the solved degrees of freedom unchanged and reduces redundancy.
-		if !c.Inferred && len(res.Redundant) > len(before.Redundant) {
-			for i := len(trial.Constraints) - 2; i >= 0 && len(res.Redundant) > len(before.Redundant); i-- {
+		if !c.Inferred && dependentCount(res) > dependentCount(before) {
+			for i := len(trial.Constraints) - 2; i >= 0 && dependentCount(res) > dependentCount(before); i-- {
 				old := trial.Constraints[i]
 				if !old.Inferred || old.IsDimension() || old.Kind == cad.Fixed {
 					continue
@@ -137,12 +137,12 @@ func trialSketchRelation(sk *cad.Sketch, c *cad.Constraint, in RelationInput) (*
 				reduced := trial.Clone()
 				reduced.Constraints = slices.Delete(reduced.Constraints, i, i+1)
 				check := cad.Solve(reduced, cad.SolveOptions{})
-				if check.Solved && check.DOF == res.DOF && len(check.Redundant) < len(res.Redundant) {
+				if check.Solved && check.DOF == res.DOF && dependentCount(check) < dependentCount(res) {
 					trial, res = reduced, check
 				}
 			}
 		}
-		if len(res.Redundant) > len(before.Redundant) {
+		if dependentCount(res) > dependentCount(before) {
 			return nil, empty, "", fmt.Errorf("该关系会使草图增加冗余约束")
 		}
 	}
@@ -278,3 +278,7 @@ func matchingRelation(sk *cad.Sketch, candidate *cad.Constraint) string {
 	}
 	return ""
 }
+
+// A relation may contribute one independent direction while duplicating
+// an inferred one. Only drop an inference after testing the remaining DOF.
+func dependentCount(r cad.SolveResult) int { return len(r.Redundant) + len(r.Partial) }

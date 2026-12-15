@@ -4,6 +4,7 @@
 #include <vector>
 #include <TopoDS_Face.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Pnt.hxx>
 
 namespace opensolid_desktop {
 // Codes beyond OSHistoryStep's shared ABI are private to the desktop worker.
@@ -18,7 +19,13 @@ constexpr int independentRevolve = 13;
 constexpr int ruledBody = 14;
 constexpr int pipeBody = 15;
 constexpr int splineBody = 16;
-constexpr int lastKind = splineBody;
+constexpr int scaleAll = 17;
+constexpr int mirrorAll = 18;
+constexpr int moveCopyAll = 19;
+constexpr int combineAll = 20;
+constexpr int lastKind = combineAll;
+
+gp_Pnt exactCenter(const TopoDS_Shape &shape);
 
 TopoDS_Shape splineSolid(const TopoDS_Shape &base, const std::vector<double> &parameters);
 

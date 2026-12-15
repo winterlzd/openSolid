@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
@@ -49,14 +50,17 @@ func copyPartFile(w io.Writer, path string) error {
 }
 
 func importForeignPart(path, format string) (*cad.ImportedBody, error) {
-	if err := CheckPartHost(format); err != nil {
-		return nil, err
-	}
 	dir, err := os.MkdirTemp("", "opensolid-import-*")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
+	if format == "sldprt" && runtime.GOOS == "darwin" {
+		return importSolidWorksMac(path, dir)
+	}
+	if err := CheckPartHost(format); err != nil {
+		return nil, err
+	}
 	step := filepath.Join(dir, "model.step")
 	if format == "fcstd" {
 		raw, e := freeCADShape(path)

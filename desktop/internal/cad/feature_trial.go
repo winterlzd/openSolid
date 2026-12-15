@@ -45,6 +45,7 @@ func (d *Document) StageFeature(f *Feature, edit bool, previous *BuildResult) (*
 			return nil, err
 		}
 		f.Name, f.Suppressed, f.Hidden = old.Name, old.Suppressed, old.Hidden
+		f.ProfileNames, f.ReorderedProfile = old.ProfileNames, old.ReorderedProfile
 		*old = *f
 		f = old
 	} else {
@@ -80,23 +81,8 @@ func (d *Document) StageFeature(f *Feature, edit bool, previous *BuildResult) (*
 			return res, fmt.Errorf("%s 重建失败，%s", item.Name, item.Error)
 		}
 	}
-	if res.Error != "" && (previous == nil || previous.Error == "") {
-		return res, fmt.Errorf("%s", res.Error)
-	}
-	if previous != nil {
-		for _, pair := range [][2]map[string]string{
-			{previous.SupportErrors, res.SupportErrors},
-			{previous.PlaneErrors, res.PlaneErrors},
-			{previous.AxisErrors, res.AxisErrors},
-			{previous.PointErrors, res.PointErrors},
-			{previous.FrameErrors, res.FrameErrors},
-		} {
-			for id, msg := range pair[1] {
-				if msg != "" && pair[0][id] == "" {
-					return res, fmt.Errorf("修改后 %s 引用失效，%s", id, msg)
-				}
-			}
-		}
+	if err := res.CheckRebuildChanges(previous); err != nil {
+		return res, err
 	}
 	d.SyncDesign()
 	if f.Kind == FeatSheet && d.Design != nil {

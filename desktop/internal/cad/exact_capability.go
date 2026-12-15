@@ -86,12 +86,12 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 			"Supports OCCT exact B-Rep surface thicken"
 	case FeatPattern:
 		return ExactSupportExact,
-			"切除/孔的线性阵列支持 OCCT 精确导出；凸台或修饰阵列仅支持网格",
-			"Linear pattern of cut/hole features supports OCCT exact export; boss/detail pattern is mesh-only"
+			"拉伸、旋转、切除和孔的线性阵列支持 OCCT 精确导出；修饰阵列仅支持网格",
+			"Linear pattern of extrudes, revolutions and holes supports OCCT exact export"
 	case FeatCircular:
 		return ExactSupportExact,
-			"切除/孔的圆周阵列支持 OCCT 精确导出；凸台或修饰阵列仅支持网格",
-			"Circular pattern of cut/hole features supports OCCT exact export; boss/detail pattern is mesh-only"
+			"拉伸、旋转、切除和孔的圆周阵列支持 OCCT 精确导出；修饰阵列仅支持网格",
+			"Circular pattern of extrudes, revolutions and holes supports OCCT exact export"
 	case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim:
 		return ExactSupportExact,
 			"解析截面开放曲面支持 OCCT 精确导出（装配体仅导出封闭实体）",
@@ -113,13 +113,9 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 			"包覆特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
 			"Wrap feature is currently mesh-only and not supported by OCCT exact export"
 	case FeatMirror:
-		return ExactSupportMeshOnly,
-			"镜像特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Mirror feature is currently mesh-only and not supported by OCCT exact export"
+		return ExactSupportExact, "支持 整体镜像", "Supports full-body mirror"
 	case FeatScale:
-		return ExactSupportMeshOnly,
-			"缩放特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Scale feature is currently mesh-only and not supported by OCCT exact export"
+		return ExactSupportExact, "支持 等比缩放", "Supports uniform scale"
 	case FeatRib:
 		return ExactSupportMeshOnly,
 			"筋特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
@@ -129,9 +125,7 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 			"拔模特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
 			"Draft feature is currently mesh-only and not supported by OCCT exact export"
 	case FeatCombine:
-		return ExactSupportMeshOnly,
-			"实体组合特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Boolean combine feature is currently mesh-only and not supported by OCCT exact export"
+		return ExactSupportExact, "支持 组合相加或公共部分", "Supports union or common of entire bodies"
 	case FeatSplitLine:
 		return ExactSupportMeshOnly,
 			"分割线特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
@@ -145,9 +139,7 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 			"分割实体特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
 			"Split body feature is currently mesh-only and not supported by OCCT exact export"
 	case FeatMoveCopyBody:
-		return ExactSupportMeshOnly,
-			"移动/复制实体特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Move/copy body feature is currently mesh-only and not supported by OCCT exact export"
+		return ExactSupportExact, "支持 全部实体的刚性移动或复制", "Supports rigid movement or copies of all bodies"
 	case FeatDeleteKeepBody:
 		return ExactSupportMeshOnly,
 			"删除/保留实体特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
@@ -257,13 +249,19 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 	tier, zh, en := ClassifyFeatureKind(f.Kind)
 	switch f.Kind {
 	case FeatExtrude, FeatRevolve:
-		if f.Thin || f.Draft != 0 || f.Draft2 != 0 {
+		if f.Draft != 0 || f.Draft2 != 0 {
 			tier = ExactSupportMeshOnly
-			zh = "薄壁或拔模轮廓当前仅支持网格建模，暂不支持 OCCT 精确导出"
-			en = "Thin or drafted sweep profile is currently mesh-only and not supported by OCCT exact export"
+			zh = "拔模轮廓当前仅支持网格建模，暂不支持 OCCT 精确导出"
+			en = "Drafted sweep profile is currently mesh-only and not supported by OCCT exact export"
 		} else if f.Kind == FeatExtrude {
 			switch f.EndCondition {
 			case "", "blind", "twoDir", "midplane", "through":
+			case "upToSurface", "offsetFromSurface", "upToVertex":
+				if d != nil {
+					if _, err := targetDepth(d.Sketch(f.SketchID), f); err != nil {
+						tier, zh, en = ExactSupportMeshOnly, err.Error(), "An exact extrusion needs a resolved parallel plane or vertex"
+					}
+				}
 			default:
 				tier = ExactSupportMeshOnly
 				zh = fmt.Sprintf("终止条件 %q 当前仅支持网格建模，暂不支持 OCCT 精确导出", f.EndCondition)
@@ -277,10 +275,23 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 		}
 		if tier == ExactSupportExact && d != nil {
 			sk, err := selectedExactSketch(f, d.Sketch(f.SketchID))
+			if err == nil && f.Thin {
+				if len(f.ContourIDs) > 0 {
+					err = fmt.Errorf("薄壁选区暂不支持精确交换")
+				} else {
+					sk, err = analyticThin(sk, f.ThinThickness, 0, f.ThinType)
+				}
+			}
 			if err != nil {
 				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Selected contours require mesh modeling"
 			} else if st, szh, sen, overridden := classifySweepSketch(sk); overridden {
 				tier, zh, en = st, szh, sen
+			}
+		}
+	case FeatScale, FeatMirror, FeatMoveCopyBody, FeatCombine:
+		if build != nil && d != nil {
+			if _, err := d.exactBodies(f, build); err != nil {
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Body operation requires a supported whole-body selection"
 			}
 		}
 	case FeatLoft:
@@ -292,8 +303,8 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 	case FeatPattern, FeatCircular:
 		if !exactSourceEligible {
 			tier = ExactSupportMeshOnly
-			zh = "当前仅支持对精确切除或异型孔特征进行精确阵列；凸台/修饰/仅网格特征阵列仅支持网格导出"
-			en = "Exact pattern only supports cut or hole features; boss, detail, or mesh-only source patterns are mesh-only"
+			zh = "精确阵列需要可精确重建的拉伸、旋转、切除或孔特征"
+			en = "Exact patterns require a supported extrusion, revolution, cut or hole"
 		}
 	case FeatSheet:
 		if f.Sheet == nil || hasPriorSolid {
@@ -341,7 +352,7 @@ func (d *Document) ExactReadiness(build *BuildResult) (ExactReadinessSummary, []
 	caps := make([]ExactFeatureCapability, 0, len(d.Features))
 	var meshOnly []ExactFeatureCapability
 	hasPriorSolid := d.Imported != nil && (build == nil || build.ImportedMetrics == nil || build.ImportedMetrics.Solids > 0)
-	exactCutSources := make(map[string]bool)
+	exactSources := make(map[string]bool)
 	var exactCount, meshOnlyCount, suppressedMesh int
 	hasFeatureError := false
 
@@ -350,7 +361,7 @@ func (d *Document) ExactReadiness(build *BuildResult) (ExactReadinessSummary, []
 			continue
 		}
 		active := !f.Suppressed && (build == nil || !build.RolledBack[f.ID])
-		cap := ClassifyFeature(d, build, f, exactCutSources[f.SourceFeature], hasPriorSolid)
+		cap := ClassifyFeature(d, build, f, exactSources[f.SourceFeature], hasPriorSolid)
 		caps = append(caps, cap)
 		if !active {
 			if cap.Tier == ExactSupportMeshOnly {
@@ -369,8 +380,8 @@ func (d *Document) ExactReadiness(build *BuildResult) (ExactReadinessSummary, []
 			if !f.Kind.IsSurface() {
 				hasPriorSolid = true
 			}
-			if f.Kind == FeatHole || ((f.Kind == FeatExtrude || f.Kind == FeatRevolve) && f.Op == "cut") {
-				exactCutSources[f.ID] = true
+			if canPatternExactly(f.Kind) {
+				exactSources[f.ID] = true
 			}
 		}
 	}

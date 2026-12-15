@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -237,26 +238,30 @@ type BodyView struct {
 
 // SketchView is a sketch as the page draws and edits it.
 type SketchView struct {
-	Corners        []cad.SketchCorner `json:"corners,omitempty"`
-	SupportError   string             `json:"supportError,omitempty"`
-	SupportRef     *cad.SupportRef    `json:"supportRef,omitempty"`
-	ID             string             `json:"id"`
-	Name           string             `json:"name"`
-	Support        string             `json:"support"`
-	Plane          cad.Plane          `json:"plane"`
-	Entities       []*cad.Entity      `json:"entities"`
-	Constraints    []*cad.Constraint  `json:"constraints"`
-	Solved         bool               `json:"solved"`
-	Dof            int                `json:"dof"`
-	Status         string             `json:"status"`
-	Consumed       bool               `json:"consumed"`
-	Visible        bool               `json:"visible"`
-	ConflictingIDs []string           `json:"conflictingIds,omitempty"`
-	RedundantIDs   []string           `json:"redundantIds,omitempty"`
-	EntityStates   map[string]string  `json:"entityStates,omitempty"`
-	Contours       []cad.ProfileCell  `json:"contours,omitempty"`
-	RegionTris     []float64          `json:"regionTris,omitempty"`
-	Message        string             `json:"message"`
+	ConflictGroups     [][]string           `json:"conflictGroups,omitempty"`
+	DiagnosticsLimited bool                 `json:"diagnosticsLimited,omitempty"`
+	PartialIDs         []string             `json:"partialIds,omitempty"`
+	Mobility           []cad.SketchMobility `json:"mobility,omitempty"`
+	Corners            []cad.SketchCorner   `json:"corners,omitempty"`
+	SupportError       string               `json:"supportError,omitempty"`
+	SupportRef         *cad.SupportRef      `json:"supportRef,omitempty"`
+	ID                 string               `json:"id"`
+	Name               string               `json:"name"`
+	Support            string               `json:"support"`
+	Plane              cad.Plane            `json:"plane"`
+	Entities           []*cad.Entity        `json:"entities"`
+	Constraints        []*cad.Constraint    `json:"constraints"`
+	Solved             bool                 `json:"solved"`
+	Dof                int                  `json:"dof"`
+	Status             string               `json:"status"`
+	Consumed           bool                 `json:"consumed"`
+	Visible            bool                 `json:"visible"`
+	ConflictingIDs     []string             `json:"conflictingIds,omitempty"`
+	RedundantIDs       []string             `json:"redundantIds,omitempty"`
+	EntityStates       map[string]string    `json:"entityStates,omitempty"`
+	Contours           []cad.ProfileCell    `json:"contours,omitempty"`
+	RegionTris         []float64            `json:"regionTris,omitempty"`
+	Message            string               `json:"message"`
 	// port-sketch3d: Dynamic Mirror & Sketch Block instances
 	DynamicMirrorAxisID string                     `json:"dynamicMirrorAxisId,omitempty"`
 	BlockInstances      []*cad.SketchBlockInstance `json:"blockInstances,omitempty"`
@@ -408,6 +413,8 @@ type MassResult struct {
 
 // Snapshot is everything the page needs to draw the whole window.
 type Snapshot struct {
+	Kernel              *cad.KernelStatus            `json:"kernel,omitempty"`
+	RebuildIssues       []cad.RebuildIssue           `json:"rebuildIssues,omitempty"`
 	Surfaces            []BodyView                   `json:"surfaces,omitempty"`
 	Rebuild             *cad.RebuildStats            `json:"rebuild,omitempty"`
 	Design              *cad.DesignState             `json:"design,omitempty"`
@@ -494,6 +501,7 @@ var saveDialogFunc = mygo.Dialog.Save
 // Solid is the bound service: every method the page calls, and the single
 // owner of the multi-document workspace.
 type Solid struct {
+	activatePart func(*cad.Document, *cad.BuildResult, *cad.BuildResult) error
 	recoveryDir  string
 	slicerDir    string
 	saveDialog   func(mygo.SaveDialogOptions) (string, error)
@@ -666,7 +674,7 @@ func (s *Solid) Open() (Snapshot, error) {
 		Filters: []mygo.FileFilter{
 			{Name: "所有支持的文档", Extensions: []string{"osd", "osa", "osdrw", "json", "step", "stp", "iges", "igs", "fcstd", "sldprt", "f3d"}},
 			{Name: "FreeCAD 零件", Extensions: []string{"fcstd"}},
-			{Name: "SOLIDWORKS 零件（需 Windows 和 SOLIDWORKS）", Extensions: []string{"sldprt"}},
+			{Name: "SOLIDWORKS 零件（macOS 本地读取，Windows 需 SOLIDWORKS）", Extensions: []string{"sldprt"}},
 			{Name: "Autodesk Fusion（需 OpenSolidExchange 加载项）", Extensions: []string{"f3d"}},
 			{Name: "STEP / IGES 实体", Extensions: []string{"step", "stp", "iges", "igs"}},
 			{Name: "openSolid 零件", Extensions: []string{"osd", "json"}},
@@ -1364,56 +1372,46 @@ func (s *Solid) ExportSketchDXFPath(sketchID, path string) error {
 	return nil
 }
 
-// Undo reverts the last change on the active tab (part, assembly, or drawing).
-func (s *Solid) Undo() Snapshot {
+// Undo and redo prepare the target frame off the live document. A missing
+// exact helper or a concurrent edit must leave both stacks untouched.
+func (s *Solid) Undo() Snapshot { return s.moveHistory(false) }
+func (s *Solid) Redo() Snapshot { return s.moveHistory(true) }
+
+func (s *Solid) moveHistory(redo bool) Snapshot {
 	s.mu.Lock()
-	if s.undoLocked() {
+	changed, err := s.moveHistoryLocked(redo)
+	if changed {
 		return s.unlockAndNotify(false)
 	}
 	snap := s.snapshot(false)
+	if err != nil {
+		snap.Message = err.Error()
+	}
 	s.mu.Unlock()
 	return snap
 }
 
-// undoLocked keeps the lock so callers can capture the resulting summary.
-func (s *Solid) undoLocked() bool {
+func (s *Solid) moveHistoryLocked(redo bool) (bool, error) {
 	t := s.ws.activeTab()
-	if len(t.undo) == 0 {
-		return false
+	from, to, label := &t.undo, &t.redo, "已撤销："
+	if redo {
+		from, to, label = &t.redo, &t.undo, "已重做："
 	}
-	cur := t.captureFrame("")
-	top := t.undo[len(t.undo)-1]
-	t.undo = t.undo[:len(t.undo)-1]
-	cur.label = top.label
-	t.redo = append(t.redo, cur)
-	s.applyFrameLocked(t, top)
-	t.last = "已撤销：" + top.label
+	if len(*from) == 0 {
+		return false, nil
+	}
+	top := (*from)[len(*from)-1]
+	cur := t.captureFrame(top.label)
+	if err := s.applyFrameLocked(t, top); err != nil {
+		return false, err
+	}
+	*from = (*from)[:len(*from)-1]
+	*to = append(*to, cur)
+	t.last = label + top.label
 	t.rev++
 	t.bodyRev++
 	t.sketchRev++
-	return true
-}
-
-// Redo reapplies the change Undo reverted on the active tab.
-func (s *Solid) Redo() Snapshot {
-	s.mu.Lock()
-	t := s.ws.activeTab()
-	if len(t.redo) == 0 {
-		snap := s.snapshot(false)
-		s.mu.Unlock()
-		return snap
-	}
-	cur := t.captureFrame("")
-	top := t.redo[len(t.redo)-1]
-	t.redo = t.redo[:len(t.redo)-1]
-	cur.label = top.label
-	t.undo = append(t.undo, cur)
-	s.applyFrameLocked(t, top)
-	t.last = "已重做：" + top.label
-	t.rev++
-	t.bodyRev++
-	t.sketchRev++
-	return s.unlockAndNotify(false)
+	return true, nil
 }
 
 // SetUnits changes the active document's display/working unit tag.
@@ -1597,7 +1595,15 @@ func (s *Solid) FinishSketch() (Snapshot, error) {
 	s.mu.Lock()
 	t, err := s.requirePartTab()
 	if err == nil {
-		err = stageFinishedSketch(t)
+		trial := *t
+		err = stageFinishedSketch(&trial)
+		if err == nil {
+			err = s.activateTrialLocked(t, trial.partDoc, trial.partBuild, false)
+		}
+		if err == nil {
+			t.partDoc, t.partBuild, t.solve, t.last = trial.partDoc, trial.partBuild, trial.solve, trial.last
+			t.editID, t.sketchSession, t.dragSession = "", nil, nil
+		}
 	}
 	if err != nil {
 		snap := s.snapshot(true)
@@ -2706,6 +2712,9 @@ func (s *Solid) applyFeature(id string, in FeatureInput, edit bool) (Snapshot, e
 	if err := stageFeature(&trial, f, edit); err != nil {
 		return fail(err)
 	}
+	if err := s.activateTrialLocked(t, trial.partDoc, trial.partBuild, false); err != nil {
+		return fail(err)
+	}
 	t.pushUndoRaw(string(raw), label+f.Name)
 	t.partDoc, t.partBuild = trial.partDoc, trial.partBuild
 	t.last = trial.last
@@ -3171,33 +3180,8 @@ func (s *Solid) ToggleSuppress(id string) Snapshot {
 // RollbackTo moves the rollback bar via Document.RollbackAfter
 // ("" restores end of tree; "__start__" rolls before all features; featureID rolls after featureID).
 func (s *Solid) RollbackTo(featureID string) Snapshot {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(false)
-		s.mu.Unlock()
-		return snap
-	}
-	switch featureID {
-	case "":
-		t.partDoc.RollbackAfter = ""
-		t.last = "已退出回退状态"
-	case "__start__":
-		t.partDoc.RollbackAfter = "__start__"
-		t.last = "已回退到特征树顶部"
-	default:
-		if len(t.partDoc.Features) > 0 && t.partDoc.Features[len(t.partDoc.Features)-1].ID == featureID {
-			t.partDoc.RollbackAfter = ""
-			t.last = "已退出回退状态"
-		} else if t.partDoc.Feature(featureID) != nil {
-			t.partDoc.RollbackAfter = featureID
-			t.last = "已回退特征树"
-		}
-	}
-	s.rebuildTabLocked(t)
-	t.rev++
-	t.bodyRev++
-	return s.unlockAndNotify(false)
+	state, _ := s.checkedRollback(featureID)
+	return state
 }
 
 // ReorderFeature validates the proposed sequence and rebuilds before committing.
@@ -3614,32 +3598,8 @@ func (s *Solid) RebuildAll() Snapshot { return s.rebuildWorkspace(true) }
 func (s *Solid) RebuildChanged() Snapshot { return s.rebuildWorkspace(false) }
 
 func (s *Solid) rebuildWorkspace(force bool) Snapshot {
-	s.mu.Lock()
-	t := s.ws.activeTab()
-	if force && t.kind == DocKindPart {
-		t.partBuild = nil
-	}
-	s.rebuildTabLocked(t)
-	t.rev++
-	t.bodyRev++
-	t.sketchRev++
-	t.last = "模型已重建"
-	if t.kind == DocKindPart {
-		stats := t.partBuild.Stats
-		if force {
-			t.last = fmt.Sprintf("已强制重建 %d 个特征", stats.Evaluated)
-		} else {
-			t.last = fmt.Sprintf("已重建 %d 个特征，复用 %d 个", stats.Evaluated, stats.Reused)
-		}
-		if len(t.partBuild.Warnings) > 0 {
-			t.last = t.partBuild.Warnings[0]
-		}
-		if t.partBuild.Error != "" {
-			t.last = t.partBuild.Error
-		}
-		t.syncDirty()
-	}
-	return s.unlockAndNotify(false)
+	snap, _ := s.checkedRebuild(force, nil, "", 0)
+	return snap
 }
 
 // MassProperties computes exact polyhedral volume, area, COM, bounds, and inertia
@@ -3676,6 +3636,9 @@ func (s *Solid) MassPropertiesInFrame(densityKgM3 float64, frameID string) MassR
 	}
 	if t.kind != DocKindPart || t.partBuild == nil {
 		return MassResult{Density: densityKgM3}
+	}
+	if err := t.usablePartGeometry(); err != nil {
+		return MassResult{Error: err.Error()}
 	}
 	if t.partBuild.OnlySurfaces() {
 		return MassResult{Error: "当前仅含开放曲面，计算质量需要封闭实体"}
@@ -4022,17 +3985,24 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		RefAxes:         refAxes,
 		Sketches:        make([]SketchView, 0, len(t.partDoc.Sketches)),
 		Bodies:          []BodyView{},
-		Volume:          t.partBuild.Volume,
+		Volume:          t.partBuild.Volume, // legacy preview volume, exact value is in Kernel.Metrics
+		RebuildIssues:   slices.Clone(t.partBuild.Issues),
 		Message:         t.last,
 		Created:         t.created,
 		UndoLabel:       undoLabel,
 		RedoLabel:       redoLabel,
 		Platform:        platformName(),
 	}
+	kernel := t.partBuild.Kernel
+	if kernel.Metrics != nil {
+		metrics := *kernel.Metrics
+		kernel.Metrics = &metrics
+	}
+	p.Kernel = &kernel
 	p.Warnings = modelWarnings(t, p.ModelDimensions)
 	p.ExactAvailable = exchange.Available()
 	if imp := t.partDoc.Imported; imp != nil && t.partBuild.ImportedMetrics != nil {
-		p.Imported = &ImportedView{Name: imp.Name, Format: imp.Format, Metrics: *t.partBuild.ImportedMetrics}
+		p.Imported = &ImportedView{Parasolid: imp.Parasolid, Name: imp.Name, Format: imp.Format, Metrics: *t.partBuild.ImportedMetrics}
 	}
 	for _, stored := range t.partDoc.Sketches {
 		// A snapshot must neither solve into the document nor expose it via
@@ -4277,18 +4247,21 @@ func buildSketchView(sk *cad.Sketch, solve cad.SolveResult, consumed, visible bo
 		}
 	}
 	return SketchView{
-		Corners:             sk.Corners,
-		ID:                  sk.ID,
-		Name:                sk.Name,
-		Support:             sk.Support,
-		Plane:               sk.Plane,
-		Entities:            entities,
-		Constraints:         constraints,
-		Solved:              solve.Solved,
-		Dof:                 solve.DOF,
-		Status:              status,
-		Consumed:            consumed,
-		Visible:             visible,
+		Corners:            sk.Corners,
+		ID:                 sk.ID,
+		Name:               sk.Name,
+		Support:            sk.Support,
+		Plane:              sk.Plane,
+		Entities:           entities,
+		Constraints:        constraints,
+		Solved:             solve.Solved,
+		Dof:                solve.DOF,
+		Status:             status,
+		Consumed:           consumed,
+		Visible:            visible,
+		ConflictGroups:     cloneGroups(solve.ConflictGroups),
+		DiagnosticsLimited: solve.DiagnosticsLimited,
+		PartialIDs:         slices.Clone(solve.Partial), Mobility: slices.Clone(solve.Mobility),
 		ConflictingIDs:      append([]string{}, solve.Conflicting...),
 		RedundantIDs:        append([]string{}, solve.Redundant...),
 		EntityStates:        entityStates,
@@ -4536,4 +4509,12 @@ func formatDimension(kind cad.ConstraintKind, v float64) string {
 		return strconv.FormatFloat(v, 'f', 2, 64) + "°"
 	}
 	return formatMM(v)
+}
+
+func cloneGroups(groups [][]string) [][]string {
+	out := slices.Clone(groups)
+	for i := range out {
+		out[i] = slices.Clone(out[i])
+	}
+	return out
 }

@@ -14,9 +14,10 @@ import (
 )
 
 type ImportedView struct {
-	Name    string           `json:"name"`
-	Format  string           `json:"format"`
-	Metrics cad.ExactMetrics `json:"metrics"`
+	Parasolid *cad.ParasolidInfo `json:"parasolid,omitempty"`
+	Name      string             `json:"name"`
+	Format    string             `json:"format"`
+	Metrics   cad.ExactMetrics   `json:"metrics"`
 }
 
 func exchangeFormat(path string) string {
@@ -78,6 +79,12 @@ func (s *Solid) importModel(path, format string) (Snapshot, error) {
 	t.savedJSON = ""
 	info := t.partBuild.ImportedMetrics
 	t.last = fmt.Sprintf("已导入 %s · %s", body.Name, exchangeSummary(*info))
+	if p := body.Parasolid; p != nil {
+		t.last += " · 已从 Parasolid 读取最终几何，未导入特征历史"
+		if p.Fitted > 0 {
+			t.last += fmt.Sprintf(" · %d 处拟合，采样最大偏差 %.6g mm", p.Fitted, p.DeviationMM)
+		}
+	}
 	s.attachOpenedTabLocked(t)
 	return s.unlockAndNotify(false), nil
 }
@@ -88,6 +95,19 @@ type exportTarget struct {
 	rev     int
 }
 
+func (t *docTab) usablePartGeometry() error {
+	if t.kind == DocKindPart && t.partBuild != nil {
+		b := t.partBuild
+		if b.Retained {
+			return fmt.Errorf("当前显示的是上次成功的模型，请先修复重建错误")
+		}
+		if b.Kernel.Required && b.Kernel.Source == "mesh" {
+			return fmt.Errorf("严格精确重建不可用，%s", b.Kernel.Reason)
+		}
+	}
+	return nil
+}
+
 func (target exportTarget) validate(t *docTab) error {
 	if target.id != "" && (target.id != t.id || target.rev != t.rev) {
 		return fmt.Errorf("文档已更改，请重新导出")
@@ -95,7 +115,7 @@ func (target exportTarget) validate(t *docTab) error {
 	if target.frameID != "" && t.kind != DocKindPart {
 		return fmt.Errorf("局部坐标系仅适用于零件")
 	}
-	return nil
+	return t.usablePartGeometry()
 }
 
 type exactJob struct {
@@ -136,6 +156,9 @@ func (s *Solid) exactPlan(target exportTarget) (exactJob, error) {
 		return exactJob{}, fmt.Errorf("%s", summary.Warning)
 	}
 	j.part, err = t.partDoc.ExactHistory(t.partBuild)
+	if err == nil {
+		j.part = t.partBuild.ExportPlan(j.part)
+	}
 	if err == nil && target.frameID != "" {
 		frame, e := t.partDoc.ResolveFrame(t.partBuild, target.frameID)
 		if e != nil {

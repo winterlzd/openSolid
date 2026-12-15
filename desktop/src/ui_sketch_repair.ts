@@ -15,6 +15,7 @@ function referenceNames(c: Constraint) {
 function diagnostic(c: Constraint, sk: SketchView) {
   if (sk.conflictingIds?.includes(c.id)) return "冲突";
   if (sk.redundantIds?.includes(c.id)) return "冗余";
+  if (sk.partialIds?.includes(c.id)) return "部分相关";
   return isSketchDimension(c) ? (c.driving ? "驱动" : "参考") : "关系";
 }
 
@@ -63,6 +64,14 @@ export function showSketchRepair(snapshot: Snapshot, units: UnitSystem,
     const remaining = [...v.conflicting??[],...v.redundant??[]];
     output.textContent = `${n ? "调整后" : "当前"}　${status(v)}　·　残差 ${v.residual.toExponential(2)}` +
       (remaining.length ? `　·　请检查 ${remaining.slice(0,6).join("、")}${remaining.length>6?"…":""}` : "");
+    const groups = v.conflictGroups?.slice(0,4).map((ids,i) => `第 ${i+1} 组 ${ids.slice(0,6).join("、")}`);
+    if (groups?.length) output.textContent += "　" + groups.join("　");
+    if (v.diagnosticsLimited) output.textContent += "　诊断未穷尽，仅列出已定位分组或待检查项";
+    if (v.partial?.length) output.textContent += "　部分方程相关 " + v.partial.slice(0,6).join("、") + "（仍约束其他方向）";
+    if (v.solved && v.mobility?.length) {
+      const coords = v.mobility.slice(0,6).map(m => m.point < 0 ? `${m.entity} ${m.axes}` : `${m.entity} 点${m.point+1} ${m.axes.toUpperCase()}`);
+      output.textContent += "　可动坐标（可相互关联）" + coords.join("、") + (v.mobility.length > 6 ? "…" : "");
+    }
     output.dataset.status = v.status;
     clampToViewport();
     ok.disabled = !v.solved || !n;
@@ -87,7 +96,7 @@ export function showSketchRepair(snapshot: Snapshot, units: UnitSystem,
     const tr = document.createElement("tr");
     const dimension = isSketchDimension(c);
     const state = diagnostic(c,sk);
-    const issue = state==="冗余" || state==="冲突";
+    const issue = state==="冗余" || state==="冲突" || state==="部分相关";
     tr.dataset.constraint=c.id;
     tr.dataset.state=state;
     const name = constraintLabel(c) + (dimension ? " " + dimensionLabel(c,units) : "");

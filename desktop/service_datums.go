@@ -91,6 +91,13 @@ func (s *Solid) ApplyDatum(in cad.DatumInput, docID string, revision int) (Snaps
 	if in.ID != "" {
 		verb = "修改"
 	}
+	if err = b.CheckRebuildChanges(t.partBuild); err == nil {
+		err = s.activateTrialLocked(t, d, b, false)
+	}
+	if err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
 	t.pushUndo(verb + v.Name)
 	t.partDoc, t.partBuild, t.created = d, b, v.ID
 	t.syncDirty()
@@ -129,6 +136,9 @@ func (s *Solid) measureInFrameLocked(refs []MeasureRef, frameID string) (Measure
 			return MeasureResult{}, err
 		}
 		return measureRefs(refs, nil, t.asmBuild, cad.Identity4())
+	}
+	if err := t.usablePartGeometry(); err != nil {
+		return MeasureResult{}, err
 	}
 	m := cad.Identity4()
 	if frameID != "" {

@@ -3408,3 +3408,16 @@ dialog.component-properties { width: min(420px, 95vw); }
 #viewport.skip-sketch-rels .rel-glyph,
 #viewport.skip-planes .lbl.plane { pointer-events: none !important; }
 #viewport:has(.filter-bar:not([hidden])) .toast { bottom: 58px; }
+
+dialog.reference-repair {
+  width: 620px; margin: auto; padding: 0; max-height: calc(100vh - 24px);
+  color: var(--ink); font-size: 12px;
+}
+.reference-repair::backdrop { background: rgba(12, 20, 32, .25); }
+.repair-content { padding: 14px 16px; overflow: auto; }
+.repair-content label { display: grid; grid-template-columns: 78px 1fr; align-items: center; margin: 7px 0; }
+.repair-content select { min-width: 0; width: 100%; height: 27px; font-size: inherit; }
+.repair-problem, .repair-content output.error { color: #a43817; }
+.repair-content output, .repair-problem, .repair-changes { white-space: pre-line; overflow-wrap: anywhere; line-height: 1.65; }
+.repair-changes { color: #265d99; margin: 10px 0; }
+.reference-repair button:disabled { opacity: .5; cursor: default; }

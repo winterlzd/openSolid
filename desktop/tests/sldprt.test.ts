@@ -1,0 +1,145 @@
+import { expect, test } from "bun:test";
+import { spunConic, analyticIntersections, ruledCircle } from "../integrations/sldprt/conics.js";
+import { joinSphereSeams } from "../integrations/sldprt/sphere-seams.js";
+import { orientTrims } from "../integrations/sldprt/trim-charts.js";
+import { resolveEdgeBlends } from "../integrations/sldprt/blends.js";
+import { projectSpine, evaluateSpine } from "../integrations/sldprt/project.js";
+import { interp } from "sldprt/src/brep/fit.js";
+import { bsplineCurve, curveProject, curvePoint, bsplineSurface } from "sldprt/src/geom/eval.js";
+
+// Rotating (1,t,t) about Z gives x²+y²=1+z². The section in y=0
+// has two branches. The selected one must stay on x>0 or x<0.
+const spun = {type:"spun", a:[0,0,1], c:[0,0,0], curve:{type:"line",p:[1,0,0],d:[0,1,1]}};
+const plane = {type:"plane", n:[0,1,0],p:[0,0,0]};
+const a = [1,0,0], b = [Math.sqrt(2),0,1];
+test("spun line section is a rational conic on the requested branch", () => {
+  const c = spunConic(spun,plane,a,b);
+  expect(c.degree).toBe(2);
+  for(let i=0; i<=100;i++) {
+    const [x,y,z]=curvePoint(c,i/100);
+    expect(x).toBeGreaterThan(0);
+    expect(y).toBeCloseTo(0,12);
+    expect(x*x-z*z).toBeCloseTo(1,12);
+  }
+  const e={curve:{type:"intersection",surfaces:[plane,spun]},v:[1,2],sameSense:false};
+  analyticIntersections({edges:new Map([[1,e]]),vertices:new Map([[1,{p:a}],[2,{p:b}]])});
+  expect(curvePoint(e.curve,0)).toEqual(b);
+  expect(curvePoint(e.curve,1)).toEqual(a);
+});
+test("invalid and degenerate intersection inputs are never accepted", () => {
+  expect(spunConic(spun,plane,a,[1.4,0,1])).toBeNull();
+  expect(spunConic(spun,plane,a,[-b[0]!,0,1])).toBeNull();
+  expect(spunConic(spun,plane,a,a)).toBeNull();
+  expect(spunConic(spun,{...plane,n:[0,0,1]},a,b)).toBeNull();
+});
+
+
+function sphereSplit(gap = 0, sameFace = true, normal = 1) {
+  const circle = {type:"circle", r:1, c:[0,0,0], n:[0,1,0]};
+  const original = {id:1, source:1, v:[0,1]}, opposite = {id:2,source:2,v:[0,1]};
+  const seam = {id:3, source:"seam", curve:circle, v:[0,2], sameSense:true};
+  const other = {id:4, source:"seam", curve:{...circle,n:[0,normal,0]},v:[0,1], sameSense:true};
+  const second = {edge:4, sense:false};
+  const model = {
+    vertices:new Map([[0,{p:[1,0,0]}],[1,{p:[0,0,1]}],[2,{p:[0,gap,1],corner:true}]]),
+    edges:new Map([original,opposite,seam,other].map(e=>[e.id,e])),
+    faces:[
+      {source:7, surface:{type:"sphere"}, loops:[{coedges:[{edge:3,sense:true},{edge:1,sense:false}]}]},
+      {source:sameFace?7:8, surface:{type:"sphere"}, loops:[{coedges:[{edge:2,sense:true},second]}]},
+    ],
+  };
+  joinSphereSeams(model);
+  return {seam,second,original};
+}
+
+test("spherical pole splitting shares a unique source vertex and one artificial seam", () => {
+  const m = sphereSplit(1e-16);
+  expect(m.seam.v).toEqual([0,1]);
+  expect(m.second.edge).toBe(3);
+  expect(m.original.v).toEqual([0,1]);
+});
+
+test("a real gap, a different face or a complementary arc cannot be stitched", () => {
+  expect(sphereSplit(1e-7).seam.v).toEqual([0,2]);
+  expect(sphereSplit(0,false).second.edge).toBe(4);
+  expect(sphereSplit(0,true,-1).second.edge).toBe(4);
+});
+
+test("a closed circular chart on an oblique ruled surface selects the directed arc", () => {
+  const weights = [1,1/3,1/3,1,1/3,1/3,1].map(w => [w,w]);
+  const xy = [[1,0],[1,2],[-1,2],[-1,0],[-1,-2],[1,-2],[1,0]];
+  const ctrl = xy.map(([x,y]) => [[x!-1, y, -2],[x!+1, y, 2]]);
+  const s = {type:"bspline", du:3, dv:1, weights, ctrl, ku:[0,0,0,0,0.5,0.5,0.5,1,1,1,1]};
+  const plane = {type:"plane", p:[0,0,0], n:[0,0,1]};
+  const chart = Array.from({length:21}, (_,i)=>[Math.cos(i*Math.PI/10),Math.sin(i*Math.PI/10),0]);
+  const a = [-1,0,0], b = [1,0,0];
+  const c = ruledCircle(s,plane,chart,a,b);
+  expect(c.n[2]).toBeCloseTo(1,12);
+  expect(c.r).toBeCloseTo(1,12);
+  expect(ruledCircle(s,plane,chart.slice().reverse(),a,b).n[2]).toBeCloseTo(-1,12);
+  expect(ruledCircle(s,plane,chart.slice(0,-1),a,b)).toBeNull();
+  // Even a circular intersection chart cannot override a non-circular section.
+  ctrl[2]![0]![1] = 2.01;
+  expect(ruledCircle(s,plane,chart,a,b)).toBeNull();
+});
+
+test("closed intersection edges follow their own trim direction and keep the shared chart intact", () => {
+  const a=[0,1,0],b=[-1,0,0],c=[0,-1,0],d=[1,0,0];
+  const curve={type:"intersection",chart:[a,b,c,d,[...a]]};
+  const forward={v:[2,1],sameSense:true,curve};
+  const backward={v:[2,1],sameSense:false,curve:{type:"trimmed",basis:curve}};
+  const model={vertices:new Map([[1,{p:a}],[2,{p:d}]]),edges:new Map([[1,forward],[2,backward]])};
+  orientTrims(model);
+  expect(forward.curve.chart.slice(0,2)).toEqual([d,a]);
+  expect(backward.curve.basis.chart).toEqual([a,b,c,d]);
+  expect(curve.chart).toEqual([a,b,c,d,a]);
+});
+
+function rollingEdge(radius=1) {
+  const b={type:"blend",blendType:"E",range:[-1,1],
+    spine:{type:"bspline",degree:1,knots:[0,0,1,1],ctrl:[[0,0,0],[1,0,0]]},
+    surfaces:[{type:"plane",p:[0,0,1],n:[0,0,1],x:[1,0,0]},
+      {type:"blend",range:[0,0],spine:{type:"line",p:[0,1,0],d:[1,0,0]}}]};
+  const vertices = new Map([[1,{p:[0,0,1]}],[2,{p:[0,1,0]}],[3,{p:[1,0,1]}],[4,{p:[1,1,0]}]]);
+  const edges = new Map([
+    [1,{v:[1,2],curve:{type:"circle",r:radius,c:[0,0,0]}}],
+    [2,{v:[2,4],curve:{type:"intersection"}}],
+    [3,{v:[4,3],curve:{type:"circle",r:1,c:[1,0,0]}}],
+    [4,{v:[3,1],curve:{type:"intersection"}}],
+  ]);
+  return {faces:[{surface:b,loops:[{coedges:[1,2,3,4].map(edge=>({edge}))}]}],edges,vertices};
+}
+
+test("rolling edge blend is evaluated at matching stations with both ends checked", () => {
+  const model=rollingEdge();
+  const info=resolveEdgeBlends(model);
+  expect(info.fitted).toBe(1);
+  expect(info.maxError).toBeLessThan(1e-9);
+  for (const u of [0,0.1,0.5,0.77,1]) for (const v of [0,0.25,0.5,0.75,1]) {
+    const [x,y,z]=bsplineSurface(model.faces[0]!.surface,u,v).p;
+    expect(x).toBeCloseTo(u,11);
+    expect(Math.hypot(y,z)).toBeCloseTo(1,11);
+  }
+  expect(()=>resolveEdgeBlends(rollingEdge(0.95))).toThrow();
+});
+
+test("spline acceleration preserves evaluated coordinates, tangents and projections", () => {
+  const ts=Array.from({length:29},(_,i)=>Math.pow(i/28,1.3));
+  const c=interp(ts.map(t=>[Math.cos(10*t),Math.sin(10*t),2*t]),ts,3);
+  const spline={...c,type:"bspline"};
+  for (const s of [spline, {...spline,weights:ts.map(t=>1+t)}]) {
+    for (const t of [0,0.037,0.11,0.37,0.51,0.8887,1,...ts]) {
+      const actual=evaluateSpine(s,t), ref=bsplineCurve(s,t);
+      for (let k=0;k<3;k++) {
+        expect(actual.p[k]).toBeCloseTo(ref.p[k],12);
+        expect(actual.d[k]).toBeCloseTo(ref.d[k],10);
+      }
+    }
+    for (const p of [[0.77,0.61,0.12],[-0.3,0.65,1.7],[1,0,-1]]) {
+      const expected=curveProject(s,p), actual=projectSpine(s,p);
+      expect(actual.t).toBeCloseTo(expected.t,10);
+      expect(actual.d).toBeCloseTo(expected.d,10);
+      expect(projectSpine(s,p,0.7,0.01)).toEqual(curveProject(s,p,0.7,0.01));
+    }
+  }
+});

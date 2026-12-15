@@ -39,7 +39,7 @@ bool evaluateHistoryToShape(
     const uint8_t * const *importedBreps, const size_t *importedBrepSizes,
     const uint8_t *importedUuids16, size_t importedCount,
     TopoDS_Shape &outShape,
-    char *errorMessage, size_t errorCapacity);
+    char *errorMessage, size_t errorCapacity, int32_t *failedStep = nullptr);
 void tessellateImportedShape(
     const TopoDS_Shape &shape,
     double linearDeflection,

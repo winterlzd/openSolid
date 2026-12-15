@@ -1,6 +1,8 @@
 #include "operations.hpp"
 
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Common.hxx>
+#include <gp_Ax2.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
@@ -122,12 +124,74 @@ TopoDS_Shape inFrame(const TopoDS_Shape &base, const std::vector<double> &p) {
     check(mapped.IsDone(), "变换输出坐标系失败");
     return mapped.Shape();
 }
+
+// Preserve solids as separate B-Reps until a merge is explicitly requested.
+// No display body index is used to choose an operand.
+TopoDS_Shape transformBodies(const TopoDS_Shape &base, int kind, const std::vector<double> &p) {
+    std::vector<TopoDS_Shape> solids;
+    for (TopExp_Explorer it(base, TopAbs_SOLID); it.More(); it.Next()) solids.push_back(it.Current());
+    check(!solids.empty(), "实体操作缺少输入");
+    if (kind == mirrorAll) {
+        check(p.size() == 7 && (p[0] == 0 || p[0] == 1), "镜像参数无效");
+        gp_Trsf reflect;
+        reflect.SetMirror(gp_Ax2(gp_Pnt(p[1], p[2], p[3]), gp_Dir(p[4], p[5], p[6])));
+        BRepBuilderAPI_Transform mapped(base, reflect, Standard_True);
+        check(mapped.IsDone(), "实体镜像失败");
+        return combine(base, mapped.Shape(), p[0]);
+    }
+    if (kind == moveCopyAll) {
+        check(p.size() >= 13 && p.size() <= 6001 && (p.size()-1)%12 == 0 &&
+              ((p[0] == 0 && p.size() == 13) || p[0] == 1), "移动或复制参数无效");
+        std::vector<TopoDS_Shape> result;
+        if (p[0] == 1) result.push_back(base);
+        for (size_t i=1; i<p.size(); i+=12) {
+            const std::vector<double> matrix(p.begin()+i, p.begin()+i+12);
+            result.push_back(inFrame(base, matrix));
+        }
+        return group(result);
+    }
+    check(p.size() == 2 && p[0] == static_cast<double>(solids.size()), "精确实体分组与特征历史不一致");
+    if (kind == scaleAll) {
+        check(p[1] > 0, "缩放比例无效");
+        for (auto &solid : solids) {
+            gp_Trsf scale;
+            scale.SetScale(exactCenter(solid), p[1]);
+            BRepBuilderAPI_Transform mapped(solid, scale, Standard_True);
+            check(mapped.IsDone(), "实体缩放失败");
+            solid = mapped.Shape();
+        }
+        return group(solids);
+    }
+    check(kind == combineAll && solids.size() >= 2 && (p[1] == 0 || p[1] == 1), "实体组合参数无效");
+    auto result = solids.front();
+    for (size_t i=1; i<solids.size(); ++i) {
+        if (p[1] == 0) {
+            result = combine(result, solids[i], 1);
+        } else {
+            TopTools_ListOfShape arguments, tools;
+            arguments.Append(result);
+            tools.Append(solids[i]);
+            BRepAlgoAPI_Common common;
+            common.SetNonDestructive(Standard_True);
+            common.SetArguments(arguments);
+            common.SetTools(tools);
+            common.Build();
+            check(common.IsDone() && !common.HasErrors() && !common.Shape().IsNull(), "求实体公共部分失败");
+            result = common.Shape();
+        }
+    }
+    return result;
+}
 } // namespace
 
 TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double> &p) {
     check(!base.IsNull() || kind==ruledBody || kind==pipeBody || kind==splineBody, "特征缺少基体");
     TopoDS_Shape result;
     switch (kind) {
+    case scaleAll:
+    case mirrorAll:
+    case moveCopyAll:
+    case combineAll: result = transformBodies(base, kind, p); break;
     case splineBody: result = combine(base,splineSolid(base,p),p.at(1)); break;
     case pipeBody: result = combine(base,pipeSolid(p),p.at(0)); break;
     case ruledBody: result = combine(base,ruledSolid(p),p.at(3)); break;

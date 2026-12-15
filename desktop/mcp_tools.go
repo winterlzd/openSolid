@@ -17,6 +17,7 @@ import (
 // --- 1. workspace ---
 
 type mcpWorkspaceArgs struct {
+	RequireExact *bool `json:"requireExact,omitempty"`
 	mcpRevisionGuard
 	Params     cad.DesignChange `json:"params,omitempty"`
 	RecoveryID string           `json:"recoveryId,omitempty"`
@@ -50,7 +51,7 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		return mcp.JSONResult(map[string]any{"configurationId": state.Design.ActiveID, "revision": state.Revision, "volume": round4(state.Volume)}), nil
+		return mcp.JSONResult(map[string]any{"configurationId": state.Design.ActiveID, "revision": state.Revision, "volume": round4(state.reportedVolume())}), nil
 	case "status":
 		return mcp.JSONResult(a.compactWorkspace()), nil
 	case "list_recovery":
@@ -146,18 +147,23 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
-	case "undo":
+	case "undo", "redo":
+		redo := strings.EqualFold(strings.TrimSpace(args.Action), "redo")
 		a.svc.mu.Lock()
 		t := a.svc.ws.activeTab()
 		if conflict := args.conflictLocked(t); conflict != nil {
 			a.svc.mu.Unlock()
 			return conflict, nil
 		}
-		if args.IfRevision != nil && len(t.undo) == 0 {
+		if args.IfRevision != nil && (!redo && len(t.undo) == 0 || redo && len(t.redo) == 0) {
 			a.svc.mu.Unlock()
 			return mcp.ErrorResult("no undoable change for this revision"), nil
 		}
-		changed := a.svc.undoLocked()
+		changed, err := a.svc.moveHistoryLocked(redo)
+		if err != nil {
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult(err.Error()), nil
+		}
 		summary := a.mutationSummaryLocked("")
 		if changed {
 			summary.Revision = a.svc.unlockAndNotify(false).Revision
@@ -165,15 +171,21 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 			a.svc.mu.Unlock()
 		}
 		return mcp.JSONResult(summary), nil
-	case "redo":
-		a.svc.Redo()
-		return mcp.JSONResult(a.mutationSummary("")), nil
-	case "rebuild", "force_rebuild":
-		var state Snapshot
-		if strings.EqualFold(strings.TrimSpace(args.Action), "force_rebuild") {
-			state = a.svc.RebuildAll()
-		} else {
-			state = a.svc.RebuildChanged()
+	case "rebuild", "force_rebuild", "set_kernel":
+		action := strings.ToLower(strings.TrimSpace(args.Action))
+		if (action == "set_kernel") != (args.RequireExact != nil) {
+			return nil, mcp.InvalidParamsError("set_kernel requires requireExact:true or false")
+		}
+		rev := 0
+		if args.IfRevision != nil {
+			rev = *args.IfRevision
+			if rev <= 0 {
+				return nil, mcp.InvalidParamsError("expected a positive revision")
+			}
+		}
+		state, err := a.svc.checkedRebuild(action == "force_rebuild", args.RequireExact, args.DocID, rev)
+		if err != nil {
+			return mcp.JSONErrorResult("rebuild_failed", err.Error(), map[string]any{"docId": state.DocID, "revision": state.Revision, "issues": limitedIssues(state.RebuildIssues)}), nil
 		}
 		summary := a.mutationSummary("")
 		summary.Rebuild = state.Rebuild
@@ -381,6 +393,30 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		}
 		return mcp.JSONResult(compactModelDimensions(t, args.ID, args.BodyIndex, limit)), nil
 	case "references":
+		if kind == "repair" {
+			limit = min(64, limit)
+			list, err := a.svc.RepairOptions(args.ID, args.Source)
+			if err != nil {
+				return mcp.ErrorResult(err.Error()), nil
+			}
+			if args.DocID != "" && args.DocID != list.DocID || args.IfRevision != nil && *args.IfRevision != list.Revision {
+				return mcp.ErrorResult("revision conflict: refresh references"), nil
+			}
+			start := 0
+			if args.Start != nil {
+				start = max(0, *args.Start)
+			}
+			n := max(len(list.Bindings), len(list.Targets))
+			start = min(start, n)
+			end := min(n, start+limit)
+			result := map[string]any{"docId": list.DocID, "revision": list.Revision, "total": n, "start": start, "truncated": end < n}
+			if args.Source != "" {
+				result["targets"] = list.Targets[start:end]
+			} else {
+				result["bindings"] = list.Bindings[start:end]
+			}
+			return mcp.JSONResult(result), nil
+		}
 		a.svc.mu.Lock()
 		defer a.svc.mu.Unlock()
 		t, err := a.svc.requirePartTab()
@@ -1204,6 +1240,22 @@ func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage)
 	}
 	action := strings.ToLower(strings.TrimSpace(args.Action))
 	switch action {
+	case "repair":
+		var in RepairRequest
+		if err := json.Unmarshal(args.Params, &in); err != nil {
+			return nil, mcp.InvalidParamsError("repair requires params: %v", err)
+		}
+		if in.Owner == "" {
+			in.Owner = args.FeatureID
+		}
+		if in.Owner != args.FeatureID && args.FeatureID != "" {
+			return nil, mcp.InvalidParamsError("repair owner must match featureId")
+		}
+		out, err := a.svc.RepairReference(in)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(out), nil
 	case "pmi":
 		var edit cad.ModelDimensionEdit
 		if err := json.Unmarshal(args.Params, &edit); err != nil {
@@ -1270,7 +1322,9 @@ func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage)
 		return mcp.JSONResult(a.mutationSummary(args.FeatureID)), nil
 
 	case "rollback":
-		a.svc.RollbackTo(args.FeatureID)
+		if _, err := a.svc.checkedRollback(args.FeatureID); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
 		return mcp.JSONResult(a.mutationSummary(args.FeatureID)), nil
 
 	case "rename":
@@ -1303,6 +1357,23 @@ func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage)
 func (a *mcpAdapter) execManageFeatureLocked(t *docTab, args mcpManageFeatureArgs) (string, error) {
 	action := strings.ToLower(strings.TrimSpace(args.Action))
 	switch action {
+	case "repair":
+		var in RepairRequest
+		if err := json.Unmarshal(args.Params, &in); err != nil {
+			return "", err
+		}
+		if in.Owner == "" {
+			in.Owner = args.FeatureID
+		}
+		if in.Owner != args.FeatureID && args.FeatureID != "" || in.Preview || in.DocID != "" || in.Revision != 0 {
+			return "", fmt.Errorf("use build_part docId, ifRevision and dryRun for batch repair")
+		}
+		d, b, err := t.partDoc.TrialReferenceRepair(in.Owner, in.Replacements, t.partBuild)
+		if err != nil {
+			return "", err
+		}
+		t.partDoc, t.partBuild = d, b
+		return in.Owner, nil
 	case "pmi":
 		var edit cad.ModelDimensionEdit
 		if err := json.Unmarshal(args.Params, &edit); err != nil {

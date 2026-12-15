@@ -48,7 +48,7 @@
 namespace opensolid_internal {
 void tessellateImportedShape(const TopoDS_Shape &, double, const uint8_t *, OSGeometryMesh *, OSFaceDescriptor **, size_t *);
 bool evaluateHistoryToShape(const OSHistoryStep *, size_t, const uint8_t *const *,
-                            const size_t *, const uint8_t *, size_t, TopoDS_Shape &, char *, size_t);
+                            const size_t *, const uint8_t *, size_t, TopoDS_Shape &, char *, size_t, int32_t *);
 }
 
 namespace {
@@ -132,14 +132,18 @@ struct History {
         return stream.str();
     }
 
-    TopoDS_Shape evaluate() const {
+    TopoDS_Shape evaluate(int32_t *failed = nullptr) const {
         TopoDS_Shape solid, importedSheets;
         std::vector<TopoDS_Shape> surfaces;
-        auto shared = [&](const OSHistoryStep *first, size_t count, const uint8_t *input, size_t length) {
+        auto shared = [&](const OSHistoryStep *first, size_t count, const uint8_t *input, size_t length, size_t offset = 0) {
             char error[1024]{};
             TopoDS_Shape next;
-            require(opensolid_internal::evaluateHistoryToShape(first, count, &input, &length,
-                        baseID, length ? 1 : 0, next, error, sizeof error), error);
+            int32_t local = -1;
+            if (!opensolid_internal::evaluateHistoryToShape(first, count, &input, &length,
+                    baseID, length ? 1 : 0, next, error, sizeof error, &local)) {
+                if (failed && local >= 0) *failed = static_cast<int32_t>(offset) + local;
+                throw std::runtime_error(error);
+            }
             return next;
         };
         if (size) {
@@ -156,16 +160,17 @@ struct History {
             if (i>begin) {
                 std::string bytes;
                 if (!solid.IsNull()) bytes=serialize(solid);
-                solid=shared(steps.data()+begin,i-begin,reinterpret_cast<const uint8_t *>(bytes.data()),bytes.size());
+                solid=shared(steps.data()+begin,i-begin,reinterpret_cast<const uint8_t *>(bytes.data()),bytes.size(),begin);
                 continue;
             }
+            if (failed) *failed = static_cast<int32_t>(i);
             const int kind=steps[i].kind;
             if (kind==opensolid_desktop::independentExtrude || kind==opensolid_desktop::independentRevolve) {
                 // Build this boss without the previous shape. A compound preserves
                 // contact faces, unlike a fuse of adjacent solid bodies.
                 auto one=steps[i];
                 one.kind=kind-opensolid_desktop::independentExtrude;
-                const auto body=shared(&one,1,nullptr,0);
+                const auto body=shared(&one,1,nullptr,0,i);
                 solid=solid.IsNull() ? body : opensolid_desktop::group({solid,body});
             } else if (kind==opensolid_desktop::surfaceBody) {
                 surfaces.push_back(opensolid_desktop::openSurface(importedSheets,values[i]));
@@ -174,6 +179,7 @@ struct History {
                 require(kind!=opensolid_desktop::outputFrame, "Output frame must be the last step");
                 solid=opensolid_desktop::apply(solid,kind,values[i]);
             }
+            if (failed) *failed = -1;
             ++i;
         }
         std::vector<TopoDS_Shape> shapes;
@@ -433,7 +439,7 @@ void execute(const std::string &mode) {
         display(imported.data, shape, out);
     } else {
         const bool assembly = mode == "inspect-assembly" || mode == "export-assembly";
-        require(assembly || mode == "inspect" || mode == "export-step" || mode == "export-iges", "Invalid command");
+        require(assembly || mode == "rebuild-part" || mode == "inspect" || mode == "export-step" || mode == "export-iges", "Invalid command");
         std::ifstream in("request.bin", std::ios::binary | std::ios::ate);
         in.exceptions(std::ios::badbit | std::ios::failbit);
         require(in.tellg() <= (224 << 20), "Request exceeds limit");
@@ -452,7 +458,25 @@ void execute(const std::string &mode) {
         } else {
             job.load(in);
             require(in.peek() == std::char_traits<char>::eof(), "Unexpected trailing data");
-            shape = job.evaluate();
+            int32_t failed = -1;
+            try {
+                shape = job.evaluate(&failed);
+            } catch (...) {
+                if (failed >= 0) std::cerr << "[step=" << failed << "] ";
+                throw;
+            }
+            if (mode == "rebuild-part") {
+                // Use the same shape for validation, exact metrics, editable
+                // history checkpoints and the display adapter. No STEP round trip.
+                describe(shape, out);
+                const auto brep = History::serialize(shape);
+                Import cache;
+                opensolid_internal::tessellateImportedShape(shape, deflection, nullptr, &cache.data.mesh,
+                    &cache.data.face_descriptors, &cache.data.face_descriptor_count);
+                display(cache.data, shape, out, brep);
+                out.close();
+                return;
+            }
         }
         const auto before = describe(shape, out, true, assembly ? nullptr : &products);
         if (mode != "inspect" && mode != "inspect-assembly") {
@@ -485,6 +509,11 @@ void execute(const std::string &mode) {
     out.close();
 }
 } // namespace
+
+gp_Pnt opensolid_desktop::exactCenter(const TopoDS_Shape &shape) {
+    const auto props = moments(shape);
+    return gp_Pnt(props[1], props[2], props[3]);
+}
 
 double opensolid_desktop::sheetArea(const TopoDS_Shape &shape) {
     double sum = 0;

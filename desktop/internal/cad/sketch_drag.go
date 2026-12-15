@@ -148,3 +148,43 @@ func (sol *solver) tryTangentPull(active []int, at []float64) bool {
 	sol.writeAll(at)
 	return false
 }
+
+// A rigid subgraph can be connected to an otherwise movable profile. A large
+// pointer jump must not move its locked point to another isolated solution.
+// Treat both axes of a point together: one radial coordinate may have zero
+// first derivative along a circle even though the point itself is movable.
+func (sol *solver) filterRigidPulls(active []int) {
+	if len(sol.pulls) == 0 || len(active) == 0 {
+		return
+	}
+	r, _ := sol.residuals(false)
+	if len(r) == 0 || norm(r) > sketchHardTolerance {
+		return
+	}
+	jac := sol.jacobian(active, r, false)
+	balanceSketchRows(jac, len(jac))
+	rank, _, basis := pivotedQRRowSpace(jac, 1e-6)
+	if rank == 0 {
+		return
+	}
+	if rank == len(active) {
+		sol.pulls = nil
+		return
+	}
+	movable := make(map[int]bool, len(active))
+	for i, col := range active {
+		used := 0.
+		for _, v := range basis[i][:rank] {
+			used += v * v
+		}
+		movable[col] = 1-used > 1e-11
+	}
+	filtered := sol.pulls[:0]
+	for _, p := range sol.pulls {
+		col := sol.index[p.key]
+		if movable[col] || p.key.point >= 0 && movable[col+1] {
+			filtered = append(filtered, p)
+		}
+	}
+	sol.pulls = filtered
+}

@@ -609,7 +609,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `assembly` 的 `action=inspect` 对失效配合返回 `status=dangling`、`brokenRefs`、错误和原参考。用 `action=repair_mate`、`mateId` 尝试唯一几何匹配。手动替换使用 `action=update_mate`，传入 `mateId`、完整 `refA`、`refB` 和相应的 `refC`、`refD`、`mateKind`、`value`、`alignment`、`flip`、`lockRotation`。失败不提交。
 - `assembly` 另补充支持 4 类扩展配合（`profile_center`、`slot`、`hinge`、`linear_coupler`），可通过顶层字段或 `params` 传入 `minValue`/`maxValue`/`ratio`/`reverse`/`slotLength`/`slotMode`/`useAngleLimits`；支持 `mirror`（镜像放置或反向镜像件）、`replace`（替换并尝试自动重连配合）、`copy_with_mates`（随配合复制）、`pattern`（含 `pattern_driven` 特征驱动阵列）、`assembly_cut`/`assembly_hole_series`（非破坏性装配体特征，不修改源 `.osd` 文件）、`clearance`（最小间隙验证）、`hole_alignment`（同轴孔对齐检查）以及 `toolbox_catalog`/`insert_toolbox`（ISO/GB 螺栓、螺钉、螺母、垫圈与深沟球轴承）。
 - 用 `workspace` 打开零件，例如 `{"action":"open","path":"/work/bracket.FCStd"}`。可省略 `docKind` 或指定 `part`。成功返回新文档 ID、修订号与 `imported`（文件名、格式、精确几何量）。用 `export` 写出，例如 `{"format":"fcstd","path":"/work/copy.FCStd"}`，可指定 `frameId`。检查 `exact.model` 和 `exact.readback`。格式与扩展名必须匹配。用 `workspace` 的 `action=save` 保存可继续建模的 `.osd`。
-- `fcstd` 支持单个可见 FreeCAD 结果。实验性 `sldprt` 需要 Windows SOLIDWORKS 和 VBScript，`f3d` 需要运行 Fusion 及 OpenSolidExchange 加载项。均需 OCCT，仅传递最终几何。见[零件交换的配置与验证范围](README.md#freecadsolidworks-与-autodesk-fusion-零件交换)。从 `build_part` 建模后可直接调用 `export`，没有新增工具或可执行路径参数。装配体请用自包含 STEP。
+- `fcstd` 支持单个可见 FreeCAD 结果。macOS 可用 `workspace` 的 `{"action":"open","path":"/path/to/part.SLDPRT"}` 本地读取可解析的闭合实体。`workspace.status` 的 `localSolidWorks` 表示包内读取组件是否可用。成功后 `imported.parasolid` 给出配置及拟合信息。macOS 可另存 `.osd` 或导出精确 STEP。原厂 `sldprt` 导出及 Windows 读写仍需 Windows SOLIDWORKS 和 VBScript。`f3d` 需要运行 Fusion 及 OpenSolidExchange 加载项。均需 OCCT，仅传递最终几何。见[零件交换的配置与验证范围](README.md#freecadsolidworks-与-autodesk-fusion-零件交换)。从 `build_part` 建模后可直接调用 `export`，没有新增工具或可执行路径参数。装配体请用自包含 STEP。
 - `workspace` 的 `action=open` 支持 STEP/STP 和 IGES/IGS，默认生成未保存的零件。用 `inspect` 的 `what=exact` 查询当前历史的精确量。精确功能需要 [OCCT 组件](README.md#精确交换与图纸交付)。`export` 的 `format=step-exact` 或 `iges` 在成功后返回 `exact.model` 和 `exact.readback`，均为精简几何量，不返回 B-Rep 或网格。旧 `format=step` 仍走网格 STEP。工程图用 `pdf` 导出当前页，`pdf-all` 逐页重建整册。
 
 对含闭合实体的文档，`inspect` 的 `what:"exact"` 另返回 `massProperties`，包括 `mass`（kg）、`density`（kg/m³）、`centerOfMass`（mm）、`inertiaCom` 和 `inertiaOrigin`（kg·mm²）。两组张量均含 `ixx, iyy, izz, ixy, ixz, iyz`，非对角分量采用负积惯量。独立开放曲面不计入质量，纯曲面不返回该字段。
@@ -658,8 +658,18 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `inspect.what:"sketches"` 的样条含 `closed`、`pointCount` 及最多 64 个拟合点，超过时标记 `pointsTruncated`。`inspect.what:"profile"` 或 `sketch.action:"check_profile"` 的 `exact` 含 `eligible` 和失败原因 `error`，成功时提供净面积 `area`（mm²）、`loops`、非零的 `lines/arcs/cubics/ellipses` 段数及接合前的 `maxJoinGap`（mm）。精确判断使用曲线，采样轮廓仍以 `extrudable` 判断。`inspect.what:"exact"` 另验整件。
 - `revolve` 支持 `axis:"x"|"y"` 或 `axisEntityId` 引用同一草图直线，`angle` 单位为度。可用 `reverse:true`、`midplane:true`，或 `both:true,angle2:50` 双向旋转。各方向输入至少 0.01°，合计不超过 360°。`manage_feature.update` 可修改方向和角度。实体样条切除、精确导出与限制见[桌面说明](README.md#样条截面与旋转)。
 
+#### 精确重建和持久引用
+
+- 按需调用 `inspect` 的 `{"what":"schema","kind":"repair"}` 取得引用替换示例。将 `kind` 换成 `set_kernel`、`diagnose` 或 `sldprt` 可读取对应参数和示例。
+
+- `inspect` 请求 `{"what":"summary"}`，读取 `kernel.source`、`required`、`steps`、`reusedSteps`、`nativeDisplay` 和可选的 `metrics`、`featureId`、`reason`。来源有 `empty`（无几何）、`occt`（精确检查点）、`mesh`（网格）、`inspected`（旧组件只提供几何量）及 `retained`（上次有效显示，禁止交付）。`workspace` 支持 `{"action":"set_kernel","requireExact":true}`，传 `false` 恢复自动模式。可附 `docId` 和 `ifRevision` 防止覆盖新编辑。
+- `create_primitive`、`create_feature`、`build_part` 可传 `requireExact:true`。成功后保留严格模式，无法精确重建时取消操作。批处理在提交前对最终历史执行校验，支持 `dryRun:true`。使用 `workspace.rebuild` 或 `force_rebuild` 时检查失败结果中的 `issues` 与 `blockedBy`。
+- 用 `inspect` 的 `{"what":"references","kind":"repair"}` 列出绑定，加 `id` 筛选引用方，再加 `source`（绑定的 `from` 值）查询可用目标。支持 `start` 与 `limit`，检查 `truncated`。候选按引用处的历史位置及对象类型筛选。
+- 单次修复使用 `manage_feature`，例如 `{"action":"repair","featureId":"sk2","params":{"docId":"part1","revision":5,"replacements":{"oldFace":"newFace"},"preview":true}}`。将示意 ID 和修订号替换为检查结果，确认后用原修订号传 `preview:false`。同一引用方的多个替换同时生效。批处理的操作为 `{"type":"manage_feature","params":{"action":"repair","featureId":"sk2","params":{"replacements":{"oldFace":"newFace"}}}}`，将 `docId`、`ifRevision`、`dryRun` 放在 `build_part` 外层。
+
 #### 草图诊断与批量校验
 
+- `sketch` 的 `diagnose` 可返回逐图元活动度 `mobility`、冲突分组 `conflictGroups`、部分冗余 `partial`。遇到 `diagnosticsLimited` 或 `mobilityTruncated` 时，结果只覆盖部分诊断或图元。
 - `inspect` 传 `{"what":"profile","sketchId":"sk2","limit":12}`。省略 `sketchId` 时检查正在编辑的草图。返回普通轮廓提取结果 `extrudable`、`closedProfiles`、`holeCount` 及问题的类型、级别、图元 ID、局部锚点。请检查 `truncated`。曲线交点按采样段计算，文字只统计轮廓。
 - `sketch` 的 `add_entities` 整组成功才写入，支持普通实体的 `pts` 和内联轮廓语法。可用 `toggle_construction` 和 `entityIds` 切换构造几何。独立调用 `check_profile` 返回诊断，至多显示 16 项。
 - `build_part` 中在 `sketch` 的 `add_entities` 和 `finish` 之间加入 `{"type":"sketch","params":{"action":"check_profile"}}` 可严格校验。遇到错误、警告、截断或缺少闭合区域会失败，默认回滚整批。普通建模允许选择混合轮廓中的可用区域。

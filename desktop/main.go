@@ -50,7 +50,11 @@ func main() {
 	}
 	app := mygo.App
 	app.SetName("openSolid")
-	app.SetOpenFileExtensions("osd", "osa", "osdrw")
+	formats := []string{"osd", "osa", "osdrw", "step", "stp", "iges", "igs", "fcstd"}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		formats = append(formats, "sldprt", "f3d")
+	}
+	app.SetOpenFileExtensions(formats...)
 
 	// WebView2 draws the viewport through ANGLE. On machines without a
 	// usable GPU (VMs, remote sessions) its D3D11 path fails and the page
@@ -117,6 +121,7 @@ func main() {
 			}
 			snap, err := svc.OpenPath(path)
 			if err != nil {
+				_, _ = mygo.Dialog.Message(mygo.MessageOptions{Parent: w, Type: mygo.MessageWarning, Title: "打开零件", Message: "无法打开所选文档", Detail: err.Error(), Buttons: []string{"好"}})
 				return
 			}
 			if w == nil {
@@ -201,6 +206,8 @@ func buildAppMenu(svc *Solid) *mygo.Menu {
 			mygo.Separator(),
 			{Label: "重建模型", Accelerator: "CmdOrCtrl+B", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "rebuild") }},
 			{Label: "强制重建", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "forceRebuild") }},
+			{ID: "edit.repairReference", Label: "修复拓扑引用…", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "repairReference") }},
+			{ID: "edit.requireExact", Label: "开启严格精确重建", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "requireExact") }},
 			mygo.Separator(),
 			{Role: mygo.RoleCut},
 			{Role: mygo.RoleCopy},
@@ -373,6 +380,19 @@ func syncUI(snap Snapshot, emitChanged bool) {
 	appReg.mu.Unlock()
 
 	if menu != nil {
+		partReady := snap.DocType == "part" && snap.Sketch == nil && snap.Sketch3D == nil
+		if it := menu.ItemByID("edit.repairReference"); it != nil {
+			it.SetEnabled(partReady)
+		}
+		if it := menu.ItemByID("edit.requireExact"); it != nil {
+			required := snap.Kernel != nil && snap.Kernel.Required
+			it.SetEnabled(partReady && (snap.ExactAvailable || required))
+			if required {
+				it.SetLabel("关闭严格精确重建")
+			} else {
+				it.SetLabel("开启严格精确重建")
+			}
+		}
 		if it := menu.ItemByID("edit.undo"); it != nil {
 			it.SetEnabled(snap.CanUndo)
 			if snap.UndoLabel != "" {

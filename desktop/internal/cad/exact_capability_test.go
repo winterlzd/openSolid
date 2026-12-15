@@ -9,7 +9,7 @@ func TestClassifyFeatureKindMatrix(t *testing.T) {
 	exactKinds := []FeatureKind{
 		FeatExtrude, FeatRevolve, FeatHole, FeatFillet, FeatChamfer,
 		FeatShell, FeatPipe, FeatLoft, FeatSheet, FeatThicken,
-		FeatPattern, FeatCircular,
+		FeatPattern, FeatCircular, FeatScale, FeatMirror, FeatMoveCopyBody, FeatCombine,
 		FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim,
 	}
 	for _, k := range exactKinds {
@@ -20,9 +20,9 @@ func TestClassifyFeatureKindMatrix(t *testing.T) {
 	}
 
 	meshOnlyKinds := []FeatureKind{
-		FeatSweep, FeatBoundary, FeatDome, FeatWrap, FeatMirror, FeatScale,
-		FeatRib, FeatDraft, FeatCombine, FeatSplitLine, FeatThread,
-		FeatSplitBody, FeatMoveCopyBody, FeatDeleteKeepBody,
+		FeatSweep, FeatBoundary, FeatDome, FeatWrap,
+		FeatRib, FeatDraft, FeatSplitLine, FeatThread,
+		FeatSplitBody, FeatDeleteKeepBody,
 		FeatCurvePattern, FeatSketchPattern,
 		FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset,
 		FeatureKind("customUnknown"),
@@ -108,7 +108,7 @@ func TestDocumentExactReadinessScenarios(t *testing.T) {
 		}
 	})
 
-	t.Run("pattern of exact cut is exact while pattern of boss is mesh_only", func(t *testing.T) {
+	t.Run("both cut and independent boss patterns are exact", func(t *testing.T) {
 		doc := NewPresetPart("block")
 		cutSk := &Sketch{
 			ID: "sk_cut", Name: "切孔草图", Support: "Front", Plane: PlaneXY(),
@@ -124,11 +124,11 @@ func TestDocumentExactReadinessScenarios(t *testing.T) {
 		if caps[2].Tier != ExactSupportExact {
 			t.Fatalf("expected pattern of cut to be exact, got %+v", caps[2])
 		}
-		if caps[3].Tier != ExactSupportMeshOnly {
-			t.Fatalf("expected circular pattern of boss to be mesh_only, got %+v", caps[3])
+		if caps[3].Tier != ExactSupportExact {
+			t.Fatalf("expected circular pattern of boss to be exact, got %+v", caps[3])
 		}
-		if summary.Ready || summary.MeshOnlyCount != 1 {
-			t.Fatalf("expected summary blocked by boss pattern, got %+v", summary)
+		if !summary.Ready || summary.MeshOnlyCount != 0 {
+			t.Fatalf("expected summary to include both patterns, got %+v", summary)
 		}
 	})
 }

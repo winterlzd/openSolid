@@ -43,6 +43,10 @@ func (s *Solid) Configure(change cad.DesignChange, docID string, revision int) (
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("模型已更改，已丢弃过期的配置试算")
 	}
+	if err = s.activateTrialLocked(t, doc, build, false); err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
 	t.pushUndoRaw(string(raw), "修改零件配置")
 	t.partDoc, t.partBuild = doc, build
 	t.syncDirty()

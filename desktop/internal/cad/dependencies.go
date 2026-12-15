@@ -369,8 +369,8 @@ func (d *Document) ApplyHistory(in HistoryChange, previous *BuildResult) (*Docum
 	if build.Error != "" && (previous == nil || previous.Error == "") {
 		return nil, nil, fmt.Errorf("历史修改失败，%s", build.Error)
 	}
-	if in.Action == "reorder" {
-		if err := cp.CheckDatumChanges(previous, build); err != nil {
+	if in.Action != "suppress" {
+		if err := build.CheckRebuildChanges(previous); err != nil {
 			return nil, nil, err
 		}
 	}

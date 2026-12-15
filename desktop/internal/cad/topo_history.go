@@ -9,6 +9,7 @@ import (
 // B-Rep modeling operation (1-to-1 replacement or 1-to-N boolean split).
 type TopoModifiedEntry struct {
 	OldTopoID  TopoID   `json:"oldTopoId"`
+	WasSplit   bool     `json:"wasSplit,omitempty"`
 	NewTopoIDs []TopoID `json:"newTopoIds"`
 }
 
@@ -59,226 +60,126 @@ func (d *TopoHistoryDelta) IsEmpty() bool {
 	return d == nil || (len(d.Modified) == 0 && len(d.Generated) == 0 && len(d.Deleted) == 0)
 }
 
-// ResolveTopoID resolves oldID against liveIDs using exact match first, then
-// delta.Modified lineage, and finally delta.Deleted.
-//
-// Resolution rules:
-//  1. If oldID exists in liveIDs (when liveIDs != nil), return TopoRefUnchanged.
-//  2. If oldID is in delta.Modified:
-//     - Filter children to those present in liveIDs when liveIDs != nil.
-//     - 0 surviving children -> TopoRefMissing.
-//     - 1 surviving child (when the original modified entry itself was 1-to-1,
-//       or only 1 child remains live? Wait: if 1-to-N split in delta where >=2
-//       children are listed, report TopoRefSplit when >=2 survive, and if 1-to-1
-//       report TopoRefRemapped; if a 1-to-N split has >=2 children in delta and
-//       liveIDs == nil, report TopoRefSplit with all children).
-//  3. If oldID is in delta.Deleted (or absent from non-nil liveIDs), return TopoRefMissing.
+// A surviving identifier may be a fragment or a newly generated entity.
+// Consult explicit history first, even if the old spelling is still live.
 func (d *TopoHistoryDelta) ResolveTopoID(oldID TopoID, liveIDs map[TopoID]bool) TopoRefOutcome {
-	out := TopoRefOutcome{
-		OldTopoID: oldID,
-	}
+	out := TopoRefOutcome{OldTopoID: oldID, Status: TopoRefMissing}
 	if oldID == "" {
-		out.Status = TopoRefMissing
 		return out
 	}
-	if liveIDs != nil && liveIDs[oldID] {
-		out.Status = TopoRefUnchanged
-		out.NewTopoID = oldID
-		return out
-	}
-
+	var ids []TopoID
+	split, modified := false, false
 	if d != nil {
-		if children, ok := d.modifiedTargets(oldID); ok {
-			candidates := children
-			if liveIDs != nil {
-				candidates = make([]TopoID, 0, len(children))
-				for _, c := range children {
-					if c != "" && liveIDs[c] {
-						candidates = append(candidates, c)
-					}
-				}
-			}
-			switch len(candidates) {
-			case 0:
-				out.Status = TopoRefMissing
-			case 1:
-				if len(children) > 1 {
-					// Even if only one child survived subsequent cuts, preserve split
-					// awareness unless caller only tracks surviving child? Wait: if
-					// a 1-to-N split produced N children and only 1 is live, 1 child
-					// is unambiguous ONLY if we treat 1-to-N as split; wait: if a
-					// boolean split the face into 2 and one half was cut away in a
-					// later step, or both are live:
-					// Let's check: in delta, if len(children) == 1 it is 1-to-1 remap.
-					// If len(children) > 1 and len(candidates) == 1, reporting
-					// TopoRefSplit when liveIDs is nil vs TopoRefRemapped or Split:
-					// Spec says "if 1-to-1 -> auto-update SupportRef; if 1-to-N split -> report support_split with candidate child TopoIDs".
-					// Keeping 1-to-N as support_split if >=2 candidates, or if len(children)>1 and len(candidates)==1:
-					// Wait: if one half was deleted later in the same composed history, ComposeDeltas removes the deleted child, leaving 1 child in children!
-					// So if len(children) > 1 here, >=2 children survived in this delta!
-					// Still, if liveIDs filtered out all but 1, report TopoRefSplit with the live candidate so the user isn't silently attached to a cropped fragment.
-					out.Status = TopoRefSplit
-					out.Candidates = candidates
-				} else {
-					out.Status = TopoRefRemapped
-					out.NewTopoID = candidates[0]
-				}
-			default:
-				out.Status = TopoRefSplit
-				out.Candidates = candidates
-			}
-			return out
-		}
 		if slices.Contains(d.Deleted, oldID) {
-			out.Status = TopoRefMissing
+			return out
+		}
+		for _, m := range d.Modified {
+			if m.OldTopoID == oldID {
+				ids = append(ids, m.NewTopoIDs...)
+				split = split || m.WasSplit
+				modified = true
+			}
+		}
+		if !modified && slices.Contains(d.Generated, oldID) {
 			return out
 		}
 	}
-
-	if liveIDs != nil {
-		out.Status = TopoRefMissing
-		return out
+	if !modified {
+		ids = []TopoID{oldID}
 	}
-	out.Status = TopoRefUnchanged
-	out.NewTopoID = oldID
+	ids = dedupeTopoIDs(ids)
+	split = split || len(ids) > 1
+	if liveIDs != nil {
+		ids = slices.DeleteFunc(ids, func(id TopoID) bool { return !liveIDs[id] })
+	}
+	switch {
+	case len(ids) == 0:
+	case split:
+		out.Status, out.Candidates = TopoRefSplit, ids
+	case ids[0] == oldID:
+		out.Status, out.NewTopoID = TopoRefUnchanged, oldID
+	default:
+		out.Status, out.NewTopoID = TopoRefRemapped, ids[0]
+	}
 	return out
 }
 
-func (d *TopoHistoryDelta) modifiedTargets(oldID TopoID) ([]TopoID, bool) {
-	if d == nil {
-		return nil, false
-	}
-	for _, m := range d.Modified {
-		if m.OldTopoID == oldID {
-			return dedupeTopoIDs(m.NewTopoIDs), true
-		}
-	}
-	return nil, false
-}
-
-// ComposeDeltas folds a sequence of step deltas [d0, d1, ...] into a single
-// end-to-end TopoHistoryDelta across a multi-step rebuild.
+// ComposeDeltas tracks the original roots separately from generated entities.
+// Remember an intermediate split even when a later cut removes all but one
+// fragment. Neither a deletion nor a reused ID can resurrect a retired root.
 func ComposeDeltas(deltas ...*TopoHistoryDelta) *TopoHistoryDelta {
 	out := &TopoHistoryDelta{}
-	modIndex := make(map[TopoID]int)
-	genSet := make(map[TopoID]bool)
-	delSet := make(map[TopoID]bool)
-
-	addModified := func(oldID TopoID, targets []TopoID) {
-		targets = dedupeTopoIDs(targets)
-		if idx, ok := modIndex[oldID]; ok {
-			out.Modified[idx].NewTopoIDs = targets
-			return
-		}
-		modIndex[oldID] = len(out.Modified)
-		out.Modified = append(out.Modified, TopoModifiedEntry{
-			OldTopoID:  oldID,
-			NewTopoIDs: targets,
-		})
-	}
-
+	roots := map[TopoID]*TopoModifiedEntry{}
+	var order []TopoID
 	for _, step := range deltas {
-		if step == nil {
+		if step.IsEmpty() {
 			continue
 		}
-		stepMod := make(map[TopoID][]TopoID, len(step.Modified))
+		mods := map[TopoID][]TopoID{}
+		splits := map[TopoID]bool{}
+		var touched []TopoID
 		for _, m := range step.Modified {
-			stepMod[m.OldTopoID] = dedupeTopoIDs(m.NewTopoIDs)
+			id := m.OldTopoID
+			touched = append(touched, id)
+			mods[id] = append(mods[id], m.NewTopoIDs...)
+			splits[id] = splits[id] || m.WasSplit
 		}
-		stepDel := make(map[TopoID]bool, len(step.Deleted))
 		for _, id := range step.Deleted {
-			stepDel[id] = true
+			mods[id] = nil
+			touched = append(touched, id)
 		}
-
-		// Update existing modified entries through this step.
-		consumedOld := make(map[TopoID]bool)
-		for i := range out.Modified {
-			oldID := out.Modified[i].OldTopoID
+		for id, list := range mods {
+			mods[id] = dedupeTopoIDs(list)
+			splits[id] = splits[id] || len(mods[id]) > 1
+		}
+		known := map[TopoID]bool{}
+		advance := func(ids []TopoID, split *bool) []TopoID {
 			var next []TopoID
-			for _, cur := range out.Modified[i].NewTopoIDs {
-				if mapped, ok := stepMod[cur]; ok {
-					consumedOld[cur] = true
-					next = append(next, mapped...)
-				} else if !stepDel[cur] {
-					next = append(next, cur)
-				}
-			}
-			next = dedupeTopoIDs(next)
-			out.Modified[i].NewTopoIDs = next
-			if len(next) == 0 {
-				delSet[oldID] = true
-			}
-		}
-
-		// Update previously generated IDs through this step.
-		var nextGen []TopoID
-		for _, g := range out.Generated {
-			if mapped, ok := stepMod[g]; ok {
-				consumedOld[g] = true
-				for _, m := range mapped {
-					if !genSet[m] {
-						genSet[m] = true
-						nextGen = append(nextGen, m)
+			for _, id := range ids {
+				known[id] = true
+				if children, ok := mods[id]; ok {
+					next = append(next, children...)
+					if split != nil && splits[id] {
+						*split = true
 					}
+				} else {
+					next = append(next, id)
 				}
-				delete(genSet, g)
-			} else if stepDel[g] {
-				delete(genSet, g)
-			} else {
-				nextGen = append(nextGen, g)
 			}
+			return dedupeTopoIDs(next)
 		}
-		out.Generated = nextGen
-
-		// Record unconsumed modified entries from this step.
-		for _, m := range step.Modified {
-			if consumedOld[m.OldTopoID] || genSet[m.OldTopoID] {
+		for _, root := range roots {
+			root.NewTopoIDs = advance(root.NewTopoIDs, &root.WasSplit)
+		}
+		out.Generated = dedupeTopoIDs(append(advance(out.Generated, nil), step.Generated...))
+		for _, id := range touched {
+			if known[id] || id == "" || roots[id] != nil {
 				continue
 			}
-			addModified(m.OldTopoID, m.NewTopoIDs)
-			delete(delSet, m.OldTopoID)
-		}
-
-		// Record newly generated IDs from this step.
-		for _, g := range step.Generated {
-			if g != "" && !genSet[g] {
-				genSet[g] = true
-				out.Generated = append(out.Generated, g)
-			}
-		}
-
-		// Record deletions of original (pre-delta) IDs.
-		for _, id := range step.Deleted {
-			if id == "" {
-				continue
-			}
-			if _, wasModified := modIndex[id]; wasModified {
-				continue
-			}
-			if !consumedOld[id] {
-				delSet[id] = true
-			}
+			roots[id] = &TopoModifiedEntry{OldTopoID: id, NewTopoIDs: mods[id], WasSplit: splits[id]}
+			order = append(order, id)
 		}
 	}
-
-	// Prune modified entries whose targets all disappeared -> move to Deleted.
-	var keptMod []TopoModifiedEntry
-	for _, m := range out.Modified {
+	for _, id := range order {
+		m := roots[id]
 		if len(m.NewTopoIDs) == 0 {
-			delSet[m.OldTopoID] = true
-			continue
-		}
-		keptMod = append(keptMod, m)
-	}
-	out.Modified = keptMod
-
-	for id := range delSet {
-		if !slices.Contains(out.Deleted, id) {
 			out.Deleted = append(out.Deleted, id)
+		} else {
+			out.Modified = append(out.Modified, *m)
 		}
 	}
 	slices.Sort(out.Deleted)
 	return out
+}
+
+func (r *TopoRefOutcome) reject(split bool) {
+	if split {
+		r.Status = TopoRefSplit
+		r.Candidates = []TopoID{r.NewTopoID}
+	} else {
+		r.Status = TopoRefMissing
+	}
+	r.NewTopoID = ""
 }
 
 // LiveFaceIDs returns the set of FaceGroup TopoIDs present on t.
@@ -318,15 +219,18 @@ func (t *Tessellation) LiveEdgeIDs() map[TopoID]bool {
 func (t *Tessellation) RemapRefs(delta *TopoHistoryDelta, faceRefs []*FaceRef, edgeRefs []*EdgeRef) TopoRemapReport {
 	var report TopoRemapReport
 	var faceByID map[TopoID]FaceGroup
-	var liveFaces map[TopoID]bool
+	liveFaces := make(map[TopoID]bool)
+	ambiguousFaces := make(map[TopoID]bool)
 	var edgeByID map[TopoID]EdgeGroup
-	var liveEdges map[TopoID]bool
+	liveEdges := make(map[TopoID]bool)
+	ambiguousEdges := make(map[TopoID]bool)
 
 	if t != nil {
 		faceByID = make(map[TopoID]FaceGroup, len(t.FaceGroups))
 		liveFaces = make(map[TopoID]bool, len(t.FaceGroups))
 		for _, fg := range t.FaceGroups {
 			if fg.ID != "" {
+				ambiguousFaces[fg.ID] = liveFaces[fg.ID] || fg.Disconnected
 				faceByID[fg.ID] = fg
 				liveFaces[fg.ID] = true
 			}
@@ -335,6 +239,7 @@ func (t *Tessellation) RemapRefs(delta *TopoHistoryDelta, faceRefs []*FaceRef, e
 		liveEdges = make(map[TopoID]bool, len(t.EdgeGroups))
 		for _, eg := range t.EdgeGroups {
 			if eg.ID != "" {
+				ambiguousEdges[eg.ID] = liveEdges[eg.ID] || eg.Ambiguous || ambiguousFaces[eg.FaceIDs[0]] || ambiguousFaces[eg.FaceIDs[1]]
 				edgeByID[eg.ID] = eg
 				liveEdges[eg.ID] = true
 			}
@@ -347,6 +252,13 @@ func (t *Tessellation) RemapRefs(delta *TopoHistoryDelta, faceRefs []*FaceRef, e
 		}
 		res := delta.ResolveTopoID(ref.TopoID, liveFaces)
 		res.Kind = "face"
+		if fg, ok := faceByID[res.NewTopoID]; ok {
+			if ambiguousFaces[fg.ID] {
+				res.reject(true)
+			} else if ref.SurfaceKind != "" && ref.SurfaceKind != fg.SurfaceKind {
+				res.reject(false)
+			}
+		}
 		switch res.Status {
 		case TopoRefUnchanged:
 			if fg, ok := faceByID[ref.TopoID]; ok {
@@ -372,6 +284,13 @@ func (t *Tessellation) RemapRefs(delta *TopoHistoryDelta, faceRefs []*FaceRef, e
 		}
 		res := delta.ResolveTopoID(ref.TopoID, liveEdges)
 		res.Kind = "edge"
+		if eg, ok := edgeByID[res.NewTopoID]; ok {
+			if ambiguousEdges[eg.ID] {
+				res.reject(true)
+			} else if ref.CurveKind != "" && ref.CurveKind != eg.CurveKind {
+				res.reject(false)
+			}
+		}
 		switch res.Status {
 		case TopoRefUnchanged:
 			if eg, ok := edgeByID[ref.TopoID]; ok {
@@ -403,11 +322,13 @@ func (t *Tessellation) RemapSupportRefs(delta *TopoHistoryDelta, sketches []*Ske
 	var errs map[string]error
 
 	faceByID := make(map[TopoID]FaceGroup)
-	var liveFaces map[TopoID]bool
+	liveFaces := make(map[TopoID]bool)
+	ambiguousFaces := make(map[TopoID]bool)
 	if t != nil {
 		liveFaces = make(map[TopoID]bool, len(t.FaceGroups))
 		for _, fg := range t.FaceGroups {
 			if fg.ID != "" {
+				ambiguousFaces[fg.ID] = liveFaces[fg.ID] || fg.Disconnected
 				faceByID[fg.ID] = fg
 				liveFaces[fg.ID] = true
 			}
@@ -426,12 +347,16 @@ func (t *Tessellation) RemapSupportRefs(delta *TopoHistoryDelta, sketches []*Ske
 			continue
 		}
 		faceRef := sk.SupportRef.Face
-		if faceRef.TopoID == "" {
-			continue
-		}
 		res := delta.ResolveTopoID(faceRef.TopoID, liveFaces)
 		res.Kind = "support"
 		res.OwnerID = sk.ID
+		if fg, ok := faceByID[res.NewTopoID]; ok {
+			if ambiguousFaces[fg.ID] {
+				res.reject(true)
+			} else if !fg.Planar || !(fg.Normal.Len() > 1e-9) {
+				res.reject(false)
+			}
+		}
 		switch res.Status {
 		case TopoRefUnchanged:
 			if fg, ok := faceByID[faceRef.TopoID]; ok {

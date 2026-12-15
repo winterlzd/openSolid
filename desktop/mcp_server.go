@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
+	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 	"github.com/winterlzd/openSolid/desktop/internal/mcp"
 )
 
@@ -170,28 +171,29 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Files & undo.",
+		Description: "Documents",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":     map[string]any{"enum": []string{"status", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "configure"}},
-				"docKind":    map[string]any{"enum": []string{"part", "assembly", "drawing"}},
-				"docId":      strT,
-				"ifRevision": intT,
-				"path":       strT,
-				"units":      map[string]any{"enum": []string{"mm", "cm", "m", "in"}},
-				"recoveryId": strT,
-				"replace":    boolT,
-				"params":     objT,
+				"action":       map[string]any{"enum": []string{"status", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "set_kernel", "configure"}},
+				"docKind":      map[string]any{"enum": []string{"part", "assembly", "drawing"}},
+				"docId":        strT,
+				"ifRevision":   intT,
+				"path":         strT,
+				"units":        map[string]any{"enum": []string{"mm", "cm", "m", "in"}},
+				"recoveryId":   strT,
+				"replace":      boolT,
+				"requireExact": boolT,
+				"params":       objT,
 			},
 		},
 	}, a.handleWorkspace)
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "Views/geometry.",
+		Description: "Geometry",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -221,34 +223,35 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_primitive",
-		Description: "Sketchless boss/cut.",
+		Description: "Boss/cut",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
-				"kind":       map[string]any{"enum": []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}},
-				"op":         map[string]any{"enum": []string{"boss", "cut"}},
-				"plane":      strT,
-				"attach":     map[string]any{},
-				"faceTopoId": strT,
-				"offset":     numT,
-				"center":     vecT,
-				"width":      numT,
-				"height":     numT,
-				"depth":      numT,
-				"radius":     numT,
-				"merge":      boolT,
-				"strict":     boolT,
-				"name":       strT,
-				"params":     objT,
+				"kind":         map[string]any{"enum": []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}},
+				"op":           map[string]any{"enum": []string{"boss", "cut"}},
+				"plane":        strT,
+				"attach":       map[string]any{},
+				"faceTopoId":   strT,
+				"offset":       numT,
+				"center":       vecT,
+				"width":        numT,
+				"height":       numT,
+				"depth":        numT,
+				"radius":       numT,
+				"merge":        boolT,
+				"strict":       boolT,
+				"requireExact": boolT,
+				"name":         strT,
+				"params":       objT,
 			},
 		},
 	}, a.handleCreatePrimitive)
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_feature",
-		Description: "Solid/surface/sheet/weldment.",
+		Description: "Part features",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -272,6 +275,7 @@ func (a *mcpAdapter) registerTools() {
 				"faceTopoIds":      strArr,
 				"merge":            boolT,
 				"strict":           boolT,
+				"requireExact":     boolT,
 				"name":             strT,
 				"params":           objT,
 			},
@@ -280,7 +284,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Description: "Atomic [{type,params}], dryRun.",
+		Description: "Atomic ops",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -291,6 +295,7 @@ func (a *mcpAdapter) registerTools() {
 				"units":   map[string]any{"enum": []string{"mm", "cm", "m", "in"}},
 				"dryRun":  boolT, "inspect": objT,
 				"rollbackOnError": boolT,
+				"requireExact":    boolT,
 				"strict":          boolT,
 				"ops":             objArr,
 			},
@@ -306,7 +311,7 @@ func (a *mcpAdapter) registerTools() {
 			"required": []string{"action"},
 			"properties": map[string]any{
 				"cascade":   boolT,
-				"action":    map[string]any{"enum": []string{"get", "update", "pmi", "delete", "suppress", "reorder", "rollback", "rename", "set_visible"}},
+				"action":    map[string]any{"enum": []string{"get", "update", "pmi", "delete", "suppress", "reorder", "rollback", "repair", "rename", "set_visible"}},
 				"featureId": strT,
 				"beforeId":  strT,
 				"name":      strT,
@@ -319,7 +324,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
-		Description: "Datums/curves/materials.",
+		Description: "Datums, materials",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -340,7 +345,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
-		Description: "Schema kind=sketch.",
+		Description: "2D/3D",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -354,8 +359,8 @@ func (a *mcpAdapter) registerTools() {
 				"entities":   objArr,
 				"entityIds":  strArr,
 				"cascade":    boolT,
-				"relation":   map[string]any{"type": "object", "description": "Axis refs or a/b. Snap requireTouch, snapTolerance."},
-				"dimension":  map[string]any{"type": "object", "description": "Arc: radius, diameter, arcLength."},
+				"relation":   objT,
+				"dimension":  objT,
 				"params":     objT,
 			},
 		},
@@ -509,23 +514,28 @@ type mcpBounds struct {
 	Max [3]float64 `json:"max"`
 }
 
+func limitedIssues(issues []cad.RebuildIssue) []cad.RebuildIssue { return issues[:min(8, len(issues))] }
+
 type mcpMutationSummary struct {
-	SurfaceCount int               `json:"surfaceCount,omitempty"`
-	Rebuild      *cad.RebuildStats `json:"rebuild,omitempty"`
-	DocID        string            `json:"docId"`
-	DocType      string            `json:"docType"`
-	Title        string            `json:"title,omitempty"`
-	Units        string            `json:"units,omitempty"`
-	Revision     int               `json:"revision"`
-	CreatedID    string            `json:"createdId,omitempty"`
-	FeatureCount int               `json:"featureCount,omitempty"`
-	BodyCount    int               `json:"bodyCount"`
-	Volume       float64           `json:"volume"`
-	DeltaVolume  *float64          `json:"deltaVolume,omitempty"`
-	Size         *[3]float64       `json:"size,omitempty"`
-	Bounds       *mcpBounds        `json:"bounds,omitempty"`
-	Warnings     []string          `json:"warnings,omitempty"`
-	Message      string            `json:"message,omitempty"`
+	Kernel       string             `json:"kernel,omitempty"`
+	RequireExact bool               `json:"requireExact,omitempty"`
+	Issues       []cad.RebuildIssue `json:"issues,omitempty"`
+	SurfaceCount int                `json:"surfaceCount,omitempty"`
+	Rebuild      *cad.RebuildStats  `json:"rebuild,omitempty"`
+	DocID        string             `json:"docId"`
+	DocType      string             `json:"docType"`
+	Title        string             `json:"title,omitempty"`
+	Units        string             `json:"units,omitempty"`
+	Revision     int                `json:"revision"`
+	CreatedID    string             `json:"createdId,omitempty"`
+	FeatureCount int                `json:"featureCount,omitempty"`
+	BodyCount    int                `json:"bodyCount"`
+	Volume       float64            `json:"volume"`
+	DeltaVolume  *float64           `json:"deltaVolume,omitempty"`
+	Size         *[3]float64        `json:"size,omitempty"`
+	Bounds       *mcpBounds         `json:"bounds,omitempty"`
+	Warnings     []string           `json:"warnings,omitempty"`
+	Message      string             `json:"message,omitempty"`
 }
 
 func round4(v float64) float64 {
@@ -641,7 +651,10 @@ func (a *mcpAdapter) mutationSummaryLocked(createdID string) mcpMutationSummary 
 		if t.partBuild != nil {
 			out.BodyCount = len(t.partBuild.Bodies)
 			out.SurfaceCount, _ = surfaceTotals(t.partBuild)
-			out.Volume = round4(t.partBuild.Volume)
+			out.Volume = round4(t.partBuild.ReportedVolume())
+			out.Kernel = t.partBuild.Kernel.Source
+			out.RequireExact = t.partDoc.RequireExact
+			out.Issues = limitedIssues(t.partBuild.Issues)
 			out.Bounds = computeBodiesBounds(t.partBuild.Bodies)
 			if out.Bounds != nil {
 				sz := [3]float64{
@@ -679,15 +692,16 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 	defer a.svc.mu.Unlock()
 	t := a.svc.ws.activeTab()
 	return map[string]any{
-		"activeDocId": t.id,
-		"docType":     string(t.kind),
-		"title":       t.title(),
-		"units":       t.units(),
-		"revision":    t.rev,
-		"dirty":       t.dirty,
-		"canUndo":     len(t.undo) > 0,
-		"canRedo":     len(t.redo) > 0,
-		"tabs":        a.svc.ws.summaries(),
+		"activeDocId":     t.id,
+		"localSolidWorks": exchange.CanReadSolidWorksLocally(),
+		"docType":         string(t.kind),
+		"title":           t.title(),
+		"units":           t.units(),
+		"revision":        t.rev,
+		"dirty":           t.dirty,
+		"canUndo":         len(t.undo) > 0,
+		"canRedo":         len(t.redo) > 0,
+		"tabs":            a.svc.ws.summaries(),
 	}
 }
 
@@ -771,7 +785,7 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 				})
 			}
 			if imp := t.partDoc.Imported; imp != nil && t.partBuild != nil && t.partBuild.ImportedMetrics != nil {
-				out["imported"] = ImportedView{Name: imp.Name, Format: imp.Format, Metrics: *t.partBuild.ImportedMetrics}
+				out["imported"] = ImportedView{Parasolid: imp.Parasolid, Name: imp.Name, Format: imp.Format, Metrics: *t.partBuild.ImportedMetrics}
 			}
 			out["features"] = feats
 			out["sketches"] = sketches
@@ -803,7 +817,11 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 				})
 			}
 			out["bodyCount"] = len(bodies)
-			out["volume"] = round4(t.partBuild.Volume)
+			out["volume"] = round4(t.partBuild.ReportedVolume())
+			out["kernel"] = t.partBuild.Kernel
+			if len(t.partBuild.Issues) > 0 {
+				out["issues"] = limitedIssues(t.partBuild.Issues)
+			}
 			if n, area := surfaceTotals(t.partBuild); n > 0 {
 				out["surfaceCount"] = n
 				out["surfaceArea"] = round4(area)

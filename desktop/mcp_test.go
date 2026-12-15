@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -4610,6 +4611,7 @@ func TestMCPExtrudeSelectedContours(t *testing.T) {
 			}
 		}
 	}
+	beforePreview := svc.State().Volume
 	input.EditID = id
 	input.ContourIDs = []string{ring}
 	preview, err := svc.PreviewFeature(input)
@@ -4623,8 +4625,15 @@ func TestMCPExtrudeSelectedContours(t *testing.T) {
 	if err != nil || math.Abs(updated.Volume-(8000-420*math.Pi)) > 5 {
 		t.Fatalf("ring cut volume %v: %v", updated.Volume, err)
 	}
-	if math.Abs(svc.Undo().Volume-vol) > 0.1 || math.Abs(svc.Redo().Volume-updated.Volume) > 0.1 {
-		t.Fatal("contour edit history mismatch")
+	// Check each API against its own baseline. Snapshot.Volume describes
+	// the preview mesh, while MCP reports verified OCCT volume when available.
+	undo := svc.Undo()
+	if math.Abs(undo.Volume-beforePreview) > 1e-7 || math.Abs(undo.reportedVolume()-vol) > 1e-4 {
+		t.Fatal("contour undo mismatch", undo.Volume, undo.reportedVolume(), beforePreview, vol)
+	}
+	redo := svc.Redo()
+	if math.Abs(redo.Volume-updated.Volume) > 1e-7 || math.Abs(redo.reportedVolume()-updated.reportedVolume()) > 1e-7 {
+		t.Fatal("contour redo mismatch", redo.Volume, updated.Volume)
 	}
 }
 
@@ -5879,6 +5888,149 @@ func TestMCPForeignPartExchange(t *testing.T) {
 	for _, format := range []string{"sldprt", "f3d", "step-exact", "obj"} {
 		if _, bad, _ := c.callTool("export", map[string]any{"format": format, "path": dst}); !bad {
 			t.Fatal("format mismatch accepted", format)
+		}
+	}
+}
+
+func TestMCPStrictBuildRollsBackIncludingInlineAndNested(t *testing.T) {
+	type obj = map[string]any
+	t.Setenv("OPEN_SOLID_OCCT_WORKER", filepath.Join(t.TempDir(), "absent"))
+	s := newSolid()
+	c := referenceClient(t, s)
+	tab := s.ws.activeTab()
+	rev := tab.rev
+	box := obj{"kind": "box", "width": 12, "height": 5, "depth": 3}
+	op := obj{"type": "primitive", "params": box}
+	for _, request := range []obj{
+		{"requireExact": true, "ops": []any{op}},
+		{"newPart": true, "requireExact": true, "ops": []any{op}},
+		{"ops": []any{obj{"type": "primitive", "params": obj{"kind": "box", "width": 20, "height": 12, "depth": 4, "requireExact": true}}}},
+	} {
+		if _, bad, _ := c.callTool("build_part", request); !bad {
+			t.Fatal("imprecise build accepted", request)
+		}
+		if tab.rev != rev || s.ws.activeTab() != tab || len(s.ws.tabs) != 1 || len(tab.undo) != 0 || len(tab.partDoc.Features) > 0 || tab.partDoc.RequireExact {
+			t.Fatal("failed exact batch leaked")
+		}
+	}
+	c.mustTool("workspace", obj{"action": "set_kernel", "requireExact": true})
+	if !tab.partDoc.RequireExact {
+		t.Fatal("empty model cannot enter strict mode")
+	}
+	rev = tab.rev
+	if _, bad, _ := c.callTool("create_primitive", box); !bad || tab.rev != rev || len(tab.partDoc.Features) > 0 {
+		t.Fatal("strict mode bypass")
+	}
+	c.mustTool("workspace", obj{"action": "set_kernel", "requireExact": false})
+	c.mustTool("create_primitive", box)
+	if tab.partBuild.Kernel.Source != "mesh" || tab.partBuild.Kernel.Reason == "" {
+		t.Fatal("missing fallback diagnostics")
+	}
+}
+
+func TestMCPRepairReferencesFromPrefix(t *testing.T) {
+	type obj = map[string]any
+	s, id, top := staleSupportFixture(t)
+	c := referenceClient(t, s)
+	a := c.mustTool("inspect", obj{"what": "references", "kind": "repair", "id": id})
+	if a["bindings"].([]any)[0].(obj)["from"] != "obsolete" {
+		t.Fatal(a)
+	}
+	b := c.mustTool("inspect", obj{"what": "references", "kind": "repair", "id": id, "source": "obsolete", "limit": 2})
+	if len(b["targets"].([]any)) != 2 || b["truncated"] != true {
+		t.Fatal(b)
+	}
+	params := obj{"docId": a["docId"], "revision": a["revision"], "replacements": obj{"obsolete": top}, "preview": true}
+	req := obj{"action": "repair", "featureId": id, "params": params}
+	x := c.mustTool("manage_feature", req)
+	if x["preview"] != true || x["revision"] != a["revision"] {
+		t.Fatal(x)
+	}
+	params["preview"] = false
+	x = c.mustTool("manage_feature", req)
+	if num(x, "remaining") != 0 || num(x, "revision") != num(a, "revision")+1 {
+		t.Fatal(x)
+	}
+	if _, bad, _ := c.callTool("manage_feature", req); !bad {
+		t.Fatal("revision guard ignored")
+	}
+}
+
+func TestMCPSolverMobilityAndConflictSets(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	sk := &cad.Sketch{ID: "s", Plane: cad.PlaneXY(), Entities: []*cad.Entity{{ID: "p", Kind: cad.EntityPoint, Pts: []cad.Vec2{{X: 3, Y: 2}}}}}
+	s.ws.activeTab().partDoc.Sketches = []*cad.Sketch{sk}
+	req := obj{"action": "diagnose", "sketchId": "s"}
+	r := c.mustTool("sketch", req)
+	if num(r, "dof") != 2 || len(r["mobility"].([]any)) != 1 {
+		t.Fatal(r)
+	}
+	for i := 1; i <= 2; i++ {
+		sk.Constraints = append(sk.Constraints, &cad.Constraint{ID: fmt.Sprint("d", i), Kind: cad.Distance, A: cad.PointRef{Entity: "p"}, Dir: "horizontal", Value: float64(i), Driving: true})
+	}
+	r = c.mustTool("sketch", req)
+	if r["solved"] != false || len(r["conflictGroups"].([]any)[0].([]any)) != 2 {
+		t.Fatal(r)
+	}
+}
+
+func TestMCPLocalSolidWorksReadOnly(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS reader")
+	}
+	requireOCCT(t)
+	c := referenceClient(t, newSolid())
+	if c.mustTool("workspace", map[string]any{"action": "status"})["localSolidWorks"] != true {
+		t.Fatal("reader is missing")
+	}
+	path, err := filepath.Abs("node_modules/sldprt/samples/sw2022/C00_cube_10mm.SLDPRT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := c.mustTool("workspace", map[string]any{"action": "open", "path": path})
+	data, _ := json.Marshal(r)
+	if r["imported"].(map[string]any)["parasolid"] == nil || math.Abs(num(r, "volume")-1000) > 1e-5 || len(data) > 2200 {
+		t.Fatalf("import summary %.600s", data)
+	}
+	for _, key := range []string{"archive", "vertices", "indices", "normals", "triangles"} {
+		if bytes.Contains(data, []byte(`"`+key+`":[`)) || key == "archive" && bytes.Contains(data, []byte(`"archive":`)) {
+			t.Fatalf("raw geometry %s", key)
+		}
+	}
+}
+
+func TestMCPRepairBatchPreviewAndCommit(t *testing.T) {
+	type obj = map[string]any
+	s, id, top := staleSupportFixture(t)
+	c := referenceClient(t, s)
+	binding := c.mustTool("inspect", obj{"what": "references", "kind": "repair", "id": id})
+	op := obj{"type": "manage_feature", "params": obj{"action": "repair", "featureId": id, "params": obj{"replacements": obj{"obsolete": top}}}}
+	req := obj{"ops": []obj{op}, "docId": binding["docId"], "ifRevision": binding["revision"], "dryRun": true}
+	c.mustTool("build_part", req)
+	check := func(expected string) {
+		t.Helper()
+		a := c.mustTool("inspect", obj{"what": "references", "kind": "repair", "id": id})
+		if a["bindings"].([]any)[0].(obj)["from"] != expected {
+			t.Fatalf("expected %q got %v", expected, a)
+		}
+	}
+	check("obsolete")
+	req["dryRun"] = false
+	c.mustTool("build_part", req)
+	check(top)
+	if _, bad, _ := c.callTool("build_part", req); !bad {
+		t.Fatal("stale batch accepted")
+	}
+}
+
+func TestMCPExactAndRepairRecipes(t *testing.T) {
+	c := referenceClient(t, newSolid())
+	for kind, tool := range map[string]string{"set_kernel": "workspace", "repair": "manage_feature", "diagnose": "sketch", "sldprt": "workspace"} {
+		r := c.mustTool("inspect", map[string]any{"what": "schema", "kind": kind})
+		if r["tool"] != tool || r["kind"] != kind || !json.Valid([]byte(str(r, "example"))) {
+			t.Fatalf("%s: %v", kind, r)
 		}
 	}
 }

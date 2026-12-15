@@ -20,7 +20,7 @@ func (s *Solid) HistoryImpact(id string) (cad.HistoryImpact, error) {
 }
 
 func applyHistoryLocked(t *docTab, in cad.HistoryChange) error {
-	if t.editID != "" || t.dragSession != nil {
+	if t.editID != "" || t.edit3DID != "" || t.dragSession != nil {
 		return fmt.Errorf("请先完成草图编辑")
 	}
 	doc, build, err := t.partDoc.ApplyHistory(in, t.partBuild)
@@ -59,10 +59,16 @@ func (s *Solid) ChangeHistory(in cad.HistoryChange, docID string, revision int) 
 	}
 	desc := map[string]string{"delete": "删除历史节点", "suppress": "压缩或解除压缩", "reorder": "调整特征顺序"}[in.Action]
 	before := t.captureFrame(desc)
-	if err := applyHistoryLocked(t, in); err != nil {
+	trial := *t
+	if err := applyHistoryLocked(&trial, in); err != nil {
 		s.mu.Unlock()
 		return Snapshot{}, err
 	}
+	if err := s.activateTrialLocked(t, trial.partDoc, trial.partBuild, false); err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
+	t.partDoc, t.partBuild, t.hiddenIDs = trial.partDoc, trial.partBuild, trial.hiddenIDs
 	t.pushFrame(before)
 	t.syncDirty()
 	t.rev++

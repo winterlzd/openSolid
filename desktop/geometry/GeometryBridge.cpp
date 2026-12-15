@@ -1934,7 +1934,7 @@ bool evaluateHistoryToShape(
     const uint8_t * const *importedBreps, const size_t *importedBrepSizes,
     const uint8_t *importedUuids16, size_t importedCount,
     TopoDS_Shape &outShape,
-    char *errorMessage, size_t errorCapacity) {
+    char *errorMessage, size_t errorCapacity, int32_t *failedStep) {
     try {
         FaceTagMap tags;
         std::vector<OSFeatureStepStatus> statuses;
@@ -1942,6 +1942,7 @@ bool evaluateHistoryToShape(
         evaluateHistoryCore(steps, stepCount, importedBreps, importedBrepSizes, importedUuids16, importedCount,
                             outShape, tags, statuses, failedIndex);
         if (failedIndex >= 0) {
+            if (failedStep) *failedStep = failedIndex;
             const char *msg = statuses[static_cast<size_t>(failedIndex)].error_message;
             setError(errorMessage, errorCapacity, msg[0] != '\0' ? msg : "特征历史构建失败");
             return false;

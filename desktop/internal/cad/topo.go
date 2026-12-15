@@ -1,9 +1,12 @@
 package cad
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
+	"strings"
 )
 
 // TopoID is a persistent topological identifier encoding creation lineage
@@ -27,6 +30,8 @@ const (
 type FaceSurface struct {
 	// Source markers on the generated mesh, retained through face splits.
 	// A sampled spline is never proven circular by a chord fit alone.
+	profileSource string
+
 	splineWall bool
 	profileCap bool
 	ID         TopoID      `json:"id"`
@@ -57,6 +62,7 @@ type FaceGroup struct {
 // EdgeGroup describes a logical CAD edge (straight segment, circular arc, full circle,
 // or smooth spline chain) extracted from B-Rep face boundaries.
 type EdgeGroup struct {
+	Ambiguous bool      `json:"ambiguous,omitempty"`
 	ID        TopoID    `json:"id"`
 	FeatureID string    `json:"featureId"`
 	CurveKind string    `json:"curveKind"` // "line", "circle", "arc", "polyline"
@@ -615,12 +621,56 @@ func extractLogicalEdges(m *Mesh, tris []Tri, faceIDs []TopoID) ([]EdgeGroup, []
 		byPair[pk] = append(byPair[pk], s)
 	}
 
+	// For multiple disconnected chains on one pair of faces use the other
+	// incident faces at each end. A traversal index can silently switch sides
+	// when a cut splits an edge or when the tessellator reorders triangles.
+	var incident map[int][]TopoID
+	endpoint := func(v int) string {
+		if incident == nil {
+			incident = map[int][]TopoID{}
+			for i, t := range tris {
+				for _, vertex := range t {
+					incident[vertex] = append(incident[vertex], faceIDs[i])
+				}
+			}
+		}
+		ids := slices.Clone(incident[v])
+		slices.Sort(ids)
+		var b strings.Builder
+		for _, id := range slices.Compact(ids) {
+			fmt.Fprintf(&b, "%d:%s", len(id), id)
+		}
+		return b.String()
+	}
 	var groups []EdgeGroup
 	for _, pk := range pairOrder {
 		psegs := byPair[pk]
 		// Chain segments at shared vertices with same face pair and smooth direction (or circular loop).
 		chains := chainSegments(m.Verts, psegs)
+		var keys []TopoID
+		var counts map[TopoID]int
+		if len(chains) > 1 {
+			counts = map[TopoID]int{}
+			for _, ch := range chains {
+				a, b := endpoint(ch.verts[0]), endpoint(ch.verts[len(ch.verts)-1])
+				if a > b {
+					a, b = b, a
+				}
+				hash := sha256.Sum256([]byte(fmt.Sprintf("%d:%s%s", len(a), a, b)))
+				key := TopoID(fmt.Sprintf("%s@%x", makeEdgeID(pk.f1, pk.f2, 0), hash[:12]))
+				counts[key]++
+				keys = append(keys, key)
+			}
+		}
 		for ci, ch := range chains {
+			id, ambiguous := makeEdgeID(pk.f1, pk.f2, 0), false
+			if len(keys) > 0 {
+				id = keys[ci]
+				if counts[id] > 1 {
+					ambiguous = true
+					id += TopoID(fmt.Sprintf("~%d", ci))
+				}
+			}
 			pts := make([]Vec3, len(ch.verts))
 			var length float64
 			for i, vi := range ch.verts {
@@ -641,7 +691,7 @@ func extractLogicalEdges(m *Mesh, tris []Tri, faceIDs []TopoID) ([]EdgeGroup, []
 				featID = sf.FeatureID
 			}
 			groups = append(groups, EdgeGroup{
-				ID:        makeEdgeID(pk.f1, pk.f2, ci),
+				ID: id, Ambiguous: ambiguous,
 				FeatureID: featID,
 				CurveKind: kind,
 				Points:    pts,
