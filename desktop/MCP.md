@@ -660,6 +660,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 #### 精确重建和持久引用
 
+- 按需调用 `inspect` 的 `{"what":"schema","kind":"repair"}` 取得引用替换示例。将 `kind` 换成 `set_kernel`、`diagnose` 或 `sldprt` 可读取对应参数和示例。
+
 - `inspect` 请求 `{"what":"summary"}`，读取 `kernel.source`、`required`、`steps`、`reusedSteps`、`nativeDisplay` 和可选的 `metrics`、`featureId`、`reason`。来源有 `empty`（无几何）、`occt`（精确检查点）、`mesh`（网格）、`inspected`（旧组件只提供几何量）及 `retained`（上次有效显示，禁止交付）。`workspace` 支持 `{"action":"set_kernel","requireExact":true}`，传 `false` 恢复自动模式。可附 `docId` 和 `ifRevision` 防止覆盖新编辑。
 - `create_primitive`、`create_feature`、`build_part` 可传 `requireExact:true`。成功后保留严格模式，无法精确重建时取消操作。批处理在提交前对最终历史执行校验，支持 `dryRun:true`。使用 `workspace.rebuild` 或 `force_rebuild` 时检查失败结果中的 `issues` 与 `blockedBy`。
 - 用 `inspect` 的 `{"what":"references","kind":"repair"}` 列出绑定，加 `id` 筛选引用方，再加 `source`（绑定的 `from` 值）查询可用目标。支持 `start` 与 `limit`，检查 `truncated`。候选按引用处的历史位置及对象类型筛选。

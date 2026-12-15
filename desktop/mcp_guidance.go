@@ -378,6 +378,32 @@ type mcpKindSchema struct {
 }
 
 var mcpSchemaRegistry = map[string]mcpKindSchema{
+	"set_kernel": {
+		Tool: "workspace", Kind: "set_kernel", Summary: "Require a checked OCCT solid or sheet for part edits.",
+		Required: []string{"action=set_kernel", "requireExact:boolean"},
+		Optional: map[string]any{"docId": "current part ID", "ifRevision": "positive revision"},
+		Notes:    "Read inspect(what=summary).kernel for source, failure owner and reason. False restores automatic mode. New primitives, features and batches also accept requireExact:true. A retained display cannot be exported.",
+		Example:  `{"action":"set_kernel","requireExact":true}`,
+	},
+	"repair": {
+		Tool: "manage_feature", Kind: "repair", Summary: "Preview or commit simultaneous topology replacements on one owner.",
+		Required: []string{"action=repair", "featureId", "params:{docId,revision,replacements}"},
+		Optional: map[string]any{"params.preview": "boolean"},
+		Notes:    "List inspect(what=references,kind=repair) bindings. Add id=owner and source=from for targets. Use live IDs and revision. For build_part use the outer docId, ifRevision and dryRun, and only replacements inside params.",
+		Example:  `{"action":"repair","featureId":"sk2","params":{"docId":"p1","revision":5,"replacements":{"old":"new"},"preview":true}}`,
+	},
+	"sldprt": {
+		Tool: "workspace", Kind: "sldprt", Summary: "Import saved SOLIDWORKS part geometry.",
+		Required: []string{"action=open", "path"},
+		Notes:    "workspace status reports localSolidWorks for the macOS offline reader. Inspect imported.parasolid for fitting and configuration. Save as .osd or export step-exact. No native features, assemblies or drawings. Native export needs Windows SOLIDWORKS.",
+		Example:  `{"action":"open","path":"/path/to/part.SLDPRT"}`,
+	},
+	"diagnose": {
+		Tool: "sketch", Kind: "diagnose", Summary: "Inspect sketch freedom and locate conflicting groups.",
+		Required: []string{"action=diagnose"}, Optional: map[string]any{"sketchId": "active by default"},
+		Notes:   "Read dof, mobility, partial and conflictGroups. Coordinates may be coupled. Check diagnosticsLimited and mobilityTruncated. Use sketch repair for constraint edits.",
+		Example: `{"action":"diagnose","sketchId":"sk2"}`,
+	},
 	"build_part": {
 		Tool: "build_part", Kind: "build_part", Summary: "Stage a part or trial against an isolated copy of the active part.",
 		Required: []string{"ops:[{type,params},...]"},
@@ -805,7 +831,7 @@ func schemaIndexPayload() map[string]any {
 		"features":   feats,
 		"profiles":   profs,
 		"inspection": []string{"views", "section_view", "pick", "ray", "holes", "loop", "tangent"},
-		"workflows":  []string{"build_part", "sketch", "sketches", "move", "select_chain"},
+		"workflows":  []string{"build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "repair", "diagnose", "sldprt"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,
 			"worldBox":   `{"kind":"box","worldCenter":[0,6,0],"size3":[100,12,60]} or {"kind":"box","min":[-50,0,-30],"max":[50,12,30]}`,

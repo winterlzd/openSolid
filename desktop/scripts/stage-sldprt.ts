@@ -11,6 +11,9 @@ if (process.platform === "darwin") {
   const build = await Bun.build({
     entrypoints: [join(src, "reader.js")], target: "browser", format: "iife", outdir,
     plugins: [{ name: "offline-inflate", setup(b) {
+      b.onResolve({ filter: /^\.\.\/geom\/eval$/ }, args => {
+        if (args.importer.endsWith("/brep/fit.js")) return { path: join(src, "fit-geometry.js") };
+      });
       b.onResolve({ filter: /^zlib$/ }, () => ({ path: join(src, "inflate.js") }));
     }}],
   });

@@ -191,8 +191,14 @@ func (b *BuildResult) applyNativeDisplay(cp *nativeCheckpoint) bool {
 		if !ok || found == "" || faces[found].ID != "" {
 			return false
 		}
+		// A cylindrical support admits either axis sign in OCCT. Mates and
+		// datum axes depend on the directed feature axis, so do not let a
+		// different tessellator switch aligned and anti-aligned references.
+		if n.Kind == SurfaceCylinder && n.Normal.Dot(sf.Normal) < 0 {
+			n.Normal = n.Normal.Scale(-1)
+		}
 		n.ID, n.FeatureID = found, sf.FeatureID
-		n.profileCap, n.profileSource = sf.profileCap, sf.profileSource
+		n.profileCap, n.profileSource, n.splineWall = sf.profileCap, sf.profileSource, sf.splineWall
 		byID[id], faces[found] = found, n
 	}
 	for i, id := range native.FaceIDs {

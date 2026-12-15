@@ -3,10 +3,11 @@ package exchange
 import (
 	"bytes"
 	"errors"
-	"github.com/winterlzd/openSolid/desktop/internal/cad"
 	"math"
 	"os"
 	"testing"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
 func TestExactCheckpointRebuildAndAppend(t *testing.T) {
@@ -112,4 +113,40 @@ func TestExactWholeBodyOperators(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRelNear(t, "replayed", clean.Model.Volume, b.ReportedVolume(), 1e-7)
+}
+
+func TestExactDisplayPreservesDirectedCylinderAxis(t *testing.T) {
+	requireOCCT(t)
+	for _, reverse := range []bool{false, true} {
+		d := cad.NewPresetPart("shaft")
+		d.RequireExact = true
+		d.Features[0].Reverse = reverse
+		b := d.Rebuild()
+		original := b.BodyTess[0]
+		err := ActivatePart(d, b, nil)
+		if errors.Is(err, ErrLegacyWorker) && os.Getenv("GITHUB_ACTIONS") != "true" {
+			t.Skip("pre-checkpoint worker")
+		}
+		if err != nil || !b.Kernel.NativeDisplay {
+			t.Fatalf("native shaft: %v %+v", err, b.Kernel)
+		}
+		var matches int
+		for _, f := range original.FaceGroups {
+			if f.SurfaceKind != cad.SurfaceCylinder {
+				continue
+			}
+			for _, g := range b.BodyTess[0].FaceGroups {
+				if f.ID != g.ID {
+					continue
+				}
+				matches++
+				if f.Normal.Dot(g.Normal) < 1-1e-10 || f.Origin.Sub(g.Origin).Cross(g.Normal).Len() > 1e-7 {
+					t.Fatalf("axis changed: %+v -> %+v", f, g)
+				}
+			}
+		}
+		if matches != 1 {
+			t.Fatalf("matched %d directed axes", matches)
+		}
+	}
 }

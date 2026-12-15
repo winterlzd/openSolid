@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
 	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 )
 
@@ -74,6 +75,9 @@ func TestLocalSolidWorksGeometry(t *testing.T) {
 				t.Fatal(err)
 			}
 			checkExactVolume(t, *r.Readback, fixture.volume)
+			if fixture.volume == 1000 {
+				testEditImportedCube(t, reopened, view, dir)
+			}
 		})
 	}
 }
@@ -93,4 +97,42 @@ func TestLocalSolidWorksInvalid(t *testing.T) {
 	if before.Revision != after.Revision || before.DocID != after.DocID || len(before.Tabs) != len(after.Tabs) {
 		t.Fatal("failed import changed workspace")
 	}
+}
+
+// The saved Parasolid base is independent of its source and still accepts a
+// face-mounted feature. A mesh-only viewer cannot satisfy this round trip.
+func testEditImportedCube(t *testing.T, s *Solid, view Snapshot, dir string) {
+	t.Helper()
+	face := findFaceGroup(t, view.Bodies, func(f FaceGroupView) bool { return f.Planar && f.Normal.Z > 0.99 })
+	snap, err := s.BeginSketchOnPlane(SketchSupportInput{Kind: "face", TopoID: face.TopoID, Origin: face.Origin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pl := snap.Sketch.Plane
+	if _, err = s.AddEntity(EntityInput{Kind: "circle", Pts: []cad.Vec2{pl.ToLocal(face.Origin)}, Radius: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.FinishSketch(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.AddFeature(FeatureInput{Kind: "extrude", Op: "cut", Depth: 5, Reverse: true, SketchID: snap.Sketch.ID}); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []float64{1000 - 20*math.Pi, 1000, 1000 - 20*math.Pi} {
+		if i == 1 {
+			s.Undo()
+		} else if i == 2 {
+			s.Redo()
+		}
+		r, err := s.InspectExact()
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkExactVolume(t, r.Model, want)
+	}
+	r, err := s.exportExact("step", filepath.Join(dir, "edited.step"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkExactVolume(t, *r.Readback, 1000-20*math.Pi)
 }

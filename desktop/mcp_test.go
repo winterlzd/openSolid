@@ -6024,3 +6024,13 @@ func TestMCPRepairBatchPreviewAndCommit(t *testing.T) {
 		t.Fatal("stale batch accepted")
 	}
 }
+
+func TestMCPExactAndRepairRecipes(t *testing.T) {
+	c := referenceClient(t, newSolid())
+	for kind, tool := range map[string]string{"set_kernel": "workspace", "repair": "manage_feature", "diagnose": "sketch", "sldprt": "workspace"} {
+		r := c.mustTool("inspect", map[string]any{"what": "schema", "kind": kind})
+		if r["tool"] != tool || r["kind"] != kind || !json.Valid([]byte(str(r, "example"))) {
+			t.Fatalf("%s: %v", kind, r)
+		}
+	}
+}

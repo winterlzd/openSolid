@@ -958,3 +958,30 @@ func TestPersistenceRoundTripAndE2EBridgeMultiDoc(t *testing.T) {
 		t.Fatalf("RPC CreateDrawingFromDoc failed: type=%s views=%d", rDrw.DocType, len(rDrw.Drawing.Views))
 	}
 }
+
+func TestRejectedDragKeepsOrdinaryMatePose(t *testing.T) {
+	s, id, _ := limitFixture(t, false)
+	tab := s.ws.activeTab()
+	if requiresMotionTrial(tab.asmDoc) {
+		t.Fatal("expected ordinary concentric mate")
+	}
+	s.BeginComponentDrag(id)
+	old := tab.asmDoc.Component(id).Pose
+	rev := tab.rev
+	m := tab.asmDoc.Mates[0]
+	m.BrokenRefs = []string{"A"}
+	if _, err := s.DragComponent(id, cad.V3(12, 7, 55), nil); err == nil {
+		t.Fatal("drag with a broken mate succeeded")
+	}
+	if tab.rev != rev || tab.asmDoc.Component(id).Pose != old || tab.asmDrag.moved {
+		t.Fatal("rejected drag changed the assembly")
+	}
+	m.BrokenRefs = nil
+	if _, err := s.DragComponent(id, cad.V3(0, 0, 35), nil); err != nil {
+		t.Fatal(err)
+	}
+	if !tab.asmDrag.moved || tab.asmDoc.Component(id).Pose == old {
+		t.Fatal("valid retry failed to move")
+	}
+	s.EndComponentDrag(false)
+}
