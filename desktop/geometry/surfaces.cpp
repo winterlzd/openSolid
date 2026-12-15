@@ -7,6 +7,7 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
@@ -69,7 +70,8 @@ TopoDS_Face cap(const double *p, size_t cols) {
     return face.Face();
 }
 
-TopoDS_Shape buildSurface(const double *p, size_t rows, size_t cols, bool extrude, bool close=false) {
+TopoDS_Shape buildSurface(const double *p, size_t rows, size_t cols, bool extrude,
+                          bool close=false, bool taperedSweep=false) {
     BRepBuilderAPI_Sewing sew(1e-6);
     if (close) {
         sew.Add(cap(p,cols));
@@ -87,6 +89,15 @@ TopoDS_Shape buildSurface(const double *p, size_t rows, size_t cols, bool extrud
                 BRepPrimAPI_MakePrism prism(curve(a),delta,Standard_True,Standard_True);
                 check(prism.IsDone(), "精确拉伸曲面失败");
                 sew.Add(prism.Shape());
+            } else if (taperedSweep && a[0] == 0 && b[0] == 0) {
+                // Translating and uniformly scaling a straight edge makes
+                // a planar trapezoid. Preserve that surface as a true
+                // plane for downstream support sketches and STEP readers.
+                BRepBuilderAPI_MakePolygon wire(point(a+1), point(a+7), point(b+7), point(b+1), Standard_True);
+                check(wire.IsDone(), "扫描直边侧面无法闭合");
+                BRepBuilderAPI_MakeFace face(wire.Wire(), Standard_True);
+                check(face.IsDone(), "扫描直边没有形成有效的平面");
+                sew.Add(face.Face());
             } else {
                 const auto face = BRepFill::Face(curve(a),curve(b));
                 check(!face.IsNull(), "精确直纹放样失败");
@@ -108,11 +119,12 @@ void checkOpen(const TopoDS_Shape &s) {
 } // namespace
 
 TopoDS_Shape ruledSolid(const std::vector<double> &p) {
-    check(p.size()>=4 && p[0]==2 && p[1]==std::trunc(p[1]) && p[2]==std::trunc(p[2]) &&
+    check(p.size()>=4 && (p[0]==2 || ((p[0]==3 || p[0]==4) && p[1]==2)) &&
+          p[1]==std::trunc(p[1]) && p[2]==std::trunc(p[2]) &&
           p[1]>=2 && p[1]<=16 && p[2]>=2 && p[2]<=4096, "直纹实体截面数量无效");
     const auto rows=static_cast<size_t>(p[1]), cols=static_cast<size_t>(p[2]);
     check((rows-1)*cols<=4096 && p.size()==4+10*rows*cols, "直纹实体参数长度无效");
-    const auto shell=buildSurface(p.data()+4,rows,cols,false,true);
+    const auto shell=buildSurface(p.data()+4,rows,cols,p[0]==4,true,p[0]==3);
     check(!shell.IsNull() && shell.ShapeType()==TopAbs_SHELL, "放样封口后未形成单一壳体");
     BRepBuilderAPI_MakeSolid make(TopoDS::Shell(shell));
     check(make.IsDone(), "无法将直纹放样转为实体");

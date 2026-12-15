@@ -666,6 +666,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Summary:  "Sweep 2D profile along a path curve/sketch/pathProfile.",
 		Required: []string{"kind", "profile|sketchId", "pathProfile|pathSketchId|pathCurveId"},
 		Optional: map[string]any{"op": "boss|cut", "plane": "top|front|right|left", "pathPlane": "front|right|left|top", "twistDeg": "number", "endScale": "0.01..100, linear by arc length on open paths", "merge": "bool"},
+		Notes:    "For requireExact:true use a single straight 2D line normal to one closed line/arc/circle profile, with no twist, guides or thin wall. End scale is measured about the path, not the profile centroid.",
 		Example:  `{"kind":"sweep","plane":"top","profile":{"kind":"circle","radius":4},"pathPlane":"front","pathProfile":{"kind":"polyline","points":[[0,0],[0,20],[20,30]],"closed":false}}`,
 	},
 	"pipe": {

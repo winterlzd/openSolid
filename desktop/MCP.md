@@ -336,13 +336,13 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 - `$op1` 表示当前批次第 1 步返回的 ID，按原始步骤从 1 编号。可用于特征的 `surfaceIds`、`sourceFeature`、`sketchId`、`secondSketchId`、`profileSketchIds`、`guideSketchIds`、`pathSketchId`、`pathCurveId`，以及 `manage_feature` 的 `featureId` 和 `beforeId`。只允许引用已成功且有返回 ID 的先前步骤；`rollbackOnError:false` 也不重新编号。默认整批失败回滚。
 - 试算的 `inspection` 省略临时 ID，活动曲面默认最多 16 项，上限 128。纯曲面文档的 `check.scope` 为 `surfaceBoundaries`，`valid` 反映边界检查，`watertight:false` 表示片体开放。混合文档的 `check` 检查实体，另读 `summary.surfaceArea` 和 `surfaceCount`。提交时保留原操作，用返回的 `commitGuard` 字段并移除 `dryRun` 和 `inspect`。提交后用 `inspect {"what":"surfaces"}` 取得持久 ID。
-- `build_part` 顶层设 `requireExact:true` 可对 [fillet](testdata/advanced/fillet.json)、[shell](testdata/advanced/shell.json) 和 [loft](testdata/advanced/loft.json) 样件要求 OCCT 重建。精确变量圆角限单个实体、相互垂直的两平面之间凸直边；多厚度抽壳限单个全平面实体；法向或零曲率放样限两个不同高度的同轴单圆截面且无引导线。体积分别为 23949.9126、9024 和 4696.2390 mm³。扭转变截面扫描和四种新曲面仍限网格，不能用 `strict:true` 的几何检查代替精确重建。保存使用 v19。示例均为 mm，[样件和校验值](README.md#高级实体和曲面样件) 可供回读比对。
+- `build_part` 顶层设 `requireExact:true` 可对 [fillet](testdata/advanced/fillet.json)、[shell](testdata/advanced/shell.json)、[loft](testdata/advanced/loft.json) 和 [sweep-linear](testdata/advanced/sweep-linear.json) 样件要求 OCCT 重建。精确变量圆角限单个实体、相互垂直的两平面之间凸直边；多厚度抽壳限单个全平面实体；法向或零曲率放样限两个不同高度的同轴单圆截面且无引导线。无扭转扫描限垂直于单个无孔闭合解析截面的一条 2D 直线。体积依次为 23949.9126、9024、4696.2390 和 1120 mm³。扭转变截面扫描和四种新曲面仍限网格，不能用 `strict:true` 的几何检查代替精确重建。保存使用 v19。示例均为 mm，[样件和校验值](README.md#高级实体和曲面样件) 可供回读比对。
 
 | 特征 | 参数和边界 |
 | --- | --- |
 | [fillet](testdata/advanced/fillet.json) | `filletType:"variable"` 搭配 `radiusStations:[1,2,1,3]`，沿每条选中直边等距指定 2–16 个正半径，含两端。 |
 | [shell](testdata/advanced/shell.json) | `thickness:2,faceFilter:"top",faceThickness:{"bottom":4}`。创建时可用保留面拓扑 ID 或能唯一定位的 top、bottom、front、back、left、right。编辑用 `manage_feature` 的 `get` 读取真实 ID，再用 `update` 提交完整覆盖表，`{}` 清空。 |
-| [sweep](testdata/advanced/sweep.json) | `endScale:2,twistDeg:180`。倍率按弧长插值，变截面用开放路径，倍率 0.01–100，省略或 0 表示原比例。扭转角限 ±3600°。 |
+| [sweep](testdata/advanced/sweep.json) | `endScale:2,twistDeg:180`。倍率按弧长插值，变截面用开放路径，倍率 0.01–100，省略或 0 表示原比例。扭转角限 ±3600°。精确子集见 [sweep-linear](testdata/advanced/sweep-linear.json)，不能带扭转、引导线或薄壁。 |
 | [loft](testdata/advanced/loft.json) | `loftContinuity:"normal"` 或 `"curvature"`。两个平行无孔截面，采样点数匹配，圆可统一采样，不与直纹或引导线并用。 |
 | `surfaceBoundary` | `profiles` 或 `profileSketchIds`，四个各含一条开放曲线的截面围成闭环，按周向排列。 |
 | `surfaceFill` | `profile` 或 `sketchId`，一个无孔平面闭环。 |

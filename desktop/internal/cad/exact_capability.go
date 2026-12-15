@@ -102,8 +102,8 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 			"Analytic open surfaces support OCCT exact export (assemblies require closed solids)"
 	case FeatSweep:
 		return ExactSupportMeshOnly,
-			"通用轮廓扫描当前仅支持网格建模，暂不支持 OCCT 精确导出（圆形截面请用圆形扫描）",
-			"General profile sweep is currently mesh-only and not supported by OCCT exact export (use pipe for circular sweep)"
+			"通用轮廓扫描仅支持网格；部分直线扫描可用 OCCT 精确重建",
+			"General profile sweep is mesh-only; selected straight profile sweeps can use exact OCCT"
 	case FeatBoundary:
 		return ExactSupportMeshOnly,
 			"边界特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
@@ -296,6 +296,14 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 		if build != nil && d != nil {
 			if _, err := d.exactBodies(f, build); err != nil {
 				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Body operation requires a supported whole-body selection"
+			}
+		}
+	case FeatSweep:
+		if d != nil {
+			if _, err := d.straightSweepSections(f); err != nil {
+				zh, en = err.Error(), "Exact profile sweep requires one normal straight sketch path, one closed line/arc/circle profile, and no twist, guides or thin wall"
+			} else {
+				tier, zh, en = ExactSupportExact, "支持 OCCT 精确直线等比或变截面扫描", "Supports exact OCCT straight profile sweep with constant or linearly varying scale"
 			}
 		}
 	case FeatLoft:

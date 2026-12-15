@@ -157,6 +157,8 @@ func sweepProfileAlongPath(profile *Sketch, world []Vec3, closed bool, opts Swee
 		}
 	}
 
+	straightTaper := prefix == "sw" && len(world) == 2 && !closed &&
+		len(opts.Guides) == 0 && len(opts.Guides3D) == 0
 	var err error
 	world, err = sampledSweepPath(world, closed, opts, regions)
 	if err != nil {
@@ -219,16 +221,11 @@ func sweepProfileAlongPath(profile *Sketch, world []Vec3, closed bool, opts Swee
 		}
 	}
 
-	// Initial frame aligned with profile.Plane relative to start tangent.
-	ref := profile.Plane.XDir
-	if math.Abs(ref.Dot(tan[0])) > 0.95 {
-		ref = profile.Plane.YDir
+	initial, err := sweepStartFrame(profile.Plane, tan[0])
+	if err != nil {
+		return nil, err
 	}
-	u0 := ref.Sub(tan[0].Scale(ref.Dot(tan[0]))).Unit()
-	if u0.Len() < 0.5 {
-		return nil, fmt.Errorf("扫描轮廓平面与路径起点方向重合")
-	}
-	v0 := tan[0].Cross(u0).Unit()
+	u0, v0 := initial[0], initial[1]
 
 	frames := make([][2]Vec3, n)
 	frames[0] = [2]Vec3{u0, v0}
@@ -340,7 +337,7 @@ func sweepProfileAlongPath(profile *Sketch, world []Vec3, closed bool, opts Swee
 						}
 					}
 					switch {
-					case len(segIdxs) == 1 && isStraight && constScale:
+					case len(segIdxs) == 1 && isStraight && (constScale || straightTaper):
 						k0 := segIdxs[0]
 						kj0 := (k0 + 1) % len(loop)
 						pIdx := pathIdxs[0]
@@ -467,6 +464,21 @@ func samplePolyline3D(pts []Vec3, frac float64) Vec3 {
 		acc += l
 	}
 	return pts[len(pts)-1]
+}
+
+// Align the section's local basis in the plane normal to the start
+// tangent. Exact linear sweeps and the mesh preview must share this frame,
+// particularly when the path points opposite to the profile normal.
+func sweepStartFrame(plane Plane, tangent Vec3) ([2]Vec3, error) {
+	ref := plane.XDir
+	if math.Abs(ref.Dot(tangent)) > 0.95 {
+		ref = plane.YDir
+	}
+	u := ref.Sub(tangent.Scale(ref.Dot(tangent))).Unit()
+	if u.Len() < 0.5 {
+		return [2]Vec3{}, fmt.Errorf("扫描轮廓平面与路径起点方向重合")
+	}
+	return [2]Vec3{u, tangent.Cross(u).Unit()}, nil
 }
 
 func sweepPoint(p Vec3, f [2]Vec3, local Vec2) Vec3 {

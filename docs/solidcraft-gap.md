@@ -26,10 +26,10 @@
 go run ./cmd/opensolid-cli check testdata/advanced/fillet.osd --strict-exact
 go run ./cmd/opensolid-cli check testdata/advanced/shell.osd --strict-exact
 go run ./cmd/opensolid-cli inspect testdata/advanced/loft.osd --exact --json
-go test -count=1 -run 'Test(AnalyticStationFillet|AnalyticHollowBlock|MultiShell|ControlledCircularLoft|StrictAdvancedMCPExamples)' . ./internal/exchange
+go test -count=1 -run 'Test(ExactStraightSweep|AnalyticStationFillet|AnalyticHollowBlock|MultiShell|ControlledCircularLoft|StrictAdvancedMCPExamples)' . ./internal/exchange
 ```
 
-[外壳服务测试](../desktop/service_detail_test.go)验证严格编辑、撤销重做、保存重开和 STEP / IGES 导回；[放样交换测试](../desktop/internal/exchange/loft_interop_test.go)还覆盖倾斜反向截面和放样切除。变截面扭转扫描和混接缝合样件仍应在严格模式下拒绝，不得将网格替作精确结果。
+[外壳服务测试](../desktop/service_detail_test.go)验证严格编辑、撤销重做、保存重开和 STEP / IGES 导回；[放样交换测试](../desktop/internal/exchange/loft_interop_test.go)还覆盖倾斜反向截面和放样切除。变截面扭转扫描和混接缝合样件仍应在严格模式下拒绝，不得将网格替作精确结果。另有 [无扭转直线扫描正例](../desktop/testdata/advanced/sweep-linear.json)：4×4 mm 方截面沿 30 mm 直线渐变为 8×8 mm，按比例积分是 16×30×(1+2+4)/3＝**1120 mm³**；实体保留六个真平面，末端倍率改 3 后为 **2080 mm³**。上述五件原始样件未改动。
 
 ## 哪些差距最影响工作
 

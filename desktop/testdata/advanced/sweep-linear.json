@@ -1,0 +1,31 @@
+{
+  "title": "直线变截面扫描",
+  "newPart": true,
+  "strict": true,
+  "ops": [
+    {
+      "type": "feature",
+      "kind": "sweep",
+      "plane": "top",
+      "profile": {
+        "kind": "rect",
+        "width": 4,
+        "height": 4
+      },
+      "pathPlane": "front",
+      "pathProfile": {
+        "kind": "line",
+        "a": [
+          0,
+          0
+        ],
+        "b": [
+          0,
+          30
+        ]
+      },
+      "endScale": 2
+    }
+  ],
+  "requireExact": true
+}

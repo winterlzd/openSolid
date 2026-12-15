@@ -187,7 +187,7 @@ func TestAdvancedSolidSweep(t *testing.T) {
 	f := &Feature{ID: d.NewID("f"), Name: "Sweep", Kind: FeatSweep, Op: "boss", SketchID: s.ID, PathSketchID: path.ID, EndScale: 2}
 	d.Features = append(d.Features, f)
 	r := d.RebuildFrom(nil)
-	checkAdvancedBody(t, d, r, -1)
+	checkAdvancedBody(t, d, r, exactRuledSolid)
 	const expected = 16 * 30 * 7 / 3
 	if math.Abs(r.Volume-expected) > 1e-5 {
 		t.Fatalf("frustum got %f", r.Volume)
@@ -213,6 +213,36 @@ func TestAdvancedSolidSweep(t *testing.T) {
 		if f.Error == "" || len(r.Bodies) != 0 {
 			t.Fatalf("invalid scale %g accepted", bad)
 		}
+	}
+}
+
+func TestExactStraightSweepLimits(t *testing.T) {
+	d := NewDocument()
+	profile := makeAdvRectSketch(d, "Square", PlaneXY(), -2, -2, 2, 2)
+	path := &Sketch{ID: d.NewID("sk"), Name: "Path", Plane: PlaneYZ(),
+		Entities: []*Entity{{ID: d.NewID("e"), Kind: EntityLine, Pts: []Vec2{V2(0, 0), V2(-30, 0)}}}}
+	d.Sketches = append(d.Sketches, path)
+	f := &Feature{ID: d.NewID("f"), Kind: FeatSweep, Op: "boss", EndScale: 2,
+		SketchID: profile.ID, PathSketchID: path.ID}
+	d.Features = []*Feature{f}
+	if _, err := d.exactStraightSweep(f); err != nil {
+		t.Fatal(err)
+	}
+	// These remain usable by the mesh preview but cannot be promoted
+	// merely because sampled endpoints happen to lie on a straight line.
+	path.Entities[0].Pts[1] = V2(-30, 4)
+	if _, err := d.exactStraightSweep(f); err == nil {
+		t.Fatal("accepted a path oblique to the input plane")
+	}
+	path.Entities[0].Pts[1] = V2(-10, 0)
+	path.Entities = append(path.Entities, &Entity{ID: d.NewID("e"), Kind: EntityLine, Pts: []Vec2{V2(-10, 0), V2(-30, 0)}})
+	if _, err := d.exactStraightSweep(f); err == nil {
+		t.Fatal("accepted a multi-segment path as a single line")
+	}
+	path.Entities = path.Entities[:1]
+	profile.Entities = append(profile.Entities, &Entity{ID: d.NewID("e"), Kind: EntityCircle, Pts: []Vec2{V2(0, 0)}, Radius: .5})
+	if _, err := d.exactStraightSweep(f); err == nil {
+		t.Fatal("accepted a section with a hole as a single loop")
 	}
 }
 

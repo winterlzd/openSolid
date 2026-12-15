@@ -136,6 +136,20 @@ try {
   assert.equal(sweep.params.endScale,2);
   assert.equal(sweep.params.twistDeg,180);
   assert.ok(Math.abs((await rpc("State")).volume-1120)<1);
+  if (process.env.OPEN_SOLID_OCCT_WORKER) {
+    assert.equal((await rpc("State")).kernel?.source,"mesh","twisted sweep must stay mesh-only");
+    await rpc("Undo");
+    await open();
+    await command("feature:sweep");
+    await page.fill("#adv-end-scale","2");
+    await page.locator("#adv-end-scale").blur();
+    await commit("sweep");
+    const state = await rpc("State");
+    assert.equal(state.kernel?.source,"occt",state.kernel?.reason);
+    assert.equal(state.kernel.metrics.planes,6);
+    assert.ok(Math.abs(state.kernel.metrics.volume-1120)<1e-6);
+    await page.locator("#stat-volume").filter({hasText:"1120.00"}).waitFor({state:"attached"});
+  }
   await reset();
   const {sketchId} = await rpc("BeginSketch","Front");
   await rpc("AddRectangle",{x:-20,y:-15},{x:20,y:15});
