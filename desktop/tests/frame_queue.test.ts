@@ -115,6 +115,8 @@ import { NavigationMotion, viewportPixelRatio } from "../src/navigation";
 test("navigation preserves the CSS viewport, avoids small screens and caps Retina fill", () => {
   expect(viewportPixelRatio(1200, 700, 2, false)).toBe(2);
   expect(viewportPixelRatio(1200, 700, 2, true)).toBeLessThanOrEqual(1.4);
+  expect(viewportPixelRatio(400, 400, 2, true, true)).toBe(2);
+  expect(viewportPixelRatio(1200, 750, 1, true, true)).toBe(1);
   expect(viewportPixelRatio(1200, 750, 2, true, true)).toBe(1);
   expect(viewportPixelRatio(1200, 750, 2, false, true)).toBe(2);
   expect(viewportPixelRatio(400, 400, 2, true)).toBe(2);

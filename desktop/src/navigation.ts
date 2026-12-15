@@ -1,10 +1,12 @@
 // Only the WebGL backing buffer changes. All picking, HUD and camera math
 // continues to use CSS pixels. Do not downsample a 1x display.
-export function viewportPixelRatio(width: number, height: number, dpr: number, moving: boolean, constrained = false) {
+export function viewportPixelRatio(width: number, height: number, dpr: number, moving: boolean, macViewport = false) {
   const area = Math.max(1, width * height);
   const full = Math.max(1, Math.min(dpr || 1, 2, Math.sqrt(4_200_000 / area)));
   if (!moving || area * full * full < 1_200_000) return full;
-  const reduced = constrained ? 1 : Math.max(1, Math.min(1.4, Math.sqrt(1_650_000 / area)));
+  // A second WebKit buffer allocation mid-gesture can block on pending draws.
+  // Choose the Mac backing size once, before submitting the first moving frame.
+  const reduced = macViewport ? 1 : Math.max(1, Math.min(1.4, Math.sqrt(1_650_000 / area)));
   // Buffer resize has a cost. Skip it when it would save <20% of the pixels.
   return reduced < full * 0.89 ? reduced : full;
 }
@@ -82,7 +84,7 @@ export class NavigationStats {
   private constrained = false;
 
   // One resize or a pause in input is not sustained rendering pressure.
-  // Latch until release to avoid reallocating the WebGL buffer every frame.
+  // Latch until release so dense contours do not flicker in and out.
   get underPressure() { return this.constrained; }
 
   reset() {

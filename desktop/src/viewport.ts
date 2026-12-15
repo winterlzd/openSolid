@@ -5629,7 +5629,7 @@ export class Viewport {
   private syncDrawingBuffer(moving: boolean) {
     const w = this.cssW, h = this.cssH;
     if (!w || !h) return;
-    const ratio = viewportPixelRatio(w, h, this.probeBuffer ? 2 : window.devicePixelRatio, moving, this.constrainedMotion);
+    const ratio = viewportPixelRatio(w, h, this.probeBuffer ? 2 : window.devicePixelRatio, moving, this.macViewport);
     if (this.renderer.getPixelRatio() !== ratio ||
         this.canvas.width !== Math.floor(w * ratio) || this.canvas.height !== Math.floor(h * ratio)) {
       this.renderer.setDrawingBufferSize(w, h, ratio);
