@@ -129,7 +129,11 @@ func (a *mcpAdapter) startNavigationProbe(ctx context.Context, source string) bo
                 // Shift+wheel is accelerated zoom. A native two-finger
                 // pan is an unmodified horizontal pixel delta.
                 pan(n < 18 ? 2 : -2);
-                if (++n < 36) requestAnimationFrame(tick);
+                if (++n < 36) {
+                    // Drive the next input from the actual submission clock.
+                    if (mode === "native") requestAnimationFrame(tick);
+                    else canvas.addEventListener("opensolid-test-painted", () => queueMicrotask(tick), {once:true});
+                }
             };
             requestAnimationFrame(tick);
             return true;

@@ -631,6 +631,21 @@ async function filters() {
   console.log("PASS F5/F6, E/X/V, selection scopes, point-only marquee, Ctrl-append, safe Delete");
 }
 
+async function motionDraw() {
+  const page = await browser.newPage();
+  page.on("pageerror", error => errors.push(error.message));
+  const content = execFileSync("bun", ["build","--target=browser","--format=iife","scripts/motion-blur-draw.ts"],
+    {encoding:"utf8",maxBuffer:6<<20});
+  await page.addScriptTag({content});
+  const {left, stopped, right, off} = await page.evaluate(() => window.motionSamples);
+  assert.deepEqual(stopped, [255,255,255]);
+  assert.deepEqual(off, [0,255,255]);
+  assert.ok(left[0] === 255 && left[1] === 255 && left[2] > 0 && left[2] < 255);
+  assert.deepEqual(right, left.slice().reverse());
+  await page.close();
+  console.log("PASS directional blur, stationary and disabled output", left, stopped, right, off);
+}
+
 async function assemblyDraw() {
   const page = await browser.newPage();
   page.on("pageerror", error => errors.push(error.message));
@@ -657,6 +672,19 @@ async function navigate() {
   await rpc("FinishSketch");
   const doc = await rpc("AddFeature", { kind: "extrude", sketchId, op: "boss", depth: 40 });
   const page = await open("darwin", 2);
+  page.on("console", msg => {
+    if (/Shader Error|INVALID_FRAMEBUFFER|GL_INVALID|Framebuffer is incomplete/.test(msg.text())) errors.push(msg.text());
+  });
+  await page.locator("#tb-settings").click();
+  assert.ok(await page.locator("#set-motion-blur").isChecked());
+  await page.locator("#set-motion-blur").uncheck();
+  await page.reload();
+  await ready(page);
+  await page.locator("#tb-settings").click();
+  assert.ok(!await page.locator("#set-motion-blur").isChecked());
+  await page.locator("#set-reset-btn").click();
+  assert.ok(await page.locator("#set-motion-blur").isChecked());
+  await page.keyboard.press("Escape");
   const canvas = page.locator("#canvas");
   const bb = await canvas.boundingBox();
   const x = bb.x + bb.width / 2, y = bb.y + bb.height / 2;
@@ -691,6 +719,9 @@ async function navigate() {
     assert.equal(stats.width * stats.height < width * height, accelerated);
     assert.equal(stats.gesture,"orbit");
     assert.equal(stats.adaptive,accelerated);
+    assert.equal(stats.blurredFrames > 0, accelerated);
+    assert.equal(stats.displayLink, false);
+    assert.equal(await canvas.evaluate(c => c.getContext("webgl2").getError()), 0);
     assert.deepEqual([stats.idleWidth,stats.idleHeight],[width,height]);
     assert.ok(stats.calls>0 && stats.submitP95Ms>=0);
     assert.ok(stats.intervals >= 32, "one captured gesture should not split on slow frames");
@@ -706,6 +737,7 @@ async function navigate() {
     for (const accelerated of i%2 ? [false,true] : [true,false]) {
       await page.locator("#tb-settings").click();
       await page.locator("#set-adaptive-navigation").setChecked(accelerated);
+      await page.locator("#set-motion-blur").setChecked(accelerated);
       await page.keyboard.press("Escape");
       await run(accelerated);
     }
@@ -722,6 +754,7 @@ try {
   await loops();
   await filters();
   await navigate();
+  await motionDraw();
   await assemblyDraw();
   assert.deepEqual(errors, []);
 } finally {

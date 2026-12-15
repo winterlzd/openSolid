@@ -187,3 +187,42 @@ test("slow trackpad input cancels a pending full-size restoration before the nex
   expect(restored).toBe(1);
   expect(timers.size + frames.size).toBe(0);
 });
+
+test("a native display tick consumes one coalesced frame and stalls revert to RAF", () => {
+  const events = new EventTarget();
+  const doc = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { hidden: false } });
+  let requests = 0, painted = 0;
+  Object.assign(window, {
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+    webkit: { messageHandlers: { openSolidDisplay: { postMessage: () => requests++ } } },
+  });
+  const q = new FrameQueue(() => painted++);
+  const tick = () => events.dispatchEvent(new Event("opensolid-display-frame"));
+  try {
+    q.request();
+    q.request();
+    expect(requests).toBe(1);
+    expect(frames.size).toBe(0);
+    tick();
+    tick();
+    expect(painted).toBe(1);
+    expect(q.displayLinked).toBeTrue();
+    expect(timers.size).toBe(0);
+    q.request();
+    Array.from(timers.values())[0]!();
+    tick();
+    frame();
+    expect(painted).toBe(2);
+    expect(q.displayLinked).toBeFalse();
+    q.request();
+    q.dispose();
+    tick();
+    expect(painted).toBe(2);
+  } finally {
+    q.dispose();
+    if (doc) Object.defineProperty(globalThis, "document", doc);
+    else Reflect.deleteProperty(globalThis, "document");
+  }
+});

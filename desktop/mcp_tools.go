@@ -376,7 +376,7 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			return mcp.JSONResult(map[string]any{"started": a.startNavigationProbe(ctx, args.Source)}), nil
 		}
 		info := compactRuntimeInfo(a.runtimeInfo(ctx))
-		if args.Kind == "navigation" {
+		if strings.EqualFold(strings.TrimSpace(args.Kind), "navigation") {
 			return mcp.JSONResult(map[string]any{"viewport": info["viewport"], "navigation": info["navigation"]}), nil
 		}
 		return mcp.JSONResult(info), nil

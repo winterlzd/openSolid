@@ -788,6 +788,9 @@ func sampleWebKitPan(t *testing.T, c *mcpTestClient, mode string) bool {
 			t.Fatalf("invalid navigation samples %v", status)
 		}
 		if mode != "native" {
+			if _, ok := nav["displayLink"].(bool); !ok || num(nav, "blurredFrames") < 1 {
+				t.Fatalf("missing viewport clock or default pan blur: %v", nav)
+			}
 			reduced := num(nav, "width") < 2400 && num(nav, "height") < 1500
 			if nav["adaptive"] != (mode == "adaptive2x") || reduced != (mode == "adaptive2x") ||
 				num(status, "width") != 2400 || num(status, "height") != 1500 || num(status, "instancedCopies") != 64 {

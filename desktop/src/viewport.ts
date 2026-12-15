@@ -12,6 +12,7 @@ import type { ModelMeasurement } from "./mygo";
 import { DatumOverlay } from "./datum_overlay";
 import type { DatumView } from "./mygo";
 import { Silhouette } from "./silhouette";
+import { MotionBlur } from "./motion_blur";
 import { FrameQueue } from "./frame_queue";
 import { planeName, sidePlane, sideView, standardPlane, standardPlanes } from "./standard_planes";
 import { viewportPixelRatio, NavigationMotion, NavigationStats, viewKey, WheelNavigation, mergeNavigation, type NavigationDelta } from "./navigation";
@@ -685,6 +686,11 @@ export class Viewport {
   private get adaptiveMotion() {
     return this.probeBuffer ? this.probeBuffer === "adaptive2x" : adaptiveNavigationEnabled();
   }
+  private readonly motionBlur = new MotionBlur();
+  private readonly offSettings: () => void;
+  private blurTimer?: number;
+  private blurredFrames = 0;
+  private displayLinked = false;
   private usedFallback = false;
   private readonly motion = new NavigationMotion(() => {
     this.completedGesture = this.navigationStats.finish();
@@ -696,22 +702,34 @@ export class Viewport {
     if (this.anim) this.stepAnim(now);
     this.updateCamera();
     this.syncDrawingBuffer(this.adaptiveMotion && (this.motion.moving || !!this.anim));
-    this.render(this.constrainedMotion);
-    if (this.motion.moving) {
+    const gesture = this.navMode === "none" ? this.wheelGesture : this.navMode;
+    const moving = this.motion.moving && this.macViewport && viewControls().motionBlur;
+    const blur = this.motionBlur.prepare(this.camera, this.snap?.revision, moving ? gesture : undefined);
+    this.render(this.constrainedMotion, blur);
+    window.clearTimeout(this.blurTimer);
+    if (blur) {
+      this.blurredFrames++;
+      // A held pointer can stop without a pointerup. Redraw the sharp pose.
+      this.blurTimer = window.setTimeout(() => this.invalidate(), 80);
+    }
+    // The extra sharp redraw after input stops is not a movement sample.
+    if (this.motion.moving && this.motionBlur.poseChanged) {
       this.usedFallback ||= this.constrainedMotion;
-      this.movingDrawCalls = this.renderer.info.render.calls;
+      this.displayLinked = this.frames.displayLinked;
       this.navigationStats.record(now, this.canvas.width, this.canvas.height,
-        this.navMode === "none" ? this.wheelGesture : this.navMode, performance.now()-started);
-    } else if (this.completedGesture && !this.anim) {
+        gesture, performance.now()-started);
+      if (this.probeBuffer) this.canvas.dispatchEvent(new Event("opensolid-test-painted"));
+    } else if (!this.motion.moving && this.completedGesture && !this.anim) {
       // Publish after the high-resolution frame has been submitted. The
       // resize runs on the next RAF, not synchronously on pointerup.
       this.canvas.dataset.navigation = JSON.stringify({
         ...this.completedGesture, idleWidth:this.canvas.width, idleHeight:this.canvas.height,
+        displayLink:this.displayLinked, blurredFrames:this.blurredFrames,
         adaptive:this.adaptiveMotion, fallback:this.usedFallback, calls:this.movingDrawCalls,
       });
       this.completedGesture = undefined;
     }
-    if (!this.motion.moving) this.usedFallback = false;
+    if (!this.motion.moving) { this.usedFallback = false; this.blurredFrames = 0; }
     this.drawTriad();
     if (this.anim) this.invalidate();
   }, () => {
@@ -770,7 +788,8 @@ export class Viewport {
       this.frames.request(true);
     });
     this.renderer.autoClear = false;
-    onAppSettingsChange(() => {
+    this.offSettings = onAppSettingsChange(() => {
+      if (!viewControls().motionBlur) this.motionBlur.releaseTarget();
       if ((this.camera instanceof THREE.PerspectiveCamera) !== viewControls().perspective) {
         this.camera = createCamera(this.cameraAspect());
         this.lastCamAspect = NaN;
@@ -796,6 +815,7 @@ export class Viewport {
     });
     this.renderer.localClippingEnabled = false;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    if (this.macViewport && viewControls().motionBlur) this.motionBlur.warmup(this.renderer);
 
     // Background vertical studio gradient quad
     this.bgMat = new THREE.ShaderMaterial({
@@ -1127,6 +1147,9 @@ export class Viewport {
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     window.removeEventListener("scroll", this.invalidateCanvasRect, true);
     window.removeEventListener("resize", this.invalidateCanvasRect);
+    window.clearTimeout(this.blurTimer);
+    this.offSettings();
+    this.motionBlur.dispose();
     this.assemblyLayer.dispose();
     this.renderer.dispose();
   }
@@ -5654,7 +5677,16 @@ export class Viewport {
     return Math.round(deltaWorld * 10) / 10;
   }
 
-  private render(constrained = false) {
+  private readonly drawScene = () => {
+    this.renderer.clear(true, true, true);
+    if (!this.nativeVibrancy) {
+      this.renderer.render(this.bgScene, this.bgCamera);
+      this.renderer.clearDepth();
+    }
+    this.renderer.render(this.scene, this.camera);
+  };
+
+  private render(constrained = false, blur = false) {
     if (this.isAssemblyMode() && this.assemblyLayer.hasExplodeTriad()) {
       this.assemblyLayer.updateTriadScale(this.distance);
     }
@@ -5691,12 +5723,16 @@ export class Viewport {
       (item, e) => this.applySelectionUpdate([item], e.shiftKey || e.ctrlKey || e.metaKey),
     );
 
-    this.renderer.clear(true, true, true);
-    if (!this.nativeVibrancy) {
-      this.renderer.render(this.bgScene, this.bgCamera);
-      this.renderer.clearDepth();
+    if (blur) {
+      this.motionBlur.draw(this.renderer, () => {
+        this.drawScene();
+        this.movingDrawCalls = this.renderer.info.render.calls;
+      });
+      this.movingDrawCalls += this.renderer.info.render.calls;
+    } else {
+      this.drawScene();
+      if (this.motion.moving && this.motionBlur.poseChanged) this.movingDrawCalls = this.renderer.info.render.calls;
     }
-    this.renderer.render(this.scene, this.camera);
     // Report the frame submitted to WebGL, not the last snapshot requested.
     if (this.snap && !this.renderer.getContext().isContextLost()) {
       const info = this.canvas.dataset;
@@ -5708,6 +5744,7 @@ export class Viewport {
         info.projection = projection;
         this.navigationStats.reset();
         this.usedFallback = false;
+        this.blurredFrames = 0;
         this.completedGesture = undefined;
         delete info.navigation;
         info.renderer = "webgl2";

@@ -104,6 +104,7 @@ export function adaptiveNavigationEnabled() {
 }
 
 export interface ViewControls {
+  motionBlur: boolean;
   perspective: boolean;
   reverseWheel: boolean;
   zoomAboutCenter: boolean;
@@ -113,6 +114,7 @@ export interface ViewControls {
 const angleSteps = [1, 5, 10, 15, 30, 45, 90];
 function sanitizeControls(raw?: Partial<ViewControls>): ViewControls {
   return {
+    motionBlur: raw?.motionBlur !== false,
     perspective: raw?.perspective === true,
     reverseWheel: raw?.reverseWheel === true,
     zoomAboutCenter: raw?.zoomAboutCenter === true,
@@ -356,6 +358,7 @@ export function openSettingsModal(): void {
               <label for="set-arrow-degrees">方向键旋转角度</label>
               <select id="set-arrow-degrees">${angleSteps.map(step => `<option value="${step}" ${step===s.controls.arrowDegrees ? "selected" : ""}>${step}°</option>`).join("")}</select>
             </div>
+            <label class="settings-check" ${document.documentElement.dataset.platform === "darwin" ? "" : "hidden"}><input id="set-motion-blur" type="checkbox" ${s.controls.motionBlur ? "checked" : ""}/>旋转和平移时启用动态模糊</label>
             <label class="settings-check"><input id="set-adaptive-navigation" type="checkbox" ${s.adaptiveNavigation ? "checked" : ""}/>高分屏导航加速</label>
             <p class="settings-note">连续旋转、平移或缩放时暂时降低三维视口分辨率。停止操作后恢复，捕捉精度和截图不受影响。</p>
           </div>
@@ -419,6 +422,7 @@ export function openSettingsModal(): void {
   const reverse = host.querySelector<HTMLInputElement>("#set-reverse-wheel")!;
   const center = host.querySelector<HTMLInputElement>("#set-zoom-center")!;
   const angle = host.querySelector<HTMLSelectElement>("#set-arrow-degrees")!;
+  const blur = host.querySelector<HTMLInputElement>("#set-motion-blur")!;
   const adaptive = host.querySelector<HTMLInputElement>("#set-adaptive-navigation")!;
   const snaps = host.querySelector<HTMLInputElement>("#set-sketch-snaps")!;
   const relations = host.querySelector<HTMLInputElement>("#set-sketch-relations")!;
@@ -446,7 +450,7 @@ export function openSettingsModal(): void {
   const syncFromUI = () => {
     const next: AppSettings = {
       adaptiveNavigation: adaptive.checked,
-      controls: { perspective: perspective.checked, reverseWheel: reverse.checked, zoomAboutCenter: center.checked, arrowDegrees: Number(angle.value) },
+      controls: { motionBlur: blur.checked, perspective: perspective.checked, reverseWheel: reverse.checked, zoomAboutCenter: center.checked, arrowDegrees: Number(angle.value) },
       gbViews: gb.checked,
       sketch: { snapping: snaps.checked, relations: relations.checked, gridSnap: grid.checked, numericInput: numeric.checked },
       viewportFont: {
@@ -466,7 +470,7 @@ export function openSettingsModal(): void {
     applyAppSettings(next);
   };
 
-  for (const input of [gb, adaptive, perspective, reverse, center, angle, snaps, relations, grid, numeric]) input.addEventListener("change", syncFromUI);
+  for (const input of [gb, adaptive, blur, perspective, reverse, center, angle, snaps, relations, grid, numeric]) input.addEventListener("change", syncFromUI);
   vpPresetEl.addEventListener("change", syncFromUI);
   vpCustomEl.addEventListener("input", syncFromUI);
   drwPresetEl.addEventListener("change", syncFromUI);
@@ -476,6 +480,7 @@ export function openSettingsModal(): void {
     const def = defaultSettings();
     gb.checked = def.gbViews;
     adaptive.checked = def.adaptiveNavigation;
+    blur.checked = def.controls.motionBlur;
     perspective.checked = def.controls.perspective;
     reverse.checked = def.controls.reverseWheel;
     center.checked = def.controls.zoomAboutCenter;

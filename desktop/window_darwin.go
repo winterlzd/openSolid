@@ -141,6 +141,7 @@ func configurePlatformWindow(w *mygo.Window) {
 	if w == nil {
 		return
 	}
+	installDisplayLink(w)
 	attachPlatformWindowLifecycle(platformWindowLifecycle{
 		isDestroyed:        w.IsDestroyed,
 		show:               w.Show,

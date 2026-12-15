@@ -5,8 +5,8 @@
   "version": "2.4.0",
   "description": "openSolid — cross-platform parametric CAD part modeler (Go + mygo)",
   "scripts": {
-    "dev": "mygo dev",
-    "build": "bun scripts/stage-occt.ts --if-available && bun run build:sldprt && mygo build",
+    "dev": "bun scripts/mygo-host.ts dev",
+    "build": "bun scripts/stage-occt.ts --if-available && bun run build:sldprt && bun scripts/mygo-host.ts build",
     "build:occt": "bun scripts/stage-occt.ts && bun run build:sldprt",
     "build:sldprt": "bun scripts/stage-sldprt.ts",
     "generate": "mygo generate",

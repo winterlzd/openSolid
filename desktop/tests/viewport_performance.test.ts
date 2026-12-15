@@ -102,3 +102,31 @@ test("slow frames latch the Mac fallback only until the gesture ends", () => {
   stats.reset();
   expect(stats.underPressure).toBeFalse();
 });
+
+import { MotionBlur } from "../src/motion_blur";
+import { OrthographicCamera, PerspectiveCamera } from "three";
+
+test("motion blur tracks camera moves, never a stale pose, zoom or new document", () => {
+  const blur = new MotionBlur();
+  for (const camera of [new OrthographicCamera(), new PerspectiveCamera()]) {
+    expect(blur.prepare(camera, 1, "orbit")).toBeFalse();
+    camera.position.x += 1;
+    camera.updateMatrixWorld();
+    expect(blur.prepare(camera, 1, "pan")).toBeTrue();
+    expect(blur.prepare(camera, 1, "pan")).toBeFalse();
+    camera.rotateY(.1);
+    camera.updateMatrixWorld();
+    expect(blur.prepare(camera, 1, "orbit")).toBeTrue();
+    camera.rotateZ(.1);
+    camera.updateMatrixWorld();
+    expect(blur.prepare(camera, 1, "roll")).toBeTrue();
+    camera.position.z += 1;
+    camera.updateMatrixWorld();
+    expect(blur.prepare(camera, 1, "zoom")).toBeFalse();
+    camera.rotateY(.3);
+    camera.updateMatrixWorld();
+    expect(blur.prepare(camera, 2, "orbit")).toBeFalse();
+    expect(blur.prepare(camera, 2)).toBeFalse();
+  }
+  blur.dispose();
+});

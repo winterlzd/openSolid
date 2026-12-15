@@ -3330,7 +3330,7 @@ func compactRuntimeInfo(info map[string]any) map[string]any {
 	// Keep diagnostics scalar even if the WebView later adds raw samples.
 	if nav, ok := info["navigation"].(map[string]any); ok && info["docType"] != "drawing" {
 		summary := map[string]any{}
-		for _, key := range []string{"gesture", "adaptive", "fallback", "width", "height", "idleWidth", "idleHeight", "calls", "intervals", "meanMs", "medianMs", "p95Ms", "submitP95Ms", "fps", "over24Ms"} {
+		for _, key := range []string{"gesture", "adaptive", "fallback", "width", "height", "idleWidth", "idleHeight", "calls", "intervals", "meanMs", "medianMs", "p95Ms", "submitP95Ms", "fps", "over24Ms", "displayLink", "blurredFrames"} {
 			switch v := nav[key].(type) {
 			case string, bool, float64, int, json.Number:
 				summary[key] = v

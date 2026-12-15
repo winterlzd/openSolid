@@ -1306,9 +1306,9 @@ func TestMCPNavigationSummary(t *testing.T) {
 		t.Fatal(reply)
 	}
 	raw := map[string]any{"docType": "part", "navigation": map[string]any{
-		"fallback": true, "over24Ms": 3.0, "width": 1200.0, "positions": []float64{1, 2, 3}, "calls": []int{1},
+		"displayLink": true, "blurredFrames": 36.0, "fallback": true, "over24Ms": 3.0, "width": 1200.0, "positions": []float64{1, 2, 3}, "calls": []int{1},
 	}}
-	if !reflect.DeepEqual(compactRuntimeInfo(raw)["navigation"], map[string]any{"fallback": true, "over24Ms": 3.0, "width": 1200.0}) {
+	if !reflect.DeepEqual(compactRuntimeInfo(raw)["navigation"], map[string]any{"displayLink": true, "blurredFrames": 36.0, "fallback": true, "over24Ms": 3.0, "width": 1200.0}) {
 		t.Fatal(compactRuntimeInfo(raw))
 	}
 }
