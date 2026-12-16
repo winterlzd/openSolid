@@ -121,6 +121,8 @@ func exactDetail(f *Feature, picks []detailPick) (ExactStep, error) {
 			k = 1
 		case "arc":
 			k = 2
+		case "cylinderPlane":
+			k = 3
 		default:
 			return step, fmt.Errorf("第 %d 条边线不是直线、圆或圆弧，暂不支持精确修饰", i+1)
 		}
@@ -253,6 +255,11 @@ func checkSetbacks(bodies []*Mesh, hits []detailEdge, picks []detailPick, fillet
 			q := setback{i + 1, e.Ref, s1, d1}
 			if j == 1 {
 				q.dir, q.distance = s2, d2
+			}
+			if p := picks[i]; p.kind == "cylinderPlane" {
+				offset := p.a.Sub(p.center).Dot(p.normal)
+				cx := math.Sqrt((p.radius - offset) * (p.radius + offset + 2*p.d1))
+				q.distance = cx - q.line.A.Sub(p.center).Dot(q.dir)
 			}
 			k := key{hit.body, fid}
 			limit := 0.

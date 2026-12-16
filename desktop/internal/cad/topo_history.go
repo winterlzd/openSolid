@@ -239,7 +239,7 @@ func (t *Tessellation) RemapRefs(delta *TopoHistoryDelta, faceRefs []*FaceRef, e
 		liveEdges = make(map[TopoID]bool, len(t.EdgeGroups))
 		for _, eg := range t.EdgeGroups {
 			if eg.ID != "" {
-				ambiguousEdges[eg.ID] = liveEdges[eg.ID] || eg.Ambiguous || ambiguousFaces[eg.FaceIDs[0]] || ambiguousFaces[eg.FaceIDs[1]]
+				ambiguousEdges[eg.ID] = liveEdges[eg.ID] || eg.Ambiguous || eg.hasSplitSupport(ambiguousFaces)
 				edgeByID[eg.ID] = eg
 				liveEdges[eg.ID] = true
 			}

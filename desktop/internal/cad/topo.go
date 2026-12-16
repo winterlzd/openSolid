@@ -63,20 +63,25 @@ type FaceGroup struct {
 // EdgeGroup describes a logical CAD edge (straight segment, circular arc, full circle,
 // or smooth spline chain) extracted from B-Rep face boundaries.
 type EdgeGroup struct {
-	Ambiguous bool      `json:"ambiguous,omitempty"`
-	ID        TopoID    `json:"id"`
-	FeatureID string    `json:"featureId"`
-	CurveKind string    `json:"curveKind"` // "line", "circle", "arc", "polyline"
-	Points    []Vec3    `json:"points"`
-	Start     Vec3      `json:"start"`
-	End       Vec3      `json:"end"`
-	Center    Vec3      `json:"center,omitempty"`
-	Normal    Vec3      `json:"normal,omitempty"`
-	Radius    float64   `json:"radius,omitempty"`
-	Length    float64   `json:"length"`
-	Convex    bool      `json:"convex"`
-	FaceIDs   [2]TopoID `json:"faceIds"`
-	ChainID   string    `json:"chainId,omitempty"`
+	// A split cylinder is never a usable face reference. For a unique
+	// generator identified on the other face, the branch and both end
+	// supports are hashed into ID. This proof is rebuilt, never decoded.
+	branchWall   TopoID
+	CylinderRoot bool      `json:"cylinderRoot,omitempty"`
+	Ambiguous    bool      `json:"ambiguous,omitempty"`
+	ID           TopoID    `json:"id"`
+	FeatureID    string    `json:"featureId"`
+	CurveKind    string    `json:"curveKind"` // "line", "circle", "arc", "polyline"
+	Points       []Vec3    `json:"points"`
+	Start        Vec3      `json:"start"`
+	End          Vec3      `json:"end"`
+	Center       Vec3      `json:"center,omitempty"`
+	Normal       Vec3      `json:"normal,omitempty"`
+	Radius       float64   `json:"radius,omitempty"`
+	Length       float64   `json:"length"`
+	Convex       bool      `json:"convex"`
+	FaceIDs      [2]TopoID `json:"faceIds"`
+	ChainID      string    `json:"chainId,omitempty"`
 }
 
 // Tessellation is the render-ready, provenance-tagged output for one solid Body.
@@ -649,6 +654,15 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, tris []Tri, faceIDs []TopoI
 		}
 		return b.String()
 	}
+	var split map[TopoID]bool
+	for _, f := range out.FaceGroups {
+		if f.Disconnected {
+			if split == nil {
+				split = map[TopoID]bool{}
+			}
+			split[f.ID] = true
+		}
+	}
 	var groups []EdgeGroup
 	for _, pk := range pairOrder {
 		psegs := byPair[pk]
@@ -697,8 +711,23 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, tris []Tri, faceIDs []TopoI
 			if sf, ok := m.Faces[pk.f1]; ok {
 				featID = sf.FeatureID
 			}
+			var branchWall TopoID
+			cylinderRoot := false
+			if kind == "line" && !ch.convex && !ambiguous {
+				wall, sign := cylinderGenerator(first, second, pts, split)
+				cylinderRoot = wall != "" && (!split[wall] || len(chains) == 1)
+				if cylinderRoot && split[wall] {
+					a, b := endpoint(ch.verts[0]), endpoint(ch.verts[len(ch.verts)-1])
+					if a > b {
+						a, b = b, a
+					}
+					h := sha256.Sum256([]byte(fmt.Sprintf("%d:%d:%s%s", sign, len(a), a, b)))
+					id += TopoID(fmt.Sprintf("@g%x", h[:12]))
+					branchWall = wall
+				}
+			}
 			groups = append(groups, EdgeGroup{
-				ID: id, Ambiguous: ambiguous,
+				ID: id, Ambiguous: ambiguous, branchWall: branchWall, CylinderRoot: cylinderRoot,
 				FeatureID: featID,
 				CurveKind: kind,
 				Points:    pts,

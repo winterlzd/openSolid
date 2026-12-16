@@ -200,7 +200,7 @@ func indexRepairs(set topologySet) repairIndex {
 		for i := range t.EdgeGroups {
 			e := &t.EdgeGroups[i]
 			id := e.ID
-			if _, dup := ix.edges[id]; dup || e.Ambiguous || split[e.FaceIDs[0]] || split[e.FaceIDs[1]] {
+			if _, dup := ix.edges[id]; dup || e.Ambiguous || e.hasSplitSupport(split) {
 				e = nil
 			}
 			ix.edges[id] = e

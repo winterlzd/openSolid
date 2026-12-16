@@ -11,6 +11,7 @@ add_executable(opensolid-occt
     assembly_material.cpp
     operations.cpp
     detail.cpp
+    root_fillet.cpp
     station_fillet.cpp
     shell.cpp
     surfaces.cpp

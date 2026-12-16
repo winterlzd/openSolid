@@ -271,6 +271,7 @@ func (a *mcpAdapter) registerTools() {
 				"distance":         numT,
 				"thickness":        numT,
 				"edgeTopoIds":      strArr,
+				"edgeFilter":       strT,
 				"faceTopoIds":      strArr,
 				"merge":            boolT,
 				"strict":           boolT,

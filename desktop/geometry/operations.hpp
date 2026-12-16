@@ -3,6 +3,7 @@
 #include <TopoDS_Shape.hxx>
 #include <vector>
 #include <TopoDS_Face.hxx>
+#include <TopoDS_Edge.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 
@@ -57,6 +58,8 @@ inline gp_Dir planeNormal(const gp_Pln &plane, const TopoDS_Face &face) {
 TopoDS_Shape hollow(const TopoDS_Shape &base, int kind, const std::vector<double> &parameters);
 
 TopoDS_Shape stationFillet(const TopoDS_Shape &base, const std::vector<double> &parameters);
+TopoDS_Shape rootFillet(const TopoDS_Shape &base, const TopoDS_Edge &edge,
+                        const TopoDS_Face &flat, const TopoDS_Face &wall, double radius);
 TopoDS_Shape detail(const TopoDS_Shape &base, int kind, const std::vector<double> &parameters);
 TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double> &parameters);
 } // namespace opensolid_desktop

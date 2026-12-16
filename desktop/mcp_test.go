@@ -6544,3 +6544,90 @@ func TestMCPNurbsStandaloneAndBlendQueries(t *testing.T) {
 		t.Fatal("ambiguous query accepted")
 	}
 }
+
+func TestMCPCylinderRoots(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	data, err := os.ReadFile("testdata/advanced/root-fillet.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batch obj
+	if err := json.Unmarshal(data, &batch); err != nil {
+		t.Fatal(err)
+	}
+	ops := batch["ops"].([]any)
+	c.mustTool("build_part", obj{"newPart": true, "ops": ops[:2], "strict": true})
+	edges := c.mustTool("inspect", obj{"what": "edges", "limit": 100})["edges"].([]any)
+	var picks []string
+	for _, raw := range edges {
+		row := raw.(obj)
+		if row["cylinderRoot"] == true {
+			if row["kind"] != "line" || row["convex"] != false || row["problem"] != nil {
+				t.Fatal(row)
+			}
+			picks = append(picks, str(row, "topoId"))
+		}
+	}
+	if len(picks) != 2 {
+		t.Fatalf("expected two roots, got %v", picks)
+	}
+	prior := c.mustTool("inspect", obj{"what": "summary"})
+	for _, p := range []obj{
+		{"kind": "fillet", "edgeFilter": "cylinderRoot", "radius": 1000},
+		{"kind": "fillet", "edgeFilter": "cylinderRoot", "radius": 6, "edgeTopoIds": picks},
+		{"kind": "chamfer", "edgeFilter": "cylinderRoot", "distance": 1},
+	} {
+		if _, bad, why := c.callTool("create_feature", p); !bad {
+			t.Fatalf("invalid %v accepted, %s", p, why)
+		}
+	}
+	if num(c.mustTool("inspect", obj{"what": "summary"}), "revision") != num(prior, "revision") {
+		t.Fatal("rejection changed revision")
+	}
+	preview := c.mustTool("build_part", obj{"dryRun": true, "ops": ops[2:], "strict": true})
+	if preview["ok"] != true || preview["committed"] != false {
+		t.Fatal(preview)
+	}
+	add := c.mustTool("create_feature", obj{"kind": "fillet", "radius": 6, "edgeFilter": "cylinderRoot", "strict": true})
+	if num(add, "deltaVolume") <= 0 || num(add, "bodyCount") != 1 {
+		t.Fatal(add)
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	single := c.mustTool("create_feature", obj{"kind": "fillet", "radius": 6, "edgeTopoIds": picks[:1]})
+	if math.Abs(num(add, "deltaVolume")-2*num(single, "deltaVolume")) > .01 {
+		t.Fatal(single)
+	}
+}
+
+func TestMCPExactCylinderRoots(t *testing.T) {
+	requireOCCT(t)
+	s := newSolid()
+	c := referenceClient(t, s)
+	data, err := os.ReadFile("testdata/advanced/root-fillet.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batch map[string]any
+	if err := json.Unmarshal(data, &batch); err != nil {
+		t.Fatal(err)
+	}
+	c.mustTool("build_part", batch)
+	initial, err := s.InspectExact()
+	if err != nil || initial.Model.Solids != 1 || initial.Model.Shells != 1 {
+		t.Fatal(initial.Model, err)
+	}
+	current := s.State()
+	f := current.Features[len(current.Features)-1]
+	c.mustTool("manage_feature", map[string]any{"action": "update", "featureId": f.ID, "params": map[string]any{"radius": 4}})
+	reduced, err := s.InspectExact()
+	if err != nil || reduced.Model.Volume >= initial.Model.Volume {
+		t.Fatal(reduced.Model, err)
+	}
+	s.Undo()
+	restored, err := s.InspectExact()
+	if err != nil || math.Abs(restored.Model.Volume-initial.Model.Volume) > 1e-5 {
+		t.Fatal(restored.Model, err)
+	}
+}

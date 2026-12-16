@@ -247,6 +247,7 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		return effect, e
 	}
 	picks := make([]detailPick, len(hits))
+	rolls := make(map[int]rootRoll)
 	for i := range hits {
 		if !fillet {
 			orientChamfer(&hits[i].straight)
@@ -255,7 +256,21 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		if err != nil {
 			return nil, fmt.Errorf("第 %d 条边线，%w", i+1, err)
 		}
+		hit := hits[i]
+		if hit.curve == nil {
+			if c, ok := cylinderIntersection(res.Bodies[hit.body], hit.straight); ok {
+				pick.a, pick.b = c.a, c.b
+				if fillet && !hit.straight.Convex && c.extern && c.d > 1e-6 {
+					rolls[i] = c.roll(pick.d1)
+					pick.kind, pick.normal = "cylinderPlane", c.flat.Normal.Unit()
+					pick.radius, pick.center, pick.axis = c.wall.Radius, c.wall.Origin, c.wall.Normal.Unit()
+				}
+			}
+		}
 		picks[i] = pick
+	}
+	if len(rolls) > 0 && len(rolls) != len(hits) {
+		return nil, fmt.Errorf("平面与外圆柱相接的柱根圆角需与普通圆角分开创建")
 	}
 	if err := checkSetbacks(res.Bodies, hits, picks, fillet); err != nil {
 		return nil, err
@@ -283,7 +298,12 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		}
 		d1, d2 := picks[hit.index].d1, picks[hit.index].d2
 		var tool *Mesh
-		if fillet {
+		if roll, ok := rolls[hit.index]; ok {
+			tool, err = roll.preview(res.Bodies[hit.body], hit.straight)
+			if err != nil {
+				return nil, fmt.Errorf("第 %d 条边线，%w", hit.index+1, err)
+			}
+		} else if fillet {
 			tool = FilletCutter(hit.straight, d1)
 		} else {
 			tool = ChamferCutterAsym(hit.straight, d1, d2)
@@ -295,6 +315,11 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		straightIndex++
 		if hit.straight.Convex {
 			bodies[hit.body] = Subtract(bodies[hit.body], tool)
+		} else if roll, ok := rolls[hit.index]; ok {
+			bodies[hit.body] = roll.mergePreview(bodies[hit.body], tool)
+			if bodies[hit.body] == nil {
+				return nil, fmt.Errorf("第 %d 条边线的柱根圆角未形成封闭的单一接触区域", hit.index+1)
+			}
 		} else {
 			bodies[hit.body] = Union(bodies[hit.body], tool)
 		}
@@ -346,7 +371,9 @@ func TopologyProblems(set []*Tessellation) map[TopoID]string {
 		}
 		for _, e := range tess.EdgeGroups {
 			visit(e.ID)
-			if disconnected[e.FaceIDs[0]] || disconnected[e.FaceIDs[1]] {
+			if e.Ambiguous {
+				bad[e.ID] = "ambiguous"
+			} else if e.hasSplitSupport(disconnected) {
 				bad[e.ID] = "split"
 			}
 		}

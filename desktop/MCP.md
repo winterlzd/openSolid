@@ -515,6 +515,19 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 #### 圆角、倒角、切线延伸与抽壳
 
+[两侧柱根圆角](testdata/advanced/root-fillet.json) 在同一个批处理中生成板、横向圆柱和固定半径过渡。可先把 `dryRun` 设为 `true` 试算，严格交付时保留 `requireExact:true`。
+
+```json
+{"newPart":true,"requireExact":true,"ops":[
+  {"type":"primitive","kind":"box","min":[0,-17,-5],"max":[31,0,5]},
+  {"type":"primitive","kind":"cylinder","from":[0,-17,0],"to":[0,0,0],"radius":12,"merge":true},
+  {"type":"feature","kind":"fillet","edgeFilter":"cylinderRoot","radius":6}
+]}
+```
+
+- `edgeFilter:"cylinderRoot"` 选取目标实体上符合几何条件的外圆柱与板面间凹直边，板面须平行于轴线，且从轴线向外偏置。使用 `bodyIndex` 限定一个实体。只处理部分边时，先用 `inspect what=edges` 查找 `cylinderRoot:true`，再单独传入 `edgeTopoIds`。每组使用同一半径。与其他类型的圆角分步创建。
+- 选择结果仅指可能的接触边。端部可随板面边界转折，接触带必须连续。跨孔、越界、相交及失去支撑的圆角在检查失败时不提交。不要沿用分裂前的旧标识。
+
 以下 `build_part` 参数创建[圆角外壳](testdata/r2/rounded-enclosure.osd)。`vertical` 沿世界 Y 轴，`top` 取正 Y 顶部。两者与 `plane:"top"` 搭配使用。
 
 ```json

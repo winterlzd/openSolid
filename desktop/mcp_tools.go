@@ -1269,6 +1269,8 @@ func compactEdgesPage(tess []*cad.Tessellation, bodyIdx int, featureID string, s
 			}
 			if reason := problems[eg.ID]; reason != "" {
 				item["problem"] = reason
+			} else if eg.CylinderRoot {
+				item["cylinderRoot"] = true
 			}
 			if eg.Radius > 0 {
 				item["radius"] = round4(eg.Radius)

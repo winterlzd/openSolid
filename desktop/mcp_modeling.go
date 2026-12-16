@@ -2673,6 +2673,9 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		}
 
 	case cad.FeatFillet, cad.FeatChamfer:
+		if strings.EqualFold(strings.TrimSpace(args.EdgeFilter), "cylinderRoot") && (kind != cad.FeatFillet || (in.FilletType != "" && in.FilletType != "constant") || len(args.EdgeTopoIDs) > 0) {
+			return "", fmt.Errorf("edgeFilter=cylinderRoot selects a group of constant-radius fillets. Use edgeTopoIds alone for a subset.")
+		}
 		// port-part-adv: Full-round fillet selects 3 faces instead of edges
 		if kind == cad.FeatFillet && in.FilletType == "full_round" {
 			faces, err := resolveFacesLocked(t.partBuild, args.FaceTopoIDs, args.FaceFilter, bodyIdx)
@@ -3097,6 +3100,8 @@ func edgeMatchesFilter(eg cad.EdgeGroup, filter string, bMin, bMax cad.Vec3, tol
 		return eg.Convex
 	case "concave":
 		return !eg.Convex
+	case "cylinderroot":
+		return eg.CylinderRoot
 	case "top":
 		return allNear(func(v cad.Vec3) float64 { return v.Y }, bMax.Y)
 	case "bottom":

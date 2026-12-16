@@ -14,6 +14,8 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <gp_Circ.hxx>
+#include <gp_Cylinder.hxx>
+#include <gp_Vec.hxx>
 #include <gp_Pln.hxx>
 
 #include <algorithm>
@@ -44,7 +46,7 @@ struct Pick {
             || (b.Distance(point(4)) <= tolerance && a.Distance(point(7)) <= tolerance);
     }
     bool matches(const BRepAdaptor_Curve &curve) const {
-        if (v[0] == 0) return curve.GetType() == GeomAbs_Line && endpoints(curve);
+        if (v[0] == 0 || v[0] == 3) return curve.GetType() == GeomAbs_Line && endpoints(curve);
         if (curve.GetType() != GeomAbs_Circle) return false;
         const auto circle = curve.Circle();
         if (std::abs(circle.Radius()-v[3]) > tolerance ||
@@ -65,10 +67,10 @@ struct Pick {
             if (surface.GetType() != GeomAbs_Plane) continue;
             const auto normal = planeNormal(surface.Plane(), face);
             if (!normal.IsEqual(axis(19), 1.e-7)) continue;
-            require(result.IsNull(), "倒角基准面不唯一");
+            require(result.IsNull(), v[0]==3 ? "柱根圆角支撑面不唯一" : "倒角基准面不唯一");
             result = face;
         }
-        require(!result.IsNull(), "无法唯一匹配倒角的第一侧平面");
+        require(!result.IsNull(), v[0]==3 ? "无法匹配柱根圆角平面" : "无法唯一匹配倒角的第一侧平面");
         return result;
     }
 };
@@ -129,10 +131,13 @@ TopoDS_Shape detail(const TopoDS_Shape &base, int kind, const std::vector<double
     TopExp::MapShapesAndUniqueAncestors(base, TopAbs_EDGE, TopAbs_FACE, all);
     TopTools_IndexedMapOfShape requested;
     std::vector<Selection> selected;
+    const bool roots = p.front() == 3;
     for (size_t offset=0; offset<p.size(); offset+=stride) {
         Pick pick{offset/stride, p.data()+offset};
         const double *v = pick.v;
-        pick.require((v[0] == 0 || v[0] == 1 || v[0] == 2)
+        pick.require((v[0] == 3) == roots && (!roots || (kind == filletEdges && v[1] == v[2])),
+                     "柱根圆角需单独选择一组等半径直边");
+        pick.require((v[0] == 0 || v[0] == 1 || v[0] == 2 || v[0] == 3)
                      && v[1] > 0 && v[2] > 0 && (v[0] == 0 || v[3] > 0), "边线类型或尺寸无效");
         std::vector<int> matches;
         double radians = 0;
@@ -155,6 +160,30 @@ TopoDS_Shape detail(const TopoDS_Shape &base, int kind, const std::vector<double
             requested.Add(all.FindKey(i));
             selected.push_back({i, pick});
         }
+    }
+    if (roots) {
+        // Resolve every pick on the same input. Each addition must touch
+        // only its original contact bands, including after earlier rolls.
+        TopoDS_Shape result = base;
+        for (const auto &sel : selected) {
+            const auto &pick = sel.pick;
+            const auto &faces = all.FindFromIndex(sel.edge);
+            const auto flat = pick.support(faces);
+            TopoDS_Face wall;
+            for (const auto &s : faces) {
+                const auto &f = TopoDS::Face(s);
+                const BRepAdaptor_Surface surface(f);
+                if (surface.GetType() != GeomAbs_Cylinder) continue;
+                const auto cylinder = surface.Cylinder();
+                if (std::abs(cylinder.Radius()-pick.v[3]) <= tolerance
+                    && cylinder.Axis().Direction().IsParallel(pick.axis(13),1.e-8)
+                    && gp_Vec(pick.point(10),cylinder.Location()).Crossed(gp_Vec(pick.axis(13))).Magnitude() <= tolerance)
+                    wall = f;
+            }
+            pick.require(!wall.IsNull(), "无法匹配精确圆柱支撑");
+            result = rootFillet(result, TopoDS::Edge(all.FindKey(sel.edge)), flat, wall, pick.v[1]);
+        }
+        return result;
     }
     if (kind == filletEdges) {
         BRepFilletAPI_MakeFillet maker(base);

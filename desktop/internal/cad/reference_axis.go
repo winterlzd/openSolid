@@ -81,7 +81,7 @@ func validateEdgeSource(tess *Tessellation, edge EdgeGroup) error {
 		return fmt.Errorf("边线 %s 的分支无法唯一追踪，请重新选择其他参考", edge.ID)
 	}
 	for _, face := range tess.FaceGroups {
-		if (face.ID == edge.FaceIDs[0] || face.ID == edge.FaceIDs[1]) && face.Disconnected {
+		if (face.ID == edge.FaceIDs[0] || face.ID == edge.FaceIDs[1]) && face.Disconnected && (edge.branchWall == "" || edge.branchWall != face.ID) {
 			return fmt.Errorf("边线 %s 的相邻面已分裂", edge.ID)
 		}
 	}

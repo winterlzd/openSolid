@@ -1,0 +1,11 @@
+{
+  "title": "圆柱与板面过渡",
+  "newPart": true,
+  "strict": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"primitive","kind":"box","min":[0,-17,-5],"max":[31,0,5]},
+    {"type":"primitive","kind":"cylinder","from":[0,-17,0],"to":[0,0,0],"radius":12,"merge":true},
+    {"type":"feature","kind":"fillet","edgeFilter":"cylinderRoot","radius":6}
+  ]
+}
