@@ -1899,6 +1899,7 @@ export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer"
 
 /** FeaturePreview is the non-mutating live preview mesh for PropertyManager. */
 export interface FeaturePreview {
+  normalWall?: NormalWallReport;
   blendBoundaries?: Vec3[][];
   blendSources?: BodyView[];
   pipe?: PipeInfo;
@@ -2524,6 +2525,18 @@ export interface ModelSelection {
   faceTopoId?: TopoID;
   otherFaceTopoId?: TopoID;
   closed: boolean;
+}
+
+/**
+ * NormalWallReport describes the tool, before a possible Boolean merge.
+ * MinSampleScale is a diagnostic at the quadrature sites, not a bound.
+ */
+export interface NormalWallReport {
+  start: number;
+  end: number;
+  sourceArea: number;
+  integralVolume: number;
+  minSampleScale: number;
 }
 
 /**

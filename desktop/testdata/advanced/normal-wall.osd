@@ -1,0 +1,157 @@
+{
+  "requireExact": true,
+  "version": 27,
+  "title": "normal-wall",
+  "units": "mm",
+  "sketches": null,
+  "features": [
+    {
+      "net": {
+        "degreeU": 2,
+        "degreeV": 2,
+        "points": [
+          [
+            [
+              -10,
+              -8,
+              10
+            ],
+            [
+              0,
+              -8,
+              10
+            ],
+            [
+              10,
+              -8,
+              10
+            ]
+          ],
+          [
+            [
+              -10,
+              0,
+              10
+            ],
+            [
+              0,
+              0,
+              19
+            ],
+            [
+              10,
+              0,
+              10
+            ]
+          ],
+          [
+            [
+              -10,
+              8,
+              10
+            ],
+            [
+              0,
+              8,
+              10
+            ],
+            [
+              10,
+              8,
+              10
+            ]
+          ]
+        ]
+      },
+      "id": "f2",
+      "name": "NURBS 曲面1",
+      "kind": "surfaceNurbs",
+      "sketchId": "",
+      "op": "surface",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    },
+    {
+      "id": "f3",
+      "name": "加厚1",
+      "kind": "thicken",
+      "sketchId": "",
+      "op": "boss",
+      "depth": 0,
+      "reverse": false,
+      "midplane": true,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "f2",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "thickness": 1,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    }
+  ],
+  "nextId": 3,
+  "created": "2026-12-16T07:28:40.030050722Z"
+}

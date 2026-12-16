@@ -132,3 +132,23 @@ test("surface-to-surface blend picks opposite traversals and excludes later or c
   expect(surfaceDraft(mixed,"surface:blend",["sketch:a","sketch:b"]).surfaceIds).toBeUndefined();
   expect(surfaceDraft(mixed,"surface:blend",["surface:y"]).surfaceIds).toEqual(["y","x"]);
 });
+
+test("strict mode enables a direct NURBS wall and excludes trimmed or approximate sheets", () => {
+  const raw = {...snap,surfaces:[{featureId:"x"},{featureId:"y"},{featureId:"z",surface:{approxInput:true}}],
+    featureDetails:[{id:"x",params:{kind:"surfaceNurbs"}},{id:"y",params:{kind:"surfaceTrim",sourceFeature:"x"}},
+      {id:"z",params:{kind:"surfaceNurbs"}}]} as Snapshot;
+  expect(surfaceUnavailable(raw,"surface:thicken")).toContain("仅允许精确重建");
+  expect(canThicken(raw,"x")).toBeFalse();
+  const strict = {...raw,kernel:{required:true}} as Snapshot;
+  expect(surfaceUnavailable(strict,"surface:thicken")).toBe("");
+  expect(canThicken(strict,"x")).toBeTrue();
+  expect(canThicken(strict,"y")).toBeFalse();
+  expect(canThicken(strict,"z")).toBeFalse();
+  const patch = surfaceDraft(strict,"surface:thicken",["surface:x"]);
+  expect(patch.sourceFeature).toBe("x");
+  const d = {...defaultDraft("thicken",null,strict),...patch,midplane:true,reverse:true};
+  const input = surfaceInput(d,d as FeatureInput);
+  expect(input.midplane).toBeTrue();
+  expect(input.reverse).toBeFalse();
+  expect(input.sourceFeature).toBe("x");
+});

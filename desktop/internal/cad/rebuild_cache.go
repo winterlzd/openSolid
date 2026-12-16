@@ -21,16 +21,17 @@ const maxRebuildCacheBytes = 32 << 20
 // Keep private copies. Preview, undo, another document and a failed MCP
 // transaction must not be able to mutate an earlier checkpoint.
 type featureCheckpoint struct {
-	pipe     PipeInfo
-	surface  SurfaceBody
-	picks    []detailPick // immutable selectors resolved at the input of this feature
-	walls    []FaceRef
-	hash     [32]byte
-	effect   *Mesh
-	bodies   []*Mesh
-	op       string
-	bytes    int64
-	weldment *WeldmentBuildState // port-weldments
+	pipe       PipeInfo
+	surface    SurfaceBody
+	normalWall *NormalWallReport
+	picks      []detailPick // immutable selectors resolved at the input of this feature
+	walls      []FaceRef
+	hash       [32]byte
+	effect     *Mesh
+	bodies     []*Mesh
+	op         string
+	bytes      int64
+	weldment   *WeldmentBuildState // port-weldments
 }
 
 type rebuildCache struct {
@@ -88,7 +89,7 @@ func (d *Document) featureDigest(f *Feature) ([32]byte, error) {
 		Planes         []*RefPlane
 		Axes           []*RefAxis
 		Curves3D       []*Curve3D // port-part-adv
-	}{Feature: feature, SolidKnitExact: f.KnitSolid() && d.RequireExact, Planes: d.RefPlanes, Axes: d.RefAxes, Curves3D: d.Curves3D}
+	}{Feature: feature, SolidKnitExact: (f.KnitSolid() || d.ExactNormalWall(f)) && d.RequireExact, Planes: d.RefPlanes, Axes: d.RefAxes, Curves3D: d.Curves3D}
 	for _, id := range f.sketchIDs() {
 		if id == "" {
 			continue
@@ -124,17 +125,22 @@ func (cache *rebuildCache) remember(hash [32]byte, f *Feature, res *BuildResult)
 	if s := res.Surface(f.ID); s != nil {
 		surface = *s
 	}
+	var wall *NormalWallReport
+	if f.Kind == FeatThicken {
+		wall = res.Surface(f.SourceFeature).NormalWall
+	}
 	cache.entries = append(cache.entries, &featureCheckpoint{
-		pipe:     res.pipes[f.ID],
-		surface:  surface,
-		walls:    res.wallPicks[f.ID],
-		picks:    res.detailPicks[f.ID],
-		hash:     hash,
-		bodies:   copyBodies(res.Bodies),
-		effect:   res.Effects[f.ID].Clone(),
-		op:       res.Ops[f.ID],
-		bytes:    size,
-		weldment: cloneWeldmentState(res.Weldment), // port-weldments
+		normalWall: wall,
+		pipe:       res.pipes[f.ID],
+		surface:    surface,
+		walls:      res.wallPicks[f.ID],
+		picks:      res.detailPicks[f.ID],
+		hash:       hash,
+		bodies:     copyBodies(res.Bodies),
+		effect:     res.Effects[f.ID].Clone(),
+		op:         res.Ops[f.ID],
+		bytes:      size,
+		weldment:   cloneWeldmentState(res.Weldment), // port-weldments
 	})
 }
 
@@ -159,7 +165,8 @@ func (cache *rebuildCache) restore(previous *rebuildCache, hash [32]byte, f *Fea
 	} else if f.KnitSolid() {
 		res.consumeKnitSources(f)
 	} else if f.Kind == FeatThicken {
-		res.Surface(f.SourceFeature).ConsumedBy = f.ID
+		src := res.Surface(f.SourceFeature)
+		src.ConsumedBy, src.NormalWall = f.ID, entry.normalWall
 	}
 	if len(entry.picks) != 0 {
 		res.detailPicks[f.ID] = entry.picks

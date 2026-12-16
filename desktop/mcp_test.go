@@ -7858,3 +7858,110 @@ func TestMCPSolidWorksLegacyShell(t *testing.T) {
 	}
 	actual(840)
 }
+
+func TestMCPNormalWallTrialAndProbes(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	schema := c.mustTool("inspect", obj{"what": "schema", "kind": "thicken"})
+	encoded, _ := json.Marshal(schema)
+	if !bytes.Contains(encoded, []byte("normalWall")) || !bytes.Contains(encoded, []byte("sourceFeature")) {
+		t.Fatal(schema)
+	}
+	data, err := os.ReadFile("testdata/advanced/normal-wall.json")
+	var recipe obj
+	if err != nil || json.Unmarshal(data, &recipe) != nil {
+		t.Fatal(err)
+	}
+	ops := recipe["ops"].([]any)
+	probe := obj{"what": "surfaces", "id": "$op2", "params": obj{"uv": []float64{.5, .5}}}
+	trial := obj{"dryRun": true, "ops": ops, "inspect": probe}
+	if _, bad, _ := c.callTool("build_part", trial); !bad {
+		t.Fatal("NURBS wall accepted outside strict mode")
+	}
+	if !exchange.Available() {
+		trial["requireExact"] = true
+		if _, bad, _ := c.callTool("build_part", trial); !bad || len(s.State().Features) != 0 {
+			t.Fatal("missing OCCT consumed input")
+		}
+		return
+	}
+	check := func(report obj) {
+		t.Helper()
+		b, _ := json.Marshal(report)
+		if len(b) > 1100 || bytes.Contains(b, []byte(`"vertices"`)) || bytes.Contains(b, []byte(`"normals"`)) || bytes.Contains(b, []byte(`"triangles"`)) || bytes.Contains(b, []byte(`"indices"`)) {
+			t.Fatalf("unexpected wall response %.300s", b)
+		}
+		if report["stage"] != "beforeBoolean" || num(report, "count") != 0 || len(report["surfaces"].([]any)) > 0 {
+			t.Fatal(report)
+		}
+		wall := report["normalWall"].(obj)
+		if num(wall, "start") != -.5 || num(wall, "end") != .5 || math.Abs(num(wall, "integralVolume")-334.3079622709189) > 1e-8 || num(wall, "minSampleScale") < .9 {
+			t.Fatal(wall)
+		}
+		z := num(report["evaluation"].(obj)["point"].(obj), "z")
+		pts := report["wallPoints"].(obj)
+		if math.Abs(z-12.25) > 1e-9 || math.Abs(num(pts["start"].(obj), "z")-11.75) > 1e-9 || math.Abs(num(pts["end"].(obj), "z")-12.75) > 1e-9 {
+			t.Fatal(report)
+		}
+	}
+	trial["requireExact"] = true
+	r := c.mustTool("build_part", trial)
+	check(r["inspection"].(obj))
+	if len(s.State().Features) != 0 {
+		t.Fatal("dryRun mutated history")
+	}
+	guard := r["commitGuard"].(obj)
+	res := c.mustTool("build_part", obj{"ops": ops, "requireExact": true, "docId": guard["docId"], "ifRevision": guard["ifRevision"]})
+	ids := res["createdIds"].([]any)
+	probe["id"] = ids[1]
+	check(c.mustTool("inspect", probe))
+	feature := c.mustTool("inspect", obj{"what": "features", "featureId": ids[1]})["features"].([]any)[0].(obj)
+	if num(feature["normalWall"].(obj), "sourceArea") < 334 || feature["sourceFeature"] != ids[0] || feature["midplane"] != true {
+		t.Fatal(feature)
+	}
+	source := c.mustTool("inspect", obj{"what": "surfaces", "id": ids[0]})["surfaces"].([]any)[0].(obj)
+	if source["consumedBy"] != ids[1] || source["normalWall"] == nil {
+		t.Fatal(source)
+	}
+	bad := obj{"action": "update", "featureId": ids[1], "params": obj{"thickness": 30}}
+	before := s.State()
+	if _, failed, _ := c.callTool("manage_feature", bad); !failed {
+		t.Fatal("committed a fold")
+	}
+	if _, failed, _ := c.callTool("inspect", obj{"what": "surfaces", "id": ids[1], "params": obj{"pole": []int{0, 0}}}); !failed {
+		t.Fatal("wrong wall probe")
+	}
+	if s.State().Revision != before.Revision {
+		t.Fatal("bad change mutated revision")
+	}
+	check(c.mustTool("inspect", probe))
+}
+
+func TestMCPMergedNormalWallBeforeAndAfterBoolean(t *testing.T) {
+	if !exchange.Available() {
+		t.Skip("OCCT worker not installed")
+	}
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	// A plate with a post reaching halfway into it leaves an interior
+	// wire on the lower offset face. Do not count the hole as skin area.
+	res := c.mustTool("build_part", obj{"requireExact": true, "ops": []obj{
+		{"type": "primitive", "kind": "box", "min": []float64{-2, -2, 0}, "max": []float64{2, 2, 10}},
+		{"type": "feature", "kind": "surfaceNurbs", "net": obj{"degreeU": 1, "degreeV": 1, "points": [][][]float64{
+			{{-4, -4, 10}, {4, -4, 10}}, {{-4, 4, 10}, {4, 4, 10}},
+		}}},
+		{"type": "feature", "kind": "thicken", "sourceFeature": "$op2", "midplane": true, "thickness": 1, "merge": true},
+	}})
+	id := res["createdIds"].([]any)[2]
+	probe := c.mustTool("inspect", obj{"what": "surfaces", "id": id, "params": obj{"uv": []float64{.5, .5}}})
+	tool := probe["normalWall"].(obj)
+	if probe["stage"] != "beforeBoolean" || math.Abs(num(tool, "integralVolume")-64) > 1e-8 || math.Abs(num(tool, "sourceArea")-64) > 1e-8 {
+		t.Fatal(probe)
+	}
+	m := c.mustTool("inspect", obj{"what": "exact"})["model"].(obj)
+	if num(m, "solids") != 1 || math.Abs(num(m, "volume")-216) > 1e-6 || math.Abs(num(m, "area")-312) > 1e-6 {
+		t.Fatal(m)
+	}
+}

@@ -16,6 +16,7 @@ const (
 	exactSplineBody    int32 = 16
 	exactMultiShell    int32 = 21
 	exactStationFillet int32 = 23
+	exactNormalWall    int32 = 25
 )
 
 // ExactPlan is independent of tessellation. Kinds 0–5 use the Geometry ABI,
@@ -86,6 +87,10 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 		case FeatLoft:
 			step, err = d.exactLoft(f)
 		case FeatThicken:
+			if d.ExactNormalWall(f) {
+				step, err = d.exactNormalWall(f, build)
+				break
+			}
 			var sweep *Feature
 			var profile *Sketch
 			sweep, profile, err = d.thickenProfile(f, build)

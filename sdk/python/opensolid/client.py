@@ -117,7 +117,7 @@ class OpenSolidClient:
         *,
         protocol_version: str = DEFAULT_PROTOCOL_VERSION,
         client_name: str = "opensolid-python-sdk",
-        client_version: str = "0.2.0",
+        client_version: str = "0.3.0",
         timeout: float = 30.0,
         auto_initialize: bool = True,
         track_revision: bool = True,
@@ -1073,6 +1073,7 @@ class OpenSolidClient:
         continuity: str | None = None,
         blend_ends: Sequence[Mapping[str, Any]] | None = None,
         surface_ids: Sequence[str] | None = None,
+        source_feature: str | None = None,
         require_exact: bool | None = None,
         **extra: Any,
     ) -> MutationSummary:
@@ -1085,6 +1086,7 @@ class OpenSolidClient:
             "continuity": continuity,
             "blendEnds": [dict(e) for e in blend_ends] if blend_ends is not None else None,
             "surfaceIds": list(surface_ids) if surface_ids is not None else None,
+            "sourceFeature": source_feature,
             "requireExact": require_exact,
         }))
         args = _drop_none(

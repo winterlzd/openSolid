@@ -71,6 +71,9 @@ func (b *BuildResult) ActivateNative(d *Document, previous *BuildResult, evaluat
 	b.checkpoint = nil
 	if !d.RequireExact {
 		for _, f := range d.Features {
+			if d.ExactNormalWall(f) && !f.Suppressed && !b.RolledBack[f.ID] {
+				return &KernelError{f.ID, "有活动的 NURBS 法向加厚时不能退出严格 B-Rep"}
+			}
 			if f.KnitSolid() && !f.Suppressed && !b.RolledBack[f.ID] {
 				return &KernelError{f.ID, "有活动的缝合实体时不能退出严格 B-Rep"}
 			}

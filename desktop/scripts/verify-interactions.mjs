@@ -1211,6 +1211,42 @@ async function ringBridgeDefinition() {
   }
 }
 
+async function normalWallControls() {
+  await reset();
+  const page = await open();
+  try {
+    await page.evaluate(() => {
+      const call = window.mygo.callWith;
+      window.mygo.callWith = (method,args) => method === "Solid.PickDocumentPath"
+        ? Promise.resolve("testdata/advanced/normal-wall.osd") : call(method,args);
+      window.trigger("command","open");
+    });
+    const doc = await waitForDocument(page,d=>d.features.length===2);
+    assert.equal(doc.kernel.metrics.faces,6);
+    assert.ok(Math.abs(doc.kernel.metrics.volume-334.307962271)<1e-5);
+    await page.locator('.node[data-kind="feature"]').nth(1).dblclick();
+    const result = page.locator("#sf-result");
+    await result.filter({hasText:"合并前体积"}).waitFor();
+    assert.equal(await page.inputValue("#sf-side"),"midplane");
+    assert.equal(await page.inputValue("#sf-thickness"),"1");
+    await page.fill("#sf-thickness","30");
+    await result.filter({hasText:/折叠|曲率/}).waitFor();
+    await page.fill("#sf-thickness","1");
+    await result.filter({hasText:"334.308"}).waitFor();
+    await page.selectOption("#sf-side","normal");
+    await result.filter({hasText:"346.0862"}).waitFor();
+    await page.click("#pm-ok");
+    const edited = await waitForDocument(page,d=>d.kernel?.metrics?.volume>346);
+    assert.ok(Math.abs(edited.kernel.metrics.volume-346.086243026)<1e-5);
+    await page.evaluate(()=>window.trigger("command","undo"));
+    const old = await waitForDocument(page,d=>d.featureDetails?.[1]?.params.midplane);
+    assert.ok(Math.abs(old.kernel.metrics.volume-doc.kernel.metrics.volume)<1e-7);
+    console.log("PASS edit a NURBS normal wall, reject a local fold, change side and undo");
+  } finally {
+    await page.close();
+  }
+}
+
 async function shiftedRingControls() {
   await reset();
   const page = await open();
@@ -1325,6 +1361,7 @@ try {
     await bridgeDefinition();
     await ringBridgeDefinition();
     await shiftedRingControls();
+    await normalWallControls();
   }
   assert.deepEqual(errors, []);
 } finally {

@@ -127,6 +127,22 @@ with OpenSolidClient(sys.argv[1]) as client:
     p = probe["evaluation"]["point"]
     assert abs(math.hypot(p["x"], p["y"]) - 10) < 1e-9 and abs(p["z"] - 7) < 1e-9, p
 
+    if os.environ.get("OPEN_SOLID_OCCT_WORKER"):
+        client.workspace("new", doc_kind="part")
+        base = client.create_feature("surfaceNurbs", net={
+            "degreeU": 2, "degreeV": 1,
+            "points": [[[8, 0, z], [8, 8, z, math.sqrt(.5)], [0, 8, z]] for z in (0, 12)],
+        })
+        assert base.created_id
+        wall = client.create_feature("thicken", source_feature=base.created_id, thickness=1,
+                                     midplane=True, require_exact=True)
+        diagnostic = client.inspect("surfaces", id=wall.created_id, uv=(.5, .25))
+        assert abs(diagnostic["normalWall"]["integralVolume"] - 48*math.pi) < 1e-7
+        assert diagnostic["stage"] == "beforeBoolean" and diagnostic["count"] == 0
+        for key, radius in (("start", 7.5), ("end", 8.5)):
+            point = diagnostic["wallPoints"][key]
+            assert abs(point["z"] - 3) < 1e-9 and abs(math.hypot(point["x"], point["y"]) - radius) < 1e-9
+
     if os.environ.get("OPEN_SOLID_E2E_SLDPRT") == "1":
         path = Path("../../desktop/node_modules/sldprt/samples/sw2022/C04_cube_hole_5mm.SLDPRT").resolve()
         source = client.workspace("open", path=path, sketch_mode="auto")

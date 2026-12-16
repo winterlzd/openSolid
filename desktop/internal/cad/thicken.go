@@ -25,6 +25,9 @@ func (f *Feature) validateThicken() error {
 }
 
 func (d *Document) thickenMesh(f *Feature, b *BuildResult) (*Mesh, error) {
+	if d.ExactNormalWall(f) {
+		return d.normalWallMesh(f, b)
+	}
 	sweep, profile, err := d.thickenProfile(f, b)
 	if err != nil {
 		return nil, err

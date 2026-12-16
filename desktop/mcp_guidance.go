@@ -649,7 +649,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "inspect", Kind: "surfaces", Summary: "Read sheet summaries, probe one patch, or inspect a blend source boundary.",
 		Required: []string{"what=surfaces"},
 		Optional: map[string]any{"id": "featureId, optional with one active sheet", "params.uv": "[u,v] within [0,1] on the chosen patch", "params.patch": "0-based, U fastest, default 0", "params.pole": "[u,v] 0-based NURBS control point indices instead of uv", "params.throughPoint": "[u,v] 0-based interpolation point indices instead of uv", "params.boundary": "{side:u0|u1|v0|v1,t:0..1,reverse?:bool,seam?:[0,1)} instead of uv. Closed sections only for nonzero seam. sourceT is the original parameter. Circular sources advance by the corresponding angle from the selected start. Returns point, traversal tangent, surface normal, outward co-normal and transverse normalCurvature (1/mm). See blendSides."},
-		Notes:    "Use a natural solid loft id for its generating skin before capping and booleans. Use id for sampled bridge seams (gap mm, normal angle deg, transverse curvature jump 1/mm), even after sewing. Areas and boundary lengths are display estimates. Evaluation uses exact basis derivatives du,dv, normal du cross dv, signed mean curvature in 1/mm and Gaussian in 1/mm². At an internal knot use the right derivative. internalSeams checks internal meridians on all-circle bridges. Use what=exact to verify OCCT area.",
+		Notes:    "Use a natural solid loft id for its generating skin before capping and booleans. Use id for sampled bridge seams (gap mm, normal angle deg, transverse curvature jump 1/mm), even after sewing. Areas and boundary lengths are display estimates. Evaluation uses exact basis derivatives du,dv, normal du cross dv, signed mean curvature in 1/mm and Gaussian in 1/mm². At an internal knot use the right derivative. internalSeams checks internal meridians on all-circle bridges. For a NURBS thicken id, uv returns the source evaluation and both wallPoints, stage=beforeBoolean. Use what=exact to verify OCCT area.",
 		Example:  `{"what":"surfaces","params":{"uv":[0.5,0.5]}}`,
 	},
 	"surfaceLoft": {
@@ -678,6 +678,13 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Optional: map[string]any{"continuity": "G0, G1 or G2 (default) on both parallel profiles instead of blendEnds", "params.blendEnds": "two {continuity:G0|G1|G2, gain?:0.1..4, side?:u0|u1|v0|v1, reverse?:bool, seam?:[0,1)}. No gain for G0."},
 		Notes:    "Use side and optional reverse only with surfaceIds. u0 traverses V. Loft or extrude accepts v0 (first) or v1 (last). Pair two closed ends or two open edges. seam sets the start on a closed section before reversal (equal span widths). Complete circles use matched angular increments. Check inspect surfaces params.boundary first. G1 matches the tangent plane, G2 also matches curvature. Profiles use straight normal extensions. Sources remain active until sewn. inspect what=surfaces id=bridgeId reports sampled seam errors.",
 		Example:  `{"kind":"surfaceBlend","continuity":"G2","profiles":[{"plane":"front","profile":{"kind":"circle","radius":10}},{"plane":"front","offset":25,"profile":{"kind":"circle","radius":5}}]}`,
+	},
+	"thicken": {
+		Tool: "create_feature", Kind: "thicken", Summary: "Create a constant thickness solid from a sheet.",
+		Required: []string{"kind", "params.sourceFeature", "thickness (mm)"},
+		Optional: map[string]any{"reverse": "second side", "midplane": "split total thickness equally, excludes reverse", "merge": "fuse with existing bodies", "params.requireExact": "true for NURBS normal walls"},
+		Notes:    "Use the source ID, e.g. f2. Untrimmed C2 surfaceNurbs: use strict B-Rep, up to 64 knot cells. Positive offset follows dU cross dV. Reject possible folds and volume disagreement. inspect surfaces id=wall params.uv returns both wallPoints and normalWall (integrated volume before merge, minSampleScale is sampled). Analytic extrusions and coaxial ruled lofts keep their section convention.",
+		Example:  `{"kind":"thicken","thickness":1,"midplane":true,"params":{"sourceFeature":"f2","requireExact":true}}`,
 	},
 	"surfaceKnit": {
 		Tool: "create_feature", Kind: "surfaceKnit", Summary: "Sew 2..16 active sheets with matching boundaries. Default is one open sheet; op=boss explicitly requests one closed solid.",

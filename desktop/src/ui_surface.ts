@@ -1,7 +1,7 @@
 import { blendDraft, blendSources, renderBlendFields } from "./ui_blend";
 import { renderNetEditor, starterNet, starterGrid } from "./ui_nurbs";
 import { sidePlane, standardPlanes } from "./standard_planes";
-import type { BodyView, FeatureInput, Snapshot } from "./mygo";
+import type { BodyView, FeatureInput, NormalWallReport, Snapshot } from "./mygo";
 import { escapeHTML, fromUserUnit, planeName, unitLabel, type FeatureDraft, type FeaturePanelHandlers, type UnitSystem } from "./ui";
 
 const tools: Record<string, string> = {
@@ -29,6 +29,7 @@ export function canThicken(snap: Snapshot, id?: string): boolean {
   const history = snap.featureDetails ?? [];
   for (let i=0; i<=history.length; ++i) {
     const f = history.find(item => item.id === id)?.params;
+    if (f?.kind === "surfaceNurbs") return i === 0 && !!snap.kernel?.required;
     if (!f || f.kind !== "surfaceTrim") return f?.kind === "surfaceExtrude" ||
       (f?.kind === "surfaceLoft" && f.loftContinuity !== "natural");
     id = f.sourceFeature;
@@ -39,7 +40,12 @@ export function canThicken(snap: Snapshot, id?: string): boolean {
 export function surfaceUnavailable(snap: Snapshot, cmd: string): string {
   if (snap.docType !== "part" || snap.sketch) return "请切换到零件并退出草图";
   if (cmd === "surface:nurbs" || cmd === "surface:network") return "";
-  if (cmd === "surface:thicken") return snap.surfaces?.some(s=>canThicken(snap,s.featureId)) ? "" : "请先创建可加厚的拉伸曲面或同轴圆截面放样曲面";
+  if (cmd === "surface:thicken") {
+    if (snap.surfaces?.some(s=>canThicken(snap,s.featureId))) return "";
+    if (!snap.kernel?.required && snap.surfaces?.some(s=>snap.featureDetails?.some(f=>
+      f.id===s.featureId && f.params.kind==="surfaceNurbs"))) return "NURBS 加厚请先在“编辑”菜单开启“仅允许精确重建”";
+    return "请选择解析拉伸曲面、同轴圆截面直纹放样或未剪裁的 NURBS 曲面";
+  }
   if (cmd === "surface:trim") return snap.surfaces?.length ? "" : "请先创建或导入曲面";
   if (cmd === "surface:knit") return (snap.surfaces?.length ?? 0) >= 2 ? "" : "缝合需要至少两个有公共边的曲面";
   if (cmd === "surface:fill" && !snap.sketches.length) return "填充需要一个闭合的平面草图";
@@ -77,7 +83,10 @@ export function surfaceDraft(snap: Snapshot, cmd: string, selected: string[]): P
   if (kind === "surfaceBlend") return {...base, ...blendDraft(snap,selected,ids)};
   if (kind === "thicken") {
     const selectedId = sheet?.featureId;
-    if (selectedId && !canThicken(snap,selectedId)) throw new Error("所选曲面没有可加厚的解析截面");
+    if (selectedId && !canThicken(snap,selectedId)) {
+      const nurbs = snap.featureDetails?.find(f=>f.id===selectedId)?.params.kind === "surfaceNurbs";
+      throw new Error(nurbs && !snap.kernel?.required ? "NURBS 加厚请先在“编辑”菜单开启“仅允许精确重建”" : "当前曲面不支持加厚");
+    }
     return {...base, sourceFeature:selectedId ?? snap.surfaces?.find(s=>canThicken(snap,s.featureId))?.featureId, thickness:2};
   }
   if (kind === "surfaceTrim") return {...base, sourceFeature:(sheet ?? snap.surfaces?.at(-1))?.featureId, trimPlane:plane ?? sidePlane(), trimOffset:0};
@@ -261,13 +270,14 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
     const source = `<div class="pm-row"><label for="sf-source">曲面</label>
         <select id="sf-source">${[...sources].map(([k,v])=>option(k,v,d.sourceFeature)).join("")}</select></div>`;
     if (d.kind === "thicken") {
+      const normalWall = snap.featureDetails?.find(f=>f.id===d.sourceFeature)?.params.kind === "surfaceNurbs";
       const side = d.midplane ? "midplane" : d.reverse ? "reverse" : "normal";
       area.innerHTML = group("要加厚的曲面",source)
         + group("厚度",`<div class="pm-row"><label for="sf-side">方向</label><select id="sf-side">
-          ${option("normal","第一侧",side)}${option("midplane","两侧对称",side)}${option("reverse","第二侧",side)}
+          ${option("normal",normalWall?"沿法向":"第一侧",side)}${option("midplane","两侧对称",side)}${option("reverse",normalWall?"逆法向":"第二侧",side)}
         </select></div>${field("thickness",d.midplane?"总厚度":"厚度",d.thickness)}
         <label class="pm-check"><input id="sf-merge" type="checkbox" ${d.merge?"checked":""}/>合并结果</label>
-        <p class="pm-note">第一侧沿闭环外侧或开放链右侧。支持直线与相切圆弧拉伸、同轴圆截面直纹放样。加厚后将消耗源曲面。</p>`);
+        <p class="pm-note">${normalWall?"正向取 U 切向 × V 切向。仅支持未剪裁的 C2 控制网。局部曲率过大时请减小厚度或反向。":"第一侧沿闭环外侧或开放链右侧。支持直线与相切圆弧拉伸、同轴圆截面直纹放样。"}加厚后将消耗源曲面。</p>`);
 
     } else area.innerHTML = group("剪裁工具",source + `<div class="pm-row"><label for="sf-plane">基准面</label><select id="sf-plane">
         ${standardPlanes().map(k=>option(k,planeName(k),pl)).join("")}
@@ -319,7 +329,7 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
   refreshSurfacePreview(undefined,units,d.previewVisible===false?"实时预览已关闭":"正在计算…");
 }
 
-export function refreshSurfacePreview(body: BodyView | undefined, units: UnitSystem, empty = "无有效曲面") {
+export function refreshSurfacePreview(body: BodyView | undefined, units: UnitSystem, empty = "无有效曲面", wall?: NormalWallReport) {
   const el = document.getElementById("sf-result");
   if (!el) return;
   const b = body?.surface;
@@ -327,6 +337,13 @@ export function refreshSurfacePreview(body: BodyView | undefined, units: UnitSys
   const unit = fromUserUnit(1,units);
   const u = unitLabel(units);
   const fmt = (x:number) => Number(x.toPrecision(7)).toString();
+  if (wall) {
+    el.innerHTML = `<span>法向范围</span><b>${fmt(wall.start/unit)} 至 ${fmt(wall.end/unit)} ${u}</b>
+      <span>源曲面面积</span><b>${fmt(wall.sourceArea/(unit*unit))} ${u}²</b>
+      <span>合并前体积</span><b>${fmt(wall.integralVolume/(unit**3))} ${u}³</b>
+      <span class="sf-seam">按源曲面法向积分，确认时验证实体</span>`;
+    return;
+  }
   if (!b) {
     el.innerHTML = `<span>${escapeHTML(el.dataset.measure ?? "体积")}</span><b>≈ ${fmt(body.volume/(unit**3))} ${u}³</b><span>表面积</span><b>≈ ${fmt(body.area/(unit*unit))} ${u}²</b>`;
     return;

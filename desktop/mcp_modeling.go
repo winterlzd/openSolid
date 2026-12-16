@@ -889,7 +889,7 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 				a.svc.mu.Unlock()
 				return mcp.ErrorResult(err.Error()), nil
 			}
-			if t.partBuild.Surface(view.args.ID) == nil && naturalSolidSkin(t, view.args.ID) == nil {
+			if !hasSurfaceInput(t, view.args.ID) {
 				a.svc.mu.Unlock()
 				return mcp.ErrorResult("所选操作没有创建曲面"), nil
 			}
@@ -4145,6 +4145,34 @@ func naturalSolidSkin(t *docTab, id string) *cad.Feature {
 	return f
 }
 
+// The source and its signed distances are evaluated before any Boolean.
+// No sampled geometry or ephemeral feature IDs are included in a trial.
+func normalWallInput(t *docTab, id string) (string, *cad.NormalWallReport) {
+	if id == "" || t == nil || t.partDoc == nil || t.partBuild == nil {
+		return "", nil
+	}
+	f := t.partDoc.Feature(id)
+	if f == nil || f.Kind != cad.FeatThicken || f.Suppressed || f.Error != "" || t.partBuild.Effects[id] == nil {
+		return "", nil
+	}
+	src := t.partBuild.Surface(f.SourceFeature)
+	if src == nil || src.ConsumedBy != id {
+		return "", nil
+	}
+	return src.ID, src.NormalWall
+}
+
+func hasSurfaceInput(t *docTab, id string) bool {
+	if id == "" || t.partBuild == nil {
+		return false
+	}
+	if t.partBuild.Surface(id) != nil || naturalSolidSkin(t, id) != nil {
+		return true
+	}
+	_, wall := normalWallInput(t, id)
+	return wall != nil
+}
+
 // Trial reports use the same geometry metrics without publishing transient IDs.
 func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 	b := t.partBuild
@@ -4153,6 +4181,9 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 	rows := []map[string]any{}
 	if b == nil {
 		return map[string]any{"surfaces": rows, "count": 0, "area": 0, "truncated": false}
+	}
+	if _, wall := normalWallInput(t, id); wall != nil {
+		return map[string]any{"surfaces": rows, "count": 0, "area": 0, "truncated": false, "stage": "beforeBoolean", "normalWall": wall}
 	}
 	if f := naturalSolidSkin(t, id); f != nil {
 		return map[string]any{"surfaces": rows, "count": 0, "area": 0, "truncated": false, "loftSkin": map[string]any{
@@ -4186,6 +4217,9 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 		}
 		if hidden {
 			item["hidden"] = true
+		}
+		if s.NormalWall != nil && id != "" {
+			item["normalWall"] = s.NormalWall
 		}
 		if s.ConsumedBy != "" && trial {
 			item["consumed"] = true
@@ -4903,8 +4937,15 @@ func surfaceQuery(t *docTab, report map[string]any, args mcpInspectArgs) error {
 			id = s.ID
 		}
 	}
-	if id == "" || t.partBuild == nil || t.partBuild.Surface(id) == nil && naturalSolidSkin(t, id) == nil {
+	if !hasSurfaceInput(t, id) {
 		return fmt.Errorf("未找到指定曲面")
+	}
+	source, wall := normalWallInput(t, id)
+	if wall != nil {
+		if args.Pole != nil || args.ThroughPoint != nil || args.Boundary != nil || args.Patch != nil {
+			return fmt.Errorf("法向加厚用 uv 查询两侧点，控制点和边界请查询源曲面")
+		}
+		id = source
 	}
 	if args.Boundary != nil {
 		var probe mcpBoundaryProbe
@@ -4954,6 +4995,9 @@ func surfaceQuery(t *docTab, report map[string]any, args mcpInspectArgs) error {
 	q, n, err := t.partDoc.EvaluateSurface(id, patch, args.UV[0], args.UV[1])
 	if err != nil {
 		return err
+	}
+	if wall != nil {
+		report["wallPoints"] = map[string]any{"start": q.Point.Add(q.Normal.Scale(wall.Start)), "end": q.Point.Add(q.Normal.Scale(wall.End))}
 	}
 	report["evaluation"], report["patch"], report["patchCount"], report["uv"] = q, patch, n, args.UV
 	return nil

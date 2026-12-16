@@ -18,6 +18,7 @@ func TestNurbsStrictKnitExamples(t *testing.T) {
 		faces        uint32
 	}{
 		{"nurbs-solid", "nurbs-solid", 3520, 0, 6},
+		{"normal-canopy", "normal-canopy", 2880.7203215796535, 0, 6},
 		{"knit", "coons-blend", 0, 764.4873778045651, 4},
 		{"network-solid", "network-solid", 4200, 0, 9},
 		{"curve-network", "curve-network", 0, 372.4964249013191, 4},
@@ -51,6 +52,12 @@ func TestNurbsStrictKnitExamples(t *testing.T) {
 				planes := uint32(5)
 				if tc.doc == "natural-loft" || tc.doc == "blend-ring" || tc.doc == "flared-nozzle" || tc.doc == "shifted-ring" {
 					planes = 2
+				}
+				if tc.doc == "normal-canopy" {
+					planes = 0
+					if math.Abs(m.Area-5049.864867753664) > 1e-5 {
+						t.Fatal(m)
+					}
 				}
 				if m.Faces != tc.faces || tc.volume != 0 && (m.Solids != 1 || m.Planes != planes) || tc.area != 0 && (m.Solids != 0 || m.SurfaceFaces != tc.faces) {
 					t.Fatal(m)
@@ -154,7 +161,7 @@ func TestNurbsStrictKnitExamples(t *testing.T) {
 				check(*saved.State().Kernel.Metrics)
 				return
 			}
-			if tc.volume == 0 {
+			if tc.volume == 0 || tc.doc == "normal-canopy" {
 				return
 			}
 			id := snap.Features[2].ID
@@ -203,4 +210,83 @@ func TestNurbsStrictKnitExamples(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNormalWallServiceRoundTrip(t *testing.T) {
+	requireOCCT(t)
+	s := newSolid()
+	const source = 334.3079622709189
+	check := func(st Snapshot, volume float64) {
+		t.Helper()
+		if st.Kernel == nil || !st.Kernel.Required || st.Kernel.Source != "occt" || st.Kernel.Metrics == nil || len(st.Bodies) != 1 || len(st.Surfaces) != 0 {
+			t.Fatal(st.Kernel, st.Message)
+		}
+		m := st.Kernel.Metrics
+		if m.Solids != 1 || m.Shells != 1 || m.Faces != 6 || math.Abs(m.Volume-volume) > 1e-5 {
+			t.Fatal(volume, m)
+		}
+	}
+	st, err := s.OpenPath(filepath.Join("testdata", "advanced", "normal-wall.osd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(st, source)
+	id := st.Features[1].ID
+	wall, err := s.GetFeature(id)
+	if err != nil || wall.Thickness != 1 || !wall.Midplane || wall.SourceFeature != st.Features[0].ID {
+		t.Fatal(wall, err)
+	}
+	wall.EditID = id
+	wall.Thickness = 2
+	preview, err := s.PreviewFeature(wall)
+	if err != nil || preview.Error != "" || preview.NormalWall == nil || math.Abs(preview.NormalWall.IntegralVolume-2*source) > 1e-7 || s.State().Revision != st.Revision {
+		t.Fatal(preview.Error, preview.NormalWall, err)
+	}
+	if _, err = s.SetRequireExact(false, st.DocID, st.Revision); err == nil || s.State().Revision != st.Revision {
+		t.Fatal("strict wall was downgraded")
+	}
+	changed, err := s.UpdateFeature(id, wall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(changed, 2*source)
+	for _, format := range []string{"step", "iges"} {
+		r, err := s.exportExact(format, filepath.Join(t.TempDir(), "曲板."+format))
+		if err != nil || r.Readback == nil {
+			t.Fatal(err)
+		}
+		for _, m := range []cad.ExactMetrics{r.Model, *r.Readback} {
+			if m.Solids != 1 || m.Faces != 6 || math.Abs(m.Volume-2*source) > 1e-5 {
+				t.Fatal(format, m)
+			}
+		}
+	}
+	wall.Thickness = 30
+	before := s.State()
+	if _, err = s.UpdateFeature(id, wall); err == nil || s.State().Revision != before.Revision {
+		t.Fatal("accepted fold or changed revision", err, changed.Revision, before.Revision, s.State().Revision, s.State().Message)
+	}
+	check(s.Undo(), source)
+	check(s.Redo(), 2*source)
+	path := filepath.Join(t.TempDir(), "曲板.osd")
+	if err = s.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := newSolid().OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(reopened, 2*source)
+	// Flatten the control net upstream. Both wall faces must follow it.
+	in, err := s.GetFeature(st.Features[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Net.Points[1][1][2] = 10
+	flat, err := s.UpdateFeature(st.Features[0].ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(flat, 640)
+	check(s.Undo(), 2*source)
 }

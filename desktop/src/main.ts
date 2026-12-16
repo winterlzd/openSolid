@@ -4397,7 +4397,8 @@ async function runLivePreview() {
     const count = document.querySelector<HTMLElement>("#detail-count");
     if (count) count.textContent = prev.detailEdges ?
       `已选 ${current.edges.length} 条，实际修饰 ${prev.detailEdges} 条边线` : "";
-    if (isSurfaceTool(current.kind) || current.kind === "loft") refreshSurfacePreview(prev.bodies[0], currentUnits(), prev.error ? "无有效预览" : undefined);
+    if (isSurfaceTool(current.kind) || current.kind === "loft") refreshSurfacePreview(prev.bodies[0], currentUnits(),
+      prev.error ? current.kind==="thicken" ? prev.error : "无有效预览" : undefined, prev.normalWall);
     if (current.kind === "pipe") refreshPipePreview(prev.pipe, current, currentUnits());
     if (current.kind === "sheet") refreshSheetPreview(prev.flat, currentUnits());
     if (current.kind === "hole") refreshHolePreview(prev.hole, currentUnits());

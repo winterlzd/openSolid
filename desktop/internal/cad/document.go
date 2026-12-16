@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 26
+const DocumentVersion = 27
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -1166,6 +1166,9 @@ func (d *Document) forStorage() *Document {
 		if f.Kind.IsSurface() {
 			cp.Version = max(cp.Version, 13)
 		}
+		if d.ExactNormalWall(f) {
+			cp.Version = max(cp.Version, 27)
+		}
 		if f.Kind == FeatThicken {
 			cp.Version = max(cp.Version, 14)
 		}
@@ -1218,7 +1221,7 @@ func (d *Document) forStorage() *Document {
 	return &cp
 }
 
-// UnmarshalDocument reads v1–v26 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v27 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -1258,9 +1261,16 @@ func (d *Document) validateLoaded() error {
 			return err
 		}
 	}
-	for i, f := range d.Features {
+	// Feature version gates consult other features by ID. Reject null
+	// entries up front even if they come after the referring feature.
+	for _, f := range d.Features {
 		if f == nil {
 			return fmt.Errorf("零件包含空特征")
+		}
+	}
+	for i, f := range d.Features {
+		if d.Version < 27 && d.ExactNormalWall(f) {
+			return fmt.Errorf("NURBS 法向加厚需要版本 27 或更高的文档")
 		}
 		if d.Version < 26 && f.shiftedSeam() {
 			return fmt.Errorf("指定闭合截面起点需要版本 26 或更高的文档")

@@ -213,6 +213,30 @@ assert client.inspect("surfaces", id=sid, pole=(1, 1))["pole"]["point"] == [4, 6
 
 Knot insertion preserves the shape. Editing a pole can change it. See the [closed shell example](../../desktop/testdata/advanced/nurbs-solid.json) for exact validation. For local SOLIDWORKS part import, use `client.workspace("open", path=path, sketch_mode="require")` to reject an incomplete set of indexed sketches. The recovered sketches are independent of the imported solid.
 
+### Thicken one untrimmed NURBS sheet
+
+A 90° cylindrical sheet of radius 8 mm and length 12 mm becomes a wall between radii 7.5 and 8.5 mm. This operation requires the OCCT worker. Use an independent control net with at least C² continuity at internal knots and at most 64 knot cells.
+
+```python
+import math
+
+client.workspace("new", doc_kind="part")
+base = client.create_feature("surfaceNurbs", net={
+    "degreeU": 2, "degreeV": 1,
+    "points": [[[8, 0, z], [8, 8, z, math.sqrt(.5)], [0, 8, z]] for z in (0, 12)],
+})
+wall = client.create_feature("thicken", source_feature=base.created_id,
+                             thickness=1, midplane=True, require_exact=True)
+probe = client.inspect("surfaces", id=wall.created_id, uv=(.5, .25))
+assert abs(probe["normalWall"]["integralVolume"] - 48*math.pi) < 1e-7
+assert probe["stage"] == "beforeBoolean"
+for key, radius in (("start", 7.5), ("end", 8.5)):
+    point = probe["wallPoints"][key]
+    assert abs(math.hypot(point["x"], point["y"]) - radius) < 1e-9
+```
+
+The positive side follows the cross product of the U and V tangents. Use `reverse=True` for the opposite side or `midplane=True` for symmetric offsets. The wall probe describes positions before any merge. Use `client.inspect("exact")` for final mass properties. See the [nonuniform example](../../desktop/testdata/advanced/normal-canopy.json).
+
 ### Interpolate through a grid or two curve families
 
 `surfaceBoundary` can interpolate a grid of world points with natural cubic splines. U runs across each row. Each patch has its own local parameter square. The following example reuses the four points defined above.

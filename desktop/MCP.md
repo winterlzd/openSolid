@@ -14,7 +14,7 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 - **健康检查**：`GET http://127.0.0.1:1206/health`
 - **协议实现**：标准 MCP Streamable HTTP（`POST` / `GET` / `DELETE` / `OPTIONS /mcp`，JSON-RPC 2.0），并附带兼容旧客户端的 Legacy SSE 回退端点（`GET /sse` + `POST /message`）
 - **协议版本协商**：支持 `2025-06-18`（默认）、`2025-03-26`、`2024-11-05`，支持 `Mcp-Session-Id` 会话管理与 `MCP-Protocol-Version`
-- **服务标识**：`name: "openSolid"`，`version: "2.4.0"`
+- **服务标识**：`name: "openSolid"`，`version: "2.5.0"`
 - **实时 GUI 同步**：所有通过 MCP 执行的变更均写入参数化 `cad.Document`、进入标准撤销/重做栈，并经单调递增工作区修订号触发 `document:changed` 事件，打开的 openSolid 窗口会实时刷新 3D 模型与特征树，同时向已连接的 SSE 客户端推送 `notifications/resources/updated`。
 
 ### 启动独立建模进程
@@ -518,9 +518,31 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"type":"feature","params":{"kind":"thicken","sourceFeature":"$last","thickness":2,"midplane":true}}
 ```
 
-- 单步 `create_feature` 也使用上述 `params` 中的字段，`sourceFeature` 改为实际的活动曲面 ID。`thickness` 为总厚度，单位 mm。默认沿闭合轮廓外侧或开放链右侧加厚。`reverse:true` 改为另一侧，`midplane:true` 向两侧各加一半，两者互斥。加厚默认 `merge:false`。
+- 单步 `create_feature` 也使用上述 `params` 中的字段，`sourceFeature` 改为实际的活动曲面 ID。`thickness` 为总厚度，单位 mm。解析截面默认沿闭合轮廓外侧或开放链右侧加厚。`reverse:true` 改为另一侧，`midplane:true` 向两侧各加一半，两者互斥。加厚默认 `merge:false`。
 - `inspect` 的 `what:"features"` 返回厚度、方向、源特征和合并选项。加厚后源片体可通过 `what:"surfaces",id:"f9"` 追溯。在 `manage_feature` 中用 `action:"update"` 和 `params:{"thickness":4}` 改厚，配置键为 `特征ID.thickness`。抑制加厚会恢复源片体。
-- 仅支持由直线与相切圆弧或整圆拉伸的解析面、同轴整圆过渡面及其横截。圆管允许一次过轴纵切。导入面组、近似截面、偏心放样或偏移自交会失败。普通拉伸、旋转与加厚可用 `merge:false` 生成独立体并精确导出。导入后 `inspect.what=exact` 的 `solids` 为文件实体数，显示层仍按一个导入基体处理。
+- 解析截面支持由直线与相切圆弧或整圆拉伸的解析面、同轴整圆过渡面及其横截。圆管允许一次过轴纵切。导入面组、近似截面、偏心放样或偏移自交会失败。普通拉伸、旋转与加厚可用 `merge:false` 生成独立体并精确导出。导入后 `inspect.what=exact` 的 `solids` 为文件实体数，显示层仍按一个导入基体处理。
+
+#### 单张 NURBS 法向加厚
+
+可将[双曲率曲板](testdata/advanced/normal-wall.json)或[非均匀曲板](testdata/advanced/normal-canopy.json)交给 `build_part`。必须启用 `requireExact:true`。先用下例在一次调用内试算厚度和位置，提交时移除 `dryRun` 与 `inspect`，将试算返回的 `commitGuard` 内所有字段放回顶层。
+
+```json
+{
+  "newPart":true, "requireExact":true, "dryRun":true,
+  "ops":[
+    {"type":"feature","kind":"surfaceNurbs","net":{"degreeU":2,"degreeV":2,
+      "points":[[[-10,-8,10],[0,-8,10],[10,-8,10]],
+                [[-10,0,10],[0,0,19],[10,0,10]],
+                [[-10,8,10],[0,8,10],[10,8,10]]]}},
+    {"type":"feature","kind":"thicken","sourceFeature":"$op1","thickness":1,"midplane":true}
+  ],
+  "inspect":{"what":"surfaces","id":"$op2","params":{"uv":[0.5,0.5]}}
+}
+```
+
+- `thickness` 始终为正，单位 mm。正法向由 U 切向叉乘 V 切向确定。`reverse` 取反向，`midplane` 为对称总厚度，不能同时启用。源须为独立、未剪裁的 `surfaceNurbs`，内部节点需至少 C² 连续，最多 64 个节点区间组合。曲率过大、区间检查无法排除局部折叠、内核自交或体积不符均拒绝提交。
+- 对加厚特征使用 `inspect` 的 `what:"surfaces"`。`stage:"beforeBoolean"` 表示加厚体合并前的数据，`count:0` 表示没有返回自由片体。`evaluation` 为源面点和导数，`wallPoints.start/end` 是两侧理论位置。上例中心 Z 分别为 11.75、12.75 mm。用源特征 ID 也可追溯已消耗的控制网。
+- `normalWall` 包括距离 `start/end`、源面积 `sourceArea`、法向体积积分 `integralVolume` 和采样位置的最小伸缩系数 `minSampleScale`。最后一项仅供诊断。合并后体积、外表面积、质心和惯量用 `what:"exact"` 查询。连接侧壁为内核样条近似，最终体积可与法向积分有微小差异。
 
 #### 直纹实体放样
 

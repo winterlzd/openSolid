@@ -361,16 +361,17 @@ type FeatureDetail struct {
 
 // FeaturePreview is the non-mutating live preview mesh for PropertyManager.
 type FeaturePreview struct {
-	BlendBoundaries [][]cad.Vec3     `json:"blendBoundaries,omitempty"`
-	BlendSources    []BodyView       `json:"blendSources,omitempty"`
-	Pipe            *cad.PipeInfo    `json:"pipe,omitempty"`
-	DetailEdges     int              `json:"detailEdges,omitempty"`
-	Hole            *cad.HoleSection `json:"hole,omitempty"`
-	Flat            *cad.FlatPattern `json:"flat,omitempty"`
-	Bodies          []BodyView       `json:"bodies"`
-	Op              string           `json:"op"`
-	Error           string           `json:"error,omitempty"`
-	Warnings        []string         `json:"warnings,omitempty"`
+	NormalWall      *cad.NormalWallReport `json:"normalWall,omitempty"`
+	BlendBoundaries [][]cad.Vec3          `json:"blendBoundaries,omitempty"`
+	BlendSources    []BodyView            `json:"blendSources,omitempty"`
+	Pipe            *cad.PipeInfo         `json:"pipe,omitempty"`
+	DetailEdges     int                   `json:"detailEdges,omitempty"`
+	Hole            *cad.HoleSection      `json:"hole,omitempty"`
+	Flat            *cad.FlatPattern      `json:"flat,omitempty"`
+	Bodies          []BodyView            `json:"bodies"`
+	Op              string                `json:"op"`
+	Error           string                `json:"error,omitempty"`
+	Warnings        []string              `json:"warnings,omitempty"`
 }
 
 // CheckGeometryResult reports solid B-Rep/mesh health across built bodies.
@@ -2874,7 +2875,14 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 			return FeaturePreview{Error: err.Error(), Bodies: []BodyView{}, Warnings: []string{}}, nil
 		}
 	}
+	var wall *cad.NormalWallReport
+	if f.Kind == cad.FeatThicken {
+		if src := res.Surface(f.SourceFeature); src != nil {
+			wall = src.NormalWall
+		}
+	}
 	return FeaturePreview{
+		NormalWall:      wall,
 		BlendBoundaries: boundaries,
 		BlendSources:    sources,
 		Pipe:            res.Pipe(f.ID),

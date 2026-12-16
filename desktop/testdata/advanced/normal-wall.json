@@ -1,0 +1,16 @@
+{
+  "title": "双曲率 NURBS 等厚曲板",
+  "newPart": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"feature","kind":"surfaceNurbs","net":{
+      "degreeU":2,"degreeV":2,
+      "points":[
+        [[-10,-8,10],[0,-8,10],[10,-8,10]],
+        [[-10,0,10],[0,0,19],[10,0,10]],
+        [[-10,8,10],[0,8,10],[10,8,10]]
+      ]
+    }},
+    {"type":"feature","kind":"thicken","sourceFeature":"$op1","thickness":1,"midplane":true}
+  ]
+}

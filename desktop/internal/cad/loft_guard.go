@@ -51,9 +51,15 @@ func regularLoftBox(ps []surfacePole, n, depth int, budget *int) bool {
 	// Subdivide homogeneously. Start with V to isolate narrow necks
 	// between stations, then alternate so both directions contract.
 	var left, right [54]surfacePole
+	splitBezierNet(ps, left[:], right[:], n, depth%2 == 1)
+	return regularLoftBox(left[:len(ps)], n, depth+1, budget) && regularLoftBox(right[:len(ps)], n, depth+1, budget)
+}
+
+// Split a tensor net at the parameter midpoint in homogeneous coordinates.
+func splitBezierNet(ps, left, right []surfacePole, n int, splitU bool) {
 	m := len(ps) / n
 	count, lines, d, b := m, n, n, 1
-	if depth%2 == 1 {
+	if splitU {
 		count, lines, d, b = n, m, 1, n
 	}
 	for i := range lines {
@@ -71,7 +77,6 @@ func regularLoftBox(ps []surfacePole, n, depth int, budget *int) bool {
 			}
 		}
 	}
-	return regularLoftBox(left[:len(ps)], n, depth+1, budget) && regularLoftBox(right[:len(ps)], n, depth+1, budget)
 }
 
 func loftTangentConesSeparated(ps []surfacePole, n int) bool {

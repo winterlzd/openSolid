@@ -42,6 +42,7 @@ type SurfaceBody struct {
 	PatchCount           int
 	Seams                []SurfaceSeamCheck
 	InternalSeams        *SurfaceSeamCheck
+	NormalWall           *NormalWallReport
 	ID                   string
 	ConsumedBy           string
 	BoundaryLoops        int

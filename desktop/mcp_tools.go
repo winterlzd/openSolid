@@ -1095,6 +1095,11 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 	}
 	if f.Kind.IsSurface() || f.Kind == cad.FeatThicken {
 		describeSurface(item, f)
+		if f.Kind == cad.FeatThicken {
+			if _, report := normalWallInput(t, f.ID); report != nil {
+				item["normalWall"] = report
+			}
+		}
 	}
 	if f.Op == "boss" && (f.Kind == cad.FeatThicken || f.Kind == cad.FeatExtrude || f.Kind == cad.FeatRevolve || f.Kind == cad.FeatLoft || f.Kind == cad.FeatSweep || f.Kind == cad.FeatPipe) {
 		item["merge"] = f.Merge
