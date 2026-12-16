@@ -7,7 +7,7 @@ import { renderPipeFields } from "./ui_pipe";
 import { isSurfaceTool, renderSurfaceFields, surfaceUnavailable } from "./ui_surface";
 import { renderSheetFields } from "./ui_sheet";
 import type {
-  SurfaceNet, SurfaceNetwork, SheetSpec, Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
+  SurfaceNet, SurfaceNetwork, SurfaceBlendEnd, SheetSpec, Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
   RefPlaneView, RefAxisView, FeatureDetail, HoleStandardSpec, ProfileReport, ProfileIssue,
   ExactFeatureCapability, ExactReadinessSummary,
 } from "./mygo";
@@ -745,7 +745,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
         { id: "surface:network", label: "曲线网曲面", icon: "surfaceNetwork", keywords: "曲面 插值 点阵 Gordon network UV 样条" },
         { id: "surface:fill", label: "填充曲面", icon: "surfaceFill", keywords: "surface fill 闭合 平面" },
         { id: "surface:nurbs", label: "NURBS 曲面", icon: "surfaceNurbs", keywords: "surface NURBS 控制网 控制点 节点 权重 自由曲面" },
-        { id: "surface:blend", label: "混接曲面", icon: "surfaceBlend", keywords: "surface blend 曲率 连续 G0 G1 G2" },
+        { id: "surface:blend", label: "混接曲面", icon: "surfaceBlend", keywords: "surface blend 曲率 连续 曲面边界 强度 G0 G1 G2" },
       ],
     },
     {
@@ -3676,6 +3676,7 @@ export interface FeatureDraft extends PartAdvDraftFields { // port-part-adv
   hideNet?: boolean;
   showKnots?: boolean;
   surfaceIds?: string[];
+  blendEnds?: SurfaceBlendEnd[];
   knitSolid?: boolean;
   continuity?: string;
   trimPlane?: string;

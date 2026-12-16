@@ -1,3 +1,4 @@
+import { blendDraft, blendSources, renderBlendFields } from "./ui_blend";
 import { renderNetEditor, starterNet, starterGrid } from "./ui_nurbs";
 import { sidePlane, standardPlanes } from "./standard_planes";
 import type { BodyView, FeatureInput, Snapshot } from "./mygo";
@@ -42,7 +43,7 @@ export function surfaceUnavailable(snap: Snapshot, cmd: string): string {
   if (cmd === "surface:knit") return (snap.surfaces?.length ?? 0) >= 2 ? "" : "缝合需要至少两个有公共边的曲面";
   if (cmd === "surface:fill" && !snap.sketches.length) return "填充需要一个闭合的平面草图";
   if (cmd === "surface:boundary" && snap.sketches.length < 4) return "边界曲面需要四个首尾相接的开放草图";
-  if (cmd === "surface:blend" && snap.sketches.length < 2) return "混接需要两个平行截面草图";
+  if (cmd === "surface:blend") return snap.sketches.length >= 2 || blendSources(snap).size >= 2 ? "" : "混接需要两个平行草图或两张 NURBS、曲线网曲面";
   if (cmd === "surface:loft" && snap.sketches.length < 2) return "放样需要至少两个不同平面上的截面草图";
   return snap.sketches.length ? "" : "请先绘制一个开放或闭合的截面";
 }
@@ -72,7 +73,7 @@ export function surfaceDraft(snap: Snapshot, cmd: string, selected: string[]): P
       {...base,network:starterGrid(),poleU:1,poleV:1,profileSketchIds:[]};
   }
   if (kind === "surfaceBoundary") return {...base, profileSketchIds:ids.slice(0,4)};
-  if (kind === "surfaceBlend") return {...base, profileSketchIds:ids.slice(0,2), continuity:"G2"};
+  if (kind === "surfaceBlend") return {...base, ...blendDraft(snap,selected,ids)};
   if (kind === "thicken") {
     const selectedId = sheet?.featureId;
     if (selectedId && !canThicken(snap,selectedId)) throw new Error("所选曲面没有可加厚的解析截面");
@@ -86,7 +87,8 @@ export function surfaceDraft(snap: Snapshot, cmd: string, selected: string[]): P
 // Keep solid-only defaults and any unused second direction out of the history.
 export function surfaceInput(d: FeatureDraft, base: FeatureInput): FeatureInput {
   const extrude = d.kind === "surfaceExtrude";
-  const ids = !d.network?.points && ["surfaceLoft","surfaceBoundary","surfaceBlend"].includes(d.kind) ? d.profileSketchIds ?? [] : [];
+  const bridge = d.kind === "surfaceBlend" && !!d.surfaceIds?.length;
+  const ids = !bridge && !d.network?.points && ["surfaceLoft","surfaceBoundary","surfaceBlend"].includes(d.kind) ? d.profileSketchIds ?? [] : [];
   const trim = d.kind === "surfaceTrim";
   const wall = d.kind === "thicken";
   const solidKnit = d.kind === "surfaceKnit" && d.knitSolid;
@@ -94,8 +96,9 @@ export function surfaceInput(d: FeatureDraft, base: FeatureInput): FeatureInput 
     sketchId: extrude || d.kind === "surfaceFill" ? d.sketchId : ids[0] ?? "", secondSketchId: ids[1] ?? "",
     network:d.kind==="surfaceBoundary"?d.network:undefined,
     net: d.kind === "surfaceNurbs" ? d.net : undefined,
-    continuity: d.kind === "surfaceBlend" ? d.continuity || "G2" : undefined,
-    surfaceIds: d.kind === "surfaceKnit" ? d.surfaceIds : undefined,
+    continuity: d.kind === "surfaceBlend" && !d.blendEnds?.length ? d.continuity || "G2" : undefined,
+    blendEnds: d.kind === "surfaceBlend" ? d.blendEnds : undefined,
+    surfaceIds: d.kind === "surfaceKnit" || bridge ? d.surfaceIds : undefined,
     profileSketchIds:ids, sourceFeature:trim || wall ? d.sourceFeature : "",
     trimPlane:trim ? d.trimPlane : undefined, trimOffset:trim ? d.trimOffset : undefined,
     reverse: (extrude || trim || wall) && d.reverse && !d.midplane,
@@ -183,6 +186,8 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
       const id = sources[i]![0];
       el.addEventListener("change", () => h.update({surfaceIds:el.checked ? [...ids,id] : ids.filter(s=>s!==id)}));
     });
+  } else if (d.kind === "surfaceBlend" && d.surfaceIds?.length) {
+    // Source and end selectors are rendered together below.
   } else if (["surfaceLoft","loft","surfaceBoundary","surfaceBlend"].includes(d.kind)) {
     const boundary = d.kind === "surfaceBoundary";
     const blend = d.kind === "surfaceBlend";
@@ -196,13 +201,7 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
       network:network?{uCount:Math.max(2,ids.length-8,Math.min(ids.length-2,network))}:undefined});
     const btn = (label:string, symbol:string, op:string, disabled:boolean) =>
       `<button type="button" data-order="${op}" title="${label}" aria-label="${label}" ${disabled?"disabled":""}>${symbol}</button>`;
-    const blendMode = d.continuity || "G2";
-    const mode = blend ? group("端部连续性",`<div class="pm-row"><select id="sf-continuity" aria-label="端部连续性">
-      ${option("G0","G0 · 位置",blendMode)}
-      ${option("G1","G1 · 相切",blendMode)}
-      ${option("G2","G2 · 曲率",blendMode)}</select></div>
-      <p class="pm-note">端部连续性以沿截面法向直拉的曲面为参照。直线、圆弧、圆和三次样条可生成精确曲面。</p>`)
-      : solid ? group("放样方式", `<div class="pm-row"><select id="sf-loft" aria-label="放样方式">
+    const mode = solid ? group("放样方式", `<div class="pm-row"><select id="sf-loft" aria-label="放样方式">
       ${option("ruled","直纹 · 精确截面",ruled?"ruled":"smooth")}
       ${option("smooth","平滑 · 网格",ruled?"ruled":"smooth")}</select></div>
       ${ruled || ids.length !== 2 || d.guideSketchIds?.length ? "" : `<div class="pm-row"><label for="sf-end">端部</label><select id="sf-end">
@@ -269,6 +268,9 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
       ${field("trimOffset","偏移",d.trimOffset ?? 0)}${reverse("保留法向负侧")}
       <p class="pm-note">也可在视口选择曲面和基准面。偏移沿基准面法向，剪裁后保留一侧，不封口。</p>`);
   }
+  if (d.kind === "surfaceBlend") {
+    renderBlendFields(area,snap,d,h,group,()=>refreshSurfacePreview(undefined,units,"强度须在 0.1 到 4 之间"));
+  }
   if (d.network) {
     const pointMode = !!d.network.points;
     area.insertAdjacentHTML("afterbegin",group("定义方式",`
@@ -294,7 +296,6 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
   const select = (id:string,fn:(val:string)=>Partial<FeatureDraft>) =>
     area.querySelector<HTMLSelectElement>("#sf-"+id)?.addEventListener("change",ev => h.update(fn((ev.target as HTMLSelectElement).value)));
   select("source", sourceFeature=>({sourceFeature}));
-  select("continuity", continuity=>({continuity}));
   select("end", loftContinuity=>({loftContinuity}));
   select("side", side=>({reverse:side==="reverse", midplane:side==="midplane"}));
   select("plane", trimPlane=>({trimPlane}));
@@ -326,5 +327,13 @@ export function refreshSurfacePreview(body: BodyView | undefined, units: UnitSys
   el.innerHTML = `<span>曲面面积</span><b>≈ ${fmt(body.area/(unit*unit))} ${u}²</b>
     <span>边界总长</span><b>≈ ${fmt(b.boundaryLength/unit)} ${u}</b>
     <span>边界环</span><b>${b.boundaryLoops}</b>`;
+  b.seams?.forEach((q,i)=>{
+    const metric = (value:number) => Number(value.toPrecision(3)).toString();
+    el.insertAdjacentHTML("beforeend",`
+      <span class="sf-seam">${i===0?"起端":"末端"} · ${q.samples} 点采样最大值</span>
+      <span>间隙</span><b>${metric(q.maxGap/unit)} ${u}</b>
+      <span>法向夹角</span><b>${metric(q.maxNormalAngleDeg)}°</b>
+      <span>法曲率差</span><b>${metric(q.maxCurvatureJump*unit)} /${u}</b>`);
+  });
   if (b.approxInput) el.insertAdjacentHTML("beforeend",'<span class="sf-warning">此曲面仅有网格表示，无法导出精确 STEP / IGES</span>');
 }

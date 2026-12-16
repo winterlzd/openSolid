@@ -47,7 +47,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 			"Inline profiles: rect, circle, polygon, slot, ellipse, spline {points,closed}, chain {segments:[line,arc,spline,polyline],holes}. " +
 			"Features: extrude/revolve/sweep/pipe/loft/boundary/hole/fillet/chamfer/shell/draft/rib/pattern/mirror/body ops, " +
 			"sheet metal (kind=sheet, inspect what=flat, export flat-dxf|bend-csv), " +
-			"surfaces (surfaceExtrude|surfaceLoft|surfaceTrim|surfaceFill|surfaceBoundary|surfaceBlend|surfaceNurbs|surfaceKnit|thicken, surfaceBoundary params.network: points or U/V profiles, inspect what=surfaces), " +
+			"surfaces (surfaceExtrude|surfaceLoft|surfaceTrim|surfaceFill|surfaceBoundary|surfaceBlend|surfaceNurbs|surfaceKnit|thicken, network: points or U/V curves, blendEnds+surfaceIds, inspect surfaces), " +
 			"weldments (sketch3d + structuralMember|weldmentTrim|endCap|gusset, inspect what=cut_list|weldment_profiles). " +
 			"Assembly & drawing mutations accept docId+revision guards from inspect; exact STEP/mass support assemblies and frameId.",
 	)

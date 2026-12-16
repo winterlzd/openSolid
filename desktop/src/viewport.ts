@@ -219,6 +219,8 @@ export interface SectionViewConfig {
 }
 
 export interface FeaturePreviewSpec {
+  blendBoundaries?: Vec3[][];
+  blendSources?: BodyView[];
   controls?: SurfaceControls;
   contourSketches?: SketchView[];
   op: "boss" | "cut" | "detail" | "surface";
@@ -4510,7 +4512,8 @@ export class Viewport {
     const edgeColor = result ? "#394650" : isCut ? "#a8331e" : "#b87f00";
     const clippingPlanes = this.sectionCfg?.enabled ? [this.sectionClipPlane] : null;
 
-    for (const b of preview.bodies) {
+    for (const b of [...preview.bodies,...(preview.blendSources ?? [])]) {
+      const context = !preview.bodies.includes(b);
       if (result && (b.hidden || this.visibility.hiddenIds.has(b.id) || this.bodyAppearances.get(b.id)?.visible === false)) continue;
       if (b.positions.length >= 9) {
         const g = new THREE.BufferGeometry();
@@ -4533,10 +4536,10 @@ export class Viewport {
           g.setAttribute("color", new THREE.BufferAttribute(colors, 3));
         }
         const mat = new THREE.MeshStandardMaterial({
-          color: fillColor,
+          color: context ? "#8ec5ce" : fillColor,
           vertexColors: result,
           transparent: !result,
-          opacity: result ? 1 : preview.op === "surface" ? 0.72 : 0.44,
+          opacity: context ? 0.86 : result ? 1 : preview.op === "surface" ? 0.72 : 0.44,
           roughness: 0.4,
           metalness: 0.1,
           side: THREE.DoubleSide,
@@ -4553,11 +4556,36 @@ export class Viewport {
       if (b.edges && b.edges.length >= 6) {
         const eg = new THREE.BufferGeometry();
         eg.setAttribute("position", new THREE.Float32BufferAttribute(b.edges, 3));
-        const lines = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: edgeColor, transparent: true, opacity: 0.9, clippingPlanes }));
+        const lines = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: context ? "#396a77" : edgeColor, transparent: true, opacity: 0.9, clippingPlanes }));
         lines.renderOrder = 8;
         this.previewGroup.add(lines);
       }
     }
+
+    // Two oriented seam overlays remain visible on invalid pairings. The
+    // white-rimmed start markers distinguish traversal from sheet normal.
+    preview.blendBoundaries?.forEach((path,i)=>{
+      if (path.length<2) return;
+      const color = i===0 ? 0x1464bd : 0xa52d75;
+      const overlay = {clippingPlanes, transparent:true, depthWrite:false, depthTest:false};
+      const segments:number[]=[];
+      for (let j=1;j<path.length;j++) {
+        const a=path[j-1]!, b=path[j]!;
+        segments.push(a.x,a.y,a.z,b.x,b.y,b.z);
+      }
+      const edge = new LineSegments2(new LineSegmentsGeometry().setPositions(segments),
+        new LineMaterial({...overlay,color,linewidth:3,resolution:this.resolution}));
+      edge.renderOrder=14;
+      this.previewGroup.add(edge);
+      const start = path[0]!;
+      for (const [shade,size,order] of [[0xffffff,13,15],[color,9,16]] as const) {
+        const point = new THREE.Points(
+          new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(start.x,start.y,start.z)]),
+          new THREE.PointsMaterial({...overlay,color:shade,size:size*this.renderer.getPixelRatio(),sizeAttenuation:false}));
+        point.renderOrder=order;
+        this.previewGroup.add(point);
+      }
+    });
     if (preview.controls) drawControls(this.previewGroup,preview.controls,clippingPlanes,this.renderer.getPixelRatio());
     for (const sk of preview.contourSketches ?? []) {
       for (const cell of sk.contours ?? []) {

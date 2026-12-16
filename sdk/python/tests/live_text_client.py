@@ -93,6 +93,21 @@ with OpenSolidClient(sys.argv[1]) as client:
     mid = client.inspect("surfaces", uv=(.5, .5))["evaluation"]["point"]
     assert all(abs(mid[k] - expected) < 1e-12 for k, expected in zip("xyz", (4, 3, 2))), mid
 
+    other = client.create_feature("surfaceNurbs", net={
+        "degreeU": 1, "degreeV": 1,
+        "points": [[[16, 0, 1], [24, 0, 1]], [[16, 6, 8], [24, 6, 8]]],
+    })
+    assert other.created_id
+    bridge = client.create_feature("surfaceBlend", surface_ids=[surface.created_id, other.created_id],
+                                   blend_ends=[{"side": "u1", "continuity": "G2"},
+                                               {"side": "u0", "continuity": "G1", "gain": 1.2}])
+    assert bridge.surface_count == 3 and bridge.created_id
+    report = client.inspect("surfaces", id=bridge.created_id)["surfaces"][0]["seams"]
+    assert len(report) == 2 and report[0]["maxCurvatureJump"] < 1e-8, report
+    assert all(q["maxGap"] < 1e-8 and q["maxNormalAngleDeg"] < 1e-6 for q in report), report
+    sewn = client.create_feature("surfaceKnit", surface_ids=[surface.created_id, bridge.created_id, other.created_id])
+    assert sewn.surface_count == 1
+
     if os.environ.get("OPEN_SOLID_E2E_SLDPRT") == "1":
         path = Path("../../desktop/node_modules/sldprt/samples/sw2022/C04_cube_hole_5mm.SLDPRT").resolve()
         source = client.workspace("open", path=path, sketch_mode="auto")

@@ -82,8 +82,8 @@ func decodePreviewProjection(raw json.RawMessage) (*previewProjection, error) {
 	switch strings.ToLower(strings.TrimSpace(args.What)) {
 	case "", "views", "three_views", "projection", "projections":
 	case "surfaces":
-		if args.ID != "" || args.Limit < 0 {
-			return nil, mcp.InvalidParamsError("dryRun surfaces accepts a nonnegative limit and reports active surfaces only")
+		if args.ID != "" && !strings.HasPrefix(args.ID, "$op") || args.Limit < 0 {
+			return nil, mcp.InvalidParamsError("dryRun surfaces accepts a nonnegative limit and optional id=$opN")
 		}
 		args.What = "surfaces"
 		return &previewProjection{args: args}, nil
@@ -141,7 +141,7 @@ func (a *mcpAdapter) finishDryRun(ctx context.Context, guard mcpRevisionGuard, v
 		if limit == 0 {
 			limit = 16
 		}
-		report := surfaceReport(t, "", limit, true)
+		report := surfaceReport(t, view.args.ID, limit, true)
 		if err := surfaceQuery(t, report, view.args); err != nil {
 			a.svc.mu.Unlock()
 			return mcp.ErrorResult(err.Error())

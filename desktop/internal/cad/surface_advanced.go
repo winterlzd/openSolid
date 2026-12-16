@@ -43,6 +43,12 @@ func (f *Feature) validateAdvancedSurface() error {
 			return fmt.Errorf("边界曲面需要依次选取四条首尾相接的开放草图")
 		}
 		if f.Kind == FeatSurfaceBlend {
+			if err := f.validateBlendEnds(); err != nil {
+				return err
+			}
+			if f.surfaceBridge() {
+				return nil
+			}
 			if len(ids) != 2 {
 				return fmt.Errorf("混接曲面需要两个平行草图截面")
 			}
@@ -93,7 +99,7 @@ func (d *Document) advancedSurfaceMesh(f *Feature) (*Mesh, bool, error) {
 		if err != nil {
 			return nil, false, err
 		}
-		mesh, err := loft.meshWithContinuity(f.ID, f.Continuity)
+		mesh, err := loft.meshWithLaw(f.ID, f.blendLaw())
 		if err != nil {
 			return nil, false, err
 		}

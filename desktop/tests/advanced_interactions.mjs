@@ -181,6 +181,13 @@ try {
   await page.selectOption("#sf-continuity","G1");
   const blend = await commit("surfaceBlend");
   assert.equal(blend.params.continuity,"G1");
+  await command("surface:blend");
+  await page.selectOption("#sf-continuity","custom");
+  await page.selectOption("#sf-cont-0","G1");
+  await page.fill("#sf-gain-0","1.25");
+  const custom = await commit("surfaceBlend");
+  assert.equal(custom.params.continuity,undefined);
+  assert.deepEqual(custom.params.blendEnds.map(e=>[e.continuity,e.gain||1]),[["G1",1.25],["G2",1]]);
   await command("feature:loft");
   await page.selectOption("#sf-loft","smooth");
   await page.selectOption("#sf-end","curvature");

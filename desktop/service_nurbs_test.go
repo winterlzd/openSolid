@@ -21,6 +21,11 @@ func TestNurbsStrictKnitExamples(t *testing.T) {
 		{"knit", "coons-blend", 0, 764.4873778045651, 4},
 		{"network-solid", "network-solid", 4200, 0, 9},
 		{"curve-network", "curve-network", 0, 372.4964249013191, 4},
+		{"surface-bridge", "surface-bridge", 0, 409.5896755138193, 3},
+		// Crosswise quadratic integral = 1/3. Along the length the
+		// two lids have height coefficients [0,4,4] and [4,4,0].
+		// C2 gives [4,4,3.6,3.6,4,4] between the two stationary ends.
+		{"bridge-solid", "bridge-solid", 4800 + 160./3*(16./3+23.2/6), 0, 8},
 	} {
 		t.Run(tc.doc, func(t *testing.T) {
 			check := func(m cad.ExactMetrics) {
@@ -62,6 +67,24 @@ func TestNurbsStrictKnitExamples(t *testing.T) {
 				}
 				check(r.Model)
 				check(*r.Readback)
+			}
+			if tc.doc == "bridge-solid" {
+				id := snap.Features[4].ID
+				p, err := saved.GetFeature(id)
+				if err != nil || len(p.BlendEnds) != 2 {
+					t.Fatal(p, err)
+				}
+				p.BlendEnds[0].Continuity = "G1"
+				p.BlendEnds[1].Continuity = "G1"
+				updated, err := saved.UpdateFeature(id, p)
+				// The G1 bridge has four equal coefficients of 4.
+				want := 4800 + 160./3*(16./3+4)
+				if err != nil || updated.Kernel.Metrics == nil || math.Abs(updated.Kernel.Metrics.Volume-want) > 1e-5 {
+					t.Fatal(err, updated.Kernel)
+				}
+				referenceClient(t, saved).mustTool("workspace", map[string]any{"action": "undo"})
+				check(*saved.State().Kernel.Metrics)
+				return
 			}
 			if tc.volume == 0 {
 				return

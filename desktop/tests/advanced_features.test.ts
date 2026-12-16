@@ -92,3 +92,27 @@ test("shell, sweep and smooth loft send only applicable advanced fields", () => 
   expect(input("loft",{guideSketchIds:["g"]}).loftContinuity).toBeUndefined();
   expect(input("loft",{profileSketchIds:["a","b","c"]}).loftContinuity).toBeUndefined();
 });
+
+test("surface-to-surface blend picks opposite traversals and excludes later or consumed sources", () => {
+  const a = {kind:"surfaceNurbs",net:{degreeU:1,degreeV:1,
+    points:[[[-8,0,0],[0,0,0]],[[-8,5,0],[0,5,0]]]}};
+  const b = {kind:"surfaceBoundary",network:{
+    points:[[[5,5,1],[5,0,1]],[[10,5,2],[10,0,2]]]}};
+  const bare = {...snap,sketches:[],featureDetails:[{id:"x",params:a},{id:"y",params:b}]} as Snapshot;
+  const patch = surfaceDraft(bare,"surface:blend",[]);
+  const d = {...defaultDraft("surfaceBlend",null,bare),...patch};
+  expect(surfaceUnavailable(bare,"surface:blend")).toBe("");
+  expect(patch.surfaceIds).toEqual(["x","y"]);
+  expect(patch.blendEnds).toEqual([{side:"u1",continuity:"G2"},{side:"v0",continuity:"G2",reverse:true}]);
+  expect(surfaceDraft(bare,"surface:blend",["feature:y","surface:x"]).surfaceIds).toEqual(["y","x"]);
+  const input = surfaceInput({...d,sketchId:"residue",profileSketchIds:["a","b"]},d as FeatureInput);
+  expect(input.profileSketchIds).toEqual([]);
+  expect(input.sketchId).toBe("");
+  expect(input.continuity).toBeUndefined();
+  expect(input.blendEnds).toEqual(patch.blendEnds);
+  const after = {...bare,featureDetails:[...bare.featureDetails!,{id:"k",params:{kind:"surfaceKnit",surfaceIds:["x","y"]}},{id:"later",params:a}]} as Snapshot;
+  expect(surfaceUnavailable(after,"surface:blend")).toBeTruthy();
+  const mixed = {...bare,sketches:snap.sketches};
+  expect(surfaceDraft(mixed,"surface:blend",["sketch:a","sketch:b"]).surfaceIds).toBeUndefined();
+  expect(surfaceDraft(mixed,"surface:blend",["surface:y"]).surfaceIds).toEqual(["y","x"]);
+});

@@ -1659,6 +1659,7 @@ export interface Feature {
    */
   rationalPatch?: boolean;
   net?: SurfaceNet;
+  blendEnds?: SurfaceBlendEnd[];
   network?: SurfaceNetwork;
   /** Optional v19 controls. Omit on older documents to preserve their format. */
   surfaceIds?: string[];
@@ -1838,6 +1839,7 @@ export interface FeatureInput {
   secondSketchId: string;
   ruled?: boolean;
   surfaceIds?: string[];
+  blendEnds?: SurfaceBlendEnd[];
   continuity?: string;
   radiusStations?: number[];
   faceThickness?: Record<string, number>;
@@ -1894,6 +1896,8 @@ export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer"
 
 /** FeaturePreview is the non-mutating live preview mesh for PropertyManager. */
 export interface FeaturePreview {
+  blendBoundaries?: Vec3[][];
+  blendSources?: BodyView[];
   pipe?: PipeInfo;
   detailEdges?: number;
   hole?: HoleSection;
@@ -3423,10 +3427,23 @@ export interface SupportRef {
 }
 
 /**
+ * SurfaceBlendEnd describes one end of a two-section blend. A side is an
+ * entire natural boundary of a source sheet, never a tessellated edge ID.
+ * Reverse changes its traversal, not the outward cross-boundary derivative.
+ */
+export interface SurfaceBlendEnd {
+  side?: string;
+  reverse?: boolean;
+  continuity: string;
+  gain?: number;
+}
+
+/**
  * Only snapshot.Surfaces can carry these display attributes. BodyCount,
  * tessellations for topology picks and the solid mass calculation stay pure.
  */
 export interface SurfaceInfo {
+  seams?: SurfaceSeamCheck[];
   boundaryLoops: number;
   boundaryLength: number;
   approxInput?: boolean;
@@ -3459,6 +3476,18 @@ export interface SurfaceNet {
 export interface SurfaceNetwork {
   uCount?: number;
   points?: number[][][];
+}
+
+/**
+ * SurfaceSeamCheck reports sampled discrepancies at one source/bridge
+ * junction. Curvature is signed with the source normal, in inverse mm.
+ * Samples complement the exact construction; they are not global bounds.
+ */
+export interface SurfaceSeamCheck {
+  samples: number;
+  maxGap: number;
+  maxNormalAngleDeg: number;
+  maxCurvatureJump: number;
 }
 
 /** TitleBlock holds GB/T 10609 / ISO engineering drawing title block metadata. */

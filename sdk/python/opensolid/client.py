@@ -1067,6 +1067,7 @@ class OpenSolidClient:
         net: Mapping[str, Any] | None = None,
         network: Mapping[str, Any] | None = None,
         continuity: str | None = None,
+        blend_ends: Sequence[Mapping[str, Any]] | None = None,
         surface_ids: Sequence[str] | None = None,
         require_exact: bool | None = None,
         **extra: Any,
@@ -1077,6 +1078,7 @@ class OpenSolidClient:
             "net": dict(net) if net is not None else None,
             "network": dict(network) if network is not None else None,
             "continuity": continuity,
+            "blendEnds": [dict(e) for e in blend_ends] if blend_ends is not None else None,
             "surfaceIds": list(surface_ids) if surface_ids is not None else None,
             "requireExact": require_exact,
         }))

@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 22
+const DocumentVersion = 23
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -105,9 +105,10 @@ type Feature struct {
 
 	// v21 preserves the chosen curve correspondence on reload. Older
 	// files retain their original sampled/arc-length parameterization.
-	RationalPatch bool            `json:"rationalPatch,omitempty"`
-	Net           *SurfaceNet     `json:"net,omitempty"`
-	Network       *SurfaceNetwork `json:"network,omitempty"`
+	RationalPatch bool              `json:"rationalPatch,omitempty"`
+	Net           *SurfaceNet       `json:"net,omitempty"`
+	BlendEnds     []SurfaceBlendEnd `json:"blendEnds,omitempty"`
+	Network       *SurfaceNetwork   `json:"network,omitempty"`
 
 	// Optional v19 controls. Omit on older documents to preserve their format.
 	SurfaceIDs     []string           `json:"surfaceIds,omitempty"`
@@ -1176,6 +1177,9 @@ func (d *Document) forStorage() *Document {
 		if f.requiresV19() {
 			cp.Version = max(cp.Version, 19)
 		}
+		if len(f.BlendEnds) > 0 {
+			cp.Version = max(cp.Version, 23)
+		}
 		if f.Network != nil {
 			cp.Version = max(cp.Version, 22)
 		}
@@ -1198,7 +1202,7 @@ func (d *Document) forStorage() *Document {
 	return &cp
 }
 
-// UnmarshalDocument reads v1–v22 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v23 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -1241,6 +1245,9 @@ func (d *Document) validateLoaded() error {
 	for i, f := range d.Features {
 		if f == nil {
 			return fmt.Errorf("零件包含空特征")
+		}
+		if len(f.BlendEnds) > 0 && d.Version < 23 {
+			return fmt.Errorf("独立端部混接需要版本 23 或更高的文档")
 		}
 		if f.Network != nil && d.Version < 22 {
 			return fmt.Errorf("U/V 曲线网需要版本 22 或更高的文档")

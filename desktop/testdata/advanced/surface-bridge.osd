@@ -1,0 +1,352 @@
+{
+  "requireExact": true,
+  "version": 23,
+  "title": "surface-bridge",
+  "units": "mm",
+  "sketches": null,
+  "features": [
+    {
+      "net": {
+        "degreeU": 2,
+        "degreeV": 2,
+        "points": [
+          [
+            [
+              -12,
+              -7,
+              0,
+              1.1
+            ],
+            [
+              -6,
+              -6.5,
+              0,
+              0.97
+            ],
+            [
+              0,
+              -6,
+              2,
+              1.05
+            ]
+          ],
+          [
+            [
+              -12,
+              -1,
+              2,
+              0.92
+            ],
+            [
+              -6,
+              -0.5,
+              5,
+              0.88
+            ],
+            [
+              0,
+              0,
+              6,
+              0.9
+            ]
+          ],
+          [
+            [
+              -12,
+              5,
+              0
+            ],
+            [
+              -6,
+              5.5,
+              1,
+              1.1
+            ],
+            [
+              0,
+              6,
+              2
+            ]
+          ]
+        ]
+      },
+      "id": "f2",
+      "name": "NURBS 曲面1",
+      "kind": "surfaceNurbs",
+      "sketchId": "",
+      "op": "surface",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    },
+    {
+      "net": {
+        "degreeU": 3,
+        "degreeV": 2,
+        "points": [
+          [
+            [
+              10,
+              6,
+              1
+            ],
+            [
+              10,
+              2,
+              4,
+              0.97
+            ],
+            [
+              10,
+              -2,
+              3,
+              1.08
+            ],
+            [
+              10,
+              -6,
+              2
+            ]
+          ],
+          [
+            [
+              15,
+              5.75,
+              1,
+              1.06
+            ],
+            [
+              15,
+              1.75,
+              2
+            ],
+            [
+              15,
+              -2.25,
+              1,
+              1.02
+            ],
+            [
+              15,
+              -6.25,
+              0,
+              0.98
+            ]
+          ],
+          [
+            [
+              20,
+              5.5,
+              0
+            ],
+            [
+              20,
+              1.5,
+              2,
+              1.08
+            ],
+            [
+              20,
+              -2.5,
+              2
+            ],
+            [
+              20,
+              -6.5,
+              1
+            ]
+          ]
+        ]
+      },
+      "id": "f3",
+      "name": "NURBS 曲面2",
+      "kind": "surfaceNurbs",
+      "sketchId": "",
+      "op": "surface",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    },
+    {
+      "rationalPatch": true,
+      "blendEnds": [
+        {
+          "side": "u1",
+          "continuity": "G2",
+          "gain": 0.92
+        },
+        {
+          "side": "v0",
+          "reverse": true,
+          "continuity": "G2",
+          "gain": 1.15
+        }
+      ],
+      "surfaceIds": [
+        "f2",
+        "f3"
+      ],
+      "id": "f4",
+      "name": "边界混接1",
+      "kind": "surfaceBlend",
+      "sketchId": "",
+      "op": "surface",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    },
+    {
+      "surfaceIds": [
+        "f2",
+        "f4",
+        "f3"
+      ],
+      "id": "f5",
+      "name": "缝合曲面1",
+      "kind": "surfaceKnit",
+      "sketchId": "",
+      "op": "surface",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    }
+  ],
+  "nextId": 5,
+  "created": "2026-12-16T04:38:29.178614489Z"
+}

@@ -198,6 +198,25 @@ assert all(abs(mid[k] - v) < 1e-12 for k, v in zip("xyz", (4, 3, 2)))
 
 For a Gordon network use `network={"uCount": 3}` with three ordered U profiles followed by the V profiles. Each curve must have a break at every crossing. Each family supports 2–8 curves. See the [six-curve recipe](../../desktop/testdata/advanced/curve-network.json) and the [solid with an interpolated lid](../../desktop/testdata/advanced/network-solid.json).
 
+### Bridge two existing surfaces
+
+Continuing with the edited grid above, the following example connects its U=1 boundary to U=0 of a new sheet. U is constant on these boundaries and V runs along them. Use `reverse=True` on one end if the traversal is reversed.
+
+```python
+other = client.create_feature("surfaceNurbs", net={
+    "degreeU": 1, "degreeV": 1,
+    "points": [[[16, 0, 1], [24, 0, 1]], [[16, 6, 8], [24, 6, 8]]],
+})
+bridge = client.create_feature("surfaceBlend", surface_ids=[sid, other.created_id],
+                               blend_ends=[{"side": "u1", "continuity": "G2"},
+                                           {"side": "u0", "continuity": "G1", "gain": 1.2}])
+checks = client.inspect("surfaces", id=bridge.created_id)["surfaces"][0]["seams"]
+assert checks[0]["maxCurvatureJump"] < 1e-8
+assert all(q["maxGap"] < 1e-8 and q["maxNormalAngleDeg"] < 1e-6 for q in checks)
+```
+
+The two checks report sampled gap in mm, normal angle in degrees and transverse normal curvature jump in inverse mm. Curvature matching applies to G2 ends. The source sheets remain available for sewing. Use the [closed lid recipe](../../desktop/testdata/advanced/bridge-solid.json) for a complete example. Set `inspect={"what": "surfaces", "id": "$op5"}` in a dry run to check the intermediate bridge after sewing. Use actual feature IDs after committing.
+
 ## Quick Start: Headless CLI (`OpenSolidCLI`)
 
 ```python

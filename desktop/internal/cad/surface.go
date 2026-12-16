@@ -39,6 +39,7 @@ func (f *Feature) IsOpenSurface() bool {
 // Mesh data lives once in Effects[ID]. A trim consumes its input without
 // mutating the original, so rollback and preview can still use that input.
 type SurfaceBody struct {
+	Seams                []SurfaceSeamCheck
 	ID                   string
 	ConsumedBy           string
 	BoundaryLoops        int
@@ -127,8 +128,8 @@ func (f *Feature) validateFeatureOptions() error {
 	if f.Net != nil && f.Kind != FeatSurfaceNurbs || f.RationalPatch && f.Kind != FeatSurfaceBlend && f.Kind != FeatSurfaceBoundary {
 		return fmt.Errorf("控制网或曲面参数化方式与特征类型不匹配")
 	}
-	if f.Kind != FeatSurfaceKnit && len(f.SurfaceIDs) != 0 || f.Kind != FeatSurfaceBlend && f.Continuity != "" {
-		return fmt.Errorf("源曲面列表仅适用于缝合，连续性仅适用于混接曲面")
+	if f.Kind != FeatSurfaceBlend && (f.Continuity != "" || len(f.BlendEnds) > 0 || f.Kind != FeatSurfaceKnit && len(f.SurfaceIDs) > 0) {
+		return fmt.Errorf("源曲面列表用于缝合或混接，连续性仅用于混接曲面")
 	}
 	if len(f.ContourIDs) > 0 && (f.Kind != FeatExtrude || f.Thin) {
 		return fmt.Errorf("封闭区域选择仅适用于非薄壁拉伸或切除")
@@ -221,7 +222,23 @@ func (d *Document) evaluateSurface(f *Feature, res *BuildResult) (*Mesh, Surface
 		info.ApproxInput = section.approx
 		mesh, err = fillSurface(f.ID, section)
 	} else if f.Kind.advancedSurface() {
-		if f.Kind == FeatSurfaceKnit {
+		if f.surfaceBridge() {
+			for _, id := range f.SurfaceIDs {
+				src := res.Surface(id)
+				if src == nil || src.ConsumedBy != "" || src.ApproxInput {
+					return nil, info, fmt.Errorf("混接源曲面 %q 必须位于当前特征之前且未被消耗", id)
+				}
+			}
+			bridge, e := d.buildBridge(f)
+			if e != nil {
+				return nil, info, e
+			}
+			info.Seams, e = bridge.checkSeams()
+			if e != nil {
+				return nil, info, e
+			}
+			mesh, err = bridge.mesh(f.ID)
+		} else if f.Kind == FeatSurfaceKnit {
 			info.ApproxInput = !d.exactKnitSources(f, res)
 			mesh, err = knitSurface(f, res)
 		} else {

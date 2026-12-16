@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
@@ -9,9 +10,10 @@ import (
 // Only snapshot.Surfaces can carry these display attributes. BodyCount,
 // tessellations for topology picks and the solid mass calculation stay pure.
 type SurfaceInfo struct {
-	BoundaryLoops  int     `json:"boundaryLoops"`
-	BoundaryLength float64 `json:"boundaryLength"`
-	ApproxInput    bool    `json:"approxInput,omitempty"`
+	Seams          []cad.SurfaceSeamCheck `json:"seams,omitempty"`
+	BoundaryLoops  int                    `json:"boundaryLoops"`
+	BoundaryLength float64                `json:"boundaryLength"`
+	ApproxInput    bool                   `json:"approxInput,omitempty"`
 }
 
 func surfaceIdentity(d *cad.Document, id string) (string, bool) {
@@ -32,7 +34,7 @@ func surfaceView(d *cad.Document, b *cad.BuildResult, info cad.SurfaceBody) Body
 	view.Name, view.Hidden = surfaceIdentity(d, info.ID)
 	view.FeatureID = info.ID
 	view.Color = "#7bb7bd"
-	view.Surface = &SurfaceInfo{BoundaryLoops: info.BoundaryLoops, BoundaryLength: info.BoundaryLength, ApproxInput: info.ApproxInput}
+	view.Surface = &SurfaceInfo{Seams: slices.Clone(info.Seams), BoundaryLoops: info.BoundaryLoops, BoundaryLength: info.BoundaryLength, ApproxInput: info.ApproxInput}
 	return view
 }
 
@@ -58,12 +60,12 @@ func surfaceInput(t *docTab, f *cad.Feature, in FeatureInput) error {
 	f.Op = "surface"
 	if f.Kind == cad.FeatSurfaceBlend || f.Kind == cad.FeatSurfaceBoundary {
 		old := t.partDoc.Feature(f.ID)
-		f.RationalPatch = f.Network != nil || old == nil || old.Kind != f.Kind || old.RationalPatch
+		f.RationalPatch = len(f.BlendEnds) > 0 || f.Network != nil || old == nil || old.Kind != f.Kind || old.RationalPatch
 	}
-	if f.Kind == cad.FeatSurfaceBlend && f.Continuity == "" {
+	if f.Kind == cad.FeatSurfaceBlend && f.Continuity == "" && len(f.BlendEnds) == 0 {
 		f.Continuity = "G2"
 	}
-	if f.Network != nil && f.Network.Points != nil {
+	if f.Kind == cad.FeatSurfaceBlend && len(f.SurfaceIDs) > 0 || f.Network != nil && f.Network.Points != nil {
 		return nil
 	}
 	if f.Kind == cad.FeatSurfaceLoft || f.Kind == cad.FeatSurfaceBoundary || f.Kind == cad.FeatSurfaceBlend {

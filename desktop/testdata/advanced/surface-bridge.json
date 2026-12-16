@@ -1,0 +1,26 @@
+{
+  "title": "双曲率有理边界混接",
+  "newPart": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"feature","kind":"surfaceNurbs","net":{
+      "degreeU":2,"degreeV":2,
+      "points":[
+        [[-12,-7,0,1.1],[-6,-6.5,0,0.97],[0,-6,2,1.05]],
+        [[-12,-1,2,0.92],[-6,-0.5,5,0.88],[0,0,6,0.9]],
+        [[-12,5,0],[-6,5.5,1,1.1],[0,6,2]]
+      ]}},
+    {"type":"feature","kind":"surfaceNurbs","net":{
+      "degreeU":3,"degreeV":2,
+      "points":[
+        [[10,6,1],[10,2,4,0.97],[10,-2,3,1.08],[10,-6,2]],
+        [[15,5.75,1,1.06],[15,1.75,2],[15,-2.25,1,1.02],[15,-6.25,0,0.98]],
+        [[20,5.5,0],[20,1.5,2,1.08],[20,-2.5,2],[20,-6.5,1]]
+      ]}},
+    {"type":"feature","kind":"surfaceBlend","surfaceIds":["$op1","$op2"],"blendEnds":[
+      {"side":"u1","continuity":"G2","gain":0.92},
+      {"side":"v0","reverse":true,"continuity":"G2","gain":1.15}
+    ]},
+    {"type":"feature","kind":"surfaceKnit","surfaceIds":["$op1","$op3","$op2"]}
+  ]
+}

@@ -1059,7 +1059,90 @@ async function curveNetworkDefinition() {
   }
 }
 
+async function bridgeControls() {
+  await reset();
+  for (const x of [-20,10]) {
+    await rpc("AddFeature", {kind:"surfaceNurbs",op:"surface",net:{
+      degreeU:2,degreeV:2,points:[-10,0,10].map((y,j)=>[0,5,10].map((u,i)=>[x+u,y,(j===1?3:0)+(i===1?1:0)]))
+    }});
+  }
+  const page = await open();
+  const command = id => page.evaluate(id => window.trigger("command", id), id);
+  const valid = () => page.locator("#sf-result").filter({hasText:"末端"}).waitFor();
+  const param = d => d.featureDetails?.[2]?.params;
+  try {
+    await command("surface:blend");
+    await valid();
+    assert.equal(await page.inputValue("#sf-blend-type"),"sheets");
+    assert.equal(await page.inputValue("#sf-side-0"),"u1");
+    assert.equal(await page.inputValue("#sf-side-1"),"u0");
+    assert.equal(await page.locator(".sf-seam").count(),2);
+    await page.check("#sf-flip-1");
+    await page.locator("#sf-result").filter({hasText:"无有效预览"}).waitFor();
+    await page.uncheck("#sf-flip-1");
+    await valid();
+    await page.selectOption("#sf-cont-0","G0");
+    assert.equal(await page.locator("#sf-gain-0").count(),0);
+    await page.selectOption("#sf-cont-0","G1");
+    await page.fill("#sf-gain-0","0.08");
+    await page.locator("#sf-result").filter({hasText:"强度须"}).waitFor();
+    await page.fill("#sf-gain-0","1.5");
+    await valid();
+    await page.fill("#sf-gain-1","0.9");
+    await valid();
+    await page.click("#pm-ok");
+    const doc=await waitForDocument(page,d=>param(d)?.kind==="surfaceBlend");
+    assert.deepEqual(param(doc).surfaceIds, doc.features.slice(0,2).map(f=>f.id));
+    assert.equal(param(doc).blendEnds[0].continuity,"G1");
+    assert.equal(param(doc).blendEnds[0].gain,1.5);
+    assert.equal(param(doc).blendEnds[1].gain,.9);
+    assert.equal(doc.sketches.length,0);
+    assert.equal(doc.surfaces.length,3);
+    await command("undo");
+    await waitForDocument(page,d=>d.features.length===2);
+    await command("redo");
+    await waitForDocument(page,d=>param(d)?.blendEnds?.[0].gain===1.5);
+    console.log("PASS bridge creation, endpoint match, reversal, G0/G1/G2, gain guards, undo/redo");
+  } finally {
+    await page.close();
+  }
+}
+
+async function bridgeDefinition() {
+  await reset();
+  const page = await open();
+  try {
+    await page.evaluate(() => {
+      const call = window.mygo.callWith;
+      window.mygo.callWith = (method,args) => method === "Solid.PickDocumentPath"
+        ? Promise.resolve("testdata/advanced/surface-bridge.osd") : call(method,args);
+      window.trigger("command","open");
+    });
+    const doc = await waitForDocument(page,d=>d.features.length===4);
+    assert.equal(doc.surfaces.length,1);
+    const feature = page.locator('.node[data-kind="feature"]').nth(2);
+    await feature.dblclick();
+    const preview = () => page.locator("#sf-result").filter({hasText:"末端"}).waitFor();
+    await preview();
+    assert.equal(await page.locator("#sf-sheet-1 option").count(),2);
+    assert.equal(await page.inputValue("#sf-side-1"),"v0");
+    assert.equal(await page.isChecked("#sf-flip-1"),true);
+    assert.equal(await page.inputValue("#sf-gain-0"),"0.92");
+    await page.fill("#sf-gain-0","1.13");
+    await preview();
+    await page.click("#pm-ok");
+    const edited = await waitForDocument(page,d=>d.featureDetails?.[2]?.params.blendEnds?.[0].gain===1.13);
+    assert.equal(edited.surfaces.length,1);
+    assert.equal(edited.kernel.metrics.surfaceFaces,3);
+    assert.ok(Math.abs(edited.kernel.metrics.surfaceArea-doc.kernel.metrics.surfaceArea)>.001);
+    console.log("PASS re-edit consumed bridge in a sewn exact shell");
+  } finally {
+    await page.close();
+  }
+}
+
 async function coreInteractions() {
+  await bridgeControls();
   await networkControls();
   await nurbsControls();
   await openPart();
@@ -1080,6 +1163,7 @@ try {
   if (process.env.OPEN_SOLID_E2E_SLDPRT === "1" || process.env.OPEN_SOLID_E2E_FOCUS === "sldprt") {
     await solidWorksSketches();
     await curveNetworkDefinition();
+    await bridgeDefinition();
   }
   assert.deepEqual(errors, []);
 } finally {

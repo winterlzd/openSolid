@@ -336,6 +336,15 @@ func (d *Document) networkPatches(f *Feature) ([]splinePatch, error) {
 	return patches, nil
 }
 
+func networkSamples(n int) []float64 {
+	total := n * max(12, (48+n-1)/n)
+	vals := make([]float64, total+1)
+	for i := range vals {
+		vals[i] = float64(i) / float64(total)
+	}
+	return vals
+}
+
 func (d *Document) networkMesh(f *Feature) (*Mesh, error) {
 	patches, err := d.networkPatches(f)
 	if err != nil {
@@ -344,18 +353,10 @@ func (d *Document) networkMesh(f *Feature) (*Mesh, error) {
 	nu, nv, _ := f.Network.Size(len(f.ProfileSketchIDs))
 	nu--
 	nv--
-	sample := func(n int) []float64 {
-		total := n * max(12, (48+n-1)/n)
-		vals := make([]float64, total+1)
-		for i := range vals {
-			vals[i] = float64(i) / float64(total)
-		}
-		return vals
-	}
 	at := func(u, v float64) (SurfaceEvaluation, error) {
 		a, b := u*float64(nu), v*float64(nv)
 		i, j := min(int(a), nu-1), min(int(b), nv-1)
 		return patches[j*nu+i].at(a-float64(i), b-float64(j))
 	}
-	return regularSheetMesh(f.ID, "network", sample(nu), sample(nv), at)
+	return regularSheetMesh(f.ID, "network", networkSamples(nu), networkSamples(nv), at)
 }

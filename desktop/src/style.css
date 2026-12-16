@@ -3073,6 +3073,9 @@ dialog.drive-dialog {
 .pmi-label.trial { color:#975415; background:#fff7df; pointer-events:none; }
 .pmi-lines path.trial { stroke:#bf6b09; }
 
+.surface-fields .sf-side-key { display:inline-block; width:9px; height:9px; margin-right:6px; background:#1464bd; }
+.surface-fields .sf-side-1 { background:#a52d75; }
+.surface-fields .sf-seam { grid-column:1 / -1; margin-top:5px; border-top:1px solid var(--panel-line); padding-top:5px; }
 .surface-fields .pm-note { margin: 3px 0; }
 .surface-fields .pm-row label { width: 54px; }
 .surface-fields input:invalid { border-color: #b24622; }

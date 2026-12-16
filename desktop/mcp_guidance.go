@@ -421,7 +421,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "build_part", Kind: "build_part", Summary: "Stage a part or trial against an isolated copy of the active part.",
 		Required: []string{"ops:[{type,params},...]"},
 		Optional: map[string]any{"newPart": "bool", "title": "part name, omit for *零件 on a new part. Save using workspace save with a named path", "requireExact": "bool, require an OCCT B-Rep before commit and for later edits", "strict": "bool, reject empty cuts, detached merges and new open or non-manifold mesh edges", "dryRun": "bool, do not commit", "inspect": "only with dryRun, {what:views|section_view|holes|surfaces,...}", "docId": "string", "ifRevision": "integer", "rollbackOnError": "default true"},
-		Notes:    "Use $op1, $op2 for prior operation IDs in surfaceIds, sourceFeature, sketchId, profileSketchIds or manage_feature.featureId. Count from 1 including skipped slots. Dry run returns predicted summary and geometry checks. To commit a good trial repeat ops with commitGuard.docId and commitGuard.ifRevision at top level, omit dryRun and inspect. Never reference preview IDs.",
+		Notes:    "Use $op1, $op2 for prior operation IDs in surfaceIds, sourceFeature, sketchId, profileSketchIds or manage_feature.featureId. Count from 1 including skipped slots. Dry run returns predicted summary and geometry checks. inspect what=surfaces id=$opN can probe one result even after sewing. To commit a good trial repeat ops with commitGuard.docId and commitGuard.ifRevision at top level, omit dryRun and inspect. Never reference preview IDs.",
 		Example:  `{"dryRun":true,"newPart":true,"strict":true,"ops":[{"type":"primitive","params":{"kind":"box","width":40,"height":30,"depth":8}}],"inspect":{"what":"section_view","view":"front","mapWidth":0}}`,
 	},
 	"sketches": {
@@ -643,7 +643,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "inspect", Kind: "surfaces", Summary: "Read sheet summaries or probe a NURBS, Coons, network or blend patch.",
 		Required: []string{"what=surfaces"},
 		Optional: map[string]any{"id": "featureId, optional with one active sheet", "params.uv": "[u,v] within [0,1] on the chosen patch", "params.patch": "0-based, U fastest, default 0", "params.pole": "[u,v] 0-based NURBS control point indices instead of uv", "params.throughPoint": "[u,v] 0-based interpolation point indices instead of uv"},
-		Notes:    "Areas and boundary lengths are display estimates. Evaluation uses exact basis derivatives du,dv, normal du cross dv, signed mean curvature in 1/mm and Gaussian in 1/mm². At an internal knot use the right derivative. Use what=exact to verify OCCT area.",
+		Notes:    "Use id for sampled bridge seams (gap mm, normal angle deg, transverse curvature jump 1/mm), even after sewing. Areas and boundary lengths are display estimates. Evaluation uses exact basis derivatives du,dv, normal du cross dv, signed mean curvature in 1/mm and Gaussian in 1/mm². At an internal knot use the right derivative. Use what=exact to verify OCCT area.",
 		Example:  `{"what":"surfaces","params":{"uv":[0.5,0.5]}}`,
 	},
 	"surfaceBoundary": {
@@ -660,9 +660,10 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Example:  `{"kind":"surfaceFill","plane":"front","profile":{"kind":"rect","width":20,"height":10}}`,
 	},
 	"surfaceBlend": {
-		Tool: "create_feature", Kind: "surfaceBlend", Summary: "Blend two parallel profiles as polynomial or rational patches.",
-		Required: []string{"kind", "profiles or profileSketchIds: two sections"},
-		Optional: map[string]any{"continuity": "G0 linear, G1 tangent or G2 zero end curvature (default), relative to straight normal extensions"},
+		Tool: "create_feature", Kind: "surfaceBlend", Summary: "Two parallel profiles or a bridge between entire natural boundaries of two NURBS/network sheets.",
+		Required: []string{"kind", "two profiles or profileSketchIds, OR surfaceIds plus params.blendEnds"},
+		Optional: map[string]any{"continuity": "G0, G1 or G2 (default) on both parallel profiles instead of blendEnds", "params.blendEnds": "two {continuity:G0|G1|G2, gain?:0.1..4, side?:u0|u1|v0|v1, reverse?:bool}. No gain for G0."},
+		Notes:    "Use side and optional reverse only with surfaceIds. u0 holds U at 0 and traverses V. G1 matches the tangent plane, G2 also matches curvature. Profiles use straight normal extensions. Sources remain active until sewn. inspect what=surfaces id=bridgeId reports sampled seam errors.",
 		Example:  `{"kind":"surfaceBlend","continuity":"G2","profiles":[{"plane":"front","profile":{"kind":"circle","radius":10}},{"plane":"front","offset":25,"profile":{"kind":"circle","radius":5}}]}`,
 	},
 	"surfaceKnit": {

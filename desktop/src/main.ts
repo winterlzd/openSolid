@@ -4400,7 +4400,7 @@ async function runLivePreview() {
     const grid = current.kind==="surfaceNurbs" ? current.net?.points : current.network?.points;
     const controls = grid && !current.hideNet ?
       {points:grid,u:current.poleU??1,v:current.poleV??1,axis:current.poleAxis??2} : undefined;
-    if (prev.bodies.length === 0 && prev.error && !controls) {
+    if (prev.bodies.length === 0 && prev.error && !controls && !prev.blendBoundaries?.length) {
       vp.clearGhostPreview();
     } else {
       const replaced = current.kind === "fillet" || current.kind === "chamfer" || current.kind === "shell";
@@ -4411,6 +4411,7 @@ async function runLivePreview() {
         replaceSurfaces: !prev.error && isSurfaceTool(current.kind) && snap ? replacedSheets(snap,current) : undefined,
         detailId: replaced ? (editFeatureId || current.editId || current.editingFeatureId || "preview") : undefined,
         bodies: prev.bodies,
+        blendBoundaries:prev.blendBoundaries, blendSources:prev.blendSources,
         contourSketches: current.kind === "extrude" && !current.thin && snap
           ? pickableProfiles(snap.sketches, current.sketchId, current.profileSketchIds) : undefined,
         handle: buildHandleForDraft(current),

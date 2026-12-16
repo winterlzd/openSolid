@@ -28,3 +28,7 @@ xcuserdata/
 *.swp
 *.swo
 *~
+
+# Python MCP SDK interpreter caches
+__pycache__/
+*.py[cod]

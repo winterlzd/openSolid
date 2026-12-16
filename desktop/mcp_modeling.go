@@ -192,91 +192,92 @@ type mcpFeatureArgs struct {
 	Net          *cad.SurfaceNet     `json:"net,omitempty"`
 	RequireExact bool                `json:"requireExact,omitempty"`
 	mcpRevisionGuard
-	Sheet            *cad.SheetSpec       `json:"sheet,omitempty"`
-	Kind             string               `json:"kind"`
-	Op               string               `json:"op,omitempty"`
-	SketchID         string               `json:"sketchId,omitempty"`
-	Plane            string               `json:"plane,omitempty"`
-	Attach           *mcpAttachSpec       `json:"attach,omitempty"`
-	FaceTopoID       string               `json:"faceTopoId,omitempty"`
-	FaceIndex        *int                 `json:"faceIndex,omitempty"`
-	BodyIndex        *int                 `json:"bodyIndex,omitempty"`
-	Offset           float64              `json:"offset,omitempty"`
-	Origin           []float64            `json:"origin,omitempty"`
-	Normal           []float64            `json:"normal,omitempty"`
-	Profile          *mcpProfileSpec      `json:"profile,omitempty"`
-	Holes            []mcpProfileSpec     `json:"holes,omitempty"`
-	Profiles         []mcpLoftSectionSpec `json:"profiles,omitempty"`
-	Ruled            bool                 `json:"ruled,omitempty"`
-	SurfaceIDs       []string             `json:"surfaceIds,omitempty"`
-	Continuity       string               `json:"continuity,omitempty"`
-	RadiusStations   []float64            `json:"radiusStations,omitempty"`
-	FaceThickness    map[string]float64   `json:"faceThickness,omitempty"`
-	EndScale         float64              `json:"endScale,omitempty"`
-	LoftContinuity   string               `json:"loftContinuity,omitempty"`
-	ProfileSketchIDs []string             `json:"profileSketchIds,omitempty"`
-	GuideSketchIDs   []string             `json:"guideSketchIds,omitempty"` // port-sketch3d
-	SecondSketchID   string               `json:"secondSketchId,omitempty"`
-	BendRadius       float64              `json:"bendRadius,omitempty"`
-	PathSketchID     string               `json:"pathSketchId,omitempty"`
-	PathPlane        string               `json:"pathPlane,omitempty"`
-	PathOffset       float64              `json:"pathOffset,omitempty"`
-	PathProfile      *mcpProfileSpec      `json:"pathProfile,omitempty"`
-	Depth            float64              `json:"depth,omitempty"`
-	Depth2           float64              `json:"depth2,omitempty"`
-	EndCondition     string               `json:"endCondition,omitempty"`
-	Reverse          *bool                `json:"reverse,omitempty"`
-	Midplane         bool                 `json:"midplane,omitempty"`
-	Both             bool                 `json:"both,omitempty"`
-	Through          bool                 `json:"through,omitempty"`
-	Thin             bool                 `json:"thin,omitempty"`
-	ThinType         string               `json:"thinType,omitempty"`
-	ContourIDs       []string             `json:"contourIds,omitempty"`
-	ThinThickness    float64              `json:"thinThickness,omitempty"`
-	Draft            float64              `json:"draft,omitempty"`
-	Draft2           float64              `json:"draft2,omitempty"`
-	DraftOutward     bool                 `json:"draftOutward,omitempty"`
-	Angle            float64              `json:"angle,omitempty"`
-	Angle2           float64              `json:"angle2,omitempty"`
-	Axis             string               `json:"axis,omitempty"`
-	AxisEntityID     string               `json:"axisEntityId,omitempty"`
-	AxisOrigin       []float64            `json:"axisOrigin,omitempty"`
-	AxisDir          []float64            `json:"axisDir,omitempty"`
-	Center           []float64            `json:"center,omitempty"`
-	Points           [][]float64          `json:"points,omitempty"`
-	BoltCircle       *mcpBoltCircleSpec   `json:"boltCircle,omitempty"`
-	RectGrid         *mcpRectGridSpec     `json:"rectGrid,omitempty"`
-	Standard         string               `json:"standard,omitempty"`
-	Size             string               `json:"size,omitempty"`
-	HoleType         string               `json:"holeType,omitempty"`
-	Diameter         float64              `json:"diameter,omitempty"`
-	Counterbore      float64              `json:"counterbore,omitempty"`
-	CounterboreDepth float64              `json:"counterboreDepth,omitempty"`
-	Countersink      float64              `json:"countersink,omitempty"`
-	CountersinkAngle float64              `json:"countersinkAngle,omitempty"`
-	DrillPointAngle  *float64             `json:"drillPointAngle,omitempty"`
-	Radius           float64              `json:"radius,omitempty"`
-	Distance         float64              `json:"distance,omitempty"`
-	TangentProp      bool                 `json:"tangentProp,omitempty"`
-	ChamferAngle     float64              `json:"chamferAngle,omitempty"`
-	ShellOutward     bool                 `json:"shellOutward,omitempty"`
-	Distance2        float64              `json:"distance2,omitempty"`
-	EdgeTopoIDs      []string             `json:"edgeTopoIds,omitempty"`
-	EdgeFilter       string               `json:"edgeFilter,omitempty"`
-	FaceTopoIDs      []string             `json:"faceTopoIds,omitempty"`
-	FaceFilter       string               `json:"faceFilter,omitempty"`
-	Thickness        float64              `json:"thickness,omitempty"`
-	NeutralPlane     string               `json:"neutralPlane,omitempty"`
-	TwistDeg         float64              `json:"twistDeg,omitempty"`
-	SourceFeature    string               `json:"sourceFeature,omitempty"`
-	Count            int                  `json:"count,omitempty"`
-	Count2           int                  `json:"count2,omitempty"`
-	Spacing          []float64            `json:"spacing,omitempty"`
-	Spacing2         []float64            `json:"spacing2,omitempty"`
-	MirrorPlane      string               `json:"mirrorPlane,omitempty"`
-	Merge            *bool                `json:"merge,omitempty"`
-	ScaleFactor      float64              `json:"scaleFactor,omitempty"`
-	CombineOp        string               `json:"combineOp,omitempty"`
+	Sheet            *cad.SheetSpec        `json:"sheet,omitempty"`
+	Kind             string                `json:"kind"`
+	Op               string                `json:"op,omitempty"`
+	SketchID         string                `json:"sketchId,omitempty"`
+	Plane            string                `json:"plane,omitempty"`
+	Attach           *mcpAttachSpec        `json:"attach,omitempty"`
+	FaceTopoID       string                `json:"faceTopoId,omitempty"`
+	FaceIndex        *int                  `json:"faceIndex,omitempty"`
+	BodyIndex        *int                  `json:"bodyIndex,omitempty"`
+	Offset           float64               `json:"offset,omitempty"`
+	Origin           []float64             `json:"origin,omitempty"`
+	Normal           []float64             `json:"normal,omitempty"`
+	Profile          *mcpProfileSpec       `json:"profile,omitempty"`
+	Holes            []mcpProfileSpec      `json:"holes,omitempty"`
+	Profiles         []mcpLoftSectionSpec  `json:"profiles,omitempty"`
+	Ruled            bool                  `json:"ruled,omitempty"`
+	SurfaceIDs       []string              `json:"surfaceIds,omitempty"`
+	BlendEnds        []cad.SurfaceBlendEnd `json:"blendEnds,omitempty"`
+	Continuity       string                `json:"continuity,omitempty"`
+	RadiusStations   []float64             `json:"radiusStations,omitempty"`
+	FaceThickness    map[string]float64    `json:"faceThickness,omitempty"`
+	EndScale         float64               `json:"endScale,omitempty"`
+	LoftContinuity   string                `json:"loftContinuity,omitempty"`
+	ProfileSketchIDs []string              `json:"profileSketchIds,omitempty"`
+	GuideSketchIDs   []string              `json:"guideSketchIds,omitempty"` // port-sketch3d
+	SecondSketchID   string                `json:"secondSketchId,omitempty"`
+	BendRadius       float64               `json:"bendRadius,omitempty"`
+	PathSketchID     string                `json:"pathSketchId,omitempty"`
+	PathPlane        string                `json:"pathPlane,omitempty"`
+	PathOffset       float64               `json:"pathOffset,omitempty"`
+	PathProfile      *mcpProfileSpec       `json:"pathProfile,omitempty"`
+	Depth            float64               `json:"depth,omitempty"`
+	Depth2           float64               `json:"depth2,omitempty"`
+	EndCondition     string                `json:"endCondition,omitempty"`
+	Reverse          *bool                 `json:"reverse,omitempty"`
+	Midplane         bool                  `json:"midplane,omitempty"`
+	Both             bool                  `json:"both,omitempty"`
+	Through          bool                  `json:"through,omitempty"`
+	Thin             bool                  `json:"thin,omitempty"`
+	ThinType         string                `json:"thinType,omitempty"`
+	ContourIDs       []string              `json:"contourIds,omitempty"`
+	ThinThickness    float64               `json:"thinThickness,omitempty"`
+	Draft            float64               `json:"draft,omitempty"`
+	Draft2           float64               `json:"draft2,omitempty"`
+	DraftOutward     bool                  `json:"draftOutward,omitempty"`
+	Angle            float64               `json:"angle,omitempty"`
+	Angle2           float64               `json:"angle2,omitempty"`
+	Axis             string                `json:"axis,omitempty"`
+	AxisEntityID     string                `json:"axisEntityId,omitempty"`
+	AxisOrigin       []float64             `json:"axisOrigin,omitempty"`
+	AxisDir          []float64             `json:"axisDir,omitempty"`
+	Center           []float64             `json:"center,omitempty"`
+	Points           [][]float64           `json:"points,omitempty"`
+	BoltCircle       *mcpBoltCircleSpec    `json:"boltCircle,omitempty"`
+	RectGrid         *mcpRectGridSpec      `json:"rectGrid,omitempty"`
+	Standard         string                `json:"standard,omitempty"`
+	Size             string                `json:"size,omitempty"`
+	HoleType         string                `json:"holeType,omitempty"`
+	Diameter         float64               `json:"diameter,omitempty"`
+	Counterbore      float64               `json:"counterbore,omitempty"`
+	CounterboreDepth float64               `json:"counterboreDepth,omitempty"`
+	Countersink      float64               `json:"countersink,omitempty"`
+	CountersinkAngle float64               `json:"countersinkAngle,omitempty"`
+	DrillPointAngle  *float64              `json:"drillPointAngle,omitempty"`
+	Radius           float64               `json:"radius,omitempty"`
+	Distance         float64               `json:"distance,omitempty"`
+	TangentProp      bool                  `json:"tangentProp,omitempty"`
+	ChamferAngle     float64               `json:"chamferAngle,omitempty"`
+	ShellOutward     bool                  `json:"shellOutward,omitempty"`
+	Distance2        float64               `json:"distance2,omitempty"`
+	EdgeTopoIDs      []string              `json:"edgeTopoIds,omitempty"`
+	EdgeFilter       string                `json:"edgeFilter,omitempty"`
+	FaceTopoIDs      []string              `json:"faceTopoIds,omitempty"`
+	FaceFilter       string                `json:"faceFilter,omitempty"`
+	Thickness        float64               `json:"thickness,omitempty"`
+	NeutralPlane     string                `json:"neutralPlane,omitempty"`
+	TwistDeg         float64               `json:"twistDeg,omitempty"`
+	SourceFeature    string                `json:"sourceFeature,omitempty"`
+	Count            int                   `json:"count,omitempty"`
+	Count2           int                   `json:"count2,omitempty"`
+	Spacing          []float64             `json:"spacing,omitempty"`
+	Spacing2         []float64             `json:"spacing2,omitempty"`
+	MirrorPlane      string                `json:"mirrorPlane,omitempty"`
+	Merge            *bool                 `json:"merge,omitempty"`
+	ScaleFactor      float64               `json:"scaleFactor,omitempty"`
+	CombineOp        string                `json:"combineOp,omitempty"`
 	// port-part-adv: advanced part feature & body op args
 	PathCurveID       string    `json:"pathCurveId,omitempty"`
 	FilletType        string    `json:"filletType,omitempty"`
@@ -872,6 +873,16 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 		return mcp.ErrorResult(err.Error()), nil
 	}
 	if args.DryRun {
+		if view != nil && view.args.What == "surfaces" && view.args.ID != "" {
+			if err := resolveBatchRefs(opIDs, &view.args.ID); err != nil {
+				a.svc.mu.Unlock()
+				return mcp.ErrorResult(err.Error()), nil
+			}
+			if t.partBuild.Surface(view.args.ID) == nil {
+				a.svc.mu.Unlock()
+				return mcp.ErrorResult("所选操作没有创建曲面"), nil
+			}
+		}
 		return a.finishDryRun(ctx, guard, view, executed, batchWarnings, opErrors, previousBuild.ReportedVolume()), nil
 	}
 	a.commitPartTrial(t)
@@ -2138,6 +2149,17 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 		cur.Network.Points[*p.V][*p.U] = p.Point
 		return nil
 	}
+	if fields["blendEnds"] != nil {
+		if cur.Kind != string(cad.FeatSurfaceBlend) || fields["continuity"] != nil {
+			return fmt.Errorf("请在混接曲面中单独指定 blendEnds 或 continuity")
+		}
+		// Replace the pair atomically. In particular, never inherit a
+		// missing reverse flag or gain from a previously longer slice.
+		cur.Continuity = ""
+		cur.BlendEnds = nil
+	} else if fields["continuity"] != nil {
+		cur.BlendEnds = nil
+	}
 	if fields["network"] != nil {
 		if cur.Kind != string(cad.FeatSurfaceBoundary) {
 			return fmt.Errorf("network 仅适用于边界曲面")
@@ -2368,6 +2390,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		Ruled:            args.Ruled,
 		Net:              args.Net, Network: args.Network,
 		SurfaceIDs:       args.SurfaceIDs,
+		BlendEnds:        args.BlendEnds,
 		Continuity:       args.Continuity,
 		RadiusStations:   args.RadiusStations,
 		FaceThickness:    args.FaceThickness,
@@ -2601,6 +2624,12 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		}
 		if (kind.IsSurface() || args.Ruled || args.LoftContinuity != "") && len(args.Profiles) > 0 && (len(args.Profiles) > 16 || args.SketchID != "" || args.SecondSketchID != "" || len(args.ProfileSketchIDs) > 0) {
 			return "", fmt.Errorf("请提供 2 到 16 个内联截面或一组截面草图")
+		}
+		if kind == cad.FeatSurfaceBlend && len(args.SurfaceIDs) > 0 {
+			if len(args.Profiles) != 0 || args.Plane != "" || args.Offset != 0 || isFaceTarget || args.BodyIndex != nil || len(args.Origin) > 0 || len(args.Normal) > 0 {
+				return "", fmt.Errorf("边界混接只接受两张曲面和 blendEnds，不接受轮廓或支撑面")
+			}
+			break
 		}
 		if args.Network != nil && args.Network.Points != nil {
 			break
@@ -4063,13 +4092,18 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 		if !trial {
 			item["id"], item["name"] = s.ID, name
 		}
+		if len(s.Seams) > 0 && (id != "" || trial) {
+			item["seams"] = s.Seams
+		}
 		if s.ApproxInput {
 			item["approxInput"] = true
 		}
 		if hidden {
 			item["hidden"] = true
 		}
-		if s.ConsumedBy != "" {
+		if s.ConsumedBy != "" && trial {
+			item["consumed"] = true
+		} else if s.ConsumedBy != "" {
 			item["consumedBy"] = s.ConsumedBy
 		}
 		if f := t.partDoc.Feature(s.ID); f != nil {
@@ -4080,6 +4114,8 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 				describeNetwork(item, f.Network, len(f.ProfileSketchIDs))
 			} else if f.Net != nil {
 				describeNet(item, f.Net)
+			} else if len(f.BlendEnds) > 0 {
+				item["blendEnds"] = f.BlendEnds
 			} else if f.Continuity != "" {
 				item["continuity"] = f.Continuity
 			}
@@ -4138,7 +4174,15 @@ func describeSurface(item map[string]any, f *cad.Feature) {
 			}
 		}
 		if f.Kind == cad.FeatSurfaceBlend {
-			item["continuity"] = f.Continuity
+			if len(f.BlendEnds) > 0 {
+				item["blendEnds"] = slices.Clone(f.BlendEnds)
+				if len(f.SurfaceIDs) > 0 {
+					item["surfaceIds"] = slices.Clone(f.SurfaceIDs)
+					return
+				}
+			} else {
+				item["continuity"] = f.Continuity
+			}
 		}
 		item["profileSketchIds"] = slices.Clone(f.ProfileSketchIDs)
 	case cad.FeatThicken:

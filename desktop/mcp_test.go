@@ -7108,3 +7108,131 @@ func TestMCPMassMeasurementBasisAndGuards(t *testing.T) {
 		t.Fatal(z)
 	}
 }
+
+func TestMCPSurfaceBridgeBatchAndSeamDiagnostics(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	reject := func(name string, args obj) bool {
+		t.Helper()
+		rpc := c.rpc("tools/call", obj{"name": name, "arguments": args})
+		if rpc.Error != nil {
+			return rpc.Error.Code == -32602
+		}
+		var res struct {
+			IsError bool `json:"isError"`
+		}
+		return json.Unmarshal(rpc.Result, &res) == nil && res.IsError
+	}
+	data, err := os.ReadFile("testdata/advanced/surface-bridge.json")
+	var recipe obj
+	if err != nil || json.Unmarshal(data, &recipe) != nil {
+		t.Fatal(err)
+	}
+	recipe["requireExact"] = exchange.Available()
+	check := func(report obj, trial bool) obj {
+		t.Helper()
+		raw, _ := json.Marshal(report)
+		for _, forbidden := range []string{"points", "controlPoints", "patches", "indices", "triangles", "vertices", "normals"} {
+			if len(raw) > 1650 || bytes.Contains(raw, []byte(`"`+forbidden+`":`)) {
+				t.Fatalf("unbounded surface report (%d) %.300s", len(raw), raw)
+			}
+		}
+		if num(report, "count") != 1 || num(report, "patchCount") != 1 || report["evaluation"] == nil {
+			t.Fatal(report)
+		}
+		item := report["surfaces"].([]any)[0].(obj)
+		if trial && (item["id"] != nil || item["surfaceIds"] != nil || item["consumedBy"] != nil || item["consumed"] != true) {
+			t.Fatal("trial exposed IDs", item)
+		}
+		if len(item["blendEnds"].([]any)) != 2 || len(item["seams"].([]any)) != 2 {
+			t.Fatal(item)
+		}
+		for _, q := range item["seams"].([]any) {
+			seam := q.(obj)
+			if num(seam, "samples") != 11 || num(seam, "maxGap") > 1e-9 || num(seam, "maxNormalAngleDeg") > 1e-8 || num(seam, "maxCurvatureJump") > 1e-9 {
+				t.Fatal(seam)
+			}
+		}
+		return item
+	}
+	uv := obj{"uv": []float64{.3, .7}}
+	recipe["dryRun"] = true
+	recipe["inspect"] = obj{"what": "surfaces", "id": "$op3", "params": uv}
+	trial := c.mustTool("build_part", recipe)
+	check(trial["inspection"].(obj), true)
+	if len(s.State().Features) != 0 {
+		t.Fatal("preview committed")
+	}
+	for _, badID := range []string{"$op0", "$op5", "$op03", "abc"} {
+		recipe["inspect"] = obj{"what": "surfaces", "id": badID}
+		if !reject("build_part", recipe) {
+			t.Fatal("accepted invalid dryRun id", badID)
+		}
+	}
+	delete(recipe, "dryRun")
+	delete(recipe, "inspect")
+	made := c.mustTool("build_part", recipe)["createdIds"].([]any)
+	if len(made) != 4 || len(s.State().Sketches) != 0 {
+		t.Fatal(made)
+	}
+	id := made[2].(string)
+	get := c.mustTool("manage_feature", obj{"action": "get", "featureId": id})
+	inspect := get["nextInspect"].(obj)
+	inspect["params"] = uv
+	item := check(c.mustTool("inspect", inspect), false)
+	if item["consumedBy"] != made[3] || item["id"] != id || len(item["surfaceIds"].([]any)) != 2 {
+		t.Fatal(item)
+	}
+	def, err := s.GetFeature(id)
+	if err != nil || len(def.BlendEnds) != 2 {
+		t.Fatal(def, err)
+	}
+	def.BlendEnds[0].Gain = 2
+	if current, _ := s.GetFeature(id); current.BlendEnds[0].Gain != .92 {
+		t.Fatal("editor alias")
+	}
+	def.EditID = id
+	preview, err := s.PreviewFeature(def)
+	if err != nil || preview.Error != "" || len(preview.Bodies) != 1 || len(preview.Bodies[0].Surface.Seams) != 2 || len(preview.BlendBoundaries) != 2 || len(preview.BlendSources) != 2 {
+		t.Fatal(err, preview.Error)
+	}
+	if preview.BlendBoundaries[0][0].Dist(cad.V3(0, -6, 2)) > 1e-10 || preview.BlendBoundaries[1][0].Dist(cad.V3(10, -6, 2)) > 1e-10 {
+		t.Fatal("wrong traversal")
+	}
+	def.BlendEnds[1].Reverse = false
+	invalid, err := s.PreviewFeature(def)
+	if err != nil || invalid.Error == "" || len(invalid.Bodies) != 0 || len(invalid.BlendBoundaries) != 2 || invalid.BlendBoundaries[1][0].Dist(cad.V3(10, 6, 1)) > 1e-10 {
+		t.Fatal("lost invalid pairing overlay", err, invalid.Error)
+	}
+	first := obj{"side": "u1", "continuity": "G1"}
+	last := obj{"side": "v0", "continuity": "G2", "reverse": true}
+	update := obj{"action": "update", "featureId": id, "params": obj{"blendEnds": []obj{first, last}}}
+	c.mustTool("manage_feature", update)
+	got, err := s.GetFeature(id)
+	if err != nil || got.BlendEnds[0].Gain != 0 || got.BlendEnds[1].Gain != 0 || got.BlendEnds[0].Continuity != "G1" {
+		t.Fatal(err, got)
+	}
+	report := c.mustTool("inspect", inspect)["surfaces"].([]any)[0].(obj)
+	if num(report["seams"].([]any)[0].(obj), "maxCurvatureJump") < 1e-4 {
+		t.Fatal(report)
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	check(c.mustTool("inspect", inspect), false)
+	rev := s.State().Revision
+	for _, patch := range []obj{
+		{"continuity": "G0"},
+		{"blendEnds": []obj{first}},
+		{"blendEnds": []obj{first, {"side": "v0", "continuity": "G2", "reversed": true}}},
+		{"blendEnds": []obj{first, {"side": "v0", "continuity": "G2"}}},
+		{"blendEnds": []obj{first, last}, "continuity": "G1"},
+		{"surfaceIds": []any{made[0], made[0]}},
+		{"profileSketchIds": []string{"sk1", "sk2"}},
+	} {
+		update["params"] = patch
+		if !reject("manage_feature", update) || s.State().Revision != rev {
+			t.Fatal("invalid update altered history", patch)
+		}
+	}
+	check(c.mustTool("inspect", inspect), false)
+}

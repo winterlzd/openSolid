@@ -343,7 +343,33 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - 这是半径 8、高 12 的四分之一圆柱，精确面积为 48π mm²。中点约为 (5.656854, 5.656854, 6)，高斯曲率 0，按 U 叉 V 方向的平均曲率为 −0.0625 mm⁻¹。曲面列表的面积与边界长度来自预览，OCCT 面积请查 `inspect what=exact`。
 - 提交后用 `inspect {"what":"surfaces","id":"f1","params":{"uv":[0.5,0.5],"patch":0}}` 查询片内归一化参数的点、法向、两向导数及曲率。将 f1 换为返回的特征 ID。对 NURBS、混接、四边 Coons 及曲线网有效，片号从 0 开始，U 方向先递增，内部节点用右侧导数。试算只能查询唯一的活动片体。
 - `inspect {"what":"surfaces","id":"f1","params":{"pole":[1,0]}}` 仅返回一个控制点及摘要。`manage_feature {"action":"update","featureId":"f1","params":{"pole":{"u":1,"v":0,"point":[8,8,1]}}}` 省略权重会保留原值。整网替换用 `params.net`，保持形状的细分用 `params.insertKnot={"axis":"U","knot":0.5}`。单点或细分各自单独提交，可用 `build_part` 组合操作、试算并检查 `commitGuard`。错误或过期修订不能覆盖已有文档。
-- 新版边界与混接将直线、圆弧、圆及受支持的三次样条段构造成最多 256 片 B 样条。需要匹配任意实体邻面、周期面或非平行混接时请先拆分或另建控制网。精确导出仍须通过 OCCT 拓扑校验。
+- 新版边界与混接将直线、圆弧、圆及受支持的三次样条段构造成最多 256 片 B 样条。需要匹配任意实体邻面、周期面或非平行草图截面时请先拆分或另建控制网。精确导出仍须通过 OCCT 拓扑校验。
+
+#### 两侧曲面边界混接
+
+使用 `surfaceBlend` 的 `surfaceIds` 指定两张未剪裁、未消耗的 NURBS 或曲线网曲面。下例可作为 `build_part` 的参数直接试算。最后一步已经缝合，仍可用操作号检查第三步的混接。
+
+```json
+{
+  "dryRun":true, "newPart":true, "requireExact":true,
+  "ops":[
+    {"type":"feature","kind":"surfaceNurbs","net":{"degreeU":1,"degreeV":1,
+      "points":[[[0,0,0],[8,0,0]],[[0,6,0],[8,6,4]]]}},
+    {"type":"feature","kind":"surfaceBoundary","network":{
+      "points":[[[16,0,1],[24,0,1]],[[16,6,8],[24,6,8]]]}},
+    {"type":"feature","kind":"surfaceBlend","surfaceIds":["$op1","$op2"],
+      "blendEnds":[{"side":"u1","continuity":"G2"},{"side":"u0","continuity":"G1","gain":1.2}]},
+    {"type":"feature","kind":"surfaceKnit","surfaceIds":["$op1","$op3","$op2"]}
+  ],
+  "inspect":{"what":"surfaces","id":"$op3","params":{"uv":[0.5,0.5]}}
+}
+```
+
+- `u0`、`u1` 固定 U，沿 V 增大方向遍历。`v0`、`v1` 固定 V，沿 U 遍历。`reverse:true` 反转对应边的遍历顺序。第一个参数沿接缝，第二个参数从起端指向末端。片号按两端沿边界合并后的非零节点区间排列。
+- `G0` 只要求位置，`G1` 再匹配切平面，`G2` 再匹配法曲率。强度 `gain` 仅用于 G1、G2，默认 1，范围 0.1–4。换用两个平行草图时可保留 `blendEnds`，去掉 `side` 和 `reverse`，或改用统一 `continuity`。不能同时指定 `continuity` 和 `blendEnds`。
+- `inspect` 的 `what:"surfaces"` 加特征 `id`，或试算的 `id:"$op3"`，会在 `surfaces[0].seams` 返回两组 `samples`、`maxGap`（mm）、`maxNormalAngleDeg`（度）和 `maxCurvatureJump`（1/mm）。每个节点区间取 9 个内部点，另加全边两个端点。比较横向法曲率时先统一法线方向。最大值仅限采样点，G0 和 G1 不要求曲率差为零。
+- 试算只接受本批次的操作号，响应不含临时特征 ID。提交时去掉 `dryRun` 与 `inspect`，可带上试算返回的 `commitGuard` 字段。提交后使用 `createdIds` 中实际的 ID。修改端部时用 `manage_feature` 的 `action:"update"` 一次替换完整一对 `params.blendEnds`。不写入或返回原始显示网格。
+- 另见[不等权重双曲面](testdata/advanced/surface-bridge.json)和[混接成实体](testdata/advanced/bridge-solid.json)。当前只支持整条自然边界，不支持实体边链。源面或过渡面退化、交叉、权重越界以及无效缝合会中止严格批次。
 
 #### 曲线网曲面
 
@@ -397,7 +423,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | [surfaceNurbs](testdata/advanced/nurbs-solid.json) | `net` 直接给出世界坐标控制网，无需草图。独立片体可剪裁或参与缝合。 |
 | `surfaceBoundary` | `profiles` 或 `profileSketchIds`，默认按周向排列四个开放截面。指定 `params.network` 时使用点阵或有序的 U/V 草图网，见[曲线网](#曲线网曲面)。 |
 | `surfaceFill` | `profile` 或 `sketchId`，一个无孔平面闭环。 |
-| `surfaceBlend` | `profiles` 或 `profileSketchIds`，两个平行截面，开闭一致。`continuity` 为 G0、G1 或默认 G2。相切与零曲率条件以截面法向直拉延伸为参照。 |
+| `surfaceBlend` | 两个平行截面用 `profiles` 或 `profileSketchIds` 加 `continuity` 或独立 `blendEnds`。两张曲面用 `surfaceIds` 加含边界和方向的 `blendEnds`。 |
 | `surfaceKnit` | `surfaceIds` 指向 2–16 个相邻活动片体。曲边采样点和边段须匹配，共线直边支持从公共端点起细分。默认 `op:"surface"` 生成连通开放片体；显式 `op:"boss"` 在严格 B-Rep 下生成单个独立实体，不支持 `merge:true`。精确输入限未裁剪的解析填充、拉伸、直纹放样或精确 NURBS、混接、边界片体。闭壳模式还接受由它们缝出的一级开放组。 |
 
 #### 开放曲面

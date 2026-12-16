@@ -168,10 +168,10 @@ func (loft *surfaceLoft) samples() ([]float64, []int, error) {
 func surfaceBlend(a, b Vec3, t float64) Vec3 { return a.Add(b.Sub(a).Scale(t)) }
 
 func (loft *surfaceLoft) mesh(id string) (*Mesh, error) {
-	return loft.meshWithContinuity(id, "G0")
+	return loft.meshWithLaw(id, blendLaw{degree: 1, legacy: "G0"})
 }
 
-func (loft *surfaceLoft) meshWithContinuity(id, continuity string) (*Mesh, error) {
+func (loft *surfaceLoft) meshWithLaw(id string, law blendLaw) (*Mesh, error) {
 	u, strips, err := loft.samples()
 	if err != nil {
 		return nil, err
@@ -205,7 +205,7 @@ func (loft *surfaceLoft) meshWithContinuity(id, continuity string) (*Mesh, error
 		prev := loft.sections[r-1]
 		faces := make([]TopoID, len(strips))
 		divisions := 1
-		if continuity != "G0" {
+		if law.degree > 1 {
 			divisions = 32
 		}
 		for j, strip := range strips {
@@ -225,7 +225,7 @@ func (loft *surfaceLoft) meshWithContinuity(id, continuity string) (*Mesh, error
 			sf := FaceSurface{ID: fid, FeatureID: id, Kind: SurfaceGeneral, Origin: a[j]}
 			// Ruled-strip plane or cylinder metadata would misrepresent
 			// the intermediate rows of a cubic or quintic blend.
-			if continuity != "G0" {
+			if law.degree > 1 {
 				mesh.Faces[fid] = sf
 				continue
 			}
@@ -251,12 +251,10 @@ func (loft *surfaceLoft) meshWithContinuity(id, continuity string) (*Mesh, error
 		for j := 1; j <= divisions; j++ {
 			off := len(mesh.Verts) - cols
 			t := float64(j) / float64(divisions)
-			h := blendWeight(t, continuity)
-			// Advance linearly along the section normal. Only the in-plane
-			// displacement eases in and out. The path visits the same
-			// cross-sections checked by validateRuledStrip in monotone order.
+			h, progress := law.parameters(t)
+			// Both coordinates follow the strip checked above.
 			for i := range u {
-				p := surfaceBlend(a[i], b[i], h).Add(axial.Scale(t - h))
+				p := surfaceBlend(a[i], b[i], h).Add(axial.Scale(progress - h))
 				mesh.Verts = append(mesh.Verts, p)
 			}
 			for i, fid := range faces {

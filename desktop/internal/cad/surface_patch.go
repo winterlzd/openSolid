@@ -201,27 +201,22 @@ func (s *surfaceLoft) blendPatches(f *Feature) ([]splinePatch, error) {
 	}
 	n := a.plane.Normal()
 	axis := n.Scale(b.plane.Origin.Sub(a.plane.Origin).Dot(n))
-	degree := 5
-	if f.Continuity == "G0" {
-		degree = 1
-	} else if f.Continuity == "G1" {
-		degree = 3
-	}
+	law := f.blendLaw()
+	degree := law.degree
 	patches := make([]splinePatch, 0, len(ts)-1)
 	for i := 1; i < len(ts); i++ {
 		lo, hi := ts[i-1], ts[i]
 		poles := commonPoles(spanPoles(a, lo, hi), spanPoles(b, lo, hi))
 		p := bezierPatch(len(poles), degree+1)
-		// The Bernstein coefficients of the cubic and quintic smoothstep
-		// are 0011 and 000111. Normal displacement stays linear in either.
 		for j := 0; j <= degree; j++ {
+			second, weight := law.row(j)
 			v := float64(j) / float64(degree)
 			for _, q := range poles {
 				x := q.a.Add(axis.Scale(v))
-				if j > degree/2 {
+				if second {
 					x = q.b.Add(axis.Scale(v - 1))
 				}
-				p.poles = append(p.poles, surfacePole{x, q.w})
+				p.poles = append(p.poles, surfacePole{x, q.w * weight})
 			}
 		}
 		patches = append(patches, p)
@@ -280,6 +275,13 @@ func (d *Document) surfacePatches(f *Feature) ([]splinePatch, error) {
 		}
 		return coonsPatches(sides, f.RationalPatch)
 	case FeatSurfaceBlend:
+		if f.surfaceBridge() {
+			b, err := d.buildBridge(f)
+			if err != nil {
+				return nil, err
+			}
+			return b.patches, nil
+		}
 		s, err := d.surfaceSections(f)
 		if err != nil {
 			return nil, err

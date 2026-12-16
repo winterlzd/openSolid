@@ -1,0 +1,28 @@
+{
+  "title": "曲率连续的三片顶盖",
+  "newPart": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"feature","kind":"surfaceFill","plane":"front","profile":{"kind":"rect","a":[-15,-8],"b":[15,8]}},
+    {"type":"feature","kind":"surfaceExtrude","plane":"front","depth":10,"profile":{"kind":"rect","a":[-15,-8],"b":[15,8]}},
+    {"type":"feature","kind":"surfaceNurbs","net":{
+      "degreeU":2,"degreeV":2,
+      "points":[
+        [[-15,-8,10],[-10,-8,10],[-5,-8,10]],
+        [[-15,0,10],[-10,0,14],[-5,0,14]],
+        [[-15,8,10],[-10,8,10],[-5,8,10]]
+      ]}},
+    {"type":"feature","kind":"surfaceNurbs","net":{
+      "degreeU":2,"degreeV":2,
+      "points":[
+        [[5,-8,10],[10,-8,10],[15,-8,10]],
+        [[5,0,14],[10,0,14],[15,0,10]],
+        [[5,8,10],[10,8,10],[15,8,10]]
+      ]}},
+    {"type":"feature","kind":"surfaceBlend","surfaceIds":["$op3","$op4"],"blendEnds":[
+      {"side":"u1","continuity":"G2"},
+      {"side":"u0","continuity":"G2"}
+    ]},
+    {"type":"feature","kind":"surfaceKnit","op":"boss","surfaceIds":["$op1","$op2","$op3","$op5","$op4"]}
+  ]
+}

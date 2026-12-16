@@ -713,6 +713,9 @@ class TestOpenSolidMCPClient(unittest.TestCase):
             self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"net": net, "requireExact": True})
             c.create_feature("surfaceBoundary", network={"points": net["points"]})
             self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"network": {"points": net["points"]}})
+            ends = [{"side": "u1", "continuity": "G2"}, {"side": "v0", "continuity": "G1", "reverse": True, "gain": 1.2}]
+            c.create_feature("surfaceBlend", surface_ids=["a", "b"], blend_ends=ends)
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"surfaceIds": ["a", "b"], "blendEnds": ends})
             c.inspect("surfaces", id="f5", through_point=(1, 0))
             self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"throughPoint": [1, 0]})
             c.select("edge", geometry="circular", mode="one", radius={"max": 5}, axis_point=(1, 2, 3),

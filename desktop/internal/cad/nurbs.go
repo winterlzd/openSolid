@@ -165,6 +165,10 @@ type SurfaceEvaluation struct {
 }
 
 func (p splinePatch) at(u, v float64) (SurfaceEvaluation, error) {
+	return p.differential(u, v, nil)
+}
+
+func (p splinePatch) differential(u, v float64, second *[3]Vec3) (SurfaceEvaluation, error) {
 	if !(u >= 0 && u <= 1 && v >= 0 && v <= 1) {
 		return SurfaceEvaluation{}, fmt.Errorf("曲面参数 U 和 V 必须位于 [0,1]")
 	}
@@ -199,6 +203,9 @@ func (p splinePatch) at(u, v float64) (SurfaceEvaluation, error) {
 	duu := h[3].Sub(x.Scale(w[3])).Sub(du.Scale(2 * w[1])).Scale(inv)
 	duv := h[4].Sub(x.Scale(w[4])).Sub(du.Scale(w[2])).Sub(dv.Scale(w[1])).Scale(inv)
 	dvv := h[5].Sub(x.Scale(w[5])).Sub(dv.Scale(2 * w[2])).Scale(inv)
+	if second != nil {
+		*second = [3]Vec3{duu, duv, dvv}
+	}
 	l, m, r := duu.Dot(n), duv.Dot(n), dvv.Dot(n)
 	g := (l*r - m*m) / (jac * jac)
 	mean := (l*dv.Dot(dv) + r*du.Dot(du) - 2*m*du.Dot(dv)) / (2 * jac * jac)
@@ -289,36 +296,65 @@ func (p splinePatch) mesh(id string) (*Mesh, error) {
 }
 
 func regularSheetMesh(id, kind string, u, v []float64, at func(float64, float64) (SurfaceEvaluation, error)) (*Mesh, error) {
+	return variableSheetMesh(id, kind, u, v, u, u, at)
+}
+
+// Keep both boundary polylines identical to the source sheets even if
+// they use different knot vectors, degrees, or a different number of
+// network cells. This only affects preview. The exchange worker always
+// receives the rational patches, never sampled boundary points.
+func variableSheetMesh(id, kind string, u, v, first, last []float64, at func(float64, float64) (SurfaceEvaluation, error)) (*Mesh, error) {
 	center, err := at(.5, .5)
 	if err != nil {
 		return nil, err
 	}
 	m := NewMesh()
 	normals := make([]Vec3, 0, 3*len(u)*len(v))
+	start := make([]int, len(v)+1)
+	var prev []float64
 	for j, t := range v {
-		for i, s := range u {
+		row := u
+		if j == 0 {
+			row = first
+		} else if j == len(v)-1 {
+			row = last
+		}
+		start[j] = len(m.Verts)
+		for _, s := range row {
 			q, err := at(s, t)
 			if err != nil {
 				return nil, err
 			}
 			normals = append(normals, q.Normal)
 			m.Verts = append(m.Verts, q.Point)
-			if i == 0 || j == 0 {
-				continue
-			}
-			k := len(m.Verts) - 1
-			top := k - len(u)
-			for _, tri := range [2]Tri{{top - 1, top, k}, {top - 1, k, k - 1}} {
-				o := m.Verts[tri[0]]
-				area := m.Verts[tri[1]].Sub(o).Cross(m.Verts[tri[2]].Sub(o))
-				length := area.Len()
-				if length <= surfaceAreaTol || !isFinite(length) {
-					return nil, fmt.Errorf("NURBS 曲面折叠或控制点退化")
-				}
-				normals = append(normals, area.Scale(1/length))
-				m.Tris = append(m.Tris, tri)
+		}
+		for a, b := 0, 0; j > 0 && (a+1 < len(prev) || b+1 < len(row)); {
+			// Take the shorter diagonal in parameter space. Equal
+			// intervals retain the original regular-grid winding.
+			i, k := start[j-1]+a, start[j]+b
+			if a+1 < len(prev) && b+1 < len(row) && math.Abs(prev[a]-row[b]) < 1e-14 && math.Abs(prev[a+1]-row[b+1]) < 1e-14 {
+				m.Tris = append(m.Tris, Tri{i, i + 1, k + 1}, Tri{i, k + 1, k})
+				a++
+				b++
+			} else if b+1 == len(row) || a+1 < len(prev) && prev[a+1]+prev[a] < row[b+1]+row[b] {
+				m.Tris = append(m.Tris, Tri{i, i + 1, k})
+				a++
+			} else {
+				m.Tris = append(m.Tris, Tri{i, k + 1, k})
+				b++
 			}
 		}
+		prev = row
+	}
+	start[len(v)] = len(m.Verts)
+	for _, tri := range m.Tris {
+		o := m.Verts[tri[0]]
+		area := m.Verts[tri[1]].Sub(o).Cross(m.Verts[tri[2]].Sub(o))
+		length := area.Len()
+		if length <= surfaceAreaTol || !isFinite(length) {
+			return nil, fmt.Errorf("NURBS 曲面折叠或控制点退化")
+		}
+		normals = append(normals, area.Scale(1/length))
 	}
 	dir, ok := projectionDirection(center.Normal, normals)
 	if !ok {
@@ -326,20 +362,20 @@ func regularSheetMesh(id, kind string, u, v []float64, at func(float64, float64)
 	}
 	frame := PlaneFromNormal(center.Point, dir)
 	var rim []Vec2
-	add := func(i, j int) {
-		rim = append(rim, frame.ToLocal(m.Verts[j*len(u)+i]))
+	add := func(i int) {
+		rim = append(rim, frame.ToLocal(m.Verts[i]))
 	}
-	for i := 0; i < len(u)-1; i++ {
-		add(i, 0)
+	for i := 0; i < len(first)-1; i++ {
+		add(i)
 	}
-	for j := 0; j < len(v)-1; j++ {
-		add(len(u)-1, j)
+	for j := 1; j < len(v); j++ {
+		add(start[j] - 1)
 	}
-	for i := len(u) - 1; i > 0; i-- {
-		add(i, len(v)-1)
+	for i := len(m.Verts) - 1; i > start[len(v)-1]; i-- {
+		add(i)
 	}
 	for j := len(v) - 1; j > 0; j-- {
-		add(0, j)
+		add(start[j])
 	}
 	if err := validateRuledStrip(rim, rim, true); err != nil {
 		return nil, fmt.Errorf("NURBS 曲面投影边界无效，%w", err)
