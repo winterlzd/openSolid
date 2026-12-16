@@ -74,8 +74,8 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 			"Supports OCCT exact B-Rep circular pipe sweep"
 	case FeatLoft:
 		return ExactSupportExact,
-			"支持 OCCT 精确直纹放样与部分同轴圆截面放样",
-			"OCCT supports ruled lofts and selected coaxial circular lofts"
+			"支持 OCCT 直纹、自然三次及部分同轴圆截面放样",
+			"OCCT supports ruled, natural cubic and selected coaxial circular lofts"
 	case FeatSheet:
 		return ExactSupportExact,
 			"支持 OCCT 精确钣金基体与直段孔",
@@ -311,7 +311,13 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 			}
 		}
 	case FeatLoft:
-		if !f.Ruled {
+		if f.naturalLoft() {
+			if _, err := d.exactLoft(f); err != nil {
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Invalid natural cubic loft sections"
+			} else {
+				zh, en = "支持 OCCT 精确自然三次放样", "Supports exact OCCT natural cubic lofts"
+			}
+		} else if !f.Ruled {
 			if _, err := d.exactCircularLoft(f); err != nil {
 				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Exact smooth lofts require two coaxial sketch circles, normal or zero-curvature ends, and no guides"
 			} else {

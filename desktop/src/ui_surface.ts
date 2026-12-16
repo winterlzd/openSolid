@@ -29,7 +29,8 @@ export function canThicken(snap: Snapshot, id?: string): boolean {
   const history = snap.featureDetails ?? [];
   for (let i=0; i<=history.length; ++i) {
     const f = history.find(item => item.id === id)?.params;
-    if (!f || f.kind !== "surfaceTrim") return f?.kind === "surfaceLoft" || f?.kind === "surfaceExtrude";
+    if (!f || f.kind !== "surfaceTrim") return f?.kind === "surfaceExtrude" ||
+      (f?.kind === "surfaceLoft" && f.loftContinuity !== "natural");
     id = f.sourceFeature;
   }
   return false;
@@ -95,6 +96,7 @@ export function surfaceInput(d: FeatureDraft, base: FeatureInput): FeatureInput 
   return {...base, op:wall || solidKnit ? "boss" : "surface", merge:wall && d.merge, thickness:wall ? d.thickness : 0,
     sketchId: extrude || d.kind === "surfaceFill" ? d.sketchId : ids[0] ?? "", secondSketchId: ids[1] ?? "",
     network:d.kind==="surfaceBoundary"?d.network:undefined,
+    loftContinuity: d.kind === "surfaceLoft" && d.loftContinuity === "natural" ? "natural" : undefined,
     net: d.kind === "surfaceNurbs" ? d.net : undefined,
     continuity: d.kind === "surfaceBlend" && !d.blendEnds?.length ? d.continuity || "G2" : undefined,
     blendEnds: d.kind === "surfaceBlend" ? d.blendEnds : undefined,
@@ -195,24 +197,26 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
     const fixed = (boundary && !network) || blend;
     const solid = d.kind === "loft";
     const ids = d.profileSketchIds?.length ? [...d.profileSketchIds] : [d.sketchId,d.secondSketchId];
-    const ruled = !solid || d.ruled;
+    const style = d.loftContinuity === "natural" ? "natural" : !solid || d.ruled ? "ruled" : "smooth";
     const next = snap.sketches.find(s => !ids.includes(s.id));
     const edit = () => h.update({profileSketchIds: ids, sketchId:ids[0], secondSketchId:ids[1],
       network:network?{uCount:Math.max(2,ids.length-8,Math.min(ids.length-2,network))}:undefined});
     const btn = (label:string, symbol:string, op:string, disabled:boolean) =>
       `<button type="button" data-order="${op}" title="${label}" aria-label="${label}" ${disabled?"disabled":""}>${symbol}</button>`;
-    const mode = solid ? group("放样方式", `<div class="pm-row"><select id="sf-loft" aria-label="放样方式">
-      ${option("ruled","直纹 · 精确截面",ruled?"ruled":"smooth")}
-      ${option("smooth","平滑 · 网格",ruled?"ruled":"smooth")}</select></div>
-      ${ruled || ids.length !== 2 || d.guideSketchIds?.length ? "" : `<div class="pm-row"><label for="sf-end">端部</label><select id="sf-end">
+    const mode = solid || d.kind === "surfaceLoft" ? group("放样方式", `<div class="pm-row"><select id="sf-loft" aria-label="放样方式">
+      ${option("ruled","直纹 · 精确截面",style)}
+      ${d.guideSketchIds?.length ? "" : option("natural","自然三次 · 精确",style)}
+      ${solid ? option("smooth","平滑 · 网格",style) : ""}</select></div>
+      ${style !== "smooth" || ids.length !== 2 || d.guideSketchIds?.length ? "" : `<div class="pm-row"><label for="sf-end">端部</label><select id="sf-end">
         ${option("","默认插值",d.loftContinuity ?? "")}
         ${option("normal","法向相切",d.loftContinuity ?? "")}
         ${option("curvature","零曲率过渡",d.loftContinuity ?? "")}</select></div>`}
-      ${d.op==="cut" ? "" : `<label class="pm-check"><input type="checkbox" id="sf-merge" ${d.merge?"checked":""}/>合并结果</label>`}`) : "";
+      ${!solid || d.op==="cut" ? "" : `<label class="pm-check"><input type="checkbox" id="sf-merge" ${d.merge?"checked":""}/>合并结果</label>`}`) : "";
     const hint = network ? "先排 U 向曲线，再排 V 向曲线。每条开放草图在各交点处分段，曲线方向自动匹配。每向 2–8 条。" : boundary ? "按环绕顺序排列四个开放草图，端点须首尾相接。自动匹配方向，由四条边界插值生成 Coons 曲面。"
       : blend ? "选择两个平行截面，按指定的端部条件过渡。"
+      : style === "natural" ? `沿首截面法向按顺序选择 2–16 个截面，可倾斜、间距不等。沿放样方向保持二阶连续，首尾二阶导数为零。${solid?"仅支持无孔闭合单环，自动封口。":"截面须全部开放或全部闭合，暂不支持直接加厚。"}`
       : !solid ? "按同一方向排列 2–16 个平行截面，依次直纹连接。截面须全部开放或全部闭合。"
-      : ruled ? "沿同一方向排列 2–16 个平行的闭合截面。每段直纹连接，首尾自动封口。"
+      : style === "ruled" ? "沿同一方向排列 2–16 个平行的闭合截面。每段直纹连接，首尾自动封口。"
       : "平滑过渡使用网格插值，无法导出精确 STEP 或 IGES。指定端部条件需两个平行、无孔、采样点数相同的截面，且无引导线。";
     const minU = Math.max(2,ids.length-8);
     const split = network ? `<div class="pm-row"><label for="sf-rows">U 向曲线</label><select id="sf-rows">${Array.from(
@@ -226,7 +230,10 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
     ${fixed?"":`<button id="sf-more" type="button" class="relbtn" ${!next || ids.length>=16?"disabled":""}>＋ 添加${network?"曲线":"截面"}</button>`}
     <p class="pm-note">${hint}</p>`);
     area.querySelector<HTMLSelectElement>("#sf-rows")?.addEventListener("change",ev=>h.update({network:{uCount:Number((ev.target as HTMLSelectElement).value)}}));
-    area.querySelector<HTMLSelectElement>("#sf-loft")?.addEventListener("change",ev=>h.update({ruled:(ev.target as HTMLSelectElement).value==="ruled"}));
+    area.querySelector<HTMLSelectElement>("#sf-loft")?.addEventListener("change",ev=>{
+      const value = (ev.target as HTMLSelectElement).value;
+      h.update({ruled:solid && value==="ruled",loftContinuity:value==="natural"?"natural":undefined});
+    });
     area.querySelector("#sf-more")?.addEventListener("click",()=>{ if (next) {ids.push(next.id); edit();} });
     area.querySelectorAll<HTMLElement>("[data-station]").forEach((row,i) => {
       row.querySelector("select")!.addEventListener("change",ev=>{
@@ -327,6 +334,7 @@ export function refreshSurfacePreview(body: BodyView | undefined, units: UnitSys
   el.innerHTML = `<span>曲面面积</span><b>≈ ${fmt(body.area/(unit*unit))} ${u}²</b>
     <span>边界总长</span><b>≈ ${fmt(b.boundaryLength/unit)} ${u}</b>
     <span>边界环</span><b>${b.boundaryLoops}</b>`;
+  if (b.patchCount) el.insertAdjacentHTML("beforeend",`<span>精确曲面片</span><b>${b.patchCount}</b>`);
   b.seams?.forEach((q,i)=>{
     const metric = (value:number) => Number(value.toPrecision(3)).toString();
     el.insertAdjacentHTML("beforeend",`

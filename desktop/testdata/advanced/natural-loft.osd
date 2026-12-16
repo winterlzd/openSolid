@@ -1,0 +1,175 @@
+{
+  "requireExact": true,
+  "version": 24,
+  "title": "natural-loft",
+  "units": "mm",
+  "sketches": [
+    {
+      "id": "sk2",
+      "name": "草图1",
+      "support": "前视基准面 -5.00mm",
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": -5
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e3",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "radius": 6
+        }
+      ],
+      "constraints": null,
+      "hidden": true
+    },
+    {
+      "id": "sk4",
+      "name": "草图2",
+      "support": "前视基准面 +2.00mm",
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 2
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e5",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": 3,
+              "y": 1
+            }
+          ],
+          "radius": 10
+        }
+      ],
+      "constraints": null,
+      "hidden": true
+    },
+    {
+      "id": "sk6",
+      "name": "草图3",
+      "support": "前视基准面 +23.00mm",
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 23
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e7",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": -1,
+              "y": -2
+            }
+          ],
+          "radius": 7
+        }
+      ],
+      "constraints": null,
+      "hidden": true
+    }
+  ],
+  "features": [
+    {
+      "loftContinuity": "natural",
+      "id": "f8",
+      "name": "放样1",
+      "kind": "loft",
+      "sketchId": "sk2",
+      "op": "boss",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "secondSketchId": "sk4",
+      "profileSketchIds": [
+        "sk2",
+        "sk4",
+        "sk6"
+      ],
+      "merge": true,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    }
+  ],
+  "nextId": 8,
+  "created": "2026-12-16T05:11:39.604468943Z"
+}

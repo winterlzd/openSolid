@@ -119,7 +119,7 @@ export function applyPartAdvDraftToInput(d: FeatureDraft & PartAdvDraftFields, o
     faceThickness: d.kind === "shell" ? d.faceThickness : undefined,
     endScale: d.kind === "sweep" && d.endScale !== 1 ? d.endScale : undefined,
     loftContinuity: d.kind === "loft" && !d.ruled && !d.guideSketchIds?.length &&
-      (d.profileSketchIds?.length || 2) === 2 ? d.loftContinuity : undefined,
+      (d.loftContinuity === "natural" || (d.profileSketchIds?.length || 2) === 2) ? d.loftContinuity : undefined,
     scaleX: d.nonUniformScale ? d.scaleX : undefined,
     scaleY: d.nonUniformScale ? d.scaleY : undefined,
     scaleZ: d.nonUniformScale ? d.scaleZ : undefined,

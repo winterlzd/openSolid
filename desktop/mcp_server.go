@@ -45,7 +45,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 			"Atomic build_part: try dryRun:true with inspect:{what:views|surfaces} (ops: primitive|feature|sketch|configure|ref_geom|pmi|manage_feature; refs: $op1=first op result, $last, $1..$n, $pt1/$cs1/$ra1/$rp1). " +
 			"inspect what=schema kind=<feature> for params. SLDPRT workspace open params.sketchMode=auto|skip|require|rebuild. sketch update_dimension by sketchId + params.{sourceDimension,value}. " +
 			"Inline profiles: rect, circle, polygon, slot, ellipse, spline {points,closed}, chain {segments:[line,arc,spline,polyline],holes}. " +
-			"Features: extrude/revolve/sweep/pipe/loft/boundary/hole/fillet/chamfer/shell/draft/rib/pattern/mirror/body ops, " +
+			"Features: extrude/revolve/sweep/pipe/loft (loftContinuity=natural)/boundary/hole/fillet/chamfer/shell/draft/rib/pattern/mirror/body ops, " +
 			"sheet metal (kind=sheet, inspect what=flat, export flat-dxf|bend-csv), " +
 			"surfaces (surfaceExtrude|surfaceLoft|surfaceTrim|surfaceFill|surfaceBoundary|surfaceBlend|surfaceNurbs|surfaceKnit|thicken, network: points or U/V curves, blendEnds+surfaceIds, inspect surfaces), " +
 			"weldments (sketch3d + structuralMember|weldmentTrim|endCap|gusset, inspect what=cut_list|weldment_profiles). " +

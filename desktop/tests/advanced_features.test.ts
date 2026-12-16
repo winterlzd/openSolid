@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { FeatureInput, Snapshot } from "../src/mygo";
 import { defaultDraft, type FeatureDraft } from "../src/ui";
 import { applyPartAdvDraftToInput, resizeRadiusStations } from "../src/ui_part_adv";
-import { activeFeatureCommand, knitSources, replacedSheets, surfaceDraft, surfaceInput, surfaceUnavailable } from "../src/ui_surface";
+import { activeFeatureCommand, canThicken, knitSources, replacedSheets, surfaceDraft, surfaceInput, surfaceUnavailable } from "../src/ui_surface";
 
 const snap = {
   docType:"part", sketches:["a","b","c","d"].map(id=>({id})),
@@ -91,6 +91,22 @@ test("shell, sweep and smooth loft send only applicable advanced fields", () => 
   expect(input("loft",{ruled:true}).loftContinuity).toBeUndefined();
   expect(input("loft",{guideSketchIds:["g"]}).loftContinuity).toBeUndefined();
   expect(input("loft",{profileSketchIds:["a","b","c"]}).loftContinuity).toBeUndefined();
+  expect(input("loft",{profileSketchIds:["a","b","c"],loftContinuity:"natural"}).loftContinuity).toBe("natural");
+});
+
+test("natural loft sheets keep multiple sections and exclude unsupported offsets even after a trim", () => {
+  const d = {...defaultDraft("surfaceLoft",null,snap),profileSketchIds:["a","b","c"],loftContinuity:"natural"};
+  const input = surfaceInput(d,d as FeatureInput);
+  expect(input.loftContinuity).toBe("natural");
+  expect(input.profileSketchIds).toEqual(["a","b","c"]);
+  expect(surfaceInput({...d,loftContinuity:"normal"},input).loftContinuity).toBeUndefined();
+  const doc = {...snap,featureDetails:[
+    {id:"x",params:input}, {id:"y",params:{kind:"surfaceTrim",sourceFeature:"x"}},
+    {id:"z",params:{kind:"surfaceLoft"}},
+  ]} as Snapshot;
+  expect(canThicken(doc,"x")).toBeFalse();
+  expect(canThicken(doc,"y")).toBeFalse();
+  expect(canThicken(doc,"z")).toBeTrue();
 });
 
 test("surface-to-surface blend picks opposite traversals and excludes later or consumed sources", () => {

@@ -119,26 +119,17 @@ func (p Plane) WithProjectedWorldOrigin() Plane {
 }
 
 // AxisAlignedPlane builds a support from a model point and a normal.
-// For non-axis-aligned normals it delegates to PlaneFromNormal so arbitrary
-// angled planar faces are always supported cleanly.
+// Near an axis the standard view determines the in-plane X hint only.
+// Never round the actual support normal (even a 0.1° tilt matters).
 func AxisAlignedPlane(origin Vec3, normal Vec3) Plane {
 	n := normal.Unit()
 	switch {
 	case math.Abs(n.X) > 0.9999:
-		if n.X > 0 {
-			return Plane{origin, V3(0, 0, -1), V3(0, 1, 0)}
-		}
-		return Plane{origin, V3(0, 0, 1), V3(0, 1, 0)}
+		return PlaneFromNormalHint(origin, n, V3(0, 0, -math.Copysign(1, n.X)))
 	case math.Abs(n.Y) > 0.9999:
-		if n.Y > 0 {
-			return Plane{origin, V3(1, 0, 0), V3(0, 0, -1)}
-		}
-		return Plane{origin, V3(1, 0, 0), V3(0, 0, 1)}
+		return PlaneFromNormalHint(origin, n, V3(1, 0, 0))
 	case math.Abs(n.Z) > 0.9999:
-		if n.Z > 0 {
-			return Plane{origin, V3(1, 0, 0), V3(0, 1, 0)}
-		}
-		return Plane{origin, V3(-1, 0, 0), V3(0, 1, 0)}
+		return PlaneFromNormalHint(origin, n, V3(math.Copysign(1, n.Z), 0, 0))
 	default:
 		return PlaneFromNormal(origin, n)
 	}

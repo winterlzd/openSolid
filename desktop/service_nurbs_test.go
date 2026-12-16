@@ -22,6 +22,10 @@ func TestNurbsStrictKnitExamples(t *testing.T) {
 		{"network-solid", "network-solid", 4200, 0, 9},
 		{"curve-network", "curve-network", 0, 372.4964249013191, 4},
 		{"surface-bridge", "surface-bridge", 0, 409.5896755138193, 3},
+		// Integrate pi*r(t)^2 over the two spans, where the radii
+		// are 6+(37t-5t³)/8 and 10+(66t-135t²+45t³)/8.
+		{"natural-loft", "natural-loft", 123211 * math.Pi / 48, 0, 10},
+		{"natural-skin", "natural-skin", 0, 170.1722765402456, 6},
 		// Crosswise quadratic integral = 1/3. Along the length the
 		// two lids have height coefficients [0,4,4] and [4,4,0].
 		// C2 gives [4,4,3.6,3.6,4,4] between the two stationary ends.
@@ -33,7 +37,11 @@ func TestNurbsStrictKnitExamples(t *testing.T) {
 				if math.Abs(m.Volume-tc.volume) > 1e-5 || math.Abs(m.SurfaceArea-tc.area) > 1e-5 || m.Shells != 1 {
 					t.Fatal(m)
 				}
-				if m.Faces != tc.faces || tc.volume != 0 && (m.Solids != 1 || m.Planes != 5) || tc.area != 0 && (m.Solids != 0 || m.SurfaceFaces != tc.faces) {
+				planes := uint32(5)
+				if tc.doc == "natural-loft" {
+					planes = 2
+				}
+				if m.Faces != tc.faces || tc.volume != 0 && (m.Solids != 1 || m.Planes != planes) || tc.area != 0 && (m.Solids != 0 || m.SurfaceFaces != tc.faces) {
 					t.Fatal(m)
 				}
 			}
@@ -67,6 +75,21 @@ func TestNurbsStrictKnitExamples(t *testing.T) {
 				}
 				check(r.Model)
 				check(*r.Readback)
+			}
+			if tc.doc == "natural-loft" {
+				id := snap.Features[0].ID
+				p, err := saved.GetFeature(id)
+				if err != nil || p.LoftContinuity != "natural" || len(p.ProfileSketchIDs) != 3 {
+					t.Fatal(p, err)
+				}
+				p.LoftContinuity, p.Ruled = "", true
+				updated, err := saved.UpdateFeature(id, p)
+				want := math.Pi * (7.*(36+60+100) + 21.*(100+70+49)) / 3
+				if err != nil || updated.Kernel.Metrics == nil || math.Abs(updated.Kernel.Metrics.Volume-want) > 1e-5 {
+					t.Fatal(err, updated.Kernel)
+				}
+				check(*saved.Undo().Kernel.Metrics)
+				return
 			}
 			if tc.doc == "bridge-solid" {
 				id := snap.Features[4].ID

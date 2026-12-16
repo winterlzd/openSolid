@@ -1364,6 +1364,10 @@ func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
+		if in.LoftContinuity == "natural" {
+			return mcp.JSONResult(map[string]any{"featureId": args.FeatureID, "params": in,
+				"nextInspect": map[string]any{"what": "surfaces", "id": args.FeatureID, "params": map[string]any{"uv": []float64{.5, .5}}}}), nil
+		}
 		if in.Kind == string(cad.FeatSurfaceBlend) && len(in.SurfaceIDs) > 0 {
 			return mcp.JSONResult(map[string]any{"featureId": args.FeatureID, "params": in, "nextInspect": map[string]any{"what": "surfaces", "id": args.FeatureID}}), nil
 		}

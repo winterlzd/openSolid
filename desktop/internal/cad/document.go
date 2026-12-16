@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 23
+const DocumentVersion = 24
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -778,7 +778,7 @@ func projectSketchPlaneOnto(cur Plane, targetOrigin, targetNormal Vec3) Plane {
 		// Preserve legacy in-plane origin offset for previously saved sketches.
 		projOrigin = cur.Origin.Add(n.Scale(targetOrigin.Sub(cur.Origin).Dot(n)))
 	}
-	if curN.Dot(n) > 0.9999 {
+	if curN.Dist(n) <= 1e-13 {
 		return Plane{Origin: projOrigin, XDir: cur.XDir, YDir: cur.YDir}
 	}
 	return PlaneFromNormalHint(projOrigin, n, cur.XDir)
@@ -901,6 +901,13 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		}
 		return SweepSketchEx(d.Sketch(f.SketchID), d.Sketch(pathID), swOpts)
 	case FeatLoft:
+		if f.naturalLoft() {
+			loft, err := d.surfaceSections(f)
+			if err != nil {
+				return nil, err
+			}
+			return loft.cappedMesh(f.ID)
+		}
 		if f.Ruled {
 			loft, err := d.ruledSections(f)
 			if err != nil {
@@ -1177,6 +1184,9 @@ func (d *Document) forStorage() *Document {
 		if f.requiresV19() {
 			cp.Version = max(cp.Version, 19)
 		}
+		if f.naturalLoft() {
+			cp.Version = max(cp.Version, 24)
+		}
 		if len(f.BlendEnds) > 0 {
 			cp.Version = max(cp.Version, 23)
 		}
@@ -1202,7 +1212,7 @@ func (d *Document) forStorage() *Document {
 	return &cp
 }
 
-// UnmarshalDocument reads v1–v23 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v24 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -1245,6 +1255,9 @@ func (d *Document) validateLoaded() error {
 	for i, f := range d.Features {
 		if f == nil {
 			return fmt.Errorf("零件包含空特征")
+		}
+		if f.naturalLoft() && d.Version < 24 {
+			return fmt.Errorf("自然三次放样需要版本 24 或更高的文档")
 		}
 		if len(f.BlendEnds) > 0 && d.Version < 23 {
 			return fmt.Errorf("独立端部混接需要版本 23 或更高的文档")

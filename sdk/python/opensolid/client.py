@@ -1037,6 +1037,7 @@ class OpenSolidClient:
         holes: Sequence[Mapping[str, Any]] | None = None,
         profiles: Sequence[Mapping[str, Any]] | None = None,
         ruled: bool | None = None,
+        loft_continuity: str | None = None,
         profile_sketch_ids: Sequence[str] | None = None,
         depth: float | None = None,
         depth2: float | None = None,
@@ -1077,6 +1078,7 @@ class OpenSolidClient:
         opts.update(_drop_none({
             "net": dict(net) if net is not None else None,
             "network": dict(network) if network is not None else None,
+            "loftContinuity": loft_continuity,
             "continuity": continuity,
             "blendEnds": [dict(e) for e in blend_ends] if blend_ends is not None else None,
             "surfaceIds": list(surface_ids) if surface_ids is not None else None,

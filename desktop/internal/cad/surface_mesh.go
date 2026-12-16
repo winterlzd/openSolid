@@ -9,6 +9,7 @@ import (
 const maxSurfaceSamples = 2048
 
 type surfaceLoft struct {
+	interpolation  *loftInterpolation
 	sections       []surfaceSection
 	breaks         []float64 // exact piece boundaries, before any display subdivision
 	closed, approx bool
@@ -51,7 +52,7 @@ func (d *Document) surfaceSections(f *Feature) (*surfaceLoft, error) {
 				return nil, fmt.Errorf("同一个草图不能作为两个截面")
 			}
 			visited[id] = true
-			section, err := makePatchSection(d.Sketch(id), f.RationalPatch)
+			section, err := makePatchSection(d.Sketch(id), f.RationalPatch || f.naturalLoft())
 			if err != nil {
 				return nil, fmt.Errorf("第 %d 个截面，%w", i+1, err)
 			}
@@ -73,14 +74,20 @@ func (d *Document) surfaceSections(f *Feature) (*surfaceLoft, error) {
 		if first.closed != sec.closed {
 			return nil, fmt.Errorf("放样截面需全部开放或全部闭合")
 		}
-		if normal.Cross(sec.plane.Normal()).Len() > 1e-7 {
-			return nil, fmt.Errorf("直纹放样的截面需位于平行平面")
+		if f.naturalLoft() {
+			if math.Abs(normal.Dot(sec.plane.Normal())) <= 1e-6 {
+				return nil, fmt.Errorf("第 %d 个截面垂直于首截面，无法确定前进方向", i+1)
+			}
+		} else {
+			if normal.Cross(sec.plane.Normal()).Len() > 1e-7 {
+				return nil, fmt.Errorf("直纹放样的截面需位于平行平面")
+			}
+			step := sec.plane.Origin.Sub(sections[i-1].plane.Origin).Dot(normal)
+			if !isFinite(step) || math.Abs(step) < 1e-6 || step*direction < 0 {
+				return nil, fmt.Errorf("第 %d 个截面与前一截面重合或顺序折返", i+1)
+			}
+			direction = step
 		}
-		step := sec.plane.Origin.Sub(sections[i-1].plane.Origin).Dot(normal)
-		if !isFinite(step) || math.Abs(step) < 1e-6 || step*direction < 0 {
-			return nil, fmt.Errorf("第 %d 个截面与前一截面重合或顺序折返", i+1)
-		}
-		direction = step
 		if sec.closed && sec.plane.Normal().Dot(normal) < 0 {
 			sections[i].segs = reverseExactLoop(sec.segs)
 		}
@@ -125,6 +132,16 @@ func (d *Document) surfaceSections(f *Feature) (*surfaceLoft, error) {
 	}
 	shape.closed = first.closed
 	shape.sections = sections
+	if f.naturalLoft() {
+		if err := shape.interpolate(); err != nil {
+			return nil, err
+		}
+		if f.Kind == FeatLoft {
+			if err := shape.checkEndPlanes(); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return shape, nil
 }
 
@@ -168,6 +185,9 @@ func (loft *surfaceLoft) samples() ([]float64, []int, error) {
 func surfaceBlend(a, b Vec3, t float64) Vec3 { return a.Add(b.Sub(a).Scale(t)) }
 
 func (loft *surfaceLoft) mesh(id string) (*Mesh, error) {
+	if loft.interpolation != nil {
+		return loft.interpolatedMesh(id)
+	}
 	return loft.meshWithLaw(id, blendLaw{degree: 1, legacy: "G0"})
 }
 

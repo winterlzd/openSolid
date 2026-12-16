@@ -9,7 +9,7 @@ import (
 // explicit ruled option shares its sections and seam matching with sheets.
 func (f *Feature) validateRuled() error {
 	if f.Kind != FeatLoft || f.Op != "" && f.Op != "boss" && f.Op != "cut" {
-		return fmt.Errorf("直纹实体仅适用于放样凸台或放样切除")
+		return fmt.Errorf("封口放样仅适用于放样凸台或放样切除")
 	}
 	if f.PathSketchID != "" || len(f.GuideSketchIDs) > 0 || f.TwistDeg != 0 || f.Through || f.Thin || f.Draft != 0 || f.Draft2 != 0 || f.TrimPlane != "" || f.TrimOffset != 0 {
 		return fmt.Errorf("直纹实体放样不支持引导线、薄壁、扭转、拔模或剪裁")
@@ -18,7 +18,7 @@ func (f *Feature) validateRuled() error {
 		return nil
 	}
 	if len(f.ProfileSketchIDs) < 2 || len(f.ProfileSketchIDs) > maxSurfaceProfiles {
-		return fmt.Errorf("直纹实体放样需要 2 到 %d 个有序截面", maxSurfaceProfiles)
+		return fmt.Errorf("封口放样需要 2 到 %d 个有序截面", maxSurfaceProfiles)
 	}
 	if f.SketchID != "" && f.SketchID != f.ProfileSketchIDs[0] || f.SecondSketchID != "" && f.SecondSketchID != f.ProfileSketchIDs[1] {
 		return fmt.Errorf("截面列表与首两个草图引用不一致")
@@ -72,6 +72,10 @@ func (loft *surfaceLoft) cappedMesh(id string) (*Mesh, error) {
 		if i == 0 {
 			continue
 		}
+		if loft.interpolation != nil {
+			direction = loft.interpolation.direction
+			continue
+		}
 		if baseNormal.Cross(sec.plane.Normal()).Len() > 1e-7 {
 			return nil, fmt.Errorf("直纹实体放样截面需位于平行平面")
 		}
@@ -109,6 +113,9 @@ func (loft *surfaceLoft) cappedMesh(id string) (*Mesh, error) {
 		start2D[i] = base.ToLocal(m.Verts[i])
 		end2D[i] = base.ToLocal(m.Verts[topOff+i])
 	}
+	// When the final plane is tilted we can triangulate its orthogonal
+	// projection onto the first plane. The monotonicity and end-plane
+	// checks ensure a non-singular projection with consistent winding.
 	startArea := SignedArea(start2D)
 	endArea := SignedArea(end2D)
 	if !isFinite(startArea) || math.Abs(startArea) < exactAreaTol || !isFinite(endArea) || math.Abs(endArea) < exactAreaTol {
@@ -145,6 +152,10 @@ func (loft *surfaceLoft) cappedMesh(id string) (*Mesh, error) {
 		return nil, fmt.Errorf("终止封盖三角剖分失败：%w", err)
 	}
 
+	tipNormal := loft.sections[len(loft.sections)-1].plane.Normal()
+	if tipNormal.Dot(loftDir) < 0 {
+		tipNormal = tipNormal.Scale(-1)
+	}
 	capBotID := makeFaceID(id, "cap_bot")
 	capTopID := makeFaceID(id, "cap_top")
 	m.Faces[capBotID] = FaceSurface{
@@ -160,7 +171,7 @@ func (loft *surfaceLoft) cappedMesh(id string) (*Mesh, error) {
 		FeatureID: id,
 		Kind:      SurfacePlane,
 		Origin:    loft.sections[len(loft.sections)-1].plane.Origin,
-		Normal:    loftDir,
+		Normal:    tipNormal,
 		Planar:    true,
 	}
 

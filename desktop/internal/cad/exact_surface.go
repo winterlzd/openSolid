@@ -65,6 +65,10 @@ func (d *Document) surfaceStep(b *BuildResult, id string) (ExactStep, error) {
 			if e != nil {
 				return step, e
 			}
+			if loft.interpolation != nil {
+				data, err = encodeSplineSheet(loft.interpolation.patches, b.Surface(id).BoundaryLoops, len(cuts))
+				break
+			}
 			op := 2.
 			if f.Kind == FeatSurfaceExtrude {
 				op = 1
@@ -121,6 +125,18 @@ func (f *Feature) solidMode() float64 {
 }
 
 func (d *Document) exactLoft(f *Feature) (ExactStep, error) {
+	if f.naturalLoft() {
+		loft, err := d.surfaceSections(f)
+		if err != nil {
+			return ExactStep{}, err
+		}
+		values, err := encodeSplineSheet(loft.interpolation.patches, 2, 0)
+		if err != nil {
+			return ExactStep{}, err
+		}
+		values[3] = f.solidMode()
+		return ExactStep{Kind: exactRuledSolid, Values: values}, nil
+	}
 	if !f.Ruled {
 		return d.exactCircularLoft(f)
 	}

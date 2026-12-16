@@ -878,7 +878,7 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 				a.svc.mu.Unlock()
 				return mcp.ErrorResult(err.Error()), nil
 			}
-			if t.partBuild.Surface(view.args.ID) == nil {
+			if t.partBuild.Surface(view.args.ID) == nil && naturalSolidSkin(t, view.args.ID) == nil {
 				a.svc.mu.Unlock()
 				return mcp.ErrorResult("所选操作没有创建曲面"), nil
 			}
@@ -1148,6 +1148,9 @@ func (g mcpRevisionGuard) conflictLocked(t *docTab) *mcp.ToolResult {
 // --- Plane & Profile Builders (called with a.svc.mu held) ---
 
 func (a *mcpAdapter) resolvePlaneLocked(t *docTab, spec mcpPlaneSpec) (cad.Plane, string, *cad.SupportRef, error) {
+	if len(spec.Normal) != 0 && len(spec.Normal) != 3 {
+		return cad.Plane{}, "", nil, fmt.Errorf("normal requires a nonzero [x,y,z]")
+	}
 	bodyIdx := -1
 	if spec.BodyIndex != nil {
 		bodyIdx = *spec.BodyIndex
@@ -2220,7 +2223,16 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 		cur.Sheet.BendRules = rules
 		return nil
 	}
-	if fields["profileSketchIds"] != nil && (cur.Kind == string(cad.FeatSurfaceBlend) || cur.Kind == string(cad.FeatSurfaceBoundary)) {
+	if (cur.Kind == string(cad.FeatLoft) || cur.Kind == string(cad.FeatSurfaceLoft)) && fields["loftContinuity"] != nil && fields["ruled"] == nil {
+		cur.Ruled = false
+	}
+	if cur.Kind == string(cad.FeatLoft) && fields["ruled"] != nil && fields["loftContinuity"] == nil {
+		var ruled bool
+		if json.Unmarshal(fields["ruled"], &ruled) == nil && ruled {
+			cur.LoftContinuity = ""
+		}
+	}
+	if fields["profileSketchIds"] != nil && (cur.Kind == string(cad.FeatLoft) || cur.Kind == string(cad.FeatSurfaceLoft) || cur.Kind == string(cad.FeatSurfaceBlend) || cur.Kind == string(cad.FeatSurfaceBoundary)) {
 		// Recompute the two compatibility aliases from the replacement list.
 		cur.SketchID, cur.SecondSketchID = "", ""
 	}
@@ -2619,8 +2631,8 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		}
 
 	case cad.FeatLoft, cad.FeatSurfaceLoft, cad.FeatSurfaceBoundary, cad.FeatSurfaceBlend, cad.FeatBoundary: // port-part-adv: Boundary shares multi-profile resolution with Loft
-		if args.Ruled && (args.Profile != nil || args.PathProfile != nil || args.Sheet != nil || len(args.Holes) > 0) {
-			return "", fmt.Errorf("直纹实体放样需要 profiles 或有序 profileSketchIds")
+		if (args.Ruled || args.LoftContinuity == "natural") && (args.Profile != nil || args.PathProfile != nil || args.Sheet != nil || len(args.Holes) > 0) {
+			return "", fmt.Errorf("精确放样需要 profiles 或有序 profileSketchIds")
 		}
 		if (kind.IsSurface() || args.Ruled || args.LoftContinuity != "") && len(args.Profiles) > 0 && (len(args.Profiles) > 16 || args.SketchID != "" || args.SecondSketchID != "" || len(args.ProfileSketchIDs) > 0) {
 			return "", fmt.Errorf("请提供 2 到 16 个内联截面或一组截面草图")
@@ -2646,8 +2658,8 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			}
 			ids := make([]string, 0, len(args.Profiles))
 			for i, sec := range args.Profiles {
-				if kind.IsSurface() && len(sec.Profile.Holes) != 0 {
-					return "", fmt.Errorf("曲面截面 profiles[%d] 不支持内孔", i)
+				if (kind.IsSurface() || args.LoftContinuity == "natural") && len(sec.Profile.Holes) != 0 {
+					return "", fmt.Errorf("截面 profiles[%d] 不支持内孔", i)
 				}
 				if kind == cad.FeatSurfaceBoundary && sec.Profile.Closed == nil && strings.EqualFold(sec.Profile.Kind, "polyline") {
 					closed := false
@@ -4069,6 +4081,20 @@ func compactSurfaces(t *docTab, id string, limit int) map[string]any {
 	return surfaceReport(t, id, limit, false)
 }
 
+// A solid loft has no independent sheet body. Expose its generating skin
+// only by explicit ID, before caps and Boolean operations. It must never
+// increase the open surface count or appear as a surviving face selection.
+func naturalSolidSkin(t *docTab, id string) *cad.Feature {
+	if id == "" || t.partBuild == nil || t.partBuild.Effects[id] == nil {
+		return nil
+	}
+	f := t.partDoc.Feature(id)
+	if f == nil || f.Kind != cad.FeatLoft || f.LoftContinuity != "natural" || f.Error != "" || f.Suppressed {
+		return nil
+	}
+	return f
+}
+
 // Trial reports use the same geometry metrics without publishing transient IDs.
 func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 	b := t.partBuild
@@ -4077,6 +4103,10 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 	rows := []map[string]any{}
 	if b == nil {
 		return map[string]any{"surfaces": rows, "count": 0, "area": 0, "truncated": false}
+	}
+	if f := naturalSolidSkin(t, id); f != nil {
+		return map[string]any{"surfaces": rows, "count": 0, "area": 0, "truncated": false, "loftSkin": map[string]any{
+			"stage": "beforeCapsAndBoolean", "sectionCount": max(2, len(f.ProfileSketchIDs)), "loftContinuity": f.LoftContinuity}}
 	}
 	for _, s := range b.Surfaces {
 		if id != "" && s.ID != id || id == "" && s.ConsumedBy != "" {
@@ -4091,6 +4121,9 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 		item := map[string]any{"area": round4(s.Area), "boundaryLoops": s.BoundaryLoops, "boundaryLength": round4(s.BoundaryLength)}
 		if !trial {
 			item["id"], item["name"] = s.ID, name
+		}
+		if s.PatchCount > 0 {
+			item["patchCount"] = s.PatchCount
 		}
 		if len(s.Seams) > 0 && (id != "" || trial) {
 			item["seams"] = s.Seams
@@ -4108,6 +4141,9 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 		}
 		if f := t.partDoc.Feature(s.ID); f != nil {
 			item["kind"] = f.Kind
+			if f.LoftContinuity != "" {
+				item["loftContinuity"] = f.LoftContinuity
+			}
 			if !trial {
 				describeSurface(item, f)
 			} else if f.Network != nil {
@@ -4167,6 +4203,9 @@ func describeSurface(item map[string]any, f *cad.Feature) {
 	case cad.FeatSurfaceKnit:
 		item["surfaceIds"] = slices.Clone(f.SurfaceIDs)
 	case cad.FeatSurfaceLoft, cad.FeatSurfaceBlend, cad.FeatSurfaceBoundary:
+		if f.LoftContinuity != "" {
+			item["loftContinuity"] = f.LoftContinuity
+		}
 		if f.Network != nil {
 			describeNetwork(item, f.Network, len(f.ProfileSketchIDs))
 			if f.Network.Points != nil {
@@ -4796,7 +4835,7 @@ func surfaceQuery(t *docTab, report map[string]any, args mcpInspectArgs) error {
 			id = s.ID
 		}
 	}
-	if id == "" || t.partBuild == nil || t.partBuild.Surface(id) == nil {
+	if id == "" || t.partBuild == nil || t.partBuild.Surface(id) == nil && naturalSolidSkin(t, id) == nil {
 		return fmt.Errorf("未找到指定曲面")
 	}
 	if args.ThroughPoint != nil {

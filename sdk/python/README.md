@@ -217,6 +217,24 @@ assert all(q["maxGap"] < 1e-8 and q["maxNormalAngleDeg"] < 1e-6 for q in checks)
 
 The two checks report sampled gap in mm, normal angle in degrees and transverse normal curvature jump in inverse mm. Curvature matching applies to G2 ends. The source sheets remain available for sewing. Use the [closed lid recipe](../../desktop/testdata/advanced/bridge-solid.json) for a complete example. Set `inspect={"what": "surfaces", "id": "$op5"}` in a dry run to check the intermediate bridge after sewing. Use actual feature IDs after committing.
 
+## Exact natural loft
+
+For a sheet, use `"surfaceLoft"` in the same call and omit `op`. The station ordering follows the first sketch normal. Each station may also have its own `origin` and `normal` in world coordinates. Use closed, single-loop sections for a solid.
+
+```python
+with OpenSolidClient() as client:
+    client.workspace("new", doc_kind="part")
+    loft = client.create_feature("loft", op="boss", loft_continuity="natural", profiles=[
+        {"plane": "front", "offset": z, "profile": {"kind": "circle", "center": center, "radius": r}}
+        for z, center, r in [(-5, [0, 0], 6), (2, [3, 1], 10), (23, [-1, -2], 7)]
+    ])
+    report = client.inspect("surfaces", id=loft.created_id, patch=4, uv=(.35, 0))
+    assert report["loftSkin"]["stage"] == "beforeCapsAndBoolean"
+    assert report["patchCount"] == 8 and abs(report["evaluation"]["point"]["z"] - 2) < 1e-9
+```
+
+Patch indices run along a profile first, then along the loft. A solid query describes the generating wall before the end caps and Boolean operations. It adds no sheet bodies. Use `client.inspect("exact")` for the final B-Rep and the [strict recipe](../../desktop/testdata/advanced/natural-loft.json) for atomic creation.
+
 ## Quick Start: Headless CLI (`OpenSolidCLI`)
 
 ```python

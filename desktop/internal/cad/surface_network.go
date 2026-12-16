@@ -120,7 +120,6 @@ func networkInterval(count, span int, sections []surfaceSection) ([]networkAxisP
 	// denominator. Each distinct circular weight contributes degree two.
 	// The OCCT exchange contract allows up to degree eight per direction.
 	poles := make([][]surfacePole, len(sections))
-	var weights []float64
 	for i, s := range sections {
 		e := s.segs[span]
 		if e.kind == 1 && math.Abs(e.sweep) > math.Pi/2+1e-12 {
@@ -128,12 +127,36 @@ func networkInterval(count, span int, sections []surfaceSection) ([]networkAxisP
 		}
 		p := spanPoles(s, s.knots[span], s.knots[span+1])
 		poles[i] = p
-		if e.kind == 1 && p[1].w != 1 && !slices.Contains(weights, p[1].w) {
+	}
+	result, err := commonProfilePoles(poles, basis)
+	if err != nil {
+		return nil, fmt.Errorf("曲线网第 %d 跨，%w", span+1, err)
+	}
+	return result, nil
+}
+
+// Unify rational circular arcs and polynomial line or cubic sections
+// without re-fitting. Gordon interpolation additionally requires the
+// cubic cardinal functions over the common denominator. Natural lofts
+// need only the section curves, leaving more degree for circular arcs.
+func commonProfilePoles(poles [][]surfacePole, basis [][]float64) ([]networkAxisPole, error) {
+	count := 0
+	if len(basis) > 0 {
+		count = len(basis[0])
+	}
+	polynomial := max(0, len(basis)-1)
+	var weights []float64
+	for _, p := range poles {
+		if unitWeights(p) {
+			polynomial = max(polynomial, len(p)-1)
+		} else if len(p) != 3 || p[0].w != 1 || p[2].w != 1 {
+			return nil, fmt.Errorf("截面含不支持的有理曲线")
+		} else if !slices.Contains(weights, p[1].w) {
 			weights = append(weights, p[1].w)
 		}
 	}
-	if len(weights) > 2 {
-		return nil, fmt.Errorf("第 %d 跨包含超过两种圆弧权重，请拆分曲线网", span+1)
+	if 2*len(weights)+polynomial > 8 {
+		return nil, fmt.Errorf("不同圆弧权重使公共次数超过 8，请拆分曲线或使用相同弧角")
 	}
 	denom := func(skip float64) []float64 {
 		w := []float64{1}
@@ -145,10 +168,10 @@ func networkInterval(count, span int, sections []surfaceSection) ([]networkAxisP
 		return w
 	}
 	common := denom(1)
-	w := bernsteinProduct(common, []float64{1, 1, 1, 1})
+	w := bernsteinProduct(common, slices.Repeat([]float64{1}, polynomial+1))
 	out := make([]networkAxisPole, len(w))
 	for k, h := range w {
-		out[k] = networkAxisPole{h, make([]float64, count), make([]Vec3, len(sections))}
+		out[k] = networkAxisPole{h, make([]float64, count), make([]Vec3, len(poles))}
 	}
 	for i := range count {
 		c := bernsteinProduct(common, []float64{basis[0][i], basis[1][i], basis[2][i], basis[3][i]})

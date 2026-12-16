@@ -3176,7 +3176,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		if len(in.ProfileSketchIDs) >= 2 {
 			f.SketchID, f.SecondSketchID = in.ProfileSketchIDs[0], in.ProfileSketchIDs[1]
 		}
-		if f.Ruled {
+		if f.Ruled || f.LoftContinuity == "natural" {
 			f.EndCondition = ""
 			if f.Op == "cut" {
 				f.Merge = false
@@ -3942,6 +3942,9 @@ func (s *Solid) featureName(t *docTab, f *cad.Feature) string {
 		base = "拉伸曲面"
 	case cad.FeatSurfaceLoft:
 		base = "放样曲面"
+		if f.LoftContinuity == "natural" {
+			base = "自然放样曲面"
+		}
 	case cad.FeatSurfaceFill:
 		base = "填充曲面"
 	case cad.FeatSurfaceNurbs:
@@ -4255,7 +4258,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		}
 	}
 	endCond := f.EndCondition
-	if endCond == "" && (!f.Kind.IsSurface() || f.Kind == cad.FeatSurfaceExtrude) && f.Kind != cad.FeatThicken && f.Kind != cad.FeatPipe && !f.Ruled {
+	if endCond == "" && (!f.Kind.IsSurface() || f.Kind == cad.FeatSurfaceExtrude) && f.Kind != cad.FeatThicken && f.Kind != cad.FeatPipe && !f.Ruled && f.LoftContinuity != "natural" {
 		endCond = "blind"
 		if f.Through {
 			endCond = "through"

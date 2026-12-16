@@ -1,0 +1,12 @@
+{
+  "title": "直线、圆弧与样条自然放样",
+  "newPart": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"feature","kind":"surfaceLoft","params":{"loftContinuity":"natural"},"profiles":[
+      {"plane":"front","profile":{"kind":"line","a":[0,0],"b":[8,0]}},
+      {"plane":"front","offset":13,"profile":{"kind":"arc","center":[4,-5],"start":[8,0],"end":[0,0]}},
+      {"plane":"front","offset":20,"profile":{"kind":"spline","points":[[0,0],[2,2],[5,1],[8,0]]}}
+    ]}
+  ]
+}

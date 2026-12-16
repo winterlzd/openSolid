@@ -68,7 +68,7 @@ func (d *Document) thickenProfile(f *Feature, b *BuildResult) (*Feature, *Sketch
 			break
 		}
 		if root.Kind != FeatSurfaceTrim {
-			if root.Kind != FeatSurfaceExtrude && root.Kind != FeatSurfaceLoft {
+			if root.naturalLoft() || root.Kind != FeatSurfaceExtrude && root.Kind != FeatSurfaceLoft {
 				return nil, nil, fmt.Errorf("加厚仅支持解析拉伸和受支持的直纹放样曲面")
 			}
 			loft, err := d.surfaceSections(root)

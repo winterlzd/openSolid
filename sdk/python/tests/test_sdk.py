@@ -713,6 +713,8 @@ class TestOpenSolidMCPClient(unittest.TestCase):
             self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"net": net, "requireExact": True})
             c.create_feature("surfaceBoundary", network={"points": net["points"]})
             self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"network": {"points": net["points"]}})
+            c.create_feature("surfaceLoft", profile_sketch_ids=["s1", "s2", "s3"], loft_continuity="natural")
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"loftContinuity": "natural"})
             ends = [{"side": "u1", "continuity": "G2"}, {"side": "v0", "continuity": "G1", "reverse": True, "gain": 1.2}]
             c.create_feature("surfaceBlend", surface_ids=["a", "b"], blend_ends=ends)
             self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"surfaceIds": ["a", "b"], "blendEnds": ends})

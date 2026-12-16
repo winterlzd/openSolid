@@ -643,8 +643,15 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "inspect", Kind: "surfaces", Summary: "Read sheet summaries or probe a NURBS, Coons, network or blend patch.",
 		Required: []string{"what=surfaces"},
 		Optional: map[string]any{"id": "featureId, optional with one active sheet", "params.uv": "[u,v] within [0,1] on the chosen patch", "params.patch": "0-based, U fastest, default 0", "params.pole": "[u,v] 0-based NURBS control point indices instead of uv", "params.throughPoint": "[u,v] 0-based interpolation point indices instead of uv"},
-		Notes:    "Use id for sampled bridge seams (gap mm, normal angle deg, transverse curvature jump 1/mm), even after sewing. Areas and boundary lengths are display estimates. Evaluation uses exact basis derivatives du,dv, normal du cross dv, signed mean curvature in 1/mm and Gaussian in 1/mm². At an internal knot use the right derivative. Use what=exact to verify OCCT area.",
+		Notes:    "Use a natural solid loft id for its generating skin before capping and booleans. Use id for sampled bridge seams (gap mm, normal angle deg, transverse curvature jump 1/mm), even after sewing. Areas and boundary lengths are display estimates. Evaluation uses exact basis derivatives du,dv, normal du cross dv, signed mean curvature in 1/mm and Gaussian in 1/mm². At an internal knot use the right derivative. Use what=exact to verify OCCT area.",
 		Example:  `{"what":"surfaces","params":{"uv":[0.5,0.5]}}`,
+	},
+	"surfaceLoft": {
+		Tool: "create_feature", Kind: "surfaceLoft", Summary: "Interpolate 2..16 ordered open or closed sections, one chain per sketch.",
+		Required: []string{"kind", "profiles or profileSketchIds"},
+		Optional: map[string]any{"params.loftContinuity": "natural for C2 interpolation through sections. Omit for ruled, parallel loft."},
+		Notes:    "Natural lofts use projected spacing along the first section normal. For tilted profiles use origin and normal. No holes, guides or folding back. U follows the profile. V runs between stations. inspect surfaces id=<feature> with params.uv and zero-based patch (U fastest).",
+		Example:  `{"kind":"surfaceLoft","params":{"loftContinuity":"natural"},"profiles":[{"plane":"front","profile":{"kind":"circle","radius":6}},{"plane":"front","offset":8,"profile":{"kind":"circle","radius":10}},{"plane":"front","offset":24,"profile":{"kind":"circle","radius":7}}]}`,
 	},
 	"surfaceBoundary": {
 		Tool: "create_feature", Kind: "surfaceBoundary", Summary: "Coons patch, interpolated point grid or Gordon curve network.",
@@ -734,7 +741,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Kind:     "loft",
 		Summary:  "Blend solid between 2+ cross-section profiles.",
 		Required: []string{"kind", "profiles (len>=2) or profileSketchIds"},
-		Optional: map[string]any{"op": "boss|cut", "ruled": "bool", "loftContinuity": "normal|curvature, two parallel sections, no guides or ruled", "guideSketchIds": "string[]", "merge": "bool"},
+		Optional: map[string]any{"op": "boss|cut", "ruled": "bool", "loftContinuity": "natural (2..16 closed profiles at ordered stations) or normal|curvature (two parallel profiles), no guides or ruled", "guideSketchIds": "string[]", "merge": "bool"},
 		Example:  `{"kind":"loft","profiles":[{"plane":"top","offset":0,"profile":{"kind":"rect","width":40,"height":40}},{"plane":"top","offset":30,"profile":{"kind":"circle","radius":12}}]}`,
 	},
 	"boundary": {
@@ -900,7 +907,7 @@ func schemaIndexPayload() map[string]any {
 	feats := []string{
 		"extrude", "revolve", "hole", "fillet", "chamfer", "shell", "draft",
 		"sweep", "pipe", "loft", "boundary", "rib", "pattern", "circularPattern",
-		"mirror", "scale", "combine", "sheet", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceNurbs", "surfaceKnit",
+		"mirror", "scale", "combine", "sheet", "surfaceLoft", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceNurbs", "surfaceKnit",
 	}
 	profs := []string{"rect", "circle", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}
 	return map[string]any{

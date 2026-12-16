@@ -1141,7 +1141,58 @@ async function bridgeDefinition() {
   }
 }
 
+async function naturalLoftControls() {
+  await reset();
+  for (const [offset,radius,x,y] of [[0,6,0,0],[7,10,3,1],[28,7,-1,-2]]) {
+    const plane = offset ? (await rpc("AddRefPlane",{kind:"offset",base:"Front",offset})).refPlanes.at(-1).id : "Front";
+    await rpc("BeginSketch",plane);
+    await rpc("AddEntity",{kind:"circle",pts:[{x,y}],radius});
+    await rpc("FinishSketch");
+  }
+  const ids = (await state()).sketches.map(s=>s.id);
+  const page = await open();
+  const command = id => page.evaluate(id => window.trigger("command", id), id);
+  const param = d => d.featureDetails?.[0]?.params;
+  try {
+    for (const [cmd,kind] of [["surface:loft","surfaceLoft"],["feature:loft","loft"]]) {
+      await command(cmd);
+      assert.equal(await page.inputValue("#sf-loft"),"ruled");
+      await page.selectOption("#sf-loft","natural");
+      await page.click("#sf-more");
+      for (let i=0;i<3;i++) await page.selectOption(`[data-station="${i}"] select`,ids[i]);
+      assert.equal(await page.locator("#sf-end").count(),0);
+      const solid = kind==="loft";
+      await page.locator("#sf-result").filter({hasText:solid?"体积":"精确曲面片"}).waitFor();
+      await page.click("#pm-ok");
+      const doc = await waitForDocument(page,d=>param(d)?.kind===kind);
+      assert.equal(param(doc).loftContinuity,"natural");
+      assert.deepEqual(param(doc).profileSketchIds,ids);
+      if (solid) {
+        assert.equal(doc.bodies.length,1);
+        if (doc.kernel?.metrics) assert.ok(Math.abs(doc.kernel.metrics.volume-123211*Math.PI/48)<1e-5);
+      } else {
+        assert.equal(doc.surfaces[0].surface.patchCount,8);
+      }
+      await page.locator('.node[data-kind="feature"]').first().dblclick();
+      assert.equal(await page.inputValue("#sf-loft"),"natural");
+      await page.selectOption("#sf-loft","ruled");
+      await page.click("#pm-ok");
+      await waitForDocument(page,d=>param(d)?.kind===kind && !param(d).loftContinuity);
+      await command("undo");
+      await waitForDocument(page,d=>param(d)?.loftContinuity==="natural");
+      await command("undo");
+      await waitForDocument(page,d=>d.features.length===0);
+    }
+    await command("redo");
+    await waitForDocument(page,d=>param(d)?.loftContinuity==="natural");
+    console.log("PASS natural sheet and solid loft, three stations, re-edit, undo/redo");
+  } finally {
+    await page.close();
+  }
+}
+
 async function coreInteractions() {
+  await naturalLoftControls();
   await bridgeControls();
   await networkControls();
   await nurbsControls();

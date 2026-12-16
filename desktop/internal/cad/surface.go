@@ -39,6 +39,7 @@ func (f *Feature) IsOpenSurface() bool {
 // Mesh data lives once in Effects[ID]. A trim consumes its input without
 // mutating the original, so rollback and preview can still use that input.
 type SurfaceBody struct {
+	PatchCount           int
 	Seams                []SurfaceSeamCheck
 	ID                   string
 	ConsumedBy           string
@@ -233,6 +234,7 @@ func (d *Document) evaluateSurface(f *Feature, res *BuildResult) (*Mesh, Surface
 			if e != nil {
 				return nil, info, e
 			}
+			info.PatchCount = len(bridge.patches)
 			info.Seams, e = bridge.checkSeams()
 			if e != nil {
 				return nil, info, e
@@ -266,6 +268,9 @@ func (d *Document) evaluateSurface(f *Feature, res *BuildResult) (*Mesh, Surface
 			return nil, info, e
 		}
 		info.ApproxInput = loft.approx
+		if loft.interpolation != nil {
+			info.PatchCount = len(loft.interpolation.patches)
+		}
 		mesh, err = loft.mesh(f.ID)
 	}
 	if err != nil {

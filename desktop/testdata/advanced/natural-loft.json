@@ -1,0 +1,12 @@
+{
+  "title": "非等距偏心圆截面自然放样",
+  "newPart": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"feature","kind":"loft","op":"boss","params":{"loftContinuity":"natural"},"profiles":[
+      {"plane":"front","offset":-5,"profile":{"kind":"circle","radius":6}},
+      {"plane":"front","offset":2,"profile":{"kind":"circle","center":[3,1],"radius":10}},
+      {"plane":"front","offset":23,"profile":{"kind":"circle","center":[-1,-2],"radius":7}}
+    ]}
+  ]
+}

@@ -108,6 +108,16 @@ with OpenSolidClient(sys.argv[1]) as client:
     sewn = client.create_feature("surfaceKnit", surface_ids=[surface.created_id, bridge.created_id, other.created_id])
     assert sewn.surface_count == 1
 
+    skin = client.create_feature("surfaceLoft", loft_continuity="natural", profiles=[
+        {"plane": "front", "offset": z, "profile": {"kind": "circle", "radius": r}}
+        for z, r in [(0, 6), (7, 10), (28, 7)]
+    ])
+    assert skin.surface_count == 2 and skin.created_id
+    probe = client.inspect("surfaces", id=skin.created_id, patch=4, uv=(.35, 0))
+    assert probe["patchCount"] == 8
+    p = probe["evaluation"]["point"]
+    assert abs(math.hypot(p["x"], p["y"]) - 10) < 1e-9 and abs(p["z"] - 7) < 1e-9, p
+
     if os.environ.get("OPEN_SOLID_E2E_SLDPRT") == "1":
         path = Path("../../desktop/node_modules/sldprt/samples/sw2022/C04_cube_hole_5mm.SLDPRT").resolve()
         source = client.workspace("open", path=path, sketch_mode="auto")

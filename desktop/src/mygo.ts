@@ -3443,6 +3443,7 @@ export interface SurfaceBlendEnd {
  * tessellations for topology picks and the solid mass calculation stay pure.
  */
 export interface SurfaceInfo {
+  patchCount?: number;
   seams?: SurfaceSeamCheck[];
   boundaryLoops: number;
   boundaryLength: number;

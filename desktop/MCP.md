@@ -426,6 +426,28 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `surfaceBlend` | 两个平行截面用 `profiles` 或 `profileSketchIds` 加 `continuity` 或独立 `blendEnds`。两张曲面用 `surfaceIds` 加含边界和方向的 `blendEnds`。 |
 | `surfaceKnit` | `surfaceIds` 指向 2–16 个相邻活动片体。曲边采样点和边段须匹配，共线直边支持从公共端点起细分。默认 `op:"surface"` 生成连通开放片体；显式 `op:"boss"` 在严格 B-Rep 下生成单个独立实体，不支持 `merge:true`。精确输入限未裁剪的解析填充、拉伸、直纹放样或精确 NURBS、混接、边界片体。闭壳模式还接受由它们缝出的一级开放组。 |
 
+#### 自然三次放样
+
+[实体配方](testdata/advanced/natural-loft.json) 和 [曲面配方](testdata/advanced/natural-skin.json) 可直接传给 `build_part`。也可用下例在空白零件中先检查第 2 个截面。
+
+```json
+{
+  "dryRun":true, "requireExact":true,
+  "ops":[{"type":"feature","kind":"loft","op":"boss","params":{"loftContinuity":"natural"},
+    "profiles":[
+      {"plane":"front","offset":-5,"profile":{"kind":"circle","radius":6}},
+      {"plane":"front","offset":2,"profile":{"kind":"circle","center":[3,1],"radius":10}},
+      {"plane":"front","offset":23,"profile":{"kind":"circle","center":[-1,-2],"radius":7}}
+    ]}],
+  "inspect":{"what":"surfaces","id":"$op1","params":{"patch":4,"uv":[0.35,0]}}
+}
+```
+
+- 试算返回 `inspection.patchCount=8`。第 4 片的局部 V=0 位于圆心 (3,1,2)、半径 10 mm 的中间截面。移除 `dryRun` 和 `inspect`，将 `commitGuard` 中的 `docId`、`ifRevision` 放到同一批次顶层后提交。改用 `kind:"surfaceLoft"`，省略 `op`，即可保留无端盖侧壁。
+- 对 `create_feature` 或 `manage_feature` 的 `action:"update"`，传 `params.loftContinuity:"natural"` 与有序截面。截面来源二选一，创建时给 `profiles` 或引用现有的 `profileSketchIds`，编辑顺序用后者。实体切回直纹可设 `params.ruled:true`，片体切回直纹用 `params.loftContinuity:""`。实体合并用 `merge:true`，切除用 `op:"cut"`。
+- U 沿轮廓，V 沿截面顺序。片号从 0 开始，先遍历第一个截面区间的全部 U 段，再进入下一区间。导数相对于各片的局部 [0,1] 参数。比较相邻两片的纵向导数时须除以对应区间长度，二阶导数除以长度平方。实体需显式传 `id`，`loftSkin.stage="beforeCapsAndBoolean"` 表示封口与布尔运算前的侧壁，不增加开放片体数量，也不能作为运算后的拓扑引用。
+- 每张截面一条链，直线、圆弧、圆、可解析三次样条可混用。实体要求闭合单环，片体支持一致开放或闭合。2–16 张截面在首截面法向上单调排列。倾斜时传 `origin`、`normal` 三元组，按沿轮廓等参数间隔的 32 个位置计算平均投影。限制为 256 片、公共有理次数 ≤ 8，不支持引导线、端部附加条件、反向、孔或直接加厚。
+
 #### 开放曲面
 
 `create_feature` 可直接创建曲面，也可用 `build_part` 一次创建三个平行截面的直纹过渡管并纵向剪半。单位为 mm。下面的模型与 [变径管样件](testdata/r2/reducer-surface.osd) 形状相同。
@@ -442,7 +464,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ```
 
 - `surfaceExtrude` 传 `sketchId` 或内联 `plane`、`profile` 与 `depth`。例如 `{"kind":"surfaceExtrude","plane":"Front","profile":{"kind":"polyline","closed":false,"points":[[-20,-10],[10,-10],[10,20]]},"depth":24,"depth2":6}` 生成双向开放片体。`depth2` 为另一侧长度，`midplane:true` 按总深度居中，两者互斥。省略 `plane` 时默认上视面。
-- `surfaceLoft` 传 `profiles` 或按顺序排列的 `profileSketchIds`，2–16 个平行截面必须单调排列且开闭一致。每个截面仅一条连续曲线，不能有内孔或分支。精确交换支持线和圆弧、整圆。`approxInput:true` 表示源曲线采用离散近似，不能输出精确 STEP / IGES。
+- `surfaceLoft` 传 `profiles` 或按顺序排列的 `profileSketchIds`，默认直纹方式需要 2–16 个平行截面，必须单调排列且开闭一致。每个截面仅一条连续曲线，不能有内孔或分支。精确交换支持线和圆弧、整圆。`approxInput:true` 表示源曲线采用离散近似，不能输出精确 STEP / IGES。
 - `surfaceTrim` 传 `sourceFeature`、`plane`、可选 `offset`。默认保留法向正侧，`reverse:true` 反向。仅允许活动片体，每次剪裁必须去除一部分且仍留下有效开放面。导入自由面组的源 ID 为 `import`。修改时使用 `manage_feature` 的 `action:"update"`、`featureId` 和 `params:{"trimPlane":"Front","trimOffset":36,"reverse":false}`。
 - `inspect` 的 `what:"surfaces"` 返回活动片体数量、近似面积、边界总长与环数。传 `id` 可查看已消耗片体的 `consumedBy`。`summary` 分开统计 `surfaceCount` 与 `surfaceArea`，片体不贡献实体体积。上例仅有一个片体，`what:"exact"` 的 `model.surfaceArea` 应为 4048.6834 mm²，`model.volume` 为 0。受支持的解析曲面可用 `step-exact` 与 `iges`。
 

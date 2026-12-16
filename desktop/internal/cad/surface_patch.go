@@ -9,9 +9,9 @@ import (
 
 // Build a common span partition before tessellating. A circular span
 // never exceeds a quadrant, so every rational weight stays positive.
-func patchBreaks(a, b surfaceSection) []float64 {
+func patchBreaks(sections ...surfaceSection) []float64 {
 	var ts []float64
-	for _, s := range []surfaceSection{a, b} {
+	for _, s := range sections {
 		for i, e := range s.segs {
 			start, end := s.knots[i], s.knots[i+1]
 			n := max(1, int(math.Ceil(math.Abs(e.sweep)*2/math.Pi-1e-12)))
@@ -259,6 +259,15 @@ func coonsPatches(s [4]surfaceSection, rational bool) ([]splinePatch, error) {
 
 func (d *Document) surfacePatches(f *Feature) ([]splinePatch, error) {
 	switch f.Kind {
+	case FeatSurfaceLoft, FeatLoft:
+		if !f.naturalLoft() {
+			return nil, fmt.Errorf("仅自然三次放样支持片内微分查询")
+		}
+		loft, err := d.surfaceSections(f)
+		if err != nil {
+			return nil, err
+		}
+		return loft.interpolation.patches, nil
 	case FeatSurfaceNurbs:
 		patch, err := f.Net.patch()
 		if err != nil {
@@ -288,7 +297,7 @@ func (d *Document) surfacePatches(f *Feature) ([]splinePatch, error) {
 		}
 		return s.blendPatches(f)
 	}
-	return nil, fmt.Errorf("请选择 NURBS、混接或边界曲面")
+	return nil, fmt.Errorf("请选择 NURBS、混接、边界曲面或自然三次放样")
 }
 
 // EvaluateSurface returns derivatives in the local normalized coordinates

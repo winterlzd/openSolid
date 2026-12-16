@@ -7236,3 +7236,171 @@ func TestMCPSurfaceBridgeBatchAndSeamDiagnostics(t *testing.T) {
 	}
 	check(c.mustTool("inspect", inspect), false)
 }
+
+func TestMCPNaturalLoftBuildAndEvaluate(t *testing.T) {
+	type obj = map[string]any
+	for _, tc := range []struct {
+		name    string
+		patches int
+		solid   bool
+	}{{"natural-loft", 8, true}, {"natural-skin", 6, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSolid()
+			c := referenceClient(t, s)
+			raw, err := os.ReadFile("testdata/advanced/" + tc.name + ".json")
+			var recipe obj
+			if err != nil || json.Unmarshal(raw, &recipe) != nil {
+				t.Fatal(err)
+			}
+			uv := obj{"uv": []float64{.35, 0}, "patch": tc.patches / 2}
+			probe := obj{"what": "surfaces", "id": "$op1", "params": uv}
+			trial := obj{"ops": recipe["ops"], "dryRun": true, "inspect": probe, "requireExact": exchange.Available()}
+			check := func(q obj, preview bool) {
+				t.Helper()
+				b, _ := json.Marshal(q)
+				if len(b) > 1650 || bytes.Contains(b, []byte(`"vertices"`)) || bytes.Contains(b, []byte(`"patches"`)) || preview && bytes.Contains(b, []byte(`"id"`)) {
+					t.Fatalf("surface probe leaked data %.350s", b)
+				}
+				if num(q, "patchCount") != float64(tc.patches) || num(q, "patch") != float64(tc.patches/2) {
+					t.Fatal(q)
+				}
+				p := q["evaluation"].(obj)["point"].(obj)
+				x, y, z := num(p, "x"), num(p, "y"), num(p, "z")
+				if tc.solid {
+					if num(q, "count") != 0 || len(q["surfaces"].([]any)) != 0 || num(q["loftSkin"].(obj), "sectionCount") != 3 || q["loftSkin"].(obj)["stage"] != "beforeCapsAndBoolean" || math.Abs(z-2) > 1e-9 || math.Abs(math.Hypot(x-3, y-1)-10) > 1e-9 {
+						t.Fatal(q)
+					}
+				} else {
+					row := q["surfaces"].([]any)[0].(obj)
+					if num(q, "count") != 1 || num(row, "patchCount") != 6 || row["loftContinuity"] != "natural" || math.Abs(z-13) > 1e-9 || math.Abs(math.Hypot(x-4, y+5)-math.Sqrt(41)) > 1e-9 {
+						t.Fatal(q)
+					}
+				}
+			}
+			preview := c.mustTool("build_part", trial)
+			check(preview["inspection"].(obj), true)
+			if len(s.State().Sketches) > 0 || len(s.State().Features) > 0 {
+				t.Fatal("dry run left history")
+			}
+			guard := preview["commitGuard"].(obj)
+			made := c.mustTool("build_part", obj{"ops": recipe["ops"], "docId": guard["docId"], "ifRevision": guard["ifRevision"], "requireExact": exchange.Available()})
+			id := made["createdIds"].([]any)[0].(string)
+			get := c.mustTool("manage_feature", obj{"action": "get", "featureId": id})
+			probe = get["nextInspect"].(obj)
+			probe["params"] = uv
+			check(c.mustTool("inspect", probe), false)
+			uv["patch"] = tc.patches
+			if _, fail, _ := c.callTool("inspect", probe); !fail {
+				t.Fatal("invalid patch accepted")
+			}
+			ids := s.State().FeatureDetails[0].Params.ProfileSketchIDs
+			update := func(p obj) obj { return obj{"action": "update", "featureId": id, "params": p} }
+			unchangedSketch(t, s, func() {
+				for _, p := range []obj{
+					{"profileSketchIds": []string{ids[0], ids[2], ids[1]}},
+					{"ruled": true, "loftContinuity": "natural"},
+					{"loftContinuity": "g3"},
+					{"twistDeg": 30},
+				} {
+					if _, fail, _ := c.callTool("manage_feature", update(p)); !fail {
+						t.Fatal("bad update accepted", p)
+					}
+				}
+			})
+			if tc.solid {
+				c.mustTool("manage_feature", update(obj{"ruled": true}))
+				if a := s.State().FeatureDetails[0].Params; !a.Ruled || a.LoftContinuity != "" {
+					t.Fatal(a)
+				}
+				c.mustTool("manage_feature", update(obj{"loftContinuity": "natural", "profileSketchIds": []string{ids[2], ids[1], ids[0]}}))
+				if a := s.State().FeatureDetails[0].Params; a.Ruled || a.LoftContinuity != "natural" || a.SketchID != ids[2] {
+					t.Fatal(a)
+				}
+			} else {
+				unchangedSketch(t, s, func() {
+					if _, fail, _ := c.callTool("create_feature", obj{"kind": "thicken", "sourceFeature": id, "thickness": 1}); !fail {
+						t.Fatal("unsupported offset accepted")
+					}
+				})
+			}
+		})
+	}
+}
+
+// The radius at t=abs(z-5)/10 is 5-4.5t²+1.5t³. Integrate pi*r² in
+// [0,10] for the cut and in [-5,0]+[10,15] for the two protruding ends.
+func TestMCPNaturalLoftExactBoolean(t *testing.T) {
+	requireOCCT(t)
+	type obj = map[string]any
+	const overlap = math.Pi * 196283 / 896
+	for _, op := range []string{"cut", "boss"} {
+		t.Run(op, func(t *testing.T) {
+			s := newSolid()
+			c := referenceClient(t, s)
+			sections := []obj{}
+			for i, r := range []int{2, 5, 2} {
+				sections = append(sections, obj{"plane": "front", "offset": 10*i - 5, "profile": obj{"kind": "circle", "radius": r}})
+			}
+			ops := []obj{
+				{"type": "feature", "kind": "extrude", "plane": "front", "depth": 10, "profile": obj{"kind": "rect", "width": 40, "height": 40}},
+				{"type": "feature", "kind": "loft", "op": op, "params": obj{"merge": op == "boss", "loftContinuity": "natural"}, "profiles": sections},
+			}
+			r := c.mustTool("build_part", obj{"ops": ops, "requireExact": true})
+			id := r["createdIds"].([]any)[1]
+			want := 16000 - overlap
+			if op == "boss" {
+				want += math.Pi * 2222 / 7
+			}
+			m := s.State().Kernel.Metrics
+			if m == nil || m.Solids != 1 || m.Shells != 1 || math.Abs(m.Volume-want) > 1e-4 {
+				t.Fatal(m, want)
+			}
+			q := c.mustTool("inspect", obj{"what": "surfaces", "id": id, "params": obj{"patch": 4, "uv": []float64{.5, 0}}})
+			p := q["evaluation"].(obj)["point"].(obj)
+			if q["loftSkin"].(obj)["stage"] != "beforeCapsAndBoolean" || math.Abs(num(p, "z")-5) > 1e-9 {
+				t.Fatal(q)
+			}
+			x, err := s.exportExact("step", filepath.Join(t.TempDir(), "natural-"+op+".step"))
+			if err != nil || x.Readback == nil || math.Abs(x.Readback.Volume-want) > 1e-4 {
+				t.Fatal(x.Readback, err)
+			}
+		})
+	}
+}
+
+func TestMCPNaturalLoftTiltedSections(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	middle := obj{"origin": []float64{2, 0, 12}, "normal": []float64{-.15, 0, 1}, "profile": obj{"kind": "circle", "radius": 10}}
+	top := obj{"origin": []float64{5, 1, 30}, "normal": []float64{.004, -.003, 1}, "profile": obj{"kind": "circle", "radius": 7}}
+	loft := obj{"kind": "loft", "params": obj{"loftContinuity": "natural"}, "profiles": []obj{
+		{"plane": "front", "profile": obj{"kind": "rect", "width": 16, "height": 16}}, middle, top,
+	}}
+	unchangedSketch(t, s, func() {
+		middle["normal"] = []float64{.01, 1}
+		if _, fail, _ := c.callTool("create_feature", loft); !fail {
+			t.Fatal("accepted invalid custom normal")
+		}
+		middle["normal"] = []float64{-.15, 0, 1}
+	})
+	id := c.mustTool("create_feature", loft)["createdId"]
+	for _, val := range []float64{0, .12, .36, .5, .87, 1} {
+		q := c.mustTool("inspect", obj{"what": "surfaces", "id": id, "params": obj{"patch": 5, "uv": []float64{val, 1}}})
+		p := q["evaluation"].(obj)["point"].(obj)
+		x, y, z := num(p, "x")-5, num(p, "y")-1, num(p, "z")-30
+		if math.Abs(x*.004-y*.003+z) > 1e-10 || math.Abs(x*x+y*y+z*z-49) > 1e-8 {
+			t.Fatal(q)
+		}
+	}
+	if !exchange.Available() {
+		return
+	}
+	x, err := s.exportExact("step", filepath.Join(t.TempDir(), "inclined.step"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x.Model.Planes != 2 || x.Model.Solids != 1 || x.Readback == nil || x.Readback.Faces != x.Model.Faces || x.Readback.Volume < 1e3 || math.Abs(x.Model.Volume-x.Readback.Volume) > 1e-4 {
+		t.Fatal(x.Model, x.Readback)
+	}
+}
