@@ -304,13 +304,8 @@ TopoDS_Shell knit(const std::vector<double> &p, size_t end, size_t inputs, size_
     check(!selfCheck.HasErrors() && selfCheck.IsValid(), "精确缝合检测到片体自相交");
     return shell;
 }
-} // namespace
 
-TopoDS_Shape knitSolid(const std::vector<double> &p) {
-    check(p.size() >= 4 && p[0] == 5 && p[1] >= 2 && p[1] <= 16 &&
-          p[1] == std::trunc(p[1]) && p[2] == 0 && p[3] == 0,
-          "缝合成实体参数无效");
-    auto shell = knit(p,p.size(),static_cast<size_t>(p[1]),0);
+TopoDS_Shape checkedSolid(TopoDS_Shell shell) {
     shell.Closed(Standard_True);
     BRepBuilderAPI_MakeSolid make(shell);
     check(make.IsDone(), "无法从解析闭壳生成实体");
@@ -326,7 +321,64 @@ TopoDS_Shape knitSolid(const std::vector<double> &p) {
     return solid;
 }
 
+// OSG1 solid 14/6 uses the same tensor-product representation as an
+// open sheet. The fourth value selects the Boolean mode, never a trim.
+// Derive both planar caps from the actual free wires. A second evaluation
+// of the end sketches could lose their knot subdivisions or tolerances.
+TopoDS_Shape cappedSpline(const std::vector<double> &p) {
+    check(p[1] >= 1 && p[1] <= 256 && p[1] == std::trunc(p[1]) && p[2] == 2 &&
+          (p[3] == 0 || p[3] == 1 || p[3] == 2), "精确插值放样的侧壁或布尔选项无效");
+    const auto patches = static_cast<size_t>(p[1]);
+    const auto side = splineSheet(p, p.size(), patches, 2);
+    ShapeAnalysis_FreeBounds bounds(side, Standard_True, Standard_True, Standard_True);
+    BRepBuilderAPI_Sewing sew(1e-6);
+    sew.SetNonManifoldMode(Standard_False);
+    sew.SetMaxTolerance(1e-6);
+    sew.Add(side);
+    double area = sheetArea(side);
+    // FreeBounds may reuse edges of the side shell. All wires are fully
+    // internal to this operation and never alias the incoming base solid.
+    size_t ends = 0;
+    for (TopExp_Explorer it(bounds.GetClosedWires(), TopAbs_WIRE); it.More(); it.Next()) {
+        const auto wire = TopoDS::Wire(it.Current());
+        check(wire.Closed(), "插值放样存在开放端口");
+        BRepBuilderAPI_MakeFace make(wire, Standard_True);
+        check(make.IsDone(), "插值放样端口不共面");
+        const auto face = make.Face();
+        checkOpen(face);
+        const double a = sheetArea(face);
+        check(a > 1e-10 && std::isfinite(a), "插值放样端面退化");
+        area += a;
+        sew.Add(face);
+        ++ends;
+    }
+    check(ends == 2, "插值放样需要两个独立的端口");
+    sew.Perform();
+    const auto result = sew.SewedShape();
+    check(!result.IsNull() && result.ShapeType() == TopAbs_SHELL &&
+          sew.NbMultipleEdges() == 0 && sew.NbDegeneratedShapes() == 0 && sew.NbFreeEdges() == 0,
+          "插值放样封口后未形成单一闭壳");
+    const auto shell = TopoDS::Shell(result);
+    BRepCheck_Shell topology(shell);
+    check(topology.Closed() == BRepCheck_NoError && topology.Orientation() == BRepCheck_NoError &&
+          count(shell, TopAbs_FACE) == patches + 2 &&
+          std::abs(sheetArea(shell) - area) <= std::max(1e-7, area*1e-6),
+          "插值放样封口后定向、面积或面数异常");
+    BRepAlgoAPI_Check selfCheck(shell, Standard_False, Standard_True);
+    check(!selfCheck.HasErrors() && selfCheck.IsValid(), "插值放样封口后检测到自交");
+    return checkedSolid(shell);
+}
+} // namespace
+
+TopoDS_Shape knitSolid(const std::vector<double> &p) {
+    check(p.size() >= 4 && p[0] == 5 && p[1] >= 2 && p[1] <= 16 &&
+          p[1] == std::trunc(p[1]) && p[2] == 0 && p[3] == 0,
+          "缝合成实体参数无效");
+    return checkedSolid(knit(p, p.size(), static_cast<size_t>(p[1]), 0));
+}
+
 TopoDS_Shape ruledSolid(const std::vector<double> &p) {
+    if (p.size() >= 4 && p[0] == 6) return cappedSpline(p);
     check(p.size()>=4 && (p[0]==2 || ((p[0]==3 || p[0]==4) && p[1]==2)) &&
           p[1]==std::trunc(p[1]) && p[2]==std::trunc(p[2]) &&
           p[1]>=2 && p[1]<=16 && p[2]>=2 && p[2]<=4096, "直纹实体截面数量无效");

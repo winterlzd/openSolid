@@ -2,6 +2,11 @@
 
 更新日期：2026-12-16。开发、构建、缓存和平台约定继续以 [AGENTS.md](AGENTS.md) 为准；本文件记录当前能力、实际验证和剩余问题，不将规划视为已实现功能。
 
+## 2026-12-16 Desktop 有理放样封口协议
+
+- 为 OCCT 交换进程补充 OSG1 实体 14 的子类型 6，使用侧壁真实自由边构造两个平面封口，并核对多重边、闭合性、定向、面数、面积、干涉和正体积。此阶段为内部接口，后续接入放样编辑器与 MCP。
+- 独立 OCCT Python 试验中，沿高度 12 mm 取半径 `6+9t(1−t)` 的四张有理曲面，封口得到 2137.53964149 mm³，预期值为 680.4π mm³。一个端口中间控制点偏离平面 0.02 mm 时拒绝封口。新增[交换协议回归](desktop/internal/exchange/loft_wire_test.go)，桌面交换进程由 Actions 编译验证。
+
 ## 2026-12-16 Desktop 独立端部和曲面边界混接
 
 - [Actions 49718495048](https://github.com/winterlzd/openSolid/actions/runs/49718495048) 已在 Linux、macOS、Windows 通过 SLDPRT 关联投影、源尺寸、质量计算及打包回归。
