@@ -1,3 +1,4 @@
+import { renderNetEditor, starterNet } from "./ui_nurbs";
 import { sidePlane, standardPlanes } from "./standard_planes";
 import type { BodyView, FeatureInput, Snapshot } from "./mygo";
 import { escapeHTML, fromUserUnit, planeName, unitLabel, type FeatureDraft, type FeaturePanelHandlers, type UnitSystem } from "./ui";
@@ -5,6 +6,7 @@ import { escapeHTML, fromUserUnit, planeName, unitLabel, type FeatureDraft, type
 const tools: Record<string, string> = {
   "surface:extrude": "surfaceExtrude", "surface:loft": "surfaceLoft",
   "surface:boundary": "surfaceBoundary", "surface:fill": "surfaceFill",
+  "surface:nurbs":"surfaceNurbs",
   "surface:blend": "surfaceBlend", "surface:knit": "surfaceKnit",
   "surface:trim": "surfaceTrim", "surface:thicken":"thicken",
 };
@@ -34,6 +36,7 @@ export function canThicken(snap: Snapshot, id?: string): boolean {
 
 export function surfaceUnavailable(snap: Snapshot, cmd: string): string {
   if (snap.docType !== "part" || snap.sketch) return "请切换到零件并退出草图";
+  if (cmd === "surface:nurbs") return "";
   if (cmd === "surface:thicken") return snap.surfaces?.some(s=>canThicken(snap,s.featureId)) ? "" : "请先创建可加厚的拉伸曲面或同轴圆截面放样曲面";
   if (cmd === "surface:trim") return snap.surfaces?.length ? "" : "请先创建或导入曲面";
   if (cmd === "surface:knit") return (snap.surfaces?.length ?? 0) >= 2 ? "" : "缝合需要至少两个有公共边的曲面";
@@ -54,6 +57,7 @@ export function surfaceDraft(snap: Snapshot, cmd: string, selected: string[]): P
   const sheet = snap.surfaces?.find(s => selected.includes("surface:" + s.featureId) || selected.includes("feature:" + s.featureId));
   const plane = selected.find(k => k.startsWith("plane:") || k.startsWith("refPlane:"))?.split(":")[1];
   const base = {kind, merge:false, activeSlot:"", depth:0, endCondition:undefined};
+  if (kind === "surfaceNurbs") return {...base,net:starterNet(),poleU:1,poleV:1};
   if (kind === "surfaceKnit") {
     const available = (snap.surfaces ?? []).flatMap(s => s.featureId ? [s.featureId] : []);
     const selectedIds = available.filter(id => selected.includes("surface:"+id) || selected.includes("feature:"+id));
@@ -83,6 +87,7 @@ export function surfaceInput(d: FeatureDraft, base: FeatureInput): FeatureInput 
   const solidKnit = d.kind === "surfaceKnit" && d.knitSolid;
   return {...base, op:wall || solidKnit ? "boss" : "surface", merge:wall && d.merge, thickness:wall ? d.thickness : 0,
     sketchId: extrude || d.kind === "surfaceFill" ? d.sketchId : ids[0] ?? "", secondSketchId: ids[1] ?? "",
+    net: d.kind === "surfaceNurbs" ? d.net : undefined,
     continuity: d.kind === "surfaceBlend" ? d.continuity || "G2" : undefined,
     surfaceIds: d.kind === "surfaceKnit" ? d.surfaceIds : undefined,
     profileSketchIds:ids, sourceFeature:trim || wall ? d.sourceFeature : "",
@@ -145,7 +150,9 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
   const reverse = (label:string) => `<label class="pm-check"><input id="sf-reverse" type="checkbox" ${d.reverse?"checked":""}/>${label}</label>`;
   const area = document.createElement("div");
   area.className = "surface-fields";
-  if (d.kind === "surfaceExtrude") {
+  if (d.kind === "surfaceNurbs") {
+    renderNetEditor(area,d,units,h);
+  } else if (d.kind === "surfaceExtrude") {
     const mode = d.both ? "both" : d.midplane ? "midplane" : "blind";
     area.innerHTML = group("轮廓",`<div class="pm-row"><select id="sf-sketch" aria-label="截面草图">${sketchOptions(d.sketchId)}</select></div>
       <p class="pm-note">选一条连续曲线。闭合轮廓只生成侧壁。</p>`)
@@ -163,7 +170,7 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
       `<label class="pm-check"><input type="checkbox" data-knit="${i}" ${ids.includes(id)?"checked":ids.length>=16?"disabled":""}/>${escapeHTML(name)}</label>`
     ).join("") + `<p class="pm-note">选择 2–16 个共享完整边的相邻曲面。默认结果是开放片体。</p>`
       + `<label class="pm-check"><input id="sf-knit-solid" type="checkbox" ${d.knitSolid?"checked":""} ${snap.kernel?.required?"":"disabled"}/>闭壳成实体</label>
-      <p class="pm-note">${snap.kernel?.required?"可选未裁剪的解析片体或已缝的解析开放组（一级）。需组成完整闭壳，不补缺口或合并其它实体。":"先在“编辑”菜单开启“仅允许精确重建”。"}</p>`);
+      <p class="pm-note">${snap.kernel?.required?"可选未裁剪的精确片体（含 NURBS）或已缝的开放组（一级）。需组成完整闭壳，不补缺口或合并其它实体。":"先在“编辑”菜单开启“仅允许精确重建”。"}</p>`);
     area.querySelector<HTMLInputElement>("#sf-knit-solid")?.addEventListener("change", e => h.update({knitSolid:(e.target as HTMLInputElement).checked}));
     area.querySelectorAll<HTMLInputElement>("[data-knit]").forEach((el,i) => {
       const id = sources[i]![0];
@@ -185,7 +192,7 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
       ${option("G0","G0 · 位置",blendMode)}
       ${option("G1","G1 · 相切",blendMode)}
       ${option("G2","G2 · 曲率",blendMode)}</select></div>
-      <p class="pm-note">以截面法向直拉出的曲面为参照。连续性约束用于插值，预览和结果为网格。</p>`)
+      <p class="pm-note">端部连续性以沿截面法向直拉的曲面为参照。直线、圆弧、圆和三次样条可生成精确曲面。</p>`)
       : solid ? group("放样方式", `<div class="pm-row"><select id="sf-loft" aria-label="放样方式">
       ${option("ruled","直纹 · 精确截面",ruled?"ruled":"smooth")}
       ${option("smooth","平滑 · 网格",ruled?"ruled":"smooth")}</select></div>
@@ -194,7 +201,7 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
         ${option("normal","法向相切",d.loftContinuity ?? "")}
         ${option("curvature","零曲率过渡",d.loftContinuity ?? "")}</select></div>`}
       ${d.op==="cut" ? "" : `<label class="pm-check"><input type="checkbox" id="sf-merge" ${d.merge?"checked":""}/>合并结果</label>`}`) : "";
-    const hint = boundary ? "按环绕顺序排列四个开放草图，端点须首尾相接。自动匹配方向，生成 Coons 网格曲面。"
+    const hint = boundary ? "按环绕顺序排列四个开放草图，端点须首尾相接。自动匹配方向，由四条边界插值生成 Coons 曲面。"
       : blend ? "选择两个平行截面，按指定的端部条件过渡。"
       : !solid ? "按同一方向排列 2–16 个平行截面，依次直纹连接。截面须全部开放或全部闭合。"
       : ruled ? "沿同一方向排列 2–16 个平行的闭合截面。每段直纹连接，首尾自动封口。"
@@ -287,5 +294,5 @@ export function refreshSurfacePreview(body: BodyView | undefined, units: UnitSys
   el.innerHTML = `<span>曲面面积</span><b>≈ ${fmt(body.area/(unit*unit))} ${u}²</b>
     <span>边界总长</span><b>≈ ${fmt(b.boundaryLength/unit)} ${u}</b>
     <span>边界环</span><b>${b.boundaryLoops}</b>`;
-  if (b.approxInput) el.insertAdjacentHTML("beforeend",'<span class="sf-warning">含离散轮廓，无法导出精确 STEP / IGES</span>');
+  if (b.approxInput) el.insertAdjacentHTML("beforeend",'<span class="sf-warning">此曲面仅有网格表示，无法导出精确 STEP / IGES</span>');
 }

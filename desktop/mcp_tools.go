@@ -231,7 +231,10 @@ type mcpMeasureRefArg struct {
 }
 
 type mcpInspectArgs struct {
-	FaceTopoID string `json:"faceTopoId,omitempty"`
+	UV         []float64 `json:"uv,omitempty"`
+	Patch      *int      `json:"patch,omitempty"`
+	Pole       []int     `json:"pole,omitempty"`
+	FaceTopoID string    `json:"faceTopoId,omitempty"`
 	mcpRevisionGuard
 	Direction   []float64          `json:"direction,omitempty"`
 	Offset      *float64           `json:"offset,omitempty"`
@@ -297,6 +300,9 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 	args, err := mcp.DecodeArgs[mcpInspectArgs](flattenMCPParams(raw))
 	if err != nil {
 		return nil, err
+	}
+	if (args.UV != nil || args.Patch != nil || args.Pole != nil) && !strings.EqualFold(strings.TrimSpace(args.What), "surfaces") {
+		return mcp.ErrorResult("uv, patch and pole are for what=surfaces"), nil
 	}
 	if strings.EqualFold(strings.TrimSpace(args.What), "holes") {
 		out, failure := a.inspectHoles(ctx, args, false)
@@ -405,7 +411,15 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		return mcp.JSONResult(compactSurfaces(t, args.ID, min(limit, 128))), nil
+		if failure := args.conflictLocked(t); failure != nil {
+			return failure, nil
+		}
+		report := compactSurfaces(t, args.ID, min(limit, 128))
+		if err := surfaceQuery(t, report, args); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		report["docId"], report["revision"] = t.id, t.rev
+		return mcp.JSONResult(report), nil
 	case "pmi":
 		a.svc.mu.Lock()
 		defer a.svc.mu.Unlock()
@@ -1322,6 +1336,11 @@ func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage)
 		in, err := a.svc.GetFeature(args.FeatureID)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
+		}
+		if in.Net != nil {
+			summary := map[string]any{"kind": in.Kind, "op": in.Op}
+			describeNet(summary, in.Net)
+			return mcp.JSONResult(map[string]any{"featureId": args.FeatureID, "params": summary, "nextInspect": map[string]any{"what": "surfaces", "id": args.FeatureID, "params": map[string]any{"pole": []int{0, 0}}}}), nil
 		}
 		return mcp.JSONResult(map[string]any{"featureId": args.FeatureID, "params": in}), nil
 

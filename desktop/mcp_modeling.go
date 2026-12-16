@@ -188,7 +188,8 @@ type mcpPrimitiveArgs struct {
 }
 
 type mcpFeatureArgs struct {
-	RequireExact bool `json:"requireExact,omitempty"`
+	Net          *cad.SurfaceNet `json:"net,omitempty"`
+	RequireExact bool            `json:"requireExact,omitempty"`
 	mcpRevisionGuard
 	Sheet            *cad.SheetSpec       `json:"sheet,omitempty"`
 	Kind             string               `json:"kind"`
@@ -613,9 +614,10 @@ func effectiveFeatureOp(args mcpFeatureArgs) string {
 	if op != "" {
 		return op
 	}
-	switch kind {
-	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim, cad.FeatSurfaceBoundary, cad.FeatSurfaceBlend, cad.FeatSurfaceFill, cad.FeatSurfaceKnit:
+	if kind.IsSurface() {
 		return "surface"
+	}
+	switch kind {
 	case cad.FeatHole, cad.FeatFillet, cad.FeatChamfer:
 		return "cut"
 	case cad.FeatShell, cad.FeatDraft, cad.FeatScale, cad.FeatCombine,
@@ -2123,6 +2125,45 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return err
 	}
+	if data, present := fields["insertKnot"]; present {
+		var q struct {
+			Axis string  `json:"axis"`
+			Knot float64 `json:"knot"`
+		}
+		if len(fields) != 1 || cur.Net == nil || json.Unmarshal(data, &q) != nil {
+			return fmt.Errorf("insertKnot 需要单独指定 axis 与 knot")
+		}
+		refined, err := cur.Net.InsertKnot(q.Axis, q.Knot)
+		if err != nil {
+			return err
+		}
+		cur.Net = refined
+		return nil
+	}
+	if data, present := fields["pole"]; present {
+		var p struct {
+			U     *int      `json:"u"`
+			V     *int      `json:"v"`
+			Point []float64 `json:"point"`
+		}
+		if len(fields) != 1 || cur.Net == nil || json.Unmarshal(data, &p) != nil || p.U == nil || p.V == nil ||
+			*p.V < 0 || *p.V >= len(cur.Net.Points) || *p.U < 0 || *p.U >= len(cur.Net.Points[*p.V]) || len(p.Point) < 3 || len(p.Point) > 4 {
+			return fmt.Errorf("pole 需要 NURBS 曲面的零基 u、v 下标和 point:[x,y,z,w]，可省略权重")
+		}
+		old := cur.Net.Points[*p.V][*p.U]
+		if len(p.Point) == 3 && len(old) == 4 {
+			p.Point = append(p.Point, old[3])
+		}
+		cur.Net.Points[*p.V][*p.U] = p.Point
+		return nil
+	}
+	// Replace the whole net, including optional knots.
+	if fields["net"] != nil {
+		if cur.Kind != string(cad.FeatSurfaceNurbs) {
+			return fmt.Errorf("net 仅适用于 NURBS 曲面")
+		}
+		cur.Net = nil
+	}
 	if data, present := fields["bendCSV"]; present {
 		if len(fields) != 1 || cur.Sheet == nil {
 			return fmt.Errorf("bendCSV 只能单独用于更新钣金基体")
@@ -2186,10 +2227,10 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		op = "cut"
 	}
 	if op == "" {
-		switch kind {
-		case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim, cad.FeatSurfaceBoundary, cad.FeatSurfaceBlend, cad.FeatSurfaceFill, cad.FeatSurfaceKnit:
+		switch {
+		case kind.IsSurface():
 			op = "surface"
-		case cad.FeatHole, cad.FeatFillet, cad.FeatChamfer:
+		case kind == cad.FeatHole || kind == cad.FeatFillet || kind == cad.FeatChamfer:
 			op = "cut"
 		default:
 			op = "boss"
@@ -2306,6 +2347,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		PathSketchID:     args.PathSketchID,
 		SecondSketchID:   args.SecondSketchID,
 		Ruled:            args.Ruled,
+		Net:              args.Net,
 		SurfaceIDs:       args.SurfaceIDs,
 		Continuity:       args.Continuity,
 		RadiusStations:   args.RadiusStations,
@@ -2356,6 +2398,9 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		bodyIdx = *args.BodyIndex
 	}
 
+	if args.Net != nil && kind != cad.FeatSurfaceNurbs {
+		return "", fmt.Errorf("net 仅适用于 NURBS 曲面")
+	}
 	if kind == cad.FeatThicken {
 		if args.Merge == nil {
 			in.Merge = false
@@ -2378,6 +2423,10 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 	case cad.FeatThicken:
 		if in.SourceFeature == "" || in.Thickness <= 0 {
 			return "", fmt.Errorf("加厚需要源曲面和正厚度")
+		}
+	case cad.FeatSurfaceNurbs:
+		if args.Net == nil || args.Plane != "" || args.Offset != 0 || args.Profile != nil || args.SketchID != "" || isFaceTarget || args.BodyIndex != nil || len(args.Center)+len(args.Origin)+len(args.Normal)+len(args.ProfileSketchIDs) > 0 {
+			return "", fmt.Errorf("surfaceNurbs 需要世界坐标控制网 net，不接受草图、轮廓或支撑面")
 		}
 	case cad.FeatSurfaceKnit:
 		if op == "boss" {
@@ -3893,6 +3942,8 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 			item["kind"] = f.Kind
 			if !trial {
 				describeSurface(item, f)
+			} else if f.Net != nil {
+				describeNet(item, f.Net)
 			} else if f.Continuity != "" {
 				item["continuity"] = f.Continuity
 			}
@@ -3904,8 +3955,18 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 	return map[string]any{"surfaces": rows, "count": count, "area": round4(areas), "truncated": len(rows) < count}
 }
 
+func describeNet(item map[string]any, n *cad.SurfaceNet) {
+	if n == nil || len(n.Points) == 0 {
+		return
+	}
+	item["degreeU"], item["degreeV"] = n.DegreeU, n.DegreeV
+	item["countU"], item["countV"] = len(n.Points[0]), len(n.Points)
+}
+
 func describeSurface(item map[string]any, f *cad.Feature) {
 	switch f.Kind {
+	case cad.FeatSurfaceNurbs:
+		describeNet(item, f.Net)
 	case cad.FeatSurfaceExtrude:
 		item["sketchId"] = f.SketchID
 		item["depth"] = f.Depth
@@ -4460,4 +4521,53 @@ func (args mcpSketchArgs) chainReport(t *docTab) (map[string]any, error) {
 		}}
 	}
 	return out, nil
+}
+
+// Return one analytic evaluation or editable control point, never a
+// tessellation or an unbounded net. Dry runs can probe one surviving sheet
+// without disclosing its temporary id.
+func surfaceQuery(t *docTab, report map[string]any, args mcpInspectArgs) error {
+	if args.UV == nil && args.Patch == nil && args.Pole == nil {
+		return nil
+	}
+	id := args.ID
+	if id == "" && t.partBuild != nil {
+		for _, s := range t.partBuild.Surfaces {
+			if s.ConsumedBy != "" {
+				continue
+			}
+			if id != "" {
+				return fmt.Errorf("多个曲面，请提供 id")
+			}
+			id = s.ID
+		}
+	}
+	if id == "" || t.partBuild == nil || t.partBuild.Surface(id) == nil {
+		return fmt.Errorf("未找到指定曲面")
+	}
+	if args.Pole != nil {
+		f := t.partDoc.Feature(id)
+		if args.UV != nil || args.Patch != nil || len(args.Pole) != 2 || f == nil || f.Net == nil {
+			return fmt.Errorf("用 pole:[u,v] 单独查询 NURBS 控制点")
+		}
+		u, v := args.Pole[0], args.Pole[1]
+		if v < 0 || v >= len(f.Net.Points) || u < 0 || u >= len(f.Net.Points[v]) {
+			return fmt.Errorf("控制点下标越界，从 0 开始")
+		}
+		report["pole"] = map[string]any{"u": u, "v": v, "point": slices.Clone(f.Net.Points[v][u])}
+		return nil
+	}
+	if len(args.UV) != 2 {
+		return fmt.Errorf("用 uv:[u,v] 查询曲面点，两值须位于 [0,1]")
+	}
+	patch := 0
+	if args.Patch != nil {
+		patch = *args.Patch
+	}
+	q, n, err := t.partDoc.EvaluateSurface(id, patch, args.UV[0], args.UV[1])
+	if err != nil {
+		return err
+	}
+	report["evaluation"], report["patch"], report["patchCount"], report["uv"] = q, patch, n, args.UV
+	return nil
 }

@@ -186,7 +186,7 @@ try {
   await page.selectOption("#sf-end","curvature");
   assert.equal((await commit("loft")).params.loftContinuity,"curvature");
   if (process.env.OPEN_SOLID_OCCT_WORKER) {
-    // The separate open sheet is mesh-only. The loft itself must not be.
+    // Verify the loft alone after removing the independent blend sheet.
     const solid = await rpc("DeleteFeature",blend.id);
     assert.equal(solid.kernel?.source,"occt",solid.kernel?.reason);
     assert.ok(Math.abs(solid.kernel.metrics.volume - 25*Math.PI*(50+25*181/462))<1e-5);

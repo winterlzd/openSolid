@@ -20,6 +20,18 @@ func requireMeshSurfaceOnly(t *testing.T, d *Document, b *BuildResult) {
 	}
 }
 
+func requireExactPatch(t *testing.T, d *Document, b *BuildResult) {
+	t.Helper()
+	summary, _ := d.ExactReadiness(b)
+	if !summary.Ready || !summary.HasOpenSurface || b.Volume != 0 || !b.OnlySurfaces() {
+		t.Fatalf("invalid exact patch %+v %v", summary, b.Error)
+	}
+	plan, err := d.ExactHistory(b)
+	if err != nil || len(plan.Steps) != 1 || plan.Steps[0].Kind != exactSurface || plan.Steps[0].Values[0] != 6 {
+		t.Fatal("invalid B-spline plan", err)
+	}
+}
+
 func requireExactKnit(t *testing.T, d *Document, b *BuildResult, id string) {
 	t.Helper()
 	if b.Error != "" || len(b.Warnings) != 0 || !b.OnlySurfaces() || b.Volume != 0 {
@@ -50,8 +62,8 @@ func TestSurfaceBoundaryCoons(t *testing.T) {
 	f := &Feature{ID: "patch", Kind: FeatSurfaceBoundary, Op: "surface", ProfileSketchIDs: []string{"a", "b", "c", "d"}}
 	d.Features = []*Feature{f}
 	b := d.RebuildFrom(nil)
-	requireMeshSurfaceOnly(t, d, b)
-	if s := b.Surface("patch"); s.BoundaryLoops != 1 || s.Area <= 48 || !s.ApproxInput {
+	requireExactPatch(t, d, b)
+	if s := b.Surface("patch"); s.BoundaryLoops != 1 || s.Area <= 48 || s.ApproxInput {
 		t.Fatal(s)
 	}
 	m := b.Effects["patch"]
@@ -157,7 +169,7 @@ func TestSurfaceBlendNormalContinuity(t *testing.T) {
 	for _, c := range []string{"G0", "G1", "G2", ""} {
 		f.Continuity = c
 		r = d.RebuildFrom(r)
-		requireMeshSurfaceOnly(t, d, r)
+		requireExactPatch(t, d, r)
 		m := r.Effects["blend"]
 		if c == "G0" {
 			requireSheet(t, d, r, 1, 80*math.Sqrt2, 1e-8)
@@ -203,7 +215,7 @@ func TestSurfaceBoundaryBowedEdge(t *testing.T) {
 	d.Sketches[0].Plane = Plane{XDir: V3(1, 0, 0), YDir: V3(0, 0, 1)}
 	d.Features = []*Feature{{ID: "patch", Kind: FeatSurfaceBoundary, Op: "surface", ProfileSketchIDs: []string{"a", "b", "c", "d"}}}
 	r := d.Rebuild()
-	requireMeshSurfaceOnly(t, d, r)
+	requireExactPatch(t, d, r)
 	// Two straight segments bowed in the XZ plane, blended into a
 	// straight line at Y=6. Pure bilinear corner interpolation would be flat.
 	m := r.Effects["patch"]

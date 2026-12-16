@@ -871,7 +871,72 @@ async function solidWorksSketches() {
   }
 }
 
+async function nurbsControls() {
+  await reset();
+  const page = await open();
+  const command = id => page.evaluate(id => window.trigger("command",id),id);
+  const preview = () => page.locator("#sf-result").filter({hasText:"曲面面积"}).waitFor();
+  try {
+    await command("surface:nurbs");
+    await preview();
+    assert.equal(await page.locator("[data-pole]").count(),16);
+    await page.selectOption("#nf-reset","saddle");
+    await page.locator('[data-pole="1,1"]').click();
+    await page.selectOption("#nf-axis","1");
+    await preview();
+    // The middle pole of this saddle is the model origin. Drag it in
+    // projection along +Y, then discard the entire draft without a commit.
+    const canvas = await page.locator("#canvas").boundingBox();
+    const x=canvas.x+canvas.width/2, y=canvas.y+canvas.height/2;
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x,y-24,{steps:6});
+    await page.mouse.up();
+    await page.waitForFunction(()=>Math.abs(Number(document.querySelector("#nf-Y")?.value))>0.01);
+    await page.click("#pm-cancel");
+    assert.equal((await state()).features.length,0);
+
+    await command("surface:nurbs");
+    await page.selectOption("#nf-reset","circle");
+    await preview();
+    const w=page.locator("#nf-W");
+    assert.equal(Number(await w.inputValue()),Math.SQRT1_2);
+    await w.fill("-1");
+    assert.ok(await page.locator("#pm-ok").isDisabled());
+    await w.fill(String(Math.SQRT1_2));
+    await preview();
+    await page.click('[data-refine="U"]');
+    await page.locator('[data-pole="3,1"]').waitFor();
+    await preview();
+    await page.click("#nf-knots summary");
+    assert.equal(await page.inputValue("#nf-knotsU"),"0 0 0 0.5 1 1 1");
+    await page.click("#pm-ok");
+    const doc=await waitForDocument(page,d=>d.featureDetails?.[0]?.params.kind==="surfaceNurbs");
+    assert.equal(doc.surfaces.length,1);
+    assert.equal(doc.sketches.length,0);
+    const net=doc.featureDetails[0].params.net;
+    assert.equal(net.points[0].length,4);
+    assert.ok(Math.abs(net.points[0][1][3]-(1+Math.SQRT1_2)/2)<1e-12);
+    await page.locator('.node[data-kind="feature"]').first().dblclick();
+    await page.locator('[data-pole="1,0"]').click();
+    await page.fill("#nf-Z","3.25");
+    await page.fill("#nf-W","0.92");
+    await page.click("#pm-ok");
+    const edited=d=>d.featureDetails?.[0]?.params.net.points[0][1];
+    const result=await waitForDocument(page,d=>edited(d)?.[2]===3.25);
+    assert.equal(edited(result)[3],.92);
+    await command("undo");
+    await waitForDocument(page,d=>edited(d)?.[2]===0);
+    await command("redo");
+    await waitForDocument(page,d=>edited(d)?.[2]===3.25);
+    console.log("PASS NURBS pole drag, cancel, weight guard, knot insertion, re-edit and undo/redo");
+  } finally {
+    await page.close();
+  }
+}
+
 try {
+  await nurbsControls();
   await openPart();
   await boreShadow();
   await settings();

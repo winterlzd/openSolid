@@ -17,7 +17,7 @@ func (d *Document) validateExactKnitSources(f *Feature, b *BuildResult) error {
 	addLeaf := func(id string, source *Feature, info *SurfaceBody) error {
 		if source != nil && info != nil && !info.ApproxInput {
 			switch source.Kind {
-			case FeatSurfaceFill, FeatSurfaceExtrude, FeatSurfaceLoft:
+			case FeatSurfaceFill, FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceNurbs, FeatSurfaceBlend, FeatSurfaceBoundary:
 				if leaves[id] {
 					return fmt.Errorf("精确缝合不能重复使用源片体 %s", id)
 				}
@@ -28,7 +28,7 @@ func (d *Document) validateExactKnitSources(f *Feature, b *BuildResult) error {
 				return nil
 			}
 		}
-		return fmt.Errorf("精确缝合源 %s 不是未裁剪的解析填充、拉伸或直纹放样片体", id)
+		return fmt.Errorf("精确缝合源 %s 不是未裁剪的解析片体或精确样条片体", id)
 	}
 	for _, id := range f.SurfaceIDs {
 		info, source := b.Surface(id), d.Feature(id)

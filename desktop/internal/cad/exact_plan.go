@@ -64,7 +64,7 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 				continue
 			}
 			step, err = d.exactSolidKnit(f, build)
-		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim, FeatSurfaceFill:
+		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim, FeatSurfaceFill, FeatSurfaceNurbs, FeatSurfaceBlend, FeatSurfaceBoundary:
 			// Package surviving open shells after the solid tree.
 			continue
 		case FeatSheet:

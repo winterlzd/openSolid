@@ -6,6 +6,7 @@ import "fmt"
 // The caller decides whether an open result or a strictly closed shell is legal.
 func knitSurface(f *Feature, res *BuildResult) (*Mesh, error) {
 	input := NewMesh()
+	var ends []int
 	for _, id := range f.SurfaceIDs {
 		src, m := res.Surface(id), res.Effects[id]
 		if src == nil || src.ConsumedBy != "" || m == nil {
@@ -15,10 +16,14 @@ func knitSurface(f *Feature, res *BuildResult) (*Mesh, error) {
 			return nil, fmt.Errorf("缝合网格过大，请分段处理")
 		}
 		input.Append(m)
+		ends = append(ends, len(input.Tris))
 	}
 	m := input.Weld(surfaceJoinTol)
 	if len(m.Tris) == 0 || len(m.Tris) != len(input.Tris) {
 		return nil, fmt.Errorf("缝合时出现重复或退化三角面")
+	}
+	if err := matchStraightSeams(m, ends); err != nil {
+		return nil, err
 	}
 	// Propagate orientation across matched edges, independent of the
 	// sketch winding or selection order. Require a single connected sheet.

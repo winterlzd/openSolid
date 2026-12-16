@@ -47,7 +47,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 			"Inline profiles: rect, circle, polygon, slot, ellipse, spline {points,closed}, chain {segments:[line,arc,spline,polyline],holes}. " +
 			"Features: extrude/revolve/sweep/pipe/loft/boundary/hole/fillet/chamfer/shell/draft/rib/pattern/mirror/body ops, " +
 			"sheet metal (kind=sheet, inspect what=flat, export flat-dxf|bend-csv), " +
-			"surfaces (surfaceExtrude|surfaceLoft|surfaceTrim|surfaceFill|surfaceBoundary|surfaceBlend|surfaceKnit|thicken, inspect what=surfaces), " +
+			"surfaces (surfaceExtrude|surfaceLoft|surfaceTrim|surfaceFill|surfaceBoundary|surfaceBlend|surfaceNurbs|surfaceKnit|thicken, inspect what=surfaces), " +
 			"weldments (sketch3d + structuralMember|weldmentTrim|endCap|gusset, inspect what=cut_list|weldment_profiles). " +
 			"Assembly & drawing mutations accept docId+revision guards from inspect; exact STEP/mass support assemblies and frameId.",
 	)
@@ -154,7 +154,7 @@ func flattenMCPParams(raw json.RawMessage) json.RawMessage {
 	return out
 }
 
-var mcpFeatureKinds = []string{"extrude", "revolve", "sweep", "pipe", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "surfaceFill", "surfaceBoundary", "surfaceBlend", "surfaceKnit", "thicken", "structuralMember", "weldmentTrim", "endCap", "gusset"}
+var mcpFeatureKinds = []string{"extrude", "revolve", "sweep", "pipe", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "surfaceFill", "surfaceBoundary", "surfaceBlend", "surfaceNurbs", "surfaceKnit", "thicken", "structuralMember", "weldmentTrim", "endCap", "gusset"}
 
 func (a *mcpAdapter) registerTools() {
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: mcp.BoolPtr(true), OpenWorldHint: mcp.BoolPtr(false)}
@@ -200,7 +200,7 @@ func (a *mcpAdapter) registerTools() {
 			"required": []string{"what"},
 			"properties": map[string]any{
 				"what":       map[string]any{"enum": []string{"summary", "views", "section_view", "pick", "ray", "holes", "snapshot", "schema", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "sketches3d", "mass", "check", "measure", "section", "hole_standards", "curves", "materials", "draft_analysis", "cut_list", "weldment_profiles"}},
-				"kind":       map[string]any{"type": "string", "description": "runtime: navigation (sync/blur)"},
+				"kind":       strT,
 				"view":       strT,
 				"id":         strT,
 				"sketchId":   strT,

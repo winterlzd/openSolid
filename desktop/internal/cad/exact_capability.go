@@ -92,10 +92,10 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 		return ExactSupportExact,
 			"拉伸、旋转、切除和孔的圆周阵列支持 OCCT 精确导出；修饰阵列仅支持网格",
 			"Circular pattern of extrudes, revolutions and holes supports OCCT exact export"
-	case FeatSurfaceBoundary, FeatSurfaceBlend:
+	case FeatSurfaceNurbs, FeatSurfaceBoundary, FeatSurfaceBlend:
 		return ExactSupportMeshOnly,
-			"边界与混接曲面当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Boundary and blended sheets are currently mesh-only"
+			"精确曲面需要有效的控制网或可解析截面",
+			"Exact patches require a valid control net or analytic profiles"
 	case FeatSurfaceFill, FeatSurfaceKnit:
 		return ExactSupportMeshOnly,
 			"精确填充与缝合需要可识别的解析片体输入",
@@ -360,6 +360,12 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 				zh = "抽壳包含非平面开口，当前仅支持网格建模"
 				en = "Shell with non-planar opening face is currently mesh-only"
 				break
+			}
+		}
+	case FeatSurfaceNurbs, FeatSurfaceBoundary, FeatSurfaceBlend:
+		if build != nil {
+			if info := build.Surface(f.ID); info != nil && !info.ApproxInput {
+				tier, zh, en = ExactSupportExact, "支持 OCCT 精确 B 样条片体", "Supports exact OCCT B-spline sheets"
 			}
 		}
 	case FeatSurfaceFill, FeatSurfaceKnit:

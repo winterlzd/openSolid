@@ -12,6 +12,12 @@ func (f *Feature) validateAdvancedSurface() error {
 	}
 	ids := f.ProfileSketchIDs
 	switch f.Kind {
+	case FeatSurfaceNurbs:
+		if f.SketchID != "" || f.SecondSketchID != "" || len(ids) > 0 || f.Net == nil {
+			return fmt.Errorf("NURBS 曲面只使用独立控制网")
+		}
+		_, err := f.Net.patch()
+		return err
 	case FeatSurfaceFill:
 		if f.SketchID == "" || len(ids) != 0 || f.SecondSketchID != "" {
 			return fmt.Errorf("填充曲面需要一个平面闭环草图")
@@ -48,20 +54,39 @@ func (f *Feature) validateAdvancedSurface() error {
 	return nil
 }
 
-func (d *Document) advancedSurfaceMesh(f *Feature, res *BuildResult) (*Mesh, error) {
+func (d *Document) advancedSurfaceMesh(f *Feature) (*Mesh, bool, error) {
 	switch f.Kind {
+	case FeatSurfaceNurbs:
+		p, err := f.Net.patch()
+		if err != nil {
+			return nil, false, err
+		}
+		mesh, err := p.mesh(f.ID)
+		return mesh, false, err
 	case FeatSurfaceBoundary:
-		return d.coonsPatch(f)
+		sides, err := d.coonsSides(f)
+		if err != nil {
+			return nil, false, err
+		}
+		mesh, err := coonsPatch(f, sides)
+		if err != nil {
+			return nil, false, err
+		}
+		_, exactErr := coonsPatches(sides, f.RationalPatch)
+		return mesh, exactErr != nil, nil
 	case FeatSurfaceBlend:
 		loft, err := d.surfaceSections(f)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return loft.meshWithContinuity(f.ID, f.Continuity)
-	case FeatSurfaceKnit:
-		return knitSurface(f, res)
+		mesh, err := loft.meshWithContinuity(f.ID, f.Continuity)
+		if err != nil {
+			return nil, false, err
+		}
+		_, exactErr := loft.blendPatches(f)
+		return mesh, exactErr != nil, nil
 	}
-	return nil, fmt.Errorf("未知曲面类型 %s", f.Kind)
+	return nil, false, fmt.Errorf("未知曲面类型 %s", f.Kind)
 }
 
 // Position, tangent or curvature matching to straight continuations along
@@ -148,26 +173,38 @@ func patchKnots(a, b surfaceSection, divisions int) ([]float64, error) {
 			return nil, err
 		}
 		u = append(u, x...)
+		u = append(u, s.rational...)
 	}
 	slices.Sort(u)
 	return slices.CompactFunc(u, func(a, b float64) bool { return math.Abs(a-b) < 1e-12 }), nil
 }
 
-func (d *Document) coonsPatch(f *Feature) (*Mesh, error) {
+func (d *Document) coonsSides(f *Feature) ([4]surfaceSection, error) {
 	var s [4]surfaceSection
 	for i, id := range f.ProfileSketchIDs {
-		sec, err := makeSurfaceSection(d.Sketch(id))
+		sec, err := makePatchSection(d.Sketch(id), f.RationalPatch)
 		if err != nil {
-			return nil, fmt.Errorf("第 %d 条边界，%w", i+1, err)
+			return s, fmt.Errorf("第 %d 条边界，%w", i+1, err)
 		}
 		if sec.closed {
-			return nil, fmt.Errorf("第 %d 条边界需为开放曲线", i+1)
+			return s, fmt.Errorf("第 %d 条边界需为开放曲线", i+1)
 		}
 		s[i] = sec
 	}
 	if err := orientPatch(&s); err != nil {
-		return nil, err
+		return s, err
 	}
+	if f.RationalPatch {
+		for _, pair := range [][2]int{{0, 2}, {3, 1}} {
+			i, j := pair[0], pair[1]
+			ts := patchBreaks(s[i], s[j])
+			s[i].rational, s[j].rational = ts, ts
+		}
+	}
+	return s, nil
+}
+
+func coonsPatch(f *Feature, s [4]surfaceSection) (*Mesh, error) {
 	a, b, c, e := s[0].point(0), s[0].point(1), s[2].point(1), s[2].point(0)
 	normal := c.Sub(a).Cross(e.Sub(b)).Unit()
 	if normal.Len() < .9 {
@@ -204,8 +241,7 @@ func (d *Document) coonsPatch(f *Feature) (*Mesh, error) {
 			bottom, top := s[0].point(x), s[2].point(x)
 			// Sum two transfinite interpolants, subtract their common
 			// bilinear corner patch. Work with local offsets for stability.
-			p := surfaceBlend(bottom, top, y).
-				Add(surfaceBlend(left.Sub(surfaceBlend(a, e, y)), right.Sub(surfaceBlend(b, c, y)), x))
+			p := coonsPoint(a, b, c, e, bottom, top, left, right, x, y)
 			m.Verts = append(m.Verts, p)
 			if i == 0 || j == 0 {
 				continue

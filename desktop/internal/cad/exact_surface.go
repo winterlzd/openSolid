@@ -9,7 +9,7 @@ const exactSurface int32 = 11
 
 // Desktop extension of OSG1. Each emitted feature represents one surviving
 // open shell. Operation 0 starts from the imported sheets, 1 is an extrusion,
-// 2 a ruled loft, 3 a planar fill, and 4 an open knit of analytic sheets.
+// 2 a ruled loft, 3 a planar fill, 4 an open knit and 6 an exact B-spline sheet.
 // Curves are tagged lines or three-point arcs in model space.
 // Clip origins and normals refer to the stage where each trim was evaluated.
 func (d *Document) surfaceStep(b *BuildResult, id string) (ExactStep, error) {
@@ -23,9 +23,9 @@ func (d *Document) surfaceStep(b *BuildResult, id string) (ExactStep, error) {
 		}
 		if info.ApproxInput {
 			if f.Kind == FeatSurfaceKnit {
-				return step, fmt.Errorf("精确缝合只接受从解析草图生成的平面填充、拉伸或直纹放样片体")
+				return step, fmt.Errorf("精确缝合需要未裁剪且可重建为 B-Rep 的片体")
 			}
-			return step, fmt.Errorf("此截面包含离散近似曲线，精确曲面交换仅支持直线、圆和圆弧")
+			return step, fmt.Errorf("曲面含近似轮廓、旧版曲线参数或超过精确曲面容量")
 		}
 		if f.Kind != FeatSurfaceTrim {
 			break
@@ -42,6 +42,12 @@ func (d *Document) surfaceStep(b *BuildResult, id string) (ExactStep, error) {
 		f := d.Feature(id)
 		var err error
 		switch f.Kind {
+		case FeatSurfaceNurbs, FeatSurfaceBlend, FeatSurfaceBoundary:
+			patches, e := d.surfacePatches(f)
+			if e != nil {
+				return step, e
+			}
+			data, err = encodeSplineSheet(patches, b.Surface(id).BoundaryLoops, len(cuts))
 		case FeatSurfaceFill:
 			section, e := makeSurfaceSection(d.Sketch(f.SketchID))
 			if e != nil {

@@ -6073,8 +6073,10 @@ func TestMCPAdvancedSurfaceBatch(t *testing.T) {
 				t.Fatal(ids)
 			}
 		}
-		if _, err, _ := c.callTool("build_part", obj{"ops": ops, "requireExact": true}); !err {
-			t.Fatal("mesh-only surface accepted as exact")
+		// This four-line boundary used to be mesh-only. The new exact
+		// recipe is also valid as the first child of an open knit.
+		if exchange.Available() {
+			c.mustTool("build_part", obj{"dryRun": true, "ops": ops, "requireExact": true})
 		}
 		trial := c.mustTool("build_part", obj{"dryRun": true, "ops": ops, "inspect": obj{"what": "surfaces"}})
 		report := trial["inspection"].(obj)
@@ -6398,5 +6400,147 @@ func TestMCPSolidWorksDetachedSketches(t *testing.T) {
 		if _, bad, _ := c.callTool("inspect", args); !bad {
 			t.Fatal("stale followup returned a different tab")
 		}
+	}
+}
+
+func TestMCPNurbsProbeAndTransactionalEdit(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	example := func(kind string) obj {
+		t.Helper()
+		schema := c.mustTool("inspect", obj{"what": "schema", "kind": kind})
+		var out obj
+		if err := json.Unmarshal([]byte(str(schema, "example")), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	create := example("surfaceNurbs")
+	probe := example("surfaces")
+	ops := []obj{{"type": "feature", "params": create}}
+	trial := obj{"dryRun": true, "ops": ops, "inspect": probe, "requireExact": exchange.Available()}
+	check := func(r obj) {
+		t.Helper()
+		q := r["evaluation"].(obj)
+		p := q["point"].(obj)
+		row := r["surfaces"].([]any)[0].(obj)
+		if num(r, "patchCount") != 1 || num(r, "patch") != 0 || math.Abs(num(q, "meanCurvature")+1./16) > 1e-11 || math.Abs(num(q, "gaussianCurvature")) > 1e-11 ||
+			math.Abs(num(p, "x")-4*math.Sqrt2) > 1e-10 || math.Abs(num(p, "y")-4*math.Sqrt2) > 1e-10 || math.Abs(num(p, "z")-6) > 1e-10 ||
+			num(row, "degreeU") != 2 || num(row, "countU") != 3 || num(row, "countV") != 2 {
+			t.Fatalf("invalid probe %v", r)
+		}
+	}
+	compact := func(v obj) {
+		t.Helper()
+		raw, _ := json.Marshal(v)
+		for _, key := range []string{"points", "vertices", "indices", "triangles", "normals", "net", "poles"} {
+			if bytes.Contains(raw, []byte(`"`+key+`":`)) || len(raw) > 2450 {
+				t.Fatalf("large or raw response (%d bytes) %.450s", len(raw), raw)
+			}
+		}
+	}
+	preview := c.mustTool("build_part", trial)
+	compact(preview)
+	check(preview["inspection"].(obj))
+	if len(s.State().Features) != 0 {
+		t.Fatal("preview was committed")
+	}
+	guard := preview["commitGuard"].(obj)
+	r := c.mustTool("build_part", obj{"ops": ops, "ifRevision": guard["ifRevision"], "docId": guard["docId"], "requireExact": exchange.Available()})
+	compact(r)
+	id := r["createdIds"].([]any)[0]
+	probe["id"] = id
+	a := c.mustTool("inspect", probe)
+	check(a)
+	compact(a)
+	if len(s.State().Sketches) != 0 {
+		t.Fatal("unexpected hidden sketch")
+	}
+	get := func() []any {
+		t.Helper()
+		p := c.mustTool("inspect", obj{"what": "surfaces", "id": id, "params": obj{"pole": []int{1, 0}}})
+		compact(p)
+		return p["pole"].(obj)["point"].([]any)
+	}
+	edit := func(u, v int, p ...float64) obj {
+		return obj{"action": "update", "featureId": id, "params": obj{"pole": obj{"u": u, "v": v, "point": p}}}
+	}
+	detail := c.mustTool("manage_feature", obj{"action": "get", "featureId": id})
+	compact(detail)
+	if num(detail["params"].(obj), "countV") != 2 || c.mustTool("inspect", detail["nextInspect"].(obj))["pole"] == nil {
+		t.Fatal(detail)
+	}
+	before := get()
+	if len(before) != 4 || before[3] != math.Sqrt(.5) {
+		t.Fatal(before)
+	}
+	unchangedSketch(t, s, func() {
+		for _, q := range []obj{edit(-1, 0, 1, 2, 3), edit(1, 0, 1, 2), edit(1, 2, 1, 2, 3)} {
+			failure := c.rpc("tools/call", obj{"name": "manage_feature", "arguments": q})
+			if failure.Error == nil || failure.Error.Code != mcp.ErrCodeInvalidParams {
+				t.Fatal("bad pole indices accepted", q)
+			}
+		}
+		for _, q := range []obj{edit(1, 0, 1, 2, 3, -1), {"action": "update", "featureId": id, "params": obj{"net": obj{"degreeU": 2}}}} {
+			if _, bad, _ := c.callTool("manage_feature", q); !bad {
+				t.Fatal("accepted invalid edit", q)
+			}
+		}
+		for _, q := range []obj{{"uv": []int{-1, 0}}, {"patch": 1, "uv": []int{0, 1}}, {"pole": []int{1, 0}, "uv": []int{0, 1}}, {"pole": []int{3, 0}}, {"patch": 0}} {
+			if _, bad, _ := c.callTool("inspect", obj{"what": "surfaces", "id": id, "params": q}); !bad {
+				t.Fatal(q)
+			}
+		}
+		if _, bad, _ := c.callTool("inspect", obj{"what": "surfaces", "docId": "other"}); !bad {
+			t.Fatal("wrong document accepted")
+		}
+		if _, bad, _ := c.callTool("create_feature", obj{"kind": "surfaceNurbs", "params": create["params"], "plane": "top"}); !bad {
+			t.Fatal("ignored support")
+		}
+	})
+	compact(c.mustTool("manage_feature", edit(1, 0, 8, 8, 1)))
+	after := get()
+	if len(after) != 4 || after[3] != before[3] || after[2] != 1. {
+		t.Fatal(after)
+	}
+	if _, bad, _ := c.callTool("inspect", obj{"what": "surfaces", "ifRevision": a["revision"]}); !bad {
+		t.Fatal("stale revision accepted")
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	if !reflect.DeepEqual(get(), before) {
+		t.Fatal("undo lost original weight")
+	}
+	check(c.mustTool("inspect", probe))
+	c.mustTool("workspace", obj{"action": "redo"})
+	if !reflect.DeepEqual(get(), after) {
+		t.Fatal("redo lost edited pole")
+	}
+	c.mustTool("manage_feature", obj{"action": "update", "featureId": id, "params": create["params"]})
+	check(c.mustTool("inspect", probe))
+	c.mustTool("manage_feature", obj{"action": "update", "featureId": id, "params": obj{"insertKnot": obj{"axis": "U", "knot": .5}}})
+	refined := c.mustTool("inspect", probe)
+	if num(refined["surfaces"].([]any)[0].(obj), "countU") != 4 || !reflect.DeepEqual(refined["uv"], a["uv"]) || math.Abs(num(refined["evaluation"].(obj), "meanCurvature")+1./16) > 1e-11 {
+		t.Fatal(refined)
+	}
+}
+
+func TestMCPNurbsStandaloneAndBlendQueries(t *testing.T) {
+	type obj = map[string]any
+	c := referenceClient(t, newSolid())
+	for _, kind := range []string{"surfaceNurbs", "surfaceBoundary", "surfaceBlend"} {
+		schema := c.mustTool("inspect", obj{"what": "schema", "kind": kind})
+		var op obj
+		if err := json.Unmarshal([]byte(str(schema, "example")), &op); err != nil {
+			t.Fatal(err)
+		}
+		result := c.mustTool("create_feature", op)
+		p := c.mustTool("inspect", obj{"what": "surfaces", "id": result["createdId"], "params": obj{"uv": []float64{.25, .5}}})
+		if p["evaluation"] == nil || kind == "surfaceBlend" && num(p, "patchCount") != 4 {
+			t.Fatal(p)
+		}
+	}
+	if _, bad, _ := c.callTool("inspect", obj{"what": "surfaces", "params": obj{"uv": []int{0, 0}}}); !bad {
+		t.Fatal("ambiguous query accepted")
 	}
 }

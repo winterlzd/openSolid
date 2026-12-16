@@ -7,7 +7,7 @@ import { renderPipeFields } from "./ui_pipe";
 import { isSurfaceTool, renderSurfaceFields, surfaceUnavailable } from "./ui_surface";
 import { renderSheetFields } from "./ui_sheet";
 import type {
-  SheetSpec, Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
+  SurfaceNet, SheetSpec, Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
   RefPlaneView, RefAxisView, FeatureDetail, HoleStandardSpec, ProfileReport, ProfileIssue,
   ExactFeatureCapability, ExactReadinessSummary,
 } from "./mygo";
@@ -207,6 +207,7 @@ const ICON_SVG: Record<string, string> = {
   thicken: `<path d="M3 11L13 6L21 10V14L11 19L3 15Z" fill="#76afb6" stroke="#284658"/><path d="M3 11L11 15L21 10M11 15V19" fill="none" stroke="#30576a"/><path d="M6 2V9M4 5L6 2L8 5M18 14V21M16 18L18 21L20 18" fill="none" stroke="#bd741c" stroke-width="1.65"/>`,
   surfaceBoundary: `<path d="M3 18Q6 10 4 5Q13 8 21 3Q17 11 20 19Q11 15 3 18Z" fill="#a4dbe1" stroke="#315560" stroke-width="1.5"/><path d="M11 6Q14 10 11 17M4 12Q13 9 19 12" stroke="#315560" stroke-width="1" fill="none"/><path d="M3 18Q6 10 4 5Q13 8 21 3" stroke="#ae6217" stroke-width="2" fill="none"/>`,
   surfaceFill: `<path d="M3 13Q6 2 13 4L21 9Q18 21 12 20L3 17Z" fill="#a4dbe1" stroke="#315560" stroke-width="1.4"/><path d="M4 13L12 5M5 17L16 6M10 19L20 9M14 19L19 14" fill="none" stroke="#2c7785" stroke-width="1"/><path d="M3 13Q6 2 13 4L21 9" fill="none" stroke="#ae6217" stroke-width="2"/>`,
+  surfaceNurbs: `<path d="M3 18Q6 12 3 6Q12 0 21 6Q19 12 21 18Q12 12 3 18Z" fill="#a4dbe1" stroke="#315560" stroke-width="1.2"/><path d="M3 6L12 2L21 6M3 18L12 13L21 18M12 2V13M4 12L12 8L20 12" fill="none" stroke="#315560"/><g fill="#ed8e29" stroke="#885220" stroke-width=".8"><circle cx="3" cy="6" r="1.5"/><circle cx="12" cy="2" r="1.5"/><circle cx="21" cy="6" r="1.5"/><circle cx="12" cy="8" r="1.5"/><circle cx="12" cy="13" r="1.5"/><circle cx="3" cy="18" r="1.5"/><circle cx="21" cy="18" r="1.5"/></g>`,
   surfaceBlend: `<path d="M2 16H6C13 16 10 6 18 6H22V12H18C11 12 14 22 6 22H2Z" fill="#a4dbe1" stroke="#315560" stroke-width="1.4"/><path d="M6 16V22M18 6V12" fill="none" stroke="#ae6217" stroke-width="2"/><path d="M2 10H10M14 2H22" stroke="#315560" stroke-dasharray="2 1" fill="none"/>`,
   surfaceKnit: `<path d="M2 7L12 4L22 8V20L12 16L2 19Z" fill="#a4dbe1" stroke="#315560" stroke-width="1.3"/><path d="M12 4V16" stroke="#315560"/><path d="M9 7H15M9 10H15M9 13H15" stroke="#ae6217" stroke-width="1.7" fill="none"/>`,
   surfaceTrim: `<path d="M2 9L15 4L22 14L9 19Z" fill="#a4dbe1" stroke="#315560"/><path d="M3 9L12 6L9 18Z" fill="#efe4cd"/><path d="M14 2L7 22" stroke="#ae6217" stroke-width="2"/><path d="M3 6l5 6m-5 0 5-6" stroke="#a64027" stroke-width="1.4"/>`,
@@ -741,6 +742,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
         { id: "surface:loft", label: "放样曲面", icon: "surfaceLoft", keywords: "surface loft 直纹 截面" },
         { id: "surface:boundary", label: "边界曲面", icon: "surfaceBoundary", keywords: "surface boundary Coons 四边" },
         { id: "surface:fill", label: "填充曲面", icon: "surfaceFill", keywords: "surface fill 闭合 平面" },
+        { id: "surface:nurbs", label: "NURBS 曲面", icon: "surfaceNurbs", keywords: "surface NURBS 控制网 控制点 节点 权重 自由曲面" },
         { id: "surface:blend", label: "混接曲面", icon: "surfaceBlend", keywords: "surface blend 曲率 连续 G0 G1 G2" },
       ],
     },
@@ -3619,6 +3621,12 @@ export interface FeatureDraft extends PartAdvDraftFields { // port-part-adv
   sheet?: SheetSpec;
   sheetInvalid?: boolean;
   surfaceInvalid?: boolean;
+  net?: SurfaceNet;
+  poleU?: number;
+  poleV?: number;
+  poleAxis?: number;
+  hideNet?: boolean;
+  showKnots?: boolean;
   surfaceIds?: string[];
   knitSolid?: boolean;
   continuity?: string;
@@ -3875,6 +3883,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     surfaceBoundary: "边界曲面",
     surfaceFill: "填充曲面",
     surfaceBlend: "混接曲面",
+    surfaceNurbs: "NURBS 曲面",
     surfaceKnit: "缝合曲面",
     thicken: "加厚",
     scale: "缩放",

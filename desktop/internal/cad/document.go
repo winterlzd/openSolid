@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 20
+const DocumentVersion = 21
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -102,6 +102,11 @@ type Feature struct {
 	// A v18 reader is required only once historical names differ from traversal order.
 	ProfileNames     map[string]TopoID `json:"profileNames,omitempty"`
 	ReorderedProfile bool              `json:"reorderedProfile,omitempty"`
+
+	// v21 preserves the chosen curve correspondence on reload. Older
+	// files retain their original sampled/arc-length parameterization.
+	RationalPatch bool        `json:"rationalPatch,omitempty"`
+	Net           *SurfaceNet `json:"net,omitempty"`
 
 	// Optional v19 controls. Omit on older documents to preserve their format.
 	SurfaceIDs     []string           `json:"surfaceIds,omitempty"`
@@ -540,7 +545,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		res.Effects[f.ID] = mesh
 		ops := f.Op
 		switch f.Kind {
-		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim, FeatSurfaceBoundary, FeatSurfaceKnit, FeatSurfaceFill, FeatSurfaceBlend:
+		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim, FeatSurfaceNurbs, FeatSurfaceBoundary, FeatSurfaceKnit, FeatSurfaceFill, FeatSurfaceBlend:
 			if f.KnitSolid() {
 				ops = "boss"
 				res.consumeKnitSources(f)
@@ -1169,6 +1174,9 @@ func (d *Document) forStorage() *Document {
 		if f.requiresV19() {
 			cp.Version = max(cp.Version, 19)
 		}
+		if f.Net != nil || f.RationalPatch {
+			cp.Version = max(cp.Version, 21)
+		}
 		if f.KnitSolid() {
 			cp.Version = max(cp.Version, 20)
 		}
@@ -1225,6 +1233,9 @@ func (d *Document) validateLoaded() error {
 	for i, f := range d.Features {
 		if f == nil {
 			return fmt.Errorf("零件包含空特征")
+		}
+		if (f.Net != nil || f.RationalPatch) && d.Version < 21 {
+			return fmt.Errorf("有理曲面需要零件文档版本 21 或更高")
 		}
 		if f.KnitSolid() && d.Version < 20 {
 			return fmt.Errorf("缝合成实体需要零件文档版本 20 或更高")

@@ -12,6 +12,7 @@ import (
 // the render mesh. Non-analytic sketch inputs are explicitly display-only.
 type surfaceSection struct {
 	endRefs                        [2]string // original endpoints of an open pipe centerline
+	rational                       []float64 // common breaks for exact circular parameterization
 	plane                          Plane
 	segs                           []exactSeg
 	knots                          []float64
@@ -25,6 +26,10 @@ const (
 )
 
 func makeSurfaceSection(s *Sketch) (surfaceSection, error) {
+	return makePatchSection(s, false)
+}
+
+func makePatchSection(s *Sketch, preserveSplines bool) (surfaceSection, error) {
 	var sec surfaceSection
 	if s == nil {
 		return sec, fmt.Errorf("未找到曲面截面草图")
@@ -67,6 +72,21 @@ func makeSurfaceSection(s *Sketch) (surfaceSection, error) {
 			if len(e.Pts) > maxSurfaceSegments {
 				return sec, fmt.Errorf("截面控制点过多")
 			}
+			if e.Kind == EntitySpline && preserveSplines {
+				spans, err := SplineBezierSpans(e.Pts, e.IsClosed())
+				if err != nil {
+					return sec, err
+				}
+				for _, span := range spans {
+					seg := cubicBezierToExactSeg(span)
+					if bezierSelfIntersects(seg) {
+						return sec, fmt.Errorf("截面样条自交")
+					}
+					parts = append(parts, seg)
+				}
+				sec.smooth = true
+				break
+			}
 			line := e.Polyline()
 			if len(line) < 2 {
 				return sec, fmt.Errorf("截面曲线无效")
@@ -91,7 +111,7 @@ func makeSurfaceSection(s *Sketch) (surfaceSection, error) {
 	if sec.circle && count != 1 {
 		return sec, fmt.Errorf("曲面需要单条连续轮廓，不能混用整圆与其他曲线")
 	}
-	sec.smooth = sec.circle || sec.approx && count == 1
+	sec.smooth = sec.circle || (sec.smooth || sec.approx) && count == 1
 	ordered, closed, err := orderSurfaceChain(parts)
 	if err != nil {
 		return sec, err
@@ -211,6 +231,11 @@ func (s *surfaceSection) parameterize(matchCorners bool) {
 		if e.kind == 1 {
 			length = e.radius * math.Abs(e.sweep)
 		}
+		if e.kind == 2 {
+			// Centripetal Catmull–Rom parameter intervals are proportional
+			// to the square root of each chord length.
+			length = math.Sqrt(length)
+		}
 		if matchCorners {
 			length = 1
 		}
@@ -237,8 +262,11 @@ func (s *surfaceSection) point(u float64) Vec3 {
 	t := (u - s.knots[i]) / (s.knots[i+1] - s.knots[i])
 	p := e.p0.Add(e.p1.Sub(e.p0).Scale(t))
 	if e.kind == 1 {
-		angle := e.startAngle() + e.sweep*t
+		angle := e.startAngle() + e.sweep*s.arcParameter(i, u)
 		p = e.center.Add(V2(math.Cos(angle), math.Sin(angle)).Scale(e.radius))
+	}
+	if e.kind == 2 {
+		p = e.cubicBezier().Eval(t)
 	}
 	return s.plane.ToWorld(p)
 }

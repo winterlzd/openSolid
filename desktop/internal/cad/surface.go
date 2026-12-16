@@ -15,10 +15,11 @@ const (
 	FeatSurfaceFill     FeatureKind = "surfaceFill"
 	FeatSurfaceKnit     FeatureKind = "surfaceKnit"
 	FeatSurfaceBlend    FeatureKind = "surfaceBlend"
+	FeatSurfaceNurbs    FeatureKind = "surfaceNurbs"
 )
 
 func (k FeatureKind) advancedSurface() bool {
-	return k == FeatSurfaceBoundary || k == FeatSurfaceBlend || k == FeatSurfaceFill || k == FeatSurfaceKnit
+	return k == FeatSurfaceNurbs || k == FeatSurfaceBoundary || k == FeatSurfaceBlend || k == FeatSurfaceFill || k == FeatSurfaceKnit
 }
 
 func (k FeatureKind) IsSurface() bool {
@@ -120,6 +121,9 @@ func (f *Feature) validateFeatureOptions() error {
 	if err := f.validateAdvancedSolidOptions(); err != nil {
 		return err
 	}
+	if f.Net != nil && f.Kind != FeatSurfaceNurbs || f.RationalPatch && f.Kind != FeatSurfaceBlend && f.Kind != FeatSurfaceBoundary {
+		return fmt.Errorf("控制网或曲面参数化方式与特征类型不匹配")
+	}
 	if f.Kind != FeatSurfaceKnit && len(f.SurfaceIDs) != 0 || f.Kind != FeatSurfaceBlend && f.Continuity != "" {
 		return fmt.Errorf("源曲面列表仅适用于缝合，连续性仅适用于混接曲面")
 	}
@@ -214,8 +218,12 @@ func (d *Document) evaluateSurface(f *Feature, res *BuildResult) (*Mesh, Surface
 		info.ApproxInput = section.approx
 		mesh, err = fillSurface(f.ID, section)
 	} else if f.Kind.advancedSurface() {
-		info.ApproxInput = f.Kind != FeatSurfaceKnit || !d.exactKnitSources(f, res)
-		mesh, err = d.advancedSurfaceMesh(f, res)
+		if f.Kind == FeatSurfaceKnit {
+			info.ApproxInput = !d.exactKnitSources(f, res)
+			mesh, err = knitSurface(f, res)
+		} else {
+			mesh, info.ApproxInput, err = d.advancedSurfaceMesh(f)
+		}
 	} else if f.Kind == FeatSurfaceTrim {
 		src := res.Surface(f.SourceFeature)
 		if src == nil || src.ConsumedBy != "" {

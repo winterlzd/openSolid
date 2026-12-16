@@ -90,6 +90,7 @@ type DimensionInput struct {
 
 // FeatureInput describes a feature to add, edit, or preview.
 type FeatureInput struct {
+	Net              *cad.SurfaceNet      `json:"net,omitempty"`
 	TrimPlane        string               `json:"trimPlane,omitempty"`
 	TrimOffset       float64              `json:"trimOffset,omitempty"`
 	Sheet            *cad.SheetSpec       `json:"sheet,omitempty"`
@@ -2827,7 +2828,7 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 	}
 	var bodies []BodyView
 	switch f.Kind {
-	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim, cad.FeatSurfaceBoundary, cad.FeatSurfaceBlend, cad.FeatSurfaceFill, cad.FeatSurfaceKnit:
+	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim, cad.FeatSurfaceNurbs, cad.FeatSurfaceBoundary, cad.FeatSurfaceBlend, cad.FeatSurfaceFill, cad.FeatSurfaceKnit:
 		if info := res.Surface(f.ID); info != nil {
 			view := surfaceView(nil, res, *info)
 			view.Hidden = false
@@ -2940,6 +2941,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		PathSketchID:     in.PathSketchID,
 		SecondSketchID:   in.SecondSketchID,
 		Ruled:            in.Ruled,
+		Net:              in.Net.Clone(),
 		SurfaceIDs:       slices.Clone(in.SurfaceIDs),
 		Continuity:       in.Continuity,
 		RadiusStations:   slices.Clone(in.RadiusStations),
@@ -2985,7 +2987,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		f.Op = "boss"
 	}
 	switch f.Kind {
-	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim, cad.FeatSurfaceBoundary, cad.FeatSurfaceBlend, cad.FeatSurfaceFill, cad.FeatSurfaceKnit, cad.FeatThicken:
+	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim, cad.FeatSurfaceNurbs, cad.FeatSurfaceBoundary, cad.FeatSurfaceBlend, cad.FeatSurfaceFill, cad.FeatSurfaceKnit, cad.FeatThicken:
 		if err := surfaceInput(t, f, in); err != nil {
 			return nil, err
 		}
@@ -3857,6 +3859,8 @@ func (s *Solid) featureName(t *docTab, f *cad.Feature) string {
 		base = "放样曲面"
 	case cad.FeatSurfaceFill:
 		base = "填充曲面"
+	case cad.FeatSurfaceNurbs:
+		base = "NURBS 曲面"
 	case cad.FeatSurfaceBoundary:
 		base = "边界曲面"
 	case cad.FeatSurfaceBlend:
@@ -4213,6 +4217,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		PathSketchID:     f.PathSketchID,
 		SecondSketchID:   f.SecondSketchID,
 		Ruled:            f.Ruled,
+		Net:              f.Net.Clone(),
 		SurfaceIDs:       slices.Clone(f.SurfaceIDs),
 		Continuity:       f.Continuity,
 		RadiusStations:   slices.Clone(f.RadiusStations),

@@ -597,8 +597,22 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Notes:   "Use boltCircle or rectGrid instead of manually computing trig/grid coordinates.",
 		Example: `{"kind":"hole","attach":"top","standard":"ISO","size":"M6","holeType":"counterbore","boltCircle":{"diameter":60,"count":6},"through":true}`,
 	},
+	"surfaceNurbs": {
+		Tool: "create_feature", Kind: "surfaceNurbs", Summary: "Create an open NURBS sheet from a world-space control net with no sketch.",
+		Required: []string{"kind", "params.net:{degreeU,degreeV,points}"},
+		Optional: map[string]any{"net.knotsU,net.knotsV": "expanded clamped [0..1], length count+degree+1 per axis, default open uniform", "requireExact": "verify with OCCT before commit"},
+		Notes:    "V rows of U columns, points [x,y,z] in mm with optional fourth weight 1e-6..1e6. Degrees 1..8, 2..64 poles per axis, at most 1024. Regular open patches only. Probe with inspect what=surfaces params.uv or params.pole. Edit via manage_feature update params.pole={u:1,v:0,point:[8,8,1]} (omitted weight retained) or params.net. Refine without changing the shape using params.insertKnot={axis:U,knot:0.5}.",
+		Example:  `{"kind":"surfaceNurbs","params":{"net":{"degreeU":2,"degreeV":1,"points":[[[8,0,0],[8,8,0,0.7071067811865476],[0,8,0]],[[8,0,12],[8,8,12,0.7071067811865476],[0,8,12]]]}}}`,
+	},
+	"surfaces": {
+		Tool: "inspect", Kind: "surfaces", Summary: "Read sheet summaries or probe a NURBS, Coons or blend patch.",
+		Required: []string{"what=surfaces"},
+		Optional: map[string]any{"id": "featureId, optional with one active sheet", "params.uv": "[u,v] within [0,1] on the chosen patch", "params.patch": "0-based, U fastest, default 0", "params.pole": "[u,v] 0-based NURBS control point indices instead of uv"},
+		Notes:    "Areas and boundary lengths are display estimates. Evaluation uses exact basis derivatives du,dv, normal du cross dv, signed mean curvature in 1/mm and Gaussian in 1/mm². At an internal knot use the right derivative. Use what=exact to verify OCCT area.",
+		Example:  `{"what":"surfaces","params":{"uv":[0.5,0.5]}}`,
+	},
 	"surfaceBoundary": {
-		Tool: "create_feature", Kind: "surfaceBoundary", Summary: "Four-sided Coons patch, mesh only.",
+		Tool: "create_feature", Kind: "surfaceBoundary", Summary: "Four-sided Coons surface with exact line, arc and cubic spline boundaries.",
 		Required: []string{"kind", "profiles or profileSketchIds: four open chains in perimeter order"},
 		Notes:    "Match corner endpoints in world space. Each section has its own plane.",
 		Example:  `{"kind":"surfaceBoundary","profiles":[{"profile":{"kind":"line","a":[0,0],"b":[20,0]}},{"profile":{"kind":"line","a":[20,0],"b":[20,10]}},{"profile":{"kind":"line","a":[20,10],"b":[0,10]}},{"profile":{"kind":"line","a":[0,10],"b":[0,0]}}]}`,
@@ -610,7 +624,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Example:  `{"kind":"surfaceFill","plane":"front","profile":{"kind":"rect","width":20,"height":10}}`,
 	},
 	"surfaceBlend": {
-		Tool: "create_feature", Kind: "surfaceBlend", Summary: "Blend two parallel profiles, mesh only.",
+		Tool: "create_feature", Kind: "surfaceBlend", Summary: "Blend two parallel profiles as polynomial or rational patches.",
 		Required: []string{"kind", "profiles or profileSketchIds: two sections"},
 		Optional: map[string]any{"continuity": "G0 linear, G1 tangent or G2 zero end curvature (default), relative to straight normal extensions"},
 		Example:  `{"kind":"surfaceBlend","continuity":"G2","profiles":[{"plane":"front","profile":{"kind":"circle","radius":10}},{"plane":"front","offset":25,"profile":{"kind":"circle","radius":5}}]}`,
@@ -618,7 +632,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"surfaceKnit": {
 		Tool: "create_feature", Kind: "surfaceKnit", Summary: "Sew 2..16 active sheets with matching boundaries. Default is one open sheet; op=boss explicitly requests one closed solid.",
 		Required: []string{"kind", "surfaceIds:string[]"},
-		Notes:    "Use inspect what=surfaces or $opN references. Exact inputs are untrimmed analytic fills, extruded sheets or ruled lofts. For op=boss requireExact:true is mandatory. It can also use one level of exact, untrimmed open knit groups (16 analytic leaves total). The final body must be a single closed orientable manifold; no gap filling or merging other solids.",
+		Notes:    "Use inspect what=surfaces or $opN references. Use untrimmed exact fills, extrusions, ruled lofts, NURBS, blends or Coons patches. For op=boss requireExact:true is mandatory. It can also use one level of exact, untrimmed open knit groups (16 analytic leaves total). The final body must be a single closed orientable manifold; no gap filling or merging other solids.",
 		Example:  `{"kind":"surfaceKnit","surfaceIds":["$op1","$op2"]}`,
 	},
 	"fillet": {
@@ -849,7 +863,7 @@ func schemaIndexPayload() map[string]any {
 	feats := []string{
 		"extrude", "revolve", "hole", "fillet", "chamfer", "shell", "draft",
 		"sweep", "pipe", "loft", "boundary", "rib", "pattern", "circularPattern",
-		"mirror", "scale", "combine", "sheet", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceKnit",
+		"mirror", "scale", "combine", "sheet", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceNurbs", "surfaceKnit",
 	}
 	profs := []string{"rect", "circle", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}
 	return map[string]any{
@@ -857,7 +871,7 @@ func schemaIndexPayload() map[string]any {
 		"primitives": prims,
 		"features":   feats,
 		"profiles":   profs,
-		"inspection": []string{"views", "section_view", "pick", "ray", "holes", "loop", "tangent"},
+		"inspection": []string{"views", "section_view", "pick", "ray", "holes", "surfaces", "loop", "tangent"},
 		"workflows":  []string{"build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "repair", "diagnose", "sldprt"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,

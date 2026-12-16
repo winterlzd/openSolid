@@ -1,0 +1,305 @@
+package cad
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"sort"
+)
+
+// Build a common span partition before tessellating. A circular span
+// never exceeds a quadrant, so every rational weight stays positive.
+func patchBreaks(a, b surfaceSection) []float64 {
+	var ts []float64
+	for _, s := range []surfaceSection{a, b} {
+		for i, e := range s.segs {
+			start, end := s.knots[i], s.knots[i+1]
+			n := max(1, int(math.Ceil(math.Abs(e.sweep)*2/math.Pi-1e-12)))
+			for j := range n {
+				ts = append(ts, start+(end-start)*float64(j)/float64(n))
+			}
+		}
+	}
+	ts = append(ts, 1)
+	slices.Sort(ts)
+	return slices.CompactFunc(ts, func(a, b float64) bool { return math.Abs(a-b) < 1e-12 })
+}
+
+func spanSweep(s surfaceSection, lo, hi float64) float64 {
+	i := s.segment((lo + hi) / 2)
+	return math.Abs(s.segs[i].sweep) * (hi - lo) / (s.knots[i+1] - s.knots[i])
+}
+
+// Equal angle spans use the same rational change of parameter on both
+// profiles. Uniform arc samples still lie exactly on that blend and can
+// share vertices with an adjacent circular fill. For different sweeps the
+// correspondence itself changes, so do not reinterpret legacy histories.
+func equalSweeps(a, b surfaceSection, ts []float64) bool {
+	for i := 1; i < len(ts); i++ {
+		if math.Abs(spanSweep(a, ts[i-1], ts[i])-spanSweep(b, ts[i-1], ts[i])) > 1e-12 {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *surfaceSection) arcParameter(i int, u float64) float64 {
+	lo, hi := s.knots[i], s.knots[i+1]
+	if len(s.rational) == 0 {
+		return (u - lo) / (hi - lo)
+	}
+	j := min(len(s.rational)-1, sort.SearchFloat64s(s.rational, u))
+	if j == 0 {
+		return 0
+	}
+	a, b := s.rational[j-1], s.rational[j]
+	k := (u - a) / (b - a)
+	angle := s.segs[i].sweep
+	half := angle * .5 * (b - a) / (hi - lo)
+	return (a-lo)/(hi-lo) + 2*math.Atan2(k*math.Sin(half), 1-k+k*math.Cos(half))/angle
+}
+
+// Restrict one native curve to this span. No polyline, chord fit or
+// render buffers participate in the exact representation.
+func spanPoles(s surfaceSection, lo, hi float64) []surfacePole {
+	i := s.segment((lo + hi) / 2)
+	e := s.segs[i]
+	start, length := s.knots[i], s.knots[i+1]-s.knots[i]
+	t0, t1 := max(0., (lo-start)/length), min(1., (hi-start)/length)
+	pole := func(v Vec2) surfacePole { return surfacePole{s.plane.ToWorld(v), 1} }
+	switch e.kind {
+	case 1:
+		w := math.Cos(.5 * e.sweep * (t1 - t0))
+		mid := e.startAngle() + e.sweep*(t0+t1)*.5
+		q := e.center.Add(V2(math.Cos(mid), math.Sin(mid)).Scale(e.radius / w))
+		return []surfacePole{{s.point(lo), 1}, {s.plane.ToWorld(q), w}, {s.point(hi), 1}}
+	case 2:
+		q := e.cubicBezier()
+		if t1 < 1 {
+			q, _ = bezierSplit(q, t1)
+		}
+		if t0 > 0 {
+			_, q = bezierSplit(q, t0/t1)
+		}
+		return []surfacePole{pole(q.P0), pole(q.P1), pole(q.P2), pole(q.P3)}
+	default:
+		return []surfacePole{{s.point(lo), 1}, {s.point(hi), 1}}
+	}
+}
+
+type pairedPole struct {
+	a, b Vec3
+	w, t float64
+}
+
+func choose(n, k int) float64 {
+	x := 1.
+	for i := 1; i <= k; i++ {
+		x *= float64(n+1-i) / float64(i)
+	}
+	return x
+}
+
+func unitWeights(p []surfacePole) bool {
+	for _, c := range p {
+		if c.w != 1 {
+			return false
+		}
+	}
+	return true
+}
+func elevatePolynomial(p []surfacePole, count int) []surfacePole {
+	for len(p) < count {
+		a := make([]surfacePole, len(p)+1)
+		a[0], a[len(p)] = p[0], p[len(p)-1]
+		for i := 1; i < len(p); i++ {
+			a[i] = surfacePole{surfaceBlend(p[i].p, p[i-1].p, float64(i)/float64(len(p))), 1}
+		}
+		p = a
+	}
+	return p
+}
+
+// Express both curves over one positive Bernstein denominator. If their
+// weights differ, multiply the first numerator by the second denominator
+// and vice versa. The product B_i^m B_j^n has just one term of degree m+n.
+func commonPoles(a, b []surfacePole) []pairedPole {
+	if unitWeights(a) && unitWeights(b) {
+		n := max(len(a), len(b))
+		a, b = elevatePolynomial(a, n), elevatePolynomial(b, n)
+	}
+	same := len(a) == len(b)
+	if same {
+		for i := range a {
+			if a[i].w != b[i].w {
+				same = false
+				break
+			}
+		}
+	}
+	if same {
+		p := make([]pairedPole, len(a))
+		for i := range a {
+			p[i] = pairedPole{a: a[i].p, b: b[i].p, w: a[i].w}
+		}
+		return p
+	}
+	m, n := len(a)-1, len(b)-1
+	out := make([]pairedPole, m+n+1)
+	for i, x := range a {
+		for j, y := range b {
+			w := x.w * y.w * choose(m, i) * choose(n, j) / choose(m+n, i+j)
+			q := &out[i+j]
+			q.a = q.a.Add(x.p.Scale(w))
+			q.b = q.b.Add(y.p.Scale(w))
+			q.w += w
+		}
+	}
+	for i := range out {
+		p := &out[i]
+		p.a, p.b = p.a.Scale(1/p.w), p.b.Scale(1/p.w)
+	}
+	return out
+}
+
+// Coons interpolation needs the global linear parameter as well as the
+// two curves. For a nonconstant denominator W, elevate by one to carry
+// the polynomial t W exactly, instead of treating pole indices as t.
+func coonsPoles(a, b surfaceSection, lo, hi float64) []pairedPole {
+	pair := commonPoles(spanPoles(a, lo, hi), spanPoles(b, lo, hi))
+	if !slices.ContainsFunc(pair, func(p pairedPole) bool { return p.w != 1 }) {
+		for i := range pair {
+			pair[i].t = lo + (hi-lo)*float64(i)/float64(len(pair)-1)
+		}
+		return pair
+	}
+	n := len(pair)
+	out := make([]pairedPole, n+1)
+	for i := range out {
+		l, r := pair[max(0, i-1)], pair[min(n-1, i)]
+		x := float64(i) / float64(n)
+		w := x*l.w + (1-x)*r.w
+		k := x * l.w / w
+		out[i] = pairedPole{surfaceBlend(r.a, l.a, k), surfaceBlend(r.b, l.b, k), w, lo + (hi-lo)*k}
+	}
+	return out
+}
+
+func bezierPatch(nu, nv int) splinePatch {
+	axis := func(n int) splineAxis { return splineAxis{n - 1, n, uniformKnots(n-1, n)} }
+	return splinePatch{axis(nu), axis(nv), make([]surfacePole, 0, nu*nv)}
+}
+
+func (s *surfaceLoft) blendPatches(f *Feature) ([]splinePatch, error) {
+	if s.approx || len(s.sections) != 2 {
+		return nil, fmt.Errorf("精确混接需要两个可解析的截面")
+	}
+	a, b := s.sections[0], s.sections[1]
+	ts := patchBreaks(a, b)
+	if len(ts) > 257 || !f.RationalPatch && !equalSweeps(a, b, ts) {
+		return nil, fmt.Errorf("精确混接最多 256 片，旧版截面的圆弧参数必须一致")
+	}
+	n := a.plane.Normal()
+	axis := n.Scale(b.plane.Origin.Sub(a.plane.Origin).Dot(n))
+	degree := 5
+	if f.Continuity == "G0" {
+		degree = 1
+	} else if f.Continuity == "G1" {
+		degree = 3
+	}
+	patches := make([]splinePatch, 0, len(ts)-1)
+	for i := 1; i < len(ts); i++ {
+		lo, hi := ts[i-1], ts[i]
+		poles := commonPoles(spanPoles(a, lo, hi), spanPoles(b, lo, hi))
+		p := bezierPatch(len(poles), degree+1)
+		// The Bernstein coefficients of the cubic and quintic smoothstep
+		// are 0011 and 000111. Normal displacement stays linear in either.
+		for j := 0; j <= degree; j++ {
+			v := float64(j) / float64(degree)
+			for _, q := range poles {
+				x := q.a.Add(axis.Scale(v))
+				if j > degree/2 {
+					x = q.b.Add(axis.Scale(v - 1))
+				}
+				p.poles = append(p.poles, surfacePole{x, q.w})
+			}
+		}
+		patches = append(patches, p)
+	}
+	return patches, nil
+}
+
+func coonsPoint(a, b, c, d, bottom, top, left, right Vec3, x, y float64) Vec3 {
+	return surfaceBlend(bottom, top, y).Add(surfaceBlend(left.Sub(surfaceBlend(a, d, y)), right.Sub(surfaceBlend(b, c, y)), x))
+}
+
+func coonsPatches(s [4]surfaceSection, rational bool) ([]splinePatch, error) {
+	for _, side := range s {
+		if side.approx || !rational && slices.ContainsFunc(side.segs, func(e exactSeg) bool { return e.kind != 0 }) {
+			return nil, fmt.Errorf("精确边界曲面需要可解析的边界，旧版仅支持直线链")
+		}
+	}
+	u, v := patchBreaks(s[0], s[2]), patchBreaks(s[3], s[1])
+	if (len(u)-1)*(len(v)-1) > 256 {
+		return nil, fmt.Errorf("边界曲面超过 256 片，请拆分曲面")
+	}
+	a, b, c, d := s[0].point(0), s[0].point(1), s[2].point(1), s[2].point(0)
+	var patches []splinePatch
+	for j := 1; j < len(v); j++ {
+		ys := coonsPoles(s[3], s[1], v[j-1], v[j])
+		for i := 1; i < len(u); i++ {
+			xs := coonsPoles(s[0], s[2], u[i-1], u[i])
+			p := bezierPatch(len(xs), len(ys))
+			for _, y := range ys {
+				for _, x := range xs {
+					point := coonsPoint(a, b, c, d, x.a, x.b, y.a, y.b, x.t, y.t)
+					p.poles = append(p.poles, surfacePole{point, x.w * y.w})
+				}
+			}
+			patches = append(patches, p)
+		}
+	}
+	return patches, nil
+}
+
+func (d *Document) surfacePatches(f *Feature) ([]splinePatch, error) {
+	switch f.Kind {
+	case FeatSurfaceNurbs:
+		patch, err := f.Net.patch()
+		if err != nil {
+			return nil, err
+		}
+		return []splinePatch{patch}, nil
+	case FeatSurfaceBoundary:
+		sides, err := d.coonsSides(f)
+		if err != nil {
+			return nil, err
+		}
+		return coonsPatches(sides, f.RationalPatch)
+	case FeatSurfaceBlend:
+		s, err := d.surfaceSections(f)
+		if err != nil {
+			return nil, err
+		}
+		return s.blendPatches(f)
+	}
+	return nil, fmt.Errorf("请选择 NURBS、混接或边界曲面")
+}
+
+// EvaluateSurface returns derivatives in the local normalized coordinates
+// of the requested zero-based patch, with U varying fastest inside a strip.
+func (d *Document) EvaluateSurface(id string, index int, u, v float64) (SurfaceEvaluation, int, error) {
+	f := d.Feature(id)
+	if f == nil || f.Suppressed || f.Error != "" {
+		return SurfaceEvaluation{}, 0, fmt.Errorf("曲面不存在或未成功重建")
+	}
+	patches, err := d.surfacePatches(f)
+	if err != nil {
+		return SurfaceEvaluation{}, 0, err
+	}
+	if index < 0 || index >= len(patches) {
+		return SurfaceEvaluation{}, len(patches), fmt.Errorf("曲面片编号须为 0 到 %d", len(patches)-1)
+	}
+	q, err := patches[index].at(u, v)
+	return q, len(patches), err
+}

@@ -1652,6 +1652,12 @@ export interface Feature {
   /** A v18 reader is required only once historical names differ from traversal order. */
   profileNames?: Record<string, TopoID>;
   reorderedProfile?: boolean;
+  /**
+   * v21 preserves the chosen curve correspondence on reload. Older
+   * files retain their original sampled/arc-length parameterization.
+   */
+  rationalPatch?: boolean;
+  net?: SurfaceNet;
   /** Optional v19 controls. Omit on older documents to preserve their format. */
   surfaceIds?: string[];
   continuity?: string;
@@ -1775,6 +1781,7 @@ export interface FeatureDetail {
 
 /** FeatureInput describes a feature to add, edit, or preview. */
 export interface FeatureInput {
+  net?: SurfaceNet;
   trimPlane?: string;
   trimOffset?: number;
   sheet?: SheetSpec;
@@ -1880,7 +1887,7 @@ export interface FeatureInput {
 }
 
 /** FeatureKind names a history entry. */
-export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "pipe" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "sheet" | "draft" | "combine" | "boundary" | "splitLine" | "thread" | "dome" | "wrap" | "splitBody" | "moveCopyBody" | "deleteKeepBody" | "curvePattern" | "sketchPattern" | "structuralMember" | "weldmentTrim" | "endCap" | "gusset" | "surfaceExtrude" | "surfaceLoft" | "surfaceTrim" | "surfaceBoundary" | "surfaceFill" | "surfaceKnit" | "surfaceBlend" | "thicken";
+export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "pipe" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "sheet" | "draft" | "combine" | "boundary" | "splitLine" | "thread" | "dome" | "wrap" | "splitBody" | "moveCopyBody" | "deleteKeepBody" | "curvePattern" | "sketchPattern" | "structuralMember" | "weldmentTrim" | "endCap" | "gusset" | "surfaceExtrude" | "surfaceLoft" | "surfaceTrim" | "surfaceBoundary" | "surfaceFill" | "surfaceKnit" | "surfaceBlend" | "surfaceNurbs" | "thicken";
 
 /** FeaturePreview is the non-mutating live preview mesh for PropertyManager. */
 export interface FeaturePreview {
@@ -3398,6 +3405,20 @@ export interface SurfaceInfo {
 /** SurfaceKind describes the exact analytic geometry behind a B-Rep face. */
 export type SurfaceKind = "plane" | "cylinder" | "cone" | "sphere" | "torus" | "general";
 
+/**
+ * SurfaceNet describes a non-periodic tensor-product NURBS sheet in model
+ * space. Points are V rows of [x,y,z] or [x,y,z,w], with U varying fastest.
+ * User coordinates are Euclidean, never pre-multiplied by the weight.
+ * Omitted knots select the open uniform vector for the requested degree.
+ */
+export interface SurfaceNet {
+  degreeU: number;
+  degreeV: number;
+  knotsU?: number[];
+  knotsV?: number[];
+  points: number[][][];
+}
+
 /** TitleBlock holds GB/T 10609 / ISO engineering drawing title block metadata. */
 export interface TitleBlock {
   title: string;
@@ -4166,6 +4187,11 @@ export const Solid = {
   /** RecoverDocument always opens a separate, unsaved document. */
   recoverDocument: bind<[string], Snapshot>("Solid.RecoverDocument", (id: string) => [id]),
   redo: bind<[], Snapshot>("Solid.Redo", () => []),
+  /**
+   * RefineSurfaceNet updates a detached feature draft only. The document
+   * changes on the normal CreateFeature or UpdateFeature transaction.
+   */
+  refineSurfaceNet: bind<[SurfaceNet, string, number], SurfaceNet | null>("Solid.RefineSurfaceNet", (net: SurfaceNet, axis: string, knot: number) => [net, axis, knot]),
   /**
    * RefreshSubassembly is an explicit revision-checked transaction. A failed
    * external reference, broken child or lost parent mate leaves the old snapshot.

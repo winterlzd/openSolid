@@ -321,6 +321,32 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 用 `inspect {"what":"schema","kind":"surfaceBlend"}` 按需查看参数和示例。单步使用 `create_feature`，客户端要求严格遵循工具字段时，将额外参数放在 `params`。多步使用 `build_part`，可直接传入[三片混接曲面](testdata/advanced/knit.json) 的完整 JSON。无窗口模式下，提交批次、创建基本体或特征、撤销及重做只发布修订通知，避免生成视口显示快照。连接桌面应用时仍刷新视口。
 
+#### 曲面建模、微分测量与单点修改
+
+`inspect {"what":"schema","kind":"surfaceNurbs"}` 和 `kind:"surfaces"` 按需提供示例。下例可以直接传给 `build_part`，不修改当前文档。
+
+```json
+{
+  "dryRun":true, "newPart":true, "requireExact":true,
+  "ops":[{"type":"feature","kind":"surfaceNurbs","net":{
+    "degreeU":2, "degreeV":1,
+    "points":[
+      [[8,0,0],[8,8,0,0.7071067811865476],[0,8,0]],
+      [[8,0,12],[8,8,12,0.7071067811865476],[0,8,12]]
+    ]
+  }}],
+  "inspect":{"what":"surfaces","uv":[0.5,0.5]}
+}
+```
+
+- 每行固定 V，行内沿 U 递增。每点为世界坐标 `[x,y,z]`，单位 mm，可加第 4 项正权重 10⁻⁶–10⁶。U、V 各 1–8 次，每向 2–64 个点且多于次数，合计最多 1024 点。`knotsU` 和 `knotsV` 省略时使用夹持均匀节点。指定时完整列出 0 到 1 的非降序向量，长度为点数加次数再加一，两端各重复次数加一遍，内部重复度不超过次数。
+- 这是半径 8、高 12 的四分之一圆柱，精确面积为 48π mm²。中点约为 (5.656854, 5.656854, 6)，高斯曲率 0，按 U 叉 V 方向的平均曲率为 −0.0625 mm⁻¹。曲面列表的面积与边界长度来自预览，OCCT 面积请查 `inspect what=exact`。
+- 提交后用 `inspect {"what":"surfaces","id":"f1","params":{"uv":[0.5,0.5],"patch":0}}` 查询片内归一化参数的点、法向、两向导数及曲率。将 f1 换为返回的特征 ID。对 NURBS、混接及四边 Coons 有效，片号从 0 开始，U 方向先递增，内部节点用右侧导数。试算只能查询唯一的活动片体。
+- `inspect {"what":"surfaces","id":"f1","params":{"pole":[1,0]}}` 仅返回一个控制点及摘要。`manage_feature {"action":"update","featureId":"f1","params":{"pole":{"u":1,"v":0,"point":[8,8,1]}}}` 省略权重会保留原值。整网替换用 `params.net`，保持形状的细分用 `params.insertKnot={"axis":"U","knot":0.5}`。单点或细分各自单独提交，可用 `build_part` 组合操作、试算并检查 `commitGuard`。错误或过期修订不能覆盖已有文档。
+- 新版边界与混接将直线、圆弧、圆及受支持的三次样条段构造成最多 256 片 B 样条。需要匹配任意实体邻面、周期面或非平行混接时请先拆分或另建控制网。精确导出仍须通过 OCCT 拓扑校验。
+
+#### 开放缝合与闭壳
+
 下面的试算用一次调用生成两张相邻片体并缝合，同时核对面积和外边界。预期为一张 300 mm² 的开放片体，边界长 80 mm。
 
 ```json
@@ -336,7 +362,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 - `$op1` 表示当前批次第 1 步返回的 ID，按原始步骤从 1 编号。可用于特征的 `surfaceIds`、`sourceFeature`、`sketchId`、`secondSketchId`、`profileSketchIds`、`guideSketchIds`、`pathSketchId`、`pathCurveId`，以及 `manage_feature` 的 `featureId` 和 `beforeId`。只允许引用已成功且有返回 ID 的先前步骤；`rollbackOnError:false` 也不重新编号。默认整批失败回滚。
 - 试算的 `inspection` 省略临时 ID，活动曲面默认最多 16 项，上限 128。纯曲面文档的 `check.scope` 为 `surfaceBoundaries`，`valid` 反映边界检查，`watertight:false` 表示片体开放。混合文档的 `check` 检查实体，另读 `summary.surfaceArea` 和 `surfaceCount`。提交时保留原操作，用返回的 `commitGuard` 字段并移除 `dryRun` 和 `inspect`。提交后用 `inspect {"what":"surfaces"}` 取得持久 ID。
-- `build_part` 顶层设 `requireExact:true` 可对 [fillet](testdata/advanced/fillet.json)、[shell](testdata/advanced/shell.json)、[loft](testdata/advanced/loft.json)、[sweep-linear](testdata/advanced/sweep-linear.json) 和 [knit-analytic](testdata/advanced/knit-analytic.json) 样件要求 OCCT 重建。精确变量圆角限单个实体、相互垂直的两平面之间凸直边；多厚度抽壳限单个全平面实体；法向或零曲率放样限两个不同高度的同轴单圆截面且无引导线。无扭转扫描限垂直于单个无孔闭合解析截面的一条 2D 直线。前四个样件体积依次为 23949.9126、9024、4696.2390 和 1120 mm³；折角缝合是开放片体，面积 500 mm²、体积 0，不参与质量计算。原 [knit](testdata/advanced/knit.json) 的 G2 混接、边界曲面及扭转变截面扫描仍限网格，不能用 `strict:true` 的几何检查代替精确重建。以上示例使用 v19。示例均为 mm，[样件和校验值](README.md#高级实体和曲面样件) 可供回读比对。
+- `build_part` 顶层设 `requireExact:true` 可对 [fillet](testdata/advanced/fillet.json)、[shell](testdata/advanced/shell.json)、[loft](testdata/advanced/loft.json)、[sweep-linear](testdata/advanced/sweep-linear.json) 和 [knit-analytic](testdata/advanced/knit-analytic.json) 样件要求 OCCT 重建。精确变量圆角限单个实体、相互垂直的两平面之间凸直边；多厚度抽壳限单个全平面实体；法向或零曲率放样限两个不同高度的同轴单圆截面且无引导线。无扭转扫描限垂直于单个无孔闭合解析截面的一条 2D 直线。前四个样件体积依次为 23949.9126、9024、4696.2390 和 1120 mm³；折角缝合是开放片体，面积 500 mm²、体积 0，不参与质量计算。[knit](testdata/advanced/knit.json) 在新版支持严格模式，精确开放壳面积约 764.4874 mm²。原有 v19 的 knit.osd 保留旧圆弧配对，仍为网格。带扭转的变截面扫描仍限网格。示例均为 mm，[样件和校验值](README.md#高级实体和曲面样件) 可供回读比对。
 - [圆筒闭壳样件](testdata/advanced/knit-solid.json) 用 `requireExact:true` 与 `surfaceKnit op:"boss"` 将两张圆盖和一张圆柱壁围成一个实体：体积约 2010.6193 mm³，质心 (0, 0, 5) mm。[分组样例](testdata/advanced/knit-staged.json) 先用默认缝合得到开放组，再让最后一步引用开放组 ID 和盖面 ID。支持一级未裁剪的解析缝合组，合计最多 16 个原始片体。`create_feature` 可对已有源片体同时指定 `requireExact:true`。缺面、多壳、自交或网格来源会拒绝提交，不会回退到网格实体。原生零件保存为 v20。
 
 | 特征 | 参数和边界 |
@@ -345,10 +371,11 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | [shell](testdata/advanced/shell.json) | `thickness:2,faceFilter:"top",faceThickness:{"bottom":4}`。创建时可用保留面拓扑 ID 或能唯一定位的 top、bottom、front、back、left、right。编辑用 `manage_feature` 的 `get` 读取真实 ID，再用 `update` 提交完整覆盖表，`{}` 清空。 |
 | [sweep](testdata/advanced/sweep.json) | `endScale:2,twistDeg:180`。倍率按弧长插值，变截面用开放路径，倍率 0.01–100，省略或 0 表示原比例。扭转角限 ±3600°。精确子集见 [sweep-linear](testdata/advanced/sweep-linear.json)，不能带扭转、引导线或薄壁。 |
 | [loft](testdata/advanced/loft.json) | `loftContinuity:"normal"` 或 `"curvature"`。两个平行无孔截面，采样点数匹配，圆可统一采样，不与直纹或引导线并用。 |
+| [surfaceNurbs](testdata/advanced/nurbs-solid.json) | `net` 直接给出世界坐标控制网，无需草图。独立片体可剪裁或参与缝合。 |
 | `surfaceBoundary` | `profiles` 或 `profileSketchIds`，四个各含一条开放曲线的截面围成闭环，按周向排列。 |
 | `surfaceFill` | `profile` 或 `sketchId`，一个无孔平面闭环。 |
 | `surfaceBlend` | `profiles` 或 `profileSketchIds`，两个平行截面，开闭一致。`continuity` 为 G0、G1 或默认 G2。相切与零曲率条件以截面法向直拉延伸为参照。 |
-| `surfaceKnit` | `surfaceIds` 指向 2–16 个相邻活动片体。边界采样点和边段须匹配。默认 `op:"surface"` 生成连通开放片体；显式 `op:"boss"` 在严格 B-Rep 下生成单个独立实体，不支持 `merge:true`。精确输入限未裁剪的解析平面填充、拉伸或直纹放样片体；闭壳模式还接受由它们缝出的一级开放组。 |
+| `surfaceKnit` | `surfaceIds` 指向 2–16 个相邻活动片体。曲边采样点和边段须匹配，共线直边支持从公共端点起细分。默认 `op:"surface"` 生成连通开放片体；显式 `op:"boss"` 在严格 B-Rep 下生成单个独立实体，不支持 `merge:true`。精确输入限未裁剪的解析填充、拉伸、直纹放样或精确 NURBS、混接、边界片体。闭壳模式还接受由它们缝出的一级开放组。 |
 
 #### 开放曲面
 

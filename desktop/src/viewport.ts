@@ -1,3 +1,4 @@
+import { drawControls, pickControl, type SurfaceControls, type SurfacePoleDrag } from "./surface_controls";
 import { modelKinds, sketchKinds, SelectionFilters } from "./selection_filters";
 import { OtherFaces } from "./other_faces";
 import { nearbyEdges, nearbyVertices, pickFrame, segClosest2D, type PickCache, type PickFrame } from "./screen_pick";
@@ -218,6 +219,7 @@ export interface SectionViewConfig {
 }
 
 export interface FeaturePreviewSpec {
+  controls?: SurfaceControls;
   contourSketches?: SketchView[];
   op: "boss" | "cut" | "detail" | "surface";
   replaceSurfaces?: string[];
@@ -297,6 +299,7 @@ export interface ViewportHost extends PMIEvents {
   onContextClick?(hit: ViewportPick | null, clientX: number, clientY: number, additive: boolean): void;
   onGestureDrag?(phase: "start" | "move" | "end" | "cancel", startX: number, startY: number, curX: number, curY: number): void;
   onGestureDirection?(direction: "up" | "down" | "left" | "right"): void;
+  onSurfacePole?(u:number,v:number,axis:number,value:number,finished:boolean):void;
   onFeatureHandleDrag?(handleId: string, value: number, committed: boolean): void;
   onSectionOffsetDrag?(offset: number, committed: boolean): void;
   formatSectionOffset?(offsetMm: number): string;
@@ -570,6 +573,8 @@ export class Viewport {
   private sectionStencilGroup = new THREE.Group();
 
   // Feature ghost preview & Instant3D handle
+  private surfaceControls?: SurfaceControls;
+  private poleDrag:SurfacePoleDrag|null=null;
   private activeHandle: FeatureHandleSpec | null = null;
   private handleHitMesh: THREE.Mesh | null = null;
   private handleVisualMat: THREE.MeshBasicMaterial | null = null;
@@ -1592,6 +1597,11 @@ export class Viewport {
     }
     this.sectionDrag = null;
     this.clearSectionHover();
+    if (this.poleDrag) {
+      const d=this.poleDrag;
+      this.poleDrag=null;
+      this.host.onSurfacePole?.(d.u,d.v,d.axis,d.startVal,true);
+    }
     if (this.draggingHandle) {
       this.activeHandle = this.draggingHandle.spec;
       this.draggingHandle = null;
@@ -1684,6 +1694,14 @@ export class Viewport {
         if (this.zoomToAreaMode) {
           this.boxDrag = { startX: x, startY: y, curX: x, curY: y, active: false, additive: false, zoomMode: true };
           return;
+        }
+        if (this.surfaceControls) {
+          const d=pickControl(this.surfaceControls,x,y,p=>this.project(p),this.sectionCfg?.enabled?this.sectionClipPlane:undefined);
+          if (d) {
+            this.poleDrag=d;
+            this.host.onSurfacePole?.(d.u,d.v,d.axis,d.startVal,false);
+            return;
+          }
         }
         // 2) Instant3D / Feature Drag Handle
         if (this.activeHandle && this.hitTestFeatureHandle(x, y)) {
@@ -1903,6 +1921,11 @@ export class Viewport {
         return;
       }
 
+      if (this.poleDrag) {
+        this.cancelPendingPointerMove();
+        this.moveSurfacePole(this.poleDrag,x,y,false);
+        return;
+      }
       if (this.draggingHandle) {
         this.cancelPendingPointerMove();
         const nextVal = this.computeHandleDragValue(this.draggingHandle, x, y);
@@ -2019,6 +2042,12 @@ export class Viewport {
         return;
       }
 
+      if (this.poleDrag) {
+        const d=this.poleDrag;
+        this.poleDrag=null;
+        this.moveSurfacePole(d,x,y,true);
+        return;
+      }
       if (this.draggingHandle) {
         const finalVal = this.computeHandleDragValue(this.draggingHandle, x, y);
         const id = this.draggingHandle.spec.id;
@@ -2065,7 +2094,7 @@ export class Viewport {
     canvas.addEventListener("pointerleave", () => {
       if (this.activePointer !== null) return;
       this.cancelPendingPointerMove();
-      if (this.navMode === "none" && !this.draggingHandle && !this.sectionDrag) {
+      if (this.navMode === "none" && !this.poleDrag && !this.draggingHandle && !this.sectionDrag) {
         this.clearHover();
         this.host.onHoverChange?.(null);
       }
@@ -4453,6 +4482,7 @@ export class Viewport {
       else m?.dispose();
     }
     this.previewGroup.clear();
+    this.surfaceControls=preview?.controls;
     const hideSheets = preview?.replaceSurfaces ?? [];
     if (hideSheets.length !== this.replacingSurfaces.size || hideSheets.some(id => !this.replacingSurfaces.has(id))) {
       this.replacingSurfaces = new Set(hideSheets);
@@ -4528,6 +4558,7 @@ export class Viewport {
         this.previewGroup.add(lines);
       }
     }
+    if (preview.controls) drawControls(this.previewGroup,preview.controls,clippingPlanes,this.renderer.getPixelRatio());
     for (const sk of preview.contourSketches ?? []) {
       for (const cell of sk.contours ?? []) {
         const loop = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(cell.outer.map(p => this.toWorld(sk,p))),
@@ -4607,6 +4638,14 @@ export class Viewport {
     const ndc = this.toNDC(x, y);
     this.raycaster.setFromCamera(ndc, this.camera);
     return this.raycaster.intersectObject(this.handleHitMesh, false).length > 0;
+  }
+
+  private moveSurfacePole(d:SurfacePoleDrag,x:number,y:number,finished:boolean) {
+    // A click must preserve the full precision of a refined pole.
+    const value=Math.hypot(x-d.startPointer.x,y-d.startPointer.y)<3 ? d.startVal : this.computeHandleDragValue(d,x,y);
+    if (finished) this.handleCalloutEl.style.display="none";
+    else this.updateHandleCallout(x,y,{...d.spec,value});
+    this.host.onSurfacePole?.(d.u,d.v,d.axis,value,finished);
   }
 
   private computeHandleDragValue(drag: { spec: FeatureHandleSpec; startVal: number; startPointer: { x: number; y: number } }, x: number, y: number): number {

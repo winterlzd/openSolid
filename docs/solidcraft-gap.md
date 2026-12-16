@@ -21,6 +21,12 @@
 | [几何选择](https://github.com/tangency-labs/solidcraft/blob/v0.66.0/crates/engine/src/schema/model_select.rs) | 合并几何类型与邻面条件，可要求唯一结果并列出歧义 | 按 ID、射线或视图坐标拾取，需能筛选同半径不同位置的孔和边，歧义时保留选择权 |
 | 文件交换 | [命令表][commands]不能证明可恢复 SOLIDWORKS 的草图或特征历史 | 此项独立用 SLDPRT 实测。检查离线读取、应用内修改、断开源文件后重开、精确 STEP 回读以及失败时工作区不变 |
 
+### v21 可复测结果
+
+1. **独立曲面与实体。** [曲面顶盖批处理](../desktop/testdata/advanced/nurbs-solid.json) 用 3 × 3 的双二次控制网作为 20 × 16 × 10 mm 底座的顶面。中间控制点比周边高 `a`，高度增量为 `4a·u(1−u)v(1−v)`。积分得到体积 `320 × (10+a/9)`。取 9 和 18 mm，OCCT 报告 **3520 和 3840 mm³**。初始质心为 (0, 0, 5.52) mm，一个实体、六个面，STEP 与 IGES 回读通过。一个边界点产生 0.002 mm 缝隙时，严格模式拒绝该次修改。见[服务回归](../desktop/service_nurbs_test.go)。
+2. **边界与连续性。** 直线、圆弧和三次插值样条分成有理 Bézier 段。配对段在齐次坐标中统一分母和次数，构造四边 Coons 或沿截面共同法向的三次、五次过渡。检查边界、端部导数、法向和曲率，插入节点应保持原形。[新版混接](../desktop/testdata/advanced/coons-blend.osd) 重放 [knit.json](../desktop/testdata/advanced/knit.json) 得到 1 个开放壳、4 个面、面积 **764.4874 mm²**。旧 [knit.osd](../desktop/testdata/advanced/knit.osd) 保持原有网格定义。尚不能指定两条任意实体边及各自的支撑面，也没有多排 U/V 曲线网与自由裁剪。
+3. **离线零件。** 用 [Actions 组件](https://github.com/winterlzd/openSolid/actions/runs/49695327925) 和 MCP 对 SW 2026 私有样件实测。保存实体为 1 体、1 壳，13 个平面、26 个圆柱面，体积 **49920.187795 mm³**。独立 OCCT 读回 STEP 为 **49920.187807 mm³**。导入阶段有拟合，采样偏差不构成全域误差保证。另恢复 7 张可编辑草图，36 个图元、93 条约束（含 23 个驱动尺寸），逐个修改 0.1 mm、撤销、重做。每张都有闭合轮廓，2 张完全定义，5 张仍有自由度。草图与保存实体独立，原始依赖关系、特征历史和标注排布仍有缺口。另测 3 个 SW 2022 样件共恢复 4 张草图，SW 2011 样件只恢复实体。两类结果均不代表对任意版本的保证。
+
 ### v19 精确重建回归
 
 基线为 [bc8aee5](https://github.com/winterlzd/openSolid/commit/bc8aee5d54e8fac1e06c592faa85ecc7377dab8d)。下面三个样件此前均会被 `--strict-exact` 拒绝。数据来自 Linux x64、OCCT 7.9.3 的 openSolid 本地回归，不是两款软件的同机跑分。
@@ -40,7 +46,7 @@ go run ./cmd/opensolid-cli inspect testdata/advanced/loft.osd --exact --json
 go test -count=1 -run 'Test(ExactStraightSweep|AnalyticStationFillet|AnalyticHollowBlock|MultiShell|ControlledCircularLoft|StrictAdvancedMCPExamples)' . ./internal/exchange
 ```
 
-[外壳服务测试](../desktop/service_detail_test.go)验证严格编辑、撤销重做、保存重开和 STEP / IGES 导回；[放样交换测试](../desktop/internal/exchange/loft_interop_test.go)还覆盖倾斜反向截面和放样切除。变截面扭转扫描和混接缝合样件仍应在严格模式下拒绝，不得将网格替作精确结果。另有 [无扭转直线扫描正例](../desktop/testdata/advanced/sweep-linear.json)：4×4 mm 方截面沿 30 mm 直线渐变为 8×8 mm，按比例积分是 16×30×(1+2+4)/3＝**1120 mm³**；实体保留六个真平面，末端倍率改 3 后为 **2080 mm³**。上述五件原始样件未改动。另加[解析片体缝合正例](../desktop/testdata/advanced/knit-analytic.osd)：20×10 和 20×15 mm 的平面共用一条 20 mm 边，合为面积 **500 mm²** 的单个开放壳。STEP / IGES 回读均为 2 面、7 边、1 壳、0 实体。CLI `check --strict-exact --json` 用 `scope: "surfaceBoundaries"` 与 `watertight: false` 区分开放片体与封闭实体。原来的混接正例不能以网格替代精确输出。
+[外壳服务测试](../desktop/service_detail_test.go)验证严格编辑、撤销重做、保存重开和 STEP / IGES 导回；[放样交换测试](../desktop/internal/exchange/loft_interop_test.go)还覆盖倾斜反向截面和放样切除。变截面扭转扫描和旧版 v19 混接缝合样件仍应在严格模式下拒绝，不得将网格替作精确结果。另有 [无扭转直线扫描正例](../desktop/testdata/advanced/sweep-linear.json)：4×4 mm 方截面沿 30 mm 直线渐变为 8×8 mm，按比例积分是 16×30×(1+2+4)/3＝**1120 mm³**；实体保留六个真平面，末端倍率改 3 后为 **2080 mm³**。上述五件原始样件未改动。另加[解析片体缝合正例](../desktop/testdata/advanced/knit-analytic.osd)：20×10 和 20×15 mm 的平面共用一条 20 mm 边，合为面积 **500 mm²** 的单个开放壳。STEP / IGES 回读均为 2 面、7 边、1 壳、0 实体。CLI `check --strict-exact --json` 用 `scope: "surfaceBoundaries"` 与 `watertight: false` 区分开放片体与封闭实体。原来的混接正例不能以网格替代精确输出。
 
 ### v20：将解析闭壳缝成实体
 

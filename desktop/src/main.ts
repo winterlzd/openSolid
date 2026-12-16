@@ -156,6 +156,7 @@ import { isMechanical, showDriveEditor } from "./ui_drive";
 import { canFlipLimit, isLimit, limitDefaults, refreshMoveLimits, renderTravel } from "./ui_limit";
 import { showToleranceEditor, dimensionMenu } from "./ui_tolerance";
 import { pipeInput, refreshPipePreview } from "./ui_pipe";
+import { setPoleValue } from "./ui_nurbs";
 import { activeFeatureCommand, canThicken, isSurfaceTool, refreshSurfacePreview, replacedSheets, surfaceDraft, surfaceInput } from "./ui_surface";
 import { refreshSheetPreview, showFlatDialog } from "./ui_sheet";
 import { refreshHolePreview } from "./ui_hole";
@@ -912,6 +913,19 @@ const vp = new Viewport(canvas, overlay, {
       const cmdMap = { up: "view:front", right: "view:side", down: "view:iso", left: "view:top" };
       void runCommand(cmdMap[direction]);
     }
+  },
+
+  onSurfacePole(u,v,axis,value,finished) {
+    if (draft?.kind !== "surfaceNurbs" || draft.surfaceInvalid || !draft.net?.points[v]?.[u]) return;
+    const changed = draft.poleU!==u || draft.poleV!==v;
+    const net = setPoleValue(draft.net,u,v,axis,value);
+    draft = {...draft,net,poleU:u,poleV:v};
+    if (changed || finished) renderProps();
+    else {
+      const el = document.querySelector<HTMLInputElement>(`[data-pole-axis="${axis}"]`);
+      if (el) el.value=String(toUserUnit(value,currentUnits()));
+    }
+    schedulePreview();
   },
 
   onFeatureHandleDrag(_handleId, value, committed) {
@@ -4377,14 +4391,17 @@ async function runLivePreview() {
     if (current.kind === "pipe") refreshPipePreview(prev.pipe, current, currentUnits());
     if (current.kind === "sheet") refreshSheetPreview(prev.flat, currentUnits());
     if (current.kind === "hole") refreshHolePreview(prev.hole, currentUnits());
-    if (prev.bodies.length === 0 && prev.error) {
+    const controls = current.kind==="surfaceNurbs" && current.net && !current.hideNet ?
+      {points:current.net.points,u:current.poleU??1,v:current.poleV??1,axis:current.poleAxis??2} : undefined;
+    if (prev.bodies.length === 0 && prev.error && !controls) {
       vp.clearGhostPreview();
     } else {
       const replaced = current.kind === "fillet" || current.kind === "chamfer" || current.kind === "shell";
       const op = replaced ? "detail" : prev.op === "surface" ? "surface" : prev.op === "cut" ? "cut" : prev.op === "detail" ? "detail" : "boss";
       vp.setGhostPreview({
         op,
-        replaceSurfaces: isSurfaceTool(current.kind) && snap ? replacedSheets(snap,current) : undefined,
+        controls,
+        replaceSurfaces: !prev.error && isSurfaceTool(current.kind) && snap ? replacedSheets(snap,current) : undefined,
         detailId: replaced ? (editFeatureId || current.editId || current.editingFeatureId || "preview") : undefined,
         bodies: prev.bodies,
         contourSketches: current.kind === "extrude" && !current.thin && snap
@@ -5334,6 +5351,7 @@ async function runCommand(id: string) {
       case "surface:loft":
       case "surface:boundary":
       case "surface:fill":
+      case "surface:nurbs":
       case "surface:blend":
       case "surface:knit":
       case "surface:thicken":

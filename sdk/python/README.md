@@ -110,6 +110,24 @@ with OpenSolidClient("http://127.0.0.1:1206/mcp?profile=text") as client:
     client.sketch("cancel")
 ```
 
+### Inspect and refine a rational surface
+
+Start with an empty part. Each row runs along U. Coordinates are in millimetres and the optional fourth value is a positive weight. Both parameters run from zero to one.
+
+```python
+net = {"degreeU": 1, "degreeV": 1,
+       "points": [[[0, 0, 0], [8, 0, 0]], [[0, 6, 0], [8, 6, 4]]]}
+sheet = client.create_feature("surfaceNurbs", net=net)
+sid = sheet.created_id
+point = client.inspect("surfaces", id=sid, patch=0, uv=(0, 0))
+assert abs(point["evaluation"]["gaussianCurvature"] + 1/144) < 1e-12
+client.manage_feature("update", feature_id=sid,
+                      params={"insertKnot": {"axis": "U", "knot": .5}})
+assert client.inspect("surfaces", id=sid, pole=(1, 1))["pole"]["point"] == [4, 6, 2]
+```
+
+Knot insertion preserves the shape. Editing a pole can change it. See the [closed shell example](../../desktop/testdata/advanced/nurbs-solid.json) for exact validation. For local SOLIDWORKS part import, use `client.workspace("open", path=path, sketch_mode="require")` to reject an incomplete set of indexed sketches. The recovered sketches are independent of the imported solid.
+
 ## Quick Start: Headless CLI (`OpenSolidCLI`)
 
 ```python

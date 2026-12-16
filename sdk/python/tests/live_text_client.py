@@ -58,3 +58,19 @@ with OpenSolidClient(sys.argv[1]) as client:
     assert move["solvedPoint"] == [4, 5] and client.revision == rev
     client.sketch("move", entity_id="$1", point_index=1, point=(4, 5))
     assert client.revision == rev + 1
+
+    client.workspace("new", doc_kind="part")
+    net = {"degreeU": 1, "degreeV": 1,
+           "points": [[[0, 0, 0], [8, 0, 0]], [[0, 6, 0], [8, 6, 4]]]}
+    sheet = client.create_feature("surfaceNurbs", net=net)
+    assert sheet.surface_count == 1 and sheet.body_count == 0 and sheet.created_id
+    pick = client.inspect("surfaces", id=sheet.created_id, uv=(0, 0), patch=0)
+    assert abs(pick["evaluation"]["gaussianCurvature"] + 1/144) < 1e-12
+    client.manage_feature("update", feature_id=sheet.created_id,
+                          params={"insertKnot": {"axis": "U", "knot": .5}})
+    middle = client.inspect("surfaces", id=sheet.created_id, pole=(1, 1))
+    assert middle["pole"]["point"] == [4, 6, 2]
+    client.manage_feature("update", feature_id=sheet.created_id,
+                          params={"pole": {"u": 1, "v": 1, "point": [4, 6, 8]}})
+    point = client.inspect("surfaces", uv=(.5, 1))["evaluation"]["point"]
+    assert point == {"x": 4, "y": 6, "z": 8}, point

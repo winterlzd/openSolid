@@ -736,9 +736,14 @@ class OpenSolidClient:
         replace: bool | None = None,
         params: Mapping[str, Any] | None = None,
         if_revision: int | None | object = _UNSET,
+        sketch_mode: str | None = None,
         **extra: Any,
     ) -> dict[str, Any]:
         """Call ``workspace`` tool (tabs, files, units, undo/redo, rebuild, configure)."""
+        opts = dict(params or {})
+        opts.update(_drop_none({
+            "sketchMode": sketch_mode,
+        }))
         args = _drop_none(
             {
                 "action": action,
@@ -750,7 +755,7 @@ class OpenSolidClient:
                 "name": name,
                 "recoveryId": recovery_id,
                 "replace": replace,
-                "params": dict(params) if params is not None else None,
+                "params": opts if opts or params is not None else None,
             }
         )
         args.update(extra)
@@ -796,9 +801,18 @@ class OpenSolidClient:
         category: str | None = None,
         size: str | None = None,
         params: Mapping[str, Any] | None = None,
+        uv: Sequence[float] | None = None,
+        patch: int | None = None,
+        pole: Sequence[int] | None = None,
         **extra: Any,
     ) -> dict[str, Any]:
         """Call ``inspect`` tool (read-only geometry, topology, eval, snapshot)."""
+        opts = dict(params or {})
+        opts.update(_drop_none({
+            "uv": list(uv) if uv is not None else None,
+            "patch": patch,
+            "pole": list(pole) if pole is not None else None,
+        }))
         args = _drop_none(
             {
                 "what": what,
@@ -836,7 +850,7 @@ class OpenSolidClient:
                 "profileType": profile_type,
                 "category": category,
                 "size": size,
-                "params": dict(params) if params is not None else None,
+                "params": opts if opts or params is not None else None,
             }
         )
         args.update(extra)
@@ -995,9 +1009,20 @@ class OpenSolidClient:
         sheet: Mapping[str, Any] | None = None,
         params: Mapping[str, Any] | None = None,
         if_revision: int | None | object = _UNSET,
+        net: Mapping[str, Any] | None = None,
+        continuity: str | None = None,
+        surface_ids: Sequence[str] | None = None,
+        require_exact: bool | None = None,
         **extra: Any,
     ) -> MutationSummary:
         """Call ``create_feature`` tool (extrude, revolve, hole, fillet, chamfer, shell, etc.)."""
+        opts = dict(params or {})
+        opts.update(_drop_none({
+            "net": dict(net) if net is not None else None,
+            "continuity": continuity,
+            "surfaceIds": list(surface_ids) if surface_ids is not None else None,
+            "requireExact": require_exact,
+        }))
         args = _drop_none(
             {
                 "kind": kind,
@@ -1035,7 +1060,7 @@ class OpenSolidClient:
                 "merge": merge,
                 "name": name,
                 "sheet": dict(sheet) if sheet is not None else None,
-                "params": dict(params) if params is not None else None,
+                "params": opts if opts or params is not None else None,
             }
         )
         args.update(extra)
@@ -1054,6 +1079,7 @@ class OpenSolidClient:
         units: str | None = None,
         rollback_on_error: bool | None = None,
         if_revision: int | None | object = _UNSET,
+        require_exact: bool | None = None,
         **extra: Any,
     ) -> BuildPartResult:
         """Build a part, or try the same operations with dry_run=True.
@@ -1063,6 +1089,7 @@ class OpenSolidClient:
         """
         args = _drop_none(
             {
+                "requireExact": require_exact,
                 "ops": [dict(op) for op in ops],
                 "newPart": new_part,
                 "dryRun": dry_run,

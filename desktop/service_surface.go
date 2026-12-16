@@ -56,6 +56,10 @@ func surfaceInput(t *docTab, f *cad.Feature, in FeatureInput) error {
 		return fmt.Errorf("曲面是开放片体，不能作为凸台或切除")
 	}
 	f.Op = "surface"
+	if f.Kind == cad.FeatSurfaceBlend || f.Kind == cad.FeatSurfaceBoundary {
+		old := t.partDoc.Feature(f.ID)
+		f.RationalPatch = old == nil || old.Kind != f.Kind || old.RationalPatch
+	}
 	if f.Kind == cad.FeatSurfaceBlend && f.Continuity == "" {
 		f.Continuity = "G2"
 	}
@@ -82,4 +86,10 @@ func exchangeSummary(m cad.ExactMetrics) string {
 		return label
 	}
 	return fmt.Sprintf("%d 个实体 · %.4f mm³ · %s", m.Solids, m.Volume, label)
+}
+
+// RefineSurfaceNet updates a detached feature draft only. The document
+// changes on the normal CreateFeature or UpdateFeature transaction.
+func (s *Solid) RefineSurfaceNet(net cad.SurfaceNet, axis string, knot float64) (*cad.SurfaceNet, error) {
+	return net.InsertKnot(axis, knot)
 }

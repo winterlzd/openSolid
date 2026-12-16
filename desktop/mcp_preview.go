@@ -72,6 +72,9 @@ func decodePreviewProjection(raw json.RawMessage) (*previewProjection, error) {
 	if args.Direction != nil {
 		return nil, mcp.InvalidParamsError("use normal for a projection or section, direction is only for inspect what=ray")
 	}
+	if (args.UV != nil || args.Patch != nil || args.Pole != nil) && !strings.EqualFold(strings.TrimSpace(args.What), "surfaces") {
+		return nil, mcp.InvalidParamsError("uv, patch and pole are for what=surfaces")
+	}
 	section := false
 	switch strings.ToLower(strings.TrimSpace(args.What)) {
 	case "", "views", "three_views", "projection", "projections":
@@ -135,7 +138,12 @@ func (a *mcpAdapter) finishDryRun(ctx context.Context, guard mcpRevisionGuard, v
 		if limit == 0 {
 			limit = 16
 		}
-		reply["inspection"] = surfaceReport(t, "", limit, true)
+		report := surfaceReport(t, "", limit, true)
+		if err := surfaceQuery(t, report, view.args); err != nil {
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult(err.Error())
+		}
+		reply["inspection"] = report
 		view = nil
 	}
 	a.svc.mu.Unlock()

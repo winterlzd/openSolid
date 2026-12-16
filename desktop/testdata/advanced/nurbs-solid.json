@@ -1,0 +1,18 @@
+{
+  "title": "精确曲面顶盖",
+  "newPart": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"feature","kind":"surfaceFill","plane":"front","profile":{"kind":"rect","a":[-10,-8],"b":[10,8]}},
+    {"type":"feature","kind":"surfaceExtrude","plane":"front","depth":10,"profile":{"kind":"rect","a":[-10,-8],"b":[10,8]}},
+    {"type":"feature","kind":"surfaceNurbs","net":{
+      "degreeU":2,"degreeV":2,
+      "points":[
+        [[-10,-8,10],[0,-8,10],[10,-8,10]],
+        [[-10,0,10],[0,0,19],[10,0,10]],
+        [[-10,8,10],[0,8,10],[10,8,10]]
+      ]
+    }},
+    {"type":"feature","kind":"surfaceKnit","op":"boss","surfaceIds":["$op1","$op2","$op3"]}
+  ]
+}

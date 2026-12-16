@@ -51,7 +51,7 @@ func (d *Document) surfaceSections(f *Feature) (*surfaceLoft, error) {
 				return nil, fmt.Errorf("同一个草图不能作为两个截面")
 			}
 			visited[id] = true
-			section, err := makeSurfaceSection(d.Sketch(id))
+			section, err := makePatchSection(d.Sketch(id), f.RationalPatch)
 			if err != nil {
 				return nil, fmt.Errorf("第 %d 个截面，%w", i+1, err)
 			}
@@ -114,6 +114,15 @@ func (d *Document) surfaceSections(f *Feature) (*surfaceLoft, error) {
 		}
 		shape.breaks = append(shape.breaks, u)
 	}
+	if f.Kind == FeatSurfaceBlend && f.RationalPatch && len(sections) == 2 && !shape.approx {
+		ts := patchBreaks(sections[0], sections[1])
+		if !equalSweeps(sections[0], sections[1], ts) {
+			shape.breaks = ts
+			for i := range sections {
+				sections[i].rational = ts
+			}
+		}
+	}
 	shape.closed = first.closed
 	shape.sections = sections
 	return shape, nil
@@ -130,6 +139,9 @@ func (loft *surfaceLoft) samples() ([]float64, []int, error) {
 			i := s.segment((u + v) / 2)
 			sweep := math.Abs(s.segs[i].sweep) * (v - u) / (s.knots[i+1] - s.knots[i])
 			count = max(count, int(math.Ceil(sweep*64/math.Pi-1e-10)))
+			if s.segs[i].kind == 2 {
+				count = max(count, 16)
+			}
 			if j > 0 {
 				prev := loft.sections[j-1]
 				a, b := s.point(v).Sub(s.point(u)), prev.point(v).Sub(prev.point(u))

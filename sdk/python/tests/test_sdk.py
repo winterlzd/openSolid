@@ -693,6 +693,21 @@ class TestOpenSolidMCPClient(unittest.TestCase):
             self.assertFalse(committed.dry_run)
             self.assertEqual(client.revision, 2)
 
+    def test_native_import_and_surface_parameters(self) -> None:
+        with OpenSolidClient(self.mcp_url) as c:
+            c.workspace("open", path="example.sldprt", sketch_mode="require")
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"sketchMode": "require"})
+            net = {"degreeU": 1, "degreeV": 1,
+                   "points": [[[0, 0, 0], [8, 0, 0]], [[0, 6, 0], [8, 6, 4]]]}
+            c.create_feature("surfaceNurbs", net=net, require_exact=True)
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"net": net, "requireExact": True})
+            c.inspect("surfaces", uv=(0.5, 0.8), patch=0)
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"uv": [0.5, 0.8], "patch": 0})
+            c.inspect("surfaces", id="f3", pole=(1, 0))
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"pole": [1, 0]})
+            c.build_part([{"type": "feature", "kind": "surfaceNurbs", "net": net}], require_exact=True)
+            self.assertTrue(self.state.calls[-1]["arguments"]["requireExact"])
+
     def test_lifecycle_discovery_and_context_manager(self) -> None:
         with OpenSolidClient(self.mcp_url) as client:
             health = client.health()
