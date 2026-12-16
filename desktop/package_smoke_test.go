@@ -432,6 +432,14 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 		r := c.mustTool("workspace", map[string]any{"action": "open", "path": path})
 		return str(r, "docId")
 	}
+	// Use the installed translator and OCCT, with no developer paths or
+	// vendor applications available on the runners.
+	open("node_modules/sldprt/samples/sw2022/C04_cube_hole_5mm.SLDPRT")
+	awaitFrame(0)
+	offline := c.mustTool("inspect", map[string]any{"what": "exact"})["model"].(map[string]any)
+	if math.Abs(num(offline, "volume")-(1000-62.5*math.Pi)) > 1e-5 || num(offline, "solids") != 1 {
+		t.Fatalf("offline SLDPRT import: %v", offline)
+	}
 	// Exercise the installed TKFillet/TKOffset libraries and the private
 	// history operations used by desktop. Loading only a cylinder would not
 	// catch an installation missing a transitive modeling dependency.

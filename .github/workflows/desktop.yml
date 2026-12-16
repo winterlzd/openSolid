@@ -89,6 +89,21 @@ jobs:
       - name: 构建并暂存本平台 OCCT 交换组件
         run: bun run build:occt
 
+      # Small standalone kit for replaying private models locally against the
+      # CI-built workers. Keep executability, licenses and the matching OCCT ABI.
+      - name: 归档供本地回归使用的 Linux 交换组件
+        if: runner.os == 'Linux'
+        run: tar -czf exchange-linux-amd64.tar.gz -C .. LICENSE -C desktop/resources/linux-amd64 occt
+
+      - name: 上传独立交换组件
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: openSolid-exchange-linux-amd64
+          path: desktop/exchange-linux-amd64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
       - name: 验证精确交换、求解器和 MCP
         run: go test -count=1 ./...
 

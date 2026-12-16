@@ -15,20 +15,20 @@ import (
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
-// The macOS translator is installed beside the trusted OCCT worker. Never
+// The offline translator is installed beside the trusted OCCT worker. Never
 // search PATH, a user document or its parent folder for a converter.
 func solidWorksReader() (string, error) {
-	if runtime.GOOS != "darwin" {
-		return "", fmt.Errorf("本地 Parasolid 读取组件仅适用于 macOS")
-	}
 	worker, err := WorkerPath()
 	if err != nil {
 		return "", err
 	}
 	reader := filepath.Join(filepath.Dir(worker), "opensolid-sldprt")
+	if runtime.GOOS == "windows" {
+		reader += ".exe"
+	}
 	st, err := os.Stat(reader)
-	if err != nil || !st.Mode().IsRegular() || st.Mode()&0111 == 0 {
-		return "", fmt.Errorf("找不到 macOS SLDPRT 读取组件，请安装包含此组件的 openSolid")
+	if err != nil || !st.Mode().IsRegular() || runtime.GOOS != "windows" && st.Mode()&0111 == 0 {
+		return "", fmt.Errorf("找不到本地 SLDPRT 读取组件，请安装包含此组件的 openSolid")
 	}
 	return reader, nil
 }
@@ -38,7 +38,7 @@ func CanReadSolidWorksLocally() bool {
 	return err == nil
 }
 
-func importSolidWorksMac(path, dir string) (*cad.ImportedBody, error) {
+func importSolidWorks(path, dir string) (*cad.ImportedBody, error) {
 	reader, err := solidWorksReader()
 	if err != nil {
 		return nil, err
@@ -49,6 +49,7 @@ func importSolidWorksMac(path, dir string) (*cad.ImportedBody, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, reader)
+	configureWorker(cmd)
 	cmd.Dir = dir
 	var log errorLog
 	cmd.Stderr = &log

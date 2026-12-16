@@ -694,6 +694,7 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 	return map[string]any{
 		"activeDocId":     t.id,
 		"localSolidWorks": exchange.CanReadSolidWorksLocally(),
+		"solidWorksHelp":  map[string]string{"what": "schema", "kind": "sldprt"},
 		"docType":         string(t.kind),
 		"title":           t.displayTitle(),
 		"units":           t.units(),

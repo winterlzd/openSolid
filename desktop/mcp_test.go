@@ -16,7 +16,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -5991,13 +5990,11 @@ func TestMCPSolverMobilityAndConflictSets(t *testing.T) {
 }
 
 func TestMCPLocalSolidWorksReadOnly(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("macOS reader")
-	}
-	requireOCCT(t)
+	requireSLDPRT(t)
 	c := referenceClient(t, newSolid())
-	if c.mustTool("workspace", map[string]any{"action": "status"})["localSolidWorks"] != true {
-		t.Fatal("reader is missing")
+	status := c.mustTool("workspace", map[string]any{"action": "status"})
+	if status["localSolidWorks"] != true || c.mustTool("inspect", status["solidWorksHelp"].(map[string]any))["kind"] != "sldprt" {
+		t.Fatal("reader or help is missing")
 	}
 	path, err := filepath.Abs("node_modules/sldprt/samples/sw2022/C00_cube_10mm.SLDPRT")
 	if err != nil {
@@ -6005,6 +6002,9 @@ func TestMCPLocalSolidWorksReadOnly(t *testing.T) {
 	}
 	r := c.mustTool("workspace", map[string]any{"action": "open", "path": path})
 	data, _ := json.Marshal(r)
+	if model := c.mustTool("inspect", r["nextInspect"].(map[string]any))["model"].(map[string]any); math.Abs(num(model, "volume")-1000) > 1e-5 {
+		t.Fatal("import follow-up did not measure the newly opened solid")
+	}
 	if r["imported"].(map[string]any)["parasolid"] == nil || math.Abs(num(r, "volume")-1000) > 1e-5 || len(data) > 2200 {
 		t.Fatalf("import summary %.600s", data)
 	}

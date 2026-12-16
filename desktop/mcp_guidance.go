@@ -395,7 +395,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"sldprt": {
 		Tool: "workspace", Kind: "sldprt", Summary: "Import saved SOLIDWORKS part geometry.",
 		Required: []string{"action=open", "path"},
-		Notes:    "workspace status reports localSolidWorks for the macOS offline reader. Inspect imported.parasolid for fitting and configuration. Save as .osd or export step-exact. No native features, assemblies or drawings. Native export needs Windows SOLIDWORKS.",
+		Notes:    "workspace status reports localSolidWorks for the bundled offline reader on macOS, Windows and Linux. Inspect imported.parasolid for fitting and configuration. Save as .osd or export step-exact. No native features, assemblies or drawings. Native export needs Windows SOLIDWORKS.",
 		Example:  `{"action":"open","path":"/path/to/part.SLDPRT"}`,
 	},
 	"diagnose": {

@@ -1,14 +1,25 @@
 # openSolid 与 SolidCraft 的工作流对照
 
-2026-12-15。以 [SolidCraft v0.65.0][release] 为公开对照，范围是零件、草图、装配、工程图、交互性能与自动化，不含仿真和渲染。依据为 [SolidCraft 项目说明][sc]、[命令清单][commands]、[MCP 协议说明][scmcp]，以及 openSolid 的源码、回归测试和操作回放。SolidCraft 的公开资料说明了可用入口，无法证明每条命令在同一零件上的求解质量。本文没有在同一台 Mac 上对两款应用做帧率排名。
+2026-12-16。以 [SolidCraft v0.66.0][release] 为公开对照，范围是零件、草图、装配、工程图、交互性能与自动化，不含仿真和渲染。依据为 [SolidCraft 项目说明][sc]、[命令清单][commands]、[MCP 协议说明][scmcp]，以及 openSolid 的源码、回归测试和操作回放。SolidCraft 的公开资料说明了可用入口，无法证明每条命令在同一零件上的求解质量。本文没有在同一台 Mac 上对两款应用做帧率排名。
 
 ## 先看能否改完尺寸再交付
 
 一条可复测的判断标准是：同一零件改尺寸后，选中的面仍是原来的面，体积、质心和剖面仍正确，保存重开后还能导出并读回精确 STEP。能在视口看到结果，只覆盖了这条流程的一部分。
 
-1. **特征重建。** [SolidCraft 本版记录][release]列出读回 STEP 后的分裂圆柱壁、带圆角和底部倒角的盒体抽壳，以及 G2 圆角的修复和加速。openSolid 已能在编辑时校验受支持的 OCCT 历史并复用未变前缀，但并非所有可选特征都能进入精确历史。当前已补三个已有样件，见下表。下一组应覆盖圆角与孔相交、导入后分裂的圆柱壁、上游改变后重选面和关联尺寸。
+1. **特征重建。** [SolidCraft v0.65.0 记录](https://github.com/tangency-labs/solidcraft/releases/tag/v0.65.0)列出读回 STEP 后的分裂圆柱壁、带圆角和底部倒角的盒体抽壳，以及 G2 圆角的修复和加速。openSolid 已能在编辑时校验受支持的 OCCT 历史并复用未变前缀，但并非所有可选特征都能进入精确历史。当前已补三个已有样件，见下表。下一组应覆盖圆角与孔相交、导入后分裂的圆柱壁、上游改变后重选面和关联尺寸。
 2. **大装配与下游引用。** SolidCraft 公布的 STEP 装配导入上限是 100,000 个实体；openSolid 的 [交换协议](../desktop/internal/exchange/assembly_request.go) 分别限制 4,096 个零件定义和 4,096 个实例，[导入](../desktop/internal/cad/assembly_import.go) 还检查三角形总量。实体、定义和实例不是同一单位，不能据此计算性能倍数。更有意义的对照是重复件与不同零件分开测首次载入、峰值内存、改孔距后的配合和剖视标注。
 3. **脚本与互操作。** SolidCraft 的 `model.select` 能按几何属性和邻接关系筛选，唯一匹配模式会报告歧义。openSolid 有拓扑 ID、拾取、剖切、测厚和试算，但尚缺统一的多条件选择与歧义报告。已有的 [FCStd、SLDPRT、F3D 路径](../desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换) 也不意味着能还原原厂草图、配合及特征历史。
+
+### v0.66.0 源码复核
+
+对照标签指向 [6cadd4b](https://github.com/tangency-labs/solidcraft/tree/6cadd4bc4ecbb1de6221fe4bfca0c13580e90b8d)。以下按输入条件和可验证结果比较。
+
+| 场景 | SolidCraft 公开契约 | openSolid 起点 [fcef5ce](https://github.com/winterlzd/openSolid/tree/fcef5ce) 和本轮检验标准 |
+|---|---|---|
+| [混接](https://github.com/tangency-labs/solidcraft/blob/v0.66.0/crates/engine/src/schema/surface_blend.rs) | 两条实体边链，可分别指定连续性、饱满度、对齐与接缝 | 两张平行截面草图，沿共同法向作 G0/G1/G2 过渡。应检查端部导数、精确测量及交换回读。不能据此推断与任意邻面相切 |
+| [边界曲面](https://github.com/tangency-labs/solidcraft/blob/v0.66.0/crates/engine/src/schema/surface_boundary.rs) | 支持边界环或 U/V 曲线网，参数有明确排斥关系 | 四条首尾相接的开放草图形成 Coons 网格。应拒绝折叠或角点不一致，检查非平面片体进入 OCCT 的条件 |
+| [几何选择](https://github.com/tangency-labs/solidcraft/blob/v0.66.0/crates/engine/src/schema/model_select.rs) | 合并几何类型与邻面条件，可要求唯一结果并列出歧义 | 按 ID、射线或视图坐标拾取，需能筛选同半径不同位置的孔和边，歧义时保留选择权 |
+| 文件交换 | [命令表][commands]不能证明可恢复 SOLIDWORKS 的草图或特征历史 | 此项独立用 SLDPRT 实测。检查离线读取、应用内修改、断开源文件后重开、精确 STEP 回读以及失败时工作区不变 |
 
 ### v19 精确重建回归
 
@@ -128,10 +139,10 @@ go test -count=1 -run 'Test(ExactStraightSweep|AnalyticStationFillet|AnalyticHol
 3. 以参数改型为目标拓展命令指南与试算报告，重点追踪孔、装配配合与工程图关联是否一起更新。对无视觉客户端优先提供异常的位置、差值和可重试参数。[带孔板流程和数值边界](../desktop/MCP.md#纯文本建模与验证)可作为回归基准。
 4. 扩充精确模型回读和复杂曲面基准，逐项验证体积、边界、面引用与图纸关联，再评估塑料件规则和额外交换格式。
 
-[release]: https://github.com/tangency-labs/solidcraft/releases/tag/v0.65.0
-[sc]: https://github.com/tangency-labs/solidcraft/blob/v0.65.0/README.md
-[commands]: https://github.com/tangency-labs/solidcraft/blob/v0.65.0/docs/features.md
-[scmcp]: https://github.com/tangency-labs/solidcraft/blob/v0.65.0/docs/mcp.md
+[release]: https://github.com/tangency-labs/solidcraft/releases/tag/v0.66.0
+[sc]: https://github.com/tangency-labs/solidcraft/blob/v0.66.0/README.md
+[commands]: https://github.com/tangency-labs/solidcraft/blob/v0.66.0/docs/features.md
+[scmcp]: https://github.com/tangency-labs/solidcraft/blob/v0.66.0/docs/mcp.md
 [gbproj]: https://openstd.samr.gov.cn/bzgk/gb/newGbInfo?hcno=1072044E4F129FBC0423C354C2D6FE51
 [gbviews]: https://openstd.samr.gov.cn/bzgk/gb/newGbInfo?hcno=1B3AE836354647D640A592D775EDB683
 [gbsections]: https://openstd.samr.gov.cn/bzgk/gb/newGbInfo?hcno=98FC4489987C8309C89CC2816AFFCE9C

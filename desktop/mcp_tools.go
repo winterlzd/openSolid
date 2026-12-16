@@ -92,6 +92,9 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 		if format := exchangeFormat(args.Path); format != "" {
 			switch strings.ToLower(strings.TrimSpace(args.DocKind)) {
 			case "assembly":
+				if format != "step" {
+					return mcp.ErrorResult("Assembly import requires a self-contained STEP. Use docKind=part for " + format), nil
+				}
 				opened, err := a.svc.OpenStepAssemblyPath(args.Path)
 				if err != nil {
 					return mcp.ErrorResult(err.Error()), nil

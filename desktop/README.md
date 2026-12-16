@@ -237,11 +237,11 @@ bun run build            # 打包桌面应用（mygo build）
 | 文件 | 导入与导出条件 | 验证范围 |
 | --- | --- | --- |
 | FreeCAD `.FCStd` | 无需安装 FreeCAD。读取一个可见的顶层形状及其内嵌文本 B-Rep，导出单个静态 `Part::Feature`，可含多个实体。 | 已用 FreeCAD 26.3 回读官方 [PartDesignExample](https://github.com/FreeCAD/FreeCAD/blob/main/data/examples/PartDesignExample.FCStd) 和[旋转平移的方块](testdata/exchange/placed-box.FCStd)。 |
-| SOLIDWORKS `.sldprt`（macOS） | 在「文件 → 打开」直接导入，使用包内读取组件和 OCCT。无需安装 SOLIDWORKS 或联网。仅导入，不写回原厂格式。 | 已验证 SW 2011 和 2022 的部分零件、另存、离线重开及精确 STEP 导出。支持范围见下文。 |
-| SOLIDWORKS `.sldprt`（Windows） | 实验性读写。需安装可通过 COM 调用的 SOLIDWORKS 和 Windows Script Host 的 VBScript 支持。请使用独立零件，关闭 3D Interconnect，设置 STEP 导入为零件，避免链接临时文件。 | 集成脚本已接入，尚未在 Windows SOLIDWORKS 实测。Linux 请使用精确 STEP。 |
+| SOLIDWORKS `.sldprt` 导入（三平台） | 在「文件 → 打开」直接导入，使用包内读取组件和 OCCT。无需安装 SOLIDWORKS 或联网。导入不调用 COM 或第三方应用。 | 已验证 SW 2011 和 2022 的部分零件、另存、离线重开及精确 STEP 导出。支持范围见下文。 |
+| SOLIDWORKS `.sldprt` 导出（仅 Windows） | 实验性。需安装可通过 COM 调用的 SOLIDWORKS 和 Windows Script Host 的 VBScript 支持。请使用独立零件，关闭 3D Interconnect，设置 STEP 导入为零件，避免链接临时文件。 | 集成脚本已接入，尚未在 Windows SOLIDWORKS 实测。回读由离线组件校验。 |
 | Autodesk Fusion `.f3d` | 实验性。macOS 或 Windows 需要启动 Fusion 并运行 [OpenSolidExchange 加载项](integrations/OpenSolidExchange)。 | 已验证本地请求、模拟 API 调用和失败处理，尚未完成真实 Fusion 归档往返。 |
 
-macOS 直接读取文件内保存的 Parasolid 结果。只接受可确定配置的完整闭合实体。读取组件在独立进程内运行，使用固定版本的 [solidworks-converters](https://github.com/blussyya/solidworks-converters/tree/14c313f3416c2bd0c44b098edb07a9282678e65e)（Apache-2.0，许可与 NOTICE 随包提供），通过临时 STEP 交给 OCCT。导入摘要包含配置和曲线曲面的拟合信息。采样拟合偏差或边界间隙大于 0.001 mm、实体或面数不符、有独立曲面或形状校验失败时拒绝导入。该阈值不保证所有点的误差。复杂混接、纯草图、缺少保存实体的文件或部分版本可能无法读取。可改用自包含 STEP。开发时在安装依赖和准备 OCCT 后运行 `bun run build:sldprt`。常规 macOS 打包也会执行此步骤。
+三平台直接读取文件内保存的 Parasolid 结果。macOS 使用 JavaScriptCore，Windows 和 Linux 使用固定版本的 [QuickJS-NG](https://github.com/quickjs-ng/quickjs/tree/d7215b0ad3fc2c562e8317fd9bca058fd4863804) 解释器核心。脚本随组件内嵌，文件不提供脚本或命令。只接受可确定配置的完整闭合实体。读取组件在独立进程内运行，使用固定版本的 [solidworks-converters](https://github.com/blussyya/solidworks-converters/tree/14c313f3416c2bd0c44b098edb07a9282678e65e)（Apache-2.0，许可与 NOTICE 随包提供），通过临时 STEP 交给 OCCT。导入摘要包含配置和曲线曲面的拟合信息。采样拟合偏差或边界间隙大于 0.001 mm、实体或面数不符、有独立曲面或形状校验失败时拒绝导入。该阈值不保证所有点的误差。复杂混接、纯草图、缺少保存实体的文件或部分版本可能无法读取。可改用自包含 STEP。macOS 在安装依赖和准备 OCCT 后可执行 `bun run build:sldprt`。Windows 和 Linux 组件由 Actions 构建。
 
 可用随依赖提供的 `node_modules/sldprt/samples/sw2022/C00_cube_10mm.SLDPRT` 检查导入。保存为 `.osd` 并重开，在顶面中心画半径 2 mm 的圆并向下切除 5 mm。精确体积应从 1000 mm³ 变为约 937.16815 mm³，撤销、重做以及精确 STEP 回读应分别得到对应值。自动回归还覆盖 SW 2011 薄壳、通孔和圆环。已针对球面极点、闭合交线方向和部分固定半径混接面处理导入误差。其他复杂文件仍需单独验证。
 

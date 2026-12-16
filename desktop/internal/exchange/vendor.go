@@ -32,7 +32,7 @@ func vendorRoot(format string) (string, error) {
 		return "", nil
 	case "sldprt":
 		if runtime.GOOS != "windows" {
-			return "", fmt.Errorf("SLDPRT 转换需要 Windows 上的 SOLIDWORKS，请使用精确 STEP 交换")
+			return "", fmt.Errorf("SLDPRT 导出需要 Windows 上的 SOLIDWORKS，请使用精确 STEP 交换")
 		}
 	case "f3d":
 		if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
@@ -56,6 +56,9 @@ func vendorRoot(format string) (string, error) {
 // Only private copies with fixed extensions cross the application boundary.
 // The document, UI and MCP cannot supply a command, script, or plugin path.
 func convertVendor(format, src, dst string) error {
+	if format == "sldprt" && !strings.EqualFold(filepath.Ext(src), ".step") {
+		return fmt.Errorf("仅导出 SLDPRT 时可调用 SOLIDWORKS")
+	}
 	root, err := vendorRoot(format)
 	if err != nil {
 		return err

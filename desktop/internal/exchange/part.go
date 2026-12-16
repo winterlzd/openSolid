@@ -6,7 +6,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
@@ -55,8 +54,8 @@ func importForeignPart(path, format string) (*cad.ImportedBody, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	if format == "sldprt" && runtime.GOOS == "darwin" {
-		return importSolidWorksMac(path, dir)
+	if format == "sldprt" {
+		return importSolidWorks(path, dir)
 	}
 	if err := CheckPartHost(format); err != nil {
 		return nil, err

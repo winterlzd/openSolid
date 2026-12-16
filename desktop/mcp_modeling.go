@@ -4252,9 +4252,10 @@ func compactExact(r exchange.Report) any {
 func compactImportedPart(s Snapshot) any {
 	return struct {
 		mcpMutationSummary
-		Imported *ImportedView `json:"imported"`
+		Imported    *ImportedView     `json:"imported"`
+		NextInspect map[string]string `json:"nextInspect"`
 	}{mcpMutationSummary{DocID: s.DocID, DocType: s.DocType, Title: s.Title, Units: s.Units,
-		Revision: s.Revision, BodyCount: len(s.Bodies), SurfaceCount: len(s.Surfaces), Volume: round4(s.Imported.Metrics.Volume), Message: s.Message}, s.Imported}
+		Revision: s.Revision, BodyCount: len(s.Bodies), SurfaceCount: len(s.Surfaces), Volume: round4(s.Imported.Metrics.Volume), Message: s.Message}, s.Imported, map[string]string{"what": "exact"}}
 }
 
 // The import result belongs to the tab just created even if another client

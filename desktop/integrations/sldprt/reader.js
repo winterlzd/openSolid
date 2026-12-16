@@ -1,4 +1,4 @@
-// Bundled into the macOS helper. JavaScriptCore provides only an input byte
+// Bundled into the native helper. The JS runtime receives only an input byte
 // array. No filesystem, package loader, networking or browser APIs are exposed.
 import { readBody } from "sldprt/src/parasolid/partition.js";
 import { topology } from "sldprt/src/parasolid/topology.js";

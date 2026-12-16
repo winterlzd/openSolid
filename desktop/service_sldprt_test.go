@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
@@ -15,7 +16,7 @@ func requireSLDPRT(t *testing.T) {
 	t.Helper()
 	requireOCCT(t)
 	if !exchange.CanReadSolidWorksLocally() {
-		t.Fatal("Mac package is missing its SLDPRT reader: run bun run build:sldprt")
+		t.Fatal("missing bundled SLDPRT reader")
 	}
 }
 
@@ -52,8 +53,10 @@ func TestLocalSolidWorksGeometry(t *testing.T) {
 			if err = s.SavePath(input); err == nil {
 				t.Fatal("overwrote source with JSON")
 			}
-			if err = s.ExportPath("sldprt", input); err == nil {
-				t.Fatal("Mac reader allowed native export")
+			if runtime.GOOS != "windows" {
+				if err = s.ExportPath("sldprt", input); err == nil {
+					t.Fatal("offline reader allowed native export")
+				}
 			}
 			if b, _ := os.ReadFile(input); !bytes.Equal(b, src) {
 				t.Fatal("source changed")

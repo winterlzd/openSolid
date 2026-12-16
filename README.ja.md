@@ -140,7 +140,7 @@ bun run dev
 
 `desktop/` 内で `bun run build` を実行すると macOS アプリをパッケージングできます。Windows 版と Linux 版は [GitHub Actions](.github/workflows/desktop.yml) でビルドされます。
 
-**互換性について** · デスクトップ版では FreeCAD の `.FCStd` 部品形状を読み書きできます。macOS では対応する `.sldprt` の閉じたソリッドをオフラインで直接読み込めます。Windows での `.sldprt` の読み書きと Fusion `.f3d` の変換には各社のアプリが必要で、実機検証は未完了です。`.sldasm`、`.slddrw`、`.f3z` は未対応です。対応する部品の再構築と精密な STEP / IGES 交換には OCCT 7.9.3 を利用します。詳しくは[デスクトップ版説明書](desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换)をご覧ください。
+**互換性について** · デスクトップ版では FreeCAD の `.FCStd` 部品形状を読み書きできます。macOS、Windows、Linux では対応する `.sldprt` の閉じたソリッドをオフラインで直接読み込めます。Windows での `.sldprt` の書き出しと Fusion `.f3d` の変換には各社のアプリが必要で、実機検証は未完了です。`.sldasm`、`.slddrw`、`.f3z` は未対応です。対応する部品の再構築と精密な STEP / IGES 交換には OCCT 7.9.3 を利用します。詳しくは[デスクトップ版説明書](desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换)をご覧ください。
 
 ## ライセンス
 

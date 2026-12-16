@@ -50,9 +50,9 @@ func main() {
 	}
 	app := mygo.App
 	app.SetName("openSolid")
-	formats := []string{"osd", "osa", "osdrw", "step", "stp", "iges", "igs", "fcstd"}
+	formats := []string{"osd", "osa", "osdrw", "step", "stp", "iges", "igs", "fcstd", "sldprt"}
 	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
-		formats = append(formats, "sldprt", "f3d")
+		formats = append(formats, "f3d")
 	}
 	app.SetOpenFileExtensions(formats...)
 
