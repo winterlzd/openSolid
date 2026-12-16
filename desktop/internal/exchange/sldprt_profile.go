@@ -327,6 +327,6 @@ func decodeSWProfile(doc *cad.Document, key *swKeyword, b swRecord, origin []byt
 	}
 	// The attribute region follows the last segment, inside the same
 	// support record. Its recovery never changes the original coordinates.
-	g.attributes(doc, sk, objects, tags, external)
+	g.attributes(doc, sk, objects, tags, external, b)
 	return sk
 }

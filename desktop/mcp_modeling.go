@@ -3664,53 +3664,83 @@ func (args mcpSketchArgs) trimPoints() ([]cad.Vec2, cad.Vec2, error) {
 	return trail, cad.Vec2{}, nil
 }
 
-// The batch owns the trial document. Failed operations are discarded by
-// handleBuildPart, including allocated IDs and the current editing session.
-// update_dimension can operate on a finished sketch in an atomic batch.
-// This function runs either on a private trial tab, or on an active edit
-// whose solver works on an independent sketch until all checks pass.
+func (a mcpSketchArgs) editsLabel() bool { return a.LabelPos != nil || a.RestoreLabel }
+
+func (a mcpSketchArgs) dimensionEditName() string {
+	if a.RestoreLabel {
+		return "恢复原始标注位置"
+	}
+	if a.LabelPos != nil {
+		return "移动尺寸标注"
+	}
+	return "修改尺寸"
+}
+
+// The batch owns the trial document and rolls back on error.
 func applySketchDimension(t *docTab, args mcpSketchArgs) (string, error) {
+	id, _, err := changeSketchDimension(t, args)
+	return id, err
+}
+
+// update_dimension can operate on a finished sketch in an atomic batch.
+// Geometric edits operate on a private trial or an independent sketch.
+// Label positions are fully validated before any current state is changed.
+func changeSketchDimension(t *docTab, args mcpSketchArgs) (string, bool, error) {
 	target := args.SketchID
 	if target == "" {
 		target = t.editID
 	}
 	if t.edit3DID != "" || t.editID != "" && t.editID != target {
-		return "", fmt.Errorf("请先结束对其他草图的编辑")
+		return "", false, fmt.Errorf("请先结束对其他草图的编辑")
 	}
 	sk := t.partDoc.Sketch(target)
 	if sk == nil || target == "" {
-		return "", fmt.Errorf("请指定 sketchId 或先进入草图编辑")
+		return "", false, fmt.Errorf("请指定 sketchId 或先进入草图编辑")
 	}
 	id := args.DimensionID
 	if args.SourceDimension != "" {
 		if sk.SolidWorks == nil || id != "" {
-			return "", fmt.Errorf("原始标注只适用于导入草图，不能同时指定 dimensionId")
+			return "", false, fmt.Errorf("原始标注只适用于导入草图，不能同时指定 dimensionId")
 		}
 		for _, c := range sk.Constraints {
 			if c.IsDimension() && c.SourceDimension == args.SourceDimension {
 				if id != "" {
-					return "", fmt.Errorf("草图内有多个同名标注 %q，请按 dimensionId 选择", args.SourceDimension)
+					return "", false, fmt.Errorf("草图内有多个同名标注 %q，请按 dimensionId 选择", args.SourceDimension)
 				}
 				id = c.ID
 			}
 		}
 		if id == "" {
-			return "", fmt.Errorf("草图 %s 中找不到标注 %q", sk.Name, args.SourceDimension)
+			return "", false, fmt.Errorf("草图 %s 中找不到标注 %q", sk.Name, args.SourceDimension)
 		}
+	}
+	if args.editsLabel() {
+		var pos *cad.Vec2
+		if p := args.LabelPos; p != nil {
+			point := cad.V2(*p[0], *p[1])
+			pos = &point
+		}
+		moves, err := planDimensionLabels(sk, id, pos)
+		if err != nil || len(moves) == 0 {
+			return id, false, err
+		}
+		moves.apply()
+		t.last = args.dimensionEditName()
+		return id, true, nil
 	}
 	trial, res, kind, err := trialSketchDimension(t.partDoc, sk, id, args.Value)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	*sk, t.solve = *trial, res
 	if t.editID == "" {
 		t.editID = target
 		if err := stageFinishedSketch(t); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	t.last = "尺寸已改为 " + formatDimension(kind, args.Value)
-	return id, nil
+	return id, true, nil
 }
 
 // Keep the existing interactive edit session live. When no session is
@@ -3728,26 +3758,34 @@ func (a *mcpAdapter) updateDimension(args mcpSketchArgs, guard mcpRevisionGuard,
 		s.mu.Unlock()
 		return conflict
 	}
-	closed := t.editID == ""
+	rebuild := t.editID == "" && !args.editsLabel()
 	previous := t.partBuild
-	frame := t.captureFrame("修改尺寸")
+	frame := t.captureFrame(args.dimensionEditName())
 	rollback := func() {}
-	if closed {
+	if rebuild {
 		rollback, err = beginPartTrial(t)
 		if err != nil {
 			s.mu.Unlock()
 			return mcp.ErrorResult(err.Error())
 		}
 	}
-	id, err := applySketchDimension(t, args)
+	id, changed, err := changeSketchDimension(t, args)
 	if err != nil {
 		rollback()
 		msg := appendDecodeWarningsToError(formatGuidanceErrorLocked(t, "sketch", "update_dimension", err), warnings)
 		s.mu.Unlock()
 		return mcp.ErrorResult(msg)
 	}
+	if !changed {
+		rollback()
+		summary := a.mutationSummaryLocked(id)
+		summary.Message = "标注位置未变"
+		summary.Warnings = warnings
+		s.mu.Unlock()
+		return mcp.JSONResult(summary)
+	}
 	var delta *float64
-	if closed {
+	if rebuild {
 		if failure := validateMCPKernel(t, previous, false, false); failure != nil {
 			rollback()
 			s.mu.Unlock()
@@ -3865,6 +3903,7 @@ func compactSketchConstraints(sk *cad.Sketch, info map[string]any) {
 			entry := map[string]any{"id": k.ID, "kind": k.Kind, "value": sketchScalar(k.Value)}
 			if k.SourceDimension != "" {
 				entry["sourceDimension"] = k.SourceDimension
+				addLabelPositions(sk, k, entry)
 			}
 			if len(k.Refs) == 1 && (k.Kind == cad.Radius || k.Kind == cad.Diameter || k.Kind == cad.ArcLength) {
 				if e := sk.Entity(k.Refs[0]); e != nil && e.Kind == cad.EntityArc {

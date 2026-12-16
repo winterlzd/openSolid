@@ -17,6 +17,7 @@ import (
 type swHandle struct{ tag, index int }
 type swAttribute struct {
 	kind    int
+	slot    int
 	a, b, c swHandle
 	dir     string
 	name    string
@@ -35,6 +36,8 @@ func (e swRecord) handle(at int) swHandle {
 // a unique local handle and agreement with the native geometry.
 func swDimensionRecords(data swRecord) map[string]swAttribute {
 	out := map[string]swAttribute{}
+	var slots [2]int
+	knownSlots := true
 	for pos := 0; pos+96 <= len(data); {
 		i := bytes.Index(data[pos:], []byte{0xff, 0xfe, 0xff})
 		if i < 0 || pos+i+4 > len(data) {
@@ -60,10 +63,28 @@ func swDimensionRecords(data swRecord) map[string]swAttribute {
 			continue
 		}
 		e := data[pos+n*2:]
-		if e.real(0) != 2 || e.long(8) != 0xffffffff || e.long(16) != 0xfffeff || e.word(58) != 2 || e.long(60) != 0 || e.word(64) != 0 {
+		if e.real(0) != 2 || e.long(8) != 0xffffffff || e.long(16) != 0xfffeff || e.word(58) != 2 || e.word(64) != 0 {
 			continue
 		}
 		a := swAttribute{kind: int(e.long(54)), name: string(label[:n]), value: e.real(22), a: e.handle(66), b: e.handle(78)}
+		// Display handles address two different arrays. Inactive entries
+		// consume a slot but must never create a driving constraint.
+		group := 0
+		switch a.kind {
+		case 1, 2:
+		case 3, 15:
+			group = 1
+		default:
+			knownSlots = false
+		}
+		a.slot = slots[group]
+		slots[group]++
+		if !knownSlots {
+			a.slot = -1
+		}
+		if e.long(60) != 0 {
+			continue
+		}
 		if a.kind == 1 && pos >= 27 {
 			switch string(data[pos-27 : pos-12]) {
 			case "sgPntPntHorDist":
@@ -127,7 +148,7 @@ func swLearnTag(id *int, tag int) {
 		*id = -1
 	}
 }
-func (g swGeometry) attributes(doc *cad.Document, sk *cad.Sketch, objects []swRecord, known *swTags, external *[]swExternal) {
+func (g swGeometry) attributes(doc *cad.Document, sk *cad.Sketch, objects []swRecord, known *swTags, external *[]swExternal, profile swRecord) {
 	data := objects[len(objects)-1]
 	dims, rels := swDimensionRecords(data), swRelations(data)
 	tags := *known
@@ -164,6 +185,7 @@ func (g swGeometry) attributes(doc *cad.Document, sk *cad.Sketch, objects []swRe
 			refs = trial.externalGeometry(doc, sk, objects, tags, rels)
 		}
 		if trial.applyAttributes(doc, sk, tags, rels, maps.Clone(dims), refs) {
+			restoreSWLabelPositions(sk, profile, dims)
 			*known = tags
 			*external = usedSWReferences(sk, refs)
 			for _, ref := range *external {

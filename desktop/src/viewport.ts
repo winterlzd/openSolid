@@ -39,7 +39,7 @@ import type {
   DraftAnalysisResult, // port-part-adv
 } from "./mygo";
 import type { EvalShadingMode } from "./ui_part_adv"; // port-part-adv
-import { entitiesOf } from "./doc";
+import { constraintsOf, entitiesOf } from "./doc";
 import {
   closestPointOnSegment2D,
   computeRayAxisParam,
@@ -5290,6 +5290,11 @@ export class Viewport {
             const r = e.radius;
             addPoint(this.toWorld(sk, { x: e.pts[0].x - r, y: e.pts[0].y - r }));
             addPoint(this.toWorld(sk, { x: e.pts[0].x + r, y: e.pts[0].y + r }));
+          }
+        }
+        if (this.visibility.dimensions) {
+          for (const c of constraintsOf(sk)) {
+            if (c.pos && c.labelPlaced) addPoint(this.toWorld(sk, c.pos));
           }
         }
       }

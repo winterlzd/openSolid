@@ -1332,7 +1332,7 @@ func (d *Document) validateLoaded() error {
 			return fmt.Errorf("零件包含空草图")
 		}
 		if src := s.SolidWorks; src != nil {
-			if len(src.Dimensions) > 64 || len(src.ReferenceIDs) > 64 || src.ID == 0 {
+			if len(src.Dimensions) > 64 || len(src.ReferenceIDs) > 64 || src.ID == 0 || !src.validLabelPositions() {
 				return fmt.Errorf("草图 %s 的来源信息无效", s.Name)
 			}
 			seen := make(map[string]bool, len(src.ReferenceIDs))

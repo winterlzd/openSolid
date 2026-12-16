@@ -1,8 +1,10 @@
 package cad
 
 import (
+	"maps"
 	"math"
 	"slices"
+	"strings"
 )
 
 // SolidWorksSketch records the source labels for an editable
@@ -11,6 +13,28 @@ type SolidWorksSketch struct {
 	ReferenceIDs []string `json:"referenceIds,omitempty"`
 	ID           uint32   `json:"id"`
 	Dimensions   []string `json:"dimensions,omitempty"`
+	// Original label anchors, in the source sketch's local mm. The current
+	// label is on Constraint.Pos and can be moved independently.
+	LabelPositions map[string]Vec2 `json:"labelPositions,omitempty"`
+}
+
+// ValidLabelPosition also rejects infinities and NaN before a label
+// enters undo history or reaches a renderer.
+func ValidLabelPosition(p Vec2) bool { return p.Len() <= 1e7 }
+
+func (src *SolidWorksSketch) validLabelPositions() bool {
+	if len(src.LabelPositions) > len(src.Dimensions) {
+		return false
+	}
+	for name, pos := range src.LabelPositions {
+		if name == "" || len(name) > 385 || !ValidLabelPosition(pos) || !slices.ContainsFunc(src.Dimensions, func(label string) bool {
+			key, _, ok := strings.Cut(label, "=")
+			return ok && strings.TrimSpace(key) == name
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 // Sketch is a 2D profile on a support: entities and the constraints that
@@ -69,6 +93,7 @@ func (s *Sketch) Clone() *Sketch {
 	cp.SupportRef = s.SupportRef.Clone()
 	if s.SolidWorks != nil {
 		info := *s.SolidWorks
+		info.LabelPositions = maps.Clone(info.LabelPositions)
 		info.Dimensions = slices.Clone(info.Dimensions)
 		info.ReferenceIDs = slices.Clone(info.ReferenceIDs)
 		cp.SolidWorks = &info
@@ -197,6 +222,8 @@ type Constraint struct {
 	Dir             string         `json:"dir,omitempty"`
 	Driving         bool           `json:"driving"`
 	Pos             Vec2           `json:"pos,omitempty"`
+	// LabelPlaced distinguishes an explicit anchor at (0,0) from automatic placement.
+	LabelPlaced bool `json:"labelPlaced,omitempty"`
 }
 
 // A single directed line uses the sketch X axis as the angular datum.

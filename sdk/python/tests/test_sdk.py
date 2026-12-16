@@ -669,6 +669,10 @@ class TestOpenSolidMCPClient(unittest.TestCase):
             self.assertEqual(args["params"], {"sourceDimension": "D4", "value": 7.5})
             self.assertEqual(args["sketchId"], "sk2")
             self.assertEqual(args["docId"], "doc-1")
+            client.sketch("update_dimension", sketch_id="sk2", source_dimension="D4", label_pos=(0, 0))
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"sourceDimension": "D4", "labelPos": [0, 0]})
+            client.sketch("update_dimension", sketch_id="sk2", dimension_id="c9", restore_label=True)
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"dimensionId": "c9", "restoreLabel": True})
             client.sketch("update_dimension", dimension_id="c9", value=0)
             self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"dimensionId": "c9", "value": 0})
 

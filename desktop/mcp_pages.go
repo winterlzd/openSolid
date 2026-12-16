@@ -236,7 +236,7 @@ func sketchPage(sk *cad.Sketch, start, limit int) (map[string]any, bool) {
 	}
 	rels := make([]map[string]any, 0, endC-m)
 	for _, c := range sk.Constraints[m:endC] {
-		rels = append(rels, describeConstraint(c))
+		rels = append(rels, describeConstraint(sk, c))
 	}
 	detail := map[string]any{
 		"id": sk.ID, "support": sk.Support, "name": sk.Name, "planeOrigin": vec3Arr(sk.Plane.Origin),
@@ -262,6 +262,9 @@ func describeSketchSource(doc *cad.Document, sk *cad.Sketch, out map[string]any,
 		}
 		out["hidden"] = sk.Hidden
 		out["sourceDimensionCount"] = len(src.Dimensions)
+		if n := len(src.LabelPositions); n > 0 {
+			out["sourcePositionCount"] = n
+		}
 		if n := len(src.ReferenceIDs); n != 0 {
 			linked, fixed, removed := 0, 0, 0
 			for _, id := range src.ReferenceIDs {
@@ -288,7 +291,18 @@ func describeSketchSource(doc *cad.Document, sk *cad.Sketch, out map[string]any,
 	}
 }
 
-func describeConstraint(c *cad.Constraint) map[string]any {
+func addLabelPositions(sk *cad.Sketch, c *cad.Constraint, r map[string]any) {
+	if c.LabelPlaced || c.Pos != (cad.Vec2{}) {
+		r["pos"] = [2]float64{sketchScalar(c.Pos.X), sketchScalar(c.Pos.Y)}
+	}
+	if src := sk.SolidWorks; src != nil {
+		if p, ok := src.LabelPositions[c.SourceDimension]; ok {
+			r["sourcePos"] = [2]float64{sketchScalar(p.X), sketchScalar(p.Y)}
+		}
+	}
+}
+
+func describeConstraint(sk *cad.Sketch, c *cad.Constraint) map[string]any {
 	r := map[string]any{"id": c.ID, "kind": c.Kind}
 	if c.SourceDimension != "" {
 		r["sourceDimension"] = c.SourceDimension
@@ -311,6 +325,7 @@ func describeConstraint(c *cad.Constraint) map[string]any {
 	switch c.Kind {
 	case cad.Distance, cad.Radius, cad.Diameter, cad.ArcLength, cad.AngleRel:
 		r["value"], r["driving"] = sketchScalar(c.Value), c.Driving
+		addLabelPositions(sk, c, r)
 	}
 	return r
 }
@@ -363,16 +378,13 @@ func filteredSketchPage(sk *cad.Sketch, kind, id string, start, limit int) (map[
 				}
 				continue
 			}
-			item := describeConstraint(c)
+			item := describeConstraint(sk, c)
 			if c.IsDimension() {
 				unit := "mm"
 				if c.Kind == cad.AngleRel {
 					unit = "deg"
 				}
 				item["unit"] = unit
-				if c.Pos != (cad.Vec2{}) {
-					item["pos"] = [2]float64{sketchScalar(c.Pos.X), sketchScalar(c.Pos.Y)}
-				}
 			}
 			rows = append(rows, item)
 		}

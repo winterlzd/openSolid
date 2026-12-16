@@ -319,3 +319,41 @@ test("a nearby endpoint can align a free first click but never moves the origin"
   expect(anchored.lines[0]!.pts).toEqual([{x:0,y:0},{x:100,y:2}]);
   expect(anchored.lines[0]!.relations.map(r=>r.kind).sort()).toEqual(["coincident","fixed"]);
 });
+
+test("angular witnesses use the actual line intersection and the opposite sector closest to the label", () => {
+  const a: Entity = { id: "a", kind: "line", pts: [{x: 5,y: 2},{x: 9,y: 2}] };
+  const b: Entity = { id: "b", kind: "line", pts: [{x: 4,y: 3},{x: 7,y: 6}] };
+  const sk = sketchView([a,b]);
+  const c = { ...dimension("angle", 45), refs: ["a","b"], pos: { x: -5, y: -4 } };
+  const witnesses = computeConstraintDimGeometry(sk,c)!;
+  expect(witnesses[0]!.a).toEqual(a.pts[0]!);
+  expect(witnesses[0]!.b.x).toBeCloseTo(-7, 10);
+  expect(witnesses[0]!.b.y).toBeCloseTo(2, 10);
+  expect(witnesses[1]!.a).toEqual(b.pts[0]!);
+  for (const seg of witnesses.slice(2)) {
+    for (const p of [seg.a,seg.b]) {
+      expect(Math.hypot(p.x-3,p.y-2)).toBeCloseTo(10,9);
+      expect(p.x).toBeLessThan(3);
+      expect(p.y).toBeLessThanOrEqual(2+1e-10);
+    }
+  }
+  const last=witnesses.at(-1)!.b;
+  expect(last.x-3).toBeCloseTo(-Math.sqrt(50),8);
+  expect(last.y-2).toBeCloseTo(-Math.sqrt(50),8);
+  const reverse = computeConstraintDimGeometry(sk,{...c,refs:["b","a"]})!;
+  expect(reverse[2]!.a.x).toBeCloseTo(last.x,9);
+  const outside = {x:3,y:18};
+  expect(computeConstraintDimGeometry(sk,{...c,pos:outside})!.at(-1)!.b).toEqual(outside);
+  expect(computeConstraintDimGeometry(sk,{...c,refs:["a","a"]})).toBeNull();
+});
+
+test("explicit origin is a valid text anchor and outlying distances have a continuous leader", () => {
+  const a: Entity={id:"edge",kind:"line",pts:[{x:3,y:5},{x:13,y:5}]};
+  const sk=sketchView([a]);
+  const c={...dimension("distance",10),a:{entity:a.id,point:0},b:{entity:a.id,point:1},pos:origin,dir:"horizontal",labelPlaced:true};
+  const lines=computeConstraintDimGeometry(sk,c)!;
+  expect(lines[0]!.b).toEqual({x:3,y:0});
+  expect(lines.at(-1)).toEqual({a:lines[0]!.b,b:origin});
+  expect(computeConstraintDimGeometry(sk,{...c,labelPlaced:false})![0]!.b.y).toBe(13);
+  expect(computeConstraintDimGeometry(sk,{...c,pos:{x:8,y:1}})).toHaveLength(3);
+});

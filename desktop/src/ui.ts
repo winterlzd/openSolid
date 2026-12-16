@@ -2989,6 +2989,7 @@ export interface SketchPanelHandlers {
   selectRelation(id: string): void;
   deleteRelation(id: string): void;
   editDimension(id: string, value: number): void;
+  restoreDimensionLabels?(id: string): void;
   relation(kind: string): void;
   finish(): void;
   cancel(): void;
@@ -3061,6 +3062,12 @@ export function renderSketchPanel(
 
   const wrap = document.createElement("div");
   wrap.className = "property";
+  const sourceLabels = sk.solidWorks?.labelPositions;
+  const positioned = dims.filter(d => d.sourceDimension && sourceLabels && Object.hasOwn(sourceLabels, d.sourceDimension));
+  const displaced = positioned.filter(d => {
+    const p = sourceLabels![d.sourceDimension!]!;
+    return !d.pos || d.pos.x !== p.x || d.pos.y !== p.y || (!d.labelPlaced && p.x === 0 && p.y === 0);
+  });
   const references = sk.solidWorks?.referenceIds ?? [];
   const linked = entities.filter(e => references.includes(e.id) && e.projection).length;
   const fixed = entities.filter(e => references.includes(e.id) && !e.projection &&
@@ -3087,6 +3094,10 @@ export function renderSketchPanel(
         ${references.length ? `<div class="pm-note" id="pm-source-refs" title="关联参考随前序特征更新。固定参考保留导入时的位置。">外部参考 ${references.length} · 已关联 ${linked} · 固定 ${fixed}${removed ? ` · 已删除 ${removed}` : ""}</div>` : ""}
         ${sk.solidWorks.dimensions?.length ? `<details class="pm-note">
           <summary>原始标注 · 已关联 ${dims.filter(d => d.sourceDimension).length}/${sk.solidWorks.dimensions.length}</summary>
+          ${positioned.length ? `<div id="pm-label-source" style="display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap">
+            <span>已读取 ${positioned.length} 处位置</span>
+            <button class="relbtn" type="button" id="pm-restore-labels" ${displaced.length ? "" : "disabled"} title="恢复导入时的文字位置，保留当前尺寸值">全部归位</button>
+          </div>` : ""}
           <div style="max-height:90px;overflow:auto;overflow-wrap:anywhere">导入时的数值 · ${escapeHTML(sk.solidWorks.dimensions.join("　"))}</div>
         </details>` : ""}` : ""}
     </div>
@@ -3095,6 +3106,7 @@ export function renderSketchPanel(
 
   wrap.querySelector("#pm-finish")!.addEventListener("click", () => handlers.finish());
   wrap.querySelector("#pm-cancel")!.addEventListener("click", () => handlers.cancel());
+  wrap.querySelector("#pm-restore-labels")?.addEventListener("click", () => handlers.restoreDimensionLabels?.(""));
   const body = wrap.querySelector<HTMLElement>("#pm-sk-body")!;
 
   // port-sketch3d: Show active Dynamic Mirror banner when enabled
@@ -3331,6 +3343,16 @@ export function renderSketchPanel(
         span.dataset.sourceDimension = d.sourceDimension;
         span.title = span.textContent;
         span.style.overflowWrap = "anywhere";
+        if (displaced.includes(d) && handlers.restoreDimensionLabels) {
+          const restore = document.createElement("button");
+          restore.type = "button";
+          restore.className = "relbtn";
+          restore.textContent = "归位";
+          restore.ariaLabel = "恢复 " + d.sourceDimension + " 标注位置";
+          restore.title = "仅恢复导入时的文字位置";
+          restore.addEventListener("click", () => handlers.restoreDimensionLabels?.(d.id));
+          span.append(" ", restore);
+        }
       }
       if (skEx.conflictingIds?.includes(d.id)) { span.className="error"; span.textContent += " · 冲突"; }
       else if (skEx.redundantIds?.includes(d.id)) { span.className="redundant"; span.textContent += " · 冗余"; }

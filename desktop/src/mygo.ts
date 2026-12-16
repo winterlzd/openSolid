@@ -530,6 +530,8 @@ export interface Constraint {
   dir?: string;
   driving: boolean;
   pos?: Vec2;
+  /** LabelPlaced distinguishes an explicit anchor at (0,0) from automatic placement. */
+  labelPlaced?: boolean;
 }
 
 /** Constraint3D relates 3D sketch points and entities. */
@@ -3346,6 +3348,11 @@ export interface SolidWorksSketch {
   referenceIds?: string[];
   id: number;
   dimensions?: string[];
+  /**
+   * Original label anchors, in the source sketch's local mm. The current
+   * label is on Constraint.Pos and can be moved independently.
+   */
+  labelPositions?: Record<string, Vec2>;
 }
 
 /** SolveResult reports how a solve ended, including SolidWorks-style constraint states. */
@@ -4298,6 +4305,8 @@ export const Solid = {
    * and cleanly reporting any broken mates.
    */
   replaceComponent: bind<[ReplaceComponentInput], ReplaceComponentResult>("Solid.ReplaceComponent", (in_: ReplaceComponentInput) => [in_]),
+  /** RestoreDimensionLabels restores one source anchor or the entire active sketch. */
+  restoreDimensionLabels: bind<[string], Snapshot>("Solid.RestoreDimensionLabels", (id: string) => [id]),
   /**
    * RollbackTo moves the rollback bar via Document.RollbackAfter
    * ("" restores end of tree; "__start__" rolls before all features; featureID rolls after featureID).
@@ -4437,7 +4446,7 @@ export const Solid = {
   updateDimension: bind<[string, number], Snapshot>("Solid.UpdateDimension", (id: string, value: number) => [id, value]),
   /** UpdateDimension3D edits a 3D driving dimension value and re-solves the 3D sketch. */
   updateDimension3D: bind<[string, number], Snapshot>("Solid.UpdateDimension3D", (id: string, value: number) => [id, value]),
-  /** UpdateDimensionPos moves a dimension annotation's label position in sketch space. */
+  /** UpdateDimensionPos moves a dimension annotation in sketch coordinates (mm). */
   updateDimensionPos: bind<[string, Vec2], Snapshot>("Solid.UpdateDimensionPos", (id: string, pos: Vec2) => [id, pos]),
   /** UpdateDrawingNote edits a note's text and/or position on the active sheet. */
   updateDrawingNote: bind<[string, string, Vec2], Snapshot>("Solid.UpdateDrawingNote", (noteID: string, text: string, pos: Vec2) => [noteID, text, pos]),

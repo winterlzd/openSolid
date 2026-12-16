@@ -81,6 +81,9 @@ func bomDocumentFingerprint(doc *Document) string {
 		}
 		sk := s.Clone()
 		sk.Name, sk.Hidden = "", false
+		if sk.SolidWorks != nil {
+			sk.SolidWorks.LabelPositions = nil
+		}
 		sk.Plane = bomNormPlane(sk.Plane)
 		for _, e := range sk.Entities {
 			for i, p := range e.Pts {
@@ -89,6 +92,7 @@ func bomDocumentFingerprint(doc *Document) string {
 		}
 		for _, c := range sk.Constraints {
 			c.Pos = Vec2{}
+			c.LabelPlaced = false
 		}
 		cp.Sketches = append(cp.Sketches, sk)
 	}

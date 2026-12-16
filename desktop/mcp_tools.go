@@ -1990,6 +1990,8 @@ type mcpSketchArgs struct {
 	Dimension       *DimensionInput        `json:"dimension,omitempty"`
 	DimensionID     string                 `json:"dimensionId,omitempty"`
 	SourceDimension string                 `json:"sourceDimension,omitempty"`
+	LabelPos        []*float64             `json:"labelPos,omitempty"`
+	RestoreLabel    bool                   `json:"restoreLabel,omitempty"`
 	Value           float64                `json:"value,omitempty"`
 	IDA             string                 `json:"idA,omitempty"`
 	IDB             string                 `json:"idB,omitempty"`

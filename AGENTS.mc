@@ -2,6 +2,14 @@
 
 更新日期：2026-12-16。开发、构建、缓存和平台约定继续以 [AGENTS.md](AGENTS.md) 为准；本文件记录当前能力、实际验证和剩余问题，不将规划视为已实现功能。
 
+## 2026-12-16 Desktop 草图标注还原与调用
+
+- [闭合混接工作流](https://github.com/winterlzd/openSolid/actions/runs/49732285090)的 Windows、macOS、Linux 三个任务均成功。本地完整浏览器回放覆盖 21 个场景，包括修改缝合前的混接与撤销。
+- [显示记录读取](desktop/internal/exchange/sldprt_annotations.go)对布局 19000 的草图标注核对分类槽位、句柄、类型、数值与支撑平面，保留原始锚点。删除项占槽不参与驱动。同值半径仍按各自编号匹配。识别失败保留自动位置。字体、富文本、折线引线未还原。
+- [属性栏](desktop/src/ui.ts)可恢复一个或全部位置，支持独立撤销。角度显示根据两线交点、方向和文字扇区绘弧。MCP 和 Python SDK 沿用 `sketch update_dimension`，`value`、`labelPos`、`restoreLabel` 互斥。`inspect sketches kind=dimensions` 按需给出当前位置和原位置。
+- 两种导入方式在同一 SW 2026 样件中均定位 23/23 处，七张草图重开一致。实际界面回放拖动 D8、归位、撤销、全部归位后，图元和约束与原状态一致。随后改孔径、撤销、重做均复核精确体积。两份 STEP 重读有效，双向差集无残余实体。SDK 实际导入、改值、标注移到原点与恢复通过。重跑 46 次独立精确试算通过。
+- 运行 `bun run generate`、类型检查、168 项前端测试、Web 构建、12 项 SDK 测试、`go vet ./...`、带交换组件的 `go test -race ./...` 七包均通过。标注读取随机输入 75 秒、11,333 次通过。私有文档及派生图形只在本地验证。
+
 ## 2026-12-16 Desktop 闭合混接、端部查询与接缝精度
 
 - [精确试算](https://github.com/winterlzd/openSolid/actions/runs/49728772277)和[缝合组件](https://github.com/winterlzd/openSolid/actions/runs/49730038787)两次工作流三平台均通过。独立组件按 GitHub SHA-256 复核。原组件在两个圆筒与四片 NURBS 过渡面之间留下 12 条自由边。新组件单独提高面上参数曲线重算精度。两半圆与四段有理圆弧可以在原缝合上限内共边。有 10⁻⁵ mm 端部间隙的试件仍被拒绝。

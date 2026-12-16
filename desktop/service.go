@@ -2499,37 +2499,6 @@ func (s *Solid) UpdateDimension(id string, value float64) (Snapshot, error) {
 	return s.unlockAndNotify(true), nil
 }
 
-// UpdateDimensionPos moves a dimension annotation's label position in sketch space.
-func (s *Solid) UpdateDimensionPos(id string, pos cad.Vec2) (Snapshot, error) {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
-	}
-	sk := t.partDoc.Sketch(t.editID)
-	if sk == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("请先开始或编辑草图")
-	}
-	for _, c := range sk.Constraints {
-		if c.ID == id {
-			c.Pos = pos
-			t.syncDirty()
-			t.rev++
-			t.sketchRev++
-			snap := s.snapshot(true)
-			s.mu.Unlock()
-			return snap, nil
-		}
-	}
-	snap := s.snapshot(true)
-	s.mu.Unlock()
-	return snap, fmt.Errorf("尺寸不存在")
-}
-
 // SetEntityPoints moves entity points directly, without dragging constraints.
 func (s *Solid) SetEntityPoints(id string, pts []cad.Vec2, radius float64) Snapshot {
 	s.mu.Lock()

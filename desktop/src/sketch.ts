@@ -558,7 +558,7 @@ export class SketchController {
       if (!isSketchDimensionKind(c.kind)) continue;
       const anchor = dimensionAnchor(sk, c, find);
       if (!anchor) continue;
-      const pos2 = c.pos && (c.pos.x !== 0 || c.pos.y !== 0) ? c.pos : anchor;
+      const pos2 = placedLabel(c) ?? anchor;
       out.push({
         text: dimensionText(c),
         pos: this.vp.toWorld(sk, pos2),
@@ -2953,6 +2953,75 @@ function distanceWitness(c: Constraint, find: FindEntity): [Vec2, Vec2] | null {
   return base && other ? normalWitness(base.pts, other) : null;
 }
 
+function placedLabel(c: Constraint): Vec2 | undefined {
+  return c.pos && (c.labelPlaced || c.pos.x !== 0 || c.pos.y !== 0) ? c.pos : undefined;
+}
+
+type DimSegment = { a: Vec2; b: Vec2 };
+
+// The reported angle is between the directed lines. Reversing both
+// rays preserves it. Reversing only one would show the supplement.
+function angleSector(e1: Entity, e2: Entity, label?: Vec2) {
+  const [a, b] = e1.pts, [d, f] = e2.pts;
+  if (!a || !b || !d || !f) return null;
+  const u = normalize2D({ x: b.x - a.x, y: b.y - a.y });
+  const v = normalize2D({ x: f.x - d.x, y: f.y - d.y });
+  if (!u || !v) return null;
+  const cross = u.x * v.y - u.y * v.x;
+  if (Math.abs(cross) < 1e-9) return null;
+  const s = ((d.x - a.x) * v.y - (d.y - a.y) * v.x) / cross;
+  const center = { x: a.x + s * u.x, y: a.y + s * u.y };
+  const sweep = Math.atan2(cross, u.x * v.x + u.y * v.y);
+  let start = Math.atan2(u.y, u.x);
+  const mid = start + sweep / 2;
+  const side = label ?? { x: (a.x + b.x + d.x + f.x) / 4, y: (a.y + b.y + d.y + f.y) / 4 };
+  if ((side.x - center.x) * Math.cos(mid) + (side.y - center.y) * Math.sin(mid) < 0) start += Math.PI;
+  let r = label ? Math.sqrt(dist2(center, label)) : 0;
+  if (r < 1e-8) r = .65 * Math.min(Math.sqrt(dist2(a, b)), Math.sqrt(dist2(d, f)));
+  if (!(r > 0 && r < 1e7)) return null;
+  return { center, start, sweep, r, anchor: radialPoint(center, r, start + sweep / 2) };
+}
+
+function angleWitness(first: Entity, second: Entity, label?: Vec2): DimSegment[] | null {
+  const sector = angleSector(first, second, label);
+  if (!sector) return null;
+  const { center, start, sweep, r } = sector;
+  const out: DimSegment[] = [];
+  const q = radialPoint(center, r, start), end = radialPoint(center, r, start + sweep);
+  // Extend each finite edge only when the dimension lands outside it.
+  const extend = (e: Entity, p: Vec2) => {
+    const a = e.pts[0]!, b = e.pts[1]!;
+    const t = ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / dist2(a, b);
+    if (t < -1e-9 || t > 1 + 1e-9) out.push({ a: t < 0 ? a : b, b: p });
+  };
+  extend(first, q);
+  extend(second, end);
+  const steps = Math.max(8, Math.ceil(Math.abs(sweep) * 24));
+  let prev = q;
+  for (let i = 1; i <= steps; i++) {
+    const next = radialPoint(center, r, start + sweep * i / steps);
+    out.push({ a: prev, b: next });
+    prev = next;
+  }
+  if (label) {
+    const a = Math.atan2(label.y - center.y, label.x - center.x) - start;
+    const t = Math.atan2(Math.sin(a), Math.cos(a)) / sweep;
+    if (t < -1e-8 || t > 1 + 1e-8 || dist2(center, label) < 1e-16) {
+      out.push({ a: dist2(label, q) < dist2(label, end) ? q : end, b: label });
+    }
+  }
+  return out;
+}
+
+// Continue the dimension line to outlying text instead of leaving the
+// label disconnected when it lies outside the two extension lines.
+function distanceLines(a: Vec2, b: Vec2, da: Vec2, db: Vec2, pos: Vec2): DimSegment[] {
+  const out = [{ a, b: da }, { a: b, b: db }, { a: da, b: db }];
+  const t = ((pos.x - da.x) * (db.x - da.x) + (pos.y - da.y) * (db.y - da.y)) / dist2(da, db);
+  if (t < -1e-9 || t > 1 + 1e-9) out.push({ a: t < 0 ? da : db, b: pos });
+  return out;
+}
+
 export function computeConstraintDimGeometry(sk: SketchView, c: Constraint,
   find: FindEntity = id => entitiesOf(sk).find(x => x.id === id),
 ): { a: Vec2; b: Vec2 }[] | null {
@@ -2963,7 +3032,7 @@ export function computeConstraintDimGeometry(sk: SketchView, c: Constraint,
     const ctr = e.pts[0];
     const arc = sketchArc(e);
     const r = arc?.radius ?? e.radius ?? (c.dir === "ry" ? e.ry : e.rx) ?? 0;
-    const labelPos = c.pos && (c.pos.x !== 0 || c.pos.y !== 0) ? c.pos : radialLabelAnchor(e);
+    const labelPos = placedLabel(c) ?? radialLabelAnchor(e);
     if (!labelPos || r <= 0) return null;
     const offset = Math.hypot(labelPos.x - ctr.x, labelPos.y - ctr.y);
     const angle = offset > 1e-9 ? Math.atan2(labelPos.y - ctr.y, labelPos.x - ctr.x)
@@ -2999,24 +3068,24 @@ export function computeConstraintDimGeometry(sk: SketchView, c: Constraint,
     if (!ends) return null;
     const [pa, pb] = ends;
     const mid = { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 };
-    const pos = c.pos && (c.pos.x !== 0 || c.pos.y !== 0) ? c.pos : { x: mid.x, y: mid.y + 8 };
+    const pos = placedLabel(c) ?? { x: mid.x, y: mid.y + 8 };
 
     if (c.dir === "horizontal") {
       const da = { x: pa.x, y: pos.y };
       const db = { x: pb.x, y: pos.y };
-      return [{ a: pa, b: da }, { a: pb, b: db }, { a: da, b: db }];
+      return distanceLines(pa, pb, da, db, pos);
     }
     if (c.dir === "vertical") {
       const da = { x: pos.x, y: pa.y };
       const db = { x: pos.x, y: pb.y };
-      return [{ a: pa, b: da }, { a: pb, b: db }, { a: da, b: db }];
+      return distanceLines(pa, pb, da, db, pos);
     }
     const dir = normalize2D({ x: pb.x - pa.x, y: pb.y - pa.y }) ?? { x: 1, y: 0 };
     const perp = { x: -dir.y, y: dir.x };
     const off = (pos.x - pa.x) * perp.x + (pos.y - pa.y) * perp.y;
     const da = { x: pa.x + perp.x * off, y: pa.y + perp.y * off };
     const db = { x: pb.x + perp.x * off, y: pb.y + perp.y * off };
-    return [{ a: pa, b: da }, { a: pb, b: db }, { a: da, b: db }];
+    return distanceLines(pa, pb, da, db, pos);
   }
 
   if (c.kind === "angle") {
@@ -3031,8 +3100,7 @@ export function computeConstraintDimGeometry(sk: SketchView, c: Constraint,
       return [{a,b:start},...arc.slice(1).map((b,i)=>({a:arc[i]!,b}))];
     }
     if (!e1 || !e2 || e1.pts.length < 2 || e2.pts.length < 2) return null;
-    const pos = c.pos && (c.pos.x !== 0 || c.pos.y !== 0) ? c.pos : e1.pts[0]!;
-    return [{ a: e1.pts[0]!, b: pos }, { a: e2.pts[0]!, b: pos }];
+    return angleWitness(e1, e2, placedLabel(c));
   }
   return null;
 }
@@ -3095,7 +3163,8 @@ export function dimensionAnchor(sk: SketchView, c: Constraint,
   if (c.kind === "angle") {
     const a = e(c.refs?.[0] ?? "");
     if (!a) return null;
-    return a.pts[0] ?? null;
+    const b = e(c.refs?.[1] ?? "");
+    return (b && angleSector(a, b)?.anchor) ?? a.pts[0] ?? null;
   }
   return null;
 }

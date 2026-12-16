@@ -835,7 +835,19 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"action":"update_dimension","sketchId":"sk12","params":{"sourceDimension":"D1","value":7.5}}
 ```
 
-- 草图已关闭时，指定 `sketchId` 会求解、重建、检查并提交一个可撤销的操作，返回 `deltaVolume`。正在编辑该草图时保留编辑会话，需另调用 `finish`。正在编辑其他草图时拒绝。独立导入草图不改变原实体。长度用 mm，角度用度。不能直接改参考尺寸。
+**文字位置和驱动数值可以分别编辑。** 对每个 `update_dimension` 只给出 `value`、`labelPos` 或 `restoreLabel:true` 中的一项。位置用草图局部坐标，单位始终为 mm，角度标注也一样。可直接传入 `[0,0]`。位置操作可以使用同样的 `docId`、`ifRevision` 保护，也能放进 `build_part`。下面是两次独立调用的参数。
+
+```json
+{"action":"update_dimension","sketchId":"sk12","params":{"sourceDimension":"D1","labelPos":[-12,15]}}
+```
+
+```json
+{"action":"update_dimension","sketchId":"sk12","params":{"sourceDimension":"D1","restoreLabel":true}}
+```
+
+`inspect what=sketches kind=dimensions` 在有定位数据时返回 `pos`，记录当前文字锚点。导入时通过验证的锚点另有 `sourcePos` 和草图级 `sourcePositionCount`。若无 `sourcePos`，恢复请求会报错，仍可设置新位置。视口可为避让文字临时偏移显示。单独移动标注不会触发几何求解、重建或更改当前编辑状态。重复设置相同位置保留原修订号。
+
+- 修改数值时，草图已关闭且指定 `sketchId` 会求解、重建、检查并提交一个可撤销的操作，返回 `deltaVolume`。正在编辑该草图时保留编辑会话，需另调用 `finish`。正在编辑其他草图时拒绝。独立导入草图不改变原实体。长度用 mm，角度用度。不能直接改参考尺寸。
 - `inspect` 的 `what:"sketches"` 在存在外部参考时报告 `referenceCount`、`linkedCount` 和 `fixedCount`。分别为原有数、当前关联数和固定数。删除后有 `removedCount`。解除关联后可留下自由图元。加 `kind:"entities"` 与 `sketchId` 查询 `sourceReference:true` 的图元及当前的 `edgeTopoId`、`edgeEndpoint`。来源不确定时会保留固定参考。
 - `add_dimension` 与 `add_relation` 在交互命令和批处理中均支持图元 ID、`$1` 起的图元序号和 `$last`。调用前先编辑目标草图。
 - 批量改闭合草图时，用 `build_part` 先试算。核对 `ok`、`check` 和 `summary.deltaVolume`。确认后使用相同 `ops` 和 `requireExact`，把 `commitGuard` 中的字段放到顶层并去掉 `dryRun`。保持默认的原子提交方式，任一步失败则不提交。

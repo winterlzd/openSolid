@@ -43,7 +43,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 			"Primitives: default top. Box width=u height=v depth=normal, cylinder/cone/prism/tube accept depth or height. " +
 			"inspect what=views (front/top/side), section_view view=front offset=mm, pick view=top params={probes:[[0,0]],layers:2} or ray origin+direction (XYZ), snapshot view=multi, check|mass|faces|edges|select|compare. " +
 			"Atomic build_part dryRun:true inspect:{what:views|surfaces|exact|compare} (ops: primitive|feature|sketch|configure|ref_geom|pmi|manage_feature; refs: $op1=first op result, $last, $1..$n, $pt1/$cs1/$ra1/$rp1). " +
-			"inspect what=schema kind=<feature> for params. SLDPRT workspace open params.sketchMode=auto|skip|require|rebuild. sketch update_dimension by sketchId + params.{sourceDimension,value}. " +
+			"inspect what=schema kind=<feature>. SLDPRT open params.sketchMode=auto|skip|require|rebuild. sketch update_dimension sketchId params.{sourceDimension,value|labelPos|restoreLabel}. " +
 			"Inline profiles: rect, circle, polygon, slot, ellipse, spline {points,closed}, chain {segments:[line,arc,spline,polyline],holes}. " +
 			"Features: extrude/revolve/sweep/pipe/loft (loftContinuity=natural)/boundary/hole/fillet/chamfer/shell/draft/rib/pattern/mirror/body ops, " +
 			"sheet metal (kind=sheet, inspect what=flat, export flat-dxf|bend-csv), " +
@@ -693,7 +693,7 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 		"activeDocId":           t.id,
 		"localSolidWorks":       exchange.CanReadSolidWorksLocally(),
 		"solidWorksSketchModes": []string{"auto", "skip", "require", "rebuild"},
-		"solidWorksDimension":   map[string]string{"tool": "sketch", "action": "update_dimension", "by": "sketchId + params.{sourceDimension,value}"},
+		"solidWorksDimension":   map[string]string{"tool": "sketch", "action": "update_dimension", "by": "sketchId + params.sourceDimension or dimensionId", "set": "params.value | labelPos:[x,y] mm | restoreLabel:true", "read": "inspect sketches kind=dimensions: pos, sourcePos"},
 		"solidWorksHelp":        map[string]string{"what": "schema", "kind": "sldprt"},
 		"docType":               string(t.kind),
 		"title":                 t.displayTitle(),

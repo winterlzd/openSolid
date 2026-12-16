@@ -3926,6 +3926,9 @@ function renderProps() {
       editDimension(id, value) {
         void Solid.updateDimension(id, value).then(apply).catch((err) => showToast(err, true));
       },
+      restoreDimensionLabels(id) {
+        void Solid.restoreDimensionLabels(id).then(apply).catch((err) => showToast(err, true));
+      },
       openInlineDimension(id, _value) {
         const lp = vp.getLastPointer();
         void editDimensionInline(id, lp.clientX || window.innerWidth * 0.45, lp.clientY || window.innerHeight * 0.45);

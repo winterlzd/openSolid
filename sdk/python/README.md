@@ -152,6 +152,16 @@ print(edited["deltaVolume"])
 
 On a finished sketch this applies a single undoable rebuild. An active sketch stays open until `finish`. For a guarded preview use the [batch recipe](../../desktop/MCP.md#按原始标注修改尺寸). For recovered references, check `linkedCount` and `fixedCount` on each sketch. Fixed construction geometry remains at the imported position.
 
+Use `label_pos` to place the text in local sketch millimetres. The current anchor is `pos`. A checked source anchor also has `sourcePos`. Each call accepts one of `value`, `label_pos` and `restore_label=True`. A direct placement leaves the driving value and geometry untouched.
+
+```python
+if "sourcePos" in row:
+    moved = client.sketch("update_dimension", sketch_id=sk["id"], dimension_id=row["id"],
+                          label_pos=(-12, 15), doc_id=page["docId"], if_revision=edited["revision"])
+    restored = client.sketch("update_dimension", sketch_id=sk["id"], dimension_id=row["id"],
+                             restore_label=True, doc_id=page["docId"], if_revision=moved["revision"])
+```
+
 ### Check an edit without changing either part
 
 Use this in place of the direct edit above. Keep the imported source open and the editable candidate active. Trials work on a private copy. Both models need one solid and no separate sheets for a comparison.

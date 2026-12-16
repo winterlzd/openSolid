@@ -1265,13 +1265,18 @@ class OpenSolidClient:
         source_dimension: str | None = None,
         dimension_id: str | None = None,
         value: float | None = None,
+        label_pos: Sequence[float] | None = None,
+        restore_label: bool | None = None,
         params: Mapping[str, Any] | None = None,
         if_revision: int | None | object = _UNSET,
         **extra: Any,
     ) -> dict[str, Any]:
         """Call ``sketch`` tool (2D/3D parametric sketch creation, entities, constraints, repair)."""
         opts = dict(params or {})
-        opts.update(_drop_none({"sourceDimension": source_dimension, "dimensionId": dimension_id, "value": value}))
+        opts.update(_drop_none({
+            "sourceDimension": source_dimension, "dimensionId": dimension_id, "value": value,
+            "labelPos": list(label_pos) if label_pos is not None else None, "restoreLabel": restore_label,
+        }))
         args = _drop_none(
             {
                 "action": action,

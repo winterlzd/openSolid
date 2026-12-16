@@ -120,6 +120,8 @@ var mcpSketchAliases = map[string]string{
 	"entity_id":        "entityId",
 	"dimension_id":     "dimensionId",
 	"source_dimension": "sourceDimension",
+	"label_pos":        "labelPos",
+	"restore_label":    "restoreLabel",
 	"constraint_id":    "constraintId",
 	"axis_id":          "axisId",
 	"entities_3d":      "entities3d",
@@ -356,14 +358,18 @@ func decodeSketchArgs(raw json.RawMessage) (mcpSketchArgs, mcp.DecodeReport, err
 	}
 	if strings.EqualFold(strings.TrimSpace(args.Action), "update_dimension") {
 		var v struct {
-			Value *float64 `json:"value"`
+			Value json.RawMessage `json:"value"`
 		}
-		if json.Unmarshal(flat, &v) != nil || v.Value == nil || (args.DimensionID == "") == (args.SourceDimension == "") || args.SourceDimension != "" && (len(args.SourceDimension) > 192 || args.SketchID == "") {
-			msg := appendDecodeWarningsToError("update_dimension requires value and either dimensionId or sketchId + sourceDimension", rep.Warnings)
+		if json.Unmarshal(flat, &v) != nil || (v.Value != nil) == args.editsLabel() || bytes.Equal(v.Value, []byte("null")) || args.RestoreLabel && args.LabelPos != nil ||
+			(args.DimensionID == "") == (args.SourceDimension == "") || args.SourceDimension != "" && (len(args.SourceDimension) > 192 || args.SketchID == "") {
+			msg := appendDecodeWarningsToError("update_dimension requires exactly one of value, labelPos [x,y] or restoreLabel:true and either dimensionId or sketchId + sourceDimension", rep.Warnings)
 			return args, rep, mcp.InvalidParamsError("%s\nExample: %s", msg, sketchActionExample("update_dimension"))
 		}
-	} else if args.SourceDimension != "" {
-		return args, rep, mcp.InvalidParamsError("sourceDimension requires action=update_dimension")
+		if p := args.LabelPos; p != nil && (len(p) != 2 || p[0] == nil || p[1] == nil || !cad.ValidLabelPosition(cad.V2(*p[0], *p[1]))) {
+			return args, rep, mcp.InvalidParamsError("labelPos must be two finite sketch coordinates [x,y] in mm within 10^7 mm of the origin")
+		}
+	} else if args.SourceDimension != "" || args.editsLabel() {
+		return args, rep, mcp.InvalidParamsError("sourceDimension, labelPos and restoreLabel require action=update_dimension")
 	}
 	if len(args.Contacts) > 0 && !strings.EqualFold(strings.TrimSpace(args.Action), "move") {
 		return args, rep, mcp.InvalidParamsError("contacts require action=move")
@@ -408,7 +414,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "workspace", Kind: "sldprt", Summary: "Open SOLIDWORKS parts offline with optional sketch and feature recovery.",
 		Required: []string{"action=open", "path"},
 		Optional: map[string]any{"params.sketchMode": "auto (default), skip, require, rebuild"},
-		Notes:    "Use inspect what=sketches kind=dimensions, then sketch action=update_dimension sketchId=... params={sourceDimension:D1,value:8}. Check referenceCount and linkedCount on each sketch. auto keeps the saved solid and detached sketches, skip omits sketches, require needs every indexed sketch. rebuild creates editable native features only for a supported single solid after both OCCT differences are empty. Inferred parameters. On failure retry auto. imported.parasolid or reconstruction gives source facts. Follow inspectSketches, inspectFeatures, nextInspect.",
+		Notes:    "Use inspect what=sketches kind=dimensions, then sketch action=update_dimension sketchId=... params={sourceDimension:D1,value:8}. Or replace value by labelPos:[x,y] (local mm) or restoreLabel:true when sourcePos exists. Check referenceCount and linkedCount on each sketch. auto keeps the saved solid and detached sketches, skip omits sketches, require needs every indexed sketch. rebuild creates editable native features only for a supported single solid after both OCCT differences are empty. Inferred parameters. On failure retry auto. imported.parasolid or reconstruction gives source facts. Follow inspectSketches, inspectFeatures, nextInspect.",
 		Example:  `{"action":"open","path":"/path/to/part.SLDPRT","params":{"sketchMode":"auto"}}`,
 	},
 	"diagnose": {

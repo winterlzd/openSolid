@@ -7627,3 +7627,133 @@ func TestMCPSectionBridgeBoundaryProbe(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPDimensionLabelTransaction(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	step := func(p obj) obj { return obj{"type": "sketch", "params": p} }
+	c.mustTool("build_part", obj{"ops": []obj{
+		step(obj{"action": "begin", "plane": "front"}),
+		step(obj{"action": "add_entities", "entities": []obj{{"kind": "circle", "radius": 5}}}),
+		step(obj{"action": "add_dimension", "dimension": obj{"kind": "diameter", "refs": []string{"$1"}, "value": 10}}),
+		step(obj{"action": "finish"}),
+		{"type": "feature", "params": obj{"kind": "extrude", "sketchId": "$last", "depth": 8}},
+	}})
+	s.mu.Lock()
+	tab := s.ws.activeTab()
+	sk := tab.partDoc.Sketches[0]
+	k := sk.Constraints[0]
+	skid, dimid := sk.ID, k.ID
+	orig := cad.V2(9, -6)
+	sk.SolidWorks = &cad.SolidWorksSketch{ID: 23, Dimensions: []string{"D2=Ø10"}, LabelPositions: map[string]cad.Vec2{"D2": orig}}
+	k.SourceDimension, k.Pos, k.LabelPlaced = "D2", orig, true
+	s.mu.Unlock()
+	read := func(x, y float64) {
+		t.Helper()
+		o := c.mustTool("inspect", obj{"what": "sketches", "kind": "dimensions", "sketchId": skid})["sketches"].([]any)[0].(obj)
+		d := o["dimensions"].([]any)[0].(obj)
+		if o["sourcePositionCount"] != 1. || !reflect.DeepEqual(d["pos"], []any{x, y}) || !reflect.DeepEqual(d["sourcePos"], []any{orig.X, orig.Y}) || d["value"] != 10. {
+			t.Fatal(o)
+		}
+	}
+	input := func(p obj) obj {
+		p["sourceDimension"] = "D2"
+		return obj{"action": "update_dimension", "sketchId": skid, "params": p}
+	}
+	move := input(obj{"labelPos": []int{0, 0}})
+	restore := input(obj{"restoreLabel": true})
+	read(9, -6)
+	start := s.State()
+	for _, bad := range []obj{
+		{"labelPos": []int{}}, {"labelPos": []int{1}}, {"labelPos": []int{1, 2, 3}}, {"labelPos": []any{1, nil}},
+		{"labelPos": []int{0, 10000001}}, {"labelPos": []int{0, 1}, "value": 4}, {"restoreLabel": true, "value": 0}, {"restoreLabel": false},
+		{"labelPos": []int{1, 2}, "restoreLabel": true},
+	} {
+		if r := c.rpc("tools/call", obj{"name": "sketch", "arguments": input(bad)}); r.Error == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+	if _, bad, _ := c.callTool("build_part", obj{"ops": []obj{step(move), step(obj{"action": "update_dimension", "sketchId": skid, "dimensionId": "bad", "restoreLabel": true})}}); !bad {
+		t.Fatal("accepted invalid batch")
+	}
+	read(9, -6)
+	trial := c.mustTool("build_part", obj{"dryRun": true, "requireExact": exchange.Available(), "ops": []obj{step(move)}})
+	if trial["ok"] != true || trial["committed"] != false || s.State().Revision != start.Revision {
+		t.Fatal(trial)
+	}
+	read(9, -6)
+	for name, v := range trial["commitGuard"].(obj) {
+		move[name] = v
+	}
+	c.mustTool("sketch", move)
+	if _, bad, why := c.callTool("sketch", move); !bad || !strings.Contains(why, "revision_conflict") {
+		t.Fatal(why)
+	}
+	read(0, 0)
+	after := s.State()
+	if after.BodyRev != start.BodyRev || after.Sketch != nil || after.Volume != start.Volume {
+		t.Fatal("display-only edit rebuilt geometry")
+	}
+	c.mustTool("sketch", input(obj{"labelPos": []int{0, 0}}))
+	if s.State().Revision != after.Revision {
+		t.Fatal("no-op changed revision")
+	}
+	s.Undo()
+	read(9, -6)
+	s.Redo()
+	read(0, 0)
+	path := filepath.Join(t.TempDir(), "anchor.osd")
+	if err := s.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := cad.UnmarshalDocument(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dim := doc.Sketch(skid).Constraints[0]
+	if dim.Pos != (cad.Vec2{}) || !dim.LabelPlaced || doc.Sketch(skid).SolidWorks.LabelPositions["D2"] != orig {
+		t.Fatal("anchor lost on reload")
+	}
+	doc.Sketch(skid).SolidWorks.LabelPositions = map[string]cad.Vec2{"D99": orig}
+	if b, _ := doc.Marshal(); b == nil {
+		t.Fatal("missing fixture")
+	} else if _, err = cad.UnmarshalDocument(b); err == nil {
+		t.Fatal("orphan anchor accepted")
+	}
+	c.mustTool("build_part", obj{"ops": []obj{step(restore)}})
+	read(9, -6)
+	c.mustTool("sketch", obj{"action": "edit", "sketchId": skid})
+	before := s.State()
+	for _, q := range []cad.Vec2{cad.V2(0, math.NaN()), cad.V2(math.Inf(1), 0), cad.V2(1e8, 0)} {
+		if _, e := s.UpdateDimensionPos(dimid, q); e == nil {
+			t.Fatal("accepted invalid label")
+		}
+	}
+	if _, err = s.UpdateDimensionPos("missing", cad.Vec2{}); err == nil || s.State().Revision != before.Revision {
+		t.Fatal("bad label mutated sketch")
+	}
+	if _, err = s.UpdateDimensionPos(dimid, cad.V2(14, 3)); err != nil {
+		t.Fatal(err)
+	}
+	read(14, 3)
+	if _, err = s.RestoreDimensionLabels(""); err != nil {
+		t.Fatal(err)
+	}
+	read(9, -6)
+	s.Undo()
+	read(14, 3)
+	c.mustTool("sketch", obj{"action": "update_dimension", "params": obj{"dimensionId": dimid, "restoreLabel": true}})
+	read(9, -6)
+	if s.State().Sketch == nil {
+		t.Fatal("lost active edit")
+	}
+	c.mustTool("sketch", input(obj{"labelPos": []int{1, -8}}))
+	read(1, -8)
+	s.CancelSketch()
+	read(9, -6)
+}
