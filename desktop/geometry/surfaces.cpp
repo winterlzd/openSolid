@@ -51,6 +51,23 @@ void check(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(message);
 }
 
+// OCCT 7.9.3 normally calls BRepLib::SameParameter(edge) with a
+// default tolerance of 1e-5 mm. This can reject geometrically identical
+// analytic and rational arcs: the recomputed pcurve exceeds our 1e-6 mm
+// maximum. Refine the pcurve, keeping both sewing thresholds unchanged.
+// A failure is handled by the enclosing SameParameterEdge operation.
+class SurfaceSewing final : public BRepBuilderAPI_Sewing {
+public:
+    SurfaceSewing() : BRepBuilderAPI_Sewing(1e-6) {
+        SetMaxTolerance(1e-6);
+        SetNonManifoldMode(Standard_False);
+    }
+protected:
+    void SameParameter(const TopoDS_Edge& edge) const override {
+        BRepLib::SameParameter(edge, 1e-8);
+    }
+};
+
 gp_Pnt point(const double *p) { return {p[0], p[1], p[2]}; }
 
 TopoDS_Edge curve(const double *p) {
@@ -214,9 +231,7 @@ TopoDS_Face splinePatch(const std::vector<double> &p, size_t &i, size_t end) {
 
 TopoDS_Shape splineSheet(const std::vector<double> &p, size_t end, size_t patches, size_t loops) {
     check(patches>=1 && patches<=256 && (loops==1 || loops==2), "精确曲面片数或边界数无效");
-    BRepBuilderAPI_Sewing sew(1e-6);
-    sew.SetMaxTolerance(1e-6);
-    sew.SetNonManifoldMode(Standard_False);
+    SurfaceSewing sew;
     size_t i=4;
     double area=0;
     for (size_t k=0; k<patches; ++k) {
@@ -245,9 +260,7 @@ TopoDS_Shape splineSheet(const std::vector<double> &p, size_t end, size_t patche
 TopoDS_Shell knit(const std::vector<double> &p, size_t end, size_t inputs, size_t boundaryLoops) {
     check(inputs >= 2 && inputs <= 16, "精确缝合片体数无效");
     const bool closed = boundaryLoops == 0;
-    BRepBuilderAPI_Sewing sewer(1e-6);
-    sewer.SetNonManifoldMode(Standard_False);
-    sewer.SetMaxTolerance(1e-6);
+    SurfaceSewing sewer;
     size_t index = 4, faces = 0, leaves = 0;
     double area = 0;
     for (size_t i = 0; i < inputs; ++i) {
@@ -331,9 +344,7 @@ TopoDS_Shape cappedSpline(const std::vector<double> &p) {
     const auto patches = static_cast<size_t>(p[1]);
     const auto side = splineSheet(p, p.size(), patches, 2);
     ShapeAnalysis_FreeBounds bounds(side, Standard_True, Standard_True, Standard_True);
-    BRepBuilderAPI_Sewing sew(1e-6);
-    sew.SetNonManifoldMode(Standard_False);
-    sew.SetMaxTolerance(1e-6);
+    SurfaceSewing sew;
     sew.Add(side);
     double area = sheetArea(side);
     // FreeBounds may reuse edges of the side shell. All wires are fully

@@ -124,3 +124,48 @@ func TestExactKnitSolidNativeOpenGroup(t *testing.T) {
 		}
 	})
 }
+
+// A circular edge on the cylinder and a rational quadratic on the
+// transition have identical geometry and different parameter speeds.
+// The pcurve has to be recomputed within the 1e-6 mm sewing budget.
+func TestExactKnitCircularParameterization(t *testing.T) {
+	requireOCCT(t)
+	cylinder := func(radius, z float64) []float64 {
+		q := []float64{1, 2, 2, 0}
+		for _, h := range []float64{z, z + 8} {
+			for _, r := range []float64{radius, -radius} {
+				q = append(q, 1, r, 0, h, 0, r, h, -r, 0, h)
+			}
+		}
+		return q
+	}
+	transition := []float64{6, 4, 2, 0}
+	span := math.Hypot(16, 4)
+	for _, axis := range [][2]float64{{1, 0}, {0, 1}, {-1, 0}, {0, -1}} {
+		transition = append(transition, 2, 5, 3, 6, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1)
+		for j := range 6 {
+			r, z := 8., 8.+float64(j)*span/5
+			if j > 2 {
+				r, z = 12., 24.-float64(5-j)*span/5
+			}
+			x, y := axis[0]*r, axis[1]*r
+			transition = append(transition, x, y, z, 1, x-y, x+y, z, math.Sqrt(.5), -y, x, z, 1)
+		}
+	}
+	for _, tc := range []struct {
+		offset float64
+		valid  bool
+	}{{24, true}, {24.00001, false}} {
+		p := knitParameters(4, 2, cylinder(8, 0), transition, cylinder(12, tc.offset))
+		r, err := evaluateKnit(11, p)
+		if !tc.valid {
+			if err == nil {
+				t.Fatal("bridged a real gap above the sewing tolerance")
+			}
+			continue
+		}
+		if err != nil || r.Model.Shells != 1 || r.Model.SurfaceFaces != 8 || r.Model.Cylinders != 4 || r.Model.Solids != 0 {
+			t.Fatalf("circular transition: %+v, %v", r.Model, err)
+		}
+	}
+}
