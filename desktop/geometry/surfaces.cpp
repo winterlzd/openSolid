@@ -29,6 +29,11 @@
 #include <BRep_Builder.hxx>
 #include <GC_MakeArcOfCircle.hxx>
 #include <Geom_TrimmedCurve.hxx>
+#include <Geom_BSplineSurface.hxx>
+#include <TColStd_Array1OfInteger.hxx>
+#include <TColStd_Array1OfReal.hxx>
+#include <TColStd_Array2OfReal.hxx>
+#include <TColgp_Array2OfPnt.hxx>
 #include <ShapeAnalysis_FreeBounds.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -128,6 +133,115 @@ size_t count(const TopoDS_Shape &shape, TopAbs_ShapeEnum kind) {
     return n;
 }
 
+// OSG1 surface operation 6. Each tensor-product patch carries two clamped
+// knot vectors (expanded, normalized to [0,1]) followed by Euclidean poles
+// and positive weights, ordered by V rows with U varying fastest.
+// Bézier spans use the same representation with no interior knots.
+struct KnotVector {
+    std::vector<double> values;
+    std::vector<int> multiplicities;
+
+    KnotVector(const std::vector<double> &p, size_t &i, size_t end, int poles, int degree) {
+        const size_t length = static_cast<size_t>(poles + degree + 1);
+        check(length <= end-i, "缺少曲面节点向量");
+        for (size_t k=0; k<length; ++k) {
+            const auto v = p[i++];
+            check(v >= 0 && v <= 1, "曲面节点超出规范参数范围");
+            if (values.empty() || v != values.back()) {
+                check(values.empty() || v-values.back() >= 1e-10, "曲面节点逆序或间距过小");
+                values.push_back(v);
+                multiplicities.push_back(1);
+            } else {
+                ++multiplicities.back();
+            }
+        }
+        check(values.front()==0 && values.back()==1 &&
+              multiplicities.front()==degree+1 && multiplicities.back()==degree+1,
+              "精确曲面需要两端夹持的节点向量");
+        for (size_t k=1; k+1<values.size(); ++k)
+            check(multiplicities[k] <= degree, "曲面内部节点重复度过高");
+    }
+
+    void fill(TColStd_Array1OfReal &knots, TColStd_Array1OfInteger &mult) const {
+        for (int i=1; i<=knots.Length(); ++i) {
+            knots(i)=values[i-1];
+            mult(i)=multiplicities[i-1];
+        }
+    }
+};
+
+TopoDS_Face splinePatch(const std::vector<double> &p, size_t &i, size_t end) {
+    auto next = [&](int lo, int hi) {
+        check(i<end && p[i]==std::trunc(p[i]) && p[i]>=lo && p[i]<=hi, "曲面次数或控制点数无效");
+        return static_cast<int>(p[i++]);
+    };
+    const int du=next(1,8), dv=next(1,8), nu=next(du+1,64), nv=next(dv+1,64);
+    check(nu*nv<=1024, "曲面控制点过多");
+    KnotVector u(p,i,end,nu,du), v(p,i,end,nv,dv);
+    check(static_cast<size_t>(4*nu*nv)<=end-i, "曲面控制网不完整");
+    TColgp_Array2OfPnt poles(1,nu,1,nv);
+    TColStd_Array2OfReal weights(1,nu,1,nv);
+    for (int y=1; y<=nv; ++y) {
+        for (int x=1; x<=nu; ++x) {
+            poles(x,y)=point(p.data()+i);
+            weights(x,y)=p[i+3];
+            check(weights(x,y)>=1e-6 && weights(x,y)<=1e6, "曲面权重超出范围");
+            i+=4;
+        }
+    }
+    const int ku=static_cast<int>(u.values.size()), kv=static_cast<int>(v.values.size());
+    TColStd_Array1OfReal uk(1,ku), vk(1,kv);
+    TColStd_Array1OfInteger um(1,ku), vm(1,kv);
+    u.fill(uk,um);
+    v.fill(vk,vm);
+    Handle(Geom_BSplineSurface) s = new Geom_BSplineSurface(poles,weights,uk,vk,um,vm,du,dv);
+    // Check interior samples of every non-empty span independently. At
+    // repeated knots the one-sided derivatives need not agree.
+    for (int y=1; y<kv; ++y) {
+        for (int x=1; x<ku; ++x) {
+            gp_Pnt a;
+            gp_Vec b,c;
+            s->D1((uk(x)+uk(x+1))*0.5,(vk(y)+vk(y+1))*0.5,a,b,c);
+            check(b.Crossed(c).Magnitude()>1e-12, "曲面存在退化节点区间");
+        }
+    }
+    BRepBuilderAPI_MakeFace make(s,1e-8);
+    check(make.IsDone(), "无法创建有理 B 样条曲面");
+    const auto face=make.Face();
+    checkOpen(face);
+    return face;
+}
+
+TopoDS_Shape splineSheet(const std::vector<double> &p, size_t end, size_t patches, size_t loops) {
+    check(patches>=1 && patches<=256 && (loops==1 || loops==2), "精确曲面片数或边界数无效");
+    BRepBuilderAPI_Sewing sew(1e-6);
+    sew.SetMaxTolerance(1e-6);
+    sew.SetNonManifoldMode(Standard_False);
+    size_t i=4;
+    double area=0;
+    for (size_t k=0; k<patches; ++k) {
+        const auto face=splinePatch(p,i,end);
+        area+=sheetArea(face);
+        sew.Add(face);
+    }
+    check(i==end, "曲面控制网参数有多余数据");
+    sew.Perform();
+    const auto result=sew.SewedShape();
+    checkOpen(result);
+    check((result.ShapeType()==TopAbs_SHELL || result.ShapeType()==TopAbs_FACE) &&
+          sew.NbMultipleEdges()==0 && sew.NbDegeneratedShapes()==0 &&
+          count(result,TopAbs_FACE)==patches && area>1e-10 &&
+          std::abs(sheetArea(result)-area)<=std::max(1e-7,area*1e-6),
+          "精确曲面未连通、退化或缝合改变了源片体");
+    ShapeAnalysis_FreeBounds boundary(result,Standard_True,Standard_True,Standard_True);
+    check(!TopExp_Explorer(boundary.GetOpenWires(),TopAbs_WIRE).More() &&
+          count(boundary.GetClosedWires(),TopAbs_WIRE)==loops,
+          "精确曲面自由边界与截面不符");
+    BRepAlgoAPI_Check selfCheck(result,Standard_False,Standard_True);
+    check(!selfCheck.HasErrors() && selfCheck.IsValid(), "精确曲面自相交");
+    return result;
+}
+
 TopoDS_Shell knit(const std::vector<double> &p, size_t end, size_t inputs, size_t boundaryLoops) {
     check(inputs >= 2 && inputs <= 16, "精确缝合片体数无效");
     const bool closed = boundaryLoops == 0;
@@ -146,7 +260,7 @@ TopoDS_Shell knit(const std::vector<double> &p, size_t end, size_t inputs, size_
         // Reconstruct and validate each open shell independently before
         // the final sewing; do not flatten or reuse its tessellation.
         const bool group = closed && p[index] == 4;
-        check((group || p[index] == 1 || p[index] == 2 || p[index] == 3) && p[index+3] == 0,
+        check((group || p[index] == 1 || p[index] == 2 || p[index] == 3 || p[index] == 6) && p[index+3] == 0,
               "精确缝合源需要未裁剪的解析片体或一级开放缝合组");
         if (group) {
             const double n = p[index+1];
@@ -237,7 +351,9 @@ TopoDS_Shape openSurface(const TopoDS_Shape &imported, const std::vector<double>
     check(cuts<=64 && 4+6*cuts<=p.size(), "曲面裁剪参数长度无效");
     const size_t end = p.size()-6*cuts;
     TopoDS_Shape result;
-    if (p[0]==4) {
+    if (p[0]==6) {
+        result=splineSheet(p,end,rows,cols);
+    } else if (p[0]==4) {
         check(cols>0, "精确开放缝合必须保留开放边界");
         result=knit(p,end,rows,cols);
     } else if (p[0]==3) {
