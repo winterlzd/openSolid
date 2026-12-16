@@ -302,6 +302,10 @@ func (a *mcpAdapter) setActiveTitle(title string) {
 	a.svc.unlockAndNotify(true)
 }
 
+func (args mcpInspectArgs) hasComparisonReference() bool {
+	return args.ReferenceDocID != "" || args.ReferenceRevision != nil
+}
+
 func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
 	args, err := mcp.DecodeArgs[mcpInspectArgs](flattenMCPParams(raw))
 	if err != nil {
@@ -313,7 +317,7 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 	if (args.UV != nil || args.Patch != nil || args.Pole != nil || args.ThroughPoint != nil) && !strings.EqualFold(strings.TrimSpace(args.What), "surfaces") {
 		return mcp.ErrorResult("uv, patch, pole and throughPoint are for what=surfaces"), nil
 	}
-	if (args.ReferenceDocID != "" || args.ReferenceRevision != nil) && !strings.EqualFold(strings.TrimSpace(args.What), "compare") {
+	if args.hasComparisonReference() && !strings.EqualFold(strings.TrimSpace(args.What), "compare") {
 		return mcp.ErrorResult("referenceDocId and referenceRevision are for what=compare"), nil
 	}
 	if strings.EqualFold(strings.TrimSpace(args.What), "holes") {

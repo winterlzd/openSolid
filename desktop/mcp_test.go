@@ -7404,3 +7404,149 @@ func TestMCPNaturalLoftTiltedSections(t *testing.T) {
 		t.Fatal(x.Model, x.Readback)
 	}
 }
+
+func TestMCPPreviewExactAndCompare(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	box := obj{"type": "primitive", "params": obj{"kind": "box", "min": []int{-24, -12, 0}, "max": []int{24, 12, 8}}}
+	bore := func(x int) obj {
+		return obj{"type": "primitive", "params": obj{"kind": "cylinder", "op": "cut", "from": []int{x, 0, -1}, "to": []int{x, 0, 9}, "radius": 3}}
+	}
+	ref := c.mustTool("build_part", obj{"ops": []obj{box, bore(-10)}})["summary"].(obj)
+	rid, rr := ref["docId"].(string), int(num(ref, "revision"))
+	current := c.mustTool("build_part", obj{"newPart": true, "ops": []obj{box}})["summary"].(obj)
+	aid, rev := current["docId"].(string), int(num(current, "revision"))
+	trial := func(view obj) obj {
+		return obj{"docId": aid, "ifRevision": rev, "ops": []obj{bore(10)}, "dryRun": true, "inspect": view}
+	}
+	external := obj{"what": "compare", "params": obj{"referenceDocId": rid, "referenceRevision": rr}}
+	unchangedSketch(t, s, func() {
+		for _, bad := range []obj{
+			{"what": "compare", "referenceDocId": ""}, {"what": "compare", "density": 3},
+			{"what": "compare", "referenceDocId": rid, "params": obj{"referenceDocId": aid}},
+			{"what": "exact", "params": obj{"bodyIndex": 0}}, {"what": "exact", "frameId": "bad"},
+			{"what": "exact", "referenceDocId": rid}, {"what": "compare", "params": obj{"referenceDocId": nil}},
+		} {
+			if r := c.rpc("tools/call", obj{"name": "build_part", "arguments": trial(bad)}); r.Error == nil || r.Error.Code != -32602 {
+				t.Fatal("invalid inspection accepted", bad, r.Error)
+			}
+		}
+		for _, bad := range []obj{
+			{"what": "compare", "referenceRevision": rev + 1},
+			{"what": "compare", "referenceDocId": rid, "referenceRevision": rr + 1},
+			{"what": "compare", "referenceDocId": "absent"},
+		} {
+			if _, fail, _ := c.callTool("build_part", trial(bad)); !fail {
+				t.Fatal("invalid reference accepted", bad)
+			}
+		}
+		stale := obj{"ops": []obj{bore(10)}, "docId": aid, "ifRevision": rev, "referenceGuard": obj{"docId": rid, "ifRevision": rr + 1}}
+		if _, fail, _ := c.callTool("build_part", stale); !fail {
+			t.Fatal("committed despite stale reference")
+		}
+		partial := trial(external)
+		partial["ops"] = []obj{bore(10), {"type": "bad"}}
+		partial["rollbackOnError"] = false
+		fail := c.mustTool("build_part", partial)
+		if fail["ok"] != false || fail["inspectionSkipped"] != true || fail["commitGuard"] != nil || fail["inspection"] != nil {
+			t.Fatal(fail)
+		}
+	})
+	t.Run("OCCT", func(t *testing.T) {
+		requireOCCT(t)
+		var replay obj
+		unchangedSketch(t, s, func() {
+			call := func(args obj) obj {
+				t.Helper()
+				args["requireExact"] = true
+				res := c.mustTool("build_part", args)
+				raw, _ := json.Marshal(res["inspection"])
+				if len(raw) > 1600 || res["committed"] != false || res["createdIds"] != nil || res["commitGuard"] == nil {
+					t.Fatal(res)
+				}
+				for _, k := range []string{"vertices\":[", "indices", "normals", "triangles", "faceIds", "createdId", "preview"} {
+					if bytes.Contains(raw, []byte(k)) {
+						t.Fatalf("probe data leak %s", raw)
+					}
+				}
+				return res
+			}
+			const delta = math.Pi * 72
+			const remain = 48*24*8 - delta
+			ex := call(trial(obj{"what": "exact", "params": obj{"density": 2700}}))["inspection"].(obj)
+			if math.Abs(num(ex["model"].(obj), "volume")-remain) > 1e-6 || math.Abs(num(ex["massProperties"].(obj), "mass")-remain*2700e-9) > 1e-10 {
+				t.Fatal(ex)
+			}
+			base := call(trial(obj{"what": "compare"}))
+			rep := base["inspection"].(obj)
+			diff := rep["comparison"].(obj)
+			if diff["volumeConsistent"] != true || math.Abs(num(diff, "volumeResidualMM3")) > num(diff, "volumeToleranceMM3") {
+				t.Fatal(diff)
+			}
+			if base["commitGuard"].(obj)["referenceGuard"] != nil || rep["referenceDocId"] != aid || int(num(rep, "referenceRevision")) != rev || diff["match"] != false || math.Abs(num(diff["missing"].(obj), "volume")-delta) > 1e-6 || num(diff["extra"].(obj), "solids") != 0 {
+				t.Fatal(rep)
+			}
+			other := call(trial(external))
+			rep = other["inspection"].(obj)
+			diff = rep["comparison"].(obj)
+			if rep["referenceDocId"] != rid || int(num(rep, "referenceRevision")) != rr || diff["match"] != false || math.Abs(num(diff["candidate"].(obj), "volume")-num(diff["reference"].(obj), "volume")) > 1e-8 {
+				t.Fatal(rep)
+			}
+			for k, x := range map[string]float64{"missing": 10, "extra": -10} {
+				q := diff[k].(obj)
+				if math.Abs(num(q, "volume")-delta) > 1e-6 || math.Abs(num(q["center"].(obj), "x")-x) > 1e-8 {
+					t.Fatal(k, q)
+				}
+			}
+			newTrial := trial(external)
+			newTrial["newPart"], newTrial["ops"] = true, []obj{box, bore(-10)}
+			if value := call(newTrial)["inspection"].(obj)["comparison"].(obj)["match"]; value != true {
+				t.Fatal(value)
+			}
+			replay = other["commitGuard"].(obj)
+			g := replay["referenceGuard"].(obj)
+			if g["docId"] != rid || int(num(g, "ifRevision")) != rr {
+				t.Fatal(g)
+			}
+		})
+		replay["ops"] = []obj{bore(10)}
+		c.mustTool("workspace", obj{"action": "switch", "docId": rid})
+		c.mustTool("workspace", obj{"action": "undo"})
+		c.mustTool("workspace", obj{"action": "switch", "docId": aid})
+		unchangedSketch(t, s, func() {
+			if _, bad, _ := c.callTool("build_part", replay); !bad {
+				t.Fatal("stale comparison replayed")
+			}
+		})
+	})
+}
+
+func TestMCPPreviewReferenceChangedWhileWorkerRuns(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	box := obj{"kind": "box", "width": 10, "height": 12, "depth": 14}
+	ref := c.mustTool("create_primitive", box)
+	c.mustTool("workspace", obj{"action": "new", "docKind": "part"})
+	cur := c.mustTool("create_primitive", box)
+	a := &mcpAdapter{svc: s}
+	probe := &previewInspection{args: mcpInspectArgs{What: "compare", ReferenceDocID: str(ref, "docId")}}
+	_, guard, fail := a.previewWorkspace(mcpBuildPartArgs{NewPart: true}, probe)
+	if fail != nil {
+		t.Fatal(fail)
+	}
+	reply := obj{"commitGuard": guard}
+	if problem := probe.comparison.publish(guard, exchange.PartDifference{}, reply); problem != nil || reply["commitGuard"] != nil || reply["next"] == nil {
+		t.Fatal(problem, reply)
+	}
+	c.mustTool("workspace", obj{"action": "switch", "docId": ref["docId"]})
+	if f := probe.comparison.publish(guard, exchange.PartDifference{}, obj{}); f == nil || !f.IsError {
+		t.Fatal("published to a switched tab")
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	c.mustTool("workspace", obj{"action": "switch", "docId": cur["docId"]})
+	if f := probe.comparison.publish(guard, exchange.PartDifference{}, obj{}); f == nil || !f.IsError {
+		t.Fatal("published a stale comparison")
+	}
+}

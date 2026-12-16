@@ -40,9 +40,9 @@ func newMCPServer(svc *Solid) *mcp.Server {
 	srv.SetInstructions(
 		"openSolid CAD (mm, Y-up). " +
 			"Planes (u,v)/normal: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X, left=(+Z,+Y)/-X. " +
-			"Primitives default to top. Box width=u, height=v, depth=normal; cylinder/cone/prism/tube accept depth or height. " +
+			"Primitives: default top. Box width=u height=v depth=normal, cylinder/cone/prism/tube accept depth or height. " +
 			"inspect what=views (front/top/side), section_view view=front offset=mm, pick view=top params={probes:[[0,0]],layers:2} or ray origin+direction (XYZ), snapshot view=multi, check|mass|faces|edges|select|compare. " +
-			"Atomic build_part: try dryRun:true with inspect:{what:views|surfaces} (ops: primitive|feature|sketch|configure|ref_geom|pmi|manage_feature; refs: $op1=first op result, $last, $1..$n, $pt1/$cs1/$ra1/$rp1). " +
+			"Atomic build_part dryRun:true inspect:{what:views|surfaces|exact|compare} (ops: primitive|feature|sketch|configure|ref_geom|pmi|manage_feature; refs: $op1=first op result, $last, $1..$n, $pt1/$cs1/$ra1/$rp1). " +
 			"inspect what=schema kind=<feature> for params. SLDPRT workspace open params.sketchMode=auto|skip|require|rebuild. sketch update_dimension by sketchId + params.{sourceDimension,value}. " +
 			"Inline profiles: rect, circle, polygon, slot, ellipse, spline {points,closed}, chain {segments:[line,arc,spline,polyline],holes}. " +
 			"Features: extrude/revolve/sweep/pipe/loft (loftContinuity=natural)/boundary/hole/fillet/chamfer/shell/draft/rib/pattern/mirror/body ops, " +
@@ -223,7 +223,6 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_primitive",
-		Description: "Boss/cut",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -294,6 +293,7 @@ func (a *mcpAdapter) registerTools() {
 				"title":   strT,
 				"units":   map[string]any{"enum": []string{"mm", "cm", "m", "in"}},
 				"dryRun":  boolT, "inspect": objT,
+				"docId": strT, "ifRevision": intT, "referenceGuard": objT,
 				"rollbackOnError": boolT,
 				"requireExact":    boolT,
 				"strict":          boolT,
@@ -304,7 +304,6 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "manage_feature",
-		Description: "History",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -367,7 +366,6 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Description: "CAD/mesh/2D.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -383,7 +381,6 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "assembly",
-		Description: "Parts & mates.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",

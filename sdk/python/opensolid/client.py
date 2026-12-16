@@ -679,10 +679,11 @@ class OpenSolidClient:
         elif effective_track and is_mutating and not is_doc_switch and self._revision is not None:
             payload.setdefault("ifRevision", self._revision)
             sent_if_revision = int(payload["ifRevision"])
-            if self.send_doc_guard and name in ("assembly", "drawing"):
+            if self.send_doc_guard and name in ("assembly", "drawing", "build_part"):
                 if self._doc_id:
                     payload.setdefault("docId", self._doc_id)
-                payload.setdefault("revision", self._revision)
+                if name != "build_part":
+                    payload.setdefault("revision", self._revision)
 
         if "ifRevision" in payload and sent_if_revision is None:
             val = payload["ifRevision"]
@@ -1135,6 +1136,7 @@ class OpenSolidClient:
         new_part: bool | None = None,
         dry_run: bool | None = None,
         inspect: Mapping[str, Any] | None = None,
+        reference_guard: Mapping[str, Any] | None = None,
         doc_id: str | None = None,
         title: str | None = None,
         units: str | None = None,
@@ -1145,8 +1147,10 @@ class OpenSolidClient:
     ) -> BuildPartResult:
         """Build a part, or try the same operations with dry_run=True.
 
-        Inspect the preview's check and inspection before replaying ops
-        with **preview.commit_guard. Preview IDs are never live IDs.
+        With dry_run=True use inspect={"what": "exact"} for B-Rep metrics
+        or inspect={"what": "compare"} for changes from the current part.
+        A comparison can also name a second open referenceDocId. Review the
+        result and replay ops with **preview.commit_guard to guard both tabs.
         """
         args = _drop_none(
             {
@@ -1155,6 +1159,7 @@ class OpenSolidClient:
                 "newPart": new_part,
                 "dryRun": dry_run,
                 "inspect": dict(inspect) if inspect is not None else None,
+                "referenceGuard": dict(reference_guard) if reference_guard is not None else None,
                 "docId": doc_id,
                 "title": title,
                 "units": units,

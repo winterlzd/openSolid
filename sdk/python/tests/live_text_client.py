@@ -139,6 +139,19 @@ with OpenSolidClient(sys.argv[1]) as client:
         client.sketch("add_dimension", dimension={"kind": "diameter", "refs": ["$1"], "value": 5})
         client.sketch("finish")
         dims = client.inspect("sketches", kind="dimensions", sketch_id=source_sketch)["sketches"][0]
-        updated = client.sketch("update_dimension", sketch_id=source_sketch,
-                                dimension_id=dims["dimensions"][0]["id"], value=6)
-        assert abs(updated["deltaVolume"] + math.pi * (3**2 - 2.5**2) * 10) < .001, updated
+        edit = [{"type": "sketch", "params": {"action": "update_dimension", "sketchId": source_sketch,
+                                               "dimensionId": dims["dimensions"][0]["id"], "value": 6}}]
+        exact = client.build_part(edit, dry_run=True, require_exact=True, inspect={"what": "exact"})
+        assert abs(exact.exact_model["volume"] - (1000 - 90 * math.pi)) < 1e-6, exact
+        test = client.build_part(edit, dry_run=True, require_exact=True, inspect={"what": "compare", "params": {
+            "referenceDocId": source["docId"], "referenceRevision": source["revision"]}})
+        removed = math.pi * (3**2 - 2.5**2) * 10
+        assert test.comparison["extra"]["solids"] == 0 and abs(test.comparison["missing"]["volume"] - removed) < 1e-6
+        assert test.commit_guard["referenceGuard"] == {"docId": source["docId"], "ifRevision": source["revision"]}
+        assert client.doc_id == part["docId"] and client.revision == test.commit_guard["ifRevision"]
+        updated = client.build_part(edit, require_exact=True, **test.commit_guard)
+        assert abs(updated.summary.raw["deltaVolume"] + removed) < .001, updated
+        client.workspace("undo", doc_id=part["docId"], if_revision=updated.revision)
+        direct = client.sketch("update_dimension", sketch_id=source_sketch,
+                               dimension_id=dims["dimensions"][0]["id"], value=6)
+        assert abs(direct["deltaVolume"] + removed) < .001, direct

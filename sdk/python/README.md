@@ -152,6 +152,27 @@ print(edited["deltaVolume"])
 
 On a finished sketch this applies a single undoable rebuild. An active sketch stays open until `finish`. For a guarded preview use the [batch recipe](../../desktop/MCP.md#按原始标注修改尺寸). For recovered references, check `linkedCount` and `fixedCount` on each sketch. Fixed construction geometry remains at the imported position.
 
+### Check an edit without changing either part
+
+Use this in place of the direct edit above. Keep the imported source open and the editable candidate active. Trials work on a private copy. Both models need one solid and no separate sheets for a comparison.
+
+```python
+ops = [{"type": "sketch", "params": {
+    "action": "update_dimension", "sketchId": sk["id"],
+    "sourceDimension": row["sourceDimension"], "value": row["value"] + .5,
+}}]
+exact = client.build_part(ops, dry_run=True, require_exact=True, inspect={"what": "exact"})
+print(exact.exact_model)
+trial = client.build_part(ops, dry_run=True, require_exact=True, inspect={
+    "what": "compare", "params": {
+        "referenceDocId": source["docId"], "referenceRevision": source["revision"]
+    }
+})
+print(trial.comparison["missing"], trial.comparison["extra"])
+```
+
+Omit the reference to compare against the unchanged active part. Check `trial.comparison["volumeConsistent"]` and the signed `volumeResidualMM3`. An inconsistent comparison returns no commit guard. After reviewing the result, replay with `client.build_part(ops, require_exact=True, **trial.commit_guard)`. An external reference adds a nested `referenceGuard` to the active tab guard. If either revision has changed, run another trial. The preview result exposes no usable feature IDs.
+
 ### Compare two open parts
 
 The active tab holds the candidate. Read the reference ID and revision from the same workspace snapshot. Both parts need a single closed exact solid. Missing material is measured on the reference and extra material on the candidate. The comparison uses world coordinates.

@@ -21,6 +21,12 @@
 | [几何选择](https://github.com/tangency-labs/solidcraft/blob/v0.66.0/crates/engine/src/schema/model_select.rs) | 合并几何类型与邻面条件，可要求唯一结果并列出歧义 | 按 ID、射线或视图坐标拾取，需能筛选同半径不同位置的孔和边，歧义时保留选择权 |
 | 文件交换 | [命令表][commands]不能证明可恢复 SOLIDWORKS 的草图或特征历史 | 此项独立用 SLDPRT 实测。检查离线读取、应用内修改、断开源文件后重开、精确 STEP 回读以及失败时工作区不变 |
 
+### 修改后先比较再提交
+
+[精确试算](../desktop/MCP.md#提交前检查精确几何)可在隔离工作区读取修改后的 OCCT 质量与拓扑摘要，或与修改前的实体、另一个打开的参考件做双向差集。体积相同也可能形状不同。比较会核对整件体积变化与差集净量，记录两者残差，带着参考件版本再提交。
+
+对一个 SW 2026 重建件分别增、减 23 个驱动标注，每次只改一项，长度变化 0.1 mm、角度变化 0.1°。46 次试算均检测到形状变化。其中特定角度的正负两次修改都保持总体积，移除和新增体积各约 4.537856 mm³。46 次检查的最大残差约 0.000126 mm³，小于各自的体积核对容差。只验证这份样件与上述局部参数变化。
+
 ### v24 的非等距和倾斜截面放样
 
 [SolidCraft 的放样参数](https://github.com/tangency-labs/solidcraft/blob/v0.66.0/crates/engine/src/schema/surface.rs)覆盖导轨、端部饱满度和截面来源。[放样控制柄](https://github.com/tangency-labs/solidcraft/blob/v0.66.0/crates/engine/src/schema/loft_handles.rs)可查询截面对应点。openSolid 这条精确路径使用有序单链草图，自动配对角点与起始缝，端部采用自然条件。手动连接线、任意导轨和多环插值仍有差距。

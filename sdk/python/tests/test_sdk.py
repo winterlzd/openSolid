@@ -690,6 +690,9 @@ class TestOpenSolidMCPClient(unittest.TestCase):
             self.assertEqual(self.state.calls[-1]["arguments"]["entityId"], "$1")
             ops = [{"type": "primitive", "params": {"kind": "box", "size3": [4, 5, 6]}}]
             trial = client.build_part(ops, dry_run=True, inspect={"what": "views", **params})
+            self.assertEqual(self.state.calls[-1]["arguments"]["docId"], "doc-1")
+            self.assertIsNone(trial.comparison)
+            self.assertIsNone(trial.exact_model)
             self.assertTrue(trial.dry_run)
             self.assertIsNone(trial.doc_id)
             self.assertIsNone(trial.revision)
@@ -702,6 +705,20 @@ class TestOpenSolidMCPClient(unittest.TestCase):
             self.assertEqual(self.state.calls[-1]["arguments"], {"ops": ops, **trial.commit_guard})
             self.assertFalse(committed.dry_run)
             self.assertEqual(client.revision, 2)
+
+    def test_preview_exact_and_reference_guard(self) -> None:
+        ref = {"docId": "ref", "ifRevision": 3}
+        guard = {"docId": "doc-1", "ifRevision": 1, "referenceGuard": ref}
+        trial = BuildPartResult.from_dict({"dryRun": True, "ok": True, "executed": 1, "commitGuard": guard,
+                                          "inspection": {"comparison": {"match": False}}})
+        self.assertEqual(trial.comparison, {"match": False})
+        self.assertEqual(BuildPartResult.from_dict({"inspection": {"model": {"volume": 6}}}).exact_model, {"volume": 6})
+        with OpenSolidClient(self.mcp_url) as client:
+            ops = [{"type": "primitive", "params": {"kind": "box", "size3": [4, 5, 6]}}]
+            client.build_part(ops, **trial.commit_guard)
+            self.assertEqual(self.state.calls[-1]["arguments"], {"ops": ops, **guard})
+            client.build_part(ops, doc_id="doc-1", if_revision=2, reference_guard=ref)
+            self.assertEqual(self.state.calls[-1]["arguments"]["referenceGuard"], ref)
 
     def test_native_import_and_surface_parameters(self) -> None:
         with OpenSolidClient(self.mcp_url) as c:

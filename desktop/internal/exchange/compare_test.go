@@ -24,7 +24,7 @@ func TestReadPartDifference(t *testing.T) {
 	buf.WriteString("ODF1")
 	put([2]uint32{})
 	raw := bytes.Clone(buf.Bytes())
-	if d, err := readDifference(raw); err != nil || !d.Match {
+	if d, err := readDifference(raw); err != nil || !d.Match || !d.VolumeConsistent || d.VolumeResidual != 0 || d.VolumeTolerance != 1e-5 {
 		t.Fatal(d, err)
 	}
 	for i := range raw {
@@ -35,7 +35,7 @@ func TestReadPartDifference(t *testing.T) {
 	buf.Truncate(len(raw) - 4)
 	put(uint32(1))
 	put([4]float64{1, 2, 3, 4})
-	if d, err := readDifference(buf.Bytes()); err != nil || d.Match || d.Extra.Volume != 1 || d.Extra.Center == nil || d.Extra.Center.Z != 4 {
+	if d, err := readDifference(buf.Bytes()); err != nil || d.Match || d.VolumeConsistent || d.VolumeResidual != -1 || d.Extra.Volume != 1 || d.Extra.Center == nil || d.Extra.Center.Z != 4 {
 		t.Fatal(d, err)
 	}
 	buf.Truncate(buf.Len() - 8)
@@ -43,8 +43,19 @@ func TestReadPartDifference(t *testing.T) {
 	if _, err := readDifference(buf.Bytes()); err == nil {
 		t.Fatal("accepted NaN")
 	}
+	for _, volume := range []float64{250, 1000, 1001} {
+		buf.Reset()
+		buf.Write(raw[:len(raw)-8])
+		for range 2 {
+			put(uint32(1))
+			put([4]float64{volume, 1, 2, 3})
+		}
+		if d, err := readDifference(buf.Bytes()); err != nil || d.Match || d.VolumeResidual != 0 || d.VolumeConsistent != (volume <= 1000) {
+			t.Fatal("equal opposing differences", d, err)
+		}
+	}
 	binary.LittleEndian.PutUint64(raw[48:], math.Float64bits(500))
-	if d, err := readDifference(raw); err != nil || d.Match {
+	if d, err := readDifference(raw); err != nil || d.Match || d.VolumeConsistent || math.Abs(d.VolumeResidual) != 500 {
 		t.Fatal("inconsistent volumes", d, err)
 	}
 }

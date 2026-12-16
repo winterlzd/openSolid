@@ -359,6 +359,7 @@ type mcpBatchOp struct {
 type mcpBuildPartArgs struct {
 	RequireExact bool `json:"requireExact,omitempty"`
 	mcpRevisionGuard
+	ReferenceGuard  *mcpRevisionGuard `json:"referenceGuard,omitempty"`
 	DryRun          bool              `json:"dryRun,omitempty"`
 	Preview         bool              `json:"preview,omitempty"`
 	Inspect         json.RawMessage   `json:"inspect,omitempty"`
@@ -651,17 +652,20 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 	}
 
 	args.DryRun = args.DryRun || args.Preview
+	if g := args.ReferenceGuard; g != nil && (args.DryRun || g.DocID == "" || g.IfRevision == nil || args.DocID == "" || args.IfRevision == nil) {
+		return nil, mcp.InvalidParamsError("referenceGuard is for commit only. Replay all fields of commitGuard including docId and ifRevision.")
+	}
 	if len(args.Inspect) > 0 && !args.DryRun {
 		return nil, mcp.InvalidParamsError("build_part inspect requires dryRun:true. Inspect committed geometry separately.")
 	}
-	view, err := decodePreviewProjection(args.Inspect)
+	view, err := decodePreviewInspection(args.Inspect)
 	if err != nil {
 		return nil, err
 	}
 	var guard mcpRevisionGuard
 	if args.DryRun {
 		var failure *mcp.ToolResult
-		a, guard, failure = a.previewWorkspace(args)
+		a, guard, failure = a.previewWorkspace(args, view)
 		if failure != nil {
 			return failure, nil
 		}
@@ -671,6 +675,12 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 		if conflict := args.conflictLocked(a.svc.ws.activeTab()); conflict != nil {
 			a.svc.mu.Unlock()
 			return conflict, nil
+		}
+		if args.ReferenceGuard != nil {
+			if conflict := args.ReferenceGuard.checkReferenceLocked(a.svc.ws); conflict != nil {
+				a.svc.mu.Unlock()
+				return conflict, nil
+			}
 		}
 	}
 	prevActiveID := a.svc.ws.activeID

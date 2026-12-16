@@ -92,7 +92,7 @@ macOS 上可以使用以下客户端配置。Windows 改为安装目录里的 `o
 }
 ```
 
-`dryRun` 在隔离工作区重放，不改变当前模型、修订号或撤销栈。先看 `ok`、`check.valid`、`summary.warnings` 和 `inspection.views[0].probes`。试算支持内嵌 `views`、`section_view`、`holes` 或 `surfaces`，不能和 `live` 一起使用。存在失败步骤时先修正操作。确认结果并取得 `commitGuard` 后，把其中的 `docId` 和 `ifRevision` 放回顶层，保留原 `ops`、`newPart`、`strict`，删掉 `dryRun` 和 `inspect`，再调用 `build_part`。提交时会重新构建，试算期间出现的临时标识不能用于后续编辑。
+`dryRun` 在隔离工作区重放，不改变当前模型、修订号或撤销栈。先看 `ok`、`check.valid`、`summary.warnings` 和 `inspection.views[0].probes`。试算支持内嵌 `views`、`section_view`、`holes`、`surfaces`、`exact` 或 `compare`，不能和 `live` 一起使用。存在失败步骤时先修正操作。确认结果并取得 `commitGuard` 后，把其中的全部字段放回顶层，保留原 `ops`、`newPart`、`strict`，删掉 `dryRun` 和 `inspect`，再调用 `build_part`。提交时会重新构建，试算期间出现的临时标识不能用于后续编辑。
 
 **按问题选择 `inspect` 参数。** 查询在零件或装配体的世界坐标进行，`bodyIndex` 从 0 起，省略时检查全部实体。方向用 `front/top/side/left/right/back/bottom` 之一或非零 `normal:[x,y,z]`。`side` 跟随设置，明确的左右方向始终保持原义。
 
@@ -814,6 +814,26 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"dryRun":true,"requireExact":true,"ops":[
   {"type":"sketch","params":{"action":"update_dimension","sketchId":"sk12","sourceDimension":"D1","value":7.5}}
 ]}
+```
+
+#### 提交前检查精确几何
+
+在 `build_part` 中使用 `dryRun:true` 时可增加一次精确查询。试算不打开新标签，不修改当前模型。查询按零件世界坐标执行，须结束草图编辑，不接受 `frameId`、`bodyIndex` 或局部选择参数。
+
+- `"inspect":{"what":"exact","density":2700}` 调用 OCCT，`inspection.model` 返回实体和曲面计数、体积及面积。含闭合实体时，`inspection.massProperties` 返回质量、质心和惯量。统一密度单位 kg/m³，省略时为 7850。
+- `"inspect":{"what":"compare"}` 比较试算结果与修改前的零件。检查另一件时加 `params.referenceDocId`，可同时提供 `params.referenceRevision`。双方都需要单一精确实体，不含独立曲面。差集方向和容差见[两个零件的几何比较](#两个零件的几何比较)。
+- `inspection.comparison.missing` 是试算后去掉的材料，`extra` 为新增材料。即使总体积相同，两个方向也可能都有实体。比较结果由调用方判断，`ok:true` 只表示操作成功。预期修改形状时，`match:false` 很正常。
+- `volumeResidualMM3` 是（候选体积 − 参考体积）−（新增体积 − 移除体积）。`volumeToleranceMM3` 取 0.000001 mm³ 和两件较大体积乘 10⁻⁸ 中的更大值。残差绝对值未超限，且各方向的残余体积未超出对应原实体体积和容差之和时，`volumeConsistent` 才为真。这项检查不能替代位置和形状检查。
+- 出现失败步骤或 `volumeConsistent:false` 时不返回可提交的凭据。若成功比较了另一个标签，`commitGuard` 还会包含 `referenceGuard`。提交时将 **全部** `commitGuard` 字段放在顶层，去掉 `dryRun` 和 `inspect`，保持原操作和选项。任一受保护文档被关闭或修改时提交会失败，需重新读取和试算。
+
+例如在已打开的零件上，先试算改变已恢复的直径。以下标识须换成当前文档的实际值。
+
+```json
+{
+  "docId":"doc2","ifRevision":8,"dryRun":true,"requireExact":true,
+  "ops":[{"type":"sketch","params":{"action":"update_dimension","sketchId":"sk12","sourceDimension":"D1","value":7.5}}],
+  "inspect":{"what":"compare","params":{"referenceDocId":"doc1","referenceRevision":3}}
+}
 ```
 
 #### 两个零件的几何比较

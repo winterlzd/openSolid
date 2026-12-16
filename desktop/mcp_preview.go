@@ -11,7 +11,7 @@ import (
 
 // A preview shares no histories, listeners, document IDs, rebuild caches or
 // linked documents with the live workspace. Only serialization holds its lock.
-func (a *mcpAdapter) previewWorkspace(args mcpBuildPartArgs) (*mcpAdapter, mcpRevisionGuard, *mcp.ToolResult) {
+func (a *mcpAdapter) previewWorkspace(args mcpBuildPartArgs, view *previewInspection) (*mcpAdapter, mcpRevisionGuard, *mcp.ToolResult) {
 	a.svc.mu.Lock()
 	src := a.svc.ws.activeTab()
 	if failure := args.conflictLocked(src); failure != nil {
@@ -20,6 +20,14 @@ func (a *mcpAdapter) previewWorkspace(args mcpBuildPartArgs) (*mcpAdapter, mcpRe
 	}
 	revision := src.rev
 	guard := mcpRevisionGuard{DocID: src.id, IfRevision: &revision}
+	if view != nil && view.args.What == "compare" {
+		comparison, failure := a.previewComparisonLocked(src, view.args)
+		if failure != nil {
+			a.svc.mu.Unlock()
+			return nil, guard, failure
+		}
+		view.comparison = comparison
+	}
 	ws := &WorkspaceManager{gbViews: a.svc.ws.gbViews}
 	trial := &mcpAdapter{svc: &Solid{ws: ws}}
 	if args.NewPart {
@@ -53,12 +61,13 @@ func (a *mcpAdapter) previewWorkspace(args mcpBuildPartArgs) (*mcpAdapter, mcpRe
 	return trial, guard, nil
 }
 
-type previewProjection struct {
-	args  mcpInspectArgs
-	query cad.ProjectionQuery
+type previewInspection struct {
+	args       mcpInspectArgs
+	query      cad.ProjectionQuery
+	comparison *previewComparison
 }
 
-func decodePreviewProjection(raw json.RawMessage) (*previewProjection, error) {
+func decodePreviewInspection(raw json.RawMessage) (*previewInspection, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
@@ -69,45 +78,49 @@ func decodePreviewProjection(raw json.RawMessage) (*previewProjection, error) {
 	if args.DocID != "" || args.IfRevision != nil {
 		return nil, mcp.InvalidParamsError("supply docId and ifRevision on build_part, outside inspect")
 	}
-	if args.ReferenceDocID != "" || args.ReferenceRevision != nil {
-		return nil, mcp.InvalidParamsError("compare requires two open documents")
+	args.What = strings.ToLower(strings.TrimSpace(args.What))
+	if args.What != "compare" && args.hasComparisonReference() {
+		return nil, mcp.InvalidParamsError("referenceDocId and referenceRevision require inspect.what=compare")
 	}
 	if args.Direction != nil {
 		return nil, mcp.InvalidParamsError("use normal for a projection or section, direction is only for inspect what=ray")
 	}
-	if (args.UV != nil || args.Patch != nil || args.Pole != nil || args.ThroughPoint != nil) && !strings.EqualFold(strings.TrimSpace(args.What), "surfaces") {
+	if (args.UV != nil || args.Patch != nil || args.Pole != nil || args.ThroughPoint != nil) && args.What != "surfaces" {
 		return nil, mcp.InvalidParamsError("uv, patch, pole and throughPoint are for what=surfaces")
 	}
 	section := false
-	switch strings.ToLower(strings.TrimSpace(args.What)) {
+	switch args.What {
 	case "", "views", "three_views", "projection", "projections":
+	case "exact", "compare":
+		if err := validateExactPreviewKeys(raw, args.What); err != nil {
+			return nil, err
+		}
+		return &previewInspection{args: args}, nil
 	case "surfaces":
 		if args.ID != "" && !strings.HasPrefix(args.ID, "$op") || args.Limit < 0 {
 			return nil, mcp.InvalidParamsError("dryRun surfaces accepts a nonnegative limit and optional id=$opN")
 		}
-		args.What = "surfaces"
-		return &previewProjection{args: args}, nil
+		return &previewInspection{args: args}, nil
 	case "holes":
 		if _, _, err := holePaging(args); err != nil {
 			return nil, mcp.InvalidParamsError("%s", err)
 		}
-		args.What = "holes"
-		return &previewProjection{args: args}, nil
+		return &previewInspection{args: args}, nil
 	case "section_view", "section_projection", "section":
 		section = true
 	default:
-		return nil, mcp.InvalidParamsError("dryRun inspect.what must be views, section_view, holes or surfaces")
+		return nil, mcp.InvalidParamsError("dryRun inspect.what must be views, section_view, holes, surfaces, exact or compare")
 	}
 	q, err := projectionQuery(args, section)
 	if err != nil {
 		return nil, mcp.InvalidParamsError("%s", err)
 	}
-	return &previewProjection{args, q}, nil
+	return &previewInspection{args: args, query: q}, nil
 }
 
 // Just like handleBuildPart, this function releases the adapter lock. It runs
 // only in an isolated workspace. IDs from the trial are intentionally omitted.
-func (a *mcpAdapter) finishDryRun(ctx context.Context, guard mcpRevisionGuard, view *previewProjection, executed int, warnings []string, failures []map[string]any, beforeVolume float64) *mcp.ToolResult {
+func (a *mcpAdapter) finishDryRun(ctx context.Context, guard mcpRevisionGuard, view *previewInspection, executed int, warnings []string, failures []map[string]any, beforeVolume float64) *mcp.ToolResult {
 	t := a.svc.ws.activeTab()
 	summary := a.mutationSummaryLocked("")
 	if t.partBuild != nil {
@@ -150,7 +163,13 @@ func (a *mcpAdapter) finishDryRun(ctx context.Context, guard mcpRevisionGuard, v
 		view = nil
 	}
 	a.svc.mu.Unlock()
-	if view != nil && view.args.What == "holes" {
+	if view != nil && (view.args.What == "exact" || view.args.What == "compare") {
+		if len(failures) > 0 {
+			reply["inspectionSkipped"] = true
+		} else if failure := a.inspectExactPreview(ctx, t, guard, view, reply); failure != nil {
+			return failure
+		}
+	} else if view != nil && view.args.What == "holes" {
 		result, failure := a.inspectHoles(ctx, view.args, true)
 		if failure != nil {
 			if len(failures) == 0 {

@@ -13,12 +13,15 @@ import (
 // PartDifference is measured on the two B-Reps in the same world frame.
 // Missing = reference minus candidate. Extra = candidate minus reference.
 type PartDifference struct {
-	Candidate cad.ExactMetrics   `json:"candidate"`
-	Reference cad.ExactMetrics   `json:"reference"`
-	Missing   DifferenceMaterial `json:"missing"`
-	Extra     DifferenceMaterial `json:"extra"`
-	Tolerance float64            `json:"toleranceMM"`
-	Match     bool               `json:"match"`
+	Candidate        cad.ExactMetrics   `json:"candidate"`
+	Reference        cad.ExactMetrics   `json:"reference"`
+	Missing          DifferenceMaterial `json:"missing"`
+	Extra            DifferenceMaterial `json:"extra"`
+	Tolerance        float64            `json:"toleranceMM"`
+	VolumeResidual   float64            `json:"volumeResidualMM3"`
+	VolumeTolerance  float64            `json:"volumeToleranceMM3"`
+	VolumeConsistent bool               `json:"volumeConsistent"`
+	Match            bool               `json:"match"`
 }
 
 type DifferenceMaterial struct {
@@ -87,11 +90,21 @@ func readDifference(data []byte) (PartDifference, error) {
 		return d, invalid
 	}
 	d.Tolerance = 1e-6
-	vTol := math.Max(1e-6, 1e-8*math.Max(d.Candidate.Volume, d.Reference.Volume))
+	d.VolumeTolerance = math.Max(1e-6, 1e-8*math.Max(d.Candidate.Volume, d.Reference.Volume))
+	// Integrate the whole models and both Boolean results independently.
+	// A plausible net delta alone would miss two impossible, equally large
+	// remainders. Each must also fit inside its respective parent solid.
+	d.VolumeResidual = (d.Candidate.Volume - d.Reference.Volume) - (d.Extra.Volume - d.Missing.Volume)
+	if !isFiniteFloat64(d.VolumeResidual) {
+		return d, invalid
+	}
+	d.VolumeConsistent = math.Abs(d.VolumeResidual) <= d.VolumeTolerance &&
+		d.Missing.Volume-d.Reference.Volume <= d.VolumeTolerance &&
+		d.Extra.Volume-d.Candidate.Volume <= d.VolumeTolerance
 	aTol := math.Max(1e-6, 1e-8*math.Max(d.Candidate.Area, d.Reference.Area))
 	// A cut that failed silently in either direction must not certify a
 	// replacement history. Independent mass and area checks are mandatory.
 	d.Match = d.Missing.Solids == 0 && d.Extra.Solids == 0 && d.Candidate.Shells == d.Reference.Shells &&
-		math.Abs(d.Candidate.Volume-d.Reference.Volume) <= vTol && math.Abs(d.Candidate.Area-d.Reference.Area) <= aTol
+		d.VolumeConsistent && math.Abs(d.Candidate.Area-d.Reference.Area) <= aTol
 	return d, nil
 }

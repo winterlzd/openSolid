@@ -247,6 +247,16 @@ class BuildPartResult:
         return self.raw.get("inspection")
 
     @property
+    def comparison(self) -> dict[str, Any] | None:
+        """Two-way solid difference from a successful compare trial."""
+        return (self.inspection or {}).get("comparison")
+
+    @property
+    def exact_model(self) -> dict[str, Any] | None:
+        """OCCT metrics of the trial part in world coordinates."""
+        return (self.inspection or {}).get("model")
+
+    @property
     def commit_guard(self) -> dict[str, Any] | None:
         """Fields to replay only after validating a successful preview."""
         guard = self.raw.get("commitGuard")
