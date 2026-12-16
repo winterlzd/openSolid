@@ -254,6 +254,8 @@ public:
 };
 
 double faceArea(const TopoDS_Face &input, const BRepAdaptor_Surface &surface) {
+    if (surface.GetType() == GeomAbs_OffsetSurface || surface.GetType() == GeomAbs_BSplineSurface)
+        return opensolid_desktop::patchArea(input);
     if (surface.GetType() != GeomAbs_SurfaceOfExtrusion) {
         GProp_GProps props;
         BRepGProp::SurfaceProperties(input, props, 1e-9);
@@ -304,6 +306,11 @@ Moments moments(const TopoDS_Shape &solid) {
     for (TopExp_Explorer it(local, TopAbs_SHELL); it.More(); it.Next()) {
         BRepCheck_Shell shell(TopoDS::Shell(it.Current()));
         require(shell.Closed(Standard_False) == BRepCheck_NoError, "Open shell in solid");
+    }
+    Moments wall{};
+    if (opensolid_desktop::offsetWallMoments(local,wall)) {
+        wall[1]+=origin.X(); wall[2]+=origin.Y(); wall[3]+=origin.Z();
+        return wall;
     }
     // Use a common point near, but deliberately off, the symmetry planes.
     // Zero odd moments on a complete period otherwise force OCCT's relative

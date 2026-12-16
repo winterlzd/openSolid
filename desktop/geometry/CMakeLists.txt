@@ -15,6 +15,8 @@ add_executable(opensolid-occt
     station_fillet.cpp
     shell.cpp
     surfaces.cpp
+    patch_area.cpp
+    patch_moments.cpp
     pipe.cpp
     spline.cpp
     GeometryBridge.cpp

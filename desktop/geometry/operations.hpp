@@ -1,6 +1,7 @@
 #pragma once
 
 #include <TopoDS_Shape.hxx>
+#include <array>
 #include <vector>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Edge.hxx>
@@ -45,6 +46,8 @@ TopoDS_Shape normalWall(const std::vector<double> &parameters);
 
 // Use the same integrations as the STEP/IGES round trip.
 double solidVolume(const TopoDS_Shape &shape);
+double patchArea(const TopoDS_Face &face);
+bool offsetWallMoments(const TopoDS_Shape &local, std::array<double,10> &out);
 double sheetArea(const TopoDS_Shape &shape);
 TopoDS_Shape openSurface(const TopoDS_Shape &imported, const std::vector<double> &parameters);
 TopoDS_Shape knitSolid(const std::vector<double> &parameters);

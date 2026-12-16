@@ -1,0 +1,175 @@
+// Exact surface evaluations with adaptive quadrature for an offset wall.
+// Integrating all ten polynomials together avoids ten nested pcurve
+// integrations and exposes poorly converged higher moments.
+#include "operations.hpp"
+
+#include <BRepAdaptor_Curve2d.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <TColStd_Array1OfReal.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
+#include <gp_Pnt2d.hxx>
+#include <gp_Vec.hxx>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <vector>
+
+namespace opensolid_desktop {
+namespace {
+using Values = std::array<double,10>;
+using Nodes = std::array<double,2>;
+
+constexpr Nodes g8[] = {
+    {.1834346424956498,.3626837833783620}, {.5255324099163290,.3137066458778873},
+    {.7966664774136267,.2223810344533745}, {.9602898564975363,.1012285362903763},
+};
+constexpr Nodes g16[] = {
+    {.09501250983763744,.1894506104550685}, {.2816035507792589,.1826034150449236},
+    {.4580167776572274,.16915651939500254}, {.6178762444026438,.14959598881657673},
+    {.755404408355003,.12462897125553387}, {.8656312023878318,.09515851168249278},
+    {.9445750230732326,.06225352393864789}, {.9894009349916499,.027152459411754095},
+};
+
+struct Rect { double u0,u1,v0,v1; };
+
+// Only integrate a rectangle if the four actual pcurves describe the
+// four complete sides, exactly once. A hole, a diagonal trim, a curved
+// boundary or a seam split by a Boolean uses the general OCCT algorithm.
+bool rectangular(const TopoDS_Face &face,const BRepAdaptor_Surface &s) {
+    const double u=s.FirstUParameter(), v=s.FirstVParameter();
+    const double du=s.LastUParameter()-u, dv=s.LastVParameter()-v;
+    if (!(du>0 && dv>0) || s.IsUPeriodic() || s.IsVPeriodic()) return false;
+    auto corner=[&](const gp_Pnt2d &p) {
+        const double x=(p.X()-u)/du, y=(p.Y()-v)/dv;
+        if (!(std::abs(x-std::round(x))<1.e-11 && std::abs(y-std::round(y))<1.e-11 &&
+              std::abs(x-.5)<.51 && std::abs(y-.5)<.51)) return -1;
+        return (x>.5 ? 1 : 0) + (y>.5 ? 2 : 0);
+    };
+    int sides=0;
+    for (TopExp_Explorer it(face,TopAbs_EDGE);it.More();it.Next()) {
+        const auto &edge=TopoDS::Edge(it.Current());
+        if (edge.Orientation()!=TopAbs_FORWARD && edge.Orientation()!=TopAbs_REVERSED) return false;
+        BRepAdaptor_Curve2d c(edge,face);
+        if (c.GetType()!=GeomAbs_Line) return false;
+        int a=corner(c.Value(c.FirstParameter())), b=corner(c.Value(c.LastParameter()));
+        if (a<0 || b<0 || (a^b)==0 || (a^b)==3) return false;
+        if (a>b) std::swap(a,b);
+        const int bit=1 << (a*4+b);
+        if (sides & bit) return false;
+        sides|=bit;
+    }
+    return sides==((1<<1)|(1<<2)|(1<<7)|(1<<11));
+}
+
+struct Flux {
+    Values sums{}, magnitudes{};
+
+    // For a homogeneous monomial p of degree k, div(X*p)=(3+k)*p.
+    // Apply the divergence theorem with a common, nearby origin.
+    void add(const gp_Pnt &p,double weight) {
+        const double x=p.X(), y=p.Y(), z=p.Z();
+        const Values values={weight/3.,weight*x/4.,weight*y/4.,weight*z/4.,
+            weight*x*x/5.,weight*y*y/5.,weight*z*z/5.,
+            weight*x*y/5.,weight*x*z/5.,weight*y*z/5.};
+        for (size_t i=0;i<sums.size();++i) {
+            sums[i]+=values[i];
+            magnitudes[i]+=std::abs(values[i]);
+        }
+    }
+};
+
+template<size_t N>
+Flux integrate(const BRepAdaptor_Surface &s,const Rect &r,const Nodes (&nodes)[N]) {
+    Flux f;
+    const double scale=(r.u1-r.u0)*(r.v1-r.v0)*.25;
+    for (auto i:nodes) for (double x:{-i[0],i[0]}) {
+        const double u=r.u0+(r.u1-r.u0)*(.5+.5*x);
+        for (auto j:nodes) for (double y:{-j[0],j[0]}) {
+            const double v=r.v0+(r.v1-r.v0)*(.5+.5*y);
+            gp_Pnt p;
+            gp_Vec a,b;
+            s.D1(u,v,p,a,b);
+            f.add(p,scale*i[1]*j[1]*a.Crossed(b).Dot(gp_Vec(p.XYZ())));
+        }
+    }
+    return f;
+}
+
+struct Sum {
+    Values total{}, residue{};
+    double absoluteVolume=0.;
+    int budget=2048;
+
+    bool cell(const BRepAdaptor_Surface &s,const Rect &r,double sign,int depth) {
+        if (--budget<0) return false;
+        const auto fine=integrate(s,r,g16), coarse=integrate(s,r,g8);
+        for (size_t k=0;k<total.size();++k) {
+            if (!std::isfinite(fine.sums[k]) || !std::isfinite(coarse.sums[k])) return false;
+            if (std::abs(fine.sums[k]-coarse.sums[k])>1.e-10*fine.magnitudes[k]+1.e-14) {
+                if (depth>=6) return false;
+                const double u=(r.u0+r.u1)/2, v=(r.v0+r.v1)/2;
+                return cell(s,{r.u0,u,r.v0,v},sign,depth+1) &&
+                       cell(s,{u,r.u1,r.v0,v},sign,depth+1) &&
+                       cell(s,{r.u0,u,v,r.v1},sign,depth+1) &&
+                       cell(s,{u,r.u1,v,r.v1},sign,depth+1);
+            }
+        }
+        for (size_t k=0;k<total.size();++k) {
+            const double y=sign*fine.sums[k]-residue[k];
+            const double t=total[k]+y;
+            residue[k]=(t-total[k])-y;
+            total[k]=t;
+        }
+        absoluteVolume+=fine.magnitudes[0];
+        return true;
+    }
+};
+
+std::vector<double> intervals(const BRepAdaptor_Surface &s,bool u) {
+    const int n=u?s.NbUIntervals(GeomAbs_CN):s.NbVIntervals(GeomAbs_CN);
+    if (n<1 || n>256) return {};
+    TColStd_Array1OfReal a(1,n+1);
+    if (u) s.UIntervals(a,GeomAbs_CN); else s.VIntervals(a,GeomAbs_CN);
+    std::vector<double> ts{u?s.FirstUParameter():s.FirstVParameter()};
+    const double last=u?s.LastUParameter():s.LastVParameter();
+    for (int k=2;k<=n;++k) if (a(k)>ts.back() && a(k)<last) ts.push_back(a(k));
+    ts.push_back(last);
+    return ts;
+}
+} // namespace
+
+bool offsetWallMoments(const TopoDS_Shape &local,std::array<double,10> &out) {
+    std::vector<TopoDS_Face> faces;
+    bool offset=false;
+    for (TopExp_Explorer it(local,TopAbs_FACE);it.More();it.Next()) {
+        const auto &face=TopoDS::Face(it.Current());
+        if (face.Orientation()!=TopAbs_FORWARD && face.Orientation()!=TopAbs_REVERSED) return false;
+        const auto type=BRepAdaptor_Surface(face).GetType();
+        if (type==GeomAbs_OffsetSurface) offset=true;
+        else if (type!=GeomAbs_BSplineSurface) return false;
+        faces.push_back(face);
+        if (faces.size()>6) return false;
+    }
+    if (!offset || faces.size()!=6) return false;
+    Sum sum;
+    for (const auto &face:faces) {
+        const BRepAdaptor_Surface s(face);
+        if (!rectangular(face,s)) return false;
+        const auto u=intervals(s,true),v=intervals(s,false);
+        if (u.empty() || v.empty()) return false;
+        const double sign=face.Orientation()==TopAbs_FORWARD?1.:-1.;
+        for (size_t i=1;i<u.size();++i) for (size_t j=1;j<v.size();++j)
+            if (!sum.cell(s,{u[i-1],u[i],v[j-1],v[j]},sign,0)) return false;
+    }
+    auto &a=sum.total;
+    if (!(a[0]>1.e-8*sum.absoluteVolume)) return false;
+    const double x=a[1]/a[0], y=a[2]/a[0], z=a[3]/a[0];
+    const double xx=a[4]-x*a[1], yy=a[5]-y*a[2], zz=a[6]-z*a[3];
+    if (!(xx>0 && yy>0 && zz>0)) return false;
+    out={a[0],x,y,z,yy+zz,xx+zz,xx+yy,x*a[2]-a[7],x*a[3]-a[8],y*a[3]-a[9]};
+    return true;
+}
+} // namespace opensolid_desktop
