@@ -33,7 +33,7 @@ go test -count=1 -run 'Test(ExactStraightSweep|AnalyticStationFillet|AnalyticHol
 
 ### v20：将解析闭壳缝成实体
 
-[圆筒闭壳样件](../desktop/testdata/advanced/knit-solid.osd) 由两张圆盖和一张圆柱壁组成。严格 B-Rep 从解析来源缝成单个实体，体积 **640π ≈ 2010.6193 mm³**，质心为 **(0, 0, 5) mm**；STEP 和 IGES 回读后均是一个实体，无游离曲面。少盖、缝隙及无严格模式时拒绝提交，默认缝合仍生成开放片体。这里没有实现裁剪或导入片体通用修复、组合内外多壳、任意自由曲面或 G2 缝合。
+[圆筒闭壳样件](../desktop/testdata/advanced/knit-solid.osd) 由两张圆盖和一张圆柱壁组成。严格 B-Rep 从解析来源缝成单个实体，体积 **640π ≈ 2010.6193 mm³**，质心为 **(0, 0, 5) mm**；STEP 和 IGES 回读后均是一个实体，无游离曲面。少盖、缝隙及无严格模式时拒绝提交，默认缝合仍生成开放片体。[分组缝合样件](../desktop/testdata/advanced/knit-staged.osd) 先把壁与底缝成一张开放片体，再与顶盖组成该实体。两次缝合分别校验各自的边界和拓扑。顶盖上的贯穿孔经重新排序、编辑孔径、保存重开仍保留；Ø6 孔的 STEP / IGES 体积均为 **550π ≈ 1727.8760 mm³**。这里没有实现深层嵌套、裁剪或导入片体通用修复、组合内外多壳、任意自由曲面或 G2 缝合。
 
 ## 哪些差距最影响工作
 

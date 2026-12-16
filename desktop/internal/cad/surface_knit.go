@@ -111,8 +111,11 @@ func (d *Document) knitSolidMesh(f *Feature, b *BuildResult) (*Mesh, error) {
 	if !d.RequireExact {
 		return nil, fmt.Errorf("缝合成实体需要先启用严格 B-Rep")
 	}
-	if !d.exactKnitSources(f, b) {
-		return nil, fmt.Errorf("缝合成实体只接受未裁剪的解析填充、拉伸或直纹放样片体")
+	if err := f.validateFeatureOptions(); err != nil {
+		return nil, err
+	}
+	if err := d.validateExactKnitSources(f, b); err != nil {
+		return nil, err
 	}
 	mesh, err := knitSurface(f, b)
 	if err != nil {

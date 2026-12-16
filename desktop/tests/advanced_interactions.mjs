@@ -137,6 +137,25 @@ try {
     assert.ok(await page.locator("#sf-knit-solid").isChecked());
     assert.equal(await page.locator("[data-knit]:checked").count(),3);
     await page.click("#pm-cancel");
+
+    await rpc("Undo");
+    await open();
+    await command("surface:knit");
+    const openGroup = await commit("surfaceKnit");
+    assert.equal(openGroup.params.op,"surface");
+    const openState = await rpc("State");
+    assert.equal(openState.surfaces.length,2);
+    assert.equal(openState.kernel.metrics.solids,0);
+    await command("surface:knit");
+    assert.equal(await page.locator("[data-knit]:checked").count(),2);
+    await page.locator("#sf-knit-solid").check();
+    const staged = await commit("surfaceKnit");
+    assert.ok(staged.params.surfaceIds.includes(openGroup.id));
+    const stagedState = await rpc("State");
+    assert.equal(stagedState.kernel?.source,"occt",stagedState.kernel?.reason);
+    assert.equal(stagedState.kernel.metrics.solids,1);
+    assert.equal(stagedState.surfaces?.length || 0,0);
+    assert.ok(Math.abs(stagedState.kernel.metrics.volume - 640*Math.PI)<1e-6);
   }
 
   await reset();

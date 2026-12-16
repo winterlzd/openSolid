@@ -30,12 +30,7 @@ func TestExactKnitRejectsInvalidOpenShells(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body := []float64{4, float64(len(tc.shapes)), 1, 0}
-			for _, analytic := range tc.shapes {
-				body = append(body, float64(len(analytic)))
-				body = append(body, analytic...)
-			}
-			_, err := Evaluate(&cad.ExactPlan{Steps: []cad.ExactStep{{Kind: 11, ID: [16]byte{1}, Values: body}}}, "", nil)
+			_, err := evaluateKnit(11, knitParameters(4, 1, tc.shapes...))
 			if err == nil || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("expected native refusal %q, got %v", tc.reason, err)
 			}
@@ -60,22 +55,10 @@ func knitQuad(a, b, c, d cad.Vec3) []float64 {
 // Exercise both its own acceptance path and its independent refusal.
 func TestExactKnitSolidNativeTopology(t *testing.T) {
 	requireOCCT(t)
-	point := func(x, y, z float64) cad.Vec3 { return cad.V3(x, y, z) }
-	box := func(x float64) [][]float64 {
-		a, b, c, d := point(x, 0, 0), point(x+2, 0, 0), point(x+2, 0, 2), point(x, 0, 2)
-		e, f, g, h := point(x, 10, 0), point(x+2, 10, 0), point(x+2, 10, 2), point(x, 10, 2)
-		return [][]float64{knitQuad(c, b, f, g), knitQuad(a, b, c, d),
-			knitQuad(g, h, d, c), knitQuad(e, f, g, h), knitQuad(a, e, h, d), knitQuad(f, e, a, b)}
-	}
 	eval := func(inputs [][]float64) (Report, error) {
-		values := []float64{5, float64(len(inputs)), 0, 0}
-		for _, shape := range inputs {
-			values = append(values, float64(len(shape)))
-			values = append(values, shape...)
-		}
-		return Evaluate(&cad.ExactPlan{Steps: []cad.ExactStep{{Kind: 24, ID: [16]byte{1}, Values: values}}}, "", nil)
+		return evaluateKnit(24, knitParameters(5, 0, inputs...))
 	}
-	m, err := eval(box(0))
+	m, err := eval(knitBox(0))
 	if err != nil || m.Model.Solids != 1 || m.Model.Faces != 6 || m.Model.SurfaceFaces != 0 || math.Abs(m.Model.Volume-40) > 1e-8 {
 		t.Fatalf("native sewing did not build a six-face solid: %+v, %v", m, err)
 	}
@@ -83,9 +66,9 @@ func TestExactKnitSolidNativeTopology(t *testing.T) {
 		name, reason string
 		shapes       [][]float64
 	}{
-		{"missing face", "开放边界", box(0)[:5]},
-		{"disjoint shells", "单个连通壳", append(box(0), box(20)...)},
-		{"coincident extra face", "", append(box(0), box(0)[0])},
+		{"missing face", "开放边界", knitBox(0)[:5]},
+		{"disjoint shells", "单个连通壳", append(knitBox(0), knitBox(20)...)},
+		{"coincident extra face", "", append(knitBox(0), knitBox(0)[0])},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if m, err := eval(tc.shapes); err == nil || !strings.Contains(err.Error(), tc.reason) {
@@ -93,4 +76,51 @@ func TestExactKnitSolidNativeTopology(t *testing.T) {
 			}
 		})
 	}
+}
+
+func knitBox(x float64) [][]float64 {
+	a, b, c, d := cad.V3(x, 0, 0), cad.V3(x+2, 0, 0), cad.V3(x+2, 0, 2), cad.V3(x, 0, 2)
+	e, f, g, h := cad.V3(x, 10, 0), cad.V3(x+2, 10, 0), cad.V3(x+2, 10, 2), cad.V3(x, 10, 2)
+	return [][]float64{knitQuad(c, b, f, g), knitQuad(a, b, c, d),
+		knitQuad(g, h, d, c), knitQuad(e, f, g, h), knitQuad(a, e, h, d), knitQuad(f, e, a, b)}
+}
+
+func knitParameters(op, loops float64, inputs ...[]float64) []float64 {
+	values := []float64{op, float64(len(inputs)), loops, 0}
+	for _, shape := range inputs {
+		values = append(values, float64(len(shape)))
+		values = append(values, shape...)
+	}
+	return values
+}
+
+func evaluateKnit(kind int32, values []float64) (Report, error) {
+	return Evaluate(&cad.ExactPlan{Steps: []cad.ExactStep{{Kind: kind, ID: [16]byte{1}, Values: values}}}, "", nil)
+}
+
+func TestExactKnitSolidNativeOpenGroup(t *testing.T) {
+	requireOCCT(t)
+	box := knitBox(0)
+	joined := knitParameters(4, 1, box[0], box[1])
+	final := func(group []float64) []float64 {
+		return knitParameters(5, 0, append([][]float64{group}, box[2:]...)...)
+	}
+	m, err := evaluateKnit(24, final(joined))
+	if err != nil || m.Model.Solids != 1 || m.Model.Faces != 6 || m.Model.SurfaceFaces != 0 || math.Abs(m.Model.Volume-40) > 1e-8 {
+		t.Fatalf("native sewing could not close a previously sewn analytic group: %+v, %v", m, err)
+	}
+	// The final collection of raw faces would be a valid solid, but the
+	// intermediate group claims two boundary loops. Do not flatten it and
+	// silently skip the intermediate shell's topology check.
+	invalid := knitParameters(4, 2, box[0], box[1])
+	if _, err := evaluateKnit(24, final(invalid)); err == nil || !strings.Contains(err.Error(), "自由边界与模型不一致") {
+		t.Fatalf("an incorrectly described intermediate shell got through: %v", err)
+	}
+	t.Run("already nested open group", func(t *testing.T) {
+		inner := knitParameters(4, 1, joined, box[2])
+		outer := knitParameters(5, 0, append([][]float64{inner}, box[3:]...)...)
+		if _, err := evaluateKnit(24, outer); err == nil || !strings.Contains(err.Error(), "一级") {
+			t.Fatalf("native worker allowed two open-knit levels: %v", err)
+		}
+	})
 }

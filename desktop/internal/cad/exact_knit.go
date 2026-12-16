@@ -2,25 +2,60 @@ package cad
 
 import "fmt"
 
-// Limit the initial exact path to untrimmed, individually reconstructible
-// sheets. In particular, never reinterpret a blended preview or imported
-// aggregate as an exact sketch-driven surface.
 func (d *Document) exactKnitSources(f *Feature, b *BuildResult) bool {
+	return d.validateExactKnitSources(f, b) == nil
+}
+
+// Only the final solid knit can take an already knitted open group. Its
+// original analytic leaves still belong to that group; they must not be
+// referenced again or counted as independent, surviving sheets.
+func (d *Document) validateExactKnitSources(f *Feature, b *BuildResult) error {
 	if len(f.SurfaceIDs) < 2 || len(f.SurfaceIDs) > maxSurfaceProfiles {
-		return false
+		return fmt.Errorf("精确缝合需要 2 到 %d 个源片体", maxSurfaceProfiles)
+	}
+	leaves := make(map[string]bool, len(f.SurfaceIDs))
+	addLeaf := func(id string, source *Feature, info *SurfaceBody) error {
+		if source != nil && info != nil && !info.ApproxInput {
+			switch source.Kind {
+			case FeatSurfaceFill, FeatSurfaceExtrude, FeatSurfaceLoft:
+				if leaves[id] {
+					return fmt.Errorf("精确缝合不能重复使用源片体 %s", id)
+				}
+				leaves[id] = true
+				if len(leaves) > maxSurfaceProfiles {
+					return fmt.Errorf("精确缝合合计最多使用 %d 个原始片体", maxSurfaceProfiles)
+				}
+				return nil
+			}
+		}
+		return fmt.Errorf("精确缝合源 %s 不是未裁剪的解析填充、拉伸或直纹放样片体", id)
 	}
 	for _, id := range f.SurfaceIDs {
 		info, source := b.Surface(id), d.Feature(id)
-		if info == nil || info.ApproxInput || source == nil {
-			return false
+		if info == nil || source == nil {
+			return fmt.Errorf("找不到精确缝合源 %s", id)
 		}
-		switch source.Kind {
-		case FeatSurfaceFill, FeatSurfaceExtrude, FeatSurfaceLoft:
-		default:
-			return false
+		if info.ConsumedBy != "" && info.ConsumedBy != f.ID {
+			return fmt.Errorf("精确缝合源 %s 已被其它特征消耗", id)
+		}
+		if f.KnitSolid() && source.Kind == FeatSurfaceKnit && source.IsOpenSurface() && !info.ApproxInput {
+			if len(source.SurfaceIDs) < 2 || len(source.SurfaceIDs) > maxSurfaceProfiles || info.BoundaryLoops == 0 {
+				return fmt.Errorf("精确缝合的源片体组 %s 无有效开放边界", id)
+			}
+			for _, member := range source.SurfaceIDs {
+				memberInfo := b.Surface(member)
+				if memberInfo == nil || memberInfo.ConsumedBy != id {
+					return fmt.Errorf("精确缝合片体组 %s 的源所有权已改变", id)
+				}
+				if err := addLeaf(member, d.Feature(member), memberInfo); err != nil {
+					return err
+				}
+			}
+		} else if err := addLeaf(id, source, info); err != nil {
+			return err
 		}
 	}
-	return true
+	return nil
 }
 
 func (d *Document) exactKnit(f *Feature, b *BuildResult, cuts int) ([]float64, error) {

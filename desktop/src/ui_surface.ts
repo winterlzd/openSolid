@@ -163,7 +163,7 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
       `<label class="pm-check"><input type="checkbox" data-knit="${i}" ${ids.includes(id)?"checked":ids.length>=16?"disabled":""}/>${escapeHTML(name)}</label>`
     ).join("") + `<p class="pm-note">选择 2–16 个共享完整边的相邻曲面。默认结果是开放片体。</p>`
       + `<label class="pm-check"><input id="sf-knit-solid" type="checkbox" ${d.knitSolid?"checked":""} ${snap.kernel?.required?"":"disabled"}/>闭壳成实体</label>
-      <p class="pm-note">${snap.kernel?.required?"仅对无缺口的解析闭壳生成独立实体，不自动封口或合并其它实体。":"先在“编辑”菜单开启“仅允许精确重建”。"}</p>`);
+      <p class="pm-note">${snap.kernel?.required?"可选未裁剪的解析片体或已缝的解析开放组（一级）。需组成完整闭壳，不补缺口或合并其它实体。":"先在“编辑”菜单开启“仅允许精确重建”。"}</p>`);
     area.querySelector<HTMLInputElement>("#sf-knit-solid")?.addEventListener("change", e => h.update({knitSolid:(e.target as HTMLInputElement).checked}));
     area.querySelectorAll<HTMLInputElement>("[data-knit]").forEach((el,i) => {
       const id = sources[i]![0];

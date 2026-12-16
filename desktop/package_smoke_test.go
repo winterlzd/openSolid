@@ -473,13 +473,14 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	}
 	c.mustTool("workspace", map[string]any{"action": "undo"})
 	sheetFrame(1)
-	open("testdata/advanced/knit-solid.osd")
-	awaitDisplay("part", "webgl2", map[string]int{"features": 4, "visibleSurfaces": 0})
+	open("testdata/advanced/knit-staged.osd")
+	awaitDisplay("part", "webgl2", map[string]int{"features": 6, "visibleSurfaces": 0})
 	for _, format := range []string{"step-exact", "iges"} {
 		report := c.mustTool("export", map[string]any{"format": format, "path": filepath.Join(work, "缝合验证."+strings.TrimSuffix(format, "-exact"))})
 		knit := report["exact"].(map[string]any)["readback"].(map[string]any)
-		if math.Abs(num(knit, "volume")-640*math.Pi) > 1e-6 || num(knit, "solids") != 1 || num(knit, "surfaceFaces") != 0 {
-			t.Fatalf("installed %s lost closed knit: %v", format, knit)
+		if math.Abs(num(knit, "volume")-550*math.Pi) > 1e-6 || num(knit, "solids") != 1 ||
+			num(knit, "surfaceFaces") != 0 || num(knit, "cylinders") < 3 {
+			t.Fatalf("installed %s lost staged knit or its through hole: %v", format, knit)
 		}
 	}
 	open("testdata/r2/transition.osd")

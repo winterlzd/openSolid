@@ -134,7 +134,7 @@ TopoDS_Shell knit(const std::vector<double> &p, size_t end, size_t inputs, size_
     BRepBuilderAPI_Sewing sewer(1e-6);
     sewer.SetNonManifoldMode(Standard_False);
     sewer.SetMaxTolerance(1e-6);
-    size_t index = 4, faces = 0;
+    size_t index = 4, faces = 0, leaves = 0;
     double area = 0;
     for (size_t i = 0; i < inputs; ++i) {
         check(index < end, "精确缝合源片体缺失");
@@ -142,8 +142,20 @@ TopoDS_Shell knit(const std::vector<double> &p, size_t end, size_t inputs, size_
         check(raw == std::trunc(raw) && raw >= 4 && raw <= static_cast<double>(end-index),
               "精确缝合源片体参数越界");
         const size_t size = static_cast<size_t>(raw);
-        check((p[index] == 1 || p[index] == 2 || p[index] == 3) && p[index+3] == 0,
-              "精确缝合源需要未裁剪的解析片体");
+        // A closed knit can accept one level of untrimmed open groups.
+        // Reconstruct and validate each open shell independently before
+        // the final sewing; do not flatten or reuse its tessellation.
+        const bool group = closed && p[index] == 4;
+        check((group || p[index] == 1 || p[index] == 2 || p[index] == 3) && p[index+3] == 0,
+              "精确缝合源需要未裁剪的解析片体或一级开放缝合组");
+        if (group) {
+            const double n = p[index+1];
+            check(n >= 2 && n <= 16 && n == std::trunc(n), "精确缝合源片体组大小无效");
+            leaves += static_cast<size_t>(n);
+        } else {
+            ++leaves;
+        }
+        check(leaves <= 16, "精确缝合合计最多允许 16 个原始片体");
         const auto shape = openSurface({}, std::vector<double>(p.begin()+index, p.begin()+index+size));
         index += size;
         faces += count(shape, TopAbs_FACE);

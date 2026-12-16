@@ -1,0 +1,13 @@
+{
+  "title": "圆筒分组缝合",
+  "newPart": true,
+  "strict": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"feature","kind":"surfaceExtrude","plane":"front","profile":{"kind":"circle","radius":8},"depth":10},
+    {"type":"feature","kind":"surfaceFill","plane":"front","profile":{"kind":"circle","radius":8}},
+    {"type":"feature","kind":"surfaceKnit","surfaceIds":["$op1","$op2"]},
+    {"type":"feature","kind":"surfaceFill","plane":"front","offset":10,"profile":{"kind":"circle","radius":8}},
+    {"type":"feature","kind":"surfaceKnit","op":"boss","surfaceIds":["$op3","$op4"]}
+  ]
+}
