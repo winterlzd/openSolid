@@ -3614,6 +3614,109 @@ func (args mcpSketchArgs) trimPoints() ([]cad.Vec2, cad.Vec2, error) {
 
 // The batch owns the trial document. Failed operations are discarded by
 // handleBuildPart, including allocated IDs and the current editing session.
+// update_dimension can operate on a finished sketch in an atomic batch.
+// This function runs either on a private trial tab, or on an active edit
+// whose solver works on an independent sketch until all checks pass.
+func applySketchDimension(t *docTab, args mcpSketchArgs) (string, error) {
+	target := args.SketchID
+	if target == "" {
+		target = t.editID
+	}
+	if t.edit3DID != "" || t.editID != "" && t.editID != target {
+		return "", fmt.Errorf("请先结束对其他草图的编辑")
+	}
+	sk := t.partDoc.Sketch(target)
+	if sk == nil || target == "" {
+		return "", fmt.Errorf("请指定 sketchId 或先进入草图编辑")
+	}
+	id := args.DimensionID
+	if args.SourceDimension != "" {
+		if sk.SolidWorks == nil || id != "" {
+			return "", fmt.Errorf("原始标注只适用于导入草图，不能同时指定 dimensionId")
+		}
+		for _, c := range sk.Constraints {
+			if c.IsDimension() && c.SourceDimension == args.SourceDimension {
+				if id != "" {
+					return "", fmt.Errorf("草图内有多个同名标注 %q，请按 dimensionId 选择", args.SourceDimension)
+				}
+				id = c.ID
+			}
+		}
+		if id == "" {
+			return "", fmt.Errorf("草图 %s 中找不到标注 %q", sk.Name, args.SourceDimension)
+		}
+	}
+	trial, res, kind, err := trialSketchDimension(t.partDoc, sk, id, args.Value)
+	if err != nil {
+		return "", err
+	}
+	*sk, t.solve = *trial, res
+	if t.editID == "" {
+		t.editID = target
+		if err := stageFinishedSketch(t); err != nil {
+			return "", err
+		}
+	}
+	t.last = "尺寸已改为 " + formatDimension(kind, args.Value)
+	return id, nil
+}
+
+// Keep the existing interactive edit session live. When no session is
+// open, stage sketch solving, dependency rebuild and OCCT activation as
+// a single undoable transaction, just as for build_part.
+func (a *mcpAdapter) updateDimension(args mcpSketchArgs, guard mcpRevisionGuard, warnings []string) *mcp.ToolResult {
+	s := a.svc
+	s.mu.Lock()
+	t, err := s.requirePartTab()
+	if err != nil {
+		s.mu.Unlock()
+		return mcp.ErrorResult(err.Error())
+	}
+	if conflict := guard.conflictLocked(t); conflict != nil {
+		s.mu.Unlock()
+		return conflict
+	}
+	closed := t.editID == ""
+	previous := t.partBuild
+	frame := t.captureFrame("修改尺寸")
+	rollback := func() {}
+	if closed {
+		rollback, err = beginPartTrial(t)
+		if err != nil {
+			s.mu.Unlock()
+			return mcp.ErrorResult(err.Error())
+		}
+	}
+	id, err := applySketchDimension(t, args)
+	if err != nil {
+		rollback()
+		msg := appendDecodeWarningsToError(formatGuidanceErrorLocked(t, "sketch", "update_dimension", err), warnings)
+		s.mu.Unlock()
+		return mcp.ErrorResult(msg)
+	}
+	var delta *float64
+	if closed {
+		if failure := validateMCPKernel(t, previous, false, false); failure != nil {
+			rollback()
+			s.mu.Unlock()
+			return failure
+		}
+		diff := round4(t.partBuild.ReportedVolume() - previous.ReportedVolume())
+		delta = &diff
+		a.commitPartTrial(t)
+		t.bodyRev++
+	}
+	t.pushFrame(frame)
+	t.syncDirty()
+	t.rev++
+	t.sketchRev++
+	summary := a.mutationSummaryLocked(id)
+	summary.Warnings = append(summary.Warnings, warnings...)
+	summary.DeltaVolume = delta
+	summary.Revision = a.publishMutationLocked()
+	return mcp.JSONResult(summary)
+}
+
 func applySketchBatchEdit(t *docTab, args mcpSketchArgs) (string, error) {
 	sk := t.partDoc.Sketch(t.editID)
 	if err := resolveSketchArgs(sk, &args); err != nil {
@@ -3675,13 +3778,6 @@ func applySketchBatchEdit(t *docTab, args mcpSketchArgs) (string, error) {
 		*sk, t.solve = *trial, res
 		t.partDoc.SyncDesign()
 		return sk.ID, nil
-	case "update_dimension":
-		trial, _, _, err := trialSketchDimension(t.partDoc, sk, args.DimensionID, args.Value)
-		if err != nil {
-			return "", err
-		}
-		*sk = *trial
-		id = args.DimensionID
 	default:
 		return "", fmt.Errorf("未知草图编辑操作")
 	}
@@ -4420,7 +4516,7 @@ func compactReconstructedPart(s Snapshot) any {
 		InspectFeatures map[string]any `json:"inspectFeatures"`
 	}{
 		mcpMutationSummary{DocID: s.DocID, DocType: s.DocType, Title: s.Title, Units: s.Units, Revision: s.Revision,
-			FeatureCount: len(s.Features), BodyCount: len(s.Bodies), Volume: round4(s.Volume), Message: s.Message, Kernel: s.Kernel.Source, RequireExact: s.Kernel.Required},
+			FeatureCount: len(s.Features), BodyCount: len(s.Bodies), Volume: round4(s.reportedVolume()), Message: s.Message, Kernel: s.Kernel.Source, RequireExact: s.Kernel.Required},
 		compactReconstruction(s.Reconstruction), next("exact"), next("sketches"), next("features"),
 	}
 }

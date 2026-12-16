@@ -1,5 +1,6 @@
 """Run by TestPythonMCPInteractions against its isolated Go workspace."""
 
+import math
 import os
 import sys
 from pathlib import Path
@@ -105,3 +106,14 @@ with OpenSolidClient(sys.argv[1]) as client:
         check = client.inspect("compare", doc_id=part["docId"], if_revision=part["revision"],
                                reference_doc_id=source["docId"], reference_revision=source["revision"])
         assert check["comparison"]["match"]
+
+        # This public cube does not store a driving diameter. Add a native
+        # dimension, then change it after closing the sketch.
+        source_sketch = sketches[1]["id"]
+        client.sketch("edit", sketch_id=source_sketch)
+        client.sketch("add_dimension", dimension={"kind": "diameter", "refs": ["$1"], "value": 5})
+        client.sketch("finish")
+        dims = client.inspect("sketches", kind="dimensions", sketch_id=source_sketch)["sketches"][0]
+        updated = client.sketch("update_dimension", sketch_id=source_sketch,
+                                dimension_id=dims["dimensions"][0]["id"], value=6)
+        assert abs(updated["deltaVolume"] + math.pi * (3**2 - 2.5**2) * 10) < .001, updated

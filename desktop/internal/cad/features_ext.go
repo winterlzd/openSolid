@@ -20,7 +20,7 @@ func BuildRib(s *Sketch, bodies []*Mesh, thickness float64, flip, parallelToSket
 		return nil, fmt.Errorf("筋厚度必须大于 0")
 	}
 
-	bMin, bMax := unionBounds(bodies)
+	bMin, bMax := BodyBounds(bodies)
 	diag := bMax.Sub(bMin).Len()
 	if diag < 1e-6 {
 		diag = 100
@@ -353,7 +353,11 @@ func extrudeToInclinedPlane(s *Sketch, opts ExtrudeOptions, id string, sn, tn, t
 	return m, nil
 }
 
-func unionBounds(bodies []*Mesh) (min, max Vec3) {
+// BodyBounds returns the combined display mesh bounds in the mesh coordinate frame.
+func BodyBounds(bodies []*Mesh) (min, max Vec3) {
+	if len(bodies) == 0 {
+		return Vec3{}, Vec3{}
+	}
 	min, max = bodies[0].Bounds()
 	for _, b := range bodies[1:] {
 		bmin, bmax := b.Bounds()

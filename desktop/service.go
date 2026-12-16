@@ -413,6 +413,8 @@ type MeasureResult struct {
 
 // MassResult summarizes solid mass properties across all bodies.
 type MassResult struct {
+	Basis        string            `json:"basis"`
+	BoundsBasis  string            `json:"boundsBasis"`
 	Error        string            `json:"error,omitempty"`
 	Volume       float64           `json:"volume"`
 	Area         float64           `json:"area"`
@@ -2253,26 +2255,31 @@ func (s *Solid) AddRelation(in RelationInput) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, err
 	}
+	id, changed, err := t.addRelation(in)
+	if err != nil || !changed {
+		snap := s.snapshot(true)
+		snap.Created = id
+		s.mu.Unlock()
+		return snap, err
+	}
+	return s.unlockAndNotify(true), nil
+}
+
+// Called under the service lock by both interactive and MCP clients.
+func (t *docTab) addRelation(in RelationInput) (string, bool, error) {
 	sk := t.partDoc.Sketch(t.editID)
 	if sk == nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("请先开始或编辑草图")
+		return "", false, fmt.Errorf("请先开始或编辑草图")
 	}
 	kind := cad.ConstraintKind(in.Kind)
 	if !knownRelation(kind) {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("不支持的几何关系")
+		return "", false, fmt.Errorf("不支持的几何关系")
 	}
 	seq := cad.Document{NextID: t.partDoc.NextID}
 	c := buildRelationConstraint(&seq, "", in)
 	trial, res, existing, err := trialSketchRelation(sk, c, in)
 	if err != nil || trial == nil {
-		snap := s.snapshot(true)
-		snap.Created = existing
-		s.mu.Unlock()
-		return snap, err
+		return existing, false, err
 	}
 	if drag := t.dragSession; in.RequireTouch && drag != nil && drag.sketchID == sk.ID && drag.point == c.A {
 		drag.moved = true
@@ -2285,7 +2292,7 @@ func (s *Solid) AddRelation(in RelationInput) (Snapshot, error) {
 	t.rev++
 	t.sketchRev++
 	t.last = "已添加" + relationLabel(kind)
-	return s.unlockAndNotify(true), nil
+	return c.ID, true, nil
 }
 
 func buildRelationConstraint(d *cad.Document, newEntityID string, in RelationInput) *cad.Constraint {
@@ -2336,6 +2343,18 @@ func (s *Solid) AddDimension(in DimensionInput) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, err
 	}
+	id, changed, err := t.addDimension(in)
+	if err != nil || !changed {
+		snap := s.snapshot(true)
+		snap.Created = id
+		s.mu.Unlock()
+		return snap, err
+	}
+	return s.unlockAndNotify(true), nil
+}
+
+// Called under the service lock by both interactive and MCP clients.
+func (t *docTab) addDimension(in DimensionInput) (string, bool, error) {
 	sk := t.partDoc.Sketch(t.editID)
 	trial, seq := sk.Clone(), cad.Document{NextID: t.partDoc.NextID}
 	c, res, err := addSketchDimension(&seq, trial, in)
@@ -2343,9 +2362,7 @@ func (s *Solid) AddDimension(in DimensionInput) (Snapshot, error) {
 		err = sk.CheckCornerProfile(trial)
 	}
 	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
+		return "", false, err
 	}
 	t.pushUndo("添加尺寸")
 	*sk, t.solve, t.created, t.partDoc.NextID = *trial, res, c.ID, seq.NextID
@@ -2353,7 +2370,7 @@ func (s *Solid) AddDimension(in DimensionInput) (Snapshot, error) {
 	t.rev++
 	t.sketchRev++
 	t.last = "已添加尺寸 " + formatDimension(c.Kind, in.Value)
-	return s.unlockAndNotify(true), nil
+	return c.ID, true, nil
 }
 
 func addSketchDimension(d *cad.Document, sk *cad.Sketch, in DimensionInput) (*cad.Constraint, cad.SolveResult, error) {
@@ -3635,14 +3652,18 @@ func (s *Solid) rebuildWorkspace(force bool) Snapshot {
 	return snap
 }
 
-// MassProperties computes exact polyhedral volume, area, COM, bounds, and inertia
-// for the active part (or assembly).
+// MassProperties uses OCCT for a finished native part of uniform density.
+// The reported basis distinguishes that case from mesh integration.
 func (s *Solid) MassProperties(densityKgM3 float64) MassResult {
 	return s.MassPropertiesInFrame(densityKgM3, "")
 }
 func (s *Solid) MassPropertiesInFrame(densityKgM3 float64, frameID string) MassResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.massPropertiesLocked(densityKgM3, frameID)
+}
+
+func (s *Solid) massPropertiesLocked(densityKgM3 float64, frameID string) MassResult {
 	t := s.ws.activeTab()
 	if frameID != "" && t.kind != DocKindPart {
 		return MassResult{Error: "局部坐标系仅适用于零件"}
@@ -3656,6 +3677,7 @@ func (s *Solid) MassPropertiesInFrame(densityKgM3 float64, frameID string) MassR
 		}
 		mp := cad.ComputeAssemblyMassProperties(t.asmDoc, t.asmBuild)
 		return MassResult{
+			Basis: "mesh", BoundsBasis: "mesh",
 			Volume:       mp.Volume,
 			Area:         mp.Area,
 			CenterOfMass: mp.CenterOfMass,
@@ -3684,8 +3706,45 @@ func (s *Solid) MassPropertiesInFrame(densityKgM3 float64, frameID string) MassR
 		}
 		bodies = cad.BodiesInFrame(bodies, frame)
 	}
-	mp := cad.ComputeDocumentMassProperties(t.partDoc, bodies, densityKgM3) // port-part-adv: auto-use assigned material density
+	// A uniform override takes precedence over individual body materials.
+	// Retain the per-body weighted calculation for heterogeneous parts.
+	density, uniform := densityKgM3, true
+	if density <= 0 {
+		density = t.partDoc.EffectiveDensity("body1")
+		for i := 1; i < len(bodies); i++ {
+			if density != t.partDoc.EffectiveDensity(fmt.Sprintf("body%d", i+1)) {
+				uniform = false
+				break
+			}
+		}
+	}
+	if uniform && len(bodies) > 0 && t.partBuild.Kernel.Source == "occt" && t.editID == "" && t.edit3DID == "" {
+		target := exportTarget{frameID: frameID, id: t.id, rev: t.rev}
+		lo, hi := cad.BodyBounds(bodies)
+		// Only the display bounds use the mesh. Integrate all moments on
+		// the same B-Rep used for exact export, outside the workspace lock.
+		s.mu.Unlock()
+		report, err := s.inspectExactTarget(density, target)
+		s.mu.Lock()
+		if err != nil {
+			return MassResult{Error: err.Error()}
+		}
+		if s.ws.activeTab() != t || t.rev != target.rev {
+			return MassResult{Error: "文档已更改，请重新检查质量"}
+		}
+		m := report.MassProperties
+		if m == nil || report.Model.Solids == 0 {
+			return MassResult{Error: "未取得 OCCT 实体质量数据"}
+		}
+		return MassResult{
+			Basis: "occt", BoundsBasis: "mesh", Volume: report.Model.Volume, Area: report.Model.Area - report.Model.SurfaceArea,
+			Mass: m.Mass, Density: m.Density, CenterOfMass: m.CenterOfMass, InertiaCOM: m.InertiaCOM, InertiaOrig: m.InertiaOrig,
+			BoundsMin: lo, BoundsMax: hi,
+		}
+	}
+	mp := cad.ComputeDocumentMassProperties(t.partDoc, bodies, densityKgM3)
 	return MassResult{
+		Basis: "mesh", BoundsBasis: "mesh",
 		Volume:       mp.Volume,
 		Area:         mp.Area,
 		CenterOfMass: mp.CenterOfMass,

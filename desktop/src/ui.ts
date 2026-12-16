@@ -3061,6 +3061,11 @@ export function renderSketchPanel(
 
   const wrap = document.createElement("div");
   wrap.className = "property";
+  const references = sk.solidWorks?.referenceIds ?? [];
+  const linked = entities.filter(e => references.includes(e.id) && e.projection).length;
+  const fixed = entities.filter(e => references.includes(e.id) && !e.projection &&
+    constraints.some(c => c.kind === "fixed" && c.refs?.length === 1 && c.refs[0] === e.id)).length;
+  const removed = references.filter(id => !entities.some(e => e.id === id)).length;
   const sketchOwner = sk.solidWorks && _snap.features?.find(f => f.sketchId === sk.id);
   const st = skEx.status ?? (skEx.solved ? (skEx.dof === 0 ? "fully" : "under") : "over");
   const stText = st === "fully" ? "完全定义" : st === "under" ? `欠定义 (${skEx.dof})` : st === "conflict" ? "约束冲突" : "过定义";
@@ -3079,6 +3084,7 @@ export function renderSketchPanel(
         <span style="color:${st === "fully" ? "var(--ok)" : st === "under" ? "var(--accent)" : "var(--warn)"};font-weight:600">${escapeHTML(stText)}</span>
       </div>
       ${sk.solidWorks ? `<div class="pm-note">${sketchOwner ? `SOLIDWORKS 草图 · 用于 ${escapeHTML(sketchOwner.name)}` : "SOLIDWORKS 独立草图 · 当前未用于轮廓特征"}</div>
+        ${references.length ? `<div class="pm-note" id="pm-source-refs" title="关联参考随前序特征更新。固定参考保留导入时的位置。">外部参考 ${references.length} · 已关联 ${linked} · 固定 ${fixed}${removed ? ` · 已删除 ${removed}` : ""}</div>` : ""}
         ${sk.solidWorks.dimensions?.length ? `<details class="pm-note">
           <summary>原始标注 · 已关联 ${dims.filter(d => d.sourceDimension).length}/${sk.solidWorks.dimensions.length}</summary>
           <div style="max-height:90px;overflow:auto;overflow-wrap:anywhere">导入时的数值 · ${escapeHTML(sk.solidWorks.dimensions.join("　"))}</div>
@@ -3320,7 +3326,12 @@ export function renderSketchPanel(
   } else {
     for (const d of dims) {
       const span = document.createElement("span");
-      span.textContent = dimensionLabel(d, units);
+      span.textContent = (d.sourceDimension ? d.sourceDimension + " · " : "") + dimensionLabel(d, units);
+      if (d.sourceDimension) {
+        span.dataset.sourceDimension = d.sourceDimension;
+        span.title = span.textContent;
+        span.style.overflowWrap = "anywhere";
+      }
       if (skEx.conflictingIds?.includes(d.id)) { span.className="error"; span.textContent += " · 冲突"; }
       else if (skEx.redundantIds?.includes(d.id)) { span.className="redundant"; span.textContent += " · 冗余"; }
       const actions = document.createElement("div");
@@ -3330,6 +3341,7 @@ export function renderSketchPanel(
       edit.type = "button";
       edit.className = "relbtn";
       edit.textContent = d.driving ? "改" : "参考";
+      if (d.sourceDimension && d.driving) edit.ariaLabel = "修改 " + d.sourceDimension;
       edit.disabled = !d.driving;
       edit.addEventListener("click", async () => {
         if (handlers.openInlineDimension) {
@@ -4561,6 +4573,7 @@ export function renderMeasurePanel(
 }
 
 export interface MassResultUI {
+  basis?: string;
   volume: number;
   area: number;
   density?: number;
@@ -4583,6 +4596,7 @@ export function renderMassPanel(host: HTMLElement, res: MassResultUI, units: Uni
       </div>
     </div>
     <div class="pm-body">
+      <div class="pm-note" id="pm-mass-basis">${res.basis === "occt" ? "OCCT 实体积分" : "网格近似"}</div>
       <div class="pm-dims">
         <span>密度</span><span>${(res.density ?? 0.00785).toFixed(5)} g/mm³</span>
         <span>质量</span><span>${(res.mass ?? res.volume * (res.density ?? 0.00785)).toFixed(2)} g</span>

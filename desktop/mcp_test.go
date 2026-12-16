@@ -4415,6 +4415,9 @@ func TestMCPVisualSnapshotCapture(t *testing.T) {
 
 	// 1. Default ISO JPEG snapshot (640x480)
 	_, isoImg, isoBytes, isoMeta := callSnapshot(map[string]any{"what": "snapshot"})
+	if math.Abs(num(isoMeta, "volume")-svc.State().reportedVolume()) > 1e-4 {
+		t.Fatalf("snapshot volume disagrees with the current model: %v", isoMeta)
+	}
 	if isoImg.Bounds().Dx() != 640 || isoImg.Bounds().Dy() != 480 {
 		t.Fatalf("expected 640x480 default iso snapshot, got %v", isoImg.Bounds())
 	}
@@ -6793,6 +6796,9 @@ func TestMCPSolidWorksReconstruction(t *testing.T) {
 		t.Fatal(got)
 	}
 	r := got["reconstruction"].(obj)
+	if math.Abs(num(got, "volume")-num(r, "initialVolume")) > 1e-4 {
+		t.Fatal("rebuild summary used mesh volume", got)
+	}
 	if r["inferred"] != true || r["comparisonAtImport"] != true || num(r, "stepCount") != 2 || num(r, "sourceFaces") != 8 {
 		t.Fatal(r)
 	}
@@ -6944,5 +6950,161 @@ func TestMCPCurveNetworkSketchOrder(t *testing.T) {
 	probe := c.mustTool("inspect", obj{"what": "surfaces", "id": result["createdId"], "params": obj{"patch": 3, "uv": []int{0, 0}}})
 	if p := probe["evaluation"].(obj)["point"].(obj); math.Abs(num(p, "z")-5) > 1e-12 || num(probe, "patchCount") != 4 || len(s.State().Sketches) != 6 {
 		t.Fatal(probe)
+	}
+}
+
+// A generated source sketch keeps this regression independent of the
+// proprietary input. The native circle parser is tested in exchange.
+func TestMCPSourceDimensionTransaction(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	step := func(p obj) obj { return obj{"type": "sketch", "params": p} }
+	c.mustTool("build_part", obj{"ops": []obj{
+		step(obj{"action": "begin", "plane": "front"}),
+		step(obj{"action": "add_entities", "entities": []obj{{"kind": "circle", "radius": 5}}}),
+		step(obj{"action": "add_dimension", "dimension": obj{"kind": "diameter", "refs": []string{"$1"}, "value": 10}}),
+		step(obj{"action": "finish"}),
+		{"type": "feature", "params": obj{"kind": "extrude", "sketchId": "$last", "depth": 8}},
+	}})
+	s.mu.Lock()
+	sk := s.ws.activeTab().partDoc.Sketches[0]
+	sk.SolidWorks = &cad.SolidWorksSketch{ID: 42, Dimensions: []string{"D2 = Ø10"}}
+	k := sk.Constraints[0]
+	k.SourceDimension = "D2"
+	s.mu.Unlock()
+	read := func() obj {
+		o := c.mustTool("inspect", obj{"what": "sketches", "kind": "dimensions", "sketchId": sk.ID})["sketches"].([]any)[0].(obj)
+		return o["dimensions"].([]any)[0].(obj)
+	}
+	if d := read(); d["sourceDimension"] != "D2" || d["value"] != 10. || d["unit"] != "mm" {
+		t.Fatal(d)
+	}
+	start := s.State()
+	args := func(label string, v float64) obj {
+		return obj{"action": "update_dimension", "sketchId": sk.ID, "params": obj{"sourceDimension": label, "value": v}}
+	}
+	for _, bad := range []obj{{"sourceDimension": "D2"}, {"value": 11}, {"sourceDimension": "D2", "dimensionId": k.ID, "value": 11}, {"sourceDimension": "D2", "value": nil}} {
+		in := obj{"action": "update_dimension", "sketchId": sk.ID, "params": bad}
+		if r := c.rpc("tools/call", obj{"name": "sketch", "arguments": in}); r.Error == nil {
+			t.Fatal("invalid selector", bad)
+		}
+	}
+	for _, a := range []obj{args("D1", 11), args("D2", 0), args("D2", -1), {"action": "update_dimension", "sketchId": "unknown", "dimensionId": k.ID, "value": 11}} {
+		if _, bad, _ := c.callTool("sketch", a); !bad {
+			t.Fatal("invalid value or identifier", a)
+		}
+	}
+	if _, bad, _ := c.callTool("build_part", obj{"ops": []obj{step(args("D2", 12)), step(args("missing", 11))}}); !bad {
+		t.Fatal("partial update committed")
+	}
+	update := args("D2", 12)
+	sim := c.mustTool("build_part", obj{"ops": []obj{step(update)}, "dryRun": true, "requireExact": exchange.Available()})
+	if sim["committed"] != false || sim["ok"] != true || s.State().Revision != start.Revision || read()["value"] != 10. {
+		t.Fatal(sim)
+	}
+	guard := sim["commitGuard"].(obj)
+	for name, v := range guard {
+		update[name] = v
+	}
+	done := c.mustTool("sketch", update)
+	change := num(done, "deltaVolume")
+	if change <= 0 || change != num(sim["summary"].(obj), "deltaVolume") || read()["value"] != 12. || s.State().Sketch != nil {
+		t.Fatal(sim, done)
+	}
+	if exchange.Available() && math.Abs(change-math.Pi*8*(36-25)) > 1e-3 {
+		t.Fatal("diameter delta", done)
+	}
+	if _, bad, why := c.callTool("sketch", update); !bad || !strings.Contains(why, "revision_conflict") {
+		t.Fatal("stale guard", why)
+	}
+	if a := s.Undo(); a.Sketch != nil || read()["value"] != 10. {
+		t.Fatal("undo", read())
+	}
+	if a := s.Redo(); a.Sketch != nil || read()["value"] != 12. {
+		t.Fatal("redo", read())
+	}
+	c.mustTool("build_part", obj{"ops": []obj{step(obj{"action": "update_dimension", "dimensionId": k.ID, "sketchId": sk.ID, "value": 11})}})
+	if read()["value"] != 11. {
+		t.Fatal("closed dimensionId", read())
+	}
+	c.mustTool("sketch", obj{"action": "edit", "sketchId": sk.ID})
+	c.mustTool("sketch", args("D2", 10))
+	if s.State().Sketch == nil || read()["value"] != 10. {
+		t.Fatal("lost edit session")
+	}
+	c.mustTool("sketch", obj{"action": "cancel"})
+	if read()["value"] != 11. {
+		t.Fatal("cancel", read())
+	}
+}
+
+func TestMCPSourceReferenceStatus(t *testing.T) {
+	type obj = map[string]any
+	sk := &cad.Sketch{SolidWorks: &cad.SolidWorksSketch{ID: 17, ReferenceIDs: []string{"p", "q", "r", "s"}},
+		Entities:    []*cad.Entity{{ID: "p", Projection: &cad.ProjectionRef{EdgeID: "edge", CurveKind: "line"}}, {ID: "q"}, {ID: "r"}, {ID: "local"}},
+		Constraints: []*cad.Constraint{{Kind: cad.Fixed, Refs: []string{"q"}}, {Kind: cad.Fixed, Refs: []string{"local"}}}}
+	out := obj{}
+	describeSketchSource(cad.NewDocument(), sk, out, false)
+	if out["referenceCount"] != 4 || out["linkedCount"] != 1 || out["fixedCount"] != 1 || out["removedCount"] != 1 {
+		t.Fatal(out)
+	}
+	page, _, err := filteredSketchPage(sk, "entities", "", 0, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := page["entities"].([]obj)
+	if items[0]["sourceReference"] != true || fmt.Sprint(items[0]["edgeTopoId"]) != "edge" || items[3]["sourceReference"] != nil {
+		t.Fatal(items)
+	}
+	sk.Constraints = []*cad.Constraint{{ID: "d1", Kind: cad.Diameter, SourceDimension: "D1"}, {ID: "d2", Kind: cad.Radius, SourceDimension: "D1"}}
+	sk.ID = "sk"
+	doc := cad.NewDocument()
+	doc.Sketches = []*cad.Sketch{sk}
+	if _, e := applySketchDimension(&docTab{partDoc: doc}, mcpSketchArgs{SketchID: "sk", SourceDimension: "D1", Value: 3}); e == nil || !strings.Contains(e.Error(), "多个") {
+		t.Fatal(e)
+	}
+}
+
+func TestMCPMassMeasurementBasisAndGuards(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	a := &mcpAdapter{svc: s}
+	d := c.mustTool("create_primitive", obj{"kind": "cylinder", "plane": "front", "radius": 3, "depth": 7})
+	mat := c.mustTool("ref_geom", obj{"action": "set_material", "bodyId": "body1", "materialId": "aluminum_6061_t6"})
+	if _, bad, msg := c.callTool("inspect", obj{"what": "mass", "docId": d["docId"], "ifRevision": d["revision"]}); !bad || !strings.Contains(msg, "revision_conflict") {
+		t.Fatal("accepted stale mass", msg)
+	}
+	x := c.mustTool("inspect", obj{"what": "mass", "docId": mat["docId"], "ifRevision": mat["revision"]})
+	v := num(x, "volume")
+	if x["materialId"] != "aluminum_6061_t6" || x["boundsBasis"] != "mesh" || x["revision"] != mat["revision"] || math.Abs(num(x, "density")-2700) > 1e-9 || math.Abs(num(x, "mass")-v*2700e-9) > 1e-10 {
+		t.Fatal("material density", x)
+	}
+	state := s.State()
+	body := a.compactActiveDoc()["bodies"].([]obj)[0]
+	if state.Kernel != nil && state.Kernel.Source == "occt" {
+		if x["basis"] != "occt" || body["measurementBasis"] != "occt" || math.Abs(v-63*math.Pi) > 1e-6 || math.Abs(num(x, "area")-60*math.Pi) > 1e-6 || math.Abs(num(body, "volume")-v) > .0001 {
+			t.Fatal(x, body)
+		}
+		if math.Abs(x["centerOfMass"].([]any)[2].(float64)-3.5) > 1e-9 || math.Abs(num(x["inertiaCom"].(obj), "izz")-4.5*num(x, "mass")) > 1e-10 {
+			t.Fatal(x)
+		}
+	} else if x["basis"] != "mesh" || body["measurementBasis"] != "mesh" {
+		t.Fatal("missing mesh label", x)
+	}
+	if math.Abs(num(d, "volume")-v) > .0001 || state.Revision != int(num(mat, "revision")) {
+		t.Fatal("different volume or revision", d, x)
+	}
+	// Preserve heterogeneous material weights when a single B-Rep
+	// moment integral cannot represent the density distribution.
+	c.mustTool("create_primitive", obj{"kind": "box", "plane": "front", "center": []float64{20, 0}, "width": 5, "height": 4, "depth": 7, "merge": false})
+	y := c.mustTool("inspect", obj{"what": "mass"})
+	if y["basis"] != "mesh" || num(y, "density") <= 2700 || num(y, "density") >= 7850 {
+		t.Fatal("lost body materials", y)
+	}
+	z := c.mustTool("inspect", obj{"what": "mass", "density": 1000})
+	if num(z, "density") != 1000 || math.Abs(num(z, "mass")-num(z, "volume")*1e-6) > 1e-10 {
+		t.Fatal(z)
 	}
 }

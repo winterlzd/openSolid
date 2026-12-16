@@ -1236,6 +1236,7 @@ class OpenSolidClient:
         action: str,
         *,
         sketch_id: str | None = None,
+        doc_id: str | None = None,
         plane: str | None = None,
         face_topo_id: str | None = None,
         edge_topo_id: str | None = None,
@@ -1250,15 +1251,21 @@ class OpenSolidClient:
         contacts: Sequence[Mapping[str, Any]] | None = None,
         preview: bool | None = None,
         cascade: bool | None = None,
+        source_dimension: str | None = None,
+        dimension_id: str | None = None,
+        value: float | None = None,
         params: Mapping[str, Any] | None = None,
         if_revision: int | None | object = _UNSET,
         **extra: Any,
     ) -> dict[str, Any]:
         """Call ``sketch`` tool (2D/3D parametric sketch creation, entities, constraints, repair)."""
+        opts = dict(params or {})
+        opts.update(_drop_none({"sourceDimension": source_dimension, "dimensionId": dimension_id, "value": value}))
         args = _drop_none(
             {
                 "action": action,
                 "sketchId": sketch_id,
+                "docId": doc_id,
                 "plane": plane,
                 "faceTopoId": face_topo_id,
                 "edgeTopoId": edge_topo_id,
@@ -1273,7 +1280,7 @@ class OpenSolidClient:
                 "contacts": [dict(c) for c in contacts] if contacts is not None else None,
                 "preview": preview,
                 "cascade": cascade,
-                "params": dict(params) if params is not None else None,
+                "params": opts or None,
             }
         )
         args.update(extra)

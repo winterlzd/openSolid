@@ -2,6 +2,7 @@ package exchange
 
 import (
 	"bytes"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -99,7 +100,7 @@ func swRelations(data swRecord) []swAttribute {
 		}
 		switch r.kind {
 		case 4, 5: // horizontal / vertical
-		case 6, 7, 8, 9, 12, 13, 14: // tangent, parallel, perpendicular, coincident, midpoint, virtual sharp, equal
+		case 6, 7, 8, 9, 10, 12, 13, 14, 27: // tangent, parallel, perpendicular, coincident, concentric, midpoint, virtual sharp, equal, collinear
 			if r.b.tag == 0 {
 				continue
 			}
@@ -126,7 +127,8 @@ func swLearnTag(id *int, tag int) {
 		*id = -1
 	}
 }
-func (g swGeometry) attributes(doc *cad.Document, sk *cad.Sketch, data swRecord, known *swTags) {
+func (g swGeometry) attributes(doc *cad.Document, sk *cad.Sketch, objects []swRecord, known *swTags, external *[]swExternal) {
+	data := objects[len(objects)-1]
 	dims, rels := swDimensionRecords(data), swRelations(data)
 	tags := *known
 	for _, d := range dims {
@@ -152,16 +154,55 @@ func (g swGeometry) attributes(doc *cad.Document, sk *cad.Sketch, data swRecord,
 	if tags.line < 0 || tags.arc < 0 || tags.line == tags.arc {
 		return
 	}
-	*known = tags
-	original, n := len(sk.Constraints), len(sk.Entities)
+	// Do not let a malformed component reference invalidate unrelated
+	// local dimensions. Retry once without optional external geometry.
+	startID := doc.NextID
+	for _, include := range []bool{true, false} {
+		trial := swGeometry{points: slices.Clone(g.points), lines: slices.Clone(g.lines), arcs: slices.Clone(g.arcs), faceAliases: map[int]bool{}}
+		var refs []swExternal
+		if include {
+			refs = trial.externalGeometry(doc, sk, objects, tags, rels)
+		}
+		if trial.applyAttributes(doc, sk, tags, rels, maps.Clone(dims), refs) {
+			*known = tags
+			*external = usedSWReferences(sk, refs)
+			for _, ref := range *external {
+				sk.SolidWorks.ReferenceIDs = append(sk.SolidWorks.ReferenceIDs, ref.id)
+			}
+			return
+		}
+		doc.NextID = startID
+		if len(refs) == 0 {
+			return
+		}
+	}
+}
+
+// Every candidate external reference initially contributes one entity
+// and one fixed constraint. A failure restores the unmodified local data.
+func (g swGeometry) applyAttributes(doc *cad.Document, sk *cad.Sketch, tags swTags, rels []swAttribute, dims map[string]swAttribute, refs []swExternal) bool {
+	original, n := len(sk.Constraints)-len(refs), len(sk.Entities)-len(refs)
+	for _, r := range rels {
+		if r.kind == 12 {
+			g.addMidpoint(doc, sk, tags, r)
+		}
+	}
 	for _, r := range rels {
 		if r.kind == 13 {
 			g.sharp(doc, sk, tags, r)
 		}
 	}
+	// Keep both coordinates of coincident points and midpoints together.
+	// A single incidence equation may already follow from a centred
+	// rectangle, a construction line and two midpoint relationships.
+	var incidence []*cad.Constraint
 	for _, r := range rels {
 		if c := g.relation(tags, r); c != nil {
 			c.ID = doc.NewID("k")
+			if c.Kind == cad.PointOnLine || c.Kind == cad.PointOnCircle || c.Kind == cad.Parallel && len(g.faceAliases) > 0 {
+				incidence = append(incidence, c)
+				continue
+			}
 			sk.Constraints = append(sk.Constraints, c)
 		}
 	}
@@ -180,6 +221,7 @@ func (g swGeometry) attributes(doc *cad.Document, sk *cad.Sketch, data swRecord,
 			sk.Constraints = append(sk.Constraints, c)
 		}
 	}
+	sk.Constraints = append(sk.Constraints, incidence...)
 	// A source sketch can contain dependent equations (e.g. both parallel
 	// and two perpendiculars). Keep only an independent set, and fall back
 	// to shared endpoints if the solver cannot validate the translation.
@@ -193,8 +235,10 @@ func (g swGeometry) attributes(doc *cad.Document, sk *cad.Sketch, data swRecord,
 		if !res.Solved || res.Status == "over" {
 			sk.Constraints = sk.Constraints[:original]
 			sk.Entities = sk.Entities[:n]
+			return false
 		}
 	}
+	return true
 }
 
 func (g swGeometry) curve(t swTags, h swHandle) *cad.Entity {
@@ -315,6 +359,25 @@ func (g swGeometry) relation(t swTags, r swAttribute) *cad.Constraint {
 		}
 		return nil
 	}
+	if r.kind == 9 {
+		if a == nil {
+			a, r.a, r.b = b, r.b, r.a
+		}
+		p, ok := g.point(t, r.b)
+		if a == nil || !ok || p.ref.Entity == a.ID {
+			return nil
+		}
+		c := &cad.Constraint{A: p.ref, Refs: []string{a.ID}}
+		if a.Kind == cad.EntityLine && math.Abs(swDir(a).Cross(p.p.Sub(a.Pts[0]))) <= 1e-8 {
+			c.Kind = cad.PointOnLine
+			return c
+		}
+		if (a.Kind == cad.EntityCircle || a.Kind == cad.EntityArc) && math.Abs(p.p.Dist(a.Pts[0])-a.RadiusAt()) <= 1e-8 {
+			c.Kind = cad.PointOnCircle
+			return c
+		}
+		return nil
+	}
 	if r.kind == 12 {
 		if a == nil {
 			a, r.a, r.b = b, r.b, r.a
@@ -351,6 +414,10 @@ func (g swGeometry) relation(t swTags, r swAttribute) *cad.Constraint {
 	lines := r.a.tag == t.line && r.b.tag == t.line
 	var delta float64
 	switch {
+	case r.kind == 10 && r.a.tag == t.arc && r.b.tag == t.arc:
+		c.Kind, delta = cad.Concentric, a.Pts[0].Dist(b.Pts[0])
+	case r.kind == 27 && lines && (g.faceAliases[r.a.index] || g.faceAliases[r.b.index]):
+		c.Kind, delta = cad.Colinear, math.Max(math.Abs(swDir(a).Cross(swDir(b))), math.Abs(swDir(a).Cross(b.Pts[0].Sub(a.Pts[0]))))
 	case r.kind == 7 && lines:
 		c.Kind, delta = cad.Parallel, swDir(a).Cross(swDir(b))
 	case r.kind == 8 && lines:

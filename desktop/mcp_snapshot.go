@@ -156,7 +156,7 @@ func (a *mcpAdapter) handleInspectSnapshot(ctx context.Context, args mcpInspectA
 	case DocKindPart:
 		if t.partBuild != nil {
 			bodyCount = len(t.partBuild.Bodies)
-			vol = round4(t.partBuild.Volume)
+			vol = round4(t.partBuild.ReportedVolume())
 			bounds = computeBodiesBounds(t.partBuild.Bodies)
 		}
 	case DocKindAssembly:

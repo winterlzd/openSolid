@@ -662,6 +662,16 @@ class TestOpenSolidMCPClient(unittest.TestCase):
         self.httpd.server_close()
         self.thread.join(timeout=2)
 
+    def test_sketch_dimension_selectors(self) -> None:
+        with OpenSolidClient(self.mcp_url) as client:
+            client.sketch("update_dimension", sketch_id="sk2", doc_id="doc-1", source_dimension="D4", value=7.5)
+            args = self.state.calls[-1]["arguments"]
+            self.assertEqual(args["params"], {"sourceDimension": "D4", "value": 7.5})
+            self.assertEqual(args["sketchId"], "sk2")
+            self.assertEqual(args["docId"], "doc-1")
+            client.sketch("update_dimension", dimension_id="c9", value=0)
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"dimensionId": "c9", "value": 0})
+
     def test_numeric_views_and_preview_preserve_live_guard(self) -> None:
         with OpenSolidClient(self.mcp_url) as client:
             client.inspect()

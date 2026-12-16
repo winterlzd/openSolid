@@ -148,8 +148,8 @@ func swPointTable(objects []swRecord, origin []byte) []swPoint {
 			continue
 		}
 		if e.word(39) != 0 {
-			// The only external point we can represent without inventing a
-			// dependency is an explicit reference to the model origin.
+			// Handle the model origin here. Other vertices require a typed
+			// external reference and a matching relation in the next pass.
 			if len(origin) > 0 {
 				if j := bytes.Index(e, origin); j >= 0 {
 					v := e[j+len(origin):]
@@ -176,6 +176,7 @@ func swPointTable(objects []swRecord, origin []byte) []swPoint {
 type swGeometry struct {
 	points      []swPoint
 	lines, arcs []*cad.Entity
+	faceAliases map[int]bool
 }
 
 func swSegments(objects []swRecord, n int) (int, bool) {
@@ -236,7 +237,7 @@ func swSegments(objects []swRecord, n int) (int, bool) {
 // Every real arc has a signed orientation, a centre and four unused handles.
 // Equal endpoints encode a full circle. Reject an incomplete sketch as a
 // unit rather than publishing a plausible but broken contour.
-func decodeSWProfile(doc *cad.Document, key *swKeyword, b swRecord, origin []byte, tags *swTags) *cad.Sketch {
+func decodeSWProfile(doc *cad.Document, key *swKeyword, b swRecord, origin []byte, tags *swTags, external *[]swExternal) *cad.Sketch {
 	data, plane := swProfileData(b)
 	if data == nil {
 		return nil
@@ -326,6 +327,6 @@ func decodeSWProfile(doc *cad.Document, key *swKeyword, b swRecord, origin []byt
 	}
 	// The attribute region follows the last segment, inside the same
 	// support record. Its recovery never changes the original coordinates.
-	g.attributes(doc, sk, objects[len(objects)-1], tags)
+	g.attributes(doc, sk, objects, tags, external)
 	return sk
 }

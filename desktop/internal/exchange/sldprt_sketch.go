@@ -96,6 +96,7 @@ type swFeatureRecord struct {
 	key        *swKeyword
 	start, end int
 	data       swRecord
+	external   []swExternal
 }
 
 type swFeatureIndex struct {
@@ -194,7 +195,7 @@ func recoverSketches(doc *cad.Document, keywords, features []byte) *swFeatureInd
 			continue
 		}
 		trial := &cad.Document{NextID: doc.NextID}
-		sk := decodeSWProfile(trial, r.key, records[i].data, origin, &tags)
+		sk := decodeSWProfile(trial, r.key, records[i].data, origin, &tags, &records[i].external)
 		if sk == nil || len(sk.Entities) > remaining {
 			continue
 		}

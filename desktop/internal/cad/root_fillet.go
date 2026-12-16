@@ -235,7 +235,34 @@ func (rr rootRoll) mergePreview(base, tool *Mesh) *Mesh {
 	a, b := transform(base), transform(tool)
 	merged, contact := refineBoolean(a, b, boolUnion)
 	if !validate(merged, contact) {
-		return nil
+		// Near the tangent line, two intersections can fall into a single
+		// absolute weld cell. Use a finer cell by changing units only in
+		// the local Boolean. A power of two preserves the input mantissas.
+		// Restore the original surface descriptors before any measurement.
+		const scale = 64.
+		if !contact || math.Max(a.diagonal(), b.diagonal())*scale > 1e7 {
+			return nil
+		}
+		rescale := func(m *Mesh, k float64) {
+			for i, v := range m.Verts {
+				m.Verts[i] = v.Scale(k)
+			}
+			for id, f := range m.Faces {
+				f.Origin = f.Origin.Scale(k)
+				f.Radius *= k
+				m.Faces[id] = f
+			}
+		}
+		rescale(a, scale)
+		rescale(b, scale)
+		merged, contact = refineBoolean(a, b, boolUnion)
+		if merged == nil {
+			return nil
+		}
+		rescale(merged, 1/scale)
+		if !validate(merged, contact) {
+			return nil
+		}
 	}
 	toWorld := basisChangeMat4([3]Vec3{V3(1, 0, 0), V3(0, 1, 0), V3(0, 0, 1)}, [3]Vec3{rr.side, y, z})
 	return merged.Transform(Translate4(rr.a).Mul(toWorld))

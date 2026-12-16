@@ -1306,8 +1306,16 @@ func (d *Document) validateLoaded() error {
 			return fmt.Errorf("零件包含空草图")
 		}
 		if src := s.SolidWorks; src != nil {
-			if len(src.Dimensions) > 64 || src.ID == 0 {
+			if len(src.Dimensions) > 64 || len(src.ReferenceIDs) > 64 || src.ID == 0 {
 				return fmt.Errorf("草图 %s 的来源信息无效", s.Name)
+			}
+			seen := make(map[string]bool, len(src.ReferenceIDs))
+			for _, id := range src.ReferenceIDs {
+				if id == "" || len(id) > 128 || seen[id] {
+					return fmt.Errorf("草图 %s 的来源参考无效", s.Name)
+				}
+				// An edit may remove an entity without erasing its provenance.
+				seen[id] = true
 			}
 			for _, label := range src.Dimensions {
 				if len(label) > 385 {

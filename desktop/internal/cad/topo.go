@@ -64,9 +64,10 @@ type FaceGroup struct {
 // or smooth spline chain) extracted from B-Rep face boundaries.
 type EdgeGroup struct {
 	// A split cylinder is never a usable face reference. For a unique
-	// generator identified on the other face, the branch and both end
+	// generator or rim arc on an intact plane, the branch and both end
 	// supports are hashed into ID. This proof is rebuilt, never decoded.
 	branchWall   TopoID
+	rimEnds      *[2]Vec3
 	CylinderRoot bool      `json:"cylinderRoot,omitempty"`
 	Ambiguous    bool      `json:"ambiguous,omitempty"`
 	ID           TopoID    `json:"id"`
@@ -637,7 +638,7 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, tris []Tri, faceIDs []TopoI
 	// incident faces at each end. A traversal index can silently switch sides
 	// when a cut splits an edge or when the tessellator reorders triangles.
 	var incident map[int][]TopoID
-	endpoint := func(v int) string {
+	incidentAt := func(v int) []TopoID {
 		if incident == nil {
 			incident = map[int][]TopoID{}
 			for i, t := range tris {
@@ -646,7 +647,10 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, tris []Tri, faceIDs []TopoI
 				}
 			}
 		}
-		ids := slices.Clone(incident[v])
+		return incident[v]
+	}
+	endpoint := func(v int) string {
+		ids := slices.Clone(incidentAt(v))
 		slices.Sort(ids)
 		var b strings.Builder
 		for _, id := range slices.Compact(ids) {
@@ -701,11 +705,17 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, tris []Tri, faceIDs []TopoI
 				}
 			}
 			kind, center, norm, radius := classifyCurve(pts)
+			var rimEnds *[2]Vec3
+			exactArc := false
 			first, second := m.Faces[pk.f1], m.Faces[pk.f2]
 			if first.splineWall && second.profileCap || second.splineWall && first.profileCap {
 				kind, center, norm, radius = "polyline", Vec3{}, Vec3{}, 0
 			} else if k, c, axis, r, ok := cylinderRim(pts, first, second); ok {
 				kind, center, norm, radius = k, c, axis, r
+				exactArc = k == "arc"
+			} else if ends, c, axis, r := clippedCylinderRim(pts, first, second, func(i int) []TopoID { return incidentAt(ch.verts[i]) }, m.Faces); ends != nil {
+				kind, center, norm, radius, rimEnds = "arc", c, axis, r, ends
+				exactArc = true
 			}
 			var featID string
 			if sf, ok := m.Faces[pk.f1]; ok {
@@ -725,9 +735,28 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, tris []Tri, faceIDs []TopoI
 					id += TopoID(fmt.Sprintf("@g%x", h[:12]))
 					branchWall = wall
 				}
+			} else if exactArc && len(chains) == 1 && !ambiguous && (split[pk.f1] || split[pk.f2]) {
+				// A later pocket can disconnect a curved side without
+				// changing either original cap rim. Require one exact
+				// arc, its own unsplit cap and distinct end supports.
+				cap, wall := first, second
+				if cap.Kind == SurfaceCylinder {
+					cap, wall = wall, cap
+				}
+				if cap.Kind == SurfacePlane && cap.Planar && cap.FeatureID != "" && cap.FeatureID == wall.FeatureID && !split[cap.ID] && split[wall.ID] && !wall.splineWall {
+					a, b := endpoint(ch.verts[0]), endpoint(ch.verts[len(ch.verts)-1])
+					if a != b && a != "" && b != "" {
+						if a > b {
+							a, b = b, a
+						}
+						h := sha256.Sum256([]byte(fmt.Sprintf("%d:%s%s", len(a), a, b)))
+						id += TopoID(fmt.Sprintf("@r%x", h[:12]))
+						branchWall = wall.ID
+					}
+				}
 			}
 			groups = append(groups, EdgeGroup{
-				ID: id, Ambiguous: ambiguous, branchWall: branchWall, CylinderRoot: cylinderRoot,
+				ID: id, Ambiguous: ambiguous, branchWall: branchWall, CylinderRoot: cylinderRoot, rimEnds: rimEnds,
 				FeatureID: featID,
 				CurveKind: kind,
 				Points:    pts,

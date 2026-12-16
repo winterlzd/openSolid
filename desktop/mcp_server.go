@@ -43,7 +43,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 			"Primitives default to top. Box width=u, height=v, depth=normal; cylinder/cone/prism/tube accept depth or height. " +
 			"inspect what=views (front/top/side), section_view view=front offset=mm, pick view=top params={probes:[[0,0]],layers:2} or ray origin+direction (XYZ), snapshot view=multi, check|mass|faces|edges|select|compare. " +
 			"Atomic build_part: try dryRun:true with inspect:{what:views|surfaces} (ops: primitive|feature|sketch|configure|ref_geom|pmi|manage_feature; refs: $op1=first op result, $last, $1..$n, $pt1/$cs1/$ra1/$rp1). " +
-			"inspect what=schema kind=<feature> for params. SLDPRT workspace open params.sketchMode=auto|skip|require|rebuild. " +
+			"inspect what=schema kind=<feature> for params. SLDPRT workspace open params.sketchMode=auto|skip|require|rebuild. sketch update_dimension by sketchId + params.{sourceDimension,value}. " +
 			"Inline profiles: rect, circle, polygon, slot, ellipse, spline {points,closed}, chain {segments:[line,arc,spline,polyline],holes}. " +
 			"Features: extrude/revolve/sweep/pipe/loft/boundary/hole/fillet/chamfer/shell/draft/rib/pattern/mirror/body ops, " +
 			"sheet metal (kind=sheet, inspect what=flat, export flat-dxf|bend-csv), " +
@@ -696,6 +696,7 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 		"activeDocId":           t.id,
 		"localSolidWorks":       exchange.CanReadSolidWorksLocally(),
 		"solidWorksSketchModes": []string{"auto", "skip", "require", "rebuild"},
+		"solidWorksDimension":   map[string]string{"tool": "sketch", "action": "update_dimension", "by": "sketchId + params.{sourceDimension,value}"},
 		"solidWorksHelp":        map[string]string{"what": "schema", "kind": "sldprt"},
 		"docType":               string(t.kind),
 		"title":                 t.displayTitle(),
@@ -811,15 +812,20 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 					edgeCnt = len(t.partBuild.BodyTess[i].EdgeGroups)
 				}
 				bMin, bMax := b.Bounds()
+				volume, area, basis := b.Volume(), b.Area(), "mesh"
+				if m := t.partBuild.Kernel.Metrics; m != nil && len(t.partBuild.Bodies) == 1 && m.Solids > 0 {
+					volume, area, basis = m.Volume, m.Area-m.SurfaceArea, "occt"
+				}
 				bodies = append(bodies, map[string]any{
-					"index":     i,
-					"id":        fmt.Sprintf("body%d", i+1),
-					"volume":    round4(b.Volume()),
-					"area":      round4(b.Area()),
-					"triangles": len(b.Tris),
-					"faces":     faceCnt,
-					"edges":     edgeCnt,
-					"bounds":    mcpBounds{Min: vec3Arr(bMin), Max: vec3Arr(bMax)},
+					"measurementBasis": basis,
+					"index":            i,
+					"id":               fmt.Sprintf("body%d", i+1),
+					"volume":           round4(volume),
+					"area":             round4(area),
+					"triangles":        len(b.Tris),
+					"faces":            faceCnt,
+					"edges":            edgeCnt,
+					"bounds":           mcpBounds{Min: vec3Arr(bMin), Max: vec3Arr(bMax)},
 				})
 			}
 			out["bodyCount"] = len(bodies)

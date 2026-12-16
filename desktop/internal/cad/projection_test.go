@@ -140,3 +140,26 @@ func TestProjectionChangedFaceAndCopies(t *testing.T) {
 		t.Fatal("partial detach")
 	}
 }
+
+func TestProjectionProvenancePersistence(t *testing.T) {
+	d := NewDocument()
+	s := &Sketch{ID: "sw", Plane: PlaneXY(), SolidWorks: &SolidWorksSketch{ID: 44, ReferenceIDs: []string{"former"}}}
+	d.Sketches = []*Sketch{s}
+	copy := s.Clone()
+	copy.SolidWorks.ReferenceIDs[0] = "new"
+	if s.SolidWorks.ReferenceIDs[0] != "former" {
+		t.Fatal("cross-document provenance mutation")
+	}
+	buf, _ := d.Marshal()
+	ret, err := UnmarshalDocument(buf)
+	if err != nil || !slices.Equal(ret.Sketches[0].SolidWorks.ReferenceIDs, []string{"former"}) {
+		t.Fatal("could not preserve historical references", err)
+	}
+	for _, bad := range [][]string{{"x", "x"}, {""}, {string(make([]byte, 129))}, make([]string, 65)} {
+		s.SolidWorks.ReferenceIDs = bad
+		raw, _ := d.Marshal()
+		if _, err := UnmarshalDocument(raw); err == nil {
+			t.Fatal("invalid imported ID list accepted")
+		}
+	}
+}

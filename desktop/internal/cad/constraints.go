@@ -8,8 +8,9 @@ import (
 // SolidWorksSketch records the source labels for an editable
 // sketch. Dimension text is historical and never drives the solver.
 type SolidWorksSketch struct {
-	ID         uint32   `json:"id"`
-	Dimensions []string `json:"dimensions,omitempty"`
+	ReferenceIDs []string `json:"referenceIds,omitempty"`
+	ID           uint32   `json:"id"`
+	Dimensions   []string `json:"dimensions,omitempty"`
 }
 
 // Sketch is a 2D profile on a support: entities and the constraints that
@@ -69,6 +70,7 @@ func (s *Sketch) Clone() *Sketch {
 	if s.SolidWorks != nil {
 		info := *s.SolidWorks
 		info.Dimensions = slices.Clone(info.Dimensions)
+		info.ReferenceIDs = slices.Clone(info.ReferenceIDs)
 		cp.SolidWorks = &info
 	}
 	cp.Corners = slices.Clone(s.Corners)

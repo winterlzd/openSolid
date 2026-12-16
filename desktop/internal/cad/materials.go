@@ -156,7 +156,7 @@ func ComputeDocumentMassProperties(d *Document, bodies []*Mesh, overrideDensity 
 	if len(bodies) == 0 {
 		return MassPropertiesResult{Density: d.EffectiveDensity("")}
 	}
-	bMin, bMax := unionBounds(bodies)
+	bMin, bMax := BodyBounds(bodies)
 	out := MassPropertiesResult{BoundsMin: bMin, BoundsMax: bMax}
 	type partMass struct {
 		mass float64

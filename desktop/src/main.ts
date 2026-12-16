@@ -1239,8 +1239,9 @@ async function editDimensionInline(dimId: string, screenX: number, screenY: numb
   const units = currentUnits();
   const isAngle = c.kind === "angle";
   const curVal = c.value ?? 10;
+  const kindLabel = c.kind === "diameter" ? "直径" : c.kind === "radius" ? "半径" : c.kind === "arcLength" ? "弧长" : isAngle ? "角度" : "尺寸";
   const res = await showInlineDimensionInput({
-    label: c.kind === "diameter" ? "直径" : c.kind === "radius" ? "半径" : c.kind === "arcLength" ? "弧长" : isAngle ? "角度" : "尺寸",
+    label: c.sourceDimension ? `${c.sourceDimension} · ${kindLabel}` : kindLabel,
     value: isAngle ? curVal : toUserUnit(curVal, units),
     unit: isAngle ? "°" : unitLabel(units),
     x: screenX,
@@ -5588,6 +5589,7 @@ async function runCommand(id: string) {
         if (version !== measureVersion || snap?.docId !== docId || snap.revision !== revision) return;
         if (mass.error) throw new Error(mass.error);
         massResult = {
+          basis: mass.basis,
           volume: mass.volume,
           area: mass.area,
           density: mass.density / 1_000_000,

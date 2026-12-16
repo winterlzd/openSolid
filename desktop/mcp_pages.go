@@ -262,6 +262,26 @@ func describeSketchSource(doc *cad.Document, sk *cad.Sketch, out map[string]any,
 		}
 		out["hidden"] = sk.Hidden
 		out["sourceDimensionCount"] = len(src.Dimensions)
+		if n := len(src.ReferenceIDs); n != 0 {
+			linked, fixed, removed := 0, 0, 0
+			for _, id := range src.ReferenceIDs {
+				e := sk.Entity(id)
+				switch {
+				case e == nil:
+					removed++
+				case e.Projection != nil:
+					linked++
+				case slices.ContainsFunc(sk.Constraints, func(c *cad.Constraint) bool {
+					return c.Kind == cad.Fixed && len(c.Refs) == 1 && c.Refs[0] == id
+				}):
+					fixed++
+				}
+			}
+			out["referenceCount"], out["linkedCount"], out["fixedCount"] = n, linked, fixed
+			if removed > 0 {
+				out["removedCount"] = removed
+			}
+		}
 		if full && len(src.Dimensions) > 0 {
 			out["originalLabels"] = src.Dimensions
 		}
@@ -389,7 +409,11 @@ func filteredSketchPage(sk *cad.Sketch, kind, id string, start, limit int) (map[
 					break
 				}
 			} else if take() {
-				rows = append(rows, describeEntity(e))
+				item := describeEntity(e)
+				if sk.SolidWorks != nil && slices.Contains(sk.SolidWorks.ReferenceIDs, e.ID) {
+					item["sourceReference"] = true
+				}
+				rows = append(rows, item)
 			} else if more {
 				break
 			}

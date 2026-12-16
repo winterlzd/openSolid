@@ -2236,6 +2236,8 @@ export interface Line2D {
 
 /** MassResult summarizes solid mass properties across all bodies. */
 export interface MassResult {
+  basis: string;
+  boundsBasis: string;
   error?: string;
   volume: number;
   area: number;
@@ -3337,6 +3339,7 @@ export interface SolidWorksReconstruction {
  * sketch. Dimension text is historical and never drives the solver.
  */
 export interface SolidWorksSketch {
+  referenceIds?: string[];
   id: number;
   dimensions?: string[];
 }
@@ -4124,8 +4127,8 @@ export const Solid = {
   /** ListRecovery returns available autosaves and the last saved version per path. */
   listRecovery: bind<[], RecoveryEntry[]>("Solid.ListRecovery", () => []),
   /**
-   * MassProperties computes exact polyhedral volume, area, COM, bounds, and inertia
-   * for the active part (or assembly).
+   * MassProperties uses OCCT for a finished native part of uniform density.
+   * The reported basis distinguishes that case from mesh integration.
    */
   massProperties: bind<[number], MassResult>("Solid.MassProperties", (densityKgM3: number) => [densityKgM3]),
   massPropertiesInFrame: bind<[number, string], MassResult>("Solid.MassPropertiesInFrame", (densityKgM3: number, frameID: string) => [densityKgM3, frameID]),

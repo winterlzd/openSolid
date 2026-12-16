@@ -138,6 +138,7 @@ func (idx *swFeatureIndex) candidate(source *cad.Document, reference *cad.BuildR
 			if err != nil {
 				break
 			}
+			idx.linkReferences(doc, sk, prev, steps)
 			f.SketchID = sk.ID
 			step.SketchSourceID = sk.SolidWorks.ID
 			step.FaceSupport = sk.SupportRef != nil && sk.SupportRef.Kind == "face"

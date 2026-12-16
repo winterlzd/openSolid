@@ -113,6 +113,9 @@ func (set topologySet) boundary(id TopoID) ([]TopoID, string, error) {
 // direction of the two planes. Never pretend a polyline is a smooth curve.
 func projectCurve(pl Plane, eg EdgeGroup) (*Entity, error) {
 	a, b := pl.ToLocal(eg.Start), pl.ToLocal(eg.End)
+	if eg.rimEnds != nil {
+		a, b = pl.ToLocal(eg.rimEnds[0]), pl.ToLocal(eg.rimEnds[1])
+	}
 	line := func(p, q Vec2) (*Entity, error) {
 		if p.Dist(q) < 1e-6 {
 			return nil, fmt.Errorf("边线 %s 的投影退化为点", eg.ID)
@@ -138,6 +141,15 @@ func projectCurve(pl Plane, eg EdgeGroup) (*Entity, error) {
 		if arc {
 			if a.Dist(b) < 1e-6 {
 				return nil, fmt.Errorf("边线 %s 的圆弧端点重合", eg.ID)
+			}
+			// A cap normal does not choose a traversal direction. Follow
+			// the edge samples so a reversed chain keeps the same arc.
+			var turn float64
+			for j := 1; j < len(eg.Points); j++ {
+				turn += eg.Points[j-1].Sub(eg.Center).Cross(eg.Points[j].Sub(eg.Center)).Dot(pl.Normal())
+			}
+			if math.Abs(turn) > 1e-12 {
+				dot = turn
 			}
 			return &Entity{Kind: EntityArc, Pts: []Vec2{c, a, b}, CW: dot < 0}, nil
 		}
@@ -386,4 +398,27 @@ func (d *Document) RebindProjection(s *Sketch, bodies []*Mesh, id string, source
 	}
 	*s = *trial
 	return nil
+}
+
+// MatchProjection tests a known source in the same frame and orientation
+// that a subsequent rebuild would use. The caller must still disambiguate
+// different source edges which happen to project to the same geometry.
+func (t *Tessellation) MatchProjection(pl Plane, old *Entity, id TopoID, endpoint string) *ProjectionRef {
+	if t == nil || old == nil || !old.Construction {
+		return nil
+	}
+	edge, _, err := (topologySet{t}).edge(id)
+	if err != nil {
+		return nil
+	}
+	current, err := reproject(&Sketch{Plane: pl}, old, edge, ProjectionRef{EdgeID: id, CurveKind: edge.CurveKind, Endpoint: endpoint})
+	if err != nil || len(current.Pts) != len(old.Pts) || current.CW != old.CW || math.Abs(current.Radius-old.Radius) > 1e-7 {
+		return nil
+	}
+	for i, p := range current.Pts {
+		if !(p.Dist(old.Pts[i]) <= 1e-7) {
+			return nil
+		}
+	}
+	return current.Projection
 }

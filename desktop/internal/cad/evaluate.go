@@ -126,7 +126,7 @@ func ComputeMassProperties(bodies []*Mesh, densityKgM3 float64) MassPropertiesRe
 		return out
 	}
 
-	bMin, bMax := unionBounds(bodies)
+	bMin, bMax := BodyBounds(bodies)
 	out.BoundsMin, out.BoundsMax = bMin, bMax
 
 	type bodyMoments struct {

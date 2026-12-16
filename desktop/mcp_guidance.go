@@ -113,22 +113,23 @@ var mcpProfileAliases = map[string]string{
 }
 
 var mcpSketchAliases = map[string]string{
-	"sketch_id":     "sketchId",
-	"face_topo_id":  "faceTopoId",
-	"edge_topo_id":  "edgeTopoId",
-	"entity_ids":    "entityIds",
-	"entity_id":     "entityId",
-	"dimension_id":  "dimensionId",
-	"constraint_id": "constraintId",
-	"axis_id":       "axisId",
-	"entities_3d":   "entities3d",
-	"constraint_3d": "constraint3d",
-	"fillet_radius": "radius",
-	"filletradius":  "radius",
-	"r":             "radius",
-	"dist":          "distance",
-	"attachface":    "attach",
-	"attach_face":   "attach",
+	"sketch_id":        "sketchId",
+	"face_topo_id":     "faceTopoId",
+	"edge_topo_id":     "edgeTopoId",
+	"entity_ids":       "entityIds",
+	"entity_id":        "entityId",
+	"dimension_id":     "dimensionId",
+	"source_dimension": "sourceDimension",
+	"constraint_id":    "constraintId",
+	"axis_id":          "axisId",
+	"entities_3d":      "entities3d",
+	"constraint_3d":    "constraint3d",
+	"fillet_radius":    "radius",
+	"filletradius":     "radius",
+	"r":                "radius",
+	"dist":             "distance",
+	"attachface":       "attach",
+	"attach_face":      "attach",
 }
 
 var mcpProfileValidFields = []string{
@@ -353,6 +354,17 @@ func decodeSketchArgs(raw json.RawMessage) (mcpSketchArgs, mcp.DecodeReport, err
 	if err != nil {
 		return args, rep, enrichDecodeError("sketch", "sketch", err)
 	}
+	if strings.EqualFold(strings.TrimSpace(args.Action), "update_dimension") {
+		var v struct {
+			Value *float64 `json:"value"`
+		}
+		if json.Unmarshal(flat, &v) != nil || v.Value == nil || (args.DimensionID == "") == (args.SourceDimension == "") || args.SourceDimension != "" && (len(args.SourceDimension) > 192 || args.SketchID == "") {
+			msg := appendDecodeWarningsToError("update_dimension requires value and either dimensionId or sketchId + sourceDimension", rep.Warnings)
+			return args, rep, mcp.InvalidParamsError("%s\nExample: %s", msg, sketchActionExample("update_dimension"))
+		}
+	} else if args.SourceDimension != "" {
+		return args, rep, mcp.InvalidParamsError("sourceDimension requires action=update_dimension")
+	}
 	if len(args.Contacts) > 0 && !strings.EqualFold(strings.TrimSpace(args.Action), "move") {
 		return args, rep, mcp.InvalidParamsError("contacts require action=move")
 	}
@@ -393,10 +405,10 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Example:  `{"action":"repair","featureId":"sk2","params":{"docId":"p1","revision":5,"replacements":{"old":"new"},"preview":true}}`,
 	},
 	"sldprt": {
-		Tool: "workspace", Kind: "sldprt", Summary: "Import saved SOLIDWORKS part geometry.",
+		Tool: "workspace", Kind: "sldprt", Summary: "Open SOLIDWORKS parts offline with optional sketch and feature recovery.",
 		Required: []string{"action=open", "path"},
 		Optional: map[string]any{"params.sketchMode": "auto (default), skip, require, rebuild"},
-		Notes:    "Offline. auto keeps the saved solid and detached sketches, skip omits sketches, require needs every indexed sketch. rebuild creates editable native features only for a supported single solid after both OCCT differences are empty. Inferred parameters. On failure retry auto. imported.parasolid or reconstruction gives source facts. Follow inspectSketches, inspectFeatures, nextInspect.",
+		Notes:    "Use inspect what=sketches kind=dimensions, then sketch action=update_dimension sketchId=... params={sourceDimension:D1,value:8}. Check referenceCount and linkedCount on each sketch. auto keeps the saved solid and detached sketches, skip omits sketches, require needs every indexed sketch. rebuild creates editable native features only for a supported single solid after both OCCT differences are empty. Inferred parameters. On failure retry auto. imported.parasolid or reconstruction gives source facts. Follow inspectSketches, inspectFeatures, nextInspect.",
 		Example:  `{"action":"open","path":"/path/to/part.SLDPRT","params":{"sketchMode":"auto"}}`,
 	},
 	"diagnose": {

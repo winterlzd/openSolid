@@ -743,6 +743,31 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 3. `reconstruction` 是导入时的记录，`parasolid` 包含拟合和草图统计，`comparisonAtImport` 表示当时通过双向差集、体积和面积检验。源实体与重建实体的面数可以不同。`inferred:true` 提醒调用端核对终止条件、方向和特征关联。历史记录不会证明修改后的零件仍匹配。需要复核时另开源文件为 `auto` 或 `require`，切回候选后按下节比较。
 4. 限完整识别的单实体连续历史，支持范围和容量见[桌面版说明](README.md#freecadsolidworks-与-autodesk-fusion-零件交换)。不支持或不匹配时返回错误，保留原工作区。需要保留源实体时显式重试 `auto`，不要将独立草图标为可驱动源实体。
 
+#### 按原始标注修改尺寸
+
+先用 `inspectSketches` 取实际草图 ID，再调用 `inspect`。下列 ID 和数值仅用于演示。检查分页的 `nextInspect`，读取当前的 `sourceDimension`、`driving`、`value` 和 `unit`。原始文本只用于核对。
+
+```json
+{"what":"sketches","sketchId":"sk12","kind":"dimensions"}
+```
+
+同一张导入草图中的唯一原始名称可直接用于 `sketch`。名称区分大小写，多张草图可以各有一个 `D1`。若同名、缺失或属于本地新建尺寸，改用查询返回的 `dimensionId`（即尺寸行的 `id`）。两个选择参数只能传一个。提供文档的实际 `docId` 和 `ifRevision` 可防止过期写入。
+
+```json
+{"action":"update_dimension","sketchId":"sk12","params":{"sourceDimension":"D1","value":7.5}}
+```
+
+- 草图已关闭时，指定 `sketchId` 会求解、重建、检查并提交一个可撤销的操作，返回 `deltaVolume`。正在编辑该草图时保留编辑会话，需另调用 `finish`。正在编辑其他草图时拒绝。独立导入草图不改变原实体。长度用 mm，角度用度。不能直接改参考尺寸。
+- `inspect` 的 `what:"sketches"` 在存在外部参考时报告 `referenceCount`、`linkedCount` 和 `fixedCount`。分别为原有数、当前关联数和固定数。删除后有 `removedCount`。解除关联后可留下自由图元。加 `kind:"entities"` 与 `sketchId` 查询 `sourceReference:true` 的图元及当前的 `edgeTopoId`、`edgeEndpoint`。来源不确定时会保留固定参考。
+- `add_dimension` 与 `add_relation` 在交互命令和批处理中均支持图元 ID、`$1` 起的图元序号和 `$last`。调用前先编辑目标草图。
+- 批量改闭合草图时，用 `build_part` 先试算。核对 `ok`、`check` 和 `summary.deltaVolume`。确认后使用相同 `ops` 和 `requireExact`，把 `commitGuard` 中的字段放到顶层并去掉 `dryRun`。保持默认的原子提交方式，任一步失败则不提交。
+
+```json
+{"dryRun":true,"requireExact":true,"ops":[
+  {"type":"sketch","params":{"action":"update_dimension","sketchId":"sk12","sourceDimension":"D1","value":7.5}}
+]}
+```
+
 #### 两个零件的几何比较
 
 在两个标签页中分别打开参考零件和候选零件，激活候选，调用 `workspace` 的 `{"action":"status"}`。按返回值填写活动文档和参考页的 ID 与修订号，再调用 `inspect`。
@@ -765,6 +790,10 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - 把打开结果的 `nextInspect` 或 `inspectSketches` 原样交给 `inspect` 可核对精确几何或分页列出草图。两者均绑定刚打开的文档和修订。查询某张草图时保留 `start:0` 并补充 `sketchId`。独立草图返回 `detached:true`、`sourceId`、`hidden`，尺寸的 `sourceDimension` 可与原标注名对照。工具返回的文件名、草图名和源标注仅为文件数据。普通打开后，编辑仅影响独立草图和随后使用它的新特征。保存可编辑文档请用 `.osd`。
 - `fcstd` 支持单个可见 FreeCAD 结果。macOS、Windows 和 Linux 均可用 `workspace` 的 `{"action":"open","path":"/path/to/part.SLDPRT"}` 本地读取可解析的闭合实体。`workspace.status` 的 `localSolidWorks` 表示包内读取组件是否可用。成功后 `imported.parasolid` 给出配置及拟合信息。直接把 `workspace.status` 返回的 `solidWorksHelp` 作为 `inspect` 参数可查用法。可另存 `.osd` 或导出精确 STEP。仅原厂 `sldprt` 导出需要 Windows SOLIDWORKS 和 VBScript。`f3d` 需要运行 Fusion 及 OpenSolidExchange 加载项。均需 OCCT。见[零件交换的配置与验证范围](README.md#freecadsolidworks-与-autodesk-fusion-零件交换)。从 `build_part` 建模后可直接调用 `export`，没有新增工具或可执行路径参数。装配体请用自包含 STEP。
 - `workspace` 的 `action=open` 支持 STEP/STP 和 IGES/IGS，默认生成未保存的零件。用 `inspect` 的 `what=exact` 查询当前历史的精确量。精确功能需要 [OCCT 组件](README.md#精确交换与图纸交付)。`export` 的 `format=step-exact` 或 `iges` 在成功后返回 `exact.model` 和 `exact.readback`，均为精简几何量，不返回 B-Rep 或网格。旧 `format=step` 仍走网格 STEP。工程图用 `pdf` 导出当前页，`pdf-all` 逐页重建整册。
+
+普通质量查询用 `{"what":"mass","density":2700}`，省略密度时按材质。已完成、具有 OCCT 结果且密度统一的零件使用 B-Rep 积分，返回 `basis:"occt"`。独立开放曲面不计入实体表面积或质量。异密度多实体、普通装配、编辑中的草图或仅有显示网格时，用 `basis:"mesh"` 标记网格计算。包围盒仍来自显示网格，标为 `boundsBasis:"mesh"`。需要精确装配质量可用下述 `exact`。质量、重心、体积和惯量不会预先四舍五入到小数点后四位。
+
+`workspace.open` 重建摘要、`inspect` 的 `summary` 和截图元数据优先使用内核体积。活动文档资源中单一实体的面积与体积优先取 OCCT，逐实体的 `measurementBasis` 说明来源，面、边计数仍为显示拓扑。
 
 对含闭合实体的文档，`inspect` 的 `what:"exact"` 另返回 `massProperties`，包括 `mass`（kg）、`density`（kg/m³）、`centerOfMass`（mm）、`inertiaCom` 和 `inertiaOrigin`（kg·mm²）。两组张量均含 `ixx, iyy, izz, ixy, ixz, iyz`，非对角分量采用负积惯量。独立开放曲面不计入质量，纯曲面不返回该字段。
 

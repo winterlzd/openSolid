@@ -3,6 +3,7 @@ package cad
 import (
 	"fmt"
 	"math"
+	"slices"
 )
 
 // Boolean clipping inserts vertices inside the chords of a tessellated
@@ -343,4 +344,91 @@ func trySmoothRim(f *Feature, res *BuildResult, hits []detailEdge, refs []EdgeRe
 		break
 	}
 	return nil, false, nil
+}
+
+// A cut can terminate an open cylinder rim inside a facet chord. For an
+// incident plane parallel to the cylinder axis the true endpoint follows
+// from a circle-line intersection. Keep mesh vertices unchanged for
+// connectivity, and use the analytic endpoints for projected curves.
+func clippedCylinderRim(pts []Vec3, a, b FaceSurface, adjacent func(int) []TopoID, faces map[TopoID]FaceSurface) (*[2]Vec3, Vec3, Vec3, float64) {
+	if a.Kind == SurfaceCylinder {
+		a, b = b, a
+	}
+	if len(pts) < 4 || b.Kind != SurfaceCylinder || b.splineWall || !a.Planar || b.Radius <= 0 || pts[0].Dist(pts[len(pts)-1]) < 1e-6 {
+		return nil, Vec3{}, Vec3{}, 0
+	}
+	axis := b.Normal.Unit()
+	if math.Abs(a.Normal.Unit().Dot(axis)) < 1-1e-10 {
+		return nil, Vec3{}, Vec3{}, 0
+	}
+	center := b.Origin.Add(axis.Scale(a.Origin.Sub(b.Origin).Dot(axis)))
+	tol := math.Max(1e-6, 1e-7*b.Radius)
+	project := func(i int) (Vec3, bool) {
+		p := pts[i]
+		if math.Abs(p.Dist(center)-b.Radius) <= tol {
+			return p, true
+		}
+		if p.Dist(center) > b.Radius+tol || p.Dist(center) < .99*b.Radius {
+			return Vec3{}, false
+		}
+		var match Vec3
+		ok := false
+		for _, id := range adjacent(i) {
+			f := faces[id]
+			if id == a.ID || id == b.ID || !f.Planar || f.Kind != SurfacePlane {
+				continue
+			}
+			n := f.Normal.Unit()
+			if n.Len() < .99 || math.Abs(n.Dot(axis)) > 1e-9 || math.Abs(n.Dot(p.Sub(f.Origin))) > tol {
+				continue
+			}
+			d := f.Origin.Sub(center).Dot(n)
+			if math.Abs(d) >= b.Radius-tol {
+				return Vec3{}, false
+			}
+			side := axis.Cross(n)
+			v := p.Sub(center).Dot(side)
+			if math.Abs(v) <= tol {
+				return Vec3{}, false
+			}
+			x := math.Copysign(math.Sqrt((b.Radius-d)*(b.Radius+d)), v)
+			q := center.Add(n.Scale(d)).Add(side.Scale(x))
+			if p.Dist(q) > .01*b.Radius || ok && q.Dist(match) > tol {
+				return Vec3{}, false
+			}
+			match, ok = q, true
+		}
+		return match, ok
+	}
+	first, ok1 := project(0)
+	last, ok2 := project(len(pts) - 1)
+	if !ok1 || !ok2 {
+		return nil, Vec3{}, Vec3{}, 0
+	}
+	test := slices.Clone(pts)
+	test[0], test[len(test)-1] = first, last
+	k, c, n, r, ok := cylinderRim(test, a, b)
+	if !ok || k != "arc" {
+		return nil, Vec3{}, Vec3{}, 0
+	}
+	// The path, including a major arc, fixes the orientation. Reject
+	// backtracking instead of guessing a short/long arc from the endpoints.
+	var turn float64
+	for i := 1; i < len(test); i++ {
+		x := test[i-1].Sub(c).Cross(test[i].Sub(c)).Dot(n)
+		if math.Abs(x) < tol*r {
+			continue
+		}
+		if turn*x < 0 {
+			return nil, Vec3{}, Vec3{}, 0
+		}
+		turn += x
+	}
+	if turn == 0 {
+		return nil, Vec3{}, Vec3{}, 0
+	}
+	if turn < 0 {
+		n = n.Scale(-1)
+	}
+	return &[2]Vec3{first, last}, c, n, r
 }

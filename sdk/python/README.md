@@ -135,6 +135,23 @@ check = client.inspect("compare", doc_id=part["docId"], if_revision=part["revisi
 print(features["features"], sketches["sketches"], check["comparison"]["match"])
 ```
 
+### Change a recovered driving dimension
+
+Use a sketch ID from the current document and the **live** dimension row. A name such as `D1` is local to its sketch. For duplicate names or new dimensions, pass `dimension_id=row["id"]` instead of `source_dimension`. Linear values use mm and angles use degrees.
+
+```python
+sk = next(s for s in sketches["sketches"] if s["name"] == "草图5")
+page = client.inspect("sketches", kind="dimensions", sketch_id=sk["id"])
+row = next(d for d in page["sketches"][0]["dimensions"]
+           if d.get("sourceDimension") == "D1" and d["driving"] and d["unit"] == "mm")
+edited = client.sketch("update_dimension", doc_id=page["docId"], sketch_id=sk["id"],
+                       source_dimension=row["sourceDimension"], value=row["value"] + .5,
+                       if_revision=page["revision"])
+print(edited["deltaVolume"])
+```
+
+On a finished sketch this applies a single undoable rebuild. An active sketch stays open until `finish`. For a guarded preview use the [batch recipe](../../desktop/MCP.md#按原始标注修改尺寸). For recovered references, check `linkedCount` and `fixedCount` on each sketch. Fixed construction geometry remains at the imported position.
+
 ### Compare two open parts
 
 The active tab holds the candidate. Read the reference ID and revision from the same workspace snapshot. Both parts need a single closed exact solid. Missing material is measured on the reference and extra material on the candidate. The comparison uses world coordinates.
