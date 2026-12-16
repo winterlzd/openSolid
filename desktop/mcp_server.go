@@ -690,19 +690,20 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 	defer a.svc.mu.Unlock()
 	t := a.svc.ws.activeTab()
 	return map[string]any{
-		"activeDocId":           t.id,
-		"localSolidWorks":       exchange.CanReadSolidWorksLocally(),
-		"solidWorksSketchModes": []string{"auto", "skip", "require", "rebuild"},
-		"solidWorksDimension":   map[string]string{"tool": "sketch", "action": "update_dimension", "by": "sketchId + params.sourceDimension or dimensionId", "set": "params.value | labelPos:[x,y] mm | restoreLabel:true", "read": "inspect sketches kind=dimensions: pos, sourcePos"},
-		"solidWorksHelp":        map[string]string{"what": "schema", "kind": "sldprt"},
-		"docType":               string(t.kind),
-		"title":                 t.displayTitle(),
-		"units":                 t.units(),
-		"revision":              t.rev,
-		"dirty":                 t.dirty,
-		"canUndo":               len(t.undo) > 0,
-		"canRedo":               len(t.redo) > 0,
-		"tabs":                  workspaceSummariesLocked(a.svc.ws),
+		"activeDocId":             t.id,
+		"localSolidWorks":         exchange.CanReadSolidWorksLocally(),
+		"solidWorksSketchLayouts": map[string]string{"4700": "OLE lines + terminal inward shell", "15000..19000": "lines, circles, arcs in supported records", "19000": "also checked label anchors"},
+		"solidWorksSketchModes":   []string{"auto", "skip", "require", "rebuild"},
+		"solidWorksDimension":     map[string]string{"tool": "sketch", "action": "update_dimension", "by": "sketchId + params.sourceDimension or dimensionId", "set": "params.value | labelPos:[x,y] mm | restoreLabel:true", "read": "inspect sketches kind=dimensions: pos, sourcePos"},
+		"solidWorksHelp":          map[string]string{"what": "schema", "kind": "sldprt"},
+		"docType":                 string(t.kind),
+		"title":                   t.displayTitle(),
+		"units":                   t.units(),
+		"revision":                t.rev,
+		"dirty":                   t.dirty,
+		"canUndo":                 len(t.undo) > 0,
+		"canRedo":                 len(t.redo) > 0,
+		"tabs":                    workspaceSummariesLocked(a.svc.ws),
 	}
 }
 

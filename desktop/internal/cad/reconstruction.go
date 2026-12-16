@@ -51,7 +51,7 @@ func (r *SolidWorksReconstruction) validate() error {
 		}
 		seen[s.ID], ids[s.SourceID] = true, true
 		switch s.Rule {
-		case "rootFillet":
+		case "rootFillet", "inwardShell":
 			if s.SketchSourceID != 0 || s.FaceSupport {
 				return bad
 			}

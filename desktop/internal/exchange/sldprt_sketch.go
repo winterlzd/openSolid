@@ -202,6 +202,13 @@ func recoverSketches(doc *cad.Document, keywords, features []byte) *swFeatureInd
 		remaining -= len(sk.Entities)
 		doc.NextID = trial.NextID
 		doc.Sketches = append(doc.Sketches, sk)
+		layout := records[i].data.long(49)
+		if info.SketchesRecovered == 0 {
+			info.SketchLayout = layout
+		} else if info.SketchLayout != layout {
+			info.SketchLayout = 0
+		}
+		info.LabelPositions += len(sk.SolidWorks.LabelPositions)
 		info.SketchesRecovered++
 		info.SketchDimensions += len(sk.SolidWorks.Dimensions)
 		for _, c := range sk.Constraints {

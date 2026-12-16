@@ -888,6 +888,34 @@ async function solidWorksSketches() {
     await page.locator("#pm-finish").click();
     await waitForDocument(page, d => !d.sketch && d.docId === rebuilt.docId);
     console.log("PASS verified SLDPRT rebuild, conversion evidence and consumed sketch");
+    await page.evaluate(() => {
+      const call = window.mygo.callWith;
+      window.mygo.callWith = (method, args) => method === "Solid.PickSolidWorksPath"
+        ? Promise.resolve("node_modules/sldprt/samples/sw2011/C10_cube_shell_1mm.SLDPRT")
+        : call(method, args);
+      window.trigger("command", "openSolidWorksHistory");
+    });
+    const shell = await waitForDocument(page, d => d.reconstruction?.source?.sketchLayout === 4700);
+    assert.equal(shell.reconstruction.steps[1].rule, "inwardShell");
+    assert.equal(shell.sketches[0].dof, 1);
+    await page.locator(".reconstruction-record summary").click();
+    await page.locator(".reconstruction-record").filter({hasText: "单面向内抽壳"}).waitFor();
+    const shellRow = page.locator('.node[data-kind="feature"]').filter({hasText: "Shell1"});
+    const startY = (await shellRow.boundingBox()).y;
+    await shellRow.click();
+    assert.equal(await page.locator(".reconstruction-record").evaluate(e => e.open), true);
+    assert.equal((await shellRow.boundingBox()).y, startY);
+    await shellRow.dblclick();
+    const wall = page.locator("#f-thick");
+    assert.equal(Number(await wall.inputValue()), 1);
+    await wall.fill("2");
+    await wall.press("Tab");
+    await page.locator("#pm-ok").click();
+    const thickened = await waitForDocument(page, d => d.docId === shell.docId && Math.abs(d.kernel?.metrics?.volume - 712) < 1e-6);
+    assert.ok(Math.abs(thickened.reconstruction.initial.volume - 424) < 1e-6);
+    await page.evaluate(() => window.trigger("command", "undo"));
+    await waitForDocument(page, d => d.docId === shell.docId && Math.abs(d.kernel?.metrics?.volume - 424) < 1e-6);
+    console.log("PASS legacy OLE sketch, editable shell thickness, frozen evidence and undo");
   } finally {
     await page.close();
   }

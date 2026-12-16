@@ -58,6 +58,9 @@ func finiteLength(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 // ParasolidInfo is provenance only. The stored, validated B-Rep remains
 // self-contained and reopening a part never runs the SLDPRT translator.
 type ParasolidInfo struct {
+	// SketchLayout is the binary record version, not a product year.
+	SketchLayout      uint32  `json:"sketchLayout,omitempty"`
+	LabelPositions    int     `json:"labelPositions,omitempty"`
 	SketchDimensions  int     `json:"sketchDimensions,omitempty"`
 	DrivingDimensions int     `json:"drivingDimensions,omitempty"`
 	SketchStatus      string  `json:"sketchStatus,omitempty"`

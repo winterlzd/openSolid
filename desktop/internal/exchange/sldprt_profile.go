@@ -69,9 +69,16 @@ func swPlane(b swRecord) (cad.Plane, bool) {
 }
 
 func swProfileData(b swRecord) (swRecord, cad.Plane) {
-	const headerSize = 169
-	if len(b) < headerSize+256 || b.long(49) < 15000 || b.long(49) > 19000 ||
-		b.long(57) != b.long(49) || b.word(157)&0x8000 == 0 {
+	if len(b) < 153+256 {
+		return nil, cad.Plane{}
+	}
+	headerSize := 169
+	if b.long(49) == 4700 && b.long(41) == 4700 {
+		headerSize = 153
+	} else if b.long(49) < 15000 || b.long(49) > 19000 || b.long(57) != b.long(49) {
+		return nil, cad.Plane{}
+	}
+	if len(b) < headerSize+256 || b.word(headerSize-12)&0x8000 == 0 {
 		return nil, cad.Plane{}
 	}
 	// This trailer follows the sketch support. Requiring exactly one
@@ -96,9 +103,12 @@ func swProfileData(b swRecord) (swRecord, cad.Plane) {
 	return result, plane
 }
 
-func swObjects(data swRecord) []swRecord {
+func swObjects(data swRecord, legacy bool) []swRecord {
 	var starts []int
 	prefix := []byte{255, 255, 31, 0, 3, 255, 255, 255, 255}
+	if legacy {
+		prefix[2], prefix[4] = 7, 1
+	}
 	for at := 4; at < len(data); {
 		match := bytes.Index(data[at:], prefix)
 		if match < 0 {
@@ -123,7 +133,19 @@ func swObjects(data swRecord) []swRecord {
 		if starts[i+1]-starts[i] < 41 {
 			return nil
 		}
-		objects[i] = data[starts[i]:starts[i+1]]
+		e := data[starts[i]:starts[i+1]]
+		if legacy && e.word(39) == 0 {
+			// v4700 local objects omit the zero field after the scale.
+			// Normalize just their headers to the common point/line layout.
+			if len(e) < 60 {
+				return nil
+			}
+			v := make(swRecord, len(e)+8)
+			copy(v, e[:60])
+			copy(v[68:], e[60:])
+			e = v
+		}
+		objects[i] = e
 	}
 	return objects
 }
@@ -135,7 +157,7 @@ type swPoint struct {
 	ref    cad.PointRef
 }
 
-func swPointTable(objects []swRecord, origin []byte) []swPoint {
+func swPointTable(objects []swRecord, origin []byte, legacy bool) []swPoint {
 	points := make([]swPoint, len(objects))
 	for i, e := range objects {
 		if len(e) < 86 || e.word(31) != 1 || e.word(33) != 0 {
@@ -153,7 +175,11 @@ func swPointTable(objects []swRecord, origin []byte) []swPoint {
 			if len(origin) > 0 {
 				if j := bytes.Index(e, origin); j >= 0 {
 					v := e[j+len(origin):]
-					points[i].origin = len(v) >= 45 && v.long(0) == 4 && v.real(11) == 1 && v.real(19) == 0 && v.word(27) == 30 && v.real(29) == 0 && v.real(37) == 0
+					at := 27
+					if legacy {
+						at = 19
+					}
+					points[i].origin = len(v) >= at+18 && v.long(0) == 4 && v.real(11) == 1 && (legacy || v.real(19) == 0) && v.word(at) == 30 && v.real(at+2) == 0 && v.real(at+10) == 0
 				}
 			}
 			continue
@@ -242,15 +268,20 @@ func decodeSWProfile(doc *cad.Document, key *swKeyword, b swRecord, origin []byt
 	if data == nil {
 		return nil
 	}
-	objects := swObjects(data)
-	n := int(b.long(159))
+	legacy := b.long(49) == 4700
+	objects := swObjects(data, legacy)
+	countAt := 159
+	if legacy {
+		countAt = 143
+	}
+	n := int(b.long(countAt))
 	if n <= 0 || n >= len(objects) || len(objects)-n > 512 {
 		return nil
 	}
 	if plane.Origin.Len() > 1e-9 {
 		origin = nil
 	}
-	points := swPointTable(objects[:n], origin)
+	points := swPointTable(objects[:n], origin, legacy)
 	if points == nil {
 		return nil
 	}
@@ -263,11 +294,14 @@ func decodeSWProfile(doc *cad.Document, key *swKeyword, b swRecord, origin []byt
 		}
 	}
 	lines, ok := swSegments(objects, n)
-	if !ok {
+	if !ok || legacy && lines != len(objects)-n {
 		return nil
 	}
 	g := swGeometry{points: points, lines: make([]*cad.Entity, lines), arcs: make([]*cad.Entity, len(objects)-n-lines)}
 	for slot, e := range objects[n:] {
+		if legacy && e.word(39) != 0 {
+			return nil
+		}
 		if e.word(39) != 0 || e.long(0) == 0xffffffff {
 			continue // external edge or deleted entity
 		}

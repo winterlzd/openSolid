@@ -6386,7 +6386,9 @@ func TestMCPSolidWorksDetachedSketches(t *testing.T) {
 		t.Fatal(detail)
 	}
 	before := s.State()
-	for _, bad := range []obj{open(part, "typo"), open("sw2011/C10_cube_shell_1mm.SLDPRT", "require")} {
+	noIndex := open(part, "require")
+	noIndex["path"] = legacyPart(t, "index")
+	for _, bad := range []obj{open(part, "typo"), noIndex} {
 		if _, failed, _ := c.callTool("workspace", bad); !failed {
 			t.Fatal("unsafe import", bad)
 		}
@@ -6825,7 +6827,7 @@ func TestMCPSolidWorksReconstruction(t *testing.T) {
 	}
 	before := c.mustTool("workspace", obj{"action": "status"})
 	bad := open("rebuild")
-	bad["path"] = path("sw2011/C10_cube_shell_1mm.SLDPRT")
+	bad["path"] = legacyPart(t, "thickness")
 	if _, failed, _ := c.callTool("workspace", bad); !failed {
 		t.Fatal("accepted unsupported history")
 	}
@@ -7756,4 +7758,62 @@ func TestMCPDimensionLabelTransaction(t *testing.T) {
 	read(1, -8)
 	s.CancelSketch()
 	read(9, -6)
+}
+
+func TestMCPSolidWorksLegacyShell(t *testing.T) {
+	requireSLDPRT(t)
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	path := legacyPart(t, "")
+	open := func(mode string) obj {
+		return c.mustTool("workspace", obj{"action": "open", "path": path, "params": obj{"sketchMode": mode}})
+	}
+	detached := open("require")
+	part := open("rebuild")
+	input := part["reconstruction"].(obj)
+	if num(input, "inwardShells") != 1 || num(input["parasolid"].(obj), "sketchLayout") != 4700 || num(input, "initialFaces") != 11 || part["imported"] != nil || part["requireExact"] != true {
+		t.Fatal(part)
+	}
+	rows := c.mustTool("inspect", part["inspectFeatures"].(obj))["features"].([]any)
+	h := rows[1].(obj)
+	if h["kind"] != "shell" || h["reconstructedFrom"].(obj)["rule"] != "inwardShell" || h["shellOutward"] != false || num(h, "openingCount") != 1 || len(h["openingTopoIds"].([]any)) != 1 || num(h, "thickness") != 1 {
+		t.Fatal(h)
+	}
+	diff := c.mustTool("inspect", obj{"what": "compare", "params": obj{"referenceDocId": detached["docId"], "referenceRevision": detached["revision"]}})["comparison"].(obj)
+	if diff["match"] != true {
+		t.Fatal(diff)
+	}
+	op := func(id any, key string, v int) obj {
+		return obj{"type": "manage_feature", "params": obj{"action": "update", "featureId": id, "params": obj{key: v}}}
+	}
+	steps := []obj{op(h["id"], "thickness", 2), op(rows[0].(obj)["id"], "depth", 12)}
+	preview := c.mustTool("build_part", obj{"dryRun": true, "requireExact": true, "ops": steps, "inspect": obj{"what": "compare"}})
+	change := preview["inspection"].(obj)["comparison"].(obj)
+	if change["volumeConsistent"] != true || math.Abs(num(change["candidate"].(obj), "volume")-840) > 1e-7 || math.Abs(num(change["extra"].(obj), "volume")-416) > 1e-7 || num(change["missing"].(obj), "solids") != 0 {
+		t.Fatal(change)
+	}
+	commit := preview["commitGuard"].(obj)
+	commit["requireExact"], commit["ops"] = true, steps
+	c.mustTool("build_part", commit)
+	actual := func(want float64) {
+		t.Helper()
+		m, err := s.InspectExact()
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkExactVolume(t, m.Model, want)
+	}
+	actual(840)
+	s.Undo()
+	actual(424)
+	s.Redo()
+	actual(840)
+	if _, bad, _ := c.callTool("build_part", commit); !bad {
+		t.Fatal("stale commit guard")
+	}
+	if _, bad, _ := c.callTool("build_part", obj{"requireExact": true, "ops": []obj{steps[1], op(h["id"], "thickness", 8)}}); !bad {
+		t.Fatal("oversized wall")
+	}
+	actual(840)
 }

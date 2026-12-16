@@ -1943,8 +1943,12 @@ export interface TreeHandlers {
 const localExpanded = new Set<string>(["bodies"]);
 
 export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHandlers) {
-  root.replaceChildren();
   const snap = opts.snapshot;
+  // A click updates selection before the second click of a double-click.
+  // Keep the rows below the provenance panel at the same screen position.
+  const prior = root.querySelector<HTMLDetailsElement>(".reconstruction-record");
+  const keepRecordOpen = prior?.open && prior.dataset.docId === snap.docId;
+  root.replaceChildren();
   const filter = opts.filter.trim().toLowerCase();
   const expanded = opts.expandedKeys ? new Set(opts.expandedKeys) : localExpanded;
   const hidden = new Set<string>([...(opts.hiddenIds ?? []), ...(snap.hiddenIds ?? [])]);
@@ -2101,8 +2105,10 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     const info = snap.reconstruction;
     const record = document.createElement("details");
     record.className = "reconstruction-record";
+    record.dataset.docId = snap.docId;
+    record.open = !!keepRecordOpen;
     const rules: Record<string, string> = { blind: "给定深度", midplane: "两侧对称", through: "贯穿",
-      upToSurface: "至指定面", rootFillet: "柱根圆角", revolve: "整周旋转" };
+      upToSurface: "至指定面", rootFillet: "柱根圆角", inwardShell: "单面向内抽壳", revolve: "整周旋转" };
     const summary = document.createElement("summary");
     summary.textContent = `特征重建记录（${info.steps.length} 项）`;
     record.append(summary);
@@ -2115,6 +2121,10 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     add(`重建时　${info.initial.volume.toFixed(6)} mm³ · ${info.initial.faces} 面`);
     add(`导入时双向差集为空，容差 ${info.toleranceMM} mm。此记录不随编辑更新。`);
     if (info.source.fitted) add(`源实体包含 ${info.source.fitted} 处拟合，最大采样偏差 ${info.source.deviationMM.toPrecision(3)} mm。`);
+    if (info.source.sketchesRecovered) {
+      add(`已还原 ${info.source.sketchesRecovered} 张草图 · ${info.source.drivingDimensions ?? 0} 个驱动尺寸` +
+          (info.source.labelPositions ? ` · ${info.source.labelPositions} 处文字位置` : ""));
+    }
     add("以下参数和关联含推断值，编号对应源文件特征。");
     for (const step of info.steps) {
       const name = snap.features.find(f => f.id === step.id)?.name ?? "已移除";
@@ -2127,6 +2137,7 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     const { name, metrics, format, parasolid } = snap.imported;
     const source = parasolid ? " · Parasolid 最终实体" +
       (parasolid.configuration ? " · 配置 " + parasolid.configuration : "") +
+      (parasolid.sketchesFound ? ` · 已还原草图 ${parasolid.sketchesRecovered ?? 0}/${parasolid.sketchesFound}` : "") +
       (parasolid.fitted ? " · " + parasolid.fitted + " 处拟合，采样最大偏差 " + parasolid.deviationMM.toPrecision(3) + " mm" : "") : "";
     addTreeNode(root, {
       depth: 1, iconName: "body", key: "import:base", label: name,

@@ -150,7 +150,14 @@ func swLearnTag(id *int, tag int) {
 }
 func (g swGeometry) attributes(doc *cad.Document, sk *cad.Sketch, objects []swRecord, known *swTags, external *[]swExternal, profile swRecord) {
 	data := objects[len(objects)-1]
-	dims, rels := swDimensionRecords(data), swRelations(data)
+	var dims map[string]swAttribute
+	var rels []swAttribute
+	legacy := profile.long(49) == 4700
+	if legacy {
+		rels = swLegacyRelations(data)
+	} else {
+		dims, rels = swDimensionRecords(data), swRelations(data)
+	}
 	tags := *known
 	for _, d := range dims {
 		switch d.kind {
@@ -181,7 +188,7 @@ func (g swGeometry) attributes(doc *cad.Document, sk *cad.Sketch, objects []swRe
 	for _, include := range []bool{true, false} {
 		trial := swGeometry{points: slices.Clone(g.points), lines: slices.Clone(g.lines), arcs: slices.Clone(g.arcs), faceAliases: map[int]bool{}}
 		var refs []swExternal
-		if include {
+		if include && !legacy {
 			refs = trial.externalGeometry(doc, sk, objects, tags, rels)
 		}
 		if trial.applyAttributes(doc, sk, tags, rels, maps.Clone(dims), refs) {

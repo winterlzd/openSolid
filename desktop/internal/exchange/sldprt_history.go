@@ -75,10 +75,16 @@ func (idx *swFeatureIndex) candidate(source *cad.Document, reference *cad.BuildR
 		doc.Sketches = append(doc.Sketches, cp)
 		sketches[sk.SolidWorks.ID] = cp
 	}
+	legacy := false
+	for _, rec := range idx.records {
+		if rec.key.isSketch() && len(rec.data) >= 53 && rec.data.long(49) == 4700 {
+			legacy = true
+		}
+	}
 	count := 0
 	for i := range idx.items {
 		k := &idx.items[i]
-		if k.isSketch() || k.XMLName.Local == "Extrusion" || k.Type == "Fillet" || k.Type == "Revolve" {
+		if k.isSketch() || k.XMLName.Local == "Extrusion" || k.Type == "Fillet" || k.Type == "Revolve" || k.Type == "Shell" {
 			if idx.hits[k] != 1 {
 				return nil, nil, fmt.Errorf("特征 %q 在当前配置中的记录缺失或不唯一", k.Name)
 			}
@@ -121,14 +127,24 @@ func (idx *swFeatureIndex) candidate(source *cad.Document, reference *cad.BuildR
 		// These are administrative nodes, including the three default planes.
 		if k.XMLName.Local == "Feature" {
 			switch k.Type {
-			case "Comments", "Favorites", "History", "Selection Sets", "Sensors", "Design Binder", "Annotations", "Notes", "Folder", "Surface Bodies", "Solid Bodies", "Markups", "Equations", "SOLIDWORKS Materials", "Plane", "Tables", "Configuration Table", "Ambient", "Directional", "Lights, Cameras and Scene", "Lights and Cameras", "Exploded Views":
+			case "Comments", "Favorites", "History", "Selection Sets", "Sensors", "Design Binder", "Annotations", "Notes", "Folder", "Surface Bodies", "Solid Bodies", "Markups", "Equations", "SOLIDWORKS Materials", "SolidWorks Materials", "Plane", "Tables", "Configuration Table", "Ambient", "Directional", "Lights, Cameras and Scene", "Lights and Cameras", "Exploded Views":
 				continue
 			}
+		}
+		if legacy && !(k.XMLName.Local == "Extrusion" && k.Type == "Boss-Extrude" && prev == nil && len(k.Dims) == 1 ||
+			k.XMLName.Local == "Feature" && k.Type == "Shell" && prev != nil) {
+			return nil, nil, fmt.Errorf("旧版历史只支持一次单向凸台和可选的末步抽壳")
 		}
 		f := &cad.Feature{ID: doc.NewID("f"), Name: k.Name, Op: "boss", Merge: prev != nil}
 		step := cad.ReconstructedStep{ID: f.ID, SourceID: id}
 		var err error
 		switch {
+		case k.XMLName.Local == "Feature" && k.Type == "Shell":
+			if len(steps)+1 != count {
+				return nil, nil, fmt.Errorf("仅可从最终实体核对末步抽壳")
+			}
+			step.Rule = "inwardShell"
+			err = rec.addInwardShell(f, prev, reference)
 		case k.XMLName.Local == "Feature" && k.Type == "Fillet":
 			step.Rule = "rootFillet"
 			err = rec.addRootFillet(f, prev)
@@ -146,7 +162,7 @@ func (idx *swFeatureIndex) candidate(source *cad.Document, reference *cad.BuildR
 				step.Rule = "revolve"
 				err = rec.addRevolve(f, sk)
 			} else {
-				err = rec.addExtrusion(f, sk, prev, reference)
+				err = rec.addExtrusion(f, sk, prev, reference, legacy)
 				step.Rule = f.EndCondition
 			}
 		default:
@@ -295,7 +311,7 @@ func swOneSide(b *cad.BuildResult, p cad.Plane, attached bool) (bool, float64, e
 	return false, 0, fmt.Errorf("草图两侧均有材料或无法确定方向")
 }
 
-func (r swFeatureRecord) addExtrusion(f *cad.Feature, sk *cad.Sketch, prev, reference *cad.BuildResult) error {
+func (r swFeatureRecord) addExtrusion(f *cad.Feature, sk *cad.Sketch, prev, reference *cad.BuildResult, legacy bool) error {
 	k := r.key
 	f.Kind = cad.FeatExtrude
 	switch {
@@ -324,6 +340,9 @@ func (r swFeatureRecord) addExtrusion(f *cad.Feature, sk *cad.Sketch, prev, refe
 		depth, err := k.value("D1", "", "")
 		if err != nil {
 			return err
+		}
+		if legacy && !swLegacyLength(r.data, depth, 43) {
+			return fmt.Errorf("无法核对拉伸深度与原始长度参数")
 		}
 		f.EndCondition, f.Depth = "blind", depth
 		solid := prev

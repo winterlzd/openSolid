@@ -2530,6 +2530,9 @@ export interface ModelSelection {
  * self-contained and reopening a part never runs the SLDPRT translator.
  */
 export interface ParasolidInfo {
+  /** SketchLayout is the binary record version, not a product year. */
+  sketchLayout?: number;
+  labelPositions?: number;
   sketchDimensions?: number;
   drivingDimensions?: number;
   sketchStatus?: string;

@@ -1149,6 +1149,14 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 			}
 		}
 		item["shellOutward"] = f.ShellOutward
+		item["openingCount"] = len(f.Faces)
+		if len(f.Faces) > 0 && len(f.Faces) <= 8 {
+			ids := make([]cad.TopoID, len(f.Faces))
+			for i, face := range f.Faces {
+				ids[i] = face.TopoID
+			}
+			item["openingTopoIds"] = ids
+		}
 	}
 	if f.Thickness != 0 {
 		item["thickness"] = round4(f.Thickness)

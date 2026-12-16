@@ -821,6 +821,23 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 3. `reconstruction` 是导入时的记录，`parasolid` 包含拟合和草图统计，`comparisonAtImport` 表示当时通过双向差集、体积和面积检验。源实体与重建实体的面数可以不同。`inferred:true` 提醒调用端核对终止条件、方向和特征关联。历史记录不会证明修改后的零件仍匹配。需要复核时另开源文件为 `auto` 或 `require`，切回候选后按下节比较。
 4. 限完整识别的单实体连续历史，支持范围和容量见[桌面版说明](README.md#freecadsolidworks-与-autodesk-fusion-零件交换)。不支持或不匹配时返回错误，保留原工作区。需要保留源实体时显式重试 `auto`，不要将独立草图标为可驱动源实体。
 
+#### 检查旧版草图和抽壳
+
+对保存有 OLE 分区的旧版零件也使用同一条 `workspace open`。普通打开看 `imported.parasolid`，参数化重建看 `reconstruction.parasolid`。识别出的统一记录版本在 `sketchLayout`，它是二进制布局编号。原始文字位置计数在 `labelPositions`，为零时可省略。
+
+- 布局 4700 仅尝试平面直线草图、一次单向拉伸和可选的末步单开口向内抽壳。厚度和深度须与源记录相符。内壁、方向和开口须与保存的最终实体匹配。失败时可显式重试 `auto`。
+- `reconstruction.inwardShells` 统计导入时识别的抽壳。通过 `inspectFeatures` 查看当前 `thickness`、`shellOutward`、`openingCount` 及 `reconstructedFrom.rule="inwardShell"`。开口数为 1–8 时还返回 `openingTopoIds`，指向抽壳前的输入面。
+- 用 `manage_feature action=update` 修改壁厚。下面的 `build_part` 调用先试算，再核对 `inspection.comparison`。将 `f18` 替换为当前特征 ID。用自带的 SW 2011 空心立方体测试时，壁厚由 1 改为 2 mm，单独增加材料 288 mm³。
+
+```json
+{
+  "dryRun": true,
+  "requireExact": true,
+  "ops": [{"type":"manage_feature","params":{"action":"update","featureId":"f18","params":{"thickness":2}}}],
+  "inspect": {"what":"compare"}
+}
+```
+
 #### 按原始标注修改尺寸
 
 先用 `inspectSketches` 取实际草图 ID，再调用 `inspect`。下列 ID 和数值仅用于演示。检查分页的 `nextInspect`，读取当前的 `sourceDimension`、`driving`、`value` 和 `unit`。原始文本只用于核对。

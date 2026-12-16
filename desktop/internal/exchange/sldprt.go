@@ -106,6 +106,8 @@ func ImportSolidWorks(path, mode string) (*cad.Document, error) {
 		var index *swFeatureIndex
 		if expected.Directory != nil {
 			index = expected.Directory.recover(doc, filepath.Join(dir, "input.sldprt"))
+		} else if p.Configuration != "" {
+			index = recoverCompoundSketches(doc, filepath.Join(dir, "input.sldprt"), p.Configuration)
 		}
 		if (mode == "require" || mode == "rebuild") && p.SketchStatus != "geometry" {
 			return nil, fmt.Errorf("SLDPRT 草图还原不完整（%d/%d），未打开文档。可用 sketchMode=auto 保留实体及可识别草图", p.SketchesRecovered, p.SketchesFound)

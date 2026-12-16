@@ -4626,19 +4626,26 @@ func workspaceSummariesLocked(ws *WorkspaceManager) []mcpTabSummary {
 // Frozen conversion evidence is distinct from the current model. Expose
 // only counts in summaries. Per-feature provenance is available by page.
 func compactReconstruction(r *cad.SolidWorksReconstruction) map[string]any {
-	faces := 0
+	faces, openings := 0, 0
 	for _, step := range r.Steps {
+		if step.Rule == "inwardShell" {
+			openings++
+		}
 		if step.FaceSupport {
 			faces++
 		}
 	}
-	return map[string]any{
+	out := map[string]any{
 		"source": "sldprt", "inferred": true, "comparisonAtImport": true,
 		"toleranceMM": r.ToleranceMM, "sourceVolume": r.Reference.Volume,
 		"initialVolume": r.Initial.Volume, "sourceFaces": r.Reference.Faces,
 		"initialFaces": r.Initial.Faces, "stepCount": len(r.Steps), "faceSupports": faces,
 		"parasolid": r.Source,
 	}
+	if openings > 0 {
+		out["inwardShells"] = openings
+	}
+	return out
 }
 
 func compactReconstructedPart(s Snapshot) any {
