@@ -1157,6 +1157,7 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
     items: [
       { id: "newDialog", label: "新建文件…", icon: "new", shortcut: "Ctrl+N" },
       { id: "open", label: "打开…", icon: "open", shortcut: "Ctrl+O" },
+      { id: "openSolidWorksHistory", label: "重建 SOLIDWORKS 零件特征…", icon: "open" },
       { id: "openStepAssembly", label: "按装配体打开 STEP…", icon: "assemblyDoc" },
       { id: "recover", label: "恢复文档…", icon: "open" },
       { separator: true },
@@ -1378,6 +1379,9 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
         if (it.id === "view:perspective") return { ...it, checked:viewControls().perspective,
           disabled:latestTopBar.snapshot.docType === "drawing", reason:"透视图适用于零件与装配体" };
         if (it.id === "view:right") return { ...it, id: "view:" + sideView(), label: sideLabel() };
+        if (it.id === "openSolidWorksHistory" && !latestTopBar.snapshot.localSolidWorks) {
+          return { ...it, disabled: true, reason: "需要本地 SLDPRT 读取器及 OCCT 组件" };
+        }
         if (it.id === "openStepAssembly" && !latestTopBar.snapshot.exactAvailable) {
           return { ...it, disabled: true, reason: "此安装未包含 OCCT 精确几何组件" };
         }
@@ -2089,6 +2093,32 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
         hiddenIds:sheet.hidden ? new Set([...hidden,key]) : hidden,
       }, opts,handlers);
     }
+  }
+
+  if (snap.reconstruction && (!filter || "solidworks特征重建导入记录".includes(filter))) {
+    const info = snap.reconstruction;
+    const record = document.createElement("details");
+    record.className = "reconstruction-record";
+    const rules: Record<string, string> = { blind: "给定深度", midplane: "两侧对称", through: "贯穿",
+      upToSurface: "至指定面", rootFillet: "柱根圆角", revolve: "整周旋转" };
+    const summary = document.createElement("summary");
+    summary.textContent = `特征重建记录（${info.steps.length} 项）`;
+    record.append(summary);
+    const add = (text: string) => {
+      const row = document.createElement("div");
+      row.textContent = text;
+      record.append(row);
+    };
+    add(`源实体　${info.reference.volume.toFixed(6)} mm³ · ${info.reference.faces} 面`);
+    add(`重建时　${info.initial.volume.toFixed(6)} mm³ · ${info.initial.faces} 面`);
+    add(`导入时双向差集为空，容差 ${info.toleranceMM} mm。此记录不随编辑更新。`);
+    if (info.source.fitted) add(`源实体包含 ${info.source.fitted} 处拟合，最大采样偏差 ${info.source.deviationMM.toPrecision(3)} mm。`);
+    add("以下参数和关联含推断值，编号对应源文件特征。");
+    for (const step of info.steps) {
+      const name = snap.features.find(f => f.id === step.id)?.name ?? "已移除";
+      add(`#${step.sourceId} ${name} · ${rules[step.rule] ?? "重建"}${step.faceSupport ? " · 面支撑" : ""}`);
+    }
+    root.append(record);
   }
 
   if (snap.imported && (!filter || snap.imported.name.toLowerCase().includes(filter))) {
@@ -3029,6 +3059,7 @@ export function renderSketchPanel(
 
   const wrap = document.createElement("div");
   wrap.className = "property";
+  const sketchOwner = sk.solidWorks && _snap.features?.find(f => f.sketchId === sk.id);
   const st = skEx.status ?? (skEx.solved ? (skEx.dof === 0 ? "fully" : "under") : "over");
   const stText = st === "fully" ? "完全定义" : st === "under" ? `欠定义 (${skEx.dof})` : st === "conflict" ? "约束冲突" : "过定义";
 
@@ -3045,7 +3076,7 @@ export function renderSketchPanel(
         <span>支持面：${escapeHTML(sk.support)}</span>
         <span style="color:${st === "fully" ? "var(--ok)" : st === "under" ? "var(--accent)" : "var(--warn)"};font-weight:600">${escapeHTML(stText)}</span>
       </div>
-      ${sk.solidWorks ? `<div class="pm-note">SOLIDWORKS 独立草图 · 修改不会改变导入的基体</div>
+      ${sk.solidWorks ? `<div class="pm-note">${sketchOwner ? `SOLIDWORKS 草图 · 用于 ${escapeHTML(sketchOwner.name)}` : "SOLIDWORKS 独立草图 · 当前未用于轮廓特征"}</div>
         ${sk.solidWorks.dimensions?.length ? `<details class="pm-note">
           <summary>原始标注 · 已关联 ${dims.filter(d => d.sourceDimension).length}/${sk.solidWorks.dimensions.length}</summary>
           <div style="max-height:90px;overflow:auto;overflow-wrap:anywhere">导入时的数值 · ${escapeHTML(sk.solidWorks.dimensions.join("　"))}</div>

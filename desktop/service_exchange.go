@@ -59,6 +59,31 @@ func validatePartExtension(format, path string) error {
 	return nil
 }
 
+// PickSolidWorksPath limits the native picker to local part files.
+func (s *Solid) PickSolidWorksPath() (string, error) {
+	if !s.gui {
+		return "", fmt.Errorf("无头模式请使用 OpenSolidWorksHistory")
+	}
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:  mygo.FocusedWindow(),
+		Title:   "重建 SOLIDWORKS 零件特征",
+		Filters: []mygo.FileFilter{{Name: "SOLIDWORKS 零件", Extensions: []string{"sldprt"}}},
+	})
+	if err != nil || len(paths) == 0 {
+		return "", err
+	}
+	return paths[0], nil
+}
+
+// OpenSolidWorksHistory creates a new unsaved part only after the two
+// differences and full exact rebuild succeed. The source stays untouched.
+func (s *Solid) OpenSolidWorksHistory(path string) (Snapshot, error) {
+	if exchangeFormat(path) != "sldprt" {
+		return Snapshot{}, fmt.Errorf("特征重建仅支持 SLDPRT 零件")
+	}
+	return s.importModel(path, "sldprt", "rebuild")
+}
+
 func (s *Solid) importModel(path, format, sketchMode string) (Snapshot, error) {
 	var doc *cad.Document
 	var err error
@@ -72,7 +97,14 @@ func (s *Solid) importModel(path, format, sketchMode string) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	body := doc.Imported
-	doc.Title = strings.TrimSuffix(body.Name, filepath.Ext(body.Name))
+	name := filepath.Base(path)
+	if body != nil {
+		name = body.Name
+	}
+	doc.Title = strings.TrimSuffix(name, filepath.Ext(name))
+	if doc.Reconstruction != nil {
+		doc.Title += " · 特征重建"
+	}
 	// Imported parts have no native save path. Save must never overwrite the
 	// neutral source with openSolid JSON.
 	t := preparePartTab(doc, "")
@@ -81,9 +113,21 @@ func (s *Solid) importModel(path, format, sketchMode string) (Snapshot, error) {
 	}
 	t.dirty = true
 	t.savedJSON = ""
-	info := t.partBuild.ImportedMetrics
-	t.last = fmt.Sprintf("已导入 %s · %s", body.Name, exchangeSummary(*info))
-	if p := body.Parasolid; p != nil {
+	if r := doc.Reconstruction; r != nil {
+		if err := t.usablePartGeometry(); err != nil {
+			return Snapshot{}, err
+		}
+		if t.partBuild.Kernel.Metrics == nil {
+			return Snapshot{}, fmt.Errorf("未能验证精确历史，未打开零件")
+		}
+		t.last = fmt.Sprintf("已重建 %d 张草图、%d 个特征 · 导入时双向差集为空 · 含推断的参数与关联", len(doc.Sketches), len(r.Steps))
+	} else if body != nil && t.partBuild.ImportedMetrics != nil {
+		t.last = fmt.Sprintf("已导入 %s · %s", body.Name, exchangeSummary(*t.partBuild.ImportedMetrics))
+	} else {
+		return Snapshot{}, fmt.Errorf("缺少导入实体或特征重建结果")
+	}
+	if body != nil && body.Parasolid != nil {
+		p := body.Parasolid
 		t.last += " · Parasolid 基体，未导入特征历史"
 		if p.SketchesFound > 0 {
 			t.last += fmt.Sprintf(" · 独立草图 %d/%d（编辑不改变原实体）", p.SketchesRecovered, p.SketchesFound)

@@ -426,36 +426,38 @@ type MassResult struct {
 
 // Snapshot is everything the page needs to draw the whole window.
 type Snapshot struct {
-	Kernel              *cad.KernelStatus            `json:"kernel,omitempty"`
-	RebuildIssues       []cad.RebuildIssue           `json:"rebuildIssues,omitempty"`
-	Surfaces            []BodyView                   `json:"surfaces,omitempty"`
-	Rebuild             *cad.RebuildStats            `json:"rebuild,omitempty"`
-	Design              *cad.DesignState             `json:"design,omitempty"`
-	Imported            *ImportedView                `json:"imported,omitempty"`
-	ExactAvailable      bool                         `json:"exactAvailable,omitempty"`
-	ExactReadiness      *cad.ExactReadinessSummary   `json:"exactReadiness,omitempty"`
-	FeatureCapabilities []cad.ExactFeatureCapability `json:"featureCapabilities,omitempty"`
-	Revision            int                          `json:"revision"`
-	BodyRev             int                          `json:"bodyRev"`
-	SketchRev           int                          `json:"sketchRev"`
-	BodiesOmitted       bool                         `json:"bodiesOmitted,omitempty"`
-	Title               string                       `json:"title"`
-	Path                string                       `json:"path"`
-	Units               string                       `json:"units"`
-	Dirty               bool                         `json:"dirty"`
-	CanUndo             bool                         `json:"canUndo"`
-	CanRedo             bool                         `json:"canRedo"`
-	Mode                string                       `json:"mode"`
-	SketchID            string                       `json:"sketchId"`
-	Sketch              *SketchView                  `json:"sketch"`
-	Sketches            []SketchView                 `json:"sketches"`
-	Features            []cad.FeatureSummary         `json:"features"`
-	FeatureDetails      []FeatureDetail              `json:"featureDetails,omitempty"`
-	Bodies              []BodyView                   `json:"bodies"`
-	ModelDimensions     []cad.ModelMeasurement       `json:"modelDimensions,omitempty"`
-	Datums              []DatumView                  `json:"datums,omitempty"`
-	RefPlanes           []RefPlaneView               `json:"refPlanes,omitempty"`
-	RefAxes             []RefAxisView                `json:"refAxes,omitempty"`
+	LocalSolidWorks     bool                          `json:"localSolidWorks,omitempty"`
+	Reconstruction      *cad.SolidWorksReconstruction `json:"reconstruction,omitempty"`
+	Kernel              *cad.KernelStatus             `json:"kernel,omitempty"`
+	RebuildIssues       []cad.RebuildIssue            `json:"rebuildIssues,omitempty"`
+	Surfaces            []BodyView                    `json:"surfaces,omitempty"`
+	Rebuild             *cad.RebuildStats             `json:"rebuild,omitempty"`
+	Design              *cad.DesignState              `json:"design,omitempty"`
+	Imported            *ImportedView                 `json:"imported,omitempty"`
+	ExactAvailable      bool                          `json:"exactAvailable,omitempty"`
+	ExactReadiness      *cad.ExactReadinessSummary    `json:"exactReadiness,omitempty"`
+	FeatureCapabilities []cad.ExactFeatureCapability  `json:"featureCapabilities,omitempty"`
+	Revision            int                           `json:"revision"`
+	BodyRev             int                           `json:"bodyRev"`
+	SketchRev           int                           `json:"sketchRev"`
+	BodiesOmitted       bool                          `json:"bodiesOmitted,omitempty"`
+	Title               string                        `json:"title"`
+	Path                string                        `json:"path"`
+	Units               string                        `json:"units"`
+	Dirty               bool                          `json:"dirty"`
+	CanUndo             bool                          `json:"canUndo"`
+	CanRedo             bool                          `json:"canRedo"`
+	Mode                string                        `json:"mode"`
+	SketchID            string                        `json:"sketchId"`
+	Sketch              *SketchView                   `json:"sketch"`
+	Sketches            []SketchView                  `json:"sketches"`
+	Features            []cad.FeatureSummary          `json:"features"`
+	FeatureDetails      []FeatureDetail               `json:"featureDetails,omitempty"`
+	Bodies              []BodyView                    `json:"bodies"`
+	ModelDimensions     []cad.ModelMeasurement        `json:"modelDimensions,omitempty"`
+	Datums              []DatumView                   `json:"datums,omitempty"`
+	RefPlanes           []RefPlaneView                `json:"refPlanes,omitempty"`
+	RefAxes             []RefAxisView                 `json:"refAxes,omitempty"`
 	// port-part-adv: 3D curves & assigned engineering materials
 	Curves3D      []Curve3DView     `json:"curves3d,omitempty"`
 	Material      *cad.MaterialSpec `json:"material,omitempty"`
@@ -3917,12 +3919,14 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	switch t.kind {
 	case DocKindAssembly:
 		p := s.assemblySnapshotLocked(t, omitBodies)
+		p.LocalSolidWorks = exchange.CanReadSolidWorksLocally()
 		summary, caps := t.asmDoc.ExactReadiness(t.asmBuild)
 		p.ExactReadiness = &summary
 		p.FeatureCapabilities = caps
 		return p
 	case DocKindDrawing:
 		p := s.drawingSnapshotLocked(t)
+		p.LocalSolidWorks = exchange.CanReadSolidWorksLocally()
 		p.ExactAvailable = exchange.Available()
 		return p
 	}
@@ -4041,7 +4045,13 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		kernel.Metrics = &metrics
 	}
 	p.Kernel = &kernel
+	if src := t.partDoc.Reconstruction; src != nil {
+		info := *src
+		info.Steps = append([]cad.ReconstructedStep(nil), src.Steps...)
+		p.Reconstruction = &info
+	}
 	p.Warnings = modelWarnings(t, p.ModelDimensions)
+	p.LocalSolidWorks = exchange.CanReadSolidWorksLocally()
 	p.ExactAvailable = exchange.Available()
 	if imp := t.partDoc.Imported; imp != nil && t.partBuild.ImportedMetrics != nil {
 		p.Imported = &ImportedView{Parasolid: imp.Parasolid, Name: imp.Name, Format: imp.Format, Metrics: *t.partBuild.ImportedMetrics}

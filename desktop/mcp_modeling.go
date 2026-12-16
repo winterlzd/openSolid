@@ -4331,6 +4331,45 @@ func workspaceSummariesLocked(ws *WorkspaceManager) []mcpTabSummary {
 	return out
 }
 
+// Frozen conversion evidence is distinct from the current model. Expose
+// only counts in summaries. Per-feature provenance is available by page.
+func compactReconstruction(r *cad.SolidWorksReconstruction) map[string]any {
+	faces := 0
+	for _, step := range r.Steps {
+		if step.FaceSupport {
+			faces++
+		}
+	}
+	return map[string]any{
+		"source": "sldprt", "inferred": true, "comparisonAtImport": true,
+		"toleranceMM": r.ToleranceMM, "sourceVolume": r.Reference.Volume,
+		"initialVolume": r.Initial.Volume, "sourceFaces": r.Reference.Faces,
+		"initialFaces": r.Initial.Faces, "stepCount": len(r.Steps), "faceSupports": faces,
+		"parasolid": r.Source,
+	}
+}
+
+func compactReconstructedPart(s Snapshot) any {
+	next := func(what string) map[string]any {
+		q := map[string]any{"what": what, "docId": s.DocID, "ifRevision": s.Revision}
+		if what != "exact" {
+			q["start"] = 0
+		}
+		return q
+	}
+	return struct {
+		mcpMutationSummary
+		Reconstruction  map[string]any `json:"reconstruction"`
+		NextInspect     map[string]any `json:"nextInspect"`
+		InspectSketches map[string]any `json:"inspectSketches"`
+		InspectFeatures map[string]any `json:"inspectFeatures"`
+	}{
+		mcpMutationSummary{DocID: s.DocID, DocType: s.DocType, Title: s.Title, Units: s.Units, Revision: s.Revision,
+			FeatureCount: len(s.Features), BodyCount: len(s.Bodies), Volume: round4(s.Volume), Message: s.Message, Kernel: s.Kernel.Source, RequireExact: s.Kernel.Required},
+		compactReconstruction(s.Reconstruction), next("exact"), next("sketches"), next("features"),
+	}
+}
+
 // Keep metrics tied to the newly opened tab even if another client switches
 // tabs during a vendor conversion. Never expose archives or display caches.
 func compactImportedPart(s Snapshot) any {

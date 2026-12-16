@@ -104,6 +104,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: 验证 SLDPRT 两种导入模式、特征树和 Python 几何比较
+        if: runner.os == 'Linux'
+        env:
+          OPEN_SOLID_E2E_BROWSER: "1"
+          OPEN_SOLID_E2E_SDK: "1"
+          OPEN_SOLID_E2E_SLDPRT: "1"
+          OPEN_SOLID_E2E_FOCUS: sldprt
+        run: go test -count=1 -timeout=180s -v -run '^(TestBrowserInteractions|TestPythonMCPInteractions)$' .
+
       - name: 验证精确交换、求解器和 MCP
         run: go test -count=1 ./...
 

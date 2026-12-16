@@ -654,6 +654,24 @@ html, body {
   padding: 4px 0 18px;
   font-size: 11.5px;
 }
+.reconstruction-record {
+  padding: 0 8px 0 21px;
+  color: var(--ink);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.reconstruction-record summary {
+  cursor: pointer;
+  line-height: 23px;
+  color: var(--accent);
+}
+.reconstruction-record[open] {
+  background: var(--panel);
+  padding-bottom: 5px;
+}
+.reconstruction-record div:nth-child(4),
+.reconstruction-record div:last-child { margin-bottom: 4px; }
 .node {
   display: flex;
   align-items: center;

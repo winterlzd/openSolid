@@ -121,6 +121,20 @@ rim = client.select("edge", geometry="circle", radius=4, adjacent_to=[top["topoI
 print(rim["topoId"])
 ```
 
+### Reconstruct an editable SOLIDWORKS part
+
+Use `sketch_mode="rebuild"` to opt in to a native history. Supported single-solid cases include extrusions, cuts, full revolutions and cylinder root fillets. Parameters may be inferred. The app compares the rebuilt solid against the translated source before opening a new tab. This test covers the shape at import time. Use a fresh comparison after editing. Ordinary `auto` import keeps detached sketches and the saved solid.
+
+```python
+source = client.workspace("open", path=path, sketch_mode="auto")
+part = client.workspace("open", path=path, sketch_mode="rebuild")
+features = client.inspect(**part["inspectFeatures"])
+sketches = client.inspect(**part["inspectSketches"])
+check = client.inspect("compare", doc_id=part["docId"], if_revision=part["revision"],
+                       reference_doc_id=source["docId"], reference_revision=source["revision"])
+print(features["features"], sketches["sketches"], check["comparison"]["match"])
+```
+
 ### Compare two open parts
 
 The active tab holds the candidate. Read the reference ID and revision from the same workspace snapshot. Both parts need a single closed exact solid. Missing material is measured on the reference and extra material on the candidate. The comparison uses world coordinates.

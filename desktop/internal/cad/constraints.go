@@ -5,7 +5,7 @@ import (
 	"slices"
 )
 
-// SolidWorksSketch records the source labels for an editable, detached
+// SolidWorksSketch records the source labels for an editable
 // sketch. Dimension text is historical and never drives the solver.
 type SolidWorksSketch struct {
 	ID         uint32   `json:"id"`

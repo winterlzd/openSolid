@@ -38,13 +38,13 @@ func CanReadSolidWorksLocally() bool {
 	return err == nil
 }
 
-// ImportSolidWorks stages one immutable copy for both translators. Recovered
-// sketches are detached so an edit cannot rebuild or replace the saved solid.
+// ImportSolidWorks stages one immutable copy for both translators. The default
+// preserves the saved solid. Only explicit rebuild may return a native history.
 func ImportSolidWorks(path, mode string) (*cad.Document, error) {
 	switch mode {
-	case "", "auto", "skip", "require":
+	case "", "auto", "skip", "require", "rebuild":
 	default:
-		return nil, fmt.Errorf("sketchMode 仅支持 auto、skip 或 require")
+		return nil, fmt.Errorf("sketchMode 仅支持 auto、skip、require 或 rebuild")
 	}
 	dir, err := os.MkdirTemp("", "opensolid-import-*")
 	if err != nil {
@@ -103,11 +103,19 @@ func ImportSolidWorks(path, mode string) (*cad.Document, error) {
 	p.SketchStatus = "skipped"
 	if mode != "skip" {
 		p.SketchStatus = "unavailable"
+		var index *swFeatureIndex
 		if expected.Directory != nil {
-			expected.Directory.recover(doc, filepath.Join(dir, "input.sldprt"))
+			index = expected.Directory.recover(doc, filepath.Join(dir, "input.sldprt"))
 		}
-		if mode == "require" && p.SketchStatus != "geometry" {
+		if (mode == "require" || mode == "rebuild") && p.SketchStatus != "geometry" {
 			return nil, fmt.Errorf("SLDPRT 草图还原不完整（%d/%d），未打开文档。可用 sketchMode=auto 保留实体及可识别草图", p.SketchesRecovered, p.SketchesFound)
+		}
+		if mode == "rebuild" {
+			candidate, err := index.reconstruct(doc)
+			if err != nil {
+				return nil, fmt.Errorf("SOLIDWORKS 特征重建未通过：%w。可用普通打开保留导入实体及独立草图", err)
+			}
+			return candidate, nil
 		}
 	}
 	return doc, nil

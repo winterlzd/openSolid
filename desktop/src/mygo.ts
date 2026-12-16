@@ -924,6 +924,7 @@ export interface DocTabSummary {
  * and rollback state; nothing that belongs to a window (camera, selection).
  */
 export interface Document {
+  reconstruction?: SolidWorksReconstruction;
   requireExact?: boolean;
   modelDimensions?: ModelDimension[];
   design?: DesignTable;
@@ -2682,6 +2683,14 @@ export interface RebuildStats {
   forced: boolean;
 }
 
+export interface ReconstructedStep {
+  id: string;
+  sourceId: number;
+  sketchSourceId?: number;
+  rule: string;
+  faceSupport?: boolean;
+}
+
 /** Recovery entries are private to the current user. Only metadata crosses IPC. */
 export interface RecoveryEntry {
   id: string;
@@ -3246,6 +3255,8 @@ export interface SlicerExportResult {
 
 /** Snapshot is everything the page needs to draw the whole window. */
 export interface Snapshot {
+  localSolidWorks?: boolean;
+  reconstruction?: SolidWorksReconstruction;
   kernel?: KernelStatus;
   rebuildIssues?: RebuildIssue[];
   surfaces?: BodyView[];
@@ -3306,7 +3317,21 @@ export interface Snapshot {
 }
 
 /**
- * SolidWorksSketch records the source labels for an editable, detached
+ * SolidWorksReconstruction is provenance, frozen at the time of conversion.
+ * It is never used to evaluate the part. Later edits, deletes and undo operate
+ * on regular native features. Reopening never executes a comparison or reads
+ * the source file. A comparison of the current revision must be run afresh.
+ */
+export interface SolidWorksReconstruction {
+  source: ParasolidInfo;
+  reference: ExactMetrics;
+  initial: ExactMetrics;
+  toleranceMM: number;
+  steps: ReconstructedStep[];
+}
+
+/**
+ * SolidWorksSketch records the source labels for an editable
  * sketch. Dimension text is historical and never drives the solver.
  */
 export interface SolidWorksSketch {
@@ -4124,6 +4149,11 @@ export const Solid = {
   openComponentPart: bind<[string], Snapshot>("Solid.OpenComponentPart", (compID: string) => [compID]),
   /** OpenPath loads a saved document or imports geometry by file extension. */
   openPath: bind<[string], Snapshot>("Solid.OpenPath", (path: string) => [path]),
+  /**
+   * OpenSolidWorksHistory creates a new unsaved part only after the two
+   * differences and full exact rebuild succeed. The source stays untouched.
+   */
+  openSolidWorksHistory: bind<[string], Snapshot>("Solid.OpenSolidWorksHistory", (path: string) => [path]),
   /** OpenStepAssembly selects a self-contained STEP file for product-tree import. */
   openStepAssembly: bind<[], Snapshot>("Solid.OpenStepAssembly", () => []),
   /**
@@ -4136,6 +4166,8 @@ export const Solid = {
   parseBendTable: bind<[SheetSpec, string], BendRule[]>("Solid.ParseBendTable", (spec: SheetSpec, data: string) => [spec, data]),
   /** PickDocumentPath lets the workspace show progress after the native picker closes. */
   pickDocumentPath: bind<[], string>("Solid.PickDocumentPath", () => []),
+  /** PickSolidWorksPath limits the native picker to local part files. */
+  pickSolidWorksPath: bind<[], string>("Solid.PickSolidWorksPath", () => []),
   /** PowerTrim trims crossed sketch entities along the pointer trail. */
   powerTrim: bind<[Vec2[]], Snapshot>("Solid.PowerTrim", (trail: Vec2[]) => [trail]),
   previewDatum: bind<[DatumInput, string, number], DatumView>("Solid.PreviewDatum", (in_: DatumInput, docID: string, revision: number) => [in_, docID, revision]),

@@ -57,6 +57,9 @@ func (a *mcpAdapter) inspectPage(args mcpInspectArgs, what string) *mcp.ToolResu
 		case DocKindPart:
 			out["bodyCount"], out["volume"], out["size"], out["bounds"] = s.BodyCount, s.Volume, s.Size, s.Bounds
 			out["featureCount"], out["sketchCount"] = s.FeatureCount, len(t.partDoc.Sketches)
+			if r := t.partDoc.Reconstruction; r != nil {
+				out["reconstruction"] = compactReconstruction(r)
+			}
 			if s.SurfaceCount > 0 {
 				out["surfaceCount"] = s.SurfaceCount
 			}
@@ -163,7 +166,7 @@ func (a *mcpAdapter) inspectPage(args mcpInspectArgs, what string) *mcp.ToolResu
 			for _, sk := range sketches[n:last] {
 				row := map[string]any{"id": sk.ID, "support": sk.Support, "name": sk.Name,
 					"entityCount": len(sk.Entities), "constraintCount": len(sk.Constraints)}
-				describeSketchSource(sk, row, false)
+				describeSketchSource(t.partDoc, sk, row, false)
 				rows = append(rows, row)
 			}
 			more = last < len(sketches)
@@ -184,7 +187,7 @@ func (a *mcpAdapter) inspectPage(args mcpInspectArgs, what string) *mcp.ToolResu
 			} else {
 				detail, more = sketchPage(sk, start, limit)
 			}
-			describeSketchSource(sk, detail, false)
+			describeSketchSource(t.partDoc, sk, detail, false)
 			if sk.ID == t.editID {
 				detail["solved"], detail["dof"], detail["status"] = t.solve.Solved, t.solve.DOF, t.solve.Status
 			}
@@ -245,11 +248,18 @@ func sketchPage(sk *cad.Sketch, start, limit int) (map[string]any, bool) {
 
 // Original labels are historical data. Paged summaries expose counts
 // only. Current constraints carry their own live values and object IDs.
-func describeSketchSource(sk *cad.Sketch, out map[string]any, full bool) {
+func describeSketchSource(doc *cad.Document, sk *cad.Sketch, out map[string]any, full bool) {
 	if src := sk.SolidWorks; src != nil {
 		out["source"] = "sldprt"
 		out["sourceId"] = src.ID
 		out["detached"] = true
+		for _, f := range doc.Features {
+			if f.SketchID == sk.ID {
+				out["detached"] = false
+				out["featureId"] = f.ID
+				break
+			}
+		}
 		out["hidden"] = sk.Hidden
 		out["sourceDimensionCount"] = len(src.Dimensions)
 		if full && len(src.Dimensions) > 0 {

@@ -6771,3 +6771,60 @@ func TestMCPGeometricSelection(t *testing.T) {
 		t.Fatal("stale page accepted", why)
 	}
 }
+
+func TestMCPSolidWorksReconstruction(t *testing.T) {
+	requireSLDPRT(t)
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	path := func(p string) string {
+		src, err := filepath.Abs(filepath.Join("node_modules", "sldprt", "samples", p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return src
+	}
+	open := func(mode string) obj {
+		return obj{"action": "open", "path": path("sw2022/C04_cube_hole_5mm.SLDPRT"), "params": obj{"sketchMode": mode}}
+	}
+	ref := c.mustTool("workspace", open("require"))
+	got := c.mustTool("workspace", open("rebuild"))
+	if got["requireExact"] != true || got["imported"] != nil || got["docId"] == ref["docId"] || num(got, "featureCount") != 2 {
+		t.Fatal(got)
+	}
+	r := got["reconstruction"].(obj)
+	if r["inferred"] != true || r["comparisonAtImport"] != true || num(r, "stepCount") != 2 || num(r, "sourceFaces") != 8 {
+		t.Fatal(r)
+	}
+	features := c.mustTool("inspect", got["inspectFeatures"].(obj))["features"].([]any)
+	sketches := c.mustTool("inspect", got["inspectSketches"].(obj))["sketches"].([]any)
+	for i := range 2 {
+		f, sk := features[i].(obj), sketches[i].(obj)
+		src := f["reconstructedFrom"].(obj)
+		if sk["detached"] != false || sk["featureId"] != f["id"] || sk["sourceId"] != src["sketchSourceId"] || f["sketchId"] != sk["id"] {
+			t.Fatal(sk, src)
+		}
+	}
+	if view := c.mustTool("inspect", got["nextInspect"].(obj)); view["model"] == nil {
+		t.Fatal(view)
+	}
+	cmp := obj{"what": "compare", "params": obj{"docId": got["docId"], "ifRevision": got["revision"], "referenceDocId": ref["docId"], "referenceRevision": ref["revision"]}}
+	if out := c.mustTool("inspect", cmp)["comparison"].(obj); out["match"] != true {
+		t.Fatal(out)
+	}
+	for _, a := range []obj{{"what": "summary"}, {"what": "summary", "start": 0}} {
+		if out := c.mustTool("inspect", a); out["reconstruction"] == nil {
+			t.Fatal(out)
+		}
+	}
+	before := c.mustTool("workspace", obj{"action": "status"})
+	bad := open("rebuild")
+	bad["path"] = path("sw2011/C10_cube_shell_1mm.SLDPRT")
+	if _, failed, _ := c.callTool("workspace", bad); !failed {
+		t.Fatal("accepted unsupported history")
+	}
+	after := c.mustTool("workspace", obj{"action": "status"})
+	if before["activeDocId"] != after["activeDocId"] || before["revision"] != after["revision"] || len(before["tabs"].([]any)) != len(after["tabs"].([]any)) {
+		t.Fatal("failed import changed workspace", before, after)
+	}
+}

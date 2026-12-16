@@ -43,25 +43,26 @@ func (s sketchStream) read(f io.ReaderAt, limit int64) []byte {
 	return data
 }
 
-func (dir *sketchDirectory) recover(doc *cad.Document, path string) {
+func (dir *sketchDirectory) recover(doc *cad.Document, path string) *swFeatureIndex {
 	f, err := os.Open(path)
 	if err != nil {
-		return
+		return nil
 	}
 	defer f.Close()
 	keys := dir.Keywords.read(f, 1<<20)
 	if keys == nil {
-		return
+		return nil
 	}
-	recoverSketches(doc, keys, dir.Features.read(f, 16<<20))
+	return recoverSketches(doc, keys, dir.Features.read(f, 16<<20))
 }
 
 type swKeyword struct {
-	XMLName xml.Name
-	ID      int64  `xml:"id,attr"`
-	Name    string `xml:"Name,attr"`
-	Type    string `xml:"Type,attr"`
-	Dims    []struct {
+	XMLName  xml.Name
+	ID       int64  `xml:"id,attr"`
+	Name     string `xml:"Name,attr"`
+	Type     string `xml:"Type,attr"`
+	Children string `xml:"DissectableChildren,attr"`
+	Dims     []struct {
 		Name  string `xml:"Name,attr"`
 		Value string `xml:",chardata"`
 	} `xml:"Dimension"`
@@ -89,16 +90,30 @@ func (k swKeyword) source() *cad.SolidWorksSketch {
 	return info
 }
 
+// Only used during one import. The binary stream, XML and any strings
+// unrelated to the selected config must not enter the saved document.
+type swFeatureRecord struct {
+	key        *swKeyword
+	start, end int
+	data       swRecord
+}
+
+type swFeatureIndex struct {
+	items   []swKeyword
+	records []swFeatureRecord
+	hits    map[*swKeyword]int
+}
+
 // The XML index can list suppressed features or a different configuration.
 // Require both the numeric feature ID and the counted UTF-16 name in the
 // selected ResolvedFeatures stream. Read in model order, not lexical ID order.
-func recoverSketches(doc *cad.Document, keywords, features []byte) {
+func recoverSketches(doc *cad.Document, keywords, features []byte) *swFeatureIndex {
 	var index struct {
 		XMLName xml.Name    `xml:"Keywords"`
 		Items   []swKeyword `xml:",any"`
 	}
 	if err := xml.Unmarshal(bytes.TrimPrefix(keywords, []byte{0x86}), &index); err != nil || len(index.Items) > 8192 {
-		return
+		return nil
 	}
 	info := doc.Imported.Parasolid
 	byID := make(map[uint32]*swKeyword)
@@ -132,13 +147,9 @@ func recoverSketches(doc *cad.Document, keywords, features []byte) {
 		}
 	}
 	if info.SketchesFound == 0 || info.SketchesFound > 256 || len(features) == 0 {
-		return
+		return nil
 	}
-	type record struct {
-		key        *swKeyword
-		start, end int
-	}
-	var records []record
+	var records []swFeatureRecord
 	hits := make(map[*swKeyword]int)
 	marker := []byte{0xff, 0xfe, 0xff}
 	for pos := 0; pos+4 <= len(features); {
@@ -165,24 +176,25 @@ func recoverSketches(doc *cad.Document, keywords, features []byte) {
 			continue
 		}
 		if len(records) >= 8192 {
-			return
+			return nil
 		}
-		records = append(records, record{key, at, end})
+		records = append(records, swFeatureRecord{key: key, start: at, end: end})
 		hits[key]++
 		pos = end
 	}
 	remaining := 4096
 	var tags swTags
 	for i, r := range records {
-		if !r.key.isSketch() || hits[r.key] != 1 {
-			continue
-		}
 		last := len(features)
 		if i+1 < len(records) {
 			last = records[i+1].start
 		}
+		records[i].data = features[r.end:last]
+		if !r.key.isSketch() || hits[r.key] != 1 {
+			continue
+		}
 		trial := &cad.Document{NextID: doc.NextID}
-		sk := decodeSWProfile(trial, r.key, features[r.end:last], origin, &tags)
+		sk := decodeSWProfile(trial, r.key, records[i].data, origin, &tags)
 		if sk == nil || len(sk.Entities) > remaining {
 			continue
 		}
@@ -201,4 +213,5 @@ func recoverSketches(doc *cad.Document, keywords, features []byte) {
 	if info.SketchesRecovered == info.SketchesFound {
 		info.SketchStatus = "geometry"
 	}
+	return &swFeatureIndex{index.Items, records, hits}
 }

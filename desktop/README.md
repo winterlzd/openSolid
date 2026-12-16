@@ -256,13 +256,19 @@ bun run build            # 打包桌面应用（mygo build）
 - 只覆盖部分新版二维草图记录布局。已在公开 SW 2022 样件及一个 SW 2026 样件检验。SW 2011 测试件仅还原实体。旧版本、未知记录、缺失或重复的索引、异形曲线、三维草图、外部投影、方程、稳定支撑面依赖和原生特征历史均可能无法恢复。超出容量或无法确定支撑时跳过该草图。几何还原完整不保证所有关系齐全或草图完全定义。
 - `C04_cube_hole_5mm.SLDPRT` 应得到两张独立草图，第二张是圆心 (5, 5) mm、直径 5 mm 的圆。另存并删除源副本后，编辑该圆至直径 6 mm 再撤销和重做，基体体积应保持 1000 − 62.5π mm³。准备好包内组件后用 `OPEN_SOLID_E2E_SLDPRT=1 bun run test:interactions` 检查特征树和属性栏。
 
+**可选的参数化重建**　在「文件 → 重建 SOLIDWORKS 零件特征…」选择 `.sldprt`，或用 [MCP 重建模式](MCP.md#从-sldprt-重建可编辑特征)。重建会在新零件中生成可编辑草图与原生 openSolid 特征。使用严格精确模式，另存为 `.osd` 后不再读取原文件。展开特征树中的「特征重建记录」可查导入时的测量值、源特征编号与采用的方式。展开特征、双击其草图可修改尺寸。
+
+- 只尝试当前配置中完整识别的连续历史。限一个闭合实体、每步保持单体、最多 32 个建模步骤、合计 512 个草图图元。按二进制记录顺序和草图 ID 配对。已覆盖定深和对称拉伸、至唯一可识别平面的凸台、单向贯穿切除、单根构造轴的整周旋转，以及单个柱根的一至两条恒半径凹边。支持唯一吻合的面支撑。可读出平面位置不表示能恢复原厂拓扑引用。
+- 此模式根据标注、源记录和前序实体推断部分方向、终止条件、面与边。用 OCCT 重新执行历史，和单独导入的实体在世界坐标下做双向差集。要求无剩余实体、壳数相同、面积与体积相符。差集模糊容差 0.000001 mm。源实体可能有转换拟合，见导入记录。几何一致无法证明原厂设计意图一致。编辑后的结果需重新比较。
+- 缺少草图、候选不唯一、遇到不支持的建模步骤、当前配置与索引不符或差集校验失败时不提交。此时可改用「文件 → 打开」获取可读部分。用上文的 C04 样件重建后将孔径改到 6 mm，实体体积应变为 1000 − 90π mm³。另测 SW 2022 方块、圆环和一个 SW 2026 的 7 张草图、8 步零件，见[样件实测](../docs/solidcraft-gap.md#v21-可复测结果)。
+
 可用随依赖提供的 `node_modules/sldprt/samples/sw2022/C00_cube_10mm.SLDPRT` 检查导入。保存为 `.osd` 并重开，在顶面中心画半径 2 mm 的圆并向下切除 5 mm。精确体积应从 1000 mm³ 变为约 937.16815 mm³，撤销、重做以及精确 STEP 回读应分别得到对应值。自动回归还覆盖 SW 2011 薄壳、通孔和圆环。已针对球面极点、闭合交线方向和部分固定半径混接面处理导入误差。其他复杂文件仍需单独验证。
 
 在 Fusion 的「脚本和加载项」中添加本地加载项，选择包含同名 `.py` 和 `.manifest` 的 [OpenSolidExchange 目录](integrations/OpenSolidExchange)，运行后保持 Fusion 打开。默认不自启动。加载项仅处理用户主目录 `.opensolid-fusion` 下的临时副本，每次转换打开独立文档并在结束时关闭。openSolid 不向网络发送文件。每次调用限时两分钟，导出时会再调用一次以回读归档。仅打开可信来源的原厂文件。
 
 - 单文件上限 128 MiB。导出前检查精确特征，写入临时文件后实际回读，核对实体数、体积、面积和独立曲面面积。坐标按数值交换，导出可选局部坐标系。曲面重建和容差可能导致小量数值差异。
 - FreeCAD 仅使用已保存的形状，不运行宏或重算源文件。PartDesign 读取 Body 并跳过内部步骤和草图。多项可见结果、嵌套 App::Part、链接、二进制形状请先在 FreeCAD 导出自包含 STEP。文件结构参见 [FreeCAD 格式说明](https://github.com/FreeCAD/FreeCAD-documentation/blob/main/wiki/File_Format_FCStd.md)。
-- 除上述可识别的独立草图外，这些入口不恢复原软件的特征历史、参数、颜色、材料、外部引用或配合。尚不支持 `.sldasm`、`.slddrw`、`.f3z`。装配请选择下文的「按装配体打开 STEP」与「导出精确 STEP」。原厂接口见 [SOLIDWORKS LoadFile4](https://help.solidworks.com/2024/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ISldWorks~LoadFile4.html)、[Fusion 归档导入](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/core_ImportManager_createFusionArchiveImportOptions.htm) 和 [Fusion 导出示例](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/ExportToOtherFormats_Sample.htm)。
+- 除上述已识别的草图和可选重建外，交换入口不恢复完整的原软件历史、参数、颜色、材料、外部引用或配合。尚不支持 `.sldasm`、`.slddrw`、`.f3z`。装配请选择下文的「按装配体打开 STEP」与「导出精确 STEP」。原厂接口见 [SOLIDWORKS LoadFile4](https://help.solidworks.com/2024/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ISldWorks~LoadFile4.html)、[Fusion 归档导入](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/core_ImportManager_createFusionArchiveImportOptions.htm) 和 [Fusion 导出示例](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/ExportToOtherFormats_Sample.htm)。
 
 ### 精确交换与图纸交付
 

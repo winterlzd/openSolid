@@ -185,3 +185,111 @@ func testEditImportedCube(t *testing.T, s *Solid, view Snapshot, dir string) {
 	}
 	checkExactVolume(t, *r.Readback, 1000-20*math.Pi)
 }
+
+func TestReconstructSolidWorksParts(t *testing.T) {
+	requireSLDPRT(t)
+	for _, fixture := range []struct {
+		name   string
+		volume float64
+		rules  []string
+	}{
+		{"C00_cube_10mm.SLDPRT", 1000, []string{"blind"}},
+		{"C04_cube_hole_5mm.SLDPRT", 1000 - 62.5*math.Pi, []string{"blind", "through"}},
+		{"C15_torus.SLDPRT", 40 * math.Pi * math.Pi, []string{"revolve"}},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			src, err := os.ReadFile(filepath.Join("node_modules", "sldprt", "samples", "sw2022", fixture.name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			file := filepath.Join(dir, "未命名测试.sldprt")
+			if err := os.WriteFile(file, src, 0600); err != nil {
+				t.Fatal(err)
+			}
+			s := newSolid()
+			snap, err := s.OpenSolidWorksHistory(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := snap.Reconstruction
+			if r == nil || len(snap.Features) != len(fixture.rules) || len(r.Steps) != len(fixture.rules) || !snap.Dirty || snap.Path != "" || snap.Imported != nil ||
+				snap.Kernel == nil || !snap.Kernel.Required || snap.Kernel.Metrics == nil {
+				t.Fatal("missing native history")
+			}
+			checkExactVolume(t, r.Reference, fixture.volume)
+			checkExactVolume(t, r.Initial, fixture.volume)
+			checkExactVolume(t, *snap.Kernel.Metrics, fixture.volume)
+			for i, rule := range fixture.rules {
+				step := r.Steps[i]
+				if step.ID != snap.Features[i].ID || step.Rule != rule || step.SourceID == 0 || step.SketchSourceID != snap.Sketches[i].SolidWorks.ID {
+					t.Fatal(step)
+				}
+			}
+			// A UI snapshot must not share the saved provenance slice with the document.
+			r.Steps[0].Rule = "changed"
+			if s.State().Reconstruction.Steps[0].Rule != fixture.rules[0] {
+				t.Fatal("snapshot aliases the model")
+			}
+			path := filepath.Join(dir, "history.osd")
+			if err = s.SavePath(path); err != nil {
+				t.Fatal(err)
+			}
+			if after, err := os.ReadFile(file); err != nil || !bytes.Equal(after, src) {
+				t.Fatal("source changed")
+			}
+			if err = os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil || bytes.Contains(data, []byte("archive")) || bytes.Contains(data, []byte(dir)) {
+				t.Fatal("imported geometry or path in saved part", err)
+			}
+			re := newSolid()
+			view, err := re.OpenPath(path)
+			if err != nil || view.Reconstruction == nil || view.Imported != nil || len(view.Features) != len(fixture.rules) {
+				t.Fatal("reopen", err)
+			}
+			if report, err := re.InspectExact(); err != nil {
+				t.Fatal(err)
+			} else {
+				checkExactVolume(t, report.Model, fixture.volume)
+			}
+			if len(fixture.rules) != 2 {
+				return
+			}
+			hole := view.Sketches[1]
+			if _, err = re.EditSketch(hole.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = re.AddDimension(DimensionInput{Kind: "diameter", Refs: []string{hole.Entities[0].ID}, Value: 6}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = re.FinishSketch(); err != nil {
+				t.Fatal(err)
+			}
+			check := func(want float64) {
+				t.Helper()
+				report, err := re.InspectExact()
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkExactVolume(t, report.Model, want)
+				checkExactVolume(t, re.State().Reconstruction.Initial, fixture.volume)
+			}
+			check(1000 - 90*math.Pi)
+			if u := re.Undo(); u.Sketch != nil {
+				if _, err = re.FinishSketch(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check(fixture.volume)
+			if u := re.Redo(); u.Sketch != nil {
+				if _, err = re.FinishSketch(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check(1000 - 90*math.Pi)
+		})
+	}
+}

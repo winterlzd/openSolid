@@ -140,7 +140,7 @@ bun run dev
 
 `desktop/` 内で `bun run build` を実行すると macOS アプリをパッケージングできます。Windows 版と Linux 版は [GitHub Actions](.github/workflows/desktop.yml) でビルドされます。
 
-**互換性について** · デスクトップ版では FreeCAD の `.FCStd` 部品形状を読み書きできます。macOS、Windows、Linux では対応する `.sldprt` の閉じたソリッドをオフラインで直接読み込めます。一部の新しいファイルでは幾何拘束と駆動寸法を含む独立スケッチも復元できます。スケッチを変更しても読み込んだ元のソリッドは変化しません。Windows での `.sldprt` の書き出しと Fusion `.f3d` の変換には各社のアプリが必要で、実機検証は未完了です。`.sldasm`、`.slddrw`、`.f3z` は未対応です。対応する部品の再構築と精密な STEP / IGES 交換には OCCT 7.9.3 を利用します。詳しくは[デスクトップ版説明書](desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换)をご覧ください。
+**互換性について** · デスクトップ版では FreeCAD の `.FCStd` 部品形状を読み書きできます。macOS、Windows、Linux では対応する `.sldprt` の閉じたソリッドをオフラインで直接読み込めます。一部の新しいファイルでは幾何拘束と駆動寸法を含む独立スケッチも復元できます。通常の読み込みでは元のソリッドを保持します。ファイルメニューの別のコマンドでは、対応する押し出し、カット、全周回転、円筒根元のフィレットを編集可能な形で再構築できます。パラメーターには推定値が含まれます。元のソリッドとの双方向の差分と形状の数値を検証してから開きます。Windows での `.sldprt` の書き出しと Fusion `.f3d` の変換には各社のアプリが必要で、実機検証は未完了です。`.sldasm`、`.slddrw`、`.f3z` は未対応です。対応する部品の再構築と精密な STEP / IGES 交換には OCCT 7.9.3 を利用します。詳しくは[デスクトップ版説明書](desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换)をご覧ください。
 
 ## ライセンス
 

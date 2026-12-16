@@ -119,6 +119,9 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
+		if opened.Reconstruction != nil {
+			return mcp.JSONResult(compactReconstructedPart(opened)), nil
+		}
 		if opened.Imported != nil && exchange.IsPartFormat(exchangeFormat(args.Path)) {
 			return mcp.JSONResult(compactImportedPart(opened)), nil
 		}
@@ -659,7 +662,7 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			if len(inferred) > 0 {
 				info["inferredIds"] = inferred
 			}
-			describeSketchSource(sk, info, true)
+			describeSketchSource(t.partDoc, sk, info, true)
 			compactSketchConstraints(sk, info)
 			if sk.SupportRef != nil {
 				info["supportRef"] = sk.SupportRef.Clone()
@@ -1027,6 +1030,14 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 	}
 	if f.SketchID != "" {
 		item["sketchId"] = f.SketchID
+	}
+	if t.partDoc != nil && t.partDoc.Reconstruction != nil {
+		for _, src := range t.partDoc.Reconstruction.Steps {
+			if src.ID == f.ID {
+				item["reconstructedFrom"] = src
+				break
+			}
+		}
 	}
 	if f.Suppressed {
 		item["suppressed"] = true

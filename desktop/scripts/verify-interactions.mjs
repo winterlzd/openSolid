@@ -845,6 +845,7 @@ async function openPart() {
 // Requires the staged translator and OCCT. Only the native file chooser
 // is stubbed. Exercise the actual file, Go import, tree and sketch panel.
 async function solidWorksSketches() {
+  await reset();
   const page = await open();
   try {
     await page.evaluate(() => {
@@ -866,6 +867,27 @@ async function solidWorksSketches() {
     const done = await waitForDocument(page, d => !d.sketch && d.docId === imported.docId);
     assert.equal(done.imported.metrics.volume, imported.imported.metrics.volume);
     console.log("PASS offline SLDPRT import, independent sketch, tree editing and retained base");
+    await page.evaluate(() => {
+      const call = window.mygo.callWith;
+      window.mygo.callWith = (method, args) => method === "Solid.PickSolidWorksPath"
+        ? Promise.resolve("node_modules/sldprt/samples/sw2022/C04_cube_hole_5mm.SLDPRT")
+        : call(method, args);
+      window.trigger("command", "openSolidWorksHistory");
+    });
+    const rebuilt = await waitForDocument(page, d => d.reconstruction?.steps.length === 2);
+    assert.notEqual(rebuilt.docId, imported.docId);
+    assert.equal(rebuilt.imported, undefined);
+    assert.equal(rebuilt.kernel.required, true);
+    assert.equal(rebuilt.reconstruction.steps[1].rule, "through");
+    await page.locator(".reconstruction-record summary").click();
+    await page.locator(".reconstruction-record").filter({hasText: "导入时双向差集为空"}).waitFor();
+    const cut = page.locator('.node[data-kind="feature"]').filter({hasText: "Cut-Extrude1"});
+    await cut.locator(".node-exp").click();
+    await row.dblclick();
+    await page.locator(".pm-head").filter({hasText: "SOLIDWORKS 草图 · 用于 Cut-Extrude1"}).waitFor();
+    await page.locator("#pm-finish").click();
+    await waitForDocument(page, d => !d.sketch && d.docId === rebuilt.docId);
+    console.log("PASS verified SLDPRT rebuild, conversion evidence and consumed sketch");
   } finally {
     await page.close();
   }
@@ -935,7 +957,7 @@ async function nurbsControls() {
   }
 }
 
-try {
+async function coreInteractions() {
   await nurbsControls();
   await openPart();
   await boreShadow();
@@ -948,7 +970,11 @@ try {
   await navigate();
   await motionDraw();
   await assemblyDraw();
-  if (process.env.OPEN_SOLID_E2E_SLDPRT === "1") await solidWorksSketches();
+}
+
+try {
+  if (process.env.OPEN_SOLID_E2E_FOCUS !== "sldprt") await coreInteractions();
+  if (process.env.OPEN_SOLID_E2E_SLDPRT === "1" || process.env.OPEN_SOLID_E2E_FOCUS === "sldprt") await solidWorksSketches();
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

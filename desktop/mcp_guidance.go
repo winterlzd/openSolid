@@ -395,8 +395,8 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"sldprt": {
 		Tool: "workspace", Kind: "sldprt", Summary: "Import saved SOLIDWORKS part geometry.",
 		Required: []string{"action=open", "path"},
-		Optional: map[string]any{"params.sketchMode": "auto (default), skip, require"},
-		Notes:    "Offline on macOS, Windows and Linux. Inspect imported.parasolid for fitting, configuration and sketch counts. require needs all indexed sketches to decode, not every constraint. Pass inspectSketches to inspect, then sketchId and start=0. Editable sketches are hidden and detached from the base. Save as .osd or export step-exact. No feature history, assemblies or drawings. Native export needs Windows SOLIDWORKS.",
+		Optional: map[string]any{"params.sketchMode": "auto (default), skip, require, rebuild"},
+		Notes:    "Offline. auto keeps the saved solid and detached sketches, skip omits sketches, require needs every indexed sketch. rebuild creates editable native features only for a supported single solid after both OCCT differences are empty. Inferred parameters. On failure retry auto. imported.parasolid or reconstruction gives source facts. Follow inspectSketches, inspectFeatures, nextInspect.",
 		Example:  `{"action":"open","path":"/path/to/part.SLDPRT","params":{"sketchMode":"auto"}}`,
 	},
 	"diagnose": {

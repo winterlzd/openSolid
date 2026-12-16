@@ -695,7 +695,7 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 	return map[string]any{
 		"activeDocId":           t.id,
 		"localSolidWorks":       exchange.CanReadSolidWorksLocally(),
-		"solidWorksSketchModes": []string{"auto", "skip", "require"},
+		"solidWorksSketchModes": []string{"auto", "skip", "require", "rebuild"},
 		"solidWorksHelp":        map[string]string{"what": "schema", "kind": "sldprt"},
 		"docType":               string(t.kind),
 		"title":                 t.displayTitle(),
@@ -732,6 +732,9 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 	switch t.kind {
 	case DocKindPart:
 		if t.partDoc != nil {
+			if r := t.partDoc.Reconstruction; r != nil {
+				out["reconstruction"] = compactReconstruction(r)
+			}
 			if count := len(t.partDoc.ModelDimensions); count != 0 {
 				out["modelDimensionCount"] = count
 			}

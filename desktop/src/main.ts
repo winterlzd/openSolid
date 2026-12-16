@@ -5000,15 +5000,19 @@ async function runCommand(id: string) {
         break;
       }
 
+      case "openSolidWorksHistory":
       case "open": {
-        if (!(await Solid.confirmDiscard())) return;
-        const path = await Solid.pickDocumentPath();
+        const reconstruct = id === "openSolidWorksHistory";
+        if (!reconstruct && !(await Solid.confirmDiscard())) return;
+        const path = reconstruct ? await Solid.pickSolidWorksPath() : await Solid.pickDocumentPath();
         if (!path || openingDocument) return;
-        openingDocument = Solid.openPath(path).then(next => {
+        const load = reconstruct ? Solid.openSolidWorksHistory(path) : Solid.openPath(path);
+        openingDocument = load.then(next => {
           const sameTab = next.docId === snap?.docId;
           if (sameTab) resetTransientWorkspaceState();
           apply(next);
-          if (sameTab && next.docType === "part") vp.fit();
+          if ((reconstruct || sameTab) && next.docType === "part") vp.fit();
+          if (reconstruct) showToast(next.message, false);
         });
         showOpening();
         try {

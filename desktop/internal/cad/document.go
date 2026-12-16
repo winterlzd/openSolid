@@ -218,19 +218,20 @@ type Feature struct {
 // Document is a part: its sketches, reference geometry, ordered feature history
 // and rollback state; nothing that belongs to a window (camera, selection).
 type Document struct {
-	RequireExact    bool             `json:"requireExact,omitempty"`
-	ModelDimensions []ModelDimension `json:"modelDimensions,omitempty"`
-	Design          *DesignTable     `json:"design,omitempty"`
-	Imported        *ImportedBody    `json:"imported,omitempty"`
-	Version         int              `json:"version"`
-	Title           string           `json:"title"`
-	Units           string           `json:"units"`
-	Sketches        []*Sketch        `json:"sketches"`
-	Features        []*Feature       `json:"features"`
-	RefPlanes       []*RefPlane      `json:"refPlanes,omitempty"`
-	RefAxes         []*RefAxis       `json:"refAxes,omitempty"`
-	RefFrames       []*RefFrame      `json:"refFrames,omitempty"`
-	RefPoints       []*RefPoint      `json:"refPoints,omitempty"`
+	Reconstruction  *SolidWorksReconstruction `json:"reconstruction,omitempty"`
+	RequireExact    bool                      `json:"requireExact,omitempty"`
+	ModelDimensions []ModelDimension          `json:"modelDimensions,omitempty"`
+	Design          *DesignTable              `json:"design,omitempty"`
+	Imported        *ImportedBody             `json:"imported,omitempty"`
+	Version         int                       `json:"version"`
+	Title           string                    `json:"title"`
+	Units           string                    `json:"units"`
+	Sketches        []*Sketch                 `json:"sketches"`
+	Features        []*Feature                `json:"features"`
+	RefPlanes       []*RefPlane               `json:"refPlanes,omitempty"`
+	RefAxes         []*RefAxis                `json:"refAxes,omitempty"`
+	RefFrames       []*RefFrame               `json:"refFrames,omitempty"`
+	RefPoints       []*RefPoint               `json:"refPoints,omitempty"`
 	// port-sketch3d: 3D Sketches and reusable 2D Sketch Blocks (backward-compatible JSON)
 	Sketches3D   []*Sketch3D       `json:"sketches3d,omitempty"`
 	SketchBlocks []*SketchBlockDef `json:"sketchBlocks,omitempty"`
@@ -1193,7 +1194,7 @@ func (d *Document) forStorage() *Document {
 	return &cp
 }
 
-// UnmarshalDocument reads v1–v20 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v21 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -1210,6 +1211,9 @@ func (f *Feature) requiresV19() bool {
 }
 
 func (d *Document) validateLoaded() error {
+	if err := d.Reconstruction.validate(); err != nil {
+		return err
+	}
 	if d.RequireExact && d.Version < 18 {
 		return fmt.Errorf("严格精确重建需要版本 18 或更高的文档")
 	}

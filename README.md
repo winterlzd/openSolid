@@ -140,7 +140,7 @@ bun run dev
 
 在 `desktop/` 中运行 `bun run build` 打包 macOS 应用。Windows 和 Linux 由 [GitHub Actions](.github/workflows/desktop.yml) 构建。
 
-**兼容性** · 桌面版可交换 FreeCAD `.FCStd` 零件几何，macOS、Windows 和 Linux 均提供 `.sldprt` 离线读取器，适用于部分闭合实体。可从部分新版文件恢复独立草图、几何关系和驱动尺寸。修改恢复的草图不会重建原始特征。Windows 上的 `.sldprt` 导出和 Fusion `.f3d` 交换仍需原厂应用，尚待实机验证。不支持 `.sldasm`、`.slddrw` 和 `.f3z`。OCCT 7.9.3 用于受支持的零件重建及精确 STEP / IGES 交换。详见[桌面版说明](desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换)。
+**兼容性** · 桌面版可交换 FreeCAD `.FCStd` 零件几何，macOS、Windows 和 Linux 均提供 `.sldprt` 离线读取器，适用于部分闭合实体。可从部分新版文件恢复独立草图、几何关系和驱动尺寸。普通打开保留原实体。也可从「文件 → 重建 SOLIDWORKS 零件特征」尝试生成可编辑的拉伸、切除、整周旋转和柱根圆角。仅当精确重建与导入实体的双向差集为空且几何指标一致时才打开。部分参数与关联来自推断。Windows 上的 `.sldprt` 导出和 Fusion `.f3d` 交换仍需原厂应用，尚待实机验证。不支持 `.sldasm`、`.slddrw` 和 `.f3z`。OCCT 7.9.3 用于受支持的零件重建及精确 STEP / IGES 交换。详见[桌面版说明](desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换)。
 
 ## 许可证
 

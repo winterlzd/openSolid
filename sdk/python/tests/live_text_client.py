@@ -1,6 +1,8 @@
 """Run by TestPythonMCPInteractions against its isolated Go workspace."""
 
+import os
 import sys
+from pathlib import Path
 
 from opensolid import OpenSolidClient
 
@@ -78,3 +80,18 @@ with OpenSolidClient(sys.argv[1]) as client:
                           params={"pole": {"u": 1, "v": 1, "point": [4, 6, 8]}})
     point = client.inspect("surfaces", uv=(.5, 1))["evaluation"]["point"]
     assert point == {"x": 4, "y": 6, "z": 8}, point
+
+
+    if os.environ.get("OPEN_SOLID_E2E_SLDPRT") == "1":
+        path = Path("../../desktop/node_modules/sldprt/samples/sw2022/C04_cube_hole_5mm.SLDPRT").resolve()
+        source = client.workspace("open", path=path, sketch_mode="auto")
+        part = client.workspace("open", path=path, sketch_mode="rebuild")
+        assert source["docId"] != part["docId"] and part["requireExact"]
+        features = client.inspect(**part["inspectFeatures"])["features"]
+        sketches = client.inspect(**part["inspectSketches"])["sketches"]
+        assert len(features) == len(sketches) == 2
+        assert features[1]["reconstructedFrom"]["rule"] == "through"
+        assert sketches[1]["featureId"] == features[1]["id"] and not sketches[1]["detached"]
+        check = client.inspect("compare", doc_id=part["docId"], if_revision=part["revision"],
+                               reference_doc_id=source["docId"], reference_revision=source["revision"])
+        assert check["comparison"]["match"]
