@@ -243,13 +243,19 @@ bun run build            # 打包桌面应用（mygo build）
 
 三平台直接读取文件内保存的 Parasolid 结果。macOS 使用 JavaScriptCore，Windows 和 Linux 使用固定版本的 [QuickJS-NG](https://github.com/quickjs-ng/quickjs/tree/d7215b0ad3fc2c562e8317fd9bca058fd4863804) 解释器核心。脚本随组件内嵌，文件不提供脚本或命令。只接受可确定配置的完整闭合实体。读取组件在独立进程内运行，使用固定版本的 [solidworks-converters](https://github.com/blussyya/solidworks-converters/tree/14c313f3416c2bd0c44b098edb07a9282678e65e)（Apache-2.0，许可与 NOTICE 随包提供），通过临时 STEP 交给 OCCT。导入摘要包含配置和曲线曲面的拟合信息。采样拟合偏差或边界间隙大于 0.001 mm、实体或面数不符、有独立曲面或形状校验失败时拒绝导入。该阈值不保证所有点的误差。复杂混接、纯草图、缺少保存实体的文件或部分版本可能无法读取。可改用自包含 STEP。macOS 在安装依赖和准备 OCCT 后可执行 `bun run build:sldprt`。Windows 和 Linux 组件由 Actions 构建。
 
+**独立草图**　打开零件时，尝试从同一配置的 `ResolvedFeatures` 和 `KeyWords` 提取平面草图。特征树中双击草图即可编辑，初始隐藏。可用恢复的轮廓创建新特征。基体始终取自文件保存的 Parasolid 结果，修改独立草图不会重建已有特征。保存为 `.osd` 可脱离源文件继续编辑。精确 STEP 只传递几何结果。
+
+- 读取已识别的直线、构造线、圆弧、整圆、理论交点及支撑坐标系，保留原名称。用共享端点、活动关系和当前标注恢复部分重合、水平、竖直、相切、平行、垂直、相等、中点、距离、半径、直径和角度。需通过对象引用、数值、几何和求解检查。属性栏可展开导入时的原始标注，实时尺寸以草图约束为准。
+- 只覆盖部分新版二维草图记录布局。已在公开 SW 2022 样件及一个 SW 2026 样件检验。SW 2011 测试件仅还原实体。旧版本、未知记录、缺失或重复的索引、异形曲线、三维草图、外部投影、方程、稳定支撑面依赖和原生特征历史均可能无法恢复。超出容量或无法确定支撑时跳过该草图。几何还原完整不保证所有关系齐全或草图完全定义。
+- `C04_cube_hole_5mm.SLDPRT` 应得到两张独立草图，第二张是圆心 (5, 5) mm、直径 5 mm 的圆。另存并删除源副本后，编辑该圆至直径 6 mm 再撤销和重做，基体体积应保持 1000 − 62.5π mm³。准备好包内组件后用 `OPEN_SOLID_E2E_SLDPRT=1 bun run test:interactions` 检查特征树和属性栏。
+
 可用随依赖提供的 `node_modules/sldprt/samples/sw2022/C00_cube_10mm.SLDPRT` 检查导入。保存为 `.osd` 并重开，在顶面中心画半径 2 mm 的圆并向下切除 5 mm。精确体积应从 1000 mm³ 变为约 937.16815 mm³，撤销、重做以及精确 STEP 回读应分别得到对应值。自动回归还覆盖 SW 2011 薄壳、通孔和圆环。已针对球面极点、闭合交线方向和部分固定半径混接面处理导入误差。其他复杂文件仍需单独验证。
 
 在 Fusion 的「脚本和加载项」中添加本地加载项，选择包含同名 `.py` 和 `.manifest` 的 [OpenSolidExchange 目录](integrations/OpenSolidExchange)，运行后保持 Fusion 打开。默认不自启动。加载项仅处理用户主目录 `.opensolid-fusion` 下的临时副本，每次转换打开独立文档并在结束时关闭。openSolid 不向网络发送文件。每次调用限时两分钟，导出时会再调用一次以回读归档。仅打开可信来源的原厂文件。
 
 - 单文件上限 128 MiB。导出前检查精确特征，写入临时文件后实际回读，核对实体数、体积、面积和独立曲面面积。坐标按数值交换，导出可选局部坐标系。曲面重建和容差可能导致小量数值差异。
 - FreeCAD 仅使用已保存的形状，不运行宏或重算源文件。PartDesign 读取 Body 并跳过内部步骤和草图。多项可见结果、嵌套 App::Part、链接、二进制形状请先在 FreeCAD 导出自包含 STEP。文件结构参见 [FreeCAD 格式说明](https://github.com/FreeCAD/FreeCAD-documentation/blob/main/wiki/File_Format_FCStd.md)。
-- 这些入口不恢复原软件的特征历史、草图约束、参数、颜色、材料、外部引用或配合。尚不支持 `.sldasm`、`.slddrw`、`.f3z`。装配请选择下文的「按装配体打开 STEP」与「导出精确 STEP」。原厂接口见 [SOLIDWORKS LoadFile4](https://help.solidworks.com/2024/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ISldWorks~LoadFile4.html)、[Fusion 归档导入](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/core_ImportManager_createFusionArchiveImportOptions.htm) 和 [Fusion 导出示例](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/ExportToOtherFormats_Sample.htm)。
+- 除上述可识别的独立草图外，这些入口不恢复原软件的特征历史、参数、颜色、材料、外部引用或配合。尚不支持 `.sldasm`、`.slddrw`、`.f3z`。装配请选择下文的「按装配体打开 STEP」与「导出精确 STEP」。原厂接口见 [SOLIDWORKS LoadFile4](https://help.solidworks.com/2024/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ISldWorks~LoadFile4.html)、[Fusion 归档导入](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/core_ImportManager_createFusionArchiveImportOptions.htm) 和 [Fusion 导出示例](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/ExportToOtherFormats_Sample.htm)。
 
 ### 精确交换与图纸交付
 

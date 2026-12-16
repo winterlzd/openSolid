@@ -3043,6 +3043,11 @@ export function renderSketchPanel(
         <span>支持面：${escapeHTML(sk.support)}</span>
         <span style="color:${st === "fully" ? "var(--ok)" : st === "under" ? "var(--accent)" : "var(--warn)"};font-weight:600">${escapeHTML(stText)}</span>
       </div>
+      ${sk.solidWorks ? `<div class="pm-note">SOLIDWORKS 独立草图 · 修改不会改变导入的基体</div>
+        ${sk.solidWorks.dimensions?.length ? `<details class="pm-note">
+          <summary>原始标注 · 已关联 ${dims.filter(d => d.sourceDimension).length}/${sk.solidWorks.dimensions.length}</summary>
+          <div style="max-height:90px;overflow:auto;overflow-wrap:anywhere">导入时的数值 · ${escapeHTML(sk.solidWorks.dimensions.join("　"))}</div>
+        </details>` : ""}` : ""}
     </div>
     <div class="pm-body" id="pm-sk-body"></div>`;
   host.appendChild(wrap);

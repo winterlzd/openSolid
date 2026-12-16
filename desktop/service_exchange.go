@@ -59,14 +59,20 @@ func validatePartExtension(format, path string) error {
 	return nil
 }
 
-func (s *Solid) importModel(path, format string) (Snapshot, error) {
-	body, err := exchange.Import(path, format)
+func (s *Solid) importModel(path, format, sketchMode string) (Snapshot, error) {
+	var doc *cad.Document
+	var err error
+	if format == "sldprt" {
+		doc, err = exchange.ImportSolidWorks(path, sketchMode)
+	} else {
+		doc = cad.NewDocument()
+		doc.Imported, err = exchange.Import(path, format)
+	}
 	if err != nil {
 		return Snapshot{}, err
 	}
-	doc := cad.NewDocument()
+	body := doc.Imported
 	doc.Title = strings.TrimSuffix(body.Name, filepath.Ext(body.Name))
-	doc.Imported = body
 	// Imported parts have no native save path. Save must never overwrite the
 	// neutral source with openSolid JSON.
 	t := preparePartTab(doc, "")
@@ -78,7 +84,12 @@ func (s *Solid) importModel(path, format string) (Snapshot, error) {
 	info := t.partBuild.ImportedMetrics
 	t.last = fmt.Sprintf("已导入 %s · %s", body.Name, exchangeSummary(*info))
 	if p := body.Parasolid; p != nil {
-		t.last += " · 已从 Parasolid 读取最终几何，未导入特征历史"
+		t.last += " · Parasolid 基体，未导入特征历史"
+		if p.SketchesFound > 0 {
+			t.last += fmt.Sprintf(" · 独立草图 %d/%d（编辑不改变原实体）", p.SketchesRecovered, p.SketchesFound)
+		} else if p.SketchStatus == "unavailable" {
+			t.last += " · 无可识别草图记录"
+		}
 		if p.Fitted > 0 {
 			t.last += fmt.Sprintf(" · %d 处拟合，采样最大偏差 %.6g mm", p.Fitted, p.DeviationMM)
 		}
@@ -206,7 +217,11 @@ func (s *Solid) InspectExact() (exchange.Report, error) {
 // InspectExactInFrame expresses part moments in an optional user frame.
 // Assemblies always use the solved poses and their individual materials.
 func (s *Solid) InspectExactInFrame(density float64, frameID string) (exchange.Report, error) {
-	j, err := s.exactPlan(exportTarget{frameID: frameID})
+	return s.inspectExactTarget(density, exportTarget{frameID: frameID})
+}
+
+func (s *Solid) inspectExactTarget(density float64, target exportTarget) (exchange.Report, error) {
+	j, err := s.exactPlan(target)
 	if err != nil {
 		return exchange.Report{}, err
 	}
@@ -227,7 +242,7 @@ func (s *Solid) InspectExactInFrame(density float64, frameID string) (exchange.R
 	if s.ws.activeTab() != j.tab || j.tab.rev != j.rev || j.tab.asmDrag != nil {
 		return exchange.Report{}, fmt.Errorf("文档已更改，请重新检查精确几何")
 	}
-	report.FrameID = frameID
+	report.FrameID = target.frameID
 	return report, nil
 }
 

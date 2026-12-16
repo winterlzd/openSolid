@@ -1,5 +1,6 @@
 // Bundled into the native helper. The JS runtime receives only an input byte
 // array. No filesystem, package loader, networking or browser APIs are exposed.
+import { readDirectory } from "sldprt/src/container/modern.js";
 import { readBody } from "sldprt/src/parasolid/partition.js";
 import { topology } from "sldprt/src/parasolid/topology.js";
 import { build } from "sldprt/src/brep/native.js";
@@ -11,6 +12,24 @@ import { joinSphereSeams } from "./sphere-seams.js";
 import { resolveEdgeBlends } from "./blends.js";
 import { orientTrims } from "./trim-charts.js";
 import { analyticIntersections } from "./conics.js";
+
+// Return bounded stream locations, never raw document data or filesystem
+// names. Go reads them from the same staged input and verifies CRC and size.
+// The saved configuration chosen for the B-Rep is the only eligible one.
+export function sketchDirectory(bytes, partition) {
+  if (!/^Contents\/Config-\d+-Partition$/.test(partition)) return;
+  const entries = readDirectory(bytes);
+  if (!entries) return;
+  const stream = name => {
+    const matches = entries.filter(e => e.name === name);
+    if (matches.length !== 1) return;
+    const { dataStart, compSize, size, crc } = matches[0];
+    return { dataStart, compSize, size, crc };
+  };
+  const features = stream(partition.replace(/Partition$/, "ResolvedFeatures"));
+  const keywords = stream("swXmlContents/KeyWords");
+  if (features && keywords) return { features, keywords };
+}
 
 globalThis.translate = function (bytes) {
   const body = readBody(bytes);
@@ -39,6 +58,7 @@ globalThis.translate = function (bytes) {
   if (!model.bodies.length || text.length > 128 * 1024 * 1024) throw new Error("实体为空或超出容量");
   return { text, summary: JSON.stringify({
     solids: model.bodies.length, faces: model.faces.length,
+    sketchDirectory: sketchDirectory(bytes, body.configuration?.name),
     configuration: body.configuration?.name?.match(/Config-(\d+)-Partition$/)?.[1],
     fitted: report.fittedCurves + report.fittedSurfaces,
     deviationMM,

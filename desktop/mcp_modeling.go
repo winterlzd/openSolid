@@ -3628,6 +3628,9 @@ func compactSketchConstraints(sk *cad.Sketch, info map[string]any) {
 		switch k.Kind {
 		case cad.Radius, cad.Diameter, cad.Distance, cad.AngleRel, cad.ArcLength:
 			entry := map[string]any{"id": k.ID, "kind": k.Kind, "value": sketchScalar(k.Value)}
+			if k.SourceDimension != "" {
+				entry["sourceDimension"] = k.SourceDimension
+			}
 			if len(k.Refs) == 1 && (k.Kind == cad.Radius || k.Kind == cad.Diameter || k.Kind == cad.ArcLength) {
 				if e := sk.Entity(k.Refs[0]); e != nil && e.Kind == cad.EntityArc {
 					entry["arcId"] = e.ID
@@ -4250,12 +4253,17 @@ func compactExact(r exchange.Report) any {
 // Keep metrics tied to the newly opened tab even if another client switches
 // tabs during a vendor conversion. Never expose archives or display caches.
 func compactImportedPart(s Snapshot) any {
+	var sketches map[string]any
+	if len(s.Sketches) > 0 {
+		sketches = map[string]any{"what": "sketches", "docId": s.DocID, "ifRevision": s.Revision, "start": 0}
+	}
 	return struct {
 		mcpMutationSummary
-		Imported    *ImportedView     `json:"imported"`
-		NextInspect map[string]string `json:"nextInspect"`
+		Imported        *ImportedView  `json:"imported"`
+		NextInspect     map[string]any `json:"nextInspect"`
+		InspectSketches map[string]any `json:"inspectSketches,omitempty"`
 	}{mcpMutationSummary{DocID: s.DocID, DocType: s.DocType, Title: s.Title, Units: s.Units,
-		Revision: s.Revision, BodyCount: len(s.Bodies), SurfaceCount: len(s.Surfaces), Volume: round4(s.Imported.Metrics.Volume), Message: s.Message}, s.Imported, map[string]string{"what": "exact"}}
+		Revision: s.Revision, BodyCount: len(s.Bodies), SurfaceCount: len(s.Surfaces), Volume: round4(s.Imported.Metrics.Volume), Message: s.Message}, s.Imported, map[string]any{"what": "exact", "docId": s.DocID, "ifRevision": s.Revision}, sketches}
 }
 
 // The import result belongs to the tab just created even if another client

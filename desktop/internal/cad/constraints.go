@@ -5,18 +5,26 @@ import (
 	"slices"
 )
 
+// SolidWorksSketch records the source labels for an editable, detached
+// sketch. Dimension text is historical and never drives the solver.
+type SolidWorksSketch struct {
+	ID         uint32   `json:"id"`
+	Dimensions []string `json:"dimensions,omitempty"`
+}
+
 // Sketch is a 2D profile on a support: entities and the constraints that
 // relate them. Its points are the solver's variables.
 type Sketch struct {
-	ID          string         `json:"id"`
-	Name        string         `json:"name"`
-	Support     string         `json:"support"`
-	SupportRef  *SupportRef    `json:"supportRef,omitempty"`
-	Plane       Plane          `json:"plane"`
-	Entities    []*Entity      `json:"entities"`
-	Constraints []*Constraint  `json:"constraints"`
-	Hidden      bool           `json:"hidden,omitempty"`
-	Corners     []SketchCorner `json:"corners,omitempty"`
+	SolidWorks  *SolidWorksSketch `json:"solidWorks,omitempty"`
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Support     string            `json:"support"`
+	SupportRef  *SupportRef       `json:"supportRef,omitempty"`
+	Plane       Plane             `json:"plane"`
+	Entities    []*Entity         `json:"entities"`
+	Constraints []*Constraint     `json:"constraints"`
+	Hidden      bool              `json:"hidden,omitempty"`
+	Corners     []SketchCorner    `json:"corners,omitempty"`
 	// port-sketch3d: Dynamic Mirror & Sketch Block instances
 	DynamicMirrorAxisID string                 `json:"dynamicMirrorAxisId,omitempty"`
 	BlockInstances      []*SketchBlockInstance `json:"blockInstances,omitempty"`
@@ -58,6 +66,11 @@ func (s *Sketch) Clone() *Sketch {
 	}
 	cp := *s
 	cp.SupportRef = s.SupportRef.Clone()
+	if s.SolidWorks != nil {
+		info := *s.SolidWorks
+		info.Dimensions = slices.Clone(info.Dimensions)
+		cp.SolidWorks = &info
+	}
 	cp.Corners = slices.Clone(s.Corners)
 	for i := range cp.Corners {
 		cp.Corners[i].SideB = slices.Clone(s.Corners[i].SideB)
@@ -169,16 +182,19 @@ type PointRef struct {
 // Constraint relates points and entities. Driving constraints carry a value
 // that the solver must satisfy; driven ("reference") dimensions only measure.
 type Constraint struct {
-	Inferred bool           `json:"inferred,omitempty"`
-	ID       string         `json:"id"`
-	Kind     ConstraintKind `json:"kind"`
-	A        PointRef       `json:"a"`
-	B        PointRef       `json:"b"`
-	Refs     []string       `json:"refs,omitempty"`
-	Value    float64        `json:"value,omitempty"`
-	Dir      string         `json:"dir,omitempty"`
-	Driving  bool           `json:"driving"`
-	Pos      Vec2           `json:"pos,omitempty"`
+	// SourceDimension is the original annotation name, scoped to its sketch.
+	// The associated numeric value and entity references remain editable.
+	SourceDimension string         `json:"sourceDimension,omitempty"`
+	Inferred        bool           `json:"inferred,omitempty"`
+	ID              string         `json:"id"`
+	Kind            ConstraintKind `json:"kind"`
+	A               PointRef       `json:"a"`
+	B               PointRef       `json:"b"`
+	Refs            []string       `json:"refs,omitempty"`
+	Value           float64        `json:"value,omitempty"`
+	Dir             string         `json:"dir,omitempty"`
+	Driving         bool           `json:"driving"`
+	Pos             Vec2           `json:"pos,omitempty"`
 }
 
 // A single directed line uses the sketch X axis as the angular datum.

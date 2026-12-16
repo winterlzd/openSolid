@@ -58,9 +58,14 @@ func finiteLength(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 // ParasolidInfo is provenance only. The stored, validated B-Rep remains
 // self-contained and reopening a part never runs the SLDPRT translator.
 type ParasolidInfo struct {
-	Configuration string  `json:"configuration,omitempty"`
-	Fitted        int     `json:"fitted"`
-	DeviationMM   float64 `json:"deviationMM"`
+	SketchDimensions  int     `json:"sketchDimensions,omitempty"`
+	DrivingDimensions int     `json:"drivingDimensions,omitempty"`
+	SketchStatus      string  `json:"sketchStatus,omitempty"`
+	SketchesFound     int     `json:"sketchesFound,omitempty"`
+	SketchesRecovered int     `json:"sketchesRecovered,omitempty"`
+	Configuration     string  `json:"configuration,omitempty"`
+	Fitted            int     `json:"fitted"`
+	DeviationMM       float64 `json:"deviationMM"`
 }
 
 // ImportedBody is a read-only base feature. Archive carries the original OCCT

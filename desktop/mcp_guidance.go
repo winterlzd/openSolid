@@ -395,8 +395,9 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"sldprt": {
 		Tool: "workspace", Kind: "sldprt", Summary: "Import saved SOLIDWORKS part geometry.",
 		Required: []string{"action=open", "path"},
-		Notes:    "workspace status reports localSolidWorks for the bundled offline reader on macOS, Windows and Linux. Inspect imported.parasolid for fitting and configuration. Save as .osd or export step-exact. No native features, assemblies or drawings. Native export needs Windows SOLIDWORKS.",
-		Example:  `{"action":"open","path":"/path/to/part.SLDPRT"}`,
+		Optional: map[string]any{"params.sketchMode": "auto (default), skip, require"},
+		Notes:    "Offline on macOS, Windows and Linux. Inspect imported.parasolid for fitting, configuration and sketch counts. require needs all indexed sketches to decode, not every constraint. Pass inspectSketches to inspect, then sketchId and start=0. Editable sketches are hidden and detached from the base. Save as .osd or export step-exact. No feature history, assemblies or drawings. Native export needs Windows SOLIDWORKS.",
+		Example:  `{"action":"open","path":"/path/to/part.SLDPRT","params":{"sketchMode":"auto"}}`,
 	},
 	"diagnose": {
 		Tool: "sketch", Kind: "diagnose", Summary: "Inspect sketch freedom and locate conflicting groups.",

@@ -515,6 +515,11 @@ export interface ConfigurationInfo {
  * that the solver must satisfy; driven ("reference") dimensions only measure.
  */
 export interface Constraint {
+  /**
+   * SourceDimension is the original annotation name, scoped to its sketch.
+   * The associated numeric value and entity references remain editable.
+   */
+  sourceDimension?: string;
   inferred?: boolean;
   id: string;
   kind: ConstraintKind;
@@ -2507,6 +2512,11 @@ export interface ModelSelection {
  * self-contained and reopening a part never runs the SLDPRT translator.
  */
 export interface ParasolidInfo {
+  sketchDimensions?: number;
+  drivingDimensions?: number;
+  sketchStatus?: string;
+  sketchesFound?: number;
+  sketchesRecovered?: number;
   configuration?: string;
   fitted: number;
   deviationMM: number;
@@ -2981,6 +2991,7 @@ export interface SheetText {
  * relate them. Its points are the solver's variables.
  */
 export interface Sketch {
+  solidWorks?: SolidWorksSketch;
   id: string;
   name: string;
   support: string;
@@ -3186,6 +3197,7 @@ export interface SketchTransformInput {
 
 /** SketchView is a sketch as the page draws and edits it. */
 export interface SketchView {
+  solidWorks?: SolidWorksSketch;
   conflictGroups?: string[][];
   diagnosticsLimited?: boolean;
   partialIds?: string[];
@@ -3284,6 +3296,15 @@ export interface Snapshot {
   sketch3d?: Sketch3DView;
   sketches3d?: Sketch3DView[];
   sketchBlocks?: (SketchBlockDef | null)[];
+}
+
+/**
+ * SolidWorksSketch records the source labels for an editable, detached
+ * sketch. Dimension text is historical and never drives the solver.
+ */
+export interface SolidWorksSketch {
+  id: number;
+  dimensions?: string[];
 }
 
 /** SolveResult reports how a solve ended, including SolidWorks-style constraint states. */

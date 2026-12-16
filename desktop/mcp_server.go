@@ -692,17 +692,18 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 	defer a.svc.mu.Unlock()
 	t := a.svc.ws.activeTab()
 	return map[string]any{
-		"activeDocId":     t.id,
-		"localSolidWorks": exchange.CanReadSolidWorksLocally(),
-		"solidWorksHelp":  map[string]string{"what": "schema", "kind": "sldprt"},
-		"docType":         string(t.kind),
-		"title":           t.displayTitle(),
-		"units":           t.units(),
-		"revision":        t.rev,
-		"dirty":           t.dirty,
-		"canUndo":         len(t.undo) > 0,
-		"canRedo":         len(t.redo) > 0,
-		"tabs":            a.svc.ws.summaries(),
+		"activeDocId":           t.id,
+		"localSolidWorks":       exchange.CanReadSolidWorksLocally(),
+		"solidWorksSketchModes": []string{"auto", "skip", "require"},
+		"solidWorksHelp":        map[string]string{"what": "schema", "kind": "sldprt"},
+		"docType":               string(t.kind),
+		"title":                 t.displayTitle(),
+		"units":                 t.units(),
+		"revision":              t.rev,
+		"dirty":                 t.dirty,
+		"canUndo":               len(t.undo) > 0,
+		"canRedo":               len(t.redo) > 0,
+		"tabs":                  a.svc.ws.summaries(),
 	}
 }
 

@@ -161,8 +161,10 @@ func (a *mcpAdapter) inspectPage(args mcpInspectArgs, what string) *mcp.ToolResu
 			last := min(n+limit, len(sketches))
 			rows := make([]map[string]any, 0, last-n)
 			for _, sk := range sketches[n:last] {
-				rows = append(rows, map[string]any{"id": sk.ID, "support": sk.Support, "name": sk.Name,
-					"entityCount": len(sk.Entities), "constraintCount": len(sk.Constraints)})
+				row := map[string]any{"id": sk.ID, "support": sk.Support, "name": sk.Name,
+					"entityCount": len(sk.Entities), "constraintCount": len(sk.Constraints)}
+				describeSketchSource(sk, row, false)
+				rows = append(rows, row)
 			}
 			more = last < len(sketches)
 			out[what], out["count"], out["total"] = rows, len(rows), len(sketches)
@@ -182,6 +184,7 @@ func (a *mcpAdapter) inspectPage(args mcpInspectArgs, what string) *mcp.ToolResu
 			} else {
 				detail, more = sketchPage(sk, start, limit)
 			}
+			describeSketchSource(sk, detail, false)
 			if sk.ID == t.editID {
 				detail["solved"], detail["dof"], detail["status"] = t.solve.Solved, t.solve.DOF, t.solve.Status
 			}
@@ -240,8 +243,26 @@ func sketchPage(sk *cad.Sketch, start, limit int) (map[string]any, bool) {
 	return detail, endE < len(sk.Entities) || endC < len(sk.Constraints)
 }
 
+// Original labels are historical data. Paged summaries expose counts
+// only. Current constraints carry their own live values and object IDs.
+func describeSketchSource(sk *cad.Sketch, out map[string]any, full bool) {
+	if src := sk.SolidWorks; src != nil {
+		out["source"] = "sldprt"
+		out["sourceId"] = src.ID
+		out["detached"] = true
+		out["hidden"] = sk.Hidden
+		out["sourceDimensionCount"] = len(src.Dimensions)
+		if full && len(src.Dimensions) > 0 {
+			out["originalLabels"] = src.Dimensions
+		}
+	}
+}
+
 func describeConstraint(c *cad.Constraint) map[string]any {
 	r := map[string]any{"id": c.ID, "kind": c.Kind}
+	if c.SourceDimension != "" {
+		r["sourceDimension"] = c.SourceDimension
+	}
 	if c.A.Entity != "" {
 		r["a"] = c.A
 	}

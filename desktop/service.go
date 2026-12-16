@@ -248,30 +248,31 @@ type BodyView struct {
 
 // SketchView is a sketch as the page draws and edits it.
 type SketchView struct {
-	ConflictGroups     [][]string           `json:"conflictGroups,omitempty"`
-	DiagnosticsLimited bool                 `json:"diagnosticsLimited,omitempty"`
-	PartialIDs         []string             `json:"partialIds,omitempty"`
-	Mobility           []cad.SketchMobility `json:"mobility,omitempty"`
-	Corners            []cad.SketchCorner   `json:"corners,omitempty"`
-	SupportError       string               `json:"supportError,omitempty"`
-	SupportRef         *cad.SupportRef      `json:"supportRef,omitempty"`
-	ID                 string               `json:"id"`
-	Name               string               `json:"name"`
-	Support            string               `json:"support"`
-	Plane              cad.Plane            `json:"plane"`
-	Entities           []*cad.Entity        `json:"entities"`
-	Constraints        []*cad.Constraint    `json:"constraints"`
-	Solved             bool                 `json:"solved"`
-	Dof                int                  `json:"dof"`
-	Status             string               `json:"status"`
-	Consumed           bool                 `json:"consumed"`
-	Visible            bool                 `json:"visible"`
-	ConflictingIDs     []string             `json:"conflictingIds,omitempty"`
-	RedundantIDs       []string             `json:"redundantIds,omitempty"`
-	EntityStates       map[string]string    `json:"entityStates,omitempty"`
-	Contours           []cad.ProfileCell    `json:"contours,omitempty"`
-	RegionTris         []float64            `json:"regionTris,omitempty"`
-	Message            string               `json:"message"`
+	SolidWorks         *cad.SolidWorksSketch `json:"solidWorks,omitempty"`
+	ConflictGroups     [][]string            `json:"conflictGroups,omitempty"`
+	DiagnosticsLimited bool                  `json:"diagnosticsLimited,omitempty"`
+	PartialIDs         []string              `json:"partialIds,omitempty"`
+	Mobility           []cad.SketchMobility  `json:"mobility,omitempty"`
+	Corners            []cad.SketchCorner    `json:"corners,omitempty"`
+	SupportError       string                `json:"supportError,omitempty"`
+	SupportRef         *cad.SupportRef       `json:"supportRef,omitempty"`
+	ID                 string                `json:"id"`
+	Name               string                `json:"name"`
+	Support            string                `json:"support"`
+	Plane              cad.Plane             `json:"plane"`
+	Entities           []*cad.Entity         `json:"entities"`
+	Constraints        []*cad.Constraint     `json:"constraints"`
+	Solved             bool                  `json:"solved"`
+	Dof                int                   `json:"dof"`
+	Status             string                `json:"status"`
+	Consumed           bool                  `json:"consumed"`
+	Visible            bool                  `json:"visible"`
+	ConflictingIDs     []string              `json:"conflictingIds,omitempty"`
+	RedundantIDs       []string              `json:"redundantIds,omitempty"`
+	EntityStates       map[string]string     `json:"entityStates,omitempty"`
+	Contours           []cad.ProfileCell     `json:"contours,omitempty"`
+	RegionTris         []float64             `json:"regionTris,omitempty"`
+	Message            string                `json:"message"`
 	// port-sketch3d: Dynamic Mirror & Sketch Block instances
 	DynamicMirrorAxisID string                     `json:"dynamicMirrorAxisId,omitempty"`
 	BlockInstances      []*cad.SketchBlockInstance `json:"blockInstances,omitempty"`
@@ -717,7 +718,7 @@ func (s *Solid) OpenPath(path string) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	if format := exchangeFormat(path); format != "" {
-		return s.importModel(path, format)
+		return s.importModel(path, format, "auto")
 	}
 	return s.openDocumentAtPath(path)
 }
@@ -4290,6 +4291,7 @@ func buildSketchView(sk *cad.Sketch, solve cad.SolveResult, consumed, visible bo
 		}
 	}
 	return SketchView{
+		SolidWorks:         sk.SolidWorks,
 		Corners:            sk.Corners,
 		ID:                 sk.ID,
 		Name:               sk.Name,

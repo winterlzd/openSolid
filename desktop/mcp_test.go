@@ -6346,3 +6346,57 @@ func TestMCPPartNamingAndSave(t *testing.T) {
 		t.Fatalf("saved part did not reopen correctly: %v", doc)
 	}
 }
+
+func TestMCPSolidWorksDetachedSketches(t *testing.T) {
+	requireSLDPRT(t)
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	open := func(path, mode string) obj {
+		file, err := filepath.Abs(filepath.Join("node_modules/sldprt/samples", path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return obj{"action": "open", "path": file, "params": obj{"sketchMode": mode}}
+	}
+	const part = "sw2022/C04_cube_hole_5mm.SLDPRT"
+	r := c.mustTool("workspace", open(part, "require"))
+	p := r["imported"].(obj)["parasolid"].(obj)
+	if p["sketchStatus"] != "geometry" || num(p, "sketchesRecovered") != 2 {
+		t.Fatal(p)
+	}
+	next := r["inspectSketches"].(obj)
+	list := c.mustTool("inspect", next)
+	rows := list["sketches"].([]any)
+	if len(rows) != 2 {
+		t.Fatal(list)
+	}
+	sk := rows[1].(obj)
+	if sk["source"] != "sldprt" || sk["hidden"] != true || sk["detached"] != true {
+		t.Fatal(sk)
+	}
+	next["sketchId"] = sk["id"]
+	detail := c.mustTool("inspect", next)["sketches"].([]any)[0].(obj)
+	if num(detail, "entityCount") != 1 || detail["planeXDir"] == nil {
+		t.Fatal(detail)
+	}
+	before := s.State()
+	for _, bad := range []obj{open(part, "typo"), open("sw2011/C10_cube_shell_1mm.SLDPRT", "require")} {
+		if _, failed, _ := c.callTool("workspace", bad); !failed {
+			t.Fatal("unsafe import", bad)
+		}
+		after := s.State()
+		if after.DocID != before.DocID || after.Revision != before.Revision || len(after.Tabs) != len(before.Tabs) {
+			t.Fatal("failed mode changed tabs")
+		}
+	}
+	skip := c.mustTool("workspace", open(part, "skip"))
+	if skip["inspectSketches"] != nil || skip["imported"].(obj)["parasolid"].(obj)["sketchStatus"] != "skipped" || len(s.State().Sketches) != 0 {
+		t.Fatal(skip)
+	}
+	for _, args := range []obj{next, r["nextInspect"].(obj)} {
+		if _, bad, _ := c.callTool("inspect", args); !bad {
+			t.Fatal("stale followup returned a different tab")
+		}
+	}
+}

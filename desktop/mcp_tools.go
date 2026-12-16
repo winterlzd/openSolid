@@ -17,7 +17,8 @@ import (
 // --- 1. workspace ---
 
 type mcpWorkspaceArgs struct {
-	RequireExact *bool `json:"requireExact,omitempty"`
+	SketchMode   string `json:"sketchMode,omitempty"`
+	RequireExact *bool  `json:"requireExact,omitempty"`
 	mcpRevisionGuard
 	Params     cad.DesignChange `json:"params,omitempty"`
 	RecoveryID string           `json:"recoveryId,omitempty"`
@@ -35,7 +36,11 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 	if err != nil {
 		return nil, err
 	}
-	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	action := strings.ToLower(strings.TrimSpace(args.Action))
+	if args.SketchMode != "" && (action != "open" || exchangeFormat(args.Path) != "sldprt") {
+		return nil, mcp.InvalidParamsError("sketchMode requires action=open and a .sldprt path")
+	}
+	switch action {
 	case "configure":
 		if args.Params.Action == "import_csv" && args.Path != "" {
 			if args.Params.CSV != "" {
@@ -105,7 +110,12 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 				return mcp.ErrorResult("CAD import supports docKind part or assembly (STEP only)"), nil
 			}
 		}
-		opened, err := a.svc.OpenPath(args.Path)
+		var opened Snapshot
+		if args.SketchMode != "" {
+			opened, err = a.svc.importModel(args.Path, "sldprt", args.SketchMode)
+		} else {
+			opened, err = a.svc.OpenPath(args.Path)
+		}
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
@@ -511,7 +521,15 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 	case "profile":
 		return a.inspectSketchProfile(args.SketchID, limit)
 	case "exact":
-		report, err := a.svc.InspectExactInFrame(args.Density, args.FrameID)
+		a.svc.mu.Lock()
+		t := a.svc.ws.activeTab()
+		if conflict := args.conflictLocked(t); conflict != nil {
+			a.svc.mu.Unlock()
+			return conflict, nil
+		}
+		target := exportTarget{frameID: args.FrameID, id: t.id, rev: t.rev}
+		a.svc.mu.Unlock()
+		report, err := a.svc.inspectExactTarget(args.Density, target)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
@@ -617,6 +635,7 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			if len(inferred) > 0 {
 				info["inferredIds"] = inferred
 			}
+			describeSketchSource(sk, info, true)
 			compactSketchConstraints(sk, info)
 			if sk.SupportRef != nil {
 				info["supportRef"] = sk.SupportRef.Clone()

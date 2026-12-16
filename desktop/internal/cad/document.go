@@ -1283,6 +1283,16 @@ func (d *Document) validateLoaded() error {
 		if s == nil {
 			return fmt.Errorf("零件包含空草图")
 		}
+		if src := s.SolidWorks; src != nil {
+			if len(src.Dimensions) > 64 || src.ID == 0 {
+				return fmt.Errorf("草图 %s 的来源信息无效", s.Name)
+			}
+			for _, label := range src.Dimensions {
+				if len(label) > 385 {
+					return fmt.Errorf("草图 %s 的来源尺寸过长", s.Name)
+				}
+			}
+		}
 		for _, e := range s.Entities {
 			if e == nil {
 				return fmt.Errorf("草图 %s 包含空图元", s.Name)
@@ -1295,6 +1305,9 @@ func (d *Document) validateLoaded() error {
 		for _, c := range s.Constraints {
 			if c == nil {
 				return fmt.Errorf("草图 %s 包含空约束", s.Name)
+			}
+			if len(c.SourceDimension) > 192 {
+				return fmt.Errorf("草图 %s 的来源尺寸名称过长", s.Name)
 			}
 		}
 		if err := s.ValidateCorners(); err != nil {

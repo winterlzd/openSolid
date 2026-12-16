@@ -38,7 +38,19 @@ func CanReadSolidWorksLocally() bool {
 	return err == nil
 }
 
-func importSolidWorks(path, dir string) (*cad.ImportedBody, error) {
+// ImportSolidWorks stages one immutable copy for both translators. Recovered
+// sketches are detached so an edit cannot rebuild or replace the saved solid.
+func ImportSolidWorks(path, mode string) (*cad.Document, error) {
+	switch mode {
+	case "", "auto", "skip", "require":
+	default:
+		return nil, fmt.Errorf("sketchMode 仅支持 auto、skip 或 require")
+	}
+	dir, err := os.MkdirTemp("", "opensolid-import-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
 	reader, err := solidWorksReader()
 	if err != nil {
 		return nil, err
@@ -64,12 +76,13 @@ func importSolidWorks(path, dir string) (*cad.ImportedBody, error) {
 		return nil, fmt.Errorf("SLDPRT 实体读取失败：%s", msg)
 	}
 	var expected struct {
-		Solids uint32 `json:"solids"`
-		Faces  uint32 `json:"faces"`
+		Solids    uint32           `json:"solids"`
+		Faces     uint32           `json:"faces"`
+		Directory *sketchDirectory `json:"sketchDirectory"`
 		cad.ParasolidInfo
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "summary.json"))
-	if err != nil || len(data) > 4096 || json.Unmarshal(data, &expected) != nil || expected.Solids == 0 || expected.Faces == 0 || expected.DeviationMM < 0 || expected.DeviationMM > 0.001 {
+	if err != nil || len(data) > 4096 || json.Unmarshal(data, &expected) != nil || expected.Solids == 0 || expected.Faces == 0 || expected.Fitted < 0 || expected.DeviationMM < 0 || expected.DeviationMM > 0.001 {
 		return nil, fmt.Errorf("SLDPRT 几何摘要无效")
 	}
 	body, err := Import(filepath.Join(dir, "model.step"), "step")
@@ -84,5 +97,18 @@ func importSolidWorks(path, dir string) (*cad.ImportedBody, error) {
 		return nil, fmt.Errorf("SLDPRT 实体不完整：预期 %d 个实体、%d 个面，实际 %d 个实体、%d 个面、%d 个独立曲面。请使用源软件导出 STEP", expected.Solids, expected.Faces, metrics.Solids, metrics.Faces, metrics.SurfaceFaces)
 	}
 	body.Name, body.Format, body.Parasolid = filepath.Base(path), "sldprt", &expected.ParasolidInfo
-	return body, nil
+	doc := cad.NewDocument()
+	doc.Imported = body
+	p := body.Parasolid
+	p.SketchStatus = "skipped"
+	if mode != "skip" {
+		p.SketchStatus = "unavailable"
+		if expected.Directory != nil {
+			expected.Directory.recover(doc, filepath.Join(dir, "input.sldprt"))
+		}
+		if mode == "require" && p.SketchStatus != "geometry" {
+			return nil, fmt.Errorf("SLDPRT 草图还原不完整（%d/%d），未打开文档。可用 sketchMode=auto 保留实体及可识别草图", p.SketchesRecovered, p.SketchesFound)
+		}
+	}
+	return doc, nil
 }

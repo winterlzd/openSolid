@@ -49,14 +49,18 @@ func copyPartFile(w io.Writer, path string) error {
 }
 
 func importForeignPart(path, format string) (*cad.ImportedBody, error) {
+	if format == "sldprt" {
+		doc, err := ImportSolidWorks(path, "skip")
+		if err != nil {
+			return nil, err
+		}
+		return doc.Imported, nil
+	}
 	dir, err := os.MkdirTemp("", "opensolid-import-*")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	if format == "sldprt" {
-		return importSolidWorks(path, dir)
-	}
 	if err := CheckPartHost(format); err != nil {
 		return nil, err
 	}

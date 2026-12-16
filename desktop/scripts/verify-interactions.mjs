@@ -842,6 +842,35 @@ async function openPart() {
   console.log("PASS unnamed part, dark reset contrast, open progress, single snapshot and error recovery");
 }
 
+// Requires the staged translator and OCCT. Only the native file chooser
+// is stubbed. Exercise the actual file, Go import, tree and sketch panel.
+async function solidWorksSketches() {
+  const page = await open();
+  try {
+    await page.evaluate(() => {
+      const call = window.mygo.callWith;
+      window.mygo.callWith = (method, args) => method === "Solid.PickDocumentPath"
+        ? Promise.resolve("node_modules/sldprt/samples/sw2022/C04_cube_hole_5mm.SLDPRT")
+        : call(method, args);
+      window.trigger("command", "open");
+    });
+    const imported = await waitForDocument(page, d => d.imported?.parasolid?.sketchesRecovered === 2);
+    assert.ok(imported.sketches.every(s => !s.visible));
+    const row = page.locator('.node[data-kind="sketch"]').filter({hasText: "Sketch2"});
+    await row.dblclick();
+    await page.locator(".pm-head").filter({hasText: "SOLIDWORKS 独立草图"}).waitFor();
+    const editing = await state();
+    assert.equal(editing.sketch.entities[0].kind, "circle");
+    assert.equal(editing.sketch.solidWorks.id, imported.sketches[1].solidWorks.id);
+    await page.locator("#pm-finish").click();
+    const done = await waitForDocument(page, d => !d.sketch && d.docId === imported.docId);
+    assert.equal(done.imported.metrics.volume, imported.imported.metrics.volume);
+    console.log("PASS offline SLDPRT import, independent sketch, tree editing and retained base");
+  } finally {
+    await page.close();
+  }
+}
+
 try {
   await openPart();
   await boreShadow();
@@ -854,6 +883,7 @@ try {
   await navigate();
   await motionDraw();
   await assemblyDraw();
+  if (process.env.OPEN_SOLID_E2E_SLDPRT === "1") await solidWorksSketches();
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
