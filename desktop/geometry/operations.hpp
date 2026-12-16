@@ -28,7 +28,8 @@ constexpr int multiHollowSolid = 21;
 constexpr int circularLoftBody = 22;
 constexpr int stationFilletEdges = 23;
 constexpr int knitSolidBody = 24;
-constexpr int lastKind = knitSolidBody;
+constexpr int normalWallBody = 25;
+constexpr int lastKind = normalWallBody;
 
 gp_Pnt exactCenter(const TopoDS_Shape &shape);
 
@@ -40,7 +41,10 @@ TopoDS_Shape pipeSolid(const std::vector<double> &parameters);
 
 TopoDS_Shape ruledSolid(const std::vector<double> &parameters);
 
-// Uses the same pcurve integration as the STEP/IGES round trip.
+TopoDS_Shape normalWall(const std::vector<double> &parameters);
+
+// Use the same integrations as the STEP/IGES round trip.
+double solidVolume(const TopoDS_Shape &shape);
 double sheetArea(const TopoDS_Shape &shape);
 TopoDS_Shape openSurface(const TopoDS_Shape &imported, const std::vector<double> &parameters);
 TopoDS_Shape knitSolid(const std::vector<double> &parameters);

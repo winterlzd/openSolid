@@ -571,6 +571,10 @@ gp_Pnt opensolid_desktop::exactCenter(const TopoDS_Shape &shape) {
     return gp_Pnt(props[1], props[2], props[3]);
 }
 
+double opensolid_desktop::solidVolume(const TopoDS_Shape &shape) {
+    return moments(shape)[0];
+}
+
 double opensolid_desktop::sheetArea(const TopoDS_Shape &shape) {
     double sum = 0;
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {

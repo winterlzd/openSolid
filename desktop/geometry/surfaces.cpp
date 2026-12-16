@@ -13,6 +13,9 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepLib.hxx>
+#include <BRep_Tool.hxx>
+#include <BRepOffsetAPI_MakeOffsetShape.hxx>
+#include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Wire.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -380,6 +383,74 @@ TopoDS_Shape cappedSpline(const std::vector<double> &p) {
     return checkedSolid(shell);
 }
 } // namespace
+
+// OSG1 25. The first four numbers are the Boolean mode, signed normal
+// distance, centre flag, and the independent integral of det(I - z S)
+// over the requested thickness. A single clamped tensor patch follows.
+TopoDS_Shape normalWall(const std::vector<double> &p) {
+    check(p.size() > 8 && (p[0] == 0 || p[0] == 1) &&
+          std::abs(p[1]) >= 1.e-3 && std::abs(p[1]) <= 1.e7 &&
+          (p[2] == 0 || (p[2] == 1 && p[1] > 0)) && p[3] > 0 && std::isfinite(p[3]),
+          "曲面法向加厚参数无效");
+    size_t i = 4;
+    const auto face = splinePatch(p, i, p.size());
+    check(i == p.size(), "曲面法向加厚参数有多余数据");
+    const auto surface = Handle(Geom_BSplineSurface)::DownCast(BRep_Tool::Surface(face));
+    check(!surface.IsNull() && surface->IsCNu(2) && surface->IsCNv(2) &&
+          (surface->NbUKnots() - 1) * (surface->NbVKnots() - 1) <= 64,
+          "法向加厚需要两个方向均为 C2 且最多 64 个节点区间组合");
+    // The authoring kernel bounds both fundamental forms on subdivided
+    // Bernstein boxes. Also check the worker's recovered basis directly:
+    // OCCT's simple offset can report success past a focal point.
+    const double lo = p[2] ? -p[1] / 2 : std::min(0., p[1]);
+    const double hi = p[2] ?  p[1] / 2 : std::max(0., p[1]);
+    for (int v = 1; v < surface->NbVKnots(); ++v) {
+        for (int u = 1; u < surface->NbUKnots(); ++u) {
+            for (int y = 0; y <= 8; ++y) {
+                for (int x = 0; x <= 8; ++x) {
+                    const double a = (surface->UKnot(u)*(8-x) + surface->UKnot(u+1)*x) / 8;
+                    const double b = (surface->VKnot(v)*(8-y) + surface->VKnot(v+1)*y) / 8;
+                    gp_Pnt pt;
+                    gp_Vec du, dv, duu, dvv, duv;
+                    surface->D2(a, b, pt, du, dv, duu, dvv, duv);
+                    auto n = du.Crossed(dv);
+                    check(n.Magnitude() > 1.e-12, "加厚源曲面存在退化点");
+                    n.Normalize();
+                    for (const double z : {lo, hi}) {
+                        const double e = du.SquareMagnitude() - z*n.Dot(duu);
+                        const double f = du.Dot(dv) - z*n.Dot(duv);
+                        const double g = dv.SquareMagnitude() - z*n.Dot(dvv);
+                        check(e > 0 && g > 0 && e*g - f*f > 1.e-12*e*g,
+                              "法向加厚超过局部曲率限制");
+                    }
+                }
+            }
+        }
+    }
+    TopoDS_Shape start = face;
+    if (p[2]) {
+        BRepOffsetAPI_MakeOffsetShape lower;
+        lower.PerformBySimple(face, lo);
+        check(lower.IsDone() && !lower.Shape().IsNull() && lower.Shape().ShapeType() == TopAbs_FACE,
+              "中面加厚无法构造第一侧偏移面");
+        start = lower.Shape();
+    }
+    BRepOffsetAPI_MakeThickSolid wall;
+    wall.MakeThickSolidBySimple(start, p[1]);
+    check(wall.IsDone() && !wall.Shape().IsNull() && wall.Shape().ShapeType() == TopAbs_SOLID,
+          "无法构造曲面法向加厚实体");
+    auto solid = TopoDS::Solid(wall.Shape());
+    check(BRepLib::OrientClosedSolid(solid) && count(solid, TopAbs_SHELL) == 1 &&
+          count(solid, TopAbs_FACE) == 6 && BRepCheck_Analyzer(solid, Standard_True).IsValid(),
+          "法向加厚的封口或拓扑无效");
+    BRepAlgoAPI_Check self(solid, Standard_False, Standard_True);
+    check(!self.HasErrors() && self.IsValid(), "法向加厚检测到自交");
+    const double volume = solidVolume(solid);
+    check(std::isfinite(volume) && volume > 0 &&
+          std::abs(volume - p[3]) <= std::max(2.e-6, 1.e-7*p[3]),
+          "法向加厚实体体积与曲面积分不一致");
+    return solid;
+}
 
 TopoDS_Shape knitSolid(const std::vector<double> &p) {
     check(p.size() >= 4 && p[0] == 5 && p[1] >= 2 && p[1] <= 16 &&
