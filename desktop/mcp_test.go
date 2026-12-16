@@ -6828,3 +6828,121 @@ func TestMCPSolidWorksReconstruction(t *testing.T) {
 		t.Fatal("failed import changed workspace", before, after)
 	}
 }
+
+func TestMCPNetworkInterpolation(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	net := obj{"points": [][][]float64{
+		{{0, 0, 0}, {10, 0, 0}, {20, 0, 0}},
+		{{0, 8, 0}, {10, 8, 8}, {20, 8, 0}},
+		{{0, 16, 0}, {10, 16, 0}, {20, 16, 0}},
+	}}
+	create := obj{"kind": "surfaceBoundary", "params": obj{"network": net}}
+	preview := c.mustTool("build_part", obj{"dryRun": true, "ops": []obj{{"type": "feature", "params": create}},
+		"requireExact": exchange.Available(), "inspect": obj{"what": "surfaces", "params": obj{"throughPoint": []int{1, 1}}}})
+	compact := func(r obj) {
+		t.Helper()
+		raw, _ := json.Marshal(r)
+		for _, key := range []string{"points", "vertices", "indices", "triangles", "normals", "controlPoints", "patches"} {
+			if len(raw) > 2450 || bytes.Contains(raw, []byte(`"`+key+`":`)) {
+				t.Fatalf("oversized or raw response (%d bytes) %.480s", len(raw), raw)
+			}
+		}
+	}
+	compact(preview)
+	if len(s.State().Features) > 0 || preview["inspection"].(obj)["throughPoint"].(obj)["point"].([]any)[2] != 8. {
+		t.Fatal(preview)
+	}
+	r := c.mustTool("create_feature", create)
+	id := r["createdId"]
+	if id == nil || len(s.State().Sketches) != 0 {
+		t.Fatal(r)
+	}
+	compact(r)
+	detail := c.mustTool("manage_feature", obj{"action": "get", "featureId": id})
+	compact(detail)
+	summary := detail["params"].(obj)
+	if num(summary, "countV") != 3 || num(summary, "countU") != 3 || num(summary, "patchCount") != 4 || summary["network"] != "points" || c.mustTool("inspect", detail["nextInspect"].(obj))["throughPoint"] == nil {
+		t.Fatal(detail)
+	}
+	check := func(z float64) {
+		t.Helper()
+		point := c.mustTool("inspect", obj{"what": "surfaces", "id": id, "params": obj{"throughPoint": []int{1, 1}}})
+		compact(point)
+		if point["throughPoint"].(obj)["point"].([]any)[2] != z {
+			t.Fatal(point)
+		}
+		for patch := 0; patch < 4; patch++ {
+			probe := c.mustTool("inspect", obj{"what": "surfaces", "id": id, "params": obj{"patch": patch, "uv": []int{1 - patch%2, 1 - patch/2}}})
+			compact(probe)
+			e := probe["evaluation"].(obj)
+			p := e["point"].(obj)
+			if num(probe, "patchCount") != 4 || num(p, "x") != 10 || num(p, "y") != 8 || num(p, "z") != z || math.Abs(num(e, "gaussianCurvature")-9*z*z/6400) > 1e-10 {
+				t.Fatal(probe)
+			}
+		}
+	}
+	edit := func(u, v int, p ...float64) obj {
+		return obj{"action": "update", "featureId": id, "params": obj{"throughPoint": obj{"u": u, "v": v, "point": p}}}
+	}
+	unchangedSketch(t, s, func() {
+		for _, q := range []obj{edit(-1, 0, 1, 2, 3), edit(1, 0, 1, 2), edit(0, 0, 1, 2, 3, 4), edit(2, 3, 1, 2, 3)} {
+			failure := c.rpc("tools/call", obj{"name": "manage_feature", "arguments": q})
+			if failure.Error == nil || failure.Error.Code != mcp.ErrCodeInvalidParams {
+				t.Fatal("invalid input was accepted", q)
+			}
+		}
+		for _, q := range []obj{edit(1, 1, 0, 0, 0), edit(1, 1, 1, 2, 1e8), {"action": "update", "featureId": id, "params": obj{"network": obj{"points": [][][]int{{{0, 0, 0}}}}}}} {
+			if _, bad, _ := c.callTool("manage_feature", q); !bad {
+				t.Fatal("invalid grid was accepted", q)
+			}
+		}
+		for _, q := range []obj{{"throughPoint": []int{1, 1}, "uv": []int{1, 0}}, {"throughPoint": []int{1, 1}, "patch": 1}, {"throughPoint": []int{3, 0}}} {
+			if _, bad, _ := c.callTool("inspect", obj{"what": "surfaces", "id": id, "params": q}); !bad {
+				t.Fatal("invalid query was accepted", q)
+			}
+		}
+		if _, bad, _ := c.callTool("create_feature", obj{"kind": "surfaceBoundary", "params": create["params"], "plane": "front"}); !bad {
+			t.Fatal("accepted plane with world-space points")
+		}
+	})
+	check(8)
+	compact(c.mustTool("manage_feature", edit(1, 1, 10, 8, 10)))
+	check(10)
+	c.mustTool("workspace", obj{"action": "undo"})
+	check(8)
+	c.mustTool("workspace", obj{"action": "redo"})
+	check(10)
+}
+
+func TestMCPCurveNetworkSketchOrder(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	data, err := os.ReadFile("testdata/advanced/curve-network.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recipe obj
+	if err = json.Unmarshal(data, &recipe); err != nil {
+		t.Fatal(err)
+	}
+	recipe["requireExact"] = exchange.Available()
+	res := c.mustTool("build_part", recipe)
+	id := res["createdIds"].([]any)[0]
+	detail := c.mustTool("manage_feature", obj{"action": "get", "featureId": id})["params"].(obj)
+	if detail["network"] != "curves" || num(detail, "uCount") != 3 || num(detail, "patchCount") != 4 || len(s.State().Sketches) != 6 {
+		t.Fatal(detail)
+	}
+	unchangedSketch(t, s, func() {
+		if _, bad, _ := c.callTool("manage_feature", obj{"action": "update", "featureId": id, "params": obj{"network": obj{"uCount": 2}}}); !bad {
+			t.Fatal("accepted mismatched grid")
+		}
+	})
+	result := c.mustTool("create_feature", obj{"kind": "surfaceBoundary", "profileSketchIds": detail["profileSketchIds"], "params": obj{"network": obj{"uCount": 3}}})
+	probe := c.mustTool("inspect", obj{"what": "surfaces", "id": result["createdId"], "params": obj{"patch": 3, "uv": []int{0, 0}}})
+	if p := probe["evaluation"].(obj)["point"].(obj); math.Abs(num(p, "z")-5) > 1e-12 || num(probe, "patchCount") != 4 || len(s.State().Sketches) != 6 {
+		t.Fatal(probe)
+	}
+}

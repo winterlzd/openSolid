@@ -188,8 +188,9 @@ type mcpPrimitiveArgs struct {
 }
 
 type mcpFeatureArgs struct {
-	Net          *cad.SurfaceNet `json:"net,omitempty"`
-	RequireExact bool            `json:"requireExact,omitempty"`
+	Network      *cad.SurfaceNetwork `json:"network,omitempty"`
+	Net          *cad.SurfaceNet     `json:"net,omitempty"`
+	RequireExact bool                `json:"requireExact,omitempty"`
 	mcpRevisionGuard
 	Sheet            *cad.SheetSpec       `json:"sheet,omitempty"`
 	Kind             string               `json:"kind"`
@@ -2125,6 +2126,24 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return err
 	}
+	if data, present := fields["throughPoint"]; present {
+		var p struct {
+			U     *int      `json:"u"`
+			V     *int      `json:"v"`
+			Point []float64 `json:"point"`
+		}
+		if len(fields) != 1 || cur.Network == nil || json.Unmarshal(data, &p) != nil || p.U == nil || p.V == nil || *p.V < 0 || *p.V >= len(cur.Network.Points) || *p.U < 0 || *p.U >= len(cur.Network.Points[*p.V]) || len(p.Point) != 3 {
+			return fmt.Errorf("使用 throughPoint:{u,v,point:[x,y,z]} 单独编辑点阵，行列从 0 开始")
+		}
+		cur.Network.Points[*p.V][*p.U] = p.Point
+		return nil
+	}
+	if fields["network"] != nil {
+		if cur.Kind != string(cad.FeatSurfaceBoundary) {
+			return fmt.Errorf("network 仅适用于边界曲面")
+		}
+		cur.Network = nil
+	}
 	if data, present := fields["insertKnot"]; present {
 		var q struct {
 			Axis string  `json:"axis"`
@@ -2347,7 +2366,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		PathSketchID:     args.PathSketchID,
 		SecondSketchID:   args.SecondSketchID,
 		Ruled:            args.Ruled,
-		Net:              args.Net,
+		Net:              args.Net, Network: args.Network,
 		SurfaceIDs:       args.SurfaceIDs,
 		Continuity:       args.Continuity,
 		RadiusStations:   args.RadiusStations,
@@ -2398,6 +2417,17 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		bodyIdx = *args.BodyIndex
 	}
 
+	if args.Network != nil {
+		if kind != cad.FeatSurfaceBoundary {
+			return "", fmt.Errorf("network 仅适用于边界曲面")
+		}
+		if args.Plane != "" || args.Offset != 0 || isFaceTarget || args.BodyIndex != nil || len(args.Origin) > 0 || len(args.Normal) > 0 || args.SketchID != "" || args.SecondSketchID != "" {
+			return "", fmt.Errorf("曲线网使用世界坐标点阵或有序的截面组，不接受单个草图或支撑面")
+		}
+		if _, _, err := args.Network.Size(len(args.Profiles) + len(in.ProfileSketchIDs)); err != nil {
+			return "", err
+		}
+	}
 	if args.Net != nil && kind != cad.FeatSurfaceNurbs {
 		return "", fmt.Errorf("net 仅适用于 NURBS 曲面")
 	}
@@ -2572,7 +2602,10 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		if (kind.IsSurface() || args.Ruled || args.LoftContinuity != "") && len(args.Profiles) > 0 && (len(args.Profiles) > 16 || args.SketchID != "" || args.SecondSketchID != "" || len(args.ProfileSketchIDs) > 0) {
 			return "", fmt.Errorf("请提供 2 到 16 个内联截面或一组截面草图")
 		}
-		if kind == cad.FeatSurfaceBoundary && len(args.Profiles) != 4 && len(in.ProfileSketchIDs) != 4 {
+		if args.Network != nil && args.Network.Points != nil {
+			break
+		}
+		if kind == cad.FeatSurfaceBoundary && args.Network == nil && len(args.Profiles) != 4 && len(in.ProfileSketchIDs) != 4 {
 			return "", fmt.Errorf("边界曲面需要按环顺序指定四条开放边界")
 		}
 		if kind == cad.FeatSurfaceBlend && len(args.Profiles) > 2 {
@@ -3947,6 +3980,8 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 			item["kind"] = f.Kind
 			if !trial {
 				describeSurface(item, f)
+			} else if f.Network != nil {
+				describeNetwork(item, f.Network, len(f.ProfileSketchIDs))
 			} else if f.Net != nil {
 				describeNet(item, f.Net)
 			} else if f.Continuity != "" {
@@ -3968,6 +4003,20 @@ func describeNet(item map[string]any, n *cad.SurfaceNet) {
 	item["countU"], item["countV"] = len(n.Points[0]), len(n.Points)
 }
 
+func describeNetwork(item map[string]any, n *cad.SurfaceNetwork, profiles int) {
+	u, v, err := n.Size(profiles)
+	if err != nil {
+		return
+	}
+	item["countU"], item["countV"], item["patchCount"] = u, v, (u-1)*(v-1)
+	if n.Points != nil {
+		item["network"] = "points"
+	} else {
+		item["network"] = "curves"
+		item["uCount"] = n.UCount
+	}
+}
+
 func describeSurface(item map[string]any, f *cad.Feature) {
 	switch f.Kind {
 	case cad.FeatSurfaceNurbs:
@@ -3986,6 +4035,12 @@ func describeSurface(item map[string]any, f *cad.Feature) {
 	case cad.FeatSurfaceKnit:
 		item["surfaceIds"] = slices.Clone(f.SurfaceIDs)
 	case cad.FeatSurfaceLoft, cad.FeatSurfaceBlend, cad.FeatSurfaceBoundary:
+		if f.Network != nil {
+			describeNetwork(item, f.Network, len(f.ProfileSketchIDs))
+			if f.Network.Points != nil {
+				return
+			}
+		}
 		if f.Kind == cad.FeatSurfaceBlend {
 			item["continuity"] = f.Continuity
 		}
@@ -4586,7 +4641,7 @@ func (args mcpSketchArgs) chainReport(t *docTab) (map[string]any, error) {
 // tessellation or an unbounded net. Dry runs can probe one surviving sheet
 // without disclosing its temporary id.
 func surfaceQuery(t *docTab, report map[string]any, args mcpInspectArgs) error {
-	if args.UV == nil && args.Patch == nil && args.Pole == nil {
+	if args.UV == nil && args.Patch == nil && args.Pole == nil && args.ThroughPoint == nil {
 		return nil
 	}
 	id := args.ID
@@ -4603,6 +4658,18 @@ func surfaceQuery(t *docTab, report map[string]any, args mcpInspectArgs) error {
 	}
 	if id == "" || t.partBuild == nil || t.partBuild.Surface(id) == nil {
 		return fmt.Errorf("未找到指定曲面")
+	}
+	if args.ThroughPoint != nil {
+		f := t.partDoc.Feature(id)
+		if args.Pole != nil || args.UV != nil || args.Patch != nil || len(args.ThroughPoint) != 2 || f == nil || f.Network == nil || f.Network.Points == nil {
+			return fmt.Errorf("用 throughPoint:[u,v] 单独查看点阵插值点")
+		}
+		u, v := args.ThroughPoint[0], args.ThroughPoint[1]
+		if v < 0 || v >= len(f.Network.Points) || u < 0 || u >= len(f.Network.Points[v]) {
+			return fmt.Errorf("插值点下标越界，从 0 开始")
+		}
+		report["throughPoint"] = map[string]any{"u": u, "v": v, "point": slices.Clone(f.Network.Points[v][u])}
+		return nil
 	}
 	if args.Pole != nil {
 		f := t.partDoc.Feature(id)

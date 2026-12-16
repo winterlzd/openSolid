@@ -58,10 +58,13 @@ func surfaceInput(t *docTab, f *cad.Feature, in FeatureInput) error {
 	f.Op = "surface"
 	if f.Kind == cad.FeatSurfaceBlend || f.Kind == cad.FeatSurfaceBoundary {
 		old := t.partDoc.Feature(f.ID)
-		f.RationalPatch = old == nil || old.Kind != f.Kind || old.RationalPatch
+		f.RationalPatch = f.Network != nil || old == nil || old.Kind != f.Kind || old.RationalPatch
 	}
 	if f.Kind == cad.FeatSurfaceBlend && f.Continuity == "" {
 		f.Continuity = "G2"
+	}
+	if f.Network != nil && f.Network.Points != nil {
+		return nil
 	}
 	if f.Kind == cad.FeatSurfaceLoft || f.Kind == cad.FeatSurfaceBoundary || f.Kind == cad.FeatSurfaceBlend {
 		if len(f.ProfileSketchIDs) == 0 {

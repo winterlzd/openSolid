@@ -701,6 +701,10 @@ class TestOpenSolidMCPClient(unittest.TestCase):
                    "points": [[[0, 0, 0], [8, 0, 0]], [[0, 6, 0], [8, 6, 4]]]}
             c.create_feature("surfaceNurbs", net=net, require_exact=True)
             self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"net": net, "requireExact": True})
+            c.create_feature("surfaceBoundary", network={"points": net["points"]})
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"network": {"points": net["points"]}})
+            c.inspect("surfaces", id="f5", through_point=(1, 0))
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"throughPoint": [1, 0]})
             c.select("edge", geometry="circular", mode="one", radius={"max": 5}, axis_point=(1, 2, 3),
                      adjacent_to=["face1", "face2"], convex=False, body_index=0, tolerance=0)
             query = self.state.calls[-1]["arguments"]

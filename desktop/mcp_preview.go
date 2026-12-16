@@ -75,8 +75,8 @@ func decodePreviewProjection(raw json.RawMessage) (*previewProjection, error) {
 	if args.Direction != nil {
 		return nil, mcp.InvalidParamsError("use normal for a projection or section, direction is only for inspect what=ray")
 	}
-	if (args.UV != nil || args.Patch != nil || args.Pole != nil) && !strings.EqualFold(strings.TrimSpace(args.What), "surfaces") {
-		return nil, mcp.InvalidParamsError("uv, patch and pole are for what=surfaces")
+	if (args.UV != nil || args.Patch != nil || args.Pole != nil || args.ThroughPoint != nil) && !strings.EqualFold(strings.TrimSpace(args.What), "surfaces") {
+		return nil, mcp.InvalidParamsError("uv, patch, pole and throughPoint are for what=surfaces")
 	}
 	section := false
 	switch strings.ToLower(strings.TrimSpace(args.What)) {

@@ -15,14 +15,20 @@ func TestNurbsStrictKnitExamples(t *testing.T) {
 	for _, tc := range []struct {
 		recipe, doc  string
 		volume, area float64
-	}{{"nurbs-solid", "nurbs-solid", 3520, 0}, {"knit", "coons-blend", 0, 764.4873778045651}} {
+		faces        uint32
+	}{
+		{"nurbs-solid", "nurbs-solid", 3520, 0, 6},
+		{"knit", "coons-blend", 0, 764.4873778045651, 4},
+		{"network-solid", "network-solid", 4200, 0, 9},
+		{"curve-network", "curve-network", 0, 372.4964249013191, 4},
+	} {
 		t.Run(tc.doc, func(t *testing.T) {
 			check := func(m cad.ExactMetrics) {
 				t.Helper()
 				if math.Abs(m.Volume-tc.volume) > 1e-5 || math.Abs(m.SurfaceArea-tc.area) > 1e-5 || m.Shells != 1 {
 					t.Fatal(m)
 				}
-				if tc.volume != 0 && (m.Solids != 1 || m.Faces != 6 || m.Planes != 5) || tc.area != 0 && (m.Solids != 0 || m.SurfaceFaces != 4) {
+				if m.Faces != tc.faces || tc.volume != 0 && (m.Solids != 1 || m.Planes != 5) || tc.area != 0 && (m.Solids != 0 || m.SurfaceFaces != tc.faces) {
 					t.Fatal(m)
 				}
 			}
@@ -60,23 +66,40 @@ func TestNurbsStrictKnitExamples(t *testing.T) {
 			if tc.volume == 0 {
 				return
 			}
-			// The mean value of B^2_1(u)B^2_1(v) over the unit square is 1/9.
-			// Raising the central pole 9 mm changes the volume by exactly 320 mm³.
 			id := snap.Features[2].ID
+			points := func(in FeatureInput) [][][]float64 {
+				t.Helper()
+				if tc.doc == "network-solid" && in.Network != nil {
+					return in.Network.Points
+				}
+				if tc.doc == "nurbs-solid" && in.Net != nil {
+					return in.Net.Points
+				}
+				t.Fatalf("missing grid on feature %s", id)
+				return nil
+			}
+			// The mean of B^2_1(u)B^2_1(v) is 1/9. Raising the central
+			// pole 9 mm adds exactly 320 mm³ to the NURBS solid.
+			z, dz, want := 19., 9., 3840.
+			if tc.doc == "network-solid" {
+				// The symmetric central natural cubic has (3t-t³)/2 on
+				// the first half and mean 5/8. Tensor product mean 25/64.
+				z, dz, want = 18, 4, 4700
+			}
 			p, err := saved.GetFeature(id)
-			if err != nil || p.Net == nil {
+			if err != nil {
 				t.Fatal(err)
 			}
-			p.Net.Points[1][1][2] += 9
+			points(p)[1][1][2] += dz
 			original, err := saved.GetFeature(id)
-			if err != nil || original.Net.Points[1][1][2] != 19 {
+			if err != nil || points(original)[1][1][2] != z {
 				t.Fatal("edit alias", err)
 			}
 			changed, err := saved.UpdateFeature(id, p)
-			if err != nil || changed.Kernel.Metrics == nil || math.Abs(changed.Kernel.Metrics.Volume-3840) > 1e-5 {
+			if err != nil || changed.Kernel.Metrics == nil || math.Abs(changed.Kernel.Metrics.Volume-want) > 1e-5 {
 				t.Fatal("failed to rebuild lid", err, changed.Kernel)
 			}
-			p.Net.Points[0][1][2] += .002
+			points(p)[0][1][2] += .002
 			if _, err = saved.UpdateFeature(id, p); err == nil || saved.State().Revision != changed.Revision {
 				t.Fatal("gap accepted or prior state changed")
 			}
@@ -84,7 +107,7 @@ func TestNurbsStrictKnitExamples(t *testing.T) {
 			c.mustTool("workspace", map[string]any{"action": "undo"})
 			check(*saved.State().Kernel.Metrics)
 			c.mustTool("workspace", map[string]any{"action": "redo"})
-			if math.Abs(saved.State().Kernel.Metrics.Volume-3840) > 1e-5 {
+			if math.Abs(saved.State().Kernel.Metrics.Volume-want) > 1e-5 {
 				t.Fatal("redo lost net edit")
 			}
 		})

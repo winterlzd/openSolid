@@ -271,6 +271,9 @@ func (d *Document) surfacePatches(f *Feature) ([]splinePatch, error) {
 		}
 		return []splinePatch{patch}, nil
 	case FeatSurfaceBoundary:
+		if f.Network != nil {
+			return d.networkPatches(f)
+		}
 		sides, err := d.coonsSides(f)
 		if err != nil {
 			return nil, err

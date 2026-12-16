@@ -285,16 +285,19 @@ func projectionDirection(start Vec3, normals []Vec3) (Vec3, bool) {
 // projection. Reject reversals in the projected Jacobian and intersections
 // of the projected perimeter. OCCT independently checks the sewn B-Rep.
 func (p splinePatch) mesh(id string) (*Mesh, error) {
-	center, err := p.at(.5, .5)
+	return regularSheetMesh(id, "nurbs", p.u.samples(), p.v.samples(), p.at)
+}
+
+func regularSheetMesh(id, kind string, u, v []float64, at func(float64, float64) (SurfaceEvaluation, error)) (*Mesh, error) {
+	center, err := at(.5, .5)
 	if err != nil {
 		return nil, err
 	}
-	u, v := p.u.samples(), p.v.samples()
 	m := NewMesh()
 	normals := make([]Vec3, 0, 3*len(u)*len(v))
 	for j, t := range v {
 		for i, s := range u {
-			q, err := p.at(s, t)
+			q, err := at(s, t)
 			if err != nil {
 				return nil, err
 			}
@@ -341,7 +344,7 @@ func (p splinePatch) mesh(id string) (*Mesh, error) {
 	if err := validateRuledStrip(rim, rim, true); err != nil {
 		return nil, fmt.Errorf("NURBS 曲面投影边界无效，%w", err)
 	}
-	fid := makeFaceID(id, "nurbs")
+	fid := makeFaceID(id, kind)
 	m.Faces = map[TopoID]FaceSurface{fid: {ID: fid, FeatureID: id, Kind: SurfaceGeneral, Origin: m.Verts[0]}}
 	m.FaceIDs = slices.Repeat([]TopoID{fid}, len(m.Tris))
 	return m, nil

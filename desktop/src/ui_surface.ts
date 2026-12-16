@@ -1,11 +1,11 @@
-import { renderNetEditor, starterNet } from "./ui_nurbs";
+import { renderNetEditor, starterNet, starterGrid } from "./ui_nurbs";
 import { sidePlane, standardPlanes } from "./standard_planes";
 import type { BodyView, FeatureInput, Snapshot } from "./mygo";
 import { escapeHTML, fromUserUnit, planeName, unitLabel, type FeatureDraft, type FeaturePanelHandlers, type UnitSystem } from "./ui";
 
 const tools: Record<string, string> = {
   "surface:extrude": "surfaceExtrude", "surface:loft": "surfaceLoft",
-  "surface:boundary": "surfaceBoundary", "surface:fill": "surfaceFill",
+  "surface:boundary": "surfaceBoundary", "surface:network":"surfaceBoundary", "surface:fill": "surfaceFill",
   "surface:nurbs":"surfaceNurbs",
   "surface:blend": "surfaceBlend", "surface:knit": "surfaceKnit",
   "surface:trim": "surfaceTrim", "surface:thicken":"thicken",
@@ -36,7 +36,7 @@ export function canThicken(snap: Snapshot, id?: string): boolean {
 
 export function surfaceUnavailable(snap: Snapshot, cmd: string): string {
   if (snap.docType !== "part" || snap.sketch) return "请切换到零件并退出草图";
-  if (cmd === "surface:nurbs") return "";
+  if (cmd === "surface:nurbs" || cmd === "surface:network") return "";
   if (cmd === "surface:thicken") return snap.surfaces?.some(s=>canThicken(snap,s.featureId)) ? "" : "请先创建可加厚的拉伸曲面或同轴圆截面放样曲面";
   if (cmd === "surface:trim") return snap.surfaces?.length ? "" : "请先创建或导入曲面";
   if (cmd === "surface:knit") return (snap.surfaces?.length ?? 0) >= 2 ? "" : "缝合需要至少两个有公共边的曲面";
@@ -66,6 +66,11 @@ export function surfaceDraft(snap: Snapshot, cmd: string, selected: string[]): P
     return {...base, surfaceIds};
   }
   if (kind === "surfaceFill") return {...base, sketchId:ids[0]};
+  if (cmd==="surface:network") {
+    if (picked.length>16) throw Error("曲线网最多有 16 条草图曲线");
+    return picked.length>=4 ? {...base,network:{uCount:Math.floor(picked.length/2)},profileSketchIds:picked} :
+      {...base,network:starterGrid(),poleU:1,poleV:1,profileSketchIds:[]};
+  }
   if (kind === "surfaceBoundary") return {...base, profileSketchIds:ids.slice(0,4)};
   if (kind === "surfaceBlend") return {...base, profileSketchIds:ids.slice(0,2), continuity:"G2"};
   if (kind === "thicken") {
@@ -81,12 +86,13 @@ export function surfaceDraft(snap: Snapshot, cmd: string, selected: string[]): P
 // Keep solid-only defaults and any unused second direction out of the history.
 export function surfaceInput(d: FeatureDraft, base: FeatureInput): FeatureInput {
   const extrude = d.kind === "surfaceExtrude";
-  const ids = ["surfaceLoft","surfaceBoundary","surfaceBlend"].includes(d.kind) ? d.profileSketchIds ?? [] : [];
+  const ids = !d.network?.points && ["surfaceLoft","surfaceBoundary","surfaceBlend"].includes(d.kind) ? d.profileSketchIds ?? [] : [];
   const trim = d.kind === "surfaceTrim";
   const wall = d.kind === "thicken";
   const solidKnit = d.kind === "surfaceKnit" && d.knitSolid;
   return {...base, op:wall || solidKnit ? "boss" : "surface", merge:wall && d.merge, thickness:wall ? d.thickness : 0,
     sketchId: extrude || d.kind === "surfaceFill" ? d.sketchId : ids[0] ?? "", secondSketchId: ids[1] ?? "",
+    network:d.kind==="surfaceBoundary"?d.network:undefined,
     net: d.kind === "surfaceNurbs" ? d.net : undefined,
     continuity: d.kind === "surfaceBlend" ? d.continuity || "G2" : undefined,
     surfaceIds: d.kind === "surfaceKnit" ? d.surfaceIds : undefined,
@@ -150,8 +156,9 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
   const reverse = (label:string) => `<label class="pm-check"><input id="sf-reverse" type="checkbox" ${d.reverse?"checked":""}/>${label}</label>`;
   const area = document.createElement("div");
   area.className = "surface-fields";
-  if (d.kind === "surfaceNurbs") {
-    renderNetEditor(area,d,units,h);
+  let readGrid: (() => number[][][]) | undefined;
+  if (d.kind === "surfaceNurbs" || d.network?.points) {
+    readGrid = renderNetEditor(area,d,units,h);
   } else if (d.kind === "surfaceExtrude") {
     const mode = d.both ? "both" : d.midplane ? "midplane" : "blind";
     area.innerHTML = group("轮廓",`<div class="pm-row"><select id="sf-sketch" aria-label="截面草图">${sketchOptions(d.sketchId)}</select></div>
@@ -179,12 +186,14 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
   } else if (["surfaceLoft","loft","surfaceBoundary","surfaceBlend"].includes(d.kind)) {
     const boundary = d.kind === "surfaceBoundary";
     const blend = d.kind === "surfaceBlend";
-    const fixed = boundary || blend;
+    const network = d.network?.uCount;
+    const fixed = (boundary && !network) || blend;
     const solid = d.kind === "loft";
     const ids = d.profileSketchIds?.length ? [...d.profileSketchIds] : [d.sketchId,d.secondSketchId];
     const ruled = !solid || d.ruled;
     const next = snap.sketches.find(s => !ids.includes(s.id));
-    const edit = () => h.update({profileSketchIds: ids, sketchId:ids[0], secondSketchId:ids[1]});
+    const edit = () => h.update({profileSketchIds: ids, sketchId:ids[0], secondSketchId:ids[1],
+      network:network?{uCount:Math.max(2,ids.length-8,Math.min(ids.length-2,network))}:undefined});
     const btn = (label:string, symbol:string, op:string, disabled:boolean) =>
       `<button type="button" data-order="${op}" title="${label}" aria-label="${label}" ${disabled?"disabled":""}>${symbol}</button>`;
     const blendMode = d.continuity || "G2";
@@ -201,18 +210,23 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
         ${option("normal","法向相切",d.loftContinuity ?? "")}
         ${option("curvature","零曲率过渡",d.loftContinuity ?? "")}</select></div>`}
       ${d.op==="cut" ? "" : `<label class="pm-check"><input type="checkbox" id="sf-merge" ${d.merge?"checked":""}/>合并结果</label>`}`) : "";
-    const hint = boundary ? "按环绕顺序排列四个开放草图，端点须首尾相接。自动匹配方向，由四条边界插值生成 Coons 曲面。"
+    const hint = network ? "先排 U 向曲线，再排 V 向曲线。每条开放草图在各交点处分段，曲线方向自动匹配。每向 2–8 条。" : boundary ? "按环绕顺序排列四个开放草图，端点须首尾相接。自动匹配方向，由四条边界插值生成 Coons 曲面。"
       : blend ? "选择两个平行截面，按指定的端部条件过渡。"
       : !solid ? "按同一方向排列 2–16 个平行截面，依次直纹连接。截面须全部开放或全部闭合。"
       : ruled ? "沿同一方向排列 2–16 个平行的闭合截面。每段直纹连接，首尾自动封口。"
       : "平滑过渡使用网格插值，无法导出精确 STEP 或 IGES。指定端部条件需两个平行、无孔、采样点数相同的截面，且无引导线。";
-    area.innerHTML = mode + group(boundary ? "边界顺序" : "截面顺序",`<div class="sf-stations">${ids.map((id,i) =>
-      `<div class="sf-station" data-station="${i}"><span>${i+1}</span>
+    const minU = Math.max(2,ids.length-8);
+    const split = network ? `<div class="pm-row"><label for="sf-rows">U 向曲线</label><select id="sf-rows">${Array.from(
+      {length:Math.min(8,ids.length-2)-minU+1},(_,i)=>option(String(i+minU),`${i+minU} 条`,String(network))).join("")}</select></div>` : "";
+    const indexLabel = (i:number) => network ? i<network?`U${i+1}`:`V${i-network+1}` : i+1;
+    area.innerHTML = mode + group(network ? "U / V 曲线顺序" : boundary ? "边界顺序" : "截面顺序",`${split}<div class="sf-stations">${ids.map((id,i) =>
+      `<div class="sf-station" data-station="${i}"><span>${indexLabel(i)}</span>
         <select aria-label="${boundary?"边界":"截面"} ${i+1}" title="${escapeHTML(snap.sketches.find(s=>s.id===id)?.name ?? id)}">${sketchOptions(id)}</select>
-        ${btn("上移","↑","up",!i)}${btn("下移","↓","down",i===ids.length-1)}${fixed?"":btn("移除","×","remove",ids.length<=2)}</div>`
+        ${btn("上移","↑","up",!i)}${btn("下移","↓","down",i===ids.length-1)}${fixed?"":btn("移除","×","remove",ids.length<=(network?4:2))}</div>`
     ).join("")}</div>
-    ${fixed?"":`<button id="sf-more" type="button" class="relbtn" ${!next || ids.length>=16?"disabled":""}>＋ 添加截面</button>`}
+    ${fixed?"":`<button id="sf-more" type="button" class="relbtn" ${!next || ids.length>=16?"disabled":""}>＋ 添加${network?"曲线":"截面"}</button>`}
     <p class="pm-note">${hint}</p>`);
+    area.querySelector<HTMLSelectElement>("#sf-rows")?.addEventListener("change",ev=>h.update({network:{uCount:Number((ev.target as HTMLSelectElement).value)}}));
     area.querySelector<HTMLSelectElement>("#sf-loft")?.addEventListener("change",ev=>h.update({ruled:(ev.target as HTMLSelectElement).value==="ruled"}));
     area.querySelector("#sf-more")?.addEventListener("click",()=>{ if (next) {ids.push(next.id); edit();} });
     area.querySelectorAll<HTMLElement>("[data-station]").forEach((row,i) => {
@@ -254,6 +268,24 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
         ${(snap.refPlanes ?? []).map(p=>option(p.id,p.name,pl)).join("")}</select></div>
       ${field("trimOffset","偏移",d.trimOffset ?? 0)}${reverse("保留法向负侧")}
       <p class="pm-note">也可在视口选择曲面和基准面。偏移沿基准面法向，剪裁后保留一侧，不封口。</p>`);
+  }
+  if (d.network) {
+    const pointMode = !!d.network.points;
+    area.insertAdjacentHTML("afterbegin",group("定义方式",`
+      <div class="pm-row"><select id="sf-network" aria-label="曲线网定义方式">
+      <option value="points" ${pointMode?"selected":""}>穿过点阵 · 自然三次插值</option>
+      <option value="curves" ${pointMode?"":"selected"} ${snap.sketches.length<4?"disabled":""}>U / V 草图 · Gordon 曲面</option>
+      </select></div>${snap.sketches.length<4?'<div class="pm-note">交叉曲线模式至少需要四张开放草图。</div>':""}`));
+    area.querySelector("#sf-network")?.addEventListener("change",()=>{
+      if (pointMode) {
+        const ids = d.profileSketchIds?.length ? [...d.profileSketchIds] : snap.sketches.slice(0,16).map(sk=>sk.id);
+        h.update({network:{uCount:d.savedRows??Math.floor(ids.length/2)},savedGrid:readGrid?.() ?? d.network?.points,
+          profileSketchIds:ids,sketchId:ids[0],secondSketchId:ids[1],surfaceInvalid:false});
+      } else {
+        h.update({network:d.savedGrid?{points:d.savedGrid}:starterGrid(),savedRows:d.network?.uCount,
+          sketchId:"",secondSketchId:"",surfaceInvalid:false});
+      }
+    });
   }
   area.querySelector<HTMLInputElement>("#sf-merge")?.addEventListener("change",ev=>h.update({merge:(ev.target as HTMLInputElement).checked}));
   area.insertAdjacentHTML("beforeend",group("预览测量",'<div id="sf-result" role="status" class="pm-dims"></div>'));

@@ -628,16 +628,17 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Example:  `{"what":"compare","params":{"referenceDocId":"doc1","referenceRevision":3}}`,
 	},
 	"surfaces": {
-		Tool: "inspect", Kind: "surfaces", Summary: "Read sheet summaries or probe a NURBS, Coons or blend patch.",
+		Tool: "inspect", Kind: "surfaces", Summary: "Read sheet summaries or probe a NURBS, Coons, network or blend patch.",
 		Required: []string{"what=surfaces"},
-		Optional: map[string]any{"id": "featureId, optional with one active sheet", "params.uv": "[u,v] within [0,1] on the chosen patch", "params.patch": "0-based, U fastest, default 0", "params.pole": "[u,v] 0-based NURBS control point indices instead of uv"},
+		Optional: map[string]any{"id": "featureId, optional with one active sheet", "params.uv": "[u,v] within [0,1] on the chosen patch", "params.patch": "0-based, U fastest, default 0", "params.pole": "[u,v] 0-based NURBS control point indices instead of uv", "params.throughPoint": "[u,v] 0-based interpolation point indices instead of uv"},
 		Notes:    "Areas and boundary lengths are display estimates. Evaluation uses exact basis derivatives du,dv, normal du cross dv, signed mean curvature in 1/mm and Gaussian in 1/mm². At an internal knot use the right derivative. Use what=exact to verify OCCT area.",
 		Example:  `{"what":"surfaces","params":{"uv":[0.5,0.5]}}`,
 	},
 	"surfaceBoundary": {
-		Tool: "create_feature", Kind: "surfaceBoundary", Summary: "Four-sided Coons surface with exact line, arc and cubic spline boundaries.",
-		Required: []string{"kind", "profiles or profileSketchIds: four open chains in perimeter order"},
-		Notes:    "Match corner endpoints in world space. Each section has its own plane.",
+		Tool: "create_feature", Kind: "surfaceBoundary", Summary: "Coons patch, interpolated point grid or Gordon curve network.",
+		Required: []string{"kind", "profiles, profileSketchIds or params.network.points"},
+		Optional: map[string]any{"params.network.points": "[v][u][x,y,z] world mm, natural cubic interpolation, no sketches", "params.network.uCount": "first N U profiles, then V profiles, 2..8 per family"},
+		Notes:    "Default: four open chains in perimeter order for Coons. For Gordon use network.uCount and ordered open curves split at every crossing (line, cubic spline or arc up to 90 degrees). First U and first V meet at a corner. For 2..8 by 2..8 point grids, edit one via manage_feature update params.throughPoint:{u,v,point:[x,y,z]}. Probe a cell with inspect what=surfaces params.patch=v*(countU-1)+u and local uv.",
 		Example:  `{"kind":"surfaceBoundary","profiles":[{"profile":{"kind":"line","a":[0,0],"b":[20,0]}},{"profile":{"kind":"line","a":[20,0],"b":[20,10]}},{"profile":{"kind":"line","a":[20,10],"b":[0,10]}},{"profile":{"kind":"line","a":[0,10],"b":[0,0]}}]}`,
 	},
 	"surfaceFill": {

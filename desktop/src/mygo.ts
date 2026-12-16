@@ -1659,6 +1659,7 @@ export interface Feature {
    */
   rationalPatch?: boolean;
   net?: SurfaceNet;
+  network?: SurfaceNetwork;
   /** Optional v19 controls. Omit on older documents to preserve their format. */
   surfaceIds?: string[];
   continuity?: string;
@@ -1782,6 +1783,7 @@ export interface FeatureDetail {
 
 /** FeatureInput describes a feature to add, edit, or preview. */
 export interface FeatureInput {
+  network?: SurfaceNetwork;
   net?: SurfaceNet;
   trimPlane?: string;
   trimOffset?: number;
@@ -3442,6 +3444,18 @@ export interface SurfaceNet {
   knotsU?: number[];
   knotsV?: number[];
   points: number[][][];
+}
+
+/**
+ * SurfaceNetwork specifies either a rectangular grid of interpolation
+ * points in world coordinates or an ordered network of planar sketches.
+ * In sketch mode ProfileSketchIDs starts with UCount U curves followed
+ * by the V curves. In point mode Points[v][u] is an interpolated point,
+ * not a control pole. Each cell is a separate rational Bézier patch.
+ */
+export interface SurfaceNetwork {
+  uCount?: number;
+  points?: number[][][];
 }
 
 /** TitleBlock holds GB/T 10609 / ISO engineering drawing title block metadata. */

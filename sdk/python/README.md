@@ -165,6 +165,22 @@ assert client.inspect("surfaces", id=sid, pole=(1, 1))["pole"]["point"] == [4, 6
 
 Knot insertion preserves the shape. Editing a pole can change it. See the [closed shell example](../../desktop/testdata/advanced/nurbs-solid.json) for exact validation. For local SOLIDWORKS part import, use `client.workspace("open", path=path, sketch_mode="require")` to reject an incomplete set of indexed sketches. The recovered sketches are independent of the imported solid.
 
+### Interpolate through a grid or two curve families
+
+`surfaceBoundary` can interpolate a grid of world points with natural cubic splines. U runs across each row. Each patch has its own local parameter square. The following example reuses the four points defined above.
+
+```python
+grid = client.create_feature("surfaceBoundary", network={"points": net["points"]})
+sid = grid.created_id
+assert client.inspect("surfaces", id=sid, through_point=(1, 1))["throughPoint"]["point"] == [8, 6, 4]
+client.manage_feature("update", feature_id=sid,
+                      params={"throughPoint": {"u": 1, "v": 1, "point": [8, 6, 8]}})
+mid = client.inspect("surfaces", id=sid, patch=0, uv=(.5, .5))["evaluation"]["point"]
+assert all(abs(mid[k] - v) < 1e-12 for k, v in zip("xyz", (4, 3, 2)))
+```
+
+For a Gordon network use `network={"uCount": 3}` with three ordered U profiles followed by the V profiles. Each curve must have a break at every crossing. Each family supports 2–8 curves. See the [six-curve recipe](../../desktop/testdata/advanced/curve-network.json) and the [solid with an interpolated lid](../../desktop/testdata/advanced/network-solid.json).
+
 ## Quick Start: Headless CLI (`OpenSolidCLI`)
 
 ```python

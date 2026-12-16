@@ -82,6 +82,16 @@ with OpenSolidClient(sys.argv[1]) as client:
     assert point == {"x": 4, "y": 6, "z": 8}, point
 
 
+    client.workspace("new", doc_kind="part")
+    surface = client.create_feature("surfaceBoundary", network={"points": net["points"]})
+    assert surface.surface_count == 1 and surface.created_id
+    corner = client.inspect("surfaces", id=surface.created_id, through_point=(1, 1))
+    assert corner["throughPoint"]["point"] == [8, 6, 4]
+    client.manage_feature("update", feature_id=surface.created_id,
+                          params={"throughPoint": {"u": 1, "v": 1, "point": [8, 6, 8]}})
+    mid = client.inspect("surfaces", uv=(.5, .5))["evaluation"]["point"]
+    assert all(abs(mid[k] - expected) < 1e-12 for k, expected in zip("xyz", (4, 3, 2))), mid
+
     if os.environ.get("OPEN_SOLID_E2E_SLDPRT") == "1":
         path = Path("../../desktop/node_modules/sldprt/samples/sw2022/C04_cube_hole_5mm.SLDPRT").resolve()
         source = client.workspace("open", path=path, sketch_mode="auto")

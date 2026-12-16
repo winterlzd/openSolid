@@ -855,6 +855,7 @@ class OpenSolidClient:
         uv: Sequence[float] | None = None,
         patch: int | None = None,
         pole: Sequence[int] | None = None,
+        through_point: Sequence[int] | None = None,
         **extra: Any,
     ) -> dict[str, Any]:
         """Call ``inspect`` tool (read-only geometry, topology, eval, snapshot)."""
@@ -865,6 +866,7 @@ class OpenSolidClient:
             "uv": list(uv) if uv is not None else None,
             "patch": patch,
             "pole": list(pole) if pole is not None else None,
+            "throughPoint": list(through_point) if through_point is not None else None,
         }))
         args = _drop_none(
             {
@@ -1063,6 +1065,7 @@ class OpenSolidClient:
         params: Mapping[str, Any] | None = None,
         if_revision: int | None | object = _UNSET,
         net: Mapping[str, Any] | None = None,
+        network: Mapping[str, Any] | None = None,
         continuity: str | None = None,
         surface_ids: Sequence[str] | None = None,
         require_exact: bool | None = None,
@@ -1072,6 +1075,7 @@ class OpenSolidClient:
         opts = dict(params or {})
         opts.update(_drop_none({
             "net": dict(net) if net is not None else None,
+            "network": dict(network) if network is not None else None,
             "continuity": continuity,
             "surfaceIds": list(surface_ids) if surface_ids is not None else None,
             "requireExact": require_exact,

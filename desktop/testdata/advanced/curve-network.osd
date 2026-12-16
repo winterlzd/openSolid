@@ -1,0 +1,341 @@
+{
+  "requireExact": true,
+  "version": 22,
+  "title": "curve-network",
+  "units": "mm",
+  "sketches": [
+    {
+      "id": "sk2",
+      "name": "草图1",
+      "support": "上视基准面 -8.00mm",
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": -8,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        }
+      },
+      "entities": [
+        {
+          "id": "e3",
+          "kind": "spline",
+          "pts": [
+            {
+              "x": -10,
+              "y": 0
+            },
+            {
+              "x": 0,
+              "y": -2
+            },
+            {
+              "x": 10,
+              "y": 0
+            }
+          ]
+        }
+      ],
+      "constraints": null,
+      "hidden": true
+    },
+    {
+      "id": "sk4",
+      "name": "草图2",
+      "support": "上视基准面",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Top"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        }
+      },
+      "entities": [
+        {
+          "id": "e5",
+          "kind": "spline",
+          "pts": [
+            {
+              "x": 10,
+              "y": 2
+            },
+            {
+              "x": 0,
+              "y": -5
+            },
+            {
+              "x": -10,
+              "y": 2
+            }
+          ]
+        }
+      ],
+      "constraints": null,
+      "hidden": true
+    },
+    {
+      "id": "sk6",
+      "name": "草图3",
+      "support": "上视基准面 +8.00mm",
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 8,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        }
+      },
+      "entities": [
+        {
+          "id": "e7",
+          "kind": "spline",
+          "pts": [
+            {
+              "x": -10,
+              "y": 0
+            },
+            {
+              "x": 0,
+              "y": -2
+            },
+            {
+              "x": 10,
+              "y": 0
+            }
+          ]
+        }
+      ],
+      "constraints": null,
+      "hidden": true
+    },
+    {
+      "id": "sk8",
+      "name": "草图4",
+      "support": "右视基准面 -10.00mm",
+      "plane": {
+        "origin": {
+          "x": -10,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e9",
+          "kind": "spline",
+          "pts": [
+            {
+              "x": 0,
+              "y": -8
+            },
+            {
+              "x": 2,
+              "y": 0
+            },
+            {
+              "x": 0,
+              "y": 8
+            }
+          ]
+        }
+      ],
+      "constraints": null,
+      "hidden": true
+    },
+    {
+      "id": "sk10",
+      "name": "草图5",
+      "support": "右视基准面",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Right"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e11",
+          "kind": "spline",
+          "pts": [
+            {
+              "x": -2,
+              "y": -8
+            },
+            {
+              "x": -5,
+              "y": 0
+            },
+            {
+              "x": -2,
+              "y": 8
+            }
+          ]
+        }
+      ],
+      "constraints": null,
+      "hidden": true
+    },
+    {
+      "id": "sk12",
+      "name": "草图6",
+      "support": "右视基准面 +10.00mm",
+      "plane": {
+        "origin": {
+          "x": 10,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e13",
+          "kind": "spline",
+          "pts": [
+            {
+              "x": 0,
+              "y": 8
+            },
+            {
+              "x": 2,
+              "y": 0
+            },
+            {
+              "x": 0,
+              "y": -8
+            }
+          ]
+        }
+      ],
+      "constraints": null,
+      "hidden": true
+    }
+  ],
+  "features": [
+    {
+      "rationalPatch": true,
+      "network": {
+        "uCount": 3
+      },
+      "id": "f14",
+      "name": "曲线网曲面1",
+      "kind": "surfaceBoundary",
+      "sketchId": "sk2",
+      "op": "surface",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "secondSketchId": "sk4",
+      "profileSketchIds": [
+        "sk2",
+        "sk4",
+        "sk6",
+        "sk8",
+        "sk10",
+        "sk12"
+      ],
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    }
+  ],
+  "nextId": 14,
+  "created": "2026-12-16T03:33:55.839217337Z"
+}

@@ -38,16 +38,16 @@ func newMCPServer(svc *Solid) *mcp.Server {
 		Version: mcpServerVersion,
 	})
 	srv.SetInstructions(
-		"openSolid parametric 3D CAD MCP (mm default, Y-up). " +
+		"openSolid CAD (mm, Y-up). " +
 			"Planes (u,v)/normal: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X, left=(+Z,+Y)/-X. " +
-			"Default primitive plane=top. Box width=u, height=v, depth=normal; cylinder/cone/prism/tube accept depth or height. " +
-			"Inspect numeric front/top/side via inspect(what=views). Slice: what=section_view view=front offset=mm. Faces and thickness: what=pick view=top params={probes:[[0,0]],layers:2} or what=ray origin+direction (world XYZ). See what=schema kind=views|loop|tangent|holes. Images: what=snapshot view=multi. Also check|mass|faces|edges. " +
+			"Primitives default to top. Box width=u, height=v, depth=normal; cylinder/cone/prism/tube accept depth or height. " +
+			"inspect what=views (front/top/side), section_view view=front offset=mm, pick view=top params={probes:[[0,0]],layers:2} or ray origin+direction (XYZ), snapshot view=multi, check|mass|faces|edges|select|compare. " +
 			"Atomic build_part: try dryRun:true with inspect:{what:views|surfaces} (ops: primitive|feature|sketch|configure|ref_geom|pmi|manage_feature; refs: $op1=first op result, $last, $1..$n, $pt1/$cs1/$ra1/$rp1). " +
-			"inspect what=schema kind=<feature> for extras in params. " +
+			"inspect what=schema kind=<feature> for params. SLDPRT workspace open params.sketchMode=auto|skip|require|rebuild. " +
 			"Inline profiles: rect, circle, polygon, slot, ellipse, spline {points,closed}, chain {segments:[line,arc,spline,polyline],holes}. " +
 			"Features: extrude/revolve/sweep/pipe/loft/boundary/hole/fillet/chamfer/shell/draft/rib/pattern/mirror/body ops, " +
 			"sheet metal (kind=sheet, inspect what=flat, export flat-dxf|bend-csv), " +
-			"surfaces (surfaceExtrude|surfaceLoft|surfaceTrim|surfaceFill|surfaceBoundary|surfaceBlend|surfaceNurbs|surfaceKnit|thicken, inspect what=surfaces), " +
+			"surfaces (surfaceExtrude|surfaceLoft|surfaceTrim|surfaceFill|surfaceBoundary|surfaceBlend|surfaceNurbs|surfaceKnit|thicken, surfaceBoundary params.network: points or U/V profiles, inspect what=surfaces), " +
 			"weldments (sketch3d + structuralMember|weldmentTrim|endCap|gusset, inspect what=cut_list|weldment_profiles). " +
 			"Assembly & drawing mutations accept docId+revision guards from inspect; exact STEP/mass support assemblies and frameId.",
 	)

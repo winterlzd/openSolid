@@ -234,6 +234,7 @@ type mcpMeasureRefArg struct {
 }
 
 type mcpInspectArgs struct {
+	ThroughPoint      []int     `json:"throughPoint,omitempty"`
 	ReferenceDocID    string    `json:"referenceDocId,omitempty"`
 	ReferenceRevision *int      `json:"referenceRevision,omitempty"`
 	UV                []float64 `json:"uv,omitempty"`
@@ -309,8 +310,8 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 	if strings.EqualFold(strings.TrimSpace(args.What), "select") {
 		return a.inspectSelection(ctx, raw), nil
 	}
-	if (args.UV != nil || args.Patch != nil || args.Pole != nil) && !strings.EqualFold(strings.TrimSpace(args.What), "surfaces") {
-		return mcp.ErrorResult("uv, patch and pole are for what=surfaces"), nil
+	if (args.UV != nil || args.Patch != nil || args.Pole != nil || args.ThroughPoint != nil) && !strings.EqualFold(strings.TrimSpace(args.What), "surfaces") {
+		return mcp.ErrorResult("uv, patch, pole and throughPoint are for what=surfaces"), nil
 	}
 	if (args.ReferenceDocID != "" || args.ReferenceRevision != nil) && !strings.EqualFold(strings.TrimSpace(args.What), "compare") {
 		return mcp.ErrorResult("referenceDocId and referenceRevision are for what=compare"), nil
@@ -1359,6 +1360,17 @@ func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage)
 		in, err := a.svc.GetFeature(args.FeatureID)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
+		}
+		if in.Network != nil {
+			summary := map[string]any{"kind": in.Kind, "op": in.Op}
+			describeNetwork(summary, in.Network, len(in.ProfileSketchIDs))
+			detail := map[string]any{"featureId": args.FeatureID, "params": summary}
+			if in.Network.Points != nil {
+				detail["nextInspect"] = map[string]any{"what": "surfaces", "id": args.FeatureID, "params": map[string]any{"throughPoint": []int{0, 0}}}
+			} else {
+				summary["profileSketchIds"] = in.ProfileSketchIDs
+			}
+			return mcp.JSONResult(detail), nil
 		}
 		if in.Net != nil {
 			summary := map[string]any{"kind": in.Kind, "op": in.Op}

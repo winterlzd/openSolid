@@ -957,7 +957,110 @@ async function nurbsControls() {
   }
 }
 
+async function networkControls() {
+  await reset();
+  const page = await open();
+  const command = id => page.evaluate(id => window.trigger("command", id), id);
+  const preview = () => page.locator("#sf-result").filter({hasText:"曲面面积"}).waitFor();
+  const grid = doc => doc.featureDetails?.[0]?.params.network?.points;
+  try {
+    await command("surface:network");
+    await preview();
+    assert.equal(await page.inputValue("#sf-network"), "points");
+    assert.ok(await page.locator('#sf-network option[value="curves"]').isDisabled());
+    assert.equal(await page.locator("#nf-W").count(), 0);
+    await page.selectOption("#nf-reset","flat");
+    await page.selectOption("#nf-axis","1");
+    await preview();
+    const canvas = await page.locator("#canvas").boundingBox();
+    const x=canvas.x+canvas.width/2, y=canvas.y+canvas.height/2;
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x,y-24,{steps:6});
+    await page.mouse.up();
+    await page.waitForFunction(()=>Math.abs(Number(document.querySelector("#nf-Y")?.value))>0.01);
+    await page.selectOption("#nf-reset","dome");
+    await preview();
+    await page.fill("#nf-Z","26.75");
+    await page.click('[data-grid-size="+U"]');
+    await page.click('[data-grid-size="+V"]');
+    await preview();
+    assert.equal(await page.locator("[data-pole]").count(),16);
+    await page.click('[data-pole="2,2"]');
+    assert.equal(Number(await page.inputValue("#nf-Z")), 26.75/4);
+    await page.click('[data-grid-size="-V"]');
+    await page.click('[data-grid-size="-U"]');
+    await preview();
+    await page.click("#pm-ok");
+    const doc = await waitForDocument(page,d=>grid(d)?.[1]?.[1]?.[2]===26.75);
+    assert.equal(doc.surfaces.length,1);
+    assert.equal(doc.sketches.length,0);
+    assert.equal(grid(doc).length,3);
+    assert.equal(grid(doc)[0].length,3);
+    await page.locator('.node[data-kind="feature"]').first().dblclick();
+    await page.click('[data-pole="1,1"]');
+    await page.fill("#nf-Z","14");
+    await preview();
+    await page.click("#pm-ok");
+    await waitForDocument(page,d=>grid(d)?.[1]?.[1]?.[2]===14);
+    await command("undo");
+    await waitForDocument(page,d=>grid(d)?.[1]?.[1]?.[2]===26.75);
+    await command("redo");
+    await waitForDocument(page,d=>grid(d)?.[1]?.[1]?.[2]===14);
+    console.log("PASS interpolated network point drag, resize, re-edit and undo/redo");
+  } finally {
+    await page.close();
+  }
+}
+
+// The strict fixture exercises the real OCCT worker. Only the native file
+// picker is stubbed by this test. The stored document must not be modified.
+async function curveNetworkDefinition() {
+  await reset();
+  const page = await open();
+  try {
+    await page.evaluate(() => {
+      const call = window.mygo.callWith;
+      window.mygo.callWith = (method, args) => method === "Solid.PickDocumentPath"
+        ? Promise.resolve("testdata/advanced/curve-network.osd") : call(method, args);
+      window.trigger("command", "open");
+    });
+    const doc = await waitForDocument(page, d => d.sketches.length === 6);
+    assert.equal(doc.features.length, 1);
+    await page.locator('.node[data-kind="feature"]').first().dblclick();
+    const preview = () => page.locator("#sf-result").filter({hasText:"曲面面积"}).waitFor();
+    await preview();
+    const rows = page.locator("#sf-rows");
+    const mode = page.locator("#sf-network");
+    assert.equal(await mode.inputValue(), "curves");
+    assert.equal(await rows.inputValue(), "3");
+    assert.equal(await page.locator("[data-station]").count(), 6);
+    await mode.selectOption("points");
+    await preview();
+    await page.fill("#nf-Z", "17.75");
+    await mode.selectOption("curves");
+    await preview();
+    await mode.selectOption("points");
+    assert.equal(Number(await page.inputValue("#nf-Z")), 17.75);
+    await mode.selectOption("curves");
+    await rows.selectOption("2");
+    await page.locator("#sf-result").filter({hasText:"无有效预览"}).waitFor();
+    await rows.selectOption("3");
+    await preview();
+    await page.click("#pm-ok");
+    await page.locator("#sf-network").waitFor({state:"hidden"});
+    const edited = await state();
+    const params = d => d.featureDetails[0].params;
+    assert.deepEqual(params(edited).network, params(doc).network);
+    assert.deepEqual(params(edited).profileSketchIds, params(doc).profileSketchIds);
+    console.log("PASS strict curve network, grid draft, wrong group count and restored profile order");
+  } finally {
+    await page.close();
+  }
+}
+
 async function coreInteractions() {
+  await networkControls();
   await nurbsControls();
   await openPart();
   await boreShadow();
@@ -974,7 +1077,10 @@ async function coreInteractions() {
 
 try {
   if (process.env.OPEN_SOLID_E2E_FOCUS !== "sldprt") await coreInteractions();
-  if (process.env.OPEN_SOLID_E2E_SLDPRT === "1" || process.env.OPEN_SOLID_E2E_FOCUS === "sldprt") await solidWorksSketches();
+  if (process.env.OPEN_SOLID_E2E_SLDPRT === "1" || process.env.OPEN_SOLID_E2E_FOCUS === "sldprt") {
+    await solidWorksSketches();
+    await curveNetworkDefinition();
+  }
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

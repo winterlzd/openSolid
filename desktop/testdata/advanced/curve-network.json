@@ -1,0 +1,15 @@
+{
+  "title": "交叉截面曲线网",
+  "newPart": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"feature","kind":"surfaceBoundary","network":{"uCount":3},"profiles":[
+      {"plane":"top","offset":-8,"profile":{"kind":"spline","points":[[-10,0],[0,-2],[10,0]]}},
+      {"plane":"top","profile":{"kind":"spline","points":[[10,2],[0,-5],[-10,2]]}},
+      {"plane":"top","offset":8,"profile":{"kind":"spline","points":[[-10,0],[0,-2],[10,0]]}},
+      {"plane":"right","offset":-10,"profile":{"kind":"spline","points":[[0,-8],[2,0],[0,8]]}},
+      {"plane":"right","profile":{"kind":"spline","points":[[-2,-8],[-5,0],[-2,8]]}},
+      {"plane":"right","offset":10,"profile":{"kind":"spline","points":[[0,8],[2,0],[0,-8]]}}
+    ]}
+  ]
+}

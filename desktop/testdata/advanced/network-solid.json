@@ -1,0 +1,15 @@
+{
+  "title": "自然三次插值顶盖",
+  "newPart": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"feature","kind":"surfaceFill","plane":"front","profile":{"kind":"rect","a":[-10,-8],"b":[10,8]}},
+    {"type":"feature","kind":"surfaceExtrude","plane":"front","depth":10,"profile":{"kind":"rect","a":[-10,-8],"b":[10,8]}},
+    {"type":"feature","kind":"surfaceBoundary","network":{"points":[
+      [[-10,-8,10],[0,-8,10],[10,-8,10]],
+      [[-10,0,10],[0,0,18],[10,0,10]],
+      [[-10,8,10],[0,8,10],[10,8,10]]
+    ]}},
+    {"type":"feature","kind":"surfaceKnit","op":"boss","surfaceIds":["$op1","$op2","$op3"]}
+  ]
+}

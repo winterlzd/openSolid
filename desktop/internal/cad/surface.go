@@ -121,6 +121,9 @@ func (f *Feature) validateFeatureOptions() error {
 	if err := f.validateAdvancedSolidOptions(); err != nil {
 		return err
 	}
+	if f.Network != nil && f.Kind != FeatSurfaceBoundary {
+		return fmt.Errorf("点阵和曲线网仅适用于边界曲面")
+	}
 	if f.Net != nil && f.Kind != FeatSurfaceNurbs || f.RationalPatch && f.Kind != FeatSurfaceBlend && f.Kind != FeatSurfaceBoundary {
 		return fmt.Errorf("控制网或曲面参数化方式与特征类型不匹配")
 	}

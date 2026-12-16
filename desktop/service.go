@@ -90,6 +90,7 @@ type DimensionInput struct {
 
 // FeatureInput describes a feature to add, edit, or preview.
 type FeatureInput struct {
+	Network          *cad.SurfaceNetwork  `json:"network,omitempty"`
 	Net              *cad.SurfaceNet      `json:"net,omitempty"`
 	TrimPlane        string               `json:"trimPlane,omitempty"`
 	TrimOffset       float64              `json:"trimOffset,omitempty"`
@@ -2944,6 +2945,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		SecondSketchID:   in.SecondSketchID,
 		Ruled:            in.Ruled,
 		Net:              in.Net.Clone(),
+		Network:          in.Network.Clone(),
 		SurfaceIDs:       slices.Clone(in.SurfaceIDs),
 		Continuity:       in.Continuity,
 		RadiusStations:   slices.Clone(in.RadiusStations),
@@ -3865,6 +3867,9 @@ func (s *Solid) featureName(t *docTab, f *cad.Feature) string {
 		base = "NURBS 曲面"
 	case cad.FeatSurfaceBoundary:
 		base = "边界曲面"
+		if f.Network != nil {
+			base = "曲线网曲面"
+		}
 	case cad.FeatSurfaceBlend:
 		base = "混接曲面"
 	case cad.FeatSurfaceKnit:
@@ -4228,6 +4233,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		SecondSketchID:   f.SecondSketchID,
 		Ruled:            f.Ruled,
 		Net:              f.Net.Clone(),
+		Network:          f.Network.Clone(),
 		SurfaceIDs:       slices.Clone(f.SurfaceIDs),
 		Continuity:       f.Continuity,
 		RadiusStations:   slices.Clone(f.RadiusStations),

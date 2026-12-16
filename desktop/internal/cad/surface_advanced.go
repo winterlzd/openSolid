@@ -29,7 +29,17 @@ func (f *Feature) validateAdvancedSurface() error {
 			return fmt.Errorf("缝合需要 2 到 %d 个未消耗的相邻曲面", maxSurfaceProfiles)
 		}
 	case FeatSurfaceBlend, FeatSurfaceBoundary:
-		if f.Kind == FeatSurfaceBoundary && len(ids) != 4 {
+		if f.Network != nil {
+			if _, _, err := f.Network.Size(len(ids)); err != nil {
+				return err
+			}
+			if f.Network.Points != nil {
+				if f.SketchID != "" || f.SecondSketchID != "" {
+					return fmt.Errorf("点阵插值不接受草图引用")
+				}
+				return nil
+			}
+		} else if f.Kind == FeatSurfaceBoundary && len(ids) != 4 {
 			return fmt.Errorf("边界曲面需要依次选取四条首尾相接的开放草图")
 		}
 		if f.Kind == FeatSurfaceBlend {
@@ -64,6 +74,10 @@ func (d *Document) advancedSurfaceMesh(f *Feature) (*Mesh, bool, error) {
 		mesh, err := p.mesh(f.ID)
 		return mesh, false, err
 	case FeatSurfaceBoundary:
+		if f.Network != nil {
+			mesh, err := d.networkMesh(f)
+			return mesh, false, err
+		}
 		sides, err := d.coonsSides(f)
 		if err != nil {
 			return nil, false, err

@@ -916,10 +916,15 @@ const vp = new Viewport(canvas, overlay, {
   },
 
   onSurfacePole(u,v,axis,value,finished) {
-    if (draft?.kind !== "surfaceNurbs" || draft.surfaceInvalid || !draft.net?.points[v]?.[u]) return;
+    if (!draft || draft.surfaceInvalid) return;
     const changed = draft.poleU!==u || draft.poleV!==v;
-    const net = setPoleValue(draft.net,u,v,axis,value);
-    draft = {...draft,net,poleU:u,poleV:v};
+    if (draft.network?.points?.[v]?.[u]) {
+      const network = setPoleValue({points:draft.network.points},u,v,axis,value);
+      draft = {...draft,network,poleU:u,poleV:v};
+    } else if (draft.kind==="surfaceNurbs" && draft.net?.points[v]?.[u]) {
+      const net = setPoleValue(draft.net,u,v,axis,value);
+      draft = {...draft,net,poleU:u,poleV:v};
+    } else return;
     if (changed || finished) renderProps();
     else {
       const el = document.querySelector<HTMLInputElement>(`[data-pole-axis="${axis}"]`);
@@ -2298,7 +2303,7 @@ function currentUIOptions() {
       ? (asmPanel === "pattern" ? (patternDraft.kind === "circular" ? "circularPattern" : "linearPattern") : asmPanel ?? "")
       : docType === "drawing"
         ? (drwPanel === "sheetFormat" ? "sheetProps" : drwPanel === "tool" ? drwToolOpts.tool : drwPanel ?? "")
-        : (draft ? activeFeatureCommand(draft.kind,draft.op) : evalPanel ?? "");
+        : (draft ? draft.network ? "surface:network" : activeFeatureCommand(draft.kind,draft.op) : evalPanel ?? "");
   return {
     snapshot: snap!,
     tab,
@@ -4391,8 +4396,9 @@ async function runLivePreview() {
     if (current.kind === "pipe") refreshPipePreview(prev.pipe, current, currentUnits());
     if (current.kind === "sheet") refreshSheetPreview(prev.flat, currentUnits());
     if (current.kind === "hole") refreshHolePreview(prev.hole, currentUnits());
-    const controls = current.kind==="surfaceNurbs" && current.net && !current.hideNet ?
-      {points:current.net.points,u:current.poleU??1,v:current.poleV??1,axis:current.poleAxis??2} : undefined;
+    const grid = current.kind==="surfaceNurbs" ? current.net?.points : current.network?.points;
+    const controls = grid && !current.hideNet ?
+      {points:grid,u:current.poleU??1,v:current.poleV??1,axis:current.poleAxis??2} : undefined;
     if (prev.bodies.length === 0 && prev.error && !controls) {
       vp.clearGhostPreview();
     } else {
@@ -5353,6 +5359,7 @@ async function runCommand(id: string) {
 
       case "surface:extrude":
       case "surface:loft":
+      case "surface:network":
       case "surface:boundary":
       case "surface:fill":
       case "surface:nurbs":

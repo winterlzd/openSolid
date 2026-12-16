@@ -341,9 +341,32 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 - 每行固定 V，行内沿 U 递增。每点为世界坐标 `[x,y,z]`，单位 mm，可加第 4 项正权重 10⁻⁶–10⁶。U、V 各 1–8 次，每向 2–64 个点且多于次数，合计最多 1024 点。`knotsU` 和 `knotsV` 省略时使用夹持均匀节点。指定时完整列出 0 到 1 的非降序向量，长度为点数加次数再加一，两端各重复次数加一遍，内部重复度不超过次数。
 - 这是半径 8、高 12 的四分之一圆柱，精确面积为 48π mm²。中点约为 (5.656854, 5.656854, 6)，高斯曲率 0，按 U 叉 V 方向的平均曲率为 −0.0625 mm⁻¹。曲面列表的面积与边界长度来自预览，OCCT 面积请查 `inspect what=exact`。
-- 提交后用 `inspect {"what":"surfaces","id":"f1","params":{"uv":[0.5,0.5],"patch":0}}` 查询片内归一化参数的点、法向、两向导数及曲率。将 f1 换为返回的特征 ID。对 NURBS、混接及四边 Coons 有效，片号从 0 开始，U 方向先递增，内部节点用右侧导数。试算只能查询唯一的活动片体。
+- 提交后用 `inspect {"what":"surfaces","id":"f1","params":{"uv":[0.5,0.5],"patch":0}}` 查询片内归一化参数的点、法向、两向导数及曲率。将 f1 换为返回的特征 ID。对 NURBS、混接、四边 Coons 及曲线网有效，片号从 0 开始，U 方向先递增，内部节点用右侧导数。试算只能查询唯一的活动片体。
 - `inspect {"what":"surfaces","id":"f1","params":{"pole":[1,0]}}` 仅返回一个控制点及摘要。`manage_feature {"action":"update","featureId":"f1","params":{"pole":{"u":1,"v":0,"point":[8,8,1]}}}` 省略权重会保留原值。整网替换用 `params.net`，保持形状的细分用 `params.insertKnot={"axis":"U","knot":0.5}`。单点或细分各自单独提交，可用 `build_part` 组合操作、试算并检查 `commitGuard`。错误或过期修订不能覆盖已有文档。
 - 新版边界与混接将直线、圆弧、圆及受支持的三次样条段构造成最多 256 片 B 样条。需要匹配任意实体邻面、周期面或非平行混接时请先拆分或另建控制网。精确导出仍须通过 OCCT 拓扑校验。
+
+#### 曲线网曲面
+
+`surfaceBoundary` 有三种互斥输入。省略 `network` 仍用原四边 Coons 模式。下例直接用 `build_part` 试算点阵曲面。将返回的 `commitGuard` 合并到顶层并去掉 `dryRun` 与 `inspect` 后可提交。
+
+```json
+{
+  "dryRun": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"feature","kind":"surfaceBoundary","network":{"points":[
+      [[0,0,0],[10,0,0],[20,0,0]],
+      [[0,8,0],[10,8,8],[20,8,0]],
+      [[0,16,0],[10,16,0],[20,16,0]]
+    ]}}
+  ],
+  "inspect": {"what":"surfaces","params":{"patch":3,"uv":[0,0]}}
+}
+```
+
+- `network.points[v][u]` 是世界坐标插值点，每向 2–8 点，每点仅含 `[x,y,z]`，单位 mm。使用自然三次插值。上例片号 3 的局部原点即 (10, 8, 8)。`countU` 为列数，`countV` 为行数。片号为 `v*(countU-1)+u`，行列与片号从 0 开始。用 `inspect {"what":"surfaces","id":"f1","params":{"throughPoint":[1,1]}}` 查原始插值点。单点修改用 `manage_feature {"action":"update","featureId":"f1","params":{"throughPoint":{"u":1,"v":1,"point":[10,8,10]}}}`。用实际 ID 替换 f1。查询只返回摘要和指定点。
+- `create_feature` 将 `network` 放在 `params` 中。使用 Gordon 曲面时指定 `params.network.uCount` 和有序的 `profiles` 或 `profileSketchIds`。前 `uCount` 条为横向 U 曲线，剩余为纵向 V 曲线。两向各 2–8 条，首对共端点，曲线方向可逆。每个交点都是分段点，世界坐标差不得超过 10⁻⁸ mm。支持直线、三次插值样条和圆弧。每格每向的圆弧角度最多 90°，不同中间权重最多两种。输入冲突、误差过大、折叠或退化会报错。
+- [六条样条](testdata/advanced/curve-network.json) 直接交给 `build_part`，得到一个开放壳、四个面，面积约 372.496425 mm²。[点阵顶盖](testdata/advanced/network-solid.json) 与底、壁缝合为 4200 mm³ 的实体。两者均验证了严格重建与 STEP、IGES 回读。曲面面积精确值用 `inspect what=exact`。
 
 #### 开放缝合与闭壳
 
@@ -372,7 +395,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | [sweep](testdata/advanced/sweep.json) | `endScale:2,twistDeg:180`。倍率按弧长插值，变截面用开放路径，倍率 0.01–100，省略或 0 表示原比例。扭转角限 ±3600°。精确子集见 [sweep-linear](testdata/advanced/sweep-linear.json)，不能带扭转、引导线或薄壁。 |
 | [loft](testdata/advanced/loft.json) | `loftContinuity:"normal"` 或 `"curvature"`。两个平行无孔截面，采样点数匹配，圆可统一采样，不与直纹或引导线并用。 |
 | [surfaceNurbs](testdata/advanced/nurbs-solid.json) | `net` 直接给出世界坐标控制网，无需草图。独立片体可剪裁或参与缝合。 |
-| `surfaceBoundary` | `profiles` 或 `profileSketchIds`，四个各含一条开放曲线的截面围成闭环，按周向排列。 |
+| `surfaceBoundary` | `profiles` 或 `profileSketchIds`，默认按周向排列四个开放截面。指定 `params.network` 时使用点阵或有序的 U/V 草图网，见[曲线网](#曲线网曲面)。 |
 | `surfaceFill` | `profile` 或 `sketchId`，一个无孔平面闭环。 |
 | `surfaceBlend` | `profiles` 或 `profileSketchIds`，两个平行截面，开闭一致。`continuity` 为 G0、G1 或默认 G2。相切与零曲率条件以截面法向直拉延伸为参照。 |
 | `surfaceKnit` | `surfaceIds` 指向 2–16 个相邻活动片体。曲边采样点和边段须匹配，共线直边支持从公共端点起细分。默认 `op:"surface"` 生成连通开放片体；显式 `op:"boss"` 在严格 B-Rep 下生成单个独立实体，不支持 `merge:true`。精确输入限未裁剪的解析填充、拉伸、直纹放样或精确 NURBS、混接、边界片体。闭壳模式还接受由它们缝出的一级开放组。 |
