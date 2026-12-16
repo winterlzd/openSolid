@@ -1,5 +1,6 @@
 {
   "name": "opensolid-desktop",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "version": "2.4.0",

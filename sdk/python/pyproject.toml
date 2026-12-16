@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "opensolid"
 version = "0.2.0"
 description = "Zero-dependency Python SDK and CLI wrapper for openSolid parametric 3D CAD"
+license = {text = "MIT"}
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []

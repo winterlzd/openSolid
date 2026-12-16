@@ -141,3 +141,7 @@ bun run dev
 Run `bun run build` inside `desktop/` to package the macOS app. Windows and Linux builds are handled by [GitHub Actions](.github/workflows/desktop.yml).
 
 **Compatibility** · Desktop exchanges FreeCAD `.FCStd` geometry. macOS can directly import supported closed solids from `.sldprt` files offline. Windows `.sldprt` import and export and Fusion `.f3d` exchange still need their host applications and await in-app verification. Native `.sldasm`, `.slddrw` and `.f3z` are unsupported. OCCT 7.9.3 powers supported part rebuilds and exact STEP / IGES exchange. See the [Desktop README](desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换).
+
+## License
+
+openSolid's own code and documentation are available under the [MIT License](LICENSE). Third-party dependencies and bundled resources retain their respective licenses and notices, including OCCT (LGPL 2.1 with the OCCT exception) and the SLDPRT reader (Apache 2.0).

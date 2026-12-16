@@ -141,3 +141,7 @@ bun run dev
 在 `desktop/` 中运行 `bun run build` 打包 macOS 应用。Windows 和 Linux 由 [GitHub Actions](.github/workflows/desktop.yml) 构建。
 
 **兼容性** · 桌面版可交换 FreeCAD `.FCStd` 零件几何，macOS 可离线直接导入部分 `.sldprt` 闭合实体。Windows 上的 `.sldprt` 读写和 Fusion `.f3d` 交换仍需原厂应用，尚待实机验证。不支持 `.sldasm`、`.slddrw` 和 `.f3z`。OCCT 7.9.3 用于受支持的零件重建及精确 STEP / IGES 交换。详见[桌面版说明](desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换)。
+
+## 许可证
+
+openSolid 自有代码及文档采用 [MIT 许可证](LICENSE)。第三方依赖和随附资源保留各自的许可证与版权声明，包括 OCCT（LGPL 2.1 及 OCCT 例外）和 SLDPRT 读取库（Apache 2.0）。
