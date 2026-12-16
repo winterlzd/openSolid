@@ -233,14 +233,25 @@ type mcpMeasureRefArg struct {
 	Radius      float64   `json:"radius,omitempty"`
 }
 
+type mcpBoundaryProbe struct {
+	Side    string   `json:"side"`
+	T       *float64 `json:"t"`
+	Reverse bool     `json:"reverse,omitempty"`
+}
+
+func (args mcpInspectArgs) hasSurfaceProbe() bool {
+	return args.UV != nil || args.Patch != nil || args.Pole != nil || args.ThroughPoint != nil || args.Boundary != nil
+}
+
 type mcpInspectArgs struct {
-	ThroughPoint      []int     `json:"throughPoint,omitempty"`
-	ReferenceDocID    string    `json:"referenceDocId,omitempty"`
-	ReferenceRevision *int      `json:"referenceRevision,omitempty"`
-	UV                []float64 `json:"uv,omitempty"`
-	Patch             *int      `json:"patch,omitempty"`
-	Pole              []int     `json:"pole,omitempty"`
-	FaceTopoID        string    `json:"faceTopoId,omitempty"`
+	Boundary          json.RawMessage `json:"boundary,omitempty"`
+	ThroughPoint      []int           `json:"throughPoint,omitempty"`
+	ReferenceDocID    string          `json:"referenceDocId,omitempty"`
+	ReferenceRevision *int            `json:"referenceRevision,omitempty"`
+	UV                []float64       `json:"uv,omitempty"`
+	Patch             *int            `json:"patch,omitempty"`
+	Pole              []int           `json:"pole,omitempty"`
+	FaceTopoID        string          `json:"faceTopoId,omitempty"`
 	mcpRevisionGuard
 	Direction   []float64          `json:"direction,omitempty"`
 	Offset      *float64           `json:"offset,omitempty"`
@@ -314,8 +325,8 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 	if strings.EqualFold(strings.TrimSpace(args.What), "select") {
 		return a.inspectSelection(ctx, raw), nil
 	}
-	if (args.UV != nil || args.Patch != nil || args.Pole != nil || args.ThroughPoint != nil) && !strings.EqualFold(strings.TrimSpace(args.What), "surfaces") {
-		return mcp.ErrorResult("uv, patch, pole and throughPoint are for what=surfaces"), nil
+	if args.hasSurfaceProbe() && !strings.EqualFold(strings.TrimSpace(args.What), "surfaces") {
+		return mcp.ErrorResult("uv, patch, pole, throughPoint and boundary are for what=surfaces"), nil
 	}
 	if args.hasComparisonReference() && !strings.EqualFold(strings.TrimSpace(args.What), "compare") {
 		return mcp.ErrorResult("referenceDocId and referenceRevision are for what=compare"), nil

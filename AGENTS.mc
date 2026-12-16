@@ -2,6 +2,14 @@
 
 更新日期：2026-12-16。开发、构建、缓存和平台约定继续以 [AGENTS.md](AGENTS.md) 为准；本文件记录当前能力、实际验证和剩余问题，不将规划视为已实现功能。
 
+## 2026-12-16 Desktop 闭合混接、端部查询与接缝精度
+
+- [精确试算](https://github.com/winterlzd/openSolid/actions/runs/49728772277)和[缝合组件](https://github.com/winterlzd/openSolid/actions/runs/49730038787)两次工作流三平台均通过。独立组件按 GitHub SHA-256 复核。原组件在两个圆筒与四片 NURBS 过渡面之间留下 12 条自由边。新组件单独提高面上参数曲线重算精度。两半圆与四段有理圆弧可以在原缝合上限内共边。有 10⁻⁵ mm 端部间隙的试件仍被拒绝。
+- [v25 端部混接](desktop/internal/cad/surface_bridge_sections.go)支持拉伸、直纹、自然三次放样的完整首末截面。闭环按弧长加权计算间距与两侧速度均方根，独立增益设置 G1/G2。端部方向保持检查、控制点锥和齐次细分用于识别折回、局部塌缩。闭环起点仍跟随源截面，单张曲面的任意剪裁边和实体边链尚不支持。
+- [MCP](desktop/MCP.md#截面边界与闭合混接)沿用 `surfaceBlend`。新增 `inspect what=surfaces params.boundary`，支持试算时按操作号查询单点和端部方向。实测握手指引 1595 字节，工具列表 8481 字节。Python SDK 示例已通过真实调用。
+- [同轴](desktop/testdata/advanced/blend-ring.json)和[偏心](desktop/testdata/advanced/flared-nozzle.json)样件分别为 10 面、16 面实体。对应体积 10369.627092、16149.942254 mm³。解析或数值积分、保存重开、STEP 和 IGES 回读通过。独立 OCCT 进程复查 STEP 端部与内部接缝共 24 段，各取 1001 点，最大位置偏差小于 8×10⁻⁹ mm，不能据此断言整面公差。偏心件的浏览器回归覆盖已缝合特征重编辑、反向错误、强度修改与撤销。
+- 实测 `go vet ./...`、含交换组件的七包 `go test -race ./...`、`bun run typecheck`、166 项前端测试、Web 构建、12 项 Python 单测、实时 SDK、10 个严格 MCP 曲面样件试算均通过。[差距与复算说明](docs/solidcraft-gap.md#v25-的闭合混接与接缝精度)。
+
 ## 2026-12-16 Desktop 试算精确几何与材料变化
 
 - [三平台工作流](https://github.com/winterlzd/openSolid/actions/runs/49726264988)已通过自然放样版本。额外加入小角度回归，原来支撑法向只改变 0.1° 时可能保留旧坐标系。用修正后的投影逻辑验证斜面草图随动、撤销及重新打开，另用旧阈值复现了偏差。

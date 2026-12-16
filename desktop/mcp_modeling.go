@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -4151,6 +4152,14 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 		}
 		if f := t.partDoc.Feature(s.ID); f != nil {
 			item["kind"] = f.Kind
+			if !s.ApproxInput && (id != "" || s.ConsumedBy == "") {
+				switch {
+				case f.Kind == cad.FeatSurfaceExtrude || f.Kind == cad.FeatSurfaceLoft:
+					item["blendSides"] = []string{"v0", "v1"}
+				case f.Kind == cad.FeatSurfaceNurbs || f.Kind == cad.FeatSurfaceBoundary && f.Network != nil:
+					item["blendSides"] = []string{"u0", "u1", "v0", "v1"}
+				}
+			}
 			if f.LoftContinuity != "" {
 				item["loftContinuity"] = f.LoftContinuity
 			}
@@ -4830,7 +4839,7 @@ func (args mcpSketchArgs) chainReport(t *docTab) (map[string]any, error) {
 // tessellation or an unbounded net. Dry runs can probe one surviving sheet
 // without disclosing its temporary id.
 func surfaceQuery(t *docTab, report map[string]any, args mcpInspectArgs) error {
-	if args.UV == nil && args.Patch == nil && args.Pole == nil && args.ThroughPoint == nil {
+	if !args.hasSurfaceProbe() {
 		return nil
 	}
 	id := args.ID
@@ -4847,6 +4856,20 @@ func surfaceQuery(t *docTab, report map[string]any, args mcpInspectArgs) error {
 	}
 	if id == "" || t.partBuild == nil || t.partBuild.Surface(id) == nil && naturalSolidSkin(t, id) == nil {
 		return fmt.Errorf("未找到指定曲面")
+	}
+	if args.Boundary != nil {
+		var probe mcpBoundaryProbe
+		decoder := json.NewDecoder(bytes.NewReader(args.Boundary))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&probe); err != nil || probe.T == nil || args.ThroughPoint != nil || args.UV != nil || args.Patch != nil || args.Pole != nil {
+			return fmt.Errorf("用 boundary:{side,t,reverse?} 单独查询边界，t 范围为 [0,1]")
+		}
+		q, err := t.partDoc.EvaluateBoundary(id, probe.Side, *probe.T, probe.Reverse)
+		if err != nil {
+			return err
+		}
+		report["boundary"] = q
+		return nil
 	}
 	if args.ThroughPoint != nil {
 		f := t.partDoc.Feature(id)

@@ -1,0 +1,20 @@
+{
+  "title": "偏心自然放样与圆筒的闭合混接",
+  "newPart": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"feature","kind":"surfaceLoft","params":{"loftContinuity":"natural"},"profiles":[
+      {"plane":"front","profile":{"kind":"circle","radius":6}},
+      {"plane":"front","offset":10,"profile":{"kind":"circle","center":[-0.6,0.8],"radius":7}},
+      {"plane":"front","offset":20,"profile":{"kind":"circle","center":[-1,1],"radius":9}}
+    ]},
+    {"type":"feature","kind":"surfaceExtrude","plane":"front","offset":36,"depth":12,"profile":{"kind":"circle","center":[2,-2],"radius":13}},
+    {"type":"feature","kind":"surfaceBlend","surfaceIds":["$op1","$op2"],"blendEnds":[
+      {"side":"v1","continuity":"G2","gain":1.2},
+      {"side":"v0","continuity":"G2","gain":0.8}
+    ]},
+    {"type":"feature","kind":"surfaceFill","plane":"front","profile":{"kind":"circle","radius":6}},
+    {"type":"feature","kind":"surfaceFill","plane":"front","offset":48,"profile":{"kind":"circle","center":[2,-2],"radius":13}},
+    {"type":"feature","kind":"surfaceKnit","op":"boss","surfaceIds":["$op4","$op1","$op3","$op2","$op5"]}
+  ]
+}

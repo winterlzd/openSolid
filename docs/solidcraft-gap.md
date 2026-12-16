@@ -27,6 +27,15 @@
 
 对一个 SW 2026 重建件分别增、减 23 个驱动标注，每次只改一项，长度变化 0.1 mm、角度变化 0.1°。46 次试算均检测到形状变化。其中特定角度的正负两次修改都保持总体积，移除和新增体积各约 4.537856 mm³。46 次检查的最大残差约 0.000126 mm³，小于各自的体积核对容差。只验证这份样件与上述局部参数变化。
 
+### v25 的闭合混接与接缝精度
+
+SolidCraft 的曲面混接可指定任意支撑边链。openSolid 这轮增加了[截面边界](../desktop/internal/cad/surface_bridge_sections.go)，支持从拉伸、直纹和自然三次放样中选取整条首末边界，能连接两个完整闭环。起缝位置沿用源曲面。任意实体边链、手调闭环起缝、跨剪裁面的约束仍未覆盖。
+
+- [同轴变径接头](../desktop/testdata/advanced/blend-ring.json)由两个圆筒与四片 G2 过渡面组成。令 `S=10t³−15t⁴+6t⁵`，沿过渡段的半径为 `8+4S`，高度为 `8+16S+√272(t−S)`。加两端圆柱后积分体积 10369.627092 mm³，改为两端 G0 时等于圆柱和圆台体积之和。编辑与撤销、STEP 与 IGES 回读通过。
+- [偏心样件](../desktop/testdata/advanced/flared-nozzle.json)的三站自然放样经强度 1.2 与 0.8 的曲率过渡接到圆筒。沿闭环按弧长积分，使用均方根间距与端部速度的比值，避免重复计入起点。OCCT 实体 16 面，体积 16149.942254 mm³，与独立积分相符。
+- [缝合组件](../desktop/geometry/surfaces.cpp)将同一条三维边在两面上的参数曲线重算精度设为 10⁻⁸ mm，保留原缝合上限 10⁻⁶ mm。此前两条几何重合、参数速度不同的边会被拒绝。校验重合边通过，另有真实 10⁻⁵ mm 间隙的反例仍拒绝缝合。[回归](../desktop/internal/exchange/knit_test.go)直接使用原生曲面输入。
+- 独立进程读回两个 STEP，各检查 8 段端部共享边和 4 段内部接缝，每段 1001 点。比较三维边与两面上的位置、无向法向夹角和横向法曲率。最大采样差小于 8×10⁻⁹ mm、3.5×10⁻⁸° 和 2×10⁻¹⁵/mm。采样未覆盖整面。MCP 可[查询端部方向和单点法曲率](../desktop/MCP.md#截面边界与闭合混接)，继续使用原有工具。
+
 ### v24 的非等距和倾斜截面放样
 
 [SolidCraft 的放样参数](https://github.com/tangency-labs/solidcraft/blob/v0.66.0/crates/engine/src/schema/surface.rs)覆盖导轨、端部饱满度和截面来源。[放样控制柄](https://github.com/tangency-labs/solidcraft/blob/v0.66.0/crates/engine/src/schema/loft_handles.rs)可查询截面对应点。openSolid 这条精确路径使用有序单链草图，自动配对角点与起始缝，端部采用自然条件。手动连接线、任意导轨和多环插值仍有差距。

@@ -13,30 +13,53 @@ type bridgeSide struct {
 	SurfaceBlendEnd
 	parts        []splinePatch
 	fixedU, high bool
+	section      *Plane // terminal section of a loft or extrusion, when available
+	closed       bool
 	samples      []float64
 }
 
 func (d *Document) bridgeSide(id string, end SurfaceBlendEnd) (bridgeSide, error) {
 	side := bridgeSide{SurfaceBlendEnd: end}
 	f := d.Feature(id)
-	if f == nil || f.Suppressed || f.Error != "" || !(f.Kind == FeatSurfaceNurbs || f.Kind == FeatSurfaceBoundary && f.Network != nil) {
-		return side, fmt.Errorf("请选择未剪裁的 NURBS 或曲线网外边界")
+	if f == nil || f.Suppressed || f.Error != "" || len(end.Side) != 2 {
+		return side, fmt.Errorf("请选择有效的未剪裁源曲面和端部")
 	}
-	all, err := d.surfacePatches(f)
+	side.fixedU, side.high = end.Side[0] == 'u', end.Side[1] == '1'
+	var err error
+	switch {
+	case f.Kind == FeatSurfaceNurbs || f.Kind == FeatSurfaceBoundary && f.Network != nil:
+		err = side.gridBoundary(d, f)
+	case sectionSource(f):
+		err = side.loftBoundary(d, f)
+	default:
+		err = fmt.Errorf("请选择 NURBS、曲线网外边界或拉伸、放样曲面的端部")
+	}
 	if err != nil {
 		return side, err
+	}
+	if side.Reverse {
+		slices.Reverse(side.samples)
+		for i, x := range side.samples {
+			side.samples[i] = 1 - x
+		}
+	}
+	return side, nil
+}
+
+func (side *bridgeSide) gridBoundary(d *Document, f *Feature) error {
+	all, err := d.surfacePatches(f)
+	if err != nil {
+		return err
 	}
 	nu, nv := 1, 1
 	if f.Network != nil {
 		nu, nv, err = f.Network.Size(len(f.ProfileSketchIDs))
 		if err != nil {
-			return side, err
+			return err
 		}
 		nu--
 		nv--
 	}
-	side.fixedU = end.Side[0] == 'u'
-	side.high = end.Side[1] == '1'
 	along, step, index := nu, 1, 0
 	if side.high {
 		index = (nv - 1) * nu
@@ -55,13 +78,7 @@ func (d *Document) bridgeSide(id string, end SurfaceBlendEnd) (bridgeSide, error
 	} else {
 		side.samples = side.axis(side.parts[0]).samples()
 	}
-	if side.Reverse {
-		slices.Reverse(side.samples)
-		for i, x := range side.samples {
-			side.samples[i] = 1 - x
-		}
-	}
-	return side, nil
+	return nil
 }
 
 func (s bridgeSide) axis(p splinePatch) splineAxis {
@@ -243,6 +260,9 @@ type surfaceBridge struct {
 // model translation, units, knot insertion and a uniform change of all
 // source weights must not change the resulting geometry.
 func (b *surfaceBridge) scales() ([2]float64, error) {
+	if b.sides[0].closed {
+		return b.ringScales()
+	}
 	var sum [2]float64
 	var gap float64
 	for i := 0; i <= 16; i++ {
@@ -291,6 +311,9 @@ func (d *Document) buildBridge(f *Feature) (*surfaceBridge, error) {
 		b.sides[i] = s
 		breaks = append(breaks, s.breaks()...)
 	}
+	if b.sides[0].closed != b.sides[1].closed {
+		return nil, fmt.Errorf("混接两端必须同时闭合或同时开放")
+	}
 	slices.Sort(breaks)
 	for _, t := range breaks {
 		if n := len(b.knots); n > 0 {
@@ -304,6 +327,9 @@ func (d *Document) buildBridge(f *Feature) (*surfaceBridge, error) {
 		}
 		b.knots = append(b.knots, t)
 	}
+	if len(b.knots) > 257 {
+		return nil, fmt.Errorf("混接最多支持 256 个曲面片，请减少节点")
+	}
 	scale, err := b.scales()
 	if err != nil {
 		return nil, err
@@ -316,6 +342,11 @@ func (d *Document) buildBridge(f *Feature) (*surfaceBridge, error) {
 		var rows [2][][]bridgeH
 		for i, s := range b.sides {
 			rows[i] = s.rows(lo, hi, law.degree, origin, scale[i])
+		}
+		if b.sectionBridge() {
+			if err := alignSectionWeights(&rows); err != nil {
+				return nil, fmt.Errorf("混接第 %d 段，%w", k, err)
+			}
 		}
 		width := max(len(rows[0][0]), len(rows[1][0]))
 		p := bezierPatch(width, law.degree+1)
@@ -348,6 +379,11 @@ func (d *Document) buildBridge(f *Feature) (*surfaceBridge, error) {
 		}
 		b.patches = append(b.patches, p)
 	}
+	if b.sectionBridge() {
+		if err := b.validateSections(); err != nil {
+			return nil, err
+		}
+	}
 	return b, nil
 }
 
@@ -368,6 +404,9 @@ func (b *surfaceBridge) mesh(id string) (*Mesh, error) {
 		u = append(u, hi)
 	}
 	v := b.patches[0].v.samples()
+	if b.sectionBridge() {
+		return b.sectionMesh(id, u, v)
+	}
 	return variableSheetMesh(id, "bridge", u, v, b.sides[0].samples, b.sides[1].samples, b.at)
 }
 
@@ -473,4 +512,52 @@ func (d *Document) BlendBoundaryPaths(f *Feature) [][]Vec3 {
 		}
 	}
 	return paths
+}
+
+// SurfaceBoundaryEvaluation describes the local frame that a prospective
+// bridge would inherit. Reversing traversal negates only the edge tangent
+// (at the corresponding point). The sheet normal stays DU cross DV.
+// The outward vector lies in the tangent plane perpendicular to the edge.
+type SurfaceBoundaryEvaluation struct {
+	Side            string  `json:"side"`
+	T               float64 `json:"t"`
+	Reverse         bool    `json:"reverse"`
+	Closed          bool    `json:"closed"`
+	Point           Vec3    `json:"point"`
+	Normal          Vec3    `json:"normal"`
+	Tangent         Vec3    `json:"tangent"`
+	Outward         Vec3    `json:"outward"`
+	NormalCurvature float64 `json:"normalCurvature"`
+}
+
+func (d *Document) EvaluateBoundary(id, side string, t float64, reverse bool) (SurfaceBoundaryEvaluation, error) {
+	var out SurfaceBoundaryEvaluation
+	if !(t >= 0 && t <= 1) || side != "u0" && side != "u1" && side != "v0" && side != "v1" {
+		return out, fmt.Errorf("请选择边界 u0、u1、v0 或 v1 和 [0,1] 内的参数")
+	}
+	s, err := d.bridgeSide(id, SurfaceBlendEnd{Side: side, Reverse: reverse})
+	if err != nil {
+		return out, err
+	}
+	var second [3]Vec3
+	q, err := s.at(t, &second)
+	if err != nil {
+		return out, err
+	}
+	along := q.DU
+	if s.fixedU {
+		along = q.DV
+	}
+	if reverse {
+		along = along.Scale(-1)
+	}
+	away, curvature := crossSection(q, second, s.fixedU)
+	if !s.high {
+		away = away.Scale(-1)
+	}
+	if !isFinite(curvature) || !isFiniteVec3(away) || away.Len() < 1e-12 || along.Len() < 1e-12 {
+		return out, fmt.Errorf("边界微分退化")
+	}
+	return SurfaceBoundaryEvaluation{Side: side, T: t, Reverse: reverse, Closed: s.closed, Point: q.Point,
+		Normal: q.Normal, Tangent: along.Unit(), Outward: away.Unit(), NormalCurvature: curvature}, nil
 }

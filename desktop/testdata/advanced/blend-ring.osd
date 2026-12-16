@@ -1,0 +1,454 @@
+{
+  "requireExact": true,
+  "version": 25,
+  "title": "blend-ring",
+  "units": "mm",
+  "sketches": [
+    {
+      "id": "sk2",
+      "name": "草图1",
+      "support": "前视基准面",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Front"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e3",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "radius": 8
+        }
+      ],
+      "constraints": null,
+      "hidden": true
+    },
+    {
+      "id": "sk5",
+      "name": "草图2",
+      "support": "前视基准面 +24.00mm",
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 24
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e6",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "radius": 12
+        }
+      ],
+      "constraints": null,
+      "hidden": true
+    },
+    {
+      "id": "sk9",
+      "name": "草图3",
+      "support": "前视基准面",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Front"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e10",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "radius": 8
+        }
+      ],
+      "constraints": null,
+      "hidden": true
+    },
+    {
+      "id": "sk12",
+      "name": "草图4",
+      "support": "前视基准面 +32.00mm",
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 32
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e13",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "radius": 12
+        }
+      ],
+      "constraints": null,
+      "hidden": true
+    }
+  ],
+  "features": [
+    {
+      "id": "f4",
+      "name": "拉伸曲面1",
+      "kind": "surfaceExtrude",
+      "sketchId": "sk2",
+      "op": "surface",
+      "depth": 8,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    },
+    {
+      "id": "f7",
+      "name": "拉伸曲面2",
+      "kind": "surfaceExtrude",
+      "sketchId": "sk5",
+      "op": "surface",
+      "depth": 8,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    },
+    {
+      "rationalPatch": true,
+      "blendEnds": [
+        {
+          "side": "v1",
+          "continuity": "G2"
+        },
+        {
+          "side": "v0",
+          "continuity": "G2"
+        }
+      ],
+      "surfaceIds": [
+        "f4",
+        "f7"
+      ],
+      "id": "f8",
+      "name": "边界混接1",
+      "kind": "surfaceBlend",
+      "sketchId": "",
+      "op": "surface",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    },
+    {
+      "id": "f11",
+      "name": "填充曲面1",
+      "kind": "surfaceFill",
+      "sketchId": "sk9",
+      "op": "surface",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    },
+    {
+      "id": "f14",
+      "name": "填充曲面2",
+      "kind": "surfaceFill",
+      "sketchId": "sk12",
+      "op": "surface",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    },
+    {
+      "surfaceIds": [
+        "f11",
+        "f4",
+        "f8",
+        "f7",
+        "f14"
+      ],
+      "id": "f15",
+      "name": "缝合成实体1",
+      "kind": "surfaceKnit",
+      "sketchId": "",
+      "op": "boss",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    }
+  ],
+  "nextId": 15,
+  "created": "2026-12-16T05:59:01.19325337Z"
+}

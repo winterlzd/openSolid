@@ -26,6 +26,13 @@ func TestNurbsStrictKnitExamples(t *testing.T) {
 		// are 6+(37t-5t³)/8 and 10+(66t-135t²+45t³)/8.
 		{"natural-loft", "natural-loft", 123211 * math.Pi / 48, 0, 10},
 		{"natural-skin", "natural-skin", 0, 170.1722765402456, 6},
+		// S=10t³-15t⁴+6t⁵. The bridge has radius 8+4S and
+		// z=8+sqrt(272)*t+(16-sqrt(272))*S. Integrate pi*r² dz.
+		{"blend-ring", "blend-ring", math.Pi * (8*208 + 16.*304/3 + math.Sqrt(272)*72/77), 0, 10},
+		// Independent integral of pi*r² dz. Natural inlet 29363/28,
+		// outlet 12*13². Bridge endpoint tangent scales sqrt(290/105.1875)
+		// and sqrt(290)/12, with weights [1,1.2,1.44,.64,.8,1].
+		{"flared-nozzle", "flared-nozzle", math.Pi * (29363./28 + 2064.007709322126 + 12*169), 0, 16},
 		// Crosswise quadratic integral = 1/3. Along the length the
 		// two lids have height coefficients [0,4,4] and [4,4,0].
 		// C2 gives [4,4,3.6,3.6,4,4] between the two stationary ends.
@@ -38,7 +45,7 @@ func TestNurbsStrictKnitExamples(t *testing.T) {
 					t.Fatal(m)
 				}
 				planes := uint32(5)
-				if tc.doc == "natural-loft" {
+				if tc.doc == "natural-loft" || tc.doc == "blend-ring" || tc.doc == "flared-nozzle" {
 					planes = 2
 				}
 				if m.Faces != tc.faces || tc.volume != 0 && (m.Solids != 1 || m.Planes != planes) || tc.area != 0 && (m.Solids != 0 || m.SurfaceFaces != tc.faces) {
@@ -89,6 +96,26 @@ func TestNurbsStrictKnitExamples(t *testing.T) {
 					t.Fatal(err, updated.Kernel)
 				}
 				check(*saved.Undo().Kernel.Metrics)
+				return
+			}
+			if tc.doc == "blend-ring" || tc.doc == "flared-nozzle" {
+				id := snap.Features[2].ID
+				p, err := saved.GetFeature(id)
+				if err != nil || len(p.BlendEnds) != 2 || p.BlendEnds[0].Side != "v1" || p.BlendEnds[1].Side != "v0" {
+					t.Fatal(p, err)
+				}
+				if tc.doc == "blend-ring" {
+					// G0 at both ends is a plain conical frustum.
+					for i := range p.BlendEnds {
+						p.BlendEnds[i].Continuity = "G0"
+					}
+					changed, err := saved.UpdateFeature(id, p)
+					want := math.Pi * (8*208 + 16.*304/3)
+					if err != nil || changed.Kernel == nil || changed.Kernel.Metrics == nil || math.Abs(changed.Kernel.Metrics.Volume-want) > 1e-5 {
+						t.Fatal(err, changed.Kernel)
+					}
+					check(*saved.Undo().Kernel.Metrics)
+				}
 				return
 			}
 			if tc.doc == "bridge-solid" {

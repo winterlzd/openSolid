@@ -640,9 +640,9 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Example:  `{"what":"compare","params":{"referenceDocId":"doc1","referenceRevision":3}}`,
 	},
 	"surfaces": {
-		Tool: "inspect", Kind: "surfaces", Summary: "Read sheet summaries or probe a NURBS, Coons, network or blend patch.",
+		Tool: "inspect", Kind: "surfaces", Summary: "Read sheet summaries, probe one patch, or inspect a blend source boundary.",
 		Required: []string{"what=surfaces"},
-		Optional: map[string]any{"id": "featureId, optional with one active sheet", "params.uv": "[u,v] within [0,1] on the chosen patch", "params.patch": "0-based, U fastest, default 0", "params.pole": "[u,v] 0-based NURBS control point indices instead of uv", "params.throughPoint": "[u,v] 0-based interpolation point indices instead of uv"},
+		Optional: map[string]any{"id": "featureId, optional with one active sheet", "params.uv": "[u,v] within [0,1] on the chosen patch", "params.patch": "0-based, U fastest, default 0", "params.pole": "[u,v] 0-based NURBS control point indices instead of uv", "params.throughPoint": "[u,v] 0-based interpolation point indices instead of uv", "params.boundary": "{side:u0|u1|v0|v1,t:0..1,reverse?:bool} instead of uv. Returns point, traversal tangent, surface normal, outward co-normal and transverse normalCurvature (1/mm). See blendSides."},
 		Notes:    "Use a natural solid loft id for its generating skin before capping and booleans. Use id for sampled bridge seams (gap mm, normal angle deg, transverse curvature jump 1/mm), even after sewing. Areas and boundary lengths are display estimates. Evaluation uses exact basis derivatives du,dv, normal du cross dv, signed mean curvature in 1/mm and Gaussian in 1/mm². At an internal knot use the right derivative. Use what=exact to verify OCCT area.",
 		Example:  `{"what":"surfaces","params":{"uv":[0.5,0.5]}}`,
 	},
@@ -667,10 +667,10 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Example:  `{"kind":"surfaceFill","plane":"front","profile":{"kind":"rect","width":20,"height":10}}`,
 	},
 	"surfaceBlend": {
-		Tool: "create_feature", Kind: "surfaceBlend", Summary: "Two parallel profiles or a bridge between entire natural boundaries of two NURBS/network sheets.",
+		Tool: "create_feature", Kind: "surfaceBlend", Summary: "Two parallel profiles, or natural edges of NURBS/network sheets or open/closed end sections of extruded/lofted sheets.",
 		Required: []string{"kind", "two profiles or profileSketchIds, OR surfaceIds plus params.blendEnds"},
 		Optional: map[string]any{"continuity": "G0, G1 or G2 (default) on both parallel profiles instead of blendEnds", "params.blendEnds": "two {continuity:G0|G1|G2, gain?:0.1..4, side?:u0|u1|v0|v1, reverse?:bool}. No gain for G0."},
-		Notes:    "Use side and optional reverse only with surfaceIds. u0 holds U at 0 and traverses V. G1 matches the tangent plane, G2 also matches curvature. Profiles use straight normal extensions. Sources remain active until sewn. inspect what=surfaces id=bridgeId reports sampled seam errors.",
+		Notes:    "Use side and optional reverse only with surfaceIds. u0 traverses V. Loft or extrude accepts v0 (first) or v1 (last). Pair two closed ends or two open edges. Check inspect surfaces params.boundary first. G1 matches the tangent plane, G2 also matches curvature. Profiles use straight normal extensions. Sources remain active until sewn. inspect what=surfaces id=bridgeId reports sampled seam errors.",
 		Example:  `{"kind":"surfaceBlend","continuity":"G2","profiles":[{"plane":"front","profile":{"kind":"circle","radius":10}},{"plane":"front","offset":25,"profile":{"kind":"circle","radius":5}}]}`,
 	},
 	"surfaceKnit": {

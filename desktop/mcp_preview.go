@@ -85,8 +85,8 @@ func decodePreviewInspection(raw json.RawMessage) (*previewInspection, error) {
 	if args.Direction != nil {
 		return nil, mcp.InvalidParamsError("use normal for a projection or section, direction is only for inspect what=ray")
 	}
-	if (args.UV != nil || args.Patch != nil || args.Pole != nil || args.ThroughPoint != nil) && args.What != "surfaces" {
-		return nil, mcp.InvalidParamsError("uv, patch, pole and throughPoint are for what=surfaces")
+	if args.hasSurfaceProbe() && args.What != "surfaces" {
+		return nil, mcp.InvalidParamsError("uv, patch, pole, throughPoint and boundary are for what=surfaces")
 	}
 	section := false
 	switch args.What {

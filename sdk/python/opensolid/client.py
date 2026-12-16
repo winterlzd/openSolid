@@ -857,6 +857,7 @@ class OpenSolidClient:
         patch: int | None = None,
         pole: Sequence[int] | None = None,
         through_point: Sequence[int] | None = None,
+        boundary: Mapping[str, Any] | None = None,
         **extra: Any,
     ) -> dict[str, Any]:
         """Call ``inspect`` tool (read-only geometry, topology, eval, snapshot)."""
@@ -868,6 +869,7 @@ class OpenSolidClient:
             "patch": patch,
             "pole": list(pole) if pole is not None else None,
             "throughPoint": list(through_point) if through_point is not None else None,
+            "boundary": dict(boundary) if boundary is not None else None,
         }))
         args = _drop_none(
             {

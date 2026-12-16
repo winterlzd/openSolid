@@ -90,3 +90,31 @@ test("highlight follows the actual solid and sheet commands",()=>{
   expect(activeFeatureCommand("revolve","cut")).toBe("revolveCut");
   expect(activeFeatureCommand("hole","cut")).toBe("hole");
 });
+
+test("facing end sections are suggested in either selection order and explicit sketch picks take precedence", () => {
+  const plane = (z:number, normal=1)=>({origin:{x:0,y:0,z},xdir:{x:1,y:0,z:0},ydir:{x:0,y:normal,z:0}});
+  const a = {id:"a",plane:plane(0)}, b={id:"b",plane:plane(8)}, c={id:"c",plane:plane(32)};
+  const scene = {
+    docType:"part", sketches:[a,b,c],
+    features:[{id:"front"},{id:"rear"}],
+    featureDetails:[
+      {id:"front",params:{kind:"surfaceLoft",loftContinuity:"natural",profileSketchIds:["a","b"]}},
+      {id:"rear",params:{kind:"surfaceExtrude",sketchId:"c",depth:8,reverse:true}},
+    ],
+    surfaces:["front","rear"].map(featureId=>({featureId,surface:{boundaryLoops:2}})),
+  } as unknown as Snapshot;
+  const forward = surfaceDraft(scene,"surface:blend",["surface:front","surface:rear"]);
+  expect(forward.surfaceIds).toEqual(["front","rear"]);
+  expect(forward.blendEnds?.map(e=>e.side)).toEqual(["v1","v0"]);
+  const back=surfaceDraft(scene,"surface:blend",["feature:rear","feature:front"]);
+  expect(back.surfaceIds).toEqual(["rear","front"]);
+  expect(back.blendEnds?.map(e=>e.side)).toEqual(["v0","v1"]);
+  const profiles=surfaceDraft(scene,"surface:blend",["sketch:c","sketch:b"]);
+  expect(profiles.profileSketchIds).toEqual(["c","b"]);
+  expect(profiles.surfaceIds).toBeUndefined();
+  c.plane=plane(24,-1);
+  const flip=surfaceDraft(scene,"surface:blend",[]);
+  expect(flip.blendEnds?.[1]).toMatchObject({side:"v1",reverse:true,continuity:"G2"});
+  scene.surfaces![0]!.surface!.approxInput=true;
+  expect(surfaceDraft(scene,"surface:blend",[]).surfaceIds).toBeUndefined();
+});

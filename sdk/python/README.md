@@ -238,6 +238,30 @@ assert all(q["maxGap"] < 1e-8 and q["maxNormalAngleDeg"] < 1e-6 for q in checks)
 
 The two checks report sampled gap in mm, normal angle in degrees and transverse normal curvature jump in inverse mm. Curvature matching applies to G2 ends. The source sheets remain available for sewing. Use the [closed lid recipe](../../desktop/testdata/advanced/bridge-solid.json) for a complete example. Set `inspect={"what": "surfaces", "id": "$op5"}` in a dry run to check the intermediate bridge after sewing. Use actual feature IDs after committing.
 
+### Inspect the end of an extrusion or loft
+
+`v0` selects the first section and `v1` selects the last. A closed boundary can join another complete closed boundary. The following example creates two cylinders and an open transition sheet. Use the [capped part recipe](../../desktop/testdata/advanced/blend-ring.json) to make a solid.
+
+```python
+with OpenSolidClient() as client:
+    client.workspace("new", doc_kind="part")
+    walls = [
+        client.create_feature("surfaceExtrude", plane="front", offset=z, depth=8,
+                              profile={"kind": "circle", "radius": r}).created_id
+        for z, r in [(0, 8), (24, 12)]
+    ]
+    probe = client.inspect("surfaces", id=walls[0], boundary={"side": "v1", "t": 0.25})
+    assert probe["boundary"]["closed"]
+    assert abs(probe["boundary"]["point"]["z"] - 8) < 1e-8
+    bridge = client.create_feature("surfaceBlend", surface_ids=walls, require_exact=True,
+                                   blend_ends=[{"side": "v1", "continuity": "G2"},
+                                               {"side": "v0", "continuity": "G2"}])
+    info = client.inspect("surfaces", id=bridge.created_id)["surfaces"][0]
+    assert info["boundaryLoops"] == 2 and len(info["seams"]) == 2
+```
+
+`boundary` accepts an optional `reverse` flag. Traversal follows the native parameter, with equal width for each boundary piece. The returned `outward` vector lies in the tangent plane, perpendicular to the edge. `normalCurvature` is the signed normal curvature in that direction in inverse mm. Do not combine a boundary probe with a UV or control point query.
+
 ## Exact natural loft
 
 For a sheet, use `"surfaceLoft"` in the same call and omit `op`. The station ordering follows the first sketch normal. Each station may also have its own `origin` and `normal` in world coordinates. Use closed, single-loop sections for a solid.

@@ -113,6 +113,10 @@ with OpenSolidClient(sys.argv[1]) as client:
         for z, r in [(0, 6), (7, 10), (28, 7)]
     ])
     assert skin.surface_count == 2 and skin.created_id
+    end = client.inspect("surfaces", id=skin.created_id, boundary={"side": "v1", "t": .25})
+    assert end["surfaces"][0]["blendSides"] == ["v0", "v1"], end
+    point = end["boundary"]["point"]
+    assert end["boundary"]["closed"] and abs(point["z"] - 28) < 1e-10 and abs(point["y"] - 7) < 1e-10, end
     probe = client.inspect("surfaces", id=skin.created_id, patch=4, uv=(.35, 0))
     assert probe["patchCount"] == 8
     p = probe["evaluation"]["point"]

@@ -328,21 +328,8 @@ func variableSheetMesh(id, kind string, u, v, first, last []float64, at func(flo
 			normals = append(normals, q.Normal)
 			m.Verts = append(m.Verts, q.Point)
 		}
-		for a, b := 0, 0; j > 0 && (a+1 < len(prev) || b+1 < len(row)); {
-			// Take the shorter diagonal in parameter space. Equal
-			// intervals retain the original regular-grid winding.
-			i, k := start[j-1]+a, start[j]+b
-			if a+1 < len(prev) && b+1 < len(row) && math.Abs(prev[a]-row[b]) < 1e-14 && math.Abs(prev[a+1]-row[b+1]) < 1e-14 {
-				m.Tris = append(m.Tris, Tri{i, i + 1, k + 1}, Tri{i, k + 1, k})
-				a++
-				b++
-			} else if b+1 == len(row) || a+1 < len(prev) && prev[a+1]+prev[a] < row[b+1]+row[b] {
-				m.Tris = append(m.Tris, Tri{i, i + 1, k})
-				a++
-			} else {
-				m.Tris = append(m.Tris, Tri{i, k + 1, k})
-				b++
-			}
+		if j > 0 {
+			stitchSheetRows(m, start[j-1], start[j], prev, row, false)
 		}
 		prev = row
 	}
@@ -384,6 +371,42 @@ func variableSheetMesh(id, kind string, u, v, first, last []float64, at func(flo
 	m.Faces = map[TopoID]FaceSurface{fid: {ID: fid, FeatureID: id, Kind: SurfaceGeneral, Origin: m.Verts[0]}}
 	m.FaceIDs = slices.Repeat([]TopoID{fid}, len(m.Tris))
 	return m, nil
+}
+
+// For a closed strip the last parameter aliases the first vertex.
+// Keep the extra parameter in each row for comparing interval lengths.
+func stitchSheetRows(m *Mesh, base, next int, prev, row []float64, closed bool) {
+	for a, b := 0, 0; a+1 < len(prev) || b+1 < len(row); {
+		// Take the shorter diagonal in parameter space. Equal
+		// intervals retain the original regular-grid winding.
+		i, k := base+a, next+b
+		ia, kb := i+1, k+1
+		if closed {
+			if a == len(prev)-1 {
+				i = base
+			}
+			if b == len(row)-1 {
+				k = next
+			}
+			if a+1 == len(prev)-1 {
+				ia = base
+			}
+			if b+1 == len(row)-1 {
+				kb = next
+			}
+		}
+		if a+1 < len(prev) && b+1 < len(row) && math.Abs(prev[a]-row[b]) < 1e-14 && math.Abs(prev[a+1]-row[b+1]) < 1e-14 {
+			m.Tris = append(m.Tris, Tri{i, ia, kb}, Tri{i, kb, k})
+			a++
+			b++
+		} else if b+1 == len(row) || a+1 < len(prev) && prev[a+1]+prev[a] < row[b+1]+row[b] {
+			m.Tris = append(m.Tris, Tri{i, ia, k})
+			a++
+		} else {
+			m.Tris = append(m.Tris, Tri{i, kb, k})
+			b++
+		}
+	}
 }
 
 // InsertKnot refines the control net without moving any point on the sheet.

@@ -347,7 +347,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 #### 两侧曲面边界混接
 
-使用 `surfaceBlend` 的 `surfaceIds` 指定两张未剪裁、未消耗的 NURBS 或曲线网曲面。下例可作为 `build_part` 的参数直接试算。最后一步已经缝合，仍可用操作号检查第三步的混接。
+使用 `surfaceBlend` 的 `surfaceIds` 指定两张未剪裁、未消耗的 NURBS、曲线网、拉伸或放样曲面。下例可作为 `build_part` 的参数直接试算。最后一步已经缝合，仍可用操作号检查第三步的混接。
 
 ```json
 {
@@ -370,6 +370,36 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `inspect` 的 `what:"surfaces"` 加特征 `id`，或试算的 `id:"$op3"`，会在 `surfaces[0].seams` 返回两组 `samples`、`maxGap`（mm）、`maxNormalAngleDeg`（度）和 `maxCurvatureJump`（1/mm）。每个节点区间取 9 个内部点，另加全边两个端点。比较横向法曲率时先统一法线方向。最大值仅限采样点，G0 和 G1 不要求曲率差为零。
 - 试算只接受本批次的操作号，响应不含临时特征 ID。提交时去掉 `dryRun` 与 `inspect`，可带上试算返回的 `commitGuard` 字段。提交后使用 `createdIds` 中实际的 ID。修改端部时用 `manage_feature` 的 `action:"update"` 一次替换完整一对 `params.blendEnds`。不写入或返回原始显示网格。
 - 另见[不等权重双曲面](testdata/advanced/surface-bridge.json)和[混接成实体](testdata/advanced/bridge-solid.json)。当前只支持整条自然边界，不支持实体边链。源面或过渡面退化、交叉、权重越界以及无效缝合会中止严格批次。
+
+#### 截面边界与闭合混接
+
+先用 `inspect` 的 `what:"surfaces"` 读取每张曲面的 `blendSides`。控制网或曲线网提供四个参数边界，拉伸与放样的 `v0` 和 `v1` 分别为首截面与末截面。反向拉伸时按实际截面顺序选择。已被缝合的源面仍可以按 ID 检查，但不能再次用作新特征的输入。
+
+以下查询首张源曲面末截面的一个点。实际调用请换成该文档的特征 ID。批处理试算可将 `id` 换为 `$op1`。
+
+```json
+{"what":"surfaces","id":"f4","params":{"boundary":{"side":"v1","t":0.25,"reverse":false}}}
+```
+
+返回的 `boundary` 含 `closed`、世界坐标 `point`、遍历切向 `tangent`、曲面法向 `normal`、切平面内垂直接缝的外向单位向量 `outward` 和该方向的法曲率 `normalCurvature`（1/mm）。`t` 为 [0,1] 参数，分片时各片等分参数区间，不保证等弧长。反向后 `t` 与正向的 `1-t` 对应，遍历切向取反。折角处取单侧导数。查询时请勿同时传 `uv`、`patch`、`pole` 或 `throughPoint`。
+
+下例连接两个圆柱侧壁。最后一张曲面有两个边界环，`inspection.surfaces[0].seams` 分别汇总两端的接缝检查。要得到闭合实体，请使用[带封口和缝合的完整调用](testdata/advanced/blend-ring.json)。另见[自然放样与偏心圆筒](testdata/advanced/flared-nozzle.json)。
+
+```json
+{
+  "newPart":true, "requireExact":true, "dryRun":true,
+  "ops":[
+    {"type":"feature","kind":"surfaceExtrude","plane":"front","depth":8,"profile":{"kind":"circle","radius":8}},
+    {"type":"feature","kind":"surfaceExtrude","plane":"front","offset":24,"depth":8,"profile":{"kind":"circle","radius":12}},
+    {"type":"feature","kind":"surfaceBlend","surfaceIds":["$op1","$op2"],
+      "blendEnds":[{"side":"v1","continuity":"G2"},{"side":"v0","continuity":"G2"}]}
+  ],
+  "inspect":{"what":"surfaces","id":"$op3","params":{"patch":3,"uv":[0.4,0.5]}}
+}
+```
+
+两端须同时开放或闭合。拉伸和直纹端部取完整解析截面，直纹相邻截面在每段上的圆弧角度须相同。自然三次放样使用真实的端部曲面片。控制点外推折回、起止接缝不闭合、局部奇点、公共次数超过 8、总片数超过 256 都会被拒绝。闭合混接沿用源截面起点。检查任意修改时请以 `requireExact:true` 试算，确认缝合、端盖和体积均有效。
+
 
 #### 曲线网曲面
 
@@ -423,7 +453,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | [surfaceNurbs](testdata/advanced/nurbs-solid.json) | `net` 直接给出世界坐标控制网，无需草图。独立片体可剪裁或参与缝合。 |
 | `surfaceBoundary` | `profiles` 或 `profileSketchIds`，默认按周向排列四个开放截面。指定 `params.network` 时使用点阵或有序的 U/V 草图网，见[曲线网](#曲线网曲面)。 |
 | `surfaceFill` | `profile` 或 `sketchId`，一个无孔平面闭环。 |
-| `surfaceBlend` | 两个平行截面用 `profiles` 或 `profileSketchIds` 加 `continuity` 或独立 `blendEnds`。两张曲面用 `surfaceIds` 加含边界和方向的 `blendEnds`。 |
+| `surfaceBlend` | 两个平行截面用 `profiles` 或 `profileSketchIds` 加 `continuity` 或独立 `blendEnds`。两张曲面用 `surfaceIds` 加含边界和方向的 `blendEnds`，拉伸、放样端部可选 `v0` 或 `v1`。 |
 | `surfaceKnit` | `surfaceIds` 指向 2–16 个相邻活动片体。曲边采样点和边段须匹配，共线直边支持从公共端点起细分。默认 `op:"surface"` 生成连通开放片体；显式 `op:"boss"` 在严格 B-Rep 下生成单个独立实体，不支持 `merge:true`。精确输入限未裁剪的解析填充、拉伸、直纹放样或精确 NURBS、混接、边界片体。闭壳模式还接受由它们缝出的一级开放组。 |
 
 #### 自然三次放样

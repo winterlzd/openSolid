@@ -22,6 +22,17 @@ func regularLoftSpan(p splinePatch) bool {
 			return false
 		}
 	}
+	return regularSeparableSpan(p)
+}
+
+// A section bridge may also have positive row factors (the end
+// gains). Its denominator is W(u)*G(v). The same cone proof then
+// applies in BOTH directions, by exchanging the two parameters.
+// The caller constructs the separable weights before invoking this.
+func regularSeparableSpan(p splinePatch) bool {
+	if p.u.count < 2 || p.u.count > 9 || p.v.count < 2 || p.v.count > 6 || len(p.poles) != p.u.count*p.v.count {
+		return false
+	}
 	budget := 2048
 	return regularLoftBox(p.poles, p.u.count, 0, &budget)
 }
@@ -39,10 +50,11 @@ func regularLoftBox(ps []surfacePole, n, depth int, budget *int) bool {
 	}
 	// Subdivide homogeneously. Start with V to isolate narrow necks
 	// between stations, then alternate so both directions contract.
-	var left, right [36]surfacePole
-	count, lines, d, b := 4, n, n, 1
+	var left, right [54]surfacePole
+	m := len(ps) / n
+	count, lines, d, b := m, n, n, 1
 	if depth%2 == 1 {
-		count, lines, d, b = n, 4, 1, n
+		count, lines, d, b = n, m, 1, n
 	}
 	for i := range lines {
 		var q [9]surfacePole
@@ -63,7 +75,7 @@ func regularLoftBox(ps []surfacePole, n, depth int, budget *int) bool {
 }
 
 func loftTangentConesSeparated(ps []surfacePole, n int) bool {
-	var us, vs [36]Vec3
+	var us, vs [54]Vec3
 	var du, dv Vec3
 	var a, b int
 	for k, p := range ps {

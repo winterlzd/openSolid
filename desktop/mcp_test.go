@@ -7550,3 +7550,80 @@ func TestMCPPreviewReferenceChangedWhileWorkerRuns(t *testing.T) {
 		t.Fatal("published a stale comparison")
 	}
 }
+
+func TestMCPSectionBridgeBoundaryProbe(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	raw, err := os.ReadFile("testdata/advanced/blend-ring.json")
+	var recipe obj
+	if err != nil || json.Unmarshal(raw, &recipe) != nil {
+		t.Fatal(err)
+	}
+	ops := recipe["ops"].([]any)[:3]
+	values := obj{"side": "v1", "t": .25}
+	probe := obj{"what": "surfaces", "id": "$op1", "params": obj{"boundary": values}}
+	preview := obj{"ops": ops, "requireExact": exchange.Available(), "dryRun": true, "inspect": probe}
+	result := c.mustTool("build_part", preview)
+	check := func(report obj, trial, reverse bool) {
+		t.Helper()
+		wire, _ := json.Marshal(report)
+		if len(wire) > 1100 || bytes.Contains(wire, []byte(`"vertices"`)) || bytes.Contains(wire, []byte(`"triangles"`)) ||
+			bytes.Contains(wire, []byte(`"normals"`)) || trial && bytes.Contains(wire, []byte(`"id"`)) {
+			t.Fatalf("unexpected probe response %.300s", wire)
+		}
+		row := report["surfaces"].([]any)[0].(obj)
+		sides := row["blendSides"].([]any)
+		p := report["boundary"].(obj)
+		point := p["point"].(obj)
+		sign := -1.
+		if reverse {
+			sign = 1
+		}
+		if len(sides) != 2 || sides[0] != "v0" || sides[1] != "v1" || p["closed"] != true || p["reverse"] != reverse ||
+			p["side"] != "v1" || math.Abs(num(point, "x")) > 1e-8 || math.Abs(num(point, "y")-8) > 1e-8 || math.Abs(num(point, "z")-8) > 1e-8 ||
+			math.Abs(num(p["outward"].(obj), "z")-1) > 1e-8 || math.Abs(num(p["tangent"].(obj), "x")-sign) > 1e-8 ||
+			math.Abs(num(p["normal"].(obj), "y")-1) > 1e-8 || math.Abs(num(p, "normalCurvature")) > 1e-8 {
+			t.Fatal(p, row)
+		}
+	}
+	check(result["inspection"].(obj), true, false)
+	if len(s.State().Features) > 0 {
+		t.Fatal("query modified history")
+	}
+	guard := result["commitGuard"].(obj)
+	created := c.mustTool("build_part", obj{"ops": ops, "requireExact": exchange.Available(), "docId": guard["docId"], "ifRevision": guard["ifRevision"]})
+	ids := created["createdIds"].([]any)
+	probe["id"] = ids[0]
+	values["t"], values["reverse"] = .75, true
+	q := c.mustTool("inspect", probe)
+	check(q, false, true)
+	for _, invalid := range []obj{
+		{"boundary": obj{"side": "v1"}}, {"boundary": obj{"side": "u0", "t": 0}},
+		{"boundary": obj{"side": "v0", "t": 1.001}}, {"boundary": obj{"side": "v1", "t": .25, "reversed": true}},
+		{"boundary": values, "patch": 0}, {"boundary": values, "uv": []float64{.5, .5}},
+	} {
+		if _, bad, _ := c.callTool("inspect", obj{"what": "surfaces", "id": ids[0], "params": invalid}); !bad {
+			t.Fatal(invalid)
+		}
+	}
+	if _, bad, _ := c.callTool("inspect", obj{"what": "summary", "params": obj{"boundary": values}}); !bad {
+		t.Fatal("boundary accepted on summary")
+	}
+	bridge := c.mustTool("inspect", obj{"what": "surfaces", "id": ids[2], "params": obj{"patch": 3, "uv": []float64{.4, .5}}})
+	row := bridge["surfaces"].([]any)[0].(obj)
+	if num(row, "patchCount") != 4 || num(row, "boundaryLoops") != 2 || len(row["seams"].([]any)) != 2 || num(q, "revision") != num(bridge, "revision") {
+		t.Fatal(bridge)
+	}
+	p := bridge["evaluation"].(obj)["point"].(obj)
+	if math.Abs(math.Hypot(num(p, "x"), num(p, "y"))-10) > 1e-9 || math.Abs(num(p, "z")-16) > 1e-9 {
+		t.Fatal(p)
+	}
+	for _, what := range []string{"surfaces", "surfaceBlend"} {
+		schema := c.mustTool("inspect", obj{"what": "schema", "kind": what})
+		b, _ := json.Marshal(schema)
+		if !bytes.Contains(b, []byte("boundary")) || !bytes.Contains(b, []byte("v1")) {
+			t.Fatal(schema)
+		}
+	}
+}

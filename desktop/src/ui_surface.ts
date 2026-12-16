@@ -44,7 +44,7 @@ export function surfaceUnavailable(snap: Snapshot, cmd: string): string {
   if (cmd === "surface:knit") return (snap.surfaces?.length ?? 0) >= 2 ? "" : "缝合需要至少两个有公共边的曲面";
   if (cmd === "surface:fill" && !snap.sketches.length) return "填充需要一个闭合的平面草图";
   if (cmd === "surface:boundary" && snap.sketches.length < 4) return "边界曲面需要四个首尾相接的开放草图";
-  if (cmd === "surface:blend") return snap.sketches.length >= 2 || blendSources(snap).size >= 2 ? "" : "混接需要两个平行草图或两张 NURBS、曲线网曲面";
+  if (cmd === "surface:blend") return snap.sketches.length >= 2 || blendSources(snap).size >= 2 ? "" : "混接需要两个平行草图，或两张未剪裁的 NURBS、曲线网、拉伸或放样曲面";
   if (cmd === "surface:loft" && snap.sketches.length < 2) return "放样需要至少两个不同平面上的截面草图";
   return snap.sketches.length ? "" : "请先绘制一个开放或闭合的截面";
 }

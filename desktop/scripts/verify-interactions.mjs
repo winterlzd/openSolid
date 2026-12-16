@@ -1141,6 +1141,47 @@ async function bridgeDefinition() {
   }
 }
 
+async function ringBridgeDefinition() {
+  await reset();
+  const page = await open();
+  try {
+    await page.evaluate(() => {
+      const call = window.mygo.callWith;
+      window.mygo.callWith = (method,args) => method === "Solid.PickDocumentPath"
+        ? Promise.resolve("testdata/advanced/flared-nozzle.osd") : call(method,args);
+      window.trigger("command","open");
+    });
+    const doc = await waitForDocument(page,d=>d.features.length===6);
+    assert.equal(doc.kernel.metrics.faces,16);
+    assert.ok(Math.abs(doc.kernel.metrics.volume-16149.94225401623)<1e-5);
+    const feature = page.locator('.node[data-kind="feature"]').nth(2);
+    await feature.dblclick();
+    const preview = () => page.locator("#sf-result").filter({hasText:"末端"}).waitFor();
+    await preview();
+    assert.equal(await page.locator("#sf-side-0 option").count(),2);
+    assert.equal(await page.locator("#sf-side-1 option").count(),2);
+    assert.equal(await page.inputValue("#sf-side-0"),"v1");
+    assert.equal(await page.inputValue("#sf-side-1"),"v0");
+    assert.equal(await page.inputValue("#sf-gain-0"),"1.2");
+    await page.check("#sf-flip-1");
+    await page.locator("#sf-result").filter({hasText:"无有效预览"}).waitFor();
+    await page.uncheck("#sf-flip-1");
+    await preview();
+    await page.fill("#sf-gain-0","1.06");
+    await preview();
+    await page.click("#pm-ok");
+    const edited = await waitForDocument(page,d=>d.featureDetails?.[2]?.params.blendEnds?.[0].gain===1.06);
+    assert.equal(edited.kernel.metrics.solids,1);
+    assert.ok(Math.abs(edited.kernel.metrics.volume-doc.kernel.metrics.volume)>1);
+    await page.evaluate(()=>window.trigger("command","undo"));
+    const old = await waitForDocument(page,d=>d.featureDetails?.[2]?.params.blendEnds?.[0].gain===1.2);
+    assert.ok(Math.abs(old.kernel.metrics.volume-doc.kernel.metrics.volume)<1e-7);
+    console.log("PASS re-edit and undo a sewn G2 ring between a natural loft and a cylinder");
+  } finally {
+    await page.close();
+  }
+}
+
 async function naturalLoftControls() {
   await reset();
   for (const [offset,radius,x,y] of [[0,6,0,0],[7,10,3,1],[28,7,-1,-2]]) {
@@ -1215,6 +1256,7 @@ try {
     await solidWorksSketches();
     await curveNetworkDefinition();
     await bridgeDefinition();
+    await ringBridgeDefinition();
   }
   assert.deepEqual(errors, []);
 } finally {
