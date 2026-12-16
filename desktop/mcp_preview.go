@@ -69,6 +69,9 @@ func decodePreviewProjection(raw json.RawMessage) (*previewProjection, error) {
 	if args.DocID != "" || args.IfRevision != nil {
 		return nil, mcp.InvalidParamsError("supply docId and ifRevision on build_part, outside inspect")
 	}
+	if args.ReferenceDocID != "" || args.ReferenceRevision != nil {
+		return nil, mcp.InvalidParamsError("compare requires two open documents")
+	}
 	if args.Direction != nil {
 		return nil, mcp.InvalidParamsError("use normal for a projection or section, direction is only for inspect what=ray")
 	}

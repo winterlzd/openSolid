@@ -15,6 +15,9 @@
 #include <math_KronrodSingleIntegration.hxx>
 #include <gp_Vec2d.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepAlgoAPI_Check.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <TopTools_ListOfShape.hxx>
 #include <BRepGProp.hxx>
 #include <BRepGProp_Face.hxx>
 #include <BRepGProp_Domain.hxx>
@@ -418,6 +421,54 @@ void display(const OSImportedBRepResult &data, const TopoDS_Shape &shape, std::o
     out.write(archive.data(), static_cast<std::streamsize>(archive.size()));
 }
 
+// A volume or inertia comparison alone accepts e.g. a pair of shifted
+// through holes. Evaluate both histories independently in the same world
+// frame and subtract in BOTH directions. Never send tessellation data.
+void difference(const TopoDS_Shape &a, const TopoDS_Shape &b, std::ostream &out) {
+    TopTools_ListOfShape args, tools;
+    args.Append(a);
+    tools.Append(b);
+    BRepAlgoAPI_Cut cut;
+    cut.SetNonDestructive(Standard_True);
+    cut.SetFuzzyValue(1.e-6);
+    cut.SetArguments(args);
+    cut.SetTools(tools);
+    cut.Build();
+    require(cut.IsDone() && !cut.HasErrors() && !cut.Shape().IsNull(),
+            "精确差集计算失败，无法确认零件一致性");
+    const auto remainder = cut.Shape();
+    require(BRepCheck_Analyzer(remainder).IsValid() && freeFaces(remainder).IsEmpty(),
+            "精确差集包含无效或开放几何");
+    const auto solids = countShapes(remainder, TopAbs_SOLID);
+    write(out, solids);
+    if (solids) {
+        const auto props = moments(remainder);
+        require(props[0] > 0 && std::isfinite(props[0]), "差集体积无效");
+        for (int i = 0; i < 4; ++i) write(out, props[i]);
+    } else {
+        require(!TopExp_Explorer(remainder,TopAbs_FACE).More(), "差集包含未闭合的面");
+    }
+}
+
+void compareParts(std::istream &in, std::ostream &out) {
+    History candidate, reference;
+    candidate.load(in);
+    reference.load(in);
+    require(in.peek() == std::char_traits<char>::eof(), "Unexpected trailing comparison data");
+    const auto a = candidate.evaluate(), b = reference.evaluate();
+    auto check = [&out](const TopoDS_Shape &s, bool header) {
+        const auto m = describe(s, out, header);
+        require(m.solids == 1 && !m.surfaceFaces, "几何比较要求两个零件各有一个封闭实体，且无独立曲面");
+        BRepAlgoAPI_Check test(s, Standard_False, Standard_True);
+        require(!test.HasErrors() && test.IsValid(), "无法比较自交几何");
+    };
+    check(a,true);
+    check(b,false);
+    out.write("ODF1",4);
+    difference(b,a,out);
+    difference(a,b,out);
+}
+
 void execute(const std::string &mode) {
     const bool iges = mode == "export-iges" || mode == "import-iges";
     std::ofstream out("result.bin", std::ios::binary);
@@ -439,11 +490,16 @@ void execute(const std::string &mode) {
         display(imported.data, shape, out);
     } else {
         const bool assembly = mode == "inspect-assembly" || mode == "export-assembly";
-        require(assembly || mode == "rebuild-part" || mode == "inspect" || mode == "export-step" || mode == "export-iges", "Invalid command");
+        require(assembly || mode == "compare" || mode == "rebuild-part" || mode == "inspect" || mode == "export-step" || mode == "export-iges", "Invalid command");
         std::ifstream in("request.bin", std::ios::binary | std::ios::ate);
         in.exceptions(std::ios::badbit | std::ios::failbit);
         require(in.tellg() <= (224 << 20), "Request exceeds limit");
         in.seekg(0);
+        if (mode == "compare") {
+            compareParts(in,out);
+            out.close();
+            return;
+        }
         History job;
         TopoDS_Shape shape;
         std::vector<Moments> products;

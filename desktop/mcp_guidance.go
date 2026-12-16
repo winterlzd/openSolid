@@ -604,6 +604,29 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Notes:    "V rows of U columns, points [x,y,z] in mm with optional fourth weight 1e-6..1e6. Degrees 1..8, 2..64 poles per axis, at most 1024. Regular open patches only. Probe with inspect what=surfaces params.uv or params.pole. Edit via manage_feature update params.pole={u:1,v:0,point:[8,8,1]} (omitted weight retained) or params.net. Refine without changing the shape using params.insertKnot={axis:U,knot:0.5}.",
 		Example:  `{"kind":"surfaceNurbs","params":{"net":{"degreeU":2,"degreeV":1,"points":[[[8,0,0],[8,8,0,0.7071067811865476],[0,8,0]],[[8,0,12],[8,8,12,0.7071067811865476],[0,8,12]]]}}}`,
 	},
+	"select": {
+		Tool: "inspect", Kind: "select", Summary: "Filter current solid topology without changing selection. All filters must pass.",
+		Required: []string{"what=select", "kind=face|edge"},
+		Optional: map[string]any{
+			"params.geometry":                 "face: plane|cylinder|cone|sphere|torus|general, edge: line|circle|arc|circular|polyline",
+			"params.mode":                     "all (default) or one. one refuses ambiguity, no match or unstable references.",
+			"params.adjacentTo":               "1..16 face topoIds, up to 2 for edges. Require every neighbor.",
+			"params.radius|length|area":       "nonnegative number or {min,max} with optional lower or upper bound",
+			"params.axis|normal|furthest":     "[x,y,z]. Axis ignores sign, normal is outward on planes. furthest keeps ties.",
+			"params.center|axisPoint":         "[x,y,z] representative center or any point on the analytic axis or line",
+			"params.tolerance|angleTolerance": "absolute measure tolerance 1e-6, directions 0.5 deg (0..45)",
+			"params.convex|cylinderRoot":      "edge flags", "bodyIndex|featureId": "scope, body is zero based", "params.start|limit": "zero-based offset, page size 1..24",
+		},
+		Notes:   "Preview topology in mm. Areas, extents and curve recognition can be approximate. Check problem before reusing topoId and pass docId/ifRevision on mutation. Use nextInspect to continue.",
+		Example: `{"what":"select","kind":"face","params":{"geometry":"cylinder","axis":[0,0,1],"radius":3,"axisPoint":[10,0,0],"mode":"one"}}`,
+	},
+	"compare": {
+		Tool: "inspect", Kind: "compare", Summary: "Compare the active solid to a second open part in world coordinates.",
+		Required: []string{"what=compare", "params.referenceDocId"},
+		Optional: map[string]any{"params.referenceRevision": "guard for the reference", "docId": "active candidate", "ifRevision": "guard for candidate"},
+		Notes:    "Use workspace status for IDs. Each part needs one closed exact solid with no free sheets. missing = reference minus candidate. extra = candidate minus reference. Volumes in mm³, centers and OCCT fuzzy tolerance in mm. match requires empty cuts and consistent mass, surface area and shell count. Different face splits can match.",
+		Example:  `{"what":"compare","params":{"referenceDocId":"doc1","referenceRevision":3}}`,
+	},
 	"surfaces": {
 		Tool: "inspect", Kind: "surfaces", Summary: "Read sheet summaries or probe a NURBS, Coons or blend patch.",
 		Required: []string{"what=surfaces"},
@@ -871,7 +894,7 @@ func schemaIndexPayload() map[string]any {
 		"primitives": prims,
 		"features":   feats,
 		"profiles":   profs,
-		"inspection": []string{"views", "section_view", "pick", "ray", "holes", "surfaces", "loop", "tangent"},
+		"inspection": []string{"views", "section_view", "pick", "ray", "holes", "compare", "select", "surfaces", "loop", "tangent"},
 		"workflows":  []string{"build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "repair", "diagnose", "sldprt"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,
@@ -1180,7 +1203,7 @@ func textProfileTool(t mcp.Tool) mcp.Tool {
 	t.InputSchema = map[string]any{
 		"type": "object", "required": []string{"what"},
 		"properties": map[string]any{
-			"what": map[string]any{"type": "string", "enum": []string{"summary", "views", "section_view", "pick", "ray", "holes", "schema", "check", "mass", "features", "surfaces", "sketches", "faces", "edges", "profile", "measure", "exact", "references", "runtime"}},
+			"what": map[string]any{"type": "string", "enum": []string{"summary", "views", "section_view", "pick", "ray", "holes", "compare", "select", "schema", "check", "mass", "features", "surfaces", "sketches", "faces", "edges", "profile", "measure", "exact", "references", "runtime"}},
 			"view": map[string]any{"type": "string", "enum": []string{"front", "top", "side", "left", "right", "bottom", "back"}},
 			"kind": map[string]any{"type": "string"}, "id": map[string]any{"type": "string"},
 			"at": vec, "probes": map[string]any{"type": "array", "items": vec}, "layers": map[string]any{"type": "integer"},

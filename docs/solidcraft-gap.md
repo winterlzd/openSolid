@@ -8,7 +8,7 @@
 
 1. **特征重建。** [SolidCraft v0.65.0 记录](https://github.com/tangency-labs/solidcraft/releases/tag/v0.65.0)列出读回 STEP 后的分裂圆柱壁、带圆角和底部倒角的盒体抽壳，以及 G2 圆角的修复和加速。openSolid 已能在编辑时校验受支持的 OCCT 历史并复用未变前缀，但并非所有可选特征都能进入精确历史。当前已补三个已有样件，见下表。下一组应覆盖圆角与孔相交、导入后分裂的圆柱壁、上游改变后重选面和关联尺寸。
 2. **大装配与下游引用。** SolidCraft 公布的 STEP 装配导入上限是 100,000 个实体；openSolid 的 [交换协议](../desktop/internal/exchange/assembly_request.go) 分别限制 4,096 个零件定义和 4,096 个实例，[导入](../desktop/internal/cad/assembly_import.go) 还检查三角形总量。实体、定义和实例不是同一单位，不能据此计算性能倍数。更有意义的对照是重复件与不同零件分开测首次载入、峰值内存、改孔距后的配合和剖视标注。
-3. **脚本与互操作。** SolidCraft 的 `model.select` 能按几何属性和邻接关系筛选，唯一匹配模式会报告歧义。openSolid 有拓扑 ID、拾取、剖切、测厚和试算，但尚缺统一的多条件选择与歧义报告。已有的 [FCStd、SLDPRT、F3D 路径](../desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换) 也不意味着能还原原厂草图、配合及特征历史。
+3. **脚本与互操作。** SolidCraft 的 `model.select` 能按几何属性和邻接关系筛选，唯一匹配模式会报告歧义。openSolid 本轮加入[组合筛选和歧义报告](../desktop/MCP.md#按几何条件选面和边)，限已完成零件的面与边。面积、极值与部分曲线来自预览拓扑。已有的 [FCStd、SLDPRT、F3D 路径](../desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换) 也不意味着能还原原厂草图、配合及特征历史。
 
 ### v0.66.0 源码复核
 
@@ -26,6 +26,9 @@
 1. **独立曲面与实体。** [曲面顶盖批处理](../desktop/testdata/advanced/nurbs-solid.json) 用 3 × 3 的双二次控制网作为 20 × 16 × 10 mm 底座的顶面。中间控制点比周边高 `a`，高度增量为 `4a·u(1−u)v(1−v)`。积分得到体积 `320 × (10+a/9)`。取 9 和 18 mm，OCCT 报告 **3520 和 3840 mm³**。初始质心为 (0, 0, 5.52) mm，一个实体、六个面，STEP 与 IGES 回读通过。一个边界点产生 0.002 mm 缝隙时，严格模式拒绝该次修改。见[服务回归](../desktop/service_nurbs_test.go)。
 2. **边界与连续性。** 直线、圆弧和三次插值样条分成有理 Bézier 段。配对段在齐次坐标中统一分母和次数，构造四边 Coons 或沿截面共同法向的三次、五次过渡。检查边界、端部导数、法向和曲率，插入节点应保持原形。[新版混接](../desktop/testdata/advanced/coons-blend.osd) 重放 [knit.json](../desktop/testdata/advanced/knit.json) 得到 1 个开放壳、4 个面、面积 **764.4874 mm²**。旧 [knit.osd](../desktop/testdata/advanced/knit.osd) 保持原有网格定义。尚不能指定两条任意实体边及各自的支撑面，也没有多排 U/V 曲线网与自由裁剪。
 3. **离线零件。** 用 [Actions 组件](https://github.com/winterlzd/openSolid/actions/runs/49695327925) 和 MCP 对 SW 2026 私有样件实测。保存实体为 1 体、1 壳，13 个平面、26 个圆柱面，体积 **49920.187795 mm³**。独立 OCCT 读回 STEP 为 **49920.187807 mm³**。导入阶段有拟合，采样偏差不构成全域误差保证。另恢复 7 张可编辑草图，36 个图元、93 条约束（含 23 个驱动尺寸），逐个增加 0.1（长度用 mm，角度用度）、撤销、重做。每张都有闭合轮廓，2 张完全定义，5 张仍有自由度。草图与保存实体独立，原始依赖关系、特征历史和标注排布仍有缺口。另测 3 个 SW 2022 样件共恢复 4 张草图，SW 2011 样件只恢复实体。两类结果均不代表对任意版本的保证。
+
+4. **柱根过渡。** [柱根圆角](../desktop/testdata/advanced/root-fillet.json) 的两条相贯直边采用 R6 时 OCCT 体积为 **11034.4011 mm³**，将半径改为 4 mm 后为 **11008.5170 mm³**。检查 STEP、IGES、单边与双边、斜端板、贯穿槽切开的柱壁和失效引用。适用于圆柱与平行于轴线的平面之间有完整支撑带的恒半径凹边。一般曲面交线仍是缺口。
+5. **几何筛选。** 两个 Ø6 通孔同轴向，先只按半径与轴向查询会得到两个候选。增加轴线上一点只保留一面，再按该面及顶面共边得到完整孔口。见 [MCP 回归](../desktop/mcp_test.go) 的 `TestMCPGeometricSelection`。圆柱与垂直端面的交圈采用已知轴和半径，以避免将裁剪弦上的新增顶点当成设计圆上的点。
 
 ### v19 精确重建回归
 

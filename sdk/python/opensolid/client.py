@@ -762,6 +762,55 @@ class OpenSolidClient:
         res = self.call_tool("workspace", args, if_revision=if_revision)
         return res if isinstance(res, dict) else {"result": res}
 
+    def select(
+        self,
+        kind: str,
+        *,
+        geometry: str | None = None,
+        mode: str | None = None,
+        radius: float | Mapping[str, float] | None = None,
+        area: float | Mapping[str, float] | None = None,
+        length: float | Mapping[str, float] | None = None,
+        normal: Sequence[float] | None = None,
+        axis: Sequence[float] | None = None,
+        axis_point: Sequence[float] | None = None,
+        center: Sequence[float] | None = None,
+        furthest: Sequence[float] | None = None,
+        adjacent_to: Sequence[str] | None = None,
+        angle_tolerance: float | None = None,
+        tolerance: float | None = None,
+        convex: bool | None = None,
+        cylinder_root: bool | None = None,
+        doc_id: str | None = None,
+        if_revision: int | None = None,
+        body_index: int | None = None,
+        feature_id: str | None = None,
+        start: int | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Query faces or edges. mode="one" fails on missing or ambiguous matches."""
+        options = _drop_none({
+            "geometry": geometry,
+            "mode": mode,
+            "radius": radius,
+            "area": area,
+            "length": length,
+            "normal": list(normal) if normal is not None else None,
+            "axis": list(axis) if axis is not None else None,
+            "axisPoint": list(axis_point) if axis_point is not None else None,
+            "center": list(center) if center is not None else None,
+            "furthest": list(furthest) if furthest is not None else None,
+            "adjacentTo": list(adjacent_to) if adjacent_to is not None else None,
+            "angleTolerance": angle_tolerance,
+            "tolerance": tolerance,
+            "convex": convex,
+            "cylinderRoot": cylinder_root,
+            "bodyIndex": body_index,
+            "featureId": feature_id,
+        })
+        return self.inspect("select", kind=kind, doc_id=doc_id, if_revision=if_revision,
+                            start=start, limit=limit, params=options)
+
     def inspect(
         self,
         what: str = "summary",
@@ -801,6 +850,8 @@ class OpenSolidClient:
         category: str | None = None,
         size: str | None = None,
         params: Mapping[str, Any] | None = None,
+        reference_doc_id: str | None = None,
+        reference_revision: int | None = None,
         uv: Sequence[float] | None = None,
         patch: int | None = None,
         pole: Sequence[int] | None = None,
@@ -809,6 +860,8 @@ class OpenSolidClient:
         """Call ``inspect`` tool (read-only geometry, topology, eval, snapshot)."""
         opts = dict(params or {})
         opts.update(_drop_none({
+            "referenceDocId": reference_doc_id,
+            "referenceRevision": reference_revision,
             "uv": list(uv) if uv is not None else None,
             "patch": patch,
             "pole": list(pole) if pole is not None else None,

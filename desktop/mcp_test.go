@@ -6631,3 +6631,143 @@ func TestMCPExactCylinderRoots(t *testing.T) {
 		t.Fatal(restored.Model, err)
 	}
 }
+
+func TestMCPCompareOpenParts(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	part := func(x int) obj {
+		c.mustTool("workspace", obj{"action": "new", "docKind": "part"})
+		c.mustTool("create_primitive", obj{"kind": "box", "min": []int{-24, -12, 0}, "max": []int{24, 12, 8}})
+		c.mustTool("create_primitive", obj{"kind": "cylinder", "op": "cut", "from": []int{x, 0, -1}, "to": []int{x, 0, 9}, "radius": 3})
+		return c.mustTool("workspace", obj{"action": "status"})
+	}
+	ref, active := part(-10), part(10)
+	aid, rid := str(active, "activeDocId"), str(ref, "activeDocId")
+	rev := int(num(ref, "revision"))
+	if aid == "" || rid == "" || aid == rid {
+		t.Fatal(active)
+	}
+	for _, params := range []obj{{}, {"referenceDocId": aid}, {"referenceDocId": "invalid"}, {"referenceDocId": rid, "referenceRevision": rev + 99}} {
+		if _, bad, _ := c.callTool("inspect", obj{"what": "compare", "params": params}); !bad {
+			t.Fatal("accepted", params)
+		}
+	}
+	t.Run("OCCT", func(t *testing.T) {
+		requireOCCT(t)
+		got := c.mustTool("inspect", obj{"what": "compare", "params": obj{"referenceDocId": rid, "referenceRevision": rev}})
+		if got["docId"] != aid || got["referenceDocId"] != rid || num(got, "revision") != num(active, "revision") {
+			t.Fatal(got)
+		}
+		diff := got["comparison"].(obj)
+		if diff["match"] != false || math.Abs(num(diff["reference"].(obj), "volume")-num(diff["candidate"].(obj), "volume")) > 1.e-6 {
+			t.Fatal(diff)
+		}
+		for key, x := range map[string]float64{"extra": -10, "missing": 10} {
+			res := diff[key].(obj)
+			if math.Abs(num(res, "volume")-72*math.Pi) > 1e-5 || math.Abs(num(res["center"].(obj), "x")-x) > 1e-6 {
+				t.Fatal(key, res)
+			}
+		}
+		if status := c.mustTool("workspace", obj{"action": "status"}); num(status, "revision") != num(active, "revision") || status["activeDocId"] != aid {
+			t.Fatal(status)
+		}
+	})
+	a := &mcpAdapter{svc: s}
+	pair, failure := a.comparePlans(mcpInspectArgs{ReferenceDocID: rid})
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	c.mustTool("workspace", obj{"action": "switch", "docId": rid})
+	if !a.comparisonResult(pair, exchange.PartDifference{}).IsError {
+		t.Fatal("published to a different active tab")
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	c.mustTool("workspace", obj{"action": "switch", "docId": aid})
+	if !a.comparisonResult(pair, exchange.PartDifference{}).IsError {
+		t.Fatal("published a stale comparison")
+	}
+}
+
+func TestMCPGeometricSelection(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("create_primitive", obj{"kind": "box", "min": []int{-24, -12, 0}, "max": []int{24, 12, 8}})
+	var last obj
+	for _, x := range []int{-10, 10} {
+		last = c.mustTool("create_primitive", obj{"kind": "cylinder", "op": "cut", "from": []int{x, 0, -1}, "to": []int{x, 0, 9}, "radius": 3})
+	}
+	query := func(kind string, p obj) obj { return obj{"what": "select", "kind": kind, "params": p} }
+	one := func(kind string, p obj) obj {
+		t.Helper()
+		p["mode"] = "one"
+		r := c.mustTool("inspect", query(kind, p))
+		if num(r, "total") != 1 || str(r, "topoId") == "" || num(r, "revision") != num(last, "revision") {
+			t.Fatal(r)
+		}
+		row := r["matches"].([]any)[0].(obj)
+		if row["topoId"] != r["topoId"] || row["problem"] != nil {
+			t.Fatal(row)
+		}
+		return row
+	}
+	filter := obj{"geometry": "cylinder", "radius": 3, "axis": []int{0, 0, -1}, "limit": 1, "mode": "one"}
+	got, bad, reason := c.callTool("inspect", query("face", filter))
+	if !bad || got["error"] != "ambiguous_selection" {
+		t.Fatalf("should reject ambiguous selection %v %s", got, reason)
+	}
+	detail := got["detail"].(obj)
+	if num(detail, "total") != 2 || num(detail, "count") != 1 || detail["topoId"] != nil {
+		t.Fatal(detail)
+	}
+	next := detail["nextInspect"].(obj)
+	page := c.mustTool("inspect", next)
+	if num(page, "start") != 1 || num(page, "count") != 1 || page["matches"].([]any)[0].(obj)["topoId"] == detail["matches"].([]any)[0].(obj)["topoId"] {
+		t.Fatal(page)
+	}
+	filter["axisPoint"] = []int{10, 0, 0}
+	hole := one("face", filter)
+	if hole["featureId"] != last["createdId"] || math.Abs(num(hole, "radius")-3) > 1e-9 {
+		t.Fatal(hole, last)
+	}
+	top := one("face", obj{"furthest": []int{0, 0, 1}})
+	if top["geometry"] != "plane" || math.Abs(num(top, "reach")-8) > 1e-7 {
+		t.Fatal(top)
+	}
+	flat := one("face", obj{"normal": []int{0, 0, 2}, "area": obj{"min": 1000}, "adjacentTo": []any{hole["topoId"]}})
+	if flat["topoId"] != top["topoId"] {
+		t.Fatal(flat)
+	}
+	rim := one("edge", obj{"geometry": "circular", "adjacentTo": []any{top["topoId"], hole["topoId"]}, "length": obj{"min": 18, "max": 19}})
+	if rim["geometry"] != "circle" || math.Abs(num(rim, "length")-6*math.Pi) > 1e-6 {
+		t.Fatal(rim)
+	}
+	fromFeature := one("edge", obj{"geometry": "circle", "featureId": last["createdId"], "furthest": []int{0, 0, 1}})
+	if fromFeature["topoId"] != rim["topoId"] {
+		t.Fatal(fromFeature)
+	}
+	all := c.mustTool("inspect", query("edge", obj{"geometry": "line", "length": 8, "axis": []int{0, 0, -1}}))
+	if num(all, "total") != 4 {
+		t.Fatal(all)
+	}
+	if empty := c.mustTool("inspect", query("face", obj{"radius": 20})); num(empty, "total") != 0 {
+		t.Fatal(empty)
+	}
+	for _, p := range []obj{
+		{"raddius": 3}, {"Radius": 3}, {"axis": []any{nil, 1, 0}}, {"axis": []int{0, 0, 0}}, {"axisPoint": []int{0, 1}}, {"normal": []int{0, 0, 1}, "angleTolerance": 48},
+		{"length": 1}, {"bodyIndex": 3}, {"radius": obj{"max": 1, "min": 2}}, {"adjacentTo": []string{"missing"}}, {"geometry": "line"},
+		{"mode": "one", "radius": 9}, {"mode": "one", "start": 1}, {"radius": nil}, {"kind": "edge"},
+	} {
+		if _, bad, _ := c.callTool("inspect", query("face", p)); !bad {
+			t.Fatalf("invalid query accepted %+v", p)
+		}
+	}
+	if status := c.mustTool("workspace", obj{"action": "status"}); num(status, "revision") != num(last, "revision") {
+		t.Fatal("selection changed active document")
+	}
+	c.mustTool("create_feature", obj{"kind": "chamfer", "edgeTopoIds": []any{rim["topoId"]}, "distance": .5, "docId": page["docId"], "ifRevision": page["revision"]})
+	if _, bad, why := c.callTool("inspect", next); !bad || !strings.Contains(why, "revision_conflict") {
+		t.Fatal("stale page accepted", why)
+	}
+}

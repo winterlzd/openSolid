@@ -110,6 +110,29 @@ with OpenSolidClient("http://127.0.0.1:1206/mcp?profile=text") as client:
     client.sketch("cancel")
 ```
 
+### Find a hole rim by geometry
+
+On a plate with one 8 mm through hole and a top face normal to +Y, query the face and restrict the edge to its boundary. Use the returned revision for the next call. With `mode="one"`, missing, ambiguous and unstable matches raise `ToolError`. Omit the mode to page through candidates. Area and directional extrema use preview topology.
+
+```python
+top = client.select("face", geometry="plane", normal=(0, 1, 0), mode="one")
+rim = client.select("edge", geometry="circle", radius=4, adjacent_to=[top["topoId"]],
+                    mode="one", doc_id=top["docId"], if_revision=top["revision"])
+print(rim["topoId"])
+```
+
+### Compare two open parts
+
+The active tab holds the candidate. Read the reference ID and revision from the same workspace snapshot. Both parts need a single closed exact solid. Missing material is measured on the reference and extra material on the candidate. The comparison uses world coordinates.
+
+```python
+status = client.workspace("status")
+reference = next(tab for tab in status["tabs"] if tab["title"] == "Reference")
+report = client.inspect("compare", doc_id=status["activeDocId"], if_revision=status["revision"],
+                        reference_doc_id=reference["id"], reference_revision=reference["revision"])
+print(report["comparison"])
+```
+
 ### Inspect and refine a rational surface
 
 Start with an empty part. Each row runs along U. Coordinates are in millimetres and the optional fourth value is a positive weight. Both parameters run from zero to one.

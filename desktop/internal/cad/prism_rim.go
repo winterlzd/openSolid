@@ -21,6 +21,9 @@ func cylinderRim(pts []Vec3, a, b FaceSurface) (kind string, center, axis Vec3, 
 	}
 	center = b.Origin.Add(axis.Scale(a.Origin.Sub(b.Origin).Dot(axis)))
 	tol := math.Max(1e-6, 1e-7*b.Radius)
+	// A closed ring can start inside any clipped chord. Its tessellation
+	// seam is arbitrary, unlike the true endpoints of an open arc.
+	closed := pts[0].Dist(pts[len(pts)-1]) <= tol
 	on := 0
 	for i, p := range pts {
 		rel := p.Sub(center)
@@ -29,10 +32,12 @@ func cylinderRim(pts []Vec3, a, b FaceSurface) (kind string, center, axis Vec3, 
 		}
 		err := rel.Len() - b.Radius
 		if math.Abs(err) <= tol {
-			on++
+			if !closed || i != 0 {
+				on++
+			}
 			continue
 		}
-		if i == 0 || i == len(pts)-1 || err > tol || err < -b.Radius*.01 {
+		if !closed && (i == 0 || i == len(pts)-1) || err > tol || err < -b.Radius*.01 {
 			return
 		}
 	}
@@ -40,7 +45,7 @@ func cylinderRim(pts []Vec3, a, b FaceSurface) (kind string, center, axis Vec3, 
 		return
 	}
 	kind = "arc"
-	if pts[0].Dist(pts[len(pts)-1]) <= tol {
+	if closed {
 		kind = "circle"
 	}
 	return kind, center, axis, b.Radius, true

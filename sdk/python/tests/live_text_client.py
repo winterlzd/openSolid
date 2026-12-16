@@ -19,6 +19,10 @@ with OpenSolidClient(sys.argv[1]) as client:
     built = client.build_part(ops, strict=True, **trial.commit_guard)
     assert built.ok and built.summary.body_count == 1 and built.revision == client.revision
 
+    top = client.select("face", geometry="plane", normal=(0, 1, 0), mode="one")
+    rim = client.select("edge", geometry="circle", radius=4, adjacent_to=[top["topoId"]],
+                        mode="one", doc_id=top["docId"], if_revision=top["revision"])
+    assert rim["total"] == 1 and rim["topoId"] == rim["matches"][0]["topoId"]
     cut = client.inspect("section_view", view="top", offset=4, at=[0], map_width=0)["views"][0]
     assert cut["loopCount"] == 2 and len(cut["rows"][0]["materialU"]) == 2
     picked = client.inspect("pick", view="top", probes=[(0, 0), (10, 0)], layers=2)["views"][0]["probes"]

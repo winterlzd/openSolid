@@ -690,6 +690,34 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `inspect {"what":"runtime"}` 返回平台、架构、OCCT 组件可用状态和视口状态。原生三维视口完成一帧后返回 `viewport:"webgl2"` 与缓冲区像素宽高。工程图显示 `viewport:"svg"` 与画布的 CSS 尺寸。`docType`、`docId` 与 `revision` 标识已显示的内容，`boot` 与 `visible` 表示前端启动阶段和页面可见状态。零件返回树节点数量 `features`、活动可见曲面数 `visibleSurfaces` 和视口中已提交的参考点、坐标系标记数量 `datumPoints`、`datumFrames`，装配体返回树中的 `components`、`mates` 和视口里可见的子装配零件数 `assemblyLeaves`，工程图返回 `views`、`dimensions` 和已提交标注框数 `controls`。不含标签内容或隐藏画布的统计。无窗口为 `headless`，等待就绪可能返回 `loading` 或 `pending`，图形上下文中断为 `lost`。
 - `inspect` 的 `faces`、`edges` 可带 `problem`（`ambiguous`、`missing`、`split`）。只选无错误的标识。实体细节特征不会将失效的边面 ID 转为近邻坐标搜索。创建、参数编辑和批处理对新出现的下游特征错误拒绝提交。
 
+#### 按几何条件选面和边
+
+`inspect` 的 `what=select` 在同一修订的已完成零件上查找对象，返回可传给后续命令的 `topoId`。查询不改变屏幕选择。下面先在有两个同半径通孔的零件上找穿过指定点的孔轴，再查孔口边。第二次调用要换成第一步读到的真实标识和修订号。
+
+```json
+{"what":"select","kind":"face","params":{"geometry":"cylinder","axis":[0,0,1],"axisPoint":[10,0,0],"radius":3,"mode":"one"}}
+```
+
+```json
+{"what":"select","kind":"edge","params":{"docId":"doc1","ifRevision":4,"adjacentTo":["hole-wall-id"],"geometry":"circular","furthest":[0,0,1],"mode":"one"}}
+```
+
+- `mode=one` 仅在唯一且标识可用时返回顶层 `topoId`。找不到、歧义或引用失效分别返回 `no_match`、`ambiguous_selection`、`unstable_reference`，用 `detail.matches` 细化条件。默认 `mode=all`，按 `start` 和 `limit` 分页，每页默认 8、最多 24 个。原样重放 `nextInspect`，修改文档后重新查询。
+- 每个条件都须满足。可按 `featureId`、从零计数的 `bodyIndex`、`center`（面参考点、圆心或两端中点）与 `adjacentTo` 限定。相邻面须逐一共边，边须属于列出的每个面。共点不计。面支持 `plane/cylinder/cone/sphere/torus/general`、`area` 和平面的有向 `normal`。边支持 `line/circle/arc/circular/polyline`、`length`、`convex`、`cylinderRoot`，其中 `circular` 合并圆和圆弧。
+- `radius`、`length`、`area` 支持数值或含端点区间（如 `{"min":18,"max":19}`，任一界可省）。`axis` 不区分正负，`axisPoint` 检查点到轴线的距离。`furthest` 按指定方向找最远对象，同一高度优先选朝外平面或整体处在该高度的边。默认 `tolerance=0.000001`（mm，面积用 mm²）和 `angleTolerance=0.5` 度。
+- `source=previewTopology` 使用建模面的解析属性与预览拓扑。圆柱与垂直平面的交圆可保留设计半径。面积、极值及缺少解析来源的曲线仍可能近似，最终交付要检查精确结果。返回的向量仅描述参考点、方向和轴。
+
+#### 两个零件的几何比较
+
+在两个标签页中分别打开参考零件和候选零件，激活候选，调用 `workspace` 的 `{"action":"status"}`。按返回值填写活动文档和参考页的 ID 与修订号，再调用 `inspect`。
+
+```json
+{"what":"compare","params":{"docId":"doc2","ifRevision":8,"referenceDocId":"doc1","referenceRevision":3}}
+```
+
+- 两个模型各需一个可精确重建的封闭实体，使用当前世界坐标，不自动配准。比较前后检查双方修订号，切换或关闭候选页、修改任一零件都会使过期结果失效。
+- `comparison.missing` 是参考件减候选件，`extra` 是候选件减参考件，分别返回残余实体数、体积（mm³）及非空时的质心（mm）。`match` 还要求壳数一致，体积和面积在积分容差内。两次差集使用 OCCT 的 0.000001 mm 模糊容差。通过表示在该容差下未发现材料差异，拓扑分割、参数依赖、材料属性和制造公差需要另外核对。
+
 #### 失效引用与精确交付
 
 - `inspect` 的 `what=sketches` 提供 `supportRef` 和失效时的 `supportError`。用 `sketch` 的 `action=reattach`、`sketchId` 和 `faceTopoId` 或 `plane` 重选。可作为 `build_part` 的 `sketch` 操作，整批成功后关联文档只刷新一次。

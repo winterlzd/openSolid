@@ -231,10 +231,12 @@ type mcpMeasureRefArg struct {
 }
 
 type mcpInspectArgs struct {
-	UV         []float64 `json:"uv,omitempty"`
-	Patch      *int      `json:"patch,omitempty"`
-	Pole       []int     `json:"pole,omitempty"`
-	FaceTopoID string    `json:"faceTopoId,omitempty"`
+	ReferenceDocID    string    `json:"referenceDocId,omitempty"`
+	ReferenceRevision *int      `json:"referenceRevision,omitempty"`
+	UV                []float64 `json:"uv,omitempty"`
+	Patch             *int      `json:"patch,omitempty"`
+	Pole              []int     `json:"pole,omitempty"`
+	FaceTopoID        string    `json:"faceTopoId,omitempty"`
 	mcpRevisionGuard
 	Direction   []float64          `json:"direction,omitempty"`
 	Offset      *float64           `json:"offset,omitempty"`
@@ -301,8 +303,14 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 	if err != nil {
 		return nil, err
 	}
+	if strings.EqualFold(strings.TrimSpace(args.What), "select") {
+		return a.inspectSelection(ctx, raw), nil
+	}
 	if (args.UV != nil || args.Patch != nil || args.Pole != nil) && !strings.EqualFold(strings.TrimSpace(args.What), "surfaces") {
 		return mcp.ErrorResult("uv, patch and pole are for what=surfaces"), nil
+	}
+	if (args.ReferenceDocID != "" || args.ReferenceRevision != nil) && !strings.EqualFold(strings.TrimSpace(args.What), "compare") {
+		return mcp.ErrorResult("referenceDocId and referenceRevision are for what=compare"), nil
 	}
 	if strings.EqualFold(strings.TrimSpace(args.What), "holes") {
 		out, failure := a.inspectHoles(ctx, args, false)
@@ -534,6 +542,8 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		return mcp.JSONResult(map[string]any{"overrideCount": overrides, "width": flat.Width, "length": flat.Length, "thickness": flat.Thickness, "bendCount": n, "bends": flat.Bends[:min(n, limit)], "holeCount": len(flat.Holes), "holes": flat.Holes[:min(len(flat.Holes), limit)], "truncated": n > limit || len(flat.Holes) > limit}), nil
 	case "profile":
 		return a.inspectSketchProfile(args.SketchID, limit)
+	case "compare":
+		return a.inspectComparison(args), nil
 	case "exact":
 		a.svc.mu.Lock()
 		t := a.svc.ws.activeTab()

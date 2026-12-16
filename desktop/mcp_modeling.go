@@ -4316,6 +4316,21 @@ func compactExact(r exchange.Report) any {
 	}{r, "assembled", "unsuppressed", "per-component"}
 }
 
+// Comparisons can guard the inactive tab without switching documents.
+type mcpTabSummary struct {
+	DocTabSummary
+	Revision int `json:"revision"`
+}
+
+func workspaceSummariesLocked(ws *WorkspaceManager) []mcpTabSummary {
+	tabs := ws.summaries()
+	out := make([]mcpTabSummary, len(tabs))
+	for i, t := range tabs {
+		out[i] = mcpTabSummary{t, ws.tabs[i].rev}
+	}
+	return out
+}
+
 // Keep metrics tied to the newly opened tab even if another client switches
 // tabs during a vendor conversion. Never expose archives or display caches.
 func compactImportedPart(s Snapshot) any {

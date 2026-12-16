@@ -701,6 +701,15 @@ class TestOpenSolidMCPClient(unittest.TestCase):
                    "points": [[[0, 0, 0], [8, 0, 0]], [[0, 6, 0], [8, 6, 4]]]}
             c.create_feature("surfaceNurbs", net=net, require_exact=True)
             self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"net": net, "requireExact": True})
+            c.select("edge", geometry="circular", mode="one", radius={"max": 5}, axis_point=(1, 2, 3),
+                     adjacent_to=["face1", "face2"], convex=False, body_index=0, tolerance=0)
+            query = self.state.calls[-1]["arguments"]
+            self.assertEqual((query["what"], query["kind"]), ("select", "edge"))
+            self.assertEqual(query["params"], {"geometry": "circular", "mode": "one", "radius": {"max": 5},
+                                              "axisPoint": [1, 2, 3], "adjacentTo": ["face1", "face2"],
+                                              "convex": False, "bodyIndex": 0, "tolerance": 0})
+            c.inspect("compare", reference_doc_id="part-A", reference_revision=10)
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"referenceDocId": "part-A", "referenceRevision": 10})
             c.inspect("surfaces", uv=(0.5, 0.8), patch=0)
             self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"uv": [0.5, 0.8], "patch": 0})
             c.inspect("surfaces", id="f3", pole=(1, 0))

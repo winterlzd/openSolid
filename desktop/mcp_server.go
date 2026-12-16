@@ -199,7 +199,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"what"},
 			"properties": map[string]any{
-				"what":       map[string]any{"enum": []string{"summary", "views", "section_view", "pick", "ray", "holes", "snapshot", "schema", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "sketches3d", "mass", "check", "measure", "section", "hole_standards", "curves", "materials", "draft_analysis", "cut_list", "weldment_profiles"}},
+				"what":       map[string]any{"enum": []string{"summary", "views", "section_view", "pick", "ray", "holes", "compare", "select", "snapshot", "schema", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "sketches3d", "mass", "check", "measure", "section", "hole_standards", "curves", "materials", "draft_analysis", "cut_list", "weldment_profiles"}},
 				"kind":       strT,
 				"view":       strT,
 				"id":         strT,
@@ -304,7 +304,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "manage_feature",
-		Description: "History & PMI.",
+		Description: "History",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -324,7 +324,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
-		Description: "Datums, materials",
+		Description: "Datums/materials",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -704,7 +704,7 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 		"dirty":                 t.dirty,
 		"canUndo":               len(t.undo) > 0,
 		"canRedo":               len(t.redo) > 0,
-		"tabs":                  a.svc.ws.summaries(),
+		"tabs":                  workspaceSummariesLocked(a.svc.ws),
 	}
 }
 
