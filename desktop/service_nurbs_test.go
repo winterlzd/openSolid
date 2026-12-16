@@ -29,6 +29,10 @@ func TestNurbsStrictKnitExamples(t *testing.T) {
 		// S=10t³-15t⁴+6t⁵. The bridge has radius 8+4S and
 		// z=8+sqrt(272)*t+(16-sqrt(272))*S. Integrate pi*r² dz.
 		{"blend-ring", "blend-ring", math.Pi * (8*208 + 16.*304/3 + math.Sqrt(272)*72/77), 0, 10},
+		// The angular difference stays at 45 degrees, C=cos(pi/4).
+		// Integrate pi*[64(1-S)²+144S²+192CS(1-S)] dz, where
+		// z=8+D*t+(16-D)*S and D²=464-192C.
+		{"shifted-ring", "shifted-ring", math.Pi * (8*208 + 16*(208+48*math.Sqrt2)/3 + (208-96*math.Sqrt2)*math.Sqrt(464-96*math.Sqrt2)*9/154), 0, 10},
 		// Independent integral of pi*r² dz. Natural inlet 29363/28,
 		// outlet 12*13². Bridge endpoint tangent scales sqrt(290/105.1875)
 		// and sqrt(290)/12, with weights [1,1.2,1.44,.64,.8,1].
@@ -45,7 +49,7 @@ func TestNurbsStrictKnitExamples(t *testing.T) {
 					t.Fatal(m)
 				}
 				planes := uint32(5)
-				if tc.doc == "natural-loft" || tc.doc == "blend-ring" || tc.doc == "flared-nozzle" {
+				if tc.doc == "natural-loft" || tc.doc == "blend-ring" || tc.doc == "flared-nozzle" || tc.doc == "shifted-ring" {
 					planes = 2
 				}
 				if m.Faces != tc.faces || tc.volume != 0 && (m.Solids != 1 || m.Planes != planes) || tc.area != 0 && (m.Solids != 0 || m.SurfaceFaces != tc.faces) {
@@ -98,11 +102,25 @@ func TestNurbsStrictKnitExamples(t *testing.T) {
 				check(*saved.Undo().Kernel.Metrics)
 				return
 			}
-			if tc.doc == "blend-ring" || tc.doc == "flared-nozzle" {
+			if tc.doc == "blend-ring" || tc.doc == "flared-nozzle" || tc.doc == "shifted-ring" {
 				id := snap.Features[2].ID
 				p, err := saved.GetFeature(id)
 				if err != nil || len(p.BlendEnds) != 2 || p.BlendEnds[0].Side != "v1" || p.BlendEnds[1].Side != "v0" {
 					t.Fatal(p, err)
+				}
+				if tc.doc == "shifted-ring" {
+					if p.BlendEnds[1].Seam != .125 || !snap.FeatureDetails[0].ClosedSection || !snap.FeatureDetails[1].ClosedSection {
+						t.Fatal(p.BlendEnds)
+					}
+					// Move the common cut across the parameter wrap, then reverse
+					// both ends. The 45-degree relative rotation is unchanged.
+					p.BlendEnds[0].Seam, p.BlendEnds[1].Seam = .875, 0
+					p.BlendEnds[0].Reverse, p.BlendEnds[1].Reverse = true, true
+					moved, err := saved.UpdateFeature(id, p)
+					if err != nil || moved.Kernel.Metrics == nil || moved.Kernel.Metrics.Faces != 10 || math.Abs(moved.Kernel.Metrics.Volume-tc.volume) > 1e-5 {
+						t.Fatal(err, moved.Kernel)
+					}
+					check(*saved.Undo().Kernel.Metrics)
 				}
 				if tc.doc == "blend-ring" {
 					// G0 at both ends is a plain conical frustum.

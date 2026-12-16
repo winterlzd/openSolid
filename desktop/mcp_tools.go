@@ -234,6 +234,7 @@ type mcpMeasureRefArg struct {
 }
 
 type mcpBoundaryProbe struct {
+	Seam    float64  `json:"seam,omitempty"`
 	Side    string   `json:"side"`
 	T       *float64 `json:"t"`
 	Reverse bool     `json:"reverse,omitempty"`

@@ -12,6 +12,7 @@ import (
 // Reverse changes its traversal, not the outward cross-boundary derivative.
 type SurfaceBlendEnd struct {
 	Side       string  `json:"side,omitempty"`
+	Seam       float64 `json:"seam,omitempty"`
 	Reverse    bool    `json:"reverse,omitempty"`
 	Continuity string  `json:"continuity"`
 	Gain       float64 `json:"gain,omitempty"`
@@ -74,6 +75,9 @@ func (f *Feature) validateBlendEnds() error {
 		}
 		if e.Gain != 0 && !(e.Gain >= .1 && e.Gain <= 4) || e.order() == 0 && e.weight(1) != 1 {
 			return fmt.Errorf("第 %d 端的强度须在 0.1–4 之间，G0 端没有强度控制", i+1)
+		}
+		if !(e.Seam >= 0 && e.Seam < 1) || e.Seam != 0 && !bridge {
+			return fmt.Errorf("第 %d 端的起点参数限闭合截面，范围为 [0,1)", i+1)
 		}
 		if bridge {
 			switch e.Side {

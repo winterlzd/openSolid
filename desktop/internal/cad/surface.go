@@ -41,6 +41,7 @@ func (f *Feature) IsOpenSurface() bool {
 type SurfaceBody struct {
 	PatchCount           int
 	Seams                []SurfaceSeamCheck
+	InternalSeams        *SurfaceSeamCheck
 	ID                   string
 	ConsumedBy           string
 	BoundaryLoops        int
@@ -236,6 +237,10 @@ func (d *Document) evaluateSurface(f *Feature, res *BuildResult) (*Mesh, Surface
 			}
 			info.PatchCount = len(bridge.patches)
 			info.Seams, e = bridge.checkSeams()
+			if e != nil {
+				return nil, info, e
+			}
+			info.InternalSeams, e = bridge.checkCircularMeridians()
 			if e != nil {
 				return nil, info, e
 			}

@@ -15,6 +15,7 @@ type bridgeSide struct {
 	fixedU, high bool
 	section      *Plane // terminal section of a loft or extrusion, when available
 	closed       bool
+	circular     bool // every station is a complete circle
 	samples      []float64
 }
 
@@ -37,11 +38,8 @@ func (d *Document) bridgeSide(id string, end SurfaceBlendEnd) (bridgeSide, error
 	if err != nil {
 		return side, err
 	}
-	if side.Reverse {
-		slices.Reverse(side.samples)
-		for i, x := range side.samples {
-			side.samples[i] = 1 - x
-		}
+	if err := side.orientSamples(); err != nil {
+		return side, err
 	}
 	return side, nil
 }
@@ -89,26 +87,34 @@ func (s bridgeSide) axis(p splinePatch) splineAxis {
 }
 
 func (s bridgeSide) breaks() []float64 {
-	var ts []float64
+	ts := []float64{0, 1}
 	for i, p := range s.parts {
 		a := s.axis(p)
 		for _, k := range a.knots[a.degree : a.count+1] {
 			u := (float64(i) + k) / float64(len(s.parts))
-			if s.Reverse {
-				u = 1 - u
+			t := s.patchParameter(u, true)
+			if math.Abs(t-1) < 1e-14 {
+				t = 1
 			}
-			ts = append(ts, u)
+			ts = append(ts, t)
 		}
 	}
 	return ts
 }
 
 func (s bridgeSide) position(u float64) (int, float64) {
-	if s.Reverse {
-		u = 1 - u
+	n := len(s.parts)
+	x := s.patchParameter(u, false) * float64(n)
+	// At a corner choose the outgoing tangent, except at the final
+	// parameter where the incoming tangent belongs to the last span.
+	if s.closed && math.Abs(x-math.Round(x)) < 1e-13 {
+		k := int(math.Round(x)) % n
+		if s.Reverse != (u == 1) {
+			return (k + n - 1) % n, 1
+		}
+		return k, 0
 	}
-	x := u * float64(len(s.parts))
-	i := min(int(x), len(s.parts)-1)
+	i := min(int(x), n-1)
 	return i, x - float64(i)
 }
 
@@ -200,7 +206,8 @@ func elevateBridgeRow(q []bridgeH, n int) []bridgeH {
 // row order is reversed during assembly. A common gain^i scales the end
 // derivative without altering the G2 normal curvature.
 func (s bridgeSide) rows(lo, hi float64, degree int, origin Vec3, scale float64) [][]bridgeH {
-	index, _ := s.position((lo + hi) / 2)
+	mid := (lo + hi) / 2
+	index, center := s.position(mid)
 	p := s.parts[index]
 	axis := s.axis(p)
 	cross := p.v
@@ -217,6 +224,13 @@ func (s bridgeSide) rows(lo, hi float64, degree int, origin Vec3, scale float64)
 	}
 	start, jet := cross.basis(h)
 	local := func(t float64) float64 {
+		if s.Seam != 0 {
+			d := (t - mid) * float64(len(s.parts))
+			if s.Reverse {
+				d = -d
+			}
+			return max(0, min(1, center+d))
+		}
 		if s.Reverse {
 			t = 1 - t
 		}
@@ -480,10 +494,7 @@ func (b *surfaceBridge) checkSeams() ([]SurfaceSeamCheck, error) {
 				if gap > 1e-7 || s.order() >= 1 && angle > 1e-5 || s.order() >= 2 && jump > 1e-7*max(1, math.Abs(ka), math.Abs(kc)) {
 					return nil, fmt.Errorf("混接第 %d 端未通过 %s 接缝校验（间隙 %.3g mm，法向夹角 %.3g°，法曲率差 %.3g/mm）", end+1, s.Continuity, gap, angle, jump)
 				}
-				metrics.Samples++
-				metrics.MaxGap = max(metrics.MaxGap, gap)
-				metrics.MaxNormalAngleDeg = max(metrics.MaxNormalAngleDeg, angle)
-				metrics.MaxCurvatureJump = max(metrics.MaxCurvatureJump, jump)
+				metrics.record(gap, angle, jump)
 			}
 		}
 	}
@@ -503,7 +514,7 @@ func (d *Document) BlendBoundaryPaths(f *Feature) [][]Vec3 {
 		if err != nil {
 			return nil
 		}
-		for _, u := range s.samples {
+		for _, u := range s.pathSamples() {
 			q, err := s.at(u, nil)
 			if err != nil {
 				return nil
@@ -520,6 +531,9 @@ func (d *Document) BlendBoundaryPaths(f *Feature) [][]Vec3 {
 // The outward vector lies in the tangent plane perpendicular to the edge.
 type SurfaceBoundaryEvaluation struct {
 	Side            string  `json:"side"`
+	Seam            float64 `json:"seam,omitempty"`
+	Circular        bool    `json:"circular,omitempty"`
+	SourceT         float64 `json:"sourceT"`
 	T               float64 `json:"t"`
 	Reverse         bool    `json:"reverse"`
 	Closed          bool    `json:"closed"`
@@ -531,11 +545,15 @@ type SurfaceBoundaryEvaluation struct {
 }
 
 func (d *Document) EvaluateBoundary(id, side string, t float64, reverse bool) (SurfaceBoundaryEvaluation, error) {
+	return d.EvaluateBoundaryAt(id, side, t, reverse, 0)
+}
+
+func (d *Document) EvaluateBoundaryAt(id, side string, t float64, reverse bool, seam float64) (SurfaceBoundaryEvaluation, error) {
 	var out SurfaceBoundaryEvaluation
 	if !(t >= 0 && t <= 1) || side != "u0" && side != "u1" && side != "v0" && side != "v1" {
 		return out, fmt.Errorf("请选择边界 u0、u1、v0 或 v1 和 [0,1] 内的参数")
 	}
-	s, err := d.bridgeSide(id, SurfaceBlendEnd{Side: side, Reverse: reverse})
+	s, err := d.bridgeSide(id, SurfaceBlendEnd{Side: side, Reverse: reverse, Seam: seam})
 	if err != nil {
 		return out, err
 	}
@@ -558,6 +576,6 @@ func (d *Document) EvaluateBoundary(id, side string, t float64, reverse bool) (S
 	if !isFinite(curvature) || !isFiniteVec3(away) || away.Len() < 1e-12 || along.Len() < 1e-12 {
 		return out, fmt.Errorf("边界微分退化")
 	}
-	return SurfaceBoundaryEvaluation{Side: side, T: t, Reverse: reverse, Closed: s.closed, Point: q.Point,
+	return SurfaceBoundaryEvaluation{Side: side, T: t, SourceT: s.sourceParameter(t), Seam: seam, Circular: s.circular, Reverse: reverse, Closed: s.closed, Point: q.Point,
 		Normal: q.Normal, Tangent: along.Unit(), Outward: away.Unit(), NormalCurvature: curvature}, nil
 }

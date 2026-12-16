@@ -1103,6 +1103,7 @@ async function bridgeControls() {
     await valid();
     assert.equal(await page.inputValue("#sf-blend-type"),"sheets");
     assert.equal(await page.inputValue("#sf-side-0"),"u1");
+    assert.equal(await page.locator("#sf-seam-0").count(),0);
     assert.equal(await page.inputValue("#sf-side-1"),"u0");
     assert.equal(await page.locator(".sf-seam").count(),2);
     await page.check("#sf-flip-1");
@@ -1210,6 +1211,44 @@ async function ringBridgeDefinition() {
   }
 }
 
+async function shiftedRingControls() {
+  await reset();
+  const page = await open();
+  try {
+    await page.evaluate(() => {
+      const call = window.mygo.callWith;
+      window.mygo.callWith = (method,args) => method === "Solid.PickDocumentPath"
+        ? Promise.resolve("testdata/advanced/shifted-ring.osd") : call(method,args);
+      window.trigger("command","open");
+    });
+    const doc = await waitForDocument(page,d=>d.features.length===6);
+    assert.equal(doc.kernel.metrics.faces,10);
+    assert.ok(Math.abs(doc.kernel.metrics.volume-10090.34026554532)<1e-5);
+    await page.locator('.node[data-kind="feature"]').nth(2).dblclick();
+    const preview = () => page.locator("#sf-result").filter({hasText:"末端"}).waitFor();
+    await preview();
+    assert.equal(await page.locator("#sf-result .sf-seam").count(),3);
+    assert.equal(await page.inputValue("#sf-seam-0"),"0");
+    assert.equal(await page.inputValue("#sf-seam-1"),"0.125");
+    await page.fill("#sf-seam-1","1");
+    await page.locator("#sf-result").filter({hasText:"起点参数须"}).waitFor();
+    await page.fill("#sf-seam-1","0.5");
+    await page.locator("#sf-result").filter({hasText:"无有效预览"}).waitFor();
+    await page.fill("#sf-seam-1","0");
+    await preview();
+    await page.click("#pm-ok");
+    const edited = await waitForDocument(page,d=>d.kernel?.metrics?.volume>10369);
+    assert.ok(Math.abs(edited.kernel.metrics.volume-10369.6270916443)<1e-5);
+    await page.evaluate(()=>window.trigger("command","undo"));
+    const old = await waitForDocument(page,d=>d.featureDetails?.[2]?.params.blendEnds?.[1]?.seam===.125);
+    assert.equal(old.featureDetails[2].params.blendEnds[1].seam,.125);
+    assert.ok(Math.abs(old.kernel.metrics.volume-doc.kernel.metrics.volume)<1e-7);
+    console.log("PASS shift a sewn ring start, reject out-of-range and folded seams, restore by undo");
+  } finally {
+    await page.close();
+  }
+}
+
 async function naturalLoftControls() {
   await reset();
   for (const [offset,radius,x,y] of [[0,6,0,0],[7,10,3,1],[28,7,-1,-2]]) {
@@ -1285,6 +1324,7 @@ try {
     await curveNetworkDefinition();
     await bridgeDefinition();
     await ringBridgeDefinition();
+    await shiftedRingControls();
   }
   assert.deepEqual(errors, []);
 } finally {

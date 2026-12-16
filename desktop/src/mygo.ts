@@ -1777,6 +1777,7 @@ export interface Feature {
 
 /** FeatureDetail carries full editable parameters and lineage for a feature. */
 export interface FeatureDetail {
+  closedSection?: boolean;
   id: string;
   params: FeatureInput;
   parents?: string[];
@@ -3443,6 +3444,7 @@ export interface SupportRef {
  */
 export interface SurfaceBlendEnd {
   side?: string;
+  seam?: number;
   reverse?: boolean;
   continuity: string;
   gain?: number;
@@ -3453,6 +3455,7 @@ export interface SurfaceBlendEnd {
  * tessellations for topology picks and the solid mass calculation stay pure.
  */
 export interface SurfaceInfo {
+  internalSeams?: SurfaceSeamCheck;
   patchCount?: number;
   seams?: SurfaceSeamCheck[];
   boundaryLoops: number;

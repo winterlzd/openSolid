@@ -117,6 +117,11 @@ with OpenSolidClient(sys.argv[1]) as client:
     assert end["surfaces"][0]["blendSides"] == ["v0", "v1"], end
     point = end["boundary"]["point"]
     assert end["boundary"]["closed"] and abs(point["z"] - 28) < 1e-10 and abs(point["y"] - 7) < 1e-10, end
+    shifted = client.inspect("surfaces", id=skin.created_id,
+                             boundary={"side": "v1", "t": .875, "reverse": True, "seam": .125})
+    edge = shifted["boundary"]
+    assert edge["circular"] and abs(edge["sourceT"] - .25) < 1e-12 and edge["seam"] == .125, edge
+    assert abs(edge["point"]["y"] - 7) < 1e-10 and edge["tangent"]["x"] > .99999, edge
     probe = client.inspect("surfaces", id=skin.created_id, patch=4, uv=(.35, 0))
     assert probe["patchCount"] == 8
     p = probe["evaluation"]["point"]

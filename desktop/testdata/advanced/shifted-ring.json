@@ -1,0 +1,16 @@
+{
+  "title": "闭合截面错位八分之一周的曲率连续变径接头",
+  "newPart": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"feature","kind":"surfaceExtrude","plane":"front","depth":8,"profile":{"kind":"circle","radius":8}},
+    {"type":"feature","kind":"surfaceExtrude","plane":"front","offset":24,"depth":8,"profile":{"kind":"circle","radius":12}},
+    {"type":"feature","kind":"surfaceBlend","surfaceIds":["$op1","$op2"],"blendEnds":[
+      {"side":"v1","continuity":"G2"},
+      {"side":"v0","seam":0.125,"continuity":"G2"}
+    ]},
+    {"type":"feature","kind":"surfaceFill","plane":"front","profile":{"kind":"circle","radius":8}},
+    {"type":"feature","kind":"surfaceFill","plane":"front","offset":32,"profile":{"kind":"circle","radius":12}},
+    {"type":"feature","kind":"surfaceKnit","op":"boss","surfaceIds":["$op4","$op1","$op3","$op2","$op5"]}
+  ]
+}

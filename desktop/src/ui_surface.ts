@@ -276,7 +276,7 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
       <p class="pm-note">也可在视口选择曲面和基准面。偏移沿基准面法向，剪裁后保留一侧，不封口。</p>`);
   }
   if (d.kind === "surfaceBlend") {
-    renderBlendFields(area,snap,d,h,group,()=>refreshSurfacePreview(undefined,units,"强度须在 0.1 到 4 之间"));
+    renderBlendFields(area,snap,d,h,group,message=>refreshSurfacePreview(undefined,units,message));
   }
   if (d.network) {
     const pointMode = !!d.network.points;
@@ -335,10 +335,12 @@ export function refreshSurfacePreview(body: BodyView | undefined, units: UnitSys
     <span>边界总长</span><b>≈ ${fmt(b.boundaryLength/unit)} ${u}</b>
     <span>边界环</span><b>${b.boundaryLoops}</b>`;
   if (b.patchCount) el.insertAdjacentHTML("beforeend",`<span>精确曲面片</span><b>${b.patchCount}</b>`);
-  b.seams?.forEach((q,i)=>{
+  const checks = [...b.seams ?? []];
+  if (b.internalSeams) checks.push(b.internalSeams);
+  checks.forEach((q,i)=>{
     const metric = (value:number) => Number(value.toPrecision(3)).toString();
     el.insertAdjacentHTML("beforeend",`
-      <span class="sf-seam">${i===0?"起端":"末端"} · ${q.samples} 点采样最大值</span>
+      <span class="sf-seam">${i===0?"起端":i===1?"末端":"内部分片"} · ${q.samples} 点采样最大值</span>
       <span>间隙</span><b>${metric(q.maxGap/unit)} ${u}</b>
       <span>法向夹角</span><b>${metric(q.maxNormalAngleDeg)}°</b>
       <span>法曲率差</span><b>${metric(q.maxCurvatureJump*unit)} /${u}</b>`);

@@ -381,7 +381,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"what":"surfaces","id":"f4","params":{"boundary":{"side":"v1","t":0.25,"reverse":false}}}
 ```
 
-返回的 `boundary` 含 `closed`、世界坐标 `point`、遍历切向 `tangent`、曲面法向 `normal`、切平面内垂直接缝的外向单位向量 `outward` 和该方向的法曲率 `normalCurvature`（1/mm）。`t` 为 [0,1] 参数，分片时各片等分参数区间，不保证等弧长。反向后 `t` 与正向的 `1-t` 对应，遍历切向取反。折角处取单侧导数。查询时请勿同时传 `uv`、`patch`、`pole` 或 `throughPoint`。
+返回的 `boundary` 含 `closed`、世界坐标 `point`、遍历切向 `tangent`、曲面法向 `normal`、切平面内垂直接缝的外向单位向量 `outward` 和该方向的法曲率 `normalCurvature`（1/mm）。`t` 为 [0,1] 参数，分片时各片等分参数区间，不保证等弧长。起点为零时，反向后的 `t` 与正向的 `1-t` 对应，遍历切向取反。折角处取单侧导数。查询时请勿同时传 `uv`、`patch`、`pole` 或 `throughPoint`。
 
 下例连接两个圆柱侧壁。最后一张曲面有两个边界环，`inspection.surfaces[0].seams` 分别汇总两端的接缝检查。要得到闭合实体，请使用[带封口和缝合的完整调用](testdata/advanced/blend-ring.json)。另见[自然放样与偏心圆筒](testdata/advanced/flared-nozzle.json)。
 
@@ -398,8 +398,20 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 }
 ```
 
-两端须同时开放或闭合。拉伸和直纹端部取完整解析截面，直纹相邻截面在每段上的圆弧角度须相同。自然三次放样使用真实的端部曲面片。控制点外推折回、起止接缝不闭合、局部奇点、公共次数超过 8、总片数超过 256 都会被拒绝。闭合混接沿用源截面起点。检查任意修改时请以 `requireExact:true` 试算，确认缝合、端盖和体积均有效。
+两端须同时开放或闭合。拉伸和直纹端部取完整解析截面，直纹相邻截面在每段上的圆弧角度须相同。自然三次放样使用真实的端部曲面片。控制点外推折回、起止接缝不闭合、局部奇点、公共次数超过 8、总片数超过 256 都会被拒绝。闭合混接默认沿用源截面起点。检查任意修改时请以 `requireExact:true` 试算，确认缝合、端盖和体积均有效。
 
+
+#### 独立指定闭合截面的起点
+
+`blendEnds` 的每端和 `inspect` 的 `params.boundary` 都可使用 `seam`。非零值限闭合截面，范围为 [0,1)，含义与未移动时在源边界上查询 `t` 相同。`reverse` 保持所选点，改变遍历方向。查询返回实际的 `sourceT`，可在不传 `seam` 和 `reverse` 时重查原位置。
+
+```json
+{"what":"surfaces","id":"f4","params":{"boundary":{"side":"v1","seam":0.125,"reverse":true,"t":0.875}}}
+```
+
+- `circular:true` 表示各站都是整圆。参数从当前起点按有理圆弧对应的转角前进，示例回到源参数 0.25。整圆每个象限占 0.25，象限内并非等角速度。其余闭合截面按 `seam ± t` 循环。角点取出发方向的单侧导数，`t=1` 取到达方向。
+- [错位接头](testdata/advanced/shifted-ring.json)在第二端设置 `"seam":0.125`，形成 45° 相位差。通过 `manage_feature` 的 `action:"update"` 提交完整的 `params.blendEnds` 修改两端。起点越界或混接折回会拒绝更新。
+- 整圆之间的混接在 `surfaces[0].internalSeams` 汇总沿四条内部分片边的 68 次采样，单位和含义同 `seams`。两端 G2 只约束端部。通用多段轮廓原有的拐角可能延续到过渡面中。
 
 #### 曲线网曲面
 

@@ -2,6 +2,13 @@
 
 更新日期：2026-12-16。开发、构建、缓存和平台约定继续以 [AGENTS.md](AGENTS.md) 为准；本文件记录当前能力、实际验证和剩余问题，不将规划视为已实现功能。
 
+## 2026-12-16 Desktop 指定闭合混接起点与内部分片验证
+
+- [旧版导入工作流](https://github.com/winterlzd/openSolid/actions/runs/49738712639)的 Windows、macOS、Linux 三个任务均成功。
+- v26 在闭合拉伸或放样边界上支持独立起点和反向，零起点仍按 v25 保存。界面和 MCP 均可编辑，边界查询返回源参数。整圆各站按相同转角变换，同时检查内部的四条分片边。一般多段边界保留原有转角。
+- [错位变径接头](desktop/testdata/advanced/shifted-ring.osd)两端错开 45°，10 面，体积 10090.340266 mm³。独立读回 STEP，逐边取 1001 点，修复有理参数平移导致的内部法曲率跳变。16 种起点及方向组合均通过 OCCT、STEP 和 IGES 回读，越界和折回不提交。
+- Go vet、带 OCCT 的 7 包竞态测试、前端类型检查、168 项前端测试、Web 构建、12 项 Python SDK 测试和实连、7 个相关界面场景通过。11 个严格样件通过实连试算及 STEP 独立回读。原始练习件与两种保存版本通过实连，23 个尺寸分别 ±0.1 的 46 次试改及材料双向差集均通过。
+
 ## 2026-12-16 Desktop 旧版复合文档与单开口抽壳
 
 - [标注位置工作流](https://github.com/winterlzd/openSolid/actions/runs/49735426867)的 Windows、macOS、Linux 三个任务均成功。

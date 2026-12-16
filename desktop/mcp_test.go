@@ -7600,7 +7600,17 @@ func TestMCPSectionBridgeBoundaryProbe(t *testing.T) {
 	values["t"], values["reverse"] = .75, true
 	q := c.mustTool("inspect", probe)
 	check(q, false, true)
+	// Reverse traverses from the chosen seam. The probe wraps through
+	// zero to the same point and tangent as the unshifted request.
+	values["t"], values["seam"] = .875, .125
+	shifted := c.mustTool("inspect", probe)
+	check(shifted, false, true)
+	request := shifted["boundary"].(obj)
+	if request["circular"] != true || math.Abs(num(request, "sourceT")-.25) > 1e-14 || num(request, "seam") != .125 {
+		t.Fatal(request)
+	}
 	for _, invalid := range []obj{
+		{"boundary": obj{"side": "v1", "t": 0, "seam": 1}}, {"boundary": obj{"side": "v1", "t": .5, "seam": -.1}},
 		{"boundary": obj{"side": "v1"}}, {"boundary": obj{"side": "u0", "t": 0}},
 		{"boundary": obj{"side": "v0", "t": 1.001}}, {"boundary": obj{"side": "v1", "t": .25, "reversed": true}},
 		{"boundary": values, "patch": 0}, {"boundary": values, "uv": []float64{.5, .5}},
@@ -7617,14 +7627,45 @@ func TestMCPSectionBridgeBoundaryProbe(t *testing.T) {
 	if num(row, "patchCount") != 4 || num(row, "boundaryLoops") != 2 || len(row["seams"].([]any)) != 2 || num(q, "revision") != num(bridge, "revision") {
 		t.Fatal(bridge)
 	}
+	inside := row["internalSeams"].(obj)
+	if num(inside, "samples") != 68 || num(inside, "maxCurvatureJump") > 1e-10 {
+		t.Fatal(inside)
+	}
 	p := bridge["evaluation"].(obj)["point"].(obj)
 	if math.Abs(math.Hypot(num(p, "x"), num(p, "y"))-10) > 1e-9 || math.Abs(num(p, "z")-16) > 1e-9 {
 		t.Fatal(p)
 	}
+	// A closed-section probe and an update use the same seam. A
+	// rejected turn must leave both the original revision and start intact.
+	left, right := obj{"side": "v1", "continuity": "G2"}, obj{"side": "v0", "continuity": "G2", "seam": .125}
+	params := obj{"blendEnds": []obj{left, right}}
+	update := obj{"action": "update", "featureId": ids[2], "params": params}
+	query := obj{"what": "surfaces", "id": ids[2]}
+	for _, badSeam := range []float64{-1, .5, 1} {
+		right["seam"] = badSeam
+		if _, bad, _ := c.callTool("manage_feature", update); !bad {
+			t.Fatal("accepted invalid seam", badSeam)
+		}
+		if r := c.mustTool("inspect", query); num(r, "revision") != num(bridge, "revision") {
+			t.Fatal("failed seam changed revision")
+		}
+	}
+	right["seam"] = .125
+	c.mustTool("manage_feature", update)
+	get := c.mustTool("inspect", query)
+	changed := get["surfaces"].([]any)[0].(obj)
+	if num(changed["blendEnds"].([]any)[1].(obj), "seam") != .125 || num(changed["internalSeams"].(obj), "maxCurvatureJump") > 1e-10 {
+		t.Fatal(changed)
+	}
+	s.Undo()
+	restored, err := s.GetFeature(ids[2].(string))
+	if err != nil || restored.BlendEnds[1].Seam != 0 {
+		t.Fatal(err, restored.BlendEnds)
+	}
 	for _, what := range []string{"surfaces", "surfaceBlend"} {
 		schema := c.mustTool("inspect", obj{"what": "schema", "kind": what})
 		b, _ := json.Marshal(schema)
-		if !bytes.Contains(b, []byte("boundary")) || !bytes.Contains(b, []byte("v1")) {
+		if !bytes.Contains(b, []byte("boundary")) || !bytes.Contains(b, []byte("seam")) || !bytes.Contains(b, []byte("v1")) {
 			t.Fatal(schema)
 		}
 	}

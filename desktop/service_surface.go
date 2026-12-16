@@ -10,6 +10,7 @@ import (
 // Only snapshot.Surfaces can carry these display attributes. BodyCount,
 // tessellations for topology picks and the solid mass calculation stay pure.
 type SurfaceInfo struct {
+	InternalSeams  *cad.SurfaceSeamCheck  `json:"internalSeams,omitempty"`
 	PatchCount     int                    `json:"patchCount,omitempty"`
 	Seams          []cad.SurfaceSeamCheck `json:"seams,omitempty"`
 	BoundaryLoops  int                    `json:"boundaryLoops"`
@@ -35,7 +36,7 @@ func surfaceView(d *cad.Document, b *cad.BuildResult, info cad.SurfaceBody) Body
 	view.Name, view.Hidden = surfaceIdentity(d, info.ID)
 	view.FeatureID = info.ID
 	view.Color = "#7bb7bd"
-	view.Surface = &SurfaceInfo{PatchCount: info.PatchCount, Seams: slices.Clone(info.Seams), BoundaryLoops: info.BoundaryLoops, BoundaryLength: info.BoundaryLength, ApproxInput: info.ApproxInput}
+	view.Surface = &SurfaceInfo{InternalSeams: info.InternalSeams, PatchCount: info.PatchCount, Seams: slices.Clone(info.Seams), BoundaryLoops: info.BoundaryLoops, BoundaryLength: info.BoundaryLength, ApproxInput: info.ApproxInput}
 	return view
 }
 

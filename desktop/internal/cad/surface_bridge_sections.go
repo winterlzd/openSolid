@@ -37,6 +37,7 @@ func (s *bridgeSide) loftBoundary(d *Document, f *Feature) error {
 	}
 	profile := loft.sections[edge]
 	s.section, s.closed = &profile.plane, loft.closed
+	s.circular = loft.closed && !slices.ContainsFunc(loft.sections, func(sec surfaceSection) bool { return !sec.circle })
 	ts := loft.breaks
 	if loft.interpolation != nil {
 		cols := len(ts) - 1
@@ -216,6 +217,9 @@ func (b *surfaceBridge) sectionMesh(id string, u, v []float64) (*Mesh, error) {
 			n--
 		}
 		for _, s := range row[:n] {
+			if closed && s < 0 {
+				s++
+			}
 			q, err := b.at(s, t)
 			if err != nil {
 				return nil, err

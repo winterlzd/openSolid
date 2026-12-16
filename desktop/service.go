@@ -351,6 +351,7 @@ type SketchSupportInput struct {
 
 // FeatureDetail carries full editable parameters and lineage for a feature.
 type FeatureDetail struct {
+	ClosedSection   bool                        `json:"closedSection,omitempty"`
 	ID              string                      `json:"id"`
 	Params          FeatureInput                `json:"params"`
 	Parents         []string                    `json:"parents,omitempty"`
@@ -4193,7 +4194,15 @@ func (s *Solid) buildFeatureDetails(t *docTab, summaries []cad.FeatureSummary, c
 			cc := c
 			capPtr = &cc
 		}
+		// Keep the topology hint for editing bridges after a downstream knit.
+		closedSection := false
+		if t.partBuild != nil && (f.Kind == cad.FeatSurfaceExtrude || f.Kind == cad.FeatSurfaceLoft) {
+			if src := t.partBuild.Surface(f.ID); src != nil {
+				closedSection = src.BoundaryLoops == 2
+			}
+		}
 		out = append(out, FeatureDetail{
+			ClosedSection:   closedSection,
 			ID:              f.ID,
 			Params:          featureToInput(f),
 			Parents:         sm.Parents,

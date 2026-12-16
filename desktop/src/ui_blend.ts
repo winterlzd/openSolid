@@ -112,7 +112,7 @@ function choices(current: string) {
 }
 
 export function renderBlendFields(area: HTMLElement, snap: Snapshot, d: FeatureDraft,
-    h: FeaturePanelHandlers, group: (title:string, html:string)=>string, invalid:()=>void) {
+    h: FeaturePanelHandlers, group: (title:string, html:string)=>string, invalid:(message:string)=>void) {
   const options = blendSources(snap, d.editingFeatureId);
   const ids = d.surfaceIds ?? [];
   const bridge = ids.length === 2;
@@ -132,11 +132,16 @@ export function renderBlendFields(area: HTMLElement, snap: Snapshot, d: FeatureD
     const title = i===0 ? "起端" : "末端";
     const sources = [...options].map(([id,label]) =>
       `<option value="${escapeHTML(id)}" ${ids[i]===id?"selected":""}>${escapeHTML(label)}</option>`).join("");
-    const section = isSection(snap.featureDetails?.find(f=>f.id===ids[i])?.params);
+    const input = snap.featureDetails?.find(f=>f.id===ids[i]);
+    const section = isSection(input?.params);
+    const closed = section && (input?.closedSection || !!e.seam);
     const side = sides.filter(k=>!section || k[0]==="v").map(k => `<option value="${k}" ${k===e.side?"selected":""}>${section?(k==="v0"?"首截面 · ":"末截面 · "):""}${k[0]!.toUpperCase()} = ${k[1]}</option>`).join("");
     return group(bridge ? `<span class="sf-side-key sf-side-${i}"></span>${title}` : title, `
       ${bridge ? `<div class="pm-row"><select id="sf-sheet-${i}" aria-label="${title}曲面">${sources}</select></div>
         <div class="pm-row"><label for="sf-side-${i}">边界</label><select id="sf-side-${i}">${side}</select></div>
+        ${closed ? `<div class="pm-row"><label for="sf-seam-${i}">起点参数</label>
+          <input id="sf-seam-${i}" aria-label="${title}起点参数" type="number" min="0" max="0.9999999999999999" step="any" required value="${e.seam ?? 0}"></div>
+          <div class="pm-note">0 ≤ 参数 &lt; 1，按曲线段均分。反向时起点不变。</div>` : ""}
         <label class="pm-check"><input type="checkbox" id="sf-flip-${i}" ${e.reverse?"checked":""}/>反向遍历</label>` : ""}
       <div class="pm-row"><label for="sf-cont-${i}">连续性</label>
         <select id="sf-cont-${i}" aria-label="${title}连续性">${choices(e.continuity)}</select></div>
@@ -164,20 +169,27 @@ export function renderBlendFields(area: HTMLElement, snap: Snapshot, d: FeatureD
   ends?.forEach((_,i)=>{
     function patch(p: Partial<SurfaceBlendEnd>, keep=false) {
       ends![i] = {...ends![i]!, ...p};
-      const valid = [...area.querySelectorAll<HTMLInputElement>('[id^="sf-gain-"]')].every(el=>el.validity.valid);
+      const valid = [...area.querySelectorAll<HTMLInputElement>('[id^="sf-gain-"],[id^="sf-seam-"]')].every(el=>el.validity.valid);
       h.update({blendEnds:ends!.map(end=>({...end})),surfaceInvalid:!valid},keep);
-      if (!valid) invalid();
+      if (!valid) invalid(area.querySelector('[id^="sf-seam-"]:invalid')
+        ? "起点参数须大于等于 0 且小于 1" : "强度须在 0.1 到 4 之间");
     }
     onSelect("sheet-"+i, id => {
       const next = [...ids];
       if (next[1-i]===id) next[1-i]=next[i]!;
       next[i]=id;
       const match=matchBlendEnds(snap,next);
-      h.update({surfaceIds:next,blendEnds:ends!.map((end,k)=>({...end,side:match[k]!.side,reverse:match[k]!.reverse}))});
+      h.update({surfaceIds:next, surfaceInvalid:false, blendEnds:ends!.map((end,k)=>({
+        ...end,side:match[k]!.side,reverse:match[k]!.reverse,seam:ids[k]===next[k]?end.seam:undefined
+      }))});
     });
     onSelect("side-"+i, side=>patch({side}));
     onSelect("cont-"+i, continuity=>patch(continuity==="G0"?{continuity,gain:undefined}:{continuity}));
     area.querySelector<HTMLInputElement>("#sf-flip-"+i)?.addEventListener("change",ev=>patch({reverse:(ev.target as HTMLInputElement).checked}));
+    area.querySelector<HTMLInputElement>("#sf-seam-"+i)?.addEventListener("input",ev=>{
+      const field = ev.target as HTMLInputElement;
+      patch(field.validity.valid ? {seam:field.valueAsNumber || undefined} : {},true);
+    });
     area.querySelector<HTMLInputElement>("#sf-gain-"+i)?.addEventListener("input",ev=>{
       const field = ev.target as HTMLInputElement;
       patch(field.validity.valid ? {gain:field.valueAsNumber} : {},true);

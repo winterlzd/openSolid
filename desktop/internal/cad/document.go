@@ -9,7 +9,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 25
+const DocumentVersion = 26
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -1184,6 +1184,9 @@ func (d *Document) forStorage() *Document {
 		if f.requiresV19() {
 			cp.Version = max(cp.Version, 19)
 		}
+		if f.shiftedSeam() {
+			cp.Version = max(cp.Version, 26)
+		}
 		if d.sectionBlend(f) {
 			cp.Version = max(cp.Version, 25)
 		}
@@ -1215,7 +1218,7 @@ func (d *Document) forStorage() *Document {
 	return &cp
 }
 
-// UnmarshalDocument reads v1–v25 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads v1–v26 parts. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -1258,6 +1261,9 @@ func (d *Document) validateLoaded() error {
 	for i, f := range d.Features {
 		if f == nil {
 			return fmt.Errorf("零件包含空特征")
+		}
+		if d.Version < 26 && f.shiftedSeam() {
+			return fmt.Errorf("指定闭合截面起点需要版本 26 或更高的文档")
 		}
 		if d.Version < 25 && d.sectionBlend(f) {
 			return fmt.Errorf("截面边界混接需要版本 25 或更高的文档")

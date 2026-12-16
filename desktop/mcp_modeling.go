@@ -4177,6 +4177,9 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 		}
 		if len(s.Seams) > 0 && (id != "" || trial) {
 			item["seams"] = s.Seams
+			if s.InternalSeams != nil {
+				item["internalSeams"] = s.InternalSeams
+			}
 		}
 		if s.ApproxInput {
 			item["approxInput"] = true
@@ -4908,9 +4911,9 @@ func surfaceQuery(t *docTab, report map[string]any, args mcpInspectArgs) error {
 		decoder := json.NewDecoder(bytes.NewReader(args.Boundary))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&probe); err != nil || probe.T == nil || args.ThroughPoint != nil || args.UV != nil || args.Patch != nil || args.Pole != nil {
-			return fmt.Errorf("用 boundary:{side,t,reverse?} 单独查询边界，t 范围为 [0,1]")
+			return fmt.Errorf("用 boundary:{side,t,reverse?,seam?} 单独查询边界，t 范围为 [0,1]")
 		}
-		q, err := t.partDoc.EvaluateBoundary(id, probe.Side, *probe.T, probe.Reverse)
+		q, err := t.partDoc.EvaluateBoundaryAt(id, probe.Side, *probe.T, probe.Reverse, probe.Seam)
 		if err != nil {
 			return err
 		}

@@ -268,7 +268,13 @@ with OpenSolidClient() as client:
                                                {"side": "v0", "continuity": "G2"}])
     info = client.inspect("surfaces", id=bridge.created_id)["surfaces"][0]
     assert info["boundaryLoops"] == 2 and len(info["seams"]) == 2
+    assert info["internalSeams"]["maxCurvatureJump"] < 1e-7
+    start = client.inspect("surfaces", id=walls[1],
+                           boundary={"side": "v0", "seam": 0.125, "reverse": True, "t": 0})
+    assert start["boundary"]["sourceT"] == 0.125
 ```
+
+For the [45° shifted ring](../../desktop/testdata/advanced/shifted-ring.json), add `"seam": 0.125` to the second `blend_ends` entry. The parameter selects a source point before reversal. Nonzero values require a closed section and must be below 1. Each rational span has equal parameter width. Complete circles use matching angular increments from the chosen points. Query `sourceT` to map a probe back to its unshifted source.
 
 `boundary` accepts an optional `reverse` flag. Traversal follows the native parameter, with equal width for each boundary piece. The returned `outward` vector lies in the tangent plane, perpendicular to the edge. `normalCurvature` is the signed normal curvature in that direction in inverse mm. Do not combine a boundary probe with a UV or control point query.
 

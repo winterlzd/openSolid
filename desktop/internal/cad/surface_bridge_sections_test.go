@@ -182,3 +182,141 @@ func TestRingBridgeNoPreferredSeam(t *testing.T) {
 		}
 	}
 }
+
+func TestShiftedSeamKnitAndSave(t *testing.T) {
+	// Independently evaluate the same correspondence before and after
+	// moving the common cut, including a reversal across the periodic join.
+	for _, tc := range []struct {
+		start, delta float64
+		reverse      bool
+	}{{.125, 0, false}, {.137, 0, true}, {.994, 0, false}, {0, .125, false}, {.98, .125, true}, {.95, .06, false}, {.099, .002, false}} {
+		d, f := sectionPair(circleSketch("a", 0, 0, 0, 8), circleSketch("b", 24, 0, 0, 12))
+		f.BlendEnds[1].Seam = tc.delta
+		base, err := d.buildBridge(f)
+		if err != nil {
+			t.Fatal(tc, err)
+		}
+		f.BlendEnds[0].Seam = tc.start
+		f.BlendEnds[1].Seam = quadrantParameter(quadrantTurns(tc.start) + quadrantTurns(tc.delta))
+		for i := range f.BlendEnds {
+			f.BlendEnds[i].Reverse = tc.reverse
+		}
+		r := d.Rebuild()
+		requireExactKnit(t, d, r, "sew")
+		q := r.Surface("bridge")
+		if q.PatchCount != 4 || q.BoundaryLoops != 2 || len(q.Seams) != 2 {
+			t.Fatal(tc, *q)
+		}
+		for _, seam := range q.Seams {
+			if seam.Samples != 38 || seam.MaxGap > 1e-10 || seam.MaxNormalAngleDeg > 1e-8 || seam.MaxCurvatureJump > 1e-10 {
+				t.Fatal(tc, seam)
+			}
+		}
+		paths := d.BlendBoundaryPaths(f)
+		for i, end := range f.BlendEnds {
+			a, err := d.EvaluateBoundary(f.SurfaceIDs[i], end.Side, end.Seam, false)
+			b, err2 := d.EvaluateBoundaryAt(f.SurfaceIDs[i], end.Side, 0, end.Reverse, end.Seam)
+			if err != nil || err2 != nil || a.Point.Dist(b.Point) > 1e-11 || b.SourceT != end.Seam || len(paths) != 2 || len(paths[i]) < 3 || paths[i][0].Dist(a.Point) > 1e-11 || paths[i][len(paths[i])-1].Dist(a.Point) > 1e-11 {
+				t.Fatal(tc, a, b, err, err2)
+			}
+		}
+		raw, err := d.Marshal()
+		if err != nil || !bytes.Contains(raw, []byte(`"version": 26`)) {
+			t.Fatal(tc, err)
+		}
+		if _, err := UnmarshalDocument(bytes.Replace(raw, []byte(`"version": 26`), []byte(`"version": 25`), 1)); err == nil {
+			t.Fatal("read downgraded shifted seam")
+		}
+		back, err := UnmarshalDocument(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := back.buildBridge(back.Feature(f.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Check the four internal meridians, independently of the two
+		// circular end seams. Uniform parameter shifts fail this test.
+		for k, p := range b.patches {
+			next := b.patches[(k+1)%len(b.patches)]
+			for j := range 101 {
+				v := float64(j) / 100
+				var x, y [3]Vec3
+				a, err := p.differential(1, v, &x)
+				c, err2 := next.differential(0, v, &y)
+				_, ka := crossSection(a, x, true)
+				_, kc := crossSection(c, y, true)
+				if err != nil || err2 != nil || a.Point.Dist(c.Point) > 1e-10 || a.Normal.Dist(c.Normal) > 1e-10 || math.Abs(ka-kc) > 1e-10 {
+					t.Fatal(tc, k, v, ka, kc, err, err2)
+				}
+			}
+		}
+		for i := range 67 {
+			s := float64(i) / 66
+			u := s
+			if tc.reverse {
+				u = -u
+			}
+			u = quadrantParameter(quadrantTurns(tc.start) + quadrantTurns(u))
+			probe, err := back.EvaluateBoundaryAt("first", "v1", s, tc.reverse, tc.start)
+			if err != nil || math.Abs(u-probe.SourceT) > 1e-10 && math.Abs(math.Abs(u-probe.SourceT)-1) > 1e-10 {
+				t.Fatal(tc, u, probe, err)
+			}
+			orig, err := back.EvaluateBoundary("first", "v1", probe.SourceT, false)
+			if err != nil || probe.Point.Dist(orig.Point) > 1e-10 || probe.Normal.Dist(orig.Normal) > 1e-10 {
+				t.Fatal(tc, probe, orig, err)
+			}
+			for j := range 15 {
+				v := float64(j) / 14
+				p, err := base.at(u, v)
+				q, err2 := b.at(s, v)
+				if err != nil || err2 != nil || p.Point.Dist(q.Point) > 1e-10 || p.Normal.Cross(q.Normal).Len() > 1e-10 {
+					t.Fatal(tc, u, v, p.Point, q.Point, err, err2)
+				}
+			}
+		}
+	}
+}
+
+func TestSectionSeamCornersAndInvalidInput(t *testing.T) {
+	d, f := sectionPair(squareSketch("a", 0, 8), squareSketch("b", 24, 11))
+	for _, rev := range []bool{false, true} {
+		for i := range f.BlendEnds {
+			f.BlendEnds[i].Seam = .25
+			f.BlendEnds[i].Reverse = rev
+		}
+		requireExactKnit(t, d, d.Rebuild(), "sew")
+		p, err := d.EvaluateBoundaryAt("first", "v1", 0, rev, .25)
+		q, err2 := d.EvaluateBoundaryAt("first", "v1", 1, rev, .25)
+		if err != nil || err2 != nil || p.Point.Dist(q.Point) > 1e-10 || math.Abs(p.Tangent.Dot(q.Tangent)) > 1e-12 {
+			t.Fatal(p, q, err, err2)
+		}
+	}
+	for i := range f.BlendEnds {
+		f.BlendEnds[i].Seam = .137
+	}
+	r := d.Rebuild()
+	requireExactKnit(t, d, r, "sew")
+	if r.Surface(f.ID).PatchCount != 5 {
+		t.Fatal("expected split at interior of straight side")
+	}
+	for _, seam := range []float64{-.2, 1, math.NaN(), math.Inf(1)} {
+		f.BlendEnds[1].Seam = seam
+		if _, err := d.EvaluateBoundaryAt("first", "v1", 0, true, seam); err == nil || f.validateBlendEnds() == nil {
+			t.Fatal(seam)
+		}
+	}
+	d, f = sectionPair(surfaceWire("a", 0, false, V2(0, 0), V2(10, 0)), surfaceWire("b", 24, false, V2(0, 0), V2(10, 0)))
+	f.BlendEnds[1].Seam = .25
+	if _, err := d.buildBridge(f); err == nil {
+		t.Fatal("shifted an open wire")
+	}
+	if _, err := d.EvaluateBoundaryAt("first", "v0", .5, false, .25); err == nil {
+		t.Fatal("shifted an open probe")
+	}
+	f.SurfaceIDs = nil
+	f.BlendEnds[0].Side, f.BlendEnds[1].Side = "", ""
+	if f.validateBlendEnds() == nil {
+		t.Fatal("shifted a sketch blend")
+	}
+}
