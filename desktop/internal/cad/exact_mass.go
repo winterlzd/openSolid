@@ -50,6 +50,34 @@ func CombineExactMass(parts []SolidMoments, plan *ExactAssemblyPlan, density flo
 		instances = plan.Instances
 	}
 
+	densities := make([]float64, len(parts))
+	for i := range parts {
+		rho := density
+		if plan != nil {
+			rho = 0
+			if len(plan.Styles) > 0 {
+				rho = plan.Styles[i].Density
+			}
+		}
+		densities[i] = rho
+	}
+	return combineMoments(parts, instances, densities)
+}
+
+// CombineBodyMass scales each OCCT solid in a common frame using its own
+// material before applying the parallel-axis theorem to the whole part.
+func CombineBodyMass(parts []SolidMoments, densities []float64) (ExactMass, error) {
+	if len(parts) == 0 || len(parts) != len(densities) {
+		return ExactMass{}, fmt.Errorf("实体与材料密度数量不匹配")
+	}
+	instances := make([]ExactInstance, len(parts))
+	for i := range instances {
+		instances[i] = ExactInstance{Part: i, Pose: IdentityPose()}
+	}
+	return combineMoments(parts, instances, densities)
+}
+
+func combineMoments(parts []SolidMoments, instances []ExactInstance, densities []float64) (ExactMass, error) {
 	// Scale once per definition, before transforming repeated occurrences.
 	type product struct {
 		density, mass float64
@@ -60,13 +88,7 @@ func CombineExactMass(parts []SolidMoments, plan *ExactAssemblyPlan, density flo
 		if err := validateSolidMoments(p, i); err != nil {
 			return ExactMass{}, err
 		}
-		rho := density
-		if plan != nil {
-			rho = 0
-			if len(plan.Styles) > 0 {
-				rho = plan.Styles[i].Density
-			}
-		}
+		rho := densities[i]
 		if !isFinite(rho) || rho < 0 {
 			return ExactMass{}, fmt.Errorf("产品 %d 密度无效", i+1)
 		}

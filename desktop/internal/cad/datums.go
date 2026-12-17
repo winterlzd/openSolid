@@ -439,7 +439,9 @@ func BodiesInFrame(bodies []*Mesh, frame Plane) []*Mesh {
 }
 
 func (p *ExactPlan) OutputInFrame(frame Plane) {
-	m := WorldToFrame(frame).M
+	mat := WorldToFrame(frame)
+	p.transformMaterials(mat)
+	m := mat.M
 	values := make([]float64, 0, 12)
 	for row := 0; row < 3; row++ {
 		for col := 0; col < 4; col++ {

@@ -25,6 +25,7 @@ import (
 const fileLimit = 224 << 20
 
 type Report struct {
+	MassSource     string            `json:"massSource,omitempty"`
 	BodyIndices    []int             `json:"bodyIndices,omitempty"`
 	FrameID        string            `json:"frameId,omitempty"`
 	MassProperties *cad.ExactMass    `json:"massProperties,omitempty"`
@@ -199,16 +200,13 @@ func Evaluate(plan *cad.ExactPlan, format string, w io.Writer) (Report, error) {
 	return evaluatePart(plan, format, w, 0)
 }
 
-// InspectPart evaluates one material without altering part geometry or the document.
+// InspectPart uses document and body materials unless density overrides them.
 func InspectPart(plan *cad.ExactPlan, density float64) (Report, error) {
 	return evaluatePart(plan, "", nil, density)
 }
 
 func evaluatePart(plan *cad.ExactPlan, format string, w io.Writer, density float64) (Report, error) {
 	var report Report
-	if density < 0 || !isFiniteFloat64(density) {
-		return report, fmt.Errorf("密度必须是有限正数，0 使用默认值")
-	}
 	if plan == nil {
 		return report, fmt.Errorf("缺少精确特征历史")
 	}
@@ -219,7 +217,19 @@ func evaluatePart(plan *cad.ExactPlan, format string, w io.Writer, density float
 		}
 		mode = "export-" + format
 	}
-	return evaluateRequest(mode, format, w, nil, density, func(f io.Writer) error { return writeRequest(f, plan) })
+	densities, supports, err := plan.MassInputs(density)
+	if err != nil {
+		return Report{}, err
+	}
+	return evaluateRequest(mode, format, w, nil, densities, func(f io.Writer) error {
+		if err := writeRequest(f, plan); err != nil || len(supports) == 0 {
+			return err
+		}
+		if err := binary.Write(f, binary.LittleEndian, [2]uint32{0x31424d4f, uint32(len(supports))}); err != nil {
+			return err
+		}
+		return binary.Write(f, binary.LittleEndian, supports)
+	})
 }
 
 // EvaluateAssembly reconstructs each part once. The OCCT job applies rigid
@@ -235,7 +245,7 @@ func EvaluateAssembly(plan *cad.ExactAssemblyPlan, format string, w io.Writer) (
 		}
 		mode = "export-assembly"
 	}
-	report, err := evaluateRequest(mode, format, w, plan, 0, func(f io.Writer) error { return writeAssemblyRequest(f, plan) })
+	report, err := evaluateRequest(mode, format, w, plan, nil, func(f io.Writer) error { return writeAssemblyRequest(f, plan) })
 	if err != nil {
 		return Report{}, err
 	}
@@ -292,7 +302,7 @@ func RebuildPart(plan *cad.ExactPlan) (*cad.ImportedBody, error) {
 
 var ErrLegacyWorker = errors.New("当前 OCCT 组件仅支持检查，请更新精确几何组件")
 
-func evaluateRequest(mode, format string, w io.Writer, assembly *cad.ExactAssemblyPlan, density float64, encode func(io.Writer) error) (Report, error) {
+func evaluateRequest(mode, format string, w io.Writer, assembly *cad.ExactAssemblyPlan, densities []float64, encode func(io.Writer) error) (Report, error) {
 	var report Report
 	err := run(mode, prepareHistory(encode), func(dir string, data []byte) error {
 		r := bytes.NewReader(data[4:])
@@ -311,7 +321,19 @@ func evaluateRequest(mode, format string, w io.Writer, assembly *cad.ExactAssemb
 			report.Readback = &check
 		}
 		if report.Model.Solids > 0 {
-			mass, err := readExactMass(data[len(data)-r.Len():], report.Model.Volume, assembly, density)
+			payload := data[len(data)-r.Len():]
+			var mass cad.ExactMass
+			switch {
+			case assembly != nil:
+				mass, err = readExactMass(payload, report.Model.Volume, assembly, 0)
+				report.MassSource = "occt_per_component"
+			case len(densities) > 1:
+				mass, err = readBodyMass(payload, report.Model, densities)
+				report.MassSource = "occt_per_body"
+			default:
+				mass, err = readExactMass(payload, report.Model.Volume, nil, densities[0])
+				report.MassSource = "occt"
+			}
 			if err != nil {
 				return err
 			}

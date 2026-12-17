@@ -115,3 +115,23 @@ func readExactMass(data []byte, volume float64, plan *cad.ExactAssemblyPlan, den
 	}
 	return mass, nil
 }
+
+// A heterogeneous part is integrated once as a whole and independently
+// per matched solid. A missing body or a disagreement invalidates the mass.
+func readBodyMass(data []byte, model cad.ExactMetrics, densities []float64) (cad.ExactMass, error) {
+	if len(densities) != int(model.Solids) {
+		return cad.ExactMass{}, fmt.Errorf("精确实体和材料数量不一致")
+	}
+	parts, err := decodeMoments(data, len(densities), 0)
+	if err != nil {
+		return cad.ExactMass{}, err
+	}
+	var sum float64
+	for _, part := range parts {
+		sum += part.Volume
+	}
+	if !isFiniteFloat64(sum) || math.Abs(sum-model.Volume) > math.Max(1e-5, model.Volume*1e-6) {
+		return cad.ExactMass{}, fmt.Errorf("零件体积 %.12g 与分体合计 %.12g 不一致", model.Volume, sum)
+	}
+	return cad.CombineBodyMass(parts, densities)
+}

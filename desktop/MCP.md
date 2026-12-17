@@ -14,7 +14,7 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 - **健康检查**：`GET http://127.0.0.1:1206/health`
 - **协议实现**：标准 MCP Streamable HTTP（`POST` / `GET` / `DELETE` / `OPTIONS /mcp`，JSON-RPC 2.0），并附带兼容旧客户端的 Legacy SSE 回退端点（`GET /sse` + `POST /message`）
 - **协议版本协商**：支持 `2025-06-18`（默认）、`2025-03-26`、`2024-11-05`，支持 `Mcp-Session-Id` 会话管理与 `MCP-Protocol-Version`
-- **服务标识**：`name: "openSolid"`，`version: "2.5.0"`
+- **服务标识**：`name: "openSolid"`，`version: "2.6.0"`
 - **实时 GUI 同步**：所有通过 MCP 执行的变更均写入参数化 `cad.Document`、进入标准撤销/重做栈，并经单调递增工作区修订号触发 `document:changed` 事件，打开的 openSolid 窗口会实时刷新 3D 模型与特征树，同时向已连接的 SSE 客户端推送 `notifications/resources/updated`。
 
 ### 启动独立建模进程
@@ -1096,7 +1096,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 在 `build_part` 中使用 `dryRun:true` 时可增加一次精确查询。试算不打开新标签，不修改当前模型。查询按零件世界坐标执行，须结束草图编辑，不接受 `frameId`、`bodyIndex` 或局部选择参数。
 
-- `"inspect":{"what":"exact","density":2700}` 调用 OCCT，`inspection.model` 返回实体和曲面计数、体积及面积。含闭合实体时，`inspection.massProperties` 返回质量、质心和惯量。统一密度单位 kg/m³，省略时为 7850。
+- `"inspect":{"what":"exact","density":2700}` 调用 OCCT，`inspection.model` 返回实体和曲面计数、体积及面积。含闭合实体时，`inspection.massProperties` 返回质量、质心和惯量。统一密度单位 kg/m³，省略时依次采用实体材料、零件材料和默认值 7850。
 - `"inspect":{"what":"compare"}` 比较试算结果与修改前的零件。检查另一件时加 `params.referenceDocId`，可同时提供 `params.referenceRevision`。双方都需要单一精确实体，不含独立曲面。差集方向和容差见[两个零件的几何比较](#两个零件的几何比较)。
 - `inspection.comparison.missing` 是试算后去掉的材料，`extra` 为新增材料。即使总体积相同，两个方向也可能都有实体。比较结果由调用方判断，`ok:true` 只表示操作成功。预期修改形状时，`match:false` 很正常。
 - `volumeResidualMM3` 是（候选体积 − 参考体积）−（新增体积 − 移除体积）。`volumeToleranceMM3` 取 0.000001 mm³ 和两件较大体积乘 10⁻⁸ 中的更大值。残差绝对值未超限，且各方向的残余体积未超出对应原实体体积和容差之和时，`volumeConsistent` 才为真。这项检查不能替代位置和形状检查。
@@ -1227,13 +1227,14 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `fcstd` 支持单个可见 FreeCAD 结果。macOS、Windows 和 Linux 均可用 `workspace` 的 `{"action":"open","path":"/path/to/part.SLDPRT"}` 本地读取可解析的闭合实体。`workspace.status` 的 `localSolidWorks` 表示包内读取组件是否可用。成功后 `imported.parasolid` 给出配置及拟合信息。直接把 `workspace.status` 返回的 `solidWorksHelp` 作为 `inspect` 参数可查用法。可另存 `.osd` 或导出精确 STEP。仅原厂 `sldprt` 导出需要 Windows SOLIDWORKS 和 VBScript。`f3d` 需要运行 Fusion 及 OpenSolidExchange 加载项。均需 OCCT。见[零件交换的配置与验证范围](README.md#freecadsolidworks-与-autodesk-fusion-零件交换)。从 `build_part` 建模后可直接调用 `export`，没有新增工具或可执行路径参数。装配体请用自包含 STEP。
 - `workspace` 的 `action=open` 支持 STEP/STP 和 IGES/IGS，默认生成未保存的零件。用 `inspect` 的 `what=exact` 查询当前历史的精确量。精确功能需要 [OCCT 组件](README.md#精确交换与图纸交付)。`export` 的 `format=step-exact` 或 `iges` 在成功后返回 `exact.model` 和 `exact.readback`，均为精简几何量，不返回 B-Rep 或网格。旧 `format=step` 仍走网格 STEP。工程图用 `pdf` 导出当前页，`pdf-all` 逐页重建整册。
 
-普通质量查询用 `{"what":"mass","density":2700}`，省略密度时按材质。已完成、具有 OCCT 结果且密度统一的零件使用 B-Rep 积分，返回 `basis:"occt"`。独立开放曲面不计入实体表面积或质量。异密度多实体、普通装配、编辑中的草图或仅有显示网格时，用 `basis:"mesh"` 标记网格计算。包围盒仍来自显示网格，标为 `boundsBasis:"mesh"`。需要精确装配质量可用下述 `exact`。质量、重心、体积和惯量不会预先四舍五入到小数点后四位。
+普通质量查询用 `{"what":"mass","density":2700}`，省略密度时按材质。已完成、具有 OCCT 结果的零件使用 B-Rep 积分，返回 `basis:"occt"`。独立开放曲面不计入实体表面积或质量。普通装配、编辑中的草图或仅有显示网格时，用 `basis:"mesh"` 标记网格计算。包围盒仍来自显示网格，标为 `boundsBasis:"mesh"`。需要精确装配质量可用下述 `exact`。质量、重心、体积和惯量不会预先四舍五入到小数点后四位。
 
-`workspace.open` 重建摘要、`inspect` 的 `summary` 和截图元数据优先使用内核体积。活动文档资源中单一实体的面积与体积优先取 OCCT，逐实体的 `measurementBasis` 说明来源，面、边计数仍为显示拓扑。
+`workspace.open` 重建摘要、`inspect` 的 `summary` 和截图元数据优先使用内核体积。活动文档资源中各实体的面积与体积优先取 OCCT，并列出密度与质量，逐实体的 `measurementBasis` 说明来源，面、边计数仍为显示拓扑。
 
 对含闭合实体的文档，`inspect` 的 `what:"exact"` 另返回 `massProperties`，包括 `mass`（kg）、`density`（kg/m³）、`centerOfMass`（mm）、`inertiaCom` 和 `inertiaOrigin`（kg·mm²）。两组张量均含 `ixx, iyy, izz, ixy, ixz, iyz`，非对角分量采用负积惯量。独立开放曲面不计入质量，纯曲面不返回该字段。
 
-- 零件可指定 `density` 与 `frameId` 试算，密度为 0 或省略时使用 7850。以[夹具样件](testdata/r3/fixture-frame.osd)为例，`{"what":"exact","density":2700,"frameId":"cs19"}` 的质量约为 0.14456364 kg，原点张量中的 `ixz` 约为 26.15676 kg·mm²。查询不修改文档。
+- 零件可指定 `density` 与 `frameId` 试算，密度为 0 或省略时按实体材料计算，未设置的实体采用零件材料，两者均未设置时使用 7850。以[夹具样件](testdata/r3/fixture-frame.osd)为例，`{"what":"exact","density":2700,"frameId":"cs19"}` 的质量约为 0.14456364 kg，原点张量中的 `ixz` 约为 26.15676 kg·mm²。查询不修改文档。
+- 多种密度的零件用 `massSource:"occt_per_body"` 标识。通过 `ref_geom` 的 `{"action":"set_material","params":{"bodyId":"body2","materialId":"brass"}}` 指定第二个实体的材料，再用 `inspect` 的 `{"what":"exact"}` 查询组合质量和体积加权密度。按 `params.bodyIndices` 选择子集时沿用各实体原有材料。多材料精确计算要求 1–256 个实体的解析支撑可唯一匹配。匹配失败时可省略异材质测量，明确传入统一密度试算。
 - 装配返回 `densityBasis:"per-component"`，按单件材料和装配姿态计算，报告等效密度，不接受全局密度覆盖或局部坐标系。[双工位样件](testdata/r5/rigid-guide.osa)的质量约为 1.32051819 kg，质心为 (52.5, 0, 13.21312) mm。
 
 在装配中，`inspect` 的 `{"what":"exact"}` 与 `export` 的 `{"format":"step-exact","path":"rigid-guide.step"}` 使用未爆炸的装配坐标。结果含 `parts`、`instances`、可选的 `subassemblies`、`basis:"assembled"` 与 `scope:"unsuppressed"`。包括隐藏件，跳过压缩件，重叠体积按实例分别统计。精确 STEP 保留产品名、层级与刚性放置。装配不接受 `iges` 或 `frameId`。不支持的特征、自由曲面、失效配合及回读不符均会中止导出。

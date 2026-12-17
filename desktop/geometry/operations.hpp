@@ -59,6 +59,7 @@ TopoDS_Shape domeFaces(const TopoDS_Shape &base, const std::vector<double> &p);
 
 TopoDS_Shape draftFaces(const TopoDS_Shape &base, const std::vector<double> &p);
 
+std::vector<TopoDS_Shape> materialBodies(const TopoDS_Shape &base, const std::vector<double> &parameters);
 TopoDS_Shape editBodies(const TopoDS_Shape &base, const std::vector<double> &parameters);
 
 gp_Pnt exactCenter(const TopoDS_Shape &shape);

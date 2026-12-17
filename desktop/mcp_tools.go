@@ -919,7 +919,11 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			if t.partBuild != nil && len(t.partBuild.Bodies) == 1 {
 				body = "body1"
 			}
-			if spec, ok := t.partDoc.MaterialForBody(body); ok {
+			if args.Density > 0 {
+				resMap["densityBasis"] = "override"
+			} else if body == "" && len(t.partDoc.BodyMaterials) > 0 {
+				resMap["densityBasis"] = "per-body"
+			} else if spec, ok := t.partDoc.MaterialForBody(body); ok {
 				resMap["materialId"] = spec.ID
 				resMap["materialName"] = spec.Name
 			}

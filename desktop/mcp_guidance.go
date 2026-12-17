@@ -704,7 +704,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "inspect", Kind: "surfaces", Summary: "Read sheet summaries, probe one patch, or inspect a blend source boundary.",
 		Required: []string{"what=surfaces"},
 		Optional: map[string]any{"id": "featureId, optional with one active sheet", "params.uv": "[u,v] within [0,1] on the chosen patch", "params.patch": "0-based, U fastest, default 0", "params.pole": "[u,v] 0-based NURBS control point indices instead of uv", "params.throughPoint": "[u,v] 0-based interpolation point indices instead of uv", "params.boundary": "{side:u0|u1|v0|v1,t:0..1,reverse?:bool,seam?:[0,1)} instead of uv. Closed sections only for nonzero seam. sourceT is the original parameter. Circular sources advance by the corresponding angle from the selected start. Returns point, traversal tangent, surface normal, outward co-normal and transverse normalCurvature (1/mm). See blendSides."},
-		Notes:    "Use a natural or end-controlled solid loft id for its generating skin before capping and booleans. Use id for sampled bridge seams (gap mm, normal angle deg, transverse curvature jump 1/mm), even after sewing. Areas and boundary lengths are display estimates. Evaluation uses exact basis derivatives du,dv, normal du cross dv, signed mean curvature in 1/mm and Gaussian in 1/mm². At an internal knot use the right derivative. internalSeams checks internal meridians on all-circle bridges. For a NURBS thicken id, uv returns the source evaluation and both wallPoints, stage=beforeBoolean. Use what=exact to verify OCCT area.",
+		Notes:    "Use a ruled, natural or end-controlled solid loft id for its generating skin before capping and booleans. Use id for sampled bridge seams (gap mm, normal angle deg, transverse curvature jump 1/mm), even after sewing. Areas and boundary lengths are display estimates. Evaluation uses exact basis derivatives du,dv, normal du cross dv, signed mean curvature in 1/mm and Gaussian in 1/mm². At an internal knot use the right derivative. internalSeams checks internal meridians on all-circle bridges. For a NURBS thicken id, uv returns the source evaluation and both wallPoints, stage=beforeBoolean. Use what=exact to verify OCCT area.",
 		Example:  `{"what":"surfaces","params":{"uv":[0.5,0.5]}}`,
 	},
 	"surfaceExtrude": {
@@ -1008,11 +1008,17 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Required: []string{"action", "params"}, Optional: map[string]any{"featureId": "patch existing series", "drillPointAngle": "blind drill point in degrees, 0 for flat", "requireExact": "validate OCCT volume change"},
 		Example: `{"action":"assembly_hole_series","params":{"planeOrigin":{"z":30},"holeCenters":[{"x":9,"y":0}],"holeStandard":"ISO","holeSize":"M6","holeType":"counterbore","through":true,"requireExact":true}}`,
 	},
+	"mass": {
+		Tool: "inspect", Kind: "mass", Summary: "Part mass, equivalent density, center and inertia from the active model.",
+		Required: []string{"what=mass"}, Optional: map[string]any{"density": "positive uniform override in kg/m³", "frameId": "part frame"},
+		Example: `{"what":"mass"}`,
+		Notes:   "For parts, omit density to use each body's material, then the part material, then 7850 kg/m³. Check basis. Use what=exact for exact assembly measurements or a body selection.",
+	},
 	"exact": {
 		Tool: "inspect", Kind: "exact", Summary: "OCCT B-Rep check, volume, area, mass and inertia. Also available after build_part dryRun.",
 		Required: []string{"what=exact"}, Optional: map[string]any{"bodyIndices": mcpBodySchema(), "bodyIndex": "single index", "density": "kg/m³", "frameId": "part frame (live only)", "docId": "part id", "ifRevision": "revision"},
 		Example: `{"what":"exact","params":{"bodyIndices":[1],"density":7850}}`,
-		Notes:   "Omit selection for the whole model. Indices are zero-based logical bodies. Use the same params.bodyIndices, docId and ifRevision on export with format=step-exact or iges.",
+		Notes:   "Omit selection for the whole model. Part mass uses body and part materials unless density overrides them. massSource=occt_per_body means OCCT integrated each matched body. Indices are zero-based logical bodies. Use the same params.bodyIndices, docId and ifRevision on export with format=step-exact or iges.",
 	},
 	"combine": {
 		Tool:     "create_feature",

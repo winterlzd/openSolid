@@ -117,7 +117,7 @@ class OpenSolidClient:
         *,
         protocol_version: str = DEFAULT_PROTOCOL_VERSION,
         client_name: str = "opensolid-python-sdk",
-        client_version: str = "0.3.0",
+        client_version: str = "0.4.0",
         timeout: float = 30.0,
         auto_initialize: bool = True,
         track_revision: bool = True,

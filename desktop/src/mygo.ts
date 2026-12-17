@@ -3164,6 +3164,7 @@ export interface ReplaceComponentResult {
 }
 
 export interface Report {
+  massSource?: string;
   bodyIndices?: number[];
   frameId?: string;
   massProperties?: ExactMass;
@@ -4548,7 +4549,7 @@ export const Solid = {
   /** ListRecovery returns available autosaves and the last saved version per path. */
   listRecovery: bind<[], RecoveryEntry[]>("Solid.ListRecovery", () => []),
   /**
-   * MassProperties uses OCCT for a finished native part of uniform density.
+   * MassProperties uses OCCT and the assigned body materials for a native part.
    * The reported basis distinguishes that case from mesh integration.
    */
   massProperties: bind<[number], MassResult>("Solid.MassProperties", (densityKgM3: number) => [densityKgM3]),

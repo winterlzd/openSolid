@@ -24,8 +24,9 @@ const (
 // later kinds are handled only by desktop. Neither triangles nor an approximation of an
 // unsupported feature may enter an exact export.
 type ExactPlan struct {
-	BRep  []byte
-	Steps []ExactStep
+	BRep      []byte
+	Steps     []ExactStep
+	materials []exactMaterial // evaluated separately from construction history
 }
 type ExactStep struct {
 	Owner  string // parent feature, including expanded holes and array instances
@@ -210,6 +211,7 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 		step.Owner = info.ID
 		plan.Steps = append(plan.Steps, step)
 	}
+	plan.materials = d.exactMaterials(build)
 	return plan, nil
 }
 

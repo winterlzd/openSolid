@@ -651,10 +651,11 @@ func TestCLIExactMixedBodyMassIsNotUniform(t *testing.T) {
 	if err = json.Unmarshal([]byte(out), &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.MassSource != "mesh_per_body" || result.ExactReport.MassProperties != nil || math.Abs(result.Volume-9000*math.Pi) > 1e-5 {
+	want := (6000*2700 + 3000*8500) * math.Pi * 1e-9
+	if result.MassSource != "occt_per_body" || result.ExactReport.MassProperties == nil || math.Abs(result.Mass-want) > 1e-10 || math.Abs(result.Volume-9000*math.Pi) > 1e-5 {
 		t.Fatalf("reported a uniform exact mass for mixed materials: %+v", result)
 	}
-	if density, uniform := inspectionDensity(doc, 2, 1200); !uniform || density != 1200 {
+	if code, out, _ := runCLI("inspect", path, "--exact", "--density", "1200", "--json"); code != 0 || json.Unmarshal([]byte(out), &result) != nil || math.Abs(result.Mass-9000*math.Pi*1200e-9) > 1e-10 {
 		t.Fatal("override ignored")
 	}
 }

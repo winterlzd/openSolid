@@ -533,23 +533,6 @@ func cmdBuild(args []string, stdout, stderr io.Writer) int {
 
 // --- Subcommand: inspect ---
 
-// The native worker reports one set of moments per product. It cannot
-// recover the individual densities of different bodies inside one part.
-func inspectionDensity(doc *cad.Document, bodies int, override float64) (float64, bool) {
-	if override != 0 {
-		return override, true
-	}
-	rho := doc.EffectiveDensity("body1")
-	if len(doc.BodyMaterials) > 0 {
-		for i := 2; i <= bodies; i++ {
-			if doc.EffectiveDensity(fmt.Sprintf("body%d", i)) != rho {
-				return 0, false
-			}
-		}
-	}
-	return rho, true
-}
-
 // --exact must report the same integrated measurements in the short text,
 // top-level JSON and exactReport. Display bounds still come from the preview.
 func useExactMeasurements(mp *cad.MassPropertiesResult, report exchange.Report) {
@@ -610,19 +593,10 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "exact history error: %v\n", err)
 				return 1
 			}
-			rho, uniform := inspectionDensity(loaded.part, len(build.Bodies), *density)
-			rep, err := exchange.InspectPart(build.ExportPlan(plan), rho)
+			rep, err := exchange.InspectPart(build.ExportPlan(plan), *density)
 			if err != nil {
 				fmt.Fprintf(stderr, "exact inspection failed: %v\n", err)
 				return 1
-			}
-			if !uniform {
-				rep.MassProperties = nil
-				const note = "Different body densities: mass and center of mass use the preview. Supply --density for a uniform exact calculation."
-				build.Warnings = append(build.Warnings, note)
-				if !*asJSON {
-					fmt.Fprintln(stderr, note)
-				}
 			}
 			useExactMeasurements(&mp, rep)
 			exactReport = &rep
@@ -659,8 +633,8 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 		}
 		if exactReport != nil {
 			payload["exactReport"] = exactReport
-			if exactReport.MassProperties == nil && exactReport.Model.Solids > 0 {
-				payload["massSource"] = "mesh_per_body"
+			if exactReport.MassSource != "" {
+				payload["massSource"] = exactReport.MassSource
 			}
 		}
 		if *asJSON {

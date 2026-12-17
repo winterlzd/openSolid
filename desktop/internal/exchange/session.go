@@ -475,6 +475,16 @@ func (m *SessionManager) EvalHistory(ctx context.Context, sessionID uint64, docR
 		return m.evalFallback(ctx, rec, docRevision, plan, opts.Density)
 	}
 
+	// OSW1 returns a single moments record. Resolve homogeneous materials
+	// here. For mixed solids retain the session's mesh and history but
+	// integrate the evaluated plan using the OMB1-capable part worker.
+	densities, _, err := plan.MassInputs(opts.Density)
+	if err != nil {
+		return nil, err
+	}
+	if len(densities) == 1 {
+		opts.Density = densities[0]
+	}
 	payload, err := encodeEvalHistoryPayload(plan, opts)
 	if err != nil {
 		return nil, err
@@ -521,6 +531,27 @@ func (m *SessionManager) EvalHistory(ctx context.Context, sessionID uint64, docR
 			msg = fmt.Sprintf("OCCT 评估失败 (step=%d, status=%d)", res.FailedIndex, res.Status)
 		}
 		return res, errors.New(msg)
+	}
+	if len(densities) > 1 && opts.Flags&EvalFlagMass != 0 {
+		if len(opts.Suppressed) > 0 {
+			active := make([]cad.ExactStep, 0, len(plan.Steps))
+			for i, step := range plan.Steps {
+				if i >= len(opts.Suppressed) || !opts.Suppressed[i] {
+					active = append(active, step)
+				}
+			}
+			selected := *plan
+			selected.Steps = active
+			plan = &selected
+		}
+		part, err := m.evalFallback(ctx, rec, docRevision, plan, opts.Density)
+		if err != nil {
+			return part, err
+		}
+		if res.Model != nil && (res.Model.Solids != part.Model.Solids || math.Abs(part.Model.Volume-res.Model.Volume) > math.Max(1e-5, res.Model.Volume*1e-6)) {
+			return nil, fmt.Errorf("当前会话与分体质量的精确几何不一致")
+		}
+		res.Mass = part.Mass
 	}
 	return res, nil
 }
@@ -862,8 +893,8 @@ type oswWorkerProcess struct {
 	cmd     *exec.Cmd
 	workDir string
 	stdin   io.WriteCloser
-	stdout io.ReadCloser
-	stderr syncErrorLog
+	stdout  io.ReadCloser
+	stderr  syncErrorLog
 
 	writeMu   sync.Mutex
 	pendingMu sync.Mutex
@@ -1046,12 +1077,13 @@ func cloneExactPlan(p *cad.ExactPlan) *cad.ExactPlan {
 	if p == nil {
 		return nil
 	}
-	cp := &cad.ExactPlan{
-		BRep:  append([]byte(nil), p.BRep...),
-		Steps: make([]cad.ExactStep, len(p.Steps)),
-	}
+	cp := new(cad.ExactPlan)
+	*cp = *p // The material table is immutable.
+	cp.BRep = append([]byte(nil), p.BRep...)
+	cp.Steps = make([]cad.ExactStep, len(p.Steps))
 	for i, s := range p.Steps {
 		cp.Steps[i] = cad.ExactStep{
+			Owner:  s.Owner,
 			ID:     s.ID,
 			Kind:   s.Kind,
 			Values: append([]float64(nil), s.Values...),

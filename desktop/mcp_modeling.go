@@ -5277,6 +5277,7 @@ func (r mcpMeasureRefArg) measureRef() (MeasureRef, error) {
 
 // Keep assembly measurements unambiguous without sending occurrences,
 // transforms, B-Rep data or tessellations over MCP.
+// Part reports already include the material basis for the measured selection.
 func compactExact(r exchange.Report) any {
 	if r.Instances == 0 {
 		return r

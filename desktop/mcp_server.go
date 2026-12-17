@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	mcpServerVersion = "2.5.0"
+	mcpServerVersion = "2.6.0"
 
 	mcpResourceWorkspace = "opensolid://workspace"
 	mcpResourceActiveDoc = "opensolid://document/active"
@@ -817,10 +817,14 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 				if v, a, ok := t.partBuild.BodyMeasures(i); ok {
 					volume, area, basis = v, a, "occt"
 				}
+				bodyID := fmt.Sprintf("body%d", i+1)
+				density := t.partDoc.EffectiveDensity(bodyID)
 				bodies = append(bodies, map[string]any{
 					"measurementBasis": basis,
+					"density":          density,
+					"mass":             volume * density * 1e-9,
 					"index":            i,
-					"id":               fmt.Sprintf("body%d", i+1),
+					"id":               bodyID,
 					"volume":           round4(volume),
 					"area":             round4(area),
 					"triangles":        len(b.Tris),

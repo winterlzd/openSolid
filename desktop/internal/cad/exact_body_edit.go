@@ -100,22 +100,29 @@ func (b *BuildResult) captureEdit(id string, input []*Mesh, op int, roles []int,
 				return
 			}
 		}
-		// Preserve the seven-value encoding for plane/cylinder-only bodies.
-		count := len(supports)
-		if slices.ContainsFunc(supports, func(f FaceSurface) bool { k, _ := f.analyticSupport(); return k > 2 }) {
-			count += 256
-		}
-		p = append(p, float64(roles[i]), float64(count))
-		for _, sf := range supports {
-			c, n := sf.Origin, sf.Normal
-			p = append(p, c.X, c.Y, c.Z, n.X, n.Y, n.Z, sf.Radius)
-			if count > 256 {
-				k, detail := sf.analyticSupport()
-				p = append(p, float64(k), detail)
-			}
-		}
+		p = appendBodySupports(p, roles[i], supports)
 	}
 	e.values = append(p, arguments...)
+}
+
+// Shared by scoped edits and per-body mass integration. The C++ side
+// resolves the complete table before performing any operation.
+func appendBodySupports(p []float64, role int, supports []FaceSurface) []float64 {
+	// Preserve the seven-value encoding for plane/cylinder-only bodies.
+	count := len(supports)
+	if slices.ContainsFunc(supports, func(f FaceSurface) bool { k, _ := f.analyticSupport(); return k > 2 }) {
+		count += 256
+	}
+	p = append(p, float64(role), float64(count))
+	for _, sf := range supports {
+		c, n := sf.Origin, sf.Normal
+		p = append(p, c.X, c.Y, c.Z, n.X, n.Y, n.Z, sf.Radius)
+		if count > 256 {
+			k, detail := sf.analyticSupport()
+			p = append(p, float64(k), detail)
+		}
+	}
+	return p
 }
 
 func (b *BuildResult) captureSelection(f *Feature) {
@@ -276,6 +283,16 @@ func (b *BuildResult) SelectExactBodies(p *ExactPlan, indices []int) (*ExactPlan
 		roles[i] = 1
 	}
 	out := &ExactPlan{BRep: p.BRep, Steps: slices.Clone(p.Steps)}
+	if len(p.materials) > 0 {
+		if len(p.materials) != len(roles) {
+			return nil, fmt.Errorf("精确计划中的材料与实体数量不符")
+		}
+		for i, role := range roles {
+			if role == 1 {
+				out.materials = append(out.materials, p.materials[i])
+			}
+		}
+	}
 	if len(indices) == len(roles) {
 		return out, nil
 	}

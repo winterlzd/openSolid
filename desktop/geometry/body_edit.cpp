@@ -207,6 +207,20 @@ void splitSolid(const Body &body, const gp_Pnt &origin, const gp_Dir &normal,
 }
 } // namespace
 
+// The Go side owns material data. Return shapes in logical body order
+// only after a bijection has been established, even for coincident caps.
+std::vector<TopoDS_Shape> materialBodies(const TopoDS_Shape &base, const std::vector<double> &p) {
+    Reader input{p};
+    const auto bodies = identify(base, input);
+    require(input.pos == p.size(), "实体质量表有多余参数");
+    std::vector<TopoDS_Shape> result;
+    for (const auto &body : bodies) {
+        require(body.role == 0, "实体质量表不能包含编辑操作");
+        result.push_back(body.solid);
+    }
+    return result;
+}
+
 TopoDS_Shape editBodies(const TopoDS_Shape &base, const std::vector<double> &p) {
     Reader input{p};
     const int op = input.integer(filter, decorate);

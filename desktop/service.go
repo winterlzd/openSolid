@@ -3765,7 +3765,7 @@ func (s *Solid) rebuildWorkspace(force bool) Snapshot {
 	return snap
 }
 
-// MassProperties uses OCCT for a finished native part of uniform density.
+// MassProperties uses OCCT and the assigned body materials for a native part.
 // The reported basis distinguishes that case from mesh integration.
 func (s *Solid) MassProperties(densityKgM3 float64) MassResult {
 	return s.MassPropertiesInFrame(densityKgM3, "")
@@ -3819,25 +3819,16 @@ func (s *Solid) massPropertiesLocked(densityKgM3 float64, frameID string) MassRe
 		}
 		bodies = cad.BodiesInFrame(bodies, frame)
 	}
-	// A uniform override takes precedence over individual body materials.
-	// Retain the per-body weighted calculation for heterogeneous parts.
-	density, uniform := densityKgM3, true
-	if density <= 0 {
-		density = t.partDoc.EffectiveDensity("body1")
-		for i := 1; i < len(bodies); i++ {
-			if density != t.partDoc.EffectiveDensity(fmt.Sprintf("body%d", i+1)) {
-				uniform = false
-				break
-			}
-		}
+	if math.IsNaN(densityKgM3) || math.IsInf(densityKgM3, 0) || densityKgM3 < 0 {
+		return MassResult{Error: "密度必须是有限正数，0 使用文档材料"}
 	}
-	if uniform && len(bodies) > 0 && t.partBuild.Kernel.Source == "occt" && t.editID == "" && t.edit3DID == "" {
+	if len(bodies) > 0 && t.partBuild.Kernel.Source == "occt" && t.editID == "" && t.edit3DID == "" {
 		target := exportTarget{frameID: frameID, id: t.id, rev: t.rev}
 		lo, hi := cad.BodyBounds(bodies)
 		// Only the display bounds use the mesh. Integrate all moments on
 		// the same B-Rep used for exact export, outside the workspace lock.
 		s.mu.Unlock()
-		report, err := s.inspectExactTarget(density, target)
+		report, err := s.inspectExactTarget(densityKgM3, target)
 		s.mu.Lock()
 		if err != nil {
 			return MassResult{Error: err.Error()}

@@ -130,7 +130,7 @@ func (b *BuildResult) pristineImport() *ExactMetrics {
 // the render topology is too ambiguous to substitute a native tessellation.
 func (b *BuildResult) ExportPlan(p *ExactPlan) *ExactPlan {
 	if b != nil && b.checkpoint != nil && p != nil && b.checkpoint.count == len(p.Steps) && b.checkpoint.digest == hashExactPlan(p) {
-		return &ExactPlan{BRep: b.checkpoint.raw}
+		return &ExactPlan{BRep: b.checkpoint.raw, materials: p.materials}
 	}
 	return p
 }

@@ -573,6 +573,7 @@ void execute(const std::string &mode) {
         History job;
         TopoDS_Shape shape;
         std::vector<Moments> products;
+        std::vector<double> materialTable;
         if (assembly) {
             shape = opensolid_desktop::assemble(in, [&products](std::istream &request) {
                 History part;
@@ -583,7 +584,20 @@ void execute(const std::string &mode) {
             }, mode == "export-assembly" ? "output.step" : nullptr);
         } else {
             job.load(in);
-            require(in.peek() == std::char_traits<char>::eof(), "Unexpected trailing data");
+            // OMB1 is an optional body matching table after the part history.
+            // It never enters the geometry cache or the exported document.
+            if (in.peek() != std::char_traits<char>::eof()) {
+                require(mode != "rebuild-part", "Unexpected trailing data");
+                require(read<uint32_t>(in) == 0x31424d4f, "Expected OMB1 body supports");
+                const auto n = read<uint32_t>(in);
+                require(n > 0 && n <= (1u<<20), "Invalid body matching table size");
+                materialTable.resize(n);
+                in.read(reinterpret_cast<char *>(materialTable.data()), n*sizeof(double));
+                require(in.good(), "Truncated body matching table");
+                for (double d : materialTable)
+                    require(std::isfinite(d) && std::abs(d) < 1.e10, "Invalid body support");
+                require(in.peek() == std::char_traits<char>::eof(), "Unexpected trailing data");
+            }
             int32_t failed = -1;
             try {
                 shape = job.evaluate(&failed);
@@ -605,7 +619,11 @@ void execute(const std::string &mode) {
                 return;
             }
         }
-        const auto before = describe(shape, out, true, assembly ? nullptr : &products);
+        const auto before = describe(shape, out, true, assembly || !materialTable.empty() ? nullptr : &products);
+        if (!materialTable.empty()) {
+            for (const auto &solid : opensolid_desktop::materialBodies(shape, materialTable))
+                products.push_back(moments(solid));
+        }
         if (mode != "inspect" && mode != "inspect-assembly") {
             const char *path = iges ? "output.iges" : "output.step";
             if (!assembly) job.save(shape, iges, path);
@@ -624,7 +642,7 @@ void execute(const std::string &mode) {
                     std::abs(before.volume - after.volume) <= std::max(1e-5, before.volume * 1e-6),
                     "Round trip changed solid count or volume");
         }
-        // One record per definition. The Go side applies the world poses
+        // One record per definition or matched body. Go applies world poses
         // and each product's density, including repeated occurrences.
         if (!products.empty()) {
             out.write("OMG1", 4);
