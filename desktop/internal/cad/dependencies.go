@@ -163,6 +163,12 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 			}
 		}
 	}
+	memberOwners := map[string]string{}
+	for _, f := range d.Features {
+		for _, id := range f.MemberNames {
+			memberOwners[id] = f.ID
+		}
+	}
 	for _, f := range d.Features {
 		for _, id := range f.sketchIDs() {
 			link(f.ID, id)
@@ -204,6 +210,22 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 		}
 		// port-weldments: weldment dependencies
 		if f.Weldment != nil {
+			link(f.ID, memberOwners[f.CapMember])
+			for _, ids := range [][]string{f.Weldment.TargetBodyIDs, f.Weldment.ToolBodyIDs} {
+				for _, id := range ids {
+					link(f.ID, memberOwners[id])
+				}
+			}
+			if f.Kind == FeatWeldmentTrim && !f.Suppressed {
+				for _, id := range f.Weldment.TargetBodyIDs {
+					memberOwners[id] = f.ID
+				}
+				if f.Weldment.TrimType == "end_miter" || f.Weldment.TrimType == "end_butt1" || f.Weldment.TrimType == "end_butt2" {
+					for _, id := range f.Weldment.ToolBodyIDs {
+						memberOwners[id] = f.ID
+					}
+				}
+			}
 			if f.Weldment.ToolPlane != "" {
 				link(f.ID, f.Weldment.ToolPlane)
 			}

@@ -1033,11 +1033,14 @@ func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 	if err := validatePartExtension(ext, path); err != nil {
 		return err
 	}
-	if target.frameID != "" && (ext == "flat-dxf" || ext == "bend-csv" || ext == "design-csv" || ext == "pmi-csv") {
+	if target.frameID != "" && (ext == "flat-dxf" || ext == "bend-csv" || ext == "design-csv" || ext == "pmi-csv" || ext == "cut-csv") {
 		return fmt.Errorf("该格式不使用三维输出坐标系")
 	}
 	if ext == "flat-dxf" || ext == "bend-csv" {
 		return s.exportSheet(ext, path, target)
+	}
+	if ext == "cut-csv" {
+		return s.exportWeldment(path, target)
 	}
 	if ext == "pmi-csv" {
 		return s.exportInspection(path, target)
@@ -3024,6 +3027,14 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		TangentProp:      in.TangentProp,
 		CombineOp:        in.CombineOp,
 		Weldment:         cloneWeldmentFeature(in.Weldment), // port-weldments
+	}
+	if f.Weldment != nil && existingID != "" {
+		if prior := t.partDoc.Feature(existingID); prior != nil && prior.Kind == f.Kind {
+			f.MemberNames = maps.Clone(prior.MemberNames)
+			if prior.Weldment != nil && prior.Weldment.CapBodyIdx == f.Weldment.CapBodyIdx && len(f.Weldment.CapFaces)+len(f.Faces) == 0 {
+				f.CapMember = prior.CapMember
+			}
+		}
 	}
 	applyPartAdvFeatureInput(f, in) // port-part-adv
 	if f.Kind == cad.FeatPattern || f.Kind == cad.FeatCircular || f.Kind == cad.FeatSketchPattern || f.Kind == cad.FeatCurvePattern {

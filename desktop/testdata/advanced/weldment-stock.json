@@ -1,0 +1,104 @@
+{
+  "requireExact": true,
+  "strict": true,
+  "ops": [
+    {
+      "type": "feature",
+      "kind": "structuralMember",
+      "pathPoints3d": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          300,
+          0,
+          0
+        ],
+        [
+          300,
+          200,
+          0
+        ]
+      ],
+      "standard": "GB",
+      "profileType": "square_tube",
+      "profileSize": "40x40x3",
+      "cornerTreatment": "end_miter"
+    },
+    {
+      "type": "feature",
+      "kind": "structuralMember",
+      "pathPoints3d": [
+        [
+          0,
+          0,
+          300
+        ],
+        [
+          300,
+          0,
+          300
+        ],
+        [
+          300,
+          200,
+          300
+        ]
+      ],
+      "standard": "GB",
+      "profileType": "square_tube",
+      "profileSize": "40x40x3",
+      "cornerTreatment": "end_miter"
+    },
+    {
+      "type": "feature",
+      "kind": "endCap",
+      "memberId": "wm1",
+      "capEnd": "start",
+      "capDirection": "inward",
+      "thickness": 5
+    },
+    {
+      "type": "feature",
+      "kind": "structuralMember",
+      "pathPoints3d": [
+        [
+          0,
+          0,
+          600
+        ],
+        [
+          300,
+          0,
+          600
+        ]
+      ],
+      "standard": "DIN",
+      "profileType": "i_beam",
+      "profileSize": "IPE 120",
+      "cornerTreatment": "end_miter"
+    },
+    {
+      "type": "feature",
+      "kind": "structuralMember",
+      "pathPoints3d": [
+        [
+          0,
+          0,
+          900
+        ],
+        [
+          200,
+          0,
+          900
+        ]
+      ],
+      "standard": "CUSTOM",
+      "profileType": "round_pipe",
+      "profileSize": "38x2",
+      "cornerTreatment": "end_miter"
+    }
+  ]
+}

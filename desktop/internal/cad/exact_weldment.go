@@ -145,15 +145,22 @@ func (b weldBlank) step() (ExactStep, float64, float64, error) {
 // Recipes are immutable and survive incremental rebuild checkpoints. A
 // changed beam receives a new recipe, leaving earlier history untouched.
 type weldRecipe struct {
-	step                  ExactStep
-	volume, previewVolume float64
-	problem               string
-	owner                 string
+	step                          ExactStep
+	volume, previewVolume, length float64
+	problem                       string
+	owner                         string
+	ends, normals                 [2]Vec3
 }
 
 func (m *WeldmentMemberRecord) recordBlank(blank weldBlank, mesh *Mesh, owner string) {
 	step, volume, length, err := blank.step()
-	r := &weldRecipe{step: step, volume: volume, previewVolume: mesh.Volume(), owner: owner}
+	r := &weldRecipe{step: step, volume: volume, length: length, previewVolume: mesh.Volume(), owner: owner}
+	if m.Kind == "structural_member" {
+		for i, suffix := range []string{":cap_start", ":cap_end"} {
+			sf := mesh.Faces[makeFaceID(owner, m.ID+suffix)]
+			r.ends[i], r.normals[i] = sf.Origin, sf.Normal
+		}
+	}
 	if err != nil {
 		r.problem = err.Error()
 	} else if m.Kind == "structural_member" {

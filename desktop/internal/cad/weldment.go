@@ -270,7 +270,7 @@ var baseStructuralProfiles = []rawProfileDef{
 
 // WeldmentProfileStandards lists the supported structural profile standards.
 func WeldmentProfileStandards() []string {
-	return []string{"ISO", "GB", "ANSI"}
+	return []string{"ISO", "GB", "ANSI", "DIN"}
 }
 
 func makeProfileSpec(std string, r rawProfileDef) StructuralProfileSpec {
@@ -294,18 +294,20 @@ func makeProfileSpec(std string, r rawProfileDef) StructuralProfileSpec {
 	}
 	if spec.Type == "round_pipe" {
 		area = math.Pi * spec.Thickness * (spec.OuterDiameter - spec.Thickness)
+	} else if spec.Type == "round_bar" {
+		area = math.Pi * spec.OuterDiameter * spec.OuterDiameter / 4
 	}
 	spec.CrossSectionArea = math.Round(area*100) / 100
 	spec.LinearMassSteelKg = math.Round(area*1e-6*7850*1000) / 1000 // kg/m
 	return spec
 }
 
-// WeldmentProfileCatalog returns all built-in ISO, GB, and ANSI structural profiles.
+// WeldmentProfileCatalog returns all built-in ISO, GB, ANSI and DIN structural profiles.
 func WeldmentProfileCatalog() []StructuralProfileSpec {
 	stds := WeldmentProfileStandards()
 	out := make([]StructuralProfileSpec, 0, len(stds)*len(baseStructuralProfiles))
 	for _, std := range stds {
-		for _, r := range baseStructuralProfiles {
+		for _, r := range profileSeries(std) {
 			out = append(out, makeProfileSpec(std, r))
 		}
 	}
@@ -326,6 +328,10 @@ func normalizeProfileType(t string) string {
 		return "rect_tube"
 	case "round_pipe", "roundpipe", "pipe", "tube", "round", "圆管":
 		return "round_pipe"
+	case "flat_bar", "flatbar", "扁钢":
+		return "flat_bar"
+	case "round_bar", "roundbar", "圆钢":
+		return "round_bar"
 	case "angle_iron", "angleiron", "angle", "等边角钢", "角钢":
 		return "angle_iron"
 	case "c_channel", "cchannel", "channel", "槽钢":
@@ -341,10 +347,16 @@ func normalizeProfileStandard(std string) string {
 	switch strings.ToUpper(strings.TrimSpace(std)) {
 	case "GB", "GB/T":
 		return "GB"
-	case "ANSI", "ANSI INCH", "AISC":
+	case "ANSI", "ANSI INCH", "AISC", "ASME":
 		return "ANSI"
-	default:
+	case "DIN":
+		return "DIN"
+	case "CUSTOM", "自定义":
+		return "CUSTOM"
+	case "", "ISO":
 		return "ISO"
+	default:
+		return ""
 	}
 }
 
@@ -352,33 +364,20 @@ func normalizeProfileStandard(std string) string {
 func LookupStructuralProfile(standard, profileType, size string) (StructuralProfileSpec, bool) {
 	std := normalizeProfileStandard(standard)
 	pt := normalizeProfileType(profileType)
-	szNorm := normProfileToken(size)
-
-	// Exact type + size match
-	for _, r := range baseStructuralProfiles {
+	if std == "CUSTOM" {
+		return customSection(pt, size)
+	}
+	key := normProfileToken(size)
+	// Prefer complete dimensions. A substring such as 40x40x3 must not
+	// resolve to 140x40x3.5, or to a different type with the same label.
+	for _, r := range profileSeries(std) {
 		if pt != "" && r.ptype != pt {
 			continue
 		}
-		rn := normProfileToken(r.size)
-		if rn == szNorm || (szNorm != "" && strings.Contains(rn, szNorm)) {
+		label := normProfileToken(r.size)
+		series, dims, hasDims := strings.Cut(label, "(")
+		if label == key || key == "" && pt != "" || hasDims && (series == key || strings.TrimSuffix(dims, ")") == key) {
 			return makeProfileSpec(std, r), true
-		}
-	}
-	// Fallback: match by size across all types
-	if szNorm != "" {
-		for _, r := range baseStructuralProfiles {
-			rn := normProfileToken(r.size)
-			if rn == szNorm || strings.Contains(rn, szNorm) {
-				return makeProfileSpec(std, r), true
-			}
-		}
-	}
-	// Fallback: first profile of requested type when no specific size was requested.
-	if pt != "" && szNorm == "" {
-		for _, r := range baseStructuralProfiles {
-			if r.ptype == pt {
-				return makeProfileSpec(std, r), true
-			}
 		}
 	}
 	return StructuralProfileSpec{}, false
@@ -409,7 +408,10 @@ func BuildProfileContours(spec StructuralProfileSpec, rotationDeg float64, mirro
 				V2(iw, -ih),
 			})
 		}
-	case "round_pipe":
+	case "flat_bar":
+		x, y := spec.Width/2, spec.Height/2
+		outer = []Vec2{V2(-x, -y), V2(x, -y), V2(x, y), V2(-x, y)}
+	case "round_pipe", "round_bar":
 		od := spec.OuterDiameter
 		if od <= 0 {
 			od = spec.Width
@@ -422,7 +424,7 @@ func BuildProfileContours(spec StructuralProfileSpec, rotationDeg float64, mirro
 			a := 2 * math.Pi * float64(i) / float64(segs)
 			outer[i] = V2(rOut*math.Cos(a), rOut*math.Sin(a))
 		}
-		if rIn > 0.2 {
+		if spec.Type == "round_pipe" && rIn > 0.2 {
 			hole := make([]Vec2, segs)
 			for i := 0; i < segs; i++ {
 				a := -2 * math.Pi * float64(i) / float64(segs)
@@ -536,11 +538,6 @@ func ensureWeldmentState(res *BuildResult) *WeldmentBuildState {
 	return res.Weldment
 }
 
-func (ws *WeldmentBuildState) nextMemberID() string {
-	ws.NextSeq++
-	return fmt.Sprintf("wm%d", ws.NextSeq)
-}
-
 func (d *Document) applyWeldmentFeature(f *Feature, res *BuildResult) (*Mesh, error) {
 	if f.Weldment == nil {
 		return nil, fmt.Errorf("焊件特征缺少参数")
@@ -551,6 +548,14 @@ func (d *Document) applyWeldmentFeature(f *Feature, res *BuildResult) (*Mesh, er
 	before, previous := res.Bodies, res.Weldment
 	res.Bodies = slices.Clone(before)
 	res.Weldment = cloneWeldmentState(previous)
+	original := f
+	work, params := *f, *f.Weldment
+	f = &work
+	f.Weldment = &params
+	if err := d.prepareMembers(f, res); err != nil {
+		res.Bodies, res.Weldment = before, previous
+		return nil, err
+	}
 	var effect *Mesh
 	var err error
 	switch f.Kind {
@@ -568,6 +573,10 @@ func (d *Document) applyWeldmentFeature(f *Feature, res *BuildResult) (*Mesh, er
 	if err != nil {
 		res.Bodies, res.Weldment = before, previous
 		return nil, err
+	}
+	original.Weldment, original.MemberNames, original.CapMember = f.Weldment, f.MemberNames, f.CapMember
+	if len(f.MemberNames) > 0 || f.CapMember != "" {
+		d.Version = max(d.Version, 34)
 	}
 	res.captureWeldment(f.ID, before)
 	return effect, nil
@@ -1171,7 +1180,7 @@ func (d *Document) buildStructuralMember(f *Feature, res *BuildResult) (*Mesh, e
 	}
 
 	for _, seg := range segs {
-		mid := ws.nextMemberID()
+		mid := ws.name(f, seg.id)
 		var bodyMesh *Mesh
 		var cutLen, ang1, ang2 float64
 		if seg.straight {
@@ -1229,13 +1238,15 @@ func (d *Document) buildStructuralMember(f *Feature, res *BuildResult) (*Mesh, e
 			OuterWidth:    spec.Width,
 			OuterHeight:   spec.Height,
 		}
-		if spec.Type == "round_pipe" {
+		if spec.Type == "round_pipe" || spec.Type == "round_bar" {
 			od := spec.OuterDiameter
 			if od <= 0 {
 				od = spec.Width
 			}
 			rec.OuterRadius = od * 0.5
-			rec.InnerRadius = math.Max(0, rec.OuterRadius-spec.Thickness)
+			if spec.Type == "round_pipe" {
+				rec.InnerRadius = math.Max(0, rec.OuterRadius-spec.Thickness)
+			}
 		}
 		if rec.Straight {
 			rec.recordBlank(rec.memberBlank(ls), bodyMesh, f.ID)
@@ -1296,7 +1307,7 @@ func resolveWeldmentBodyIndices(ws *WeldmentBuildState, bodyCount int, ids []str
 			}
 		}
 		var bodyNum int
-		if _, err := fmt.Sscanf(strings.ToLower(id), "body%d", &bodyNum); err == nil && bodyNum >= 1 {
+		if _, err := fmt.Sscanf(strings.ToLower(id), "body%d", &bodyNum); err == nil && bodyNum >= 1 && strings.EqualFold(id, fmt.Sprintf("body%d", bodyNum)) {
 			add(bodyNum - 1)
 		}
 	}
@@ -1316,6 +1327,9 @@ func findMemberByBodyIdx(ws *WeldmentBuildState, bodyIdx int) *WeldmentMemberRec
 }
 
 func (d *Document) rebuildTrackedMember(m *WeldmentMemberRecord, res *BuildResult, featureID string) (*Mesh, error) {
+	if err := m.verifyStock(res.Bodies); err != nil {
+		return nil, err
+	}
 	spec, ok := LookupStructuralProfile(m.Standard, m.ProfileType, m.ProfileSize)
 	if !ok {
 		return nil, fmt.Errorf("未找到构件型材: %s", m.Description)
@@ -1364,14 +1378,11 @@ func (d *Document) resolveTrimPlanes(f *Feature, res *BuildResult) []Plane {
 
 func resolveFaceRefPlane(fr FaceRef, bodies []*Mesh) (Plane, bool) {
 	if fr.TopoID != "" {
-		for _, b := range bodies {
-			if b == nil {
-				continue
-			}
-			if sf, ok := b.Faces[fr.TopoID]; ok && sf.Planar && sf.Normal.Len() > 0.5 {
-				return PlaneFromNormal(sf.Origin, sf.Normal), true
-			}
+		sf, err := ResolvePlanarFace(bodies, fr.TopoID)
+		if err != nil {
+			return Plane{}, false
 		}
+		return PlaneFromNormal(sf.Origin, sf.Normal), true
 	}
 	if fr.Normal.Len() > 0.5 {
 		return PlaneFromNormal(fr.Point, fr.Normal), true
@@ -1917,7 +1928,7 @@ func (d *Document) buildEndCap(f *Feature, res *BuildResult) (*Mesh, error) {
 			inner2 = projLoop(ls.Holes[0])
 		}
 		sizeTag := spec.Size
-		if spec.Type == "round_pipe" {
+		if spec.Type == "round_pipe" || spec.Type == "round_bar" {
 			sizeTag = fmt.Sprintf("Ø%.1f", spec.OuterDiameter)
 		} else {
 			sizeTag = fmt.Sprintf("%.0f×%.0f", spec.Width, spec.Height)
@@ -1961,7 +1972,7 @@ func (d *Document) buildEndCap(f *Feature, res *BuildResult) (*Mesh, error) {
 				}
 			}
 			// Spatial fallback match on face normal + origin
-			if fr.Normal.Len() > 0.5 {
+			if fr.TopoID == "" && fr.Normal.Len() > 0.5 {
 				if fr.Normal.Unit().Dot(m.StartPlaneN.Unit()) > 0.99 &&
 					math.Abs(fr.Point.Sub(m.StartPlaneO).Dot(m.StartPlaneN.Unit())) < 0.5 &&
 					fr.Point.Dist(m.StartPt) < math.Max(m.OuterWidth, m.OuterHeight)+20 {
@@ -1999,7 +2010,7 @@ func (d *Document) buildEndCap(f *Feature, res *BuildResult) (*Mesh, error) {
 	}
 
 	// Body-index fallback if no explicit faces were passed
-	if len(targets) == 0 && len(ws.Members) > 0 {
+	if len(targets) == 0 && len(faces) == 0 && len(ws.Members) > 0 {
 		m := findMemberByBodyIdx(ws, wf.CapBodyIdx)
 		if m == nil || m.Kind != "structural_member" {
 			for i := range ws.Members {
@@ -2033,6 +2044,9 @@ func (d *Document) buildEndCap(f *Feature, res *BuildResult) (*Mesh, error) {
 		// Appending the previous cap may have reallocated ws.Members.
 		if ct.member != nil {
 			ct.member = findMemberByBodyIdx(ws, ct.member.BodyIndex)
+			if err := ct.member.verifyStock(res.Bodies); err != nil {
+				return nil, err
+			}
 		}
 		inset := wf.InsetOffset
 		if wf.UseThicknessRatio || (inset == 0 && wf.ThicknessRatio > 0) {
@@ -2044,6 +2058,9 @@ func (d *Document) buildEndCap(f *Feature, res *BuildResult) (*Mesh, error) {
 		var z0, z1 float64
 		switch dirMode {
 		case "internal":
+			if ct.member != nil && (ct.member.ProfileType == "round_bar" || ct.member.ProfileType == "flat_bar") {
+				return nil, fmt.Errorf("实心型材不支持内嵌式端盖")
+			}
 			if len(ct.inner) >= 3 {
 				capPoly = insetPolygonSimple(ct.inner, math.Max(0, wf.InsetOffset))
 			} else {
@@ -2084,7 +2101,11 @@ func (d *Document) buildEndCap(f *Feature, res *BuildResult) (*Mesh, error) {
 			return nil, fmt.Errorf("顶端盖轮廓无效（偏置过大）")
 		}
 
-		mid := ws.nextMemberID()
+		key := fmt.Sprintf("cap_%d", ti)
+		if ct.member != nil {
+			key = fmt.Sprintf("cap_%s_%t", ct.member.ID, ct.isEnd)
+		}
+		mid := ws.name(f, key)
 		capMesh := extrudeRegionsOnPlane([]LoopSet{{Outer: capPoly}}, ct.plane, z0, z1, f.ID, fmt.Sprintf("%s_ec%d", mid, ti))
 		if capMesh == nil || capMesh.Volume() < 1e-6 {
 			return nil, fmt.Errorf("顶端盖实体生成失败")
@@ -2374,7 +2395,7 @@ func (d *Document) buildGusset(f *Feature, res *BuildResult) (*Mesh, error) {
 		poly = reverse(poly)
 	}
 
-	mid := ws.nextMemberID()
+	mid := ws.name(f, "gusset")
 	mesh := extrudeRegionsOnPlane([]LoopSet{{Outer: poly}}, gusPlane, z0, z1, f.ID, mid+"_gus")
 	if mesh == nil || mesh.Volume() < 1e-6 {
 		return nil, fmt.Errorf("角撑板实体生成失败")
@@ -2423,7 +2444,7 @@ func ComputeWeldmentCutList(d *Document, res *BuildResult) WeldmentCutList {
 	type groupKey struct {
 		kind string
 		desc string
-		lenQ int64 // 0.1 mm quantized
+		lenQ int64 // 0.01 mm quantized
 		ang1 int64 // 0.1 deg quantized (min)
 		ang2 int64 // 0.1 deg quantized (max)
 		mat  string
@@ -2432,6 +2453,7 @@ func ComputeWeldmentCutList(d *Document, res *BuildResult) WeldmentCutList {
 	order := make([]groupKey, 0)
 	groups := make(map[groupKey]*CutListItem)
 
+	res.Weldment.locateMembers(res.Bodies)
 	var totalLen, totalMass float64
 	totalBodies := 0
 
@@ -2456,7 +2478,7 @@ func ComputeWeldmentCutList(d *Document, res *BuildResult) WeldmentCutList {
 		k := groupKey{
 			kind: m.Kind,
 			desc: m.Description,
-			lenQ: int64(math.Round(m.CutLength * 10)),
+			lenQ: int64(math.Round(m.CutLength * 100)),
 			ang1: int64(math.Round(a1 * 10)),
 			ang2: int64(math.Round(a2 * 10)),
 			mat:  matName,
@@ -2469,7 +2491,7 @@ func ComputeWeldmentCutList(d *Document, res *BuildResult) WeldmentCutList {
 				ProfileType: m.ProfileType,
 				ProfileSize: m.ProfileSize,
 				Description: m.Description,
-				LengthMM:    math.Round(m.CutLength*10) / 10,
+				LengthMM:    math.Round(m.CutLength*100) / 100,
 				Angle1Deg:   math.Round(a1*10) / 10,
 				Angle2Deg:   math.Round(a2*10) / 10,
 				Material:    matName,
@@ -2480,7 +2502,7 @@ func ComputeWeldmentCutList(d *Document, res *BuildResult) WeldmentCutList {
 			order = append(order, k)
 		}
 		it.Quantity++
-		it.TotalMassKg = math.Round((it.TotalMassKg+m.MassKg)*1000) / 1000
+		it.TotalMassKg += m.MassKg
 		it.BodyIDs = append(it.BodyIDs, m.BodyID)
 		it.BodyIndices = append(it.BodyIndices, m.BodyIndex)
 		it.MemberIDs = append(it.MemberIDs, m.ID)
@@ -2521,6 +2543,7 @@ func ComputeWeldmentCutList(d *Document, res *BuildResult) WeldmentCutList {
 	items := make([]CutListItem, 0, len(order))
 	for idx, k := range order {
 		it := *groups[k]
+		it.TotalMassKg = math.Round(it.TotalMassKg*1000) / 1000
 		it.ItemNo = idx + 1
 		it.FolderName = fmt.Sprintf("切割清单项%d", idx+1)
 		items = append(items, it)

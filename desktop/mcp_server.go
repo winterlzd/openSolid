@@ -48,7 +48,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 			"Features: extrude/revolve/sweep/pipe/loft (loftContinuity=natural)/boundary/hole/fillet/chamfer/shell/draft/rib/dome/wrap/splitLine/thread/pattern/mirror/body ops, " +
 			"sheet metal (kind=sheet, inspect what=flat, export flat-dxf|bend-csv), " +
 			"surfaces (surfaceExtrude|surfaceLoft|surfaceTrim|surfaceFill|surfaceBoundary|surfaceBlend|surfaceNurbs|surfaceKnit|thicken (NURBS:requireExact), network:points|curves, blendEnds+surfaceIds, boundary.seam), " +
-			"weldments (pathPoints3d + structuralMember|weldmentTrim|endCap|gusset, inspect what=cut_list|weldment_profiles). " +
+			"weldments (pathPoints3d + structuralMember|weldmentTrim|endCap|gusset, inspect what=cut_list|weldment_profiles, export cut-csv). " +
 			"Assembly/drawing writes use inspect docId+revision. Exact STEP/mass support assemblies and frameId.",
 	)
 
@@ -371,7 +371,7 @@ func (a *mcpAdapter) registerTools() {
 			"required": []string{"format", "path"},
 			"properties": map[string]any{
 				"params":   objT,
-				"format":   map[string]any{"enum": []string{"design-csv", "pmi-csv", "flat-dxf", "bend-csv", "step-exact", "iges", "fcstd", "sldprt", "f3d", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
+				"format":   map[string]any{"enum": []string{"design-csv", "cut-csv", "pmi-csv", "flat-dxf", "bend-csv", "step-exact", "iges", "fcstd", "sldprt", "f3d", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
 				"path":     strT,
 				"frameId":  strT,
 				"sketchId": strT,
@@ -403,7 +403,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "drawing",
-		Description: "Views, GD&T, BOM.",
+		Description: "Views/GD&T/BOM",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",

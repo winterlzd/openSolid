@@ -10,7 +10,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 33
+const DocumentVersion = 34
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -223,6 +223,9 @@ type Feature struct {
 	Suppressed        bool             `json:"suppressed"`
 	Hidden            bool             `json:"hidden,omitempty"`
 	Error             string           `json:"error,omitempty"`
+
+	MemberNames map[string]string `json:"memberNames,omitempty"` // stable IDs by path entity
+	CapMember   string            `json:"capMember,omitempty"`
 }
 
 // Document is a part: its sketches, reference geometry, ordered feature history
@@ -1228,6 +1231,9 @@ func (d *Document) forStorage() *Document {
 		if d.sectionBlend(f) {
 			cp.Version = max(cp.Version, 25)
 		}
+		if len(f.MemberNames) > 0 || f.CapMember != "" {
+			cp.Version = max(cp.Version, 34)
+		}
 		if f.ThreadStarts != 0 || f.ThreadPhase != 0 {
 			cp.Version = max(cp.Version, 33)
 		}
@@ -1320,6 +1326,9 @@ func (d *Document) validateLoaded() error {
 		if f == nil {
 			return fmt.Errorf("零件包含空特征")
 		}
+	}
+	if err := d.validateMemberNames(); err != nil {
+		return err
 	}
 	for i, f := range d.Features {
 		if d.Version < 30 && (f.IndividualBodies || f.PatternOrigin != nil) {

@@ -1307,7 +1307,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 ### W3-A 焊件（Weldments）、结构型材库与工程图切割清单（MCP 扩展）
 
-`structuralMember` 可直接用 `pathPoints3d` 按世界坐标给出连续折线，系统保存其三维草图。下例给出 300 mm 和 200 mm 两段中心线。40×40×3 方管斜接后，最长边分别为 320 mm 和 220 mm，两件总体积为 222000 mm³。运行后可用 `inspect what=cut_list` 查看构件编号，再用 `weldmentTrim` 选择构件。`inspect what=schema` 支持上述四种焊件特征。
+`structuralMember` 可直接用 `pathPoints3d` 按世界坐标给出连续折线，系统保存其三维草图。下例给出 300 mm 和 200 mm 两段中心线。40×40×3 方管斜接后，最长边分别为 320 mm 和 220 mm，两件总体积为 222000 mm³。运行后可用 `inspect what=cut_list` 查看构件编号，再用 `weldmentTrim` 选择构件。`inspect what=schema` 支持结构构件、剪裁、端盖和角撑板。
 
 ```json
 {"strict":true,"requireExact":true,"ops":[
@@ -1315,13 +1315,26 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ]}
 ```
 
+[混合型材示例](testdata/advanced/weldment-stock.json) 可作为 `build_part` 参数。`inspect` 和 `export` 均可复用同一组 `params.stock`。不传 `stock` 输出切割清单，传入后输出直材排料。以下是相应的两次调用参数。
+
+```json
+{"what":"cut_list","params":{"stock":{"lengths":[600,1000],"kerf":3,"endTrim":5,"allowance":2}}}
+```
+
+```json
+{"format":"cut-csv","path":"/tmp/saw-plan.csv","params":{"stock":{"lengths":[600,1000],"kerf":3,"endTrim":5,"allowance":2}}}
+```
+
+每根采购料两端各留 `endTrim`，每件加 `allowance` 并预留一道 `kerf`，含最后一件。单位 mm，原料向下、尺寸及余量向上取整至 0.001 mm。`from`、`to` 是从原料端部计量的毛坯区间。排料按材质和型材分组，先最小化采购总长，再最小化根数。每组最多 24 件时在共享搜索预算内尝试穷举，未证明最优时 `optimal:false`。每次可处理 4096 件、16 种采购长度。`start` 和 `limit` 对排料结果按原料根数分页，汇总数值对应全部原料。`excluded` 计入端盖、角撑板、曲线件等未参与排料的件数。示例中采购 2400 mm、成品 1575 mm、工艺损耗 70 mm、余料 755 mm。
+
 - **`create_feature` / `build_part`**（全部参数均支持顶层或 `params` 对象，`tools/list` 仍严格保持 11 个工具且 `<= 10,240` 字节）：
-  - **`structuralMember`（结构构件）**：沿 2D 草图或 3D 草图（`sketchId` / `sketchIds` / 可选 `segmentIds`）扫掠内置 ISO / GB / ANSI 标准型材（方管 `20×20×2`–`80×80×5`、矩形管 `40×20×2.5`–`80×40×4`、圆管 `DN15`–`DN50`、等边角钢 `L30`–`L50`、槽钢 `C80`/`C100`、工字钢/H型钢 `I100`/`H100`），生成独立结构实体并记录切割长度、斜接角度与材质；支持 `cornerTreatment: "end_miter"|"end_butt1"|"end_butt2"|"none"`、`weldGap`、`rotationDeg`、`mirrorProfile`、`mirrorAxis`、`locateOffset`。
+  - `structuralMember` 沿 `pathPoints3d`、`sketchId` 或 `sketchIds` 生成独立构件，可指定 `segmentIds`、`rotationDeg`、`locateOffset`、`mirrorProfile`、`cornerTreatment` 和 `weldGap`。`standard` 可选 GB、ISO、DIN、ANSI 或 CUSTOM。可用 `inspect what=weldment_profiles` 并在 `params` 指定 `standard`、`profileType`、`size` 查单个截面，省略 `size` 时按 `start`、`limit` 分页。
+  - `CUSTOM` 的 `profileSize` 单位为毫米。`square_tube`、`rect_tube`、`angle_iron` 使用宽×高×厚，`round_pipe` 用外径×厚，`c_channel`、`i_beam` 用高×翼缘宽×腹板厚×翼缘厚。`round_bar` 和 `flat_bar` 分别用直径和宽×高。`x` 或 `×` 均可作为分隔符。
   - **`weldmentTrim`（剪裁/延伸）**：将 `targetBodyIds`/`targetBodyIdxs` 剪裁或延伸至 `toolPlane`、`faceTopoIds` 或 `toolBodyIds`/`toolBodyIdxs`（`trimType: "end_trim"|"end_miter"|"end_butt1"|"end_butt2"`，`allowExtension`、`weldGap`），自动更新构件切割长度与端面角度。
-  - **`endCap`（顶端盖）**：在管端面（`faceTopoIds` 或 `bodyIndex`+`capEnd`）添加 `capDirection: "outward"|"inward"|"internal"` 封盖板，支持 `thickness`、`thicknessRatio`（0–1）/ `insetOffset` 以及 `cornerTreatmentCap: "none"|"chamfer"|"fillet"` + `cornerSize`。
+  - **`endCap`（顶端盖）**：在管端面（`faceTopoIds` 或 `memberId`/`bodyIndex` 搭配 `capEnd`）添加 `capDirection: "outward"|"inward"|"internal"` 封盖板，支持 `thickness`、`thicknessRatio`（0–1）/ `insetOffset` 以及 `cornerTreatmentCap: "none"|"chamfer"|"fillet"` + `cornerSize`。
   - **`gusset`（角撑板）**：在两个相邻结构平面（`faceTopoIds`）之间创建 `gussetProfile: "triangular"|"polygonal"` 加强筋板，支持 `d1`/`d2`/`d3`/`d4`、`thickness`、`thicknessSide: "both"|"inner"|"outer"` 与 `location: "start"|"mid"|"end"` + `locationOffset`。
 - **`inspect`（零原始网格输出）**：
-  - `what: "weldment_profiles"` 返回内置 ISO/GB/ANSI 标准结构型材目录（截面积与理论线重）；
+  - `what: "weldment_profiles"` 返回内置 ISO/GB/ANSI/DIN 名义截面目录（截面积与理论线重）；
   - `what: "cut_list"` 返回自动按型材、精确切割长度、端面角度与材质分组的焊件切割清单（`itemNo`、`quantity`、`description`、`lengthMm`、`angle1Deg`、`angle2Deg`、`material`、`unitMassKg`、`totalMassKg`）。
 - **`drawing`**：
   - `action: "cut_list_table"` 在 `.osdrw` 工程图上插入关联零件的**焊件切割清单表**（`viewId`, `pos`），支持完整 **SVG、UTF-8 R2007 DXF 与矢量 PDF** 导出。

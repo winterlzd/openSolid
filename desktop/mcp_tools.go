@@ -268,14 +268,15 @@ func (args mcpInspectArgs) hasSurfaceProbe() bool {
 }
 
 type mcpInspectArgs struct {
-	Boundary          json.RawMessage `json:"boundary,omitempty"`
-	ThroughPoint      []int           `json:"throughPoint,omitempty"`
-	ReferenceDocID    string          `json:"referenceDocId,omitempty"`
-	ReferenceRevision *int            `json:"referenceRevision,omitempty"`
-	UV                []float64       `json:"uv,omitempty"`
-	Patch             *int            `json:"patch,omitempty"`
-	Pole              []int           `json:"pole,omitempty"`
-	FaceTopoID        string          `json:"faceTopoId,omitempty"`
+	Stock             *cad.WeldmentStockOptions `json:"stock,omitempty"`
+	Boundary          json.RawMessage           `json:"boundary,omitempty"`
+	ThroughPoint      []int                     `json:"throughPoint,omitempty"`
+	ReferenceDocID    string                    `json:"referenceDocId,omitempty"`
+	ReferenceRevision *int                      `json:"referenceRevision,omitempty"`
+	UV                []float64                 `json:"uv,omitempty"`
+	Patch             *int                      `json:"patch,omitempty"`
+	Pole              []int                     `json:"pole,omitempty"`
+	FaceTopoID        string                    `json:"faceTopoId,omitempty"`
 	mcpRevisionGuard
 	Direction   []float64          `json:"direction,omitempty"`
 	Offset      *float64           `json:"offset,omitempty"`
@@ -346,6 +347,9 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 	args, err := mcp.DecodeArgs[mcpInspectArgs](flattenMCPParams(raw))
 	if err != nil {
 		return nil, err
+	}
+	if args.Stock != nil && !strings.EqualFold(strings.TrimSpace(args.What), "cut_list") {
+		return nil, mcp.InvalidParamsError("stock requires what=cut_list")
 	}
 	if args.BodyIndices != nil && !strings.EqualFold(strings.TrimSpace(args.What), "exact") {
 		return nil, mcp.InvalidParamsError("bodyIndices requires what=exact")
@@ -433,13 +437,46 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		return mcp.ErrorResult(fmt.Sprintf("unknown schema kind %q (available: %s)", k, strings.Join(allSchemaKinds(), ", "))), nil
 	case "snapshot", "screenshot", "image", "render":
 		return a.handleInspectSnapshot(ctx, args)
-	case "cut_list": // port-weldments
-		cl, err := a.svc.GetWeldmentCutList()
+	case "cut_list":
+		a.svc.mu.Lock()
+		defer a.svc.mu.Unlock()
+		t, err := a.svc.requirePartTab()
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		return mcp.JSONResult(cl), nil
+		if conflict := args.conflictLocked(t); conflict != nil {
+			return conflict, nil
+		}
+		if err := t.usablePartGeometry(); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		if t.partBuild == nil {
+			a.svc.rebuildTabLocked(t)
+		}
+		if args.Stock != nil {
+			plan, err := t.partDoc.PlanWeldmentStock(t.partBuild, *args.Stock)
+			if err != nil {
+				return mcp.ErrorResult(err.Error()), nil
+			}
+			start := 0
+			if args.Start != nil {
+				start = min(len(plan.Bars), max(0, *args.Start))
+			}
+			plan.Bars = plan.Bars[start : start+min(limit, len(plan.Bars)-start)]
+			return mcp.JSONResult(plan), nil
+		}
+		if t.partBuild == nil || t.partBuild.Weldment == nil {
+			return mcp.JSONResult(cad.WeldmentCutList{Items: []cad.CutListItem{}}), nil
+		}
+		return mcp.JSONResult(t.partBuild.Weldment.CutList), nil
 	case "weldment_profiles": // port-weldments
+		if args.Size != "" {
+			profile, ok := cad.LookupStructuralProfile(args.Standard, args.ProfileType, args.Size)
+			if !ok {
+				return mcp.ErrorResult("型材类别、规格或自定义尺寸无效"), nil
+			}
+			return mcp.JSONResult(profile), nil
+		}
 		allProfiles := a.svc.GetWeldmentProfiles()
 		stdFilter := strings.ToUpper(strings.TrimSpace(args.Standard))
 		typeFilter := strings.ToLower(strings.TrimSpace(args.ProfileType))
@@ -453,16 +490,22 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			}
 			filtered = append(filtered, p)
 		}
-		truncated := false
-		if args.Limit > 0 && len(filtered) > args.Limit {
-			filtered = filtered[:args.Limit]
-			truncated = true
+		matched, start := len(filtered), 0
+		if args.Start != nil {
+			start = min(matched, max(0, *args.Start))
 		}
+		if args.Limit < 1 {
+			limit = 60
+		}
+		end := start + min(limit, matched-start)
+		filtered = filtered[start:end]
+		truncated := end < matched
 		out := map[string]any{
 			"standards": cad.WeldmentProfileStandards(),
-			"total":     len(allProfiles),
-			"count":     len(filtered),
-			"profiles":  filtered,
+			"matched":   matched, "start": start,
+			"total":    len(allProfiles),
+			"count":    len(filtered),
+			"profiles": filtered,
 		}
 		if truncated {
 			out["truncated"] = true
@@ -1127,11 +1170,18 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 				}
 			case cad.FeatWeldmentTrim:
 				item["trimType"], item["allowExtension"] = w.TrimType, w.AllowExtension
+				item["targetBodyIds"] = w.TargetBodyIDs
+				if len(w.ToolBodyIDs) > 0 {
+					item["toolBodyIds"] = w.ToolBodyIDs
+				}
 				if w.ToolPlane != "" {
 					item["toolPlane"] = w.ToolPlane
 				}
 			case cad.FeatEndCap:
 				item["capDirection"], item["capEnd"], item["capThickness"] = w.CapDirection, w.CapEnd, w.CapThickness
+				if f.CapMember != "" {
+					item["memberId"], item["bodyIndex"] = f.CapMember, w.CapBodyIdx
+				}
 			case cad.FeatGusset:
 				item["gussetProfile"], item["d1"], item["d2"], item["gussetThickness"] = w.GussetProfile, w.D1, w.D2, w.GussetThickness
 			}
@@ -2826,6 +2876,7 @@ func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, er
 // --- 9. export ---
 
 type mcpExportArgs struct {
+	Stock *cad.WeldmentStockOptions `json:"stock,omitempty"`
 	mcpRevisionGuard
 	BodyIndex   *int           `json:"bodyIndex,omitempty"`
 	BodyIndices mcpBodyIndices `json:"bodyIndices,omitempty"`
@@ -2857,7 +2908,7 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 		a.svc.mu.Unlock()
 		return conflict, nil
 	}
-	target := exportTarget{frameID: args.FrameID, id: active.id, rev: active.rev, bodyIndices: indices}
+	target := exportTarget{frameID: args.FrameID, id: active.id, rev: active.rev, bodyIndices: indices, stock: args.Stock}
 	if err := target.checkFormat(format); err != nil {
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil

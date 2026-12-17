@@ -1851,6 +1851,9 @@ export interface Feature {
   suppressed: boolean;
   hidden?: boolean;
   error?: string;
+  /** stable IDs by path entity */
+  memberNames?: Record<string, string>;
+  capMember?: string;
 }
 
 /** FeatureDetail carries full editable parameters and lineage for a feature. */
@@ -3710,6 +3713,26 @@ export interface ViewExtResult {
   prims?: DrawPrim[];
 }
 
+export interface WeldmentBar {
+  number: number;
+  profile: string;
+  material: string;
+  length: number;
+  remainder: number;
+  cuts: WeldmentCut[];
+}
+
+export interface WeldmentCut {
+  memberId: string;
+  bodyIndex: number;
+  finished: number;
+  blank: number;
+  from: number;
+  to: number;
+  angle1: number;
+  angle2: number;
+}
+
 /** WeldmentCutList is the full auto-grouped cut list for a weldment part. */
 export interface WeldmentCutList {
   items: CutListItem[];
@@ -3850,6 +3873,32 @@ export interface WeldmentMemberRecord {
   outerHeight?: number;
   outerRadius?: number;
   innerRadius?: number;
+}
+
+/**
+ * Stock lengths are interchangeable only for the same series, profile
+ * and material. EndTrim applies at both ends of every purchased bar.
+ * One saw kerf is reserved per blank, including the last one.
+ */
+export interface WeldmentStockOptions {
+  lengths: number[];
+  kerf?: number;
+  endTrim?: number;
+  allowance?: number;
+}
+
+export interface WeldmentStockPlan {
+  options: WeldmentStockOptions;
+  barCount: number;
+  cutCount: number;
+  excluded: number;
+  purchased: number;
+  finished: number;
+  processLoss: number;
+  remainder: number;
+  utilization: number;
+  optimal: boolean;
+  bars: WeldmentBar[];
 }
 
 export interface WeldmentTrimInput {
@@ -4261,7 +4310,7 @@ export const Solid = {
   getFeature: bind<[string], FeatureInput>("Solid.GetFeature", (id: string) => [id]),
   /** GetWeldmentCutList returns the auto-grouped Weldment Cut List for the active part. */
   getWeldmentCutList: bind<[], WeldmentCutList>("Solid.GetWeldmentCutList", () => []),
-  /** GetWeldmentProfiles returns the built-in ISO/GB/ANSI structural cross-section catalog. */
+  /** GetWeldmentProfiles returns the built-in ISO/GB/ANSI/DIN structural cross-section catalog. */
   getWeldmentProfiles: bind<[], StructuralProfileSpec[]>("Solid.GetWeldmentProfiles", () => []),
   /** Expose direct parents and downstream references before a tree operation. */
   historyImpact: bind<[string], HistoryImpact>("Solid.HistoryImpact", (id: string) => [id]),
@@ -4364,6 +4413,8 @@ export const Solid = {
   pickDocumentPath: bind<[], string>("Solid.PickDocumentPath", () => []),
   /** PickSolidWorksPath limits the native picker to local part files. */
   pickSolidWorksPath: bind<[], string>("Solid.PickSolidWorksPath", () => []),
+  /** PlanWeldmentStock returns a purchase and saw plan in mm for the current part. */
+  planWeldmentStock: bind<[WeldmentStockOptions], WeldmentStockPlan | null>("Solid.PlanWeldmentStock", (options: WeldmentStockOptions) => [options]),
   /** PowerTrim trims crossed sketch entities along the pointer trail. */
   powerTrim: bind<[Vec2[]], Snapshot>("Solid.PowerTrim", (trail: Vec2[]) => [trail]),
   previewDatum: bind<[DatumInput, string, number], DatumView>("Solid.PreviewDatum", (in_: DatumInput, docID: string, revision: number) => [in_, docID, revision]),

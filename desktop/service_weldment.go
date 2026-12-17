@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -54,10 +56,10 @@ type EndCapInput struct {
 	EditID             string        `json:"editId,omitempty"`
 	Faces              []cad.FaceRef `json:"faces,omitempty"`
 	CapBodyIdx         int           `json:"capBodyIdx,omitempty"`
-	CapEnd             string        `json:"capEnd,omitempty"`             // "start"|"end"|"both"
-	CapDirection       string        `json:"capDirection,omitempty"`       // "outward"|"inward"|"internal"
-	Thickness          float64       `json:"thickness"`                    // mm
-	ThicknessRatio     float64       `json:"thicknessRatio,omitempty"`     // 0..1
+	CapEnd             string        `json:"capEnd,omitempty"`         // "start"|"end"|"both"
+	CapDirection       string        `json:"capDirection,omitempty"`   // "outward"|"inward"|"internal"
+	Thickness          float64       `json:"thickness"`                // mm
+	ThicknessRatio     float64       `json:"thicknessRatio,omitempty"` // 0..1
 	UseThicknessRatio  bool          `json:"useThicknessRatio,omitempty"`
 	InsetOffset        float64       `json:"insetOffset,omitempty"`
 	CornerTreatmentCap string        `json:"cornerTreatmentCap,omitempty"` // "none"|"chamfer"|"fillet"
@@ -65,18 +67,18 @@ type EndCapInput struct {
 }
 
 type GussetInput struct {
-	EditID          string        `json:"editId,omitempty"`
-	Faces           []cad.FaceRef `json:"faces"`
-	GussetProfile   string        `json:"gussetProfile,omitempty"` // "triangular"|"polygonal"
-	D1              float64       `json:"d1"`
-	D2              float64       `json:"d2"`
-	D3              float64       `json:"d3,omitempty"`
-	D4              float64       `json:"d4,omitempty"`
-	Thickness       float64       `json:"thickness"`
-	ThicknessSide   string        `json:"thicknessSide,omitempty"` // "both"|"inner"|"outer"
-	Location        string        `json:"location,omitempty"`      // "start"|"mid"|"end"
-	LocationOffset  float64       `json:"locationOffset,omitempty"`
-	Material        string        `json:"material,omitempty"`
+	EditID         string        `json:"editId,omitempty"`
+	Faces          []cad.FaceRef `json:"faces"`
+	GussetProfile  string        `json:"gussetProfile,omitempty"` // "triangular"|"polygonal"
+	D1             float64       `json:"d1"`
+	D2             float64       `json:"d2"`
+	D3             float64       `json:"d3,omitempty"`
+	D4             float64       `json:"d4,omitempty"`
+	Thickness      float64       `json:"thickness"`
+	ThicknessSide  string        `json:"thicknessSide,omitempty"` // "both"|"inner"|"outer"
+	Location       string        `json:"location,omitempty"`      // "start"|"mid"|"end"
+	LocationOffset float64       `json:"locationOffset,omitempty"`
+	Material       string        `json:"material,omitempty"`
 }
 
 // --- Internal Helpers Hooked into service.go ---
@@ -115,6 +117,9 @@ func validateWeldmentFeatureInput(t *docTab, f *cad.Feature, in FeatureInput) er
 		}
 		if wf.Standard == "" {
 			wf.Standard = "ISO"
+		}
+		if strings.EqualFold(wf.Standard, "CUSTOM") && (wf.ProfileType == "" || wf.ProfileSize == "") {
+			return fmt.Errorf("自定义型材需要指定截面类型和完整尺寸")
 		}
 		if wf.ProfileType == "" {
 			wf.ProfileType = "square_tube"
@@ -235,7 +240,7 @@ func applyWeldmentBodyNames(bodies []BodyView, res *cad.BuildResult) {
 
 // --- Exported RPC Methods on Solid ---
 
-// GetWeldmentProfiles returns the built-in ISO/GB/ANSI structural cross-section catalog.
+// GetWeldmentProfiles returns the built-in ISO/GB/ANSI/DIN structural cross-section catalog.
 func (s *Solid) GetWeldmentProfiles() []cad.StructuralProfileSpec {
 	return cad.WeldmentProfileCatalog()
 }
@@ -365,6 +370,45 @@ func (s *Solid) GetWeldmentCutList() (cad.WeldmentCutList, error) {
 		return cad.WeldmentCutList{Items: []cad.CutListItem{}}, nil
 	}
 	return cad.CloneWeldmentCutList(t.partBuild.Weldment.CutList), nil
+}
+
+// PlanWeldmentStock returns a purchase and saw plan in mm for the current part.
+func (s *Solid) PlanWeldmentStock(options cad.WeldmentStockOptions) (*cad.WeldmentStockPlan, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, err := s.requirePartTab()
+	if err != nil {
+		return nil, err
+	}
+	if err = t.usablePartGeometry(); err != nil {
+		return nil, err
+	}
+	return t.partDoc.PlanWeldmentStock(t.partBuild, options)
+}
+
+func (s *Solid) exportWeldment(path string, target exportTarget) error {
+	s.mu.Lock()
+	t, err := s.requirePartTab()
+	if err == nil {
+		err = target.validate(t)
+	}
+	var buf bytes.Buffer
+	if err == nil {
+		target.id, target.rev = t.id, t.rev
+		err = t.partDoc.WriteWeldmentCSV(&buf, t.partBuild, target.stock)
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return stageFile(path, func(file *os.File) error { _, err := buf.WriteTo(file); return err }, func(src, dst string) error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if err := target.validate(s.ws.activeTab()); err != nil {
+			return err
+		}
+		return os.Rename(src, dst)
+	})
 }
 
 // AddDrawingCutListTable inserts a SolidWorks Weldment Cut List table onto the active drawing sheet.

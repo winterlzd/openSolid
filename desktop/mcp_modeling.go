@@ -320,6 +320,7 @@ type mcpFeatureArgs struct {
 	TangentAlign      bool           `json:"tangentAlign,omitempty"`
 	// port-weldments: Weldments (焊件) args
 	Weldment           *cad.WeldmentFeature `json:"weldment,omitempty"`
+	MemberID           string               `json:"memberId,omitempty"`
 	ProfileType        string               `json:"profileType,omitempty"`
 	ProfileSize        string               `json:"profileSize,omitempty"`
 	SketchIDs          []string             `json:"sketchIds,omitempty"`
@@ -2306,6 +2307,23 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 	case "boundary_cut":
 		kind = cad.FeatBoundary
 		op = "cut"
+	}
+	if args.MemberID != "" {
+		if kind != cad.FeatEndCap || args.BodyIndex != nil || len(args.FaceTopoIDs) > 0 || args.FaceFilter != "" || args.FaceTopoID != "" {
+			return "", fmt.Errorf("memberId 用于单独选择端盖构件，不能与面、实体序号同时使用")
+		}
+		if t.partBuild != nil && t.partBuild.Weldment != nil {
+			for _, member := range t.partBuild.Weldment.Members {
+				if member.ID == args.MemberID && member.Kind == "structural_member" && member.Straight {
+					i := member.BodyIndex
+					args.BodyIndex = &i
+					break
+				}
+			}
+		}
+		if args.BodyIndex == nil {
+			return "", fmt.Errorf("找不到直线构件 %s", args.MemberID)
+		}
 	}
 	if len(args.PathPoints3D) > 0 {
 		if kind == cad.FeatStructuralMember && (args.SketchID != "" || args.Profile != nil) {

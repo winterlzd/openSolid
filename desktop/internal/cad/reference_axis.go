@@ -236,6 +236,9 @@ func updateEdgeAxis(res *BuildResult, axis *EdgeRef) error {
 }
 
 func (d *Document) refreshFeatureReferences(f *Feature, res *BuildResult) error {
+	if err := d.refreshWeldmentReferences(f, res); err != nil {
+		return err
+	}
 	if (f.Op == "cut" || f.Kind == FeatHole) && len(res.Bodies) == 0 {
 		return fmt.Errorf("切除前没有可用实体")
 	}

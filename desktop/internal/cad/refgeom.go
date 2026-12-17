@@ -39,6 +39,13 @@ func BuildRefPlane(d *Document, res *BuildResult, rp *RefPlane) error {
 
 	switch rp.Kind {
 	case "", "offset":
+		// Older fixed datums carry only a complete coordinate frame.
+		// Never use a cached plane to hide a missing named support.
+		p := rp.Plane
+		if rp.BaseRef == "" && rp.BaseFace == nil && rp.Offset == 0 && rp.SecondID == "" && rp.AxisRef == nil &&
+			isFiniteVec3(p.Origin) && math.Abs(p.XDir.Len()-1) < 1e-8 && math.Abs(p.YDir.Len()-1) < 1e-8 && math.Abs(p.XDir.Dot(p.YDir)) < 1e-8 {
+			return nil
+		}
 		base, err := resolveBase()
 		if err != nil {
 			return err

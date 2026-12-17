@@ -149,6 +149,7 @@ func (s *Solid) importModel(path, format, sketchMode, configurationID string) (S
 }
 
 type exportTarget struct {
+	stock       *cad.WeldmentStockOptions
 	bodyIndices []int
 	frameID     string
 	id          string
@@ -169,6 +170,9 @@ func (t *docTab) usablePartGeometry() error {
 }
 
 func (target exportTarget) checkFormat(format string) error {
+	if target.stock != nil && format != "cut-csv" {
+		return fmt.Errorf("排料参数仅用于 cut-csv")
+	}
 	if target.bodyIndices != nil && format != "step-exact" && format != "iges" {
 		return fmt.Errorf("按实体导出仅支持精确 STEP 或 IGES")
 	}
@@ -493,6 +497,9 @@ func resolveExportFormatSpec(format string) exportFormatSpec {
 	case "flat-dxf":
 		spec.ext = "dxf"
 		spec.titleSuffix = "-展开"
+	case "cut-csv":
+		spec.ext = "csv"
+		spec.titleSuffix = "-下料清单"
 	case "bend-csv":
 		spec.ext = "csv"
 		spec.titleSuffix = "-折弯表"
@@ -533,7 +540,7 @@ func resolveExportFormatSpec(format string) exportFormatSpec {
 func SupportedExportFormats(kind DocKind) []string {
 	switch kind {
 	case DocKindPart:
-		return []string{"stl", "obj", "3mf", "glb", "step", "step-exact", "iges", "fcstd", "sldprt", "f3d", "dxf", "flat-dxf", "bend-csv", "pmi-csv", "design-csv"}
+		return []string{"stl", "obj", "3mf", "glb", "step", "step-exact", "iges", "fcstd", "sldprt", "f3d", "dxf", "flat-dxf", "bend-csv", "cut-csv", "pmi-csv", "design-csv"}
 	case DocKindAssembly:
 		return []string{"stl", "obj", "3mf", "glb", "urdf", "step", "step-exact"}
 	case DocKindDrawing:

@@ -782,11 +782,23 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Optional: map[string]any{"op": "boss|cut", "ruled": "bool (no guides)", "loftContinuity": "natural", "guidePoints3d": "[[[x,y,z],...],...] interpolating rails", "guideSketchIds": "2D or 3D sketch IDs", "merge": "bool"},
 		Example:  `{"kind":"boundary","profiles":[{"plane":"top","offset":0,"profile":{"kind":"circle","radius":20}},{"plane":"top","offset":25,"profile":{"kind":"circle","radius":10}}]}`,
 	},
+	"cut_list": {
+		Tool: "inspect", Kind: "cut_list", Summary: "Grouped weldment cut list. Optional stock plan separates materials and profiles, excluding curved paths and plates. Use export format=cut-csv with the same stock options.",
+		Required: []string{"what"},
+		Optional: map[string]any{"stock": "{lengths:[mm,...],kerf:mm per blank,endTrim:mm per bar end,allowance:extra mm per blank}", "start": "first bar index (0-based)", "limit": "max bars, default 50"},
+		Example:  `{"what":"cut_list","params":{"stock":{"lengths":[3000,6000],"kerf":3,"endTrim":8,"allowance":2}}}`,
+	},
+	"weldment_profiles": {
+		Tool: "inspect", Kind: "weldment_profiles", Summary: "Look up a nominal profile by size, or list a catalog page. Custom mm dimensions use WxHxT for tubes and angles, ODxT for pipe, HxBxwebxflange for beams, WxH for flat bars or D for round bars.",
+		Required: []string{"what"},
+		Optional: map[string]any{"standard": "GB|ISO|DIN|ANSI|CUSTOM", "profileType": "square_tube|rect_tube|round_pipe|angle_iron|c_channel|i_beam|flat_bar|round_bar", "size": "exact section designation or custom dimensions", "limit": "max catalog entries, default 60", "start": "first index"},
+		Example:  `{"what":"weldment_profiles","params":{"standard":"CUSTOM","profileType":"round_pipe","size":"38x2"}}`,
+	},
 	"structuralMember": {
 		Tool: "create_feature", Kind: "structuralMember",
 		Summary:  "Build independent stock lengths along an ordered 3D polyline, a planar profile or a path sketch. See inspect what=weldment_profiles and cut_list.",
 		Required: []string{"kind", "pathPoints3d|sketchId|profile"},
-		Optional: map[string]any{"standard": "ISO|GB|ANSI", "profileType": "square_tube|rect_tube|round_pipe|angle_iron|c_channel|i_beam", "profileSize": "catalog size", "cornerTreatment": "end_miter|end_butt1|end_butt2|none", "weldGap": "mm", "rotationDeg": "degrees", "locateOffset": "[u,v]", "material": "ID", "segmentIds": "sketch entity IDs"},
+		Optional: map[string]any{"standard": "ISO|GB|ANSI|DIN|CUSTOM", "profileType": "square_tube|rect_tube|round_pipe|angle_iron|c_channel|i_beam|round_bar|flat_bar", "profileSize": "catalog size or CUSTOM dimensions in mm", "cornerTreatment": "end_miter|end_butt1|end_butt2|none", "weldGap": "mm", "rotationDeg": "degrees", "locateOffset": "[u,v]", "material": "ID", "segmentIds": "sketch entity IDs"},
 		Example:  `{"kind":"structuralMember","pathPoints3d":[[0,0,0],[300,0,0],[300,200,0]],"standard":"GB","profileType":"square_tube","profileSize":"40x40x3","cornerTreatment":"end_miter"}`,
 	},
 	"weldmentTrim": {
@@ -798,7 +810,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	},
 	"endCap": {
 		Tool: "create_feature", Kind: "endCap", Summary: "Create separate plates. Inward caps shorten the parent member to keep the same outside length.",
-		Required: []string{"kind", "bodyIndex|faceTopoIds", "capThickness"},
+		Required: []string{"kind", "memberId|bodyIndex|faceTopoIds", "capThickness"},
 		Optional: map[string]any{"capDirection": "outward|inward|internal", "capEnd": "start|end|both", "insetOffset": "mm", "thicknessRatio": "0..1", "cornerTreatmentCap": "chamfer|fillet", "cornerSize": "mm"},
 		Example:  `{"kind":"endCap","bodyIndex":0,"capEnd":"both","capThickness":4,"capDirection":"inward"}`,
 	},
@@ -1050,7 +1062,7 @@ func schemaIndexPayload() map[string]any {
 	prims := []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}
 	feats := []string{
 		"extrude", "revolve", "hole", "fillet", "chamfer", "shell", "draft",
-		"sweep", "pipe", "loft", "boundary", "rib", "dome", "wrap", "splitLine", "thread", "structuralMember", "weldmentTrim", "endCap", "gusset", "pattern", "circularPattern", "curvePattern", "sketchPattern",
+		"sweep", "pipe", "loft", "boundary", "rib", "dome", "wrap", "splitLine", "thread", "cut_list", "weldment_profiles", "structuralMember", "weldmentTrim", "endCap", "gusset", "pattern", "circularPattern", "curvePattern", "sketchPattern",
 		"mirror", "scale", "combine", "moveCopyBody", "splitBody", "deleteKeepBody", "sheet", "surfaceLoft", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceNurbs", "surfaceKnit",
 	}
 	profs := []string{"rect", "circle", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}
