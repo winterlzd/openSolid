@@ -1032,7 +1032,7 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 	case FeatBoundary:
 		return d.BuildBoundary(f)
 	case FeatSplitLine:
-		newBodies, changed, err := BuildSplitLine(res.Bodies, d.Sketch(f.SketchID), f.TargetFaces, f.ID)
+		newBodies, changed, err := splitLine(res.Bodies, d.Sketch(f.SketchID), f.TargetFaces, f.ID, res)
 		if err != nil {
 			return nil, err
 		}
@@ -1053,7 +1053,7 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		res.Bodies = newBodies
 		return eff, nil
 	case FeatWrap:
-		newBodies, eff, err := BuildWrap(res.Bodies, d.Sketch(f.SketchID), f)
+		newBodies, eff, err := buildWrap(res.Bodies, d.Sketch(f.SketchID), f, res)
 		if err != nil {
 			return nil, err
 		}

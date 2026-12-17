@@ -782,6 +782,20 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Optional: map[string]any{"op": "boss|cut", "ruled": "bool (no guides)", "loftContinuity": "natural", "guidePoints3d": "[[[x,y,z],...],...] interpolating rails", "guideSketchIds": "2D or 3D sketch IDs", "merge": "bool"},
 		Example:  `{"kind":"boundary","profiles":[{"plane":"top","offset":0,"profile":{"kind":"circle","radius":20}},{"plane":"top","offset":25,"profile":{"kind":"circle","radius":10}}]}`,
 	},
+	"splitLine": {
+		Tool: "create_feature", Kind: "splitLine",
+		Summary:  "Project a line, open chain or closed line/arc profile onto planar faces, preserving solid volume. Free straight ends extend past stock.",
+		Required: []string{"kind", "profile|sketchId"},
+		Optional: map[string]any{"plane": "front|top|right|left", "targetFaceTopoId": "independent of source sketch", "faceFilter": "front|back|left|right|top|bottom", "faceTopoIds": "projection targets", "bodyIndex": "int"},
+		Example:  `{"kind":"splitLine","plane":"front","faceFilter":"front","profile":{"kind":"line","a":[-20,0],"b":[20,0]}}`,
+	},
+	"wrap": {
+		Tool: "create_feature", Kind: "wrap",
+		Summary:  "Wrap one closed sketch on a plane or cylinder. Cylindrical u is arc length in mm, v is distance from axial midpoint. Sketch normal sets the radial origin.",
+		Required: []string{"kind", "profile|sketchId", "targetFaceTopoId|faceFilter"},
+		Optional: map[string]any{"wrapType": "emboss|deboss|scribe", "thickness": "mm for emboss or deboss", "faceFilter": "cylindrical or one planar direction", "plane": "front|top|right|left", "bodyIndex": "int"},
+		Example:  `{"kind":"wrap","plane":"front","faceFilter":"cylindrical","wrapType":"emboss","thickness":2,"profile":{"kind":"rect","width":12,"height":6}}`,
+	},
 	"dome": {
 		Tool: "create_feature", Kind: "dome",
 		Summary:  "Outward dome or inward recess. Exact on complete planar disks. Heights above the rim radius use a half ellipsoid.",
@@ -1003,7 +1017,7 @@ func schemaIndexPayload() map[string]any {
 	prims := []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}
 	feats := []string{
 		"extrude", "revolve", "hole", "fillet", "chamfer", "shell", "draft",
-		"sweep", "pipe", "loft", "boundary", "rib", "dome", "pattern", "circularPattern", "curvePattern", "sketchPattern",
+		"sweep", "pipe", "loft", "boundary", "rib", "dome", "wrap", "splitLine", "pattern", "circularPattern", "curvePattern", "sketchPattern",
 		"mirror", "scale", "combine", "moveCopyBody", "splitBody", "deleteKeepBody", "sheet", "surfaceLoft", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceNurbs", "surfaceKnit",
 	}
 	profs := []string{"rect", "circle", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}

@@ -118,8 +118,8 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 			"An exact dome requires an unperforated planar disk"
 	case FeatWrap:
 		return ExactSupportMeshOnly,
-			"包覆特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Wrap feature is currently mesh-only and not supported by OCCT exact export"
+			"精确包覆需要平面或圆柱上的解析轮廓",
+			"Exact wrapping requires a bounded planar or cylindrical profile"
 	case FeatMirror:
 		return ExactSupportExact, "支持 整体镜像", "Supports full-body mirror"
 	case FeatScale:
@@ -136,8 +136,8 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 		return ExactSupportExact, "支持组合相加、相减和公共部分，局部选择需唯一匹配", "Supports union, ordered subtraction and intersection of identifiable bodies"
 	case FeatSplitLine:
 		return ExactSupportMeshOnly,
-			"分割线特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Split line feature is currently mesh-only and not supported by OCCT exact export"
+			"精确分割线需要可定位的投影平面",
+			"Exact split lines require planar projection targets"
 	case FeatThread:
 		return ExactSupportMeshOnly,
 			"螺纹线特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
@@ -295,6 +295,14 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Selected contours require mesh modeling"
 			} else if st, szh, sen, overridden := classifySweepSketch(sk); overridden {
 				tier, zh, en = st, szh, sen
+			}
+		}
+	case FeatWrap, FeatSplitLine:
+		if build != nil {
+			if _, err := build.bodyEdits[f.ID].step(); err != nil {
+				zh = err.Error()
+			} else {
+				tier, zh, en = ExactSupportExact, "支持 OCCT 面上解析轮廓", "Supports OCCT surface imprint profiles"
 			}
 		}
 	case FeatRib:

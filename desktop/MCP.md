@@ -1006,6 +1006,15 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"kind":"draft","draft":5,"neutralPlane":"front","faceFilter":"side","bodyIndex":0}
 ```
 
+`splitLine` 分割面且保留材料。`wrap` 每次选择一个平面或圆柱面，`wrapType` 取 `emboss`、`deboss` 或 `scribe`。可用独立的 `targetFaceTopoId` 或 `faceFilter:"cylindrical"` 选圆柱。存在多个圆柱壁时用 `inspect what=faces` 先选定目标。圆柱上的 `u` 是从草图法向对应的母线起算的弧长，`v` 从壁面轴向中点起算，均以 mm 为单位。
+
+```json
+{"strict":true,"requireExact":true,"ops":[
+  {"type":"feature","kind":"extrude","plane":"top","depth":30,"profile":{"kind":"circle","radius":20}},
+  {"type":"feature","kind":"wrap","plane":"front","faceFilter":"cylindrical","wrapType":"emboss","thickness":2,"profile":{"kind":"rect","width":12,"height":6}}
+]}
+```
+
 `ribMode:"normal"` 对草图中线两侧等距偏移，`ribMode:"parallel"` 把开放链的两端延伸到支撑面并在草图两侧对称加厚。开放折线指定 `closed:false`。`upToNext` 会检查接触面是否完整，并拒绝中途撞到其他实体。定深用 `depth`，支撑面用 `targetFaceTopoId` 或 `faceFilter`，独立于草图的 `faceTopoId`。普通拉伸也支持该终止面选择。未指定方向、深度或终止条件的筋沿用包围盒裁剪。
 
 以下 `build_part` 在 60 × 30 × 5 mm 底板上建立厚 3 mm 的三角筋，整体体积为 10200 mm³。

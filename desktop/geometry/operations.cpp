@@ -197,9 +197,9 @@ TopoDS_Shape nextPlaneTool(const TopoDS_Shape &base, const std::vector<double> &
     return tool;
 }
 
+namespace {
 // An assembly tool can miss individual occurrences or go through a void.
 // Its input is one extrusion vector and exact sketch corners in part space.
-namespace {
 TopoDS_Shape cutPrism(const TopoDS_Shape &base, const std::vector<double> &p) {
     check(p.size() >= 12 && p.size() <= 3 + 3 * 2048 && p.size() % 3 == 0,
           "装配切除轮廓数据无效");
@@ -375,6 +375,7 @@ TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double>
     TopoDS_Shape result;
     switch (kind) {
     case scopedBodies: result = editBodies(base, p); break;
+    case faceImprint: result = imprint(base,p); break;
     case ribBody: result = ribSolid(base,p); break;
     case domeFace: result = domeFaces(base,p); break;
     case faceDraft: result = draftFaces(base,p); break;

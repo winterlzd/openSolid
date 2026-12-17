@@ -238,7 +238,11 @@ func aabbOverlap(aMin, aMax, bMin, bMax Vec3, eps float64) bool {
 		aMax.Z+eps >= bMin.Z && bMax.Z+eps >= aMin.Z
 }
 
-func (e *corefineEngine) intersectAll() {
+func (e *corefineEngine) intersectAll() { e.intersectFaces(nil) }
+
+// Only intersect the selected faces. Points inserted into a shared edge
+// still participate in the subdivision of both of its incident faces.
+func (e *corefineEngine) intersectFaces(selected map[TopoID]bool) {
 	bMin, bMax := e.mb.Bounds()
 	aMin, aMax := e.ma.Bounds()
 	const eps = 1e-6
@@ -246,7 +250,7 @@ func (e *corefineEngine) intersectAll() {
 	// Filter active triangles overlapping the opposite mesh's AABB, sorted by min.X for sweep-and-prune.
 	var activeA []int
 	for i := range e.trisA {
-		if e.trisA[i].normal.Len() < 0.5 {
+		if e.trisA[i].normal.Len() < 0.5 || selected != nil && !selected[e.trisA[i].faceID] {
 			continue
 		}
 		if aabbOverlap(e.trisA[i].min, e.trisA[i].max, bMin, bMax, eps) {
@@ -537,32 +541,33 @@ type subTri struct {
 }
 
 func (e *corefineEngine) retriangulate() ([]subTri, []subTri) {
-	runMesh := func(tris []triData, edgePts map[edgeKey][]int) []subTri {
-		var out []subTri
-		for i := range tris {
-			td := &tris[i]
-			if td.normal.Len() < 0.5 {
-				continue
-			}
-			hasEdgeSplits := false
-			for k := 0; k < 3; k++ {
-				if len(edgePts[makeEdgeKey(td.v[k], td.v[(k+1)%3])]) > 0 {
-					hasEdgeSplits = true
-					break
-				}
-			}
-			if !hasEdgeSplits && len(td.intPts) == 0 && len(td.segs) == 0 {
-				out = append(out, subTri{v: td.v, faceID: td.faceID})
-				continue
-			}
-			subs := e.subdivideTri(td, edgePts)
-			for _, st := range subs {
-				out = append(out, subTri{v: st, faceID: td.faceID})
+	return e.subdivideMesh(e.trisA, e.edgePtsA), e.subdivideMesh(e.trisB, e.edgePtsB)
+}
+
+func (e *corefineEngine) subdivideMesh(tris []triData, edgePts map[edgeKey][]int) []subTri {
+	var out []subTri
+	for i := range tris {
+		td := &tris[i]
+		if td.normal.Len() < 0.5 {
+			continue
+		}
+		hasEdgeSplits := false
+		for k := 0; k < 3; k++ {
+			if len(edgePts[makeEdgeKey(td.v[k], td.v[(k+1)%3])]) > 0 {
+				hasEdgeSplits = true
+				break
 			}
 		}
-		return out
+		if !hasEdgeSplits && len(td.intPts) == 0 && len(td.segs) == 0 {
+			out = append(out, subTri{v: td.v, faceID: td.faceID})
+			continue
+		}
+		subs := e.subdivideTri(td, edgePts)
+		for _, st := range subs {
+			out = append(out, subTri{v: st, faceID: td.faceID})
+		}
 	}
-	return runMesh(e.trisA, e.edgePtsA), runMesh(e.trisB, e.edgePtsB)
+	return out
 }
 
 // subdivideTri performs exact 2D planar arrangement subdivision of a single triangle

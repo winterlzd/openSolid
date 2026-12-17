@@ -2561,8 +2561,8 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		} else if hasTarget {
 			return "", fmt.Errorf("指定终止面时请使用 upToSurface 或 offsetFromSurface")
 		}
-	} else if args.TargetFaceTopoID != "" {
-		return "", fmt.Errorf("targetFaceTopoId 仅用于筋或拉伸终止面")
+	} else if args.TargetFaceTopoID != "" && kind != cad.FeatWrap && kind != cad.FeatSplitLine && kind != cad.FeatDome && kind != cad.FeatThread {
+		return "", fmt.Errorf("此特征不支持 targetFaceTopoId")
 	}
 	switch kind {
 	case cad.FeatThicken:
@@ -3031,34 +3031,32 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		buildWeldmentFeatureFromMCP(kind, &args, &in)
 
 	// port-part-adv: face-based & sketch-based advanced features
-	case cad.FeatSplitLine, cad.FeatWrap:
-		skID, err := ensureSketch(args.Profile, args.Holes, planeSpec)
-		if err != nil {
-			return "", err
+	case cad.FeatSplitLine, cad.FeatWrap, cad.FeatDome, cad.FeatThread:
+		ids := slices.Clone(args.FaceTopoIDs)
+		if args.TargetFaceTopoID != "" {
+			ids = append(ids, args.TargetFaceTopoID)
+		} else if len(ids) == 0 && args.FaceFilter == "" && args.FaceTopoID != "" {
+			ids = append(ids, args.FaceTopoID)
 		}
-		in.SketchID = skID
-		if len(args.FaceTopoIDs) > 0 || args.FaceFilter != "" || args.FaceTopoID != "" {
-			ids := append([]string{}, args.FaceTopoIDs...)
-			if args.FaceTopoID != "" {
-				ids = append(ids, args.FaceTopoID)
-			}
+		if len(ids) > 0 || args.FaceFilter != "" {
 			faces, err := resolveFacesLocked(t.partBuild, ids, args.FaceFilter, bodyIdx)
 			if err != nil {
 				return "", err
 			}
 			in.TargetFaces = faces
 		}
-	case cad.FeatDome, cad.FeatThread:
-		if len(args.FaceTopoIDs) > 0 || args.FaceFilter != "" || args.FaceTopoID != "" {
-			ids := append([]string{}, args.FaceTopoIDs...)
-			if args.FaceTopoID != "" {
-				ids = append(ids, args.FaceTopoID)
+		if kind == cad.FeatSplitLine || kind == cad.FeatWrap {
+			// A cylindrical target cannot be a planar sketch attachment.
+			if kind == cad.FeatWrap && args.FaceTopoID != "" && args.TargetFaceTopoID == "" {
+				if fg, ok := findFaceByTopoID(t.partBuild, args.FaceTopoID, bodyIdx); ok && fg.SurfaceKind == cad.SurfaceCylinder {
+					planeSpec.FaceTopoID = ""
+				}
 			}
-			faces, err := resolveFacesLocked(t.partBuild, ids, args.FaceFilter, bodyIdx)
+			skID, err := ensureSketch(args.Profile, args.Holes, planeSpec)
 			if err != nil {
 				return "", err
 			}
-			in.TargetFaces = faces
+			in.SketchID = skID
 		}
 	case cad.FeatSketchPattern:
 		if len(args.Points) > 2048 || (in.SketchID != "" && len(args.Points) != 0) {
@@ -3220,12 +3218,19 @@ func resolveFacesLocked(build *cad.BuildResult, topoIDs []string, filter string,
 				continue
 			}
 			for _, fg := range tess.FaceGroups {
+				if f == "cylindrical" && !seen[fg.ID] && fg.SurfaceKind == cad.SurfaceCylinder {
+					seen[fg.ID] = true
+					out = append(out, cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal, SurfaceKind: fg.SurfaceKind})
+					continue
+				}
 				if seen[fg.ID] || !fg.Planar {
 					continue
 				}
 				n := fg.Normal.Unit()
 				match := false
 				switch f {
+				case "cylindrical":
+					continue
 				case "top":
 					match = n.Y > 0.9 && math.Abs(fg.Origin.Y-bMax.Y) <= tol
 				case "bottom":

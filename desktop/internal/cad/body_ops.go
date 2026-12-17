@@ -905,14 +905,18 @@ func extractFaceGroupBoundary(tess *Tessellation, fg FaceGroup) []Vec3 {
 // BuildWrap wraps a 2D sketch onto a cylindrical or planar face as Emboss (boss),
 // Deboss (cut), or Scribe (face topology split).
 func BuildWrap(bodies []*Mesh, sk *Sketch, f *Feature) ([]*Mesh, *Mesh, error) {
+	return buildWrap(bodies, sk, f, nil)
+}
+
+func buildWrap(bodies []*Mesh, sk *Sketch, f *Feature, res *BuildResult) ([]*Mesh, *Mesh, error) {
 	if len(bodies) == 0 {
 		return nil, nil, fmt.Errorf("包覆特征需要已有实体")
 	}
 	if sk == nil {
 		return nil, nil, fmt.Errorf("包覆特征需要源草图")
 	}
-	if len(f.TargetFaces) == 0 {
-		return nil, nil, fmt.Errorf("请选择包覆目标面（圆柱面或平面）")
+	if len(f.TargetFaces) != 1 {
+		return nil, nil, fmt.Errorf("请为一次包覆选择一个圆柱面或平面")
 	}
 
 	wrapType := strings.ToLower(strings.TrimSpace(f.WrapType))
@@ -926,6 +930,9 @@ func BuildWrap(bodies []*Mesh, sk *Sketch, f *Feature) ([]*Mesh, *Mesh, error) {
 	thickness := f.Thickness
 	if thickness <= 0 {
 		thickness = f.Depth
+	}
+	if wrapType != "emboss" && wrapType != "deboss" && wrapType != "scribe" {
+		return nil, nil, fmt.Errorf("包覆方式应为 emboss、deboss 或 scribe")
 	}
 	if wrapType != "scribe" && thickness <= 1e-4 {
 		return nil, nil, fmt.Errorf("包覆浮雕/蚀刻厚度必须大于 0")
@@ -958,15 +965,18 @@ func BuildWrap(bodies []*Mesh, sk *Sketch, f *Feature) ([]*Mesh, *Mesh, error) {
 	// Planar face wrap: emboss/deboss extrudes on face plane; scribe delegates to SplitLine.
 	if targetFG.Planar {
 		if wrapType == "scribe" {
-			return BuildSplitLine(bodies, sk, f.TargetFaces, f.ID)
+			return splitLine(bodies, sk, f.TargetFaces, f.ID, res)
 		}
 		regs, err := sk.Region()
 		if err != nil {
 			return nil, nil, err
 		}
 		pl := PlaneFromNormal(targetFG.Origin, targetFG.Normal)
-		// Map sketch loops directly onto target face plane.
-		mapped := &Sketch{ID: sk.ID, Name: sk.Name, Plane: pl}
+		mode := planeEmboss
+		if wrapType == "deboss" {
+			mode = planeDeboss
+		}
+		res.captureWrap(bodies, targetBi, f, sk, pl, targetFG, mode, thickness)
 		// Build solid prism on target plane with small overlap into solid.
 		overlap := math.Min(0.2, thickness*0.2)
 		var z0, z1 float64
@@ -975,7 +985,6 @@ func BuildWrap(bodies []*Mesh, sk *Sketch, f *Feature) ([]*Mesh, *Mesh, error) {
 		} else {
 			z0, z1 = -overlap, thickness
 		}
-		_ = mapped
 		tool := extrudeRegionsOnPlane(regs, pl, z0, z1, f.ID, "wrap_planar")
 		if tool == nil || tool.Volume() < 1e-9 {
 			return nil, nil, fmt.Errorf("平面包覆几何生成失败")
@@ -1001,7 +1010,6 @@ func BuildWrap(bodies []*Mesh, sk *Sketch, f *Feature) ([]*Mesh, *Mesh, error) {
 
 	cylOrigin := targetFG.Origin
 	cylAxis := targetFG.Normal.Unit()
-	cylR := targetFG.Radius
 	// Determine reference radial direction X0 facing the sketch plane origin/normal.
 	radialHint := sk.Plane.Normal()
 	if math.Abs(radialHint.Dot(cylAxis)) > 0.9 {
@@ -1033,185 +1041,23 @@ func BuildWrap(bodies []*Mesh, sk *Sketch, f *Feature) ([]*Mesh, *Mesh, error) {
 	zMid := 0.5 * (zMin + zMax)
 	cylCenter := cylOrigin.Add(cylAxis.Scale(zMid))
 
-	mapToCyl := func(p Vec2, r float64) Vec3 {
-		theta := p.X / cylR
-		radDir := radialX.Scale(math.Cos(theta)).Add(radialY.Scale(math.Sin(theta)))
-		return cylCenter.Add(radDir.Scale(r)).Add(cylAxis.Scale(p.Y))
+	frame := Plane{Origin: cylCenter, XDir: radialX, YDir: radialY}
+	inward, err := inwardCylinder(tess, targetFG, frame)
+	if err != nil {
+		return nil, nil, err
 	}
-
-	if wrapType == "scribe" {
-		// Split cylindrical face triangles into inside/outside the wrapped 2D loop!
-		b := bodies[targetBi].Clone()
-		b.EnsureTopology("wrapscribe")
-		inID := TopoID(fmt.Sprintf("%s#%s:scribe_in", targetFG.ID, f.ID))
-		outID := TopoID(fmt.Sprintf("%s#%s:scribe_out", targetFG.ID, f.ID))
-		if b.Faces == nil {
-			b.Faces = map[TopoID]FaceSurface{}
-		}
-		origSF := b.Faces[targetFG.ID]
-		inSF := origSF
-		inSF.ID, inSF.FeatureID = inID, f.ID
-		outSF := origSF
-		outSF.ID, outSF.FeatureID = outID, f.ID
-		b.Faces[inID] = inSF
-		b.Faces[outID] = outSF
-
-		inCount, outCount := 0, 0
-		for ti, tr := range b.Tris {
-			if b.FaceIDs[ti] != targetFG.ID {
-				continue
-			}
-			c := b.Verts[tr[0]].Add(b.Verts[tr[1]]).Add(b.Verts[tr[2]]).Scale(1.0 / 3.0)
-			rel := c.Sub(cylCenter)
-			z := rel.Dot(cylAxis)
-			rad := rel.Sub(cylAxis.Scale(z))
-			theta := math.Atan2(rad.Dot(radialY), rad.Dot(radialX))
-			p2 := V2(theta*cylR, z)
-			inside := false
-			for _, reg := range regs {
-				if pointInPoly2D(p2, reg.Outer) {
-					inHole := false
-					for _, h := range reg.Holes {
-						if pointInPoly2D(p2, h) {
-							inHole = true
-							break
-						}
-					}
-					if !inHole {
-						inside = true
-						break
-					}
-				}
-			}
-			if inside {
-				b.FaceIDs[ti] = inID
-				inCount++
-			} else {
-				b.FaceIDs[ti] = outID
-				outCount++
-			}
-		}
-		if inCount == 0 {
-			return nil, nil, fmt.Errorf("刻画草图未落在圆柱面范围内")
-		}
-		outBodies := slices.Clone(bodies)
-		outBodies[targetBi] = b
-		copy(f.TargetFaces, resolved)
-		return outBodies, b, nil
+	stock, tool, mode, err := wrapCylinder(bodies[targetBi], targetFG, frame, regs, wrapType, thickness, inward, f.ID)
+	if err != nil {
+		return nil, nil, err
 	}
-
-	// Emboss or Deboss solid shell on cylinder!
-	overlap := math.Min(0.25, math.Min(thickness*0.25, cylR*0.1))
-	var rInner, rOuter float64
-	if wrapType == "deboss" {
-		rInner = math.Max(1e-3, cylR-thickness)
-		rOuter = cylR + overlap
-	} else {
-		rInner = math.Max(1e-3, cylR-overlap)
-		rOuter = cylR + thickness
+	out := slices.Clone(bodies)
+	out[targetBi] = stock
+	if inward {
+		thickness = -thickness
 	}
-
-	topID := makeFaceID(f.ID, "wrap_top")
-	botID := makeFaceID(f.ID, "wrap_bot")
-	sideID := makeFaceID(f.ID, "wrap_side")
-	tool := &Mesh{
-		Faces: map[TopoID]FaceSurface{
-			topID:  {ID: topID, FeatureID: f.ID, Kind: SurfaceCylinder, Origin: cylOrigin, Normal: cylAxis, Radius: rOuter, Planar: false},
-			botID:  {ID: botID, FeatureID: f.ID, Kind: SurfaceCylinder, Origin: cylOrigin, Normal: cylAxis, Radius: rInner, Planar: false},
-			sideID: {ID: sideID, FeatureID: f.ID, Kind: SurfaceGeneral},
-		},
-	}
-
-	for _, reg := range regs {
-		// Subdivide boundary segments so long straight sketch edges wrap smoothly around the cylinder!
-		maxChord := math.Max(0.5, cylR*0.18)
-		subLoop := func(lp []Vec2) []Vec2 {
-			var res []Vec2
-			for i := range lp {
-				a, b := lp[i], lp[(i+1)%len(lp)]
-				d := a.Dist(b)
-				segs := max(1, int(math.Ceil(d/maxChord)))
-				for s := 0; s < segs; s++ {
-					t := float64(s) / float64(segs)
-					res = append(res, a.Add(b.Sub(a).Scale(t)))
-				}
-			}
-			return res
-		}
-		loops := make([][]Vec2, 0, 1+len(reg.Holes))
-		loops = append(loops, subLoop(reg.Outer))
-		for _, h := range reg.Holes {
-			loops = append(loops, subLoop(h))
-		}
-		tris2 := triangulateLoops(loops)
-		// Subdivide large 2D triangles so curved shell follows cylinder surface smoothly.
-		for _, t2 := range tris2 {
-			subTris := subdivideTri2D(t2, maxChord*1.4)
-			for _, st := range subTris {
-				// Outer shell (rOuter)
-				b := len(tool.Verts)
-				tool.Verts = append(tool.Verts, mapToCyl(st[0], rOuter), mapToCyl(st[1], rOuter), mapToCyl(st[2], rOuter))
-				tool.Tris = append(tool.Tris, Tri{b, b + 1, b + 2})
-				tool.FaceIDs = append(tool.FaceIDs, topID)
-				// Inner shell (rInner, flipped winding)
-				b = len(tool.Verts)
-				tool.Verts = append(tool.Verts, mapToCyl(st[0], rInner), mapToCyl(st[2], rInner), mapToCyl(st[1], rInner))
-				tool.Tris = append(tool.Tris, Tri{b, b + 1, b + 2})
-				tool.FaceIDs = append(tool.FaceIDs, botID)
-			}
-		}
-		// Side walls around every loop.
-		for _, lp := range loops {
-			for i := range lp {
-				j := (i + 1) % len(lp)
-				aIn, bIn := mapToCyl(lp[i], rInner), mapToCyl(lp[j], rInner)
-				aOut, bOut := mapToCyl(lp[i], rOuter), mapToCyl(lp[j], rOuter)
-				b := len(tool.Verts)
-				tool.Verts = append(tool.Verts, aIn, bIn, bOut, aOut)
-				tool.Tris = append(tool.Tris, Tri{b, b + 1, b + 2}, Tri{b, b + 2, b + 3})
-				tool.FaceIDs = append(tool.FaceIDs, sideID, sideID)
-			}
-		}
-	}
-	tool = tool.Weld(1e-6)
-	tool.Orient()
-	if tool.Volume() < 1e-9 {
-		return nil, nil, fmt.Errorf("圆柱面包覆几何生成失败")
-	}
-
-	outBodies := slices.Clone(bodies)
-	if wrapType == "deboss" {
-		outBodies[targetBi] = Subtract(outBodies[targetBi], tool)
-	} else {
-		outBodies[targetBi] = Union(outBodies[targetBi], tool)
-	}
+	res.captureWrap(bodies, targetBi, f, sk, frame, targetFG, mode, thickness)
 	copy(f.TargetFaces, resolved)
-	return outBodies, tool, nil
-}
-
-func subdivideTri2D(t [3]Vec2, maxEdge float64) [][3]Vec2 {
-	if maxEdge <= 1e-4 {
-		return [][3]Vec2{t}
-	}
-	d01 := t[0].Dist(t[1])
-	d12 := t[1].Dist(t[2])
-	d20 := t[2].Dist(t[0])
-	if d01 <= maxEdge && d12 <= maxEdge && d20 <= maxEdge {
-		return [][3]Vec2{t}
-	}
-	m01 := t[0].Add(t[1]).Scale(0.5)
-	m12 := t[1].Add(t[2]).Scale(0.5)
-	m20 := t[2].Add(t[0]).Scale(0.5)
-	var out [][3]Vec2
-	for _, sub := range [][3]Vec2{
-		{t[0], m01, m20},
-		{m01, t[1], m12},
-		{m20, m12, t[2]},
-		{m01, m12, m20},
-	} {
-		out = append(out, subdivideTri2D(sub, maxEdge*1.2)...)
-	}
-	return out
+	return out, tool, nil
 }
 
 func extrudeRegionsOnPlane(regs []LoopSet, pl Plane, z0, z1 float64, featureID, prefix string) *Mesh {

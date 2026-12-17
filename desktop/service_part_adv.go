@@ -406,8 +406,8 @@ func validatePartAdvFeature(t *docTab, f *cad.Feature, in FeatureInput) (handled
 		if len(f.TargetFaces) == 0 && len(f.Faces) > 0 {
 			f.TargetFaces = append([]cad.FaceRef{}, f.Faces...)
 		}
-		if len(f.TargetFaces) == 0 {
-			return true, fmt.Errorf("请选择包覆目标面")
+		if len(f.TargetFaces) != 1 {
+			return true, fmt.Errorf("请为一次包覆选择一个目标面")
 		}
 		if f.WrapType == "" {
 			f.WrapType = "emboss"

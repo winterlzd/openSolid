@@ -35,7 +35,10 @@ constexpr int assemblyPrism = 27;
 constexpr int faceDraft = 28;
 constexpr int domeFace = 29;
 constexpr int ribBody = 30;
-constexpr int lastKind = ribBody;
+constexpr int faceImprint = 31;
+constexpr int lastKind = faceImprint;
+
+TopoDS_Shape imprint(const TopoDS_Shape &base, const std::vector<double> &p);
 
 TopoDS_Shape ruledTool(const std::vector<double> &p);
 TopoDS_Shape nextPlaneTool(const TopoDS_Shape &base, const std::vector<double> &p);

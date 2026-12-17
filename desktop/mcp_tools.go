@@ -1116,6 +1116,14 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		item["suppressed"] = true
 	}
 	switch f.Kind {
+	case cad.FeatSplitLine, cad.FeatWrap:
+		item["faceCount"] = len(f.TargetFaces)
+		if len(f.TargetFaces) == 1 {
+			item["targetFaceTopoId"] = f.TargetFaces[0].TopoID
+		}
+		if f.Kind == cad.FeatWrap {
+			item["wrapType"] = f.WrapType
+		}
 	case cad.FeatDome:
 		item["reverse"], item["elliptical"], item["faceCount"] = f.Reverse, f.Elliptical, len(f.TargetFaces)
 	case cad.FeatExtrude, cad.FeatRib:
