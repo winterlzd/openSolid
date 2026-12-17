@@ -52,7 +52,7 @@ func (d *Document) surfaceSections(f *Feature) (*surfaceLoft, error) {
 				return nil, fmt.Errorf("同一个草图不能作为两个截面")
 			}
 			visited[id] = true
-			section, err := makePatchSection(d.Sketch(id), f.RationalPatch || f.naturalLoft())
+			section, err := makePatchSection(d.Sketch(id), f.RationalPatch || f.naturalLoft() || f.controlledLoft())
 			if err != nil {
 				return nil, fmt.Errorf("第 %d 个截面，%w", i+1, err)
 			}
@@ -74,7 +74,7 @@ func (d *Document) surfaceSections(f *Feature) (*surfaceLoft, error) {
 		if first.closed != sec.closed {
 			return nil, fmt.Errorf("放样截面需全部开放或全部闭合")
 		}
-		if f.naturalLoft() {
+		if f.naturalLoft() || f.controlledLoft() {
 			if math.Abs(normal.Dot(sec.plane.Normal())) <= 1e-6 {
 				return nil, fmt.Errorf("第 %d 个截面垂直于首截面，无法确定前进方向", i+1)
 			}
@@ -132,7 +132,11 @@ func (d *Document) surfaceSections(f *Feature) (*surfaceLoft, error) {
 	}
 	shape.closed = first.closed
 	shape.sections = sections
-	if f.naturalLoft() {
+	if f.controlledLoft() {
+		if err := shape.applyLoftEnds(f); err != nil {
+			return nil, err
+		}
+	} else if f.naturalLoft() {
 		if err := shape.interpolate(); err != nil {
 			return nil, err
 		}
@@ -191,6 +195,9 @@ func surfaceBlend(a, b Vec3, t float64) Vec3 { return a.Add(b.Sub(a).Scale(t)) }
 
 func (loft *surfaceLoft) mesh(id string) (*Mesh, error) {
 	if loft.interpolation != nil {
+		if law := loft.interpolation.control; law != nil {
+			return loft.meshWithLaw(id, *law)
+		}
 		return loft.interpolatedMesh(id)
 	}
 	return loft.meshWithLaw(id, blendLaw{degree: 1, legacy: "G0"})
@@ -206,6 +213,7 @@ func (loft *surfaceLoft) meshWithLaw(id string, law blendLaw) (*Mesh, error) {
 		return nil, fmt.Errorf("截面采样退化")
 	}
 	mesh := &Mesh{Faces: map[TopoID]FaceSurface{}}
+	controlled := loft.interpolation != nil && loft.interpolation.control != nil
 	base := loft.sections[0].plane
 	var a []Vec3
 	var old []Vec2
@@ -243,6 +251,9 @@ func (loft *surfaceLoft) meshWithLaw(id string, law blendLaw) (*Mesh, error) {
 				strip = 0
 			}
 			fid := TopoID(fmt.Sprintf("%s:skin:%d:%d", id, r-1, strip))
+			if controlled {
+				fid = makeFaceID(id, fmt.Sprintf("loft_out:%d:0", strip))
+			}
 			faces[j] = fid
 			if _, exists := mesh.Faces[fid]; exists {
 				continue
@@ -277,9 +288,18 @@ func (loft *surfaceLoft) meshWithLaw(id string, law blendLaw) (*Mesh, error) {
 			off := len(mesh.Verts) - cols
 			t := float64(j) / float64(divisions)
 			h, progress := law.parameters(t)
-			// Both coordinates follow the strip checked above.
+			var start, end float64
+			if controlled {
+				start, end = law.offsets(t)
+			}
 			for i := range u {
-				p := surfaceBlend(a[i], b[i], h).Add(axial.Scale(progress - h))
+				p := surfaceBlend(a[i], b[i], h)
+				if controlled {
+					da, db := endDirections(a[i], b[i], normal, s.plane.Normal())
+					p = p.Add(da.Scale(start)).Add(db.Scale(end))
+				} else {
+					p = p.Add(axial.Scale(progress - h))
+				}
 				mesh.Verts = append(mesh.Verts, p)
 			}
 			for i, fid := range faces {

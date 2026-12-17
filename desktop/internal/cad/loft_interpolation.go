@@ -15,6 +15,7 @@ func (f *Feature) naturalLoft() bool {
 // Every interval is cubic in V. Patches are indexed by profile interval
 // and then by the common U spans of the analytic sections.
 type loftInterpolation struct {
+	control   *blendLaw
 	guided    bool
 	direction float64
 	spacing   []float64
@@ -282,7 +283,7 @@ func (s *surfaceLoft) checkEndPlanes() error {
 	for i, p := range s.interpolation.patches {
 		for k, q := range p.poles {
 			if (i >= cols || k >= p.u.count) && q.p.Sub(base.Origin).Dot(dir) <= 1e-9 ||
-				(i < len(s.interpolation.patches)-cols || k < 3*p.u.count) && last.Origin.Sub(q.p).Dot(tip) <= 1e-9 {
+				(i < len(s.interpolation.patches)-cols || k < (p.v.count-1)*p.u.count) && last.Origin.Sub(q.p).Dot(tip) <= 1e-9 {
 				return fmt.Errorf("放样侧壁可能穿过端面，请减小倾角或调整截面")
 			}
 		}

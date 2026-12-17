@@ -158,6 +158,9 @@ func (loft *surfaceLoft) cappedMesh(id string) (*Mesh, error) {
 	}
 	capBotID := makeFaceID(id, "cap_bot")
 	capTopID := makeFaceID(id, "cap_top")
+	if loft.interpolation != nil && loft.interpolation.control != nil {
+		capBotID, capTopID = makeFaceID(id, "loft_cap0"), makeFaceID(id, "loft_cap1")
+	}
 	m.Faces[capBotID] = FaceSurface{
 		ID:        capBotID,
 		FeatureID: id,

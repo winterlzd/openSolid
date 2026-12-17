@@ -666,7 +666,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "inspect", Kind: "surfaces", Summary: "Read sheet summaries, probe one patch, or inspect a blend source boundary.",
 		Required: []string{"what=surfaces"},
 		Optional: map[string]any{"id": "featureId, optional with one active sheet", "params.uv": "[u,v] within [0,1] on the chosen patch", "params.patch": "0-based, U fastest, default 0", "params.pole": "[u,v] 0-based NURBS control point indices instead of uv", "params.throughPoint": "[u,v] 0-based interpolation point indices instead of uv", "params.boundary": "{side:u0|u1|v0|v1,t:0..1,reverse?:bool,seam?:[0,1)} instead of uv. Closed sections only for nonzero seam. sourceT is the original parameter. Circular sources advance by the corresponding angle from the selected start. Returns point, traversal tangent, surface normal, outward co-normal and transverse normalCurvature (1/mm). See blendSides."},
-		Notes:    "Use a natural solid loft id for its generating skin before capping and booleans. Use id for sampled bridge seams (gap mm, normal angle deg, transverse curvature jump 1/mm), even after sewing. Areas and boundary lengths are display estimates. Evaluation uses exact basis derivatives du,dv, normal du cross dv, signed mean curvature in 1/mm and Gaussian in 1/mm². At an internal knot use the right derivative. internalSeams checks internal meridians on all-circle bridges. For a NURBS thicken id, uv returns the source evaluation and both wallPoints, stage=beforeBoolean. Use what=exact to verify OCCT area.",
+		Notes:    "Use a natural or end-controlled solid loft id for its generating skin before capping and booleans. Use id for sampled bridge seams (gap mm, normal angle deg, transverse curvature jump 1/mm), even after sewing. Areas and boundary lengths are display estimates. Evaluation uses exact basis derivatives du,dv, normal du cross dv, signed mean curvature in 1/mm and Gaussian in 1/mm². At an internal knot use the right derivative. internalSeams checks internal meridians on all-circle bridges. For a NURBS thicken id, uv returns the source evaluation and both wallPoints, stage=beforeBoolean. Use what=exact to verify OCCT area.",
 		Example:  `{"what":"surfaces","params":{"uv":[0.5,0.5]}}`,
 	},
 	"surfaceLoft": {
@@ -779,7 +779,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Kind:     "loft",
 		Summary:  "Blend solid between 2+ cross-section profiles.",
 		Required: []string{"kind", "profiles (len>=2) or profileSketchIds"},
-		Optional: map[string]any{"op": "boss|cut", "ruled": "bool", "loftContinuity": "natural (2..16 closed profiles at ordered stations) or normal|curvature (two parallel profiles), no guides or ruled", "guideSketchIds": "string[]", "merge": "bool"},
+		Optional: map[string]any{"op": "boss|cut", "ruled": "bool", "loftContinuity": "natural (2..16 closed profiles at ordered stations) or normal|curvature (two closed profiles), no guides or ruled", "params.blendEnds": "instead of loftContinuity, two {continuity:G0|G1|G2,gain?:0.1..4}, no gain on G0", "guideSketchIds": "string[]", "merge": "bool"},
 		Example:  `{"kind":"loft","profiles":[{"plane":"top","offset":0,"profile":{"kind":"rect","width":40,"height":40}},{"plane":"top","offset":30,"profile":{"kind":"circle","radius":12}}]}`,
 	},
 	"boundary": {
@@ -787,7 +787,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Kind:     "boundary",
 		Summary:  "Closed OCCT boundary boss or cut through 2..16 ordered profiles. Optional rails must meet matching breakpoints on every section.",
 		Required: []string{"kind", "profiles|profileSketchIds"},
-		Optional: map[string]any{"op": "boss|cut", "ruled": "bool (no guides)", "loftContinuity": "natural", "guidePoints3d": "[[[x,y,z],...],...] interpolating rails", "guideSketchIds": "2D or 3D sketch IDs", "merge": "bool"},
+		Optional: map[string]any{"op": "boss|cut", "ruled": "bool (no guides)", "loftContinuity": "natural|normal|curvature", "params.blendEnds": "two independent ends as for loft, no guides", "guidePoints3d": "[[[x,y,z],...],...] interpolating rails", "guideSketchIds": "2D or 3D sketch IDs", "merge": "bool"},
 		Example:  `{"kind":"boundary","profiles":[{"plane":"top","offset":0,"profile":{"kind":"circle","radius":20}},{"plane":"top","offset":25,"profile":{"kind":"circle","radius":10}}]}`,
 	},
 	"cut_list": {

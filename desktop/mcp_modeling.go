@@ -2181,15 +2181,20 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 		cur.Network.Points[*p.V][*p.U] = p.Point
 		return nil
 	}
+	solidLoft := cur.Kind == string(cad.FeatLoft) || cur.Kind == string(cad.FeatBoundary)
 	if fields["blendEnds"] != nil {
-		if cur.Kind != string(cad.FeatSurfaceBlend) || fields["continuity"] != nil {
-			return fmt.Errorf("请在混接曲面中单独指定 blendEnds 或 continuity")
+		if (!solidLoft && cur.Kind != string(cad.FeatSurfaceBlend)) || fields["continuity"] != nil || fields["loftContinuity"] != nil {
+			return fmt.Errorf("请在混接曲面、放样或边界实体中单独指定 blendEnds")
+		}
+		if solidLoft {
+			cur.LoftContinuity = ""
+			cur.Ruled = false
 		}
 		// Replace the pair atomically. In particular, never inherit a
 		// missing reverse flag or gain from a previously longer slice.
 		cur.Continuity = ""
 		cur.BlendEnds = nil
-	} else if fields["continuity"] != nil {
+	} else if fields["continuity"] != nil || solidLoft && fields["loftContinuity"] != nil {
 		cur.BlendEnds = nil
 	}
 	if fields["network"] != nil {
@@ -2259,6 +2264,9 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 		var ruled bool
 		if json.Unmarshal(fields["ruled"], &ruled) == nil && ruled {
 			cur.LoftContinuity = ""
+			if fields["blendEnds"] == nil {
+				cur.BlendEnds = nil
+			}
 		}
 	}
 	if fields["profileSketchIds"] != nil && (cur.Kind == string(cad.FeatLoft) || cur.Kind == string(cad.FeatBoundary) || cur.Kind == string(cad.FeatSurfaceLoft) || cur.Kind == string(cad.FeatSurfaceBlend) || cur.Kind == string(cad.FeatSurfaceBoundary)) {
@@ -2789,10 +2797,10 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 				in.GuideSketchIDs = append(in.GuideSketchIDs, id)
 			}
 		}
-		if (args.Ruled || args.LoftContinuity == "natural") && (args.Profile != nil || args.PathProfile != nil || args.Sheet != nil || len(args.Holes) > 0) {
+		if (args.Ruled || args.LoftContinuity != "" || len(args.BlendEnds) > 0) && (args.Profile != nil || args.PathProfile != nil || args.Sheet != nil || len(args.Holes) > 0) {
 			return "", fmt.Errorf("精确放样需要 profiles 或有序 profileSketchIds")
 		}
-		if (kind.IsSurface() || args.Ruled || args.LoftContinuity != "") && len(args.Profiles) > 0 && (len(args.Profiles) > 16 || args.SketchID != "" || args.SecondSketchID != "" || len(args.ProfileSketchIDs) > 0) {
+		if (kind.IsSurface() || args.Ruled || args.LoftContinuity != "" || len(args.BlendEnds) > 0) && len(args.Profiles) > 0 && (len(args.Profiles) > 16 || args.SketchID != "" || args.SecondSketchID != "" || len(args.ProfileSketchIDs) > 0) {
 			return "", fmt.Errorf("请提供 2 到 16 个内联截面或一组截面草图")
 		}
 		if kind == cad.FeatSurfaceBlend && len(args.SurfaceIDs) > 0 {
@@ -2816,7 +2824,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			}
 			ids := make([]string, 0, len(args.Profiles))
 			for i, sec := range args.Profiles {
-				if (kind.IsSurface() || kind == cad.FeatBoundary || args.LoftContinuity == "natural") && len(sec.Profile.Holes) != 0 {
+				if (kind.IsSurface() || kind == cad.FeatBoundary || args.LoftContinuity != "" || len(args.BlendEnds) > 0) && len(sec.Profile.Holes) != 0 {
 					return "", fmt.Errorf("截面 profiles[%d] 不支持内孔", i)
 				}
 				if kind == cad.FeatSurfaceBoundary && sec.Profile.Closed == nil && strings.EqualFold(sec.Profile.Kind, "polyline") {
@@ -4337,12 +4345,12 @@ func compactSurfaces(t *docTab, id string, limit int) map[string]any {
 // A solid loft has no independent sheet body. Expose its generating skin
 // only by explicit ID, before caps and Boolean operations. It must never
 // increase the open surface count or appear as a surviving face selection.
-func naturalSolidSkin(t *docTab, id string) *cad.Feature {
+func loftSolidSkin(t *docTab, id string) *cad.Feature {
 	if id == "" || t.partBuild == nil || t.partBuild.Effects[id] == nil {
 		return nil
 	}
 	f := t.partDoc.Feature(id)
-	if f == nil || (f.Kind != cad.FeatLoft && f.Kind != cad.FeatBoundary) || f.LoftContinuity != "natural" || f.Error != "" || f.Suppressed {
+	if f == nil || (f.Kind != cad.FeatLoft && f.Kind != cad.FeatBoundary) || f.LoftContinuity == "" && len(f.BlendEnds) == 0 || f.Error != "" || f.Suppressed {
 		return nil
 	}
 	return f
@@ -4369,7 +4377,7 @@ func hasSurfaceInput(t *docTab, id string) bool {
 	if id == "" || t.partBuild == nil {
 		return false
 	}
-	if t.partBuild.Surface(id) != nil || naturalSolidSkin(t, id) != nil {
+	if t.partBuild.Surface(id) != nil || loftSolidSkin(t, id) != nil {
 		return true
 	}
 	_, wall := normalWallInput(t, id)
@@ -4388,9 +4396,14 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 	if _, wall := normalWallInput(t, id); wall != nil {
 		return map[string]any{"surfaces": rows, "count": 0, "area": 0, "truncated": false, "stage": "beforeBoolean", "normalWall": wall}
 	}
-	if f := naturalSolidSkin(t, id); f != nil {
-		return map[string]any{"surfaces": rows, "count": 0, "area": 0, "truncated": false, "loftSkin": map[string]any{
-			"stage": "beforeCapsAndBoolean", "sectionCount": max(2, len(f.ProfileSketchIDs)), "loftContinuity": f.LoftContinuity}}
+	if f := loftSolidSkin(t, id); f != nil {
+		skin := map[string]any{"stage": "beforeCapsAndBoolean", "sectionCount": max(2, len(f.ProfileSketchIDs))}
+		if len(f.BlendEnds) != 0 {
+			skin["blendEnds"] = f.BlendEnds
+		} else {
+			skin["loftContinuity"] = f.LoftContinuity
+		}
+		return map[string]any{"surfaces": rows, "count": 0, "area": 0, "truncated": false, "loftSkin": skin}
 	}
 	for _, s := range b.Surfaces {
 		if id != "" && s.ID != id || id == "" && s.ConsumedBy != "" {

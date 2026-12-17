@@ -103,6 +103,9 @@ type blendLaw struct {
 
 func (f *Feature) blendLaw() blendLaw {
 	legacy := f.Continuity
+	if f.controlledLoft() && f.LoftContinuity == "normal" {
+		legacy = "G1"
+	}
 	if legacy == "" {
 		legacy = "G2"
 	}

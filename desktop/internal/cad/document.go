@@ -10,7 +10,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 34
+const DocumentVersion = 35
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -545,7 +545,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		var cutBodies []*Mesh
 		if err == nil && f.Kind == FeatHole {
 			cutBodies, err = drillBodies(res.Bodies, mesh)
-		} else if err == nil && (f.Ruled || f.Kind == FeatPipe || f.LoftContinuity != "" || f.EndScale != 0) && f.Op == "cut" {
+		} else if err == nil && (f.Ruled || f.Kind == FeatPipe || f.LoftContinuity != "" || f.controlledLoft() || f.EndScale != 0) && f.Op == "cut" {
 			cutBodies, err = checkedProfileCut(res.Bodies, mesh)
 		}
 		if err != nil {
@@ -943,6 +943,19 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		}
 		return SweepSketchEx(d.Sketch(f.SketchID), d.Sketch(pathID), swOpts)
 	case FeatLoft:
+		if f.controlledLoft() {
+			// Preserve coaxial circle sampling and the old preview of
+			// non-analytic two-section profiles when opening older parts.
+			if _, ok := coaxialLoftCircles(d.loftProfiles(f)); !ok || len(f.BlendEnds) > 0 {
+				loft, err := d.surfaceSections(f)
+				if err == nil {
+					return loft.cappedMesh(f.ID)
+				}
+				if len(f.BlendEnds) > 0 {
+					return nil, err
+				}
+			}
+		}
 		if f.naturalLoft() {
 			loft, err := d.surfaceSections(f)
 			if err != nil {
@@ -1237,6 +1250,9 @@ func (d *Document) forStorage() *Document {
 		if d.sectionBlend(f) {
 			cp.Version = max(cp.Version, 25)
 		}
+		if f.controlledLoft() && (len(f.BlendEnds) > 0 || f.Kind == FeatBoundary) {
+			cp.Version = max(cp.Version, 35)
+		}
 		if len(f.MemberNames) > 0 || f.CapMember != "" {
 			cp.Version = max(cp.Version, 34)
 		}
@@ -1337,6 +1353,9 @@ func (d *Document) validateLoaded() error {
 		return err
 	}
 	for i, f := range d.Features {
+		if d.Version < 35 && f.controlledLoft() && (len(f.BlendEnds) > 0 || f.Kind == FeatBoundary) {
+			return fmt.Errorf("实体独立端部或受控边界需要版本 35 或更高的文档")
+		}
 		if d.Version < 30 && (f.IndividualBodies || f.PatternOrigin != nil) {
 			return fmt.Errorf("独立阵列实体和自定义定位点需要版本 30 或更高的文档")
 		}

@@ -4360,7 +4360,7 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
   if (d.kind === "loft") {
     const ids = d.profileSketchIds?.length ? d.profileSketchIds : [d.sketchId,d.secondSketchId];
     return {...input, profileSketchIds:ids, sketchId:ids[0] ?? "", secondSketchId:ids[1] ?? "", sourceFeature:"",
-      reverse:d.loftContinuity==="natural" ? false : input.reverse,
+      reverse:d.loftContinuity || d.blendEnds?.length ? false : input.reverse,
       depth:0, depth2:0, endCondition:undefined, merge:d.op!=="cut" && d.merge};
   }
   return isSurfaceTool(d.kind) ? surfaceInput(d,input) : input;

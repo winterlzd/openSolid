@@ -3064,10 +3064,10 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		if len(f.ProfileSketchIDs) >= 2 {
 			f.SketchID, f.SecondSketchID = f.ProfileSketchIDs[0], f.ProfileSketchIDs[1]
 		}
-		if existingID == "" && f.LoftContinuity == "" && !f.Ruled && len(f.GuideSketchIDs) == 0 {
+		if existingID == "" && f.LoftContinuity == "" && len(f.BlendEnds) == 0 && !f.Ruled && len(f.GuideSketchIDs) == 0 {
 			f.LoftContinuity = "natural"
 		}
-		if f.Ruled || f.LoftContinuity == "natural" {
+		if f.Ruled || f.LoftContinuity != "" || len(f.BlendEnds) > 0 {
 			f.EndCondition = ""
 			if f.Op == "cut" {
 				f.Merge = false
@@ -3236,7 +3236,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		if len(in.ProfileSketchIDs) >= 2 {
 			f.SketchID, f.SecondSketchID = in.ProfileSketchIDs[0], in.ProfileSketchIDs[1]
 		}
-		if f.Ruled || f.LoftContinuity == "natural" {
+		if f.Ruled || f.LoftContinuity != "" || len(f.BlendEnds) > 0 {
 			f.EndCondition = ""
 			if f.Op == "cut" {
 				f.Merge = false

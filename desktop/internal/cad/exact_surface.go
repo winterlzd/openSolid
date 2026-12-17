@@ -125,10 +125,18 @@ func (f *Feature) solidMode() float64 {
 }
 
 func (d *Document) exactLoft(f *Feature) (ExactStep, error) {
-	if f.Kind == FeatBoundary && !f.Ruled && !f.naturalLoft() {
+	if d == nil {
+		return ExactStep{}, fmt.Errorf("缺少放样文档")
+	}
+	if f.Kind == FeatLoft && f.controlledLoft() && len(f.BlendEnds) == 0 {
+		if step, err := d.exactCircularLoft(f); err == nil {
+			return step, nil
+		}
+	}
+	if f.Kind == FeatBoundary && !f.Ruled && !f.naturalLoft() && !f.controlledLoft() {
 		return ExactStep{}, fmt.Errorf("旧版边界实体请指定直纹或自然三次方式")
 	}
-	if f.naturalLoft() {
+	if f.naturalLoft() || f.controlledLoft() {
 		loft, err := d.surfaceSections(f)
 		if err != nil {
 			return ExactStep{}, err
@@ -141,7 +149,7 @@ func (d *Document) exactLoft(f *Feature) (ExactStep, error) {
 		return ExactStep{Kind: exactRuledSolid, Values: values}, nil
 	}
 	if !f.Ruled {
-		return d.exactCircularLoft(f)
+		return ExactStep{}, fmt.Errorf("精确放样需要直纹、自然三次或端部控制")
 	}
 	loft, err := d.ruledSections(f)
 	if err != nil {

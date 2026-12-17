@@ -137,7 +137,7 @@ func (f *Feature) validateFeatureOptions() error {
 	if f.Net != nil && f.Kind != FeatSurfaceNurbs || f.RationalPatch && f.Kind != FeatSurfaceBlend && f.Kind != FeatSurfaceBoundary {
 		return fmt.Errorf("控制网或曲面参数化方式与特征类型不匹配")
 	}
-	if f.Kind != FeatSurfaceBlend && (f.Continuity != "" || len(f.BlendEnds) > 0 || f.Kind != FeatSurfaceKnit && len(f.SurfaceIDs) > 0) {
+	if f.Kind != FeatSurfaceBlend && (f.Continuity != "" || len(f.BlendEnds) > 0 && !f.controlledLoft() || f.Kind != FeatSurfaceKnit && len(f.SurfaceIDs) > 0) {
 		return fmt.Errorf("源曲面列表用于缝合或混接，连续性仅用于混接曲面")
 	}
 	if len(f.ContourIDs) > 0 && (f.Kind != FeatExtrude || f.Thin) {

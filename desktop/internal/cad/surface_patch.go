@@ -196,7 +196,7 @@ func (s *surfaceLoft) blendPatches(f *Feature) ([]splinePatch, error) {
 	}
 	a, b := s.sections[0], s.sections[1]
 	ts := patchBreaks(a, b)
-	if len(ts) > 257 || !f.RationalPatch && !equalSweeps(a, b, ts) {
+	if len(ts) > 257 || !f.RationalPatch && !f.controlledLoft() && !equalSweeps(a, b, ts) {
 		return nil, fmt.Errorf("精确混接最多 256 片，旧版截面的圆弧参数必须一致")
 	}
 	n := a.plane.Normal()
@@ -212,9 +212,13 @@ func (s *surfaceLoft) blendPatches(f *Feature) ([]splinePatch, error) {
 			second, weight := law.row(j)
 			v := float64(j) / float64(degree)
 			for _, q := range poles {
-				x := q.a.Add(axis.Scale(v))
+				start, end := axis, axis
+				if f.controlledLoft() {
+					start, end = endDirections(q.a, q.b, n, b.plane.Normal())
+				}
+				x := q.a.Add(start.Scale(v))
 				if second {
-					x = q.b.Add(axis.Scale(v - 1))
+					x = q.b.Add(end.Scale(v - 1))
 				}
 				p.poles = append(p.poles, surfacePole{x, q.w * weight})
 			}
@@ -260,8 +264,8 @@ func coonsPatches(s [4]surfaceSection, rational bool) ([]splinePatch, error) {
 func (d *Document) surfacePatches(f *Feature) ([]splinePatch, error) {
 	switch f.Kind {
 	case FeatSurfaceLoft, FeatLoft, FeatBoundary:
-		if !f.naturalLoft() {
-			return nil, fmt.Errorf("仅自然三次放样支持片内微分查询")
+		if !f.naturalLoft() && !f.controlledLoft() {
+			return nil, fmt.Errorf("仅自然三次放样或端部控制放样支持片内微分查询")
 		}
 		loft, err := d.surfaceSections(f)
 		if err != nil {

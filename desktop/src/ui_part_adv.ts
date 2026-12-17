@@ -121,8 +121,9 @@ export function applyPartAdvDraftToInput(d: FeatureDraft & PartAdvDraftFields, o
     tangentProp: variable ? false : out.tangentProp,
     faceThickness: d.kind === "shell" ? d.faceThickness : undefined,
     endScale: d.kind === "sweep" && d.endScale !== 1 ? d.endScale : undefined,
-    loftContinuity: d.kind === "loft" && !d.ruled && !d.guideSketchIds?.length &&
-      (d.loftContinuity === "natural" || (d.profileSketchIds?.length || 2) === 2) ? d.loftContinuity : undefined,
+    loftContinuity: (d.kind === "loft" || d.kind === "boundary") && !d.ruled && !d.blendEnds?.length &&
+      (d.loftContinuity === "natural" || (!d.guideSketchIds?.length && (d.profileSketchIds?.length || 2) === 2)) ? d.loftContinuity : undefined,
+    blendEnds: d.kind === "loft" || d.kind === "boundary" ? d.blendEnds : undefined,
     scaleX: d.nonUniformScale ? d.scaleX : undefined,
     scaleY: d.nonUniformScale ? d.scaleY : undefined,
     scaleZ: d.nonUniformScale ? d.scaleZ : undefined,

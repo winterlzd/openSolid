@@ -8,6 +8,8 @@
 #include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 
+class GProp_GProps;
+
 namespace opensolid_desktop {
 // Codes beyond OSHistoryStep's shared ABI are private to the desktop worker.
 constexpr int blindHoles = 6;
@@ -70,6 +72,7 @@ TopoDS_Shape normalWall(const std::vector<double> &parameters);
 // Use the same integrations as the STEP/IGES round trip.
 double solidVolume(const TopoDS_Shape &shape);
 double patchArea(const TopoDS_Face &face);
+bool addPatchMoments(const TopoDS_Face &face, const gp_Pnt &pivot, GProp_GProps &volume);
 bool offsetWallMoments(const TopoDS_Shape &local, std::array<double,10> &out);
 double sheetArea(const TopoDS_Shape &shape);
 TopoDS_Shape openSurface(const TopoDS_Shape &imported, const std::vector<double> &parameters);

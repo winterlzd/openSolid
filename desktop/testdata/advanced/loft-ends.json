@@ -1,0 +1,48 @@
+{
+  "title": "方口转倾斜圆口",
+  "newPart": true,
+  "strict": true,
+  "requireExact": true,
+  "ops": [
+    {
+      "type": "feature",
+      "kind": "boundary",
+      "blendEnds": [
+        {
+          "continuity": "G1",
+          "gain": 1.5
+        },
+        {
+          "continuity": "G2",
+          "gain": 0.7
+        }
+      ],
+      "profiles": [
+        {
+          "plane": "front",
+          "profile": {
+            "kind": "rect",
+            "width": 20,
+            "height": 16
+          }
+        },
+        {
+          "normal": [
+            0.2,
+            0.1,
+            1
+          ],
+          "origin": [
+            3,
+            0,
+            25
+          ],
+          "profile": {
+            "kind": "circle",
+            "radius": 5
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -215,9 +215,10 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
     const mode = solid || d.kind === "surfaceLoft" ? group("放样方式", `<div class="pm-row"><select id="sf-loft" aria-label="放样方式">
       ${option("ruled","直纹 · 精确截面",style)}
       ${d.guideSketchIds?.length ? "" : option("natural","自然三次 · 精确",style)}
-      ${solid ? option("smooth","平滑 · 网格",style) : ""}</select></div>
+      ${solid ? option("smooth","平滑 · 端部控制",style) : ""}</select></div>
       ${style !== "smooth" || ids.length !== 2 || d.guideSketchIds?.length ? "" : `<div class="pm-row"><label for="sf-end">端部</label><select id="sf-end">
-        ${option("","默认插值",d.loftContinuity ?? "")}
+        ${d.blendEnds?.length ? option("custom","独立端部 · "+d.blendEnds.map(e=>e.continuity).join(" / "),"custom") : ""}
+        ${option("","默认插值",d.blendEnds?.length ? "custom" : d.loftContinuity ?? "")}
         ${option("normal","法向相切",d.loftContinuity ?? "")}
         ${option("curvature","零曲率过渡",d.loftContinuity ?? "")}</select></div>`}
       ${!solid || d.op==="cut" ? "" : `<label class="pm-check"><input type="checkbox" id="sf-merge" ${d.merge?"checked":""}/>合并结果</label>`}`) : "";
@@ -226,7 +227,7 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
       : style === "natural" ? `沿首截面法向按顺序选择 2–16 个截面，可倾斜、间距不等。沿放样方向保持二阶连续，首尾二阶导数为零。${solid?"仅支持无孔闭合单环，自动封口。":"截面须全部开放或全部闭合，暂不支持直接加厚。"}`
       : !solid ? "按同一方向排列 2–16 个平行截面，依次直纹连接。截面须全部开放或全部闭合。"
       : style === "ruled" ? "沿同一方向排列 2–16 个平行的闭合截面。每段直纹连接，首尾自动封口。"
-      : "平滑过渡使用网格插值，无法导出精确 STEP 或 IGES。指定端部条件需两个平行、无孔、采样点数相同的截面，且无引导线。";
+      : "默认平滑插值使用网格。精确端部控制需要两个无孔闭合截面，允许偏心、倾斜，不带引导线。";
     const minU = Math.max(2,ids.length-8);
     const split = network ? `<div class="pm-row"><label for="sf-rows">U 向曲线</label><select id="sf-rows">${Array.from(
       {length:Math.min(8,ids.length-2)-minU+1},(_,i)=>option(String(i+minU),`${i+minU} 条`,String(network))).join("")}</select></div>` : "";
@@ -241,7 +242,7 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
     area.querySelector<HTMLSelectElement>("#sf-rows")?.addEventListener("change",ev=>h.update({network:{uCount:Number((ev.target as HTMLSelectElement).value)}}));
     area.querySelector<HTMLSelectElement>("#sf-loft")?.addEventListener("change",ev=>{
       const value = (ev.target as HTMLSelectElement).value;
-      h.update({ruled:solid && value==="ruled",loftContinuity:value==="natural"?"natural":undefined});
+      h.update({ruled:solid && value==="ruled",loftContinuity:value==="natural"?"natural":undefined,blendEnds:undefined});
     });
     area.querySelector("#sf-more")?.addEventListener("click",()=>{ if (next) {ids.push(next.id); edit();} });
     area.querySelectorAll<HTMLElement>("[data-station]").forEach((row,i) => {
@@ -313,7 +314,7 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
   const select = (id:string,fn:(val:string)=>Partial<FeatureDraft>) =>
     area.querySelector<HTMLSelectElement>("#sf-"+id)?.addEventListener("change",ev => h.update(fn((ev.target as HTMLSelectElement).value)));
   select("source", sourceFeature=>({sourceFeature}));
-  select("end", loftContinuity=>({loftContinuity}));
+  select("end", loftContinuity=>loftContinuity==="custom" ? {} : {loftContinuity,blendEnds:undefined});
   select("side", side=>({reverse:side==="reverse", midplane:side==="midplane"}));
   select("plane", trimPlane=>({trimPlane}));
   select("sketch", sketchId=>({sketchId}));

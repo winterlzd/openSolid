@@ -1293,6 +1293,9 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		if f.LoftContinuity != "" {
 			item["loftContinuity"] = f.LoftContinuity
 		}
+		if len(f.BlendEnds) > 0 {
+			item["blendEnds"] = f.BlendEnds
+		}
 		item["ruled"] = f.Ruled
 		ids := f.ProfileSketchIDs
 		if len(ids) == 0 {
@@ -1600,7 +1603,7 @@ func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		if in.LoftContinuity == "natural" {
+		if in.LoftContinuity != "" || (in.Kind == string(cad.FeatLoft) || in.Kind == string(cad.FeatBoundary)) && len(in.BlendEnds) > 0 {
 			return mcp.JSONResult(map[string]any{"featureId": args.FeatureID, "params": in,
 				"nextInspect": map[string]any{"what": "surfaces", "id": args.FeatureID, "params": map[string]any{"uv": []float64{.5, .5}}}}), nil
 		}

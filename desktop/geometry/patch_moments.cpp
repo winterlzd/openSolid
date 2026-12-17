@@ -5,6 +5,8 @@
 
 #include <BRepAdaptor_Curve2d.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <GProp_GProps.hxx>
+#include <Standard_Failure.hxx>
 #include <TColStd_Array1OfReal.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -82,7 +84,7 @@ struct Flux {
 };
 
 template<size_t N>
-Flux integrate(const BRepAdaptor_Surface &s,const Rect &r,const Nodes (&nodes)[N]) {
+Flux integrate(const BRepAdaptor_Surface &s,const Rect &r,const Nodes (&nodes)[N], const gp_Vec &shift) {
     Flux f;
     const double scale=(r.u1-r.u0)*(r.v1-r.v0)*.25;
     for (auto i:nodes) for (double x:{-i[0],i[0]}) {
@@ -92,6 +94,7 @@ Flux integrate(const BRepAdaptor_Surface &s,const Rect &r,const Nodes (&nodes)[N
             gp_Pnt p;
             gp_Vec a,b;
             s.D1(u,v,p,a,b);
+            p.Translate(shift);
             f.add(p,scale*i[1]*j[1]*a.Crossed(b).Dot(gp_Vec(p.XYZ())));
         }
     }
@@ -102,10 +105,11 @@ struct Sum {
     Values total{}, residue{};
     double absoluteVolume=0.;
     int budget=2048;
+    gp_Vec shift{0.,0.,0.};
 
     bool cell(const BRepAdaptor_Surface &s,const Rect &r,double sign,int depth) {
         if (--budget<0) return false;
-        const auto fine=integrate(s,r,g16), coarse=integrate(s,r,g8);
+        const auto fine=integrate(s,r,g16,shift), coarse=integrate(s,r,g8,shift);
         for (size_t k=0;k<total.size();++k) {
             if (!std::isfinite(fine.sums[k]) || !std::isfinite(coarse.sums[k])) return false;
             if (std::abs(fine.sums[k]-coarse.sums[k])>1.e-10*fine.magnitudes[k]+1.e-14) {
@@ -130,7 +134,7 @@ struct Sum {
 
 std::vector<double> intervals(const BRepAdaptor_Surface &s,bool u) {
     const int n=u?s.NbUIntervals(GeomAbs_CN):s.NbVIntervals(GeomAbs_CN);
-    if (n<1 || n>256) return {};
+    if (n<1 || n>2048) return {};
     TColStd_Array1OfReal a(1,n+1);
     if (u) s.UIntervals(a,GeomAbs_CN); else s.VIntervals(a,GeomAbs_CN);
     std::vector<double> ts{u?s.FirstUParameter():s.FirstVParameter()};
@@ -139,7 +143,46 @@ std::vector<double> intervals(const BRepAdaptor_Surface &s,bool u) {
     ts.push_back(last);
     return ts;
 }
+// Signed mass, first moments and inertia about the same cone apex as
+// BRepGProp_VinertGK. Keep the origin local when combining faces so
+// that mixed solids with planar caps or trimmed walls use one frame.
+class PatchMoments final : public GProp_GProps {
+public:
+    PatchMoments(const gp_Pnt &pivot, const Values &v) : GProp_GProps(pivot) {
+        dim=v[0];
+        g.SetCoord(v[1]/dim,v[2]/dim,v[3]/dim);
+        inertia.SetCols(gp_XYZ(v[5]+v[6],-v[7],-v[8]),
+                        gp_XYZ(-v[7],v[4]+v[6],-v[9]),
+                        gp_XYZ(-v[8],-v[9],v[4]+v[5]));
+    }
+};
 } // namespace
+
+// A screw or twisted wall can have hundreds of polynomial spans. On
+// an intact rectangular domain, integrate the ten moment terms together
+// at each surface evaluation. Trimmed and poorly conditioned faces use
+// OCCT's general boundary integration without adding a partial result.
+bool addPatchMoments(const TopoDS_Face &face, const gp_Pnt &pivot, GProp_GProps &volume) {
+    try {
+        const BRepAdaptor_Surface s(face);
+        if (s.GetType()!=GeomAbs_BSplineSurface ||
+            std::max(s.UDegree(),s.VDegree())<5 || !rectangular(face,s)) return false;
+        const auto u=intervals(s,true), v=intervals(s,false);
+        if (u.empty() || v.empty() || (u.size()-1)*(v.size()-1)>4096) return false;
+        const double sign=face.Orientation()==TopAbs_FORWARD?1.:-1.;
+        Sum sum;
+        sum.budget=32768;
+        sum.shift=gp_Vec(pivot,gp_Pnt(0,0,0));
+        for (size_t i=1;i<u.size();++i) for (size_t j=1;j<v.size();++j)
+            if (!sum.cell(s,{u[i-1],u[i],v[j-1],v[j]},sign,0)) return false;
+        if (!(std::abs(sum.total[0])>1.e-8*sum.absoluteVolume)) return false;
+        for (double x:sum.total) if (!std::isfinite(x)) return false;
+        volume.Add(PatchMoments(pivot,sum.total));
+        return true;
+    } catch (const Standard_Failure &) {
+        return false;
+    }
+}
 
 bool offsetWallMoments(const TopoDS_Shape &local,std::array<double,10> &out) {
     std::vector<TopoDS_Face> faces;

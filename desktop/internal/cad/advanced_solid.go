@@ -38,6 +38,9 @@ func (f *Feature) validateAdvancedSolidOptions() error {
 	if f.EndScale != 0 && f.Kind != FeatSweep {
 		return fmt.Errorf("末端比例仅适用于轮廓扫描")
 	}
+	if f.controlledLoft() {
+		return f.validateLoftEnds()
+	}
 	if f.naturalLoft() {
 		if f.Ruled || f.PathSketchID != "" || f.PathCurveID != "" || (f.Kind != FeatBoundary && len(f.GuideSketchIDs) > 0) || f.TwistDeg != 0 || f.Thin || f.Through || f.Draft != 0 || f.Draft2 != 0 || f.Reverse || f.TrimPlane != "" || f.TrimOffset != 0 {
 			return fmt.Errorf("自然三次放样不支持引导线、直纹、扭转、反向、拔模、剪裁或薄壁")
@@ -47,8 +50,7 @@ func (f *Feature) validateAdvancedSolidOptions() error {
 		}
 		return nil
 	}
-	if f.LoftContinuity != "" && (f.Kind != FeatLoft || f.Ruled || len(f.GuideSketchIDs) != 0 ||
-		(f.LoftContinuity != "normal" && f.LoftContinuity != "curvature")) {
+	if f.LoftContinuity != "" {
 		return fmt.Errorf("端部条件仅支持无引导线平滑放样的法向或零曲率模式")
 	}
 	return nil

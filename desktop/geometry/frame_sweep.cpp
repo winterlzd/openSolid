@@ -1,4 +1,5 @@
 #include "operations.hpp"
+#include <BRepAlgoAPI_Check.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
@@ -146,6 +147,10 @@ TopoDS_Shape frameSweepTool(const std::vector<double> &p) {
     const auto shell = sew.SewedShape();
     check(!shell.IsNull() && shell.ShapeType()==TopAbs_SHELL && sew.NbFreeEdges()==0 &&
           sew.NbMultipleEdges()==0, "扫描壁面未缝合成单一闭壳");
+    if (moves>1) {
+        BRepAlgoAPI_Check self(shell,Standard_False,Standard_True);
+        check(!self.HasErrors() && self.IsValid(), "扫描路径折回造成侧壁自交");
+    }
     BRepBuilderAPI_MakeSolid make(TopoDS::Shell(shell));
     check(make.IsDone(), "无法封闭扫描实体");
     auto solid = make.Solid();

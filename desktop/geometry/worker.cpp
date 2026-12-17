@@ -324,6 +324,7 @@ Moments moments(const TopoDS_Shape &solid) {
     for (TopExp_Explorer it(local, TopAbs_FACE); it.More(); it.Next()) {
         const auto &face = TopoDS::Face(it.Current());
         if (face.Orientation() != TopAbs_FORWARD && face.Orientation() != TopAbs_REVERSED) continue;
+        if (opensolid_desktop::addPatchMoments(face,pivot,volume)) continue;
         surface.Load(face);
         BRepGProp_Domain domain(face);
         const auto error = face.NbChildren()

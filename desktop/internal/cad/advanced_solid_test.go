@@ -304,7 +304,7 @@ func TestControlledLoftExactScope(t *testing.T) {
 	}
 	b.Plane.Origin.X = 1
 	moved := d.RebuildFrom(rotated)
-	checkAdvancedBody(t, d, moved, -1)
+	checkAdvancedBody(t, d, moved, exactRuledSolid)
 	b.Plane.Origin.X = 0
 	f.LoftContinuity = ""
 	if cap := ClassifyFeature(d, nil, f, false, false); cap.Tier != ExactSupportMeshOnly {
