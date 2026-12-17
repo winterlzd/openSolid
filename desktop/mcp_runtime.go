@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
+	"log"
+	"os"
 	"runtime"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 )
 
@@ -22,6 +26,15 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 	w := activeWindow()
 	if w == nil {
 		return info
+	}
+	// Leave the native event loop free to install the initial scripts.
+	// Bound the gate so a failed navigation still has diagnostics.
+	if start, ok := openingPages.Load(w); ok {
+		info["boot"] = "navigation"
+		if time.Since(start.(time.Time)) < 8*time.Second {
+			info["viewport"] = "pending"
+			return info
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -67,6 +80,18 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 	`)
 	if err != nil {
 		info["viewport"] = "pending"
+		var js *mygo.EvalError
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			info["probe"] = "timeout"
+		case errors.As(err, &js):
+			info["probe"] = "script"
+		default:
+			info["probe"] = "webview"
+		}
+		if os.Getenv("OPEN_SOLID_TEST_PACKAGED") == "1" {
+			log.Printf("viewport probe: %v", err)
+		}
 	} else if frame, ok := status.(map[string]any); ok {
 		info["viewport"] = frame["renderer"]
 		for _, key := range []string{"width", "height", "dpr", "projection", "selectionFilters", "navigation", "revision", "docId", "docType", "visible", "boot", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions", "components", "assemblyLeaves", "instancedCopies", "mates", "views", "dimensions", "controls", "finishes"} {

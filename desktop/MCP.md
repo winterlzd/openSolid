@@ -1349,6 +1349,24 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 ---
 
+### 延伸、等距和解除剪裁
+
+`create_feature` 与 `build_part` 共用 `sourceFeature`，可填写实际曲面 ID 或批处理引用 `$last`、`$op1`。以下参数生成圆形拉伸曲面，将半径从 10 增至 12 mm，向起端延长 5 mm，再加厚 2 mm。最终是外径 28 mm、长度 25 mm 的圆管。
+
+```json
+{"newPart":true,"strict":true,"requireExact":true,"ops":[
+  {"type":"feature","kind":"surfaceExtrude","plane":"front","depth":20,"profile":{"kind":"circle","radius":10}},
+  {"type":"feature","kind":"surfaceOffset","sourceFeature":"$last","distance":2},
+  {"type":"feature","kind":"surfaceExtend","sourceFeature":"$last","extendSide":"v0","distance":5},
+  {"type":"feature","kind":"thicken","sourceFeature":"$last","thickness":2}
+]}
+```
+
+- `surfaceExtend` 需要正数 `distance`，`extendSide` 默认 `v1`。拉伸曲面支持 `v0 / v1`，单片样条还支持 `u0 / u1`。距离按正交参数方向的中间等参线弧长计算，并不保证各处等长。
+- `surfaceOffset` 需要带符号的 `distance`，绝对值不小于 0.001 mm。适用于解析拉伸、平面填充和未剪裁的单片 C2 样条。连续样条偏移按原控制网与累计法向距离求值。先延伸样条，再偏移。
+- `surfaceUntrim` 以 `surfaceTrim` 为源，`count:1` 恢复最后一次剪裁前的边界，`count:0` 或省略表示去掉连续的所有剪裁。无法还原输入文件自带且没有文档历史的孔洞或裁边。
+- 用 `manage_feature(action="update")` 调整 `params.distance`、`params.extendSide` 或 `params.count`。单片样条派生面可通过 `inspect(what="surfaces",params={"uv":[0.5,0.5]})` 查询位置、切向和曲率，也可用 `params.boundary={"side":"u0","t":0.5}` 查询边界。指定法向加厚特征 ID 时，`wallPoints` 给出对应两侧点。见[有理圆柱面示例](testdata/advanced/offset-sheet.json)。
+
 ### 使用原有面直接修改实体
 
 用 `inspect(what="faces")` 获取实体索引和面 ID。`create_feature` 或 `build_part.ops` 中的 `type:"feature"` 接受 `faceTopoIds` 或 `faceFilter`，以及可选的 `bodyIndex`。过滤器会选中范围内的所有匹配面。下列参数分别演示加高正面、将孔向右移动 8 mm 并将直径放大 2 mm、补平一个孔。示例面 ID 需要换成当前模型的实际值。

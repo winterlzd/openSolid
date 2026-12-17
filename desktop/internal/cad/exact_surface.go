@@ -9,7 +9,8 @@ const exactSurface int32 = 11
 
 // Desktop extension of OSG1. Each emitted feature represents one surviving
 // open shell. Operation 0 starts from the imported sheets, 1 is an extrusion,
-// 2 a ruled loft, 3 a planar fill, 4 an open knit and 6 an exact B-spline sheet.
+// 2 a ruled loft, 3 a planar fill, 4 an open knit 6 a B-spline sheet,
+// and 7 an offset of one regular B-spline sheet.
 // Curves are tagged lines or three-point arcs in model space.
 // Clip origins and normals refer to the stage where each trim was evaluated.
 func (d *Document) surfaceStep(b *BuildResult, id string) (ExactStep, error) {
@@ -27,6 +28,14 @@ func (d *Document) surfaceStep(b *BuildResult, id string) (ExactStep, error) {
 			}
 			return step, fmt.Errorf("曲面含近似轮廓、旧版曲线参数或超过精确曲面容量")
 		}
+		if f.Kind == FeatSurfaceUntrim {
+			prev, e := d.restoredSheet(f)
+			if e != nil {
+				return step, e
+			}
+			id = prev
+			continue
+		}
 		if f.Kind != FeatSurfaceTrim {
 			break
 		}
@@ -42,6 +51,12 @@ func (d *Document) surfaceStep(b *BuildResult, id string) (ExactStep, error) {
 		f := d.Feature(id)
 		var err error
 		switch f.Kind {
+		case FeatSurfaceExtend, FeatSurfaceOffset:
+			def, e := d.changedSheet(id)
+			if e != nil {
+				return step, e
+			}
+			data, err = def.step(len(cuts))
 		case FeatSurfaceNurbs, FeatSurfaceBlend, FeatSurfaceBoundary:
 			patches, e := d.surfacePatches(f)
 			if e != nil {

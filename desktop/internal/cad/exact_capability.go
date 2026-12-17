@@ -100,7 +100,7 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 		return ExactSupportMeshOnly,
 			"精确填充与缝合需要可识别的解析片体输入",
 			"Exact filling and knitting require identifiable analytic sheet inputs"
-	case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim:
+	case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim, FeatSurfaceExtend, FeatSurfaceOffset, FeatSurfaceUntrim:
 		return ExactSupportExact,
 			"解析截面开放曲面支持 OCCT 精确导出（装配体仅导出封闭实体）",
 			"Analytic open surfaces support OCCT exact export (assemblies require closed solids)"
@@ -467,7 +467,7 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 				}
 			}
 		}
-	case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim:
+	case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim, FeatSurfaceExtend, FeatSurfaceOffset, FeatSurfaceUntrim:
 		if build != nil {
 			if info := build.Surface(f.ID); info != nil && info.ApproxInput {
 				tier = ExactSupportMeshOnly

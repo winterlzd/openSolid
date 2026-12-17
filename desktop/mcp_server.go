@@ -154,12 +154,14 @@ func flattenMCPParams(raw json.RawMessage) json.RawMessage {
 	return out
 }
 
-var mcpFeatureKinds = []string{"extrude", "revolve", "sweep", "pipe", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "moveFace", "deleteFace", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "surfaceFill", "surfaceBoundary", "surfaceBlend", "surfaceNurbs", "surfaceKnit", "thicken", "structuralMember", "weldmentTrim", "endCap", "gusset"}
+var mcpFeatureKinds = []string{"extrude", "revolve", "sweep", "pipe", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "moveFace", "deleteFace", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "surfaceExtend", "surfaceOffset", "surfaceUntrim", "surfaceFill", "surfaceBoundary", "surfaceBlend", "surfaceNurbs", "surfaceKnit", "thicken", "structuralMember", "weldmentTrim", "endCap", "gusset"}
 
 func (a *mcpAdapter) registerTools() {
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: mcp.BoolPtr(true), OpenWorldHint: mcp.BoolPtr(false)}
 	mut := &mcp.ToolAnnotations{DestructiveHint: mcp.BoolPtr(false), OpenWorldHint: mcp.BoolPtr(false)}
-	dest := &mcp.ToolAnnotations{DestructiveHint: mcp.BoolPtr(true), OpenWorldHint: mcp.BoolPtr(false)}
+	// Tools that can delete or replace user content retain MCP's default
+	// destructiveHint=true. Only additive tools opt out explicitly.
+	dest := &mcp.ToolAnnotations{OpenWorldHint: mcp.BoolPtr(false)}
 
 	strT := map[string]any{"type": "string"}
 	numT := map[string]any{"type": "number"}
@@ -172,7 +174,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Annotations: mut,
+		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
@@ -322,7 +324,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
-		Annotations: mut,
+		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
@@ -342,7 +344,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
-		Annotations: mut,
+		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
@@ -380,7 +382,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "assembly",
-		Annotations: mut,
+		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
@@ -402,7 +404,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "drawing",
-		Annotations: mut,
+		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},

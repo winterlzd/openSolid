@@ -66,7 +66,7 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 				continue
 			}
 			step, err = d.exactSolidKnit(f, build)
-		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim, FeatSurfaceFill, FeatSurfaceNurbs, FeatSurfaceBlend, FeatSurfaceBoundary:
+		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim, FeatSurfaceExtend, FeatSurfaceOffset, FeatSurfaceUntrim, FeatSurfaceFill, FeatSurfaceNurbs, FeatSurfaceBlend, FeatSurfaceBoundary:
 			// Package surviving open shells after the solid tree.
 			continue
 		case FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset:
@@ -188,6 +188,13 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 	for _, info := range build.Surfaces {
 		if info.ConsumedBy != "" || info.ID == "import" {
 			continue
+		}
+		// Restoring every trim on imported sheets leaves the original
+		// open shape active without an extra worker command.
+		if f := d.Feature(info.ID); f != nil && f.Kind == FeatSurfaceUntrim {
+			if id, e := d.restoredSheet(f); e == nil && id == "import" {
+				continue
+			}
 		}
 		step, err := d.surfaceStep(build, info.ID)
 		if err != nil {

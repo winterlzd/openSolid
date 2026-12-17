@@ -309,11 +309,48 @@ func defaultWindowOptions(title string) mygo.WindowOptions {
 	}
 }
 
+// WebView2 queues DevTools evaluations while its controller is being
+// created. Do not enqueue runtime probes alongside the first navigation:
+// they can address the temporary about:blank execution context instead.
+var openingPages sync.Map // *mygo.Window -> time.Time
+
+func observeInitialPage(w *mygo.Window) {
+	openingPages.Store(w, time.Now())
+	page := w.Page()
+	retried := false // all navigation callbacks run on the main thread
+	retry := func() {
+		if _, loading := openingPages.Load(w); !loading || retried || w.IsDestroyed() {
+			return
+		}
+		retried = true
+		// The first document never loaded. Re-enter only our own app
+		// route and leave the Go workspace and its MCP session intact.
+		if err := page.LoadURL("/"); err != nil {
+			log.Printf("openSolid: loading startup page: %v", err)
+		}
+	}
+	page.OnDidFailLoad(func(err *mygo.LoadError) {
+		log.Printf("openSolid: page load failed (code %d)", err.Code)
+		retry()
+	})
+	page.OnRenderProcessGone(func(reason string) {
+		log.Printf("openSolid: renderer %s", reason)
+		if reason == "crashed" {
+			retry()
+		}
+	})
+	page.OnDidFinishLoad(func() { openingPages.Delete(w) })
+	w.OnClosed(func() { openingPages.Delete(w) })
+}
+
 func openWindow(svc *Solid, initialCommand string) *mygo.Window {
 	snap := svc.State()
 	title := windowTitle(snap)
 	w := mygo.NewWindow(platformWindowOptions(title))
 	configurePlatformWindow(w)
+	if runtime.GOOS == "windows" {
+		observeInitialPage(w)
+	}
 	w.SetDocumentEdited(snap.Dirty)
 	if snap.Path != "" {
 		w.SetRepresentedFile(snap.Path)

@@ -15,11 +15,16 @@ type bridgeSide struct {
 	fixedU, high bool
 	section      *Plane // terminal section of a loft or extrusion, when available
 	closed       bool
-	circular     bool // every station is a complete circle
+	circular     bool    // every station is a complete circle
+	offset       float64 // only for querying a parallel surface
 	samples      []float64
 }
 
 func (d *Document) bridgeSide(id string, end SurfaceBlendEnd) (bridgeSide, error) {
+	return d.sheetSide(id, end, false)
+}
+
+func (d *Document) sheetSide(id string, end SurfaceBlendEnd, probe bool) (bridgeSide, error) {
 	side := bridgeSide{SurfaceBlendEnd: end}
 	f := d.Feature(id)
 	if f == nil || f.Suppressed || f.Error != "" || len(end.Side) != 2 {
@@ -30,6 +35,21 @@ func (d *Document) bridgeSide(id string, end SurfaceBlendEnd) (bridgeSide, error
 	switch {
 	case f.Kind == FeatSurfaceNurbs || f.Kind == FeatSurfaceBoundary && f.Network != nil:
 		err = side.gridBoundary(d, f)
+	case f.Kind.changesSheet():
+		def, e := d.changedSheet(f.ID)
+		if e != nil {
+			return side, e
+		}
+		switch {
+		case def.extruded != nil:
+			err = side.fromLoft(def.extruded)
+		case def.spline != nil && (def.offset == 0 || probe):
+			side.parts = []splinePatch{*def.spline}
+			side.samples = side.axis(*def.spline).samples()
+			side.offset = def.offset
+		default:
+			return side, fmt.Errorf("选用拉伸曲面端部或未偏移的完整样条边界进行混接")
+		}
 	case sectionSource(f):
 		err = side.loftBoundary(d, f)
 	default:
@@ -125,7 +145,11 @@ func (s bridgeSide) at(u float64, second *[3]Vec3) (SurfaceEvaluation, error) {
 		h = 1
 	}
 	if s.fixedU {
-		return s.parts[i].differential(h, t, second)
+		t, h = h, t
+	}
+	if s.offset != 0 {
+		def := sheetDefinition{spline: &s.parts[i], offset: s.offset}
+		return def.differential(t, h, second)
 	}
 	return s.parts[i].differential(t, h, second)
 }
@@ -553,7 +577,7 @@ func (d *Document) EvaluateBoundaryAt(id, side string, t float64, reverse bool, 
 	if !(t >= 0 && t <= 1) || side != "u0" && side != "u1" && side != "v0" && side != "v1" {
 		return out, fmt.Errorf("请选择边界 u0、u1、v0 或 v1 和 [0,1] 内的参数")
 	}
-	s, err := d.bridgeSide(id, SurfaceBlendEnd{Side: side, Reverse: reverse, Seam: seam})
+	s, err := d.sheetSide(id, SurfaceBlendEnd{Side: side, Reverse: reverse, Seam: seam}, true)
 	if err != nil {
 		return out, err
 	}

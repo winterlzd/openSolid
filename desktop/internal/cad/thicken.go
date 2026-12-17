@@ -70,6 +70,39 @@ func (d *Document) thickenProfile(f *Feature, b *BuildResult) (*Feature, *Sketch
 		if root == nil {
 			break
 		}
+		if root.Kind == FeatSurfaceUntrim {
+			id, err := d.restoredSheet(root)
+			if err != nil {
+				return nil, nil, err
+			}
+			src = b.Surface(id)
+			continue
+		}
+		if root.Kind == FeatSurfaceOffset || root.Kind == FeatSurfaceExtend || root.Kind == FeatSurfaceFill {
+			def, err := d.changedSheet(root.ID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if def.extruded != nil {
+				sweep, profile, err := def.extruded.thickenPrism(f, cuts)
+				if sweep != nil || err != nil {
+					return sweep, profile, err
+				}
+				return def.extruded.thickenReducer(f, cuts)
+			}
+			if def.filled != nil && len(cuts) == 0 {
+				pl := def.filled.plane
+				start := 0.
+				if f.Midplane {
+					start = -f.Thickness / 2
+				} else if f.Reverse {
+					start = -f.Thickness
+				}
+				pl.Origin = pl.Origin.Add(pl.Normal().Scale(start))
+				return &Feature{Kind: FeatExtrude, Op: "boss", Depth: f.Thickness}, wallSketch(f.ID, pl, [][]exactSeg{def.filled.segs}), nil
+			}
+			return nil, nil, fmt.Errorf("仅未剪裁的平面填充和单片样条、可解析的拉伸曲面支持此加厚")
+		}
 		if root.Kind != FeatSurfaceTrim {
 			if root.naturalLoft() || root.Kind != FeatSurfaceExtrude && root.Kind != FeatSurfaceLoft {
 				return nil, nil, fmt.Errorf("加厚仅支持解析拉伸和受支持的直纹放样曲面")

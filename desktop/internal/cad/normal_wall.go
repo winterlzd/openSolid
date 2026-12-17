@@ -12,8 +12,30 @@ func (d *Document) ExactNormalWall(f *Feature) bool {
 	if f == nil || f.Kind != FeatThicken {
 		return false
 	}
-	src := d.Feature(f.SourceFeature)
-	return src != nil && src.Kind == FeatSurfaceNurbs
+	id := f.SourceFeature
+	for range len(d.Features) + 1 {
+		src := d.Feature(id)
+		if src == nil {
+			return false
+		}
+		switch src.Kind {
+		case FeatSurfaceExtend, FeatSurfaceOffset:
+			id = src.SourceFeature
+		case FeatSurfaceUntrim:
+			prev, err := d.restoredSheet(src)
+			if err != nil {
+				return false
+			}
+			id = prev
+		case FeatSurfaceNurbs, FeatSurfaceBlend, FeatSurfaceBoundary:
+			return true
+		case FeatSurfaceLoft:
+			return src.naturalLoft()
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // NormalWallReport describes the tool, before a possible Boolean merge.
@@ -26,8 +48,8 @@ type NormalWallReport struct {
 	MinSampleScale float64 `json:"minSampleScale"`
 }
 
-func (d *Document) normalWallSource(f *Feature, b *BuildResult) (splinePatch, *SurfaceBody, error) {
-	var empty splinePatch
+func (d *Document) normalWallSource(f *Feature, b *BuildResult) (sheetDefinition, *SurfaceBody, error) {
+	var empty sheetDefinition
 	if !d.RequireExact {
 		return empty, nil, fmt.Errorf("NURBS 法向加厚需要先启用严格 B-Rep")
 	}
@@ -38,12 +60,15 @@ func (d *Document) normalWallSource(f *Feature, b *BuildResult) (splinePatch, *S
 	if src == nil || src.ApproxInput || src.ConsumedBy != "" && src.ConsumedBy != f.ID {
 		return empty, nil, fmt.Errorf("请选择未剪裁且未被消耗的 NURBS 曲面")
 	}
-	p, err := d.Feature(f.SourceFeature).Net.patch()
-	return p, src, err
+	def, err := d.changedSheet(f.SourceFeature)
+	if err != nil || def.spline == nil {
+		return empty, nil, fmt.Errorf("精确法向加厚要求未剪裁的单片样条曲面")
+	}
+	return def, src, nil
 }
 
 func (d *Document) normalWallMesh(f *Feature, b *BuildResult) (*Mesh, error) {
-	p, src, err := d.normalWallSource(f, b)
+	def, src, err := d.normalWallSource(f, b)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +78,13 @@ func (d *Document) normalWallMesh(f *Feature, b *BuildResult) (*Mesh, error) {
 	} else if f.Reverse {
 		lo, hi = -hi, 0
 	}
-	report, err := p.checkNormalWall(lo, hi)
+	p := def.spline
+	lo += def.offset
+	hi += def.offset
+	if math.Abs(lo) > 1e7 || math.Abs(hi) > 1e7 {
+		return nil, fmt.Errorf("累计偏移与壁厚超出建模范围")
+	}
+	report, err := p.checkWallFrom(lo, hi, def.offset)
 	if err != nil {
 		return nil, err
 	}
@@ -61,19 +92,23 @@ func (d *Document) normalWallMesh(f *Feature, b *BuildResult) (*Mesh, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Public distances refer to the selected sheet, not the original
+	// control surface. UV inspection already includes the sheet offset.
+	report.Start -= def.offset
+	report.End -= def.offset
 	src.NormalWall = &report
 	return m, nil
 }
 
 func (d *Document) exactNormalWall(f *Feature, b *BuildResult) (ExactStep, error) {
-	p, src, err := d.normalWallSource(f, b)
+	def, src, err := d.normalWallSource(f, b)
 	if err != nil {
 		return ExactStep{}, err
 	}
 	if src.NormalWall == nil || src.ConsumedBy != f.ID {
 		return ExactStep{}, fmt.Errorf("缺少法向加厚验证结果")
 	}
-	data, err := encodeSplineSheet([]splinePatch{p}, 1, 0)
+	data, err := encodeSplineSheet([]splinePatch{*def.spline}, 1, 0)
 	if err != nil {
 		return ExactStep{}, err
 	}
@@ -84,10 +119,20 @@ func (d *Document) exactNormalWall(f *Feature, b *BuildResult) (ExactStep, error
 	if f.Midplane {
 		data[2] = 1
 	}
+	if def.offset != 0 {
+		// Mode 2 stores the absolute lower normal parameter after the
+		// basis patch, so chained offsets are never approximated twice.
+		data[1], data[2] = f.Thickness, 2
+		data = append(data, src.NormalWall.Start+def.offset)
+	}
 	return ExactStep{Kind: exactNormalWall, Values: data}, nil
 }
 
 func (p splinePatch) checkNormalWall(lo, hi float64) (NormalWallReport, error) {
+	return p.checkWallFrom(lo, hi, 0)
+}
+
+func (p splinePatch) checkWallFrom(lo, hi, source float64) (NormalWallReport, error) {
 	out := NormalWallReport{Start: lo, End: hi, MinSampleScale: 1}
 	u, err := wallKnots(p.u)
 	if err != nil {
@@ -104,7 +149,7 @@ func (p splinePatch) checkNormalWall(lo, hi float64) (NormalWallReport, error) {
 	for j, v1 := range v[1:] {
 		for i, u1 := range u[1:] {
 			box := wallRect{u[i], u1, v[j], v1}
-			if err := p.integrateWall(&out, box, &quadrature); err != nil {
+			if err := p.integrateWall(&out, box, &quadrature, source); err != nil {
 				return out, err
 			}
 			ps := p.wallBox(u[i], u1, v[j], v1)
@@ -124,16 +169,16 @@ type wallRect struct{ u0, u1, v0, v1 float64 }
 // Integrate the Jacobian through the thickness exactly in z and using
 // adaptive tensor Gauss rules in (u,v). This independent volume both
 // checks the worker and makes detached tool inspection meaningful.
-func (p splinePatch) integrateWall(out *NormalWallReport, r wallRect, budget *int) error {
+func (p splinePatch) integrateWall(out *NormalWallReport, r wallRect, budget *int, source float64) error {
 	if *budget <= 0 {
 		return fmt.Errorf("法向加厚体积积分未收敛，请简化控制网或调整权重")
 	}
 	*budget--
-	area, volume, err := p.wallRule(out, r, gauss16Positive[:])
+	area, volume, err := p.wallRule(out, r, gauss16Positive[:], source)
 	if err != nil {
 		return err
 	}
-	a, b, err := p.wallRule(out, r, gauss8Positive[:])
+	a, b, err := p.wallRule(out, r, gauss8Positive[:], source)
 	if err != nil {
 		return err
 	}
@@ -144,14 +189,14 @@ func (p splinePatch) integrateWall(out *NormalWallReport, r wallRect, budget *in
 	}
 	u, v := (r.u0+r.u1)*.5, (r.v0+r.v1)*.5
 	for _, q := range []wallRect{{r.u0, u, r.v0, v}, {u, r.u1, r.v0, v}, {r.u0, u, v, r.v1}, {u, r.u1, v, r.v1}} {
-		if err := p.integrateWall(out, q, budget); err != nil {
+		if err := p.integrateWall(out, q, budget, source); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (p splinePatch) wallRule(out *NormalWallReport, r wallRect, rule [][2]float64) (float64, float64, error) {
+func (p splinePatch) wallRule(out *NormalWallReport, r wallRect, rule [][2]float64, source float64) (float64, float64, error) {
 	lo, hi := out.Start, out.End
 	c := (hi*hi + hi*lo + lo*lo) / 3
 	var area, volume float64
@@ -173,7 +218,7 @@ func (p splinePatch) wallRule(out *NormalWallReport, r wallRect, rule [][2]float
 					}
 					out.MinSampleScale = min(out.MinSampleScale, scale)
 					da := q.DU.Cross(q.DV).Len() * i[1] * j[1] * (r.u1 - r.u0) * (r.v1 - r.v0) * .25
-					area += da
+					area += da * (1 - 2*source*h + source*source*k)
 					volume += da * (hi - lo) * (1 - (hi+lo)*h + c*k)
 				}
 			}

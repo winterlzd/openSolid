@@ -27,6 +27,10 @@ func (s *bridgeSide) loftBoundary(d *Document, f *Feature) error {
 	if err != nil {
 		return err
 	}
+	return s.fromLoft(loft)
+}
+
+func (s *bridgeSide) fromLoft(loft *surfaceLoft) error {
 	if loft.approx || len(loft.sections) < 2 {
 		return fmt.Errorf("混接端部需要精确截面")
 	}
@@ -66,6 +70,7 @@ func (s *bridgeSide) loftBoundary(d *Document, f *Feature) error {
 			s.parts = append(s.parts, p)
 		}
 	}
+	var err error
 	s.samples, _, err = loft.samples()
 	if err != nil {
 		return err

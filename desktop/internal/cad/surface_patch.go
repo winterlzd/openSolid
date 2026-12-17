@@ -263,6 +263,15 @@ func coonsPatches(s [4]surfaceSection, rational bool) ([]splinePatch, error) {
 
 func (d *Document) surfacePatches(f *Feature) ([]splinePatch, error) {
 	switch f.Kind {
+	case FeatSurfaceExtend, FeatSurfaceUntrim, FeatSurfaceOffset:
+		def, e := d.changedSheet(f.ID)
+		if e != nil {
+			return nil, e
+		}
+		if def.spline == nil || def.offset != 0 {
+			return nil, fmt.Errorf("该曲面没有可用的精确 B 样条控制网")
+		}
+		return []splinePatch{*def.spline}, nil
 	case FeatSurfaceLoft, FeatLoft, FeatBoundary:
 		if !f.naturalLoft() && !f.controlledLoft() {
 			return nil, fmt.Errorf("仅自然三次放样或端部控制放样支持片内微分查询")
@@ -310,6 +319,17 @@ func (d *Document) EvaluateSurface(id string, index int, u, v float64) (SurfaceE
 	f := d.Feature(id)
 	if f == nil || f.Suppressed || f.Error != "" {
 		return SurfaceEvaluation{}, 0, fmt.Errorf("曲面不存在或未成功重建")
+	}
+	if f.Kind.changesSheet() {
+		def, err := d.changedSheet(f.ID)
+		if err != nil {
+			return SurfaceEvaluation{}, 0, err
+		}
+		if index != 0 {
+			return SurfaceEvaluation{}, 1, fmt.Errorf("单片曲面编号为 0")
+		}
+		q, e := def.at(u, v)
+		return q, 1, e
 	}
 	patches, err := d.surfacePatches(f)
 	if err != nil {

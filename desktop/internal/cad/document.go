@@ -10,7 +10,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 39
+const DocumentVersion = 40
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -121,6 +121,7 @@ type Feature struct {
 	EndScale       float64            `json:"endScale,omitempty"`
 	LoftContinuity string             `json:"loftContinuity,omitempty"`
 
+	ExtendSide       string      `json:"extendSide,omitempty"`
 	TrimPlane        string      `json:"trimPlane,omitempty"`
 	TrimOffset       float64     `json:"trimOffset,omitempty"`
 	Sheet            *SheetSpec  `json:"sheet,omitempty"`
@@ -578,7 +579,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		res.Effects[f.ID] = mesh
 		ops := f.Op
 		switch f.Kind {
-		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim, FeatSurfaceNurbs, FeatSurfaceBoundary, FeatSurfaceKnit, FeatSurfaceFill, FeatSurfaceBlend:
+		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim, FeatSurfaceOffset, FeatSurfaceExtend, FeatSurfaceUntrim, FeatSurfaceNurbs, FeatSurfaceBoundary, FeatSurfaceKnit, FeatSurfaceFill, FeatSurfaceBlend:
 			if f.KnitSolid() {
 				ops = "boss"
 				res.consumeKnitSources(f)
@@ -1224,6 +1225,9 @@ func (d *Document) forStorage() *Document {
 		cp.Version = 12
 	}
 	for _, f := range d.Features {
+		if f.Kind.changesSheet() {
+			cp.Version = max(cp.Version, 40)
+		}
 		if f.Kind == FeatMoveFace || f.Kind == FeatDeleteFace {
 			cp.Version = max(cp.Version, 39)
 		}
@@ -1372,6 +1376,9 @@ func (d *Document) validateLoaded() error {
 		return err
 	}
 	for i, f := range d.Features {
+		if d.Version < 40 && (f.Kind.changesSheet() || f.ExtendSide != "") {
+			return fmt.Errorf("等距、延伸与解除剪裁需要版本 40 或更高的文档")
+		}
 		if d.Version < 39 && (f.Kind == FeatMoveFace || f.Kind == FeatDeleteFace) {
 			return fmt.Errorf("移动面与删除补面需要版本 39 或更高的文档")
 		}

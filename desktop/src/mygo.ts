@@ -1833,6 +1833,7 @@ export interface Feature {
   radiusStations?: number[];
   endScale?: number;
   loftContinuity?: string;
+  extendSide?: string;
   trimPlane?: string;
   trimOffset?: number;
   sheet?: SheetSpec;
@@ -1962,6 +1963,7 @@ export interface FeatureDetail {
 export interface FeatureInput {
   network?: SurfaceNetwork;
   net?: SurfaceNet;
+  extendSide?: string;
   trimPlane?: string;
   trimOffset?: number;
   sheet?: SheetSpec;
@@ -2073,7 +2075,7 @@ export interface FeatureInput {
 }
 
 /** FeatureKind names a history entry. */
-export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "pipe" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "sheet" | "draft" | "combine" | "moveFace" | "deleteFace" | "boundary" | "splitLine" | "thread" | "dome" | "wrap" | "splitBody" | "moveCopyBody" | "deleteKeepBody" | "curvePattern" | "sketchPattern" | "structuralMember" | "weldmentTrim" | "endCap" | "gusset" | "surfaceExtrude" | "surfaceLoft" | "surfaceTrim" | "surfaceBoundary" | "surfaceFill" | "surfaceKnit" | "surfaceBlend" | "surfaceNurbs" | "thicken";
+export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "pipe" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "sheet" | "draft" | "combine" | "moveFace" | "deleteFace" | "boundary" | "splitLine" | "thread" | "dome" | "wrap" | "splitBody" | "moveCopyBody" | "deleteKeepBody" | "curvePattern" | "sketchPattern" | "structuralMember" | "weldmentTrim" | "endCap" | "gusset" | "surfaceExtrude" | "surfaceLoft" | "surfaceTrim" | "surfaceOffset" | "surfaceExtend" | "surfaceUntrim" | "surfaceBoundary" | "surfaceFill" | "surfaceKnit" | "surfaceBlend" | "surfaceNurbs" | "thicken";
 
 /** FeaturePreview is the non-mutating live preview mesh for PropertyManager. */
 export interface FeaturePreview {

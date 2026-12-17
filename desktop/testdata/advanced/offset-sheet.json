@@ -1,0 +1,92 @@
+{
+  "title": "偏置导流罩",
+  "newPart": true,
+  "requireExact": true,
+  "strict": true,
+  "ops": [
+    {
+      "type": "feature",
+      "kind": "surfaceNurbs",
+      "net": {
+        "degreeU": 2,
+        "degreeV": 2,
+        "points": [
+          [
+            [
+              10,
+              0,
+              0
+            ],
+            [
+              10,
+              10,
+              0,
+              0.7071067811865476
+            ],
+            [
+              0,
+              10,
+              0
+            ]
+          ],
+          [
+            [
+              10,
+              0,
+              10
+            ],
+            [
+              10,
+              10,
+              10,
+              0.7071067811865476
+            ],
+            [
+              0,
+              10,
+              10
+            ]
+          ],
+          [
+            [
+              10,
+              0,
+              20
+            ],
+            [
+              10,
+              10,
+              20,
+              0.7071067811865476
+            ],
+            [
+              0,
+              10,
+              20
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "feature",
+      "kind": "surfaceExtend",
+      "sourceFeature": "$last",
+      "extendSide": "v0",
+      "distance": 5
+    },
+    {
+      "type": "feature",
+      "kind": "surfaceOffset",
+      "sourceFeature": "$last",
+      "distance": 2
+    },
+    {
+      "type": "feature",
+      "kind": "thicken",
+      "sourceFeature": "$last",
+      "thickness": 1.5,
+      "midplane": true
+    }
+  ]
+}

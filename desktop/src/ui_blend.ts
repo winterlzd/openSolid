@@ -15,7 +15,7 @@ export function blendSources(snap: Snapshot, editing?: string): Map<string, stri
     if (isSection(params) || params.kind === "surfaceNurbs" || (params.kind === "surfaceBoundary" && params.network)) {
       options.set(id, label?.name || id);
     }
-    if (params.kind === "surfaceTrim" && params.sourceFeature) options.delete(params.sourceFeature);
+    if (["surfaceTrim","surfaceUntrim","surfaceExtend","surfaceOffset","thicken"].includes(params.kind) && params.sourceFeature) options.delete(params.sourceFeature);
     if (params.kind === "surfaceKnit") for (const key of params.surfaceIds ?? []) options.delete(key);
   }
   return options;

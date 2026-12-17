@@ -70,17 +70,22 @@ func (f *Feature) validateAdvancedSurface() error {
 	return nil
 }
 
-func (d *Document) advancedSurfaceMesh(f *Feature) (*Mesh, bool, error) {
+func (d *Document) advancedSurfaceMesh(f *Feature, info *SurfaceBody) (*Mesh, bool, error) {
 	switch f.Kind {
 	case FeatSurfaceNurbs:
 		p, err := f.Net.patch()
 		if err != nil {
 			return nil, false, err
 		}
+		info.PatchCount = 1
 		mesh, err := p.mesh(f.ID)
 		return mesh, false, err
 	case FeatSurfaceBoundary:
 		if f.Network != nil {
+			nu, nv, e := f.Network.Size(len(f.ProfileSketchIDs))
+			if e == nil {
+				info.PatchCount = (nu - 1) * (nv - 1)
+			}
 			mesh, err := d.networkMesh(f)
 			return mesh, false, err
 		}
@@ -92,7 +97,8 @@ func (d *Document) advancedSurfaceMesh(f *Feature) (*Mesh, bool, error) {
 		if err != nil {
 			return nil, false, err
 		}
-		_, exactErr := coonsPatches(sides, f.RationalPatch)
+		ps, exactErr := coonsPatches(sides, f.RationalPatch)
+		info.PatchCount = len(ps)
 		return mesh, exactErr != nil, nil
 	case FeatSurfaceBlend:
 		loft, err := d.surfaceSections(f)
@@ -103,7 +109,8 @@ func (d *Document) advancedSurfaceMesh(f *Feature) (*Mesh, bool, error) {
 		if err != nil {
 			return nil, false, err
 		}
-		_, exactErr := loft.blendPatches(f)
+		ps, exactErr := loft.blendPatches(f)
+		info.PatchCount = len(ps)
 		return mesh, exactErr != nil, nil
 	}
 	return nil, false, fmt.Errorf("未知曲面类型 %s", f.Kind)

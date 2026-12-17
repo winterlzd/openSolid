@@ -632,6 +632,22 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Notes:   "Use boltCircle or rectGrid instead of manually computing trig/grid coordinates.",
 		Example: `{"kind":"hole","attach":"top","standard":"ISO","size":"M6","holeType":"counterbore","boltCircle":{"diameter":60,"count":6},"through":true}`,
 	},
+	"surfaceExtend": {
+		Tool: "create_feature", Kind: "surfaceExtend", Summary: "Continue the boundary of a single NURBS patch or lengthen an extruded sheet.",
+		Required: []string{"sourceFeature", "distance"}, Optional: map[string]any{"extendSide": "u0|u1|v0|v1 (default v1). Extrusion accepts v0 and v1", "distance": "positive added length along the middle isocurve in mm"},
+		Notes:   "Extend the basis before offsetting it. For trimmed sheets use surfaceUntrim first.",
+		Example: `{"kind":"surfaceExtend","sourceFeature":"$last","extendSide":"v1","distance":10}`,
+	},
+	"surfaceOffset": {
+		Tool: "create_feature", Kind: "surfaceOffset", Summary: "Offset a single regular C2 NURBS sheet along its normals, a filled plane along its sketch normal or an extruded sheet to the right of the section.",
+		Required: []string{"sourceFeature", "distance"}, Optional: map[string]any{"distance": "signed mm, magnitude at least 0.001", "requireExact": "check the OCCT result"},
+		Example: `{"kind":"surfaceOffset","sourceFeature":"$last","distance":-2}`,
+	},
+	"surfaceUntrim": {
+		Tool: "create_feature", Kind: "surfaceUntrim", Summary: "Restore the analytic sheet before one or more consecutive plane trims. Preserves the original history.",
+		Required: []string{"sourceFeature"}, Optional: map[string]any{"count": "1..64 latest trims or 0 for all consecutive trims (default)"},
+		Example: `{"kind":"surfaceUntrim","sourceFeature":"$last","count":1}`,
+	},
 	"surfaceNurbs": {
 		Tool: "create_feature", Kind: "surfaceNurbs", Summary: "Create an open NURBS sheet from a world-space control net with no sketch.",
 		Required: []string{"kind", "params.net:{degreeU,degreeV,points}"},
@@ -1102,7 +1118,7 @@ func schemaIndexPayload() map[string]any {
 	feats := []string{
 		"extrude", "revolve", "hole", "fillet", "chamfer", "shell", "draft",
 		"sweep", "pipe", "loft", "boundary", "moveFace", "deleteFace", "rib", "dome", "wrap", "splitLine", "thread", "cut_list", "weldment_profiles", "structuralMember", "weldmentTrim", "endCap", "gusset", "pattern", "circularPattern", "curvePattern", "sketchPattern",
-		"mirror", "scale", "combine", "moveCopyBody", "splitBody", "deleteKeepBody", "sheet", "surfaceLoft", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceNurbs", "surfaceKnit",
+		"mirror", "scale", "combine", "moveCopyBody", "splitBody", "deleteKeepBody", "sheet", "surfaceLoft", "surfaceExtend", "surfaceOffset", "surfaceUntrim", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceNurbs", "surfaceKnit",
 	}
 	profs := []string{"rect", "circle", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}
 	return map[string]any{

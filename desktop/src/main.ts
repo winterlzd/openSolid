@@ -1563,7 +1563,7 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
   }
 
   if (!draft) return;
-  if (draft.kind === "surfaceTrim" || draft.kind === "thicken") {
+  if (["surfaceTrim","surfaceExtend","surfaceOffset","surfaceUntrim","thicken"].includes(draft.kind)) {
     if (pick?.kind === "surface" && pick.id !== draft.editingFeatureId) {
       if (draft.kind === "thicken" && (!snap || !canThicken(snap,pick.id))) return;
       draft = {...draft, sourceFeature:pick.id};
@@ -5409,6 +5409,9 @@ async function runCommand(id: string) {
       case "surface:blend":
       case "surface:knit":
       case "surface:thicken":
+      case "surface:extend":
+      case "surface:offset":
+      case "surface:untrim":
       case "surface:trim": {
         if (!snap) break;
         const params = surfaceDraft(snap,id,selectedTreeKeys);

@@ -9,8 +9,11 @@ const tools: Record<string, string> = {
   "surface:boundary": "surfaceBoundary", "surface:network":"surfaceBoundary", "surface:fill": "surfaceFill",
   "surface:nurbs":"surfaceNurbs",
   "surface:blend": "surfaceBlend", "surface:knit": "surfaceKnit",
+  "surface:extend":"surfaceExtend", "surface:offset":"surfaceOffset", "surface:untrim":"surfaceUntrim",
   "surface:trim": "surfaceTrim", "surface:thicken":"thicken",
 };
+
+const changesSheet = (k: string) => ["surfaceExtend","surfaceOffset","surfaceUntrim"].includes(k);
 
 export const isSurfaceTool = (kind: string) => kind.startsWith("surface") || kind === "thicken";
 
@@ -27,11 +30,20 @@ export function canThicken(snap: Snapshot, id?: string): boolean {
   const s = snap.surfaces?.find(s => s.featureId === id);
   if (!s || s.surface?.approxInput) return false;
   const history = snap.featureDetails ?? [];
+  let trimmed = false, skip = 0;
   for (let i=0; i<=history.length; ++i) {
     const f = history.find(item => item.id === id)?.params;
-    if (f?.kind === "surfaceNurbs") return i === 0 && !!snap.kernel?.required;
-    if (!f || f.kind !== "surfaceTrim") return f?.kind === "surfaceExtrude" ||
-      (f?.kind === "surfaceLoft" && f.loftContinuity !== "natural");
+    if (!f) return false;
+    if (f.kind === "surfaceTrim") {
+      if (skip) skip--; else trimmed = true;
+    } else if (f.kind === "surfaceUntrim") {
+      skip = f.count || Infinity;
+    } else if (!changesSheet(f.kind)) {
+      if (f.kind === "surfaceFill") return !trimmed;
+      if (f.kind === "surfaceExtrude" || (f.kind === "surfaceLoft" && f.loftContinuity !== "natural")) return true;
+      return !trimmed && !!snap.kernel?.required && (f.kind === "surfaceNurbs" || s.surface?.patchCount === 1) &&
+        ["surfaceNurbs","surfaceBlend","surfaceBoundary","surfaceLoft"].includes(f.kind);
+    }
     id = f.sourceFeature;
   }
   return false;
@@ -46,7 +58,8 @@ export function surfaceUnavailable(snap: Snapshot, cmd: string): string {
       f.id===s.featureId && f.params.kind==="surfaceNurbs"))) return "NURBS 加厚请先在“编辑”菜单开启“仅允许精确重建”";
     return "请选择解析拉伸曲面、同轴圆截面直纹放样或未剪裁的 NURBS 曲面";
   }
-  if (cmd === "surface:trim") return snap.surfaces?.length ? "" : "请先创建或导入曲面";
+  if (cmd === "surface:untrim") return snap.surfaces?.some(s=>snap.featureDetails?.some(f=>f.id===s.featureId && f.params.kind==="surfaceTrim")) ? "" : "需要已剪裁的曲面";
+  if (cmd === "surface:offset" || cmd === "surface:extend" || cmd === "surface:trim") return snap.surfaces?.length ? "" : "请先创建或导入曲面";
   if (cmd === "surface:knit") return (snap.surfaces?.length ?? 0) >= 2 ? "" : "缝合需要至少两个有公共边的曲面";
   if (cmd === "surface:fill" && !snap.sketches.length) return "填充需要一个闭合的平面草图";
   if (cmd === "surface:boundary" && snap.sketches.length < 4) return "边界曲面需要四个首尾相接的开放草图";
@@ -89,6 +102,12 @@ export function surfaceDraft(snap: Snapshot, cmd: string, selected: string[]): P
     }
     return {...base, sourceFeature:selectedId ?? snap.surfaces?.find(s=>canThicken(snap,s.featureId))?.featureId, thickness:2};
   }
+  if (changesSheet(kind)) {
+    const untrim = kind === "surfaceUntrim";
+    const options = snap.surfaces?.filter(s => !untrim || snap.featureDetails?.some(f=>f.id===s.featureId && f.params.kind==="surfaceTrim"));
+    return {...base,sourceFeature:(options?.find(s=>s===sheet) ?? options?.at(-1))?.featureId,
+      distance: untrim ? 0 : kind === "surfaceOffset" ? 2 : 10, count:0, extendSide:kind === "surfaceExtend" ? "v1" : undefined};
+  }
   if (kind === "surfaceTrim") return {...base, sourceFeature:(sheet ?? snap.surfaces?.at(-1))?.featureId, trimPlane:plane ?? sidePlane(), trimOffset:0};
   if (kind === "surfaceExtrude") return {...base, sketchId:ids[0], depth:20, endCondition:"blind"};
   return {...base, profileSketchIds:ids.slice(0,Math.min(16,Math.max(2,picked.length)))};
@@ -110,7 +129,10 @@ export function surfaceInput(d: FeatureDraft, base: FeatureInput): FeatureInput 
     continuity: d.kind === "surfaceBlend" && !d.blendEnds?.length ? d.continuity || "G2" : undefined,
     blendEnds: d.kind === "surfaceBlend" ? d.blendEnds : undefined,
     surfaceIds: d.kind === "surfaceKnit" || bridge ? d.surfaceIds : undefined,
-    profileSketchIds:ids, sourceFeature:trim || wall ? d.sourceFeature : "",
+    profileSketchIds:ids, sourceFeature:trim || wall || changesSheet(d.kind) ? d.sourceFeature : "",
+    extendSide:d.kind==="surfaceExtend" ? d.extendSide : undefined,
+    distance:d.kind==="surfaceExtend" || d.kind==="surfaceOffset" ? d.distance : 0,
+    count:d.kind==="surfaceUntrim" ? d.count : 0,
     trimPlane:trim ? d.trimPlane : undefined, trimOffset:trim ? d.trimOffset : undefined,
     reverse: (extrude || trim || wall) && d.reverse && !d.midplane,
     depth:extrude ? d.depth : 0, depth2:extrude && d.both ? d.depth2 : undefined,
@@ -126,7 +148,7 @@ export function replacedSheet(snap: Snapshot, d: FeatureDraft): string {
   let id = d.editingFeatureId || d.sourceFeature;
   if (!id) return "";
   for (const f of snap.featureDetails ?? []) {
-    if (((f.params.kind === "surfaceTrim" && f.params.sourceFeature === id) ||
+    if ((((f.params.kind === "surfaceTrim" || changesSheet(f.params.kind)) && f.params.sourceFeature === id) ||
          (f.params.kind === "surfaceKnit" && f.params.surfaceIds?.includes(id))) &&
         snap.features.some(entry => entry.id === f.id && !entry.suppressed && !entry.rolledBack && !entry.error)) id = f.id;
   }
@@ -265,12 +287,24 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
     const original = snap.featureDetails?.find(f=>f.id===d.editingFeatureId)?.params.sourceFeature;
     if (original) sources.set(original, snap.features.find(f=>f.id===original)?.name ?? "导入曲面");
     for (const s of snap.surfaces ?? []) {
+      if (d.kind==="surfaceUntrim" && !snap.featureDetails?.some(f=>f.id===s.featureId && f.params.kind==="surfaceTrim")) continue;
       if (s.featureId && s.featureId !== d.editingFeatureId && (d.kind !== "thicken" || canThicken(snap,s.featureId))) sources.set(s.featureId, s.name ?? s.featureId);
     }
     const pl = d.trimPlane ?? "";
     const source = `<div class="pm-row"><label for="sf-source">曲面</label>
         <select id="sf-source">${[...sources].map(([k,v])=>option(k,v,d.sourceFeature)).join("")}</select></div>`;
-    if (d.kind === "thicken") {
+    if (d.kind === "surfaceExtend") {
+      area.innerHTML = group("延伸曲面",source + `<div class="pm-row"><label for="sf-boundary">边界</label><select id="sf-boundary">
+        ${["v0","v1","u0","u1"].map(k=>option(k,k.toUpperCase(),d.extendSide ?? "v1")).join("")}</select></div>
+        ${field("distance","长度",d.distance)}<p class="pm-note">拉伸曲面选起端 V0 或末端 V1。样条曲面按边界中点等参线的新增弧长延伸。</p>`);
+    } else if (d.kind === "surfaceOffset") {
+      area.innerHTML = group("等距曲面",source + field("distance","偏移距离",d.distance) +
+        '<p class="pm-note">正值沿曲面法向，负值反向。拉伸曲面正向取闭环外侧或开放链右侧。</p>');
+    } else if (d.kind === "surfaceUntrim") {
+      area.innerHTML = group("解除剪裁",source + `<div class="pm-row"><label for="sf-restore">剪裁层数</label>
+        <select id="sf-restore">${option("0","全部连续剪裁",String(d.count || 0))}
+        ${Array.from({length:64},(_,i)=>option(String(i+1),String(i+1),String(d.count))).join("")}</select></div>`);
+    } else if (d.kind === "thicken") {
       const normalWall = snap.featureDetails?.find(f=>f.id===d.sourceFeature)?.params.kind === "surfaceNurbs";
       const side = d.midplane ? "midplane" : d.reverse ? "reverse" : "normal";
       area.innerHTML = group("要加厚的曲面",source)
@@ -313,6 +347,8 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
   root.appendChild(area);
   const select = (id:string,fn:(val:string)=>Partial<FeatureDraft>) =>
     area.querySelector<HTMLSelectElement>("#sf-"+id)?.addEventListener("change",ev => h.update(fn((ev.target as HTMLSelectElement).value)));
+  select("boundary", extendSide=>({extendSide}));
+  select("restore", count=>({count:Number(count)}));
   select("source", sourceFeature=>({sourceFeature}));
   select("end", loftContinuity=>loftContinuity==="custom" ? {} : {loftContinuity,blendEnds:undefined});
   select("side", side=>({reverse:side==="reverse", midplane:side==="midplane"}));

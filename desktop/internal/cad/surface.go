@@ -11,6 +11,9 @@ const (
 	FeatSurfaceExtrude  FeatureKind = "surfaceExtrude"
 	FeatSurfaceLoft     FeatureKind = "surfaceLoft"
 	FeatSurfaceTrim     FeatureKind = "surfaceTrim"
+	FeatSurfaceOffset   FeatureKind = "surfaceOffset"
+	FeatSurfaceExtend   FeatureKind = "surfaceExtend"
+	FeatSurfaceUntrim   FeatureKind = "surfaceUntrim"
 	FeatSurfaceBoundary FeatureKind = "surfaceBoundary"
 	FeatSurfaceFill     FeatureKind = "surfaceFill"
 	FeatSurfaceKnit     FeatureKind = "surfaceKnit"
@@ -23,7 +26,7 @@ func (k FeatureKind) advancedSurface() bool {
 }
 
 func (k FeatureKind) IsSurface() bool {
-	return k == FeatSurfaceExtrude || k == FeatSurfaceLoft || k == FeatSurfaceTrim || k.advancedSurface()
+	return k == FeatSurfaceExtrude || k == FeatSurfaceLoft || k == FeatSurfaceTrim || k.advancedSurface() || k.changesSheet()
 }
 
 // An explicit solid knit shares the edit command and source identifiers
@@ -91,7 +94,7 @@ func (b *BuildResult) ActiveFaceMeshes() []*Mesh {
 }
 
 func (b *BuildResult) registerSurface(f *Feature, s SurfaceBody) {
-	if f.Kind == FeatSurfaceTrim {
+	if f.Kind == FeatSurfaceTrim || f.Kind.changesSheet() {
 		if source := b.Surface(f.SourceFeature); source != nil {
 			source.ConsumedBy = f.ID
 		}
@@ -122,6 +125,9 @@ func (b *BuildResult) SurfaceDisplay(id string) *Tessellation {
 }
 
 func (f *Feature) validateFeatureOptions() error {
+	if f.ExtendSide != "" && f.Kind != FeatSurfaceExtend {
+		return fmt.Errorf("延伸边界只能用于延伸曲面")
+	}
 	if f.PatternOrigin != nil && (f.Kind != FeatSketchPattern || !isFiniteVec3(*f.PatternOrigin)) {
 		return fmt.Errorf("自定义定位点仅用于草图驱动阵列")
 	}
@@ -164,7 +170,7 @@ func (f *Feature) validateFeatureOptions() error {
 	if f.Op != "" && f.Op != "surface" && !f.KnitSolid() || f.Thin || f.Merge || f.Through || f.Draft != 0 || f.Draft2 != 0 || f.TwistDeg != 0 || f.PathSketchID != "" || len(f.GuideSketchIDs) > 0 {
 		return fmt.Errorf("开放曲面不支持实体布尔、薄壁、拔模、扭转或引导线")
 	}
-	if f.Kind != FeatSurfaceTrim && (f.SourceFeature != "" || f.TrimPlane != "" || f.TrimOffset != 0) {
+	if f.Kind != FeatSurfaceTrim && !f.Kind.changesSheet() && (f.SourceFeature != "" || f.TrimPlane != "" || f.TrimOffset != 0) {
 		return fmt.Errorf("曲面剪裁参数只能用于剪裁")
 	}
 	if f.Kind != FeatSurfaceExtrude && (f.Depth != 0 || f.Both || f.Midplane || f.Depth2 != 0 || f.EndCondition != "") {
@@ -208,6 +214,8 @@ func (f *Feature) validateFeatureOptions() error {
 		if f.SketchID != "" && f.SketchID != f.ProfileSketchIDs[0] || f.SecondSketchID != "" && f.SecondSketchID != f.ProfileSketchIDs[1] {
 			return fmt.Errorf("放样截面顺序与草图引用不一致")
 		}
+	case FeatSurfaceOffset, FeatSurfaceExtend, FeatSurfaceUntrim:
+		return f.validateSheetChange()
 	case FeatSurfaceTrim:
 		if f.SketchID != "" || f.SourceFeature == "" || f.TrimPlane == "" || !isFinite(f.TrimOffset) || math.Abs(f.TrimOffset) > 1e7 {
 			return fmt.Errorf("剪裁曲面需指定源曲面、基准面和有效偏移")
@@ -256,7 +264,40 @@ func (d *Document) evaluateSurface(f *Feature, res *BuildResult) (*Mesh, Surface
 			info.ApproxInput = !d.exactKnitSources(f, res)
 			mesh, err = knitSurface(f, res)
 		} else {
-			mesh, info.ApproxInput, err = d.advancedSurfaceMesh(f)
+			mesh, info.ApproxInput, err = d.advancedSurfaceMesh(f, &info)
+		}
+	} else if f.Kind.changesSheet() {
+		src := res.Surface(f.SourceFeature)
+		if src == nil || src.ConsumedBy != "" {
+			return nil, info, fmt.Errorf("源曲面 %q 不存在、被消耗或位于当前特征之后", f.SourceFeature)
+		}
+		if f.Kind == FeatSurfaceUntrim {
+			id, e := d.restoredSheet(f)
+			if e != nil {
+				return nil, info, e
+			}
+			prior := res.Surface(id)
+			if prior == nil || res.Effects[id] == nil {
+				return nil, info, fmt.Errorf("找不到剪裁前的原始片体")
+			}
+			info = *prior
+			info.ID, info.ConsumedBy, info.NormalWall = f.ID, "", nil
+			mesh = res.Effects[id].Clone()
+		} else {
+			if src.ApproxInput {
+				return nil, info, fmt.Errorf("等距与延伸要求解析曲面")
+			}
+			def, e := d.changedSheet(f.SourceFeature)
+			if e != nil {
+				return nil, info, e
+			}
+			if e = def.apply(f); e != nil {
+				return nil, info, e
+			}
+			if def.spline != nil {
+				info.PatchCount = 1
+			}
+			mesh, err = def.mesh(f.ID)
 		}
 	} else if f.Kind == FeatSurfaceTrim {
 		src := res.Surface(f.SourceFeature)

@@ -93,6 +93,7 @@ type DimensionInput struct {
 type FeatureInput struct {
 	Network          *cad.SurfaceNetwork   `json:"network,omitempty"`
 	Net              *cad.SurfaceNet       `json:"net,omitempty"`
+	ExtendSide       string                `json:"extendSide,omitempty"`
 	TrimPlane        string                `json:"trimPlane,omitempty"`
 	TrimOffset       float64               `json:"trimOffset,omitempty"`
 	Sheet            *cad.SheetSpec        `json:"sheet,omitempty"`
@@ -2884,7 +2885,7 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 	}
 	var bodies []BodyView
 	switch f.Kind {
-	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim, cad.FeatSurfaceNurbs, cad.FeatSurfaceBoundary, cad.FeatSurfaceBlend, cad.FeatSurfaceFill, cad.FeatSurfaceKnit:
+	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim, cad.FeatSurfaceExtend, cad.FeatSurfaceOffset, cad.FeatSurfaceUntrim, cad.FeatSurfaceNurbs, cad.FeatSurfaceBoundary, cad.FeatSurfaceBlend, cad.FeatSurfaceFill, cad.FeatSurfaceKnit:
 		if info := res.Surface(f.ID); info != nil {
 			view := surfaceView(nil, res, *info)
 			view.Hidden = false
@@ -2956,9 +2957,9 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		id = t.partDoc.NewID("f")
 	}
 	f := &cad.Feature{
-		ID:        id,
-		Kind:      cad.FeatureKind(in.Kind),
-		TrimPlane: in.TrimPlane, TrimOffset: in.TrimOffset,
+		ID:         id,
+		Kind:       cad.FeatureKind(in.Kind),
+		ExtendSide: in.ExtendSide, TrimPlane: in.TrimPlane, TrimOffset: in.TrimOffset,
 		SketchID:         in.SketchID,
 		Op:               in.Op,
 		Depth:            in.Depth,
@@ -3090,7 +3091,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		f.Op = "boss"
 	}
 	switch f.Kind {
-	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim, cad.FeatSurfaceNurbs, cad.FeatSurfaceBoundary, cad.FeatSurfaceBlend, cad.FeatSurfaceFill, cad.FeatSurfaceKnit, cad.FeatThicken:
+	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim, cad.FeatSurfaceExtend, cad.FeatSurfaceOffset, cad.FeatSurfaceUntrim, cad.FeatSurfaceNurbs, cad.FeatSurfaceBoundary, cad.FeatSurfaceBlend, cad.FeatSurfaceFill, cad.FeatSurfaceKnit, cad.FeatThicken:
 		if err := surfaceInput(t, f, in); err != nil {
 			return nil, err
 		}
@@ -4037,6 +4038,12 @@ func (s *Solid) featureName(t *docTab, f *cad.Feature) string {
 		if f.KnitSolid() {
 			base = "缝合成实体"
 		}
+	case cad.FeatSurfaceOffset:
+		base = "等距曲面"
+	case cad.FeatSurfaceExtend:
+		base = "延伸曲面"
+	case cad.FeatSurfaceUntrim:
+		base = "解除剪裁"
 	case cad.FeatSurfaceTrim:
 		base = "剪裁曲面"
 	case cad.FeatThicken:
@@ -4350,8 +4357,8 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		}
 	}
 	out := FeatureInput{
-		Sheet:     f.Sheet.Copy(),
-		TrimPlane: f.TrimPlane, TrimOffset: f.TrimOffset,
+		Sheet:      f.Sheet.Copy(),
+		ExtendSide: f.ExtendSide, TrimPlane: f.TrimPlane, TrimOffset: f.TrimOffset,
 		Kind:             string(f.Kind),
 		SketchID:         f.SketchID,
 		Op:               f.Op,

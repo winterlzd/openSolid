@@ -327,7 +327,7 @@ TopoDS_Shell knit(const std::vector<double> &p, size_t end, size_t inputs, size_
         // Reconstruct and validate each open shell independently before
         // the final sewing; do not flatten or reuse its tessellation.
         const bool group = closed && p[index] == 4;
-        check((group || p[index] == 1 || p[index] == 2 || p[index] == 3 || p[index] == 6) && p[index+3] == 0,
+        check((group || p[index] == 1 || p[index] == 2 || p[index] == 3 || p[index] == 6 || p[index] == 7) && p[index+3] == 0,
               "精确缝合源需要未裁剪的解析片体或一级开放缝合组");
         if (group) {
             const double n = p[index+1];
@@ -522,28 +522,16 @@ TopoDS_Shape cappedSpline(const std::vector<double> &p) {
     check(!selfCheck.HasErrors() && selfCheck.IsValid(), "插值放样封口后检测到自交");
     return checkedSolid(shell);
 }
-} // namespace
 
-// OSG1 25. The first four numbers are the Boolean mode, signed normal
-// distance, centre flag, and the independent integral of det(I - z S)
-// over the requested thickness. A single clamped tensor patch follows.
-TopoDS_Shape normalWall(const std::vector<double> &p) {
-    check(p.size() > 8 && (p[0] == 0 || p[0] == 1) &&
-          std::abs(p[1]) >= 1.e-3 && std::abs(p[1]) <= 1.e7 &&
-          (p[2] == 0 || (p[2] == 1 && p[1] > 0)) && p[3] > 0 && std::isfinite(p[3]),
-          "曲面法向加厚参数无效");
-    size_t i = 4;
-    const auto face = splinePatch(p, i, p.size());
-    check(i == p.size(), "曲面法向加厚参数有多余数据");
+void checkNormalRange(const TopoDS_Face &face, double lo, double hi) {
+    check(lo <= hi && lo >= -1.e7 && hi <= 1.e7, "法向偏移超出范围");
     const auto surface = Handle(Geom_BSplineSurface)::DownCast(BRep_Tool::Surface(face));
     check(!surface.IsNull() && surface->IsCNu(2) && surface->IsCNv(2) &&
           (surface->NbUKnots() - 1) * (surface->NbVKnots() - 1) <= 64,
-          "法向加厚需要两个方向均为 C2 且最多 64 个节点区间组合");
+          "法向偏移需要两个方向均为 C2 且最多 64 个节点区间组合");
     // The authoring kernel bounds both fundamental forms on subdivided
     // Bernstein boxes. Also check the worker's recovered basis directly:
     // OCCT's simple offset can report success past a focal point.
-    const double lo = p[2] ? -p[1] / 2 : std::min(0., p[1]);
-    const double hi = p[2] ?  p[1] / 2 : std::max(0., p[1]);
     for (int v = 1; v < surface->NbVKnots(); ++v) {
         for (int u = 1; u < surface->NbUKnots(); ++u) {
             for (int y = 0; y <= 8; ++y) {
@@ -554,27 +542,70 @@ TopoDS_Shape normalWall(const std::vector<double> &p) {
                     gp_Vec du, dv, duu, dvv, duv;
                     surface->D2(a, b, pt, du, dv, duu, dvv, duv);
                     auto n = du.Crossed(dv);
-                    check(n.Magnitude() > 1.e-12, "加厚源曲面存在退化点");
+                    check(n.Magnitude() > 1.e-12, "源曲面存在退化点");
                     n.Normalize();
                     for (const double z : {lo, hi}) {
                         const double e = du.SquareMagnitude() - z*n.Dot(duu);
                         const double f = du.Dot(dv) - z*n.Dot(duv);
                         const double g = dv.SquareMagnitude() - z*n.Dot(dvv);
                         check(e > 0 && g > 0 && e*g - f*f > 1.e-12*e*g,
-                              "法向加厚超过局部曲率限制");
+                              "法向偏移超过局部曲率限制");
                     }
                 }
             }
         }
     }
-    TopoDS_Shape start = face;
-    if (p[2]) {
-        BRepOffsetAPI_MakeOffsetShape lower;
-        lower.PerformBySimple(face, lo);
-        check(lower.IsDone() && !lower.Shape().IsNull() && lower.Shape().ShapeType() == TopAbs_FACE,
-              "中面加厚无法构造第一侧偏移面");
-        start = lower.Shape();
+}
+
+TopoDS_Shape parallelSheet(const TopoDS_Face &face, double distance) {
+    if (distance == 0) return face;
+    BRepOffsetAPI_MakeOffsetShape builder;
+    builder.PerformBySimple(face, distance);
+    check(builder.IsDone() && !builder.Shape().IsNull() && builder.Shape().ShapeType() == TopAbs_FACE,
+          "无法构造完整的等距曲面");
+    const auto result = TopoDS::Face(builder.Shape());
+    checkOpen(result);
+    BRepAlgoAPI_Check self(result, Standard_False, Standard_True);
+    check(!self.HasErrors() && self.IsValid(), "等距曲面检测到自交");
+    const auto src = BRep_Tool::Surface(face);
+    const auto dst = BRep_Tool::Surface(result);
+    // A successful builder alone does not establish the sign or size of
+    // the offset. Compare the old and new analytic UV coordinates.
+    for (int i = 0; i <= 8; ++i) {
+        for (int j = 0; j <= 8; ++j) {
+            const double u = i / 8., v = j / 8.;
+            gp_Pnt q;
+            gp_Vec du, dv;
+            src->D1(u, v, q, du, dv);
+            const auto target = q.Translated(du.Crossed(dv).Normalized() * distance);
+            check(target.Distance(dst->Value(u, v)) <= std::max(1.e-6, std::abs(distance)*1.e-9),
+                  "等距曲面的法向位置与目标不符");
+        }
     }
+    return result;
+}
+} // namespace
+
+// OSG1 25. The first four numbers are the Boolean mode, signed normal
+// distance, centre flag, and the independent integral of det(I - z S)
+// over the requested thickness. A single clamped tensor patch follows.
+// Mode 2 appends the lower normal distance for a wall on an offset sheet.
+TopoDS_Shape normalWall(const std::vector<double> &p) {
+    check(p.size() > 8 && (p[0] == 0 || p[0] == 1) &&
+          std::abs(p[1]) >= 1.e-3 && std::abs(p[1]) <= 1.e7 &&
+          (p[2] == 0 || ((p[2] == 1 || p[2] == 2) && p[1] > 0)) && p[3] > 0 && std::isfinite(p[3]),
+          "曲面法向加厚参数无效");
+    size_t i = 4;
+    const size_t end = p.size() - (p[2] == 2 ? 1 : 0);
+    const auto face = splinePatch(p, i, end);
+    check(i == end, "曲面法向加厚参数有多余数据");
+    double lo = std::min(0., p[1]), hi = std::max(0., p[1]);
+    if (p[2] != 0) {
+        lo = p[2] == 2 ? p.back() : -p[1]/2;
+        hi = lo + p[1];
+    }
+    checkNormalRange(face, std::min(lo, 0.), std::max(hi, 0.));
+    const auto start = parallelSheet(face, p[2] == 0 ? 0. : lo);
     BRepOffsetAPI_MakeThickSolid wall;
     wall.MakeThickSolidBySimple(start, p[1]);
     check(wall.IsDone() && !wall.Shape().IsNull() && wall.Shape().ShapeType() == TopAbs_SOLID,
@@ -626,7 +657,15 @@ TopoDS_Shape openSurface(const TopoDS_Shape &imported, const std::vector<double>
     check(cuts<=64 && 4+6*cuts<=p.size(), "曲面裁剪参数长度无效");
     const size_t end = p.size()-6*cuts;
     TopoDS_Shape result;
-    if (p[0]==6) {
+    if (p[0]==7) {
+        check(rows == 1 && cols == 1 && end > 8, "等距曲面需要单片控制网");
+        size_t i = 4;
+        const auto face = splinePatch(p, i, end-1);
+        const double distance = p[end-1];
+        check(i == end-1 && std::isfinite(distance), "等距曲面偏移量或参数长度无效");
+        checkNormalRange(face, std::min(0., distance), std::max(0., distance));
+        result = parallelSheet(face, distance);
+    } else if (p[0]==6) {
         result=splineSheet(p,end,rows,cols);
     } else if (p[0]==4) {
         check(cols>0, "精确开放缝合必须保留开放边界");

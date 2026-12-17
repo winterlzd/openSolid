@@ -1657,6 +1657,19 @@ func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage)
 		if in.Kind == string(cad.FeatSurfaceBlend) && len(in.SurfaceIDs) > 0 {
 			return mcp.JSONResult(map[string]any{"featureId": args.FeatureID, "params": in, "nextInspect": map[string]any{"what": "surfaces", "id": args.FeatureID}}), nil
 		}
+		switch cad.FeatureKind(in.Kind) {
+		case cad.FeatSurfaceExtend, cad.FeatSurfaceOffset, cad.FeatSurfaceUntrim:
+			params := map[string]any{"kind": in.Kind, "sourceFeature": in.SourceFeature}
+			if in.Kind == string(cad.FeatSurfaceUntrim) {
+				params["count"] = in.Count
+			} else {
+				params["distance"] = in.Distance
+			}
+			if in.ExtendSide != "" {
+				params["extendSide"] = in.ExtendSide
+			}
+			return mcp.JSONResult(map[string]any{"featureId": args.FeatureID, "params": params}), nil
+		}
 		if in.Network != nil {
 			summary := map[string]any{"kind": in.Kind, "op": in.Op}
 			describeNetwork(summary, in.Network, len(in.ProfileSketchIDs))

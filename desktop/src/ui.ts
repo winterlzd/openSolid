@@ -755,6 +755,9 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       label: "曲面处理",
       items: [
         { id: "surface:knit", label: "缝合曲面", icon: "surfaceKnit", keywords: "surface knit sew stitch 合并" },
+        { id: "surface:extend", label: "延伸曲面", icon: "surfaceExtrude", keywords: "extend 延长 外推" },
+        { id: "surface:offset", label: "等距曲面", icon: "surfaceLoft", keywords: "offset 法向 偏移" },
+        { id: "surface:untrim", label: "解除剪裁", icon: "surfaceTrim", keywords: "untrim 还原" },
         { id: "surface:trim", label: "剪裁曲面", icon: "surfaceTrim", keywords: "surface trim 分割 平面" },
         { id: "surface:thicken", label: "加厚", icon: "thicken", keywords: "thicken 曲面 实体 壁厚" },
       ],
@@ -3717,6 +3720,7 @@ export interface FeatureDraft extends PartAdvDraftFields { // port-part-adv
   knitSolid?: boolean;
   continuity?: string;
   trimPlane?: string;
+  extendSide?: string;
   trimOffset?: number;
   kind: string;
   op: "boss" | "cut";
@@ -3966,6 +3970,9 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     surfaceExtrude: "拉伸曲面",
     surfaceLoft: "放样曲面",
     surfaceTrim: "剪裁曲面",
+    surfaceExtend: "延伸曲面",
+    surfaceOffset: "等距曲面",
+    surfaceUntrim: "解除剪裁",
     surfaceBoundary: draft.network ? "曲线网曲面" : "边界曲面",
     surfaceFill: "填充曲面",
     surfaceBlend: "混接曲面",

@@ -277,6 +277,7 @@ type mcpFeatureArgs struct {
 	Thickness        float64               `json:"thickness,omitempty"`
 	NeutralPlane     string                `json:"neutralPlane,omitempty"`
 	TwistDeg         float64               `json:"twistDeg,omitempty"`
+	ExtendSide       string                `json:"extendSide,omitempty"`
 	SourceFeature    string                `json:"sourceFeature,omitempty"`
 	Count            int                   `json:"count,omitempty"`
 	Count2           int                   `json:"count2,omitempty"`
@@ -2539,6 +2540,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		HoleStandard:     args.Standard,
 		HoleSize:         args.Size,
 		HoleType:         args.HoleType,
+		ExtendSide:       args.ExtendSide,
 		SourceFeature:    args.SourceFeature,
 		Count:            args.Count,
 		Count2:           args.Count2,
@@ -2693,6 +2695,13 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			return "", err
 		}
 		in.SketchID = skID
+	case cad.FeatSurfaceExtend, cad.FeatSurfaceOffset, cad.FeatSurfaceUntrim:
+		if args.SourceFeature == "" || args.Plane != "" || args.Offset != 0 || args.Profile != nil || args.SketchID != "" || isFaceTarget || args.BodyIndex != nil || len(args.Center)+len(args.Origin)+len(args.Normal) > 0 {
+			return "", fmt.Errorf("请用 sourceFeature 指定源曲面，无需轮廓或基准面")
+		}
+		if kind == cad.FeatSurfaceExtend && in.ExtendSide == "" {
+			in.ExtendSide = "v1"
+		}
 	case cad.FeatSurfaceTrim:
 		if args.Profile != nil || args.FaceTopoID != "" || args.FaceIndex != nil || len(args.Normal) > 0 || len(args.Origin) > 0 {
 			return "", fmt.Errorf("请使用标准或自建基准面剪裁")
@@ -4674,6 +4683,16 @@ func describeSurface(item map[string]any, f *cad.Feature) {
 	case cad.FeatThicken:
 		item["sourceFeature"] = f.SourceFeature
 		item["midplane"] = f.Midplane
+	case cad.FeatSurfaceOffset, cad.FeatSurfaceExtend, cad.FeatSurfaceUntrim:
+		item["sourceFeature"] = f.SourceFeature
+		if f.Kind == cad.FeatSurfaceUntrim {
+			item["count"] = f.Count
+		} else {
+			item["distance"] = f.Distance
+		}
+		if f.Kind == cad.FeatSurfaceExtend {
+			item["extendSide"] = f.ExtendSide
+		}
 	case cad.FeatSurfaceTrim:
 		item["sourceFeature"] = f.SourceFeature
 		item["trimPlane"] = f.TrimPlane

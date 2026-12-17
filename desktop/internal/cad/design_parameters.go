@@ -183,6 +183,13 @@ func (d *Document) designBindings() []parameterBinding {
 			}
 		case FeatThicken:
 			length("thickness", "加厚厚度", &f.Thickness)
+		case FeatSurfaceOffset, FeatSurfaceExtend:
+			title := "延伸长度"
+			if f.Kind == FeatSurfaceOffset {
+				title = "法向偏移"
+			}
+			add(f.ID+".distance", prefix+" · "+title, "mm", f.Distance, func(v float64) { f.Distance = v }, nil)
+			out[len(out)-1].signed = f.Kind == FeatSurfaceOffset
 		case FeatSurfaceTrim:
 			add(f.ID+".trimOffset", prefix+" · 剪裁偏移", "mm", f.TrimOffset, func(v float64) { f.TrimOffset = v }, nil)
 		case FeatExtrude, FeatSurfaceExtrude:
