@@ -2169,6 +2169,17 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return err
 	}
+	if cur.Kind == string(cad.FeatFillet) {
+		quadratic := fields["radiusStart"] != nil || fields["radiusMid"] != nil || fields["radiusEnd"] != nil
+		if fields["radiusStations"] != nil {
+			if quadratic {
+				return fmt.Errorf("请选择多点或起中止半径，不能同时指定")
+			}
+			cur.RadiusStart, cur.RadiusMid, cur.RadiusEnd = 0, 0, 0
+		} else if quadratic {
+			cur.RadiusStations = nil
+		}
+	}
 	if data, present := fields["throughPoint"]; present {
 		var p struct {
 			U     *int      `json:"u"`
@@ -2915,6 +2926,11 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 	case cad.FeatFillet, cad.FeatChamfer:
 		if strings.EqualFold(strings.TrimSpace(args.EdgeFilter), "cylinderRoot") && (kind != cad.FeatFillet || (in.FilletType != "" && in.FilletType != "constant") || len(args.EdgeTopoIDs) > 0) {
 			return "", fmt.Errorf("edgeFilter=cylinderRoot selects a group of constant-radius fillets. Use edgeTopoIds alone for a subset.")
+		}
+		if in.RadiusStart != 0 || in.RadiusMid != 0 || in.RadiusEnd != 0 {
+			if kind != cad.FeatFillet || in.FilletType != "variable" || len(in.RadiusStations) > 0 {
+				return "", fmt.Errorf("起中止半径仅用于变量圆角，不能与 radiusStations 同时指定")
+			}
 		}
 		// port-part-adv: Full-round fillet selects 3 faces instead of edges
 		if kind == cad.FeatFillet && in.FilletType == "full_round" {

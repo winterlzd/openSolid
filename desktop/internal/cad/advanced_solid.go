@@ -120,8 +120,58 @@ func stationSlopes(stations []float64) []float64 {
 	return slopes
 }
 
-func stationRadii(stations []float64) []float64 {
-	slopes := stationSlopes(stations)
+// Old three-radius features use a quadratic passing through the value
+// at t=.5. Convert it exactly to the same cubic basis as station fillets,
+// including its derivatives. Subdivision can keep all the poles positive
+// when the middle control point of a positive quadratic is negative.
+func (f *Feature) filletLaw() (stations, slopes []float64, maxRadius float64) {
+	if len(f.RadiusStations) >= 2 {
+		return f.RadiusStations, stationSlopes(f.RadiusStations), slices.Max(f.RadiusStations)
+	}
+	a, m, b := f.RadiusStart, f.RadiusMid, f.RadiusEnd
+	if a == 0 {
+		a = b
+	}
+	if b == 0 {
+		b = a
+	}
+	if m == 0 {
+		m = (a + b) / 2
+	}
+	if !(a > 0 && b > 0 && m > 0) || !isFinite(a+m+b) {
+		return nil, nil, 0
+	}
+	c := 2*m - (a+b)*.5
+	radius := func(t float64) float64 { return a*(1-t)*(1-t) + 2*c*t*(1-t) + b*t*t }
+	lo, hi := min(a, b), max(a, b)
+	if k := a + b - 2*c; k != 0 {
+		if t := (a - c) / k; t > 0 && t < 1 {
+			lo, hi = min(lo, radius(t)), max(hi, radius(t))
+		}
+	}
+	if lo < 1e-3 { // Old files clamp this part of the curve in the mesh.
+		return nil, nil, 0
+	}
+	for _, segments := range []int{2, 4, 8, 15} {
+		stations, slopes = make([]float64, segments+1), make([]float64, segments+1)
+		ok := true
+		for i := range stations {
+			t := float64(i) / float64(segments)
+			stations[i] = radius(t)
+			slopes[i] = 2 * ((1-t)*(c-a) + t*(b-c)) / float64(segments)
+			if i > 0 && stations[i]-slopes[i]/3 <= 1e-6 || i < segments && stations[i]+slopes[i]/3 <= 1e-6 {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return stations, slopes, hi
+		}
+	}
+	return nil, nil, 0
+}
+
+func stationRadii(stations, slopes []float64) []float64 {
 	last := len(stations) - 1
 	const steps = 8
 	radii := make([]float64, 0, last*steps+1)
@@ -140,16 +190,23 @@ func stationRadii(stations []float64) []float64 {
 func applyStationFillet(f *Feature, res *BuildResult, hits []detailEdge, refs []EdgeRef) (*Mesh, error) {
 	picks := make([]detailPick, len(hits))
 	exactable := true
-	maxR := slices.Max(f.RadiusStations)
+	stations, slopes, maxR := f.filletLaw()
+	if stations == nil {
+		return nil, fmt.Errorf("请使用正半径，起中止半径生成的曲线不能接近或穿过零")
+	}
+	legacy := len(f.RadiusStations) == 0
 	for i, h := range hits {
 		if h.curve != nil {
 			return nil, fmt.Errorf("多点变量圆角仅支持直边")
 		}
 		e := h.straight
 		picks[i] = detailPick{body: h.body, kind: "line", a: refs[i].A, b: refs[i].B, d1: maxR}
+		if legacy { // Preserve the original structural winding for old files.
+			picks[i].a, picks[i].b = e.Ref.A, e.Ref.B
+		}
 		if exactable {
 			a, b := res.Bodies[h.body].Faces[e.first], res.Bodies[h.body].Faces[e.second]
-			exactable = refs[i].TopoID != "" && e.Convex && a.Planar && b.Planar && math.Abs(e.N1.Dot(e.N2)) < 1e-7
+			exactable = refs[i].TopoID != "" && a.Planar && b.Planar && math.Abs(e.N1.Dot(e.N2)) < .999
 		}
 	}
 	if err := checkSetbacks(res.Bodies, hits, picks, true); err != nil {
@@ -158,12 +215,14 @@ func applyStationFillet(f *Feature, res *BuildResult, hits []detailEdge, refs []
 	bodies := slices.Clone(res.Bodies)
 	effect := &Mesh{}
 	for i, h := range hits {
-		radii := stationRadii(f.RadiusStations)
-		if refs[i].Dir().Dot(h.straight.Ref.Dir()) < 0 {
+		radii := stationRadii(stations, slopes)
+		if !legacy && refs[i].Dir().Dot(h.straight.Ref.Dir()) < 0 {
 			slices.Reverse(radii)
 		}
-		// Extend the cutter beyond the end planes at constant radius.
-		radii = append(append([]float64{radii[0]}, radii...), radii[len(radii)-1])
+		// A fill must stop at the actual ends, or it leaves two protrusions.
+		if h.straight.Convex {
+			radii = append(append([]float64{radii[0]}, radii...), radii[len(radii)-1])
+		}
 		tool := variableFilletMesh(h.straight, radii, f.ID, true)
 		if !CheckGeometry([]*Mesh{tool}).Valid {
 			return nil, fmt.Errorf("第 %d 条边线无法生成变量圆角", i+1)

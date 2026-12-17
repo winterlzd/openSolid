@@ -161,7 +161,7 @@ func TestStationFilletExactScope(t *testing.T) {
 			}
 			d.Features = append(d.Features, &Feature{ID: d.NewID("f"), Kind: FeatFillet, FilletType: "variable",
 				RadiusStations: []float64{1, 1.5, 2}, Edges: []EdgeRef{{TopoID: e.ID}}})
-			checkAdvancedBody(t, d, d.RebuildFrom(b), -1)
+			checkAdvancedBody(t, d, d.RebuildFrom(b), exactStationFillet)
 			return
 		}
 		t.Fatal("fixture has no vertical edge")
@@ -173,9 +173,8 @@ func TestStationFilletExactScope(t *testing.T) {
 			RadiusStart: 1, RadiusMid: 2, RadiusEnd: 3, Edges: []EdgeRef{{TopoID: e.ID}}}
 		d.Features = append(d.Features, f)
 		b = d.RebuildFrom(b)
-		summary, _ := d.ExactReadiness(b)
-		if f.Error != "" || summary.Ready || summary.MeshOnlyCount != 1 {
-			t.Fatalf("legacy support changed: %q %+v", f.Error, summary)
+		if summary, _ := d.ExactReadiness(b); f.Error != "" || !summary.Ready {
+			t.Fatalf("legacy quadratic was not rebuilt: %q %+v", f.Error, summary)
 		}
 	})
 }

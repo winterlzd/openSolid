@@ -1294,6 +1294,9 @@ func variableFilletMesh(e StructuralEdge, radii []float64, featureID string, exa
 
 	edgeLen := e.Ref.Length()
 	margin := 0.04 * edgeLen
+	if exactEnds && !e.Convex {
+		margin = 0
+	}
 	startPt := e.Ref.A.Sub(dir.Scale(margin))
 	totalLen := edgeLen + 2*margin
 
@@ -1303,7 +1306,7 @@ func variableFilletMesh(e StructuralEdge, radii []float64, featureID string, exa
 	rings := make([][]Vec3, longSteps+1)
 	for i, r := range radii {
 		dist := float64(i) / float64(longSteps) * totalLen
-		if exactEnds && i != 0 && i != longSteps {
+		if exactEnds && e.Convex && i != 0 && i != longSteps {
 			dist = margin + edgeLen*float64(i-1)/float64(longSteps-2)
 		}
 

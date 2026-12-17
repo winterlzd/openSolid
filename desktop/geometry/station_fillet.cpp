@@ -3,6 +3,7 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
@@ -64,11 +65,11 @@ TopoDS_Face planarSide(const Handle(Geom_Curve) &c, const gp_Pnt &corner1,
     return face.Face();
 }
 
-// Tensor product of a cubic radius law and a rational circular quadrant.
-// Every cross section is the intended quarter circle, not an interpolated
-// approximation through a finite set of sampled sections.
+// Tensor product of the cubic radius law and a circular arc.
+// u and v are the tangent points relative to the edge for unit radius.
+// The two tangent lines intersect on the original edge at every station.
 TopoDS_Solid cutter(const gp_Pnt &a, const gp_Pnt &b, const gp_Vec &u,
-                    const gp_Vec &v, int n, const double *radii) {
+                    const gp_Vec &v, double weight, int n, const double *radii) {
     TColStd_Array1OfReal knots(1, n);
     TColStd_Array1OfInteger mult(1, n);
     std::vector<double> flatKnots;
@@ -94,7 +95,7 @@ TopoDS_Solid cutter(const gp_Pnt &a, const gp_Pnt &b, const gp_Vec &u,
         poles(i, 2) = center;
         poles(i, 3) = center.Translated(u*radii[i-1]);
         weights(i, 1) = weights(i, 3) = 1;
-        weights(i, 2) = std::sqrt(0.5);
+        weights(i, 2) = weight;
     }
     Handle(Geom_BSplineSurface) ribbon = new Geom_BSplineSurface(
         poles, weights, knots, arcKnots, mult, arcMult, 3, 2);
@@ -118,12 +119,12 @@ TopoDS_Solid cutter(const gp_Pnt &a, const gp_Pnt &b, const gp_Vec &u,
 }
 
 // Integrate the square of each cubic segment with four-point Gauss
-// quadrature (exact through degree seven), multiplied by the area of a
-// unit square outside its circular quadrant.
-double removedVolume(const double *r, int n, double length) {
+// quadrature (exact through degree seven). Subtract the circular sector
+// from the kite bounded by the normals and the two tangent lines.
+double filletVolume(const double *r, int n, double length, double angle) {
     constexpr double x[] = {0.069431844202974, 0.330009478207572, 0.669990521792428, 0.930568155797026};
     constexpr double w[] = {0.173927422568727, 0.326072577431273, 0.326072577431273, 0.173927422568727};
-    constexpr double cutFraction = 0.21460183660255169;
+    const double cutFraction = std::tan(angle*.5)-angle*.5;
     double sum = 0;
     for (int j=0; j<n-1; ++j) {
         const double b = r[2*j+1], c = r[2*j+2];
@@ -142,6 +143,28 @@ double volume(const TopoDS_Shape &shape) {
     GProp_GProps props;
     BRepGProp::VolumeProperties(shape, props, 1.e-9, Standard_True);
     return props.Mass();
+}
+
+template<typename Builder>
+TopoDS_Shape applyTools(const TopoDS_Shape &body, const TopTools_ListOfShape &tools, double change) {
+    if (tools.IsEmpty()) return body;
+    Builder op;
+    TopTools_ListOfShape args;
+    args.Append(body);
+    op.SetArguments(args);
+    op.SetTools(tools);
+    op.SetNonDestructive(Standard_True);
+    op.Build();
+    need(op.IsDone() && !op.HasErrors(), "精确变量圆角的布尔运算失败");
+    const auto out = op.Shape();
+    TopTools_IndexedMapOfShape solids;
+    TopExp::MapShapes(out, TopAbs_SOLID, solids);
+    const double actual = volume(out)-volume(body);
+    if (solids.Extent() != 1 || actual*change <= 0 ||
+        std::abs(actual-change) > std::max(1.e-6, std::abs(change)*2.e-5))
+        throw std::invalid_argument("变量圆角相交、受到干涉或使实体分裂，期望体积变化 " +
+            std::to_string(change) + " mm³，实际变化 " + std::to_string(actual) + " mm³");
+    return out;
 }
 
 bool matchesLine(const TopoDS_Edge &edge, const gp_Pnt &a, const gp_Pnt &b) {
@@ -175,9 +198,8 @@ TopoDS_Shape stationFillet(const TopoDS_Shape &base, const std::vector<double> &
 
     BRepClass3d_SolidClassifier inside(body);
     TopTools_IndexedMapOfShape used;
-    TopTools_ListOfShape cutters, args;
-    args.Append(body);
-    double removal = 0;
+    TopTools_ListOfShape cutters, fills;
+    double removal = 0, addition = 0;
     for (size_t i=firstEdge; i<p.size(); i+=6) {
         const auto a = point(p.data()+i), b = point(p.data()+i+3);
         need(a.Distance(b) > 10*tol, "变量圆角所选直边过短");
@@ -199,34 +221,38 @@ TopoDS_Shape stationFillet(const TopoDS_Shape &base, const std::vector<double> &
             inward[side++] = gp_Vec(planeNormal(f.Plane(), face)).Reversed();
         }
         const auto &u = inward[0], &v = inward[1];
-        need(std::abs(u.Dot(v)) < tol, "精确变量圆角需要两个相互垂直的平面");
-        const auto mid = a.Translated(gp_Vec(a, b)*0.5);
-        const double probe = std::max(100*tol, std::min(a.Distance(b), minR)*1.e-3);
-        inside.Perform(mid.Translated((u+v)*probe), tol);
-        need(inside.State() == TopAbs_IN, "精确变量圆角的内侧无法识别");
-        for (const auto &d : {u-v, v-u}) {
-            inside.Perform(mid.Translated(d*probe), tol);
-            need(inside.State() == TopAbs_OUT, "精确变量圆角只支持凸直边");
+        const double c = u.Dot(v);
+        need(std::abs(c) < .999, "精确变量圆角的两侧平面夹角退化");
+        const auto mid = a.Translated(gp_Vec(a,b)*.5);
+        const double probe = std::max(100*tol, std::min(a.Distance(b),minR)*1.e-3);
+        auto classify = [&](const gp_Vec &d) {
+            inside.Perform(mid.Translated(d.Normalized()*probe), tol);
+            return inside.State();
+        };
+        need(classify(u+v)==TopAbs_IN && classify(-(u+v))==TopAbs_OUT,
+             "精确变量圆角的材料侧无法识别");
+        const auto side1 = classify(u-v), side2 = classify(v-u);
+        need(side1==side2 && (side1==TopAbs_IN || side1==TopAbs_OUT),
+             "精确变量圆角两侧的材料不连续");
+        const bool convex = side1==TopAbs_OUT;
+        // Unit-radius centre is on the bisector, at signed distance
+        // +/-1 from either plane. Project it onto each supporting plane.
+        const auto center = (u+v)/(1+c);
+        const double sign = convex ? 1. : -1.;
+        const auto tool = cutter(a,b,(center-u)*sign,(center-v)*sign,
+                                 std::sqrt((1+c)*.5),n,radii);
+        const double amount = filletVolume(radii,n,a.Distance(b),std::acos(c));
+        if (convex) {
+            removal += amount;
+            cutters.Append(tool);
+        } else {
+            addition += amount;
+            fills.Append(tool);
         }
-        const auto tool = cutter(a, b, u, v, n, radii);
-        removal += removedVolume(radii, n, a.Distance(b));
-        cutters.Append(tool);
     }
-    BRepAlgoAPI_Cut cut;
-    cut.SetArguments(args);
-    cut.SetTools(cutters);
-    cut.SetNonDestructive(Standard_True);
-    cut.Build();
-    need(cut.IsDone() && !cut.HasErrors(), "精确变量圆角的布尔切削失败");
-    const auto out = cut.Shape();
-    solids.Clear();
-    TopExp::MapShapes(out, TopAbs_SOLID, solids);
-    const double actual = volume(body)-volume(out);
-    if (solids.Extent() != 1 || actual <= 1.e-8 ||
-        std::abs(actual-removal) > std::max(1.e-6, removal*2.e-5))
-        throw std::invalid_argument("变量圆角切削体相交、超出材料或使实体分裂：期望删除 " +
-            std::to_string(removal) + " mm³，实际删除 " + std::to_string(actual) +
-            " mm³，剩余实体 " + std::to_string(solids.Extent()));
-    return out;
+    // Check the two signs independently. A clipped cut must never be
+    // hidden by a missing fill of the same size.
+    const auto cut = applyTools<BRepAlgoAPI_Cut>(body,cutters,-removal);
+    return applyTools<BRepAlgoAPI_Fuse>(cut,fills,addition);
 }
 } // namespace opensolid_desktop

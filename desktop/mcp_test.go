@@ -6152,6 +6152,7 @@ func TestMCPAdvancedSolidBatch(t *testing.T) {
 		invalid   any
 	}{
 		{"shell", "faceThickness", obj{"kind": "shell", "faceFilter": "top", "thickness": 2, "faceThickness": obj{"bottom": 4}}, true, obj{"missing": 2}},
+		{"fillet", "radiusMid", obj{"kind": "fillet", "filletType": "variable", "radiusStart": 1, "radiusMid": 3, "radiusEnd": 2, "edgeFilter": "vertical"}, true, -1},
 		{"fillet", "radiusStations", obj{"kind": "fillet", "filletType": "variable", "radiusStations": []int{1, 2, 1, 3}, "edgeFilter": "vertical"}, true, []int{1, -1}},
 		{"sweep", "endScale", obj{"kind": "sweep", "plane": "top", "profile": obj{"kind": "rect", "width": 4, "height": 4}, "pathPlane": "front", "pathProfile": obj{"kind": "line", "a": []int{0, 0}, "b": []int{0, 30}}, "twistDeg": 180, "endScale": 2}, false, -2},
 		{"loft", "loftContinuity", obj{"kind": "loft", "loftContinuity": "curvature", "profiles": []obj{{"plane": "front", "profile": obj{"kind": "circle", "radius": 10}}, {"plane": "front", "offset": 25, "profile": obj{"kind": "circle", "radius": 5}}}}, false, "other"},

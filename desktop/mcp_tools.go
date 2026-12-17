@@ -1366,6 +1366,16 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		}
 		if len(f.RadiusStations) > 0 {
 			item["radiusStations"] = f.RadiusStations
+		} else if f.FilletType == "variable" {
+			if f.RadiusStart > 0 {
+				item["radiusStart"] = f.RadiusStart
+			}
+			if f.RadiusMid > 0 {
+				item["radiusMid"] = f.RadiusMid
+			}
+			if f.RadiusEnd > 0 {
+				item["radiusEnd"] = f.RadiusEnd
+			}
 		}
 	}
 	if f.Kind == cad.FeatShell {

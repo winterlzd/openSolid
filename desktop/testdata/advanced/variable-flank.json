@@ -1,0 +1,53 @@
+{
+  "title": "斜壁内外变半径圆角",
+  "newPart": true,
+  "strict": true,
+  "requireExact": true,
+  "ops": [
+    {
+      "type": "feature",
+      "kind": "extrude",
+      "plane": "top",
+      "depth": 20,
+      "profile": {
+        "kind": "polyline",
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            40,
+            0
+          ],
+          [
+            40,
+            12
+          ],
+          [
+            18,
+            12
+          ],
+          [
+            14,
+            30
+          ],
+          [
+            0,
+            30
+          ]
+        ],
+        "closed": true
+      }
+    },
+    {
+      "type": "feature",
+      "kind": "fillet",
+      "edgeFilter": "vertical",
+      "filletType": "variable",
+      "radiusStart": 4,
+      "radiusMid": 1,
+      "radiusEnd": 4
+    }
+  ]
+}

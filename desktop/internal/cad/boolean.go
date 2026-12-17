@@ -1072,7 +1072,9 @@ func (e *corefineEngine) classifyAndAssemble(subA, subB []subTri, op boolOp) (*M
 			addTri(t, flip)
 		}
 	}
-	return compactMesh(out), contact
+	out = compactMesh(out)
+	out.conformSeams()
+	return out, contact
 }
 
 type triBox struct {

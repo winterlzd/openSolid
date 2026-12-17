@@ -713,13 +713,14 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool:     "create_feature",
 		Kind:     "fillet",
 		Summary:  "Round solid edges by radius.",
-		Required: []string{"kind", "radius + edges, variable + radiusStations + edges, or full_round + 3 faces"},
+		Required: []string{"kind", "radius + edges, variable + radii + edges, or full_round + 3 faces"},
 		Optional: map[string]any{
 			"edgeFilter":  "all|convex|concave|cylinderRoot|top|bottom|front|back|left|right|vertical",
 			"edgeTopoIds": "string[]", "tangentProp": "bool", "bodyIndex": "int",
-			"filletType": "constant|variable|full_round", "radiusStations": "2..16 positive radii, evenly spaced along straight edges", "faceTopoIds": "full_round: [side, middle, side] IDs or unique names like [left, top, right], omit radius",
+			"filletType": "constant|variable|full_round", "radiusStations": "2..16 positive radii, evenly spaced along straight edges",
+			"radiusStart": "quadratic alternative, positive start radius", "radiusMid": "radius at halfway, defaults to the mean", "radiusEnd": "positive end radius", "faceTopoIds": "full_round: [side, middle, side] IDs or unique names like [left, top, right], omit radius",
 		},
-		Notes:   "Full rounds use three planes sharing aligned convex straight edges. Use cylinderRoot alone for constant-radius concave generators on an outer cylinder and parallel plate. Inspect edges for cylinderRoot:true to choose a subset with edgeTopoIds. Both contact strips must be continuous and fit on the supports. For requireExact:true with variable radii, choose convex straight edges between perpendicular plane faces on one solid. Use radiusStations rather than legacy start/mid/end fields. Radius order follows the edge orientation. Intersecting or clipped cuts are rejected.",
+		Notes:   "Full rounds use three planes sharing aligned convex straight edges. Use cylinderRoot alone for constant-radius concave generators on an outer cylinder and parallel plate. Inspect edges for cylinderRoot:true to choose a subset with edgeTopoIds. Both contact strips must be continuous and fit on the supports. Variable radii use straight convex or concave edges between planes including sloped walls. Stations follow the selected edge direction. The start/mid/end quadratic uses the original structural orientation. Intersecting or clipped fillets fail exact rebuild.",
 		Example: `{"kind":"fillet","radius":2,"edgeFilter":"top"}`,
 	},
 	"chamfer": {

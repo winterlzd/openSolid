@@ -3196,6 +3196,9 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 				return nil, fmt.Errorf("请先在视图中选择要圆角的边线")
 			}
 			if f.FilletType == "variable" {
+				if f.RadiusStart < 0 || f.RadiusMid < 0 || f.RadiusEnd < 0 {
+					return nil, fmt.Errorf("变量圆角的半径不能为负数")
+				}
 				if len(f.RadiusStations) == 0 && f.RadiusStart <= 0 && f.RadiusEnd <= 0 {
 					return nil, fmt.Errorf("变量圆角起始或结束半径必须大于 0")
 				}

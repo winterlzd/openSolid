@@ -141,19 +141,18 @@ func exactDetail(f *Feature, picks []detailPick) (ExactStep, error) {
 // its midpoint. A cubic spline with these poles and double internal knots
 // represents the same Hermite law as the preview, without sampling it.
 func exactStationDetail(f *Feature, picks []detailPick) (ExactStep, error) {
-	stations := f.RadiusStations
+	stations, slopes, _ := f.filletLaw()
 	if len(stations) < 2 {
-		return ExactStep{}, fmt.Errorf("精确变量圆角需要使用 2 至 16 个半径控制点")
+		return ExactStep{}, fmt.Errorf("精确变量圆角需要 2 至 16 个控制半径或始终为正的起中止半径曲线")
 	}
 	if err := f.validateAdvancedSolidOptions(); err != nil {
 		return ExactStep{}, err
 	}
 	if len(picks) == 0 || len(picks) > 2048 {
-		return ExactStep{}, fmt.Errorf("精确变量圆角需要单个实体上两直角平面之间的可识别凸直边")
+		return ExactStep{}, fmt.Errorf("精确变量圆角需要两个平面之间的可识别直边")
 	}
 	step := ExactStep{Kind: exactStationFillet, Values: make([]float64, 1, 1+2*len(stations)+6*len(picks))}
 	step.Values[0] = float64(len(stations))
-	slopes := stationSlopes(stations)
 	for i, r := range stations {
 		before, after := r, r
 		if i > 0 {

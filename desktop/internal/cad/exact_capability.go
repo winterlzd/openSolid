@@ -412,9 +412,9 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 				picks = build.detailPicks[f.ID]
 			}
 			if _, err := exactStationDetail(f, picks); err != nil {
-				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Exact station fillets require 2–16 radii on identifiable convex straight edges between perpendicular planes on a single solid"
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Exact variable fillets require a positive radius law on identifiable straight edges between planes"
 			} else {
-				zh, en = "支持 OCCT 凸直边多点变量圆角", "Supports exact OCCT station fillets on convex straight edges"
+				zh, en = "支持 OCCT 平面之间凸、凹直边的变半径圆角", "Supports OCCT variable fillets on convex and concave straight edges between planes"
 			}
 		}
 	case FeatShell:

@@ -201,7 +201,10 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		return nil, err
 	}
 	if isVarFillet { // port-part-adv: Variable-Radius Fillet
-		if len(f.RadiusStations) > 0 {
+		// Curved legacy selections and legacy laws that clamp to a
+		// minimum radius retain the previous preview-only behavior.
+		stations, _, _ := f.filletLaw()
+		if len(f.RadiusStations) > 0 || stations != nil && !slices.ContainsFunc(hits, func(h detailEdge) bool { return h.curve != nil }) {
 			return applyStationFillet(f, res, hits, refs)
 		}
 		if f.RadiusStart <= 0 && f.RadiusEnd <= 0 {
