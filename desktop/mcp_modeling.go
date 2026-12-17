@@ -309,6 +309,7 @@ type mcpFeatureArgs struct {
 	RotY              float64        `json:"rotY,omitempty"`
 	RotZ              float64        `json:"rotZ,omitempty"`
 	KeepBodies        bool           `json:"keepBodies,omitempty"`
+	PatternOrigin     *cad.Vec3      `json:"patternOrigin,omitempty"`
 	EqualSpacing      bool           `json:"equalSpacing,omitempty"`
 	TangentAlign      bool           `json:"tangentAlign,omitempty"`
 	// port-weldments: Weldments (焊件) args
@@ -2489,6 +2490,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		RotY:              args.RotY,
 		RotZ:              args.RotZ,
 		KeepBodies:        args.KeepBodies,
+		PatternOrigin:     args.PatternOrigin,
 		EqualSpacing:      args.EqualSpacing,
 		TangentAlign:      args.TangentAlign,
 	}

@@ -122,6 +122,12 @@ func (b *BuildResult) SurfaceDisplay(id string) *Tessellation {
 }
 
 func (f *Feature) validateFeatureOptions() error {
+	if f.PatternOrigin != nil && (f.Kind != FeatSketchPattern || !isFiniteVec3(*f.PatternOrigin)) {
+		return fmt.Errorf("自定义定位点仅用于草图驱动阵列")
+	}
+	if f.IndividualBodies && f.Kind != FeatPattern && f.Kind != FeatCircular && f.Kind != FeatCurvePattern && f.Kind != FeatSketchPattern {
+		return fmt.Errorf("仅阵列可生成独立的实例实体")
+	}
 	if err := f.validateAdvancedSolidOptions(); err != nil {
 		return err
 	}

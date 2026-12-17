@@ -301,6 +301,10 @@ func applyPartAdvFeatureInput(f *cad.Feature, in FeatureInput) {
 	f.RotY = in.RotY
 	f.RotZ = in.RotZ
 	f.KeepBodies = in.KeepBodies
+	if in.PatternOrigin != nil {
+		origin := *in.PatternOrigin
+		f.PatternOrigin = &origin
+	}
 	f.EqualSpacing = in.EqualSpacing
 	f.TangentAlign = in.TangentAlign
 }
@@ -333,6 +337,10 @@ func populatePartAdvFeatureToInput(f *cad.Feature, in *FeatureInput) {
 	in.RotY = f.RotY
 	in.RotZ = f.RotZ
 	in.KeepBodies = f.KeepBodies
+	if f.PatternOrigin != nil {
+		origin := *f.PatternOrigin
+		in.PatternOrigin = &origin
+	}
 	in.EqualSpacing = f.EqualSpacing
 	in.TangentAlign = f.TangentAlign
 }

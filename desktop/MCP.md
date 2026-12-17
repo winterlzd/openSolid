@@ -964,6 +964,12 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 [引导过渡块](testdata/advanced/guided-boundary.json) 提供完整 `build_part` 输入。`boundary` 通过 `profiles` 或 `profileSketchIds` 定义封闭截面，`op:"cut"` 用于切除。新建无引导线特征默认使用 `loftContinuity:"natural"`，也可以选 `ruled:true`。三维拟合点 `guidePoints3d` 以世界 XYZ 毫米为单位，自动创建可编辑的隐藏 3D 草图。已有二维或三维引导草图请传 `guideSketchIds` 并显式设置 `loftContinuity:"natural"`。每条引导线的控制位置必须对齐各截面对应分段点，允许反向输入。用 `inspect` 的 `surfaces` 对自然三次边界实体查询封盖和布尔运算前的侧壁微分。
 
+`pattern`、`circularPattern`、`curvePattern` 和 `sketchPattern` 的 `sourceFeature` 也可引用解析扫描、管路、放样和边界。`mirror` 指定 `sourceFeature` 可只镜像一次切除。新阵列的各凸台副本可分别用 `bodyIndex` 测量或导出。对无法从拉伸或孔求得精确中心的种子，请在点阵列中指定世界坐标 `patternOrigin`，系统将其投影到定位草图。以下操作可追加在双弯型材示例之后。
+
+```json
+{"type":"feature","kind":"sketchPattern","sourceFeature":"$op1","plane":"front","patternOrigin":{"x":0,"y":0,"z":0},"points":[[0,0],[0,120],[0,240]]}
+```
+
 [安装板阵列示例](testdata/advanced/driven-patterns.json) 可以直接作为 `build_part` 的参数。种子孔位于半径 25 mm 的圆上，`curvePattern` 以实际弧长均分成 8 个孔，`sketchPattern` 再复制到 4 个定位点。`sourceFeature` 可以用 `$op2` 引用本批第二步。点阵列按源拉伸或孔组的投影质心定位，自动略过原位置。曲线阵列用 `pathProfile`、`pathSketchId` 或 `pathCurveId` 指定一条路径，`count` 包含种子。传 `distance` 表示定距，`equalSpacing:true` 改为等分，`tangentAlign:true` 令姿态随切线旋转。
 
 单实体 `check.source="occt"` 表示已对精确重建产生的三角化结果检查开放边、非流形边和方向，体积取自 B-Rep。严格模式遇到开边时会尝试重建该步，只有新网格也通过检查才能继续。缺少组件、模型含开放曲面或无法安全区分多实体时保留原检查。

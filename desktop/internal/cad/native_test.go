@@ -148,16 +148,14 @@ func TestExactBodyScopeAndMirroredSelection(t *testing.T) {
 	if scaled, err := d.ExactHistory(d.RebuildFrom(b)); err != nil || len(scaled.Steps[2].Values) != 4 {
 		t.Fatal("XYZ scaling", err)
 	}
-	for _, reject := range []*Feature{
-		{ID: "mirror", Kind: FeatMirror, SourceFeature: f.ID, MirrorPlane: "Right"},
-	} {
-		d.Features = append(d.Features[:2], reject)
-		next := d.RebuildFrom(b)
-		_, err := d.ExactHistory(next)
-		var k *KernelError
-		if !errors.As(err, &k) || k.FeatureID != reject.ID {
-			t.Fatalf("unsafe whole-body operation %s err %v", reject.ID, err)
-		}
+	// A later source mirror must add only the seed, never the result of
+	// the preceding mirror. Two replacement reflections flank one boss.
+	second := &Feature{ID: "mirror", Kind: FeatMirror, SourceFeature: f.ID, MirrorPlane: "Right"}
+	d.Features = append(d.Features[:2], second)
+	next := d.RebuildFrom(b)
+	p, err = d.ExactHistory(next)
+	if err != nil || len(next.Bodies) != 3 || len(p.Steps) != 5 || p.Steps[2].Values[0] != 2 || p.Steps[3].Kind != exactNewExtrude || p.Steps[4].Values[0] != 2 {
+		t.Fatalf("mirror copied more than the seed: %v", err)
 	}
 }
 

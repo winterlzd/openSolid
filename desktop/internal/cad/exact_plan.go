@@ -103,6 +103,16 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 			step, err = exactHoles(f, d.Sketch(f.SketchID))
 		case FeatScale, FeatMirror, FeatMoveCopyBody, FeatCombine, FeatSplitBody, FeatDeleteKeepBody:
 			step, err = d.exactBodies(f, build)
+			if err != nil && f.Kind == FeatMirror && f.SourceFeature != "" && build.bodyInputs[f.ID] > 0 {
+				if src, ok := sources[f.SourceFeature]; ok && canPatternExactly(d.Feature(f.SourceFeature).Kind) {
+					var reflected []ExactStep
+					reflected, err = d.exactReflectedFeature(f, src)
+					if err == nil {
+						plan.Steps = append(plan.Steps, reflected...)
+						continue
+					}
+				}
+			}
 		case FeatShell:
 			step, err = exactHollow(f, build)
 		case FeatFillet, FeatChamfer:
@@ -124,24 +134,10 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 			}
 			src, ok := sources[source.ID]
 			if !ok || !canPatternExactly(source.Kind) {
-				return nil, &KernelError{FeatureID: f.ID, Reason: f.Name + " 的精确阵列需要拉伸、旋转、切除或孔特征"}
+				return nil, &KernelError{FeatureID: f.ID, Reason: f.Name + " 需要可精确重建的拉伸、旋转、扫描、管路、放样、边界或孔特征"}
 			}
-			// The preview keeps copies of bosses as independent bodies,
-			// even when the original boss was merged into the base.
-			switch src.Kind {
-			case 0, 1:
-				src.Kind += exactNewExtrude
-			case exactRuledSolid:
-				if src.Values[3] != 2 {
-					src.Values = append([]float64(nil), src.Values...)
-					src.Values[3] = 0
-				}
-			case exactSplineBody:
-				if src.Values[1] != 2 {
-					src.Values = append([]float64(nil), src.Values...)
-					src.Values[1] = 0
-				}
-			}
+			// Boss instances remain independent even if the original merged.
+			src = instanceMode(src, false)
 			copies, e := d.exactPattern(f, src)
 			if e != nil {
 				return nil, &KernelError{FeatureID: f.ID, Reason: fmt.Sprintf("%s，%v", f.Name, e)}
@@ -375,11 +371,12 @@ func (d *Document) exactPattern(f *Feature, src ExactStep) ([]ExactStep, error) 
 	}
 	for _, item := range items {
 		p := append([]float64(nil), src.Values...)
-		if src.Kind == exactRuledSolid {
-			if err := transformRuledContours(p, item.mat); err != nil {
+		switch src.Kind {
+		case exactRuledSolid, exactCircularLoft, exactPipeBody:
+			if err := placeProfileTool(src.Kind, p, item.mat); err != nil {
 				return nil, err
 			}
-		} else {
+		default:
 			for i := 0; i < len(p); i += stride {
 				frame := p[i : i+stride]
 				v := func(j int) Vec3 { return V3(frame[j], frame[j+1], frame[j+2]) }

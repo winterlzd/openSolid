@@ -116,6 +116,12 @@ func (d *Document) patternSeed(f *Feature) *Feature {
 }
 
 func (d *Document) sketchAnchor(f *Feature, plane Plane) (Vec3, error) {
+	if f.PatternOrigin != nil {
+		if !isFiniteVec3(*f.PatternOrigin) {
+			return Vec3{}, fmt.Errorf("定位点无效")
+		}
+		return *f.PatternOrigin, nil
+	}
 	seed := d.patternSeed(f)
 	if seed != nil {
 		sk := d.Sketch(seed.SketchID)
@@ -143,7 +149,7 @@ func (d *Document) sketchAnchor(f *Feature, plane Plane) (Vec3, error) {
 			}
 		}
 	}
-	return Vec3{}, fmt.Errorf("精确点阵列需要可解析中心的拉伸或孔特征")
+	return Vec3{}, fmt.Errorf("精确点阵列需要指定 patternOrigin 或使用可解析中心的拉伸或孔特征")
 }
 
 func (d *Document) sketchPlacements(f *Feature, display *Mesh) ([]patternPlacement, error) {

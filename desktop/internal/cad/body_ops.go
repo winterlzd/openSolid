@@ -1824,14 +1824,25 @@ func (d *Document) buildDrivenPattern(f *Feature, res *BuildResult, curve bool) 
 	if err != nil {
 		return nil, err
 	}
-	return patternCopies(f, src, items)
+	return res.patternCopies(f, src, items)
 }
 
-func patternCopies(f *Feature, src *Mesh, items []patternPlacement) (*Mesh, error) {
+func (res *BuildResult) patternCopies(f *Feature, src *Mesh, items []patternPlacement) (*Mesh, error) {
+	// Preserve old files that reference the former aggregate by index.
+	separate := f.IndividualBodies && res.Ops[f.SourceFeature] != "cut" && len(items) > 1
+	if len(items) > 0 && len(src.Tris) > 2000000/len(items) {
+		return nil, fmt.Errorf("阵列显示数据过大，请减少实例或简化源特征")
+	}
+	if separate {
+		res.instances = make([]*Mesh, 0, len(items))
+	}
 	out := &Mesh{}
 	for _, item := range items {
 		copyMesh := src.Transform(item.mat)
 		copyMesh.renamePatternFaces(f.ID, item.key)
+		if separate {
+			res.instances = append(res.instances, copyMesh)
+		}
 		out.Append(copyMesh)
 	}
 	return out, nil

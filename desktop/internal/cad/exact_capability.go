@@ -290,7 +290,11 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 	case FeatScale, FeatMirror, FeatMoveCopyBody, FeatCombine, FeatSplitBody, FeatDeleteKeepBody:
 		if build != nil && d != nil {
 			if _, err := d.exactBodies(f, build); err != nil {
-				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Body operation needs identifiable input bodies"
+				if f.Kind == FeatMirror && exactSourceEligible && build.bodyInputs[f.ID] > 0 {
+					zh, en = "支持单个解析特征镜像", "Supports reflection of one analytic feature"
+				} else {
+					tier, zh, en = ExactSupportMeshOnly, err.Error(), "Body operation needs identifiable input bodies"
+				}
 			}
 		}
 	case FeatSweep:
@@ -332,8 +336,8 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 		}
 		if !exactSourceEligible {
 			tier = ExactSupportMeshOnly
-			zh = "精确阵列需要可精确重建的拉伸、旋转、切除或孔特征"
-			en = "Exact patterns require a supported extrusion, revolution, cut or hole"
+			zh = "精确阵列需要可精确重建的拉伸、旋转、扫描、管路、放样、边界或孔"
+			en = "Exact patterns require a supported extrusion, revolution, sweep, pipe, loft, boundary or hole"
 		} else if d != nil && (f.Kind == FeatCurvePattern || f.Kind == FeatSketchPattern) {
 			items, err := d.patternPlacements(f)
 			if err != nil {

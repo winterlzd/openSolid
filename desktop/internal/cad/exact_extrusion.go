@@ -6,7 +6,12 @@ import (
 )
 
 func canPatternExactly(k FeatureKind) bool {
-	return k == FeatHole || k == FeatExtrude || k == FeatRevolve
+	switch k {
+	case FeatHole, FeatExtrude, FeatRevolve, FeatSweep, FeatPipe, FeatLoft, FeatBoundary:
+		return true
+	default:
+		return false
+	}
 }
 
 // targetDepth consumes the same resolved target as the preview. A ray cast

@@ -1818,6 +1818,8 @@ export interface Feature {
   rotY?: number;
   rotZ?: number;
   keepBodies?: boolean;
+  individualBodies?: boolean;
+  patternOrigin?: Vec3;
   equalSpacing?: boolean;
   tangentAlign?: boolean;
   /** port-weldments */
@@ -1943,6 +1945,7 @@ export interface FeatureInput {
   rotY?: number;
   rotZ?: number;
   keepBodies?: boolean;
+  patternOrigin?: Vec3;
   equalSpacing?: boolean;
   tangentAlign?: boolean;
 }

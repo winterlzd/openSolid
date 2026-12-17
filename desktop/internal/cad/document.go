@@ -10,7 +10,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 29
+const DocumentVersion = 30
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -212,6 +212,8 @@ type Feature struct {
 	RotY              float64          `json:"rotY,omitempty"`
 	RotZ              float64          `json:"rotZ,omitempty"`
 	KeepBodies        bool             `json:"keepBodies,omitempty"`
+	IndividualBodies  bool             `json:"individualBodies,omitempty"`
+	PatternOrigin     *Vec3            `json:"patternOrigin,omitempty"`
 	EqualSpacing      bool             `json:"equalSpacing,omitempty"`
 	TangentAlign      bool             `json:"tangentAlign,omitempty"`
 	Weldment          *WeldmentFeature `json:"weldment,omitempty"` // port-weldments
@@ -363,6 +365,9 @@ func (d *Document) RemoveFeature(id string) {
 
 // BuildResult is the rebuilt geometry of a document.
 type BuildResult struct {
+	// Only while building an individual feature. The grouped effect is
+	// retained for future patterns, and each copy becomes a selectable body.
+	instances        []*Mesh
 	bodyInputs       map[string]int
 	bodyEdits        map[string]*bodyEdit
 	Issues           []RebuildIssue
@@ -470,6 +475,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			continue
 		}
 
+		res.instances = nil
 		res.bodyInputs[f.ID] = len(res.Bodies)
 		d.updateRefPlanes(res)
 		d.updateCurves3D(res) // port-part-adv
@@ -554,6 +560,8 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		if mesh != nil {
 			mesh.StampFeature(f.ID)
 		}
+		instances := res.instances
+		res.instances = nil
 		res.Effects[f.ID] = mesh
 		ops := f.Op
 		switch f.Kind {
@@ -645,7 +653,9 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 				}
 			}
 		default:
-			if f.Merge && len(res.Bodies) > 0 && (f.Kind == FeatExtrude || f.Kind == FeatRevolve || f.Kind == FeatSweep || f.Kind == FeatPipe || f.Kind == FeatLoft || f.Kind == FeatBoundary || f.Kind == FeatRib || f.Kind == FeatThicken) { // port-part-adv
+			if len(instances) != 0 {
+				res.Bodies = append(res.Bodies, instances...)
+			} else if f.Merge && len(res.Bodies) > 0 && (f.Kind == FeatExtrude || f.Kind == FeatRevolve || f.Kind == FeatSweep || f.Kind == FeatPipe || f.Kind == FeatLoft || f.Kind == FeatBoundary || f.Kind == FeatRib || f.Kind == FeatThicken) { // port-part-adv
 				res.Bodies = mergeBodyIntoList(res.Bodies, mesh)
 			} else {
 				res.Bodies = append(res.Bodies, mesh)
@@ -847,7 +857,7 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		if err != nil {
 			return nil, err
 		}
-		return patternCopies(f, src, items)
+		return res.patternCopies(f, src, items)
 	case FeatChamfer, FeatFillet:
 		if len(res.Bodies) <= 1 {
 			return d.detailMesh(f, res)
@@ -1217,6 +1227,9 @@ func (d *Document) forStorage() *Document {
 		if d.sectionBlend(f) {
 			cp.Version = max(cp.Version, 25)
 		}
+		if f.IndividualBodies || f.PatternOrigin != nil {
+			cp.Version = max(cp.Version, 30)
+		}
 		if f.Kind == FeatBoundary && (f.Ruled || f.naturalLoft()) || f.Kind == FeatSweep && f.BendRadius != 0 {
 			cp.Version = max(cp.Version, 29)
 		}
@@ -1296,6 +1309,9 @@ func (d *Document) validateLoaded() error {
 		}
 	}
 	for i, f := range d.Features {
+		if d.Version < 30 && (f.IndividualBodies || f.PatternOrigin != nil) {
+			return fmt.Errorf("独立阵列实体和自定义定位点需要版本 30 或更高的文档")
+		}
 		if d.Version < 29 && f.Kind == FeatSweep && f.BendRadius != 0 {
 			return fmt.Errorf("轮廓扫描自动弯头需要版本 29 或更高的文档")
 		}

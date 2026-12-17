@@ -786,7 +786,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "create_feature", Kind: "sketchPattern",
 		Summary:  "Place an extrusion or hole at points relative to its projected center. The seed stays in place.",
 		Required: []string{"kind", "sketchId|points"},
-		Optional: map[string]any{"sourceFeature": "seed feature ID", "points": "[[u,v],...]", "plane": "top|front|right", "offset": "mm"},
+		Optional: map[string]any{"sourceFeature": "seed feature ID", "patternOrigin": "world {x,y,z} reference projected onto point sketch. Required for sweep, loft, boundary, pipe or revolve seeds in exact mode", "points": "[[u,v],...]", "plane": "top|front|right", "offset": "mm"},
 		Example:  `{"kind":"sketchPattern","sourceFeature":"f2","plane":"front","points":[[20,0],[20,15],[0,15]]}`,
 	},
 	"curvePattern": {

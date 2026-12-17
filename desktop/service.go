@@ -165,36 +165,37 @@ type FeatureInput struct {
 	RefPlaneID       string                `json:"refPlaneId,omitempty"`
 	RefAxisID        string                `json:"refAxisId,omitempty"`
 	// port-part-adv: advanced part feature & body op parameters
-	PathCurveID       string   `json:"pathCurveId,omitempty"`
-	FilletType        string   `json:"filletType,omitempty"`
-	RadiusStart       float64  `json:"radiusStart,omitempty"`
-	RadiusMid         float64  `json:"radiusMid,omitempty"`
-	RadiusEnd         float64  `json:"radiusEnd,omitempty"`
-	ScaleX            float64  `json:"scaleX,omitempty"`
-	ScaleY            float64  `json:"scaleY,omitempty"`
-	ScaleZ            float64  `json:"scaleZ,omitempty"`
-	ThreadOp          string   `json:"threadOp,omitempty"`
-	ThreadStandard    string   `json:"threadStandard,omitempty"`
-	ThreadSize        string   `json:"threadSize,omitempty"`
-	ThreadPitch       float64  `json:"threadPitch,omitempty"`
-	ThreadStartOffset float64  `json:"threadStartOffset,omitempty"`
-	ThreadLeftHand    bool     `json:"threadLeftHand,omitempty"`
-	Elliptical        bool     `json:"elliptical,omitempty"`
-	ContinuousDome    bool     `json:"continuousDome,omitempty"`
-	WrapType          string   `json:"wrapType,omitempty"`
-	InputBodyCount    int      `json:"inputBodyCount,omitempty"`
-	BodyIndices       []int    `json:"bodyIndices,omitempty"`
-	ConsumeBodies     []int    `json:"consumeBodies,omitempty"`
-	ConsumeCut        bool     `json:"consumeCut,omitempty"`
-	Copy              bool     `json:"copy,omitempty"`
-	Delta             cad.Vec3 `json:"delta,omitempty"`
-	RotOrigin         cad.Vec3 `json:"rotOrigin,omitempty"`
-	RotX              float64  `json:"rotX,omitempty"`
-	RotY              float64  `json:"rotY,omitempty"`
-	RotZ              float64  `json:"rotZ,omitempty"`
-	KeepBodies        bool     `json:"keepBodies,omitempty"`
-	EqualSpacing      bool     `json:"equalSpacing,omitempty"`
-	TangentAlign      bool     `json:"tangentAlign,omitempty"`
+	PathCurveID       string    `json:"pathCurveId,omitempty"`
+	FilletType        string    `json:"filletType,omitempty"`
+	RadiusStart       float64   `json:"radiusStart,omitempty"`
+	RadiusMid         float64   `json:"radiusMid,omitempty"`
+	RadiusEnd         float64   `json:"radiusEnd,omitempty"`
+	ScaleX            float64   `json:"scaleX,omitempty"`
+	ScaleY            float64   `json:"scaleY,omitempty"`
+	ScaleZ            float64   `json:"scaleZ,omitempty"`
+	ThreadOp          string    `json:"threadOp,omitempty"`
+	ThreadStandard    string    `json:"threadStandard,omitempty"`
+	ThreadSize        string    `json:"threadSize,omitempty"`
+	ThreadPitch       float64   `json:"threadPitch,omitempty"`
+	ThreadStartOffset float64   `json:"threadStartOffset,omitempty"`
+	ThreadLeftHand    bool      `json:"threadLeftHand,omitempty"`
+	Elliptical        bool      `json:"elliptical,omitempty"`
+	ContinuousDome    bool      `json:"continuousDome,omitempty"`
+	WrapType          string    `json:"wrapType,omitempty"`
+	InputBodyCount    int       `json:"inputBodyCount,omitempty"`
+	BodyIndices       []int     `json:"bodyIndices,omitempty"`
+	ConsumeBodies     []int     `json:"consumeBodies,omitempty"`
+	ConsumeCut        bool      `json:"consumeCut,omitempty"`
+	Copy              bool      `json:"copy,omitempty"`
+	Delta             cad.Vec3  `json:"delta,omitempty"`
+	RotOrigin         cad.Vec3  `json:"rotOrigin,omitempty"`
+	RotX              float64   `json:"rotX,omitempty"`
+	RotY              float64   `json:"rotY,omitempty"`
+	RotZ              float64   `json:"rotZ,omitempty"`
+	KeepBodies        bool      `json:"keepBodies,omitempty"`
+	PatternOrigin     *cad.Vec3 `json:"patternOrigin,omitempty"`
+	EqualSpacing      bool      `json:"equalSpacing,omitempty"`
+	TangentAlign      bool      `json:"tangentAlign,omitempty"`
 }
 
 // FaceGroupView describes a logical B-Rep face group on a tessellated body.
@@ -3012,6 +3013,10 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		Weldment:         cloneWeldmentFeature(in.Weldment), // port-weldments
 	}
 	applyPartAdvFeatureInput(f, in) // port-part-adv
+	if f.Kind == cad.FeatPattern || f.Kind == cad.FeatCircular || f.Kind == cad.FeatSketchPattern || f.Kind == cad.FeatCurvePattern {
+		prior := t.partDoc.Feature(existingID)
+		f.IndividualBodies = prior == nil || prior.IndividualBodies
+	}
 	if in.AxisRef != nil {
 		ref := *in.AxisRef
 		f.AxisRef = &ref
