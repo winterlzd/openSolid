@@ -1861,7 +1861,27 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
 
 // ---- Boot & Snapshot Application ------------------------------------------
 
+// The first native call can race WebView startup. Retry only the idempotent
+// preference write, never a modeling command or a document mutation.
+async function syncInitialViews() {
+  const enabled = gbViewsEnabled();
+  for (const timeout of [6000, 15000]) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeout);
+    try {
+      await Solid.setGBViews.with({ signal: controller.signal })(enabled);
+      return;
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+  throw new Error("与桌面服务同步视图设置超时");
+}
+
 async function boot() {
+  document.documentElement.dataset.boot = "preferences";
   initMacOSUI({
     onThemeChange(theme) {
       vp.setNativeAppearance(theme);
@@ -1896,7 +1916,7 @@ async function boot() {
   });
   applyAppSettings();
   let preferredSide = sidePlane();
-  await Solid.setGBViews(gbViewsEnabled());
+  await syncInitialViews();
   onAppSettingsChange(() => {
     sketch.resetInputSize();
     const next = sidePlane();

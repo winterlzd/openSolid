@@ -682,8 +682,10 @@ func populateWorldGeometry(rc *ResolvedComponent) {
 	}
 	rc.Volume = vol
 	// Proper rigid placement and opposite-hand copies preserve volume.
-	// A machined leaf may already contain an inner assembly cut.
-	if metrics := rc.PartBuild.solidMetrics(); metrics != nil && len(rc.assemblyOps) == 0 && hasBounds {
+	// Use only the integrals persisted with pristine imported stock here.
+	// Native configuration siblings may not share a live OCCT checkpoint.
+	// Machined leaves can already contain an inner assembly cut.
+	if metrics := rc.PartBuild.pristineImport(); metrics != nil && len(rc.assemblyOps) == 0 && hasBounds {
 		rc.Volume = metrics.Volume
 	}
 	rc.BoundsMin = bMin
