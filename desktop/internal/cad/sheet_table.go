@@ -84,7 +84,6 @@ func (p SheetSpec) WriteBendCSV(w io.Writer) error {
 
 	thicknessStr := formatBendCSVFloat(p.Thickness)
 	widthStr := formatBendCSVFloat(p.Width)
-	radiusStr := formatBendCSVFloat(p.InsideRadius)
 	globalKStr := formatBendCSVFloat(p.KFactor)
 	flatLenStr := formatBendCSVFloat(pattern.Length)
 
@@ -101,21 +100,25 @@ func (p SheetSpec) WriteBendCSV(w io.Writer) error {
 			ruleValue = formatBendCSVFloat(rule.Value)
 		}
 
+		bd := formatBendCSVFloat(b.Deduction)
+		if b.NoDeduction {
+			bd = ""
+		}
 		row := []string{
 			strconv.Itoa(i + 1),
 			thicknessStr,
 			widthStr,
-			radiusStr,
+			formatBendCSVFloat(b.InsideRadius),
 			globalKStr,
-			formatBendCSVFloat(p.Lengths[i]),
-			formatBendCSVFloat(p.Lengths[i+1]),
+			formatBendCSVFloat(p.panelLength(i)),
+			formatBendCSVFloat(p.panelLength(i + 1)),
 			formatBendCSVFloat(b.Angle),
 			bendDirection(b.Angle),
 			ruleMode,
 			ruleValue,
 			formatBendCSVFloat(b.EffectiveK),
 			formatBendCSVFloat(b.Allowance),
-			formatBendCSVFloat(b.Deduction),
+			bd,
 			formatBendCSVFloat(b.Center),
 			flatLenStr,
 		}
@@ -230,16 +233,16 @@ func (p SheetSpec) ReadBendRulesCSV(r io.Reader) ([]BendRule, error) {
 		if err := checkFloat(lineNo, rec, "width_mm", p.Width); err != nil {
 			return nil, err
 		}
-		if err := checkFloat(lineNo, rec, "inside_radius_mm", p.InsideRadius); err != nil {
+		if err := checkFloat(lineNo, rec, "inside_radius_mm", p.bend(i).Radius); err != nil {
 			return nil, err
 		}
 		if err := checkFloat(lineNo, rec, "global_k", p.KFactor); err != nil {
 			return nil, err
 		}
-		if err := checkFloat(lineNo, rec, "prev_leg_mm", p.Lengths[i]); err != nil {
+		if err := checkFloat(lineNo, rec, "prev_leg_mm", p.panelLength(i)); err != nil {
 			return nil, err
 		}
-		if err := checkFloat(lineNo, rec, "next_leg_mm", p.Lengths[i+1]); err != nil {
+		if err := checkFloat(lineNo, rec, "next_leg_mm", p.panelLength(i+1)); err != nil {
 			return nil, err
 		}
 		if err := checkFloat(lineNo, rec, "angle_deg", p.Angles[i]); err != nil {

@@ -10,7 +10,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 36
+const DocumentVersion = 37
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -495,6 +495,9 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			err = d.refreshSketchSupportPlanes(res, refreshedSketches, f)
 		}
 		if err == nil {
+			if f.Kind == FeatSheet {
+				f.Sheet.refreshWebs()
+			}
 			err = f.validateAdvancedSolidOptions()
 		}
 		if err == nil {
@@ -1217,6 +1220,9 @@ func (d *Document) forStorage() *Document {
 		cp.Version = 12
 	}
 	for _, f := range d.Features {
+		if f.Sheet != nil && f.Sheet.advancedBends() {
+			cp.Version = max(cp.Version, 37)
+		}
 		if f.Kind == FeatShell && (len(f.BodyIndices) > 0 || len(f.BodyRefs) > 0) {
 			cp.Version = max(cp.Version, 36)
 		}
@@ -1356,6 +1362,9 @@ func (d *Document) validateLoaded() error {
 		return err
 	}
 	for i, f := range d.Features {
+		if d.Version < 37 && f.Sheet != nil && f.Sheet.advancedBends() {
+			return fmt.Errorf("局部半径与成形钣金需要版本 37 或更高的文档")
+		}
 		if d.Version < 36 && f.Kind == FeatShell {
 			if len(f.BodyRefs) > 0 {
 				return fmt.Errorf("抽壳的持久实体引用需要版本 36 或更高的文档")

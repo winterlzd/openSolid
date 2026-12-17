@@ -311,7 +311,22 @@ export interface BOMTable {
   rows: BOMRow[];
 }
 
+/**
+ * BendDetail follows the corresponding angle. Zero radius inherits the
+ * stock radius. Keys preserve face names through a prepend or panel split.
+ */
+export interface BendDetail {
+  kind?: string;
+  radius?: number;
+  jogHeight?: number;
+  key?: number;
+}
+
 export interface BendLine {
+  kind?: string;
+  insideRadius: number;
+  jogHeight?: number;
+  noDeduction?: boolean;
   center: number;
   angle: number;
   allowance: number;
@@ -3076,6 +3091,22 @@ export interface ShadedPath {
   path: string;
 }
 
+/**
+ * SheetForm is applied to the current straight panels. The stored result
+ * remains ordinary editable panels, bends, holes and process rules.
+ */
+export interface SheetForm {
+  kind: string;
+  edge?: string;
+  length?: number;
+  angle?: number;
+  radius?: number;
+  gap?: number;
+  height?: number;
+  segment?: number;
+  at?: number;
+}
+
 export interface SheetFrameGroup {
   rects: FrameRect[];
   lines: FrameStroke[];
@@ -3109,6 +3140,9 @@ export interface SheetHole {
  * turn angles in degrees (0 < |angle| < 180), with len(Angles) == len(Lengths)-1.
  */
 export interface SheetSpec {
+  bendDetails?: BendDetail[];
+  fixedPanel?: number;
+  panelKeys?: number[];
   holes?: SheetHole[];
   bendRules?: BendRule[];
   width: number;
@@ -4300,6 +4334,11 @@ export const Solid = {
   finishSketch3D: bind<[], Snapshot>("Solid.FinishSketch3D", () => []),
   /** FlipMateAlignment toggles a mate between "aligned" and "antiAligned" and re-solves. */
   flipMateAlignment: bind<[string], Snapshot>("Solid.FlipMateAlignment", (mateID: string) => [mateID]),
+  /**
+   * FormSheet applies the operations to a private draft. The same result can
+   * be used with PreviewFeature, AddFeature or UpdateFeature.
+   */
+  formSheet: bind<[SheetSpec, SheetForm[]], SheetSpec | null>("Solid.FormSheet", (spec: SheetSpec, ops: SheetForm[]) => [spec, ops]),
   /**
    * FullyDefineSketch automatically adds missing geometric relations and dimensions
    * so the active 2D sketch reaches 0 DOF.

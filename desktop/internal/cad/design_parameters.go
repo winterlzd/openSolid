@@ -108,8 +108,11 @@ func (d *Document) designBindings() []parameterBinding {
 				length("insideRadius", "折弯内半径", &sheet.InsideRadius)
 				add(f.ID+".kFactor", prefix+" · K 因子", "", sheet.KFactor, func(v float64) { sheet.KFactor = v }, nil)
 				for i := range sheet.Lengths {
-					num := strconv.Itoa(i + 1)
-					length("length"+num, "直段 "+num, &sheet.Lengths[i])
+					if i > 0 && sheet.bend(i-1).Kind == "jog" {
+						continue
+					}
+					num := strconv.Itoa(sheet.panelKey(i))
+					length("length"+num, "直段 "+strconv.Itoa(i+1), &sheet.Lengths[i])
 				}
 				for i := range sheet.Holes {
 					num := strconv.Itoa(i + 1)
@@ -119,8 +122,25 @@ func (d *Document) designBindings() []parameterBinding {
 					length("hole"+num+"Across", "安装孔 "+num+" 宽向距离", &h.Across)
 				}
 				for i, angle := range sheet.Angles {
-					num := strconv.Itoa(i + 1)
-					add(f.ID+".bend"+num, prefix+" · 折弯 "+num, "°", angle, func(v float64) { sheet.Angles[i] = v }, nil)
+					d := sheet.bend(i)
+					num := strconv.Itoa(d.Key)
+					if i < len(sheet.BendDetails) {
+						detail := &sheet.BendDetails[i]
+						if detail.Radius > 0 {
+							length("bendRadius"+num, "内半径 "+strconv.Itoa(i+1), &detail.Radius)
+						}
+						if detail.Kind == "jog" {
+							length("jogHeight"+num, "转折高度 "+strconv.Itoa(i+1), &detail.JogHeight)
+						}
+					}
+					if d.Kind != "hem" && d.Kind != "return" {
+						add(f.ID+".bend"+num, prefix+" · 折弯 "+strconv.Itoa(i+1), "°", angle, func(v float64) {
+							sheet.Angles[i] = v
+							if d.Kind == "jog" && i+1 < len(sheet.Angles) {
+								sheet.Angles[i+1] = -v
+							}
+						}, nil)
+					}
 					if i >= len(sheet.BendRules) {
 						continue
 					}

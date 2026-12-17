@@ -80,3 +80,9 @@ func (s *Solid) ReadBendTable() (string, error) {
 func (s *Solid) ParseBendTable(spec cad.SheetSpec, data string) ([]cad.BendRule, error) {
 	return spec.ReadBendRulesCSV(strings.NewReader(data))
 }
+
+// FormSheet applies the operations to a private draft. The same result can
+// be used with PreviewFeature, AddFeature or UpdateFeature.
+func (s *Solid) FormSheet(spec cad.SheetSpec, ops []cad.SheetForm) (*cad.SheetSpec, error) {
+	return spec.WithForms(ops)
+}

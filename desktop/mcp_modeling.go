@@ -196,6 +196,7 @@ type mcpFeatureArgs struct {
 	RequireExact bool                `json:"requireExact,omitempty"`
 	mcpRevisionGuard
 	Sheet            *cad.SheetSpec        `json:"sheet,omitempty"`
+	SheetOps         []cad.SheetForm       `json:"sheetOps,omitempty"`
 	Kind             string                `json:"kind"`
 	Op               string                `json:"op,omitempty"`
 	SketchID         string                `json:"sketchId,omitempty"`
@@ -2264,6 +2265,20 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 		}
 		cur.Net = nil
 	}
+	if data, present := fields["sheetOps"]; present {
+		if len(fields) != 1 || cur.Sheet == nil {
+			return fmt.Errorf("sheetOps 只能单独用于修改钣金基体")
+		}
+		var ops []cad.SheetForm
+		if err := json.Unmarshal(data, &ops); err != nil {
+			return err
+		}
+		q, err := cur.Sheet.WithForms(ops)
+		if err == nil {
+			cur.Sheet = q
+		}
+		return err
+	}
 	if data, present := fields["bendCSV"]; present {
 		if len(fields) != 1 || cur.Sheet == nil {
 			return fmt.Errorf("bendCSV 只能单独用于更新钣金基体")
@@ -2325,6 +2340,9 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, error) {
 	doc := t.partDoc
 	kind := cad.FeatureKind(strings.TrimSpace(args.Kind))
+	if args.SheetOps != nil && kind != cad.FeatSheet {
+		return "", fmt.Errorf("sheetOps 仅用于钣金基体")
+	}
 	op := strings.ToLower(strings.TrimSpace(args.Op))
 	// port-part-adv: normalize convenience cut aliases
 	switch kind {
@@ -2658,6 +2676,16 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			return "", fmt.Errorf("钣金基体直接使用前视面，不需要草图、偏移或额外轮廓")
 		}
 		in.Sheet = args.Sheet.Copy()
+		if args.SheetOps != nil {
+			if in.Sheet == nil {
+				return "", fmt.Errorf("sheetOps 需要起始板材 sheet")
+			}
+			next, err := in.Sheet.WithForms(args.SheetOps)
+			if err != nil {
+				return "", err
+			}
+			in.Sheet = next
+		}
 	case cad.FeatExtrude, cad.FeatSurfaceExtrude:
 		if kind == cad.FeatSurfaceExtrude && in.Depth2 != 0 {
 			in.Both = true

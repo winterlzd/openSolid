@@ -37,7 +37,7 @@ func (p SheetSpec) validateHoles() error {
 			return fmt.Errorf("每个直段最多支持 16 个安装孔")
 		}
 		r := h.Diameter/2 + 1e-5
-		if h.Offset <= r || p.Lengths[h.Segment-1]-h.Offset <= r || h.Across <= r || p.Width-h.Across <= r {
+		if h.Offset <= r || p.panelLength(h.Segment-1)-h.Offset <= r || h.Across <= r || p.Width-h.Across <= r {
 			return fmt.Errorf("安装孔 %d 必须完全位于第 %d 直段内，不能接触板边或折弯", i+1, h.Segment)
 		}
 		for j, other := range p.Holes[:i] {
@@ -62,7 +62,7 @@ func (p SheetSpec) segmentHasHoles(index int) bool {
 // UV triangles and a shared ring per hole. This never cuts a second panel on
 // a folded-back flange, even if it lies directly behind the first.
 func (p SheetSpec) panelWithHoles(m *Mesh, id string, segment, i, j int, front, back TopoID, quad func(int, int, int, int, TopoID)) error {
-	length := p.Lengths[segment-1]
+	length := p.panelLength(segment - 1)
 	corners := []Vec2{V2(0, 0), V2(length, 0), V2(length, p.Width), V2(0, p.Width)}
 	indices := map[Vec2]int{corners[0]: i, corners[1]: j, corners[2]: j + 2, corners[3]: i + 2}
 	loops := [][]Vec2{corners}
@@ -79,7 +79,7 @@ func (p SheetSpec) panelWithHoles(m *Mesh, id string, segment, i, j int, front, 
 		const samples = 128
 		loop := make([]Vec2, samples)
 		radius := h.Diameter / 2
-		holeID := makeFaceID(id, fmt.Sprintf("panel:%d:hole:%d", segment, k+1))
+		holeID := makeFaceID(id, fmt.Sprintf("panel:%d:hole:%d", p.panelKey(segment-1), k+1))
 		m.Faces[holeID] = FaceSurface{ID: holeID, FeatureID: id, Kind: SurfaceCylinder, Origin: at(h.Offset, h.Across), Normal: inward.Unit(), Radius: radius}
 		for a := range samples {
 			sin, cos := math.Sincos(float64(a) * (2 * math.Pi / samples))
@@ -122,7 +122,7 @@ func (p SheetSpec) exactPanelHoles(id string, profile *Sketch) ([]ExactStep, err
 		if err != nil {
 			return nil, err
 		}
-		step.ID = stepID(fmt.Sprintf("%s:panel:%d:hole:%d", id, h.Segment, k+1))
+		step.ID = stepID(fmt.Sprintf("%s:panel:%d:hole:%d", id, p.panelKey(h.Segment-1), k+1))
 		steps = append(steps, step)
 	}
 	return steps, nil

@@ -699,6 +699,17 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 #### 钣金折弯、圆孔与展开
 
+[错台褶边安装板](testdata/advanced/sheet-forms.json) 在创建 `sheet` 基体时同时传 `sheetOps`。也可通过 `manage_feature` 的 `action:"update"` 单独传 `params.sheetOps`，按数组顺序处理 1–64 个操作。一处失败会放弃整组。每步的段号按当时的直段顺序从 1 开始计数。结果写回基体，`manage_feature` 的 `get` 可读回直段、折弯及其标识。
+
+| `sheetOps` 中的一步 | 几何含义 |
+| --- | --- |
+| `{"kind":"flange","angle":90,"length":25,"radius":3}` | 全板宽边线法兰。`length` 是新增直段的切线长度。端部操作的 `edge` 省略时用 `end`，也可用 `start`。 |
+| `{"kind":"jog","edge":"start","height":20,"angle":60,"length":24,"radius":2}` | 两次反向等角折弯成转折。角度绝对值不超过 90°。高度为平行板中面间距，必须容得下两段圆弧和中间直段。 |
+| `{"kind":"hem","length":10,"gap":2,"angle":-180}` | 开口褶边，`gap` 为两内侧的净距。默认向上折 180°，负角向下。`noDeduction:true` 表示折弯扣除不适用。 |
+| `{"kind":"bend","segment":1,"at":36,"angle":60,"radius":4}` | 横贯指定直段，在距起点 36 mm 的展开中心线折弯。保持展开总长和孔心位置，孔不得进入折弯区。 |
+
+`sheet.bendDetails` 按 `angles` 顺序，每项可用 `radius` 覆盖全局 `insideRadius`。转折起点有 `jogHeight`，紧接着的 `return` 角与起点相反。`fixedPanel` 是固定直段，`panelKeys` 和折弯 `key` 是持久编号，修改尺寸时保留。用 `inspect {"what":"flat"}` 查展开结果及实际内半径。
+
 以下 `build_part` 参数建立带两个孔的 U 形支架。直接调用 `create_feature` 时传入内层 `params` 的内容。钣金必须是第一个特征。
 
 ```json

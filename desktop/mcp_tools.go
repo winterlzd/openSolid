@@ -1378,6 +1378,12 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 			}
 		}
 	}
+	if f.Kind == cad.FeatSheet && f.Sheet != nil {
+		item["straightCount"] = len(f.Sheet.Lengths)
+		item["bendCount"] = len(f.Sheet.Angles)
+		item["fixedPanel"] = max(1, f.Sheet.FixedPanel)
+		item["holeCount"] = len(f.Sheet.Holes)
+	}
 	if f.Kind == cad.FeatShell {
 		if n := len(f.FaceThickness); n > 0 {
 			item["overrideCount"] = n

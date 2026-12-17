@@ -1,0 +1,70 @@
+{
+  "title": "错台褶边安装板",
+  "newPart": true,
+  "strict": true,
+  "requireExact": true,
+  "ops": [
+    {
+      "type": "feature",
+      "kind": "sheet",
+      "sheet": {
+        "width": 40,
+        "thickness": 2,
+        "insideRadius": 3,
+        "kFactor": 0.4,
+        "lengths": [
+          80
+        ],
+        "angles": [],
+        "holes": [
+          {
+            "segment": 1,
+            "offset": 12,
+            "across": 20,
+            "diameter": 6
+          },
+          {
+            "segment": 1,
+            "offset": 26,
+            "across": 20,
+            "diameter": 6
+          },
+          {
+            "segment": 1,
+            "offset": 60,
+            "across": 20,
+            "diameter": 6
+          }
+        ]
+      },
+      "sheetOps": [
+        {
+          "kind": "bend",
+          "segment": 1,
+          "at": 36,
+          "angle": 60,
+          "radius": 4
+        },
+        {
+          "kind": "jog",
+          "length": 24,
+          "height": 20,
+          "angle": 60,
+          "radius": 2,
+          "edge": "start"
+        },
+        {
+          "kind": "flange",
+          "length": 25,
+          "angle": 90
+        },
+        {
+          "kind": "hem",
+          "length": 10,
+          "gap": 2,
+          "angle": -180
+        }
+      ]
+    }
+  ]
+}

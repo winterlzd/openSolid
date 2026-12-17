@@ -6049,7 +6049,7 @@ func TestMCPRepairBatchPreviewAndCommit(t *testing.T) {
 
 func TestMCPExactAndRepairRecipes(t *testing.T) {
 	c := referenceClient(t, newSolid())
-	for kind, tool := range map[string]string{"set_kernel": "workspace", "repair": "manage_feature", "diagnose": "sketch", "sldprt": "workspace", "rib": "create_feature", "dome": "create_feature", "wrap": "create_feature", "splitLine": "create_feature", "thread": "create_feature", "structuralMember": "create_feature", "weldmentTrim": "create_feature", "endCap": "create_feature", "gusset": "create_feature", "cut_list": "inspect", "weldment_profiles": "inspect", "helix": "ref_geom", "loft": "create_feature", "boundary": "create_feature", "fillet": "create_feature", "shell": "create_feature"} {
+	for kind, tool := range map[string]string{"set_kernel": "workspace", "repair": "manage_feature", "diagnose": "sketch", "sldprt": "workspace", "rib": "create_feature", "dome": "create_feature", "wrap": "create_feature", "splitLine": "create_feature", "thread": "create_feature", "structuralMember": "create_feature", "weldmentTrim": "create_feature", "endCap": "create_feature", "gusset": "create_feature", "cut_list": "inspect", "weldment_profiles": "inspect", "helix": "ref_geom", "loft": "create_feature", "boundary": "create_feature", "fillet": "create_feature", "shell": "create_feature", "sheet": "create_feature"} {
 		r := c.mustTool("inspect", map[string]any{"what": "schema", "kind": kind})
 		if r["tool"] != tool || r["kind"] != kind || !json.Valid([]byte(str(r, "example"))) {
 			t.Fatalf("%s: %v", kind, r)

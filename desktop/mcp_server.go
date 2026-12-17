@@ -46,7 +46,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 			"inspect what=schema kind=<name>. SLDPRT open params.sketchMode=auto|skip|require|rebuild. sketch update_dimension sketchId params.{sourceDimension,value|labelPos|restoreLabel}. " +
 			"Inline: rect,circle,polygon,slot,ellipse,spline {points,closed},chain {segments:[line,arc,spline,polyline],holes}. " +
 			"Features: extrude/revolve/sweep/pipe/loft(natural|blendEnds)/boundary/hole/fillet(variable|full_round)/chamfer/shell(walls)/draft/rib/dome/wrap/splitLine/thread/pattern/mirror/body ops, " +
-			"sheet metal (kind=sheet, inspect what=flat, export flat-dxf|bend-csv), " +
+			"kind=sheet + sheetOps (inspect what=flat, export flat-dxf|bend-csv), " +
 			"surfaces (surfaceExtrude|surfaceLoft|surfaceTrim|surfaceFill|surfaceBoundary|surfaceBlend|surfaceNurbs|surfaceKnit|thicken (NURBS:requireExact), network:points|curves, blendEnds+surfaceIds, boundary.seam), " +
 			"weldments (pathPoints3d + structuralMember|weldmentTrim|endCap|gusset, inspect what=cut_list|weldment_profiles, export cut-csv). " +
 			"Assembly/drawing edits use docId+revision. Exact STEP/mass support assemblies and frameId.",

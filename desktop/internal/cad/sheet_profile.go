@@ -72,14 +72,17 @@ func (r *BendRule) UnmarshalJSON(raw []byte) error {
 // Lengths are straight tangent-to-tangent lengths in mm; Angles are signed bend
 // turn angles in degrees (0 < |angle| < 180), with len(Angles) == len(Lengths)-1.
 type SheetSpec struct {
-	Holes        []SheetHole `json:"holes,omitempty"`
-	BendRules    []BendRule  `json:"bendRules,omitempty"`
-	Width        float64     `json:"width"`
-	Thickness    float64     `json:"thickness"`
-	InsideRadius float64     `json:"insideRadius"`
-	KFactor      float64     `json:"kFactor"`
-	Lengths      []float64   `json:"lengths"`
-	Angles       []float64   `json:"angles"`
+	BendDetails  []BendDetail `json:"bendDetails,omitempty"`
+	FixedPanel   int          `json:"fixedPanel,omitempty"`
+	PanelKeys    []int        `json:"panelKeys,omitempty"`
+	Holes        []SheetHole  `json:"holes,omitempty"`
+	BendRules    []BendRule   `json:"bendRules,omitempty"`
+	Width        float64      `json:"width"`
+	Thickness    float64      `json:"thickness"`
+	InsideRadius float64      `json:"insideRadius"`
+	KFactor      float64      `json:"kFactor"`
+	Lengths      []float64    `json:"lengths"`
+	Angles       []float64    `json:"angles"`
 }
 
 func (p SheetSpec) validate() error {
@@ -98,11 +101,10 @@ func (p SheetSpec) validate() error {
 	if len(p.Angles) != len(p.Lengths)-1 {
 		return fmt.Errorf("折弯角数量 %d 与直段数量 %d 不匹配", len(p.Angles), len(p.Lengths))
 	}
-	minR := 0.0
-	if len(p.Angles) > 0 {
-		minR = sheetMinDim
+	if err := p.validateBendDetails(); err != nil {
+		return err
 	}
-	if !isFinite(p.InsideRadius) || p.InsideRadius < minR || p.InsideRadius > sheetMaxDim {
+	if !isFinite(p.InsideRadius) || p.InsideRadius < 0 || p.InsideRadius > sheetMaxDim {
 		return fmt.Errorf("内折弯半径无效: %v", p.InsideRadius)
 	}
 	for i, l := range p.Lengths {
@@ -115,11 +117,11 @@ func (p SheetSpec) validate() error {
 	}
 	for i, a := range p.Angles {
 		aa := math.Abs(a)
-		if !isFinite(a) || aa < sheetMinAngleDeg || aa >= sheetMaxAngleDeg {
+		if !isFinite(a) || aa < sheetMinAngleDeg || aa >= sheetMaxAngleDeg && p.bend(i).Kind != "hem" {
 			return fmt.Errorf("第 %d 处折弯角无效：%v", i+1, a)
 		}
 		rad := aa * (math.Pi / 180)
-		if 2*p.InsideRadius*math.Sin(rad/2) <= exactEndpointTol*(1+1e-6) {
+		if 2*p.bend(i).Radius*math.Sin(rad/2) <= exactEndpointTol*(1+1e-6) {
 			return fmt.Errorf("第 %d 处折弯内圆弧弦长过小，无法构成有效折弯几何", i+1)
 		}
 		if _, _, _, _, err := p.resolveBend(i); err != nil {
@@ -170,8 +172,11 @@ func (p SheetSpec) ChangeBendMode(index int, mode string) (BendRule, error) {
 	if mode == "" {
 		return BendRule{}, nil
 	}
-	one := SheetSpec{Thickness: p.Thickness, InsideRadius: p.InsideRadius, Width: p.Width, KFactor: p.KFactor,
+	one := SheetSpec{Thickness: p.Thickness, InsideRadius: p.bend(index).Radius, Width: p.Width, KFactor: p.KFactor,
 		Angles: []float64{p.Angles[index]}, Lengths: []float64{1, 1}}
+	if p.bend(index).Kind == "hem" {
+		one.BendDetails = []BendDetail{{Kind: "hem"}}
+	}
 	if len(p.BendRules) > 0 {
 		one.BendRules = []BendRule{p.BendRules[index]}
 	}
@@ -201,6 +206,8 @@ func (p *SheetSpec) Copy() *SheetSpec {
 		return nil
 	}
 	q := *p
+	q.PanelKeys = slices.Clone(p.PanelKeys)
+	q.BendDetails = slices.Clone(p.BendDetails)
 	q.Holes = slices.Clone(p.Holes)
 	q.BendRules = slices.Clone(p.BendRules)
 	q.Lengths = slices.Clone(p.Lengths)
@@ -209,13 +216,17 @@ func (p *SheetSpec) Copy() *SheetSpec {
 }
 
 type BendLine struct {
-	Center     float64 `json:"center"`
-	Angle      float64 `json:"angle"`
-	Allowance  float64 `json:"allowance"`
-	Deduction  float64 `json:"deduction"`
-	EffectiveK float64 `json:"effectiveK"`
-	Inherited  bool    `json:"inherited,omitempty"`
-	Mode       string  `json:"mode"`
+	Kind         string  `json:"kind,omitempty"`
+	InsideRadius float64 `json:"insideRadius"`
+	JogHeight    float64 `json:"jogHeight,omitempty"`
+	NoDeduction  bool    `json:"noDeduction,omitempty"`
+	Center       float64 `json:"center"`
+	Angle        float64 `json:"angle"`
+	Allowance    float64 `json:"allowance"`
+	Deduction    float64 `json:"deduction"`
+	EffectiveK   float64 `json:"effectiveK"`
+	Inherited    bool    `json:"inherited,omitempty"`
+	Mode         string  `json:"mode"`
 }
 type FlatPattern struct {
 	Holes     []FlatHole `json:"holes,omitempty"`
@@ -244,9 +255,16 @@ func sheetBendOSSB2(rOut, absAngleDeg float64) float64 {
 }
 
 func (p SheetSpec) resolveBend(i int) (mode string, allowance, deduction, effectiveK float64, err error) {
+	detail := p.bend(i)
+	radius := detail.Radius
 	aa := math.Abs(p.Angles[i])
 	rad := aa * (math.Pi / 180)
-	ossb2 := sheetBendOSSB2(p.InsideRadius+p.Thickness, aa)
+	// A 180-degree hem has parallel flanks, no virtual sharp corner.
+	// Its neutral arc is well defined but outside setback and BD are not.
+	ossb2 := 0.
+	if detail.Kind != "hem" {
+		ossb2 = sheetBendOSSB2(radius+p.Thickness, aa)
+	}
 	if !isFinite(ossb2) {
 		return "", 0, 0, 0, fmt.Errorf("第 %d 处折弯角几何补偿超出范围", i+1)
 	}
@@ -257,8 +275,8 @@ func (p SheetSpec) resolveBend(i int) (mode string, allowance, deduction, effect
 	if !isFinite(rule.Value) {
 		return "", 0, 0, 0, fmt.Errorf("第 %d 处折弯规则数值无效: %v", i+1, rule.Value)
 	}
-	minBA := rad * p.InsideRadius
-	maxBA := rad * (p.InsideRadius + p.Thickness)
+	minBA := rad * radius
+	maxBA := rad * (radius + p.Thickness)
 	baTol := 1e-12 * maxBA
 
 	switch rule.Mode {
@@ -268,7 +286,7 @@ func (p SheetSpec) resolveBend(i int) (mode string, allowance, deduction, effect
 		}
 		mode = "k"
 		effectiveK = p.KFactor
-		allowance = rad * (p.InsideRadius + effectiveK*p.Thickness)
+		allowance = rad * (radius + effectiveK*p.Thickness)
 		deduction = ossb2 - allowance
 	case "k":
 		if rule.Value < 0 || rule.Value > 1 {
@@ -276,7 +294,7 @@ func (p SheetSpec) resolveBend(i int) (mode string, allowance, deduction, effect
 		}
 		mode = "k"
 		effectiveK = rule.Value
-		allowance = rad * (p.InsideRadius + effectiveK*p.Thickness)
+		allowance = rad * (radius + effectiveK*p.Thickness)
 		deduction = ossb2 - allowance
 	case "allowance":
 		if rule.Value < minBA-baTol || rule.Value > maxBA+baTol {
@@ -285,8 +303,11 @@ func (p SheetSpec) resolveBend(i int) (mode string, allowance, deduction, effect
 		mode = "allowance"
 		allowance = math.Max(minBA, math.Min(maxBA, rule.Value))
 		deduction = ossb2 - allowance
-		effectiveK = math.Max(0, math.Min(1, (allowance/rad-p.InsideRadius)/p.Thickness))
+		effectiveK = math.Max(0, math.Min(1, (allowance/rad-radius)/p.Thickness))
 	case "deduction":
+		if detail.Kind == "hem" {
+			return "", 0, 0, 0, fmt.Errorf("第 %d 处开口褶边没有外侧交点，请使用 K 因子或折弯余量", i+1)
+		}
 		if 1e-14*math.Abs(ossb2) > 1e-6*(maxBA-minBA) {
 			return "", 0, 0, 0, fmt.Errorf("第 %d 处折弯扣除模式数值精度不足，请改用余量或 K 因子", i+1)
 		}
@@ -298,9 +319,12 @@ func (p SheetSpec) resolveBend(i int) (mode string, allowance, deduction, effect
 		mode = "deduction"
 		deduction = rule.Value
 		allowance = math.Max(minBA, math.Min(maxBA, ba))
-		effectiveK = math.Max(0, math.Min(1, (allowance/rad-p.InsideRadius)/p.Thickness))
+		effectiveK = math.Max(0, math.Min(1, (allowance/rad-radius)/p.Thickness))
 	default:
 		return "", 0, 0, 0, fmt.Errorf("第 %d 处折弯补偿模式无效: %q", i+1, rule.Mode)
+	}
+	if detail.Kind == "hem" {
+		deduction = 0
 	}
 	if !isFinite(allowance) || !isFinite(deduction) || !isFinite(effectiveK) {
 		return "", 0, 0, 0, fmt.Errorf("第 %d 处折弯补偿计算结果无效", i+1)
@@ -315,8 +339,8 @@ func (p SheetSpec) FlatLength() (float64, error) {
 		return 0, err
 	}
 	total := 0.0
-	for _, l := range p.Lengths {
-		total += l
+	for i := range p.Lengths {
+		total += p.panelLength(i)
 	}
 	for i := range p.Angles {
 		_, allowance, _, _, err := p.resolveBend(i)
@@ -345,10 +369,6 @@ func (p SheetSpec) Profile(id string, plane Plane) (*Sketch, error) {
 	}
 
 	halfT := 0.5 * p.Thickness
-	rIn := p.InsideRadius
-	rMid := rIn + halfT
-	rOut := rIn + p.Thickness
-
 	pos := V2(0, 0)
 	dir := V2(1, 0)
 	left := dir.Perp()
@@ -360,23 +380,25 @@ func (p SheetSpec) Profile(id string, plane Plane) (*Sketch, error) {
 	rightEnts := make([]*Entity, 0, 2*n-1)
 	leftEnts := make([]*Entity, 0, 2*n-1)
 
-	for i, l := range p.Lengths {
-		pos = pos.Add(dir.Scale(l))
+	for i := range p.Lengths {
+		pos = pos.Add(dir.Scale(p.panelLength(i)))
 		rNext := pos.Sub(left.Scale(halfT))
 		lNext := pos.Add(left.Scale(halfT))
 		rightEnts = append(rightEnts, &Entity{
-			ID:   fmt.Sprintf("%s:bot:%d", id, i),
+			ID:   fmt.Sprintf("%s:bot:%d", id, p.panelKey(i)-1),
 			Kind: EntityLine,
 			Pts:  []Vec2{rCur, rNext},
 		})
 		leftEnts = append(leftEnts, &Entity{
-			ID:   fmt.Sprintf("%s:top:%d", id, i),
+			ID:   fmt.Sprintf("%s:top:%d", id, p.panelKey(i)-1),
 			Kind: EntityLine,
 			Pts:  []Vec2{lCur, lNext},
 		})
 		rCur, lCur = rNext, lNext
 
 		if i < len(p.Angles) {
+			rIn := p.bend(i).Radius
+			rMid, rOut := rIn+halfT, rIn+p.Thickness
 			ang := p.Angles[i]
 			rad := ang * (math.Pi / 180.0)
 			cw := ang < 0
@@ -398,14 +420,14 @@ func (p SheetSpec) Profile(id string, plane Plane) (*Sketch, error) {
 			lEnd := pos.Add(leftNext.Scale(halfT))
 
 			rightEnts = append(rightEnts, &Entity{
-				ID:     fmt.Sprintf("%s:bot_arc:%d", id, i),
+				ID:     fmt.Sprintf("%s:bot_arc:%d", id, p.bend(i).Key-1),
 				Kind:   EntityArc,
 				Pts:    []Vec2{center, rCur, rEnd},
 				Radius: rRad,
 				CW:     cw,
 			})
 			leftEnts = append(leftEnts, &Entity{
-				ID:     fmt.Sprintf("%s:top_arc:%d", id, i),
+				ID:     fmt.Sprintf("%s:top_arc:%d", id, p.bend(i).Key-1),
 				Kind:   EntityArc,
 				Pts:    []Vec2{center, lCur, lEnd},
 				Radius: lRad,
@@ -439,6 +461,21 @@ func (p SheetSpec) Profile(id string, plane Plane) (*Sketch, error) {
 		Pts:  []Vec2{lStart, rStart},
 	})
 
+	// Prepending stock must not move the original straight panel or any
+	// sketches supported by it. Anchor its midplane and tangent at (0,0).
+	if p.FixedPanel > 1 {
+		k := 2 * (p.FixedPanel - 1)
+		edge := entities[k]
+		origin := edge.Pts[0].Add(entities[len(entities)-2-k].Pts[1]).Scale(.5)
+		v := edge.Pts[1].Sub(edge.Pts[0]).Unit()
+		for _, e := range entities {
+			for j, q := range e.Pts {
+				rel := q.Sub(origin)
+				e.Pts[j] = V2(rel.Dot(v), rel.Dot(v.Perp()))
+			}
+		}
+	}
+
 	sk := &Sketch{
 		ID:       id,
 		Name:     id,
@@ -465,12 +502,14 @@ func (p SheetSpec) FlatPattern() (*FlatPattern, error) {
 	segStarts := make([]float64, len(p.Lengths))
 	x := 0.0
 	for i, a := range p.Angles {
-		x += p.Lengths[i]
+		x += p.panelLength(i)
 		mode, allowance, deduction, effectiveK, err := p.resolveBend(i)
 		if err != nil {
 			return nil, err
 		}
+		detail := p.bend(i)
 		pattern.Bends = append(pattern.Bends, BendLine{
+			Kind: detail.Kind, InsideRadius: detail.Radius, JogHeight: detail.JogHeight, NoDeduction: detail.Kind == "hem",
 			Center:     x + allowance/2,
 			Angle:      a,
 			Allowance:  allowance,

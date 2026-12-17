@@ -19,7 +19,8 @@ export function renderSheetFields(body: HTMLElement, spec: SheetSpec, units: Uni
   const current = { ...spec, lengths: [...spec.lengths], angles: [...spec.angles ?? []],
     bendRules: (spec.angles ?? []).map((_,i) => ({ ...(spec.bendRules?.[i] ?? inherited()) })),
     holes: (spec.holes ?? []).map(h => ({ ...h })) };
-  const lastUsed = () => current.holes.some(h => h.segment === current.lengths.length);
+  const lastUsed = () => current.holes.some(h => h.segment === current.lengths.length)
+    || current.fixedPanel === current.lengths.length || current.bendDetails?.at(-1)?.kind === "return";
   const holeField = (i: number, prop: "segment" | "offset" | "across" | "diameter", name: string) => {
     const value = current.holes[i]![prop];
     return `<input type="number" step="${prop === "segment" ? 1 : "any"}" required aria-label="安装孔 ${i+1} ${name}"
@@ -44,8 +45,8 @@ export function renderSheetFields(body: HTMLElement, spec: SheetSpec, units: Uni
         <div class="sheet-segments">
           <span>段</span><span>直长 (${label})</span><span>转角 (°)</span>
           ${current.lengths.map((len, i) => `
-            <strong>${i + 1}</strong><input type="number" step="any" required aria-label="直段 ${i + 1}" data-length="${i}" value="${unitsValue(len,units)}">
-            ${i < current.angles.length ? `<input type="number" step="any" required aria-label="折弯 ${i + 1}" data-angle="${i}" value="${current.angles[i]}">` : "<span>终端</span>"}`).join("")}
+            <strong>${i + 1}</strong><input type="number" step="any" required aria-label="直段 ${i + 1}" data-length="${i}" value="${unitsValue(len,units)}" ${current.bendDetails?.[i-1]?.kind === "jog" ? "readonly" : ""}>
+            ${i < current.angles.length ? `<input type="number" step="any" required aria-label="折弯 ${i + 1}" data-angle="${i}" value="${current.angles[i]}" ${["return","hem"].includes(current.bendDetails?.[i]?.kind ?? "") ? "readonly" : ""}>` : "<span>终端</span>"}`).join("")}
         </div>
         <div class="sheet-steps">
           <button type="button" data-bend-add ${current.lengths.length >= 256 ? "disabled" : ""}>＋ 添加折弯</button>
@@ -119,6 +120,11 @@ export function renderSheetFields(body: HTMLElement, spec: SheetSpec, units: Uni
       } else if (length != null) current.lengths[Number(length)] = fromUserUnit(value, units);
       else if (angle != null) {
         current.angles[Number(angle)] = value;
+        if (current.bendDetails?.[Number(angle)]?.kind === "jog") {
+          const next = Number(angle)+1;
+          current.angles[next] = -value;
+          root.querySelector<HTMLInputElement>(`[data-angle="${next}"]`)!.value = String(-value);
+        }
         const select=root.querySelector<HTMLElement>(`[data-bend-mode="${angle}"]`);
         const direction=select?.previousElementSibling;
         if(direction) {
@@ -162,10 +168,20 @@ export function renderSheetFields(body: HTMLElement, spec: SheetSpec, units: Uni
     handlers.update({ sheet: { ...current, holes: current.holes.slice(0, -1) } });
   });
   root.querySelector("[data-bend-add]")!.addEventListener("click", () => {
-    handlers.update({ sheet: { ...current, bendRules:[...current.bendRules,inherited()], lengths: [...current.lengths, 20], angles: [...current.angles, (current.angles.at(-1) ?? -90) > 0 ? -90 : 90] } });
+    const nextKey = (keys: number[]) => {
+      let key = 1;
+      while (keys.includes(key)) key++;
+      return key;
+    };
+    const bendDetails = current.bendDetails;
+    handlers.update({ sheet: { ...current, bendRules:[...current.bendRules,inherited()], lengths: [...current.lengths, 20],
+      panelKeys: current.panelKeys && [...current.panelKeys, nextKey(current.panelKeys)],
+      bendDetails: bendDetails && [...bendDetails, {key:nextKey(bendDetails.map((b,i) => b.key || i+1))}],
+      angles: [...current.angles, (current.angles.at(-1) ?? -90) > 0 ? -90 : 90] } });
   });
   root.querySelector("[data-bend-remove]")!.addEventListener("click", () => {
-    handlers.update({ sheet: { ...current, bendRules:current.bendRules.slice(0,-1), lengths: current.lengths.slice(0, -1), angles: current.angles.slice(0, -1) } });
+    handlers.update({ sheet: { ...current, panelKeys:current.panelKeys?.slice(0,-1),
+      bendDetails:current.bendDetails?.slice(0,-1), bendRules:current.bendRules.slice(0,-1), lengths: current.lengths.slice(0, -1), angles: current.angles.slice(0, -1) } });
   });
 }
 
@@ -218,7 +234,7 @@ export function showFlatDialog(flat: FlatPattern, units: UnitSystem, save: (form
       ${flat.bends.length ? `<table><thead><tr><th>序号</th><th>方向</th><th>角度</th><th>补偿方式</th><th>有效 K</th><th>折弯中心 (${u})</th><th>余量 (${u})</th><th>扣除 (${u})</th></tr></thead>
         <tbody>${flat.bends.map((b,i) => `<tr><td>${i+1}</td><td class="${b.angle > 0 ? "sheet-up" : "sheet-down"}">${b.angle > 0 ? "上折" : "下折"}</td>
           <td>${Math.abs(b.angle)}°</td><td>${bendModeLabel(b.mode,b.inherited)}</td><td>${Number(b.effectiveK.toFixed(5))}</td>
-          <td>${sizeLabel(b.center,units)}</td><td>${sizeLabel(b.allowance,units)}</td><td>${sizeLabel(b.deduction,units)}</td></tr>`).join("")}</tbody></table>` : ""}
+          <td>${sizeLabel(b.center,units)}</td><td>${sizeLabel(b.allowance,units)}</td><td>${b.noDeduction ? "—" : sizeLabel(b.deduction,units)}</td></tr>`).join("")}</tbody></table>` : ""}
       ${flat.holes?.length ? `<table class="flat-holes"><thead><tr><th>安装孔</th><th>直段</th><th>中心 X (${u})</th><th>中心 Y (${u})</th><th>直径 (${u})</th></tr></thead>
         <tbody>${flat.holes.map((h,i) => `<tr><td>${i+1}</td><td>${h.segment}</td><td>${sizeLabel(h.x,units)}</td>
           <td>${sizeLabel(h.y,units)}</td><td>${sizeLabel(h.diameter,units)}</td></tr>`).join("")}</tbody></table>` : ""}

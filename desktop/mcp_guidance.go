@@ -970,7 +970,12 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Kind:     "sheet",
 		Summary:  "Sheet metal base flange with bends and flat-pattern support.",
 		Required: []string{"kind", "sheet"},
-		Example:  `{"kind":"sheet","sheet":{"width":80,"height":50,"thickness":2,"bendRadius":2}}`,
+		Optional: map[string]any{
+			"sheet":    "{width,thickness,insideRadius,kFactor,lengths:[mm],angles:[degrees],holes?:[{segment,offset,across,diameter}],bendRules?,bendDetails?:[{radius}],fixedPanel?}. One more straight length than angles.",
+			"sheetOps": "1..64 sequential forms on the full width. For flange, hem or jog use {kind,edge?:start|end,length,...}, where length is the new straight tangent length. Flange adds angle and optional radius. Jog adds height, angle (up to +/-90) and optional radius. Hem requires gap and optionally angle=180|-180. Use {kind:bend,segment,at,angle,radius?} to fold across the existing blank at a neutral-axis distance within a straight panel.",
+		},
+		Notes:   "Use 1-based segment numbers. Sheet holes stay on straight panels. Inspect flat, export flat-dxf or bend-csv. Append using manage_feature update with params.sheetOps alone. An open hem uses K or allowance only.",
+		Example: `{"kind":"sheet","sheet":{"width":40,"thickness":2,"insideRadius":3,"kFactor":0.4,"lengths":[80],"angles":[]},"sheetOps":[{"kind":"flange","length":25,"angle":90},{"kind":"hem","length":10,"gap":2,"angle":-180}]}`,
 	},
 	"sketch": {
 		Tool:     "sketch",
