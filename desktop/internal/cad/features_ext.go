@@ -5,11 +5,17 @@ import (
 	"math"
 )
 
-// BuildRib creates a stiffening rib from an open/closed sketch on s.Plane,
-// thickened to thickness and extended toward the existing solid body(ies)
-// until hitting the bounding volume, then trimmed cleanly to fit inside the body's
-// hull cavity.
+// BuildRib preserves envelope clipping for original perpendicular ribs.
+// In-plane webs extend to the next perpendicular support.
 func BuildRib(s *Sketch, bodies []*Mesh, thickness float64, flip, parallelToSketch bool, featureID string) (*Mesh, error) {
+	if parallelToSketch {
+		f := &Feature{ID: featureID, Kind: FeatRib, Op: "boss", RibMode: "parallel", Thickness: thickness, Reverse: flip, EndCondition: "upToNext"}
+		return buildRib(s, f, &BuildResult{Bodies: bodies})
+	}
+	return boundedRib(s, bodies, thickness, flip, featureID)
+}
+
+func boundedRib(s *Sketch, bodies []*Mesh, thickness float64, flip bool, featureID string) (*Mesh, error) {
 	if s == nil {
 		return nil, fmt.Errorf("筋特征需要草图")
 	}
@@ -26,18 +32,6 @@ func BuildRib(s *Sketch, bodies []*Mesh, thickness float64, flip, parallelToSket
 		diag = 100
 	}
 
-	if parallelToSketch {
-		// Extrude in-plane chains perpendicular to sketch plane (thickened along sketch normal),
-		// or extrude thickened ribbon normal to sketch plane.
-	}
-
-	n := s.Plane.Normal()
-	if flip {
-		n = n.Scale(-1)
-	}
-	// Extrude thin ribbon deep enough to reach all supporting walls, then intersect
-	// with a convex hull / bounding pocket? Better: extend open endpoints slightly and
-	// build the thickened rib along s.Plane.Normal() (or -Normal) up to body extent.
 	depth := diag * 1.1
 	extOpts := ExtrudeOptions{
 		Depth:     depth,

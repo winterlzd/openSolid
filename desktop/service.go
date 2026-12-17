@@ -108,6 +108,7 @@ type FeatureInput struct {
 	Through          bool                  `json:"through"`
 	EndCondition     string                `json:"endCondition,omitempty"`
 	Thin             bool                  `json:"thin,omitempty"`
+	RibMode          string                `json:"ribMode,omitempty"`
 	ThinType         string                `json:"thinType,omitempty"`
 	ContourIDs       []string              `json:"contourIds,omitempty"`
 	ThinThickness    float64               `json:"thinThickness,omitempty"`
@@ -2962,6 +2963,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		Midplane:         in.Midplane,
 		Both:             in.Both,
 		Thin:             in.Thin,
+		RibMode:          in.RibMode,
 		ThinType:         in.ThinType,
 		ContourIDs:       append([]string(nil), in.ContourIDs...),
 		ThinThickness:    in.ThinThickness,
@@ -3058,6 +3060,9 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 				f.Merge = false
 			}
 		}
+	}
+	if f.RibMode != "" && (f.Kind != cad.FeatRib || f.RibMode != "parallel" && f.RibMode != "normal") {
+		return nil, fmt.Errorf("筋方向应为 normal 或 parallel")
 	}
 	if f.DrillPointAngle != nil && f.Kind != cad.FeatHole {
 		return nil, fmt.Errorf("钻尖夹角只适用于孔向导")
@@ -3250,6 +3255,16 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		}
 		f.Op = "detail"
 	case cad.FeatRib:
+		if f.RibMode != "" && f.EndCondition == "" {
+			switch {
+			case len(f.TargetFaces) > 0:
+				f.EndCondition = "upToSurface"
+			case f.Depth > 0:
+				f.EndCondition = "blind"
+			default:
+				f.EndCondition = "upToNext"
+			}
+		}
 		if in.SketchID == "" {
 			return nil, fmt.Errorf("筋特征需要草图")
 		}
@@ -4326,6 +4341,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		Through:          f.Through,
 		EndCondition:     endCond,
 		Thin:             f.Thin,
+		RibMode:          f.RibMode,
 		ThinType:         f.ThinType,
 		ContourIDs:       append([]string(nil), f.ContourIDs...),
 		ThinThickness:    f.ThinThickness,

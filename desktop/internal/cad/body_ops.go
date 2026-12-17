@@ -1,6 +1,7 @@
 package cad
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"math"
 	"slices"
@@ -522,6 +523,33 @@ func BuildThread(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, error) {
 
 // BuildDome creates a convex or concave spherical/elliptical dome cap on a selected face.
 func BuildDome(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, error) {
+	return buildDome(bodies, f, nil)
+}
+
+const exactDomeFace int32 = 29
+
+// The edge only locates a candidate disk. OCCT verifies its trim and evaluates
+// the cap from the analytic circle, never from the sampled ring.
+func domeDisk(t *Tessellation, fg *FaceGroup) *EdgeGroup {
+	if !fg.Planar || fg.Disconnected || fg.ID == "" {
+		return nil
+	}
+	var rim *EdgeGroup
+	for i := range t.EdgeGroups {
+		edge := &t.EdgeGroups[i]
+		if edge.FaceIDs[0] != fg.ID && edge.FaceIDs[1] != fg.ID {
+			continue
+		}
+		if rim != nil || edge.CurveKind != "circle" || edge.Ambiguous || edge.Radius <= 1e-5 ||
+			edge.Normal.Cross(fg.Normal).Len() > 1e-6 {
+			return nil
+		}
+		rim = edge
+	}
+	return rim
+}
+
+func buildDome(bodies []*Mesh, f *Feature, res *BuildResult) ([]*Mesh, *Mesh, error) {
 	if len(bodies) == 0 {
 		return nil, nil, fmt.Errorf("圆顶特征需要已有实体")
 	}
@@ -540,22 +568,34 @@ func BuildDome(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, error) {
 
 	outBodies := slices.Clone(bodies)
 	effect := &Mesh{}
+	steps := make([]ExactStep, len(bodies))
+	problems := make([]error, len(bodies))
 
 	for bi, body := range bodies {
 		if body == nil || len(selectedByBody[bi]) == 0 {
 			continue
 		}
+		if len(selectedByBody[bi]) > 256 {
+			return nil, nil, fmt.Errorf("每个实体最多选择 256 个圆顶基准面")
+		}
+		p := []float64{height, 0, 0}
+		if f.Reverse {
+			p[1] = 1
+		}
+		if f.Elliptical {
+			p[2] = 1
+		}
 		tess := body.BuildTessellation("dome")
 		for _, ref := range selectedByBody[bi] {
 			fg := matchFaceGroupByRef(tess, ref)
 			if fg == nil {
-				continue
+				return nil, nil, fmt.Errorf("圆顶目标面丢失或轮廓退化")
 			}
 
 			// Extract ordered boundary loop of this FaceGroup.
 			boundary := extractFaceGroupBoundary(tess, *fg)
 			if len(boundary) < 3 {
-				continue
+				return nil, nil, fmt.Errorf("圆顶目标面丢失或轮廓退化")
 			}
 
 			// Compute face centroid and plane.
@@ -568,6 +608,13 @@ func BuildDome(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, error) {
 			if normal.Len() < 0.5 {
 				normal = V3(0, 1, 0)
 			}
+			rim := domeDisk(tess, fg)
+			if rim != nil {
+				center = rim.Center
+				p = append(p, center.X, center.Y, center.Z, normal.X, normal.Y, normal.Z, rim.Radius)
+			} else {
+				problems[bi] = fmt.Errorf("精确圆顶需要无孔的完整平面圆盘")
+			}
 			pl := PlaneFromNormal(center, normal)
 
 			// Project boundary to 2D, resample smoothly, and ensure CCW winding.
@@ -578,11 +625,11 @@ func BuildDome(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, error) {
 			if SignedArea(b2) < 0 {
 				b2 = reverse(b2)
 			}
-			nRing := max(32, len(b2))
-			if nRing > 96 {
-				nRing = 96
+			nRing := len(b2)
+			if rim == nil || nRing > 512 {
+				nRing = min(96, max(32, nRing))
+				b2 = resampleLoop(b2, nRing)
 			}
-			b2 = resampleLoop(b2, nRing)
 
 			// Compute equivalent radius for spherical curvature.
 			rMean := 0.0
@@ -590,8 +637,11 @@ func BuildDome(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, error) {
 				rMean += p.Len()
 			}
 			rMean /= float64(len(b2))
+			if rim != nil {
+				rMean = rim.Radius
+			}
 			if rMean < 1e-5 {
-				continue
+				return nil, nil, fmt.Errorf("圆顶目标面丢失或轮廓退化")
 			}
 
 			// Build concentric rings from boundary (t=1) toward apex (t=0).
@@ -625,15 +675,22 @@ func BuildDome(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, error) {
 				return z
 			}
 
-			domeID := makeFaceID(f.ID, "dome_cap")
-			baseID := makeFaceID(f.ID, "dome_base")
-			surfKind := SurfaceSphere
-			if f.Elliptical || !f.ContinuousDome {
-				surfKind = SurfaceGeneral
+			suffix := ""
+			if len(resolved) > 1 {
+				digest := sha256.Sum256([]byte(fg.ID))
+				suffix = fmt.Sprintf("_%x", digest[:8])
+			}
+			domeID := makeFaceID(f.ID, "dome_cap"+suffix)
+			baseID := makeFaceID(f.ID, "dome_base"+suffix)
+			surfKind, origin, radius := SurfaceGeneral, center, 0.
+			if rim != nil && ((!f.Elliptical && height < rMean) || math.Abs(height-rMean) < 1e-9) {
+				surfKind = SurfaceSphere
+				radius = (rMean*rMean + height*height) / (2 * height)
+				origin = center.Add(normal.Scale(dirSign * (height - radius)))
 			}
 			dome := &Mesh{
 				Faces: map[TopoID]FaceSurface{
-					domeID: {ID: domeID, FeatureID: f.ID, Kind: surfKind, Origin: center, Normal: normal, Radius: rMean, Planar: false},
+					domeID: {ID: domeID, FeatureID: f.ID, Kind: surfKind, Origin: origin, Normal: normal, Radius: radius, Planar: false},
 					baseID: {ID: baseID, FeatureID: f.ID, Kind: SurfacePlane, Origin: center, Normal: normal.Scale(-dirSign), Planar: true},
 				},
 			}
@@ -704,7 +761,7 @@ func BuildDome(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, error) {
 			dome = dome.Weld(1e-6)
 			dome.Orient()
 			if dome.Volume() < 1e-9 {
-				continue
+				return nil, nil, fmt.Errorf("圆顶目标面丢失或轮廓退化")
 			}
 			if f.Reverse {
 				outBodies[bi] = Subtract(outBodies[bi], dome)
@@ -713,6 +770,10 @@ func BuildDome(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, error) {
 			}
 			effect.Append(dome)
 		}
+		steps[bi] = ExactStep{Kind: exactDomeFace, Values: p}
+	}
+	if res != nil {
+		res.captureDetails(f.ID, bodies, func(i int) (ExactStep, error) { return steps[i], problems[i] })
 	}
 	if len(effect.Tris) == 0 {
 		return nil, nil, fmt.Errorf("无法在所选面上生成圆顶")

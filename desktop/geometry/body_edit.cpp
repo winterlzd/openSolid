@@ -267,7 +267,8 @@ TopoDS_Shape editBodies(const TopoDS_Shape &base, const std::vector<double> &p) 
                 continue;
             }
             require(kind == hollowSolid || kind == multiHollowSolid || kind == filletEdges ||
-                    kind == chamferEdges || kind == stationFilletEdges || kind == faceDraft, "不支持该局部实体操作");
+                    kind == chamferEdges || kind == stationFilletEdges || kind == faceDraft ||
+                    kind == domeFace, "不支持该局部实体操作");
             const auto n = input.integer(1, 1<<20);
             const auto *params = input.take(n);
             result.push_back(apply(body.solid, kind, std::vector<double>(params, params+n)));

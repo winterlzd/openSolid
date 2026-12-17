@@ -1006,6 +1006,19 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"kind":"draft","draft":5,"neutralPlane":"front","faceFilter":"side","bodyIndex":0}
 ```
 
+`ribMode:"normal"` 对草图中线两侧等距偏移，`ribMode:"parallel"` 把开放链的两端延伸到支撑面并在草图两侧对称加厚。开放折线指定 `closed:false`。`upToNext` 会检查接触面是否完整，并拒绝中途撞到其他实体。定深用 `depth`，支撑面用 `targetFaceTopoId` 或 `faceFilter`，独立于草图的 `faceTopoId`。普通拉伸也支持该终止面选择。未指定方向、深度或终止条件的筋沿用包围盒裁剪。
+
+以下 `build_part` 在 60 × 30 × 5 mm 底板上建立厚 3 mm 的三角筋，整体体积为 10200 mm³。
+
+```json
+{"strict":true,"requireExact":true,"ops":[
+  {"type":"feature","kind":"extrude","plane":"front","depth":5,"profile":{"kind":"rect","width":60,"height":30}},
+  {"type":"feature","kind":"rib","ribMode":"parallel","plane":"top","faceFilter":"front","thickness":3,"profile":{"kind":"line","a":[-20,-5],"b":[20,-25]}}
+]}
+```
+
+在已有圆柱的 +Z 端面调用 `create_feature`，参数 `{"kind":"dome","faceFilter":"front","depth":5}`。可用 `faceTopoIds` 指定完整的圆盘，`reverse:true` 改为内凹，`elliptical:true` 改为半椭球。高度大于底圆半径时自动使用半椭球。精确模式拒绝多环和非圆边界。
+
 带 ODB1 分组的新导入零件按实体提供 `bodyIndex`。多实体精确重建后，实体清单里 `measurementBasis:"occt"` 表示该实体的面积与体积来自 OCCT。多实体对应不唯一时保留 `mesh`，不会按编号猜测。原生分组写入 v31 零件。
 
 单向 `extrude` 可使用 `endCondition:"upToNext"` 并省略深度。`inspect` 的 `what:"features"` 会返回本次命中的 `nextPlane`。使用 `requireExact:true` 时，端盖必须完整落在下一平面上，凸台和切除还会检查整段范围。下例可在高 30 mm 的方块内从上向下切到下一个平面。

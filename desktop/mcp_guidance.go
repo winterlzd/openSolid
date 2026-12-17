@@ -602,8 +602,9 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 			"op": "boss|cut", "plane": "top|front|right|left", "attach": "top|front|...", "faceTopoId": "string",
 			"contourIds": "region IDs from inspect sketches, or inner/outer (depth 1/0)", "profileSketchIds": "additional coplanar sketch IDs",
 			"offset": "number", "midplane": "bool", "both": "bool", "depth2": "number", "through": "bool",
-			"endCondition": "blind|midplane|twoDir|through|upToSurface|offsetFromSurface|upToVertex|upToNext. Exact upToNext requires a full planar stop with no interruption",
-			"reverse":      "bool", "draft": "deg (-45,45)", "draft2": "independent second angle for both:true", "draftOutward": "bool", "thin": "bool", "thinThickness": "number", "holes": "profile[]", "merge": "bool", "strict": "bool",
+			"targetFaceTopoId": "upToSurface or offsetFromSurface end plane, independent of sketch support. Alternatively use faceFilter",
+			"endCondition":     "blind|midplane|twoDir|through|upToSurface|offsetFromSurface|upToVertex|upToNext. Exact upToNext requires a full planar stop with no interruption",
+			"reverse":          "bool", "draft": "deg (-45,45)", "draft2": "independent second angle for both:true", "draftOutward": "bool", "thin": "bool", "thinThickness": "number", "holes": "profile[]", "merge": "bool", "strict": "bool",
 		},
 		Notes:   "profile kinds: rect, circle, polygon, slot, ellipse, polyline, spline, chain. attach auto-flips op=cut inward.",
 		Example: `{"kind":"extrude","op":"cut","attach":"top","profile":{"kind":"slot","width":12,"length":36},"through":true}`,
@@ -781,13 +782,19 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Optional: map[string]any{"op": "boss|cut", "ruled": "bool (no guides)", "loftContinuity": "natural", "guidePoints3d": "[[[x,y,z],...],...] interpolating rails", "guideSketchIds": "2D or 3D sketch IDs", "merge": "bool"},
 		Example:  `{"kind":"boundary","profiles":[{"plane":"top","offset":0,"profile":{"kind":"circle","radius":20}},{"plane":"top","offset":25,"profile":{"kind":"circle","radius":10}}]}`,
 	},
+	"dome": {
+		Tool: "create_feature", Kind: "dome",
+		Summary:  "Outward dome or inward recess. Exact on complete planar disks. Heights above the rim radius use a half ellipsoid.",
+		Required: []string{"kind", "depth", "faceFilter|faceTopoIds"},
+		Optional: map[string]any{"reverse": "inward", "elliptical": "half ellipsoid even for shallow domes", "continuousDome": "smooth noncircular mesh preview", "bodyIndex": "int"},
+		Example:  `{"kind":"dome","faceFilter":"front","depth":5}`,
+	},
 	"rib": {
-		Tool:     "create_feature",
-		Kind:     "rib",
-		Summary:  "Structural rib extruded from an open sketch line/profile.",
+		Tool: "create_feature", Kind: "rib",
+		Summary:  "A normal rib thickens an analytic line/arc chain. A parallel web closes it to a perpendicular support, then adds equal material on both sides of the sketch.",
 		Required: []string{"kind", "thickness", "profile|sketchId"},
-		Optional: map[string]any{"plane": "front|right|left|top", "offset": "number", "reverse": "bool"},
-		Example:  `{"kind":"rib","plane":"front","thickness":5,"profile":{"kind":"line","a":[-20,10],"b":[20,30]}}`,
+		Optional: map[string]any{"plane": "front|right|left|top", "offset": "number", "ribMode": "normal|parallel. Omit together with depth and end condition for legacy envelope clipping", "endCondition": "blind|upToNext|upToSurface|offsetFromSurface (normal only)", "depth": "blind depth or offset", "reverse": "normal extrusion direction or side of parallel chord", "targetFaceTopoId": "perpendicular support or normal stop plane", "faceFilter": "alternate planar stop selector", "draft": "normal mode degrees", "merge": "bool"},
+		Example:  `{"kind":"rib","ribMode":"parallel","plane":"front","thickness":5,"faceFilter":"top","profile":{"kind":"line","a":[-20,10],"b":[20,30]}}`,
 	},
 	"pattern": {
 		Tool:     "create_feature",
@@ -996,7 +1003,7 @@ func schemaIndexPayload() map[string]any {
 	prims := []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}
 	feats := []string{
 		"extrude", "revolve", "hole", "fillet", "chamfer", "shell", "draft",
-		"sweep", "pipe", "loft", "boundary", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern",
+		"sweep", "pipe", "loft", "boundary", "rib", "dome", "pattern", "circularPattern", "curvePattern", "sketchPattern",
 		"mirror", "scale", "combine", "moveCopyBody", "splitBody", "deleteKeepBody", "sheet", "surfaceLoft", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceNurbs", "surfaceKnit",
 	}
 	profs := []string{"rect", "circle", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}

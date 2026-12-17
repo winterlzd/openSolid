@@ -21,6 +21,7 @@ const (
 )
 
 type bodyEdit struct {
+	kind    int32
 	values  []float64
 	problem string
 }
@@ -33,7 +34,11 @@ func (e *bodyEdit) step() (ExactStep, error) {
 		return ExactStep{}, fmt.Errorf("%s", e.problem)
 	}
 	// The plan is caller-owned. Never return a mutable alias of the cache.
-	return ExactStep{Kind: exactScopedBodies, Values: slices.Clone(e.values)}, nil
+	kind := e.kind
+	if kind == 0 {
+		kind = exactScopedBodies
+	}
+	return ExactStep{Kind: kind, Values: slices.Clone(e.values)}, nil
 }
 
 func (b *BuildResult) rememberEdit(id string, e *bodyEdit) {

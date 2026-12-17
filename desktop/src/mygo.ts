@@ -1757,6 +1757,7 @@ export interface Feature {
   midplane: boolean;
   both: boolean;
   thin?: boolean;
+  ribMode?: string;
   thinType?: string;
   contourIds?: string[];
   thinThickness?: number;
@@ -1879,6 +1880,7 @@ export interface FeatureInput {
   through: boolean;
   endCondition?: string;
   thin?: boolean;
+  ribMode?: string;
   thinType?: string;
   contourIds?: string[];
   thinThickness?: number;

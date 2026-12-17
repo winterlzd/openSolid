@@ -7,6 +7,37 @@ import (
 
 const nextPlaneOp = 10
 
+func nearestStopFace(probe, axis Vec3, bodies []*Mesh) (float64, *FaceRef) {
+	best := math.Inf(1)
+	var hit *FaceRef
+	for _, b := range bodies {
+		for i, tr := range b.Tris {
+			t, ok := rayTriangleIntersect(probe, axis, b.Verts[tr[0]], b.Verts[tr[1]], b.Verts[tr[2]])
+			if !ok || t >= best {
+				continue
+			}
+			best, hit = t, nil
+			if i >= len(b.FaceIDs) {
+				continue
+			}
+			id := b.FaceIDs[i]
+			sf, ok := b.Faces[id]
+			if !ok || sf.Kind != SurfacePlane || !sf.Planar || sf.Normal.Len() < 1e-9 {
+				continue
+			}
+			n := sf.Normal.Unit()
+			if n.Dot(axis) < 0 {
+				n = n.Scale(-1)
+			}
+			if n.Dot(axis) < 1e-9 || math.Abs(probe.Add(axis.Scale(t)).Sub(sf.Origin).Dot(n)) > 1e-6 {
+				continue
+			}
+			hit = &FaceRef{TopoID: id, Point: sf.Origin, Normal: n, SurfaceKind: SurfacePlane}
+		}
+	}
+	return best, hit
+}
+
 // The display ray locates a candidate, never the depth of an exact tool.
 // Probe inside each region's material, away from holes. Each connected
 // region must stop on the same plane, which may be inclined. The native
@@ -27,33 +58,7 @@ func nextExtrusionLimit(pl Plane, axis Vec3, regions []LoopSet, bodies []*Mesh) 
 			}
 		}
 		probe := pl.ToWorld(largest[0].Add(largest[1]).Add(largest[2]).Scale(1. / 3))
-		best := math.Inf(1)
-		var hit *FaceRef
-		for _, b := range bodies {
-			for i, tr := range b.Tris {
-				t, ok := rayTriangleIntersect(probe, axis, b.Verts[tr[0]], b.Verts[tr[1]], b.Verts[tr[2]])
-				if !ok || t >= best {
-					continue
-				}
-				best, hit = t, nil
-				if i >= len(b.FaceIDs) {
-					continue
-				}
-				id := b.FaceIDs[i]
-				sf, ok := b.Faces[id]
-				if !ok || sf.Kind != SurfacePlane || !sf.Planar || sf.Normal.Len() < 1e-9 {
-					continue
-				}
-				n := sf.Normal.Unit()
-				if n.Dot(axis) < 0 {
-					n = n.Scale(-1)
-				}
-				if n.Dot(axis) < 1e-9 || math.Abs(probe.Add(axis.Scale(t)).Sub(sf.Origin).Dot(n)) > 1e-6 {
-					continue
-				}
-				hit = &FaceRef{TopoID: id, Point: sf.Origin, Normal: n, SurfaceKind: SurfacePlane}
-			}
-		}
+		best, hit := nearestStopFace(probe, axis, bodies)
 		if !isFinite(best) {
 			return 0, nil, fmt.Errorf("拉伸方向未找到下一个目标面")
 		}

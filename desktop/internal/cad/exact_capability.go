@@ -114,8 +114,8 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 			"Legacy boundary blending is mesh-only. Use ruled or natural cubic boundary solids for OCCT"
 	case FeatDome:
 		return ExactSupportMeshOnly,
-			"圆顶特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Dome feature is currently mesh-only and not supported by OCCT exact export"
+			"精确圆顶需要无孔的完整平面圆盘",
+			"An exact dome requires an unperforated planar disk"
 	case FeatWrap:
 		return ExactSupportMeshOnly,
 			"包覆特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
@@ -126,8 +126,8 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 		return ExactSupportExact, "支持以各实体质心为中心的等比或分轴缩放", "Supports uniform and axis-specific scaling about each solid centroid"
 	case FeatRib:
 		return ExactSupportMeshOnly,
-			"筋特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Rib feature is currently mesh-only and not supported by OCCT exact export"
+			"精确筋需要有效的解析截面与终止条件",
+			"An exact rib requires an analytic profile and a supported end condition"
 	case FeatDraft:
 		return ExactSupportMeshOnly,
 			"中性面拔模需校验所选平面或圆柱面",
@@ -295,6 +295,22 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Selected contours require mesh modeling"
 			} else if st, szh, sen, overridden := classifySweepSketch(sk); overridden {
 				tier, zh, en = st, szh, sen
+			}
+		}
+	case FeatRib:
+		if build != nil {
+			if _, err := build.bodyEdits[f.ID].step(); err != nil {
+				zh = err.Error()
+			} else {
+				tier, zh, en = ExactSupportExact, "支持 OCCT 解析截面筋", "Supports OCCT ribs with analytic sections"
+			}
+		}
+	case FeatDome:
+		if build != nil {
+			if _, err := build.bodyEdits[f.ID].step(); err != nil {
+				zh = err.Error()
+			} else {
+				tier, zh, en = ExactSupportExact, "支持 OCCT 球冠和椭球冠", "Supports OCCT spherical and ellipsoidal domes"
 			}
 		}
 	case FeatDraft:

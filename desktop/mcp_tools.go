@@ -1116,7 +1116,20 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		item["suppressed"] = true
 	}
 	switch f.Kind {
-	case cad.FeatExtrude:
+	case cad.FeatDome:
+		item["reverse"], item["elliptical"], item["faceCount"] = f.Reverse, f.Elliptical, len(f.TargetFaces)
+	case cad.FeatExtrude, cad.FeatRib:
+		if f.Kind == cad.FeatRib {
+			item["ribMode"], item["reverse"], item["merge"] = f.RibMode, f.Reverse, f.Merge
+			if f.RibMode == "" {
+				item["ribMode"] = "bounds"
+			} else {
+				item["endCondition"] = f.EndCondition
+			}
+		}
+		if len(f.TargetFaces) == 1 && (f.EndCondition == "upToSurface" || f.EndCondition == "offsetFromSurface") {
+			item["targetFaceTopoId"], item["endCondition"] = f.TargetFaces[0].TopoID, f.EndCondition
+		}
 		if f.EndCondition == "upToNext" {
 			item["endCondition"] = f.EndCondition
 			if ref, ok := t.partBuild.NextLimit(f.ID); ok {

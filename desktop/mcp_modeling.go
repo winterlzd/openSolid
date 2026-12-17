@@ -236,6 +236,8 @@ type mcpFeatureArgs struct {
 	Both             bool                  `json:"both,omitempty"`
 	Through          bool                  `json:"through,omitempty"`
 	Thin             bool                  `json:"thin,omitempty"`
+	RibMode          string                `json:"ribMode,omitempty"`
+	TargetFaceTopoID string                `json:"targetFaceTopoId,omitempty"`
 	ThinType         string                `json:"thinType,omitempty"`
 	ContourIDs       []string              `json:"contourIds,omitempty"`
 	ThinThickness    float64               `json:"thinThickness,omitempty"`
@@ -2414,6 +2416,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		Both:             args.Both,
 		Through:          args.Through,
 		Thin:             args.Thin,
+		RibMode:          args.RibMode,
 		ThinType:         args.ThinType,
 		ContourIDs:       append([]string(nil), args.ContourIDs...),
 		ThinThickness:    args.ThinThickness,
@@ -2534,6 +2537,33 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			return "", fmt.Errorf("请勿混用轮廓和多个截面")
 		}
 	}
+	if args.RibMode != "" && kind != cad.FeatRib {
+		return "", fmt.Errorf("ribMode 仅适用于筋特征")
+	}
+	if kind == cad.FeatRib || kind == cad.FeatExtrude {
+		ids := slices.Clone(args.FaceTopoIDs)
+		if args.TargetFaceTopoID != "" {
+			ids = append(ids, args.TargetFaceTopoID)
+		}
+		hasTarget := len(ids) > 0 || args.FaceFilter != ""
+		if hasTarget && in.EndCondition == "" {
+			in.EndCondition = "upToSurface"
+		}
+		if in.EndCondition == "upToSurface" || in.EndCondition == "offsetFromSurface" {
+			faces, err := resolveFacesLocked(t.partBuild, ids, args.FaceFilter, bodyIdx)
+			if err != nil {
+				return "", err
+			}
+			if len(faces) != 1 {
+				return "", fmt.Errorf("请用 targetFaceTopoId 或 faceFilter 指定一个终止平面")
+			}
+			in.TargetFaces = faces
+		} else if hasTarget {
+			return "", fmt.Errorf("指定终止面时请使用 upToSurface 或 offsetFromSurface")
+		}
+	} else if args.TargetFaceTopoID != "" {
+		return "", fmt.Errorf("targetFaceTopoId 仅用于筋或拉伸终止面")
+	}
 	switch kind {
 	case cad.FeatThicken:
 		if in.SourceFeature == "" || in.Thickness <= 0 {
@@ -2625,6 +2655,22 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		in.SketchID = skID
 
 	case cad.FeatRib:
+		if len(args.Holes) > 0 {
+			return "", fmt.Errorf("筋只接受单条草图链")
+		}
+		if in.RibMode == "" && (in.Depth > 0 || in.EndCondition != "") {
+			in.RibMode = "normal"
+		}
+		if in.RibMode != "" && in.EndCondition == "" {
+			switch {
+			case args.TargetFaceTopoID != "" || args.FaceFilter != "" || len(args.FaceTopoIDs) > 0:
+				in.EndCondition = "upToSurface"
+			case in.Depth > 0:
+				in.EndCondition = "blind"
+			default:
+				in.EndCondition = "upToNext"
+			}
+		}
 		skID, err := ensureSketch(args.Profile, nil, planeSpec)
 		if err != nil {
 			return "", err

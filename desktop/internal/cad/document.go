@@ -10,7 +10,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 31
+const DocumentVersion = 32
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -134,6 +134,7 @@ type Feature struct {
 	Midplane         bool        `json:"midplane"`
 	Both             bool        `json:"both"`
 	Thin             bool        `json:"thin,omitempty"`
+	RibMode          string      `json:"ribMode,omitempty"`
 	ThinType         string      `json:"thinType,omitempty"`
 	ContourIDs       []string    `json:"contourIds,omitempty"`
 	ThinThickness    float64     `json:"thinThickness,omitempty"`
@@ -1011,11 +1012,7 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		}
 		return out, nil
 	case FeatRib:
-		th := f.Thickness
-		if th <= 0 {
-			th = f.ThinThickness
-		}
-		return BuildRib(d.Sketch(f.SketchID), res.Bodies, th, f.Reverse, false, f.ID)
+		return buildRib(d.Sketch(f.SketchID), f, res)
 	case FeatDraft:
 		newBodies, changed, err := draftFaces(res.Bodies, d.resolveMirrorPlane(f), f.TargetFaces, f.Draft, res, f.ID)
 		if err != nil {
@@ -1049,7 +1046,7 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		res.Bodies = newBodies
 		return tool, nil
 	case FeatDome:
-		newBodies, eff, err := BuildDome(res.Bodies, f)
+		newBodies, eff, err := buildDome(res.Bodies, f, res)
 		if err != nil {
 			return nil, err
 		}
@@ -1229,6 +1226,9 @@ func (d *Document) forStorage() *Document {
 		if d.sectionBlend(f) {
 			cp.Version = max(cp.Version, 25)
 		}
+		if f.RibMode != "" {
+			cp.Version = max(cp.Version, 32)
+		}
 		if f.IndividualBodies || f.PatternOrigin != nil {
 			cp.Version = max(cp.Version, 30)
 		}
@@ -1319,6 +1319,9 @@ func (d *Document) validateLoaded() error {
 	for i, f := range d.Features {
 		if d.Version < 30 && (f.IndividualBodies || f.PatternOrigin != nil) {
 			return fmt.Errorf("独立阵列实体和自定义定位点需要版本 30 或更高的文档")
+		}
+		if f.RibMode != "" && (d.Version < 32 || f.Kind != FeatRib || f.RibMode != "parallel" && f.RibMode != "normal") {
+			return fmt.Errorf("指定筋方向需要版本 32 或更高的筋特征")
 		}
 		if d.Version < 29 && f.Kind == FeatSweep && f.BendRadius != 0 {
 			return fmt.Errorf("轮廓扫描自动弯头需要版本 29 或更高的文档")

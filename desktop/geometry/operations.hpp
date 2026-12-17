@@ -33,7 +33,16 @@ constexpr int normalWallBody = 25;
 constexpr int scopedBodies = 26;
 constexpr int assemblyPrism = 27;
 constexpr int faceDraft = 28;
-constexpr int lastKind = faceDraft;
+constexpr int domeFace = 29;
+constexpr int ribBody = 30;
+constexpr int lastKind = ribBody;
+
+TopoDS_Shape ruledTool(const std::vector<double> &p);
+TopoDS_Shape nextPlaneTool(const TopoDS_Shape &base, const std::vector<double> &p);
+TopoDS_Shape ribSolid(const TopoDS_Shape &base, const std::vector<double> &p);
+
+TopoDS_Shape combine(const TopoDS_Shape &base, const TopoDS_Shape &body, double mode);
+TopoDS_Shape domeFaces(const TopoDS_Shape &base, const std::vector<double> &p);
 
 TopoDS_Shape draftFaces(const TopoDS_Shape &base, const std::vector<double> &p);
 

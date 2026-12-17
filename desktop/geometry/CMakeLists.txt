@@ -13,6 +13,8 @@ add_executable(opensolid-occt
     operations.cpp
     body_edit.cpp
     face_draft.cpp
+    dome.cpp
+    rib.cpp
     detail.cpp
     root_fillet.cpp
     station_fillet.cpp
