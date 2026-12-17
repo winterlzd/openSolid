@@ -280,35 +280,35 @@ type mcpFeatureArgs struct {
 	ScaleFactor      float64               `json:"scaleFactor,omitempty"`
 	CombineOp        string                `json:"combineOp,omitempty"`
 	// port-part-adv: advanced part feature & body op args
-	PathCurveID       string    `json:"pathCurveId,omitempty"`
-	FilletType        string    `json:"filletType,omitempty"`
-	RadiusStart       float64   `json:"radiusStart,omitempty"`
-	RadiusMid         float64   `json:"radiusMid,omitempty"`
-	RadiusEnd         float64   `json:"radiusEnd,omitempty"`
-	ScaleX            float64   `json:"scaleX,omitempty"`
-	ScaleY            float64   `json:"scaleY,omitempty"`
-	ScaleZ            float64   `json:"scaleZ,omitempty"`
-	ThreadOp          string    `json:"threadOp,omitempty"`
-	ThreadStandard    string    `json:"threadStandard,omitempty"`
-	ThreadSize        string    `json:"threadSize,omitempty"`
-	ThreadPitch       float64   `json:"threadPitch,omitempty"`
-	ThreadStartOffset float64   `json:"threadStartOffset,omitempty"`
-	ThreadLeftHand    bool      `json:"threadLeftHand,omitempty"`
-	Elliptical        bool      `json:"elliptical,omitempty"`
-	ContinuousDome    bool      `json:"continuousDome,omitempty"`
-	WrapType          string    `json:"wrapType,omitempty"`
-	BodyIndices       []int     `json:"bodyIndices,omitempty"`
-	ConsumeBodies     []int     `json:"consumeBodies,omitempty"`
-	ConsumeCut        bool      `json:"consumeCut,omitempty"`
-	Copy              bool      `json:"copy,omitempty"`
-	Delta             []float64 `json:"delta,omitempty"`
-	RotOrigin         []float64 `json:"rotOrigin,omitempty"`
-	RotX              float64   `json:"rotX,omitempty"`
-	RotY              float64   `json:"rotY,omitempty"`
-	RotZ              float64   `json:"rotZ,omitempty"`
-	KeepBodies        bool      `json:"keepBodies,omitempty"`
-	EqualSpacing      bool      `json:"equalSpacing,omitempty"`
-	TangentAlign      bool      `json:"tangentAlign,omitempty"`
+	PathCurveID       string         `json:"pathCurveId,omitempty"`
+	FilletType        string         `json:"filletType,omitempty"`
+	RadiusStart       float64        `json:"radiusStart,omitempty"`
+	RadiusMid         float64        `json:"radiusMid,omitempty"`
+	RadiusEnd         float64        `json:"radiusEnd,omitempty"`
+	ScaleX            float64        `json:"scaleX,omitempty"`
+	ScaleY            float64        `json:"scaleY,omitempty"`
+	ScaleZ            float64        `json:"scaleZ,omitempty"`
+	ThreadOp          string         `json:"threadOp,omitempty"`
+	ThreadStandard    string         `json:"threadStandard,omitempty"`
+	ThreadSize        string         `json:"threadSize,omitempty"`
+	ThreadPitch       float64        `json:"threadPitch,omitempty"`
+	ThreadStartOffset float64        `json:"threadStartOffset,omitempty"`
+	ThreadLeftHand    bool           `json:"threadLeftHand,omitempty"`
+	Elliptical        bool           `json:"elliptical,omitempty"`
+	ContinuousDome    bool           `json:"continuousDome,omitempty"`
+	WrapType          string         `json:"wrapType,omitempty"`
+	BodyIndices       mcpBodyIndices `json:"bodyIndices,omitempty"`
+	ConsumeBodies     mcpBodyIndices `json:"consumeBodies,omitempty"`
+	ConsumeCut        bool           `json:"consumeCut,omitempty"`
+	Copy              bool           `json:"copy,omitempty"`
+	Delta             []float64      `json:"delta,omitempty"`
+	RotOrigin         []float64      `json:"rotOrigin,omitempty"`
+	RotX              float64        `json:"rotX,omitempty"`
+	RotY              float64        `json:"rotY,omitempty"`
+	RotZ              float64        `json:"rotZ,omitempty"`
+	KeepBodies        bool           `json:"keepBodies,omitempty"`
+	EqualSpacing      bool           `json:"equalSpacing,omitempty"`
+	TangentAlign      bool           `json:"tangentAlign,omitempty"`
 	// port-weldments: Weldments (焊件) args
 	Weldment           *cad.WeldmentFeature `json:"weldment,omitempty"`
 	ProfileType        string               `json:"profileType,omitempty"`

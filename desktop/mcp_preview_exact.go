@@ -9,8 +9,8 @@ import (
 	"github.com/winterlzd/openSolid/desktop/internal/mcp"
 )
 
-// Both queries cover the whole part in world coordinates. Reject selectors
-// and reference frames so the reported scope remains unambiguous.
+// Compare covers the whole part. Exact may select bodies from the trial
+// result. Both queries use world coordinates.
 func validateExactPreviewKeys(raw json.RawMessage, what string) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
@@ -32,7 +32,7 @@ func validateExactPreviewKeys(raw json.RawMessage, what string) error {
 	for k, v := range fields {
 		switch {
 		case k == "what":
-		case what == "exact" && k == "density":
+		case what == "exact" && (k == "density" || k == "bodyIndex" || k == "bodyIndices"):
 		case what == "compare" && (k == "referenceDocId" || k == "referenceRevision"):
 			var id string
 			if string(v) == "null" || k == "referenceDocId" && (json.Unmarshal(v, &id) != nil || strings.TrimSpace(id) == "") {
@@ -118,7 +118,14 @@ func (a *mcpAdapter) inspectExactPreview(ctx context.Context, t *docTab, guard m
 		return mcp.ErrorResult(err.Error())
 	}
 	if v.args.What == "exact" {
+		if v.args.BodyIndices != nil {
+			candidate.plan, err = t.partBuild.SelectExactBodies(candidate.plan, v.args.BodyIndices)
+			if err != nil {
+				return mcp.ErrorResult(err.Error())
+			}
+		}
 		report, err := exchange.InspectPart(candidate.plan, v.args.Density)
+		report.BodyIndices = v.args.BodyIndices
 		if err != nil {
 			return mcp.ErrorResult(err.Error())
 		}

@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -145,9 +146,10 @@ func (s *Solid) importModel(path, format, sketchMode string) (Snapshot, error) {
 }
 
 type exportTarget struct {
-	frameID string
-	id      string
-	rev     int
+	bodyIndices []int
+	frameID     string
+	id          string
+	rev         int
 }
 
 func (t *docTab) usablePartGeometry() error {
@@ -163,7 +165,17 @@ func (t *docTab) usablePartGeometry() error {
 	return nil
 }
 
+func (target exportTarget) checkFormat(format string) error {
+	if target.bodyIndices != nil && format != "step-exact" && format != "iges" {
+		return fmt.Errorf("按实体导出仅支持精确 STEP 或 IGES")
+	}
+	return nil
+}
+
 func (target exportTarget) validate(t *docTab) error {
+	if target.bodyIndices != nil && (len(target.bodyIndices) == 0 || t.kind != DocKindPart) {
+		return fmt.Errorf("请选择零件中的实体")
+	}
 	if target.id != "" && (target.id != t.id || target.rev != t.rev) {
 		return fmt.Errorf("文档已更改，请重新导出")
 	}
@@ -190,7 +202,7 @@ func (s *Solid) exactPlan(target exportTarget) (exactJob, error) {
 	if err := target.validate(t); err != nil {
 		return exactJob{}, err
 	}
-	if t.editID != "" || t.asmDrag != nil {
+	if t.editID != "" || t.edit3DID != "" || t.dragSession != nil || t.asmDrag != nil {
 		return exactJob{}, fmt.Errorf("请先结束草图编辑或零件拖动")
 	}
 	if (t.kind == DocKindPart && t.partBuild == nil) || (t.kind == DocKindAssembly && t.asmBuild == nil) {
@@ -213,6 +225,9 @@ func (s *Solid) exactPlan(target exportTarget) (exactJob, error) {
 	j.part, err = t.partDoc.ExactHistory(t.partBuild)
 	if err == nil {
 		j.part = t.partBuild.ExportPlan(j.part)
+	}
+	if err == nil && target.bodyIndices != nil {
+		j.part, err = t.partBuild.SelectExactBodies(j.part, target.bodyIndices)
 	}
 	if err == nil && target.frameID != "" {
 		frame, e := t.partDoc.ResolveFrame(t.partBuild, target.frameID)
@@ -264,6 +279,14 @@ func (s *Solid) InspectExactInFrame(density float64, frameID string) (exchange.R
 	return s.inspectExactTarget(density, exportTarget{frameID: frameID})
 }
 
+// InspectExactBodies computes the combined properties of selected logical bodies.
+func (s *Solid) InspectExactBodies(density float64, frameID string, indices []int, docID string, revision int) (exchange.Report, error) {
+	if len(indices) == 0 || docID == "" {
+		return exchange.Report{}, fmt.Errorf("请选择当前零件中的实体")
+	}
+	return s.inspectExactTarget(density, exportTarget{frameID: frameID, bodyIndices: slices.Clone(indices), id: docID, rev: revision})
+}
+
 func (s *Solid) inspectExactTarget(density float64, target exportTarget) (exchange.Report, error) {
 	j, err := s.exactPlan(target)
 	if err != nil {
@@ -283,10 +306,10 @@ func (s *Solid) inspectExactTarget(density float64, target exportTarget) (exchan
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ws.activeTab() != j.tab || j.tab.rev != j.rev || j.tab.asmDrag != nil {
+	if s.ws.activeTab() != j.tab || j.tab.rev != j.rev || j.tab.asmDrag != nil || j.tab.editID != "" || j.tab.edit3DID != "" || j.tab.dragSession != nil {
 		return exchange.Report{}, fmt.Errorf("文档已更改，请重新检查精确几何")
 	}
-	report.FrameID = target.frameID
+	report.FrameID, report.BodyIndices = target.frameID, slices.Clone(target.bodyIndices)
 	return report, nil
 }
 
@@ -296,6 +319,9 @@ func (s *Solid) exportExact(format, path string) (exchange.Report, error) {
 
 func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchange.Report, error) {
 	var report exchange.Report
+	if err := target.checkFormat(format); err != nil {
+		return report, err
+	}
 	if err := validatePartExtension(format, path); err != nil {
 		return report, err
 	}
@@ -309,7 +335,7 @@ func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchang
 	err = stageFile(path, func(out *os.File) error {
 		var e error
 		report, e = j.evaluate(format, out)
-		report.FrameID = target.frameID
+		report.FrameID, report.BodyIndices = target.frameID, slices.Clone(target.bodyIndices)
 		return e
 	}, func(tmp, dst string) error {
 		return s.publishExact(j, tmp, dst, report)
@@ -319,7 +345,7 @@ func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchang
 
 func (s *Solid) publishExact(j exactJob, tmp, dst string, report exchange.Report) error {
 	s.mu.Lock()
-	if s.ws.activeTab() != j.tab || j.tab.rev != j.rev || j.tab.asmDrag != nil {
+	if s.ws.activeTab() != j.tab || j.tab.rev != j.rev || j.tab.asmDrag != nil || j.tab.editID != "" || j.tab.edit3DID != "" || j.tab.dragSession != nil {
 		s.mu.Unlock()
 		return fmt.Errorf("文档已更改，已保留原文件。请重新导出")
 	}
@@ -332,7 +358,17 @@ func (s *Solid) publishExact(j exactJob, tmp, dst string, report exchange.Report
 		summary = fmt.Sprintf("%d 个零件实例 · %s", report.Instances, summary)
 	}
 	j.tab.last = fmt.Sprintf("已导出并回读 %s · %s", filepath.Base(dst), summary)
-	s.unlockAndNotify(true)
+	// A successful read-only export changes only the status text. Do not
+	// invalidate the selection or notify MCP of a model edit.
+	notify := s.onNotify
+	var view Snapshot
+	if notify != nil {
+		view = s.snapshot(true)
+	}
+	s.mu.Unlock()
+	if notify != nil {
+		notify(view)
+	}
 	return nil
 }
 

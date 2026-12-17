@@ -1,10 +1,11 @@
 import type { InertiaTensor, Report, Snapshot } from "./mygo";
+import { escapeHTML } from "./ui";
 import { addFrameSelector } from "./ui_datum";
 
 interface Actions {
   close(): void;
-  export(format: string): void;
-  inspect(density: number, frameId: string): Promise<void>;
+  export(format: string, indices?: number[]): void;
+  inspect(density: number, frameId: string, indices?: number[]): Promise<void>;
 }
 
 function number(value: number, decimals = 4) {
@@ -27,6 +28,19 @@ export function renderExactPanel(host: HTMLElement, snapshot: Snapshot, report: 
   const frame = report.frameId || "";
   const center = mass?.centerOfMass;
   const density = mass?.density ?? 0;
+  const indices = report.bodyIndices;
+  const selectable = !assembly && !m.surfaceFaces && snapshot.bodies.length > 1 && snapshot.bodies.length <= 256;
+  const scope = selectable ? `<section class="exact-scope">
+      <div class="pm-row">
+        <strong>测量与导出范围</strong>
+        <button type="button" class="iconbtn" id="exact-all" ${indices ? "" : "disabled"}>全部</button>
+      </div>
+      <div class="exact-bodies">${snapshot.bodies.map((b, i) => `<label class="pm-check">
+        <input type="checkbox" data-exact-body="${i}" ${!indices || indices.includes(i) ? "checked" : ""}/>
+        ${escapeHTML(b.name || `实体 ${i + 1}`)}
+      </label>`).join("")}</div>
+      <div class="pm-note">已选 ${indices?.length ?? snapshot.bodies.length} / ${snapshot.bodies.length} 个实体，重叠体积分别计入。</div>
+    </section>` : "";
   const shape = m.surfaceFaces ? m.solids ? "实体和开放曲面" : "开放曲面" : "闭合实体";
   const densityInput = mass && !assembly ? `<form class="pm-row exact-density">
       <label for="exact-density">密度 kg/m³</label>
@@ -39,6 +53,7 @@ export function renderExactPanel(host: HTMLElement, snapshot: Snapshot, report: 
     </div></div>
     <div class="pm-body">
       <div class="pm-msg-box info">OCCT 7.9.3 已验证${shape}</div>
+      ${scope}
       <div class="pm-dims">
         ${assembly ? `<span>零件定义 / 实例</span><span>${report.parts} / ${report.instances}</span>
         <span>子装配实例</span><span>${report.subassemblies ?? 0}</span>` : ""}
@@ -71,7 +86,25 @@ export function renderExactPanel(host: HTMLElement, snapshot: Snapshot, report: 
     </div></div>`;
   host.querySelector("#pm-cancel")!.addEventListener("click", actions.close);
   host.querySelectorAll<HTMLButtonElement>("[data-exact]").forEach(b =>
-    b.addEventListener("click", () => actions.export(b.dataset.exact!)));
+    b.addEventListener("click", () => actions.export(b.dataset.exact!, indices)));
+  if (selectable) {
+    const checks = Array.from(host.querySelectorAll<HTMLInputElement>("[data-exact-body]"));
+    const select = (next?: number[]) => {
+      // A pending selection must never export the preceding report.
+      host.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement>("input,select,button:not(#pm-cancel)")
+        .forEach(el => { el.disabled = true; });
+      void actions.inspect(density, frame, next);
+    };
+    checks.forEach(cb => {
+      cb.disabled = cb.checked && indices?.length === 1;
+      cb.onchange = () => {
+        const next = checks.filter(el => el.checked).map(el => Number(el.dataset.exactBody));
+        if (next.length) select(next.length === checks.length ? undefined : next);
+        else cb.checked = true;
+      };
+    });
+    host.querySelector<HTMLButtonElement>("#exact-all")!.onclick = () => select();
+  }
   if (!mass) return;
   const pole = host.querySelector<HTMLSelectElement>("#exact-pole")!;
   pole.onchange = () => {
@@ -83,11 +116,11 @@ export function renderExactPanel(host: HTMLElement, snapshot: Snapshot, report: 
   input.oninput = () => input.setCustomValidity(input.valueAsNumber > 0 ? "" : "请输入正密度");
   form.onsubmit = e => {
     e.preventDefault();
-    if (input.valueAsNumber > 0) void actions.inspect(input.valueAsNumber, frame);
+    if (input.valueAsNumber > 0) void actions.inspect(input.valueAsNumber, frame, indices);
   };
   addFrameSelector(host, snapshot, frame, id => {
     const select = host.querySelector<HTMLSelectElement>("#datum-measureFrame")!;
     select.value = frame;
-    if (form.reportValidity() && input.valueAsNumber > 0) void actions.inspect(input.valueAsNumber, id);
+    if (form.reportValidity() && input.valueAsNumber > 0) void actions.inspect(input.valueAsNumber, id, indices);
   });
 }

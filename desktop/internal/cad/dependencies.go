@@ -168,6 +168,9 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 			link(f.ID, id)
 		}
 		link(f.ID, f.SourceFeature)
+		for _, ref := range f.BodyRefs {
+			topo(f.ID, ref.Anchor)
+		}
 		for _, source := range f.SurfaceIDs {
 			link(f.ID, source)
 		}

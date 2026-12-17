@@ -326,7 +326,7 @@ func trySmoothRim(f *Feature, res *BuildResult, hits []detailEdge, refs []EdgeRe
 			}
 			var picks []detailPick
 			for _, g := range p.edges {
-				pick, err := f.detailDimensions(detailEdge{curve: &g, rimNormal: p.axis})
+				pick, err := f.detailDimensions(detailEdge{body: bi, curve: &g, rimNormal: p.axis})
 				if err != nil {
 					return nil, true, err
 				}

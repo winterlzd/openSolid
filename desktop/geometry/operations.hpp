@@ -31,7 +31,8 @@ constexpr int stationFilletEdges = 23;
 constexpr int knitSolidBody = 24;
 constexpr int normalWallBody = 25;
 constexpr int scopedBodies = 26;
-constexpr int lastKind = scopedBodies;
+constexpr int assemblyPrism = 27;
+constexpr int lastKind = assemblyPrism;
 
 TopoDS_Shape editBodies(const TopoDS_Shape &base, const std::vector<double> &parameters);
 

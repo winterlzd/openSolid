@@ -25,6 +25,7 @@ import (
 const fileLimit = 224 << 20
 
 type Report struct {
+	BodyIndices    []int             `json:"bodyIndices,omitempty"`
 	FrameID        string            `json:"frameId,omitempty"`
 	MassProperties *cad.ExactMass    `json:"massProperties,omitempty"`
 	Parts          int               `json:"parts,omitempty"`

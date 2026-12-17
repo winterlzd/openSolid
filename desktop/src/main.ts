@@ -3327,13 +3327,15 @@ async function selectProfileIssue(id: string, issue: ProfileIssue) {
   showToast(issue.message, issue.severity === "error");
 }
 
-async function inspectExact(density: number, frame: string) {
+async function inspectExact(density: number, frame: string, indices?: number[]) {
   if (!snap) return;
   const { docId, revision } = snap;
   const request = ++exactRequest;
   const before = evalPanel;
   try {
-    const report = await Solid.inspectExactInFrame(density, frame);
+    const report = indices?.length
+      ? await Solid.inspectExactBodies(density, frame, indices, docId, revision)
+      : await Solid.inspectExactInFrame(density, frame);
     if (request !== exactRequest || evalPanel !== before || snap?.docId !== docId || snap.revision !== revision) return;
     exactResult = report;
     asmPanel = null;
@@ -3399,7 +3401,13 @@ function renderProps() {
   if (evalPanel === "exact" && exactResult) {
     renderExactPanel(panel, snap, exactResult, {
       inspect: inspectExact,
-      export: format => { void runCommand(`export:${format}`); },
+      export: (format, indices) => {
+        if (indices?.length) {
+          void exportModelFile(format, undefined, indices).catch(err => showToast(err, true));
+        } else {
+          void runCommand(`export:${format}`);
+        }
+      },
       close: () => {
         exactRequest++;
         exactResult = null;
@@ -4707,18 +4715,23 @@ function openDatumEditor(frame: boolean, id?: string, originId?: string) {
   render();
 }
 
-async function exportModelFile(format:string, frameId?:string) {
+async function exportModelFile(format:string, frameId?:string, indices?:number[]) {
   if (!snap) return "";
   const { docId,revision } = snap;
   let exportFormat = format;
   const decision = await confirmStepIgesExport(snap, format);
   if (decision === "cancel") return "";
-  if (decision === "mesh-step") exportFormat = "step";
+  if (decision === "mesh-step") {
+    if (indices?.length) throw new Error("选中实体需要精确 STEP 或 IGES 导出");
+    exportFormat = "step";
+  }
   if (!snap || snap.docId !== docId || snap.revision !== revision) throw new Error("文档已更改，请重新导出");
   const output = frameId ?? await selectOutputFrame(snap);
   if (output === null) return "";
   if (snap.docId !== docId || snap.revision !== revision) throw new Error("文档已更改，请重新导出");
-  const path = await Solid.exportFileInFrame(exportFormat,output);
+  const path = indices?.length
+    ? await Solid.exportBodiesInFrame(exportFormat, output, indices, docId, revision)
+    : await Solid.exportFileInFrame(exportFormat, output);
   if (path) apply(await Solid.stateFor(lastBodyRev));
   return path;
 }
@@ -5835,8 +5848,15 @@ function openBodyFeaturePM(rawKind: string) {
   if ((kind === "fillet" || kind === "chamfer") && selectedEdges.length > 0) {
     draft.edges = [...selectedEdges];
   }
-  if (kind === "combine") {
-    draft.combineOp = "add";
+  if (["moveCopyBody", "splitBody", "combine", "deleteKeepBody"].includes(kind)) {
+    draft.sketchId = "";
+    draft.angle = 0;
+  }
+  if (kind === "combine") draft.combineOp = "add";
+  if (kind === "deleteKeepBody") draft.bodyIndices = [0];
+  if (kind === "moveCopyBody") {
+    draft.delta = { x: 20, y: 0, z: 0 };
+    draft.count = 1;
   }
   vpSelection = vpSelection.filter((s) => s.kind === "edge" || s.kind === "face");
   selectedTreeKeys = [];

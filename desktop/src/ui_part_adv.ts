@@ -7,7 +7,7 @@ import type {
   Snapshot,
   Vec3,
 } from "./mygo";
-import { fromUserUnit, type FeatureDraft, type UnitSystem } from "./ui";
+import { fromUserUnit, toUserUnit, type FeatureDraft, type UnitSystem } from "./ui";
 
 // W2-B: Exclusive UI module for Advanced Part Features, 3D Curves,
 // Direct Body Editing, Material Library, and Surface/Draft Evaluation.
@@ -35,6 +35,7 @@ export interface PartAdvDraftFields {
   elliptical?: boolean;
   continuousDome?: boolean;
   wrapType?: string;
+  inputBodyCount?: number;
   bodyIndices?: number[];
   consumeBodies?: number[];
   consumeCut?: boolean;
@@ -242,10 +243,27 @@ export function renderPartAdvFeatureFields(
     `<option value="">（首个实体）</option>` +
     snap.features.map((f) => `<option value="${f.id}" ${f.id === selId ? "selected" : ""}>${esc(f.name)}</option>`).join("");
 
-  const bodyCheckboxes = (selected: number[]) =>
-    snap.bodies.map((b, idx) => `
-      <label class="pm-check"><input type="checkbox" data-body-idx="${idx}" ${selected.includes(idx) ? "checked" : ""}/>${esc(b.name || `实体 ${idx + 1}`)}</label>
+  // When editing earlier history the final model may contain fewer bodies.
+  const bodyNames = draft.inputBodyCount
+    ? Array.from({ length: draft.inputBodyCount }, (_, i) => `实体 ${i + 1}`)
+    : snap.bodies.map((b, i) => b.name || `实体 ${i + 1}`);
+  const all = bodyNames.map((_, i) => i);
+  const selected = draft.bodyIndices?.length ? draft.bodyIndices : all;
+  const bodyCheckboxes = (indices: number[], minimum = 1) =>
+    bodyNames.map((name, i) => `
+      <label class="pm-check"><input type="checkbox" data-body-idx="${i}" ${indices.includes(i) ? "checked" : ""}
+        ${indices.includes(i) && indices.length <= minimum ? "disabled" : ""}/>${esc(name)}</label>
     `).join("") || `<div class="pm-note">当前没有实体</div>`;
+  const bindBodies = (main?: number) => {
+    body.querySelectorAll<HTMLInputElement>("[data-body-idx]").forEach(cb => cb.addEventListener("change", () => {
+      const indices = Array.from(body.querySelectorAll<HTMLInputElement>("[data-body-idx]:checked"), el => Number(el.dataset.bodyIdx));
+      if (main !== undefined && indices.includes(main)) {
+        indices.splice(indices.indexOf(main), 1);
+        indices.unshift(main);
+      }
+      update({ bodyIndices: indices });
+    }));
+  };
 
   // 1. Extended Sweep (Boss & Cut + 3D Curve Path!)
   if (draft.kind === "sweep") {
@@ -329,8 +347,16 @@ export function renderPartAdvFeatureFields(
           <button type="button" data-comb="common" class="${op === "common" ? "on" : ""}">共同</button>
         </div>
       </div>
-      <div class="pm-note">当前零件共有 ${snap.bodies.length} 个实体（组合需要 ≥ 2 个实体）。</div>
+      ${op === "subtract" ? `<div class="pm-row"><label for="adv-main-body">主实体</label>
+        <select id="adv-main-body">${selected.map(i => `<option value="${i}">${esc(bodyNames[i] ?? "引用失效")}</option>`).join("")}</select></div>` : ""}
+      <div class="pm-note">${op === "subtract" ? "从主实体中减去其余勾选实体。" : ""}至少选择两个实体，未选中的实体保持不变。</div>
+      ${bodyCheckboxes(selected, 2)}
     `));
+    bindBodies(selected[0]);
+    body.querySelector<HTMLSelectElement>("#adv-main-body")?.addEventListener("change", e => {
+      const main = Number((e.target as HTMLSelectElement).value);
+      update({ bodyIndices: [main, ...selected.filter(i => i !== main)] });
+    });
     body.querySelectorAll<HTMLButtonElement>("[data-comb]").forEach((b) =>
       b.addEventListener("click", () => update({ combineOp: b.dataset.comb })));
     return true;
@@ -542,6 +568,8 @@ export function renderPartAdvFeatureFields(
       <div class="pm-row"><label>或剪裁草图</label><select id="adv-sketch"><option value="">（使用基准面）</option>${sketchOpts(draft.sketchId)}</select></div>
       <label class="pm-check"><input type="checkbox" id="adv-consume" ${draft.consumeCut ? "checked" : ""}/>消耗切除的实体</label>
     `));
+    body.appendChild(makeAdvGroup("分割范围", bodyCheckboxes(selected)));
+    bindBodies();
     body.querySelectorAll<HTMLButtonElement>("[data-sp]").forEach((b) =>
       b.addEventListener("click", () => update({ mirrorPlane: b.dataset.sp as StandardPlaneID, sketchId: "" })));
     body.querySelector<HTMLSelectElement>("#adv-sketch")?.addEventListener("change", (e) => update({ sketchId: (e.target as HTMLSelectElement).value }));
@@ -552,47 +580,39 @@ export function renderPartAdvFeatureFields(
   // 12. Move / Copy Body
   if (draft.kind === "moveCopyBody") {
     const del = draft.delta ?? { x: 20, y: 0, z: 0 };
-    const selBodies = draft.bodyIndices ?? [];
-    body.appendChild(makeAdvGroup("要移动/复制的实体", bodyCheckboxes(selBodies)));
+    body.appendChild(makeAdvGroup("要移动/复制的实体", bodyCheckboxes(selected)));
     body.appendChild(makeAdvGroup("平移与旋转", `
       <label class="pm-check"><input type="checkbox" id="adv-mc-copy" ${draft.copy ? "checked" : ""}/>复制实体</label>
       ${draft.copy ? `<div class="pm-row"><label>复制份数</label><input type="number" id="adv-mc-cnt" value="${draft.count || 1}" step="1" min="1" max="500"/></div>` : ""}
-      <div class="pm-row"><label>ΔX</label><input type="number" id="adv-dx" value="${del.x}" step="1"/><span class="unit">${unitStr}</span></div>
-      <div class="pm-row"><label>ΔY</label><input type="number" id="adv-dy" value="${del.y}" step="1"/><span class="unit">${unitStr}</span></div>
-      <div class="pm-row"><label>ΔZ</label><input type="number" id="adv-dz" value="${del.z}" step="1"/><span class="unit">${unitStr}</span></div>
+      <div class="pm-row"><label>ΔX</label><input type="number" id="adv-dx" value="${toUserUnit(del.x, units)}" step="1"/><span class="unit">${unitStr}</span></div>
+      <div class="pm-row"><label>ΔY</label><input type="number" id="adv-dy" value="${toUserUnit(del.y, units)}" step="1"/><span class="unit">${unitStr}</span></div>
+      <div class="pm-row"><label>ΔZ</label><input type="number" id="adv-dz" value="${toUserUnit(del.z, units)}" step="1"/><span class="unit">${unitStr}</span></div>
       <div class="pm-row"><label>绕 X 旋转</label><input type="number" id="adv-rx" value="${draft.rotX ?? 0}" step="15"/><span class="unit">°</span></div>
       <div class="pm-row"><label>绕 Y 旋转</label><input type="number" id="adv-ry" value="${draft.rotY ?? 0}" step="15"/><span class="unit">°</span></div>
       <div class="pm-row"><label>绕 Z 旋转</label><input type="number" id="adv-rz" value="${draft.rotZ ?? 0}" step="15"/><span class="unit">°</span></div>
     `));
-    const bindBodies = () => {
-      const idxs: number[] = [];
-      body.querySelectorAll<HTMLInputElement>("[data-body-idx]").forEach((cb) => {
-        if (cb.checked) idxs.push(Number(cb.dataset.bodyIdx));
-      });
-      update({ bodyIndices: idxs });
-    };
-    body.querySelectorAll<HTMLInputElement>("[data-body-idx]").forEach((cb) => cb.addEventListener("change", bindBodies));
+    bindBodies();
     body.querySelector<HTMLInputElement>("#adv-mc-copy")?.addEventListener("change", (e) => update({ copy: (e.target as HTMLInputElement).checked, count: draft.count || 1 }));
-    body.querySelector<HTMLInputElement>("#adv-mc-cnt")?.addEventListener("change", (e) => update({ count: Number((e.target as HTMLInputElement).value) }));
+    body.querySelector<HTMLInputElement>("#adv-mc-cnt")?.addEventListener("input", (e) => update({ count: Number((e.target as HTMLInputElement).value) }, true));
     const bindDelta = () => update({
       delta: {
-        x: Number(body.querySelector<HTMLInputElement>("#adv-dx")?.value ?? 0),
-        y: Number(body.querySelector<HTMLInputElement>("#adv-dy")?.value ?? 0),
-        z: Number(body.querySelector<HTMLInputElement>("#adv-dz")?.value ?? 0),
+        x: fromUserUnit(Number(body.querySelector<HTMLInputElement>("#adv-dx")?.value ?? 0), units),
+        y: fromUserUnit(Number(body.querySelector<HTMLInputElement>("#adv-dy")?.value ?? 0), units),
+        z: fromUserUnit(Number(body.querySelector<HTMLInputElement>("#adv-dz")?.value ?? 0), units),
       },
-    });
-    body.querySelector("#adv-dx")?.addEventListener("change", bindDelta);
-    body.querySelector("#adv-dy")?.addEventListener("change", bindDelta);
-    body.querySelector("#adv-dz")?.addEventListener("change", bindDelta);
-    body.querySelector<HTMLInputElement>("#adv-rx")?.addEventListener("change", (e) => update({ rotX: Number((e.target as HTMLInputElement).value) }));
-    body.querySelector<HTMLInputElement>("#adv-ry")?.addEventListener("change", (e) => update({ rotY: Number((e.target as HTMLInputElement).value) }));
-    body.querySelector<HTMLInputElement>("#adv-rz")?.addEventListener("change", (e) => update({ rotZ: Number((e.target as HTMLInputElement).value) }));
+    }, true);
+    body.querySelector("#adv-dx")?.addEventListener("input", bindDelta);
+    body.querySelector("#adv-dy")?.addEventListener("input", bindDelta);
+    body.querySelector("#adv-dz")?.addEventListener("input", bindDelta);
+    body.querySelector<HTMLInputElement>("#adv-rx")?.addEventListener("input", (e) => update({ rotX: Number((e.target as HTMLInputElement).value) }, true));
+    body.querySelector<HTMLInputElement>("#adv-ry")?.addEventListener("input", (e) => update({ rotY: Number((e.target as HTMLInputElement).value) }, true));
+    body.querySelector<HTMLInputElement>("#adv-rz")?.addEventListener("input", (e) => update({ rotZ: Number((e.target as HTMLInputElement).value) }, true));
     return true;
   }
 
   // 13. Delete / Keep Body
   if (draft.kind === "deleteKeepBody") {
-    const selBodies = draft.bodyIndices ?? (snap.bodies.length > 0 ? [0] : []);
+    const selBodies = draft.bodyIndices?.length ? draft.bodyIndices : [0];
     body.appendChild(makeAdvGroup("删除 / 保留实体", `
       <div class="pm-row"><label>类型</label>
         <div class="pm-seg">
@@ -604,13 +624,7 @@ export function renderPartAdvFeatureFields(
     `));
     body.querySelectorAll<HTMLButtonElement>("[data-dk]").forEach((b) =>
       b.addEventListener("click", () => update({ keepBodies: b.dataset.dk === "keep" })));
-    body.querySelectorAll<HTMLInputElement>("[data-body-idx]").forEach((cb) => cb.addEventListener("change", () => {
-      const idxs: number[] = [];
-      body.querySelectorAll<HTMLInputElement>("[data-body-idx]").forEach((el) => {
-        if (el.checked) idxs.push(Number(el.dataset.bodyIdx));
-      });
-      update({ bodyIndices: idxs });
-    }));
+    bindBodies();
     return true;
   }
 

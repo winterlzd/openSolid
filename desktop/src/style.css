@@ -3147,6 +3147,10 @@ dialog.sketch-repair { width:min(658px,96vw); }
 }
 .exact-mass { border-top: 1px solid var(--panel-line); padding-top: 7px; display: grid; gap: 6px; }
 .exact-mass > strong { font-size: 12px; }
+.exact-scope .pm-row { justify-content: space-between; }
+.exact-scope .iconbtn { width: auto; padding-inline: 6px; }
+.exact-bodies { max-height: 134px; overflow: auto; }
+.exact-bodies label { overflow-wrap: anywhere; }
 .exact-density { margin: 0; }
 .exact-density .iconbtn { flex: none; width: auto; padding-inline: 6px; font-size: 11px; }
 .exact-mass [data-mass] { font-weight: 600; }

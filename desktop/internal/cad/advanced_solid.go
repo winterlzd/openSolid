@@ -137,14 +137,14 @@ func stationRadii(stations []float64) []float64 {
 // reversed to keep adjacent face normals in winding order.
 func applyStationFillet(f *Feature, res *BuildResult, hits []detailEdge, refs []EdgeRef) (*Mesh, error) {
 	picks := make([]detailPick, len(hits))
-	exactable := len(res.Bodies) == 1
+	exactable := true
 	maxR := slices.Max(f.RadiusStations)
 	for i, h := range hits {
 		if h.curve != nil {
 			return nil, fmt.Errorf("多点变量圆角仅支持直边")
 		}
 		e := h.straight
-		picks[i] = detailPick{kind: "line", a: refs[i].A, b: refs[i].B, d1: maxR}
+		picks[i] = detailPick{body: h.body, kind: "line", a: refs[i].A, b: refs[i].B, d1: maxR}
 		if exactable {
 			a, b := res.Bodies[h.body].Faces[e.first], res.Bodies[h.body].Faces[e.second]
 			exactable = refs[i].TopoID != "" && e.Convex && a.Planar && b.Planar && math.Abs(e.N1.Dot(e.N2)) < 1e-7

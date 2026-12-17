@@ -283,7 +283,6 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Description: "Atomic ops",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -371,6 +370,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"format", "path"},
 			"properties": map[string]any{
+				"params":   objT,
 				"format":   map[string]any{"enum": []string{"design-csv", "pmi-csv", "flat-dxf", "bend-csv", "step-exact", "iges", "fcstd", "sldprt", "f3d", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
 				"path":     strT,
 				"frameId":  strT,

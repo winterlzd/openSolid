@@ -1182,6 +1182,10 @@ func extrudeRegionsOnPlane(regs []LoopSet, pl Plane, z0, z1 float64, featureID, 
 // BuildSplitBody splits solid body(ies) into multiple independent solid bodies using
 // a reference plane, planar face, or sketch plane/line, optionally consuming selected halves.
 func (d *Document) BuildSplitBody(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, error) {
+	return d.splitBodies(bodies, f, nil)
+}
+
+func (d *Document) splitBodies(bodies []*Mesh, f *Feature, res *BuildResult) ([]*Mesh, *Mesh, error) {
 	if len(bodies) == 0 {
 		return nil, nil, fmt.Errorf("分割实体需要已有实体")
 	}
@@ -1211,6 +1215,9 @@ func (d *Document) BuildSplitBody(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, e
 			splitPlane = sk.Plane
 		}
 	} else {
+		if _, ok := StandardPlane(f.MirrorPlane); !ok && f.MirrorPlane != "" && d.RefPlaneByID(f.MirrorPlane) == nil && f.MirrorPlaneFace == nil {
+			return nil, nil, fmt.Errorf("找不到分割平面 %s", f.MirrorPlane)
+		}
 		splitPlane = d.resolveMirrorPlane(f)
 	}
 
@@ -1220,35 +1227,40 @@ func (d *Document) BuildSplitBody(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, e
 	}
 	w := n.Dot(splitPlane.Origin)
 
-	consumeSet := map[int]bool{}
-	for _, idx := range f.ConsumeBodies {
-		consumeSet[idx] = true
-	}
-
+	// The sign of the plane defines the order within a split pair. Record
+	// the exact expected side count before filtering consumed pieces.
+	starts := make([]int, len(bodies)+1)
+	targeted := make([]bool, len(bodies))
 	var splitResults []*Mesh
 	splitOccurred := false
 	for bi, body := range bodies {
+		starts[bi] = len(splitResults)
 		if body == nil || len(body.Tris) == 0 {
-			continue
+			return nil, nil, fmt.Errorf("分割输入包含空实体")
 		}
 		// If BodyIndices is specified, only split those bodies.
 		if len(f.BodyIndices) > 0 && !slices.Contains(f.BodyIndices, bi) {
 			splitResults = append(splitResults, body)
 			continue
 		}
+		targeted[bi] = true
 		diag := body.diagonal()
 		extent := math.Max(diag*3, 100)
+		// A valid cutting plane can have its origin arbitrarily far along
+		// the plane. Centre the finite mesh cutter above the workpiece.
+		centre := body.Center()
+		centre = centre.Add(n.Scale(w - centre.Dot(n)))
 
 		// Negative half-space: n · p <= w
-		negHS := halfSpaceBox(PlanarFace{Normal: n, W: w, Center: splitPlane.Origin}, w, extent)
-		negCutID := makeFaceID(f.ID, fmt.Sprintf("split_neg_%d", bi))
+		negHS := halfSpaceBox(PlanarFace{Normal: n, W: w, Center: centre}, w, extent)
+		negCutID := makeFaceID(f.ID, fmt.Sprintf("split_neg_%d", f.bodySlot(bi)))
 		tagHalfSpaceCutFace(negHS, n, w, negCutID, f.ID)
 
 		// Positive half-space: (-n) · p <= -w  (i.e. n · p >= w)
 		posN := n.Scale(-1)
 		posW := -w
-		posHS := halfSpaceBox(PlanarFace{Normal: posN, W: posW, Center: splitPlane.Origin}, posW, extent)
-		posCutID := makeFaceID(f.ID, fmt.Sprintf("split_pos_%d", bi))
+		posHS := halfSpaceBox(PlanarFace{Normal: posN, W: posW, Center: centre}, posW, extent)
+		posCutID := makeFaceID(f.ID, fmt.Sprintf("split_pos_%d", f.bodySlot(bi)))
 		tagHalfSpaceCutFace(posHS, posN, posW, posCutID, f.ID)
 
 		partNeg := Intersect(body, negHS)
@@ -1258,11 +1270,8 @@ func (d *Document) BuildSplitBody(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, e
 
 		if hasNeg && hasPos {
 			splitOccurred = true
+			distinguishSplitFaces(partPos, partNeg, f.ID, f.bodySlot(bi))
 			splitResults = append(splitResults, partPos, partNeg)
-		} else if hasPos {
-			splitResults = append(splitResults, partPos)
-		} else if hasNeg {
-			splitResults = append(splitResults, partNeg)
 		} else {
 			splitResults = append(splitResults, body)
 		}
@@ -1271,13 +1280,28 @@ func (d *Document) BuildSplitBody(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, e
 		return nil, nil, fmt.Errorf("分割工具平面未将实体分割为多个独立实体")
 	}
 
-	// Apply ConsumeBodies / ConsumeCut filtering.
+	starts[len(bodies)] = len(splitResults)
+	indices, refs, err := bindBodyReferences(splitResults, f.ConsumeBodies, f.ConsumeRefs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("分割消耗选择无效：%w", err)
+	}
+	f.ConsumeBodies, f.ConsumeRefs = indices, refs
+	consumeSet := map[int]bool{}
+	for _, i := range indices {
+		consumeSet[i] = true
+	}
+	if f.ConsumeCut && len(indices) == 0 {
+		// Consume a negative piece, never an unrelated unsplit body.
+		for i := len(bodies) - 1; i >= 0; i-- {
+			if starts[i+1]-starts[i] == 2 {
+				consumeSet[starts[i]+1] = true
+				break
+			}
+		}
+	}
 	var finalBodies []*Mesh
 	for idx, b := range splitResults {
 		if consumeSet[idx] {
-			continue
-		}
-		if f.ConsumeCut && len(consumeSet) == 0 && idx == len(splitResults)-1 {
 			continue
 		}
 		finalBodies = append(finalBodies, b)
@@ -1288,6 +1312,9 @@ func (d *Document) BuildSplitBody(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, e
 	effect := &Mesh{}
 	for _, b := range finalBodies {
 		effect.Append(b)
+	}
+	if res != nil {
+		res.captureSplit(f.ID, bodies, starts, targeted, consumeSet, splitPlane)
 	}
 	return finalBodies, effect, nil
 }
@@ -1375,7 +1402,7 @@ func BuildMoveCopyBody(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, error) {
 			mat := bodyPlacement(f, float64(c))
 			for _, idx := range targetIdxs {
 				cp := bodies[idx].Transform(mat)
-				cp.renamePatternFaces(f.ID, fmt.Sprintf("copy%d_b%d", c, idx))
+				cp.renamePatternFaces(f.ID, fmt.Sprintf("copy%d_b%d", c, f.bodySlot(idx)))
 				outBodies = append(outBodies, cp)
 				effect.Append(cp)
 			}
@@ -1423,6 +1450,9 @@ func BuildDeleteKeepBody(bodies []*Mesh, f *Feature) ([]*Mesh, *Mesh, error) {
 		} else {
 			removed.Append(b)
 		}
+	}
+	if len(kept) == 0 {
+		return nil, nil, fmt.Errorf("删除或保留后至少需要一个实体")
 	}
 	return kept, removed, nil
 }

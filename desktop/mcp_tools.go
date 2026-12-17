@@ -275,6 +275,7 @@ type mcpInspectArgs struct {
 	Source      string             `json:"source,omitempty"`
 	IncludeMeta *bool              `json:"includeMeta,omitempty"`
 	BodyIndex   *int               `json:"bodyIndex,omitempty"`
+	BodyIndices mcpBodyIndices     `json:"bodyIndices,omitempty"`
 	PlanarOnly  bool               `json:"planarOnly,omitempty"`
 	Normal      []float64          `json:"normal,omitempty"`
 	Origin      []float64          `json:"origin,omitempty"`
@@ -322,6 +323,9 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 	args, err := mcp.DecodeArgs[mcpInspectArgs](flattenMCPParams(raw))
 	if err != nil {
 		return nil, err
+	}
+	if args.BodyIndices != nil && !strings.EqualFold(strings.TrimSpace(args.What), "exact") {
+		return nil, mcp.InvalidParamsError("bodyIndices requires what=exact")
 	}
 	if strings.EqualFold(strings.TrimSpace(args.What), "select") {
 		return a.inspectSelection(ctx, raw), nil
@@ -583,13 +587,17 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 	case "compare":
 		return a.inspectComparison(args), nil
 	case "exact":
+		indices, err := exactBodySelection(flattenMCPParams(raw), args.BodyIndex, args.BodyIndices)
+		if err != nil {
+			return nil, err
+		}
 		a.svc.mu.Lock()
 		t := a.svc.ws.activeTab()
 		if conflict := args.conflictLocked(t); conflict != nil {
 			a.svc.mu.Unlock()
 			return conflict, nil
 		}
-		target := exportTarget{frameID: args.FrameID, id: t.id, rev: t.rev}
+		target := exportTarget{frameID: args.FrameID, id: t.id, rev: t.rev, bodyIndices: indices}
 		a.svc.mu.Unlock()
 		report, err := a.svc.inspectExactTarget(args.Density, target)
 		if err != nil {
@@ -1066,6 +1074,7 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		"kind": string(f.Kind),
 		"op":   f.Op,
 	}
+	describeBodySelection(item, t.partBuild, f)
 	if f.SketchID != "" {
 		item["sketchId"] = f.SketchID
 	}
@@ -2692,13 +2701,17 @@ func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, er
 // --- 9. export ---
 
 type mcpExportArgs struct {
-	FrameID  string `json:"frameId,omitempty"`
-	Format   string `json:"format"`
-	Path     string `json:"path"`
-	SketchID string `json:"sketchId,omitempty"`
+	mcpRevisionGuard
+	BodyIndex   *int           `json:"bodyIndex,omitempty"`
+	BodyIndices mcpBodyIndices `json:"bodyIndices,omitempty"`
+	FrameID     string         `json:"frameId,omitempty"`
+	Format      string         `json:"format"`
+	Path        string         `json:"path"`
+	SketchID    string         `json:"sketchId,omitempty"`
 }
 
 func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
+	raw = flattenMCPParams(raw)
 	args, err := mcp.DecodeArgs[mcpExportArgs](raw)
 	if err != nil {
 		return nil, err
@@ -2709,9 +2722,21 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 		return nil, mcp.InvalidParamsError("format and path are required")
 	}
 
+	indices, err := exactBodySelection(raw, args.BodyIndex, args.BodyIndices)
+	if err != nil {
+		return nil, err
+	}
 	a.svc.mu.Lock()
 	active := a.svc.ws.activeTab()
-	target := exportTarget{frameID: args.FrameID, id: active.id, rev: active.rev}
+	if conflict := args.conflictLocked(active); conflict != nil {
+		a.svc.mu.Unlock()
+		return conflict, nil
+	}
+	target := exportTarget{frameID: args.FrameID, id: active.id, rev: active.rev, bodyIndices: indices}
+	if err := target.checkFormat(format); err != nil {
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(err.Error()), nil
+	}
 	kind := active.kind
 	if target.frameID != "" && (kind != DocKindPart || format == "dxf") {
 		a.svc.mu.Unlock()

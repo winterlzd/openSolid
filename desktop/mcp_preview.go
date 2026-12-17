@@ -88,6 +88,14 @@ func decodePreviewInspection(raw json.RawMessage) (*previewInspection, error) {
 	if args.hasSurfaceProbe() && args.What != "surfaces" {
 		return nil, mcp.InvalidParamsError("uv, patch, pole, throughPoint and boundary are for what=surfaces")
 	}
+	if args.What == "exact" {
+		args.BodyIndices, err = exactBodySelection(flattenMCPParams(raw), args.BodyIndex, args.BodyIndices)
+		if err != nil {
+			return nil, err
+		}
+	} else if args.BodyIndices != nil {
+		return nil, mcp.InvalidParamsError("bodyIndices requires inspect.what=exact")
+	}
 	section := false
 	switch args.What {
 	case "", "views", "three_views", "projection", "projections":

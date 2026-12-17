@@ -123,7 +123,7 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 	case FeatMirror:
 		return ExactSupportExact, "支持 整体镜像", "Supports full-body mirror"
 	case FeatScale:
-		return ExactSupportExact, "支持 等比缩放", "Supports uniform scale"
+		return ExactSupportExact, "支持以各实体质心为中心的等比或分轴缩放", "Supports uniform and axis-specific scaling about each solid centroid"
 	case FeatRib:
 		return ExactSupportMeshOnly,
 			"筋特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
@@ -133,7 +133,7 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 			"拔模特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
 			"Draft feature is currently mesh-only and not supported by OCCT exact export"
 	case FeatCombine:
-		return ExactSupportExact, "支持 组合相加或公共部分", "Supports union or common of entire bodies"
+		return ExactSupportExact, "支持组合相加、相减和公共部分，局部选择需唯一匹配", "Supports union, ordered subtraction and intersection of identifiable bodies"
 	case FeatSplitLine:
 		return ExactSupportMeshOnly,
 			"分割线特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
@@ -143,15 +143,11 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 			"螺纹线特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
 			"Thread feature is currently mesh-only and not supported by OCCT exact export"
 	case FeatSplitBody:
-		return ExactSupportMeshOnly,
-			"分割实体特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Split body feature is currently mesh-only and not supported by OCCT exact export"
+		return ExactSupportExact, "支持精确平面分割，平面两侧需各生成一个实体", "Supports a planar split into two solids per intersected body"
 	case FeatMoveCopyBody:
-		return ExactSupportExact, "支持 全部实体的刚性移动或复制", "Supports rigid movement or copies of all bodies"
+		return ExactSupportExact, "支持全部或可唯一匹配实体的刚性移动和复制", "Supports rigid movement or copies of identifiable bodies"
 	case FeatDeleteKeepBody:
-		return ExactSupportMeshOnly,
-			"删除/保留实体特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Delete/keep body feature is currently mesh-only and not supported by OCCT exact export"
+		return ExactSupportExact, "支持删除或保留可唯一匹配的实体", "Supports removing or keeping identifiable bodies"
 	case FeatCurvePattern:
 		return ExactSupportMeshOnly,
 			"曲线驱动阵列当前仅支持网格建模，暂不支持 OCCT 精确导出",
@@ -296,10 +292,10 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 				tier, zh, en = st, szh, sen
 			}
 		}
-	case FeatScale, FeatMirror, FeatMoveCopyBody, FeatCombine:
+	case FeatScale, FeatMirror, FeatMoveCopyBody, FeatCombine, FeatSplitBody, FeatDeleteKeepBody:
 		if build != nil && d != nil {
 			if _, err := d.exactBodies(f, build); err != nil {
-				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Body operation requires a supported whole-body selection"
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Body operation needs identifiable input bodies"
 			}
 		}
 	case FeatSweep:
@@ -354,9 +350,9 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 	case FeatShell:
 		if len(f.FaceThickness) > 0 {
 			if _, err := exactHollow(f, build); err != nil {
-				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Exact multi-thickness shells require a single planar-faced solid and resolved wall selections"
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Exact multi-thickness shells require planar-faced solids and resolved wall selections"
 			} else {
-				zh, en = "支持 OCCT 单个全平面实体多厚度抽壳", "Supports exact multi-thickness shelling of a single planar-faced solid"
+				zh, en = "支持 OCCT 全平面实体多厚度抽壳", "Supports exact multi-thickness shelling of planar-faced solids"
 			}
 			break
 		}
@@ -398,6 +394,11 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 				zh = "曲面截面包含离散近似曲线，当前仅支持网格导出"
 				en = "Surface with approximate curves is currently mesh-only"
 			}
+		}
+	}
+	if build != nil {
+		if edit := build.bodyEdits[f.ID]; edit != nil && edit.problem != "" {
+			tier, zh, en = ExactSupportMeshOnly, edit.problem, "Cannot identify the selected bodies for exact reconstruction"
 		}
 	}
 	return ExactFeatureCapability{

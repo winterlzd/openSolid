@@ -182,6 +182,7 @@ type FeatureInput struct {
 	Elliptical        bool     `json:"elliptical,omitempty"`
 	ContinuousDome    bool     `json:"continuousDome,omitempty"`
 	WrapType          string   `json:"wrapType,omitempty"`
+	InputBodyCount    int      `json:"inputBodyCount,omitempty"`
 	BodyIndices       []int    `json:"bodyIndices,omitempty"`
 	ConsumeBodies     []int    `json:"consumeBodies,omitempty"`
 	ConsumeCut        bool     `json:"consumeCut,omitempty"`
@@ -891,12 +892,30 @@ func (s *Solid) ExportFile(format string) (string, error) {
 	return s.ExportFileInFrame(format, "")
 }
 func (s *Solid) ExportFileInFrame(format, frameID string) (string, error) {
+	return s.exportDialog(format, exportTarget{frameID: frameID})
+}
+
+// ExportBodiesInFrame ties a selection to the revision shown in the panel.
+func (s *Solid) ExportBodiesInFrame(format, frameID string, indices []int, docID string, revision int) (string, error) {
+	if len(indices) == 0 || docID == "" {
+		return "", fmt.Errorf("请选择当前零件中的实体")
+	}
+	return s.exportDialog(format, exportTarget{frameID: frameID, bodyIndices: slices.Clone(indices), id: docID, rev: revision})
+}
+
+func (s *Solid) exportDialog(format string, target exportTarget) (string, error) {
 	ext := normalizeExportFormat(format)
+	if err := target.checkFormat(ext); err != nil {
+		return "", err
+	}
+	frameID := target.frameID
 	s.mu.Lock()
 	t := s.ws.activeTab()
 	kind := t.kind
 	title := t.title()
-	target := exportTarget{frameID: frameID, id: t.id, rev: t.rev}
+	if target.id == "" {
+		target.id, target.rev = t.id, t.rev
+	}
 	if err := target.validate(t); err != nil {
 		s.mu.Unlock()
 		return "", err
@@ -910,6 +929,12 @@ func (s *Solid) ExportFileInFrame(format, frameID string) (string, error) {
 		}
 		hasBodies = t.partBuild != nil && (len(t.partBuild.Bodies) > 0 || isExactFormat(ext) && len(t.partBuild.Surfaces) > 0)
 		title = strings.TrimSuffix(title, ".osd")
+		if len(target.bodyIndices) > 0 {
+			title += fmt.Sprintf("-实体%d", target.bodyIndices[0]+1)
+			if len(target.bodyIndices) > 1 {
+				title += fmt.Sprintf("等%d个", len(target.bodyIndices))
+			}
+		}
 		if isExactFormat(ext) && t.partDoc != nil {
 			if summary, _ := t.partDoc.ExactReadiness(t.partBuild); summary.MeshOnlyCount > 0 {
 				s.mu.Unlock()
@@ -989,6 +1014,9 @@ func (s *Solid) ExportPath(format, path string) error {
 }
 func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 	ext := normalizeExportFormat(format)
+	if err := target.checkFormat(ext); err != nil {
+		return err
+	}
 	if err := validatePartExtension(ext, path); err != nil {
 		return err
 	}
@@ -2775,7 +2803,9 @@ func (s *Solid) GetFeature(id string) (FeatureInput, error) {
 	if f == nil {
 		return FeatureInput{}, fmt.Errorf("特征不存在")
 	}
-	return featureToInput(f), nil
+	in := featureToInput(f)
+	in.InputBodyCount = t.partBuild.InputBodyCount(id)
+	return in, nil
 }
 
 // UpdateFeature edits a feature's parameters and rebuilds the history.
@@ -3216,7 +3246,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		}
 		f.Op = "detail"
 	case cad.FeatCombine:
-		if t.partBuild == nil || len(t.partBuild.Bodies) < 2 {
+		if t.partBuild == nil || len(t.partBuild.Bodies) < 2 && t.partBuild.InputBodyCount(existingID) < 2 {
 			return nil, fmt.Errorf("组合特征需要至少两个实体")
 		}
 		if f.CombineOp == "" {

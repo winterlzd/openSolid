@@ -676,6 +676,18 @@ class TestOpenSolidMCPClient(unittest.TestCase):
             client.sketch("update_dimension", dimension_id="c9", value=0)
             self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"dimensionId": "c9", "value": 0})
 
+    def test_scoped_bodies_and_export_guard(self) -> None:
+        with OpenSolidClient(self.mcp_url) as client:
+            client.inspect()
+            client.create_feature("combine", body_indices=(2, 0), combine_op="subtract")
+            args = self.state.calls[-1]["arguments"]["params"]
+            self.assertEqual(args, {"bodyIndices": [2, 0], "combineOp": "subtract"})
+            client.inspect("exact", body_indices=(0, 1), density=2700)
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"bodyIndices": [0, 1]})
+            client.export("step-exact", "/tmp/selected.step", body_indices=[0], doc_id="doc-1", if_revision=2)
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"],
+                             {"bodyIndices": [0], "docId": "doc-1", "ifRevision": 2})
+
     def test_numeric_views_and_preview_preserve_live_guard(self) -> None:
         with OpenSolidClient(self.mcp_url) as client:
             client.inspect()

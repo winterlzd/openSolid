@@ -10,6 +10,7 @@ func TestClassifyFeatureKindMatrix(t *testing.T) {
 		FeatExtrude, FeatRevolve, FeatHole, FeatFillet, FeatChamfer,
 		FeatShell, FeatPipe, FeatLoft, FeatSheet, FeatThicken,
 		FeatPattern, FeatCircular, FeatScale, FeatMirror, FeatMoveCopyBody, FeatCombine,
+		FeatSplitBody, FeatDeleteKeepBody,
 		FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim,
 	}
 	for _, k := range exactKinds {
@@ -22,7 +23,6 @@ func TestClassifyFeatureKindMatrix(t *testing.T) {
 	meshOnlyKinds := []FeatureKind{
 		FeatSweep, FeatBoundary, FeatDome, FeatWrap,
 		FeatRib, FeatDraft, FeatSplitLine, FeatThread,
-		FeatSplitBody, FeatDeleteKeepBody,
 		FeatCurvePattern, FeatSketchPattern,
 		FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset,
 		FeatureKind("customUnknown"),

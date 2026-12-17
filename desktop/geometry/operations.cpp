@@ -11,7 +11,12 @@
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <gp_Trsf.hxx>
+#include <gp_GTrsf.hxx>
+#include <gp_Mat.hxx>
+#include <BRepBuilderAPI_GTransform.hxx>
+#include <algorithm>
 #include <BRepPrimAPI_MakeRevol.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopoDS_Face.hxx>
@@ -58,6 +63,33 @@ TopoDS_Shape combine(const TopoDS_Shape &base, const TopoDS_Shape &body, double 
         check(before.Mass()-after.Mass()>1e-8, "切除未去除实体材料");
     }
     return result;
+}
+
+// An assembly tool can miss individual occurrences or go through a void.
+// Its input is one extrusion vector and exact sketch corners in part space.
+TopoDS_Shape cutPrism(const TopoDS_Shape &base, const std::vector<double> &p) {
+    check(p.size() >= 12 && p.size() <= 3 + 3 * 2048 && p.size() % 3 == 0,
+          "装配切除轮廓数据无效");
+    const gp_Vec delta(p[0],p[1],p[2]);
+    check(delta.Magnitude() > 1e-7, "装配切除深度无效");
+    BRepBuilderAPI_MakePolygon wire;
+    for (size_t i=3; i<p.size(); i+=3) wire.Add(gp_Pnt(p[i],p[i+1],p[i+2]));
+    wire.Close();
+    check(wire.IsDone(), "装配切除轮廓无法闭合");
+    BRepBuilderAPI_MakeFace face(wire.Wire(), Standard_True);
+    check(face.IsDone() && BRepCheck_Analyzer(face.Face()).IsValid(), "装配切除轮廓无效");
+    BRepPrimAPI_MakePrism prism(face.Face(), delta, Standard_True);
+    check(prism.IsDone(), "装配切除拉伸失败");
+    TopTools_ListOfShape args, tools;
+    args.Append(base);
+    tools.Append(prism.Shape());
+    BRepAlgoAPI_Cut cut;
+    cut.SetArguments(args);
+    cut.SetTools(tools);
+    cut.SetNonDestructive(Standard_True);
+    cut.Build();
+    check(cut.IsDone() && !cut.HasErrors(), "装配切除失败");
+    return cut.Shape();
 }
 
 // Section coordinates are axial depth from the sketch plane and radius.
@@ -132,11 +164,14 @@ TopoDS_Shape transformBodies(const TopoDS_Shape &base, int kind, const std::vect
     for (TopExp_Explorer it(base, TopAbs_SOLID); it.More(); it.Next()) solids.push_back(it.Current());
     check(!solids.empty(), "实体操作缺少输入");
     if (kind == mirrorAll) {
-        check(p.size() == 7 && (p[0] == 0 || p[0] == 1), "镜像参数无效");
+        check(p.size() == 7 && (p[0] == 0 || p[0] == 1 || p[0] == 2), "镜像参数无效");
         gp_Trsf reflect;
         reflect.SetMirror(gp_Ax2(gp_Pnt(p[1], p[2], p[3]), gp_Dir(p[4], p[5], p[6])));
         BRepBuilderAPI_Transform mapped(base, reflect, Standard_True);
         check(mapped.IsDone(), "实体镜像失败");
+        // Opposite-hand components replace their local geometry. The
+        // occurrence placement remains a proper rigid rotation in XDE.
+        if (p[0] == 2) return mapped.Shape();
         return combine(base, mapped.Shape(), p[0]);
     }
     if (kind == moveCopyAll) {
@@ -150,7 +185,25 @@ TopoDS_Shape transformBodies(const TopoDS_Shape &base, int kind, const std::vect
         }
         return group(result);
     }
-    check(p.size() == 2 && p[0] == static_cast<double>(solids.size()), "精确实体分组与特征历史不一致");
+    check((p.size() == 2 || (kind == scaleAll && p.size() == 4)) &&
+          p[0] == static_cast<double>(solids.size()), "精确实体分组与特征历史不一致");
+    if (kind == scaleAll && p.size() == 4) {
+        const double sx = p[1], sy = p[2], sz = p[3], determinant = sx * sy * sz;
+        check(sx > 0 && sy > 0 && sz > 0 && std::isfinite(determinant) && determinant > 0,
+              "各轴缩放比例必须为有限正数");
+        const gp_Mat linear(sx,0,0, 0,sy,0, 0,0,sz);
+        for (auto &solid : solids) {
+            const gp_XYZ center = exactCenter(solid).XYZ();
+            const gp_GTrsf stretch(linear, gp_XYZ((1-sx)*center.X(), (1-sy)*center.Y(), (1-sz)*center.Z()));
+            BRepBuilderAPI_GTransform mapped(solid, stretch, Standard_True);
+            check(mapped.IsDone() && !mapped.Shape().IsNull(), "非等比缩放失败");
+            const double expected = solidVolume(solid) * determinant;
+            check(std::abs(solidVolume(mapped.Shape()) - expected) <= std::max(1e-7, expected * 1e-5),
+                  "非等比缩放体积与变换行列式不符");
+            solid = mapped.Shape();
+        }
+        return group(solids);
+    }
     if (kind == scaleAll) {
         check(p[1] > 0, "缩放比例无效");
         for (auto &solid : solids) {
@@ -189,6 +242,7 @@ TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double>
     TopoDS_Shape result;
     switch (kind) {
     case scopedBodies: result = editBodies(base, p); break;
+    case assemblyPrism: result = cutPrism(base, p); break;
     case scaleAll:
     case mirrorAll:
     case moveCopyAll:

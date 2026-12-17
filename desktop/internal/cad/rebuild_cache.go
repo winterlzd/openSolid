@@ -21,6 +21,7 @@ const maxRebuildCacheBytes = 32 << 20
 // Keep private copies. Preview, undo, another document and a failed MCP
 // transaction must not be able to mutate an earlier checkpoint.
 type featureCheckpoint struct {
+	edit       *bodyEdit
 	pipe       PipeInfo
 	surface    SurfaceBody
 	normalWall *NormalWallReport
@@ -116,6 +117,9 @@ func (cache *rebuildCache) remember(hash [32]byte, f *Feature, res *BuildResult)
 	for _, m := range res.Bodies {
 		size += meshBytes(m)
 	}
+	if edit := res.bodyEdits[f.ID]; edit != nil {
+		size += int64(64 + len(edit.problem) + cap(edit.values)*8)
+	}
 	if cache.bytes+size > maxRebuildCacheBytes {
 		cache.complete = false
 		return
@@ -130,6 +134,7 @@ func (cache *rebuildCache) remember(hash [32]byte, f *Feature, res *BuildResult)
 		wall = res.Surface(f.SourceFeature).NormalWall
 	}
 	cache.entries = append(cache.entries, &featureCheckpoint{
+		edit:       res.bodyEdits[f.ID],
 		normalWall: wall,
 		pipe:       res.pipes[f.ID],
 		surface:    surface,
@@ -172,6 +177,7 @@ func (cache *rebuildCache) restore(previous *rebuildCache, hash [32]byte, f *Fea
 		res.detailPicks[f.ID] = entry.picks
 	}
 	res.rememberWalls(f.ID, entry.walls)
+	res.rememberEdit(f.ID, entry.edit)
 	res.Weldment = cloneWeldmentState(entry.weldment) // port-weldments
 	res.Stats.Reused++
 	return true

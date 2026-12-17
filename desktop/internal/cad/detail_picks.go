@@ -9,6 +9,7 @@ import (
 // these analytic tests to find the corresponding edge of its own B-Rep.
 // No polygon or triangle data is converted into exchange geometry.
 type detailPick struct {
+	body         int
 	kind         string
 	a, b         Vec3
 	center, axis Vec3
@@ -20,7 +21,7 @@ type detailPick struct {
 
 func (f *Feature) detailDimensions(hit detailEdge) (detailPick, error) {
 	e := hit.straight
-	p := detailPick{kind: "line", a: e.Ref.A, b: e.Ref.B, normal: e.N1, d1: f.Distance, d2: f.Distance2}
+	p := detailPick{body: hit.body, kind: "line", a: e.Ref.A, b: e.Ref.B, normal: e.N1, d1: f.Distance, d2: f.Distance2}
 	if c := hit.curve; c != nil {
 		p.kind, p.a, p.b = c.CurveKind, c.Start, c.End
 		p.center, p.axis, p.radius = c.Center, c.Normal, c.Radius
@@ -171,6 +172,16 @@ func exactStationDetail(f *Feature, picks []detailPick) (ExactStep, error) {
 }
 
 func exactHollow(f *Feature, build *BuildResult) (ExactStep, error) {
+	if build == nil {
+		return hollowStep(f, nil)
+	}
+	if build.bodyInputs[f.ID] > 1 {
+		return build.bodyEdits[f.ID].step()
+	}
+	return hollowStep(f, build.wallPicks[f.ID])
+}
+
+func hollowStep(f *Feature, walls []FaceRef) (ExactStep, error) {
 	var step ExactStep
 	if !isFinite(f.Thickness) || f.Thickness <= 0 || len(f.Faces) > 2048 {
 		return step, fmt.Errorf("抽壳壁厚或移除面数量无效")
@@ -181,16 +192,14 @@ func exactHollow(f *Feature, build *BuildResult) (ExactStep, error) {
 	}
 	step.Kind = exactShell
 	step.Values = []float64{thickness}
-	var walls []FaceRef
 	if len(f.FaceThickness) > 0 {
-		if build == nil || len(build.wallPicks[f.ID]) != len(f.FaceThickness) || len(f.FaceThickness) > 2048 {
+		if len(walls) != len(f.FaceThickness) || len(f.FaceThickness) > 2048 {
 			return step, fmt.Errorf("精确多厚度抽壳需要单个全平面实体和可识别的保留面")
 		}
 		// A distinct operation code keeps older workers from interpreting
 		// custom thicknesses as extra openings or ignoring them.
 		step.Kind = exactMultiShell
 		step.Values = append(step.Values, float64(len(f.Faces)))
-		walls = build.wallPicks[f.ID]
 	}
 	for i, face := range f.Faces {
 		if face.SurfaceKind != "" && face.SurfaceKind != SurfacePlane || face.Normal.Len() < 1e-6 {

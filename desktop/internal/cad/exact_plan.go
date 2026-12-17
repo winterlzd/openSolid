@@ -101,12 +101,16 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 			step, err = exactSweep(f, d.Sketch(f.SketchID))
 		case FeatHole:
 			step, err = exactHoles(f, d.Sketch(f.SketchID))
-		case FeatScale, FeatMirror, FeatMoveCopyBody, FeatCombine:
+		case FeatScale, FeatMirror, FeatMoveCopyBody, FeatCombine, FeatSplitBody, FeatDeleteKeepBody:
 			step, err = d.exactBodies(f, build)
 		case FeatShell:
 			step, err = exactHollow(f, build)
 		case FeatFillet, FeatChamfer:
-			step, err = exactDetail(f, build.detailPicks[f.ID])
+			if build.bodyInputs[f.ID] > 1 {
+				step, err = build.bodyEdits[f.ID].step()
+			} else {
+				step, err = exactDetail(f, build.detailPicks[f.ID])
+			}
 		case FeatPattern, FeatCircular:
 			// The native array operator duplicates a complete part. Desktop arrays
 			// repeat only the original feature, so copy its analytic input frame.

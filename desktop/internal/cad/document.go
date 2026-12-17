@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 )
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 27
+const DocumentVersion = 28
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -200,7 +201,9 @@ type Feature struct {
 	ContinuousDome    bool             `json:"continuousDome,omitempty"`
 	WrapType          string           `json:"wrapType,omitempty"` // "emboss"|"deboss"|"scribe"
 	BodyIndices       []int            `json:"bodyIndices,omitempty"`
+	BodyRefs          []BodyReference  `json:"bodyRefs,omitempty"`
 	ConsumeBodies     []int            `json:"consumeBodies,omitempty"`
+	ConsumeRefs       []BodyReference  `json:"consumeRefs,omitempty"`
 	ConsumeCut        bool             `json:"consumeCut,omitempty"`
 	Copy              bool             `json:"copy,omitempty"`
 	Delta             Vec3             `json:"delta,omitempty"`
@@ -361,6 +364,7 @@ func (d *Document) RemoveFeature(id string) {
 // BuildResult is the rebuilt geometry of a document.
 type BuildResult struct {
 	bodyInputs       map[string]int
+	bodyEdits        map[string]*bodyEdit
 	Issues           []RebuildIssue
 	Retained         bool
 	Kernel           KernelStatus
@@ -480,6 +484,9 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		}
 		if err == nil {
 			err = d.refreshFeatureReferences(f, res)
+		}
+		if err == nil {
+			err = f.resolveBodyReferences(res.Bodies)
 		}
 		var digest [32]byte
 		if err == nil && res.cache != nil && res.cache.complete {
@@ -649,7 +656,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			// Resolved selectors become part of the saved record. Capture
 			// their updated endpoints/classes in this checkpoint too.
 			switch f.Kind {
-			case FeatExtrude, FeatRevolve, FeatChamfer, FeatFillet, FeatShell, FeatDraft:
+			case FeatExtrude, FeatRevolve, FeatChamfer, FeatFillet, FeatShell, FeatDraft, FeatSplitBody:
 				if current, err := d.featureDigest(f); err == nil {
 					digest = current
 				} else {
@@ -847,7 +854,15 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		}
 		return out, nil
 	case FeatChamfer, FeatFillet:
-		return d.detailMesh(f, res)
+		if len(res.Bodies) <= 1 {
+			return d.detailMesh(f, res)
+		}
+		before := slices.Clone(res.Bodies)
+		effect, err := d.detailMesh(f, res)
+		if err == nil {
+			res.captureEdges(f, before)
+		}
+		return effect, err
 	case FeatShell:
 		return d.shellFeature(f, res)
 	case FeatPipe:
@@ -995,10 +1010,11 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		res.Bodies = newBodies
 		return changed, nil
 	case FeatCombine:
-		combined, err := BuildCombine(res.Bodies, f.CombineOp)
+		combined, err := combineSelected(res.Bodies, f)
 		if err != nil {
 			return nil, err
 		}
+		res.captureSelection(f)
 		res.Bodies = combined
 		return combined[0], nil
 	// port-part-adv: advanced part features & direct body operations
@@ -1033,7 +1049,7 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		res.Bodies = newBodies
 		return eff, nil
 	case FeatSplitBody:
-		newBodies, eff, err := d.BuildSplitBody(res.Bodies, f)
+		newBodies, eff, err := d.splitBodies(res.Bodies, f, res)
 		if err != nil {
 			return nil, err
 		}
@@ -1044,6 +1060,7 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		if err != nil {
 			return nil, err
 		}
+		res.captureSelection(f)
 		res.Bodies = newBodies
 		return eff, nil
 	case FeatDeleteKeepBody:
@@ -1051,6 +1068,7 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		if err != nil {
 			return nil, err
 		}
+		res.captureSelection(f)
 		res.Bodies = newBodies
 		return eff, nil
 	case FeatCurvePattern:
@@ -1164,6 +1182,9 @@ func (d *Document) forStorage() *Document {
 		cp.Version = 12
 	}
 	for _, f := range d.Features {
+		if f.needsBodyReferenceVersion() {
+			cp.Version = max(cp.Version, 28)
+		}
 		if f.Kind.IsSurface() {
 			cp.Version = max(cp.Version, 13)
 		}
@@ -1270,6 +1291,18 @@ func (d *Document) validateLoaded() error {
 		}
 	}
 	for i, f := range d.Features {
+		if d.Version < 28 {
+			if len(f.BodyRefs) != 0 || len(f.ConsumeRefs) != 0 {
+				return fmt.Errorf("持久实体引用需要版本 28 或更高的文档")
+			}
+			// Earlier combine operations always affected every body.
+			if f.Kind == FeatCombine {
+				f.BodyIndices = nil
+			}
+		}
+		if err := f.validateBodyReferences(); err != nil {
+			return err
+		}
 		if d.Version < 27 && d.ExactNormalWall(f) {
 			return fmt.Errorf("NURBS 法向加厚需要版本 27 或更高的文档")
 		}

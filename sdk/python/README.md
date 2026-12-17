@@ -350,3 +350,17 @@ results = cli.batch_variants(
 ```bash
 python3 -m unittest discover -s sdk/python/tests -v
 ```
+
+
+### Selected solid bodies
+
+For a closed multibody part use the same zero-based indices for inspection and exact STEP or IGES export. Capture the document and revision after the last edit.
+
+```python
+state = client.inspect()
+guard = dict(doc_id=state["docId"], if_revision=state["revision"])
+report = client.inspect("exact", body_indices=[0], density=7850, **guard)
+client.export("step-exact", "selected.step", body_indices=[0], **guard)
+```
+
+`client.create_feature("combine", combine_op="subtract", body_indices=[1, 0])` subtracts body 0 from body 1 and leaves other bodies in place.

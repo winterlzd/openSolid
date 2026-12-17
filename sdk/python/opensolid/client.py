@@ -831,6 +831,7 @@ class OpenSolidClient:
         feature_id: str | None = None,
         frame_id: str | None = None,
         body_index: int | None = None,
+        body_indices: Sequence[int] | None = None,
         planar_only: bool | None = None,
         normal: Sequence[float] | None = None,
         origin: Sequence[float] | None = None,
@@ -863,6 +864,7 @@ class OpenSolidClient:
         """Call ``inspect`` tool (read-only geometry, topology, eval, snapshot)."""
         opts = dict(params or {})
         opts.update(_drop_none({
+            "bodyIndices": list(body_indices) if body_indices is not None else None,
             "referenceDocId": reference_doc_id,
             "referenceRevision": reference_revision,
             "uv": list(uv) if uv is not None else None,
@@ -1059,6 +1061,11 @@ class OpenSolidClient:
         tangent_prop: bool | None = None,
         thickness: float | None = None,
         shell_outward: bool | None = None,
+        body_indices: Sequence[int] | None = None,
+        combine_op: str | None = None,
+        mirror_plane: str | None = None,
+        consume_bodies: Sequence[int] | None = None,
+        keep_bodies: bool | None = None,
         edge_topo_ids: Sequence[str] | None = None,
         edge_filter: str | None = None,
         face_topo_ids: Sequence[str] | None = None,
@@ -1080,6 +1087,11 @@ class OpenSolidClient:
         """Call ``create_feature`` tool (extrude, revolve, hole, fillet, chamfer, shell, etc.)."""
         opts = dict(params or {})
         opts.update(_drop_none({
+            "bodyIndices": list(body_indices) if body_indices is not None else None,
+            "combineOp": combine_op,
+            "mirrorPlane": mirror_plane,
+            "consumeBodies": list(consume_bodies) if consume_bodies is not None else None,
+            "keepBodies": keep_bodies,
             "net": dict(net) if net is not None else None,
             "network": dict(network) if network is not None else None,
             "loftContinuity": loft_continuity,
@@ -1312,15 +1324,28 @@ class OpenSolidClient:
         *,
         frame_id: str | None = None,
         sketch_id: str | None = None,
+        body_index: int | None = None,
+        body_indices: Sequence[int] | None = None,
+        doc_id: str | None = None,
+        if_revision: int | None = None,
+        params: Mapping[str, Any] | None = None,
         **extra: Any,
     ) -> ExportResult:
         """Call ``export`` tool (STEP, IGES, STL, 3MF, OBJ, SVG, DXF, PDF, CSV)."""
+        opts = dict(params or {})
+        opts.update(_drop_none({
+            "bodyIndex": body_index,
+            "bodyIndices": list(body_indices) if body_indices is not None else None,
+            "docId": doc_id,
+            "ifRevision": if_revision,
+        }))
         args = _drop_none(
             {
                 "format": format,
                 "path": str(path),
                 "frameId": frame_id,
                 "sketchId": sketch_id,
+                "params": opts or None,
             }
         )
         args.update(extra)

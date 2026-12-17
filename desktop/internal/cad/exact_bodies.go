@@ -3,8 +3,8 @@ package cad
 import "fmt"
 
 // The native worker takes full placement matrices, not sampled coordinates.
-// Body indices are only safe when the request addresses the complete set.
-// Never interpret a renderer index as a B-Rep enumeration index.
+// Local edits carry their own geometric selectors. Never interpret a
+// renderer index as a B-Rep enumeration index.
 const (
 	exactScaleAll    int32 = 17
 	exactMirrorAll   int32 = 18
@@ -21,6 +21,9 @@ func (d *Document) exactBodies(f *Feature, b *BuildResult) (ExactStep, error) {
 	if n == 0 {
 		return step, fmt.Errorf("缺少精确操作所需的前序实体")
 	}
+	if edit := b.bodyEdits[f.ID]; edit != nil {
+		return edit.step()
+	}
 	switch f.Kind {
 	case FeatScale:
 		s := f.ScaleFactor
@@ -30,10 +33,15 @@ func (d *Document) exactBodies(f *Feature, b *BuildResult) (ExactStep, error) {
 				axes[i] = s
 			}
 		}
-		if axes[0] <= 0 || axes[0] != axes[1] || axes[1] != axes[2] {
-			return step, fmt.Errorf("精确缩放仅支持等比缩放")
+		for _, v := range axes {
+			if v <= 0 || !isFinite(v) {
+				return step, fmt.Errorf("各轴缩放比例必须为有限正数")
+			}
 		}
 		step.Kind, step.Values = exactScaleAll, []float64{float64(n), axes[0]}
+		if axes[0] != axes[1] || axes[1] != axes[2] {
+			step.Values = append(step.Values, axes[1], axes[2])
+		}
 	case FeatMirror:
 		if f.SourceFeature != "" {
 			// A first, standalone source is identical to its whole body. With
@@ -89,12 +97,7 @@ func (d *Document) exactBodies(f *Feature, b *BuildResult) (ExactStep, error) {
 			return step, fmt.Errorf("复制数量不能超过 500")
 		}
 		step.Kind, step.Values = exactMoveCopyAll, []float64{mode}
-		for i := 1; i <= count; i++ {
-			m := bodyPlacement(f, float64(i)).M
-			for r := range 3 {
-				step.Values = append(step.Values, m[r], m[4+r], m[8+r], m[12+r])
-			}
-		}
+		step.Values = append(step.Values, bodyMatrices(f, count)...)
 	case FeatCombine:
 		// Union and intersection are symmetric, subtraction is order-sensitive.
 		// A compound containing several solids can represent one Go body.
@@ -105,8 +108,8 @@ func (d *Document) exactBodies(f *Feature, b *BuildResult) (ExactStep, error) {
 		if f.CombineOp == "common" {
 			op = 1
 		}
-		if f.CombineOp == "subtract" {
-			return step, fmt.Errorf("组合相减需要可唯一识别的主实体，暂不支持精确重建")
+		if f.CombineOp == "subtract" || len(f.BodyIndices) != 0 {
+			return step, fmt.Errorf("缺少可验证的组合实体选择")
 		}
 		step.Kind, step.Values = exactCombineAll, []float64{float64(n), op}
 	default:

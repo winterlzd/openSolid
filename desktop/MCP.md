@@ -909,6 +909,20 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ]}
 ```
 
+#### 按实体建模、测量和导出
+
+在空白零件中给 `build_part` 传入[多实体逆序相减](testdata/advanced/body-selection.json)。先将 40 × 40 × 30 mm 块沿 X 复制两次，再用 `combineOp:"subtract", bodyIndices:[1,0]` 指定第一份副本为主实体，减掉原件。未被选中的第二份副本仍然存在。`inspect what=features` 可查每步的 `inputBodyCount`、选择顺序、来源面及命名槽。选择摘要只列前 16 项。
+
+| 调用 | 参数 |
+| --- | --- |
+| `create_feature` | `{"kind":"moveCopyBody","params":{"bodyIndices":[1],"delta":[10,0,0],"copy":true,"count":1}}` |
+| `create_feature` | `{"kind":"splitBody","params":{"mirrorPlane":"Right","bodyIndices":[0],"consumeBodies":[1]}}` |
+| `create_feature` | `{"kind":"deleteKeepBody","params":{"keepBodies":true,"bodyIndices":[0,2]}}` |
+| `inspect` | `{"what":"exact","params":{"bodyIndices":[0],"density":7850}}` |
+| `export` | `{"format":"step-exact","path":"/tmp/selected.step","params":{"bodyIndices":[0],"docId":"替换为当前文档 ID","ifRevision":3}}` |
+
+表中各行独立举例。编号从零开始，分割的 `consumeBodies` 按过滤前输出顺序选择，正半在负半之前。不传 `bodyIndices` 表示全部，删除或保留命令必须明确选择。精确测量和导出可用单个 `bodyIndex` 或非空且不重复的 `bodyIndices`。最多选择 256 项，限封闭零件，支持 `frameId`。`build_part` 的 `dryRun` 内嵌 `inspect.what=exact` 按试建结果编号，坐标系固定为世界。导出子集限 `step-exact` 和 `iges`，请传入从 `inspect what=summary` 取得的 `docId`、`ifRevision`（填 `revision` 的值）。精确导出不改变文档修订号。`inspect what=schema kind=exact` 提供按需帮助。
+
 #### 提交前检查精确几何
 
 在 `build_part` 中使用 `dryRun:true` 时可增加一次精确查询。试算不打开新标签，不修改当前模型。查询按零件世界坐标执行，须结束草图编辑，不接受 `frameId`、`bodyIndex` 或局部选择参数。

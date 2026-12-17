@@ -804,13 +804,37 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Required: []string{"kind", "scaleFactor (or scaleX+scaleY+scaleZ)"},
 		Example:  `{"kind":"scale","scaleFactor":1.2}`,
 	},
+	"exact": {
+		Tool: "inspect", Kind: "exact", Summary: "OCCT B-Rep check, volume, area, mass and inertia. Also available after build_part dryRun.",
+		Required: []string{"what=exact"}, Optional: map[string]any{"bodyIndices": mcpBodySchema(), "bodyIndex": "single index", "density": "kg/m³", "frameId": "part frame (live only)", "docId": "part id", "ifRevision": "revision"},
+		Example: `{"what":"exact","params":{"bodyIndices":[1],"density":7850}}`,
+		Notes:   "Omit selection for the whole model. Indices are zero-based logical bodies. Use the same params.bodyIndices, docId and ifRevision on export with format=step-exact or iges.",
+	},
 	"combine": {
 		Tool:     "create_feature",
 		Kind:     "combine",
 		Summary:  "Boolean combine (add|subtract|common) across multiple bodies.",
 		Required: []string{"kind", "combineOp"},
 		Optional: map[string]any{"bodyIndices": "int[]"},
-		Example:  `{"kind":"combine","combineOp":"add"}`,
+		Example:  `{"kind":"combine","combineOp":"subtract","bodyIndices":[1,0]}`,
+		Notes:    "Zero-based input bodies. Omit for all. Subtract cuts the first with the rest. Unselected bodies survive.",
+	},
+	"moveCopyBody": {
+		Tool: "create_feature", Kind: "moveCopyBody", Summary: "Move or copy bodies by translation (mm) and rotation (degrees).",
+		Required: []string{"kind", "delta|rotX|rotY|rotZ"},
+		Optional: map[string]any{"bodyIndices": "zero-based, omit for all", "copy": "bool", "count": "copies", "rotOrigin": "[x,y,z]"},
+		Example:  `{"kind":"moveCopyBody","bodyIndices":[0],"delta":[50,0,0],"copy":true,"count":1}`,
+	},
+	"splitBody": {
+		Tool: "create_feature", Kind: "splitBody", Summary: "Split selected bodies by plane. Each split yields the positive half, then the negative half.",
+		Required: []string{"kind", "mirrorPlane|sketchId|faceTopoId"},
+		Optional: map[string]any{"bodyIndices": "zero-based inputs", "consumeBodies": "zero-based outputs before filtering"},
+		Example:  `{"kind":"splitBody","mirrorPlane":"Right","bodyIndices":[0]}`,
+	},
+	"deleteKeepBody": {
+		Tool: "create_feature", Kind: "deleteKeepBody", Summary: "Delete selected bodies or keep only the selection.",
+		Required: []string{"kind", "bodyIndices"}, Optional: map[string]any{"keepBodies": "bool"},
+		Example: `{"kind":"deleteKeepBody","bodyIndices":[1],"keepBodies":true}`,
 	},
 	"sheet": {
 		Tool:     "create_feature",
@@ -920,7 +944,7 @@ func schemaIndexPayload() map[string]any {
 	feats := []string{
 		"extrude", "revolve", "hole", "fillet", "chamfer", "shell", "draft",
 		"sweep", "pipe", "loft", "boundary", "rib", "pattern", "circularPattern",
-		"mirror", "scale", "combine", "sheet", "surfaceLoft", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceNurbs", "surfaceKnit",
+		"mirror", "scale", "combine", "moveCopyBody", "splitBody", "deleteKeepBody", "sheet", "surfaceLoft", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceNurbs", "surfaceKnit",
 	}
 	profs := []string{"rect", "circle", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}
 	return map[string]any{

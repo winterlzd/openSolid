@@ -3,6 +3,7 @@
 import math
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 from opensolid import OpenSolidClient
@@ -142,6 +143,20 @@ with OpenSolidClient(sys.argv[1]) as client:
         for key, radius in (("start", 7.5), ("end", 8.5)):
             point = diagnostic["wallPoints"][key]
             assert abs(point["z"] - 3) < 1e-9 and abs(math.hypot(point["x"], point["y"]) - radius) < 1e-9
+
+        client.workspace("new", doc_kind="part")
+        client.create_primitive("box", min=[-20, -20, 0], max=[20, 20, 30])
+        client.create_feature("moveCopyBody", body_indices=[0], copy=True, count=2,
+                              delta=[10, 0, 0], require_exact=True)
+        cut = client.create_feature("combine", body_indices=(1, 0), combine_op="subtract", require_exact=True)
+        selected = client.inspect("exact", body_indices=[0], doc_id=cut.doc_id, if_revision=cut.revision)
+        assert selected["bodyIndices"] == [0] and abs(selected["model"]["volume"] - 12000) < 1e-5
+        assert abs(selected["massProperties"]["centerOfMass"]["x"] - 25) < 1e-6
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "selection.step"
+            client.export("step-exact", path, body_index=1, doc_id=cut.doc_id, if_revision=cut.revision)
+            assert path.stat().st_size > 500
+        assert client.inspect()["revision"] == cut.revision
 
     if os.environ.get("OPEN_SOLID_E2E_SLDPRT") == "1":
         path = Path("../../desktop/node_modules/sldprt/samples/sw2022/C04_cube_hole_5mm.SLDPRT").resolve()

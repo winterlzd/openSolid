@@ -46,6 +46,13 @@ func (d *Document) StageFeature(f *Feature, edit bool, previous *BuildResult) (*
 		}
 		f.Name, f.Suppressed, f.Hidden = old.Name, old.Suppressed, old.Hidden
 		f.ProfileNames, f.ReorderedProfile = old.ProfileNames, old.ReorderedProfile
+		f.BodyRefs, f.ConsumeRefs = nil, nil
+		if slices.Equal(f.BodyIndices, old.BodyIndices) {
+			f.BodyRefs = old.BodyRefs
+			if slices.Equal(f.ConsumeBodies, old.ConsumeBodies) {
+				f.ConsumeRefs = old.ConsumeRefs
+			}
+		}
 		*old = *f
 		f = old
 	} else {

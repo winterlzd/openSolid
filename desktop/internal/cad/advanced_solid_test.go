@@ -97,7 +97,7 @@ func TestAdvancedSolidShell(t *testing.T) {
 	}
 }
 
-func TestMultiShellRejectsAmbiguousBodyScope(t *testing.T) {
+func TestMultiShellRecordsIdentifiableBodyScope(t *testing.T) {
 	d, _ := advancedSolidBlock(t)
 	sk := makeAdvRectSketch(d, "Other", PlaneXY(), 50, 0, 80, 30)
 	d.Features = append(d.Features, &Feature{ID: d.NewID("f"), Kind: FeatExtrude, SketchID: sk.ID, Op: "boss", Depth: 20})
@@ -108,11 +108,12 @@ func TestMultiShellRejectsAmbiguousBodyScope(t *testing.T) {
 	if f.Error != "" || len(b.Bodies) != 2 || !CheckGeometry(b.Bodies).Valid || math.Abs(b.Volume-(9024+30*30*20)) > 1e-4 {
 		t.Fatalf("multi-body preview failed: %s %v %v", f.Error, b.Warnings, b.Volume)
 	}
-	if summary, _ := d.ExactReadiness(b); summary.Ready || summary.MeshOnlyCount != 1 {
-		t.Fatalf("multi-body scope marked exact: %+v", summary)
+	if summary, _ := d.ExactReadiness(b); !summary.Ready || summary.MeshOnlyCount != 0 {
+		t.Fatalf("multi-body shell missing: %+v", summary)
 	}
-	if _, err := d.ExactHistory(b); err == nil {
-		t.Fatal("multi-body shell must not be applied to the wrong solid")
+	plan, err := d.ExactHistory(b)
+	if err != nil || len(plan.Steps) != 3 || plan.Steps[2].Kind != exactScopedBodies || plan.Steps[2].Values[2] != float64(exactMultiShell) {
+		t.Fatal("missing selection for multi-body shell", err)
 	}
 }
 

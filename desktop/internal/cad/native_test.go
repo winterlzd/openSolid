@@ -138,9 +138,17 @@ func TestExactBodyScopeAndMirroredSelection(t *testing.T) {
 			}
 		}
 	}
+	move := &Feature{ID: "move", Kind: FeatMoveCopyBody, BodyIndices: []int{1}, Delta: V3(1, 0, 0)}
+	d.Features = append(d.Features, move)
+	scoped, err := d.ExactHistory(d.RebuildFrom(b))
+	if err != nil || len(scoped.Steps) != 3 || scoped.Steps[2].Kind != exactScopedBodies || len(move.BodyRefs) != 1 {
+		t.Fatalf("missing verified local selection: %v %+v", err, move.BodyRefs)
+	}
+	d.Features = append(d.Features[:2], &Feature{ID: "x", Kind: FeatScale, ScaleX: 2, ScaleY: 1, ScaleZ: 1})
+	if scaled, err := d.ExactHistory(d.RebuildFrom(b)); err != nil || len(scaled.Steps[2].Values) != 4 {
+		t.Fatal("XYZ scaling", err)
+	}
 	for _, reject := range []*Feature{
-		{ID: "x", Kind: FeatScale, ScaleX: 2, ScaleY: 1, ScaleZ: 1},
-		{ID: "move", Kind: FeatMoveCopyBody, BodyIndices: []int{1}, Delta: V3(1, 0, 0)},
 		{ID: "mirror", Kind: FeatMirror, SourceFeature: f.ID, MirrorPlane: "Right"},
 	} {
 		d.Features = append(d.Features[:2], reject)

@@ -7427,7 +7427,7 @@ func TestMCPPreviewExactAndCompare(t *testing.T) {
 		for _, bad := range []obj{
 			{"what": "compare", "referenceDocId": ""}, {"what": "compare", "density": 3},
 			{"what": "compare", "referenceDocId": rid, "params": obj{"referenceDocId": aid}},
-			{"what": "exact", "params": obj{"bodyIndex": 0}}, {"what": "exact", "frameId": "bad"},
+			{"what": "exact", "params": obj{"bodyIndex": 0, "bodyIndices": []int{0}}}, {"what": "exact", "frameId": "bad"},
 			{"what": "exact", "referenceDocId": rid}, {"what": "compare", "params": obj{"referenceDocId": nil}},
 		} {
 			if r := c.rpc("tools/call", obj{"name": "build_part", "arguments": trial(bad)}); r.Error == nil || r.Error.Code != -32602 {
@@ -8000,4 +8000,83 @@ func TestMCPInspectIncrementalExactRebuild(t *testing.T) {
 	if num(fresh, "reusedSteps") != 0 || num(fresh, "cachedHistory") != 0 || fresh["firstEvaluated"] != base["createdId"] || math.Abs(num(fresh["metrics"].(obj), "volume")-want) > 1e-6 {
 		t.Fatal(fresh)
 	}
+}
+
+func TestMCPBodyHistoryExactSelection(t *testing.T) {
+	requireOCCT(t)
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	var args obj
+	raw, err := os.ReadFile("testdata/advanced/body-selection.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(raw, &args); err != nil {
+		t.Fatal(err)
+	}
+	check := func(r obj, idx int, volume, x float64) {
+		t.Helper()
+		m := r["model"].(obj)
+		if idx >= 0 && !reflect.DeepEqual(r["bodyIndices"], []any{float64(idx)}) {
+			t.Fatal("missing scope", r)
+		}
+		if math.Abs(num(m, "volume")-volume) > 1e-5 {
+			t.Fatal("wrong volume", r)
+		}
+		if mass, ok := r["massProperties"].(obj); ok && math.Abs(num(mass["centerOfMass"].(obj), "x")-x) > 1e-6 {
+			t.Fatal("wrong centroid", r)
+		}
+	}
+	args["dryRun"], args["inspect"] = true, obj{"what": "exact", "params": obj{"bodyIndices": []int{0}, "density": 7850}}
+	unchangedSketch(t, s, func() {
+		trial := c.mustTool("build_part", args)
+		if trial["inspection"] == nil || trial["committed"] != false {
+			t.Fatal(trial)
+		}
+		check(trial["inspection"].(obj), 0, 12000, 25)
+	})
+	delete(args, "dryRun")
+	delete(args, "inspect")
+	c.mustTool("build_part", args)
+	v := s.State()
+	if len(v.Bodies) != 2 {
+		t.Fatal("lost unselected body")
+	}
+	scope := obj{"docId": v.DocID, "ifRevision": v.Revision, "bodyIndices": []int{0}}
+	r := c.mustTool("inspect", obj{"what": "exact", "params": scope})
+	check(r, 0, 12000, 25)
+	check(c.mustTool("inspect", obj{"what": "exact", "bodyIndex": 1}), 1, 48000, 20)
+	check(c.mustTool("inspect", obj{"what": "exact"}), -1, 60000, 21)
+	if s.State().Revision != v.Revision {
+		t.Fatal("inspection modified the document")
+	}
+	features := c.mustTool("inspect", obj{"what": "features"})["features"].([]any)
+	last := features[len(features)-1].(obj)
+	if num(last, "inputBodyCount") != 3 || len(last["bodyRefs"].([]any)) != 2 || last["combineOp"] != "subtract" {
+		t.Fatal(last)
+	}
+	for _, format := range []string{"step-exact", "iges"} {
+		ext := map[string]string{"step-exact": "step", "iges": "iges"}[format]
+		dst := filepath.Join(t.TempDir(), "part."+ext)
+		result := c.mustTool("export", obj{"format": format, "path": dst, "params": scope})["exact"].(obj)
+		check(result, 0, 12000, 25)
+		if math.Abs(num(result["readback"].(obj), "volume")-12000) > 1e-4 {
+			t.Fatal(result)
+		}
+	}
+	scope["ifRevision"] = v.Revision - 1
+	if _, failed, _ := c.callTool("export", obj{"format": "step-exact", "path": filepath.Join(t.TempDir(), "guard.step"), "params": scope}); !failed {
+		t.Fatal("stale selection")
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	c.mustTool("workspace", obj{"action": "redo"})
+	check(c.mustTool("inspect", obj{"what": "exact", "bodyIndex": 0}), 0, 12000, 25)
+	doc := filepath.Join(t.TempDir(), "selection.osd")
+	if err := s.SavePath(doc); err != nil {
+		t.Fatal(err)
+	}
+	offline := referenceClient(t, newSolid())
+	offline.mustTool("workspace", obj{"action": "open", "path": doc})
+	check(offline.mustTool("inspect", obj{"what": "exact", "bodyIndex": 1}), 1, 48000, 20)
 }

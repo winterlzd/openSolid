@@ -90,6 +90,9 @@ func (d *Document) shellFeature(f *Feature, res *BuildResult) (*Mesh, error) {
 		removed.Append(rem)
 	}
 	res.rememberWalls(f.ID, walls)
+	if len(res.Bodies) > 1 {
+		res.captureShell(f, selected, overrides, set)
+	}
 	res.Bodies, f.Faces = shells, refs
 	return removed, nil
 }
