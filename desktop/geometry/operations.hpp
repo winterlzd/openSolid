@@ -43,6 +43,7 @@ TopoDS_Shape threadSolid(const TopoDS_Shape &base, const std::vector<double> &p)
 
 TopoDS_Shape imprint(const TopoDS_Shape &base, const std::vector<double> &p);
 
+TopoDS_Shape frameSweepTool(const std::vector<double> &p);
 TopoDS_Shape ruledTool(const std::vector<double> &p);
 TopoDS_Shape nextPlaneTool(const TopoDS_Shape &base, const std::vector<double> &p);
 TopoDS_Shape ribSolid(const TopoDS_Shape &base, const std::vector<double> &p);

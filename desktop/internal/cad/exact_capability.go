@@ -106,8 +106,8 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 			"Analytic open surfaces support OCCT exact export (assemblies require closed solids)"
 	case FeatSweep:
 		return ExactSupportMeshOnly,
-			"扭转及引导线扫描使用网格，相切解析路径支持 OCCT 精确重建",
-			"Twisted and guided sweeps use the mesh; tangent analytic paths support OCCT"
+			"带引导线扫描使用网格，相切解析路径支持扭转和变截面",
+			"Guide scaling uses the mesh. Tangent analytic paths support twist and taper."
 	case FeatBoundary:
 		return ExactSupportMeshOnly,
 			"旧版边界插值使用显示网格，直纹和自然三次边界支持 OCCT",
@@ -346,9 +346,9 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 	case FeatSweep:
 		if d != nil {
 			if _, err := d.exactProfileSweep(f); err != nil {
-				zh, en = err.Error(), "Use a straight taper or constant analytic profile on a tangent line/arc chain without twist or guides"
+				zh, en = err.Error(), "Use a tangent path, rounded polyline or cylindrical helix with adequate clearance, without guides"
 			} else {
-				tier, zh, en = ExactSupportExact, "支持 OCCT 精确直线变截面或相切路径定截面扫描", "Supports variable straight sweeps or constant profiles on tangent OCCT paths"
+				tier, zh, en = ExactSupportExact, "支持 OCCT 截面扫描、沿弧长扭转和变截面", "Supports OCCT sweeps with twist and taper along the spine"
 			}
 		}
 	case FeatBoundary:

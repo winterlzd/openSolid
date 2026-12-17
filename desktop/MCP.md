@@ -453,14 +453,14 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 - `$op1` 表示当前批次第 1 步返回的 ID，按原始步骤从 1 编号。可用于特征的 `surfaceIds`、`sourceFeature`、`sketchId`、`secondSketchId`、`profileSketchIds`、`guideSketchIds`、`pathSketchId`、`pathCurveId`，以及 `manage_feature` 的 `featureId` 和 `beforeId`。只允许引用已成功且有返回 ID 的先前步骤；`rollbackOnError:false` 也不重新编号。默认整批失败回滚。
 - 试算的 `inspection` 省略临时 ID，活动曲面默认最多 16 项，上限 128。纯曲面文档的 `check.scope` 为 `surfaceBoundaries`，`valid` 反映边界检查，`watertight:false` 表示片体开放。混合文档的 `check` 检查实体，另读 `summary.surfaceArea` 和 `surfaceCount`。提交时保留原操作，用返回的 `commitGuard` 字段并移除 `dryRun` 和 `inspect`。提交后用 `inspect {"what":"surfaces"}` 取得持久 ID。
-- `build_part` 顶层设 `requireExact:true` 可对 [fillet](testdata/advanced/fillet.json)、[shell](testdata/advanced/shell.json)、[loft](testdata/advanced/loft.json)、[sweep-linear](testdata/advanced/sweep-linear.json) 和 [knit-analytic](testdata/advanced/knit-analytic.json) 样件要求 OCCT 重建。精确变量圆角限单个实体、相互垂直的两平面之间凸直边；多厚度抽壳限单个全平面实体；法向或零曲率放样限两个不同高度的同轴单圆截面且无引导线。无扭转扫描限垂直于单个无孔闭合解析截面的一条 2D 直线。前四个样件体积依次为 23949.9126、9024、4696.2390 和 1120 mm³；折角缝合是开放片体，面积 500 mm²、体积 0，不参与质量计算。[knit](testdata/advanced/knit.json) 在新版支持严格模式，精确开放壳面积约 764.4874 mm²。原有 v19 的 knit.osd 保留旧圆弧配对，仍为网格。带扭转的变截面扫描仍限网格。示例均为 mm，[样件和校验值](README.md#高级实体和曲面样件) 可供回读比对。
+- `build_part` 顶层设 `requireExact:true` 可对 [fillet](testdata/advanced/fillet.json)、[shell](testdata/advanced/shell.json)、[loft](testdata/advanced/loft.json)、[sweep-linear](testdata/advanced/sweep-linear.json) 和 [knit-analytic](testdata/advanced/knit-analytic.json) 样件要求 OCCT 重建。精确变量圆角限单个实体、相互垂直的两平面之间凸直边；多厚度抽壳限单个全平面实体；法向或零曲率放样限两个不同高度的同轴单圆截面且无引导线。前四个样件体积依次为 23949.9126、9024、4696.2390 和 1120 mm³；折角缝合是开放片体，面积 500 mm²、体积 0，不参与质量计算。[knit](testdata/advanced/knit.json) 在新版支持严格模式，精确开放壳面积约 764.4874 mm²。原有 v19 的 knit.osd 保留旧圆弧配对，仍为网格。示例均为 mm，[样件和校验值](README.md#高级实体和曲面样件) 可供回读比对。
 - [圆筒闭壳样件](testdata/advanced/knit-solid.json) 用 `requireExact:true` 与 `surfaceKnit op:"boss"` 将两张圆盖和一张圆柱壁围成一个实体：体积约 2010.6193 mm³，质心 (0, 0, 5) mm。[分组样例](testdata/advanced/knit-staged.json) 先用默认缝合得到开放组，再让最后一步引用开放组 ID 和盖面 ID。支持一级未裁剪的解析缝合组，合计最多 16 个原始片体。`create_feature` 可对已有源片体同时指定 `requireExact:true`。缺面、多壳、自交或网格来源会拒绝提交，不会回退到网格实体。原生零件保存为 v20。
 
 | 特征 | 参数和边界 |
 | --- | --- |
 | [fillet](testdata/advanced/fillet.json) | `filletType:"variable"` 搭配 `radiusStations:[1,2,1,3]`，沿每条选中直边等距指定 2–16 个正半径，含两端。 |
 | [shell](testdata/advanced/shell.json) | `thickness:2,faceFilter:"top",faceThickness:{"bottom":4}`。创建时可用保留面拓扑 ID 或能唯一定位的 top、bottom、front、back、left、right。编辑用 `manage_feature` 的 `get` 读取真实 ID，再用 `update` 提交完整覆盖表，`{}` 清空。 |
-| [sweep](testdata/advanced/sweep.json) | `endScale:2,twistDeg:180`。倍率按弧长插值，变截面用开放路径，倍率 0.01–100，省略或 0 表示原比例。扭转角限 ±3600°。精确子集见 [sweep-linear](testdata/advanced/sweep-linear.json)，不能带扭转、引导线或薄壁。 |
+| [sweep](testdata/advanced/sweep.json) | `endScale:2,twistDeg:180`。倍率按弧长插值，变截面用开放路径，倍率 0.01–100，省略或 0 表示原比例。扭转角限 ±3600°。OCCT 路径支持相切的直线与圆弧、三维自动弯头或圆柱螺旋线。带引导线缩放仍限网格。 |
 | [loft](testdata/advanced/loft.json) | `loftContinuity:"normal"` 或 `"curvature"`。两个平行无孔截面，采样点数匹配，圆可统一采样，不与直纹或引导线并用。 |
 | [surfaceNurbs](testdata/advanced/nurbs-solid.json) | `net` 直接给出世界坐标控制网，无需草图。独立片体可剪裁或参与缝合。 |
 | `surfaceBoundary` | `profiles` 或 `profileSketchIds`，默认按周向排列四个开放截面。指定 `params.network` 时使用点阵或有序的 U/V 草图网，见[曲线网](#曲线网曲面)。 |
@@ -1046,6 +1046,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ```
 
 [双弯空心型材](testdata/advanced/spatial-sweep.json) 使用 `sweep`、`holes`、`pathPoints3d` 和 `bendRadius`，可改用 `sweep_cut` 切除。`pathPoints3d` 是 2–1025 个世界坐标 `[x,y,z]`，保存为三维草图，不能和其他路径参数同传。也可供 `curvePattern` 沿原折线布置实例。定截面精确空间扫描要求开放直线链，拐点必须有足够长度插入相切弯头。二维 `pathSketchId` 可直接使用相切圆弧、直线和整圆。带自动弯头的扫描写入 v29 零件。
+
+[三圈空心螺旋管](testdata/advanced/helical-sweep.json) 先用 `ref_geom` 的 `action:"add_curve",kind:"helix"` 建立螺旋线，再用 `pathCurveId:"$op1"` 做扫描。可用 `inspect what:"schema" kind:"helix"` 查询参数。扭转和缩放按实际弧长分配，绕路径切线按最小转动标架叠加 `twistDeg`。截面坐标相对路径起点，偏心量随比例改变。精确螺旋扫描需要非零螺距、恒定路径半径和足够的圈间净距。锥形螺旋线与平面涡状线仍可用于普通显示或曲线阵列。
 
 [引导过渡块](testdata/advanced/guided-boundary.json) 提供完整 `build_part` 输入。`boundary` 通过 `profiles` 或 `profileSketchIds` 定义封闭截面，`op:"cut"` 用于切除。新建无引导线特征默认使用 `loftContinuity:"natural"`，也可以选 `ruled:true`。三维拟合点 `guidePoints3d` 以世界 XYZ 毫米为单位，自动创建可编辑的隐藏 3D 草图。已有二维或三维引导草图请传 `guideSketchIds` 并显式设置 `loftContinuity:"natural"`。每条引导线的控制位置必须对齐各截面对应分段点，允许反向输入。用 `inspect` 的 `surfaces` 对自然三次边界实体查询封盖和布尔运算前的侧壁微分。
 

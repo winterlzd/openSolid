@@ -39,9 +39,13 @@ func profileReach(ring []exactSeg) float64 {
 	return reach
 }
 
-func (d *Document) profileSpine(f *Feature) (*profileSpine, error) {
-	if f.SketchID == "" || f.PathSketchID == "" || f.SketchID == f.PathSketchID || f.PathCurveID != "" || f.SecondSketchID != "" || len(f.ProfileSketchIDs) != 0 || len(f.GuideSketchIDs) != 0 || f.TwistDeg != 0 || f.Ruled || f.Draft != 0 || f.Draft2 != 0 || f.Through || f.Midplane || f.Both || f.Reverse || f.EndScale != 0 && f.EndScale != 1 || f.EndCondition != "" && f.EndCondition != "blind" || !isFinite(f.BendRadius) || f.BendRadius < 0 {
-		return nil, fmt.Errorf("解析路径扫描需要定截面和独立路径草图，不支持扭转或引导线")
+func (d *Document) sweepSection(f *Feature) (*Sketch, error) {
+	if f.SketchID == "" || f.PathSketchID == "" && f.PathCurveID == "" || f.SketchID == f.PathSketchID ||
+		f.PathSketchID != "" && f.PathCurveID != "" || f.SecondSketchID != "" || len(f.ProfileSketchIDs) != 0 ||
+		len(f.GuideSketchIDs) != 0 || f.Ruled || f.Draft != 0 || f.Draft2 != 0 || f.Through || f.Midplane ||
+		f.Both || f.Reverse || f.TrimPlane != "" || f.TrimOffset != 0 || f.EndCondition != "" && f.EndCondition != "blind" ||
+		!isFinite(f.BendRadius) || f.BendRadius < 0 {
+		return nil, fmt.Errorf("精确扫描需要独立路径和轮廓，暂不支持引导线、拔模或裁剪")
 	}
 	profile := d.Sketch(f.SketchID)
 	if profile == nil {
@@ -54,12 +58,38 @@ func (d *Document) profileSpine(f *Feature) (*profileSpine, error) {
 			return nil, err
 		}
 	}
+	return profile, nil
+}
+
+func (d *Document) profileSpine(f *Feature) (*profileSpine, error) {
+	if f.PathCurveID != "" || f.TwistDeg != 0 || f.EndScale != 0 && f.EndScale != 1 {
+		return nil, fmt.Errorf("需要定截面和独立路径草图")
+	}
+	profile, err := d.sweepSection(f)
+	if err != nil {
+		return nil, err
+	}
 	rings, err := extrusionRings(profile)
 	if err != nil {
 		return nil, fmt.Errorf("精确扫描需要直线、圆弧或圆构成的轮廓：%w", err)
 	}
-	reach := profileReach(rings[0])
-	out := &profileSpine{rings: rings}
+	out, err := d.traceSweep(f, profileReach(rings[0]))
+	if err != nil {
+		return nil, err
+	}
+	edges := 0
+	for _, ring := range rings {
+		edges += len(ring)
+	}
+	if len(out.moves)*edges > 4096 {
+		return nil, fmt.Errorf("精确扫描最多支持 4096 个侧面")
+	}
+	out.rings = rings
+	return out, nil
+}
+
+func (d *Document) traceSweep(f *Feature, reach float64) (*profileSpine, error) {
+	out := &profileSpine{}
 	if sk := d.Sketch3D(f.PathSketchID); sk != nil {
 		if err := out.spatialPath(sk, f.BendRadius, reach); err != nil {
 			return nil, err
@@ -70,6 +100,7 @@ func (d *Document) profileSpine(f *Feature) (*profileSpine, error) {
 			return nil, fmt.Errorf("找不到扫描路径")
 		}
 		if f.BendRadius > 0 {
+			var err error
 			sk, err = roundedPipePath(sk, f.BendRadius)
 			if err != nil {
 				return nil, err
@@ -95,12 +126,8 @@ func (d *Document) profileSpine(f *Feature) (*profileSpine, error) {
 			out.moves = append(out.moves, spineMotion{math.Abs(e.sweep), path.plane.ToWorld(e.center), axis})
 		}
 	}
-	edges := 0
-	for _, r := range rings {
-		edges += len(r)
-	}
-	if len(out.moves) == 0 || len(out.moves) > 1024 || len(out.moves)*edges > 4096 {
-		return nil, fmt.Errorf("精确扫描最多支持 1024 段路径及 4096 个侧面")
+	if len(out.moves) == 0 || len(out.moves) > 1024 {
+		return nil, fmt.Errorf("精确扫描最多支持 1024 段路径")
 	}
 	return out, nil
 }
@@ -191,6 +218,13 @@ func (d *Document) exactProfileSweep(f *Feature) (ExactStep, error) {
 		if step, err := d.exactStraightSweep(f); err == nil {
 			return step, nil
 		}
+	}
+	if d.useFrameSweep(f) {
+		s, err := d.frameSweep(f)
+		if err != nil {
+			return ExactStep{}, err
+		}
+		return s.exact(f.solidMode())
 	}
 	s, err := d.profileSpine(f)
 	if err != nil {

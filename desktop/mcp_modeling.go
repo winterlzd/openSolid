@@ -2711,6 +2711,9 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 				return "", fmt.Errorf("曲线阵列请指定一个 pathProfile、pathSketchId 或 pathCurveId")
 			}
 		} else if kind == cad.FeatSweep {
+			if (in.PathSketchID != "" && in.PathCurveID != "") || (args.PathProfile != nil && (in.PathSketchID != "" || in.PathCurveID != "" || len(args.PathProfile.Holes) > 0)) {
+				return "", fmt.Errorf("扫描请仅指定一种路径，路径本身不能带孔")
+			}
 			skID, err := ensureSketch(args.Profile, args.Holes, planeSpec)
 			if err != nil {
 				return "", err

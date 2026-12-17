@@ -1,0 +1,11 @@
+{
+  "title": "三圈空心螺旋管",
+  "newPart": true,
+  "strict": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"ref_geom","action":"add_curve","kind":"helix","axis":[0,0,1],"radius":10,"pitch":6,"revolutions":3,"ccw":true},
+    {"type":"feature","kind":"sweep","pathCurveId":"$op1","plane":"front",
+     "profile":{"kind":"circle","radius":2},"holes":[{"kind":"circle","radius":1}]}
+  ]
+}

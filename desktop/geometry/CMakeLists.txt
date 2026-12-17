@@ -17,6 +17,7 @@ add_executable(opensolid-occt
     rib.cpp
     imprint.cpp
     thread.cpp
+    frame_sweep.cpp
     detail.cpp
     root_fillet.cpp
     station_fillet.cpp

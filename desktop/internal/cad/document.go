@@ -913,7 +913,13 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			Guides3D:  guides3D,
 			FeatureID: f.ID,
 		}
-		if spine, err := d.profileSpine(f); err == nil {
+		if d.useFrameSweep(f) {
+			if sweep, err := d.frameSweep(f); err == nil {
+				return sweep.display(d.Sketch(f.SketchID), swOpts)
+			} else if f.BendRadius != 0 {
+				return nil, err
+			}
+		} else if spine, err := d.profileSpine(f); err == nil {
 			if d.Sketch3D(f.PathSketchID) != nil || len(spine.moves) > 1 || spine.moves[0].angle != 0 || f.BendRadius != 0 {
 				return spine.display(d.Sketch(f.SketchID), swOpts)
 			}

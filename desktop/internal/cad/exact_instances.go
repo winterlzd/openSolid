@@ -114,6 +114,30 @@ func placeProfileTool(kind int32, p []float64, m Mat4) error {
 		}
 		return nil
 	}
+	if p[0] == frameSweepOp {
+		if len(p) < 5 || p[1] < 1 || p[1] > 1024 {
+			return invalid
+		}
+		moves := int(p[1])
+		p = p[5:]
+		for range moves {
+			if len(p) == 0 || p[0] < 1 || p[0] > 2048 {
+				return invalid
+			}
+			end := 1 + 9*(frameDegree*int(p[0])+1)
+			if len(p) < end {
+				return invalid
+			}
+			for i := 1; i < end; i += 9 {
+				transform(p[i:], false)
+				transform(p[i+3:], true)
+				transform(p[i+6:], true)
+			}
+			p = p[end:]
+		}
+		// Local cross-sections and the volume are invariant under placement.
+		return nil
+	}
 	if p[0] == profilePathOp {
 		motions, rings := int(p[1]), int(p[2])
 		if motions < 1 || motions > 1024 || rings < 1 || rings > 257 || len(p) < 5+motions*7 {

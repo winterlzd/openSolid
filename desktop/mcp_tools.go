@@ -1262,7 +1262,9 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		}
 	}
 	if f.Kind == cad.FeatPipe || f.Kind == cad.FeatSweep {
-		item["pathSketchId"] = f.PathSketchID
+		if f.PathSketchID != "" {
+			item["pathSketchId"] = f.PathSketchID
+		}
 		if info := t.partBuild.Pipe(f.ID); info != nil {
 			item["pipe"] = info
 		}
@@ -1279,6 +1281,9 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		}
 		if f.PathCurveID != "" {
 			item["pathCurveId"] = f.PathCurveID
+			if c := t.partDoc.Curve3DByID(f.PathCurveID); c != nil {
+				item["pathKind"] = c.Kind
+			}
 		}
 	}
 	if f.Kind == cad.FeatLoft || f.Kind == cad.FeatBoundary {

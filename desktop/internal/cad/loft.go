@@ -8,6 +8,8 @@ import (
 // SweepOptions configures sweep orientation, twist, thin walls, and guides.
 type SweepOptions struct {
 	spineTangents []Vec3
+	spineFrames   [][2]Vec3
+	spineScales   []float64
 	spineGroups   [][]int
 	EndScale      float64   `json:"endScale,omitempty"`
 	TwistDeg      float64   `json:"twistDeg,omitempty"`
@@ -162,7 +164,12 @@ func sweepProfileAlongPath(profile *Sketch, world []Vec3, closed bool, opts Swee
 	straightTaper := prefix == "sw" && len(world) == 2 && !closed &&
 		len(opts.Guides) == 0 && len(opts.Guides3D) == 0
 	var err error
-	world, err = sampledSweepPath(world, closed, opts, regions)
+	sampling := opts
+	if len(opts.spineFrames) > 0 {
+		// Already sampled by analytic arc length. Still apply mesh limits.
+		sampling.TwistDeg, sampling.EndScale = 0, 0
+	}
+	world, err = sampledSweepPath(world, closed, sampling, regions)
 	if err != nil {
 		return nil, err
 	}
@@ -226,34 +233,38 @@ func sweepProfileAlongPath(profile *Sketch, world []Vec3, closed bool, opts Swee
 	if len(opts.spineTangents) == n {
 		tan = opts.spineTangents
 	}
-	initial, err := sweepStartFrame(profile.Plane, tan[0])
-	if err != nil {
-		return nil, err
-	}
-	u0, v0 := initial[0], initial[1]
+	frames := opts.spineFrames
+	if len(frames) == 0 {
+		initial, err := sweepStartFrame(profile.Plane, tan[0])
+		if err != nil {
+			return nil, err
+		}
+		u0, v0 := initial[0], initial[1]
 
-	frames := make([][2]Vec3, n)
-	frames[0] = [2]Vec3{u0, v0}
-	uCur := u0
-	for i := 1; i < n; i++ {
-		if opts.KeepNormal {
-			frames[i] = [2]Vec3{u0, v0}
-		} else {
-			axis := tan[i-1].Cross(tan[i])
-			angle := math.Atan2(axis.Len(), tan[i-1].Dot(tan[i]))
-			if axis.Len() > 1e-9 && math.Abs(angle) > 1e-9 {
-				uCur = rotateVec(uCur, axis.Unit(), angle)
+		frames = make([][2]Vec3, n)
+		frames[0] = [2]Vec3{u0, v0}
+		uCur := u0
+		for i := 1; i < n; i++ {
+			if opts.KeepNormal {
+				frames[i] = [2]Vec3{u0, v0}
+			} else {
+				axis := tan[i-1].Cross(tan[i])
+				angle := math.Atan2(axis.Len(), tan[i-1].Dot(tan[i]))
+				if axis.Len() > 1e-9 && math.Abs(angle) > 1e-9 {
+					uCur = rotateVec(uCur, axis.Unit(), angle)
+				}
+				uCur = uCur.Sub(tan[i].Scale(uCur.Dot(tan[i]))).Unit()
+				frames[i] = [2]Vec3{uCur, tan[i].Cross(uCur).Unit()}
 			}
-			uCur = uCur.Sub(tan[i].Scale(uCur.Dot(tan[i]))).Unit()
-			frames[i] = [2]Vec3{uCur, tan[i].Cross(uCur).Unit()}
+			// Apply linear twist if requested.
+			if math.Abs(opts.TwistDeg) > 1e-6 {
+				frac := cumLen[i] / totalLen
+				tw := opts.TwistDeg * math.Pi / 180.0 * frac
+				uTw := rotateVec(frames[i][0], tan[i], tw)
+				frames[i] = [2]Vec3{uTw, tan[i].Cross(uTw).Unit()}
+			}
 		}
-		// Apply linear twist if requested.
-		if math.Abs(opts.TwistDeg) > 1e-6 {
-			frac := cumLen[i] / totalLen
-			tw := opts.TwistDeg * math.Pi / 180.0 * frac
-			uTw := rotateVec(frames[i][0], tan[i], tw)
-			frames[i] = [2]Vec3{uTw, tan[i].Cross(uTw).Unit()}
-		}
+
 	}
 
 	// Optional guide curve radial scaling along sweep.
@@ -294,7 +305,9 @@ func sweepProfileAlongPath(profile *Sketch, world []Vec3, closed bool, opts Swee
 		}
 	}
 
-	if opts.EndScale != 0 {
+	if len(opts.spineScales) == n {
+		guideScale = opts.spineScales
+	} else if opts.EndScale != 0 {
 		for i := range guideScale {
 			guideScale[i] *= 1 + (opts.EndScale-1)*cumLen[i]/totalLen
 		}

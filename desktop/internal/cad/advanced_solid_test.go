@@ -195,7 +195,7 @@ func TestAdvancedSolidSweep(t *testing.T) {
 	}
 	f.TwistDeg = 180
 	r = d.RebuildFrom(r)
-	checkAdvancedBody(t, d, r, -1)
+	checkAdvancedBody(t, d, r, exactRuledSolid)
 	t.Logf("twisted square mesh volume %.6f, analytic %.6f", r.Volume, float64(expected))
 	if math.Abs(r.Volume-expected) > 0.0005*expected || len(r.Bodies[0].Verts) < 4*61 {
 		t.Fatalf("twist volume %f vertices %d", r.Volume, len(r.Bodies[0].Verts))

@@ -15,12 +15,10 @@ func TestExactStraightSweepTransactions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if original.Kernel == nil || original.Kernel.Source != "mesh" {
-		t.Fatalf("twisted fixture lost its mesh-only guard: %+v", original.Kernel)
+	if original.Kernel == nil || original.Kernel.Source != "occt" || original.Kernel.Metrics == nil {
+		t.Fatalf("twist did not rebuild in OCCT: %+v", original.Kernel)
 	}
-	if _, err := s.SetRequireExact(true, original.DocID, original.Revision); err == nil {
-		t.Fatal("twisted model enabled exact mode")
-	}
+	checkExactVolume(t, *original.Kernel.Metrics, 1120)
 	id := original.Features[len(original.Features)-1].ID
 	in, err := s.GetFeature(id)
 	if err != nil {
@@ -76,7 +74,7 @@ func TestExactStraightSweepTransactions(t *testing.T) {
 	bad := in
 	bad.TwistDeg = 30
 	if _, err := s.UpdateFeature(id, bad); err == nil || s.State().Revision != before {
-		t.Fatal("strict history committed a twisted sweep")
+		t.Fatal("strict history lost the sketch attached to a previously planar wall")
 	}
 	in.EndScale = 3
 	edited, err := s.UpdateFeature(id, in)

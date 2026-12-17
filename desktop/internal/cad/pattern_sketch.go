@@ -10,6 +10,20 @@ func ringMoments(edges []exactSeg) (float64, Vec2) {
 	var moment Vec2
 	area := 0.
 	for _, edge := range edges {
+		if edge.kind == 2 {
+			// x dy - y dx and its product with position are polynomials
+			// of degree <= 7 on a cubic span. Integrate both exactly.
+			c := edge.cubicBezier()
+			for _, pair := range gauss8Positive {
+				for _, t := range [2]float64{(1 - pair[0]) / 2, (1 + pair[0]) / 2} {
+					p := c.Eval(t)
+					r := p.Cross(c.Derivative(t)) * pair[1] / 2
+					area += r / 2
+					moment = moment.Add(p.Scale(r / 3))
+				}
+			}
+			continue
+		}
 		a, b := edge.p0, edge.p1
 		triangle := a.Cross(b) / 2
 		moment = moment.Add(a.Add(b).Scale(triangle / 3))

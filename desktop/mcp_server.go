@@ -322,7 +322,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
-		Description: "Datums/materials",
+		Description: "Datums/curves/mat",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
