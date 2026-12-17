@@ -25,6 +25,9 @@ import (
 // BuildBoundary blends smoothly across Direction 1 profiles with optional Direction 2
 // guide curves (sketches or 3D curves), creating a watertight solid usable for boss or cut.
 func (d *Document) BuildBoundary(f *Feature) (*Mesh, error) {
+	if len(f.LoftContours) > 0 {
+		return d.hollowLoftMesh(f)
+	}
 	if f.naturalLoft() || f.Ruled || f.controlledLoft() {
 		var loft *surfaceLoft
 		var err error

@@ -10,7 +10,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 42
+const DocumentVersion = 43
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -115,12 +115,13 @@ type Feature struct {
 	Network       *SurfaceNetwork   `json:"network,omitempty"`
 
 	// Optional v19 controls. Omit on older documents to preserve their format.
-	SurfaceIDs     []string           `json:"surfaceIds,omitempty"`
-	Continuity     string             `json:"continuity,omitempty"`
-	FaceThickness  map[string]float64 `json:"faceThickness,omitempty"`
-	RadiusStations []float64          `json:"radiusStations,omitempty"`
-	EndScale       float64            `json:"endScale,omitempty"`
-	LoftContinuity string             `json:"loftContinuity,omitempty"`
+	SurfaceIDs     []string            `json:"surfaceIds,omitempty"`
+	Continuity     string              `json:"continuity,omitempty"`
+	FaceThickness  map[string]float64  `json:"faceThickness,omitempty"`
+	RadiusStations []float64           `json:"radiusStations,omitempty"`
+	EndScale       float64             `json:"endScale,omitempty"`
+	LoftContinuity string              `json:"loftContinuity,omitempty"`
+	LoftContours   map[string][]string `json:"loftContours,omitempty"` // outer and port anchors by profile sketch
 
 	ExtendSide       string      `json:"extendSide,omitempty"`
 	TrimPlane        string      `json:"trimPlane,omitempty"`
@@ -966,6 +967,9 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		}
 		return SweepSketchEx(d.Sketch(f.SketchID), d.Sketch(pathID), swOpts)
 	case FeatLoft:
+		if len(f.LoftContours) > 0 {
+			return d.hollowLoftMesh(f)
+		}
 		if f.controlledLoft() {
 			// Preserve coaxial circle sampling and the old preview of
 			// non-analytic two-section profiles when opening older parts.
@@ -1245,6 +1249,9 @@ func (d *Document) forStorage() *Document {
 		if f.Kind.changesSheet() {
 			cp.Version = max(cp.Version, 40)
 		}
+		if len(f.LoftContours) > 0 {
+			cp.Version = max(cp.Version, 43)
+		}
 		if f.Kind == FeatReplaceFace {
 			cp.Version = max(cp.Version, 42)
 		}
@@ -1402,6 +1409,9 @@ func (d *Document) validateLoaded() error {
 		return err
 	}
 	for i, f := range d.Features {
+		if d.Version < 43 && len(f.LoftContours) > 0 {
+			return fmt.Errorf("多环放样需要版本 43 或更高的文档")
+		}
 		if d.Version < 42 && f.Kind == FeatReplaceFace {
 			return fmt.Errorf("替换面需要版本 42 或更高的文档")
 		}

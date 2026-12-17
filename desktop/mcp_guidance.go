@@ -836,7 +836,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"loft": {
 		Tool:     "create_feature",
 		Kind:     "loft",
-		Summary:  "Blend solid between 2+ cross-section profiles.",
+		Summary:  "Loft through 2..16 sections. For hollow profiles supply matching profile.holes arrays (1..32 ports) in order. New hollow lofts default to natural.",
 		Required: []string{"kind", "profiles (len>=2) or profileSketchIds"},
 		Optional: map[string]any{"op": "boss|cut", "ruled": "bool", "loftContinuity": "natural (2..16 closed profiles at ordered stations) or normal|curvature (two closed profiles), no guides or ruled", "params.blendEnds": "instead of loftContinuity, two {continuity:G0|G1|G2,gain?:0.1..4}, no gain on G0", "guideSketchIds": "string[]", "merge": "bool"},
 		Example:  `{"kind":"loft","profiles":[{"plane":"top","offset":0,"profile":{"kind":"rect","width":40,"height":40}},{"plane":"top","offset":30,"profile":{"kind":"circle","radius":12}}]}`,
@@ -844,7 +844,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"boundary": {
 		Tool:     "create_feature",
 		Kind:     "boundary",
-		Summary:  "Closed OCCT boundary boss or cut through 2..16 ordered profiles. Optional rails must meet matching breakpoints on every section.",
+		Summary:  "Closed OCCT boundary through 2..16 profiles. Match profile.holes in order. Optional natural rails follow matching outer breakpoints only.",
 		Required: []string{"kind", "profiles|profileSketchIds"},
 		Optional: map[string]any{"op": "boss|cut", "ruled": "bool (no guides)", "loftContinuity": "natural|normal|curvature", "params.blendEnds": "two independent ends as for loft, no guides", "guidePoints3d": "[[[x,y,z],...],...] interpolating rails", "guideSketchIds": "2D or 3D sketch IDs", "merge": "bool"},
 		Example:  `{"kind":"boundary","profiles":[{"plane":"top","offset":0,"profile":{"kind":"circle","radius":20}},{"plane":"top","offset":25,"profile":{"kind":"circle","radius":10}}]}`,

@@ -1384,6 +1384,9 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 			ids = []string{f.SketchID, f.SecondSketchID}
 		}
 		item["profileSketchIds"] = append([]string{}, ids...)
+		if keys := f.LoftContours[ids[0]]; len(keys) > 1 {
+			item["portCount"] = len(keys) - 1
+		}
 	}
 	if f.Kind.IsSurface() || f.Kind == cad.FeatThicken {
 		describeSurface(item, f)

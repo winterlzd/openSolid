@@ -91,6 +91,27 @@ func placeProfileTool(kind int32, p []float64, m Mat4) error {
 	default:
 		return invalid
 	}
+	if p[0] == loftContoursOp {
+		n := int(p[1])
+		if n < 2 || n > maxLoftPorts+1 || p[1] != float64(n) {
+			return invalid
+		}
+		p = p[4:]
+		for range n {
+			if len(p) < 5 || p[0] < 4 || p[0] > float64(len(p)-1) || p[1] != 2 && p[1] != 6 {
+				return invalid
+			}
+			end := int(p[0]) + 1
+			if err := placeProfileTool(exactRuledSolid, p[1:end], m); err != nil {
+				return err
+			}
+			p = p[end:]
+		}
+		if len(p) != 0 {
+			return invalid
+		}
+		return nil
+	}
 	if p[0] == 6 {
 		count := int(p[1])
 		p = p[4:]

@@ -45,10 +45,16 @@ func (d *Document) ruledSections(f *Feature) (*surfaceLoft, error) {
 
 const capCollinearSinTol = 1e-9
 
-// cappedMesh reuses the ruled side wall from loft.mesh(id) and caps the first
-// and last closed sections with lossless, watertight planar triangulations that
-// share the exact boundary vertex indices of the side strips.
-func (loft *surfaceLoft) cappedMesh(id string) (*Mesh, error) {
+type loftRims struct {
+	cols           int
+	caps           [2]TopoID
+	start2D, end2D []Vec2
+	reverse        bool
+}
+
+// Keep the exact grid indices at each end. A hollow loft uses these
+// rims to seal all of its walls with two shared multiply trimmed faces.
+func (loft *surfaceLoft) wallMesh(id string, rims *loftRims) (*Mesh, error) {
 	if loft == nil || len(loft.sections) < 2 {
 		return nil, fmt.Errorf("直纹实体放样至少需要 2 个截面")
 	}
@@ -143,15 +149,6 @@ func (loft *surfaceLoft) cappedMesh(id string) (*Mesh, error) {
 		}
 	}
 
-	startCapTris, err := triangulateCapRing(start2D, 0, reverseOrder)
-	if err != nil {
-		return nil, fmt.Errorf("起始封盖三角剖分失败：%w", err)
-	}
-	endCapTris, err := triangulateCapRing(end2D, topOff, !reverseOrder)
-	if err != nil {
-		return nil, fmt.Errorf("终止封盖三角剖分失败：%w", err)
-	}
-
 	tipNormal := loft.sections[len(loft.sections)-1].plane.Normal()
 	if tipNormal.Dot(loftDir) < 0 {
 		tipNormal = tipNormal.Scale(-1)
@@ -178,15 +175,39 @@ func (loft *surfaceLoft) cappedMesh(id string) (*Mesh, error) {
 		Planar:    true,
 	}
 
+	*rims = loftRims{cols: cols, caps: [2]TopoID{capBotID, capTopID}, start2D: start2D, end2D: end2D, reverse: reverseOrder}
+	return m, nil
+}
+
+func (loft *surfaceLoft) cappedMesh(id string) (*Mesh, error) {
+	var rims loftRims
+	m, err := loft.wallMesh(id, &rims)
+	if err != nil {
+		return nil, err
+	}
+	topOff := len(m.Verts) - rims.cols
+	startCapTris, err := triangulateCapRing(rims.start2D, 0, rims.reverse)
+	if err != nil {
+		return nil, fmt.Errorf("起始封盖三角剖分失败：%w", err)
+	}
+	endCapTris, err := triangulateCapRing(rims.end2D, topOff, !rims.reverse)
+	if err != nil {
+		return nil, fmt.Errorf("终止封盖三角剖分失败：%w", err)
+	}
+
 	m.Tris = append(m.Tris, startCapTris...)
 	for range startCapTris {
-		m.FaceIDs = append(m.FaceIDs, capBotID)
+		m.FaceIDs = append(m.FaceIDs, rims.caps[0])
 	}
 	m.Tris = append(m.Tris, endCapTris...)
 	for range endCapTris {
-		m.FaceIDs = append(m.FaceIDs, capTopID)
+		m.FaceIDs = append(m.FaceIDs, rims.caps[1])
 	}
 
+	return checkLoftMesh(m)
+}
+
+func checkLoftMesh(m *Mesh) (*Mesh, error) {
 	if len(m.FaceIDs) != len(m.Tris) {
 		return nil, fmt.Errorf("封口网格面标识数量不匹配")
 	}

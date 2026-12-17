@@ -464,7 +464,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | [shell](testdata/advanced/shell.json) | `thickness:2,faceFilter:"top",faceThickness:{"bottom":4}`。创建时可用保留面拓扑 ID 或能唯一定位的 top、bottom、front、back、left、right。编辑用 `manage_feature` 的 `get` 读取真实 ID，再用 `update` 提交完整覆盖表，`{}` 清空。 |
 | [圆柱多厚度抽壳](testdata/advanced/radial-shell.json) | `faceFilter:"top",thickness:2,faceThickness:{"bottom":5,"cylindrical":3}`。圆柱侧壁必须唯一，也可给出精确拓扑 ID。无开口时指定 `bodyIndex:1` 或 `bodyIndices:[0,2]` 仅对选定实体封闭抽壳，省略则处理全部实体。修改目标用 `params.bodyIndices`。开口抽壳只处理开口所属实体。 |
 | [sweep](testdata/advanced/sweep.json) | `endScale:2,twistDeg:180`。倍率按弧长插值，变截面用开放路径，倍率 0.01–100，省略或 0 表示原比例。扭转角限 ±3600°。OCCT 路径支持相切的直线与圆弧、三维自动弯头或圆柱螺旋线。带引导线缩放仍限网格。 |
-| [loft](testdata/advanced/loft.json) | `loftContinuity:"normal"` 或 `"curvature"`。两个闭合单环截面可偏心或倾斜，不与直纹或引导线并用。也可独立指定两端，见 [loft-ends](testdata/advanced/loft-ends.json)。 |
+| [loft](testdata/advanced/loft.json) | `loftContinuity:"normal"` 或 `"curvature"`。两个闭合截面可偏心或倾斜，不与直纹或引导线并用。也可独立指定两端，见 [loft-ends](testdata/advanced/loft-ends.json)。 |
 | [surfaceNurbs](testdata/advanced/nurbs-solid.json) | `net` 直接给出世界坐标控制网，无需草图。独立片体可剪裁或参与缝合。 |
 | `surfaceBoundary` | `profiles` 或 `profileSketchIds`，默认按周向排列四个开放截面。指定 `params.network` 时使用点阵或有序的 U/V 草图网，见[曲线网](#曲线网曲面)。 |
 | `surfaceFill` | `profile` 或 `sketchId`，一个无孔平面闭环。 |
@@ -491,7 +491,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - 试算返回 `inspection.patchCount=8`。第 4 片的局部 V=0 位于圆心 (3,1,2)、半径 10 mm 的中间截面。移除 `dryRun` 和 `inspect`，将 `commitGuard` 中的 `docId`、`ifRevision` 放到同一批次顶层后提交。改用 `kind:"surfaceLoft"`，省略 `op`，即可保留无端盖侧壁。
 - 对 `create_feature` 或 `manage_feature` 的 `action:"update"`，传 `params.loftContinuity:"natural"` 与有序截面。截面来源二选一，创建时给 `profiles` 或引用现有的 `profileSketchIds`，编辑顺序用后者。实体切回直纹可设 `params.ruled:true`，片体切回直纹用 `params.loftContinuity:""`。实体合并用 `merge:true`，切除用 `op:"cut"`。
 - U 沿轮廓，V 沿截面顺序。片号从 0 开始，先遍历第一个截面区间的全部 U 段，再进入下一区间。导数相对于各片的局部 [0,1] 参数。比较相邻两片的纵向导数时须除以对应区间长度，二阶导数除以长度平方。实体需显式传 `id`，`loftSkin.stage="beforeCapsAndBoolean"` 表示封口与布尔运算前的侧壁，不增加开放片体数量，也不能作为运算后的拓扑引用。
-- 每张截面一条链，直线、圆弧、圆、可解析三次样条可混用。实体要求闭合单环，片体支持一致开放或闭合。2–16 张截面在首截面法向上单调排列。倾斜时传 `origin`、`normal` 三元组，按沿轮廓等参数间隔的 32 个位置计算平均投影。限制为 256 片、公共有理次数 ≤ 8，不支持引导线、端部附加条件、反向、孔或直接加厚。
+- 直线、圆弧、圆、可解析三次样条可混用。实体截面可带配对内孔，片体每个截面一条链，支持一致开放或闭合。2–16 张截面在首截面法向上单调排列。倾斜时传 `origin`、`normal` 三元组，按沿轮廓等参数间隔的 32 个位置计算平均投影。每条轮廓至多 256 片、公共有理次数 ≤ 8。自然三次放样不支持端部附加条件、反向或直接加厚。引导线仅适用于 `boundary` 的外壁。
 
 #### 开放曲面
 
@@ -1142,6 +1142,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 [双弯空心型材](testdata/advanced/spatial-sweep.json) 使用 `sweep`、`holes`、`pathPoints3d` 和 `bendRadius`，可改用 `sweep_cut` 切除。`pathPoints3d` 是 2–1025 个世界坐标 `[x,y,z]`，保存为三维草图，不能和其他路径参数同传。也可供 `curvePattern` 沿原折线布置实例。定截面精确空间扫描要求开放直线链，拐点必须有足够长度插入相切弯头。二维 `pathSketchId` 可直接使用相切圆弧、直线和整圆。带自动弯头的扫描写入 v29 零件。
 
 [三圈空心螺旋管](testdata/advanced/helical-sweep.json) 先用 `ref_geom` 的 `action:"add_curve",kind:"helix"` 建立螺旋线，再用 `pathCurveId:"$op1"` 做扫描。可用 `inspect what:"schema" kind:"helix"` 查询参数。扭转和缩放按实际弧长分配，绕路径切线按最小转动标架叠加 `twistDeg`。截面坐标相对路径起点，偏心量随比例改变。精确螺旋扫描需要非零螺距、恒定路径半径和足够的圈间净距。锥形螺旋线与平面涡状线仍可用于普通显示或曲线阵列。
+
+[偏心变径接头](testdata/advanced/hollow-loft.json) 可直接作为 `build_part` 参数。`loft` 和 `boundary` 的每个 `profiles[].profile.holes` 按同一顺序放置 1–32 个孔，也可提供带孔的 `profileSketchIds`。各截面孔数须一致。直纹适用平行截面的直线、圆和圆弧，`loftContinuity:"natural"` 及双截面 `blendEnds` 可用三次样条和倾斜端面。自然三次边界的引导线仅约束外壁。不指定方式的新建无引导线多环实体采用自然三次。`op:"cut"` 保留内孔内材料。`inspect what=features` 返回 `portCount`，`inspect what=surfaces id=<特征 ID>` 中的 `loftSkin.patchesPerContour` 按外壁、各内壁顺序列出插值曲面片数。样件中 `params:{"patch":8,"uv":[0.35,0]}` 读取内孔起始圆。保存为 `.osd` 后，原图元标识继续决定孔的对应关系。
 
 [方口转倾斜圆口](testdata/advanced/loft-ends.json) 使用 `boundary`，改为 `loft` 也可生成。两端设置 `blendEnds:[{"continuity":"G1","gain":1.5},{"continuity":"G2","gain":0.7}]`，按 `profiles` 顺序排列。G0 只连接位置，G1 沿各自截面法向进入或离开，G2 再约束沿放样方向的法曲率为零。强度 `gain` 取 0.1–4，省略为 1，G0 不调整强度。两截面不能相交、垂直或折返。`manage_feature update` 以完整数组替换设置，切回 `loftContinuity` 或 `ruled:true` 会清除独立端部。`inspect what:"surfaces" id:<特征 ID> params:{patch:0,uv:[0.38,1]}` 可读取封盖和布尔运算前的侧壁微分。
 

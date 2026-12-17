@@ -2977,7 +2977,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			}
 			ids := make([]string, 0, len(args.Profiles))
 			for i, sec := range args.Profiles {
-				if (kind.IsSurface() || kind == cad.FeatBoundary || args.LoftContinuity != "" || len(args.BlendEnds) > 0) && len(sec.Profile.Holes) != 0 {
+				if (kind.IsSurface() || kind == cad.FeatBoundary && len(in.GuideSketchIDs) > 0 && in.LoftContinuity == "" && len(args.BlendEnds) == 0) && len(sec.Profile.Holes) != 0 {
 					return "", fmt.Errorf("截面 profiles[%d] 不支持内孔", i)
 				}
 				if kind == cad.FeatSurfaceBoundary && sec.Profile.Closed == nil && strings.EqualFold(sec.Profile.Kind, "polyline") {
@@ -4658,6 +4658,11 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 	}
 	if f := loftSolidSkin(t, id); f != nil {
 		skin := map[string]any{"stage": "beforeCapsAndBoolean", "sectionCount": max(2, len(f.ProfileSketchIDs))}
+		if len(f.LoftContours) > 0 && !trial {
+			if intervals, err := t.partDoc.LoftPatchCounts(f); err == nil {
+				skin["patchesPerContour"] = intervals
+			}
+		}
 		if len(f.BlendEnds) != 0 {
 			skin["blendEnds"] = f.BlendEnds
 		} else {

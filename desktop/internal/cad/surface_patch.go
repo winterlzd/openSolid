@@ -276,6 +276,17 @@ func (d *Document) surfacePatches(f *Feature) ([]splinePatch, error) {
 		if !f.naturalLoft() && !f.controlledLoft() {
 			return nil, fmt.Errorf("仅自然三次放样或端部控制放样支持片内微分查询")
 		}
+		if len(f.LoftContours) > 0 {
+			lofts, err := d.hollowLofts(f)
+			if err != nil {
+				return nil, err
+			}
+			var patches []splinePatch
+			for _, l := range lofts {
+				patches = append(patches, l.interpolation.patches...)
+			}
+			return patches, nil
+		}
 		loft, err := d.surfaceSections(f)
 		if err != nil {
 			return nil, err

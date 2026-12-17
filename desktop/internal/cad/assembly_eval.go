@@ -318,23 +318,17 @@ func checkMeshesTouching(meshesA, meshesB []*Mesh, tol float64) (Vec3, bool) {
 			if !boundsOverlapPad(minA, maxA, minB, maxB, tol) {
 				continue
 			}
-			// Precompute triangle AABBs for mB.
-			bMins := make([]Vec3, len(mB.Tris))
-			bMaxs := make([]Vec3, len(mB.Tris))
-			for j, t := range mB.Tris {
-				bMins[j], bMaxs[j] = triBounds(mB.Verts[t[0]], mB.Verts[t[1]], mB.Verts[t[2]])
-			}
+			tree := newFacetTree(mB)
 			for _, tA := range mA.Tris {
 				a0, a1, a2 := mA.Verts[tA[0]], mA.Verts[tA[1]], mA.Verts[tA[2]]
 				aMin, aMax := triBounds(a0, a1, a2)
-				for j, tB := range mB.Tris {
-					if !boundsOverlapPad(aMin, aMax, bMins[j], bMaxs[j], tol) {
-						continue
-					}
-					b0, b1, b2 := mB.Verts[tB[0]], mB.Verts[tB[1]], mB.Verts[tB[2]]
-					if pt, ok := trisWithinTol(a0, a1, a2, b0, b1, b2, tol); ok {
-						return pt, true
-					}
+				var pt Vec3
+				if tree.near(aMin, aMax, &tol, func(tB Tri) bool {
+					var ok bool
+					pt, ok = trisWithinTol(a0, a1, a2, mB.Verts[tB[0]], mB.Verts[tB[1]], mB.Verts[tB[2]], tol)
+					return ok
+				}) {
+					return pt, true
 				}
 			}
 		}
@@ -348,6 +342,12 @@ func triBounds(a, b, c Vec3) (Vec3, Vec3) {
 }
 
 func trisWithinTol(a0, a1, a2, b0, b1, b2 Vec3, tol float64) (Vec3, bool) {
+	if p, ok := facetPiercing(a0, a1, a2, b0, b1, b2); ok {
+		return p, true
+	}
+	if p, ok := facetPiercing(b0, b1, b2, a0, a1, a2); ok {
+		return p, true
+	}
 	// Check vertices of A against triangle B, and vertices of B against triangle A.
 	ptsA := [4]Vec3{a0, a1, a2, a0.Add(a1).Add(a2).Scale(1.0 / 3.0)}
 	ptsB := [4]Vec3{b0, b1, b2, b0.Add(b1).Add(b2).Scale(1.0 / 3.0)}

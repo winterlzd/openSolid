@@ -1,0 +1,16 @@
+{
+  "title": "偏心变径接头",
+  "newPart": true,
+  "strict": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"feature","kind":"loft","loftContinuity":"natural","profiles":[
+      {"plane":"front","offset":2,"profile":{"kind":"circle","center":[3,1],"radius":16,
+        "holes":[{"kind":"circle","center":[3,1],"radius":10}]}},
+      {"plane":"front","offset":17,"profile":{"kind":"circle","center":[5,1],"radius":14,
+        "holes":[{"kind":"circle","center":[5,1],"radius":8}]}},
+      {"plane":"front","offset":42,"profile":{"kind":"circle","center":[7,1],"radius":10,
+        "holes":[{"kind":"circle","center":[7,1],"radius":6}]}}
+    ]}
+  ]
+}

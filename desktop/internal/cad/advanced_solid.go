@@ -15,6 +15,11 @@ func (f *Feature) thicknessFaceIDs() []string {
 }
 
 func (f *Feature) validateAdvancedSolidOptions() error {
+	if len(f.LoftContours) > 0 {
+		if err := f.validateLoftContours(); err != nil {
+			return err
+		}
+	}
 	if len(f.FaceThickness) != 0 {
 		if f.Kind != FeatShell || len(f.FaceThickness) > 2048 {
 			return fmt.Errorf("自定义面壁厚仅适用于抽壳，最多 2048 个面")

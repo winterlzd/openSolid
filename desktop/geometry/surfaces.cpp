@@ -19,6 +19,8 @@
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepLib.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepTools.hxx>
+#include <gp_Pln.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <TopoDS_Shell.hxx>
@@ -149,7 +151,7 @@ TopoDS_Face coaxialWall(const double *a, const double *b,
 }
 
 TopoDS_Shape buildSurface(const double *p, size_t rows, size_t cols, bool extrude,
-                          bool close=false, bool taperedSweep=false) {
+                          bool close=false, bool taperedSweep=false, bool recognize=false) {
     BRepBuilderAPI_Sewing sew(1e-6);
     if (close) {
         sew.Add(cap(p,cols));
@@ -167,7 +169,9 @@ TopoDS_Shape buildSurface(const double *p, size_t rows, size_t cols, bool extrud
                 BRepPrimAPI_MakePrism prism(curve(a),delta,Standard_True,Standard_True);
                 check(prism.IsDone(), "精确拉伸曲面失败");
                 sew.Add(prism.Shape());
-            } else if (taperedSweep && a[0] == 0 && b[0] == 0) {
+            } else if (a[0] == 0 && b[0] == 0 && (taperedSweep ||
+                       (recognize && gp_Vec(point(a+1),point(a+7)).IsParallel(
+                           gp_Vec(point(b+1),point(b+7)),1e-12)))) {
                 // Translating and uniformly scaling a straight edge makes
                 // a planar trapezoid. Preserve that surface as a true
                 // plane for downstream support sketches and STEP readers.
@@ -179,7 +183,7 @@ TopoDS_Shape buildSurface(const double *p, size_t rows, size_t cols, bool extrud
             } else {
                 const auto first=curve(a), last=curve(b);
                 TopoDS_Face face;
-                if (taperedSweep && a[0]==1 && b[0]==1)
+                if ((taperedSweep || recognize) && a[0]==1 && b[0]==1)
                     face = coaxialWall(a,b,first,last);
                 if (face.IsNull()) face = BRepFill::Face(first,last);
                 check(!face.IsNull(), "精确直纹放样失败");
@@ -477,50 +481,126 @@ TopoDS_Shape profilePathTool(const std::vector<double> &p) {
     return cut.Shape();
 }
 
-// OSG1 solid 14/6 uses the same tensor-product representation as an
-// open sheet. The fourth value selects the Boolean mode, never a trim.
-// Derive both planar caps from the actual free wires. A second evaluation
-// of the end sketches could lose their knot subdivisions or tolerances.
-TopoDS_Shape cappedSpline(const std::vector<double> &p) {
-    check(p[1] >= 1 && p[1] <= 256 && p[1] == std::trunc(p[1]) && p[2] == 2 &&
-          (p[3] == 0 || p[3] == 1 || p[3] == 2), "精确插值放样的侧壁或布尔选项无效");
-    const auto patches = static_cast<size_t>(p[1]);
-    const auto side = splineSheet(p, p.size(), patches, 2);
-    ShapeAnalysis_FreeBounds bounds(side, Standard_True, Standard_True, Standard_True);
+// Pair the free wires by their supporting plane, never by the order in
+// which the sewing algorithm happens to enumerate them. Inner end wires
+// belong to the very same face as the outer one, avoiding coplanar cuts
+// through thin material and preserving the actual knot subdivisions.
+TopoDS_Shape sealLoft(const std::vector<TopoDS_Shape> &sides) {
+    struct End {
+        gp_Pln plane;
+        std::vector<TopoDS_Wire> wires;
+    };
+    std::vector<End> ends;
     SurfaceSewing sew;
-    sew.Add(side);
-    double area = sheetArea(side);
-    // FreeBounds may reuse edges of the side shell. All wires are fully
-    // internal to this operation and never alias the incoming base solid.
-    size_t ends = 0;
-    for (TopExp_Explorer it(bounds.GetClosedWires(), TopAbs_WIRE); it.More(); it.Next()) {
-        const auto wire = TopoDS::Wire(it.Current());
-        check(wire.Closed(), "插值放样存在开放端口");
-        BRepBuilderAPI_MakeFace make(wire, Standard_True);
-        check(make.IsDone(), "插值放样端口不共面");
-        const auto face = make.Face();
-        checkOpen(face);
-        const double a = sheetArea(face);
-        check(a > 1e-10 && std::isfinite(a), "插值放样端面退化");
-        area += a;
-        sew.Add(face);
-        ++ends;
+    size_t patches = 0;
+    double area = 0;
+    for (size_t i = 0; i < sides.size(); ++i) {
+        const auto &side = sides[i];
+        patches += count(side, TopAbs_FACE);
+        check(patches <= 4096, "放样侧壁超过 4096 片");
+        sew.Add(side);
+        area += sheetArea(side);
+        ShapeAnalysis_FreeBounds bounds(side, Standard_True, Standard_True, Standard_True);
+        check(count(bounds.GetClosedWires(), TopAbs_WIRE) == 2 &&
+              count(bounds.GetOpenWires(), TopAbs_WIRE) == 0, "各层放样侧壁必须恰有两个闭合端口");
+        for (TopExp_Explorer it(bounds.GetClosedWires(), TopAbs_WIRE); it.More(); it.Next()) {
+            const auto wire = TopoDS::Wire(it.Current());
+            check(wire.Closed(), "放样存在未闭合的端口");
+            BRepBuilderAPI_MakeFace disk(wire, Standard_True);
+            check(disk.IsDone(), "放样端口不共面");
+            const BRepAdaptor_Surface support(disk.Face());
+            check(support.GetType() == GeomAbs_Plane, "放样端口需要平面");
+            const gp_Pln plane = support.Plane();
+            if (i == 0) {
+                ends.push_back({plane, {wire}});
+            } else {
+                End *match = nullptr;
+                for (auto &end : ends) {
+                    if (end.plane.Axis().Direction().IsParallel(plane.Axis().Direction(),1e-7) &&
+                        end.plane.Distance(plane.Location()) <= 1e-6) {
+                        check(!match, "内孔端口与两个端面同时匹配");
+                        match = &end;
+                    }
+                }
+                check(match && match->wires.size() == i, "找不到唯一匹配的内孔端口");
+                match->wires.push_back(wire);
+            }
+        }
     }
-    check(ends == 2, "插值放样需要两个独立的端口");
+    for (const auto &end : ends) {
+        check(end.wires.size() == sides.size(), "端盖内孔数不一致");
+        BRepBuilderAPI_MakeFace cap(end.plane,end.wires.front(),Standard_True);
+        check(cap.IsDone(), "放样端盖无法封口");
+        for (size_t i=1; i<end.wires.size(); ++i) {
+            BRepBuilderAPI_MakeFace disk(end.plane,end.wires[i],Standard_True);
+            check(disk.IsDone(), "放样内孔端口不共面");
+            cap.Add(TopoDS::Wire(BRepTools::OuterWire(disk.Face()).Reversed()));
+        }
+        check(cap.IsDone(), "无法生成带孔放样端面");
+        checkOpen(cap.Face());
+        const double a = sheetArea(cap.Face());
+        check(a > 1e-10 && std::isfinite(a), "放样端面退化");
+        area += a;
+        sew.Add(cap.Face());
+    }
     sew.Perform();
     const auto result = sew.SewedShape();
     check(!result.IsNull() && result.ShapeType() == TopAbs_SHELL &&
           sew.NbMultipleEdges() == 0 && sew.NbDegeneratedShapes() == 0 && sew.NbFreeEdges() == 0,
-          "插值放样封口后未形成单一闭壳");
+          "放样封口后未形成单一闭壳");
     const auto shell = TopoDS::Shell(result);
     BRepCheck_Shell topology(shell);
     check(topology.Closed() == BRepCheck_NoError && topology.Orientation() == BRepCheck_NoError &&
           count(shell, TopAbs_FACE) == patches + 2 &&
           std::abs(sheetArea(shell) - area) <= std::max(1e-7, area*1e-6),
-          "插值放样封口后定向、面积或面数异常");
+          "放样封口后定向、面积或面数异常");
     BRepAlgoAPI_Check selfCheck(shell, Standard_False, Standard_True);
-    check(!selfCheck.HasErrors() && selfCheck.IsValid(), "插值放样封口后检测到自交");
+    check(!selfCheck.HasErrors() && selfCheck.IsValid(), "放样侧壁或内孔发生自交");
     return checkedSolid(shell);
+}
+
+// OSG1 solid 14/6 uses the same tensor-product representation as an
+// open sheet. The fourth value selects the Boolean mode, never a trim.
+TopoDS_Shape cappedSpline(const std::vector<double> &p) {
+    check(p[1] >= 1 && p[1] <= 256 && p[1] == std::trunc(p[1]) && p[2] == 2 &&
+          (p[3] == 0 || p[3] == 1 || p[3] == 2), "精确插值放样的侧壁或布尔选项无效");
+    return sealLoft({splineSheet(p, p.size(), static_cast<size_t>(p[1]), 2)});
+}
+
+// OSG1 solid 14/13. Length-framed, untrimmed side sheets only. Keep
+// this non-recursive: nested feature operations are not valid skins.
+TopoDS_Shape hollowLoft(const std::vector<double> &p) {
+    check(p[1] >= 2 && p[1] <= 33 && p[1] == std::trunc(p[1]) && p[2] == 0 &&
+          (p[3] == 0 || p[3] == 1 || p[3] == 2), "多环放样的孔数或布尔选项无效");
+    std::vector<TopoDS_Shape> sides;
+    size_t at = 4, patches = 0;
+    for (size_t i=0; i<static_cast<size_t>(p[1]); ++i) {
+        check(at < p.size() && p[at] >= 4 && p[at] <= p.size()-at-1 &&
+              p[at] == std::trunc(p[at]), "多环放样的截面长度无效");
+        const size_t n = static_cast<size_t>(p[at]);
+        ++at;
+        const double *v = p.data()+at;
+        check((v[0] == 2 || v[0] == 6) && v[3] == 0 && v[1] == std::trunc(v[1]) &&
+              v[2] == std::trunc(v[2]) && v[1] >= 1 && v[1] <= 256 && v[2] >= 2 && v[2] <= 4096,
+              "多环放样需要直纹或有理样条侧壁");
+        const size_t rows = static_cast<size_t>(v[1]), cols = static_cast<size_t>(v[2]);
+        patches += v[0] == 6 ? rows : (rows-1)*cols;
+        check(patches <= 4096, "多环放样面片过多");
+        if (v[0] == 6) {
+            check(cols == 2, "放样样条侧壁需要两个端口");
+            sides.push_back(splineSheet(std::vector<double>(v,v+n),n,rows,cols));
+        } else {
+            check(rows >= 2 && rows <= 16 && n == 4+10*rows*cols, "多环直纹截面数量或长度无效");
+            auto side = buildSurface(v+4,rows,cols,false,false,false,true);
+            checkOpen(side);
+            check(side.ShapeType() == TopAbs_SHELL && count(side,TopAbs_FACE) == (rows-1)*cols,
+                  "多环直纹侧壁未形成单一连续片体");
+            sides.push_back(side);
+        }
+        at += n;
+    }
+    check(at == p.size(), "多环放样参数长度不匹配");
+    return sealLoft(sides);
 }
 
 void checkNormalRange(const TopoDS_Face &face, double lo, double hi) {
@@ -633,6 +713,7 @@ TopoDS_Shape knitSolid(const std::vector<double> &p) {
 TopoDS_Shape ruledSolid(const std::vector<double> &p) {
     if (p.size()>=5 && p[0]==9) return profilePathTool(p);
     if (p.size() >= 4 && p[0] == 6) return cappedSpline(p);
+    if (p.size() >= 4 && p[0] == 13) return hollowLoft(p);
     check(p.size()>=4 && (p[0]==2 || (p[0]==3 && p[1]<=3) || (p[0]==4 && p[1]==2)) &&
           p[1]==std::trunc(p[1]) && p[2]==std::trunc(p[2]) &&
           p[1]>=2 && p[1]<=16 && p[2]>=2 && p[2]<=4096, "直纹实体截面数量无效");

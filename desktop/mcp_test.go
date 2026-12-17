@@ -7254,7 +7254,7 @@ func TestMCPNaturalLoftBuildAndEvaluate(t *testing.T) {
 		name    string
 		patches int
 		solid   bool
-	}{{"natural-loft", 8, true}, {"natural-skin", 6, false}} {
+	}{{"natural-loft", 8, true}, {"hollow-loft", 16, true}, {"natural-skin", 6, false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newSolid()
 			c := referenceClient(t, s)

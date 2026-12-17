@@ -143,6 +143,9 @@ func (d *Document) exactLoft(f *Feature) (ExactStep, error) {
 	if d == nil {
 		return ExactStep{}, fmt.Errorf("缺少放样文档")
 	}
+	if len(f.LoftContours) > 0 {
+		return d.exactHollowLoft(f)
+	}
 	if f.Kind == FeatLoft && f.controlledLoft() && len(f.BlendEnds) == 0 {
 		if step, err := d.exactCircularLoft(f); err == nil {
 			return step, nil

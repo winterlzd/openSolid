@@ -3344,6 +3344,11 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 			return nil, fmt.Errorf("未知特征类型")
 		}
 	}
+	if f.Kind == cad.FeatLoft || f.Kind == cad.FeatBoundary {
+		if err := t.partDoc.BindLoftContours(f, t.partDoc.Feature(existingID)); err != nil {
+			return nil, err
+		}
+	}
 	return f, nil
 }
 

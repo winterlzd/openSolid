@@ -108,13 +108,14 @@ func collectExactProfile(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg
 			// With mirrored ends the two-point polynomial is exactly P + t·D.
 			// Preserve an analytic line, including for machining this edge later.
 			if len(spans) == 1 && !e.Closed {
-				openSegs = append(openSegs, exactSeg{p0: spans[0].P0, p1: spans[0].P3})
+				openSegs = append(openSegs, exactSeg{sourceID: e.ID, p0: spans[0].P0, p1: spans[0].P3})
 				continue
 			}
 			hasCubic = true
 			segs := make([]exactSeg, len(spans))
 			for i, sp := range spans {
 				segs[i] = cubicBezierToExactSeg(sp)
+				segs[i].sourceID = e.ID
 			}
 			if e.Closed {
 				closedSplineLoops = append(closedSplineLoops, exactLoop{segs: segs})
@@ -155,9 +156,9 @@ func collectExactProfile(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg
 			}
 			totalSegs++
 			openSegs = append(openSegs, exactSeg{
-				kind: 0,
-				p0:   e.Pts[0],
-				p1:   e.Pts[1],
+				sourceID: e.ID, kind: 0,
+				p0: e.Pts[0],
+				p1: e.Pts[1],
 			})
 		case EntityArc:
 			seg, err := arcEntityToExactSeg(e)
@@ -168,6 +169,7 @@ func collectExactProfile(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg
 				return nil, fmt.Errorf("精确轮廓最多支持 %d 段", exactMaxProfileSegs)
 			}
 			totalSegs++
+			seg.sourceID = e.ID
 			openSegs = append(openSegs, seg)
 		default:
 			return nil, fmt.Errorf("当前精确轮廓不支持图元类型 %q", e.Kind)
@@ -380,8 +382,8 @@ func circleToExactLoop(e *Entity) exactLoop {
 	pL := V2(c.X-r, c.Y)
 	return exactLoop{
 		segs: []exactSeg{
-			{kind: 1, p0: pR, p1: pL, center: c, radius: r, sweep: math.Pi},
-			{kind: 1, p0: pL, p1: pR, center: c, radius: r, sweep: math.Pi},
+			{sourceID: e.ID, kind: 1, p0: pR, p1: pL, center: c, radius: r, sweep: math.Pi},
+			{sourceID: e.ID, kind: 1, p0: pL, p1: pR, center: c, radius: r, sweep: math.Pi},
 		},
 	}
 }

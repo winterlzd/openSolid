@@ -246,10 +246,10 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
       ${!solid || d.op==="cut" ? "" : `<label class="pm-check"><input type="checkbox" id="sf-merge" ${d.merge?"checked":""}/>合并结果</label>`}`) : "";
     const hint = network ? "先排 U 向曲线，再排 V 向曲线。每条开放草图在各交点处分段，曲线方向自动匹配。每向 2–8 条。" : boundary ? "按环绕顺序排列四个开放草图，端点须首尾相接。自动匹配方向，由四条边界插值生成 Coons 曲面。"
       : blend ? "选择两个平行截面，按指定的端部条件过渡。"
-      : style === "natural" ? `沿首截面法向按顺序选择 2–16 个截面，可倾斜、间距不等。沿放样方向保持二阶连续，首尾二阶导数为零。${solid?"仅支持无孔闭合单环，自动封口。":"截面须全部开放或全部闭合，暂不支持直接加厚。"}`
+      : style === "natural" ? `沿首截面法向按顺序选择 2–16 个截面，可倾斜、间距不等。沿放样方向保持二阶连续，首尾二阶导数为零。${solid?"闭合截面可带对应内孔，按图元顺序配对。":"截面须全部开放或全部闭合，暂不支持直接加厚。"}`
       : !solid ? "按同一方向排列 2–16 个平行截面，依次直纹连接。截面须全部开放或全部闭合。"
-      : style === "ruled" ? "沿同一方向排列 2–16 个平行的闭合截面。每段直纹连接，首尾自动封口。"
-      : "默认平滑插值使用网格。精确端部控制需要两个无孔闭合截面，允许偏心、倾斜，不带引导线。";
+      : style === "ruled" ? "沿同一方向排列 2–16 个平行的闭合截面。每段直纹连接，各截面内孔数量和顺序须一致。"
+      : "新建带孔截面默认自然三次，孔数和顺序须一致。端部控制需要两个闭合截面，允许偏心、倾斜，不带引导线。";
     const minU = Math.max(2,ids.length-8);
     const split = network ? `<div class="pm-row"><label for="sf-rows">U 向曲线</label><select id="sf-rows">${Array.from(
       {length:Math.min(8,ids.length-2)-minU+1},(_,i)=>option(String(i+minU),`${i+minU} 条`,String(network))).join("")}</select></div>` : "";

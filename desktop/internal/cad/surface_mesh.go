@@ -16,7 +16,6 @@ type surfaceLoft struct {
 }
 
 func (d *Document) surfaceSections(f *Feature) (*surfaceLoft, error) {
-	shape := &surfaceLoft{}
 	var sections []surfaceSection
 	switch f.Kind {
 	case FeatSurfaceExtrude:
@@ -61,6 +60,11 @@ func (d *Document) surfaceSections(f *Feature) (*surfaceLoft, error) {
 	default:
 		return nil, fmt.Errorf("未知截面类型")
 	}
+	return d.alignLoftSections(f, sections)
+}
+
+func (d *Document) alignLoftSections(f *Feature, sections []surfaceSection) (*surfaceLoft, error) {
+	shape := &surfaceLoft{}
 	first := sections[0]
 	normal := first.plane.Normal()
 	sameCount := true

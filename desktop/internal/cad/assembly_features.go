@@ -981,39 +981,13 @@ func aabbMinDist(minA, maxA, minB, maxB Vec3) float64 {
 	return math.Sqrt(dx*dx + dy*dy + dz*dz)
 }
 
-func meshMinDistance(mA, mB *Mesh, upperBound float64) (float64, Vec3, Vec3) {
-	best := upperBound
-	var bestA, bestB Vec3
-
-	bMins := make([]Vec3, len(mB.Tris))
-	bMaxs := make([]Vec3, len(mB.Tris))
-	for j, t := range mB.Tris {
-		bMins[j], bMaxs[j] = triBounds(mB.Verts[t[0]], mB.Verts[t[1]], mB.Verts[t[2]])
-	}
-
-	for _, tA := range mA.Tris {
-		a0, a1, a2 := mA.Verts[tA[0]], mA.Verts[tA[1]], mA.Verts[tA[2]]
-		aMin, aMax := triBounds(a0, a1, a2)
-		for j, tB := range mB.Tris {
-			if aabbMinDist(aMin, aMax, bMins[j], bMaxs[j]) >= best {
-				continue
-			}
-			b0, b1, b2 := mB.Verts[tB[0]], mB.Verts[tB[1]], mB.Verts[tB[2]]
-			d, pA, pB := triTriMinDist(a0, a1, a2, b0, b1, b2)
-			if d < best {
-				best = d
-				bestA = pA
-				bestB = pB
-				if best <= 1e-6 {
-					return 0, bestA, bestB
-				}
-			}
-		}
-	}
-	return best, bestA, bestB
-}
-
 func triTriMinDist(a0, a1, a2, b0, b1, b2 Vec3) (float64, Vec3, Vec3) {
+	if p, ok := facetPiercing(a0, a1, a2, b0, b1, b2); ok {
+		return 0, p, p
+	}
+	if p, ok := facetPiercing(b0, b1, b2, a0, a1, a2); ok {
+		return 0, p, p
+	}
 	best := math.MaxFloat64
 	var pBestA, pBestB Vec3
 	tryPair := func(p, q Vec3) {
