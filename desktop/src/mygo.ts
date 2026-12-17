@@ -1038,6 +1038,22 @@ export interface DrawPrim {
   fill?: string;
 }
 
+/**
+ * DrawingBackground is a saved, non-associative reference image. Native
+ * views, notes and review annotations can be placed on top of it. Source
+ * labels are informational. They never resolve model files or dimensions.
+ */
+export interface DrawingBackground {
+  source: string;
+  png: string;
+  width: number;
+  height: number;
+  sourceWidthMm?: number;
+  sourceHeightMm?: number;
+  sourceScale?: number;
+  views?: SavedDrawingView[];
+}
+
 /** DrawingBalloon is an item-number callout linked to a BOM row on an assembly view. */
 export interface DrawingBalloon {
   error?: string;
@@ -1284,6 +1300,7 @@ export interface DrawingSheetSummary {
 
 /** DrawingSheetView is the full 2D sheet payload sent to the frontend DrawingCanvas & tree. */
 export interface DrawingSheetView {
+  background?: DrawingBackground;
   sheets: DrawingSheetSummary[];
   activeSheetId: string;
   name: string;
@@ -3010,6 +3027,12 @@ export interface RevisionTableRow {
   description: string;
   date: string;
   approved?: string;
+}
+
+export interface SavedDrawingView {
+  name: string;
+  model?: string;
+  configuration?: string;
 }
 
 /** SectionLineSpec defines a cutting line placed on a parent view to derive a section view. */

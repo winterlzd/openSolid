@@ -71,6 +71,10 @@ func (sh *DrawingSheet) LayoutFrame() SheetFrameLayout {
 	sw, h := PaperDimensions(sh.PaperSize, sh.Orientation)
 	l, r, b, t := 25., sw-10, 10., h-10
 	var layout SheetFrameLayout
+	if sh.Background != nil {
+		layout.Title.cell(sw-10, sw/2, 2.4, 3.2, true, "middle", "SOLIDWORKS 缓存预览 · 无模型关联 · 不可据此量测")
+		return layout
+	}
 	g := &layout.Border
 	g.Rects = []FrameRect{
 		{V2(0, 0), V2(sw, h), 0.25},

@@ -45,6 +45,14 @@ func WriteDrawingSVG(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 	// 1. Sheet background
 	fmt.Fprintf(bw, "  <g id=\"sheet-bg\">\n    <rect x=\"0\" y=\"0\" width=\"%.2f\" height=\"%.2f\" fill=\"#ffffff\"/>\n  </g>\n", sw, shH)
 
+	if bg := sh.Background; bg != nil {
+		if _, err := bg.decode(); err != nil {
+			return err
+		}
+		x, y, width, height := bg.placement(sw, shH)
+		fmt.Fprintf(bw, `  <image id="cached-sheet" x="%.4f" y="%.4f" width="%.4f" height="%.4f" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="data:image/png;base64,%s"/>`+"\n", x, y, width, height, bg.PNG)
+	}
+
 	// 2–3. Sheet frame and title
 	frame := sh.LayoutFrame()
 	writeFrame := func(id string, g SheetFrameGroup) {

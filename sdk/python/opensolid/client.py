@@ -738,12 +738,28 @@ class OpenSolidClient:
         params: Mapping[str, Any] | None = None,
         if_revision: int | None | object = _UNSET,
         sketch_mode: str | None = None,
+        configuration_id: str | int | None = None,
+        configuration: str | None = None,
+        search_roots: Sequence[str | Path] | None = None,
+        report_only: bool | None = None,
+        allow_partial: bool | None = None,
+        only_issues: bool | None = None,
+        offset: int | None = None,
+        limit: int | None = None,
         **extra: Any,
     ) -> dict[str, Any]:
         """Call ``workspace`` tool (tabs, files, units, undo/redo, rebuild, configure)."""
         opts = dict(params or {})
         opts.update(_drop_none({
             "sketchMode": sketch_mode,
+            "configurationId": str(configuration_id) if configuration_id is not None else None,
+            "configuration": configuration,
+            "searchRoots": [str(p) for p in search_roots] if search_roots is not None else None,
+            "reportOnly": report_only,
+            "allowPartial": allow_partial,
+            "onlyIssues": only_issues,
+            "offset": offset,
+            "limit": limit,
         }))
         args = _drop_none(
             {

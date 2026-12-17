@@ -21,6 +21,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "-h", "--help", "help":
 		printUsage(stdout)
 		return 0
+	case "solidworks":
+		return cmdSolidWorks(rest, stdout, stderr)
 	case "build":
 		return cmdBuild(rest, stdout, stderr)
 	case "inspect":
@@ -44,6 +46,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, `opensolid-cli — headless CAD build, inspect, export, and check CLI
 
 Usage:
+  opensolid-cli solidworks <file> [--out path] [--config-id id] [--config name] [--search-root directory] [--partial] [--sketch-mode mode]
   opensolid-cli build <file> [--set name=val ...] [--config name] [--out path] [--json]
   opensolid-cli inspect <file> [--json] [--exact] [--density kg/m3]
   opensolid-cli export <file> --format step|step-exact|iges|stl|obj|3mf|dxf|svg|pdf|pdf-all --out <path> [--config all|name] [--sketch id] [--json]

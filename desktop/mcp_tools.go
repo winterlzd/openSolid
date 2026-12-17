@@ -41,6 +41,9 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 		return nil, err
 	}
 	action := strings.ToLower(strings.TrimSpace(args.Action))
+	if action == "open" && strings.HasSuffix(strings.ToLower(args.Path), ".slddrw") {
+		return a.openSolidWorksDrawing(args)
+	}
 	if action == "open" && strings.HasSuffix(strings.ToLower(args.Path), ".sldasm") {
 		return a.openSolidWorksAssembly(ctx, args)
 	}

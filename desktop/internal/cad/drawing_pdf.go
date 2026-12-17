@@ -88,6 +88,12 @@ func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
 	c.setFillHex("#ffffff")
 	c.rectFill(0, 0, sw, shH)
 
+	if bg := sh.Background; bg != nil {
+		x, y, w, h := bg.placement(sw, shH)
+		c.background = bg
+		fmt.Fprintf(&c.buf, "q %s 0 0 %s %s %s cm /SheetImage Do Q\n", pdfNum(w*pdfMMToPt), pdfNum(h*pdfMMToPt), pdfNum(x*pdfMMToPt), pdfNum((shH-y-h)*pdfMMToPt))
+	}
+
 	// 2–3. Sheet frame and title
 	frame := sh.LayoutFrame()
 	c.save()
@@ -381,8 +387,9 @@ func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
 // pdfCanvas builds a PDF page content stream in sheet millimetres, converting all
 // coordinates, sizes, and widths to PDF points (72 / 25.4).
 type pdfCanvas struct {
-	buf      bytes.Buffer
-	cjkRunes map[rune]struct{}
+	background *DrawingBackground
+	buf        bytes.Buffer
+	cjkRunes   map[rune]struct{}
 }
 
 func newPDFCanvas() *pdfCanvas {
@@ -790,6 +797,13 @@ func writePDFPages(w io.Writer, pages []pdfPage) error {
 	}
 	toUnicode := buildCJKToUnicodeCMap(runes)
 	numObjs := 10 + (len(pages)-1)*2
+	imageIDs := make([]int, len(pages))
+	for i, page := range pages {
+		if page.canvas.background != nil {
+			numObjs++
+			imageIDs[i] = numObjs
+		}
+	}
 	offsets := make([]int64, numObjs+1)
 	pw := newPDFOffsetWriter(w)
 
@@ -812,9 +826,13 @@ func writePDFPages(w io.Writer, pages []pdfPage) error {
 	writeObj(2, fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", strings.Join(kids, " "), len(pages)))
 	writePage := func(i int) {
 		id, page := ids[i], pages[i]
+		resource := ""
+		if imageIDs[i] != 0 {
+			resource = fmt.Sprintf(" /XObject << /SheetImage %d 0 R >>", imageIDs[i])
+		}
 		writeObj(id, fmt.Sprintf(
-			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %s %s] /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> /Contents %d 0 R >>",
-			pdfNum(page.width), pdfNum(page.height), id+1,
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %s %s] /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R >>%s >> /Contents %d 0 R >>",
+			pdfNum(page.width), pdfNum(page.height), resource, id+1,
 		))
 		writeStreamObj(id+1, page.canvas.buf.Bytes())
 	}
@@ -833,6 +851,20 @@ func writePDFPages(w io.Writer, pages []pdfPage) error {
 	writeStreamObj(10, toUnicode)
 	for i := 1; i < len(pages); i++ {
 		writePage(i)
+	}
+	for i, id := range imageIDs {
+		if id == 0 {
+			continue
+		}
+		bg := pages[i].canvas.background
+		rgb, err := bg.pdfImage()
+		if err != nil {
+			return err
+		}
+		offsets[id] = pw.offset
+		pw.writeString(fmt.Sprintf("%d 0 obj\n<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length %d >>\nstream\n", id, bg.Width, bg.Height, len(rgb)))
+		pw.writeBytes(rgb)
+		pw.writeString("\nendstream\nendobj\n")
 	}
 
 	// Cross-reference table (strict 20-byte entries)

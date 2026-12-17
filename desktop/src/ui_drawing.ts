@@ -506,7 +506,7 @@ export function renderSheetTabs(
 
   const meta = document.createElement("div");
   meta.className = "sheet-tabs-meta";
-  meta.textContent = `${drw.paperSize} (${drw.width}×${drw.height} mm) · 比例 ${formatScaleRatio(drw.scale)} · ${drw.projectionMethod === "thirdAngle" ? "第三视角" : "第一视角 (GB/ISO)"}`;
+  meta.textContent = drw.background ? `${drw.paperSize} · 已保存图纸预览 · ${drw.background.width}×${drw.background.height} px · 无模型关联` : `${drw.paperSize} (${drw.width}×${drw.height} mm) · 比例 ${formatScaleRatio(drw.scale)} · ${drw.projectionMethod === "thirdAngle" ? "第三视角" : "第一视角 (GB/ISO)"}`;
 
   root.append(strip, add, meta);
 }

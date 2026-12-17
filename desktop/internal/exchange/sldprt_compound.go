@@ -281,7 +281,7 @@ func swCompoundStreams(f io.ReaderAt, size int64) swContainer {
 		return raw
 	}
 	out := swContainer{}
-	for _, name := range []string{"", "Contents", "swXmlContents", "VirtualComp"} {
+	for _, name := range []string{"", "Contents", "swXmlContents", "VirtualComp", "SheetPreviews", "Images", "docProps"} {
 		prefix, entries := "", top
 		if name != "" {
 			prefix, entries = name+"/", children(name)

@@ -411,6 +411,13 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Notes:    "List inspect(what=references,kind=repair) bindings. Add id=owner and source=from for targets. Use live IDs and revision. For build_part use the outer docId, ifRevision and dryRun, and only replacements inside params.",
 		Example:  `{"action":"repair","featureId":"sk2","params":{"docId":"p1","revision":5,"replacements":{"old":"new"},"preview":true}}`,
 	},
+	"slddrw": {
+		Tool: "workspace", Kind: "slddrw", Summary: "View cached SOLIDWORKS drawing sheets without loading models.",
+		Required: []string{"action=open", "path"},
+		Optional: map[string]any{"params.reportOnly": "true lists sheets, saved view references and preview sizes", "params.offset": "report sheet from zero", "params.limit": "report sheets up to 64"},
+		Notes:    "Images are not associative. Do not measure cached pixels. Save as .osdrw for local annotations or export pdf, pdf-all or svg. A report can still list references when no viewable preview is available.",
+		Example:  `{"action":"open","path":"/path/to/layout.SLDDRW","params":{"reportOnly":true}}`,
+	},
 	"sldasm": {
 		Tool: "workspace", Kind: "sldasm", Summary: "Read saved SOLIDWORKS assembly occurrences offline or import fixed parts.",
 		Required: []string{"action=open", "path"},
@@ -999,7 +1006,7 @@ func schemaIndexPayload() map[string]any {
 		"features":   feats,
 		"profiles":   profs,
 		"inspection": []string{"views", "section_view", "pick", "ray", "holes", "compare", "select", "surfaces", "loop", "tangent"},
-		"workflows":  []string{"build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "repair", "diagnose", "sldprt", "sldasm"},
+		"workflows":  []string{"build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "repair", "diagnose", "sldprt", "sldasm", "slddrw"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,
 			"worldBox":   `{"kind":"box","worldCenter":[0,6,0],"size3":[100,12,60]} or {"kind":"box","min":[-50,0,-30],"max":[50,12,30]}`,

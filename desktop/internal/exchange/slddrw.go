@@ -1,0 +1,111 @@
+package exchange
+
+import (
+	"fmt"
+	"math"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+)
+
+// ImportSolidWorksDrawing preserves only images demonstrably linked to the
+// requested sheet. A document preview belongs to the saved active sheet.
+// No referenced file, macro, table expression or embedded object is opened.
+func ImportSolidWorksDrawing(path string, reportOnly bool) (*cad.DrawingDoc, *SolidWorksDrawingReport, error) {
+	if !strings.EqualFold(filepath.Ext(path), ".slddrw") {
+		return nil, nil, fmt.Errorf("需要 SLDDRW 工程图路径")
+	}
+	f, c, err := openSWFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	r := &SolidWorksDrawingReport{File: filepath.Base(path), Format: "slddrw"}
+	swSheetIndex(c, r)
+	if len(r.Sheets) == 0 {
+		if c["DWG/DWG_HEADER"] == nil && c["SheetPreviews/SheetNames"] == nil {
+			return nil, nil, fmt.Errorf("未找到已保存的图纸清单")
+		}
+		r.ActiveSheet = "Sheet1"
+		r.Sheets = []SolidWorksDrawingSheet{{Name: r.ActiveSheet}}
+	}
+	title := strings.TrimSuffix(r.File, filepath.Ext(r.File))
+	doc := cad.NewDrawingDoc(title, "A3", "landscape")
+	doc.ActiveSheetID = ""
+	doc.Sheets = nil
+	doc.NextID = 0
+	var totalPixels, totalBytes int
+	for i := range r.Sheets {
+		sh := &r.Sheets[i]
+		imageName := "Images/Sheet_" + strconv.Itoa(i)
+		keys := []string{imageName}
+		if sh.Name == r.ActiveSheet {
+			keys = append(keys, "PreviewPNG", "Preview")
+		}
+		var bg *cad.DrawingBackground
+		for _, key := range keys {
+			raw := c.read(key, 8<<20)
+			if len(raw) == 0 {
+				continue
+			}
+			bg, err = cad.NewDrawingBackground(r.File, swPreviewPNG(raw))
+			if err != nil {
+				continue
+			}
+			sh.Preview = key
+			sh.PixelWidth, sh.PixelHeight = bg.Width, bg.Height
+			break
+		}
+		if bg == nil {
+			continue
+		}
+		totalPixels += bg.Width * bg.Height
+		totalBytes += len(bg.PNG)
+		if totalBytes > 32<<20 || totalPixels > 64<<20 {
+			return nil, nil, fmt.Errorf("SLDDRW 图纸预览累计超限")
+		}
+		r.Available++
+		if reportOnly {
+			continue
+		}
+		bg.SourceWidthMM, bg.SourceHeightMM, bg.SourceScale = sh.WidthMM, sh.HeightMM, sh.Scale
+		bg.Views = sh.Views
+		size, orientation := swPreviewSheetSize(sh)
+		out := cad.NewDrawingDoc(title, size, orientation).ActiveSheet()
+		out.Background = bg
+		out.TitleBlock = cad.TitleBlock{}
+		out.ID, out.Name = doc.NewID("sh"), sh.Name
+		if sh.Scale > 0 {
+			out.Scale = sh.Scale
+		}
+		doc.Sheets = append(doc.Sheets, out)
+		if sh.Name == r.ActiveSheet || doc.ActiveSheetID == "" {
+			doc.ActiveSheetID = out.ID
+		}
+	}
+	if reportOnly {
+		return nil, r, nil
+	}
+	if r.Available == 0 {
+		return nil, r, fmt.Errorf("SLDDRW 无可校验的图纸预览，可用 reportOnly 查看保留的图纸和模型引用")
+	}
+	return doc, r, nil
+}
+
+// Match only recognised ISO sheet sizes. The source dimensions stay in the
+// report even when the user needs an A3 review page for a custom format.
+func swPreviewSheetSize(sh *SolidWorksDrawingSheet) (string, string) {
+	orientation := "landscape"
+	if sh.HeightMM > sh.WidthMM || sh.WidthMM == 0 && sh.HeightMM == 0 && sh.PixelHeight > sh.PixelWidth {
+		orientation = "portrait"
+	}
+	for _, label := range []string{"A4", "A3", "A2", "A1", "A0"} {
+		w, h := cad.PaperDimensions(label, orientation)
+		if math.Abs(sh.WidthMM-w) < .6 && math.Abs(sh.HeightMM-h) < .6 {
+			return label, orientation
+		}
+	}
+	return "A3", orientation
+}

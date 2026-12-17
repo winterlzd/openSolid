@@ -631,7 +631,7 @@ func buildPhase0DrawingAdvViewsFixture(t *testing.T) *Solid {
 		t.Fatalf("AddDrawingRevisionRow: %v", err)
 	}
 
-	// Add surface finish control so .osdrw serializes at DrawingVersion = 10
+	// Add surface finish control so .osdrw serializes at its minimum version 10
 	cur := s.State()
 	ctrlViewID, pt := findBindableControlPoint(t, s, cur, frontViewID)
 	pos := pt.Add(cad.V2(25, 25))
@@ -881,11 +881,13 @@ func TestPhase0LoadFixturesAndVerifyAllSixModules(t *testing.T) {
 		}
 	}
 
+	// The original fixtures use surface finishes but no cached sheet imagery.
+	const fixtureDrawingVersion = 10
 	// 6a) Module 6: Advanced Drawing Views & Detailing (.osdrw v10)
 	{
 		path := filepath.Join(dir, "drawing-adv-views.osdrw")
-		if v := readJSONVersion(t, path); v != cad.DrawingVersion {
-			t.Fatalf("%s version = %d, want %d", path, v, cad.DrawingVersion)
+		if v := readJSONVersion(t, path); v != fixtureDrawingVersion {
+			t.Fatalf("%s version = %d, want %d", path, v, fixtureDrawingVersion)
 		}
 		s := newSolid()
 		snap, err := s.OpenPath(path)
@@ -932,8 +934,8 @@ func TestPhase0LoadFixturesAndVerifyAllSixModules(t *testing.T) {
 	// 6b) Module 6+3: Weldment Drawing Cut List Table (.osdrw v10)
 	{
 		path := filepath.Join(dir, "drawing-weldment-cutlist.osdrw")
-		if v := readJSONVersion(t, path); v != cad.DrawingVersion {
-			t.Fatalf("%s version = %d, want %d", path, v, cad.DrawingVersion)
+		if v := readJSONVersion(t, path); v != fixtureDrawingVersion {
+			t.Fatalf("%s version = %d, want %d", path, v, fixtureDrawingVersion)
 		}
 		s := newSolid()
 		snap, err := s.OpenPath(path)
@@ -1348,7 +1350,7 @@ func TestPhase0VersionBackwardCompatibility(t *testing.T) {
 			}
 		}
 
-		// Version 11 (> DrawingVersion=10) must be rejected
+		// A version newer than DrawingVersion must be rejected
 		var tooNew map[string]any
 		_ = json.Unmarshal(rawBase, &tooNew)
 		tooNew["version"] = cad.DrawingVersion + 1

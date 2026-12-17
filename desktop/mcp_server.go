@@ -696,6 +696,7 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 		"solidWorksSketchModes":   []string{"auto", "skip", "require", "rebuild"},
 		"solidWorksDimension":     map[string]string{"tool": "sketch", "action": "update_dimension", "by": "sketchId + params.sourceDimension or dimensionId", "set": "params.value | labelPos:[x,y] mm | restoreLabel:true", "read": "inspect sketches kind=dimensions: pos, sourcePos"},
 		"solidWorksHelp":          map[string]string{"what": "schema", "kind": "sldprt"},
+		"solidWorksDrawingHelp":   map[string]string{"what": "schema", "kind": "slddrw"},
 		"solidWorksAssemblyHelp":  map[string]string{"what": "schema", "kind": "sldasm"},
 		"docType":                 string(t.kind),
 		"title":                   t.displayTitle(),

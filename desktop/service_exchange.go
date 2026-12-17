@@ -47,7 +47,7 @@ func unsupportedCADPath(path string) error {
 	case ".f3z":
 		return fmt.Errorf("当前不支持此原生装配格式，请通过自包含的 STEP 装配体交换")
 	case ".slddrw":
-		return fmt.Errorf("当前不支持 SOLIDWORKS 工程图，请使用 PDF 或 DXF 导出图纸")
+		return fmt.Errorf("SLDDRW 仅支持离线查看，请另存为 .osdrw 或导出 PDF、SVG")
 	}
 	return nil
 }
@@ -406,6 +406,20 @@ func (s *Solid) OpenStepAssemblyPath(path string) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	return s.attachImportedAssembly(path, doc, nil)
+}
+
+func (s *Solid) openSolidWorksDrawing(path string, reportOnly bool) (Snapshot, *exchange.SolidWorksDrawingReport, error) {
+	doc, report, err := exchange.ImportSolidWorksDrawing(path, reportOnly)
+	if err != nil || reportOnly {
+		return Snapshot{}, report, err
+	}
+	s.mu.Lock()
+	t := s.ws.createDrawingTab(doc, "")
+	t.dirty = true
+	t.savedJSON = ""
+	t.last = fmt.Sprintf("已导入 %s · %d/%d 张缓存图纸 · 无模型关联，不可据此量测", report.File, report.Available, len(report.Sheets))
+	s.attachOpenedTabLocked(t)
+	return s.unlockAndNotify(false), report, nil
 }
 
 func (s *Solid) openSolidWorksAssembly(ctx context.Context, path string, options exchange.SolidWorksAssemblyOptions) (Snapshot, *exchange.SolidWorksAssemblyReport, error) {

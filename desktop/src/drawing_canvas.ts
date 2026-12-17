@@ -533,6 +533,13 @@ export class DrawingCanvas {
       "data-kind": "sheet",
       "data-id": sh.activeSheetId,
     }));
+    if (sh.background?.png) {
+      bgG.appendChild(svgEl("image", {
+        x: 0, y: 0, width: sw, height: shH - 8,
+        href: `data:image/png;base64,${sh.background.png}`,
+        preserveAspectRatio: "xMidYMid meet", "pointer-events": "none",
+      }));
+    }
     this.sheetLayer.appendChild(bgG);
 
     // 2–3) Shared zone grid and title block in sheet millimetres
@@ -988,13 +995,13 @@ export class DrawingCanvas {
 
   private renderFrame(name: string, group: SheetFrameGroup) {
     const g = svgEl("g", { class: name, fill: "none", stroke: COLOR_INK, "pointer-events": "none" });
-    for (const r of group.rects) {
+    for (const r of group.rects ?? []) {
       g.appendChild(svgEl("rect", {
         x: r.min.x, y: this.fy(r.max.y), width: r.max.x - r.min.x, height: r.max.y - r.min.y,
         "stroke-width": r.weight,
       }));
     }
-    for (const line of group.lines) {
+    for (const line of group.lines ?? []) {
       g.appendChild(svgEl("line", {
         x1: line.a.x, y1: this.fy(line.a.y), x2: line.b.x, y2: this.fy(line.b.y),
         "stroke-width": line.weight,
@@ -1006,7 +1013,7 @@ export class DrawingCanvas {
         cx: c.center.x, cy: this.fy(c.center.y), r: c.radius, "stroke-width": 0.35,
       }));
     }
-    for (const cell of group.cells) {
+    for (const cell of group.cells ?? []) {
       g.appendChild(svgEl("text", {
         x: cell.pos.x, y: this.fy(cell.pos.y), stroke: "none", fill: COLOR_INK,
         "font-size": cell.size, "font-weight": cell.bold ? "bold" : "normal", "text-anchor": cell.anchor,

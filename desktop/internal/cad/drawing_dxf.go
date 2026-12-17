@@ -665,6 +665,9 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 	if sh == nil {
 		return fmt.Errorf("未找到图纸")
 	}
+	if sh.Background != nil {
+		return fmt.Errorf("图纸含缓存预览，DXF 不能保留此底图，请导出 PDF 或 SVG")
+	}
 	ensureSheetNonNil(sh)
 	if build == nil {
 		build = doc.Rebuild(sh.ID, nil)
@@ -717,7 +720,7 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 		for _, ln := range pv.HatchLines {
 			dw.Line("HATCH", ln.A, ln.B)
 		}
-		writeDrawingViewExtDXF(pv, dw.Line, dw.Circle, dw.Text) // port-drawing-ext
+		writeDrawingViewExtDXF(pv, dw.Line, dw.Circle, dw.Text)                                  // port-drawing-ext
 		if v.Kind == "section" && v.SectionLine != nil && SectionLineIsStraight(v.SectionLine) { // port-drawing-ext
 			dw.Line("SECTION", v.SectionLine.Start, v.SectionLine.End)
 			dw.Text("SECTION", v.SectionLine.Start, 3.5, v.SectionLine.Label)

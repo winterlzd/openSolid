@@ -307,7 +307,7 @@ bun run build            # 打包桌面应用（mygo build）
 
 - 单文件上限 128 MiB。导出前检查精确特征，写入临时文件后实际回读，核对实体数、体积、面积和独立曲面面积。坐标按数值交换，导出可选局部坐标系。曲面重建和容差可能导致小量数值差异。
 - FreeCAD 仅使用已保存的形状，不运行宏或重算源文件。PartDesign 读取 Body 并跳过内部步骤和草图。多项可见结果、嵌套 App::Part、链接、二进制形状请先在 FreeCAD 导出自包含 STEP。文件结构参见 [FreeCAD 格式说明](https://github.com/FreeCAD/FreeCAD-documentation/blob/main/wiki/File_Format_FCStd.md)。
-- 除上述已识别的草图和可选重建外，交换入口不恢复完整的原软件历史、参数、颜色、材料、外部引用或配合。尚不支持 `.slddrw`、`.f3z`。其他装配交换请使用下文的「按装配体打开 STEP」与「导出精确 STEP」。原厂接口见 [SOLIDWORKS LoadFile4](https://help.solidworks.com/2024/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ISldWorks~LoadFile4.html)、[Fusion 归档导入](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/core_ImportManager_createFusionArchiveImportOptions.htm) 和 [Fusion 导出示例](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/ExportToOtherFormats_Sample.htm)。
+- 除上述已识别的草图和可选重建外，交换入口不恢复完整的原软件历史、参数、颜色、材料、外部引用或配合。`.slddrw` 仅支持读取已保存预览。尚不支持 `.f3z`。其他装配交换请使用下文的「按装配体打开 STEP」与「导出精确 STEP」。原厂接口见 [SOLIDWORKS LoadFile4](https://help.solidworks.com/2024/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ISldWorks~LoadFile4.html)、[Fusion 归档导入](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/core_ImportManager_createFusionArchiveImportOptions.htm) 和 [Fusion 导出示例](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/ExportToOtherFormats_Sample.htm)。
 
 ### 离线打开 SOLIDWORKS 装配体
 
@@ -318,6 +318,28 @@ bun run build            # 打包桌面应用（mygo build）
 - 这是保存时的静态装配位置。未恢复配合、装配加工、柔性求解、设计表、显示状态覆盖或上下文更新。报告会标出源配置过期、柔性和装配加工。非刚体矩阵、纯草图、缺少分区或不能闭合的零件不能作为精确实体导入。未匹配到材料时质量采用默认密度 7850 kg/m³。
 - 单文件 128 MiB，引用文件合计 256 MiB，最多 256 个独立零件配置、64 个额外子装配文件、8 层子装配和 4096 个实例。展开后的实体归档总量和显示网格沿用 STEP 导入限制。
 - 实测新版文件中的双配置和虚拟零件、旧 OLE 双零件装配，以及机械手装配中多层、重复实例的部分导入。覆盖保存的子集，不保证任意版本都可转换。
+
+### 离线查看 SOLIDWORKS 工程图
+
+用「文件 → 打开」选择 `.slddrw`。优先读取每张图纸的 PNG，再用文档级 PNG 或 8 位位图补充已知的活动页。即使没有引用模型也能查看。打开时会报告可用页数。若文件没有有效预览，仍可用兼容性报告查看保存的图纸信息。只有图片的页面不生成任何模型尺寸或关联几何。
+
+- 缓存作为静态底图，保留来源图名、像素尺寸及可读的幅面、比例、视图名、模型文件名和配置。识别 A0 至 A4，其他尺寸默认使用 A3 审阅页。像素和模型没有比例约束，不能在预览上量测或据此加工。
+- 可以追加本地批注、另存 `.osdrw` v11、导出 SVG 或 PDF。含底图的图纸不导出 DXF，以免遗漏内容。单张缓存上限 8 MiB 和 8388608 像素，文档内编码总量上限 32 MiB。
+- 实测一份 A0、比例 5∶1、三个视图的源文件。PNG 和 RLE8 缓存均可解码，保存后重开导出 PDF 保留原图。尚未恢复原始向量、尺寸关联、图框定义、BOM 或参数化视图。
+
+### 批量兼容性检查与离线转换
+
+`opensolid-cli solidworks` 默认输出 JSON 清单，不写入文件。零件转换和装配实体导入需要打包的读取器与 OCCT，工程图预览不需要几何组件。
+
+```sh
+opensolid-cli solidworks /models/plate.SLDPRT
+opensolid-cli solidworks /models/plate.SLDPRT --config-id 0 --out /models/plate.osd
+opensolid-cli solidworks /models/Machine.SLDASM --search-root /models/parts
+opensolid-cli solidworks /models/Machine.SLDASM --config Default --out /models/Machine.osa
+opensolid-cli solidworks /models/layout.SLDDRW --out /models/layout.osdrw
+```
+
+可用 `--sketch-mode rebuild` 请求零件特征重建。装配可重复指定 `--search-root`，若只要能找到的实体，转换时显式加 `--partial`。导入输出扩展名须与输入类型匹配，不会覆盖原生文件。
 
 ### 精确交换与图纸交付
 

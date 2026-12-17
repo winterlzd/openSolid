@@ -121,6 +121,33 @@ rim = client.select("edge", geometry="circle", radius=4, adjacent_to=[top["topoI
 print(rim["topoId"])
 ```
 
+### Inspect and open saved SOLIDWORKS files offline
+
+Use `report_only=True` to inspect saved part configurations, assembly references or drawing sheets without opening a tab. The assembly report checks whether a candidate file exists. OCCT validates its geometry during import.
+
+```python
+from pathlib import Path
+
+root = Path("/models")
+report = client.workspace("open", path=root / "plate.SLDPRT", report_only=True)
+cfg = next(c for c in report["configurations"] if c["partition"])
+part = client.workspace("open", path=root / "plate.SLDPRT", configuration_id=cfg["id"])
+
+assembly_path = root / "Machine.SLDASM"
+options = dict(path=assembly_path, search_roots=[root / "parts"])
+plan = client.workspace("open", **options, report_only=True, only_issues=True)
+if not plan["missing"] and not plan["unsupported"]:
+    assembly = client.workspace("open", **options, configuration_id=plan["configurationId"])
+    client.workspace("save", path=root / "Machine.osa")
+
+sheets = client.workspace("open", path=root / "layout.SLDDRW", report_only=True)
+if sheets["cachedSheets"]:
+    client.workspace("open", path=root / "layout.SLDDRW")
+    client.workspace("save", path=root / "layout.osdrw")
+```
+
+Imported assemblies contain fixed placements. Use `allow_partial=True` only when you want unresolved occurrences suppressed. Check `assembly["import"]` for missing files and unsupported instances. Drawing previews retain cached pixels and source labels without live links. Do not measure distances on the preview.
+
 ### Reconstruct an editable SOLIDWORKS part
 
 Use `sketch_mode="rebuild"` to opt in to a native history. Supported single-solid cases include extrusions, cuts, full revolutions and cylinder root fillets. Parameters may be inferred. The app compares the rebuilt solid against the translated source before opening a new tab. This test covers the shape at import time. Use a fresh comparison after editing. Ordinary `auto` import keeps detached sketches and the saved solid.

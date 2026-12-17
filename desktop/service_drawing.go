@@ -37,6 +37,7 @@ type DrawingLabel struct {
 
 // DrawingSheetView is the full 2D sheet payload sent to the frontend DrawingCanvas & tree.
 type DrawingSheetView struct {
+	Background       *cad.DrawingBackground   `json:"background,omitempty"`
 	Sheets           []DrawingSheetSummary    `json:"sheets"`
 	ActiveSheetID    string                   `json:"activeSheetId"`
 	Name             string                   `json:"name"`
@@ -1687,6 +1688,7 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 		}
 
 		drwView = &DrawingSheetView{
+			Background:       sh.Background,
 			Sheets:           sheetSummaries,
 			ActiveSheetID:    sh.ID,
 			Name:             sh.Name,

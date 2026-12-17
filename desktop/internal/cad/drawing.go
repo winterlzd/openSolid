@@ -12,10 +12,11 @@ import (
 
 // DrawingVersion is the JSON format version for .osdrw engineering drawing files.
 const (
-	nestedDrawingVersion = 8
-	limitDrawingVersion  = 9
-	finishDrawingVersion = 10
-	DrawingVersion       = finishDrawingVersion
+	nestedDrawingVersion     = 8
+	limitDrawingVersion      = 9
+	finishDrawingVersion     = 10
+	backgroundDrawingVersion = 11
+	DrawingVersion           = backgroundDrawingVersion
 )
 
 // PaperDimensions returns the ISO/GB sheet width and height in millimetres.
@@ -183,18 +184,19 @@ type DrawingCentermark struct {
 
 // DrawingSheet represents one drawing sheet with format, views, BOM tables, and annotations.
 type DrawingSheet struct {
-	ID               string               `json:"id"`
-	Name             string               `json:"name"`
-	PaperSize        string               `json:"paperSize"`        // "A4"|"A3"|"A2"|"A1"|"A0"
-	Orientation      string               `json:"orientation"`      // "landscape"|"portrait"
-	Scale            float64              `json:"scale"`            // e.g. 1.0
-	Standard         string               `json:"standard"`         // "GB"|"ISO"
-	ProjectionMethod string               `json:"projectionMethod"` // "firstAngle"|"thirdAngle"
-	TitleBlock       TitleBlock           `json:"titleBlock"`
-	Views            []*DrawingView       `json:"views"`
-	BOMTables        []*BOMTable          `json:"bomTables"`
-	Balloons         []*DrawingBalloon    `json:"balloons"`
-	Controls         []DrawingControl     `json:"controls,omitempty"`
+	Background       *DrawingBackground      `json:"background,omitempty"`
+	ID               string                  `json:"id"`
+	Name             string                  `json:"name"`
+	PaperSize        string                  `json:"paperSize"`        // "A4"|"A3"|"A2"|"A1"|"A0"
+	Orientation      string                  `json:"orientation"`      // "landscape"|"portrait"
+	Scale            float64                 `json:"scale"`            // e.g. 1.0
+	Standard         string                  `json:"standard"`         // "GB"|"ISO"
+	ProjectionMethod string                  `json:"projectionMethod"` // "firstAngle"|"thirdAngle"
+	TitleBlock       TitleBlock              `json:"titleBlock"`
+	Views            []*DrawingView          `json:"views"`
+	BOMTables        []*BOMTable             `json:"bomTables"`
+	Balloons         []*DrawingBalloon       `json:"balloons"`
+	Controls         []DrawingControl        `json:"controls,omitempty"`
 	Dimensions       []*DrawingDimension     `json:"dimensions"`
 	Notes            []*DrawingNote          `json:"notes"`
 	Centermarks      []*DrawingCentermark    `json:"centermarks"`
@@ -346,6 +348,9 @@ func MarshalDrawing(d *DrawingDoc) ([]byte, error) {
 		if sh == nil {
 			return nil, fmt.Errorf("工程图包含空图纸、视图或标注")
 		}
+		if sh.Background != nil {
+			cp.Version = max(cp.Version, backgroundDrawingVersion)
+		}
 		if len(sh.Controls) > 0 {
 			cp.Version = max(cp.Version, 7)
 			for _, c := range sh.Controls {
@@ -427,6 +432,9 @@ func UnmarshalDrawing(data []byte) (*DrawingDoc, error) {
 	loadedVer := d.Version
 	if d.Version > DrawingVersion {
 		return nil, fmt.Errorf("工程图版本 %d 高于本程序支持的 %d", d.Version, DrawingVersion)
+	}
+	if err := d.checkBackgrounds(loadedVer); err != nil {
+		return nil, err
 	}
 	if d.Version < 1 {
 		d.Version = DrawingVersion

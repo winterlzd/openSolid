@@ -842,6 +842,16 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `radius`、`length`、`area` 支持数值或含端点区间（如 `{"min":18,"max":19}`，任一界可省）。`axis` 不区分正负，`axisPoint` 检查点到轴线的距离。`furthest` 按指定方向找最远对象，同一高度优先选朝外平面或整体处在该高度的边。默认 `tolerance=0.000001`（mm，面积用 mm²）和 `angleTolerance=0.5` 度。
 - `source=previewTopology` 使用建模面的解析属性与预览拓扑。圆柱与垂直平面的交圆可保留设计半径。面积、极值及缺少解析来源的曲线仍可能近似，最终交付要检查精确结果。返回的向量仅描述参考点、方向和轴。
 
+#### 读取 SLDDRW 缓存图纸
+
+用 `workspace` 查看源文件可提供的图纸、分辨率、模型和配置，无须加载模型。清单按 `offset` 和 `limit` 翻页。模型名最多显示 64 个，每页图纸最多列 32 张视图。
+
+```json
+{"action":"open","path":"/models/layout.SLDDRW","params":{"reportOnly":true}}
+```
+
+省略 `reportOnly` 即创建独立的工程图标签。核对 `cachedSheets` 与 `sheetCount`，缺少有效预览的页不会生成空白图。底图没有尺寸关联，可另存 `.osdrw` 或用 `export` 导出 `pdf`、`pdf-all` 或 `svg`。不能从缓存底图创建加工用 DXF。
+
 #### 离线打开 SLDASM
 
 调用 `workspace` 预查最近保存的配置、实例名称、全局姿态和缺件。`world.pos` 的单位为 mm，`world.rot` 是单位四元数。报告模式不创建文档，也不转换几何。`available` 表示找到候选文件或虚拟组件，仍须导入验证。
