@@ -30,6 +30,8 @@ export interface PartAdvDraftFields {
   threadStandard?: string;
   threadSize?: string;
   threadPitch?: number;
+  threadStarts?: number;
+  threadPhase?: number;
   threadStartOffset?: number;
   threadLeftHand?: boolean;
   elliptical?: boolean;
@@ -128,6 +130,8 @@ export function applyPartAdvDraftToInput(d: FeatureDraft & PartAdvDraftFields, o
     threadStandard: d.threadStandard,
     threadSize: d.threadSize,
     threadPitch: d.threadPitch,
+    threadStarts: d.threadStarts,
+    threadPhase: d.threadPhase,
     threadStartOffset: d.threadStartOffset,
     threadLeftHand: d.threadLeftHand,
     elliptical: d.elliptical,

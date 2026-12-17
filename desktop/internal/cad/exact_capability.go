@@ -140,8 +140,8 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 			"Exact split lines require planar projection targets"
 	case FeatThread:
 		return ExactSupportMeshOnly,
-			"螺纹线特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Thread feature is currently mesh-only and not supported by OCCT exact export"
+			"精确螺纹需要可定位圆柱面及完整牙型参数",
+			"Exact threads require an identifiable cylinder and thread form"
 	case FeatSplitBody:
 		return ExactSupportExact, "支持精确平面分割，平面两侧需各生成一个实体", "Supports a planar split into two solids per intersected body"
 	case FeatMoveCopyBody:
@@ -295,6 +295,14 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Selected contours require mesh modeling"
 			} else if st, szh, sen, overridden := classifySweepSketch(sk); overridden {
 				tier, zh, en = st, szh, sen
+			}
+		}
+	case FeatThread:
+		if build != nil {
+			if _, err := build.bodyEdits[f.ID].step(); err != nil {
+				zh = err.Error()
+			} else {
+				tier, zh, en = ExactSupportExact, "支持 OCCT 多头螺纹实体", "Supports OCCT multi-start threads"
 			}
 		}
 	case FeatWrap, FeatSplitLine:

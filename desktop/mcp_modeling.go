@@ -298,6 +298,8 @@ type mcpFeatureArgs struct {
 	ThreadStandard    string         `json:"threadStandard,omitempty"`
 	ThreadSize        string         `json:"threadSize,omitempty"`
 	ThreadPitch       float64        `json:"threadPitch,omitempty"`
+	ThreadStarts      int            `json:"threadStarts,omitempty"`
+	ThreadPhase       float64        `json:"threadPhase,omitempty"`
 	ThreadStartOffset float64        `json:"threadStartOffset,omitempty"`
 	ThreadLeftHand    bool           `json:"threadLeftHand,omitempty"`
 	Elliptical        bool           `json:"elliptical,omitempty"`
@@ -2334,7 +2336,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		switch {
 		case kind.IsSurface():
 			op = "surface"
-		case kind == cad.FeatHole || kind == cad.FeatFillet || kind == cad.FeatChamfer:
+		case kind == cad.FeatHole || kind == cad.FeatFillet || kind == cad.FeatChamfer || kind == cad.FeatThread && args.ThreadOp != "extrude":
 			op = "cut"
 		default:
 			op = "boss"
@@ -2468,18 +2470,19 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		ScaleFactor:      args.ScaleFactor,
 		CombineOp:        args.CombineOp,
 		// port-part-adv: advanced part feature & body op inputs
-		PathCurveID:       args.PathCurveID,
-		FilletType:        args.FilletType,
-		RadiusStart:       args.RadiusStart,
-		RadiusMid:         args.RadiusMid,
-		RadiusEnd:         args.RadiusEnd,
-		ScaleX:            args.ScaleX,
-		ScaleY:            args.ScaleY,
-		ScaleZ:            args.ScaleZ,
-		ThreadOp:          args.ThreadOp,
-		ThreadStandard:    args.ThreadStandard,
-		ThreadSize:        args.ThreadSize,
-		ThreadPitch:       args.ThreadPitch,
+		PathCurveID:    args.PathCurveID,
+		FilletType:     args.FilletType,
+		RadiusStart:    args.RadiusStart,
+		RadiusMid:      args.RadiusMid,
+		RadiusEnd:      args.RadiusEnd,
+		ScaleX:         args.ScaleX,
+		ScaleY:         args.ScaleY,
+		ScaleZ:         args.ScaleZ,
+		ThreadOp:       args.ThreadOp,
+		ThreadStandard: args.ThreadStandard,
+		ThreadSize:     args.ThreadSize,
+		ThreadPitch:    args.ThreadPitch,
+		ThreadStarts:   args.ThreadStarts, ThreadPhase: args.ThreadPhase,
 		ThreadStartOffset: args.ThreadStartOffset,
 		ThreadLeftHand:    args.ThreadLeftHand,
 		Elliptical:        args.Elliptical,

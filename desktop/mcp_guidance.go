@@ -782,6 +782,13 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Optional: map[string]any{"op": "boss|cut", "ruled": "bool (no guides)", "loftContinuity": "natural", "guidePoints3d": "[[[x,y,z],...],...] interpolating rails", "guideSketchIds": "2D or 3D sketch IDs", "merge": "bool"},
 		Example:  `{"kind":"boundary","profiles":[{"plane":"top","offset":0,"profile":{"kind":"circle","radius":20}},{"plane":"top","offset":25,"profile":{"kind":"circle","radius":10}}]}`,
 	},
+	"thread": {
+		Tool: "create_feature", Kind: "thread",
+		Summary:  "Physical 60-degree thread on a complete cylindrical shaft or bore. Size sets pitch only. Lead = pitch x starts.",
+		Required: []string{"kind", "threadPitch|threadSize"},
+		Optional: map[string]any{"targetFaceTopoId": "required for multiple cylinders", "faceFilter": "cylindrical for one wall", "threadOp": "cut (default)|extrude", "threadSize": "M12, M10x1, 1/4-28, #8-32", "threadStandard": "UNC|UNF for inch sizes without TPI", "threadPitch": "mm, overrides threadSize", "threadStarts": "1..8", "threadPhase": "degrees", "threadLeftHand": "bool", "reverse": "start from opposite end", "threadStartOffset": "mm from end", "depth": "axial length, 0.5 to 128 pitches (default 75% of remaining length)", "bodyIndex": "int"},
+		Example:  `{"kind":"thread","faceFilter":"cylindrical","threadSize":"M12","depth":10,"threadStartOffset":1,"threadOp":"cut"}`,
+	},
 	"splitLine": {
 		Tool: "create_feature", Kind: "splitLine",
 		Summary:  "Project a line, open chain or closed line/arc profile onto planar faces, preserving solid volume. Free straight ends extend past stock.",
@@ -1017,7 +1024,7 @@ func schemaIndexPayload() map[string]any {
 	prims := []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}
 	feats := []string{
 		"extrude", "revolve", "hole", "fillet", "chamfer", "shell", "draft",
-		"sweep", "pipe", "loft", "boundary", "rib", "dome", "wrap", "splitLine", "pattern", "circularPattern", "curvePattern", "sketchPattern",
+		"sweep", "pipe", "loft", "boundary", "rib", "dome", "wrap", "splitLine", "thread", "pattern", "circularPattern", "curvePattern", "sketchPattern",
 		"mirror", "scale", "combine", "moveCopyBody", "splitBody", "deleteKeepBody", "sheet", "surfaceLoft", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceNurbs", "surfaceKnit",
 	}
 	profs := []string{"rect", "circle", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}

@@ -16,6 +16,7 @@ add_executable(opensolid-occt
     dome.cpp
     rib.cpp
     imprint.cpp
+    thread.cpp
     detail.cpp
     root_fillet.cpp
     station_fillet.cpp

@@ -1822,6 +1822,8 @@ export interface Feature {
   threadStandard?: string;
   threadSize?: string;
   threadPitch?: number;
+  threadStarts?: number;
+  threadPhase?: number;
   threadStartOffset?: number;
   threadLeftHand?: boolean;
   elliptical?: boolean;
@@ -1952,6 +1954,8 @@ export interface FeatureInput {
   threadStandard?: string;
   threadSize?: string;
   threadPitch?: number;
+  threadStarts?: number;
+  threadPhase?: number;
   threadStartOffset?: number;
   threadLeftHand?: boolean;
   elliptical?: boolean;

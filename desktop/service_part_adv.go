@@ -286,6 +286,7 @@ func applyPartAdvFeatureInput(f *cad.Feature, in FeatureInput) {
 	f.ThreadStandard = in.ThreadStandard
 	f.ThreadSize = in.ThreadSize
 	f.ThreadPitch = in.ThreadPitch
+	f.ThreadStarts, f.ThreadPhase = in.ThreadStarts, in.ThreadPhase
 	f.ThreadStartOffset = in.ThreadStartOffset
 	f.ThreadLeftHand = in.ThreadLeftHand
 	f.Elliptical = in.Elliptical
@@ -322,6 +323,7 @@ func populatePartAdvFeatureToInput(f *cad.Feature, in *FeatureInput) {
 	in.ThreadStandard = f.ThreadStandard
 	in.ThreadSize = f.ThreadSize
 	in.ThreadPitch = f.ThreadPitch
+	in.ThreadStarts, in.ThreadPhase = f.ThreadStarts, f.ThreadPhase
 	in.ThreadStartOffset = f.ThreadStartOffset
 	in.ThreadLeftHand = f.ThreadLeftHand
 	in.Elliptical = f.Elliptical
@@ -372,7 +374,20 @@ func validatePartAdvFeature(t *docTab, f *cad.Feature, in FeatureInput) (handled
 				f.ThreadOp = "cut"
 			}
 		}
-		if f.ThreadPitch <= 0 && f.ThreadSize != "" {
+		if f.ThreadOp != "cut" && f.ThreadOp != "extrude" {
+			return true, fmt.Errorf("螺纹操作应为 cut 或 extrude")
+		}
+		if f.ThreadStarts != 0 || f.ThreadPhase != 0 {
+			if f.ThreadStarts < 1 || f.ThreadStarts > 8 {
+				return true, fmt.Errorf("螺纹头数需在 1 至 8 之间")
+			}
+			if f.ThreadOp == "cut" {
+				f.Op = "cut"
+			} else {
+				f.Op = "boss"
+			}
+		}
+		if f.ThreadPitch == 0 && f.ThreadSize != "" {
 			if _, p, ok := cad.StandardThreadPitch(f.ThreadStandard, f.ThreadSize); ok {
 				f.ThreadPitch = p
 			}

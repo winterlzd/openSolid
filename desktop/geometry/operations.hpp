@@ -36,7 +36,10 @@ constexpr int faceDraft = 28;
 constexpr int domeFace = 29;
 constexpr int ribBody = 30;
 constexpr int faceImprint = 31;
-constexpr int lastKind = faceImprint;
+constexpr int threadBody = 32;
+constexpr int lastKind = threadBody;
+
+TopoDS_Shape threadSolid(const TopoDS_Shape &base, const std::vector<double> &p);
 
 TopoDS_Shape imprint(const TopoDS_Shape &base, const std::vector<double> &p);
 

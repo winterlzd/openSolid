@@ -1116,6 +1116,24 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		item["suppressed"] = true
 	}
 	switch f.Kind {
+	case cad.FeatThread:
+		item["threadOp"], item["threadPitch"] = f.ThreadOp, f.ThreadPitch
+		item["threadStartOffset"], item["threadLeftHand"], item["reverse"] = f.ThreadStartOffset, f.ThreadLeftHand, f.Reverse
+		if f.ThreadSize != "" {
+			item["threadSize"] = f.ThreadSize
+		}
+		if f.ThreadStandard != "" {
+			item["threadStandard"] = f.ThreadStandard
+		}
+		if f.ThreadStarts > 0 {
+			item["threadStarts"], item["threadPhase"] = f.ThreadStarts, f.ThreadPhase
+			item["lead"] = f.ThreadPitch * float64(f.ThreadStarts)
+		} else {
+			item["legacyThread"] = true
+		}
+		if len(f.TargetFaces) == 1 {
+			item["targetFaceTopoId"] = f.TargetFaces[0].TopoID
+		}
 	case cad.FeatSplitLine, cad.FeatWrap:
 		item["faceCount"] = len(f.TargetFaces)
 		if len(f.TargetFaces) == 1 {

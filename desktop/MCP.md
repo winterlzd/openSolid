@@ -1006,6 +1006,15 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"kind":"draft","draft":5,"neutralPlane":"front","faceFilter":"side","bodyIndex":0}
 ```
 
+`thread` 在唯一圆柱壁上生成实体螺纹。存在多个候选时从 `inspect what=faces` 取 `targetFaceTopoId`。孔壁、轴颈均可用 `threadOp:"cut"` 切削或 `"extrude"` 增材。`threadPitch` 优先于 `threadSize`，后者支持 `M12`、`M10×1`、`1/4-28`、`#8-32` 等。省略英制牙数时可用 `threadStandard:"UNF"` 指定细牙。规格只用于推导螺距。`reverse` 切换起始端，`threadStartOffset` 从该端量起。轴向 `depth` 至少半个螺距，最多 128 个螺距，默认用剩余长度的 75%。`threadPhase` 为度，`threadStarts` 为 1 到 8。`inspect what=features` 返回导程 `lead`。下例在直径 12 mm 的轴上切左旋双头螺纹。
+
+```json
+{"strict":true,"requireExact":true,"ops":[
+  {"type":"feature","kind":"extrude","plane":"top","depth":20,"profile":{"kind":"circle","radius":6}},
+  {"type":"feature","kind":"thread","threadOp":"cut","faceFilter":"cylindrical","threadSize":"M12","threadStarts":2,"threadPhase":40,"threadLeftHand":true,"reverse":true,"threadStartOffset":1,"depth":10}
+]}
+```
+
 `splitLine` 分割面且保留材料。`wrap` 每次选择一个平面或圆柱面，`wrapType` 取 `emboss`、`deboss` 或 `scribe`。可用独立的 `targetFaceTopoId` 或 `faceFilter:"cylindrical"` 选圆柱。存在多个圆柱壁时用 `inspect what=faces` 先选定目标。圆柱上的 `u` 是从草图法向对应的母线起算的弧长，`v` 从壁面轴向中点起算，均以 mm 为单位。
 
 ```json

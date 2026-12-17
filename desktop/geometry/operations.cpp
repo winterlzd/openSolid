@@ -375,6 +375,7 @@ TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double>
     TopoDS_Shape result;
     switch (kind) {
     case scopedBodies: result = editBodies(base, p); break;
+    case threadBody: result = threadSolid(base,p); break;
     case faceImprint: result = imprint(base,p); break;
     case ribBody: result = ribSolid(base,p); break;
     case domeFace: result = domeFaces(base,p); break;

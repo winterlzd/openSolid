@@ -179,6 +179,8 @@ type FeatureInput struct {
 	ThreadStandard    string    `json:"threadStandard,omitempty"`
 	ThreadSize        string    `json:"threadSize,omitempty"`
 	ThreadPitch       float64   `json:"threadPitch,omitempty"`
+	ThreadStarts      int       `json:"threadStarts,omitempty"`
+	ThreadPhase       float64   `json:"threadPhase,omitempty"`
 	ThreadStartOffset float64   `json:"threadStartOffset,omitempty"`
 	ThreadLeftHand    bool      `json:"threadLeftHand,omitempty"`
 	Elliptical        bool      `json:"elliptical,omitempty"`
@@ -3060,6 +3062,12 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 				f.Merge = false
 			}
 		}
+	}
+	if f.Kind == cad.FeatThread && existingID == "" && f.ThreadStarts == 0 {
+		f.ThreadStarts = 1
+	}
+	if f.Kind != cad.FeatThread && (f.ThreadStarts != 0 || f.ThreadPhase != 0) {
+		return nil, fmt.Errorf("头数或起始相位仅适用于螺纹")
 	}
 	if f.RibMode != "" && (f.Kind != cad.FeatRib || f.RibMode != "parallel" && f.RibMode != "normal") {
 		return nil, fmt.Errorf("筋方向应为 normal 或 parallel")

@@ -10,7 +10,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 32
+const DocumentVersion = 33
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -196,6 +196,8 @@ type Feature struct {
 	ThreadStandard    string           `json:"threadStandard,omitempty"`
 	ThreadSize        string           `json:"threadSize,omitempty"`
 	ThreadPitch       float64          `json:"threadPitch,omitempty"`
+	ThreadStarts      int              `json:"threadStarts,omitempty"`
+	ThreadPhase       float64          `json:"threadPhase,omitempty"`
 	ThreadStartOffset float64          `json:"threadStartOffset,omitempty"`
 	ThreadLeftHand    bool             `json:"threadLeftHand,omitempty"`
 	Elliptical        bool             `json:"elliptical,omitempty"`
@@ -1039,7 +1041,7 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		res.Bodies = newBodies
 		return changed, nil
 	case FeatThread:
-		newBodies, tool, err := BuildThread(res.Bodies, f)
+		newBodies, tool, err := buildThread(res.Bodies, f, res)
 		if err != nil {
 			return nil, err
 		}
@@ -1226,6 +1228,9 @@ func (d *Document) forStorage() *Document {
 		if d.sectionBlend(f) {
 			cp.Version = max(cp.Version, 25)
 		}
+		if f.ThreadStarts != 0 || f.ThreadPhase != 0 {
+			cp.Version = max(cp.Version, 33)
+		}
 		if f.RibMode != "" {
 			cp.Version = max(cp.Version, 32)
 		}
@@ -1319,6 +1324,9 @@ func (d *Document) validateLoaded() error {
 	for i, f := range d.Features {
 		if d.Version < 30 && (f.IndividualBodies || f.PatternOrigin != nil) {
 			return fmt.Errorf("独立阵列实体和自定义定位点需要版本 30 或更高的文档")
+		}
+		if (f.ThreadStarts != 0 || f.ThreadPhase != 0) && (d.Version < 33 || f.Kind != FeatThread || f.ThreadStarts < 1 || f.ThreadStarts > 8 || !isFinite(f.ThreadPhase)) {
+			return fmt.Errorf("多头或相位螺纹需要版本 33 或更高且头数必须在 1 至 8 之间")
 		}
 		if f.RibMode != "" && (d.Version < 32 || f.Kind != FeatRib || f.RibMode != "parallel" && f.RibMode != "normal") {
 			return fmt.Errorf("指定筋方向需要版本 32 或更高的筋特征")
