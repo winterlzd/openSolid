@@ -1,0 +1,59 @@
+{
+  "title": "折回边快装孔板",
+  "newPart": true,
+  "requireExact": true,
+  "strict": true,
+  "ops": [
+    {
+      "type": "feature",
+      "kind": "sheet",
+      "sheet": {
+        "width": 50,
+        "thickness": 2,
+        "insideRadius": 3,
+        "kFactor": 0.4,
+        "lengths": [
+          100
+        ],
+        "angles": [],
+        "cutouts": [
+          {
+            "kind": "slot",
+            "segment": 1,
+            "offset": 18,
+            "across": 20,
+            "length": 24,
+            "width": 8,
+            "angle": 28
+          },
+          {
+            "kind": "rect",
+            "segment": 1,
+            "offset": 72,
+            "across": 23,
+            "length": 29,
+            "width": 16,
+            "radius": 3,
+            "angle": -15
+          }
+        ],
+        "holes": [
+          {
+            "segment": 1,
+            "offset": 40,
+            "across": 32,
+            "diameter": 10
+          }
+        ]
+      },
+      "sheetOps": [
+        {
+          "kind": "hem",
+          "length": 85,
+          "gap": 2,
+          "angle": 180
+        }
+      ]
+    }
+  ]
+}

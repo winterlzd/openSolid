@@ -114,6 +114,19 @@ func (d *Document) designBindings() []parameterBinding {
 					num := strconv.Itoa(sheet.panelKey(i))
 					length("length"+num, "直段 "+strconv.Itoa(i+1), &sheet.Lengths[i])
 				}
+				for i := range sheet.Cutouts {
+					c := &sheet.Cutouts[i]
+					id := "cutout" + strconv.Itoa(i+1)
+					title := "开孔 " + strconv.Itoa(i+1)
+					length(id+"Length", title+" 长度", &c.Length)
+					length(id+"Width", title+" 宽度", &c.Width)
+					length(id+"Offset", title+" 段内距离", &c.Offset)
+					length(id+"Across", title+" 宽向距离", &c.Across)
+					if c.Kind == "rect" && c.Radius > 0 {
+						length(id+"Radius", title+" 半径", &c.Radius)
+					}
+					add(f.ID+"."+id+"Angle", prefix+" · "+title+" 角度", "°", c.Angle, func(v float64) { c.Angle = v }, nil)
+				}
 				for i := range sheet.Holes {
 					num := strconv.Itoa(i + 1)
 					h := &sheet.Holes[i]

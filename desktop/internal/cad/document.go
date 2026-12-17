@@ -10,7 +10,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 37
+const DocumentVersion = 38
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -1220,6 +1220,9 @@ func (d *Document) forStorage() *Document {
 		cp.Version = 12
 	}
 	for _, f := range d.Features {
+		if f.Sheet != nil && len(f.Sheet.Cutouts) > 0 {
+			cp.Version = max(cp.Version, 38)
+		}
 		if f.Sheet != nil && f.Sheet.advancedBends() {
 			cp.Version = max(cp.Version, 37)
 		}
@@ -1362,6 +1365,9 @@ func (d *Document) validateLoaded() error {
 		return err
 	}
 	for i, f := range d.Features {
+		if d.Version < 38 && f.Sheet != nil && len(f.Sheet.Cutouts) > 0 {
+			return fmt.Errorf("钣金槽孔和矩形开孔要求版本 38 或更高的文档")
+		}
 		if d.Version < 37 && f.Sheet != nil && f.Sheet.advancedBends() {
 			return fmt.Errorf("局部半径与成形钣金需要版本 37 或更高的文档")
 		}

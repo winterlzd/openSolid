@@ -2046,6 +2046,17 @@ export interface FinishSpec {
   allAround?: boolean;
 }
 
+export interface FlatCutout {
+  segment: number;
+  kind: string;
+  x: number;
+  y: number;
+  length: number;
+  width: number;
+  radius: number;
+  angle: number;
+}
+
 export interface FlatHole {
   segment: number;
   x: number;
@@ -2054,6 +2065,11 @@ export interface FlatHole {
 }
 
 export interface FlatPattern {
+  blankArea: number;
+  netArea: number;
+  cutLength: number;
+  contourCount: number;
+  cutouts?: FlatCutout[];
   holes?: FlatHole[];
   length: number;
   width: number;
@@ -3092,6 +3108,21 @@ export interface ShadedPath {
 }
 
 /**
+ * SheetCutout uses overall dimensions. Angle is measured counterclockwise
+ * from the straight panel tangent towards the width axis on the blank.
+ */
+export interface SheetCutout {
+  segment: number;
+  kind: string;
+  offset: number;
+  across: number;
+  length: number;
+  width: number;
+  radius?: number;
+  angle?: number;
+}
+
+/**
  * SheetForm is applied to the current straight panels. The stored result
  * remains ordinary editable panels, bends, holes and process rules.
  */
@@ -3140,6 +3171,7 @@ export interface SheetHole {
  * turn angles in degrees (0 < |angle| < 180), with len(Angles) == len(Lengths)-1.
  */
 export interface SheetSpec {
+  cutouts?: SheetCutout[];
   bendDetails?: BendDetail[];
   fixedPanel?: number;
   panelKeys?: number[];

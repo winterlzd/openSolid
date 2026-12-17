@@ -251,6 +251,22 @@ func (p SheetSpec) Form(op SheetForm) (*SheetSpec, error) {
 			return nil, fmt.Errorf("折弯补偿区超出了所选直段")
 		}
 		q.Lengths[bend], lengths[0] = start, p.Lengths[bend]-end
+		for i := range q.Cutouts {
+			c := &q.Cutouts[i]
+			if c.Segment != op.Segment {
+				continue
+			}
+			core := c.flat(0).core()
+			width := core.extent(V2(1, 0)) + core.r
+			if c.Offset+width < start {
+				continue
+			}
+			if c.Offset-width <= end {
+				return nil, fmt.Errorf("折弯区穿过第 %d 个开孔", i+1)
+			}
+			c.Offset -= end
+			c.Segment++
+		}
 		for i := range q.Holes {
 			h := &q.Holes[i]
 			if h.Segment != op.Segment {
@@ -264,6 +280,11 @@ func (p SheetSpec) Form(op SheetForm) (*SheetSpec, error) {
 			}
 			h.Offset -= end
 			h.Segment++
+		}
+	}
+	for i, c := range p.Cutouts {
+		if c.Segment > panel {
+			q.Cutouts[i].Segment += len(lengths)
 		}
 	}
 	for i, h := range p.Holes {

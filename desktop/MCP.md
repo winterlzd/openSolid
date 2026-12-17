@@ -699,6 +699,17 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 #### 钣金折弯、圆孔与展开
 
+[折回边快装孔板](testdata/advanced/sheet-cutouts.json) 使用 `sheet.cutouts` 创建可旋转的开孔。以下两项可与 `sheet.holes` 同时使用。总长和总宽分别为 `length`、`width`，中心为所在直段的 `offset` 和宽向的 `across`，`angle` 是展开平面内逆时针角度。槽孔端半径自动取半宽，矩形窗口的 `radius` 省略时为直角。
+
+```json
+[
+  {"kind":"slot","segment":1,"offset":18,"across":20,"length":24,"width":8,"angle":28},
+  {"kind":"rect","segment":1,"offset":72,"across":23,"length":29,"width":16,"radius":3,"angle":-15}
+]
+```
+
+`inspect {"what":"flat"}` 的 `blankArea` 和 `netArea` 为外框面积和扣孔后的净面积，单位 mm²。`contourCount` 和 `cutLength` 统计外框及全部内孔轮廓，不含进退刀和折弯标记。导出 `flat-dxf` 时，`HOLES` 层包含直线、圆与圆弧。导出 `flat-step` 或 `flat-iges` 时，原点与展开 DXF 一致，厚度沿 +Z，使用整个板件，不传 `frameId` 或实体筛选。用 `step-exact` 导出折叠状态。
+
 [错台褶边安装板](testdata/advanced/sheet-forms.json) 在创建 `sheet` 基体时同时传 `sheetOps`。也可通过 `manage_feature` 的 `action:"update"` 单独传 `params.sheetOps`，按数组顺序处理 1–64 个操作。一处失败会放弃整组。每步的段号按当时的直段顺序从 1 开始计数。结果写回基体，`manage_feature` 的 `get` 可读回直段、折弯及其标识。
 
 | `sheetOps` 中的一步 | 几何含义 |

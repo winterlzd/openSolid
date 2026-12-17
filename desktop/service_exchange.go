@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,7 +38,7 @@ func exchangeFormat(path string) string {
 }
 
 func isExactFormat(format string) bool {
-	return format == "step-exact" || format == "iges" || exchange.IsPartFormat(format)
+	return format == "step-exact" || format == "iges" || format == "flat-step" || format == "flat-iges" || exchange.IsPartFormat(format)
 }
 
 func unsupportedCADPath(path string) error {
@@ -57,6 +58,9 @@ func validatePartExtension(format, path string) error {
 		return err
 	}
 	ext := exchangeFormat(path)
+	if (format == "flat-step" || format == "flat-iges") && strings.TrimPrefix(format, "flat-") != ext {
+		return fmt.Errorf("展开毛坯的导出格式 %s 与文件扩展名 %s 不一致", format, filepath.Ext(path))
+	}
 	if (exchange.IsPartFormat(ext) || exchange.IsPartFormat(format)) && format != ext {
 		return fmt.Errorf("导出格式 %s 与文件扩展名 %s 不一致", format, filepath.Ext(path))
 	}
@@ -149,6 +153,7 @@ func (s *Solid) importModel(path, format, sketchMode, configurationID string) (S
 }
 
 type exportTarget struct {
+	flat        bool
 	stock       *cad.WeldmentStockOptions
 	bodyIndices []int
 	frameID     string
@@ -193,10 +198,11 @@ func (target exportTarget) validate(t *docTab) error {
 }
 
 type exactJob struct {
-	tab      *docTab
-	rev      int
-	part     *cad.ExactPlan
-	assembly *cad.ExactAssemblyPlan
+	blankVolume float64
+	tab         *docTab
+	rev         int
+	part        *cad.ExactPlan
+	assembly    *cad.ExactAssemblyPlan
 }
 
 func (s *Solid) exactPlan(target exportTarget) (exactJob, error) {
@@ -217,6 +223,17 @@ func (s *Solid) exactPlan(target exportTarget) (exactJob, error) {
 	}
 	j := exactJob{tab: t, rev: t.rev}
 	var err error
+	if target.flat {
+		if t.kind != DocKindPart || target.frameID != "" || target.bodyIndices != nil {
+			return exactJob{}, fmt.Errorf("展开毛坯使用零件的展开坐标，不能指定实体或局部坐标系")
+		}
+		stock, e := t.partDoc.SheetStock(t.partBuild)
+		if e != nil {
+			return exactJob{}, e
+		}
+		j.part, j.blankVolume, err = stock.ExactBlank()
+		return j, err
+	}
 	if t.kind == DocKindAssembly {
 		summary, _ := t.asmDoc.ExactReadiness(t.asmBuild)
 		if summary.MeshOnlyCount > 0 {
@@ -332,6 +349,10 @@ func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchang
 	if err := validatePartExtension(format, path); err != nil {
 		return report, err
 	}
+	if format == "flat-step" || format == "flat-iges" {
+		target.flat = true
+		format = strings.TrimPrefix(format, "flat-")
+	}
 	j, err := s.exactPlan(target)
 	if err != nil {
 		return report, err
@@ -342,6 +363,9 @@ func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchang
 	err = stageFile(path, func(out *os.File) error {
 		var e error
 		report, e = j.evaluate(format, out)
+		if e == nil && target.flat && math.Abs(report.Model.Volume-j.blankVolume) > math.Max(1e-6, j.blankVolume*1e-8) {
+			return fmt.Errorf("展开几何与毛坯净面积乘板厚不符")
+		}
 		report.FrameID, report.BodyIndices = target.frameID, slices.Clone(target.bodyIndices)
 		return e
 	}, func(tmp, dst string) error {
@@ -494,8 +518,8 @@ func resolveExportFormatSpec(format string) exportFormatSpec {
 		exportFmt: ext,
 	}
 	switch ext {
-	case "flat-dxf":
-		spec.ext = "dxf"
+	case "flat-dxf", "flat-step", "flat-iges":
+		spec.ext = strings.TrimPrefix(ext, "flat-")
 		spec.titleSuffix = "-展开"
 	case "cut-csv":
 		spec.ext = "csv"
@@ -540,7 +564,7 @@ func resolveExportFormatSpec(format string) exportFormatSpec {
 func SupportedExportFormats(kind DocKind) []string {
 	switch kind {
 	case DocKindPart:
-		return []string{"stl", "obj", "3mf", "glb", "step", "step-exact", "iges", "fcstd", "sldprt", "f3d", "dxf", "flat-dxf", "bend-csv", "cut-csv", "pmi-csv", "design-csv"}
+		return []string{"stl", "obj", "3mf", "glb", "step", "step-exact", "iges", "fcstd", "sldprt", "f3d", "dxf", "flat-dxf", "flat-step", "flat-iges", "bend-csv", "cut-csv", "pmi-csv", "design-csv"}
 	case DocKindAssembly:
 		return []string{"stl", "obj", "3mf", "glb", "urdf", "step", "step-exact"}
 	case DocKindDrawing:

@@ -647,7 +647,14 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 				overrides++
 			}
 		}
-		return mcp.JSONResult(map[string]any{"overrideCount": overrides, "width": flat.Width, "length": flat.Length, "thickness": flat.Thickness, "bendCount": n, "bends": flat.Bends[:min(n, limit)], "holeCount": len(flat.Holes), "holes": flat.Holes[:min(len(flat.Holes), limit)], "truncated": n > limit || len(flat.Holes) > limit}), nil
+		return mcp.JSONResult(map[string]any{
+			"width": flat.Width, "length": flat.Length, "thickness": flat.Thickness,
+			"blankArea": flat.BlankArea, "netArea": flat.NetArea, "cutLength": flat.CutLength, "contourCount": flat.ContourCount,
+			"overrideCount": overrides, "bendCount": n, "bends": flat.Bends[:min(n, limit)],
+			"holeCount": len(flat.Holes), "holes": flat.Holes[:min(len(flat.Holes), limit)],
+			"cutoutCount": len(flat.Cutouts), "cutouts": flat.Cutouts[:min(len(flat.Cutouts), limit)],
+			"truncated": max(n, len(flat.Holes), len(flat.Cutouts)) > limit,
+		}), nil
 	case "profile":
 		return a.inspectSketchProfile(args.SketchID, limit)
 	case "compare":
@@ -1383,6 +1390,7 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		item["bendCount"] = len(f.Sheet.Angles)
 		item["fixedPanel"] = max(1, f.Sheet.FixedPanel)
 		item["holeCount"] = len(f.Sheet.Holes)
+		item["cutoutCount"] = len(f.Sheet.Cutouts)
 	}
 	if f.Kind == cad.FeatShell {
 		if n := len(f.FaceThickness); n > 0 {

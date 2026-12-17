@@ -20,6 +20,7 @@ export function renderSheetFields(body: HTMLElement, spec: SheetSpec, units: Uni
     bendRules: (spec.angles ?? []).map((_,i) => ({ ...(spec.bendRules?.[i] ?? inherited()) })),
     holes: (spec.holes ?? []).map(h => ({ ...h })) };
   const lastUsed = () => current.holes.some(h => h.segment === current.lengths.length)
+    || current.cutouts?.some(c => c.segment === current.lengths.length)
     || current.fixedPanel === current.lengths.length || current.bendDetails?.at(-1)?.kind === "return";
   const holeField = (i: number, prop: "segment" | "offset" | "across" | "diameter", name: string) => {
     const value = current.holes[i]![prop];
@@ -203,6 +204,8 @@ function flatGraphic(p: FlatPattern, units: UnitSystem) {
   return `<svg class="sheet-flat-svg" role="img" aria-label="展开轮廓，长 ${length}，宽 ${width} ${u}" viewBox="0 0 580 258">
     <rect x="${left}" y="${top}" width="${w}" height="${h}" fill="#edf2f5" stroke="#32495e" stroke-width="1.4"/>
     ${marks}
+    ${(p.cutouts ?? []).map(c => `<rect x="${-scale*c.length/2}" y="${-scale*c.width/2}" width="${scale*c.length}" height="${scale*c.width}"
+      rx="${scale*c.radius}" transform="translate(${left+scale*c.x} ${bottom-scale*c.y}) rotate(${-c.angle})" fill="white" stroke="#32495e" stroke-width="1.2"/>`).join("")}
     ${(p.holes ?? []).map(hole => `<circle cx="${left + scale*hole.x}" cy="${bottom - scale*hole.y}" r="${scale*hole.diameter/2}" fill="white" stroke="#32495e" stroke-width="1.2"/>`).join("")}
     <path d="M${left} ${bottom+5}v18m0 -6h${w}m0 6v-18M${right+6} ${top}h14m-5 0v${h}m5 0h-14" fill="none" stroke="#617d97"/>
     <path d="M${left} ${bottom+17}l7 -2v4zM${right} ${bottom+17}l-7 -2v4zM${right+15} ${top}l2 7h-4zM${right+15} ${bottom}l2 -7h-4z" fill="#617d97"/>

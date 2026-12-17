@@ -46,7 +46,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 			"inspect what=schema kind=<name>. SLDPRT open params.sketchMode=auto|skip|require|rebuild. sketch update_dimension sketchId params.{sourceDimension,value|labelPos|restoreLabel}. " +
 			"Inline: rect,circle,polygon,slot,ellipse,spline {points,closed},chain {segments:[line,arc,spline,polyline],holes}. " +
 			"Features: extrude/revolve/sweep/pipe/loft(natural|blendEnds)/boundary/hole/fillet(variable|full_round)/chamfer/shell(walls)/draft/rib/dome/wrap/splitLine/thread/pattern/mirror/body ops, " +
-			"kind=sheet + sheetOps (inspect what=flat, export flat-dxf|bend-csv), " +
+			"sheet+sheetOps, inspect flat, flat-dxf|flat-step|flat-iges|bend-csv, " +
 			"surfaces (surfaceExtrude|surfaceLoft|surfaceTrim|surfaceFill|surfaceBoundary|surfaceBlend|surfaceNurbs|surfaceKnit|thicken (NURBS:requireExact), network:points|curves, blendEnds+surfaceIds, boundary.seam), " +
 			"weldments (pathPoints3d + structuralMember|weldmentTrim|endCap|gusset, inspect what=cut_list|weldment_profiles, export cut-csv). " +
 			"Assembly/drawing edits use docId+revision. Exact STEP/mass support assemblies and frameId.",
@@ -322,7 +322,6 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
-		Description: "Datums/curves/mat",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -371,7 +370,7 @@ func (a *mcpAdapter) registerTools() {
 			"required": []string{"format", "path"},
 			"properties": map[string]any{
 				"params":   objT,
-				"format":   map[string]any{"enum": []string{"design-csv", "cut-csv", "pmi-csv", "flat-dxf", "bend-csv", "step-exact", "iges", "fcstd", "sldprt", "f3d", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
+				"format":   map[string]any{"enum": []string{"design-csv", "cut-csv", "pmi-csv", "flat-dxf", "flat-step", "flat-iges", "bend-csv", "step-exact", "iges", "fcstd", "sldprt", "f3d", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
 				"path":     strT,
 				"frameId":  strT,
 				"sketchId": strT,

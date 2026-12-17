@@ -72,17 +72,18 @@ func (r *BendRule) UnmarshalJSON(raw []byte) error {
 // Lengths are straight tangent-to-tangent lengths in mm; Angles are signed bend
 // turn angles in degrees (0 < |angle| < 180), with len(Angles) == len(Lengths)-1.
 type SheetSpec struct {
-	BendDetails  []BendDetail `json:"bendDetails,omitempty"`
-	FixedPanel   int          `json:"fixedPanel,omitempty"`
-	PanelKeys    []int        `json:"panelKeys,omitempty"`
-	Holes        []SheetHole  `json:"holes,omitempty"`
-	BendRules    []BendRule   `json:"bendRules,omitempty"`
-	Width        float64      `json:"width"`
-	Thickness    float64      `json:"thickness"`
-	InsideRadius float64      `json:"insideRadius"`
-	KFactor      float64      `json:"kFactor"`
-	Lengths      []float64    `json:"lengths"`
-	Angles       []float64    `json:"angles"`
+	Cutouts      []SheetCutout `json:"cutouts,omitempty"`
+	BendDetails  []BendDetail  `json:"bendDetails,omitempty"`
+	FixedPanel   int           `json:"fixedPanel,omitempty"`
+	PanelKeys    []int         `json:"panelKeys,omitempty"`
+	Holes        []SheetHole   `json:"holes,omitempty"`
+	BendRules    []BendRule    `json:"bendRules,omitempty"`
+	Width        float64       `json:"width"`
+	Thickness    float64       `json:"thickness"`
+	InsideRadius float64       `json:"insideRadius"`
+	KFactor      float64       `json:"kFactor"`
+	Lengths      []float64     `json:"lengths"`
+	Angles       []float64     `json:"angles"`
 }
 
 func (p SheetSpec) validate() error {
@@ -209,6 +210,7 @@ func (p *SheetSpec) Copy() *SheetSpec {
 	q.PanelKeys = slices.Clone(p.PanelKeys)
 	q.BendDetails = slices.Clone(p.BendDetails)
 	q.Holes = slices.Clone(p.Holes)
+	q.Cutouts = slices.Clone(p.Cutouts)
 	q.BendRules = slices.Clone(p.BendRules)
 	q.Lengths = slices.Clone(p.Lengths)
 	q.Angles = slices.Clone(p.Angles)
@@ -229,11 +231,16 @@ type BendLine struct {
 	Mode         string  `json:"mode"`
 }
 type FlatPattern struct {
-	Holes     []FlatHole `json:"holes,omitempty"`
-	Length    float64    `json:"length"`
-	Width     float64    `json:"width"`
-	Thickness float64    `json:"thickness"`
-	Bends     []BendLine `json:"bends"`
+	BlankArea    float64      `json:"blankArea"`
+	NetArea      float64      `json:"netArea"`
+	CutLength    float64      `json:"cutLength"`
+	ContourCount int          `json:"contourCount"`
+	Cutouts      []FlatCutout `json:"cutouts,omitempty"`
+	Holes        []FlatHole   `json:"holes,omitempty"`
+	Length       float64      `json:"length"`
+	Width        float64      `json:"width"`
+	Thickness    float64      `json:"thickness"`
+	Bends        []BendLine   `json:"bends"`
 }
 
 // sheetBendOSSB2 computes 2*OSSB = 2*(R+t)*tan(|angle|/2) from outer tangent
@@ -524,6 +531,10 @@ func (p SheetSpec) FlatPattern() (*FlatPattern, error) {
 	for _, hole := range p.Holes {
 		pattern.Holes = append(pattern.Holes, FlatHole{Segment: hole.Segment, X: segStarts[hole.Segment-1] + hole.Offset, Y: hole.Across, Diameter: hole.Diameter})
 	}
+	for _, c := range p.Cutouts {
+		pattern.Cutouts = append(pattern.Cutouts, c.flat(segStarts[c.Segment-1]))
+	}
+	pattern.stockFigures()
 	return pattern, nil
 }
 
@@ -566,6 +577,9 @@ func (p SheetSpec) WriteFlatDXF(w io.Writer) error {
 
 	for _, h := range pattern.Holes {
 		fmt.Fprintf(bw, "0\nCIRCLE\n8\nHOLES\n10\n%.9f\n20\n%.9f\n30\n0\n40\n%.9f\n", h.X, h.Y, h.Diameter/2)
+	}
+	for _, c := range pattern.Cutouts {
+		c.writeDXF(bw)
 	}
 	for _, b := range pattern.Bends {
 		layer := "BEND_UP"

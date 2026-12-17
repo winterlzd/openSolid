@@ -87,7 +87,7 @@ func (p SheetSpec) foldedMesh(id string, sk *Sketch) (*Mesh, error) {
 		}
 	}
 	quad(i, i+1, i+3, i+2, side(sk.Entities[segments]))
-	if len(p.Holes) > 0 {
+	if len(p.Holes)+len(p.Cutouts) > 0 {
 		if diag := m.Diagnose(); diag.OpenEdges != 0 || diag.Inverted {
 			return nil, fmt.Errorf("安装孔导致板件未闭合，请调整孔位")
 		}

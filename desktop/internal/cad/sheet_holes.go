@@ -24,8 +24,8 @@ type FlatHole struct {
 func (p SheetSpec) validateHoles() error {
 	// Bridge triangulation is quadratic per strip. Bound each individual
 	// panel as well as the number of native booleans in the exchange plan.
-	if len(p.Holes) > 64 {
-		return fmt.Errorf("单个钣金基体最多支持 64 个圆孔")
+	if len(p.Holes)+len(p.Cutouts) > 64 {
+		return fmt.Errorf("单个钣金基体合计最多支持 64 个圆孔、槽孔或窗口")
 	}
 	counts := make(map[int]int)
 	for i, h := range p.Holes {
@@ -46,10 +46,15 @@ func (p SheetSpec) validateHoles() error {
 			}
 		}
 	}
-	return nil
+	return p.validateCutouts(counts)
 }
 
 func (p SheetSpec) segmentHasHoles(index int) bool {
+	for _, c := range p.Cutouts {
+		if c.Segment == index {
+			return true
+		}
+	}
 	for _, h := range p.Holes {
 		if h.Segment == index {
 			return true
@@ -96,6 +101,46 @@ func (p SheetSpec) panelWithHoles(m *Mesh, id string, segment, i, j int, front, 
 		loops = append(loops, loop)
 		want -= SignedArea(loop)
 	}
+	for k, c := range p.Cutouts {
+		if c.Segment != segment {
+			continue
+		}
+		var loop []Vec2
+		var walls []TopoID
+		for edgeIndex, e := range c.flat(0).edges() {
+			key := makeFaceID(id, fmt.Sprintf("panel:%d:cutout:%d:%d", p.panelKey(segment-1), k+1, edgeIndex+1))
+			add := func(pt Vec2) {
+				loop = append(loop, pt)
+				indices[pt] = len(m.Verts)
+				q := at(pt.X, pt.Y)
+				m.Verts = append(m.Verts, q, q.Add(inward))
+				walls = append(walls, key)
+			}
+			o, a := e.Pts[0], e.Pts[1]
+			s := FaceSurface{ID: key, FeatureID: id, Origin: at(o.X, o.Y)}
+			if e.Kind == EntityLine {
+				s.Kind, s.Planar = SurfacePlane, true
+				s.Normal = at(a.X, a.Y).Sub(s.Origin).Cross(inward).Unit()
+				add(o)
+			} else {
+				s.Kind, s.Radius, s.Normal = SurfaceCylinder, e.Radius, inward.Unit()
+				lo, hi := e.ArcAngles()
+				steps := int(math.Round((hi - lo) * 64 / math.Pi))
+				add(a)
+				for j := 1; j < steps; j++ {
+					t := lo + (hi-lo)*float64(j)/float64(steps)
+					add(o.Add(V2(math.Cos(t), math.Sin(t)).Scale(e.Radius)))
+				}
+			}
+			m.Faces[key] = s
+		}
+		for j, pt := range loop {
+			u, v := indices[pt], indices[loop[(j+1)%len(loop)]]
+			quad(u, v, v+1, u+1, walls[j])
+		}
+		loops = append(loops, loop)
+		want -= SignedArea(loop)
+	}
 	area := 0.0
 	for _, t := range triangulateLoops(loops) {
 		a, b, c := indices[t[0]], indices[t[1]], indices[t[2]]
@@ -109,21 +154,32 @@ func (p SheetSpec) panelWithHoles(m *Mesh, id string, segment, i, j int, front, 
 	return nil
 }
 
-// exactPanelHoles uses finite-depth cylindrical cuts, normal to each local
+// exactPanelHoles uses finite-depth analytic cuts, normal to each local
 // panel. Their endpoints are precisely the two material faces.
 func (p SheetSpec) exactPanelHoles(id string, profile *Sketch) ([]ExactStep, error) {
-	steps := make([]ExactStep, 0, len(p.Holes))
-	for k, h := range p.Holes {
-		side := profile.Entities[2*(h.Segment-1)]
+	steps := make([]ExactStep, 0, len(p.Holes)+len(p.Cutouts))
+	appendCut := func(segment int, role string, index int, entities []*Entity) error {
+		side := profile.Entities[2*(segment-1)]
 		a, b := profile.Plane.ToWorld(side.Pts[0]), profile.Plane.ToWorld(side.Pts[1])
 		pl := Plane{Origin: a, XDir: b.Sub(a).Unit(), YDir: profile.Plane.Normal()}
-		circle := &Entity{ID: "circle", Kind: EntityCircle, Pts: []Vec2{V2(h.Offset, h.Across)}, Radius: h.Diameter / 2}
-		step, err := exactSweep(&Feature{Kind: FeatExtrude, Op: "cut", Depth: p.Thickness, Reverse: true}, &Sketch{Plane: pl, Entities: []*Entity{circle}})
+		step, err := exactSweep(&Feature{Kind: FeatExtrude, Op: "cut", Depth: p.Thickness, Reverse: true}, &Sketch{Plane: pl, Entities: entities})
 		if err != nil {
+			return err
+		}
+		step.ID = stepID(fmt.Sprintf("%s:panel:%d:%s:%d", id, p.panelKey(segment-1), role, index+1))
+		steps = append(steps, step)
+		return nil
+	}
+	for k, h := range p.Holes {
+		circle := &Entity{ID: "circle", Kind: EntityCircle, Pts: []Vec2{V2(h.Offset, h.Across)}, Radius: h.Diameter / 2}
+		if err := appendCut(h.Segment, "hole", k, []*Entity{circle}); err != nil {
 			return nil, err
 		}
-		step.ID = stepID(fmt.Sprintf("%s:panel:%d:hole:%d", id, p.panelKey(h.Segment-1), k+1))
-		steps = append(steps, step)
+	}
+	for k, c := range p.Cutouts {
+		if err := appendCut(c.Segment, "cutout", k, c.flat(0).edges()); err != nil {
+			return nil, err
+		}
 	}
 	return steps, nil
 }

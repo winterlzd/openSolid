@@ -2265,6 +2265,17 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 		}
 		cur.Net = nil
 	}
+	if data, present := fields["sheet"]; present && cur.Sheet != nil {
+		var update map[string]json.RawMessage
+		if err := json.Unmarshal(data, &update); err != nil {
+			return err
+		}
+		// Optional angle and corner radius must not leak into a replacement
+		// row when encoding/json reuses an existing slice.
+		if update["cutouts"] != nil {
+			cur.Sheet.Cutouts = nil
+		}
+	}
 	if data, present := fields["sheetOps"]; present {
 		if len(fields) != 1 || cur.Sheet == nil {
 			return fmt.Errorf("sheetOps 只能单独用于修改钣金基体")
