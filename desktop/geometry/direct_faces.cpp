@@ -1,6 +1,15 @@
 #include "operations.hpp"
 
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Splitter.hxx>
+#include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <Bnd_Box.hxx>
+#include <TopLoc_Location.hxx>
+#include <TopTools_ListOfShape.hxx>
+#include <gp_Pln.hxx>
+#include <gp_Trsf.hxx>
 #include <BRepAlgoAPI_Check.hxx>
 #include <BRepGProp.hxx>
 #include <BRepOffset_MakeOffset.hxx>
@@ -206,12 +215,94 @@ TopoDS_Shape roundFaces(const TopoDS_Shape &stock,const std::vector<double> &p) 
     }
     return result;
 }
+// Remove a short section of the original prismatic end. Split a fresh
+// extrusion of its complete trimmed face by the reference, keep the piece
+// touching the low end and reunite it with the stock. This works even when
+// part of a replacement adds material and part of it removes material.
+TopoDS_Shape replaceEnd(const TopoDS_Shape &stock,const std::vector<double> &p) {
+    require(p.size()>=15 && p[7]<-tol && p[8]>tol,"替换面的参数或高度范围无效");
+    const PlaneEdit end{gp_Pnt(p[1],p[2],p[3]),gp_Dir(p[4],p[5],p[6]),0};
+    const gp_Vec axis(end.normal);
+    const auto face=end.find(stock,false);
+    const auto low=end.point.Translated(axis*p[7]);
+    const auto high=end.point.Translated(axis*p[8]);
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(face,props,1.e-10);
+    const double area=props.Mass();
+    require(area>1.e-9,"替换端面已退化");
+    gp_Trsf tr;
+    tr.SetTranslation(axis*p[7]);
+    const auto first=face.Moved(TopLoc_Location(tr));
+    BRepPrimAPI_MakePrism block(first,axis*(p[8]-p[7]),Standard_True);
+    require(block.IsDone(),"无法生成替换区域");
+    TopoDS_Shape tool;
+    if (p[0]==3) {
+        require(p.size()==15,"替换平面参数错误");
+        const gp_Pnt support(p[9],p[10],p[11]);
+        const gp_Dir normal(p[12],p[13],p[14]);
+        const double dot=axis.Dot(gp_Vec(normal));
+        require(dot>.049,"替换面与拉伸方向近似平行");
+        Bnd_Box box;
+        BRepBndLib::AddOptimal(block.Shape(),box,Standard_False,Standard_False);
+        require(!box.IsVoid() && !box.IsOpen(),"替换实体没有有效边界");
+        double x0,y0,z0,x1,y1,z1;
+        box.Get(x0,y0,z0,x1,y1,z1);
+        const double width=gp_Pnt(x0,y0,z0).Distance(gp_Pnt(x1,y1,z1))+1;
+        const gp_Pnt centre((x0+x1)*.5,(y0+y1)*.5,(z0+z1)*.5);
+        const gp_Pnt foot=centre.Translated(gp_Vec(normal)*gp_Vec(centre,support).Dot(gp_Vec(normal)));
+        BRepBuilderAPI_MakeFace clip(gp_Pln(foot,normal),-width,width,-width,width);
+        require(clip.IsDone(),"无法建立替换平面");
+        tool=clip.Face();
+    } else {
+        require(p[9]==6 && p[10]==1 && p[11]==1 && p[12]==0, "替换面只允许单张未剪裁的曲面");
+        tool=openSurface(TopoDS_Shape(),std::vector<double>(p.begin()+9,p.end()));
+    }
+    TopTools_ListOfShape args,tools;
+    args.Append(block.Shape());
+    tools.Append(tool);
+    BRepAlgoAPI_Splitter split;
+    split.SetArguments(args);
+    split.SetTools(tools);
+    split.SetNonDestructive(Standard_True);
+    split.Build();
+    require(split.IsDone() && !split.HasErrors() && !split.Shape().IsNull(),"无法计算侧壁与替换面的交线");
+    TopTools_IndexedMapOfShape pieces;
+    TopExp::MapShapes(split.Shape(),TopAbs_SOLID,pieces);
+    require(pieces.Extent()==2,"替换面未完整贯穿端面区域或形成多个区域");
+    TopoDS_Shape kept;
+    for (int i=1;i<=2;++i) {
+        const auto &piece=pieces(i);
+        require(BRepCheck_Analyzer(piece).IsValid(),"替换区域包含无效壳体");
+        bool atLow=false,atHigh=false;
+        for (TopExp_Explorer it(piece,TopAbs_FACE);it.More();it.Next()) {
+            const auto &f=TopoDS::Face(it.Current());
+            BRepAdaptor_Surface s(f);
+            if (s.GetType()!=GeomAbs_Plane || !s.Plane().Axis().Direction().IsParallel(end.normal,1.e-7)) continue;
+            if (s.Plane().Distance(low)<tol) atLow=true;
+            if (s.Plane().Distance(high)<tol) atHigh=true;
+        }
+        require(atLow!=atHigh,"替换曲面触及计算区边界");
+        if (atLow) {
+            require(kept.IsNull(),"不能确定保留的替换区域");
+            kept=piece;
+        }
+    }
+    require(!kept.IsNull(),"未找到替换曲面下方的材料");
+    BRepPrimAPI_MakePrism removal(face,axis*p[7],Standard_True);
+    require(removal.IsDone(),"无法修剪原始侧壁");
+    const double before=solidVolume(stock);
+    auto trimmed=solid(combine(stock,removal.Shape(),2));
+    volumeChange(before,trimmed,p[7]*area);
+    auto result=unified(combine(trimmed,kept,1));
+    volumeChange(before,result,p[7]*area+solidVolume(kept));
+    return result;
+}
 } // namespace
 
 TopoDS_Shape directFaces(const TopoDS_Shape &base,const std::vector<double> &p) {
-    require(!p.empty() && (p[0]==0 || p[0]==-1 || p[0]==1 || p[0]==2), "直接编辑类型无效");
+    require(!p.empty() && (p[0]==0 || p[0]==-1 || p[0]==1 || p[0]==2 || p[0]==3 || p[0]==4), "直接编辑类型无效");
     auto stock=solid(base);
-    const auto result=p[0]<=0 ? offsetPlanes(stock,p) : roundFaces(stock,p);
+    const auto result=p[0]>=3 ? replaceEnd(stock,p) : p[0]<=0 ? offsetPlanes(stock,p) : roundFaces(stock,p);
     BRepAlgoAPI_Check self(result,Standard_False,Standard_True);
     require(!self.HasErrors() && self.IsValid(),"编辑后的实体发生自交");
     return result;

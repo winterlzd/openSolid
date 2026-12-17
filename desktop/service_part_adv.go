@@ -363,7 +363,7 @@ func validatePartAdvFeature(t *docTab, f *cad.Feature, in FeatureInput) (handled
 		}
 		f.Op = "detail"
 		return true, nil
-	case cad.FeatMoveFace, cad.FeatDeleteFace:
+	case cad.FeatReplaceFace, cad.FeatMoveFace, cad.FeatDeleteFace:
 		if t.partBuild == nil || len(t.partBuild.Bodies) == 0 || len(f.TargetFaces) == 0 {
 			return true, fmt.Errorf("请选择实体上要直接编辑的面")
 		}
@@ -496,6 +496,8 @@ func partAdvFeatureName(f *cad.Feature) (string, bool) {
 		return "边界-凸台", true
 	case cad.FeatSplitLine:
 		return "分割线", true
+	case cad.FeatReplaceFace:
+		return "替换面", true
 	case cad.FeatMoveFace:
 		return "移动面", true
 	case cad.FeatDeleteFace:

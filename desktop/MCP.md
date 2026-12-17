@@ -850,7 +850,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"what":"references","kind":"history","id":"f4:cap_top"}
 ```
 
-`events` 按特征顺序给出 `generated`、`split`、`deleted`。`featureId` 限定产生变化的特征，`id` 按 TopoID 追踪当前面与后代，`start/limit` 按事件分页，每页最多 64 条。`resolution` 在最终零件上报告 `unchanged`、`support_split` 或 `support_missing`，候选过多时另给 `candidateCount`。即使只剩一个子面也保留分裂提示。保留旧显示或超过 65536 条名称变化时标记 `retained` 或 `historyLimited`，不提供解析结果。`basis=featureHistory` 来自成功重建步骤的实体面名称，不记录单纯的形状变化、开放片体或内核的全部历史。
+`events` 按特征顺序给出 `generated`、`split`、`replaced`、`deleted`。`featureId` 限定产生变化的特征，`id` 按 TopoID 追踪当前面与后代，`start/limit` 按事件分页，每页最多 64 条。`resolution` 在最终零件上报告 `unchanged`、`remapped`、`support_split` 或 `support_missing`，候选过多时另给 `candidateCount`。即使只剩一个子面也保留分裂提示。保留旧显示或超过 65536 条名称变化时标记 `retained` 或 `historyLimited`，不提供解析结果。`basis=featureHistory` 来自成功重建步骤的实体面名称，不记录单纯的形状变化、开放片体或内核的全部历史。
 
 ```json
 {"what":"select","kind":"face","params":{"parentTopoId":"f4:cap_top","splitBy":"f7","area":{"min":740},"mode":"one"}}
@@ -1420,6 +1420,22 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `surfaceOffset` 需要带符号的 `distance`，绝对值不小于 0.001 mm。适用于解析拉伸、平面填充和未剪裁的单片 C2 样条。连续样条偏移按原控制网与累计法向距离求值。先延伸样条，再偏移。
 - `surfaceUntrim` 以 `surfaceTrim` 为源，`count:1` 恢复最后一次剪裁前的边界，`count:0` 或省略表示去掉连续的所有剪裁。无法还原输入文件自带且没有文档历史的孔洞或裁边。
 - 用 `manage_feature(action="update")` 调整 `params.distance`、`params.extendSide` 或 `params.count`。单片样条派生面可通过 `inspect(what="surfaces",params={"uv":[0.5,0.5]})` 查询位置、切向和曲率，也可用 `params.boundary={"side":"u0","t":0.5}` 查询边界。指定法向加厚特征 ID 时，`wallPoints` 给出对应两侧点。见[有理圆柱面示例](testdata/advanced/offset-sheet.json)。
+
+### 用基准面或 NURBS 替换端面
+
+`replaceFace` 作用于直壁实体的一个平面端部。用 `faceTopoId` 或 `faceFilter` 选原端面，`bodyIndex` 只限制这一端的选择。在 `plane`、`targetFaceTopoId`、`sourceFeature` 中任选一项指定新的支撑。被替换端面和参考平面可以分属两个实体。批处理可直接引用前面的基准面或曲面。
+
+```json
+{"strict":true,"requireExact":true,"ops":[
+  {"type":"primitive","kind":"tube","from":[0,0,0],"to":[0,0,10],"outerRadius":10,"innerRadius":5},
+  {"type":"ref_geom","action":"add_plane","kind":"normal","origin":[0,0,12],"normal":[0.19,0.08,1]},
+  {"type":"feature","kind":"replaceFace","faceFilter":"front","plane":"$op2"}
+]}
+```
+
+- 平面按无限支撑延伸。`distance` 为沿替换平面法向的有符号偏移，正方向取朝向原端面外侧的一侧。`plane` 可指定标准平面、基准面 ID 或 `$rp1` 等别名。
+- [曲面样件](testdata/advanced/replacement-cap.json) 以 `sourceFeature` 消耗单片未剪裁 NURBS。控制网沿原端面法向投影后需为单调平行网格，权重可分离。`distance` 沿原端面外法向，整片控制网的高度范围不得越过侧壁下界。需要严格 B-Rep。
+- 用 `manage_feature(action="update")` 修改 `params.distance` 或切换来源。可在配置、方程中引用 `<特征 ID>.replaceOffset`。`inspect(what="references",kind="history",id="<原面 ID>")` 可以取得 `replaced` 记录和新面 ID。老面上的引用仍须按各自作用的历史阶段解析。
 
 ### 使用原有面直接修改实体
 

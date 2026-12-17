@@ -1273,6 +1273,18 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		if f.Kind == cad.FeatWrap {
 			item["wrapType"] = f.WrapType
 		}
+	case cad.FeatReplaceFace:
+		if len(f.TargetFaces) == 1 {
+			item["faceTopoId"] = f.TargetFaces[0].TopoID
+		}
+		item["distance"] = f.Distance
+		if f.MirrorPlaneFace != nil {
+			item["targetFaceTopoId"] = f.MirrorPlaneFace.TopoID
+		} else if f.MirrorPlane != "" {
+			item["plane"] = f.MirrorPlane
+		} else {
+			item["sourceFeature"] = f.SourceFeature
+		}
 	case cad.FeatMoveFace, cad.FeatDeleteFace:
 		faces := make([]cad.TopoID, 0, len(f.TargetFaces))
 		for _, r := range f.TargetFaces {

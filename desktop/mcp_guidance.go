@@ -408,7 +408,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "inspect", Kind: "history", Summary: "Follow solid face names across successful feature boundaries.",
 		Required: []string{"what=references", "kind=history"},
 		Optional: map[string]any{"id": "face topoId including a former parent", "featureId": "filter events by modifying feature", "start|limit": "page events, max 64"},
-		Notes:    "Generated, split and deleted authoring names. A split remains ambiguous even if only one child survives. Use inspect what=select kind=face params.parentTopoId and explicit repair. historyLimited or retained suppresses resolution.",
+		Notes:    "Generated, split, replaced and deleted authoring names. A split remains ambiguous even if only one child survives. Use inspect what=select kind=face params.parentTopoId and explicit repair. historyLimited or retained suppresses resolution.",
 		Example:  `{"what":"references","kind":"history","id":"f4:cap_top"}`,
 	},
 	"repair": {
@@ -781,6 +781,13 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Notes:    "For open shells select planar openings. Closed shells without bodyIndex or bodyIndices affect all bodies. Multiple thicknesses support planar and cylindrical walls.",
 		Example:  `{"kind":"shell","thickness":3,"faceFilter":"top"}`,
 	},
+	"replaceFace": {
+		Tool: "create_feature", Kind: "replaceFace", Summary: "Trim or extend a prismatic end and all through holes to a reference plane or NURBS sheet.",
+		Required: []string{"faceTopoId or faceFilter", "one of plane, targetFaceTopoId, sourceFeature"},
+		Optional: map[string]any{"distance": "signed offset in mm. Plane normal oriented toward the old face exterior, or along the old normal for sheets.", "bodyIndex": "scope the edited end only"},
+		Notes:    "Use one complete planar end with straight perpendicular side walls or coaxial bores. NURBS requires strict B-Rep, a single unconsumed patch covering the end and a monotone projected product grid. It consumes the sheet. Read references kind=history for the replacement ID.",
+		Example:  `{"kind":"replaceFace","faceFilter":"front","plane":"Front","distance":16,"requireExact":true}`,
+	},
 	"moveFace": {
 		Tool: "create_feature", Kind: "moveFace", Summary: "Directly offset planar supports or resize and translate complete cylindrical walls on solids, including imported bodies.",
 		Required: []string{"faceTopoIds or faceFilter", "distance or delta"}, Optional: map[string]any{"distance": "signed mm along the outward normal. Positive adds stock and shrinks a hole", "delta": "[x,y,z] mm. Plane uses normal component. Cylinder translation must be transverse", "bodyIndex": "zero-based scope", "requireExact": "OCCT validation"},
@@ -1139,7 +1146,7 @@ func schemaIndexPayload() map[string]any {
 	prims := []string{"box", "cylinder", "cone", "sphere", "torus", "prism", "tube"}
 	feats := []string{
 		"extrude", "revolve", "hole", "fillet", "chamfer", "shell", "draft",
-		"sweep", "pipe", "loft", "boundary", "moveFace", "deleteFace", "rib", "dome", "wrap", "splitLine", "thread", "cut_list", "weldment_profiles", "structuralMember", "weldmentTrim", "endCap", "gusset", "pattern", "circularPattern", "curvePattern", "sketchPattern",
+		"sweep", "pipe", "loft", "boundary", "moveFace", "deleteFace", "replaceFace", "rib", "dome", "wrap", "splitLine", "thread", "cut_list", "weldment_profiles", "structuralMember", "weldmentTrim", "endCap", "gusset", "pattern", "circularPattern", "curvePattern", "sketchPattern",
 		"mirror", "scale", "combine", "moveCopyBody", "splitBody", "deleteKeepBody", "sheet", "surfaceLoft", "surfaceExtend", "surfaceOffset", "surfaceUntrim", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceNurbs", "surfaceKnit",
 	}
 	profs := []string{"rect", "circle", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}

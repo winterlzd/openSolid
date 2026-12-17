@@ -292,6 +292,7 @@ func matchPairedPatches(groups []FaceGroup, source *Mesh, old *Tessellation, nat
 		}
 	}
 	names := nativeFaceNames(groups, source, old, &folded, false)
+	matchReplacement(groups, source, &folded, names)
 	if len(names) != len(folded.Faces) {
 		return nil
 	}
@@ -365,4 +366,31 @@ func sectionRing(pts []Vec3, plane, wall FaceSurface) (Vec3, Vec3, float64, bool
 		last = v
 	}
 	return center, n, r, math.Abs(math.Abs(turn)-2*math.Pi) < 1e-5
+}
+
+// A freeform replacement lacks an analytic support. Admit its name only
+// by elimination, after an exact bijection on every other surface. The
+// caller still verifies every external edge before publishing the match.
+func matchReplacement(groups []FaceGroup, source, native *Mesh, names map[TopoID]TopoID) {
+	if names == nil || len(names)+1 != len(native.Faces) || len(groups) != len(native.Faces) {
+		return
+	}
+	var target TopoID
+	for _, g := range groups {
+		if g.SurfaceKind == SurfaceGeneral {
+			if g.Disconnected || target != "" || source.Faces[g.ID].replaces == "" {
+				return
+			}
+			target = g.ID
+		}
+	}
+	if target == "" {
+		return
+	}
+	for id, f := range native.Faces {
+		if f.Kind == SurfaceGeneral && names[id] == "" {
+			names[id] = target
+			return
+		}
+	}
 }

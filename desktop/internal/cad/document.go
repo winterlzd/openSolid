@@ -10,7 +10,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 41
+const DocumentVersion = 42
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -35,6 +35,7 @@ const (
 	FeatDraft    FeatureKind = "draft"
 	FeatCombine  FeatureKind = "combine"
 	// port-part-adv: advanced part features & body operations
+	FeatReplaceFace    FeatureKind = "replaceFace"
 	FeatMoveFace       FeatureKind = "moveFace"
 	FeatDeleteFace     FeatureKind = "deleteFace"
 	FeatBoundary       FeatureKind = "boundary"
@@ -548,6 +549,8 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 				mesh, err = d.thickenMesh(f, res)
 			case IsWeldmentFeature(f.Kind): // port-weldments
 				mesh, err = d.applyWeldmentFeature(f, res)
+			case f.Kind == FeatReplaceFace:
+				mesh, err = d.replaceFace(f, res)
 			case f.SourceFeature != "" && res.Surface(f.SourceFeature) != nil:
 				err = fmt.Errorf("实体特征不能使用未封闭的源曲面")
 			default:
@@ -608,7 +611,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			} else if srcOp != "" {
 				ops = srcOp
 			}
-		case FeatChamfer, FeatFillet, FeatShell, FeatDraft, FeatMoveFace, FeatDeleteFace, FeatCombine,
+		case FeatChamfer, FeatFillet, FeatShell, FeatDraft, FeatReplaceFace, FeatMoveFace, FeatDeleteFace, FeatCombine,
 			FeatSplitLine, FeatThread, FeatDome, FeatWrap, FeatSplitBody, FeatMoveCopyBody, FeatDeleteKeepBody, // port-part-adv
 			FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset: // port-weldments
 			ops = "detail"
@@ -692,7 +695,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			// Resolved selectors become part of the saved record. Capture
 			// their updated endpoints/classes in this checkpoint too.
 			switch f.Kind {
-			case FeatExtrude, FeatRevolve, FeatChamfer, FeatFillet, FeatShell, FeatDraft, FeatSplitBody:
+			case FeatExtrude, FeatRevolve, FeatChamfer, FeatFillet, FeatShell, FeatDraft, FeatReplaceFace, FeatSplitBody:
 				if current, err := d.featureDigest(f); err == nil {
 					digest = current
 				} else {
@@ -1242,6 +1245,9 @@ func (d *Document) forStorage() *Document {
 		if f.Kind.changesSheet() {
 			cp.Version = max(cp.Version, 40)
 		}
+		if f.Kind == FeatReplaceFace {
+			cp.Version = max(cp.Version, 42)
+		}
 		if f.Kind == FeatMoveFace || f.Kind == FeatDeleteFace {
 			cp.Version = max(cp.Version, 39)
 		}
@@ -1396,6 +1402,9 @@ func (d *Document) validateLoaded() error {
 		return err
 	}
 	for i, f := range d.Features {
+		if d.Version < 42 && f.Kind == FeatReplaceFace {
+			return fmt.Errorf("替换面需要版本 42 或更高的文档")
+		}
 		if d.Version < 40 && (f.Kind.changesSheet() || f.ExtendSide != "") {
 			return fmt.Errorf("等距、延伸与解除剪裁需要版本 40 或更高的文档")
 		}

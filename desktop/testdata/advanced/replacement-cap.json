@@ -1,0 +1,13 @@
+{
+  "title": "曲面替换端面",
+  "strict": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"primitive","kind":"box","min":[-20,-12,0],"max":[20,12,10]},
+    {"type":"feature","kind":"surfaceNurbs","net":{
+      "degreeU":2,"degreeV":1,
+      "points":[[[-22,-16,8],[0,-16,17],[22,-16,8]],[[-22,16,8],[0,16,17],[22,16,8]]]
+    }},
+    {"type":"feature","kind":"replaceFace","faceFilter":"front","sourceFeature":"$op2"}
+  ]
+}

@@ -154,7 +154,7 @@ func flattenMCPParams(raw json.RawMessage) json.RawMessage {
 	return out
 }
 
-var mcpFeatureKinds = []string{"extrude", "revolve", "sweep", "pipe", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "moveFace", "deleteFace", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "surfaceExtend", "surfaceOffset", "surfaceUntrim", "surfaceFill", "surfaceBoundary", "surfaceBlend", "surfaceNurbs", "surfaceKnit", "thicken", "structuralMember", "weldmentTrim", "endCap", "gusset"}
+var mcpFeatureKinds = []string{"extrude", "revolve", "sweep", "pipe", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "moveFace", "deleteFace", "replaceFace", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "surfaceExtend", "surfaceOffset", "surfaceUntrim", "surfaceFill", "surfaceBoundary", "surfaceBlend", "surfaceNurbs", "surfaceKnit", "thicken", "structuralMember", "weldmentTrim", "endCap", "gusset"}
 
 func (a *mcpAdapter) registerTools() {
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: mcp.BoolPtr(true), OpenWorldHint: mcp.BoolPtr(false)}
@@ -831,7 +831,11 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 			}
 			splits := 0
 			for _, step := range t.partBuild.FaceHistory {
-				splits += len(step.Modified)
+				for _, change := range step.Modified {
+					if change.WasSplit {
+						splits++
+					}
+				}
 			}
 			if splits > 0 {
 				out["faceSplits"] = splits

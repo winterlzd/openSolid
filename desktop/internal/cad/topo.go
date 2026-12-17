@@ -31,6 +31,7 @@ type FaceSurface struct {
 	// Source markers on the generated mesh, retained through face splits.
 	// A sampled spline is never proven circular by a chord fit alone.
 	profileSource string
+	replaces      TopoID
 
 	splineWall  bool
 	profileCap  bool
@@ -371,7 +372,7 @@ func retagMeshFeature(m *Mesh, featureID, subPrefix string) {
 		remap[oldID] = newID
 		sf.ID = newID
 		sf.FeatureID = featureID
-		sf.ParentID, sf.SplitBy = "", ""
+		sf.ParentID, sf.SplitBy, sf.replaces = "", "", ""
 		newFaces[newID] = sf
 	}
 	for i, oldID := range m.FaceIDs {
@@ -1004,7 +1005,7 @@ func (m *Mesh) renamePatternFaces(featureID, key string) {
 	faces := make(map[TopoID]FaceSurface, len(m.Faces))
 	for id, sf := range m.Faces {
 		sf.ID, sf.FeatureID = prefix+id, featureID
-		sf.ParentID, sf.SplitBy = "", ""
+		sf.ParentID, sf.SplitBy, sf.replaces = "", "", ""
 		faces[sf.ID] = sf
 	}
 	m.Faces = faces

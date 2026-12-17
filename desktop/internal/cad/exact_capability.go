@@ -128,7 +128,7 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 		return ExactSupportMeshOnly,
 			"精确筋需要有效的解析截面与终止条件",
 			"An exact rib requires an analytic profile and a supported end condition"
-	case FeatMoveFace, FeatDeleteFace:
+	case FeatReplaceFace, FeatMoveFace, FeatDeleteFace:
 		return ExactSupportMeshOnly, "直接编辑需唯一匹配解析面", "Direct editing needs uniquely matched analytic surfaces"
 	case FeatDraft:
 		return ExactSupportMeshOnly,
@@ -327,12 +327,12 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 				tier, zh, en = ExactSupportExact, "支持 OCCT 球冠和椭球冠", "Supports OCCT spherical and ellipsoidal domes"
 			}
 		}
-	case FeatMoveFace, FeatDeleteFace:
+	case FeatReplaceFace, FeatMoveFace, FeatDeleteFace:
 		if build != nil {
 			if _, err := build.bodyEdits[f.ID].step(); err != nil {
 				zh = err.Error()
 			} else {
-				tier, zh, en = ExactSupportExact, "支持 OCCT 平面移动、圆柱编辑与补面", "OCCT planar offsets and cylindrical feature editing or healing"
+				tier, zh, en = ExactSupportExact, "支持 OCCT 替换端面、移动、圆柱编辑与补面", "OCCT end replacements, planar offsets and cylindrical feature editing or healing"
 			}
 		}
 	case FeatDraft:

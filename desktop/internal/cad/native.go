@@ -147,6 +147,9 @@ func (b *BuildResult) ActivateNative(d *Document, previous *BuildResult, evaluat
 	b.olderCheckpoints = nil
 	if !d.RequireExact {
 		for _, f := range d.Features {
+			if f.Kind == FeatReplaceFace && f.SourceFeature != "" && !f.Suppressed && !b.RolledBack[f.ID] {
+				return &KernelError{f.ID, "有活动的曲面替换时不能退出严格 B-Rep"}
+			}
 			if d.ExactNormalWall(f) && !f.Suppressed && !b.RolledBack[f.ID] {
 				return &KernelError{f.ID, "有活动的 NURBS 法向加厚时不能退出严格 B-Rep"}
 			}
@@ -465,6 +468,9 @@ func (b *BuildResult) mapNativeFaces(native *Mesh, metrics ExactMetrics, areas m
 	}
 	names := nativeFaceNames(supports, b.Bodies[0], old, native, repair)
 	old.useNativeAreas(names, areas)
+	if !repair && len(native.Faces) == len(supports) {
+		matchReplacement(supports, b.Bodies[0], native, names)
+	}
 	if !repair && len(native.Faces) > len(supports) {
 		names = matchPairedPatches(supports, b.Bodies[0], old, native, names)
 	}
@@ -496,7 +502,7 @@ func (b *BuildResult) mapNativeFaces(native *Mesh, metrics ExactMetrics, areas m
 			n.Normal = sf.Normal
 		}
 		n.ID, n.FeatureID = found, sf.FeatureID
-		n.ParentID, n.SplitBy = sf.ParentID, sf.SplitBy
+		n.ParentID, n.SplitBy, n.replaces = sf.ParentID, sf.SplitBy, sf.replaces
 		n.profileCap, n.profileSource, n.splineWall = sf.profileCap, sf.profileSource, sf.splineWall
 		faces[found] = n
 	}

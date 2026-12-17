@@ -91,7 +91,7 @@ func (d *Document) featureDigest(f *Feature) ([32]byte, error) {
 		Planes         []*RefPlane
 		Axes           []*RefAxis
 		Curves3D       []*Curve3D // port-part-adv
-	}{Feature: feature, SolidKnitExact: (f.KnitSolid() || d.ExactNormalWall(f)) && d.RequireExact, Planes: d.RefPlanes, Axes: d.RefAxes, Curves3D: d.Curves3D}
+	}{Feature: feature, SolidKnitExact: (f.KnitSolid() || d.ExactNormalWall(f) || f.Kind == FeatReplaceFace && f.SourceFeature != "") && d.RequireExact, Planes: d.RefPlanes, Axes: d.RefAxes, Curves3D: d.Curves3D}
 	for _, id := range f.sketchIDs() {
 		if id == "" {
 			continue
@@ -174,6 +174,8 @@ func (cache *rebuildCache) restore(previous *rebuildCache, hash [32]byte, f *Fea
 		res.registerSurface(f, entry.surface)
 	} else if f.KnitSolid() {
 		res.consumeKnitSources(f)
+	} else if f.Kind == FeatReplaceFace && f.SourceFeature != "" {
+		res.Surface(f.SourceFeature).ConsumedBy = f.ID
 	} else if f.Kind == FeatThicken {
 		src := res.Surface(f.SourceFeature)
 		src.ConsumedBy, src.NormalWall = f.ID, entry.normalWall

@@ -645,7 +645,7 @@ func effectiveFeatureOp(args mcpFeatureArgs) string {
 	switch kind {
 	case cad.FeatHole, cad.FeatFillet, cad.FeatChamfer:
 		return "cut"
-	case cad.FeatMoveFace, cad.FeatDeleteFace, cad.FeatShell, cad.FeatDraft, cad.FeatScale, cad.FeatCombine,
+	case cad.FeatReplaceFace, cad.FeatMoveFace, cad.FeatDeleteFace, cad.FeatShell, cad.FeatDraft, cad.FeatScale, cad.FeatCombine,
 		cad.FeatSplitLine, cad.FeatSplitBody, cad.FeatMoveCopyBody, cad.FeatDeleteKeepBody,
 		cad.FeatPattern, cad.FeatCircular, cad.FeatCurvePattern, cad.FeatSketchPattern,
 		cad.FeatMirror, cad.FeatThread, cad.FeatDome, cad.FeatWrap,
@@ -1024,7 +1024,7 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		if err != nil {
 			return "", rep.Warnings, err
 		}
-		if err := resolveBatchRefs(previous, &f.SourceFeature, &f.SketchID, &f.SecondSketchID, &f.PathSketchID, &f.PathCurveID); err != nil {
+		if err := resolveBatchRefs(previous, &f.SourceFeature, &f.SketchID, &f.SecondSketchID, &f.PathSketchID, &f.PathCurveID, &f.Plane, &f.NeutralPlane, &f.MirrorPlane); err != nil {
 			return "", rep.Warnings, err
 		}
 		for _, group := range [][]string{f.SurfaceIDs, f.ProfileSketchIDs, f.GuideSketchIDs} {
@@ -2203,6 +2203,40 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return err
 	}
+	if cur.Kind == string(cad.FeatReplaceFace) {
+		if fields["faceFilter"] != nil {
+			return fmt.Errorf("修改替换面时请用 faceTopoId 指定原端面")
+		}
+		var source string
+		for _, key := range []string{"plane", "targetFaceTopoId", "sourceFeature", "faceTopoId"} {
+			if v := fields[key]; v != nil {
+				var id string
+				if json.Unmarshal(v, &id) != nil || strings.TrimSpace(id) == "" {
+					return fmt.Errorf("%s requires an ID", key)
+				}
+				if key == "faceTopoId" {
+					if fields["targetFaces"] != nil {
+						return fmt.Errorf("被替换端面重复指定")
+					}
+					cur.TargetFaces = []cad.FaceRef{{TopoID: cad.TopoID(id), SurfaceKind: cad.SurfacePlane}}
+					continue
+				}
+				if source != "" || fields["mirrorPlane"] != nil || fields["mirrorPlaneFace"] != nil {
+					return fmt.Errorf("一次只能指定一个替换来源")
+				}
+				source = key
+				cur.MirrorPlane, cur.MirrorPlaneFace, cur.SourceFeature = "", nil, ""
+				switch key {
+				case "plane":
+					cur.MirrorPlane = normalizePlaneArg(id)
+				case "targetFaceTopoId":
+					cur.MirrorPlaneFace = &cad.FaceRef{TopoID: cad.TopoID(id), SurfaceKind: cad.SurfacePlane}
+				case "sourceFeature":
+					cur.SourceFeature = id
+				}
+			}
+		}
+	}
 	if cur.Kind == string(cad.FeatMoveFace) || cur.Kind == string(cad.FeatMoveCopyBody) {
 		// Support the same delta vector as create_feature and inspect.
 		// Keep object-form patches for clients editing one component.
@@ -2600,7 +2634,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		ProfileSketchIDs: append([]string{}, args.ProfileSketchIDs...),
 		GuideSketchIDs:   append([]string{}, args.GuideSketchIDs...), // port-sketch3d
 		TwistDeg:         args.TwistDeg,
-		MirrorPlane:      normalizePlaneArg(args.MirrorPlane),
+		MirrorPlane:      datumAlias(doc, normalizePlaneArg(args.MirrorPlane)),
 		Merge:            merge,
 		ScaleFactor:      args.ScaleFactor,
 		CombineOp:        args.CombineOp,
@@ -2699,7 +2733,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		} else if hasTarget {
 			return "", fmt.Errorf("指定终止面时请使用 upToSurface 或 offsetFromSurface")
 		}
-	} else if args.TargetFaceTopoID != "" && kind != cad.FeatWrap && kind != cad.FeatSplitLine && kind != cad.FeatDome && kind != cad.FeatThread && kind != cad.FeatMoveFace && kind != cad.FeatDeleteFace {
+	} else if args.TargetFaceTopoID != "" && kind != cad.FeatWrap && kind != cad.FeatSplitLine && kind != cad.FeatDome && kind != cad.FeatThread && kind != cad.FeatMoveFace && kind != cad.FeatDeleteFace && kind != cad.FeatReplaceFace {
 		return "", fmt.Errorf("此特征不支持 targetFaceTopoId")
 	}
 	switch kind {
@@ -3109,7 +3143,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			normal = fg.Normal.Unit()
 		} else {
 			if args.NeutralPlane != "" {
-				in.MirrorPlane = normalizePlaneArg(args.NeutralPlane)
+				in.MirrorPlane = datumAlias(doc, normalizePlaneArg(args.NeutralPlane))
 			}
 			if in.MirrorPlane == "" {
 				in.MirrorPlane = "Top"
@@ -3203,6 +3237,43 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		buildWeldmentFeatureFromMCP(kind, &args, &in)
 
 	// port-part-adv: face-based & sketch-based advanced features
+	case cad.FeatReplaceFace:
+		if args.Profile != nil || args.SketchID != "" || args.Op != "" || args.Offset != 0 || len(args.Origin)+len(args.Normal)+len(args.Delta) > 0 || args.MirrorPlane != "" || !args.Attach.IsEmpty() {
+			return "", fmt.Errorf("替换面请指定端面、替换来源和可选的 distance")
+		}
+		ids := slices.Clone(args.FaceTopoIDs)
+		if args.FaceTopoID != "" {
+			ids = append(ids, args.FaceTopoID)
+		}
+		if len(ids) > 1 || (len(ids) == 1) == (args.FaceFilter != "") {
+			return "", fmt.Errorf("请用 faceTopoId 或 faceFilter 指定一个被替换端面")
+		}
+		faces, err := resolveFacesLocked(t.partBuild, ids, args.FaceFilter, bodyIdx)
+		if err != nil {
+			return "", err
+		}
+		if len(faces) != 1 {
+			return "", fmt.Errorf("替换面仅接受一个端面")
+		}
+		in.TargetFaces = faces
+		switch {
+		case args.TargetFaceTopoID != "":
+			if args.Plane != "" || args.SourceFeature != "" {
+				return "", fmt.Errorf("一次只能指定一个替换来源")
+			}
+			fg, ok := findFaceByTopoID(t.partBuild, args.TargetFaceTopoID, -1)
+			if !ok || !fg.Planar {
+				return "", fmt.Errorf("targetFaceTopoId 必须是未分裂的平面")
+			}
+			in.MirrorPlaneFace = &cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal, SurfaceKind: cad.SurfacePlane}
+		case args.Plane != "":
+			if args.SourceFeature != "" {
+				return "", fmt.Errorf("一次只能指定一个替换来源")
+			}
+			in.MirrorPlane = datumAlias(doc, normalizePlaneArg(args.Plane))
+		case args.SourceFeature == "":
+			return "", fmt.Errorf("请选择 plane、targetFaceTopoId 或 sourceFeature")
+		}
 	case cad.FeatMoveFace, cad.FeatDeleteFace, cad.FeatSplitLine, cad.FeatWrap, cad.FeatDome, cad.FeatThread:
 		if kind == cad.FeatMoveFace || kind == cad.FeatDeleteFace {
 			if len(args.Delta) != 0 && len(args.Delta) != 3 || args.Op != "" || args.SketchID != "" || args.Profile != nil {
@@ -5588,7 +5659,11 @@ func compactFaceHistory(t *docTab, id, feature string, start, limit int) *mcp.To
 				if id != "" && !related[change.OldTopoID] && !related[child] {
 					continue
 				}
-				add(event{step.FeatureID, "split", child, change.OldTopoID})
+				kind := "split"
+				if !change.WasSplit {
+					kind = "replaced"
+				}
+				add(event{step.FeatureID, kind, child, change.OldTopoID})
 				if id != "" {
 					related[child] = true
 				}

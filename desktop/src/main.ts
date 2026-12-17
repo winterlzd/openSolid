@@ -569,6 +569,7 @@ const ENABLED_COMMANDS = new Set<string>([
   "feature:splitLine",
   "feature:thread",
   "feature:dome",
+  "feature:replaceFace",
   "feature:moveFace",
   "feature:deleteFace",
   "feature:wrap",
@@ -1607,7 +1608,7 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
       schedulePreview();
       renderProps();
     }
-  } else if (draft.kind === "draft" || draft.kind === "moveFace" || draft.kind === "deleteFace" || draft.kind === "dome" || draft.kind === "wrap" || draft.kind === "splitLine" || draft.kind === "thread") { // port-part-adv
+  } else if (draft.kind === "draft" || draft.kind === "replaceFace" || draft.kind === "moveFace" || draft.kind === "deleteFace" || draft.kind === "dome" || draft.kind === "wrap" || draft.kind === "splitLine" || draft.kind === "thread") { // port-part-adv
     const faces = items
       .filter((i) => i.kind === "face" && i.faceRef)
       .map((i) => ({ ...i.faceRef!, topoId: i.topoId }));
@@ -4287,7 +4288,7 @@ function syncSelectionFilterToDraft(d: FeatureDraft | null) {
   if (d) {
     if (d.kind === "fillet" && d.filletType === "full_round") filter = "face"; // port-part-adv
     else if (d.kind === "fillet" || d.kind === "chamfer") filter = "edge";
-    else if (d.kind === "shell" || d.kind === "draft" || d.kind === "moveFace" || d.kind === "deleteFace" || d.kind === "dome" || d.kind === "wrap" || d.kind === "splitLine" || d.kind === "thread") filter = "face"; // port-part-adv
+    else if (d.kind === "shell" || d.kind === "draft" || d.kind === "replaceFace" || d.kind === "moveFace" || d.kind === "deleteFace" || d.kind === "dome" || d.kind === "wrap" || d.kind === "splitLine" || d.kind === "thread") filter = "face"; // port-part-adv
     else if (d.kind === "mirror" || d.kind === "splitBody") filter = "plane"; // port-part-adv
   }
   vp.setSelectionFilter(filter);
@@ -4348,7 +4349,7 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
     ruled: d.ruled,
     guideSketchIds: d.guideSketchIds,
     twistDeg: d.twistDeg,
-    mirrorPlane: d.mirrorPlane,
+    mirrorPlane: d.kind === "replaceFace" ? d.replacePlane ?? "" : d.mirrorPlane,
     mirrorPlaneFace: d.mirrorPlaneFace,
     merge: d.merge,
     scaleFactor: d.scaleFactor,
@@ -4540,7 +4541,7 @@ export async function openEditFeature(featureId: string) {
     draft = {
       ...defaultDraft(params.kind, null, snap),
       ...params,
-      ...(params.kind === "moveFace" || params.kind === "deleteFace" ? { faces: params.targetFaces ?? [], distance: params.distance ?? 0 } : {}),
+      ...(params.kind === "replaceFace" || params.kind === "moveFace" || params.kind === "deleteFace" ? { faces: params.targetFaces ?? [], distance: params.distance ?? 0 } : {}),
       drillPointAngle: params.drillPointAngle,
       chamferType: params.chamferAngle ? "angleDistance" : params.distance2 ? "distanceDistance" : "equal",
       distance2: params.distance2 || params.distance,
@@ -4549,6 +4550,7 @@ export async function openEditFeature(featureId: string) {
       knitSolid: params.kind === "surfaceKnit" && params.op === "boss",
       op: (params.op === "cut" ? "cut" : "boss") as "boss" | "cut",
       axis: (params.axis === "x" || params.axis === "y" || params.axis === "z" ? params.axis : params.kind === "revolve" ? "y" : "z") as "x" | "y" | "z",
+      replacePlane: params.kind === "replaceFace" ? params.mirrorPlane ?? "" : undefined,
       mirrorPlane: isStandardPlane(params.mirrorPlane) ? params.mirrorPlane : "Front",
       dir2Count: params.count2 ?? 1,
       dir2Spacing: params.spacing2 ?? { x: 0, y: 30, z: 0 },
@@ -5474,6 +5476,7 @@ async function runCommand(id: string) {
       case "feature:draft":
       case "feature:combine":
       case "feature:thread": // port-part-adv
+      case "feature:replaceFace":
       case "feature:moveFace":
       case "feature:deleteFace":
       case "feature:dome": // port-part-adv
@@ -5865,14 +5868,18 @@ function openBodyFeaturePM(rawKind: string) {
       draft.faces = [{ topoId: selectedFace.topoId, point: selectedFace.point, normal: selectedFace.normal }];
     }
   }
-  if (kind === "draft" || kind === "moveFace" || kind === "deleteFace" || kind === "dome" || kind === "wrap" || kind === "splitLine" || kind === "thread") { // port-part-adv
+  if (kind === "draft" || kind === "replaceFace" || kind === "moveFace" || kind === "deleteFace" || kind === "dome" || kind === "wrap" || kind === "splitLine" || kind === "thread") { // port-part-adv
     const faces = vpSelection.filter((i) => i.kind === "face" && i.faceRef).map((i) => ({ ...i.faceRef!, topoId: i.topoId }));
     draft.faces = faces;
     draft.targetFaces = faces;
     if (kind === "draft") draft.draft = 3;
-    if (kind === "moveFace" || kind === "deleteFace") {
+    if (kind === "replaceFace" || kind === "moveFace" || kind === "deleteFace") {
       draft.sketchId = "";
       draft.distance = kind === "moveFace" ? 1 : 0;
+      if (kind === "replaceFace") {
+        draft.sourceFeature = "";
+        draft.replacePlane = "";
+      }
       draft.delta = { x: 0, y: 0, z: 0 };
     }
     if (kind === "dome") draft.depth = 5;

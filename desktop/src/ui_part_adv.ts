@@ -13,6 +13,7 @@ import { fromUserUnit, toUserUnit, type FeatureDraft, type UnitSystem } from "./
 // Direct Body Editing, Material Library, and Surface/Draft Evaluation.
 
 export interface PartAdvDraftFields {
+  replacePlane?: string;
   pathCurveId?: string;
   filletType?: string;
   radiusStart?: number;
@@ -181,6 +182,7 @@ export function partAdvFeatureLabel(kind: string, op?: string): string | null {
     combine: "组合实体",
     splitLine: "分割线",
     thread: "螺纹线",
+    replaceFace: "替换面",
     moveFace: "移动面",
     deleteFace: "删除并修补面",
     dome: "圆顶",
@@ -205,6 +207,7 @@ export function partAdvFeatureIcon(kind: string, op?: string): string | null {
     case "dome": return "dome";
     case "wrap": return "wrap";
     case "splitBody": return "splitBody";
+    case "replaceFace": return "plane";
     case "moveFace": return "moveBody";
     case "deleteFace": return "deleteBody";
     case "moveCopyBody": return "moveBody";
@@ -515,6 +518,47 @@ export function renderPartAdvFeatureFields(
     body.querySelector<HTMLInputElement>("#adv-thoff")?.addEventListener("change", (e) => update({ threadStartOffset: Number((e.target as HTMLInputElement).value) }));
     body.querySelector<HTMLInputElement>("#adv-thlh")?.addEventListener("change", (e) => update({ threadLeftHand: (e.target as HTMLInputElement).checked }));
     body.querySelector<HTMLInputElement>("#adv-threv")?.addEventListener("change", (e) => update({ reverse: (e.target as HTMLInputElement).checked }));
+    return true;
+  }
+
+  if (draft.kind === "replaceFace") {
+    const faces = draft.targetFaces ?? [];
+    const ref = draft.mirrorPlaneFace;
+    const choices = [
+      { id: "Front", name: "前视基准面" }, { id: "Top", name: "上视基准面" },
+      { id: sidePlane(), name: sideLabel() + "基准面" },
+      ...(snap.refPlanes ?? []).filter(p => !p.error),
+    ];
+    const planes = snap.bodies.flatMap(b => b.faceGroups ?? [])
+      .filter(f => f.planar && f.topoId && f.topoId !== faces[0]?.topoId);
+    const sheets = snap.features.filter(f => f.kind.startsWith("surface") && !f.suppressed &&
+      (draft.sourceFeature === f.id || snap.surfaces?.some(s => s.featureId === f.id)));
+    const option = (key: string, name: string, active: boolean) =>
+      `<option value="${esc(key)}" ${active ? "selected" : ""}>${esc(name)}</option>`;
+    body.appendChild(makeAdvGroup("替换面", `
+      <div class="pm-selbox ${faces.length === 1 ? "populated" : ""}" data-slot="faces">
+        <div class="pm-selbox-hd"><span>被替换端面 (${faces.length}/1)</span><button type="button" class="pm-selbox-clear" id="adv-clear-faces">清除</button></div>
+        <div class="pm-chips">${faces.map(f => `<span class="pm-chip">${esc(f.topoId || "端面")}</span>`).join("")}</div>
+      </div>
+      <div class="pm-row"><label for="adv-cap">替换来源</label><select id="adv-cap">
+        <option value="">选择平面或曲面</option>
+        <optgroup label="基准面">${choices.map(p => option("p:" + p.id,p.name,draft.replacePlane === p.id)).join("")}</optgroup>
+        ${planes.length ? `<optgroup label="实体平面">${planes.map((f,i) => option("f:" + i,f.topoId!,ref?.topoId === f.topoId)).join("")}</optgroup>` : ""}
+        ${sheets.length ? `<optgroup label="曲面">${sheets.map(s => option("s:" + s.id,s.name,draft.sourceFeature === s.id)).join("")}</optgroup>` : ""}
+      </select></div>
+      <div class="pm-row"><label for="adv-cap-offset">偏移</label><input type="number" step="0.1" id="adv-cap-offset" value="${toUserUnit(draft.distance,units)}"><span class="unit">${unitStr}</span></div>
+      <div class="pm-note">选择直壁实体的平面端部。用单片 NURBS 替换时需启用严格 B-Rep 并覆盖整个端面，曲面将被消耗。</div>
+    `));
+    body.querySelector("#adv-clear-faces")?.addEventListener("click", e => { e.stopPropagation(); update({ faces: [], targetFaces: [] }); });
+    body.querySelector<HTMLSelectElement>("#adv-cap")?.addEventListener("change", e => {
+      const value = (e.target as HTMLSelectElement).value;
+      const f = value.startsWith("f:") ? planes[Number(value.slice(2))] : undefined;
+      update({ replacePlane: value.startsWith("p:") ? value.slice(2) : "",
+        sourceFeature: value.startsWith("s:") ? value.slice(2) : "",
+        mirrorPlaneFace: f ? { topoId: f.topoId, normal: f.normal, point: f.origin, surfaceKind: "plane" } : undefined });
+    });
+    body.querySelector<HTMLInputElement>("#adv-cap-offset")?.addEventListener("input", e =>
+      update({ distance: fromUserUnit(Number((e.target as HTMLInputElement).value), units) }, true));
     return true;
   }
 

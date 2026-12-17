@@ -240,6 +240,9 @@ func (d *Document) designBindings() []parameterBinding {
 		case FeatCircular:
 			count("count", "数量", &f.Count)
 			field("angle", "阵列角度", "°", &f.Angle)
+		case FeatReplaceFace:
+			add(f.ID+".replaceOffset", prefix+" · 替换面偏移", "mm", f.Distance, func(v float64) { f.Distance = v }, nil)
+			out[len(out)-1].signed = true
 		case FeatMoveFace:
 			// All four inputs remain addressable even when a component
 			// crosses zero or the edit changes from resizing to relocation.
