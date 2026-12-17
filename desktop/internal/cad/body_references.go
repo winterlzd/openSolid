@@ -15,7 +15,7 @@ type BodyReference struct {
 
 func (f *Feature) usesBodySelection() bool {
 	switch f.Kind {
-	case FeatMoveCopyBody, FeatSplitBody, FeatDeleteKeepBody, FeatCombine:
+	case FeatMoveCopyBody, FeatSplitBody, FeatDeleteKeepBody, FeatCombine, FeatShell:
 		return true
 	}
 	return false

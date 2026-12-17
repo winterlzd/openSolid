@@ -182,7 +182,7 @@ func exactHollow(f *Feature, build *BuildResult) (ExactStep, error) {
 	return hollowStep(f, build.wallPicks[f.ID])
 }
 
-func hollowStep(f *Feature, walls []FaceRef) (ExactStep, error) {
+func hollowStep(f *Feature, walls []wallPick) (ExactStep, error) {
 	var step ExactStep
 	if !isFinite(f.Thickness) || f.Thickness <= 0 || len(f.Faces) > 2048 {
 		return step, fmt.Errorf("抽壳壁厚或移除面数量无效")
@@ -195,11 +195,17 @@ func hollowStep(f *Feature, walls []FaceRef) (ExactStep, error) {
 	step.Values = []float64{thickness}
 	if len(f.FaceThickness) > 0 {
 		if len(walls) != len(f.FaceThickness) || len(f.FaceThickness) > 2048 {
-			return step, fmt.Errorf("精确多厚度抽壳需要单个全平面实体和可识别的保留面")
+			return step, fmt.Errorf("精确多厚度抽壳需要平面或圆柱面的实体和可识别的保留面")
 		}
 		// A distinct operation code keeps older workers from interpreting
 		// custom thicknesses as extra openings or ignoring them.
 		step.Kind = exactMultiShell
+		for _, wall := range walls {
+			if wall.SurfaceKind == SurfaceCylinder {
+				step.Kind = exactRadialShell
+				break
+			}
+		}
 		step.Values = append(step.Values, float64(len(f.Faces)))
 	}
 	for i, face := range f.Faces {
@@ -216,6 +222,9 @@ func hollowStep(f *Feature, walls []FaceRef) (ExactStep, error) {
 		}
 		n, p := face.Normal.Unit(), face.Point
 		step.Values = append(step.Values, p.X, p.Y, p.Z, n.X, n.Y, n.Z, t)
+		if step.Kind == exactRadialShell {
+			step.Values = append(step.Values, face.radius)
+		}
 	}
 	return step, nil
 }

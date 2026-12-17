@@ -420,9 +420,9 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 	case FeatShell:
 		if len(f.FaceThickness) > 0 {
 			if _, err := exactHollow(f, build); err != nil {
-				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Exact multi-thickness shells require planar-faced solids and resolved wall selections"
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Multi-thickness shells require plane or cylinder walls and planar openings"
 			} else {
-				zh, en = "支持 OCCT 全平面实体多厚度抽壳", "Supports exact multi-thickness shelling of planar-faced solids"
+				zh, en = "支持 OCCT 平面和圆柱面多厚度抽壳", "Supports exact multi-thickness shells on plane and cylinder walls"
 			}
 			break
 		}

@@ -46,10 +46,21 @@ func resolveFacesOn(bodies []*Mesh, refs []FaceRef, planar bool, set topologySet
 	return byBody, updated, nil
 }
 
-// With an open-face selection only the selected bodies are shelled.
+// Open shells are located by face provenance. A closed shell may have a
+// separate body selection, or use the historical whole-part default.
+func (f *Feature) shellTarget(i int, selected [][]FaceRef) bool {
+	if len(f.Faces) > 0 {
+		return len(selected[i]) > 0
+	}
+	return len(f.BodyIndices) == 0 || slices.Contains(f.BodyIndices, i)
+}
+
 func (d *Document) shellFeature(f *Feature, res *BuildResult) (*Mesh, error) {
 	if len(res.Bodies) == 0 {
 		return nil, fmt.Errorf("抽壳需要已有实体")
+	}
+	if len(f.Faces) > 0 && len(f.BodyIndices) > 0 {
+		return nil, fmt.Errorf("开口抽壳按面选择目标，封闭抽壳可指定实体列表")
 	}
 	var set topologySet
 	if len(f.FaceThickness) > 0 {
@@ -66,7 +77,7 @@ func (d *Document) shellFeature(f *Feature, res *BuildResult) (*Mesh, error) {
 	shells := slices.Clone(res.Bodies)
 	removed := &Mesh{}
 	for i, b := range res.Bodies {
-		if len(refs) > 0 && len(selected[i]) == 0 {
+		if !f.shellTarget(i, selected) {
 			continue
 		}
 		var shell, rem *Mesh

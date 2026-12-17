@@ -1,0 +1,24 @@
+{
+  "title": "圆柱厚底壳体",
+  "newPart": true,
+  "strict": true,
+  "requireExact": true,
+  "ops": [
+    {
+      "type": "primitive",
+      "kind": "cylinder",
+      "radius": 15,
+      "depth": 30
+    },
+    {
+      "type": "feature",
+      "kind": "shell",
+      "thickness": 2,
+      "faceFilter": "top",
+      "faceThickness": {
+        "bottom": 5,
+        "cylindrical": 3
+      }
+    }
+  ]
+}

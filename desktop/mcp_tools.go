@@ -1385,6 +1385,9 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 				item["faceThickness"] = f.FaceThickness
 			}
 		}
+		if len(f.BodyIndices) > 0 && len(f.BodyIndices) <= 16 {
+			item["bodyIndices"] = f.BodyIndices
+		}
 		item["shellOutward"] = f.ShellOutward
 		item["openingCount"] = len(f.Faces)
 		if len(f.Faces) > 0 && len(f.Faces) <= 8 {

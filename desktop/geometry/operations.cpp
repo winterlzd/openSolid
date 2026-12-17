@@ -412,7 +412,8 @@ TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double>
     case filletEdges:
     case chamferEdges: result = detail(base, kind, p); break;
     case hollowSolid:
-    case multiHollowSolid: result = hollow(base, kind, p); break;
+    case multiHollowSolid:
+    case radialHollowSolid: result = hollow(base, kind, p); break;
     case outputFrame: result = inFrame(base, p); break;
     default: throw std::invalid_argument("未知的桌面几何特征");
     }

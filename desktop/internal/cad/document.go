@@ -10,7 +10,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 35
+const DocumentVersion = 36
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -387,7 +387,7 @@ type BuildResult struct {
 	pipes            map[string]PipeInfo
 	Surfaces         []SurfaceBody
 	detailPicks      map[string][]detailPick
-	wallPicks        map[string][]FaceRef
+	wallPicks        map[string][]wallPick
 	AxisErrors       map[string]string
 	PointErrors      map[string]string
 	FrameErrors      map[string]string
@@ -1217,6 +1217,9 @@ func (d *Document) forStorage() *Document {
 		cp.Version = 12
 	}
 	for _, f := range d.Features {
+		if f.Kind == FeatShell && (len(f.BodyIndices) > 0 || len(f.BodyRefs) > 0) {
+			cp.Version = max(cp.Version, 36)
+		}
 		if f.needsBodyReferenceVersion() {
 			cp.Version = max(cp.Version, 28)
 		}
@@ -1353,6 +1356,13 @@ func (d *Document) validateLoaded() error {
 		return err
 	}
 	for i, f := range d.Features {
+		if d.Version < 36 && f.Kind == FeatShell {
+			if len(f.BodyRefs) > 0 {
+				return fmt.Errorf("抽壳的持久实体引用需要版本 36 或更高的文档")
+			}
+			// Older closed shells always acted on every body.
+			f.BodyIndices = nil
+		}
 		if d.Version < 35 && f.controlledLoft() && (len(f.BlendEnds) > 0 || f.Kind == FeatBoundary) {
 			return fmt.Errorf("实体独立端部或受控边界需要版本 35 或更高的文档")
 		}

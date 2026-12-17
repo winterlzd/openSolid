@@ -739,7 +739,8 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Kind:     "shell",
 		Summary:  "Hollow out solid with wall thickness, optionally removing selected faces.",
 		Required: []string{"kind", "thickness"},
-		Optional: map[string]any{"faceFilter": "top|bottom|front|back|left|right|side", "faceTopoIds": "string[]", "shellOutward": "bool", "faceThickness": "retained face topoId or unique side name to mm, e.g. {bottom:4}. Edit via topoId.", "bodyIndex": "int"},
+		Optional: map[string]any{"faceFilter": "top|bottom|front|back|left|right|side", "faceTopoIds": "string[]", "shellOutward": "bool", "faceThickness": "retained face topoId or unique direction/cylindrical to mm, e.g. {bottom:4,cylindrical:2}. Edit via topoId.", "bodyIndex": "int", "bodyIndices": "closed shell only, 0-based indices instead of bodyIndex"},
+		Notes:    "For open shells select planar openings. Closed shells without bodyIndex or bodyIndices affect all bodies. Multiple thicknesses support planar and cylindrical walls.",
 		Example:  `{"kind":"shell","thickness":3,"faceFilter":"top"}`,
 	},
 	"draft": {

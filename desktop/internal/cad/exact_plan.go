@@ -17,6 +17,7 @@ const (
 	exactMultiShell    int32 = 21
 	exactStationFillet int32 = 23
 	exactNormalWall    int32 = 25
+	exactRadialShell   int32 = 33
 )
 
 // ExactPlan is independent of tessellation. Kinds 0–5 use the Geometry ABI,

@@ -225,16 +225,16 @@ func (b *BuildResult) captureEdges(f *Feature, input []*Mesh) {
 
 func (b *BuildResult) captureShell(f *Feature, selected [][]FaceRef, overrides []map[TopoID]float64, set topologySet) {
 	b.captureDetails(f.ID, b.Bodies, func(i int) (ExactStep, error) {
-		if len(f.Faces) > 0 && len(selected[i]) == 0 {
+		if !f.shellTarget(i, selected) {
 			return ExactStep{}, nil
 		}
 		local := *f
 		local.Faces = selected[i]
 		local.FaceThickness = nil
-		var walls []FaceRef
+		var walls []wallPick
 		if len(overrides[i]) > 0 {
-			if set[i] == nil || slices.ContainsFunc(set[i].FaceGroups, func(fg FaceGroup) bool { return !fg.Planar || fg.SurfaceKind != SurfacePlane }) {
-				return ExactStep{}, fmt.Errorf("多厚度抽壳目标需要全平面实体")
+			if !shellSupports(set[i]) {
+				return ExactStep{}, fmt.Errorf("多厚度抽壳需要由平面和圆柱面组成的实体")
 			}
 			local.FaceThickness = map[string]float64{}
 			for _, id := range slices.Sorted(maps.Keys(overrides[i])) {
@@ -243,7 +243,7 @@ func (b *BuildResult) captureShell(f *Feature, selected [][]FaceRef, overrides [
 					return ExactStep{}, fmt.Errorf("无法定位自定义壁厚面 %s", id)
 				}
 				local.FaceThickness[string(id)] = overrides[i][id]
-				walls = append(walls, FaceRef{TopoID: id, SurfaceKind: fg.SurfaceKind, Point: fg.Origin, Normal: fg.Normal})
+				walls = append(walls, shellWall(fg))
 			}
 		}
 		return hollowStep(&local, walls)

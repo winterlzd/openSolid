@@ -2169,6 +2169,17 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return err
 	}
+	if cur.Kind == string(cad.FeatShell) {
+		if fields["bodyIndex"] != nil {
+			return fmt.Errorf("修改封闭抽壳时请用 bodyIndices 指定实体列表")
+		}
+		if data, present := fields["bodyIndices"]; present {
+			var ids mcpBodyIndices
+			if err := json.Unmarshal(data, &ids); err != nil {
+				return err
+			}
+		}
+	}
 	if cur.Kind == string(cad.FeatFillet) {
 		quadratic := fields["radiusStart"] != nil || fields["radiusMid"] != nil || fields["radiusEnd"] != nil
 		if fields["radiusStations"] != nil {
@@ -2951,6 +2962,12 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		}
 
 	case cad.FeatShell:
+		if args.BodyIndex != nil && (t.partBuild == nil || bodyIdx < 0 || bodyIdx >= len(t.partBuild.Bodies) || len(args.BodyIndices) > 0) {
+			return "", fmt.Errorf("抽壳需要有效的 bodyIndex，不能同时指定 bodyIndices")
+		}
+		if len(args.FaceTopoIDs) == 0 && args.FaceFilter == "" && args.BodyIndex != nil {
+			in.BodyIndices = []int{bodyIdx}
+		}
 		// Resolve semantic names once, then persist the actual topology keys.
 		if len(args.FaceThickness) > 2048 {
 			return "", fmt.Errorf("自定义壁厚最多支持 2048 个面")
@@ -2960,7 +2977,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			for key, thickness := range args.FaceThickness {
 				id := key
 				switch key {
-				case "top", "bottom", "front", "back", "left", "right":
+				case "top", "bottom", "front", "back", "left", "right", "cylindrical":
 					faces, err := resolveFacesLocked(t.partBuild, nil, key, bodyIdx)
 					if err != nil || len(faces) != 1 {
 						return "", fmt.Errorf("faceThickness[%q] 必须匹配一个保留面，请用 inspect faces 获取唯一 topoId", key)
