@@ -1,4 +1,5 @@
 #include "operations.hpp"
+#include "revolution.hpp"
 
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -167,16 +168,8 @@ TopoDS_Shape splineSolid(const TopoDS_Shape &base, const std::vector<double> &p)
         check((p[13] == 0 || p[13] == 1) && p[14] > 0 && p[15] >= 0 && p[14]+p[15] <= 360,
               "样条轮廓旋转参数无效");
         const bool vertical = p[13] == 1;
-        // Recompute tight bounds from the actual curves. Merely checking fit
-        // points misses cubic overshoot between them.
-        Bnd_Box box;
-        BRepBndLib::AddOptimal(face, box, Standard_False, Standard_False);
-        double x0, y0, z0, x1, y1, z1;
-        box.Get(x0, y0, z0, x1, y1, z1);
-        const double lo = vertical ? x0 : y0, hi = vertical ? x1 : y1;
-        check(lo > Precision::Confusion() || hi < -Precision::Confusion(),
-              "样条轮廓不能穿过或接触旋转轴");
         const gp_Ax1 axis(gp_Pnt(0, 0, 0), vertical ? gp_Dir(0, 1, 0) : gp_Dir(1, 0, 0));
+        validateMeridian(face, axis);
         shift.SetRotation(axis, -sign*p[15]*pi/180);
         BRepPrimAPI_MakeRevol revol(face.Moved(TopLoc_Location(shift)), axis,
                                     sign*(p[14]+p[15])*pi/180, Standard_True);

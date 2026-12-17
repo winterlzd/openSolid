@@ -32,20 +32,22 @@ type FaceSurface struct {
 	// A sampled spline is never proven circular by a chord fit alone.
 	profileSource string
 
-	splineWall bool
-	profileCap bool
-	ID         TopoID      `json:"id"`
-	FeatureID  string      `json:"featureId"`
-	Kind       SurfaceKind `json:"kind"`
-	Origin     Vec3        `json:"origin"`
-	Normal     Vec3        `json:"normal"` // Plane normal, or Cylinder/Cone axis direction
-	Radius     float64     `json:"radius,omitempty"`
-	HalfAngle  float64     `json:"halfAngle,omitempty"`
-	Planar     bool        `json:"planar"`
+	splineWall  bool
+	profileCap  bool
+	ID          TopoID      `json:"id"`
+	FeatureID   string      `json:"featureId"`
+	Kind        SurfaceKind `json:"kind"`
+	Origin      Vec3        `json:"origin"`
+	Normal      Vec3        `json:"normal"` // Plane normal, or Cylinder/Cone axis direction
+	Radius      float64     `json:"radius,omitempty"`
+	HalfAngle   float64     `json:"halfAngle,omitempty"`   // R(z) = Radius - z*tan(HalfAngle) along Normal
+	MajorRadius float64     `json:"majorRadius,omitempty"` // torus path radius, Radius is the tube radius
+	Planar      bool        `json:"planar"`
 }
 
 // FaceGroup describes a contiguous range of triangles belonging to one logical B-Rep face.
 type FaceGroup struct {
+	kernelID     TopoID      // ephemeral face occurrence in this exact checkpoint only
 	PlanarRegion TopoID      `json:"planarRegion,omitempty"`
 	Disconnected bool        `json:"disconnected,omitempty"`
 	ID           TopoID      `json:"id"`
@@ -54,6 +56,9 @@ type FaceGroup struct {
 	Normal       Vec3        `json:"normal"`
 	Origin       Vec3        `json:"origin"`
 	Radius       float64     `json:"radius,omitempty"`
+	HalfAngle    float64     `json:"halfAngle,omitempty"`
+	MajorRadius  float64     `json:"majorRadius,omitempty"`
+	BRepArea     float64     `json:"brepArea,omitempty"`
 	Area         float64     `json:"area"`
 	TriStart     int         `json:"triStart"`
 	TriCount     int         `json:"triCount"`
@@ -512,9 +517,17 @@ func (m *Mesh) BuildTessellation(bodyID string) *Tessellation {
 		if sf.Planar && normSum.Len() > 1e-12 {
 			normal = normSum.Unit()
 		}
-		if sf.Kind == SurfaceCylinder || sf.Kind == SurfaceCone {
+		radius := sf.Radius
+		switch sf.Kind {
+		case SurfaceCylinder, SurfaceCone:
 			axis := sf.Normal.Unit()
-			origin = sf.Origin.Add(axis.Scale(origin.Sub(sf.Origin).Dot(axis)))
+			z := origin.Sub(sf.Origin).Dot(axis)
+			origin = sf.Origin.Add(axis.Scale(z))
+			if sf.Kind == SurfaceCone && sf.HalfAngle != 0 {
+				radius = sf.Radius - z*math.Tan(sf.HalfAngle)
+			}
+		case SurfaceSphere, SurfaceTorus:
+			origin = sf.Origin
 		}
 		out.FaceGroups = append(out.FaceGroups, FaceGroup{
 			Disconnected: !connectedFace(m, indices),
@@ -523,11 +536,11 @@ func (m *Mesh) BuildTessellation(bodyID string) *Tessellation {
 			SurfaceKind:  sf.Kind,
 			Normal:       normal,
 			Origin:       origin,
-			Radius:       sf.Radius,
-			Area:         areaSum,
-			TriStart:     triStart,
-			TriCount:     len(indices),
-			Planar:       sf.Planar,
+			Radius:       radius, HalfAngle: sf.HalfAngle, MajorRadius: sf.MajorRadius,
+			Area:     areaSum,
+			TriStart: triStart,
+			TriCount: len(indices),
+			Planar:   sf.Planar,
 		})
 	}
 

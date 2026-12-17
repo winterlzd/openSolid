@@ -3,6 +3,7 @@
 // stream. No OS handles, pointers or executable instructions cross this boundary.
 #include "opensolid_geometry.h"
 #include "operations.hpp"
+#include "analytic_support.hpp"
 #include "assembly.hpp"
 #include "step_writer.hpp"
 
@@ -341,7 +342,7 @@ Moments moments(const TopoDS_Shape &solid) {
 }
 
 Metrics describe(const TopoDS_Shape &shape, std::ostream &out, bool header=true,
-                 std::vector<Moments> *mass = nullptr) {
+                 std::vector<Moments> *mass = nullptr, std::vector<double> *areas = nullptr) {
     require(!shape.IsNull() && BRepCheck_Analyzer(shape, Standard_True).IsValid(),
             "B-Rep validation failed");
     Metrics m{};
@@ -366,6 +367,7 @@ Metrics describe(const TopoDS_Shape &shape, std::ostream &out, bool header=true,
         const BRepAdaptor_Surface surface(face);
         const auto type = surface.GetType();
         const double area=faceArea(face, surface);
+        if (areas) areas->push_back(area);
         m.area += area;
         if (sheets.Contains(face)) { ++m.surfaceFaces; m.surfaceArea+=area; }
         if (type == GeomAbs_Plane) ++m.planes;
@@ -419,14 +421,17 @@ void displayBodies(const TopoDS_Shape &shape, const TopTools_IndexedMapOfShape &
     require(n==owners.size(),"Incomplete solid face coverage");
 }
 
-// Imported display meshes are derived from the B-Rep. Preserve exact analytic
-// information for planar and cylindrical selections, in face traversal order.
-void display(const OSImportedBRepResult &data, const TopoDS_Shape &shape, std::ostream &out, std::string_view archive = {}) {
+// OAF1 keeps the per-face areas from describe() in the same occurrence
+// order, including repeated shapes. No descriptor uses triangle fitting.
+void display(const OSImportedBRepResult &data, const TopoDS_Shape &shape, std::ostream &out,
+             const std::vector<double> &areas, std::string_view archive = {}) {
     const auto &m = data.mesh;
     require(m.index_count && m.index_count % 3 == 0 && m.index_count / 3 <= maxTriangles &&
             m.positions && m.indices && m.triangle_face_ids, "Invalid or oversized display mesh");
     write(out, static_cast<uint32_t>(m.index_count / 3));
     const auto sheets = freeFaces(shape);
+    require(areas.size() == data.face_descriptor_count, "Missing face area measurements");
+    out.write("OAF1",4);
     displayBodies(shape,sheets,out);
     uint32_t id = 0;
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next(), ++id) {
@@ -434,26 +439,20 @@ void display(const OSImportedBRepResult &data, const TopoDS_Shape &shape, std::o
                 "Inconsistent imported face index");
         const auto &f = data.face_descriptors[id];
         BRepAdaptor_Surface surface(TopoDS::Face(it.Current()));
-        uint32_t kind = 0;
-        gp_Pnt origin;
-        gp_Dir axis(0, 0, 1);
-        double r = 0;
-        if (f.is_planar) {
-            kind = 1;
-            origin.SetCoord(f.origin[0], f.origin[1], f.origin[2]);
-            if (surface.GetType() == GeomAbs_Plane)
-                axis = opensolid_desktop::planeNormal(surface.Plane(), TopoDS::Face(it.Current()));
-            else axis.SetCoord(f.normal[0], f.normal[1], f.normal[2]);
-        } else if (surface.GetType() == GeomAbs_Cylinder) {
-            kind = 2;
-            const auto cylinder = surface.Cylinder();
-            origin = cylinder.Location();
-            axis = cylinder.Axis().Direction();
-            r = cylinder.Radius();
+        auto support = opensolid_desktop::analyticSupport(surface);
+        if (support.kind == 1) {
+            support.axis = opensolid_desktop::planeNormal(surface.Plane(), TopoDS::Face(it.Current()));
+        } else if (!support.kind && f.is_planar) {
+            support.kind = 1;
+            support.origin.SetCoord(f.origin[0], f.origin[1], f.origin[2]);
+            support.axis.SetCoord(f.normal[0], f.normal[1], f.normal[2]);
         }
+        uint32_t kind = support.kind;
+        const auto &origin = support.origin;
+        const auto &axis = support.axis;
         if (sheets.Contains(it.Current())) kind |= 0x100;
         write(out, kind);
-        for (auto value : {origin.X(), origin.Y(), origin.Z(), axis.X(), axis.Y(), axis.Z(), r}) write(out, value);
+        for (auto value : {origin.X(), origin.Y(), origin.Z(), axis.X(), axis.Y(), axis.Z(), support.radius, support.detail, areas[id]}) write(out, value);
     }
     require(id == data.face_descriptor_count, "Missing face descriptor");
     for (size_t i = 0; i < m.index_count; i += 3) {
@@ -523,19 +522,21 @@ void execute(const std::string &mode) {
     out.exceptions(std::ios::failbit | std::ios::badbit);
     if (mode == "import-assembly") {
         opensolid_desktop::importAssembly(out, [](const TopoDS_Shape &part, std::ostream &stream) {
-            const auto metrics = describe(part, stream);
+            std::vector<double> areas;
+            const auto metrics = describe(part, stream, true, nullptr, &areas);
             require(metrics.solids && !metrics.surfaceFaces, "Expected closed STEP assembly part");
             const auto brep = History::serialize(part);
             Import cache;
             opensolid_internal::tessellateImportedShape(part, deflection, nullptr, &cache.data.mesh,
                 &cache.data.face_descriptors, &cache.data.face_descriptor_count);
-            display(cache.data, part, stream, brep);
+            display(cache.data, part, stream, areas, brep);
         });
     } else if (mode == "import-step" || mode == "import-iges") {
         Import imported;
         const auto shape = imported.load(iges, iges ? "input.iges" : "input.step");
-        describe(shape, out);
-        display(imported.data, shape, out);
+        std::vector<double> areas;
+        describe(shape, out, true, nullptr, &areas);
+        display(imported.data, shape, out, areas);
     } else {
         const bool assembly = mode == "inspect-assembly" || mode == "export-assembly";
         require(assembly || mode == "check-assembly" || mode == "compare" || mode == "rebuild-part" || mode == "inspect" || mode == "export-step" || mode == "export-iges", "Invalid command");
@@ -581,12 +582,13 @@ void execute(const std::string &mode) {
             if (mode == "rebuild-part") {
                 // Use the same shape for validation, exact metrics, editable
                 // history checkpoints and the display adapter. No STEP round trip.
-                describe(shape, out);
+                std::vector<double> areas;
+                describe(shape, out, true, nullptr, &areas);
                 const auto brep = History::serialize(shape);
                 Import cache;
                 opensolid_internal::tessellateImportedShape(shape, deflection, nullptr, &cache.data.mesh,
                     &cache.data.face_descriptors, &cache.data.face_descriptor_count);
-                display(cache.data, shape, out, brep);
+                display(cache.data, shape, out, areas, brep);
                 out.close();
                 return;
             }

@@ -192,6 +192,7 @@ func pipeMesh(sec surfaceSection, outerRadius, innerRadius float64, id string) (
 			sf.Normal = dirToWorld(t2)
 		} else {
 			sf.Kind = SurfaceTorus
+			sf.MajorRadius = seg.radius
 			sf.Origin = pl.ToWorld(seg.center)
 			sf.Normal = planeNormal
 		}

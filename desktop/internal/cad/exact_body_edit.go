@@ -54,34 +54,30 @@ func (b *BuildResult) rememberEdit(id string, e *bodyEdit) {
 
 // The mesh identifies which named support surfaces survived a boolean,
 // but no sampled point, triangle or renderer index defines exchange geometry.
-func bodySupports(m *Mesh) ([]float64, error) {
+func bodySupports(m *Mesh) ([]FaceSurface, error) {
 	live := map[TopoID]bool{}
 	for _, id := range m.FaceIDs {
 		if id != "" {
 			live[id] = true
 		}
 	}
-	var p []float64
+	var p []FaceSurface
 	for _, id := range slices.Sorted(maps.Keys(live)) {
-		sf, ok := m.Faces[id]
-		if !ok || sf.Normal.Len() < .99 {
+		sf := m.Faces[id]
+		if code, _ := sf.analyticSupport(); code == 0 {
 			continue
 		}
-		n, c, r := sf.Normal.Unit(), sf.Origin, 0.
-		switch {
-		case sf.Kind == SurfacePlane && sf.Planar:
-		case sf.Kind == SurfaceCylinder && sf.Radius > 0:
-			r = sf.Radius
-		default:
-			continue
+		sf.Normal = sf.Normal.Unit()
+		if sf.Planar {
+			sf.Radius = 0
 		}
-		p = append(p, c.X, c.Y, c.Z, n.X, n.Y, n.Z, r)
-		if len(p) > 256*7 {
+		p = append(p, sf)
+		if len(p) > 256 {
 			return nil, fmt.Errorf("单个实体的解析支撑超过 256 个")
 		}
 	}
 	if len(p) == 0 {
-		return nil, fmt.Errorf("缺少可识别的平面或圆柱面支撑")
+		return nil, fmt.Errorf("缺少可识别的解析支撑面")
 	}
 	return p, nil
 }
@@ -95,7 +91,7 @@ func (b *BuildResult) captureEdit(id string, input []*Mesh, op int, roles []int,
 	}
 	p := []float64{float64(op), float64(len(input))}
 	for i, m := range input {
-		var supports []float64
+		var supports []FaceSurface
 		if len(input) > 1 {
 			var err error
 			supports, err = bodySupports(m)
@@ -104,8 +100,20 @@ func (b *BuildResult) captureEdit(id string, input []*Mesh, op int, roles []int,
 				return
 			}
 		}
-		p = append(p, float64(roles[i]), float64(len(supports)/7))
-		p = append(p, supports...)
+		// Preserve the seven-value encoding for plane/cylinder-only bodies.
+		count := len(supports)
+		if slices.ContainsFunc(supports, func(f FaceSurface) bool { k, _ := f.analyticSupport(); return k > 2 }) {
+			count += 256
+		}
+		p = append(p, float64(roles[i]), float64(count))
+		for _, sf := range supports {
+			c, n := sf.Origin, sf.Normal
+			p = append(p, c.X, c.Y, c.Z, n.X, n.Y, n.Z, sf.Radius)
+			if count > 256 {
+				k, detail := sf.analyticSupport()
+				p = append(p, float64(k), detail)
+			}
+		}
 	}
 	e.values = append(p, arguments...)
 }

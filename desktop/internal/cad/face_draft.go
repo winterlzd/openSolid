@@ -207,7 +207,7 @@ func draftBody(input *Mesh, neutral Plane, refs []FaceRef, angle float64) (*Mesh
 			sf.Origin = q.Sub(axis.Scale(h))
 			sf.Normal = axis
 			sf.Kind, sf.Planar = SurfaceCone, false
-			sf.HalfAngle = angle * math.Copysign(1, r)
+			sf.HalfAngle = -angle * math.Copysign(1, r)
 		} else {
 			sf.Normal = n.Sub(axis.Scale(slope)).Unit()
 			sf.Origin = q.Add(n.Scale(h * slope))

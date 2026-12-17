@@ -51,6 +51,7 @@ type SurfaceBody struct {
 	BoundaryLoops        int
 	BoundaryLength       float64
 	Area                 float64
+	BRepArea             float64
 	ApproxInput          bool
 	CutOrigin, CutNormal Vec3
 }
@@ -120,6 +121,15 @@ func (b *BuildResult) SurfaceDisplay(id string) *Tessellation {
 	m := b.Effects[id]
 	t := m.BuildTessellation("surface:" + id)
 	t.Volume = 0
+	if id == "import" {
+		t.applyFaceAreas(b.importedAreas)
+	}
+	if a := b.Surface(id).BRepArea; a > 0 {
+		t.Area = a
+		if len(t.FaceGroups) == 1 {
+			t.FaceGroups[0].BRepArea = a
+		}
+	}
 	t.Center = m.Center()
 	return t
 }

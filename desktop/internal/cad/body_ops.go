@@ -1451,9 +1451,10 @@ func ScaleMeshXYZ(m *Mesh, scale Vec3, origin Vec3) *Mesh {
 			sf.Normal = V3(sf.Normal.X*invS.X, sf.Normal.Y*invS.Y, sf.Normal.Z*invS.Z).Unit()
 			if uniform {
 				sf.Radius *= scale.X
+				sf.MajorRadius *= scale.X
 			} else if !sf.Planar {
 				sf.Kind = SurfaceGeneral
-				sf.Radius = 0
+				sf.Radius, sf.HalfAngle, sf.MajorRadius = 0, 0, 0
 			}
 			o.Faces[k] = sf
 		}

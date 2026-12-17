@@ -1723,6 +1723,9 @@ export interface ExplodedView {
 
 /** FaceGroupView describes a logical B-Rep face group on a tessellated body. */
 export interface FaceGroupView {
+  brepArea?: number;
+  majorRadius?: number;
+  halfAngle?: number;
   planarRegion?: string;
   faceId: number;
   topoId?: string;
@@ -2640,6 +2643,9 @@ export interface MeasureRef {
 
 /** MeasureResult summarizes a measurement between 1 or 2 geometric entities. */
 export interface MeasureResult {
+  areaBasis?: string;
+  majorRadius?: number;
+  halfAngleDeg?: number;
   closest?: Vec3[];
   kind: string;
   distance?: number;

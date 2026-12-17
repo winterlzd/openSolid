@@ -45,7 +45,18 @@ func (t MeasureTarget) Resolve(build *BuildResult, m Mat4) (MeasureTarget, error
 		if t.Kind == "plane" {
 			t.Face = FaceRef{SurfaceKind: SurfacePlane, Point: t.Point, Normal: t.Normal}
 		} else if build != nil && t.Face.TopoID != "" {
-			f, _, err := topologySet(build.BodyTess).face(t.Face.TopoID)
+			set := topologySet(build.BodyTess)
+			for _, s := range build.Surfaces {
+				if s.ConsumedBy != "" {
+					continue
+				}
+				if mesh := build.Effects[s.ID]; mesh != nil {
+					if _, ok := mesh.Faces[t.Face.TopoID]; ok {
+						set = append(set[:len(set):len(set)], build.SurfaceDisplay(s.ID))
+					}
+				}
+			}
+			f, _, err := set.face(t.Face.TopoID)
 			if err != nil {
 				return t, err
 			}
@@ -54,6 +65,11 @@ func (t MeasureTarget) Resolve(build *BuildResult, m Mat4) (MeasureTarget, error
 			}
 			t.Face = FaceRef{SurfaceKind: f.SurfaceKind, TopoID: f.ID, Point: f.Origin, Normal: f.Normal}
 			t.Area, t.Radius = f.Area, f.Radius
+			t.majorRadius, t.halfAngle = f.MajorRadius, f.HalfAngle
+			t.exactArea = f.BRepArea > 0
+			if t.exactArea {
+				t.Area = f.BRepArea
+			}
 			t.nonplanar = !f.Planar
 		} else if t.Face.SurfaceKind != "" && t.Face.SurfaceKind != SurfacePlane {
 			t.nonplanar = true

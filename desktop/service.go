@@ -205,6 +205,9 @@ type FeatureInput struct {
 
 // FaceGroupView describes a logical B-Rep face group on a tessellated body.
 type FaceGroupView struct {
+	BRepArea     float64  `json:"brepArea,omitempty"`
+	MajorRadius  float64  `json:"majorRadius,omitempty"`
+	HalfAngle    float64  `json:"halfAngle,omitempty"`
 	PlanarRegion string   `json:"planarRegion,omitempty"`
 	FaceID       int      `json:"faceId"`
 	TopoID       string   `json:"topoId,omitempty"`
@@ -409,18 +412,21 @@ type MeasureRef struct {
 
 // MeasureResult summarizes a measurement between 1 or 2 geometric entities.
 type MeasureResult struct {
-	Closest  []cad.Vec3 `json:"closest,omitempty"`
-	Kind     string     `json:"kind"`
-	Distance float64    `json:"distance,omitempty"`
-	Dx       float64    `json:"dx,omitempty"`
-	Dy       float64    `json:"dy,omitempty"`
-	Dz       float64    `json:"dz,omitempty"`
-	Angle    float64    `json:"angle,omitempty"`
-	Area     float64    `json:"area,omitempty"`
-	Length   float64    `json:"length,omitempty"`
-	Radius   float64    `json:"radius,omitempty"`
-	Center   cad.Vec3   `json:"center,omitempty"`
-	Label    string     `json:"label"`
+	AreaBasis    string     `json:"areaBasis,omitempty"`
+	MajorRadius  float64    `json:"majorRadius,omitempty"`
+	HalfAngleDeg float64    `json:"halfAngleDeg,omitempty"`
+	Closest      []cad.Vec3 `json:"closest,omitempty"`
+	Kind         string     `json:"kind"`
+	Distance     float64    `json:"distance,omitempty"`
+	Dx           float64    `json:"dx,omitempty"`
+	Dy           float64    `json:"dy,omitempty"`
+	Dz           float64    `json:"dz,omitempty"`
+	Angle        float64    `json:"angle,omitempty"`
+	Area         float64    `json:"area,omitempty"`
+	Length       float64    `json:"length,omitempty"`
+	Radius       float64    `json:"radius,omitempty"`
+	Center       cad.Vec3   `json:"center,omitempty"`
+	Label        string     `json:"label"`
 }
 
 // MassResult summarizes solid mass properties across all bodies.
@@ -3897,7 +3903,8 @@ func measureRefs(refs []MeasureRef, build *cad.BuildResult, assembly *cad.Assemb
 	}
 	center := targets[0].Center()
 	return MeasureResult{
-		Kind:     out.Kind,
+		Kind:      out.Kind,
+		AreaBasis: out.AreaBasis, MajorRadius: out.MajorRadius, HalfAngleDeg: out.HalfAngleDeg,
 		Closest:  out.Closest,
 		Distance: out.Distance,
 		Dx:       out.Dx,
@@ -4550,9 +4557,10 @@ func tessellationsToBodyViews(tess []*cad.Tessellation) []BodyView {
 				Origin:       fg.Origin,
 				Radius:       fg.Radius,
 				Area:         fg.Area,
-				TriStart:     fg.TriStart,
-				TriCount:     fg.TriCount,
-				Planar:       fg.Planar,
+				BRepArea:     fg.BRepArea, MajorRadius: fg.MajorRadius, HalfAngle: fg.HalfAngle,
+				TriStart: fg.TriStart,
+				TriCount: fg.TriCount,
+				Planar:   fg.Planar,
 			}
 		}
 		egs := make([]EdgeGroupView, len(t.EdgeGroups))

@@ -261,20 +261,21 @@ func classifySideGroup(loop, top []Vec2, segIdxs []int, at func(Vec2, float64) V
 	// Check if all vertices of the smooth group lie on a circle -> SurfaceCylinder!
 	if c2, rad, ok := fitCircularArcGroup(loop, segIdxs); ok {
 		kind := SurfaceCylinder
+		angle := 0.
 		if c, r, valid := fitCircularArcGroup(top, segIdxs); !valid || c.Dist(c2) > 1e-6 {
 			kind = SurfaceGeneral
 		} else if math.Abs(rad-r) > 1e-8 {
 			kind = SurfaceCone
-			rad = math.Max(rad, r)
+			angle = math.Atan((rad - r) / (z1 - z0))
 		}
 		return FaceSurface{
 			ID:        sideID,
 			FeatureID: featureID,
 			Kind:      kind,
-			Origin:    at(c2, z0),
-			Normal:    n,
-			Radius:    rad,
-			Planar:    false,
+			Origin:    at(c2, z0), HalfAngle: angle,
+			Normal: n,
+			Radius: rad,
+			Planar: false,
 		}
 	}
 	return FaceSurface{
@@ -670,6 +671,32 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 						fs.Origin = pMid
 					default:
 						fs.Kind = SurfaceCone
+						fs.Origin = axWorldOrigin.Add(axWorldDir.Scale(alongA))
+						fs.Radius = ra
+						fs.HalfAngle = math.Atan((ra - rb) / (alongB - alongA))
+					}
+				} else if len(spans) > 0 {
+					// Certify a revolved arc from its sketch entities. A
+					// circular-looking polyline or spline is not a sphere.
+					var arc *Entity
+					for _, i := range activeIdxs {
+						edge := spans.owner(loop[i], loop[(i+1)%len(loop)])
+						if edge == nil || edge.Kind != EntityArc && edge.Kind != EntityCircle ||
+							arc != nil && (arc.Pts[0].Dist(edge.Pts[0]) > 1e-8 || math.Abs(arc.RadiusAt()-edge.RadiusAt()) > 1e-8) {
+							arc = nil
+							break
+						}
+						arc = edge
+					}
+					if arc != nil {
+						delta := arc.Pts[0].Sub(axOrigin)
+						center := axWorldOrigin.Add(axWorldDir.Scale(delta.Dot(axDir)))
+						major, minor := math.Abs(delta.Dot(axPerp)), arc.RadiusAt()
+						if major < 1e-8 {
+							fs.Kind, fs.Origin, fs.Radius = SurfaceSphere, center, minor
+						} else if major > minor {
+							fs.Kind, fs.Origin, fs.Radius, fs.MajorRadius = SurfaceTorus, center, minor, major
+						}
 					}
 				}
 				m.Faces[wallID] = fs

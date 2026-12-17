@@ -427,7 +427,7 @@ func ConeMesh(base Vec3, dir Vec3, r0, r1, length float64, segments int) *Mesh {
 
 	m := &Mesh{
 		Faces: map[TopoID]FaceSurface{
-			"cone:side": {ID: "cone:side", Kind: SurfaceCone, Origin: base, Normal: dir, Radius: math.Max(r0, r1), Planar: false},
+			"cone:side": {ID: "cone:side", Kind: SurfaceCone, Origin: base, Normal: dir, Radius: r0, HalfAngle: math.Atan((r0 - r1) / length), Planar: false},
 		},
 	}
 	if r0 > 1e-9 && r1 > 1e-9 {

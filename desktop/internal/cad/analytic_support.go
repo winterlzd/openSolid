@@ -1,0 +1,228 @@
+package cad
+
+import "math"
+
+// The tag and optional scalar are shared with OAF1 and the body selector in
+// geometry/analytic_support.hpp. In particular the half angle is signed.
+func (s FaceSurface) analyticSupport() (int, float64) {
+	if s.splineWall || s.Normal.Len() < .99 {
+		return 0, 0
+	}
+	switch s.Kind {
+	case SurfacePlane:
+		if s.Planar {
+			return 1, 0
+		}
+	case SurfaceCylinder:
+		if s.Radius > 0 {
+			return 2, 0
+		}
+	case SurfaceSphere:
+		if s.Radius > 0 {
+			return 3, 0
+		}
+	case SurfaceCone:
+		if s.HalfAngle != 0 && math.Abs(s.HalfAngle) < math.Pi/2 && s.Radius >= 0 {
+			return 4, s.HalfAngle
+		}
+	case SurfaceTorus:
+		if s.Radius > 0 && s.MajorRadius > 0 {
+			return 5, s.MajorRadius
+		}
+	}
+	return 0, 0
+}
+
+// Compare the infinite supports, allowing arbitrary parameter origins along
+// an axis. A cone may be described at a different section with reversed Z.
+func sameSupport(a, b FaceSurface) bool {
+	if a.Kind != b.Kind {
+		return false
+	}
+	ak, _ := a.analyticSupport()
+	bk, _ := b.analyticSupport()
+	if ak == 0 || ak != bk {
+		return false
+	}
+	delta := b.Origin.Sub(a.Origin)
+	sameRadius := math.Abs(a.Radius-b.Radius) <= 1e-6
+	if a.Kind == SurfaceSphere {
+		return sameRadius && delta.Len() <= 1e-6
+	}
+	n, m := a.Normal.Unit(), b.Normal.Unit()
+	if n.Cross(m).Len() > 1e-7 {
+		return false
+	}
+	switch a.Kind {
+	case SurfacePlane:
+		return n.Dot(m) > 0 && math.Abs(delta.Dot(n)) <= 1e-6
+	case SurfaceCylinder:
+		return sameRadius && delta.Cross(n).Len() <= 1e-6
+	case SurfaceTorus:
+		return sameRadius && delta.Len() <= 1e-6 && math.Abs(a.MajorRadius-b.MajorRadius) <= 1e-6
+	case SurfaceCone:
+		angle := b.HalfAngle
+		if n.Dot(m) < 0 {
+			angle = -angle
+		}
+		r := a.Radius - delta.Dot(n)*math.Tan(a.HalfAngle)
+		return math.Abs(a.HalfAngle-angle) <= 1e-7 && delta.Cross(n).Len() <= 1e-6 && math.Abs(r-b.Radius) <= 1e-6
+	}
+	return false
+}
+
+// Keep the triangle sum (Area) for mesh algorithms. BRepArea is available
+// only where a trimmed kernel face and its persistent reference correspond.
+func (t *Tessellation) applyFaceAreas(values map[TopoID]float64) {
+	if t == nil || len(values) == 0 {
+		return
+	}
+	for i, f := range t.FaceGroups {
+		if area, ok := values[f.ID]; ok {
+			t.FaceGroups[i].BRepArea = area
+			t.FaceGroups[i].kernelID = f.ID
+		}
+	}
+}
+
+// A unique supporting surface identifies a face only if it is unique in
+// both directions. Repeated supports (e.g. several coplanar counterbore
+// floors) can still be named via previously proven neighbouring faces.
+func nativeFaceNames(groups []FaceGroup, source *Mesh, old *Tessellation, native *Mesh, repair bool) map[TopoID]TopoID {
+	known := make([]FaceSurface, 0, len(groups))
+	for _, g := range groups {
+		sf, ok := source.Faces[g.ID]
+		if !ok || (!repair && g.Disconnected) || sf.splineWall {
+			continue
+		}
+		if g.Planar {
+			sf.Origin, sf.Normal = g.Origin, g.Normal
+		}
+		if code, _ := sf.analyticSupport(); code != 0 {
+			known = append(known, sf)
+		}
+	}
+	matches := map[TopoID][]TopoID{}
+	count := map[TopoID]int{}
+	total := 0
+	for id, sf := range native.Faces {
+		for _, k := range known {
+			if !sameSupport(k, sf) {
+				continue
+			}
+			total++
+			if total > 65536 {
+				return nil
+			}
+			matches[id] = append(matches[id], k.ID)
+			count[k.ID]++
+		}
+	}
+	names, reverse := map[TopoID]TopoID{}, map[TopoID]TopoID{}
+	for id, list := range matches {
+		if len(list) == 1 && count[list[0]] == 1 {
+			names[id], reverse[list[0]] = list[0], id
+		}
+	}
+	if repair || len(names) == 0 || len(names) == len(native.Faces) || len(groups) != len(native.Faces) {
+		return names
+	}
+	logical := neighbours(old)
+	actual := neighbours(native.BuildTessellation(old.BodyID))
+	// Compare the entire set of known neighbours, not just a shared edge.
+	// Bounded passes allow names to propagate along a short series of cuts.
+	for pass := 0; pass < 8; pass++ {
+		unique := map[TopoID]TopoID{}
+		uses := map[TopoID]int{}
+		for id, list := range matches {
+			if names[id] != "" {
+				continue
+			}
+			var found TopoID
+			n := 0
+			for _, candidate := range list {
+				if reverse[candidate] != "" || len(actual[id]) != len(logical[candidate]) {
+					continue
+				}
+				if !sameNeighbours(actual[id], logical[candidate], names, reverse) {
+					continue
+				}
+				found = candidate
+				n++
+				uses[candidate]++
+			}
+			if n == 1 {
+				unique[id] = found
+			}
+		}
+		before := len(names)
+		for id, k := range unique {
+			if uses[k] == 1 {
+				names[id], reverse[k] = k, id
+			}
+		}
+		if before == len(names) || len(names) == len(native.Faces) {
+			break
+		}
+	}
+	return names
+}
+
+type faceSet map[TopoID]bool
+
+func neighbours(t *Tessellation) map[TopoID]faceSet {
+	graph := make(map[TopoID]faceSet, len(t.FaceGroups))
+	for _, e := range t.EdgeGroups {
+		a, b := e.FaceIDs[0], e.FaceIDs[1]
+		if a == b || a == "" || b == "" {
+			continue
+		}
+		if graph[a] == nil {
+			graph[a] = faceSet{}
+		}
+		if graph[b] == nil {
+			graph[b] = faceSet{}
+		}
+		graph[a][b], graph[b][a] = true, true
+	}
+	return graph
+}
+
+func sameNeighbours(actual, logical faceSet, names, reverse map[TopoID]TopoID) bool {
+	anchored := false
+	for n := range actual {
+		if f := names[n]; f != "" {
+			if !logical[f] {
+				return false
+			}
+			anchored = true
+		}
+	}
+	if !anchored {
+		return false
+	}
+	for f := range logical {
+		if n := reverse[f]; n != "" && !actual[n] {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *Tessellation) useNativeAreas(names map[TopoID]TopoID, areas map[TopoID]float64) {
+	if len(areas) == 0 || len(names) == 0 {
+		return
+	}
+	index := make(map[TopoID]int, len(t.FaceGroups))
+	for i, f := range t.FaceGroups {
+		index[f.ID] = i
+	}
+	for id, name := range names {
+		i, ok := index[name]
+		area, valid := areas[id]
+		if ok && valid && !t.FaceGroups[i].Disconnected {
+			t.FaceGroups[i].BRepArea = area
+			t.FaceGroups[i].kernelID = id
+		}
+	}
+}

@@ -15,16 +15,29 @@ const (
 // AsReference converts a resolved measurement target into an analytic reference
 // target according to mode:
 //   - "" or "geometry": returns t unchanged.
-//   - "center": requires a resolved circular/arc edge (t.curve) and returns its exact center point.
-//   - "axis": supports analytic cylinder/cone faces, resolved circle/arc edge normal axes,
+//   - "center": resolves a circular edge, a spherical face or a toroidal face.
+//   - "apex": returns the vertex of a resolved cone.
+//   - "axis": supports analytic cylinder/cone/torus faces, resolved circle/arc edge normal axes,
 //     straight edge extension lines, and existing axis targets.
 func (t MeasureTarget) AsReference(mode string) (MeasureTarget, error) {
 	switch mode {
 	case "", "geometry":
 		return t, nil
+	case "apex":
+		if t.Kind != "face" || t.Face.SurfaceKind != SurfaceCone || t.halfAngle == 0 || t.Face.Normal.Len() < datumDirMinLen {
+			return MeasureTarget{}, fmt.Errorf("锥顶需要已解析半角和轴线的圆锥面")
+		}
+		apex := t.Face.Point.Add(t.Face.Normal.Unit().Scale(t.Radius / math.Tan(t.halfAngle)))
+		if !isFiniteVec3(apex) {
+			return MeasureTarget{}, fmt.Errorf("无法计算锥顶")
+		}
+		return MeasureTarget{Kind: "point", Point: apex}, nil
 	case "center":
+		if t.Kind == "face" && t.Radius > 0 && (t.Face.SurfaceKind == SurfaceSphere || t.Face.SurfaceKind == SurfaceTorus && t.majorRadius > 0) && isFiniteVec3(t.Face.Point) {
+			return MeasureTarget{Kind: "point", Point: t.Face.Point}, nil
+		}
 		if t.curve == nil || (t.Kind != "" && t.Kind != "edge") {
-			return MeasureTarget{}, fmt.Errorf("圆心参考仅支持已解析的圆或圆弧边")
+			return MeasureTarget{}, fmt.Errorf("中心参考需要已解析的圆边、圆弧边、球面或圆环面")
 		}
 		if t.curve.CurveKind != "circle" && t.curve.CurveKind != "arc" {
 			return MeasureTarget{}, fmt.Errorf("圆心参考仅支持圆或圆弧边，当前类型为 %q", t.curve.CurveKind)
@@ -45,11 +58,11 @@ func (t MeasureTarget) AsReference(mode string) (MeasureTarget, error) {
 			}
 			return MeasureTarget{Kind: "axis", Point: p, Normal: dir}, nil
 		case "face":
-			if t.Face.SurfaceKind != SurfaceCylinder && t.Face.SurfaceKind != SurfaceCone {
-				return MeasureTarget{}, fmt.Errorf("面提取轴线仅支持解析圆柱面或圆锥面，当前曲面类型为 %q", t.Face.SurfaceKind)
+			if t.Face.SurfaceKind != SurfaceCylinder && t.Face.SurfaceKind != SurfaceCone && !(t.Face.SurfaceKind == SurfaceTorus && t.majorRadius > 0) {
+				return MeasureTarget{}, fmt.Errorf("面提取轴线仅支持解析圆柱面、圆锥面或圆环面，当前曲面类型为 %q", t.Face.SurfaceKind)
 			}
 			if !isFiniteVec3(t.Face.Point) || !isFiniteVec3(t.Face.Normal) || !isFiniteVec3(t.Normal) {
-				return MeasureTarget{}, fmt.Errorf("圆柱或圆锥面轴线参数包含非有限数")
+				return MeasureTarget{}, fmt.Errorf("回转面轴线参数包含非有限数")
 			}
 			rawDir := t.Face.Normal
 			if rawDir.Len() < datumDirMinLen {
@@ -57,7 +70,7 @@ func (t MeasureTarget) AsReference(mode string) (MeasureTarget, error) {
 			}
 			dir, ok := datumSafeUnit(rawDir)
 			if !ok {
-				return MeasureTarget{}, fmt.Errorf("圆柱或圆锥面轴线方向无效或为零向量")
+				return MeasureTarget{}, fmt.Errorf("回转面轴线方向无效或为零向量")
 			}
 			return MeasureTarget{
 				Kind:   "axis",

@@ -1046,7 +1046,16 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			res["angle"] = round4(mRes.Angle)
 		}
 		if mRes.Area != 0 {
-			res["area"] = round4(mRes.Area)
+			res["area"], res["areaBasis"] = round4(mRes.Area), mRes.AreaBasis
+			if mRes.AreaBasis == "occt" {
+				res["area"] = mRes.Area
+			}
+		}
+		if mRes.HalfAngleDeg != 0 {
+			res["halfAngleDeg"] = mRes.HalfAngleDeg
+		}
+		if mRes.MajorRadius > 0 {
+			res["majorRadius"] = mRes.MajorRadius
 		}
 		if mRes.Length != 0 {
 			res["length"] = round4(mRes.Length)
@@ -1054,7 +1063,7 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		if mRes.Radius != 0 {
 			res["radius"] = round4(mRes.Radius)
 		}
-		if mRes.Center != (cad.Vec3{}) {
+		if mRes.Center != (cad.Vec3{}) || mRes.Kind == "point" || mRes.Kind == "face" {
 			res["center"] = vec3Arr(mRes.Center)
 		}
 		if w := measureWitnesses(mRes.Closest); len(w) > 0 {
@@ -1498,6 +1507,20 @@ func collectCompactFaces(tess []*cad.Tessellation, bodyIdx int, planarOnly bool,
 	return compactFacesPage(tess, bodyIdx, planarOnly, normFilter, featureID, 0, limit)
 }
 
+func faceProperties(item map[string]any, g *cad.FaceGroup) {
+	if g.BRepArea > 0 {
+		item["area"], item["areaBasis"] = g.BRepArea, "occt"
+	} else {
+		item["areaBasis"] = "mesh"
+	}
+	if g.MajorRadius > 0 {
+		item["majorRadius"] = g.MajorRadius
+	}
+	if g.HalfAngle != 0 {
+		item["halfAngleDeg"] = g.HalfAngle * 180 / math.Pi
+	}
+}
+
 func compactFacesPage(tess []*cad.Tessellation, bodyIdx int, planarOnly bool, normFilter *cad.Vec3, featureID string, skip, limit int) []map[string]any {
 	out := []map[string]any{}
 	problems := cad.TopologyProblems(tess)
@@ -1530,6 +1553,7 @@ func compactFacesPage(tess []*cad.Tessellation, bodyIdx int, planarOnly bool, no
 				"origin":    vec3Arr(fg.Origin),
 				"area":      round4(fg.Area),
 			}
+			faceProperties(item, &fg)
 			if fg.PlanarRegion != "" {
 				item["planarRegion"] = string(fg.PlanarRegion)
 			}

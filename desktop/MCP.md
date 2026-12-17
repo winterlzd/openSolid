@@ -307,7 +307,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 |---|---|---|
 | `workspace` | 多文档标签、文件读写、单位、撤销/重做与重建 | `action`: `status` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `configure`；可选 `docKind` (`part`\|`assembly`\|`drawing`)、`docId`、`title`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace` |
 | `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `views` \| `section_view` \| `pick` \| `ray` \| `holes` \| `schema` \| `snapshot` \| `runtime` \| `dependencies` \| `references` \| `pmi` \| `surfaces` \| `design` \| `profile` \| `flat` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `sketches3d` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`direction`、`featureId`、`id`、`frameId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
-| `create_primitive` | 无草图 3D 基本体（凸台或切除） | `kind`: `box` \| `cylinder` \| `cone` \| `sphere` \| `prism` \| `tube`；`op`: `boss`(默认) \| `cut`；支撑 `plane` / `faceTopoId` / `offset` / `center`；尺寸 `width`/`height`/`depth`/`radius`/`diameter`/`radius1`/`radius2`/`outerRadius`/`innerRadius`/`wall`/`sides`/`inscribed`/`midplane`/`reverse`/`merge`/`name` |
+| `create_primitive` | 无草图 3D 基本体（凸台或切除） | `kind`: `box` \| `cylinder` \| `cone` \| `sphere` \| `torus` \| `prism` \| `tube`；`op`: `boss`(默认) \| `cut`；支撑 `plane` / `faceTopoId` / `offset` / `center`；尺寸 `width`/`height`/`depth`/`radius`/`diameter`/`radius1`/`radius2`/`majorRadius`/`outerRadius`/`innerRadius`/`wall`/`sides`/`inscribed`/`midplane`/`reverse`/`merge`/`name` |
 | `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `surfaceExtrude` \| `surfaceLoft` \| `surfaceTrim` \| `surfaceBoundary` \| `surfaceFill` \| `surfaceBlend` \| `surfaceKnit` \| `thicken` \| `extrude` \| `revolve` \| `sweep` \| `pipe` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles` / `profileSketchIds` 和 `ruled`（放样）、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`/`drillPointAngle`；细节特征 `radius`/`distance`/`distance2`/`chamferAngle`/`tangentProp`/`thickness`/`shellOutward`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
 | `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops`: `[{type: "primitive"\|"feature"\|"ref_geom"\|"manage_feature"\|"sketch"\|"configure"\|"pmi", params: {...}}]`；可选 `dryRun`、`inspect`、`newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
 | `manage_feature` | 编辑、查询、删除或回退特征历史 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `rename` \| `set_visible` \| `pmi`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
@@ -340,7 +340,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ```
 
 - 每行固定 V，行内沿 U 递增。每点为世界坐标 `[x,y,z]`，单位 mm，可加第 4 项正权重 10⁻⁶–10⁶。U、V 各 1–8 次，每向 2–64 个点且多于次数，合计最多 1024 点。`knotsU` 和 `knotsV` 省略时使用夹持均匀节点。指定时完整列出 0 到 1 的非降序向量，长度为点数加次数再加一，两端各重复次数加一遍，内部重复度不超过次数。
-- 这是半径 8、高 12 的四分之一圆柱，精确面积为 48π mm²。中点约为 (5.656854, 5.656854, 6)，高斯曲率 0，按 U 叉 V 方向的平均曲率为 −0.0625 mm⁻¹。曲面列表的面积与边界长度来自预览，OCCT 面积请查 `inspect what=exact`。
+- 这是半径 8、高 12 的四分之一圆柱，精确面积为 48π mm²。中点约为 (5.656854, 5.656854, 6)，高斯曲率 0，按 U 叉 V 方向的平均曲率为 −0.0625 mm⁻¹。曲面列表用 `areaBasis` 标明面积来源，边界长度来自预览。多片同时存在时，合计可使用 OCCT 积分，逐片仍可能显示网格面积。
 - 提交后用 `inspect {"what":"surfaces","id":"f1","params":{"uv":[0.5,0.5],"patch":0}}` 查询片内归一化参数的点、法向、两向导数及曲率。将 f1 换为返回的特征 ID。对 NURBS、混接、四边 Coons 及曲线网有效，片号从 0 开始，U 方向先递增，内部节点用右侧导数。试算只能查询唯一的活动片体。
 - `inspect {"what":"surfaces","id":"f1","params":{"pole":[1,0]}}` 仅返回一个控制点及摘要。`manage_feature {"action":"update","featureId":"f1","params":{"pole":{"u":1,"v":0,"point":[8,8,1]}}}` 省略权重会保留原值。整网替换用 `params.net`，保持形状的细分用 `params.insertKnot={"axis":"U","knot":0.5}`。单点或细分各自单独提交，可用 `build_part` 组合操作、试算并检查 `commitGuard`。错误或过期修订不能覆盖已有文档。
 - 新版边界与混接将直线、圆弧、圆及受支持的三次样条段构造成最多 256 片 B 样条。需要匹配任意实体邻面、周期面或非平行草图截面时请先拆分或另建控制网。精确导出仍须通过 OCCT 拓扑校验。
@@ -848,9 +848,29 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"what":"measure","frameId":"cs19","refs":[{"kind":"refPoint","id":"pt17"},{"edgeTopoId":"edge:f16:cap_top|f16:side:0:1:0#0"}]}
 ```
 
+#### 圆环体与解析面测量
+
+`create_primitive` 或 `build_part` 的 `type="primitive"` 支持 `torus`。`majorRadius` 为圆环中心到管截面中心的距离，必须大于管半径 `radius`。可用 `diameter` 给出管径。空间定位使用 `worldCenter` 和 `normal`（默认 +Y），也可沿指定草图平面的法向旋转。
+
+```json
+{"kind":"torus","worldCenter":[1,2,3],"normal":[1,2,2],"majorRadius":18,"radius":2,"requireExact":true}
+```
+
+用 `inspect` 选取圆环面，再将返回的 `topoId` 传给测量。以下每行分别调用一次。
+
+```jsonl
+{"what":"select","kind":"face","params":{"geometry":"torus","majorRadius":18,"radius":2,"mode":"one"}}
+{"what":"measure","refs":[{"faceTopoId":"<topoId>"}]}
+{"what":"measure","refs":[{"faceTopoId":"<topoId>","mode":"center"},{"point":[1,2,0]}]}
+```
+
+- 单面测量、面列表和筛选结果的 `areaBasis="occt"` 表示按真实裁剪边界积分，单位 mm²。`mesh` 表示三角面面积之和。圆环面可取 `center` 或 `axis`，球面可取 `center`。上例的中心距离为 3 mm。
+- 圆锥面支持 `mode="apex"` 提取锥顶。`halfAngleDeg` 为有符号半角，沿轴向前进 z 后半径为 `radius − z × tan(半角)`。筛选时 `params.coneAngleDeg` 用无符号的完整夹角。
+- 旋转轮廓的外环允许以直线沿旋转轴闭合。精确重建检查线段、圆弧、椭圆与三次样条的极值，内孔不能触轴。
+
 #### 轴线与实例测量
 
-`inspect.what=measure` 接受一或两个 `refs`。每项的 `mode` 默认为 `geometry`。圆或圆弧的 `center` 表示圆心，`axis` 表示过圆心的法轴。圆柱、圆锥面可选 `axis` 量轴线，直边可选 `axis` 量延长线。平面及轴线无限延伸，边线按实际有限段取最近点。轴与平面的夹角以平面为准，轴与直线、另一轴或平面的夹角范围均为 0–90°。
+`inspect.what=measure` 接受一或两个 `refs`。每项的 `mode` 默认为 `geometry`。圆或圆弧的 `center` 表示圆心，`axis` 表示过圆心的法轴。圆柱、圆锥和圆环面可选 `axis` 量轴线，直边可选 `axis` 量延长线。平面及轴线无限延伸，边线按实际有限段取最近点。轴与平面的夹角以平面为准，轴与直线、另一轴或平面的夹角范围均为 0–90°。
 
 装配中先调用 `assembly.inspect` 查到具体零件的完整实例路径与局部拓扑。将完整路径作为 `componentId`，与配合用的父组 ID 和 `subPath` 分开。带 `componentId` 的点为零件局部坐标，面与边需指定 `faceTopoId` 或 `edgeTopoId`。不带实例路径的显式点为装配坐标。返回的 `closest` 按输入顺序排列，始终使用未爆炸的装配位置。装配不接受零件 `frameId`，不接受隐藏、压缩或失效的零件。
 
@@ -880,7 +900,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `mode=one` 仅在唯一且标识可用时返回顶层 `topoId`。找不到、歧义或引用失效分别返回 `no_match`、`ambiguous_selection`、`unstable_reference`，用 `detail.matches` 细化条件。默认 `mode=all`，按 `start` 和 `limit` 分页，每页默认 8、最多 24 个。原样重放 `nextInspect`，修改文档后重新查询。
 - 每个条件都须满足。可按 `featureId`、从零计数的 `bodyIndex`、`center`（面参考点、圆心或两端中点）与 `adjacentTo` 限定。相邻面须逐一共边，边须属于列出的每个面。共点不计。面支持 `plane/cylinder/cone/sphere/torus/general`、`area` 和平面的有向 `normal`。边支持 `line/circle/arc/circular/polyline`、`length`、`convex`、`cylinderRoot`，其中 `circular` 合并圆和圆弧。
 - `radius`、`length`、`area` 支持数值或含端点区间（如 `{"min":18,"max":19}`，任一界可省）。`axis` 不区分正负，`axisPoint` 检查点到轴线的距离。`furthest` 按指定方向找最远对象，同一高度优先选朝外平面或整体处在该高度的边。默认 `tolerance=0.000001`（mm，面积用 mm²）和 `angleTolerance=0.5` 度。
-- `source=previewTopology` 使用建模面的解析属性与预览拓扑。圆柱与垂直平面的交圆可保留设计半径。面积、极值及缺少解析来源的曲线仍可能近似，最终交付要检查精确结果。返回的向量仅描述参考点、方向和轴。
+- `source=previewTopology` 使用建模面的解析属性与预览拓扑。圆柱与垂直平面的交圆可保留设计半径。面积见 `areaBasis`。极值及缺少解析来源的曲线仍可能近似，最终交付要检查精确结果。返回的向量仅描述参考点、方向和轴。
 
 #### 读取 SLDDRW 缓存图纸
 

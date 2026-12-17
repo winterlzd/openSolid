@@ -1318,7 +1318,7 @@ function pickToSelectionItem(hit: ViewportPick): SelectionItem | null {
     const face = hit.faceRef ? { ...hit.faceRef, topoId: hit.topoId } : undefined;
     if (face && !hit.componentId && hit.topoId) {
       const kind = snap?.bodies.find(b=>b.id===hit.bodyId)?.faceGroups?.find(f=>f.topoId===hit.topoId)?.surfaceKind;
-      if (kind === "cylinder" || kind === "cone") face.surfaceKind = kind;
+      if (kind === "cylinder" || kind === "cone" || kind === "sphere" || kind === "torus") face.surfaceKind = kind;
     }
     return {
       ...instance,

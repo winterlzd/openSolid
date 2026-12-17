@@ -52,6 +52,8 @@ type topologyQuery struct {
 	FeatureID      string          `json:"featureId,omitempty"`
 	BodyIndex      *int            `json:"bodyIndex,omitempty"`
 	Radius         *selectionRange `json:"radius,omitempty"`
+	MajorRadius    *selectionRange `json:"majorRadius,omitempty"`
+	ConeAngle      *selectionRange `json:"coneAngleDeg,omitempty"`
 	Length         *selectionRange `json:"length,omitempty"`
 	Area           *selectionRange `json:"area,omitempty"`
 	Normal         []float64       `json:"normal,omitempty"`
@@ -99,7 +101,7 @@ func readTopologyFilter(raw json.RawMessage) (topologyFilter, error) {
 	for name, v := range fields {
 		switch name {
 		case "what", "kind", "mode", "geometry", "docId", "ifRevision", "featureId", "bodyIndex", "adjacentTo", "start", "limit":
-		case "normal", "axis", "axisPoint", "center", "furthest", "radius", "length", "area", "angleTolerance", "tolerance", "convex", "cylinderRoot":
+		case "normal", "axis", "axisPoint", "center", "furthest", "radius", "length", "area", "majorRadius", "coneAngleDeg", "angleTolerance", "tolerance", "convex", "cylinderRoot":
 			if bytes.Contains(v, []byte("null")) {
 				return f, fmt.Errorf("null in geometric filter %q", name)
 			}
@@ -144,8 +146,8 @@ func readTopologyFilter(raw json.RawMessage) (topologyFilter, error) {
 			return f, fmt.Errorf("unsupported face geometry %q", f.Geometry)
 		}
 	case "edge":
-		if f.Area != nil || f.Normal != nil {
-			return f, fmt.Errorf("area and normal apply to faces")
+		if f.Area != nil || f.Normal != nil || f.MajorRadius != nil || f.ConeAngle != nil {
+			return f, fmt.Errorf("area, normal, majorRadius and coneAngleDeg apply to faces")
 		}
 		switch f.Geometry {
 		case "", "line", "circle", "arc", "circular", "polyline":
@@ -228,6 +230,12 @@ func (f *topologyFilter) matches(m topologyMatch) bool {
 			return false
 		}
 		return f.Length.includes(m.measure, f.tol)
+	}
+	if f.MajorRadius != nil && (m.face.MajorRadius <= 0 || !f.MajorRadius.includes(m.face.MajorRadius, f.tol)) {
+		return false
+	}
+	if f.ConeAngle != nil && (m.face.HalfAngle == 0 || !f.ConeAngle.includes(math.Abs(m.face.HalfAngle)*360/math.Pi, 1e-6)) {
+		return false
 	}
 	return f.Area.includes(m.measure, f.tol)
 }
@@ -363,7 +371,10 @@ func (f *topologyFilter) find(ctx context.Context, bodies []*cad.Tessellation, p
 				continue
 			}
 			m := topologyMatch{body: bi, id: g.ID, kind: string(g.SurfaceKind), center: g.Origin, radius: g.Radius, face: g, measure: g.Area}
-			if g.SurfaceKind == cad.SurfaceCylinder || g.SurfaceKind == cad.SurfaceCone {
+			if g.BRepArea > 0 {
+				m.measure = g.BRepArea
+			}
+			if g.SurfaceKind == cad.SurfaceCylinder || g.SurfaceKind == cad.SurfaceCone || g.SurfaceKind == cad.SurfaceTorus && g.MajorRadius > 0 {
 				m.axis = g.Normal.Unit()
 			}
 			add(m)
@@ -414,6 +425,7 @@ func (m topologyMatch) row(problem string, projected bool) map[string]any {
 		}
 	} else {
 		row["area"] = m.measure
+		faceProperties(row, m.face)
 		if m.face.Planar {
 			row["normal"] = xyz(m.face.Normal)
 		}

@@ -3,7 +3,7 @@ package cad
 import (
 	"errors"
 	"fmt"
-	"math"
+	"slices"
 )
 
 // KernelStatus is safe to expose to the UI and MCP. Topology and B-Rep bytes
@@ -297,10 +297,27 @@ func (b *BuildResult) SolidCheck() CheckGeometryResult {
 // Keep the export mesh even if the surface/edge bijection fails. Display
 // it only if all analytical supports are unambiguous.
 func (b *BuildResult) applyNativeDisplay(cp *nativeCheckpoint) bool {
-	if cp.metrics.Solids == 0 || cp.metrics.SurfaceFaces != 0 || int(cp.metrics.Solids) != len(b.Bodies) {
+	// The aggregate sheet area is safe for one active open body only.
+	if cp.metrics.SurfaceFaces > 0 {
+		active := -1
+		for i, s := range b.Surfaces {
+			if s.ConsumedBy != "" {
+				continue
+			}
+			if active != -1 {
+				active = -1
+				break
+			}
+			active = i
+		}
+		if active >= 0 {
+			b.Surfaces[active].BRepArea = cp.metrics.SurfaceArea
+		}
+	}
+	if cp.metrics.Solids == 0 || int(cp.metrics.Solids) != len(b.Bodies) {
 		return false
 	}
-	_, parts, _, _, err := cp.body.decodeParts(true)
+	_, parts, _, _, areas, err := cp.body.decodeParts(true)
 	if err != nil || len(parts) != len(b.Bodies) {
 		return false
 	}
@@ -334,26 +351,32 @@ func (b *BuildResult) applyNativeDisplay(cp *nativeCheckpoint) bool {
 	views := make([]*Tessellation, len(bodies))
 	logical := make([]*Mesh, len(bodies))
 	var volume float64
+	complete := true
 	for i, p := range parts {
 		unit := BuildResult{Bodies: []*Mesh{b.Bodies[i]}, BodyTess: []*Tessellation{b.BodyTess[i]}, Ops: b.Ops, Effects: b.Effects}
-		if !unit.mapNativeFaces(p.mesh, p.metrics) {
-			return false
+		if !unit.mapNativeFaces(p.mesh, p.metrics, areas) {
+			// Continue gathering proven face measurements on the other bodies.
+			complete = false
+			continue
 		}
 		views[i], logical[i] = unit.BodyTess[0], unit.Bodies[0]
 		volume += logical[i].Volume()
+	}
+	if !complete {
+		return false
 	}
 	b.BodyTess, b.Bodies, b.Volume = views, logical, volume
 	return true
 }
 
 // OCCT booleans can reorder solids. A display-body match must have one
-// unambiguous set of surviving plane/cylinder supports. Never break a tie
+// unambiguous set of surviving analytic supports. Never break a tie
 // by nearest centre or position in the B-Rep traversal.
 func matchNativeParts(bodies []*Mesh, parts []displayPart) []displayPart {
 	if len(parts) > 256 || len(parts) != len(bodies) {
 		return nil
 	}
-	supports := make([][]float64, len(parts))
+	supports := make([][]FaceSurface, len(parts))
 	for i, p := range parts {
 		var err error
 		supports[i], err = bodySupports(p.mesh)
@@ -386,47 +409,26 @@ func matchNativeParts(bodies []*Mesh, parts []displayPart) []displayPart {
 	return ordered
 }
 
-func containsSupports(want, have []float64) bool {
-	xyz := func(v []float64) Vec3 { return V3(v[0], v[1], v[2]) }
-	for len(want) > 0 {
-		c, n, r := xyz(want), xyz(want[3:]), want[6]
-		matched := false
-		for q := have; len(q) > 0; q = q[7:] {
-			if (r == 0) != (q[6] == 0) || math.Abs(r-q[6]) > 1e-6 {
-				continue
-			}
-			axis := xyz(q[3:])
-			if n.Cross(axis).Len() > 1e-7 {
-				continue
-			}
-			offset := c.Sub(xyz(q))
-			if r == 0 && n.Dot(axis) > 0 && math.Abs(offset.Dot(axis)) <= 1e-6 || r > 0 && offset.Cross(axis).Len() <= 1e-6 {
-				matched = true
-				break
-			}
-		}
-		if !matched {
+func containsSupports(want, have []FaceSurface) bool {
+	for _, s := range want {
+		if !slices.ContainsFunc(have, func(other FaceSurface) bool { return sameSupport(s, other) }) {
 			return false
 		}
-		want = want[7:]
 	}
 	return true
 }
 
-func (b *BuildResult) mapNativeFaces(native *Mesh, metrics ExactMetrics) bool {
+func (b *BuildResult) mapNativeFaces(native *Mesh, metrics ExactMetrics, areas map[TopoID]float64) bool {
 	if len(b.BodyTess) != 1 || metrics.Faces > 2048 {
 		return false
 	}
 	old := b.BodyTess[0]
-	if old == nil || len(old.FaceGroups) > int(metrics.Faces) {
+	if old == nil || len(old.FaceGroups) > 2048 {
 		return false
 	}
 	repair := old.EdgeHealth.OpenEdges > 0
 	supports := old.FaceGroups
-	if len(supports) < int(metrics.Faces) {
-		if !repair {
-			return false
-		}
+	if len(supports) < int(metrics.Faces) && repair {
 		// BSP subtraction can lose a complete bore while its analytic
 		// cylinder remains on the cutter. Only recover names still present
 		// on that exact feature's effect and on the current body.
@@ -453,56 +455,48 @@ func (b *BuildResult) mapNativeFaces(native *Mesh, metrics ExactMetrics) bool {
 			supports = append(supports, FaceGroup{ID: id, FeatureID: sf.FeatureID, SurfaceKind: SurfaceCylinder, Origin: cutter.Origin, Normal: cutter.Normal, Radius: cutter.Radius})
 		}
 	}
-	byID := map[TopoID]TopoID{}
-	faces := make(map[TopoID]FaceSurface)
+	names := nativeFaceNames(supports, b.Bodies[0], old, native, repair)
+	old.useNativeAreas(names, areas)
+	if len(names) != len(native.Faces) {
+		return false
+	}
+	faces := make(map[TopoID]FaceSurface, len(names))
 	for id, n := range native.Faces {
-		var found TopoID
-		for _, f := range supports {
-			if f.Disconnected && !repair || f.SurfaceKind != n.Kind || f.Normal.Unit().Cross(n.Normal).Len() > 1e-7 {
-				continue
-			}
-			offset := n.Origin.Sub(f.Origin)
-			switch n.Kind {
-			case SurfacePlane:
-				if !f.Planar || f.Normal.Dot(n.Normal) <= 0 || math.Abs(offset.Dot(n.Normal)) > 1e-6 {
-					continue
-				}
-			case SurfaceCylinder:
-				if math.Abs(n.Radius-f.Radius) > 1e-6 || offset.Cross(n.Normal).Len() > 1e-6 {
-					continue
-				}
-			default:
-				return false
-			}
-			if found != "" {
-				return false
-			}
-			found = f.ID
-		}
+		found := names[id]
 		sf, ok := b.Bodies[0].Faces[found]
 		if !ok || found == "" || faces[found].ID != "" {
 			return false
 		}
-		// A cylindrical support admits either axis sign in OCCT. Mates and
-		// datum axes depend on the directed feature axis, so do not let a
-		// different tessellator switch aligned and anti-aligned references.
-		if n.Kind == SurfaceCylinder && n.Normal.Dot(sf.Normal) < 0 {
-			n.Normal = n.Normal.Scale(-1)
+		// Preserve directed datum, mate and measurement axes even if OCCT
+		// chose an equivalent but oppositely oriented parameter system.
+		switch n.Kind {
+		case SurfaceCylinder, SurfaceCone, SurfaceTorus:
+			if n.Normal.Dot(sf.Normal) < 0 {
+				n.Normal = n.Normal.Scale(-1)
+				n.HalfAngle = -n.HalfAngle
+			}
+		case SurfaceSphere:
+			n.Normal = sf.Normal
 		}
 		n.ID, n.FeatureID = found, sf.FeatureID
 		n.profileCap, n.profileSource, n.splineWall = sf.profileCap, sf.profileSource, sf.splineWall
-		byID[id], faces[found] = found, n
+		faces[found] = n
 	}
 	for _, oldFace := range old.FaceGroups {
 		if _, ok := faces[oldFace.ID]; !ok {
 			return false
 		}
 	}
+	// The exported mesh keeps its kernel occurrence IDs. Stage a separate
+	// reference graph so a later failed check cannot publish half a rename.
+	candidate := *native
+	candidate.FaceIDs = make([]TopoID, len(native.FaceIDs))
 	for i, id := range native.FaceIDs {
-		native.FaceIDs[i] = byID[id]
+		candidate.FaceIDs[i] = names[id]
 	}
-	native.Faces = faces
-	view := native.BuildTessellation(old.BodyID)
+	candidate.Faces = faces
+	view := candidate.BuildTessellation(old.BodyID)
+	view.useNativeAreas(names, areas)
 	if !repair && len(view.EdgeGroups) != len(old.EdgeGroups) || len(view.FaceGroups) != int(metrics.Faces) {
 		return false
 	}
@@ -543,8 +537,8 @@ func (b *BuildResult) mapNativeFaces(native *Mesh, metrics ExactMetrics) bool {
 		// The raw mesh can lack whole faces. Keep analytic picking and
 		// ray queries on the same named surface as the repaired display.
 		// Rebuild caches have private copies and are not modified here.
-		b.Bodies = []*Mesh{native}
-		b.Volume = native.Volume()
+		b.Bodies = []*Mesh{&candidate}
+		b.Volume = candidate.Volume()
 	}
 	b.BodyTess[0] = view
 	return true

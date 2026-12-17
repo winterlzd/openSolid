@@ -99,17 +99,25 @@ func (b *ImportedBody) hasSurfaces() bool {
 	return b != nil && len(b.Archive) >= 4 && string(b.Archive[:4]) == "OSM2"
 }
 
-// ODB1 is optional in OSM1/OSM2 display payloads. Older archives only
-// describe a combined mesh, which must retain its original body references.
-func (b *ImportedBody) hasBodyMap() bool {
+// Optional extensions follow the triangle count, before any face data.
+// OAF1 uses 76-byte descriptors with a second shape parameter and the
+// exact trimmed face area. ODB1 maps each occurrence to its owning solid.
+// An old archive can omit either table without changing its topology IDs.
+func (b *ImportedBody) displayMarker(offset int, marker string) bool {
 	if b == nil {
 		return false
 	}
-	offset := 52
 	if b.hasSurfaces() {
 		offset += 12
 	}
-	return len(b.Archive) >= offset+4 && string(b.Archive[offset:offset+4]) == "ODB1"
+	return len(b.Archive) >= offset+4 && string(b.Archive[offset:offset+4]) == marker
+}
+func (b *ImportedBody) hasFaceMetrics() bool { return b.displayMarker(52, "OAF1") }
+func (b *ImportedBody) hasBodyMap() bool {
+	if b.hasFaceMetrics() {
+		return b.displayMarker(56, "ODB1")
+	}
+	return b.displayMarker(52, "ODB1")
 }
 
 type displayPart struct {
@@ -118,7 +126,7 @@ type displayPart struct {
 }
 
 func (b *ImportedBody) decode(display bool) (ExactMetrics, *Mesh, *Mesh, []byte, error) {
-	m, parts, sheet, raw, err := b.decodeParts(display)
+	m, parts, sheet, raw, _, err := b.decodeParts(display)
 	var combined *Mesh
 	for i, p := range parts {
 		if i == 0 {
@@ -130,9 +138,9 @@ func (b *ImportedBody) decode(display bool) (ExactMetrics, *Mesh, *Mesh, []byte,
 	return m, combined, sheet, raw, err
 }
 
-func (b *ImportedBody) decodeParts(display bool) (ExactMetrics, []displayPart, *Mesh, []byte, error) {
-	invalid := func() (ExactMetrics, []displayPart, *Mesh, []byte, error) {
-		return ExactMetrics{}, nil, nil, nil, fmt.Errorf("导入的 B-Rep 几何或显示缓存损坏，请重新导入源文件")
+func (b *ImportedBody) decodeParts(display bool) (ExactMetrics, []displayPart, *Mesh, []byte, map[TopoID]float64, error) {
+	invalid := func() (ExactMetrics, []displayPart, *Mesh, []byte, map[TopoID]float64, error) {
+		return ExactMetrics{}, nil, nil, nil, nil, fmt.Errorf("导入的 B-Rep 几何或显示缓存损坏，请重新导入源文件")
 	}
 	data := b.Archive
 	if len(data) < 56 || len(data) > 224<<20 || (string(data[:4]) != "OSM1" && !b.hasSurfaces()) || b.SHA256 != fmt.Sprintf("%x", sha256.Sum256(data)) {
@@ -162,7 +170,13 @@ func (b *ImportedBody) decodeParts(display bool) (ExactMetrics, []displayPart, *
 		}
 		extra = 4 + int(m.Solids)*16 + int(m.Faces)*4
 	}
-	end := header + 4 + extra + int(m.Faces)*60 + n*76
+	stride := 60
+	measured := b.hasFaceMetrics()
+	if measured {
+		extra += 4
+		stride = 76
+	}
+	end := header + 4 + extra + int(m.Faces)*stride + n*76
 	if end+4 > len(data) {
 		return invalid()
 	}
@@ -172,9 +186,14 @@ func (b *ImportedBody) decodeParts(display bool) (ExactMetrics, []displayPart, *
 	}
 	brep := data[end+4:]
 	if !display {
-		return m, nil, nil, brep, nil
+		return m, nil, nil, brep, nil, nil
 	}
 	cursor := header + 4
+	var areas map[TopoID]float64
+	if measured {
+		areas = make(map[TopoID]float64, m.Faces)
+		cursor += 4
+	}
 	u32 := func() uint32 { v := le.Uint32(data[cursor:]); cursor += 4; return v }
 	real := func() float64 { v := math.Float64frombits(le.Uint64(data[cursor:])); cursor += 8; return v }
 	vec := func() Vec3 { return V3(real(), real(), real()) }
@@ -205,16 +224,34 @@ func (b *ImportedBody) decodeParts(display bool) (ExactMetrics, []displayPart, *
 			}
 		}
 	} else if m.Solids > 0 {
-		parts = []displayPart{{mesh: &Mesh{Faces: map[TopoID]FaceSurface{}}, metrics: m}}
+		solid := m
+		if m.SurfaceFaces > 0 {
+			solid.Faces -= m.SurfaceFaces
+			solid.Area -= m.SurfaceArea
+			solid.SurfaceFaces, solid.SurfaceArea = 0, 0
+		}
+		parts = []displayPart{{mesh: &Mesh{Faces: map[TopoID]FaceSurface{}}, metrics: solid}}
 	}
 	sheet := &Mesh{Faces: map[TopoID]FaceSurface{}}
 	ids := make([]TopoID, m.Faces)
 	owners := make([]*Mesh, m.Faces)
+	var sum, sheetArea float64
 	for i := range ids {
 		id := TopoID(fmt.Sprintf("import:face%d", i))
 		ids[i] = id
 		k, p, axis, r := u32(), vec(), vec(), real()
+		detail := 0.
+		if measured {
+			detail = real()
+			area := real()
+			if !isFinite(detail) || !isFinite(area) || area < 0 || area > m.Area+1e-6 {
+				return invalid()
+			}
+			areas[id] = area
+			sum += area
+		}
 		if k&256 != 0 {
+			sheetArea += areas[id]
 			if split && bodyIDs[i] != 0 {
 				return invalid()
 			}
@@ -234,7 +271,7 @@ func (b *ImportedBody) decodeParts(display bool) (ExactMetrics, []displayPart, *
 			}
 			owners[i] = parts[body].mesh
 		}
-		if k > 2 || !valid(p) || !valid(axis) || axis.Len() < 0.5 || !finiteLength(r) || r < 0 {
+		if k > 5 || k > 2 && !measured || !valid(p) || !valid(axis) || axis.Len() < 0.5 || !finiteLength(r) || r < 0 {
 			return invalid()
 		}
 		sf := FaceSurface{ID: id, FeatureID: "import", Origin: p, Kind: SurfaceGeneral}
@@ -248,7 +285,30 @@ func (b *ImportedBody) decodeParts(display bool) (ExactMetrics, []displayPart, *
 			sf.Normal = axis.Unit()
 			sf.Radius = r
 		}
+		if k >= 3 {
+			sf.Normal, sf.Radius = axis.Unit(), r
+			switch k {
+			case 3:
+				if !(r > 0) || detail != 0 {
+					return invalid()
+				}
+				sf.Kind = SurfaceSphere
+			case 4:
+				if math.Abs(detail) >= math.Pi/2 || detail == 0 {
+					return invalid()
+				}
+				sf.Kind, sf.HalfAngle = SurfaceCone, detail
+			case 5:
+				if !(r > 0) || detail < 0 {
+					return invalid()
+				}
+				sf.Kind, sf.MajorRadius = SurfaceTorus, detail
+			}
+		}
 		owners[i].Faces[id] = sf
+	}
+	if measured && (math.Abs(sum-m.Area) > math.Max(1e-7, 1e-9*m.Area) || math.Abs(sheetArea-m.SurfaceArea) > math.Max(1e-7, 1e-9*m.SurfaceArea)) {
+		return invalid()
 	}
 	if len(sheet.Faces) != int(m.SurfaceFaces) {
 		return invalid()
@@ -280,7 +340,7 @@ func (b *ImportedBody) decodeParts(display bool) (ExactMetrics, []displayPart, *
 	} else {
 		sheet = nil
 	}
-	return m, parts, sheet, brep, nil
+	return m, parts, sheet, brep, areas, nil
 }
 
 // ExchangeData returns the validated analytic geometry without allocating its

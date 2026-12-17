@@ -575,6 +575,12 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		},
 		Example: `{"kind":"cone","plane":"top","radius1":20,"radius2":8,"height":25}`,
 	},
+	"torus": {
+		Tool: "create_primitive", Kind: "torus", Summary: "Ring from a revolved circle. majorRadius > radius > 0.",
+		Required: []string{"kind", "majorRadius", "radius|diameter (tube)"},
+		Optional: map[string]any{"worldCenter": "[x,y,z], normal = axis (default +Y)", "plane|center": "plane with local 2D center instead of worldCenter", "op": "boss|cut", "merge": "false for an independent body"},
+		Example:  `{"kind":"torus","worldCenter":[0,0,4],"normal":[0,0,1],"majorRadius":18,"radius":2}`,
+	},
 	"sphere": {
 		Tool:     "create_primitive",
 		Kind:     "sphere",
@@ -655,6 +661,13 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Notes:    "V rows of U columns, points [x,y,z] in mm with optional fourth weight 1e-6..1e6. Degrees 1..8, 2..64 poles per axis, at most 1024. Regular open patches only. Probe with inspect what=surfaces params.uv or params.pole. Edit via manage_feature update params.pole={u:1,v:0,point:[8,8,1]} (omitted weight retained) or params.net. Refine without changing the shape using params.insertKnot={axis:U,knot:0.5}.",
 		Example:  `{"kind":"surfaceNurbs","params":{"net":{"degreeU":2,"degreeV":1,"points":[[[8,0,0],[8,8,0,0.7071067811865476],[0,8,0]],[[8,0,12],[8,8,12,0.7071067811865476],[0,8,12]]]}}}`,
 	},
+	"measure": {
+		Tool: "inspect", Kind: "measure", Summary: "Measure 1 item or 2 references in mm. Read areaBasis for a trimmed face.",
+		Required: []string{"what=measure", "refs (1..2)"},
+		Optional: map[string]any{"refs[]": "faceTopoId, edgeTopoId, point:[x,y,z], {a,b} segment or kind:refPoint with id. Set componentId for assembled topology.", "refs[].mode": "geometry (default), axis (line, circle, arc, cylinder, cone or torus), center (circle, arc, sphere or torus), apex (cone)", "frameId": "part reporting frame"},
+		Notes:    "Single face: areaBasis occt = B-Rep integration, mesh = triangle sum. Radius of a torus is tube radius, majorRadius is ring radius. Signed cone halfAngleDeg uses r(z)=radius-z*tan(halfAngle). Plane and axis references are infinite.",
+		Example:  `{"what":"measure","refs":[{"faceTopoId":"<cone>","mode":"apex"},{"point":[0,0,0]}]}`,
+	},
 	"select": {
 		Tool: "inspect", Kind: "select", Summary: "Filter current solid topology without changing selection. All filters must pass.",
 		Required: []string{"what=select", "kind=face|edge"},
@@ -662,6 +675,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 			"params.geometry":                 "face: plane|cylinder|cone|sphere|torus|general, edge: line|circle|arc|circular|polyline",
 			"params.mode":                     "all (default) or one. one refuses ambiguity, no match or unstable references.",
 			"params.adjacentTo":               "1..16 face topoIds, up to 2 for edges. Require every neighbor.",
+			"params.majorRadius|coneAngleDeg": "torus major radius or full included cone angle in degrees. Number or range",
 			"params.radius|length|area":       "nonnegative number or {min,max} with optional lower or upper bound",
 			"params.axis|normal|furthest":     "[x,y,z]. Axis ignores sign, normal is outward on planes. furthest keeps ties.",
 			"params.center|axisPoint":         "[x,y,z] representative center or any point on the analytic axis or line",
@@ -1114,7 +1128,7 @@ func lookupKindSchema(kind string) (mcpKindSchema, bool) {
 }
 
 func schemaIndexPayload() map[string]any {
-	prims := []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}
+	prims := []string{"box", "cylinder", "cone", "sphere", "torus", "prism", "tube"}
 	feats := []string{
 		"extrude", "revolve", "hole", "fillet", "chamfer", "shell", "draft",
 		"sweep", "pipe", "loft", "boundary", "moveFace", "deleteFace", "rib", "dome", "wrap", "splitLine", "thread", "cut_list", "weldment_profiles", "structuralMember", "weldmentTrim", "endCap", "gusset", "pattern", "circularPattern", "curvePattern", "sketchPattern",
@@ -1126,7 +1140,7 @@ func schemaIndexPayload() map[string]any {
 		"primitives": prims,
 		"features":   feats,
 		"profiles":   profs,
-		"inspection": []string{"views", "section_view", "pick", "ray", "holes", "compare", "select", "surfaces", "loop", "tangent"},
+		"inspection": []string{"measure", "views", "section_view", "pick", "ray", "holes", "compare", "select", "surfaces", "loop", "tangent"},
 		"workflows":  []string{"build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "repair", "diagnose", "sldprt", "sldasm", "slddrw"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,
@@ -1487,14 +1501,14 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
-				"kind":         map[string]any{"type": "string", "enum": []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}},
+				"kind":         map[string]any{"type": "string", "enum": []string{"box", "cylinder", "cone", "sphere", "torus", "prism", "tube"}},
 				"op":           map[string]any{"type": "string", "enum": []string{"boss", "cut"}, "description": "cut points into attached face"},
 				"plane":        strDesc("top|front|right|left"),
 				"attach":       map[string]any{"description": `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face","featureId"}`},
 				"faceTopoId":   strDesc("Planar face topoId"),
 				"offset":       numDesc("Normal offset (mm)"),
 				"center":       vecDesc("2D [u,v]"),
-				"worldCenter":  vecDesc("3D [x,y,z] box/sphere center"),
+				"worldCenter":  vecDesc("3D [x,y,z] box/sphere/torus center"),
 				"size3":        vecDesc("3D [dx,dy,dz] box size"),
 				"min":          vecDesc("3D box min [x1,y1,z1]"),
 				"max":          vecDesc("3D box max [x2,y2,z2]"),
@@ -1506,6 +1520,7 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 				"cornerRadius": numDesc("Box rounded corner radius"),
 				"radius":       numDesc("Radius"),
 				"diameter":     numDesc("Diameter"),
+				"majorRadius":  numDesc("Torus centerline radius"),
 				"outerRadius":  numDesc("Tube outer R"),
 				"innerRadius":  numDesc("Tube inner R"),
 				"wall":         numDesc("Tube wall"),

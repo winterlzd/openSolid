@@ -230,7 +230,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
-				"kind":         map[string]any{"enum": []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}},
+				"kind":         map[string]any{"enum": []string{"box", "cylinder", "cone", "sphere", "torus", "prism", "tube"}},
 				"op":           map[string]any{"enum": []string{"boss", "cut"}},
 				"plane":        strT,
 				"attach":       map[string]any{},
@@ -241,6 +241,7 @@ func (a *mcpAdapter) registerTools() {
 				"height":       numT,
 				"depth":        numT,
 				"radius":       numT,
+				"majorRadius":  numT,
 				"merge":        boolT,
 				"strict":       boolT,
 				"requireExact": boolT,
@@ -841,6 +842,9 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 			if n, area := surfaceTotals(t.partBuild); n > 0 {
 				out["surfaceCount"] = n
 				out["surfaceArea"] = round4(area)
+				if m := t.partBuild.Kernel.Metrics; m != nil && m.SurfaceArea > 0 && !t.partBuild.Retained {
+					out["surfaceAreaBasis"] = "occt"
+				}
 			}
 			out["bodies"] = bodies
 			if b := computeBodiesBounds(t.partBuild.Bodies); b != nil {

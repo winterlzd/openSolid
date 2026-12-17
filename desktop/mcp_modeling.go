@@ -144,7 +144,8 @@ type mcpLoftSectionSpec struct {
 }
 
 type mcpPrimitiveArgs struct {
-	RequireExact bool `json:"requireExact,omitempty"`
+	MajorRadius  float64 `json:"majorRadius,omitempty"`
+	RequireExact bool    `json:"requireExact,omitempty"`
 	mcpRevisionGuard
 	Kind          string         `json:"kind"`
 	Op            string         `json:"op,omitempty"`
@@ -1809,8 +1810,8 @@ func (a *mcpAdapter) execPrimitiveLocked(t *docTab, args mcpPrimitiveArgs) (stri
 	if len(args.WorldCenter) > 0 && len(args.WorldCenter) != 3 {
 		return "", fmt.Errorf("worldCenter must be a 3D [x,y,z] vector")
 	}
-	if len(args.WorldCenter) > 0 && kind != "box" && kind != "sphere" {
-		return "", fmt.Errorf("worldCenter supports box or sphere; use from and to for %s", kind)
+	if len(args.WorldCenter) > 0 && kind != "box" && kind != "sphere" && kind != "torus" {
+		return "", fmt.Errorf("use worldCenter for box, sphere or torus and from/to for %s", kind)
 	}
 	if len(args.Min) > 0 && (len(args.WorldCenter) > 0 || len(args.Size3) > 0) {
 		return "", fmt.Errorf("choose either min/max or worldCenter/size3")
@@ -1882,6 +1883,20 @@ func (a *mcpAdapter) execPrimitiveLocked(t *docTab, args mcpPrimitiveArgs) (stri
 		args.Height = length
 		args.Midplane = false
 		reverse = false
+	} else if kind == "torus" && len(args.WorldCenter) == 3 {
+		if len(args.Center) > 0 || args.Plane != "" || args.Offset != 0 || len(args.Origin) > 0 || args.FaceTopoID != "" || args.FaceIndex != nil || !args.Attach.IsEmpty() {
+			return "", fmt.Errorf("torus expects worldCenter and optional normal, or plane placement")
+		}
+		axis := cad.V3(0, 1, 0)
+		if len(args.Normal) > 0 {
+			axis = parseVec3(args.Normal)
+			if len(args.Normal) != 3 || axis.Len() < 1e-9 {
+				return "", fmt.Errorf("torus normal must be a nonzero 3D axis")
+			}
+		}
+		worldMode = true
+		pl = cad.AxisAlignedPlane(parseVec3(args.WorldCenter), axis.Unit())
+		supName = "世界坐标"
 	} else if kind == "sphere" && len(args.WorldCenter) == 3 {
 		worldMode = true
 		pl = cad.Plane{Origin: parseVec3(args.WorldCenter), XDir: cad.V3(1, 0, 0), YDir: cad.V3(0, 0, -1)}
@@ -2115,6 +2130,20 @@ func (a *mcpAdapter) execPrimitiveLocked(t *docTab, args mcpPrimitiveArgs) (stri
 			Merge:    merge,
 		}
 
+	case "torus":
+		minor, major := args.Radius, args.MajorRadius
+		if minor == 0 {
+			minor = args.Diameter / 2
+		}
+		if minor <= 0 || major <= minor+1e-6 {
+			return "", fmt.Errorf("torus requires majorRadius > radius > 0 (non-intersecting ring)")
+		}
+		meridian := cad.Plane{Origin: pl.ToWorld(center), XDir: pl.XDir.Unit(), YDir: pl.Normal().Unit()}
+		sk := createHiddenSketch(doc, "", supName+" (圆环截面)", nil, meridian)
+		if err := populateProfile(doc, sk, mcpProfileSpec{Kind: "circle", Center: []float64{major, 0}, Radius: minor}); err != nil {
+			return "", err
+		}
+		feat = &cad.Feature{ID: doc.NewID("f"), Kind: cad.FeatRevolve, SketchID: sk.ID, Op: op, Angle: 360, Axis: "y", Merge: merge}
 	case "sphere":
 		r := args.Radius
 		if r <= 0 && args.Diameter > 0 {
@@ -2151,7 +2180,7 @@ func (a *mcpAdapter) execPrimitiveLocked(t *docTab, args mcpPrimitiveArgs) (stri
 		}
 
 	default:
-		return "", fmt.Errorf("unknown primitive kind %q (expected box|cylinder|cone|sphere|prism|tube)", args.Kind)
+		return "", fmt.Errorf("unknown primitive kind %q (expected box|cylinder|cone|sphere|torus|prism|tube)", args.Kind)
 	}
 
 	if strings.TrimSpace(args.Name) != "" {
@@ -4472,13 +4501,24 @@ func compactModelDimensions(t *docTab, id string, body *int, limit int) map[stri
 	return map[string]any{"dimensions": out, "count": count, "truncated": count > len(out)}
 }
 
+func surfaceArea(s cad.SurfaceBody) (float64, string) {
+	if s.BRepArea > 0 {
+		return s.BRepArea, "occt"
+	}
+	return s.Area, "mesh"
+}
+
 func surfaceTotals(b *cad.BuildResult) (int, float64) {
 	count, area := 0, 0.
 	for _, s := range b.Surfaces {
 		if s.ConsumedBy == "" {
 			count++
-			area += s.Area
+			a, _ := surfaceArea(s)
+			area += a
 		}
+	}
+	if m := b.Kernel.Metrics; m != nil && m.SurfaceArea > 0 && !b.Retained {
+		area = m.SurfaceArea
 	}
 	return count, area
 }
@@ -4534,6 +4574,7 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 	b := t.partBuild
 	count := 0
 	areas := 0.
+	basis := ""
 	rows := []map[string]any{}
 	if b == nil {
 		return map[string]any{"surfaces": rows, "count": 0, "area": 0, "truncated": false}
@@ -4555,12 +4596,21 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 			continue
 		}
 		count++
-		areas += s.Area
+		area, source := surfaceArea(s)
+		areas += area
+		if basis == "" {
+			basis = source
+		} else if basis != source {
+			basis = "mixed"
+		}
 		if len(rows) >= limit {
 			continue
 		}
 		name, hidden := surfaceIdentity(t.partDoc, s.ID)
-		item := map[string]any{"area": round4(s.Area), "boundaryLoops": s.BoundaryLoops, "boundaryLength": round4(s.BoundaryLength)}
+		item := map[string]any{"area": round4(area), "areaBasis": source, "boundaryLoops": s.BoundaryLoops, "boundaryLength": round4(s.BoundaryLength)}
+		if source == "occt" {
+			item["area"] = area
+		}
 		if !trial {
 			item["id"], item["name"] = s.ID, name
 		}
@@ -4616,7 +4666,13 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 		}
 		rows = append(rows, item)
 	}
-	return map[string]any{"surfaces": rows, "count": count, "area": round4(areas), "truncated": len(rows) < count}
+	if m := b.Kernel.Metrics; id == "" && m != nil && m.SurfaceArea > 0 && !b.Retained {
+		areas, basis = m.SurfaceArea, "occt"
+	}
+	if basis != "occt" {
+		areas = round4(areas)
+	}
+	return map[string]any{"surfaces": rows, "count": count, "area": areas, "areaBasis": basis, "truncated": len(rows) < count}
 }
 
 func describeNet(item map[string]any, n *cad.SurfaceNet) {

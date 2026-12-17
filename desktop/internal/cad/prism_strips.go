@@ -182,6 +182,7 @@ func (p *smoothPrism) roundRim(f *Feature, inset, drop float64) (*Mesh, *Mesh, e
 				sf.Kind = SurfaceTorus
 				sf.Normal = p.axis
 				sf.Origin = pt.wall.Origin.Add(p.axis.Scale(origin.Sub(pt.wall.Origin).Dot(p.axis)))
+				sf.MajorRadius = origin.Sub(pt.normal.Scale(inset)).Dist(sf.Origin)
 			}
 		} else if pt.wall.Planar {
 			sf.Kind, sf.Planar = SurfacePlane, true
@@ -190,7 +191,7 @@ func (p *smoothPrism) roundRim(f *Feature, inset, drop float64) (*Mesh, *Mesh, e
 		} else {
 			sf.Kind = SurfaceCone
 			sf.Normal = p.axis
-			sf.HalfAngle = math.Atan2(inset, drop)
+			sf.HalfAngle = math.Copysign(math.Atan2(inset, drop), pt.normal.Dot(origin.Sub(pt.wall.Origin)))
 			sf.Radius = pt.wall.Radius
 			sf.Origin = pt.wall.Origin.Add(p.axis.Scale(origin.Sub(pt.wall.Origin).Dot(p.axis)))
 		}

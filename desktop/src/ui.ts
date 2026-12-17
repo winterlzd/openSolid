@@ -4542,6 +4542,9 @@ export function renderPlanePickPanel(host: HTMLElement, onPickPlane: (plane: Sta
 }
 
 export interface MeasureResultUI {
+  areaBasis?: string;
+  majorRadius?: number;
+  coneAngle?: number;
   position?: {x:number; y:number; z:number};
   showCenter?: boolean;
   summary?: string;
@@ -4604,8 +4607,10 @@ export function renderMeasurePanel(
           ${result.dz !== undefined ? `<span>ΔZ</span><span>${toUserUnit(result.dz, units)} ${u}</span>` : ""}
           ${result.angle !== undefined ? `<span>夹角</span><span>${result.angle.toFixed(2)}°</span>` : ""}
           ${result.length !== undefined ? `<span>长度</span><span>${toUserUnit(result.length, units)} ${u}</span>` : ""}
-          ${result.radius !== undefined ? `<span>半径</span><span>${toUserUnit(result.radius, units)} ${u}</span>` : ""}
-          ${result.area !== undefined ? `<span>网格面积</span><span>${Number(area!.toPrecision(7))} ${u}²</span>` : ""}
+          ${result.majorRadius !== undefined ? `<span>主半径</span><span>${toUserUnit(result.majorRadius, units)} ${u}</span>` : ""}
+          ${result.coneAngle !== undefined ? `<span>锥角</span><span>${result.coneAngle.toFixed(3)}°</span>` : ""}
+          ${result.radius !== undefined ? `<span>${result.majorRadius ? "管半径" : result.coneAngle ? "参考截面半径" : "半径"}</span><span>${toUserUnit(result.radius, units)} ${u}</span>` : ""}
+          ${result.area !== undefined ? `<span>${result.areaBasis === "occt" ? "OCCT 面积" : "网格面积"}</span><span>${Number(area!.toPrecision(7))} ${u}²</span>` : ""}
         </div>` : ""}
     </div>`;
   host.appendChild(wrap);

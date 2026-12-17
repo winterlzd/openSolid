@@ -10,7 +10,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 40
+const DocumentVersion = 41
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -386,6 +386,7 @@ type BuildResult struct {
 	checkpoint       *nativeCheckpoint
 	nativeBodies     []*Mesh
 	nativeMetrics    []ExactMetrics
+	importedAreas    map[TopoID]float64
 	olderCheckpoints []*nativeCheckpoint
 	pipes            map[string]PipeInfo
 	Surfaces         []SurfaceBody
@@ -441,13 +442,14 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		}
 	}
 	if d.Imported != nil {
-		metrics, parts, sheet, _, err := d.Imported.decodeParts(true)
+		metrics, parts, sheet, _, areas, err := d.Imported.decodeParts(true)
 		if err != nil {
 			res.Error = err.Error()
 			res.Warnings = append(res.Warnings, res.Error)
 			return res
 		}
 		res.ImportedMetrics = &metrics
+		res.importedAreas = areas
 		for _, part := range parts {
 			res.Bodies = append(res.Bodies, part.mesh)
 		}
@@ -461,7 +463,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 				res.Warnings = append(res.Warnings, res.Error)
 				return res
 			}
-			res.Surfaces = []SurfaceBody{{ID: "import", BoundaryLoops: loops, BoundaryLength: length, Area: sheet.Area()}}
+			res.Surfaces = []SurfaceBody{{ID: "import", BoundaryLoops: loops, BoundaryLength: length, Area: sheet.Area(), BRepArea: metrics.SurfaceArea}}
 			res.Effects["import"] = sheet
 		}
 	}
@@ -745,6 +747,9 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		for i, b := range res.Bodies {
 			res.Volume += b.Volume()
 			res.BodyTess[i] = b.BuildTessellation(fmt.Sprintf("body%d", i+1))
+			if res.pristineImport() != nil {
+				res.BodyTess[i].applyFaceAreas(res.importedAreas)
+			}
 		}
 		if res.cache != nil && res.cache.complete {
 			res.cache.rememberDisplay(res.BodyTess)
@@ -1316,6 +1321,9 @@ func (d *Document) forStorage() *Document {
 	if d.Imported.hasSurfaces() {
 		cp.Version = max(cp.Version, 13)
 	}
+	if d.Imported.hasFaceMetrics() {
+		cp.Version = max(cp.Version, 41)
+	}
 	if d.Imported.hasBodyMap() {
 		cp.Version = max(cp.Version, 31)
 	}
@@ -1358,10 +1366,13 @@ func (d *Document) validateLoaded() error {
 		d.Units = "mm"
 	}
 	if d.Imported != nil {
+		if d.Version < 41 && d.Imported.hasFaceMetrics() {
+			return fmt.Errorf("导入件精确面参数需要文档版本 41 或更高")
+		}
 		if d.Version < 31 && d.Imported.hasBodyMap() {
 			return fmt.Errorf("多实体导入分组需要文档版本 31 或更高")
 		}
-		if _, _, _, _, err := d.Imported.decodeParts(true); err != nil {
+		if _, _, _, _, _, err := d.Imported.decodeParts(true); err != nil {
 			return err
 		}
 	}

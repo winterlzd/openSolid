@@ -315,8 +315,8 @@ func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
 			if p[13] == 1 {
 				index = 4
 			}
-			if p[index] <= 1e-7 && p[index+2] >= -1e-7 {
-				return ExactStep{}, fmt.Errorf("样条轮廓不能穿过或接触旋转轴")
+			if p[index] < -1e-7 && p[index+2] > 1e-7 {
+				return ExactStep{}, fmt.Errorf("样条轮廓不能穿过旋转轴")
 			}
 		}
 		p[14] = f.Angle

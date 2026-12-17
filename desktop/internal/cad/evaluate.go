@@ -233,31 +233,36 @@ func ComputeMassProperties(bodies []*Mesh, densityKgM3 float64) MassPropertiesRe
 
 // MeasureTarget identifies a picked point, vertex, edge, or face for measurement.
 type MeasureTarget struct {
-	curve     *EdgeGroup
-	nonplanar bool
-	Kind      string  `json:"kind"` // "point" | "vertex" | "edge" | "face" | "plane" | "axis"
-	Point     Vec3    `json:"point"`
-	Normal    Vec3    `json:"normal,omitempty"`
-	Edge      EdgeRef `json:"edge,omitempty"`
-	Face      FaceRef `json:"face,omitempty"`
-	Area      float64 `json:"area,omitempty"`
-	Radius    float64 `json:"radius,omitempty"`
+	exactArea              bool
+	majorRadius, halfAngle float64
+	curve                  *EdgeGroup
+	nonplanar              bool
+	Kind                   string  `json:"kind"` // "point" | "vertex" | "edge" | "face" | "plane" | "axis"
+	Point                  Vec3    `json:"point"`
+	Normal                 Vec3    `json:"normal,omitempty"`
+	Edge                   EdgeRef `json:"edge,omitempty"`
+	Face                   FaceRef `json:"face,omitempty"`
+	Area                   float64 `json:"area,omitempty"`
+	Radius                 float64 `json:"radius,omitempty"`
 }
 
 // MeasureOutput reports exact geometric distance, deltas, angle, area, or radius.
 type MeasureOutput struct {
-	Closest     []Vec3  `json:"closest,omitempty"`
-	Kind        string  `json:"kind"`
-	Distance    float64 `json:"distance"`
-	MinDistance float64 `json:"minDistance"`
-	Dx          float64 `json:"dx"`
-	Dy          float64 `json:"dy"`
-	Dz          float64 `json:"dz"`
-	AngleDeg    float64 `json:"angleDeg"`
-	Area        float64 `json:"area"`
-	Length      float64 `json:"length"`
-	Radius      float64 `json:"radius"`
-	Label       string  `json:"label"`
+	AreaBasis    string  `json:"areaBasis,omitempty"`
+	MajorRadius  float64 `json:"majorRadius,omitempty"`
+	HalfAngleDeg float64 `json:"halfAngleDeg,omitempty"`
+	Closest      []Vec3  `json:"closest,omitempty"`
+	Kind         string  `json:"kind"`
+	Distance     float64 `json:"distance"`
+	MinDistance  float64 `json:"minDistance"`
+	Dx           float64 `json:"dx"`
+	Dy           float64 `json:"dy"`
+	Dz           float64 `json:"dz"`
+	AngleDeg     float64 `json:"angleDeg"`
+	Area         float64 `json:"area"`
+	Length       float64 `json:"length"`
+	Radius       float64 `json:"radius"`
+	Label        string  `json:"label"`
 }
 
 // MeasureItems computes exact measurements for 1 or 2 selected geometric items.
@@ -282,8 +287,19 @@ func MeasureItems(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
 			}
 			return MeasureOutput{Kind: "edge", Length: l, Label: fmt.Sprintf("边长 %.3f mm", l)}, nil
 		case "face":
-			out := MeasureOutput{Kind: "face", Area: a.Area, Radius: a.Radius, Label: fmt.Sprintf("网格面积 %.3f mm²", a.Area)}
-			if a.Radius > 0 {
+			out := MeasureOutput{Kind: "face", Area: a.Area, AreaBasis: "mesh", Radius: a.Radius, MajorRadius: a.majorRadius, HalfAngleDeg: a.halfAngle * 180 / math.Pi}
+			basis := "网格"
+			if a.exactArea {
+				basis = "OCCT "
+				out.AreaBasis = "occt"
+			}
+			out.Label = fmt.Sprintf("%s面积 %.3f mm²", basis, a.Area)
+			switch {
+			case a.majorRadius > 0:
+				out.Label += fmt.Sprintf(" · 主半径 %.3f mm · 管半径 %.3f mm", a.majorRadius, a.Radius)
+			case a.halfAngle != 0:
+				out.Label += fmt.Sprintf(" · 锥角 %.3f° · 参考截面半径 %.3f mm", 2*math.Abs(out.HalfAngleDeg), a.Radius)
+			case a.Radius > 0:
 				out.Label += fmt.Sprintf(" · 半径 %.3f mm", a.Radius)
 			}
 			return out, nil

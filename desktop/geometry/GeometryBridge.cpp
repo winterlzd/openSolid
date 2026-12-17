@@ -1,4 +1,5 @@
 #include "opensolid_geometry.h"
+#include "revolution.hpp"
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -664,112 +665,6 @@ TopoDS_Face buildFaceForParameters(const double *p, size_t count, int32_t plane)
     }
 }
 
-void validateRevolutionClearance(const double *p, size_t count, int32_t axis) {
-    if (axis != OS_GEOMETRY_REVOLUTION_HORIZONTAL && axis != OS_GEOMETRY_REVOLUTION_VERTICAL) {
-        throw std::invalid_argument("未知旋转轴");
-    }
-    const bool verticalAxis = (axis == OS_GEOMETRY_REVOLUTION_VERTICAL);
-    const auto profile = static_cast<int32_t>(p[2]);
-    const auto sides = static_cast<int32_t>(p[3]);
-    const double startU = p[4], startV = p[5], endU = p[6], endV = p[7];
-
-    auto checkMinMax = [](double minVal, double maxVal, const char *err) {
-        if (minVal <= 1e-8 && maxVal >= -1e-8) {
-            throw std::invalid_argument(err);
-        }
-    };
-
-    if (profile == OS_GEOMETRY_RECTANGLE || profile == OS_GEOMETRY_POLYGON) {
-        const double radialMin = verticalAxis ? std::min(startU, endU) : std::min(startV, endV);
-        const double radialMax = verticalAxis ? std::max(startU, endU) : std::max(startV, endV);
-        if (radialMin <= 0.0 && radialMax >= 0.0) {
-            throw std::invalid_argument("旋转矩形轮廓必须位于旋转轴的一侧，不能跨越或接触旋转轴");
-        }
-    } else if (profile == OS_GEOMETRY_REGULAR_POLYGON || profile == OS_GEOMETRY_INSCRIBED_POLYGON) {
-        if (sides < 3 || sides > 40) throw std::invalid_argument("多边形边数必须在 3 到 40 之间");
-        double radius = std::hypot(endU - startU, endV - startV);
-        double angle = std::atan2(endV - startV, endU - startU);
-        if (profile == OS_GEOMETRY_INSCRIBED_POLYGON) {
-            radius /= std::cos(kPi / sides);
-            angle += kPi / sides;
-        }
-        double minimum = 1e100, maximum = -1e100;
-        for (int32_t index = 0; index < sides; ++index) {
-            const double theta = angle + index * 2.0 * kPi / sides;
-            const double coordinate = verticalAxis ? startU + radius * std::cos(theta) : startV + radius * std::sin(theta);
-            minimum = std::min(minimum, coordinate);
-            maximum = std::max(maximum, coordinate);
-        }
-        checkMinMax(minimum, maximum, "旋转多边形轮廓必须位于旋转轴一侧");
-    } else if (profile == OS_GEOMETRY_CIRCLE) {
-        const double radius = std::hypot(endU - startU, endV - startV);
-        const double centerDistance = std::abs(verticalAxis ? startU : startV);
-        if (radius <= 1e-8 || centerDistance <= radius + 1e-8) {
-            throw std::invalid_argument("旋转圆形轮廓必须与旋转轴保持间距");
-        }
-    } else if (profile == OS_GEOMETRY_ROTATED_RECTANGLE) {
-        double minimum = 1e100, maximum = -1e100;
-        for (int i = 0; i < 4; ++i) {
-            const double coord = p[33 + i * 2 + (verticalAxis ? 0 : 1)];
-            minimum = std::min(minimum, coord);
-            maximum = std::max(maximum, coord);
-        }
-        checkMinMax(minimum, maximum, "旋转矩形轮廓必须位于旋转轴一侧");
-    } else if (profile == OS_GEOMETRY_ELLIPSE) {
-        const double centerCoord = verticalAxis ? startU : startV;
-        const double majorR = p[35] > 0.0 ? p[35] : std::hypot(endU - startU, endV - startV);
-        const double minorR = p[36] > 0.0 ? p[36] : std::hypot(p[33] - startU, p[34] - startV);
-        const double maxExtent = std::max(majorR, minorR);
-        checkMinMax(centerCoord - maxExtent, centerCoord + maxExtent, "旋转椭圆轮廓必须与旋转轴保持间距");
-    } else if (profile == OS_GEOMETRY_SLOT) {
-        const double half = p[3] * 0.5;
-        const double sweep = p[35];
-        double minimum = 1e100, maximum = -1e100;
-        if (std::abs(sweep) < 1e-8) {
-            const double a = verticalAxis ? startU : startV;
-            const double b = verticalAxis ? endU : endV;
-            minimum = std::min(a, b) - half;
-            maximum = std::max(a, b) + half;
-        } else {
-            const double cx = p[33], cy = p[34];
-            const double pathR = std::hypot(startU - cx, startV - cy);
-            const double cCoord = verticalAxis ? cx : cy;
-            minimum = cCoord - (pathR + half);
-            maximum = cCoord + (pathR + half);
-        }
-        checkMinMax(minimum, maximum, "旋转槽口轮廓必须位于旋转轴一侧");
-    } else if (profile == OS_GEOMETRY_COMPOSITE_LOOP) {
-        const auto loops = parseCompositeLoops(p, count);
-        double minimum = 1e100, maximum = -1e100;
-        for (const auto &loop : loops) {
-            for (const auto &seg : loop) {
-                const double c0 = verticalAxis ? seg.x0 : seg.y0;
-                const double c1 = verticalAxis ? seg.x1 : seg.y1;
-                minimum = std::min(minimum, std::min(c0, c1));
-                maximum = std::max(maximum, std::max(c0, c1));
-                if (seg.kind == 1) {
-                    const double dx = seg.x1 - seg.x0, dy = seg.y1 - seg.y0;
-                    const double chord = std::hypot(dx, dy);
-                    if (chord > 1e-10) {
-                        const double mx = 0.5 * (seg.x0 + seg.x1), my = 0.5 * (seg.y0 + seg.y1);
-                        const double h = seg.radius * std::cos(seg.sweep * 0.5) * (seg.sweep > 0.0 ? 1.0 : -1.0);
-                        const double cx = mx + h * (-dy / chord);
-                        const double cy = my + h * (dx / chord);
-                        const double theta0 = std::atan2(seg.y0 - cy, seg.x0 - cx);
-                        for (int k = 1; k < 16; ++k) {
-                            const double th = theta0 + seg.sweep * k / 16.0;
-                            const double coord = verticalAxis ? (cx + seg.radius * std::cos(th)) : (cy + seg.radius * std::sin(th));
-                            minimum = std::min(minimum, coord);
-                            maximum = std::max(maximum, coord);
-                        }
-                    }
-                }
-            }
-        }
-        checkMinMax(minimum, maximum, "旋转复合轮廓必须位于旋转轴一侧");
-    }
-}
-
 TopoDS_Shape buildShape(int32_t plane, int32_t profile, int32_t polygonSides, double startU, double startV,
                         double endU, double endV, double depth) {
     const auto frame = frameFor(plane);
@@ -785,19 +680,11 @@ TopoDS_Shape buildRevolutionShape(int32_t plane, int32_t profile, int32_t polygo
     if (axis != OS_GEOMETRY_REVOLUTION_HORIZONTAL && axis != OS_GEOMETRY_REVOLUTION_VERTICAL) {
         throw std::invalid_argument("未知旋转轴");
     }
-    std::array<double, 33> tmp{};
-    tmp[2] = profile;
-    tmp[3] = polygonSides;
-    tmp[4] = startU;
-    tmp[5] = startV;
-    tmp[6] = endU;
-    tmp[7] = endV;
-    validateRevolutionClearance(tmp.data(), tmp.size(), axis);
-
     const bool verticalAxis = (axis == OS_GEOMETRY_REVOLUTION_VERTICAL);
     const auto direction = verticalAxis ? planeVDirection(plane) : frameFor(plane).xDirection;
     const gp_Ax1 revolutionAxis(planePoint(plane, 0, 0), direction);
     const auto face = buildProfileFace(plane, profile, polygonSides, startU, startV, endU, endV);
+    opensolid_desktop::validateMeridian(face, revolutionAxis);
     BRepPrimAPI_MakeRevol revolution(face, revolutionAxis, angle, Standard_True);
     revolution.Build();
     if (!revolution.IsDone() || revolution.Shape().IsNull()) throw std::runtime_error("旋转凸台运算失败");
@@ -857,13 +744,15 @@ TopoDS_Shape parameterShape(const double *p, size_t count, const TopoDS_Shape *b
             throw std::invalid_argument("旋转角度总和必须大于 0 且不超过 360°");
         }
         const int32_t revAxis = static_cast<int32_t>(p[13]);
-        validateRevolutionClearance(p, count, revAxis);
+        if (revAxis != OS_GEOMETRY_REVOLUTION_HORIZONTAL && revAxis != OS_GEOMETRY_REVOLUTION_VERTICAL)
+            throw std::invalid_argument("未知旋转轴");
         const double sign = p[11] != 0 ? -1 : 1;
         const double radians = sign * (p[14] + p[15]) * kPi / 180.0;
         const bool verticalAxis = (revAxis == OS_GEOMETRY_REVOLUTION_VERTICAL);
         const auto axisDirection = verticalAxis ? planeVDirection(plane) : frameFor(plane).xDirection;
         const gp_Ax1 revolutionAxis(planePoint(plane, 0, 0), axisDirection);
         TopoDS_Face face = buildFaceForParameters(p, count, plane);
+        opensolid_desktop::validateMeridian(face, revolutionAxis);
         BRepPrimAPI_MakeRevol revolution(face, revolutionAxis, radians, Standard_True);
         revolution.Build();
         if (!revolution.IsDone() || revolution.Shape().IsNull()) throw std::runtime_error("旋转凸台运算失败");
@@ -1216,7 +1105,8 @@ TopoDS_Shape buildTaggedRevolutionShape(const double *p, size_t count,
     }
     const auto plane = static_cast<int32_t>(p[20] != 0 ? OS_GEOMETRY_FRONT : p[1]);
     const int32_t revAxis = static_cast<int32_t>(p[13]);
-    validateRevolutionClearance(p, count, revAxis);
+    if (revAxis != OS_GEOMETRY_REVOLUTION_HORIZONTAL && revAxis != OS_GEOMETRY_REVOLUTION_VERTICAL)
+        throw std::invalid_argument("未知旋转轴");
 
     const auto direction = parameterDirection(p);
     double offset = p[10];
@@ -1235,6 +1125,7 @@ TopoDS_Shape buildTaggedRevolutionShape(const double *p, size_t count,
     TopTools_IndexedMapOfShape profileEdges;
     TopExp::MapShapes(face, TopAbs_EDGE, profileEdges);
 
+    opensolid_desktop::validateMeridian(face, revolutionAxis);
     BRepPrimAPI_MakeRevol revol(face, revolutionAxis, radians, Standard_True);
     revol.Build();
     if (!revol.IsDone() || revol.Shape().IsNull()) throw std::runtime_error("旋转运算失败");

@@ -1,6 +1,6 @@
 #include "operations.hpp"
 
-#include <BRepAdaptor_Surface.hxx>
+#include "analytic_support.hpp"
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBndLib.hxx>
@@ -12,8 +12,6 @@
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopoDS.hxx>
-#include <gp_Cylinder.hxx>
-#include <gp_Lin.hxx>
 #include <gp_Vec.hxx>
 
 #include <algorithm>
@@ -23,7 +21,8 @@
 namespace opensolid_desktop {
 namespace {
 // Wire format shared with internal/cad: operation, logical body count, then
-// (role, support count, support[7]...) for each body at the feature input.
+// (role, count, support[7]...) per body. Counts above 256 encode count-256
+// typed supports (9 values including kind and detail).
 // The positions in this list never index the kernel's solid enumeration.
 enum Edit { filter, move, copy, subtract, join, common, split, decorate };
 
@@ -55,30 +54,11 @@ gp_Dir direction(const double *p) {
     return gp_Dir(v);
 }
 
-struct Support {
-    gp_Pnt origin;
-    gp_Dir axis;
-    double radius; // zero for a plane
-
-    bool matches(const Support &other) const {
-        if ((radius == 0) != (other.radius == 0) || std::abs(radius-other.radius) > 1.e-6 ||
-            !axis.IsParallel(other.axis, 1.e-7)) return false;
-        if (radius == 0) return gp_Pln(origin, axis).Distance(other.origin) <= 1.e-6;
-        return gp_Lin(origin, axis).Distance(other.origin) <= 1.e-6;
-    }
-};
-
-std::vector<Support> supports(const TopoDS_Shape &solid) {
-    std::vector<Support> result;
+std::vector<AnalyticSupport> supports(const TopoDS_Shape &solid) {
+    std::vector<AnalyticSupport> result;
     for (TopExp_Explorer it(solid, TopAbs_FACE); it.More(); it.Next()) {
-        BRepAdaptor_Surface s(TopoDS::Face(it.Current()));
-        if (s.GetType() == GeomAbs_Plane) {
-            const auto plane = s.Plane();
-            result.push_back({plane.Location(), plane.Axis().Direction(), 0});
-        } else if (s.GetType() == GeomAbs_Cylinder) {
-            const auto cylinder = s.Cylinder();
-            result.push_back({cylinder.Location(), cylinder.Axis().Direction(), cylinder.Radius()});
-        }
+        const auto s = analyticSupport(BRepAdaptor_Surface(TopoDS::Face(it.Current())));
+        if (s.kind) result.push_back(s);
     }
     return result;
 }
@@ -95,25 +75,33 @@ std::vector<Body> identify(const TopoDS_Shape &base, Reader &input) {
     TopTools_IndexedMapOfShape solids;
     TopExp::MapShapes(base, TopAbs_SOLID, solids);
     require(solids.Extent() == n, "精确实体数量与输入历史不符，无法安全选择实体");
-    std::vector<std::vector<Support>> descriptors;
+    std::vector<std::vector<AnalyticSupport>> descriptors;
     for (int i=1; i<=n; ++i) descriptors.push_back(supports(solids(i)));
     std::vector<Body> result;
     std::vector<bool> used(n);
     size_t comparisons = 0;
     for (int i=0; i<n; ++i) {
         const int role = input.integer(0, lastKind);
-        const int count = input.integer(n == 1 ? 0 : 1, 256);
-        std::vector<Support> expected;
+        const int tag = input.integer(n == 1 ? 0 : 1, 512);
+        const bool typed = tag > 256;
+        const int count = typed ? tag - 256 : tag;
+        std::vector<AnalyticSupport> expected;
         for (int j=0; j<count; ++j) {
             const auto *p = input.take(7);
             require(p[6] >= 0, "实体支撑半径无效");
-            expected.push_back({gp_Pnt(p[0],p[1],p[2]), direction(p+3), p[6]});
+            const int kind = typed ? input.integer(1, 5) : (p[6] > 0 ? 2 : 1);
+            const double detail = typed ? *input.take(1) : 0.;
+            require((kind == 1 && p[6] == 0 && detail == 0) ||
+                    ((kind == 2 || kind == 3) && p[6] > 0 && detail == 0) ||
+                    (kind == 4 && detail != 0 && std::abs(detail) < std::acos(0.)) ||
+                    (kind == 5 && detail > 0 && p[6] > 0), "实体解析支撑参数无效");
+            expected.push_back({kind, gp_Pnt(p[0],p[1],p[2]), direction(p+3), p[6], detail});
         }
         int found = -1;
         for (int k=0; k<n; ++k) {
             const auto &actual = descriptors[k];
-            const bool match = std::all_of(expected.begin(), expected.end(), [&](const Support &target) {
-                return std::any_of(actual.begin(), actual.end(), [&](const Support &face) {
+            const bool match = std::all_of(expected.begin(), expected.end(), [&](const AnalyticSupport &target) {
+                return std::any_of(actual.begin(), actual.end(), [&](const AnalyticSupport &face) {
                     require(++comparisons <= 16000000, "解析实体匹配超出容量");
                     return target.matches(face);
                 });
