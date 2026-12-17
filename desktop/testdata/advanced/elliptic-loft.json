@@ -1,0 +1,16 @@
+{
+  "title": "偏心椭圆变径风管",
+  "newPart": true,
+  "strict": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"feature","kind":"loft","ruled":true,"profiles":[
+      {"plane":"front","offset":0,"profile":{"kind":"ellipse","center":[0,0],"rx":18,"ry":12,"angleDeg":15,
+        "holes":[{"kind":"ellipse","rx":15,"ry":9,"angleDeg":15,"center":[0,0]}]}},
+      {"plane":"front","offset":10,"profile":{"kind":"ellipse","center":[2,1],"rx":15,"ry":10,"angleDeg":30,
+        "holes":[{"kind":"ellipse","rx":12,"ry":7,"angleDeg":30,"center":[2,1]}]}},
+      {"plane":"front","offset":20,"profile":{"kind":"ellipse","center":[4,2],"rx":13,"ry":9,"angleDeg":45,
+        "holes":[{"kind":"ellipse","rx":10,"ry":6,"angleDeg":45,"center":[4,2]}]}}
+    ]}
+  ]
+}

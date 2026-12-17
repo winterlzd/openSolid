@@ -59,7 +59,7 @@ func makePlanarFill(s *Sketch) (*planarFill, error) {
 		if e := segments[0]; e.kind == exactEllipse {
 			// Sample with the same seam as a standalone elliptical sketch.
 			ellipse := &Entity{ID: e.sourceID, Kind: EntityEllipse, Pts: []Vec2{e.center}, Rx: e.ctrl1.Len(), Ry: e.ctrl2.Len(), Rotation: e.ctrl1.Angle()}
-			sec, err := makeSurfaceSection(&Sketch{Plane: pl, Entities: []*Entity{ellipse}})
+			sec, err := makePatchSection(&Sketch{Plane: pl, Entities: []*Entity{ellipse}}, true)
 			if err != nil {
 				return nil, err
 			}

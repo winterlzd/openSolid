@@ -526,7 +526,9 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ```
 
 - `surfaceExtrude` 传 `sketchId` 或内联 `plane`、`profile` 与 `depth`。例如 `{"kind":"surfaceExtrude","plane":"Front","profile":{"kind":"polyline","closed":false,"points":[[-20,-10],[10,-10],[10,20]]},"depth":24,"depth2":6}` 生成双向开放片体。`depth2` 为另一侧长度，`midplane:true` 按总深度居中，两者互斥。省略 `plane` 时默认上视面。
-- `surfaceLoft` 传 `profiles` 或按顺序排列的 `profileSketchIds`，默认直纹方式需要 2–16 个平行截面，必须单调排列且开闭一致。每个截面仅一条连续曲线，不能有内孔或分支。精确交换支持线和圆弧、整圆。`approxInput:true` 表示源曲线采用离散近似，不能输出精确 STEP / IGES。
+- `surfaceLoft` 传 `profiles` 或按顺序排列的 `profileSketchIds`，默认直纹方式需要 2–16 个平行截面，必须单调排列且开闭一致。每个截面仅一条连续曲线，不能有内孔或分支。精确交换支持直线、圆弧、整圆、完整椭圆和三次样条。`approxInput:true` 表示源曲线采用离散近似，不能输出精确 STEP / IGES。
+- `surfaceExtrude` 和直纹 `surfaceLoft` 支持未剪裁片体的 `inspect` 微分查询。指定 `what:"surfaces"`、`id` 和 `params:{"patch":0,"uv":[0.5,0.5]}`。曲线方向分片在前，截面间隔在后。某些旧版直纹面在同一段中使用不等角度的圆弧，无法按同一参数求导时会给出提示。
+- 实体 `loft` 和 `boundary` 也支持上述曲线，可用 `ruled:true`、`loftContinuity` 或 `blendEnds` 指定精确路径。用 `build_part` 运行[三截面椭圆风管](testdata/advanced/elliptic-loft.json)，再查询放样特征的 `what:"surfaces"`。`loftSkin.patchesPerContour` 为 `[8,8]`，第 0 至 7 片在外壁，第 8 至 15 片在内壁。查询基于封盖和布尔之前的侧面。
 - `surfaceTrim` 传 `sourceFeature`、`plane`、可选 `offset`。默认保留法向正侧，`reverse:true` 反向。仅允许活动片体，每次剪裁必须去除一部分且仍留下有效开放面。导入自由面组的源 ID 为 `import`。修改时使用 `manage_feature` 的 `action:"update"`、`featureId` 和 `params:{"trimPlane":"Front","trimOffset":36,"reverse":false}`。
 - `inspect` 的 `what:"surfaces"` 返回活动片体数量、近似面积、边界总长与环数。传 `id` 可查看已消耗片体的 `consumedBy`。`summary` 分开统计 `surfaceCount` 与 `surfaceArea`，片体不贡献实体体积。上例仅有一个片体，`what:"exact"` 的 `model.surfaceArea` 应为 4048.6834 mm²，`model.volume` 为 0。受支持的解析曲面可用 `step-exact` 与 `iges`。
 

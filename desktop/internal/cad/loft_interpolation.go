@@ -15,6 +15,7 @@ func (f *Feature) naturalLoft() bool {
 // Every interval is cubic in V. Patches are indexed by profile interval
 // and then by the common U spans of the analytic sections.
 type loftInterpolation struct {
+	linear    bool
 	control   *blendLaw
 	guided    bool
 	direction float64
@@ -82,7 +83,7 @@ func weightedLoftPoint(points []Vec3, coefficients []float64) Vec3 {
 func (s *surfaceLoft) interpolate() error {
 	n := len(s.sections)
 	if s.approx || n < 2 || n > maxSurfaceProfiles {
-		return fmt.Errorf("自然三次放样需要 2–16 个精确截面，仅支持直线、圆弧、圆和三次样条")
+		return fmt.Errorf("自然三次放样需要 2–16 个精确截面，支持直线、圆弧、圆、完整椭圆和三次样条")
 	}
 	data := new(loftInterpolation)
 	base := s.sections[0].plane

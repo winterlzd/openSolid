@@ -104,6 +104,13 @@ const exactRuledSolid int32 = 14
 // Reuse the analytic curve grid for both a free sheet and a closed loft.
 // The fourth header value is a trim count or the closed body's boolean mode.
 func (loft *surfaceLoft) exactSections(op, extra float64) ([]float64, error) {
+	if loft.interpolation != nil && loft.interpolation.linear {
+		loops := 1
+		if loft.closed {
+			loops = 2
+		}
+		return encodeSplineSheet(loft.interpolation.patches, loops, int(extra))
+	}
 	rows, cols := len(loft.sections), len(loft.breaks)-1
 	if loft.approx || (rows-1)*cols > 4096 {
 		return nil, fmt.Errorf("精确直纹放样需要解析截面且最多 4096 片")

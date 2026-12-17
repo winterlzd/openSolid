@@ -707,11 +707,18 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Notes:    "Use a natural or end-controlled solid loft id for its generating skin before capping and booleans. Use id for sampled bridge seams (gap mm, normal angle deg, transverse curvature jump 1/mm), even after sewing. Areas and boundary lengths are display estimates. Evaluation uses exact basis derivatives du,dv, normal du cross dv, signed mean curvature in 1/mm and Gaussian in 1/mm². At an internal knot use the right derivative. internalSeams checks internal meridians on all-circle bridges. For a NURBS thicken id, uv returns the source evaluation and both wallPoints, stage=beforeBoolean. Use what=exact to verify OCCT area.",
 		Example:  `{"what":"surfaces","params":{"uv":[0.5,0.5]}}`,
 	},
+	"surfaceExtrude": {
+		Tool: "create_feature", Kind: "surfaceExtrude", Summary: "Extrude one open or closed chain as a sheet without caps.",
+		Required: []string{"kind", "profile or sketchId", "depth"},
+		Optional: map[string]any{"plane": "sketch plane", "depth2": "extension on the opposite side", "midplane": "center total depth, omit depth2", "reverse": "reverse direction"},
+		Notes:    "Supports lines, arcs, circles, full ellipses and cubic splines. Use separate sheets for holes. Add two planar surfaceFill caps and surfaceKnit op=boss for a closed tube. Use inspect what=surfaces id=<feature> params.uv and patch to evaluate an untrimmed sheet.",
+		Example:  `{"kind":"surfaceExtrude","plane":"front","profile":{"kind":"ellipse","rx":8,"ry":6},"depth":10}`,
+	},
 	"surfaceLoft": {
 		Tool: "create_feature", Kind: "surfaceLoft", Summary: "Interpolate 2..16 ordered open or closed sections, one chain per sketch.",
 		Required: []string{"kind", "profiles or profileSketchIds"},
 		Optional: map[string]any{"params.loftContinuity": "natural for C2 interpolation through sections. Omit for ruled, parallel loft."},
-		Notes:    "Natural lofts use projected spacing along the first section normal. For tilted profiles use origin and normal. No holes, guides or folding back. U follows the profile. V runs between stations. inspect surfaces id=<feature> with params.uv and zero-based patch (U fastest).",
+		Notes:    "Lines, arcs, circles, full ellipses and cubic splines. Natural lofts use projected spacing along the first section normal. For tilted profiles use origin and normal. No holes, guides or folding back. U follows the profile. V runs between stations. inspect surfaces id=<feature> with params.uv and zero-based patch (U fastest).",
 		Example:  `{"kind":"surfaceLoft","params":{"loftContinuity":"natural"},"profiles":[{"plane":"front","profile":{"kind":"circle","radius":6}},{"plane":"front","offset":8,"profile":{"kind":"circle","radius":10}},{"plane":"front","offset":24,"profile":{"kind":"circle","radius":7}}]}`,
 	},
 	"surfaceBoundary": {
@@ -836,10 +843,10 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"loft": {
 		Tool:     "create_feature",
 		Kind:     "loft",
-		Summary:  "Loft through 2..16 sections. For hollow profiles supply matching profile.holes arrays (1..32 ports) in order. New hollow lofts default to natural.",
+		Summary:  "Loft through 2..16 sections including full ellipses and cubic splines. For hollow profiles supply matching profile.holes arrays (1..32 ports) in order. New hollow lofts default to natural.",
 		Required: []string{"kind", "profiles (len>=2) or profileSketchIds"},
-		Optional: map[string]any{"op": "boss|cut", "ruled": "bool", "loftContinuity": "natural (2..16 closed profiles at ordered stations) or normal|curvature (two closed profiles), no guides or ruled", "params.blendEnds": "instead of loftContinuity, two {continuity:G0|G1|G2,gain?:0.1..4}, no gain on G0", "guideSketchIds": "string[]", "merge": "bool"},
-		Example:  `{"kind":"loft","profiles":[{"plane":"top","offset":0,"profile":{"kind":"rect","width":40,"height":40}},{"plane":"top","offset":30,"profile":{"kind":"circle","radius":12}}]}`,
+		Optional: map[string]any{"op": "boss|cut", "ruled": "true for linear transition. Use ruled or loftContinuity or blendEnds for exact solids", "loftContinuity": "natural (2..16 closed profiles at ordered stations) or normal|curvature (two closed profiles), no guides or ruled", "params.blendEnds": "instead of loftContinuity, two {continuity:G0|G1|G2,gain?:0.1..4}, no gain on G0", "guideSketchIds": "string[]", "merge": "bool"},
+		Example:  `{"kind":"loft","ruled":true,"profiles":[{"plane":"top","offset":0,"profile":{"kind":"rect","width":40,"height":40}},{"plane":"top","offset":30,"profile":{"kind":"circle","radius":12}}]}`,
 	},
 	"boundary": {
 		Tool:     "create_feature",
@@ -1152,7 +1159,7 @@ func schemaIndexPayload() map[string]any {
 	feats := []string{
 		"extrude", "revolve", "hole", "fillet", "chamfer", "shell", "draft",
 		"sweep", "pipe", "loft", "boundary", "moveFace", "deleteFace", "replaceFace", "rib", "dome", "wrap", "splitLine", "thread", "cut_list", "weldment_profiles", "structuralMember", "weldmentTrim", "endCap", "gusset", "pattern", "circularPattern", "curvePattern", "sketchPattern",
-		"mirror", "scale", "combine", "moveCopyBody", "splitBody", "deleteKeepBody", "sheet", "surfaceLoft", "surfaceExtend", "surfaceOffset", "surfaceUntrim", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceNurbs", "surfaceKnit",
+		"mirror", "scale", "combine", "moveCopyBody", "splitBody", "deleteKeepBody", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceExtend", "surfaceOffset", "surfaceUntrim", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceNurbs", "surfaceKnit",
 	}
 	profs := []string{"rect", "circle", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}
 	return map[string]any{

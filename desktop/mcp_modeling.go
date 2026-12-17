@@ -4639,7 +4639,7 @@ func loftSolidSkin(t *docTab, id string) *cad.Feature {
 		return nil
 	}
 	f := t.partDoc.Feature(id)
-	if f == nil || (f.Kind != cad.FeatLoft && f.Kind != cad.FeatBoundary) || f.LoftContinuity == "" && len(f.BlendEnds) == 0 || f.Error != "" || f.Suppressed {
+	if f == nil || (f.Kind != cad.FeatLoft && f.Kind != cad.FeatBoundary) || !f.Ruled && f.LoftContinuity == "" && len(f.BlendEnds) == 0 || f.Error != "" || f.Suppressed {
 		return nil
 	}
 	return f
@@ -4693,7 +4693,9 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 				skin["patchesPerContour"] = intervals
 			}
 		}
-		if len(f.BlendEnds) != 0 {
+		if f.Ruled {
+			skin["ruled"] = true
+		} else if len(f.BlendEnds) != 0 {
 			skin["blendEnds"] = f.BlendEnds
 		} else {
 			skin["loftContinuity"] = f.LoftContinuity

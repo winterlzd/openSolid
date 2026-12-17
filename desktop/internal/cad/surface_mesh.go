@@ -19,7 +19,7 @@ func (d *Document) surfaceSections(f *Feature) (*surfaceLoft, error) {
 	var sections []surfaceSection
 	switch f.Kind {
 	case FeatSurfaceExtrude:
-		section, err := makeSurfaceSection(d.Sketch(f.SketchID))
+		section, err := makePatchSection(d.Sketch(f.SketchID), true)
 		if err != nil {
 			return nil, err
 		}
@@ -51,7 +51,7 @@ func (d *Document) surfaceSections(f *Feature) (*surfaceLoft, error) {
 				return nil, fmt.Errorf("同一个草图不能作为两个截面")
 			}
 			visited[id] = true
-			section, err := makePatchSection(d.Sketch(id), f.RationalPatch || f.naturalLoft() || f.controlledLoft())
+			section, err := makePatchSection(d.Sketch(id), f.Kind != FeatSurfaceBlend || f.RationalPatch)
 			if err != nil {
 				return nil, fmt.Errorf("第 %d 个截面，%w", i+1, err)
 			}
@@ -154,6 +154,10 @@ func (d *Document) alignLoftSections(f *Feature, sections []surfaceSection) (*su
 				return nil, err
 			}
 		}
+	} else if f.Kind != FeatSurfaceBlend && !shape.approx && shape.requiresLinearPatches() {
+		if err := shape.linearPatches(false); err != nil {
+			return nil, err
+		}
 	}
 	return shape, nil
 }
@@ -198,7 +202,7 @@ func (loft *surfaceLoft) samples() ([]float64, []int, error) {
 func surfaceBlend(a, b Vec3, t float64) Vec3 { return a.Add(b.Sub(a).Scale(t)) }
 
 func (loft *surfaceLoft) mesh(id string) (*Mesh, error) {
-	if loft.interpolation != nil {
+	if loft.interpolation != nil && !loft.interpolation.linear {
 		if law := loft.interpolation.control; law != nil {
 			return loft.meshWithLaw(id, *law)
 		}

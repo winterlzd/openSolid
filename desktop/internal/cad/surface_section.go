@@ -41,6 +41,7 @@ func makePatchSection(s *Sketch, preserveSplines bool) (surfaceSection, error) {
 	sec.plane = pl
 	count := 0
 	var parts []exactSeg
+	var fullEllipse bool
 	for _, e := range s.Entities {
 		if e == nil || e.Construction || e.Kind == EntityCenterline || e.Kind == EntityPoint {
 			continue
@@ -71,6 +72,19 @@ func makePatchSection(s *Sketch, preserveSplines bool) (surfaceSection, error) {
 		case EntityEllipse, EntitySpline:
 			if len(e.Pts) > maxSurfaceSegments {
 				return sec, fmt.Errorf("截面控制点过多")
+			}
+			if e.Kind == EntityEllipse && e.IsClosed() && preserveSplines {
+				if len(e.Pts) == 0 || !isFiniteVec2(e.Pts[0]) || !isFinite(e.Rx) || !isFinite(e.Ry) || !isFinite(e.Rotation) || min(e.Rx, e.Ry) <= surfaceJoinTol {
+					return sec, fmt.Errorf("截面椭圆半轴或中心无效")
+				}
+				a := ellipseLoop(e).segs[0]
+				a.p1, a.sweep = a.center.Sub(a.ctrl1), math.Pi
+				b := a
+				b.p0, b.p1 = a.p1, a.p0
+				parts = append(parts, a, b)
+				fullEllipse = true
+				sec.smooth = true
+				break
 			}
 			if e.Kind == EntitySpline && preserveSplines {
 				spans, err := SplineBezierSpans(e.Pts, e.IsClosed())
@@ -107,6 +121,20 @@ func makePatchSection(s *Sketch, preserveSplines bool) (surfaceSection, error) {
 		if len(parts) > maxSurfaceSegments {
 			return sec, fmt.Errorf("单个曲面截面最多 %d 段", maxSurfaceSegments)
 		}
+	}
+	if fullEllipse {
+		// Both halves share one complete support. They are known to meet
+		// only at their endpoints, so do not intersect their whole conics.
+		if count != 1 || len(parts) != 2 {
+			return sec, fmt.Errorf("曲面截面不能混用完整椭圆与其他曲线")
+		}
+		area := exactLoopSignedArea(parts)
+		if !isFinite(area) || area < exactAreaTol || !isFiniteVec2(parts[0].p0) || !isFiniteVec2(parts[0].p1) {
+			return sec, fmt.Errorf("椭圆截面退化或超出范围")
+		}
+		sec.segs, sec.closed = parts, true
+		sec.parameterize(false)
+		return sec, nil
 	}
 	if sec.circle && count != 1 {
 		return sec, fmt.Errorf("曲面需要单条连续轮廓，不能混用整圆与其他曲线")
@@ -264,6 +292,9 @@ func (s *surfaceSection) point(u float64) Vec3 {
 	if e.kind == 1 {
 		angle := e.startAngle() + e.sweep*s.arcParameter(i, u)
 		p = e.center.Add(V2(math.Cos(angle), math.Sin(angle)).Scale(e.radius))
+	}
+	if e.kind == exactEllipse {
+		p = e.ellipsePoint(e.ellipseLocal(e.p0).Angle()+e.sweep*s.arcParameter(i, u), 1)
 	}
 	if e.kind == 2 {
 		p = e.cubicBezier().Eval(t)

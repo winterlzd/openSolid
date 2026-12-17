@@ -129,6 +129,9 @@ func (def *sheetDefinition) apply(f *Feature) error {
 			}
 			pl := &x.sections[i].plane
 			pl.Origin = pl.Origin.Add(pl.Normal().Scale(dist))
+			if x.interpolation != nil && x.interpolation.linear {
+				return x.linearPatches(false)
+			}
 			return nil
 		}
 		sec := x.sections[0]

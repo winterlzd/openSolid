@@ -68,6 +68,11 @@ func spanPoles(s surfaceSection, lo, hi float64) []surfacePole {
 	t0, t1 := max(0., (lo-start)/length), min(1., (hi-start)/length)
 	pole := func(v Vec2) surfacePole { return surfacePole{s.plane.ToWorld(v), 1} }
 	switch e.kind {
+	case exactEllipse:
+		w := math.Cos(.5 * e.sweep * (t1 - t0))
+		mid := e.ellipseLocal(e.p0).Angle() + e.sweep*(t0+t1)*.5
+		q := e.ellipsePoint(mid, w)
+		return []surfacePole{{s.point(lo), 1}, {s.plane.ToWorld(q), w}, {s.point(hi), 1}}
 	case 1:
 		w := math.Cos(.5 * e.sweep * (t1 - t0))
 		mid := e.startAngle() + e.sweep*(t0+t1)*.5
@@ -272,9 +277,9 @@ func (d *Document) surfacePatches(f *Feature) ([]splinePatch, error) {
 			return nil, fmt.Errorf("该曲面没有可用的精确 B 样条控制网")
 		}
 		return []splinePatch{*def.spline}, nil
-	case FeatSurfaceLoft, FeatLoft, FeatBoundary:
-		if !f.naturalLoft() && !f.controlledLoft() {
-			return nil, fmt.Errorf("仅自然三次放样或端部控制放样支持片内微分查询")
+	case FeatSurfaceExtrude, FeatSurfaceLoft, FeatLoft, FeatBoundary:
+		if !f.naturalLoft() && !f.controlledLoft() && !f.Ruled && !f.IsOpenSurface() {
+			return nil, fmt.Errorf("请选择解析放样或拉伸曲面")
 		}
 		if len(f.LoftContours) > 0 {
 			lofts, err := d.hollowLofts(f)
@@ -283,7 +288,11 @@ func (d *Document) surfacePatches(f *Feature) ([]splinePatch, error) {
 			}
 			var patches []splinePatch
 			for _, l := range lofts {
-				patches = append(patches, l.interpolation.patches...)
+				ps, err := l.queryPatches()
+				if err != nil {
+					return nil, err
+				}
+				patches = append(patches, ps...)
 			}
 			return patches, nil
 		}
@@ -291,7 +300,7 @@ func (d *Document) surfacePatches(f *Feature) ([]splinePatch, error) {
 		if err != nil {
 			return nil, err
 		}
-		return loft.interpolation.patches, nil
+		return loft.queryPatches()
 	case FeatSurfaceNurbs:
 		patch, err := f.Net.patch()
 		if err != nil {
@@ -335,6 +344,17 @@ func (d *Document) EvaluateSurface(id string, index int, u, v float64) (SurfaceE
 		def, err := d.changedSheet(f.ID)
 		if err != nil {
 			return SurfaceEvaluation{}, 0, err
+		}
+		if def.extruded != nil {
+			ps, err := def.extruded.queryPatches()
+			if err != nil {
+				return SurfaceEvaluation{}, 0, err
+			}
+			if index < 0 || index >= len(ps) {
+				return SurfaceEvaluation{}, len(ps), fmt.Errorf("曲面片编号须为 0 到 %d", len(ps)-1)
+			}
+			q, err := ps[index].at(u, v)
+			return q, len(ps), err
 		}
 		if index != 0 {
 			return SurfaceEvaluation{}, 1, fmt.Errorf("单片曲面编号为 0")

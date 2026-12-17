@@ -17,7 +17,7 @@ func loftProfileRings(s *Sketch, anchors []string) ([]*Sketch, []string, error) 
 	var rings [][]exactSeg
 	if _, err := collectExactProfile(s, nil, &rings); err != nil {
 		// Keep the existing path for a single legacy contour, e.g. an
-		// approximated ellipse. Never ignore a lost saved association.
+		// approximated elliptic arc. Never ignore a lost saved association.
 		if len(anchors) == 0 {
 			if sec, e := makePatchSection(s, true); e == nil && sec.closed {
 				return nil, nil, nil
@@ -194,12 +194,12 @@ func (d *Document) hollowLofts(f *Feature) ([]*surfaceLoft, error) {
 			byRing = make([][]surfaceSection, len(rows))
 		}
 		for j, sk := range rows {
-			sec, err := makePatchSection(sk, !f.Ruled)
+			sec, err := makePatchSection(sk, true)
 			if err != nil {
 				return nil, fmt.Errorf("第 %d 个截面轮廓 %d，%w", i+1, j, err)
 			}
 			if !sec.closed || sec.approx {
-				return nil, fmt.Errorf("第 %d 个截面轮廓 %d 需要精确闭环；样条请选择自然三次或端部控制", i+1, j)
+				return nil, fmt.Errorf("第 %d 个截面轮廓 %d 需要精确闭环", i+1, j)
 			}
 			byRing[j] = append(byRing[j], sec)
 		}
@@ -262,7 +262,11 @@ func (d *Document) LoftPatchCounts(f *Feature) ([]int, error) {
 	}
 	out := make([]int, len(lofts))
 	for i, l := range lofts {
-		out[i] = (len(l.breaks) - 1) * (len(l.sections) - 1)
+		ps, err := l.queryPatches()
+		if err != nil {
+			return nil, err
+		}
+		out[i] = len(ps)
 	}
 	return out, nil
 }

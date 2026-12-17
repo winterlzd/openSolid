@@ -315,17 +315,21 @@ func TestCappedRuledInvalidInputs(t *testing.T) {
 		t.Fatal("expected cappedMesh to reject open profile")
 	}
 
-	// Approximate (ellipse) closed profile must be rejected by cappedMesh.
+	// Complete ellipses now generate exact rational spans.
 	e0 := &Sketch{ID: "e0", Plane: PlaneXY(), Entities: []*Entity{{ID: "el0", Kind: EntityEllipse, Pts: []Vec2{V2(0, 0)}, Rx: 10, Ry: 6}}}
 	e1 := &Sketch{ID: "e1", Plane: PlaneXY(), Entities: []*Entity{{ID: "el1", Kind: EntityEllipse, Pts: []Vec2{V2(0, 0)}, Rx: 8, Ry: 5}}}
 	e1.Plane.Origin.Z = 20
 	d.Sketches = []*Sketch{e0, e1}
-	approxLoft, err := d.surfaceSections(&Feature{Kind: FeatSurfaceLoft, ProfileSketchIDs: []string{"e0", "e1"}})
+	elliptic, err := d.surfaceSections(&Feature{Kind: FeatSurfaceLoft, ProfileSketchIDs: []string{"e0", "e1"}})
 	if err != nil {
 		t.Fatalf("expected ellipse surfaceSections to succeed, got: %v", err)
 	}
-	if _, err := approxLoft.cappedMesh("approx"); err == nil {
-		t.Fatal("expected cappedMesh to reject approximate ellipse profile")
+	if _, err := elliptic.cappedMesh("ellipse"); err != nil || elliptic.approx {
+		t.Fatalf("expected exact ellipse caps, got %v", err)
+	}
+	elliptic.approx = true
+	if _, err := elliptic.cappedMesh("approx"); err == nil {
+		t.Fatal("expected cappedMesh to reject approximate profile")
 	}
 
 	// Nil loft must be rejected.

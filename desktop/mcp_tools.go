@@ -1390,6 +1390,11 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 	}
 	if f.Kind.IsSurface() || f.Kind == cad.FeatThicken {
 		describeSurface(item, f)
+		if f.Kind.IsSurface() && t.partBuild != nil {
+			if surface := t.partBuild.Surface(f.ID); surface != nil && surface.PatchCount > 0 {
+				item["patchCount"] = surface.PatchCount
+			}
+		}
 		if f.Kind == cad.FeatThicken {
 			if _, report := normalWallInput(t, f.ID); report != nil {
 				item["normalWall"] = report

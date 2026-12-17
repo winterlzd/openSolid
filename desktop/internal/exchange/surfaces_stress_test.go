@@ -247,12 +247,12 @@ func TestRejectNonModifyingSheetCuts(t *testing.T) {
 
 func TestApproximateSheetNotExact(t *testing.T) {
 	doc, _, _ := ruledFixture("cylinder")
-	doc.Sketches[0].Entities[0] = &cad.Entity{ID: "ellipse", Kind: cad.EntityEllipse, Pts: []cad.Vec2{cad.V2(0, 0)}, Rx: 18, Ry: 10}
+	doc.Sketches[0].Entities[0] = &cad.Entity{ID: "ellipse", Kind: cad.EntityEllipse, Pts: []cad.Vec2{cad.V2(0, 0)}, Rx: 18, Ry: 10, EndAngle: math.Pi}
 	b := doc.Rebuild()
 	if err := doc.CheckGeometryHistory(b); err != nil || !b.Surfaces[0].ApproxInput {
 		t.Fatal(err)
 	}
 	if _, err := doc.ExactHistory(b); err == nil {
-		t.Fatal("faceted ellipse emitted as exact")
+		t.Fatal("faceted partial ellipse emitted as exact")
 	}
 }

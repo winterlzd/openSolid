@@ -35,7 +35,7 @@ func (d *Document) ruledSections(f *Feature) (*surfaceLoft, error) {
 		return nil, err
 	}
 	if !loft.closed || loft.approx {
-		return nil, fmt.Errorf("直纹实体放样需要直线、圆或圆弧组成的闭合单环截面")
+		return nil, fmt.Errorf("直纹实体放样需要直线、圆、圆弧、完整椭圆或三次样条组成的闭合截面")
 	}
 	if (len(loft.sections)-1)*(len(loft.breaks)-1) > 4096 {
 		return nil, fmt.Errorf("直纹放样最多支持 4096 个侧面片")
@@ -62,7 +62,7 @@ func (loft *surfaceLoft) wallMesh(id string, rims *loftRims) (*Mesh, error) {
 		return nil, fmt.Errorf("直纹实体放样仅支持闭合截面")
 	}
 	if loft.approx {
-		return nil, fmt.Errorf("直纹实体放样仅支持直线与圆弧构成的精确截面")
+		return nil, fmt.Errorf("直纹实体放样需要可精确解析的截面")
 	}
 
 	base := loft.sections[0].plane

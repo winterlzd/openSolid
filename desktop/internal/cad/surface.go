@@ -315,6 +315,8 @@ func (d *Document) evaluateSurface(f *Feature, res *BuildResult) (*Mesh, Surface
 			}
 			if def.spline != nil {
 				info.PatchCount = 1
+			} else if def.extruded != nil && def.extruded.interpolation != nil {
+				info.PatchCount = len(def.extruded.interpolation.patches)
 			}
 			mesh, err = def.mesh(f.ID)
 		}

@@ -21,6 +21,11 @@ func (e exactSeg) ellipseLocal(p Vec2) Vec2 {
 	return V2(d.Dot(e.ctrl1)/e.ctrl1.Dot(e.ctrl1), d.Dot(e.ctrl2)/e.ctrl2.Dot(e.ctrl2))
 }
 
+func (e exactSeg) ellipsePoint(t, weight float64) Vec2 {
+	s, c := math.Sincos(t)
+	return e.center.Add(e.ctrl1.Scale(c / weight)).Add(e.ctrl2.Scale(s / weight))
+}
+
 func (e exactSeg) ellipseExtents() Vec2 {
 	return V2(math.Hypot(e.ctrl1.X, e.ctrl2.X), math.Hypot(e.ctrl1.Y, e.ctrl2.Y))
 }

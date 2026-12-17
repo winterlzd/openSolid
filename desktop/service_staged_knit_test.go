@@ -137,7 +137,7 @@ func TestExactStagedKnitAndAttachedHole(t *testing.T) {
 	}
 }
 
-func TestExactStagedKnitRejectsConsumedAndApproximateInputs(t *testing.T) {
+func TestExactStagedKnitRejectsConsumedAndMismatchedInputs(t *testing.T) {
 	requireOCCT(t)
 	for _, tc := range []struct {
 		name, reason string
@@ -147,8 +147,8 @@ func TestExactStagedKnitRejectsConsumedAndApproximateInputs(t *testing.T) {
 			ops[4].(map[string]any)["surfaceIds"] = []any{"$op3", "$op4", "$op1"}
 		}},
 		{"gap at cap", "边界", func(ops []any) { ops[3].(map[string]any)["offset"] = 10.1 }},
-		{"approximate source group", "需要解析片体", func(ops []any) {
-			for _, i := range []int{0, 1, 3} {
+		{"incompatible ellipse cap", "边界", func(ops []any) {
+			for _, i := range []int{0, 1} {
 				ops[i].(map[string]any)["profile"] = map[string]any{"kind": "ellipse", "rx": 8, "ry": 6}
 			}
 		}},

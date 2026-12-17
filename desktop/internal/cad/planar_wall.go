@@ -129,7 +129,7 @@ func (def *planarFill) side(f *Feature, a, b Vec3, cuts []SurfaceBody, edges []f
 		case 1:
 			wall.Planar, wall.Kind = false, SurfaceCylinder
 			wall.Origin, wall.Normal, wall.Radius = pl.ToWorld(curve.center), n, curve.radius
-		case 2:
+		case 2, exactEllipse:
 			wall.Planar, wall.Kind, wall.splineWall, wall.Normal = false, SurfaceGeneral, true, n
 		}
 		return wall, nil
