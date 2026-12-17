@@ -7107,11 +7107,12 @@ func TestMCPMassMeasurementBasisAndGuards(t *testing.T) {
 	if math.Abs(num(d, "volume")-v) > .0001 || state.Revision != int(num(mat, "revision")) {
 		t.Fatal("different volume or revision", d, x)
 	}
-	// Preserve heterogeneous material weights when a single B-Rep
-	// moment integral cannot represent the density distribution.
+	// Adding a second material keeps the geometry basis and changes
+	// the density weighting. OCCT integrates each body independently.
 	c.mustTool("create_primitive", obj{"kind": "box", "plane": "front", "center": []float64{20, 0}, "width": 5, "height": 4, "depth": 7, "merge": false})
 	y := c.mustTool("inspect", obj{"what": "mass"})
-	if y["basis"] != "mesh" || num(y, "density") <= 2700 || num(y, "density") >= 7850 {
+	if y["basis"] != x["basis"] || y["densityBasis"] != "per-body" || num(y, "density") <= 2700 || num(y, "density") >= 7850 ||
+		y["basis"] == "occt" && math.Abs(num(y, "mass")-(63*math.Pi*2700+140*7850)*1e-9) > 1e-12 {
 		t.Fatal("lost body materials", y)
 	}
 	z := c.mustTool("inspect", obj{"what": "mass", "density": 1000})
