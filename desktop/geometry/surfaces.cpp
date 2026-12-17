@@ -34,6 +34,10 @@
 #include <Bnd_Box.hxx>
 #include <gp_Ax2.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <TopTools_ListOfShape.hxx>
+#include <gp_Ax1.hxx>
 #include <BRep_Builder.hxx>
 #include <GC_MakeArcOfCircle.hxx>
 #include <Geom_TrimmedCurve.hxx>
@@ -384,6 +388,95 @@ TopoDS_Shape checkedSolid(TopoDS_Shell shell) {
     return solid;
 }
 
+// OSG1 solid 14/9. Carry the actual end edge of one segment into
+// the next. This preserves planar, cylindrical and toroidal walls through
+// elbows in different planes and avoids fitting a surface to a polygon.
+TopoDS_Shape profilePathTool(const std::vector<double> &p) {
+    check(p.size()>=5 && p[1]==std::trunc(p[1]) && p[1]>=1 && p[1]<=1024 &&
+          p[2]==std::trunc(p[2]) && p[2]>=1 && p[2]<=257 &&
+          (p[4]==0 || p[4]==1), "扫描轮廓或路径段数无效");
+    const auto steps=static_cast<size_t>(p[1]), rings=static_cast<size_t>(p[2]);
+    const bool closed=p[4]!=0;
+    size_t cursor=5+steps*7, faces=0;
+    TopTools_ListOfShape args,holes;
+    TopoDS_Shape outer;
+    double expected=0.;
+    for (size_t ring=0; ring<rings; ++ring) {
+        check(cursor<p.size() && p[cursor]==std::trunc(p[cursor]) &&
+              p[cursor]>=2 && p[cursor]<=2048, "扫描截面边数无效");
+        const auto cols=static_cast<size_t>(p[cursor++]);
+        faces+=steps*cols;
+        check(faces<=4096 && cursor+cols*10<=p.size(), "扫描侧壁数量超出范围");
+        BRepBuilderAPI_Sewing sewing(1.e-6);
+        if (!closed) sewing.Add(cap(p.data()+cursor,cols));
+        BRepBuilderAPI_MakeWire end;
+        for (size_t j=0; j<cols; ++j,cursor+=10) {
+            auto edge=curve(p.data()+cursor);
+            for (size_t k=0; k<steps; ++k) {
+                const double *motion=p.data()+5+7*k;
+                const gp_Vec v(motion[1],motion[2],motion[3]);
+                TopoDS_Shape next;
+                if (motion[0]==0.) {
+                    check(v.Magnitude()>1.e-7, "扫描直线过短");
+                    BRepPrimAPI_MakePrism prism(edge,v,Standard_True,Standard_True);
+                    check(prism.IsDone(), "扫描直线段失败");
+                    sewing.Add(prism.Shape());
+                    next=prism.LastShape();
+                } else {
+                    const gp_Vec axis(motion[4],motion[5],motion[6]);
+                    check(motion[0]>0 && motion[0]<2.*std::acos(-1.) &&
+                          std::abs(axis.Magnitude()-1.)<1.e-7, "扫描转角或旋转轴无效");
+                    BRepPrimAPI_MakeRevol turn(edge,gp_Ax1(point(motion+1),gp_Dir(axis)),
+                                              motion[0],Standard_True);
+                    check(turn.IsDone(), "扫描圆弧段失败");
+                    sewing.Add(turn.Shape());
+                    next=turn.LastShape();
+                }
+                check(!next.IsNull() && next.ShapeType()==TopAbs_EDGE, "扫描末端边界丢失");
+                edge=TopoDS::Edge(next);
+            }
+            if (!closed) {
+                end.Add(edge);
+                check(end.IsDone(), "扫描末端线框断开");
+            }
+        }
+        if (!closed) {
+            check(end.Wire().Closed(), "扫描末端未闭合");
+            BRepBuilderAPI_MakeFace face(end.Wire(),Standard_True);
+            check(face.IsDone(), "扫描末端封盖失败");
+            sewing.Add(face.Face());
+        }
+        sewing.Perform();
+        const auto &skin=sewing.SewedShape();
+        check(sewing.NbFreeEdges()==0 && sewing.NbMultipleEdges()==0 &&
+              sewing.NbDegeneratedShapes()==0 && !skin.IsNull() && skin.ShapeType()==TopAbs_SHELL,
+              "扫描侧壁未形成单一闭壳");
+        BRepAlgoAPI_Check self(skin,Standard_False,Standard_True);
+        check(!self.HasErrors() && self.IsValid(), "扫描侧壁自相交");
+        const auto body=checkedSolid(TopoDS::Shell(skin));
+        if (ring==0) {
+            outer=body;
+            args.Append(body);
+            expected=solidVolume(body);
+        } else {
+            holes.Append(body);
+            expected-=solidVolume(body);
+        }
+    }
+    check(cursor==p.size() && expected>1.e-8, "扫描轮廓数据或体积无效");
+    if (holes.IsEmpty()) return outer;
+    BRepAlgoAPI_Cut cut;
+    cut.SetArguments(args);
+    cut.SetTools(holes);
+    cut.SetNonDestructive(Standard_True);
+    cut.Build();
+    check(cut.IsDone() && !cut.HasErrors() && !cut.Shape().IsNull() &&
+          count(cut.Shape(), TopAbs_SOLID)==1 &&
+          std::abs(solidVolume(cut.Shape())-expected)<=std::max(1.e-6,expected*1.e-6),
+          "扫描内孔与实体壁相交或截面退化");
+    return cut.Shape();
+}
+
 // OSG1 solid 14/6 uses the same tensor-product representation as an
 // open sheet. The fourth value selects the Boolean mode, never a trim.
 // Derive both planar caps from the actual free wires. A second evaluation
@@ -507,6 +600,7 @@ TopoDS_Shape knitSolid(const std::vector<double> &p) {
 }
 
 TopoDS_Shape ruledSolid(const std::vector<double> &p) {
+    if (p.size()>=5 && p[0]==9) return profilePathTool(p);
     if (p.size() >= 4 && p[0] == 6) return cappedSpline(p);
     check(p.size()>=4 && (p[0]==2 || (p[0]==3 && p[1]<=3) || (p[0]==4 && p[1]==2)) &&
           p[1]==std::trunc(p[1]) && p[2]==std::trunc(p[2]) &&

@@ -7,14 +7,16 @@ import (
 
 // SweepOptions configures sweep orientation, twist, thin walls, and guides.
 type SweepOptions struct {
-	EndScale   float64   `json:"endScale,omitempty"`
-	TwistDeg   float64   `json:"twistDeg,omitempty"`
-	KeepNormal bool      `json:"keepNormal,omitempty"`
-	Thin       bool      `json:"thin,omitempty"`
-	Thickness  float64   `json:"thickness,omitempty"`
-	Guides     []*Sketch `json:"-"`
-	Guides3D   [][]Vec3  `json:"-"` // port-sketch3d: 3D guide curves from Sketch3D
-	FeatureID  string    `json:"-"`
+	spineTangents []Vec3
+	spineGroups   [][]int
+	EndScale      float64   `json:"endScale,omitempty"`
+	TwistDeg      float64   `json:"twistDeg,omitempty"`
+	KeepNormal    bool      `json:"keepNormal,omitempty"`
+	Thin          bool      `json:"thin,omitempty"`
+	Thickness     float64   `json:"thickness,omitempty"`
+	Guides        []*Sketch `json:"-"`
+	Guides3D      [][]Vec3  `json:"-"` // port-sketch3d: 3D guide curves from Sketch3D
+	FeatureID     string    `json:"-"`
 }
 
 // PathPolyline assembles a sketch's open or closed continuous curve chain.
@@ -221,6 +223,9 @@ func sweepProfileAlongPath(profile *Sketch, world []Vec3, closed bool, opts Swee
 		}
 	}
 
+	if len(opts.spineTangents) == n {
+		tan = opts.spineTangents
+	}
 	initial, err := sweepStartFrame(profile.Plane, tan[0])
 	if err != nil {
 		return nil, err
@@ -303,7 +308,10 @@ func sweepProfileAlongPath(profile *Sketch, world []Vec3, closed bool, opts Swee
 	if closed {
 		segCount = n
 	}
-	pathGroups := groupSmoothVec3Segments(segTan[:segCount], closed)
+	pathGroups := opts.spineGroups
+	if len(pathGroups) == 0 {
+		pathGroups = groupSmoothVec3Segments(segTan[:segCount], closed)
+	}
 	straightPath := func(pg []int) bool {
 		if len(pg) <= 1 {
 			return true

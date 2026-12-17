@@ -545,6 +545,7 @@ func TestStrictAdvancedMCPExamples(t *testing.T) {
 	}{
 		{"shell", 9024}, {"loft", 25 * math.Pi * (50 + 25*181./462)},
 		{"fillet", 20 * (1200 - (4-math.Pi)*919./315.)}, {"sweep-linear", 1120},
+		{"spatial-sweep", 64 * (100 + 15*math.Pi)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := os.ReadFile(filepath.Join("testdata", "advanced", tc.name+".json"))

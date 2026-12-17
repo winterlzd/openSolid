@@ -737,9 +737,9 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool:     "create_feature",
 		Kind:     "sweep",
 		Summary:  "Sweep 2D profile along a path curve/sketch/pathProfile.",
-		Required: []string{"kind", "profile|sketchId", "pathProfile|pathSketchId|pathCurveId"},
-		Optional: map[string]any{"op": "boss|cut", "plane": "top|front|right|left", "pathPlane": "front|right|left|top", "twistDeg": "number", "endScale": "0.01..100, linear by arc length on open paths", "merge": "bool"},
-		Notes:    "For requireExact:true use a single straight 2D line normal to one closed line/arc/circle profile, with no twist, guides or thin wall. End scale is measured about the path, not the profile centroid.",
+		Required: []string{"kind", "profile|sketchId", "pathProfile|pathSketchId|pathCurveId|pathPoints3d"},
+		Optional: map[string]any{"op": "boss|cut", "plane": "top|front|right|left", "pathPlane": "front|right|left|top", "pathPoints3d": "[[x,y,z],...] world polyline", "bendRadius": "mm for automatic tangent elbows", "holes": "profile[]", "twistDeg": "number", "endScale": "0.01..100, linear by arc length on open paths", "merge": "bool"},
+		Notes:    "Exact sweeps support a straight taper or a constant profile with holes along tangent lines/arcs or a rounded spatial polyline. Use bendRadius larger than profile reach. Twist and guide scaling are display only.",
 		Example:  `{"kind":"sweep","plane":"top","profile":{"kind":"circle","radius":4},"pathPlane":"front","pathProfile":{"kind":"polyline","points":[[0,0],[0,20],[20,30]],"closed":false}}`,
 	},
 	"pipe": {
@@ -792,7 +792,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"curvePattern": {
 		Tool: "create_feature", Kind: "curvePattern",
 		Summary:  "Pattern by arc length. Count includes the seed. Closed paths skip the duplicate endpoint.",
-		Required: []string{"kind", "count", "pathSketchId|pathCurveId|pathProfile"},
+		Required: []string{"kind", "count", "pathSketchId|pathCurveId|pathProfile|pathPoints3d"},
 		Optional: map[string]any{"sourceFeature": "feature ID, omit to repeat first body", "equalSpacing": "bool", "distance": "step length in mm", "tangentAlign": "bool", "pathPlane": "front|top|right", "pathOffset": "mm"},
 		Example:  `{"kind":"curvePattern","sourceFeature":"f2","count":6,"pathPlane":"front","pathProfile":{"kind":"circle","radius":25},"equalSpacing":true,"tangentAlign":true}`,
 	},

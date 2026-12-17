@@ -225,6 +225,7 @@ type mcpFeatureArgs struct {
 	PathPlane        string                `json:"pathPlane,omitempty"`
 	PathOffset       float64               `json:"pathOffset,omitempty"`
 	PathProfile      *mcpProfileSpec       `json:"pathProfile,omitempty"`
+	PathPoints3D     [][]float64           `json:"pathPoints3d,omitempty"`
 	Depth            float64               `json:"depth,omitempty"`
 	Depth2           float64               `json:"depth2,omitempty"`
 	EndCondition     string                `json:"endCondition,omitempty"`
@@ -2298,6 +2299,28 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 	case "boundary_cut":
 		kind = cad.FeatBoundary
 		op = "cut"
+	}
+	if len(args.PathPoints3D) > 0 {
+		if (kind != cad.FeatSweep && kind != cad.FeatCurvePattern) || len(args.PathPoints3D) < 2 || len(args.PathPoints3D) > 1025 || args.PathProfile != nil || args.PathSketchID != "" || args.PathCurveID != "" || args.PathPlane != "" || args.PathOffset != 0 {
+			return "", fmt.Errorf("pathPoints3d 需要 2 到 1025 个世界坐标，仅用于扫描或曲线阵列，不能同时指定其他路径")
+		}
+		sk := &cad.Sketch3D{ID: doc.NewID("sk3d"), Name: fmt.Sprintf("空间路径%d", len(doc.Sketches3D)+1), Hidden: true}
+		var prev cad.Vec3
+		for i, xyz := range args.PathPoints3D {
+			if len(xyz) != 3 {
+				return "", fmt.Errorf("路径第 %d 点需要 [x,y,z] 坐标", i+1)
+			}
+			p := cad.V3(xyz[0], xyz[1], xyz[2])
+			if i > 0 {
+				if p.Dist(prev) < 1e-6 {
+					return "", fmt.Errorf("空间路径第 %d 段过短", i)
+				}
+				sk.Entities = append(sk.Entities, &cad.Entity3D{ID: doc.NewID("e"), Kind: cad.Entity3DLine, Pts: []cad.Vec3{prev, p}})
+			}
+			prev = p
+		}
+		doc.Sketches3D = append(doc.Sketches3D, sk)
+		args.PathSketchID = sk.ID
 	}
 	if len(args.GuidePoints3D) > 0 && kind != cad.FeatBoundary {
 		return "", fmt.Errorf("guidePoints3d 仅用于边界凸台或边界切除")

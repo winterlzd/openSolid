@@ -140,8 +140,8 @@ func (f *Feature) validateFeatureOptions() error {
 	if f.Kind == FeatPipe {
 		return f.validatePipe()
 	}
-	if f.BendRadius != 0 {
-		return fmt.Errorf("中心线弯曲半径仅适用于管路扫描")
+	if f.BendRadius != 0 && (f.Kind != FeatSweep || !isFinite(f.BendRadius) || f.BendRadius <= 0) {
+		return fmt.Errorf("弯曲半径须为正数，适用于管路或定截面轮廓扫描")
 	}
 	if f.Ruled {
 		return f.validateRuled()

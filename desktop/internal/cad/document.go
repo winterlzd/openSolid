@@ -895,6 +895,13 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			Guides3D:  guides3D,
 			FeatureID: f.ID,
 		}
+		if spine, err := d.profileSpine(f); err == nil {
+			if d.Sketch3D(f.PathSketchID) != nil || len(spine.moves) > 1 || spine.moves[0].angle != 0 || f.BendRadius != 0 {
+				return spine.display(d.Sketch(f.SketchID), swOpts)
+			}
+		} else if f.BendRadius != 0 {
+			return nil, err
+		}
 		// Support 3D curves (Helix/Projected/Composite), 3D sketches, and 2D sketches as Sweep path
 		pathID := f.PathCurveID
 		if pathID == "" {
@@ -1210,7 +1217,7 @@ func (d *Document) forStorage() *Document {
 		if d.sectionBlend(f) {
 			cp.Version = max(cp.Version, 25)
 		}
-		if f.Kind == FeatBoundary && (f.Ruled || f.naturalLoft()) {
+		if f.Kind == FeatBoundary && (f.Ruled || f.naturalLoft()) || f.Kind == FeatSweep && f.BendRadius != 0 {
 			cp.Version = max(cp.Version, 29)
 		}
 		if f.naturalLoft() {
@@ -1289,6 +1296,9 @@ func (d *Document) validateLoaded() error {
 		}
 	}
 	for i, f := range d.Features {
+		if d.Version < 29 && f.Kind == FeatSweep && f.BendRadius != 0 {
+			return fmt.Errorf("轮廓扫描自动弯头需要版本 29 或更高的文档")
+		}
 		if d.Version < 29 && f.Kind == FeatBoundary && (f.Ruled || f.naturalLoft()) {
 			return fmt.Errorf("精确边界实体需要版本 29 或更高的文档")
 		}

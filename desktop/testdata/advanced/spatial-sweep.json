@@ -1,0 +1,12 @@
+{
+  "title":"双弯矩形空心型材",
+  "strict":true,
+  "requireExact":true,
+  "ops":[
+    {"type":"feature","kind":"sweep","plane":"front",
+     "profile":{"kind":"rect","width":12,"height":8},
+     "holes":[{"kind":"rect","width":8,"height":4}],
+     "pathPoints3d":[[0,0,0],[0,0,50],[70,0,50],[70,40,50]],
+     "bendRadius":15}
+  ]
+}

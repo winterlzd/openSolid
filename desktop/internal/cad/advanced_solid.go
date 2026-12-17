@@ -214,6 +214,17 @@ func sampledSweepPath(world []Vec3, closed bool, opts SweepOptions, regions []Lo
 	if closed && math.Abs(math.Remainder(twist, 360)) > 1e-6 {
 		return nil, fmt.Errorf("闭合路径的扭转角必须为 360° 的整数倍")
 	}
+	profileSize := 0
+	for _, region := range regions {
+		profileSize += len(region.Outer)
+		for _, hole := range region.Holes {
+			profileSize += len(hole)
+		}
+	}
+	const angleStep = 3.
+	if profileSize == 0 || len(world)+int(math.Ceil(twist/angleStep)) > 500000/profileSize {
+		return nil, fmt.Errorf("扫描网格过大，请简化轮廓或路径")
+	}
 	if twist <= 1e-6 && opts.EndScale == 0 {
 		return world, nil
 	}
@@ -228,17 +239,6 @@ func sampledSweepPath(world []Vec3, closed bool, opts SweepOptions, regions []Lo
 			return nil, fmt.Errorf("扫描路径含无效线段")
 		}
 		total += d
-	}
-	profileSize := 0
-	for _, region := range regions {
-		profileSize += len(region.Outer)
-		for _, hole := range region.Holes {
-			profileSize += len(hole)
-		}
-	}
-	const angleStep = 3.
-	if profileSize == 0 || len(world)+int(math.Ceil(twist/angleStep)) > 500000/profileSize {
-		return nil, fmt.Errorf("扫描网格过大，请简化轮廓或路径")
 	}
 	if twist <= angleStep {
 		return world, nil
