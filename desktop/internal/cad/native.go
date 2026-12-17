@@ -131,7 +131,7 @@ type NativeEvaluator func(*ExactPlan) (*ImportedBody, *ExactMetrics, error)
 func (b *BuildResult) ActivateNative(d *Document, previous *BuildResult, evaluate NativeEvaluator) error {
 	b.Kernel = KernelStatus{Source: "empty", Required: d.RequireExact}
 	b.checkpoint = nil
-	b.nativeSolid = nil
+	b.nativeBodies, b.nativeMetrics = nil, nil
 	b.olderCheckpoints = nil
 	if !d.RequireExact {
 		for _, f := range d.Features {
@@ -237,13 +237,29 @@ func (b *BuildResult) OutputBodies() []*Mesh {
 		return nil
 	}
 	if b.HasNativeSolid() {
-		return []*Mesh{b.nativeSolid}
+		return b.nativeBodies
 	}
 	return b.Bodies
 }
 
 func (b *BuildResult) HasNativeSolid() bool {
-	return b != nil && b.nativeSolid != nil && b.checkpoint != nil && !b.Retained
+	return b != nil && len(b.nativeBodies) != 0 && b.checkpoint != nil && !b.Retained
+}
+
+// BodyMeasures returns exact solid-only measures in logical (selection)
+// order. A failed body assignment must never expose another body's mass.
+func (b *BuildResult) BodyMeasures(index int) (volume, area float64, ok bool) {
+	if b == nil || b.Retained || index < 0 || index >= len(b.Bodies) {
+		return
+	}
+	if b.HasNativeSolid() && index < len(b.nativeMetrics) {
+		m := b.nativeMetrics[index]
+		return m.Volume, m.Area - m.SurfaceArea, true
+	}
+	if m := b.Kernel.Metrics; m != nil && len(b.Bodies) == 1 && m.Solids > 0 {
+		return m.Volume, m.Area - m.SurfaceArea, true
+	}
+	return
 }
 
 // SolidCheck tests edge incidence on the actual output tessellation, even
@@ -252,10 +268,14 @@ func (b *BuildResult) HasNativeSolid() bool {
 func (b *BuildResult) SolidCheck() CheckGeometryResult {
 	c := CheckGeometry(b.OutputBodies())
 	if b.HasNativeSolid() {
-		c.TotalVolume, c.MinVolume = b.checkpoint.metrics.Volume, b.checkpoint.metrics.Volume
+		c.TotalVolume = b.checkpoint.metrics.Volume
+		c.MinVolume = b.nativeMetrics[0].Volume
+		for _, m := range b.nativeMetrics[1:] {
+			c.MinVolume = min(c.MinVolume, m.Volume)
+		}
 		c.Source = "occt"
 		if c.Valid {
-			c.Summary = fmt.Sprintf("OCCT 检查通过，1 个实体，%d 个三角面，0 开放边，体积 %.3f mm³", c.TriangleCount, c.TotalVolume)
+			c.Summary = fmt.Sprintf("OCCT 检查通过，%d 个实体，%d 个三角面，0 开放边，体积 %.3f mm³", c.BodyCount, c.TriangleCount, c.TotalVolume)
 		}
 	}
 	return c
@@ -265,24 +285,133 @@ func (b *BuildResult) SolidCheck() CheckGeometryResult {
 // Keep the export mesh even if the surface/edge bijection fails. Display
 // it only if all analytical supports are unambiguous.
 func (b *BuildResult) applyNativeDisplay(cp *nativeCheckpoint) bool {
-	if cp.metrics.Solids != 1 || cp.metrics.SurfaceFaces != 0 || len(b.Bodies) != 1 {
+	if cp.metrics.Solids == 0 || cp.metrics.SurfaceFaces != 0 || int(cp.metrics.Solids) != len(b.Bodies) {
 		return false
 	}
-	_, native, _, _, err := cp.body.decode(true)
-	if err != nil || native == nil || !CheckGeometry([]*Mesh{native}).Valid {
+	_, parts, _, _, err := cp.body.decodeParts(true)
+	if err != nil || len(parts) != len(b.Bodies) {
 		return false
 	}
-	b.nativeSolid = native
-	if len(b.BodyTess) != 1 || cp.metrics.Faces > 2048 {
+	if len(parts) > 1 {
+		parts = matchNativeParts(b.Bodies, parts)
+		if len(parts) == 0 {
+			return false
+		}
+	}
+	bodies := make([]*Mesh, len(parts))
+	metrics := make([]ExactMetrics, len(parts))
+	for i, p := range parts {
+		bodies[i], metrics[i] = p.mesh, p.metrics
+	}
+	if !CheckGeometry(bodies).Valid {
+		return false
+	}
+	b.nativeBodies, b.nativeMetrics = bodies, metrics
+	if len(b.BodyTess) != len(bodies) {
+		return false
+	}
+	// Measurements also apply to bodies whose spline face names could
+	// not be mapped. Only a confirmed body assignment reaches this point.
+	for i, view := range b.BodyTess {
+		if view != nil {
+			view.Volume, view.Area = metrics[i].Volume, metrics[i].Area
+		}
+	}
+	// Stage the entire replacement. No partially remapped selection graph
+	// is published when even one body has ambiguous topology.
+	views := make([]*Tessellation, len(bodies))
+	logical := make([]*Mesh, len(bodies))
+	var volume float64
+	for i, p := range parts {
+		unit := BuildResult{Bodies: []*Mesh{b.Bodies[i]}, BodyTess: []*Tessellation{b.BodyTess[i]}, Ops: b.Ops, Effects: b.Effects}
+		if !unit.mapNativeFaces(p.mesh, p.metrics) {
+			return false
+		}
+		views[i], logical[i] = unit.BodyTess[0], unit.Bodies[0]
+		volume += logical[i].Volume()
+	}
+	b.BodyTess, b.Bodies, b.Volume = views, logical, volume
+	return true
+}
+
+// OCCT booleans can reorder solids. A display-body match must have one
+// unambiguous set of surviving plane/cylinder supports. Never break a tie
+// by nearest centre or position in the B-Rep traversal.
+func matchNativeParts(bodies []*Mesh, parts []displayPart) []displayPart {
+	if len(parts) > 256 || len(parts) != len(bodies) {
+		return nil
+	}
+	supports := make([][]float64, len(parts))
+	for i, p := range parts {
+		var err error
+		supports[i], err = bodySupports(p.mesh)
+		if err != nil {
+			return nil
+		}
+	}
+	ordered := make([]displayPart, len(parts))
+	used := make([]bool, len(parts))
+	for i, body := range bodies {
+		wanted, err := bodySupports(body)
+		if err != nil {
+			return nil
+		}
+		found := -1
+		for j, have := range supports {
+			if !containsSupports(wanted, have) {
+				continue
+			}
+			if found >= 0 {
+				return nil
+			}
+			found = j
+		}
+		if found < 0 || used[found] {
+			return nil
+		}
+		ordered[i], used[found] = parts[found], true
+	}
+	return ordered
+}
+
+func containsSupports(want, have []float64) bool {
+	xyz := func(v []float64) Vec3 { return V3(v[0], v[1], v[2]) }
+	for len(want) > 0 {
+		c, n, r := xyz(want), xyz(want[3:]), want[6]
+		matched := false
+		for q := have; len(q) > 0; q = q[7:] {
+			if (r == 0) != (q[6] == 0) || math.Abs(r-q[6]) > 1e-6 {
+				continue
+			}
+			axis := xyz(q[3:])
+			if n.Cross(axis).Len() > 1e-7 {
+				continue
+			}
+			offset := c.Sub(xyz(q))
+			if r == 0 && n.Dot(axis) > 0 && math.Abs(offset.Dot(axis)) <= 1e-6 || r > 0 && offset.Cross(axis).Len() <= 1e-6 {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+		want = want[7:]
+	}
+	return true
+}
+
+func (b *BuildResult) mapNativeFaces(native *Mesh, metrics ExactMetrics) bool {
+	if len(b.BodyTess) != 1 || metrics.Faces > 2048 {
 		return false
 	}
 	old := b.BodyTess[0]
-	if old == nil || len(old.FaceGroups) > int(cp.metrics.Faces) {
+	if old == nil || len(old.FaceGroups) > int(metrics.Faces) {
 		return false
 	}
 	repair := old.EdgeHealth.OpenEdges > 0
 	supports := old.FaceGroups
-	if len(supports) < int(cp.metrics.Faces) {
+	if len(supports) < int(metrics.Faces) {
 		if !repair {
 			return false
 		}
@@ -362,7 +491,7 @@ func (b *BuildResult) applyNativeDisplay(cp *nativeCheckpoint) bool {
 	}
 	native.Faces = faces
 	view := native.BuildTessellation(old.BodyID)
-	if !repair && len(view.EdgeGroups) != len(old.EdgeGroups) || len(view.FaceGroups) != int(cp.metrics.Faces) {
+	if !repair && len(view.EdgeGroups) != len(old.EdgeGroups) || len(view.FaceGroups) != int(metrics.Faces) {
 		return false
 	}
 	for _, f := range view.FaceGroups {
@@ -397,7 +526,7 @@ func (b *BuildResult) applyNativeDisplay(cp *nativeCheckpoint) bool {
 			return false
 		}
 	}
-	view.Volume, view.Area = cp.metrics.Volume, cp.metrics.Area
+	view.Volume, view.Area = metrics.Volume, metrics.Area
 	if repair {
 		// The raw mesh can lack whole faces. Keep analytic picking and
 		// ray queries on the same named surface as the repaired display.

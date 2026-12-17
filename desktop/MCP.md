@@ -960,6 +960,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `assembly` 的 `action=inspect` 对失效配合返回 `status=dangling`、`brokenRefs`、错误和原参考。用 `action=repair_mate`、`mateId` 尝试唯一几何匹配。手动替换使用 `action=update_mate`，传入 `mateId`、完整 `refA`、`refB` 和相应的 `refC`、`refD`、`mateKind`、`value`、`alignment`、`flip`、`lockRotation`。失败不提交。
 - `assembly` 另补充支持 4 类扩展配合（`profile_center`、`slot`、`hinge`、`linear_coupler`），可通过顶层字段或 `params` 传入 `minValue`/`maxValue`/`ratio`/`reverse`/`slotLength`/`slotMode`/`useAngleLimits`；支持 `mirror`（镜像放置或反向镜像件）、`replace`（替换并尝试自动重连配合）、`copy_with_mates`（随配合复制）、`pattern`（含 `pattern_driven` 特征驱动阵列）、`assembly_cut`/`assembly_hole_series`（非破坏性装配体特征，不修改源 `.osd` 文件）、`clearance`（最小间隙验证）、`hole_alignment`（同轴孔对齐检查）以及 `toolbox_catalog`/`insert_toolbox`（ISO/GB 螺栓、螺钉、螺母、垫圈与深沟球轴承）。
 
+带 ODB1 分组的新导入零件按实体提供 `bodyIndex`。多实体精确重建后，实体清单里 `measurementBasis:"occt"` 表示该实体的面积与体积来自 OCCT。多实体对应不唯一时保留 `mesh`，不会按编号猜测。原生分组写入 v31 零件。
+
 单向 `extrude` 可使用 `endCondition:"upToNext"` 并省略深度。`inspect` 的 `what:"features"` 会返回本次命中的 `nextPlane`。使用 `requireExact:true` 时，端盖必须完整落在下一平面上，凸台和切除还会检查整段范围。下例可在高 30 mm 的方块内从上向下切到下一个平面。
 
 ```json

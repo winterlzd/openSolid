@@ -92,9 +92,9 @@ func roundTripAndReimport(t *testing.T, d *cad.Document, build *cad.BuildResult,
 	if rb.Error != "" || len(rb.Warnings) > 0 {
 		t.Fatalf("Reimport Rebuild(%s) failed: err=%q warnings=%v", format, rb.Error, rb.Warnings)
 	}
-	// Re-imported B-Rep renders as one combined solid mesh; exact metrics preserve solid count.
-	if len(rb.Bodies) != 1 || rb.ImportedMetrics == nil {
-		t.Fatalf("Reimport(%s) bodies=%d metrics=%v, want 1 combined mesh + metrics", format, len(rb.Bodies), rb.ImportedMetrics)
+	// Every solid must be individually selectable, including contacting parts.
+	if uint32(len(rb.Bodies)) != want.solids || rb.ImportedMetrics == nil {
+		t.Fatalf("Reimport(%s) bodies=%d metrics=%v, want one mesh per solid and exact metrics", format, len(rb.Bodies), rb.ImportedMetrics)
 	}
 	assertMultibodyMetrics(t, format+".imported", *rb.ImportedMetrics, want)
 	if want.surfaceArea > 0 && len(rb.Surfaces) != 1 {

@@ -127,7 +127,7 @@ func verifyLoftInterop(t *testing.T, d *cad.Document, want loftInteropExpect) ca
 			if rb.Error != "" || len(rb.Warnings) > 0 {
 				t.Fatalf("Reimport Rebuild(%s) failed: err=%q warnings=%v", format, rb.Error, rb.Warnings)
 			}
-			if len(rb.Bodies) != 1 || rb.ImportedMetrics == nil || len(rb.Surfaces) != 0 {
+			if uint32(len(rb.Bodies)) != want.solids || rb.ImportedMetrics == nil || len(rb.Surfaces) != 0 {
 				t.Fatalf("Reimport(%s) bodies=%d surfaces=%d metrics=%v", format, len(rb.Bodies), len(rb.Surfaces), rb.ImportedMetrics)
 			}
 			assertMultibodyMetrics(t, format+".imported", *rb.ImportedMetrics, exactWant)

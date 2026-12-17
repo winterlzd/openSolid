@@ -10,7 +10,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 30
+const DocumentVersion = 31
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -375,7 +375,8 @@ type BuildResult struct {
 	Retained         bool
 	Kernel           KernelStatus
 	checkpoint       *nativeCheckpoint
-	nativeSolid      *Mesh
+	nativeBodies     []*Mesh
+	nativeMetrics    []ExactMetrics
 	olderCheckpoints []*nativeCheckpoint
 	pipes            map[string]PipeInfo
 	Surfaces         []SurfaceBody
@@ -431,15 +432,15 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		}
 	}
 	if d.Imported != nil {
-		metrics, mesh, sheet, _, err := d.Imported.decode(true)
+		metrics, parts, sheet, _, err := d.Imported.decodeParts(true)
 		if err != nil {
 			res.Error = err.Error()
 			res.Warnings = append(res.Warnings, res.Error)
 			return res
 		}
 		res.ImportedMetrics = &metrics
-		if mesh != nil {
-			res.Bodies = []*Mesh{mesh}
+		for _, part := range parts {
+			res.Bodies = append(res.Bodies, part.mesh)
 		}
 		if sheet != nil {
 			loops, length, err := surfaceBoundary(sheet)
@@ -1259,10 +1260,13 @@ func (d *Document) forStorage() *Document {
 	if d.Imported.hasSurfaces() {
 		cp.Version = max(cp.Version, 13)
 	}
+	if d.Imported.hasBodyMap() {
+		cp.Version = max(cp.Version, 31)
+	}
 	return &cp
 }
 
-// UnmarshalDocument reads v1–v27 parts. Ordinary parts remain writable as v3.
+// UnmarshalDocument reads all supported part versions. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -1298,7 +1302,10 @@ func (d *Document) validateLoaded() error {
 		d.Units = "mm"
 	}
 	if d.Imported != nil {
-		if _, _, _, _, err := d.Imported.decode(true); err != nil {
+		if d.Version < 31 && d.Imported.hasBodyMap() {
+			return fmt.Errorf("多实体导入分组需要文档版本 31 或更高")
+		}
+		if _, _, _, _, err := d.Imported.decodeParts(true); err != nil {
 			return err
 		}
 	}

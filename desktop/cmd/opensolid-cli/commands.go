@@ -1012,7 +1012,7 @@ func exportPartBatchConfigs(doc *cad.Document, inPath, format, outSpec, sketchID
 // A missing or unsupported worker keeps the portable mesh path available.
 // A strict document with an installed worker must surface its failure.
 func activateOutput(doc *cad.Document, build *cad.BuildResult) error {
-	if !build.HasNativeSolid() && len(build.Bodies) == 1 && exchange.Available() {
+	if !build.HasNativeSolid() && len(build.Bodies) > 0 && exchange.Available() {
 		return exchange.ActivatePart(doc, build, nil)
 	}
 	return nil

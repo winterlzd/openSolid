@@ -811,8 +811,8 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 				}
 				bMin, bMax := b.Bounds()
 				volume, area, basis := b.Volume(), b.Area(), "mesh"
-				if m := t.partBuild.Kernel.Metrics; m != nil && len(t.partBuild.Bodies) == 1 && m.Solids > 0 {
-					volume, area, basis = m.Volume, m.Area-m.SurfaceArea, "occt"
+				if v, a, ok := t.partBuild.BodyMeasures(i); ok {
+					volume, area, basis = v, a, "occt"
 				}
 				bodies = append(bodies, map[string]any{
 					"measurementBasis": basis,

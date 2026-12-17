@@ -107,7 +107,7 @@ func verifyAssemblySTEP(t *testing.T, name string, plan *cad.ExactAssemblyPlan, 
 	re := cad.NewDocument()
 	re.Imported = imp
 	rb := re.Rebuild()
-	if rb.Error != "" || len(rb.Warnings) > 0 || len(rb.Bodies) != 1 || rb.ImportedMetrics == nil {
+	if rb.Error != "" || len(rb.Warnings) > 0 || uint32(len(rb.Bodies)) != want.solids || rb.ImportedMetrics == nil {
 		t.Fatalf("reimport Rebuild failed: err=%q warnings=%v bodies=%d metrics=%v", rb.Error, rb.Warnings, len(rb.Bodies), rb.ImportedMetrics)
 	}
 	assertAssemblyMetrics(t, "reimport", *rb.ImportedMetrics, want)

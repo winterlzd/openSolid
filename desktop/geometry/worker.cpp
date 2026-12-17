@@ -379,6 +379,45 @@ Metrics describe(const TopoDS_Shape &shape, std::ostream &out, bool header=true,
     return m;
 }
 
+// Optional ODB1 table between the triangle count and the face descriptors.
+// A shared or touching boundary must not cause independent solids to weld.
+// Use occurrence traversal, not a unique face map: a topological face may
+// occur once in each adjacent solid with opposite orientations.
+void displayBodies(const TopoDS_Shape &shape, const TopTools_IndexedMapOfShape &sheets,
+                   std::ostream &out) {
+    const auto solids=countShapes(shape,TopAbs_SOLID);
+    if (solids<2) return;
+    out.write("ODB1",4);
+    std::vector<std::pair<TopoDS_Shape,uint32_t>> owners;
+    uint32_t index=0;
+    for (TopExp_Explorer body(shape,TopAbs_SOLID);body.More();body.Next()) {
+        ++index;
+        const auto volume=moments(body.Current())[0];
+        double area=0;
+        for (TopExp_Explorer it(body.Current(),TopAbs_FACE);it.More();it.Next()) {
+            const auto &face=TopoDS::Face(it.Current());
+            owners.emplace_back(face,index);
+            area+=faceArea(face,BRepAdaptor_Surface(face));
+        }
+        require(std::isfinite(volume) && volume>0 && std::isfinite(area) && area>0,
+                "Invalid solid in multi-body display");
+        write(out,volume);
+        write(out,area);
+    }
+    require(index==solids,"Inconsistent solid occurrence count");
+    size_t n=0;
+    for (TopExp_Explorer it(shape,TopAbs_FACE);it.More();it.Next()) {
+        if (sheets.Contains(it.Current())) {
+            write(out,uint32_t{0});
+        } else {
+            require(n<owners.size() && owners[n].first.IsEqual(it.Current()),
+                    "Inconsistent multi-body face occurrence");
+            write(out,owners[n++].second);
+        }
+    }
+    require(n==owners.size(),"Incomplete solid face coverage");
+}
+
 // Imported display meshes are derived from the B-Rep. Preserve exact analytic
 // information for planar and cylindrical selections, in face traversal order.
 void display(const OSImportedBRepResult &data, const TopoDS_Shape &shape, std::ostream &out, std::string_view archive = {}) {
@@ -387,6 +426,7 @@ void display(const OSImportedBRepResult &data, const TopoDS_Shape &shape, std::o
             m.positions && m.indices && m.triangle_face_ids, "Invalid or oversized display mesh");
     write(out, static_cast<uint32_t>(m.index_count / 3));
     const auto sheets = freeFaces(shape);
+    displayBodies(shape,sheets,out);
     uint32_t id = 0;
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next(), ++id) {
         require(id < data.face_descriptor_count && data.face_descriptors[id].face_id == id,

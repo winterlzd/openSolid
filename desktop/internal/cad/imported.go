@@ -96,8 +96,40 @@ func NewImportedBody(name, format string, data []byte) (*ImportedBody, error) {
 func (b *ImportedBody) hasSurfaces() bool {
 	return b != nil && len(b.Archive) >= 4 && string(b.Archive[:4]) == "OSM2"
 }
+
+// ODB1 is optional in OSM1/OSM2 display payloads. Older archives only
+// describe a combined mesh, which must retain its original body references.
+func (b *ImportedBody) hasBodyMap() bool {
+	if b == nil {
+		return false
+	}
+	offset := 52
+	if b.hasSurfaces() {
+		offset += 12
+	}
+	return len(b.Archive) >= offset+4 && string(b.Archive[offset:offset+4]) == "ODB1"
+}
+
+type displayPart struct {
+	mesh    *Mesh
+	metrics ExactMetrics
+}
+
 func (b *ImportedBody) decode(display bool) (ExactMetrics, *Mesh, *Mesh, []byte, error) {
-	invalid := func() (ExactMetrics, *Mesh, *Mesh, []byte, error) {
+	m, parts, sheet, raw, err := b.decodeParts(display)
+	var combined *Mesh
+	for i, p := range parts {
+		if i == 0 {
+			combined = p.mesh
+		} else {
+			combined.Append(p.mesh)
+		}
+	}
+	return m, combined, sheet, raw, err
+}
+
+func (b *ImportedBody) decodeParts(display bool) (ExactMetrics, []displayPart, *Mesh, []byte, error) {
+	invalid := func() (ExactMetrics, []displayPart, *Mesh, []byte, error) {
 		return ExactMetrics{}, nil, nil, nil, fmt.Errorf("导入的 B-Rep 几何或显示缓存损坏，请重新导入源文件")
 	}
 	data := b.Archive
@@ -120,7 +152,15 @@ func (b *ImportedBody) decode(display bool) (ExactMetrics, *Mesh, *Mesh, []byte,
 	if n == 0 || n > 1000000 {
 		return invalid()
 	}
-	end := header + 4 + int(m.Faces)*60 + n*76
+	split := b.hasBodyMap()
+	extra := 0
+	if split {
+		if m.Solids < 2 || m.Solids > m.Faces-m.SurfaceFaces {
+			return invalid()
+		}
+		extra = 4 + int(m.Solids)*16 + int(m.Faces)*4
+	}
+	end := header + 4 + extra + int(m.Faces)*60 + n*76
 	if end+4 > len(data) {
 		return invalid()
 	}
@@ -137,7 +177,34 @@ func (b *ImportedBody) decode(display bool) (ExactMetrics, *Mesh, *Mesh, []byte,
 	real := func() float64 { v := math.Float64frombits(le.Uint64(data[cursor:])); cursor += 8; return v }
 	vec := func() Vec3 { return V3(real(), real(), real()) }
 	valid := func(v Vec3) bool { return math.Abs(v.X) < 1e10 && math.Abs(v.Y) < 1e10 && math.Abs(v.Z) < 1e10 }
-	solid := &Mesh{Faces: map[TopoID]FaceSurface{}}
+	var parts []displayPart
+	var bodyIDs []uint32
+	if split {
+		cursor += 4
+		parts = make([]displayPart, m.Solids)
+		var volume, area float64
+		for i := range parts {
+			v, a := real(), real()
+			if !isFinite(v) || v <= 0 || !isFinite(a) || a <= 0 {
+				return invalid()
+			}
+			parts[i] = displayPart{&Mesh{Faces: map[TopoID]FaceSurface{}}, ExactMetrics{Solids: 1, Volume: v, Area: a}}
+			volume += v
+			area += a
+		}
+		if math.Abs(volume-m.Volume) > math.Max(1e-6, 1e-5*m.Volume) || math.Abs(area+m.SurfaceArea-m.Area) > math.Max(1e-6, 1e-7*m.Area) {
+			return invalid()
+		}
+		bodyIDs = make([]uint32, m.Faces)
+		for i := range bodyIDs {
+			bodyIDs[i] = u32()
+			if bodyIDs[i] > m.Solids {
+				return invalid()
+			}
+		}
+	} else if m.Solids > 0 {
+		parts = []displayPart{{mesh: &Mesh{Faces: map[TopoID]FaceSurface{}}, metrics: m}}
+	}
 	sheet := &Mesh{Faces: map[TopoID]FaceSurface{}}
 	ids := make([]TopoID, m.Faces)
 	owners := make([]*Mesh, m.Faces)
@@ -145,10 +212,25 @@ func (b *ImportedBody) decode(display bool) (ExactMetrics, *Mesh, *Mesh, []byte,
 		id := TopoID(fmt.Sprintf("import:face%d", i))
 		ids[i] = id
 		k, p, axis, r := u32(), vec(), vec(), real()
-		owners[i] = solid
 		if k&256 != 0 {
+			if split && bodyIDs[i] != 0 {
+				return invalid()
+			}
 			owners[i] = sheet
 			k &^= 256
+		} else {
+			if len(parts) == 0 {
+				return invalid()
+			}
+			var body uint32
+			if split {
+				if bodyIDs[i] == 0 {
+					return invalid()
+				}
+				body = bodyIDs[i] - 1
+				parts[body].metrics.Faces++
+			}
+			owners[i] = parts[body].mesh
 		}
 		if k > 2 || !valid(p) || !valid(axis) || axis.Len() < 0.5 || !finiteLength(r) || r < 0 {
 			return invalid()
@@ -181,13 +263,12 @@ func (b *ImportedBody) decode(display bool) (ExactMetrics, *Mesh, *Mesh, []byte,
 		mesh.Tris = append(mesh.Tris, Tri{start, start + 1, start + 2})
 		mesh.FaceIDs = append(mesh.FaceIDs, ids[id])
 	}
-	if m.Solids > 0 {
-		solid = solid.Weld(1e-7)
+	for i := range parts {
+		solid := parts[i].mesh.Weld(1e-7)
 		if len(solid.Tris) == 0 || solid.Volume() <= 1e-9 {
 			return invalid()
 		}
-	} else {
-		solid = nil
+		parts[i].mesh = solid
 	}
 	if m.SurfaceFaces > 0 {
 		sheet = sheet.Weld(1e-7)
@@ -197,7 +278,7 @@ func (b *ImportedBody) decode(display bool) (ExactMetrics, *Mesh, *Mesh, []byte,
 	} else {
 		sheet = nil
 	}
-	return m, solid, sheet, brep, nil
+	return m, parts, sheet, brep, nil
 }
 
 // ExchangeData returns the validated analytic geometry without allocating its
