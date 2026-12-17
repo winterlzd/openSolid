@@ -98,6 +98,13 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 				step, err = d.exactNormalWall(f, build)
 				break
 			}
+			if fill, _, e := d.trimmedFill(f, build); e != nil {
+				err = e
+				break
+			} else if fill != nil {
+				step, err = d.exactPlanarWall(f, build, fill)
+				break
+			}
 			var sweep *Feature
 			var profile *Sketch
 			sweep, profile, err = d.thickenProfile(f, build)

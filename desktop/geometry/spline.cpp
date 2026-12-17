@@ -15,11 +15,13 @@
 #include <Precision.hxx>
 #include <TColgp_Array1OfPnt.hxx>
 #include <TopLoc_Location.hxx>
+#include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <TopoDS_Wire.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Elips.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 
@@ -95,7 +97,7 @@ TopoDS_Wire loopWire(const double *data, size_t n, bool &hasCubic) {
     return wire.Wire();
 }
 
-TopoDS_Face profile(const std::vector<double> &p) {
+TopoDS_Face profile(const std::vector<double> &p, bool requireCubic) {
     const size_t loops = count(p[33]);
     size_t at = 34, total = 0;
     BRepBuilderAPI_MakeFace face;
@@ -111,8 +113,37 @@ TopoDS_Face profile(const std::vector<double> &p) {
         check(face.IsDone(), "样条轮廓构面失败");
         at += 9*n;
     }
-    check(at == p.size() && hasCubic, "样条轮廓数据不匹配");
+    check(at == p.size() && (!requireCubic || hasCubic), "样条轮廓数据不匹配");
     check(BRepCheck_Analyzer(face.Face(), Standard_True).IsValid(), "样条轮廓或内环拓扑无效");
+    return face.Face();
+}
+
+gp_Trsf profilePlacement(const std::vector<double> &p) {
+    const gp_Vec u(p[24], p[25], p[26]), v(p[27], p[28], p[29]), normal(p[30], p[31], p[32]);
+    check(std::abs(u.Magnitude()-1) < 1e-8 && std::abs(v.Magnitude()-1) < 1e-8 &&
+          std::abs(u.Dot(v)) < 1e-8 && (u.Crossed(v)-normal).Magnitude() < 1e-8,
+          "样条轮廓支撑坐标系无效");
+    gp_Trsf placement;
+    placement.SetValues(p[24], p[27], p[30], p[21], p[25], p[28], p[31], p[22],
+                        p[26], p[29], p[32], p[23]);
+    return placement;
+}
+
+TopoDS_Face ellipseFace(const std::vector<double> &p) {
+    check(p.size() == 37 && p[35] > Precision::Confusion() && p[36] > Precision::Confusion(),
+          "椭圆参数无效");
+    const gp_Pnt c(p[4], p[5], 0);
+    const gp_Vec u(c, gp_Pnt(p[6], p[7], 0)), v(c, gp_Pnt(p[33], p[34], 0));
+    check(std::abs(u.Magnitude()-p[35]) < Precision::Confusion() &&
+          std::abs(v.Magnitude()-p[36]) < Precision::Confusion() &&
+          std::abs(u.Dot(v)) < 1.e-8*p[35]*p[36], "椭圆轴线无效");
+    const gp_Ax2 frame(c, gp_Dir(0,0,1), gp_Dir(p[35] >= p[36] ? u : v));
+    BRepBuilderAPI_MakeEdge edge(gp_Elips(frame, std::max(p[35],p[36]), std::min(p[35],p[36])));
+    check(edge.IsDone(), "无法生成椭圆边界");
+    BRepBuilderAPI_MakeWire wire(edge.Edge());
+    check(wire.IsDone() && wire.Wire().Closed(), "椭圆边界未闭合");
+    BRepBuilderAPI_MakeFace face(wire.Wire(), Standard_True);
+    check(face.IsDone(), "无法生成椭圆填充面");
     return face.Face();
 }
 
@@ -132,20 +163,25 @@ double throughDistance(const TopoDS_Shape &base, const gp_Pnt &origin, const gp_
 }
 } // namespace
 
+// Share the wire builder and placement with exact extrusions. A planar
+// fill may have no cubic spans, but it always carries the full loop list.
+TopoDS_Face planarProfileFace(const std::vector<double> &p) {
+    check(p.size() > 34 && p[20] == 1 && (p[2] == 9 || p[2] == 7),
+          "平面填充的轮廓或坐标系无效");
+    const auto placement = profilePlacement(p);
+    const auto face = p[2] == 7 ? ellipseFace(p) : profile(p, false);
+    return TopoDS::Face(face.Moved(TopLoc_Location(placement)));
+}
+
 // Build in a right-handed, sketch-local frame. Translate the start face for
 // two-direction sweeps, then place the completed solid once in world space.
 TopoDS_Shape splineSolid(const TopoDS_Shape &base, const std::vector<double> &p) {
     check(p.size() > 34 && p[2] == 9 && p[20] == 1 && (p[0] == 0 || p[0] == 1) &&
           (p[11] == 0 || p[11] == 1) && p[4] < p[6] && p[5] < p[7], "样条特征参数无效");
     const gp_Pnt origin(p[21], p[22], p[23]);
-    const gp_Vec u(p[24], p[25], p[26]), v(p[27], p[28], p[29]), normal(p[30], p[31], p[32]);
-    check(std::abs(u.Magnitude()-1) < 1e-8 && std::abs(v.Magnitude()-1) < 1e-8 &&
-          std::abs(u.Dot(v)) < 1e-8 && (u.Crossed(v)-normal).Magnitude() < 1e-8,
-          "样条轮廓支撑坐标系无效");
-    gp_Trsf placement;
-    placement.SetValues(p[24], p[27], p[30], p[21], p[25], p[28], p[31], p[22],
-                        p[26], p[29], p[32], p[23]);
-    const auto face = profile(p);
+    const auto placement = profilePlacement(p);
+    const gp_Vec normal(p[30], p[31], p[32]);
+    const auto face = profile(p, true);
     const double sign = p[11] == 0 ? 1 : -1;
     TopoDS_Shape result;
     gp_Trsf shift;

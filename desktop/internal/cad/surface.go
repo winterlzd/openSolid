@@ -251,12 +251,12 @@ func (d *Document) evaluateSurface(f *Feature, res *BuildResult) (*Mesh, Surface
 	var mesh *Mesh
 	var err error
 	if f.Kind == FeatSurfaceFill {
-		section, e := makeSurfaceSection(d.Sketch(f.SketchID))
+		fill, e := makePlanarFill(d.Sketch(f.SketchID))
 		if e != nil {
 			return nil, info, e
 		}
-		info.ApproxInput = section.approx
-		mesh, err = fillSurface(f.ID, section)
+		info.ApproxInput = fill.approx
+		mesh, err = fill.mesh(f.ID)
 	} else if f.Kind.advancedSurface() {
 		if f.surfaceBridge() {
 			for _, id := range f.SurfaceIDs {

@@ -9,8 +9,8 @@ const exactSurface int32 = 11
 
 // Desktop extension of OSG1. Each emitted feature represents one surviving
 // open shell. Operation 0 starts from the imported sheets, 1 is an extrusion,
-// 2 a ruled loft, 3 a planar fill, 4 an open knit 6 a B-spline sheet,
-// and 7 an offset of one regular B-spline sheet.
+// 2 a ruled loft, 3 a planar fill, 4 an open knit, 6 a B-spline sheet,
+// 7 a regular B-spline offset and 8 a planar sketch with full loop data.
 // Curves are tagged lines or three-point arcs in model space.
 // Clip origins and normals refer to the stage where each trim was evaluated.
 func (d *Document) surfaceStep(b *BuildResult, id string) (ExactStep, error) {
@@ -24,7 +24,7 @@ func (d *Document) surfaceStep(b *BuildResult, id string) (ExactStep, error) {
 		}
 		if info.ApproxInput {
 			if f.Kind == FeatSurfaceKnit {
-				return step, fmt.Errorf("精确缝合需要未裁剪且可重建为 B-Rep 的片体")
+				return step, fmt.Errorf("精确缝合需要可重建为 B-Rep 的片体")
 			}
 			return step, fmt.Errorf("曲面含近似轮廓、旧版曲线参数或超过精确曲面容量")
 		}
@@ -64,15 +64,11 @@ func (d *Document) surfaceStep(b *BuildResult, id string) (ExactStep, error) {
 			}
 			data, err = encodeSplineSheet(patches, b.Surface(id).BoundaryLoops, len(cuts))
 		case FeatSurfaceFill:
-			section, e := makeSurfaceSection(d.Sketch(f.SketchID))
+			fill, e := makePlanarFill(d.Sketch(f.SketchID))
 			if e != nil {
 				return step, e
 			}
-			if section.approx || !section.closed {
-				return step, fmt.Errorf("精确平面填充需要单个解析闭合轮廓")
-			}
-			filled := &surfaceLoft{sections: []surfaceSection{section}, breaks: section.knots, closed: true}
-			data, err = filled.exactSections(3, float64(len(cuts)))
+			data, err = fill.step(len(cuts))
 		case FeatSurfaceKnit:
 			data, err = d.exactKnit(f, b, len(cuts))
 		default:

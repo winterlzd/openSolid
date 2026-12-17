@@ -55,7 +55,7 @@ func (d *Document) restoredSheet(f *Feature) (string, error) {
 // original normal. An offset is in general not itself a NURBS patch.
 type sheetDefinition struct {
 	extruded *surfaceLoft
-	filled   *surfaceSection
+	filled   *planarFill
 	spline   *splinePatch
 	offset   float64
 }
@@ -80,14 +80,14 @@ func (d *Document) changedSheet(id string) (sheetDefinition, error) {
 				}
 				def.extruded = loft
 			case FeatSurfaceFill:
-				s, err := makeSurfaceSection(d.Sketch(f.SketchID))
+				s, err := makePlanarFill(d.Sketch(f.SketchID))
 				if err != nil {
 					return def, err
 				}
-				if s.approx || !s.closed {
+				if s.approx {
 					return def, fmt.Errorf("需要完整解析平面填充")
 				}
-				def.filled = &s
+				def.filled = s
 			default:
 				ps, err := d.surfacePatches(f)
 				if err != nil || len(ps) != 1 {
@@ -152,7 +152,7 @@ func (def *sheetDefinition) apply(f *Feature) error {
 		if f.Kind != FeatSurfaceOffset {
 			return fmt.Errorf("平面填充的轮廓请通过截面草图调整")
 		}
-		s.plane.Origin = s.plane.Origin.Add(s.plane.Normal().Scale(f.Distance))
+		s.offset(f.Distance)
 		return nil
 	}
 	if f.Kind == FeatSurfaceOffset {
@@ -178,7 +178,7 @@ func (def *sheetDefinition) mesh(id string) (*Mesh, error) {
 		return def.extruded.mesh(id)
 	}
 	if def.filled != nil {
-		return fillSurface(id, *def.filled)
+		return def.filled.mesh(id)
 	}
 	p := def.spline
 	if def.offset == 0 {
@@ -195,9 +195,7 @@ func (def *sheetDefinition) step(cuts int) ([]float64, error) {
 		return def.extruded.exactSections(1, float64(cuts))
 	}
 	if def.filled != nil {
-		s := def.filled
-		flat := surfaceLoft{sections: []surfaceSection{*s}, breaks: s.knots, closed: true}
-		return flat.exactSections(3, float64(cuts))
+		return def.filled.step(cuts)
 	}
 	data, err := encodeSplineSheet([]splinePatch{*def.spline}, 1, cuts)
 	if err == nil && def.offset != 0 {

@@ -722,10 +722,10 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Example:  `{"kind":"surfaceBoundary","profiles":[{"profile":{"kind":"line","a":[0,0],"b":[20,0]}},{"profile":{"kind":"line","a":[20,0],"b":[20,10]}},{"profile":{"kind":"line","a":[20,10],"b":[0,10]}},{"profile":{"kind":"line","a":[0,10],"b":[0,0]}}]}`,
 	},
 	"surfaceFill": {
-		Tool: "create_feature", Kind: "surfaceFill", Summary: "Planar patch from one closed loop; analytic line/arc/circle loops support exact export.",
+		Tool: "create_feature", Kind: "surfaceFill", Summary: "Planar face with up to 64 holes. Lines, arcs, circles, cubic splines or one standalone ellipse.",
 		Required: []string{"kind", "profile or sketchId"},
-		Optional: map[string]any{"plane": "top|front|right|left", "offset": "mm"},
-		Example:  `{"kind":"surfaceFill","plane":"front","profile":{"kind":"rect","width":20,"height":10}}`,
+		Optional: map[string]any{"plane": "top|front|right|left", "offset": "mm", "profile.holes": "closed profiles strictly inside, no nested islands"},
+		Example:  `{"kind":"surfaceFill","plane":"front","profile":{"kind":"circle","radius":20,"holes":[{"kind":"circle","radius":10}]}}`,
 	},
 	"surfaceBlend": {
 		Tool: "create_feature", Kind: "surfaceBlend", Summary: "Two parallel profiles, or natural edges of NURBS/network sheets or open/closed end sections of extruded/lofted sheets.",
@@ -738,13 +738,13 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "create_feature", Kind: "thicken", Summary: "Create a constant thickness solid from a sheet.",
 		Required: []string{"kind", "params.sourceFeature", "thickness (mm)"},
 		Optional: map[string]any{"reverse": "second side", "midplane": "split total thickness equally, excludes reverse", "merge": "fuse with existing bodies", "params.requireExact": "true for NURBS normal walls"},
-		Notes:    "Use the source ID, e.g. f2. Untrimmed C2 surfaceNurbs: use strict B-Rep, up to 64 knot cells. Positive offset follows dU cross dV. Reject possible folds and volume disagreement. inspect surfaces id=wall params.uv returns both wallPoints and normalWall (integrated volume before merge, minSampleScale is sampled). Analytic extrusions and coaxial ruled lofts keep their section convention.",
+		Notes:    "A planar fill accepts holes, offsets and planar trims leaving one region. Untrimmed C2 surfaceNurbs: use strict B-Rep, up to 64 knot cells. Positive offset follows dU cross dV. Reject possible folds and volume disagreement. inspect surfaces id=wall params.uv returns both wallPoints and normalWall (integrated volume before merge, minSampleScale is sampled). Analytic extrusions and coaxial ruled lofts keep their section convention.",
 		Example:  `{"kind":"thicken","thickness":1,"midplane":true,"params":{"sourceFeature":"f2","requireExact":true}}`,
 	},
 	"surfaceKnit": {
 		Tool: "create_feature", Kind: "surfaceKnit", Summary: "Sew 2..16 active sheets with matching boundaries. Default is one open sheet; op=boss explicitly requests one closed solid.",
 		Required: []string{"kind", "surfaceIds:string[]"},
-		Notes:    "Use inspect what=surfaces or $opN references. Use untrimmed exact fills, extrusions, ruled lofts, NURBS, blends or Coons patches. For op=boss requireExact:true is mandatory. It can also use one level of exact, untrimmed open knit groups (16 analytic leaves total). The final body must be a single closed orientable manifold; no gap filling or merging other solids.",
+		Notes:    "Use inspect what=surfaces or $opN references. Use analytic fills, extrusions, ruled lofts, NURBS, blends or Coons patches with optional plane trims. For op=boss requireExact:true is mandatory. It can also use one level of exact, untrimmed open knit groups (16 analytic leaves total). The final body must be a single closed orientable manifold; no gap filling or merging other solids.",
 		Example:  `{"kind":"surfaceKnit","surfaceIds":["$op1","$op2"]}`,
 	},
 	"fillet": {

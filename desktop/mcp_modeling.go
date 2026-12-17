@@ -1483,6 +1483,20 @@ func createHiddenSketch(doc *cad.Document, name, support string, supRef *cad.Sup
 }
 
 func populateProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error {
+	return populateSketchProfile(doc, sk, p, false)
+}
+
+func populateSketchProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec, fill bool) error {
+	if fill {
+		if len(p.Holes) > 64 {
+			return fmt.Errorf("填充曲面最多支持 64 个内孔")
+		}
+		for _, h := range p.Holes {
+			if len(h.Holes) > 0 {
+				return fmt.Errorf("填充曲面不支持孔内嵌套")
+			}
+		}
+	}
 	kind := strings.ToLower(strings.TrimSpace(p.Kind))
 	center := parseVec2(p.Center)
 	first := len(sk.Entities)
@@ -1727,7 +1741,7 @@ func populateProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error 
 		return fmt.Errorf("unsupported profile kind %q (expected rect|circle|polygon|slot|ellipse|polyline|line|arc|spline|chain)", p.Kind)
 	}
 
-	checkLoop := kind == "chain" || (kind == "spline" && p.Closed != nil && *p.Closed)
+	checkLoop := fill && len(p.Holes) > 0 || kind == "chain" || (kind == "spline" && p.Closed != nil && *p.Closed)
 	// Inline holes have declared ownership. A surrounding "hole" must
 	// never silently swap places with the intended outside contour.
 	for _, h := range p.Holes {
@@ -2549,7 +2563,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		if len(extraHoles) > 0 {
 			cp.Holes = append(append([]mcpProfileSpec{}, cp.Holes...), extraHoles...)
 		}
-		if err := populateProfile(doc, sk, cp); err != nil {
+		if err := populateSketchProfile(doc, sk, cp, kind == cad.FeatSurfaceFill); err != nil {
 			return "", err
 		}
 		if (kind == cad.FeatExtrude || kind == cad.FeatRevolve) && !args.Thin {
@@ -2701,7 +2715,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		}
 	}
 	if kind.IsSurface() {
-		if len(args.Holes) != 0 || args.Sheet != nil || args.PathProfile != nil || args.Profile != nil && len(args.Profile.Holes) > 0 {
+		if args.Sheet != nil || args.PathProfile != nil || kind != cad.FeatSurfaceFill && (len(args.Holes) != 0 || args.Profile != nil && len(args.Profile.Holes) > 0) {
 			return "", fmt.Errorf("曲面每个截面需要一条连续草图曲线")
 		}
 		multi := kind == cad.FeatSurfaceLoft || kind == cad.FeatSurfaceBoundary || kind == cad.FeatSurfaceBlend
@@ -2756,7 +2770,10 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			return "", fmt.Errorf("缝合曲面请通过 surfaceIds 指定源曲面，无需轮廓或基准面")
 		}
 	case cad.FeatSurfaceFill:
-		skID, err := ensureSketch(args.Profile, nil, planeSpec)
+		if args.SketchID != "" && len(args.Holes) > 0 {
+			return "", fmt.Errorf("请在源草图中定义所有内孔")
+		}
+		skID, err := ensureSketch(args.Profile, args.Holes, planeSpec)
 		if err != nil {
 			return "", err
 		}

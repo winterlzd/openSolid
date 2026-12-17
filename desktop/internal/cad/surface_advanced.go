@@ -130,38 +130,6 @@ func blendWeight(t float64, continuity string) float64 {
 	}
 }
 
-func fillSurface(id string, sec surfaceSection) (*Mesh, error) {
-	if !sec.closed {
-		return nil, fmt.Errorf("填充曲面需要闭合草图")
-	}
-	row := surfaceLoft{sections: []surfaceSection{sec}, breaks: sec.knots, closed: true}
-	u, _, err := row.samples()
-	if err != nil {
-		return nil, err
-	}
-	m := NewMesh()
-	points := make([]Vec2, len(u))
-	for i, t := range u {
-		p := sec.point(t)
-		points[i] = sec.plane.ToLocal(p)
-		m.Verts = append(m.Verts, p)
-	}
-	m.Tris = earClip(points)
-	if len(m.Tris) != len(points)-2 || len(m.Tris) == 0 {
-		return nil, fmt.Errorf("未能完整填充闭环，请检查小边或重叠段")
-	}
-	for _, tri := range m.Tris {
-		a, b, c := points[tri[0]], points[tri[1]], points[tri[2]]
-		if b.Sub(a).Cross(c.Sub(a)) <= 0 {
-			return nil, fmt.Errorf("填充产生翻转三角面，请检查自交")
-		}
-	}
-	fid := makeFaceID(id, "fill")
-	m.Faces = map[TopoID]FaceSurface{fid: {ID: fid, FeatureID: id, Kind: SurfacePlane, Planar: true, Normal: sec.plane.Normal(), Origin: sec.plane.Origin}}
-	m.FaceIDs = slices.Repeat([]TopoID{fid}, len(m.Tris))
-	return m, nil
-}
-
 // The four chains are given in loop order. Their individual drawing
 // directions need not agree. Orient opposite sides in the same parameter
 // direction after checking all four corners.

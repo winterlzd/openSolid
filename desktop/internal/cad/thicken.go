@@ -28,6 +28,11 @@ func (d *Document) thickenMesh(f *Feature, b *BuildResult) (*Mesh, error) {
 	if d.ExactNormalWall(f) {
 		return d.normalWallMesh(f, b)
 	}
+	if fill, cuts, err := d.trimmedFill(f, b); err != nil {
+		return nil, err
+	} else if fill != nil {
+		return fill.trimmedWallMesh(f, b.Effects[f.SourceFeature], cuts)
+	}
 	sweep, profile, err := d.thickenProfile(f, b)
 	if err != nil {
 		return nil, err
@@ -91,17 +96,15 @@ func (d *Document) thickenProfile(f *Feature, b *BuildResult) (*Feature, *Sketch
 				return def.extruded.thickenReducer(f, cuts)
 			}
 			if def.filled != nil && len(cuts) == 0 {
-				pl := def.filled.plane
-				start := 0.
-				if f.Midplane {
-					start = -f.Thickness / 2
-				} else if f.Reverse {
-					start = -f.Thickness
+				def.filled.offset(wallStart(f))
+				profile := &def.filled.sketch
+				if len(def.filled.encoded) == 0 {
+					// Keep the original single wire side names and order.
+					profile = wallSketch(f.ID, profile.Plane, [][]exactSeg{def.filled.sections[0].segs})
 				}
-				pl.Origin = pl.Origin.Add(pl.Normal().Scale(start))
-				return &Feature{Kind: FeatExtrude, Op: "boss", Depth: f.Thickness}, wallSketch(f.ID, pl, [][]exactSeg{def.filled.segs}), nil
+				return &Feature{Kind: FeatExtrude, Op: "boss", Merge: f.Merge, Depth: f.Thickness}, profile, nil
 			}
-			return nil, nil, fmt.Errorf("仅未剪裁的平面填充和单片样条、可解析的拉伸曲面支持此加厚")
+			return nil, nil, fmt.Errorf("请选择单个平面填充区域、未剪裁的单片样条或可解析的拉伸曲面")
 		}
 		if root.Kind != FeatSurfaceTrim {
 			if root.naturalLoft() || root.Kind != FeatSurfaceExtrude && root.Kind != FeatSurfaceLoft {

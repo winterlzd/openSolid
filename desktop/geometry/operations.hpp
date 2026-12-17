@@ -65,6 +65,7 @@ gp_Pnt exactCenter(const TopoDS_Shape &shape);
 
 TopoDS_Shape circularLoft(const std::vector<double> &parameters);
 
+TopoDS_Face planarProfileFace(const std::vector<double> &parameters);
 TopoDS_Shape splineSolid(const TopoDS_Shape &base, const std::vector<double> &parameters);
 
 TopoDS_Shape pipeSolid(const std::vector<double> &parameters);

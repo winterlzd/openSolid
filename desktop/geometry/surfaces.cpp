@@ -21,6 +21,8 @@
 #include <BRep_Tool.hxx>
 #include <BRepTools.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Trsf.hxx>
+#include <TopLoc_Location.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <TopoDS_Shell.hxx>
@@ -327,12 +329,13 @@ TopoDS_Shell knit(const std::vector<double> &p, size_t end, size_t inputs, size_
         check(raw == std::trunc(raw) && raw >= 4 && raw <= static_cast<double>(end-index),
               "精确缝合源片体参数越界");
         const size_t size = static_cast<size_t>(raw);
-        // A closed knit can accept one level of untrimmed open groups.
+        // A closed knit can accept one level of open groups.
         // Reconstruct and validate each open shell independently before
         // the final sewing; do not flatten or reuse its tessellation.
         const bool group = closed && p[index] == 4;
-        check((group || p[index] == 1 || p[index] == 2 || p[index] == 3 || p[index] == 6 || p[index] == 7) && p[index+3] == 0,
-              "精确缝合源需要未裁剪的解析片体或一级开放缝合组");
+        check((group || p[index] == 1 || p[index] == 2 || p[index] == 3 || p[index] == 6 ||
+               p[index] == 7 || p[index] == 8),
+              "精确缝合源需要解析片体或一级开放缝合组");
         if (group) {
             const double n = p[index+1];
             check(n >= 2 && n <= 16 && n == std::trunc(n), "精确缝合源片体组大小无效");
@@ -670,7 +673,34 @@ TopoDS_Shape parallelSheet(const TopoDS_Face &face, double distance) {
 // distance, centre flag, and the independent integral of det(I - z S)
 // over the requested thickness. A single clamped tensor patch follows.
 // Mode 2 appends the lower normal distance for a wall on an offset sheet.
+// Mode 3 stores the start offset, sketch normal, surviving wire count
+// and the full analytic source history, including its trimming planes.
 TopoDS_Shape normalWall(const std::vector<double> &p) {
+    if (p.size() >= 12 && p[2] == 3) {
+        const gp_Vec n(p[4],p[5],p[6]);
+        check((p[0] == 0 || p[0] == 1) && p[1] >= 1.e-3 && p[1] <= 1.e7 &&
+              (p[3] == 0 || p[3] == -p[1] || p[3] == -p[1]/2) &&
+              std::abs(n.Magnitude()-1) < 1.e-8 && (p[8]==3 || p[8]==8) && p[11] > 0,
+              "平面加厚方向或距离无效");
+        const auto sheet = openSurface({}, std::vector<double>(p.begin()+8,p.end()));
+        check(count(sheet,TopAbs_FACE)==1 && count(sheet,TopAbs_WIRE)==p[7],
+              "平面加厚需保留一个区域且边界数与剪裁结果一致");
+        const auto start = TopoDS::Face(TopExp_Explorer(sheet,TopAbs_FACE).Current());
+        const BRepAdaptor_Surface patch(start);
+        check(patch.GetType()==GeomAbs_Plane &&
+              patch.Plane().Axis().Direction().IsParallel(gp_Dir(n),1.e-8), "填充面法向与加厚方向不一致");
+        gp_Trsf shift;
+        shift.SetTranslation(n*p[3]);
+        BRepPrimAPI_MakePrism prism(start.Moved(TopLoc_Location(shift)), n*p[1], Standard_True);
+        check(prism.IsDone() && prism.Shape().ShapeType()==TopAbs_SOLID, "剪裁后的填充面未能加厚成实体");
+        auto solid=TopoDS::Solid(prism.Shape());
+        check(BRepLib::OrientClosedSolid(solid) && count(solid,TopAbs_SHELL)==1 &&
+              BRepCheck_Analyzer(solid,Standard_True).IsValid(), "平面加厚实体拓扑无效");
+        const double expected=sheetArea(start)*p[1];
+        check(expected>0 && std::abs(solidVolume(solid)-expected)<=std::max(1.e-6,1.e-7*expected),
+              "平面加厚体积与剪裁面积不符");
+        return solid;
+    }
     check(p.size() > 8 && (p[0] == 0 || p[0] == 1) &&
           std::abs(p[1]) >= 1.e-3 && std::abs(p[1]) <= 1.e7 &&
           (p[2] == 0 || ((p[2] == 1 || p[2] == 2) && p[1] > 0)) && p[3] > 0 && std::isfinite(p[3]),
@@ -746,6 +776,10 @@ TopoDS_Shape openSurface(const TopoDS_Shape &imported, const std::vector<double>
         check(i == end-1 && std::isfinite(distance), "等距曲面偏移量或参数长度无效");
         checkNormalRange(face, std::min(0., distance), std::max(0., distance));
         result = parallelSheet(face, distance);
+    } else if (p[0]==8) {
+        check(rows>=1 && rows<=65 && cols==1, "平面填充轮廓数量无效");
+        result=planarProfileFace(std::vector<double>(p.begin()+4,p.begin()+end));
+        check(count(result, TopAbs_WIRE)==rows, "填充后的内环数与草图不一致");
     } else if (p[0]==6) {
         result=splineSheet(p,end,rows,cols);
     } else if (p[0]==4) {

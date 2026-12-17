@@ -39,7 +39,7 @@ export function canThicken(snap: Snapshot, id?: string): boolean {
     } else if (f.kind === "surfaceUntrim") {
       skip = f.count || Infinity;
     } else if (!changesSheet(f.kind)) {
-      if (f.kind === "surfaceFill") return !trimmed;
+      if (f.kind === "surfaceFill") return true;
       if (f.kind === "surfaceExtrude" || (f.kind === "surfaceLoft" && f.loftContinuity !== "natural")) return true;
       return !trimmed && !!snap.kernel?.required && (f.kind === "surfaceNurbs" || s.surface?.patchCount === 1) &&
         ["surfaceNurbs","surfaceBlend","surfaceBoundary","surfaceLoft"].includes(f.kind);
@@ -56,7 +56,7 @@ export function surfaceUnavailable(snap: Snapshot, cmd: string): string {
     if (snap.surfaces?.some(s=>canThicken(snap,s.featureId))) return "";
     if (!snap.kernel?.required && snap.surfaces?.some(s=>snap.featureDetails?.some(f=>
       f.id===s.featureId && f.params.kind==="surfaceNurbs"))) return "NURBS 加厚请先在“编辑”菜单开启“仅允许精确重建”";
-    return "请选择解析拉伸曲面、同轴圆截面直纹放样或未剪裁的 NURBS 曲面";
+    return "请选择平面填充、解析拉伸曲面、同轴圆截面直纹放样或未剪裁的 NURBS 曲面";
   }
   if (cmd === "surface:untrim") return snap.surfaces?.some(s=>snap.featureDetails?.some(f=>f.id===s.featureId && f.params.kind==="surfaceTrim")) ? "" : "需要已剪裁的曲面";
   if (cmd === "surface:offset" || cmd === "surface:extend" || cmd === "surface:trim") return snap.surfaces?.length ? "" : "请先创建或导入曲面";
@@ -205,7 +205,7 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
       + (d.both ? group("方向 2",field("depth2","深度",d.depth2 ?? 10)) : "");
   } else if (d.kind === "surfaceFill") {
     area.innerHTML = group("平面轮廓",`<div class="pm-row"><select id="sf-sketch" aria-label="闭合草图">${sketchOptions(d.sketchId)}</select></div>
-      <p class="pm-note">选择一个闭合轮廓以填充平面区域。直线、圆弧或圆组成的解析轮廓可精确导出。</p>`);
+      <p class="pm-note">选择一个外轮廓，可带不相交的内孔。支持直线、圆弧、圆、样条或单个椭圆。</p>`);
   } else if (d.kind === "surfaceKnit") {
     const ids = d.surfaceIds ?? [];
     const sources = [...knitSources(snap,d)];
@@ -213,7 +213,7 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
       `<label class="pm-check"><input type="checkbox" data-knit="${i}" ${ids.includes(id)?"checked":ids.length>=16?"disabled":""}/>${escapeHTML(name)}</label>`
     ).join("") + `<p class="pm-note">选择 2–16 个共享完整边的相邻曲面。默认结果是开放片体。</p>`
       + `<label class="pm-check"><input id="sf-knit-solid" type="checkbox" ${d.knitSolid?"checked":""} ${snap.kernel?.required?"":"disabled"}/>闭壳成实体</label>
-      <p class="pm-note">${snap.kernel?.required?"可选未裁剪的精确片体（含 NURBS）或已缝的开放组（一级）。需组成完整闭壳，不补缺口或合并其它实体。":"先在“编辑”菜单开启“仅允许精确重建”。"}</p>`);
+      <p class="pm-note">${snap.kernel?.required?"可选精确片体（含平面剪裁）或已缝的开放组（一级）。需组成完整闭壳，不补缺口或合并其它实体。":"先在“编辑”菜单开启“仅允许精确重建”。"}</p>`);
     area.querySelector<HTMLInputElement>("#sf-knit-solid")?.addEventListener("change", e => h.update({knitSolid:(e.target as HTMLInputElement).checked}));
     area.querySelectorAll<HTMLInputElement>("[data-knit]").forEach((el,i) => {
       const id = sources[i]![0];
@@ -312,7 +312,7 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
           ${option("normal",normalWall?"沿法向":"第一侧",side)}${option("midplane","两侧对称",side)}${option("reverse",normalWall?"逆法向":"第二侧",side)}
         </select></div>${field("thickness",d.midplane?"总厚度":"厚度",d.thickness)}
         <label class="pm-check"><input id="sf-merge" type="checkbox" ${d.merge?"checked":""}/>合并结果</label>
-        <p class="pm-note">${normalWall?"正向取 U 切向 × V 切向。仅支持未剪裁的 C2 控制网。局部曲率过大时请减小厚度或反向。":"第一侧沿闭环外侧或开放链右侧。支持直线与相切圆弧拉伸、同轴圆截面直纹放样。"}加厚后将消耗源曲面。</p>`);
+        <p class="pm-note">${normalWall?"正向取 U 切向 × V 切向。仅支持未剪裁的 C2 控制网。局部曲率过大时请减小厚度或反向。":"平面填充沿草图法向，可保留孔和剪裁。拉伸曲面第一侧沿闭环外侧或开放链右侧。也支持同轴圆截面直纹放样。"}加厚后将消耗源曲面。</p>`);
 
     } else area.innerHTML = group("剪裁工具",source + `<div class="pm-row"><label for="sf-plane">基准面</label><select id="sf-plane">
         ${standardPlanes().map(k=>option(k,planeName(k),pl)).join("")}

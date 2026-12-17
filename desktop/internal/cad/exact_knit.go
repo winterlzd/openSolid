@@ -15,6 +15,22 @@ func (d *Document) validateExactKnitSources(f *Feature, b *BuildResult) error {
 	}
 	leaves := make(map[string]bool, len(f.SurfaceIDs))
 	addLeaf := func(id string, source *Feature, info *SurfaceBody) error {
+		// A trimmed source still owns the complete analytic history. Do
+		// not admit imported faces or use trim to bypass group depth limits.
+		for depth := 0; source != nil && (source.Kind == FeatSurfaceTrim || source.Kind == FeatSurfaceUntrim); depth++ {
+			if depth >= 128 || info == nil || info.ApproxInput {
+				return fmt.Errorf("缝合片体 %s 的剪裁历史无效", id)
+			}
+			previous := source.SourceFeature
+			if source.Kind == FeatSurfaceUntrim {
+				prev, err := d.restoredSheet(source)
+				if err != nil {
+					return err
+				}
+				previous = prev
+			}
+			source, info = d.Feature(previous), b.Surface(previous)
+		}
 		if source != nil && info != nil && !info.ApproxInput {
 			switch source.Kind {
 			case FeatSurfaceExtend, FeatSurfaceOffset, FeatSurfaceFill, FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceNurbs, FeatSurfaceBlend, FeatSurfaceBoundary:
@@ -28,7 +44,7 @@ func (d *Document) validateExactKnitSources(f *Feature, b *BuildResult) error {
 				return nil
 			}
 		}
-		return fmt.Errorf("精确缝合源 %s 不是未裁剪的解析片体或精确样条片体", id)
+		return fmt.Errorf("精确缝合源 %s 需要解析片体或精确样条片体", id)
 	}
 	for _, id := range f.SurfaceIDs {
 		info, source := b.Surface(id), d.Feature(id)

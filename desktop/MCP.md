@@ -467,9 +467,26 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | [loft](testdata/advanced/loft.json) | `loftContinuity:"normal"` 或 `"curvature"`。两个闭合截面可偏心或倾斜，不与直纹或引导线并用。也可独立指定两端，见 [loft-ends](testdata/advanced/loft-ends.json)。 |
 | [surfaceNurbs](testdata/advanced/nurbs-solid.json) | `net` 直接给出世界坐标控制网，无需草图。独立片体可剪裁或参与缝合。 |
 | `surfaceBoundary` | `profiles` 或 `profileSketchIds`，默认按周向排列四个开放截面。指定 `params.network` 时使用点阵或有序的 U/V 草图网，见[曲线网](#曲线网曲面)。 |
-| `surfaceFill` | `profile` 或 `sketchId`，一个无孔平面闭环。 |
+| `surfaceFill` | `profile` 或 `sketchId`，一个平面外环，最多 64 个直接内孔。孔用 `profile.holes` 或同一草图中的闭环。 |
 | `surfaceBlend` | 两个平行截面用 `profiles` 或 `profileSketchIds` 加 `continuity` 或独立 `blendEnds`。两张曲面用 `surfaceIds` 加含边界和方向的 `blendEnds`，拉伸、放样端部可选 `v0` 或 `v1`。 |
-| `surfaceKnit` | `surfaceIds` 指向 2–16 个相邻活动片体。曲边采样点和边段须匹配，共线直边支持从公共端点起细分。默认 `op:"surface"` 生成连通开放片体；显式 `op:"boss"` 在严格 B-Rep 下生成单个独立实体，不支持 `merge:true`。精确输入限未裁剪的解析填充、拉伸、直纹放样或精确 NURBS、混接、边界片体。闭壳模式还接受由它们缝出的一级开放组。 |
+| `surfaceKnit` | `surfaceIds` 指向 2–16 个相邻活动片体。曲边采样点和边段须匹配，共线直边支持从公共端点起细分。默认 `op:"surface"` 生成连通开放片体；显式 `op:"boss"` 在严格 B-Rep 下生成单个独立实体，不支持 `merge:true`。精确输入支持解析填充、拉伸、直纹放样、精确 NURBS、混接、边界片体和这些片体的平面剪裁结果。闭壳模式还接受由它们缝出的一级开放组。 |
+
+#### 带孔填充与剪裁后加厚
+
+可直接将[双孔偏置安装板](testdata/advanced/trimmed-flange.json)交给 `build_part`。带孔平面可先 `surfaceOffset` 后 `surfaceTrim`，按草图法向加厚。正向保留剪裁基准法向一侧，`reverse:true` 保留另一侧。下例生成半圆环，厚度对称分布。理论体积为 450π mm³。
+
+```json
+{
+  "newPart":true, "strict":true, "requireExact":true,
+  "ops":[
+    {"type":"feature","kind":"surfaceFill","plane":"front","profile":{"kind":"circle","radius":20,"holes":[{"kind":"circle","radius":10}]}},
+    {"type":"feature","kind":"surfaceTrim","sourceFeature":"$last","plane":"right"},
+    {"type":"feature","kind":"thicken","sourceFeature":"$last","thickness":3,"midplane":true}
+  ]
+}
+```
+
+原始轮廓可用直线、圆弧、圆、三次样条或独立完整椭圆。孔之间及孔与外环不能接触。剪裁允许穿过内孔。保留区域分离或相切造成边界分叉时无法加厚。闭壳缝合时仍须使用严格模式和匹配的边界。
 
 #### 自然三次放样
 
