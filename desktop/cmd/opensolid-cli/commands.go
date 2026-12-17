@@ -587,10 +587,13 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 	case kindPart:
 		build := loaded.part.Rebuild()
 		summary, caps := loaded.part.ExactReadiness(build)
-		mp := cad.ComputeDocumentMassProperties(loaded.part, build.Bodies, *density)
+		if err := activateOutput(loaded.part, build); err != nil {
+			build.Warnings = append(build.Warnings, err.Error())
+		}
+		mp := cad.ComputeDocumentMassProperties(loaded.part, build.OutputBodies(), *density)
 		feats := loaded.part.Summary(build)
 		ds := loaded.part.DesignState()
-		health := cad.CheckGeometry(build.Bodies)
+		health := build.SolidCheck()
 
 		var exactReport *exchange.Report
 		if *exactFlag {
@@ -608,7 +611,7 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			rho, uniform := inspectionDensity(loaded.part, len(build.Bodies), *density)
-			rep, err := exchange.InspectPart(plan, rho)
+			rep, err := exchange.InspectPart(build.ExportPlan(plan), rho)
 			if err != nil {
 				fmt.Fprintf(stderr, "exact inspection failed: %v\n", err)
 				return 1
@@ -1006,9 +1009,27 @@ func exportPartBatchConfigs(doc *cad.Document, inPath, format, outSpec, sketchID
 	return results, nil
 }
 
+// A missing or unsupported worker keeps the portable mesh path available.
+// A strict document with an installed worker must surface its failure.
+func activateOutput(doc *cad.Document, build *cad.BuildResult) error {
+	if !build.HasNativeSolid() && len(build.Bodies) == 1 && exchange.Available() {
+		return exchange.ActivatePart(doc, build, nil)
+	}
+	return nil
+}
+
 func exportPartSingle(doc *cad.Document, build *cad.BuildResult, format, outPath, sketchID string) (string, int64, error) {
 	if build == nil {
 		build = doc.Rebuild()
+	}
+	switch format {
+	case "stl", "obj", "3mf", "glb":
+		if err := activateOutput(doc, build); err != nil {
+			return "", 0, err
+		}
+		output := *build
+		output.Bodies = build.OutputBodies()
+		build = &output
 	}
 	mode := "mesh"
 	switch format {
@@ -1336,7 +1357,10 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 				failures = append(failures, fmt.Sprintf("surface %s has no open boundary", sheet.ID))
 			}
 		}
-		health := cad.CheckGeometry(build.Bodies)
+		if err := activateOutput(loaded.part, build); err != nil {
+			failures = append(failures, err.Error())
+		}
+		health := build.SolidCheck()
 		onlySurfaces := len(build.Bodies) == 0 && surfaceCount > 0
 		if len(build.Bodies) == 0 && !onlySurfaces {
 			failures = append(failures, "no solid bodies or open surfaces produced")
@@ -1360,7 +1384,7 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 				plan, err := loaded.part.ExactHistory(build)
 				if err != nil {
 					failures = append(failures, "strict-exact history: "+err.Error())
-				} else if rep, err := exchange.InspectPart(plan, 0); err != nil {
+				} else if rep, err := exchange.InspectPart(build.ExportPlan(plan), 0); err != nil {
 					failures = append(failures, "strict-exact OCCT: "+err.Error())
 				} else if rep.Model.Solids == 0 && rep.Model.SurfaceFaces == 0 {
 					failures = append(failures, "strict-exact OCCT: empty B-Rep result")

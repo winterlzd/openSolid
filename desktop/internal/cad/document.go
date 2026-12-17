@@ -369,6 +369,7 @@ type BuildResult struct {
 	Retained         bool
 	Kernel           KernelStatus
 	checkpoint       *nativeCheckpoint
+	nativeSolid      *Mesh
 	olderCheckpoints []*nativeCheckpoint
 	pipes            map[string]PipeInfo
 	Surfaces         []SurfaceBody
@@ -846,13 +847,7 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		if err != nil {
 			return nil, err
 		}
-		out := &Mesh{}
-		for _, item := range items {
-			copyMesh := src.Transform(item.mat)
-			copyMesh.renamePatternFaces(f.ID, item.key)
-			out.Append(copyMesh)
-		}
-		return out, nil
+		return patternCopies(f, src, items)
 	case FeatChamfer, FeatFillet:
 		if len(res.Bodies) <= 1 {
 			return d.detailMesh(f, res)
@@ -1525,6 +1520,12 @@ type patternPlacement struct {
 // Share placement and stable instance coordinates between rendering and exact
 // reconstruction. A count change on the second axis must not renumber a row.
 func (d *Document) patternPlacements(f *Feature) ([]patternPlacement, error) {
+	switch f.Kind {
+	case FeatCurvePattern:
+		return d.curvePlacements(f, false)
+	case FeatSketchPattern:
+		return d.sketchPlacements(f, nil)
+	}
 	var out []patternPlacement
 	count := f.Count
 	if f.Kind == FeatPattern {

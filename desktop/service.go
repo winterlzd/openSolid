@@ -1105,7 +1105,7 @@ func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 		if err := t.partDoc.CheckModel(t.partBuild); err != nil {
 			return err
 		}
-		bodies := t.partBuild.Bodies
+		bodies := t.partBuild.OutputBodies()
 		if target.frameID != "" && ext != "glb" {
 			frame, err := t.partDoc.ResolveFrame(t.partBuild, target.frameID)
 			if err != nil {
@@ -3645,7 +3645,7 @@ func (s *Solid) CheckGeometry() CheckGeometryResult {
 			Summary: "没有实体可检查",
 		}
 	}
-	c := cad.CheckGeometry(t.partBuild.Bodies)
+	c := t.partBuild.SolidCheck()
 	return CheckGeometryResult{Valid: c.Valid, BodyCount: c.BodyCount, TriangleCount: c.TriangleCount, OpenEdges: c.OpenEdges, NonManifoldEdges: c.NonManifoldEdges, InvertedBodies: c.InvertedBodies, MinVolume: c.MinVolume, Summary: c.Summary}
 }
 

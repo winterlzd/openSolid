@@ -131,6 +131,7 @@ type NativeEvaluator func(*ExactPlan) (*ImportedBody, *ExactMetrics, error)
 func (b *BuildResult) ActivateNative(d *Document, previous *BuildResult, evaluate NativeEvaluator) error {
 	b.Kernel = KernelStatus{Source: "empty", Required: d.RequireExact}
 	b.checkpoint = nil
+	b.nativeSolid = nil
 	b.olderCheckpoints = nil
 	if !d.RequireExact {
 		for _, f := range d.Features {
@@ -228,27 +229,95 @@ func (b *BuildResult) ActivateNative(d *Document, previous *BuildResult, evaluat
 	return nil
 }
 
-// A face index from an OCCT triangulation is never a persistent identifier.
-// Accept a bijection only across equal oriented planes / coaxial cylinders
-// and the same logical edge graph. Otherwise retain the tagged Go preview.
-func (b *BuildResult) applyNativeDisplay(cp *nativeCheckpoint) bool {
-	if cp.metrics.Solids != 1 || cp.metrics.SurfaceFaces != 0 || len(b.BodyTess) != 1 || len(b.Bodies) != 1 || cp.metrics.Faces > 2048 {
-		return false
+// OutputBodies is for production meshes that need no semantic face IDs.
+// Never weld two touching solids together. Keep the tagged input meshes
+// intact for history replay, selectors and downstream edits.
+func (b *BuildResult) OutputBodies() []*Mesh {
+	if b == nil {
+		return nil
 	}
-	old := b.BodyTess[0]
-	if old == nil || len(old.FaceGroups) != int(cp.metrics.Faces) {
+	if b.HasNativeSolid() {
+		return []*Mesh{b.nativeSolid}
+	}
+	return b.Bodies
+}
+
+func (b *BuildResult) HasNativeSolid() bool {
+	return b != nil && b.nativeSolid != nil && b.checkpoint != nil && !b.Retained
+}
+
+// SolidCheck tests edge incidence on the actual output tessellation, even
+// when its face graph could not be mapped to the interactive preview.
+// A verified B-Rep supplies volume, never an inferred watertight flag.
+func (b *BuildResult) SolidCheck() CheckGeometryResult {
+	c := CheckGeometry(b.OutputBodies())
+	if b.HasNativeSolid() {
+		c.TotalVolume, c.MinVolume = b.checkpoint.metrics.Volume, b.checkpoint.metrics.Volume
+		c.Source = "occt"
+		if c.Valid {
+			c.Summary = fmt.Sprintf("OCCT 检查通过，1 个实体，%d 个三角面，0 开放边，体积 %.3f mm³", c.TriangleCount, c.TotalVolume)
+		}
+	}
+	return c
+}
+
+// A face index from an OCCT triangulation is never a persistent identifier.
+// Keep the export mesh even if the surface/edge bijection fails. Display
+// it only if all analytical supports are unambiguous.
+func (b *BuildResult) applyNativeDisplay(cp *nativeCheckpoint) bool {
+	if cp.metrics.Solids != 1 || cp.metrics.SurfaceFaces != 0 || len(b.Bodies) != 1 {
 		return false
 	}
 	_, native, _, _, err := cp.body.decode(true)
-	if err != nil || native == nil {
+	if err != nil || native == nil || !CheckGeometry([]*Mesh{native}).Valid {
 		return false
+	}
+	b.nativeSolid = native
+	if len(b.BodyTess) != 1 || cp.metrics.Faces > 2048 {
+		return false
+	}
+	old := b.BodyTess[0]
+	if old == nil || len(old.FaceGroups) > int(cp.metrics.Faces) {
+		return false
+	}
+	repair := old.EdgeHealth.OpenEdges > 0
+	supports := old.FaceGroups
+	if len(supports) < int(cp.metrics.Faces) {
+		if !repair {
+			return false
+		}
+		// BSP subtraction can lose a complete bore while its analytic
+		// cylinder remains on the cutter. Only recover names still present
+		// on that exact feature's effect and on the current body.
+		supports = append([]FaceGroup(nil), old.FaceGroups...)
+		seen := map[TopoID]bool{}
+		for _, f := range supports {
+			seen[f.ID] = true
+		}
+		for id, sf := range b.Bodies[0].Faces {
+			if seen[id] || sf.Kind != SurfaceCylinder || b.Ops[sf.FeatureID] != "cut" {
+				continue
+			}
+			effect := b.Effects[sf.FeatureID]
+			if effect == nil {
+				continue
+			}
+			cutter, ok := effect.Faces[id]
+			if !ok || cutter.Kind != SurfaceCylinder || cutter.ID != id || cutter.FeatureID != sf.FeatureID {
+				continue
+			}
+			if len(supports) >= 4096 {
+				return false
+			}
+			supports = append(supports, FaceGroup{ID: id, FeatureID: sf.FeatureID, SurfaceKind: SurfaceCylinder, Origin: cutter.Origin, Normal: cutter.Normal, Radius: cutter.Radius})
+		}
 	}
 	byID := map[TopoID]TopoID{}
 	faces := make(map[TopoID]FaceSurface)
 	for id, n := range native.Faces {
 		var found TopoID
-		for _, f := range old.FaceGroups {
-			if f.Disconnected || f.SurfaceKind != n.Kind || f.Normal.Unit().Cross(n.Normal).Len() > 1e-7 {
+		for _, f := range supports {
+			if f.Disconnected && !repair || f.SurfaceKind != n.Kind || f.Normal.Unit().Cross(n.Normal).Len() > 1e-7 {
 				continue
 			}
 			offset := n.Origin.Sub(f.Origin)
@@ -283,12 +352,17 @@ func (b *BuildResult) applyNativeDisplay(cp *nativeCheckpoint) bool {
 		n.profileCap, n.profileSource, n.splineWall = sf.profileCap, sf.profileSource, sf.splineWall
 		byID[id], faces[found] = found, n
 	}
+	for _, oldFace := range old.FaceGroups {
+		if _, ok := faces[oldFace.ID]; !ok {
+			return false
+		}
+	}
 	for i, id := range native.FaceIDs {
 		native.FaceIDs[i] = byID[id]
 	}
 	native.Faces = faces
 	view := native.BuildTessellation(old.BodyID)
-	if len(view.EdgeGroups) != len(old.EdgeGroups) || len(view.FaceGroups) != len(old.FaceGroups) {
+	if !repair && len(view.EdgeGroups) != len(old.EdgeGroups) || len(view.FaceGroups) != int(cp.metrics.Faces) {
 		return false
 	}
 	for _, f := range view.FaceGroups {
@@ -296,23 +370,41 @@ func (b *BuildResult) applyNativeDisplay(cp *nativeCheckpoint) bool {
 			return false
 		}
 	}
-	edges := map[TopoID]string{}
-	for _, e := range old.EdgeGroups {
-		if e.Ambiguous {
+	// An open preview can contain spurious boundary segments. All new
+	// edges must still have unique support-derived names. Never infer
+	// correspondence by the order or proximity of vertices.
+	if repair {
+		for _, e := range view.EdgeGroups {
+			if e.Ambiguous {
+				return false
+			}
+		}
+	} else {
+		edges := map[TopoID]string{}
+		for _, e := range old.EdgeGroups {
+			if e.Ambiguous {
+				return false
+			}
+			edges[e.ID] = e.CurveKind
+		}
+		for _, e := range view.EdgeGroups {
+			if e.Ambiguous || edges[e.ID] != e.CurveKind {
+				return false
+			}
+			delete(edges, e.ID)
+		}
+		if len(edges) > 0 {
 			return false
 		}
-		edges[e.ID] = e.CurveKind
-	}
-	for _, e := range view.EdgeGroups {
-		if e.Ambiguous || edges[e.ID] != e.CurveKind {
-			return false
-		}
-		delete(edges, e.ID)
-	}
-	if len(edges) > 0 {
-		return false
 	}
 	view.Volume, view.Area = cp.metrics.Volume, cp.metrics.Area
+	if repair {
+		// The raw mesh can lack whole faces. Keep analytic picking and
+		// ray queries on the same named surface as the repaired display.
+		// Rebuild caches have private copies and are not modified here.
+		b.Bodies = []*Mesh{native}
+		b.Volume = native.Volume()
+	}
 	b.BodyTess[0] = view
 	return true
 }

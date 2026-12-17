@@ -272,6 +272,9 @@ func (h *EdgeHealth) add(d EdgeHealth) {
 // MeshEdgeHealth reuses the incidence pass from tessellation for each
 // intermediate feature in an MCP batch.
 func (b *BuildResult) MeshEdgeHealth() (h EdgeHealth) {
+	if b.HasNativeSolid() {
+		return h
+	} // accepted only after a complete incidence check
 	if b != nil {
 		for _, t := range b.BodyTess {
 			if t != nil {

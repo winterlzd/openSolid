@@ -1785,131 +1785,47 @@ func ScaleMeshXYZ(m *Mesh, scale Vec3, origin Vec3) *Mesh {
 
 // --- 10. Curve-Driven Pattern & Sketch-Driven Pattern ---
 
-// BuildCurveDrivenPattern patterns a feature (or bodies) along a 3D curve or 2D sketch,
-// with equal spacing or step distance, and optional tangent alignment.
-func (d *Document) BuildCurveDrivenPattern(f *Feature, res *BuildResult) (*Mesh, error) {
-	pathID := f.PathCurveID
-	if pathID == "" {
-		pathID = f.PathSketchID
-	}
-	world, closed, err := d.ResolvePathPoints3D(pathID)
-	if err != nil {
-		return nil, fmt.Errorf("曲线驱动阵列：%w", err)
-	}
-	if closed && len(world) >= 3 {
-		world = append(world, world[0])
-	}
-	totalLen := CurveLength(world, false)
-	if totalLen < 1e-6 {
-		return nil, fmt.Errorf("曲线驱动阵列路径长度为 0")
-	}
-
-	count := f.Count
-	if count < 2 || count > 2000 {
-		return nil, fmt.Errorf("曲线驱动阵列数量必须在 2 至 2000 之间")
-	}
-
-	// Pick source mesh: either SourceFeature effect or first body.
+// Use the same placement matrices for the display bodies and the analytic
+// per-feature operations. Approximate paths remain eligible for display.
+func (d *Document) buildDrivenPattern(f *Feature, res *BuildResult, curve bool) (*Mesh, error) {
 	var src *Mesh
 	if f.SourceFeature != "" {
 		src = res.Effects[f.SourceFeature]
-		if src == nil {
-			return nil, fmt.Errorf("曲线驱动阵列找不到源特征 %s", f.SourceFeature)
-		}
 	} else if len(res.Bodies) > 0 {
 		src = res.Bodies[0]
+	}
+	if src == nil {
+		return nil, fmt.Errorf("驱动阵列缺少源特征或实体")
+	}
+	var items []patternPlacement
+	var err error
+	if curve {
+		items, err = d.curvePlacements(f, true)
 	} else {
-		return nil, fmt.Errorf("曲线驱动阵列需要源特征或已有实体")
+		items, err = d.sketchPlacements(f, src)
 	}
-
-	startPt := world[0]
-	startTan := curveTangentAt(world, 0)
-	upHint := V3(0, 1, 0)
-	if math.Abs(startTan.Dot(upHint)) > 0.92 {
-		upHint = V3(0, 0, 1)
+	if err != nil {
+		return nil, err
 	}
-	startFrame := orthoFrameFromTan(startTan, upHint)
+	return patternCopies(f, src, items)
+}
 
+func patternCopies(f *Feature, src *Mesh, items []patternPlacement) (*Mesh, error) {
 	out := &Mesh{}
-	for i := 1; i < count; i++ {
-		var dist float64
-		if f.EqualSpacing || f.Distance <= 0 {
-			if closed {
-				dist = totalLen * float64(i) / float64(count)
-			} else {
-				dist = totalLen * float64(i) / float64(count-1)
-			}
-		} else {
-			dist = f.Distance * float64(i)
-		}
-		frac := math.Max(0, math.Min(1, dist/totalLen))
-		pt := samplePolyline3D(world, frac)
-		var mat Mat4
-		if f.TangentAlign {
-			curTan := curveTangentAt(world, frac)
-			curFrame := orthoFrameFromTan(curTan, upHint)
-			rot := basisChangeMat4(startFrame, curFrame)
-			mat = Translate4(pt).Mul(rot).Mul(Translate4(startPt.Scale(-1)))
-		} else {
-			mat = Translate4(pt.Sub(startPt))
-		}
-		inst := src.Transform(mat)
-		inst.renamePatternFaces(f.ID, fmt.Sprintf("cp_%d", i))
-		out.Append(inst)
+	for _, item := range items {
+		copyMesh := src.Transform(item.mat)
+		copyMesh.renamePatternFaces(f.ID, item.key)
+		out.Append(copyMesh)
 	}
 	return out, nil
 }
 
-// BuildSketchDrivenPattern places copies of SourceFeature (or first body) at every
-// EntityPoint of the driven sketch f.SketchID.
+func (d *Document) BuildCurveDrivenPattern(f *Feature, res *BuildResult) (*Mesh, error) {
+	return d.buildDrivenPattern(f, res, true)
+}
+
 func (d *Document) BuildSketchDrivenPattern(f *Feature, res *BuildResult) (*Mesh, error) {
-	sk := d.Sketch(f.SketchID)
-	if sk == nil {
-		return nil, fmt.Errorf("草图驱动阵列缺少点位草图")
-	}
-	var pts []Vec3
-	for _, e := range sk.Entities {
-		if e != nil && e.Kind == EntityPoint && len(e.Pts) >= 1 {
-			pts = append(pts, sk.Plane.ToWorld(e.Pts[0]))
-		}
-	}
-	if len(pts) == 0 {
-		return nil, fmt.Errorf("草图驱动阵列的草图中没有点实体")
-	}
-
-	var src *Mesh
-	if f.SourceFeature != "" {
-		src = res.Effects[f.SourceFeature]
-		if src == nil {
-			return nil, fmt.Errorf("草图驱动阵列找不到源特征 %s", f.SourceFeature)
-		}
-	} else if len(res.Bodies) > 0 {
-		src = res.Bodies[0]
-	} else {
-		return nil, fmt.Errorf("草图驱动阵列需要源特征或已有实体")
-	}
-
-	// Reference point: source centroid projected onto sketch plane (or first sketch point if near centroid).
-	srcCenter := src.Center()
-	refPt := sk.Plane.ToWorld(sk.Plane.ToLocal(srcCenter))
-
-	out := &Mesh{}
-	placed := 0
-	for i, pt := range pts {
-		delta := pt.Sub(refPt)
-		if delta.Len() < 1e-4 {
-			// Skip point coincident with the original source feature.
-			continue
-		}
-		inst := src.Translate(delta)
-		inst.renamePatternFaces(f.ID, fmt.Sprintf("sp_%d", i))
-		out.Append(inst)
-		placed++
-	}
-	if placed == 0 {
-		return nil, fmt.Errorf("草图驱动阵列的所有点都与源特征重合")
-	}
-	return out, nil
+	return d.buildDrivenPattern(f, res, false)
 }
 
 func curveTangentAt(pts []Vec3, frac float64) Vec3 {

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
+	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 	"github.com/winterlzd/openSolid/desktop/internal/mcp"
 )
 
@@ -781,6 +782,20 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Optional: map[string]any{"count2": "int", "spacing2": "[dx,dy,dz]"},
 		Example:  `{"kind":"pattern","sourceFeature":"f2","count":3,"spacing":[25,0,0]}`,
 	},
+	"sketchPattern": {
+		Tool: "create_feature", Kind: "sketchPattern",
+		Summary:  "Place an extrusion or hole at points relative to its projected center. The seed stays in place.",
+		Required: []string{"kind", "sketchId|points"},
+		Optional: map[string]any{"sourceFeature": "seed feature ID", "points": "[[u,v],...]", "plane": "top|front|right", "offset": "mm"},
+		Example:  `{"kind":"sketchPattern","sourceFeature":"f2","plane":"front","points":[[20,0],[20,15],[0,15]]}`,
+	},
+	"curvePattern": {
+		Tool: "create_feature", Kind: "curvePattern",
+		Summary:  "Pattern by arc length. Count includes the seed. Closed paths skip the duplicate endpoint.",
+		Required: []string{"kind", "count", "pathSketchId|pathCurveId|pathProfile"},
+		Optional: map[string]any{"sourceFeature": "feature ID, omit to repeat first body", "equalSpacing": "bool", "distance": "step length in mm", "tangentAlign": "bool", "pathPlane": "front|top|right", "pathOffset": "mm"},
+		Example:  `{"kind":"curvePattern","sourceFeature":"f2","count":6,"pathPlane":"front","pathProfile":{"kind":"circle","radius":25},"equalSpacing":true,"tangentAlign":true}`,
+	},
 	"circularPattern": {
 		Tool:     "create_feature",
 		Kind:     "circularPattern",
@@ -954,7 +969,7 @@ func schemaIndexPayload() map[string]any {
 	prims := []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}
 	feats := []string{
 		"extrude", "revolve", "hole", "fillet", "chamfer", "shell", "draft",
-		"sweep", "pipe", "loft", "boundary", "rib", "pattern", "circularPattern",
+		"sweep", "pipe", "loft", "boundary", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern",
 		"mirror", "scale", "combine", "moveCopyBody", "splitBody", "deleteKeepBody", "sheet", "surfaceLoft", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceNurbs", "surfaceKnit",
 	}
 	profs := []string{"rect", "circle", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}
@@ -1121,6 +1136,7 @@ func samplePlanarFaceTopoIDs(build *cad.BuildResult, maxCount int) []string {
 // --- Geometric Self-Check Guard Helpers ---
 
 type partMutationBaseline struct {
+	build     *cad.BuildResult
 	volume    float64
 	bodyCount int
 	edges     cad.EdgeHealth
@@ -1131,10 +1147,23 @@ func capturePartBaselineLocked(t *docTab) partMutationBaseline {
 		return partMutationBaseline{}
 	}
 	return partMutationBaseline{
+		build:     t.partBuild,
 		volume:    t.partBuild.Volume,
 		bodyCount: len(t.partBuild.Bodies),
 		edges:     t.partBuild.MeshEdgeHealth(),
 	}
+}
+
+// A faceted boolean can tear at a circular cutter, particularly when
+// several instances meet the same cap. In that case try the analytic
+// prefix before deciding if a strict operation must roll back. A valid
+// solid alone is insufficient: its output mesh must also pass incidence.
+func guardPartChange(t *docTab, base partMutationBaseline, op string, merge bool) (float64, []string) {
+	b := t.partBuild
+	if b != nil && len(b.Bodies) == 1 && b.MeshEdgeHealth().OpenEdges > 0 && exchange.Available() {
+		_ = exchange.ActivatePart(t.partDoc, b, base.build)
+	}
+	return evaluateGeometricGuard(base, b, op, merge)
 }
 
 // evaluateGeometricGuard compares pre/post build metrics and returns
@@ -1146,9 +1175,13 @@ func evaluateGeometricGuard(base partMutationBaseline, after *cad.BuildResult, o
 		afterVol = after.Volume
 		afterBodies = len(after.Bodies)
 	}
-	deltaVol = round4(afterVol - base.volume)
+	beforeVol := base.volume
+	if base.build.HasNativeSolid() && after.HasNativeSolid() {
+		beforeVol, afterVol = base.build.ReportedVolume(), after.ReportedVolume()
+	}
+	deltaVol = round4(afterVol - beforeVol)
 
-	if op == "cut" && base.bodyCount > 0 && absFloat(afterVol-base.volume) < 1e-4 {
+	if op == "cut" && base.bodyCount > 0 && absFloat(afterVol-beforeVol) < 1e-4 {
 		anomalies = append(anomalies, "cut removed 0 volume: profile does not intersect solid")
 	}
 	if op == "boss" && merge && base.bodyCount > 0 && afterBodies > base.bodyCount {

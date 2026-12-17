@@ -1052,7 +1052,7 @@ func (a *mcpAdapter) checkGeometryLocked(t *docTab) map[string]any {
 			"summary":    "没有实体可检查",
 		}
 	}
-	c := cad.CheckGeometry(t.partBuild.Bodies)
+	c := t.partBuild.SolidCheck()
 	result := map[string]any{
 		"valid":      c.Valid,
 		"watertight": c.TriangleCount > 0 && c.OpenEdges == 0 && c.NonManifoldEdges == 0 && c.InvertedBodies == 0,
@@ -1060,6 +1060,9 @@ func (a *mcpAdapter) checkGeometryLocked(t *docTab) map[string]any {
 		"openEdges": c.OpenEdges, "nonManifoldEdges": c.NonManifoldEdges,
 		"invertedBodies": c.InvertedBodies, "minVolume": round4(c.MinVolume),
 		"totalVolume": round4(c.TotalVolume), "summary": c.Summary,
+	}
+	if c.Source != "" {
+		result["source"] = c.Source
 	}
 	if c.NonManifoldEdges > 0 {
 		result["nonManifoldNear"] = vec3Arr(c.FirstNonManifold)
@@ -1088,6 +1091,24 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 	}
 	if f.Suppressed {
 		item["suppressed"] = true
+	}
+	switch f.Kind {
+	case cad.FeatExtrude:
+		if f.Draft != 0 || f.Draft2 != 0 {
+			item["draft"], item["draft2"], item["draftOutward"] = f.Draft, f.Draft2, f.DraftOutward
+		}
+	case cad.FeatSketchPattern, cad.FeatCurvePattern:
+		if f.SourceFeature != "" {
+			item["sourceFeature"] = f.SourceFeature
+		}
+		if f.Kind == cad.FeatCurvePattern {
+			if f.PathCurveID != "" {
+				item["pathCurveId"] = f.PathCurveID
+			} else {
+				item["pathSketchId"] = f.PathSketchID
+			}
+			item["count"], item["distance"], item["equalSpacing"], item["tangentAlign"] = f.Count, f.Distance, f.EqualSpacing, f.TangentAlign
+		}
 	}
 	if f.Kind == cad.FeatPipe || f.Kind == cad.FeatSweep {
 		item["pathSketchId"] = f.PathSketchID

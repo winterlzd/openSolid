@@ -111,12 +111,19 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 			} else {
 				step, err = exactDetail(f, build.detailPicks[f.ID])
 			}
-		case FeatPattern, FeatCircular:
+		case FeatPattern, FeatCircular, FeatCurvePattern, FeatSketchPattern:
 			// The native array operator duplicates a complete part. Desktop arrays
 			// repeat only the original feature, so copy its analytic input frame.
-			src, ok := sources[f.SourceFeature]
-			source := d.Feature(f.SourceFeature)
-			if !ok || source == nil || !canPatternExactly(source.Kind) {
+			source := d.patternSeed(f)
+			if f.Kind == FeatCurvePattern && f.SourceFeature == "" && build.bodyInputs[f.ID] == 1 {
+				step, err = d.exactBodyPattern(f)
+				break
+			}
+			if source == nil {
+				return nil, &KernelError{FeatureID: f.ID, Reason: f.Name + " 需要可识别的阵列源"}
+			}
+			src, ok := sources[source.ID]
+			if !ok || !canPatternExactly(source.Kind) {
 				return nil, &KernelError{FeatureID: f.ID, Reason: f.Name + " 的精确阵列需要拉伸、旋转、切除或孔特征"}
 			}
 			// The preview keeps copies of bosses as independent bodies,

@@ -392,6 +392,20 @@ func beginPartTrial(t *docTab) (func(), error) {
 // Run OCCT once for the completed batch, including previews, before any
 // undo frame, notification or linked-document update becomes observable.
 func validateMCPKernel(t *docTab, previous *cad.BuildResult, require, strict bool) *mcp.ToolResult {
+	if require {
+		t.partDoc.RequireExact = true
+	}
+	// Revalidate the digest, reusing a successful per-step recovery.
+	if t.partBuild.HasNativeSolid() {
+		guarded := *t.partBuild
+		previous = &guarded
+	}
+	if err := exchange.ActivatePart(t.partDoc, t.partBuild, previous); err != nil {
+		k := t.partBuild.Kernel
+		return mcp.JSONErrorResult("exact_rebuild_failed", err.Error(), map[string]any{
+			"featureId": k.FeatureID, "rolledBack": true, "retried": k.Retried, "reusedSteps": k.ReusedSteps,
+		})
+	}
 	// Batch steps such as configure and manage_feature can change geometry
 	// without passing the primitive/feature guard. Check the final trial too.
 	if health := t.partBuild.MeshEdgeHealth(); strict && (health.OpenEdges > 0 || health.NonManifoldEdges > 0) {
@@ -400,15 +414,6 @@ func validateMCPKernel(t *docTab, previous *cad.BuildResult, require, strict boo
 			detail["nonManifoldNear"] = vec3Arr(health.FirstNonManifold)
 		}
 		return mcp.JSONErrorResult("invalid_mesh", "Check profile overlap, zero-thickness contacts and cut depth", detail)
-	}
-	if require {
-		t.partDoc.RequireExact = true
-	}
-	if err := exchange.ActivatePart(t.partDoc, t.partBuild, previous); err != nil {
-		k := t.partBuild.Kernel
-		return mcp.JSONErrorResult("exact_rebuild_failed", err.Error(), map[string]any{
-			"featureId": k.FeatureID, "rolledBack": true, "retried": k.Retried, "reusedSteps": k.ReusedSteps,
-		})
 	}
 	return nil
 }
@@ -476,7 +481,7 @@ func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessag
 	if args.Merge != nil {
 		merge = *args.Merge
 	}
-	deltaVol, anomalies := evaluateGeometricGuard(baseline, t.partBuild, op, merge)
+	deltaVol, anomalies := guardPartChange(t, baseline, op, merge)
 	if args.Strict && len(anomalies) > 0 {
 		rollback()
 		msg := appendDecodeWarningsToError(formatGuidanceErrorLocked(t, "create_primitive", args.Kind, fmt.Errorf("%s", strings.Join(anomalies, "; "))), decodeRep.Warnings)
@@ -550,7 +555,7 @@ func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage)
 	if args.Merge != nil {
 		effMerge = *args.Merge
 	}
-	deltaVol, anomalies := evaluateGeometricGuard(baseline, t.partBuild, effOp, effMerge)
+	deltaVol, anomalies := guardPartChange(t, baseline, effOp, effMerge)
 	if args.Strict && len(anomalies) > 0 {
 		rollback()
 		msg := appendDecodeWarningsToError(formatGuidanceErrorLocked(t, "create_feature", args.Kind, fmt.Errorf("%s", strings.Join(anomalies, "; "))), decodeRep.Warnings)
@@ -991,7 +996,7 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		if p.Merge != nil {
 			merge = *p.Merge
 		}
-		_, anomalies := evaluateGeometricGuard(base, t.partBuild, op, merge)
+		_, anomalies := guardPartChange(t, base, op, merge)
 		if (strict || p.Strict) && len(anomalies) > 0 {
 			return "", rep.Warnings, fmt.Errorf("%s", strings.Join(anomalies, "; "))
 		}
@@ -1047,7 +1052,7 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		if f.Merge != nil {
 			effMerge = *f.Merge
 		}
-		_, anomalies := evaluateGeometricGuard(base, t.partBuild, effOp, effMerge)
+		_, anomalies := guardPartChange(t, base, effOp, effMerge)
 		if (strict || f.Strict) && len(anomalies) > 0 {
 			return "", rep.Warnings, fmt.Errorf("%s", strings.Join(anomalies, "; "))
 		}
@@ -2595,8 +2600,12 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		}
 		in.SketchID = skID
 
-	case cad.FeatSweep, cad.FeatPipe:
-		if kind == cad.FeatSweep {
+	case cad.FeatSweep, cad.FeatPipe, cad.FeatCurvePattern:
+		if kind == cad.FeatCurvePattern {
+			if (in.PathSketchID != "" && in.PathCurveID != "") || (args.PathProfile != nil && (in.PathSketchID != "" || in.PathCurveID != "" || len(args.PathProfile.Holes) > 0)) {
+				return "", fmt.Errorf("曲线阵列请指定一个 pathProfile、pathSketchId 或 pathCurveId")
+			}
+		} else if kind == cad.FeatSweep {
 			skID, err := ensureSketch(args.Profile, args.Holes, planeSpec)
 			if err != nil {
 				return "", err
@@ -2612,11 +2621,17 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 				return "", fmt.Errorf("请使用 radius 指定扫描外半径")
 			}
 		}
-		if in.PathSketchID == "" && (kind != cad.FeatSweep || in.PathCurveID == "") { // port-part-adv: allow 3D curve path on sweep
+		if in.PathSketchID == "" && (kind == cad.FeatPipe || in.PathCurveID == "") {
 			if args.PathProfile == nil {
 				return "", fmt.Errorf("%s 需要 pathSketchId、pathCurveId 或内联 pathProfile", kind)
 			}
 			pathPlaneName := args.PathPlane
+			if kind == cad.FeatCurvePattern && pathPlaneName == "" {
+				pathPlaneName = args.Plane
+				if pathPlaneName == "" {
+					pathPlaneName = "Front"
+				}
+			}
 			if pathPlaneName == "" {
 				// Pick orthogonal plane to profile plane by default.
 				if strings.EqualFold(args.Plane, "front") {
@@ -2909,6 +2924,9 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			in.TargetFaces = faces
 		}
 	case cad.FeatSketchPattern:
+		if len(args.Points) > 2048 || (in.SketchID != "" && len(args.Points) != 0) {
+			return "", fmt.Errorf("请指定 sketchId 或最多 2048 个 points")
+		}
 		if in.SketchID == "" && len(args.Points) > 0 {
 			pl, sup, supRef, err := a.resolvePlaneLocked(t, planeSpec)
 			if err != nil {
@@ -2916,6 +2934,9 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			}
 			sk := createHiddenSketch(doc, "", sup, supRef, pl)
 			for _, rawPt := range args.Points {
+				if len(rawPt) != 2 {
+					return "", fmt.Errorf("阵列点位必须为 [u,v]")
+				}
 				sk.Entities = append(sk.Entities, &cad.Entity{
 					ID:   doc.NewID("e"),
 					Kind: cad.EntityPoint,

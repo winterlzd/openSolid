@@ -1,0 +1,11 @@
+{
+  "title":"带定位孔和分度孔的安装板",
+  "requireExact":true,
+  "strict":true,
+  "ops":[
+    {"type":"feature","kind":"extrude","plane":"front","profile":{"kind":"rect","width":100,"height":80},"depth":8},
+    {"type":"feature","kind":"extrude","op":"cut","plane":"front","offset":8,"profile":{"kind":"circle","center":[25,0],"radius":2},"reverse":true,"through":true},
+    {"type":"feature","kind":"curvePattern","sourceFeature":"$op2","count":8,"pathPlane":"front","pathOffset":8,"pathProfile":{"kind":"circle","radius":25},"equalSpacing":true},
+    {"type":"feature","kind":"sketchPattern","sourceFeature":"$op2","plane":"front","points":[[-40,-30],[40,-30],[40,30],[-40,30]]}
+  ]
+}

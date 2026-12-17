@@ -960,6 +960,10 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `assembly` 的 `action=inspect` 对失效配合返回 `status=dangling`、`brokenRefs`、错误和原参考。用 `action=repair_mate`、`mateId` 尝试唯一几何匹配。手动替换使用 `action=update_mate`，传入 `mateId`、完整 `refA`、`refB` 和相应的 `refC`、`refD`、`mateKind`、`value`、`alignment`、`flip`、`lockRotation`。失败不提交。
 - `assembly` 另补充支持 4 类扩展配合（`profile_center`、`slot`、`hinge`、`linear_coupler`），可通过顶层字段或 `params` 传入 `minValue`/`maxValue`/`ratio`/`reverse`/`slotLength`/`slotMode`/`useAngleLimits`；支持 `mirror`（镜像放置或反向镜像件）、`replace`（替换并尝试自动重连配合）、`copy_with_mates`（随配合复制）、`pattern`（含 `pattern_driven` 特征驱动阵列）、`assembly_cut`/`assembly_hole_series`（非破坏性装配体特征，不修改源 `.osd` 文件）、`clearance`（最小间隙验证）、`hole_alignment`（同轴孔对齐检查）以及 `toolbox_catalog`/`insert_toolbox`（ISO/GB 螺栓、螺钉、螺母、垫圈与深沟球轴承）。
 
+[安装板阵列示例](testdata/advanced/driven-patterns.json) 可以直接作为 `build_part` 的参数。种子孔位于半径 25 mm 的圆上，`curvePattern` 以实际弧长均分成 8 个孔，`sketchPattern` 再复制到 4 个定位点。`sourceFeature` 可以用 `$op2` 引用本批第二步。点阵列按源拉伸或孔组的投影质心定位，自动略过原位置。曲线阵列用 `pathProfile`、`pathSketchId` 或 `pathCurveId` 指定一条路径，`count` 包含种子。传 `distance` 表示定距，`equalSpacing:true` 改为等分，`tangentAlign:true` 令姿态随切线旋转。
+
+单实体 `check.source="occt"` 表示已对精确重建产生的三角化结果检查开放边、非流形边和方向，体积取自 B-Rep。严格模式遇到开边时会尝试重建该步，只有新网格也通过检查才能继续。缺少组件、模型含开放曲面或无法安全区分多实体时保留原检查。
+
 使用 `create_feature` 建立双向拔模凸台。`draft` 和 `draft2` 单位为度，绝对值均须小于 45。第二角度非零时从草图向第二侧独立拔模，正值向外扩张。省略或传 0 则沿用贯穿两侧的连续斜率。带孔轮廓、精确线性／圆周阵列复用相同截面定义。
 
 ```json

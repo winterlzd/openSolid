@@ -498,16 +498,16 @@ func exportDocumentGLB(doc *cad.Document, build *cad.BuildResult, frameID string
 	if build == nil {
 		build = doc.Rebuild()
 	}
+	output := *build
+	output.Bodies = build.OutputBodies()
 	if frameID != "" {
 		frame, err := doc.ResolveFrame(build, frameID)
 		if err != nil {
 			return err
 		}
-		framed := *build
-		framed.Bodies = cad.BodiesInFrame(build.Bodies, frame)
-		build = &framed
+		output.Bodies = cad.BodiesInFrame(output.Bodies, frame)
 	}
-	return exchange.WriteDocumentGLB(w, doc, build)
+	return exchange.WriteDocumentGLB(w, doc, &output)
 }
 
 func writeURDFBundleToPath(outPath string, asm *cad.AssemblyDoc, build *cad.AssemblyBuildResult, opts ...exchange.URDFExportOptions) (string, int64, error) {

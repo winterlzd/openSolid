@@ -21,13 +21,13 @@ const (
 // Curve3D is a parametric 3D curve stored in Document and evaluated on rebuild.
 // Evaluated Points can be consumed by Sweep, Curve-Driven Pattern, or Measure.
 type Curve3D struct {
-	ID               string      `json:"id"`
-	Name             string      `json:"name"`
-	Kind             Curve3DKind `json:"kind"`
-	Hidden           bool        `json:"hidden,omitempty"`
-	Error            string      `json:"error,omitempty"`
-	Points           []Vec3      `json:"points,omitempty"`
-	Closed           bool        `json:"closed,omitempty"`
+	ID     string      `json:"id"`
+	Name   string      `json:"name"`
+	Kind   Curve3DKind `json:"kind"`
+	Hidden bool        `json:"hidden,omitempty"`
+	Error  string      `json:"error,omitempty"`
+	Points []Vec3      `json:"points,omitempty"`
+	Closed bool        `json:"closed,omitempty"`
 
 	// Helix / Spiral parameters.
 	SketchID         string  `json:"sketchId,omitempty"`
@@ -129,6 +129,24 @@ func (d *Document) evaluateCurve3D(c *Curve3D, res *BuildResult) ([]Vec3, bool, 
 
 // BuildHelixPoints computes a 3D helix or planar spiral polyline.
 func BuildHelixPoints(plane Plane, center2 Vec2, radius float64, mode string, pitch, height, revs, startAngleDeg float64, ccw, reverse bool, taperDeg float64, taperOutward bool) ([]Vec3, error) {
+	path, err := newHelixPath(plane, center2, radius, mode, pitch, height, revs, startAngleDeg, ccw, reverse, taperDeg, taperOutward)
+	if err != nil {
+		return nil, err
+	}
+	return path.points(), nil
+}
+
+type helixPath struct {
+	origin, x, y, axis                                     Vec3
+	start, sweep, radius, deltaRadius, height, revolutions float64
+}
+
+func newHelixPath(plane Plane, center2 Vec2, radius float64, mode string, pitch, height, revs, startAngleDeg float64, ccw, reverse bool, taperDeg float64, taperOutward bool) (*helixPath, error) {
+	for _, v := range []float64{radius, pitch, height, revs, startAngleDeg, taperDeg} {
+		if !isFinite(v) {
+			return nil, fmt.Errorf("螺旋线参数必须为有限数")
+		}
+	}
 	if radius <= 1e-6 {
 		return nil, fmt.Errorf("螺旋线/涡状线基准圆半径必须大于 0")
 	}
@@ -189,6 +207,53 @@ func BuildHelixPoints(plane Plane, center2 Vec2, radius float64, mode string, pi
 		tanTaper = -tanTaper
 	}
 
+	delta := height * tanTaper
+	if isSpiral {
+		delta = dirSign * pitch * revs
+	}
+	return &helixPath{center3, pl.XDir, pl.YDir, axis, startRad, angSign * 2 * math.Pi * revs, radius, delta, dirSign * height, revs}, nil
+}
+
+func (h *helixPath) at(t float64) (Vec3, Vec3) {
+	theta := h.start + t*h.sweep
+	s, c := math.Sincos(theta)
+	radial := h.x.Scale(c).Add(h.y.Scale(s))
+	r := math.Max(1e-3, h.radius+t*h.deltaRadius)
+	p := h.origin.Add(radial.Scale(r)).Add(h.axis.Scale(t * h.height))
+	tangent := radial.Scale(h.deltaRadius).Add(h.y.Scale(c).Sub(h.x.Scale(s)).Scale(h.sweep * r)).Add(h.axis.Scale(h.height))
+	return p, tangent.Unit()
+}
+
+// Integrate sqrt((r*theta')² + r'² + z'²) on [0,t]. For an almost
+// cylindrical helix avoid cancellation of two nearly equal primitives.
+func (h *helixPath) length(t float64) float64 {
+	q := math.Hypot(h.height, h.deltaRadius)
+	a, b := h.sweep*h.radius, h.sweep*h.deltaRadius
+	if math.Abs(b*t) < 1e-5*math.Hypot(a, q) {
+		return t * (math.Hypot(a, q) + 4*math.Hypot(a+b*t/2, q) + math.Hypot(a+b*t, q)) / 6
+	}
+	primitive := func(x float64) float64 { return .5 * (x*math.Hypot(x, q) + q*q*math.Asinh(x/q)) }
+	return (primitive(a+b*t) - primitive(a)) / b
+}
+
+func (h *helixPath) atDistance(fraction float64) (Vec3, Vec3) {
+	if h.deltaRadius == 0 || fraction <= 0 || fraction >= 1 {
+		return h.at(fraction)
+	}
+	lo, hi, target := 0., 1., fraction*h.length(1)
+	for range 48 {
+		mid := (lo + hi) / 2
+		if h.length(mid) < target {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	return h.at((lo + hi) / 2)
+}
+
+func (h *helixPath) points() []Vec3 {
+	revs := h.revolutions
 	stepsPerRev := 36
 	if revs > 25 {
 		stepsPerRev = 24
@@ -204,27 +269,21 @@ func BuildHelixPoints(plane Plane, center2 Vec2, radius float64, mode string, pi
 	pts := make([]Vec3, 0, steps+1)
 	for i := 0; i <= steps; i++ {
 		u := float64(i) / float64(steps)
-		turns := revs * u
-		theta := startRad + angSign*2*math.Pi*turns
-		var r, z float64
-		if isSpiral {
-			z = 0
-			r = radius + dirSign*pitch*turns
-		} else {
-			z = dirSign * height * u
-			r = radius + math.Abs(z)*tanTaper
-		}
-		if r < 1e-3 {
-			r = 1e-3
-		}
-		radial := pl.XDir.Scale(math.Cos(theta)).Add(pl.YDir.Scale(math.Sin(theta)))
-		pt := center3.Add(radial.Scale(r)).Add(axis.Scale(z))
+		pt, _ := h.at(u)
 		pts = append(pts, pt)
 	}
-	return pts, nil
+	return pts
 }
 
 func (d *Document) evalHelixCurve(c *Curve3D) ([]Vec3, bool, error) {
+	path, err := d.referenceHelix(c)
+	if err != nil {
+		return nil, false, err
+	}
+	return path.points(), false, nil
+}
+
+func (d *Document) referenceHelix(c *Curve3D) (*helixPath, error) {
 	pl := PlaneXZ()
 	center2 := V2(0, 0)
 	rad := c.Radius
@@ -232,7 +291,7 @@ func (d *Document) evalHelixCurve(c *Curve3D) ([]Vec3, bool, error) {
 	if c.SketchID != "" {
 		sk := d.Sketch(c.SketchID)
 		if sk == nil {
-			return nil, false, fmt.Errorf("找不到螺旋线基准草图 %s", c.SketchID)
+			return nil, fmt.Errorf("找不到螺旋线基准草图 %s", c.SketchID)
 		}
 		pl = sk.Plane
 		foundCircle := false
@@ -258,7 +317,7 @@ func (d *Document) evalHelixCurve(c *Curve3D) ([]Vec3, bool, error) {
 			}
 		}
 		if !foundCircle && rad <= 0 {
-			return nil, false, fmt.Errorf("螺旋线草图 %s 必须包含一个圆或圆弧", sk.Name)
+			return nil, fmt.Errorf("螺旋线草图 %s 必须包含一个圆或圆弧", sk.Name)
 		}
 	} else {
 		ax := c.Axis.Unit()
@@ -268,16 +327,12 @@ func (d *Document) evalHelixCurve(c *Curve3D) ([]Vec3, bool, error) {
 		pl = AxisAlignedPlane(c.Origin, ax)
 	}
 
-	pts, err := BuildHelixPoints(
+	return newHelixPath(
 		pl, center2, rad,
 		c.HelixMode, c.Pitch, c.Height, c.Revolutions,
 		c.StartAngleDeg, c.CounterClockwise, c.Reverse,
 		c.TaperAngleDeg, c.TaperOutward,
 	)
-	if err != nil {
-		return nil, false, err
-	}
-	return pts, false, nil
 }
 
 // ProjectSketchOnSketch intersects the perpendicular extrusions of two sketches on non-parallel planes.

@@ -434,9 +434,10 @@ func closestPointsSegments(p1, q1, p2, q2 Vec3) (Vec3, Vec3) {
 
 // CheckGeometryResult summarizes watertightness, orientation, and volume validity across bodies.
 type CheckGeometryResult struct {
-	Valid         bool `json:"valid"`
-	BodyCount     int  `json:"bodyCount"`
-	TriangleCount int  `json:"triangleCount"`
+	Source        string `json:"source,omitempty"`
+	Valid         bool   `json:"valid"`
+	BodyCount     int    `json:"bodyCount"`
+	TriangleCount int    `json:"triangleCount"`
 	EdgeHealth
 	TotalVolume    float64 `json:"totalVolume"`
 	InvertedBodies int     `json:"invertedBodies"`

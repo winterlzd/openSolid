@@ -149,13 +149,9 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 	case FeatDeleteKeepBody:
 		return ExactSupportExact, "支持删除或保留可唯一匹配的实体", "Supports removing or keeping identifiable bodies"
 	case FeatCurvePattern:
-		return ExactSupportMeshOnly,
-			"曲线驱动阵列当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Curve-driven pattern is currently mesh-only and not supported by OCCT exact export"
+		return ExactSupportExact, "支持解析路径和切向对齐的曲线阵列", "Supports analytic paths with optional tangent alignment"
 	case FeatSketchPattern:
-		return ExactSupportMeshOnly,
-			"草图驱动阵列当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Sketch-driven pattern is currently mesh-only and not supported by OCCT exact export"
+		return ExactSupportExact, "支持可解析源中心的点位草图阵列", "Supports point patterns anchored to an analytic seed center"
 	case FeatStructuralMember:
 		return ExactSupportMeshOnly,
 			"焊件结构构件当前仅支持网格建模，暂不支持 OCCT 精确导出",
@@ -319,11 +315,24 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 				zh, en = "支持 OCCT 精确同轴双圆端部控制放样", "Supports exact OCCT coaxial circular lofts with end conditions"
 			}
 		}
-	case FeatPattern, FeatCircular:
+	case FeatPattern, FeatCircular, FeatCurvePattern, FeatSketchPattern:
+		if d != nil && f.Kind == FeatCurvePattern && f.SourceFeature == "" && build != nil && build.bodyInputs[f.ID] == 1 {
+			if _, err := d.exactBodyPattern(f); err != nil {
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "A single-body curve pattern needs an analytic path and at most 500 copies"
+			}
+			break
+		}
 		if !exactSourceEligible {
 			tier = ExactSupportMeshOnly
 			zh = "精确阵列需要可精确重建的拉伸、旋转、切除或孔特征"
 			en = "Exact patterns require a supported extrusion, revolution, cut or hole"
+		} else if d != nil && (f.Kind == FeatCurvePattern || f.Kind == FeatSketchPattern) {
+			items, err := d.patternPlacements(f)
+			if err != nil {
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Driven patterns require analytic seed positions or a supported path"
+			} else if len(items) > 2047 {
+				tier, zh, en = ExactSupportMeshOnly, "阵列超出精确交换容量", "Too many copies for exact exchange"
+			}
 		}
 	case FeatSheet:
 		if f.Sheet == nil || hasPriorSolid {
@@ -431,7 +440,13 @@ func (d *Document) ExactReadiness(build *BuildResult) (ExactReadinessSummary, []
 			continue
 		}
 		active := !f.Suppressed && (build == nil || !build.RolledBack[f.ID])
-		cap := ClassifyFeature(d, build, f, exactSources[f.SourceFeature], hasPriorSolid)
+		seedID := f.SourceFeature
+		if seedID == "" && (f.Kind == FeatCurvePattern || f.Kind == FeatSketchPattern) {
+			if seed := d.patternSeed(f); seed != nil {
+				seedID = seed.ID
+			}
+		}
+		cap := ClassifyFeature(d, build, f, exactSources[seedID], hasPriorSolid)
 		caps = append(caps, cap)
 		if !active {
 			if cap.Tier == ExactSupportMeshOnly {
