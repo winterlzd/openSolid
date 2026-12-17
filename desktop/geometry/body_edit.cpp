@@ -1,0 +1,283 @@
+#include "operations.hpp"
+
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Splitter.hxx>
+#include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <Bnd_Box.hxx>
+#include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <TopTools_ListOfShape.hxx>
+#include <TopoDS.hxx>
+#include <gp_Cylinder.hxx>
+#include <gp_Lin.hxx>
+#include <gp_Vec.hxx>
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace opensolid_desktop {
+namespace {
+// Wire format shared with internal/cad: operation, logical body count, then
+// (role, support count, support[7]...) for each body at the feature input.
+// The positions in this list never index the kernel's solid enumeration.
+enum Edit { filter, move, copy, subtract, join, common, split, decorate };
+
+void require(bool ok, const char *message) {
+    if (!ok) throw std::invalid_argument(message);
+}
+
+struct Reader {
+    const std::vector<double> &values;
+    size_t pos = 0;
+
+    const double *take(size_t n) {
+        require(n <= values.size()-pos, "实体操作参数不完整");
+        const auto *start = values.data()+pos;
+        pos += n;
+        return start;
+    }
+
+    int integer(int lo, int hi) {
+        const auto value = *take(1);
+        require(value >= lo && value <= hi && value == std::trunc(value), "实体操作的计数或选项无效");
+        return static_cast<int>(value);
+    }
+};
+
+gp_Dir direction(const double *p) {
+    const gp_Vec v(p[0], p[1], p[2]);
+    require(std::abs(v.Magnitude()-1) < 1.e-7, "实体解析支撑方向无效");
+    return gp_Dir(v);
+}
+
+struct Support {
+    gp_Pnt origin;
+    gp_Dir axis;
+    double radius; // zero for a plane
+
+    bool matches(const Support &other) const {
+        if ((radius == 0) != (other.radius == 0) || std::abs(radius-other.radius) > 1.e-6 ||
+            !axis.IsParallel(other.axis, 1.e-7)) return false;
+        if (radius == 0) return gp_Pln(origin, axis).Distance(other.origin) <= 1.e-6;
+        return gp_Lin(origin, axis).Distance(other.origin) <= 1.e-6;
+    }
+};
+
+std::vector<Support> supports(const TopoDS_Shape &solid) {
+    std::vector<Support> result;
+    for (TopExp_Explorer it(solid, TopAbs_FACE); it.More(); it.Next()) {
+        BRepAdaptor_Surface s(TopoDS::Face(it.Current()));
+        if (s.GetType() == GeomAbs_Plane) {
+            const auto plane = s.Plane();
+            result.push_back({plane.Location(), plane.Axis().Direction(), 0});
+        } else if (s.GetType() == GeomAbs_Cylinder) {
+            const auto cylinder = s.Cylinder();
+            result.push_back({cylinder.Location(), cylinder.Axis().Direction(), cylinder.Radius()});
+        }
+    }
+    return result;
+}
+
+struct Body {
+    int role;
+    TopoDS_Shape solid;
+};
+
+// Require a unique geometric match for every body, including untouched
+// bodies. Never break ties by order, volume, nearest centre or a mesh index.
+std::vector<Body> identify(const TopoDS_Shape &base, Reader &input) {
+    const int n = input.integer(1, 256);
+    TopTools_IndexedMapOfShape solids;
+    TopExp::MapShapes(base, TopAbs_SOLID, solids);
+    require(solids.Extent() == n, "精确实体数量与输入历史不符，无法安全选择实体");
+    std::vector<std::vector<Support>> descriptors;
+    for (int i=1; i<=n; ++i) descriptors.push_back(supports(solids(i)));
+    std::vector<Body> result;
+    std::vector<bool> used(n);
+    size_t comparisons = 0;
+    for (int i=0; i<n; ++i) {
+        const int role = input.integer(0, 32);
+        const int count = input.integer(n == 1 ? 0 : 1, 256);
+        std::vector<Support> expected;
+        for (int j=0; j<count; ++j) {
+            const auto *p = input.take(7);
+            require(p[6] >= 0, "实体支撑半径无效");
+            expected.push_back({gp_Pnt(p[0],p[1],p[2]), direction(p+3), p[6]});
+        }
+        int found = -1;
+        for (int k=0; k<n; ++k) {
+            const auto &actual = descriptors[k];
+            const bool match = std::all_of(expected.begin(), expected.end(), [&](const Support &target) {
+                return std::any_of(actual.begin(), actual.end(), [&](const Support &face) {
+                    require(++comparisons <= 16000000, "解析实体匹配超出容量");
+                    return target.matches(face);
+                });
+            });
+            if (!match) continue;
+            require(found == -1, "多个精确实体符合相同的解析支撑，无法唯一选择实体");
+            found = k;
+        }
+        require(found != -1 && !used[found], "实体解析支撑丢失或重复，无法安全匹配");
+        used[found] = true;
+        result.push_back({role, solids(found+1)});
+    }
+    return result;
+}
+
+TopoDS_Shape booleanEdit(const std::vector<Body> &bodies, int op) {
+    TopoDS_Shape main;
+    std::vector<TopoDS_Shape> tools, untouched;
+    for (const auto &body : bodies) {
+        if (body.role == 0) untouched.push_back(body.solid);
+        else if (body.role == 1 && main.IsNull()) main = body.solid;
+        else if (body.role == 2) tools.push_back(body.solid);
+        else throw std::invalid_argument("组合操作的主实体或工具实体无效");
+    }
+    require(!main.IsNull() && !tools.empty(), "组合操作需要一个主实体和至少一个工具实体");
+    if (op == subtract) {
+        const auto before = solidVolume(main);
+        // Tools may intersect each other. Subtract individually to avoid
+        // treating overlapping tools as one invalid compound.
+        for (const auto &tool : tools) {
+            TopTools_ListOfShape args, cutters;
+            args.Append(main);
+            cutters.Append(tool);
+            BRepAlgoAPI_Cut cut;
+            cut.SetNonDestructive(Standard_True);
+            cut.SetArguments(args);
+            cut.SetTools(cutters);
+            cut.Build();
+            require(cut.IsDone() && !cut.HasErrors() && !cut.Shape().IsNull() &&
+                    TopExp_Explorer(cut.Shape(), TopAbs_SOLID).More() &&
+                    BRepCheck_Analyzer(cut.Shape()).IsValid(), "组合相减未留下有效实体");
+            main = cut.Shape();
+        }
+        const auto after = solidVolume(main);
+        require(after > 0 && before-after > 1.e-8, "组合相减未去除主实体材料");
+    } else {
+        tools.insert(tools.begin(), main);
+        main = apply(group(tools), combineAll, {static_cast<double>(tools.size()), op == common ? 1. : 0.});
+    }
+    untouched.insert(untouched.begin(), main);
+    return group(untouched);
+}
+
+// Bound the cutting face from the exact solid in a frame centred near the
+// workpiece. Translating the sketch origin along its plane must have no effect.
+void splitSolid(const Body &body, const gp_Pnt &origin, const gp_Dir &normal,
+                std::vector<TopoDS_Shape> &result) {
+    Bnd_Box box;
+    BRepBndLib::AddOptimal(body.solid, box, Standard_False, Standard_False);
+    require(!box.IsVoid() && !box.IsOpen(), "分割输入必须是有界实体");
+    double x0,y0,z0,x1,y1,z1;
+    box.Get(x0,y0,z0,x1,y1,z1);
+    const gp_Pnt centre((x0+x1)*.5, (y0+y1)*.5, (z0+z1)*.5);
+    const gp_Vec n(normal);
+    const auto point = centre.Translated(n * gp_Vec(centre, origin).Dot(n));
+    const auto size = gp_Pnt(x0,y0,z0).Distance(gp_Pnt(x1,y1,z1)) + 1.;
+    BRepBuilderAPI_MakeFace face(gp_Pln(point, normal), -size, size, -size, size);
+    require(face.IsDone(), "精确分割平面无效");
+    TopTools_ListOfShape args, tools;
+    args.Append(body.solid);
+    tools.Append(face.Face());
+    BRepAlgoAPI_Splitter splitter;
+    splitter.SetArguments(args);
+    splitter.SetTools(tools);
+    splitter.SetNonDestructive(Standard_True);
+    splitter.Build();
+    require(splitter.IsDone() && !splitter.HasErrors() && !splitter.Shape().IsNull(), "精确分割失败");
+    TopTools_IndexedMapOfShape pieces;
+    TopExp::MapShapes(splitter.Shape(), TopAbs_SOLID, pieces);
+    // 6 and 7 are targeted bodies expected to lie on just one side.
+    if (body.role >= 6) {
+        require(pieces.Extent() == 1, "分割产生了预期外的实体，请检查分割平面");
+        if (body.role == 6) result.push_back(body.solid);
+        return;
+    }
+    require(pieces.Extent() == 2, "精确分割需在平面两侧各生成一个实体");
+    TopoDS_Shape positive, negative;
+    double volume = 0;
+    for (int i=1; i<=2; ++i) {
+        const auto &piece = pieces(i);
+        require(BRepCheck_Analyzer(piece).IsValid(), "分割产生无效实体");
+        const double offset = gp_Vec(point, exactCenter(piece)).Dot(n);
+        auto &target = offset > 0 ? positive : negative;
+        require(std::abs(offset) > 1.e-7 && target.IsNull(), "分割结果无法按平面方向唯一识别");
+        target = piece;
+        volume += solidVolume(piece);
+    }
+    require(std::abs(solidVolume(body.solid)-volume) <= std::max(1.e-6, volume*1.e-7),
+            "分割前后总体积不一致");
+    // 2 consumes both pieces, 3 keeps positive, 4 negative, 5 both.
+    if (body.role == 3 || body.role == 5) result.push_back(positive);
+    if (body.role == 4 || body.role == 5) result.push_back(negative);
+}
+} // namespace
+
+TopoDS_Shape editBodies(const TopoDS_Shape &base, const std::vector<double> &p) {
+    Reader input{p};
+    const int op = input.integer(filter, decorate);
+    const auto bodies = identify(base, input);
+    std::vector<TopoDS_Shape> result;
+    if (op == filter) {
+        for (const auto &body : bodies) {
+            require(body.role <= 1, "删除或保留实体的选项无效");
+            if (body.role == 1) result.push_back(body.solid);
+        }
+    } else if (op == move || op == copy) {
+        const int count = input.integer(1, op == move ? 1 : 500);
+        std::vector<TopoDS_Shape> selected;
+        for (const auto &body : bodies) {
+            require(body.role <= 1, "移动或复制实体的选项无效");
+            if (body.role) selected.push_back(body.solid);
+            if (op == copy || !body.role) result.push_back(body.solid);
+        }
+        require(!selected.empty() && selected.size()*count + result.size() <= 4096,
+                "移动或复制的实体数量无效");
+        const auto source = group(selected);
+        for (int i=0; i<count; ++i) {
+            const auto *m = input.take(12);
+            result.push_back(apply(source, outputFrame, std::vector<double>(m, m+12)));
+        }
+    } else if (op == split) {
+        const auto *q = input.take(6);
+        const gp_Pnt origin(q[0], q[1], q[2]);
+        const auto normal = direction(q+3);
+        bool changed = false;
+        for (const auto &body : bodies) {
+            require(body.role <= 7, "分割实体的选项无效");
+            if (body.role == 0) result.push_back(body.solid);
+            if (body.role >= 2) {
+                splitSolid(body, origin, normal, result);
+                if (body.role < 6) changed = true;
+            }
+        }
+        require(changed, "分割工具未切开任何实体");
+    } else if (op == decorate) {
+        bool changed = false;
+        for (const auto &body : bodies) {
+            const int kind = body.role;
+            if (!kind) {
+                result.push_back(body.solid);
+                continue;
+            }
+            require(kind == hollowSolid || kind == multiHollowSolid || kind == filletEdges ||
+                    kind == chamferEdges || kind == stationFilletEdges, "不支持该局部实体操作");
+            const auto n = input.integer(1, 1<<20);
+            const auto *params = input.take(n);
+            result.push_back(apply(body.solid, kind, std::vector<double>(params, params+n)));
+            changed = true;
+        }
+        require(changed, "实体修饰需要至少一个目标");
+    } else {
+        result.push_back(booleanEdit(bodies, op));
+    }
+    require(input.pos == p.size() && !result.empty(), "实体操作结果为空或有多余参数");
+    return group(result);
+}
+} // namespace opensolid_desktop

@@ -7965,3 +7965,39 @@ func TestMCPMergedNormalWallBeforeAndAfterBoolean(t *testing.T) {
 		t.Fatal(m)
 	}
 }
+
+func TestMCPInspectIncrementalExactRebuild(t *testing.T) {
+	requireOCCT(t)
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	base := c.mustTool("create_primitive", obj{"kind": "box", "width": 40, "height": 30, "depth": 10, "requireExact": true})
+	boss := c.mustTool("create_primitive", obj{"kind": "cylinder", "attach": "top", "radius": 8, "depth": 5})
+	c.mustTool("create_primitive", obj{"kind": "cylinder", "attach": "top", "radius": 2, "depth": 20, "op": "cut"})
+	before := c.mustTool("inspect", obj{"what": "rebuild"})
+	if k := before["kernel"].(obj); num(k, "steps") != 3 || num(k, "cachedHistory") != 2 {
+		t.Fatal(before)
+	}
+	c.mustTool("manage_feature", obj{"action": "update", "featureId": boss["createdId"], "params": obj{"depth": 8}})
+	if _, bad, _ := c.callTool("inspect", obj{"what": "rebuild", "ifRevision": before["revision"]}); !bad {
+		t.Fatal("stale revision accepted")
+	}
+	report := c.mustTool("inspect", obj{"what": "rebuild", "docId": base["docId"]})
+	k := report["kernel"].(obj)
+	if k["source"] != "occt" || num(k, "reusedSteps") != 1 || k["firstEvaluated"] != boss["createdId"] || k["retried"] == true || num(report, "issueCount") != 0 {
+		t.Fatal(report)
+	}
+	want := 40*30*10 + math.Pi*(64*8-4*18)
+	if got := num(k["metrics"].(obj), "volume"); math.Abs(got-want) > 1e-6 {
+		t.Fatalf("wrong incremental result: %v, want %v", got, want)
+	}
+	data, _ := json.Marshal(report)
+	if bytes.Contains(data, []byte("archive")) || bytes.Contains(data, []byte("positions")) || len(data) > 1400 {
+		t.Fatalf("unbounded rebuild report %s", data)
+	}
+	c.mustTool("workspace", obj{"action": "force_rebuild"})
+	fresh := c.mustTool("inspect", obj{"what": "rebuild"})["kernel"].(obj)
+	if num(fresh, "reusedSteps") != 0 || num(fresh, "cachedHistory") != 0 || fresh["firstEvaluated"] != base["createdId"] || math.Abs(num(fresh["metrics"].(obj), "volume")-want) > 1e-6 {
+		t.Fatal(fresh)
+	}
+}

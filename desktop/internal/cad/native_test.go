@@ -217,3 +217,124 @@ func TestRepairIndexRejectsAmbiguityAndSplitNeighbors(t *testing.T) {
 		t.Fatal("lost circle axis", err, c)
 	}
 }
+
+func TestNativeRebuildReusesLongestVerifiedHistory(t *testing.T) {
+	d := NewPresetPart("block")
+	d.RequireExact = true
+	var b *BuildResult
+	var calls int
+	activate := func(want int, from string, raw string) {
+		t.Helper()
+		next := d.RebuildFrom(b)
+		before := calls
+		err := next.ActivateNative(d, b, func(req *ExactPlan) (*ImportedBody, *ExactMetrics, error) {
+			calls++
+			if from == "" || len(req.Steps) == 0 || req.Steps[0].Owner != from || string(req.BRep) != raw {
+				t.Fatalf("unexpected suffix: %q %+v", req.BRep, req.Steps)
+			}
+			return makeSolidOSM1ImportedBody(t, "part", 40, 40, 30, []byte{byte(calls)}), nil, nil
+		})
+		if err != nil || next.Kernel.ReusedSteps != want || next.Kernel.FirstEvaluated != from ||
+			next.Kernel.Retried || (calls > before) != (from != "") {
+			t.Fatalf("wrong reuse: %v %+v, calls %d -> %d", err, next.Kernel, before, calls)
+		}
+		b = next
+	}
+	activate(0, d.Features[0].ID, "")
+	for i, id := range []string{"a", "b", "c"} {
+		d.Features = append(d.Features, &Feature{ID: id, Kind: FeatMoveCopyBody, Delta: V3(1, 2, 3)})
+		activate(i+1, id, string([]byte{byte(i + 1)}))
+	}
+	original := b
+	d.Features[2].Delta.X = 4
+	activate(2, "b", "\x02")
+	if b.Kernel.CachedHistory != 4 || original.Kernel.CachedHistory != 3 || string(original.checkpoint.raw) != "\x04" {
+		t.Fatal("prior result mutated", original.Kernel, b.Kernel)
+	}
+	d.RollbackAfter = "a"
+	activate(2, "", "")
+	d.RollbackAfter = "__start__"
+	activate(0, "", "")
+	d.RollbackAfter = ""
+	activate(4, "", "")
+	d.Features[2].Delta.X = 1
+	activate(4, "", "")
+	if b.checkpoint != original.checkpoint {
+		t.Fatal("restored an unrelated revision of equal length")
+	}
+	d.Features[0].Depth++
+	activate(0, d.Features[0].ID, "")
+	b.RetainDisplay(original, "invalid")
+	if b.checkpoint != nil || len(b.olderCheckpoints) != 0 {
+		t.Fatal("retained display kept exact checkpoints")
+	}
+}
+
+func TestNativePrefixesIncludeBaseAndSkipOpenSheets(t *testing.T) {
+	p := &ExactPlan{BRep: []byte("base"), Steps: []ExactStep{
+		{ID: stepID("first"), Kind: 2, Values: []float64{1, 2, 3}},
+		{ID: stepID("second"), Kind: 4, Values: []float64{1, 2}},
+	}}
+	prefix := &ExactPlan{BRep: p.BRep, Steps: p.Steps[:1]}
+	cp := &nativeCheckpoint{count: 1, digest: hashExactPlan(prefix)}
+	b := &BuildResult{checkpoint: cp}
+	check := func(want *nativeCheckpoint) {
+		t.Helper()
+		if digest, got := b.matchNative(p); got != want || digest != hashExactPlan(p) {
+			t.Fatalf("prefix digest mismatch: got %p, want %p", got, want)
+		}
+	}
+	check(cp)
+	p.BRep = []byte("other")
+	check(nil)
+	p.BRep = prefix.BRep
+	p.Steps[0].Values[1]++
+	check(nil)
+	p.Steps[0].Values[1]--
+	cp.metrics.SurfaceFaces = 1
+	check(nil)
+	if _, got := b.matchNative(prefix); got != cp {
+		t.Fatal("complete sheet model was not reused")
+	}
+}
+
+func TestNativeHistoryBudgetAndInvalidIncrementalArchive(t *testing.T) {
+	cp := func(size int) *nativeCheckpoint {
+		return &nativeCheckpoint{count: 1, body: &ImportedBody{Archive: make([]byte, size)}}
+	}
+	previous := &BuildResult{checkpoint: cp(maxOlderCheckpointBytes)}
+	for range maxOlderCheckpoints + 5 {
+		previous.olderCheckpoints = append(previous.olderCheckpoints, cp(32))
+	}
+	b := &BuildResult{}
+	b.rememberNative(previous, nil)
+	if len(b.olderCheckpoints) != 1 || b.olderCheckpoints[0] != previous.checkpoint {
+		t.Fatal("old archive byte budget exceeded")
+	}
+	b = &BuildResult{}
+	b.rememberNative(previous, previous.checkpoint)
+	if len(b.olderCheckpoints) != maxOlderCheckpoints {
+		t.Fatal("old archive count limit not enforced")
+	}
+
+	d := NewPresetPart("block")
+	d.RequireExact = true
+	b = d.Rebuild()
+	box := makeSolidOSM1ImportedBody(t, "box", 40, 40, 30, []byte("valid"))
+	if err := b.ActivateNative(d, nil, func(*ExactPlan) (*ImportedBody, *ExactMetrics, error) { return box, nil, nil }); err != nil {
+		t.Fatal(err)
+	}
+	d.Features = append(d.Features, &Feature{ID: "shift", Kind: FeatMoveCopyBody, Delta: V3(2, 0, 0)})
+	next := d.RebuildFrom(b)
+	calls := 0
+	err := next.ActivateNative(d, b, func(p *ExactPlan) (*ImportedBody, *ExactMetrics, error) {
+		calls++
+		if len(p.BRep) != 0 {
+			return &ImportedBody{}, nil, nil
+		}
+		return box, nil, nil
+	})
+	if err != nil || calls != 2 || !next.Kernel.Retried || next.Kernel.ReusedSteps != 0 || next.Kernel.FirstEvaluated != d.Features[0].ID || len(next.olderCheckpoints) != 0 {
+		t.Fatal("failed archive was not discarded", err, calls, next.Kernel)
+	}
+}

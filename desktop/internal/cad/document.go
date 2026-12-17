@@ -360,34 +360,35 @@ func (d *Document) RemoveFeature(id string) {
 
 // BuildResult is the rebuilt geometry of a document.
 type BuildResult struct {
-	bodyInputs      map[string]int
-	Issues          []RebuildIssue
-	Retained        bool
-	Kernel          KernelStatus
-	checkpoint      *nativeCheckpoint
-	pipes           map[string]PipeInfo
-	Surfaces        []SurfaceBody
-	detailPicks     map[string][]detailPick
-	wallPicks       map[string][]FaceRef
-	AxisErrors      map[string]string
-	PointErrors     map[string]string
-	FrameErrors     map[string]string
-	CurveErrors     map[string]string // port-part-adv: 3D curve evaluation errors
-	Stats           RebuildStats
-	cache           *rebuildCache
-	ImportedMetrics *ExactMetrics
-	SupportErrors   map[string]string
-	PlaneErrors     map[string]string
-	Bodies          []*Mesh
-	BodyTess        []*Tessellation
-	Effects         map[string]*Mesh
-	Ops             map[string]string
-	RolledBack      map[string]bool
-	ParentChild     map[string][]string
-	Warnings        []string
-	Volume          float64
-	Error           string
-	Weldment        *WeldmentBuildState // port-weldments
+	bodyInputs       map[string]int
+	Issues           []RebuildIssue
+	Retained         bool
+	Kernel           KernelStatus
+	checkpoint       *nativeCheckpoint
+	olderCheckpoints []*nativeCheckpoint
+	pipes            map[string]PipeInfo
+	Surfaces         []SurfaceBody
+	detailPicks      map[string][]detailPick
+	wallPicks        map[string][]FaceRef
+	AxisErrors       map[string]string
+	PointErrors      map[string]string
+	FrameErrors      map[string]string
+	CurveErrors      map[string]string // port-part-adv: 3D curve evaluation errors
+	Stats            RebuildStats
+	cache            *rebuildCache
+	ImportedMetrics  *ExactMetrics
+	SupportErrors    map[string]string
+	PlaneErrors      map[string]string
+	Bodies           []*Mesh
+	BodyTess         []*Tessellation
+	Effects          map[string]*Mesh
+	Ops              map[string]string
+	RolledBack       map[string]bool
+	ParentChild      map[string][]string
+	Warnings         []string
+	Volume           float64
+	Error            string
+	Weldment         *WeldmentBuildState // port-weldments
 }
 
 // Rebuild evaluates the history in order up to RollbackAfter: every feature sees

@@ -30,7 +30,10 @@ constexpr int circularLoftBody = 22;
 constexpr int stationFilletEdges = 23;
 constexpr int knitSolidBody = 24;
 constexpr int normalWallBody = 25;
-constexpr int lastKind = normalWallBody;
+constexpr int scopedBodies = 26;
+constexpr int lastKind = scopedBodies;
+
+TopoDS_Shape editBodies(const TopoDS_Shape &base, const std::vector<double> &parameters);
 
 gp_Pnt exactCenter(const TopoDS_Shape &shape);
 

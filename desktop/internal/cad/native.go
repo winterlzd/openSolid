@@ -10,14 +10,17 @@ import (
 // never cross that boundary. Source "inspected" denotes an older helper that
 // measured the exact model but did not return an editable checkpoint.
 type KernelStatus struct {
-	Source        string        `json:"source"`
-	Required      bool          `json:"required,omitempty"`
-	Metrics       *ExactMetrics `json:"metrics,omitempty"`
-	NativeDisplay bool          `json:"nativeDisplay,omitempty"`
-	Steps         int           `json:"steps,omitempty"`
-	ReusedSteps   int           `json:"reusedSteps,omitempty"`
-	FeatureID     string        `json:"featureId,omitempty"`
-	Reason        string        `json:"reason,omitempty"`
+	Source         string        `json:"source"`
+	Required       bool          `json:"required,omitempty"`
+	Metrics        *ExactMetrics `json:"metrics,omitempty"`
+	NativeDisplay  bool          `json:"nativeDisplay,omitempty"`
+	Steps          int           `json:"steps,omitempty"`
+	ReusedSteps    int           `json:"reusedSteps,omitempty"`
+	FirstEvaluated string        `json:"firstEvaluated,omitempty"`
+	Retried        bool          `json:"retried,omitempty"`
+	CachedHistory  int           `json:"cachedHistory,omitempty"`
+	FeatureID      string        `json:"featureId,omitempty"`
+	Reason         string        `json:"reason,omitempty"`
 }
 
 type KernelError struct {
@@ -40,6 +43,65 @@ type nativeCheckpoint struct {
 	body    *ImportedBody
 	raw     []byte
 	metrics ExactMetrics
+}
+
+// The current checkpoint is always available for exact measurement and
+// export. Keep a bounded set of previous successful commits as well. They
+// share immutable archives, never BuildResults or links to previous lists.
+const (
+	maxOlderCheckpoints     = 16
+	maxOlderCheckpointBytes = 32 << 20
+)
+
+func (b *BuildResult) rememberNative(previous *BuildResult, rejected *nativeCheckpoint) {
+	if previous == nil || previous.Retained {
+		return
+	}
+	left := maxOlderCheckpointBytes
+	keep := func(cp *nativeCheckpoint) {
+		if cp == nil || cp == rejected || cp == b.checkpoint || cp.count == 0 ||
+			len(b.olderCheckpoints) >= maxOlderCheckpoints || len(cp.body.Archive) > left {
+			return
+		}
+		// The raw B-Rep is a slice of Archive, not a second allocation.
+		left -= len(cp.body.Archive)
+		b.olderCheckpoints = append(b.olderCheckpoints, cp)
+	}
+	keep(previous.checkpoint)
+	for _, cp := range previous.olderCheckpoints {
+		keep(cp)
+	}
+	b.Kernel.CachedHistory = len(b.olderCheckpoints)
+}
+
+// Only a full digest match can restore a finished sheet model. Free sheets
+// have different ownership in the worker and are unsafe as a suffix input.
+func (b *BuildResult) matchNative(plan *ExactPlan) ([32]byte, *nativeCheckpoint) {
+	if b == nil || b.Retained || b.checkpoint == nil && len(b.olderCheckpoints) == 0 {
+		return hashExactPlan(plan), nil
+	}
+	candidates := append([]*nativeCheckpoint{b.checkpoint}, b.olderCheckpoints...)
+	wanted := make(map[int][32]byte, len(candidates))
+	for _, cp := range candidates {
+		if cp != nil && cp.count < len(plan.Steps) && cp.count > 0 && cp.metrics.SurfaceFaces == 0 {
+			wanted[cp.count] = [32]byte{}
+		}
+	}
+	digest := hashExactPrefixes(plan, wanted)
+	var best *nativeCheckpoint
+	for _, cp := range candidates {
+		if cp == nil {
+			continue
+		}
+		if cp.count == len(plan.Steps) && cp.digest == digest {
+			return digest, cp
+		}
+		if hash, ok := wanted[cp.count]; ok && cp.metrics.SurfaceFaces == 0 && cp.digest == hash &&
+			(best == nil || cp.count > best.count) {
+			best = cp
+		}
+	}
+	return digest, best
 }
 
 func (b *BuildResult) ReportedVolume() float64 {
@@ -69,6 +131,7 @@ type NativeEvaluator func(*ExactPlan) (*ImportedBody, *ExactMetrics, error)
 func (b *BuildResult) ActivateNative(d *Document, previous *BuildResult, evaluate NativeEvaluator) error {
 	b.Kernel = KernelStatus{Source: "empty", Required: d.RequireExact}
 	b.checkpoint = nil
+	b.olderCheckpoints = nil
 	if !d.RequireExact {
 		for _, f := range d.Features {
 			if d.ExactNormalWall(f) && !f.Suppressed && !b.RolledBack[f.ID] {
@@ -97,6 +160,7 @@ func (b *BuildResult) ActivateNative(d *Document, previous *BuildResult, evaluat
 				return fail(&KernelError{f.ID, f.Error})
 			}
 		}
+		b.rememberNative(previous, nil)
 		return nil
 	}
 	plan, err := d.ExactHistory(b)
@@ -104,52 +168,60 @@ func (b *BuildResult) ActivateNative(d *Document, previous *BuildResult, evaluat
 		return fail(err)
 	}
 	b.Kernel.Steps = len(plan.Steps)
-	digest := hashExactPlan(plan)
+	digest, resume := previous.matchNative(plan)
 	request := plan
-	var match *nativeCheckpoint
-	if previous != nil {
-		prev := previous.checkpoint
-		if prev != nil && prev.count <= len(plan.Steps) {
-			prefix := &ExactPlan{BRep: plan.BRep, Steps: plan.Steps[:prev.count]}
-			if hashExactPlan(prefix) == prev.digest {
-				if prev.count == len(plan.Steps) {
-					match = prev
-					b.Kernel.ReusedSteps = prev.count
-				} else if prev.metrics.SurfaceFaces == 0 && prev.count > 0 {
-					// Free sheets have a separate ownership convention in the worker.
-					request = &ExactPlan{BRep: prev.raw, Steps: plan.Steps[prev.count:]}
-					b.Kernel.ReusedSteps = prev.count
-				}
-			}
+	var match, rejected *nativeCheckpoint
+	if resume != nil {
+		b.Kernel.ReusedSteps = resume.count
+		if resume.count == len(plan.Steps) {
+			match = resume
+		} else {
+			request = &ExactPlan{BRep: resume.raw, Steps: plan.Steps[resume.count:]}
 		}
 	}
 	if match == nil {
-		body, legacy, err := evaluate(request)
+		run := func(p *ExactPlan) (*nativeCheckpoint, *ExactMetrics, error) {
+			if len(p.Steps) > 0 {
+				b.Kernel.FirstEvaluated = p.Steps[0].Owner
+			}
+			body, legacy, err := evaluate(p)
+			if err != nil {
+				return nil, nil, err
+			}
+			if body == nil {
+				if legacy == nil || d.RequireExact {
+					return nil, nil, fmt.Errorf("未收到有效的 OCCT 实体，请更新精确几何组件")
+				}
+				return nil, legacy, nil
+			}
+			metrics, raw, err := body.ExchangeData()
+			if err != nil {
+				return nil, nil, err
+			}
+			if (metrics.Solids > 0) != (len(b.Bodies) > 0) || (metrics.SurfaceFaces > 0) != hasOpenSurface(b, plan) {
+				return nil, nil, fmt.Errorf("OCCT 结果的实体或曲面类型与特征历史不符")
+			}
+			return &nativeCheckpoint{digest, len(plan.Steps), body, raw, metrics}, nil, nil
+		}
+		var legacy *ExactMetrics
+		match, legacy, err = run(request)
 		if err != nil && request != plan {
 			// A failed incremental job gets one clean replay, never stale output.
+			rejected = resume
+			b.Kernel.Retried = true
 			b.Kernel.ReusedSteps = 0
-			body, legacy, err = evaluate(plan)
+			match, legacy, err = run(plan)
 		}
 		if err != nil {
 			return fail(err)
 		}
-		if body == nil {
-			if legacy == nil || d.RequireExact {
-				return fail(fmt.Errorf("未收到有效的 OCCT 实体，请更新精确几何组件"))
-			}
+		if legacy != nil {
 			b.Kernel.Source, b.Kernel.Metrics = "inspected", legacy
 			return nil
 		}
-		metrics, raw, err := body.ExchangeData()
-		if err != nil {
-			return fail(err)
-		}
-		if (metrics.Solids > 0) != (len(b.Bodies) > 0) || (metrics.SurfaceFaces > 0) != hasOpenSurface(b, plan) {
-			return fail(fmt.Errorf("OCCT 结果的实体或曲面类型与特征历史不符"))
-		}
-		match = &nativeCheckpoint{digest, len(plan.Steps), body, raw, metrics}
 	}
 	b.checkpoint = match
+	b.rememberNative(previous, rejected)
 	metrics := match.metrics
 	b.Kernel.Source, b.Kernel.Metrics = "occt", &metrics
 	b.Kernel.NativeDisplay = b.applyNativeDisplay(match)

@@ -114,6 +114,7 @@ func (b *BuildResult) RetainDisplay(last *BuildResult, reason string) {
 	b.Error = reason
 	b.cache = nil
 	b.checkpoint = nil
+	b.olderCheckpoints = nil
 	b.Retained = false
 	if last == nil {
 		return

@@ -279,6 +279,13 @@ func hasOpenSurface(build *BuildResult, plan *ExactPlan) bool {
 }
 
 func hashExactPlan(p *ExactPlan) [32]byte {
+	return hashExactPrefixes(p, nil)
+}
+
+// Hash the input once, even for a large imported B-Rep. Each step has a
+// fixed header and a length-delimited payload, so every boundary is unique.
+// Prefix digests use the same framing as a plan ending at that boundary.
+func hashExactPrefixes(p *ExactPlan, prefixes map[int][32]byte) [32]byte {
 	h := sha256.New()
 	var buf [8]byte
 	writeU64 := func(v uint64) {
@@ -287,8 +294,12 @@ func hashExactPlan(p *ExactPlan) [32]byte {
 	}
 	writeU64(uint64(len(p.BRep)))
 	h.Write(p.BRep)
-	writeU64(uint64(len(p.Steps)))
-	for _, s := range p.Steps {
+	for i, s := range p.Steps {
+		if _, want := prefixes[i]; want {
+			var sum [32]byte
+			h.Sum(sum[:0])
+			prefixes[i] = sum
+		}
 		h.Write(s.ID[:])
 		binary.LittleEndian.PutUint32(buf[:4], uint32(s.Kind))
 		h.Write(buf[:4])
@@ -299,6 +310,9 @@ func hashExactPlan(p *ExactPlan) [32]byte {
 	}
 	var sum [32]byte
 	h.Sum(sum[:0])
+	if _, want := prefixes[len(p.Steps)]; want {
+		prefixes[len(p.Steps)] = sum
+	}
 	return sum
 }
 

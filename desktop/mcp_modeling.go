@@ -405,7 +405,10 @@ func validateMCPKernel(t *docTab, previous *cad.BuildResult, require, strict boo
 		t.partDoc.RequireExact = true
 	}
 	if err := exchange.ActivatePart(t.partDoc, t.partBuild, previous); err != nil {
-		return mcp.JSONErrorResult("exact_rebuild_failed", err.Error(), map[string]any{"featureId": t.partBuild.Kernel.FeatureID, "rolledBack": true})
+		k := t.partBuild.Kernel
+		return mcp.JSONErrorResult("exact_rebuild_failed", err.Error(), map[string]any{
+			"featureId": k.FeatureID, "rolledBack": true, "retried": k.Retried, "reusedSteps": k.ReusedSteps,
+		})
 	}
 	return nil
 }

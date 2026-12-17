@@ -2210,6 +2210,9 @@ export interface KernelStatus {
   nativeDisplay?: boolean;
   steps?: number;
   reusedSteps?: number;
+  firstEvaluated?: string;
+  retried?: boolean;
+  cachedHistory?: number;
   featureId?: string;
   reason?: string;
 }

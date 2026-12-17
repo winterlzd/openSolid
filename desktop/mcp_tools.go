@@ -370,6 +370,24 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 	switch strings.ToLower(strings.TrimSpace(args.What)) {
 	case "", "summary", "state":
 		return mcp.JSONResult(a.compactActiveDoc()), nil
+	case "rebuild":
+		a.svc.mu.Lock()
+		defer a.svc.mu.Unlock()
+		t, err := a.svc.requirePartTab()
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		if conflict := args.conflictLocked(t); conflict != nil {
+			return conflict, nil
+		}
+		b := t.partBuild
+		if b == nil || t.editID != "" || t.edit3DID != "" || t.dragSession != nil {
+			return mcp.ErrorResult("Finish the current edit before inspecting the committed rebuild."), nil
+		}
+		return mcp.JSONResult(map[string]any{
+			"docId": t.id, "revision": t.rev, "rollbackAfter": t.partDoc.RollbackAfter,
+			"rebuild": b.Stats, "kernel": b.Kernel, "issueCount": len(b.Issues), "issues": limitedIssues(b.Issues),
+		}), nil
 	case "views", "three_views", "projection", "projections", "pick":
 		return a.handleProjection(ctx, args, false)
 	case "section_view", "section_projection":

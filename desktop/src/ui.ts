@@ -2863,6 +2863,8 @@ export function renderStatusBar(state: StatusBarState, handlers: StatusBarHandle
         exactBtn.textContent = k.required ? "✓ 严格 B-Rep" : "✓ OCCT B-Rep";
         exactBtn.className = "stat stat-btn stat-exact ready";
         exactBtn.title = `精确重建 ${k.steps ?? 0} 步，复用 ${k.reusedSteps ?? 0} 步。体积与精确导出使用同一份 B-Rep。` +
+          (k.firstEvaluated ? `从特征 ${k.firstEvaluated} 开始计算。` : "") +
+          (k.retried ? "增量计算失败后已从头复核。" : "") +
           (k.nativeDisplay ? "视口使用 OCCT 离散结果。" : "视口保留带拓扑标识的预览网格。");
       } else if (docType === "part" && k?.source === "inspected") {
         exactBtn.textContent = "OCCT 已测量";

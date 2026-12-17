@@ -10,6 +10,7 @@ add_executable(opensolid-occt
     assembly_style.cpp
     assembly_material.cpp
     operations.cpp
+    body_edit.cpp
     detail.cpp
     root_fillet.cpp
     station_fillet.cpp

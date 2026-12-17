@@ -188,6 +188,7 @@ TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double>
     check(!base.IsNull() || kind==ruledBody || kind==pipeBody || kind==splineBody || kind==circularLoftBody || kind==knitSolidBody || kind==normalWallBody, "特征缺少基体");
     TopoDS_Shape result;
     switch (kind) {
+    case scopedBodies: result = editBodies(base, p); break;
     case scaleAll:
     case mirrorAll:
     case moveCopyAll:

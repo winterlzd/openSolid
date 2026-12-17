@@ -400,7 +400,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "workspace", Kind: "set_kernel", Summary: "Require a checked OCCT solid or sheet for part edits.",
 		Required: []string{"action=set_kernel", "requireExact:boolean"},
 		Optional: map[string]any{"docId": "current part ID", "ifRevision": "positive revision"},
-		Notes:    "Read inspect(what=summary).kernel for source, failure owner and reason. False restores automatic mode. New primitives, features and batches also accept requireExact:true. A retained display cannot be exported.",
+		Notes:    "Read inspect(what=rebuild) for the last committed rebuild, exact steps, reusedSteps, firstEvaluated feature, retried flag and issues. False restores automatic mode. New primitives, features and batches also accept requireExact:true. A retained display cannot be exported.",
 		Example:  `{"action":"set_kernel","requireExact":true}`,
 	},
 	"repair": {
@@ -1237,7 +1237,7 @@ func textProfileTool(t mcp.Tool) mcp.Tool {
 	t.InputSchema = map[string]any{
 		"type": "object", "required": []string{"what"},
 		"properties": map[string]any{
-			"what": map[string]any{"type": "string", "enum": []string{"summary", "views", "section_view", "pick", "ray", "holes", "compare", "select", "schema", "check", "mass", "features", "surfaces", "sketches", "faces", "edges", "profile", "measure", "exact", "references", "runtime"}},
+			"what": map[string]any{"type": "string", "enum": []string{"summary", "rebuild", "views", "section_view", "pick", "ray", "holes", "compare", "select", "schema", "check", "mass", "features", "surfaces", "sketches", "faces", "edges", "profile", "measure", "exact", "references", "runtime"}},
 			"view": map[string]any{"type": "string", "enum": []string{"front", "top", "side", "left", "right", "bottom", "back"}},
 			"kind": map[string]any{"type": "string"}, "id": map[string]any{"type": "string"},
 			"at": vec, "probes": map[string]any{"type": "array", "items": vec}, "layers": map[string]any{"type": "integer"},
