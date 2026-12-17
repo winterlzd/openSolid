@@ -2918,11 +2918,14 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		}
 		// port-part-adv: Full-round fillet selects 3 faces instead of edges
 		if kind == cad.FeatFillet && in.FilletType == "full_round" {
-			faces, err := resolveFacesLocked(t.partBuild, args.FaceTopoIDs, args.FaceFilter, bodyIdx)
+			if len(args.FaceTopoIDs) != 3 || args.FaceFilter != "" || args.EdgeFilter != "" || len(args.EdgeTopoIDs) > 0 || args.Radius != 0 {
+				return "", fmt.Errorf("完整圆角按侧面、中心面、另一侧面传 faceTopoIds，不指定半径或边线")
+			}
+			var err error
+			in.Faces, err = fullRoundFaces(t.partBuild, args.FaceTopoIDs, bodyIdx)
 			if err != nil {
 				return "", err
 			}
-			in.Faces = faces
 		} else {
 			edges, err := resolveEdgesLocked(t.partBuild, args.EdgeTopoIDs, args.EdgeFilter, bodyIdx)
 			if err != nil {
@@ -3228,6 +3231,42 @@ func findFaceByIndex(build *cad.BuildResult, faceIdx, bodyIdx int) (cad.FaceGrou
 		return cad.FaceGroup{}, false
 	}
 	return fgs[faceIdx], true
+}
+
+// A drafted flank reaches the stock extremum at an edge, so comparing
+// its origin to the bounding box would miss valid three-face rounds.
+// Accept only one planar candidate for each named outward direction.
+func fullRoundFaces(build *cad.BuildResult, names []string, body int) ([]cad.FaceRef, error) {
+	if build == nil || len(build.BodyTess) == 0 {
+		return nil, fmt.Errorf("完整圆角需要已有实体")
+	}
+	directions := map[string]cad.Vec3{
+		"left": cad.V3(-1, 0, 0), "right": cad.V3(1, 0, 0), "top": cad.V3(0, 1, 0),
+		"bottom": cad.V3(0, -1, 0), "front": cad.V3(0, 0, 1), "back": cad.V3(0, 0, -1),
+	}
+	ids := slices.Clone(names)
+	for i, name := range names {
+		axis, alias := directions[name]
+		if !alias {
+			continue
+		}
+		var matches []string
+		for bi, t := range build.BodyTess {
+			if t == nil || body >= 0 && bi != body {
+				continue
+			}
+			for _, face := range t.FaceGroups {
+				if face.Planar && face.Normal.Unit().Dot(axis) > .9 {
+					matches = append(matches, string(face.ID))
+				}
+			}
+		}
+		if len(matches) != 1 {
+			return nil, fmt.Errorf("完整圆角的 %s 面匹配到 %d 项，请指定 bodyIndex 或具体拓扑 ID", name, len(matches))
+		}
+		ids[i] = matches[0]
+	}
+	return resolveFacesLocked(build, ids, "", body)
 }
 
 func resolveFacesLocked(build *cad.BuildResult, topoIDs []string, filter string, bodyIdx int) ([]cad.FaceRef, error) {

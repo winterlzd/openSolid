@@ -113,7 +113,6 @@ type platformWindowLifecycle struct {
 
 func attachPlatformWindowLifecycle(lc platformWindowLifecycle) {
 	var (
-		showOnce      sync.Once
 		cleanupOnce   sync.Once
 		revealed      atomic.Bool
 		timerMu       sync.Mutex
@@ -130,13 +129,15 @@ func attachPlatformWindowLifecycle(lc platformWindowLifecycle) {
 	}
 
 	reveal := func() {
-		showOnce.Do(func() {
-			revealed.Store(true)
-			stopFallback()
-			if !lc.isDestroyed() {
-				lc.show()
-			}
-		})
+		// Show synchronously marshals the timer goroutine to the GUI
+		// thread. Its ready/close callbacks must never wait for Show.
+		if !revealed.CompareAndSwap(false, true) {
+			return
+		}
+		stopFallback()
+		if !lc.isDestroyed() {
+			lc.show()
+		}
 	}
 
 	offReady := lc.onReadyToShow(reveal)
@@ -176,9 +177,7 @@ func attachPlatformWindowLifecycle(lc platformWindowLifecycle) {
 
 	lc.onClosed(func() {
 		cleanupOnce.Do(func() {
-			showOnce.Do(func() {
-				revealed.Store(true)
-			})
+			revealed.Store(true)
 			stopFallback()
 			if offReady != nil {
 				offReady()

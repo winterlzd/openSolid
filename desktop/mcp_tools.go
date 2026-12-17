@@ -1353,6 +1353,17 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 	}
 	if f.Kind == cad.FeatFillet && f.FilletType != "" {
 		item["filletType"] = f.FilletType
+		if f.FilletType == "full_round" {
+			ids := make([]cad.TopoID, len(f.Faces))
+			for i, ref := range f.Faces {
+				ids[i] = ref.TopoID
+			}
+			item["faceTopoIds"] = ids
+			item["computedRadius"] = t.partBuild.FullRoundRadius(f.ID)
+			delete(item, "selectedEdges")
+			delete(item, "detailEdges")
+			delete(item, "tangentProp")
+		}
 		if len(f.RadiusStations) > 0 {
 			item["radiusStations"] = f.RadiusStations
 		}

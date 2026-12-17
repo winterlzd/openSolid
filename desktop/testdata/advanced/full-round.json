@@ -1,0 +1,46 @@
+{
+  "title": "带拔模斜面的完整圆角",
+  "newPart": true,
+  "strict": true,
+  "requireExact": true,
+  "ops": [
+    {
+      "type": "feature",
+      "kind": "extrude",
+      "plane": "front",
+      "profile": {
+        "kind": "polyline",
+        "points": [
+          [
+            -16,
+            0
+          ],
+          [
+            16,
+            0
+          ],
+          [
+            10,
+            24
+          ],
+          [
+            -10,
+            24
+          ]
+        ],
+        "closed": true
+      },
+      "depth": 32
+    },
+    {
+      "type": "feature",
+      "kind": "fillet",
+      "filletType": "full_round",
+      "faceTopoIds": [
+        "left",
+        "top",
+        "right"
+      ]
+    }
+  ]
+}

@@ -43,9 +43,9 @@ func newMCPServer(svc *Solid) *mcp.Server {
 			"Primitives (top): Box width=u height=v depth=normal, cylinder/cone/prism/tube depth|height. " +
 			"inspect what=views (front/top/side), section_view view=front offset=mm, pick view=top params={probes:[[0,0]],layers:2} or ray origin+direction (XYZ), snapshot view=multi, check|mass|faces|edges|select|compare. " +
 			"Atomic build_part dryRun:true inspect:{what:views|surfaces|exact|compare} (ops: primitive|feature|sketch|configure|ref_geom|pmi|manage_feature; refs: $op1=first op result, $last, $1..$n, $pt1/$cs1/$ra1/$rp1). " +
-			"inspect what=schema kind=<feature>. SLDPRT open params.sketchMode=auto|skip|require|rebuild. sketch update_dimension sketchId params.{sourceDimension,value|labelPos|restoreLabel}. " +
+			"inspect what=schema kind=<name>. SLDPRT open params.sketchMode=auto|skip|require|rebuild. sketch update_dimension sketchId params.{sourceDimension,value|labelPos|restoreLabel}. " +
 			"Inline: rect,circle,polygon,slot,ellipse,spline {points,closed},chain {segments:[line,arc,spline,polyline],holes}. " +
-			"Features: extrude/revolve/sweep/pipe/loft (natural|blendEnds)/boundary/hole/fillet/chamfer/shell/draft/rib/dome/wrap/splitLine/thread/pattern/mirror/body ops, " +
+			"Features: extrude/revolve/sweep/pipe/loft (natural|blendEnds)/boundary/hole/fillet(full_round)/chamfer/shell/draft/rib/dome/wrap/splitLine/thread/pattern/mirror/body ops, " +
 			"sheet metal (kind=sheet, inspect what=flat, export flat-dxf|bend-csv), " +
 			"surfaces (surfaceExtrude|surfaceLoft|surfaceTrim|surfaceFill|surfaceBoundary|surfaceBlend|surfaceNurbs|surfaceKnit|thicken (NURBS:requireExact), network:points|curves, blendEnds+surfaceIds, boundary.seam), " +
 			"weldments (pathPoints3d + structuralMember|weldmentTrim|endCap|gusset, inspect what=cut_list|weldment_profiles, export cut-csv). " +

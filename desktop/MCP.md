@@ -458,6 +458,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 | 特征 | 参数和边界 |
 | --- | --- |
+| [三面完整圆角](testdata/advanced/full-round.json) | `kind:"fillet",filletType:"full_round",faceTopoIds:["left","top","right"]`。依次为侧面、中心面和另一侧面。可用三个平面拓扑 ID 或唯一朝向名，多实体可用 `bodyIndex`。省略半径和选边参数。两条共用凸直边需要等长、平行且端点对齐。用 `inspect {"what":"features"}` 查看 `computedRadius`。 |
 | [fillet](testdata/advanced/fillet.json) | `filletType:"variable"` 搭配 `radiusStations:[1,2,1,3]`，沿每条选中直边等距指定 2–16 个正半径，含两端。 |
 | [shell](testdata/advanced/shell.json) | `thickness:2,faceFilter:"top",faceThickness:{"bottom":4}`。创建时可用保留面拓扑 ID 或能唯一定位的 top、bottom、front、back、left、right。编辑用 `manage_feature` 的 `get` 读取真实 ID，再用 `update` 提交完整覆盖表，`{}` 清空。 |
 | [sweep](testdata/advanced/sweep.json) | `endScale:2,twistDeg:180`。倍率按弧长插值，变截面用开放路径，倍率 0.01–100，省略或 0 表示原比例。扭转角限 ±3600°。OCCT 路径支持相切的直线与圆弧、三维自动弯头或圆柱螺旋线。带引导线缩放仍限网格。 |

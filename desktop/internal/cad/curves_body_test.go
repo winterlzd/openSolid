@@ -422,7 +422,7 @@ func TestVariableFilletFullRoundFilletAndXYZScale(t *testing.T) {
 	}
 	doc2.Features = append(doc2.Features, fr)
 	r1 := doc2.Rebuild()
-	if fr.Error != "" || r1.Volume >= r0.Volume-1000 {
+	if fr.Error != "" || r1.Volume >= r0.Volume-1000 || math.Abs(r1.FullRoundRadius(fr.ID)-10) > 1e-8 {
 		t.Fatalf("full-round fillet failed: err=%q before=%.1f after=%.1f", fr.Error, r0.Volume, r1.Volume)
 	}
 }

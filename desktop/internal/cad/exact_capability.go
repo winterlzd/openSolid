@@ -401,7 +401,11 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 	case FeatFillet:
 		switch f.FilletType {
 		case "full_round":
-			tier, zh, en = ExactSupportMeshOnly, "完整圆角仅支持网格建模", "Full-round fillets are mesh-only"
+			if build == nil || build.FullRoundRadius(f.ID) == 0 {
+				tier, zh, en = ExactSupportMeshOnly, "完整圆角需要三个相邻平面和对齐的凸直边", "Full rounds require three planes and aligned convex straight edges"
+			} else {
+				zh, en = "支持 OCCT 三面相切完整圆角", "Supports OCCT full rounds tangent to three planes"
+			}
 		case "variable":
 			var picks []detailPick
 			if build != nil {

@@ -14,8 +14,8 @@ type detailPick struct {
 	a, b         Vec3
 	center, axis Vec3
 	radius       float64
-	inside       Vec3 // interior point distinguishes two arcs with the same endpoints
-	normal       Vec3 // first support of an asymmetric chamfer
+	inside       Vec3 // arc witness, or first flank normal for a full round
+	normal       Vec3 // chamfer support or second flank normal for a full round
 	d1, d2       float64
 }
 
@@ -98,8 +98,8 @@ func orientChamfer(e *StructuralEdge) {
 
 func exactDetail(f *Feature, picks []detailPick) (ExactStep, error) {
 	var step ExactStep
-	if f.FilletType == "full_round" {
-		return step, fmt.Errorf("完整圆角暂不支持精确导出")
+	if f.FilletType == "full_round" && (len(picks) != 1 || picks[0].kind != "fullRound") {
+		return step, fmt.Errorf("完整圆角缺少相邻的两条解析边")
 	}
 	if f.FilletType == "variable" {
 		return exactStationDetail(f, picks)
@@ -124,6 +124,8 @@ func exactDetail(f *Feature, picks []detailPick) (ExactStep, error) {
 			k = 2
 		case "cylinderPlane":
 			k = 3
+		case "fullRound":
+			k = 4
 		default:
 			return step, fmt.Errorf("第 %d 条边线不是直线、圆或圆弧，暂不支持精确修饰", i+1)
 		}

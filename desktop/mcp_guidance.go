@@ -717,9 +717,9 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Optional: map[string]any{
 			"edgeFilter":  "all|convex|concave|cylinderRoot|top|bottom|front|back|left|right|vertical",
 			"edgeTopoIds": "string[]", "tangentProp": "bool", "bodyIndex": "int",
-			"filletType": "constant|variable|full_round", "radiusStations": "2..16 positive radii, evenly spaced along straight edges", "faceTopoIds": "3 faces for full_round",
+			"filletType": "constant|variable|full_round", "radiusStations": "2..16 positive radii, evenly spaced along straight edges", "faceTopoIds": "full_round: [side, middle, side] IDs or unique names like [left, top, right], omit radius",
 		},
-		Notes:   "Use cylinderRoot alone for constant-radius concave generators on an outer cylinder and parallel plate. Inspect edges for cylinderRoot:true to choose a subset with edgeTopoIds. Both contact strips must be continuous and fit on the supports. For requireExact:true with variable radii, choose convex straight edges between perpendicular plane faces on one solid. Use radiusStations rather than legacy start/mid/end fields. Radius order follows the edge orientation. Intersecting or clipped cuts are rejected.",
+		Notes:   "Full rounds use three planes sharing aligned convex straight edges. Use cylinderRoot alone for constant-radius concave generators on an outer cylinder and parallel plate. Inspect edges for cylinderRoot:true to choose a subset with edgeTopoIds. Both contact strips must be continuous and fit on the supports. For requireExact:true with variable radii, choose convex straight edges between perpendicular plane faces on one solid. Use radiusStations rather than legacy start/mid/end fields. Radius order follows the edge orientation. Intersecting or clipped cuts are rejected.",
 		Example: `{"kind":"fillet","radius":2,"edgeFilter":"top"}`,
 	},
 	"chamfer": {

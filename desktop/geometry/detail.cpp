@@ -2,6 +2,17 @@
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <Geom_TrimmedCurve.hxx>
+#include <ShapeUpgrade_UnifySameDomain.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS_Wire.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRep_Tool.hxx>
@@ -108,6 +119,114 @@ bool closedRim(const EdgeMap &all, const std::vector<int> &matches) {
     return end.IsSame(start);
 }
 
+// Two convex straight generators delimit the disappearing face. Match
+// both endpoint pairs and all three plane orientations before cutting.
+// This rejects split or stale selectors even on coincident supports.
+TopoDS_Shape fullRound(const TopoDS_Shape &base,const EdgeMap &all,const Pick &p) {
+    const gp_Pnt a=p.point(4), b=p.point(7), center=p.point(10);
+    const gp_Vec delta(p.v[13],p.v[14],p.v[15]);
+    const double r=p.v[3],len=delta.Magnitude();
+    p.require(len>tolerance && a.Distance(b)>tolerance && r>tolerance,"完整圆角尺寸退化");
+    const gp_Vec x=gp_Vec(a,b).Normalized(), z=delta.Normalized(), y=z.Crossed(x);
+    const gp_Dir normals[]={p.axis(16),p.axis(19)};
+    const gp_Pnt starts[]={a,b};
+    const gp_Pnt apex=center.Translated(y*r);
+    TopoDS_Face middle;
+    double removal=0., angle=0.;
+    for (int side=0; side<2; ++side) {
+        const auto &n=normals[side];
+        const double alpha=p.v[side+1];
+        const auto q=starts[side];
+        p.require(alpha>0 && alpha<turn/2 && std::abs(x.Dot(z))<1.e-7 &&
+                  std::abs(n.Dot(gp_Dir(z)))<1.e-7 &&
+                  std::abs(n.Angle(gp_Dir(y))-alpha)<1.e-7 &&
+                  n.Dot(gp_Dir(x))*(side?1:-1)>0 &&
+                  q.Distance(apex.Translated(x*((side?1.:-1.)*r*std::tan(alpha*.5))))<=tolerance,
+                  "三面相切圆弧参数不一致");
+        removal+=r*r*len*(std::tan(alpha*.5)-alpha*.5);
+        angle+=alpha;
+        bool found=false;
+        for (int i=1;i<=all.Extent();++i) {
+            const auto &edge=TopoDS::Edge(all.FindKey(i));
+            if (BRep_Tool::Degenerated(edge) || all.FindFromIndex(i).Extent()!=2) continue;
+            const BRepAdaptor_Curve c(edge);
+            if (c.GetType()!=GeomAbs_Line) continue;
+            const gp_Pnt u=c.Value(c.FirstParameter()),v=c.Value(c.LastParameter()),end=q.Translated(delta);
+            if (!(u.Distance(q)<=tolerance && v.Distance(end)<=tolerance) &&
+                !(v.Distance(q)<=tolerance && u.Distance(end)<=tolerance)) continue;
+            TopoDS_Face top,flank;
+            for (const auto &s:all.FindFromIndex(i)) {
+                const auto &f=TopoDS::Face(s);
+                const BRepAdaptor_Surface surf(f);
+                if (surf.GetType()!=GeomAbs_Plane) continue;
+                const auto normal=planeNormal(surf.Plane(),f);
+                if (normal.IsEqual(gp_Dir(y),1.e-7)) top=f;
+                if (normal.IsEqual(n,1.e-7)) flank=f;
+            }
+            p.require(!found && !top.IsNull() && !flank.IsNull() &&
+                      (middle.IsNull() || middle.IsSame(top)), "完整圆角的相邻面不唯一或已改变");
+            found=true;
+            middle=top;
+        }
+        p.require(found,"完整圆角没有对应的解析直边");
+    }
+    const double pad=std::max(1.e-4,std::min(len,r)*.02);
+    const gp_Vec back=z*(-pad),left{normals[0]},right{normals[1]};
+    const gp_Pnt start=center.Translated(back+left*r), finish=center.Translated(back+right*r);
+    GC_MakeArcOfCircle crown(start,apex.Translated(back),finish);
+    p.require(crown.IsDone(),"完整圆角截面圆弧失败");
+    BRepBuilderAPI_MakeWire wire;
+    wire.Add(BRepBuilderAPI_MakeEdge(crown.Value()).Edge());
+    const gp_Pnt rim[]={finish,finish.Translated(right*pad),b.Translated(back+(y+right)*pad),
+                        a.Translated(back+(y+left)*pad),start.Translated(left*pad),start};
+    for (size_t i=1;i<6;++i) wire.Add(BRepBuilderAPI_MakeEdge(rim[i-1],rim[i]).Edge());
+    p.require(wire.IsDone() && wire.Wire().Closed(),"完整圆角截面未闭合");
+    BRepBuilderAPI_MakeFace section(wire.Wire(),Standard_True);
+    p.require(section.IsDone(),"完整圆角截面无效");
+    BRepPrimAPI_MakePrism tool(section.Face(),z*(len+2*pad));
+    p.require(tool.IsDone(),"完整圆角切削体失败");
+    BRepAlgoAPI_Cut cut;
+    TopTools_ListOfShape stock,tools;
+    stock.Append(base);
+    tools.Append(tool.Shape());
+    cut.SetArguments(stock);
+    cut.SetTools(tools);
+    cut.SetNonDestructive(Standard_True);
+    cut.Build();
+    p.require(cut.IsDone() && !cut.HasErrors(),"完整圆角切削失败");
+    // The crown touches the middle plane along a generator. Remove this
+    // seam without erasing deliberate split lines elsewhere on the stock.
+    ShapeUpgrade_UnifySameDomain unify(cut.Shape(),Standard_True,Standard_True,Standard_False);
+    for (int i=1;i<=all.Extent();++i) {
+        const auto &edge=all.FindKey(i);
+        unify.KeepShape(edge);
+        for (const auto &part:cut.Modified(edge))
+            if (part.ShapeType()==TopAbs_EDGE) unify.KeepShape(part);
+    }
+    unify.Build();
+    const auto result=unify.Shape();
+    p.require(!result.IsNull() && BRepCheck_Analyzer(result,Standard_True).IsValid(),
+              "完整圆角生成无效实体");
+    TopExp_Explorer solids(result,TopAbs_SOLID);
+    p.require(solids.More(),"完整圆角切除了整个实体");
+    solids.Next();
+    p.require(!solids.More(),"完整圆角切断了实体");
+    double skin=0.;
+    for (TopExp_Explorer it(result,TopAbs_FACE);it.More();it.Next()) {
+        const auto &face=TopoDS::Face(it.Current());
+        BRepAdaptor_Surface s(face);
+        if (s.GetType()!=GeomAbs_Cylinder) continue;
+        const auto c=s.Cylinder();
+        if (std::abs(c.Radius()-r)<tolerance && c.Axis().Direction().IsParallel(gp_Dir(z),1.e-7)
+            && gp_Vec(center,c.Location()).Crossed(z).Magnitude()<tolerance)
+            skin+=sheetArea(face);
+    }
+    p.require(std::abs(skin-r*len*angle)<=std::max(1.e-6,skin*1.e-7) &&
+              std::abs(solidVolume(base)-solidVolume(result)-removal)<=std::max(1.e-6,removal*1.e-6),
+              "完整圆角与已有特征相交或邻面空间不足");
+    return result;
+}
+
 template<typename Builder>
 TopoDS_Shape finish(Builder &builder, const TopTools_IndexedMapOfShape &requested) {
     // OCCT propagates to tangent neighbors automatically. Reject any
@@ -129,6 +248,8 @@ TopoDS_Shape detail(const TopoDS_Shape &base, int kind, const std::vector<double
         throw std::invalid_argument("精确修饰参数无效");
     EdgeMap all;
     TopExp::MapShapesAndUniqueAncestors(base, TopAbs_EDGE, TopAbs_FACE, all);
+    if (p[0]==4 && kind==filletEdges && p.size()==stride)
+        return fullRound(base,all,Pick{0,p.data()});
     TopTools_IndexedMapOfShape requested;
     std::vector<Selection> selected;
     const bool roots = p.front() == 3;
