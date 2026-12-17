@@ -1,7 +1,8 @@
-// Bundled into the native helper. The JS runtime receives only an input byte
-// array. No filesystem, package loader, networking or browser APIs are exposed.
+// Bundled into the native helper. The JS runtime receives an input byte
+// array and an optional configuration ID. No filesystem, package loader, networking or browser APIs are exposed.
 import { readDirectory } from "sldprt/src/container/modern.js";
-import { readBody } from "sldprt/src/parasolid/partition.js";
+import { inflate, inflateRaw } from "sldprt/src/inflate.js";
+import { assemble, streams, readBody } from "sldprt/src/parasolid/partition.js";
 import { topology } from "sldprt/src/parasolid/topology.js";
 import { build } from "sldprt/src/brep/native.js";
 import { resolve } from "sldprt/src/brep/procedural.js";
@@ -31,8 +32,23 @@ export function sketchDirectory(bytes, partition) {
   if (features && keywords) return { features, keywords };
 }
 
-globalThis.translate = function (bytes) {
-  const body = readBody(bytes);
+// Explicit configuration selection must never fall through to the active
+// display or to an intermediate feature body. Compound streams use bare
+// names, newer containers use Contents/ paths.
+function selectedBody(bytes, id) {
+  if (!id) return readBody(bytes);
+  if (!/^(0|[1-9][0-9]{0,9})$/.test(id)) throw new Error("无效的零件配置编号");
+  const codec = {inflateRaw, inflate};
+  const all = streams(bytes, codec);
+  const partition = "Config-" + id + "-Partition";
+  const matches = [partition, "Contents/" + partition].filter(name => all[name]?.length);
+  if (matches.length !== 1) throw new Error("找不到配置 " + id + " 的唯一已保存实体分区");
+  const name = matches[0];
+  return {...assemble(all, name, codec, {}), configuration: {name, by: "requested"}, partitions: matches};
+}
+
+globalThis.translate = function (bytes, configurationId) {
+  const body = selectedBody(bytes, configurationId);
   if (body.parsed.error) throw new Error(body.parsed.error);
   if (body.partitions?.length > 1 && body.configuration.by === "lowest")
     throw new Error("无法唯一判定保存时的零件配置，请另存为单一配置");

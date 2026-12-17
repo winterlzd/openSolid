@@ -6,7 +6,7 @@
 #include <mach-o/ldsyms.h>
 #include <sys/resource.h>
 
-static int translate() {
+static int translate(NSString *config) {
     constexpr NSUInteger limit = 128u << 20;
     unsigned long size = 0;
     auto bytes = getsectiondata(&_mh_execute_header, "__TEXT", "__sldprt", &size);
@@ -24,7 +24,7 @@ static int translate() {
     void *dst = JSObjectGetTypedArrayBytesPtr(context, obj, nullptr);
     if (!dst) return 1;
     memcpy(dst, input.bytes, input.length);
-    JSValue *result = [ctx[@"translate"] callWithArguments:@[array]];
+    JSValue *result = [ctx[@"translate"] callWithArguments:@[array, config]];
     if (ctx.exception) {
         fprintf(stderr, "%.2048s", ctx.exception.toString.UTF8String);
         return 1;
@@ -37,10 +37,11 @@ static int translate() {
     return 0;
 }
 
-int main() {
+int main(int argc, char **argv) {
+    if (argc > 2) return 1;
     @autoreleasepool {
         struct rlimit cpu = {110, 115};
         setrlimit(RLIMIT_CPU, &cpu);
-        return translate();
+        return translate(argc == 2 ? [NSString stringWithUTF8String:argv[1]] : @"");
     }
 }

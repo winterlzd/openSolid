@@ -82,14 +82,14 @@ func (s *Solid) OpenSolidWorksHistory(path string) (Snapshot, error) {
 	if exchangeFormat(path) != "sldprt" {
 		return Snapshot{}, fmt.Errorf("特征重建仅支持 SLDPRT 零件")
 	}
-	return s.importModel(path, "sldprt", "rebuild")
+	return s.importModel(path, "sldprt", "rebuild", "")
 }
 
-func (s *Solid) importModel(path, format, sketchMode string) (Snapshot, error) {
+func (s *Solid) importModel(path, format, sketchMode, configurationID string) (Snapshot, error) {
 	var doc *cad.Document
 	var err error
 	if format == "sldprt" {
-		doc, err = exchange.ImportSolidWorks(path, sketchMode)
+		doc, err = exchange.ImportSolidWorksConfiguration(path, sketchMode, configurationID)
 	} else {
 		doc = cad.NewDocument()
 		doc.Imported, err = exchange.Import(path, format)

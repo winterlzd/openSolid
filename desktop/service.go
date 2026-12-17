@@ -731,7 +731,7 @@ func (s *Solid) OpenPath(path string) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	if format := exchangeFormat(path); format != "" {
-		return s.importModel(path, format, "auto")
+		return s.importModel(path, format, "auto", "")
 	}
 	return s.openDocumentAtPath(path)
 }

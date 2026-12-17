@@ -41,6 +41,23 @@ func CanReadSolidWorksLocally() bool {
 // ImportSolidWorks stages one immutable copy for both translators. The default
 // preserves the saved solid. Only explicit rebuild may return a native history.
 func ImportSolidWorks(path, mode string) (*cad.Document, error) {
+	return ImportSolidWorksConfiguration(path, mode, "")
+}
+
+// ImportSolidWorksConfiguration reads a saved configuration by its numeric
+// SW ID. An empty ID keeps the original active-configuration selection.
+func ImportSolidWorksConfiguration(path, mode, config string) (*cad.Document, error) {
+	return readSolidWorksPart(filepath.Base(path), mode, config, func(w io.Writer) error { return copyPartFile(w, path) })
+}
+
+func readSolidWorksPart(name, mode, config string, stage func(io.Writer) error) (*cad.Document, error) {
+	var args []string
+	if config != "" {
+		if !swConfigID(config) {
+			return nil, fmt.Errorf("SLDPRT 配置编号必须是非负整数的十进制字符串")
+		}
+		args = []string{config}
+	}
 	switch mode {
 	case "", "auto", "skip", "require", "rebuild":
 	default:
@@ -55,12 +72,12 @@ func ImportSolidWorks(path, mode string) (*cad.Document, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = createPartFile(filepath.Join(dir, "input.sldprt"), func(w io.Writer) error { return copyPartFile(w, path) }); err != nil {
+	if err = createPartFile(filepath.Join(dir, "input.sldprt"), stage); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, reader)
+	cmd := exec.CommandContext(ctx, reader, args...)
 	configureWorker(cmd)
 	cmd.Dir = dir
 	var log errorLog
@@ -85,6 +102,9 @@ func ImportSolidWorks(path, mode string) (*cad.Document, error) {
 	if err != nil || len(data) > 4096 || json.Unmarshal(data, &expected) != nil || expected.Solids == 0 || expected.Faces == 0 || expected.Fitted < 0 || expected.DeviationMM < 0 || expected.DeviationMM > 0.001 {
 		return nil, fmt.Errorf("SLDPRT 几何摘要无效")
 	}
+	if config != "" && expected.Configuration != config {
+		return nil, fmt.Errorf("SLDPRT 读取组件未返回所选配置 %s，请更新组件或检查源文件", config)
+	}
 	body, err := Import(filepath.Join(dir, "model.step"), "step")
 	if err != nil {
 		return nil, fmt.Errorf("SLDPRT 实体校验失败：%w", err)
@@ -96,9 +116,10 @@ func ImportSolidWorks(path, mode string) (*cad.Document, error) {
 	if metrics.Solids != expected.Solids || metrics.SurfaceFaces != 0 || metrics.Faces != expected.Faces {
 		return nil, fmt.Errorf("SLDPRT 实体不完整：预期 %d 个实体、%d 个面，实际 %d 个实体、%d 个面、%d 个独立曲面。请使用源软件导出 STEP", expected.Solids, expected.Faces, metrics.Solids, metrics.Faces, metrics.SurfaceFaces)
 	}
-	body.Name, body.Format, body.Parasolid = filepath.Base(path), "sldprt", &expected.ParasolidInfo
+	body.Name, body.Format, body.Parasolid = name, "sldprt", &expected.ParasolidInfo
 	doc := cad.NewDocument()
 	doc.Imported = body
+	swApplyConfiguration(doc, filepath.Join(dir, "input.sldprt"))
 	p := body.Parasolid
 	p.SketchStatus = "skipped"
 	if mode != "skip" {
@@ -117,6 +138,7 @@ func ImportSolidWorks(path, mode string) (*cad.Document, error) {
 			if err != nil {
 				return nil, fmt.Errorf("SOLIDWORKS 特征重建未通过：%w。可用普通打开保留导入实体及独立草图", err)
 			}
+			candidate.MaterialID = doc.MaterialID
 			return candidate, nil
 		}
 	}

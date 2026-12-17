@@ -17,8 +17,10 @@ import (
 // --- 1. workspace ---
 
 type mcpWorkspaceArgs struct {
-	SketchMode   string `json:"sketchMode,omitempty"`
-	RequireExact *bool  `json:"requireExact,omitempty"`
+	ReportOnly      bool   `json:"reportOnly,omitempty"`
+	ConfigurationID string `json:"configurationId,omitempty"`
+	SketchMode      string `json:"sketchMode,omitempty"`
+	RequireExact    *bool  `json:"requireExact,omitempty"`
 	mcpRevisionGuard
 	Params     cad.DesignChange `json:"params,omitempty"`
 	RecoveryID string           `json:"recoveryId,omitempty"`
@@ -37,8 +39,11 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 		return nil, err
 	}
 	action := strings.ToLower(strings.TrimSpace(args.Action))
-	if args.SketchMode != "" && (action != "open" || exchangeFormat(args.Path) != "sldprt") {
-		return nil, mcp.InvalidParamsError("sketchMode requires action=open and a .sldprt path")
+	if args.ReportOnly && (action != "open" || exchangeFormat(args.Path) != "sldprt" || args.SketchMode != "" || args.ConfigurationID != "" || args.DocKind != "" && args.DocKind != "part") {
+		return nil, mcp.InvalidParamsError("reportOnly needs action=open and a .sldprt path without import options")
+	}
+	if (args.SketchMode != "" || args.ConfigurationID != "") && (action != "open" || exchangeFormat(args.Path) != "sldprt") {
+		return nil, mcp.InvalidParamsError("sketchMode or configurationId requires action=open and a .sldprt path")
 	}
 	switch action {
 	case "configure":
@@ -110,9 +115,16 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 				return mcp.ErrorResult("CAD import supports docKind part or assembly (STEP only)"), nil
 			}
 		}
+		if args.ReportOnly {
+			report, err := exchange.InspectSolidWorksPart(args.Path)
+			if err != nil {
+				return mcp.ErrorResult(err.Error()), nil
+			}
+			return mcp.JSONResult(report), nil
+		}
 		var opened Snapshot
-		if args.SketchMode != "" {
-			opened, err = a.svc.importModel(args.Path, "sldprt", args.SketchMode)
+		if args.SketchMode != "" || args.ConfigurationID != "" {
+			opened, err = a.svc.importModel(args.Path, "sldprt", args.SketchMode, args.ConfigurationID)
 		} else {
 			opened, err = a.svc.OpenPath(args.Path)
 		}

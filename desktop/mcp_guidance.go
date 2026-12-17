@@ -414,7 +414,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"sldprt": {
 		Tool: "workspace", Kind: "sldprt", Summary: "Open SOLIDWORKS parts offline with optional sketch and feature recovery.",
 		Required: []string{"action=open", "path"},
-		Optional: map[string]any{"params.sketchMode": "auto (default), skip, require, rebuild"},
+		Optional: map[string]any{"params.sketchMode": "auto (default), skip, require, rebuild", "params.reportOnly": "true lists configurations and saved partitions without opening", "params.configurationId": "saved numeric ID as a string, e.g. 0. Fails if missing"},
 		Notes:    "Use inspect what=sketches kind=dimensions, then sketch action=update_dimension sketchId=... params={sourceDimension:D1,value:8}. Or replace value by labelPos:[x,y] (local mm) or restoreLabel:true when sourcePos exists. Check referenceCount and linkedCount on each sketch. auto keeps the saved solid and detached sketches, skip omits sketches, require needs every indexed sketch. rebuild creates editable native features only for a supported single solid after both OCCT differences are empty. For OLE layout 4700: planar line profiles and a terminal single-opening inward shell. Inspect features for thickness, openingTopoIds. Inferred parameters. On failure retry auto. imported.parasolid or reconstruction gives source facts. Follow inspectSketches, inspectFeatures, nextInspect.",
 		Example:  `{"action":"open","path":"/path/to/part.SLDPRT","params":{"sketchMode":"auto"}}`,
 	},

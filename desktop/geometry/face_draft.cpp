@@ -2,11 +2,14 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Check.hxx>
 #include <BRepOffsetAPI_DraftAngle.hxx>
+#include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopTools_MapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <gp_Cone.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Lin.hxx>
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -67,25 +70,52 @@ TopoDS_Shape draftFaces(const TopoDS_Shape &base,const std::vector<double> &p) {
           std::abs(p[0])>1.e-7 && std::abs(p[0])<std::acos(-1.)/4., "拔模参数无效");
     const gp_Dir axis(p[4],p[5],p[6]);
     const gp_Pln neutral(gp_Pnt(p[1],p[2],p[3]),axis);
-    BRepOffsetAPI_DraftAngle draft(base);
     std::vector<Wall> targets;
+    bool joinSeams=false;
     for (size_t i=7;i<p.size();i+=7) {
         const Wall wall{gp_Pnt(p[i],p[i+1],p[i+2]),gp_Dir(p[i+3],p[i+4],p[i+5]),p[i+6]};
         check(wall.radius==0 ? wall.direction.IsNormal(axis,1.e-7)
                             : wall.direction.IsParallel(axis,1.e-7), "拔模方向与壁面不相容");
+        targets.push_back(wall);
+        if (wall.radius!=0 && !joinSeams) {
+            int count=0;
+            for (TopExp_Explorer it(base,TopAbs_FACE);it.More();it.Next()) {
+                if (wall.matches(TopoDS::Face(it.Current()))) ++count;
+            }
+            joinSeams=count>1;
+        }
+    }
+    TopoDS_Shape stock=base;
+    if (joinSeams) {
+        // Sketch circles may be two semicircles in an exact inner wire.
+        // Remove their shared seams only. Disconnected coaxial patches
+        // remain separate faces and still fail the uniqueness check.
+        ShapeUpgrade_UnifySameDomain unify(base,Standard_True,Standard_True,Standard_False);
+        unify.Build();
+        stock=unify.Shape();
+        const double volume=solidVolume(base);
+        check(!stock.IsNull() && std::abs(solidVolume(stock)-volume)<=std::max(1.e-7,volume*1.e-8),
+              "合并圆柱接缝改变了实体体积");
+    }
+    BRepOffsetAPI_DraftAngle draft(stock);
+    TopTools_MapOfShape chosen;
+    for (const auto &wall:targets) {
         TopoDS_Face selected;
-        for (TopExp_Explorer it(base,TopAbs_FACE);it.More();it.Next()) {
+        for (TopExp_Explorer it(stock,TopAbs_FACE);it.More();it.Next()) {
             const auto &face=TopoDS::Face(it.Current());
             if (!wall.matches(face)) continue;
             check(selected.IsNull(),"同一支撑上存在多个拔模面，无法唯一对应");
             selected=face;
         }
         check(!selected.IsNull(),"找不到对应的精确拔模面");
+        if (!chosen.Add(selected) || draft.ModifiedFaces().Contains(selected)) continue;
         // Positive desktop angles add stock on the positive side of the
         // neutral plane. OCCT defines the positive sense as removing it.
         draft.Add(selected,axis,-p[0],neutral);
         check(draft.AddDone(),"无法建立拔模面与相邻面的交线");
-        targets.push_back(wall);
+    }
+    for (const auto &face:draft.ModifiedFaces()) {
+        check(chosen.Contains(face),"拔模会自动改变未选择的相切壁面，请同时选择相切面");
     }
     draft.Build();
     check(draft.IsDone() && !draft.Shape().IsNull(),"中性面拔模失败");

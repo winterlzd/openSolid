@@ -1,4 +1,4 @@
-// One fixed translation per process. Only a copy of the input bytes enters
+// One fixed translation per process. Only the input bytes and a configuration ID enter
 // the embedded JS runtime. Never load code from disk or expose host APIs.
 #include <quickjs.h>
 #include <stdio.h>
@@ -39,7 +39,7 @@ static int write_field(JSContext *ctx, JSValueConst result, const char *key,
     return ok;
 }
 
-static int translate(JSContext *ctx) {
+static int translate(JSContext *ctx, const char *config) {
     JSValue init = JS_Eval(ctx, (const char *)reader, sizeof(reader) - 1, "reader.js", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(init)) return 1;
     JS_FreeValue(ctx, init);
@@ -47,7 +47,9 @@ static int translate(JSContext *ctx) {
     if (JS_IsException(input) || JS_IsUndefined(input)) return 1;
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue fn = JS_GetPropertyStr(ctx, global, "translate");
-    JSValue result = JS_Call(ctx, fn, global, 1, &input);
+    JSValue args[] = {input, JS_NewString(ctx, config)};
+    JSValue result = JS_Call(ctx, fn, global, 2, args);
+    JS_FreeValue(ctx, args[1]);
     JS_FreeValue(ctx, fn);
     JS_FreeValue(ctx, global);
     JS_FreeValue(ctx, input);
@@ -58,7 +60,8 @@ static int translate(JSContext *ctx) {
     return !ok;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc > 2) return 1;
     JSRuntime *rt = JS_NewRuntime();
     if (!rt) return 1;
     JS_SetMemoryLimit(rt, 768u << 20);
@@ -66,7 +69,7 @@ int main(void) {
     JSContext *ctx = JS_NewContext(rt);
     int status = 1;
     if (ctx) {
-        status = translate(ctx);
+        status = translate(ctx, argc == 2 ? argv[1] : "");
         if (status && JS_HasException(ctx)) {
             JSValue error = JS_GetException(ctx);
             const char *msg = JS_ToCString(ctx, error);

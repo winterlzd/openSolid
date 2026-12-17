@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"unicode/utf16"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
@@ -115,8 +116,10 @@ func swCompoundTable(f io.ReaderAt, size int64, h swRecord) *swSectorTable {
 	}
 	t := &swSectorTable{data: f, width: int(width), base: width, count: uint32(size/width - 1)}
 	want, ext := h.long(44), h.long(72)
-	// A table covers the entire file. Allow one additional reserved page.
-	if want == 0 || want > t.count || int64(want)*width/4 > int64(t.count)+2*width/4 || ext > want {
+	// Resaved assemblies may retain many preallocated FAT sectors after
+	// shrinking. Validate all reservations but only load links for sectors
+	// actually present, bounded by the physical file length.
+	if want == 0 || want > t.count || ext > t.count-want {
 		return nil
 	}
 	fatIDs := make([]uint32, 0, want)
@@ -150,6 +153,9 @@ func swCompoundTable(f io.ReaderAt, size int64, h swRecord) *swSectorTable {
 		return nil
 	}
 	for _, id := range fatIDs {
+		if len(t.next) >= int(t.count) {
+			break
+		}
 		b := t.sector(id)
 		if b == nil {
 			return nil
@@ -210,13 +216,28 @@ func swStreamSize(e swRecord) int {
 }
 
 func compoundMetadata(f io.ReaderAt, size int64, config string) ([]byte, []byte) {
+	c := swCompoundStreams(f, size)
+	name := "Contents/Config-" + config + "-"
+	if c[name+"Partition"] == nil {
+		return nil, nil
+	}
+	keys := c.read("swXmlContents/KeyWords", 1<<20)
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	return keys, c.read(name+"ResolvedFeatures", 16<<20)
+}
+
+// Stream data is loaded on demand. Only named document stores are exposed,
+// never arbitrary nested OLE objects or third-party application storage.
+func swCompoundStreams(f io.ReaderAt, size int64) swContainer {
 	h := make(swRecord, 512)
 	if _, err := f.ReadAt(h, 0); err != nil {
-		return nil, nil
+		return nil
 	}
 	t := swCompoundTable(f, size, h)
 	if t == nil {
-		return nil, nil
+		return nil
 	}
 	dirSize := -1
 	if h.word(26) == 4 {
@@ -224,7 +245,7 @@ func compoundMetadata(f io.ReaderAt, size int64, config string) ([]byte, []byte)
 	}
 	dir := t.chain(h.long(48), dirSize, 8<<20)
 	if len(dir) < 128 || dir[66] != 5 {
-		return nil, nil
+		return nil
 	}
 	root := dir[:128]
 	seen := map[uint32]bool{}
@@ -235,20 +256,8 @@ func compoundMetadata(f io.ReaderAt, size int64, config string) ([]byte, []byte)
 		}
 		return nil
 	}
-	contents, xml := children("Contents"), children("swXmlContents")
-	name := "Config-" + config + "-"
-	if e := contents[name+"Partition"]; e == nil || e[66] != 2 || swStreamSize(e) == 0 {
-		return nil, nil
-	}
 	var mini *swSectorTable
-	read := func(items map[string]swRecord, name string, limit int) swRecord {
-		e, z := items[name], items[name+"__ZLB"]
-		if (e == nil) == (z == nil) {
-			return nil
-		}
-		if z != nil {
-			e = z
-		}
+	read := func(e swRecord, compressed bool, limit int) swRecord {
 		n := swStreamSize(e)
 		if n == 0 || n > limit || e[66] != 2 {
 			return nil
@@ -266,16 +275,34 @@ func compoundMetadata(f io.ReaderAt, size int64, config string) ([]byte, []byte)
 			table = mini
 		}
 		raw := table.chain(e.long(116), n, limit)
-		if z != nil {
+		if compressed {
 			return swZLB(raw, limit)
 		}
 		return raw
 	}
-	keys := read(xml, "KeyWords", 1<<20)
-	if len(keys) == 0 {
-		return nil, nil
+	out := swContainer{}
+	for _, name := range []string{"", "Contents", "swXmlContents", "VirtualComp"} {
+		prefix, entries := "", top
+		if name != "" {
+			prefix, entries = name+"/", children(name)
+		}
+		for key, e := range entries {
+			if e[66] != 2 || swStreamSize(e) == 0 {
+				continue
+			}
+			stem, compressed := strings.CutSuffix(key, "__ZLB")
+			if strings.ContainsAny(stem, "/\\") {
+				continue
+			}
+			full := prefix + stem
+			if _, found := out[full]; found {
+				out[full] = nil
+				continue
+			}
+			out[full] = func(limit int) swRecord { return read(e, compressed, limit) }
+		}
 	}
-	return keys, read(contents, name+"ResolvedFeatures", 16<<20)
+	return out
 }
 
 // __ZLB has a format GUID, one or more length-prefixed zlib members and

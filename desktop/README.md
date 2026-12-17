@@ -276,6 +276,8 @@ bun run build            # 打包桌面应用（mygo build）
 | SOLIDWORKS `.sldprt` 导出（仅 Windows） | 实验性。需安装可通过 COM 调用的 SOLIDWORKS 和 Windows Script Host 的 VBScript 支持。请使用独立零件，关闭 3D Interconnect，设置 STEP 导入为零件，避免链接临时文件。 | 集成脚本已接入，尚未在 Windows SOLIDWORKS 实测。回读由离线组件校验。 |
 | Autodesk Fusion `.f3d` | 实验性。macOS 或 Windows 需要启动 Fusion 并运行 [OpenSolidExchange 加载项](integrations/OpenSolidExchange)。 | 已验证本地请求、模拟 API 调用和失败处理，尚未完成真实 Fusion 归档往返。 |
 
+可用 MCP 的 `workspace` 先查看保存的配置名称、编号、材料和分区，再指定 `params.configurationId` 导入。编号是源文件中的十进制字符串，不能用列表下标代替。只读取该配置的最终实体分区和附属实体，未保存分区时明确报错。索引里的材料名随零件保存，仅与本地材料编号或中英文全名相符时才使用材料库密度。配置选择生成独立快照，不复制设计表或配置继承关系。
+
 三平台直接读取文件内保存的 Parasolid 结果。macOS 使用 JavaScriptCore，Windows 和 Linux 使用固定版本的 [QuickJS-NG](https://github.com/quickjs-ng/quickjs/tree/d7215b0ad3fc2c562e8317fd9bca058fd4863804) 解释器核心。脚本随组件内嵌，文件不提供脚本或命令。只接受可确定配置的完整闭合实体。读取组件在独立进程内运行，使用固定版本的 [solidworks-converters](https://github.com/blussyya/solidworks-converters/tree/14c313f3416c2bd0c44b098edb07a9282678e65e)（Apache-2.0，许可与 NOTICE 随包提供），通过临时 STEP 交给 OCCT。导入摘要包含配置和曲线曲面的拟合信息。采样拟合偏差或边界间隙大于 0.001 mm、实体或面数不符、有独立曲面或形状校验失败时拒绝导入。该阈值不保证所有点的误差。复杂混接、纯草图、缺少保存实体的文件或部分版本可能无法读取。可改用自包含 STEP。macOS 在安装依赖和准备 OCCT 后可执行 `bun run build:sldprt`。Windows 和 Linux 组件由 Actions 构建。
 
 **独立草图**　打开零件时，尝试从同一配置的 `ResolvedFeatures` 和 `KeyWords` 提取平面草图。特征树中双击草图即可编辑，初始隐藏。可用恢复的轮廓创建新特征。基体始终取自文件保存的 Parasolid 结果，修改独立草图不会重建已有特征。保存为 `.osd` 可脱离源文件继续编辑。精确 STEP 只传递几何结果。

@@ -842,6 +842,20 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `radius`、`length`、`area` 支持数值或含端点区间（如 `{"min":18,"max":19}`，任一界可省）。`axis` 不区分正负，`axisPoint` 检查点到轴线的距离。`furthest` 按指定方向找最远对象，同一高度优先选朝外平面或整体处在该高度的边。默认 `tolerance=0.000001`（mm，面积用 mm²）和 `angleTolerance=0.5` 度。
 - `source=previewTopology` 使用建模面的解析属性与预览拓扑。圆柱与垂直平面的交圆可保留设计半径。面积、极值及缺少解析来源的曲线仍可能近似，最终交付要检查精确结果。返回的向量仅描述参考点、方向和轴。
 
+#### 查看 SLDPRT 配置并按编号打开
+
+先调用 `workspace` 读取目录，无须启动转换器，也不会改变当前文档。
+
+```json
+{"action":"open","path":"/path/to/part.SLDPRT","params":{"reportOnly":true}}
+```
+
+在 `configurations` 里选取 `partition=true` 的记录，用它的 `id` 字符串再次调用 `workspace`。可同时指定 `sketchMode`。未指定编号时仍由本地读取器判断保存时的配置。目录里有分区仅表明文件中有该记录，几何仍须经 OCCT 复核。
+
+```json
+{"action":"open","path":"/path/to/part.SLDPRT","params":{"configurationId":"0","sketchMode":"auto"}}
+```
+
 #### 从 SLDPRT 重建可编辑特征
 
 使用 `workspace` 的显式模式。普通打开保留文件里存储的实体和可识别的独立草图。重建模式需要本地读取器与 OCCT，不调用 Windows SOLIDWORKS。

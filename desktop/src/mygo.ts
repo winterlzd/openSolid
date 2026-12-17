@@ -2603,6 +2603,8 @@ export interface NormalWallReport {
  * self-contained and reopening a part never runs the SLDPRT translator.
  */
 export interface ParasolidInfo {
+  configurationName?: string;
+  material?: string;
   /** SketchLayout is the binary record version, not a product year. */
   sketchLayout?: number;
   labelPositions?: number;

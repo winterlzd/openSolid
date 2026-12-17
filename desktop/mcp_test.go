@@ -6003,7 +6003,12 @@ func TestMCPLocalSolidWorksReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := c.mustTool("workspace", map[string]any{"action": "open", "path": path})
+	report := c.mustTool("workspace", map[string]any{"action": "open", "path": path, "params": map[string]any{"reportOnly": true}})
+	cfg := report["configurations"].([]any)[0].(map[string]any)
+	if cfg["partition"] != true {
+		t.Fatal("missing saved SLDPRT configuration")
+	}
+	r := c.mustTool("workspace", map[string]any{"action": "open", "path": path, "params": map[string]any{"configurationId": cfg["id"]}})
 	data, _ := json.Marshal(r)
 	if model := c.mustTool("inspect", r["nextInspect"].(map[string]any))["model"].(map[string]any); math.Abs(num(model, "volume")-1000) > 1e-5 {
 		t.Fatal("import follow-up did not measure the newly opened solid")
