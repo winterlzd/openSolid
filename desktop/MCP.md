@@ -486,7 +486,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 }
 ```
 
-原始轮廓可用直线、圆弧、圆、三次样条或独立完整椭圆。孔之间及孔与外环不能接触。剪裁允许穿过内孔。保留区域分离或相切造成边界分叉时无法加厚。闭壳缝合时仍须使用严格模式和匹配的边界。
+原始轮廓可用直线、圆弧、圆、三次样条和完整椭圆。孔之间及孔与外环不能接触。剪裁允许穿过内孔。保留区域分离或相切造成边界分叉时无法加厚。闭壳缝合时仍须使用严格模式和匹配的边界。
 
 #### 自然三次放样
 
@@ -1257,6 +1257,18 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ```json
 {"format":"step-exact","path":"cylinder.step"}
 ```
+
+#### 椭圆外环与椭圆孔
+
+`ellipse` 可用于完整外环或 `profile.holes`。`rx` 和 `ry` 为两条半轴长度，`angleDeg` 为第一半轴相对于草图 X 轴的角度。旋转的椭圆、圆和样条可作为不同内孔。例中净截面积为 191π mm²。用 `inspect what=profile` 可核对 `exact.ellipses`、`exact.loops` 和 `exact.area`。
+
+```json
+{"kind":"extrude","plane":"front","depth":10,
+ "profile":{"kind":"ellipse","rx":20,"ry":10,"angleDeg":35,
+            "holes":[{"kind":"circle","radius":3}]}}
+```
+
+[扭转变径椭圆风管](testdata/advanced/elliptic-duct.json)可作为 `build_part` 参数。拉伸、旋转和填充保留完整椭圆边。变截面扫描采用正权有理二次曲线。椭圆孔不得与外轮廓或其它孔相切，旋转轴不得穿过椭圆。
 
 #### 样条与混合截面
 

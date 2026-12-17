@@ -429,12 +429,12 @@ func TestExactSplineProfileRejectsDegenerateAndSelfIntersecting(t *testing.T) {
 			wantSub: "自交",
 		},
 		{
-			name: "样条与椭圆组合",
+			name: "样条与椭圆内孔相交",
 			sk: &Sketch{Entities: []*Entity{
 				{Kind: EntitySpline, Closed: true, Pts: []Vec2{V2(20, 0), V2(0, 20), V2(-20, 0), V2(0, -20)}},
-				{Kind: EntityEllipse, Pts: []Vec2{V2(0, 0)}, Rx: 5, Ry: 3},
+				{Kind: EntityEllipse, Pts: []Vec2{V2(18, 0)}, Rx: 5, Ry: 3},
 			}},
-			wantSub: "单独椭圆",
+			wantSub: "相交",
 		},
 		{
 			name: "样条内孔与外轮廓相交",

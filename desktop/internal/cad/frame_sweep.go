@@ -73,17 +73,6 @@ func (s *frameSweep) section(sk *Sketch) (float64, error) {
 		return 0, err
 	}
 	if len(rings) == 0 {
-		// The profile validator treats a standalone ellipse separately.
-		for _, e := range sk.Entities {
-			if e == nil || e.Construction || e.Kind != EntityEllipse {
-				continue
-			}
-			s.area = math.Pi * e.Rx * e.Ry
-			s.moment = e.Pts[0].Scale(s.area)
-			x, y := V2(e.Rx, 0).Rotate(e.Rotation), V2(0, e.Ry).Rotate(e.Rotation)
-			s.rings = [][]sectionSpan{conicSpans(e.Pts[0], x, y, 0, 2*math.Pi)}
-			return e.Pts[0].Len() + math.Max(e.Rx, e.Ry), nil
-		}
 		return 0, fmt.Errorf("缺少扫描轮廓")
 	}
 	if len(rings) > 257 {
@@ -101,6 +90,9 @@ func (s *frameSweep) section(sk *Sketch) (float64, error) {
 				ring = append(ring, sectionSpan{[]Vec2{e.p0, e.p1}, 1})
 			case 1:
 				ring = append(ring, conicSpans(e.center, V2(e.radius, 0), V2(0, e.radius), e.startAngle(), e.sweep)...)
+			case exactEllipse:
+				reach = math.Max(reach, e.center.Len()+max(e.ctrl1.Len(), e.ctrl2.Len()))
+				ring = append(ring, conicSpans(e.center, e.ctrl1, e.ctrl2, 0, e.sweep)...)
 			case 2:
 				reach = math.Max(reach, math.Max(e.ctrl1.Len(), e.ctrl2.Len()))
 				ring = append(ring, sectionSpan{[]Vec2{e.p0, e.ctrl1, e.ctrl2, e.p1}, 1})

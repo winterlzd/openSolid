@@ -7,6 +7,10 @@ import (
 // First area moment of a directed contour. Each arc replaces its chord
 // triangle with a circular sector. Clockwise holes subtract automatically.
 func ringMoments(edges []exactSeg) (float64, Vec2) {
+	if len(edges) == 1 && edges[0].kind == exactEllipse {
+		a := exactLoopSignedArea(edges)
+		return a, edges[0].center.Scale(a)
+	}
 	var moment Vec2
 	area := 0.
 	for _, edge := range edges {
@@ -54,7 +58,12 @@ func extrusionAnchor(f *Feature, s *Sketch, plane Plane) (Vec3, error) {
 			return Vec3{}, err
 		}
 	}
-	rings, err := extrusionRings(s)
+	var rings [][]exactSeg
+	if f.Draft == 0 && f.Draft2 == 0 {
+		_, err = collectExactProfile(s, nil, &rings)
+	} else {
+		rings, err = extrusionRings(s)
+	}
 	if err != nil {
 		return Vec3{}, err
 	}

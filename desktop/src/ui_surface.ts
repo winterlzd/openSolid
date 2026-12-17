@@ -205,7 +205,7 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
       + (d.both ? group("方向 2",field("depth2","深度",d.depth2 ?? 10)) : "");
   } else if (d.kind === "surfaceFill") {
     area.innerHTML = group("平面轮廓",`<div class="pm-row"><select id="sf-sketch" aria-label="闭合草图">${sketchOptions(d.sketchId)}</select></div>
-      <p class="pm-note">选择一个外轮廓，可带不相交的内孔。支持直线、圆弧、圆、样条或单个椭圆。</p>`);
+      <p class="pm-note">选择一个外轮廓，可带不相交的内孔。支持直线、圆弧、圆、样条和完整椭圆。</p>`);
   } else if (d.kind === "surfaceKnit") {
     const ids = d.surfaceIds ?? [];
     const sources = [...knitSources(snap,d)];

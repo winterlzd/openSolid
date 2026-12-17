@@ -1741,11 +1741,12 @@ func populateSketchProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec, 
 		return fmt.Errorf("unsupported profile kind %q (expected rect|circle|polygon|slot|ellipse|polyline|line|arc|spline|chain)", p.Kind)
 	}
 
-	checkLoop := fill && len(p.Holes) > 0 || kind == "chain" || (kind == "spline" && p.Closed != nil && *p.Closed)
+	checkLoop := (fill || kind == "ellipse") && len(p.Holes) > 0 || kind == "chain" || (kind == "spline" && p.Closed != nil && *p.Closed)
 	// Inline holes have declared ownership. A surrounding "hole" must
 	// never silently swap places with the intended outside contour.
 	for _, h := range p.Holes {
-		if strings.EqualFold(strings.TrimSpace(h.Kind), "spline") || strings.EqualFold(strings.TrimSpace(h.Kind), "chain") {
+		switch strings.ToLower(strings.TrimSpace(h.Kind)) {
+		case "spline", "chain", "ellipse":
 			checkLoop = true
 		}
 	}

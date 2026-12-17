@@ -722,7 +722,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Example:  `{"kind":"surfaceBoundary","profiles":[{"profile":{"kind":"line","a":[0,0],"b":[20,0]}},{"profile":{"kind":"line","a":[20,0],"b":[20,10]}},{"profile":{"kind":"line","a":[20,10],"b":[0,10]}},{"profile":{"kind":"line","a":[0,10],"b":[0,0]}}]}`,
 	},
 	"surfaceFill": {
-		Tool: "create_feature", Kind: "surfaceFill", Summary: "Planar face with up to 64 holes. Lines, arcs, circles, cubic splines or one standalone ellipse.",
+		Tool: "create_feature", Kind: "surfaceFill", Summary: "Planar face with up to 64 holes. Lines, arcs, circles, cubic splines and full ellipses.",
 		Required: []string{"kind", "profile or sketchId"},
 		Optional: map[string]any{"plane": "top|front|right|left", "offset": "mm", "profile.holes": "closed profiles strictly inside, no nested islands"},
 		Example:  `{"kind":"surfaceFill","plane":"front","profile":{"kind":"circle","radius":20,"holes":[{"kind":"circle","radius":10}]}}`,
@@ -1096,10 +1096,10 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"ellipse": {
 		Tool:     "profile",
 		Kind:     "ellipse",
-		Summary:  "2D ellipse profile.",
+		Summary:  "Complete 2D ellipse for cuts, solids, planar fills and sweeps. Supports mixed holes.",
 		Required: []string{"kind", "rx+ry (or width+height)"},
-		Optional: map[string]any{"center": "[u,v]", "angleDeg": "number"},
-		Example:  `{"kind":"ellipse","center":[0,0],"rx":25,"ry":12}`,
+		Optional: map[string]any{"center": "[u,v]", "angleDeg": "rotation in degrees", "holes": "closed profiles strictly inside the outer ring"},
+		Example:  `{"kind":"ellipse","center":[0,0],"rx":25,"ry":12,"angleDeg":30,"holes":[{"kind":"circle","radius":6}]}`,
 	},
 	"polyline": {
 		Tool:     "profile",

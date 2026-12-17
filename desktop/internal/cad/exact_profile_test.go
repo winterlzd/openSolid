@@ -460,12 +460,12 @@ func TestExactProfileRejectsInvalidTopologiesAndUnsupportedEntities(t *testing.T
 			wantSub: "椭圆弧",
 		},
 		{
-			name: "椭圆含内孔（非单独椭圆）",
+			name: "椭圆与内孔相切",
 			sk: &Sketch{Entities: []*Entity{
 				{Kind: EntityEllipse, Pts: []Vec2{V2(0, 0)}, Rx: 20, Ry: 10},
-				{Kind: EntityCircle, Pts: []Vec2{V2(0, 0)}, Radius: 3},
+				{Kind: EntityCircle, Pts: []Vec2{V2(0, 7)}, Radius: 3},
 			}},
-			wantSub: "单独椭圆",
+			wantSub: "相切",
 		},
 		{
 			name: "圆弧两端点半径不一致",

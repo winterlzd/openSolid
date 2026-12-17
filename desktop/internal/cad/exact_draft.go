@@ -76,7 +76,7 @@ func extrusionRings(s *Sketch) ([][]exactSeg, error) {
 	for _, ring := range rings {
 		for _, edge := range ring {
 			if edge.kind > 1 {
-				return nil, fmt.Errorf("暂不支持样条拔模或倾斜终止")
+				return nil, fmt.Errorf("暂不支持样条或椭圆拔模及倾斜终止")
 			}
 		}
 	}

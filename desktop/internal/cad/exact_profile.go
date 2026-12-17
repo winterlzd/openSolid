@@ -22,9 +22,9 @@ const (
 
 type exactSeg struct {
 	sourceID     string  // originating entity on ordered sketch sections
-	kind         int     // 0=line, 1=arc, 2=cubic bezier
+	kind         int     // 0=line, 1=arc, 2=cubic Bezier, 3=complete ellipse
 	p0, p1       Vec2    // 起点与终点
-	ctrl1, ctrl2 Vec2    // 三次贝塞尔内部控制点（kind=2）
+	ctrl1, ctrl2 Vec2    // 三次贝塞尔内部控制点（kind=2）或椭圆半轴向量（kind=3）
 	center       Vec2    // 圆弧圆心
 	radius       float64 // 圆弧半径
 	sweep        float64 // 圆弧扫掠角（弧度，>0 CCW，<0 CW）
@@ -43,7 +43,7 @@ func (s exactSeg) reversed() exactSeg {
 	out := s
 	out.p0, out.p1 = s.p1, s.p0
 	switch out.kind {
-	case 1:
+	case 1, exactEllipse:
 		out.sweep = -out.sweep
 	case 2:
 		rev := s.cubicBezier().Reverse()
@@ -62,7 +62,7 @@ type exactLoop struct {
 }
 
 // exactProfileParams preserves the shared v1 ABI for lines, arcs and conics.
-// Cubics are sent only to the desktop worker's separate splineBody operation.
+// Cubics and mixed ellipse loops use the desktop worker's splineBody operation.
 // 返回长度至少为 33 的切片，仅填充索引 2..7 及按需扩展的 33+ 字段，索引 0、1、8..32 保持为 0。
 func exactProfileParams(sk *Sketch) ([]float64, error) {
 	return prepareExactProfile(sk, nil)
@@ -143,6 +143,10 @@ func collectExactProfile(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg
 			if !e.IsClosed() {
 				return nil, fmt.Errorf("当前精确轮廓不支持椭圆弧")
 			}
+			if totalSegs >= exactMaxProfileSegs {
+				return nil, fmt.Errorf("精确轮廓最多支持 %d 段", exactMaxProfileSegs)
+			}
+			totalSegs++
 			ellipses = append(ellipses, e)
 		case EntityLine:
 			if len(e.Pts) < 2 || !isFiniteVec2(e.Pts[0]) || !isFiniteVec2(e.Pts[1]) {
@@ -181,20 +185,20 @@ func collectExactProfile(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg
 		return nil, fmt.Errorf("草图中没有闭合轮廓")
 	}
 
-	// 单独椭圆：仅支持单个闭合椭圆，不支持与其他环组合或含内孔。
-	if len(ellipses) > 0 {
-		if totalEntities > 1 {
-			return nil, fmt.Errorf("当前精确轮廓仅支持单独椭圆，不支持椭圆与其他轮廓组合或含内孔")
-		}
+	// Retain the compact standalone ellipse ABI for legacy documents.
+	if len(ellipses) == 1 && totalEntities == 1 {
 		if info != nil {
 			info.Loops, info.Ellipses = 1, 1
 			info.Area = math.Pi * ellipses[0].Rx * ellipses[0].Ry
+		}
+		if rings != nil {
+			*rings = [][]exactSeg{ellipseLoop(ellipses[0]).segs}
 		}
 		return encodeStandaloneEllipse(ellipses[0]), nil
 	}
 
 	// 单独精确圆：无内孔时直接输出 OS_GEOMETRY_CIRCLE。
-	if len(circles) == 1 && len(openSegs) == 0 && len(closedSplineLoops) == 0 {
+	if len(circles) == 1 && totalEntities == 1 {
 		if info != nil {
 			info.Loops, info.Arcs = 1, 1
 			info.Area = math.Pi * circles[0].Radius * circles[0].Radius
@@ -209,6 +213,9 @@ func collectExactProfile(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg
 	var loops []exactLoop
 	for _, c := range circles {
 		loops = append(loops, circleToExactLoop(c))
+	}
+	for _, ellipse := range ellipses {
+		loops = append(loops, ellipseLoop(ellipse))
 	}
 	loops = append(loops, closedSplineLoops...)
 	if len(openSegs) > 0 {
@@ -225,7 +232,7 @@ func collectExactProfile(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg
 
 	// 校验每个环面积非退化并先统一为 CCW，方便后续几何校验与包含判定。
 	for i := range loops {
-		if hasCubic {
+		if (hasCubic || len(ellipses) > 0) && loops[i].segs[0].kind != exactEllipse {
 			if err := joinSplineLoop(loops[i].segs, info); err != nil {
 				return nil, err
 			}
@@ -310,6 +317,8 @@ func collectExactProfile(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg
 					info.Arcs++
 				case 2:
 					info.Cubics++
+				case exactEllipse:
+					info.Ellipses++
 				}
 			}
 		}
@@ -317,7 +326,7 @@ func collectExactProfile(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg
 	if rings != nil {
 		*rings = ordered
 	}
-	if hasCubic {
+	if hasCubic || len(ellipses) > 0 {
 		return encodeSplineLoops(ordered), nil
 	}
 	return encodeCompositeLoops(ordered), nil
@@ -462,6 +471,8 @@ func encodeSplineLoops(loops [][]exactSeg) []float64 {
 		p = append(p, float64(len(lp)))
 		for _, seg := range lp {
 			switch seg.kind {
+			case exactEllipse:
+				p = append(p, exactEllipse, seg.center.X, seg.center.Y, seg.ctrl1.X, seg.ctrl1.Y, seg.ctrl2.X, seg.ctrl2.Y, math.Copysign(1, seg.sweep), 0)
 			case 2:
 				p = append(p, 2, seg.p0.X, seg.p0.Y, seg.p1.X, seg.p1.Y, seg.ctrl1.X, seg.ctrl1.Y, seg.ctrl2.X, seg.ctrl2.Y)
 			case 1:
@@ -503,6 +514,10 @@ func exactLoopBounds(segs []exactSeg) (minX, minY, maxX, maxY float64) {
 					include(V2(seg.center.X+seg.radius*math.Cos(a), seg.center.Y+seg.radius*math.Sin(a)))
 				}
 			}
+		case exactEllipse:
+			r := seg.ellipseExtents()
+			include(seg.center.Sub(r))
+			include(seg.center.Add(r))
 		case 2:
 			bMin, bMax := seg.cubicBezier().Bounds()
 			include(bMin)
@@ -612,6 +627,8 @@ func exactLoopSignedArea(segs []exactSeg) float64 {
 	area := 0.0
 	for _, seg := range segs {
 		switch seg.kind {
+		case exactEllipse:
+			area += .5 * seg.sweep * seg.ctrl1.Cross(seg.ctrl2)
 		case 2:
 			area += seg.cubicBezier().SignedArea(origin)
 		default:
@@ -639,6 +656,10 @@ func reverseExactLoop(segs []exactSeg) []exactSeg {
 func pointInExactLoopCCW(p Vec2, segs []exactSeg) bool {
 	if len(segs) == 0 {
 		return false
+	}
+	if len(segs) == 1 && segs[0].kind == exactEllipse {
+		v := segs[0].ellipseLocal(p)
+		return v.Dot(v) < 1
 	}
 	winding, onBoundary := exactLoopWinding(p, segs)
 	return !onBoundary && winding > 0
@@ -687,6 +708,12 @@ func isAllowedPoint(pt Vec2, allowed []Vec2) bool {
 }
 
 func segmentsIntersect(a, b exactSeg, allowed []Vec2) bool {
+	if a.kind == exactEllipse {
+		return ellipseTouches(a, b)
+	}
+	if b.kind == exactEllipse {
+		return ellipseTouches(b, a)
+	}
 	switch {
 	case a.kind == 0 && b.kind == 0:
 		return lineLineIntersect(a, b, allowed)

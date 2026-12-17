@@ -214,10 +214,9 @@ func classifySweepSketch(sk *Sketch) (ExactSupportTier, string, string, bool) {
 		}
 	}
 	if ellipses > 0 && (ellipses > 1 || others > 0) {
-		return ExactSupportMeshOnly,
-			"精确轮廓暂不支持多个椭圆或椭圆与其他轮廓组合",
-			"Exact profile export does not support multiple ellipses or ellipses combined with other entities",
-			true
+		if info := sk.ExactProfile(); !info.Eligible {
+			return ExactSupportMeshOnly, info.Error, "Mixed ellipses require one closed outer loop and disjoint holes", true
+		}
 	}
 	return "", "", "", false
 }

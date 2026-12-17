@@ -42,9 +42,21 @@ size_t count(double value) {
     return static_cast<size_t>(value);
 }
 
+TopoDS_Wire ellipseWire(const gp_Pnt &c, const gp_Vec &u, const gp_Vec &v) {
+    const double a=u.Magnitude(), b=v.Magnitude();
+    check(std::min(a,b)>Precision::Confusion() && u.Crossed(v).Z()>0 &&
+          std::abs(u.Dot(v))<1.e-8*a*b, "椭圆半轴需非零且正交");
+    const gp_Ax2 frame(c, gp_Dir(0,0,1), gp_Dir(a>=b ? u : v));
+    BRepBuilderAPI_MakeEdge edge(gp_Elips(frame, std::max(a,b), std::min(a,b)));
+    check(edge.IsDone(), "无法生成椭圆边界");
+    BRepBuilderAPI_MakeWire wire(edge.Edge());
+    check(wire.IsDone() && wire.Wire().Closed(), "椭圆边界未闭合");
+    return wire.Wire();
+}
+
 // Mixed-loop format 9. Use one analytic edge per line, arc or cubic span.
 // The same vertex object closes adjacent spans, including the loop seam.
-TopoDS_Wire loopWire(const double *data, size_t n, bool &hasCubic) {
+TopoDS_Wire loopWire(const double *data, size_t n, bool &hasSpecial) {
     BRepBuilderAPI_MakeWire wire;
     const gp_Pnt start(data[1], data[2], 0);
     const TopoDS_Vertex first = BRepBuilderAPI_MakeVertex(start);
@@ -71,7 +83,7 @@ TopoDS_Wire loopWire(const double *data, size_t n, bool &hasCubic) {
             poles(4) = to;
             Handle(Geom_BezierCurve) curve = new Geom_BezierCurve(poles);
             edge.Init(curve, previous, next, 0, 1);
-            hasCubic = true;
+            hasSpecial = true;
         } else if (data[0] == 1) {
             const double radius = data[5], sweep = data[6];
             check(radius > 0 && std::abs(sweep) > 1e-10 && std::abs(sweep) < 2*pi &&
@@ -97,24 +109,33 @@ TopoDS_Wire loopWire(const double *data, size_t n, bool &hasCubic) {
     return wire.Wire();
 }
 
-TopoDS_Face profile(const std::vector<double> &p, bool requireCubic) {
+TopoDS_Face profile(const std::vector<double> &p, bool requireSpecial) {
     const size_t loops = count(p[33]);
     size_t at = 34, total = 0;
     BRepBuilderAPI_MakeFace face;
-    bool hasCubic = false;
+    bool hasSpecial = false;
     for (size_t i = 0; i < loops; ++i) {
-        check(at < p.size(), "样条环数据不完整");
+        check(at < p.size(), "解析环数据不完整");
         const size_t n = count(p[at++]);
         total += n;
-        check(n >= 2 && total <= 2048 && n*9 <= p.size()-at, "样条环段数无效");
-        const auto wire = loopWire(p.data()+at, n, hasCubic);
+        check(total <= 2048 && n*9 <= p.size()-at, "解析环段数无效");
+        TopoDS_Wire wire;
+        if (n==1) {
+            const auto *e=p.data()+at;
+            check(e[0]==3 && e[7]==(i==0 ? 1 : -1) && e[8]==0, "椭圆环边界方向无效");
+            wire=ellipseWire(gp_Pnt(e[1],e[2],0),gp_Vec(e[3],e[4],0),gp_Vec(e[5],e[6],0));
+            if (i>0) wire.Reverse();
+            hasSpecial=true;
+        } else {
+            wire=loopWire(p.data()+at,n,hasSpecial);
+        }
         if (!i) face = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), wire, Standard_True);
         else face.Add(wire);
         check(face.IsDone(), "样条轮廓构面失败");
         at += 9*n;
     }
-    check(at == p.size() && (!requireCubic || hasCubic), "样条轮廓数据不匹配");
-    check(BRepCheck_Analyzer(face.Face(), Standard_True).IsValid(), "样条轮廓或内环拓扑无效");
+    check(at == p.size() && (!requireSpecial || hasSpecial), "解析轮廓数据不匹配");
+    check(BRepCheck_Analyzer(face.Face(), Standard_True).IsValid(), "解析轮廓或内环拓扑无效");
     return face.Face();
 }
 
@@ -137,12 +158,7 @@ TopoDS_Face ellipseFace(const std::vector<double> &p) {
     check(std::abs(u.Magnitude()-p[35]) < Precision::Confusion() &&
           std::abs(v.Magnitude()-p[36]) < Precision::Confusion() &&
           std::abs(u.Dot(v)) < 1.e-8*p[35]*p[36], "椭圆轴线无效");
-    const gp_Ax2 frame(c, gp_Dir(0,0,1), gp_Dir(p[35] >= p[36] ? u : v));
-    BRepBuilderAPI_MakeEdge edge(gp_Elips(frame, std::max(p[35],p[36]), std::min(p[35],p[36])));
-    check(edge.IsDone(), "无法生成椭圆边界");
-    BRepBuilderAPI_MakeWire wire(edge.Edge());
-    check(wire.IsDone() && wire.Wire().Closed(), "椭圆边界未闭合");
-    BRepBuilderAPI_MakeFace face(wire.Wire(), Standard_True);
+    BRepBuilderAPI_MakeFace face(ellipseWire(c,u,v), Standard_True);
     check(face.IsDone(), "无法生成椭圆填充面");
     return face.Face();
 }

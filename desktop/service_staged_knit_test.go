@@ -147,7 +147,7 @@ func TestExactStagedKnitRejectsConsumedAndApproximateInputs(t *testing.T) {
 			ops[4].(map[string]any)["surfaceIds"] = []any{"$op3", "$op4", "$op1"}
 		}},
 		{"gap at cap", "边界", func(ops []any) { ops[3].(map[string]any)["offset"] = 10.1 }},
-		{"approximate source group", "不是未裁剪的解析", func(ops []any) {
+		{"approximate source group", "需要解析片体", func(ops []any) {
 			for _, i := range []int{0, 1, 3} {
 				ops[i].(map[string]any)["profile"] = map[string]any{"kind": "ellipse", "rx": 8, "ry": 6}
 			}

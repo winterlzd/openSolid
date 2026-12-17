@@ -90,7 +90,17 @@ func joinSplineLoop(edges []exactSeg, info *ExactProfileInfo) error {
 // A sketch can contain independent regions on opposite sides of the axis.
 func checkSplineRevolve(s *Sketch, origin, axis Vec2) error {
 	for _, e := range s.Entities {
-		if e == nil || e.Kind != EntitySpline || e.Construction {
+		if e == nil || e.Construction {
+			continue
+		}
+		if e.Kind == EntityEllipse && e.IsClosed() && len(e.Pts) > 0 {
+			normal := axis.Perp().Rotate(-e.Rotation)
+			reach := math.Hypot(normal.X*e.Rx, normal.Y*e.Ry)
+			if math.Abs(e.Pts[0].Sub(origin).Dot(axis.Perp())) < reach-1e-7 {
+				return fmt.Errorf("椭圆轮廓不能穿过旋转轴")
+			}
+		}
+		if e.Kind != EntitySpline {
 			continue
 		}
 		spans, err := SplineBezierSpans(e.Pts, e.Closed)

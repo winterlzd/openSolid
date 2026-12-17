@@ -1,0 +1,20 @@
+{
+  "title": "扭转变径椭圆风管",
+  "newPart": true,
+  "strict": true,
+  "requireExact": true,
+  "ops": [
+    {
+      "type": "feature", "kind": "sweep",
+      "plane": "top",
+      "profile": {
+        "kind": "ellipse", "rx": 18, "ry": 24, "angleDeg": 16,
+        "holes": [{"kind":"ellipse", "rx":6, "ry":12, "angleDeg":-22}]
+      },
+      "pathPlane": "front",
+      "pathProfile": {"kind":"line", "a":[0,0], "b":[0,30]},
+      "twistDeg": 90,
+      "endScale": 0.65
+    }
+  ]
+}
