@@ -2308,8 +2308,11 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		op = "cut"
 	}
 	if len(args.PathPoints3D) > 0 {
-		if (kind != cad.FeatSweep && kind != cad.FeatCurvePattern) || len(args.PathPoints3D) < 2 || len(args.PathPoints3D) > 1025 || args.PathProfile != nil || args.PathSketchID != "" || args.PathCurveID != "" || args.PathPlane != "" || args.PathOffset != 0 {
-			return "", fmt.Errorf("pathPoints3d 需要 2 到 1025 个世界坐标，仅用于扫描或曲线阵列，不能同时指定其他路径")
+		if kind == cad.FeatStructuralMember && (args.SketchID != "" || args.Profile != nil) {
+			return "", fmt.Errorf("结构构件的 pathPoints3d 不能同时指定 sketchId 或 profile")
+		}
+		if (kind != cad.FeatSweep && kind != cad.FeatCurvePattern && kind != cad.FeatStructuralMember) || len(args.PathPoints3D) < 2 || len(args.PathPoints3D) > 1025 || args.PathProfile != nil || args.PathSketchID != "" || args.PathCurveID != "" || args.PathPlane != "" || args.PathOffset != 0 {
+			return "", fmt.Errorf("pathPoints3d 需要 2 到 1025 个世界坐标，仅用于扫描、结构构件或曲线阵列，不能同时指定其他路径")
 		}
 		sk := &cad.Sketch3D{ID: doc.NewID("sk3d"), Name: fmt.Sprintf("空间路径%d", len(doc.Sketches3D)+1), Hidden: true}
 		var prev cad.Vec3
@@ -2327,7 +2330,11 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			prev = p
 		}
 		doc.Sketches3D = append(doc.Sketches3D, sk)
-		args.PathSketchID = sk.ID
+		if kind == cad.FeatStructuralMember {
+			args.SketchID = sk.ID
+		} else {
+			args.PathSketchID = sk.ID
+		}
 	}
 	if len(args.GuidePoints3D) > 0 && kind != cad.FeatBoundary {
 		return "", fmt.Errorf("guidePoints3d 仅用于边界凸台或边界切除")

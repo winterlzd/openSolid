@@ -21,9 +21,10 @@ const (
 )
 
 type bodyEdit struct {
-	kind    int32
-	values  []float64
-	problem string
+	additional []ExactStep // independent bodies created by the same feature
+	kind       int32
+	values     []float64
+	problem    string
 }
 
 func (e *bodyEdit) step() (ExactStep, error) {

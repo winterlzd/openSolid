@@ -76,8 +76,14 @@ TopoDS_Shape combine(const TopoDS_Shape &base, const TopoDS_Shape &body, double 
 // Subtracting holes after a fuse would drill through pre-existing stock.
 TopoDS_Shape ruledTool(const std::vector<double> &p) {
     check(p.size() >= 4, "实体截面参数不完整");
-    const bool trim = p[0] == 8;
-    size_t at = trim ? 10 : 0;
+    // A structural member may have two independent mitres. Build the
+    // uncut section once, then clip it with outward-facing end planes.
+    const bool member = p[0] == 11;
+    if (member)
+        check(p[1] >= 0 && p[1] <= 2 && p[1] == std::trunc(p[1]) && p[2] > 0 && p[3] == 0,
+              "构件端面数或截面参数无效");
+    const int trims = member ? static_cast<int>(p[1]) : (p[0] == 8 ? 1 : 0);
+    size_t at = member || trims ? 4 + 6 * trims : 0;
     check(at+4 <= p.size(), "缺少平面终止截面");
     TopoDS_Shape tool;
     if (p[at] == 7) {
@@ -113,15 +119,16 @@ TopoDS_Shape ruledTool(const std::vector<double> &p) {
         tool = cut.Shape();
         check(std::abs(solidVolume(tool)-volume) <= std::max(1e-6, volume*1e-6),
               "拔模内孔与外壁或其他孔相交");
-    } else if (trim) {
+    } else if (member || trims) {
         check(p[at] == 3, "平面终止需要解析截面");
         tool = ruledSolid(std::vector<double>(p.begin()+at, p.end()));
     } else {
         return ruledSolid(p);
     }
-    if (trim) {
-        const gp_Pnt origin(p[4],p[5],p[6]);
-        const gp_Vec normal(p[7],p[8],p[9]);
+    for (int i=0; i<trims; ++i) {
+        const double *planeData = p.data()+4+6*i;
+        const gp_Pnt origin(planeData[0],planeData[1],planeData[2]);
+        const gp_Vec normal(planeData[3],planeData[4],planeData[5]);
         check(std::abs(normal.Magnitude()-1) < 1e-7, "终止面法向无效");
         BRepBuilderAPI_MakeFace plane{gp_Pln(origin, gp_Dir(normal))};
         check(plane.IsDone(), "无法构建终止平面");
@@ -140,6 +147,12 @@ TopoDS_Shape ruledTool(const std::vector<double> &p) {
     }
     check(!tool.IsNull() && TopExp_Explorer(tool, TopAbs_SOLID).More() &&
           BRepCheck_Analyzer(tool, Standard_True).IsValid(), "拔模或终止后实体无效");
+    if (member) {
+        TopExp_Explorer solids(tool,TopAbs_SOLID);
+        solids.Next();
+        check(!solids.More() && std::abs(solidVolume(tool)-p[2])<=std::max(1.e-6,p[2]*1.e-7),
+              "构件端部与截面相交异常或体积不符");
+    }
     return tool;
 }
 

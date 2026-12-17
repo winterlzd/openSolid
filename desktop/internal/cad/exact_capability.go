@@ -152,22 +152,10 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 		return ExactSupportExact, "支持解析路径和切向对齐的曲线阵列", "Supports analytic paths with optional tangent alignment"
 	case FeatSketchPattern:
 		return ExactSupportExact, "支持可解析源中心的点位草图阵列", "Supports point patterns anchored to an analytic seed center"
-	case FeatStructuralMember:
+	case FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset:
 		return ExactSupportMeshOnly,
-			"焊件结构构件当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Weldment structural member is currently mesh-only and not supported by OCCT exact export"
-	case FeatWeldmentTrim:
-		return ExactSupportMeshOnly,
-			"焊件剪裁/延伸当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Weldment trim/extend is currently mesh-only and not supported by OCCT exact export"
-	case FeatEndCap:
-		return ExactSupportMeshOnly,
-			"焊件顶端盖当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Weldment end cap is currently mesh-only and not supported by OCCT exact export"
-	case FeatGusset:
-		return ExactSupportMeshOnly,
-			"焊件角撑板当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Weldment gusset is currently mesh-only and not supported by OCCT exact export"
+			"精确焊件需要解析截面、可识别的构件和截断面",
+			"Exact weldments require analytic profiles, identifiable members and planar cuts"
 	default:
 		return ExactSupportMeshOnly,
 			fmt.Sprintf("特征类型 %q 当前仅支持网格建模，暂不支持 OCCT 精确导出", kind),
@@ -295,6 +283,14 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Selected contours require mesh modeling"
 			} else if st, szh, sen, overridden := classifySweepSketch(sk); overridden {
 				tier, zh, en = st, szh, sen
+			}
+		}
+	case FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset:
+		if build != nil {
+			if _, err := build.bodyEdits[f.ID].step(); err != nil {
+				zh = err.Error()
+			} else {
+				tier, zh, en = ExactSupportExact, "支持 OCCT 独立构件和焊件端部加工", "Supports exact structural members and planar end treatments"
 			}
 		}
 	case FeatThread:

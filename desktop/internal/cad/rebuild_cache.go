@@ -120,6 +120,9 @@ func (cache *rebuildCache) remember(hash [32]byte, f *Feature, res *BuildResult)
 	}
 	if edit := res.bodyEdits[f.ID]; edit != nil {
 		size += int64(64 + len(edit.problem) + cap(edit.values)*8)
+		for _, step := range edit.additional {
+			size += int64(64 + cap(step.Values)*8)
+		}
 	}
 	if cache.bytes+size > maxRebuildCacheBytes {
 		cache.complete = false

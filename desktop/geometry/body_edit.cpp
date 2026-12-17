@@ -101,7 +101,7 @@ std::vector<Body> identify(const TopoDS_Shape &base, Reader &input) {
     std::vector<bool> used(n);
     size_t comparisons = 0;
     for (int i=0; i<n; ++i) {
-        const int role = input.integer(0, 32);
+        const int role = input.integer(0, lastKind);
         const int count = input.integer(n == 1 ? 0 : 1, 256);
         std::vector<Support> expected;
         for (int j=0; j<count; ++j) {
@@ -266,11 +266,18 @@ TopoDS_Shape editBodies(const TopoDS_Shape &base, const std::vector<double> &p) 
                 result.push_back(body.solid);
                 continue;
             }
+            const auto n = input.integer(1, 1<<20);
+            const auto *params = input.take(n);
+            if (kind == ruledBody && params[0] == 11) {
+                // A completed planar trim/extend replaces this member
+                // alone. All other supports have already been matched.
+                result.push_back(ruledTool(std::vector<double>(params, params+n)));
+                changed = true;
+                continue;
+            }
             require(kind == hollowSolid || kind == multiHollowSolid || kind == filletEdges ||
                     kind == chamferEdges || kind == stationFilletEdges || kind == faceDraft ||
                     kind == domeFace || kind == faceImprint || kind == threadBody, "不支持该局部实体操作");
-            const auto n = input.integer(1, 1<<20);
-            const auto *params = input.take(n);
             result.push_back(apply(body.solid, kind, std::vector<double>(params, params+n)));
             changed = true;
         }

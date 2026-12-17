@@ -48,8 +48,8 @@ func newMCPServer(svc *Solid) *mcp.Server {
 			"Features: extrude/revolve/sweep/pipe/loft (loftContinuity=natural)/boundary/hole/fillet/chamfer/shell/draft/rib/dome/wrap/splitLine/thread/pattern/mirror/body ops, " +
 			"sheet metal (kind=sheet, inspect what=flat, export flat-dxf|bend-csv), " +
 			"surfaces (surfaceExtrude|surfaceLoft|surfaceTrim|surfaceFill|surfaceBoundary|surfaceBlend|surfaceNurbs|surfaceKnit|thicken (NURBS:requireExact), network:points|curves, blendEnds+surfaceIds, boundary.seam), " +
-			"weldments (sketch3d + structuralMember|weldmentTrim|endCap|gusset, inspect what=cut_list|weldment_profiles). " +
-			"Assembly/drawing writes use docId+revision from inspect. Exact STEP/mass support assemblies and frameId.",
+			"weldments (pathPoints3d + structuralMember|weldmentTrim|endCap|gusset, inspect what=cut_list|weldment_profiles). " +
+			"Assembly/drawing writes use inspect docId+revision. Exact STEP/mass support assemblies and frameId.",
 	)
 
 	const textGuide = `openSolid CAD, mm, Y up. Start with inspect {"what":"summary"} and reuse nextInspect. ` +

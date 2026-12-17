@@ -1116,6 +1116,26 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		item["suppressed"] = true
 	}
 	switch f.Kind {
+	case cad.FeatStructuralMember, cad.FeatEndCap, cad.FeatWeldmentTrim, cad.FeatGusset:
+		if w := f.Weldment; w != nil {
+			switch f.Kind {
+			case cad.FeatStructuralMember:
+				item["standard"], item["profileType"], item["profileSize"] = w.Standard, w.ProfileType, w.ProfileSize
+				item["cornerTreatment"], item["weldGap"] = w.CornerTreatment, w.WeldGap
+				if w.RotationDeg != 0 {
+					item["rotationDeg"] = w.RotationDeg
+				}
+			case cad.FeatWeldmentTrim:
+				item["trimType"], item["allowExtension"] = w.TrimType, w.AllowExtension
+				if w.ToolPlane != "" {
+					item["toolPlane"] = w.ToolPlane
+				}
+			case cad.FeatEndCap:
+				item["capDirection"], item["capEnd"], item["capThickness"] = w.CapDirection, w.CapEnd, w.CapThickness
+			case cad.FeatGusset:
+				item["gussetProfile"], item["d1"], item["d2"], item["gussetThickness"] = w.GussetProfile, w.D1, w.D2, w.GussetThickness
+			}
+		}
 	case cad.FeatThread:
 		item["threadOp"], item["threadPitch"] = f.ThreadOp, f.ThreadPitch
 		item["threadStartOffset"], item["threadLeftHand"], item["reverse"] = f.ThreadStartOffset, f.ThreadLeftHand, f.Reverse

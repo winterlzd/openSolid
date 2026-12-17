@@ -782,6 +782,32 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Optional: map[string]any{"op": "boss|cut", "ruled": "bool (no guides)", "loftContinuity": "natural", "guidePoints3d": "[[[x,y,z],...],...] interpolating rails", "guideSketchIds": "2D or 3D sketch IDs", "merge": "bool"},
 		Example:  `{"kind":"boundary","profiles":[{"plane":"top","offset":0,"profile":{"kind":"circle","radius":20}},{"plane":"top","offset":25,"profile":{"kind":"circle","radius":10}}]}`,
 	},
+	"structuralMember": {
+		Tool: "create_feature", Kind: "structuralMember",
+		Summary:  "Build independent stock lengths along an ordered 3D polyline, a planar profile or a path sketch. See inspect what=weldment_profiles and cut_list.",
+		Required: []string{"kind", "pathPoints3d|sketchId|profile"},
+		Optional: map[string]any{"standard": "ISO|GB|ANSI", "profileType": "square_tube|rect_tube|round_pipe|angle_iron|c_channel|i_beam", "profileSize": "catalog size", "cornerTreatment": "end_miter|end_butt1|end_butt2|none", "weldGap": "mm", "rotationDeg": "degrees", "locateOffset": "[u,v]", "material": "ID", "segmentIds": "sketch entity IDs"},
+		Example:  `{"kind":"structuralMember","pathPoints3d":[[0,0,0],[300,0,0],[300,200,0]],"standard":"GB","profileType":"square_tube","profileSize":"40x40x3","cornerTreatment":"end_miter"}`,
+	},
+	"weldmentTrim": {
+		Tool: "create_feature", Kind: "weldmentTrim",
+		Summary:  "Trim or extend structural members against a plane or an adjacent beam. Member IDs and stock lengths are available from inspect what=cut_list.",
+		Required: []string{"kind", "targetBodyIds|targetBodyIdxs", "toolPlane|toolBodyIds|toolBodyIdxs|faceTopoIds"},
+		Optional: map[string]any{"trimType": "end_trim|end_miter|end_butt1|end_butt2", "weldGap": "mm", "allowExtension": "bool", "keepLonger": "bool"},
+		Example:  `{"kind":"weldmentTrim","targetBodyIds":["wm1"],"toolBodyIds":["wm2"],"trimType":"end_miter"}`,
+	},
+	"endCap": {
+		Tool: "create_feature", Kind: "endCap", Summary: "Create separate plates. Inward caps shorten the parent member to keep the same outside length.",
+		Required: []string{"kind", "bodyIndex|faceTopoIds", "capThickness"},
+		Optional: map[string]any{"capDirection": "outward|inward|internal", "capEnd": "start|end|both", "insetOffset": "mm", "thicknessRatio": "0..1", "cornerTreatmentCap": "chamfer|fillet", "cornerSize": "mm"},
+		Example:  `{"kind":"endCap","bodyIndex":0,"capEnd":"both","capThickness":4,"capDirection":"inward"}`,
+	},
+	"gusset": {
+		Tool: "create_feature", Kind: "gusset", Summary: "Create a plate between two intersecting support planes.",
+		Required: []string{"kind", "faceTopoIds", "d1", "d2", "gussetThickness"},
+		Optional: map[string]any{"gussetProfile": "triangular|polygonal", "d3": "mm", "d4": "mm", "thicknessSide": "both|inner|outer", "location": "start|mid|end", "locationOffset": "mm"},
+		Example:  `{"kind":"gusset","faceTopoIds":["f3:wm1:side:0:1","f3:wm2:side:0:2"],"d1":60,"d2":45,"gussetThickness":6}`,
+	},
 	"thread": {
 		Tool: "create_feature", Kind: "thread",
 		Summary:  "Physical 60-degree thread on a complete cylindrical shaft or bore. Size sets pitch only. Lead = pitch x starts.",
@@ -1024,7 +1050,7 @@ func schemaIndexPayload() map[string]any {
 	prims := []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}
 	feats := []string{
 		"extrude", "revolve", "hole", "fillet", "chamfer", "shell", "draft",
-		"sweep", "pipe", "loft", "boundary", "rib", "dome", "wrap", "splitLine", "thread", "pattern", "circularPattern", "curvePattern", "sketchPattern",
+		"sweep", "pipe", "loft", "boundary", "rib", "dome", "wrap", "splitLine", "thread", "structuralMember", "weldmentTrim", "endCap", "gusset", "pattern", "circularPattern", "curvePattern", "sketchPattern",
 		"mirror", "scale", "combine", "moveCopyBody", "splitBody", "deleteKeepBody", "sheet", "surfaceLoft", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceNurbs", "surfaceKnit",
 	}
 	profs := []string{"rect", "circle", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}

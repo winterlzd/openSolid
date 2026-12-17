@@ -1307,6 +1307,14 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 ### W3-A 焊件（Weldments）、结构型材库与工程图切割清单（MCP 扩展）
 
+`structuralMember` 可直接用 `pathPoints3d` 按世界坐标给出连续折线，系统保存其三维草图。下例给出 300 mm 和 200 mm 两段中心线。40×40×3 方管斜接后，最长边分别为 320 mm 和 220 mm，两件总体积为 222000 mm³。运行后可用 `inspect what=cut_list` 查看构件编号，再用 `weldmentTrim` 选择构件。`inspect what=schema` 支持上述四种焊件特征。
+
+```json
+{"strict":true,"requireExact":true,"ops":[
+  {"type":"feature","kind":"structuralMember","pathPoints3d":[[0,0,0],[300,0,0],[300,200,0]],"standard":"GB","profileType":"square_tube","profileSize":"40x40x3","cornerTreatment":"end_miter"}
+]}
+```
+
 - **`create_feature` / `build_part`**（全部参数均支持顶层或 `params` 对象，`tools/list` 仍严格保持 11 个工具且 `<= 10,240` 字节）：
   - **`structuralMember`（结构构件）**：沿 2D 草图或 3D 草图（`sketchId` / `sketchIds` / 可选 `segmentIds`）扫掠内置 ISO / GB / ANSI 标准型材（方管 `20×20×2`–`80×80×5`、矩形管 `40×20×2.5`–`80×40×4`、圆管 `DN15`–`DN50`、等边角钢 `L30`–`L50`、槽钢 `C80`/`C100`、工字钢/H型钢 `I100`/`H100`），生成独立结构实体并记录切割长度、斜接角度与材质；支持 `cornerTreatment: "end_miter"|"end_butt1"|"end_butt2"|"none"`、`weldGap`、`rotationDeg`、`mirrorProfile`、`mirrorAxis`、`locateOffset`。
   - **`weldmentTrim`（剪裁/延伸）**：将 `targetBodyIds`/`targetBodyIdxs` 剪裁或延伸至 `toolPlane`、`faceTopoIds` 或 `toolBodyIds`/`toolBodyIdxs`（`trimType: "end_trim"|"end_miter"|"end_butt1"|"end_butt2"`，`allowExtension`、`weldGap`），自动更新构件切割长度与端面角度。

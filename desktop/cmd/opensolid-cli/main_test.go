@@ -498,6 +498,7 @@ func TestCLICheckHealthAndStrictExact(t *testing.T) {
 		testdataPath("r2/countersunk-plate.osd"),
 		testdataPath("advanced/shell.osd"),
 		testdataPath("advanced/loft.osd"),
+		testdataPath("phase0/weldment-frame.osd"),
 		testdataPath("r3/plate-family.osd"),
 		testdataPath("r5/rigid-guide.osa"),
 		testdataPath("r1/plate.osdrw"),
@@ -517,12 +518,12 @@ func TestCLICheckHealthAndStrictExact(t *testing.T) {
 		t.Fatal("expected non-zero exit for loose-end.osd")
 	}
 
-	// Mesh-only part (weldment-frame.osd): passes normal check, fails --strict-exact.
-	if code, out, errOut := runCLI("check", testdataPath("phase0/weldment-frame.osd")); code != 0 {
-		t.Fatalf("expected weldment-frame.osd normal check to pass, got %d: out=%s err=%s", code, out, errOut)
+	// Mesh-only part (sketch2d-adv-plate.osd): passes normal check, fails --strict-exact.
+	if code, out, errOut := runCLI("check", testdataPath("phase0/sketch2d-adv-plate.osd")); code != 0 {
+		t.Fatalf("expected sketch2d-adv-plate.osd normal check to pass, got %d: out=%s err=%s", code, out, errOut)
 	}
-	if code, _, _ := runCLI("check", testdataPath("phase0/weldment-frame.osd"), "--strict-exact"); code == 0 {
-		t.Fatal("expected weldment-frame.osd to fail --strict-exact")
+	if code, _, _ := runCLI("check", testdataPath("phase0/sketch2d-adv-plate.osd"), "--strict-exact"); code == 0 {
+		t.Fatal("expected sketch2d-adv-plate.osd to fail --strict-exact")
 	}
 
 	// Broken drawing (missing-hole.osdrw): fails check.

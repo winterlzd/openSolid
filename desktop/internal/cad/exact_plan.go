@@ -68,6 +68,12 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim, FeatSurfaceFill, FeatSurfaceNurbs, FeatSurfaceBlend, FeatSurfaceBoundary:
 			// Package surviving open shells after the solid tree.
 			continue
+		case FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset:
+			edit := build.bodyEdits[f.ID]
+			step, err = edit.step()
+			if err == nil {
+				cuts = edit.following()
+			}
 		case FeatSheet:
 			if f.Sheet == nil || len(plan.BRep)+len(plan.Steps) > 0 {
 				return nil, fmt.Errorf("钣金基体必须位于特征树首位")

@@ -31,7 +31,7 @@ type StructuralProfileSpec struct {
 	FlangeThickness   float64 `json:"flangeThickness,omitempty"` // mm (flange thickness for C-channel / I-beam / H-beam)
 	OuterDiameter     float64 `json:"outerDiameter,omitempty"`   // mm (round pipe OD)
 	Hollow            bool    `json:"hollow"`
-	CrossSectionArea  float64 `json:"crossSectionArea"` // mm²
+	CrossSectionArea  float64 `json:"crossSectionArea"`  // mm²
 	LinearMassSteelKg float64 `json:"linearMassSteelKg"` // kg/m at 7850 kg/m³
 }
 
@@ -90,6 +90,7 @@ type WeldmentFeature struct {
 
 // WeldmentMemberRecord tracks one generated structural member, end cap, or gusset body.
 type WeldmentMemberRecord struct {
+	recipe        *weldRecipe
 	ID            string  `json:"id"`
 	FeatureID     string  `json:"featureId"`
 	BodyIndex     int     `json:"bodyIndex"`
@@ -290,6 +291,9 @@ func makeProfileSpec(std string, r rawProfileDef) StructuralProfileSpec {
 	area := math.Abs(SignedArea(ls.Outer))
 	for _, h := range ls.Holes {
 		area -= math.Abs(SignedArea(h))
+	}
+	if spec.Type == "round_pipe" {
+		area = math.Pi * spec.Thickness * (spec.OuterDiameter - spec.Thickness)
 	}
 	spec.CrossSectionArea = math.Round(area*100) / 100
 	spec.LinearMassSteelKg = math.Round(area*1e-6*7850*1000) / 1000 // kg/m
@@ -541,18 +545,32 @@ func (d *Document) applyWeldmentFeature(f *Feature, res *BuildResult) (*Mesh, er
 	if f.Weldment == nil {
 		return nil, fmt.Errorf("焊件特征缺少参数")
 	}
+	// An operation can replace several members and create additional
+	// bodies. Do not leave partially trimmed parts or consume member IDs
+	// when a later segment fails. Mesh edits here replace whole bodies.
+	before, previous := res.Bodies, res.Weldment
+	res.Bodies = slices.Clone(before)
+	res.Weldment = cloneWeldmentState(previous)
+	var effect *Mesh
+	var err error
 	switch f.Kind {
 	case FeatStructuralMember:
-		return d.buildStructuralMember(f, res)
+		effect, err = d.buildStructuralMember(f, res)
 	case FeatWeldmentTrim:
-		return d.buildWeldmentTrim(f, res)
+		effect, err = d.buildWeldmentTrim(f, res)
 	case FeatEndCap:
-		return d.buildEndCap(f, res)
+		effect, err = d.buildEndCap(f, res)
 	case FeatGusset:
-		return d.buildGusset(f, res)
+		effect, err = d.buildGusset(f, res)
 	default:
-		return nil, fmt.Errorf("不支持的焊件特征类型: %s", f.Kind)
+		err = fmt.Errorf("不支持的焊件特征类型: %s", f.Kind)
 	}
+	if err != nil {
+		res.Bodies, res.Weldment = before, previous
+		return nil, err
+	}
+	res.captureWeldment(f.ID, before)
+	return effect, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -993,10 +1011,15 @@ func buildPlaneClippedBeam(
 					}
 				} else {
 					// Cylindrical side wall (e.g. round pipe outer/inner wall)
-					r := loop[segIdxs[0]].Len()
+					var c Vec2
+					for _, pt := range loop {
+						c = c.Add(pt)
+					}
+					c = c.Scale(1 / float64(len(loop)))
+					r := loop[segIdxs[0]].Dist(c)
 					m.Faces[sideID] = FaceSurface{
 						ID: sideID, FeatureID: featureID, Kind: SurfaceCylinder,
-						Origin: at(V2(0, 0), midS), Normal: t, Radius: r, Planar: false,
+						Origin: at(c, midS), Normal: t, Radius: r, Planar: false,
 					}
 				}
 			}
@@ -1214,6 +1237,9 @@ func (d *Document) buildStructuralMember(f *Feature, res *BuildResult) (*Mesh, e
 			rec.OuterRadius = od * 0.5
 			rec.InnerRadius = math.Max(0, rec.OuterRadius-spec.Thickness)
 		}
+		if rec.Straight {
+			rec.recordBlank(rec.memberBlank(ls), bodyMesh, f.ID)
+		}
 		ws.Members = append(ws.Members, rec)
 	}
 	return combinedEffect, nil
@@ -1310,6 +1336,7 @@ func (d *Document) rebuildTrackedMember(m *WeldmentMemberRecord, res *BuildResul
 	m.Angle2Deg = ang2
 	m.VolumeMM3 = mesh.Volume()
 	m.MassKg = m.VolumeMM3 * 1e-9 * d.weldmentDensity(m.Material, m.BodyID)
+	m.recordBlank(m.memberBlank(ls), mesh, featureID)
 	return mesh, nil
 }
 
@@ -1686,17 +1713,24 @@ func measureMeshExtentAlongAxis(m *Mesh, axis Vec3) float64 {
 // ---------------------------------------------------------------------------
 
 // applyLoopCornerTreatment applies chamfer or fillet corners to a closed CCW 2D polygon.
-func applyLoopCornerTreatment(loop []Vec2, kind string, size float64) []Vec2 {
+func applyLoopCornerTreatment(loop []Vec2, kind string, size float64) ([]Vec2, []exactSeg) {
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	if size <= 1e-4 || (kind != "chamfer" && kind != "fillet") || len(loop) < 3 {
-		return loop
+		return loop, weldPolygon(loop)
 	}
 	// Skip corner treatment on already-circular dense loops
 	if len(loop) >= 16 {
-		return loop
+		return loop, weldPolygon(loop)
 	}
 	n := len(loop)
 	out := make([]Vec2, 0, n*5)
+	var ring []exactSeg
+	join := func(to Vec2) {
+		if len(out) > 0 && out[len(out)-1].Dist(to) > 1e-9 {
+			ring = append(ring, exactSeg{p0: out[len(out)-1], p1: to})
+		}
+	}
+	add := func(pt Vec2) { join(pt); out = append(out, pt) }
 	for i := 0; i < n; i++ {
 		prev := loop[(i-1+n)%n]
 		curr := loop[i]
@@ -1705,13 +1739,13 @@ func applyLoopCornerTreatment(loop []Vec2, kind string, size float64) []Vec2 {
 		v2 := next.Sub(curr)
 		l1, l2 := v1.Len(), v2.Len()
 		if l1 < 1e-4 || l2 < 1e-4 {
-			out = append(out, curr)
+			add(curr)
 			continue
 		}
 		maxD := math.Min(l1, l2) * 0.45
 		d := math.Min(size, maxD)
 		if d < 1e-4 {
-			out = append(out, curr)
+			add(curr)
 			continue
 		}
 		u1 := v1.Scale(1 / l1)
@@ -1719,19 +1753,20 @@ func applyLoopCornerTreatment(loop []Vec2, kind string, size float64) []Vec2 {
 		p1 := curr.Add(u1.Scale(d))
 		p2 := curr.Add(u2.Scale(d))
 		if kind == "chamfer" {
-			out = append(out, p1, p2)
+			add(p1)
+			add(p2)
 			continue
 		}
 		// Fillet arc between p1 and p2
 		dot := u1.Dot(u2)
 		if dot < -0.999 || dot > 0.999 {
-			out = append(out, curr)
+			add(curr)
 			continue
 		}
 		halfAng := math.Acos(math.Max(-1, math.Min(1, dot))) * 0.5
 		tanHalf := math.Tan(halfAng)
 		if tanHalf < 1e-4 {
-			out = append(out, curr)
+			add(curr)
 			continue
 		}
 		radius := d * tanHalf
@@ -1747,16 +1782,21 @@ func applyLoopCornerTreatment(loop []Vec2, kind string, size float64) []Vec2 {
 		for diff < -math.Pi {
 			diff += 2 * math.Pi
 		}
+		add(p1)
+		ring = append(ring, exactSeg{kind: 1, p0: p1, p1: p2, center: center, radius: radius, sweep: diff})
 		const steps = 6
-		for s := 0; s <= steps; s++ {
+		for s := 1; s < steps; s++ {
 			ang := a1 + diff*float64(s)/float64(steps)
 			out = append(out, center.Add(V2(math.Cos(ang), math.Sin(ang)).Scale(radius)))
 		}
+		out = append(out, p2)
 	}
+	join(out[0])
 	if SignedArea(out) < 0 {
 		out = reverse(out)
+		ring = reverseExactLoop(ring)
 	}
-	return out
+	return out, ring
 }
 
 // insetPolygonSimple shrinks a CCW polygon inward by dist (exact miter offset for convex/rect/pipe loops).
@@ -1990,6 +2030,10 @@ func (d *Document) buildEndCap(f *Feature, res *BuildResult) (*Mesh, error) {
 
 	effect := &Mesh{}
 	for ti, ct := range targets {
+		// Appending the previous cap may have reallocated ws.Members.
+		if ct.member != nil {
+			ct.member = findMemberByBodyIdx(ws, ct.member.BodyIndex)
+		}
 		inset := wf.InsetOffset
 		if wf.UseThicknessRatio || (inset == 0 && wf.ThicknessRatio > 0) {
 			ratio := math.Max(0, math.Min(1, wf.ThicknessRatio))
@@ -2035,9 +2079,7 @@ func (d *Document) buildEndCap(f *Feature, res *BuildResult) (*Mesh, error) {
 			z0, z1 = 0, thick
 		}
 
-		if wf.CornerTreatmentCap != "" && wf.CornerSize > 0 {
-			capPoly = applyLoopCornerTreatment(capPoly, wf.CornerTreatmentCap, wf.CornerSize)
-		}
+		capPoly, ring := applyLoopCornerTreatment(capPoly, wf.CornerTreatmentCap, wf.CornerSize)
 		if len(capPoly) < 3 {
 			return nil, fmt.Errorf("顶端盖轮廓无效（偏置过大）")
 		}
@@ -2072,6 +2114,18 @@ func (d *Document) buildEndCap(f *Feature, res *BuildResult) (*Mesh, error) {
 			VolumeMM3:   vol,
 			MassKg:      vol * 1e-9 * d.weldmentDensity(matID, fmt.Sprintf("body%d", bodyIdx+1)),
 		})
+		if parent := ct.member; parent != nil {
+			cap := &ws.Members[len(ws.Members)-1]
+			if parent.OuterRadius > 0 {
+				radius := parent.OuterRadius
+				if dirMode == "internal" {
+					radius, inset = parent.InnerRadius, math.Max(0, wf.InsetOffset)
+				}
+				cap.recordTubeCap(parent, ct.plane, z0, z1, radius, inset, capMesh, f.ID)
+			} else {
+				cap.recordBlank(weldPlate(ct.plane, z0, z1, ring), capMesh, f.ID)
+			}
+		}
 	}
 	return effect, nil
 }
@@ -2351,6 +2405,7 @@ func (d *Document) buildGusset(f *Feature, res *BuildResult) (*Mesh, error) {
 		VolumeMM3:   vol,
 		MassKg:      vol * 1e-9 * d.weldmentDensity(matID, fmt.Sprintf("body%d", bodyIdx+1)),
 	})
+	ws.Members[len(ws.Members)-1].recordBlank(weldPlate(gusPlane, z0, z1, weldPolygon(poly)), mesh, f.ID)
 	return mesh, nil
 }
 
@@ -2387,6 +2442,9 @@ func ComputeWeldmentCutList(d *Document, res *BuildResult) WeldmentCutList {
 		}
 		m.BodyID = fmt.Sprintf("body%d", m.BodyIndex+1)
 		m.VolumeMM3 = res.Bodies[m.BodyIndex].Volume()
+		if r := m.recipe; r != nil && r.problem == "" && math.Abs(m.VolumeMM3-r.previewVolume) <= max(1e-8, r.previewVolume*1e-10) {
+			m.VolumeMM3 = r.volume
+		}
 		dens := d.weldmentDensity(m.Material, m.BodyID)
 		m.MassKg = m.VolumeMM3 * 1e-9 * dens
 		matName := d.weldmentMaterialName(m.Material, m.BodyID)
